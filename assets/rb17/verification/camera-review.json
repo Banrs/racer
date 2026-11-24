@@ -1,0 +1,129 @@
+{
+  "sourceGLBSHA256": "36bbb6623c9a78a6cf80443e8fd278701d4e06b6ebe0c2705f8659b0e82f944e",
+  "cameraFileSHA256": "205027496024f794b66b3cf40ea23d86353d3036a7eac767d28138fa6b74f7c7",
+  "wheelbaseMetres": 3.15,
+  "referenceFrame": [
+    1600,
+    900
+  ],
+  "frontAndSide": {
+    "calibrationRevisionGLBSHA256": "b9557751b73ab2f65962952edd0ee7b5014dc71f6f07efeed354a222d3db02a3",
+    "cameraReuse": "The side and front three-quarter pinhole cameras, the four physical wheels and both exterior mirror housings are unchanged from the documented calibration. The original raw calibration studies retain their revision and measurements.",
+    "evidence": [
+      "verified-rim-photometry.json",
+      "hero-optical-calibration.json",
+      "hero-optical-holdouts.json",
+      "profile-optical-calibration.json"
+    ],
+    "noseChecksOnCurrentRevision": {
+      "hero": {
+        "publishedPhotoNativeEdgeReadings": [
+          1176,
+          1176,
+          1177,
+          1177
+        ],
+        "surfaceNativeEdgeReadings": [
+          1341,
+          1341,
+          1341,
+          1341
+        ],
+        "surfaceTipNativePixels": 1341,
+        "horizontalDifferenceNativePixels": 164
+      },
+      "profile": {
+        "publishedPhotoNativeEdgeReadings": [
+          1026,
+          1027,
+          1028,
+          1029
+        ],
+        "surfaceNativeEdgeReadings": [
+          1282,
+          1282,
+          1282,
+          1282
+        ],
+        "surfaceTipNativePixels": 1282,
+        "horizontalDifferenceNativePixels": 254
+      },
+      "top": {
+        "publishedPhotoNativeEdgeReadings": [
+          1387,
+          1387,
+          1388,
+          1389
+        ],
+        "surfaceNativeEdgeReadings": [
+          1395,
+          1395,
+          1395,
+          1396
+        ],
+        "surfaceTipNativePixels": 1395,
+        "horizontalDifferenceNativePixels": 8
+      }
+    }
+  },
+  "rearQuarters": {
+    "derivation": "Two pinhole cameras on centred sensors. Joint photographic resection from the 3.150 m wheelbase, native wheel-ring measurements and the symmetric ends of the two red rear lamps. The longitudinal and vertical locations of the lamp endpoints were solved as unknowns. No coachwork silhouette entered the fit.",
+    "views": {
+      "rear": {
+        "nativePhotoWidth": 11860,
+        "wheelFaceFitRMSNative": [
+          9.37,
+          17.23
+        ],
+        "withheldLampEndpointsNative": [
+          {
+            "fittedLamp": "outer tips",
+            "checkedLamp": "inner tips",
+            "leftRightSourcePixelDistances": [
+              15.98,
+              3.53
+            ]
+          },
+          {
+            "fittedLamp": "inner tips",
+            "checkedLamp": "outer tips",
+            "leftRightSourcePixelDistances": [
+              26.95,
+              10.56
+            ]
+          }
+        ]
+      },
+      "rearRight": {
+        "nativePhotoWidth": 7680,
+        "wheelFaceFitRMSNative": [
+          4.09,
+          14.4
+        ],
+        "withheldLampEndpointsNative": [
+          {
+            "fittedLamp": "outer tips",
+            "checkedLamp": "inner tips",
+            "leftRightSourcePixelDistances": [
+              7.69,
+              8.77
+            ]
+          },
+          {
+            "fittedLamp": "inner tips",
+            "checkedLamp": "outer tips",
+            "leftRightSourcePixelDistances": [
+              12.37,
+              22.12
+            ]
+          }
+        ]
+      }
+    },
+    "evidence": "rear-pose-survey.json"
+  },
+  "overhead": "The inherited plan camera is a preliminary registration. The centreline painted tip differs by eight pixels at 15000 width. Compare front, oblique and side photographs when judging absolute forward overhang.",
+  "manufacturing": "The continuous service cover and structural nose-box envelope were revised on the unchanged parent NURBS. See bonnet-clearance.json and bonnet-photo-review.json for current physical and native-image observations.",
+  "daylight": "The Goodwood running prototype has different equipment and insufficient crop metadata for a unique millimetre overhang check. The independent source wheel observations and alternative camera fits are in daylight-rim-holdouts.json.",
+  "remaining": "The painted front extremity and the radius of the wiper-plinth tip remain distinguishable in the original images."
+}

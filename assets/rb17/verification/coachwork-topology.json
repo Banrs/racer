@@ -1,0 +1,1181 @@
+{
+  "parts": {
+    "Coachwork \u2022 faired silver clamshells, coamings and wheelhouse": {
+      "cage": {
+        "faces": 9860,
+        "quads": 9860,
+        "boundaryEdges": 1338,
+        "looseVertices": 0,
+        "inconsistentSharedEdges": 0,
+        "edgesWithExcessFaces": 0,
+        "selfIntersections": 0
+      },
+      "subdivisionSurface": {
+        "faces": 39440,
+        "quads": 39440,
+        "boundaryEdges": 2676,
+        "looseVertices": 0,
+        "inconsistentSharedEdges": 0,
+        "edgesWithExcessFaces": 0,
+        "selfIntersections": 0
+      }
+    },
+    "Front | gull mainplane, rolled toes and integral wheel fences": {
+      "cage": {
+        "faces": 826,
+        "quads": 826,
+        "boundaryEdges": 0,
+        "looseVertices": 0,
+        "inconsistentSharedEdges": 0,
+        "edgesWithExcessFaces": 0,
+        "selfIntersections": 0
+      },
+      "subdivisionSurface": {
+        "faces": 3304,
+        "quads": 3304,
+        "boundaryEdges": 0,
+        "looseVertices": 0,
+        "inconsistentSharedEdges": 0,
+        "edgesWithExcessFaces": 0,
+        "selfIntersections": 0
+      }
+    },
+    "Front | second gull element": {
+      "cage": {
+        "faces": 334,
+        "quads": 334,
+        "boundaryEdges": 0,
+        "looseVertices": 0,
+        "inconsistentSharedEdges": 0,
+        "edgesWithExcessFaces": 0,
+        "selfIntersections": 0
+      },
+      "subdivisionSurface": {
+        "faces": 1336,
+        "quads": 1336,
+        "boundaryEdges": 0,
+        "looseVertices": 0,
+        "inconsistentSharedEdges": 0,
+        "edgesWithExcessFaces": 0,
+        "selfIntersections": 0
+      }
+    },
+    "Front | flared single centre keel": {
+      "cage": {
+        "faces": 142,
+        "quads": 142,
+        "boundaryEdges": 0,
+        "looseVertices": 0,
+        "inconsistentSharedEdges": 0,
+        "edgesWithExcessFaces": 0,
+        "selfIntersections": 0
+      },
+      "subdivisionSurface": {
+        "faces": 568,
+        "quads": 568,
+        "boundaryEdges": 0,
+        "looseVertices": 0,
+        "inconsistentSharedEdges": 0,
+        "edgesWithExcessFaces": 0,
+        "selfIntersections": 0
+      }
+    },
+    "L | front fence stay": {
+      "cage": {
+        "faces": 196,
+        "quads": 196,
+        "boundaryEdges": 0,
+        "looseVertices": 0,
+        "inconsistentSharedEdges": 0,
+        "edgesWithExcessFaces": 0,
+        "selfIntersections": 0
+      },
+      "subdivisionSurface": {
+        "faces": 196,
+        "quads": 196,
+        "boundaryEdges": 0,
+        "looseVertices": 0,
+        "inconsistentSharedEdges": 0,
+        "edgesWithExcessFaces": 0,
+        "selfIntersections": 0
+      }
+    },
+    "L | front fence mounting ferrule": {
+      "cage": {
+        "faces": 82,
+        "quads": 82,
+        "boundaryEdges": 0,
+        "looseVertices": 0,
+        "inconsistentSharedEdges": 0,
+        "edgesWithExcessFaces": 0,
+        "selfIntersections": 0
+      },
+      "subdivisionSurface": {
+        "faces": 82,
+        "quads": 82,
+        "boundaryEdges": 0,
+        "looseVertices": 0,
+        "inconsistentSharedEdges": 0,
+        "edgesWithExcessFaces": 0,
+        "selfIntersections": 0
+      }
+    },
+    "L | front slot setting link": {
+      "cage": {
+        "faces": 78,
+        "quads": 78,
+        "boundaryEdges": 0,
+        "looseVertices": 0,
+        "inconsistentSharedEdges": 0,
+        "edgesWithExcessFaces": 0,
+        "selfIntersections": 0
+      },
+      "subdivisionSurface": {
+        "faces": 78,
+        "quads": 78,
+        "boundaryEdges": 0,
+        "looseVertices": 0,
+        "inconsistentSharedEdges": 0,
+        "edgesWithExcessFaces": 0,
+        "selfIntersections": 0
+      }
+    },
+    "R | front fence stay": {
+      "cage": {
+        "faces": 196,
+        "quads": 196,
+        "boundaryEdges": 0,
+        "looseVertices": 0,
+        "inconsistentSharedEdges": 0,
+        "edgesWithExcessFaces": 0,
+        "selfIntersections": 0
+      },
+      "subdivisionSurface": {
+        "faces": 196,
+        "quads": 196,
+        "boundaryEdges": 0,
+        "looseVertices": 0,
+        "inconsistentSharedEdges": 0,
+        "edgesWithExcessFaces": 0,
+        "selfIntersections": 0
+      }
+    },
+    "R | front fence mounting ferrule": {
+      "cage": {
+        "faces": 82,
+        "quads": 82,
+        "boundaryEdges": 0,
+        "looseVertices": 0,
+        "inconsistentSharedEdges": 0,
+        "edgesWithExcessFaces": 0,
+        "selfIntersections": 0
+      },
+      "subdivisionSurface": {
+        "faces": 82,
+        "quads": 82,
+        "boundaryEdges": 0,
+        "looseVertices": 0,
+        "inconsistentSharedEdges": 0,
+        "edgesWithExcessFaces": 0,
+        "selfIntersections": 0
+      }
+    },
+    "R | front slot setting link": {
+      "cage": {
+        "faces": 78,
+        "quads": 78,
+        "boundaryEdges": 0,
+        "looseVertices": 0,
+        "inconsistentSharedEdges": 0,
+        "edgesWithExcessFaces": 0,
+        "selfIntersections": 0
+      },
+      "subdivisionSurface": {
+        "faces": 78,
+        "quads": 78,
+        "boundaryEdges": 0,
+        "looseVertices": 0,
+        "inconsistentSharedEdges": 0,
+        "edgesWithExcessFaces": 0,
+        "selfIntersections": 0
+      }
+    },
+    "Front | lower bonnet pressure surface": {
+      "cage": {
+        "faces": 404,
+        "quads": 404,
+        "boundaryEdges": 0,
+        "looseVertices": 0,
+        "inconsistentSharedEdges": 0,
+        "edgesWithExcessFaces": 0,
+        "selfIntersections": 0
+      },
+      "subdivisionSurface": {
+        "faces": 1616,
+        "quads": 1616,
+        "boundaryEdges": 0,
+        "looseVertices": 0,
+        "inconsistentSharedEdges": 0,
+        "edgesWithExcessFaces": 0,
+        "selfIntersections": 0
+      }
+    },
+    "Structure | nose box, cockpit tub and rear impact spine": {
+      "cage": {
+        "faces": 778,
+        "quads": 778,
+        "boundaryEdges": 0,
+        "looseVertices": 0,
+        "inconsistentSharedEdges": 0,
+        "edgesWithExcessFaces": 0,
+        "selfIntersections": 0
+      },
+      "subdivisionSurface": {
+        "faces": 3112,
+        "quads": 3112,
+        "boundaryEdges": 0,
+        "looseVertices": 0,
+        "inconsistentSharedEdges": 0,
+        "edgesWithExcessFaces": 0,
+        "selfIntersections": 0
+      }
+    },
+    "Rear | removable impact closeout": {
+      "cage": {
+        "faces": 270,
+        "quads": 270,
+        "boundaryEdges": 0,
+        "looseVertices": 0,
+        "inconsistentSharedEdges": 0,
+        "edgesWithExcessFaces": 0,
+        "selfIntersections": 0
+      },
+      "subdivisionSurface": {
+        "faces": 1080,
+        "quads": 1080,
+        "boundaryEdges": 0,
+        "looseVertices": 0,
+        "inconsistentSharedEdges": 0,
+        "edgesWithExcessFaces": 0,
+        "selfIntersections": 0
+      }
+    },
+    "Floor | continuous double Venturi undertray": {
+      "cage": {
+        "faces": 2238,
+        "quads": 2238,
+        "boundaryEdges": 0,
+        "looseVertices": 0,
+        "inconsistentSharedEdges": 0,
+        "edgesWithExcessFaces": 0,
+        "selfIntersections": 0
+      },
+      "subdivisionSurface": {
+        "faces": 8952,
+        "quads": 8952,
+        "boundaryEdges": 0,
+        "looseVertices": 0,
+        "inconsistentSharedEdges": 0,
+        "edgesWithExcessFaces": 0,
+        "selfIntersections": 0
+      }
+    },
+    "Floor | central diffuser skeg": {
+      "cage": {
+        "faces": 58,
+        "quads": 58,
+        "boundaryEdges": 0,
+        "looseVertices": 0,
+        "inconsistentSharedEdges": 0,
+        "edgesWithExcessFaces": 0,
+        "selfIntersections": 0
+      },
+      "subdivisionSurface": {
+        "faces": 58,
+        "quads": 58,
+        "boundaryEdges": 0,
+        "looseVertices": 0,
+        "inconsistentSharedEdges": 0,
+        "edgesWithExcessFaces": 0,
+        "selfIntersections": 0
+      }
+    },
+    "L | swept inlet turning wall": {
+      "cage": {
+        "faces": 158,
+        "quads": 158,
+        "boundaryEdges": 0,
+        "looseVertices": 0,
+        "inconsistentSharedEdges": 0,
+        "edgesWithExcessFaces": 0,
+        "selfIntersections": 0
+      },
+      "subdivisionSurface": {
+        "faces": 632,
+        "quads": 632,
+        "boundaryEdges": 0,
+        "looseVertices": 0,
+        "inconsistentSharedEdges": 0,
+        "edgesWithExcessFaces": 0,
+        "selfIntersections": 0
+      }
+    },
+    "L | inlet lower shoe": {
+      "cage": {
+        "faces": 62,
+        "quads": 62,
+        "boundaryEdges": 0,
+        "looseVertices": 0,
+        "inconsistentSharedEdges": 0,
+        "edgesWithExcessFaces": 0,
+        "selfIntersections": 0
+      },
+      "subdivisionSurface": {
+        "faces": 248,
+        "quads": 248,
+        "boundaryEdges": 0,
+        "looseVertices": 0,
+        "inconsistentSharedEdges": 0,
+        "edgesWithExcessFaces": 0,
+        "selfIntersections": 0
+      }
+    },
+    "L | rear sidepod runout to floor": {
+      "cage": {
+        "faces": 126,
+        "quads": 126,
+        "boundaryEdges": 0,
+        "looseVertices": 0,
+        "inconsistentSharedEdges": 0,
+        "edgesWithExcessFaces": 0,
+        "selfIntersections": 0
+      },
+      "subdivisionSurface": {
+        "faces": 504,
+        "quads": 504,
+        "boundaryEdges": 0,
+        "looseVertices": 0,
+        "inconsistentSharedEdges": 0,
+        "edgesWithExcessFaces": 0,
+        "selfIntersections": 0
+      }
+    },
+    "L | rear wheel deflector with arched lower edge": {
+      "cage": {
+        "faces": 188,
+        "quads": 188,
+        "boundaryEdges": 0,
+        "looseVertices": 0,
+        "inconsistentSharedEdges": 0,
+        "edgesWithExcessFaces": 0,
+        "selfIntersections": 0
+      },
+      "subdivisionSurface": {
+        "faces": 752,
+        "quads": 752,
+        "boundaryEdges": 0,
+        "looseVertices": 0,
+        "inconsistentSharedEdges": 0,
+        "edgesWithExcessFaces": 0,
+        "selfIntersections": 0
+      }
+    },
+    "L | upper diffuser extraction winglet": {
+      "cage": {
+        "faces": 206,
+        "quads": 206,
+        "boundaryEdges": 0,
+        "looseVertices": 0,
+        "inconsistentSharedEdges": 0,
+        "edgesWithExcessFaces": 0,
+        "selfIntersections": 0
+      },
+      "subdivisionSurface": {
+        "faces": 824,
+        "quads": 824,
+        "boundaryEdges": 0,
+        "looseVertices": 0,
+        "inconsistentSharedEdges": 0,
+        "edgesWithExcessFaces": 0,
+        "selfIntersections": 0
+      }
+    },
+    "L | diffuser slot stay 1": {
+      "cage": {
+        "faces": 62,
+        "quads": 62,
+        "boundaryEdges": 0,
+        "looseVertices": 0,
+        "inconsistentSharedEdges": 0,
+        "edgesWithExcessFaces": 0,
+        "selfIntersections": 0
+      },
+      "subdivisionSurface": {
+        "faces": 62,
+        "quads": 62,
+        "boundaryEdges": 0,
+        "looseVertices": 0,
+        "inconsistentSharedEdges": 0,
+        "edgesWithExcessFaces": 0,
+        "selfIntersections": 0
+      }
+    },
+    "L | diffuser slot stay 2": {
+      "cage": {
+        "faces": 62,
+        "quads": 62,
+        "boundaryEdges": 0,
+        "looseVertices": 0,
+        "inconsistentSharedEdges": 0,
+        "edgesWithExcessFaces": 0,
+        "selfIntersections": 0
+      },
+      "subdivisionSurface": {
+        "faces": 62,
+        "quads": 62,
+        "boundaryEdges": 0,
+        "looseVertices": 0,
+        "inconsistentSharedEdges": 0,
+        "edgesWithExcessFaces": 0,
+        "selfIntersections": 0
+      }
+    },
+    "R | swept inlet turning wall": {
+      "cage": {
+        "faces": 158,
+        "quads": 158,
+        "boundaryEdges": 0,
+        "looseVertices": 0,
+        "inconsistentSharedEdges": 0,
+        "edgesWithExcessFaces": 0,
+        "selfIntersections": 0
+      },
+      "subdivisionSurface": {
+        "faces": 632,
+        "quads": 632,
+        "boundaryEdges": 0,
+        "looseVertices": 0,
+        "inconsistentSharedEdges": 0,
+        "edgesWithExcessFaces": 0,
+        "selfIntersections": 0
+      }
+    },
+    "R | inlet lower shoe": {
+      "cage": {
+        "faces": 62,
+        "quads": 62,
+        "boundaryEdges": 0,
+        "looseVertices": 0,
+        "inconsistentSharedEdges": 0,
+        "edgesWithExcessFaces": 0,
+        "selfIntersections": 0
+      },
+      "subdivisionSurface": {
+        "faces": 248,
+        "quads": 248,
+        "boundaryEdges": 0,
+        "looseVertices": 0,
+        "inconsistentSharedEdges": 0,
+        "edgesWithExcessFaces": 0,
+        "selfIntersections": 0
+      }
+    },
+    "R | rear sidepod runout to floor": {
+      "cage": {
+        "faces": 126,
+        "quads": 126,
+        "boundaryEdges": 0,
+        "looseVertices": 0,
+        "inconsistentSharedEdges": 0,
+        "edgesWithExcessFaces": 0,
+        "selfIntersections": 0
+      },
+      "subdivisionSurface": {
+        "faces": 504,
+        "quads": 504,
+        "boundaryEdges": 0,
+        "looseVertices": 0,
+        "inconsistentSharedEdges": 0,
+        "edgesWithExcessFaces": 0,
+        "selfIntersections": 0
+      }
+    },
+    "R | rear wheel deflector with arched lower edge": {
+      "cage": {
+        "faces": 188,
+        "quads": 188,
+        "boundaryEdges": 0,
+        "looseVertices": 0,
+        "inconsistentSharedEdges": 0,
+        "edgesWithExcessFaces": 0,
+        "selfIntersections": 0
+      },
+      "subdivisionSurface": {
+        "faces": 752,
+        "quads": 752,
+        "boundaryEdges": 0,
+        "looseVertices": 0,
+        "inconsistentSharedEdges": 0,
+        "edgesWithExcessFaces": 0,
+        "selfIntersections": 0
+      }
+    },
+    "R | upper diffuser extraction winglet": {
+      "cage": {
+        "faces": 206,
+        "quads": 206,
+        "boundaryEdges": 0,
+        "looseVertices": 0,
+        "inconsistentSharedEdges": 0,
+        "edgesWithExcessFaces": 0,
+        "selfIntersections": 0
+      },
+      "subdivisionSurface": {
+        "faces": 824,
+        "quads": 824,
+        "boundaryEdges": 0,
+        "looseVertices": 0,
+        "inconsistentSharedEdges": 0,
+        "edgesWithExcessFaces": 0,
+        "selfIntersections": 0
+      }
+    },
+    "R | diffuser slot stay 1": {
+      "cage": {
+        "faces": 62,
+        "quads": 62,
+        "boundaryEdges": 0,
+        "looseVertices": 0,
+        "inconsistentSharedEdges": 0,
+        "edgesWithExcessFaces": 0,
+        "selfIntersections": 0
+      },
+      "subdivisionSurface": {
+        "faces": 62,
+        "quads": 62,
+        "boundaryEdges": 0,
+        "looseVertices": 0,
+        "inconsistentSharedEdges": 0,
+        "edgesWithExcessFaces": 0,
+        "selfIntersections": 0
+      }
+    },
+    "R | diffuser slot stay 2": {
+      "cage": {
+        "faces": 62,
+        "quads": 62,
+        "boundaryEdges": 0,
+        "looseVertices": 0,
+        "inconsistentSharedEdges": 0,
+        "edgesWithExcessFaces": 0,
+        "selfIntersections": 0
+      },
+      "subdivisionSurface": {
+        "faces": 62,
+        "quads": 62,
+        "boundaryEdges": 0,
+        "looseVertices": 0,
+        "inconsistentSharedEdges": 0,
+        "edgesWithExcessFaces": 0,
+        "selfIntersections": 0
+      }
+    },
+    "Rear | fixed leading element": {
+      "cage": {
+        "faces": 302,
+        "quads": 302,
+        "boundaryEdges": 0,
+        "looseVertices": 0,
+        "inconsistentSharedEdges": 0,
+        "edgesWithExcessFaces": 0,
+        "selfIntersections": 0
+      },
+      "subdivisionSurface": {
+        "faces": 1208,
+        "quads": 1208,
+        "boundaryEdges": 0,
+        "looseVertices": 0,
+        "inconsistentSharedEdges": 0,
+        "edgesWithExcessFaces": 0,
+        "selfIntersections": 0
+      }
+    },
+    "Rear | pivoting trailing element": {
+      "cage": {
+        "faces": 302,
+        "quads": 302,
+        "boundaryEdges": 0,
+        "looseVertices": 0,
+        "inconsistentSharedEdges": 0,
+        "edgesWithExcessFaces": 0,
+        "selfIntersections": 0
+      },
+      "subdivisionSurface": {
+        "faces": 1208,
+        "quads": 1208,
+        "boundaryEdges": 0,
+        "looseVertices": 0,
+        "inconsistentSharedEdges": 0,
+        "edgesWithExcessFaces": 0,
+        "selfIntersections": 0
+      }
+    },
+    "L | moulded two-element wing return": {
+      "cage": {
+        "faces": 606,
+        "quads": 606,
+        "boundaryEdges": 0,
+        "looseVertices": 0,
+        "inconsistentSharedEdges": 0,
+        "edgesWithExcessFaces": 0,
+        "selfIntersections": 0
+      },
+      "subdivisionSurface": {
+        "faces": 2424,
+        "quads": 2424,
+        "boundaryEdges": 0,
+        "looseVertices": 0,
+        "inconsistentSharedEdges": 0,
+        "edgesWithExcessFaces": 0,
+        "selfIntersections": 0
+      }
+    },
+    "L | inner swan-neck wing mount": {
+      "cage": {
+        "faces": 142,
+        "quads": 142,
+        "boundaryEdges": 0,
+        "looseVertices": 0,
+        "inconsistentSharedEdges": 0,
+        "edgesWithExcessFaces": 0,
+        "selfIntersections": 0
+      },
+      "subdivisionSurface": {
+        "faces": 568,
+        "quads": 568,
+        "boundaryEdges": 0,
+        "looseVertices": 0,
+        "inconsistentSharedEdges": 0,
+        "edgesWithExcessFaces": 0,
+        "selfIntersections": 0
+      }
+    },
+    "L | outer swan-neck wing mount": {
+      "cage": {
+        "faces": 142,
+        "quads": 142,
+        "boundaryEdges": 0,
+        "looseVertices": 0,
+        "inconsistentSharedEdges": 0,
+        "edgesWithExcessFaces": 0,
+        "selfIntersections": 0
+      },
+      "subdivisionSurface": {
+        "faces": 568,
+        "quads": 568,
+        "boundaryEdges": 0,
+        "looseVertices": 0,
+        "inconsistentSharedEdges": 0,
+        "edgesWithExcessFaces": 0,
+        "selfIntersections": 0
+      }
+    },
+    "L | wing slot bracket 1": {
+      "cage": {
+        "faces": 62,
+        "quads": 62,
+        "boundaryEdges": 0,
+        "looseVertices": 0,
+        "inconsistentSharedEdges": 0,
+        "edgesWithExcessFaces": 0,
+        "selfIntersections": 0
+      },
+      "subdivisionSurface": {
+        "faces": 62,
+        "quads": 62,
+        "boundaryEdges": 0,
+        "looseVertices": 0,
+        "inconsistentSharedEdges": 0,
+        "edgesWithExcessFaces": 0,
+        "selfIntersections": 0
+      }
+    },
+    "L | wing slot bracket 2": {
+      "cage": {
+        "faces": 62,
+        "quads": 62,
+        "boundaryEdges": 0,
+        "looseVertices": 0,
+        "inconsistentSharedEdges": 0,
+        "edgesWithExcessFaces": 0,
+        "selfIntersections": 0
+      },
+      "subdivisionSurface": {
+        "faces": 62,
+        "quads": 62,
+        "boundaryEdges": 0,
+        "looseVertices": 0,
+        "inconsistentSharedEdges": 0,
+        "edgesWithExcessFaces": 0,
+        "selfIntersections": 0
+      }
+    },
+    "L | return slot spacing pin": {
+      "cage": {
+        "faces": 82,
+        "quads": 82,
+        "boundaryEdges": 0,
+        "looseVertices": 0,
+        "inconsistentSharedEdges": 0,
+        "edgesWithExcessFaces": 0,
+        "selfIntersections": 0
+      },
+      "subdivisionSurface": {
+        "faces": 82,
+        "quads": 82,
+        "boundaryEdges": 0,
+        "looseVertices": 0,
+        "inconsistentSharedEdges": 0,
+        "edgesWithExcessFaces": 0,
+        "selfIntersections": 0
+      }
+    },
+    "L | transverse rear light beam": {
+      "cage": {
+        "faces": 126,
+        "quads": 126,
+        "boundaryEdges": 0,
+        "looseVertices": 0,
+        "inconsistentSharedEdges": 0,
+        "edgesWithExcessFaces": 0,
+        "selfIntersections": 0
+      },
+      "subdivisionSurface": {
+        "faces": 504,
+        "quads": 504,
+        "boundaryEdges": 0,
+        "looseVertices": 0,
+        "inconsistentSharedEdges": 0,
+        "edgesWithExcessFaces": 0,
+        "selfIntersections": 0
+      }
+    },
+    "L | smoked red lens": {
+      "cage": {
+        "faces": 78,
+        "quads": 78,
+        "boundaryEdges": 0,
+        "looseVertices": 0,
+        "inconsistentSharedEdges": 0,
+        "edgesWithExcessFaces": 0,
+        "selfIntersections": 0
+      },
+      "subdivisionSurface": {
+        "faces": 312,
+        "quads": 312,
+        "boundaryEdges": 0,
+        "looseVertices": 0,
+        "inconsistentSharedEdges": 0,
+        "edgesWithExcessFaces": 0,
+        "selfIntersections": 0
+      }
+    },
+    "L | rear LED light guide": {
+      "cage": {
+        "faces": 78,
+        "quads": 78,
+        "boundaryEdges": 0,
+        "looseVertices": 0,
+        "inconsistentSharedEdges": 0,
+        "edgesWithExcessFaces": 0,
+        "selfIntersections": 0
+      },
+      "subdivisionSurface": {
+        "faces": 312,
+        "quads": 312,
+        "boundaryEdges": 0,
+        "looseVertices": 0,
+        "inconsistentSharedEdges": 0,
+        "edgesWithExcessFaces": 0,
+        "selfIntersections": 0
+      }
+    },
+    "R | moulded two-element wing return": {
+      "cage": {
+        "faces": 606,
+        "quads": 606,
+        "boundaryEdges": 0,
+        "looseVertices": 0,
+        "inconsistentSharedEdges": 0,
+        "edgesWithExcessFaces": 0,
+        "selfIntersections": 0
+      },
+      "subdivisionSurface": {
+        "faces": 2424,
+        "quads": 2424,
+        "boundaryEdges": 0,
+        "looseVertices": 0,
+        "inconsistentSharedEdges": 0,
+        "edgesWithExcessFaces": 0,
+        "selfIntersections": 0
+      }
+    },
+    "R | inner swan-neck wing mount": {
+      "cage": {
+        "faces": 142,
+        "quads": 142,
+        "boundaryEdges": 0,
+        "looseVertices": 0,
+        "inconsistentSharedEdges": 0,
+        "edgesWithExcessFaces": 0,
+        "selfIntersections": 0
+      },
+      "subdivisionSurface": {
+        "faces": 568,
+        "quads": 568,
+        "boundaryEdges": 0,
+        "looseVertices": 0,
+        "inconsistentSharedEdges": 0,
+        "edgesWithExcessFaces": 0,
+        "selfIntersections": 0
+      }
+    },
+    "R | outer swan-neck wing mount": {
+      "cage": {
+        "faces": 142,
+        "quads": 142,
+        "boundaryEdges": 0,
+        "looseVertices": 0,
+        "inconsistentSharedEdges": 0,
+        "edgesWithExcessFaces": 0,
+        "selfIntersections": 0
+      },
+      "subdivisionSurface": {
+        "faces": 568,
+        "quads": 568,
+        "boundaryEdges": 0,
+        "looseVertices": 0,
+        "inconsistentSharedEdges": 0,
+        "edgesWithExcessFaces": 0,
+        "selfIntersections": 0
+      }
+    },
+    "R | wing slot bracket 1": {
+      "cage": {
+        "faces": 62,
+        "quads": 62,
+        "boundaryEdges": 0,
+        "looseVertices": 0,
+        "inconsistentSharedEdges": 0,
+        "edgesWithExcessFaces": 0,
+        "selfIntersections": 0
+      },
+      "subdivisionSurface": {
+        "faces": 62,
+        "quads": 62,
+        "boundaryEdges": 0,
+        "looseVertices": 0,
+        "inconsistentSharedEdges": 0,
+        "edgesWithExcessFaces": 0,
+        "selfIntersections": 0
+      }
+    },
+    "R | wing slot bracket 2": {
+      "cage": {
+        "faces": 62,
+        "quads": 62,
+        "boundaryEdges": 0,
+        "looseVertices": 0,
+        "inconsistentSharedEdges": 0,
+        "edgesWithExcessFaces": 0,
+        "selfIntersections": 0
+      },
+      "subdivisionSurface": {
+        "faces": 62,
+        "quads": 62,
+        "boundaryEdges": 0,
+        "looseVertices": 0,
+        "inconsistentSharedEdges": 0,
+        "edgesWithExcessFaces": 0,
+        "selfIntersections": 0
+      }
+    },
+    "R | return slot spacing pin": {
+      "cage": {
+        "faces": 82,
+        "quads": 82,
+        "boundaryEdges": 0,
+        "looseVertices": 0,
+        "inconsistentSharedEdges": 0,
+        "edgesWithExcessFaces": 0,
+        "selfIntersections": 0
+      },
+      "subdivisionSurface": {
+        "faces": 82,
+        "quads": 82,
+        "boundaryEdges": 0,
+        "looseVertices": 0,
+        "inconsistentSharedEdges": 0,
+        "edgesWithExcessFaces": 0,
+        "selfIntersections": 0
+      }
+    },
+    "R | transverse rear light beam": {
+      "cage": {
+        "faces": 126,
+        "quads": 126,
+        "boundaryEdges": 0,
+        "looseVertices": 0,
+        "inconsistentSharedEdges": 0,
+        "edgesWithExcessFaces": 0,
+        "selfIntersections": 0
+      },
+      "subdivisionSurface": {
+        "faces": 504,
+        "quads": 504,
+        "boundaryEdges": 0,
+        "looseVertices": 0,
+        "inconsistentSharedEdges": 0,
+        "edgesWithExcessFaces": 0,
+        "selfIntersections": 0
+      }
+    },
+    "R | smoked red lens": {
+      "cage": {
+        "faces": 78,
+        "quads": 78,
+        "boundaryEdges": 0,
+        "looseVertices": 0,
+        "inconsistentSharedEdges": 0,
+        "edgesWithExcessFaces": 0,
+        "selfIntersections": 0
+      },
+      "subdivisionSurface": {
+        "faces": 312,
+        "quads": 312,
+        "boundaryEdges": 0,
+        "looseVertices": 0,
+        "inconsistentSharedEdges": 0,
+        "edgesWithExcessFaces": 0,
+        "selfIntersections": 0
+      }
+    },
+    "R | rear LED light guide": {
+      "cage": {
+        "faces": 78,
+        "quads": 78,
+        "boundaryEdges": 0,
+        "looseVertices": 0,
+        "inconsistentSharedEdges": 0,
+        "edgesWithExcessFaces": 0,
+        "selfIntersections": 0
+      },
+      "subdivisionSurface": {
+        "faces": 312,
+        "quads": 312,
+        "boundaryEdges": 0,
+        "looseVertices": 0,
+        "inconsistentSharedEdges": 0,
+        "edgesWithExcessFaces": 0,
+        "selfIntersections": 0
+      }
+    },
+    "Rear | recessed titanium impact-plate rim": {
+      "cage": {
+        "faces": 144,
+        "quads": 144,
+        "boundaryEdges": 0,
+        "looseVertices": 0,
+        "inconsistentSharedEdges": 0,
+        "edgesWithExcessFaces": 0,
+        "selfIntersections": 0
+      },
+      "subdivisionSurface": {
+        "faces": 576,
+        "quads": 576,
+        "boundaryEdges": 0,
+        "looseVertices": 0,
+        "inconsistentSharedEdges": 0,
+        "edgesWithExcessFaces": 0,
+        "selfIntersections": 0
+      }
+    },
+    "Rear | pressed impact-plate recess": {
+      "cage": {
+        "faces": 160,
+        "quads": 160,
+        "boundaryEdges": 0,
+        "looseVertices": 0,
+        "inconsistentSharedEdges": 0,
+        "edgesWithExcessFaces": 0,
+        "selfIntersections": 0
+      },
+      "subdivisionSurface": {
+        "faces": 640,
+        "quads": 640,
+        "boundaryEdges": 0,
+        "looseVertices": 0,
+        "inconsistentSharedEdges": 0,
+        "edgesWithExcessFaces": 0,
+        "selfIntersections": 0
+      }
+    },
+    "L | recessed impact-plate fixing": {
+      "cage": {
+        "faces": 82,
+        "quads": 82,
+        "boundaryEdges": 0,
+        "looseVertices": 0,
+        "inconsistentSharedEdges": 0,
+        "edgesWithExcessFaces": 0,
+        "selfIntersections": 0
+      },
+      "subdivisionSurface": {
+        "faces": 82,
+        "quads": 82,
+        "boundaryEdges": 0,
+        "looseVertices": 0,
+        "inconsistentSharedEdges": 0,
+        "edgesWithExcessFaces": 0,
+        "selfIntersections": 0
+      }
+    },
+    "R | recessed impact-plate fixing": {
+      "cage": {
+        "faces": 82,
+        "quads": 82,
+        "boundaryEdges": 0,
+        "looseVertices": 0,
+        "inconsistentSharedEdges": 0,
+        "edgesWithExcessFaces": 0,
+        "selfIntersections": 0
+      },
+      "subdivisionSurface": {
+        "faces": 82,
+        "quads": 82,
+        "boundaryEdges": 0,
+        "looseVertices": 0,
+        "inconsistentSharedEdges": 0,
+        "edgesWithExcessFaces": 0,
+        "selfIntersections": 0
+      }
+    },
+    "Rear | impact-plate mounting socket": {
+      "cage": {
+        "faces": 82,
+        "quads": 82,
+        "boundaryEdges": 0,
+        "looseVertices": 0,
+        "inconsistentSharedEdges": 0,
+        "edgesWithExcessFaces": 0,
+        "selfIntersections": 0
+      },
+      "subdivisionSurface": {
+        "faces": 82,
+        "quads": 82,
+        "boundaryEdges": 0,
+        "looseVertices": 0,
+        "inconsistentSharedEdges": 0,
+        "edgesWithExcessFaces": 0,
+        "selfIntersections": 0
+      }
+    },
+    "Rear | captive impact-plate retainer": {
+      "cage": {
+        "faces": 82,
+        "quads": 82,
+        "boundaryEdges": 0,
+        "looseVertices": 0,
+        "inconsistentSharedEdges": 0,
+        "edgesWithExcessFaces": 0,
+        "selfIntersections": 0
+      },
+      "subdivisionSurface": {
+        "faces": 82,
+        "quads": 82,
+        "boundaryEdges": 0,
+        "looseVertices": 0,
+        "inconsistentSharedEdges": 0,
+        "edgesWithExcessFaces": 0,
+        "selfIntersections": 0
+      }
+    },
+    "Rear | rain-light carrier": {
+      "cage": {
+        "faces": 78,
+        "quads": 78,
+        "boundaryEdges": 0,
+        "looseVertices": 0,
+        "inconsistentSharedEdges": 0,
+        "edgesWithExcessFaces": 0,
+        "selfIntersections": 0
+      },
+      "subdivisionSurface": {
+        "faces": 78,
+        "quads": 78,
+        "boundaryEdges": 0,
+        "looseVertices": 0,
+        "inconsistentSharedEdges": 0,
+        "edgesWithExcessFaces": 0,
+        "selfIntersections": 0
+      }
+    },
+    "Rear | rain light ruby lens": {
+      "cage": {
+        "faces": 30,
+        "quads": 30,
+        "boundaryEdges": 0,
+        "looseVertices": 0,
+        "inconsistentSharedEdges": 0,
+        "edgesWithExcessFaces": 0,
+        "selfIntersections": 0
+      },
+      "subdivisionSurface": {
+        "faces": 120,
+        "quads": 120,
+        "boundaryEdges": 0,
+        "looseVertices": 0,
+        "inconsistentSharedEdges": 0,
+        "edgesWithExcessFaces": 0,
+        "selfIntersections": 0
+      }
+    },
+    "Rear | rain light emitter": {
+      "cage": {
+        "faces": 30,
+        "quads": 30,
+        "boundaryEdges": 0,
+        "looseVertices": 0,
+        "inconsistentSharedEdges": 0,
+        "edgesWithExcessFaces": 0,
+        "selfIntersections": 0
+      },
+      "subdivisionSurface": {
+        "faces": 120,
+        "quads": 120,
+        "boundaryEdges": 0,
+        "looseVertices": 0,
+        "inconsistentSharedEdges": 0,
+        "edgesWithExcessFaces": 0,
+        "selfIntersections": 0
+      }
+    }
+  },
+  "frontWishboneCrossings": {
+    "Front upper wishbone \u00b7 Right": 0,
+    "Front lower wishbone \u00b7 Right": 0,
+    "Front upper wishbone \u00b7 Left": 0,
+    "Front lower wishbone \u00b7 Left": 0
+  },
+  "frontFenceMounts": {
+    "L | front fence stay": {
+      "coachworkSocket": 40,
+      "fenceSocket": 20
+    },
+    "R | front fence stay": {
+      "coachworkSocket": 38,
+      "fenceSocket": 20
+    }
+  },
+  "failures": []
+}

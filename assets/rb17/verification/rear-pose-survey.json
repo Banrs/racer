@@ -1,0 +1,398 @@
+{
+  "sourceGLBSHA256": "36bbb6623c9a78a6cf80443e8fd278701d4e06b6ebe0c2705f8659b0e82f944e",
+  "frame": [
+    1600,
+    900
+  ],
+  "derivation": "Two pinhole cameras on centred sensors. Joint photographic resection from the 3.150 m wheelbase, native wheel-ring measurements and the symmetric ends of the two red rear lamps. The longitudinal and vertical locations of the lamp endpoints were solved as unknowns. No coachwork silhouette entered the fit.",
+  "wheelSection": "The inboard spoke-face boundary is photometrically less certain than the rolled outer rim. Shared rim-plane orientation and wheel-face recess are nuisance parameters of the camera survey. The physical wheel geometry has a separate editable source.",
+  "nuisanceSectionMetresAndDegrees": {
+    "frontCamber": 2.4560422287435393,
+    "rearCamber": 0.972293159641652,
+    "frontToe": 0.6498844716280372,
+    "rearToe": 0.6459478109717433,
+    "frontRadius": 0.23308071544867529,
+    "rearRadius": 0.2341520234678178,
+    "frontDepth": -0.005036720661849338,
+    "rearDepth": -0.0021357676130452277
+  },
+  "sourceLampCoordinatesMetres": [
+    [
+      2.37687,
+      0.95636,
+      0.38276
+    ],
+    [
+      2.34582,
+      0.67756,
+      0.33527
+    ]
+  ],
+  "views": {
+    "rear": {
+      "original": "https://www.topgear.com/sites/default/files/2025/12/006_0.jpg",
+      "originalPixels": [
+        11860,
+        6671
+      ],
+      "originalJPEG_SHA256": "c18ed59c7c06747220d18275dfc637d9f47604423de39fc0a0351211c03f7da7",
+      "rig": {
+        "plate": 6,
+        "eye": [
+          9.174539889048551,
+          -3.9074511322833816,
+          0.6658190324512259
+        ],
+        "target": [
+          4.651984057409256,
+          -1.77695050821784,
+          0.5794718231058469
+        ],
+        "up": [
+          -0.01513006028089232,
+          0.00840541059515677,
+          0.999850203954884
+        ],
+        "lens": [
+          3543.4770353903864,
+          800.0,
+          450.0
+        ],
+        "originalPixels": [
+          11860,
+          6671
+        ],
+        "inspectionCentre": [
+          0.688,
+          0.532
+        ]
+      },
+      "wheelFaceObservations": [
+        {
+          "nativeEllipse": [
+            1375.1081304006088,
+            3627.8510133699374,
+            142.43243759895904,
+            555.8313719747377,
+            1.9590563538608403
+          ],
+          "acceptedSectors": 551
+        },
+        {
+          "nativeEllipse": [
+            4039.1007534676864,
+            3866.804068664229,
+            260.76892451844617,
+            749.7851793165604,
+            0.8039096378633641
+          ],
+          "acceptedSectors": 515
+        }
+      ],
+      "lampObservations": [
+        {
+          "nativeEndpointPair": [
+            [
+              5113.0,
+              3887.0
+            ],
+            [
+              5978.5,
+              4036.0
+            ]
+          ],
+          "thresholdSpreadNative": [
+            [
+              0.0,
+              0.0
+            ],
+            [
+              5.0,
+              2.0
+            ]
+          ]
+        },
+        {
+          "nativeEndpointPair": [
+            [
+              9925.5,
+              3942.0
+            ],
+            [
+              10733.0,
+              3781.25
+            ]
+          ],
+          "thresholdSpreadNative": [
+            [
+              12.0,
+              6.0
+            ],
+            [
+              0.0,
+              3.5
+            ]
+          ]
+        }
+      ],
+      "unusedLampEndpointChecks": [
+        {
+          "fittedLamp": "outer tips",
+          "checkedLamp": "inner tips",
+          "leftRightSourcePixelDistances": [
+            15.98,
+            3.53
+          ]
+        },
+        {
+          "fittedLamp": "inner tips",
+          "checkedLamp": "outer tips",
+          "leftRightSourcePixelDistances": [
+            26.95,
+            10.56
+          ]
+        }
+      ],
+      "wheelFaceFitRMSNative": [
+        9.37,
+        17.23
+      ],
+      "outerFlangeObservations": [
+        {
+          "nativeEllipse": [
+            1366.0395918996674,
+            3651.723671125184,
+            158.67037402998045,
+            590.8180256765213,
+            2.0587051774531777
+          ],
+          "registeredEllipse": [
+            184.28864646201248,
+            492.66246499965007,
+            21.405784017535307,
+            79.70862286147043,
+            2.0587051774531777
+          ],
+          "acceptedSectors": 560,
+          "medianNativeBoundaryResidual": 0.83,
+          "p90Native": 2.589,
+          "heldOutQuadrantMedianNative": [
+            0.64,
+            1.94,
+            1.64,
+            1.07
+          ],
+          "physicalCameraPredictionsNative": {
+            "initial": {
+              "median": -5.14,
+              "rms": 7.26
+            },
+            "wheelOnly": {
+              "median": -16.52,
+              "rms": 28.35
+            },
+            "wheelAndLamps": {
+              "median": -4.36,
+              "rms": 35.89
+            }
+          }
+        },
+        {
+          "nativeEllipse": [
+            4020.3070450813057,
+            3889.554998212697,
+            290.417264207206,
+            805.1402650986984,
+            0.17669677414251445
+          ],
+          "registeredEllipse": [
+            542.3685726922504,
+            524.748838014005,
+            39.17939483402442,
+            108.62333062341906,
+            0.17669677414251445
+          ],
+          "acceptedSectors": 608,
+          "medianNativeBoundaryResidual": 0.995,
+          "p90Native": 3.702,
+          "heldOutQuadrantMedianNative": [
+            1.84,
+            2.86,
+            3.47,
+            2.49
+          ],
+          "physicalCameraPredictionsNative": {
+            "initial": {
+              "median": -0.65,
+              "rms": 6.3
+            },
+            "wheelOnly": {
+              "median": -26.89,
+              "rms": 56.82
+            },
+            "wheelAndLamps": {
+              "median": -52.28,
+              "rms": 65.68
+            }
+          }
+        }
+      ],
+      "outerFlangeFitRMSNative": [
+        6.26,
+        6.12
+      ]
+    },
+    "rearRight": {
+      "original": "https://www.topgear.com/sites/default/files/2025/12/007_0.jpg",
+      "originalPixels": [
+        7680,
+        4320
+      ],
+      "originalJPEG_SHA256": "9140ec64d7b61b2b6d1deb4d8f69dc37d00fffef3ef0e5abec9e46021a4b9ffa",
+      "rig": {
+        "plate": 7,
+        "eye": [
+          11.019020262252795,
+          3.11328698497182,
+          2.9939300255240893
+        ],
+        "target": [
+          6.378311814864578,
+          1.70877811395797,
+          1.7727912383327862
+        ],
+        "up": [
+          -0.2315459323978295,
+          -0.07802634998055827,
+          0.9696898318012475
+        ],
+        "lens": [
+          4028.8013323839355,
+          800.0,
+          450.0
+        ],
+        "originalPixels": [
+          7680,
+          4320
+        ],
+        "inspectionCentre": [
+          0.7,
+          0.48
+        ]
+      },
+      "wheelFaceObservations": [
+        {
+          "nativeEllipse": [
+            6201.321946155156,
+            1377.164685902249,
+            54.506529809785064,
+            353.1204840901589,
+            2.0171542605681694
+          ],
+          "acceptedSectors": 592
+        },
+        {
+          "nativeEllipse": [
+            5183.47238384795,
+            2579.7115966478677,
+            88.09699054227207,
+            474.4690506840231,
+            3.9349973889331316
+          ],
+          "acceptedSectors": 580
+        }
+      ],
+      "lampObservations": [
+        {
+          "nativeEndpointPair": [
+            [
+              1090.5,
+              2585.0
+            ],
+            [
+              1626.0,
+              2698.0
+            ]
+          ],
+          "thresholdSpreadNative": [
+            [
+              2.0,
+              3.0
+            ],
+            [
+              1.0,
+              0.0
+            ]
+          ]
+        },
+        {
+          "nativeEndpointPair": [
+            [
+              4211.0,
+              2946.0
+            ],
+            [
+              4742.5,
+              2911.5
+            ]
+          ],
+          "thresholdSpreadNative": [
+            [
+              1.0,
+              0.0
+            ],
+            [
+              2.0,
+              3.5
+            ]
+          ]
+        }
+      ],
+      "unusedLampEndpointChecks": [
+        {
+          "fittedLamp": "outer tips",
+          "checkedLamp": "inner tips",
+          "leftRightSourcePixelDistances": [
+            7.69,
+            8.77
+          ]
+        },
+        {
+          "fittedLamp": "inner tips",
+          "checkedLamp": "outer tips",
+          "leftRightSourcePixelDistances": [
+            12.37,
+            22.12
+          ]
+        }
+      ],
+      "wheelFaceFitRMSNative": [
+        4.09,
+        14.4
+      ]
+    }
+  },
+  "principalPointCheck": {
+    "alternative": [
+      871.7284287822191,
+      321.6931003803735
+    ],
+    "eyesMetres": {
+      "6": [
+        9.181495459773283,
+        -3.9090497911794517,
+        0.6660146419417615
+      ],
+      "7": [
+        11.067043381133727,
+        3.1382118096899823,
+        3.0148979854927056
+      ]
+    },
+    "lampResidualRMS1600": [
+      0.953513692651572,
+      0.648249113011885
+    ]
+  },
+  "scope": "The rear exterior and opposite quarter have independent photographic constraints. The overhead pose and forebody overhang still require a separate metrical check."
+}

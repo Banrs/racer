@@ -1,0 +1,26 @@
+{
+  "editableSubdivisionObjects": 114,
+  "coachworkCageFaces": 9860,
+  "coachworkCageQuads": 9860,
+  "hiddenNurbsSections": 41,
+  "packedImageNames": [
+    "Carbon friction track",
+    "Cockpit prepreg \u2022 2x2 twill",
+    "Cockpit prepreg \u2022 tow relief",
+    "Graphite filament bundles",
+    "Ice silver clearcoat relief",
+    "Ice silver metallic roughness",
+    "Moulded sidewall rubber",
+    "RB17 | Aero twill albedo",
+    "RB17 | Aero twill normal",
+    "Slick mould and sidewall",
+    "Spoke twill 2\u00d72",
+    "studio-lights.hdr"
+  ],
+  "wheelbaseMetres": 3.15,
+  "sourceGLBSHA256": "36bbb6623c9a78a6cf80443e8fd278701d4e06b6ebe0c2705f8659b0e82f944e",
+  "embeddedAuthoringSourceFiles": 32,
+  "masterCamera": "hero",
+  "masterCameraPositionErrorMetres": 0.0,
+  "cameraOrientationErrorRadians": 0.0
+}

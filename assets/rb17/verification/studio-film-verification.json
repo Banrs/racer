@@ -1,0 +1,127 @@
+{
+  "view": "front",
+  "crop": [
+    480,
+    1350,
+    480,
+    270
+  ],
+  "frame": [
+    3840,
+    2160
+  ],
+  "GLBSHA256": "36bbb6623c9a78a6cf80443e8fd278701d4e06b6ebe0c2705f8659b0e82f944e",
+  "stats": {
+    "Combined": {
+      "medianAbs": 0.0,
+      "p95": 0.0,
+      "rms": 0.0004378638113848865,
+      "correlation": 0.9999992283392168
+    },
+    "Denoising Albedo": {
+      "medianAbs": 0.0,
+      "p95": 0.0,
+      "rms": 0.00035919115180149674,
+      "correlation": 0.9999980637487439
+    },
+    "Denoising Normal": {
+      "medianAbs": 0.0,
+      "p95": 0.0,
+      "rms": 0.0006380300037562847,
+      "correlation": 0.9999986458131043
+    }
+  },
+  "fullStudioComparedToNativeColour": {
+    "method": "Compare each original-pixel colour crop with the registered area of its complete developed studio film, resampled onto the 4K gate with a 20-source-pixel guard and a two-studio-pixel Gaussian.",
+    "views": {
+      "hero": {
+        "studioRect": [
+          1200,
+          1090,
+          288,
+          175
+        ],
+        "medianMaxChannelError": 1.0,
+        "p90MaxChannelError": 2.0,
+        "RGBcorrelation": 0.999607
+      },
+      "profile": {
+        "studioRect": [
+          1817,
+          1191,
+          275,
+          167
+        ],
+        "medianMaxChannelError": 1.0,
+        "p90MaxChannelError": 2.0,
+        "RGBcorrelation": 0.999468
+      },
+      "rear": {
+        "studioRect": [
+          2483,
+          1052,
+          318,
+          194
+        ],
+        "medianMaxChannelError": 1.0,
+        "p90MaxChannelError": 2.0,
+        "RGBcorrelation": 0.999792
+      },
+      "rearRight": {
+        "studioRect": [
+          2442,
+          887,
+          492,
+          300
+        ],
+        "medianMaxChannelError": 1.0,
+        "p90MaxChannelError": 2.0,
+        "RGBcorrelation": 0.999875
+      },
+      "top": {
+        "studioRect": [
+          666,
+          1004,
+          250,
+          152
+        ],
+        "medianMaxChannelError": 1.0,
+        "p90MaxChannelError": 2.0,
+        "RGBcorrelation": 0.999816
+      },
+      "detail": {
+        "studioRect": [
+          2705,
+          1133,
+          251,
+          153
+        ],
+        "medianMaxChannelError": 1.0,
+        "p90MaxChannelError": 2.0,
+        "RGBcorrelation": 0.999883
+      },
+      "front": {
+        "studioRect": [
+          517,
+          1433,
+          345,
+          210
+        ],
+        "medianMaxChannelError": 1.0,
+        "p90MaxChannelError": 2.0,
+        "RGBcorrelation": 0.999899
+      },
+      "tail": {
+        "studioRect": [
+          948,
+          1022,
+          346,
+          211
+        ],
+        "medianMaxChannelError": 1.0,
+        "p90MaxChannelError": 2.0,
+        "RGBcorrelation": 0.997365
+      }
+    }
+  }
+}

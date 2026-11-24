@@ -1,0 +1,38 @@
+{
+  "publishedSlotRoundtrip": true,
+  "originalCpuMeshUpload": true,
+  "actualRaceWheelLocal": [
+    [
+      -0.7859,
+      0.348,
+      -1.575
+    ],
+    [
+      0.7859,
+      0.348,
+      -1.575
+    ],
+    [
+      -0.79922005,
+      0.348,
+      1.575
+    ],
+    [
+      0.79922005,
+      0.348,
+      1.575
+    ]
+  ],
+  "nativeBodyTree": {
+    "triangles": 342252,
+    "nodes": 215429
+  },
+  "cpuBufferSizes": {
+    "body-vb": 5881216,
+    "body-ib": 4107024,
+    "wheel-vb": 265024,
+    "wheel-ib": 193824,
+    "rt-car-tris": 21904128,
+    "rt-car-nodes": 6893728
+  }
+}

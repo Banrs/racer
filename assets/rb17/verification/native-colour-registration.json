@@ -1,0 +1,149 @@
+{
+  "sourceGLBSHA256": "36bbb6623c9a78a6cf80443e8fd278701d4e06b6ebe0c2705f8659b0e82f944e",
+  "views": {
+    "hero": {
+      "region": [
+        4489,
+        3952,
+        192,
+        128
+      ],
+      "difference": {
+        "Denoising Albedo": {
+          "median": 0.0,
+          "p90": 0.0013427734375
+        },
+        "Denoising Normal": {
+          "median": 7.677078247070312e-05,
+          "p90": 0.0860317200422287
+        }
+      }
+    },
+    "profile": {
+      "region": [
+        6883,
+        4487,
+        192,
+        128
+      ],
+      "difference": {
+        "Denoising Albedo": {
+          "median": 0.0,
+          "p90": 0.0
+        },
+        "Denoising Normal": {
+          "median": 1.6942620277404785e-05,
+          "p90": 4.112720489501953e-05
+        }
+      }
+    },
+    "rear": {
+      "region": [
+        8064,
+        3485,
+        192,
+        128
+      ],
+      "difference": {
+        "Denoising Albedo": {
+          "median": 6.103515625e-05,
+          "p90": 0.00030517578125
+        },
+        "Denoising Normal": {
+          "median": 0.00014418363571166992,
+          "p90": 0.0007518380880355835
+        }
+      }
+    },
+    "rearRight": {
+      "region": [
+        5280,
+        2010,
+        192,
+        128
+      ],
+      "difference": {
+        "Denoising Albedo": {
+          "median": 0.006591796875,
+          "p90": 0.038330078125
+        },
+        "Denoising Normal": {
+          "median": 0.022642843425273895,
+          "p90": 0.0857473835349083
+        }
+      }
+    },
+    "top": {
+      "region": [
+        2994,
+        4155,
+        192,
+        128
+      ],
+      "difference": {
+        "Denoising Albedo": {
+          "median": 9.1552734375e-05,
+          "p90": 0.000244140625
+        },
+        "Denoising Normal": {
+          "median": 0.0009788705501705408,
+          "p90": 0.004217124078422785
+        }
+      }
+    },
+    "detail": {
+      "region": [
+        10959,
+        4661,
+        192,
+        128
+      ],
+      "difference": {
+        "Denoising Albedo": {
+          "median": 0.0,
+          "p90": 0.0244140625
+        },
+        "Denoising Normal": {
+          "median": 3.409385681152344e-05,
+          "p90": 0.04721449315547943
+        }
+      }
+    },
+    "front": {
+      "region": [
+        1863,
+        4203,
+        192,
+        128
+      ],
+      "difference": {
+        "Denoising Albedo": {
+          "median": 3.0517578125e-05,
+          "p90": 0.00634765625
+        },
+        "Denoising Normal": {
+          "median": 0.00027114152908325195,
+          "p90": 0.019219515845179558
+        }
+      }
+    },
+    "tail": {
+      "region": [
+        3079,
+        3129,
+        192,
+        128
+      ],
+      "difference": {
+        "Denoising Albedo": {
+          "median": 0.00010395050048828125,
+          "p90": 0.00079345703125
+        },
+        "Denoising Normal": {
+          "median": 0.0006474703550338745,
+          "p90": 0.0028328211046755314
+        }
+      }
+    }
+  }
+}

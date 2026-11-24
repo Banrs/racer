@@ -1,0 +1,18 @@
+{
+  "sha256": "36bbb6623c9a78a6cf80443e8fd278701d4e06b6ebe0c2705f8659b0e82f944e",
+  "triangles": 406860,
+  "vertices": 249059,
+  "wheelbaseMetres": 3.15,
+  "nominalBeadSeatMM": 457.2,
+  "modelDimensionsMetres": {
+    "length": 5.0191507,
+    "width": 2.0406263,
+    "height": 1.0852988
+  },
+  "instancedMeshNodes": 266,
+  "materials": 47,
+  "packedTextures": 11,
+  "nativeTriangles": 406860,
+  "nativeVertices": 216916,
+  "zeroAreaTriangles": 0
+}

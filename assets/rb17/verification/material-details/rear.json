@@ -1,0 +1,49 @@
+{
+  "sourceGLBSHA256": "36bbb6623c9a78a6cf80443e8fd278701d4e06b6ebe0c2705f8659b0e82f944e",
+  "camera": {
+    "plate": 6,
+    "eye": [
+      9.174539889048551,
+      -3.9074511322833816,
+      0.6658190324512259
+    ],
+    "target": [
+      4.651984057409256,
+      -1.77695050821784,
+      0.5794718231058469
+    ],
+    "up": [
+      -0.01513006028089232,
+      0.00840541059515677,
+      0.999850203954884
+    ],
+    "lens": [
+      3543.4770353903864,
+      800.0,
+      450.0
+    ],
+    "originalPixels": [
+      11860,
+      6671
+    ],
+    "inspectionCentre": [
+      0.688,
+      0.532
+    ]
+  },
+  "originalPixels": [
+    11860,
+    6671
+  ],
+  "nativeRegion": [
+    7648,
+    3229,
+    1024,
+    640
+  ],
+  "padding": 24,
+  "samples": 64,
+  "lightingAndSampling": "9a21e57d309e1d8b7235e250eb5e6f09995262f950c947b6633fb270e8b9ec61",
+  "exrSHA256": "f80bd53dd8fe594dbf46604633d8d23fcc0b914ff25c1d9f73e033aa1aa9f4c7",
+  "pngSHA256": "50cda0b1bab4f6333fcec48b54a4dd75f1ddfa97248bacbcddfa90a42745f3c6"
+}

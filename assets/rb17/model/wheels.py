@@ -514,7 +514,10 @@ def _assembly(front, radius, width, hub_y, rotor, rotor_y, materials, collection
     liner = [(bead+.011,-.830*half,.991), (flange+.032,-.914*half,.992),
              (radius-.015,-.692*half,.993),(radius-.015,.692*half,.996),
              (flange+.032,.914*half,.997),(bead+.011,.830*half,.999)]
-    _revolve('Michelin competition slick',skin+liner,[88]*len(skin)+[44]*len(liner),materials['rubber'],collection,
+    # The outer casing retains its full circumference. The sealed liner
+    # has denser rings near the beads and a coarser inner crown.
+    liner_counts=[32,16,16,16,16,32]
+    _revolve('Michelin competition slick',skin+liner,[88]*len(skin)+liner_counts,materials['rubber'],collection,
              load_radius=radius)
 
     # Two parallel bead lands, 11.8 mm wide on each side, a drop centre for tyre
@@ -527,7 +530,9 @@ def _assembly(front, radius, width, hub_y, rotor, rotor_y, materials, collection
                       (flange,-.962*half),(flange-.0014,-.977*half),
                       (.2090*spoke_scale,-.395*half),
                       (.2090*spoke_scale,.395*half),(.2215*spoke_scale,.699*half)]
-    rim_counts=[68]*6+[34]*6+[68]*2+[34]*3
+    # Keep the bead seats circular and fully checked around both lands.
+    # Only the drop centre between them uses the coarser buried rings.
+    rim_counts=[68]*6+[34,34,16,16,34,34]+[68]*2+[34,34,28]
     _rolled_ring('Wheel barrel and polished bead',barrel_profile,rim_counts,materials['barrel'],collection)
     _wheel_center(bead,hub_y,rim_y,materials['carbon'],collection)
 
@@ -537,7 +542,7 @@ def _assembly(front, radius, width, hub_y, rotor, rotor_y, materials, collection
                    (.0684,hub_y-.0130),(.0701,hub_y-.0014),(.0727,hub_y+.0003),
                    (.0755,hub_y-.0005),(.0786,hub_y-.010),
                    (.0770,hub_y-.0285),(.065,hub_y-.038),(.0380,hub_y-.038)]
-    _rolled_ring('Deep carbon mounting cup',hub_profile,34,materials['barrel'],collection)
+    _rolled_ring('Deep carbon mounting cup',hub_profile,[28,28,34,34,34,34,34,24,22,22],materials['barrel'],collection)
     ring_y=hub_y+.003
     _rolled_ring('Centre lock shoulder',[(.0305,ring_y+.0005),(.0552,ring_y-.001),
                  (.0562,ring_y-.0027),(.0555,hub_y-.010),
@@ -555,7 +560,7 @@ def _assembly(front, radius, width, hub_y, rotor, rotor_y, materials, collection
     _rolled_ring('Brake bell',[(.177*rotor,hub_y-.039),(.219*rotor,hub_y-.038),
                  (.244*rotor,rotor_y+.016),(.552*rotor,rotor_y+.013),(.610*rotor,rotor_y+.010),
                  (.610*rotor,rotor_y+.006),(.537*rotor,rotor_y+.007),(.182*rotor,rotor_y+.007)],
-                 36,materials['barrel'],collection)
+                 [22,22,24,34,36,36,26,22],materials['barrel'],collection)
     bobbins, bobbin_faces = [], []
     for n in range(10):
         angle = TAU*n/10+.18

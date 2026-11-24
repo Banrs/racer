@@ -3,7 +3,8 @@
 Reference-derived dimensions. Change the package and recheck orthographic views
 before adjusting secondary panels, lights or material passes.
 """
-NOSE, TAIL = -2.515, 2.50
+PAINTED_NOSE_STATION = -2.601
+NOSE, TAIL = -2.635, 2.50
 WHEELBASE = 3.15  # User-supplied datum, axle center to axle center.
 AXLE_MIDPOINT = 0.0
 FRONT_AXLE, REAR_AXLE = AXLE_MIDPOINT - WHEELBASE/2, AXLE_MIDPOINT + WHEELBASE/2

@@ -1,0 +1,11 @@
+{
+  "sourceGLBSHA256": "a61e5833a2518b9c054ef265d18253032d7caf5e953fb245a2bf101b0c53d21c",
+  "independentRebuildSHA256": "bcf17c792637c5d784153a90ef563570a3d4bda7c511df3fbf58d38063de21c5",
+  "allSceneNodesMaterialsAndAccessorDeclarationsIdentical": true,
+  "allTexturePayloadsByteIdentical": true,
+  "allExpandedTriangleCornerAttributesByteIdentical": true,
+  "expandedAttributeSHA256": "22572f045623e94b4bbfb5cf0f13b6cec8e40b5e9a3f54dced2c23e2dfe2d254",
+  "uniqueMeshPrimitiveCount": 270,
+  "uniqueMeshTriangleCornersCompared": 1132236,
+  "primitivesWithEquivalentVertexRenumbering": 5
+}

@@ -1,0 +1,178 @@
+{
+  "sourceGLBSHA256": "a61e5833a2518b9c054ef265d18253032d7caf5e953fb245a2bf101b0c53d21c",
+  "pieces": {
+    "Sidepod \u2022 formed louvres and bifurcated housing L": {
+      "cage": {
+        "faces": 850,
+        "quads": 850,
+        "boundaryEdges": 260,
+        "looseVertices": 0,
+        "inconsistentSharedEdges": 0,
+        "edgesWithExcessFaces": 0,
+        "selfIntersections": 0
+      },
+      "subdivisionSurface": {
+        "faces": 13600,
+        "quads": 13600,
+        "boundaryEdges": 1040,
+        "looseVertices": 0,
+        "inconsistentSharedEdges": 0,
+        "edgesWithExcessFaces": 0,
+        "selfIntersections": 0
+      }
+    },
+    "Sidepod aperture laminate returns L": {
+      "cage": {
+        "faces": 1944,
+        "quads": 1944,
+        "boundaryEdges": 1046,
+        "looseVertices": 0,
+        "inconsistentSharedEdges": 0,
+        "edgesWithExcessFaces": 0,
+        "selfIntersections": 0
+      },
+      "subdivisionSurface": {
+        "faces": 1944,
+        "quads": 1944,
+        "boundaryEdges": 1046,
+        "looseVertices": 0,
+        "inconsistentSharedEdges": 0,
+        "edgesWithExcessFaces": 0,
+        "selfIntersections": 0
+      }
+    },
+    "Inner carbon duct laminate L": {
+      "cage": {
+        "faces": 147,
+        "quads": 147,
+        "boundaryEdges": 56,
+        "looseVertices": 0,
+        "inconsistentSharedEdges": 0,
+        "edgesWithExcessFaces": 0,
+        "selfIntersections": 0
+      },
+      "subdivisionSurface": {
+        "faces": 588,
+        "quads": 588,
+        "boundaryEdges": 112,
+        "looseVertices": 0,
+        "inconsistentSharedEdges": 0,
+        "edgesWithExcessFaces": 0,
+        "selfIntersections": 0
+      }
+    },
+    "Sidepod \u2022 formed louvres and bifurcated housing R": {
+      "cage": {
+        "faces": 850,
+        "quads": 850,
+        "boundaryEdges": 260,
+        "looseVertices": 0,
+        "inconsistentSharedEdges": 0,
+        "edgesWithExcessFaces": 0,
+        "selfIntersections": 0
+      },
+      "subdivisionSurface": {
+        "faces": 13600,
+        "quads": 13600,
+        "boundaryEdges": 1040,
+        "looseVertices": 0,
+        "inconsistentSharedEdges": 0,
+        "edgesWithExcessFaces": 0,
+        "selfIntersections": 0
+      }
+    },
+    "Sidepod aperture laminate returns R": {
+      "cage": {
+        "faces": 1944,
+        "quads": 1944,
+        "boundaryEdges": 1046,
+        "looseVertices": 0,
+        "inconsistentSharedEdges": 0,
+        "edgesWithExcessFaces": 0,
+        "selfIntersections": 0
+      },
+      "subdivisionSurface": {
+        "faces": 1944,
+        "quads": 1944,
+        "boundaryEdges": 1046,
+        "looseVertices": 0,
+        "inconsistentSharedEdges": 0,
+        "edgesWithExcessFaces": 0,
+        "selfIntersections": 0
+      }
+    },
+    "Inner carbon duct laminate R": {
+      "cage": {
+        "faces": 147,
+        "quads": 147,
+        "boundaryEdges": 56,
+        "looseVertices": 0,
+        "inconsistentSharedEdges": 0,
+        "edgesWithExcessFaces": 0,
+        "selfIntersections": 0
+      },
+      "subdivisionSurface": {
+        "faces": 588,
+        "quads": 588,
+        "boundaryEdges": 112,
+        "looseVertices": 0,
+        "inconsistentSharedEdges": 0,
+        "edgesWithExcessFaces": 0,
+        "selfIntersections": 0
+      }
+    }
+  },
+  "internalCrossings": {
+    "Sidepod \u2022 formed louvres and bifurcated housing L / Sidepod aperture laminate returns L": {
+      "count": 0,
+      "bounds": []
+    },
+    "Sidepod \u2022 formed louvres and bifurcated housing L / Inner carbon duct laminate L": {
+      "count": 0,
+      "bounds": []
+    },
+    "Sidepod aperture laminate returns L / Inner carbon duct laminate L": {
+      "count": 0,
+      "bounds": []
+    },
+    "Sidepod \u2022 formed louvres and bifurcated housing R / Sidepod aperture laminate returns R": {
+      "count": 0,
+      "bounds": []
+    },
+    "Sidepod \u2022 formed louvres and bifurcated housing R / Inner carbon duct laminate R": {
+      "count": 0,
+      "bounds": []
+    },
+    "Sidepod aperture laminate returns R / Inner carbon duct laminate R": {
+      "count": 0,
+      "bounds": []
+    }
+  },
+  "clamshellInterfaces": {
+    "Sidepod \u2022 formed louvres and bifurcated housing L": {
+      "count": 0,
+      "bounds": []
+    },
+    "Sidepod aperture laminate returns L": {
+      "count": 0,
+      "bounds": []
+    },
+    "Inner carbon duct laminate L": {
+      "count": 0,
+      "bounds": []
+    },
+    "Sidepod \u2022 formed louvres and bifurcated housing R": {
+      "count": 0,
+      "bounds": []
+    },
+    "Sidepod aperture laminate returns R": {
+      "count": 0,
+      "bounds": []
+    },
+    "Inner carbon duct laminate R": {
+      "count": 0,
+      "bounds": []
+    }
+  },
+  "failures": []
+}

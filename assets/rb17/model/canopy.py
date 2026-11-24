@@ -10,7 +10,7 @@ import math
 from collections import defaultdict
 import bpy
 from mathutils import Vector
-from cockpit_package import canopy_join, interpolation
+from cockpit_package import canopy_join, interpolation, PLINTH_TIP, PLINTH_SHOULDER, PLINTH_RADIUS_Y, PLINTH_TAPER
 
 PI = math.pi
 
@@ -313,7 +313,7 @@ def palette():
 # window loads along the coaming. The tail falls away into the exhaust well.
 CROWN = interpolation(
     [
-        (-1.86, 0.580),
+        (PLINTH_TIP, 0.581),
         (-1.77, 0.589),
         (-1.56, 0.613),
         (-1.37, 0.679),
@@ -507,7 +507,7 @@ SVAL = [-s for s in ABS_S[:0:-1]] + list(ABS_S)
 def row_layout():
     rows = []
     add = lambda kind, fn: rows.append((kind, fn))
-    for x in [-1.857, -1.849, -1.831, -1.792, -1.72]:
+    for x in [PLINTH_SHOULDER, -1.792, -1.72]:
         add("carbon", lambda s, x=x: x)
     for f in [0.32, 0.71, 1.0]:
         add("carbon", lambda s, f=f: -1.72 + (screen_front(s) + 1.72) * f)
@@ -580,7 +580,7 @@ def cabin_cassette(coll, m):
             n = normal(x, sy)
             p.z -= 0.0029 * smooth((abs(s) - 0.98) / 0.02)
             p.y += math.copysign(
-                0.0018 * smooth((abs(s) - 0.985) / 0.015) * smooth((x + 1.86) / 0.025), s
+                0.0018 * smooth((abs(s) - 0.985) / 0.015) * smooth((x-PLINTH_TIP) / 0.025), s
             )
             pos.append(p)
             uv.append(uvskin(x, sy))
@@ -607,6 +607,32 @@ def cabin_cassette(coll, m):
                 owner = "door shell L" if u < 0 else "door shell R"
             k = i * total + j
             regions[owner].append(((k, k + total, k + total + 1, k + 1), material))
+
+    # A half-disc laid out as an ordinary quad grid. Its three free sides
+    # follow the same round die as the silver clamshell. The straight aft edge
+    # is welded into the existing cassette. No triangles converge at the nose.
+    rows_to_join = []
+    for longitudinal in (-1., -.75, -.40):
+        row = []
+        for j in range(total):
+            lateral = pos[j].y / (canopy_join(PLINTH_SHOULDER)[0] + .0018)
+            u = longitudinal * math.sqrt(1.-.5*lateral*lateral)
+            v = lateral * math.sqrt(1.-.5*longitudinal*longitudinal)
+            x = PLINTH_SHOULDER + (PLINTH_SHOULDER-PLINTH_TIP)*u
+            # A widening ellipse carries the designed .175 tangent into the
+            # straight section. The fraction stays finite at the centre pole.
+            circle_breadth = math.sqrt(max(0.,1.-u*u))
+            fraction = v/circle_breadth if circle_breadth>1e-8 else 0.
+            half,height = canopy_join(x)
+            p = skin_y(x,half*fraction)
+            p.z -= .0029*smooth((abs(fraction)-.98)/.02)
+            p.y += math.copysign(.0018*smooth((abs(fraction)-.985)/.015)*smooth((x-PLINTH_TIP)/.025),fraction)
+            row.append(len(pos));pos.append(p);ns.append(face_normal(x,p.y));uv.append((p.x/.033,p.y*1.22/.033))
+        rows_to_join.append(row)
+    rows_to_join.append(list(range(total)))
+    for fore,aft in zip(rows_to_join,rows_to_join[1:]):
+        for j in range(total-1):
+            regions['frame'].append(((fore[j],aft[j],aft[j+1],fore[j+1]),0))
 
     def patches(owner):
         entries = regions[owner]
@@ -695,14 +721,6 @@ def cabin_cassette(coll, m):
 
     for key in ["frame", "door shell L", "door shell R", "windscreen", "window L", "window R"]:
         patches(key)
-    # The cowl closes on its centreline, forward of the first finite-width section.
-    tip = skin(-1.86, 0)
-    v = [tuple(tip)]
-    v.extend(tuple(pos[k]) for k in range(total))
-    nf = [(0, j + 1, j + 2) for j in range(total - 1)]
-    _mesh(
-        coll, "Cowl • closed leading return", v, nf, [m["carbon"]], 0, uv=[uvskin(-1.86, 0), *uv[:total]]
-    )
 
 
 ROOF_TOP = interpolation(

@@ -13,6 +13,8 @@ import numpy as np
 from mathutils import Vector
 
 from sidepod import underside_height
+from forebody_stations import installed_point
+from package import FRONT_AXLE, FRONT_RADIUS
 
 
 def _twill_maps():
@@ -202,11 +204,14 @@ def _shell(col, name, parts, mat, level, toe_joint=None, slots=(), fences=()):
             for i,j in boundary:
                 p=vertices[i*k+j];q=_CHORD[j]
                 centre_y=(vertices[strip*k+j].y+vertices[(strip+1)*k+j].y)*.5
-                rise=_at(((.018,.004),(.085,.012),(.255,.063),(.55,.146),
-                          (.84,.154),(.976,.152),(1.,.151)),q)[1]
+                rise=_at(((.018,.003),(.085,.010),(.255,.055),(.55,.155),
+                          (.84,.164),(.976,.164),(1.,.164)),q)[1]
                 y=centre_y+(p.y-centre_y)*width_ratio
                 current.append(len(vertices))
-                vertices.append(Vector((p.x+.014*h*(1.-q),y,p.z+h*rise)))
+                # Sweep the rear seam forward into the tyre opening as it
+                # rises. The returned crest and the root keep their own radii.
+                rake=.057*h*(1.9-.9*h)*q*q
+                vertices.append(Vector((p.x+.014*h*(1.-q)-rake,y,p.z+h*rise)))
             for j,a in enumerate(previous):
                 n=(j+1)%len(current)
                 add_face((a,previous[n],current[n],current[j]))
@@ -298,6 +303,9 @@ def _moving(obj, kind, pivot):
 
 
 def _front(col,carbon,satin,metal):
+    # The outside fence clears the painted wheel cheek over its full chord.
+    # Its seat and the outer mounting ferrule use the same transverse datum.
+    fence_offset=.018
     # One moulded mainplane. Both leading-edge gulls descend to the outside
     # sill. Each toe rolls under a narrow fence moulded into the upper skin.
     # Each station gives span, fore X/Z, chord, aft span/Z, gauge and camber.
@@ -328,10 +336,25 @@ def _front(col,carbon,satin,metal):
     def get(rows):
         return [_section((x,y,z-mount_drop),(x+c,y1,z1-mount_drop),t,b,
                          .12*_smooth(.90,1.,y)) for y,x,z,c,y1,z1,t,b in rows]
-    rails=_whole(_rings(get(main)));mid=len(main)-1
+    # The nose shoe locates the inboard foil. Outside the gull, the trailing
+    # tool is located by the wheel spindle. Construct the full wing in those
+    # installed coordinates before cutting the uprights into its laminate.
+    sections=[]
+    for leading,trailing,thickness,camber,bend in get(main):
+        leading=installed_point(leading)
+        trailing=installed_point(trailing)
+        blend=_smooth(.735,.958,trailing.y)
+        heel=FRONT_AXLE-FRONT_RADIUS+.025-.009*_smooth(.979,1.004,trailing.y)
+        trailing.x=_mix(trailing.x,heel,blend)
+        leading.y+=fence_offset*_smooth(.760,.957,leading.y)
+        trailing.y+=fence_offset*_smooth(.760,.957,trailing.y)
+        sections.append((leading,trailing,thickness,camber,bend))
+    rails=_whole(_rings(sections));mid=len(main)-1
     foot=next(i for i,r in enumerate(main) if r[0]==.957)
-    _shell(col,'Front | gull mainplane, rolled toes and integral wheel fences',[rails],carbon,1,
-           fences=(mid+foot,mid-foot-1))
+    mainplane=_shell(col,'Front | gull mainplane, rolled toes and integral wheel fences',[rails],carbon,1,
+                     fences=(mid+foot,mid-foot-1))
+    mainplane['rb17OnInstalledMould']=True
+    mainplane['rb17WheelClearance']=True
     flap=[
         (0,-2.278,.105,.160,0,.147,.020,.003),
         (.14,-2.277,.105,.160,.14,.147,.020,.003),
@@ -371,13 +394,14 @@ def _front(col,carbon,satin,metal):
                 (.911,-2.033,.0064,.0076),(.919,-2.035,.0048,.0046),
                 (.931,-2.032,.0044,.0044),(.952,-2.023,.0044,.0044),
                 (.968,-2.016,.0044,.0044)):
+            y+=fence_offset*_smooth(.899,.959,y)
             angles=(.04,.28,.66,1.09,1.57,2.05,2.49,2.87,pi-.04)
             high=[Vector((x+rx*cos(a),y,.172+rz*sin(a))) for a in angles]
             low=[Vector((x+rx*cos(a),y,.172-rz*sin(a))) for a in angles]
             stay.append(high+low[::-1])
         _laminate(col,lab+' | front fence stay',_mirror(stay,side),satin,0)
-        _round_pin(col,lab+' | front fence mounting ferrule',(-2.017,side*.960,.172),
-                   (-2.014,side*.972,.172),.0072,satin)
+        _round_pin(col,lab+' | front fence mounting ferrule',(-2.017,side*(.960+fence_offset),.172),
+                   (-2.014,side*(.972+fence_offset),.172),.0072,satin)
         # Little slot-setting dogs sit in the overlap of the two gull foils.
         rows=[((x, .614,z-mount_drop),(x+.028,.614,z+.0015-mount_drop),g) for x,z,g in (
             (-2.245,.147,.010),(-2.243,.152,.009),(-2.230,.166,.006),

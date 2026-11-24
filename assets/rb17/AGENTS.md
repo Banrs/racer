@@ -19,3 +19,11 @@ Use the publisher’s full-size files for judgement of the front lip, sidepod an
 The native inspection renderer and the studio renderer must import the same released GLB. Keep 4K studio images, all source-sized surface renders, the orbit model, the original cage and the in-game adapter on the same revision.
 
 Check revisions to the service bonnet against the structural nose box and the wiper plinth. Run `model/check_forebody.py` on the exported GLB before reviewing the finish. Keep the photographic camera survey independent of the NURBS control net.
+
+Start this revision’s front package in `model/package.py` and `model/forebody_stations.py`. The preserved 3D tooling coordinates are installed on the revised NURBS mould before subdivision. Read the study README for the three registered forebody views.
+
+The upper nose crown and rolled lower surface share the same transverse station. Inspect silhouette height and section thickness on both profile and front three-quarter films when changing `model/nose_section.py`. Recheck placement of the separate etched wordmark on the nose medallion.
+
+For sidepod edits, run `model/check_sidepod.py` on the rebuilt editable master before inspecting the finish. Check the complete inner duct, both laminate returns and both clamshell interfaces. In the Site, the sidepod inspection centres come from `model/sidepod-focus.json`.
+
+The front wheel opening is trimmed in installed spindle coordinates. Preserve the full transverse section from the NURBS crown into the rolled return when changing the body. Check both the splitter and paint for contact after altering the outboard chord, fence rake or wheel offset. Keep the complete mounted wing closed and check its two stays. Use `model/wheelhouse-focus.json` for the native-detail exposures.

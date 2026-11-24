@@ -1,4 +1,4 @@
-/** Remove redundant tangent seams on isotropic, untextured materials. */
+/** Omit unused texture coordinates and tangent frames from the runtime mesh. */
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import { readFile, writeFile } from 'node:fs/promises';
@@ -33,13 +33,18 @@ let removed = 0;
 for (const mesh of root.listMeshes()) {
   for (const primitive of mesh.listPrimitives()) {
     const material = primitive.getMaterial();
-    if (!material || !primitive.getAttribute('TANGENT') || !primitive.getIndices() ||
-        primitive.listTargets().length || primitive.listExtensions().length ||
-        material.getExtension('KHR_materials_anisotropy') || listTextureInfoByMaterial(material).length) continue;
-    const keep = primitive.listSemantics().filter(semantic => semantic !== 'TANGENT');
+    if (!material || !primitive.getIndices() || primitive.listTargets().length ||
+        primitive.listExtensions().length || material.getExtension('KHR_materials_anisotropy')) continue;
+    const untextured = listTextureInfoByMaterial(material).length === 0;
+    const tangentSpace = material.getNormalTexture() ||
+      material.getExtension('KHR_materials_clearcoat')?.getClearcoatNormalTexture();
+    const unused = primitive.listSemantics().filter(semantic =>
+      (semantic === 'TANGENT' && !tangentSpace) || (untextured && semantic.startsWith('TEXCOORD_')));
+    if (unused.length === 0) continue;
+    const keep = primitive.listSemantics().filter(semantic => !unused.includes(semantic));
     const before = cornerSignature(primitive, keep);
     const count = primitive.getAttribute('POSITION').getCount();
-    primitive.setAttribute('TANGENT', null);
+    for (const semantic of unused) primitive.setAttribute(semantic, null);
     weldPrimitive(primitive);
     assert.equal(cornerSignature(primitive, keep), before, mesh.getName());
     removed += count - primitive.getAttribute('POSITION').getCount();
@@ -49,4 +54,4 @@ for (const accessor of root.listAccessors()) {
   if (accessor.listParents().every(parent => parent === root)) accessor.dispose();
 }
 await writeFile(output, await io.writeBinary(document));
-console.log(`Reindexed untextured materials. Removed ${removed} redundant vertex records in the shared meshes.`);
+console.log(`Reindexed unused texture seams. Removed ${removed} redundant vertex records in the shared meshes.`);

@@ -1,0 +1,39 @@
+{
+  "sourceGLBSHA256": "a61e5833a2518b9c054ef265d18253032d7caf5e953fb245a2bf101b0c53d21c",
+  "intersectingPolygons": 0,
+  "sides": {
+    "L": {
+      "samples": 665,
+      "smallestVertexOrFaceCentreClearanceMM": 5.700591020286083,
+      "positionsMetres": [
+        [
+          -1.9588046073913574,
+          -0.9764880537986755,
+          0.2413148581981659
+        ],
+        [
+          -1.9600735902786255,
+          -0.9820228219032288,
+          0.24081210792064667
+        ]
+      ]
+    },
+    "R": {
+      "samples": 665,
+      "smallestVertexOrFaceCentreClearanceMM": 5.7005565613508224,
+      "positionsMetres": [
+        [
+          -1.958804965019226,
+          0.9764880537986755,
+          0.2413148730993271
+        ],
+        [
+          -1.9600738286972046,
+          0.9820228219032288,
+          0.24081221222877502
+        ]
+      ]
+    }
+  },
+  "method": "Exact BVH intersection of the evaluated mainplane and clamshell, followed by bidirectional vertex and face-centre distances to the opposite triangles in the wheel-fence region."
+}

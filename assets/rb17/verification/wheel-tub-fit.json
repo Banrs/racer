@@ -1,0 +1,50 @@
+{
+  "L | formed carbon front wheel tub": {
+    "crossings": {},
+    "regions": {},
+    "integrity": {
+      "cage": {
+        "faces": 592,
+        "quads": 592,
+        "boundaryEdges": 0,
+        "looseVertices": 0,
+        "inconsistentSharedEdges": 0,
+        "edgesWithExcessFaces": 0,
+        "selfIntersections": 0
+      },
+      "subdivisionSurface": {
+        "faces": 592,
+        "quads": 592,
+        "boundaryEdges": 0,
+        "looseVertices": 0,
+        "inconsistentSharedEdges": 0,
+        "edgesWithExcessFaces": 0,
+        "selfIntersections": 0
+      }
+    }
+  },
+  "R | formed carbon front wheel tub": {
+    "crossings": {},
+    "regions": {},
+    "integrity": {
+      "cage": {
+        "faces": 592,
+        "quads": 592,
+        "boundaryEdges": 0,
+        "looseVertices": 0,
+        "inconsistentSharedEdges": 0,
+        "edgesWithExcessFaces": 0,
+        "selfIntersections": 0
+      },
+      "subdivisionSurface": {
+        "faces": 592,
+        "quads": 592,
+        "boundaryEdges": 0,
+        "looseVertices": 0,
+        "inconsistentSharedEdges": 0,
+        "edgesWithExcessFaces": 0,
+        "selfIntersections": 0
+      }
+    }
+  }
+}

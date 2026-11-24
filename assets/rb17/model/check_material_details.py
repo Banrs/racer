@@ -8,7 +8,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 from film_record import digest
 
 
-def render_checks(asset, output, names):
+def render_checks(asset, output, names, focus=None, samples=64):
     import bpy
     import studio
 
@@ -19,8 +19,8 @@ def render_checks(asset, output, names):
     scene.render.image_settings.file_format = 'OPEN_EXR_MULTILAYER'
     scene.render.image_settings.color_depth = '16'
     scene.view_layers[0].cycles.denoising_store_passes = True
-    scene.cycles.samples = 64
-    scene.cycles.use_adaptive_sampling = True
+    scene.cycles.samples = samples
+    scene.cycles.use_adaptive_sampling = samples <= 64
     scene.cycles.adaptive_threshold = .038
     scene.cycles.adaptive_min_samples = 6
     scene.cycles.filter_width = 1
@@ -31,13 +31,13 @@ def render_checks(asset, output, names):
     for name in names:
         rig = studio.CAMERAS['views'][name]
         w, h = rig['originalPixels']
-        u, v = rig['inspectionCentre']
+        u, v = focus[name] if focus is not None else rig['inspectionCentre']
         # Include the attachment shoulder just above the default splitter focus.
         x, y = round(w*u)-96, round(h*v)-64 - (105 if name == 'front' else 0)
         width, height = 192,128
         output_file = output/(name+'.exr')
         receipt = output/(name+'.json')
-        data = {'sourceGLBSHA256':checksum, 'camera':rig, 'region':[x,y,width,height]}
+        data = {'sourceGLBSHA256':checksum, 'camera':rig, 'region':[x,y,width,height], 'samples':samples}
         if receipt.exists() and output_file.exists():
             saved = json.loads(receipt.read_text())
             if saved == dict(data, exrSHA256=digest(output_file)):
@@ -104,12 +104,15 @@ if __name__ == '__main__':
     render.add_argument('asset',type=Path)
     render.add_argument('checks',type=Path)
     render.add_argument('views',nargs='+')
+    render.add_argument('--focus',type=Path,help='Normalized inspection centres used for this set of details')
+    render.add_argument('--samples',type=int,default=64,help='Ray samples for the independent registration image')
     check = sub.add_parser('compare')
     check.add_argument('films',type=Path)
     check.add_argument('checks',type=Path)
     check.add_argument('output',type=Path)
     args = parser.parse_args(sys.argv[sys.argv.index('--')+1:] if '--' in sys.argv else None)
     if args.action == 'render':
-        render_checks(args.asset.resolve(),args.checks.resolve(),args.views)
+        render_checks(args.asset.resolve(),args.checks.resolve(),args.views,
+                      json.loads(args.focus.read_text()) if args.focus else None,args.samples)
     else:
         compare(args.films,args.checks,args.output)

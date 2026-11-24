@@ -1,0 +1,29 @@
+{
+  "sourceGLBSHA256": "a61e5833a2518b9c054ef265d18253032d7caf5e953fb245a2bf101b0c53d21c",
+  "sourcePhotographSHA256": "45dde25fc54324e757ffff63e6d02e1273452d9ebfe2b833527f20b4b42c6809",
+  "sourcePixels": [
+    13712,
+    7713
+  ],
+  "meaning": "Native photographic elevation, carbon fence crest only. Compare the corresponding projected top boundary of the actual evaluated near-side wing with photograph 004.",
+  "photographicWindow": [
+    1490,
+    4510,
+    2300,
+    5000
+  ],
+  "edgeReadings": {
+    "previous": {
+      "nativeColumns": 336,
+      "medianAbsoluteNativePixels": 176.35137009688515,
+      "p90AbsoluteNativePixels": 418.1438278921305,
+      "medianSignedNativePixels": -83.2922948830892
+    },
+    "revised": {
+      "nativeColumns": 406,
+      "medianAbsoluteNativePixels": 25.202720920856336,
+      "p90AbsoluteNativePixels": 84.7894932993122,
+      "medianSignedNativePixels": -24.765252469183906
+    }
+  }
+}

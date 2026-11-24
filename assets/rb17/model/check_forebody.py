@@ -13,6 +13,8 @@ from mathutils.bvhtree import BVHTree
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from cockpit_package import JOIN_SECTIONS, canopy_join
 from exterior_details import service_centreline
+from forebody_stations import tooling_offset
+from coachwork_master import skin_at
 
 
 def surface(obj):
@@ -33,7 +35,8 @@ def inspect(source):
     shell, _, materials = surface(next(obj for obj in meshes if obj.name.startswith('Coachwork • faired')))
     tub, tub_centres, _ = surface(next(obj for obj in meshes if obj.name.startswith('Structure | nose box')))
     frame, _, _ = surface(next(obj for obj in meshes if obj.name.startswith('Cockpit • carbon frame')))
-    path = np.array(service_centreline())
+    path = np.array([(x + tooling_offset(float(x), float(y), skin_at(x, y).z), y)
+                     for x, y in service_centreline()])
     seam_x = path[:, 0]
     segment = np.diff(path, axis=0)
     length_squared = (segment * segment).sum(axis=1)

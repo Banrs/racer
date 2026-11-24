@@ -1,0 +1,11 @@
+{
+  "sourceGLBSHA256": "a61e5833a2518b9c054ef265d18253032d7caf5e953fb245a2bf101b0c53d21c",
+  "controlSections": 46,
+  "parentDegrees": [
+    3,
+    3
+  ],
+  "maximumInstalledControlDifferenceMetres": 1.1833858737375635e-07,
+  "editableSubdivisionObjects": 114,
+  "embeddedSourceFilesCompared": 43
+}

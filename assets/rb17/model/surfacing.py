@@ -1,13 +1,16 @@
 """Quad tooling and panel returns on the physical three-dimensional coachwork mould."""
 from bisect import bisect_right
+from nose_section import LEADING_SECTION,shoulder
 from functools import lru_cache
 from math import acos, cos, sin, pi
 from mathutils import Vector
 from coachwork_master import (point, outer_coedge, parameters_at, skin_at, _across,
                             U_MIN, U_MAX, LONGITUDINAL)
-from cockpit_package import interpolation
+from cockpit_package import interpolation, PLINTH_TIP, PLINTH_SHOULDER
 from package import FRONT_AXLE,REAR_AXLE,FRONT_RADIUS,REAR_RADIUS
 from exterior_details import lamp_outline, _service_loop_edges, lamp_brow_offset, SERVICE_SPAN_SAMPLES
+
+from forebody_stations import installed_point
 
 def ease(a,b,x):
     t=max(0.,min(1.,(x-a)/(b-a)))
@@ -111,7 +114,16 @@ def lamp_range():
 
 @lru_cache(maxsize=65536)
 def chart(s,v):
-    p=point(*routed(s,v))
+    u,t=routed(s,v)
+    # Trim the clamshell for the detachable formed cassette. The editable
+    # parent mould carries the common construction edge. This is a physical
+    # 2.1 mm reveal measured across that surface.
+    if v>.937 and -.923<s<1.110:
+        blend=ease(-.923,-.883,s)*(1-ease(1.070,1.110,s))*ease(.937,1.,v)
+        step=.0005
+        rate=(point(u,t)-point(u,t-step)).length/step
+        t-=blend*.0021/rate
+    p=point(u,t)
     if p.x < -1.87:p.z+=lamp_brow_offset(p.x,p.y)
     for lo,hi in SLOTS:
         if v>=V1 and lo<=s<=hi:
@@ -122,7 +134,7 @@ def chart(s,v):
 def boundaries():
     a,b=lamp_range()
     S={U_MIN,U_MIN+.005,L0-.004,L0,L1,L1+.004,U_MAX-.008,U_MAX,
-       SERVICE[0],SERVICE[1],-1.860,-.883,1.070,2.170,-2.035,-1.115,1.145,2.005}
+       SERVICE[0],SERVICE[1],PLINTH_TIP,-.883,1.070,2.170,-2.035,-1.115,1.145,2.005}
     S.update(v for v in LONGITUDINAL if v!=-2.308)
     S.update(p for rect in (FBOX,RBOX,SERVICE) for p in rect[:2])
     S.update(p for lo,hi in SLOTS for p in (lo,lo+.018,lo+.043,hi-.038,hi-.014,hi))
@@ -147,9 +159,11 @@ def in_rect(s,v,r):
     return r[0]<s<r[1] and r[2]<v<r[3]
 
 class Half:
-    def __init__(self,cage,sign):
-        self.cage=cage;self.sign=sign
+    def __init__(self,cage,sign,formed=False):
+        self.cage=cage;self.sign=sign;self.formed=formed
     def vert(self,p):
+        if not self.formed:
+            p=installed_point(p)
         return self.cage.vertex((p[0],p[1]*self.sign,p[2]))
     def face(self,a,b,c,d,mat=0):
         ids=[self.vert(p) for p in (a,b,c,d)]
@@ -314,9 +328,9 @@ def service_panel(h,xs,vs):
     # installation stations either side of this junction prevent Catmull–Clark
     # from rounding a free boundary into the solid paint ahead of the plinth.
     spine=[mix(left[0].x,right[0].x,f) for f in along]
-    tip=min(range(3,len(spine)-4),key=lambda i:abs(spine[i]+1.860))
-    guides={0:spine[0],tip-1:-1.880,tip:-1.860,tip+1:-1.857,tip+2:-1.849,
-            tip+3:-1.831,len(spine)-1:spine[-1]}
+    tip=min(range(3,len(spine)-4),key=lambda i:abs(spine[i]-PLINTH_TIP))
+    guides={0:spine[0],tip-1:PLINTH_TIP-.020,tip:PLINTH_TIP,tip+1:PLINTH_TIP+.006,tip+2:PLINTH_TIP+.016,
+            tip+3:PLINTH_SHOULDER,len(spine)-1:spine[-1]}
     stops=sorted(guides)
     parameters=[along[j] for j in stops]
     positions=[guides[j] for j in stops]
@@ -337,7 +351,7 @@ def service_panel(h,xs,vs):
         h.strip(last,row);last=row
 
 
-def nose_folds(v):
+def _hanging_cheek(v):
     p=chart(U_MIN,v);t=ease(.785,.889,p.y)
     # The hanging cheek has a convex outer face and an inturned heel. The
     # lower section carries the transverse stay above its moulded edge.
@@ -351,6 +365,17 @@ def nose_folds(v):
         out.append(p+Vector((dx*(1-.78*t),offset,-drop-.275*t*f**.79)))
     return out
 
+def nose_folds(v):
+    p=chart(U_MIN,v)
+    outside=_hanging_cheek(v)
+    # Keep the sculpted outer cheek, shoulder and fence attachments together.
+    # The central hem turns around a full elliptical leading section.
+    blend=shoulder(p.y)
+    rows=[]
+    for (dx,dz),cheek in zip(LEADING_SECTION,outside,strict=True):
+        rows.append(cheek.lerp(p+Vector((dx,0.,dz)),blend))
+    return rows
+
 EDGE_ROLL=((.003,-.001,0),(.008,-.0015,0),(.019,-.0006,1))
 
 def nose_roll(v):
@@ -359,50 +384,39 @@ def nose_roll(v):
     return [base+Vector((depth*cos(rotation),-depth*sin(rotation),drop))
             for depth,drop,_ in EDGE_ROLL]
 
-def arch_edge(s,rear):
-    axle=REAR_AXLE if rear else FRONT_AXLE
-    r=REAR_RADIUS if rear else FRONT_RADIUS
-    rx=.388 if rear else .379
+def rear_arch_edge(s):
+    axle,r,rx=REAR_AXLE,REAR_RADIUS,.388
     top=chart(s,1.)
     x=top.x
     if axle-rx<=x<=axle+rx:
         a=(x-axle)/rx
         return Vector((x,top.y-.003,r+(r+.009)*(max(0.,1-a*a))**.5))
-    if not rear and x<axle-rx:
-        tip=nose_folds(1.)[-1];start=chart(U_MIN,1.)
-        progress=(x-start.x)/(axle-rx-start.x)
-        y=mix(tip.y,top.y-.003,progress)
-        z=mix(tip.z,r,progress**3.4)
-        return Vector((mix(tip.x,axle-rx,progress),y,z))
-    if not rear:
-        curve=interpolation(((axle+rx,top.y-.003,r),(axle+rx+.020,.993,.254),
-                  (-1.090,.983,.259),(-.998,.974,.273),(-.960,.971,.320),
-                  (-.925,.959,.482),(-.905,.934,.565),(-.883,.895,.613)))
-        y,z=curve(x);return Vector((x,y,z))
     if x<axle-rx:
         t=(x-1.070)/(axle-rx-1.070)
         return Vector((x,mix(.936,top.y-.003,t),mix(.282,r,t**2.7)))
     start=axle+rx;end=chart(U_MAX,1.).x;t=(x-start)/(end-start)
     return Vector((mix(start,2.205,t),mix(top.y-.003,.876,t),mix(r,.296,ease(0,.42,t))))
+
+
 def body_sides(h,xs):
-    for rear,limits in ((False,(U_MIN,-.883)),(True,(1.070,U_MAX))):
-        h.cage.region=("Rear" if rear else "Front")+" arch"
-        us=[s for s in xs if limits[0]<=s<=limits[1]]
-        upper=[chart(s,1.) for s in us];lower=[arch_edge(s,rear) for s in us];last=upper
-        for f in (.05,.20,.49,.78,.946,1.):
-            row=[]
-            for s,a,b in zip(us,upper,lower):
-                if s==U_MIN:
-                    # Side of the nose coaming follows the same physical curl.
-                    p=nose_folds(1.)[(.05,.20,.49,.78,.946,1.).index(f)+1]
-                else:
-                    p=a.lerp(b,f);p.y+=min(.009,max(0.,(a.z-b.z)*.085))*sin(pi*f)
-                row.append(p)
-            h.strip(last,row);last=row
-        h.cage.region+=" return"
-        for depth,down,mat in EDGE_ROLL:
-            row=[p+Vector((0,-depth,down)) for p in lower]
-            h.strip(last,row,mat);last=row
+    from front_wheelhouse import form_wheelhouse
+    formed=Half(h.cage,h.sign,formed=True)
+    form_wheelhouse(formed,[s for s in xs if U_MIN<=s<=-.883],chart,nose_folds,nose_roll)
+    us=[s for s in xs if 1.070<=s<=U_MAX]
+    h.cage.region="Rear arch"
+    upper=[chart(s,1.) for s in us]
+    lower=[rear_arch_edge(s) for s in us]
+    last=upper
+    for f in (.05,.20,.49,.78,.946,1.):
+        row=[]
+        for a,b in zip(upper,lower):
+            p=a.lerp(b,f);p.y+=min(.009,max(0.,(a.z-b.z)*.085))*sin(pi*f)
+            row.append(p)
+        h.strip(last,row);last=row
+    h.cage.region="Rear arch return"
+    for depth,down,mat in EDGE_ROLL:
+        row=[p+Vector((0,-depth,down)) for p in lower]
+        h.strip(last,row,mat);last=row
 
 def fender_split(h,xs):
     for lo,hi in SLOTS:
@@ -470,6 +484,9 @@ def make_skin(coll,paint,inner,with_details=True):
         for d,side,drop in ((.004,.001,.003),(.018,.003,.016),(.043,.006,.033),(.079,.009,.052)):
             row=[p+Vector((-d,-side,-drop*(1+2.40*ease(.70,.94,p.y)))) for p in top]
             h.strip(list(reversed(last)),list(reversed(row)),0 if d<.04 else 1);last=row
+    from wheel_tub import make_front_tubs
+    make_front_tubs(coll,inner)
     obj=cage.object('Coachwork • faired silver clamshells, coamings and wheelhouses',[paint,inner,inner],coll,1)
     obj['rb17CoachworkCage']=True;obj['rb17WheelClearance']=True
+    obj['rb17OnInstalledMould']=True
     return obj

@@ -7,7 +7,7 @@ face of the same mould. No image coordinates enter this construction.
 """
 from bisect import bisect_right
 from functools import lru_cache
-from math import sin, pi
+from math import sin, cos, pi
 import bpy
 from mathutils import Vector
 from coachwork_master import outer_coedge, point as clamshell
@@ -16,40 +16,41 @@ FORE, AFT = -.883, 1.070
 # Longitudinal sections. Full breadth of the louvred mould, top of its outer
 # roll, keel height, radial distance from shoulder to sill tangent, in metres.
 SECTIONS = (
-    (FORE, .907,.623,.6128,.012),(-.786,.916,.629,.606,.021),
-    (-.691,.879,.627,.611,.032),(-.631,.843,.621,.599,.045),
-    (-.541,.796,.608,.531,.061),(-.430,.792,.588,.429,.083),
-    (-.274,.820,.551,.355,.097),(-.160,.848,.516,.333,.106),
-    ( .035,.883,.466,.289,.111),( .235,.904,.409,.247,.107),
-    ( .435,.891,.341,.209,.098),( .610,.861,.275,.174,.081),
-    ( .742,.829,.235,.161,.065),( .840,.823,.218,.172,.047),
-    ( .946,.810,.233,.204,.027),( AFT,.795,.258,.242,.008),
+    (FORE, .907,.623,.6128,.012),(-.786,.929,.629,.606,.021),
+    (-.691,.902,.627,.611,.032),(-.631,.873,.621,.599,.046),
+    (-.541,.840,.607,.531,.063),(-.430,.841,.587,.427,.087),
+    (-.274,.868,.549,.352,.105),(-.160,.888,.514,.326,.114),
+    ( .035,.925,.462,.282,.120),( .235,.943,.401,.239,.115),
+    ( .435,.927,.332,.199,.109),( .610,.892,.267,.162,.094),
+    ( .742,.857,.227,.148,.076),( .840,.843,.208,.153,.064),
+    ( .905,.766,.212,.170,.062),(.975,.656,.231,.201,.047),
+    ( AFT,.581,.256,.233,.025),
 )
 # Lower branch after it separates from the upper rear-wheel housing. The last
 # entries turn the laminate back into the floor ahead of the rear tyre.
-BRANCH = ((.235,.613,.588),(.358,.616,.548),(.452,.626,.516),
-          (.575,.620,.462),(.698,.600,.415),(.812,.603,.378),
-          (.895,.654,.339),(.978,.716,.296),(1.032,.758,.275),
-          (AFT,.781,.264))
+BRANCH = ((.235,.656,.556),(.358,.654,.531),(.452,.652,.508),
+          (.575,.644,.463),(.698,.634,.417),(.812,.636,.372),
+          (.895,.608,.325),(.978,.540,.284),(1.032,.511,.267),
+          (AFT,.498,.264))
 DROP = ((FORE,.001),(-.58,.0012),(-.27,.0012),(-.07,.0016),
-        (.065,.004),(.165,.020),(.235,.079),(.32,.115))
+        (.065,.0035),(.165,.008),(.235,.015),(.32,.021))
 # Root station, aft sweep, inboard / outboard termination, throat half-width,
 # normal draw. The upper shell overlaps the last two at their installed height.
 BLADES = (
-    (-.090,.190,.641,.835,.008,.026),(.070,.147,.645,.824,.0085,.025),
-    (.226,.128,.656,.817,.009,.024),(.383,.111,.669,.806,.010,.022),
-    (.527,.135,.659,.768,.009,.020),(.660,.113,.634,.744,.009,.017),
+    (-.089,.190,.681,.882,.0145,.040),(.071,.166,.689,.877,.016,.040),
+    (.236,.151,.701,.870,.018,.038),(.399,.136,.710,.856,.0185,.035),
+    (.542,.145,.699,.819,.017,.032),(.670,.118,.672,.791,.015,.028),
 )
 # Cross-section of the deep pocket. Positive draw draws the composite inboard.
 DRAW = ((FORE,0.),(.130,0.),(.265,.002),(.428,.031),(.585,.089),
-        (.720,.165),(.813,.225),(.910,.190),(AFT,.082))
+        (.720,.126),(.813,.168),(.910,.148),(AFT,.070))
 # Outgoing free edges of the upper rear housing and of the lower air passage.
-UPPER_CUT = ((.748,.617,.477),(.809,.642,.443),(.838,.676,.444),(.871,.720,.414),
-             (.911,.789,.340),(.948,.853,.266),(.974,.893,.251),
+UPPER_CUT = ((.748,.653,.412),(.809,.674,.399),(.838,.690,.432),(.871,.720,.444),
+             (.911,.772,.398),(.948,.835,.314),(.974,.888,.272),
              (1.009,.919,.269),(AFT,.936,.282))
-LOWER_CUT = ((.748,.605,.397),(.809,.614,.390),(.849,.623,.353),(.901,.655,.306),
-             (.942,.704,.282),(.980,.735,.271),(1.025,.760,.268),
-             (AFT,.777,.262))
+LOWER_CUT = ((.748,.635,.391),(.809,.646,.370),(.849,.635,.345),(.901,.609,.313),
+             (.942,.572,.288),(.980,.537,.276),(1.025,.510,.268),
+             (AFT,.493,.261))
 
 
 def _mix(a,b,f):
@@ -101,8 +102,8 @@ def _stations():
     rows=[_plain_row(x) for x in (FORE,-.752,-.673,-.515,-.396,-.271)]
     for i,blade in enumerate(BLADES):
         c,_,_,_,gap,_=blade
-        for x,phase in ((c-.045,'rise'),(c-gap,'lip'),(c,'cap'),(c+gap,'throat'),
-                         (c+gap+.044,'recover')):
+        for x,phase in ((c-.040,'rise'),(c-gap,'lip'),(c,'cap'),(c+gap,'throat'),
+                         (c+gap+.031,'recover')):
             rows.append((round(x,6),i,phase))
     rows.extend(_plain_row(x) for x in (.762,.809,.835,.868,.909,.949,.973,1.034,1.055,AFT))
     return tuple(rows)
@@ -129,18 +130,18 @@ def _deck_z(x,y):
     t=(y-y0)/max(.001,w-y0)
     # The crossfall grows towards the outer return. The gentle elevated inboard
     # shoulder produces a broad highlight through all of the louvre lands.
-    z=_mix(z0,shoulder,.25*t+.43*t*t+.32*t*t*t)
+    z=_mix(z0,shoulder,.50*t+.33*t*t+.17*t*t*t)
     # A common shallow die draw sinks the whole group of ejectors. A broad
     # spring radius outside it becomes the continuous silver perimeter, while
     # the outer rolled sill retains the full parent section.
-    transverse=_clamp((y-.628)/.225)
+    transverse=_clamp((y-.667)/.230)
     front=-.205+.193*transverse**1.70
     length=_ease(front-.044,front+.040,x)*(1.-_ease(.701,.903,x))
-    exit_y=_section(((FORE,.846),(-.17,.843),(.12,.849),(.36,.835),(.54,.815),(.76,.758),(AFT,.785)),x)[0]
+    exit_y=_section(((FORE,.858),(-.17,.888),(.12,.895),(.36,.887),(.54,.861),(.76,.798),(AFT,.785)),x)[0]
     wall=_ease(exit_y-.019,exit_y+.010,y)
     across=_ease(y0+.004,y0+.041,y)
     shoulder=wall*(1.-_ease(exit_y+.006,exit_y+.037,y))
-    return z+length*(.0045*shoulder-.0275*across*(1.-wall))
+    return z+length*(.002*shoulder-.014*across*(1.-wall))
 
 
 def _out_normal(x,y):
@@ -154,15 +155,15 @@ def _out_normal(x,y):
 # surface guides. Each end turns through a finite tool radius. The outer bridge
 # behind a mouth joins the next land on the same laminate.
 FAN = ((FORE,0.),(-.405,0.),(-.274,.065),
-       *tuple((g[0],g[1]) for g in BLADES),(.811,.094),(.925,.046),(AFT,0.))
+       *tuple((g[0],g[1]) for g in BLADES),(.772,.096),(.842,.062),(.926,.020),(.985,0.),(AFT,0.))
 WIDTH = ((FORE,.14,.84),(-.37,.14,.84),
-         *tuple((g[0],g[2],g[3]) for g in BLADES),(.812,.636,.739),
-         (.950,.722,.777),(AFT,.784,.793))
+         *tuple((g[0],g[2],g[3]) for g in BLADES),(.812,.673,.785),
+         (.950,.583,.670),(AFT,.515,.565))
 # A station changes its longitudinal rake across the deck, with the inner
 # hook and the aft sweep authored in this physical cross section.
 RAKE = (0.,.242,.154,.018,.080,.321,.673,.907,1.,1.075,1.093,1.100)
-LAND = (0.,0.,.03,.88,1.,.92,.63,.23,.01,0.,0.,0.)
-END_RADIUS= (1.,.73,.76,.82,1.,.98,.80,.70,.48,.65,.8,1.)
+LAND = (0.,0.,.32,.95,1.,.99,.89,.62,.15,.015,0.,0.)
+END_RADIUS= (1.,.85,.96,1.,1.,1.,.95,.85,.64,.65,.8,1.)
 
 
 @lru_cache(maxsize=6)
@@ -183,7 +184,8 @@ def _blade_row(row):
     shape=BLADES[idx] if idx is not None else None
     if shape:
         raw_inner,raw_outer=shape[2:4]
-        spread=shape[1]
+        if phase in ('lip','cap','throat'):
+            spread=shape[1]
     points=[]
     fspan=(0.,0.,0.,.11,.35,.61,.86,.966,1.,1.,1.,1.)
     for j,rake in enumerate(RAKE):
@@ -211,7 +213,7 @@ def _blade_row(row):
             span=b-a
             axis=Vector((spread*(RAKE[nxt]-RAKE[prev]),span*(fspan[nxt]-fspan[prev]))).normalized()
             cross=Vector((axis.y,-axis.x))
-            half=shape[4]*END_RADIUS[j]*(.56+.44*abs(axis.y))
+            half=shape[4]*END_RADIUS[j]*(.77+.23*abs(axis.y))
             x=shape[0]+spread*rake
             y=_mix(a,b,fspan[j])
             if phase=='cap':
@@ -223,8 +225,8 @@ def _blade_row(row):
                 x+=direction*cross.x*half;y+=direction*cross.y*half
         p=Vector((x,y,_deck_z(x,y)))
         if idx is not None and LAND[j]:
-            draw={'rise':.0018,'lip':.0048,'cap':-.35*shape[5],'throat':-shape[5],
-                  'recover':-shape[5]*.38}[phase]
+            draw={'rise':.0032,'lip':.009,'cap':-.39*shape[5],'throat':-shape[5],
+                  'recover':-shape[5]*.47}[phase]
             p+=_die_axis(idx)*draw*LAND[j]
         if idx is not None and j<=4:
             radius=(0.,.0009,.0043,.0025,.0006)[j]
@@ -239,8 +241,8 @@ def _blade_row(row):
 PAN = ((FORE,.533,.605),(-.783,.523,.603),(-.690,.512,.594),
        (-.595,.506,.575),(-.420,.504,.446),(-.260,.500,.369),
        (-.055,.498,.316),(.185,.506,.271),(.404,.538,.227),
-       (.585,.577,.199),(.740,.598,.181),(.899,.657,.216),
-       (1.011,.745,.252),(AFT,.782,.258))
+       (.585,.577,.199),(.740,.598,.181),(.899,.592,.207),
+       (1.011,.514,.229),(AFT,.495,.243))
 
 
 def underside_height(x,y):
@@ -286,6 +288,23 @@ def _interior(collection,material,sign):
            (mid,underside_height(x,mid)+1.8*gauge),(py+.008,pz+1.8*gauge),
            (py+.006,pz+1.8*gauge+.018*taper),
            (py+.014*taper,_mix(pz+gauge,zi-.025,.88*taper))]
+        # The inboard carbon wall carries the upper outlet and screens the
+        # rear wheel bay. Keep its top below the silver mould throughout.
+        rise=_ease(.30,.54,x)*(1.-_ease(.850,.990,x))
+        if rise:
+            deck=Vector((x,yi,zi))
+            pocket=_web(x,deck)
+            wall=min(py+.010,min(point.y for point in pocket)-.025)
+            p[-1]=(_mix(p[-1][0],wall,rise),_mix(p[-1][1],outer_coedge(x).z-.022,rise))
+        if x>.77:
+            # The floor and both edges of its vertical separator turn around
+            # the reverse-curved lower tongue together.
+            rim=_web(x,Vector((x,yi,zi)))
+            envelope=min(vertex.y for vertex in rim)-.031
+            slip=_ease(.77,.85,x)
+            for j in (5,6,7):
+                y,h=p[j]
+                p[j]=(_mix(y,min(y,envelope-.001*(j-5)),slip),h)
         rows.append([g.vertex(Vector((x,y,h))) for y,h in p])
     for a,b in zip(rows,rows[1:]):
         for j in range(len(a)-1):g.face((a[j+1],b[j+1],b[j],a[j]))
@@ -315,16 +334,24 @@ def _web(s,lower):
     free=[u,u+tangent*handle,
           Vector((s-.005*f,u.y+.30*handle-.055*draw,u.z-.22*height)),
           Vector((s+.025*f,_mix(u.y,lower.y,.30)-.18*draw,u.z-.51*height)),
-          Vector((s+.047*f,_mix(u.y,lower.y,.53)-.36*draw,u.z-.64*height)),
-          Vector((s+.040*f,lower.y-.68*draw,lower.z-.025*height)),lower]
+          Vector((s-.012*f,_mix(u.y,lower.y,.53)-.36*draw,u.z-.64*height)),
+          Vector((s+.008*f,lower.y-.68*draw,lower.z+.075*height)),lower]
+    # The narrow upper exhaust is pressed between two parallel lands.
+    # Its flanged downstream lip follows the upper ledge through the bend.
+    vent=_ease(.40,.53,s)*(1.-_ease(.71,.79,s))
+    free[4]=free[4].lerp(free[3],.38*vent)
     # The web ends before the rear wheel. Beyond the spring the upper cheek
     # drops sharply into the housing, while the lower ramp has a free edge.
     f=_ease(.712,.831,s)
     if f:
         yu,zu=_section(UPPER_CUT,s); yl,zl=_section(LOWER_CUT,s)
-        roof=Vector((s-.003,yu,zu)); sill=Vector((s+.015*(1-_ease(.96,AFT,s)),yl,zl))
+        roof=Vector((s-.003,yu,zu)); sill=Vector((s,min(yl,lower.y-.016),max(zl,lower.z+.009)))
         free[2]=free[2].lerp(Vector((s-.008,_mix(u.y,yu,.35),_mix(u.z,zu,.34))),f)
         free[3]=free[3].lerp(roof,f)
+        # The intake's upstream edge turns through a rounded return from
+        # the roof to the lower tongue before its two lips run aft.
+        turn=roof.lerp(sill,.49);turn.x-=.016;turn.y-=.023;turn.z+=.010
+        free[4]=free[4].lerp(turn,f)
         free[5]=free[5].lerp(sill,f)
     # The casting continues into the actual rear-wheel jamb. Its final
     # transverse section is shared with the housing on the other side of the
@@ -374,10 +401,16 @@ class _Cage:
 
 
 def _make_side(coll,mats,sign,details):
-    g=_Cage(sign); points=[]; grid=[]; removed={}; number=len(STATIONS)
+    g=_Cage(sign); grid=[]; removed={}; number=len(STATIONS)
     for row in STATIONS:
         s=row[0];deck=_blade_row(row);web=_web(s,deck[0]);cross=web[:-1]+deck+_roll(deck[-1])
-        points.append(cross); grid.append([g.vertex(p) for p in cross])
+        # Machine the forward abutment against the wheelhouse jamb. A 1.6 mm
+        # longitudinal assembly gap clears its rolled carbon return.
+        if s<-.827:
+            trim=.0016*(1.-_ease(FORE,-.827,s))
+            for p in cross:
+                p.x+=trim
+        grid.append([g.vertex(p) for p in cross])
     # Identify apertures topologically. Their borders are shared with the
     # parent shell and turn back into the open cooling passage.
     for i,(s,idx,phase) in enumerate(STATIONS[:-1]):
@@ -386,7 +419,7 @@ def _make_side(coll,mats,sign,details):
     if details:
         vent={}
         for i,row in enumerate(STATIONS[:-1]):
-            if .538-1e-7<=row[0] and STATIONS[i+1][0]<=.714+1e-7:
+            if .53<=row[0] and STATIONS[i+1][0]<=.727+1e-7:
                 vent[(i,3)]=1
         removed['cooling-bay port']=set(vent)
     removed['fork']={(i,j) for i,r in enumerate(STATIONS[:-1]) if r[0]>=.809 for j in (3,4)}
@@ -442,24 +475,60 @@ def _edge_returns(shell,coll,mats,sign,cuts):
             path.append(following[path[-1]])
         ps=[mesh.vertices[i].co.copy() for i in path]
         ns=[mesh.vertices[i].normal.copy() for i in path]
-        if name.startswith('louvre'):
-            axis=_die_axis(int(name.split()[-1])).copy();axis.y*=sign
-        elif name=='fork':axis=Vector((0.,sign,-.05)).normalized()
-        else:axis=sum(ns,Vector()).normalized()
         ring=[]
-        for rim,depth in ((0.,0.),(.00053,.00030),(.00065,.00085),(.00040,.0033)):
+        blade=BLADES[int(name.split()[-1])] if name.startswith('louvre') else None
+        coating=[]
+        courses=((0.,0.),(.00053,.00030),(.00065,.00085),(.00040,.0033))
+        if blade:
+            # The die starts with a tangent land and turns through a circular
+            # section into its drawn wall. The cut-surface chord error is
+            # under 0.05 mm on this 0.64 mm radius at 45-degree intervals.
+            land,radius=.00016,.00064
+            fillet=tuple((land+radius*sin(angle),radius*(1.-cos(angle)))
+                         for angle in (0.,pi/4,pi/2))
+            courses=((0.,0.),*fillet,(.00040,.0033))
+        for course,(rim,depth) in enumerate(courses):
             new=[]
             for i,p in enumerate(ps):
                 a=ps[(i-1)%len(ps)] if closed or i else p
                 b=ps[(i+1)%len(ps)] if closed or i+1<len(ps) else p
-                direction=ns[i] if name=='fork' else axis
+                direction=ns[i]
                 inward=(b-a).cross(direction).normalized()
-                gauge=.55 if name=='fork' else 1.
-                new.append(len(verts));verts.append(p+gauge*(rim*inward-depth*direction))
+                gauge=.55 if name=='fork' else .72 if name=='cooling-bay port' else 1.
+                root_return=0.
+                if blade:
+                    _,_,inner,outer,_,_=blade
+                    # At its inboard, rounded end the drawn land returns into
+                    # the cooling throat. This is the bright wall visible from
+                    # the side of the car. The long front lip has a carbon back.
+                    outward=sign*inward.y
+                    root_return=(1.-_ease(inner+.019,inner+.078,abs(p.y)))*_ease(-.27,.56,outward)
+                    span=abs(p.y)
+                    flange=_ease(inner+.004,inner+.033,span)*(1.-_ease(outer-.074,outer-.027,span))
+                    gauge=.52+.48*flange
+                point=p+gauge*(rim*inward-depth*direction)
+                if blade and root_return and course==len(courses)-1:
+                    # The formed end wall falls down and inboard with a small
+                    # draft. Its lip remains on the original subdivision edge.
+                    draft=Vector((.04,-.24*sign,-1.)).normalized()
+                    point+=root_return*(.057*draft+.0052*inward)
+                if course==0:coating.append(root_return)
+                if depth>.003 and blade:
+                    # The leading lip folds back into the cooling passage.
+                    # The carbon return is deepest along the swept front face
+                    # and tapers continuously around the round tool ends.
+                    roll=_ease(.02,.68,inward.x)
+                    foil=.024*roll*flange
+                    point-=foil*(direction+.16*inward)
+                if depth>.003 and name=='cooling-bay port':
+                    point-=.0003*direction
+                if name=='fork' and p.x>AFT-.015:
+                    point.x=min(point.x,AFT-.38*depth)
+                new.append(len(verts));verts.append(point)
             if ring:
                 for i in range(len(new) if closed else len(new)-1):
                     j=(i+1)%len(new);faces.append((ring[j],ring[i],new[i],new[j]))
-                    material.append(0 if depth<=.00085 else 1)
+                    material.append(0 if depth<=.00085 or .5*(coating[i]+coating[j])>.11 else 1)
             ring=new
     ev.to_mesh_clear()
     suffix='R' if sign>0 else 'L';m=bpy.data.meshes.new('Formed aperture edge metal and laminate '+suffix)

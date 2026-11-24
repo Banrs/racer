@@ -10,7 +10,8 @@ from bisect import bisect_right
 from functools import lru_cache
 import numpy as np
 from mathutils import Vector
-from cockpit_package import canopy_join, JOIN_SECTIONS, interpolation
+from nose_section import crown, CROWN_STATIONS
+from cockpit_package import canopy_join, JOIN_SECTIONS, interpolation, PLINTH_TIP, PLINTH_SHOULDER, plinth_section
 
 # Forward shoulder, trough, crown and outward roll of the original package,
 # recast as physical transverse controls. Each pair is half-breadth, height.
@@ -24,8 +25,8 @@ AXLE_SECTIONS = {
  -1.325: [( .245,.589),(.329,.563),(.426,.538),(.537,.545),(.619,.694),(.804,.741),(.946,.738),(1.002,.683)],
  -1.065: [( .382,.623),(.442,.604),(.522,.593),(.589,.614),(.684,.667),(.812,.680),(.934,.669),(.976,.627)],
  -0.883: [( .466,.645),(.517,.632),(.578,.626),(.641,.633),(.715,.644),(.788,.644),(.860,.636),(.899,.626)],
-  1.070: [( .272,.719),(.360,.665),(.466,.600),(.547,.571),(.632,.661),(.773,.708),(.923,.705),(.985,.650)],
-  1.310: [( .240,.675),(.320,.626),(.432,.574),(.541,.545),(.614,.722),(.795,.770),(.959,.775),(1.014,.727)],
+  1.070: [( .272,.719),(.360,.665),(.466,.600),(.547,.571),(.632,.635),(.773,.659),(.923,.655),(.985,.609)],
+  1.310: [( .240,.675),(.320,.626),(.432,.574),(.541,.545),(.614,.717),(.795,.761),(.959,.763),(1.014,.715)],
   1.590: [( .217,.621),(.291,.586),(.418,.544),(.528,.518),(.610,.748),(.805,.791),(.962,.800),(1.016,.749)],
   1.865: [( .201,.580),(.278,.561),(.416,.526),(.538,.515),(.616,.712),(.805,.753),(.954,.757),(1.008,.687)],
   2.061: [( .192,.577),(.301,.586),(.442,.580),(.546,.572),(.642,.663),(.803,.696),(.926,.687),(.982,.619)],
@@ -35,21 +36,21 @@ AXLE_SECTIONS = {
 # deepens. This sheet supplies its upper edge. Heights belong to the 3D
 # section; a longitudinal station carries the entire transverse section.
 WAIST_SECTIONS = {
- -.720: (.788,.633,(.652,.640,.634,.632,.634,.637,.637)),
- -.563: (.706,.640,(.660,.651,.645,.642,.641,.643,.643)),
- -.395: (.659,.649,(.674,.664,.657,.651,.646,.649,.651)),
- -.150: (.622,.653,(.690,.682,.674,.663,.654,.651,.654)),
-  .105: (.602,.662,(.710,.697,.682,.663,.652,.655,.662)),
-  .245: (.606,.667,(.725,.698,.677,.650,.640,.650,.667)),
-  .430: (.661,.679,(.750,.718,.676,.630,.619,.647,.676)),
-  .600: (.744,.692,(.762,.720,.661,.604,.610,.671,.692)),
-  .770: (.837,.702,(.752,.705,.642,.590,.615,.682,.705)),
-  .910: (.921,.692,(.738,.683,.615,.578,.642,.693,.705)),
+ -.720: (.790,.633,(.652,.640,.634,.632,.634,.637,.637)),
+ -.563: (.716,.639,(.660,.651,.645,.642,.641,.642,.642)),
+ -.395: (.682,.640,(.674,.664,.656,.648,.642,.641,.642)),
+ -.150: (.651,.631,(.690,.681,.670,.655,.642,.632,.632)),
+  .105: (.645,.604,(.710,.694,.671,.641,.615,.604,.605)),
+  .245: (.645,.582,(.725,.694,.661,.617,.586,.575,.582)),
+  .430: (.673,.561,(.749,.710,.653,.584,.549,.549,.562)),
+  .600: (.775,.566,(.762,.714,.638,.555,.536,.554,.569)),
+  .770: (.895,.578,(.752,.699,.619,.543,.543,.566,.584)),
+  .910: (.940,.591,(.738,.677,.596,.536,.578,.600,.602)),
 }
 LONGITUDINAL=tuple(sorted(set(AXLE_SECTIONS)|set(WAIST_SECTIONS)))
 V_KNOTS=[0.0]*4+[1/6,2/6,3/6,4/6,5/6]+[1.0]*4
 U_MIN,U_MAX=LONGITUDINAL[0],LONGITUDINAL[-1]
-NOSE_HEIGHT=interpolation([(-2.481,.368),(-2.308,.406),(-2.070,.494),(-1.931,.552),(-1.860,.580)])
+NOSE_HEIGHT=interpolation([(-2.481,.368),(-2.308,.406),(-2.070,.494),(-1.931,.552),(PLINTH_TIP,.581)])
 
 
 def _smoothstep(a,b,x):
@@ -98,7 +99,10 @@ def _hermite(s,x,p,d):
 
 
 def _inboard(s):
-    if s<-1.860:return (s,0.,NOSE_HEIGHT(s)[0])
+    if s<PLINTH_TIP:return (s,0.,NOSE_HEIGHT(s)[0])
+    if s<PLINTH_SHOULDER:
+        x,y=plinth_section(s)
+        return x,y,canopy_join(x)[1]
     y,z=canopy_join(min(2.170,s))
     if s>2.170:z-=.048*_smoothstep(2.170,U_MAX,s)
     tail=(.048-.128*(y/.925)**1.65)*_smoothstep(2.170,U_MAX,s)
@@ -109,7 +113,7 @@ def _build_master():
     design=np.array([[(_shaped_x(s,y),y,z) for y,z in _last_controls(s)] for s in LONGITUDINAL]);d=_natural_slopes(LONGITUDINAL,design)
     # Insert the cockpit's actual installation stations into the first row of
     # controls so the cabin and body use the same native boundary curve.
-    xs=tuple(sorted(set(LONGITUDINAL)|{z[0] for z in JOIN_SECTIONS}|{-1.931}))
+    xs=tuple(sorted(set(LONGITUDINAL)|{U_MIN+distance for distance in CROWN_STATIONS if distance>0.}|{z[0] for z in JOIN_SECTIONS}|{-1.931,(PLINTH_TIP+PLINTH_SHOULDER)*.5}))
     nets=np.stack([np.vstack((_inboard(s),_hermite(s,LONGITUDINAL,design,d))) for s in xs]);der=np.empty_like(nets)
     for i,s in enumerate(xs):
         step=1e-5
@@ -120,8 +124,29 @@ def _build_master():
     for i in range(len(xs)-1):
         h=(xs[i+1]-xs[i])/3
         end=der[i+1].copy()
-        if xs[i+1]==-1.860:end[0,1]=0.
-        strips.append(np.stack((nets[i],nets[i]+h*der[i],nets[i+1]-h*end,nets[i+1])))
+        start=der[i].copy()
+        # The uncut bonnet centre and the rounded cassette share one trimming
+        # corner. The first cassette span runs transversely at its foremost point.
+        if xs[i+1] in (PLINTH_TIP,PLINTH_SHOULDER):
+            end[0]=(np.array(_inboard(xs[i+1]))-np.array(_inboard(xs[i+1]-1e-6)))/1e-6
+        if xs[i] in (PLINTH_TIP,PLINTH_SHOULDER):
+            start[0]=(np.array(_inboard(xs[i]+1e-6))-np.array(_inboard(xs[i])))/1e-6
+        strips.append(np.stack((nets[i],nets[i]+h*start,nets[i+1]-h*end,nets[i+1])))
+    # Add the section crown as cubic controls in both native parameters.
+    # All cutters and mounted optics subsequently evaluate this same surface.
+    for i, (s0, s1) in enumerate(zip(xs, xs[1:])):
+        if s0 >= U_MIN + CROWN_STATIONS[-1]:
+            break
+        def lifted(s, transverse):
+            return np.array([crown(max(0.,s-U_MIN),y) for y in transverse])
+        h=(s1-s0)/3.
+        eps=min(1.e-5,(s1-s0)/10.)
+        a=lifted(s0,nets[i,:,1]); b=lifted(s1,nets[i+1,:,1])
+        d0=(lifted(s0+eps,nets[i,:,1]+eps*der[i,:,1])-a)/eps
+        d1=(b-lifted(s1-eps,nets[i+1,:,1]-eps*der[i+1,:,1]))/eps
+        delta=np.stack((a,a+h*d0,b-h*d1,b))
+        strips[i][:,:,0]+=delta[:,:,0]
+        strips[i][:,:,2]+=delta[:,:,1]
     return xs,np.array(strips)
 
 

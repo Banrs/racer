@@ -1,3 +1,5 @@
+The wheelhouse study includes four registered views, shaded and neutral source-resolution inspection frames and editable Blender and Rhino masters. The front opening and turned liner use the installed spindle datum. [Study README](../README.md)
+
 # RB17 surface study
 
 This is an independent photo reconstruction of the silver 2026 final-design Red Bull RB17. All lengths in the authoring scene are metres. The origin is on the ground at the axle midpoint, Blender X increases toward the tail, Y runs across the car and Z points up. The game adapter places its origin exactly on the ground at the axle midpoint.
@@ -8,7 +10,7 @@ The package follows a supplied wheelbase of 3.150 m. It uses the manufacturer's 
 
 Open the Blender master to edit the subdivision cages, spline trim, optical components, wheels, cockpit and aero assemblies. The hidden construction collection contains transverse section guides. The Rhino file holds the matching pair of untrimmed degree-three master surfaces. The JSON file preserves their full knot vectors and control nets. The final clamshell includes the aperture returns, cowl joint and tooling details defined in the procedural source.
 
-The GLB is the complete PBR delivery, with all four wheels, texture maps and materials packed inside. The studio stills use a fresh import of that GLB. The eight studio images retain all 3,840 × 2,160 rendered pixels. In Compare photograph, Surface shows the geometry under neutral studio light at the original plate’s dimensions. Live materials renders the selected area from the GLB with its PBR materials. Dragging either pane moves the paired views together. The 100% setting maps a source pixel to a physical display pixel.
+The GLB contains all four wheels, texture maps and materials. The four 3,840 × 2,160 studio images use a fresh import of that GLB. In Compare photograph, Surface shows the geometry under neutral studio light at the original plate’s dimensions. Live materials renders the selected area from the GLB with its PBR materials. Dragging either pane moves the paired views together. The 100% setting maps a source pixel to a physical display pixel.
 
 The grid button in Orbit 3D shows the unsubdivided clamshell and sidepod cages. The wireframe button displays the assembled car’s exported triangles.
 
@@ -30,7 +32,7 @@ The viewport and studio renderers read the same camera file, `model/cameras.json
 
 The visual goal is a hyperrealistic AAA reconstruction with no identifiable discrepancies in matched views. Review the actual geometry under a second lighting arrangement as well. Calibration residuals and inferred concealed geometry limit what photography can establish. Rendered images, technical checks and dated review notes record the scope of each comparison.
 
-The side and front three-quarter cameras use the outer rim flanges and the centres of the dished axle caps. Those features lie at different depths. The opposite mirrors in the side view supply another perspective check. Both extremities of the car give independent tests. The centre of the nose agrees closely in plan and falls short in the registered side photograph. The source archive includes the full-size measurements for both the side and three-quarter views in `verification/native-photo-review.json`.
+The side and front three-quarter cameras use the outer rim flanges and the centres of the dished axle caps. Those features lie at different depths. Both extremities of the car give independent tests. The close sidepod camera uses the front wheel flange and the removable door catch. The source archive includes the nose measurements in `verification/native-photo-review.json`, the overhead sidepod edge comparison in `verification/plan-width-review.json` and the lens fits in `verification/feature-optics.json`.
 
 ## Rebuild
 
@@ -41,6 +43,7 @@ Run from the directory containing the `model` folder.
 ```sh
 blender -b --python-exit-code 1 -P model/build.py -- --stage surface --output review
 blender -b --python-exit-code 1 -P model/build.py -- --output output
+blender -b output/rb17-master.blend --python-exit-code 1 -P model/check_sidepod.py -- output/sidepod-audit.json
 python3 model/verify.py output/rb17.glb output/model-report.json
 python3 model/pack_alpenglow.py output/rb17.glb output/rb17-alpenglow.js
 node model/check_alpenglow.mjs output/rb17-alpenglow.js output/rb17.glb > output/abi.json
@@ -55,25 +58,25 @@ To regenerate the untrimmed Rhino master, run the following command with the Pyt
 python3 model/master_surface.py output/rb17-master-net.json output/rb17-master.3dm
 ```
 
-The camera metadata records the original pixel dimensions independently for every photograph. For the eight review cameras they range from 7,680 × 4,320 to 15,000 × 8,438. A native surface render uses the delivered mesh and an off-axis camera for each tile. It uses broad neutral studio lighting and omits outline and cavity effects. The full material inspector draws fresh PBR geometry into the visible source-sized crop whenever the camera window moves.
+The four review photographs range from 13,099 × 7,369 to 15,000 × 8,438. A native surface render uses the delivered mesh and an off-axis camera for each tile. It uses broad neutral studio lighting with outline and cavity effects disabled. The material inspector draws fresh PBR geometry into the visible source-sized crop whenever the camera window moves.
 
 Each comparison also has a saved 1,024 × 640 colour detail at the original photograph’s pixel scale. Cycles traces the full four-wheel GLB with its materials, including a 24-pixel margin for denoising. Select **Traced detail** to compare the rendered PNG with exactly the same region of the original photo. This view works without WebGL. The source package records the pixel rectangle for each camera in `material-details/regions.json`.
 
 To verify those lenses independently, render a small border on each camera's full-size film. Compare its linear albedo and view-space normals with the saved close-up before colour development.
 
 ```sh
-blender -b --python-exit-code 1 -P model/check_material_details.py -- render output/rb17.glb output/colour-checks front detail hero profile top rear rearRight tail
+blender -b --python-exit-code 1 -P model/check_material_details.py -- render output/rb17.glb output/colour-checks hero profile top detail --focus model/sidepod-focus.json
 python3 model/check_material_details.py compare output/detail-films output/colour-checks output/native-colour-registration.json
 ```
 
 To repeat the nose check, save the original Top Gear plates as `studio-003.jpg`, `studio-004.jpg` and `studio-005.jpg` in a local reference directory. The comparison measures the unmarked native files. It records their hashes, the camera hash, and the range across four edge thresholds.
 
 ```sh
-blender -b --python-exit-code 1 -P model/native_inspection.py -- output/rb17.glb output/inspection front hero profile rear rearRight top detail tail
+blender -b --python-exit-code 1 -P model/native_inspection.py -- output/rb17.glb output/inspection hero profile top detail
 blender -b --python-exit-code 1 -P model/check_inspection.py -- output/rb17.glb output/inspection output/native-raster-check.json
 python3 model/check_photographs.py output references
-blender -b --python-exit-code 1 -P model/gallery.py -- output/rb17.glb output/exr front hero profile rear rearRight top detail tail
-blender -b --python-exit-code 1 -P model/material_details.py -- output/rb17.glb output/detail-films front hero profile rear rearRight top detail tail
+blender -b --python-exit-code 1 -P model/gallery.py -- output/rb17.glb output/exr hero profile top detail
+blender -b --python-exit-code 1 -P model/material_details.py -- output/rb17.glb output/detail-films hero profile top detail --focus model/sidepod-focus.json
 ```
 
 For the photographic views, `model/gallery.py` reimports the GLB and renders multilayer Cycles EXRs with albedo and normal passes. `model/develop_gallery.py` uses OpenEXR, NumPy, Pillow, Intel Open Image Denoise and Blender's AgX view transform. Give each revision its own output directory to keep the last accepted model and images available for comparison.
@@ -82,13 +85,13 @@ For a long render, add `--tiles` and give the gallery renderer a tile directory.
 
 ```sh
 blender -b --python-exit-code 1 -P model/gallery.py -- output/rb17.glb output/tiles hero --tiles
-python3 model/join_gallery_tiles.py output/rb17.glb output/tiles hero output/exr/hero.exr
+python3 model/join_gallery_tiles.py output/rb17.glb output/tiles/hero/*/ hero output/exr/hero.exr
 ```
 
 Develop each EXR at full resolution, then assemble the source archive. The recorded hashes connect the geometry, cameras, lighting, EXRs, developed images and native surface checks.
 
 ```sh
-for view in front hero profile rear rearRight top detail tail; do
+for view in hero profile top detail; do
   python3 model/develop_gallery.py "output/exr/$view.exr" output/cameras --oidn /path/to/oidnDenoise
   python3 model/develop_gallery.py "output/detail-films/$view.exr" output/material-details --native-detail --oidn /path/to/oidnDenoise
 done
@@ -97,7 +100,7 @@ python3 model/package_source.py output output/rb17-source.zip
 
 ## Removable bonnet and rear camera survey
 
-The bonnet follows the bicubic parent mould. A four-sided quad patch spans its rounded front, longitudinal shoulders and cockpit installation flange. Both painted edges turn down into a recessed elastomer joint. The structural nose-box sections fit below the silver skin and the wiper plinth. The plan inspector opens on this junction at the original photographic scale.
+The bonnet follows the bicubic parent mould. A four-sided quad patch spans its rounded front, longitudinal shoulders and cockpit installation flange. Both painted edges turn down into a recessed elastomer joint. The structural nose-box sections fit below the silver skin and the wiper plinth.
 
 Run `npm ci` before the Blender export. The glTF-Transform packing step reindexes untextured, isotropic materials and checks the retained triangle-corner attributes bit for bit. The Blender master retains its editable UVs and complete construction cages.
 
@@ -105,7 +108,7 @@ Run `npm ci` before the Blender export. The glTF-Transform packing step reindexe
 blender -b --python-exit-code 1 -P model/check_forebody.py -- output/rb17.glb output/bonnet-clearance.json
 ```
 
-The two rear-quarter cameras use the full-size studio plates 006 and 007. The camera survey uses both wheel faces, the separate outer flange visible in 006, and the paired rear lamp ends. The outer and inner lamp endpoints are also checked in separate held-out fits. The source package records the native measurements, camera parameters and residuals in `verification/rear-pose-survey.json`.
+The earlier eight-view gallery provides the rear-quarter views on plates 006 and 007. Its camera survey uses both wheel faces, the separate outer flange visible in 006, and the paired rear lamp ends.
 
 ## Alpenglow handoff
 
@@ -131,7 +134,6 @@ Alpenglow uses one canonical rotating wheel for all four corners and maps nine m
 
 - [Top Gear final-design studio photographs](https://www.topgear.com/car-news/first-look/final-design-red-bulls-wild-rb17-hypercar). Plates 1 and 2 establish the brow and front opening, 3 and 4 the side elevation, 5 the plan, 6 through 9 the rear assembly, 10 through 13 the lighting and duct details, and 14 through 16 the cockpit.
 - [Top Gear factory visit](https://www.topgear.com/car-news/big-reads/rbatcave-secrets-behind-red-bulls-mind-blowing-rb17-hypercar). The workshop images establish the cockpit and exhaust context.
-- A 403 mm front three-quarter photograph supplies a long-lens daylight view of the nose, rims and front wing. The running prototype carries different trim from the silver final-design car. [Goodwood photograph](https://www.goodwood.com/globalassets/.road--racing/event-coverage/fos/2026/07-july/rb17-feature/rb17-interview-fos-26-1.jpg) · [Goodwood interview with Adrian Newey](https://www.goodwood.com/grr/event-coverage/festival-of-speed/interview-adrian-newey-reveals-all-after-his-first-drive-in-the-rb17-at-goodwood/)
 - [RACER Goodwood track photographs](https://racer.com/2026/07/15/red-bull-rb17-makes-public-track-debut-at-goodwood). The running prototype supplies a second lighting environment and independent camera positions.
 - The outdoor sidepod close-up resolves the carbon surfaces inside the pressed openings, the separate upper vent and the sill edge below them. The paddock series also shows the front wheel and the diffuser from ground level. [Le Volant photograph](https://levolant.jp/wp-content/uploads/2026/07/RB17_09_LV_260728_Goodwood_FoS.jpg) · [Goodwood report](https://levolant.jp/2026/07/30/447067/?more=0)
 - [Red Bull Advanced Technologies technical specifications](https://www.redbulladvancedtechnologies.com/projects/rb17). See the Wheels, Tyres and Brakes sections.

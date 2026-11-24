@@ -1,0 +1,14 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><base href="../"><title>RB17 · Photographic inspection</title><link rel="stylesheet" href="review/inspection.css"></head>
+<body>
+<header><div class="identity"><h1>RB17</h1><div>Red Bull Advanced Technologies<span>2026 final design · Front wheelhouse study</span></div></div><a class="previous" href="../sidepod/">Previous study ↗</a></header>
+<main>
+<div class="tools"><label>Camera<select id="view" aria-label="Camera"></select></label><div class="modes" aria-label="Inspection scale"><button data-scale="fit">Fit</button><button data-scale="1">100%</button><button data-scale="2">200%</button></div><button id="orbit" aria-pressed="false">3D orbit</button></div>
+<div class="panes">
+<section><div class="panel-head"><h2>Photograph</h2><a id="original" target="_blank" rel="noopener">Open original ↗</a></div><div class="frame" id="photo-frame" tabindex="0" aria-label="Pan the original photograph"><canvas id="photo"></canvas></div></section>
+<section><div class="panel-head"><h2 id="model-title">Model</h2><span id="model-kind">Shaded geometry</span></div><div class="frame" id="model-frame" tabindex="0" aria-label="Pan the matching render"><canvas id="model"></canvas><div id="orbit-host" hidden></div></div></section>
+</div>
+<footer><p><strong id="film"></strong><span id="guidance">Drag either view to pan.</span></p><p id="status" role="status"></p><button id="files">Model files</button></footer>
+</main>
+<dialog id="downloads"><div><h2>Editable model</h2><button id="dismiss" aria-label="Close">×</button></div><p id="budget"></p><a href="assets/rb17.glb" download>Four-wheel GLB</a><a href="assets/rb17-master.blend" download>Blender master</a><a href="assets/rb17-master.3dm" download>Rhino parent surfaces</a><a href="assets/rb17-alpenglow.js" download>Alpenglow JavaScript</a><a href="review/construction.zip" download>Construction source</a><a href="https://www.topgear.com/car-news/first-look/final-design-red-bulls-wild-rb17-hypercar" target="_blank" rel="noopener">Top Gear photographs ↗</a></dialog>
+<script type="module" src="review/inspection.js"></script></body></html>

@@ -1159,7 +1159,51 @@
         "edgesWithExcessFaces": 0,
         "selfIntersections": 0
       }
+    },
+    "L | formed carbon front wheel tub": {
+      "cage": {
+        "faces": 592,
+        "quads": 592,
+        "boundaryEdges": 0,
+        "looseVertices": 0,
+        "inconsistentSharedEdges": 0,
+        "edgesWithExcessFaces": 0,
+        "selfIntersections": 0
+      },
+      "subdivisionSurface": {
+        "faces": 592,
+        "quads": 592,
+        "boundaryEdges": 0,
+        "looseVertices": 0,
+        "inconsistentSharedEdges": 0,
+        "edgesWithExcessFaces": 0,
+        "selfIntersections": 0
+      }
+    },
+    "R | formed carbon front wheel tub": {
+      "cage": {
+        "faces": 592,
+        "quads": 592,
+        "boundaryEdges": 0,
+        "looseVertices": 0,
+        "inconsistentSharedEdges": 0,
+        "edgesWithExcessFaces": 0,
+        "selfIntersections": 0
+      },
+      "subdivisionSurface": {
+        "faces": 592,
+        "quads": 592,
+        "boundaryEdges": 0,
+        "looseVertices": 0,
+        "inconsistentSharedEdges": 0,
+        "edgesWithExcessFaces": 0,
+        "selfIntersections": 0
+      }
     }
+  },
+  "frontWheelTubClamshellCrossings": {
+    "L | formed carbon front wheel tub": 0,
+    "R | formed carbon front wheel tub": 0
   },
   "frontWishboneCrossings": {
     "Front upper wishbone \u00b7 Right": 0,
@@ -1169,13 +1213,14 @@
   },
   "frontFenceMounts": {
     "L | front fence stay": {
-      "coachworkSocket": 40,
+      "coachworkSocket": 36,
       "fenceSocket": 20
     },
     "R | front fence stay": {
-      "coachworkSocket": 38,
+      "coachworkSocket": 36,
       "fenceSocket": 20
     }
   },
+  "frontWingClamshellCrossings": 0,
   "failures": []
 }

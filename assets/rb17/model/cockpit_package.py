@@ -6,14 +6,30 @@ the road. The fore end of the wiper plinth closes on the longitudinal centreline
 """
 
 from bisect import bisect_right
+from math import cos, pi, sin, sqrt
+
+# The front return is a 30 mm quarter-ellipse on each side. The compound
+# die widens behind its nose at the same rake as the adjoining plinth flange.
+PLINTH_TIP = -1.845
+PLINTH_SHOULDER = -1.815
+PLINTH_RADIUS_Y = .0589
+PLINTH_TAPER = .175
+
+
+def plinth_section(parameter):
+    angle = .5*pi*(parameter-PLINTH_TIP)/(PLINTH_SHOULDER-PLINTH_TIP)
+    x = PLINTH_TIP + (PLINTH_SHOULDER-PLINTH_TIP)*(1.-cos(angle))
+    y = PLINTH_RADIUS_Y*sin(angle) + PLINTH_TAPER*(x-PLINTH_TIP)
+    return x,y
+
 
 # X, half breadth, sill height. The widest door sections include the bonding
 # flange. Their breadth is supported by both raised-front and plan views.
 JOIN_SECTIONS = (
-    (-1.860, 0.000, 0.580),
-    (-1.833, 0.043, 0.581),
-    (-1.770, 0.065, 0.585),
-    (-1.540, 0.096, 0.606),
+    (PLINTH_TIP, 0., .581),
+    (PLINTH_SHOULDER, PLINTH_RADIUS_Y + PLINTH_TAPER*(PLINTH_SHOULDER-PLINTH_TIP), .582),
+    (-1.770, .0723, .585),
+    (-1.540, .1085, .606),
     (-1.365, 0.188, 0.621),
     (-1.120, 0.329, 0.636),
     (-0.870, 0.437, 0.656),
@@ -61,4 +77,12 @@ def interpolation(sections):
     return evaluate
 
 
-canopy_join = interpolation(JOIN_SECTIONS)
+_canopy_join = interpolation(JOIN_SECTIONS)
+
+
+def canopy_join(x):
+    breadth, height = _canopy_join(x)
+    if PLINTH_TIP < x < PLINTH_SHOULDER:
+        radius = (x-PLINTH_SHOULDER)/(PLINTH_SHOULDER-PLINTH_TIP)
+        breadth = PLINTH_RADIUS_Y*sqrt(max(0.,1.-radius*radius)) + PLINTH_TAPER*(x-PLINTH_TIP)
+    return breadth,height

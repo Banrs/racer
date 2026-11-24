@@ -23,6 +23,8 @@ def package(release,destination):
     assert bonnet['sourceGLBSHA256']==checksum and bonnet['clearanceSamples']>0
     assert not (bonnet['absentPaintedSkin'] or bonnet['structureAboveSkin'] or any(bonnet['intersectionsWithNoseBox'].values()))
     assert abi['verified'] and not topology['failures'] and report['zeroAreaTriangles']==0
+    sidepods=read('sidepod-audit.json')
+    assert sidepods['sourceGLBSHA256']==checksum and not sidepods['failures']
     assert report['triangles']<=500_000 and report['vertices']<=250_000
     if (release/'cage-report.json').is_file():
         assert read('cage-report.json')['sourceGLBSHA256']==checksum
@@ -63,7 +65,8 @@ def package(release,destination):
     regions_path=release/'material-details/regions.json'
     regions_path.write_text(json.dumps(regions,indent=2)+'\n')
     files={p.relative_to(ROOT).as_posix():p for pattern in ('*.py','*.mjs','*.json','README.md') for p in (ROOT/'model').glob(pattern)}
-    for name in ('AGENTS.md','web/export-cage.py','web/orbit.js','package.json','package-lock.json'):
+    for name in ('AGENTS.md','README.md','web/export-cage.py','web/orbit.js','web/reference-crops.py',
+                 'web/check-native-display.py','package.json','package-lock.json'):
         files[name]=ROOT/name
     for name in ('rb17-master.3dm','rb17-master-net.json'):
         files['construction/'+name]=release/name
@@ -78,7 +81,8 @@ def package(release,destination):
                  'registered-photo-review.json','hero-optical-calibration.json','hero-optical-holdouts.json',
                  'profile-optical-calibration.json','verified-rim-photometry.json','daylight-rim-holdouts.json',
                  'photograph-availability.json','native-raster-check.json','native-colour-registration.json','render-manifest.json',
-                 'inspection/inspection.json'):
+                 'sidepod-audit.json','plan-width-review.json','editable-master-check.json',
+                 'forebody-continuity.json','inspection/inspection.json'):
         path=release/name
         if path.is_file():files['verification/'+name]=path
     film_check=release/'studio-film-verification.json'

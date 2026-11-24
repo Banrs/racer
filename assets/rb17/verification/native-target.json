@@ -24,15 +24,15 @@
     ]
   ],
   "nativeBodyTree": {
-    "triangles": 342252,
-    "nodes": 215429
+    "triangles": 346488,
+    "nodes": 218399
   },
   "cpuBufferSizes": {
-    "body-vb": 5881216,
-    "body-ib": 4107024,
-    "wheel-vb": 265024,
-    "wheel-ib": 193824,
-    "rt-car-tris": 21904128,
-    "rt-car-nodes": 6893728
+    "body-vb": 5945152,
+    "body-ib": 4157856,
+    "wheel-vb": 255744,
+    "wheel-ib": 186864,
+    "rt-car-tris": 22175232,
+    "rt-car-nodes": 6988768
   }
 }

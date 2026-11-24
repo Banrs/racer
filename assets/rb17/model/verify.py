@@ -21,7 +21,7 @@ def verify(src,out):
     accessors=model.doc['accessors'];meshes=model.doc['meshes']
     vertices=sum(accessors[p['attributes']['POSITION']]['count'] for n in model.doc['nodes'] if 'mesh' in n for p in meshes[n['mesh']]['primitives'])
     triangles=sum(accessors[p['indices']]['count']//3 for n in model.doc['nodes'] if 'mesh' in n for p in meshes[n['mesh']]['primitives'])
-    if triangles>500000 or vertices>250000:raise ValueError(f'GLB exceeds budget: {triangles} triangles, {vertices} vertices')
+    if triangles>=500000 or vertices>=250000:raise ValueError(f'GLB exceeds budget: {triangles} triangles, {vertices} vertices')
     result={'sha256':model.sha,'triangles':triangles,'vertices':vertices,
             'wheelbaseMetres':meta['dims']['wheelbase'],'nominalBeadSeatMM':round(stats['nominalRimBeadDiameter']*1000,2),
             'modelDimensionsMetres':{k:meta['dims'][k] for k in ('length','width','height')},

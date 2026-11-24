@@ -494,12 +494,12 @@ def service_outline():
 
 def service_panel_outline():
     """Positive-half removable skin perimeter, useful to name the cut panel."""
-    from cockpit_package import canopy_join
+    from cockpit_package import canopy_join, PLINTH_TIP
     spine = service_centreline()
     x_end = spine[-1][0]
     inner = []
     for i in range(1,33):
-        x = x_end+(-1.860-x_end)*i/32
+        x = x_end+(PLINTH_TIP-x_end)*i/32
         inner.append((x,canopy_join(x)[0]))
     return tuple(list(spine)+inner)
 
@@ -692,7 +692,8 @@ def _badge(coll, silver, etch):
     from mathutils import Matrix
     from mathutils.geometry import tessellate_polygon
     part = _Part()
-    x = nose_edge(0.).x+.0388
+    from nose_section import UPPER_TO_TIP
+    x = nose_edge(0.).x-UPPER_TO_TIP+.0388
     center = skin_at(x,0.)
     u = Vector((0.,-1.,0.))
     v = (skin_at(x+.0015,0.)-skin_at(x-.0015,0.)).normalized()

@@ -12,7 +12,7 @@ import gallery
 import studio
 
 
-def render(asset, output, views):
+def render(asset, output, views, focus=None):
     output.mkdir(parents=True, exist_ok=True)
     bpy.ops.wm.read_factory_settings(use_empty=True)
     bpy.ops.import_scene.gltf(filepath=str(asset), import_pack_images=True)
@@ -36,7 +36,7 @@ def render(asset, output, views):
     for view in views:
         preset = studio.CAMERAS['views'][view]
         w, h = preset['originalPixels']
-        u, v = preset['inspectionCentre']
+        u, v = focus[view] if focus is not None else preset['inspectionCentre']
         x = min(max(round(u*w-width/2), 0), w-width)
         y = min(max(round(v*h-height/2), 0), h-height)
         record = {'sourceGLBSHA256': source, 'camera': preset, 'originalPixels': [w,h],
@@ -70,5 +70,7 @@ if __name__ == '__main__':
     parser.add_argument('asset', type=Path)
     parser.add_argument('output', type=Path)
     parser.add_argument('views', nargs='+')
+    parser.add_argument('--focus', type=Path, help='JSON file of normalized inspection centres by view')
     args = parser.parse_args(sys.argv[sys.argv.index('--') + 1:])
-    render(args.asset.resolve(), args.output.resolve(), args.views)
+    render(args.asset.resolve(), args.output.resolve(), args.views,
+           json.loads(args.focus.read_text()) if args.focus else None)

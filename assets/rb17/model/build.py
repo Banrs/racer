@@ -13,12 +13,16 @@ from mathutils.bvhtree import BVHTree
 MODEL_DIR=Path(__file__).resolve().parent
 sys.path.insert(0,str(MODEL_DIR))
 import aero, body, canopy, wheels, studio, coachwork_master, check_coachwork
+import forebody_stations
 from package import FRONT_AXLE, REAR_AXLE, RIM_BEAD_DIAMETER
 
 def make_asset(detail):
     bpy.ops.wm.read_factory_settings(use_empty=True)
     bpy.context.scene.unit_settings.system='METRIC'
     groups=(body.build(detail),aero.build(),wheels.build(),canopy.build())
+    bpy.context.view_layer.update()
+    forebody_stations.install_cages((groups[0], groups[1], groups[3]))
+    bpy.context.view_layer.update()
     objects=[ob for col in groups for ob in col.all_objects if ob.type in {'MESH','CURVE','SURFACE','FONT'}]
     for ob in objects:
         if 'rb17Role' not in ob:ob['rb17Role']='body'
@@ -44,7 +48,8 @@ def surface_inspection(groups,objects):
     dg=bpy.context.evaluated_depsgraph_get()
     shell=next(o for o in objects if o.name.startswith('Coachwork • faired'))
     aero_parts=[o for o in groups[1].all_objects if o.type=='MESH']
-    parts={o.name:check_coachwork.report(o,dg) for o in [shell,*aero_parts]}
+    liners=[o for o in objects if o.get('rb17WheelTub')]
+    parts={o.name:check_coachwork.report(o,dg) for o in [shell,*aero_parts,*liners]}
     failures=[]
     for name,stages in parts.items():
         for stage,result in stages.items():
@@ -57,17 +62,21 @@ def surface_inspection(groups,objects):
                                          [tuple(f.vertices) for f in mesh.polygons])
         finally:ev.to_mesh_clear()
     exterior=tree(shell)
+    tub_hits={o.name:len(exterior.overlap(tree(o))) for o in liners}
+    if len(tub_hits)!=2 or any(tub_hits.values()):failures.append(['front wheel tub / clamshell',tub_hits])
     fork_hits={o.name:len(exterior.overlap(tree(o))) for o in objects
                if 'wishbone' in o.name.lower() and o.get('rb17Corner') in ('FL','FR')}
     if len(fork_hits)!=4 or any(fork_hits.values()):failures.append(['front fork clearance',fork_hits])
     wing=tree(next(o for o in aero_parts if 'rolled toes' in o.name))
+    fence_crossings=len(exterior.overlap(wing))
+    if fence_crossings:failures.append(['front wing/paint intersection',fence_crossings])
     mounts={}
     for ob in (o for o in aero_parts if o.name.endswith('front fence stay')):
         shaft=tree(ob)
         mounts[ob.name]={'coachworkSocket':len(exterior.overlap(shaft)),'fenceSocket':len(wing.overlap(shaft))}
     if len(mounts)!=2 or any(not hits for joint in mounts.values() for hits in joint.values()):
         failures.append(['front fence connection',mounts])
-    return {'parts':parts,'frontWishboneCrossings':fork_hits,'frontFenceMounts':mounts,'failures':failures}
+    return {'parts':parts,'frontWheelTubClamshellCrossings':tub_hits,'frontWishboneCrossings':fork_hits,'frontFenceMounts':mounts,'frontWingClamshellCrossings':fence_crossings,'failures':failures}
 
 def master_curves():
     coll=bpy.data.collections.new('Master sections • NURBS construction')
@@ -76,11 +85,11 @@ def master_curves():
         curve=bpy.data.curves.new(f'Transverse master at {s:.3f} m','CURVE')
         curve.dimensions='3D';curve.resolution_u=20
         spline=curve.splines.new('NURBS');spline.points.add(8)
-        for cv,p in zip(spline.points,coachwork_master._section(s).reshape(9,3)):cv.co=(*p,1)
+        for cv,p in zip(spline.points,forebody_stations.installed_section(s)):cv.co=(*p,1)
         spline.order_u=4;spline.use_endpoint_u=True
         obj=bpy.data.objects.new(curve.name,curve);coll.objects.link(obj)
     coll.hide_render=True;coll.hide_viewport=True
-    return coachwork_master.master_net()
+    return forebody_stations.installed_net()
 
 def add_studio(objects):
     before=set(bpy.data.objects)
@@ -108,7 +117,7 @@ def add_studio(objects):
     bpy.context.view_layer.objects.active=next(o for o in objects if o.name.startswith('Coachwork • faired'))
 
 def embed_authoring_source(scene,glb):
-    for path in [*sorted(MODEL_DIR.glob('*.py')),MODEL_DIR/'compact_glb.mjs',MODEL_DIR/'cameras.json']:
+    for path in [*sorted(MODEL_DIR.glob('*.py')),MODEL_DIR/'compact_glb.mjs',MODEL_DIR/'cameras.json',*sorted(MODEL_DIR.glob('*-focus.json'))]:
         text=bpy.data.texts.get(path.name) or bpy.data.texts.new(path.name)
         text.clear();text.write(path.read_text())
     scene['DistributedGLBSHA256']=hashlib.sha256(glb.read_bytes()).hexdigest()

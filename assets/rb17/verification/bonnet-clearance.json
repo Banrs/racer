@@ -1,19 +1,19 @@
 {
-  "sourceGLBSHA256": "36bbb6623c9a78a6cf80443e8fd278701d4e06b6ebe0c2705f8659b0e82f944e",
+  "sourceGLBSHA256": "a61e5833a2518b9c054ef265d18253032d7caf5e953fb245a2bf101b0c53d21c",
   "method": "Full triangle intersection against the structural nose box and downward coverage of the removable bonnet at 5 mm intervals in vehicle coordinates.",
   "longitudinalIntervalMetres": [
-    -2.292,
+    -2.4115868596450047,
     -1.3
   ],
   "intersectionsWithNoseBox": {
     "silver clamshell": 0,
     "carbon cockpit coaming": 0
   },
-  "areaSamples": 9514,
+  "areaSamples": 10488,
   "absentPaintedSkin": 0,
   "firstMissesMetres": [],
   "structureAboveSkin": 0,
-  "clearanceSamples": 6520,
-  "minimumVerticalSeparationMM": 19.696,
-  "medianVerticalSeparationMM": 53.407
+  "clearanceSamples": 6800,
+  "minimumVerticalSeparationMM": 19.903,
+  "medianVerticalSeparationMM": 55.473
 }

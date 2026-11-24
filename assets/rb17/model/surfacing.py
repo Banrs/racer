@@ -128,7 +128,7 @@ def chart(s,v):
     for lo,hi in SLOTS:
         if v>=V1 and lo<=s<=hi:
             f=ease(lo,lo+.12,s)*(1-ease(hi-.12,hi,s))
-            p.z-=.027*f*(1-ease(V1,1.,v))
+            p.z-=.0075*f*(1-ease(V1,1.,v))
     return p
 
 def boundaries():
@@ -328,9 +328,9 @@ def service_panel(h,xs,vs):
     # installation stations either side of this junction prevent Catmull–Clark
     # from rounding a free boundary into the solid paint ahead of the plinth.
     spine=[mix(left[0].x,right[0].x,f) for f in along]
-    tip=min(range(3,len(spine)-4),key=lambda i:abs(spine[i]-PLINTH_TIP))
-    guides={0:spine[0],tip-1:PLINTH_TIP-.020,tip:PLINTH_TIP,tip+1:PLINTH_TIP+.006,tip+2:PLINTH_TIP+.016,
-            tip+3:PLINTH_SHOULDER,len(spine)-1:spine[-1]}
+    tip=min(range(4,len(spine)-5),key=lambda i:abs(spine[i]-PLINTH_TIP))
+    guides={0:spine[0],tip-2:PLINTH_TIP-.024,tip-1:PLINTH_TIP-.006,tip:PLINTH_TIP,
+            tip+1:PLINTH_TIP+.006,tip+2:PLINTH_TIP+.016,tip+3:PLINTH_SHOULDER,len(spine)-1:spine[-1]}
     stops=sorted(guides)
     parameters=[along[j] for j in stops]
     positions=[guides[j] for j in stops]
@@ -410,11 +410,11 @@ def body_sides(h,xs):
     for f in (.05,.20,.49,.78,.946,1.):
         row=[]
         for a,b in zip(upper,lower):
-            p=a.lerp(b,f);p.y+=min(.009,max(0.,(a.z-b.z)*.085))*sin(pi*f)
+            p=a.lerp(b,f);p.y+=min(.0065,max(0.,(a.z-b.z)*.065))*sin(pi*f)
             row.append(p)
         h.strip(last,row);last=row
     h.cage.region="Rear arch return"
-    for depth,down,mat in EDGE_ROLL:
+    for depth,down,mat in ((.0025,-.001,0),(.0055,-.0015,0),(.010,-.0006,1)):
         row=[p+Vector((0,-depth,down)) for p in lower]
         h.strip(last,row,mat);last=row
 
@@ -431,7 +431,7 @@ def fender_split(h,xs):
                 n=along.cross(across).normalized()
                 toe=.50+.50*ease(lo,lo+.064,s)*(1-ease(hi-.066,hi,s))
                 frames.append((across,n,toe))
-            for d,z,mat in ((.001,.002,0),(.0024,.009,0),(.004,.021,2)):
+            for d,z,mat in ((.0008,.0015,0),(.0018,.0055,0),(.0028,.011,2)):
                 row=[p+(across*(sgn*d)-n*z)*toe for p,(across,n,toe) in zip(edge,frames)]
                 ends[v].append((row[0],row[-1]))
                 before,after=(last,row) if sgn<0 else (row,last)

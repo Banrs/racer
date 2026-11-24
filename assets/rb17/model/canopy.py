@@ -309,40 +309,33 @@ def palette():
     return m
 
 
-# Roof crown design heights. A flat, rolled transverse section carries the
-# window loads along the coaming. The tail falls away into the exhaust well.
+# Roof crown design heights. Smooth circular-bubble fighter-jet canopy arc
+# rising cleanly from the rounded wiper plinth over the windscreen to 1.002 m.
 CROWN = interpolation(
     [
-        (PLINTH_TIP, 0.581),
-        (-1.77, 0.589),
-        (-1.56, 0.613),
-        (-1.37, 0.679),
-        (-1.12, 0.790),
-        (-0.87, 0.887),
-        (-0.63, 0.949),
-        (-0.37, 0.978),
-        (-0.13, 0.980),
-        (0.10, 0.967),
-        (0.34, 0.943),
-        (0.67, 0.895),
+        (PLINTH_TIP, 0.588),
+        (-1.68, 0.600),
+        (-1.54, 0.638),
+        (-1.37, 0.714),
+        (-1.12, 0.826),
+        (-0.87, 0.918),
+        (-0.63, 0.978),
+        (-0.42, 1.002),
+        (-0.22, 0.996),
+        (-0.02, 0.976),
+        (0.20, 0.952),
+        (0.45, 0.922),
+        (0.72, 0.880),
         (0.98, 0.820),
-        (1.27, 0.743),
+        (1.27, 0.745),
         (1.57, 0.673),
         (1.86, 0.606),
         (2.17, 0.559),
     ]
 )
-# Shared transverse Bézier arcs, expressed as (breadth fraction, crown fraction).
-# The crown has a horizontal tangent, and the return at the sill is almost upright.
-ARCH = (
-    (0.0, 1.0),
-    (0.26, 1.0),
-    (0.51, 0.979),
-    (0.695, 0.864),
-    (0.880, 0.749),
-    (0.955, 0.312),
-    (1.0, 0.0),
-)
+# Smooth analytic super-elliptical dome cross-section (p = 2.04): C-infinity
+# smooth circular canopy arc with horizontal crown tangent and clean sill drop.
+ARCH_POWER = 2.04
 CAP_LANE = 0.30
 CAPTURE = interpolation(
     [
@@ -370,15 +363,7 @@ def bezier(a, b, c, d, t):
 
 def _arc_height(y):
     y = min(1.0, max(0.0, y))
-    ar = ARCH[:4] if y < ARCH[3][0] else ARCH[3:]
-    lo, hi = 0.0, 1.0
-    for _ in range(15):
-        t = (lo + hi) * 0.5
-        if bezier(*ar, t)[0] < y:
-            lo = t
-        else:
-            hi = t
-    return bezier(*ar, (lo + hi) * 0.5)[1]
+    return (1.0 - y ** ARCH_POWER) ** (1.0 / ARCH_POWER)
 
 
 # Dense values here are a lookup of the analytic arch, independent of the
@@ -435,26 +420,28 @@ def uvskin(x, s):
 
 
 # Three independently bonded optical panes. The windscreen returns around the
-# A-post bases. Only the small pear-shaped plinth ahead of it is exposed carbon.
+# A-post bases. Only the compact U-shaped wiper plinth ahead of it is exposed carbon.
 def screen_front(s):
     rr = abs(s)
-    # The almost transverse foot rolls into its side returns late. This
-    # preserves the broad, fair front face and the narrow exposed wiper plinth.
-    return -1.501 + 0.028 * rr**2 + 0.307 * rr**8
+    # Compact rounded windscreen foot hugging right behind the wiper plinth.
+    return -1.515 + 0.048 * rr**2 + 0.115 * rr**6
 
 
 def screen_header(s):
     rr = abs(s)
-    return -0.710 + 0.210 * math.exp(-(((rr - 0.54) / 0.30) ** 2)) - 0.052 * rr**3
+    return -0.735 + 0.215 * math.exp(-(((rr - 0.50) / 0.30) ** 2)) - 0.065 * rr**3
 
 
 def pillar_width(s):
-    return 0.035 + 0.043 * smooth((abs(s) - 0.45) / 0.45)
+    return 0.018 + 0.012 * smooth((abs(s) - 0.48) / 0.48)
 
 
 def door_end(s):
     rr = abs(s)
-    return -0.106 - 0.082 * math.exp(-(((rr - 0.69) / 0.18) ** 2)) + 0.105 * smooth((rr - 0.70) / 0.29)
+    # Crisp forward-leaning fighter-jet diagonal trailing edge on the side glazing,
+    # keeping the roof hoop seam well ahead of the dorsal scoop apron.
+    t = max(0.0, (rr - 0.56) / 0.44)
+    return -0.170 + 0.255 * (t**0.92)
 
 
 def intake_apron(s):
@@ -499,7 +486,8 @@ FLOOR_Q = (0.0, 0.28, 0.58, 0.79, 0.91, 1.0)
 FLOOR_QFULL = [-q for q in FLOOR_Q[:0:-1]] + list(FLOOR_Q)
 # Only a few millimetres of black ceramic remain between the side glass
 # and the common belt flange. The last three loops support this bonded edge.
-SIDE = (0.40, 0.54, 0.64, 0.685, 0.700, 0.734, 0.804, 0.878, 0.935, 0.977, 0.996, 0.999, 1.0)
+DOOR_TOP = 0.585
+SIDE = (0.40, 0.49, 0.568, DOOR_TOP, 0.610, 0.680, 0.765, 0.855, 0.928, 0.977, 0.996, 0.999, 1.0)
 ABS_S = tuple(q * CAP_LANE for q in FLOOR_Q) + SIDE
 SVAL = [-s for s in ABS_S[:0:-1]] + list(ABS_S)
 
@@ -507,15 +495,15 @@ SVAL = [-s for s in ABS_S[:0:-1]] + list(ABS_S)
 def row_layout():
     rows = []
     add = lambda kind, fn: rows.append((kind, fn))
-    for x in [PLINTH_SHOULDER, -1.792, -1.72]:
+    for x in [PLINTH_SHOULDER, -1.695, -1.630]:
         add("carbon", lambda s, x=x: x)
     for f in [0.32, 0.71, 1.0]:
-        add("carbon", lambda s, f=f: -1.72 + (screen_front(s) + 1.72) * f)
-    for f in [0.020, 0.21, 0.41, 0.63, 0.83, 0.978, 1.0]:
+        add("carbon", lambda s, f=f: -1.630 + (screen_front(s) + 1.630) * f)
+    for f in [0.014, 0.19, 0.40, 0.62, 0.83, 0.985, 1.0]:
         add("screen", lambda s, f=f: screen_front(s) + (screen_header(s) - screen_front(s)) * f)
     for f in [0.20, 0.72, 1.0]:
         add("pillar", lambda s, f=f: screen_header(s) + pillar_width(s) * f)
-    for f in [0.029, 0.23, 0.47, 0.71, 0.92, 0.976, 1.0]:
+    for f in [0.018, 0.22, 0.47, 0.72, 0.92, 0.982, 1.0]:
         add("door", lambda s, f=f: (screen_header(s) + pillar_width(s)) * (1 - f) + door_end(s) * f)
     for f in [0.075, 0.42, 0.86, 1.0]:
         add("shell", lambda s, f=f: door_end(s) * (1 - f) + intake_apron(s) * f)
@@ -530,21 +518,21 @@ def row_layout():
 def _warped_s(x, s):
     """Round door-glass top corners while leaving the sill and mounting width fixed."""
     a = abs(s)
-    if a <= 0.70:
+    if a <= DOOR_TOP:
         # The gullwing roof cut sweeps inboard as it clears the header. This
         # splits two separately removable door shells around the fixed hoop.
         flap = interpolation_rail(x)[0]
         if a <= 0.40:
             a = a * flap / 0.40
         else:
-            a = flap + (0.70 - flap) * (a - 0.40) / 0.30
-    if abs(s) < 0.54 or a > 0.985:
+            a = flap + (DOOR_TOP - flap) * (a - 0.40) / (DOOR_TOP - 0.40)
+    if abs(s) < 0.49 or a > 0.985:
         return math.copysign(a, s)
     corner = math.exp(-(((x - screen_header(s) - pillar_width(s)) / 0.08) ** 2)) + math.exp(
         -(((x - door_end(s)) / 0.075) ** 2)
     )
     dis = (
-        0.032 * math.exp(-(((a - 0.70) / 0.08) ** 2)) - 0.022 * math.exp(-(((a - 0.957) / 0.05) ** 2))
+        0.026 * math.exp(-(((a - DOOR_TOP) / 0.075) ** 2)) - 0.020 * math.exp(-(((a - 0.957) / 0.05) ** 2))
     ) * corner
     return math.copysign(a + dis, s)
 
@@ -552,10 +540,10 @@ def _warped_s(x, s):
 interpolation_rail = interpolation(
     [
         (-1.86, 0.40),
-        (-0.77, 0.49),
-        (-0.62, 0.62),
-        (-0.53, 0.59),
-        (-0.42, 0.43),
+        (-0.77, 0.47),
+        (-0.62, 0.54),
+        (-0.53, 0.51),
+        (-0.42, 0.40),
         (-0.32, 0.267),
         (-0.20, 0.226),
         (-0.05, 0.23),
@@ -597,9 +585,9 @@ def cabin_cassette(coll, m):
                 continue
             if band == "screen" and s < 0.9993:
                 owner = "windscreen"
-            elif band == "door" and 0.700 < s < 0.9993:
+            elif band == "door" and DOOR_TOP < s < 0.9993:
                 owner = "window L" if u < 0 else "window R"
-            elif band == "pillar" and 0.56 < s < 0.998:
+            elif band == "pillar" and 0.50 < s < 0.998:
                 material = 1
             elif s > 0.998:
                 material = 2
@@ -678,7 +666,7 @@ def cabin_cassette(coll, m):
             )
             side = glass and (
                 abs((SVAL[c0] + SVAL[c0 + 1]) * 0.5) > 0.996
-                or (owner.startswith("window") and abs((SVAL[c0] + SVAL[c0 + 1]) * 0.5) < 0.719)
+                or (owner.startswith("window") and abs((SVAL[c0] + SVAL[c0 + 1]) * 0.5) < 0.600)
             )
             border = first or side
             ff.append(tuple(lookup[k] for k in f))
@@ -725,29 +713,29 @@ def cabin_cassette(coll, m):
 
 ROOF_TOP = interpolation(
     [
-        (0.057, 1.040),
-        (0.153, 1.044),
-        (0.34, 1.030),
-        (0.54, 0.994),
-        (0.8, 0.947),
-        (1.04, 0.898),
-        (1.28, 0.839),
-        (1.52, 0.765),
-        (1.59, 0.748),
+        (0.057, 1.046),
+        (0.153, 1.055),
+        (0.34, 1.040),
+        (0.54, 1.004),
+        (0.8, 0.955),
+        (1.04, 0.904),
+        (1.28, 0.844),
+        (1.52, 0.768),
+        (1.59, 0.750),
     ]
 )
 SAIL_RISE = interpolation(
     [
         (0.15, 0),
-        (0.24, 0.015),
-        (0.48, 0.065),
+        (0.24, 0.018),
+        (0.48, 0.072),
         (0.77, 0.130),
-        (1.02, 0.183),
-        (1.14, 0.201),
-        (1.20, 0.196),
-        (1.29, 0.157),
-        (1.41, 0.065),
-        (1.53, 0),
+        (1.02, 0.184),
+        (1.16, 0.203),
+        (1.24, 0.194),
+        (1.34, 0.146),
+        (1.45, 0.062),
+        (1.56, 0),
     ]
 )
 COVER_SECTION = interpolation(
@@ -911,7 +899,7 @@ def engine_clamshell(coll, m):
         xm = (a + b) * 0.5
         for j, (u, v) in enumerate(zip(QFULL, QFULL[1:])):
             cent = abs((u + v) * 0.5)
-            if 0.11 < cent < 0.815 and any(st < xm < st + 0.008 for st in SLOT_X):
+            if 0.14 < cent < 0.66 and any(st < xm < st + 0.008 for st in SLOT_X):
                 removed.add((i, j))
     for i in range(len(rows) - 1):
         for j in range(len(QFULL) - 1):
@@ -1464,9 +1452,9 @@ def wiper(coll, m):
     def mount(x, y=0, h=0):
         return skin_y(x, y) + face_normal(x, y) * h
 
-    # The low-profile gearbox and spindle mount on the narrow pear-shaped cowl.
-    pivot = mount(-1.685, 0, 0.005)
-    axis = face_normal(-1.685, 0)
+    # The low-profile gearbox and spindle mount on the compact rounded cowl.
+    pivot = mount(-1.665, 0, 0.005)
+    axis = face_normal(-1.665, 0)
     for rad, depth, h, material in (
         (0.0158, 0.004, 0, "seal"),
         (0.009, 0.006, 0.004, "frame"),
@@ -1474,13 +1462,13 @@ def wiper(coll, m):
     ):
         _disc(coll, "Wiper • recessed spindle", pivot + axis * h, axis, rad, depth, m[material], 18)
     net = ShellNet()
-    center = -1.71
+    center = -1.685
     # A pair of rounded slots masks the park gearing; the tiny rolled land
     # above the plinth follows its compound curvature rather than a flat plate.
     ring = []
     for i in range(24):
         a = PI * 2 * i / 24
-        x = center + 0.061 * math.copysign(abs(math.cos(a)) ** 0.44, math.cos(a))
+        x = center + 0.052 * math.copysign(abs(math.cos(a)) ** 0.44, math.cos(a))
         y = 0.014 * math.copysign(abs(math.sin(a)) ** 0.80, math.sin(a))
         ring.append(net.point(mount(x, y, 0.0013)))
     p0 = net.point(mount(center, 0, 0.0025))
@@ -1489,8 +1477,8 @@ def wiper(coll, m):
     net.object(coll, "Wiper • escutcheon", [m["seal"]], 0)
     arm = []
     for x, off, w, h in [
-        (-1.69, -0.002, 0.008, 0.014),
-        (-1.66, -0.003, 0.010, 0.015),
+        (-1.67, -0.002, 0.008, 0.014),
+        (-1.64, -0.003, 0.010, 0.015),
         (-1.58, -0.003, 0.008, 0.014),
         (-1.48, -0.001, 0.0057, 0.010),
         (-1.32, 0.001, 0.0046, 0.009),

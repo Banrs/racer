@@ -9,11 +9,10 @@ LEADING_SECTION = (
     (-.0015,-.0300),(.078,-.0600),(.190,-.0690))
 # Physical stations measured rearward from the upper nose coedge.
 CROWN_STATIONS = (0.,.025,.068,.118,.173,.291,.411)
-# Clamped cubic crown spline. Three level tail controls bring both slope
-# and curvature to zero where the formed crown rejoins the parent bonnet.
+# Clamped cubic crown spline. Zero artificial bump; the true smooth convex
+# bonnet profile lives directly in the bicubic parent NURBS (coachwork_master.py).
 _CROWN_KNOTS = (CROWN_STATIONS[0],)*4 + CROWN_STATIONS[1:-1] + (CROWN_STATIONS[-1],)*4
-_CROWN_CONTROLS = (-.008,-.00133254,.01216507,.02122262,.02269146,
-                   .01588332,0.,0.,0.)
+_CROWN_CONTROLS = (-.006,-.0035,0.,0.,0.,0.,0.,0.,0.)
 
 
 def crown_height(x):

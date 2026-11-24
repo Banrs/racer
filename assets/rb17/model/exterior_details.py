@@ -457,14 +457,14 @@ SERVICE_SPAN_SAMPLES=(18,37,9)
 def service_centreline():
     """Physical removable front panel, including its return into the cowl."""
     from cockpit_package import canopy_join
-    end = -1.300
+    end = -1.335
     toe = (-2.292,0.)
     corner = (-2.220,.120)
-    shoulder = (-1.397,.276)
+    shoulder = (-1.405,.276)
     coedge = (end,canopy_join(end)[0]-.0007)
     spans = ((toe,(-2.292,.087),(-2.292,.107),corner),
              (corner,(-1.890,.169),(-1.611,.192),shoulder),
-             (shoulder,(-1.365,.259),(-1.329,.238),coedge))
+             (shoulder,(-1.375,.266),(-1.352,.250),coedge))
     out = [toe]
     for (a,b,c,d),n in zip(spans,SERVICE_SPAN_SAMPLES):
         out.extend(_bezier2(a,b,c,d,i/n) for i in range(1,n+1))

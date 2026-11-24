@@ -56,9 +56,9 @@ def form_wheelhouse(h,stations,chart,nose_folds,nose_roll):
     aft=cut(REAR_END)
     # The outboard sill rises into the removable sidepod's front jamb.
     aft_line=interpolation(((AFT_SECTION,aft.x,aft.y,aft.z),
-                 (-1.113,-1.113,.988,.279),(-1.065,-1.065,.981,.280),
-                 (-.996,-.996,.974,.285),(-.960,-.960,.971,.320),
-                 (-.925,-.925,.959,.482),(-.905,-.905,.934,.565),(-.883,-.883,.895,.613)))
+                 (-1.113,-1.113,.976,.279),(-1.065,-1.065,.970,.280),
+                 (-.996,-.996,.964,.285),(-.960,-.960,.961,.320),
+                 (-.925,-.925,.951,.482),(-.905,-.905,.928,.565),(-.883,-.883,.890,.613)))
     lower=[]
     for a in roof:
         if a.x<FORE_SECTION:
@@ -73,11 +73,11 @@ def form_wheelhouse(h,stations,chart,nose_folds,nose_roll):
         a,b=roof[i],lower[i]
         direction=(a-installed_point(chart(stations[i],.996))).normalized()
         d=(a-b).length
-        arm=min(.025,.24*d)
+        arm=min(.020,.20*d)
         # The cheek leaves the outer crown tangentially and turns back into
         # the rolled arch flange. Whole transverse sections carry the change.
         c0=a+direction*arm
-        c1=b+(a-b)*.23+Vector((0,min(.009,.037*d),0))
+        c1=b+(a-b)*.23+Vector((0,min(.0045,.020*d),0))
         return cubic(a,c0,c1,b,t)
     h.cage.region='Front arch'
     last=roof

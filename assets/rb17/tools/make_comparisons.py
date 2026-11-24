@@ -72,7 +72,8 @@ def run(render_dir, out_dir, views):
         stack.save(out_dir / f"cmp_{view}.jpg", quality=93)
         if zeb_path.exists():
             zeb = Image.open(zeb_path).convert("RGBA")
-            ov = contour_overlay(ref, zeb)
+            zeb_for_ov = zeb if zeb.size == ref.size else zeb.resize(ref.size, Image.Resampling.NEAREST)
+            ov = contour_overlay(ref, zeb_for_ov)
             ov.save(out_dir / f"overlay_{view}.jpg", quality=93)
             # Also save zebra on dark bg
             bg = Image.new("RGB", zeb.size, (14, 18, 24))

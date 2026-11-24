@@ -8,12 +8,12 @@ the road. The fore end of the wiper plinth closes on the longitudinal centreline
 from bisect import bisect_right
 from math import cos, pi, sin, sqrt
 
-# The front return is a 30 mm quarter-ellipse on each side. The compound
-# die widens behind its nose at the same rake as the adjoining plinth flange.
-PLINTH_TIP = -1.845
-PLINTH_SHOULDER = -1.815
-PLINTH_RADIUS_Y = .0589
-PLINTH_TAPER = .175
+# The front return is a 35 mm quarter-ellipse on each side. The compound
+# die widens behind its blunt rounded nose into the wiper plinth flange.
+PLINTH_TIP = -1.785
+PLINTH_SHOULDER = -1.750
+PLINTH_RADIUS_Y = .068
+PLINTH_TAPER = .125
 
 
 def plinth_section(parameter):
@@ -26,20 +26,20 @@ def plinth_section(parameter):
 # X, half breadth, sill height. The widest door sections include the bonding
 # flange. Their breadth is supported by both raised-front and plan views.
 JOIN_SECTIONS = (
-    (PLINTH_TIP, 0., .581),
-    (PLINTH_SHOULDER, PLINTH_RADIUS_Y + PLINTH_TAPER*(PLINTH_SHOULDER-PLINTH_TIP), .582),
-    (-1.770, .0723, .585),
-    (-1.540, .1085, .606),
-    (-1.365, 0.188, 0.621),
-    (-1.120, 0.329, 0.636),
-    (-0.870, 0.437, 0.656),
-    (-0.620, 0.505, 0.671),
+    (PLINTH_TIP, 0., .588),
+    (PLINTH_SHOULDER, PLINTH_RADIUS_Y + PLINTH_TAPER*(PLINTH_SHOULDER-PLINTH_TIP), .590),
+    (-1.660, .079, .595),
+    (-1.530, .114, .608),
+    (-1.365, 0.218, 0.623),
+    (-1.120, 0.356, 0.639),
+    (-0.870, 0.454, 0.657),
+    (-0.620, 0.512, 0.673),
     (-0.260, 0.540, 0.690),
-    (0.080, 0.524, 0.710),
-    (0.450, 0.408, 0.775),
-    (0.720, 0.308, 0.790),
-    (1.140, 0.208, 0.737),
-    (1.570, 0.174, 0.646),
+    (0.080, 0.522, 0.712),
+    (0.450, 0.402, 0.764),
+    (0.720, 0.302, 0.780),
+    (1.140, 0.205, 0.732),
+    (1.570, 0.172, 0.646),
     (1.870, 0.156, 0.593),
     (2.170, 0.140, 0.554),
 )

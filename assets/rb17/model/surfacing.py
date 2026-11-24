@@ -53,8 +53,8 @@ FBOX=(-2.156,-.984,.19,.69)
 RBOX=(.973,2.141,.058,.69)
 SERVICE=(-2.363,-1.196,0.,.19)
 L0,L1=-2.446,-2.429
-SLOTS=((-2.011,-.948),(1.055,2.125))
-V0,V1=.855,.865
+SLOTS=((-1.860,-.985),(1.455,2.040))
+V0,V1=.858,.863
 SHUTS=(-.804,1.330)
 SHUT_HALF=.00085
 
@@ -88,13 +88,16 @@ def routed(s,v):
     vnative=affine(v,(0.,.19,.69,1.),(0.,mid,.69,1.))
     # Both sides of the folded fender outlet belong to the same tooling curve.
     for n,(lo,hi) in enumerate(SLOTS):
-        weight=ease(lo-.045,lo+.075,s)*(1-ease(hi-.065,hi+.055,s))
+        weight=ease(lo-.045,lo+.065,s)*(1-ease(hi-.065,hi+.055,s))
         if not weight or v<=.69:continue
         t=(s-lo)/(hi-lo)
-        inset=(.046+.096*ease(.36,.60,t)) if n==0 else (.112-.072*ease(.36,.62,t))
+        # Front cut sweeps outboard->inboard at a crisp 45 deg elbow into mirror
+        # base (studio-012); rear cut sweeps outboard->inboard aft of rear shutline
+        # then runs longitudinally aft toward outer rear wing stay (studio-013).
+        inset=(.040+.102*ease(.42,.64,t)) if n==0 else (.042+.106*ease(.06,.34,t)-.022*ease(.62,1.,t))
         lip=_across(u,outer_coedge(u).y-inset)
         lip=max(.724,min(.98,lip))
-        w=mix(vnative,affine(v,(.69,V0,V1,1.),(.69,lip-.0018,lip+.0018,1.)),weight)
+        w=mix(vnative,affine(v,(.69,V0,V1,1.),(.69,lip-.0013,lip+.0013,1.)),weight)
         vnative=w
     # Lamp is a traversing die. Longitudinal cage rows follow the two flanges.
     a,b=lamp_range()
@@ -125,10 +128,12 @@ def chart(s,v):
         t-=blend*.0021/rate
     p=point(u,t)
     if p.x < -1.87:p.z+=lamp_brow_offset(p.x,p.y)
-    for lo,hi in SLOTS:
+    for n,(lo,hi) in enumerate(SLOTS):
         if v>=V1 and lo<=s<=hi:
-            f=ease(lo,lo+.12,s)*(1-ease(hi-.12,hi,s))
-            p.z-=.0042*f*(1-ease(V1,1.,v))
+            t=(s-lo)/(hi-lo)
+            f=ease(lo,lo+.10,s)*(1-ease(hi-.10,hi,s))
+            step=.0082 if n==0 else .0095*(.55+.45*ease(.06,.34,t))
+            p.z-=step*f*(1-ease(V1,1.,v))
     return p
 
 def boundaries():
@@ -185,14 +190,9 @@ def edge_samples(xs,vs,box):
 def shutline(h,corners):
     a,b,c,d=corners
     # A thin recessed elastomer and the opposing two moulded edge returns.
-    # The edge offsets follow the transverse station at the outer skin.
     def bed(p,q):
         r=p.lerp(q,.16)
-        gauge=.0016
-        if r.x>1.0:
-            land=outer_coedge(min(U_MAX,r.x)).y-.112
-            gauge*=ease(.011,.033,abs(r.y-land))
-        r.z-=gauge
+        r.z-=.0015
         return r
     ia=bed(a,b);ib=bed(b,a);ic=bed(c,d);id_=bed(d,c)
     h.face(a,ia,id_,d);h.face(ia,ib,ic,id_,2);h.face(ib,b,c,ic)
@@ -201,14 +201,23 @@ def is_seam(x,root):
     return abs(x-root)<SHUT_HALF*.55
 
 def little_outlet(h,corners):
-    # Four edges, narrowed at the forward windward tip, with a recessed
-    # sheet-metal ramp. All four outer corners weld to the surrounding ring.
+    # Wheel-arch pressure-relief exit gill on side==2 (where corners run
+    # +X->-X: b/c are FORE (-X) overhanging exit mouth facing aft, and a/d
+    # are AFT (+X) flush painted silver ramp returning airflow cleanly).
     a,b,c,d=corners
     def bilinear(x,y):return a.lerp(b,x).lerp(d.lerp(c,x),y)
-    rim=[bilinear(.07,.32),bilinear(.86,.18),bilinear(.93,.72),bilinear(.16,.78)]
+    # Elongated streamlined perimeter hugging the curved inner fender shoulder.
+    rim=[bilinear(.05,.15),bilinear(.92,.22),bilinear(.95,.80),bilinear(.10,.82)]
     h.strip(corners,rim,closed=True)
-    inner=[v+Vector((.004,0,-depth)) for v,depth in zip(rim,(.0018,.009,.019,.0045))]
-    h.strip(rim,inner,2,True)
+    # Deep overhanging exit mouth forward (b/c = 0.0175), tapering smoothly
+    # rearward into a flush painted exit ramp (a/d = 0.0008).
+    inner=[v+Vector((0.,0.,-depth)) for v,depth in zip(
+        rim,(.0008,.0175,.0165,.0008))]
+    # Dark carbon exit port on forward edge (j==1: b->c), painted ramp walls aft/sides.
+    for j in range(4):
+        k=(j+1)%4
+        mat=2 if j==1 else 0
+        h.face(rim[j],rim[k],inner[k],inner[j],mat)
 
 def cross2(a,b):
     return a.x*b.y-a.y*b.x
@@ -245,9 +254,9 @@ def wheel_well(h,xs,vs,box,curves):
         for i,(_,side,t) in enumerate(samples):
             k=(i+1)%len(samples)
             corners=[last[i],last[k],row[k],row[i]]
-            # Five moulded ejection ports, rising toward the wheel crown.
+            # Sculpted airflow-aligned wheel-bay extraction gills (4 front, 4 rear per studio-008/012/013).
             x=(row[i].x+row[k].x)*.5
-            centres=((-1.77,-1.64,-1.50,-1.36,-1.23) if box==FBOX else (1.26,1.40,1.54,1.68,1.82))
+            centres=((-1.76,-1.61,-1.46,-1.31) if box==FBOX else (1.44,1.58,1.72,1.86))
             notch=side==2 and depth==.82 and any(min(row[i].x,row[k].x)<c<=max(row[i].x,row[k].x) for c in centres)
             if box==RBOX and side==2 and is_seam((samples[i][0][0]+samples[k][0][0])*.5,SHUTS[1]):shutline(h,corners)
             elif notch:little_outlet(h,corners)
@@ -405,20 +414,35 @@ def body_sides(h,xs):
     formed=Half(h.cage,h.sign,formed=True)
     form_wheelhouse(formed,[s for s in xs if U_MIN<=s<=-.883],chart,nose_folds,nose_roll)
     us=[s for s in xs if 1.070<=s<=U_MAX]
+    seam_cols={i for i,(s0,s1) in enumerate(zip(us,us[1:])) if is_seam((s0+s1)*.5,SHUTS[1])}
+    def strip_with_seam(last,row,mat=0,off_last=Vector(),off_row=Vector(),seam_mat=2):
+        for i in range(len(last)-1):
+            a,b,c,d=last[i],last[i+1],row[i+1],row[i]
+            if i in seam_cols:
+                ia,ib=a.lerp(b,.16)+off_last,b.lerp(a,.16)+off_last
+                id_,ic=d.lerp(c,.16)+off_row,c.lerp(d,.16)+off_row
+                h.face(a,ia,id_,d,mat);h.face(ia,ib,ic,id_,seam_mat);h.face(ib,b,c,ic,mat)
+            else:
+                h.face(a,b,c,d,mat)
     h.cage.region="Rear arch"
     upper=[chart(s,1.) for s in us]
     lower=[rear_arch_edge(s) for s in us]
     last=upper
+    last_off=Vector((0.,0.,-.0015))
     for f in (.05,.20,.49,.78,.946,1.):
         row=[]
         for a,b in zip(upper,lower):
             p=a.lerp(b,f);p.y+=min(.0065,max(0.,(a.z-b.z)*.065))*sin(pi*f)
             row.append(p)
-        h.strip(last,row);last=row
+        row_off=Vector((0.,-.0015*ease(0.,.25,f),-.0015*(1.-ease(0.,.35,f))))
+        strip_with_seam(last,row,0,last_off,row_off,2)
+        last=row;last_off=row_off
     h.cage.region="Rear arch return"
     for depth,down,mat in ((.0025,-.001,0),(.0055,-.0015,0),(.010,-.0006,1)):
         row=[p+Vector((0,-depth,down)) for p in lower]
-        h.strip(last,row,mat);last=row
+        row_off=Vector((0.,-.0015*(1.-depth/.010),0.))
+        strip_with_seam(last,row,mat,last_off,row_off,2 if mat==0 else mat)
+        last=row;last_off=row_off
 
 def fender_split(h,xs):
     for lo,hi in SLOTS:
@@ -433,7 +457,7 @@ def fender_split(h,xs):
                 n=along.cross(across).normalized()
                 toe=.50+.50*ease(lo,lo+.064,s)*(1-ease(hi-.066,hi,s))
                 frames.append((across,n,toe))
-            for d,z,mat in ((.0008,.0015,0),(.0018,.0055,0),(.0028,.011,2)):
+            for d,z,mat in ((.0004,.0009,0),(.0009,.0028,0),(.0013,.0048,2)):
                 row=[p+(across*(sgn*d)-n*z)*toe for p,(across,n,toe) in zip(edge,frames)]
                 ends[v].append((row[0],row[-1]))
                 before,after=(last,row) if sgn<0 else (row,last)
@@ -483,11 +507,11 @@ def make_skin(coll,paint,inner,with_details=True):
         cage.region="Rear coaming"
         last=[chart(U_MAX,v) for v in vs]
         top=last
-        # Wrap the silver rear fender cleanly down around the outer shoulder
-        # and return it tightly inboard to form the continuous silver C-frame.
-        for d,side,drop,mat in ((.004,.001,.003,0),(.016,.004,.016,0),(.034,.010,.034,0),
-                                (.056,.024,.054,0),(.082,.042,.064,1)):
-            row=[p+Vector((-d,-side*(.35+1.45*ease(.62,.94,p.y)),-drop*(1.+2.85*ease(.66,.94,p.y)))) for p in top]
+        # Crisp tight painted silver rolled trailing rim along the upper rear
+        # clamshell edge so the rear tyre bay remains cleanly open beneath it.
+        for d,side,drop,mat in ((.004,.001,.003,0),(.014,.004,.011,0),(.028,.010,.021,0),
+                                (.044,.018,.030,0),(.062,.028,.036,1)):
+            row=[p+Vector((-d*(1.-.45*ease(.82,.93,p.y)),-side*(.35+1.45*ease(.62,.94,p.y)),-drop*(1.+2.20*ease(.82,.93,p.y)))) for p in top]
             h.strip(list(reversed(last)),list(reversed(row)),mat);last=row
     from wheel_tub import make_front_tubs
     make_front_tubs(coll,inner)

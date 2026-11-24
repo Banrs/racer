@@ -102,25 +102,45 @@ def closed_loft(name,rings,mat,coll,level=1):
     return obj
 
 def front_sill(coll,paint):
-    # Sleek lower turning lip seated flush into the bottom fillet of the front
-    # wheelhouse cheek so the lower edge runs in one unbroken continuous curve
-    # aft into the carbon sidepod inlet vane without any gap or protruding paddle.
+    # Compact lower painted return tucked completely flush inside the bottom
+    # heel of the front wheelhouse cheek (cmp_detail plate 011).
     for sign in (-1,1):
         rings=[]
-        for x,y,z,span,height in [(-1.095,.958,.282,.010,.003),(-1.055,.955,.282,.034,.0055),
-                (-1.010,.943,.282,.058,.0060),(-.955,.918,.283,.068,.0055),
-                (-.880,.876,.284,.064,.0050),(-.790,.820,.285,.050,.0042),
-                (-.710,.768,.286,.032,.0032),(-.640,.724,.287,.012,.0020),(-.605,.704,.288,.003,.0012)]:
+        for x,y,z,span,height in [(-1.078,.942,.282,.008,.0026),(-1.045,.938,.282,.020,.0036),
+                (-1.010,.928,.282,.022,.0034),(-.978,.914,.282,.014,.0026),
+                (-.958,.904,.283,.005,.0016)]:
             rings.append([(x,sign*(y-d*span),z+k*height) for d,k in
                 [(0,0),(.018,.73),(.20,1),(.77,.6),(1,0),(.95,-.45),(.16,-.45),(.008,-.2)]])
         closed_loft('Silver • trailing sill of the front wheel housing',rings,paint,coll)
 
+def rear_cframe(coll,paint):
+    # Painted silver lower horizontal C-frame closing tightly inboard behind
+    # each rear wheel right above the lower red tail-light beam (cmp_tail/studio-008).
+    for sign in (-1,1):
+        rings=[]
+        for fy in (0.,.14,.38,.66,.86,1.):
+            y=mix(.892,.622,fy)
+            z=mix(.388,.422,fy**0.85)
+            x=mix(2.244,2.186,fy**0.95)
+            h=.0095*(1.-.32*fy)
+            rings.append([
+                (x-.044,sign*y,z+h),
+                (x-.012,sign*y,z+h),
+                (x,sign*y,z+.002),
+                (x-.004,sign*y,z-.005),
+                (x-.018,sign*y,z-.006),
+                (x-.046,sign*y,z-.003),
+            ])
+        closed_loft('Silver • lower rear wheelhouse C-frame return',rings,paint,coll)
+
 def deck_closeout(coll,carbon):
+    # Sleek tapered black carbon spine fairing aft of the top-exit exhaust
+    # narrowing cleanly into the central tow-eye housing (cmp_tail/studio-008).
     rings=[]
-    for x,w,z in ((2.147,.140,.550),(2.168,.141,.550),(2.199,.144,.543),(2.243,.155,.510),
-                  (2.267,.169,.488),(2.327,.149,.463),(2.364,.115,.452)):
+    for x,w,z in ((2.147,.102,.536),(2.172,.098,.528),(2.208,.092,.508),(2.252,.085,.480),
+                  (2.294,.078,.454),(2.332,.070,.434),(2.362,.058,.422)):
         rings.append([(x,y*w,z+h) for y,h in [(-1,-.008),(-.94,0),(-.55,.007),(0,.009),
-                        (.55,.007),(.94,0),(1,-.008),(.95,-.022),(.47,-.043),(-.47,-.043),(-.95,-.022)]])
+                        (.55,.007),(.94,0),(1,-.008),(.95,-.020),(.47,-.038),(-.47,-.038),(-.95,-.020)]])
     closed_loft('Tail • removable plenum closeout',rings,carbon,coll)
 
 def build(detail=True):
@@ -138,7 +158,7 @@ def build(detail=True):
             obj['rb17WheelClearance']=True
             if len(obj.modifiers) and all(len(f.vertices)==4 for f in obj.data.polygons):
                 obj['rb17CoachworkCage']=True
-    front_sill(coll,paint);deck_closeout(coll,carbon)
+    front_sill(coll,paint);rear_cframe(coll,paint);deck_closeout(coll,carbon)
     if detail:
         exterior_details.build(coll,paint,carbon,inner)
         from paint_finish import apply

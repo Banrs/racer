@@ -72,39 +72,27 @@ def _fork(front, upper, track, radius, half):
         lower_span = ((-.312,.223),(.310,.200))
         roots_xy = upper_span if upper else lower_span
         tip=(.040 if upper else -.003, track-half+(.041 if upper else .062))
-        left_width, right_width = (.128,.112) if upper else (.070,.069)
-        join_y=tip[1]-(.067 if upper else .078)
+        left_width, right_width = (.126,.108) if upper else (.070,.069)
+        join_y=tip[1]-(.062 if upper else .078)
         join_x=tip[0]-.002
-        gauge=.0144 if upper else .0107
+        gauge=.0095 if upper else .0100
         def plane(x,y):
             if upper:
-                # Caster and the anti-dive axis give the two blades different
-                # projected heights. The outer joint sits inside the wheel rim.
-                # The inner heels step down to the clevises under the bonnet.
-                # The broad exposed chord clears the turned edge of the opening.
-                out=min(1.,max(0.,(y-.245)/.165))
-                recess=1.-out*out*(3.-2.*out)
-                leading=min(1.,max(0.,(tip[0]+.035-x)/.145))
-                heel=min(1.,max(0.,(y-.266)/.079))
-                inner=1.-heel*heel*(3.-2.*heel)
-                # Machined leading clevis is set below the inboard arch lip.
-                # The drop is taken up by the buried heel before the free span.
-                mount=min(1.,max(0.,(y-.225)/.04))
-                release=min(1.,max(0.,(y-.278)/.061))
-                step=.011*leading*mount*mount*(3.-2.*mount)*(1.-release*release*(3.-2.*release))
-                return (radius+.1715-.091*(y-tip[1])-.140*(x-tip[0])
-                        -recess*(.029+.016*leading)-inner*(.013+.024*leading)-step)
+                # Nearly level, razor-sleek F1-style airfoil carbon upper wishbone
+                # matching the horizontal bay geometry in front/raised/top plates.
+                out=min(1.,max(0.,(y-.210)/(tip[1]-.210)))
+                return radius+.136+.018*out-.040*(x-tip[0])
             return radius-.105-.030*(y-tip[1])+.008*(x-tip[0])
     else:
         # The variable cross-section upper fork is visible through the rear body.
         if upper:
             roots_xy=((- .323,.251),(.114,.197))
             tip=(.038,track-half+.0648)
-            left_width,right_width=.148,.118
-            join_y,join_x=tip[1]-.172,-.001
-            gauge=.0160
+            left_width,right_width=.135,.108
+            join_y,join_x=tip[1]-.168,-.001
+            gauge=.0095
             def plane(x,y):
-                return radius+.190-.095*(y-.32)+.048*(x+.235)
+                return radius+.182-.085*(y-.32)+.038*(x+.235)
         else:
             roots_xy=((- .389,.320),(.230,.218))
             tip=(.030,track-half+.0968)
@@ -174,9 +162,9 @@ def _fork(front, upper, track, radius, half):
                 continue
             t=j/n
             x,y=_interp(lo[0],hi[0],t), _interp(lo[1],hi[1],t)
-            # A blunter leading edge and a tapered trailing edge form the blade.
-            edge_depth = .44 if upper else .24
-            depth=gauge*(edge_depth+(1.-edge_depth)*sin(pi*t)**.58)*(1.13-.22*t)
+            # Crisp flat-sided aero carbon airfoil section (sleek leading and trailing edges).
+            edge_depth = .18 if upper else .16
+            depth=gauge*(edge_depth+(1.-edge_depth)*sin(pi*t)**.52)*(1.12-.22*t)
             camber=.0019*sin(pi*t)*(1.-t)
             row.append(point(x,y,depth,.85*depth,camber))
         return row
@@ -381,7 +369,7 @@ def build(name,axle_x,track,radius,width,rotor,rotor_y,materials,axle_collection
         crease=fork.data.attributes.new('crease_edge','FLOAT','EDGE')
         for edge in fork.data.edges:
             if tuple(sorted(edge.vertices)) in rolls:
-                crease.data[edge.index].value=.42 if upper else .22
+                crease.data[edge.index].value=.72 if upper else .42
         subdiv=fork.modifiers.new('Radiused carbon laminate and bonded eyes','SUBSURF')
         subdiv.levels=subdiv.render_levels=1
         pins.append(joints)

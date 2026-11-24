@@ -33,21 +33,22 @@ BRANCH = ((.235,.656,.556),(.358,.654,.531),(.452,.652,.508),
           (AFT,.498,.264))
 DROP = ((FORE,.001),(-.58,.0012),(-.27,.0012),(-.07,.0016),
         (.065,.0035),(.165,.008),(.235,.014),(.32,.019))
-# Five wide, generously filleted rounded-stadium cooling louvres (4 prominent +
-# 1 tucked cleanly under the rear haunch bridge), separated by broad convex ribs.
+# Five wide, generously filleted rounded-stadium cooling louvres shifted cleanly
+# forward and progressively tapered aft of the first opening (4 prominent + 1
+# tucked neatly under the rear haunch bridge).
 BLADES = (
-    (-.035,.180,.688,.854,.0215,.024),
-    ( .125,.168,.696,.858,.0225,.024),
-    ( .285,.156,.704,.850,.0225,.023),
-    ( .445,.144,.704,.832,.0215,.022),
-    ( .595,.128,.690,.798,.0195,.020),
+    (-.085,.176,.684,.858,.0232,.021),
+    ( .068,.165,.692,.862,.0216,.020),
+    ( .220,.154,.698,.856,.0200,.019),
+    ( .370,.144,.700,.840,.0184,.018),
+    ( .515,.132,.692,.812,.0168,.017),
 )
 # Smooth progressive undercut draw into the rear tunnel (zero tin-can crinkle).
-DRAW = ((FORE,0.),(.150,0.),(.300,.008),(.480,.032),(.650,.068),
-        (.790,.098),(.900,.092),(AFT,.058))
+DRAW = ((FORE,0.),(.150,0.),(.300,.008),(.480,.030),(.650,.062),
+        (.790,.088),(.900,.084),(AFT,.056))
 # Monotonic sweeping free edges of the upper rear housing and lower passage.
-UPPER_CUT = ((.740,.668,.435),(.800,.696,.425),(.855,.742,.404),
-             (.910,.802,.370),(.965,.866,.328),(1.015,.910,.296),
+UPPER_CUT = ((.740,.660,.452),(.800,.682,.444),(.855,.722,.422),
+             (.910,.788,.384),(.965,.860,.334),(1.015,.908,.298),
              (AFT,.936,.282))
 LOWER_CUT = ((.740,.636,.388),(.800,.640,.366),(.855,.624,.336),
              (.910,.596,.306),(.965,.556,.284),(1.015,.518,.268),
@@ -100,13 +101,13 @@ def _plain_row(x):
 
 
 def _stations():
-    rows=[_plain_row(x) for x in (FORE,-.752,-.640,-.500,-.360,-.210)]
+    rows=[_plain_row(x) for x in (FORE,-.752,-.640,-.500,-.360,-.230)]
     for i,blade in enumerate(BLADES):
         c,_,_,_,gap,_=blade
         for x,phase in ((c-gap-.024,'rise'),(c-gap,'lip'),(c,'cap'),(c+gap,'throat'),
                          (c+gap+.026,'recover')):
             rows.append((round(x,6),i,phase))
-    rows.extend(_plain_row(x) for x in (.715,.770,.815,.860,.910,.955,1.000,1.040,AFT))
+    rows.extend(_plain_row(x) for x in (.640,.715,.770,.815,.860,.910,.955,1.000,1.040,AFT))
     return tuple(rows)
 
 
@@ -158,9 +159,9 @@ FAN = ((FORE,0.),(-.405,0.),(-.274,.065),
 WIDTH = ((FORE,.14,.84),(-.37,.14,.84),
          *tuple((g[0],g[2],g[3]) for g in BLADES),(.812,.673,.785),
          (.950,.583,.670),(AFT,.515,.565))
-# A station changes its longitudinal rake across the deck, with the inner
-# hook and the aft sweep authored in this physical cross section.
-RAKE = (0.,.242,.154,.018,.080,.321,.673,.907,1.,1.075,1.093,1.100)
+# Sleek, gently swept parallel stadium louvres (softened inboard hook matching
+# daylight-levolant-sidepod.jpg and studio plate 011).
+RAKE = (0.,.095,.065,.028,.125,.360,.660,.892,1.,1.062,1.080,1.088)
 LAND = (0.,0.,.28,.92,1.,.99,.90,.66,.18,.02,0.,0.)
 END_RADIUS= (1.,1.,.86,1.,1.,1.,.92,.76,.48,1.,1.,1.)
 
@@ -409,7 +410,7 @@ def _make_side(coll,mats,sign,details):
     for i,(s,idx,phase) in enumerate(STATIONS[:-1]):
         if details and phase=='lip':
             removed['louvre '+str(idx)]={(k,j) for k in (i,i+1) for j in range(8,14)}
-    removed['fork']={(i,j) for i,r in enumerate(STATIONS[:-1]) if r[0]>=.815 for j in (3,4)}
+    removed['fork']={(i,j) for i,r in enumerate(STATIONS[:-1]) if r[0]>=.860 for j in (3,4)}
     absent=set().union(*removed.values())
     for i in range(number-1):
         for j in range(len(grid[0])-1):
@@ -467,13 +468,12 @@ def _edge_returns(shell,coll,mats,sign,cuts):
         coating=[]
         courses=((0.,0.),(.00053,.00030),(.00065,.00085),(.00040,.0033))
         if blade:
-            # The die starts with a tangent land and turns through a circular
-            # section into its drawn wall. The cut-surface chord error is
-            # under 0.05 mm on this 0.56 mm radius at 45-degree intervals.
-            land,radius=.00020,.00056
+            # Generous painted rolled fillet around every louvre slat catching
+            # bright studio highlights before turning into the carbon duct.
+            land,radius=.00025,.00135
             fillet=tuple((land+radius*sin(angle),radius*(1.-cos(angle)))
                          for angle in (0.,pi/4,pi/2))
-            courses=((0.,0.),*fillet,(.00160,.0036))
+            courses=((0.,0.),*fillet,(.00240,.0042))
         for course,(rim,depth) in enumerate(courses):
             new=[]
             for i,p in enumerate(ps):
@@ -515,7 +515,7 @@ def _edge_returns(shell,coll,mats,sign,cuts):
             if ring:
                 for i in range(len(new) if closed else len(new)-1):
                     j=(i+1)%len(new);faces.append((ring[j],ring[i],new[i],new[j]))
-                    material.append(0 if depth<=.00085 or .5*(coating[i]+coating[j])>.11 else 1)
+                    material.append(0 if depth<=.00165 or .5*(coating[i]+coating[j])>.11 else 1)
             ring=new
     ev.to_mesh_clear()
     suffix='R' if sign>0 else 'L';m=bpy.data.meshes.new('Formed aperture edge metal and laminate '+suffix)

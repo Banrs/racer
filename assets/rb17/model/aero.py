@@ -329,9 +329,9 @@ def _front(col,carbon,satin,metal):
         (.956,-2.299,.107,.306,.957,.096,.010,-.0008),
         (.970,-2.274,.105,.311,.971,.097,.009,-.0007),
         (.975,-2.265,.101,.313,.976,.093,.009,-.0006),
-        (.982,-2.249,.088,.313,.982,.080,.008,-.0004),
-        (.986,-2.238,.070,.310,.986,.064,.007,-.0002),
-        (.988,-2.234,.055,.308,.988,.051,.006,-.0002)]
+        (.977,-2.249,.088,.313,.977,.080,.008,-.0004),
+        (.976,-2.238,.070,.310,.976,.064,.007,-.0002),
+        (.974,-2.234,.055,.308,.974,.051,.006,-.0002)]
     mount_drop=.0105
     def get(rows):
         return [_section((x,y,z-mount_drop),(x+c,y1,z1-mount_drop),t,b,
@@ -429,14 +429,14 @@ _FLOOR=[
     (1.281,.101,.229,.438,.054,.594,.845,.054),
     (1.299,.102,.230,.437,.054,.591,.637,.060),
     (1.332,.103,.231,.435,.055,.589,.595,.063),
-    (1.657,.108,.226,.410,.060,.580,.580,.060),
-    (1.849,.151,.225,.396,.059,.583,.583,.059),
-    (1.993,.201,.276,.383,.056,.589,.589,.056),
-    (2.117,.246,.351,.366,.055,.607,.607,.055),
-    (2.253,.302,.419,.342,.058,.626,.626,.058),
-    (2.337,.337,.459,.322,.059,.651,.651,.059),
-    (2.363,.348,.470,.314,.060,.661,.661,.060),
-    (2.371,.351,.472,.311,.060,.664,.664,.060)]
+    (1.657,.116,.234,.410,.064,.580,.580,.064),
+    (1.849,.164,.242,.396,.066,.583,.583,.066),
+    (1.993,.216,.292,.383,.066,.589,.589,.066),
+    (2.117,.262,.366,.366,.066,.607,.607,.066),
+    (2.253,.318,.432,.342,.068,.626,.626,.068),
+    (2.337,.352,.470,.322,.070,.651,.651,.070),
+    (2.363,.362,.480,.314,.070,.661,.661,.070),
+    (2.371,.365,.482,.311,.070,.664,.664,.070)]
 _INNER_SPAN=(0,.22,.33,.57,.81,1)
 _OUTLET_INNER=(0,.066,.34,.80,.988,1)
 _THROAT_INNER=(0,.003,.024,.13,.71,1)
@@ -548,6 +548,22 @@ def _floor_parts(col,carbon,satin):
             lower.append(Vector((x,-width*g*.5,z)))
         rows.append(upper+lower[::-1])
     _laminate(col,'Floor | central diffuser skeg',rows,satin,0)
+    # Sculpted glossy carbon floor outer edge wing / rolled longitudinal strake
+    # running along the exposed side floor sill ahead of the rear wheel arch
+    # (daylight-levolant-sidepod.jpg & studio plate 004/005).
+    for side,lab in ((-1,'L'),(1,'R')):
+        strake=[]
+        for x,y_in,y_out,h_lip in ((-.32,.932,.976,.007),(-.12,.948,.990,.013),
+                (.18,.955,.995,.016),(.48,.958,.998,.017),(.78,.956,.998,.016),
+                (1.02,.950,.995,.013),(1.16,.946,.990,.008)):
+            z0=_floor_z(x,y_in)+.002
+            p_in=Vector((x,y_in,z0))
+            p_mid=Vector((x,_mix(y_in,y_out,.62),z0+.0035))
+            p_tip=Vector((x,y_out,z0+h_lip))
+            top=[p_in+Vector((0,0,.0028)),p_mid+Vector((0,0,.0030)),p_tip+Vector((0,-.0022,.0018)),p_tip+Vector((0,.0016,0))]
+            bot=[p_tip+Vector((0,.0012,-.0032)),p_tip+Vector((0,-.0028,-.0032)),p_mid+Vector((0,0,-.0015)),p_in+Vector((0,0,-.0015))]
+            strake.append(top+bot)
+        _laminate(col,lab+' | floor outer edge strake',_mirror(strake,side),carbon,1)
 
 
 def _inlet_vane(col,lab,sign,carbon):
@@ -677,36 +693,36 @@ def _extractor(col,lab,sign,carbon,satin):
 # Span, trailing Z/X, projected chord, inward/downward camber-line drop,
 # aft gauge, forward chord, forward-to-aft stagger, and forward leading inset.
 _REAR_CENTER=[
-    (0,.782,2.502,.169,0,.071,.020,.101,.010,0),
-    (.068,.781,2.502,.169,0,.071,.020,.101,.010,0),
-    (.132,.776,2.503,.169,0,.072,.021,.100,.010,0),
-    (.205,.765,2.505,.171,0,.074,.022,.099,.010,0),
-    (.275,.759,2.504,.171,0,.075,.022,.099,.010,0),
-    (.425,.759,2.500,.171,0,.075,.022,.099,.008,0),
-    (.649,.756,2.486,.169,.001,.073,.022,.098,.005,0),
-    (.754,.753,2.474,.168,.003,.071,.022,.097,.001,0),
-    (.787,.751,2.468,.167,.004,.070,.022,.097,-.001,.001),
-    (.790,.751,2.467,.167,.004,.070,.022,.097,-.001,.001)]
+    (0,.792,2.488,.158,0,.110,.020,.092,.008,0),
+    (.068,.791,2.488,.158,0,.110,.020,.092,.008,0),
+    (.132,.785,2.489,.158,0,.111,.020,.091,.008,0),
+    (.205,.772,2.491,.159,0,.112,.021,.090,.008,0),
+    (.275,.762,2.490,.159,0,.112,.021,.090,.008,0),
+    (.425,.760,2.486,.158,0,.110,.021,.090,.006,0),
+    (.649,.755,2.474,.156,.001,.106,.021,.089,.003,0),
+    (.754,.751,2.464,.155,.003,.102,.021,.088,-.001,0),
+    (.790,.750,2.459,.154,.004,.099,.021,.087,-.003,.001),
+    (.796,.750,2.458,.154,.004,.099,.021,.087,-.003,.001)]
 _REAR_RETURN=[
-    (.793,.751,2.467,.167,.004,.070,.022,.097,-.001,.001),
-    (.797,.751,2.466,.166,.004,.070,.022,.097,-.002,.001),
-    (.853,.746,2.451,.163,.007,.067,.022,.096,-.008,.002),
-    (.902,.734,2.430,.155,.014,.057,.022,.094,-.018,.004),
-    (.930,.711,2.413,.151,.018,.050,.021,.092,-.026,.008),
-    (.953,.664,2.400,.151,.023,.039,.020,.089,-.030,.012),
-    (.969,.577,2.382,.156,.023,.021,.018,.088,-.030,.016),
-    (.984,.486,2.357,.155,.018,.010,.018,.088,-.029,.017),
-    (.982,.444,2.346,.153,.016,.005,.018,.088,-.025,.017),
-    (.968,.400,2.333,.151,.013,.003,.018,.088,-.021,.016),
-    (.958,.331,2.310,.148,.011,.002,.017,.087,-.017,.015),
-    (.953,.201,2.269,.141,.009,.003,.017,.085,-.016,.014),
-    (.951,.151,2.253,.139,.009,.004,.017,.084,-.016,.014),
-    (.949,.140,2.250,.138,.009,.004,.017,.084,-.016,.014),
-    (.949,.132,2.248,.137,.009,.004,.017,.084,-.017,.013),
-    (.948,.113,2.241,.136,.008,.005,.017,.083,-.017,.011),
-    (.946,.081,2.231,.134,.008,.005,.017,.077,-.017,.008),
-    (.945,.065,2.222,.132,.008,.006,.016,.066,-.016,.006),
-    (.945,.063,2.221,.131,.008,.006,.015,.063,-.016,.006)]
+    (.792,.750,2.459,.154,.004,.099,.021,.087,-.003,.001),
+    (.798,.750,2.458,.153,.004,.099,.021,.087,-.004,.001),
+    (.853,.744,2.444,.150,.007,.093,.021,.086,-.010,.002),
+    (.902,.732,2.424,.145,.014,.078,.021,.084,-.018,.004),
+    (.930,.709,2.408,.143,.018,.064,.020,.082,-.024,.008),
+    (.953,.666,2.396,.145,.023,.048,.019,.082,-.028,.012),
+    (.969,.577,2.380,.152,.023,.024,.018,.084,-.028,.016),
+    (.984,.486,2.357,.153,.018,.010,.018,.086,-.027,.017),
+    (.982,.444,2.346,.152,.016,.005,.018,.086,-.023,.017),
+    (.968,.400,2.333,.151,.013,.003,.018,.086,-.020,.016),
+    (.958,.331,2.310,.148,.011,.002,.017,.085,-.016,.015),
+    (.953,.201,2.269,.141,.009,.003,.017,.084,-.015,.014),
+    (.951,.151,2.253,.139,.009,.004,.017,.084,-.015,.014),
+    (.949,.140,2.250,.138,.009,.004,.017,.084,-.015,.014),
+    (.949,.132,2.248,.137,.009,.004,.017,.084,-.016,.013),
+    (.948,.113,2.241,.136,.008,.005,.017,.083,-.016,.011),
+    (.946,.081,2.231,.134,.008,.005,.017,.077,-.016,.008),
+    (.945,.065,2.222,.132,.008,.006,.016,.066,-.015,.006),
+    (.945,.063,2.221,.131,.008,.006,.015,.063,-.015,.006)]
 
 
 def _rear_sections(rows,forward):
@@ -715,11 +731,14 @@ def _rear_sections(rows,forward):
         start=Vector((x-c,y-dy,z-dz))
         flat=1.-_smooth(.80,.964,y)*_smooth(.10,.35,.8-z)
         if forward:
-            a=start+Vector((.008-cf,inset*.78,-(.016*flat+.002)))
-            b=start+Vector((stagger,inset,-(.011*flat+.0015)))
-            sections.append(_section(a,b,t*.72,-.0021*flat))
+            # Nest the forward element tightly under the aft element's leading
+            # edge so the wing reads as one blended, continuous high-camber
+            # carbon loop from tail view without a glaring bright horizontal slit.
+            a=start+Vector((.008-cf,inset*.78,-(.013*flat+.0020)))
+            b=start+Vector((stagger,inset,-(.0085*flat+.0015)))
+            sections.append(_section(a,b,t*.74,-.0022*flat))
         else:
-            sections.append(_section(start,(x,y,z),t,-.008*flat))
+            sections.append(_section(start,(x,y,z),t,-.010*flat))
     return sections
 
 
@@ -750,22 +769,22 @@ def _swan(col,lab,side,outer,carbon):
         front=(2.076,.764,.660)
         rear=(2.194,.795,.608)
         widths=(.040,.033,.024,.019,.018,.018,.019,.022,.021)
-        a=[front,(2.082,.766,.680),(2.104,.770,.720),
-           (2.135,.777,.739),(2.191,.789,.745),(2.268,.802,.745),
-           (2.308,.810,.741),(2.328,.816,.731),(2.340,.818,.712)]
-        b=[rear,(2.193,.795,.629),(2.194,.796,.684),
-           (2.208,.797,.700),(2.243,.800,.706),(2.295,.808,.711),
-           (2.299,.807,.715),(2.312,.810,.710),(2.320,.814,.697)]
+        a=[front,(2.082,.766,.676),(2.104,.770,.708),
+           (2.138,.777,.724),(2.196,.789,.729),(2.272,.802,.729),
+           (2.312,.810,.726),(2.332,.816,.716),(2.344,.818,.700)]
+        b=[rear,(2.193,.795,.626),(2.194,.796,.674),
+           (2.210,.797,.689),(2.248,.800,.694),(2.298,.808,.698),
+           (2.304,.807,.702),(2.316,.810,.698),(2.324,.814,.686)]
     else:
         front=(1.974,.142,.588)
         rear=(2.165,.133,.570)
         widths=(.027,.023,.018,.014,.014,.014,.014,.018,.016)
-        a=[front,(1.981,.141,.622),(2.008,.140,.700),
-           (2.050,.139,.742),(2.111,.137,.763),(2.207,.136,.768),
-           (2.301,.134,.767),(2.350,.132,.758),(2.372,.131,.742)]
-        b=[rear,(2.165,.133,.604),(2.170,.133,.674),
-           (2.191,.133,.708),(2.226,.133,.724),(2.278,.133,.732),
-           (2.325,.133,.733),(2.350,.133,.733),(2.350,.133,.723)]
+        a=[front,(1.981,.141,.618),(2.008,.140,.688),
+           (2.054,.139,.726),(2.116,.137,.746),(2.212,.136,.752),
+           (2.305,.134,.752),(2.352,.132,.744),(2.374,.131,.730)]
+        b=[rear,(2.165,.133,.600),(2.170,.133,.666),
+           (2.192,.133,.698),(2.228,.133,.712),(2.280,.133,.720),
+           (2.327,.133,.721),(2.352,.133,.721),(2.352,.133,.712)]
     rows=[]
     for start,end,width in zip(a,b,widths):
         center=[Vector(start).lerp(Vector(end),q) for q in _CHORD]
@@ -796,28 +815,29 @@ def _lamp_strip(col,lab,side,beam,carbon,ruby,led):
 
 
 def _upper_wing_lamp(col,lab,side,ruby,led):
-    # Iconic smoked-red upper rear-wing brake-light strips flush along the
-    # outer trailing edge of the upper element and sweeping around its corner.
-    spine=_REAR_CENTER[5:]+_REAR_RETURN[:6]
-    ys=(.595,.615,.655,.720,.785,.845,.895,.928,.944)
+    # Iconic smoked-red upper rear-wing brake-light strips tucked strictly into
+    # the vertical rear trailing face of the upper element (invisible from front).
+    spine=_REAR_CENTER[5:]+_REAR_RETURN[1:6]
+    ys=(.610,.630,.670,.730,.792,.850,.898,.928,.942)
     samples=[_at(spine,y) for y in ys]
     for name,offset,depth,height,material in (
-            ('upper wing smoked red brake lens',.0008,.0044,.0054,ruby),
-            ('upper wing LED brake guide',.0038,.0022,.0030,led)):
+            ('upper wing smoked red brake lens',-.0026,.0032,.0036,ruby),
+            ('upper wing LED brake guide',-.0006,.0016,.0020,led)):
         rows=[]
         for row in samples:
             y,z,x=row[0],row[1],row[2]
             xc=x+offset
-            end=min(_smooth(.594,.622,y),1.-_smooth(.930,.946,y))
+            zc=z-.0095
+            end=min(_smooth(.608,.638,y),1.-_smooth(.928,.944,y))
             g=.14+.86*end
-            top=[Vector((xc+depth*q,y,z+height*g*h)) for q,h in
+            top=[Vector((xc+depth*q,y,zc+height*g*h)) for q,h in
                  ((-1,.36),(-.76,.89),(-.36,1),(.61,1),(1,.63))]
-            bot=[Vector((p.x,y,2*z-p.z)) for p in top]
+            bot=[Vector((p.x,y,2*zc-p.z)) for p in top]
             rows.append(top+bot[::-1])
         _laminate(col,lab+' | '+name,_mirror(rows,side),material)
 
 
-def _rear_wing(col,carbon,satin,steel,ruby,led):
+def _rear_wing(col,carbon,satin,steel,ruby,led,upper_ruby,upper_led):
     front=_whole(_rings(_rear_sections(_REAR_CENTER,True)))
     rear=_whole(_rings(_rear_sections(_REAR_CENTER,False)))
     _laminate(col,'Rear | fixed leading element',front,carbon,1)
@@ -832,7 +852,7 @@ def _rear_wing(col,carbon,satin,steel,ruby,led):
         _swan(col,lab,side,True,carbon)
         # Slot brackets can be seen both above the deck and between the
         # vertical carbon elements. A shoulder bolt passes through each end.
-        for i,(x,y,z) in enumerate(((2.335,.144,.714),(2.305,.797,.679))):
+        for i,(x,y,z) in enumerate(((2.335,.144,.704),(2.305,.797,.668))):
             rows=[_section((x-.036,y,z-.011),(x-.014,y,z-.007),.010),
                   _section((x-.034,y,z-.008),(x-.012,y,z-.004),.008),
                   _section((x+.012,y,z+.017),(x+.032,y,z+.019),.008),
@@ -851,7 +871,7 @@ def _rear_wing(col,carbon,satin,steel,ruby,led):
         sec=[_section((x,y,z),(x+c,y,z+r),.020,-.003) for y,z,x,c,r in beam]
         _laminate(col,lab+' | transverse rear light beam',_mirror(_rings(sec),side),carbon)
         _lamp_strip(col,lab,side,beam,carbon,ruby,led)
-        _upper_wing_lamp(col,lab,side,ruby,led)
+        _upper_wing_lamp(col,lab,side,upper_ruby,upper_led)
 
 
 def _pressure_return(col,carbon):
@@ -1011,8 +1031,11 @@ def build():
     black=_material('Black oxide steel',(.025,.028,.030),.39,.72)
     ruby=_material('Ruby lens | rear optic',(.22,.0030,.007),.14,.05,.70)
     led=_material('Rear LED | running guide',(.88,.0015,.0080),.22,.00,.15,2.40)
+    upper_ruby=_material('Smoked ruby | upper wing brake lens',(.14,.0020,.005),.12,.05,.78)
+    upper_led=_material('Upper wing LED | smoked brake guide',(.72,.0012,.0065),.20,.00,.15,1.25)
     for m,zone in ((carbon,'CARBON'),(duct,'CARBON'),(satin,'CARBON'),(steel,'METAL'),
-                   (black,'METAL'),(ruby,'TAILLIGHT'),(led,'TAILLIGHT')):
+                   (black,'METAL'),(ruby,'TAILLIGHT'),(led,'TAILLIGHT'),
+                   (upper_ruby,'TAILLIGHT'),(upper_led,'TAILLIGHT')):
         m['rb17Zone']=zone
     _front(col,carbon,satin,steel)
     _pressure_return(col,duct)
@@ -1023,6 +1046,8 @@ def build():
         _sidepod_runout(col,lab,sign,duct)
         _rear_tyre_guide(col,lab,sign,carbon)
         _extractor(col,lab,sign,carbon,satin)
-    _rear_wing(col,carbon,satin,steel,ruby,led)
+        # Diagonal carbon floor stay rod ahead of rear wheel (visible in profile & daylight).
+        _round_pin(col,lab+' | sidepod floor stay rod',(.535,sign*.882,.265),(.688,sign*.968,.044),.0026,satin)
+    _rear_wing(col,carbon,satin,steel,ruby,led,upper_ruby,upper_led)
     _impact_end(col,satin,steel,black,ruby,led)
     return col

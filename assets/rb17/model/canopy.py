@@ -857,8 +857,8 @@ def mouth(front, theta, metal=False):
     yy = math.copysign(abs(sn) ** exponent, sn)
     zz = math.copysign(abs(cs) ** exponent, cs)
     if metal:
-        return Vector((1.682 - 0.0780 * zz, 0.0820 * yy * (1.0 + 0.013 * zz), 0.682 + 0.0600 * zz))
-    return Vector((1.684 - 0.0920 * zz, 0.0990 * yy * (1.0 + 0.015 * zz), 0.675 + 0.0715 * zz))
+        return Vector((1.712 - 0.0440 * zz, 0.0950 * yy * (1.0 + 0.013 * zz), 0.706 + 0.0720 * zz))
+    return Vector((1.714 - 0.0540 * zz, 0.1140 * yy * (1.0 + 0.015 * zz), 0.700 + 0.0840 * zz))
 
 
 def _crown_ports(net, front, cap_row):
@@ -874,7 +874,7 @@ def _crown_ports(net, front, cap_row):
     angles = arc + [PI - math.asin(q) for q in reversed(FLOOR_QFULL[1:-1])]
     pos = [Vector(net.positions[k]) for k in outer]
     lips = [mouth(front, a) for a in angles]
-    direction = Vector((-1, 0, 0.38) if front else (1, 0, 1.29)).normalized()
+    direction = Vector((-1, 0, 0.38) if front else (1, 0, 0.56)).normalized()
     center = (mouth(front, 0) + mouth(front, PI)) * 0.5
     radial = [(p - center - direction * (p - center).dot(direction)).normalized() for p in lips]
     previous = outer
@@ -977,7 +977,7 @@ def engine_clamshell(coll, m):
     exhaust = ShellNet()
     count = 36
     angles = [PI * 2 * i / count for i in range(count)]
-    n = Vector((1, 0, 1.35)).normalized()
+    n = Vector((1, 0, 0.56)).normalized()
     center = (mouth(False, 0, True) + mouth(False, PI, True)) * 0.5
     last = None
     for d, r, slot in [

@@ -33,16 +33,16 @@ def divided(start,end,step):
 
 # Rounded, drafted openings in each wheel housing. Each tool has four cubic
 # edges. They can be edited independently of the underlying untrimmed mould.
-F_AP=( ((-1.979,.249),(-1.844,.233),(-1.426,.296),(-1.191,.365)),
-       ((-1.191,.365),(-1.013,.430),(-1.018,.557),(-1.175,.570)),
-       ((-1.175,.570),(-1.335,.589),(-1.623,.581),(-1.760,.566)),
-       ((-1.760,.566),(-1.877,.558),(-2.070,.251),(-1.979,.249)) )
-R_AP=( ((1.234,.354),(1.435,.279),(1.777,.222),(1.961,.221)),
-       ((1.961,.221),(2.017,.221),(2.021,.259),(2.022,.312)),
-       ((1.980,.573),(1.855,.595),(1.471,.600),(1.248,.578)),
-       ((1.248,.578),(1.118,.571),(1.003,.432),(1.234,.354)) )
-REAR_END=(R_AP[1],((2.022,.312),(2.024,.381),(2.024,.447),(2.022,.516)),
-          ((2.022,.516),(2.020,.554),(2.009,.571),(1.980,.573)))
+F_AP=( ((-2.002,.252),(-1.844,.236),(-1.426,.299),(-1.191,.367)),
+       ((-1.191,.367),(-1.024,.432),(-1.028,.558),(-1.175,.572)),
+       ((-1.175,.572),(-1.380,.580),(-1.720,.574),(-1.885,.554)),
+       ((-1.885,.554),(-1.985,.505),(-2.052,.280),(-2.002,.252)) )
+R_AP=( ((1.224,.348),(1.430,.272),(1.776,.222),(1.976,.221)),
+       ((1.976,.221),(2.032,.221),(2.036,.260),(2.038,.314)),
+       ((1.996,.574),(1.860,.590),(1.465,.594),(1.240,.576)),
+       ((1.240,.576),(1.112,.568),(1.008,.428),(1.224,.348)) )
+REAR_END=(R_AP[1],((2.038,.314),(2.040,.384),(2.040,.452),(2.038,.520)),
+          ((2.038,.520),(2.035,.556),(2.024,.572),(1.996,.574)))
 def tool_point(curves,k,t):
     if curves is R_AP and k==1:
         cuts=(0.,.244,.782,1.)
@@ -91,7 +91,7 @@ def routed(s,v):
         weight=ease(lo-.045,lo+.075,s)*(1-ease(hi-.065,hi+.055,s))
         if not weight or v<=.69:continue
         t=(s-lo)/(hi-lo)
-        inset=(.047+.112*ease(.36,.60,t)) if n==0 else (.140-.099*ease(.36,.62,t))
+        inset=(.046+.096*ease(.36,.60,t)) if n==0 else (.112-.072*ease(.36,.62,t))
         lip=_across(u,outer_coedge(u).y-inset)
         lip=max(.724,min(.98,lip))
         w=mix(vnative,affine(v,(.69,V0,V1,1.),(.69,lip-.0018,lip+.0018,1.)),weight)
@@ -128,7 +128,7 @@ def chart(s,v):
     for lo,hi in SLOTS:
         if v>=V1 and lo<=s<=hi:
             f=ease(lo,lo+.12,s)*(1-ease(hi-.12,hi,s))
-            p.z-=.0075*f*(1-ease(V1,1.,v))
+            p.z-=.0042*f*(1-ease(V1,1.,v))
     return p
 
 def boundaries():
@@ -190,7 +190,7 @@ def shutline(h,corners):
         r=p.lerp(q,.16)
         gauge=.0016
         if r.x>1.0:
-            land=outer_coedge(min(U_MAX,r.x)).y-.14
+            land=outer_coedge(min(U_MAX,r.x)).y-.112
             gauge*=ease(.011,.033,abs(r.y-land))
         r.z-=gauge
         return r
@@ -205,9 +205,9 @@ def little_outlet(h,corners):
     # sheet-metal ramp. All four outer corners weld to the surrounding ring.
     a,b,c,d=corners
     def bilinear(x,y):return a.lerp(b,x).lerp(d.lerp(c,x),y)
-    rim=[bilinear(.065,.48),bilinear(.84,.28),bilinear(.935,.75),bilinear(.19,.79)]
+    rim=[bilinear(.07,.32),bilinear(.86,.18),bilinear(.93,.72),bilinear(.16,.78)]
     h.strip(corners,rim,closed=True)
-    inner=[v+Vector((.004,0,-depth)) for v,depth in zip(rim,(.0015,.008,.018,.004))]
+    inner=[v+Vector((.004,0,-depth)) for v,depth in zip(rim,(.0018,.009,.019,.0045))]
     h.strip(rim,inner,2,True)
 
 def cross2(a,b):
@@ -395,7 +395,9 @@ def rear_arch_edge(s):
         t=(x-1.070)/(axle-rx-1.070)
         return Vector((x,mix(.936,top.y-.003,t),mix(.282,r,t**2.7)))
     start=axle+rx;end=chart(U_MAX,1.).x;t=(x-start)/(end-start)
-    return Vector((mix(start,2.205,t),mix(top.y-.003,.876,t),mix(r,.296,ease(0,.42,t))))
+    # Wrap the painted rear fender arch tighter down and cleanly inboard
+    # behind the rear tyre to meet the lower tail-light beam smoothly.
+    return Vector((mix(start,2.198,t),mix(top.y-.003,.844,t**1.15),mix(r,.345,ease(0,.55,t))))
 
 
 def body_sides(h,xs):
@@ -481,9 +483,12 @@ def make_skin(coll,paint,inner,with_details=True):
         cage.region="Rear coaming"
         last=[chart(U_MAX,v) for v in vs]
         top=last
-        for d,side,drop in ((.004,.001,.003),(.018,.003,.016),(.043,.006,.033),(.079,.009,.052)):
-            row=[p+Vector((-d,-side,-drop*(1+2.40*ease(.70,.94,p.y)))) for p in top]
-            h.strip(list(reversed(last)),list(reversed(row)),0 if d<.04 else 1);last=row
+        # Wrap the silver rear fender cleanly down around the outer shoulder
+        # and return it tightly inboard to form the continuous silver C-frame.
+        for d,side,drop,mat in ((.004,.001,.003,0),(.016,.004,.016,0),(.034,.010,.034,0),
+                                (.056,.024,.054,0),(.082,.042,.064,1)):
+            row=[p+Vector((-d,-side*(.35+1.45*ease(.62,.94,p.y)),-drop*(1.+2.85*ease(.66,.94,p.y)))) for p in top]
+            h.strip(list(reversed(last)),list(reversed(row)),mat);last=row
     from wheel_tub import make_front_tubs
     make_front_tubs(coll,inner)
     obj=cage.object('Coachwork • faired silver clamshells, coamings and wheelhouses',[paint,inner,inner],coll,1)

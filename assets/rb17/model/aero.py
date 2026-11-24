@@ -303,9 +303,9 @@ def _moving(obj, kind, pivot):
 
 
 def _front(col,carbon,satin,metal):
-    # The outside fence clears the painted wheel cheek over its full chord.
-    # Its seat and the outer mounting ferrule use the same transverse datum.
-    fence_offset=.018
+    # The outside fence clears the painted wheel cheek over its full chord
+    # while sitting tautly aligned with the front fender outer flank.
+    fence_offset=.0085
     # One moulded mainplane. Both leading-edge gulls descend to the outside
     # sill. Each toe rolls under a narrow fence moulded into the upper skin.
     # Each station gives span, fore X/Z, chord, aft span/Z, gauge and camber.
@@ -322,16 +322,16 @@ def _front(col,carbon,satin,metal):
         (.714,-2.430,.089,.219,.714,.075,.010,-.0010),
         (.721,-2.426,.077,.220,.722,.062,.010,-.0010),
         (.751,-2.415,.077,.226,.752,.061,.011,-.0011),
-        (.838,-2.376,.077,.257,.846,.062,.012,-.0011),
-        (.909,-2.339,.080,.283,.933,.072,.012,-.0011),
-        (.931,-2.325,.092,.295,.933,.080,.012,-.0010),
-        (.949,-2.309,.103,.302,.950,.091,.011,-.0009),
-        (.957,-2.299,.107,.306,.958,.096,.010,-.0008),
-        (.977,-2.274,.105,.311,.978,.097,.009,-.0007),
-        (.983,-2.265,.101,.313,.984,.093,.009,-.0006),
-        (.996,-2.249,.088,.313,.995,.080,.008,-.0004),
-        (1.003,-2.238,.070,.310,1.001,.064,.007,-.0002),
-        (1.006,-2.234,.055,.308,1.004,.051,.006,-.0002)]
+        (.836,-2.376,.077,.257,.844,.062,.012,-.0011),
+        (.908,-2.339,.080,.283,.930,.072,.012,-.0011),
+        (.930,-2.325,.092,.295,.932,.080,.012,-.0010),
+        (.948,-2.309,.103,.302,.949,.091,.011,-.0009),
+        (.956,-2.299,.107,.306,.957,.096,.010,-.0008),
+        (.970,-2.274,.105,.311,.971,.097,.009,-.0007),
+        (.975,-2.265,.101,.313,.976,.093,.009,-.0006),
+        (.982,-2.249,.088,.313,.982,.080,.008,-.0004),
+        (.986,-2.238,.070,.310,.986,.064,.007,-.0002),
+        (.988,-2.234,.055,.308,.988,.051,.006,-.0002)]
     mount_drop=.0105
     def get(rows):
         return [_section((x,y,z-mount_drop),(x+c,y1,z1-mount_drop),t,b,
@@ -343,14 +343,14 @@ def _front(col,carbon,satin,metal):
     for leading,trailing,thickness,camber,bend in get(main):
         leading=installed_point(leading)
         trailing=installed_point(trailing)
-        blend=_smooth(.735,.958,trailing.y)
-        heel=FRONT_AXLE-FRONT_RADIUS+.025-.009*_smooth(.979,1.004,trailing.y)
+        blend=_smooth(.735,.956,trailing.y)
+        heel=FRONT_AXLE-FRONT_RADIUS+.025-.009*_smooth(.972,.988,trailing.y)
         trailing.x=_mix(trailing.x,heel,blend)
-        leading.y+=fence_offset*_smooth(.760,.957,leading.y)
-        trailing.y+=fence_offset*_smooth(.760,.957,trailing.y)
+        leading.y+=fence_offset*_smooth(.760,.956,leading.y)
+        trailing.y+=fence_offset*_smooth(.760,.956,trailing.y)
         sections.append((leading,trailing,thickness,camber,bend))
     rails=_whole(_rings(sections));mid=len(main)-1
-    foot=next(i for i,r in enumerate(main) if r[0]==.957)
+    foot=next(i for i,r in enumerate(main) if r[0]==.956)
     mainplane=_shell(col,'Front | gull mainplane, rolled toes and integral wheel fences',[rails],carbon,1,
                      fences=(mid+foot,mid-foot-1))
     mainplane['rb17OnInstalledMould']=True
@@ -388,20 +388,20 @@ def _front(col,carbon,satin,metal):
         # The dark socket beds into the front face of the painted cheek.
         # A swept oval shank runs aft and outboard into the carbon upright.
         stay=[]
-        for y,x,rx,rz in ((.883,-2.024,.0015,.0023),(.8845,-2.025,.0038,.0067),
-                (.888,-2.026,.006,.0112),(.894,-2.028,.0084,.0138),
-                (.899,-2.029,.0090,.0142),(.904,-2.031,.008,.0125),
-                (.911,-2.033,.0064,.0076),(.919,-2.035,.0048,.0046),
-                (.931,-2.032,.0044,.0044),(.952,-2.023,.0044,.0044),
+        for y,x,rx,rz in ((.878,-2.024,.0015,.0023),(.880,-2.025,.0038,.0067),
+                (.883,-2.026,.006,.0112),(.889,-2.028,.0084,.0138),
+                (.894,-2.029,.0090,.0142),(.899,-2.031,.008,.0125),
+                (.906,-2.033,.0064,.0076),(.914,-2.035,.0048,.0046),
+                (.926,-2.032,.0044,.0044),(.948,-2.023,.0044,.0044),
                 (.968,-2.016,.0044,.0044)):
-            y+=fence_offset*_smooth(.899,.959,y)
+            y+=fence_offset*_smooth(.894,.956,y)
             angles=(.04,.28,.66,1.09,1.57,2.05,2.49,2.87,pi-.04)
             high=[Vector((x+rx*cos(a),y,.172+rz*sin(a))) for a in angles]
             low=[Vector((x+rx*cos(a),y,.172-rz*sin(a))) for a in angles]
             stay.append(high+low[::-1])
         _laminate(col,lab+' | front fence stay',_mirror(stay,side),satin,0)
-        _round_pin(col,lab+' | front fence mounting ferrule',(-2.017,side*(.960+fence_offset),.172),
-                   (-2.014,side*(.972+fence_offset),.172),.0072,satin)
+        _round_pin(col,lab+' | front fence mounting ferrule',(-2.017,side*(.958+fence_offset),.172),
+                   (-2.014,side*(.970+fence_offset),.172),.0072,satin)
         # Little slot-setting dogs sit in the overlap of the two gull foils.
         rows=[((x, .614,z-mount_drop),(x+.028,.614,z+.0015-mount_drop),g) for x,z,g in (
             (-2.245,.147,.010),(-2.243,.152,.009),(-2.230,.166,.006),
@@ -677,22 +677,22 @@ def _extractor(col,lab,sign,carbon,satin):
 # Span, trailing Z/X, projected chord, inward/downward camber-line drop,
 # aft gauge, forward chord, forward-to-aft stagger, and forward leading inset.
 _REAR_CENTER=[
-    (0,.794,2.502,.169,0,.073,.020,.101,.010,0),
-    (.068,.794,2.502,.169,0,.073,.020,.101,.010,0),
-    (.122,.787,2.503,.169,0,.074,.021,.100,.010,0),
-    (.190,.765,2.505,.171,0,.076,.022,.099,.010,0),
-    (.247,.757,2.504,.171,0,.076,.022,.099,.010,0),
-    (.412,.758,2.500,.171,0,.076,.022,.099,.008,0),
-    (.649,.753,2.486,.169,.001,.074,.022,.098,.005,0),
-    (.754,.749,2.474,.168,.003,.072,.022,.097,.001,0),
-    (.787,.747,2.468,.167,.004,.070,.022,.097,-.001,.001),
-    (.790,.747,2.467,.167,.004,.070,.022,.097,-.001,.001)]
+    (0,.782,2.502,.169,0,.071,.020,.101,.010,0),
+    (.068,.781,2.502,.169,0,.071,.020,.101,.010,0),
+    (.132,.776,2.503,.169,0,.072,.021,.100,.010,0),
+    (.205,.765,2.505,.171,0,.074,.022,.099,.010,0),
+    (.275,.759,2.504,.171,0,.075,.022,.099,.010,0),
+    (.425,.759,2.500,.171,0,.075,.022,.099,.008,0),
+    (.649,.756,2.486,.169,.001,.073,.022,.098,.005,0),
+    (.754,.753,2.474,.168,.003,.071,.022,.097,.001,0),
+    (.787,.751,2.468,.167,.004,.070,.022,.097,-.001,.001),
+    (.790,.751,2.467,.167,.004,.070,.022,.097,-.001,.001)]
 _REAR_RETURN=[
-    (.793,.747,2.467,.167,.004,.070,.022,.097,-.001,.001),
-    (.797,.747,2.466,.166,.004,.070,.022,.097,-.002,.001),
-    (.853,.742,2.451,.163,.007,.067,.022,.096,-.008,.002),
-    (.902,.730,2.430,.155,.014,.057,.022,.094,-.018,.004),
-    (.930,.707,2.413,.151,.018,.050,.021,.092,-.026,.008),
+    (.793,.751,2.467,.167,.004,.070,.022,.097,-.001,.001),
+    (.797,.751,2.466,.166,.004,.070,.022,.097,-.002,.001),
+    (.853,.746,2.451,.163,.007,.067,.022,.096,-.008,.002),
+    (.902,.734,2.430,.155,.014,.057,.022,.094,-.018,.004),
+    (.930,.711,2.413,.151,.018,.050,.021,.092,-.026,.008),
     (.953,.664,2.400,.151,.023,.039,.020,.089,-.030,.012),
     (.969,.577,2.382,.156,.023,.021,.018,.088,-.030,.016),
     (.984,.486,2.357,.155,.018,.010,.018,.088,-.029,.017),
@@ -778,19 +778,41 @@ def _swan(col,lab,side,outer,carbon):
 def _lamp_strip(col,lab,side,beam,carbon,ruby,led):
     # Separate replaceable co-extruded lens between the beam's black lips.
     # This remains a continuous guide with softly rounded optical endcaps.
-    beam=[_at(beam,y) for y in (.669,.672,.680,.738,.846,.922,.938,.948)]
+    beam=[_at(beam,y) for y in (.650,.656,.670,.738,.846,.922,.938,.948)]
     for name,offset,depth,height,material in (
-            ('smoked red lens',.001,.0049,.0064,ruby),
-            ('rear LED light guide',.0045,.0023,.0033,led)):
+            ('smoked red lens',.001,.0052,.0076,ruby),
+            ('rear LED light guide',.0046,.0026,.0042,led)):
         rows=[]
         for y,z,x,c,r in beam:
             xc=x+c+offset
             center=z+r
-            end=min(_smooth(.668,.678,y),1.-_smooth(.938,.949,y))
+            end=min(_smooth(.649,.662,y),1.-_smooth(.938,.949,y))
             g=.13+.87*end
             top=[Vector((xc+depth*q,y,center+height*g*h)) for q,h in
                  ((-1,.36),(-.76,.89),(-.36,1),(.61,1),(1,.63))]
             bot=[Vector((p.x,y,2*center-p.z)) for p in top]
+            rows.append(top+bot[::-1])
+        _laminate(col,lab+' | '+name,_mirror(rows,side),material)
+
+
+def _upper_wing_lamp(col,lab,side,ruby,led):
+    # Iconic smoked-red upper rear-wing brake-light strips flush along the
+    # outer trailing edge of the upper element and sweeping around its corner.
+    spine=_REAR_CENTER[5:]+_REAR_RETURN[:6]
+    ys=(.595,.615,.655,.720,.785,.845,.895,.928,.944)
+    samples=[_at(spine,y) for y in ys]
+    for name,offset,depth,height,material in (
+            ('upper wing smoked red brake lens',.0008,.0044,.0054,ruby),
+            ('upper wing LED brake guide',.0038,.0022,.0030,led)):
+        rows=[]
+        for row in samples:
+            y,z,x=row[0],row[1],row[2]
+            xc=x+offset
+            end=min(_smooth(.594,.622,y),1.-_smooth(.930,.946,y))
+            g=.14+.86*end
+            top=[Vector((xc+depth*q,y,z+height*g*h)) for q,h in
+                 ((-1,.36),(-.76,.89),(-.36,1),(.61,1),(1,.63))]
+            bot=[Vector((p.x,y,2*z-p.z)) for p in top]
             rows.append(top+bot[::-1])
         _laminate(col,lab+' | '+name,_mirror(rows,side),material)
 
@@ -829,6 +851,7 @@ def _rear_wing(col,carbon,satin,steel,ruby,led):
         sec=[_section((x,y,z),(x+c,y,z+r),.020,-.003) for y,z,x,c,r in beam]
         _laminate(col,lab+' | transverse rear light beam',_mirror(_rings(sec),side),carbon)
         _lamp_strip(col,lab,side,beam,carbon,ruby,led)
+        _upper_wing_lamp(col,lab,side,ruby,led)
 
 
 def _pressure_return(col,carbon):
@@ -986,8 +1009,8 @@ def build():
     satin=_material('Satin structural carbon',(.0080,.0093,.0110),.41,0,.047)
     steel=_material('Bead-blasted titanium',(.315,.328,.352),.34,.87)
     black=_material('Black oxide steel',(.025,.028,.030),.39,.72)
-    ruby=_material('Ruby lens | rear optic',(.18,.0035,.008),.19,.05,.45)
-    led=_material('Rear LED | running guide',(.77,.0012,.0090),.28,.00,.08,1.28)
+    ruby=_material('Ruby lens | rear optic',(.22,.0030,.007),.14,.05,.70)
+    led=_material('Rear LED | running guide',(.88,.0015,.0080),.22,.00,.15,2.40)
     for m,zone in ((carbon,'CARBON'),(duct,'CARBON'),(satin,'CARBON'),(steel,'METAL'),
                    (black,'METAL'),(ruby,'TAILLIGHT'),(led,'TAILLIGHT')):
         m['rb17Zone']=zone

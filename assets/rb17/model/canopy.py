@@ -261,7 +261,7 @@ def palette():
     m = {
         "carbon": make("graphite twill", (0.020, 0.023, 0.027), 0.571, 0.009, 0.007),
         "gloss": make("tool-finished composite", (0.014, 0.017, 0.021), 0.355, 0.023, 0.025),
-        "frit": make("black ceramic border", (0.0048, 0.0068, 0.009), 0.22, 0.06, 0.07),
+        "frit": make("black ceramic border", (0.0048, 0.0068, 0.009), 0.055, 0.04, 0.85),
         "seal": make("bonding rubber", (0.007, 0.010, 0.014), 0.57),
         "liner": make("unlit duct liner", (0.005, 0.006, 0.008), 0.60),
         "frame": make("graphite magnesium", (0.033, 0.038, 0.043), 0.41, 0.47),
@@ -287,8 +287,8 @@ def palette():
         ("gloss", 0.09),
         ("dash", 0.07),
         ("suede", 0.13),
-        ("glass", 0.17),
-        ("frit", 0.15),
+        ("glass", 0.45),
+        ("frit", 0.52),
     ]:
         p = m[key].node_tree.nodes.get("Principled BSDF")
         p.inputs["Specular IOR Level"].default_value = spec
@@ -313,22 +313,23 @@ def palette():
 # rising cleanly from the rounded wiper plinth over the windscreen to 1.002 m.
 CROWN = interpolation(
     [
-        (PLINTH_TIP, 0.588),
-        (-1.68, 0.600),
-        (-1.54, 0.638),
-        (-1.37, 0.714),
-        (-1.12, 0.826),
-        (-0.87, 0.918),
+        (PLINTH_TIP, 0.592),
+        (-1.68, 0.604),
+        (-1.54, 0.642),
+        (-1.37, 0.724),
+        (-1.12, 0.835),
+        (-0.87, 0.922),
         (-0.63, 0.978),
-        (-0.42, 1.002),
+        (-0.42, 0.998),
         (-0.22, 0.996),
-        (-0.02, 0.976),
-        (0.20, 0.952),
-        (0.45, 0.922),
-        (0.72, 0.880),
-        (0.98, 0.820),
-        (1.27, 0.745),
-        (1.57, 0.673),
+        (-0.02, 0.991),
+        (0.12, 0.982),
+        (0.25, 0.968),
+        (0.45, 0.938),
+        (0.72, 0.888),
+        (0.98, 0.822),
+        (1.27, 0.747),
+        (1.57, 0.674),
         (1.86, 0.606),
         (2.17, 0.559),
     ]
@@ -340,13 +341,13 @@ CAP_LANE = 0.30
 CAPTURE = interpolation(
     [
         (-1.86, 0.08),
-        (-0.71, 0.128),
-        (-0.14, 0.135),
-        (0.125, 0.143),
-        (0.36, 0.151),
-        (0.66, 0.150),
-        (1.02, 0.135),
-        (1.39, 0.115),
+        (-0.71, 0.124),
+        (-0.14, 0.128),
+        (0.125, 0.132),
+        (0.36, 0.132),
+        (0.66, 0.128),
+        (1.02, 0.120),
+        (1.39, 0.112),
         (1.75, 0.109),
         (2.17, 0.116),
     ]
@@ -397,7 +398,7 @@ def skin_y(x, y):
     # The plenum approaches its forward bellmouth over a depressed apron. Its
     # exit opens onto the heat-shielded trough below the oval titanium pipe.
     inward = max(0.0, 1.0 - (abs(y) / CAPTURE(x)[0]) ** 3) ** 2
-    front_drop = 0.030 * smooth((x + 0.23) / 0.20) * (1.0 - smooth((x - 0.14) / 0.27))
+    front_drop = 0.026 * smooth((x + 0.16) / 0.18) * (1.0 - smooth((x - 0.15) / 0.25))
     back_drop = 0.066 * smooth((x - 1.45) / 0.30) * (1.0 - smooth((x - 1.86) / 0.29))
     return Vector((x, y, z - (front_drop + back_drop) * inward))
 
@@ -433,7 +434,10 @@ def screen_header(s):
 
 
 def pillar_width(s):
-    return 0.018 + 0.012 * smooth((abs(s) - 0.48) / 0.48)
+    # Flush continuous glazing sweeps over the recessed structural A-pillar
+    # beam, leaving only a crisp 5 mm flush gullwing parting seam across the
+    # glass while keeping full roof-hoop carbon breadth on the upper crown.
+    return 0.020 - 0.0155 * smooth((abs(s) - 0.50) / 0.10)
 
 
 def door_end(s):
@@ -628,7 +632,7 @@ def cabin_cassette(coll, m):
         door = owner.startswith("door shell")
         indices = sorted({v for f, _ in entries for v in f})
         lookup = {v: i for i, v in enumerate(indices)}
-        vv = [tuple(pos[k] - ns[k] * (0.0018 if glass else 0)) for k in indices]
+        vv = [tuple(pos[k] - ns[k] * (0.00045 if glass else 0)) for k in indices]
         uu = [uv[k] for k in indices]
         ff = []
         mi = []
@@ -653,22 +657,26 @@ def cabin_cassette(coll, m):
         def below(orig):
             if orig not in inner:
                 inner[orig] = len(vv)
-                vv.append(tuple(pos[orig] - ns[orig] * (depth + (0.0018 if glass else 0))))
+                vv.append(tuple(pos[orig] - ns[orig] * (depth + (0.00045 if glass else 0))))
                 uu.append(uv[orig])
             return inner[orig]
 
         for f, slot in entries:
             r0, c0 = divmod(f[0], total)
-            # The screen-print frit occupies only the close edge support bands.
-            first = glass and (
-                (rows[r0][0] != rows[r0 + 1][0])
-                or (r0 + 2 < len(rows) and rows[r0 + 1][0] != rows[r0 + 2][0])
-            )
-            side = glass and (
-                abs((SVAL[c0] + SVAL[c0 + 1]) * 0.5) > 0.996
-                or (owner.startswith("window") and abs((SVAL[c0] + SVAL[c0 + 1]) * 0.5) < 0.600)
-            )
-            border = first or side
+            u_mid = abs((SVAL[c0] + SVAL[c0 + 1]) * 0.5)
+            # Crisp flush gloss-black ceramic bezel frames the outer glass
+            # perimeter, while leaving the A-pillar sweep clear continuous glass
+            # over the recessed carbon A-pillar structural beam beneath.
+            border = False
+            if glass:
+                at_lead = rows[r0][0] != rows[r0 + 1][0]
+                at_trail = r0 + 2 < len(rows) and rows[r0 + 1][0] != rows[r0 + 2][0]
+                if owner == "windscreen":
+                    first = at_lead or (at_trail and u_mid <= DOOR_TOP + 0.01)
+                else:
+                    first = at_trail
+                side = u_mid > 0.980 or (owner.startswith("window") and u_mid < 0.612)
+                border = first or side
             ff.append(tuple(lookup[k] for k in f))
             mi.append(int(border) if glass else slot)
             if glass:
@@ -710,18 +718,42 @@ def cabin_cassette(coll, m):
     for key in ["frame", "door shell L", "door shell R", "windscreen", "window L", "window R"]:
         patches(key)
 
+    # Structural carbon A-pillar beams recessed cleanly beneath the continuous
+    # wrap-around canopy glass so the beam reads inside the dome without
+    # breaking the smooth outer glazing reflection.
+    for side, lab in ((-1, "L"), (1, "R")):
+        spans = []
+        for i in range(13):
+            ss = 0.54 + (0.996 - 0.54) * i / 12
+            xc = screen_header(ss) + 0.5 * pillar_width(ss)
+            s_signed = side * ss
+            hw = 0.014 + 0.008 * smooth((ss - 0.55) / 0.44)
+            p_fore = skin(xc - hw, _warped_s(xc - hw, s_signed))
+            p_aft = skin(xc + hw, _warped_s(xc + hw, s_signed))
+            n_fore = normal(xc - hw, _warped_s(xc - hw, s_signed))
+            n_aft = normal(xc + hw, _warped_s(xc + hw, s_signed))
+            spans.append(
+                [
+                    p_fore - n_fore * 0.0055,
+                    p_aft - n_aft * 0.0055,
+                    p_aft - n_aft * 0.0220,
+                    p_fore - n_fore * 0.0220,
+                ]
+            )
+        _swept_strip(coll, f"Cockpit • structural A-pillar beam {lab}", spans, m["carbon"], subd=1)
+
 
 ROOF_TOP = interpolation(
     [
-        (0.057, 1.046),
-        (0.153, 1.055),
-        (0.34, 1.040),
-        (0.54, 1.004),
-        (0.8, 0.955),
-        (1.04, 0.904),
-        (1.28, 0.844),
-        (1.52, 0.768),
-        (1.59, 0.750),
+        (0.057, 1.038),
+        (0.153, 1.046),
+        (0.34, 1.032),
+        (0.54, 0.996),
+        (0.8, 0.948),
+        (1.04, 0.898),
+        (1.28, 0.840),
+        (1.52, 0.766),
+        (1.59, 0.748),
     ]
 )
 SAIL_RISE = interpolation(
@@ -729,24 +761,25 @@ SAIL_RISE = interpolation(
         (0.15, 0),
         (0.24, 0.018),
         (0.48, 0.072),
-        (0.77, 0.130),
-        (1.02, 0.184),
-        (1.16, 0.203),
-        (1.24, 0.194),
-        (1.34, 0.146),
-        (1.45, 0.062),
+        (0.77, 0.132),
+        (1.02, 0.188),
+        (1.16, 0.207),
+        (1.24, 0.200),
+        (1.34, 0.154),
+        (1.45, 0.068),
         (1.56, 0),
     ]
 )
+# Smooth rounded bullet dome behind the oval roof scoop (zero square corners).
 COVER_SECTION = interpolation(
     [
         (0, 1),
-        (0.34, 0.994),
-        (0.57, 0.958),
-        (0.72, 0.855),
-        (0.81, 0.700),
-        (0.90, 0.286),
-        (0.965, 0.041),
+        (0.18, 0.960),
+        (0.38, 0.855),
+        (0.58, 0.655),
+        (0.75, 0.400),
+        (0.89, 0.165),
+        (0.97, 0.030),
         (1, 0),
     ]
 )
@@ -824,8 +857,8 @@ def mouth(front, theta, metal=False):
     yy = math.copysign(abs(sn) ** exponent, sn)
     zz = math.copysign(abs(cs) ** exponent, cs)
     if metal:
-        return Vector((1.682 - 0.0760 * zz, 0.0748 * yy * (1.0 + 0.013 * zz), 0.681 + 0.0555 * zz))
-    return Vector((1.684 - 0.0895 * zz, 0.0928 * yy * (1.0 + 0.015 * zz), 0.674 + 0.0670 * zz))
+        return Vector((1.682 - 0.0780 * zz, 0.0820 * yy * (1.0 + 0.013 * zz), 0.682 + 0.0600 * zz))
+    return Vector((1.684 - 0.0920 * zz, 0.0990 * yy * (1.0 + 0.015 * zz), 0.675 + 0.0715 * zz))
 
 
 def _crown_ports(net, front, cap_row):

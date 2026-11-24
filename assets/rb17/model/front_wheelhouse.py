@@ -54,11 +54,12 @@ def form_wheelhouse(h,stations,chart,nose_folds,nose_roll):
     fore=cut(FRONT_END);heel=nose[-1]
     fore_direction=(cut(FRONT_END-.001)-fore).normalized()
     aft=cut(REAR_END)
-    # The outboard sill rises into the removable sidepod's front jamb.
+    # The outboard sill curves smoothly through a continuous bottom fillet into
+    # the lower intake lip and rises cleanly into the sidepod shoulder.
     aft_line=interpolation(((AFT_SECTION,aft.x,aft.y,aft.z),
-                 (-1.113,-1.113,.976,.279),(-1.065,-1.065,.970,.280),
-                 (-.996,-.996,.964,.285),(-.960,-.960,.961,.320),
-                 (-.925,-.925,.951,.482),(-.905,-.905,.928,.565),(-.883,-.883,.890,.613)))
+                 (-1.110,-1.110,.968,.280),(-1.055,-1.055,.956,.282),
+                 (-1.015,-1.015,.946,.298),(-.980,-.980,.936,.365),
+                 (-.942,-.942,.922,.488),(-.912,-.912,.904,.568),(-.883,-.883,.888,.613)))
     lower=[]
     for a in roof:
         if a.x<FORE_SECTION:

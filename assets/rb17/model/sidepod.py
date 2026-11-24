@@ -16,41 +16,42 @@ FORE, AFT = -.883, 1.070
 # Longitudinal sections. Full breadth of the louvred mould, top of its outer
 # roll, keel height, radial distance from shoulder to sill tangent, in metres.
 SECTIONS = (
-    (FORE, .907,.623,.6128,.012),(-.786,.929,.629,.606,.021),
-    (-.691,.902,.627,.611,.032),(-.631,.873,.621,.599,.046),
-    (-.541,.840,.607,.531,.063),(-.430,.841,.587,.427,.087),
-    (-.274,.868,.549,.352,.105),(-.160,.888,.514,.326,.114),
-    ( .035,.925,.462,.282,.120),( .235,.943,.401,.239,.115),
-    ( .435,.927,.332,.199,.109),( .610,.892,.267,.162,.094),
-    ( .742,.857,.227,.148,.076),( .840,.843,.208,.153,.064),
-    ( .905,.766,.212,.170,.062),(.975,.656,.231,.201,.047),
-    ( AFT,.581,.256,.233,.025),
+    (FORE, .903,.623,.612,.014),(-.780,.878,.620,.602,.024),
+    (-.680,.852,.614,.588,.036),(-.580,.842,.604,.552,.052),
+    (-.450,.845,.584,.455,.074),(-.300,.868,.550,.365,.094),
+    (-.150,.892,.512,.322,.108),( .035,.925,.458,.278,.116),
+    ( .235,.940,.398,.238,.114),( .435,.926,.332,.198,.106),
+    ( .610,.892,.272,.166,.092),( .750,.852,.232,.152,.076),
+    ( .855,.812,.215,.156,.064),( .935,.742,.222,.178,.054),
+    (1.005,.655,.238,.205,.040),( AFT,.582,.256,.233,.025),
 )
 # Lower branch after it separates from the upper rear-wheel housing. The last
 # entries turn the laminate back into the floor ahead of the rear tyre.
 BRANCH = ((.235,.656,.556),(.358,.654,.531),(.452,.652,.508),
-          (.575,.644,.463),(.698,.634,.417),(.812,.636,.372),
-          (.895,.608,.325),(.978,.540,.284),(1.032,.511,.267),
+          (.575,.644,.464),(.698,.636,.420),(.812,.634,.372),
+          (.895,.606,.324),(.978,.544,.284),(1.032,.512,.267),
           (AFT,.498,.264))
 DROP = ((FORE,.001),(-.58,.0012),(-.27,.0012),(-.07,.0016),
-        (.065,.0035),(.165,.008),(.235,.015),(.32,.021))
-# Root station, aft sweep, inboard / outboard termination, throat half-width,
-# normal draw. The upper shell overlaps the last two at their installed height.
+        (.065,.0035),(.165,.008),(.235,.014),(.32,.019))
+# Five wide, generously filleted rounded-stadium cooling louvres (4 prominent +
+# 1 tucked cleanly under the rear haunch bridge), separated by broad convex ribs.
 BLADES = (
-    (-.089,.190,.681,.882,.0145,.040),(.071,.166,.689,.877,.016,.040),
-    (.236,.151,.701,.870,.018,.038),(.399,.136,.710,.856,.0185,.035),
-    (.542,.145,.699,.819,.017,.032),(.670,.118,.672,.791,.015,.028),
+    (-.035,.180,.688,.854,.0215,.024),
+    ( .125,.168,.696,.858,.0225,.024),
+    ( .285,.156,.704,.850,.0225,.023),
+    ( .445,.144,.704,.832,.0215,.022),
+    ( .595,.128,.690,.798,.0195,.020),
 )
-# Cross-section of the deep pocket. Positive draw draws the composite inboard.
-DRAW = ((FORE,0.),(.130,0.),(.265,.002),(.428,.031),(.585,.089),
-        (.720,.126),(.813,.168),(.910,.148),(AFT,.070))
-# Outgoing free edges of the upper rear housing and of the lower air passage.
-UPPER_CUT = ((.748,.653,.412),(.809,.674,.399),(.838,.690,.432),(.871,.720,.444),
-             (.911,.772,.398),(.948,.835,.314),(.974,.888,.272),
-             (1.009,.919,.269),(AFT,.936,.282))
-LOWER_CUT = ((.748,.635,.391),(.809,.646,.370),(.849,.635,.345),(.901,.609,.313),
-             (.942,.572,.288),(.980,.537,.276),(1.025,.510,.268),
-             (AFT,.493,.261))
+# Smooth progressive undercut draw into the rear tunnel (zero tin-can crinkle).
+DRAW = ((FORE,0.),(.150,0.),(.300,.008),(.480,.032),(.650,.068),
+        (.790,.098),(.900,.092),(AFT,.058))
+# Monotonic sweeping free edges of the upper rear housing and lower passage.
+UPPER_CUT = ((.740,.668,.435),(.800,.696,.425),(.855,.742,.404),
+             (.910,.802,.370),(.965,.866,.328),(1.015,.910,.296),
+             (AFT,.936,.282))
+LOWER_CUT = ((.740,.636,.388),(.800,.640,.366),(.855,.624,.336),
+             (.910,.596,.306),(.965,.556,.284),(1.015,.518,.268),
+             (AFT,.495,.261))
 
 
 def _mix(a,b,f):
@@ -99,13 +100,13 @@ def _plain_row(x):
 
 
 def _stations():
-    rows=[_plain_row(x) for x in (FORE,-.752,-.673,-.515,-.396,-.271)]
+    rows=[_plain_row(x) for x in (FORE,-.752,-.640,-.500,-.360,-.210)]
     for i,blade in enumerate(BLADES):
         c,_,_,_,gap,_=blade
-        for x,phase in ((c-.040,'rise'),(c-gap,'lip'),(c,'cap'),(c+gap,'throat'),
-                         (c+gap+.031,'recover')):
+        for x,phase in ((c-gap-.024,'rise'),(c-gap,'lip'),(c,'cap'),(c+gap,'throat'),
+                         (c+gap+.026,'recover')):
             rows.append((round(x,6),i,phase))
-    rows.extend(_plain_row(x) for x in (.762,.809,.835,.868,.909,.949,.973,1.034,1.055,AFT))
+    rows.extend(_plain_row(x) for x in (.715,.770,.815,.860,.910,.955,1.000,1.040,AFT))
     return tuple(rows)
 
 
@@ -131,17 +132,15 @@ def _deck_z(x,y):
     # The crossfall grows towards the outer return. The gentle elevated inboard
     # shoulder produces a broad highlight through all of the louvre lands.
     z=_mix(z0,shoulder,.50*t+.33*t*t+.17*t*t*t)
-    # A common shallow die draw sinks the whole group of ejectors. A broad
-    # spring radius outside it becomes the continuous silver perimeter, while
-    # the outer rolled sill retains the full parent section.
+    # A whisper-smooth shallow draw cradles the five louvres inside the taut
+    # convex torpedo flank without any sharp crease step around the perimeter.
     transverse=_clamp((y-.667)/.230)
-    front=-.205+.193*transverse**1.70
-    length=_ease(front-.044,front+.040,x)*(1.-_ease(.701,.903,x))
-    exit_y=_section(((FORE,.858),(-.17,.888),(.12,.895),(.36,.887),(.54,.861),(.76,.798),(AFT,.785)),x)[0]
-    wall=_ease(exit_y-.019,exit_y+.010,y)
-    across=_ease(y0+.004,y0+.041,y)
-    shoulder=wall*(1.-_ease(exit_y+.006,exit_y+.037,y))
-    return z+length*(.002*shoulder-.014*across*(1.-wall))
+    front=-.185+.185*transverse**1.70
+    length=_ease(front-.060,front+.055,x)*(1.-_ease(.670,.880,x))
+    exit_y=_section(((FORE,.858),(-.17,.888),(.12,.896),(.36,.888),(.54,.862),(.76,.800),(AFT,.785)),x)[0]
+    wall=_ease(exit_y-.038,exit_y+.025,y)
+    across=_ease(y0+.004,y0+.055,y)
+    return z-length*(.0040*across*(1.-wall))
 
 
 def _out_normal(x,y):
@@ -162,8 +161,8 @@ WIDTH = ((FORE,.14,.84),(-.37,.14,.84),
 # A station changes its longitudinal rake across the deck, with the inner
 # hook and the aft sweep authored in this physical cross section.
 RAKE = (0.,.242,.154,.018,.080,.321,.673,.907,1.,1.075,1.093,1.100)
-LAND = (0.,0.,.32,.95,1.,.99,.89,.62,.15,.015,0.,0.)
-END_RADIUS= (1.,.85,.96,1.,1.,1.,.95,.85,.64,.65,.8,1.)
+LAND = (0.,0.,.28,.92,1.,.99,.90,.66,.18,.02,0.,0.)
+END_RADIUS= (1.,1.,.86,1.,1.,1.,.92,.76,.48,1.,1.,1.)
 
 
 @lru_cache(maxsize=6)
@@ -197,8 +196,8 @@ def _blade_row(row):
         breadth=w-yi
         a=max(yi+.034*breadth,min(w-.22*breadth,raw_inner))
         b=max(a+.09*breadth,min(w-.048*breadth,raw_outer))
-        lanes=(yi,_mix(yi,a,.58),a,_mix(a,b,.11),_mix(a,b,.35),
-               _mix(a,b,.61),_mix(a,b,.86),_mix(a,b,.966),b,_mix(b,w,.19),_mix(b,w,.57),w)
+        lanes=(yi,_mix(yi,a,.55),a,_mix(a,b,.11),_mix(a,b,.35),
+               _mix(a,b,.61),_mix(a,b,.86),_mix(a,b,.966),b,_mix(b,w,.44),_mix(b,w,.74),w)
         y=lanes[j]
         # After the last pressing the narrow prong has straight transverse
         # courses. Let them follow the taper of the lower spring into the floor.
@@ -219,18 +218,19 @@ def _blade_row(row):
             if phase=='cap':
                 if j in (2,8):
                     direction=-1. if j==2 else 1.
-                    x+=direction*axis.x*half;y+=direction*axis.y*half
+                    cap_reach=shape[4]*.65
+                    x+=direction*axis.x*cap_reach;y+=direction*axis.y*cap_reach
             else:
                 direction=-1. if phase=='lip' else 1.
                 x+=direction*cross.x*half;y+=direction*cross.y*half
         p=Vector((x,y,_deck_z(x,y)))
         if idx is not None and LAND[j]:
-            draw={'rise':.0032,'lip':.009,'cap':-.39*shape[5],'throat':-shape[5],
-                  'recover':-shape[5]*.47}[phase]
+            draw={'rise':.0010,'lip':.0022,'cap':-.36*shape[5],'throat':-shape[5],
+                  'recover':-shape[5]*.52}[phase]
             p+=_die_axis(idx)*draw*LAND[j]
         if idx is not None and j<=4:
-            radius=(0.,.0009,.0043,.0025,.0006)[j]
-            crown={'rise':.03,'lip':.85,'cap':1.,'throat':.95,'recover':.18}[phase]
+            radius=(0.,.0005,.0018,.0010,.0003)[j]
+            crown={'rise':.05,'lip':.75,'cap':1.,'throat':.90,'recover':.15}[phase]
             p+=_die_axis(idx)*radius*crown
         points.append(p)
     return points
@@ -327,40 +327,33 @@ def _web(s,lower):
                     lower-Vector((0,1.,-.18))*(span*.27),lower,t)
             for t in (0.,.12,.27,.43,.58,.76,1.)]
     if s<=.160: return simple
-    t=_ease(.160,.453,s)
+    t=_ease(.160,.480,s)
     draw=_section(DRAW,s)[0]; height=u.z-lower.z
     handle=min(.028,max(.004,.09*span))
-    f=_ease(.200,.697,s)
     free=[u,u+tangent*handle,
-          Vector((s-.005*f,u.y+.30*handle-.055*draw,u.z-.22*height)),
-          Vector((s+.025*f,_mix(u.y,lower.y,.30)-.18*draw,u.z-.51*height)),
-          Vector((s-.012*f,_mix(u.y,lower.y,.53)-.36*draw,u.z-.64*height)),
-          Vector((s+.008*f,lower.y-.68*draw,lower.z+.075*height)),lower]
-    # The narrow upper exhaust is pressed between two parallel lands.
-    # Its flanged downstream lip follows the upper ledge through the bend.
-    vent=_ease(.40,.53,s)*(1.-_ease(.71,.79,s))
-    free[4]=free[4].lerp(free[3],.38*vent)
-    # The web ends before the rear wheel. Beyond the spring the upper cheek
-    # drops sharply into the housing, while the lower ramp has a free edge.
-    f=_ease(.712,.831,s)
+          Vector((s,u.y+.28*handle-.06*draw,u.z-.22*height)),
+          Vector((s,_mix(u.y,lower.y,.30)-.22*draw,u.z-.48*height)),
+          Vector((s,_mix(u.y,lower.y,.56)-.40*draw,u.z-.68*height)),
+          Vector((s,lower.y-.65*draw,lower.z+.12*height)),lower]
+    # Smooth bifurcation into the upper rear wheel housing bridge and the
+    # lower torpedo exit passage without any crinkled vertical wall.
+    f=_ease(.715,.845,s)
     if f:
         yu,zu=_section(UPPER_CUT,s); yl,zl=_section(LOWER_CUT,s)
-        roof=Vector((s-.003,yu,zu)); sill=Vector((s,min(yl,lower.y-.016),max(zl,lower.z+.009)))
-        free[2]=free[2].lerp(Vector((s-.008,_mix(u.y,yu,.35),_mix(u.z,zu,.34))),f)
+        roof=Vector((s,yu,zu)); sill=Vector((s,min(yl,lower.y-.016),max(zl,lower.z+.009)))
+        free[2]=free[2].lerp(Vector((s,_mix(u.y,yu,.38),_mix(u.z,zu,.36))),f)
         free[3]=free[3].lerp(roof,f)
-        # The intake's upstream edge turns through a rounded return from
-        # the roof to the lower tongue before its two lips run aft.
-        turn=roof.lerp(sill,.49);turn.x-=.016;turn.y-=.023;turn.z+=.010
+        turn=roof.lerp(sill,.48);turn.x-=.010;turn.y-=.018;turn.z+=.006
         free[4]=free[4].lerp(turn,f)
         free[5]=free[5].lerp(sill,f)
     # The casting continues into the actual rear-wheel jamb. Its final
     # transverse section is shared with the housing on the other side of the
     # parting plane and the lower branch terminates independently below.
-    closing=_ease(.965,AFT,s)
+    closing=_ease(.955,AFT,s)
     if closing:
         heel=Vector((s,.936,.282))
         for j,frac in enumerate((0.,.05,.465,1.)):
-            q=u.lerp(heel,frac);q.y+=.011*sin(pi*frac)
+            q=u.lerp(heel,frac);q.y+=.007*sin(pi*frac)
             free[j]=free[j].lerp(q,closing)
     return [a.lerp(b,t) for a,b in zip(simple,free)]
 
@@ -416,13 +409,7 @@ def _make_side(coll,mats,sign,details):
     for i,(s,idx,phase) in enumerate(STATIONS[:-1]):
         if details and phase=='lip':
             removed['louvre '+str(idx)]={(k,j) for k in (i,i+1) for j in range(8,14)}
-    if details:
-        vent={}
-        for i,row in enumerate(STATIONS[:-1]):
-            if .53<=row[0] and STATIONS[i+1][0]<=.727+1e-7:
-                vent[(i,3)]=1
-        removed['cooling-bay port']=set(vent)
-    removed['fork']={(i,j) for i,r in enumerate(STATIONS[:-1]) if r[0]>=.809 for j in (3,4)}
+    removed['fork']={(i,j) for i,r in enumerate(STATIONS[:-1]) if r[0]>=.815 for j in (3,4)}
     absent=set().union(*removed.values())
     for i in range(number-1):
         for j in range(len(grid[0])-1):
@@ -482,11 +469,11 @@ def _edge_returns(shell,coll,mats,sign,cuts):
         if blade:
             # The die starts with a tangent land and turns through a circular
             # section into its drawn wall. The cut-surface chord error is
-            # under 0.05 mm on this 0.64 mm radius at 45-degree intervals.
-            land,radius=.00016,.00064
+            # under 0.05 mm on this 0.56 mm radius at 45-degree intervals.
+            land,radius=.00020,.00056
             fillet=tuple((land+radius*sin(angle),radius*(1.-cos(angle)))
                          for angle in (0.,pi/4,pi/2))
-            courses=((0.,0.),*fillet,(.00040,.0033))
+            courses=((0.,0.),*fillet,(.00160,.0036))
         for course,(rim,depth) in enumerate(courses):
             new=[]
             for i,p in enumerate(ps):
@@ -511,15 +498,15 @@ def _edge_returns(shell,coll,mats,sign,cuts):
                     # The formed end wall falls down and inboard with a small
                     # draft. Its lip remains on the original subdivision edge.
                     draft=Vector((.04,-.24*sign,-1.)).normalized()
-                    point+=root_return*(.057*draft+.0052*inward)
+                    point+=root_return*(.024*draft+.0035*inward)
                 if course==0:coating.append(root_return)
                 if depth>.003 and blade:
                     # The leading lip folds back into the cooling passage.
                     # The carbon return is deepest along the swept front face
                     # and tapers continuously around the round tool ends.
                     roll=_ease(.02,.68,inward.x)
-                    foil=.024*roll*flange
-                    point-=foil*(direction+.16*inward)
+                    foil=.014*roll*flange
+                    point-=foil*(direction+.14*inward)
                 if depth>.003 and name=='cooling-bay port':
                     point-=.0003*direction
                 if name=='fork' and p.x>AFT-.015:

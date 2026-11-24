@@ -63,7 +63,7 @@ def audit(path):
             pairs[key]=crossings(shapes[i],shapes[j])
             if pairs[key]['count']:errors.append((key,'installed intersections',pairs[key]['count']))
         cuts=[g.name for g in pieces[0].vertex_groups if g.name.startswith('Tool edge')]
-        if len(cuts)!=8:errors.append((side,'aperture groups',cuts))
+        if len(cuts)!=6:errors.append((side,'aperture groups',cuts))
     data={'sourceGLBSHA256':bpy.context.scene['DistributedGLBSHA256'],'pieces':results,
           'internalCrossings':pairs,'clamshellInterfaces':mounts,'failures':errors}
     path.write_text(json.dumps(data,indent=2)+'\n')

@@ -102,13 +102,15 @@ def closed_loft(name,rings,mat,coll,level=1):
     return obj
 
 def front_sill(coll,paint):
-    # The discharge channel behind the front wheel runs aft to a fine sill.
+    # Sleek lower turning lip seated flush into the bottom fillet of the front
+    # wheelhouse cheek so the lower edge runs in one unbroken continuous curve
+    # aft into the carbon sidepod inlet vane without any gap or protruding paddle.
     for sign in (-1,1):
         rings=[]
-        for x,y,z,span,height in [(-1.14,.905,.258,.008,.004),(-1.115,.971,.252,.038,.010),
-                (-1.067,.974,.265,.073,.014),(-.996,.974,.273,.092,.013),
-                (-.949,.959,.278,.085,.012),(-.840,.903,.277,.075,.009),
-                (-.723,.803,.278,.060,.007),(-.630,.725,.283,.032,.005),(-.581,.689,.287,.004,.002)]:
+        for x,y,z,span,height in [(-1.095,.958,.282,.010,.003),(-1.055,.955,.282,.034,.0055),
+                (-1.010,.943,.282,.058,.0060),(-.955,.918,.283,.068,.0055),
+                (-.880,.876,.284,.064,.0050),(-.790,.820,.285,.050,.0042),
+                (-.710,.768,.286,.032,.0032),(-.640,.724,.287,.012,.0020),(-.605,.704,.288,.003,.0012)]:
             rings.append([(x,sign*(y-d*span),z+k*height) for d,k in
                 [(0,0),(.018,.73),(.20,1),(.77,.6),(1,0),(.95,-.45),(.16,-.45),(.008,-.2)]])
         closed_loft('Silver • trailing sill of the front wheel housing',rings,paint,coll)

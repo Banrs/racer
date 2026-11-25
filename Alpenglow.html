@@ -207,6 +207,45 @@ function bindGroup(pipeline, index, entries, label) {
   });
 }
 
+// Bindings of group 0 that an entry point statically reaches (its call graph, comments stripped): with layout 'auto'
+// a pipeline's bind group layout holds exactly these, so several entry points can share one module's declarations
+// and each still stays within the per-stage limits.
+function usedBindings(code, entry) {
+  code = code.replace(/\/\/[^\n]*/g, '');
+  const res = new Map();
+  for (const m of code.matchAll(/@group\(0\)\s*@binding\((\d+)\)\s*var(?:<[^>]*>)?\s+(\w+)/g)) res.set(m[2], +m[1]);
+  const fns = new Map(), re = /\bfn\s+(\w+)\s*\(/g;
+  let m;
+  while ((m = re.exec(code))) {
+    const i = code.indexOf('{', re.lastIndex);
+    let depth = 0, j = i;
+    for (; j < code.length; j++) { const c = code[j]; if (c === '{') depth++; else if (c === '}' && --depth === 0) break; }
+    fns.set(m[1], code.slice(i, j + 1));
+  }
+  const seen = new Set(), used = new Set(), stack = [entry];
+  while (stack.length) {
+    const f = stack.pop();
+    if (seen.has(f)) continue;
+    seen.add(f);
+    for (const w of (fns.get(f) || '').match(/\b\w+\b/g) || []) {
+      if (res.has(w)) used.add(res.get(w));
+      else if (fns.has(w) && !seen.has(w)) stack.push(w);
+    }
+  }
+  return used;
+}
+// A group-0 bind group holding only the bindings `entry` uses; resources[i] is the resource at binding i.
+function entryBindGroup(pipeline, code, entry, resources, label) {
+  const used = pipeline._used || (pipeline._used = usedBindings(code, entry));
+  return gpu.device.createBindGroup({
+    label, layout: pipeline.getBindGroupLayout(0),
+    entries: [...used].sort((a, b) => a - b).map((binding) => {
+      const r = resources[binding];
+      return { binding, resource: r instanceof GPUBuffer ? { buffer: r } : r instanceof GPUTexture ? r.createView() : r };
+    }),
+  });
+}
+
 // Draws a fullscreen triangle with `pipeline` into the given colour views.
 function drawFullscreen(encoder, pipeline, views, groups, label, clear = null) {
   const pass = encoder.beginRenderPass({
@@ -283,7 +322,7 @@ function dataTexture(label, format, width, height, data, bytesPerPixel) {
   return tex;
 }
 
-return { gpu, GpuUnsupportedError, initGPU, shader, renderPipeline, computePipeline, texture, mipCount, buffer, vertexBuffer, indexBuffer, uniformBuffer, storageBuffer, sampler, FULLSCREEN_VS, fullscreenPipeline, bindGroup, drawFullscreen, WGSL_DOWN_COLOR, downsampleMips, computePassPipeline, dispatch2D, clearTextures, readTexture, halfArray, dataTexture };
+return { gpu, GpuUnsupportedError, initGPU, shader, renderPipeline, computePipeline, texture, mipCount, buffer, vertexBuffer, indexBuffer, uniformBuffer, storageBuffer, sampler, FULLSCREEN_VS, fullscreenPipeline, bindGroup, usedBindings, entryBindGroup, drawFullscreen, WGSL_DOWN_COLOR, downsampleMips, computePassPipeline, dispatch2D, clearTextures, readTexture, halfArray, dataTexture };
 })();
 
 /* ==== core/math.js ==== */
@@ -11842,6 +11881,9 @@ struct View {
 
 const WGSL_COMMON = /* wgsl */`
 const PI = 3.14159265358979;
+// NaN / infinity guards for anything that persists across frames (one bad value would otherwise live forever)
+fn finite3(v: vec3f) -> vec3f { return select(v, vec3f(0.0), (bitcast<vec3u>(v) & vec3u(0x7f800000u)) == vec3u(0x7f800000u)); }
+fn finite4(v: vec4f, fb: vec4f) -> vec4f { return select(v, fb, (bitcast<vec4u>(v) & vec4u(0x7f800000u)) == vec4u(0x7f800000u)); }
 const TAU = 6.28318530717959;
 fn sat(x: f32) -> f32 { return clamp(x, 0.0, 1.0); }
 fn sat3(x: vec3f) -> vec3f { return clamp(x, vec3f(0.0), vec3f(1.0)); }
@@ -20035,6 +20077,9 @@ fn marchClouds(rd: vec3f, n: i32, ls: i32, jit: f32, full: bool) -> CloudHit {
     }
     if (dens > 0.0) {
       let sig = dens * cu.layer.z;
+      // X: in-scattered radiance per unit extinction. Integrated over the step as X (1 - e^(-sig dt)), never as
+      // (S - S tr) / sig: a density so small that sig flushes to zero made that 0 / 0 on GPUs that keep denormals
+      // in the comparison above (Apple, SwiftShader), and the NaN then lived on through the sky probe.
       var S = vec3f(0.0);
       if (over < 0.999) {
         let od = lightOD(vec3f(xz.x, h, xz.y), L, ls) * cu.layer.z * 0.5;
@@ -20042,16 +20087,16 @@ fn marchClouds(rd: vec3f, n: i32, ls: i32, jit: f32, full: bool) -> CloudHit {
         let ms = (ph0 * exp(-od) + 0.6 * ph1 * exp(-0.35 * od) + 0.4 * ph2 * exp(-0.12 * od)) * 2.0;
         let powder = 1.0 - powderK * exp(-sig * 90.0);
         let sunC = mix(sunB, sunT, hf) * (1.0 - over);
-        S = sig * (sunC * ms * powder + mix(ambB, ambT, hf));
+        S = sunC * ms * powder + mix(ambB, ambT, hf);
       }
       if (over > 0.0) {
         // the light falling on the top of the deck, diffused down through whatever cloud is above this point (two-
         // stream transmission, 1 / (1 + 0.75 tau (1 - g))): the thin places glow, the heavy ones are dark
         let up = lightOD(vec3f(xz.x, h, xz.y), vec3f(0.0, 1.0, 0.0), 5) * cu.layer.z;
-        S += sig * glow * (over / (1.0 + 0.11 * up));
+        S += glow * (over / (1.0 + 0.11 * up));
       }
       let tr = exp(-sig * dt);
-      acc += T * (S - S * tr) / sig;
+      acc += T * S * (1.0 - tr);
       let a = T * (1.0 - tr);
       apSum += t * a; apW += a;
       T *= tr;
@@ -20103,7 +20148,7 @@ ${MARCH}
   let rd = normalize(view.camRight.xyz * ndc.x * view.misc.x + view.camUp.xyz * ndc.y * view.misc.y + view.camFwd.xyz);
   let jit = fract(ign(vec2f(id.xy), view.camUp.w) + cu.cam.w);
   let h = marchClouds(rd, i32(cu.march.x), i32(cu.march.y), jit, true);
-  textureStore(outColor, id.xy, h.col);
+  textureStore(outColor, id.xy, finite4(h.col, vec4f(0.0, 0.0, 0.0, 1.0)));
   textureStore(outDepth, id.xy, vec4f(min(h.front * 0.001, 60000.0), 0.0, 0.0, 1.0));
 }`;
 
@@ -20150,7 +20195,7 @@ ${WGSL_CLOUD_U}
     oc = textureSampleLevel(traceColor, lin, uv * cu.dims.zw / vec2f(textureDimensions(traceColor)), 0.0);
     od = textureLoad(traceDepth, tp, 0).r;
   }
-  textureStore(outColor, id.xy, oc);
+  textureStore(outColor, id.xy, finite4(oc, vec4f(0.0, 0.0, 0.0, 1.0)));
   textureStore(outDepth, id.xy, vec4f(od, 0.0, 0.0, 1.0));
 }`;
 
@@ -20175,7 +20220,7 @@ ${MARCH}
   let h = marchClouds(rd, 26, 3, jit, true);
   var c = h.col;
   if (cu.frame.w < 0.5) { c = mix(textureLoad(domeHist, id.xy, 0), c, 0.25); }
-  textureStore(domeOut, id.xy, c);
+  textureStore(domeOut, id.xy, finite4(c, vec4f(0.0, 0.0, 0.0, 1.0)));
 }`;
 
 const SHADOW_CS = /* wgsl */`
@@ -20835,7 +20880,7 @@ __m["render/lighting.js"] = (() => {
 // Deferred lighting: physically based sun + image-based sky lighting over the G-buffer, terrain-scale sun shadows
 // (the valley loses the sun while the peaks still glow), local lights for dusk, the lake surface, and the sky itself.
 // Output is HDR radiance in nits.
-const { fullscreenPipeline, sampler, bindGroup } = __m["gpu/device.js"];
+const { fullscreenPipeline, sampler, entryBindGroup } = __m["gpu/device.js"];
 const { WGSL_VIEW, WGSL_COMMON, WGSL_BRDF, WGSL_VIEW_RAY, HDR_FORMAT, MODEL } = __m["render/common.js"];
 const { WGSL_SHADOWS } = __m["render/shadows.js"];
 const { WGSL_ATMO, WGSL_DOME_UV, PROBE_MIPS } = __m["render/atmosphere.js"];
@@ -20888,12 +20933,13 @@ ${WGSL_VOL_U}
 @group(0) @binding(32) var ssrTex: texture_2d<f32>;
 @group(0) @binding(33) var<uniform> carU: CarU;
 @group(0) @binding(34) var giTex: texture_2d<f32>;
+@group(0) @binding(35) var litTex: texture_2d<f32>;      // the atmosphere pass's input: lit surfaces before the lake and fog
 ${WGSL_VIEW_RAY}
 ${WGSL_VOL_APPLY}
 ${WGSL_DOME_UV}
 ${WGSL_CLOUD_SHADOW}
 ${WGSL_SHADOWS}
-${WGSL_FARFIELD}
+${WGSL_FARFIELD.split('textureSampleLevel(forestMask, lin, uvN, 0.0).r').join('0.0')}
 ${WGSL_LIGHTS}
 
 fn depthWeight(tz: f32, z: f32, k: f32) -> f32 { return 1.0 / (0.01 + abs(tz - z) / z * k); }
@@ -21199,25 +21245,8 @@ fn water(bed: vec3f, ray: vec3f, tw: f32, depthW: f32, L: vec3f, noise: f32, fra
   let ray = normalize(rayU);
   let L = view.sunDir.xyz;
 
-  if (depth <= 0.0) {
-    let sc = screenClouds(in.uv, ray);
-    var sky = skyRadiance(ray) * sc.a + sc.rgb;
-    let clear = sc.a;
-    // sun disc: keeps the hue of the transmitted light, clipped to a displayable peak
-    let sunE = view.sunColor.rgb;
-    let disc = smoothstep(0.999977, 0.999990, dot(ray, L));
-    let peak = max(max(sunE.r, sunE.g), max(sunE.b, 1.0));
-    sky += sunE / peak * 52000.0 * disc * step(1.0, peak) * clear * clear;
-    // first stars and the evening star once the sun is down
-    let night = smoothstep(-0.015, -0.105, L.y);
-    if (night > 0.0 && ray.y > 0.0) {
-      sky += vec3f(0.9, 0.95, 1.0) * stars(ray) * night * 2.6 * smoothstep(0.0, 0.25, ray.y) * clear;
-      let planet = normalize(vec3f(-0.727, 0.208, -0.654));
-      sky += vec3f(1.0, 0.96, 0.88) * smoothstep(0.9999925, 0.9999975, dot(ray, planet)) * 46.0 * smoothstep(0.0, -0.03, L.y) * clear;
-    }
-    let fvs = volumetricAt(stableUV(in.uv), 1e6);
-    return vec4f(sky * fvs.a + fvs.rgb, 1.0);
-  }
+  // the sky is drawn by the atmosphere pass
+  if (depth <= 0.0) { return vec4f(0.0, 0.0, 0.0, 1.0); }
   let albedo = textureLoad(gAlbedo, pix, 0).rgb;
   let nr = textureLoad(gNormal, pix, 0);
   let mat = textureLoad(gMaterial, pix, 0);
@@ -21321,6 +21350,44 @@ fn water(bed: vec3f, ray: vec3f, tw: f32, depthW: f32, L: vec3f, noise: f32, fra
   color += localLights(p, N, Vv, diffC, f0, rough, nv, select(0.0, 0.5, foliage)) * carVis.y;
   color += albedo * emissiveDecode(mat.a);
 
+  return vec4f(finite3(color), 1.0);
+}
+// Atmosphere pass (after lighting): the sky with its clouds, the lake surface over whatever lies under it, aerial
+// perspective, high ground behind the cloud layer and the froxel light, over the lit surfaces in litTex. (A separate
+// pass so neither stage samples more than 16 textures, the WebGPU baseline that Safari and phones hold to.)
+@fragment fn fs_atmo(in: FsOut) -> @location(0) vec4f {
+  let pix = vec2i(in.pos.xy);
+  let depth = textureLoad(gDepth, pix, 0);
+  let rayU = viewRay(in.uv);
+  let ray = normalize(rayU);
+  let L = view.sunDir.xyz;
+
+  if (depth <= 0.0) {
+    let sc = screenClouds(in.uv, ray);
+    var sky = skyRadiance(ray) * sc.a + sc.rgb;
+    let clear = sc.a;
+    // sun disc: keeps the hue of the transmitted light, clipped to a displayable peak
+    let sunE = view.sunColor.rgb;
+    let disc = smoothstep(0.999977, 0.999990, dot(ray, L));
+    let peak = max(max(sunE.r, sunE.g), max(sunE.b, 1.0));
+    sky += sunE / peak * 52000.0 * disc * step(1.0, peak) * clear * clear;
+    // first stars and the evening star once the sun is down
+    let night = smoothstep(-0.015, -0.105, L.y);
+    if (night > 0.0 && ray.y > 0.0) {
+      sky += vec3f(0.9, 0.95, 1.0) * stars(ray) * night * 2.6 * smoothstep(0.0, 0.25, ray.y) * clear;
+      let planet = normalize(vec3f(-0.727, 0.208, -0.654));
+      sky += vec3f(1.0, 0.96, 0.88) * smoothstep(0.9999925, 0.9999975, dot(ray, planet)) * 46.0 * smoothstep(0.0, -0.03, L.y) * clear;
+    }
+    let fvs = volumetricAt(stableUV(in.uv), 1e6);
+    return vec4f(finite3(sky * fvs.a + fvs.rgb), 1.0);
+  }
+  var color = textureLoad(litTex, pix, 0).rgb;
+  // (debug views of the lighting pass are shown as they are)
+  if (i32(view.misc2.y) != 0) { return vec4f(color, 1.0); }
+  let dist = view.camRight.w / depth * length(rayU);
+  let p = view.camPos.xyz + ray * dist;
+  let noise = ign(in.pos.xy, view.camUp.w);
+
   var fogDist = dist;
   if (p.y < ff.lake - 0.03 && ray.y < -0.0005 && view.camPos.y > ff.lake) {
     let tw = (view.camPos.y - ff.lake) / -ray.y;
@@ -21337,25 +21404,30 @@ fn water(bed: vec3f, ray: vec3f, tw: f32, depthW: f32, L: vec3f, noise: f32, fra
   // sun shafts, lamp cones and mist from the froxel grid
   let fv = volumetricAt(stableUV(in.uv), fogDist * dot(ray, view.camFwd.xyz));
   color = color * fv.a + fv.rgb;
-  return vec4f(color, 1.0);
+  return vec4f(finite3(color), 1.0);
 }`;
 
 async function createLighting() {
-  const pipeline = await fullscreenPipeline('lighting', LIGHT_FS, [{ format: HDR_FORMAT }]);
+  const [pipeline, atmoPipeline] = await Promise.all([
+    fullscreenPipeline('lighting', LIGHT_FS, [{ format: HDR_FORMAT }], 'fs_main'),
+    fullscreenPipeline('atmosphere', LIGHT_FS, [{ format: HDR_FORMAT }], 'fs_atmo'),
+  ]);
   return {
-    pipeline,
-    // res: { viewUbo, g0, g1, g2, depth, shadows, atmosphere, farfield, lights, terrain (generateTerrain result), noise (texture) }
+    pipeline, atmoPipeline,
+    // res: { viewUbo, g0, g1, g2, depth, lit, shadows, atmosphere, farfield, lights, terrain (generateTerrain result), noise }
+    // Returns { lit, atmo }: one bind group per pass, each holding only the bindings that pass reads.
     bind(res) {
       const A = res.atmosphere, Ff = res.farfield, Li = res.lights;
-      return bindGroup(pipeline, 0, [
+      const all = [
         res.viewUbo, res.g0, res.g1, res.g2, res.depth,
         res.shadows.ubo, res.shadows.arrayView, sampler('shadow'),
         A.cubeView, A.irrSkyView, sampler('linear'), A.skyTex, A.ubo, A.transTex,
         Ff.ubo, Ff.pyrView, res.terrain.normalFar, res.terrain.forest, Ff.horizonView,
         Li.ubo, Li.staticBuf, Li.cellBuf, res.noise, sampler('linearRepeat'), res.ao,
         res.clouds.ubo, res.clouds.outView, res.clouds.outDView, res.clouds.domeView, res.clouds.shadowView,
-        res.vol.ubo, res.vol.integView, res.ssr, res.carUbo, res.gi,
-      ], 'lighting');
+        res.vol.ubo, res.vol.integView, res.ssr, res.carUbo, res.gi, res.lit,
+      ];
+      return { lit: entryBindGroup(pipeline, LIGHT_FS, 'fs_main', all, 'lighting'), atmo: entryBindGroup(atmoPipeline, LIGHT_FS, 'fs_atmo', all, 'atmosphere') };
     },
   };
 }
@@ -21484,7 +21556,7 @@ struct TaaOut { @location(0) color: vec4f, @location(1) vel: vec4f }
   let alpha = wc / (H + wc);
   let outc = fromY(mix(hist, cur, alpha));
   var o: TaaOut;
-  o.color = vec4f(itm(max(outc, vec3f(0.0))), H + wc);
+  o.color = vec4f(finite3(itm(max(outc, vec3f(0.0)))), H + wc);
   // debug views: 9 = disocclusion (red) / feedback (green) / clipping (blue), 10 = velocity
   let dbg = i32(view.misc2.y + 0.5);
   if (dbg == 9) { o.color = vec4f(itm(vec3f(max(disocc, edge * 0.5), alpha * 3.0, sat(mu - 1.0)) * 0.7), 1.0); }
@@ -24375,11 +24447,12 @@ class Renderer {
     this.width = w; this.height = h;
     if (this.targets) for (const t of Object.values(this.targets)) t.destroy();
     const g = GBUFFER_FORMATS.map((f, i) => texture('g' + i, f, w, h));
-    this.targets = { g0: g[0], g1: g[1], g2: g[2], g3: g[3], depth: texture('depth', DEPTH_FORMAT, w, h), hdr: texture('hdr', HDR_FORMAT, w, h) };
+    this.targets = { g0: g[0], g1: g[1], g2: g[2], g3: g[3], depth: texture('depth', DEPTH_FORMAT, w, h), hdr: texture('hdr', HDR_FORMAT, w, h), lit: texture('lit', HDR_FORMAT, w, h) };
     const T = this.targets;
     this.gViews = [T.g0, T.g1, T.g2, T.g3].map((t) => t.createView());
     this.depthView = T.depth.createView();
     this.hdrView = T.hdr.createView();
+    this.litView = T.lit.createView();
     this.ssao.resize(w, h, this.main.ubo, this.depthView, this.gViews[1], this.gViews[3]);
     this.clouds.resize(w, h, this.main.ubo);
     this.post.resize(w, h, this.main.ubo, this.hdrView, this.gViews[3], this.depthView, outW, outH);
@@ -24399,7 +24472,7 @@ class Renderer {
 
   _bindLighting() {
     this.lightGroup = this.lighting.bind({
-      viewUbo: this.main.ubo, g0: this.gViews[0], g1: this.gViews[1], g2: this.gViews[2], depth: this.depthView,
+      viewUbo: this.main.ubo, g0: this.gViews[0], g1: this.gViews[1], g2: this.gViews[2], depth: this.depthView, lit: this.litView,
       shadows: this.shadows, atmosphere: this.atmo, farfield: this.farfield, lights: this.lights, terrain: this.terrain, noise: this.textures.noise, ao: this.ssao.view,
       clouds: this.clouds, vol: this.vol, ssr: this.ssr.view, carUbo: this.carUbo, gi: this.gi.view,
     });
@@ -24561,8 +24634,13 @@ class Renderer {
     this.clouds.run(enc);
     this.vol.run(enc);
     {
-      const pass = enc.beginRenderPass({ label: 'lighting', colorAttachments: [{ view: this.hdrView, loadOp: 'clear', storeOp: 'store', clearValue: [0, 0, 0, 1] }], timestampWrites: this.vol.timer.pass('lighting') });
-      pass.setPipeline(this.lighting.pipeline); pass.setBindGroup(0, this.lightGroup); pass.draw(3); pass.end();
+      const pass = enc.beginRenderPass({ label: 'lighting', colorAttachments: [{ view: this.litView, loadOp: 'clear', storeOp: 'store', clearValue: [0, 0, 0, 1] }], timestampWrites: this.vol.timer.pass('lighting') });
+      pass.setPipeline(this.lighting.pipeline); pass.setBindGroup(0, this.lightGroup.lit); pass.draw(3); pass.end();
+    }
+    {
+      // sky, lake, aerial perspective, cloud and froxel light over the lit surfaces
+      const pass = enc.beginRenderPass({ label: 'atmosphere', colorAttachments: [{ view: this.hdrView, loadOp: 'clear', storeOp: 'store', clearValue: [0, 0, 0, 1] }] });
+      pass.setPipeline(this.lighting.atmoPipeline); pass.setBindGroup(0, this.lightGroup.atmo); pass.draw(3); pass.end();
     }
     this.vol.timer.resolve(enc);
     if (this.onTransparent) {

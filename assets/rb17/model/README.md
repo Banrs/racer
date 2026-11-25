@@ -14,23 +14,20 @@ The GLB contains all four wheels, texture maps and materials. The four 3,840 × 
 
 The grid button in Orbit 3D shows the unsubdivided clamshell and sidepod cages. The wireframe button displays the assembled car’s exported triangles.
 
-## Order of revisions
+## Source layout
 
-1. Start with the variant and the package in `model/package.py`. Recheck the wheelbase, bead seats, axle heights, ground plane and track before editing the body.
-2. Change the transverse former sections in `model/coachwork_master.py` and the shared cockpit attachment in `model/cockpit_package.py`. The master evaluates a degree-three NURBS in both directions. Inspect the side, front and plan views with plain paint and long strip lighting. Compare the four wheelhouse openings, cowl, rear shoulder and sidepod overhang from more than one camera. The front and rear wheelhouses must clear the measured tyre envelopes.
-3. Edit the physical dies, duct returns, pod lips, canopy interface and aero attachments in `surfacing.py`, `sidepod.py`, `exterior_details.py` and `aero.py`. The control surface, aperture trims and lower skin have different jobs. Keep camera perspective in the viewer and camera rig.
-4. Refine glass, gills, lamps, panel joints, running gear and material response after accepting the external volume. The packed tyre-mould and carbon-weave maps supply close-range detail.
-5. Rebuild the GLB and master, validate the expanded four-wheel assembly, regenerate the native adapter, then render the updated GLB. A new mesh hash invalidates the previous adapter and renders. The renderer, viewer, native inspection, archive packager and release evidence check the delivered mesh identity.
+- `model/package.py`: wheelbase, bead seats, axle heights, ground plane and track.
+- `model/coachwork_master.py`: transverse former sections of the degree-three NURBS master; `model/cockpit_package.py`: the shared cockpit attachment.
+- `surfacing.py`, `sidepod.py`, `exterior_details.py`, `aero.py`: aperture dies, duct returns, pod lips, canopy interface and aero attachments.
+- A new mesh hash invalidates the previous adapter and renders.
 
-When changing the rim choice, select the corresponding tyre carcass and tread. The 20-inch option needs its treaded tyre for an accurate depiction.
+The 20-inch rim option needs its treaded tyre carcass.
 
 ## Cameras and references
 
 The former *Alpenglow · RB17 geometry review* supplied three construction revisions, assembly dimensions and photographic registrations. Its original camera crops and geometry were inspected read-only. The rebuilt clamshell and openings have physical three-dimensional design sections, shared tooling contours and real edge returns. The starboard and port NURBS construction surfaces, editable quad moulds and model are in metres.
 
-The viewport and studio renderers read the same camera file, `model/cameras.json`. Each entry records position, view direction, camera up, focal length in pixels and optical centre on a 1600 × 900 reference frame. A resized viewport scales the photographic projection around that centre. Compare the silver final-design views first. Daylight running-car and factory angles corroborate the front opening, sidepod depth, wheel packaging and rear extraction paths. The running prototype has different equipment and livery.
-
-The visual goal is a hyperrealistic AAA reconstruction with no identifiable discrepancies in matched views. Review the actual geometry under a second lighting arrangement as well. Calibration residuals and inferred concealed geometry limit what photography can establish. Rendered images, technical checks and dated review notes record the scope of each comparison.
+The viewport and studio renderers read the same camera file, `model/cameras.json`. Each entry records position, view direction, camera up, focal length in pixels and optical centre on a 1600 × 900 reference frame. A resized viewport scales the photographic projection around that centre. The running prototype has different equipment and livery.
 
 The side and front three-quarter cameras use the outer rim flanges and the centres of the dished axle caps. Those features lie at different depths. Both extremities of the car give independent tests. The close sidepod camera uses the front wheel flange and the removable door catch. The source archive includes the nose measurements in `verification/native-photo-review.json`, the overhead sidepod edge comparison in `verification/plan-width-review.json` and the lens fits in `verification/feature-optics.json`.
 
@@ -79,8 +76,7 @@ blender -b --python-exit-code 1 -P model/gallery.py -- output/rb17.glb output/ex
 blender -b --python-exit-code 1 -P model/material_details.py -- output/rb17.glb output/detail-films hero profile top detail --focus model/sidepod-focus.json
 ```
 
-For the photographic views, `model/gallery.py` reimports the GLB and renders multilayer Cycles EXRs with albedo and normal passes. `model/develop_gallery.py` uses OpenEXR, NumPy, Pillow, Intel Open Image Denoise and Blender's AgX view transform. Give each revision its own output directory to keep the last accepted model and images available for comparison.
-
+For the photographic views, `model/gallery.py` reimports the GLB and renders multilayer Cycles EXRs with albedo and normal passes. `model/develop_gallery.py` uses OpenEXR, NumPy, Pillow, Intel Open Image Denoise and Blender's AgX view transform.
 For a long render, add `--tiles` and give the gallery renderer a tile directory. Each completed crop is saved separately. Rerunning the command reuses crops with matching geometry, camera, studio lighting and sampling settings. Assemble the complete film before running the denoiser. The assembler accepts the tile directory printed for that camera.
 
 ```sh

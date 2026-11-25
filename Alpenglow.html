@@ -11805,11 +11805,11 @@ const SHADOW_FORMAT = 'depth32float';
 const MODEL = { LIT: 0, FOLIAGE: 1, CLEARCOAT: 2, SKIN: 3, GRASS: 4 };      // GRASS shades as foliage but takes little screen-space occlusion
 
 // View uniform: mat4s then vec4s only, so the JS side writes plain float offsets.
-const VIEW_FLOATS = 176;
+const VIEW_FLOATS = 180;
 const V = {
   viewProj: 0, viewProjNJ: 16, prevViewProjNJ: 32, invViewProj: 48, view: 64, proj: 80, invProj: 96,
   camPos: 112, camRight: 116, camUp: 120, camFwd: 124, size: 128, jitter: 132,
-  sunDir: 136, sunColor: 140, ambient: 144, fog: 148, wind: 152, misc: 156, misc2: 160, moonDir: 164, moonColor: 168, pad: 172,
+  sunDir: 136, sunColor: 140, ambient: 144, fog: 148, wind: 152, misc: 156, misc2: 160, moonDir: 164, moonColor: 168, pad: 172, outSize: 176,
 };
 
 const WGSL_VIEW = /* wgsl */`
@@ -11833,10 +11833,11 @@ struct View {
   fog: vec4f,               // x = fog density scale, y = height falloff, z = base height, w = mie anisotropy
   wind: vec4f,              // xy = direction (xz plane), z = strength, w = gust phase
   misc: vec4f,              // x = tan(fovX/2), y = tan(fovY/2), z = rain falling (0..1), w = water on the track (0 dry .. 1 soaked)
-  misc2: vec4f,             // x = lod bias, y = debug mode, z = shadow distance, w = render scale
+  misc2: vec4f,             // x = texture gradient scale (< 1 sharpens mips when upscaling), y = debug mode, z = history reset, w = render scale
   moonDir: vec4f,
   moonColor: vec4f,
   pad: vec4f,
+  outSize: vec4f,           // display (post) resolution: w, h, 1/w, 1/h; the scene renders at size and TAA upsamples
 }`;
 
 const WGSL_COMMON = /* wgsl */`
@@ -11988,7 +11989,10 @@ function frameBindGroup(viewBuffer, textures) {
 // Material-layer helpers shared by terrain and road shaders (need the frame bindings).
 const WGSL_LAYERS = /* wgsl */`
 struct Lay { c: vec3f, h: f32, n: vec2f, r: f32, ao: f32 }
-fn lay(layer: i32, uv: vec2f, gx: vec2f, gy: vec2f) -> Lay {
+fn gradK() -> f32 { return select(1.0, view.misc2.x, view.misc2.x > 0.0); }
+fn lay(layer: i32, uv: vec2f, gx0: vec2f, gy0: vec2f) -> Lay {
+  // (gradients shrink with the render scale: TAA rebuilds display-resolution detail from jittered frames)
+  let gx = gx0 * gradK(); let gy = gy0 * gradK();
   let a = textureSampleGrad(matAlbedo, sampAniso, uv, layer, gx, gy);
   let b = textureSampleGrad(matNormal, sampAniso, uv, layer, gx, gy);
   var l: Lay; l.c = a.rgb; l.h = a.a; l.n = b.xy * 2.0 - 1.0; l.r = b.b; l.ao = b.a;
@@ -12985,7 +12989,7 @@ return { CROWD, crowdAtlas };
 __m["render/static.js"] = (() => {
 // Static scenery: barriers, buildings, stands, signage. One shader; the material is chosen per vertex
 // (colour.a = material id, colour.rgb = tint, uv = material coordinates, mostly metres).
-const { gpu, shader, renderPipeline } = __m["gpu/device.js"];
+const { gpu, shader, renderPipeline, vertexBuffer, indexBuffer } = __m["gpu/device.js"];
 const { WGSL_VIEW, WGSL_COMMON, WGSL_GBUFFER, WGSL_FRAME_BINDINGS, WGSL_LAYERS, frameBindGroupLayout, gbufferTargets, DEPTH_MAIN, depthShadow, shadowPrimitive, VERTEX_LAYOUT, MODEL } = __m["render/common.js"];
 const { MAT } = __m["render/textures.js"];
 const { crowdAtlas, CROWD } = __m["render/crowdatlas.js"];
@@ -13541,7 +13545,9 @@ class StaticScene {
   add(mb, shadow = true, label = 'static', lod = null) {
     if (!mb.icount) return;
     if (this.rt) this.rt.addMesh(mb);                    // the reflection tracer keeps its own copy of the triangles
-    const mesh = mb.upload(label);
+    // a CPU copy for now: init() packs every chunk into a few shared vertex/index buffers, so drawing a chunk is a
+    // single drawIndexed at an offset (no buffer rebinding between chunks)
+    const mesh = { v: mb.vertexData.slice(), i: mb.indexData.slice(), indexCount: mb.icount, vertexCount: mb.vcount, min: mb.min.slice(), max: mb.max.slice() };
     if (lod) for (let i = 0; i < 3; i++) { mesh.min[i] -= 0.6; mesh.max[i] += 0.6; }     // figures stand wider than their seats
     const size = Math.hypot(mesh.max[0] - mesh.min[0], mesh.max[1] - mesh.min[1], mesh.max[2] - mesh.min[2]);
     this.chunks.push({ mesh, shadow, min: mesh.min, max: mesh.max, size, near: (lod && lod.near) || 0, far: (lod && lod.far) || 0 });
@@ -13564,8 +13570,27 @@ class StaticScene {
     return c.size * this.pxPerRad < 2.5 * dist;
   }
 
+  // Shared buffers of up to 128 MB of vertices each; every chunk keeps its pool, first index and base vertex.
+  _pack() {
+    const pools = []; let cur = null;
+    for (const c of this.chunks) {
+      const vb = c.mesh.v.byteLength;
+      if (!cur || cur.vbytes + vb > (128 << 20)) { cur = { vbytes: 0, icount: 0, list: [] }; pools.push(cur); }
+      c.pool = pools.length - 1; c.baseVertex = cur.vbytes / 32; c.firstIndex = cur.icount;
+      cur.vbytes += vb; cur.icount += c.mesh.indexCount; cur.list.push(c);
+    }
+    for (const P of pools) {
+      const vdata = new Uint8Array(P.vbytes), idata = new Uint32Array(P.icount);
+      for (const c of P.list) { vdata.set(c.mesh.v, c.baseVertex * 32); idata.set(c.mesh.i, c.firstIndex); c.mesh.v = c.mesh.i = null; }
+      P.vb = vertexBuffer('static-pool-vb', vdata); P.ib = indexBuffer('static-pool-ib', idata);
+      P.list = null;
+    }
+    this.pools = pools;
+  }
+
   async init(signTexture) {
     const d = gpu.device;
+    this._pack();
     const crowd = await crowdAtlas(), tex = (binding) => ({ binding, visibility: GPUShaderStage.FRAGMENT, texture: {} });
     this.layout = d.createBindGroupLayout({ label: 'static', entries: [tex(0), tex(1), tex(2)] });
     this.signTex = signTexture;
@@ -13588,15 +13613,14 @@ class StaticScene {
 
   draw(pass, kind, viewIndex, view) {
     const shadow = kind === 'shadow';
-    let bound = false;
+    let bound = false, pool = -1;
     for (const c of this.chunks) {
       if (shadow && !c.shadow) continue;
       if (!aabbInFrustum(view.planes, view.planeCount, c.min[0], c.min[1], c.min[2], c.max[0], c.max[1], c.max[2])) continue;
       if (this._tooSmall(c, view, shadow)) continue;
       if (!bound) { pass.setPipeline(shadow ? this.pipeS : this.pipeG); pass.setBindGroup(1, this.group); bound = true; }
-      pass.setVertexBuffer(0, c.mesh.vb);
-      pass.setIndexBuffer(c.mesh.ib, 'uint32');
-      pass.drawIndexed(c.mesh.indexCount);
+      if (c.pool !== pool) { pool = c.pool; const P = this.pools[pool]; pass.setVertexBuffer(0, P.vb); pass.setIndexBuffer(P.ib, 'uint32'); }
+      pass.drawIndexed(c.mesh.indexCount, 1, c.firstIndex, c.baseVertex);
     }
   }
 }
@@ -19640,11 +19664,18 @@ class Shadows {
     this.splits = [0.1, 13, 44, 150, 520];
     this.views = [];
     for (let i = 0; i < CASCADES; i++) this.views.push(new View('shadow' + i));
+    this.cacheFrom = 2;
     this.setResolution(resolution);
     this.ubo = uniformBuffer('shadows', (CASCADES * 16 + CASCADES * 4 * 2 + 4) * 4);
     this.data = new Float32Array(CASCADES * 16 + CASCADES * 8 + 4);
     this._world = m4.create(); this._proj = m4.create();
     this.casterDistance = 700;      // how far toward the sun casters are kept
+    // Far cascades keep their static casters in a cache that is re-rendered on a stagger (cascade 2 every other
+    // frame, cascade 3 every fourth, never both in one frame); moving casters (cars) are drawn over a copy of the
+    // cache every frame, with the matrix the cache was rendered with. 0 = every cascade live.
+    this.refresh = new Array(CASCADES).fill(true);
+    this.frame = 0;
+    this._last = [];
   }
 
   // (Re)creates the cascade array. Everything that bound the old views must rebind (the renderer arranges it).
@@ -19652,9 +19683,16 @@ class Shadows {
     if (this.tex && this.res === resolution) return false;
     if (this.tex) this.tex.destroy();
     this.res = resolution;
-    this.tex = texture('shadow-cascades', SHADOW_FORMAT, resolution, resolution, { layers: CASCADES, usage: GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.TEXTURE_BINDING });
+    this.tex = texture('shadow-cascades', SHADOW_FORMAT, resolution, resolution, { layers: CASCADES, usage: GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_DST });
     this.layerViews = [];
     for (let i = 0; i < CASCADES; i++) this.layerViews.push(this.tex.createView({ dimension: '2d', baseArrayLayer: i, arrayLayerCount: 1 }));
+    // (one cache layer per cached cascade: cache layer i - cacheFrom holds cascade i)
+    if (this.cache) this.cache.destroy();
+    const nc = Math.max(1, CASCADES - (this.cacheFrom || CASCADES));
+    this.cache = texture('shadow-cache', SHADOW_FORMAT, resolution, resolution, { layers: nc, usage: GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.COPY_SRC });
+    this.cacheViews = [];
+    for (let i = 0; i < nc; i++) this.cacheViews.push(this.cache.createView({ dimension: '2d', baseArrayLayer: i, arrayLayerCount: 1 }));
+    this.refresh = new Array(CASCADES).fill(true); this._last = [];
     this.arrayView = this.tex.createView({ dimension: '2d-array' });
     return true;
   }
@@ -19668,8 +19706,21 @@ class Shadows {
     const zAxis = sunDir;                                   // camera "back" axis
     const xAxis = v3.normalize([0, 0, 0], v3.cross([0, 0, 0], up, zAxis));
     const yAxis = v3.cross([0, 0, 0], zAxis, xAxis);
+    const fr = ++this.frame;
     for (let i = 0; i < CASCADES; i++) {
       const n = this.splits[i], f = this.splits[i + 1];
+      if (this.cacheFrom && i >= this.cacheFrom) {
+        // a cached cascade is re-rendered when due, or early when the sun, the splits or the view have moved enough
+        // that the old one no longer covers the slice (5% of its radius, or 4 degrees of turn)
+        const L = this._last[i], P = main.pos;
+        const due = i === this.cacheFrom ? (fr & 1) === 0 : (fr & 3) === 1;
+        const stale = !L || L.n !== n || L.f !== f || L.res !== this.res || L.back !== this.casterDistance
+          || L.sun[0] * sunDir[0] + L.sun[1] * sunDir[1] + L.sun[2] * sunDir[2] < 0.999995
+          || Math.hypot(P[0] - L.pos[0], P[1] - L.pos[1], P[2] - L.pos[2]) > 0.05 * L.r
+          || fwd[0] * L.fwd[0] + fwd[1] * L.fwd[1] + fwd[2] * L.fwd[2] < 0.9976 || Math.abs(L.tan - tanX - tanY) > 0.03 * L.tan;
+        this.refresh[i] = due || stale;
+        if (!this.refresh[i]) continue;
+      } else this.refresh[i] = true;
       // bounding sphere of the frustum slice (independent of camera rotation)
       const k = tanX * tanX + tanY * tanY;
       const c = Math.min(f, 0.5 * (f + n) * (1 + k));
@@ -19698,6 +19749,7 @@ class Shadows {
       d.set(view.viewProj, i * 16);
       d.set([sx, sy, sz, radius], CASCADES * 16 + i * 4);
       d.set([texel, depthRange, 0, 0], CASCADES * 16 + CASCADES * 4 + i * 4);
+      this._last[i] = { n, f, res: this.res, back, r: radius, sun: [sunDir[0], sunDir[1], sunDir[2]], pos: [main.pos[0], main.pos[1], main.pos[2]], fwd, tan: tanX + tanY };
     }
     // (the widest penumbra is a fixed size in the world, so its radius in texels follows the resolution)
     d.set([this.res, CASCADES, 22 * this.res / 2048, 0.0093], CASCADES * 16 + CASCADES * 8);
@@ -21170,7 +21222,18 @@ fn water(bed: vec3f, ray: vec3f, tw: f32, depthW: f32, L: vec3f, noise: f32, fra
   let nr = textureLoad(gNormal, pix, 0);
   let mat = textureLoad(gMaterial, pix, 0);
   let N = octDecode(nr.xy);
-  let rough = max(nr.z, 0.04); let metal = nr.w;
+  // specular anti-aliasing (after Tokuyoshi & Kaplanyan): the normal's change to the next pixel right and down, on
+  // the same surface, widens the lobe so sub-pixel highlights do not sparkle or crawl
+  var nvar = 0.0;
+  {
+    let mx = vec2i(view.size.xy) - 1;
+    let pr = min(pix + vec2i(1, 0), mx); let pd = min(pix + vec2i(0, 1), mx);
+    let zr = textureLoad(gDepth, pr, 0); let zd = textureLoad(gDepth, pd, 0);
+    if (abs(zr - depth) < depth * 0.03) { let dn = octDecode(textureLoad(gNormal, pr, 0).xy) - N; nvar += dot(dn, dn); }
+    if (abs(zd - depth) < depth * 0.03) { let dn = octDecode(textureLoad(gNormal, pd, 0).xy) - N; nvar += dot(dn, dn); }
+  }
+  let r0 = max(nr.z, 0.04);
+  let rough = sqrt(sqrt(min(r0 * r0 * r0 * r0 + min(0.5 * nvar, 0.18), 1.0))); let metal = nr.w;
   let model = i32(mat.r * 255.0);
   let param = mat.g;
   // blades of grass crowd each other at the scale the occlusion pass works at; they keep only a little of it
@@ -21340,28 +21403,42 @@ fn histCatmull(uv: vec2f, size: vec2f) -> vec3f {
 }
 struct TaaOut { @location(0) color: vec4f, @location(1) vel: vec4f }
 @group(0) @binding(6) var velPrev: texture_2d<f32>;
+// Temporal reconstruction at display resolution from jittered frames at render resolution (TAAU; 1:1 at native).
+// History alpha holds the accumulated sample weight, so the blend is a running weighted mean: each frame's samples
+// count by how close they land to the display pixel, and rejection (disocclusion, clipping, motion edges) works by
+// lowering that weight rather than by a fixed feedback factor.
 @fragment fn fs_main(in: FsOut) -> TaaOut {
-  let pix = vec2i(in.pos.xy);
-  let size = view.size.xy;
-  let maxP = vec2i(size) - 1;
+  let osize = view.outSize.xy;
+  let rsize = view.size.xy;
+  let maxP = vec2i(rsize) - 1;
+  // display pixels per render pixel: the confidence of a sample falls off in display pixels (a sample counts fully
+  // only where it lands on this pixel), while the colour estimate uses a wider kernel so it never looks blocky
+  let k = min(osize.x * view.size.z, 2.0);
+  let kc = 0.5 + 0.5 * k;
   // where this frame's samples really sit: the image is shifted by +jitter (NDC), so sample q came from q - jpx
-  let jpx = vec2f(view.jitter.x * 0.5 * size.x, -view.jitter.y * 0.5 * size.y);
-  // neighbourhood statistics, an unjittered (Gaussian-reconstructed) current sample, and the closest depth
+  let jpx = vec2f(view.jitter.x * 0.5 * rsize.x, -view.jitter.y * 0.5 * rsize.y);
+  let rp = in.uv * rsize;                                 // this display pixel's centre in render pixels
+  let q0 = vec2i(floor(rp));
+  // neighbourhood statistics, a Gaussian-reconstructed current sample, the closest depth and the motion spread
   var m1 = vec3f(0.0); var m2 = vec3f(0.0);
   var nmin = vec3f(1e9); var nmax = vec3f(-1e9);
-  var cf = vec3f(0.0); var wf = 0.0;
-  var best = -1.0; var bestP = pix;
+  var cf = vec3f(0.0); var wf = 0.0; var wmax = 0.0;
+  var best = -1.0; var bestP = clamp(q0, vec2i(0), maxP);
+  var vlo = vec2f(1e9); var vhi = vec2f(-1e9);
   for (var y = -1; y <= 1; y++) { for (var x = -1; x <= 1; x++) {
-    let q = clamp(pix + vec2i(x, y), vec2i(0), maxP);
+    let qq = q0 + vec2i(x, y);
+    let q = clamp(qq, vec2i(0), maxP);
     let c = toY(tm(textureLoad(curTex, q, 0).rgb));
     m1 += c; m2 += c * c; nmin = min(nmin, c); nmax = max(nmax, c);
-    let d = vec2f(f32(x), f32(y)) - jpx;
-    let w = exp(-2.29 * dot(d, d));
-    cf += c * w; wf += w;
+    let d = vec2f(qq) + 0.5 - jpx - rp;
+    let w = exp(-2.29 * dot(d, d) * kc * kc);
+    cf += c * w; wf += w; wmax = max(wmax, exp(-2.29 * dot(d, d) * k * k));
     let dz = textureLoad(depthTex, q, 0);
     if (dz > best) { best = dz; bestP = q; }
+    let vq = textureLoad(velTex, q, 0).xy;
+    vlo = min(vlo, vq); vhi = max(vhi, vq);
   } }
-  let cur = cf / wf;
+  let cur = cf / max(wf, 1e-6);
   // velocity of the nearest surface in the neighbourhood (edges reproject with the object in front)
   var vel = textureLoad(velTex, bestP, 0).xy;
   if (best <= 0.0) {
@@ -21373,22 +21450,25 @@ struct TaaOut { @location(0) color: vec4f, @location(1) vel: vec4f }
     vel = in.uv - pu;
   }
   let prevUV = in.uv - vel;
-  let speed = length(vel * size);
-  var hist = toY(histCatmull(prevUV, size));
+  let speed = length(vel * osize);
+  // motion edge: surfaces in the neighbourhood that move differently (a car against the streaming road); their
+  // history is the usual source of ghost trails, so it is clipped tighter and trusted for fewer frames
+  let edge = sat((length((vhi - vlo) * osize) - 1.5) / 6.0);
+  let hs = textureSampleLevel(histTex, lin, prevUV, 0.0);
+  var hist = toY(histCatmull(prevUV, osize));
   // disocclusion: the history texel belonged to a surface that moved differently (e.g. the car that used to cover it)
-  let pp = clamp(vec2i(prevUV * size), vec2i(0), maxP);
+  let pp = clamp(vec2i(prevUV * osize), vec2i(0), vec2i(osize) - 1);
   let vp = textureLoad(velPrev, pp, 0).xy;
   // (relative: a road point's screen motion legitimately grows by a third or more per frame as it nears the lens)
-  let dvel = length((vp - vel) * size);
-  let rel = dvel / max(max(speed, length(vp * size)), 1.0);
-  let disocc = sat((dvel - 1.0) / 2.0) * sat((rel - 0.55) / 0.25);
-  // variance clipping (YCoCg, tone-mapped) toward the centre of the variance box; tighter while moving
+  let dvel = length((vp - vel) * osize);
+  let rel = dvel / max(max(speed, length(vp * osize)), 1.0);
+  let disocc = sat((dvel - 1.0) / 2.0) * sat((rel - 0.45) / 0.25);
+  // variance clipping (YCoCg, tone-mapped) toward the centre of the box; tighter in motion and at motion edges.
+  // (wider while still, so per-frame noise such as half-resolution AO can converge)
   let mean = m1 / 9.0;
   let sigma = sqrt(max(m2 / 9.0 - mean * mean, vec3f(0.0)));
-  // (wide while still, so per-frame noise such as half-resolution AO and dithers can converge; the min/max box
-  // only joins in under motion, where ghosting is the bigger risk)
-  let gamma = mix(1.6, 0.9, sat(speed / 5.0));
-  let mv = sat(speed / 3.0);
+  let gamma = mix(1.35, 0.9, sat(speed / 4.0)) * mix(1.0, 0.85, edge);
+  let mv = max(sat(speed / 2.0), edge);
   let lo = mix(mean - gamma * sigma, max(nmin, mean - gamma * sigma), mv);
   let hi = mix(mean + gamma * sigma, min(nmax, mean + gamma * sigma), mv);
   let ctr = 0.5 * (hi + lo); let ext = 0.5 * abs(hi - lo) + 1e-5;
@@ -21396,17 +21476,19 @@ struct TaaOut { @location(0) color: vec4f, @location(1) vel: vec4f }
   let units = abs(dv / ext);
   let mu = max(units.x, max(units.y, units.z));
   if (mu > 1.0) { hist = ctr + dv / mu; }
-  // feedback: steady when still, less history under motion and where the history was rejected
-  var alpha = mix(0.07, 0.16, sat(speed / 24.0));
-  alpha = mix(alpha, 0.75, disocc);
-  if (prevUV.x < 0.0 || prevUV.x > 1.0 || prevUV.y < 0.0 || prevUV.y > 1.0 || view.misc2.z > 0.5) { alpha = 1.0; }
+  // accumulated weight: long while still, shorter in motion, at motion edges and where the history was clipped hard
+  let cap = mix(10.0, 4.5, sat(speed / 24.0)) * mix(1.0, 0.65, edge);
+  var H = min(hs.a, cap) * (1.0 - disocc) * mix(1.0, 0.55, sat(mu - 1.0));
+  if (prevUV.x < 0.0 || prevUV.x > 1.0 || prevUV.y < 0.0 || prevUV.y > 1.0 || view.misc2.z > 0.5) { H = 0.0; }
+  let wc = max(wmax, 0.03);
+  let alpha = wc / (H + wc);
   let outc = fromY(mix(hist, cur, alpha));
   var o: TaaOut;
-  o.color = vec4f(itm(max(outc, vec3f(0.0))), 1.0);
+  o.color = vec4f(itm(max(outc, vec3f(0.0))), H + wc);
   // debug views: 9 = disocclusion (red) / feedback (green) / clipping (blue), 10 = velocity
   let dbg = i32(view.misc2.y + 0.5);
-  if (dbg == 9) { o.color = vec4f(itm(vec3f(disocc, alpha * 3.0, sat(mu - 1.0)) * 0.7), 1.0); }
-  if (dbg == 10) { o.color = vec4f(itm(vec3f(min(abs(vel * size) / 16.0, vec2f(1.0)), 0.0) * 0.7), 1.0); }
+  if (dbg == 9) { o.color = vec4f(itm(vec3f(max(disocc, edge * 0.5), alpha * 3.0, sat(mu - 1.0)) * 0.7), 1.0); }
+  if (dbg == 10) { o.color = vec4f(itm(vec3f(min(abs(vel * osize) / 16.0, vec2f(1.0)), 0.0) * 0.7), 1.0); }
   o.vel = vec4f(vel, 0.0, 0.0);
   return o;
 }`;
@@ -21429,8 +21511,8 @@ ${WGSL_MB}
 @fragment fn fs_main(in: FsOut) -> @location(0) vec4f {
   let t = vec2i(in.pos.xy);
   let K = i32(mb.k);
-  let size = vec2i(view.size.xy);
-  let s = view.size.xy * mbScale();
+  let size = vec2i(view.outSize.xy);
+  let s = view.outSize.xy * mbScale();
   var best = vec2f(0.0); var bl = -1.0;
   for (var x = 0; x < K; x++) {
     let q = vec2i(min(t.x * K + x, size.x - 1), t.y);
@@ -21489,10 +21571,14 @@ ${WGSL_COMMON}
 ${WGSL_MB}
 fn cone(d: f32, l: f32) -> f32 { return sat(1.0 - d / l); }
 fn cyl(d: f32, l: f32) -> f32 { return 1.0 - smoothstep(0.95 * l, 1.05 * l, d); }
-fn linZ(p: vec2i) -> f32 { return view.camRight.w / max(textureLoad(depthTex, p, 0), 1e-7); }
+fn linZ(p: vec2i) -> f32 {
+  // (depth stays at render resolution)
+  let r = min(vec2i(vec2f(p) * view.size.xy * view.outSize.zw), vec2i(view.size.xy) - 1);
+  return view.camRight.w / max(textureLoad(depthTex, r, 0), 1e-7);
+}
 @fragment fn fs_main(in: FsOut) -> @location(0) vec4f {
   let pix = vec2i(in.pos.xy);
-  let size = view.size.xy;
+  let size = view.outSize.xy;
   let maxP = vec2i(size) - 1;
   let c0 = textureLoad(src, pix, 0).rgb;
   // jittered tile lookup hides the tile grid
@@ -21651,6 +21737,8 @@ struct PostU {
   wb: vec4f,          // white balance gains (rgb), w = vignette
   lo: vec4f,          // shadow tint (rgb, multiplicative), w = grain
   hi: vec4f,          // highlight tint (rgb), w = sharpen
+  lens: vec4f,        // x = flare ghosts, y = chromatic aberration (display px at the corners), z = halation, w = flare threshold
+  sun: vec4f,         // xy = the sun's position on screen (uv), z = 1 when it is in front of the camera and in frame
 }
 @group(0) @binding(0) var<uniform> view: View;
 @group(0) @binding(1) var scene: texture_2d<f32>;
@@ -21702,8 +21790,16 @@ fn catmull(uv: vec2f, size: vec2f) -> vec3f {
 @fragment fn fs_main(in: FsOut) -> @location(0) vec4f {
   let uv = in.uv;
   let e = expo.e;
-  let st = view.size.zw;
-  var c = catmull(uv, view.size.xy);
+  let st = view.outSize.zw;
+  var c = textureLoad(scene, vec2i(in.pos.xy), 0).rgb;
+  // lateral chromatic aberration of a real lens: red and blue focus at slightly different image heights, growing
+  // toward the corners (two extra taps; the green channel stays put, so sharpness does not suffer)
+  let rad = (uv - 0.5) * vec2f(view.outSize.x * view.outSize.w, 1.0);
+  let ca = pu.lens.y * dot(rad, rad);
+  if (ca > 0.05) {
+    let dca = (uv - 0.5) * st * ca * 2.0 / max(length(uv - 0.5) * 2.0, 1e-3);
+    c = vec3f(textureSampleLevel(scene, lin, uv + dca, 0.0).r, c.g, textureSampleLevel(scene, lin, uv - dca, 0.0).b);
+  }
   // contrast-adaptive sharpening of luminance only (no colour ringing), clamped to the neighbourhood's range so
   // high-contrast silhouettes (ridges against the sky) get no halo; a little stronger when upscaling
   let n = textureSampleLevel(scene, lin, uv + vec2f(0.0, -st.y), 0.0).rgb; let s = textureSampleLevel(scene, lin, uv + vec2f(0.0, st.y), 0.0).rgb;
@@ -21716,15 +21812,38 @@ fn catmull(uv: vec2f, size: vec2f) -> vec3f {
   let lsharp = clamp((lc + (ln + ls + lw + le) * k) / (1.0 + 4.0 * k), lmin, lmax);
   c *= (lsharp * lsharp) / max(lc * lc, 1e-9);
   // bloom: energy-conserving mix toward the wide, soft blur of the frame
-  let b = textureSampleLevel(bloom, lin, uv, 0.0).rgb;
+  var b = textureSampleLevel(bloom, lin, uv, 0.0).rgb;
+  // halation: the widest glow picks up a warm fringe, as light scattered back through film does
+  b *= mix(vec3f(1.0), vec3f(1.18, 0.96, 0.82), pu.lens.z);
   c = mix(c, b, pu.look.w);
+  // lens flare from the sun: ghost discs strung along the line from the sun through the image centre, and a faint
+  // ring, as the elements of a coated zoom throw them. Their strength is the light actually reaching the lens from
+  // the sun's direction: the blurred frame at the sun's screen position (trees, ridges and cloud put it out).
+  if (pu.lens.x > 0.0 && pu.sun.z > 0.0) {
+    let sv = max(luma(textureSampleLevel(bloom, lin, pu.sun.xy, 0.0).rgb) * e - pu.lens.w, 0.0) * pu.sun.z;
+    if (sv > 0.0) {
+      let asp = vec2f(view.outSize.x * view.outSize.w, 1.0);
+      let axis = vec2f(0.5) - pu.sun.xy;
+      var fl = vec3f(0.0);
+      // (position along the axis, radius, strength) and tint per ghost
+      var G = array<vec3f, 6>(vec3f(0.42, 0.018, 1.0), vec3f(0.78, 0.045, 0.35), vec3f(1.22, 0.028, 0.6), vec3f(1.48, 0.09, 0.18), vec3f(1.9, 0.06, 0.25), vec3f(2.35, 0.14, 0.08));
+      var C = array<vec3f, 6>(vec3f(1.0, 0.75, 0.5), vec3f(0.5, 0.8, 1.0), vec3f(0.75, 1.0, 0.6), vec3f(1.0, 0.55, 0.8), vec3f(0.6, 0.75, 1.0), vec3f(1.0, 0.85, 0.6));
+      for (var i = 0; i < 6; i++) {
+        let d = length((uv - (pu.sun.xy + axis * G[i].x)) * asp);
+        fl += C[i] * (G[i].z * smoothstep(G[i].y, G[i].y * 0.55, d) * (0.6 + 0.4 * smoothstep(G[i].y * 0.4, G[i].y, d)));
+      }
+      let hd = length((uv - 0.5 - axis * 0.15) * asp);
+      fl += vec3f(0.55, 0.75, 1.0) * 0.12 * smoothstep(0.035, 0.0, abs(hd - 0.36)) * sat(dot(normalize((uv - 0.5) * asp + 1e-5), normalize(-axis * asp + 1e-5)));
+      c += fl * min(sv, 24.0) * pu.lens.x / max(e, 1e-9);
+    }
+  }
   // night vision: very dim light loses its colour and drifts blue (rod vision), lamp-lit surfaces keep theirs
   let L = luma(c);
   let rod = pu.look.z * (1.0 - smoothstep(0.03, 1.2, L));
   c = mix(c, vec3f(L) * vec3f(0.78, 0.94, 1.32), rod);
   c *= pu.wb.rgb * e;
   // vignette (natural light fall-off, in scene light before the display transform)
-  let cc = (uv - 0.5) * vec2f(view.size.x * view.size.w, 1.0);
+  let cc = (uv - 0.5) * vec2f(view.outSize.x * view.outSize.w, 1.0);
   c *= 1.0 / sq(1.0 + dot(cc, cc) * pu.wb.w);
   var o = displayTransform(c);
   // film grain, luminance only, strongest in the mid tones
@@ -21783,7 +21902,7 @@ class Post {
     this.expoU = uniformBuffer('expo-u', 64);
     this.binBuf = storageBuffer('expo-bins', EXPO_BINS * 4);
     this.expoBuf = storageBuffer('expo-state', 16);
-    this.postU = uniformBuffer('post-u', 80);
+    this.postU = uniformBuffer('post-u', 112);
     this.gAvg = d.createBindGroup({ layout: this.pAvg.getBindGroupLayout(0), entries: [{ binding: 0, resource: { buffer: this.expoU } }, { binding: 2, resource: { buffer: this.binBuf } }, { binding: 3, resource: { buffer: this.expoBuf } }] });
     this.hdrOut = false; this.peak = 1;
     this.pFinalSDR = this.pFinal;
@@ -21792,17 +21911,21 @@ class Post {
     this.prmBufs = [];
     for (let i = 0; i < BLOOM_LEVELS * 2; i++) this.prmBufs.push(uniformBuffer('bloom-prm', 16));
     this.mbUbo = uniformBuffer('mb-u', 16);
-    this._postU = new Float32Array(20);
+    this._postU = new Float32Array(28);
+    this.sunUV = [0.5, 0.5, 0];
     this._expoU = new Float32Array(16);
     this._karisU = new Float32Array(1);
     this.motionBlur = true;
+    this.lens = true;             // flare ghosts and chromatic aberration (off on Low)
     this.flip = 0;
     this.textures = [];
   }
 
   // viewUbo: main view uniform; inputs are texture views at render resolution
-  resize(w, h, viewUbo, hdrView, velView, depthView) {
+  // w, h: render resolution; ow, oh: display resolution (TAA reconstructs to it; everything after runs there)
+  resize(w, h, viewUbo, hdrView, velView, depthView, ow = w, oh = h) {
     const d = gpu.device, lin = sampler('linear');
+    w = ow; h = oh; this.outH = oh;
     for (const t of this.textures) t.destroy();
     this.textures = [];
     const mk = (label, ww, hh) => { const t = texture(label, HDR_FORMAT, ww, hh); this.textures.push(t); return t; };
@@ -21915,6 +22038,10 @@ class Post {
     pu.set(wb, 8); pu[11] = P('vignette', 0.16);
     pu.set(lo, 12); pu[15] = P('grain', 0.014);
     pu.set(hi, 16); pu[19] = P('sharpen', this.sharpen ?? 0.12);
+    // lens: flare ghosts, chromatic aberration (px at the corners), halation, flare threshold (display-relative)
+    pu[20] = P('flare', this.lens ? 0.012 : 0); pu[21] = P('ca', this.lens ? 0.7 * Math.max(1, (this.outH || 1440) / 1440) : 0);
+    pu[22] = P('halation', 0.5); pu[23] = P('flareT', 1.2);
+    pu.set(this.sunUV, 24);
     q.writeBuffer(this.postU, 0, pu);
     eu[0] = -10; eu[1] = 28; eu[2] = P('pLo', 0.4); eu[3] = P('pHi', 0.93);
     eu[4] = P('rateUp', 1.4); eu[5] = P('rateDown', 2.8); eu[6] = Math.min(dt, 0.25); eu[7] = reset ? 1 : 0;
@@ -23106,6 +23233,8 @@ class Cars {
     this.fresh[i] = 0;
   }
 
+  get dynamicShadow() { return true; }       // drawn every frame over the cached far shadow cascades
+
   prepare(renderer, view) {
     const q = gpu.device.queue;
     q.writeBuffer(this.bodyBuf, 0, this.body);
@@ -24239,8 +24368,8 @@ class Renderer {
   resize(outW, outH) {
     outW = Math.max(8, outW | 0); outH = Math.max(8, outH | 0);
     const w = Math.max(8, Math.round(outW * this.renderScale)), h = Math.max(8, Math.round(outH * this.renderScale));
+    if (w === this.width && h === this.height && outW === this.outW && outH === this.outH) return;
     this.outW = outW; this.outH = outH;
-    if (w === this.width && h === this.height) return;
     this.width = w; this.height = h;
     if (this.targets) for (const t of Object.values(this.targets)) t.destroy();
     const g = GBUFFER_FORMATS.map((f, i) => texture('g' + i, f, w, h));
@@ -24251,7 +24380,7 @@ class Renderer {
     this.hdrView = T.hdr.createView();
     this.ssao.resize(w, h, this.main.ubo, this.depthView, this.gViews[1], this.gViews[3]);
     this.clouds.resize(w, h, this.main.ubo);
-    this.post.resize(w, h, this.main.ubo, this.hdrView, this.gViews[3], this.depthView);
+    this.post.resize(w, h, this.main.ubo, this.hdrView, this.gViews[3], this.depthView, outW, outH);
     this.ssr.resize(w, h, this.main.ubo, this.depthView, this.gViews[1], this.gViews[2], this.gViews[3], this.post.histViews);
     this.gi.resize(w, h, this.main.ubo, this.depthView, this.gViews[1], this.gViews[2], this.gViews[3], this.post.histViews);
     this._bindLighting();
@@ -24330,7 +24459,9 @@ class Renderer {
     m4.perspective(this._proj, this.fovY, this.width / this.height, this.near);
     let jx = 0, jy = 0;
     if (this.taa) {
-      const i = (this.frame % 16) + 1;
+      // more jitter phases as the render scale drops, so every display pixel is visited by samples (TAAU)
+      const s = Math.min(this.width / this.outW, 1), phases = Math.min(64, Math.max(16, Math.ceil(8 / (s * s))));
+      const i = (this.frame % phases) + 1;
       jx = (halton(i, 2) - 0.5) * 2 / this.width; jy = (halton(i, 3) - 0.5) * 2 / this.height;
     }
     // camera cut (teleport, camera change, new subject): no reprojection across it, no blur streaks from it
@@ -24377,6 +24508,9 @@ class Renderer {
     vd.set(this.fog, V.fog);
     this.wind[3] = this.time * 0.21;
     vd.set(this.wind, V.wind);
+    vd[V.outSize] = this.outW; vd[V.outSize + 1] = this.outH; vd[V.outSize + 2] = 1 / this.outW; vd[V.outSize + 3] = 1 / this.outH;
+    // texture gradients follow the render scale (mip bias log2(scale)): the upscaler restores the detail
+    vd[V.misc2] = clamp(this.width / this.outW, 0.5, 1);
     vd[V.misc2 + 1] = this.debugMode; vd[V.misc2 + 2] = this.resetHistory ? 1 : 0; vd[V.misc2 + 3] = this.renderScale;
     vd[V.misc + 2] = this.rain; vd[V.misc + 3] = this.wetness;
     vd[V.pad] = this.shutter; vd[V.pad + 1] = this.maxBlur; vd[V.pad + 2] = this.sharpen; vd[V.pad + 3] = this.bloomMix;
@@ -24388,17 +24522,27 @@ class Renderer {
     this._carOccluders();
 
     if (sunUp) {
+      const Sh = this.shadows;
+      // (after a night or a closed deck every cache is stale)
+      if (!this._sunWasUp) Sh.refresh.fill(true);
       for (let i = 0; i < CASCADES; i++) {
-        const sv = this.shadows.views[i];
-        const pass = enc.beginRenderPass({
-          label: 'shadow' + i, colorAttachments: [],
-          depthStencilAttachment: { view: this.shadows.layerViews[i], depthClearValue: 1, depthLoadOp: 'clear', depthStoreOp: 'store' },
-        });
-        pass.setBindGroup(0, sv.group);
-        for (const dr of this.drawables) dr.draw(pass, 'shadow', 1 + i, sv);
-        pass.end();
+        const sv = Sh.views[i], cached = Sh.cacheFrom && i >= Sh.cacheFrom;
+        const casters = (label, target, load, which) => {
+          const pass = enc.beginRenderPass({
+            label, colorAttachments: [],
+            depthStencilAttachment: { view: target, depthClearValue: 1, depthLoadOp: load, depthStoreOp: 'store' },
+          });
+          pass.setBindGroup(0, sv.group);
+          for (const dr of this.drawables) if (which === 2 || (which === 1) === !!dr.dynamicShadow) dr.draw(pass, 'shadow', 1 + i, sv);
+          pass.end();
+        };
+        if (!cached) { casters('shadow' + i, Sh.layerViews[i], 'clear', 2); continue; }
+        if (Sh.refresh[i] || !this._sunWasUp) casters('shadow' + i + '-static', Sh.cacheViews[i - Sh.cacheFrom], 'clear', 0);
+        enc.copyTextureToTexture({ texture: Sh.cache, origin: [0, 0, i - Sh.cacheFrom] }, { texture: Sh.tex, origin: [0, 0, i] }, [Sh.res, Sh.res, 1]);
+        casters('shadow' + i + '-dynamic', Sh.layerViews[i], 'load', 1);
       }
     }
+    this._sunWasUp = sunUp;
     {
       const pass = enc.beginRenderPass({
         label: 'gbuffer',
@@ -24430,6 +24574,18 @@ class Renderer {
       pass.end();
     }
     this.post.bloomMix = this.bloomMix; this.post.sharpen = this.sharpen;
+    {
+      // the sun on screen (for the lens flare): its direction through the unjittered view-projection, fading out
+      // near the frame edges and when it is below the horizon
+      const M = view.viewProjNJ, S = this.sunDir;
+      const cx = M[0] * S[0] + M[4] * S[1] + M[8] * S[2], cy = M[1] * S[0] + M[5] * S[1] + M[9] * S[2], cw = M[3] * S[0] + M[7] * S[1] + M[11] * S[2];
+      const su = this.post.sunUV;
+      if (cw > 1e-4) {
+        su[0] = cx / cw * 0.5 + 0.5; su[1] = 0.5 - cy / cw * 0.5;
+        const edge = Math.min(su[0], 1 - su[0], su[1], 1 - su[1]);
+        su[2] = clamp((edge + 0.05) / 0.1, 0, 1) * clamp((S[1] + 0.02) / 0.04, 0, 1) * (sunUp ? 1 : 0);
+      } else su[2] = 0;
+    }
     this.post.update(this.exposure, this.sunDir[1], dt, this.resetHistory);
     this.post.run(enc, gpu.context.getCurrentTexture().createView(), this.exposure, this.resetHistory);
     d.queue.submit([enc.finish()]);
@@ -30355,8 +30511,8 @@ const SETTINGS_SCHEMA = {
   autoGears: { label: 'Gearbox', def: true, options: [[false, 'Manual'], [true, 'Auto']], hint: 'Manual: shift with Q / E, or X / B on a gamepad.' },
   autoBoost: { label: 'Hybrid deploy', def: true, options: [[false, 'Manual'], [true, 'Auto']], hint: 'Auto spends the battery at full throttle where it gains most. Shift always boosts by hand.' },
   camera: { label: 'Camera', def: 'chase', options: [['chase', 'Chase'], ['cockpit', 'Cockpit'], ['tcam', 'T-cam'], ['bonnet', 'Bonnet'], ['nose', 'Nose']], hint: 'Also on C or the Y button while driving. T-cam is the broadcast onboard; Cockpit puts the read-outs on the steering wheel. Hold B to look back.' },
-  quality: { label: 'Graphics quality', def: 'auto', options: [['auto', 'Auto'], ['low', 'Low'], ['medium', 'Medium'], ['high', 'High'], ['ultra', 'Ultra']], hint: 'Auto tunes detail to hold a smooth frame rate.' },
-  renderScale: { label: 'Resolution scale', def: 1, options: [[0.5, '50%'], [0.67, '67%'], [0.75, '75%'], [0.85, '85%'], [1, '100%']], hint: 'Lower it if the frame rate struggles.' },
+  quality: { label: 'Graphics quality', def: 'auto', options: [['auto', 'Auto'], ['low', 'Low'], ['medium', 'Medium'], ['high', 'High'], ['ultra', 'Ultra']], hint: 'Auto matches your display\'s refresh rate: it scales resolution and lighting detail (up to Ultra) to hold it.' },
+  renderScale: { label: 'Resolution scale', def: 1, options: [[0.5, '50%'], [0.67, '67%'], [0.75, '75%'], [0.85, '85%'], [1, '100%']], hint: 'Below 100% the image is rebuilt at full resolution from several frames (temporal upscaling).' },
   motionBlur: { label: 'Motion blur', def: true, options: ONOFF, hint: '' },
   hdr: { label: 'HDR output', def: true, options: ONOFF, hint: 'Used only when the display and browser support high dynamic range.' },
   units: { label: 'Speed units', def: 'kmh', options: [['kmh', 'km/h'], ['mph', 'mph']], hint: '' },
@@ -32773,6 +32929,7 @@ const app = {
   pixelBudget: 3.0e6, autoScale: true, userScale: 1, dynScale: 1, frameAvg: 0.01, scaleClock: 0, scaleHold: 0, gpuBusy: false,
 };
 window.__ag = app;
+app.gpu = gpu;                 // (developer read-backs)
 
 function showError(text) {
   if (!DEV && app.ready) return;                       // after boot, players never see raw diagnostics
@@ -32809,7 +32966,8 @@ function updateCamera() {
 
 // ---- quality: the scene renders to a pixel budget and is upsampled to the canvas ---------------------------------
 // Fixed qualities render to a pixel budget (never below 0.6 of the canvas except on Low or an explicit user scale);
-// Auto starts at full resolution where it fits and lets measured GPU time move the scale between 0.6 and 1.
+// Auto starts at full resolution where it fits and lets measured GPU time move the scale between 0.5 and 1. Below 1
+// the TAA pass reconstructs display resolution from the jittered frames (temporal upscaling).
 const BUDGET = { low: 1.15e6, medium: 2.1e6, high: 3.7e6, ultra: 8.3e6 };
 const LOD_BIAS = { low: 0.75, medium: 0.9, high: 1, ultra: 1.3, auto: 1 };
 // Weather ('Weather' setting): water on the track (0 dry .. 1 soaked), rain falling (0..1), cloud cover (above 1.1
@@ -32845,8 +33003,11 @@ function applyQuality() {
   if (app.renderer) {
     app.renderer.post.motionBlur = !!s.motionBlur && q !== 'low';
     app.renderer.lodBias = LOD_BIAS[q] || 1;
-    app.renderer.setVolumetricQuality(q || 'auto');    // Low: cloud panorama only, no froxel light
-    app.renderer.setLightQuality(q || 'auto');         // reflections, occlusion, bounce light, shadow detail
+    // (Auto runs the light-transport tier that adaptScale has settled on; it starts at High)
+    const tier = !q || q === 'auto' ? (app.autoTier || 'high') : q;
+    app.renderer.setVolumetricQuality(tier);           // Low: cloud panorama only, no froxel light
+    app.renderer.setLightQuality(tier);                // reflections, occlusion, bounce light, shadow detail
+    app.renderer.post.lens = q !== 'low';              // flare ghosts and chromatic aberration
     const post = app.renderer.post;
     if (post.hdrWanted !== (s.hdr !== false)) {
       post.hdrWanted = s.hdr !== false;
@@ -32875,10 +33036,10 @@ function resize() {
     const fit = Math.sqrt(app.pixelBudget / (w * h));
     let scale;
     if (app.autoScale) {
-      if (!app.dynScale) app.dynScale = clamp(fit, 0.6, 1);
+      if (!app.dynScale) app.dynScale = clamp(fit, 0.5, 1);
       scale = app.dynScale;
     } else scale = Math.min(1, fit);
-    const floor = app.quality === 'low' ? 0.35 : Math.min(0.6, app.userScale);
+    const floor = app.quality === 'low' ? 0.35 : Math.min(app.autoScale ? 0.5 : 0.6, app.userScale);
     r.renderScale = Math.round(clamp(scale * app.userScale, floor, 1) * 20) / 20;
   } else r.renderScale = 1;
   r.resize(w, h);
@@ -32886,7 +33047,25 @@ function resize() {
 // In Auto, trade resolution for frame rate, calmly: GPU time comes from timestamp queries (submit-to-done latency
 // as a fallback, which also counts queueing, so it is only trusted when frames are actually late). The scale drops
 // a step after 1.5 s over budget and climbs only after 4 s with clear headroom at the next step up, 6 s after a drop.
-const GPU_BUDGET = 0.0125, GPU_HEADROOM = 0.0095;
+// The budget follows the display: the refresh interval is measured at boot (an idle rAF cadence) and the GPU may use
+// 85% of it (60 Hz: 14 ms, 120 Hz: 7 ms, 144 Hz: 5.9 ms; never asked to beat 165 Hz or allowed past 30 Hz).
+let GPU_BUDGET = 0.0125, GPU_HEADROOM = 0.0095;
+function setRefresh(hz) {
+  app.refreshHz = hz;
+  const period = 1 / clamp(hz, 30, 165);
+  GPU_BUDGET = period * 0.85; GPU_HEADROOM = period * 0.66;
+}
+// median rAF interval over n idle frames, snapped to a common display rate
+async function measureRefresh(n = 40) {
+  const ts = [];
+  // (a background tab gets no frames: give up after 1.5 s and assume 60 Hz)
+  await new Promise((done) => { setTimeout(done, 1500); const f = (t) => { ts.push(t); if (ts.length > n) done(); else requestAnimationFrame(f); }; requestAnimationFrame(f); });
+  const d = ts.slice(2).map((t, i) => t - ts[i + 1]).filter((x) => x > 2 && x < 60).sort((a, b) => a - b);
+  if (d.length < 8) return 60;
+  const hz = 1000 / d[d.length >> 1];
+  const RATES = [30, 50, 60, 72, 75, 90, 100, 120, 144, 165, 240];
+  return RATES.reduce((a, b) => (Math.abs(b - hz) < Math.abs(a - hz) ? b : a));
+}
 function adaptScale(dt) {
   const r = app.renderer;
   if (!app.autoScale || app.sizeOverride || document.hidden) { r.profile = false; return; }
@@ -32910,11 +33089,25 @@ function adaptScale(dt) {
   app.scaleHold -= step;
   const s = app.dynScale || 1, cost = app.gpuAvg;
   if (!cost) return;
-  if (cost > GPU_BUDGET && s > 0.6) app.scaleClock += step;
+  if (cost > GPU_BUDGET && s > 0.5) app.scaleClock += step;
   else if (s < 1 && app.scaleHold <= 0 && cost * ((s + 0.05) / s) ** 2 < GPU_HEADROOM) app.scaleClock -= step;
   else app.scaleClock *= Math.max(0, 1 - step * 2);
+  // Auto also moves between light-transport tiers: up (to Ultra) after 6 s at full resolution with clear headroom,
+  // down after 3 s at the lowest scale still over budget
+  if (app.quality === 'auto') {
+    const TIERS = ['medium', 'high', 'ultra'], ti = TIERS.indexOf(app.autoTier || 'high');
+    if (s >= 1 && app.scaleHold <= 0 && cost < GPU_HEADROOM * 0.75 && ti < 2) app.tierClock = (app.tierClock || 0) + step;
+    else if (s <= 0.5 && cost > GPU_BUDGET && ti > 0) app.tierClock = (app.tierClock || 0) - step;
+    else app.tierClock = (app.tierClock || 0) * Math.max(0, 1 - step);
+    if (app.tierClock > 6 || app.tierClock < -3) {
+      app.autoTier = TIERS[ti + (app.tierClock > 0 ? 1 : -1)];
+      app.renderer.setVolumetricQuality(app.autoTier); app.renderer.setLightQuality(app.autoTier);
+      app.tierClock = 0; app.scaleClock = 0; app.scaleHold = 4; app.gpuAvg = 0;
+      return;
+    }
+  }
   if (app.scaleClock > 1.5) {
-    app.dynScale = Math.max(0.6, s - (cost > GPU_BUDGET * 1.4 ? 0.1 : 0.05));
+    app.dynScale = Math.max(0.5, s - (cost > GPU_BUDGET * 1.4 ? 0.1 : 0.05));
     app.scaleClock = 0; app.scaleHold = 6; app.gpuAvg = 0;
   } else if (app.scaleClock < -4) {
     app.dynScale = Math.min(1, s + 0.05);
@@ -33190,6 +33383,7 @@ async function boot() {
   const ui = app.ui = createUI(document.getElementById('ui'), handlers);
   app.handlers = handlers;
   ui.setLoading(0.02, 'Waking the GPU');
+  setRefresh(await measureRefresh());
   try {
     await initGPU(canvas);
   } catch (e) {

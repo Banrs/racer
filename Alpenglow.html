@@ -21899,7 +21899,7 @@ fn catmull(uv: vec2f, size: vec2f) -> vec3f {
       var fl = vec3f(0.0);
       // (position along the axis, radius, strength) and tint per ghost
       var G = array<vec3f, 6>(vec3f(0.42, 0.018, 1.0), vec3f(0.78, 0.045, 0.35), vec3f(1.22, 0.028, 0.6), vec3f(1.48, 0.09, 0.18), vec3f(1.9, 0.06, 0.25), vec3f(2.35, 0.14, 0.08));
-      var C = array<vec3f, 6>(vec3f(1.0, 0.75, 0.5), vec3f(0.5, 0.8, 1.0), vec3f(0.75, 1.0, 0.6), vec3f(1.0, 0.55, 0.8), vec3f(0.6, 0.75, 1.0), vec3f(1.0, 0.85, 0.6));
+      var C = array<vec3f, 6>(vec3f(1.0, 0.86, 0.7), vec3f(0.82, 0.9, 1.0), vec3f(0.94, 1.0, 0.88), vec3f(1.0, 0.84, 0.88), vec3f(0.84, 0.9, 1.0), vec3f(1.0, 0.93, 0.82));
       for (var i = 0; i < 6; i++) {
         let d = length((uv - (pu.sun.xy + axis * G[i].x)) * asp);
         fl += C[i] * (G[i].z * smoothstep(G[i].y, G[i].y * 0.55, d) * (0.6 + 0.4 * smoothstep(G[i].y * 0.4, G[i].y, d)));
@@ -22113,7 +22113,7 @@ class Post {
     pu.set(lo, 12); pu[15] = P('grain', 0.014);
     pu.set(hi, 16); pu[19] = P('sharpen', this.sharpen ?? 0.12);
     // lens: flare ghosts, chromatic aberration (px at the corners), halation, flare threshold (display-relative)
-    pu[20] = P('flare', this.lens ? 0.012 : 0); pu[21] = P('ca', this.lens ? 0.7 * Math.max(1, (this.outH || 1440) / 1440) : 0) * (1 + 0.6 * sp);
+    pu[20] = P('flare', this.lens ? 0.005 : 0); pu[21] = P('ca', this.lens ? 0.7 * Math.max(1, (this.outH || 1440) / 1440) : 0) * (1 + 0.6 * sp);
     pu[22] = P('halation', 0.5); pu[23] = P('flareT', 1.2);
     pu.set(this.sunUV, 24);
     q.writeBuffer(this.postU, 0, pu);

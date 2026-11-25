@@ -22035,11 +22035,13 @@ class Post {
     const pu = this._postU, eu = this._expoU;
     pu.set(cv, 0);
     pu[4] = peak; pu[5] = P('sat', g.sat); pu[6] = P('rod', g.rod); pu[7] = P('bloom', this.bloomMix ?? 0.045);
-    pu.set(wb, 8); pu[11] = P('vignette', 0.16);
+    // (speedFx 0..1: the player's speed; the frame closes in a little and the lens fringes more, for a sense of pace)
+    const sp = this.speedFx || 0;
+    pu.set(wb, 8); pu[11] = P('vignette', 0.19) + 0.07 * sp;
     pu.set(lo, 12); pu[15] = P('grain', 0.014);
     pu.set(hi, 16); pu[19] = P('sharpen', this.sharpen ?? 0.12);
     // lens: flare ghosts, chromatic aberration (px at the corners), halation, flare threshold (display-relative)
-    pu[20] = P('flare', this.lens ? 0.012 : 0); pu[21] = P('ca', this.lens ? 0.7 * Math.max(1, (this.outH || 1440) / 1440) : 0);
+    pu[20] = P('flare', this.lens ? 0.012 : 0); pu[21] = P('ca', this.lens ? 0.7 * Math.max(1, (this.outH || 1440) / 1440) : 0) * (1 + 0.6 * sp);
     pu[22] = P('halation', 0.5); pu[23] = P('flareT', 1.2);
     pu.set(this.sunUV, 24);
     q.writeBuffer(this.postU, 0, pu);
@@ -29507,6 +29509,7 @@ class Game {
     s.speed = pl.speed; s.gear = pl.gear; s.rpm = pl.rpm; s.rpmMax = p.limiterRpm; s.rpmShift = p.shiftUpRpm;
     s.throttle = pl.throttle; s.brake = pl.brake; s.boostEnergy = pl.boostEnergy; s.boostActive = pl.boostActive;
     s.tc = pl.tcActive; s.abs = pl.absActive;
+    s.gLat = pl.angVel ? clamp(pl.speed * pl.angVel[1] / 9.81, -6, 6) : 0; s.kerb = pl.kerbRumble || 0;
     // onboard graphics (the T-cam's broadcast overlay, the steering-wheel display of the cockpit view): which view is
     // up, who is driving, and the energy and aero state in car-neutral terms
     const cam = this.camera, me = E[race.playerIndex], ae = pl.aero, A = this.model.anchors;
@@ -29926,6 +29929,29 @@ const UI_CSS = /* css */`
 .rev-n span{position:absolute;top:0;transform:translateX(-50%)}
 .rev-n span.red{color:var(--glow-hot)}
 .hud-drive.shift .fill{background:var(--glow-hot,#ffc39a);animation:agblink .14s steps(2,end) infinite}
+/* shift lights: five green, five red, five blue across the top of the cluster; all blue and flashing at the shift point */
+.sl{display:flex;gap:calc(var(--u)*.16);width:62%;height:calc(var(--u)*.46);margin:0 0 calc(var(--u)*.45) auto;filter:drop-shadow(0 1px 1px rgba(0,0,0,.5))}
+.sl i{flex:1;border-radius:calc(var(--u)*.14);background:rgba(243,239,232,.13);box-shadow:inset 0 0 0 1px rgba(var(--n),.55);transition:background-color 60ms linear,box-shadow 60ms linear}
+.sl i.on:nth-child(-n+5){background:#52f08f;box-shadow:0 0 calc(var(--u)*.55) rgba(82,240,143,.7)}
+.sl i.on:nth-child(n+6):nth-child(-n+10){background:#ff4f4a;box-shadow:0 0 calc(var(--u)*.55) rgba(255,79,74,.75)}
+.sl i.on:nth-child(n+11){background:#5fb2ff;box-shadow:0 0 calc(var(--u)*.55) rgba(95,178,255,.8)}
+.sl.max i{background:#8ccbff;box-shadow:0 0 calc(var(--u)*.75) rgba(140,203,255,.95);animation:agblink .12s steps(2,end) infinite}
+.gear.pop{animation:aggear .28s cubic-bezier(.2,.9,.3,1)}
+/* the HUD floats on the scene: rows and the gear box are frosted glass (pointer devices; phones keep the plain fill) */
+@supports ((backdrop-filter:blur(1px)) or (-webkit-backdrop-filter:blur(1px))){
+  .ag:not(.touch) .tw-row{-webkit-backdrop-filter:blur(10px) saturate(1.35);backdrop-filter:blur(10px) saturate(1.35);background:linear-gradient(90deg,rgba(var(--n),.64),rgba(var(--n),.38))}
+  .ag:not(.touch) .tw-row.me{background:linear-gradient(90deg,rgba(255,138,91,.9),rgba(255,138,91,.46))}
+  .ag:not(.touch) .gear,.ag:not(.touch) .hud-warn{-webkit-backdrop-filter:blur(8px) saturate(1.25);backdrop-filter:blur(8px) saturate(1.25)}
+}
+/* panels slide in from their corners when the HUD comes up */
+@media (prefers-reduced-motion:no-preference){
+  .ag-hud.on .hud-pos{animation:aghinL .7s cubic-bezier(.2,.8,.2,1) both}
+  .ag-hud.on .hud-map{animation:aghinL .7s .1s cubic-bezier(.2,.8,.2,1) both}
+  .ag-hud.on .hud-time{animation:aghinT .7s .05s cubic-bezier(.2,.8,.2,1) both}
+  .ag-hud.on .hud-env{animation:aghinR .7s .1s cubic-bezier(.2,.8,.2,1) both}
+  .ag-hud.on .hud-drive{animation:aghinR .7s .15s cubic-bezier(.2,.8,.2,1) both}
+}
+.ag-hud{will-change:transform}
 .hud-drive.shift .gear{border-color:var(--glow-hot);color:var(--glow-hot)}
 .dr-main{display:flex;align-items:flex-end;gap:calc(var(--u)*.8);margin-top:calc(var(--u)*.3)}
 .ped{display:flex;gap:calc(var(--u)*.22);align-self:stretch;padding-bottom:calc(var(--u)*.15)}
@@ -30071,6 +30097,10 @@ const UI_CSS = /* css */`
 .tl-side{display:flex;flex-direction:column;gap:calc(var(--u)*1.1);min-height:0}
 
 @keyframes agblink{50%{opacity:.35}}
+@keyframes aggear{0%{transform:scale(1.16);border-color:var(--ink);box-shadow:0 0 calc(var(--u)*.9) rgba(243,239,232,.45)}100%{transform:none}}
+@keyframes aghinL{from{opacity:0;translate:calc(var(--u)*-1.6) 0}to{opacity:1;translate:0 0}}
+@keyframes aghinR{from{opacity:0;translate:calc(var(--u)*1.6) 0}to{opacity:1;translate:0 0}}
+@keyframes aghinT{from{opacity:0;translate:0 calc(var(--u)*-1.2)}to{opacity:1;translate:0 0}}
 @keyframes agpulse{50%{opacity:.4}}
 @keyframes agup{0%{color:var(--green);transform:translateY(16%)}100%{transform:none}}
 @keyframes agdn{0%{color:var(--amber);transform:translateY(-16%)}100%{transform:none}}
@@ -30832,7 +30862,7 @@ const HUD_HTML = `<div class="hud-pos">
   <div class="hud-best"><div><span>Last</span><b data-r="last">${DASH}</b></div><div><span>Best</span><b data-r="best">${DASH}</b></div></div></div>
   <div class="hud-env">${DIAL_SVG}<div class="ag-cap" data-r="envLab">Golden hour</div><div class="rt" data-r="raceTime"></div></div>
   <div class="hud-map"><div class="hud-corner" data-r="corner"></div><canvas data-r="map"></canvas></div>
-  <div class="hud-drive" data-r="drive"><div class="rev-w"><div class="rev"><div class="trk"></div><div class="clip" data-r="revClip"><div class="fill" data-r="revFill"></div></div><div class="tk" data-r="revTk"></div></div></div>
+  <div class="hud-drive" data-r="drive"><div class="sl" data-r="sl">${'<i></i>'.repeat(15)}</div><div class="rev-w"><div class="rev"><div class="trk"></div><div class="clip" data-r="revClip"><div class="fill" data-r="revFill"></div></div><div class="tk" data-r="revTk"></div></div></div>
   <div class="rev-n" data-r="revN"></div><div class="dr-main">
   <div class="ped"><span><i data-r="thr"></i></span><span class="br"><i data-r="brk"></i></span></div>
   <div class="dr-hyb" data-r="hyb"><div class="lab"><span class="ag-cap">Hybrid</span><b data-r="hybTxt"></b></div><div class="bar"><i data-r="hybBar"></i></div>
@@ -31001,6 +31031,7 @@ function createUI(root, handlers) {
 
   function resetHud() {
     S.phase = ''; S.lap = -1; S.place = 0; S.freezeUntil = 0; S.stuck = 0; S.t20 = S.t10 = S.t4 = S.t1 = 0;
+    S.gear = null; S.inT = 0; S.inV = null; S.sl = -1;
     R.clock.classList.remove('fin', 'pb');
     R.warn.classList.remove('on'); R.reset.classList.remove('on'); R.form.classList.remove('on');
     S.warn = false; S.reset = false;
@@ -31222,10 +31253,19 @@ function createUI(root, handlers) {
       R.revFill.style.transform = 'translateX(' + p + '%)';
     }
     const sh = s.rpm >= rshift && s.gear > 0 && s.gear < (s.gears || 7);
-    if (sh !== S.shift) { S.shift = sh; R.drive.classList.toggle('shift', sh); }
+    if (sh !== S.shift) { S.shift = sh; R.drive.classList.toggle('shift', sh); R.sl.classList.toggle('max', sh); }
+    // shift lights: from 1800 rpm below the shift point (never below 70% of the limiter) up to it
+    const slFrom = Math.max(rshift - 1800, rmax * 0.7);
+    const nl = s.gear > 0 && s.rpm > slFrom ? Math.min(15, Math.ceil((s.rpm - slFrom) / (rshift - slFrom) * 15)) : 0;
+    if (nl !== S.sl) { S.sl = nl; const L = R.sl.children; for (let i = 0; i < 15; i++) L[i].classList.toggle('on', i < nl); }
     const v = Math.round(s.speed * S.unitK);
     if (v !== S.speed) { S.speed = v; R.speed.textContent = v; }
-    if (s.gear !== S.gear) { S.gear = s.gear; R.gear.textContent = s.gear < 0 ? 'R' : s.gear === 0 ? 'N' : s.gear; }
+    if (s.gear !== S.gear) {
+      if (S.gear != null && !reduce) { const cl = R.gear.classList; cl.remove('pop'); void R.gear.offsetWidth; cl.add('pop'); }
+      S.gear = s.gear; R.gear.textContent = s.gear < 0 ? 'R' : s.gear === 0 ? 'N' : s.gear;
+    }
+    hudInertia(s, now);
+    if (!settings.hudMinimal && S.mapSlow === false) drawMap(s.minimap);
     const th = Math.round(clamp(s.throttle, 0, 1) * 40), bk = Math.round(clamp(s.brake, 0, 1) * 40);
     if (th !== S.thr) { S.thr = th; R.thr.style.transform = 'scaleY(' + th / 40 + ')'; }
     if (bk !== S.brk) { S.brk = bk; R.brk.style.transform = 'scaleY(' + bk / 40 + ')'; }
@@ -31258,11 +31298,31 @@ function createUI(root, handlers) {
     }
   }
 
+  // The overlay rides with the driver like a visor: a few pixels to the outside of a corner, down under braking, up
+  // under power, and a fine buzz over kerbs (critically damped; nothing with reduced motion).
+  const hudSec = ag.querySelector('.ag-hud');
+  function hudInertia(s, now) {
+    if (reduce) return;
+    const dt = S.inT ? Math.min((now - S.inT) / 1000, 0.1) : 0;
+    S.inT = now;
+    if (!(dt > 0) || S.inV == null) { S.inV = s.speed; S.gx = S.gy = 0; return; }
+    const gLong = clamp((s.speed - S.inV) / dt / 9.81, -5, 3); S.inV = s.speed;
+    const k = 1 - Math.exp(-dt * 7);
+    S.gx += (clamp(s.gLat || 0, -4, 4) - S.gx) * k;
+    S.gy += (gLong - S.gy) * k;
+    if (!S.uPx || now - (S.uT || 0) > 1500) { S.uT = now; S.uPx = (R.gear.offsetHeight || 60) / 4.3; }
+    const u = S.uPx, kb = clamp(s.kerb || 0, 0, 1) * u * 0.06;
+    const x = S.gx * u * 0.11 + (Math.random() - 0.5) * kb, y = -S.gy * u * 0.09 + (Math.random() - 0.5) * kb;
+    if (Math.abs(x - (S.hx || 0)) + Math.abs(y - (S.hy || 0)) > 0.08) { S.hx = x; S.hy = y; hudSec.style.transform = 'translate3d(' + x.toFixed(2) + 'px,' + y.toFixed(2) + 'px,0)'; }
+  }
+
   function updateThrottled(s, now) {
     // ---- 20 Hz: minimap, hybrid bar
     if (now - S.t20 >= 48) {
       S.t20 = now;
-      if (!settings.hudMinimal) drawMap(s.minimap);
+      // (phones redraw the map at 20 Hz; pointer devices every frame, so the dots glide at high refresh rates)
+      S.mapSlow = ag.classList.contains('touch');
+      if (!settings.hudMinimal && S.mapSlow) drawMap(s.minimap);
       const e = Math.round(clamp(s.boostEnergy, 0, 1) * 100);
       if (e !== S.hyb) { S.hyb = e; R.hybBar.style.transform = 'scaleX(' + e / 100 + ')'; }
     }
@@ -33358,6 +33418,10 @@ function frame(dt) {
     g.update(dt);
     if (!app.freeCam) {
       app.renderer.fovY = g.camera.fovY;
+      // pace in the lens (vignette, fringing) from about 140 km/h to 300 km/h, eased; none in orbit/replay views
+      const pl = g.race.player, want = pl && g.camera.orbit <= 0 ? clamp((pl.speed - 39) / 44, 0, 1) : 0;
+      const post = app.renderer.post;
+      post.speedFx = (post.speedFx || 0) + (want * want * (3 - 2 * want) - (post.speedFx || 0)) * Math.min(1, dt * 3);
       app.renderer.render(g.camera.world, dt);
       return;
     }

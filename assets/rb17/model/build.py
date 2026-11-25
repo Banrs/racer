@@ -99,7 +99,7 @@ def add_studio(objects):
     for ob in set(bpy.data.objects)-before:
         for old in list(ob.users_collection):old.objects.unlink(ob)
         col.objects.link(ob)
-    studio.configure_camera('hero')
+    studio.hero_camera()
     scene=bpy.context.scene;scene.render.resolution_x=1920;scene.render.resolution_y=1080
     scene.render.resolution_percentage=100;scene.cycles.samples=64
     scene.world.color=(.13,.15,.19)
@@ -117,7 +117,7 @@ def add_studio(objects):
     bpy.context.view_layer.objects.active=next(o for o in objects if o.name.startswith('Coachwork • faired'))
 
 def embed_authoring_source(scene,glb):
-    for path in [*sorted(MODEL_DIR.glob('*.py')),MODEL_DIR/'compact_glb.mjs',MODEL_DIR/'cameras.json',*sorted(MODEL_DIR.glob('*-focus.json'))]:
+    for path in [*sorted(MODEL_DIR.glob('*.py')),MODEL_DIR/'compact_glb.mjs']:
         text=bpy.data.texts.get(path.name) or bpy.data.texts.new(path.name)
         text.clear();text.write(path.read_text())
     scene['DistributedGLBSHA256']=hashlib.sha256(glb.read_bytes()).hexdigest()

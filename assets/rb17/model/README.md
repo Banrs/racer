@@ -1,139 +1,44 @@
-The wheelhouse study includes four registered views, shaded and neutral source-resolution inspection frames and editable Blender and Rhino masters. The front opening and turned liner use the installed spindle datum. [Study README](../README.md)
+# RB17 model source
 
-# RB17 surface study
+Units are metres. The origin is on the ground at the axle midpoint; X points to the tail, Y across the car, Z up.
 
-This is an independent photo reconstruction of the silver 2026 final-design Red Bull RB17. All lengths in the authoring scene are metres. The origin is on the ground at the axle midpoint, Blender X increases toward the tail, Y runs across the car and Z points up. The game adapter places its origin exactly on the ground at the axle midpoint.
+## Layout
 
-The package follows a supplied wheelbase of 3.150 m. It uses the manufacturer's standard 18-inch slick configuration. The nominal 457.2 mm diameter is measured at the bead seats. The external rim lip and the tyre have larger diameters. Red Bull also lists 20-inch wheels with treaded tyres.
+- `package.py`: wheelbase, tyre sizes, axle heights, half-tracks and ground plane.
+- `coachwork_master.py`, `forebody_stations.py`, `nose_section.py`: the bicubic NURBS master and its transverse sections.
+- `body.py`, `surfacing.py`, `cockpit_package.py`, `canopy.py`: the painted shell, openings, panel returns and cockpit.
+- `sidepod.py`, `aero.py`, `exterior_details.py`: sidepods, wings, floor, diffuser, lamps and fittings.
+- `wheels.py`, `wheel_tub.py`, `front_wheelhouse.py`, `suspension.py`: wheels, wheel bays and suspension.
+- `paint_finish.py`, `studio.py`, `lighting_map.py`: materials, and the studio lights and camera saved in the `.blend`.
+- `build.py`: builds everything, checks tyre clearance, writes the GLB and the `.blend`.
+- `compact_glb.mjs`: reindexes the GLB with glTF-Transform (called by `build.py`).
+- `verify.py`: triangle and vertex counts of the instanced GLB, including seams.
+- `pack_alpenglow.py`, `check_alpenglow.mjs`: the game adapter and its check against the 500,000-triangle / 250,000-vertex budget.
+- `check_coachwork.py`, `check_sidepod.py`, `check_forebody.py`, `check_front_fence.py`: self-intersection and clearance checks.
+- `master_surface.py`: writes the NURBS master to a Rhino `.3dm`.
 
-## Working files
+## Commands
 
-Open the Blender master to edit the subdivision cages, spline trim, optical components, wheels, cockpit and aero assemblies. The hidden construction collection contains transverse section guides. The Rhino file holds the matching pair of untrimmed degree-three master surfaces. The JSON file preserves their full knot vectors and control nets. The final clamshell includes the aperture returns, cowl joint and tooling details defined in the procedural source.
-
-The GLB contains all four wheels, texture maps and materials. The four 3,840 × 2,160 studio images use a fresh import of that GLB. In Compare photograph, Surface shows the geometry under neutral studio light at the original plate’s dimensions. Live materials renders the selected area from the GLB with its PBR materials. Dragging either pane moves the paired views together. The 100% setting maps a source pixel to a physical display pixel.
-
-The grid button in Orbit 3D shows the unsubdivided clamshell and sidepod cages. The wireframe button displays the assembled car’s exported triangles.
-
-## Source layout
-
-- `model/package.py`: wheelbase, bead seats, axle heights, ground plane and track.
-- `model/coachwork_master.py`: transverse former sections of the degree-three NURBS master; `model/cockpit_package.py`: the shared cockpit attachment.
-- `surfacing.py`, `sidepod.py`, `exterior_details.py`, `aero.py`: aperture dies, duct returns, pod lips, canopy interface and aero attachments.
-- A new mesh hash invalidates the previous adapter and renders.
-
-The 20-inch rim option needs its treaded tyre carcass.
-
-## Cameras and references
-
-The former *Alpenglow · RB17 geometry review* supplied three construction revisions, assembly dimensions and photographic registrations. Its original camera crops and geometry were inspected read-only. The rebuilt clamshell and openings have physical three-dimensional design sections, shared tooling contours and real edge returns. The starboard and port NURBS construction surfaces, editable quad moulds and model are in metres.
-
-The viewport and studio renderers read the same camera file, `model/cameras.json`. Each entry records position, view direction, camera up, focal length in pixels and optical centre on a 1600 × 900 reference frame. A resized viewport scales the photographic projection around that centre. The running prototype has different equipment and livery.
-
-The side and front three-quarter cameras use the outer rim flanges and the centres of the dished axle caps. Those features lie at different depths. Both extremities of the car give independent tests. The close sidepod camera uses the front wheel flange and the removable door catch. The source archive includes the nose measurements in `verification/native-photo-review.json`, the overhead sidepod edge comparison in `verification/plan-width-review.json` and the lens fits in `verification/feature-optics.json`.
-
-## Rebuild
-
-Use Blender 4.3 or newer. The per-pixel wheel map authoring uses NumPy and Pillow in Blender Python. The packed textures in the delivered files open directly. The studio-light radiance map can be regenerated with `python3 model/lighting_map.py dist/assets/studio-lights.hdr`. The external verification and native packing scripts use Python 3 and NumPy. The photographic edge check also uses SciPy and Pillow. The adapter check uses Node 20 or newer.
-
-Run from the directory containing the `model` folder.
+Run from `assets/rb17/`.
 
 ```sh
-blender -b --python-exit-code 1 -P model/build.py -- --stage surface --output review
 blender -b --python-exit-code 1 -P model/build.py -- --output output
-blender -b output/rb17-master.blend --python-exit-code 1 -P model/check_sidepod.py -- output/sidepod-audit.json
 python3 model/verify.py output/rb17.glb output/model-report.json
 python3 model/pack_alpenglow.py output/rb17.glb output/rb17-alpenglow.js
 node model/check_alpenglow.mjs output/rb17-alpenglow.js output/rb17.glb > output/abi.json
-blender -b output/rb17-master.blend --python-exit-code 1 -P web/export-cage.py -- output/rb17.glb output/coachwork-cage.glb
-```
-
-The surface review retains the structural openings and leaves the optical assembly and small fittings for the finish pass. Both builds check the evaluated body against the four tyre meshes. The final build also checks the top clamshell and the individual aero mouldings for self-intersections in their editable cages and evaluated surfaces. The front mainplane and its integral wheel fences must have zero free edges. The upper and lower front wishbones must clear the wheelhouse returns, and each fence stay must engage both mounting surfaces. The final verifier expands every mesh instance and counts material, normal and UV seams. Its limits are 500,000 triangles and 250,000 uploaded position records.
-
-To regenerate the untrimmed Rhino master, run the following command with the Python package `rhino3dm` installed.
-
-```sh
+blender -b output/rb17-master.blend --python-exit-code 1 -P model/check_sidepod.py -- output/sidepod-audit.json
+blender -b --python-exit-code 1 -P model/check_forebody.py -- output/rb17.glb output/bonnet-clearance.json
 python3 model/master_surface.py output/rb17-master-net.json output/rb17-master.3dm
 ```
 
-The four review photographs range from 13,099 × 7,369 to 15,000 × 8,438. A native surface render uses the delivered mesh and an off-axis camera for each tile. It uses broad neutral studio lighting with outline and cavity effects disabled. The material inspector draws fresh PBR geometry into the visible source-sized crop whenever the camera window moves.
+`build.py --stage surface` builds the body without the small fittings.
 
-Each comparison also has a saved 1,024 × 640 colour detail at the original photograph’s pixel scale. Cycles traces the full four-wheel GLB with its materials, including a 24-pixel margin for denoising. Select **Traced detail** to compare the rendered PNG with exactly the same region of the original photo. This view works without WebGL. The source package records the pixel rectangle for each camera in `material-details/regions.json`.
+## Installing in the game
 
-To verify those lenses independently, render a small border on each camera's full-size film. Compare its linear albedo and view-space normals with the saved close-up before colour development.
-
-```sh
-blender -b --python-exit-code 1 -P model/check_material_details.py -- render output/rb17.glb output/colour-checks hero profile top detail --focus model/sidepod-focus.json
-python3 model/check_material_details.py compare output/detail-films output/colour-checks output/native-colour-registration.json
-```
-
-To repeat the nose check, save the original Top Gear plates as `studio-003.jpg`, `studio-004.jpg` and `studio-005.jpg` in a local reference directory. The comparison measures the unmarked native files. It records their hashes, the camera hash, and the range across four edge thresholds.
-
-```sh
-blender -b --python-exit-code 1 -P model/native_inspection.py -- output/rb17.glb output/inspection hero profile top detail
-blender -b --python-exit-code 1 -P model/check_inspection.py -- output/rb17.glb output/inspection output/native-raster-check.json
-python3 model/check_photographs.py output references
-blender -b --python-exit-code 1 -P model/gallery.py -- output/rb17.glb output/exr hero profile top detail
-blender -b --python-exit-code 1 -P model/material_details.py -- output/rb17.glb output/detail-films hero profile top detail --focus model/sidepod-focus.json
-```
-
-For the photographic views, `model/gallery.py` reimports the GLB and renders multilayer Cycles EXRs with albedo and normal passes. `model/develop_gallery.py` uses OpenEXR, NumPy, Pillow, Intel Open Image Denoise and Blender's AgX view transform.
-For a long render, add `--tiles` and give the gallery renderer a tile directory. Each completed crop is saved separately. Rerunning the command reuses crops with matching geometry, camera, studio lighting and sampling settings. Assemble the complete film before running the denoiser. The assembler accepts the tile directory printed for that camera.
-
-```sh
-blender -b --python-exit-code 1 -P model/gallery.py -- output/rb17.glb output/tiles hero --tiles
-python3 model/join_gallery_tiles.py output/rb17.glb output/tiles/hero/*/ hero output/exr/hero.exr
-```
-
-Develop each EXR at full resolution, then assemble the source archive. The recorded hashes connect the geometry, cameras, lighting, EXRs, developed images and native surface checks.
-
-```sh
-for view in hero profile top detail; do
-  python3 model/develop_gallery.py "output/exr/$view.exr" output/cameras --oidn /path/to/oidnDenoise
-  python3 model/develop_gallery.py "output/detail-films/$view.exr" output/material-details --native-detail --oidn /path/to/oidnDenoise
-done
-python3 model/package_source.py output output/rb17-source.zip
-```
-
-## Removable bonnet and rear camera survey
-
-The bonnet follows the bicubic parent mould. A four-sided quad patch spans its rounded front, longitudinal shoulders and cockpit installation flange. Both painted edges turn down into a recessed elastomer joint. The structural nose-box sections fit below the silver skin and the wiper plinth.
-
-Run `npm ci` before the Blender export. The glTF-Transform packing step reindexes untextured, isotropic materials and checks the retained triangle-corner attributes bit for bit. The Blender master retains its editable UVs and complete construction cages.
-
-```sh
-blender -b --python-exit-code 1 -P model/check_forebody.py -- output/rb17.glb output/bonnet-clearance.json
-```
-
-The earlier eight-view gallery provides the rear-quarter views on plates 006 and 007. Its camera survey uses both wheel faces, the separate outer flange visible in 006, and the paired rear lamp ends.
-
-## Alpenglow handoff
-
-The public artifact identified itself as **Alpenglow**, revision `1795413046-5420`. It serves one HTML file with an internal JavaScript module registry and a custom WebGPU renderer.
-
-For a future integration, embed the supplied `rb17-alpenglow.js` as a classic script before the game's main bundle. Immediately before the original `getCarModel()` call in async startup, install the decoded model.
+`pack_alpenglow.py` produces `rb17-alpenglow.js`, a classic script that defines `globalThis.RB17Alpenglow`. Load it before the game's main script, then, just before the game's `getCarModel()` call at startup:
 
 ```js
 await globalThis.RB17Alpenglow.install(__m["world/carslot.js"]);
 ```
 
-In `Game.start()`, add the geometry package to the options passed to the existing race constructor.
-
-```js
-car: globalThis.RB17Alpenglow.physics
-```
-
-This gives the simulation the matching wheelbase, tracks and wheel radius. Review any other race-option overrides when integrating into a later game revision. The adapter includes its source GLB hash, dimensions, material zones, lamp and camera anchors, and the active-aero hinges.
-
-Alpenglow uses one canonical rotating wheel for all four corners and maps nine material zones to its own shaders. Its glass is opaque. The native asset uses the front-right wheel geometry. The GLB preserves the wider rear tyres and the full glass, paint and composite materials. The local integration check exercises the published car-slot contract, mesh builder, suspension hardpoints and reflection geometry. Live gameplay performance requires a separate in-game test.
-
-## Reference material
-
-- [Top Gear final-design studio photographs](https://www.topgear.com/car-news/first-look/final-design-red-bulls-wild-rb17-hypercar). Plates 1 and 2 establish the brow and front opening, 3 and 4 the side elevation, 5 the plan, 6 through 9 the rear assembly, 10 through 13 the lighting and duct details, and 14 through 16 the cockpit.
-- [Top Gear factory visit](https://www.topgear.com/car-news/big-reads/rbatcave-secrets-behind-red-bulls-mind-blowing-rb17-hypercar). The workshop images establish the cockpit and exhaust context.
-- [RACER Goodwood track photographs](https://racer.com/2026/07/15/red-bull-rb17-makes-public-track-debut-at-goodwood). The running prototype supplies a second lighting environment and independent camera positions.
-- The outdoor sidepod close-up resolves the carbon surfaces inside the pressed openings, the separate upper vent and the sill edge below them. The paddock series also shows the front wheel and the diffuser from ground level. [Le Volant photograph](https://levolant.jp/wp-content/uploads/2026/07/RB17_09_LV_260728_Goodwood_FoS.jpg) · [Goodwood report](https://levolant.jp/2026/07/30/447067/?more=0)
-- [Red Bull Advanced Technologies technical specifications](https://www.redbulladvancedtechnologies.com/projects/rb17). See the Wheels, Tyres and Brakes sections.
-
-- The rolling prototype provides a separate head-on daylight comparison and both rear quarters. [Top Gear testing gallery](https://www.topgear.com/car-news/adrian-newey-and-others-will-drive-v10-rb17-goodwood-first-time)
-
-The body sections, concealed duct depths and cabin packaging are reconstructed from photographs.
+and pass `car: globalThis.RB17Alpenglow.physics` in the race options in `Game.start()`. The adapter was written against an earlier game revision; rerun `check_alpenglow.mjs` against the current `Alpenglow.html` before integrating.

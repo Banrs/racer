@@ -1,10 +1,8 @@
-"""Physical strip-light studio and registered full-frame photographic camera rigs."""
-import json
+"""Strip-light studio and a front three-quarter camera for the saved Blender scene."""
 from math import sin,cos,tau,pi
 from pathlib import Path
 import bpy
 from mathutils import Vector,Matrix
-CAMERAS=json.loads((Path(__file__).parent/'cameras.json').read_text())
 
 def aim(ob,target):
     ob.rotation_euler=(Vector(target)-ob.location).to_track_quat('-Z','Y').to_euler()
@@ -94,18 +92,8 @@ def scene_setup():
     scene.view_settings.view_transform='AgX'
     return scene
 
-def configure_camera(key,ratio=16/9):
-    key={'plan':'top','elevation':'profile'}.get(key,key);p=CAMERAS['views'][key]
-    cam=bpy.context.scene.camera
-    eye=Vector(p['eye']);target=Vector(p['target']);back=(eye-target).normalized()
-    right=Vector(p['up']).cross(back).normalized();up=back.cross(right)
-    cam.matrix_world=Matrix((right,up,back)).transposed().to_4x4();cam.location=eye
-    f,cx,cy=p['lens'];w,h=CAMERAS['frame'];c=cam.data;c.type='PERSP';c.sensor_fit='HORIZONTAL';c.sensor_width=36.
-    c.lens=36*f/w;c.shift_x=(w/2-cx)/w;c.shift_y=(cy-h/2)/w
+def hero_camera(eye=(-8.36,-11.11,.24),target=(-5.39,-7.09,.36),lens=88.):
+    """Point the scene camera at the car from the front-left three-quarter."""
+    cam=bpy.context.scene.camera;cam.location=eye;aim(cam,target)
+    c=cam.data;c.type='PERSP';c.sensor_fit='HORIZONTAL';c.sensor_width=36.;c.lens=lens;c.shift_x=c.shift_y=0
     return cam
-
-def render(key,filename,w,h,samples):
-    configure_camera(key,w/h);s=bpy.context.scene
-    s.render.resolution_x=w;s.render.resolution_y=h;s.render.resolution_percentage=100;s.cycles.samples=samples
-    s.render.image_settings.file_format='PNG';s.render.image_settings.color_mode='RGB';s.render.filepath=str(filename)
-    bpy.ops.render.render(write_still=True)

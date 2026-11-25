@@ -1,7 +1,8 @@
 <!doctype html><html><head><meta charset=utf8><meta name=viewport content="width=device-width,initial-scale=1,viewport-fit=cover"><style>:root{color-scheme:light;box-sizing:border-box;padding-top:env(safe-area-inset-top,0px);padding-bottom:env(safe-area-inset-bottom,0px)}html{scroll-padding-top:env(safe-area-inset-top,0px)}body{margin:0;padding:0;font:14px -apple-system,BlinkMacSystemFont,sans-serif;background:#fff;color:#000}img{max-width:100%}[hidden]:not([hidden=until-found i]){display:none!important}</style></head><body>
 <title>Alpenglow</title>
 <meta name="claude:viewport-fit-sides" content="cover">
-<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Archivo:ital,wdth,wght@0,62..125,100..900;1,62..125,100..900&display=swap">
+<link rel="preconnect" href="https://fonts.googleapis.com"><link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Archivo:ital,wdth,wght@0,62..125,100..900;1,62..125,100..900&display=swap" media="print" onload="this.media='all'">
 <style>
 /* Layout: one full-bleed WebGPU stage; every UI layer floats above it, inset by safe areas. */
 :root {
@@ -27,7 +28,7 @@ body { background: var(--night); color: var(--ink); font-family: var(--font-text
   padding: 12px 14px; border-radius: 6px; white-space: pre-wrap; pointer-events: auto; }
 </style>
 <div id="stage"><canvas id="gfx"></canvas></div>
-<div id="ui"><pre id="diag" hidden></pre></div>
+<div id="ui"><div id="preload" style="position:absolute;left:50%;top:50%;transform:translate(-50%,-50%);font:600 13px/1 -apple-system,system-ui,sans-serif;letter-spacing:.3em;text-transform:uppercase;color:#a9aebb">Alpenglow</div><pre id="diag" hidden></pre></div>
 
 <script>
 (() => {
@@ -65,8 +66,6 @@ async function initGPU(canvas) {
     maxColorAttachmentBytesPerSample: Math.min(L.maxColorAttachmentBytesPerSample, 64),
     maxStorageBufferBindingSize: Math.min(L.maxStorageBufferBindingSize, 1 << 30),
     maxBufferSize: Math.min(L.maxBufferSize, 1 << 30),
-    maxSampledTexturesPerShaderStage: Math.min(L.maxSampledTexturesPerShaderStage, 32),
-    maxStorageBuffersPerShaderStage: Math.min(L.maxStorageBuffersPerShaderStage, 10),
     maxComputeWorkgroupStorageSize: L.maxComputeWorkgroupStorageSize,
   };
   const device = await adapter.requestDevice({ requiredFeatures, requiredLimits });
@@ -106,8 +105,12 @@ function trackAllocations(device) {
 }
 
 // ---- shaders -----------------------------------------------------------------------------------
+const moduleCache = new Map();
 function shader(label, code) {
+  const hit = moduleCache.get(code);
+  if (hit) return hit;
   const module = gpu.device.createShaderModule({ label, code });
+  moduleCache.set(code, module);
   module.getCompilationInfo().then((info) => {
     const lines = code.split('\n');
     for (const m of info.messages) {
@@ -187,7 +190,16 @@ struct FsOut { @builtin(position) pos: vec4f, @location(0) uv: vec2f }
 
 // One-off or per-frame fullscreen fragment pass. `fragment` WGSL must define `fs_main(in: FsOut)`.
 // targets: [{ format, blend? }], bindGroupLayouts inferred ('auto').
+// (memoised on source, entry point and targets: identical passes, and every world rebuilt on a circuit switch, reuse
+// the compiled pipeline)
+const fsPipelines = new Map();
 async function fullscreenPipeline(label, fragment, targets, entry = 'fs_main') {
+  const key = fragment + '\u0000' + entry + JSON.stringify(targets);
+  let p = fsPipelines.get(key);
+  if (!p) { p = fullscreenPipeline1(label, fragment, targets, entry); fsPipelines.set(key, p); p.catch(() => fsPipelines.delete(key)); }
+  return p;
+}
+async function fullscreenPipeline1(label, fragment, targets, entry) {
   const module = shader(label, FULLSCREEN_VS + '\n' + fragment);
   return renderPipeline({
     label, layout: 'auto',
@@ -11882,14 +11894,18 @@ struct View {
 const WGSL_COMMON = /* wgsl */`
 const PI = 3.14159265358979;
 // NaN / infinity guards for anything that persists across frames (one bad value would otherwise live forever)
-fn finite3(v: vec3f) -> vec3f { return select(v, vec3f(0.0), (bitcast<vec3u>(v) & vec3u(0x7f800000u)) == vec3u(0x7f800000u)); }
-fn finite4(v: vec4f, fb: vec4f) -> vec4f { return select(v, fb, (bitcast<vec4u>(v) & vec4u(0x7f800000u)) == vec4u(0x7f800000u)); }
+// (exponent 255 overflows to 0 when one is added to it: the same test as a mask compare, but not a pattern a fast-math
+// compiler folds away as an fpclass check)
+fn finite3(v: vec3f) -> vec3f { return select(v, vec3f(0.0), ((bitcast<vec3u>(v) + vec3u(0x00800000u)) & vec3u(0x7f800000u)) == vec3u(0u)); }
+fn finite4(v: vec4f, fb: vec4f) -> vec4f { return select(v, fb, ((bitcast<vec4u>(v) + vec4u(0x00800000u)) & vec4u(0x7f800000u)) == vec4u(0u)); }
+// radiance for a 16-bit float target: finite, and below half precision's 65504 (Metal stores anything above as inf)
+fn hdr3(v: vec3f) -> vec3f { return min(finite3(v), vec3f(6.0e4)); }
 const TAU = 6.28318530717959;
 fn sat(x: f32) -> f32 { return clamp(x, 0.0, 1.0); }
 fn sat3(x: vec3f) -> vec3f { return clamp(x, vec3f(0.0), vec3f(1.0)); }
 fn sq(x: f32) -> f32 { return x * x; }
 fn luma(c: vec3f) -> f32 { return dot(c, vec3f(0.2126, 0.7152, 0.0722)); }
-fn remap(x: f32, a: f32, b: f32, c: f32, d: f32) -> f32 { return c + (d - c) * sat((x - a) / (b - a)); }
+fn remap(x: f32, a: f32, b: f32, c: f32, d: f32) -> f32 { let w = b - a; return c + (d - c) * sat((x - a) / select(w, 1e-6, abs(w) < 1e-6)); }
 
 // ---- hashes and noise (no textures) ----
 fn hash11(p: f32) -> f32 { var x = fract(p * 0.1031); x *= x + 33.33; x *= x + x; return fract(x); }
@@ -11975,12 +11991,15 @@ fn surfaceDefault() -> Surface {
   return s;
 }
 fn velocityFrom(cur: vec4f, prev: vec4f) -> vec2f {
-  return (cur.xy / cur.w - prev.xy / prev.w) * vec2f(0.5, -0.5);
+  let v = (cur.xy / max(cur.w, 1e-4) - prev.xy / max(prev.w, 1e-4)) * vec2f(0.5, -0.5);
+  return clamp(finite4(vec4f(v, 0.0, 0.0), vec4f(0.0)).xy, vec2f(-2.0), vec2f(2.0));
 }
 fn packG(s: Surface, vel: vec2f) -> GOut {
   var o: GOut;
   o.albedo = vec4f(s.albedo, 1.0);
-  o.normal = vec4f(octEncode(normalize(s.N)), clamp(s.roughness, 0.03, 1.0), sat(s.metallic));
+  let nl = dot(s.N, s.N);
+  let n = select(vec3f(0.0, 1.0, 0.0), s.N * inverseSqrt(max(nl, 1e-30)), nl > 1e-20);
+  o.normal = vec4f(octEncode(n), clamp(s.roughness, 0.03, 1.0), sat(s.metallic));
   o.material = vec4f((s.model + 0.5) / 255.0, sat(s.param), sat(s.ao), emissiveEncode(s.emissive));
   o.velocity = vel;
   return o;
@@ -12110,8 +12129,8 @@ fn V_Smith(nv: f32, nl: f32, a: f32) -> f32 {
   let a2 = a * a;
   return 0.5 / (nl * sqrt(nv * nv * (1.0 - a2) + a2) + nv * sqrt(nl * nl * (1.0 - a2) + a2) + 1e-5);
 }
-fn F_Schlick(f0: vec3f, vh: f32) -> vec3f { let f = pow(1.0 - vh, 5.0); return f0 + (vec3f(1.0) - f0) * f; }
-fn F_Schlick1(f0: f32, vh: f32) -> f32 { return f0 + (1.0 - f0) * pow(1.0 - vh, 5.0); }
+fn F_Schlick(f0: vec3f, vh: f32) -> vec3f { let m = sat(1.0 - vh); let f = m * m * m * m * m; return f0 + (vec3f(1.0) - f0) * f; }
+fn F_Schlick1(f0: f32, vh: f32) -> f32 { let m = sat(1.0 - vh); return f0 + (1.0 - f0) * (m * m * m * m * m); }
 // split-sum environment BRDF, analytic fit (B. Karis)
 fn envBRDF(f0: vec3f, rough: f32, nv: f32) -> vec3f {
   let c0 = vec4f(-1.0, -0.0275, -0.572, 0.022); let c1 = vec4f(1.0, 0.0425, 1.04, -0.04);
@@ -14695,7 +14714,6 @@ async function erode(base, size, kind) {
   for (let k = 0; k < steps; k++) dispatch(enc, p.thermal, k & 1 ? gBA : gAB, tiles, tiles);
   dispatch(enc, p.fin, bindGroup(p.fin, 0, [ubo, ha, flow, scree, base, map]), tiles, tiles);
   d.queue.submit([enc.finish()]);
-  await d.queue.onSubmittedWorkDone();
   for (const b of [ubo, hb, flow, ha, hc, scree]) b.destroy();
   return map;
 }
@@ -15533,6 +15551,7 @@ async function generateTerrain(track, onProgress = () => {}) {
     }
     submit((enc) => drawFullscreen(enc, pNear, [heightNear.createView(), nearInfo.createView()], [genGroup, bindGroup(pNear, 1, sources)], 'near'));
     if (track.surveyRoad) sources[4].destroy();
+    field0.destroy(); fieldDepth.destroy(); idwTex.destroy();      // (no later pass reads them)
   }
   // ---- normals (+ mips)
   const temps = [];
@@ -15564,6 +15583,7 @@ async function generateTerrain(track, onProgress = () => {}) {
       [genGroup, bindGroup(pFarMat, 1, [heightFar, eroMap, farPyr, sampler('linear')])], 'far-mat');
     genMips(enc, farMat);
   });
+  eroMap.destroy();
   // ---- forest density
   {
     const rd = new Float32Array(ranges.length * 4);
@@ -15573,6 +15593,7 @@ async function generateTerrain(track, onProgress = () => {}) {
     submit((enc) => drawFullscreen(enc, pForest, [forest.createView()],
       [genGroup, bindGroup(pForest, 1, [heightNear, normalNear.createView({ baseMipLevel: 0, mipLevelCount: 1 }), nearInfo, field1, rbuf])], 'forest'));
     temps.push(rbuf);
+    field1.destroy();
   }
   onProgress(0.6);
 
@@ -15584,11 +15605,9 @@ async function generateTerrain(track, onProgress = () => {}) {
   // forest density over the whole far map (alpha of the far normals), for placement beyond the near map
   const forestFar = new Uint8Array(T.farRes * T.farRes);
   for (let i = 0; i < forestFar.length; i++) forestFar[i] = farNrm[i * 4 + 3];
-  field0.destroy(); field1.destroy(); fieldDepth.destroy(); idwTex.destroy();
   for (const b of [genBuf, lakeBuf, idwBuf, sampBuf, ...temps]) b.destroy();
   surveyBuf?.destroy();
   onProgress(1);
-  eroMap.destroy();
   const tex = { heightFar, heightNear, nearInfo, normalFar, normalNear, forest, farMat, farPyr, surveyed: !!track.surveyRoad, cpu: { farH, nearH, infoRaw, forest: forestRaw, forestFar }, lake };
   tex.destroy = () => { for (const t of [heightFar, heightNear, nearInfo, normalFar, normalNear, forest, farMat, farPyr]) t.destroy(); };
   return tex;
@@ -17202,7 +17221,6 @@ async function createFoliageTextures() {
   }
   buildMips(enc, await downsamplePipeline(), albedo, normal, FOLIAGE_LAYERS, mips);
   d.queue.submit([enc.finish()]);
-  await d.queue.onSubmittedWorkDone();
   for (const t of temp) t.destroy();
   return { albedo, normal, mips };
 }
@@ -18375,7 +18393,7 @@ class Trees {
 
   async init() {
     const d = gpu.device;
-    const [ft, veg] = [await createFoliageTextures(), buildVegetation(this.env)];
+    const ftP = createFoliageTextures(), veg = buildVegetation(this.env), ft = await ftP;
     this.foliage = ft;
     this.types = veg.types; this.quadFirst = veg.quadFirst;
     this.mesh = veg.mb.upload('vegetation');
@@ -20196,7 +20214,7 @@ ${WGSL_CLOUD_U}
     od = textureLoad(traceDepth, tp, 0).r;
   }
   textureStore(outColor, id.xy, finite4(oc, vec4f(0.0, 0.0, 0.0, 1.0)));
-  textureStore(outDepth, id.xy, vec4f(od, 0.0, 0.0, 1.0));
+  textureStore(outDepth, id.xy, finite4(vec4f(od, 0.0, 0.0, 1.0), vec4f(60.0, 0.0, 0.0, 1.0)));
 }`;
 
 const DOME_CS = /* wgsl */`
@@ -20711,7 +20729,7 @@ fn addLamp(l: Light, p: vec3f, rd: vec3f, scale: f32) -> vec3f {
       cur = mix(h, cur, vu.depth.w);
     }
   }
-  textureStore(outTex, id, cur);
+  textureStore(outTex, id, finite4(min(cur, vec4f(6.0e4)), vec4f(0.0, 0.0, 0.0, 1.0)));
 }`;
 
 const INTEGRATE_CS = /* wgsl */`
@@ -21202,7 +21220,7 @@ fn water(bed: vec3f, ray: vec3f, tw: f32, depthW: f32, L: vec3f, noise: f32, fra
   let Nw = normalize(vec3f(-ws.x, 1.0, -ws.y));
   let sig = sqrt(ws.z);
   let Vw = -ray;
-  let nvw = max(dot(Nw, Vw), 0.001);
+  let nvw = clamp(dot(Nw, Vw), 0.001, 1.0);
   // mean Fresnel reflectance over the unresolved slopes (after Bruneton et al. 2010)
   let F = 0.02 + 0.98 * pow(1.0 - nvw, 5.0 * exp(-2.69 * sig)) / (1.0 + 22.7 * pow(sig, 1.5));
   // ---- below the surface: the bed through absorbing water (down to it and back up the refracted view), plus
@@ -21350,7 +21368,7 @@ fn water(bed: vec3f, ray: vec3f, tw: f32, depthW: f32, L: vec3f, noise: f32, fra
   color += localLights(p, N, Vv, diffC, f0, rough, nv, select(0.0, 0.5, foliage)) * carVis.y;
   color += albedo * emissiveDecode(mat.a);
 
-  return vec4f(finite3(color), 1.0);
+  return vec4f(hdr3(color), 1.0);
 }
 // Atmosphere pass (after lighting): the sky with its clouds, the lake surface over whatever lies under it, aerial
 // perspective, high ground behind the cloud layer and the froxel light, over the lit surfaces in litTex. (A separate
@@ -21379,7 +21397,7 @@ fn water(bed: vec3f, ray: vec3f, tw: f32, depthW: f32, L: vec3f, noise: f32, fra
       sky += vec3f(1.0, 0.96, 0.88) * smoothstep(0.9999925, 0.9999975, dot(ray, planet)) * 46.0 * smoothstep(0.0, -0.03, L.y) * clear;
     }
     let fvs = volumetricAt(stableUV(in.uv), 1e6);
-    return vec4f(finite3(sky * fvs.a + fvs.rgb), 1.0);
+    return vec4f(hdr3(sky * fvs.a + fvs.rgb), 1.0);
   }
   var color = textureLoad(litTex, pix, 0).rgb;
   // (debug views of the lighting pass are shown as they are)
@@ -21404,7 +21422,7 @@ fn water(bed: vec3f, ray: vec3f, tw: f32, depthW: f32, L: vec3f, noise: f32, fra
   // sun shafts, lamp cones and mist from the froxel grid
   let fv = volumetricAt(stableUV(in.uv), fogDist * dot(ray, view.camFwd.xyz));
   color = color * fv.a + fv.rgb;
-  return vec4f(finite3(color), 1.0);
+  return vec4f(hdr3(color), 1.0);
 }`;
 
 async function createLighting() {
@@ -21500,7 +21518,7 @@ struct TaaOut { @location(0) color: vec4f, @location(1) vel: vec4f }
   for (var y = -1; y <= 1; y++) { for (var x = -1; x <= 1; x++) {
     let qq = q0 + vec2i(x, y);
     let q = clamp(qq, vec2i(0), maxP);
-    let c = toY(tm(textureLoad(curTex, q, 0).rgb));
+    let c = toY(tm(hdr3(textureLoad(curTex, q, 0).rgb)));
     m1 += c; m2 += c * c; nmin = min(nmin, c); nmax = max(nmax, c);
     let d = vec2f(qq) + 0.5 - jpx - rp;
     let w = exp(-2.29 * dot(d, d) * kc * kc);
@@ -21518,15 +21536,16 @@ struct TaaOut { @location(0) color: vec4f, @location(1) vel: vec4f }
     let ndc = vec2f(in.uv.x * 2.0 - 1.0, 1.0 - in.uv.y * 2.0);
     let dir = view.camRight.xyz * ndc.x * view.misc.x + view.camUp.xyz * ndc.y * view.misc.y + view.camFwd.xyz;
     let pc = view.prevViewProjNJ * vec4f(dir, 0.0);
-    let pu = (pc.xy / pc.w) * vec2f(0.5, -0.5) + 0.5;
+    let pu = (pc.xy / max(pc.w, 1e-4)) * vec2f(0.5, -0.5) + 0.5;
     vel = in.uv - pu;
   }
+  vel = finite4(vec4f(vel, 0.0, 0.0), vec4f(0.0)).xy;
   let prevUV = in.uv - vel;
   let speed = length(vel * osize);
   // motion edge: surfaces in the neighbourhood that move differently (a car against the streaming road); their
   // history is the usual source of ghost trails, so it is clipped tighter and trusted for fewer frames
   let edge = sat((length((vhi - vlo) * osize) - 1.5) / 6.0);
-  let hs = textureSampleLevel(histTex, lin, prevUV, 0.0);
+  let hs = finite4(textureSampleLevel(histTex, lin, prevUV, 0.0), vec4f(0.0));
   var hist = toY(histCatmull(prevUV, osize));
   // disocclusion: the history texel belonged to a surface that moved differently (e.g. the car that used to cover it)
   let pp = clamp(vec2i(prevUV * osize), vec2i(0), vec2i(osize) - 1);
@@ -21550,13 +21569,13 @@ struct TaaOut { @location(0) color: vec4f, @location(1) vel: vec4f }
   if (mu > 1.0) { hist = ctr + dv / mu; }
   // accumulated weight: long while still, shorter in motion, at motion edges and where the history was clipped hard
   let cap = mix(10.0, 4.5, sat(speed / 24.0)) * mix(1.0, 0.65, edge);
-  var H = min(hs.a, cap) * (1.0 - disocc) * mix(1.0, 0.55, sat(mu - 1.0));
+  var H = finite4(vec4f(min(hs.a, cap) * (1.0 - disocc) * mix(1.0, 0.55, sat(mu - 1.0))), vec4f(0.0)).x;
   if (prevUV.x < 0.0 || prevUV.x > 1.0 || prevUV.y < 0.0 || prevUV.y > 1.0 || view.misc2.z > 0.5) { H = 0.0; }
   let wc = max(wmax, 0.03);
   let alpha = wc / (H + wc);
   let outc = fromY(mix(hist, cur, alpha));
   var o: TaaOut;
-  o.color = vec4f(finite3(itm(max(outc, vec3f(0.0)))), H + wc);
+  o.color = vec4f(hdr3(itm(max(outc, vec3f(0.0)))), H + wc);
   // debug views: 9 = disocclusion (red) / feedback (green) / clipping (blue), 10 = velocity
   let dbg = i32(view.misc2.y + 0.5);
   if (dbg == 9) { o.color = vec4f(itm(vec3f(max(disocc, edge * 0.5), alpha * 3.0, sat(mu - 1.0)) * 0.7), 1.0); }
@@ -22227,8 +22246,8 @@ fn viewPos(pix: vec2i, full: vec2f) -> vec3f {
         hc[side] = max(hc[side], mix(-1.0, c, fall));
       }
     }
-    let h0 = n + max(-acos(hc.x) - n, -0.5 * PI);
-    let h1 = n + min(acos(hc.y) - n, 0.5 * PI);
+    let h0 = n + max(-acos(clamp(hc.x, -1.0, 1.0)) - n, -0.5 * PI);
+    let h1 = n + min(acos(clamp(hc.y, -1.0, 1.0)) - n, 0.5 * PI);
     let sn = sin(n);
     vis += projLen * ((cosN + 2.0 * h0 * sn - cos(2.0 * h0 - n)) + (cosN + 2.0 * h1 * sn - cos(2.0 * h1 - n))) * 0.25;
     // bent normal: the middle of the open arc of this slice (angles measured from V, positive toward +ortho)
@@ -22282,7 +22301,7 @@ ${WGSL_TEMPORAL}
       }
     }
   }
-  textureStore(outTex, q, vec4f(v, z, octEncode(b)));
+  textureStore(outTex, q, finite4(vec4f(v, z, octEncode(b)), vec4f(1.0, z, 0.5, 0.5)));
 }`;
 
 class SSAO {
@@ -23855,7 +23874,7 @@ fn traceWorld(ro: vec3f, rd: vec3f) -> vec3f {
     c *= min(1.0, 6.0 / max(l, 1e-6));
     res = vec4f(c, conf + wconf) * fadeR;
   }
-  textureStore(outTex, vec2i(id.xy), res);
+  textureStore(outTex, vec2i(id.xy), finite4(min(res, vec4f(6.0e4)), vec4f(0.0)));
 }`;
 
 const TEMPORAL_CS = /* wgsl */`
@@ -23892,7 +23911,7 @@ ${WGSL_TEMPORAL}
     h = clamp(h, mean - sig * 1.5 - vec4f(0.002), mean + sig * 1.5 + vec4f(0.002));
     outc = mix(h, curc, mix(su.p1.x, 0.45, sat(rp.speed / 40.0)));
   }
-  textureStore(outTex, q, max(outc, vec4f(0.0)));
+  textureStore(outTex, q, finite4(min(max(outc, vec4f(0.0)), vec4f(6.0e4)), vec4f(0.0)));
 }`;
 
 class SSR {
@@ -24146,7 +24165,7 @@ ${WGSL_TEMPORAL}
       }
     }
   }
-  textureStore(outTex, q, vec4f(max(v, vec3f(0.0)), z));
+  textureStore(outTex, q, vec4f(hdr3(max(v, vec3f(0.0))), z));
 }`;
 
 class GI {
@@ -24377,11 +24396,10 @@ class Renderer {
     this.lighting = lighting;
     // volumetric clouds (+ panorama for the probe) and froxel light
     this.clouds = new Clouds();
-    await this.clouds.init(this.atmo, textures.noise);
+    this.vol = new Volumetrics();
+    await Promise.all([this.clouds.init(this.atmo, textures.noise), this.vol.init()]);
     this.atmo.setCloudDome(this.clouds.domeView);
     this.atmo.onSky = (enc) => this.clouds.encodeDome(enc);
-    this.vol = new Volumetrics();
-    await this.vol.init();
     this.clouds.timer = this.vol.timer;          // developer GPU timing: vol.timer.enabled = true, read vol.timer.avg
     if (terrain) await this.setTerrain(terrain);
   }
@@ -24838,7 +24856,7 @@ fn shade(in: VOut) -> vec4f {
     a /= 1.0 + max(in.prm.w / zf - 0.3, 0.0) * 5.0;                                     // a puff filling the view thins out
     // wrapped sun plus a bright rim when the sun is behind the cloud
     let nb = normalize(vec3f(in.uv + (vec2f(n1, n2) - 0.5) * 1.1, nz + 0.3));          // billows
-    shade = mix(0.42, 1.0, sat(dot(nb, in.ls) * 0.5 + 0.5)) + pow(sat(-in.ls.z), 2.0) * pow(1.0 - nz, 1.5) * 1.1;
+    shade = mix(0.42, 1.0, sat(dot(nb, in.ls) * 0.5 + 0.5)) + pow(sat(-in.ls.z), 2.0) * pow(max(1.0 - nz, 0.0), 1.5) * 1.1;
   }
   let col = in.amb * (0.84 + 0.16 * nz) + in.sun * shade;
   return vec4f(col * a, a);
@@ -24957,7 +24975,7 @@ class Particles {
       const vz = wz + (d[o + 5] - wz) * k;
       let y = d[o + 1] + vy * dt;
       const fl = d[o + 20];
-      if (y < fl) { y = fl + (fl - y) * 0.3; vy = -vy * 0.32; vx *= 0.75; }
+      if (y < fl) { y = fl + (fl - y) * 0.3; vy = -vy * 0.32; vx *= Math.pow(0.75, dt * 60); }
       d[o] += vx * dt; d[o + 1] = y; d[o + 2] += vz * dt;
       d[o + 3] = vx; d[o + 4] = vy; d[o + 5] = vz;
       d[o + 10] += d[o + 11] * dt;
@@ -24980,7 +24998,8 @@ class Particles {
     const sub = keys.subarray(0, n);
     sub.sort();
     // emissive particles keep a steady apparent brightness: the eye (and the exposure) adapts as the light fades
-    const sparkL = clamp(3.5e5 * exposure, 9, 70) / exposure, glowL = clamp(1.2e5 * exposure, 2.5, 9) / exposure;
+    // (capped below half-float range: the transparent pass blends into an rgba16float target)
+    const sparkL = Math.min(clamp(3.5e5 * exposure, 9, 70) / exposure, 2.5e4), glowL = Math.min(clamp(1.2e5 * exposure, 2.5, 9) / exposure, 2.5e4);
     const out = this.inst, cv = this.camVel;
     let q = 0;
     for (let j = n - 1; j >= 0; j--) {
@@ -29734,6 +29753,7 @@ class Input {
     const drive = new Set(['ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight', 'Space', 'KeyW', 'KeyA', 'KeyS', 'KeyD']);
     target.addEventListener('keydown', (e) => {
       if (e.repeat) { if (drive.has(e.code)) e.preventDefault(); return; }
+      if (e.defaultPrevented) return;            // the UI took it (Enter skipping the intro is not a formation skip)
       if (e.target && /^(INPUT|TEXTAREA|SELECT)$/.test(e.target.tagName)) return;
       this.keys.add(e.code); this.pressed.add(e.code);
       if (drive.has(e.code) && this.enabled) e.preventDefault();
@@ -29781,7 +29801,8 @@ class Input {
       if (this.usingPad) { steer = sx; throttle = gt; brake = gb; this.shaper.sync(sx, gt, gb); }
       boost = boost || b(0) > 0.5;
       lookBack = lookBack || b(10) > 0.5;                    // left stick click
-      up = edge(1) || edge(5) || up; dn = edge(2) || edge(4) || dn;
+      const e1 = edge(1), e5 = edge(5), e2 = edge(2), e4 = edge(4);
+      up = e1 || e5 || up; dn = e2 || e4 || dn;
       a.camera = edge(3) || a.camera; a.respawn = edge(8) || a.respawn; pd.pause = edge(9);
       const ay = p.axes[1] || 0;
       pd.up = edge(20, b(12) > 0.5 || ay < -0.6); pd.down = edge(21, b(13) > 0.5 || ay > 0.6);
@@ -29790,9 +29811,10 @@ class Input {
     }
     // ---- touch
     const t = this.touch;
-    if (t && t.active) { steer = t.steer; throttle = t.throttle; brake = t.brake; boost = boost || !!t.boost; }
+    const tLive = !!(t && t.active && (Math.abs(t.steer) > 1e-3 || t.throttle > 1e-3 || t.brake > 1e-3 || t.boost));
+    if (tLive) { steer = t.steer; throttle = t.throttle; brake = t.brake; boost = boost || !!t.boost; }
     pr.clear();
-    s.keyboardSteer = !(p && this.usingPad) && !t?.active;
+    s.keyboardSteer = !(p && this.usingPad) && !tLive;
     s.steer = clamp(steer, -1, 1); s.throttle = clamp(throttle, 0, 1); s.brake = clamp(brake, 0, 1);
     s.handbrake = handbrake; s.boost = boost; s.shiftUp = up; s.shiftDown = dn; s.lookBack = lookBack;
     return s;
@@ -30008,12 +30030,12 @@ const UI_CSS = /* css */`
 .rev-n span.red{color:var(--glow-hot)}
 .hud-drive.shift .fill{background:var(--glow-hot,#ffc39a);animation:agblink .14s steps(2,end) infinite}
 /* shift lights: five green, five red, five blue across the top of the cluster; all blue and flashing at the shift point */
-.sl{display:flex;gap:calc(var(--u)*.16);width:62%;height:calc(var(--u)*.46);margin:0 0 calc(var(--u)*.45) auto;filter:drop-shadow(0 1px 1px rgba(0,0,0,.5))}
-.sl i{flex:1;border-radius:calc(var(--u)*.14);background:rgba(243,239,232,.13);box-shadow:inset 0 0 0 1px rgba(var(--n),.55);transition:background-color 60ms linear,box-shadow 60ms linear}
-.sl i.on:nth-child(-n+5){background:#52f08f;box-shadow:0 0 calc(var(--u)*.55) rgba(82,240,143,.7)}
-.sl i.on:nth-child(n+6):nth-child(-n+10){background:#ff4f4a;box-shadow:0 0 calc(var(--u)*.55) rgba(255,79,74,.75)}
-.sl i.on:nth-child(n+11){background:#5fb2ff;box-shadow:0 0 calc(var(--u)*.55) rgba(95,178,255,.8)}
-.sl.max i{background:#8ccbff;box-shadow:0 0 calc(var(--u)*.75) rgba(140,203,255,.95);animation:agblink .12s steps(2,end) infinite}
+.hud-drive .sl{display:flex;gap:calc(var(--u)*.16);width:62%;height:calc(var(--u)*.46);margin:0 0 calc(var(--u)*.45) auto;filter:drop-shadow(0 1px 1px rgba(0,0,0,.5))}
+.hud-drive .sl i{flex:1;border-radius:calc(var(--u)*.14);background:rgba(243,239,232,.13);box-shadow:inset 0 0 0 1px rgba(var(--n),.55);transition:background-color 60ms linear,box-shadow 60ms linear}
+.hud-drive .sl i.on:nth-child(-n+5){background:#52f08f;box-shadow:0 0 calc(var(--u)*.55) rgba(82,240,143,.7)}
+.hud-drive .sl i.on:nth-child(n+6):nth-child(-n+10){background:#ff4f4a;box-shadow:0 0 calc(var(--u)*.55) rgba(255,79,74,.75)}
+.hud-drive .sl i.on:nth-child(n+11){background:#5fb2ff;box-shadow:0 0 calc(var(--u)*.55) rgba(95,178,255,.8)}
+.hud-drive .sl.max i{background:#8ccbff;box-shadow:0 0 calc(var(--u)*.75) rgba(140,203,255,.95);animation:agblink .12s steps(2,end) infinite}
 .gear.pop{animation:aggear .28s cubic-bezier(.2,.9,.3,1)}
 /* the HUD floats on the scene: rows and the gear box are frosted glass (pointer devices; phones keep the plain fill) */
 @supports ((backdrop-filter:blur(1px)) or (-webkit-backdrop-filter:blur(1px))){
@@ -31135,7 +31157,8 @@ function createUI(root, handlers) {
 
   // ---------------------------------------------------------------- minimap
   function mapLayout() {
-    const css = R.map.clientWidth;
+    if (!map.ro && typeof ResizeObserver === 'function') { map.ro = new ResizeObserver(() => { map.css = R.map.clientWidth; }); map.ro.observe(R.map); }
+    const css = map.ro ? (map.css ?? (map.css = R.map.clientWidth)) : R.map.clientWidth;
     if (!css || !T.points) return false;
     const px = Math.round(css * Math.min(window.devicePixelRatio || 1, 3));
     if (px === map.px) return true;
@@ -31330,7 +31353,7 @@ function createUI(root, handlers) {
       R.revClip.style.transform = 'translateX(-' + p + '%)';
       R.revFill.style.transform = 'translateX(' + p + '%)';
     }
-    const sh = s.rpm >= rshift && s.gear > 0 && s.gear < (s.gears || 7);
+    const sh = s.rpm >= rshift && s.gear > 0 && s.gear < (s.topGear || s.gears || 7);
     if (sh !== S.shift) { S.shift = sh; R.drive.classList.toggle('shift', sh); R.sl.classList.toggle('max', sh); }
     // shift lights: from 1800 rpm below the shift point (never below 70% of the limiter) up to it
     const slFrom = Math.max(rshift - 1800, rmax * 0.7);
@@ -32923,12 +32946,18 @@ class GameAudio {
   }
 
   // Must run inside a user gesture (click / key press). Resolves to true when audio is running.
-  async init() {
-    if (this.ok) return true;
+  init() {
+    if (this.ok) return Promise.resolve(true);
+    // (memoised: the first tap and key press both call this before addModule resolves)
+    return this._initP || (this._initP = this._init().then((ok) => { if (!this.ok) this._initP = null; return ok; }, (e) => { this._initP = null; throw e; }));
+  }
+  async _init() {
     let ctx = null;
     try {
       const AC = globalThis.AudioContext || globalThis.webkitAudioContext;
       if (!AC) throw new Error('Web Audio is unavailable');
+      // iOS: a game plays through the silent switch (Web Audio defaults to the 'ambient' session)
+      try { if (navigator.audioSession) navigator.audioSession.type = 'playback'; } catch (e) { /* older Safari */ }
       ctx = new AC({ latencyHint: 'interactive' });
       if (!ctx.audioWorklet) throw new Error('AudioWorklet is unavailable');
       const url = URL.createObjectURL(new Blob([workletSource()], { type: 'application/javascript' }));
@@ -33158,14 +33187,18 @@ function applyQuality() {
     }
   }
   applyWeather();
-  if (app.grass) app.grass.density = q === 'low' ? 0 : q === 'medium' ? 0.6 : 1;
-  if (app.trees) app.trees.setQuality(q);
+  const gq = !q || q === 'auto' ? (app.autoTier || 'high') : q;
+  if (app.grass) app.grass.density = gq === 'low' ? 0 : gq === 'medium' ? 0.6 : 1;
+  if (app.trees) app.trees.setQuality(q === 'auto' && gq === 'medium' ? 'medium' : q);
 }
+// the canvas's CSS size, kept by a ResizeObserver (reading clientWidth every frame forced a layout after the HUD's writes)
+const cssSize = { w: 0, h: 0 };
+if (typeof ResizeObserver === 'function') new ResizeObserver(() => { cssSize.w = canvas.clientWidth; cssSize.h = canvas.clientHeight; }).observe(canvas);
 function resize() {
   let w, h;
   if (app.sizeOverride) { [w, h] = app.sizeOverride; } else {
     const dpr = Math.min(window.devicePixelRatio || 1, 2);
-    w = Math.floor(canvas.clientWidth * dpr); h = Math.floor(canvas.clientHeight * dpr);
+    w = Math.floor((cssSize.w || canvas.clientWidth) * dpr); h = Math.floor((cssSize.h || canvas.clientHeight) * dpr);
   }
   w = Math.max(16, w); h = Math.max(16, h);
   if (canvas.width !== w || canvas.height !== h) { canvas.width = w; canvas.height = h; }
@@ -33188,6 +33221,9 @@ function resize() {
 // The budget follows the display: the refresh interval is measured at boot (an idle rAF cadence) and the GPU may use
 // 85% of it (60 Hz: 14 ms, 120 Hz: 7 ms, 144 Hz: 5.9 ms; never asked to beat 165 Hz or allowed past 30 Hz).
 let GPU_BUDGET = 0.0125, GPU_HEADROOM = 0.0095;
+// phones and tablets (coarse primary pointer, multi-touch): Auto starts at Medium and stops at High
+const IS_PHONE = (navigator.maxTouchPoints || 0) > 1 && typeof matchMedia === 'function' && matchMedia('(pointer: coarse)').matches;
+app.autoTier = IS_PHONE ? 'medium' : 'high';
 function setRefresh(hz) {
   app.refreshHz = hz;
   const period = 1 / clamp(hz, 30, 165);
@@ -33218,7 +33254,8 @@ function adaptScale(dt) {
     gpu.device.queue.onSubmittedWorkDone().then(() => {
       app.gpuBusy = false;
       const lat = Math.min(performance.now() - t0, 100) / 1000;
-      app.latAvg = (app.latAvg || 0) + (Math.min(lat, dt > 0.019 ? lat : GPU_BUDGET * 0.9) - (app.latAvg || 0)) * 0.1;
+      // (a frame is late when it took over 1.5 refresh intervals, whatever the display's rate)
+      app.latAvg = (app.latAvg || 0) + (Math.min(lat, dt > 1.5 / (app.refreshHz || 60) ? lat : GPU_BUDGET * 0.9) - (app.latAvg || 0)) * 0.1;
     });
   }
   if (sample > 0) app.gpuAvg = app.gpuAvg ? app.gpuAvg + (Math.min(sample, 0.05) - app.gpuAvg) * 0.1 : sample;
@@ -33232,12 +33269,16 @@ function adaptScale(dt) {
   else app.scaleClock *= Math.max(0, 1 - step * 2);
   // Auto also moves between light-transport tiers: up (to Ultra) after 6 s at full resolution with clear headroom,
   // down after 3 s at the lowest scale still over budget
+  // (a tier that had to be left is not climbed back into this session; phones stop at High: Ultra's 4096 cascades
+  // alone are ~400 MB)
   if (app.quality === 'auto') {
     const TIERS = ['medium', 'high', 'ultra'], ti = TIERS.indexOf(app.autoTier || 'high');
-    if (s >= 1 && app.scaleHold <= 0 && cost < GPU_HEADROOM * 0.75 && ti < 2) app.tierClock = (app.tierClock || 0) + step;
-    else if (s <= 0.5 && cost > GPU_BUDGET && ti > 0) app.tierClock = (app.tierClock || 0) - step;
+    const top = Math.min(app.tierMax ?? 2, IS_PHONE ? 1 : 2);
+    if (s >= 1 && app.scaleHold <= 0 && cost < GPU_HEADROOM * 0.75 && ti < top) app.tierClock = (app.tierClock || 0) + step;
+    else if (s <= 0.6 && cost > GPU_BUDGET && ti > 0) app.tierClock = (app.tierClock || 0) - step;
     else app.tierClock = (app.tierClock || 0) * Math.max(0, 1 - step);
     if (app.tierClock > 6 || app.tierClock < -3) {
+      if (app.tierClock < 0) app.tierMax = ti - 1;
       app.autoTier = TIERS[ti + (app.tierClock > 0 ? 1 : -1)];
       app.renderer.setVolumetricQuality(app.autoTier); app.renderer.setLightQuality(app.autoTier);
       app.tierClock = 0; app.scaleClock = 0; app.scaleHold = 4; app.gpuAvg = 0;
@@ -33320,10 +33361,11 @@ function startRace(o) {
   ui.showIntro({ grid: o.grid, circuit: def.name, length: def.officialLength ?? app.track.length, laps: def.laps, cars: 20 });
   app.flow = 'intro'; app.introClock = 0; app.countLast = 99;
 }
-function toTitle(focus) {
+// keepDemo: the demo race warmUp() just started is kept (building a race costs up to a second on a phone)
+function toTitle(focus, keepDemo = false) {
   if (!app.world) return; // a circuit switch is under way; it shows the title when the new world is up
   const def = app.world.def;
-  app.game.start({ demo: true, evening: 0.34 });
+  if (!keepDemo) app.game.start({ demo: true, evening: 0.34 });
   app.ui.showTitle({ circuit: def.name, length: def.officialLength ?? app.track.length, laps: def.laps, cars: 20, focus });
   app.flow = 'title';
 }
@@ -33383,6 +33425,9 @@ async function buildWorld(id, progress) {
     await w.trees.init();
     w.grass = new Grass(w.track, w.sampler);
     await w.grass.init();
+  } catch (e) {
+    for (const o of w.gpu) { try { o.destroy(); } catch (x) { /* already gone */ } }
+    throw e;
   } finally { gpu.scope = null; }
   w.buildMs = Math.round(performance.now() - t0);
   return w;
@@ -33433,15 +33478,24 @@ async function switchCircuit(id) {
       app.ui.setLoading(0.02, 'Leaving the circuit', def.name);
       await nextTick();
       disposeWorld(app.world);
-      const w = await buildWorld(next, (p, label) => { app.ui.setLoading(0.05 + p * 0.9, label, def.name); return nextTick(); });
+      let w;
+      try {
+        w = await buildWorld(next, (p, label) => { app.ui.setLoading(0.05 + p * 0.9, label, def.name); return nextTick(); });
+      } catch (e) {
+        // (the loop stays paused: the old world is gone and the new one did not come up)
+        app.world = null; switchWanted = null;
+        app.ui.showError('This circuit could not be built', 'Reload the page to try again. ' + (e && e.message ? e.message : String(e)));
+        throw e;
+      }
       installWorld(w);
       await warmUp();
       app.timings.switch = Math.round(performance.now() - t0);
       app.switching = false;
     }
-    toTitle(1);
+    toTitle(1, true);
   })();
-  try { await switching; } finally { switching = null; app.switching = false; }
+  let failed = false;
+  try { await switching; } catch (e) { failed = true; console.error(e); } finally { switching = null; app.switching = failed; }
 }
 function applyVolumes() {
   const s = app.ui.settings;
@@ -33510,9 +33564,20 @@ function frame(dt) {
 }
 
 let last = 0;
+const dtWin = [];
 function loop(t) {
   requestAnimationFrame(loop);
   const dt = clamp((t - last) / 1000, 0, 0.1); last = t;
+  // the display can be faster than measured at boot (a throttled iframe before the first tap, low-power mode):
+  // every 2 s, if the 10th-percentile frame interval beats the current rate, adopt the faster one
+  if (dt > 0.002) {
+    dtWin.push(dt);
+    if (dtWin.length >= 120) {
+      const q = dtWin.sort((a, b) => a - b)[12], hz = 1 / q;
+      if (hz > (app.refreshHz || 60) * 1.15) setRefresh([60, 72, 75, 90, 100, 120, 144, 165, 240].reduce((a, b) => (Math.abs(b - hz) < Math.abs(a - hz) ? b : a)));
+      dtWin.length = 0;
+    }
+  }
   if (!app.ready || app.paused || app.switching) return;
   flowTick(dt);
   frame(dt);
@@ -33525,7 +33590,9 @@ async function boot() {
   const ui = app.ui = createUI(document.getElementById('ui'), handlers);
   app.handlers = handlers;
   ui.setLoading(0.02, 'Waking the GPU');
-  setRefresh(await measureRefresh());
+  const hzP = measureRefresh();                      // (runs alongside the boot; read before the first race frame)
+  document.getElementById('preload')?.remove();
+  if (document.fonts && document.fonts.load) document.fonts.load('800 64px Archivo').catch(() => {});
   try {
     await initGPU(canvas);
   } catch (e) {
@@ -33542,16 +33609,14 @@ async function boot() {
   app.renderer = new Renderer();
   await app.renderer.init(textures, null);
   app.fx = new Particles();
-  await app.fx.init();
   app.rainFx = new Rain();
-  await app.rainFx.init();
+  app.carModel = getCarModel();
+  app.cars = new Cars(app.carModel, 20);
+  await Promise.all([app.fx.init(), app.rainFx.init(), app.cars.init()]);
   // rain first (it is everywhere), then the smoke, spray and sparks in front of it; both share the wind and the
   // camera's motion
   app.renderer.onTransparent = (pass, r) => { app.rainFx.wind = app.fx.wind; app.rainFx.camVel = app.fx.camVel; app.rainFx.draw(pass, r); app.fx.draw(pass, r); };
   app.textures = textures;
-  app.carModel = getCarModel();
-  app.cars = new Cars(app.carModel, 20);
-  await app.cars.init();
   app.renderer.add(app.cars);
   app.input = new Input();
   app.audio = new GameAudio(); await mark('renderer', 0.25, 'Sculpting the land');
@@ -33559,15 +33624,18 @@ async function boot() {
   installWorld(w);
   app.timings.world = w.buildMs;
   await warmUp();
+  setRefresh(await hzP);
   await mark('ready', 1, 'Ready');
   app.ready = true;
-  toTitle();
+  toTitle(undefined, true);
   // the first key or click anywhere may start audio (browsers require a gesture)
   const wake = () => { if (!app.audio.ok) app.audio.init().then(applyVolumes); };
   window.addEventListener('pointerdown', wake, { once: true });
   window.addEventListener('keydown', wake, { once: true });
   document.addEventListener('visibilitychange', () => {
     if (document.hidden && app.flow === 'race' && app.ui.screen === 'hud' && app.game.state !== 'finished') { app.ui.showPause(); handlers.onPause(); }
+    // (title, intro and results keep the demo engines running otherwise; the pause menu stays silent when shown again)
+    if (app.audio && app.audio.ok) app.audio.setPaused(document.hidden || app.ui.screen === 'pause');
   });
   requestAnimationFrame(loop);
 }

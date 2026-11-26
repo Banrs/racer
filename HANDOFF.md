@@ -1,13 +1,13 @@
-# Handoff, 2026-11-25
+# Handoff, 2026-11-26
 
 The next step is to plan the RB17 work with the user.
 
 ## State
 
-**Game.** `Alpenglow.html` is the whole game in one file: a WebGPU racing game with four circuits. Its code is a module registry inside the file (`__m["world/carslot.js"]`, `__m["ui/ui.js"]`, …), edited in place; there is no build step.
-- Every car is the placeholder from `buildStandInCar()` in `world/carslot.js`. The car-slot contract is documented in that module's header comment. A model replaces the placeholder with `setCarModel()` before the game boots.
+**Game.** `Alpenglow.html` is the whole game in one file: a WebGPU racing game with five circuits. Since 2026-11-26 it is built, not edited in place: the source is plain ES modules (`src/`, kept outside this repository) bundled by `tools/build.mjs --no-cars` into the module registry the file contains (`__m["world/carslot.js"]`, `__m["ui/ui.js"]`, …). Edit the source and rebuild rather than patching this file.
+- Every car here is the placeholder from `buildStandInCar()` in `world/carslot.js`, listed as "Alpenglow Prototype". The car-slot contract is documented in that module's header comment. A model installed with `setCarModel()` before the game boots takes the prototype's place.
+- The published artifact https://claude.ai/artifact/73TFK36s5VUpnMx1JkZsPM is built from the same source, but also carries imported car models. Those stay out of this repository (see the decisions below), so the two files differ in that module only.
 - Settings → "Onboard HUD" (on by default) switches the T-cam and cockpit graphics: the broadcast tag and instrument strip, the cockpit read-outs and the steering-wheel display.
-- The published artifact https://claude.ai/artifact/73TFK36s5VUpnMx1JkZsPM (version 11) is this same file.
 
 **RB17.** `assets/rb17/` is a procedural Python/Blender study: a bicubic NURBS master with editable subdivision cages, built into a four-wheel GLB. It is at revision r05 (commit `cb40af7`, "r05b-secondary-final"), with the old Codex-era agent instructions removed in `818d077`.
 - It builds and passes its checks: 0 tyre clearance hits, 403,728 triangles and 238,244 vertices against the adapter's 500,000 / 250,000 budget, 5.128 × 2.032 × 1.090 m.

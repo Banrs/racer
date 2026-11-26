@@ -21965,6 +21965,7 @@ const GRADE_KEYS = [
   { y: 0.01, comp: -0.45, wb: [1.01, 1.0, 0.98], lo: [0.96, 0.99, 1.06], hi: [1.06, 1.0, 0.92], sat: 1.05, rod: 0.0, contrast: 1.45 },
   { y: 0.10, comp: -0.25, wb: [1.08, 1.0, 0.87], lo: [0.99, 1.0, 1.01], hi: [1.06, 1.0, 0.91], sat: 1.05, rod: 0.0, contrast: 1.45 },
   { y: 0.25, comp: -0.15, wb: [1.06, 1.0, 0.90], lo: [0.99, 1.0, 1.01], hi: [1.05, 1.0, 0.93], sat: 1.04, rod: 0.0, contrast: 1.42 },
+  { y: 0.50, comp: -0.1, wb: [1.025, 1.0, 0.965], lo: [0.995, 1.0, 1.005], hi: [1.02, 1.0, 0.975], sat: 1.02, rod: 0.0, contrast: 1.4 },
 ];
 function gradeFor(sunY) {
   const K = GRADE_KEYS;
@@ -23122,7 +23123,9 @@ ${model.interiorCut ? `  if (interior && zone == ${ZONE.GLASS}) { discard; }    
     var k = 1.0;
     if (zone == ${ZONE.PAINT}) { k = livery(lp, liveryPattern(in.c1.w)); }
     s.albedo = mix(in.c0.rgb, in.c1.rgb, k);
-    s.roughness = 0.36; s.metallic = 0.22; s.model = ${MODEL.CLEARCOAT}.0; s.param = 1.0;
+    // solid race paint under clear lacquer: a nearly dielectric, satin base (a metallic base mirrored the sky as a
+    // broad tinted sheen that bleached the livery), with the sharp gloss left to the coat
+    s.roughness = 0.5; s.metallic = 0.03; s.model = ${MODEL.CLEARCOAT}.0; s.param = 1.0;
   } else if (zone == ${ZONE.CARBON}) {
     let weave = 0.8 + 0.2 * step(0.5, fract((lp.x + lp.z) * 55.0)) * step(0.5, fract((lp.x - lp.z) * 55.0));
     s.albedo = vec3f(0.018) * weave; s.roughness = 0.4; s.model = ${MODEL.CLEARCOAT}.0; s.param = 0.4;
@@ -29655,6 +29658,14 @@ const DEMO_FIRST = ['WHI', 'R. Whitlock'];
 
 const MARK = 20;      // metres between delta-trace marks
 
+// Time of day: the [start, end] of the sun's path over a race, in main.js setEvening's units
+// (-1 = 33 deg mid-afternoon, 0 = 11 deg golden hour, 0.63 = sunset, 1 = blue hour).
+const TIME_OF_DAY = {
+  afternoon: [-1, -0.55],     // 33 deg -> 23 deg
+  golden: [-0.2, 0.3],        // 15 deg -> 6 deg
+  dusk: [0.05, 0.97],         // 10 deg -> -6 deg
+};
+
 class Game {
   // o: { track, cars (renderer Cars), model (CarModel), sampler (TerrainSampler), input (Input), setEvening(t) }
   constructor(o) {
@@ -29739,7 +29750,9 @@ class Game {
     const marks = Math.ceil(this.track.length / MARK) + 1;
     this.trace = new Float32Array(marks); this.bestTrace = new Float32Array(marks); this.hasBest = false;
     this.sectorState = ['none', 'none', 'none']; this.sectorTime = [0, 0, 0]; this.sectorClear = 0;
-    this.evening = this.eveningTarget = demo ? (opts.evening ?? 0.3) : 0.05;
+    // the race runs one stretch of the sun's path (main.js setEvening), chosen by the Time of day setting
+    this.sunArc = TIME_OF_DAY[opts.timeOfDay] || TIME_OF_DAY.afternoon;
+    this.evening = this.eveningTarget = demo ? (opts.evening ?? 0.3) : this.sunArc[0];
     if (this.setEvening) this.setEvening(this.evening);
     this.update(0);
   }
@@ -29820,12 +29833,14 @@ class Game {
     const fi = pl ? race.playerIndex : this.follow, fc = cars[fi], frs = this.rs[fi];
     if (this.fx) this.fx.camVel = fc.vel;
     this.camera.update(this.paused ? 0 : dt, cameraSubject(fc, frs, this._car));
-    // ---- evening: golden hour on lap 1, sunset on lap 2, blue hour on lap 3
+    // ---- the sun moves along the chosen arc as the race goes on (dusk: golden hour on lap 1, sunset on lap 2,
+    // blue hour on lap 3)
     if (!this.demo) {
-      if (this.state === 'formation') this.eveningTarget = 0.05;
+      const [a0, a1] = this.sunArc, span = a1 - a0;
+      if (this.state === 'formation') this.eveningTarget = a0;
       else {
         const prog = clamp(pl.raceDist / (race.laps * this.track.length), 0, 1);
-        this.eveningTarget = Math.max(this.eveningTarget, 0.07 + 0.9 * prog + Math.min(this.finishClock * 0.004, 0.03));
+        this.eveningTarget = Math.max(this.eveningTarget, a0 + span * (0.02 + 0.98 * prog) + span * Math.min(this.finishClock * 0.0043, 0.033));
       }
     }
     this.evening = dt > 0 ? damp(this.evening, this.eveningTarget, 0.8, dt) : this.eveningTarget;
@@ -30013,7 +30028,7 @@ class Game {
   }
 }
 
-return { Game };
+return { TIME_OF_DAY, Game };
 })();
 
 /* ==== game/input.js ==== */
@@ -31016,6 +31031,7 @@ const SETTINGS_SCHEMA = {
   setup: { label: 'Car setup', def: 'circuit', options: [['circuit', 'Circuit default'], ['standard', 'Standard slick'], ['qualifying', 'Confidential slick (qualifying)']], hint: 'Both setups model warm, dry tyres. The standard slick breaks away more gradually. Spa defaults to the higher-downforce confidential setup.' },
   difficulty: { label: 'Difficulty', def: 0.62, options: [[0.45, 'Rookie'], [0.62, 'Pro'], [0.78, 'Ace'], [0.92, 'Legend']], hint: 'How hard the nineteen rivals push.' },
   weather: { label: 'Weather', def: 'clear', options: [['clear', 'Clear'], ['drying', 'Drying'], ['rain', 'Rain']], hint: 'Drying: a dry line on a damp track. Rain: standing water, spray and about a fifth less grip for everyone.' },
+  timeOfDay: { label: 'Time of day', def: 'afternoon', options: [['afternoon', 'Afternoon'], ['golden', 'Golden hour'], ['dusk', 'Dusk']], hint: 'Afternoon: a high sun and crisp shadows. Golden hour: a low, warm sun through the trees. Dusk: from golden hour into sunset and the blue hour, under the floodlights.' },
   grid: { label: 'Grid position', def: 16, options: [[20, 'P20'], [16, 'P16'], [12, 'P12'], [8, 'P8'], [4, 'P4'], [1, 'Pole']], hint: 'Where you line up for the rolling start.' },
   aids: { label: 'Driving aids', def: 'full', options: [['off', 'Off'], ['medium', 'Medium'], ['full', 'Full'], ['custom', 'Custom']], hint: 'Full: the car goes where the keys ask (recommended on keyboard). Medium: the electronics of a real track car. Off: the raw car.' },
   abs: { label: 'ABS', def: 2, options: AID, hint: 'Stops the wheels locking under heavy braking.' },
@@ -31117,17 +31133,18 @@ function ridgeSvg() {
 }
 const markHtml = (small) => '<div class="ag-mark' + (small ? ' sm' : '') + '"><b>Alpenglow</b><i></i>' + ridgeSvg() + '</div>';
 
-// Evening dial: the sun sliding down its path toward the horizon line. t follows the game's evening 0..1
-// (elevation 11 deg -> -6.5 deg, crossing the horizon at t = 0.63).
-const DIAL_SVG = '<svg viewBox="0 0 64 32" aria-hidden="true"><path class="arc" d="M5 4.5 L59 30.75"/><line class="hz" x1="0" y1="21" x2="64" y2="21"/><circle class="sun" r="3.2" cx="5" cy="4.5" fill="#ffd98a"/></svg>';
+// Evening dial: the sun sliding down its path toward the horizon line. t follows the game's evening (as main.js
+// setEvening: -1 high afternoon sun at 33 deg, 0 golden hour at 11 deg, 1 deep blue hour at -6.5 deg); the arc spans
+// 33 deg .. -6.5 deg and crosses the horizon line 33/39.5 of the way along.
+const DIAL_SVG = '<svg viewBox="0 0 64 32" aria-hidden="true"><path class="arc" d="M5 4.5 L59 30.75"/><line class="hz" x1="0" y1="26.4" x2="64" y2="26.4"/><circle class="sun" r="3.2" cx="5" cy="4.5" fill="#ffd98a"/></svg>';
+const sunElevDeg = (t) => (t < 0 ? 11 - 22 * t : 11 - 17.5 * t);
 function placeSun(c, t) {
-  t = clamp(t, 0, 1);
-  c.setAttribute('cx', (5 + 54 * t).toFixed(1));
-  c.setAttribute('cy', (4.5 + 26.25 * t).toFixed(1));
-  const el0 = 11 - 17.5 * t;
+  const el0 = sunElevDeg(clamp(t, -1, 1)), p = clamp((33 - el0) / 39.5, 0, 1);
+  c.setAttribute('cx', (5 + 54 * p).toFixed(1));
+  c.setAttribute('cy', (4.5 + 26.25 * p).toFixed(1));
   if (el0 < -0.6) { c.setAttribute('fill', 'none'); c.setAttribute('stroke', '#9fd8ff'); c.setAttribute('stroke-width', '1.4'); }
-  else { c.setAttribute('fill', el0 > 4 ? '#ffd98a' : '#ff8a5b'); c.removeAttribute('stroke'); }
-  return el0 > 4 ? 'Golden hour' : el0 > -1 ? 'Sunset' : 'Blue hour';
+  else { c.setAttribute('fill', el0 > 15 ? '#fff1c9' : el0 > 4 ? '#ffd98a' : '#ff8a5b'); c.removeAttribute('stroke'); }
+  return el0 > 16 ? 'Afternoon' : el0 > 4 ? 'Golden hour' : el0 > -1 ? 'Sunset' : 'Blue hour';
 }
 
 function buildLegend() {
@@ -31468,7 +31485,7 @@ function createUI(root, handlers) {
   };
   function start() {
     call('onStart', {
-      car: settings.car, difficulty: settings.difficulty, grid: settings.grid, playerSlot: settings.grid - 1, setup: settings.setup, weather: settings.weather,
+      car: settings.car, difficulty: settings.difficulty, grid: settings.grid, playerSlot: settings.grid - 1, setup: settings.setup, weather: settings.weather, timeOfDay: settings.timeOfDay,
       assists: { aids: settings.aids, abs: settings.abs, tc: settings.tc, sc: settings.sc, steerHelp: settings.steerHelp, autoGears: settings.autoGears, autoBoost: settings.autoBoost },
       settings: Object.assign({}, settings),
     });
@@ -31476,10 +31493,10 @@ function createUI(root, handlers) {
   const NAVHINT = '↑↓ select · ←→ change · Enter confirm';
   const titlePages = Object.assign({
     main: { items: [
-      { label: 'Start race', primary: true, run: start, hint: () => lapsText(circuitOf(settings.circuit).laps) + ' into the dusk. Nineteen rivals. ' + NAVHINT },
+      { label: 'Start race', primary: true, run: start, hint: () => lapsText(circuitOf(settings.circuit).laps) + (settings.timeOfDay === 'dusk' ? ' into the dusk' : settings.timeOfDay === 'golden' ? ' at golden hour' : ' in the afternoon') + '. Nineteen rivals. ' + NAVHINT },
       { key: 'circuit', hint: () => circuitOf(settings.circuit).blurb || '' },
       { key: 'car' },
-      { key: 'setup' }, { key: 'difficulty' }, { key: 'grid' }, { key: 'weather' },
+      { key: 'setup' }, { key: 'difficulty' }, { key: 'grid' }, { key: 'weather' }, { key: 'timeOfDay' },
       { label: 'Driving aids', page: 'aids', hint: 'ABS, traction and stability control, steering help, gearbox.' },
       { label: 'Settings', page: 'settings', hint: 'Camera, graphics, sound, units and HUD.' },
       { label: 'Controls', page: 'controls', cls: 'only-narrow', hint: 'Keyboard and gamepad layout.' },
@@ -33580,10 +33597,10 @@ window.addEventListener('unhandledrejection', (e) => showError(String((e.reason 
 
 const nextTick = () => new Promise((r) => setTimeout(r, 0));
 
-// Sun position from a compressed evening: t = 0 golden hour .. 1 deep blue hour.
+// Sun position from a compressed evening: t = -1 mid-afternoon .. 0 golden hour .. 1 deep blue hour.
 app.setEvening = (t) => {
-  const el = (11 - 17.5 * t) * DEG;                           // +11 deg down to -6.5 deg
-  const az = (203 + 14 * t) * DEG;                            // swings from west-north-west further north; 0 = east, 90 = south
+  const el = (t < 0 ? 11 - 22 * t : 11 - 17.5 * t) * DEG;     // +33 deg (afternoon) .. +11 deg (golden hour) .. -6.5 deg
+  const az = (t < 0 ? 203 + 28 * t : 203 + 14 * t) * DEG;     // from west-south-west round past west to north-west; 0 = east, 90 = south
   app.evening = t;
   if (app.renderer) {
     v3.set(app.renderer.sunDir, Math.cos(el) * Math.cos(az), Math.sin(el), Math.cos(el) * Math.sin(az));
@@ -33826,7 +33843,7 @@ const ASSIST_KEYS = new Set([...AID_KEYS, 'autoGears', 'autoBoost']);
 function startRace(o) {
   const g = app.game, ui = app.ui, def = app.world.def;
   app.lastOptions = o;
-  g.start({ car: o.car || ui.settings.car, playerSlot: o.playerSlot, difficulty: o.difficulty, assists: o.assists, setup: o.setup, laps: def.laps, grip: (WEATHER[o.weather] || WEATHER.clear).grip });
+  g.start({ car: o.car || ui.settings.car, playerSlot: o.playerSlot, difficulty: o.difficulty, assists: o.assists, setup: o.setup, laps: def.laps, grip: (WEATHER[o.weather] || WEATHER.clear).grip, timeOfDay: o.timeOfDay || ui.settings.timeOfDay });
   applyWeather();
   app.input.shaper.level = steerLevel(o.assists || {});
   g.camera.mode = Math.max(0, CAMERA_MODES.indexOf(ui.settings.camera));

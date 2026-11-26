@@ -24048,7 +24048,33 @@ ${WGSL_SSR_U}
 @group(0) @binding(5) var lin: sampler;
 @group(0) @binding(6) var outTex: texture_storage_2d<rgba16float, write>;
 @group(0) @binding(7) var velPrevTex: texture_2d<f32>;    // the last resolved frame's motion vectors
+@group(0) @binding(8) var gNormal: texture_2d<f32>;       // octahedral normal (xy) and roughness (z)
+@group(0) @binding(9) var gMaterial: texture_2d<f32>;     // shading model (r), clear coat (g)
 ${WGSL_TEMPORAL}
+// Roughness as the rays saw it: clear-coated surfaces (paint, glass) reflect through their smooth lacquer.
+fn rayRough(p: vec2i) -> f32 {
+  let m = textureLoad(gMaterial, p, 0);
+  if (i32(m.r * 255.0) == ${MODEL.CLEARCOAT} && m.g > 0.3) { return 0.045; }
+  return textureLoad(gNormal, p, 0).z;
+}
+// This frame's rays averaged over a 9 x 9 footprint (every other pixel), from the same kind of surface only: similar
+// roughness and facing (a car's clear coat beside the road keeps its sharp reflections to itself).
+fn wideAvg(q: vec2i, od: vec2i, sc: i32) -> vec4f {
+  let full = vec2i(view.size.xy) - 1;
+  let p0 = min(q * sc, full);
+  let n0 = octDecode(textureLoad(gNormal, p0, 0).xy);
+  let r0 = rayRough(p0);
+  var s = vec4f(0.0); var ws = 0.0;
+  for (var y = -2; y <= 2; y++) { for (var x = -2; x <= 2; x++) {
+    let k = clamp(q + vec2i(x, y) * 2, vec2i(0), od - 1);
+    let pk = min(k * sc, full);
+    let w = step(abs(rayRough(pk) - r0), 0.15) * step(0.85, dot(octDecode(textureLoad(gNormal, pk, 0).xy), n0));
+    var c = textureLoad(cur, k, 0);
+    c.a -= 2.0 * step(1.5, c.a);
+    s += c * w; ws += w;
+  } }
+  return s / max(ws, 1.0);
+}
 @compute @workgroup_size(8, 8) fn resolve(@builtin(global_invocation_id) id: vec3u) {
   let od = vec2i(textureDimensions(outTex));
   if (i32(id.x) >= od.x || i32(id.y) >= od.y) { return; }
@@ -24065,7 +24091,13 @@ ${WGSL_TEMPORAL}
   } }
   let mean = m1 / 9.0;
   let sig = sqrt(max(m2 / 9.0 - mean * mean, vec4f(0.0)));
-  let curc = c0 / wsum;                    // a small spatial filter on this frame's rays
+  var curc = c0 / wsum;                    // a small spatial filter on this frame's rays
+  // rough surfaces (rubbered asphalt) scatter their single rays widely: there the wide average is this frame's value
+  let sc = i32(su.p1.w);
+  let rough = rayRough(min(q * sc, vec2i(view.size.xy) - 1));
+  let wideK = smoothstep(0.25, 0.42, rough);
+  var wide = curc;
+  if (wideK > 0.01) { wide = wideAvg(q, od, sc); curc = mix(curc, wide, wideK); }
   var outc = curc;
   let rp = reprojectPixel(q, od, i32(su.p1.w));
   if (su.p1.y < 0.5 && rp.valid) {
@@ -24087,8 +24119,17 @@ ${WGSL_TEMPORAL}
     // the history at the surface's old place holds something else (a car's reflection left behind on the road)
     let rej = max(max(dynN, hDyn), occ);
     a = max(a, rej * 0.85);
-    // what has no history to settle on takes the wider average of this frame's rays (single rays flicker)
-    outc = mix(h, mix(curc, mean, 0.6 * rej), a);
+    // what has no history to settle on starts from the average of this frame's rays over a wide footprint (9 x 9,
+    // every other pixel): single rays from a rough lobe scatter, and from them alone the history would need a dozen
+    // frames to settle, which shows as a bright speckled trail on the road behind every car. (Not where a moving car
+    // is reflected now: on a wet track that reflection is sharp.)
+    let fresh = max(occ, hDyn * (1.0 - dynN));
+    var start = mix(curc, mean, 0.6 * rej * (1.0 - wideK));
+    if (fresh > 0.01) {
+      if (wideK <= 0.01) { wide = wideAvg(q, od, sc); }
+      start = mix(start, wide, fresh);
+    }
+    outc = mix(h, start, a);
   }
   outc = min(max(outc, vec4f(0.0)), vec4f(6.0e4));
   outc.a = min(outc.a, 1.0) + 2.0 * dynN;
@@ -24137,7 +24178,7 @@ class SSR {
     for (let m = 1; m < levels; m++) this.gDown.push(bindGroup(this.pDown, 0, [mipView(m - 1), mipView(m)]));
     const lin = sampler('linear'), hizAll = this.hiz.createView();
     this.gTrace = histViews.map((hv, i) => bindGroup(this.pTrace, 0, [viewUbo, this.ubo, hizAll, normalView, materialView, hv, lin, this.trace, velView, ...(this.prevVel ? [velHistViews[i]] : [])]));
-    this.gTemporal = velHistViews.map((vh) => bindGroup(this.pTemporal, 0, [viewUbo, this.ubo, this.trace, this.hist, velView, lin, this.out, vh]));
+    this.gTemporal = velHistViews.map((vh) => bindGroup(this.pTemporal, 0, [viewUbo, this.ubo, this.trace, this.hist, velView, lin, this.out, vh, normalView, materialView]));
     this.cleared = false;
   }
   // Half or full resolution; the caller re-binds whatever samples this.view afterwards.

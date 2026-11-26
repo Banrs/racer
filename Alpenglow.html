@@ -16536,40 +16536,31 @@ fn rainRings(p: vec2f, px: f32) -> vec2f {
     let a2 = lay(${MAT.ASPHALT}, rq * p.xz / 1.13 + vec2f(0.37, 0.61), rq * gx / 1.13, rq * gy / 1.13);
     let fine = nz2(p.xz / 2.7, gx / 2.7, gy / 2.7);
     var L = layMix(a1, a2, smoothstep(0.44, 0.56, nz2(p.xz / 5.3 + vec2f(0.21, 0.4), gx / 5.3, gy / 5.3).r));
-    // paving lanes and staggered sections, each laid at a different time
-    let ld = (d + 10.5) / 4.2; let lane = floor(ld);
-    let ls = s / 173.0 + lane * 0.37; let sect = floor(ls);
-    let tone = hash21(vec2f(lane * 7.0 + 3.0, sect * 3.0 + 1.0));
-    let age = hash21(vec2f(sect + 5.0, 17.0 + lane * 3.0));
+    // one modern, recently laid surface: no lane joints, saw cuts, cracks or patched sections, only a faint
+    // large-scale variation in tone, and a little more weathering here and there
     let mLong = nz2(vec2f(s / 260.0, d / 37.0), vec2f(dux.x / 260.0, dux.y / 37.0), vec2f(duy.x / 260.0, duy.y / 37.0));
     let mMid = nz2(p.xz / 19.0, gx / 19.0, gy / 19.0);
-    var alb = L.c * mix(0.90, 1.10, tone) * (0.90 + 0.20 * mLong.r) * (0.94 + 0.12 * mMid.r);
-    // older lanes: the bitumen film has worn off the stone and the surface has weathered a little paler and warmer
-    alb = mix(alb, (vec3f(luma(alb)) * 1.22 + vec3f(0.006, 0.005, 0.003)), smoothstep(0.35, 1.0, age) * 0.55);
+    var alb = L.c * (0.93 + 0.14 * mLong.r) * (0.96 + 0.08 * mMid.r);
+    let age = smoothstep(0.45, 0.85, mLong.g) * 0.5;
+    alb = mix(alb, (vec3f(luma(alb)) * 1.22 + vec3f(0.006, 0.005, 0.003)), age * 0.35);
     var rough = L.r + age * 0.05;
     var flatten = 0.0;
-    // joints: a poured sealing band along the lane joints (its edge wanders, it thins and breaks), a saw cut across
-    let jd = (fract(ld + 0.5) - 0.5) * 4.2;
-    let js = (0.5 - abs(fract(ls) - 0.5)) * 173.0;
-    let jn = nz2(vec2f(s / 9.0, lane * 0.31), vec2f(dux.x / 9.0, 0.0), vec2f(duy.x / 9.0, 0.0));
-    let jw = 0.012 + 0.03 * smoothstep(0.3, 0.75, jn.r);
-    let seal = cov(jd + (jn.a - 0.5) * 0.03, -jw, jw, wD) * smoothstep(0.22, 0.4, jn.g + age * 0.3);
-    let joint = max(seal, cov(js, -0.008, 0.008, wS));
-    alb = mix(alb, vec3f(0.02, 0.02, 0.021), joint * 0.88); rough = mix(rough, 0.64, joint * 0.85); flatten = max(flatten, joint * 0.8);
-    // a few sealed cracks, only on the oldest sections and only in patches
-    let cn = nz2(p.xz / 13.0 + vec2f(sect * 0.171, lane * 0.37), gx / 13.0, gy / 13.0);
-    let crack = cov(cn.r - 0.5, -0.004, 0.004, px * 0.3) * smoothstep(0.8, 0.93, age) * smoothstep(0.55, 0.7, mMid.a);
-    alb = mix(alb, vec3f(0.02, 0.02, 0.021), crack * 0.85); rough = mix(rough, 0.52, crack * 0.8); flatten = max(flatten, crack);
-    // (no rubbered band down the racing line: it read as a dark stripe painted along the road)
+    // rubber laid on the racing line (t0.y, from the race's line once one is built): a faint darker, slightly
+    // smoother core where every car runs and a wide skirt, broken into long streaks; it fills the texture of the
+    // stone a little. Kept subtle: from the cockpit it should read as wear, not as a stripe painted down the road.
     let lo = d - t0.y;
+    let streak = nz2(vec2f(s / 95.0, d / 2.3), vec2f(dux.x / 95.0, dux.y / 2.3), vec2f(duy.x / 95.0, duy.y / 2.3));
+    let streak2 = nz2(vec2f(s / 31.0, d / 0.9), vec2f(dux.x / 31.0, dux.y / 0.9), vec2f(duy.x / 31.0, duy.y / 0.9));
     let core = exp(-sq(lo / 1.05)); let skirt = exp(-sq(lo / 2.4));
     let load = 0.22 + 0.78 * t0.z;
+    let rub = sat((core * 0.75 + skirt * 0.4) * load * (0.5 + 0.75 * streak.a + 0.3 * (streak2.r - 0.5)));
+    alb = mix(alb, vec3f(0.03, 0.03, 0.032), rub * 0.28); rough = mix(rough, 0.52, rub * 0.35); flatten = max(flatten, rub * 0.3);
     // braking and wheelspin streaks: pairs of thin dark lines
     let sk = nz2(vec2f(s / 170.0, d * 0.9), vec2f(dux.x / 170.0, dux.y * 0.9), vec2f(duy.x / 170.0, duy.y * 0.9));
     let skid = t3.w * smoothstep(0.62, 0.74, sk.g) * smoothstep(0.35, 0.6, sk.r) * skirt;
     alb = mix(alb, vec3f(0.022), skid * 0.6); rough = mix(rough, 0.5, skid * 0.5);
     // dust and marbles toward the edges
-    let dust = smoothstep(-1.1, -0.1, e) * (0.3 + 0.7 * fine.r);
+    let dust = smoothstep(-1.1, -0.1, e) * (0.3 + 0.7 * fine.r) * (1.0 - rub);
     alb = mix(alb, vec3f(0.115, 0.104, 0.086), dust * 0.3); rough = mix(rough, 0.93, dust * 0.6);
     // ---- paint
     var paint = select(cov(e, -0.34, -0.16, wD), 0.0, surveyed);
@@ -16609,7 +16600,7 @@ fn rainRings(p: vec2f, px: f32) -> vec2f {
         alb = mix(alb, vec3f(0.024), sat(lm) * 0.7); rough = mix(rough, 0.46, sat(lm) * 0.6);
       }
     }
-    let wear = smoothstep(0.5, 0.9, L.h * (0.55 + 0.9 * fine.g)) * 0.55;
+    let wear = smoothstep(0.5, 0.9, L.h * (0.55 + 0.9 * fine.g)) * 0.55 + rub * 0.25;
     paint *= 1.0 - sat(wear);
     alb = mix(alb, vec3f(0.70, 0.70, 0.67) * (0.82 + 0.25 * fine.b), paint);
     rough = mix(rough, 0.5, paint); flatten = max(flatten, paint * 0.5);
@@ -34030,6 +34021,13 @@ function frame(dt) {
   resize();
   const g = app.game;
   if (g && g.race) {
+    // the road lays its rubber along the race's racing line (built with the race; once per line)
+    const line = g.race.line, t = g.race.track;
+    if (line && t && t._rubberLine !== line && app.road && app.road.track === t) {
+      t._rubberLine = line;
+      t.lineD = Float32Array.from({ length: t.n }, (_, i) => line.offsetAt(i * t.ds));
+      app.road.updateData();
+    }
     g.camera.aspect = canvas.width / canvas.height;
     g.update(dt);
     if (!app.freeCam) {

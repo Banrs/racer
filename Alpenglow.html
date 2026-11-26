@@ -67,6 +67,8 @@ async function initGPU(canvas) {
     maxStorageBufferBindingSize: Math.min(L.maxStorageBufferBindingSize, 1 << 30),
     maxBufferSize: Math.min(L.maxBufferSize, 1 << 30),
     maxComputeWorkgroupStorageSize: L.maxComputeWorkgroupStorageSize,
+    // the reflection rays read 17 textures (ssr.js builds a reduced shader where only the base 16 are allowed)
+    maxSampledTexturesPerShaderStage: Math.min(L.maxSampledTexturesPerShaderStage, 24),
   };
   const device = await adapter.requestDevice({ requiredFeatures, requiredLimits });
   device.addEventListener('uncapturederror', (e) => report('gpu', e.error && e.error.message ? e.error.message : String(e.error)));
@@ -12159,6 +12161,22 @@ fn reprojectPixel(q: vec2i, od: vec2i, scale: i32) -> Reproj {
   let pq = vec2i(floor(puv * vec2f(od)));
   let valid = all(puv > vec2f(0.0)) && all(puv < vec2f(1.0)) && all(pq >= vec2i(0)) && all(pq < od);
   return Reproj(pq, puv, length(vel * view.size.xy), valid);
+}
+// The view depth the surface at pixel q (view depth z now) had in the previous frame, for testing a history texel's
+// stored depth. A point standing still moves on screen as the camera alone moves it: then its old depth follows from
+// the previous camera. Anything else (a car) is taken at today's depth: cars move with the chase camera, and the
+// tolerance covers the rest. (A speed-scaled tolerance instead lets the car's history pass for the road beside it.)
+fn prevDepth(q: vec2i, od: vec2i, z: f32, scale: i32) -> f32 {
+  let full = vec2i(view.size.xy);
+  let vel = textureLoad(velTex, min(q * scale, full - 1), 0).xy;
+  let uv = (vec2f(q) + 0.5) / vec2f(od);
+  let ndc = vec2f(uv.x * 2.0 - 1.0, 1.0 - uv.y * 2.0);
+  let dir = view.camRight.xyz * ndc.x * view.misc.x + view.camUp.xyz * ndc.y * view.misc.y + view.camFwd.xyz;
+  let pc = view.prevViewProjNJ * vec4f(view.camPos.xyz + dir * z, 1.0);
+  if (pc.w <= 0.0) { return z; }
+  let pu = vec2f(pc.x / pc.w * 0.5 + 0.5, 0.5 - pc.y / pc.w * 0.5);
+  let still = length((uv - pu - vel) * view.size.xy) < 1.5 + 0.1 * length(vel * view.size.xy);
+  return select(z, pc.w, still);
 }`;
 
 // ---- shared pass helpers ----
@@ -21050,7 +21068,8 @@ fn ssrAt(fragPos: vec2f, z: f32, rough: f32) -> vec4f {
   var sum = vec4f(0.0); var wsum = 0.0;
   for (var j = -r; j <= 1 + r; j++) { for (var i = -r; i <= 1 + r; i++) {
     let q = clamp(i0 + vec2i(i, j), vec2i(0), dim);
-    let t = textureLoad(ssrTex, q, 0);
+    var t = textureLoad(ssrTex, q, 0);
+    t.a -= 2.0 * step(1.5, t.a);                 // alpha + 2 flags a reflection of something moving (ssr.js)
     let dq = textureLoad(gDepth, min(q * rs, full), 0);
     let zq = view.camRight.w / max(dq, 1e-7);
     let dx = abs(f32(i) - w.x); let dy = abs(f32(j) - w.y);
@@ -22292,9 +22311,10 @@ ${WGSL_TEMPORAL}
     let rp = reprojectPixel(q, od, 2);
     if (rp.valid) {
       let h = textureLoad(hist, rp.pq, 0);
-      // the history belongs to the same surface when its depth agrees (allowing for the camera's own travel)
-      if (abs(h.g - z) < z * (0.04 + 0.01 * rp.speed)) {
-        let hv = clamp(h.r, mn - 0.12, mx + 0.12);
+      // the history belongs to the same surface when its depth agrees with where that surface was last frame
+      let pz = prevDepth(q, od, z, 2);
+      if (abs(h.g - pz) < pz * 0.035) {
+        let hv = clamp(h.r, mn - 0.06, mx + 0.06);
         let a = mix(aoU.w, 0.35, sat(rp.speed / 30.0));
         v = mix(hv, v, a);
         b = normalize(mix(octDecode(h.ba), b, a));
@@ -22341,9 +22361,10 @@ return { SSAO };
 __m["world/carslot.js"] = (() => {
 // CAR SLOT — where the real car model plugs in.
 //
-// Every car in the field is drawn from ONE CarModel. Until the real model is ready, the simple stand-in built by
-// buildStandInCar() fills the slot. To swap it: produce a CarModel from your geometry and call setCarModel(model)
-// before the game boots (main.js calls getCarModel() once), or replace buildStandInCar().
+// Each car is drawn from a CarModel picked from the catalog (setCarModels: the imported models of world/carassets.js,
+// when the build has them, then the prototype). Until the real model is ready, the simple stand-in built by
+// buildStandInCar() is the prototype. To swap it: produce a CarModel from your geometry and call setCarModel(model)
+// before the game boots (it then takes the prototype's place, see prototypeCar()), or replace buildStandInCar().
 //
 // CarModel — lengths in metres, MODEL frame: origin at the midpoint of the wheelbase, on the ground at static ride
 // height; +X right, +Y up, -Z forward (the same frame the physics uses, see src/sim/params.js):
@@ -22427,9 +22448,11 @@ const ZONE = {
   TYRE: 6,
   RIM: 7,         // wheel face: spokes are drawn procedurally between radius 0.07 and 0.21 m, brake glow shows through
   METAL: 8,       // dark anodised metal
-  DISPLAY: 9,     // steering-wheel screen: shows the live display image inside anchors.wheelDisplay, dim elsewhere
-  SHIFTLED: 10,   // shift lights: a strip that fills left to right with rpm (green, red, blue), flashing at the limiter
+  DISC: 9,        // 3D carbon-ceramic brake rotor behind real wheel spokes (glows incandescent orange under braking)
+  ALLOY: 10,      // real 3D forged alloy wheel rim & spokes
   TRIM: 12,       // matte black interior trim (dash, grips)
+  DISPLAY: 13,    // steering-wheel screen: shows the live display image inside anchors.wheelDisplay, dim elsewhere
+  SHIFTLED: 14,   // shift lights: a strip that fills left to right with rpm (green, red, blue), flashing at the limiter
 };
 
 const TAU = Math.PI * 2;
@@ -22724,10 +22747,21 @@ function buildStandInCar() {
 }
 
 let current = null;
+let catalog = null;
 function setCarModel(model) { current = model; }
 function getCarModel() { return current || (current = buildStandInCar()); }
+// The stand-in as a selectable car (the only model with a cockpit, a steering-wheel display and shift lights so far).
+const PROTOTYPE = { id: 'prototype', name: 'Alpenglow Prototype', shortName: 'Prototype', primary: '#d8d2c4', accent: '#ff8a5b', pattern: 1 };
+// A model installed with setCarModel() before boot takes the prototype's place (keeping its own name and colours).
+function prototypeCar() {
+  const m = current || buildStandInCar();
+  for (const k in PROTOTYPE) if (k === 'id' || m[k] === undefined) m[k] = PROTOTYPE[k];
+  return m;
+}
+function setCarModels(models) { catalog = models && models.length ? models : null; if (catalog) current = catalog[0]; }
+function getCarModels() { return catalog || [getCarModel()]; }
 
-return { AERO_CHANNELS, RIG_CHANNELS, ZONE, buildStandInCar, setCarModel, getCarModel };
+return { AERO_CHANNELS, RIG_CHANNELS, ZONE, buildStandInCar, setCarModel, getCarModel, PROTOTYPE, prototypeCar, setCarModels, getCarModels };
 })();
 
 /* ==== render/rtscene.js ==== */
@@ -22965,8 +22999,8 @@ return { buildBvh, RtScene, buildCarBlas, WGSL_RT_COMMON, rtTraceWgsl };
 
 /* ==== render/cars.js ==== */
 __m["render/cars.js"] = (() => {
-// Car renderer: the whole field is two instanced draws (bodies, wheels) of the CarModel in the car slot
-// (src/world/carslot.js), plus a soft contact-occlusion decal under each car.
+// Car renderer: the field is drawn as instanced draws (bodies, wheels) per CarModel and level of detail (models live in
+// the car slot, src/world/carslot.js), plus a soft contact-occlusion decal under each car.
 const { gpu, shader, renderPipeline, buffer, texture, sampler, bindGroup } = __m["gpu/device.js"];
 const { WGSL_VIEW, WGSL_COMMON, WGSL_GBUFFER, WGSL_FRAME_BINDINGS, frameBindGroupLayout, gbufferTargets, DEPTH_MAIN, depthShadow, shadowPrimitive, VERTEX_LAYOUT, MODEL, GBUFFER_FORMATS, DEPTH_FORMAT } = __m["render/common.js"];
 const { MeshBuilder } = __m["render/mesh.js"];
@@ -22975,7 +23009,10 @@ const { sphereInFrustum, clamp, saturate } = __m["core/math.js"];
 const { buildCarBlas } = __m["render/rtscene.js"];
 
 const IF = 48;                 // floats per instance: 3x4 world rows, 3x4 previous rows, two parameter vectors, aero channels, three rig vectors
-const DISPLAY_SIZE = [512, 304];   // the steering wheel's screen (ui/onboard.js draws it, updateDisplay() uploads it)
+const DISPLAY_SIZE = [512, 304];
+// Car level of detail: models above LOD_MIN_TRIS body triangles get a coarse copy, drawn when the car's bounding
+// radius covers fewer than LOD_PX pixels (LOD_PX_SHADOW for its shadow).
+const LOD_MIN_TRIS = 16000, LOD_PX = 110, LOD_PX_SHADOW = 260;   // the steering wheel's screen (ui/onboard.js draws it, updateDisplay() uploads it)
 
 // Rigged parts (CarModel.articulations, see carslot.js): each is a rotation of the vertices tagged with its part id about
 // a pivot and axis by mix(angle[0], angle[1], channel), applied in the vertex shader. Generated per model, so a model with
@@ -23032,6 +23069,7 @@ fn livery(lp: vec3f, pat: i32) -> f32 {
   if (pat == 2) { return 1.0 - smoothstep(0.17, 0.19, abs(lp.x)); }                                    // centre stripe
   if (pat == 3) { return max(sill, smoothstep(1.2, 1.28, lp.z)); }                                     // accent tail
   if (pat == 4) { return smoothstep(0.0, 0.03, abs(lp.x) - 0.62) * smoothstep(0.3, 0.33, lp.y); }      // accent pods
+  if (pat == 5) { return 0.0; }                                                                         // clean factory paint
   return sill;
 }`;
 
@@ -23105,13 +23143,13 @@ ${model.interiorCut ? `  if (interior && zone == ${ZONE.GLASS}) { discard; }    
   } else if (zone == ${ZONE.GLASS}) {
     s.albedo = vec3f(0.005, 0.007, 0.009); s.roughness = 0.04; s.model = ${MODEL.CLEARCOAT}.0; s.param = 1.0;
   } else if (zone == ${ZONE.HEADLIGHT}) {
-    // LED matrix behind a lens
-    let cell = step(0.25, fract(lp.x * 38.0)) * step(0.3, fract(lp.z * 30.0 + lp.y * 30.0));
-    s.albedo = vec3f(0.86, 0.93, 1.0); s.roughness = 0.15;
-    s.emissive = mix(900.0, 60000.0, lights * lights) * (0.35 + 0.65 * cell);
+    // Endurance LED matrix behind a clear lens
+    let cell = step(0.22, fract(lp.x * 38.0)) * step(0.26, fract(lp.z * 30.0 + lp.y * 30.0));
+    s.albedo = vec3f(0.9, 0.95, 1.0); s.roughness = 0.12;
+    s.emissive = mix(1500.0, 65000.0, lights * lights) * (0.45 + 0.55 * cell);
   } else if (zone == ${ZONE.TAILLIGHT}) {
-    s.albedo = vec3f(1.0, 0.03, 0.015); s.roughness = 0.3;
-    s.emissive = mix(mix(90.0, 1400.0, lights), 26000.0, in.c0.w);
+    s.albedo = vec3f(1.0, 0.03, 0.015); s.roughness = 0.25;
+    s.emissive = mix(mix(200.0, 2200.0, lights), 32000.0, in.c0.w);
   } else if (zone == ${ZONE.DISPLAY}) {
     // steering-wheel screen: the live image inside its rectangle, a dark bezel around it. It lights itself to a
     // steady level on screen (an auto-brightness panel), whatever the hour.
@@ -23138,7 +23176,7 @@ ${model.interiorCut ? `  if (interior && zone == ${ZONE.GLASS}) { discard; }    
     s.albedo = vec3f(0.02); s.roughness = 0.85;
   } else if (zone == ${ZONE.TYRE}) {
     let r = length(lp.yz);
-    let tread = smoothstep(0.33, 0.345, r);
+    let tread = smoothstep(0.325, 0.345, r);
     s.albedo = vec3f(0.017) + vec3f(0.01) * tread; s.roughness = mix(0.72, 0.9, tread);
   } else if (zone == ${ZONE.RIM}) {
     let r = length(lp.yz);
@@ -23154,6 +23192,13 @@ ${model.interiorCut ? `  if (interior && zone == ${ZONE.GLASS}) { discard; }    
       s.emissive = glow * glow * 5200.0 * (1.0 - sp);
       s.ao *= mix(0.45, 1.0, sp);
     }
+  } else if (zone == ${ZONE.DISC}) {
+    let glow = in.c0.w;
+    s.albedo = mix(vec3f(0.04, 0.04, 0.045), vec3f(1.0, 0.22, 0.025), sat(glow * 1.6));
+    s.metallic = mix(0.45, 0.05, sat(glow * 1.4)); s.roughness = mix(0.52, 0.72, sat(glow));
+    s.emissive = glow * glow * 6800.0;
+  } else if (zone == ${ZONE.ALLOY}) {
+    s.albedo = vec3f(0.34, 0.34, 0.36); s.metallic = 0.94; s.roughness = 0.28;
   } else {
     s.albedo = vec3f(0.045); s.metallic = 0.9; s.roughness = 0.5;
   }
@@ -23184,6 +23229,45 @@ struct DOut { @builtin(position) pos: vec4f, @location(0) lp: vec2f }
   return vec4f(1.0, 1.0, 1.0 - 0.78 * k * k, 1.0);
 }`;
 
+// A coarser copy of a model part for distant cars (and their shadows): vertex clustering on a grid of `cell` metres.
+// Vertices merge only within one zone and one rigged part, so materials and articulations keep their edges; triangles
+// that collapse are dropped. Normals and occlusion are averaged per cluster.
+function decimate(part, cell) {
+  const P = part.positions, N = part.normals, Z = part.zones, A = part.ao, R = part.parts, n = Z.length;
+  const map = new Map(), remap = new Int32Array(n);
+  const acc = [];                                   // per cluster: x, y, z, nx, ny, nz, ao, count, zone, part
+  const inv = 1 / cell;
+  for (let i = 0; i < n; i++) {
+    const x = P[i * 3], y = P[i * 3 + 1], z = P[i * 3 + 2];
+    const ix = Math.floor(x * inv) & 255, iy = Math.floor(y * inv) & 255, iz = Math.floor(z * inv) & 255;
+    const key = (((ix * 256 + iy) * 256 + iz) * 32 + (Z[i] & 31)) * 16 + ((R ? R[i] : 0) & 15);
+    let c = map.get(key);
+    if (c === undefined) { c = acc.length / 10; map.set(key, c); acc.push(0, 0, 0, 0, 0, 0, 0, 0, Z[i], R ? R[i] : 0); }
+    const o = c * 10;
+    acc[o] += x; acc[o + 1] += y; acc[o + 2] += z;
+    acc[o + 3] += N[i * 3]; acc[o + 4] += N[i * 3 + 1]; acc[o + 5] += N[i * 3 + 2];
+    acc[o + 6] += A ? A[i] : 1; acc[o + 7]++;
+    remap[i] = c;
+  }
+  const m = acc.length / 10;
+  const out = { positions: new Float32Array(m * 3), normals: new Float32Array(m * 3), zones: new Uint8Array(m), ao: new Float32Array(m) };
+  if (R) out.parts = new Uint8Array(m);
+  for (let c = 0; c < m; c++) {
+    const o = c * 10, k = 1 / acc[o + 7], l = Math.hypot(acc[o + 3], acc[o + 4], acc[o + 5]) || 1;
+    out.positions[c * 3] = acc[o] * k; out.positions[c * 3 + 1] = acc[o + 1] * k; out.positions[c * 3 + 2] = acc[o + 2] * k;
+    out.normals[c * 3] = acc[o + 3] / l; out.normals[c * 3 + 1] = acc[o + 4] / l; out.normals[c * 3 + 2] = acc[o + 5] / l;
+    out.ao[c] = acc[o + 6] * k; out.zones[c] = acc[o + 8];
+    if (R) out.parts[c] = acc[o + 9];
+  }
+  const I = part.indices, idx = [];
+  for (let t = 0; t < I.length; t += 3) {
+    const a = remap[I[t]], b = remap[I[t + 1]], c = remap[I[t + 2]];
+    if (a !== b && b !== c && a !== c) idx.push(a, b, c);
+  }
+  out.indices = new Uint32Array(idx);
+  return out;
+}
+
 function toMesh(part, label) {
   const mb = new MeshBuilder(part.zones.length + 16, part.indices.length + 16);
   const p = part.positions, n = part.normals;
@@ -23195,8 +23279,11 @@ function toMesh(part, label) {
 }
 
 class Cars {
-  constructor(model, count) {
-    this.model = model; this.count = count;
+  // models: one CarModel or a list of them (each car picks one with setModel; all share the instance buffers)
+  constructor(models, count) {
+    this.models = Array.isArray(models) ? models : [models];
+    this.model = this.models[0]; this.count = count;
+    this.modelIndex = new Uint8Array(count);
     this.body = new Float32Array(count * IF);
     this.wheels = new Float32Array(count * 4 * IF);
     this.wheelSpin = new Float32Array(count * 4);
@@ -23208,13 +23295,9 @@ class Cars {
 
   async init() {
     const d = gpu.device;
-    this.bodyMesh = toMesh(this.model.body, 'car-body');
-    this.wheelMesh = toMesh(this.model.wheel, 'car-wheel');
     const usage = GPUBufferUsage.VERTEX | GPUBufferUsage.COPY_DST | GPUBufferUsage.STORAGE;      // the reflection tracer reads the poses
-    this.blas = buildCarBlas(this.model.body);
     this.bodyBuf = buffer('car-instances', this.body.byteLength, usage);
     this.wheelBuf = buffer('wheel-instances', this.wheels.byteLength, usage);
-    const module = shader('cars', CAR_WGSL(this.model));
     const layout = d.createPipelineLayout({ bindGroupLayouts: [frameBindGroupLayout()] });
     // the G-buffer pass also reads the steering wheel's display image (group 1)
     const displayLayout = d.createBindGroupLayout({ label: 'car-display', entries: [
@@ -23232,25 +23315,52 @@ class Cars {
     const decalTargets = GBUFFER_FORMATS.map((format, i) => (i === 2
       ? { format, writeMask: GPUColorWrite.BLUE, blend: { color: { srcFactor: 'zero', dstFactor: 'src' }, alpha: { srcFactor: 'zero', dstFactor: 'one' } } }
       : { format, writeMask: 0 }));
-    [this.pipeG, this.pipeS, this.pipeD] = await Promise.all([
-      renderPipeline({
-        label: 'cars-gbuffer', layout: layoutG, vertex: { module, entryPoint: 'vs', buffers },
-        fragment: { module, entryPoint: 'fs_gbuffer', targets: gbufferTargets() },
-        primitive: { topology: 'triangle-list', cullMode: 'none' }, depthStencil: DEPTH_MAIN,
-      }),
-      renderPipeline({
-        label: 'cars-shadow', layout, vertex: { module, entryPoint: 'vs_shadow', buffers },
-        fragment: { module, entryPoint: 'fs_shadow', targets: [] },
-        primitive: shadowPrimitive('none'), depthStencil: depthShadow(2, 2.2),
-      }),
-      renderPipeline({
-        label: 'cars-decal', layout,
-        vertex: { module, entryPoint: 'vs_decal', buffers: [{ arrayStride: IF * 4, stepMode: 'instance', attributes: [4, 5, 6].map((loc, i) => ({ shaderLocation: loc, offset: i * 16, format: 'float32x4' })) }] },
-        fragment: { module, entryPoint: 'fs_decal', targets: decalTargets },
-        primitive: { topology: 'triangle-list', cullMode: 'none' },
-        depthStencil: { format: DEPTH_FORMAT, depthWriteEnabled: false, depthCompare: 'greater' },
-      }),
-    ]);
+    // one slot per model: its meshes, its ray-tracing BLAS and its pipelines (the shader is generated per model)
+    this.slots = await Promise.all(this.models.map(async (m, idx) => {
+      const tag = m.id || String(idx);
+      const bodyMesh = toMesh(m.body, `car-body-${tag}`);
+      const wheelMesh = toMesh(m.wheel, `car-wheel-${tag}`);
+      // far LOD: a coarse copy of a heavy model; a light model keeps its own mesh
+      const heavy = m.body.indices.length / 3 > LOD_MIN_TRIS;
+      const bodyFar = heavy ? toMesh(decimate(m.body, 0.06), `car-body-far-${tag}`) : bodyMesh;
+      const wheelFar = heavy ? toMesh(decimate(m.wheel, 0.035), `car-wheel-far-${tag}`) : wheelMesh;
+      const blas = buildCarBlas(m.body);
+      const module = shader(`cars-${tag}`, CAR_WGSL(m));
+      const [pipeG, pipeS] = await Promise.all([
+        renderPipeline({
+          label: `cars-gbuffer-${tag}`, layout: layoutG, vertex: { module, entryPoint: 'vs', buffers },
+          fragment: { module, entryPoint: 'fs_gbuffer', targets: gbufferTargets() },
+          primitive: { topology: 'triangle-list', cullMode: 'none' }, depthStencil: DEPTH_MAIN,
+        }),
+        renderPipeline({
+          label: `cars-shadow-${tag}`, layout, vertex: { module, entryPoint: 'vs_shadow', buffers },
+          fragment: { module, entryPoint: 'fs_shadow', targets: [] },
+          primitive: shadowPrimitive('none'), depthStencil: depthShadow(2, 2.2),
+        }),
+      ]);
+      return { model: m, bodyMesh, wheelMesh, blas, pipeG, pipeS, module, lods: [[bodyMesh, wheelMesh], [bodyFar, wheelFar]] };
+    }));
+    const s0 = this.slots[0];
+    this.bodyMesh = s0.bodyMesh; this.wheelMesh = s0.wheelMesh; this.blas = s0.blas;
+    this.pipeG = s0.pipeG; this.pipeS = s0.pipeS;
+    this.pipeD = await renderPipeline({
+      label: 'cars-decal', layout,
+      vertex: { module: s0.module, entryPoint: 'vs_decal', buffers: [{ arrayStride: IF * 4, stepMode: 'instance', attributes: [4, 5, 6].map((loc, i) => ({ shaderLocation: loc, offset: i * 16, format: 'float32x4' })) }] },
+      fragment: { module: s0.module, entryPoint: 'fs_decal', targets: decalTargets },
+      primitive: { topology: 'triangle-list', cullMode: 'none' },
+      depthStencil: { format: DEPTH_FORMAT, depthWriteEnabled: false, depthCompare: 'greater' },
+    });
+  }
+
+  setModel(i, idx) { this.modelIndex[i] = clamp(idx | 0, 0, this.models.length - 1); }
+  // The ray-traced reflections hold one car BLAS: the player's model. Returns true when it changed (rebuild the TLAS).
+  setActiveBlas(idx) {
+    const k = clamp(idx | 0, 0, this.slots ? this.slots.length - 1 : 0);
+    if (!this.slots || !this.slots[k]) return false;
+    const changed = this.blas !== this.slots[k].blas;
+    this.model = this.models[k];
+    this.blas = this.slots[k].blas;
+    return changed;
   }
 
   // primary / accent: linear RGB; pattern: livery id 0..5
@@ -23332,17 +23442,29 @@ class Cars {
     const q = gpu.device.queue;
     q.writeBuffer(this.bodyBuf, 0, this.body);
     q.writeBuffer(this.wheelBuf, 0, this.wheels);
-    // per-view culling: runs of consecutive visible cars (first, count), bounding sphere of 3.2 m around the body origin
+    // level of detail from the car's size on screen in the main view (its 2.6 m bounding radius in pixels); shadows
+    // switch later, since a coarse silhouette shows more in a shadow than on the car itself
+    const lod = this.lod || (this.lod = new Uint8Array(this.count * 2));
+    const px = 2.6 * view.proj[5] * 0.5 * view.height, cx = view.pos[0], cy = view.pos[1], cz = view.pos[2];
+    for (let i = 0; i < this.visible; i++) {
+      const o = i * IF, d = Math.hypot(this.body[o + 3] - cx, this.body[o + 7] - cy, this.body[o + 11] - cz) || 1e-3;
+      const r = px / d;
+      lod[i * 2] = r < LOD_PX ? 1 : 0;
+      lod[i * 2 + 1] = r < LOD_PX_SHADOW ? 1 : 0;
+    }
+    // per-view culling: runs of consecutive visible cars sharing a model and a level of detail (key = model * 2 + lod,
+    // first, count), bounding sphere of 3.2 m around the body origin
     const views = [view, ...renderer.shadows.views];
     if (!this.runs) this.runs = views.map(() => []);
     for (let v = 0; v < views.length; v++) {
-      const V = views[v], runs = this.runs[v], pl = V.planes, pc = V.planeCount;
+      const V = views[v], runs = this.runs[v], pl = V.planes, pc = V.planeCount, sh = v > 0 ? 1 : 0;
       runs.length = 0;
       for (let i = 0; i < this.visible; i++) {
         const o = i * IF;
         if (!sphereInFrustum(pl, pc, this.body[o + 3], this.body[o + 7], this.body[o + 11], 3.2)) continue;
-        if (runs.length && runs[runs.length - 2] + runs[runs.length - 1] === i) runs[runs.length - 1]++;
-        else runs.push(i, 1);
+        const key = this.modelIndex[i] * 2 + lod[i * 2 + sh], L = runs.length;
+        if (L && runs[L - 3] === key && runs[L - 2] + runs[L - 1] === i) runs[L - 1]++;
+        else runs.push(key, i, 1);
       }
     }
   }
@@ -23353,19 +23475,31 @@ class Cars {
     if (kind === 'gbuffer') {
       pass.setPipeline(this.pipeD);
       pass.setVertexBuffer(0, this.bodyBuf);
-      for (let r = 0; r < runs.length; r += 2) pass.draw(6, runs[r + 1], 0, runs[r]);
+      for (let r = 0; r < runs.length; r += 3) pass.draw(6, runs[r + 2], 0, runs[r + 1]);
     }
-    pass.setPipeline(kind === 'shadow' ? this.pipeS : this.pipeG);
-    if (kind !== 'shadow') pass.setBindGroup(1, this.displayGroup);
-    for (const [mesh, buf, mul] of [[this.bodyMesh, this.bodyBuf, 1], [this.wheelMesh, this.wheelBuf, 4]]) {
-      pass.setVertexBuffer(0, mesh.vb); pass.setVertexBuffer(1, buf);
-      pass.setIndexBuffer(mesh.ib, 'uint32');
-      for (let r = 0; r < runs.length; r += 2) pass.drawIndexed(mesh.indexCount, runs[r + 1] * mul, 0, 0, runs[r] * mul);
+    const shadow = kind === 'shadow';
+    for (let mi = 0; mi < this.slots.length; mi++) {
+      const slot = this.slots[mi];
+      let bound = false;
+      for (let l = 0; l < 2; l++) {
+        const key = mi * 2 + l, lm = slot.lods[l];
+        for (let part = 0; part < 2; part++) {
+          const mesh = lm[part], buf = part ? this.wheelBuf : this.bodyBuf, mul = part ? 4 : 1;
+          let set = false;
+          for (let r = 0; r < runs.length; r += 3) {
+            if (runs[r] !== key) continue;
+            if (!bound) { pass.setPipeline(shadow ? slot.pipeS : slot.pipeG); if (!shadow) pass.setBindGroup(1, this.displayGroup); bound = true; }
+            if (!set) { pass.setVertexBuffer(0, mesh.vb); pass.setVertexBuffer(1, buf); pass.setIndexBuffer(mesh.ib, 'uint32'); set = true; }
+            pass.drawIndexed(mesh.indexCount, runs[r + 2] * mul, 0, 0, runs[r + 1] * mul);
+          }
+          if (!set) break;
+        }
+      }
     }
   }
 }
 
-return { WGSL_CAR_LIVERY, DISPLAY_SIZE, Cars };
+return { DISPLAY_SIZE, WGSL_CAR_LIVERY, Cars };
 })();
 
 /* ==== render/ssr.js ==== */
@@ -23434,7 +23568,16 @@ struct SsrU {
   p1: vec4f,     // x = temporal blend, y = reset, z = top Hi-Z level, w = scene pixels per reflection pixel (1 or 2)
 }`;
 
-const TRACE_CS = /* wgsl */`
+// prevVel: test prevColor against its own motion vectors (one more sampled texture than WebGPU's base limit of 16)
+const PREV_SAME = /* wgsl */`
+fn prevSame(puv: vec2f, v: vec2f) -> bool {
+  let ps = vec2i(textureDimensions(velPrevTex));
+  let vp = textureLoad(velPrevTex, clamp(vec2i(puv * vec2f(ps)), vec2i(0), ps - 1), 0).xy;
+  let dv = length((vp - v) * view.size.xy);
+  return dv < 2.0 || dv < 0.5 * max(length(v * view.size.xy), length(vp * view.size.xy));
+}
+`;
+const traceCs = (prevVel) => /* wgsl */`
 ${WGSL_VIEW}
 ${WGSL_COMMON}
 ${WGSL_ATMO}
@@ -23455,6 +23598,7 @@ ${WGSL_SHADOW_U}
 @group(0) @binding(6) var lin: sampler;
 @group(0) @binding(7) var outTex: texture_storage_2d<rgba16float, write>;
 @group(0) @binding(8) var velTex: texture_2d<f32>;
+${prevVel ? '@group(0) @binding(9) var velPrevTex: texture_2d<f32>;    // the motion vectors of prevColor (the TAA writes both)' : ''}
 @group(1) @binding(0) var<uniform> ru: RtU;
 @group(1) @binding(1) var<storage, read> rtNodes: array<vec4f>;
 @group(1) @binding(2) var<storage, read> rtTris: array<vec4f>;
@@ -23490,6 +23634,8 @@ ${WGSL_CAR_LIVERY}
 ${WGSL_RT_COMMON}
 ${rtTraceWgsl('traceVenue', 'rtNodes', 'rtTris')}
 ${rtTraceWgsl('traceCarBody', 'carNodes', 'carTris')}
+// set by traceWorld when its ray ends on a car: something that moves under the reflecting surface
+var<private> worldDyn = false;
 
 // GGX visible-normal sample around the +Z axis (Heitz 2018), returned in tangent space
 fn sampleVNDF(Ve: vec3f, a: f32, u: vec2f) -> vec3f {
@@ -23643,6 +23789,10 @@ fn skyAt(dir: vec3f) -> vec3f {
   let c = textureSampleLevel(domeTex, rep, domeUV(d), 0.0);
   return s * c.a + c.rgb;
 }
+// Whether the last resolved frame showed the same surface at puv: its motion there then matches the motion v now.
+// (A barrier a car has just uncovered is visible this frame, but prevColor still holds the car at that spot, and a
+// reflection that reads it trails the car's image along the road behind it.)
+${prevVel ? PREV_SAME : 'fn prevSame(puv: vec2f, v: vec2f) -> bool { return true; }'}
 // A world point as the screen already shows it: the last resolved frame, if the point is the visible surface there.
 fn seen(hp: vec3f) -> vec4f {
   let c = view.viewProj * vec4f(hp, 1.0);
@@ -23654,8 +23804,9 @@ fn seen(hp: vec3f) -> vec4f {
   if (d <= 0.0) { return vec4f(0.0); }
   let zs = view.camRight.w / d;
   if (abs(zs - c.w) > 0.06 + c.w * 0.012) { return vec4f(0.0); }
-  let puv = uv - textureLoad(velTex, pix, 0).xy;
-  if (any(puv < vec2f(0.0)) || any(puv > vec2f(1.0))) { return vec4f(0.0); }
+  let v = textureLoad(velTex, pix, 0).xy;
+  let puv = uv - v;
+  if (any(puv < vec2f(0.0)) || any(puv > vec2f(1.0)) || !prevSame(puv, v)) { return vec4f(0.0); }
   return vec4f(textureSampleLevel(prevColor, lin, puv, 0.0).rgb, 1.0);
 }
 // Sun reaching a point: one comparison tap in the finest cascade that holds it, the terrain horizon beyond them.
@@ -23714,6 +23865,7 @@ fn traceWorld(ro: vec3f, rd: vec3f) -> vec3f {
     return mix(skyAt(vec3f(rd.x, 0.0, rd.z)), land, exp(-tf * 0.00011));
   }
   let hp = ro + rd * tMax;
+  worldDyn = kind == 2;
   let s = seen(hp);
   if (s.a > 0.5) { return s.rgb; }
   if (kind == 1) {
@@ -23743,7 +23895,8 @@ fn traceWorld(ro: vec3f, rd: vec3f) -> vec3f {
       else if (zone == ${ZONE.CARBON}) { ca = vec3f(0.017); cf = 0.04; }
       else if (zone == ${ZONE.HEADLIGHT}) { ca = vec3f(0.5); ce = vec3f(0.86, 0.93, 1.0) * mix(600.0, 40000.0, lamps * lamps); }
       else if (zone == ${ZONE.TAILLIGHT}) { ca = vec3f(0.3, 0.01, 0.005); ce = vec3f(1.0, 0.03, 0.015) * mix(mix(90.0, 1400.0, lamps), 26000.0, ci.c0.w); }
-      else if (zone == ${ZONE.RIM}) { ca = vec3f(0.12); cf = 0.5; }
+      else if (zone == ${ZONE.RIM} || zone == ${ZONE.ALLOY}) { ca = vec3f(0.14); cf = 0.5; }
+      else if (zone == ${ZONE.DISC}) { ca = vec3f(0.04); }
       else { ca = vec3f(0.03); }
     } else if (dot(ch.lp.yz, ch.lp.yz) < 0.055 && abs(ch.lp.x) > ru.head.z * 0.9) { ca = vec3f(0.11); cf = 0.5; }      // wheel face inside the tyre
     var cn = ch.n;
@@ -23833,7 +23986,7 @@ fn traceWorld(ro: vec3f, rd: vec3f) -> vec3f {
     // rough lobes fade out toward the cut-off of the quality tier
     let fadeR = 1.0 - smoothstep(su.p0.y + 0.28 * grazing, maxR, rough);
     // ---- 1. the screen. Segment: as far as 300 m, cut short of the near plane for rays toward the camera
-    var sc = vec3f(0.0); var conf = 0.0;
+    var sc = vec3f(0.0); var conf = 0.0; var hitDyn = false;
     let fz = dot(R, view.camFwd.xyz);
     var len = 300.0;
     if (fz < 0.0) { len = min(len, (zv - view.camRight.w * 2.0) / -fz); }
@@ -23857,9 +24010,13 @@ fn traceWorld(ro: vec3f, rd: vec3f) -> vec3f {
         let edge = min(min(q.x, 1.0 - q.x), min(q.y, 1.0 - q.y));
         conf *= smoothstep(0.0, 0.06, edge);
         // radiance at the hit, from the last resolved frame (followed back along the motion of what was hit)
-        let puv = q.xy - textureLoad(velTex, hp, 0).xy;
-        if (all(puv > vec2f(0.0)) && all(puv < vec2f(1.0)) && conf > 0.0) { sc = textureSampleLevel(prevColor, lin, puv, 0.0).rgb; }
+        let hvel = textureLoad(velTex, hp, 0).xy;
+        let puv = q.xy - hvel;
+        if (all(puv > vec2f(0.0)) && all(puv < vec2f(1.0)) && conf > 0.0 && prevSame(puv, hvel)) { sc = textureSampleLevel(prevColor, lin, puv, 0.0).rgb; }
         else { conf = 0.0; }
+        // what was hit moves across the screen unlike the reflecting surface (a car passing over the road): the
+        // reflection does not follow the surface, so its history must not either
+        hitDyn = conf > 0.25 && length((hvel - textureLoad(velTex, pix, 0).xy) * view.size.xy) > 1.5;
       }
     }
     // ---- 2. the world, for the share the screen could not answer
@@ -23873,6 +24030,8 @@ fn traceWorld(ro: vec3f, rd: vec3f) -> vec3f {
     let l = luma(c) * view.sunColor.w;
     c *= min(1.0, 6.0 / max(l, 1e-6));
     res = vec4f(c, conf + wconf) * fadeR;
+    // alpha + 2 flags a reflection of something moving (decoded by the resolve and the lighting pass)
+    if ((hitDyn || (worldDyn && wconf > 0.25)) && res.a > 0.02) { res.a += 2.0; }
   }
   textureStore(outTex, vec2i(id.xy), finite4(min(res, vec4f(6.0e4)), vec4f(0.0)));
 }`;
@@ -23888,6 +24047,7 @@ ${WGSL_SSR_U}
 @group(0) @binding(4) var velTex: texture_2d<f32>;
 @group(0) @binding(5) var lin: sampler;
 @group(0) @binding(6) var outTex: texture_storage_2d<rgba16float, write>;
+@group(0) @binding(7) var velPrevTex: texture_2d<f32>;    // the last resolved frame's motion vectors
 ${WGSL_TEMPORAL}
 @compute @workgroup_size(8, 8) fn resolve(@builtin(global_invocation_id) id: vec3u) {
   let od = vec2i(textureDimensions(outTex));
@@ -23895,8 +24055,10 @@ ${WGSL_TEMPORAL}
   let q = vec2i(id.xy);
   var m1 = vec4f(0.0); var m2 = vec4f(0.0);
   var c0 = vec4f(0.0); var wsum = 0.0;
+  var dynN = 0.0;
   for (var y = -1; y <= 1; y++) { for (var x = -1; x <= 1; x++) {
-    let c = textureLoad(cur, clamp(q + vec2i(x, y), vec2i(0), od - 1), 0);
+    var c = textureLoad(cur, clamp(q + vec2i(x, y), vec2i(0), od - 1), 0);
+    let fl = step(1.5, c.a); c.a -= 2.0 * fl; dynN = max(dynN, fl);
     m1 += c; m2 += c * c;
     let w = select(0.5, 1.0, x == 0 && y == 0) * select(1.0, 0.5, x != 0 && y != 0);
     c0 += c * w; wsum += w;
@@ -23907,11 +24069,30 @@ ${WGSL_TEMPORAL}
   var outc = curc;
   let rp = reprojectPixel(q, od, i32(su.p1.w));
   if (su.p1.y < 0.5 && rp.valid) {
+    // colour filtered, the moving-reflection flag from the nearest texel (filtering would mix it into the alpha)
     var h = textureSampleLevel(hist, lin, rp.puv, 0.0);
+    let hn = textureLoad(hist, clamp(vec2i(rp.puv * vec2f(od)), vec2i(0), od - 1), 0);
+    let hDyn = step(1.5, hn.a);
+    h.a = select(h.a, hn.a - 2.0, h.a > 1.0 || hDyn > 0.5);
     h = clamp(h, mean - sig * 1.5 - vec4f(0.002), mean + sig * 1.5 + vec4f(0.002));
-    outc = mix(h, curc, mix(su.p1.x, 0.45, sat(rp.speed / 40.0)));
+    var a = mix(su.p1.x, 0.45, sat(rp.speed / 40.0));
+    // disocclusion: last frame showed something moving differently there (the car that covered this bit of road),
+    // and that surface's reflections are no history for this one
+    let v = textureLoad(velTex, min(q * i32(su.p1.w), vec2i(view.size.xy) - 1), 0).xy;
+    let ps = vec2i(textureDimensions(velPrevTex));
+    let vp = textureLoad(velPrevTex, clamp(vec2i(rp.puv * vec2f(ps)), vec2i(0), ps - 1), 0).xy;
+    let dv = length((vp - v) * view.size.xy);
+    let occ = sat((dv - 2.0) / 2.0) * sat((dv / max(max(length(v * view.size.xy), length(vp * view.size.xy)), 1.0) - 0.45) / 0.25);
+    // a reflection of something moving does not travel with the surface: where one shows now or showed last frame,
+    // the history at the surface's old place holds something else (a car's reflection left behind on the road)
+    let rej = max(max(dynN, hDyn), occ);
+    a = max(a, rej * 0.85);
+    // what has no history to settle on takes the wider average of this frame's rays (single rays flicker)
+    outc = mix(h, mix(curc, mean, 0.6 * rej), a);
   }
-  textureStore(outTex, q, finite4(min(max(outc, vec4f(0.0)), vec4f(6.0e4)), vec4f(0.0)));
+  outc = min(max(outc, vec4f(0.0)), vec4f(6.0e4));
+  outc.a = min(outc.a, 1.0) + 2.0 * dynN;
+  textureStore(outTex, q, finite4(outc, vec4f(0.0)));
 }`;
 
 class SSR {
@@ -23924,18 +24105,20 @@ class SSR {
     this.minWeight = 0;         // least specular weight for which a world ray is worth tracing
   }
   async init() {
+    this.prevVel = gpu.device.limits.maxSampledTexturesPerShaderStage >= 17;
     [this.pCopy, this.pDown, this.pTrace, this.pTemporal] = await Promise.all([
       computePassPipeline('hiz-copy', HIZ_COPY_CS, 'copy'),
       computePassPipeline('hiz-down', HIZ_CS, 'down'),
-      computePassPipeline('ssr-trace', TRACE_CS, 'trace'),
+      computePassPipeline('ssr-trace', traceCs(this.prevVel), 'trace'),
       computePassPipeline('ssr-temporal', TEMPORAL_CS, 'resolve'),
     ]);
     this.ubo = uniformBuffer('ssr', 32);
     this.rtUbo = uniformBuffer('ssr-rt', 32);
   }
-  // w, h: scene resolution. histViews: the post chain's two resolved-frame textures (radiance source).
-  resize(w, h, viewUbo, depthView, normalView, materialView, velView, histViews) {
-    this._size = [w, h, viewUbo, depthView, normalView, materialView, velView, histViews];
+  // w, h: scene resolution. histViews: the post chain's two resolved-frame textures (radiance source), velHistViews
+  // their motion vectors.
+  resize(w, h, viewUbo, depthView, normalView, materialView, velView, histViews, velHistViews) {
+    this._size = [w, h, viewUbo, depthView, normalView, materialView, velView, histViews, velHistViews];
     for (const t of this.textures) t.destroy();
     const U = GPUTextureUsage;
     const levels = Math.min(HIZ_LEVELS, 1 + Math.floor(Math.log2(Math.max(w, h))));
@@ -23953,8 +24136,8 @@ class SSR {
     this.gDown = [];
     for (let m = 1; m < levels; m++) this.gDown.push(bindGroup(this.pDown, 0, [mipView(m - 1), mipView(m)]));
     const lin = sampler('linear'), hizAll = this.hiz.createView();
-    this.gTrace = histViews.map((hv) => bindGroup(this.pTrace, 0, [viewUbo, this.ubo, hizAll, normalView, materialView, hv, lin, this.trace, velView]));
-    this.gTemporal = bindGroup(this.pTemporal, 0, [viewUbo, this.ubo, this.trace, this.hist, velView, lin, this.out]);
+    this.gTrace = histViews.map((hv, i) => bindGroup(this.pTrace, 0, [viewUbo, this.ubo, hizAll, normalView, materialView, hv, lin, this.trace, velView, ...(this.prevVel ? [velHistViews[i]] : [])]));
+    this.gTemporal = velHistViews.map((vh) => bindGroup(this.pTemporal, 0, [viewUbo, this.ubo, this.trace, this.hist, velView, lin, this.out, vh]));
     this.cleared = false;
   }
   // Half or full resolution; the caller re-binds whatever samples this.view afterwards.
@@ -23999,7 +24182,7 @@ class SSR {
     c.dispatchWorkgroups(Math.ceil(this.hw / 8), Math.ceil(this.hh / 8));
     c.end();
     c = enc.beginComputePass({ label: 'ssr-resolve' });
-    dispatch2D(c, this.pTemporal, this.gTemporal, this.hw, this.hh);
+    dispatch2D(c, this.pTemporal, this.gTemporal[latest], this.hw, this.hh);
     c.end();
     enc.copyTextureToTexture({ texture: this.out }, { texture: this.hist }, [this.hw, this.hh]);
   }
@@ -24049,6 +24232,7 @@ ${WGSL_SHADOW_U}
 @group(0) @binding(9) var irrSky: texture_cube<f32>;
 @group(0) @binding(10) var heightNear: texture_2d<f32>;
 @group(0) @binding(11) var outTex: texture_storage_2d<rgba16float, write>;
+@group(0) @binding(12) var velPrevTex: texture_2d<f32>;    // prevColor's own motion vectors (the TAA writes both)
 ${WGSL_VIEW_RAY}
 ${WGSL_SHADOW_TAP}
 
@@ -24110,7 +24294,14 @@ fn sunTap(q: vec3f) -> f32 {
           if (ds > 0.0 && abs(zs - c.w) < c.w * 0.12 + 0.4) {
             let pc = view.prevViewProjNJ * vec4f(q, 1.0);
             let pu = ndcToUv(pc.xy / pc.w);
-            if (all(pu > vec2f(0.0)) && all(pu < vec2f(1.0))) {
+            // the ground point stands still: last frame must have shown it moving as it does now, not a car that
+            // covered it then (that car's colour would otherwise linger as bounce light where it has just left)
+            let ps = vec2i(textureDimensions(velPrevTex));
+            let vp = textureLoad(velPrevTex, clamp(vec2i(pu * vec2f(ps)), vec2i(0), ps - 1), 0).xy;
+            let gv = su - pu;
+            let dv = length((vp - gv) * view.size.xy);
+            let same = dv < 2.0 || dv < 0.5 * max(length(gv * view.size.xy), length(vp * view.size.xy));
+            if (all(pu > vec2f(0.0)) && all(pu < vec2f(1.0)) && same) {
               Lg = textureSampleLevel(prevColor, lin, pu, 0.0).rgb;
               // keep lamp glare and sun glints from turning into fireflies
               Lg *= min(1.0, 4.0 / max(luma(Lg) * view.sunColor.w, 1e-6));
@@ -24157,7 +24348,8 @@ ${WGSL_TEMPORAL}
     let rp = reprojectPixel(q, od, 2);
     if (rp.valid) {
       let h = textureLoad(hist, rp.pq, 0);
-      if (h.a > 0.0 && abs(h.a - z) < z * (0.05 + 0.01 * rp.speed)) {
+      let pz = prevDepth(q, od, z, 2);
+      if (h.a > 0.0 && abs(h.a - pz) < pz * 0.04) {
         let mean = m1 / max(cnt, 1.0);
         let sig = sqrt(max(m2 / max(cnt, 1.0) - mean * mean, vec3f(0.0)));
         let hv = clamp(h.rgb, mean - sig * 2.0 - vec3f(1e-3), mean + sig * 2.0 + vec3f(1e-3));
@@ -24177,7 +24369,7 @@ class GI {
     ]);
     this.ubo = uniformBuffer('gi', 32);
   }
-  resize(w, h, viewUbo, depthView, normalView, materialView, velView, histViews) {
+  resize(w, h, viewUbo, depthView, normalView, materialView, velView, histViews, velHistViews) {
     for (const t of this.textures) t.destroy();
     const U = GPUTextureUsage, hw = Math.max(1, w >> 1), hh = Math.max(1, h >> 1);
     const use = U.TEXTURE_BINDING | U.STORAGE_BINDING | U.COPY_SRC | U.COPY_DST | U.RENDER_ATTACHMENT;
@@ -24186,7 +24378,7 @@ class GI {
     this.textures = [this.raw, this.out, this.hist];
     this.view = this.out.createView();
     this.hw = hw; this.hh = hh;
-    this._res = { viewUbo, depthView, normalView, materialView, velView, histViews };
+    this._res = { viewUbo, depthView, normalView, materialView, velView, histViews, velHistViews };
     this.gDenoise = bindGroup(this.pDenoise, 0, [viewUbo, this.ubo, this.raw, this.hist, velView, this.out]);
     this._bindTrace();
     this.cleared = false;
@@ -24199,9 +24391,9 @@ class GI {
   _bindTrace() {
     const R = this._res, W = this._world;
     if (!R || !W) { this.gTrace = null; return; }
-    this.gTrace = R.histViews.map((hv) => bindGroup(this.pTrace, 0, [
+    this.gTrace = R.histViews.map((hv, i) => bindGroup(this.pTrace, 0, [
       R.viewUbo, this.ubo, R.depthView, R.normalView, hv, sampler('linear'),
-      W.shadows.ubo, W.shadows.arrayView, sampler('shadow'), W.irrSkyView, W.terrain.heightNear, this.raw,
+      W.shadows.ubo, W.shadows.arrayView, sampler('shadow'), W.irrSkyView, W.terrain.heightNear, this.raw, R.velHistViews[i],
     ]));
   }
   run(enc, latest, reset) {
@@ -24474,8 +24666,8 @@ class Renderer {
     this.ssao.resize(w, h, this.main.ubo, this.depthView, this.gViews[1], this.gViews[3]);
     this.clouds.resize(w, h, this.main.ubo);
     this.post.resize(w, h, this.main.ubo, this.hdrView, this.gViews[3], this.depthView, outW, outH);
-    this.ssr.resize(w, h, this.main.ubo, this.depthView, this.gViews[1], this.gViews[2], this.gViews[3], this.post.histViews);
-    this.gi.resize(w, h, this.main.ubo, this.depthView, this.gViews[1], this.gViews[2], this.gViews[3], this.post.histViews);
+    this.ssr.resize(w, h, this.main.ubo, this.depthView, this.gViews[1], this.gViews[2], this.gViews[3], this.post.histViews, this.post.velHistViews);
+    this.gi.resize(w, h, this.main.ubo, this.depthView, this.gViews[1], this.gViews[2], this.gViews[3], this.post.histViews, this.post.velHistViews);
     this._bindLighting();
     this.main.first = true;
     this.resetHistory = true;
@@ -25657,6 +25849,15 @@ function buildTrackside(track, sampler, scene) {
 return { buildTrackside };
 })();
 
+/* ==== world/carassets.js ==== */
+__m["world/carassets.js"] = (() => {
+// (left out of this build: placeholder car only)
+const CAR_CATALOG = [];
+async function loadCarModels() { return []; }
+
+return { CAR_CATALOG, loadCarModels };
+})();
+
 /* ==== sim/params.js ==== */
 __m["sim/params.js"] = (() => {
 // Car parameter set: a track-only hybrid hypercar with standard and qualifying slick setups.
@@ -26050,18 +26251,21 @@ __m["sim/aids.js"] = (() => {
 //     sliding car's wheels follow the slide by themselves (the "wheels point where the car goes" self-alignment).
 //  3. Steering as a command (Full): a held key asks for a share of the lateral grip available at this speed on this
 //     surface, as a yaw-rate target (path curvature x speed). A feed-forward kinematic angle plus yaw-rate feedback
-//     (P + slow integral) tracks it, through a fast road-wheel rate limit. Speed sensitivity comes for free: full key is
-//     the grip limit at any speed, a tap is a small share of it.
+//     (P + slow integral, stronger while the yaw still lags a turn-in) tracks it, through a fast road-wheel rate limit
+//     and a short wheel lag. Speed sensitivity comes for free: full key is the grip limit at any speed, a tap is a small
+//     share of it.
 //  4. The player keeps authority: the stabilising part (yaw-rate excess, rear slip past its peak) only ever opposes
 //     rotation BEYOND what the player asks for, with a dead band, so a car pointing where the keys steer is left
 //     alone. While a key is held the steering may countersteer against it only a little (a damping moment); the rest of
 //     the catch is a yaw moment from the brakes (one-wheel braking, as a real stability system does) and, on Full only,
 //     a bounded idealised yaw torque plus a drive trim. Nothing ever steers toward a place the keys are not asking for.
-//  5. Sideslip envelope protection (Full): the yaw-rate target is pulled back when the rear axle's slip angle passes
-//     its peak (a reference-yaw-rate modification, as in sideslip-constrained yaw control), and capped at the yaw rate
-//     the grip can hold, so a request beyond the grip does not turn into a spin.
+//  5. Sideslip envelope protection (Full): the yaw-rate target is pulled back when the rear axle slides out toward its
+//     peak slip angle (a reference-yaw-rate modification, as in sideslip-constrained yaw control), and capped at the yaw
+//     rate the grip can hold, so a request beyond the grip does not turn into a spin; with the stability control on, a
+//     yaw rate beyond the request also takes steering off at once (a kerb or a lift setting the rear loose).
 //  6. Traction control on the friction ellipse (Full): the drive torque is capped at what the rear tyres have left
 //     after their cornering force, plus a slip-ratio feedback; on a straight without slip there is no cut at all.
+//     From rest on the keys a launch control brings the drive up to that cap at once (smoothly, ~0.15 s).
 //  7. Brake assist: hydraulic fronts and rear brake-by-wire with ABS holding peak slip (Full), cornering brake control and
 //     trail-braking share of the front ellipse; split-surface yaw-moment limitation. Medium: a realistic ABS.
 //  Every intervention is first-order filtered and slew-limited: nothing steps or chatters.
@@ -26069,7 +26273,8 @@ __m["sim/aids.js"] = (() => {
 // Levels (car.assists.steerHelp / tc / abs / sc, each 0 Off, 1 Medium, 2 Full; car.assists.aids names the preset).
 //  OFF     raw car: the key ramp (input.js) and a plain steering rack with the hands' rate limit.
 //  MEDIUM  realistic electronic aids: ABS, traction and stability control through the brakes and engine only, a grip-
-//          scaled lock with the peak-slip limit (no automatic countersteer beyond loose hands following the slide).
+//          scaled lock with the peak-slip limit, loose hands following the slide, and hands that catch a slide (past the
+//          rear's peak or the grip's yaw rate the fronts stop adding to the rotation, whatever the key: MEDIUM_CATCH).
 //  FULL    the car goes where the keys ask: yaw-rate command steering, envelope protection, idealised yaw torque.
 // AI cars never come here (their assists object has no `aids` field: vehicle.js keeps its own code for them).
 const { clamp, saturate, lerp } = __m["core/math.js"];
@@ -26091,10 +26296,10 @@ const steerLevel = (A) => (A.steerHelp === true ? 2 : A.steerHelp === false ? 0 
 const AIDS = {
   steer: [null,
     { rate: 1.6, band: 1.15, follow: 0.5 },
-    { rate: 3.0, band: 1.0, grip: 0.95, kp: 0.6, ki: 0, counter: 0.3, kRear: 2, use: 0.95 }],
+    { rate: 3.0, band: 1.0, grip: 0.95, kp: 0.6, kUnder: 0.8, kOver: 2, ovDb: 0.1, ki: 0, counter: 0.3, rear: [1.1, 2], rearSC: [0.75, 6], tau: 0.025, kpF: 0.3, use: 0.95 }],
   tc: [null,
-    { slip: 1.3, combo: 1.25, over: 6, under: 0, ff: 1.35, ellipse: false },
-    { slip: 1.05, combo: 1.08, over: 10, under: 1.3, ff: 1.12, ellipse: true }],
+    { slip: 1.3, combo: 1.25, over: 6, under: 0, ff: 1.35, ellipse: false, spinUp: 0, hold: 0, launch: 0 },
+    { slip: 1.05, combo: 1.08, over: 10, under: 1.3, ff: 1.0, ellipse: true, spinUp: 1, hold: 0.03, launch: 6.6 }],
   abs: [null, { slip: 0.95, corner: 1, trail: 0, combo: false }, { slip: 0.95, corner: 1, trail: 0.5, combo: true }],
   sc: [null,
     { db: 0.25, rear: 1.15, kR: 9, kB: 45, torque: 0, brake: 1, cut: 5, cutMin: 0.1 },
@@ -26119,6 +26324,11 @@ function aidSteerLimit(car, u) {
   const k = Math.min((car._aAvail || car._latGrip(u) * car._surfMu()) * AIDS.steer[2].grip / (u * u), Math.tan(crawlLock(p, u)) / p.wheelbase);
   return Math.atan(p.wheelbase * k);
 }
+// Medium's slide catch (the hands on a real car, not a controller): once the rear axle is past rearPk x its peak slip
+// angle sliding the way the car rotates, or the yaw rate is past yawPk x what the grip holds, the front slip that adds
+// to the rotation is cut back over rearSpan / yawSpan of that excess, down to nothing and then to counter x the peak
+// the other way, whatever the key asks; the wheels move there at up to catchRate rad/s instead of the usual rate.
+const MEDIUM_CATCH = { rearPk: 0.85, rearSpan: 0.6, yawPk: 1.3, yawSpan: 0.5, counter: 0.3, catchRate: 4 };
 function mediumLock(car, u) {
   const p = car.p, W = car.wheels;
   const f0 = SURFACE[W[0].surface || 0], f1 = SURFACE[W[1].surface || 0];
@@ -26179,6 +26389,7 @@ function humanAids(car, dt, u, vbx, st, thr, brk, dir, shifting) {
   if (sl === 0) { target = st * p.steerLock; rate = p.steerRate; }
   else if (sl === 1) {
     const S = AIDS.steer[1], w = fwd ? saturate((au - 3) / 7) : 0;
+    rate = S.rate;
     const cl = crawlLock(p, au), lock = au > 3 ? lerp(cl, mediumLock(car, au), w) : cl;
     let d = st * lock;
     rRef = -u * d / L;
@@ -26186,19 +26397,41 @@ function humanAids(car, dt, u, vbx, st, thr, brk, dir, shifting) {
     d += (1 - Math.abs(st)) * S.follow * clamp(thF, -p.steerLock, p.steerLock) * w;
     // never further from the front axle's travel than the tyre's peak (past it the tyre only loses force)
     if (w > 0) { const lim = aPkF * S.band; d += (clamp(d - thF, -lim, lim) - (d - thF)) * w; }
-    target = d; rate = S.rate;
+    // the rear axle past its peak sliding the way the car rotates, or a yaw rate beyond the grip: the fronts stop pulling
+    // the car further round (their slip that way shrinks to nothing, then a little the other way), whatever the key asks
+    // (MEDIUM_CATCH). A steady corner at the grip limit stays below it.
+    if (w > 0) {
+      const K = MEDIUM_CATCH, sg = wy >= 0 ? 1 : -1, rLim = aAvail / uu;
+      const ov = Math.min(1, Math.max((aRear * sg - aPkR * K.rearPk) / (aPkR * K.rearSpan), (wy * sg - rLim * K.yawPk) / (rLim * K.yawSpan)));
+      if (ov > 0) {
+        const into = -(d - thF) * sg, cap = aPkF * S.band * (1 - ov * (1 + K.counter));
+        if (into > cap) d += (into - cap) * sg * w;
+        rate = S.rate + (K.catchRate - S.rate) * ov;                            // a slide is caught quicker than a turn-in
+      }
+    }
+    target = d;
   } else {
     const S = AIDS.steer[2], w = fwd ? saturate((au - 4) / 4) : 0;
     const lockLow = crawlLock(p, au);
     const kMax = Math.min(aAvail * S.grip / (uu * uu), Math.tan(lockLow) / L);
     const rReq = -st * kMax * uu;                                               // the player's yaw-rate request (+ left)
-    // envelope: the rear axle past its peak slip angle pulls the target back (only in the direction that grows it)
-    const exR = Math.abs(aRear) - aPkR * 1.1;
-    rRef = rReq - (exR > 0 ? Math.sign(aRear) * S.kRear * exR : 0);
+    // envelope: the rear axle past its peak slip angle pulls the target back, only while it slides out the way the car
+    // rotates (an oversteer; the rear still out from the last turn while the car already rotates the other way must
+    // not push the new turn, which set a high-speed weave going); with the stability control on, from 3/4 of the
+    // peak and firmly (the steering's share of catching the rear)
+    const [rOn, kR] = A.sc > 0 ? S.rearSC : S.rear, exR = Math.abs(aRear) - aPkR * rOn;
+    rRef = rReq - (exR > 0 && aRear * wy > 0 ? Math.sign(aRear) * kR * exR : 0);
     const rLim = aAvail * 1.05 / uu;
     rRef = clamp(rRef, -rLim, rLim);
     const e = wy - rRef;                                                        // > 0: rotating more to the left than asked
     let d = -Math.atan(L * rRef / uu) + S.kp * L / uu * e + car._stI;
+    // The feedback is asymmetric. Turning less than asked (the yaw still building at turn-in) adds kUnder: the wheels
+    // lead the yaw, so a held key has the car rotating at once. Turning more than asked (its own way, past a dead band)
+    // adds kOver with the stability control on: a kerb or a lift that sets the rear loose is met at once with less
+    // steering, before the slide grows (the front slip band below still keeps the wheels from fighting the key).
+    const under = -e * Math.sign(rRef), over = e * Math.sign(wy) - S.ovDb * rLim;
+    if (under > 0) d -= Math.sign(rRef) * S.kUnder * L / uu * under;
+    if (over > 0 && A.sc > 0) d += Math.sign(wy) * S.kOver * L / uu * over;
     // At high speed the geometric lock can be smaller than the front slip needed to make the requested turn.
     // Invert the tyre's lateral force curve on its rising branch using the load at each front contact.
     // A shaped key needs proportional response throughout its travel. Analogue
@@ -26212,15 +26445,19 @@ function humanAids(car, dt, u, vbx, st, thr, brk, dir, shifting) {
         capacity += Math.max(0, wheel.load) * tireMu(car.tire, wheel.load) * surface.mu
           * (surface.cornerEase || 1) * wheel.gripScale * car.gripScale;
       }
+      // (filtered over ~0.1 s: a kerb or a bump moving the load between the fronts must not shake the steering)
+      capacity = car._fcap = car._fcap > 0 ? car._fcap + (capacity - car._fcap) * (1 - Math.exp(-dt / 0.1)) : capacity;
       if (capacity > 0) {
         const sign = Math.sign(rRef);
-        const frontForce = sign * (rRef - S.kp * e) * u * p.mass * p.frontWeight;
+        // (the force the requested turn needs, with only part of the yaw-rate feedback, kpF < kp: that is already in d,
+        // and passed in full through the steep inverse below, near the peak it turned every kerb bump into steering)
+        const frontForce = sign * (rRef - S.kpF * e) * u * p.mass * p.frontWeight;
         const usage = clamp(frontForce / capacity, 0, keys ? S.use : 1);
         const slip = Math.atan(Math.tan(aPkF) * Math.tan(Math.asin(usage) / car.tire.C) / car.tire.B);
         const extra = Math.max(0, sign * (d - thF) + slip);
         d -= sign * extra * p.steerForceBlend * saturate((au - 40) / 20) * blend;
       }
-    }
+    } else car._fcap = 0;
     // front slip band: up to the peak the way the key asks, only a little the other way while a key is held
     const cs = aPkF * S.band * (S.counter + (1 - S.counter) * (1 - Math.abs(st)));
     const hi = st > 0 ? aPkF * S.band : cs, lo = st < 0 ? -aPkF * S.band : -cs;
@@ -26235,7 +26472,8 @@ function humanAids(car, dt, u, vbx, st, thr, brk, dir, shifting) {
   const maxLock = sl > 0 ? p.crawlLock : p.steerLock;
   car._steerCmd += clamp(target - car._steerCmd, -rate * dt, rate * dt);
   target = clamp(car._steerCmd, -maxLock, maxLock);
-  car.steerAngle += (target - car.steerAngle) * E.steer;
+  // (Full: a quicker wheel lag than the hands' steerTau; the command is already rate-limited and smooth)
+  car.steerAngle += (target - car.steerAngle) * (sl === 2 ? 1 - Math.exp(-dt / AIDS.steer[2].tau) : E.steer);
   car.steer = clamp(car.steerAngle / p.steerLock, -1, 1);
 
   // ---------------------------------------------------------------- stability control (yaw moment)
@@ -26243,9 +26481,18 @@ function humanAids(car, dt, u, vbx, st, thr, brk, dir, shifting) {
   if (A.sc > 0 && u > 8) {
     const C = AIDS.sc[A.sc], rLim = aAvail / uu;
     // the reference: Full uses the steering command; otherwise the yaw rate the applied angle asks (lagged like the car)
-    let ref = rRef;
-    if (sl !== 2) { car._rRef += (clamp(rRef, -rLim, rLim) - car._rRef) * (1 - Math.exp(-dt / 0.15)); ref = car._rRef; }
     const sgn = wy >= 0 ? 1 : -1;
+    car._rRef += (clamp(rRef, -rLim, rLim) - car._rRef) * (1 - Math.exp(-dt / 0.15));
+    let ref = sl !== 2 ? car._rRef : rRef;
+    if (sl === 2) {
+      // Full: the car's yaw follows the command a little late, so while the driver unwinds or
+      // reverses (a lane change, a flick) it still turns the way the keys asked a moment ago. With the rear tyres well
+      // inside their grip that is the driver's own rotation, not a slide: the command lagged like the car counts too
+      // (no brake, no power cut). The allowance fades as the rear axle nears its peak slip angle on the side that adds
+      // to the rotation (from 50 % of it, gone at 70 %), so a real slide is caught exactly as before.
+      const lag = car._rRef * (1 - saturate((aRear * sgn / aPkR - 0.5) / 0.2));
+      if (lag * sgn > ref * sgn) ref = lag;
+    }
     const exYaw = (wy - ref) * sgn - C.db * rLim;                               // rotating faster than asked (its own way)
     const exRear = Math.abs(aRear) - C.rear * aPkR;                             // rear axle past its peak sideways
     if (exYaw > 0) Mz -= sgn * p.inertia[1] * C.kR * exYaw;
@@ -26273,6 +26520,14 @@ function humanAids(car, dt, u, vbx, st, thr, brk, dir, shifting) {
   car._scL = car._scR = 0;
 
   // ---------------------------------------------------------------- traction control
+  // launch control (keys, standing start in 1st): the throttle key's soft ramp is meant for feeding power in on the
+  // move; from rest the held key asks for everything the tyres take, so the drive rises at T.launch per second (0.11 of
+  // full per frame) and the cap below holds it at the traction limit. Ends on lifting, braking, a shift or by 20 m/s.
+  const TL = A.tc > 0 ? AIDS.tc[A.tc].launch : 0;
+  if (TL > 0 && car.input.keyboardSteer && car.gear === 1 && !shifting && thr > 0.02 && brk < 0.02 && au < 20 && (car._launchL >= 0 || au < 1)) {
+    car._launchL = Math.min(1, Math.max(0, car._launchL) + TL * dt);
+    thr = Math.max(thr, car._launchL);
+  } else car._launchL = -1;
   let tcT = 1, ff = 1;
   if (A.tc > 0 && thr > 0.02 && car.gear !== 0 && shifting) { tcT = car._tcB; ff = car._tcFF; }
   else if (A.tc > 0 && thr > 0.02 && car.gear !== 0) {
@@ -26291,7 +26546,9 @@ function humanAids(car, dt, u, vbx, st, thr, brk, dir, shifting) {
       }
     }
     e = clamp(e, -2, 1);
-    car._tcI = clamp(car._tcI + e * p.tcGain * dt, 0.03, 1);
+    // anti-windup: while the feed-forward cap is what limits the drive, the slip loop waits just above it, so a tyre
+    // that starts to spin is trimmed at once instead of after the loop has wound down from full
+    car._tcI = clamp((T.hold > 0 ? Math.min(car._tcI, car._tcFF + T.hold) : car._tcI) + e * p.tcGain * dt, 0.03, 1);
     tcT = saturate(car._tcI + 0.12 * e);
     // feed-forward: what the rear tyres can transmit (on Full: what they have left after their cornering force)
     let cap = 0;
@@ -26301,8 +26558,14 @@ function humanAids(car, dt, u, vbx, st, thr, brk, dir, shifting) {
       if (T.ellipse) { const ce = SURFACE[w.surface].cornerEase || 1, fs = (w.Fs || 0) / ce; cap += Math.sqrt(Math.max(lim * lim * 0.04, lim * lim - fs * fs)); }
       else cap += lim;
     }
+    // the drive force that puts cap on the road also spins up the driven wheels and, with the clutch engaged, the engine
+    // (in 1st that is ~15 % of the car's mass): budget for it, or the cap leaves the tyres short of their limit
     const demand = car._driveDemand(thr);
-    if (demand > 1) ff = saturate(cap * T.ff / demand);
+    if (demand > 1) {
+      const ratio = car._locked && car.gear > 0 ? p.ratios[car.gear - 1] : 0, r2 = p.wheelRadius * p.wheelRadius;
+      const spin = T.spinUp * (2 * p.wheelInertia + p.engineInertia * ratio * ratio) / r2 * cap * T.ff / p.mass;
+      ff = saturate((cap * T.ff + spin) / demand);
+    }
   } else car._tcI = Math.min(1, car._tcI + 4 * dt);
   applyTcSlew(car, dt, thr, tcT, ff);
 
@@ -26311,7 +26574,7 @@ function humanAids(car, dt, u, vbx, st, thr, brk, dir, shifting) {
   return thr;
 }
 
-return { AID_PRESETS, aidsPreset, steerLevel, AIDS, crawlLock, aidSteerLimit, mediumLock, looseRear, applyTcSlew, runAbs, humanAids };
+return { AID_PRESETS, aidsPreset, steerLevel, AIDS, crawlLock, aidSteerLimit, MEDIUM_CATCH, mediumLock, looseRear, applyTcSlew, runAbs, humanAids };
 })();
 
 /* ==== sim/vehicle.js ==== */
@@ -26423,7 +26686,7 @@ class Car {
     this.engW = params.idleRpm * RPM;
     this.rpm = params.idleRpm;
     this._locked = false;
-    this.tcF = 1; this._tcI = 1; this._tcB = 1; this._tcFF = 1; this.scCut = 1; this._rRef = 0; this._scL = 0; this._scR = 0; this.steerKin = 0;
+    this.tcF = 1; this._tcI = 1; this._tcB = 1; this._tcFF = 1; this._launchL = -1; this.scCut = 1; this._rRef = 0; this._scL = 0; this._scR = 0; this.steerKin = 0;
     this._aidB = new Float64Array(4); this._aidMz = 0; this._mzT = 0; this._stI = 0; this._aAvail = 0; this._rCmd = 0;   // human aids layer (aids.js)
     this.boostEnergy = 1; this.boostLevel = 0; this.boostActive = false; this.motorPower = 0; this.regenPower = 0;
     // active aero actuators and their public, normalised state (see AERO CHANNELS at the top of src/world/carslot.js)
@@ -26488,7 +26751,7 @@ class Car {
     this.pendingGear = this.gear; this.shiftTimer = 0; this.shiftCool = 0; this._shiftReq = 0;
     this.engW = Math.max(p.idleRpm * RPM, (speed / p.wheelRadius) * (this.gear > 0 ? p.ratios[this.gear - 1] : 0));
     this.rpm = this.engW / RPM;
-    this.tcF = 1; this._tcI = 1; this._tcB = 1; this._tcFF = 1; this.scCut = 1; this._rRef = 0; this.boostLevel = 0; this.steerAngle = 0; this._steerCmd = 0; this.motorPower = 0;
+    this.tcF = 1; this._tcI = 1; this._tcB = 1; this._tcFF = 1; this._launchL = -1; this.scCut = 1; this._rRef = 0; this.boostLevel = 0; this.steerAngle = 0; this._steerCmd = 0; this.motorPower = 0;
     this._aidB.fill(0); this._aidMz = 0; this._mzT = 0; this._stI = 0; this._aAvail = 0; this._rCmd = 0;
     this.heaveForce.fill(0); this.rollForce.fill(0); this.diffCapacity = p.activeDiff.preload;
     this.regenPower = 0; this.boostActive = false;
@@ -26650,7 +26913,7 @@ class Car {
     const st = clamp(+inp.steer || 0, -1, 1);
     const ksRear = Math.max(W[2].kappa, W[3].kappa) * dir;
     // the human player's aids layer (src/sim/aids.js) when the assists carry a preset; the code below otherwise
-    if (A.aids) humanAids(this, dt, u, vbx, st, thr, brk, dir, shifting);
+    if (A.aids) thr = humanAids(this, dt, u, vbx, st, thr, brk, dir, shifting);   // (launch control may raise thr)
     else {
     // ---- axle kinematics (body frame, + right): where the front and rear axles are actually travelling
     const uu = au > 1 ? au : 1;
@@ -29116,11 +29379,14 @@ function onboardRig(anchors, dims) {
   };
 }
 
+function modeAvailable(rig, m) { return m === BONNET ? !!rig.bonnet : m === COCKPIT ? !!rig.cockpit : m >= 0 && m < CAMERA_MODES.length; }
+
 class CarCamera {
   // anchors, dims: the CarModel's (see src/world/carslot.js)
   constructor(anchors, dims) {
-    this.anchors = anchors;
+    this.anchors = anchors; this._dims = dims;
     this.rig = onboardRig(anchors, dims);
+    this._want = 0;
     this.world = m4.create();
     this.eye = v3.create(); this.fovY = 58 * DEG;
     this._mode = 0;
@@ -29139,15 +29405,24 @@ class CarCamera {
     this.ground = null;             // (x, z) => terrain height, keeps the camera above the land
     this.subject = null;            // scratch for cameraSubject()
   }
-  // A view the car model cannot offer (no eye point for it) falls back to the chase camera.
-  available(m) { return m === BONNET ? !!this.rig.bonnet : m === COCKPIT ? !!this.rig.cockpit : m >= 0 && m < CAMERA_MODES.length; }
+  // A view the car model cannot offer (no eye point for it) falls back to the chase camera; the chosen view comes back
+  // when the camera moves to a car that has it (setModel).
+  available(m) { return modeAvailable(this.rig, m); }
   get mode() { return this._mode; }
-  set mode(m) { m |= 0; this._mode = this.available(m) ? m : CHASE; }
+  set mode(m) { this._want = m | 0; this._mode = this.available(this._want) ? this._want : CHASE; }
+  // the followed car changed model: its eye points
+  setModel(anchors, dims) {
+    if (anchors === this.anchors && dims === this._dims) return;
+    this.anchors = anchors; this._dims = dims;
+    this.rig = onboardRig(anchors, dims);
+    this._mode = this.available(this._want) ? this._want : CHASE;
+    this.fresh = true;
+  }
   get view() { return CAMERA_MODES[this._mode]; }
   cycle() {
     let k = CYCLE.indexOf(this._mode);
     for (let n = 0; n < CYCLE.length; n++) { k = (k + 1) % CYCLE.length; if (this.available(CYCLE[k])) break; }
-    this._mode = CYCLE[k]; this.fresh = true;
+    this._mode = this._want = CYCLE[k]; this.fresh = true;
   }
   reset() { this.fresh = true; }
 
@@ -29336,8 +29611,9 @@ class CarCamera {
   }
 }
 
-return { CAMERA_MODES, cameraSubject, CarCamera, onboardRig };
+return { CAMERA_MODES, cameraSubject, onboardRig, modeAvailable, CarCamera };
 })();
+
 /* ==== game/game.js ==== */
 __m["game/game.js"] = (() => {
 // Race session: owns the Race (physics + AI), feeds the car renderer and the camera, keeps the timing extras the
@@ -29356,7 +29632,10 @@ class Game {
   // o: { track, cars (renderer Cars), model (CarModel), sampler (TerrainSampler), input (Input), setEvening(t) }
   constructor(o) {
     Object.assign(this, o);
-    this.camera = new CarCamera(o.model.anchors, o.model.dims);
+    this.models = (o.models && o.models.length) ? o.models : [o.model];
+    this.model = this.models[0];
+    this.carModels = new Array(20).fill(this.model);
+    this.camera = new CarCamera(this.model.anchors, this.model.dims);
     this.camera.ground = (x, z) => o.sampler.height(x, z);
     this.rs = [];
     for (let i = 0; i < 20; i++) this.rs.push(makeRenderState());
@@ -29383,18 +29662,43 @@ class Game {
     const ids = [...Array(n).keys()];
     for (let i = n - 1; i > 0; i--) { const j = Math.floor(rnd() * (i + 1)); [ids[i], ids[j]] = [ids[j], ids[i]]; }
     if (!demo) { const k = ids.indexOf(0); [ids[k], ids[slot]] = [ids[slot], ids[k]]; }
+    const models = this.models;
+    const chosenIdx = Math.max(0, models.findIndex((m) => m.id === opts.car));
+    const chosenModel = models[chosenIdx];
+    // the rivals' cars: every model except the stand-in prototype (unless that is all there is)
+    let pool = models.map((m, i) => i).filter((i) => models[i].id !== 'prototype');
+    if (!pool.length) pool = models.map((m, i) => i);
+    this.model = chosenModel;
     this.entries = ids.map((id, gridSlot) => {
-      const team = TEAMS[id >> 1], d = id === 0 && demo ? DEMO_FIRST : DRIVERS[id];
+      const teamIdx = id >> 1;
+      const team = TEAMS[teamIdx], d = id === 0 && demo ? DEMO_FIRST : DRIVERS[id];
+      const isPlayer = !demo && gridSlot === slot;
+      // Player (and demo lead car id === 0) drives the chosen hypercar in its factory livery;
+      // the remaining 9 teams cycle cleanly across all loaded Le Mans Hypercars.
+      const isHero = isPlayer || (demo && id === 0);
+      const modelIdx = isHero ? chosenIdx : pool[teamIdx % pool.length];
+      const mdl = models[modelIdx];
       return {
-        id, team, code: d[0].slice(0, 3), name: d[1], number: team.numbers[id & 1], color: team.primary, accent: team.accent,
-        pattern: team.patterns[id & 1], isPlayer: !demo && gridSlot === slot,
+        id, team, code: d[0].slice(0, 3), name: d[1], number: team.numbers[id & 1],
+        color: isHero && mdl.primary ? mdl.primary : team.primary,
+        accent: isHero && mdl.accent ? mdl.accent : team.accent,
+        pattern: isHero && mdl.pattern != null ? mdl.pattern : team.patterns[id & 1],
+        modelIdx, isPlayer,
       };
     });
     this.race = new Race({
       track: this.track, laps: opts.laps ?? 3, carCount: n, playerSlot: slot, setup: opts.setup, grip: opts.grip,
       difficulty: opts.difficulty ?? 0.62, assists: { ...DEFAULT_ASSISTS, ...(opts.assists || {}) }, seed: opts.seed ?? 20261121,
     });
-    this.entries.forEach((e, i) => { this.cars.setLivery(i, srgbHex(e.color), srgbHex(e.accent), e.pattern); this.cars.resetMotion(i); });
+    this.entries.forEach((e, i) => {
+      this.carModels[i] = models[e.modelIdx];
+      if (this.cars.setModel) this.cars.setModel(i, e.modelIdx);
+      this.cars.setLivery(i, srgbHex(e.color), srgbHex(e.accent), e.pattern);
+      this.cars.resetMotion(i);
+    });
+    if (this.cars.setActiveBlas && this.cars.setActiveBlas(chosenIdx) && this.renderer && this.renderer.rt) {
+      this.renderer.setScene(this.renderer.rt, this.renderer.signTex);
+    }
     this.cars.visible = n;
     if (this.fx) this.fx.clear();
     this._fxAcc = new Float32Array(n * 4);
@@ -29402,7 +29706,9 @@ class Game {
     this.finishClock = 0; this.paused = false;
     this.camera.orbit = demo ? 9 : 0;
     this.camera.reset();
-    this.follow = demo ? 0 : slot;
+    const demoLead = this.entries.findIndex((e) => e.id === 0);
+    this.follow = demo ? (demoLead >= 0 ? demoLead : 0) : slot;
+    { const fm = this.carModels[this.follow]; this.camera.setModel(fm.anchors, fm.dims); }
     const marks = Math.ceil(this.track.length / MARK) + 1;
     this.trace = new Float32Array(marks); this.bestTrace = new Float32Array(marks); this.hasBest = false;
     this.sectorState = ['none', 'none', 'none']; this.sectorTime = [0, 0, 0]; this.sectorClear = 0;
@@ -29441,26 +29747,47 @@ class Game {
       for (let k = 0; k < 4; k++) this.glow[k] = c.wheels[k].brakeGlow || 0;
       this.cars.set(i, rs, c.brake > 0.04 ? 1 : 0, lightsOn, this.glow);
     }
-    // ---- headlamps once the light fades
+    // ---- headlamps once the light fades (rigged per-car from each hypercar's physical headlight anchors)
     const L = this.lights;
     if (L) {
       L.clearDynamic();
       const sy = this.renderer.sunDir[1], beam = clamp((0.075 - sy) / 0.07, 0, 1);
       if (beam > 0.01) {
-        const lead = pl ? race.playerIndex : this.follow, h = this.model.anchors.headlights[0];
-        const add = (i, cd, range) => {
-          const c = cars[i], rs = this.rs[i], f = c.fwd, u = c.up;
-          const d = [f[0] - u[0] * 0.05, f[1] - u[1] * 0.05, f[2] - u[2] * 0.05];
-          L.addDynamic({ pos: [rs.pos[0] - f[0] * h[2] + u[0] * h[1], rs.pos[1] - f[1] * h[2] + u[1] * h[1], rs.pos[2] - f[2] * h[2] + u[2] * h[1]], dir: d, color: [0.88, 0.94, 1.0], cd: cd * beam, range, kind: 2, spreadH: 0.52, spreadV: 0.1, radius: 0.5 });
+        const lead = pl ? race.playerIndex : this.follow;
+        const addLamp = (i, h, cd, range, spreadH) => {
+          const c = cars[i], rs = this.rs[i], f = c.fwd, u = c.up, r = c.right;
+          const d = [f[0] - u[0] * 0.045, f[1] - u[1] * 0.045, f[2] - u[2] * 0.045];
+          L.addDynamic({
+            pos: [
+              rs.pos[0] + r[0] * h[0] + u[0] * h[1] - f[0] * h[2],
+              rs.pos[1] + r[1] * h[0] + u[1] * h[1] - f[1] * h[2],
+              rs.pos[2] + r[2] * h[0] + u[2] * h[1] - f[2] * h[2],
+            ],
+            dir: d, color: [0.9, 0.95, 1.0], cd: cd * beam, range, kind: 2, spreadH, spreadV: 0.11, radius: 0.35,
+          });
         };
-        add(lead, 420000, 170);
-        for (let i = 0; i < n; i++) if (i !== lead) add(i, 150000, 90);
+        const leadHls = this.carModels[lead].anchors.headlights;
+        // Lead car casts crisp twin left+right endurance headlight beams
+        for (const h of leadHls) addLamp(lead, h, 260000, 175, 0.48);
+        for (let i = 0; i < n; i++) {
+          if (i === lead) continue;
+          const hls = this.carModels[i].anchors.headlights;
+          const hm = hls.length > 1
+            ? [0, 0.5 * (hls[0][1] + hls[1][1]), 0.5 * (hls[0][2] + hls[1][2])]
+            : hls[0];
+          addLamp(i, hm, 160000, 95, 0.52);
+        }
       }
     }
     // ---- camera subject
     if (this.demo && !this.paused) {
       this.followClock += dt;
-      if (this.followClock > 14) { this.followClock = 0; this.follow = race.order[Math.floor(Math.random() * 6)] ?? 0; this.camera.reset(); }
+      if (this.followClock > 14) {
+        this.followClock = 0;
+        this.follow = race.order[Math.floor(Math.random() * 6)] ?? 0;
+        { const fm = this.carModels[this.follow]; this.camera.setModel(fm.anchors, fm.dims); }
+        this.camera.reset();
+      }
     }
     // the camera reads the same interpolated pose the car is drawn with (see camera.js and tools/camtest.mjs)
     const fi = pl ? race.playerIndex : this.follow, fc = cars[fi], frs = this.rs[fi];
@@ -29539,7 +29866,8 @@ class Game {
     if (e.type === 'backfire') {
       const c = cars[e.car], rs = this.rs[e.car], f = c.fwd, u = c.up, r = c.right, v = c.vel;
       if (Math.hypot(rs.pos[0] - cw[12], rs.pos[2] - cw[14]) > 220) return;
-      for (const a of this.model.anchors.exhausts) {
+      const exAnchors = (this.carModels[e.car] || this.model).anchors.exhausts;
+      for (const a of exAnchors) {
         fx.flash(rs.pos[0] + r[0] * a[0] + u[0] * a[1] - f[0] * a[2], rs.pos[1] + r[1] * a[0] + u[1] * a[1] - f[1] * a[2], rs.pos[2] + r[2] * a[0] + u[2] * a[1] - f[2] * a[2], v[0], v[1], v[2], f[0], f[1], f[2]);
       }
       return;
@@ -29609,7 +29937,7 @@ class Game {
     s.gLat = pl.angVel ? clamp(pl.speed * pl.angVel[1] / 9.81, -6, 6) : 0; s.kerb = pl.kerbRumble || 0;
     // onboard graphics (the T-cam's broadcast overlay, the steering-wheel display of the cockpit view): which view is
     // up, who is driving, and the energy and aero state in car-neutral terms
-    const cam = this.camera, me = E[race.playerIndex], ae = pl.aero, A = this.model.anchors;
+    const cam = this.camera, me = E[race.playerIndex], ae = pl.aero, A = this.carModels[race.playerIndex].anchors;
     s.view = cam.orbit > 0 ? '' : cam.view; s.rearView = !!cam.lookBack;
     s.code = me.code; s.driver = me.name; s.number = me.number; s.color = me.color;
     s.topGear = p.ratios.length;
@@ -29693,16 +30021,29 @@ const KEY_TAU = {
 // Per driving-aids steering level (KeyShaper.level = assists.steerHelp, 0..2): Off keeps the slow, speed-sensitive ramp
 // above (a key is a full-lock request on the raw car). Medium and Full scale the request to the grip on the car side
 // (src/sim/aids.js), so their ramps are fast with a soft start: the car starts turning within ~0.1 s, a tap stays small.
-// Full builds more slowly at speed (2.8 per second from 250 km/h): a held key reaches the whole of the grip there, several
-// g, so the ramp is what keeps a 100 ms tap a small correction (under 0.8 g) and lets tapping hold an arc.
+// Full is progressive (steerSoftPow): a press from the centre starts gently (a 100 ms tap stays a small correction, under
+// 0.8 g of the ~4.5 g a held key asks at 250 km/h) and then builds fast (8-10 per second), so a held key has the car
+// at half its cornering g within ~0.2 s at any speed: a decisive turn-in. A press that adds to steering already wound
+// on that way is a correction and builds over a longer soft start (steerSoftRef / steerSoftTRef), the build eases off
+// toward full lock (steerTaper), and a release eases back slowly for its first 0.15 s (steerHoldK), so the gaps between
+// taps lose little: tapping holds an arc, and a key held through a long corner never winds on in jumps.
 const KEY_PROFILES = [KEY_TAU,
-  { steerRateLow: 4.2, steerRateHigh: 3.4, steerSoft: 0.45, steerSoftT: 0.15, steerReturnLow: 0.1, steerReturnHigh: 0.13, steerReverse: 8, throttle: 0.065, brake: 0.032 },
-  // Full assist builds more slowly at speed. Progressive release bridges the gaps between taps.
-  { steerRateLow: 5.5, steerRateHigh: 2.8, steerSoft: 0.35, steerSoftT: 0.15, steerReturnLow: 0.20, steerReturnHigh: 0.26, steerReverse: 9, throttle: 0.06, brake: 0.03 },
+  { steerRateLow: 5, steerRateHigh: 3.4, steerSoft: 0.45, steerSoftT: 0.15, steerReturnLow: 0.1, steerReturnHigh: 0.13, steerReverse: 10, throttle: 0.065, brake: 0.032 },
+  { steerRateLow: 10, steerRateHigh: 8, steerSoft: 0.175, steerSoftT: 0.14, steerSoftPow: 4, steerSoftRef: 0.12, steerSoftTRef: 0.22,
+    steerTaper: 0.6, steerHoldK: 0.8, steerHoldT: 0.15, steerReturnLow: 0.20, steerReturnHigh: 0.26, steerReverse: 9, throttle: 0.06, brake: 0.03 },
 ];
+// Key travel a press has built after being held h seconds, per unit rate: the integral of the soft-start factor
+// k = soft + (1 - soft) (h / softT)^pow, which reaches 1 at softT (pow 1: a linear soft start).
+function softRamp(T, h, refine) {
+  if (h <= 0) return 0;
+  const s = refine ? T.steerSoftRef : T.steerSoft, Ts = refine ? T.steerSoftTRef : T.steerSoftT, n = T.steerSoftPow || 1;
+  return h < Ts ? s * h + (1 - s) * Ts * Math.pow(h / Ts, n + 1) / (n + 1) : s * Ts + (1 - s) * Ts / (n + 1) + (h - Ts);
+}
+// Release time constant rel seconds after letting go: steerHoldK x longer at first, easing to tau over steerHoldT.
+const relTau = (T, tau, rel) => tau * (1 + T.steerHoldK * Math.max(0, 1 - rel / T.steerHoldT));
 const lp2 = (st, i, x, k) => { st[i] += (x - st[i]) * k; st[i + 1] += (st[i] - st[i + 1]) * k; return st[i + 1]; };
 class KeyShaper {
-  constructor(level = 2) { this.level = level; this.s = new Float64Array(6); this._held = 0; this.lead = 0; this.steer = 0; this.throttle = 0; this.brake = 0; this.out = { steer: 0, throttle: 0, brake: 0 }; }
+  constructor(level = 2) { this.level = level; this.s = new Float64Array(6); this._held = 0; this._refine = false; this._rel = 0; this.lead = 0; this.steer = 0; this.throttle = 0; this.brake = 0; this.out = { steer: 0, throttle: 0, brake: 0 }; }
   reset() { this.sync(0, 0, 0); }
   // sync(): adopt another device's values (gamepad / touch hand-over)
   sync(steer, throttle, brake) {
@@ -29713,22 +30054,30 @@ class KeyShaper {
     const fast = clamp((speed * 3.6 - 60) / 190, 0, 1);
     const rate = T.steerRateLow + (T.steerRateHigh - T.steerRateLow) * fast, tau = T.steerReturnLow + (T.steerReturnHigh - T.steerReturnLow) * fast;
     let st = this.steer;
+    const P = !!T.steerSoftPow;                                                 // progressive profile (Full, see softRamp)
     if (want !== 0 && want * st >= 0) {                                         // building
-      this._held += dt;
-      const k = T.steerSoft + (1 - T.steerSoft) * clamp(this._held / T.steerSoftT, 0, 1);
-      st = clamp(st + want * rate * k * dt, -1, 1);
+      if (this._held === 0) this._refine = P && Math.abs(st) > 0.05;
+      this._held += dt; this._rel = 0;
+      if (P) st = clamp(st + want * rate * (softRamp(T, this._held, this._refine) - softRamp(T, this._held - dt, this._refine)) * (1 - T.steerTaper * Math.abs(st)), -1, 1);
+      else {
+        const k = T.steerSoft + (1 - T.steerSoft) * clamp(this._held / T.steerSoftT, 0, 1);
+        st = clamp(st + want * rate * k * dt, -1, 1);
+      }
     } else if (want !== 0) {                                                    // opposite key: unwind
       st = want > 0 ? Math.min(0, st + T.steerReverse * dt) : Math.max(0, st - T.steerReverse * dt);
       this._held = 0;                                                           // then builds from a soft start again
     } else {                                                                    // released: ease back
-      this._held = 0;
-      st *= Math.exp(-dt / tau);
+      this._held = 0; this._rel += dt;
+      st *= Math.exp(-dt / (P ? relTau(T, tau, this._rel) : tau));
       if (Math.abs(st) < 0.002) st = 0;
     }
     this.steer = st;
     // where the steering is heading ~0.1 s on with the keys as they are (what a player feels building or easing off;
     // tools/keytest.mjs's driver bot decides against it)
-    this.lead = want === 0 ? st * Math.exp(-0.1 / tau) : want * st >= 0 ? clamp(st + want * rate * 0.1, -1, 1) : st + want * Math.min(Math.abs(st), T.steerReverse * 0.1);
+    if (P) this.lead = want === 0 ? st * Math.exp(-0.1 / relTau(T, tau, this._rel + 0.05))
+      : want * st >= 0 ? clamp(st + want * rate * (softRamp(T, this._held + 0.1, this._refine) - softRamp(T, this._held, this._refine)) * (1 - T.steerTaper * Math.abs(st)), -1, 1)
+        : st + want * Math.min(Math.abs(st), T.steerReverse * 0.1);
+    else this.lead = want === 0 ? st * Math.exp(-0.1 / tau) : want * st >= 0 ? clamp(st + want * rate * 0.1, -1, 1) : st + want * Math.min(Math.abs(st), T.steerReverse * 0.1);
     this.throttle = lp2(s, 2, keys.up ? 1 : 0, 1 - Math.exp(-dt / T.throttle));
     this.brake = lp2(s, 4, keys.down ? 1 : 0, 1 - Math.exp(-dt / T.brake));
     const o = this.out;
@@ -30094,6 +30443,9 @@ const UI_CSS = /* css */`
 .hud-form .t{font-stretch:120%;font-weight:750;font-size:calc(var(--u)*1.3);letter-spacing:.34em;text-transform:uppercase;margin-right:-.34em}
 .hud-form .s{margin-top:calc(var(--u)*.5);color:var(--ink)}
 .hud-form .c{margin-top:calc(var(--u)*.7);font-size:calc(var(--u)*1.2);font-stretch:80%;font-weight:650;color:var(--glow-hot)}
+.hud-form .k{display:none;margin:calc(var(--u)*.9) auto 0;width:max-content;min-height:40px;box-sizing:border-box;padding:.85em 1.4em;border:1px solid rgba(243,239,232,.4);border-radius:calc(var(--u)*.5);
+  background:rgba(var(--n),.45);font-size:var(--fs-s);font-weight:700;letter-spacing:.16em;text-transform:uppercase;pointer-events:auto;cursor:pointer}
+.ag.touch .hud-form.on .k{display:block}
 .hud-form .c.big{font-size:calc(var(--u)*5);font-weight:800;line-height:1;color:var(--ink)}
 .hud-green{position:absolute;left:0;right:0;top:25%;height:calc(var(--u)*5.2);display:grid;place-items:center;opacity:0;
   background:linear-gradient(90deg,rgba(98,230,160,0),rgba(98,230,160,.3) 28%,rgba(98,230,160,.3) 72%,rgba(98,230,160,0))}
@@ -30179,7 +30531,8 @@ const UI_CSS = /* css */`
   .hud-clock{font-size:calc(var(--u)*2.2)}
   .hud-delta .bar{width:calc(var(--u)*5.5)}
   .hud-sectors .sc{width:calc(var(--u)*3)}
-  .hud-msg{letter-spacing:.16em;padding-inline:calc(var(--u)*1.2)}
+  .hud-msg{letter-spacing:.16em;padding-inline:calc(var(--u)*1.2);white-space:normal;text-align:center}
+  .ag.touch .hud-mid{top:calc(var(--pt) + var(--u)*21.5)}     /* below the minimap, which moves up for the touch pads */
   .hud-msg::before,.hud-msg::after{width:calc(var(--u)*1.2)}
   .hud-green b{font-size:calc(var(--u)*1.9);letter-spacing:.34em;margin-right:-.34em}
   .ag-mark b{font-size:calc(var(--u)*2.9)}
@@ -30557,8 +30910,9 @@ function createOnboard(hud, opts) {
   return { update, display, root };
 }
 
-return { ONBOARD_CSS, DISPLAY_SIZE, createOnboard };
+return { DISPLAY_SIZE, ONBOARD_CSS, createOnboard };
 })();
+
 /* ==== ui/ui.js ==== */
 __m["ui/ui.js"] = (() => {
 // Alpenglow UI layer: boot, error, title menu, settings, pre-race intro, in-race HUD, pause, results, touch pads.
@@ -30575,6 +30929,7 @@ __m["ui/ui.js"] = (() => {
 //     onPause() / onResume()  fired AFTER the UI has switched screens itself (hud -> pause, pause -> hud).
 //     onSkipIntro()           Enter / Space / Esc / tap / nav('accept') on the intro card.
 //     onRespawn()             the "Reset to track" hint was tapped (keyboard R is the game's own binding).
+//     onSkipFormation()       "Skip to the start" was tapped on the rolling-start panel (touch screens).
 //     onSetting(key, value)   any setting changed (menu or ui.setSetting).
 //   ui.setLoading(progress01, label)   boot screen; ui.showError(title, detail)
 //   ui.setTrack(track)                 once, before the first HUD frame (see contract below)
@@ -30617,6 +30972,8 @@ const { UI_CSS } = __m["ui/styles.js"];
 const { ONBOARD_CSS, createOnboard } = __m["ui/onboard.js"];
 const { clamp } = __m["core/math.js"];
 const { CIRCUITS, DEFAULT_CIRCUIT } = __m["world/circuits/index.js"];
+const { CAR_CATALOG } = __m["world/carassets.js"];
+const { PROTOTYPE } = __m["world/carslot.js"];
 const { AID_PRESETS, aidsPreset } = __m["sim/aids.js"];
 
 const STORE_KEY = 'alpenglow.settings.v1';
@@ -30629,6 +30986,7 @@ const lapsText = (n) => (n === 1 ? 'One lap' : n === 2 ? 'Two laps' : n === 3 ? 
 // Every persisted setting: its choices (or [min, max, step] range), default and menu copy.
 const SETTINGS_SCHEMA = {
   circuit: { label: 'Circuit', def: DEFAULT_CIRCUIT, options: CIRCUITS.map((c) => [c.id, c.shortName]), hint: '' },
+  car: { label: 'Car', def: [...CAR_CATALOG, PROTOTYPE][0].id, options: [...CAR_CATALOG, PROTOTYPE].map((c) => [c.id, c.name]), hint: 'Choose your Le Mans Hypercar. All models race together on the grid.' },
   setup: { label: 'Car setup', def: 'circuit', options: [['circuit', 'Circuit default'], ['standard', 'Standard slick'], ['qualifying', 'Confidential slick (qualifying)']], hint: 'Both setups model warm, dry tyres. The standard slick breaks away more gradually. Spa defaults to the higher-downforce confidential setup.' },
   difficulty: { label: 'Difficulty', def: 0.62, options: [[0.45, 'Rookie'], [0.62, 'Pro'], [0.78, 'Ace'], [0.92, 'Legend']], hint: 'How hard the nineteen rivals push.' },
   weather: { label: 'Weather', def: 'clear', options: [['clear', 'Clear'], ['drying', 'Drying'], ['rain', 'Rain']], hint: 'Drying: a dry line on a damp track. Rain: standing water, spray and about a fifth less grip for everyone.' },
@@ -30971,7 +31329,7 @@ const HUD_HTML = `<div class="hud-pos">
   <div class="hud-green" data-r="green"><b>Green flag</b></div>
   <div class="hud-mid"><div class="hud-msg" data-r="msg"><span data-r="msgTxt"></span></div><div class="hud-warn" data-r="warn">Wrong way</div>
   <div class="hud-reset" data-r="reset"><kbd>R</kbd>Reset to track</div>
-  <div class="hud-form" data-r="form"><div class="t">Rolling start</div><div class="s ag-cap">Hold position until the line</div><div class="c" data-r="formC"></div></div></div>`;
+  <div class="hud-form" data-r="form"><div class="t">Rolling start</div><div class="s ag-cap">Hold position until the line</div><div class="c" data-r="formC"></div><div class="k" data-r="formSkip" role="button" tabindex="-1">Skip to the start</div></div></div>`;
 
 const TOWER_ROWS = 7;
 const KEYNAV = {
@@ -31084,7 +31442,7 @@ function createUI(root, handlers) {
   };
   function start() {
     call('onStart', {
-      difficulty: settings.difficulty, grid: settings.grid, playerSlot: settings.grid - 1, setup: settings.setup, weather: settings.weather,
+      car: settings.car, difficulty: settings.difficulty, grid: settings.grid, playerSlot: settings.grid - 1, setup: settings.setup, weather: settings.weather,
       assists: { aids: settings.aids, abs: settings.abs, tc: settings.tc, sc: settings.sc, steerHelp: settings.steerHelp, autoGears: settings.autoGears, autoBoost: settings.autoBoost },
       settings: Object.assign({}, settings),
     });
@@ -31094,6 +31452,7 @@ function createUI(root, handlers) {
     main: { items: [
       { label: 'Start race', primary: true, run: start, hint: () => lapsText(circuitOf(settings.circuit).laps) + ' into the dusk. Nineteen rivals. ' + NAVHINT },
       { key: 'circuit', hint: () => circuitOf(settings.circuit).blurb || '' },
+      { key: 'car' },
       { key: 'setup' }, { key: 'difficulty' }, { key: 'grid' }, { key: 'weather' },
       { label: 'Driving aids', page: 'aids', hint: 'ABS, traction and stability control, steering help, gearbox.' },
       { label: 'Settings', page: 'settings', hint: 'Camera, graphics, sound, units and HUD.' },
@@ -31634,6 +31993,7 @@ function createUI(root, handlers) {
   window.addEventListener('keydown', onKey);
   R.inSkip.addEventListener('click', skipIntro);
   R.reset.addEventListener('click', () => call('onRespawn'));
+  R.formSkip.addEventListener('click', () => call('onSkipFormation'));     // touch: the keyboard's Enter
 
   // touch pads: shown after the first touch; analog steer pad on the left, pedals on the right
   const tc = ui.touch;
@@ -31769,12 +32129,12 @@ function createKernel(sampleRate) {
   const CYL_ANG = new Float64Array([0, 0.0007, -0.0005, 0.0004, -0.0008, 0.0006, -0.0003, 0.0008, -0.0006, 0.0002]);
   const CYL_DEC = new Float64Array([1.0, 1.06, 0.95, 1.03, 0.97, 1.05, 0.96, 1.04, 0.98, 1.02]);
   const TIN = new Float64Array([13, 15, 17, 19, 21, 23]);
-  const GEARS = new Float64Array([5.577, 4.183, 3.264, 2.624, 2.144, 1.784]);  // gearbox ratios (output shaft run-out)       // input-shaft teeth of the six constant-mesh pairs
+  const GEARS = new Float64Array([5.577, 4.183, 3.264, 2.58, 2.015, 1.73]);    // gearbox ratios (matches sim/params.js)
   let engT = 0, dph = 0, rpmN = 0, rpmNow = 3000, load = 0.2, engOn = false, thrNow = 0;
   let evI = 0, evCyc = 0, nextE = 0.0001, inI = 0, inCyc = 0, nextI = 0.43;
   // combustion state, set at control rate, read by the firing events
   let cov = 0.05, riseS = 0.0002, decAng = 40, pumpA = 0.1, cutAll = false, cutRand = 0, limOn = false, limCyc = 0;
-  let win01 = 0, overFuel = 0, pPopCut = 0, pPopOver = 0, weakP = 0, bark = 0, bang = 0, gateNz = 0.3, inAmt = 0, inDec = 0.002;
+  let win01 = 0, overFuel = 0, pPopCut = 0, pPopOver = 0, weakP = 0, bark = 0, bang = 0, bangN = 0, gateNz = 0.3, inAmt = 0, inDec = 0.002;
   let rpmPrev = 3000, rpmRate = 0, blip = 0, idleWob = 0, idleWobT = 0, wobCnt = 0;
   const EVO = new Float64Array(8);                             // the last firing event: bank, injections, shape, pop
   // exhaust pipes (travelling waves): primary forward / backward, collector + tail forward / backward, per bank
@@ -31788,20 +32148,22 @@ function createKernel(sampleRate) {
   let xdA = 0, xrA = 0, kdA = 0.9, krA = 0.5, gzA = 0, xdB = 0, xrB = 0, kdB = 0.9, krB = 0.5, gzB = 0;
   let lvA = 0, lvB = 0, loA = 0, loB = 0, hpA = 0, hpB = 0;
   let ppA = -1, paA = 0, pdA = 0, prA = 0, pnA = 0, ppB = -1, paB = 0, pdB = 0, prB = 0, pnB = 0;
-  let gnA = 0, gnB = 0, gnA2 = 0, gnB2 = 0, pzA = 0, pzB = 0, nlLo = 0, nlBd = 0, jtLo = 0, jtBd = 0, exLp1 = 0, exLp2 = 0, sdLp = 0;
+  let gnA = 0, gnB = 0, gnA2 = 0, gnB2 = 0, pzA = 0, pzB = 0, nlLo = 0, nlBd = 0, jtLo = 0, jtBd = 0, bkLo = 0, bkBd = 0, exLp1 = 0, exLp2 = 0, sdLp = 0;
   let xid = 0, xir = 0, kid = 0.9, kir = 0.6, rnLp = 0, hbLo = 0, hbBd = 0, scLo2 = 0, scBd2 = 0, roLo2 = 0, roBd2 = 0, whLo = 0, whBd = 0;
   let vbA = 0, vbB = 0, vbLo = 0, vbBd = 0, vtL1 = 0, vtB1 = 0, vtL2 = 0, vtB2 = 0, vtImp = 0;
-  const rV = 0.8, kJ = -0.62, rO = 0.93, cV = ks(5200), cOpen = ks(1700), cHp = ks(110), cNl = svf(6000), cJet = svf(3300);
-  const cHb = svf(135), cScoop = svf(560), cRoar = svf(1500), cVib = svf(58), cVt1 = svf(5200), cVt2 = svf(7700);
-  const kPopR = Math.exp(-isr / 0.00005), kPopD = Math.exp(-isr / 0.0011), kPopN = Math.exp(-isr / 0.0035);
+  let gbLo = 0, gbBd = 0;
+  const rV = 0.8, kJ = -0.62, rO = 0.93, cV = ks(5200), cOpen = ks(1700), cHp = ks(82), cNl = svf(5400), cJet = svf(3300), cBark = svf(1080), cGb = svf(2450);
+  const cHb = svf(135), cScoop = svf(560), cRoar = svf(1500), cVib = svf(68), cVt1 = svf(5200), cVt2 = svf(7700);
+  const kPopR = Math.exp(-isr / 0.00006), kPopD = Math.exp(-isr / 0.0045), kPopN = Math.exp(-isr / 0.036);
   // control-rate engine voicing
-  let cGn = 0.3, exG = 0, exDir = 1, exMuf = 0, exLpc = 0.5, sideW = 0.3, nlA = 0, nlB = 0, jetG = 0, flowNz = 0;
+  let cGn = 0.3, exG = 0, exDir = 1, exMuf = 0, exLpc = 0.5, sideW = 0.3, nlA = 0, nlB = 0, jetG = 0, flowNz = 0, exBarkG = 0;
   let inG = 0, whG = 0, whC = 0.3, vibG = 0, vtG = 0, camG = 0, camInc = 0, camPh = 0, inRoar = 0;
-  let shInc = 0, shPh = 0, outInc = 0, outPh = 0, fdInc = 0, fdPh = 0, trG = 0, trUn = 0, fdG = 0, trJit = 0;
+  let shInc = 0, shPh = 0, outInc = 0, outPh = 0, fdInc = 0, fdPh = 0, trG = 0, trUn = 0, fdG = 0, trJit = 0, gbGr = 0.05;
   const gPh = new Float64Array(3), gInc = new Float64Array(3);
-  let mguInc = 0, mguG = 0, mguPh = 0, pwmPh = 0, pwmInc = 0;
-  let wasShifting = false, clunkT = 1, thrSlow = 0, lifted = false, sinceLift = 9, lashT = 1, thrLast = 0;
-  const kLift = kc(0.09), kEgt = kc(4), kBlip = kc(0.04);
+  let mguInc = 0, mguG = 0, mguPh = 0, pwmPh = 0, pwmInc = 0, mguRegen = 0;
+  let wasShifting = false, prevGear = 1, shiftDown = false, shiftEvDir = 0, shiftAge = 0;
+  let clunkT = 1, thrSlow = 0, lifted = false, sinceLift = 9, lashT = 1, thrLast = 0;
+  const kLift = kc(0.09), kEgt = kc(4), kBlip = kc(0.032);
   let erIn = 0;                                                // engine signal for the barrier reflections (per sample, via mE)
 
   // ------------------------------------------------------------------ tyres, wind, brakes, aero
@@ -31923,19 +32285,19 @@ function createKernel(sampleRate) {
   }
   // dog engagement: metallic knock through the tub plus a driveline thump
   function clunk(up) {
-    if (clunkT < 0.1) return;
+    if (clunkT < 0.075) return;
     clunkT = 0;
     const it = S[L.INTERIOR], g = S[L.RUN];
-    shot(0.004, up ? 150 : 128, 0.7, (0.07 + 0.14 * it) * g, 2.3, (0.02 + 0.04 * it) * g, 0, 1000, 1, 0.0008, 0.035, 0, 0.1, 0);
-    nzShot(0.004, (0.04 + 0.07 * it) * g, 2600, 1.5, 0.0005, 0.012, 0, 0.1);
-    shot(0.01, 52, 0.8, (0.05 + 0.12 * it) * g, 1.5, 0, 0, 1000, 1, 0.002, 0.07, 0, 0.05, 0);
+    shot(0.002, up ? 168 : 138, 0.68, (0.12 + 0.20 * it) * g, 2.65, (0.045 + 0.08 * it) * g, 0, 1000, 1, 0.0005, 0.042, 0, 0.14, 0);
+    nzShot(0.002, (0.08 + 0.14 * it) * g, up ? 3100 : 2500, 1.4, 0.0004, 0.016, 0, 0.12);
+    shot(0.007, up ? 58 : 50, 0.78, (0.10 + 0.20 * it) * g, 1.55, (0.03 + 0.05 * it) * g, 0, 1000, 1, 0.0015, 0.085, 0, 0.08, 0);
   }
   function lash(amount) {
-    if (lashT < 0.25) return;
+    if (lashT < 0.22) return;
     lashT = 0;
     const it = S[L.INTERIOR], g = S[L.RUN] * amount;
-    shot(0, 44, 0.85, (0.05 + 0.1 * it) * g, 2.4, 0.02 * g, 0, 1000, 1, 0.003, 0.08, 0, 0.05, 0);
-    nzShot(0, (0.015 + 0.03 * it) * g, 900, 2, 0.002, 0.03, 0, 0.05);
+    shot(0, 46, 0.82, (0.08 + 0.15 * it) * g, 2.35, 0.035 * g, 0, 1000, 1, 0.0025, 0.09, 0, 0.06, 0);
+    nzShot(0, (0.025 + 0.045 * it) * g, 950, 1.8, 0.0018, 0.035, 0, 0.06);
   }
   // a forwarded backfire: one bang in a pipe (it rings through the exhaust like a real one)
   function backfire(strength) {
@@ -31969,7 +32331,7 @@ function createKernel(sampleRate) {
   const cpK = 1 - Math.exp(-isr / 0.05), cpAtt = kc(0.012), cpRel = kc(0.25);
   const LA = Math.max(8, Math.round(sr * 0.0012)), LAM = pow2(LA + 4) - 1, laL = new Float32Array(LAM + 1), laR = new Float32Array(LAM + 1);
   let laW = 0, lmEnv = 0, lmHold = 0, lmG = 1, tp1L = 0, tp2L = 0, tp3L = 0, tp1R = 0, tp2R = 0, tp3R = 0;
-  const CEIL = 0.85, lmAtt = 1 - Math.exp(-isr / (LA * isr * 0.22)), lmRel = Math.exp(-isr / 0.12);
+  const CEIL = 0.84, lmAtt = 1 - Math.exp(-isr / (LA * isr * 0.22)), lmRel = Math.exp(-isr / 0.12);
 
   // ------------------------------------------------------------------ firing events
   // One exhaust event: decides whether the cylinder burns, how hard and how sharp, its timing scatter, and whether
@@ -31992,7 +32354,7 @@ function createKernel(sampleRate) {
       const ld = overFuel > 0 && load < 0.12 ? 0.04 + 0.22 * rnd() * (0.4 + win01) : load;
       a = (0.1 + 0.9 * ld) * CYL_AMP[c] * (1 + cov * gauss());
       if (weakP > 0 && rnd() < weakP) a *= 0.35 + 0.3 * rnd();       // slow burn at idle: the lumpy cycles
-      a *= 1 + 0.3 * bark;
+      a *= 1 + 0.36 * bark;
       rise *= 1 + 0.25 * cov * gauss();
       dec *= CYL_DEC[c] * (1 + 0.5 * cov * gauss());
     } else {
@@ -32001,10 +32363,10 @@ function createKernel(sampleRate) {
       if (rnd() < pPopCut) popA = 0.25 + 0.5 * rnd();
     }
     if (overFuel > 0 && rnd() < pPopOver) popA = Math.max(popA, 0.15 + 0.6 * rnd() * rnd());
-    if (bang > 0) { popA = Math.max(popA, bang); bang = 0; }
+    if (bang > 0) { popA = Math.max(popA, bang); if (--bangN <= 0) bang = 0; else bang *= 0.88; }
     const td = Math.max(0.00018, 0.55 * dec / (6 * Math.max(rpmNow, 500)) + 0.45 * dec * 1.25e-5), tr = Math.min(rise, td * 0.45);
     EVO[0] = b; setPulse(a, td, tr, frac); EVO[5] = gz;
-    EVO[6] = popA > 0 ? (sr * (0.0005 + 0.004 * rnd())) | 0 : -1; EVO[7] = popA;
+    EVO[6] = popA > 0 ? (sr * (popA > 0.85 ? 0.0002 + 0.0012 * rnd() : 0.0005 + 0.004 * rnd())) | 0 : -1; EVO[7] = popA;
     // next event: even 72-degree spacing, fixed per-cylinder phasing, combustion timing scatter
     if (++evI === 10) { evI = 0; evCyc = cyc + 1; limCyc++; }
     nextE = evCyc + evI * 0.1 + CYL_ANG[ORDER[evI]] + cov * 0.012 * gauss() * (1 - 0.6 * rpmN);
@@ -32152,22 +32514,47 @@ function createKernel(sampleRate) {
     rpmNow = rpm; thrNow = thr;
     rpmN = clamp((rpm - idle) / (rmax - idle), 0, 1);
     rpmRate += ((rpm - rpmPrev) / dtc - rpmRate) * 0.15; rpmPrev = rpm;
-    // a throttle blip on a downshift (the sim reports the revs rising with the pedal up): partial load for a moment
-    const bT = thrRaw < 0.25 && rpmRate > 9000 ? clamp(rpmRate / 50000, 0, 0.55) : 0;
-    blip += (bT - blip) * (bT > blip ? 0.5 : kBlip);
+    // shift direction detection: upshift uses full ignition-cut + re-ignition BRAP; downshift fires a crisp rev-match blip!
+    const gear = clamp(Math.round(P[L.GEAR]), -1, 6);
+    const shifting = P[L.SHIFTING] > 0.5;
+    if (shifting) {
+      if (!wasShifting) {
+        shiftAge = 0;
+        shiftDown = shiftEvDir < 0 || (gear > 0 && prevGear > 0 && gear < prevGear) || (thrRaw < 0.25 && rpmRate > 2500);
+        if (engOn) clunk(!shiftDown && (shiftEvDir > 0 || thrRaw > 0.3));
+      } else {
+        shiftAge += dtc;
+        if (!shiftDown && thrRaw < 0.25 && (rpmRate > 2500 || (gear > 0 && prevGear > 0 && gear < prevGear))) shiftDown = true;
+      }
+    }
+    // throttle blip on a downshift (active rev-match during shift, or sim revs climbing off-throttle)
+    let bT = 0;
+    if (shiftDown && shifting) {
+      const blipWin = shiftAge < 0.065 ? 1 - shiftAge * 7 : 0;
+      const rateDrive = rpmRate > 1200 ? clamp(rpmRate / 28000, 0, 0.92) : 0;
+      bT = Math.max(rateDrive, 0.62 * blipWin);
+    } else if (thrRaw < 0.25 && rpmRate > 3200) {
+      bT = clamp(rpmRate / 34000, 0, 0.72);
+    }
+    blip += (bT - blip) * (bT > blip ? 0.65 : kBlip);
     const idleLoad = 0.16 * clamp((idle + 1200 - rpm) / 1200, 0, 1);
     load = Math.max(Math.pow(thr, 0.8), idleLoad, blip);
     dph = rpm / 120 * isr;
-    // ignition cuts: gear change, limiter, traction control
-    const shifting = P[L.SHIFTING] > 0.5;
-    cutAll = shifting;
+    // ignition cuts: upshift cut (never cut during downshift rev-match!), limiter, traction control
+    cutAll = shifting && !shiftDown;
     limOn = P[L.LIMITER] > 0.5;
     cutRand = P[L.TC] > 0.5 ? 0.38 : 0;
     clunkT += dtc; lashT += dtc;
-    if (shifting && !wasShifting && engOn) clunk(thrRaw > 0.3);
-    if (!shifting && wasShifting) { if (thrRaw > 0.4) { bark = 1; bang = Math.max(bang, 0.9 + 0.4 * rnd()); } else if (rpm > 6500) bang = Math.max(bang, 0.3 * rnd()); }
+    if (shiftDown && shifting && shiftAge < dtc * 1.5) bark = Math.max(bark, 0.85);
+    if (!shifting && wasShifting) {
+      if (!shiftDown && thrRaw > 0.35) { bark = 1.35; bang = Math.max(bang, 1.3 + 0.35 * rnd()); bangN = 2; }
+      else if (shiftDown && rpm > 5500) { bang = Math.max(bang, 0.45 + 0.35 * rnd()); bangN = 1; }
+      else if (rpm > 6500) { bang = Math.max(bang, 0.35 * rnd()); bangN = 1; }
+      shiftDown = false; shiftEvDir = 0;
+    }
     wasShifting = shifting;
-    bark *= 0.86;
+    if (!shifting) prevGear = gear;
+    bark *= 0.87;
     // driveline lash: the slack taken up when the throttle snaps open or shut at speed
     if (engOn && S[L.SPEED] > 4 && Math.abs(thrRaw - thrLast) > 0.35 && !shifting) lash(Math.min(1, Math.abs(thrRaw - thrLast)));
     thrLast += (thrRaw - thrLast) * 0.5;
@@ -32176,55 +32563,65 @@ function createKernel(sampleRate) {
     if (!lifted && thrRaw < 0.1 && thrSlow > 0.45) { lifted = true; sinceLift = 0; }
     else if (lifted && thrRaw > 0.3) lifted = false;
     sinceLift += dtc;
-    const over = thr < 0.08 && rpm > idle + 900 && !shifting ? 1 : 0;
+    const over = thr < 0.08 && rpm > idle + 900 && !shifting && blip < 0.12 ? 1 : 0;
     const win = lifted ? Math.max(0, 1 - sinceLift / 1.6) : 0;
     win01 = win;
-    overFuel = over ? 0.03 + 0.5 * win * clamp((rpm - 5000) / 5000, 0, 1) : 0;
-    pPopOver = over ? (0.004 + 0.22 * win * win) * clamp((rpm - 4500) / 4000, 0, 1) : 0;
-    pPopCut = shifting ? 0.008 : limOn ? 0.06 : cutRand > 0 ? 0.12 : 0;   // per cut event (about 1100 a second at the top)
+    overFuel = over ? 0.03 + 0.52 * win * clamp((rpm - 4800) / 4800, 0, 1) : 0;
+    pPopOver = over ? (0.0008 + 0.18 * win * win) * clamp((rpm - 4500) / 4000, 0, 1) : 0;
+    pPopCut = cutAll ? 0.01 : limOn ? 0.06 : cutRand > 0 ? 0.12 : 0;   // per cut event (about 1100 a second at the top)
     // combustion character: cycle-to-cycle scatter falls with load; pulses sharpen and lengthen with load
     cov = 0.03 + 0.11 * (1 - load) * (1 - load) + 0.05 * atIdle;
     weakP = 0.04 * atIdle + 0.01 * (1 - load);
     riseS = 0.00026 - 0.00022 * load * (0.55 + 0.45 * rpmN);
     decAng = 32 + 26 * load;
-    pumpA = 0.055 + 0.04 * rpmN;
-    gateNz = 0.14 + 0.22 * load * rpmN + 0.12 * (1 - load);
+    pumpA = 0.060 + 0.044 * rpmN;
+    gateNz = 0.14 + 0.22 * load * rpmN + 0.22 * (1 - load);
     cGn = ks(2400 + 2600 * load * rpmN);
     egt += (0.3 + 0.7 * load * (0.35 + 0.65 * rpmN) - egt) * kEgt;
     // pipes: hot gas; lengths fixed, the speed of sound follows the exhaust temperature slowly
     const cg = 560 + 120 * egt;
     setDelay(0, 0.61 / cg * sr); setDelay(2, 1.02 / (0.9 * cg) * sr); setDelay(4, 0.622 / cg * sr); setDelay(6, 1.04 / (0.9 * cg) * sr);
     setDelay(8, 2 * 0.235 / 350 * sr);
-    // exhaust outlet voicing: hardening and jet noise grow steeply with load and revs
+    // exhaust outlet voicing: chesty low-mid body, resonant collector bark, asymmetric wave-steepening & jet roar
     const hot = load * load * (0.25 + 0.75 * rpmN);
-    nlA = 0.38 * hot; nlB = 0.12 * hot;
-    jetG = 0.16 * hot * (0.4 + 0.6 * rpmN);
-    flowNz = 0.003 + 0.008 * rpmN;
-    exG = vEng * 0.75 * (0.6 + 0.4 * rpmN);
-    exDir = chase + 0.16 * cock + 0.3 * nose; exMuf = 0.7 * cock + 0.45 * nose;
-    exLpc = ks(cock + nose > 1e-3 ? (650 * cock + 1900 * nose) / (cock + nose) : 2000);
-    sideW = 0.3 * chase + 0.1 * interior;
-    // induction: runner + airbox howl at wide throttle; butterflies whistle on a closed throttle
-    inAmt = Math.pow(Math.max(thr, 0.6 * blip), 1.3) * (0.25 + 0.75 * rpmN) + 0.04;
+    nlA = 0.42 * hot; nlB = 0.15 * hot;
+    jetG = 0.22 * hot * (0.4 + 0.6 * rpmN);
+    exBarkG = 0.30 * load * (0.35 + 0.65 * rpmN);
+    flowNz = 0.004 + 0.009 * rpmN + 0.007 * (1 - load) * rpmN;
+    exG = vEng * 0.72 * (0.62 + 0.38 * rpmN);
+    exDir = chase + 0.22 * cock + 0.28 * nose; exMuf = 0.76 * cock + 0.42 * nose;
+    exLpc = ks(cock + nose > 1e-3 ? (1050 * cock + 2100 * nose) / (cock + nose) : 2200);
+    sideW = 0.32 * chase + 0.12 * interior;
+    // induction: carbon airbox + roof-scoop howl at wide throttle and on downshift blips; butterflies whistle off-throttle
+    inAmt = Math.pow(Math.max(thr, 0.8 * blip), 1.25) * (0.28 + 0.72 * rpmN) + 0.04;
     inDec = 55 / (6 * rpm);
-    inG = vEng * 0.4 * (0.12 * chase + 1.0 * cock + 0.4 * nose);
-    inRoar = 0.22 * Math.pow(thr, 1.6) * rpmN;
-    whG = vEng * 0.006 * (1 - thr) * rpmN * (0.3 + 0.7 * interior); whC = svf(2300 + 1900 * rpmN);
+    inG = vEng * 0.46 * (0.20 * chase + 1.05 * cock + 0.45 * nose);
+    inRoar = 0.28 * Math.pow(Math.max(thr, 0.75 * blip), 1.5) * rpmN;
+    whG = vEng * 0.005 * (1 - thr) * rpmN * (0.2 + 0.8 * interior); whC = svf(2300 + 1900 * rpmN);
     // mechanical layer
-    vibG = vEng * 0.32 * (cock + 0.5 * nose) * (0.4 + 0.6 * load);
-    vtG = vEng * 0.035 * (0.08 * chase + 0.9 * cock + 0.3 * nose) * (0.35 + 0.65 * rpmN);
-    camInc = rpm / 60 * 18 * isr; camG = vEng * 0.0035 * (0.06 * chase + 1 * cock + 0.3 * nose) * rpmN;
-    const gear = clamp(Math.round(P[L.GEAR]), -1, 6), gw = 0.16 * chase + 1.0 * cock + 0.55 * nose;
+    vibG = vEng * 0.62 * (cock + 0.40 * nose) * (0.45 + 0.55 * load);
+    vtG = vEng * 0.036 * (0.06 * chase + 0.9 * cock + 0.3 * nose) * (0.35 + 0.65 * rpmN);
+    camInc = rpm / 60 * 18 * isr; camG = vEng * 0.0038 * (0.06 * chase + 1 * cock + 0.3 * nose) * rpmN;
+    // straight-cut sequential dog-box: prominent howl under load AND strong coast-side overrun wail, unloaded during upshift cut
+    const gw = 0.22 * chase + 1.0 * cock + 0.46 * nose;
     const gk = gear >= 1 ? gear - 1 : 2;
     gInc[0] = rpm / 60 * TIN[gk] * isr; gInc[1] = rpm / 60 * TIN[gk > 0 ? gk - 1 : 2] * isr; gInc[2] = rpm / 60 * TIN[gk < 5 ? gk + 1 : 3] * isr;
     shInc = rpm / 60 * isr; outInc = gear >= 1 ? rpm / 60 / GEARS[gear - 1] * isr : 0;
-    const torque = Math.max(thr, 0.45 * (1 - thr) * rpmN);             // drive side under power, coast side on the overrun
-    trG = gear >= 1 ? vEng * gw * 0.028 * (0.25 + 0.75 * torque) * Math.sqrt(rpmN) : 0;
-    trUn = gear >= 1 ? vEng * gw * 0.006 * rpmN : vEng * gw * 0.01 * rpmN;
-    fdInc = S[L.SPEED] / (TAU * 0.34) * 33 * isr; fdG = vEng * gw * Math.min(1, S[L.SPEED] / 60) * 0.012 * (0.3 + 0.7 * torque);
-    trJit = 0.002 + 0.004 * torque;
-    mguInc = (70 + 21 * S[L.SPEED]) * isr; pwmInc = 9200 * isr;
-    mguG = vEng * 0.012 * Math.max(S[L.BOOST], 0.8 * S[L.REGEN]) * (0.35 * chase + 1 * cock + 0.6 * nose);
+    const driveT = Math.max(thr, 0.7 * blip);
+    const coastT = (1 - driveT) * (0.35 + 0.65 * rpmN) * (0.11 + 0.76 * interior);
+    const torque = cutAll ? 0.06 : Math.max(driveT, coastT);
+    trG = gear >= 1 ? vEng * gw * 0.064 * (0.06 + 0.94 * torque) * (0.25 + 0.75 * Math.sqrt(rpmN)) : 0;
+    trUn = gear >= 1 ? vEng * gw * 0.008 * (0.12 + 0.88 * torque) * rpmN : vEng * gw * 0.010 * rpmN;
+    gbGr = gear >= 1 && !cutAll ? (0.04 + 0.14 * clamp(coastT - driveT, 0, 1)) * (0.15 + 0.85 * interior) : 0.02;
+    fdInc = S[L.SPEED] / (TAU * 0.34) * 33 * isr; fdG = vEng * gw * Math.min(1, S[L.SPEED] / 55) * 0.024 * (0.16 + 0.84 * torque);
+    trJit = 0.002 + 0.005 * torque + 0.004 * clamp(coastT - driveT, 0, 1);
+    // hybrid MGU-K / SiC inverter electric whine: rising turbine shriek on deploy, resonant harvesting howl on braking regen
+    const bst = clamp(S[L.BOOST], 0, 1), reg = clamp(S[L.REGEN], 0, 1);
+    const mguAct = Math.max(bst, 0.86 * reg);
+    mguRegen = reg / (bst + reg + 1e-4);
+    mguInc = (55 + 14.5 * S[L.SPEED]) * isr;
+    pwmInc = Math.min(9200, 5600 + 850 * bst - 650 * reg + 12 * S[L.SPEED]) * isr;
+    mguG = vEng * 0.068 * Math.pow(mguAct, 0.85) * (0.48 * chase + 1.0 * cock + 0.65 * nose);
 
     if ((++ctlN & 3) === 1) slowControl();
 
@@ -32280,16 +32677,17 @@ function createKernel(sampleRate) {
     let xa = xdA, ya = xrA, ka = kdA, qa = krA, za = gzA, xb = xdB, yb = xrB, kb = kdB, qb = krB, zb = gzB;
     let la = lvA, lb = lvB, oa = loA, ob = loB, ha = hpA, hb = hpB;
     let p1 = ppA, a1 = paA, d1 = pdA, r1 = prA, n1s = pnA, p2 = ppB, a2 = paB, d2 = pdB, r2 = prB, n2s = pnB;
-    let qa1 = gnA, qb1 = gnB, qa2 = gnA2, qb2 = gnB2, za1 = pzA, zb1 = pzB, nlo = nlLo, nbd = nlBd, jlo = jtLo, jbd = jtBd, e1 = exLp1, e2 = exLp2, slp = sdLp;
+    let qa1 = gnA, qb1 = gnB, qa2 = gnA2, qb2 = gnB2, za1 = pzA, zb1 = pzB, nlo = nlLo, nbd = nlBd, jlo = jtLo, jbd = jtBd, blo = bkLo, bbd = bkBd, e1 = exLp1, e2 = exLp2, slp = sdLp;
     let ixd = xid, ixr = xir, ikd = kid, ikr = kir, rl = rnLp, hlo = hbLo, hbd = hbBd, slo = scLo2, sbd = scBd2, olo = roLo2, obd = roBd2, wlo = whLo, wbd = whBd;
     let va = vbA, vb = vbB, vlo = vbLo, vbd = vbBd, t1l = vtL1, t1b = vtB1, t2l = vtL2, t2b = vtB2, vti = vtImp;
+    let gblo = gbLo, gbbd = gbBd;
     let cph = camPh, sph = shPh, oph = outPh, fph = fdPh, mph = mguPh, wph = pwmPh;
     let g0 = gPh[0], g1 = gPh[1], g2 = gPh[2];
     const i0 = gInc[0], i1 = gInc[1], i2 = gInc[2];
     const dp = dph, dPA = dly[0], fPA = dly[1], dCA = dly[2], fCA = dly[3], dPB = dly[4], fPB = dly[5], dCB = dly[6], fCB = dly[7], dRn = dly[8], fRn = dly[9];
-    const xg = exG, xdi = exDir, xmu = exMuf, xlc = exLpc, swd = sideW, na = nlA, nb = nlB, jg = jetG, fnz = flowNz;
+    const xg = exG, xdi = exDir, xmu = exMuf, xlc = exLpc, swd = sideW, na = nlA, nb = nlB, jg = jetG, fnz = flowNz, bkg = exBarkG;
     const ig = inG, irr = inRoar, wg = whG, wc = whC, vg = vibG, vtg = vtG, cg = camG, ci = camInc;
-    const si = shInc, osi = outInc, fdi = fdInc, tg = trG, tu = trUn, fdg = fdG, tj = trJit, mi = mguInc, mgg = mguG, pwi = pwmInc;
+    const si = shInc, osi = outInc, fdi = fdInc, tg = trG, tu = trUn, fdg = fdG, tj = trJit, gbg = gbGr, mi = mguInc, mgg = mguG, pwi = pwmInc, mgr = mguRegen;
     const se = sendEng, dnn = dn;
     for (let i = 0; i < m; i++) {
       sd = (Math.imul(sd, 1664525) + 1013904223) | 0; const n1 = sd * NZ;
@@ -32322,12 +32720,12 @@ function createKernel(sampleRate) {
       pfA[w] = sa + rV * la;
       pbA[w] = kJ * fj + (1 - kJ) * bj;
       let pop = 0;
-      if (p1 >= 0) { if (p1-- === 0) { d1 += a1; r1 += a1; n1s += a1 * 0.7; } }
-      if (d1 > 1e-5 || n1s > 1e-5) { za1 += (n3 - za1) * 0.35; pop = d1 - r1 + n1s * za1 * 1.6; d1 *= kPopD; r1 *= kPopR; n1s *= kPopN; }
+      if (p1 >= 0) { if (p1-- === 0) { d1 += a1 * 1.05; r1 += a1 * 1.05; n1s += a1 * 0.8; } }
+      if (d1 > 1e-5 || n1s > 1e-5) { za1 += (n3 - za1) * 0.26; pop = (d1 - r1) + n1s * za1 * 2.0; pop /= 1 + 0.14 * (pop < 0 ? -pop : pop); d1 *= kPopD; r1 *= kPopR; n1s *= kPopN; }
       cfA[w] = (1 + kJ) * fj - kJ * bj + pop;
       oa += (fe - oa) * cOpen;
       cbA[w] = -rO * oa;
-      const radA = fe - 0.5 * oa;
+      const radA = fe - 0.38 * oa;
       // ---- bank B
       fj = pfB[(w - dPB) & MM]; bv = pbB[(w - dPB) & MM];
       fj += (pfB[(w - dPB - 1) & MM] - fj) * fPB; bv += (pbB[(w - dPB - 1) & MM] - bv) * fPB;
@@ -32337,21 +32735,23 @@ function createKernel(sampleRate) {
       pfB[w] = sb + rV * lb;
       pbB[w] = kJ * fj + (1 - kJ) * bj;
       pop = 0;
-      if (p2 >= 0) { if (p2-- === 0) { d2 += a2; r2 += a2; n2s += a2 * 0.7; } }
-      if (d2 > 1e-5 || n2s > 1e-5) { zb1 += (n1 - zb1) * 0.35; pop = d2 - r2 + n2s * zb1 * 1.6; d2 *= kPopD; r2 *= kPopR; n2s *= kPopN; }
+      if (p2 >= 0) { if (p2-- === 0) { d2 += a2 * 1.05; r2 += a2 * 1.05; n2s += a2 * 0.8; } }
+      if (d2 > 1e-5 || n2s > 1e-5) { zb1 += (n1 - zb1) * 0.26; pop = (d2 - r2) + n2s * zb1 * 2.0; pop /= 1 + 0.14 * (pop < 0 ? -pop : pop); d2 *= kPopD; r2 *= kPopR; n2s *= kPopN; }
       cfB[w] = (1 + kJ) * fj - kJ * bj + pop;
       ob += (fe - ob) * cOpen;
       cbB[w] = -rO * ob;
-      const radB = fe - 0.5 * ob;
-      // ---- radiation: outlet pressure ~ d/dt of the flow (low cut), finite-amplitude hardening, jet noise
+      const radB = fe - 0.38 * ob;
+      // ---- radiation: outlet pressure, collector midrange bark, finite-amplitude hardening, jet noise
       ha += (radA - ha) * cHp; hb += (radB - hb) * cHp;
       const ra = radA - ha, rb = radB - hb;
-      let ex = (ra + rb) * 2.2;
+      let ex = (ra + rb) * 1.78;
+      blo += cBark * bbd; bbd += cBark * (ex - blo - 0.85 * bbd);
+      ex += bbd * bkg;
       nlo += cNl * nbd; nbd += cNl * (ex - nlo - 1.2 * nbd);
       const xl = nlo > 2.5 ? 2.5 : nlo < -2.5 ? -2.5 : nlo, xp = xl > 0 ? xl : 0;
       jlo += cJet * jbd; jbd += cJet * (n2 * xp * xp - jlo - 1.3 * jbd);
       ex += na * xl * xl - nb * xl * xl * xl + jbd * jg;
-      slp += ((ra - rb) * 2.2 - slp) * 0.5;
+      slp += ((ra - rb) * 1.78 - slp) * 0.5;
       // perspective: direct outlet sound outside, muffled through the tub inside
       e1 += (ex - e1) * xlc; e2 += (e1 - e2) * xlc;
       const exo = (ex * xdi + e2 * xmu) * xg, exs = slp * swd * xg * xdi;
@@ -32376,20 +32776,26 @@ function createKernel(sampleRate) {
       vti = 0;
       cph += ci; cph -= cph | 0;
       mono += (t1b + t2b * 0.7) * vtg + SIN[(cph * 4096) | 0] * cg;
-      // ---- straight-cut gearbox: all six pairs in constant mesh (the loaded pair sings), shaft run-out sidebands,
-      // final drive; then the hybrid motor and its inverter as a quiet separate voice
+      // ---- straight-cut sequential gearbox: loaded & idle pairs in constant mesh through a resonant transaxle casing,
+      // shaft run-out sidebands, coast-side chatter, final drive; then the hybrid MGU-K and SiC inverter whine
       sph += si; sph -= sph | 0; oph += osi; oph -= oph | 0;
       // (g0: the loaded pair, g1 / g2: the idle pairs either side of it, all in constant mesh)
-      g0 += i0 * (1 + tj * n3 * 8); g0 -= g0 | 0; g1 += i1; g1 -= g1 | 0; g2 += i2; g2 -= g2 | 0;
-      const ro = 1 + 0.35 * SIN[(sph * 4096) | 0] + 0.2 * SIN[(oph * 4096) | 0];
+      g0 += i0 * (1 + tj * n3 * 7); g0 -= g0 | 0; g1 += i1; g1 -= g1 | 0; g2 += i2; g2 -= g2 | 0;
+      const ro = 1 + 0.28 * SIN[(sph * 4096) | 0] + 0.16 * SIN[(oph * 4096) | 0];
       const gp = (g0 * 4096) | 0;
-      mono += (SIN[gp] + 0.45 * SIN[(gp * 2) & 4095] + 0.18 * SIN[(gp * 3) & 4095]) * ro * tg + (SIN[(g1 * 4096) | 0] + SIN[(g2 * 4096) | 0]) * tu;
+      const gFund = SIN[gp];
+      const gMesh = gFund + 0.52 * SIN[(gp * 2) & 4095] + 0.24 * SIN[(gp * 3) & 4095] + gbg * n2;
+      const gIdle = (SIN[(g1 * 4096) | 0] + SIN[(g2 * 4096) | 0]) * tu;
+      gblo += cGb * gbbd; gbbd += cGb * (gMesh * ro * tg + gIdle - gblo - 0.55 * gbbd);
+      mono += gFund * ro * tg * 0.78 + gbbd * 1.15 + gIdle * 0.45;
       fph += fdi; fph -= fph | 0;
-      mono += (SIN[(fph * 4096) | 0] + 0.3 * SIN[((fph * 8192) | 0) & 4095]) * fdg;
+      mono += (SIN[(fph * 4096) | 0] + 0.38 * SIN[((fph * 8192) | 0) & 4095]) * fdg;
       if (mgg > 1e-5) {
         mph += mi; mph -= mph | 0; wph += pwi; wph -= wph | 0;
-        const mp = (mph * 4096) | 0;
-        mono += (SIN[mp] * 0.5 + SIN[(mp * 6) & 4095] + 0.3 * SIN[(mp * 8) & 4095] + 0.25 * SIN[(wph * 4096) | 0] * SIN[(mp * 2) & 4095]) * mgg;
+        const mp = (mph * 4096) | 0, wp = (wph * 4096) | 0;
+        const m1 = SIN[mp], m2 = SIN[(mp * 2) & 4095], m3 = SIN[(mp * 3) & 4095], m4 = SIN[(mp * 4) & 4095];
+        const inv = SIN[wp] * (0.28 + 0.45 * m2);
+        mono += (m1 * (0.35 + 0.25 * mgr) + m2 * 0.85 + m3 * (0.62 - 0.14 * mgr) + m4 * (0.26 - 0.10 * mgr) + inv * (0.26 + 0.10 * mgr)) * mgg;
       }
       w = (w + 1) & MM;
       mL[i] += exo + exs + mono + dnn; mR[i] += exo - exs + mono + dnn;
@@ -32400,9 +32806,10 @@ function createKernel(sampleRate) {
     xdA = xa; xrA = ya; kdA = ka; krA = qa; gzA = za; xdB = xb; xrB = yb; kdB = kb; krB = qb; gzB = zb;
     lvA = la; lvB = lb; loA = oa; loB = ob; hpA = ha; hpB = hb;
     ppA = p1; paA = a1; pdA = d1; prA = r1; pnA = n1s; ppB = p2; paB = a2; pdB = d2; prB = r2; pnB = n2s;
-    gnA = qa1; gnB = qb1; gnA2 = qa2; gnB2 = qb2; pzA = za1; pzB = zb1; nlLo = nlo; nlBd = nbd; jtLo = jlo; jtBd = jbd; exLp1 = e1; exLp2 = e2; sdLp = slp;
+    gnA = qa1; gnB = qb1; gnA2 = qa2; gnB2 = qb2; pzA = za1; pzB = zb1; nlLo = nlo; nlBd = nbd; jtLo = jlo; jtBd = jbd; bkLo = blo; bkBd = bbd; exLp1 = e1; exLp2 = e2; sdLp = slp;
     xid = ixd; xir = ixr; kid = ikd; kir = ikr; rnLp = rl; hbLo = hlo; hbBd = hbd; scLo2 = slo; scBd2 = sbd; roLo2 = olo; roBd2 = obd; whLo = wlo; whBd = wbd;
     vbA = va; vbB = vb; vbLo = vlo; vbBd = vbd; vtL1 = t1l; vtB1 = t1b; vtL2 = t2l; vtB2 = t2b; vtImp = vti;
+    gbLo = gblo; gbBd = gbbd;
     camPh = cph; shPh = sph; outPh = oph; fdPh = fph; mguPh = mph; pwmPh = wph;
     gPh[0] = g0; gPh[1] = g1; gPh[2] = g2;
   }
@@ -32612,8 +33019,8 @@ function createKernel(sampleRate) {
   }
 
   const softClip = (x) => {
-    if (x > 0.87) { const u = (x - 0.87) * 10; return 0.87 + 0.07 * u / (1 + u); }
-    if (x < -0.87) { const u = (-x - 0.87) * 10; return -0.87 - 0.07 * u / (1 + u); }
+    if (x > 0.855) { const u = (x - 0.855) * 10; return 0.855 + 0.065 * u / (1 + u); }
+    if (x < -0.855) { const u = (-x - 0.855) * 10; return -0.855 - 0.065 * u / (1 + u); }
     return x;
   };
   // reverb (diffused 4-line FDN), grandstand slap-back, valley echo, master low cut, bus compressor, true-peak limiter
@@ -32703,7 +33110,7 @@ function createKernel(sampleRate) {
       if (code === L.EV_UI) ui(a | 0);
       else if (code === L.EV_IMPACT) impact(a, b | 0, c || 0);
       else if (code === L.EV_BACKFIRE) backfire(a);
-      else if (code === L.EV_SHIFT) { if (S[L.RUN] > 0.01) clunk(a > 0.5); }
+      else if (code === L.EV_SHIFT) { shiftEvDir = a > 0.5 ? 1 : -1; if (S[L.RUN] > 0.01) clunk(a > 0.5); }
       else if (code === L.EV_SCRAPE) scrape(a, c || 0);
     },
     process(outL, outR, n) {
@@ -32753,6 +33160,7 @@ __m["audio/audio.js"] = (() => {
 //   shifting,                         // car.shiftTimer > 0 (ignition cut)
 //   speed,                            // car.speed, m/s
 //   boost,                            // delivered motor power / rated motor power, 0..1
+//   regen,                            // delivered regen power / rated regen power, 0..1 (optional; falls back to brake/speed)
 //   tc, limiter,                      // car.tcActive, car.rpm >= params.redline with throttle applied
 //   kerb, draft,                      // car.kerbRumble, car.draft (0..1)
 //   wheels: [FL, FR, RL, RR] of { slip, slipRatio, slipAngle, load, surface, onGround }   // straight from car.wheels[i]
@@ -32800,7 +33208,7 @@ function packParams(st, snap, dt) {
     p[L.SHIFTING] = pl.shifting ? 1 : 0; p[L.TC] = pl.tc ? 1 : 0; p[L.LIMITER] = pl.limiter ? 1 : 0;
     p[L.SPEED] = speed;
     p[L.BOOST] = saturate(pl.boost || 0);
-    p[L.REGEN] = brk * smoothstep(8, 22, speed) * (1 - thr);
+    p[L.REGEN] = pl.regen != null ? saturate(pl.regen) : brk * smoothstep(8, 22, speed) * (1 - thr);
     p[L.KERB] = saturate(pl.kerb || 0); p[L.DRAFT] = saturate(pl.draft || 0);
     const wh = pl.wheels;
     if (wh) {
@@ -32940,18 +33348,24 @@ registerProcessor('alpenglow-audio', AlpenglowAudio);
 class GameAudio {
   constructor() {
     this.ok = false; this.error = null; this.ctx = null; this.node = null;
+    this._kernel = null; this._initPromise = null;
     this.paused = false;
     this.state = createAudioState();
     this._tick = 0; this._suspendTimer = 0; this._wake = () => this._resume();
   }
 
   // Must run inside a user gesture (click / key press). Resolves to true when audio is running.
-  init() {
-    if (this.ok) return Promise.resolve(true);
-    // (memoised: the first tap and key press both call this before addModule resolves)
-    return this._initP || (this._initP = this._init().then((ok) => { if (!this.ok) this._initP = null; return ok; }, (e) => { this._initP = null; throw e; }));
+  // Uses AudioWorklet when available (secure contexts), and falls back seamlessly to ScriptProcessorNode
+  // running the same DSP kernel when opened directly from disk (file://) or when AudioWorklet is blocked.
+  async init() {
+    if (this.ok) return true;
+    if (this._initPromise) return this._initPromise;
+    this._initPromise = this._doInit();
+    try { return await this._initPromise; }
+    finally { this._initPromise = null; }
   }
-  async _init() {
+
+  async _doInit() {
     let ctx = null;
     try {
       const AC = globalThis.AudioContext || globalThis.webkitAudioContext;
@@ -32959,19 +33373,53 @@ class GameAudio {
       // iOS: a game plays through the silent switch (Web Audio defaults to the 'ambient' session)
       try { if (navigator.audioSession) navigator.audioSession.type = 'playback'; } catch (e) { /* older Safari */ }
       ctx = new AC({ latencyHint: 'interactive' });
-      if (!ctx.audioWorklet) throw new Error('AudioWorklet is unavailable');
-      const url = URL.createObjectURL(new Blob([workletSource()], { type: 'application/javascript' }));
-      try { await ctx.audioWorklet.addModule(url); } finally { URL.revokeObjectURL(url); }
-      const node = new AudioWorkletNode(ctx, 'alpenglow-audio', { numberOfInputs: 0, numberOfOutputs: 1, outputChannelCount: [2] });
-      node.onprocessorerror = () => { this.ok = false; };
-      node.connect(ctx.destination);
-      this.ctx = ctx; this.node = node; this.ok = true; this.error = null;
+      // Unlock synchronously within the user gesture before any await
+      try { const pr = ctx.resume(); if (pr && pr.catch) pr.catch(() => {}); } catch (e) { /* ignore */ }
+
+      let node = null, kernel = null;
+      if (ctx.audioWorklet && typeof AudioWorkletNode === 'function') {
+        const src = workletSource();
+        let loaded = false;
+        try {
+          const url = URL.createObjectURL(new Blob([src], { type: 'application/javascript' }));
+          try { await ctx.audioWorklet.addModule(url); loaded = true; } finally { URL.revokeObjectURL(url); }
+        } catch (e) {
+          // Some origins block blob: worklets; try a data: module URL before falling back
+          try {
+            const dataUrl = 'data:application/javascript;charset=utf-8,' + encodeURIComponent(src);
+            await ctx.audioWorklet.addModule(dataUrl);
+            loaded = true;
+          } catch (e2) { loaded = false; }
+        }
+        if (loaded) {
+          node = new AudioWorkletNode(ctx, 'alpenglow-audio', { numberOfInputs: 0, numberOfOutputs: 1, outputChannelCount: [2] });
+          node.onprocessorerror = () => { this.ok = false; };
+          node.connect(ctx.destination);
+        }
+      }
+
+      // Fallback for file:// (non-secure context where audioWorklet is undefined) or restricted origins
+      if (!node && typeof ctx.createScriptProcessor === 'function') {
+        kernel = createKernel(ctx.sampleRate);
+        const sp = ctx.createScriptProcessor(1024, 0, 2);
+        sp.onaudioprocess = (ev) => {
+          const out = ev.outputBuffer;
+          const Lch = out.getChannelData(0);
+          const Rch = out.numberOfChannels > 1 ? out.getChannelData(1) : Lch;
+          kernel.process(Lch, Rch, Lch.length);
+        };
+        sp.connect(ctx.destination);
+        node = sp;
+      }
+
+      if (!node) throw new Error('No Web Audio synthesis node is available');
+      this.ctx = ctx; this.node = node; this._kernel = kernel; this.ok = true; this.error = null;
       this._post();
       this._resume();
       if (typeof document !== 'undefined') {
         document.addEventListener('visibilitychange', this._wake);
         // a context created before the browser accepted the gesture stays suspended: retry on the next inputs
-        for (const t of ['pointerdown', 'keydown', 'touchend']) window.addEventListener(t, this._wake, { passive: true });
+        for (const t of ['pointerdown', 'click', 'keydown', 'touchend']) window.addEventListener(t, this._wake, { passive: true });
       }
     } catch (err) {
       this.ok = false; this.error = err;
@@ -32985,8 +33433,20 @@ class GameAudio {
     if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return;
     if (this.ctx.state !== 'running') { const pr = this.ctx.resume(); if (pr && pr.catch) pr.catch(() => {}); }
   }
-  _post() { if (this.ok) { try { this.node.port.postMessage(this.state.params); } catch (e) { this.ok = false; } } }
-  _send(e, a, b, c) { if (this.ok) { try { this.node.port.postMessage({ e, a, b, c }); } catch (err) { this.ok = false; } } }
+  _post() {
+    if (!this.ok) return;
+    try {
+      if (this._kernel) this._kernel.setParams(this.state.params);
+      else this.node.port.postMessage(this.state.params);
+    } catch (e) { this.ok = false; }
+  }
+  _send(e, a, b, c) {
+    if (!this.ok) return;
+    try {
+      if (this._kernel) this._kernel.event(e, a, b, c);
+      else this.node.port.postMessage({ e, a, b, c });
+    } catch (err) { this.ok = false; }
+  }
 
   setVolume(v) {
     const vol = this.state.vol;
@@ -33045,10 +33505,14 @@ class GameAudio {
   dispose() {
     if (typeof document !== 'undefined') {
       document.removeEventListener('visibilitychange', this._wake);
-      for (const t of ['pointerdown', 'keydown', 'touchend']) window.removeEventListener(t, this._wake);
+      for (const t of ['pointerdown', 'click', 'keydown', 'touchend']) window.removeEventListener(t, this._wake);
     }
     clearTimeout(this._suspendTimer);
-    try { if (this.node) this.node.disconnect(); if (this.ctx) this.ctx.close(); } catch (e) { /* ignore */ }
+    try {
+      if (this.node) { if (this._kernel) this.node.onaudioprocess = null; this.node.disconnect(); }
+      if (this.ctx) this.ctx.close();
+    } catch (e) { /* ignore */ }
+    this._kernel = null;
     this.ok = false;
   }
 }
@@ -33077,10 +33541,11 @@ const { StaticScene } = __m["render/static.js"];
 const { RtScene } = __m["render/rtscene.js"];
 const { buildTrackside } = __m["world/trackside.js"];
 const { createSignAtlas } = __m["world/signs.js"];
-const { getCarModel } = __m["world/carslot.js"];
+const { getCarModel, setCarModels, prototypeCar } = __m["world/carslot.js"];
+const { loadCarModels } = __m["world/carassets.js"];
 const { Game } = __m["game/game.js"];
 const { Input } = __m["game/input.js"];
-const { CAMERA_MODES } = __m["game/camera.js"];
+const { CAMERA_MODES, onboardRig, modeAvailable } = __m["game/camera.js"];
 const { createUI, fmtLap, AID_KEYS } = __m["ui/ui.js"];
 const { GameAudio } = __m["audio/audio.js"];
 const { steerLevel } = __m["sim/aids.js"];
@@ -33316,7 +33781,7 @@ function feedAudio(dt) {
   if (pl && hud) {
     const p = race.params, a = audioPlayer, ae = pl.aero;
     a.rpm = pl.rpm; a.rpmIdle = p.idleRpm; a.rpmMax = p.limiterRpm; a.throttle = pl.throttle; a.brake = pl.brake; a.gear = pl.gear;
-    a.shifting = pl.shiftTimer > 0; a.speed = pl.speed; a.boost = pl.p.boostPower > 0 ? pl.motorPower / pl.p.boostPower : 0; a.tc = pl.tcActive;
+    a.shifting = pl.shiftTimer > 0; a.speed = pl.speed; a.boost = pl.p.boostPower > 0 ? pl.motorPower / pl.p.boostPower : 0; a.regen = pl.p.regenPower > 0 ? pl.regenPower / pl.p.regenPower : 0; a.tc = pl.tcActive;
     a.limiter = pl.rpm >= p.redline && pl.throttle > 0.5; a.kerb = pl.kerbRumble; a.draft = pl.draft; a.wheels = pl.wheels;
     if (ae) {
       const wing = ae.frontFlap + ae.rearWing + ae.lowDrag;
@@ -33354,7 +33819,7 @@ const ASSIST_KEYS = new Set([...AID_KEYS, 'autoGears', 'autoBoost']);
 function startRace(o) {
   const g = app.game, ui = app.ui, def = app.world.def;
   app.lastOptions = o;
-  g.start({ playerSlot: o.playerSlot, difficulty: o.difficulty, assists: o.assists, setup: o.setup, laps: def.laps, grip: (WEATHER[o.weather] || WEATHER.clear).grip });
+  g.start({ car: o.car || ui.settings.car, playerSlot: o.playerSlot, difficulty: o.difficulty, assists: o.assists, setup: o.setup, laps: def.laps, grip: (WEATHER[o.weather] || WEATHER.clear).grip });
   applyWeather();
   app.input.shaper.level = steerLevel(o.assists || {});
   g.camera.mode = Math.max(0, CAMERA_MODES.indexOf(ui.settings.camera));
@@ -33365,13 +33830,13 @@ function startRace(o) {
 function toTitle(focus, keepDemo = false) {
   if (!app.world) return; // a circuit switch is under way; it shows the title when the new world is up
   const def = app.world.def;
-  if (!keepDemo) app.game.start({ demo: true, evening: 0.34 });
+  if (!keepDemo) app.game.start({ demo: true, evening: 0.34, car: app.ui.settings.car });
   app.ui.showTitle({ circuit: def.name, length: def.officialLength ?? app.track.length, laps: def.laps, cars: 20, focus });
   app.flow = 'title';
 }
 function enterHud() {
   app.ui.showHud(); app.flow = 'race';
-  if (app.game.race.phase === 'formation') app.ui.message('Rolling start — Enter skips the formation lap', 'info', 5);
+  if (app.game.race.phase === 'formation') app.ui.message(app.ui.touch.active ? 'Rolling start' : 'Rolling start — Enter skips the formation lap', 'info', 5);
 }
 
 const handlers = {
@@ -33385,6 +33850,7 @@ const handlers = {
   onResume() { app.game.paused = false; app.audio.setPaused(false); },
   onSkipIntro() { if (app.flow === 'intro') enterHud(); },
   onRespawn() { app.game.respawn(); },
+  onSkipFormation() { if (app.flow === 'race') app.game.skipFormation(); },
   onSetting(key, value) {
     const g = app.game;
     if (key === 'camera') { g.camera.mode = Math.max(0, CAMERA_MODES.indexOf(value)); g.camera.reset(); }
@@ -33393,6 +33859,7 @@ const handlers = {
     else if (key.startsWith('vol')) applyVolumes();
     else if (ASSIST_KEYS.has(key) && g.race && g.player) g.race.setAssists({ [key]: value });
     else if (key === 'circuit' && app.flow === 'title') switchCircuit(value);
+    else if (key === 'car' && app.flow === 'title' && app.game) app.game.start({ demo: true, evening: 0.34, car: value });
     if (STEER_KEYS.has(key)) app.input.shaper.level = steerLevel(app.ui.settings);   // key ramps per steering level
     if (app.audio.ok) app.audio.ui('select');
   },
@@ -33440,9 +33907,10 @@ function installWorld(w) {
   app.world = w;
   r.setScene(w.rt, w.scene.signTex);
   Object.assign(app, { track: w.track, sampler: w.sampler, terrain: w.terrain, terrainTex: w.terrainTex, road: w.road, scene: w.scene, trackside: w.trackside, trees: w.trees, grass: w.grass });
-  app.game = new Game({ track: w.track, cars: app.cars, model: app.carModel, sampler: w.sampler, input: app.input, setEvening: app.setEvening, lights: r.lights, renderer: r, fx: app.fx });
-  // offer only the camera views this car model has an eye point for
-  app.ui.restrictSetting('camera', CAMERA_MODES.filter((m, i) => app.game.camera.available(i)));
+  app.game = new Game({ track: w.track, cars: app.cars, model: app.carModel, models: app.carModels, sampler: w.sampler, input: app.input, setEvening: app.setEvening, lights: r.lights, renderer: r, fx: app.fx });
+  // offer only the camera views some car model has an eye point for (a car without one falls back to the chase view)
+  const rigs = app.carModels.map((m) => onboardRig(m.anchors, m.dims));
+  app.ui.restrictSetting('camera', CAMERA_MODES.filter((m, i) => rigs.some((r) => modeAvailable(r, i))));
   // circuit outline for the minimap
   const tr = w.track, step = 6, np = Math.floor(tr.n / step), pts = new Float32Array(np * 2);
   for (let i = 0; i < np; i++) { pts[i * 2] = tr.px[i * step]; pts[i * 2 + 1] = tr.pz[i * step]; }
@@ -33460,7 +33928,7 @@ function disposeWorld(w) {
 // warm up: a few frames so pipelines and LUTs are ready before the title appears
 async function warmUp() {
   app.setEvening(0.34);
-  app.game.start({ demo: true, evening: 0.34 });
+  app.game.start({ demo: true, evening: 0.34, car: app.ui.settings.car });
   resize();
   for (let i = 0; i < 3; i++) frame(1 / 60);
   await gpu.device.queue.onSubmittedWorkDone();
@@ -33605,13 +34073,16 @@ async function boot() {
   let id = ui.settings.circuit;
   if (!CIRCUITS.some((c) => c.id === id)) id = CIRCUITS[0].id;
   ui.setLoading(0.03, 'Waking the GPU', circuitById(id).name);
+  const carModelsP = loadCarModels();               // (decompresses in the browser while the textures bake)
   const textures = await bakeTextures(); await mark('textures', 0.12, 'Compiling the light');
   app.renderer = new Renderer();
   await app.renderer.init(textures, null);
   app.fx = new Particles();
   app.rainFx = new Rain();
+  app.carModels = [...await carModelsP, prototypeCar()];
+  setCarModels(app.carModels);
   app.carModel = getCarModel();
-  app.cars = new Cars(app.carModel, 20);
+  app.cars = new Cars(app.carModels, 20);
   await Promise.all([app.fx.init(), app.rainFx.init(), app.cars.init()]);
   // rain first (it is everywhere), then the smoke, spray and sparks in front of it; both share the wind and the
   // camera's motion
@@ -33628,10 +34099,14 @@ async function boot() {
   await mark('ready', 1, 'Ready');
   app.ready = true;
   toTitle(undefined, true);
-  // the first key or click anywhere may start audio (browsers require a gesture)
-  const wake = () => { if (!app.audio.ok) app.audio.init().then(applyVolumes); };
-  window.addEventListener('pointerdown', wake, { once: true });
-  window.addEventListener('keydown', wake, { once: true });
+  // the first key or click anywhere starts audio (browsers require a user gesture); keeps listening until it runs
+  const WAKE = ['pointerdown', 'click', 'keydown', 'touchend'];
+  const unwake = () => { for (const t of WAKE) window.removeEventListener(t, wake); };
+  const wake = () => {
+    if (app.audio.ok) { unwake(); return; }
+    app.audio.init().then((ok) => { if (ok) { applyVolumes(); unwake(); } });
+  };
+  for (const t of WAKE) window.addEventListener(t, wake, { passive: true });
   document.addEventListener('visibilitychange', () => {
     if (document.hidden && app.flow === 'race' && app.ui.screen === 'hud' && app.game.state !== 'finished') { app.ui.showPause(); handlers.onPause(); }
     // (title, intro and results keep the demo engines running otherwise; the pause menu stays silent when shown again)

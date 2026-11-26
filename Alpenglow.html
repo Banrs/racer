@@ -11862,7 +11862,7 @@ const VIEW_FLOATS = 180;
 const V = {
   viewProj: 0, viewProjNJ: 16, prevViewProjNJ: 32, invViewProj: 48, view: 64, proj: 80, invProj: 96,
   camPos: 112, camRight: 116, camUp: 120, camFwd: 124, size: 128, jitter: 132,
-  sunDir: 136, sunColor: 140, ambient: 144, fog: 148, wind: 152, misc: 156, misc2: 160, moonDir: 164, moonColor: 168, pad: 172, outSize: 176,
+  sunDir: 136, sunColor: 140, ambient: 144, fog: 148, wind: 152, misc: 156, misc2: 160, prevDt: 164, moonColor: 168, pad: 172, outSize: 176,
 };
 
 const WGSL_VIEW = /* wgsl */`
@@ -11887,7 +11887,7 @@ struct View {
   wind: vec4f,              // xy = direction (xz plane), z = strength, w = gust phase
   misc: vec4f,              // x = tan(fovX/2), y = tan(fovY/2), z = rain falling (0..1), w = water on the track (0 dry .. 1 soaked)
   misc2: vec4f,             // x = texture gradient scale (< 1 sharpens mips when upscaling), y = debug mode, z = history reset, w = render scale
-  moonDir: vec4f,
+  prevDt: vec4f,            // x = the previous frame's dt: motion vectors kept from it scale by camFwd.w / prevDt.x
   moonColor: vec4f,
   pad: vec4f,
   outSize: vec4f,           // display (post) resolution: w, h, 1/w, 1/h; the scene renders at size and TAA upsamples
@@ -21547,6 +21547,9 @@ struct TaaOut { @location(0) color: vec4f, @location(1) vel: vec4f }
   vel = finite4(vec4f(vel, 0.0, 0.0), vec4f(0.0)).xy;
   let prevUV = in.uv - vel;
   let speed = length(vel * osize);
+  // the filter's strength follows the motion per 1/60 s, not per frame: when frame times vary (a heavy frame every
+  // other vsync) a per-frame measure would filter alternate frames harder and the noisy parts flicker
+  let speedN = speed * clamp((1.0 / 60.0) / max(view.camFwd.w, 1e-4), 0.25, 4.0);
   // motion edge: surfaces in the neighbourhood that move differently (a car against the streaming road); their
   // history is the usual source of ghost trails, so it is clipped tighter and trusted for fewer frames
   let edge = sat((length((vhi - vlo) * osize) - 1.5) / 6.0);
@@ -21554,7 +21557,7 @@ struct TaaOut { @location(0) color: vec4f, @location(1) vel: vec4f }
   var hist = toY(histCatmull(prevUV, osize));
   // disocclusion: the history texel belonged to a surface that moved differently (e.g. the car that used to cover it)
   let pp = clamp(vec2i(prevUV * osize), vec2i(0), vec2i(osize) - 1);
-  let vp = textureLoad(velPrev, pp, 0).xy;
+  let vp = textureLoad(velPrev, pp, 0).xy * clamp(view.camFwd.w / max(view.prevDt.x, 1e-4), 0.25, 4.0);   // to this frame's dt
   // (relative: a road point's screen motion legitimately grows by a third or more per frame as it nears the lens)
   let dvel = length((vp - vel) * osize);
   let rel = dvel / max(max(speed, length(vp * osize)), 1.0);
@@ -21563,8 +21566,8 @@ struct TaaOut { @location(0) color: vec4f, @location(1) vel: vec4f }
   // (wider while still, so per-frame noise such as half-resolution AO can converge)
   let mean = m1 / 9.0;
   let sigma = sqrt(max(m2 / 9.0 - mean * mean, vec3f(0.0)));
-  let gamma = mix(1.35, 0.9, sat(speed / 4.0)) * mix(1.0, 0.85, edge);
-  let mv = max(sat(speed / 2.0), edge);
+  let gamma = mix(1.35, 0.9, sat(speedN / 4.0)) * mix(1.0, 0.85, edge);
+  let mv = max(sat(speedN / 2.0), edge);
   let lo = mix(mean - gamma * sigma, max(nmin, mean - gamma * sigma), mv);
   let hi = mix(mean + gamma * sigma, min(nmax, mean + gamma * sigma), mv);
   let ctr = 0.5 * (hi + lo); let ext = 0.5 * abs(hi - lo) + 1e-5;
@@ -21573,7 +21576,7 @@ struct TaaOut { @location(0) color: vec4f, @location(1) vel: vec4f }
   let mu = max(units.x, max(units.y, units.z));
   if (mu > 1.0) { hist = ctr + dv / mu; }
   // accumulated weight: long while still, shorter in motion, at motion edges and where the history was clipped hard
-  let cap = mix(10.0, 4.5, sat(speed / 24.0)) * mix(1.0, 0.65, edge);
+  let cap = mix(10.0, 4.5, sat(speedN / 24.0)) * mix(1.0, 0.65, edge);
   var H = finite4(vec4f(min(hs.a, cap) * (1.0 - disocc) * mix(1.0, 0.55, sat(mu - 1.0))), vec4f(0.0)).x;
   if (prevUV.x < 0.0 || prevUV.x > 1.0 || prevUV.y < 0.0 || prevUV.y > 1.0 || view.misc2.z > 0.5) { H = 0.0; }
   let wc = max(wmax, 0.03);
@@ -22302,7 +22305,7 @@ ${WGSL_TEMPORAL}
       let pz = prevDepth(q, od, z, 2);
       if (abs(h.g - pz) < pz * 0.035) {
         let hv = clamp(h.r, mn - 0.06, mx + 0.06);
-        let a = mix(aoU.w, 0.35, sat(rp.speed / 30.0));
+        let a = mix(aoU.w, 0.35, sat(rp.speed * clamp((1.0 / 60.0) / max(view.camFwd.w, 1e-4), 0.25, 4.0) / 30.0));
         v = mix(hv, v, a);
         b = normalize(mix(octDecode(h.ba), b, a));
       }
@@ -23561,7 +23564,7 @@ struct SsrU {
 const PREV_SAME = /* wgsl */`
 fn prevSame(puv: vec2f, v: vec2f) -> bool {
   let ps = vec2i(textureDimensions(velPrevTex));
-  let vp = textureLoad(velPrevTex, clamp(vec2i(puv * vec2f(ps)), vec2i(0), ps - 1), 0).xy;
+  let vp = textureLoad(velPrevTex, clamp(vec2i(puv * vec2f(ps)), vec2i(0), ps - 1), 0).xy * clamp(view.camFwd.w / max(view.prevDt.x, 1e-4), 0.25, 4.0);
   let dv = length((vp - v) * view.size.xy);
   return dv < 2.0 || dv < 0.5 * max(length(v * view.size.xy), length(vp * view.size.xy));
 }
@@ -24096,12 +24099,12 @@ fn wideAvg(q: vec2i, od: vec2i, sc: i32) -> vec4f {
     let hDyn = step(1.5, hn.a);
     h.a = select(h.a, hn.a - 2.0, h.a > 1.0 || hDyn > 0.5);
     h = clamp(h, mean - sig * 1.5 - vec4f(0.002), mean + sig * 1.5 + vec4f(0.002));
-    var a = mix(su.p1.x, 0.45, sat(rp.speed / 40.0));
+    var a = mix(su.p1.x, 0.45, sat(rp.speed * clamp((1.0 / 60.0) / max(view.camFwd.w, 1e-4), 0.25, 4.0) / 40.0));   // per 1/60 s (see the TAA)
     // disocclusion: last frame showed something moving differently there (the car that covered this bit of road),
     // and that surface's reflections are no history for this one
     let v = textureLoad(velTex, min(q * i32(su.p1.w), vec2i(view.size.xy) - 1), 0).xy;
     let ps = vec2i(textureDimensions(velPrevTex));
-    let vp = textureLoad(velPrevTex, clamp(vec2i(rp.puv * vec2f(ps)), vec2i(0), ps - 1), 0).xy;
+    let vp = textureLoad(velPrevTex, clamp(vec2i(rp.puv * vec2f(ps)), vec2i(0), ps - 1), 0).xy * clamp(view.camFwd.w / max(view.prevDt.x, 1e-4), 0.25, 4.0);   // to this frame's dt
     let dv = length((vp - v) * view.size.xy);
     let occ = sat((dv - 2.0) / 2.0) * sat((dv / max(max(length(v * view.size.xy), length(vp * view.size.xy)), 1.0) - 0.45) / 0.25);
     // a reflection of something moving does not travel with the surface: where one shows now or showed last frame,
@@ -24327,7 +24330,7 @@ fn sunTap(q: vec3f) -> f32 {
             // the ground point stands still: last frame must have shown it moving as it does now, not a car that
             // covered it then (that car's colour would otherwise linger as bounce light where it has just left)
             let ps = vec2i(textureDimensions(velPrevTex));
-            let vp = textureLoad(velPrevTex, clamp(vec2i(pu * vec2f(ps)), vec2i(0), ps - 1), 0).xy;
+            let vp = textureLoad(velPrevTex, clamp(vec2i(pu * vec2f(ps)), vec2i(0), ps - 1), 0).xy * clamp(view.camFwd.w / max(view.prevDt.x, 1e-4), 0.25, 4.0);
             let gv = su - pu;
             let dv = length((vp - gv) * view.size.xy);
             let same = dv < 2.0 || dv < 0.5 * max(length(gv * view.size.xy), length(vp * view.size.xy));
@@ -24383,7 +24386,7 @@ ${WGSL_TEMPORAL}
         let mean = m1 / max(cnt, 1.0);
         let sig = sqrt(max(m2 / max(cnt, 1.0) - mean * mean, vec3f(0.0)));
         let hv = clamp(h.rgb, mean - sig * 2.0 - vec3f(1e-3), mean + sig * 2.0 + vec3f(1e-3));
-        v = mix(hv, v, mix(gu.p0.z, 0.4, sat(rp.speed / 30.0)));
+        v = mix(hv, v, mix(gu.p0.z, 0.4, sat(rp.speed * clamp((1.0 / 60.0) / max(view.camFwd.w, 1e-4), 0.25, 4.0) / 30.0)));
       }
     }
   }
@@ -24788,6 +24791,9 @@ class Renderer {
     this.lodScale = clamp((this.height / 1080) * Math.tan(27.5 * DEG) / Math.tan(this.fovY / 2) * this.lodBias, 0.45, 3);
     const vd = view.data;
     vd[V.camPos + 3] = this.time; vd[V.camUp + 3] = this.frame; vd[V.camFwd + 3] = Math.max(dt, 1e-4);
+    // the previous frame's motion vectors (velocity history) were measured over its own dt: frame times vary, and the
+    // temporal passes compare them with this frame's after rescaling (or a whole wet road reads as disoccluded)
+    vd[V.prevDt] = this._prevDt || Math.max(dt, 1e-4); this._prevDt = Math.max(dt, 1e-4);
 
     let enc = d.createCommandEncoder();
     if (this.profile && gpu.features.has('timestamp-query')) {

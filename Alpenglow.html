@@ -16560,21 +16560,16 @@ fn rainRings(p: vec2f, px: f32) -> vec2f {
     let cn = nz2(p.xz / 13.0 + vec2f(sect * 0.171, lane * 0.37), gx / 13.0, gy / 13.0);
     let crack = cov(cn.r - 0.5, -0.004, 0.004, px * 0.3) * smoothstep(0.8, 0.93, age) * smoothstep(0.55, 0.7, mMid.a);
     alb = mix(alb, vec3f(0.02, 0.02, 0.021), crack * 0.85); rough = mix(rough, 0.52, crack * 0.8); flatten = max(flatten, crack);
-    // rubber laid on the racing line: a dark, polished core where every car runs and a wide grey skirt, drawn out in
-    // long streaks; it fills the texture of the stone, so the surface under it is smoother and shinier
+    // (no rubbered band down the racing line: it read as a dark stripe painted along the road)
     let lo = d - t0.y;
-    let streak = nz2(vec2f(s / 95.0, d / 2.3), vec2f(dux.x / 95.0, dux.y / 2.3), vec2f(duy.x / 95.0, duy.y / 2.3));
-    let streak2 = nz2(vec2f(s / 31.0, d / 0.9), vec2f(dux.x / 31.0, dux.y / 0.9), vec2f(duy.x / 31.0, duy.y / 0.9));
     let core = exp(-sq(lo / 1.05)); let skirt = exp(-sq(lo / 2.4));
     let load = 0.22 + 0.78 * t0.z;
-    let rub = sat((core * 0.75 + skirt * 0.4) * load * (0.5 + 0.75 * streak.a + 0.3 * (streak2.r - 0.5)));
-    alb = mix(alb, vec3f(0.027, 0.027, 0.029), rub * 0.74); rough = mix(rough, 0.44, rub * 0.85); flatten = max(flatten, rub * 0.7);
     // braking and wheelspin streaks: pairs of thin dark lines
     let sk = nz2(vec2f(s / 170.0, d * 0.9), vec2f(dux.x / 170.0, dux.y * 0.9), vec2f(duy.x / 170.0, duy.y * 0.9));
     let skid = t3.w * smoothstep(0.62, 0.74, sk.g) * smoothstep(0.35, 0.6, sk.r) * skirt;
     alb = mix(alb, vec3f(0.022), skid * 0.6); rough = mix(rough, 0.5, skid * 0.5);
     // dust and marbles toward the edges
-    let dust = smoothstep(-1.1, -0.1, e) * (0.3 + 0.7 * fine.r) * (1.0 - rub);
+    let dust = smoothstep(-1.1, -0.1, e) * (0.3 + 0.7 * fine.r);
     alb = mix(alb, vec3f(0.115, 0.104, 0.086), dust * 0.3); rough = mix(rough, 0.93, dust * 0.6);
     // ---- paint
     var paint = select(cov(e, -0.34, -0.16, wD), 0.0, surveyed);
@@ -16614,7 +16609,7 @@ fn rainRings(p: vec2f, px: f32) -> vec2f {
         alb = mix(alb, vec3f(0.024), sat(lm) * 0.7); rough = mix(rough, 0.46, sat(lm) * 0.6);
       }
     }
-    let wear = smoothstep(0.5, 0.9, L.h * (0.55 + 0.9 * fine.g)) * 0.55 + rub * 0.5;
+    let wear = smoothstep(0.5, 0.9, L.h * (0.55 + 0.9 * fine.g)) * 0.55;
     paint *= 1.0 - sat(wear);
     alb = mix(alb, vec3f(0.70, 0.70, 0.67) * (0.82 + 0.25 * fine.b), paint);
     rough = mix(rough, 0.5, paint); flatten = max(flatten, paint * 0.5);
@@ -24092,7 +24087,7 @@ fn wideAvg(q: vec2i, od: vec2i, sc: i32) -> vec4f {
   let mean = m1 / 9.0;
   let sig = sqrt(max(m2 / 9.0 - mean * mean, vec4f(0.0)));
   var curc = c0 / wsum;                    // a small spatial filter on this frame's rays
-  // rough surfaces (rubbered asphalt) scatter their single rays widely: there the wide average is this frame's value
+  // rough surfaces (asphalt at a grazing angle) scatter their single rays widely: there the wide average is this frame's value
   let sc = i32(su.p1.w);
   let rough = rayRough(min(q * sc, vec2i(view.size.xy) - 1));
   let wideK = smoothstep(0.25, 0.42, rough);

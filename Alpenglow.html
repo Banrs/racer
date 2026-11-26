@@ -23873,9 +23873,12 @@ fn traceWorld(ro: vec3f, rd: vec3f) -> vec3f {
   if (vh.tri >= 0) { tMax = vh.t; kind = 3; }
   let dusk = smoothstep(0.11, 0.015, view.sunDir.y);
   if (kind == 0) {
-    // nothing near: the mountains and the forest canopy from the far height pyramid, else the sky
+    // nothing near: the mountains and the forest canopy from the far height pyramid, else the sky. The far map
+    // starts where the ground trace's reach ends: its texels are tens of metres across and its canopy is smeared over
+    // the clearing the track runs through, so closer in it stands above the road and a ray skimming a puddle would
+    // meet a green hillside where the screen shows sky between the trees.
     var tf = -1.0;
-    if (rd.y < 0.5 && (parts & 8u) != 0u) { tf = traceFar(ro, rd, 30.0, 40); }
+    if (rd.y < 0.5 && (parts & 8u) != 0u) { tf = traceFar(ro, rd, max(ru.opt.y, 30.0), 40); }
     if (tf <= 0.0) { return skyAt(rd); }
     let fp = ro + rd * tf;
     let fs = seen(fp);

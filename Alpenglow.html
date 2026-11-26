@@ -30400,7 +30400,6 @@ const UI_CSS = /* css */`
   .ag-hud.on .hud-env{animation:aghinR .7s .1s cubic-bezier(.2,.8,.2,1) both}
   .ag-hud.on .hud-drive{animation:aghinR .7s .15s cubic-bezier(.2,.8,.2,1) both}
 }
-.ag-hud{will-change:transform}
 .hud-drive.shift .gear{border-color:var(--glow-hot);color:var(--glow-hot)}
 .dr-main{display:flex;align-items:flex-end;gap:calc(var(--u)*.8);margin-top:calc(var(--u)*.3)}
 .ped{display:flex;gap:calc(var(--u)*.22);align-self:stretch;padding-bottom:calc(var(--u)*.15)}
@@ -31490,7 +31489,7 @@ function createUI(root, handlers) {
 
   function resetHud() {
     S.phase = ''; S.lap = -1; S.place = 0; S.freezeUntil = 0; S.stuck = 0; S.t20 = S.t10 = S.t4 = S.t1 = 0;
-    S.gear = null; S.inT = 0; S.inV = null; S.sl = -1;
+    S.gear = null; S.sl = -1;
     R.clock.classList.remove('fin', 'pb');
     R.warn.classList.remove('on'); R.reset.classList.remove('on'); R.form.classList.remove('on');
     S.warn = false; S.reset = false;
@@ -31724,7 +31723,6 @@ function createUI(root, handlers) {
       if (S.gear != null && !reduce) { const cl = R.gear.classList; cl.remove('pop'); void R.gear.offsetWidth; cl.add('pop'); }
       S.gear = s.gear; R.gear.textContent = s.gear < 0 ? 'R' : s.gear === 0 ? 'N' : s.gear;
     }
-    hudInertia(s, now);
     if (!settings.hudMinimal && S.mapSlow === false) drawMap(s.minimap);
     const th = Math.round(clamp(s.throttle, 0, 1) * 40), bk = Math.round(clamp(s.brake, 0, 1) * 40);
     if (th !== S.thr) { S.thr = th; R.thr.style.transform = 'scaleY(' + th / 40 + ')'; }
@@ -31756,24 +31754,6 @@ function createUI(root, handlers) {
       }
       S.place = s.place; R.place.textContent = s.place || DASH; S.t4 = 0;
     }
-  }
-
-  // The overlay rides with the driver like a visor: a few pixels to the outside of a corner, down under braking, up
-  // under power, and a fine buzz over kerbs (critically damped; nothing with reduced motion).
-  const hudSec = ag.querySelector('.ag-hud');
-  function hudInertia(s, now) {
-    if (reduce) return;
-    const dt = S.inT ? Math.min((now - S.inT) / 1000, 0.1) : 0;
-    S.inT = now;
-    if (!(dt > 0) || S.inV == null) { S.inV = s.speed; S.gx = S.gy = 0; return; }
-    const gLong = clamp((s.speed - S.inV) / dt / 9.81, -5, 3); S.inV = s.speed;
-    const k = 1 - Math.exp(-dt * 7);
-    S.gx += (clamp(s.gLat || 0, -4, 4) - S.gx) * k;
-    S.gy += (gLong - S.gy) * k;
-    if (!S.uPx || now - (S.uT || 0) > 1500) { S.uT = now; S.uPx = (R.gear.offsetHeight || 60) / 4.3; }
-    const u = S.uPx, kb = clamp(s.kerb || 0, 0, 1) * u * 0.06;
-    const x = S.gx * u * 0.11 + (Math.random() - 0.5) * kb, y = -S.gy * u * 0.09 + (Math.random() - 0.5) * kb;
-    if (Math.abs(x - (S.hx || 0)) + Math.abs(y - (S.hy || 0)) > 0.08) { S.hx = x; S.hy = y; hudSec.style.transform = 'translate3d(' + x.toFixed(2) + 'px,' + y.toFixed(2) + 'px,0)'; }
   }
 
   function updateThrottled(s, now) {

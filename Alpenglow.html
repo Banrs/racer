@@ -1371,9 +1371,10 @@ function nurburgring(layout, combined) {
     layout: { ...layout, datum: 280, exactHeading: true }, halfWidth: combined ? 6 : 4, widths,
     zoneDefault: { runoff: 'grass', width: 3.6, barrier: 'armco' },
     zones: [
-      ...layout.gravel.map(([side,a,b,width])=>zone(side,a,b,'gravel',width,'tires')),
       ...(combined ? [zone('R',25200,300,'asphalt',2.8,'pitwall'),zone('L',25180,390,'asphalt',6,'wallFence'),
         zone('L',390,530,'asphalt',23,'tires'),zone('R',3730,3870,'asphalt',17,'tires')] : []),
+      // (after the asphalt run-off: zones apply in order, so the surveyed gravel beds win where they overlap)
+      ...layout.gravel.map(([side,a,b,width])=>zone(side,a,b,'gravel',width,'tires')),
       // Outside of Flugplatz and Aremberg, measured approximately on LVermGeoRP DOP20.
       zone('L',nsOffset+2340,nsOffset+2505,'grass',9,'armco'),
       zone('L',nsOffset+3875,nsOffset+3910,'gravel',11,'tires'),
@@ -14573,9 +14574,10 @@ struct CloudU {
 const WGSL_CLOUD_SHADOW = /* wgsl */`
 fn cloudShadow(p: vec3f) -> f32 {
   let over = 1.0 - cu.extra.z;
-  if (cu.shadow.w <= 0.0 || p.y >= cu.layer.x) { return select(over, 1.0, p.y >= cu.layer.x); }
+  if (p.y >= cu.layer.y) { return 1.0; }                  // above the deck's top: nothing between it and the sun
+  if (cu.shadow.w <= 0.0) { return over; }
   let L = view.sunDir.xyz;
-  let q = p.xz + L.xz / max(L.y, 0.035) * (cu.layer.x - p.y);
+  let q = p.xz + L.xz / max(L.y, 0.035) * max(cu.layer.x - p.y, 0.0);   // (inside the deck: the map right above)
   let uv = (q - cu.shadow.xy) / cu.shadow.z + 0.5;
   let s = textureSampleLevel(cloudShadowTex, lin, uv, 0.0).r;
   let e = max(abs(uv.x - 0.5), abs(uv.y - 0.5));
@@ -26725,7 +26727,7 @@ function flowTick(dt) {
     if (!pl) continue;
     if (e.type === 'jumpStart' && mine) ui.message('Jump start  +' + e.penalty + ' s', 'warn', 6);
     if (e.type === 'flashback' && mine) ui.message('Flashback ' + e.count + '  (hold F)', 'info', 2);
-    if (e.type === 'lap' && mine && e.lap < race.laps) {
+    if (e.type === 'lap' && mine && e.lap <= race.laps) {
       if (e.overallBest) ui.message('Fastest lap  ' + fmtLap(e.time), 'best', 4);
       else if (e.best && e.lap > 1) ui.message('Personal best  ' + fmtLap(e.time), 'good', 3.5, 'time');
     }      // (a place gained needs no banner: the tower's rows and the place figure move)

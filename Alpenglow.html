@@ -7461,7 +7461,7 @@ __m["sim/aids.js"] = (() => {
 //          scaled lock with the peak-slip limit, loose hands following the slide, and hands that catch a slide (past the
 //          rear's peak or the grip's yaw rate the fronts stop adding to the rotation, whatever the key: MEDIUM_CATCH).
 //  FULL    the car goes where the keys ask: yaw-rate command steering, envelope protection, firmer stability control.
-// AI cars never come here (their assists object has no `aids` field: vehicle.js keeps its own code for them).
+// AI cars come here too, with AI_ASSISTS (race.js); their steering skips the hands' rate limit and uses steerTauAI.
 const { clamp, saturate, lerp } = __m["core/math.js"];
 const { SURFACE, tireMu } = __m["sim/tire.js"];
 

@@ -50,8 +50,7 @@ function softRamp(T, h, refine) {
 const relTau = (T, tau, rel) => tau * (1 + T.steerHoldK * Math.max(0, 1 - rel / T.steerHoldT));
 const lp2 = (st, i, x, k) => { st[i] += (x - st[i]) * k; st[i + 1] += (st[i] - st[i + 1]) * k; return st[i + 1]; };
 class KeyShaper {
-  constructor(level = 2) { this.level = level; this.s = new Float64Array(4); this._held = 0; this._refine = false; this._rel = 0; this.lead = 0; this.steer = 0; this.throttle = 0; this.brake = 0; this.out = { steer: 0, throttle: 0, brake: 0 }; }
-  reset() { this.sync(0, 0, 0); }
+  constructor(level = 2) { this.level = level; this.s = new Float64Array(4); this._held = 0; this._refine = false; this._rel = 0; this.steer = 0; this.throttle = 0; this.brake = 0; this.out = { steer: 0, throttle: 0, brake: 0 }; }
   // sync(): adopt another device's values (gamepad / touch hand-over)
   sync(steer, throttle, brake) {
     const s = this.s; this.steer = steer; this._held = 0; s[0] = s[1] = this.throttle = throttle; s[2] = s[3] = this.brake = brake;
@@ -79,12 +78,6 @@ class KeyShaper {
       if (Math.abs(st) < 0.002) st = 0;
     }
     this.steer = st;
-    // where the steering is heading ~0.1 s on with the keys as they are (what a player feels building or easing off;
-    // tools/keytest.mjs's driver bot decides against it)
-    if (P) this.lead = want === 0 ? st * Math.exp(-0.1 / relTau(T, tau, this._rel + 0.05))
-      : want * st >= 0 ? clamp(st + want * rate * (softRamp(T, this._held + 0.1, this._refine) - softRamp(T, this._held, this._refine)) * (1 - T.steerTaper * Math.abs(st)), -1, 1)
-        : st + want * Math.min(Math.abs(st), T.steerReverse * 0.1);
-    else this.lead = want === 0 ? st * Math.exp(-0.1 / tau) : want * st >= 0 ? clamp(st + want * rate * 0.1, -1, 1) : st + want * Math.min(Math.abs(st), T.steerReverse * 0.1);
     this.throttle = lp2(s, 0, keys.up ? 1 : 0, 1 - Math.exp(-dt / T.throttle));
     this.brake = lp2(s, 2, keys.down ? 1 : 0, 1 - Math.exp(-dt / T.brake));
     const o = this.out;
@@ -106,26 +99,16 @@ class Input {
     this.actions = { camera: false, respawn: false, skip: false, netStats: false };      // edge events from keyboard or gamepad
     this.pad = { up: false, down: false, left: false, right: false, accept: false, back: false, pause: false };   // gamepad-only menu navigation
     const drive = new Set(['ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight', 'Space', 'KeyW', 'KeyA', 'KeyS', 'KeyD']);
-    this._target = target;
-    this._onKeyDown = (e) => {
+    target.addEventListener('keydown', (e) => {
       if (e.ctrlKey || e.metaKey || e.altKey) return;
       if (e.repeat) { if (drive.has(e.code)) e.preventDefault(); return; }
       if (e.defaultPrevented) return;            // the UI took it (Enter skipping the intro is not a formation skip)
       if (e.target && /^(INPUT|TEXTAREA|SELECT)$/.test(e.target.tagName)) return;
       this.keys.add(e.code); this.pressed.add(e.code);
       if (drive.has(e.code)) e.preventDefault();
-    };
-    this._onKeyUp = (e) => { this.keys.delete(e.code); };
-    this._onBlur = () => { this.keys.clear(); this.pressed.clear(); };
-    target.addEventListener('keydown', this._onKeyDown);
-    target.addEventListener('keyup', this._onKeyUp);
-    target.addEventListener('blur', this._onBlur);
-  }
-
-  destroy() {
-    this._target.removeEventListener('keydown', this._onKeyDown);
-    this._target.removeEventListener('keyup', this._onKeyUp);
-    this._target.removeEventListener('blur', this._onBlur);
+    });
+    target.addEventListener('keyup', (e) => { this.keys.delete(e.code); });
+    target.addEventListener('blur', () => { this.keys.clear(); this.pressed.clear(); });
   }
 
   _pad() {

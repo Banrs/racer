@@ -254,12 +254,12 @@ class Game {
       downforceKg: car.aero.downforce / 9.81, straightMode: car.aero.straightMode, outside: car.wheels.every((w) => w.surf.edge > 0) });
   }
 
-  // which: 'best' (default: the fastest lap this session, else the stored one) or 'last'
   _postLap(name, lap) {
     fetch('/__save?name=' + name, { method: 'POST', body: JSON.stringify(lap) })
       .then((r) => { if (r.ok) this.lapSaved = true; }).catch(() => {});
   }
 
+  // which: 'best' (default: the fastest lap this session, else the stored one) or 'last'
   saveLap(which = 'best') {
     const key = which === 'last' ? 'alpenglow.lastLap' : 'alpenglow.bestLap';
     const lap = (which === 'last' ? this.lastLapTrace : this.bestLapTrace) || (() => { try { return JSON.parse(localStorage.getItem(key)); } catch { return null; } })();
@@ -404,7 +404,7 @@ class Game {
     const cars = this.race.cars, cw = this.camera.world, cx = cw[12], cy = cw[13], cz = cw[14], acc = this._fxAcc;
     const busy = fx.live > 3000 ? 0.4 : 1;
     const wet = this.wet || 0;                          // water on the track (main.js sets it from the weather)
-    const spray = this._spray || (this._spray = new Float32Array(cars.length * 4));
+    const spray = this._spray;
     for (let i = 0; i < cars.length; i++) {
       const c = cars[i], p = c.pos, dist = Math.hypot(p[0] - cx, p[1] - cy, p[2] - cz);
       if (dist > 280) continue;
@@ -615,4 +615,4 @@ class Game {
   }
 }
 
-export { TIME_OF_DAY, Game };
+export { Game };

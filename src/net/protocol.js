@@ -97,4 +97,4 @@ function applyTiming(race, msg) {
   msg.cars.forEach((t, i) => { if (race.cars[i]) Object.assign(race.cars[i], t); });
 }
 
-export { PROTOCOL, KIND, PHASES, Writer, Reader, encodeJSON, encodeCarMsg, encodeSnapshot, decode, timingOf, applyTiming };
+export { PROTOCOL, KIND, encodeJSON, encodeCarMsg, encodeSnapshot, decode, timingOf, applyTiming };

@@ -195,8 +195,8 @@ class Room {
     this.state = 'racing';
     this.rec = makeRecord();
     this.recs = this.race.cars.map(() => makeRecord());
-    this.raw = this.race.cars.map(() => null);
-    this.ages = new Float64Array(this.race.cars.length);          // each human car's latest state from its driver: { rec, t }
+    this.raw = this.race.cars.map(() => null);                    // each human car's latest state from its driver: { rec, t }
+    this.ages = new Float64Array(this.race.cars.length);
     this.pending = [];                                  // events since the last snapshot
     this.finishedAt = 0;
     const now = performance.now();
@@ -286,4 +286,4 @@ class Room {
   }
 }
 
-export { Room, DEFAULTS as ROOM_DEFAULTS };
+export { Room };

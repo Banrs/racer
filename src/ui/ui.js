@@ -19,8 +19,8 @@
 //                                   means back to the lobby
 //   ui.setLoading(progress01, label)   boot screen; ui.showError(title, detail)
 //   ui.setTrack(track)                 once, before the first HUD frame (see contract below)
-//   ui.showTitle(info?)                info = { circuit, length (m), laps, cars, conditions } (defaults from setTrack)
-//   ui.showIntro(info?)                info = { circuit, length (m), laps, cars, grid (1-based), conditions, kicker }; resets the HUD
+//   ui.showTitle(info?)                info = { circuit, length (m), laps, cars, focus, keepMenu } (defaults from setTrack)
+//   ui.showIntro(info?)                info = { circuit, length (m), laps, cars, grid (1-based), weather, timeOfDay, kicker }; resets the HUD
 //   ui.showHud()                       in-race HUD (also the way back from intro)
 //   ui.showPause()                     pause menu over the dimmed HUD (no handler fired; use it for blur/visibility auto-pause)
 //   ui.showResults(results)
@@ -36,7 +36,6 @@
 //   ui.restrictSetting(key, allowed)   keep only these choices of a setting (camera views the car model offers)
 //   ui.onboard                         the steering wheel's screen (ui/onboard.js); ui.onboard.display is its image
 //   ui.settings / ui.screen / ui.touch { active, steer -1..1 (+ = right), throttle, brake, boost }
-//   ui.destroy()
 // Keyboard owned by the UI (the game must not bind these): menus = arrows/WASD, Enter/Space, Esc/Backspace;
 // intro = Enter/Space/Esc; HUD = Esc/P (pause). Shown automatically from the snapshot: formation prompt and
 // countdown, GREEN FLAG flash, FINAL LAP, CHEQUERED FLAG, WRONG WAY, the reset hint, lap-time freeze.
@@ -79,6 +78,8 @@ import { AID_PRESETS, aidsPreset } from '../sim/aids.js';
 const STORE_KEY = 'alpenglow.settings.v1';
 const AID = [[0, 'Off'], [1, 'Medium'], [2, 'Full']];
 const AID_KEYS = ['aids', 'abs', 'tc', 'sc', 'steerHelp'];
+const ASSIST_KEYS = [...AID_KEYS, 'autoGears', 'autoBoost'];
+const assistsOf = (s) => Object.fromEntries(ASSIST_KEYS.map((k) => [k, s[k]]));
 const ONOFF = [[false, 'Off'], [true, 'On']];
 const circuitOf = (id) => CIRCUITS.find((c) => c.id === id) || CIRCUITS[0];
 const lapsText = (n) => n + (n === 1 ? ' lap' : ' laps');
@@ -148,17 +149,10 @@ function addStat(parent, label, value, cls, small) {
 }
 const two = (n) => (n < 10 ? '0' : '') + n;
 // 1:42.318
-function fmtLap(t) {
-  if (!(t > 0) || !isFinite(t)) return DASH + ':' + DASH + DASH + '.' + DASH + DASH + DASH;
-  const ms = Math.round(t * 1000), r = ms % 1000;
-  return ((ms / 60000) | 0) + ':' + two(((ms % 60000) / 1000) | 0) + '.' + (r < 100 ? (r < 10 ? '00' : '0') : '') + r;
-}
-// 1:42.318 (running clock: truncated, so it never shows a time not yet reached)
-function fmtRun(t) {
-  if (!(t > 0) || !isFinite(t)) return '0:00.000';
-  const ms = Math.floor(t * 1000), r = ms % 1000;
-  return ((ms / 60000) | 0) + ':' + two(((ms % 60000) / 1000) | 0) + '.' + (r < 100 ? (r < 10 ? '00' : '0') : '') + r;
-}
+const fmtMs = (ms) => ((ms / 60000) | 0) + ':' + two(((ms % 60000) / 1000) | 0) + '.' + String(ms % 1000).padStart(3, '0');
+const fmtLap = (t) => (t > 0 && isFinite(t) ? fmtMs(Math.round(t * 1000)) : DASH + ':' + DASH + DASH + '.' + DASH + DASH + DASH);
+// (running clock: truncated, so it never shows a time not yet reached)
+const fmtRun = (t) => (t > 0 && isFinite(t) ? fmtMs(Math.floor(t * 1000)) : '0:00.000');
 // 3:21
 function fmtClock(t) {
   if (!(t > 0) || !isFinite(t)) return '0:00';
@@ -651,7 +645,7 @@ function createUI(root, handlers) {
     call('onStart', {
       car: settings.car, difficulty: settings.difficulty, grid, playerSlot: grid - 1, cars: n, setup: settings.setup, weather: settings.weather, timeOfDay: settings.timeOfDay,
       field: settings.field, skipFormationLap: settings.skipFormationLap,
-      assists: { aids: settings.aids, abs: settings.abs, tc: settings.tc, sc: settings.sc, steerHelp: settings.steerHelp, autoGears: settings.autoGears, autoBoost: settings.autoBoost },
+      assists: assistsOf(settings),
       settings: Object.assign({}, settings),
     });
   }
@@ -717,7 +711,6 @@ function createUI(root, handlers) {
     lobbyView = view;
     if (ui.screen !== 'title') return;
     if (['online', 'conditions', 'grid'].includes(titleMenu.page)) titleMenu.show(titleMenu.page, Math.min(titleMenu.index, titleMenu.rows.length));
-    else if (view.open) { titleMenu.open(titlePages, 'main'); titleMenu.enter('online'); }
   };
   const rivalsText = () => { const r = soloCars() - 1; return r === 0 ? 'Alone on track.' : r === 1 ? 'One rival.' : `${r} rivals.`; };
   const titlePages = Object.assign({
@@ -795,11 +788,10 @@ function createUI(root, handlers) {
   const TRACE_N = 150, trThr = new Float32Array(TRACE_N), trBrk = new Float32Array(TRACE_N);
   const trace = { head: 0, ctx: null, w: 0, h: 0, cw: 0, ch: 0, ro: null };
   function drawTrace() {
-    if (!trace.ro && typeof ResizeObserver === 'function') {
-      trace.ro = new ResizeObserver(() => { trace.cw = R.trace.clientWidth; trace.ch = R.trace.clientHeight; });
-      trace.ro.observe(R.trace);
+    if (!trace.ro) {
       trace.cw = R.trace.clientWidth; trace.ch = R.trace.clientHeight;
-    } else if (!trace.ro) { trace.cw = R.trace.clientWidth; trace.ch = R.trace.clientHeight; }
+      if (typeof ResizeObserver === 'function') (trace.ro = new ResizeObserver(() => { trace.cw = R.trace.clientWidth; trace.ch = R.trace.clientHeight; })).observe(R.trace);
+    }
     const cw = trace.cw, ch = trace.ch;
     if (!cw || !ch) return;
     const dpr = Math.min(window.devicePixelRatio || 1, 3), w = Math.round(cw * dpr), h = Math.round(ch * dpr);
@@ -861,6 +853,7 @@ function createUI(root, handlers) {
     tick(0, px * 0.05, '#ff8a5b', Math.max(2, px * 0.02));
     return true;
   }
+  const disc = (c, x, y, r, fill) => { c.fillStyle = fill; c.beginPath(); c.arc(x, y, r, 0, 6.2832); c.fill(); };
   function drawMap(mm, st) {
     if (!mm || !mm.cars || !mapLayout()) return;
     const c = map.ctx, px = map.px, cars = mm.cars, n = cars.length >> 1, me = mm.playerIndex, sc = map.sc;
@@ -871,14 +864,14 @@ function createUI(root, handlers) {
     for (let i = n - 1; i >= 0; i--) {
       if (i === me) continue;
       const x = cars[2 * i] * sc + map.ox, y = cars[2 * i + 1] * sc + map.oz;
-      c.fillStyle = 'rgba(11,13,20,.85)'; c.beginPath(); c.arc(x, y, r * 1.4, 0, 6.2832); c.fill();
-      c.fillStyle = (st && st[i] && st[i].color) || '#c9cedb'; c.beginPath(); c.arc(x, y, r, 0, 6.2832); c.fill();
+      disc(c, x, y, r * 1.4, 'rgba(11,13,20,.85)');
+      disc(c, x, y, r, (st && st[i] && st[i].color) || '#c9cedb');
     }
     if (me >= 0 && me < n) {
       const x = cars[2 * me] * sc + map.ox, y = cars[2 * me + 1] * sc + map.oz;
-      c.fillStyle = 'rgba(255,138,91,.28)'; c.beginPath(); c.arc(x, y, r * 3.1, 0, 6.2832); c.fill();
-      c.fillStyle = '#0b0d14'; c.beginPath(); c.arc(x, y, r * 1.75, 0, 6.2832); c.fill();
-      c.fillStyle = '#ff8a5b'; c.beginPath(); c.arc(x, y, r * 1.3, 0, 6.2832); c.fill();
+      disc(c, x, y, r * 3.1, 'rgba(255,138,91,.28)');
+      disc(c, x, y, r * 1.75, '#0b0d14');
+      disc(c, x, y, r * 1.3, '#ff8a5b');
     }
   }
   // Centreline point nearest (x, z): a short search around the last answer (which also keeps to the right piece of
@@ -941,8 +934,8 @@ function createUI(root, handlers) {
       if (i === me) continue;
       const x = X(cars[2 * i], cars[2 * i + 1]), y = Y(cars[2 * i], cars[2 * i + 1]);
       if (x < -r || y < -r || x > px + r || y > px + r) continue;
-      c.fillStyle = 'rgba(11,13,20,.9)'; c.beginPath(); c.arc(x, y, r * 1.38, 0, 6.2832); c.fill();
-      c.fillStyle = (st && st[i] && st[i].color) || '#c9cedb'; c.beginPath(); c.arc(x, y, r, 0, 6.2832); c.fill();
+      disc(c, x, y, r * 1.38, 'rgba(11,13,20,.9)');
+      disc(c, x, y, r, (st && st[i] && st[i].color) || '#c9cedb');
     }
     // fade the rim, so the road dissolves instead of being cut off
     const fade = c.createRadialGradient(cx, px * 0.5, px * 0.36, cx, px * 0.5, px * 0.49);
@@ -1328,7 +1321,7 @@ function createUI(root, handlers) {
   ui.showTitle = (info) => {
     info = info || {};
     const laps = info.laps || 3, cars = info.cars || 20;
-    titleCondEl = el('span', '', info.conditions || conditionsText(settings.timeOfDay, settings.weather));
+    titleCondEl = el('span', '', conditionsText(settings.timeOfDay, settings.weather));
     R.tag.textContent = '';
     R.tag.append(el('b', '', info.circuit || T.name), el('br'), km(info.length || T.length) + ' · ' + laps + (laps === 1 ? ' lap · ' : ' laps · ') + cars + ' cars', el('br'), titleCondEl);
     if (info.keepMenu && titleMenu.pages === titlePages) titleMenu.show(titleMenu.page, titleMenu.index);
@@ -1347,8 +1340,8 @@ function createUI(root, handlers) {
     addStat(R.inFacts, 'Distance', (laps * len / 1000).toFixed(1) + ' km');
     addStat(R.inFacts, 'Field', (info.cars || 20) + ' cars');
     addStat(R.inFacts, 'You start', 'P' + grid, 'me');
-    placeSun(introSun, info.sunT ?? introSunT(tod));
-    R.inCond.textContent = info.conditions || conditionsText(tod, wx);
+    placeSun(introSun, introSunT(tod));
+    R.inCond.textContent = conditionsText(tod, wx);
     resetHud();
     setScreen('intro');
   };
@@ -1471,17 +1464,8 @@ function createUI(root, handlers) {
   }
   window.addEventListener('resize', onResize);
 
-  ui.destroy = () => {
-    window.removeEventListener('keydown', onKey);
-    window.removeEventListener('pointerdown', onFirstTouch);
-    window.removeEventListener('resize', onResize);
-    clearTimeout(resizeTimer); clearTimeout(S.msgTimer);
-    if (map.ro) map.ro.disconnect(); if (trace.ro) trace.ro.disconnect();
-    ag.remove();
-  };
-
   applySetting('units');
   return ui;
 }
 
-export { AID_KEYS, fmtLap, createUI };
+export { AID_KEYS, ASSIST_KEYS, assistsOf, fmtLap, createUI };

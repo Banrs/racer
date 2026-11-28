@@ -26,7 +26,7 @@ class NetClient {
     this.handlers = handlers;
     this.clock = new Clock();
     this.id = 0; this.lobbyState = null;
-    this.race = null; this.buffers = null; this.snap = null; this.lag = undefined;
+    this.race = null; this.buffers = null; this.snap = null;
     this.delay = 0;                                     // ms the newest states are behind the present (how far they are predicted)
     this.rec = makeRecord(); this.sendAcc = 0; this.pingAt = this.clock.now();
     this.stats = { rtt: 0, jitter: 0, delay: 0, snapshotsPerSecond: 0, inKBps: 0, outKBps: 0, extrapolatedMs: 0 };
@@ -95,9 +95,6 @@ class NetClient {
     if (!this.race) return;
     this._count.snaps++;
     this.snap = s;
-    // how old snapshots are on arrival (one-way latency plus queueing), smoothed, for the read-out
-    const lag = this.clock.serverNow() - s.clock;
-    this.lag = this.lag === undefined ? lag : this.lag + (lag - this.lag) * 0.05;
     // each car at its own moment (a human car's state is older than the race state: it came from its driver first)
     for (const c of s.cars) this.buffers[c.slot]?.push(s.clock - c.age, c.rec);
   }

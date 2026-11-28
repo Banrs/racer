@@ -24,7 +24,7 @@ import { Game } from './game/game.js';
 import { Input } from './game/input.js';
 import { CAMERA_MODES } from './game/camera.js';
 import { createOnline } from './game/online.js';
-import { createUI, fmtLap, AID_KEYS } from './ui/ui.js';
+import { createUI, fmtLap, AID_KEYS, ASSIST_KEYS, assistsOf } from './ui/ui.js';
 import { GameAudio } from './audio/audio.js';
 import { steerLevel } from './sim/aids.js';
 import { WEATHER_GRIP } from './sim/params.js';
@@ -89,6 +89,8 @@ const scaleMax = (w, h) => (app.quality === 'ultra' || (app.quality === 'auto' &
 // (Ultra is a choice of image over frame rate: it gives up a fifth of the resolution at most, where Auto goes to half.
 // Half resolution upscaled to a 4K panel reads as a broken image, and that is where a 120 Hz budget drove it.)
 const scaleMin = () => (app.quality === 'ultra' ? 0.8 : 0.5);
+// a fresh start for the measured GPU cost, with no scale change for `hold` seconds
+const restartScale = (hold) => { app.gpuAvg = 0; app.latAvg = 0; app.scaleClock = 0; app.scaleHold = hold; };
 // Weather ('Weather' setting): water on the track (0 dry .. 1 soaked), rain falling (0..1), cloud cover (above 1.1
 // the layer has no gaps), a closed deck lit from within (overcast), the altitude of the layer's base and top (m: a rain
 // deck hangs low enough to take the summits), how much of the sun the cloud shadow takes, mist as a
@@ -127,12 +129,12 @@ function applyQuality() {
   app.pixelBudget = BUDGET[q] || BUDGET.high;
   app.userScale = s.renderScale || 1;
   app.dynScale = 0;                                    // 0 = choose a starting point on the next resize
-  app.gpuAvg = 0; app.latAvg = 0; app.scaleClock = 0; app.scaleHold = 2;
+  restartScale(2);
   const tier = !q || q === 'auto' ? (app.autoTier || 'high') : q;
   if (app.renderer) {
-    app.renderer.post.motionBlur = !!s.motionBlur && q !== 'low';
-    app.renderer.post.lens = q !== 'low';              // flare ghosts and chromatic aberration
     const post = app.renderer.post;
+    post.motionBlur = !!s.motionBlur && q !== 'low';
+    post.lens = q !== 'low';                           // flare ghosts and chromatic aberration
     if (post.hdrWanted !== (s.hdr !== false)) {
       post.hdrWanted = s.hdr !== false;
       post.setOutput(post.hdrWanted);
@@ -184,6 +186,9 @@ function setRefresh(hz) {
   const period = 1 / clamp(hz, 30, 165);
   GPU_BUDGET = period * 0.85; GPU_HEADROOM = period * 0.66;
 }
+// common display rates, and the one nearest hz
+const RATES = [30, 50, 60, 72, 75, 90, 100, 120, 144, 165, 240];
+const nearestRate = (hz, rates) => rates.reduce((a, b) => (Math.abs(b - hz) < Math.abs(a - hz) ? b : a));
 // median rAF interval over n idle frames, snapped to a common display rate
 async function measureRefresh(n = 40) {
   const ts = [];
@@ -197,9 +202,7 @@ async function measureRefresh(n = 40) {
   });
   const d = ts.slice(2).map((t, i) => t - ts[i + 1]).filter((x) => x > 2 && x < 60).sort((a, b) => a - b);
   if (d.length < 8) return 60;
-  const hz = 1000 / d[d.length >> 1];
-  const RATES = [30, 50, 60, 72, 75, 90, 100, 120, 144, 165, 240];
-  return RATES.reduce((a, b) => (Math.abs(b - hz) < Math.abs(a - hz) ? b : a));
+  return nearestRate(1000 / d[d.length >> 1], RATES);
 }
 function adaptScale(dt) {
   const r = app.renderer;
@@ -242,7 +245,7 @@ function adaptScale(dt) {
       if (app.tierClock < 0) app.tierMax = ti - 1;
       app.autoTier = TIERS[ti + (app.tierClock > 0 ? 1 : -1)];
       applyTier(app.autoTier, app.quality);
-      app.tierClock = 0; app.scaleClock = 0; app.scaleHold = 4; app.gpuAvg = 0; app.latAvg = 0;
+      app.tierClock = 0; restartScale(4);
       return;
     }
   }
@@ -250,10 +253,10 @@ function adaptScale(dt) {
     // (straight to the scale the measured cost asks for: every change restarts the temporal filters, and a staircase
     // of small steps showed as shadows and exposure settling again and again)
     app.dynScale = Math.max(scaleMin(), Math.min(s - 0.05, Math.floor(s * Math.sqrt(GPU_BUDGET * 0.92 / cost) * 20) / 20));
-    app.scaleClock = 0; app.scaleHold = 6; app.gpuAvg = 0; app.latAvg = 0;
+    restartScale(6);
   } else if (app.scaleClock < -4) {
     app.dynScale = Math.min(sMax, s + 0.05);
-    app.scaleClock = 0; app.scaleHold = 2; app.gpuAvg = 0; app.latAvg = 0;
+    restartScale(2);
   }
 }
 
@@ -317,7 +320,7 @@ function feedAudio(dt) {
 // ---- game flow ----------------------------------------------------------------------------------------------------
 const QUALITY_KEYS = new Set(['quality', 'renderScale', 'motionBlur', 'hdr']);
 const STEER_KEYS = new Set(AID_KEYS);
-const ASSIST_KEYS = new Set([...AID_KEYS, 'autoGears', 'autoBoost']);
+const ASSIST_SET = new Set(ASSIST_KEYS);
 
 // ?hotlap[=circuit]&car=<id>: one flying lap alone (run-up from 1 km before the line; circuit defaults to Spa)
 const HOTLAP = (() => {
@@ -368,10 +371,10 @@ function startDemo(car = app.ui.settings.car) {
   app.game.start({ demo: true, evening: 0.34, car, weather, grip: WEATHER_GRIP[weather] ?? 1 });
   app.ui.restrictSetting('camera', app.game.camera.views);
 }
-// (in a network race the host asks the server; the others cannot skip)
 // In a network race the room's AI drives this car while the driver cannot see the road: the tab hidden, or the
 // pause menu over it. Back in view, the car comes back where the AI has it.
 const netAway = () => app.online.away(document.hidden || app.ui.screen === 'pause');
+// (in a network race the host asks the server; the others cannot skip)
 const skipFormation = () => (app.ui.online ? app.online.skip() : app.game.skipFormation());
 
 const handlers = {
@@ -406,9 +409,8 @@ const handlers = {
       if (app.flow === 'title' && app.game) startDemo();
     }
     else if (key.startsWith('vol')) applyVolumes();
-    else if (ASSIST_KEYS.has(key)) {
-      const st = app.ui.settings;
-      const assists = { aids: st.aids, abs: st.abs, tc: st.tc, sc: st.sc, steerHelp: st.steerHelp, autoGears: st.autoGears, autoBoost: st.autoBoost };
+    else if (ASSIST_SET.has(key)) {
+      const assists = assistsOf(app.ui.settings);
       if (app.lastOptions) app.lastOptions.assists = assists;
       if (g.race && g.player) g.race.setAssists(assists);
     }
@@ -644,7 +646,7 @@ function loop(t) {
     dtWin.push(dt);
     if (dtWin.length >= 120) {
       const q = dtWin.sort((a, b) => a - b)[12], hz = 1 / q;
-      if (hz > (app.refreshHz || 60) * 1.15) setRefresh([60, 72, 75, 90, 100, 120, 144, 165, 240].reduce((a, b) => (Math.abs(b - hz) < Math.abs(a - hz) ? b : a)));
+      if (hz > (app.refreshHz || 60) * 1.15) setRefresh(nearestRate(hz, RATES.slice(2)));
       dtWin.length = 0;
     }
   }
@@ -704,8 +706,7 @@ async function boot() {
     if (HOTLAP) {
       // ?hotlap: straight onto the circuit alone for one flying lap; Restart runs it again, the fastest is kept
       const st = ui.settings;
-      handlers.onStart({ hotlap: true, car: HOTLAP.car || st.car, setup: st.setup, weather: 'clear', timeOfDay: st.timeOfDay,
-        assists: { aids: st.aids, abs: st.abs, tc: st.tc, sc: st.sc, steerHelp: st.steerHelp, autoGears: st.autoGears, autoBoost: st.autoBoost } });
+      handlers.onStart({ hotlap: true, car: HOTLAP.car || st.car, setup: st.setup, weather: 'clear', timeOfDay: st.timeOfDay, assists: assistsOf(st) });
     }
     // the first key or click anywhere starts audio (browsers require a user gesture); keeps listening until it runs
     const WAKE = ['pointerdown', 'click', 'keydown', 'touchend'];

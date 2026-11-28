@@ -174,15 +174,17 @@ class Game {
     this.overtakeRequested = false; this.overtakeOn = false;
     this.snap = null;
     this.flashback?.clear(); this._fbShown = 0; this._lapRec = null; this._lapRecT = -1;
+    // the Start setting is kept per kind of field: a grid with an F1 car in it, or Le Mans cars only
+    const start = opts.start ?? (this.carModels.some((m) => modelClass(m) === 'f1') ? opts.startF1 : opts.startLM);
     this.race = new Race({
       track: this.track, laps: opts.laps ?? 3, carCount: n, playerSlot: slot, setup: opts.setup, grip: opts.grip,
-      models: this.carModels, skipFormationLap: opts.skipFormationLap, flyingStart: opts.hotlap && !demo ? { distance: 1000 } : null,
+      models: this.carModels, start, skipFormationLap: opts.skipFormationLap, flyingStart: opts.hotlap && !demo ? { distance: 1000 } : null,
       difficulty: opts.difficulty ?? 0.62, assists: { ...DEFAULT_ASSISTS, ...(opts.assists || {}) }, seed: opts.seed ?? 20261121,
       role: opts.role, humanSlots: opts.humans?.map((h) => h.slot), ghostHumans: opts.ghostHumans,
     });
     // what a race server needs to run the same race (server/room.mjs): the car models as physics metadata only
     const r = this.race;
-    this.raceOptions = { laps: r.laps, setup: opts.setup, grip: r.grip, skipFormationLap: opts.skipFormationLap, difficulty: r.difficulty,
+    this.raceOptions = { laps: r.laps, setup: opts.setup, grip: r.grip, start: r.start, difficulty: r.difficulty,
       models: this.carModels.map((m) => ({ id: m.id, class: m.class, dims: m.dims })) };
     this.entries.forEach((e, i) => {
       const mdl = this.carModels[i];
@@ -552,7 +554,7 @@ class Game {
     const ahead = place >= 2 ? order[place - 2] : -1, behind = place < order.length ? order[place] : -1;
     const s = this.snap || (this.snap = { standings: [], sectors: [{}, {}, {}], minimap: { cars: new Float32Array(order.length * 2), playerIndex: 0 } });
     s.phase = race.phase; s.timeToGreen = race.timeToGreen;
-    s.standingStart = race.standingStart; s.startLights = race.startLights;
+    s.standingStart = race.standingStart; s.startLights = race.startLights; s.start = race.start;
     s.speed = pl.speed; s.gear = pl.gear; s.rpm = pl.rpm; s.rpmMax = p.redline; s.rpmShift = p.shiftUpRpm;
     s.throttle = pl.throttle; s.brake = pl.brake; s.boostEnergy = pl.boostEnergy; s.boostActive = pl.boostActive;
     s.tc = pl.tcActive; s.abs = pl.absActive;

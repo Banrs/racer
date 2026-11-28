@@ -1,0 +1,674 @@
+// The circuit corridor as explicit geometry: racing surface, kerbs, and the verge / gravel / painted run-off
+// between the track edge and the barriers (plus a 3 m shelf behind them that meets the terrain).
+// Materials are resolved per pixel from track coordinates (uv = s, d) and a small per-metre data texture,
+// so zone borders stay crisp at any distance.
+import { gpu, shader, renderPipeline, uniformBuffer, sampler, dataTexture, halfArray } from '../gpu/device.js';
+import { WGSL_VIEW, WGSL_COMMON, WGSL_GBUFFER, WGSL_FRAME_BINDINGS, WGSL_LAYERS, frameBindGroupLayout, gbufferTargets, DEPTH_MAIN, VERTEX_LAYOUT } from '../render/common.js';
+import { MeshBuilder } from '../render/mesh.js';
+import { MAT } from '../render/textures.js';
+import { RUT_MAX } from '../render/tracks.js';
+import { SURF, KERB_W, GRAVEL_INSET, GRAVEL_OUTSET, SHELF, kerbProfile } from './track.js';
+import { aabbInFrustum, clamp, boxSmooth } from '../core/math.js';
+import { START_GRID_SIZE, startGridSlot } from '../sim/race.js';
+
+const KIND = { TRACK: 0, VERGE: 1, KERB: 2, SURVEY: 3, SURVEY_KERB: 4 };
+const OUTER = 3.0;       // shelf behind the barrier line covered by this mesh (m)
+
+// Per-metre data the shader samples by s. Rows: 0 (hw, lineD, rubber, edgeShift)  1 (wallL, wallR, gravelL, gravelR)
+//                                              2 (runoffL, runoffR, braking, 0)
+const DATA_ROWS = 3;
+function buildTrackData(track) {
+  const n = track.n, d = new Float32Array(n * DATA_ROWS * 4);
+  const ks = boxSmooth(track.curv, 12, 2);
+  const smoothFlag = (arr, fn, r = 3, p = 2) => boxSmooth(Float64Array.from(arr, fn), r, p);
+  const gravel = [0, 1].map((s) => smoothFlag(track.runType[s], (v) => (v === SURF.GRAVEL ? 1 : 0)));
+  const runoff = [0, 1].map((s) => smoothFlag(track.runType[s], (v) => (v === SURF.RUNOFF ? 1 : 0)));
+  // braking zones: the stretch leading into each slow corner
+  const brakeRaw = new Float32Array(n);
+  for (const c of track.corners) {
+    if (c.radius > 170) continue;
+    const len = Math.min(190, 40 + (170 - c.radius) * 1.15);
+    for (let m = 0; m < len; m++) { const i = ((Math.floor(c.s0 / track.ds) - m) % n + n) % n; brakeRaw[i] = Math.max(brakeRaw[i], 1 - m / len * 0.4); }
+  }
+  const brake = boxSmooth(brakeRaw, 8, 2);
+  const lineD = track.lineD || new Float32Array(n);
+  for (let i = 0; i < n; i++) {
+    const rubber = Math.min(1, Math.abs(ks[i]) * 75 + brake[i] * 0.85 + 0.12);
+    d.set([track.hw[i], lineD[i], rubber, track.edgeShift[i]], i * 4);
+    d.set([track.wall[0][i], track.wall[1][i], gravel[0][i], gravel[1][i]], (n + i) * 4);
+    d.set([runoff[0][i], runoff[1][i], brake[i], 0], (2 * n + i) * 4);
+  }
+  return d;
+}
+
+function addSurveySurface(track, mb) {
+  const { xyz, faces, material, offsets, stations } = track.surveyRoad;
+  const count = xyz.length/3, base = mb.vcount, L = track.length;
+  const vertex = (id, s, kind) => mb.vertex(xyz[id*3],xyz[id*3+1],xyz[id*3+2],0,1,0,s,offsets[id],kind/255,0,0,1);
+  for (let id=0; id<count; id++) {
+    vertex(id,stations[id],KIND.SURVEY);
+  }
+  const variants = new Map();
+  const faceVertex = (id, kerb, wraps) => {
+    const wrap = wraps && stations[id] < L/2;
+    if (!kerb && !wrap) return base+id;
+    const key = id + count * (Number(kerb) + 2 * Number(wrap));
+    if (!variants.has(key)) variants.set(key, vertex(id,stations[id]+(wrap ? L : 0),kerb ? KIND.SURVEY_KERB : KIND.SURVEY));
+    return variants.get(key);
+  };
+  const chunks = Array.from({length:Math.ceil(L/64)},()=>[]);
+  for (let i=0; i<faces.length; i+=3) chunks[Math.floor(stations[faces[i]]/64)%chunks.length].push(i);
+  const parts = [];
+  for (const chunk of chunks) {
+    if (!chunk.length) continue;
+    const first=mb.icount, box=[Infinity,Infinity,Infinity,-Infinity,-Infinity,-Infinity];
+    for (const i of chunk) {
+      const a=faces[i], b=faces[i+1], c=faces[i+2];
+      for (const id of [a,b,c]) for (let k=0;k<3;k++) {
+        box[k]=Math.min(box[k],xyz[3*id+k]); box[k+3]=Math.max(box[k+3],xyz[3*id+k]);
+      }
+      const wraps=Math.max(stations[a],stations[b],stations[c])-Math.min(stations[a],stations[b],stations[c])>L/2;
+      const kerb = material[i/3] === SURF.KERB;
+      mb.triN(faceVertex(a,kerb,wraps),faceVertex(b,kerb,wraps),faceVertex(c,kerb,wraps));
+    }
+    parts.push({box,ranges:[first,mb.icount-first]});
+  }
+  return parts;
+}
+
+function emitGrid(mb, base, rows, cols) {
+  for (let r = 0; r < rows; r++) for (let c = 0; c < cols - 1; c++) {
+    const a = base + r * cols + c;
+    mb.quadN(a, a + cols, a + cols + 1, a + 1);
+  }
+}
+
+function buildMeshes(track) {
+  const n = track.n, ds = track.ds;
+  const outer = track.def.env.meshOuter ?? OUTER, skirt = track.def.env.meshSkirt ?? 0;
+  const mb = new MeshBuilder(n * 34, n * 180);
+  if (track.surveyRoad) {
+    mb.parts = { surveyRoad: addSurveySurface(track, mb) };
+    return mb;
+  }
+  const f = {};
+  const normalAt = (fr, sl) => {
+    const nx = -sl * fr.lx - fr.grade * fr.tx, nz = -sl * fr.lz - fr.grade * fr.tz, l = Math.hypot(nx, 1, nz);
+    return [nx / l, 1 / l, nz / l];
+  };
+  const yAt = (fr, d) => {
+    const lim = fr.hw + SHELF;
+    return fr.y + fr.slope * clamp(d, -lim, lim);
+  };
+
+  // ---- racing surface: 5 columns
+  const cols = [-1, -0.5, 0, 0.5, 1];
+  const parts = { surface: mb.icount, verge: [], kerbs: [] };
+  let base = mb.vcount;
+  for (let i = 0; i <= n; i++) {
+    track.frame(i * ds, f);
+    const s = i * ds, nm = normalAt(f, f.slope);
+    for (const c of cols) {
+      const d = c * f.hw + f.edgeShift;
+      mb.vertex(f.x + f.lx * d, yAt(f, d), f.z + f.lz * d, nm[0], nm[1], nm[2], s, d, KIND.TRACK / 255, 0, 0, 1);
+    }
+  }
+  emitGrid(mb, base, n, 5);
+
+  // ---- verges, both sides
+  for (let side = 0; side < 2; side++) {
+    const sg = side === 0 ? 1 : -1;
+    base = mb.vcount;
+    parts.verge.push(mb.icount);
+    const NC = 13;
+    for (let i = 0; i <= n; i++) {
+      const k = i % n;
+      track.frame(i * ds, f);
+      const s = i * ds;
+      const w = track.runW[side][k];
+      const isGravel = track.runType[side][k] === SURF.GRAVEL;
+      const kerb = track.kerb[side][k] || track.kerb[side][(k + 1) % n] || track.kerb[side][(k + n - 1) % n];
+      const gi = GRAVEL_INSET, go = w - GRAVEL_OUTSET, span = Math.max(go - gi, 0);
+      const es = [0, 0.5, KERB_W, gi, gi + 0.4, gi + span * 0.33, gi + span * 0.66, go - 0.4, go, w, w + 0.02, w + 1.5, w + outer];
+      let prev = 0;
+      for (let c = 0; c < NC; c++) {
+        let e = es[c];
+        if (c < 9) e = Math.min(e, w);
+        e = Math.max(e, prev); prev = e;
+        const d = f.edgeShift + sg * (f.hw + e);
+        let y = yAt(f, d);
+        if (c === NC - 1 && skirt) y -= skirt;                 // dips under a coarser terrain so they always overlap
+        if (isGravel && c >= 4 && c <= 7 && span > 1.2) y -= 0.05;
+        if (kerb && e <= KERB_W + 0.01) y -= 0.035;
+        const nm = normalAt(f, e > SHELF ? 0 : f.slope);
+        mb.vertex(f.x + f.lx * d, y, f.z + f.lz * d, nm[0], nm[1], nm[2], s, d, KIND.VERGE / 255, 0, 0, 1);
+      }
+    }
+    emitGrid(mb, base, n, NC);
+  }
+
+  // ---- kerbs: serrated, 0.3 m rows
+  const prof = [0, 0.25, 0.5, 0.85, 1.2, KERB_W];
+  for (let side = 0; side < 2; side++) {
+    const sg = side === 0 ? 1 : -1, flags = track.kerb[side];
+    // contiguous runs (the lap seam is handled by starting from a gap)
+    let start = 0;
+    while (start < n && flags[start]) start++;
+    const allKerb = start === n;
+    if (allKerb) start = 0;
+    let i = start;
+    do {
+      if (flags[i] && (allKerb || !flags[(i + n - 1) % n])) {
+        let len = 0;
+        while (flags[(i + len) % n] && len < n) len++;
+        const s0 = i * ds, s1 = s0 + len * ds;
+        const rows = Math.max(2, Math.round((s1 - s0) / 0.3));
+        const b0 = mb.vcount;
+        for (let r = 0; r <= rows; r++) {
+          const s = s0 + (s1 - s0) * r / rows;
+          track.frame(s, f);
+          const ramp = Math.min(1, r / 3, (rows - r) / 3);
+          const tooth = (r & 1) ? 0 : 0.012;
+          for (let c = 0; c < prof.length; c++) {
+            const e = prof[c], d = f.edgeShift + sg * (f.hw + e);
+            const h = (kerbProfile(e) + (e > 0.05 && e < KERB_W - 0.2 ? tooth : 0)) * ramp + 0.004;
+            // normal from the cross profile slope
+            const dh = (kerbProfile(e + 0.05) - kerbProfile(Math.max(e - 0.05, 0))) / 0.1 * ramp;
+            const nm = normalAt(f, f.slope + dh * sg);
+            mb.vertex(f.x + f.lx * d, f.y + f.slope * d + h, f.z + f.lz * d, nm[0], nm[1], nm[2], s, d, KIND.KERB / 255, (r & 1) ? 0 : 1, 0, 1);
+          }
+        }
+        const k0 = mb.icount;
+        emitGrid(mb, b0, rows, prof.length);
+        parts.kerbs.push(k0, mb.icount - k0, i, len);
+        i = (i + len) % n;
+        if (i === start) break;
+        continue;
+      }
+      i = (i + 1) % n;
+    } while (i !== start);
+  }
+  mb.parts = parts;
+  return mb;
+}
+
+// Laps longer than a texture row (more than FOLD_W samples) store each data row folded over several texture rows
+// and interpolate by hand.
+const FOLD_W = 4096;
+const foldRows = (n) => Math.ceil(n / FOLD_W);
+function foldData(data, n) {
+  const K = foldRows(n), out = new Uint16Array(FOLD_W * DATA_ROWS * K * 4);
+  for (let r = 0; r < DATA_ROWS; r++) for (let i = 0; i < n; i++) {
+    const o = ((r * K + Math.floor(i / FOLD_W)) * FOLD_W + (i % FOLD_W)) * 4;
+    for (let c = 0; c < 4; c++) out[o + c] = data[(r * n + i) * 4 + c];
+  }
+  return out;
+}
+const TDATA_FOLDED = (n) => /* wgsl */`
+fn tload(i: u32, row: f32) -> vec4f {
+  return textureLoad(trackData, vec2i(i32(i % ${FOLD_W}u), i32(row) * ${foldRows(n)} + i32(i / ${FOLD_W}u)), 0);
+}
+fn tdata(s: f32, row: f32) -> vec4f {
+  let f = fract(s / ru.length) * ${n}.0;
+  let i0 = u32(floor(f)) % ${n}u; let i1 = (i0 + 1u) % ${n}u;
+  return mix(tload(i0, row), tload(i1, row), fract(f));
+}`;
+const TDATA = /* wgsl */`
+fn tdata(s: f32, row: f32) -> vec4f {
+  let n = f32(textureDimensions(trackData).x);
+  return textureSampleLevel(trackData, dataSamp, vec2f(s / ru.length + 0.5 / n, (row + 0.5) / ${DATA_ROWS}.0), 0.0);
+}`;
+
+const GRAVEL_EDGING = 0.2;     // width of the concrete edging round a gravel bed (m), inside the bed's outline
+const ROAD_WGSL = (n, mapped, pitLane) => /* wgsl */`
+${WGSL_VIEW}
+${WGSL_COMMON}
+${WGSL_GBUFFER}
+${WGSL_FRAME_BINDINGS}
+${WGSL_LAYERS}
+struct RoadU { length: f32, poleBar: f32, slotGap: f32, poleLat: f32, gridStart: f32 }
+${mapped ? '@group(1) @binding(3) var runoffMap: texture_2d<f32>;' : ''}
+@group(1) @binding(0) var<uniform> ru: RoadU;
+@group(1) @binding(1) var trackData: texture_2d<f32>;
+@group(1) @binding(2) var dataSamp: sampler;
+${n > 8192 ? TDATA_FOLDED(n) : TDATA}
+
+struct VIn { @location(0) pos: vec3f, @location(1) normal: vec4f, @location(2) uv: vec2f, @location(3) color: vec4f }
+struct VOut {
+  @builtin(position) pos: vec4f,
+  @location(0) world: vec3f, @location(1) normal: vec3f, @location(2) uv: vec2f,
+  @location(3) @interpolate(flat) kind: u32, @location(4) aux: vec3f,
+  @location(5) cur: vec4f, @location(6) prev: vec4f,
+}
+@vertex fn vs(v: VIn) -> VOut {
+  var o: VOut;
+  let wp = vec4f(v.pos, 1.0);
+  o.world = v.pos; o.normal = v.normal.xyz; o.uv = v.uv;
+  o.kind = u32(v.color.r * 255.0 + 0.5); o.aux = v.color.gba;
+  o.pos = view.viewProj * wp; o.cur = view.viewProjNJ * wp; o.prev = view.prevViewProjNJ * wp;
+  return o;
+}
+
+// exact box-filter coverage of the interval [a, b] by a footprint of width w centred on x
+fn cov(x: f32, a: f32, b: f32, w0: f32) -> f32 {
+  let w = max(w0, 1e-4);
+  return max(min(x + 0.5 * w, b) - max(x - 0.5 * w, a), 0.0) / w;
+}
+fn nz2(uv: vec2f, g1: vec2f, g2: vec2f) -> vec4f { return textureSampleGrad(noiseTex, sampAniso, uv, g1, g2); }
+// Water left by the rain (view.misc.w: 0 dry .. 1 soaked). It gathers in the shallow hollows of the surface, which
+// run along the direction of travel, so the same spot goes through three stages as the level rises: x = damp (the
+// surface is dark with water), y = a film that glosses the texture over, z = a standing puddle.
+// sd: metres along and across the track with their screen derivatives; bias: local offset of the level; h: height
+// of the surface texture. The pattern repeats a whole number of times around the lap, so it has no seam at the line.
+fn waterOn(sd: vec2f, dx: vec2f, dy: vec2f, bias: f32, h: f32) -> vec3f {
+  let w = view.misc.w;
+  if (w < 0.001) { return vec3f(0.0); }
+  let k1 = vec2f(round(ru.length / 31.0) / ru.length, 1.0 / 8.3);
+  let k2 = vec2f(round(ru.length / 140.0) / ru.length, 1.0 / 27.0);
+  let a = nz2(sd * k1 + vec2f(0.13, 0.57), dx * k1, dy * k1);
+  let b = nz2(sd * k2 + vec2f(0.71, 0.29), dx * k2, dy * k2);
+  let lvl = w * 1.5 - 0.62 + (a.r - 0.5) * 0.75 + (b.g - 0.5) * 1.1 + bias;
+  return vec3f(smoothstep(-0.34, 0.02, lvl), smoothstep(0.0, 0.34, lvl), smoothstep(0.4, 0.52, lvl - (h - 0.5) * 0.16));
+}
+// Rain landing on standing water: in every cell of a grid one drop at a time, its ring spreading and dying, two grids
+// overlaid. Returns the slope the rings give the surface (x, z). px: metres per pixel (rings smaller than that fade).
+fn rainRings(p: vec2f, px: f32) -> vec2f {
+  var n = vec2f(0.0);
+  let t = view.camPos.w;
+  for (var l = 0; l < 2; l++) {
+    let q = p / select(0.21, 0.34, l == 1) + vec2f(f32(l) * 17.3, f32(l) * 9.1);
+    let c = floor(q); let f = q - c;
+    let h = hash22(c + f32(l) * 31.0);
+    let life = t * (1.3 + h.x * 0.9) + h.y;
+    let ph = fract(life);
+    let ctr = 0.25 + 0.5 * hash22(c * 1.7 + floor(life) * 13.1);              // where this drop landed
+    let d = f - ctr; let r = length(d);
+    let x = (r - ph * 0.4) / 0.05;
+    n += d / max(r, 1e-4) * (sin(x * 3.0) * exp(-x * x) * (1.0 - ph) * (1.0 - ph));
+  }
+  // the rings' crests are about 2 cm apart: past a pixel of about a centimetre they alias into a flickering speckle
+  // (and the mirror they tilt picks sky or ridge at random), so they fade there and the roughness takes over
+  return n * 0.6 * sat((0.02 - px) / 0.012);
+}
+
+// Height of a gravel bed where wheels have run, in metres (0 = untouched), from the track map (render/tracks.js):
+// t.a = how deep the wheel sank (of RUT_MAX), t.r = that times 1 - q*q across the mark (q: 0 on the tyre's line,
+// 1 at the edge of the mark). The tyre's own width is ploughed down; the stones it pushed aside lie heaped along
+// both sides (about half of them: the rest are packed down or thrown).
+fn rutH(t: vec4f) -> f32 {
+  if (t.a < 0.004) { return 0.0; }
+  let q2 = sat(1.0 - t.r / t.a);
+  let sink = 1.0 - smoothstep(0.0, 0.36, q2);
+  let heap = sin(sat((q2 - 0.36) / 0.64) * 3.14159);
+  return t.a * ${RUT_MAX.toFixed(2)} * (heap * 0.5 - sink);
+}
+
+@fragment fn fs_gbuffer(in: VOut) -> GOut {
+  let p = in.world;
+  let s = in.uv.x; let d = in.uv.y;
+  let gx = dpdx(p.xz); let gy = dpdy(p.xz);
+  let dux = dpdx(in.uv); let duy = dpdy(in.uv);
+  let wS = abs(dux.x) + abs(duy.x); let wD = abs(dux.y) + abs(duy.y);
+  let px = max(length(gx), length(gy));                    // metres per pixel
+  // the direction of travel (tS) on the ground, from the screen derivatives of s
+  let detG = gx.x * gy.y - gx.y * gy.x;
+  let sgG = select(-1.0, 1.0, detG >= 0.0);
+  let gS = vec2f(dux.x * gy.y - duy.x * gx.y, duy.x * gx.x - dux.x * gy.x) * sgG;
+  let tS = gS / max(length(gS), 1e-12);
+  let dist = distance(p, view.camPos.xyz);
+  let faceN = cross(dpdy(p), dpdx(p));
+  let surveyed = in.kind >= ${KIND.SURVEY}u;
+  let faceUp = select(vec3f(0.0, 1.0, 0.0), faceN * select(-1.0, 1.0, faceN.y >= 0.0), dot(faceN, faceN) > 1e-12);
+  let N0 = normalize(select(in.normal, faceUp, surveyed));
+  let t0 = tdata(s, 0.0); let t1 = tdata(s, 1.0); let t2 = tdata(s, 2.0);
+  let hw = t0.x + select(-t0.w,t0.w,d>=0.0);
+  let e = abs(d) - hw;
+  let left = d >= 0.0;
+  var kind = in.kind;
+  if (surveyed) {
+    kind = select(${KIND.VERGE}u,${KIND.TRACK}u,e<=0.0);
+    if (in.kind == ${KIND.SURVEY_KERB}u) { kind=${KIND.KERB}u; }
+  }
+  var su = surfaceDefault();
+  var nDetail = vec2f(0.0);
+
+  if (kind == ${KIND.TRACK}u) {
+    // ---------------- racing surface ----------------
+    // two rotated copies at nearly the same scale, chosen by a patch mask: the repeat is hidden without the stone
+    // ever being magnified into gravel
+    let a1 = lay(${MAT.ASPHALT}, p.xz / 0.9, gx / 0.9, gy / 0.9);
+    let rq = mat2x2f(0.8, 0.6, -0.6, 0.8);
+    let a2 = lay(${MAT.ASPHALT}, rq * p.xz / 1.13 + vec2f(0.37, 0.61), rq * gx / 1.13, rq * gy / 1.13);
+    let fine = nz2(p.xz / 2.7, gx / 2.7, gy / 2.7);
+    var L = layMix(a1, a2, smoothstep(0.44, 0.56, nz2(p.xz / 5.3 + vec2f(0.21, 0.4), gx / 5.3, gy / 5.3).r));
+    // one modern, recently laid surface: no lane joints, saw cuts, cracks or patched sections, only a faint
+    // large-scale variation in tone, and a little more weathering here and there
+    let mLong = nz2(vec2f(s / 260.0, d / 37.0), vec2f(dux.x / 260.0, dux.y / 37.0), vec2f(duy.x / 260.0, duy.y / 37.0));
+    let mMid = nz2(p.xz / 19.0, gx / 19.0, gy / 19.0);
+    var alb = L.c * (0.93 + 0.14 * mLong.r) * (0.96 + 0.08 * mMid.r);
+    let age = smoothstep(0.45, 0.85, mLong.g) * 0.5;
+    alb = mix(alb, (vec3f(luma(alb)) * 1.22 + vec3f(0.006, 0.005, 0.003)), age * 0.35);
+    var rough = L.r + age * 0.05;
+    var flatten = 0.0;
+    // rubber laid on the racing line (t0.y, from the race's line once one is built): a faint darker, slightly
+    // smoother core where every car runs and a wide skirt, broken into long streaks; it fills the texture of the
+    // stone a little. Kept subtle: from the cockpit it should read as wear, not as a stripe painted down the road.
+    let lo = d - t0.y;
+    let streak = nz2(vec2f(s / 95.0, d / 2.3), vec2f(dux.x / 95.0, dux.y / 2.3), vec2f(duy.x / 95.0, duy.y / 2.3));
+    let streak2 = nz2(vec2f(s / 31.0, d / 0.9), vec2f(dux.x / 31.0, dux.y / 0.9), vec2f(duy.x / 31.0, duy.y / 0.9));
+    let core = exp(-sq(lo / 1.05)); let skirt = exp(-sq(lo / 2.4));
+    let load = 0.22 + 0.78 * t0.z;
+    let rub = sat((core * 0.75 + skirt * 0.4) * load * (0.5 + 0.75 * streak.a + 0.3 * (streak2.r - 0.5)));
+    alb = mix(alb, vec3f(0.03, 0.03, 0.032), rub * 0.28); rough = mix(rough, 0.52, rub * 0.35); flatten = max(flatten, rub * 0.3);
+    // braking and wheelspin streaks: pairs of thin dark lines
+    let sk = nz2(vec2f(s / 170.0, d * 0.9), vec2f(dux.x / 170.0, dux.y * 0.9), vec2f(duy.x / 170.0, duy.y * 0.9));
+    let skid = t2.z * smoothstep(0.62, 0.74, sk.g) * smoothstep(0.35, 0.6, sk.r) * skirt;
+    alb = mix(alb, vec3f(0.022), skid * 0.6); rough = mix(rough, 0.5, skid * 0.5);
+    // dust and marbles toward the edges
+    let dust = smoothstep(-1.1, -0.1, e) * (0.3 + 0.7 * fine.r) * (1.0 - rub);
+    alb = mix(alb, vec3f(0.115, 0.104, 0.086), dust * 0.3); rough = mix(rough, 0.93, dust * 0.6);
+    // ---- paint
+    var paint = select(cov(e, -0.34, -0.16, wD), 0.0, surveyed);
+    let sRel = s - ru.length * step(ru.length * 0.5, s);                      // metres from the start line, negative before it
+    paint = max(paint, cov(sRel, -0.2, 0.2, wS) * step(e, -0.34));            // start / finish line
+    // A separate starting grid can sit downstream of the lap timing stripe.
+    if (ru.gridStart != 0.0) {
+      paint = max(paint, cov(sRel - ru.gridStart, -0.12, 0.12, wS) * step(e, -0.34));
+    }
+    // chequered band just past a combined start / finish line
+    let chk = step(0.5, fract(sRel / 0.6)) + step(0.5, fract((d + 30.0) / 0.6));
+    if (ru.gridStart == 0.0) {
+      paint = max(paint, cov(sRel, 0.35, 1.55, wS) * step(e, -0.34) * step(0.5, abs(chk - 1.0)) * sat(1.3 - max(wS, wD) * 3.0));
+    }
+    // Staggered 1x1 grid: a front bar, two rearward brackets and a right sighting line.
+    var sighting = 0.0;
+    for (var col = 0; col < 2; col++) {
+      let gd = d - select(-ru.poleLat, ru.poleLat, col == 0);
+      let first = ru.poleBar - f32(col) * ru.slotGap;
+      let row = round((first - sRel) / (2.0 * ru.slotGap));
+      if (row >= 0.0 && row < ${(START_GRID_SIZE.slots / 2).toFixed(1)}) {
+        let x = sRel - first + row * (2.0 * ru.slotGap);
+        let width = ${(START_GRID_SIZE.width / 2).toFixed(2)};
+        let halfStroke = ${(START_GRID_SIZE.stroke / 2).toFixed(2)};
+        let bar = cov(x, -halfStroke, halfStroke, wS) * cov(gd, -width, width, wD);
+        let stub = cov(x, -${START_GRID_SIZE.bracket}, halfStroke, wS) * cov(abs(gd), width - 2.0 * halfStroke, width, wD);
+        paint = max(paint, max(bar, stub));
+        sighting = max(sighting, cov(x, 0.0, 2.0, wS) * cov(gd, -width, -width + 0.10, wD));
+        // Rubber from the driven wheels, behind the bar and on the way out of the box.
+        let who = hash21(vec2f(row * 3.0 + f32(col), 7.0));
+        let wob = (nz2(vec2f(s / 14.0, who), vec2f(dux.x / 14.0, 0.0), vec2f(duy.x / 14.0, 0.0)).r - 0.5) * 0.22 * smoothstep(-2.5, 3.0, x);
+        let tr = cov(abs(gd + wob) - 0.82, -0.17, 0.17, wD);
+        let fadeL = smoothstep(-3.3, -2.7, x) * (1.0 - smoothstep(-0.5, 5.8, x)) * (0.35 + 0.65 * who);
+        let lm = tr * fadeL * (0.55 + 0.6 * fine.a);
+        alb = mix(alb, vec3f(0.024), sat(lm) * 0.7); rough = mix(rough, 0.46, sat(lm) * 0.6);
+      }
+    }
+    let wear = smoothstep(0.5, 0.9, L.h * (0.55 + 0.9 * fine.g)) * 0.55 + rub * 0.25;
+    paint *= 1.0 - sat(wear);
+    alb = mix(alb, vec3f(0.70, 0.70, 0.67) * (0.82 + 0.25 * fine.b), paint);
+    alb = mix(alb, vec3f(0.72, 0.50, 0.035), sighting * (1.0 - sat(wear)));
+    rough = mix(rough, 0.5, paint); flatten = max(flatten, paint * 0.5);
+    // rubber the tyres have laid sliding: black, and smoother than the stone it fills
+    let laid = sat(wheelTracks(p.xz).r * (0.75 + 0.5 * fine.g));
+    alb = mix(alb, vec3f(0.02), laid * 0.78); rough = mix(rough, 0.44, laid * 0.5);
+    // ---- after rain: water lies longest toward the edges, and the cars dry the line they drive first
+    let dryLine = (core * 0.5 + skirt * 0.6) * load * 1.25 * (1.0 - smoothstep(0.62, 0.9, view.misc.w));
+    var wt = waterOn(in.uv, dux, duy, smoothstep(-2.4, -0.2, e) * 0.22 - dryLine, L.h);
+    // the film as the tyres have left it (the simulated field): cleared where they ran, heaped beside, levelling
+    // again; the damp stays
+    if (view.misc.w > 0.001) {
+      let ws = waterShift(p.xz); let part = sat(-ws); let more = sat(ws);
+      wt.y = sat(wt.y * (1.0 - 0.85 * part) + more * 0.3 * wt.x); wt.z = sat(wt.z * (1.0 - 0.95 * part) * (1.0 + 0.8 * more));
+    }
+    alb *= mix(1.0, mix(0.52, 0.85, paint), wt.x);                            // wet stone and binder are darker, paint hardly
+    rough = mix(mix(mix(rough, 0.38, wt.x * 0.9), 0.15, wt.y), 0.035, wt.z);
+    flatten = max(flatten, max(wt.y * 0.55, wt.z));
+    // rain falling now: the rings of the drops on the film and the puddles close by, a ruffled surface further off
+    let rain = view.misc.z * wt.y;
+    rough = mix(rough, max(rough, 0.11), rain * sat((px - 0.008) / 0.012));
+    su.albedo = alb; su.roughness = rough; su.ao = mix(L.ao, 1.0, 0.35);
+    nDetail = L.n * (1.0 - flatten) * 0.7;
+    if (rain > 0.01) { nDetail += rainRings(p.xz, px) * rain; }
+  } else if (kind == ${KIND.KERB}u) {
+    // ---------------- kerb ----------------
+    let c = lay(${MAT.CONCRETE}, p.xz / 1.9, gx / 1.9, gy / 1.9);
+    let par = step(0.5, fract(floor(s / 2.0) * 0.5));
+    var col = mix(vec3f(0.50, 0.028, 0.026), ${mapped ? 'vec3f(0.95, 0.64, 0.055)' : 'vec3f(0.70, 0.70, 0.67)'}, par);
+    let fine = nz2(p.xz / 1.3, gx / 1.3, gy / 1.3);
+    let chip = smoothstep(0.62, 0.8, fine.g * 0.55 + c.h * 0.3 + fine.b * 0.25);
+    col = mix(col, c.c, chip * 0.22);                      // a well kept circuit: the paint is nearly whole
+    let bj = (0.5 - abs(fract(s / 2.0) - 0.5)) * 2.0;
+    col = mix(col, vec3f(0.05), cov(bj, -0.008, 0.008, wS) * 0.8);
+    let streak = nz2(vec2f(s / 40.0, d * 1.6), vec2f(dux.x / 40.0, dux.y * 1.6), vec2f(duy.x / 40.0, duy.y * 1.6));
+    let rub = smoothstep(1.25, 0.15, e) * smoothstep(0.35, 0.75, streak.a) * 0.55;
+    col *= mix(1.0, 0.5, rub);
+    // wet paint shines
+    let wk = waterOn(in.uv, dux, duy, 0.05, 0.5);
+    // serrated profile: ribs across the direction of travel every 0.4 m, each a long ramp and a short drop. Their
+    // slope tilts the normal along the track, and they fade out before they are smaller than a pixel.
+    su.albedo = col * mix(1.0, 0.8, wk.x);
+    let ribF = fract(s / 0.4);
+    let drop = cov(ribF, 0.84, 1.0, wS / 0.4);
+    let ribs = sat(1.6 - wS / 0.13) * smoothstep(0.02, 0.2, e);
+    let ribAO = 1.0 - 0.2 * ribs * max(drop, smoothstep(0.25, 0.0, ribF));       // (kept faint: a strong regular pattern strobes at speed)
+    su.roughness = mix(mix(0.44, 0.6, rub) + chip * 0.2, 0.13, wk.x * 0.9); su.ao = mix(c.ao, 1.0, 0.5) * ribAO;
+    nDetail = c.n * 0.4 * (1.0 - wk.y * 0.6) - tS * (mix(0.07, -0.35, drop) * ribs);
+  } else {
+    // ---------------- verge: grass, gravel bed, painted run-off, shelf behind the barrier ----------------
+    let wall = select(t1.y, t1.x, left);
+    let gravelK = select(t1.w, t1.z, left);
+    let runoffK = select(t2.y, t2.x, left);
+    let run = wall - hw;                                    // edge-to-barrier distance
+    ${mapped ? `let dims = textureDimensions(runoffMap);
+    let span = dims.x / 2u;
+    let station = fract(s / ru.length) * f32(dims.y);
+    let row = u32(floor(station));
+    let cell = clamp(e/${mapped.step.toFixed(3)}, .5, f32(span)-.5) + f32(select(span, 0u, left));
+    let uv = vec2f(cell,station+.5) / vec2f(dims);
+    var cover = textureSampleLevel(runoffMap, dataSamp, uv, 0.0).rg;
+    if (row+1u == dims.y) {
+      let a = textureSampleLevel(runoffMap,dataSamp,vec2f(uv.x,1.0),0.0).rg;
+      let b = textureSampleLevel(runoffMap,dataSamp,vec2f(uv.x,0.0),0.0).rg;
+      cover = mix(a,b,fract(station));
+    }
+    let edgeDistance = (cover*255.0 - 128.0)/32.0;
+    let aa = max(.02, .5*px);
+    let masks = smoothstep(vec2f(-aa),vec2f(aa),edgeDistance);` : ''}
+    let beyond = e - run;
+    let mac = macroNoise(p.xz, gx, gy);
+    let fine = nz2(p.xz / 2.7, gx / 2.7, gy / 2.7);
+    var L = meadow(p.xz, gx, gy, dist, 0.0, 0.0, beyond, mac);
+    // the turf is cut to the edge of the asphalt: only a narrow seam of soil shows under the overhanging blades
+    // (plain soil: the stones of open ground, repeating along the whole lap, do not belong on a kept verge)
+    var dirt = lay(${MAT.DIRT}, p.xz / 3.1, gx / 3.1, gy / 3.1);
+    dirt.c = mix(dirt.c, vec3f(0.1, 0.082, 0.058), 0.8); dirt.h = mix(dirt.h, 0.4, 0.8);
+    L = hblend(L, dirt, smoothstep(0.2, 0.03, e + (fine.r - 0.5) * 0.14) * 0.75);
+    // gravel bed. A bed is built, not grown: the turf is cut to a line, a flush concrete edging holds the stones in,
+    // and the stones lie a little below it. So its boundary is that line and what stands on it, never a mix of the
+    // two grounds (and a bed begins and ends along the track at a line too, not by fading over a station).
+    // gEdge: metres inside the bed's outline, negative outside (factor 7 compensates for 2-pass r=3 boxSmooth slope 1/7).
+    let gEdge = ${mapped ? 'select(-4.0, edgeDistance.x, e >= 0.0 && e < run)' : `min(min(e - ${GRAVEL_INSET.toFixed(2)}, run - ${GRAVEL_OUTSET.toFixed(2)} - e), (gravelK - 0.5) * 7.0 * ru.length / ${n}.0)`};
+    let gw = max(px, 0.015);
+    var grav = lay(${MAT.GRAVEL}, p.xz / 1.7, gx / 1.7, gy / 1.7);
+    let gIn = sat(gEdge / gw + 0.5);
+    // (the stones lap a few centimetres onto the edging, stone by stone)
+    let gMask = sat((gEdge - ${GRAVEL_EDGING.toFixed(2)} + (grav.h - 0.5) * 0.05) / gw + 0.5);
+    let edging = gIn * (1.0 - gMask);
+    // The bed is level and plain: no pattern is drawn into it (a regular one flickers in the corner of the eye at
+    // speed). What shapes it is what has driven over it: each wheel's rut and the stones heaped beside it, from the
+    // track map, as the slope of that surface in the normal and the darker, packed stones of the rut's floor.
+    let rutH0 = rutH(wheelTracks(p.xz));
+    let rutN = clamp(vec2f(rutH(wheelTracks(p.xz + vec2f(0.1, 0.0))) - rutH0, rutH(wheelTracks(p.xz + vec2f(0.0, 0.1))) - rutH0) * 10.0, vec2f(-1.2), vec2f(1.2)) * gMask;
+    let rutSunk = sat(-rutH0 / 0.05);
+    grav.c *= vec3f(1.12, 1.08, 1.0) * (0.85 + 0.3 * mac.m9.r) * (1.0 - 0.24 * rutSunk + 0.05 * sat(rutH0 / 0.03));
+    // the turf stands a little proud of the edging and shades its rim; the stones sit below it
+    L.c *= 1.0 - 0.45 * sat(1.0 + gEdge / 0.05) * (1.0 - gIn);
+    var edg = lay(${MAT.CONCRETE}, p.xz / 1.3, gx / 1.3, gy / 1.3);
+    edg.c = mix(edg.c, vec3f(0.5, 0.5, 0.48), 0.6) * (0.92 + 0.12 * fine.r);
+    edg.c = mix(edg.c, grav.c, step(0.9, fine.b) * 0.7);                      // a stone or two kicked onto it
+    L = layMix(L, edg, edging);
+    grav.c *= 1.0 - 0.3 * sat(1.0 - (gEdge - ${GRAVEL_EDGING.toFixed(2)}) / 0.05);
+    L = layMix(L, grav, gMask);
+    // painted asphalt run-off
+    let rMask = ${mapped ? 'masks.y' : `sat((runoffK - 0.5) * 7.0 * ru.length / ${n}.0 / max(wS, 0.02) + 0.5)`} * step(0.0, e) * (1.0 - step(run, e));
+    if (rMask > 0.001) {
+      var asp = lay(${MAT.ASPHALT}, p.xz / 0.97, gx / 0.97, gy / 0.97);
+      asp.c *= 1.12;
+      ${mapped ? '' : `// signature paint: coral limit band at the edge, then diagonal glacier-blue chevrons
+      let diag = (s + e * 1.35) / 15.0;
+      let stripe = cov(fract(diag) - 0.5, -0.27, 0.27, (wS + wD * 1.35) / 15.0);
+      var pc = mix(vec3f(0.56, 0.60, 0.63), vec3f(0.018, 0.085, 0.20), stripe);
+      let limit = cov(e, 0.35, 1.7, wD);
+      pc = mix(pc, vec3f(0.62, 0.105, 0.05), limit);
+      let inner = cov(e, 2.1, run - 0.5, wD) * step(4.5, run);
+      let pk = max(limit, inner) * (1.0 - smoothstep(0.55, 0.95, asp.h * (0.6 + 0.8 * fine.g)) * 0.55);
+      asp.c = mix(asp.c, pc * (0.85 + 0.25 * fine.b), pk);
+      asp.r = mix(asp.r, 0.5, pk * 0.8);
+      asp.n *= 1.0 - pk * 0.4;`}
+      let tyre = smoothstep(0.55, 0.8, nz2(vec2f(s / 70.0, d * 0.7), vec2f(dux.x / 70.0, dux.y * 0.7), vec2f(duy.x / 70.0, duy.y * 0.7)).a) * 0.5;
+      asp.c *= 1.0 - tyre * 0.5;
+      L = layMix(L, asp, rMask);
+    }
+    ${pitLane ? `let pitS=s-select(0.0,ru.length,s>ru.length*.5);
+    if (!left && beyond>=0.0 && pitS>=${pitLane[0].toFixed(1)} && pitS<=${pitLane[1].toFixed(1)}) {
+      L=lay(${MAT.ASPHALT},p.xz/.97,gx/.97,gy/.97);
+    }` : ''}
+    // wet: the painted run-off like the track (puddles and all), the gravel only darker
+    let wv = waterOn(in.uv, dux, duy, 0.08, L.h) * vec3f(max(rMask, gMask * 0.8), rMask, rMask);
+    // (grass the wheels have pressed flat lies paler and shinier than the turf standing beside it; where a wheel
+    // slid, the turf is torn down to the soil)
+    let turf = wheelTracks(p.xz) * (1.0 - gIn) * (1.0 - rMask);
+    let torn = sat(turf.a * (0.7 + 0.6 * fine.g));
+    L.c = mix(L.c * mix(vec3f(1.0), vec3f(1.22, 1.2, 0.86), turf.g * 0.8), vec3f(0.085, 0.066, 0.044), torn * 0.85);
+    L.r = mix(L.r * (1.0 - 0.22 * turf.g), 0.85, torn);
+    su.albedo = L.c * mix(1.0, 0.58, wv.x); su.roughness = mix(mix(mix(L.r, 0.4, wv.x * 0.85), 0.15, wv.y), 0.035, wv.z); su.ao = L.ao;
+    nDetail = L.n * mix(0.9, 1.5, gMask) * (1.0 - max(wv.y * 0.55, wv.z));
+    nDetail -= rutN;
+    su.ao *= 1.0 - 0.3 * rutSunk * gMask;
+  }
+  if (surveyed) {
+    let stripe = cov(e, -0.08, 0.08, wD);
+    su.albedo = mix(su.albedo,vec3f(.70,.70,.67),stripe);
+    su.roughness = mix(su.roughness,.55,stripe);
+  }
+  su.N = normalize(N0 + vec3f(nDetail.x, 0.0, nDetail.y));
+  return packG(su, velocityFrom(in.cur, in.prev));
+}`;
+
+class Road {
+  constructor(track) { this.track = track; }
+
+  _texShape() {
+    const n = this.track.n;
+    return this.folded ? [FOLD_W, DATA_ROWS * foldRows(n)] : [n, DATA_ROWS];
+  }
+  _data() {
+    const data = halfArray(buildTrackData(this.track));
+    return this.folded ? foldData(data, this.track.n) : data;
+  }
+
+  async init() {
+    const d = gpu.device, track = this.track;
+    const map = track.runoffMap;
+    const surfaceTex = map && dataTexture('runoff-survey', 'rg8unorm', 2 * map.span, map.count, map.distances, 2);
+    this.folded = track.n > 8192;
+    const [tw, th] = this._texShape();
+    this.dataTex = dataTexture('trackData', 'rgba16float', tw, th, this._data(), 8);
+    const grid = track.def.startGrid;
+    const pole = startGridSlot(track, 0), second = startGridSlot(track, 1);
+    this.ubo = uniformBuffer('road', 32);
+    d.queue.writeBuffer(this.ubo, 0, new Float32Array([track.length,
+      pole.bar, pole.bar - second.bar, pole.d, grid?.start ?? 0]));
+    const mb = buildMeshes(track);
+    this._chunks(mb.parts);
+    this.drawList = [];
+    this.mesh = mb.upload('road');
+    this.layout = d.createBindGroupLayout({
+      label: 'road',
+      entries: [
+        { binding: 0, visibility: GPUShaderStage.FRAGMENT, buffer: { type: 'uniform' } },
+        { binding: 1, visibility: GPUShaderStage.FRAGMENT, texture: {} },
+        { binding: 2, visibility: GPUShaderStage.FRAGMENT, sampler: {} },
+        ...(map ? [{ binding: 3, visibility: GPUShaderStage.FRAGMENT, texture: {} }] : []),
+      ],
+    });
+    this.group = d.createBindGroup({
+      layout: this.layout,
+      entries: [
+        { binding: 0, resource: { buffer: this.ubo } },
+        { binding: 1, resource: this.dataTex.createView() },
+        { binding: 2, resource: sampler('linearURepeat') },
+        ...(map ? [{ binding: 3, resource: surfaceTex.createView() }] : []),
+      ],
+    });
+    const module = shader('road', ROAD_WGSL(track.n, map, track.surveyRoad && track.def.venue.pits?.lane));
+    this.pipe = await renderPipeline({
+      label: 'road-gbuffer',
+      layout: d.createPipelineLayout({ bindGroupLayouts: [frameBindGroupLayout(), this.layout] }),
+      vertex: { module, entryPoint: 'vs', buffers: [VERTEX_LAYOUT] },
+      fragment: { module, entryPoint: 'fs_gbuffer', targets: gbufferTargets() },
+      primitive: { topology: 'triangle-list', cullMode: 'back', frontFace: 'ccw' },
+      depthStencil: DEPTH_MAIN,
+    });
+  }
+
+  // Refresh the data texture (e.g. once the racing line is known).
+  updateData() {
+    const [w, h] = this._texShape();
+    gpu.device.queue.writeTexture({ texture: this.dataTex }, this._data(), { bytesPerRow: w * 8, rowsPerImage: h }, [w, h]);
+  }
+
+  // Frustum-culled chunks of CH centreline samples: index ranges of the surface and both verges, plus kerb runs.
+  _chunks(parts) {
+    if (parts.surveyRoad) { this.chunks = parts.surveyRoad; return; }
+    const tr = this.track, n = tr.n, CH = 48, list = [];
+    const box = (i0, i1) => {
+      const b = [Infinity, Infinity, Infinity, -Infinity, -Infinity, -Infinity];
+      for (let k = i0; k <= i1; k++) {
+        const i = k % n, e = tr.hw[i] + Math.max(tr.runW[0][i], tr.runW[1][i]) + (tr.def.env.meshOuter ?? OUTER) + 1;
+        b[0] = Math.min(b[0], tr.px[i] - e); b[1] = Math.min(b[1], tr.py[i] - e * 0.25 - 2); b[2] = Math.min(b[2], tr.pz[i] - e);
+        b[3] = Math.max(b[3], tr.px[i] + e); b[4] = Math.max(b[4], tr.py[i] + e * 0.25 + 2); b[5] = Math.max(b[5], tr.pz[i] + e);
+      }
+      return b;
+    };
+    for (let i0 = 0; i0 < n; i0 += CH) {
+      const i1 = Math.min(n, i0 + CH);
+      list.push({ box: box(i0, i1), ranges: [parts.surface + i0 * 24, (i1 - i0) * 24, parts.verge[0] + i0 * 72, (i1 - i0) * 72, parts.verge[1] + i0 * 72, (i1 - i0) * 72] });
+    }
+    const K = parts.kerbs;
+    for (let k = 0; k < K.length; k += 4) list.push({ box: box(K[k + 2], K[k + 2] + K[k + 3]), ranges: [K[k], K[k + 1]] });
+    this.chunks = list;
+  }
+
+  prepare(renderer, view) {
+    const out = this.drawList; out.length = 0;
+    const pushRange = (start, count) => {
+      if (out.length && out[out.length - 2] + out[out.length - 1] === start) out[out.length - 1] += count;
+      else out.push(start, count);
+    };
+    // Emit by sub-range slot (surface, verge0, verge1) so contiguous visible chunks merge cleanly into few draws.
+    const vis = [];
+    for (const c of this.chunks) {
+      const b = c.box;
+      if (aabbInFrustum(view.planes, view.planeCount, b[0], b[1], b[2], b[3], b[4], b[5])) vis.push(c.ranges);
+    }
+    for (let slot = 0; slot < 6; slot += 2) {
+      for (let i = 0; i < vis.length; i++) {
+        const r = vis[i];
+        if (slot < r.length) pushRange(r[slot], r[slot + 1]);
+      }
+    }
+  }
+
+  draw(pass, kind) {
+    if (kind !== 'gbuffer' || !this.drawList.length) return;
+    pass.setPipeline(this.pipe);
+    pass.setBindGroup(1, this.group);
+    pass.setVertexBuffer(0, this.mesh.vb);
+    pass.setIndexBuffer(this.mesh.ib, 'uint32');
+    const L = this.drawList;
+    for (let i = 0; i < L.length; i += 2) pass.drawIndexed(L[i + 1], 1, L[i]);
+  }
+}
+
+export { Road };

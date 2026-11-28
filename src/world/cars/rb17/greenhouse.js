@@ -338,7 +338,8 @@ const SCOOP_SLOTS = [
 // ---- Assembly 1: Master Teardrop Canopy, Carbon Roof Hoop, Glazing, Door Shutline & Features -------
 function addMasterCanopyAndCoaming(mesh) {
   const sGridMain = gridRanges([
-    [-1.902, -1.52, 14],
+    [-1.902, -1.876, 7],       // the cowl tongue's rounded front corners
+    [-1.876, -1.52, 14],
     [-1.52,  -0.505, 42],
     [-0.505, -0.06, 20],
     [-0.06,   0.30, 30],

@@ -6,8 +6,10 @@ usage (venv python with bpy):
 Reads out/scan/top_fore.npz and out/scan/curves_fore.json (tools/rb17/extract.py) and writes
 src/world/cars/rb17/fitdata.js plus check images in out/fit/.
 
-  deck    upper skin height h(s, w), a uniform bicubic B-spline field, mirror-symmetric, smoothed
-  gap     the edge of the fender crown's upper layer and the drop g(s, w) of the shelf beneath it
+  deck    upper skin height h(s, w), a uniform bicubic B-spline field, mirror-symmetric, smoothed; in the
+          span of the fender gap it follows the crown's upper layer
+  deckLow the same skin, but following the shelf beneath the crown in the gap's span
+  gap     the edge of the crown's upper layer (the lip) and the span of the gap
   skirt   the roll and outer wall hanging from the deck's edge, a B-spline surface P(t, p):
           t along the plan silhouette from the nose tip aft, p from the deck edge down to the lower edge
   curves  suspension bay, lamp, louvres
@@ -41,6 +43,7 @@ GAP_EDGE_ROUGH = [
     (-1.15, 0.823), (-1.07, 0.835), (-1.03, 0.843), (-0.97, 0.855),
 ]
 GAP_S = (-1.960, -1.00)   # the lip starts a little behind the lamp pod's outer tip (-1.997)
+GAP_EASE = 0.06
 TAIL_S = -0.86    # a little aft of the forebody's cut at s = -0.88
 
 
@@ -172,6 +175,9 @@ def gap_edge(m):
 
 
 def fit_deck(m, curves, edge, lam):
+    """Two height fields over the same grid. Outside the fender gap's span they describe one skin and agree.
+    Within it the `inner` field follows the crown's upper layer (and runs on smoothly past its lip), the `outer`
+    field follows the shelf beneath and the roll outboard of it (and runs on smoothly under the crown)."""
     s, w = m["s"], m["w"]
     names = [str(n) for n in m["names"]]
     import re
@@ -186,49 +192,30 @@ def fit_deck(m, curves, edge, lam):
     upward = (m["normal_cw"][..., 2] > 0.45) | is_cover
     same = np.abs(m["depth_all"] - m["depth_cw"]) < 0.003
     valid = top_is_skin & upward & ~np.isnan(h) & (same | is_cover)
-    # Keep clear of the rolled rims of openings and of anything that is not the upper layer.
+    # Keep clear of the rolled rims of openings.
     valid &= ~distance_to_mask(~valid & (S > -2.2) & (W > 0.15), 6)
     edge_w = np.interp(S, edge[:, 0], edge[:, 1])
-    in_gap_range = (S > GAP_S[0]) & (S < GAP_S[1])
-    lower = in_gap_range & (W > edge_w - 0.006)
-    upper = valid & ~lower
-    pick = np.zeros_like(upper)
+    # Both fields keep both layers for the first and last 60 mm of the span, where the step is only opening: there
+    # they are the same surface, and the generator lets the shelf part from the crown over that stretch.
+    in_gap_range = (S > GAP_S[0] + GAP_EASE) & (S < GAP_S[1] - GAP_EASE)
+    beyond = in_gap_range & (W > edge_w - 0.006)      # the shelf and everything outboard of the lip
+    within = in_gap_range & (W < edge_w + 0.006) & (W > edge_w - 0.10)   # the crown for 100 mm inboard of the lip
+    pick = np.zeros_like(valid)
     pick[::3, ::3] = True
-    use = upper & pick
-    x, y, z = S[use], W[use], h[use]
-    coef = fit_field(np.concatenate([x, x]), np.concatenate([y, -y]), np.concatenate([z, z]),
-                     DECK["s0"], DECK["ds"], DECK["ns"], DECK["w0"], DECK["dw"], DECK["nw"], lam, symmetric=True)
-    model = eval_field(coef, DECK["s0"], DECK["ds"], DECK["w0"], DECK["dw"], S, W)
-    res = np.where(upper, h - model, np.nan)
-    v = res[upper] * 1000
-    print(f"deck: {use.sum()} samples, residual rms {np.sqrt((v ** 2).mean()):.2f} mm, p95 {np.percentile(np.abs(v), 95):.2f} mm, "
-          f"max {np.abs(v).max():.1f} mm")
-    return coef, model, res, valid, lower
-
-
-def fit_gap(m, model, valid, lower, edge):
-    """Drop of the shelf below the (extrapolated) upper layer, outboard of the edge."""
-    s, w = m["s"], m["w"]
-    S, W = np.meshgrid(s, w, indexing="ij")
-    h = m["depth_cw"]
-    edge_w = np.interp(S, edge[:, 0], edge[:, 1])
-    region = valid & lower & (W > edge_w + 0.006) & (m["normal_cw"][..., 2] > 0.45)
-    pick = np.zeros_like(region)
-    pick[::2, ::2] = True
-    use = region & pick
-    x, y, z = S[use], W[use], (model - h)[use]
-    # Zero drop just outside both ends, so the shelf rises to meet the crown there.
-    gs = np.concatenate([np.linspace(GAP_S[0] - 0.09, GAP_S[0], 10), np.linspace(GAP_S[1], GAP_S[1] + 0.09, 10)])
-    gw = np.linspace(0.76, 1.04, 15)
-    GS, GW = np.meshgrid(gs, gw, indexing="ij")
-    x = np.concatenate([x, GS.ravel()]); y = np.concatenate([y, GW.ravel()]); z = np.concatenate([z, np.zeros(GS.size)])
-    weight = np.concatenate([np.ones(use.sum()), np.full(GS.size, 30.0)])
-    spec = dict(s0=-2.17, ds=0.03, ns=47, w0=0.73, dw=0.03, nw=14)
-    coef = fit_field(x, y, z, spec["s0"], spec["ds"], spec["ns"], spec["w0"], spec["dw"], spec["nw"], 2e-5, weights=weight)
-    fitted = eval_field(coef, spec["s0"], spec["ds"], spec["w0"], spec["dw"], S[use], W[use])
-    v = (fitted - (model - h)[use]) * 1000
-    print(f"gap: {use.sum()} samples, drop up to {(model - h)[use].max() * 1000:.1f} mm, residual rms {np.sqrt((v ** 2).mean()):.2f} mm")
-    return coef, spec
+    out = []
+    for label, keep in (("inner", valid & ~beyond), ("outer", valid & ~within)):
+        use = keep & pick
+        x, y, z = S[use], W[use], h[use]
+        coef = fit_field(np.concatenate([x, x]), np.concatenate([y, -y]), np.concatenate([z, z]),
+                         DECK["s0"], DECK["ds"], DECK["ns"], DECK["w0"], DECK["dw"], DECK["nw"], lam, symmetric=True)
+        model = eval_field(coef, DECK["s0"], DECK["ds"], DECK["w0"], DECK["dw"], S, W)
+        v = (h - model)[keep] * 1000
+        print(f"deck {label}: {use.sum()} samples, residual rms {np.sqrt((v ** 2).mean()):.2f} mm, "
+              f"p95 {np.percentile(np.abs(v), 95):.2f} mm, max {np.abs(v).max():.1f} mm")
+        out.append((coef, model, np.where(keep, h - model, np.nan)))
+    gap = (out[0][1] - out[1][1])[valid & beyond & (W > edge_w + 0.006)]
+    print(f"gap: shelf up to {gap.max() * 1000:.1f} mm below the crown's run-on, median {np.median(gap) * 1000:.1f} mm")
+    return out
 
 
 # ---- Skirt -----------------------------------------------------------------------------------------
@@ -506,15 +493,16 @@ def num(values, digits):
     return "[" + ",".join(f"{v:.{digits}f}".rstrip("0").rstrip(".") if abs(v) > 0.5 * 10 ** -digits else "0" for v in np.ravel(values)) + "]"
 
 
-def write_js(deck, gap, gap_spec, edge, net, rnet, curves, wall_edge):
+def write_js(deck, deck_low, edge, net, rnet, curves, wall_edge):
     half = deck[:, DECK["nw"] // 2:]
+    half_low = deck_low[:, DECK["nw"] // 2:]
     lines = [
         "// Generated by tools/rb17/fit_fore.py from the R57 reference car: smooth B-spline surfaces and traced outlines.",
         "// Car frame [s aft, w right, h up], metres. Do not edit by hand; rerun the tool.",
         "const FIT = {",
         f"  deck: {{ s0: {DECK['s0']}, ds: {DECK['ds']}, ns: {DECK['ns']}, w0: 0, dw: {DECK['dw']}, nw: {half.shape[1]}, c: {num(half, 5)} }},",
-        f"  gap: {{ s0: {gap_spec['s0']}, ds: {gap_spec['ds']}, ns: {gap_spec['ns']}, w0: {gap_spec['w0']}, dw: {gap_spec['dw']}, nw: {gap_spec['nw']}, "
-        f"range: [{GAP_S[0]}, {GAP_S[1]}], c: {num(gap, 5)}, edge: {num(edge, 4)} }},",
+        f"  deckLow: {{ s0: {DECK['s0']}, ds: {DECK['ds']}, ns: {DECK['ns']}, w0: 0, dw: {DECK['dw']}, nw: {half_low.shape[1]}, c: {num(half_low, 5)} }},",
+        f"  gap: {{ range: [{GAP_S[0]}, {GAP_S[1]}], ease: {GAP_EASE}, edge: {num(edge, 4)} }},",
         f"  skirt: {{ nt: {net.shape[0]}, np: {net.shape[1]}, rollRows: {SKIRT['roll_rows']}, wallRows: {SKIRT['wall_rows']}, c: {num(net, 5)} }},",
         f"  lipReturn: {{ nt: {rnet.shape[0]}, np: {rnet.shape[1]}, c: {num(rnet, 5)} }},",
         f"  bay: {num(curves['bay'], 4)},",
@@ -542,8 +530,7 @@ def main():
     s, w = m["s"], m["w"]
 
     edge, edge_raw = gap_edge(m)
-    deck, model, res, valid, lower = fit_deck(m, curves, edge, args.lam)
-    gap, gap_spec = fit_gap(m, model, valid, lower, edge)
+    (deck, model, res), (deck_low, model_low, res_low) = fit_deck(m, curves, edge, args.lam)
 
     # Residual picture: +-3 mm.
     img = scan.colour_map(res, -0.003, 0.003).transpose(1, 0, 2)[::-1]
@@ -599,8 +586,8 @@ def main():
                                   np.ptp((np.array(l) - np.mean(l, axis=0)) @ np.linalg.svd(np.array(l) - np.mean(l, axis=0))[2][0]) / 2]
                                  for l in curves["louvres"]]),
         }
-        write_js(deck, gap, gap_spec, edge, net, rnet, cv, wall_edge)
-    np.savez(OUT / "fore_fit.npz", deck=deck, gap=gap, edge=edge, net=net, rnet=rnet, grid=grid, sil=sil)
+        write_js(deck, deck_low, edge, net, rnet, cv, wall_edge)
+    np.savez(OUT / "fore_fit.npz", deck=deck, deck_low=deck_low, edge=edge, net=net, rnet=rnet, grid=grid, sil=sil)
 
 
 if __name__ == "__main__":

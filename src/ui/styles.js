@@ -74,7 +74,12 @@ const UI_CSS = /* css */`
 .ag-row .go{color:var(--ink-dim);font-size:1.15em;line-height:1;transition:transform .14s ease-out}
 .ag-row.focus .go{color:var(--glow-hot);transform:translateX(.25em)}
 .ag-row .val{display:flex;align-items:center;gap:calc(var(--u)*.2);font-weight:600;font-stretch:88%;letter-spacing:.04em;white-space:nowrap}
-.ag-row .val em{min-width:calc(var(--u)*4.6);text-align:center}
+.ag-row .val em{flex:1;min-width:calc(var(--u)*4.6);text-align:center}
+.ag-row .step{display:flex;align-items:center;justify-content:space-between;min-width:max(190px,calc(var(--u)*12));border:1px solid rgba(243,239,232,.16);border-radius:3px;background:rgba(7,10,18,.3)}
+.ag-row.focus .step{border-color:rgba(255,195,154,.5)}
+.ag-row .val.ro{color:var(--ink-dim);font-weight:500}
+.ag-row.sub .lab{display:flex;flex-direction:column;gap:.2em;padding:.5em 0}
+.ag-row .sum{font-size:.8em;font-weight:500;letter-spacing:.03em;color:var(--ink-dim);overflow:hidden;text-overflow:ellipsis}
 .ag-row .arr{padding:.5em .55em;color:var(--ink-dim);opacity:.5;line-height:1}
 .ag-row.focus .arr{opacity:1;color:var(--glow-hot)}
 .ag-row .arr.off{opacity:.15}
@@ -100,9 +105,6 @@ const UI_CSS = /* css */`
 .tl-tag{margin:calc(var(--u)*.95) 0 0;font-size:var(--fs-s);font-weight:500;letter-spacing:.15em;line-height:1.65;text-transform:uppercase;color:var(--ink-dim);text-shadow:0 1px 2px rgba(0,0,0,.5)}
 .tl-tag b{color:var(--ink);font-weight:650}
 .tl-tag span{color:var(--glow-hot)}
-.tl-legend{position:absolute;right:var(--pr);bottom:var(--pb);width:calc(var(--u)*25);padding:calc(var(--u)*1.1) calc(var(--u)*1.3) calc(var(--u)*1.2);
-  background:linear-gradient(180deg,rgba(var(--n),.84),rgba(var(--n),.74));border-top:1px solid var(--glow);display:none}
-@media (min-width:1000px) and (min-height:560px){.tl-legend{display:block}.ag-title .only-narrow{display:none}}
 .ps-head{font-stretch:125%;font-weight:800;font-size:calc(var(--u)*2.1);letter-spacing:.3em;text-transform:uppercase;line-height:1}
 .ps-sub{margin-top:calc(var(--u)*.6)}
 

@@ -1,0 +1,267 @@
+{
+  "units": "millimetres at model scale",
+  "wheelbaseMetres": 3.185,
+  "quantity": "Image-plane offset normal to the identified contour, or separation of a matched pair of edges, converted at model depth using the recorded camera. The outlet corner measurements use the local contour normal. These are conditional on camera and scale.",
+  "measuredScaleReference": "photo-scale.json",
+  "cameraRegistry": "photo-cameras.json",
+  "registration": "Independent hardware checks in studio 003 give 8\u201327 mm apparent offsets and in studio 004 give 11\u201316 mm. The merged studio and event photographs have no independent measured wheelbase or survey datum.",
+  "features": [
+    {
+      "feature": "Front painted land below headlight",
+      "camera": "rbat_front",
+      "samples": 8,
+      "rmsMM": 4.52,
+      "maxAbsMM": 6.96,
+      "observation": "projected separation of two edges"
+    },
+    {
+      "feature": "Front outer fender shelf, image left",
+      "camera": "rbat_front",
+      "samples": 20,
+      "rmsMM": 5.69,
+      "maxAbsMM": 11.46,
+      "observation": "image-normal outline"
+    },
+    {
+      "feature": "Front outer fender shelf, image right",
+      "camera": "rbat_front",
+      "samples": 20,
+      "rmsMM": 6.14,
+      "maxAbsMM": 11.93,
+      "observation": "image-normal outline"
+    },
+    {
+      "feature": "Raised front cap",
+      "camera": "rbat_front",
+      "samples": 27,
+      "rmsMM": 7.98,
+      "maxAbsMM": 8.9,
+      "observation": "image-normal outline"
+    },
+    {
+      "feature": "Sidepod outlet, four radiused corners",
+      "camera": "tg03_front34",
+      "samples": 4,
+      "rmsMM": 6.21,
+      "maxAbsMM": 8.53,
+      "observation": "nearest normal at corresponding trim corner"
+    },
+    {
+      "feature": "Sidepod outlet, four radiused corners",
+      "camera": "rbat_side",
+      "samples": 4,
+      "rmsMM": 4.33,
+      "maxAbsMM": 5.54,
+      "observation": "nearest normal at corresponding trim corner"
+    },
+    {
+      "feature": "Rear haunch crest",
+      "camera": "rbat_side",
+      "samples": 141,
+      "rmsMM": 2.66,
+      "maxAbsMM": 6.42,
+      "observation": "image-normal outline"
+    },
+    {
+      "feature": "Rear wheel opening",
+      "camera": "rbat_side",
+      "rmsMM": 4.53,
+      "maxAbsMM": 8.71,
+      "observation": "image-normal outline"
+    },
+    {
+      "feature": "Rear flank between X 1.85 and 1.965 m",
+      "camera": "tg03_front34",
+      "samples": 32,
+      "rmsMM": 8.93,
+      "maxAbsMM": 14.36,
+      "observation": "matched run, physical left flank"
+    },
+    {
+      "feature": "Rear flank between X 1.85 and 1.965 m",
+      "camera": "rbat_rear_q",
+      "samples": 7,
+      "rmsMM": 9.74,
+      "maxAbsMM": 10.54,
+      "observation": "matched run, physical left flank"
+    },
+    {
+      "feature": "Far haunch, incl. X 1.704 m",
+      "camera": "rbat_rear_q",
+      "samples": 93,
+      "maxAbsMM": 12.05,
+      "observation": "true background silhouette"
+    },
+    {
+      "feature": "Aft shoulder at rear wing overlap",
+      "camera": "tg03_front34",
+      "maxAbsMM": 25.27,
+      "observation": "wing element immediately behind painted edge; boundary ownership uncertain"
+    },
+    {
+      "feature": "Diffuser outer turn, image left",
+      "camera": "rbat_rear",
+      "samples": 24,
+      "maxAbsMM": 2.84,
+      "observation": "transverse silhouette"
+    },
+    {
+      "feature": "Diffuser outer turn, image right",
+      "camera": "rbat_rear",
+      "samples": 24,
+      "maxAbsMM": 2.49,
+      "observation": "transverse silhouette"
+    }
+  ],
+  "upperSidepod": {
+    "source": "Top Gear studio 004 elevation and 005 plan",
+    "curvatureUnits": "inverse metres",
+    "intervalXMetres": [
+      0.72,
+      1.04
+    ],
+    "photoUpperElevationSignedCurvatureAtEnds": [
+      0.65,
+      0.45
+    ],
+    "photoLowerElevationSignedCurvatureAtEnds": [
+      -0.03,
+      -0.12
+    ],
+    "description": "The upper shutline rises with positive elevation curvature. The outer rollover has a shallow positive slope. Its reflected edge moves between the side and three-quarter views.",
+    "foreSeamMeasurements": {
+      "origin": "Native Top Gear studio side plate 004 and plan plate 005. Dark trim center. Nearby bright edge was checked independently.",
+      "columns": [
+        "X metres",
+        "half-breadth metres",
+        "elevation metres",
+        "native plan row",
+        "native side row",
+        "adjacent side bright row"
+      ],
+      "observations": [
+        [
+          -0.18,
+          0.6093,
+          0.6646,
+          5705,
+          3654,
+          3646
+        ],
+        [
+          -0.14,
+          0.6105,
+          0.6615,
+          5708,
+          3661,
+          3653
+        ],
+        [
+          -0.06,
+          0.6111,
+          0.6545,
+          5710,
+          3677,
+          3669
+        ],
+        [
+          0.0,
+          0.611,
+          0.6489,
+          5710,
+          3690,
+          3684
+        ],
+        [
+          0.07,
+          0.6108,
+          0.6407,
+          5710,
+          3709,
+          3704
+        ],
+        [
+          0.12,
+          0.6116,
+          0.6342,
+          5712,
+          3724,
+          3719
+        ],
+        [
+          0.16,
+          0.6123,
+          0.629,
+          5714,
+          3736,
+          3732
+        ],
+        [
+          0.18,
+          0.6127,
+          0.6256,
+          5715,
+          3744,
+          3738
+        ],
+        [
+          0.25,
+          0.6154,
+          0.6153,
+          5722,
+          3768,
+          3763
+        ],
+        [
+          0.29,
+          0.619,
+          0.6088,
+          5731,
+          3783,
+          3777
+        ],
+        [
+          0.34,
+          0.63,
+          0.6019,
+          5758,
+          3799,
+          3793
+        ],
+        [
+          0.37,
+          0.6414,
+          0.5989,
+          5786,
+          3806,
+          3800
+        ],
+        [
+          0.4,
+          0.6562,
+          0.5975,
+          5822,
+          3809,
+          3804
+        ],
+        [
+          0.44,
+          0.682,
+          0.5977,
+          5885,
+          3808,
+          3802
+        ],
+        [
+          0.48,
+          0.7115,
+          0.6,
+          5957,
+          3802,
+          3806
+        ]
+      ]
+    }
+  },
+  "continuity": "Regular bicubic surface interiors have continuous second derivatives. The evaluated assembly also contains physical parting lines, cut edges, separate components and extraordinary subdivision vertices. Whole-assembly G2 continuity is not established."
+}

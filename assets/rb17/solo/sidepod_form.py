@@ -60,7 +60,11 @@ def mount(bm, hand):
         if inner_course < 16:
             start = row[inner_course].co.y * hand
             end = min(root[1], start + 0.59 * (seat[1] - start))
-            redistribute = weight * ease((t + 0.25) / 0.55)
+            # Leave room inboard of the actual shutline for regular deck
+            # courses as the clamshell widens over the wheel.
+            seam_y = press.housing_seam(s)[1]
+            end = min(end, start + 0.62 * (seam_y - start))
+            redistribute = weight * ease((t + 0.52) / 0.34)
             for j in range(inner_course + 1, 17):
                 phase = (j - inner_course) / (16 - inner_course)
                 breadth = start + phase * (end - start)

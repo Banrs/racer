@@ -37,8 +37,8 @@ class Clamshell:
 
         def seat_offset(x):
             outer, z = seat_section(x)
-            if x > 0.29:
-                f = ramp(x, 0.29, 0.47)
+            if x > SEAT_START:
+                f = ramp(x, SEAT_START, 0.38)
                 inner, trim_z = parting_line(x)
                 outer += f * (inner - outer)
                 z += f * (trim_z - z)

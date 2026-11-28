@@ -59,9 +59,9 @@ _band_basis = BSpline(_band_knots, np.eye(10), 3)
 def housing_seam(x):
     outer = np.asarray(outer_coedge(x))
     lip = outer - 0.012 * np.asarray(seat_tangent(x))
-    if x <= 0.29:
-        return lip
-    return _mix(lip, np.r_[x, _parting(x)], _ease(0.29, 0.47, x))
+    if x <= FRONT_FRAMES[-1]:
+        return _mix(lip, np.r_[x, _parting(x)], _ease(-0.45, FRONT_FRAMES[-1], x))
+    return np.r_[x, _parting(x)]
 
 
 def housing_deck(x, root, slope, fraction):
@@ -185,17 +185,6 @@ BLADES = (
     (0.509, 0.139, 0.705, 0.829, 0.0134, 0.019),
     (0.646, 0.134, 0.679, 0.791, 0.0125, 0.017),
 )
-# Draw depth through successive sections of the rear tunnel.
-DRAW = (
-    (FORE, 0.0),
-    (0.150, 0.0),
-    (0.300, 0.008),
-    (0.480, 0.030),
-    (0.650, 0.062),
-    (0.790, 0.088),
-    (0.900, 0.084),
-    (AFT, 0.056),
-)
 # The outboard arch, the inner lip, the back of the tunnel and its lower
 # blade have separate three-dimensional control polygons in the mould.
 _vault = _seats["vault"]
@@ -312,7 +301,6 @@ def _stations():
 
 
 STATIONS = _stations()
-COEDGE_STATIONS = tuple(r[0] for r in STATIONS)
 
 
 def _draft_lower(x):
@@ -762,7 +750,14 @@ def _draft_section(s):
     # A constant section along the visible edge. The first three controls
     # continue the planar bearing with zero transverse curvature at the joint.
     r = HOUSING_ROLL_M
-    after_roll = top + r * (0.05 * tangent + 1.9 * down)
+    # Turn only as far as the physical wall requires. Above the extractor
+    # the skin returns inboard. Ahead of the wheel it descends almost
+    # vertically, over the broader shoulder of the wheel housing.
+    wall = (outer - top).normalized()
+    drawing = _ease(0.34, 0.52, s)
+    exit_direction = down.lerp(wall, drawing).normalized()
+    run = min((r + 0.030 * _ease(0.77, 1.05, s)), 0.31 * (outer - top).length)
+    after_roll = top + run * (tangent + exit_direction)
     a, crown, b = _turn(after_roll, outer, lip, 0.027)
     c, nose, d = _turn(b, lip, wall_top, 0.031)
     # The broad shelf runs into the rounded inner opening. Behind its free
@@ -777,10 +772,10 @@ def _draft_section(s):
     second = 3 * first - 2 * lower + Vector((0, 0, 3 * gauge * gauge * curvature))
     cage = [
         top,
-        top + 0.24 * r * tangent,
-        top + 0.72 * r * tangent,
-        top + r * (1.11 * tangent + 0.48 * down),
-        top + r * (1.03 * tangent + 1.45 * down),
+        top + 0.13 * run * tangent,
+        top + 0.39 * run * tangent,
+        top + run * (0.77 * tangent + 0.12 * exit_direction),
+        top + run * (tangent + 0.54 * exit_direction),
         after_roll,
         a,
         crown,

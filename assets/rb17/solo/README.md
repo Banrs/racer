@@ -4,8 +4,8 @@ Standalone final-design model for Racer. [Game GLB](model/rb17-r57.glb) · [Edit
 
 | Model data | Value |
 | --- | --- |
-| Assembled triangles | 765,721 |
-| Triangles in mesh definitions | 708,681 |
+| Assembled triangles | 765,822 |
+| Triangles in mesh definitions | 708,782 |
 | Mesh instances | 199 |
 | Maximum subdivision | Catmull–Clark level 2 |
 | Requested assembled range and ceiling | 750,000–900,000 and 1,000,000 |
@@ -20,15 +20,19 @@ The inboard clamshell shutline rises towards the rear wheel. The outboard rollov
 
 The model wheelbase is 3,185 mm. The parked blue car photograph yields 3,032–3,314 mm with nominal tyre diameters of 710 mm front and 730 mm rear. The wheel-opening radii in the model are 380 mm front and 390 mm rear. The local section radii, laminate thicknesses and concealed duct depths are photographic reconstructions. [Scale measurements](photo-scale.json) · [Clamshell sections](clamshell-die.json) · [Upper openings](upper-openings.json)
 
+## Measured photo fit
+
+With the registered cameras and nominal 3,185 mm wheelbase, the four inner sidepod outlet corners have maximum contour-normal offsets of 8.5 mm in the front three-quarter view and 5.5 mm in the side view. The front shelf reaches 11.9 mm in the head-on view and the unobstructed far rear haunch reaches 12.1 mm in the rear quarter. The largest measured aft shoulder offset is 25.3 mm where the wing overlaps the body in projection. Independent hardware landmarks and tyre-based scaling limit claims about absolute dimensions. [Per-feature measurements and native fore-seam readings](photo-fit.json)
+
 ## Photographs
 
 The index covers 60 publisher images. The manifest contains source pages, direct image URLs, native dimensions and SHA-256 hashes. The registered silver overhead is 15,000 pixels wide. Native PNG comparisons use one render pixel per original photograph pixel. [Original photo index](REFERENCES.md) · [Publisher manifest](reference-sources.json) · [Camera and crop coordinates](photo-cameras.json) · [Comparison sheets](preview/native)
 
 ## Build interface
 
-The GLB contains the runtime geometry, materials and 13 images. Its use in a game requires a glTF 2.0 loader. The authoring environment is CPython 3.13 with bpy 5.3.0. The generator contains 4,582 physical lines across 17 Python modules, including comments and blank lines. Two separate scripts handle photographs. The procedural build takes its input from the local source files and the [editable cage library](package). [Dependency versions](requirements.txt)
+The GLB contains the runtime geometry, materials and 13 images. Its use in a game requires a glTF 2.0 loader. The authoring environment is CPython 3.13 with bpy 5.3.0. The generator contains 4,581 physical lines across 17 Python modules, including comments and blank lines. Two separate scripts handle photographs. The procedural build takes its input from the local source files and the [editable cage library](package). [Dependency versions](requirements.txt)
 
-A clean checkout uses the following commands from the repository root.
+A clean checkout uses CPython 3.13 with `venv` and `ensurepip` available. The build commands run from the repository root.
 
 ```sh
 cd assets/rb17/solo

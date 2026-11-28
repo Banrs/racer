@@ -174,7 +174,7 @@ class AIDriver {
     tr.frame(s, fr);
     const latUse = clamp(Math.abs(av * car.angVel[1]) / Math.max(1, line.brakeDecel(av, s, 1)), 0, 0.95);
     // what I can count on under braking right now: a little under the limit, less in a tow, less while cornering
-    const dfLoss = p.aero.dirtyAirModel ? car.dirtyAir || 0 : p.aero.draftDF * car.draft;   // downforce lost in the wake
+    const dfLoss = car.dirtyAir || 0;   // downforce lost in the wake (race.js wake())
     const aMe = line.brakeDecel(av, s, 0.92 * this.brakeK, 1 - dfLoss) * Math.sqrt(1 - latUse * latUse);
     const sideGap = 0.45 + 0.005 * av + 0.35 * this.caution; // body-to-body room left to a car alongside (m)
     const keepFor = (o) => p.halfExtents[0] + o.p.halfExtents[0] + sideGap;
@@ -544,13 +544,9 @@ class AIDriver {
       vt = line.speedAt(s + av * 0.12, prof) * this.pace * this._mistake;
       if (this.err && this.err.type === 'deep' && this.err.on) vt *= 1.045;            // brakes a touch late
       // dirty air: following closely through a fast corner the car has less downforce, so less grip and less speed
-      // (exactly what the car model applies: its own tow term, or the race's car.dirtyAir once the car model
-      // consumes it and says so with aero.dirtyAirModel)
+      // (exactly what the car model applies)
       const kA = line.curvatureAt(s + av * 0.3);
-      if (Math.abs(kA) > 0.002) {
-        const loss = dfLoss;
-        if (loss > 0.005) { const dfa = aeroDownforce(p, av) / p.mass; vt *= Math.sqrt((G + dfa * (1 - loss)) / (G + dfa)); }
-      }
+      if (Math.abs(kA) > 0.002 && dfLoss > 0.005) { const dfa = aeroDownforce(p, av) / p.mass; vt *= Math.sqrt((G + dfa * (1 - dfLoss)) / (G + dfa)); }
       const off = this.offset;
       if (Math.abs(off) > 0.4 || laneMin > -1e8 || laneMax < 1e8 || this.caution > 0.05) {
         // Off the ideal line (or squeezed by a neighbour) the path ahead is tighter than the profile assumes:

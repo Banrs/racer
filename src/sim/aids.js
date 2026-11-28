@@ -39,7 +39,7 @@
 //  FULL    the car goes where the keys ask: yaw-rate command steering, envelope protection, firmer stability control.
 // AI cars come here too, with AI_ASSISTS (race.js); their steering skips the hands' rate limit and uses steerTauAI.
 import { clamp, saturate, lerp } from '../core/math.js';
-import { SURFACE, tireMu } from './tire.js';
+import { SURFACE, tireMu, slipLoadScale } from './tire.js';
 
 const AID_PRESETS = {
   off: { abs: 0, tc: 0, sc: 0, steerHelp: 0 },
@@ -100,11 +100,7 @@ function mediumLock(car, u) {
 
 // The tyre's peak slip grows with its load (tire.js slipLoadExp): each axle's peak at its mean load now, so the aids
 // (lock limit, slip band, catch thresholds) use the peak the tyre actually has, not the one at the reference load.
-function peakLoadScale(T, a, b) {
-  if (!T.slipLoadExp) return 1;
-  const Fz = Math.max(0.05 * T.refLoad, 0.5 * (Math.max(a.load, 0) + Math.max(b.load, 0)));
-  return Math.pow(Fz / T.refLoad, T.slipLoadExp);
-}
+const peakLoadScale = (T, a, b) => slipLoadScale(T, 0.5 * (Math.max(a.load, 0) + Math.max(b.load, 0)));
 
 const looseRear = (W) => SURFACE[W[2].surface || 0].mu < 0.8 || SURFACE[W[3].surface || 0].mu < 0.8;
 
@@ -122,7 +118,7 @@ function runAbs(car, dt, au, st, brk, dir, Q, aidBrk, splitLimit) {
   for (let i = 0; i < 4; i++) {
     const w = W[i];
     if (Q && (brk > 0.02 || aidBrk) && au > 2 && w.onGround) {
-      const ls = T.slipLoadExp ? Math.pow(Math.max(w.load, 0.05 * T.refLoad) / T.refLoad, T.slipLoadExp) : 1;
+      const ls = slipLoadScale(T, w.load);
       let kt = p.tire.peakSlipRatio * w.slipScale * ls * Q.slip;
       if (i >= 2) kt *= Math.max(0.35, 1 - Q.corner * Math.abs(Math.tan(w.slipAngle)) / (T.bPeak * w.slipScale * ls));
       else kt *= 1 - Q.trail * Math.abs(st);
@@ -209,7 +205,7 @@ function applyAids(car, dt, u, vbx, st, thr, brk, dir, shifting) {
     // steering progressively adds the slip correction over the upper input range.
     const keys = car.input.keyboardSteer;
     const blend = keys ? 1 : saturate((Math.abs(st) - 0.4) / 0.4);
-    if (p.steerForceBlend > 0 && au > 40 && st !== 0 && blend > 0) {
+    if (au > 40 && st !== 0 && blend > 0) {
       let capacity = 0;
       for (let i = 0; i < 2; i++) {
         const wheel = W[i], surface = SURFACE[wheel.surface];
@@ -226,7 +222,7 @@ function applyAids(car, dt, u, vbx, st, thr, brk, dir, shifting) {
         const usage = clamp(frontForce / capacity, 0, keys ? S.use : 1);
         const slip = Math.atan(Math.tan(aPkF) * Math.tan(Math.asin(usage) / car.tire.C) / car.tire.B);
         const extra = Math.max(0, sign * (d - thF) + slip);
-        d -= sign * extra * p.steerForceBlend * saturate((au - 40) / 20) * blend;
+        d -= sign * extra * saturate((au - 40) / 20) * blend;
       }
     } else car._fcap = 0;
     // front slip band: up to the peak the way the key asks, only a little the other way while a key is held
@@ -236,7 +232,6 @@ function applyAids(car, dt, u, vbx, st, thr, brk, dir, shifting) {
     target = lerp(st * lockLow, d, w);
     rate = S.rate;
   }
-  car._rCmd = rRef;
   const maxLock = sl > 0 ? p.crawlLock : p.steerLock;
   const hands = car.isPlayer && !car.aiActive;
   if (hands || sl > 0) car._steerCmd += clamp(target - car._steerCmd, -rate * dt, rate * dt);

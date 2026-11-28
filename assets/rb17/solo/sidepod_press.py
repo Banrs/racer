@@ -1,20 +1,19 @@
 """2026 RB17 formed composite sidepod cassette, in metres.
 
-Each half is one editable Catmull-Clark cage. The outer deck, louvre lands,
+The forward shoulder shares its control edge with the fender. The outer deck, louvre lands,
 rolled sill, recess, housing return and fork share control edges. Six louvres
 open through the descending deck. A separate slot opens through the upper
 face above the rear fork.
 """
 
-from bisect import bisect_right
 from functools import lru_cache
 from math import sin, pi
-import bpy
 from mathutils import Vector
 from pathlib import Path
 import json
 import numpy as np
-from scipy.interpolate import CubicSpline
+from scipy.interpolate import CubicHermiteSpline, CubicSpline, PchipInterpolator
+from lighting import new_part
 
 _rail_data = np.asarray(
     json.loads(Path(__file__).with_name("sidepod-seats.json").read_text())["seats"]
@@ -35,7 +34,18 @@ def seat_tangent(x):
 FORE, AFT = -0.889, 1.070
 # These front frame stations continue through the painted clamshell and its
 # outer shoulder. Each station has a single shared top vertex at the joint.
-FRONT_FRAMES = (FORE, -.850, -.780, -.700, -.610, -.520, -.420, -.360, -.300, -.180)
+FRONT_FRAMES = (
+    FORE,
+    -0.850,
+    -0.780,
+    -0.700,
+    -0.610,
+    -0.520,
+    -0.420,
+    -0.360,
+    -0.300,
+    -0.180,
+)
 # Longitudinal sections. Full breadth of the louvred mould, top of its outer
 # roll, keel height, radial distance from shoulder to sill tangent, in metres.
 SECTIONS = (
@@ -136,45 +146,18 @@ def _ease(a, b, x):
 
 
 @lru_cache(maxsize=None)
-def _slopes(rows):
-    """Shape-preserving cubic interpolation between physical section controls."""
-    widths = [b[0] - a[0] for a, b in zip(rows, rows[1:])]
-    differences = [
-        [(b[k] - a[k]) / h for k in range(1, len(a))]
-        for a, b, h in zip(rows, rows[1:], widths)
-    ]
-    result = [differences[0]]
-    for j in range(1, len(rows) - 1):
-        a, b = widths[j - 1 : j + 1]
-        wa, wb = 2 * b + a, b + 2 * a
-        result.append(
-            [
-                (wa + wb) / (wa / i + wb / k) if i * k > 0.0 else 0.0
-                for i, k in zip(differences[j - 1], differences[j])
-            ]
-        )
-    result.append(differences[-1])
-    return result
+def _section_curve(rows):
+    table = np.asarray(rows)
+    x, values = table[:, 0], table[:, 1:]
+    slopes = PchipInterpolator(x, values)(x, 1)
+    slopes[0] = (values[1] - values[0]) / (x[1] - x[0])
+    slopes[-1] = (values[-1] - values[-2]) / (x[-1] - x[-2])
+    return CubicHermiteSpline(x, values, slopes)
 
 
 @lru_cache(maxsize=12000)
 def _section(rows, x):
-    if x <= rows[0][0]:
-        return rows[0][1:]
-    if x >= rows[-1][0]:
-        return rows[-1][1:]
-    j = bisect_right([r[0] for r in rows], x) - 1
-    p, q = rows[j : j + 2]
-    h = q[0] - p[0]
-    t = (x - p[0]) / h
-    a = 1.0 - t
-    d = _slopes(rows)
-    return tuple(
-        a * a * (1 + 2 * t) * v
-        + t * t * (1 + 2 * a) * w
-        + h * t * a * (a * d[j][i] - t * d[j + 1][i])
-        for i, (v, w) in enumerate(zip(p[1:], q[1:]))
-    )
+    return _section_curve(rows)(np.clip(x, rows[0][0], rows[-1][0]))
 
 
 def _plain_row(x):
@@ -226,13 +209,13 @@ def _lower(x):
     upper = outer_coedge(x)
     y0 = upper.y + (w - upper.y) * 0.055
     z0 = upper.z - _section(DROP, x)[0]
-    if x < -.300:
+    if x < -0.300:
         tangent = seat_tangent(x)
         slope = tangent.z / tangent.y
         # A single convex shoulder rolls away from the fender into the sill.
         # Both the underside and the outer edge follow the section's draw.
-        fair = 1 - _ease(-.520, -.300, x)
-        draw = fair * (z0 + (w - y0) * (slope - .09) - shoulder)
+        fair = 1 - _ease(-0.520, -0.300, x)
+        draw = fair * (z0 + (w - y0) * (slope - 0.09) - shoulder)
         shoulder += draw
         keel += draw
     if x > 0.160:
@@ -254,14 +237,15 @@ def _deck_z(x, y):
         # Farther aft the two branches separate into the extraction passage.
         across_width = w - y0
         tangent = seat_tangent(x)
-        slope = tangent.z / max(.10, tangent.y)
-        outer_slope = _mix(slope - .18, -.14, _ease(-.520, -.300, x))
+        slope = tangent.z / max(0.10, tangent.y)
+        outer_slope = _mix(slope - 0.18, -0.14, _ease(-0.520, -0.300, x))
         s = 1 - t
         joined = (
-            (1 + 2 * t) * s * s * z0 + t * t * (3 - 2 * t) * shoulder
+            (1 + 2 * t) * s * s * z0
+            + t * t * (3 - 2 * t) * shoulder
             + across_width * t * s * (s * slope - outer_slope * t)
         )
-        z = _mix(joined, z, _ease(.055, .245, x))
+        z = _mix(joined, z, _ease(0.055, 0.245, x))
     # The louvres sit in one shallow pressing that fades into the outer flank.
     transverse = _clamp((y - 0.682) / 0.238)
     front = -0.205 + 0.185 * transverse**1.70
@@ -476,7 +460,7 @@ def _roll(p):
     ]
 
 
-def _interior(collection, material, sign):
+def inner_duct(collection, material, sign):
     """Inner surface of the carbon laminate and the upward inboard duct wall.
 
     From the gills the camera sees the back of the strongly incurved shoulder,
@@ -538,13 +522,17 @@ def _interior(collection, material, sign):
         for j in range(len(a) - 1):
             g.face((a[j + 1], b[j + 1], b[j], a[j]))
     side = "R" if sign > 0 else "L"
-    return g.object(
-        collection,
+    duct = new_part(
+        "Inner carbon duct laminate " + side,
+        g.verts,
+        g.faces,
         [material],
-        name="Inner carbon duct laminate " + side,
-        levels=1,
-        primary=False,
+        collection,
+        level=1,
     )
+    duct.modifiers[0].boundary_smooth = "PRESERVE_CORNERS"
+    duct["rb17WheelClearance"] = True
+    return duct
 
 
 def _bezier(a, b, c, d, t):
@@ -626,44 +614,6 @@ class _Cage:
         self.faces.append(tuple(ids if self.sign > 0 else reversed(ids)))
         self.material.append(material)
 
-    def object(self, collection, mats, name=None, levels=2, primary=True):
-        side = "R" if self.sign > 0 else "L"
-        mesh = bpy.data.meshes.new(name or ("Sidepod formed sections " + side))
-        # The fork takes out one vertex course at the outlet. Compact the
-        # active controls so the editable master contains no loose vertices.
-        active = sorted({i for f in self.faces for i in f})
-        index = {v: i for i, v in enumerate(active)}
-        self.active = index
-        mesh.from_pydata(
-            [self.verts[i] for i in active],
-            [],
-            [tuple(index[i] for i in f) for f in self.faces],
-        )
-        mesh.update()
-        obj = bpy.data.objects.new(
-            name or ("Sidepod • formed louvres and bifurcated housing " + side), mesh
-        )
-        collection.objects.link(obj)
-        for m in mats:
-            mesh.materials.append(m)
-        for face, mat in zip(mesh.polygons, self.material):
-            face.material_index = mat
-            face.use_smooth = True
-        sub = obj.modifiers.new("Catmull-Clark • forming tool", "SUBSURF")
-        sub.subdivision_type = "CATMULL_CLARK"
-        sub.levels = levels
-        sub.render_levels = levels
-        sub.use_limit_surface = True
-        sub.boundary_smooth = "PRESERVE_CORNERS"
-        if primary:
-            obj["Role"] = "Formed sidepod laminate"
-            obj["rb17CoachworkCage"] = True
-            obj["construction"] = (
-                "Continuous quad cage. Six formed apertures, cooling-bay vent and open rear fork."
-            )
-        obj["rb17WheelClearance"] = True
-        return obj
-
 
 def pressing(sign):
     g = _Cage(sign)
@@ -704,7 +654,9 @@ def pressing(sign):
     absent = set().union(*removed.values())
     for i in range(number - 1):
         for j in range(len(grid[0]) - 1):
-            if (i, j) not in absent and not (STATIONS[i][0] < FRONT_FRAMES[-1] and j < 10):
+            if (i, j) not in absent and not (
+                STATIONS[i][0] < FRONT_FRAMES[-1] and j < 10
+            ):
                 g.face(
                     [grid[i][j], grid[i + 1][j], grid[i + 1][j + 1], grid[i][j + 1]],
                     1 if j == len(grid[0]) - 2 else 0,

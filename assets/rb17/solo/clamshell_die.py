@@ -105,6 +105,8 @@ class Clamshell:
         course = np.empty(len(points), np.int32)
         mesh.attributes["CourseV"].data.foreach_get("value", course)
         course -= 1
+        rear_return = np.empty(len(points), np.int32)
+        mesh.attributes["Rear wheel return"].data.foreach_get("value", rear_return)
         self.centreline(mesh, points, course)
         # Faces that form a folded return carry the displacement of their
         # painted face. Deep wheel and tunnel walls keep their own sections.
@@ -113,6 +115,8 @@ class Clamshell:
             if f.material_index == 0:
                 paint[list(f.vertices)] = True
         for i, (x, signed_y, z) in enumerate(points):
+            if rear_return[i]:
+                continue
             y = abs(signed_y)
             fore = ramp(x, -2.05, -1.88) * (1 - ramp(x, -.71, -.42))
             aft = ramp(x, .27, .53) * (1 - ramp(x, 1.35, 1.61))
@@ -137,8 +141,7 @@ class Clamshell:
                 strength *= 1 - ramp(low, .04, .095)
             elif not (fore > 0 and 0 <= j <= 25):
                 strength *= 1 - ramp(low, .066, .17)
-            if x > 1.18 and y > .88:
-                strength *= 1 - ramp(x, 1.18, 1.34)
+            strength *= 1 - ramp(x, 1.18, 1.34) * ramp(y, .84, .93)
             points[i, 2] += strength * (nominal - z)
         mesh.vertices.foreach_set("co", np.asarray(points, 'f4').ravel())
         mesh.update()

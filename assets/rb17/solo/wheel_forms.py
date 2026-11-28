@@ -29,11 +29,10 @@ class WheelOpening:
         return self.centre + self.radius * np.stack((np.cos(a), np.sin(a)), axis=-1)
 
 
-def new_quad_skin(obj, vertices, faces, name):
-    old = obj.data
+def quad_mesh(name, vertices, faces, materials):
     mesh = bpy.data.meshes.new(name)
     mesh.from_pydata(np.asarray(vertices).reshape(-1, 3).tolist(), [], faces)
-    for mat in old.materials:
+    for mat in materials:
         mesh.materials.append(mat)
     bm = bmesh.new()
     bm.from_mesh(mesh)
@@ -42,6 +41,12 @@ def new_quad_skin(obj, vertices, faces, name):
     bm.free()
     mesh.polygons.foreach_set("use_smooth", np.ones(len(mesh.polygons), bool))
     mesh.update()
+    return mesh
+
+
+def new_quad_skin(obj, vertices, faces, name):
+    old = obj.data
+    mesh = quad_mesh(name, vertices, faces, old.materials)
     obj.data = mesh
     if not old.users:
         bpy.data.meshes.remove(old)
@@ -107,3 +112,63 @@ def liners(objects):
             laminate_faces(len(a), len(contour)),
             axle.title() + " wheelhouse · spun laminate",
         )
+
+
+def revolve(obj, spec):
+    segments = spec["segments"]
+    p = np.array(spec["radiusAndAxialMetres"])
+    phi = np.arange(segments) * 2 * np.pi / segments
+    vertices = np.stack(
+        (
+            p[:, 0, None] * np.cos(phi),
+            np.broadcast_to(p[:, 1, None], (len(p), segments)),
+            p[:, 0, None] * np.sin(phi),
+        ),
+        axis=-1,
+    ).reshape(-1, 3)
+    road = spec["roadHeightM"]
+    if road is not None:
+        transform = np.asarray(obj.matrix_world)
+        h = vertices @ transform[2, :3] + transform[2, 3] - road
+        blend = spec["contactBlendMM"] * 0.001
+        t = np.clip(h / blend, 0.0, 1.0)
+        footprint = blend * t**3 * (6.0 - 8.0 * t + 3.0 * t * t)
+        vertices[:, 2] += (np.where(h < blend, footprint, h) - h) / transform[2, 2]
+    grid = np.arange(len(vertices)).reshape(len(p), segments)
+    faces = np.stack(
+        (
+            grid,
+            np.roll(grid, -1, axis=1),
+            np.roll(np.roll(grid, -1, axis=0), -1, axis=1),
+            np.roll(grid, -1, axis=0),
+        ),
+        axis=-1,
+    ).reshape(-1, 4)
+    return quad_mesh(
+        obj.data.name + " · revolved", vertices, faces.tolist(), [obj.data.materials[0]]
+    )
+
+
+def wheels():
+    forms = json.loads(Path(__file__).with_name("wheel-sections.json").read_text())
+    objects = list(bpy.context.scene.objects)
+    for key, spec in forms.items():
+        axle = "Front" if key.startswith("front") else "Rear"
+        prefix = (
+            "Michelin competition slick"
+            if key.endswith("Tyre")
+            else "Wheel barrel and polished bead"
+        )
+        pair = sorted(
+            (o for o in objects if o.name.startswith(prefix) and axle in o.name),
+            key=lambda o: o.name,
+        )
+        if len(pair) != 2 or pair[0].data != pair[1].data:
+            raise ValueError(f"Expected two installed instances of {key}")
+        old = pair[0].data
+        mesh = revolve(pair[0], spec)
+        for obj in pair:
+            obj.data = mesh
+            obj["rb17RevolutionSegments"] = spec["segments"]
+        if not old.users:
+            bpy.data.meshes.remove(old)

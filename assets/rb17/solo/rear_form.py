@@ -10,6 +10,7 @@ from clamshell_die import Clamshell
 
 
 def form(bm, hand):
+    moulded = bm.verts.layers.int.get("Rear wheel return") or bm.verts.layers.int.new("Rear wheel return")
     chart = Panel(bm, hand, 98, 111, 20, 43)
     p = chart.p.copy()
     p[:, :, 1] *= hand
@@ -72,7 +73,6 @@ def form(bm, hand):
         opened = ease((t - 1.15) / .14) * ease((2.12 - t) / .09)
         spacing = (1 - opened) * .022 + opened * .002
         low = joint + [0, spacing, -gap - opened * .0016]
-        width = max(0.01, rim[1] - low[1])
         direction = low[[0, 2]] - rim[[0, 2]]
         unit = np.array([direction[0], 0, direction[1]]) / max(
             0.0001, np.linalg.norm(direction)
@@ -109,9 +109,12 @@ def form(bm, hand):
             cheek = 1 - ease((t - 1.34) / .24)
             return point + cheek * (shoulder(1 - f) - point)
 
+        inner_offset = start[2] - die.height(*start[:2])
+        outer_offset = joint[2] - die.height(*joint[:2])
         for j, f in ((1, 0.35), (2, 0.64), (3, 0.87), (4, 0.974), (5, 1.0)):
             a[j] = start + f * (joint - start)
-            a[j, 2] += 0.003 * np.sin(np.pi * f)
+            section_weight = ease(f)
+            a[j, 2] = die.height(*a[j, :2]) + (1-section_weight)*inner_offset + section_weight*outer_offset
         a[6] = low
         for j, f in enumerate(
             (
@@ -141,13 +144,18 @@ def form(bm, hand):
     n, m = len(rows), len(chart.v)
     cells = {}
     chart.remove_old()
+    course = bm.verts.layers.int["CourseV"]
+    station = bm.verts.layers.float["Frame station m"]
     for i, row in enumerate(rows):
         for j in range(1, m):
-            cells[i, j] = (
-                chart.grid[0 if i == 0 else -1][j]
-                if i in (0, n - 1)
-                else chart.vertex(row[j])
-            )
+            if i in (0, n - 1):
+                vertex = chart.grid[0 if i == 0 else -1][j]
+            else:
+                vertex = chart.vertex(row[j])
+                vertex[course] = int(chart.v[j])+1
+                vertex[station] = dense[i]
+                vertex[moulded] = int(j >= 5)
+            cells[i, j] = vertex
     chart.connect([r[0] for r in chart.grid], [cells[i, 1] for i in range(n)])
     core = np.flatnonzero((dense >= 1.31) & (dense <= 2.09))
     first, last = core[0], core[-1]
@@ -171,7 +179,9 @@ def form(bm, hand):
         folded = []
         for i, j in path:
             dy = hand * (-1 if j == 5 else 1) * back
-            folded.append(chart.vertex(rows[i][j] + [0, dy, -gauge]))
+            vertex = chart.vertex(rows[i][j] + [0, dy, -gauge])
+            vertex[moulded] = 1
+            folded.append(vertex)
         for j, v in enumerate(prev):
             k = (j + 1) % len(prev)
             chart.face([v, prev[k], folded[k], folded[j]], slot)

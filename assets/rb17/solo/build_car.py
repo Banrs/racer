@@ -7,13 +7,11 @@ import struct
 import sys
 
 import bpy
-import bmesh
-import numpy as np
 
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 from fender_surface import Fender, install as form_front_fenders
-from wheel_forms import liners
+from wheel_forms import liners, wheels
 import floor_form
 import lighting
 import greenhouse
@@ -29,74 +27,6 @@ from clamshell_die import Clamshell
 
 def read(path):
     return json.loads(path.read_text())
-
-
-def revolve(obj, spec):
-    segments = spec["segments"]
-    p = np.array(spec["radiusAndAxialMetres"])
-    phi = np.arange(segments) * 2 * np.pi / segments
-    vertices = np.stack(
-        (
-            p[:, 0, None] * np.cos(phi),
-            np.broadcast_to(p[:, 1, None], (len(p), segments)),
-            p[:, 0, None] * np.sin(phi),
-        ),
-        axis=-1,
-    ).reshape(-1, 3)
-    road = spec["roadHeightM"]
-    if road is not None:
-        transform = np.asarray(obj.matrix_world)
-        h = vertices @ transform[2, :3] + transform[2, 3] - road
-        blend = spec["contactBlendMM"] * 0.001
-        t = np.clip(h / blend, 0.0, 1.0)
-        footprint = blend * t**3 * (6.0 - 8.0 * t + 3.0 * t * t)
-        vertices[:, 2] += (np.where(h < blend, footprint, h) - h) / transform[2, 2]
-    grid = np.arange(len(vertices)).reshape(len(p), segments)
-    faces = np.stack(
-        (
-            grid,
-            np.roll(grid, -1, axis=1),
-            np.roll(np.roll(grid, -1, axis=0), -1, axis=1),
-            np.roll(grid, -1, axis=0),
-        ),
-        axis=-1,
-    ).reshape(-1, 4)
-    mesh = bpy.data.meshes.new(obj.data.name + " · revolved")
-    mesh.from_pydata(vertices.tolist(), [], faces.tolist())
-    mesh.materials.append(obj.data.materials[0])
-    bm = bmesh.new()
-    bm.from_mesh(mesh)
-    bmesh.ops.recalc_face_normals(bm, faces=list(bm.faces))
-    bm.to_mesh(mesh)
-    bm.free()
-    mesh.polygons.foreach_set("use_smooth", np.ones(len(mesh.polygons), bool))
-    mesh.update()
-    return mesh
-
-
-def wheels():
-    forms = read(HERE / "wheel-sections.json")
-    objects = list(bpy.context.scene.objects)
-    for key, spec in forms.items():
-        axle = "Front" if key.startswith("front") else "Rear"
-        prefix = (
-            "Michelin competition slick"
-            if key.endswith("Tyre")
-            else "Wheel barrel and polished bead"
-        )
-        pair = sorted(
-            (o for o in objects if o.name.startswith(prefix) and axle in o.name),
-            key=lambda o: o.name,
-        )
-        if len(pair) != 2 or pair[0].data != pair[1].data:
-            raise ValueError(f"Expected two installed instances of {key}")
-        old = pair[0].data
-        mesh = revolve(pair[0], spec)
-        for obj in pair:
-            obj.data = mesh
-            obj["rb17RevolutionSegments"] = spec["segments"]
-        if not old.users:
-            bpy.data.meshes.remove(old)
 
 
 def assembled_triangles():
@@ -190,7 +120,11 @@ def build(output, glb, counts):
                 mod.use_limit_surface = True
     floor_form.seats(floor, list(bpy.context.scene.objects))
     finishes.apply()
-    formed_openings.install(body, bpy.data.objects["Engine spine and fin envelope"])
+    formed_openings.install(
+        body,
+        bpy.data.objects["Engine spine and fin envelope"],
+        bpy.data.objects["Carbon roof hoop and engine coaming"],
+    )
     totals = assembled_triangles()
     n = sum(totals.values())
     if n > spec["maximumAssembledTriangles"]:

@@ -43,12 +43,12 @@ def mount(bm, hand):
         # Give the removable cassette its real 1.4 mm assembly reveal.
         tangent = np.asarray(press.seat_tangent(s))
         seat = seat - 0.0014 * tangent
-        shoulder = ease((t - .71) / .20)
+        shoulder = ease((t - 0.71) / 0.20)
         if shoulder > 0:
             # The outer lip overlaps the cassette's mounting ledge on the
             # underside. Its painted extremity follows the rear fender die.
             seat[1] += shoulder * (die.rear_breadth(t) - seat[1])
-            seat[2] += .0028 * shoulder
+            seat[2] += 0.0028 * shoulder
         root = original[0].copy()
         # Spread the mounting courses across the deck. Stacking them close
         # to the seat makes the limit surface crease as the rear arch rises.
@@ -57,8 +57,8 @@ def mount(bm, hand):
             inner_course -= 1
         if inner_course < 16:
             start = row[inner_course].co.y * hand
-            end = min(root[1], start + .59 * (seat[1] - start))
-            redistribute = weight * ease((t + .25) / .55) * ease((1.00 - t) / .13)
+            end = min(root[1], start + 0.59 * (seat[1] - start))
+            redistribute = weight * ease((t + 0.25) / 0.55) * ease((1.00 - t) / 0.13)
             for j in range(inner_course + 1, 17):
                 phase = (j - inner_course) / (16 - inner_course)
                 breadth = start + phase * (end - start)
@@ -135,18 +135,29 @@ def join_shoulders(body):
     lv = bm.verts.layers.int["CourseV"]
     for hand in (-1, 1):
         n = len(press.FRONT_FRAMES)
-        frame = {(v[lu] - 75, v[lv] - 1): v for v in bm.verts
-                 if v.co.y * hand > 0 and 75 <= v[lu] < 75 + n and 32 <= v[lv] <= 44}
+        frame = {
+            (v[lu] - 75, v[lv] - 1): v
+            for v in bm.verts
+            if v.co.y * hand > 0 and 75 <= v[lu] < 75 + n and 32 <= v[lv] <= 44
+        }
         deck = [frame[i, 31] for i in range(n)]
         flange = [frame[i, 43] for i in range(n)]
-        returns = [bm.faces.get((frame[i,j], frame[i+1,j], frame[i+1,j+1], frame[i,j+1]))
-                   for i in range(n-1) for j in range(31,43)]
+        returns = [
+            bm.faces.get(
+                (frame[i, j], frame[i + 1, j], frame[i + 1, j + 1], frame[i, j + 1])
+            )
+            for i in range(n - 1)
+            for j in range(31, 43)
+        ]
         bmesh.ops.delete(bm, geom=returns, context="FACES_ONLY")
 
         tool, rows = press.pressing(hand)
         active = {index for face in tool.faces for index in face}
         anchors = {rows[i][10]: deck[i] for i in range(n)}
-        vertices = {i: anchors[i] if i in anchors else bm.verts.new(tool.verts[i]) for i in sorted(active)}
+        vertices = {
+            i: anchors[i] if i in anchors else bm.verts.new(tool.verts[i])
+            for i in sorted(active)
+        }
         for i, point in anchors.items():
             point.co = tool.verts[i]
         for indices, slot in zip(tool.faces, tool.material):
@@ -157,11 +168,11 @@ def join_shoulders(body):
         # The inboard return now meets the underside of the rolled sill. The
         # outside is one sheet all the way from the crown to the outer roll.
         pan = [vertices[rows[i][-1]] for i in range(n)]
-        for i in range(n-1):
-            face = bm.faces.new((flange[i], flange[i+1], pan[i+1], pan[i]))
+        for i in range(n - 1):
+            face = bm.faces.new((flange[i], flange[i + 1], pan[i + 1], pan[i]))
             face.material_index = 1
             face.smooth = True
-        press._interior(body.users_collection[0], mesh.materials[1], hand)
+        press.inner_duct(body.users_collection[0], mesh.materials[1], hand)
     for edge in list(bm.edges):
         if not edge.link_faces:
             bm.edges.remove(edge)

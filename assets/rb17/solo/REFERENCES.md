@@ -12,6 +12,8 @@ The silver studio exposures show the stationary final-design body. The blue stud
 
 The side exposure resolves six swept openings on each sidepod. Four are fully visible overhead. The narrow horizontal opening above the rear pair is a separate vent. [Native side crop](preview/native/louvre-count.png) · [Full side original](https://www.topgear.com/sites/default/files/2025/12/004_0.jpg) · [Full overhead original](https://www.topgear.com/sites/default/files/2025/12/005_0.jpg)
 
+The overhead also resolves the two hooked outlets in the carbon cover beside the exhaust. [Overhead original, 15,000 × 8,438](https://www.topgear.com/sites/default/files/2025/12/005_0.jpg) · [Elevated rear original](https://www.topgear.com/sites/default/files/2025/12/008_0.jpg)
+
 ## Full source inventory
 
 The list retains 60 publisher source assets, including the car-only portrait-format suspension detail. Dimensions are native pixels. The 2024 show car, people portraits and lower-resolution copies of retained exposures were excluded.

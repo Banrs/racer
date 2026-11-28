@@ -340,8 +340,11 @@ def solid_strip(top, bottom):
         + [(i, w - 1) for i in range(n - 2, -1, -1)]
         + [(0, j) for j in range(w - 2, 0, -1)]
     )
-    for (i, j), (k, l) in zip(edge, edge[1:] + edge[:1]):
-        ff.append((idx(i, j, 0), idx(k, l, 0), idx(k, l, 1), idx(i, j, 1)))
+    for (i, j), (next_i, next_j) in zip(edge, edge[1:] + edge[:1]):
+        ff.append((
+            idx(i, j, 0), idx(next_i, next_j, 0),
+            idx(next_i, next_j, 1), idx(i, j, 1),
+        ))
         slots.append(1)
     return v, ff, slots
 

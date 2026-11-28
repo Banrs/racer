@@ -45,6 +45,11 @@ class Panel:
     def vertex(self, p):
         return self.bm.verts.new(p)
 
+    def station_between(self, a, b, fraction):
+        v = self.vertex(a.co.lerp(b.co, fraction))
+        v.copy_from_vert_interp((a, b), fraction)
+        return v
+
     def face(self, ring, material=None):
         f = self.bm.faces.new(ring)
         f.smooth = True
@@ -82,8 +87,8 @@ class Panel:
         bmesh.ops.delete(self.bm, geom=list(used), context="FACES_ONLY")
         for row, strip, a, b in strips:
             for c, d, material in strip:
-                across = [c, self.vertex(c.co.lerp(d.co, 1 / 3)),
-                          self.vertex(c.co.lerp(d.co, 2 / 3)), d]
+                across = [c, self.station_between(c, d, 1 / 3),
+                          self.station_between(c, d, 2 / 3), d]
                 for k in range(3):
                     self.face([row[k], row[k + 1], across[k + 1], across[k]], material)
                 row = across

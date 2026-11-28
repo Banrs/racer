@@ -4,7 +4,7 @@
     900000
   ],
   "ceiling": 1000000,
-  "assembledTriangles": 802923,
+  "assembledTriangles": 804625,
   "instances": 199,
   "trianglesByInstalledPart": {
     "Primary coachwork": 219882,
@@ -68,7 +68,7 @@
     "Rear upper wishbone \u00b7 Left": 2288,
     "Rear lower wishbone \u00b7 Right": 1488,
     "Rear lower wishbone \u00b7 Left": 1488,
-    "Carbon roof hoop and engine coaming": 44064,
+    "Carbon roof hoop and engine coaming": 45766,
     "Laminated windscreen": 43840,
     "L | gullwing outer shell": 4000,
     "L | door glazing": 9152,
@@ -207,6 +207,6 @@
     "Wiper \u2022 tapered carbon arm": 312,
     "Wiper \u2022 tension link": 68
   },
-  "GLBAssembledTriangles": 802923,
-  "GLBTrianglesInDefinitions": 741403
+  "GLBAssembledTriangles": 804625,
+  "GLBTrianglesInDefinitions": 743105
 }

@@ -110,7 +110,7 @@ fn ssaoAt(fragPos: vec2f, z: f32) -> vec4f {
 }
 // Ground bounce (half resolution, rgb = E / pi from the lower hemisphere), depth-aware upsample. Where it was not
 // computed (a = 0: tier off, sky, or a ground point), an analytic stand-in: the ground plane's share of the view.
-fn groundBounce(fragPos: vec2f, z: f32, N: vec3f, p: vec3f) -> vec3f {
+fn groundBounce(fragPos: vec2f, z: f32, N: vec3f) -> vec3f {
   let f = (fragPos - 0.5) * 0.5;
   let i0 = vec2i(floor(f)); let w = fract(f);
   let dim = vec2i(textureDimensions(giTex)) - vec2i(1);
@@ -344,9 +344,9 @@ fn waterSlope(xz: vec2f, foot: f32, gust: f32) -> vec3f {
   v += ra * ra * 0.5 * (1.0 - rk * rk);
   return vec3f(sl, v);
 }
-// >>> LAKE REFLECTION LOOKUP: the one place the lake asks what is seen from pw along R. Sky and clouds from the
-// panorama, the land by marching the far height field. Replace the body with the traced reflection when there is
-// one. Returns radiance in nits with aerial perspective applied. up: sky irradiance / pi on a level surface.
+// What the lake mirrors from pw along R (the traced reflection goes over it in water()): sky and clouds from the
+// panorama, the land by marching the far height field. Radiance in nits with aerial perspective applied.
+// up: sky irradiance / pi on a level surface.
 fn lakeReflection(pw: vec3f, R: vec3f, L: vec3f, up: vec3f) -> vec3f {
   let rc = domeClouds(R);
   var refl = skyRad(R) * rc.a + rc.rgb;
@@ -357,7 +357,6 @@ fn lakeReflection(pw: vec3f, R: vec3f, L: vec3f, up: vec3f) -> vec3f {
   }
   return refl;
 }
-// <<< LAKE REFLECTION LOOKUP
 // bed: lit lake floor seen at this pixel; tw: distance to the surface; depthW: path below it
 // frag, zb: this pixel and the view depth of the bed under it (where the traced reflection of the surface is kept)
 fn water(bed: vec3f, ray: vec3f, tw: f32, depthW: f32, L: vec3f, noise: f32, frag: vec2f, zb: f32) -> vec3f {
@@ -483,7 +482,7 @@ fn water(bed: vec3f, ray: vec3f, tw: f32, depthW: f32, L: vec3f, noise: f32, fra
   var direct = (diffC / PI * (vec3f(1.0) - F) + spec) * nl;
   // ---- ambient
   // sky from the probe (upper hemisphere), plus light bounced off the ground below
-  let bounce = groundBounce(in.pos.xy, view.camRight.w / depth, N, p);
+  let bounce = groundBounce(in.pos.xy, view.camRight.w / depth, N);
   if (dbg == 16) { return vec4f(bounce * 4.0, 1.0); }
   var irr = textureSampleLevel(irrCube, lin, Nb, 0.0).rgb + bounce;
   let R = reflect(ray, N);

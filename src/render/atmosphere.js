@@ -413,7 +413,11 @@ class Atmosphere {
     this._placeholderDome = dome;
     this._placeholderDomeView = dome.createView();
     this.setCloudDome(this._placeholderDomeView);
-    this.setFarfield(null);
+    // no far field yet: the probe faces skip the land (probeCam.w = 0) and bind 1 x 1 stand-ins
+    this.probeUbo = uniformBuffer('probe-cam', 16);
+    const nl = d.createTexture({ size: [1, 1], format: 'rgba16float', usage: GPUTextureUsage.TEXTURE_BINDING }).createView();
+    this.noLandGroup = bindGroup(this.pFace, 1, [uniformBuffer('probe-noland', 48), nl, nl, nl, nl, lin, this.probeUbo]);
+    this.landGroup = null;
     for (let f = 0; f < 6; f++) {
       this.rawViews.push([]); this.faceViews.push([]); this.preGroups.push([]); this.downGroups.push([]);
       for (let m = 0; m < PROBE_MIPS; m++) {
@@ -431,14 +435,6 @@ class Atmosphere {
 
   // Far-field terrain for the probe faces (a new world brings a new far field). Call with null to drop it.
   setFarfield(ff, terrain) {
-    const d = gpu.device;
-    if (!this.probeUbo) this.probeUbo = uniformBuffer('probe-cam', 16);
-    if (!this.noLandGroup) {
-      const t = d.createTexture({ size: [1, 1], format: 'rgba16float', usage: GPUTextureUsage.TEXTURE_BINDING });
-      const v = t.createView(), u = uniformBuffer('probe-noland', 48);
-      this._noLand = [t, u];
-      this.noLandGroup = bindGroup(this.pFace, 1, [u, v, v, v, v, sampler('linear'), this.probeUbo]);
-    }
     this.landGroup = ff ? bindGroup(this.pFace, 1, [ff.ubo, ff.pyrView, terrain.normalFar.createView(), terrain.forest.createView(), ff.horizonView, sampler('linear'), this.probeUbo]) : null;
   }
 
@@ -501,7 +497,7 @@ class Atmosphere {
     if (this.onSky) this.onSky(encoder);          // work that needs this frame's sky-view LUT before the probe (cloud panorama)
     // probe: raw faces + box mips, then GGX prefilter into the bound cube, then irradiance
     const pc = this.probeCam || [0, 0, 0], pd = this.probeData;
-    pd[0] = pc[0]; pd[1] = pc[1]; pd[2] = pc[2]; pd[3] = this.landGroup && this.traceLand !== false ? 1 : 0;
+    pd[0] = pc[0]; pd[1] = pc[1]; pd[2] = pc[2]; pd[3] = this.landGroup ? 1 : 0;
     gpu.device.queue.writeBuffer(this.probeUbo, 0, pd);
     const fd = this.faceData;
     for (let f = 0; f < 6; f++) {

@@ -477,7 +477,6 @@ class Clouds {
   // atmoReady: resolves once atmo.init() has finished (the pipelines here compile meanwhile)
   async init(atmo, noise, atmoReady) {
     const d = gpu.device;
-    this.atmo = atmo;
     this.ubo = uniformBuffer('clouds', this.data.byteLength);
     this.shape = texture('cloud-shape', 'rgba8unorm', SHAPE_RES, SHAPE_RES, { layers: SHAPE_RES, dimension: '3d', usage: STORE() });
     this.detailTex = texture('cloud-detail', 'rgba8unorm', DETAIL_RES, DETAIL_RES, { layers: DETAIL_RES, dimension: '3d', usage: STORE() });
@@ -495,9 +494,10 @@ class Clouds {
     this.domeView = this.domeA.createView();
     this.shadowView = this.shadowTex.createView();
 
+    const noiseFns = NOISE_WGSL.split('@group(0)')[0];
     const [gShape, gDetail, gWeather, pTrace, pResolve, pDome, pShadow] = await Promise.all([
-      computePassPipeline('cloud-gen-shape', NOISE_WGSL, 'genShape'), computePassPipeline('cloud-gen-detail', NOISE_WGSL.split('@group(0)')[0] + DETAIL_GEN, 'genDetail'),
-      computePassPipeline('cloud-gen-weather', NOISE_WGSL.split('@group(0)')[0] + WEATHER_GEN, 'genWeather'),
+      computePassPipeline('cloud-gen-shape', NOISE_WGSL, 'genShape'), computePassPipeline('cloud-gen-detail', noiseFns + DETAIL_GEN, 'genDetail'),
+      computePassPipeline('cloud-gen-weather', noiseFns + WEATHER_GEN, 'genWeather'),
       computePassPipeline('cloud-trace', TRACE_CS, 'trace'), computePassPipeline('cloud-resolve', RESOLVE_CS, 'resolve'),
       computePassPipeline('cloud-dome', DOME_CS, 'dome'), computePassPipeline('cloud-shadow', SHADOW_CS, 'shadowMap'),
     ]);

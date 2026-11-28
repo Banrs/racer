@@ -393,6 +393,7 @@ function createMenu(host, hintEl, api) {
     }
     host.scrollTop = 0;
     m.focus(focus || 0);
+    m.onShow?.(name);
   };
   m.focus = (i, quiet) => {
     const n = m.rows.length;
@@ -678,9 +679,61 @@ function createUI(root, handlers) {
     { label: 'Conditions', page: 'conditions', detail: () => optionText('timeOfDay') + ' · ' + optionText('weather'), hint: 'Weather and time of day.' },
     { label: 'Grid', page: 'grid', detail: gridText, hint: 'Grid size, your starting place, the rivals and the start.' },
   ];
+  // ---- a race server on this computer: looked for (GET /status) while the Multiplayer pages are open, so the page can
+  // say whether one runs and Connect can find it with the Server field left empty
+  const PORT = 8642, served = location.protocol.startsWith('http');
+  let localServer = null, probing = 0;
+  const probeUrl = () => (served ? location.origin : `http://127.0.0.1:${PORT}`) + '/status';
+  async function probe() {
+    let found = null;
+    try {
+      const r = await fetch(probeUrl(), { cache: 'no-store', signal: AbortSignal.timeout(1500) });
+      const s = r.ok && await r.json();
+      if (s && s.app === 'alpenglow') found = s;
+    } catch { /* nothing there */ }
+    const changed = JSON.stringify(found) !== JSON.stringify(localServer);
+    localServer = found;
+    if (changed && ui.screen === 'title' && !lobbyView.connected && (titleMenu.page === 'online' || titleMenu.page === 'host')) titleMenu.show(titleMenu.page, titleMenu.index);
+  }
+  function watchLocal(on) {
+    if (on === !!probing) return;
+    clearInterval(probing); probing = 0;
+    if (on) { probe(); probing = setInterval(() => (ui.screen === 'title' ? probe() : watchLocal(false)), 2000); }
+  }
+  titleMenu.onShow = (page) => watchLocal(!lobbyView.connected && (page === 'online' || page === 'host'));
+  const localText = () => (localServer
+    ? `Race server running on this computer (${localServer.name})` + (localServer.players ? ` · ${localServer.players} in the lobby` : '')
+    : 'No race server running on this computer.');
+  // the command that starts the server carried in this file (tools/build.mjs): node reads the file and runs it
+  const filePath = () => {
+    const p = decodeURIComponent(location.pathname);
+    return /^\/[A-Za-z]:\//.test(p) ? p.slice(1).replace(/\//g, '\\') : p;
+  };
+  const hostCommand = () => `node -e "const f=process.argv[1],h=require('fs').readFileSync(f,'utf8'),m='<script type=text/plain id=alpenglow-server>',a=h.lastIndexOf(m)+m.length;new Function('require','gameFile',h.slice(a,h.indexOf('<\/script>',a)))(require,f)" '${filePath()}'`;   // (<\/: this is inside the game's own script)
+  const isWindows = /Windows/.test(navigator.userAgent);
+  function hostNode() {
+    const box = el('div', 'ag-lobby');
+    if (localServer) box.append(el('p', 'st ok', localText()));
+    const steps = el('ol');
+    const step = (...parts) => { const li = el('li'); li.append(...parts); steps.append(li); return li; };
+    step(el('b', '', 'Install Node.js'), ' once, from nodejs.org (the LTS download). Many computers already have it.');
+    const run = step(el('b', '', isWindows ? 'Open PowerShell' : 'Open Terminal'), isWindows ? ' (Start menu, type PowerShell) and run:' : ' (Spotlight, type Terminal) and run:');
+    run.append(el('code', 'cmd', hostCommand()));
+    step(el('b', '', 'Keep that window open'), ': it is the server. Closing it stops the race.');
+    step(el('b', '', 'Back here, Connect'), ': this page finds the server on this computer by itself.');
+    step(el('b', '', 'Other players'), ' on your network open their copy of this file, Multiplayer, and enter the address the server window shows (your computer’s address, port ' + PORT + ').');
+    box.append(steps);
+    return box;
+  }
+  function copyCommand() {
+    const text = hostCommand();
+    (navigator.clipboard?.writeText(text) ?? Promise.reject()).then(() => ui.message('Command copied', 'info', 2), () => ui.message('Select the command and copy it', 'warn', 3));
+  }
   function lobbyNode() {
     const v = lobbyView, l = v.lobby, box = el('div', 'ag-lobby');
+    if (!v.connected) box.append(el('p', 'st' + (localServer ? ' ok' : ''), localText()));
     if (v.connected && l?.server) box.append(el('p', 'st', 'Hosted by ' + l.server + (l.host ? '' : ' · anyone here can set up and start the race')));
+    if (v.connected && l?.join?.length) box.append(el('p', 'st', 'Others on your network join with ' + l.join.join(' or ')));
     if (v.status) box.append(el('p', 'st', v.status));
     for (const p of (v.connected && l?.players) || []) {
       const tags = [p.id === l.host ? 'Host' : '', p.racing && l.state !== 'lobby' ? 'Racing' : ''].filter(Boolean).join(' · ');
@@ -696,9 +749,10 @@ function createUI(root, handlers) {
     get items() {
       const v = lobbyView;
       if (!v.connected) return [{ node: lobbyNode }, { node: textField('Name', NAME_KEY, 'Driver') },
-        { node: textField('Server', SERVER_KEY, location.host ? 'This page’s server' : 'host:port') },
-        { label: 'Connect', primary: true, run: () => call('onConnect', { address: stored(SERVER_KEY), name: stored(NAME_KEY) || 'Driver' }),
-          hint: 'Race friends through an Alpenglow race server (npm run serve). Leave Server empty to use the one this page came from.' },
+        { node: textField('Server', SERVER_KEY, served ? 'This page’s server' : localServer ? 'This computer' : 'address:port') },
+        { label: 'Connect', primary: true, run: connect,
+          hint: 'Join a race server. Leave Server empty to join the one on this computer.' },
+        ...(served ? [] : [{ label: 'Host a race', page: 'host', hint: 'Run a race server on this computer for players on your network.' }]),
         back];
       const host = v.isHost && v.lobby?.state === 'lobby';
       return [{ node: lobbyNode },
@@ -707,6 +761,17 @@ function createUI(root, handlers) {
         { label: 'Leave', run: () => call('onLeave'), hint: 'Disconnect from the race server.' }];
     },
   };
+  function connect() {
+    const address = stored(SERVER_KEY) || (served ? '' : localServer ? `127.0.0.1:${localServer.port}` : '');
+    if (!address && !served) { ui.message('No race server on this computer: enter an address, or host a race', 'warn', 4); return; }
+    call('onConnect', { address, name: stored(NAME_KEY) || 'Driver' });
+  }
+  const hostPage = { title: 'Host a race', get items() { return [
+    { node: hostNode },
+    { label: 'Copy command', primary: true, run: copyCommand, hint: 'Copies the command in step 2.' },
+    ...(localServer ? [{ label: 'Connect', run: () => { titleMenu.back(); connect(); }, hint: 'Join the server on this computer.' }] : []),
+    back,
+  ]; } };
   ui.showLobby = (view) => {
     lobbyView = view;
     if (ui.screen !== 'title') return;
@@ -737,6 +802,7 @@ function createUI(root, handlers) {
       return [roomRow('gridSize'), roomRow('grid'), roomRow('difficulty'), roomRow('field'), roomRow('skipFormationLap'), ...(lobbyView.connected ? [roomRow('contact')] : []), back];
     } },
     online: onlinePage,
+    host: hostPage,
   }, subPages);
   function resume() { ui.showHud(); call('onResume'); }
   function pause() { if (ui.screen !== 'hud') return; ui.showPause(); call('onPause'); }

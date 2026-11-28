@@ -81,7 +81,7 @@ const AID = [[0, 'Off'], [1, 'Medium'], [2, 'Full']];
 const AID_KEYS = ['aids', 'abs', 'tc', 'sc', 'steerHelp'];
 const ONOFF = [[false, 'Off'], [true, 'On']];
 const circuitOf = (id) => CIRCUITS.find((c) => c.id === id) || CIRCUITS[0];
-const lapsText = (n) => (n === 1 ? 'One lap' : n === 2 ? 'Two laps' : n === 3 ? 'Three laps' : n + ' laps');
+const lapsText = (n) => n + (n === 1 ? ' lap' : ' laps');
 const conditionsText = (tod, weather) => {
   const light = tod === 'afternoon' ? 'Afternoon sun' : tod === 'golden' ? 'Golden hour' : 'Golden hour → blue hour';
   return light + (weather === 'rain' ? ' · Rain' : weather === 'drying' ? ' · Drying track' : '');
@@ -677,7 +677,7 @@ function createUI(root, handlers) {
   const gridText = () => (settings.gridSize === 0 ? 'Drivers only' : settings.gridSize + ' cars') + ' · ' + optionText('grid');
   const raceRows = () => [
     // (a list to pick from, not a stepper: every circuit change loads a new world)
-    canSet() ? { label: 'Circuit', page: 'circuits', detail: () => circuitOf(settings.circuit).shortName + ' · ' + lapsText(circuitOf(settings.circuit).laps).toLowerCase(),
+    canSet() ? { label: 'Circuit', page: 'circuits', detail: () => circuitOf(settings.circuit).shortName + ' · ' + lapsText(circuitOf(settings.circuit).laps),
       hint: () => circuitOf(settings.circuit).blurb || '' } : roomRow('circuit'),
     { key: 'car', hint: () => classText() + '. ' + SETTINGS_SCHEMA.car.hint },
     ...(carOf()?.class === 'f1' ? [] : [roomRow('setup')]),

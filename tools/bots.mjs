@@ -20,7 +20,7 @@ function laggy(latency, jitter) {
   return (url) => {
     const ws = new WebSocket(url), lag = () => latency + (Math.random() * 2 - 1) * jitter;
     let outAt = 0, inAt = 0;
-    const later = (at, now, fn) => { const t = Math.max(at, now + lag()); setTimeout(fn, t - now); return t; };
+    const later = (at, now, fn) => { const t = Math.max(at, now + lag()); setTimeout(fn, Math.max(0, t - now)); return t; };
     const proxy = {
       binaryType: 'arraybuffer', onopen: null, onmessage: null, onclose: null,
       get readyState() { return ws.readyState; },

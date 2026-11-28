@@ -245,7 +245,8 @@ class Room {
     // cars far from a driver's own go at a third of the rate (their buffers interpolate across the longer gaps)
     const all = (this.snapCount = (this.snapCount || 0) + 1) % 3 === 0, track = race.track;
     for (const p of this.players) {
-      if (!p.loaded || p.socket.buffered > 1 << 18) continue;          // (a slow link skips a snapshot)
+      // a link (or a machine) that falls behind skips snapshots rather than queue up stale ones: 64 KB is ~half a second
+      if (!p.loaded || p.socket.buffered > 1 << 16) continue;
       const mine = this._carOf(p), cars = [];
       race.cars.forEach((c, slot) => {
         if (c === mine && c.remote) return;

@@ -16,8 +16,7 @@ function curv(x0, z0, x1, z1, x2, z2) {
 }
 
 class RacingLine {
-  // opts: { margin (m from the white line to the car's side), kerbUse (m of kerb the car may take), iterations }
-  constructor(track, p, opts = {}) {
+  constructor(track, p) {
     this.track = track;
     this.p = p;
     if (p.carClass === 'f1') {
@@ -30,7 +29,8 @@ class RacingLine {
     const L = this.length = track.length;
     const M = this.m = Math.max(64, Math.round(L / 64) * 64);
     const ds = this.ds = L / M;
-    const margin = opts.margin ?? 0.4, kerbUse = opts.kerbUse ?? 0.75, iterations = opts.iterations ?? 60;
+    // margin: m from the white line to the car's side; kerbUse: m of kerb the car may take
+    const margin = 0.4, kerbUse = 0.75, iterations = 60;
     const half = p.width / 2;
 
     // ---- centreline frames and lateral limits for the car centre
@@ -93,15 +93,14 @@ class RacingLine {
 
     // ---- line geometry
     this.d = Float32Array.from(d);
-    this.x = Float32Array.from(px); this.z = Float32Array.from(pz);
     this.dMin = Float32Array.from(dMin); this.dMax = Float32Array.from(dMax);
-    this.hx = new Float32Array(M); this.hz = new Float32Array(M);
+    const hx = new Float32Array(M), hz = new Float32Array(M);
     this.dl = new Float32Array(M);
     const kRaw = new Float64Array(M);
     for (let i = 0; i < M; i++) {
       const a = (i - 2 + M) % M, b = (i + 2) % M, nx = (i + 1) % M;
       const tx = px[b] - px[a], tz = pz[b] - pz[a], tl = Math.hypot(tx, tz) || 1;
-      this.hx[i] = tx / tl; this.hz[i] = tz / tl;
+      hx[i] = tx / tl; hz[i] = tz / tl;
       this.dl[i] = Math.hypot(px[nx] - px[i], pz[nx] - pz[i]);
       const a3 = (i - 3 + M) % M, b3 = (i + 3) % M;
       kRaw[i] = curv(px[a3], pz[a3], px[i], pz[i], px[b3], pz[b3]);
@@ -117,8 +116,8 @@ class RacingLine {
       let grade = fr.grade, slope = fr.slope;
       if (track.surveyRoad) {
         track.surveyRoad.sample(px[i], pz[i], contact);
-        grade = contact.dx * this.hx[i] + contact.dz * this.hz[i];
-        slope = contact.dx * this.hz[i] - contact.dz * this.hx[i];
+        grade = contact.dx * hx[i] + contact.dz * hz[i];
+        slope = contact.dx * hz[i] - contact.dz * hx[i];
       }
       g[i] = grade;
       this.grade[i] = grade;
@@ -129,7 +128,6 @@ class RacingLine {
 
     this.tire = makeTire(p.tire);
     this.v = this.makeProfile();                 // reference profile (full skill)
-    this.lapTime = this.estimateLapTime(this.v);
   }
 
   // ---- lookups by track distance s (linear interpolation, periodic)
@@ -202,25 +200,24 @@ class RacingLine {
 
   // Speed profile (Float32Array, m/s per line sample).
   //  grip: lateral utilisation scale (1 = the car's limit as driven by the best AI)
-  //  brake: braking utilisation scale; power: engine scale used for the drive limit
-  //  optimistic: if true the acceleration pass assumes full boost + tow, so the profile never asks a
-  //              car to lift on a straight; set false for a realistic lap-time estimate.
+  //  brake: braking utilisation scale
+  // The acceleration pass assumes full boost (F1: the automatic deployment) and a tow, so the profile never asks a
+  // car to lift on a straight.
   makeProfile(o = {}) {
     const p = this.p, T = this.tire, M = this.m, k = this.k, dl = this.dl;
-    const grip = o.grip ?? 1, brake = o.brake ?? 1, power = o.power ?? 1, optimistic = o.optimistic ?? true;
+    const grip = o.grip ?? 1, brake = o.brake ?? 1;
     const f1 = p.carClass === 'f1', lowGrip = p.tire.mu < p.dryTireMu * 0.95;
     const brakeUtil = f1 ? brake : 0.86 * brake, m = p.mass, rot = 1.08;
     const vc = new Float32Array(M);
     for (let i = 0; i < M; i++) vc[i] = this._solveCornerSpeed(k[i], i, grip, 45);
     const drag = (v, trim, normal) => {
       const force = trim > 0 ? 0.5 * AIR_DENSITY * v * v * aeroCdA(p, trim) : aeroDrag(p, v);
-      const dragScale = optimistic ? (f1 ? 1 - p.aero.draftDrag : 0.72) : 1;
-      return force * dragScale + (f1 ? SURFACE[0].rr * normal : 0.012 * m * G);
+      return force * (f1 ? 1 - p.aero.draftDrag : 0.72) + (f1 ? SURFACE[0].rr * normal : 0.012 * m * G);
     };
     const driveAccel = (v, i, trim, longitudinalShare) => {
       const normal = this._normal(v, i, 1, trim) * m;
       const resistance = drag(v, trim, normal);
-      const force = driveForceAt(p, v, f1 ? p.autoBoostPower : optimistic) * power;
+      const force = driveForceAt(p, v, f1 ? p.autoBoostPower : p.boostPower);
       if (f1) {
         const df = 0.5 * AIR_DENSITY * v * v * aeroClA(p, trim, v);
         const rearStatic = (normal - df) * (1 - p.frontWeight) + df * (1 - p.aero.balance);
@@ -310,14 +307,8 @@ class RacingLine {
     const drag = this._brakeDrag(v, util);
     return this._wheelBraking(an, util, v, util, drag) + drag / m + G * this.grade[i];
   }
-
-  estimateLapTime(profile) {
-    let t = 0;
-    for (let i = 0; i < this.m; i++) t += this.dl[i] / Math.max(1, profile[i]);
-    return t;
-  }
 }
 
-function buildRacingLine(track, params, opts) { return new RacingLine(track, params, opts); }
+function buildRacingLine(track, params) { return new RacingLine(track, params); }
 
 export { buildRacingLine };

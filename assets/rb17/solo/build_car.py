@@ -166,7 +166,6 @@ def build(output, glb, counts):
     nose_form.ShoulderPress(optical_edge).form(body)
     sidepod_form.join_shoulders(body)
     engine_cover_seat.install(body)
-    formed_openings.install(body, bpy.data.objects["Engine spine and fin envelope"])
     liners(list(bpy.context.scene.objects))
     wheels()
     installed.install(body)
@@ -191,6 +190,7 @@ def build(output, glb, counts):
                 mod.use_limit_surface = True
     floor_form.seats(floor, list(bpy.context.scene.objects))
     finishes.apply()
+    formed_openings.install(body, bpy.data.objects["Engine spine and fin envelope"])
     totals = assembled_triangles()
     n = sum(totals.values())
     if n > spec["maximumAssembledTriangles"]:

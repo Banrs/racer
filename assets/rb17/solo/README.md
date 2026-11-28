@@ -4,8 +4,8 @@ Standalone final-design model for Racer. [Game GLB](model/rb17-r57.glb) · [Edit
 
 | Model data | Value |
 | --- | --- |
-| Assembled triangles | 862,960 |
-| Triangles in mesh definitions | 801,440 |
+| Assembled triangles | 802,923 |
+| Triangles in mesh definitions | 741,403 |
 | Mesh instances | 199 |
 | Maximum subdivision | Catmull–Clark level 2 |
 | Requested assembled range and ceiling | 750,000–900,000 and 1,000,000 |
@@ -14,7 +14,7 @@ Standalone final-design model for Racer. [Game GLB](model/rb17-r57.glb) · [Edit
 
 ## Body and reference dimensions
 
-The forward sidepod shoulder shares vertices with the front fender. The painted rear shoulder and the carbon engine cover use a common transverse profile at their boundary. Each wheel crown has a long relief and five small openings beside the suspension bay. The roof scoop has a forward inlet and four openings on either side of its centre ridge. The studio side exposure shows six swept sidepod louvres per side and a separate upper slot. Four sidepod louvres are fully visible in the overhead exposure. [Front and rear openings, overhead original](https://www.topgear.com/sites/default/files/2025/12/005_0.jpg) · [Side original](https://www.topgear.com/sites/default/files/2025/12/004_0.jpg) · [Rear oblique original](https://www.topgear.com/sites/default/files/2025/12/008_0.jpg)
+The forward sidepod shoulder shares vertices with the front fender. The painted rear shoulder and the carbon engine cover use a common transverse profile at their boundary. The small openings are subtractive trims applied after subdivision. Their formed edges terminate inside the laminates. The parent control cages and the cutting profiles are editable. Each wheel crown has a long relief and five small openings beside the suspension bay. The roof scoop has a forward inlet and four openings on either side of its centre ridge. The studio side exposure shows six swept sidepod louvres per side and a separate upper slot. Four sidepod louvres are fully visible in the overhead exposure. [Front and rear openings, overhead original](https://www.topgear.com/sites/default/files/2025/12/005_0.jpg) · [Side original](https://www.topgear.com/sites/default/files/2025/12/004_0.jpg) · [Rear oblique original](https://www.topgear.com/sites/default/files/2025/12/008_0.jpg)
 
 The model wheelbase is 3,185 mm. The parked blue car photograph yields 3,032–3,314 mm with nominal tyre diameters of 710 mm front and 730 mm rear. The wheel-opening radii in the model are 380 mm front and 390 mm rear. The local section radii, laminate thicknesses and concealed duct depths are photographic reconstructions. [Scale measurements](photo-scale.json) · [Clamshell sections](clamshell-die.json) · [Upper openings](upper-openings.json)
 

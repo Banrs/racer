@@ -1,0 +1,496 @@
+// Trackside: barriers along the whole circuit and the built venue — main grandstand, pit complex, start gantry,
+// bridges, corner stands, floodlight masts, marshal posts, chalets, sponsor and distance boards.
+// Everything is generated into world-space static meshes (see src/render/static.js for the materials).
+import { SM } from '../render/static.js';
+import { BARRIER } from './track.js';
+import { SIGNS } from './signs.js';
+import { addKeepOut } from './sites.js';
+import { prepareFootprint, spansAt, trackCoords } from './footprints.js';
+import { buildGrandstands, buildStand, straightStand, scaffoldKind, KINDS } from './grandstands.js';
+import { UP, DOWN, hash, lin, pt, GeomBuilder } from './geom.js';
+import { TEAMS } from '../game/teams.js';
+
+const COL = {
+  one: [1, 1, 1], concrete: [0.95, 0.94, 0.92], pale: [0.72, 0.72, 0.7], white: [0.74, 0.74, 0.72], night: lin('#101a30'), coral: lin('#ff6a45'),
+  ice: lin('#bfe3f2'), dark: [0.02, 0.02, 0.024], grey: [0.2, 0.2, 0.21], steel: [0.36, 0.37, 0.39], roof: [0.05, 0.06, 0.08],
+  post: [0.04, 0.042, 0.046], pier: [0.74, 0.745, 0.75], door: [0.115, 0.12, 0.13],
+  warm: [0.3, 0.26, 0.2], lamp: [1.0, 0.96, 0.9], wood: [0.9, 0.78, 0.62], stone: [0.55, 0.54, 0.52], tarmac: [0.85, 0.85, 0.87],
+};
+
+// ---- barriers ---------------------------------------------------------------------------------------------------
+// Profiles in (q, h): q metres from the barrier line toward the track, h above the ground; listed up the track face,
+// over the top and down the back so the outward normal is (dh, -dq).
+const WALL_PTS = [[0, 0], [0, 0.1], [-0.13, 0.36], [-0.17, 1.05], [-0.42, 1.05], [-0.46, 0.36], [-0.6, 0]];
+const PROFILES = {
+  [BARRIER.ARMCO]: [
+    { mat: SM.RAIL, col: COL.one, pts: [[-0.085, 0.27], [-0.07, 0.285], [-0.022, 0.33], [-0.022, 0.35], [-0.07, 0.4], [-0.07, 0.42], [-0.022, 0.47], [-0.022, 0.49], [-0.07, 0.535], [-0.085, 0.55]] },
+    { mat: SM.RAIL, col: COL.one, pts: [[-0.085, 0.59], [-0.07, 0.605], [-0.022, 0.65], [-0.022, 0.67], [-0.07, 0.72], [-0.07, 0.74], [-0.022, 0.79], [-0.022, 0.81], [-0.07, 0.855], [-0.085, 0.87]] },
+  ],
+  [BARRIER.WALL]: [{ mat: SM.BARRIER, col: COL.concrete, pts: WALL_PTS }],
+  [BARRIER.WALL_FENCE]: [{ mat: SM.BARRIER, col: COL.concrete, pts: WALL_PTS }, { mat: SM.FENCE, col: COL.one, pts: [[-0.3, 1.05], [-0.3, 3.3], [0.3, 3.95]], mesh: true }],
+  [BARRIER.PITWALL]: [{ mat: SM.BARRIER, col: COL.concrete, pts: WALL_PTS.map((p) => [p[0], p[1] * 1.05]) }, { mat: SM.FENCE, col: COL.one, pts: [[-0.3, 1.1], [-0.3, 2.7]], mesh: true }],
+  [BARRIER.TIRES]: [
+    { mat: SM.BELT, col: null, pts: [[0, 0], [0, 1.02]] },
+    { mat: SM.BELT, col: null, pts: [[0, 1.02], [-0.92, 1.02]] },
+    { mat: SM.BELT, col: null, pts: [[-0.92, 1.02], [-0.92, 0]] },
+  ],
+};
+
+function station(track, i, side) {
+  const n = track.n, k = ((i % n) + n) % n, sg = side === 0 ? 1 : -1;
+  const s = k * track.length / n;
+  const p = track.toWorld(s, sg * track.wall[side][k]);
+  return { x: p[0], y: p[1], z: p[2], tx: track.tx[k], tz: track.tz[k], lx: -sg * track.lx[k], lz: -sg * track.lz[k], s: i, type: track.barType[side][k], side };
+}
+
+function buildBarriers(track, scene) {
+  const n = track.n, CHUNK = 104, STEP = 2;
+  for (let c0 = 0; c0 < n; c0 += CHUNK) {
+    const solid = new GeomBuilder(), mesh = new GeomBuilder(), boards = new GeomBuilder();
+    const end = Math.min(c0 + CHUNK, n);
+    for (let side = 0; side < 2; side++) {
+      let A = station(track, c0, side);
+      for (let i = Math.min(c0 + STEP, end); ; i = Math.min(i + STEP, end)) {
+        const B = station(track, i, side);
+        const type = A.type;
+        for (const pr of PROFILES[type]) {
+          const mb = (pr.mesh ? mesh : solid).mb, m = pr.mat / 255;
+          let col = pr.col;
+          if (!col) col = Math.floor(A.s / 6) % 2 ? COL.night : COL.white;        // belt blocks on tyre walls
+          let v = 0;
+          for (let j = 0; j + 1 < pr.pts.length; j++) {
+            const [q0, h0] = pr.pts[j], [q1, h1] = pr.pts[j + 1];
+            const len = Math.hypot(q1 - q0, h1 - h0), nq = (h1 - h0) / len, nh = -(q1 - q0) / len;
+            const e = (S, q, h, vv) => mb.vertex(S.x + S.lx * q, S.y + h, S.z + S.lz * q, S.lx * nq, nh, S.lz * nq, S.s, vv, col[0], col[1], col[2], m);
+            const i0 = e(A, q0, h0, v), i1 = e(B, q0, h0, v), i2 = e(B, q1, h1, v + len), i3 = e(A, q1, h1, v + len);
+            mb.tri(i0, i1, i2); mb.tri(i0, i2, i3);
+            v += len;
+          }
+        }
+        // posts
+        if (A.s % 4 === 0) {
+          if (type === BARRIER.ARMCO) {
+            // an I-section post behind the rails with a spacer block at each rail
+            solid.box(A, -0.05, 0.05, -0.2, -0.19, -0.3, 0.92, SM.GALV, COL.pale, 'bt');
+            solid.box(A, -0.05, 0.05, -0.11, -0.1, -0.3, 0.92, SM.GALV, COL.pale, 'bt');
+            solid.box(A, -0.006, 0.006, -0.19, -0.11, -0.3, 0.92, SM.GALV, COL.pale, 'bt');
+            for (const h of [0.41, 0.73]) solid.box(A, -0.04, 0.04, -0.1, -0.07, h - 0.1, h + 0.1, SM.GALV, COL.pale, 'n');
+          } else if (type === BARRIER.WALL_FENCE || type === BARRIER.PITWALL) {
+            // slim graphite post bolted to the back of the wall on a foot plate, cranked toward the track at its head
+            const top = type === BARRIER.PITWALL ? 2.72 : 3.32, base = type === BARRIER.PITWALL ? 1.1 : 1.05;
+            solid.box(A, -0.035, 0.035, -0.39, -0.3, base - 0.5, top, SM.PAINT, COL.post, 'b');
+            solid.box(A, -0.11, 0.11, -0.43, -0.3, base - 0.5, base - 0.48, SM.PAINT, COL.post, '');
+            if (type === BARRIER.WALL_FENCE) for (const [a, n] of [[-0.035, [-A.tx, 0, -A.tz]], [0.035, [A.tx, 0, A.tz]]]) {
+              solid.quad(pt(A, a, -0.39, 3.3), pt(A, a, -0.3, 3.36), pt(A, a, 0.32, 4.0), pt(A, a, 0.3, 3.9), SM.PAINT, COL.post, n);
+            }
+            if (type === BARRIER.WALL_FENCE) solid.quad(pt(A, -0.035, -0.3, 3.36), pt(A, 0.035, -0.3, 3.36), pt(A, 0.035, 0.32, 4.0), pt(A, -0.035, 0.32, 4.0), SM.PAINT, COL.post, UP);
+          }
+        }
+        // sponsor boards behind the tyre walls, three of a kind in a row
+        if (type === BARRIER.TIRES && A.s % 6 === 0 && i + 4 <= n) {
+          const C = station(track, A.s + 6, side);
+          if (C.type === BARRIER.TIRES) {
+            const rect = SIGNS.brand(Math.floor(A.s / 18) + side * 5);
+            const p0 = side === 0 ? A : C, p1 = side === 0 ? C : A, d0 = side === 0 ? 0.03 : -0.03;        // u runs along the viewer's right; inset both ends toward center
+            boards.quad(pt(p0, d0, -1.3, 2.37), pt(p1, -d0, -1.3, 2.37), pt(p1, -d0, -1.3, 1.18), pt(p0, d0, -1.3, 1.18), SM.BOARD, COL.one, [A.lx, 0, A.lz], rect);
+            boards.quad(pt(p0, 0, -1.34, 2.4), pt(p1, 0, -1.34, 2.4), pt(p1, 0, -1.34, 1.15), pt(p0, 0, -1.34, 1.15), SM.PAINT, COL.grey, [-A.lx, 0, -A.lz]);
+            // aluminium frame top and bottom, a post at each end with a stay to the ground behind
+            for (const h of [1.15, 2.37]) {
+              boards.quad(pt(A, 0, -1.28, h), pt(C, 0, -1.28, h), pt(C, 0, -1.28, h + 0.03), pt(A, 0, -1.28, h + 0.03), SM.GALV, COL.pale, [A.lx, 0, A.lz]);
+              boards.quad(pt(A, 0, -1.28, h + (h > 2 ? 0.03 : 0)), pt(C, 0, -1.28, h + (h > 2 ? 0.03 : 0)), pt(C, 0, -1.34, h + (h > 2 ? 0.03 : 0)), pt(A, 0, -1.34, h + (h > 2 ? 0.03 : 0)), SM.GALV, COL.pale, h > 2 ? UP : DOWN);
+            }
+            const addPost = (S) => {
+              boards.box(S, -0.04, 0.04, -1.42, -1.27, -0.4, 2.42, SM.GALV, COL.pale);
+              boards.quad(pt(S, -0.03, -1.42, 2.1), pt(S, 0.03, -1.42, 2.1), pt(S, 0.03, -2.6, -0.3), pt(S, -0.03, -2.6, -0.3), SM.GALV, COL.pale, [-S.lx, 0.5, -S.lz]);
+            };
+            addPost(A);
+            if (A.s + 12 > n || station(track, A.s + 12, side).type !== BARRIER.TIRES) addPost(C);
+          }
+        }
+        A = B;
+        if (i === end) break;
+      }
+    }
+    scene.add(solid.mb, true, 'barrier');
+    scene.add(mesh.mb, false, 'fence');
+    scene.add(boards.mb, true, 'boards');
+  }
+}
+
+// Frame at track position s (metres); mirror = true makes +l point to the right of the direction of travel.
+function frameAt(track, s, mirror = false) {
+  const f = track.frame(track.wrapS(s), {});
+  return { x: f.x, y: f.y, z: f.z, tx: f.tx, tz: f.tz, lx: mirror ? -f.lx : f.lx, lz: mirror ? -f.lz : f.lz, hw: f.hw };
+}
+// Frame moved sideways / along so structures can be laid out from their own origin.
+const shift = (F, a, l, h = 0) => ({ ...F, x: F.x + F.tx * a + F.lx * l, y: F.y + h, z: F.z + F.tz * a + F.lz * l });
+// Frame at track position s shifted `gap` metres behind the barrier on `side` (0 left, 1 right), seated on local ground.
+function wallFrame(track, s, side, gap) {
+  const k = Math.round(track.wrapS(s) * track.n / track.length) % track.n;
+  const wall = track.wall[side][k], d = (side === 0 ? 1 : -1) * (wall + gap);
+  const F = shift(frameAt(track, s, side === 1), 0, wall + gap, 0);
+  F.y = track.toWorld(s, d)[1];
+  return { F, k, wall };
+}
+
+// With venue.followGrade the start/finish frame takes the straight's grade between a0 and a1 (see pt()).
+function graded(track, F, a0, a1, follow) {
+  if (!follow) return F;
+  const ya = track.frame(track.wrapS(a0), {}).y, yb = track.frame(track.wrapS(a1), {}).y, gy = (yb - ya) / (a1 - a0);
+  return { ...F, y: ya - gy * a0, gy };
+}
+
+// The first circuit's main grandstand: one covered tier on a podium (see KINDS.tribune in grandstands.js) behind
+// an apron, on the same ground as before.
+function mainGrandstand(track, scene, lights, V) {
+  const { a0, a1 } = V.grandstand;
+  const F = graded(track, frameAt(track, 0), a0 - 30, a1 + 30, V.followGrade), solid = new GeomBuilder();
+  solid.quad(pt(F, a0 - 30, 11.5, 0.03), pt(F, a1 + 30, 11.5, 0.03), pt(F, a1 + 30, 16.2, 0.03), pt(F, a0 - 30, 16.2, 0.03), SM.ASPHALT, COL.tarmac, UP);
+  scene.add(solid.mb, true, 'tribune');
+  buildStand(scene, lights, straightStand(F, a0, a1, 16, KINDS.tribune, 'Tribune principale'), 5);
+}
+
+function pitComplex(track, scene, lights, V) {
+  const { a0, a1, lane: [p0, p1] } = V.pits;
+  const F = graded(track, frameAt(track, 0, true), p0, p1, V.followGrade), B = new GeomBuilder(), toTrack = [-F.lx, 0, -F.lz];
+  // pit lane and its lines (surveyed circuits paint the lane on the ground, following the real wall and crossfall)
+  if (!track.surveyRoad) {
+    B.quad(pt(F, p0, 9.8, 0.03), pt(F, p1, 9.8, 0.03), pt(F, p1, 27, 0.03), pt(F, p0, 27, 0.03), SM.ASPHALT, COL.tarmac, UP);
+    for (const l of [13.4, 20.2]) B.quad(pt(F, p0 + 16, l, 0.045), pt(F, p1 - 16, l, 0.045), pt(F, p1 - 16, l + 0.13, 0.045), pt(F, p0 + 16, l + 0.13, 0.045), SM.PAINT, COL.white, UP);
+    B.quad(pt(F, p0, 45, 0.03), pt(F, p1, 45, 0.03), pt(F, p1, 82, 0.03), pt(F, p0, 82, 0.03), SM.ASPHALT, [0.7, 0.7, 0.72], UP);
+  }
+  // garages: concrete piers, a team board over each door; most doors rolled up on a lit bay with the team's
+  // cabinets and tyres along its walls, the rest shut. A timing stand on the pit wall for every second bay.
+  const bays = Math.max(1, Math.round((a1 - a0) / 7.5)), bw = (a1 - a0) / bays;
+  for (let k = 0; k < bays; k++) {
+    const a = a0 + k * bw, tc = lin(TEAMS[(k >> 1) % TEAMS.length].primary).map((v) => v * 0.7 + 0.02);    // paint, not light: a little duller than the livery
+    B.box(F, a - 0.45, a + 0.45, 27, 28, 0, 4.4, SM.CLAD, COL.pier);
+    B.occ = 0.3;                                               // inside a bay: sky through the door only (a floor for the tiers without traced sky occlusion)
+    B.box(F, a - 0.08, a + 0.08, 28, 34, 0, 4.4, SM.PAINT, [0.3, 0.3, 0.3], 'bn');
+    B.occ = 0;
+    B.quad(pt(F, a + 1.4, 26.35, 4.66), pt(F, a + bw - 1.4, 26.35, 4.66), pt(F, a + bw - 1.4, 26.35, 5.1), pt(F, a + 1.4, 26.35, 5.1), SM.PAINT, tc, toTrack);
+    if (hash(k) < 0.22) B.quad(pt(F, a + 0.45, 27.6, 0), pt(F, a + bw - 0.45, 27.6, 0), pt(F, a + bw - 0.45, 27.6, 4.4), pt(F, a + 0.45, 27.6, 4.4), SM.SHUTTER, COL.door, toTrack);
+    else {
+      B.occ = 0.3;
+      B.quad(pt(F, a + 0.45, 27.6, 3.85), pt(F, a + bw - 0.45, 27.6, 3.85), pt(F, a + bw - 0.45, 27.6, 4.4), pt(F, a + 0.45, 27.6, 4.4), SM.SHUTTER, COL.door, toTrack);
+      B.quad(pt(F, a, 34, 0), pt(F, a + bw, 34, 0), pt(F, a + bw, 34, 4.4), pt(F, a, 34, 4.4), SM.CLAD, [0.4, 0.4, 0.4], toTrack);
+      B.quad(pt(F, a + 0.6, 33.9, 3.0), pt(F, a + bw - 0.6, 33.9, 3.0), pt(F, a + bw - 0.6, 33.9, 3.9), pt(F, a + 0.6, 33.9, 3.9), SM.PAINT, tc, toTrack);
+      for (const l of [29.6, 32.2]) B.quad(pt(F, a + 1.2, l, 4.37), pt(F, a + bw - 1.2, l, 4.37), pt(F, a + bw - 1.2, l + 0.25, 4.37), pt(F, a + 1.2, l + 0.25, 4.37), SM.LAMP, COL.lamp, DOWN, [1400, 1, 1400, 1]);
+      B.box(F, a + 4.7, a + 6.6, 33.0, 33.85, 0, 1.9, SM.PAINT, [0.1, 0.1, 0.11], 'b');
+      B.box(F, a + 1.0, a + 3.2, 33.1, 33.85, 0, 1.05, SM.PAINT, [0.13, 0.13, 0.14], 'b');
+      B.box(F, a + 0.3, a + 1.0, 29.2, 31.9, 0, 1.25, SM.RUBBER, COL.dark, 'b');
+      B.box(F, a + 6.6, a + 7.2, 28.6, 30.4, 0, 1.5, SM.PAINT, [0.07, 0.07, 0.075], 'b');
+      B.box(F, a + 0.6, a + bw - 0.6, 28.9, 29.02, 3.3, 3.42, SM.PAINT, tc, '');
+      B.occ = 0;
+      // the light of the bay's strips, on its floor, walls and cabinets and spilling out of the door
+      lights.push({ pos: pt(F, a + bw * 0.5, 30.8, 4.15), at: pt(F, a + bw * 0.5, 30.2, 0), color: [1.0, 0.96, 0.9], cd: 5200, range: 10, outer: 84, inner: 40, radius: 1.2 });
+    }
+    // (not on surveyed circuits: their pit wall is the surveyed barrier, not the lane edge laid out here)
+    if (k % 2 === 0 && k + 1 < bays && !track.surveyRoad) {
+      const c = a + bw;
+      B.box(F, c - 1.7, c + 1.7, 10.25, 12.0, 2.45, 2.58, SM.PAINT, [0.1, 0.1, 0.11], '');
+      for (const da of [-1.6, 1.6]) for (const l of [10.35, 11.9]) B.box(F, c + da - 0.035, c + da + 0.035, l - 0.035, l + 0.035, 0, 2.45, SM.GALV, COL.pale, 'bt');
+      B.box(F, c - 1.55, c + 1.55, 10.4, 11.0, 0, 1.05, SM.PAINT, [0.09, 0.09, 0.1], 'b');
+      B.box(F, c - 1.56, c + 1.56, 10.39, 11.01, 0.78, 0.98, SM.PAINT, tc, 'bt');
+      for (const da of [-0.95, 0, 0.95]) B.quad(pt(F, c + da - 0.27, 11.02, 1.2), pt(F, c + da + 0.27, 11.02, 1.2), pt(F, c + da + 0.27, 10.96, 1.54), pt(F, c + da - 0.27, 10.96, 1.54), SM.LAMP, [0.1, 0.16, 0.3], [F.lx, 0, F.lz], [90, 1, 90, 1]);
+    }
+  }
+  B.box(F, a1 - 0.45, a1 + 0.45, 27, 28, 0, 4.4, SM.CLAD, COL.pier);
+  B.occ = 0.35;
+  B.quad(pt(F, a0, 28, 4.4), pt(F, a1, 28, 4.4), pt(F, a1, 34, 4.4), pt(F, a0, 34, 4.4), SM.PAINT, COL.grey, DOWN);
+  B.occ = 0.25;
+  B.quad(pt(F, a0, 27.2, 0.035), pt(F, a1, 27.2, 0.035), pt(F, a1, 34, 0.035), pt(F, a0, 34, 0.035), SM.CONCRETE, COL.pale, UP);
+  B.occ = 0;
+  // lintel band, upper storey, balcony, roof with overhang
+  B.box(F, a0 - 0.5, a1 + 0.5, 26.4, 28, 4.4, 5.0, SM.PAINT, COL.night, 'ft');
+  B.quad(pt(F, a0 - 0.5, 26.36, 4.42), pt(F, a1 + 0.5, 26.36, 4.42), pt(F, a1 + 0.5, 26.36, 4.6), pt(F, a0 - 0.5, 26.36, 4.6), SM.PAINT, COL.coral, toTrack);
+  B.box(F, a0, a1, 34, 45, 0, 9.4, SM.CLAD, COL.pale, 'bn');
+  B.quad(pt(F, a0, 28.2, 5.2), pt(F, a1, 28.2, 5.2), pt(F, a1, 28.2, 9.4), pt(F, a0, 28.2, 9.4), SM.CURTAIN, [0.1, 0.42, 0], toTrack);
+  for (const a of [a0, a1]) B.quad(pt(F, a, 28.2, 5.2), pt(F, a, 34, 5.2), pt(F, a, 34, 9.4), pt(F, a, 28.2, 9.4), SM.CLAD, COL.pale, [a === a0 ? -F.tx : F.tx, 0, a === a0 ? -F.tz : F.tz]);
+  B.box(F, a0, a1, 25.2, 28.2, 5.0, 5.2, SM.CONCRETE, COL.concrete, '');
+  B.box(F, a0, a1, 25.2, 25.26, 6.2, 6.27, SM.PAINT, COL.steel, '');
+  for (let a = a0; a <= a1; a += 2.5) B.box(F, a - 0.02, a + 0.02, 25.2, 25.25, 5.2, 6.2, SM.PAINT, COL.steel, 'bt');
+  B.box(F, a0 - 2, a1 + 2, 23.2, 46, 9.4, 9.95, SM.ROOF, COL.roof, 'bn');
+  B.quad(pt(F, a0 - 2, 23.2, 9.4), pt(F, a1 + 2, 23.2, 9.4), pt(F, a1 + 2, 46, 9.4), pt(F, a0 - 2, 46, 9.4), SM.DECK, COL.pale, DOWN);
+  B.quad(pt(F, a0 - 2, 23.2, 9.4), pt(F, a1 + 2, 23.2, 9.4), pt(F, a1 + 2, 23.2, 9.95), pt(F, a0 - 2, 23.2, 9.95), SM.PAINT, COL.night, toTrack);
+  for (let a = a0 + 2; a < a1; a += 7.5) B.quad(pt(F, a, 24.2, 9.37), pt(F, a + 3.5, 24.2, 9.37), pt(F, a + 3.5, 24.7, 9.37), pt(F, a, 24.7, 9.37), SM.LAMP, COL.lamp, DOWN, [22000, 0, 22000, 0]);
+  for (let a = a0 + 8; a < a1; a += 22.5) lights.push({ pos: pt(F, a, 24.4, 9.2), at: pt(F, a, 16, 0), color: [1.0, 0.93, 0.84], cd: 26000, range: 34, outer: 68 });
+  // race control tower
+  B.box(F, a1 + 0.5, a1 + 19, 27, 45, 0, 19.5, SM.CLAD, COL.pale);
+  B.quad(pt(F, a1 + 0.5, 26.95, 13.6), pt(F, a1 + 19, 26.95, 13.6), pt(F, a1 + 19, 26.95, 18.4), pt(F, a1 + 0.5, 26.95, 18.4), SM.GLASS, [0.3, 0.1, 0], toTrack);
+  B.quad(pt(F, a1 + 19.05, 27, 13.6), pt(F, a1 + 19.05, 45, 13.6), pt(F, a1 + 19.05, 45, 18.4), pt(F, a1 + 19.05, 27, 18.4), SM.GLASS, [0.5, 0.3, 0], [F.tx, 0, F.tz]);
+  B.box(F, a1 - 0.3, a1 + 19.8, 26.2, 45.8, 19.5, 20.1, SM.ROOF, COL.night, 'b');
+  B.sign(pt(F, a1 + 9.75, 26.9, 11.6), [-F.tx, 0, -F.tz], 16.8, 1.05, SIGNS.circuit);
+  // paddock: team transporters
+  for (let k = 0, nk = Math.min(20, Math.floor((a1 - a0 - 6) / 17.4)); k < nk; k++) {
+    const a = a0 + 6 + k * 17.4, c = lin(TEAMS[k >> 1].primary);
+    B.box(F, a, a + 2.55, 50, 63.6, 1.05, 4.0, SM.PAINT, c, '');
+    B.box(F, a + 0.1, a + 2.45, 63.9, 66.2, 0.9, 3.5, SM.PAINT, lin(TEAMS[k >> 1].accent), '');
+    B.box(F, a + 0.2, a + 2.35, 51, 66, 0.25, 1.05, SM.PAINT, COL.dark, '');
+  }
+  if (V.pitWing) pitWing(B, F, a0, a1, lights);
+  scene.add(B.mb, true, 'pits');
+}
+
+// Optional (venue.pitWing): a glazed storey over the pit building under a floating wing roof in the language of the
+// grandstand opposite (see grandstands.js): thin at its leading edge over the pit lane, a light line along it,
+// a pale soffit with translucent strips, carried on slim columns behind the building.
+function pitWing(B, F, a0, a1, lights) {
+  const toTrack = [-F.lx, 0, -F.lz], away = [F.lx, 0, F.lz], A = a0 - 4, Z = a1 + 0.4;
+  const soffit = [0.52, 0.56, 0.8], roofTop = [0.6, 0.61, 0.62];
+  B.quad(pt(F, a0, 28.2, 9.95), pt(F, a1, 28.2, 9.95), pt(F, a1, 28.2, 12.9), pt(F, a0, 28.2, 12.9), SM.CURTAIN, [0.4, 0.295, 0], toTrack, [0, 0, a1 - a0, 2.95]);
+  B.quad(pt(F, a0, 46, 9.95), pt(F, a1, 46, 9.95), pt(F, a1, 46, 12.9), pt(F, a0, 46, 12.9), SM.CURTAIN, [0.7, 0.295, 0], away, [0, 0, a1 - a0, 2.95]);
+  for (const a of [a0, a1]) B.quad(pt(F, a, 28.2, 9.95), pt(F, a, 46, 9.95), pt(F, a, 46, 12.9), pt(F, a, 28.2, 12.9), SM.PAINT, COL.pale, [a === a0 ? -F.tx : F.tx, 0, a === a0 ? -F.tz : F.tz]);
+  // wing: profile from the back (t = 0, l = 49) to the leading edge (t = 1, l = 20)
+  const prof = [];
+  for (let j = 0; j <= 4; j++) { const t = j / 4, bot = 13.4 + 0.9 * t + 0.3 * t * t; prof.push({ l: 49 - 29 * t, bot, top: bot + 1.1 - 0.85 * Math.pow(t, 0.8) }); }
+  const n = Math.max(1, Math.round((Z - A) / 7.5));
+  for (let i = 0; i < n; i++) {
+    const u0 = A + (Z - A) * i / n, u1 = A + (Z - A) * (i + 1) / n;
+    for (let j = 0; j < 4; j++) {
+      const p = prof[j], q = prof[j + 1];
+      B.quad(pt(F, u0, p.l, p.top), pt(F, u1, p.l, p.top), pt(F, u1, q.l, q.top), pt(F, u0, q.l, q.top), SM.ROOF, roofTop, UP);
+      B.quad(pt(F, u0, p.l, p.bot), pt(F, u1, p.l, p.bot), pt(F, u1, q.l, q.bot), pt(F, u0, q.l, q.bot), SM.SOFFIT, soffit, DOWN, [i * 7.7, p.l, (i + 1) * 7.7, q.l]);
+    }
+    const e = prof[4], b = prof[0];
+    B.quad(pt(F, u0, e.l, e.bot - 0.3), pt(F, u1, e.l, e.bot - 0.3), pt(F, u1, e.l, e.top), pt(F, u0, e.l, e.top), SM.PAINT, COL.white, toTrack);
+    B.quad(pt(F, u0, e.l + 0.05, e.bot - 0.31), pt(F, u1, e.l + 0.05, e.bot - 0.31), pt(F, u1, e.l + 0.5, e.bot - 0.26), pt(F, u0, e.l + 0.5, e.bot - 0.26), SM.LAMP, COL.lamp, DOWN, [2600, 0, 2600, 0]);
+    B.quad(pt(F, u0, b.l, b.bot), pt(F, u1, b.l, b.bot), pt(F, u1, b.l, b.top), pt(F, u0, b.l, b.top), SM.PAINT, COL.night, away);
+    if (i % 2 === 0) {
+      // slim column behind the building, a rafter under the soffit, a downlight onto the pit lane
+      const a = u0 + 0.3;
+      B.box(F, a - 0.3, a + 0.3, 47.4, 48.0, 0, b.bot, SM.PAINT, COL.white);
+      for (let j = 0; j < 4; j++) { const p = prof[j], q = prof[j + 1]; B.quad(pt(F, a, p.l, p.bot), pt(F, a, q.l, q.bot), pt(F, a, q.l, q.bot - 0.25 - 0.9 * (1 - (j + 1) / 4)), pt(F, a, p.l, p.bot - 0.25 - 0.9 * (1 - j / 4)), SM.PAINT, COL.white, [F.tx, 0, F.tz]); }
+      if (i % 4 === 0) lights.push({ pos: pt(F, a + 3.7, 22, e.bot - 0.6), at: pt(F, a + 3.7, 18, 0), color: [1.0, 0.95, 0.88], cd: 30000, range: 30, outer: 65 });
+    }
+  }
+  for (const [u, s] of [[A, -1], [Z, 1]]) for (let j = 0; j < 4; j++) { const p = prof[j], q = prof[j + 1]; B.quad(pt(F, u, p.l, p.bot), pt(F, u, q.l, q.bot), pt(F, u, q.l, q.top), pt(F, u, p.l, p.top), SM.PAINT, COL.white, [F.tx * s, 0, F.tz * s]); }
+}
+
+function startGantry(track, scene) {
+  if (track.def.startGrid?.gantry == null) return [];
+  const gs = track.def.startGrid.gantry, F = frameAt(track, gs), B = new GeomBuilder(), H0 = 7.45, H1 = 9.0, c = COL.night;
+  const gk = Math.round(track.wrapS(gs) / track.ds) % track.n;
+  const lL = Math.max(12.4, track.wall[0][gk] + 1.1), lR = -Math.max(10.9, track.wall[1][gk] + 1.1);
+  const L0 = lR - 0.5, L1 = lL + 0.5;
+  for (const l of [lL, lR]) {
+    B.box(F, -0.8, 0.8, l - 0.6, l + 0.6, -0.5, 0.45, SM.CONCRETE, COL.concrete);
+    for (const a of [-0.45, 0.45]) B.box(F, a - 0.13, a + 0.13, l - 0.13, l + 0.13, 0.45, H1, SM.PAINT, c);
+    for (let h = 0.8, i = 0; h < H0 - 1.4; h += 1.5, i++) B.beam(pt(F, i % 2 ? 0.45 : -0.45, l, h), pt(F, i % 2 ? -0.45 : 0.45, l, h + 1.5), 0.07, 0.07, 0.07, SM.PAINT, c);
+  }
+  // the beam: four chords, verticals and diagonals on both faces, ties across
+  for (const a of [-0.45, 0.45]) {
+    for (const h of [H0, H1]) B.beam(pt(F, a, L0, h), pt(F, a, L1, h), 0.16, 0.16, 0.16, SM.PAINT, c);
+    for (let l = L0, i = 0; l < L1 - 0.1; l += 1.62, i++) {
+      const l2 = Math.min(L1, l + 1.62);
+      B.beam(pt(F, a, l, H0), pt(F, a, l, H1), 0.08, 0.08, 0.08, SM.PAINT, c);
+      B.beam(pt(F, a, l, i % 2 ? H1 : H0), pt(F, a, l2, i % 2 ? H0 : H1), 0.07, 0.07, 0.07, SM.PAINT, c);
+    }
+  }
+  for (let l = L0; l < L1; l += 3.24) for (const h of [H0, H1]) B.beam(pt(F, -0.45, l, h), pt(F, 0.45, l, h), 0.07, 0.07, 0.07, SM.PAINT, c);
+  // sign boxes on both faces
+  B.box(F, -0.62, -0.5, -8.4, 9.4, 7.6, 8.9, SM.PAINT, COL.dark, '');
+  B.box(F, 0.5, 0.62, -8.4, 9.4, 7.6, 8.9, SM.PAINT, COL.dark, '');
+  B.sign(pt(F, -0.63, 0.5, 8.25), [-F.lx, 0, -F.lz], 17.6, 1.1, SIGNS.circuit);
+  B.sign(pt(F, 0.63, 0.5, 8.25), [F.lx, 0, F.lz], 17.6, 1.1, SIGNS.wordmark);
+  // five-lamp start panel hanging below the beam, facing the grid
+  for (const l of [-2.0, 2.0]) B.box(F, -0.71, -0.65, l - 0.04, l + 0.04, 7.2, 7.5, SM.PAINT, c, '');
+  B.box(F, -0.78, -0.6, -2.3, 2.3, 6.2, 7.3, SM.PAINT, COL.dark, '');
+  const lamps = [];
+  for (let k = 0; k < 5; k++) {
+    const l = 1.8 - k * 0.9, C = new GeomBuilder(), normal = [-F.tx, 0, -F.tz];
+    B.box(F, -0.80, -0.78, l - 0.31, l + 0.31, 6.45, 7.05, SM.PAINT, [0.14, 0.018, 0.012], '');
+    C.quad(pt(F, -0.81, l - 0.3, 6.45), pt(F, -0.81, l + 0.3, 6.45), pt(F, -0.81, l + 0.3, 7.05), pt(F, -0.81, l - 0.3, 7.05), SM.LAMP, [1.0, 0.025, 0.012], normal, [9000, 1, 9000, 1]);
+    lamps.push(C.mb);
+  }
+  scene.add(B.mb, true, 'gantry');
+  return lamps;
+}
+
+function bridge(track, scene, s, rect) {
+  const F = frameAt(track, s), B = new GeomBuilder(), FM = new GeomBuilder();
+  const k = track.n ? Math.round(track.wrapS(s) * track.n / track.length) % track.n : 0;
+  const wl = track.wall[0][k] + 1.6, wr = track.wall[1][k] + 1.6;
+  for (const l of [wl + 1.2, -(wr + 1.2)]) { B.box(F, -2.2, 2.2, l - 1.2, l + 1.2, -4, 7.7, SM.CONCRETE, COL.concrete); addKeepOut(F.x + F.lx * l, F.z + F.lz * l, 9); }
+  B.box(F, -1.9, 1.9, -(wr + 1.4), wl + 1.4, 6.3, 7.5, SM.CLAD, COL.night, '');
+  for (const a of [-1.9, 1.9]) B.beam(pt(F, a, -(wr + 1.4), 8.62), pt(F, a, wl + 1.4, 8.62), 0.07, 0.07, 0.07, SM.GALV, COL.pale);
+  for (let l = -(wr + 1.4); l <= wl + 1.4; l += 2.5) for (const a of [-1.9, 1.9]) B.beam(pt(F, a, l, 7.5), pt(F, a, l, 8.62), 0.06, 0.06, 0.06, SM.GALV, COL.pale);
+  FM.box(F, -1.95, -1.85, -(wr + 1.4), wl + 1.4, 7.5, 8.6, SM.FENCE, COL.one, 'bt');
+  FM.box(F, 1.85, 1.95, -(wr + 1.4), wl + 1.4, 7.5, 8.6, SM.FENCE, COL.one, 'bt');
+  const span = Math.min(17.6, wl + wr - 2);
+  B.sign(pt(F, -1.93, (wl - wr) / 2, 6.9), [-F.lx, 0, -F.lz], span, span / 16, rect);
+  B.sign(pt(F, 1.93, (wl - wr) / 2, 6.9), [F.lx, 0, F.lz], span, span / 16, rect);
+  scene.add(B.mb, true, 'bridge');
+  scene.add(FM.mb, false, 'bridge-fence');
+}
+
+// Open stand on scaffolding beyond the barrier: `gap` metres behind the barrier line.
+function cornerStand(track, scene, s, side, gap, length, rows) {
+  let { F, k } = wallFrame(track, s, side, gap);
+  if (track.surveyRoad) {
+    // A long, straight stand can clear the wall at its centre and cross the runoff at its ends.
+    const contact = {}, count = Math.ceil(length/2);
+    for (let pass=0; pass<8; pass++) {
+      let intrusion = 0;
+      for (let i=0; i<=count; i++) {
+        const a = length*(i/count-.5);
+        for (const lateral of [0,rows*.82+.5]) {
+          const x=F.x+a*F.tx+lateral*F.lx, z=F.z+a*F.tz+lateral*F.lz;
+          track.surface(x,z,k,contact);
+          intrusion = Math.max(intrusion,contact.wallDist+gap);
+        }
+      }
+      if (intrusion < .005) break;
+      F = shift(F,0,intrusion+.05,0);
+    }
+    const ground = a => {
+      track.surveyRoad.land(F.x+a*F.tx,F.z+a*F.tz,contact);
+      return contact.y;
+    };
+    const from=ground(-length/2), to=ground(length/2);
+    F.y=(from+to)/2; F.gy=(to-from)/length;
+  }
+  const depth = rows * 0.82;
+  buildStand(scene, [], straightStand(F, -length / 2, length / 2, 0, scaffoldKind(rows), 'stand', side === 0 ? 1 : -1), (s | 0) % 97);
+  addKeepOut(F.x + F.lx * depth * 0.5, F.z + F.lz * depth * 0.5, length * 0.5 + 8);
+}
+
+// ---- surveyed structures (see footprints.js) ----------------------------------------------------------------------
+// Quads over the footprint in bands of `band` metres of distance from the track; fn(u0, u1, dA, dB) per piece.
+function bands(F, d0, d1, band, step, fn) {
+  for (let dA = d0; dA < d1 - 0.05; dA += band) {
+    const dB = Math.min(d1, dA + band);
+    for (const [ua, ub] of spansAt(F, (dA + dB) / 2)) {
+      const n = Math.max(1, Math.ceil((ub - ua) / step));
+      for (let j = 0; j < n; j++) fn(ua + (ub - ua) * j / n, ua + (ub - ua) * (j + 1) / n, dA, dB);
+    }
+  }
+}
+// Walls around the footprint from below ground up to top(dd); outward normals from the (u, dd) outline.
+function outlineWalls(B, F, top, mat, col) {
+  const P = F.poly;
+  for (let i = 0; i < P.length; i++) {
+    const A = P[i], C = P[(i + 1) % P.length], len = Math.hypot(C[0] - A[0], C[1] - A[1]);
+    if (len < 0.05) continue;
+    const n = Math.max(1, Math.ceil(len / 3)), nu = (C[1] - A[1]) / len, nd = -(C[0] - A[0]) / len;
+    for (let j = 0; j < n; j++) {
+      const t0 = j / n, t1 = (j + 1) / n;
+      const u0 = A[0] + (C[0] - A[0]) * t0, d0 = A[1] + (C[1] - A[1]) * t0, u1 = A[0] + (C[0] - A[0]) * t1, d1 = A[1] + (C[1] - A[1]) * t1;
+      const p = F.world(u0, d0, 0), q = F.world(u0 + nu, d0 + nd, 0);
+      B.quad(F.world(u0, d0, -3), F.world(u1, d1, -3), F.world(u1, d1, top(d1)), F.world(u0, d0, top(d0)), mat, col, [q[0] - p[0], 0, q[2] - p[2]]);
+    }
+  }
+}
+// Building on its footprint: plain walls with parapet and a flush flat roof.
+function footprintBuilding(track, scene, b) {
+  const F = prepareFootprint(track, b.pts, 6);
+  if (!F) return;
+  const B = new GeomBuilder(), h = (b.levels || 2) * 3.1 + 1.2;
+  outlineWalls(B, F, () => h + 0.25, SM.CLAD, [0.6, 0.58, 0.54]);
+  bands(F, F.dd0 - 0.4, F.dd1 + 0.4, 3, 4, (u0, u1, dA, dB) => B.quad(F.world(u0, dA, h), F.world(u1, dA, h), F.world(u1, dB, h), F.world(u0, dB, h), SM.ROOF, [0.15, 0.065, 0.045], UP));
+  scene.add(B.mb, true, 'building');
+}
+
+// Floodlight mast `gap` metres behind the barrier, aimed across the track.
+function mast(track, scene, lights, s, side, gap, height = 24) {
+  const { F, wall } = wallFrame(track, s, side, gap), B = new GeomBuilder();
+  B.pole(F, 0, 0, -5, 3, 0.34, 0.32, SM.GALV, COL.pale);
+  B.pole(F, 0, 0, 3, height - 0.2, 0.32, 0.16, SM.GALV, COL.pale);
+  B.box(F, -0.42, 0.42, -0.42, 0.42, -0.2, 0.12, SM.CONCRETE, COL.concrete);
+  for (const h of [height - 2.25, height - 0.85]) {
+    B.box(F, -2.45, 2.45, -0.3, -0.18, h - 0.06, h + 0.06, SM.GALV, COL.pale, '');
+    for (let c = 0; c < 4; c++) {
+      const a = -2.25 + c * 1.5;
+      // a floodlight: a dark housing tilted toward the track, its glass lit
+      B.box(F, a - 0.42, a + 0.42, -0.72, -0.3, h - 0.42, h + 0.42, SM.PAINT, COL.dark, 'n');
+      B.quad(pt(F, a - 0.4, -0.7, h - 0.4), pt(F, a + 0.4, -0.7, h - 0.4), pt(F, a + 0.4, -0.78, h + 0.4), pt(F, a - 0.4, -0.78, h + 0.4), SM.LAMP, [0.42, 0.41, 0.39], [-F.lx, 0, -F.lz], [124000, 0, 124000, 0]);
+      B.quad(pt(F, a - 0.44, -0.72, h + 0.42), pt(F, a + 0.44, -0.72, h + 0.42), pt(F, a + 0.44, -0.98, h + 0.46), pt(F, a - 0.44, -0.98, h + 0.46), SM.PAINT, COL.dark, UP);
+    }
+  }
+  for (const a of [-1.2, 1.2]) B.beam(pt(F, a, -0.24, height - 2.25), pt(F, a, -0.24, height - 0.85), 0.05, 0.05, 0.05, SM.GALV, COL.pale);
+  addKeepOut(F.x, F.z, 5);
+  lights.push({ pos: pt(F, 0, -1.2, height - 1), at: pt(F, 0, -(wall + gap), 0), color: [1.0, 0.96, 0.9], cd: 260000, range: 95, outer: 52 });
+  scene.add(B.mb, true, 'mast');
+}
+
+function marshalPost(track, B, FM, s, side) {
+  const { F } = wallFrame(track, s, side, 1.6);
+  B.box(F, -1.1, 1.1, 0, 2.2, -0.6, 0.5, SM.CONCRETE, COL.concrete);
+  B.box(F, -1.1, 1.1, 0, 2.2, 0.5, 1.5, SM.PAINT, COL.coral, 'bt');
+  FM.box(F, -1.1, 1.1, 0, 0.06, 1.5, 2.5, SM.FENCE, COL.one, 'bt');
+  B.box(F, -1.2, 1.2, -0.1, 2.3, 2.5, 2.62, SM.PAINT, COL.white, '');
+  for (const a of [-1.05, 1.05]) for (const l of [0.05, 2.15]) B.box(F, a - 0.04, a + 0.04, l - 0.04, l + 0.04, 1.5, 2.5, SM.PAINT, COL.white, 'bt');
+}
+
+function distanceBoards(track, B, s0, side) {
+  [200, 100, 50].forEach((dist, i) => {
+    const { F } = wallFrame(track, s0 - dist, side, 0.9);
+    B.box(F, -0.04, 0.04, -0.04, 0.04, -0.6, 1.3, SM.PAINT, COL.grey, 'b');
+    B.sign(pt(F, -0.06, 0, 1.85), side === 0 ? [-F.lx, 0, -F.lz] : [F.lx, 0, F.lz], 1.1, 1.1, SIGNS.distance(i), COL.one, SM.BOARD);
+    B.quad(pt(F, 0.02, -0.55, 1.3), pt(F, 0.02, 0.55, 1.3), pt(F, 0.02, 0.55, 2.4), pt(F, 0.02, -0.55, 2.4), SM.PAINT, COL.grey, [F.tx, 0, F.tz]);
+  });
+}
+
+// House on the slope: a wooden chalet, or (style 'farm') a plastered farmhouse under a tiled roof.
+const HOUSE = {
+  chalet: { wall: SM.WOOD, col: COL.wood, roof: [0.09, 0.08, 0.075], pitch: 0.36 },
+  farm: { wall: SM.PAINT, col: [0.62, 0.56, 0.46], roof: [0.15, 0.065, 0.045], pitch: 0.5 },
+};
+function chalet(B, sampler, x, z, yaw, w, d, h, style = 'chalet') {
+  const S = HOUSE[style];
+  const tx = Math.sin(yaw), tz = Math.cos(yaw);
+  let y = -Infinity;
+  for (const [a, l] of [[-1, -1], [1, -1], [1, 1], [-1, 1], [0, 0]]) y = Math.max(y, sampler.height(x + tx * a * w / 2 + tz * l * d / 2, z + tz * a * w / 2 - tx * l * d / 2));
+  const F = { x, y: y - 0.3, z, tx, tz, lx: tz, lz: -tx };       // sits at the uphill ground level on a stone base
+  B.box(F, -w / 2, w / 2, -d / 2, d / 2, -9, 1.1, SM.CONCRETE, COL.stone, 'b');
+  B.box(F, -w / 2, w / 2, -d / 2, d / 2, 1.1, h, S.wall, S.col, 'bt');
+  const rh = h + d * S.pitch, ov = 0.9;
+  for (const sg of [-1, 1]) {
+    B.quad(pt(F, -w / 2 - ov, sg * (d / 2 + ov), h - 0.35), pt(F, w / 2 + ov, sg * (d / 2 + ov), h - 0.35), pt(F, w / 2 + ov, 0, rh), pt(F, -w / 2 - ov, 0, rh), SM.ROOF, S.roof, [sg * F.lx * 0.5, 1, sg * F.lz * 0.5]);
+    B.tri(pt(F, sg * w / 2, -d / 2, h), pt(F, sg * w / 2, d / 2, h), pt(F, sg * w / 2, 0, rh - 0.3), S.wall, S.col, [sg * tx, 0, sg * tz]);
+    for (let a = -w / 2 + 1.2; a + 1.3 < w / 2; a += 2.6) B.quad(pt(F, a, sg * (d / 2 + 0.03), 1.9), pt(F, a + 1.3, sg * (d / 2 + 0.03), 1.9), pt(F, a + 1.3, sg * (d / 2 + 0.03), 3.1), pt(F, a, sg * (d / 2 + 0.03), 3.1), SM.GLASS, [hash(x * 0.07 + a * 0.13 + sg * 3.1), 0.4, 0], [sg * F.lx, 0, sg * F.lz], [0, 0, 1.4, 3.3]);
+  }
+  addKeepOut(x, z, Math.max(w, d) * 0.5 + 7);
+}
+
+// Builds everything from the circuit's venue description (track.def.venue).
+// The permanent gantry goes in the scene. Its five switched emissive panels are returned as startLamps.
+function buildTrackside(track, sampler, scene) {
+  const V = track.def.venue;
+  const lights = [], S = (ref) => track.sOf(ref);
+  buildBarriers(track, scene);
+  if (V.grandstand) mainGrandstand(track, scene, lights, V);
+  if (V.pits) pitComplex(track, scene, lights, V);
+  const startLamps = startGantry(track, scene);
+  // bridges: [position, sign]; a position is a lap reference or { at: [x, z] } (a surveyed crossing)
+  for (const [ref, sign] of V.bridges) bridge(track, scene, Array.isArray(ref.at) ? trackCoords(track, ...ref.at).s : S(ref), SIGNS[sign]);
+  // corner stands: [position, side (0 left, 1 right), gap behind the barrier, length, rows]
+  for (const [ref, ...st] of V.stands || []) cornerStand(track, scene, S(ref), ...st);
+  // surveyed grandstands and buildings, built on their footprints
+  if (V.grandstands) buildGrandstands(track, scene, lights, V.grandstands);
+  for (const b of V.footprintBuildings || []) footprintBuilding(track, scene, b);
+  // floodlight masts at the corners, outside and inside
+  for (const [id, side] of V.lit) {
+    const sa = S([id, 0, 'start']), sb = S([id, 0, 'end']);
+    mast(track, scene, lights, sa - 22, side, 4.5);
+    mast(track, scene, lights, sb + 22, side, 4.5);
+    if (sb - sa > 110) mast(track, scene, lights, (sa + sb) / 2, side, 4.5);
+  }
+  const pm = V.paddockMasts;                                    // paddock side of the pit straight
+  for (let a = pm.from; a <= pm.to; a += pm.step) mast(track, scene, lights, a, pm.side, pm.gap, pm.height);
+  const misc = new GeomBuilder(), miscFence = new GeomBuilder();
+  for (let s = V.marshal.from, k = 0; s < track.length - 150; s += V.marshal.every, k++) marshalPost(track, misc, miscFence, s, k % 2);
+  for (const id of V.boards) {
+    const seg = track.segs[track._idIndex.get(id)];
+    distanceBoards(track, misc, S([id, 0, 'start']), seg && seg.a > 0 ? 1 : 0);
+  }
+  // houses: [anchor, [[ds, d, yaw, width, depth, height], ...]]
+  const f = {};
+  const place = (s, d, yaw, w, dd, h) => { track.frame(track.wrapS(s), f); chalet(misc, sampler, f.x + f.lx * d, f.z + f.lz * d, Math.atan2(f.tx, f.tz) + yaw, w, dd, h, V.houseStyle); };
+  for (const [ref, list] of V.houses) { const s0 = S(ref); for (const [ds, ...h] of list) place(s0 + ds, ...h); }
+  scene.add(misc.mb, true, 'misc');
+  scene.add(miscFence.mb, false, 'misc-fence');
+  return { lights, startLamps };
+}
+
+export { buildTrackside };

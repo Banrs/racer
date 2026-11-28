@@ -1,0 +1,361 @@
+// Car parameter set: a track-only hybrid hypercar with standard and qualifying slick setups.
+// 875 kg vehicle estimate before driver and fuel, naturally aspirated 4.5 l V10 (~1,000 hp,
+// 15,000 rpm) plus a ~200 hp electric motor inside the gearbox, rear-wheel drive through a six-speed sequential box,
+// ~1,200 hp combined; ground-effect aero with active trim: 1,700 kg of downforce at 240 km/h, held there above that
+// speed by trimming the wings (see activeAero). The "stand-in" and the user's car share it.
+// Frames: MODEL frame has its origin at the wheelbase midpoint on the ground at static ride height,
+// +X right, +Y up, -Z forward. The physics BODY frame has the same axes with its origin at the CG.
+
+import { lerp, saturate, PI, DEG } from '../core/math.js';
+
+const G = 9.81;
+const AIR_DENSITY = 1.2;
+const SIM_HZ = 360;          // fixed physics rate
+const RAD_TO_RPM = 30 / PI;
+
+// Estimated full-throttle curve [rpm, N m] for the 4.5 l naturally aspirated V10.
+// It produces 546 N m at 13,000 rpm and 756 kW at 14,500 rpm before the electronic cutoff.
+// (545 N m from 4.5 l is a bmep of ~15 bar, normal for a naturally aspirated race engine.)
+const TORQUE_CURVE = [
+  [0, 150], [2000, 215], [4000, 300], [6000, 375], [8000, 440], [10000, 500], [11000, 523], [12000, 540],
+  [13000, 546], [14000, 515], [14500, 498], [15000, 472], [15500, 420], [16000, 300],
+];
+
+// Qualifying slick and its aerodynamic load envelope. These coefficients are game calibration.
+// Red Bull's technical director describes the two slicks and their different load ratings in
+// the interview linked from research/spa/notes.md.
+const QUALIFYING_SETUP = {
+  arbF: 75e3, arbR: 55e3,           // (was 90/40: a little more rear roll stiffness keeps the front biting at Pouhon)
+  // degressive load sensitivity (Fz / 3.2 kN)^-0.17: corner speeds a little below the earlier linear law at high load
+  tire: { mu: 2.12, muLongRatio: 1.00, loadExp: 0.17, slipLoadExp: 0.15, peakSlipAngle: 0.095, shapeC: 1.32 },
+  // Estimated high-downforce package. The larger floor contribution maintains lift with less wing drag, and the
+  // qualifying bodywork trims a little cleaner on the straights. The load ceiling (+12 % on the earlier 2,100 kg) and
+  // the roll stiffness split keep Pouhon flat out inside the white lines: the baseline for a car faster than a 2025 F1 car.
+  aero: { CdA: 1.47, ClA: 8.2, diffuserAssistClA: 3.8, balance: 0.425, pitchSens: 0.6 },
+  activeAero: { holdKg: 2350, CdALow: 1.05 },
+  // qualifying brake pressure (+8 %): 290-100 km/h inside the 2025 F1 pole lap's 1.84 s at La Source; the tyres had
+  // the grip for it, the line pressure was the limit
+  brakeTorqueF: 5300, brakeTorqueR: 3620,
+  gears: [5.577, 4.183, 3.264, 2.58, 2.015, 1.70],   // a slightly taller sixth for the cleaner trim: deployment stays off the limiter
+};
+
+// Car classes. Each class is a list of overrides on the base set below (the base IS the Le Mans/hypercar class).
+// classParams(cls, setup) -> override list for makeCarParams(...); setup: 'standard' | 'qualifying' | null.
+//   lmh: the hybrid hypercar (Le Mans cars and the stand-in prototype)
+//   f1:  2030-style Formula 1 car (2026 geometry, 2.1 l V8 + 200 kW MGU-K, 700 kg with driver) — values in F1_2030
+const F1_FLOW_KNEE_RPM = 10500;
+const F1_FUEL_POWER = 4500 * 1e6 / 3600;  // 4,500 MJ/h in watts
+const F1_PEAK_POWER = F1_FUEL_POWER * 0.4768;
+
+const F1_2030 = {
+  carClass: 'f1',
+  vehicleMass: 613, driverMass: 82, fuelMass: 5, // operating fluids included, short qualifying run
+  inertia: [810, 920, 135], wheelInertia: 1.35,
+  length: 5.5, width: 1.9, height: 1.05, halfExtents: [0.95, 0.525, 2.75],
+  wheelbase: 3.40, trackF: 1.58, trackR: 1.52, wheelRadius: 0.349,
+  frontWeight: 0.45, cgHeight: 0.275,
+  // dampers: ~0.4-0.45 of critical in body heave on the 500 kN/m tyre (digressive above 0.09 m/s for kerbs)
+  springF: 390e3, springR: 450e3, damperF: 18000, damperR: 21000, damperHigh: 0.35,
+  arbF: 85e3, arbR: 55e3, activeSuspension: null,
+  bumpF: 0.036, bumpR: 0.042, bumpStopK: 650e3, droop: 0.055,
+  rideF: 0.038, rideR: 0.052, tyreRate: 500e3, tyreDamp: 3000,
+  tire: {
+    treadF: 0.280, treadR: 0.375,
+    // Degressive load sensitivity, mu = 2.32 (Fz / 3 kN)^-0.26. Calibrated against the 2020 and 2025 Spa pole laps
+    // (TracingInsights acceleration channel, sustained peak per limit corner, each corner's speed and LiDAR camber):
+    // the real cars' corner g scales with speed the way this tyre and aero do, so one multiplier holds everywhere; the
+    // car is ~5% over the faster of the two at each corner. Flat-road steady limit: 2.65 g at 80 km/h, 3.6 g at 150,
+    // 4.55 g at 200, 5.7 g at 250, 6.85 g at 300. On track camber adds to it (La Source's ~5 deg: ~+30%).
+    // Longitudinal/lateral ratio from the Oxford slick at 3 kN.
+    mu: 2.32, muLongRatio: 1.6625 / 1.7125, rearGrip: 1.02, loadExp: 0.26, slipLoadExp: 0.2, refLoad: 3000,
+    peakSlipRatio: 0.10, peakSlipAngle: 0.095, shapeC: 1.32, relaxLat: 0.32,
+  },
+  aero: {
+    // Corner mode. The 2025 car's lift area is ~5.0 m²; the 2030 car carries ~3% more at 100 kg less. L/D ~4.0 in
+    // corner mode, so the car holds speed through the flat-out corners (Raidillon, Pouhon, Blanchimont) instead of
+    // bleeding it.
+    ClA: 5.15, CdA: 5.4 / 4.2, diffuserAssistClA: 0, balance: 0.445,
+    rideSens: 0, pitchSens: 1.2, dragHeight: 0.065,
+  },
+  activeAero: {
+    // Straight mode: 370 km/h solo in normal running (596 kW ICE + 100 kW nominal MGU-K). Power balance in the sim
+    // (driveline, tyre slip, rolling resistance) gave 353.8 km/h at 1.09 m², and v^3 ~ P / CdA gives
+    // 1.09 * (353.8 / 370)^3 = 0.95 m². Overtake (+100 kW) and a tow add to that.
+    holdKg: null, ClALow: 2.0, CdALow: 0.95,
+    airBrake: false, airBrakeCdA: 0, airBrakeBalance: 0, rate: 5, tau: 0.045,
+  },
+  // Brake torque at full line pressure: 290 -> 100 km/h in ~82 m with a ~5.9 g peak, a little shorter than
+  // Piastri's 91 m (OpenF1, 2025 Spa pole). The driver's pressure follows the grip available, mu (mg + q ClA):
+  // at rest that is ~0.3 of the 300 km/h value.
+  brakeTorqueF: 4250, brakeTorqueR: 2800, brakeLowPressure: 0.30, brakeFullSpeed: 300 / 3.6,
+  handbrakeTorque: 0,
+  cylinders: 8, displacementL: 2.1,
+  turbo: { timeConstant: 0.065, minTorqueFraction: 0.68 },
+  // Below the fuel-flow knee the torque knots represent increasing boost and effective BTE.
+  powerPlateauRpm: F1_FLOW_KNEE_RPM, powerPlateauWatts: F1_PEAK_POWER,
+  torqueCurve: [
+    [0, 100], [2700, 153], [4000, 239], [5500, 342], [7000, 430], [8500, 496], [9500, 527],
+    [F1_FLOW_KNEE_RPM, F1_PEAK_POWER * RAD_TO_RPM / F1_FLOW_KNEE_RPM],
+  ],
+  idleRpm: 2700, launchRpm: 7800, clutchLockRpm: 3500, redline: 15000, limiterRpm: 15200,
+  engineInertia: 0.045, engineBrake: [12, 0.0026],
+  // eighth: the limiter sits just above the Overtake-in-a-tow speed (~401 km/h at 15,000 rpm), so it never caps the car
+  gears: [4.48, 3.43, 2.72, 2.25, 1.93, 1.70, 1.51, 1.30], finalDrive: 3.75,
+  shiftUpTime: 0.018, shiftDownTime: 0.036, shiftCooldown: 0.08,
+  shiftUpRpm: 14800, shiftDownBrakeRpm: 13800, shiftDownCoastRpm: 12100, shiftDownPowerRpm: 11200,
+  gearHoldRpm: 13800,
+  boostPower: 200e3, autoBoostPower: 100e3, motorTorque: 330, motorReduction: 8, boostCapacity: 5.5e6,
+  boostReserve: 0.08, regenPower: 200e3,
+  // Part-throttle harvesting: below full throttle the MGU-K (200 kW) charges from the ICE power the driver leaves
+  // unused (share of it taken; capped by the MGU-K rating and the store). The auto map deploys only near full throttle.
+  partThrottleHarvest: 1,
+  autoBoostMap: { fullCharge: 0.34, exitSpeed: 120 / 3.6, straightSpeed: 250 / 3.6, exitFraction: 0.40 },
+  liftRegen: 0.60, liftRegenTorque: 430, liftRegenMinSpeed: 10,
+  coastFrictionCircle: true,          // engine braking and coast regen yield to the rear tyres' cornering load
+  steerLock: 16 * DEG, crawlLock: 0.42, steerRate: 1,
+};
+const CAR_CLASSES = {
+  lmh: { name: 'Le Mans Hypercar', base: { carClass: 'lmh' }, setups: { qualifying: QUALIFYING_SETUP } },
+  f1: { name: 'Formula 1', base: F1_2030, setups: {} },
+};
+function classParams(cls, setup) {
+  const C = CAR_CLASSES[cls] || CAR_CLASSES.lmh;
+  return [C.base, (setup && C.setups[setup]) || null];
+}
+
+function makeCarParams(...settings) {
+  const p = {
+    // ---- body
+    vehicleMass: 875,                   // kg with operating fluids, before driver and fuel (estimate)
+    driverMass: 75, fuelMass: 10,        // kg, solo short-run assumptions
+    inertia: [1227, 1344, 352],         // kg m² about X (pitch), Y (yaw), Z (roll), estimated at solo running mass
+    length: 4.9, width: 2.0, height: 1.15,
+    halfExtents: [1.0, 0.575, 2.45],    // collision box half sizes (x, y, z), centred on the model origin + [0, 0.575, 0]
+    wheelbase: 3.10,
+    frontWeight: 0.43,                  // static front axle load fraction (mid-engined, rear-drive)
+    trackF: 1.66, trackR: 1.62,
+    wheelRadius: 0.355,
+    cgHeight: 0.30,
+    wheelInertia: 1.1,                  // kg m^2 per wheel (tyre, rim, disc)
+    // ---- suspension (wheel rates)
+    springF: 300e3, springR: 320e3,     // N/m (stiff: the aero load at 360 km/h is ~3x the car's weight)
+    damperF: 23750, damperR: 25000,     // N s/m (low-speed): ~0.45 of critical in body heave on the tyres
+    damperKnee: 0.09, damperHigh: 0.34, // digressive above the knee (m/s), high-speed ratio
+    arbF: 45e3, arbR: 75e3,             // standard setup, anti-roll coupling in N per metre of differential travel (was 60/60:
+                                        // more of the roll stiffness at the rear keeps the front biting through Pouhon flat out)
+    // Estimated hydraulic settings. The actuator supports aero load and controls body motion relative to the road.
+    activeSuspension: {
+      aeroSupport: 0.65, heightGain: 90e3, maxHeave: 4200, // aero fraction, N/m and N per corner
+      rollGain: 150e3, maxRollMoment: 2800,                // Nm/rad and Nm across both axles
+      // Shift the active roll moment forward during trail braking to preserve rear lateral grip.
+      // The passive bars continue to support both axles even at full brake demand.
+      rollFront: 0.43, brakeFrontShift: 0.55, driveFrontShift: 0.08, responseTime: 0.09,
+    },
+    bumpF: 0.032, bumpR: 0.040,         // travel to the bump stop (m)
+    bumpStopK: 700e3,
+    droop: 0.07,
+    strut: 0.25,
+    rideF: 0.045, rideR: 0.055,         // static floor clearance (m)
+    tyreRate: 500e3,                    // slick radial stiffness (N/m): low-profile racing slicks ~400-550 kN/m
+    tyreDamp: 3000,                     // carcass radial damping (N s/m)
+    // ---- tyres
+    tire: {
+      mu: 1.97,                         // standard warm dry slick, estimated lateral peak at the reference load
+      muLongRatio: 1.00,                // estimated longitudinal / lateral peak
+      rearGrip: 1.03,                   // wider rear tyres
+      loadExp: 0.12,                    // degressive load sensitivity: mu ~ (Fz / refLoad)^-0.12
+      slipLoadExp: 0.15,                // peak slip grows with load (cornering stiffness grows less than load)
+      refLoad: 3200,
+      peakSlipRatio: 0.085,
+      peakSlipAngle: 0.115,             // standard slick builds force over a wider slip-angle range
+      shapeC: 1.27,                     // more progressive breakaway than the confidential slick
+      relaxLong: 0.16, relaxLat: 0.36,  // relaxation lengths (m)
+      stillDampLong: 18000, stillDampLat: 11000, // standstill bristle damping (N s/m at ref load)
+      stillSpeed: 4.0,                  // damping fades out by this contact speed (m/s)
+    },
+    // ---- aero
+    aero: {
+      // Effective maximum-attack map includes the low-speed diffuser assistance. The active surfaces
+      // progressively unload it from 150 km/h. The manufacturer's force and drag maps are unpublished.
+      CdA: 1.65, ClA: 6.2, diffuserAssistClA: 2.5,
+      balance: 0.446,                   // estimated front share, calibrated for the solo running mass
+      CsA: 3.0,                         // side-force area
+      rideSens: 1.2,                    // downforce gain per metre of mean compression
+      pitchSens: 0.6,                   // balance shift per metre of front-minus-rear compression
+      dragHeight: 0.06,                 // centre of drag above the CG
+      sideZ: 0.3, sideHeight: 0.05,     // centre of side force (behind / above the CG)
+      draftDrag: 0.32, draftDF: 0.12, dirtyAirModel: true,   // slipstream: drag and downforce lost at full tow
+    },
+    // ---- active aero (front wing flaps, rear wing, diffuser flaps), one controller per car; see Car._activeAero().
+    // trim: 0 = maximum attack (ClA / CdA above), 1 = fully trimmed (ClALow / CdALow). Balance is held through the trim.
+    activeAero: {
+      holdKg: 1900,                     // tyre load envelope in kg-equivalent (1,700 kg is reached at ~225 km/h; +12 % on 1,700)
+      trimStartSpeed: 150 / 3.6,        // onset of aero bleed described by Rob Gray
+      ClALow: 1.9, CdALow: 1.16,        // shared low-drag bodywork, calibrated against the ~370 km/h estimate
+      lowDragSpeed: 200 / 3.6,          // low-drag trim on straights: above this speed, flat out, wheel straight
+      lowDragTrim: 1.0,                 //   how far the straight-line trim goes
+      lowDragLatG: 0.35,                //   lateral g above which the wings stay at (or return to) the hold trim
+      lowDragSteer: 0.12,               //   steering input above which likewise
+      airBrakeSpeed: 120 / 3.6,         // air brake (rear wing to its stall angle) under heavy braking above this speed
+      airBrakePedal: 0.45,              //   brake input that starts it (full at 1.0)
+      airBrakeCdA: 0.55,                //   extra drag at full air brake
+      airBrakeBalance: -0.03,           //   front-share shift at full air brake (rearward: stable under braking)
+      rate: 3.0,                        // actuator slew limit (full travel per second): no instant jumps
+      tau: 0.05,                        // actuator smoothing time constant (s)
+    },
+    // ---- brakes
+    brakeTorqueF: 4900, brakeTorqueR: 3350,   // N m per wheel at maximum line pressure
+    brakeLowPressure: 0.32, brakeFullSpeed: 350 / 3.6, // estimated pedal-force schedule for the simcade driver
+    handbrakeTorque: 2600,
+    // ---- powertrain
+    cylinders: 10,
+    torqueCurve: TORQUE_CURVE,
+    powerScale: 1.0,
+    idleRpm: 3000, launchRpm: 9000, clutchLockRpm: 3600,
+    redline: 15000, limiterRpm: 15000,   // Cosworth's published electronic engine-speed limit
+    engineInertia: 0.06,
+    engineBrake: [25, 0.0075],          // closed-throttle torque: a + b * rpm (N m)
+    // Six forward gears. Sixth leaves room for tyre slip and a tow above the still-air maximum.
+    gears: [5.577, 4.183, 3.264, 2.58, 2.015, 1.73],
+    reverseSpeed: 25 / 3.6,             // electric reverse manoeuvring speed, m/s
+    finalDrive: 3.0,
+    efficiency: 0.93,
+    shiftUpTime: 0.05, shiftDownTime: 0.085, shiftCooldown: 0.09,
+    shiftUpRpm: 14700, shiftDownBrakeRpm: 13600, shiftDownCoastRpm: 12000, shiftDownPowerRpm: 10000,
+    gearHoldRpm: 13000,                 // gearForSpeed(): highest gear that keeps the engine below this
+    // Estimated hydraulic clutch capacity (Nm). The axle can differentiate freely through a rolling corner.
+    activeDiff: { preload: 45, brakeLock: 210, driveRamp: 0.12, slipLock: 850, responseTime: 0.06 },
+    diffViscous: 170,
+    // Effective e-motor reduction to the rear axle models torque fill and electric reverse.
+    // Reduction, torque envelope and store capacity are estimates. Motor speed follows the axle during shifts.
+    boostPower: 149e3,                  // W (~200 hp): 755 kW + 149 kW = ~1,210 hp combined
+    motorTorque: 400, motorReduction: 8, // N m on the motor shaft, motor speed / rear axle speed
+    boostCapacity: 4.0e6,               // J usable (= 27 s of full deployment; derived, not published)
+    boostReserve: 0.25,                 // normal auto strategy preserves this fraction, manual deploy can spend it
+    reverseReserve: 0.01,               // protect electric manoeuvring energy when boost is held until empty
+    regenPower: 149e3, regenEff: 0.82,
+    // Lift-off regeneration (the coast map): off both pedals the motor harvests at up to this fraction of the
+    // generator's power, capped at a rear-axle torque that feels like firm engine braking (~0.1 g); none at a crawl.
+    liftRegen: 0.5, liftRegenTorque: 340, liftRegenMinSpeed: 7,
+    // ---- steering
+    steerLock: 18 * DEG,                // max road-wheel angle: 18 degrees of front lock (rad)
+    crawlLock: 0.55,                    // steering help below ~4 m/s: recovery lock (turning circle ~10 m)
+    steerSlipGain: 0.2,                 // steering help: full input = grip-limited kinematic angle + this x the peak slip angle
+    steerForceBlend: 1,                 // Full assist accounts for the front slip needed on either slick
+    steerRate: 0.8,                     // the driver's hands: max road-wheel rate (rad/s; ~460 deg/s at a 10:1 steering wheel)
+    steerTau: 0.05,                     // and their smoothing lag (s)
+    steerTauAI: 0.035,                  // steering lag of the AI drivers' cars (ai.js has its own steering model)
+    reverseThrottle: 0.4,               // throttle available in reverse (the brake key at rest selects it)
+    tcGain: 5,                          // traction control slip controller: integral gain (per s)
+    absGain: 8,                         // ABS slip controller: integral gain (per s)
+    absSplit: 1.2,                      // ABS on a split surface: front high-side brake torque at most this x the low side
+  };
+  for (const overrides of settings) {
+    if (!overrides) continue;
+    for (const k of Object.keys(overrides)) {
+      const v = overrides[k];
+      if (v && typeof v === 'object' && !Array.isArray(v)) {
+        p[k] = p[k] && typeof p[k] === 'object' && !Array.isArray(p[k]) ? Object.assign(p[k], v) : { ...v };
+      } else p[k] = v;
+    }
+  }
+  // ---- unsprung masses and tyre carcass (defaults: wheel, tyre, upright, brakes and half the links per corner)
+  p.tyreDamp ??= 3000;                              // N s/m radial carcass damping
+  p.tire.patchHalf ??= 0.09;                        // half the contact-patch length (m): the tyre envelopes over it
+  p.tire.treadF ??= 0.31; p.tire.treadR ??= 0.36;   // tread widths (m) for the envelope across the patch
+  // ---- derived
+  p.dryTireMu = p.tire.mu;                         // Race scales the live tyre coefficient for weather
+  p.mass ??= p.vehicleMass + p.driverMass + p.fuelMass;
+  p.unsprungF ??= 0.045 * p.mass; p.unsprungR ??= 0.05 * p.mass;   // kg per corner (~32-48 kg for these cars)
+  p.a = p.wheelbase * (1 - p.frontWeight);          // CG to front axle
+  p.b = p.wheelbase * p.frontWeight;                // CG to rear axle
+  p.cgLocal = [0, p.cgHeight, p.a - p.wheelbase / 2];   // CG in the model frame
+  p.wheelLocal = [                                  // wheel centres in the model frame: FL, FR, RL, RR
+    [-p.trackF / 2, p.wheelRadius, -p.wheelbase / 2], [p.trackF / 2, p.wheelRadius, -p.wheelbase / 2],
+    [-p.trackR / 2, p.wheelRadius, p.wheelbase / 2], [p.trackR / 2, p.wheelRadius, p.wheelbase / 2],
+  ];
+  p.staticLoadF = p.mass * G * p.frontWeight / 2;
+  p.staticLoadR = p.mass * G * (1 - p.frontWeight) / 2;
+  p.ratios = p.gears.map((g) => g * p.finalDrive);
+  return p;
+}
+
+// Full-throttle engine torque (N m) at rpm.
+function engineTorque(p, rpm) {
+  if (rpm >= p.powerPlateauRpm) return p.powerPlateauWatts * RAD_TO_RPM / rpm;
+  const c = p.torqueCurve;
+  if (rpm <= c[0][0]) return c[0][1];
+  for (let i = 1; i < c.length; i++) {
+    if (rpm <= c[i][0]) {
+      const a = c[i - 1], b = c[i];
+      return lerp(a[1], b[1], (rpm - a[0]) / (b[0] - a[0]));
+    }
+  }
+  return c[c.length - 1][1];
+}
+
+// Full e-motor torque referred to the axle before transmission losses, at axle speed in rad/s.
+function motorAxleTorque(p, axleSpeed, power = p.boostPower) {
+  return Math.min(p.motorTorque * p.motorReduction, power / Math.max(1, Math.abs(axleSpeed)));
+}
+
+// The virtual driver releases line pressure as speed and aerodynamic loading fall. The pedal
+// requests a fraction of this envelope. Physical wheel slip and caliper limits still apply.
+function brakePressureAt(p, speed) {
+  return p.brakeLowPressure + (1 - p.brakeLowPressure) * saturate((speed / p.brakeFullSpeed) ** 2);
+}
+
+// A half pedal requests 65% pressure, leaving travel for trail braking on keys or an analogue pedal.
+function brakePedalDemand(pedal) {
+  return pedal * (1 + 0.6 * (1 - pedal));
+}
+
+// Best full-throttle drive force at the rear wheels for a road speed (N), over all gears. Used by speed profiles.
+// hybrid: include the electric motor at full deployment.
+function driveForceAt(p, v, hybrid = false) {
+  let best = 0;
+  for (let g = 0; g < p.ratios.length; g++) {
+    let rpm = (v / p.wheelRadius) * p.ratios[g] * RAD_TO_RPM;
+    if (rpm > p.redline || rpm >= p.limiterRpm) continue;
+    if (rpm < p.launchRpm && g === 0) rpm = p.launchRpm;      // slipping clutch off the line
+    const T = engineTorque(p, rpm) * p.powerScale;
+    const f = T * p.ratios[g] * p.efficiency / p.wheelRadius;
+    if (f > best) best = f;
+  }
+  const motorPower = typeof hybrid === 'number' ? hybrid : hybrid ? p.boostPower : 0;
+  return best + (motorPower ? motorAxleTorque(p, v / p.wheelRadius, motorPower) * p.efficiency / p.wheelRadius : 0);
+}
+
+// Effective diffuser increment to lift area in m². Below bleed onset it augments the floor.
+// Above bleed onset the incremental floor force plateaus. The active diffuser unloads with trim.
+function diffuserAssistArea(p, v) {
+  const start2 = p.activeAero.trimStartSpeed ** 2;
+  return p.aero.diffuserAssistClA * start2 / Math.max(start2, v * v);
+}
+
+// Target cornering trim. The same tyre envelope applies during braking.
+// rideK: the downforce gain from the current ride height (1 = static).
+function aeroHoldTrim(p, v, rideK = 1.012) {
+  const A = p.aero, X = p.activeAero, qd = 0.5 * AIR_DENSITY * v * v;
+  if (X.holdKg == null || qd < 1) return 0;
+  const full = A.ClA + diffuserAssistArea(p, v), need = X.holdKg * G / (qd * rideK);
+  return need >= full ? 0 : saturate((full - need) / (full - X.ClALow));
+}
+// Lift and drag areas (m^2) at a trim 0..1.
+const aeroClA = (p, trim, v = Infinity) => p.activeAero.ClALow + (1 - trim) * (p.aero.ClA + diffuserAssistArea(p, v) - p.activeAero.ClALow);
+// Profile drag changes with actuator angle. The induced component falls with the square of the load.
+const aeroCdA = (p, trim) => p.activeAero.CdALow + (p.aero.CdA - p.activeAero.CdALow) * (1 - trim) * (1 - 0.6 * trim);
+// Steady-state downforce (N) and drag (N) at speed v with the hold trim. Used by speed profiles and assists.
+function aeroDownforce(p, v) { return 0.5 * AIR_DENSITY * v * v * aeroClA(p, aeroHoldTrim(p, v, 1), v); }
+function aeroDrag(p, v) { return 0.5 * AIR_DENSITY * v * v * aeroCdA(p, aeroHoldTrim(p, v, 1)); }
+
+// Lowest gear (1-based) that keeps the engine below p.gearHoldRpm at a road speed.
+function gearForSpeed(p, v) {
+  for (let g = 0; g < p.ratios.length; g++) {
+    const rpm = (v / p.wheelRadius) * p.ratios[g] * RAD_TO_RPM;
+    if (rpm < p.gearHoldRpm) return g + 1;
+  }
+  return p.ratios.length;
+}
+
+export { G, AIR_DENSITY, SIM_HZ, RAD_TO_RPM, F1_2030, classParams, makeCarParams, engineTorque, motorAxleTorque, brakePressureAt, brakePedalDemand, driveForceAt, aeroHoldTrim, aeroClA, aeroCdA, aeroDownforce, aeroDrag, gearForSpeed };

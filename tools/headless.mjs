@@ -7,6 +7,7 @@
 // the same options in the same JS engine give the same hash, so it is also a quick check that a change to the race or
 // vehicle code left the solo game's behaviour untouched.
 import { createHash } from 'node:crypto';
+import { pathToFileURL } from 'node:url';
 import { circuitById, DEFAULT_CIRCUIT } from '../src/world/circuits/index.js';
 import { prepareCircuit } from '../src/world/surveyedroad.js';
 import { getTrack } from '../src/world/track.js';
@@ -57,4 +58,4 @@ async function main() {
   }));
 }
 
-if (import.meta.url === `file://${process.argv[1]}`) await main();
+if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) await main();

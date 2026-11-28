@@ -15,7 +15,7 @@ import http from 'node:http';
 import https from 'node:https';
 import os from 'node:os';
 import path from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import { WebSocketServer } from 'ws';
 import { KIND, decode } from '../src/net/protocol.js';
 import { Room } from './room.mjs';
@@ -93,7 +93,7 @@ function startServer(o) {
   }));
 }
 
-if (import.meta.url === `file://${process.argv[1]}`) {
+if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
   try { await startServer(options(process.argv.slice(2))); } catch (e) { console.error('server: ' + e.message); process.exit(1); }
 }
 

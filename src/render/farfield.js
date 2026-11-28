@@ -105,9 +105,8 @@ class FarField {
   async init() {
     const T = TERRAIN;
     const RT = GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.TEXTURE_BINDING;
-    this.pyr = this.tex.farPyr;
     this.horizon = texture('sun-horizon', 'rgba16float', HORIZON_RES, HORIZON_RES, { usage: RT });
-    this.pyrView = this.pyr.createView();
+    this.pyrView = this.tex.farPyr.createView();
     this.horizonView = this.horizon.createView();
     this.ubo = uniformBuffer('farfield', 48);
     this.pHor = await fullscreenPipeline('sun-horizon', HORIZON_FS, [{ format: 'rgba16float' }]);

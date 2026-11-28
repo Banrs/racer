@@ -29,6 +29,51 @@ class WheelOpening:
         return self.centre + self.radius * np.stack((np.cos(a), np.sin(a)), axis=-1)
 
 
+class WheelShoulder:
+    """An untrimmed transverse section, tangent to the rolled wheel opening."""
+
+    @staticmethod
+    def lateral(datum, edge, breadth):
+        extra = max(0.0, breadth - edge)
+        skew = extra + np.sqrt(2.0 * max(0.0, breadth - datum) * extra)
+        centre = datum - skew
+        return centre, edge - centre, skew
+
+    @staticmethod
+    def angle(y, centre, span, skew):
+        return np.arcsin(
+            np.clip((y - centre) / np.hypot(span, skew), -1.0, 1.0)
+        ) - np.arctan2(skew, span)
+
+    def __init__(self, datum, rim, breadth, roll, exponent):
+        self.datum, self.rim, self.roll, self.exponent = datum, rim, roll, exponent
+        radial = datum - rim
+        radial[1] = 0.0
+        self.radial = radial / np.linalg.norm(radial)
+        self.contact = np.pi / 2
+        for _ in range(3):
+            end = self.hem(self.contact)
+            self.section = self.lateral(datum[1], end[1], breadth)
+            depth = np.linalg.norm((datum - end)[[0, 2]])
+            self.contact = np.arctan2(depth * exponent, -self.section[2])
+        self.end = self.hem(self.contact)
+
+    def hem(self, phi):
+        return self.rim + self.roll * (
+            np.array([0, np.sin(phi), 0]) + (1.0 + np.cos(phi)) * self.radial
+        )
+
+    def trimmed_at(self, y):
+        return self.angle(y, *self.section)
+
+    def point(self, angle):
+        centre, span, skew = self.section
+        frac = 1.0 - (1.0 - np.cos(angle)) ** self.exponent
+        point = self.end + (self.datum - self.end) * frac
+        point[1] = centre + span * np.sin(angle) + skew * np.cos(angle)
+        return point
+
+
 def quad_mesh(name, vertices, faces, materials):
     mesh = bpy.data.meshes.new(name)
     mesh.from_pydata(np.asarray(vertices).reshape(-1, 3).tolist(), [], faces)

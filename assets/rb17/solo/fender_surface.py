@@ -4,7 +4,7 @@ import json
 from pathlib import Path
 import numpy as np
 from scipy.interpolate import BSpline, CubicHermiteSpline, CubicSpline, make_lsq_spline
-from wheel_forms import WheelOpening, ease
+from wheel_forms import WheelOpening, WheelShoulder, ease
 from clamshell_die import Clamshell
 
 
@@ -28,6 +28,7 @@ class Fender:
         self.sill = CubicHermiteSpline(sill[:, 0], sill[:, 1:3], sill[:, 3:])
         self.die = Clamshell()
         self.datum_breadth = p["shoulderDatumBreadthM"]
+        self.jamb_setback = p["wakeWallMountSetbackM"]
         # The untrimmed panel elevation is one cubic rail. Its height samples
         # use the measured slot and the circular wheel opening in the side view.
         xs = np.linspace(-2.04, -0.945, 35)
@@ -35,8 +36,11 @@ class Fender:
         for x in xs:
             rim = self.wheel_edge(x)
             line, _, lower = self.slot(x)
-            _, offset, span, skew = self.lateral_section(x, rim[1] + self.opening.roll)
-            theta = self.cut_angle(line, offset, span, skew)
+            edge = rim[1] + self.opening.roll
+            section = WheelShoulder.lateral(
+                self.datum_breadth, edge, self.breadth(x, edge)
+            )
+            theta = WheelShoulder.angle(line, *section)
             heights.append(rim[2] + (lower - rim[2]) / self.radial_fraction(x, theta))
         knots = np.r_[[xs[0]] * 4, [-1.81, -1.59, -1.40, -1.21], [xs[-1]] * 4]
         self.elevation = make_lsq_spline(xs, heights, knots, k=3)
@@ -64,23 +68,9 @@ class Fender:
             edge[[0, 2]] += sill * (self.sill(t) - edge[[0, 2]])
         return edge
 
-    def lateral_section(self, t, edge_y):
-        # An elliptic quadrant with a shear reaches its measured maximum
-        # breadth before turning in to the wheel. The trim never sets its radius.
-        reach = ramp(t, -1.81, -1.55)
-        outer = edge_y + reach * max(
-            0.0, self.cheek_width(np.clip(t, -1.57, -0.94)) - edge_y
-        )
-        excess = outer - edge_y
-        skew = excess + np.sqrt(2 * max(0.0, outer - self.datum_breadth) * excess)
-        centre = self.datum_breadth - skew
-        return outer, centre, edge_y - centre, skew
-
-    @staticmethod
-    def cut_angle(y, centre, span, skew):
-        return np.arcsin(
-            np.clip((y - centre) / np.hypot(span, skew), -1.0, 1.0)
-        ) - np.arctan2(skew, span)
+    def breadth(self, t, edge):
+        measured = self.cheek_width(np.clip(t, -1.57, -0.94))
+        return edge + ramp(t, -1.81, -1.55) * max(0.0, measured - edge)
 
     @staticmethod
     def flank_exponent(t):
@@ -102,37 +92,22 @@ class Fender:
             rim = row[40]
         height = float(self.elevation(t))
         parent = np.array([t, self.datum_breadth, height])
-        radial = parent - rim
-        radial[1] = 0.0
-        radial /= np.linalg.norm(radial)
-        breadth = np.array([0.0, 1.0, 0.0])
-        radius = self.opening.roll
-
-        def hem(phi):
-            return rim + radius * (np.sin(phi) * breadth + (1 + np.cos(phi)) * radial)
-
-        phi = np.pi / 2
-        for _ in range(3):
-            end = hem(phi)
-            _, centre, span, skew = self.lateral_section(t, end[1])
-            depth = np.linalg.norm((parent - end)[[0, 2]])
-            phi = np.arctan2(depth * self.flank_exponent(t), -skew)
-        end = hem(phi)
-
-        def skin(angle):
-            point = end + (parent - end) * self.radial_fraction(t, angle)
-            point[1] = centre + span * np.sin(angle) + skew * np.cos(angle)
-            return point
+        outer = self.breadth(t, rim[1] + self.opening.roll)
+        section = WheelShoulder(
+            parent, rim, outer, self.opening.roll, self.flank_exponent(t)
+        )
 
         line, top_z, _ = self.slot(t)
-        first = self.cut_angle(line + 0.00065, centre, span, skew)
-        lower = skin(first)
+        first = section.trimmed_at(line + 0.00065)
+        lower = section.point(first)
         lower_shift = lower - row[26]
         for j, f in enumerate(np.linspace(0, 1, 12), 26):
-            target = skin(first + f * (np.pi / 2 - first))
+            target = section.point(first + f * (np.pi / 2 - first))
             row[j] += weight * (target - row[j])
         for j, f in ((38, 0.34), (39, 0.68)):
-            row[j] += weight * (hem(phi + f * (np.pi - phi)) - row[j])
+            row[j] += weight * (
+                section.hem(section.contact + f * (np.pi - section.contact)) - row[j]
+            )
         # The channel and its inner folded bearing follow the trimmed lip as a unit.
         for j in range(51, 58):
             if j in row:
@@ -239,5 +214,20 @@ def install(body, former):
             targets = np.asarray([row[course[i]] for i in ids])
             targets[:, 1] *= np.sign(p[ids, 1])
             p[ids] = targets
+    # Set the separate carbon wake-passage wall behind the painted jamb.
+    # Its moulded roof and curved side stay together across the whole part.
+    wake = mesh.attributes["Sidepod underwash"].data
+    wall = {
+        i
+        for face in mesh.polygons
+        if wake[face.index].value == 4
+        for i in face.vertices
+    }
+    keep = np.array(sorted(i for i in wall if p[i, 0] < -0.887 and course[i] < 0))
+    if len(keep):
+        side = p[keep, 1]
+        p[keep, 1] -= (
+            np.sign(side) * former.jamb_setback * ramp(np.abs(side), 0.80, 0.92)
+        )
     mesh.vertices.foreach_set("co", np.asarray(p, dtype="f4").ravel())
     mesh.update()

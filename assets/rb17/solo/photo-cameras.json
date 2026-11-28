@@ -942,6 +942,33 @@
         12230,
         4750
       ]
+    ],
+    "engine-shoulder-saddle": [
+      "rbat_plan",
+      [
+        8480,
+        4855,
+        10620,
+        5925
+      ]
+    ],
+    "rear-crown-sweep": [
+      "rbat_plan",
+      [
+        10050,
+        5900,
+        12770,
+        6720
+      ]
+    ],
+    "rear-shoulder-oblique": [
+      "rbat_rear_uq",
+      [
+        7072,
+        2042,
+        9471,
+        3655
+      ]
     ]
   }
 }

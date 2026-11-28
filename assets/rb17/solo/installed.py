@@ -22,6 +22,35 @@ def shift_world(obj, delta):
     obj.matrix_world = transform
 
 
+def fit_firewall(obj, shell, graph):
+    """Seat the upholstered bulkhead underneath the closed cabin envelope."""
+    covers = [shell]
+    for name in (
+        "Carbon roof hoop and engine coaming",
+        "L | gullwing outer shell",
+        "R | gullwing outer shell",
+    ):
+        covers.append(BVHTree.FromObject(bpy.data.objects[name], graph))
+    points = world_points(obj.evaluated_get(graph))
+    base = points[:, 2].min()
+    scale = 1.0
+    for x, y, z in points[points[:, 2] > 0.65]:
+        hits = [
+            cover.ray_cast(Vector((x, y, 1.4)), Vector((0, 0, -1)))[0]
+            for cover in covers
+        ]
+        roof = max((p.z for p in hits if p is not None), default=0.0)
+        if roof > 0.65:
+            # Allow for the 5.2 mm structural roof and the upholstery clearance.
+            scale = min(scale, (roof - 0.009 - base) / (z - base))
+    points = world_points(obj)
+    points[:, 2] = base + (points[:, 2] - base) * scale
+    inverse = np.linalg.inv(np.asarray(obj.matrix_world))
+    local = points @ inverse[:3, :3].T + inverse[:3, 3]
+    obj.data.vertices.foreach_set("co", np.asarray(local, dtype="f4").ravel())
+    obj.data.update()
+
+
 def install(body):
     library = HERE / "package" / "installed-components.blend"
     with bpy.data.libraries.load(str(library), link=False) as (source, target):
@@ -43,6 +72,8 @@ def install(body):
             )
             if hit is not None:
                 shift_world(obj, (0, 0, hit.z - foot[2] - 0.002))
+        elif obj.name == "Monocoque • upholstered engine firewall":
+            fit_firewall(obj, shell, graph)
         elif "friction ring" in obj.name or obj.name.startswith("Brake bell"):
             # Already machined with circumferential stations. Keep the sharp
             # friction faces, ventilation channels and pilot bores in their cages.

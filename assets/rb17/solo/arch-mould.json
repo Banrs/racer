@@ -82,5 +82,6 @@
       ]
     ]
   },
-  "shoulderDatumBreadthM": 0.785
+  "shoulderDatumBreadthM": 0.785,
+  "wakeWallMountSetbackM": 0.012
 }

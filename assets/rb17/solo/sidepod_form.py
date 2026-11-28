@@ -109,7 +109,9 @@ def mount(bm, hand):
         formed = np.asarray(formed)
         shoulder_weight = ease((t - 0.57) / 0.18)
         if shoulder_weight:
-            formed += shoulder_weight * (die.rear_jamb(t, root, 16, heel) - formed)
+            shoulder = die.rear_jamb(t, root, 16, heel)
+            press.mounting_return(shoulder, 16, t, side)
+            formed += shoulder_weight * (shoulder - formed)
         # Shared vertices at the fore and aft abutments carry the wheelhouse
         # wall into its proper painted jamb. Both branches stay open between.
         points = original + weight * (formed - original)
@@ -125,7 +127,8 @@ def mount(bm, hand):
         for j in range(len(a) - 1):
             f = bm.faces.new((a[j], a[j + 1], b[j + 1], b[j]))
             f.smooth = True
-            f.material_index = int(j >= 16)
+            edge_course = 18 if a[0].co.x >= 0.57 else 16
+            f.material_index = int(j >= edge_course)
     for q in old:
         if q.is_valid and not q.link_faces:
             bm.verts.remove(q)

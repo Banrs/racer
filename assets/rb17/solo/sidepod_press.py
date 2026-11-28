@@ -599,6 +599,29 @@ def _web(s, lower):
     return [a.lerp(b, t) for a, b in zip(simple, free)]
 
 
+def mounting_return(section, course, s, web):
+    """Form the inboard bond flange against the actual sidepod cassette wall."""
+    # The upper extractor opens between the second and third web courses.
+    # Its mounting flange stops above the port. Aft of the extractor the
+    # flange continues to the upper edge of the fork.
+    end = _ease(0.79, 0.87, s)
+    rail = np.array(
+        [tuple(p) for p in (*web[:3], web[2].lerp(web[3], max(0.005, end)))]
+    )
+    tangent = np.gradient(rail[:, 1:], axis=0)
+    tangent /= np.linalg.norm(tangent, axis=1)[:, None]
+    inside = rail.copy()
+    inside[:, 1] += 0.012 * tangent[:, 1]
+    inside[:, 2] -= 0.012 * tangent[:, 0]
+    distances = np.r_[0.0, np.cumsum(np.linalg.norm(np.diff(inside, axis=0), axis=1))]
+    profile = PchipInterpolator(distances / distances[-1], inside, axis=0)
+    start = 32 - course
+    seat = section[start] - inside[0]
+    for j, u in enumerate(np.linspace(0, 1, len(section) - start)):
+        section[start + j] = profile(u) + (1 - _ease(0, 0.42, u)) * seat
+    return section
+
+
 class _Cage:
     def __init__(self, sign):
         self.sign = sign

@@ -95,7 +95,10 @@ def install(body):
                 ay[i] < w[i], (ay[i] - w[i]) / left, (ay[i] - w[i]) / right[i]
             )
             run = ease((xi + 0.14) / 0.23) * (1 - ease((xi - 1.87) / 0.17))
-            blend = run
+            # The cage and the evaluated skin converge at different rates near
+            # a short span. End the forming displacement with zero slope and
+            # curvature on both margins of the continuous shoulder.
+            blend = run * ease(ui / 0.17) * ease((1 - ui) / 0.35)
             shift = target(np.clip(xi, rail[0, 0], rail[-1, 0])) - w[i]
             out[i, 1] += np.sign(y[i]) * shift * blend * (1 - ease(np.abs(side)))
             out[i, 2] += (nominal - z[i]) * blend

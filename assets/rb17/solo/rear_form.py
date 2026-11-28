@@ -3,10 +3,11 @@
 import json
 from pathlib import Path
 import numpy as np
-from scipy.interpolate import BSpline, CubicSpline, PchipInterpolator
+from scipy.interpolate import CubicSpline, PchipInterpolator, make_lsq_spline
 from panel_work import Panel, edit, stations
-from wheel_forms import WheelOpening, ease
+from wheel_forms import WheelOpening, WheelShoulder, ease
 from clamshell_die import Clamshell
+import sidepod_press as press
 
 
 def form(bm, hand):
@@ -39,6 +40,24 @@ def form(bm, hand):
         observation[:, 0], observation[:, 1:], axis=0, bc_type="natural"
     )
     dense = stations(x)
+    datum_y = 0.775
+    # Longitudinal crown elevation is a single cubic rail independent of the
+    # S-shaped slot in plan. The silver side exposure fixes the open lip height.
+    samples = np.linspace(t0, t1, 25)
+    levels = []
+    for q in samples:
+        rim = blend(q)[20]
+        rim[[0, 2]] = axle.circular(azimuth(q))
+        y, _, low_z = shots(q)
+        side = WheelShoulder.lateral(datum_y, rim[1] + axle.roll, die.rear_breadth(q))
+        angle_at_cut = WheelShoulder.angle(y, *side)
+        depth = max(0.015, low_z - rim[2])
+        power = 1 + 3 * ease((depth - 0.055) / 0.20)
+        fraction = 1 - (1 - np.cos(angle_at_cut)) ** power
+        levels.append(rim[2] + depth / fraction)
+    knots = np.r_[[t0] * 4, [1.56, 1.76], [t1] * 4]
+    height_rail = make_lsq_spline(samples, levels, knots, k=3)
+
     # The shell and its return share this press. Only the slot separates the
     # top lip from the lower skin, and its dark face is actual carbon laminate.
     rows = []
@@ -73,84 +92,57 @@ def form(bm, hand):
         opened = ease((t - 1.15) / 0.14) * ease((2.12 - t) / 0.09)
         spacing = (1 - opened) * 0.022 + opened * 0.002
         low = joint + [0, spacing, -gap - opened * 0.0016]
-        direction = low[[0, 2]] - rim[[0, 2]]
-        unit = np.array([direction[0], 0, direction[1]]) / max(
-            0.0001, np.linalg.norm(direction)
+        stock_height = die.height(t, datum_y)
+        elevation = stock_height + photo_weight * (
+            height_rail(r0) + (t - r0) * height_rail(r0, 1) - stock_height
         )
-        outer = np.array([0, 1.0, 0])
-        radius = axle.roll
-        centre_roll = rim + radius * unit
-        root = centre_roll + radius * outer
-        # The rear wheel lip turns in below the shoulder. Its breadth is
-        # independent of the sprung body's widest point seen in plan.
-        shoulder_y = float(die.rear_breadth(t))
-        dx, dz = root[0] - low[0], root[2] - low[2]
-        shoulder = BSpline(
-            [0, 0, 0, 0, 0.23, 0.48, 0.75, 1, 1, 1, 1],
-            [
-                low,
-                [t, low[1] + 0.58 * (shoulder_y - low[1]), low[2]],
-                [t + 0.04 * dx, shoulder_y - 0.002, low[2] + 0.035 * dz],
-                [t + 0.14 * dx, shoulder_y + 0.0015, low[2] + 0.18 * dz],
-                [t + 0.44 * dx, shoulder_y + 0.001, low[2] + 0.51 * dz],
-                [
-                    root[0] - 0.18 * dx,
-                    root[1] + 0.35 * (shoulder_y - root[1]),
-                    root[2] - 0.19 * dz,
-                ],
-                root,
-            ],
-            3,
+        power = 1 + 3 * ease((z_low - rim[2] - 0.055) / 0.20)
+        stock = WheelShoulder(
+            np.array([t, datum_y, elevation]),
+            rim,
+            die.rear_breadth(t),
+            axle.roll,
+            power,
         )
-
-        def section(f):
-            # An ellipse has a vertical tangent at the hem and a transverse
-            # tangent at the shoulder. Each adjoining surface uses that tangent.
-            theta = f * np.pi / 2
-            point = root + np.sin(theta) * (low - root)
-            # The lateral travel runs from the outer hem inboard to the slot.
-            point[1] = root[1] + (low[1] - root[1]) * (1.0 - np.cos(theta))
-            cheek = 1 - ease((t - 1.34) / 0.24)
-            return point + cheek * (shoulder(1 - f) - point)
-
-        inner_offset = start[2] - die.height(*start[:2])
-        outer_offset = joint[2] - die.height(*joint[:2])
+        lower_cut = stock.trimmed_at(low[1])
+        a[6] = stock.point(lower_cut)
+        # The upper skin carries a broad offset for the free laminate. Moving
+        # the slit changes only its trim lines, never the adjacent shoulder.
+        lid = max(0.0024, z_top - z_low)
+        inner = min(start[1], datum_y - 0.045)
+        base_z = die.height(t, inner)
+        slope = (die.height(t, inner + 0.001) - die.height(t, inner - 0.001)) / 0.002
         for j, f in ((1, 0.35), (2, 0.64), (3, 0.87), (4, 0.974), (5, 1.0)):
-            a[j] = start + f * (joint - start)
-            section_weight = ease(f)
-            a[j, 2] = (
-                die.height(*a[j, :2])
-                + (1 - section_weight) * inner_offset
-                + section_weight * outer_offset
-            )
-        a[6] = low
-        for j, f in enumerate(
-            (
-                0.98,
-                0.91,
-                0.81,
-                0.705,
-                0.595,
-                0.48,
-                0.365,
-                0.257,
-                0.16,
-                0.085,
-                0.031,
-                0.0,
-            ),
-            7,
-        ):
-            a[j] = section(f)
-        for j, frac in ((18, 0.20), (19, 0.65), (20, 1.0)):
-            phi = frac * np.pi / 2
-            a[j] = centre_roll + radius * (np.cos(phi) * outer - np.sin(phi) * unit)
+            y = start[1] + f * (joint[1] - start[1])
+            if y >= datum_y:
+                point = stock.point(stock.trimmed_at(y))
+            else:
+                u = np.clip((y - inner) / (datum_y - inner), 0, 1)
+                point = np.array(
+                    [
+                        t,
+                        y,
+                        (1 + 2 * u) * (1 - u) ** 2 * base_z
+                        + u * u * (3 - 2 * u) * elevation
+                        + (datum_y - inner) * slope * u * (1 - u) ** 2,
+                    ]
+                )
+            point[2] += lid * ease((y - inner) / (datum_y - inner))
+            a[j] = point
+        for j, f in enumerate(np.linspace(0.07, 1, 12), 7):
+            a[j] = stock.point(lower_cut + f * (np.pi / 2 - lower_cut))
+        for j, f in ((18, 0.2), (19, 0.65), (20, 1.0)):
+            a[j] = stock.hem(stock.contact + f * (np.pi - stock.contact))
+        outer = np.array([0.0, 1.0, 0.0])
         width = max(0.014, rim[1] - base[-1, 1])
         for j, frac in ((21, 0.24), (22, 0.68), (23, 1.0)):
             a[j] = rim - frac * width * outer
         if t < 1.335:
             before_slot = 1 - ease((t - 1.14) / 0.195)
             jamb = die.rear_jamb(t, start, 20, rim)
+            if t < press.AFT:
+                web = press._web(t, press._blade_row((t, None, "land"))[0])
+                press.mounting_return(jamb, 20, t, web)
             a += before_slot * (jamb - a)
         rows.append((base + retained * (a - base)) * [1, hand, 1])
     n, m = len(rows), len(chart.v)

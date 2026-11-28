@@ -23169,6 +23169,12 @@ const UI_CSS = /* css */`
 .ag-lobby .st{margin:0 0 calc(var(--u)*.5);color:var(--ink-dim)}
 .ag-lobby .pl{display:flex;justify-content:space-between;gap:1em;padding:.3em 0;border-bottom:1px solid var(--hair)}
 .ag-lobby .pl.me{color:var(--glow-hot)}
+.ag-lobby .st.ok{color:var(--ink)}
+.ag-lobby .st.ok::before{content:"";display:inline-block;width:.55em;height:.55em;margin-right:.5em;border-radius:50%;background:#5fd38d;box-shadow:0 0 6px rgba(95,211,141,.7)}
+.ag-lobby ol{margin:0 0 calc(var(--u)*.6);padding-left:1.3em;color:var(--ink-dim);line-height:1.45}
+.ag-lobby ol li{margin-bottom:.35em}
+.ag-lobby ol b{color:var(--ink);font-weight:600}
+.ag-lobby .cmd{display:block;margin:.4em 0 .2em;padding:.55em .7em;border:1px solid var(--hair);border-radius:3px;background:rgba(7,10,18,.6);font:11px/1.45 ui-monospace,Consolas,monospace;color:var(--ink);word-break:break-all;user-select:all;pointer-events:auto}
 .hud-net{position:absolute;right:16px;top:50%;margin:0;padding:.6em .8em;border-radius:4px;background:rgba(7,10,18,.72);font:11px/1.5 ui-monospace,Consolas,monospace;color:var(--ink);pointer-events:auto;cursor:copy}
 .ag-row.focus .sl i{background:var(--glow-hot)}
 .ag-row.back{color:var(--ink-dim);font-size:max(13px,calc(var(--u)*.95))}
@@ -24087,6 +24093,7 @@ function createMenu(host, hintEl, api) {
     }
     host.scrollTop = 0;
     m.focus(focus || 0);
+    m.onShow?.(name);
   };
   m.focus = (i, quiet) => {
     const n = m.rows.length;
@@ -24372,9 +24379,61 @@ function createUI(root, handlers) {
     { label: 'Conditions', page: 'conditions', detail: () => optionText('timeOfDay') + ' · ' + optionText('weather'), hint: 'Weather and time of day.' },
     { label: 'Grid', page: 'grid', detail: gridText, hint: 'Grid size, your starting place, the rivals and the start.' },
   ];
+  // ---- a race server on this computer: looked for (GET /status) while the Multiplayer pages are open, so the page can
+  // say whether one runs and Connect can find it with the Server field left empty
+  const PORT = 8642, served = location.protocol.startsWith('http');
+  let localServer = null, probing = 0;
+  const probeUrl = () => (served ? location.origin : `http://127.0.0.1:${PORT}`) + '/status';
+  async function probe() {
+    let found = null;
+    try {
+      const r = await fetch(probeUrl(), { cache: 'no-store', signal: AbortSignal.timeout(1500) });
+      const s = r.ok && await r.json();
+      if (s && s.app === 'alpenglow') found = s;
+    } catch { /* nothing there */ }
+    const changed = JSON.stringify(found) !== JSON.stringify(localServer);
+    localServer = found;
+    if (changed && ui.screen === 'title' && !lobbyView.connected && (titleMenu.page === 'online' || titleMenu.page === 'host')) titleMenu.show(titleMenu.page, titleMenu.index);
+  }
+  function watchLocal(on) {
+    if (on === !!probing) return;
+    clearInterval(probing); probing = 0;
+    if (on) { probe(); probing = setInterval(() => (ui.screen === 'title' ? probe() : watchLocal(false)), 2000); }
+  }
+  titleMenu.onShow = (page) => watchLocal(!lobbyView.connected && (page === 'online' || page === 'host'));
+  const localText = () => (localServer
+    ? `Race server running on this computer (${localServer.name})` + (localServer.players ? ` · ${localServer.players} in the lobby` : '')
+    : 'No race server running on this computer.');
+  // the command that starts the server carried in this file (tools/build.mjs): node reads the file and runs it
+  const filePath = () => {
+    const p = decodeURIComponent(location.pathname);
+    return /^\/[A-Za-z]:\//.test(p) ? p.slice(1).replace(/\//g, '\\') : p;
+  };
+  const hostCommand = () => `node -e "const f=process.argv[1],h=require('fs').readFileSync(f,'utf8'),m='<script type=text/plain id=alpenglow-server>',a=h.lastIndexOf(m)+m.length;new Function('require','gameFile',h.slice(a,h.indexOf('<\/script>',a)))(require,f)" '${filePath()}'`;   // (<\/: this is inside the game's own script)
+  const isWindows = /Windows/.test(navigator.userAgent);
+  function hostNode() {
+    const box = el('div', 'ag-lobby');
+    if (localServer) box.append(el('p', 'st ok', localText()));
+    const steps = el('ol');
+    const step = (...parts) => { const li = el('li'); li.append(...parts); steps.append(li); return li; };
+    step(el('b', '', 'Install Node.js'), ' once, from nodejs.org (the LTS download). Many computers already have it.');
+    const run = step(el('b', '', isWindows ? 'Open PowerShell' : 'Open Terminal'), isWindows ? ' (Start menu, type PowerShell) and run:' : ' (Spotlight, type Terminal) and run:');
+    run.append(el('code', 'cmd', hostCommand()));
+    step(el('b', '', 'Keep that window open'), ': it is the server. Closing it stops the race.');
+    step(el('b', '', 'Back here, Connect'), ': this page finds the server on this computer by itself.');
+    step(el('b', '', 'Other players'), ' on your network open their copy of this file, Multiplayer, and enter the address the server window shows (your computer’s address, port ' + PORT + ').');
+    box.append(steps);
+    return box;
+  }
+  function copyCommand() {
+    const text = hostCommand();
+    (navigator.clipboard?.writeText(text) ?? Promise.reject()).then(() => ui.message('Command copied', 'info', 2), () => ui.message('Select the command and copy it', 'warn', 3));
+  }
   function lobbyNode() {
     const v = lobbyView, l = v.lobby, box = el('div', 'ag-lobby');
+    if (!v.connected) box.append(el('p', 'st' + (localServer ? ' ok' : ''), localText()));
     if (v.connected && l?.server) box.append(el('p', 'st', 'Hosted by ' + l.server + (l.host ? '' : ' · anyone here can set up and start the race')));
+    if (v.connected && l?.join?.length) box.append(el('p', 'st', 'Others on your network join with ' + l.join.join(' or ')));
     if (v.status) box.append(el('p', 'st', v.status));
     for (const p of (v.connected && l?.players) || []) {
       const tags = [p.id === l.host ? 'Host' : '', p.racing && l.state !== 'lobby' ? 'Racing' : ''].filter(Boolean).join(' · ');
@@ -24390,9 +24449,10 @@ function createUI(root, handlers) {
     get items() {
       const v = lobbyView;
       if (!v.connected) return [{ node: lobbyNode }, { node: textField('Name', NAME_KEY, 'Driver') },
-        { node: textField('Server', SERVER_KEY, location.host ? 'This page’s server' : 'host:port') },
-        { label: 'Connect', primary: true, run: () => call('onConnect', { address: stored(SERVER_KEY), name: stored(NAME_KEY) || 'Driver' }),
-          hint: 'Race friends through an Alpenglow race server (npm run serve). Leave Server empty to use the one this page came from.' },
+        { node: textField('Server', SERVER_KEY, served ? 'This page’s server' : localServer ? 'This computer' : 'address:port') },
+        { label: 'Connect', primary: true, run: connect,
+          hint: 'Join a race server. Leave Server empty to join the one on this computer.' },
+        ...(served ? [] : [{ label: 'Host a race', page: 'host', hint: 'Run a race server on this computer for players on your network.' }]),
         back];
       const host = v.isHost && v.lobby?.state === 'lobby';
       return [{ node: lobbyNode },
@@ -24401,6 +24461,17 @@ function createUI(root, handlers) {
         { label: 'Leave', run: () => call('onLeave'), hint: 'Disconnect from the race server.' }];
     },
   };
+  function connect() {
+    const address = stored(SERVER_KEY) || (served ? '' : localServer ? `127.0.0.1:${localServer.port}` : '');
+    if (!address && !served) { ui.message('No race server on this computer: enter an address, or host a race', 'warn', 4); return; }
+    call('onConnect', { address, name: stored(NAME_KEY) || 'Driver' });
+  }
+  const hostPage = { title: 'Host a race', get items() { return [
+    { node: hostNode },
+    { label: 'Copy command', primary: true, run: copyCommand, hint: 'Copies the command in step 2.' },
+    ...(localServer ? [{ label: 'Connect', run: () => { titleMenu.back(); connect(); }, hint: 'Join the server on this computer.' }] : []),
+    back,
+  ]; } };
   ui.showLobby = (view) => {
     lobbyView = view;
     if (ui.screen !== 'title') return;
@@ -24431,6 +24502,7 @@ function createUI(root, handlers) {
       return [roomRow('gridSize'), roomRow('grid'), roomRow('difficulty'), roomRow('field'), roomRow('skipFormationLap'), ...(lobbyView.connected ? [roomRow('contact')] : []), back];
     } },
     online: onlinePage,
+    host: hostPage,
   }, subPages);
   function resume() { ui.showHud(); call('onResume'); }
   function pause() { if (ui.screen !== 'hud') return; ui.showPause(); call('onPause'); }
@@ -27720,4 +27792,526 @@ return {};
 })();
 </script>
 
+<script type=text/plain id=alpenglow-server>
+'use strict';
+// Alpenglow race server (server/standalone.mjs), run by the command on the Multiplayer › Host a race page.
+const __m = Object.create(null);
+{
+  const html = require('node:fs').readFileSync(gameFile, 'utf8');
+  for (const [a, b] of [[18317,27222],[27266,41186],[41236,50812],[50866,56297],[56340,75328],[75375,160733],[160781,1003412],[1003460,1823550],[1823590,1827962],[1828017,2087162],[2087210,2091595],[2091637,2092772],[2092812,2107469],[2107503,2109433],[2109466,2133742],[2390324,2413820],[2413850,2420686],[2420716,2444785],[2444818,2504108],[2504138,2520916],[2520944,2570047],[2570077,2619800],[3272395,3278149],[3278183,3283384]]) new Function('__m', '"use strict";\n' + html.slice(a, b))(__m);
+}
+/* ==== server/room.mjs ==== */
+__m["../server/room.mjs"] = (() => {
+// One race room: the lobby (who is in, the host's settings) and the race it runs.
+//
+// The host is the machine the server runs on (the room's name is that machine's). A person playing on it (connected
+// from that machine itself) is the host player: they choose the settings and start. With nobody playing on it (a
+// server on its own, or with only bot drivers there), any person in the lobby may; bots only with no person in.
+// Starting sends every player the race setup
+// ('race'); each builds the circuit and its race and answers 'loaded' with the race options it built (the host's are
+// the ones raced here). Then the server runs the race in the 'host' role: the AI field and race control here, each
+// human car on its driver's machine (see NETWORK ROLES in src/sim/race.js).
+//
+// Messages (JSON unless noted; see src/net/protocol.js):
+//   in   hello { protocol, name, car, bot (a bot driver) } · ping { t } · profile { name, car } · settings { settings } · start (who controls)
+//        loaded { race } · away { away } (tab hidden / shown) · skip (host: skip the formation lap) · CAR (binary)
+//   out  welcome { id } · pong { t, ts } · lobby { players [{ ..., bot, control }], host (player id, 0: none playing), server (host machine), join (addresses others connect to), settings, state }
+//        · race { config } · go
+//        handover { slot, to: 'you' | 'host', t, rec } · events { events } · timing · end · error { text } · SNAPSHOT (binary)
+const { CIRCUITS, circuitById } = __m["world/circuits/index.js"];
+const { prepareCircuit } = __m["world/surveyedroad.js"];
+const { getTrack } = __m["world/track.js"];
+const { Race } = __m["sim/race.js"];
+const { makeRecord, readCar, writeCar } = __m["net/carstate.js"];
+const { PROTOCOL, encodeJSON, encodeSnapshot, timingOf } = __m["net/protocol.js"];
+
+const CARS = 20;                // the most cars a race can have
+const TICK_MS = 1000 / 120, SNAPSHOT_MS = 1000 / 60, TIMING_MS = 200;
+const LOAD_TIMEOUT_MS = 120000, FINISHED_LINGER_MS = 30000;
+const FAR_M = 500;              // along the lap: beyond this a car is sent at a sixth of the snapshot rate (10 Hz)
+// The settings the host chooses: [default, choices | [min, max]]
+const SETTINGS = {
+  circuit: [CIRCUITS[0].id, CIRCUITS.map((c) => c.id)],
+  weather: ['clear', ['clear', 'drying', 'rain']],
+  timeOfDay: ['afternoon', ['afternoon', 'golden', 'dusk']],
+  field: ['same', ['same', 'mixed']],
+  setup: ['circuit', ['circuit', 'standard', 'qualifying']],
+  contact: ['ghost', ['ghost', 'full']],
+  skipFormationLap: [true, [true, false]],
+  difficulty: [0.62, [0, 1]],
+  grid: [16, [1, CARS]],
+  gridSize: [CARS, [0, CARS]],    // the field: the drivers, and AI rivals up to this many cars (0: the drivers only)
+};
+const DEFAULTS = Object.fromEntries(Object.entries(SETTINGS).map(([k, [d]]) => [k, d]));
+// the race options a client reports that the server races with (the rest are the server's own)
+const RACE_KEYS = ['laps', 'setup', 'grip', 'models', 'skipFormationLap', 'difficulty'];
+
+function cleanSettings(cur, s) {
+  const out = { ...cur };
+  for (const [k, [, allowed]] of Object.entries(SETTINGS)) {
+    const v = s?.[k];
+    if (v === undefined) continue;
+    const ok = typeof allowed[0] === 'number' && typeof v === 'number' ? v >= allowed[0] && v <= allowed[1] : allowed.includes(v);
+    if (ok) out[k] = k === 'grid' || k === 'gridSize' ? Math.round(v) : v;
+  }
+  return out;
+}
+const cleanName = (n) => String(n ?? '').replace(/[^\p{L}\p{N} ._'-]/gu, '').trim().slice(0, 18) || 'Driver';
+
+class Room {
+  // name: the host machine's, for the lobby · defaults: settings to start the lobby with (a server's --grid-size, say)
+  constructor({ log = console.log, defaults = {}, name = '' } = {}) {
+    this.log = log;
+    this.name = String(name).slice(0, 40);
+    this.players = [];           // in joining order; the first one through hello is the host
+    this.nextId = 1;
+    this.settings = cleanSettings(DEFAULTS, defaults);
+    this.state = 'lobby';        // 'lobby' | 'loading' | 'racing'
+    this.race = null;
+  }
+
+  // the host player: the first person playing on the host machine itself, if any
+  get host() { return this.players.find((p) => p.greeted && p.local && !p.bot) || null; }
+
+  // who may choose the settings and start: the host player; with none, any person in; with no person, the bots
+  _controls(p) {
+    const h = this.host;
+    if (h) return p === h;
+    return this.players.some((q) => q.greeted && !q.bot) ? !p.bot : true;
+  }
+
+  // socket: { send(bytes), close(), buffered } · local: the connection comes from the host machine itself
+  join(socket, { local = false } = {}) {
+    const p = { id: this.nextId++, socket, local, name: 'Driver', car: null, slot: -1, loaded: false, away: false, greeted: false };
+    this.players.push(p);
+    return p;
+  }
+
+  leave(p) {
+    const i = this.players.indexOf(p);
+    if (i < 0) return;
+    this.players.splice(i, 1);
+    if (p.greeted) this.log(`${p.name} left`);
+    const car = this._carOf(p);
+    if (car?.remote) this.race.takeOver(car);
+    if (!this.players.length) this._end();
+    else if (this.state === 'loading') this._maybeBegin();
+    this._lobby();
+  }
+
+  message(p, m) {
+    if (!m || typeof m.type !== 'string') return;
+    if (!p.greeted && m.type !== 'hello') return;
+    const host = this._controls(p);
+    switch (m.type) {
+      case 'hello':
+        if (m.protocol !== PROTOCOL) { this._send(p, { type: 'error', text: 'This game is a different version from the server. Reload the page.' }); p.socket.close(); return; }
+        p.greeted = true; p.name = cleanName(m.name); p.car = typeof m.car === 'string' ? m.car : null; p.bot = m.bot === true;
+        this._send(p, { type: 'welcome', id: p.id });
+        this.log(`${p.name} joined`);
+        if (this.state !== 'lobby') this._send(p, { type: 'error', text: 'A race is under way: you will join the next one.' });
+        this._lobby();
+        return;
+      case 'ping': this._send(p, { type: 'pong', t: m.t, ts: performance.now() }); return;
+      case 'profile':
+        if (this.state !== 'lobby') return;
+        p.name = cleanName(m.name ?? p.name); if (typeof m.car === 'string') p.car = m.car;
+        this._lobby(); return;
+      case 'settings': if (host && this.state === 'lobby') { this.settings = cleanSettings(this.settings, m.settings); this._lobby(); } return;
+      case 'start': if (host && this.state === 'lobby') this._start(); return;
+      case 'loaded': if (this.state !== 'lobby' && p.slot >= 0 && !p.loaded) this._loaded(p, m.race); return;
+      case 'away': this._away(p, !!m.away); return;
+      case 'skip': if (host && this.race) this.race.skipFormation(); return;
+    }
+  }
+
+  // binary CAR: the state of the car p drives, for race time t
+  carState(p, t, rec) {
+    const car = this._carOf(p), race = this.race;
+    if (!car?.remote || !Number.isFinite(t)) return;
+    const respawns = car.respawns || 0;
+    writeCar(car, rec);
+    // (stamped no earlier than its last state, nor ahead of this race's clock by more than a little)
+    t = Math.min(Math.max(t, car._tNow), race.time + 0.5);
+    // the state as its driver sent it, for the snapshots: with its own stamp, so the others place it at its moment
+    this.raw[car.index] = { rec, t };
+    // and on to the others at once, not at the next snapshot (up to a snapshot interval sooner)
+    const clock = performance.now() - race.acc * 1000, msg = encodeSnapshot(clock, race, [{ slot: car.index, age: (race.time - t) * 1000, rec }]);
+    for (const q of this.players) if (q !== p && q.loaded && q.socket.buffered <= 1 << 16) q.socket.send(msg);
+    race.remoteMoved(car, t, (car.respawns || 0) !== respawns);
+    // with contact on, the AI meets the car where it is by now: its state is the link's latency old
+    if (!race.ghostHumans) { const k = Math.min(Math.max(race.time - t, 0), 0.2); for (let i = 0; i < 3; i++) car.pos[i] += car.vel[i] * k; }
+  }
+
+  // ---------------------------------------------------------------------------------- lobby
+  _send(p, msg) { p.socket.send(encodeJSON(msg)); }
+  _broadcast(msg) { const b = encodeJSON(msg); for (const p of this.players) if (p.greeted) p.socket.send(b); }
+  _lobby() {
+    this._broadcast({
+      type: 'lobby', state: this.state, settings: this.settings, host: this.host?.id ?? 0, server: this.name, join: this.joinAt || [],
+      players: this.players.filter((p) => p.greeted).map((p) => ({ id: p.id, name: p.name, car: p.car, slot: p.slot, racing: p.slot >= 0, bot: !!p.bot, control: this._controls(p) })),
+    });
+  }
+
+  _start() {
+    const players = this.players.filter((p) => p.greeted);
+    // humans take the host's grid position and the places in front of it, in joining order (wrapping round the grid)
+    const n = Math.min(CARS, Math.max(this.settings.gridSize, players.length, 1)), first = Math.min(this.settings.grid, n) - 1;
+    players.forEach((p, k) => { p.slot = (first - k + n * 2) % n; p.loaded = false; p.away = false; });
+    this.config = {
+      seed: (Math.random() * 2 ** 31) | 0, settings: this.settings, cars: n,
+      humans: players.map((p) => ({ id: p.id, name: p.name, car: p.car, slot: p.slot })),
+    };
+    this.raceOpts = null;
+    this.state = 'loading';
+    this.log(`race: ${this.settings.circuit}, ${players.length} driver(s), ${n} cars`);
+    const def = circuitById(this.settings.circuit);
+    this.trackP = prepareCircuit(def).then(() => getTrack(def.id));
+    this.loadTimer = setTimeout(() => this._begin(), LOAD_TIMEOUT_MS);
+    this._broadcast({ type: 'race', config: this.config });
+    this._lobby();
+  }
+
+  _loaded(p, opts) {
+    p.loaded = true;
+    if (opts && typeof opts === 'object' && (!this.raceOpts || p === this.host)) this.raceOpts = opts;
+    if (this.state === 'racing') { this._send(p, { type: 'go' }); this._handTo(p); }    // a late loader joins the race
+    else this._maybeBegin();
+  }
+
+  _maybeBegin() {
+    const racers = this.players.filter((p) => p.slot >= 0);
+    if (racers.length && racers.every((p) => p.loaded)) this._begin();
+  }
+
+  async _begin() {
+    if (this.state !== 'loading') return;
+    clearTimeout(this.loadTimer);
+    if (!this.raceOpts) { this._abort('No driver finished loading the circuit.'); return; }
+    let track;
+    try { track = await this.trackP; } catch (e) { this._abort('The circuit could not be built: ' + e.message); return; }
+    if (this.state !== 'loading') return;
+    const own = Object.fromEntries(RACE_KEYS.filter((k) => k in this.raceOpts).map((k) => [k, this.raceOpts[k]]));
+    this.race = new Race({
+      ...own, track, carCount: this.config.cars, playerSlot: -1, role: 'host', seed: this.config.seed,
+      humanSlots: this.config.humans.map((h) => h.slot), ghostHumans: this.settings.contact !== 'full',
+    });
+    this.state = 'racing';
+    this.rec = makeRecord();
+    this.recs = this.race.cars.map(() => makeRecord());
+    this.raw = this.race.cars.map(() => null);                    // each human car's latest state from its driver: { rec, t }
+    this.ages = new Float64Array(this.race.cars.length);
+    this.pending = [];                                  // events since the last snapshot
+    this.finishedAt = 0;
+    const now = performance.now();
+    this.last = now; this.nextSnap = now; this.nextTiming = now;
+    this.timer = setInterval(() => this._tick(), TICK_MS);
+    for (const p of this.players) if (p.loaded) this._send(p, { type: 'go' });
+    this._lobby();
+  }
+
+  _abort(text) { this._broadcast({ type: 'error', text }); this._end(); }
+
+  _end() {
+    clearInterval(this.timer); clearTimeout(this.loadTimer);
+    this.timer = null; this.race = null; this.state = 'lobby';
+    for (const p of this.players) { p.slot = -1; p.loaded = false; }
+    this._broadcast({ type: 'end' });
+    this._lobby();
+  }
+
+  // ---------------------------------------------------------------------------------- the race
+  _carOf(p) { return this.race && p.slot >= 0 ? this.race.cars[p.slot] : null; }
+  _ownerOf(slot) { return this.players.find((p) => p.slot === slot) || null; }
+
+  // The driver takes their car (at the green, or back from away). The state is the car's now, for them to run on.
+  _handTo(p) {
+    const car = this._carOf(p), race = this.race;
+    if (!car || p.away || !p.loaded || car.finished || race.phase !== 'racing') return;
+    race.setRemote(car);
+    this.raw[car.index] = null;
+    this._send(p, { type: 'handover', slot: p.slot, to: 'you', t: race.time, rec: Array.from(readCar(car, this.rec)) });
+  }
+
+  _away(p, away) {
+    p.away = away;
+    const car = this._carOf(p);
+    if (!car) return;
+    if (away && car.remote) { this.race.takeOver(car); this._send(p, { type: 'handover', slot: p.slot, to: 'host' }); }
+    else if (!away && !car.remote) this._handTo(p);
+  }
+
+  _tick() {
+    const race = this.race, now = performance.now();
+    race.step((now - this.last) / 1000, null);
+    this.last = now;
+    for (const e of race.events) {
+      this.pending.push(e);
+      if (e.type === 'green') {
+        for (const car of race.humans) {
+          const p = this._ownerOf(car.index);
+          if (p?.loaded && !p.away) this._handTo(p); else race.takeOver(car);
+        }
+      } else if (e.type === 'finish' && race.cars[e.car].isPlayer) {
+        const p = this._ownerOf(e.car);
+        if (p) this._send(p, { type: 'handover', slot: e.car, to: 'host' });
+      }
+    }
+    race.clearEvents();
+    if (now >= this.nextSnap) { this.nextSnap = now + SNAPSHOT_MS; this._snapshot(now); }
+    if (now >= this.nextTiming) { this.nextTiming = now + TIMING_MS; this._broadcast(timingOf(race)); }
+    // over: every car classified, or the humans home a while, or nobody left racing
+    if (race.phase === 'finished' && !this.finishedAt) this.finishedAt = now;
+    if (race.complete || (this.finishedAt && now - this.finishedAt > FINISHED_LINGER_MS) || !this.players.some((p) => p.slot >= 0)) this._end();
+  }
+
+  _snapshot(now) {
+    const race = this.race;
+    if (this.pending.length) { this._broadcast({ type: 'events', events: this.pending }); this.pending = []; }
+    // every state with its own moment: the race state is for now less the step not yet taken (race.acc); a human
+    // car's is its driver's, stamped on their machine (the server never re-stamps it, which would make it judder)
+    const clock = now - race.acc * 1000, ages = this.ages;
+    race.cars.forEach((c, i) => {
+      const raw = c.remote && this.raw[i];
+      if (raw) { this.recs[i].set(raw.rec); ages[i] = (race.time - raw.t) * 1000; } else { readCar(c, this.recs[i]); ages[i] = 0; }
+    });
+    // cars far from a driver's own go at a sixth of the rate (they are predicted across the longer gaps)
+    const all = (this.snapCount = (this.snapCount || 0) + 1) % 6 === 0, track = race.track;
+    for (const p of this.players) {
+      // a link (or a machine) that falls behind skips snapshots rather than queue up stale ones: 64 KB is ~half a second
+      if (!p.loaded || p.socket.buffered > 1 << 16) continue;
+      const mine = this._carOf(p), cars = [];
+      race.cars.forEach((c, slot) => {
+        if (c === mine && c.remote) return;
+        if (all || !mine || Math.abs(track.deltaS(mine.s, c.s)) < FAR_M) cars.push({ slot, age: ages[slot], rec: this.recs[slot] });
+      });
+      p.socket.send(encodeSnapshot(clock, race, cars));
+    }
+  }
+}
+
+return { Room };
+})();
+
+/* ==== server/ws.mjs ==== */
+__m["../server/ws.mjs"] = (() => {
+// A minimal WebSocket server (RFC 6455) on Node's own modules, so the race server needs nothing but Node: the
+// handshake on an HTTP server's 'upgrade', and unfragmented-or-fragmented binary/text messages, ping and close. No
+// extensions (the browser offers permessage-deflate; it is simply not accepted).
+//
+//   const wss = new WebSocketServer({ server, path: '/net', maxPayload })
+//   wss.on('connection', (ws, req) => { ws.send(bytes); ws.on('message', (data, binary) => ...); ws.on('close', ...) })
+//   ws.readyState (ws.OPEN) · ws.bufferedAmount · ws.close() · ws.terminate() · wss.clients · wss.close()
+const { EventEmitter } = require('node:events');
+const { createHash } = require('node:crypto');
+
+const GUID = '258EAFA5-E914-47DA-95CA-C5AB0DC85B11';
+const OPEN = 1, CLOSED = 3;
+
+class Socket extends EventEmitter {
+  constructor(sock, maxPayload) {
+    super();
+    this.sock = sock; this.maxPayload = maxPayload; this.readyState = OPEN; this.buf = Buffer.alloc(0); this.parts = null;
+    sock.setNoDelay(true);
+    sock.on('data', (d) => this._data(d));
+    sock.on('close', () => this._closed());
+    sock.on('error', (e) => this.emit('error', e));
+  }
+  get OPEN() { return OPEN; }
+  get bufferedAmount() { return this.sock.writableLength; }
+
+  send(data) {
+    if (this.readyState !== OPEN) return;
+    const binary = typeof data !== 'string', body = binary ? Buffer.from(data.buffer ?? data, data.byteOffset ?? 0, data.byteLength) : Buffer.from(data);
+    this._frame(binary ? 2 : 1, body);
+  }
+  close() {
+    if (this.readyState !== OPEN) return;
+    this._frame(8, Buffer.alloc(0));
+    this.readyState = 2;
+    this.sock.end();
+  }
+  terminate() { this.sock.destroy(); }
+
+  _frame(op, body) {
+    const n = body.length, head = n < 126 ? Buffer.from([0x80 | op, n]) : n < 65536 ? Buffer.alloc(4) : Buffer.alloc(10);
+    if (n >= 126) {
+      head[0] = 0x80 | op;
+      if (n < 65536) { head[1] = 126; head.writeUInt16BE(n, 2); } else { head[1] = 127; head.writeBigUInt64BE(BigInt(n), 2); }
+    }
+    this.sock.write(Buffer.concat([head, body]));
+  }
+  _data(d) {
+    this.buf = this.buf.length ? Buffer.concat([this.buf, d]) : d;
+    for (;;) {
+      const b = this.buf;
+      if (b.length < 2) return;
+      const fin = b[0] & 0x80, op = b[0] & 0x0f, masked = b[1] & 0x80;
+      let n = b[1] & 0x7f, at = 2;
+      if (n === 126) { if (b.length < 4) return; n = b.readUInt16BE(2); at = 4; } else if (n === 127) { if (b.length < 10) return; n = Number(b.readBigUInt64BE(2)); at = 10; }
+      if (!masked || n > this.maxPayload) { this.terminate(); return; }   // clients must mask
+      if (b.length < at + 4 + n) return;
+      const mask = b.subarray(at, at + 4), body = Buffer.from(b.subarray(at + 4, at + 4 + n));
+      for (let i = 0; i < n; i++) body[i] ^= mask[i & 3];
+      this.buf = b.subarray(at + 4 + n);
+      if (op === 8) { this.close(); return; }
+      if (op === 9) { this._frame(10, body); continue; }
+      if (op === 10) continue;
+      if (op === 1 || op === 2) this.parts = { binary: op === 2, list: [body], size: n };
+      else if (op === 0 && this.parts) { this.parts.list.push(body); this.parts.size += n; }
+      else { this.terminate(); return; }
+      if (this.parts.size > this.maxPayload) { this.terminate(); return; }
+      if (fin) { const p = this.parts; this.parts = null; this.emit('message', p.list.length === 1 ? p.list[0] : Buffer.concat(p.list), p.binary); }
+    }
+  }
+  _closed() {
+    if (this.readyState === CLOSED) return;
+    this.readyState = CLOSED;
+    this.emit('close');
+  }
+}
+
+class WebSocketServer extends EventEmitter {
+  constructor({ server, path, maxPayload = 1 << 20 }) {
+    super();
+    this.clients = new Set();
+    this.server = server;
+    this.onUpgrade = (req, sock) => {
+      const key = req.headers['sec-websocket-key'];
+      if (new URL(req.url, 'http://x').pathname !== path || !key || req.headers.upgrade?.toLowerCase() !== 'websocket') { sock.destroy(); return; }
+      const accept = createHash('sha1').update(key + GUID).digest('base64');
+      sock.write(`HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: ${accept}\r\n\r\n`);
+      const ws = new Socket(sock, maxPayload);
+      this.clients.add(ws);
+      ws.on('close', () => this.clients.delete(ws));
+      this.emit('connection', ws, req);
+    };
+    server.on('upgrade', this.onUpgrade);
+  }
+  close() { this.server.off('upgrade', this.onUpgrade); }
+}
+
+return { WebSocketServer };
+})();
+
+/* ==== server/server.mjs ==== */
+__m["../server/server.mjs"] = (() => {
+// Alpenglow race server: serves the game and runs its network races (server/room.mjs). Node only, no packages.
+// Started from the repository (server/main.mjs, `npm run serve`) or from the game file itself (server/standalone.mjs,
+// the command on the Multiplayer › Host a race page).
+//
+//   startServer({ game, port = 8642, bind = '0.0.0.0', cert, key, quiet, gridSize }) -> { port, room, close() }
+//   game: the Alpenglow.html file to serve
+//
+//   GET /         the game
+//   GET /status   { app: 'alpenglow', protocol, name, port, join: ['address:port', ...], players, state } (CORS open:
+//                 a game page on this machine asks whether a server runs here)
+//   /net          the race's WebSocket
+const fs = require('node:fs');
+const http = require('node:http');
+const https = require('node:https');
+const os = require('node:os');
+const { KIND, PROTOCOL, decode } = __m["net/protocol.js"];
+const { Room } = __m["../server/room.mjs"];
+const { WebSocketServer } = __m["../server/ws.mjs"];
+
+function options(argv, o = {}) {
+  o = { port: 8642, bind: '0.0.0.0', cert: null, key: null, quiet: false, gridSize: 20, ...o };
+  for (let i = 0; i < argv.length; i++) {
+    const a = argv[i];
+    if (a === '--port') o.port = +argv[++i];
+    else if (a === '--tailscale') o.bind = '127.0.0.1';
+    else if (a === '--cert') o.cert = argv[++i];
+    else if (a === '--key') o.key = argv[++i];
+    else if (a === '--quiet') o.quiet = true;
+    else if (a === '--grid-size') o.gridSize = +argv[++i];
+    else throw new Error(`unknown option ${a}`);
+  }
+  return o;
+}
+
+// This machine's addresses on its networks (what other players type to join).
+function lanAddresses() {
+  const out = [];
+  for (const list of Object.values(os.networkInterfaces())) for (const a of list || []) if (a.family === 'IPv4' && !a.internal) out.push(a.address);
+  return out;
+}
+
+// A connection from this machine itself (its player is the host player). Through a proxy on this machine
+// (tailscale serve) every player arrives from loopback: the forwarding headers tell them apart.
+function fromThisMachine(req) {
+  const a = req.socket.remoteAddress || '';
+  const loop = a === '127.0.0.1' || a === '::1' || a === '::ffff:127.0.0.1';
+  return loop && !req.headers['x-forwarded-for'] && !req.headers['tailscale-user-login'];
+}
+
+// Start a server; resolves with { port, room, close() } once it listens.
+function startServer(o) {
+  const log = o.quiet ? () => {} : (...a) => console.log(new Date().toISOString().slice(11, 19), ...a);
+  const tls = o.cert && o.key;
+  if (tls && !(fs.existsSync(o.cert) && fs.existsSync(o.key))) throw new Error(`certificate files not found: ${o.cert}, ${o.key}`);
+  const room = new Room({ log, defaults: { gridSize: o.gridSize ?? 20 }, name: os.hostname() });
+  let port = 0;
+  const status = () => ({ app: 'alpenglow', protocol: PROTOCOL, name: room.name, port, join: room.joinAt, players: room.players.filter((p) => p.greeted).length, state: room.state });
+  const serve = (req, res) => {
+    const path = new URL(req.url, 'http://x').pathname;
+    const open = { 'access-control-allow-origin': '*', 'access-control-allow-private-network': 'true', 'cache-control': 'no-cache' };
+    if (req.method === 'OPTIONS') { res.writeHead(204, open).end(); return; }
+    if (req.method !== 'GET') { res.writeHead(405).end(); return; }
+    if (path === '/status') { res.writeHead(200, { ...open, 'content-type': 'application/json' }).end(JSON.stringify(status())); return; }
+    if (path !== '/' && path !== '/Alpenglow.html') { res.writeHead(404).end(); return; }
+    fs.stat(o.game, (err, st) => {
+      if (err) { res.writeHead(500, { 'content-type': 'text/plain' }).end(`${o.game} is missing`); return; }
+      res.writeHead(200, { 'content-type': 'text/html; charset=utf-8', 'content-length': st.size, 'cache-control': 'no-cache' });
+      fs.createReadStream(o.game).pipe(res);
+    });
+  };
+  const server = tls ? https.createServer({ cert: fs.readFileSync(o.cert), key: fs.readFileSync(o.key) }, serve) : http.createServer(serve);
+  const wss = new WebSocketServer({ server, path: '/net', maxPayload: 1 << 16 });
+  wss.on('connection', (ws, req) => {
+    const player = room.join({
+      send: (bytes) => { if (ws.readyState === ws.OPEN) ws.send(bytes); },
+      close: () => ws.close(),
+      get buffered() { return ws.bufferedAmount; },
+    }, { local: fromThisMachine(req) });
+    ws.on('message', (data, binary) => {
+      const m = binary ? decode(new Uint8Array(data.buffer, data.byteOffset, data.byteLength)) : null;
+      if (m?.kind === KIND.JSON) room.message(player, m.msg);
+      else if (m?.kind === KIND.CAR) room.carState(player, m.t, m.rec);
+    });
+    ws.on('close', () => room.leave(player));
+    ws.on('error', () => ws.terminate());
+  });
+  return new Promise((resolve, reject) => {
+    server.once('error', reject);
+    server.listen(o.port, o.bind, () => {
+      port = server.address().port;
+      const scheme = tls ? 'https' : 'http';
+      room.joinAt = o.bind === '127.0.0.1' ? [] : lanAddresses().map((a) => `${a}:${port}`);
+      log(`Alpenglow server running (port ${port}). Keep this window open; close it to stop the server.`);
+      log(`  on this computer: open the game, Multiplayer, Connect (or ${scheme}://localhost:${port}/)`);
+      for (const a of room.joinAt) log(`  other players on your network: Multiplayer, Server ${a}, Connect`);
+      resolve({ port, room, close: () => new Promise((r) => { for (const c of wss.clients) c.terminate(); wss.close(); server.close(r); }) });
+    });
+  });
+}
+
+return { startServer, options };
+})();
+
+/* ==== server/standalone.mjs ==== */
+__m["../server/standalone.mjs"] = (() => {
+// The race server carried inside the game file (tools/build.mjs embeds it). The Multiplayer › Host a race page gives
+// the command that runs it: node reads the game file, takes this bundle out of it and runs it with
+// `gameFile` (the file's path) and `require` in scope; the server then serves that same file.
+const { startServer, options } = __m["../server/server.mjs"];
+
+/* global gameFile */
+startServer(options(process.argv.slice(2), { game: gameFile })).catch((e) => {
+  console.error(e.code === 'EADDRINUSE' ? 'A server is already running on this port (another window?).' : 'server: ' + e.message);
+  process.exit(1);
+});
+return {};
+})();
+</script>
 </body></html>

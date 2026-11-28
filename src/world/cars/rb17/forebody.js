@@ -66,14 +66,16 @@ const T_LEG_END = (() => {
 // skirt leaves with (height gained per metre going inboard, square to the edge).
 const EDGE_N = 480;
 const _edge = (() => {
-  const s = new Float64Array(EDGE_N), w = new Float64Array(EDGE_N), h = new Float64Array(EDGE_N), rise = new Float64Array(EDGE_N);
+  const s = new Float64Array(EDGE_N), w = new Float64Array(EDGE_N), h = new Float64Array(EDGE_N);
+  const gs = new Float64Array(EDGE_N), gw = new Float64Array(EDGE_N);
   for (let i = 0; i < EDGE_N; i++) {
     const fr = _skirt.frame(i / (EDGE_N - 1), 0);
     s[i] = fr.p[0]; w[i] = fr.p[1]; h[i] = fr.p[2];
-    const run = Math.hypot(fr.sv[0], fr.sv[1]) || 1e-9;
-    rise[i] = -fr.sv[2] / run;
+    // A height field with this normal has the gradient (-ns / nh, -nw / nh).
+    const nh = Math.max(0.25, fr.n[2]);
+    gs[i] = -fr.n[0] / nh; gw[i] = -fr.n[1] / nh;
   }
-  return { s, w, h, rise };
+  return { s, w, h, gs, gw };
 })();
 
 // Deck boundary as a closed polygon in plan (closed across the centre line and behind the forebody).
@@ -112,22 +114,31 @@ function nearestEdge(s, w) {
   return { d: Math.hypot(rx, ry), k };
 }
 
-// ---- Fender gap: edge of the upper layer and the drop of the shelf beneath -------------------------
+// ---- Fender gap: two height fields, split along the lip ---------------------------------------------
+// The inner field (package.js upperDeckH) is the deck: everywhere outside the gap's span, and within it the crown's
+// upper layer, which stops at the lip. The outer field follows the shelf beneath the crown and the roll outboard.
+// Both were fitted to the same skin up to 60 mm inside each end of the span, so the shelf can leave the crown from
+// nothing there: the lip starts as a hairline and opens.
 const [GAP_S0, GAP_S1] = FIT.gap.range;
-const GAP_DEPTH = 1.3;      // the reference car's step, deepened to the shadow photo 011 shows
-const _gapField = new UniformField(FIT.gap);
+const GAP_EASE = FIT.gap.ease;
+const GAP_DEPTH = 0.3;       // extra depth of the shelf next to the lip, as a share of the fitted step (photo 011)
+const _outerField = new UniformField(FIT.deckLow, true);
 const _gapEdgeW = pchipPts(pairs(FIT.gap.edge).filter((_, i, a) => i % 3 === 0 || i === a.length - 1));
 const gapEdgeW = (s) => _gapEdgeW.eval(clamp(s, GAP_S0, GAP_S1));
-const gapWindow = (s) => sstep5(GAP_S0, GAP_S0 + 0.08, s) * (1 - sstep5(GAP_S1 - 0.08, GAP_S1, s));
-function gapDrop(s, w) {
-  const win = gapWindow(s);
-  if (win <= 0) return 0;
-  return GAP_DEPTH * Math.max(0, _gapField.eval(s, Math.max(w, gapEdgeW(s)))) * win;
+const inGap = (s) => s > GAP_S0 && s < GAP_S1;
+const gapOpen = (s) => sstep5(GAP_S0, GAP_S0 + GAP_EASE, s) * (1 - sstep5(GAP_S1 - GAP_EASE, GAP_S1, s));
+const deckRaw = upperDeckH;
+function shelfRaw(s, w) {
+  const inner = upperDeckH(s, w), open = gapOpen(s);
+  if (open <= 0) return inner;
+  const step = Math.max(0, inner - _outerField.eval(s, w)) * open;
+  const near = 1 - sstep(0.012, 0.070, w - gapEdgeW(s));
+  return inner - step * (1 + GAP_DEPTH * near);
 }
+const gapDrop = (s, w) => upperDeckH(s, w) - shelfRaw(s, w);
 
 // ---- Deck layers, bent to meet the skirt -----------------------------------------------------------
 const LOCK_D = 0.07;
-const shelfRaw = (s, w) => upperDeckH(s, w) - gapDrop(s, w);
 const _lock = (() => {
   const err = new Float64Array(EDGE_N), slope = new Float64Array(EDGE_N);
   const eps = 0.003;
@@ -140,9 +151,11 @@ const _lock = (() => {
     const here = shelfRaw(_edge.s[i], _edge.w[i]);
     const inside = shelfRaw(_edge.s[i] + nx * eps, _edge.w[i] + ny * eps);
     err[i] = _edge.h[i] - here;
-    slope[i] = _edge.rise[i] - (inside - here) / eps;
+    // What the skirt's own tangent plane rises by per metre going inboard, less what the fitted deck does.
+    slope[i] = (_edge.gs[i] * nx + _edge.gw[i] * ny) - (inside - here) / eps;
   }
-  // The slope the skirt leaves with is noisier than its position: average both along the edge (about 60 mm).
+  // The slope the skirt leaves with is noisier than its position: average it along the edge (about 60 mm).
+  // The position is kept exact, or the deck would part from the skirt wherever the difference changes quickly.
   const smooth = (a) => {
     const out = new Float64Array(EDGE_N), r = 6;
     for (let i = 0; i < EDGE_N; i++) {
@@ -155,7 +168,7 @@ const _lock = (() => {
     }
     return out;
   };
-  return { err: new CubicSpline1D(_edgeIndex, Array.from(smooth(err))), slope: new CubicSpline1D(_edgeIndex, Array.from(smooth(slope))) };
+  return { err: new CubicSpline1D(_edgeIndex, Array.from(err)), slope: new CubicSpline1D(_edgeIndex, Array.from(smooth(slope))) };
 })();
 
 function lockTerm(s, w) {
@@ -164,11 +177,12 @@ function lockTerm(s, w) {
   return (_lock.err.eval(near.k) + _lock.slope.eval(near.k) * near.d) * (1 - sstep5(0, LOCK_D, near.d));
 }
 
-// Upper layer: the visible bonnet and fender crown. Inside the gap's span it stops at the lip, well clear of the skirt.
+// Upper layer: the visible bonnet and fender crown. Inside the gap's span it stops at the lip, well clear of the
+// skirt, and is left as fitted; elsewhere it is the whole deck and meets the skirt.
 function deckUpper(s, w) {
   const sc = clamp(s, -2.66, FOREBODY_AFT_S + 0.2);
-  const free = gapWindow(sc);
-  return upperDeckH(sc, w) + (free >= 1 ? 0 : lockTerm(sc, w) * (1 - free));
+  const free = sstep5(GAP_S0, GAP_S0 + 0.02, sc) * (1 - sstep5(GAP_S1 - 0.02, GAP_S1, sc));
+  return deckRaw(sc, w) + (free >= 1 ? 0 : lockTerm(sc, w) * (1 - free));
 }
 // Lower layer: the shelf under the gap, the same surface as the upper layer outside the gap's span.
 function deckLower(s, w) {
@@ -204,6 +218,8 @@ function sdfLouvres(s, w) {
 // The traced outline is split into its two long sides and paired point by point; x runs along the lamp from
 // the pod's outer tip (0) to the strip's inner tip (1), a across it from the brow side (-1) to the aft side (+1).
 const LAMP_M = 72;
+const LAMP_START = 0.012;    // share of the traced outline's length left off at the pod's pointed outer tip
+const LAMP_CAP = 0.027;      // length of the rounded end, as a share of the lens's length
 const _lamp = (() => {
   const loop = pairs(FIT.lamp);
   let tip = 0, far = 0;
@@ -216,7 +232,7 @@ const _lamp = (() => {
     for (let i = 1; i < pts.length; i++) arc.push(arc[i - 1] + Math.hypot(pts[i][0] - pts[i - 1][0], pts[i][1] - pts[i - 1][1]));
     const out = [];
     for (let k = 0; k < LAMP_M; k++) {
-      const target = arc[arc.length - 1] * k / (LAMP_M - 1);
+      const target = arc[arc.length - 1] * (LAMP_START + (1 - LAMP_START) * k / (LAMP_M - 1));
       let i = 1;
       while (i < arc.length - 1 && arc[i] < target) i++;
       const f = (target - arc[i - 1]) / (arc[i] - arc[i - 1] || 1);
@@ -232,7 +248,8 @@ const _lamp = (() => {
     const cx = 0.5 * (aft[k][0] + brow[k][0]), cy = 0.5 * (aft[k][1] + brow[k][1]);
     const vx = 0.5 * (aft[k][0] - brow[k][0]), vy = 0.5 * (aft[k][1] - brow[k][1]);
     const strip = sstep5(0.27, 0.41, x);
-    const scale = lerp(1.0, 0.40, strip), shift = -0.42 * strip;   // the strip hugs the brow
+    const cap = x < LAMP_CAP ? Math.sqrt(Math.max(0, 1 - (1 - x / LAMP_CAP) * (1 - x / LAMP_CAP))) : 1;
+    const scale = lerp(1.0, 0.40, strip) * cap, shift = -0.42 * strip;   // the strip hugs the brow
     const len = Math.hypot(vx, vy) * scale, blunt = Math.max(1, 0.0016 / (len || 1e-9));
     centre.push([cx + vx * shift, cy + vy * shift]);
     half.push([vx * scale * blunt, vy * scale * blunt]);
@@ -287,7 +304,7 @@ function sdfLamp(s, w) {
 const LAMP_CELLS = (() => {
   const cells = [];
   for (let i = 0; i < 6; i++) {
-    const x = 0.058 + i * 0.0385;
+    const x = 0.050 + i * 0.0390;
     const c = _lamp.at(x, 0), c1 = _lamp.at(x + 0.01, 0), h = _lamp.at(x, 1);
     const tx = c1[0] - c[0], ty = c1[1] - c[1], tl = Math.hypot(tx, ty) || 1;
     const across = Math.hypot(h[0] - c[0], h[1] - c[1]);
@@ -358,10 +375,12 @@ function loopInfo(surf, loop) {
 const GAP_OVERLAP = 0.030;   // how far the shelf runs on under the upper layer
 
 function addDeck(mesh) {
+  // Grid lines fall exactly on both ends of the gap's span, where the deck hands over to the shelf.
   const us = buildNonUniformGrid([
     [-2.600, -2.300, 30],
-    [-2.300, -1.100, 122],
-    [-1.100, FOREBODY_AFT_S, 22],
+    [-2.300, GAP_S0, 36],
+    [GAP_S0, GAP_S1, 98],
+    [GAP_S1, FOREBODY_AFT_S, 13],
   ]);
   const ws = buildNonUniformGrid([
     [0.000, 0.540, 50],
@@ -374,7 +393,7 @@ function addDeck(mesh) {
     d = Math.min(d, FOREBODY_AFT_S - s);
     if (s >= -1.902) d = Math.min(d, w - greenhouseEdge(s).w);
     d = Math.min(d, sdfBay(s, w), sdfLamp(s, w), sdfLouvres(s, w));
-    if (s > GAP_S0 && s < GAP_S1) d = Math.min(d, gapEdgeW(s) - w);
+    if (inGap(s)) d = Math.min(d, gapEdgeW(s) - w);
     return d;
   };
 
@@ -400,12 +419,10 @@ function addDeck(mesh) {
   }
 
   // Shelf under the gap: outboard of the lip to the skirt, and a little way on underneath the upper layer.
-  const overlap = (s) => GAP_OVERLAP * Math.min(1, gapWindow(s) * 1.5);
-  const trimShelf = (s, w) => Math.min(
-    -sdfPolygon(s, w, _deckPoly), s - GAP_S0, GAP_S1 - s, w - (gapEdgeW(s) - overlap(s)),
-  );
-  const iS0 = Math.max(0, us.findIndex((u) => u > GAP_S0) - 1);
-  const iS1 = Math.min(us.length - 1, us.findIndex((u) => u >= GAP_S1) + 1);
+  const overlap = (s) => GAP_OVERLAP * sstep5(GAP_S0, GAP_S0 + 0.10, s) * (1 - sstep5(GAP_S1 - 0.10, GAP_S1, s));
+  const trimShelf = (s, w) => Math.min(-sdfPolygon(s, w, _deckPoly), w - (gapEdgeW(s) - overlap(s)));
+  const iS0 = us.findIndex((u) => Math.abs(u - GAP_S0) < 1e-9);
+  const iS1 = us.findIndex((u) => Math.abs(u - GAP_S1) < 1e-9);
   const iW0 = Math.max(0, ws.findIndex((w) => w > 0.74) - 1);
   emitSurface(mesh, _shelfSurf, us.slice(iS0, iS1 + 1), ws.slice(iW0), {
     trim: trimShelf,
@@ -424,7 +441,7 @@ function addDeck(mesh) {
     pa[2] = deckUpper(pa[0], pa[1]); pb[2] = deckUpper(pb[0], pb[1]);
     const T = vNorm(vSub(pb, pa));
     const O = vNorm(vCross(T, fr.n));            // along the surface, outboard, square to the lip
-    const r = clamp(0.36 * gapDrop(sc, w), 0.00025, 0.0034);
+    const r = clamp(0.36 * gapDrop(sc, w + 0.008), 0.00025, 0.0034);
     const turn = 0.62;
     if (q <= turn) {
       const a = (q / turn) * Math.PI;
@@ -433,7 +450,7 @@ function addDeck(mesh) {
     const back = ((q - turn) / (1 - turn)) * Math.min(0.022, 9 * r);
     return vAdd(fr.p, vAdd(vScale(O, -back), vScale(fr.n, -2 * r)));
   }, 1.5e-3, 2e-3);
-  emitSurface(mesh, lipSurf, linspace(GAP_S0 + 0.004, GAP_S1 - 0.004, 132), [0, 0.155, 0.31, 0.465, 0.62, 0.81, 1], {
+  emitSurface(mesh, lipSurf, linspace(GAP_S0 + 0.002, GAP_S1 - 0.002, 132), [0, 0.155, 0.31, 0.465, 0.62, 0.81, 1], {
     zone: ZONE.PAINT,
     ao: (_s, q) => lerp(1.0, 0.35, sstep(0.2, 0.75, q)),
     mirror: true,
@@ -441,6 +458,19 @@ function addDeck(mesh) {
 }
 
 // ---- Section 2: skirt (brow lip, cheek, leg, fender roll and wall) and the intake closure ----------
+// The skirt as emitted: its own geometry, but over the first tenth of p its normal eases from the deck's normal at
+// the edge to its own. The two surfaces meet to within a degree or two; this takes the last trace out of the highlights.
+const _skirtShaded = {
+  frame(t, p) {
+    const fr = _skirt.frame(t, p);
+    if (p >= 0.10) return fr;
+    const e = _skirt.frame(t, 0).p;
+    const nd = _shelfSurf.frame(e[0], e[1]).n;
+    const k = sstep(0, 0.10, p);
+    return { p: fr.p, su: fr.su, sv: fr.sv, n: vNorm(vLerp(nd, fr.n, k)) };
+  },
+};
+
 function addSkirt(mesh) {
   const ts = buildNonUniformGrid([
     [0.000, 0.300, 62],
@@ -450,7 +480,7 @@ function addSkirt(mesh) {
   const ps = linspace(0, 1, 33);
 
   const trim = (_t, _p, P) => Math.min(FOREBODY_AFT_S - P[0], sdfPolygon(P[0], P[2], _wallCut));
-  const { loops } = emitSurface(mesh, _skirt, ts, ps, {
+  const { loops } = emitSurface(mesh, _skirtShaded, ts, ps, {
     trim,
     zone: ZONE.PAINT,
     ao: (_t, _p, P, n) => clamp(1.0 + 0.55 * Math.min(0, n[2] + 0.25) - 0.12 * sstep(0.30, 0.14, P[2]), 0.42, 1.0),

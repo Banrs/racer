@@ -26,6 +26,10 @@ VIEWS = {
     "gap": {"cam": "tg11_rearward_detail", "rect": [2600, 200, 7400, 3000]},
     "bay": {"cam": "tg02_high_front", "rect": [2100, 2000, 6600, 4700]},
     "crown_plan": {"cam": "rbat_plan", "rect": [1400, 4300, 6200, 7100], "zebraAxis": (0.0, 1.0, 0.0)},
+    # Free cameras on spots that needed a closer look
+    "gapstart": {"eye": (-2.45, 1.55, 1.05), "target": (-1.93, 0.90, 0.62), "fov": 16, "size": (1600, 1000)},
+    "tail": {"eye": (-0.25, 1.75, 1.15), "target": (-0.98, 0.92, 0.60), "fov": 18, "size": (1600, 1000)},
+    "front_low": {"eye": (-4.4, 1.3, 0.55), "target": (-2.1, 0.45, 0.38), "fov": 26, "size": (1920, 1080)},
 }
 
 SETS = {

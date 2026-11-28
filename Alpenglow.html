@@ -34,6 +34,7 @@ body { background: var(--night); color: var(--ink); font-family: var(--font-text
 (() => {
 'use strict';
 const __m = Object.create(null);
+const __BUILD = 'c2adc78899';
 /* ==== gpu/device.js ==== */
 __m["gpu/device.js"] = (() => {
 // WebGPU device bring-up and small helpers shared by every render module.
@@ -23136,9 +23137,12 @@ class NetClient {
     this._count = { snaps: 0, inBytes: 0, outBytes: 0, t: this.clock.now() };
     const ws = this.ws = connect(url);
     ws.binaryType = 'arraybuffer';
-    ws.onopen = () => { this.send({ type: 'hello', protocol: PROTOCOL, ...profile }); for (let i = 0; i < 4; i++) setTimeout(() => this._ping(), i * 150); };
+    // (__BUILD: the page's version, written by tools/build.mjs; Node tools have none)
+    // eslint-disable-next-line no-undef
+    ws.onopen = () => { this.send({ type: 'hello', protocol: PROTOCOL, build: typeof __BUILD === 'string' ? __BUILD : undefined, ...profile }); for (let i = 0; i < 4; i++) setTimeout(() => this._ping(), i * 150); };
     ws.onmessage = (e) => this._receive(e.data);
-    ws.onclose = () => { this.closed = true; this.handlers.error?.('The connection to the race server closed.'); };
+    // (a server that turns this player away says why first: that reason outlasts the close)
+    ws.onclose = () => { this.closed = true; this.handlers.error?.(this.refused || 'The connection to the race server closed.'); };
   }
 
   send(msg) { this._out(encodeJSON(msg)); }
@@ -23182,7 +23186,7 @@ class NetClient {
       case 'race': this.race = null; h.race?.(msg.config); break;
       case 'go': h.go?.(); break;
       case 'end': this.race = null; h.end?.(); break;
-      case 'error': h.error?.(msg.text); break;
+      case 'error': this.refused = msg.text; h.error?.(msg.text); break;
       case 'timing':
         if (!this.race) break;
         applyTiming(this.race, msg);
@@ -24643,9 +24647,12 @@ function createUI(root, handlers) {
     if (on) { probe(); probing = setInterval(() => (ui.screen === 'title' ? probe() : watchLocal(false)), 2000); }
   }
   titleMenu.onShow = (page) => watchLocal(!lobbyView.connected && (page === 'online' || page === 'host'));
-  const localText = () => (localServer
-    ? `Race server running on this computer (${localServer.name})` + (localServer.players ? ` · ${localServer.players} in the lobby` : '')
-    : 'No race server running on this computer.');
+  // eslint-disable-next-line no-undef
+  const BUILD = typeof __BUILD === 'string' ? __BUILD : '';
+  const otherVersion = (s) => !!(s && BUILD && s.build && s.build !== BUILD);
+  const localText = () => (!localServer ? 'No race server running on this computer.'
+    : otherVersion(localServer) ? `The race server on this computer (${localServer.name}) runs a different version of the game: start it from this copy of the file`
+      : `Race server running on this computer (${localServer.name})` + (localServer.players ? ` · ${localServer.players} in the lobby` : ''));
   // the command that starts the server carried in this file (tools/build.mjs): node reads the file and runs it
   const filePath = () => {
     const p = decodeURIComponent(location.pathname);
@@ -24655,7 +24662,7 @@ function createUI(root, handlers) {
   const isWindows = /Windows/.test(navigator.userAgent);
   function hostNode() {
     const box = el('div', 'ag-lobby');
-    if (localServer) box.append(el('p', 'st ok', localText()));
+    if (localServer) box.append(el('p', 'st' + (otherVersion(localServer) ? '' : ' ok'), localText()));
     const steps = el('ol');
     const step = (...parts) => { const li = el('li'); li.append(...parts); steps.append(li); return li; };
     step(el('b', '', 'Install Node.js'), ' once, from nodejs.org (the LTS download). Many computers already have it.');
@@ -24673,7 +24680,7 @@ function createUI(root, handlers) {
   }
   function lobbyNode() {
     const v = lobbyView, l = v.lobby, box = el('div', 'ag-lobby');
-    if (!v.connected) box.append(el('p', 'st' + (localServer ? ' ok' : ''), localText()));
+    if (!v.connected) box.append(el('p', 'st' + (localServer && !otherVersion(localServer) ? ' ok' : ''), localText()));
     if (v.connected && l?.server) box.append(el('p', 'st', 'Hosted by ' + l.server + (l.host ? '' : ' · anyone here can set up and start the race')));
     if (v.connected && l?.join?.length) box.append(el('p', 'st', 'Others on your network join with ' + l.join.join(' or ')));
     if (v.status) box.append(el('p', 'st', v.status));
@@ -28037,10 +28044,11 @@ return {};
 <script type=text/plain id=alpenglow-server>
 'use strict';
 // Alpenglow race server (server/standalone.mjs), run by the command on the Multiplayer › Host a race page.
+const __BUILD = 'c2adc78899';
 const __m = Object.create(null);
 {
   const html = require('node:fs').readFileSync(gameFile, 'utf8');
-  for (const [a, b] of [[18317,27222],[27266,41186],[41236,50812],[50866,56297],[56340,75328],[75375,160733],[160781,1003412],[1003460,1823550],[1823590,1827962],[1828017,2087162],[2087210,2091595],[2091637,2092772],[2092812,2107469],[2107503,2109433],[2109466,2133742],[2390324,2413820],[2413850,2420686],[2420716,2444785],[2444818,2504108],[2504138,2520916],[2520944,2570047],[2570077,2619800],[15369045,15374799],[15374833,15380034]]) new Function('__m', '"use strict";\n' + html.slice(a, b))(__m);
+  for (const [a, b] of [[18347,27252],[27296,41216],[41266,50842],[50896,56327],[56370,75358],[75405,160763],[160811,1003442],[1003490,1823580],[1823620,1827992],[1828047,2087192],[2087240,2091625],[2091667,2092802],[2092842,2107499],[2107533,2109463],[2109496,2133772],[2390354,2413850],[2413880,2420716],[2420746,2444815],[2444848,2504138],[2504168,2520946],[2520974,2570077],[2570107,2619830],[15369075,15374829],[15374863,15380064]]) new Function('__m', '"use strict";\n' + html.slice(a, b))(__m);
 }
 /* ==== server/room.mjs ==== */
 __m["../server/room.mjs"] = (() => {
@@ -28055,7 +28063,7 @@ __m["../server/room.mjs"] = (() => {
 // human car on its driver's machine (see NETWORK ROLES in src/sim/race.js).
 //
 // Messages (JSON unless noted; see src/net/protocol.js):
-//   in   hello { protocol, name, car, bot (a bot driver) } · ping { t } · profile { name, car } · settings { settings } · start (who controls)
+//   in   hello { protocol, build (the game's version), name, car, bot (a bot driver) } · ping { t } · profile { name, car } · settings { settings } · start (who controls)
 //        loaded { race } · away { away } (tab hidden / shown) · skip (host: skip the formation lap) · CAR (binary)
 //   out  welcome { id } · pong { t, ts } · lobby { players [{ ..., bot, control }], host (player id, 0: none playing), server (host machine), join (addresses others connect to), settings, state }
 //        · race { config } · go
@@ -28102,7 +28110,9 @@ const cleanName = (n) => String(n ?? '').replace(/[^\p{L}\p{N} ._'-]/gu, '').tri
 
 class Room {
   // name: the host machine's, for the lobby · defaults: settings to start the lobby with (a server's --grid-size, say)
-  constructor({ log = console.log, defaults = {}, name = '' } = {}) {
+  // build: the game's version; a player whose copy says another is turned away (tools and tests send none)
+  constructor({ log = console.log, defaults = {}, name = '', build } = {}) {
+    this.build = build;
     this.log = log;
     this.name = String(name).slice(0, 40);
     this.players = [];           // in joining order; the first one through hello is the host
@@ -28147,7 +28157,13 @@ class Room {
     const host = this._controls(p);
     switch (m.type) {
       case 'hello':
-        if (m.protocol !== PROTOCOL) { this._send(p, { type: 'error', text: 'This game is a different version from the server. Reload the page.' }); p.socket.close(); return; }
+        const other = m.protocol !== PROTOCOL || (this.build && m.build && m.build !== this.build);
+        if (other) {
+          this.log(`turned away a copy of another version (${m.build || 'protocol ' + m.protocol}; this server: ${this.build || 'protocol ' + PROTOCOL})`);
+          this._send(p, { type: 'error', code: 'version', text: 'Your copy of the game is a different version from the host’s. Everyone needs the same Alpenglow.html: get the host’s copy.' });
+          p.socket.close();
+          return;
+        }
         p.greeted = true; p.name = cleanName(m.name); p.car = typeof m.car === 'string' ? m.car : null; p.bot = m.bot === true;
         this._send(p, { type: 'welcome', id: p.id });
         this.log(`${p.name} joined`);
@@ -28442,11 +28458,11 @@ __m["../server/server.mjs"] = (() => {
 // Started from the repository (server/main.mjs, `npm run serve`) or from the game file itself (server/standalone.mjs,
 // the command on the Multiplayer › Host a race page).
 //
-//   startServer({ game, port = 8642, bind = '0.0.0.0', cert, key, quiet, gridSize }) -> { port, room, close() }
-//   game: the Alpenglow.html file to serve
+//   startServer({ game, build, port = 8642, bind = '0.0.0.0', cert, key, quiet, gridSize }) -> { port, room, close() }
+//   game: the Alpenglow.html file to serve · build: its version (players with another one are turned away)
 //
 //   GET /         the game
-//   GET /status   { app: 'alpenglow', protocol, name, port, join: ['address:port', ...], players, state } (CORS open:
+//   GET /status   { app: 'alpenglow', protocol, build, name, port, join: ['address:port', ...], players, state } (CORS open:
 //                 a game page on this machine asks whether a server runs here)
 //   /net          the race's WebSocket
 const fs = require('node:fs');
@@ -28492,9 +28508,9 @@ function startServer(o) {
   const log = o.quiet ? () => {} : (...a) => console.log(new Date().toISOString().slice(11, 19), ...a);
   const tls = o.cert && o.key;
   if (tls && !(fs.existsSync(o.cert) && fs.existsSync(o.key))) throw new Error(`certificate files not found: ${o.cert}, ${o.key}`);
-  const room = new Room({ log, defaults: { gridSize: o.gridSize ?? 20 }, name: os.hostname() });
+  const room = new Room({ log, defaults: { gridSize: o.gridSize ?? 20 }, name: os.hostname(), build: o.build });
   let port = 0;
-  const status = () => ({ app: 'alpenglow', protocol: PROTOCOL, name: room.name, port, join: room.joinAt, players: room.players.filter((p) => p.greeted).length, state: room.state });
+  const status = () => ({ app: 'alpenglow', protocol: PROTOCOL, build: o.build, name: room.name, port, join: room.joinAt, players: room.players.filter((p) => p.greeted).length, state: room.state });
   const serve = (req, res) => {
     const path = new URL(req.url, 'http://x').pathname;
     const open = { 'access-control-allow-origin': '*', 'access-control-allow-private-network': 'true', 'cache-control': 'no-cache' };
@@ -28548,8 +28564,8 @@ __m["../server/standalone.mjs"] = (() => {
 // `gameFile` (the file's path) and `require` in scope; the server then serves that same file.
 const { startServer, options } = __m["../server/server.mjs"];
 
-/* global gameFile */
-startServer(options(process.argv.slice(2), { game: gameFile })).catch((e) => {
+/* global gameFile, __BUILD */
+startServer(options(process.argv.slice(2), { game: gameFile, build: __BUILD })).catch((e) => {
   console.error(e.code === 'EADDRINUSE' ? 'A server is already running on this port (another window?).' : 'server: ' + e.message);
   process.exit(1);
 });

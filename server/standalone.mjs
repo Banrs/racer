@@ -3,8 +3,8 @@
 // `gameFile` (the file's path) and `require` in scope; the server then serves that same file.
 import { startServer, options } from './server.mjs';
 
-/* global gameFile */
-startServer(options(process.argv.slice(2), { game: gameFile })).catch((e) => {
+/* global gameFile, __BUILD */
+startServer(options(process.argv.slice(2), { game: gameFile, build: __BUILD })).catch((e) => {
   console.error(e.code === 'EADDRINUSE' ? 'A server is already running on this port (another window?).' : 'server: ' + e.message);
   process.exit(1);
 });

@@ -7,6 +7,7 @@
 //                       [--host] [--circuit arvenne] [--laps 1]
 //
 // --host: whichever bot is the room's host starts a race once every bot is in (otherwise a person hosts).
+import { pathToFileURL } from 'node:url';
 import { NetClient } from '../src/net/client.js';
 import { circuitById } from '../src/world/circuits/index.js';
 import { prepareCircuit } from '../src/world/surveyedroad.js';
@@ -106,7 +107,7 @@ function autoHost(count, settings, laps) {
   };
 }
 
-if (import.meta.url === `file://${process.argv[1]}`) {
+if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
   const o = parse(process.argv.slice(2));
   const log = (...a) => console.log(new Date().toISOString().slice(11, 19), ...a);
   const host = o.host ? autoHost(o.bots, { circuit: o.circuit, grid: 20 }, o.laps) : null;

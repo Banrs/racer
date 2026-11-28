@@ -49,13 +49,21 @@ def make(floor):
             original = mid[i, j].copy()
             outer_breadth = abs(original[1])
             desired = np.array(
-                [x, sign * (edge_y - (0.0035 if active else 0.0)), edge_z]
+                [
+                    x,
+                    sign
+                    * (
+                        edge_y
+                        - (0.0035 * ease((x + 0.84) / 0.06) * ease((-0.232 - x) / 0.06))
+                    ),
+                    edge_z,
+                ]
             )
             change = weight * (desired - original)
             for k in range(centre) if sign < 0 else range(centre + 1, nj):
                 b = abs(row[k, 1])
                 f = np.clip((b - 0.714) / max(0.025, outer_breadth - 0.714), 0.0, 1.0)
-                mid[i, k] += change * (f * f * (3.0 - 2.0 * f))
+                mid[i, k] += change * ease(f)
     # One indexed surface supplies both load-bearing skins and the walls of the
     # four real slots in the diffuser. The wall opens only where a flange attaches.
     coords = np.vstack(

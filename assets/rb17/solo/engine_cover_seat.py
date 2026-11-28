@@ -8,10 +8,8 @@ import numpy as np
 from mathutils import Vector
 from mathutils.bvhtree import BVHTree
 from scipy.interpolate import (
-    CubicHermiteSpline,
     CubicSpline,
     PchipInterpolator,
-    RectBivariateSpline,
     make_smoothing_spline,
 )
 
@@ -35,7 +33,6 @@ def install(body):
         ]
     )
     xs = np.linspace(-0.14, 2.04, 36)
-    us = np.linspace(0, 1, 25)
     left = 0.070
     breadth = []
     outer_reach = []
@@ -76,14 +73,13 @@ def install(body):
         # A single minimum-bending cubic joins the measured end tangents.
         # High-order fits to a few millimetres of adjacent stock create a
         # curvature reversal in the middle of this otherwise broad panel.
-        curve = CubicHermiteSpline(
-            [lo, hi], [carbon_z, paint_z], [carbon_slope, paint_slope]
-        )
-        profiles.append(curve(lo + (hi - lo) * us))
+        span = hi - lo
+        a, b = span * carbon_slope, span * paint_slope
+        delta = paint_z - carbon_z
+        profiles.append([carbon_z, a, 3 * delta - 2 * a - b, a + b - 2 * delta])
     width = CubicSpline(xs, breadth, bc_type="natural")
-    reach = PchipInterpolator(xs, outer_reach)
-    sections = make_smoothing_spline(xs, np.asarray(profiles), lam=0.000035)(xs)
-    field = RectBivariateSpline(xs, us, sections)
+    reach = CubicSpline(xs, outer_reach, bc_type="natural")
+    field = make_smoothing_spline(xs, np.asarray(profiles), lam=0.000035)
 
     def formed(p):
         x, y, z = p.T
@@ -96,7 +92,8 @@ def install(body):
         i = np.flatnonzero(on)
         if len(i):
             xi, ui = x[i], u[i]
-            nominal = field.ev(xi, ui)
+            a, b, c, d = field(xi).T
+            nominal = a + ui * (b + ui * (c + ui * d))
             # The measured line sits on the continuous transverse profile.
             # Move the carbon edge and its adjoining painted courses together.
             side = np.where(

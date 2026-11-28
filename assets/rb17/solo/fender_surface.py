@@ -69,8 +69,9 @@ class Fender:
         return edge
 
     def breadth(self, t, edge):
-        measured = self.cheek_width(np.clip(t, -1.57, -0.94))
-        return edge + ramp(t, -1.81, -1.55) * max(0.0, measured - edge)
+        at = np.clip(t, self.cheek_width.x[0], self.cheek_width.x[-1])
+        measured = self.cheek_width(at) + (t - at) * self.cheek_width(at, 1)
+        return edge + ramp(t, -1.81, -1.55) ** 2 * max(0.0, measured - edge)
 
     @staticmethod
     def flank_exponent(t):

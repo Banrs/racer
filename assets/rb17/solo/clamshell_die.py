@@ -6,6 +6,7 @@ from pathlib import Path
 
 import numpy as np
 from scipy.interpolate import BSpline, CubicSpline
+from scipy.optimize import brentq
 
 from wheel_forms import ease
 from sidepod_press import seat_section
@@ -32,33 +33,41 @@ class Clamshell:
             json.loads((HERE / "rear-press.json").read_text())["stationsXZandBreadth"]
         )
         self.rear = CubicSpline(rear[:, 0], rear[:, 1:], axis=0, bc_type="natural")
-        self.us = np.linspace(0, 1, 97)
-        self.basis = self.transverse(self.us)
 
+    @lru_cache(maxsize=4096)
+    def _section(self, x):
+        return BSpline(self.transverse.t, self.section(x), 3)
+
+    @lru_cache(maxsize=64000)
     def sample(self, x, y):
-        # Invert the monotone breadth of each cubic section. Continue the
-        # physical end tangent through the panel returns at a tooling split.
-        controls = self.section(x)
-        curve = self.basis @ controls
-        yy, zz = curve.T
-        out = np.interp(y, yy, zz)
-        left = (zz[1] - zz[0]) / max(0.001, yy[1] - yy[0])
-        right = (zz[-1] - zz[-2]) / max(0.001, yy[-1] - yy[-2])
-        return out + left * np.minimum(0, y - yy[0]) + right * np.maximum(0, y - yy[-1])
+        """Invert the exact transverse cubic and extend its two end derivatives."""
+        curve = self._section(x)
+        lo, hi = curve.c[[0, -1], 0]
+        if lo < y < hi:
+            u = brentq(lambda u: curve(u)[0] - y, 0, 1, xtol=1e-11)
+            return float(curve(u)[1])
+        u = float(y >= hi)
+        edge = curve(u)
+        dy, dz = curve(u, 1)
+        ddy, ddz = curve(u, 2)
+        h = y - edge[0]
+        return float(
+            edge[1] + h * dz / dy + 0.5 * h * h * (ddz * dy - dz * ddy) / dy**3
+        )
 
     @lru_cache(maxsize=8192)
     def datum(self, x):
         if x < -0.85:
             t = np.clip(x, -1.99, -0.97)
-            y, z, _ = self.front(t)
-            lift = z + 0.0032 - self.sample(t, y)
+            y, z, _ = self.front(t) + (x - t) * self.front(t, 1)
+            lift = z + 0.0032 - self.sample(x, y)
             return float(
                 lift * ramp(x, -2.05, -1.91) * (1 - ramp(x, -1.03, -0.85))
             ), float(y)
         if x > 0.73:
             t = np.clip(x, self.rear.x[0], self.rear.x[-1])
-            y, z, _ = self.rear(t)
-            lift = z + 0.002 - self.sample(t, y)
+            y, z, _ = self.rear(t) + (x - t) * self.rear(t, 1)
+            lift = z + 0.002 - self.sample(x, y)
             # Spread the crown elevation across a fixed breadth. The wandering
             # free edge of the upper skin belongs to the trim drawing.
             return float(lift * ramp(x, 0.76, 1.42)), 0.81

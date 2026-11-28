@@ -152,7 +152,9 @@ def add_die(
         plane = design @ np.linalg.lstsq(design, z, rcond=None)[0]
         deviation = z - plane
         rings[0] = (plane + np.min(deviation) - 0.023, radius)
-        rings[-1] = (plane + np.max(deviation) + gauge, 0.0)
+        # The short carbon return ends at the laminate gauge. The tool
+        # continues farther into free space to clear the entire pierced face.
+        rings.append((plane + np.max(deviation) + 0.018, 0.0))
     first = len(vertices)
     n = len(xy)
     for heights, expansion in rings:
@@ -164,7 +166,10 @@ def add_die(
             k = (j + 1) % n
             a = first + level * n
             faces.append((a + j, a + k, a + n + k, a + n + j))
-            slots.append(0 if level < 2 else 1)
+            if facing < 0 and level == len(rings) - 2:
+                slots.append(end_slot)
+            else:
+                slots.append(0 if level < 2 else 1)
     end = first + (len(rings) - 1) * n
     faces.append(tuple(range(end, end + n)))
     slots.append(end_slot)

@@ -341,7 +341,7 @@
       0.012,
       0.008
     ],
-    "returnDepthM": 0.015,
+    "returnDepthM": 0.0035,
     "edgeRadiusM": 0.0013
   }
 }

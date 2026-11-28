@@ -21,7 +21,13 @@ class Greenhouse:
             p = f["sections"]
             rails = f["partingStations"]
         self.fields = [
-            RectBivariateSpline(self.x, self.t, p[:, :, i], kx=3, ky=3)
+            RectBivariateSpline(
+                self.x,
+                np.r_[-self.t[:0:-1], self.t],
+                np.c_[(-1 if i == 0 else 1) * p[:, :0:-1, i], p[:, :, i]],
+                kx=3,
+                ky=3,
+            )
             for i in range(2)
         ]
         self.parting = PchipInterpolator(rails[:, 0], rails[:, 1:], axis=0)
@@ -30,8 +36,8 @@ class Greenhouse:
         return np.array(
             [
                 float(np.clip(x, self.x[0], self.x[-1])),
-                np.sign(t) * self.fields[0].ev(x, abs(t)),
-                self.fields[1].ev(x, abs(t)),
+                self.fields[0].ev(x, t),
+                self.fields[1].ev(x, t),
             ]
         )
 
@@ -48,12 +54,10 @@ class Greenhouse:
         if strength == 0:
             return t
         cut = brentq(lambda v: self.section(x, v)[1] - 0.128, 0, 1)
-        u = abs(t)
         rail = 0.230
-        routed = (
-            u * cut / rail if u <= rail else cut + (1 - cut) * (u - rail) / (1 - rail)
-        )
-        return np.sign(t) * ((1 - strength) * u + strength * routed)
+        k = rail**2 * (1 - cut**2) / (cut**2 * (1 - rail**2))
+        routed = t / np.sqrt(k + (1 - k) * t * t)
+        return t + strength * (routed - t)
 
     def blank(self):
         # Rows follow the shutlines of the real panels. Adjacent parts get their

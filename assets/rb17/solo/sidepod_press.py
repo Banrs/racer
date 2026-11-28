@@ -7,23 +7,30 @@ face above the rear fork.
 """
 
 from functools import lru_cache
-from math import atan, atan2, cos, pi, sin
+from math import cos, pi, sin
 from mathutils import Vector
 from pathlib import Path
 import json
 import numpy as np
-from scipy.interpolate import CubicHermiteSpline, CubicSpline, PchipInterpolator
+from scipy.interpolate import (
+    BSpline,
+    CubicHermiteSpline,
+    PchipInterpolator,
+)
 from lighting import new_part
 
 _seats = json.loads(Path(__file__).with_name("sidepod-seats.json").read_text())
-_rail_data = np.asarray(_seats["planAndTransverseTangents"])
-_rail = CubicSpline(_rail_data[:, 0], _rail_data[:, 1:], axis=0)
+
+
+def _cubic(name):
+    data = _seats[name]
+    return BSpline(data["knots"], data["controls"], 3)
+
+
+_rail = _cubic("breadthAndTangentAngle")
 _ledge = np.asarray(_seats["upperLedgeXZMetres"])
-_pitch = (_ledge[1, 1] - _ledge[0, 1]) / (_ledge[1, 0] - _ledge[0, 0])
-_fore = np.vstack((_seats["foreLedgeXZMetres"], _ledge[0]))
-_aft = np.vstack((_ledge[1], _seats["aftLedgeXZMetres"]))
-_fore_height = CubicSpline(*_fore.T, bc_type=("not-a-knot", (1, _pitch)))
-_aft_height = CubicSpline(*_aft.T, bc_type=((1, _pitch), "not-a-knot"))
+_pitch = np.diff(_ledge[:, 1])[0] / np.diff(_ledge[:, 0])[0]
+_fore_height, _aft_height = _cubic("foreHeight"), _cubic("aftHeight")
 
 
 @lru_cache(maxsize=8192)
@@ -42,8 +49,8 @@ def outer_coedge(x):
 
 
 def seat_tangent(x):
-    _, a, b = _rail(x)
-    return Vector((0, a, b)).normalized()
+    angle = float(_rail(x)[1])
+    return Vector((0, cos(angle), sin(angle)))
 
 
 FORE, AFT = -0.889, 1.070
@@ -126,30 +133,48 @@ DRAW = (
     (0.900, 0.084),
     (AFT, 0.056),
 )
-# Monotonic sweeping free edges of the upper rear housing and lower passage.
-# The roof of the open passage turns down inside the wheel housing. Its
-# outboard moulding continues independently to the outside of the rear tyre.
-FORK_ROOF = CubicHermiteSpline(
-    [0.86, AFT], [[0.631, 0.428], [0.646, 0.295]], [[0.32, 1.20], [-0.20, -1.80]]
+# The outboard arch, the inner lip, the back of the tunnel and its lower
+# blade have separate three-dimensional control polygons in the mould.
+_vault = _seats["vault"]
+_vault_rails = BSpline(_vault["knots"], _vault["controlSections"], 3)
+SHELF_PLANE = np.array(_vault["shelfPlane"])
+HOUSING_ROLL_M = _vault["upperRollRadiusM"]
+FORK_START = 0.864
+ROOF_COURSE, SILL_COURSE, DECK_COURSE = 15, 21, 25
+# Cross section through the actual tool; all interior knots have multiplicity one.
+_v_knots = np.r_[np.zeros(4), np.arange(1, 17), np.full(4, 17)]
+_v_basis = BSpline(_v_knots, np.eye(20), 3)
+_v_samples = np.array(
+    [
+        0,
+        0.24,
+        0.55,
+        1.0,
+        1.6,
+        2.3,
+        3.05,
+        4.0,
+        5.0,
+        6.0,
+        7.0,
+        8.0,
+        9.0,
+        9.7,
+        10.35,
+        11.0,
+        11.45,
+        11.97,
+        12.50,
+        13.05,
+        13.55,
+        14.0,
+        14.65,
+        15.4,
+        16.2,
+        17.0,
+    ]
 )
-LOWER_CUT = (
-    (0.740, 0.656, 0.396),
-    (0.800, 0.660, 0.374),
-    (0.855, 0.624, 0.385),
-    (0.910, 0.600, 0.360),
-    (0.965, 0.567, 0.331),
-    (1.015, 0.534, 0.303),
-    (AFT, 0.506, 0.276),
-)
-# The underside of the upper lip is a ruled draw tangent to the rolled edge.
-# The rear arch turns from the side of the wheelhouse into its inner vault.
-HOUSING_LIP_RADIUS = 0.0194
-ARCH_SECTION = CubicHermiteSpline(
-    [0.680, 0.938, 1.005, AFT],
-    [[0.808, 0.548], [0.862, 0.268], [0.917, 0.252], [0.960, 0.290]],
-    [[0.61, 0.03], [0.09, -1.80], [0.84, 0.30], [0.35, 0.63]],
-)
-ROOF_COURSE, SILL_COURSE, DECK_COURSE = 10, 12, 13
+_section_basis = _v_basis(_v_samples)
 
 
 def _mix(a, b, f):
@@ -162,7 +187,7 @@ def _clamp(t):
 
 def _ease(a, b, x):
     t = _clamp((x - a) / (b - a))
-    return t * t * (3 - 2 * t)
+    return t**3 * (10 + t * (-15 + 6 * t))
 
 
 @lru_cache(maxsize=None)
@@ -207,9 +232,11 @@ def _stations():
             0.758,
             0.774,
             0.783,
-            0.815,
+            0.805,
+            0.821,
             0.837,
-            0.860,
+            0.851,
+            FORK_START,
             0.878,
             0.895,
             0.910,
@@ -576,110 +603,101 @@ def _bezier(a, b, c, d, t):
     return s * s * s * a + 3 * s * s * t * b + 3 * s * t * t * c + t * t * t * d
 
 
-def _housing_roll(x, fraction, radius):
-    top = outer_coedge(x)
-    tangent = seat_tangent(x)
-    down = Vector((0, tangent.z, -tangent.y))
-    crossfall = _mix(0.178, 0.221, _clamp((x - 0.58) / 0.20))
-    angle = fraction * (pi + atan2(tangent.z, tangent.y) - atan(crossfall))
-    return top + radius * (sin(angle) * tangent + (1 - cos(angle)) * down), crossfall
-
-
 def shelf_height(x, y):
-    """Underside tangent plane of the rear housing at a longitudinal section."""
-    contact, slope = _housing_roll(x, 1.0, HOUSING_LIP_RADIUS)
-    return contact.z + slope * (y - contact.y)
+    """Height of the underside of the extractor shelf in the body coordinate system."""
+    dx, dy, offset = SHELF_PLANE
+    return dx * x + dy * y + offset
 
 
-def _web(s, lower):
-    """Sweep one skin from the rolled upper edge around the casting to the lower arm."""
-    u = outer_coedge(s)
+def _turn(left, edge, right, reach):
+    # A regular cubic B-spline at its central knot has weights 1:4:1.
+    # Set its two adjacent controls along the physical incoming/outgoing faces.
+    a, b = left - edge, right - edge
+    run = min(reach, 0.34 * a.length, 0.34 * b.length)
+    a, b = edge + run * a.normalized(), edge + run * b.normalized()
+    return a, (6 * edge - a - b) / 4, b
+
+
+@lru_cache(maxsize=2048)
+def _mould(s):
+    """Transverse controls of the continuous cubic sidepod loft, in metres."""
+    lower = Vector((s, *_lower(s)[:2]))
+    top = outer_coedge(s)
     tangent = seat_tangent(s)
-    span = (u - lower).length
-    phases = (
-        0,
-        0.045,
-        0.09,
-        0.15,
-        0.23,
-        0.31,
-        0.38,
-        0.45,
-        0.54,
-        0.62,
-        0.71,
-        0.79,
-        0.89,
-        1,
-    )
-    front = [
-        _bezier(
-            u,
-            u + tangent * (0.28 * span),
-            lower - Vector((0, 1, -0.18)) * (0.27 * span),
-            lower,
-            t,
-        )
-        for t in phases
-    ]
-    if s <= 0.16:
-        return front
-    draw = _section(DRAW, s)[0]
-    weight = _ease(0.16, 0.38, s)
-    radius = min(HOUSING_LIP_RADIUS, 0.31 * max(0.0, u.z - lower.z))
-    roll = [_housing_roll(s, f, radius)[0] for f in (0, 0.30, 0.66, 1.0)]
-    contact = roll[-1]
-    _, slope = _housing_roll(s, 1.0, radius)
-    roof_y = lower.y - 0.80 * draw
-    rolled_depth = min(0.028, 0.30 * max(0, (contact.y - roof_y)))
-    roof = Vector((s, roof_y, contact.z + slope * (roof_y - contact.y) - rolled_depth))
-    sill = Vector((s, lower.y - 0.65 * draw, lower.z + 0.12 * (u.z - lower.z)))
-    passage = _ease(0.735, 0.854, s)
-    if passage:
-        cut = max(s, 0.86)
-        y, z = FORK_ROOF(cut) + (s - cut) * FORK_ROOF(cut, 1)
-        roof = roof.lerp(Vector((s, y, z)), passage)
-        y, z = _section(LOWER_CUT, s)
-        sill = sill.lerp(
-            Vector((s, min(y, lower.y - 0.016), max(z, lower.z + 0.009))), passage
-        )
-
-    # The small outlet is trimmed afterwards. Across its stock the wall has
-    # one transverse pitch all the way to the turn into the large passage.
-    land_y = roof.y + min(0.022, 0.24 * max(0, contact.y - roof.y))
-    land = Vector((s, land_y, contact.z + slope * (land_y - contact.y)))
-    land = land.lerp(roof + Vector((0, 0.024, 0.025)), passage)
-    jamb = contact.lerp(land, 0.55)
-    sweep = _ease(0.605, 0.760, s)
-    if sweep:
-        arch_y, arch_z = ARCH_SECTION(max(0.680, s))
-        jamb = jamb.lerp(Vector((s, arch_y, arch_z)), sweep)
-
-    # Radius the turn from the flank into the tunnel. The two tangent lengths
-    # scale with the available width at the narrow leading end of the pressing.
-    outside = contact - jamb
-    inside = land - jamb
-    run = min(0.057, 0.33 * outside.length, 0.33 * inside.length)
-    a = jamb + run * outside.normalized()
-    b = jamb + run * inside.normalized()
-    crown = 0.25 * a + 0.5 * jamb + 0.25 * b
-    nose = roof.lerp(sill, 0.5)
-    nose.x -= 0.017 * passage
-    nose.y -= 0.012 * passage
-    courses = [
-        *roll,
-        contact.lerp(a, 0.48),
+    down = Vector((0, tangent.z, -tangent.y))
+    rail = [Vector(p) for p in _vault_rails(np.clip(s, 0.15, AFT))]
+    outer, lip, wall_top, wall_foot = rail
+    # A constant section along the visible edge. The first three controls
+    # continue the planar bearing with zero transverse curvature at the joint.
+    r = HOUSING_ROLL_M
+    after_roll = top + r * (0.05 * tangent + 1.9 * down)
+    a, crown, b = _turn(after_roll, outer, lip, 0.027)
+    c, nose, d = _turn(b, lip, wall_top, 0.031)
+    # The broad shelf runs into the rounded inner opening. Behind its free
+    # edge the wall has its own depth and continues down to the lower blade.
+    h = 0.0003
+    y = lower.y
+    z0 = _deck_z(s, y)
+    zp, zm = _deck_z(s, y + h), _deck_z(s, y - h)
+    slope, curvature = (zp - zm) / (2 * h), (zp + zm - 2 * z0) / (h * h)
+    gauge = min(0.012, max(0.001, (lower - wall_foot).length * 0.13))
+    first = lower - gauge * Vector((0, 1, slope))
+    second = 3 * first - 2 * lower + Vector((0, 0, 3 * gauge * gauge * curvature))
+    cage = [
+        top,
+        top + 0.24 * r * tangent,
+        top + 0.72 * r * tangent,
+        top + r * (1.11 * tangent + 0.48 * down),
+        top + r * (1.03 * tangent + 1.45 * down),
+        after_roll,
         a,
         crown,
         b,
-        b.lerp(land, 0.50),
-        land,
-        roof,
+        c,
         nose,
-        sill,
+        d,
+        wall_top,
+        wall_top.lerp(wall_foot, 0.24),
+        wall_top.lerp(wall_foot, 0.59),
+        wall_foot,
+        wall_foot.lerp(second, 0.50),
+        second,
+        first,
         lower,
     ]
-    return [p.lerp(q, weight) for p, q in zip(front, courses)]
+    # Ahead of the recess the same clamshell cross section meets the two
+    # physical bearings. The transition terminates with zero slope and curvature.
+    if s < 0.41:
+        weight = _ease(0.15, 0.41, s)
+        span = (top - lower).length
+        for i, u in enumerate(
+            np.mean([_v_knots[k : k + 3] for k in range(1, 21)], axis=1) / 17
+        ):
+            fore = _bezier(
+                top,
+                top + 0.28 * span * tangent,
+                lower - Vector((0, 1, -0.18)) * (0.27 * span),
+                lower,
+                float(u),
+            )
+            cage[i] = fore.lerp(cage[i], weight)
+    return np.asarray(cage)
+
+
+def _web(s, lower):
+    # Trim the *evaluated* wall along the independent inner aperture. The
+    # tool surface and its normal field do not move when its trim line moves.
+    controls = _mould(float(s))
+    points = _section_basis @ controls
+    if 0.819 < s < 0.905:
+        taper = _ease(0.819, FORK_START, s) * (1 - _ease(FORK_START, 0.905, s))
+        for i in range(ROOF_COURSE + 1, SILL_COURSE):
+            a = (i - ROOF_COURSE) / (SILL_COURSE - ROOF_COURSE)
+            points[i] = _section_basis[i] @ _mould(
+                float(s - 0.013 * taper * sin(pi * a))
+            )
+    points[-1] = lower
+    return [Vector(p) for p in points]
 
 
 def mounting_return(section, course, s):
@@ -735,7 +753,7 @@ def pressing(sign):
     removed["fork"] = {
         (i, j)
         for i, r in enumerate(STATIONS[:-1])
-        if r[0] >= 0.860
+        if r[0] >= FORK_START
         for j in range(ROOF_COURSE, SILL_COURSE)
     }
     absent = set().union(*removed.values())

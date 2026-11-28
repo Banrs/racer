@@ -189,5 +189,96 @@ def rear_clam_domain():
     return s, whole.difference(Polygon(void).buffer(0))
 
 
+# Outermost outline ahead of the traced part, read off the native plan photograph (tg_studio_05).
+REAR_FORE_OUTLINE = [(9450, 6388), (9520, 6432), (9600, 6482), (9700, 6540), (9800, 6590), (9900, 6625), (9990, 6650)]
+REAR_EDGE = (0.38, 1.42)  # stations where the shoulder edge is a crisp line in the plan and side photographs
+REAR_FACET = (0.72, 0.80, 1.38, 1.46)  # where the flank below the edge is drawn as a facet
+REAR_FACET_SLOPE = np.radians(52.0)  # how steeply the facet leaves the edge
+
+
+def smoothstep(t):
+    t = np.clip(t, 0.0, 1.0)
+    return t * t * (3.0 - 2.0 * t)
+
+
+def rear_shoulder_edge(stations):
+    """The shoulder edge in 3D: its plan trace and its side trace intersected station by station."""
+    plan, lid = trace("rc.brow.plan")
+    _, vent = trace("rc.lid.plan")
+    side, crest = trace("rc.brow.side")
+    line = np.vstack((lid, vent[4:]))
+    line = line[line[:, 0] < 11200]
+    y, z = np.zeros(len(stations)), np.full(len(stations), 0.65)
+    for _ in range(5):
+        ground = plan.on_plane(line, 2, np.interp(line[:, 0], plan.project(np.column_stack((stations, y, z)))[0][:, 0], z))
+        order = np.argsort(ground[:, 0])
+        y = np.interp(stations, ground[order, 0], ground[order, 1])
+        wall = side.on_plane(crest, 1, np.interp(crest[:, 0], side.project(np.column_stack((stations, y, z)))[0][:, 0], y))
+        order = np.argsort(wall[:, 0])
+        z = np.interp(stations, wall[order, 0], wall[order, 2])
+    return y, z
+
+
+def arc_resample(points, n):
+    s = np.r_[0, np.cumsum(np.linalg.norm(np.diff(points, axis=0), axis=1))]
+    t = np.linspace(0, s[-1], n)
+    return np.column_stack([np.interp(t, s, points[:, k]) for k in range(points.shape[1])])
+
+
+def rear_clam_target(spacing=0.015, deck=60, flank=80):
+    """The checked rear clamshell surface as a grid of left-side points, with its validity mask.
+
+    It is the fitted slab, with two things drawn directly from the photographs: the deck
+    meets the measured shoulder edge, and between that edge and the widest point of the
+    flank the skin is a convex facet (a steep start under the edge, vertical at the
+    widest point), as the dark band under the edge in the plan photograph shows.
+    Returns points (stations, deck + flank - 1, 3) and a boolean mask of the same grid.
+    """
+    import shapely
+    from scipy.ndimage import gaussian_filter1d
+
+    s, domain = rear_clam_domain()
+    v_brow, v_end = s.marks["vBrow"], s.domain[3]
+    stations = np.arange(0.32, 2.1401, spacing)
+    edge_y, edge_z = rear_shoulder_edge(stations)
+    edge_y, edge_z = gaussian_filter1d(edge_y, 2.0), gaussian_filter1d(edge_z, 2.0)
+    has_edge = smoothstep((stations - REAR_EDGE[0]) / 0.06) * smoothstep((REAR_EDGE[1] - stations) / 0.06)
+    facet = smoothstep((stations - REAR_FACET[0]) / (REAR_FACET[1] - REAR_FACET[0])) * smoothstep(
+        (REAR_FACET[3] - stations) / (REAR_FACET[3] - REAR_FACET[2]))
+    plan = camera("rbat_plan")
+    fore = plan.on_plane(np.asarray(REAR_FORE_OUTLINE, float), 2, 0.55)
+    vd, vf = np.linspace(0.0, v_brow, deck), np.linspace(v_brow, v_end, flank)
+    rows, masks = [], []
+    for i, x in enumerate(stations):
+        top = s.at(np.full(deck, x), vd)
+        side = s.at(np.full(flank, x), vf)
+        # The deck meets the measured edge.
+        lift = has_edge[i] * (np.array([0.0, edge_y[i], edge_z[i]]) - top[-1])
+        lift[0] = 0.0
+        top = top + smoothstep(1.0 - np.abs(top[:, 1] - top[-1, 1]) / 0.08)[:, None] * lift
+        corner = top[-1]
+        # The facet from the edge to the widest point of the flank.
+        k = int(np.argmin(side[:, 1]))
+        widest = side[k].copy()
+        if x < 0.99:
+            widest[1] = min(corner[1] - 0.002, np.interp(x, fore[:, 0], fore[:, 1], left=corner[1]))
+            widest[2] = corner[2] - np.clip(corner[2] - side[k, 2], 0.03, 0.03 + 0.30 * max(0.0, x - 0.66))
+        out, drop = corner[1] - widest[1], corner[2] - widest[2]
+        if facet[i] > 0 and out > 0.003 and drop > 0.01:
+            start = min(REAR_FACET_SLOPE, np.arctan(0.8 * drop / out))
+            knee = np.array([x, widest[1], corner[2] - out * np.tan(start)])
+            t = np.linspace(0, 1, 24)[:, None]
+            curve = (1 - t) ** 2 * corner + 2 * t * (1 - t) * knee + t ** 2 * widest
+            below = side[k:] + (widest - side[k]) * smoothstep(1.0 - np.linalg.norm(side[k:] - side[k], axis=1) / 0.10)[:, None]
+            drawn = arc_resample(np.vstack((curve, below[1:])), flank)
+            shifted = side + (corner - side[0]) * smoothstep(1.0 - np.linalg.norm(side - side[0], axis=1) / 0.08)[:, None]
+            side = arc_resample(shifted, flank) + facet[i] * (drawn - arc_resample(shifted, flank))
+        else:
+            side = side + (corner - side[0]) * smoothstep(1.0 - np.linalg.norm(side - side[0], axis=1) / 0.08)[:, None]
+        rows.append(np.vstack((top, side[1:])))
+        masks.append(shapely.contains_xy(domain, np.full(deck + flank - 1, x), np.r_[vd, vf[1:]]))
+    return np.asarray(rows), np.asarray(masks)
+
+
 def left_side():
     return [("Rear clamshell", rear_clam())]

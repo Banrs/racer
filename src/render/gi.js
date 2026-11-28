@@ -184,15 +184,16 @@ class GI {
     this.hw = hw; this.hh = hh;
     this._res = { viewUbo, depthView, normalView, velView, histViews, velHistViews };
     this.gDenoise = bindGroup(this.pDenoise, 0, [viewUbo, this.ubo, this.raw, this.hist, velView, this.out]);
-    this._bindTrace();
+    this.bindTrace();
     this.cleared = false;
   }
   // world-dependent inputs: shadows, the sky-only irradiance probe and the terrain's near height map
   setWorld(shadows, irrSkyView, terrain, nearInfo) {
     this._world = { shadows, irrSkyView, terrain, nearInfo };
-    this._bindTrace();
+    this.bindTrace();
   }
-  _bindTrace() {
+  // (also after the shadow cascades are re-created)
+  bindTrace() {
     const R = this._res, W = this._world;
     if (!R || !W) { this.gTrace = null; return; }
     this.gTrace = R.histViews.map((hv, i) => bindGroup(this.pTrace, 0, [
@@ -201,7 +202,7 @@ class GI {
     ]));
   }
   run(enc, latest, reset) {
-    const N = this._world && this._world.nearInfo;
+    const N = this._world?.nearInfo;
     gpu.device.queue.writeBuffer(this.ubo, 0, new Float32Array([this.rays, this.maxDist, reset ? 1 : 0.1, this.albedo, ...(N || [0, 0, 1, 1])]));
     if (!this.enabled || !this.gTrace) {
       if (!this.cleared) { clearTextures(enc, 'gi-clear', [this.out, this.hist]); this.cleared = true; }

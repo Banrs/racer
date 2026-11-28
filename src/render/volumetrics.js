@@ -192,13 +192,13 @@ class Volumetrics {
     this._alloc();
   }
 
+  // the froxel grid of the current quality, null when off
+  get _gridSize() { return this.enabled ? GRIDS[this.quality] || GRIDS.high : null; }
+
   setQuality(q) {
-    q = q === 'auto' ? 'high' : q;
-    if (q === this.quality && (this.scat || !this.enabled)) return;
-    const oldGrid = this.enabled ? (GRIDS[this.quality] || GRIDS.high) : null;
-    this.quality = q;
-    const newGrid = this.enabled ? (GRIDS[q] || GRIDS.high) : null;
-    if (newGrid !== oldGrid) this._alloc();
+    const old = this._gridSize;
+    this.quality = q === 'auto' ? 'high' : q;
+    if (this._gridSize !== old) this._alloc();
   }
 
   _alloc() {
@@ -214,7 +214,7 @@ class Volumetrics {
       this.version++;
       return;
     }
-    const [gx, gy, gz] = this.grid = GRIDS[this.quality] || GRIDS.high;
+    const [gx, gy, gz] = this.grid = this._gridSize;
     const U = GPUTextureUsage;
     const mk = (label, usage) => texture(label, 'rgba16float', gx, gy, { layers: gz, dimension: '3d', usage });
     this.scat = mk('vol-scatter', U.STORAGE_BINDING | U.TEXTURE_BINDING | U.COPY_SRC);

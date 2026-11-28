@@ -261,13 +261,17 @@ fn linZ(p: vec2i) -> f32 {
   return vec4f(mix(c0, sum / wsum, sat(lenN - 0.5)), 1.0);
 }`;
 
-const BLOOM_DOWN_FS = /* wgsl */`
-${WGSL_COMMON}
+// bloom passes: prm.texel = source texel size; first = down: Karis average (first step), up: blend weight;
+// pad = down: the exposure (firefly filter)
+const WGSL_BLOOM_IO = /* wgsl */`
 struct P { texel: vec2f, first: f32, pad: f32 }
 @group(0) @binding(0) var<uniform> prm: P;
 @group(0) @binding(1) var src: texture_2d<f32>;
 @group(0) @binding(2) var lin: sampler;
-fn s(uv: vec2f, o: vec2f) -> vec3f { return textureSampleLevel(src, lin, uv + o * prm.texel, 0.0).rgb; }
+fn s(uv: vec2f, o: vec2f) -> vec3f { return textureSampleLevel(src, lin, uv + o * prm.texel, 0.0).rgb; }`;
+const BLOOM_DOWN_FS = /* wgsl */`
+${WGSL_COMMON}
+${WGSL_BLOOM_IO}
 fn kw(c: vec3f) -> f32 { return 1.0 / (1.0 + luma(c) * prm.pad); }
 @fragment fn fs_main(in: FsOut) -> @location(0) vec4f {
   let uv = in.uv;
@@ -289,11 +293,7 @@ fn kw(c: vec3f) -> f32 { return 1.0 / (1.0 + luma(c) * prm.pad); }
 }`;
 
 const BLOOM_UP_FS = /* wgsl */`
-struct P { texel: vec2f, first: f32, pad: f32 }
-@group(0) @binding(0) var<uniform> prm: P;
-@group(0) @binding(1) var src: texture_2d<f32>;
-@group(0) @binding(2) var lin: sampler;
-fn s(uv: vec2f, o: vec2f) -> vec3f { return textureSampleLevel(src, lin, uv + o * prm.texel, 0.0).rgb; }
+${WGSL_BLOOM_IO}
 @fragment fn fs_main(in: FsOut) -> @location(0) vec4f {
   let uv = in.uv;
   var r = s(uv, vec2f(0.0)) * 4.0;
@@ -506,6 +506,12 @@ function gradeFor(sunY) {
   return { comp: m(a.comp, b.comp), wb: mv(a.wb, b.wb), lo: mv(a.lo, b.lo), hi: mv(a.hi, b.hi), sat: m(a.sat, b.sat), rod: m(a.rod, b.rod), contrast: m(a.contrast, b.contrast) };
 }
 
+// Configures a canvas context for extended-range float output; whether the browser kept the extended tone mapping.
+function configureExtended(ctx) {
+  ctx.configure({ device: gpu.device, format: 'rgba16float', colorSpace: 'srgb', toneMapping: { mode: 'extended' }, alphaMode: 'opaque' });
+  return ctx.getConfiguration?.()?.toneMapping?.mode === 'extended';
+}
+
 class Post {
   async init() {
     const hdr = [{ format: HDR_FORMAT }], vel = [{ format: VEL_FORMAT }];
@@ -533,7 +539,7 @@ class Post {
     this.gAvg = d.createBindGroup({ layout: this.pAvg.getBindGroupLayout(0), entries: [{ binding: 0, resource: { buffer: this.expoU } }, { binding: 2, resource: { buffer: this.binBuf } }, { binding: 3, resource: { buffer: this.expoBuf } }] });
     this.hdrOut = false; this.peak = 1;
     this.pFinalSDR = this.pFinal;
-    // grade parameters; renderer.updateGrade() fills them per frame (tweakable live through `tweak`)
+    // overrides of the grade and meter parameters by name (see update(); for live tuning from the console)
     this.tweak = {};
     this.prmBufs = [];
     for (let i = 0; i < BLOOM_LEVELS * 2 - 1; i++) this.prmBufs.push(uniformBuffer('bloom-prm', 16));
@@ -555,8 +561,8 @@ class Post {
     this.outH = h;
     for (const t of this.textures) t.destroy();
     this.textures = [];
-    const mk = (label, ww, hh) => { const t = texture(label, HDR_FORMAT, ww, hh); this.textures.push(t); return t; };
-    const mkv = (label, ww, hh) => { const t = texture(label, VEL_FORMAT, ww, hh); this.textures.push(t); return t; };
+    const mk = (label, ww, hh, format = HDR_FORMAT) => { const t = texture(label, format, ww, hh); this.textures.push(t); return t; };
+    const mkv = (label, ww, hh) => mk(label, ww, hh, VEL_FORMAT);
     this.hist = [mk('taa0', w, h), mk('taa1', w, h)];
     this.histViews = this.hist.map((t) => t.createView());
     // dilated velocity of each resolved frame (disocclusion test next frame, motion blur this frame)
@@ -564,7 +570,7 @@ class Post {
     this.velHistViews = this.velHist.map((t) => t.createView());
     this.mb = mk('motion', w, h); this.mbView = this.mb.createView();
     // motion blur tiles: K pixels square, K = the largest blur radius (so a moving object is at most one tile away)
-    const K = this.tileK = Math.max(8, Math.round(24 * h / 1080));
+    const K = Math.max(8, Math.round(24 * h / 1080));
     const tw = Math.ceil(w / K), th = Math.ceil(h / K);
     this.tileX = mkv('mb-tilex', tw, h); this.tile = mkv('mb-tile', tw, th); this.nbr = mkv('mb-nbr', tw, th);
     [this.tileXView, this.tileView, this.nbrView] = [this.tileX, this.tile, this.nbr].map((t) => t.createView());
@@ -614,10 +620,9 @@ class Post {
     try {
       const ctx = document.createElement('canvas').getContext('webgpu');
       if (!ctx) return 'Not available: this browser has no WebGPU canvas for HDR.';
-      ctx.configure({ device: gpu.device, format: 'rgba16float', colorSpace: 'srgb', toneMapping: { mode: 'extended' }, alphaMode: 'opaque' });
-      const cfg = ctx.getConfiguration ? ctx.getConfiguration() : null;
+      const ok = configureExtended(ctx);
       ctx.unconfigure();
-      if (!(cfg && cfg.toneMapping && cfg.toneMapping.mode === 'extended')) return 'Not available: this browser cannot show an extended-range canvas.';
+      if (!ok) return 'Not available: this browser cannot show an extended-range canvas.';
     } catch (e) { return 'Not available: this browser cannot show an extended-range canvas.'; }
     return this.hdrBroken || '';
   }
@@ -636,11 +641,7 @@ class Post {
     if (ticket !== this._outTicket) return this.hdrOut;     // a later call has taken over
     const ctx = gpu.context;
     if (hdr) {
-      try {
-        ctx.configure({ device: gpu.device, format: 'rgba16float', colorSpace: 'srgb', toneMapping: { mode: 'extended' }, alphaMode: 'opaque' });
-        const cfg = ctx.getConfiguration ? ctx.getConfiguration() : null;
-        hdr = !!(cfg && cfg.toneMapping && cfg.toneMapping.mode === 'extended');
-      } catch (e) { hdr = false; }
+      try { hdr = configureExtended(ctx); } catch (e) { hdr = false; }
     }
     if (!hdr) ctx.configure({ device: gpu.device, format: gpu.format, alphaMode: 'opaque' });
     this.hdrOut = hdr;
@@ -689,7 +690,7 @@ class Post {
     return { e: f[0], avg: f[1], goal: f[2], ev: f[3] };
   }
 
-  // Encodes the chain; `target` is the canvas view. exposureKaris scales the firefly filter to the current exposure.
+  // Encodes the chain; `target` is the canvas view. `exposure` scales the bloom's firefly filter to the image.
   run(enc, target, exposure, reset = false) {
     const cur = this.flip; this.flip = 1 - this.flip;
     const pass = (pipe, view, group, clear = [0, 0, 0, 1]) => drawFullscreen(enc, pipe, [view], [group], pipe.label, clear);

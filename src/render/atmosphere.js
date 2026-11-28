@@ -404,7 +404,7 @@ class Atmosphere {
     this.gTrans = bindGroup(this.pTrans, 0, [this.ubo]);
     this.gMs = bindGroup(this.pMs, 0, [this.ubo, this.transView, lin]);
     this.gSky = bindGroup(this.pSky, 0, [this.ubo, this.transView, this.msView, lin]);
-    this.faceGroups = []; this.preGroups = []; this.irrGroups = []; this.faceViews = []; this.rawViews = []; this.irrViews = []; this.downGroups = [];
+    this.preGroups = []; this.irrGroups = []; this.faceViews = []; this.rawViews = []; this.irrViews = []; this.downGroups = [];
     this.irrSkyViews = []; this.irrSkyGroups = [];
     const rawCubeView = this.rawCube.createView({ dimension: 'cube' });
     // clear placeholder until the clouds supply their panorama (setCloudDome)

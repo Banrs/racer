@@ -485,8 +485,7 @@ class Clouds {
     this.domeA = texture('cloud-dome', 'rgba16float', DOME_SIZE[0], DOME_SIZE[1], { usage: C.STORAGE_BINDING | C.TEXTURE_BINDING | C.COPY_SRC });
     this.domeB = texture('cloud-dome-hist', 'rgba16float', DOME_SIZE[0], DOME_SIZE[1], { usage: C.TEXTURE_BINDING | C.COPY_DST });
     this.shadowTex = texture('cloud-shadow', 'rgba16float', SHADOW_RES, SHADOW_RES, { usage: STORE() });
-    this._dummy = texture('cloud-dummy', 'rgba16float', 1, 1, { usage: C.TEXTURE_BINDING });
-    this._dummyView = this._dummy.createView();
+    this._dummyView = texture('cloud-dummy', 'rgba16float', 1, 1, { usage: C.TEXTURE_BINDING }).createView();
     this.outView = this._dummyView; this.outDView = this._dummyView;
     this.shapeView = this.shape.createView({ dimension: '3d' });
     this.detailView = this.detailTex.createView({ dimension: '3d' });

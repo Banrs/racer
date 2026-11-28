@@ -8,7 +8,7 @@
 //   display: { size: [w, h], levels: [canvas x3] (mip 0..2), dirty: bool }   the wheel's screen, redrawn by update()
 // Snapshot fields used beyond the standard HUD contract (all optional, see Game.snapshot):
 //   view 'cockpit' | ..., topGear, regen, aeroMode 'high' | 'low' | 'brake', wheelDisplay (bool),
-//   isF1, straightMode, overtake, energyName, aeroShort { high, low, brake }
+//   isF1, straightMode, overtake, energyName
 import { clamp } from '../core/math.js';
 import { DISPLAY_SIZE } from '../render/cars.js';
 
@@ -113,8 +113,7 @@ function drawDisplay(ctx, s, v, unit) {
   if (s.tc || s.abs) cap((s.tc ? 'TC ' : '') + (s.abs ? 'ABS' : ''), 22, 84, 'left', AMBER);
 }
 
-function createOnboard(opts) {
-  opts = opts || {};
+function createOnboard({ unitK, unitName }) {
   // the wheel's screen and its two smaller copies (mip levels)
   const levels = [0, 1, 2].map((m) => { const c = document.createElement('canvas'); c.width = DISPLAY_SIZE[0] >> m; c.height = DISPLAY_SIZE[1] >> m; return c; });
   const mctxs = levels.map((c, m) => { const x = c.getContext('2d'); if (m) x.imageSmoothingQuality = 'high'; return x; });
@@ -126,7 +125,7 @@ function createOnboard(opts) {
     // quick in the cockpit, a slow tick otherwise (it is still on the wheel, far away)
     if (!s.wheelDisplay || now - last < (s.view === 'cockpit' ? 50 : 500)) return;
     last = now;
-    drawDisplay(dctx, s, Math.round(s.speed * (opts.unitK ? opts.unitK() : 3.6)), opts.unitName ? opts.unitName() : 'km/h');
+    drawDisplay(dctx, s, Math.round(s.speed * unitK()), unitName());
     for (let m = 1; m < 3; m++) mctxs[m].drawImage(levels[m - 1], 0, 0, levels[m].width, levels[m].height);
     display.dirty = true;
   }

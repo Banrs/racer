@@ -6,7 +6,7 @@
 // scratch buffers that every step rewrites, and the gap marks (only used to compare cars).
 const SKIP = new Set(['track', 'p', 'events', '_overtakeField', 'tire', 'input', 'assists', '_tf', '_loc', '_psurf', '_esf',
   '_frame', 'model', 'line', 'entry', '_humanAssists', 'ai', '_marks', '_e', '_dt']);
-const RACE = ['time', 'clock', 'tick', 'acc', 'alpha', 'bestLap', 'bestLapCar'];
+const RACE = ['time', 'clock', 'tick', 'acc', 'alpha', 'bestLap', 'bestLapCar', 'bestSectors'];
 
 function copy(v) {
   if (v === null || typeof v !== 'object') return v;
@@ -49,7 +49,6 @@ class Flashback {
     const snap = { car: {}, race: {} };
     for (const k of Object.keys(car)) if (!SKIP.has(k) && typeof car[k] !== 'function') snap.car[k] = copy(car[k]);
     for (const k of RACE) snap.race[k] = copy(race[k]);
-    snap.race.bestSectors = copy(race.bestSectors);
     if (game) {
       snap.game = {
         sectorState: game.sectorState.slice(),
@@ -73,8 +72,7 @@ class Flashback {
     if (this.ring.length === 1) this.back = 0;
     restore(car, snap.car);
     if ('_fcap' in car && !('_fcap' in snap.car)) delete car._fcap;
-    for (const k of RACE) race[k] = snap.race[k];
-    race.bestSectors = copy(snap.race.bestSectors);
+    for (const k of RACE) race[k] = copy(snap.race[k]);         // (a copy: the same snapshot may be restored again)
     if (game && snap.game) {
       game.sectorState = snap.game.sectorState.slice();
       game.sectorTime = snap.game.sectorTime.slice();

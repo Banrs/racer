@@ -10843,6 +10843,7 @@ class Race {
     car.reset(s, d, v);
     car._sPrev = car.s;
     car.ghost = 2.5;
+    car.respawns = (car.respawns || 0) + 1;      // (so a host sees a remote car's jump as a respawn)
     car.ai.syncToCar();
     car.ai.thrOut = 0; car.ai.brkOut = 0; car.ai.steerOut = 0;
     this.events.push({ type: 'respawn', car: car.index });
@@ -22008,6 +22009,8 @@ class Game {
   }
 
   // opts: { demo, playerSlot (0-based grid slot), difficulty 0..1, assists, laps }
+  // Network races add: role 'client', seed, ghostHumans, humans [{ slot, name, car }] (every driver, this one
+  // included) and heroSlot (the host's slot). The field then comes out the same on every machine.
   start(opts = {}) {
     // hotlap: the player alone on the circuit (no field), as many laps as wanted
     const demo = !!opts.demo, n = opts.hotlap && !demo ? 1 : 20;
@@ -22035,9 +22038,9 @@ class Game {
     });
     if (mixed) {
       ids.sort((a, b) => Number(teamClass(b >> 1) === 'f1') - Number(teamClass(a >> 1) === 'f1'));
-      if (!demo) slot = chosenClass === 'f1' ? clamp(slot, 0, 9) : clamp(slot, 10, 19);
+      if (!demo && !opts.humans) slot = chosenClass === 'f1' ? clamp(slot, 0, 9) : clamp(slot, 10, 19);
     }
-    const heroSlot = demo ? (mixed && chosenClass === 'lmh' ? 10 : 0) : slot;
+    const heroSlot = demo ? (mixed && chosenClass === 'lmh' ? 10 : 0) : opts.heroSlot ?? slot;
     const k = ids.indexOf(0);
     [ids[k], ids[heroSlot]] = [ids[heroSlot], ids[k]];
     this.model = chosenModel;
@@ -22046,10 +22049,13 @@ class Game {
       const team = TEAMS[teamIdx], d = id === 0 && demo ? DEMO_FIRST : DRIVERS[id];
       const isPlayer = !demo && gridSlot === slot;
       const factory = teamIdx === 0;
-      const modelIdx = teamModels[teamIdx];
+      // a network race's drivers take their own names and cars
+      const human = opts.humans?.find((h) => h.slot === gridSlot), humanCar = human && models.findIndex((m) => m.id === human.car);
+      const modelIdx = humanCar >= 0 ? humanCar : teamModels[teamIdx];
       const mdl = models[modelIdx];
+      const code = human ? human.name.replace(/[^\p{L}]/gu, '').slice(0, 3).toUpperCase() || 'DRV' : d[0].slice(0, 3);
       return {
-        id, team, code: d[0].slice(0, 3), name: d[1], number: team.numbers[id & 1],
+        id, team, code, name: human ? human.name : d[1], number: team.numbers[id & 1],
         color: factory && mdl.primary ? mdl.primary : team.primary,
         accent: factory && mdl.accent ? mdl.accent : team.accent,
         pattern: factory && mdl.pattern != null ? mdl.pattern : team.patterns[id & 1],
@@ -22065,7 +22071,12 @@ class Game {
       track: this.track, laps: opts.laps ?? 3, carCount: n, playerSlot: slot, setup: opts.setup, grip: opts.grip,
       models: this.carModels, skipFormationLap: opts.skipFormationLap, flyingStart: opts.hotlap && !demo ? { distance: 1000 } : null,
       difficulty: opts.difficulty ?? 0.62, assists: { ...DEFAULT_ASSISTS, ...(opts.assists || {}) }, seed: opts.seed ?? 20261121,
+      role: opts.role, humanSlots: opts.humans?.map((h) => h.slot), ghostHumans: opts.ghostHumans,
     });
+    // what a race server needs to run the same race (server/room.mjs): the car models as physics metadata only
+    const r = this.race;
+    this.raceOptions = { laps: r.laps, setup: opts.setup, grip: r.grip, skipFormationLap: opts.skipFormationLap, difficulty: r.difficulty,
+      models: this.carModels.map((m) => ({ id: m.id, class: m.class, dims: m.dims })) };
     this.entries.forEach((e, i) => {
       const mdl = this.carModels[i];
       if (this.cars.setModel) this.cars.setModel(i, e.modelIdx);
@@ -22503,7 +22514,7 @@ return { TIME_OF_DAY, Game };
 __m["game/input.js"] = (() => {
 // Player input: keyboard and gamepad merged into one driving state, plus edge-triggered actions.
 //   Keyboard  arrows / WASD steer, throttle, brake · Space also brakes · H handbrake · Shift hybrid boost · E / X shift up · Q / Z shift down
-//             C camera · R respawn · Esc / P pause · Enter skip
+//             C camera · R respawn · Esc / P pause · Enter skip · F8 connection read-out (network races)
 //   Gamepad   left stick steer · RT throttle · LT brake · A boost · B / RB shift up · X / LB shift down · Y camera
 //             Back respawn · Start pause
 const { clamp } = __m["core/math.js"];
@@ -22606,7 +22617,7 @@ class Input {
     this.usingPad = false;
     this.touch = null;                 // optional { active, steer, throttle, brake, boost } supplied by the UI
     this.state = { steer: 0, throttle: 0, brake: 0, handbrake: 0, shiftUp: false, shiftDown: false, boost: false, boostHit: false };
-    this.actions = { camera: false, respawn: false, skip: false };                       // edge events from keyboard or gamepad
+    this.actions = { camera: false, respawn: false, skip: false, netStats: false };      // edge events from keyboard or gamepad
     this.pad = { up: false, down: false, left: false, right: false, accept: false, back: false, pause: false };   // gamepad-only menu navigation
     const drive = new Set(['ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight', 'Space', 'KeyW', 'KeyA', 'KeyS', 'KeyD']);
     this._target = target;
@@ -22653,7 +22664,7 @@ class Input {
     let up = hit('KeyE', 'KeyX'), dn = hit('KeyQ', 'KeyZ');
     let lookBack = down('KeyB');                             // held: the rear-facing onboard camera
     let rewind = down('KeyF');                               // held: flashback (hotlap sessions)
-    a.camera = hit('KeyC'); a.respawn = hit('KeyR'); a.skip = hit('Enter');
+    a.camera = hit('KeyC'); a.respawn = hit('KeyR'); a.skip = hit('Enter'); a.netStats = hit('F8');
     const pd = this.pad;
     pd.up = pd.down = pd.left = pd.right = pd.accept = pd.back = pd.pause = false;
     // ---- gamepad
@@ -22695,6 +22706,569 @@ class Input {
 }
 
 return { Input };
+})();
+
+/* ==== net/carstate.js ==== */
+__m["net/carstate.js"] = (() => {
+// The state of a car that another machine simulates: what the race, the renderer, the audio and the effects read
+// from it. A state is one flat record (Float64Array, in FIELDS order). It goes over the wire at each field's
+// precision, and two states blend into the pose drawn between them.
+//
+//   const rec = makeRecord();   readCar(car, rec)   ·   writeCar(car, rec, dt)   (then car.savePrev())
+//   encodeCar(writer, rec) / decodeCar(reader, rec)  ·  blendRecords(out, a, b, t)
+//
+// Not sent, rebuilt on arrival: fwd / up / right, world angular velocity, speed and the wheel centres
+// (car.updateBasis), the body-frame speeds, the tyre contact points, and the wheel spin (integrated from omega,
+// which stays smooth where the spin angle would alias between states).
+
+// [path on the car, count, wire type, wire unit, blended]: values are sent as round(value / unit) in the wire type
+const CAR = [
+  ['pos', 3, 'f32', 0, true], ['quat', 4, 'i16', 1 / 32767, true], ['vel', 3, 'i16', 0.01, true],
+  ['angVelB', 3, 'i16', 0.001, true], ['accel', 3, 'i16', 0.01, true], ['s', 1, 'f32', 0, false], ['d', 1, 'i16', 0.001, true],
+  ['rpm', 1, 'u16', 1, true], ['gear', 1, 'i8', 1, false], ['throttle', 1, 'u8', 1 / 255, true], ['brake', 1, 'u8', 1 / 255, true],
+  ['steer', 1, 'i8', 1 / 127, true], ['shiftTimer', 1, 'u8', 0.004, false], ['boostEnergy', 1, 'u8', 1 / 255, true],
+  ['boostActive', 1, 'bool'], ['overtake', 1, 'u8', 1, false], ['lamp', 1, 'u8', 1, false], ['kerbRumble', 1, 'u8', 1 / 255, true],
+  ['offTrack', 1, 'u8', 1, false], ['airborne', 1, 'bool'], ['wrongWay', 1, 'bool'], ['startPhase', 1, 'bool'],
+  ['ghost', 1, 'u8', 0.02, false], ['respawns', 1, 'u8', 1, false],
+  ['aero.trim', 1, 'u8', 1 / 255, true], ['aero.frontFlap', 1, 'u8', 1 / 255, true], ['aero.rearWing', 1, 'u8', 1 / 255, true],
+  ['aero.airBrake', 1, 'u8', 1 / 255, true], ['aero.lowDrag', 1, 'u8', 1 / 255, true], ['aero.straightMode', 1, 'u8', 1 / 255, true],
+];
+const WHEEL = [
+  ['comp', 1, 'i16', 0.0001, true], ['steer', 1, 'i16', 0.0001, true], ['omega', 1, 'i16', 0.02, true],
+  ['slip', 1, 'u8', 0.02, true], ['slipRatio', 1, 'i8', 0.02, true], ['slipAngle', 1, 'i8', 0.005, true],
+  ['load', 1, 'u16', 1, true], ['brakeGlow', 1, 'u8', 1 / 255, true], ['surface', 1, 'u8', 1, false],
+  ['contact', 1, 'bool'], ['surf.edge', 1, 'i8', 0.1, false],
+];
+const RANGE = { i8: [-128, 127], u8: [0, 255], i16: [-32768, 32767], u16: [0, 65535] };
+
+// One accessor per scalar: get(car) / set(car, v), with its wire type, unit and blend flag.
+function accessor(root, path, index, type, unit, blend) {
+  const keys = path.split('.'), last = keys.pop();
+  const owner = (car) => { let o = root(car); for (const k of keys) o = o[k]; return o; };
+  const bool = type === 'bool';
+  return index < 0
+    ? { type: bool ? 'u8' : type, unit: bool ? 1 : unit, blend: !!blend, bool,
+      get: (car) => +(owner(car)[last] ?? 0), set: (car, v) => { owner(car)[last] = bool ? v > 0.5 : v; } }
+    : { type, unit, blend: !!blend, get: (car) => owner(car)[last][index], set: (car, v) => { owner(car)[last][index] = v; } };
+}
+const FIELDS = [];
+for (const [path, n, type, unit, blend] of CAR) {
+  for (let i = 0; i < n; i++) FIELDS.push(accessor((c) => c, path, n > 1 ? i : -1, type, unit, blend));
+}
+for (let w = 0; w < 4; w++) {
+  for (const [path, , type, unit, blend] of WHEEL) FIELDS.push(accessor((c) => c.wheels[w], path, -1, type, unit, blend));
+}
+// record index of a car-level field
+const offsetOf = (path) => CAR.slice(0, CAR.findIndex(([p]) => p === path)).reduce((n, f) => n + f[1], 0);
+const POS = offsetOf('pos'), Q0 = offsetOf('quat'), VEL = offsetOf('vel');
+
+const makeRecord = () => new Float64Array(FIELDS.length);
+
+function readCar(car, rec) {
+  for (let i = 0; i < FIELDS.length; i++) rec[i] = FIELDS[i].get(car);
+  return rec;
+}
+
+// Writes a state onto a car this machine does not simulate. dt: seconds since the last write (wheel spin).
+function writeCar(car, rec, dt = 0) {
+  for (let i = 0; i < FIELDS.length; i++) FIELDS[i].set(car, rec[i]);
+  const q = car.quat, l = 1 / (Math.hypot(q[0], q[1], q[2], q[3]) || 1);
+  q[0] *= l; q[1] *= l; q[2] *= l; q[3] *= l;
+  car.updateBasis();
+  const v = car.vel, f = car.fwd, r = car.right, u = car.up, R = car.p.wheelRadius;
+  car.forwardSpeed = v[0] * f[0] + v[1] * f[1] + v[2] * f[2];
+  car.lateralSpeed = v[0] * r[0] + v[1] * r[1] + v[2] * r[2];
+  for (const w of car.wheels) {
+    w.spin += w.omega * dt;
+    w.cx = w.px - u[0] * R; w.cy = w.py - u[1] * R; w.cz = w.pz - u[2] * R;
+  }
+}
+
+function encodeCar(wr, rec) {
+  for (let i = 0; i < FIELDS.length; i++) {
+    const f = FIELDS[i];
+    if (f.type === 'f32') wr.f32(rec[i]);
+    else {
+      const [lo, hi] = RANGE[f.type], q = Math.round(rec[i] / f.unit);
+      wr[f.type](q < lo ? lo : q > hi ? hi : q === q ? q : 0);
+    }
+  }
+}
+
+function decodeCar(rd, rec) {
+  for (let i = 0; i < FIELDS.length; i++) {
+    const f = FIELDS[i];
+    rec[i] = f.type === 'f32' ? rd.f32() : rd[f.type]() * f.unit;
+  }
+  return rec;
+}
+
+// out = the state t (0..1) of the way from a to b; discrete fields take b's value.
+function blendRecords(out, a, b, t) {
+  // the quaternion takes the short way round
+  const flip = a[Q0] * b[Q0] + a[Q0 + 1] * b[Q0 + 1] + a[Q0 + 2] * b[Q0 + 2] + a[Q0 + 3] * b[Q0 + 3] < 0 ? -1 : 1;
+  for (let i = 0; i < FIELDS.length; i++) {
+    if (!FIELDS[i].blend) { out[i] = b[i]; continue; }
+    const bi = i >= Q0 && i < Q0 + 4 ? b[i] * flip : b[i];
+    out[i] = a[i] + (bi - a[i]) * t;
+  }
+  return out;
+}
+
+return { FIELDS, POS, VEL, makeRecord, readCar, writeCar, encodeCar, decodeCar, blendRecords };
+})();
+
+/* ==== net/protocol.js ==== */
+__m["net/protocol.js"] = (() => {
+// Network messages between the race server and the browsers. Every WebSocket message is binary; its first byte
+// is the kind.
+//   JSON      control: lobby, race setup, events, timing (rare or small)       { type, ... }
+//   CAR       browser -> server, ~60 Hz: the state of the car it drives       { t (race time), rec }
+//   SNAPSHOT  server -> browsers, ~30 Hz: every car the receiver does not drive, and the race clock
+//             { clock (server ms), time (race s), phase, startLights, timeToGreen, cars: [{ slot, rec }] }
+// Timing (laps, sectors, gaps, order) changes slowly and goes as JSON (timingOf / applyTiming).
+const { makeRecord, encodeCar, decodeCar } = __m["net/carstate.js"];
+
+const PROTOCOL = 1;
+const KIND = { JSON: 0, CAR: 1, SNAPSHOT: 2 };
+const PHASES = ['formation', 'grid', 'racing', 'finished'];
+
+class Writer {
+  constructor(size = 4096) { this.buf = new ArrayBuffer(size); this.dv = new DataView(this.buf); this.n = 0; }
+  _room(k) {
+    if (this.n + k <= this.buf.byteLength) return;
+    const next = new ArrayBuffer(Math.max(this.buf.byteLength * 2, this.n + k));
+    new Uint8Array(next).set(new Uint8Array(this.buf, 0, this.n));
+    this.buf = next; this.dv = new DataView(next);
+  }
+  u8(v) { this._room(1); this.dv.setUint8(this.n, v); this.n += 1; }
+  i8(v) { this._room(1); this.dv.setInt8(this.n, v); this.n += 1; }
+  u16(v) { this._room(2); this.dv.setUint16(this.n, v, true); this.n += 2; }
+  i16(v) { this._room(2); this.dv.setInt16(this.n, v, true); this.n += 2; }
+  f32(v) { this._room(4); this.dv.setFloat32(this.n, v, true); this.n += 4; }
+  f64(v) { this._room(8); this.dv.setFloat64(this.n, v, true); this.n += 8; }
+  bytes() { return new Uint8Array(this.buf, 0, this.n).slice(); }
+}
+
+class Reader {
+  constructor(bytes) { this.dv = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength); this.n = 0; }
+  u8() { return this.dv.getUint8(this.n++); }
+  i8() { return this.dv.getInt8(this.n++); }
+  u16() { const v = this.dv.getUint16(this.n, true); this.n += 2; return v; }
+  i16() { const v = this.dv.getInt16(this.n, true); this.n += 2; return v; }
+  f32() { const v = this.dv.getFloat32(this.n, true); this.n += 4; return v; }
+  f64() { const v = this.dv.getFloat64(this.n, true); this.n += 8; return v; }
+}
+
+const text = new TextEncoder(), untext = new TextDecoder();
+
+function encodeJSON(msg) {
+  const body = text.encode(JSON.stringify(msg)), out = new Uint8Array(body.length + 1);
+  out[0] = KIND.JSON; out.set(body, 1);
+  return out;
+}
+
+function encodeCarMsg(t, rec) {
+  const w = new Writer(256);
+  w.u8(KIND.CAR); w.f64(t); encodeCar(w, rec);
+  return w.bytes();
+}
+
+// cars: [{ slot, rec }]
+function encodeSnapshot(clock, race, cars) {
+  const w = new Writer(64 + cars.length * 160);
+  w.u8(KIND.SNAPSHOT); w.f64(clock); w.f64(race.time);
+  w.u8(PHASES.indexOf(race.phase)); w.u8(race.startLights); w.f32(race.timeToGreen); w.u8(cars.length);
+  for (const c of cars) { w.u8(c.slot); encodeCar(w, c.rec); }
+  return w.bytes();
+}
+
+// bytes: a Uint8Array (or ArrayBuffer). Returns { kind, ... }, or null for a message this version cannot read.
+function decode(bytes) {
+  if (!(bytes instanceof Uint8Array)) bytes = new Uint8Array(bytes);
+  try { return decodeKind(bytes); } catch { return null; }       // (truncated or malformed)
+}
+
+function decodeKind(bytes) {
+  const r = new Reader(bytes), kind = r.u8();
+  if (kind === KIND.JSON) return { kind, msg: JSON.parse(untext.decode(bytes.subarray(1))) };
+  if (kind === KIND.CAR) return { kind, t: r.f64(), rec: decodeCar(r, makeRecord()) };
+  if (kind === KIND.SNAPSHOT) {
+    const clock = r.f64(), time = r.f64(), phase = PHASES[r.u8()], startLights = r.u8(), timeToGreen = r.f32(), n = r.u8();
+    const cars = [];
+    for (let i = 0; i < n; i++) cars.push({ slot: r.u8(), rec: decodeCar(r, makeRecord()) });
+    return { kind, clock, time, phase, startLights, timeToGreen, cars };
+  }
+  return null;
+}
+
+// ---- timing: what the HUD, the tower and the results read from each car, plus the race's records
+const CAR_TIMING = ['lap', 'lapsDone', 'place', 'raceDist', 'crossings', 'lastLap', 'bestLap', 'lapStart', 'sector', 'gapAhead', 'gapLeader',
+  'finished', 'finishTime', 'finishPlace', 'penalty', 'sectorTimes', 'lastSectors', 'bestSectors'];
+const RACE_TIMING = ['order', 'bestLap', 'bestLapCar', 'bestSectors', 'complete', 'finishCount', 'leaderFinishTime'];
+
+function timingOf(race) {
+  const pick = (o, keys) => Object.fromEntries(keys.map((k) => [k, ArrayBuffer.isView(o[k]) ? [...o[k]] : o[k]]));
+  return { type: 'timing', race: pick(race, RACE_TIMING), cars: race.cars.map((c) => pick(c, CAR_TIMING)) };
+}
+
+function applyTiming(race, msg) {
+  Object.assign(race, msg.race);
+  msg.cars.forEach((t, i) => { if (race.cars[i]) Object.assign(race.cars[i], t); });
+}
+
+return { PROTOCOL, KIND, PHASES, Writer, Reader, encodeJSON, encodeCarMsg, encodeSnapshot, decode, timingOf, applyTiming };
+})();
+
+/* ==== net/clock.js ==== */
+__m["net/clock.js"] = (() => {
+// The server's clock as seen from a browser, from ping / pong pairs (as NTP does): offset = server - local, taken
+// from the recent sample with the shortest round trip (the least queueing, so the most symmetric).
+const KEEP = 16;
+
+class Clock {
+  constructor(now = () => performance.now()) {
+    this.now = now;
+    this.samples = [];
+    this.offset = 0;      // ms
+    this.rtt = 0;         // ms, best recent round trip
+    this.jitter = 0;      // ms, mean deviation of recent round trips from the best
+  }
+
+  // sent / received: local ms around a ping; server: the server's ms when it answered
+  sample(sent, server, received = this.now()) {
+    const rtt = Math.max(0, received - sent);
+    this.samples.push({ rtt, offset: server - (sent + received) / 2 });
+    if (this.samples.length > KEEP) this.samples.shift();
+    let best = this.samples[0];
+    for (const s of this.samples) if (s.rtt < best.rtt) best = s;
+    this.offset = best.offset; this.rtt = best.rtt;
+    this.jitter = this.samples.reduce((a, s) => a + s.rtt - best.rtt, 0) / this.samples.length;
+  }
+
+  get synced() { return this.samples.length >= 3; }
+  serverNow() { return this.now() + this.offset; }
+}
+
+return { Clock };
+})();
+
+/* ==== net/interp.js ==== */
+__m["net/interp.js"] = (() => {
+// Recent states of one remote car, by server time. Remote cars are drawn a little in the past (the client's
+// interpolation delay), between the two states around that moment, so they move smoothly although snapshots arrive
+// at ~30 Hz and with jitter. Past the newest state the car coasts on its velocity for up to EXTRAPOLATE ms.
+const { POS, VEL, makeRecord, blendRecords } = __m["net/carstate.js"];
+
+const SIZE = 16, EXTRAPOLATE = 200;
+
+class StateBuffer {
+  constructor() {
+    this.t = new Float64Array(SIZE);
+    this.recs = Array.from({ length: SIZE }, makeRecord);
+    this.n = 0; this.head = 0;            // head: index of the newest
+  }
+
+  get newest() { return this.n ? this.t[this.head] : -Infinity; }
+  clear() { this.n = 0; }
+
+  push(t, rec) {
+    if (this.n && t <= this.newest) return;          // late or duplicate
+    this.head = (this.head + 1) % SIZE;
+    this.t[this.head] = t; this.recs[this.head].set(rec);
+    if (this.n < SIZE) this.n++;
+  }
+
+  // The state at server time t into out. Returns false while there is none.
+  sample(t, out) {
+    if (!this.n) return false;
+    let i = this.head;
+    if (t >= this.t[i]) {
+      out.set(this.recs[i]);
+      const dt = Math.min(t - this.t[i], EXTRAPOLATE) / 1000;
+      for (let k = 0; k < 3; k++) out[POS + k] += out[VEL + k] * dt;
+      return true;
+    }
+    for (let k = 1; k < this.n; k++) {
+      const j = (this.head - k + SIZE) % SIZE;
+      if (this.t[j] <= t) return !!blendRecords(out, this.recs[j], this.recs[i], (t - this.t[j]) / (this.t[i] - this.t[j]));
+      i = j;
+    }
+    out.set(this.recs[i]);                           // older than everything kept
+    return true;
+  }
+}
+
+return { StateBuffer };
+})();
+
+/* ==== net/client.js ==== */
+__m["net/client.js"] = (() => {
+// A connection to the race server, and the 'client' side of a network race: it keeps a Race in the 'client' role
+// (src/sim/race.js) in step with the host. Shared by the browser game and the bot drivers (tools/bots.mjs).
+//
+//   const net = new NetClient(url, { name, car }, handlers)
+//     handlers: { lobby(l), race(config), go(), end(), error(text), handover('you' | 'host') }
+//   net.profile({ name, car }) · net.settings(s) · net.start() · net.skip()     (lobby; settings / start / skip: host only)
+//   net.loaded(raceOptions)       after building the race the 'race' message describes
+//   net.follow(race)              then once per frame, before stepping it: net.update(dt)
+//   net.away(bool) · net.close() · net.stats
+//
+// Every car this machine does not drive is drawn a little behind the server's clock (the age of snapshots on arrival,
+// plus one snapshot interval and the jitter), blended between the snapshots around that moment. The car it drives is simulated here from the host's handover on, and its state goes back to
+// the server 60 times a second, stamped with the race time.
+const { PROTOCOL, KIND, encodeJSON, encodeCarMsg, decode, applyTiming } = __m["net/protocol.js"];
+const { makeRecord, readCar, writeCar } = __m["net/carstate.js"];
+const { Clock } = __m["net/clock.js"];
+const { StateBuffer } = __m["net/interp.js"];
+
+const SEND_HZ = 60, PING_MS = 1000, SNAPSHOT_MS = 1000 / 30;
+
+class NetClient {
+  constructor(url, profile, handlers = {}, connect = (u) => new WebSocket(u)) {
+    this.handlers = handlers;
+    this.clock = new Clock();
+    this.id = 0; this.lobbyState = null;
+    this.race = null; this.buffers = null; this.snap = null; this.lag = undefined;
+    this.delay = 2 * SNAPSHOT_MS;                       // ms behind the server clock that remote cars are drawn
+    this.rec = makeRecord(); this.sendAcc = 0; this.pingAcc = 0;
+    this.stats = { rtt: 0, jitter: 0, delay: 0, snapshotsPerSecond: 0, inKBps: 0, outKBps: 0, extrapolatedMs: 0 };
+    this._count = { snaps: 0, inBytes: 0, outBytes: 0, t: 0 };
+    const ws = this.ws = connect(url);
+    ws.binaryType = 'arraybuffer';
+    ws.onopen = () => { this.send({ type: 'hello', protocol: PROTOCOL, ...profile }); for (let i = 0; i < 4; i++) setTimeout(() => this._ping(), i * 150); };
+    ws.onmessage = (e) => this._receive(e.data);
+    ws.onclose = () => { this.closed = true; this.handlers.error?.('The connection to the race server closed.'); };
+  }
+
+  send(msg) { this._out(encodeJSON(msg)); }
+  _out(bytes) { if (this.ws.readyState === 1) { this.ws.send(bytes); this._count.outBytes += bytes.length; } }
+  _ping() { this.send({ type: 'ping', t: this.clock.now() }); }
+
+  profile(p) { this.send({ type: 'profile', ...p }); }
+  settings(s) { this.send({ type: 'settings', settings: s }); }
+  start() { this.send({ type: 'start' }); }
+  skip() { this.send({ type: 'skip' }); }
+  away(away) { this.send({ type: 'away', away }); }
+  loaded(raceOptions) { this.send({ type: 'loaded', race: raceOptions }); }
+  close() { this.handlers = {}; this.ws.close(); }
+
+  get isHost() { return !!this.lobbyState && this.lobbyState.host === this.id; }
+
+  follow(race) {
+    this.race = race;
+    this.buffers = race.cars.map(() => new StateBuffer());
+    this.snap = null;
+  }
+
+  _receive(data) {
+    const bytes = new Uint8Array(data);
+    this._count.inBytes += bytes.length;
+    const m = decode(bytes);
+    if (!m) return;
+    if (m.kind === KIND.SNAPSHOT) { this._snapshot(m); return; }
+    if (m.kind !== KIND.JSON) return;
+    const msg = m.msg, h = this.handlers;
+    switch (msg.type) {
+      case 'welcome': this.id = msg.id; break;
+      case 'pong': this.clock.sample(msg.t, msg.ts); break;
+      case 'lobby': this.lobbyState = msg; h.lobby?.(msg); break;
+      case 'race': this.race = null; h.race?.(msg.config); break;
+      case 'go': h.go?.(); break;
+      case 'end': this.race = null; h.end?.(); break;
+      case 'error': h.error?.(msg.text); break;
+      case 'timing': if (this.race) applyTiming(this.race, msg); break;
+      case 'events': if (this.race) this._events(msg.events); break;
+      case 'handover': if (this.race) this._handover(msg); break;
+    }
+  }
+
+  _snapshot(s) {
+    if (!this.race) return;
+    this._count.snaps++;
+    this.snap = s;
+    // how old snapshots are on arrival (one-way latency plus queueing), smoothed: drawing waits for it
+    const lag = this.clock.serverNow() - s.clock;
+    this.lag = this.lag === undefined ? lag : this.lag + (lag - this.lag) * 0.05;
+    for (const c of s.cars) this.buffers[c.slot]?.push(s.clock, c.rec);
+  }
+
+  // The host's events, less the physical ones of the car this machine drives (it raises those itself).
+  _events(events) {
+    const pl = this.race.player, mine = pl && !pl.remote ? pl.index : -1;
+    for (const e of events) if (!(e.type === 'collision' && (e.a === mine || e.b === mine))) this.race.events.push(e);
+  }
+
+  _handover(msg) {
+    const race = this.race, car = race.cars[msg.slot];
+    if (!car || car !== race.player) return;
+    if (msg.to === 'host') { race.setRemote(car); this.buffers[car.index].clear(); this.handlers.handover?.(msg.to); return; }
+    // The host's state is msg.t old by now: the car's own AI drives it on to the present, then the driver has it.
+    writeCar(car, Float64Array.from(msg.rec));
+    car.savePrev();
+    car.ai.mode = 'race';
+    race.phase = 'racing'; race.time = msg.t;
+    race.takeOver(car);
+    for (let left = Math.min(this.raceTimeNow() - msg.t, 0.5); left > 1e-4; left -= 0.1) race.step(Math.min(left, 0.1), null);
+    race.giveControl(car);
+    this.handlers.handover?.(msg.to);
+  }
+
+  // The host's race clock now, from the latest snapshot (it stands still before the green).
+  raceTimeNow() {
+    const s = this.snap;
+    if (!s) return this.race?.time ?? 0;
+    const running = s.phase === 'racing' || s.phase === 'finished';
+    return s.time + (running ? (this.clock.serverNow() - s.clock) / 1000 : 0);
+  }
+
+  update(dt) {
+    this.pingAcc += dt * 1000;
+    if (this.pingAcc >= PING_MS) { this.pingAcc = 0; this._ping(); }
+    this._updateStats(dt);
+    const race = this.race, s = this.snap;
+    if (!race || !s) return;
+    // race state: the host's, run on to the present
+    const since = Math.max(0, this.clock.serverNow() - s.clock) / 1000;
+    race.time = this.raceTimeNow();
+    race.startLights = s.startLights;
+    race.timeToGreen = Math.max(0, s.timeToGreen - since);
+    const pl = race.player;
+    race.phase = pl && pl.finished ? 'finished' : s.phase;
+    // remote cars, DELAY in the past
+    this.delay += (Math.max(0, this.lag) + 1.2 * SNAPSHOT_MS + 2 * this.clock.jitter - this.delay) * Math.min(1, dt * 2);
+    const at = this.clock.serverNow() - this.delay;
+    for (const car of race.cars) {
+      if (!car.remote || !this.buffers[car.index].sample(at, this.rec)) continue;
+      writeCar(car, this.rec, dt);
+      car.savePrev();
+    }
+    this.stats.extrapolatedMs = Math.max(0, at - s.clock);
+    // the car this machine drives
+    if (pl && !pl.remote) {
+      this.sendAcc += dt;
+      if (this.sendAcc >= 1 / SEND_HZ) { this.sendAcc %= 1 / SEND_HZ; this._out(encodeCarMsg(race.time, readCar(pl, this.rec))); }
+    }
+  }
+
+  _updateStats(dt) {
+    const c = this._count, st = this.stats;
+    c.t += dt;
+    if (c.t < 1) return;
+    st.snapshotsPerSecond = Math.round(c.snaps / c.t);
+    st.inKBps = +(c.inBytes / c.t / 1024).toFixed(1); st.outKBps = +(c.outBytes / c.t / 1024).toFixed(1);
+    st.rtt = +this.clock.rtt.toFixed(1); st.jitter = +this.clock.jitter.toFixed(1); st.delay = Math.round(this.delay);
+    c.snaps = c.inBytes = c.outBytes = c.t = 0;
+  }
+}
+
+return { NetClient };
+})();
+
+/* ==== game/online.js ==== */
+__m["game/online.js"] = (() => {
+// Network races in the browser: the Multiplayer menu's connection and lobby, and the flow of a race whose field the
+// race server runs (server/room.mjs). The racing itself is the offline game: Game, the HUD and the renderer draw a
+// 'client' Race (src/sim/race.js), which NetClient (src/net/client.js) keeps in step with the server.
+//
+//   const online = createOnline(hooks)
+//     hooks: { ui, game(), switchCircuit(id) (resolves once the world is up), startRace(options), toTitle() }
+//   online.connect(url, name) · online.leave() · online.backToLobby() · online.start() · online.skip()
+//   online.setting(key, value)   a lobby setting changed in the menu (sent if this player hosts)
+//   online.update(dt)            every frame, before the game steps · online.away(hidden) · online.active
+const { NetClient } = __m["net/client.js"];
+
+const LOBBY_KEYS = ['circuit', 'weather', 'timeOfDay', 'field', 'setup', 'skipFormationLap', 'difficulty', 'grid', 'contact'];
+const ASSIST_KEYS = ['aids', 'abs', 'tc', 'sc', 'steerHelp', 'autoGears', 'autoBoost'];
+
+// The server's WebSocket next to the page (same host and port), or one given as host[:port].
+function serverUrl(address) {
+  const secure = location.protocol === 'https:';
+  if (!address) return `${secure ? 'wss' : 'ws'}://${location.host}/net`;
+  return /^wss?:\/\//.test(address) ? address : `${secure ? 'wss' : 'ws'}://${address.replace(/\/.*$/, '')}/net`;
+}
+
+function createOnline(hooks) {
+  const { ui } = hooks;
+  let net = null, lobby = null, status = '', racing = false;
+
+  const view = () => ({ lobby, me: net?.id ?? 0, isHost: !!net?.isHost, status, connected: !!net });
+  const show = () => ui.showLobby(view());
+  const say = (text) => { status = text; show(); };
+
+  async function race(config) {
+    const me = config.humans.find((h) => h.id === net.id);
+    if (!me) return;                                    // (joined after the start: the next race)
+    const s = config.settings;
+    say('Building the circuit…');
+    await hooks.switchCircuit(s.circuit);
+    if (!net) return;
+    const st = ui.settings;
+    hooks.startRace({
+      car: config.humans[0].car || st.car, playerSlot: me.slot, difficulty: s.difficulty, setup: s.setup, field: s.field,
+      skipFormationLap: s.skipFormationLap, weather: s.weather, timeOfDay: s.timeOfDay,
+      assists: Object.fromEntries(ASSIST_KEYS.map((k) => [k, st[k]])),
+      net: { role: 'client', seed: config.seed, humans: config.humans, heroSlot: config.humans[0].slot, ghostHumans: s.contact !== 'full' },
+    });
+    const game = hooks.game();
+    net.follow(game.race);
+    net.loaded(game.raceOptions);
+    racing = true;
+    status = '';
+  }
+
+  const online = {
+    get active() { return !!net; },
+    get net() { return net; },
+
+    connect(address, name) {
+      online.leave();
+      status = 'Connecting…';
+      const client = net = new NetClient(serverUrl(address), { name, car: ui.settings.car }, {
+        lobby: (l) => {
+          lobby = l;
+          // everyone sees (and builds) the host's choices; only the host's own menu changes them
+          if (!client.isHost) for (const k of LOBBY_KEYS) if (k in l.settings) ui.setSetting(k, l.settings[k], false);
+          if (status === 'Connecting…') status = '';
+          if (!racing) show();
+        },
+        race: (config) => { race(config).catch((e) => say('The race could not start: ' + e.message)); },
+        go: () => ui.message('All drivers ready', 'info', 3),
+        handover: (to) => { if (to === 'host') ui.message(hooks.game().race.player?.finished ? 'The car cools down' : 'The car is in the server’s hands', 'info', 3); },
+        end: () => { racing = false; if (ui.screen !== 'results') online.backToLobby(); },
+        error: (text) => {
+          if (client !== net) return;
+          if (client.closed) {                         // the connection is gone: back to the menu
+            net = null; lobby = null;
+            if (racing) { racing = false; hooks.toTitle(); ui.message(text, 'warn', 6); }
+          }
+          say(text);
+        },
+      });
+      show();
+    },
+
+    leave() {
+      if (!net) return;
+      const n = net;
+      net = null; lobby = null; racing = false; status = '';
+      n.close();
+    },
+
+    // after the results (or when the server ends the race): the lobby again, still connected
+    backToLobby() { racing = false; hooks.toTitle(); show(); },
+
+    start() { if (net?.isHost) net.start(); },
+    skip() { if (net?.isHost) net.skip(); },
+    setting(key, value) { if (net?.isHost && LOBBY_KEYS.includes(key) && lobby?.state === 'lobby') net.settings({ [key]: value }); },
+    profile() { if (net) net.profile({ car: ui.settings.car }); },
+    away(hidden) { if (net && racing) net.away(hidden); },
+    update(dt) { net?.update(dt); },
+  };
+  return online;
+}
+
+return { createOnline };
 })();
 
 /* ==== ui/styles.js ==== */
@@ -22781,6 +23355,14 @@ const UI_CSS = /* css */`
 .ag-row .arr.off{opacity:.15}
 .ag-row .sl{position:relative;width:calc(var(--u)*6.5);height:3px;margin-right:calc(var(--u)*.7);background:var(--hair);overflow:hidden}
 .ag-row .sl i{position:absolute;inset:0;background:var(--ink);transform-origin:left center}
+.ag-field{cursor:text}
+.ag-field input{flex:1;min-width:0;max-width:calc(var(--u)*14);padding:.35em .5em;border:1px solid var(--hair);border-radius:3px;background:rgba(7,10,18,.5);color:var(--ink);font:inherit;text-align:right}
+.ag-field input:focus{outline:none;border-color:var(--glow)}
+.ag-lobby{flex:none;padding:0 calc(var(--u)*.9) calc(var(--u)*.6)}
+.ag-lobby .st{margin:0 0 calc(var(--u)*.5);color:var(--ink-dim)}
+.ag-lobby .pl{display:flex;justify-content:space-between;gap:1em;padding:.3em 0;border-bottom:1px solid var(--hair)}
+.ag-lobby .pl.me{color:var(--glow-hot)}
+.hud-net{position:absolute;right:16px;top:50%;margin:0;padding:.6em .8em;border-radius:4px;background:rgba(7,10,18,.72);font:11px/1.5 ui-monospace,Consolas,monospace;color:var(--ink);pointer-events:auto;cursor:copy}
 .ag-row.focus .sl i{background:var(--glow-hot)}
 .ag-row.back{color:var(--ink-dim);font-size:max(13px,calc(var(--u)*.95))}
 .ag-hint{margin:0;flex:none;min-height:2.7em;font-size:var(--fs-xs);letter-spacing:.07em;line-height:1.35;color:var(--ink-dim);text-shadow:0 1px 2px rgba(0,0,0,.5)}
@@ -23324,6 +23906,9 @@ __m["ui/ui.js"] = (() => {
 //     onRespawn()             the "Reset to track" hint was tapped (keyboard R is the game's own binding).
 //     onSkipFormation()       "Skip to the start" was tapped on the rolling-start panel (touch screens).
 //     onSetting(key, value)   any setting changed (menu or ui.setSetting).
+//     onConnect({ address, name })  "Connect" on the Multiplayer page (address '' = the server this page came from)
+//     onLobbyStart() / onLeave()    the lobby's "Start race" (host) / "Leave"; onQuit() from the results of a network race
+//                                   means back to the lobby
 //   ui.setLoading(progress01, label)   boot screen; ui.showError(title, detail)
 //   ui.setTrack(track)                 once, before the first HUD frame (see contract below)
 //   ui.showTitle(info?)                info = { circuit, length (m), laps, cars, conditions } (defaults from setTrack)
@@ -23335,7 +23920,11 @@ __m["ui/ui.js"] = (() => {
 //   ui.message(text, kind, seconds, icon)  banner; kind 'info' | 'good' | 'best' | 'warn' | 'flag'; icon 'up' | 'time' |
 //                                      'warn' | 'flag' | '' (by default the kind picks it)
 //   ui.nav(action)                     gamepad: 'up' | 'down' | 'left' | 'right' | 'accept' | 'back' | 'pause'
-//   ui.setSetting(key, value)          programmatic change (e.g. the C key cycling the camera); fires onSetting
+//   ui.setSetting(key, value, persist?) programmatic change (e.g. the C key cycling the camera); fires onSetting
+//   ui.showLobby(view)                 the Multiplayer lobby: view = { lobby (server's lobby message) | null, me (id), isHost,
+//                                      status (text), connected }
+//   ui.online                          true while a network race is up: the pause and results menus change to suit
+//   ui.setNetStats(text | null)        a small read-out of the connection over the HUD (null hides it)
 //   ui.restrictSetting(key, allowed)   keep only these choices of a setting (camera views the car model offers)
 //   ui.onboard                         the steering wheel's screen (ui/onboard.js); ui.onboard.display is its image
 //   ui.settings / ui.screen / ui.touch { active, steer -1..1 (+ = right), throttle, brake, boost }
@@ -23426,6 +24015,7 @@ const SETTINGS_SCHEMA = {
   volMaster: { label: 'Master volume', def: 0.8, range: [0, 1, 0.1], hint: '' },
   volEngine: { label: 'Engine volume', def: 0.9, range: [0, 1, 0.1], hint: '' },
   volEffects: { label: 'Effects volume', def: 0.8, range: [0, 1, 0.1], hint: '' },
+  contact: { label: 'Contact', def: 'ghost', options: [['ghost', 'Ghost cars'], ['full', 'Full contact']], hint: 'Network races. Ghost cars: drivers pass through each other and the rivals. Full contact: everyone collides.' },
   hudMap: { label: 'Track map', def: 'zoom', options: [['zoom', 'Zoomed'], ['full', 'Circuit']], hint: 'Zoomed follows the car with the road ahead pointing up, so the next corners can be read early; it draws back as the speed rises. Circuit shows the whole lap.' },
 };
 
@@ -23716,9 +24306,10 @@ function createMenu(host, hintEl, api) {
     const it = row.item;
     if (it.key) step(row, 1, true);
     else if (it.back) m.back();
-    else if (it.page) { m.stack.push([m.page, m.index]); m.show(it.page, 0); }
+    else if (it.page) m.enter(it.page);
     else if (it.run) it.run();
   };
+  m.enter = (name) => { m.stack.push([m.page, m.index]); m.show(name, 0); };
   m.back = () => {
     if (m.stack.length) { const top = m.stack.pop(); m.show(top[0], top[1]); return; }
     const def = m.pages[m.page];
@@ -23757,6 +24348,7 @@ const HUD_HTML = `<div class="hud-pos">
   <div class="rpm"><b data-r="rpm">0</b><span class="ag-cap">rpm</span></div><div class="gearbox"><b class="gear" data-r="gear">N</b></div>
   <div class="spd"><b data-r="speed">0</b><span class="ag-cap" data-r="unit">km/h</span></div></div></div>
   <div class="hud-green" data-r="green"><b>Green flag</b></div>
+  <pre class="hud-net" data-r="net" title="Click to copy" hidden></pre>
   <div class="hud-start" data-r="startLights" role="status" aria-label="Starting lights"><i></i><i></i><i></i><i></i><i></i></div>
   <div class="hud-mid"><div class="hud-msg" data-r="msg"><i data-r="msgIc"></i><span data-r="msgTxt"></span></div><div class="hud-warn" data-r="warn">Wrong way</div>
   <div class="hud-reset" data-r="reset"><kbd>R</kbd>Reset to track</div>
@@ -23785,7 +24377,7 @@ function createUI(root, handlers) {
     document.head.appendChild(st);
   }
   const settings = loadSettings();
-  const ui = { settings, screen: '', touch: { active: false, steer: 0, throttle: 0, brake: 0, boost: false } };
+  const ui = { settings, screen: '', online: false, touch: { active: false, steer: 0, throttle: 0, brake: 0, boost: false } };
 
   // ---------------------------------------------------------------- DOM
   const ag = el('div', 'ag');
@@ -23873,8 +24465,8 @@ function createUI(root, handlers) {
     applySetting(key);
     call('onSetting', key, value);
   }
-  ui.setSetting = (key, value) => {
-    setSetting(key, value);
+  ui.setSetting = (key, value, persist = true) => {
+    setSetting(key, value, persist);
     const m = activeMenu();
     if (m && m.pages) m.show(m.page, m.index);
   };
@@ -23931,9 +24523,59 @@ function createUI(root, handlers) {
     });
   }
   const NAVHINT = '↑↓ select · ←→ change · Enter confirm';
+  // ---- Multiplayer: the connection, then the lobby (the server's players and the host's settings)
+  const NAME_KEY = 'alpenglow.name', SERVER_KEY = 'alpenglow.server';
+  const LOBBY_KEYS = ['circuit', 'weather', 'timeOfDay', 'field', 'setup', 'skipFormationLap', 'difficulty', 'grid', 'contact'];
+  const stored = (k) => { try { return localStorage.getItem(k) || ''; } catch { return ''; } };
+  const store = (k, v) => { try { localStorage.setItem(k, v); } catch { /* storage unavailable */ } };
+  let lobbyView = { connected: false, status: '' };
+  const textField = (label, key, placeholder) => () => {
+    const row = el('label', 'ag-row ag-field'), input = el('input');
+    input.value = stored(key); input.placeholder = placeholder; input.maxLength = 64; input.spellcheck = false;
+    input.addEventListener('input', () => store(key, input.value.trim()));
+    row.append(el('span', 'lab', label), input);
+    return row;
+  };
+  const optionText = (k) => (SETTINGS_SCHEMA[k].options.find((o) => o[0] === settings[k]) || [0, String(settings[k])])[1];
+  function lobbyNode() {
+    const v = lobbyView, l = v.lobby, box = el('div', 'ag-lobby');
+    if (v.status) box.append(el('p', 'st', v.status));
+    for (const p of (v.connected && l?.players) || []) {
+      const tags = [p.id === l.host ? 'Host' : '', p.racing && l.state !== 'lobby' ? 'Racing' : ''].filter(Boolean).join(' · ');
+      const row = el('div', 'pl' + (p.id === v.me ? ' me' : ''));
+      row.append(el('span', '', p.name), el('span', 'ag-cap', tags));
+      box.append(row);
+    }
+    if (v.connected && l && l.state !== 'lobby') box.append(el('p', 'st', 'A race is under way: you join the next one.'));
+    return box;
+  }
+  const onlinePage = {
+    get title() { return lobbyView.connected ? 'Lobby' : 'Multiplayer'; },
+    get items() {
+      const v = lobbyView;
+      if (!v.connected) return [{ node: lobbyNode }, { node: textField('Name', NAME_KEY, 'Driver') },
+        { node: textField('Server', SERVER_KEY, location.host ? 'This page’s server' : 'host:port') },
+        { label: 'Connect', primary: true, run: () => call('onConnect', { address: stored(SERVER_KEY), name: stored(NAME_KEY) || 'Driver' }),
+          hint: 'Race friends through an Alpenglow race server (npm run serve). Leave Server empty to use the one this page came from.' },
+        back];
+      const host = v.isHost && v.lobby?.state === 'lobby';
+      return [{ node: lobbyNode },
+        ...(host ? [{ label: 'Start race', primary: true, run: () => call('onLobbyStart'), hint: 'Everyone in the lobby races; rivals fill the rest of the grid.' }] : []),
+        { label: 'Car', page: 'cars', detail: () => MENU_CARS.find((c) => c.id === settings.car)?.name, hint: SETTINGS_SCHEMA.car.hint },
+        ...LOBBY_KEYS.map((k) => (host ? { key: k } : { label: SETTINGS_SCHEMA[k].label, detail: () => optionText(k), hint: 'The host chooses.' })),
+        { label: 'Leave', run: () => call('onLeave'), hint: 'Disconnect from the race server.' }];
+    },
+  };
+  ui.showLobby = (view) => {
+    lobbyView = view;
+    if (ui.screen !== 'title') return;
+    if (titleMenu.page === 'online') titleMenu.show('online', Math.min(titleMenu.index, titleMenu.rows.length));
+    else if (view.open) { titleMenu.open(titlePages, 'main'); titleMenu.enter('online'); }
+  };
   const titlePages = Object.assign({
     main: { items: [
       { label: 'Start race', primary: true, run: start, hint: () => lapsText(circuitOf(settings.circuit).laps) + (settings.timeOfDay === 'dusk' ? ' into the dusk' : settings.timeOfDay === 'golden' ? ' at golden hour' : ' in the afternoon') + '. Nineteen rivals. ' + NAVHINT },
+      { label: 'Multiplayer', page: 'online', hint: 'Race friends on your network or your own server.' },
       { key: 'circuit', hint: () => circuitOf(settings.circuit).blurb || '' },
       { label: 'Car', page: 'cars', detail: () => MENU_CARS.find((c) => c.id === settings.car)?.name, hint: SETTINGS_SCHEMA.car.hint },
       { key: 'field' }, { key: 'skipFormationLap' }, { key: 'setup' }, { key: 'difficulty' }, { key: 'grid' }, { key: 'weather' }, { key: 'timeOfDay' },
@@ -23950,23 +24592,27 @@ function createUI(root, handlers) {
       } })),
     ] : []), back] },
     credits: { title: 'Credits', items: [{ node: credits }, back] },
+    online: onlinePage,
   }, subPages);
   function resume() { ui.showHud(); call('onResume'); }
   function pause() { if (ui.screen !== 'hud') return; ui.showPause(); call('onPause'); }
   const pausePages = Object.assign({
-    main: { onBack: resume, items: [
-      { label: 'Resume', primary: true, run: resume, hint: '' },
-      { label: 'Restart race', run: () => call('onRestart'), hint: 'Return to the start.' },
+    // (a network race runs on behind the menu, and cannot be restarted from here)
+    main: { onBack: resume, get items() { return [
+      { label: 'Resume', primary: true, run: resume, hint: ui.online ? 'The race goes on while this menu is open.' : '' },
+      ...(ui.online ? [] : [{ label: 'Restart race', run: () => call('onRestart'), hint: 'Return to the start.' }]),
       { label: 'Driving aids', page: 'aids', hint: 'Changes apply immediately.' },
       { label: 'Settings', page: 'settings', hint: 'Camera, graphics, track map, units and sound.' },
       { label: 'Controls', page: 'controls', hint: 'Keyboard and gamepad layout.' },
-      { label: 'Quit to title', run: () => call('onQuit'), hint: '' },
-    ] },
+      { label: ui.online ? 'Leave race' : 'Quit to title', run: () => call('onQuit'), hint: ui.online ? 'Disconnect: the server’s AI drives your car home.' : '' },
+    ]; } },
   }, subPages);
-  const resultsPages = { main: { items: [
-    { label: 'Race again', primary: true, run: () => call('onRestart') },
-    { label: 'Back to title', run: () => call('onQuit') },
-  ] } };
+  const resultsPages = { main: { get items() {
+    return ui.online ? [{ label: 'Back to lobby', primary: true, run: () => call('onQuit') }] : [
+      { label: 'Race again', primary: true, run: () => call('onRestart') },
+      { label: 'Back to title', run: () => call('onQuit') },
+    ];
+  } } };
 
   // ---------------------------------------------------------------- HUD state
   const S = {
@@ -24557,6 +25203,13 @@ function createUI(root, handlers) {
     resetHud();
     setScreen('intro');
   };
+  ui.setNetStats = (text) => {
+    R.net.hidden = !text;
+    if (text && R.net.textContent !== text) R.net.textContent = text;
+  };
+  R.net.addEventListener('click', () => {
+    navigator.clipboard?.writeText(R.net.textContent).then(() => ui.message('Connection report copied', 'info', 2), () => {});
+  });
   ui.showHud = () => {
     S.t30 = S.t20 = S.t10 = S.t4 = S.t1 = 0; S.lastNow = 0;
     setScreen('hud');
@@ -24609,6 +25262,7 @@ function createUI(root, handlers) {
   };
   function onKey(e) {
     if (e.defaultPrevented || e.ctrlKey || e.metaKey || e.altKey) return;
+    if (e.target?.tagName === 'INPUT' && e.code !== 'Escape') return;      // typing a name or a server address
     const sc = ui.screen, k = e.code;
     if (e.target?.closest?.('.ag-model-credits a') && (k === 'Enter' || k === 'NumpadEnter')) return;
     if (sc === 'title' || sc === 'pause' || sc === 'results') {
@@ -26254,6 +26908,7 @@ const { loadCarModels } = __m["world/carassets.js"];
 const { Game } = __m["game/game.js"];
 const { Input } = __m["game/input.js"];
 const { CAMERA_MODES } = __m["game/camera.js"];
+const { createOnline } = __m["game/online.js"];
 const { createUI, fmtLap, AID_KEYS } = __m["ui/ui.js"];
 const { GameAudio } = __m["audio/audio.js"];
 const { steerLevel } = __m["sim/aids.js"];
@@ -26565,13 +27220,15 @@ function startRace(o) {
   g.start({ car: o.car || ui.settings.car, playerSlot: o.playerSlot, difficulty: o.difficulty, assists: o.assists,
     setup: o.setup ?? ui.settings.setup, field: o.field ?? ui.settings.field,
     skipFormationLap: o.skipFormationLap ?? ui.settings.skipFormationLap, laps: o.hotlap ? 1 : def.laps, hotlap: o.hotlap,
-    weather, grip: WEATHER_GRIP[weather] ?? 1, timeOfDay });
+    weather, grip: WEATHER_GRIP[weather] ?? 1, timeOfDay, ...o.net });
+  ui.online = !!o.net;
   applyWeather(weather);
   app.input.shaper.level = steerLevel(o.assists || {});
   ui.restrictSetting('camera', g.camera.views);
   g.camera.mode = Math.max(0, CAMERA_MODES.indexOf(ui.settings.camera));
   g.camera.reset();
-  ui.showIntro({ grid: g.race.playerIndex + 1, circuit: def.name, length: def.officialLength ?? app.track.length, laps: o.hotlap ? 1 : def.laps, cars: g.race.cars.length, weather, timeOfDay });
+  ui.showIntro({ grid: g.race.playerIndex + 1, circuit: def.name, length: def.officialLength ?? app.track.length, laps: o.hotlap ? 1 : def.laps, cars: g.race.cars.length, weather, timeOfDay,
+    kicker: o.net ? 'Online race' : undefined });
   app.flow = 'intro'; app.introClock = 0; app.countLast = 99; app.lastStartLights = 0;
 }
 // keepDemo: the demo race warmUp() just started is kept (building a race costs up to a second on a phone)
@@ -26579,6 +27236,7 @@ function toTitle(focus, keepDemo = false) {
   if (!app.world) return; // a circuit switch is under way; it shows the title when the new world is up
   const def = app.world.def;
   if (!keepDemo) startDemo();
+  app.ui.online = false;
   app.ui.showTitle({ circuit: def.name, length: def.officialLength ?? app.track.length, laps: def.laps, cars: 20, focus });
   app.flow = 'title';
 }
@@ -26593,6 +27251,8 @@ function startDemo(car = app.ui.settings.car) {
   app.game.start({ demo: true, evening: 0.34, car, weather, grip: WEATHER_GRIP[weather] ?? 1 });
   app.ui.restrictSetting('camera', app.game.camera.views);
 }
+// (in a network race the host asks the server; the others cannot skip)
+const skipFormation = () => (app.ui.online ? app.online.skip() : app.game.skipFormation());
 
 const handlers = {
   onStart(o) {
@@ -26600,12 +27260,21 @@ const handlers = {
     startRace(o);
   },
   onRestart() { app.audio.setPaused(false); startRace(app.lastOptions); },
-  onQuit() { app.audio.setPaused(false); toTitle(); },
-  onPause() { app.game.paused = true; app.audio.setPaused(true); },
+  // a network race: from its results back to the lobby; from the pause menu, out of it altogether
+  onQuit() {
+    app.audio.setPaused(false);
+    if (!app.ui.online) toTitle();
+    else if (app.flow === 'results') app.online.backToLobby();
+    else { app.online.leave(); toTitle(); }
+  },
+  onPause() { if (!app.ui.online) app.game.paused = true; app.audio.setPaused(true); },     // (a network race goes on)
   onResume() { app.game.paused = false; app.audio.setPaused(false); },
   onSkipIntro() { if (app.flow === 'intro') enterHud(); },
   onRespawn() { app.game.respawn(); },
-  onSkipFormation() { if (app.flow === 'race') app.game.skipFormation(); },
+  onSkipFormation() { if (app.flow === 'race') skipFormation(); },
+  onConnect({ address, name }) { if (!app.audio.ok) app.audio.init().then(applyVolumes); app.online.connect(address, name); },
+  onLobbyStart() { app.online.start(); },
+  onLeave() { app.online.leave(); toTitle(1); },
   onSetting(key, value) {
     const g = app.game;
     if (key === 'camera') { g.camera.mode = Math.max(0, CAMERA_MODES.indexOf(value)); g.camera.reset(); }
@@ -26625,6 +27294,7 @@ const handlers = {
     else if (key === 'circuit' && app.flow === 'title') switchCircuit(value);
     else if (key === 'car' && app.flow === 'title' && app.game) startDemo(value);
     if (STEER_KEYS.has(key)) app.input.shaper.level = steerLevel(app.ui.settings);   // key ramps per steering level
+    if (app.online.active) { app.online.setting(key, value); if (key === 'car') app.online.profile(); }
     if (app.audio.ok) app.audio.ui('select');
   },
 };
@@ -26765,8 +27435,12 @@ function flowTick(dt) {
   if (onHud && !g.paused) {
     if (a.camera) { g.cycleCamera(); ui.setSetting('camera', CAMERA_MODES[g.camera.mode]); }
     if (a.respawn) g.respawn();
-    if (a.skip) g.skipFormation();
+    if (a.skip) skipFormation();
   }
+  if (a.netStats) app.netStats = !app.netStats;
+  const st = app.netStats && app.online.active ? app.online.net.stats : null;
+  ui.setNetStats(st && `round trip ${st.rtt} ms · jitter ${st.jitter} ms\ndrawn ${st.delay} ms behind · coasting ${Math.round(st.extrapolatedMs)} ms\n`
+    + `${st.snapshotsPerSecond} snapshots/s · in ${st.inKBps} KB/s · out ${st.outKBps} KB/s`);
   if (app.flow === 'intro') { app.introClock += dt; if (app.introClock > 5) enterHud(); }
   // countdown beeps on the rolling start
   if (onHud && pl && !race.standingStart && race.phase === 'formation' && app.audio.ok) {
@@ -26816,6 +27490,7 @@ function frame(dt) {
     }
     g.camera.aspect = app.renderer.width / app.renderer.height;
     const extInp = polled ? (app.ui.screen === 'hud' && !g.paused && g.race.player ? app.input.state : null) : undefined;
+    app.online.update(dt);              // (a network race: the other cars and the race clock, before the step)
     g.update(dt, extInp);
     const ui = app.ui;
     // Project the halo from the camera and car pose used for this render, then upload the wheel display.
@@ -26863,6 +27538,10 @@ async function boot() {
   const t0 = performance.now();
   const ui = app.ui = createUI(document.getElementById('ui'), handlers);
   app.handlers = handlers;
+  app.online = createOnline({
+    ui, game: () => app.game, startRace: handlers.onStart, toTitle: () => toTitle(),
+    switchCircuit: (id) => (app.world?.id === id && !switching ? Promise.resolve() : switchCircuit(id)),
+  });
   ui.setLoading(0.02, 'Waking the GPU');
   const hzP = measureRefresh();                      // (runs alongside the boot; read before the first race frame)
   document.getElementById('preload')?.remove();
@@ -26916,6 +27595,7 @@ async function boot() {
     };
     for (const t of WAKE) window.addEventListener(t, wake, { passive: true });
     document.addEventListener('visibilitychange', () => {
+      app.online.away(document.hidden);           // a hidden tab stops driving: the server's AI holds the car
       if (document.hidden && app.flow === 'race' && app.ui.screen === 'hud' && app.game.state !== 'finished') { app.ui.showPause(); handlers.onPause(); }
       // (title, intro and results keep the demo engines running otherwise; the pause menu stays silent when shown again)
       if (app.audio && app.audio.ok) app.audio.setPaused(document.hidden || app.ui.screen === 'pause');

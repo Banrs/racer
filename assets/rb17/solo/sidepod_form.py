@@ -126,8 +126,53 @@ def mount(bm, hand):
             bm.edges.remove(e)
 
 
-def install(body):
+def join_shoulders(body):
+    """Continue the fender grid across the forward sidepod with shared quad edges."""
+    mesh = body.data
+    bm = bmesh.new()
+    bm.from_mesh(mesh)
+    lu = bm.verts.layers.int["StationU"]
+    lv = bm.verts.layers.int["CourseV"]
+    for hand in (-1, 1):
+        n = len(press.FRONT_FRAMES)
+        frame = {(v[lu] - 75, v[lv] - 1): v for v in bm.verts
+                 if v.co.y * hand > 0 and 75 <= v[lu] < 75 + n and 32 <= v[lv] <= 44}
+        deck = [frame[i, 31] for i in range(n)]
+        flange = [frame[i, 43] for i in range(n)]
+        returns = [bm.faces.get((frame[i,j], frame[i+1,j], frame[i+1,j+1], frame[i,j+1]))
+                   for i in range(n-1) for j in range(31,43)]
+        bmesh.ops.delete(bm, geom=returns, context="FACES_ONLY")
+
+        tool, rows = press.pressing(hand)
+        active = {index for face in tool.faces for index in face}
+        anchors = {rows[i][10]: deck[i] for i in range(n)}
+        vertices = {i: anchors[i] if i in anchors else bm.verts.new(tool.verts[i]) for i in sorted(active)}
+        for i, point in anchors.items():
+            point.co = tool.verts[i]
+        for indices, slot in zip(tool.faces, tool.material):
+            face = bm.faces.new([vertices[i] for i in indices])
+            face.material_index = int(slot != 0)
+            face.smooth = True
+
+        # The inboard return now meets the underside of the rolled sill. The
+        # outside is one sheet all the way from the crown to the outer roll.
+        pan = [vertices[rows[i][-1]] for i in range(n)]
+        for i in range(n-1):
+            face = bm.faces.new((flange[i], flange[i+1], pan[i+1], pan[i]))
+            face.material_index = 1
+            face.smooth = True
+        press._interior(body.users_collection[0], mesh.materials[1], hand)
+    for edge in list(bm.edges):
+        if not edge.link_faces:
+            bm.edges.remove(edge)
+    for vert in list(bm.verts):
+        if not vert.link_faces:
+            bm.verts.remove(vert)
+    bmesh.ops.recalc_face_normals(bm, faces=list(bm.faces))
+    bm.to_mesh(mesh)
+    bm.free()
+    mesh.update()
+
+
+def form_seats(body):
     edit(body, mount)
-    press.install(
-        body.users_collection[0], body.data.materials[0], body.data.materials[1]
-    )

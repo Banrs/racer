@@ -32,7 +32,10 @@ def seat_tangent(x):
     return Vector((0, a, b)).normalized()
 
 
-FORE, AFT = -0.883, 1.070
+FORE, AFT = -0.889, 1.070
+# These front frame stations continue through the painted clamshell and its
+# outer shoulder. Each station has a single shared top vertex at the joint.
+FRONT_FRAMES = (FORE, -.850, -.780, -.700, -.610, -.520, -.420, -.360, -.300, -.180)
 # Longitudinal sections. Full breadth of the louvred mould, top of its outer
 # roll, keel height, radial distance from shoulder to sill tangent, in metres.
 SECTIONS = (
@@ -179,7 +182,7 @@ def _plain_row(x):
 
 
 def _stations():
-    rows = [_plain_row(x) for x in (FORE, -0.752, -0.640, -0.500, -0.360, -0.235)]
+    rows = [_plain_row(x) for x in FRONT_FRAMES]
     for i, blade in enumerate(BLADES):
         c, _, _, _, gap, _ = blade
         for x, phase in (
@@ -223,6 +226,15 @@ def _lower(x):
     upper = outer_coedge(x)
     y0 = upper.y + (w - upper.y) * 0.055
     z0 = upper.z - _section(DROP, x)[0]
+    if x < -.300:
+        tangent = seat_tangent(x)
+        slope = tangent.z / tangent.y
+        # A single convex shoulder rolls away from the fender into the sill.
+        # Both the underside and the outer edge follow the section's draw.
+        fair = 1 - _ease(-.520, -.300, x)
+        draw = fair * (z0 + (w - y0) * (slope - .09) - shoulder)
+        shoulder += draw
+        keel += draw
     if x > 0.160:
         y, z = _section(BRANCH, x)
         t = _ease(0.160, 0.302, x)
@@ -243,10 +255,11 @@ def _deck_z(x, y):
         across_width = w - y0
         tangent = seat_tangent(x)
         slope = tangent.z / max(.10, tangent.y)
+        outer_slope = _mix(slope - .18, -.14, _ease(-.520, -.300, x))
         s = 1 - t
         joined = (
             (1 + 2 * t) * s * s * z0 + t * t * (3 - 2 * t) * shoulder
-            + across_width * t * s * (s * slope + .14 * t)
+            + across_width * t * s * (s * slope - outer_slope * t)
         )
         z = _mix(joined, z, _ease(.055, .245, x))
     # The louvres sit in one shallow pressing that fades into the outer flank.
@@ -652,7 +665,7 @@ class _Cage:
         return obj
 
 
-def _make_side(coll, mats, sign, details):
+def pressing(sign):
     g = _Cage(sign)
     grid = []
     removed = {}
@@ -674,17 +687,11 @@ def _make_side(coll, mats, sign, details):
             for q in (f - half - 0.035, f - half, f + half, f + half + 0.035)
         ]
         cross = web[:3] + lanes + web[3:-1] + deck + _roll(deck[-1])
-        # Machine the forward abutment against the wheelhouse jamb. A 1.6 mm
-        # longitudinal assembly gap clears its rolled carbon return.
-        if s < -0.827:
-            trim = 0.0016 * (1.0 - _ease(FORE, -0.827, s))
-            for p in cross:
-                p.x += trim
         grid.append([g.vertex(p) for p in cross])
     # Identify apertures topologically. Their borders are shared with the
     # parent shell and turn back into the open cooling passage.
     for i, (s, idx, phase) in enumerate(STATIONS[:-1]):
-        if details and phase == "lip":
+        if phase == "lip":
             removed["louvre " + str(idx)] = {
                 (k, j) for k in (i, i + 1) for j in range(12, 18)
             }
@@ -697,7 +704,7 @@ def _make_side(coll, mats, sign, details):
     absent = set().union(*removed.values())
     for i in range(number - 1):
         for j in range(len(grid[0]) - 1):
-            if (i, j) not in absent:
+            if (i, j) not in absent and not (STATIONS[i][0] < FRONT_FRAMES[-1] and j < 10):
                 g.face(
                     [grid[i][j], grid[i + 1][j], grid[i + 1][j + 1], grid[i][j + 1]],
                     1 if j == len(grid[0]) - 2 else 0,
@@ -757,10 +764,4 @@ def _make_side(coll, mats, sign, details):
             for a, b in edges:
                 g.face([previous[a], previous[b], row[b], row[a]], mat)
             previous = row
-    return g.object(coll, mats)
-
-
-def install(collection, paint, carbon):
-    for sign in (-1, 1):
-        _make_side(collection, (paint, carbon, carbon), sign, True)
-        _interior(collection, carbon, sign)
+    return g, grid

@@ -22,6 +22,8 @@ import sidepod_form
 import rear_form
 import finishes
 import nose_form
+import formed_openings
+import engine_cover_seat
 from clamshell_die import Clamshell
 
 
@@ -157,11 +159,14 @@ def build(output, glb, counts):
     floor = bpy.data.objects["Floor | continuous double Venturi undertray"]
     floor_form.make(floor)
     greenhouse.install(bpy.data.objects["Cockpit and engine-cover envelope"])
-    sidepod_form.install(body)
+    sidepod_form.form_seats(body)
     rear_form.install(body)
     Clamshell().form(body)
     optical_edge = lighting.build(body)
     nose_form.ShoulderPress(optical_edge).form(body)
+    sidepod_form.join_shoulders(body)
+    engine_cover_seat.install(body)
+    formed_openings.install(body, bpy.data.objects["Engine spine and fin envelope"])
     liners(list(bpy.context.scene.objects))
     wheels()
     installed.install(body)

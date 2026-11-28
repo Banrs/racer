@@ -897,6 +897,42 @@
         10500,
         2450
       ]
+    ],
+    "front-wheel-top-mouths": [
+      "rbat_plan",
+      [
+        3250,
+        5450,
+        5050,
+        6040
+      ]
+    ],
+    "rear-wheel-top-mouths": [
+      "rbat_plan",
+      [
+        10600,
+        5520,
+        12650,
+        6090
+      ]
+    ],
+    "scoop-cutouts": [
+      "rbat_plan",
+      [
+        7480,
+        3740,
+        9480,
+        4690
+      ]
+    ],
+    "engine-cover-paint-carbon": [
+      "rbat_plan",
+      [
+        8140,
+        4650,
+        9810,
+        5480
+      ]
     ]
   }
 }

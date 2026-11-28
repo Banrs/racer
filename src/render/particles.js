@@ -57,7 +57,7 @@ struct FOut { @location(0) color: vec4f, @location(1) vel: vec4f }
 fn sunVis(p: vec3f) -> f32 {
   let base = pu.sun.x;
   if (view.sunDir.w < 0.5 || base < 0.003) { return base; }
-  for (var i = 0; i < ${4}; i++) {
+  for (var i = 0; i < 4; i++) {
     let s = shadowU.sphere[i];
     if (distance(p, s.xyz) < s.w * 0.92) {
       let c = shadowU.vp[i] * vec4f(p + view.sunDir.xyz * 0.25, 1.0);
@@ -168,7 +168,7 @@ class Particles {
     this.inst = new Float32Array(MAX * F);
     this.keys = new Uint32Array(MAX);
     this.u = new Float32Array(4);
-    this.next = 0; this.live = 0; this.spawned = 0;
+    this.next = 0; this.live = 0;
     this.wind = [0.9, 0, 0.6];          // air velocity (m/s)
     this.camVel = [0, 0, 0];            // streaks are drawn relative to the camera's motion
   }
@@ -194,7 +194,7 @@ class Particles {
   // Low-level spawn; returns the particle's offset in this.d for the optional fields:
   // +17 drag (1/s), +18 gravity (m/s^2, negative = buoyant), +20 floor height, +21 fade-in fraction, +22 streak time (s).
   spawn(kind, x, y, z, vx, vy, vz, life, size0, size1, r, g, b, alpha) {
-    const i = this.next; this.next = (i + 1) % MAX; this.spawned++;
+    const i = this.next; this.next = (i + 1) % MAX;
     const d = this.d, o = i * S;
     d[o] = x; d[o + 1] = y; d[o + 2] = z; d[o + 3] = vx; d[o + 4] = vy; d[o + 5] = vz; d[o + 6] = 0; d[o + 7] = life;
     d[o + 8] = size0; d[o + 9] = size1; d[o + 10] = Math.random() * TAU; d[o + 11] = (Math.random() - 0.5) * 1.3; d[o + 12] = kind;

@@ -569,6 +569,8 @@ class Post {
     this.velHist = [mkv('taavel0', w, h), mkv('taavel1', w, h)];
     this.velHistViews = this.velHist.map((t) => t.createView());
     this.mb = mk('motion', w, h); this.mbView = this.mb.createView();
+    // what the bloom and the final pass read: the resolved frame (either TAA history) or its motion-blurred copy
+    this.srcViews = [...this.histViews, this.mbView];
     // motion blur tiles: K pixels square, K = the largest blur radius (so a moving object is at most one tile away)
     const K = Math.max(8, Math.round(24 * h / 1080));
     const tw = Math.ceil(w / K), th = Math.ceil(h / K);
@@ -593,7 +595,7 @@ class Post {
       const srcW = i === 0 ? w : this.bloom[i - 1].width, srcH = i === 0 ? h : this.bloom[i - 1].height;
       q.writeBuffer(this.prmBufs[i], 0, new Float32Array([1 / srcW, 1 / srcH, i === 0 ? 1 : 0, 0]));
       this.gDown.push(i === 0
-        ? [0, 1, 2].map((src) => bindGroup(this.pDown, 0, [this.prmBufs[0], src === 2 ? this.mbView : this.histViews[src], lin]))
+        ? this.srcViews.map((v) => bindGroup(this.pDown, 0, [this.prmBufs[0], v, lin]))
         : bindGroup(this.pDown, 0, [this.prmBufs[i], this.bloomViews[i - 1], lin]));
     }
     for (let i = BLOOM_LEVELS - 1; i > 0; i--) {
@@ -610,7 +612,7 @@ class Post {
   }
   _bindFinal() {
     const lin = sampler('linear');
-    this.gFinal = [0, 1, 2].map((src) => bindGroup(this.pFinal, 0, [this._viewUbo, src === 2 ? this.mbView : this.histViews[src], this.bloomViews[0], this.expoBuf, lin, this.postU]));
+    this.gFinal = this.srcViews.map((v) => bindGroup(this.pFinal, 0, [this._viewUbo, v, this.bloomViews[0], this.expoBuf, lin, this.postU]));
   }
 
   // Why HDR output cannot work here ('' when it can): the display must report high dynamic range and the browser
@@ -648,7 +650,7 @@ class Post {
     this.pFinal = hdr ? this.pFinalHDR : this.pFinalSDR;
     // headroom: browsers do not report the display's peak; 4x SDR white is a safe, visible stretch on HDR monitors
     this.peak = hdr ? 4 : 1;
-    if (this.histViews) this._bindFinal();
+    if (this.srcViews) this._bindFinal();
     return hdr;
   }
 

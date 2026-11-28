@@ -558,19 +558,22 @@ fn rutH(t: vec4f) -> f32 {
 class Road {
   constructor(track) { this.track = track; }
 
-  _texShape(track) {
-    const n = track.n;
+  _texShape() {
+    const n = this.track.n;
     return this.folded ? [FOLD_W, DATA_ROWS * foldRows(n)] : [n, DATA_ROWS];
+  }
+  _data() {
+    const data = halfArray(buildTrackData(this.track));
+    return this.folded ? foldData(data, this.track.n) : data;
   }
 
   async init() {
     const d = gpu.device, track = this.track;
     const map = track.runoffMap;
     const surfaceTex = map && dataTexture('runoff-survey', 'rg8unorm', 2 * map.span, map.count, map.distances, 2);
-    const data = halfArray(buildTrackData(track));
     this.folded = track.n > 8192;
-    const [tw, th] = this._texShape(track);
-    this.dataTex = dataTexture('trackData', 'rgba16float', tw, th, this.folded ? foldData(data, track.n) : data, 8);
+    const [tw, th] = this._texShape();
+    this.dataTex = dataTexture('trackData', 'rgba16float', tw, th, this._data(), 8);
     const grid = track.def.startGrid;
     const pole = startGridSlot(track, 0), second = startGridSlot(track, 1);
     this.ubo = uniformBuffer('road', 32);
@@ -578,6 +581,7 @@ class Road {
       pole.bar, pole.bar - second.bar, pole.d, grid?.start ?? 0]));
     const mb = buildMeshes(track);
     this._chunks(mb.parts);
+    this.drawList = [];
     this.mesh = mb.upload('road');
     this.layout = d.createBindGroupLayout({
       label: 'road',
@@ -610,18 +614,13 @@ class Road {
 
   // Refresh the data texture (e.g. once the racing line is known).
   updateData() {
-    const n = this.track.n, data = halfArray(buildTrackData(this.track));
-    const [w, h] = this._texShape(this.track);
-    gpu.device.queue.writeTexture({ texture: this.dataTex }, this.folded ? foldData(data, n) : data, { bytesPerRow: w * 8, rowsPerImage: h }, [w, h]);
+    const [w, h] = this._texShape();
+    gpu.device.queue.writeTexture({ texture: this.dataTex }, this._data(), { bytesPerRow: w * 8, rowsPerImage: h }, [w, h]);
   }
 
   // Frustum-culled chunks of CH centreline samples: index ranges of the surface and both verges, plus kerb runs.
   _chunks(parts) {
-    if (parts.surveyRoad) {
-      this.chunks = parts.surveyRoad;
-      this.drawList = [];
-      return;
-    }
+    if (parts.surveyRoad) { this.chunks = parts.surveyRoad; return; }
     const tr = this.track, n = tr.n, CH = 48, list = [];
     const box = (i0, i1) => {
       const b = [Infinity, Infinity, Infinity, -Infinity, -Infinity, -Infinity];
@@ -639,7 +638,6 @@ class Road {
     const K = parts.kerbs;
     for (let k = 0; k < K.length; k += 4) list.push({ box: box(K[k + 2], K[k + 2] + K[k + 3]), ranges: [K[k], K[k + 1]] });
     this.chunks = list;
-    this.drawList = [];
   }
 
   prepare(renderer, view) {

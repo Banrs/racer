@@ -6,8 +6,7 @@
 // Along-track coordinate `s` is plan-view arc length from the start/finish line; lateral offset `d`
 // is positive to the LEFT of the direction of travel. The circuit runs clockwise.
 import { clamp, lerp, mod, DEG, boxSmooth } from '../core/math.js';
-import { ARVENNE } from './circuits/arvenne.js';
-import { circuitById } from './circuits/index.js';
+import { circuitById, DEFAULT_CIRCUIT } from './circuits/index.js';
 import { surveyedRoad } from './surveyedroad.js';
 import { runoffDistances, runoffMaterial } from './runoff.js';
 
@@ -25,8 +24,8 @@ const BARRIER_CODE = { armco: BARRIER.ARMCO, wall: BARRIER.WALL, wallFence: BARR
 // ------------------------------------------------------------------------------------------------
 
 class Track {
-  // def: a circuit definition (default: Circuit du Val d'Arvenne)
-  constructor(def = ARVENNE) {
+  // def: a circuit definition
+  constructor(def) {
     this.def = def;
     this.id = def.id;
     this.name = def.name;
@@ -107,7 +106,6 @@ class Track {
     const n = Math.round(length);
     const ds = length / n;
     const w = walk(pieces, length, n, 16);
-    this.closureError = Math.hypot(w.xs[n] - w.xs[0], w.ys[n] - w.ys[0]);
     for (const g of segs) if (g.s !== undefined && g.s < 5) throw new Error(`segment ${g.id} collapsed to ${g.s} m`);
 
     this.length = length;
@@ -239,14 +237,10 @@ class Track {
       mark(outside, g.s0 - Math.min(26, 8 + g.r * 0.15), g.s0 + len * 0.1);    // turn-in kerb
     }
     if (hasSections) {
+      // (cross sections come with the surveyed road)
       for (let i = 0; i < n; i++) {
-        if (this.surveyRoad) {
-          this.kerb[0][i] = Number(this.surveyRoad.kerbReach[2 * i] > 0);
-          this.kerb[1][i] = Number(this.surveyRoad.kerbReach[2 * i + 1] > 0);
-        } else {
-          const flags = def.crossSections[this.sectionAt[i]][3];
-          this.kerb[0][i] = flags & 1; this.kerb[1][i] = (flags >> 1) & 1;
-        }
+        this.kerb[0][i] = Number(this.surveyRoad.kerbReach[2 * i] > 0);
+        this.kerb[1][i] = Number(this.surveyRoad.kerbReach[2 * i + 1] > 0);
       }
     } else {
       // Extra kerb runs from the definition (e.g. continuous kerbs through a chicane): { side: 'L' | 'R', from, to }.
@@ -284,16 +278,15 @@ class Track {
     if (!g) throw new Error('unknown segment ' + ref[0]);
     return (ref[2] === 'end' ? g.s1 : g.s0) + (ref[1] || 0);
   }
-  // Uniformly spaced survey stations. Beyond each white line each row stores
-  // consecutive surface bands as [exclusive cell end, SURF code] pairs.
+  // Uniformly spaced survey stations, rows [left width, right width, left bands, right bands]. Beyond each white
+  // line each side stores consecutive surface bands as [exclusive cell end, SURF code] pairs.
   _applyCrossSections(rows) {
-    const step = this.def.bandStep || 1, compact = rows[0].length === 4;
-    const wOff = compact ? 0 : 1, bOff = compact ? 2 : 4;
-    const span = Math.ceil(Math.max(...rows.map(r => Math.max(r[wOff], r[wOff + 1])))/step);
+    const step = this.def.bandStep || 1;
+    const span = Math.ceil(Math.max(...rows.map(r => Math.max(r[0], r[1])))/step);
     const data = new Uint8Array(rows.length * 2 * span).fill(SURF.GRASS);
     for (let j = 0; j < rows.length; j++) {
       for (let side = 0; side < 2; side++) {
-        const bands = rows[j][bOff + side], base = (2 * j + side) * span;
+        const bands = rows[j][2 + side], base = (2 * j + side) * span;
         let start = 0;
         for (let k = 0; k < bands.length; k += 2) {
           data.fill(bands[k + 1], base + start, base + bands[k]); start = bands[k];
@@ -301,12 +294,9 @@ class Track {
       }
     }
     this.runoffMap = { span, step, count: rows.length, distances: runoffDistances(data,span,step,SURF.GRAVEL,SURF.RUNOFF) };
-    if (!this.surveyRoad) this.sectionAt = new Uint16Array(this.n);
     for (let i = 0; i < this.n; i++) {
       const t = i * rows.length / this.n, j = Math.floor(t), a = rows[j], b = rows[(j + 1) % rows.length];
-      if (this.sectionAt) this.sectionAt[i] = Math.round(t) % rows.length;
-      if (!compact) this.hw[i] = lerp(a[0], b[0], t - j);
-      for (let side = 0; side < 2; side++) this.runW[side][i] = lerp(a[wOff + side], b[wOff + side], t - j);
+      for (let side = 0; side < 2; side++) this.runW[side][i] = lerp(a[side], b[side], t - j);
     }
   }
   _eachIndex(from, to, fn) {
@@ -470,7 +460,7 @@ class Track {
         // low serrated kerb: rises 3 cm across its width, 12 mm saw-teeth every 0.6 m
         const saw = Math.abs(((o.s / 0.6) % 1) - 0.5) * 2;
         y += kerbProfile(e) + 0.012 * saw * (e < KERB_W - 0.2 ? 1 : 0);
-      } else if (type === SURF.GRAVEL && !this.runoffMap) {
+      } else if (type === SURF.GRAVEL) {
         y -= 0.05;
       } else if (type === SURF.GRASS) {
         y += 0.025 * Math.sin(x * 1.7 + z * 0.6) * Math.sin(z * 1.3 - x * 0.4) - 0.01;
@@ -492,7 +482,7 @@ class Track {
 
 // One shared Track per circuit id (default: the original circuit, so headless tools keep working unchanged).
 const shared = new Map();
-function getTrack(id = ARVENNE.id) {
+function getTrack(id = DEFAULT_CIRCUIT) {
   let t = shared.get(id);
   if (!t) shared.set(id, t = new Track(circuitById(id)));
   return t;

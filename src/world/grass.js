@@ -241,7 +241,6 @@ class Grass {
         const yc = lerp(tr.py[a], tr.py[b], u), slope = lerp(tr.slope[a], tr.slope[b], u), grade = lerp(tr.grade[a], tr.grade[b], u);
         const lim = hw + SHELF, w = tr.runW[side][a], beyond = e - w;
         const patch = 0.5 + 0.5 * Math.sin(x * 0.37 + z * 0.21) * Math.sin(z * 0.29 - x * 0.17);       // taller and shorter stands
-        h = 0;
         if (beyond < meshOuter) {
           // on the corridor mesh: the road's cross slope carries SHELF metres past the edge, then it is level sideways
           const skirtK = beyond > 1.5 && meshSkirt ? meshSkirt / Math.max(1e-3, meshOuter - 1.5) : 0;
@@ -264,7 +263,7 @@ class Grass {
           } else {
             if (tr.surveyRoad && sm.info(x, z, info)?.hard > 1.5) continue;
             if (blocked(x, z, 1.0)) continue;                 // pit lane, grandstand apron
-            h = 0.12 + 0.16 * rnd() + 0.1 * patch; mown = 1;
+            h = 0.12 + 0.16 * rnd() + 0.1 * patch;
           }
         } else {
           // open meadow behind the barrier: on the terrain, where it is neither built on, wooded, steep nor wet

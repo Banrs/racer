@@ -44,7 +44,7 @@ async function prepareCircuit(def) {
 }
 
 function surveyHeights(h) {
-  const data = h.dataBytes || bytes(h.data);
+  const data = h.dataBytes;
   if (h.encoding === 'float32') return new Float32Array(data.buffer, data.byteOffset, data.length/4);
   return Float32Array.from(new Uint16Array(data.buffer, data.byteOffset, data.length/2), value => h.zMin + value*h.zStep);
 }
@@ -210,7 +210,7 @@ function joinRunoff(road, lapLength) {
 // barrier offset, road crown, kerb rise, and runoff heights. All topology is generated here.
 class SurveyRoad extends TriangleSurface {
   constructor(profile, track) {
-    const sec = profile.sectionsBytes || bytes(profile.sections);
+    const sec = profile.sectionsBytes;
     const rows = new Float32Array(sec.buffer, sec.byteOffset, sec.byteLength / 4);
     const n = track.n, columns = 31, mid = 15;
     if (rows.length !== n * 39) throw new Error('Spa cross-section count does not match lap stations');

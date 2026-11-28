@@ -20,6 +20,7 @@ import { PROTOCOL, encodeJSON, encodeSnapshot, timingOf } from '../src/net/proto
 const CARS = 20;
 const TICK_MS = 1000 / 120, SNAPSHOT_MS = 1000 / 30, TIMING_MS = 200;
 const LOAD_TIMEOUT_MS = 120000, FINISHED_LINGER_MS = 30000;
+const FAR_M = 500;              // along the lap: beyond this a car is sent at a third of the snapshot rate
 // The settings the host chooses: [default, choices | [min, max]]
 const SETTINGS = {
   circuit: [CIRCUITS[0].id, CIRCUITS.map((c) => c.id)],
@@ -112,7 +113,10 @@ class Room {
     const respawns = car.respawns || 0;
     writeCar(car, rec);
     // (stamped no earlier than its last state, nor ahead of this race's clock by more than a little)
-    race.remoteMoved(car, Math.min(Math.max(t, car._tNow), race.time + 0.5), (car.respawns || 0) !== respawns);
+    t = Math.min(Math.max(t, car._tNow), race.time + 0.5);
+    race.remoteMoved(car, t, (car.respawns || 0) !== respawns);
+    // with contact on, the AI meets the car where it is by now: its state is the link's latency old
+    if (!race.ghostHumans) { const k = Math.min(Math.max(race.time - t, 0), 0.2); for (let i = 0; i < 3; i++) car.pos[i] += car.vel[i] * k; }
   }
 
   // ---------------------------------------------------------------------------------- lobby
@@ -238,10 +242,15 @@ class Room {
     const race = this.race;
     if (this.pending.length) { this._broadcast({ type: 'events', events: this.pending }); this.pending = []; }
     race.cars.forEach((c, i) => readCar(c, this.recs[i]));
+    // cars far from a driver's own go at a third of the rate (their buffers interpolate across the longer gaps)
+    const all = (this.snapCount = (this.snapCount || 0) + 1) % 3 === 0, track = race.track;
     for (const p of this.players) {
       if (!p.loaded || p.socket.buffered > 1 << 18) continue;          // (a slow link skips a snapshot)
       const mine = this._carOf(p), cars = [];
-      race.cars.forEach((c, slot) => { if (!(c === mine && c.remote)) cars.push({ slot, rec: this.recs[slot] }); });
+      race.cars.forEach((c, slot) => {
+        if (c === mine && c.remote) return;
+        if (all || !mine || Math.abs(track.deltaS(mine.s, c.s)) < FAR_M) cars.push({ slot, rec: this.recs[slot] });
+      });
       p.socket.send(encodeSnapshot(now, race, cars));
     }
   }

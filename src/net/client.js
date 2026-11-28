@@ -129,19 +129,32 @@ class NetClient {
     race.timeToGreen = Math.max(0, s.timeToGreen - since);
     const pl = race.player;
     race.phase = pl && pl.finished ? 'finished' : s.phase;
-    // remote cars, DELAY in the past
+    // remote cars: drawn a little in the past; with contact on, the step first meets them where they are now
     this.delay += (Math.max(0, this.lag) + 1.2 * SNAPSHOT_MS + 2 * this.clock.jitter - this.delay) * Math.min(1, dt * 2);
-    const at = this.clock.serverNow() - this.delay;
-    for (const car of race.cars) {
-      if (!car.remote || !this.buffers[car.index].sample(at, this.rec)) continue;
-      writeCar(car, this.rec, dt);
-      car.savePrev();
-    }
-    this.stats.extrapolatedMs = Math.max(0, at - s.clock);
+    const contact = !race.ghostHumans && pl && !pl.remote;
+    this._place(contact ? this.clock.serverNow() : this.clock.serverNow() - this.delay, contact ? 0 : dt);
+    this._drawDt = contact ? dt : 0;
+    this.stats.extrapolatedMs = Math.max(0, this.clock.serverNow() - this.delay - s.clock);
     // the car this machine drives
     if (pl && !pl.remote) {
       this.sendAcc += dt;
       if (this.sendAcc >= 1 / SEND_HZ) { this.sendAcc %= 1 / SEND_HZ; this._out(encodeCarMsg(race.time, readCar(pl, this.rec))); }
+    }
+  }
+
+  // After the race step (Game.afterStep): the remote cars back where they are drawn, when the step met them elsewhere.
+  afterStep() {
+    if (!this._drawDt) return;
+    this._place(this.clock.serverNow() - this.delay, this._drawDt);
+    this._drawDt = 0;
+  }
+
+  // every remote car at server time t (ms); dt: seconds of wheel spin to add
+  _place(t, dt) {
+    for (const car of this.race.cars) {
+      if (!car.remote || !this.buffers[car.index].sample(t, this.rec)) continue;
+      writeCar(car, this.rec, dt);
+      car.savePrev();
     }
   }
 

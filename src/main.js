@@ -358,7 +358,8 @@ function toTitle(focus, keepDemo = false) {
 function enterHud() {
   app.ui.showHud(); app.flow = 'race';
   const race = app.game.race;
-  if (race.standingStart && race.phase === 'grid') app.ui.message('Hold throttle for lights out', 'info', 4);
+  // (online the server holds the car until the green, so there is no launch to prime)
+  if (race.standingStart && race.phase === 'grid' && !app.ui.online) app.ui.message('Hold throttle for lights out', 'info', 4);
 }
 
 function startDemo(car = app.ui.settings.car) {

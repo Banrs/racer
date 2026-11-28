@@ -13,11 +13,9 @@ const KAPPA_MAX = 2.5, BETA_MAX = 3.0;
 
 class Wheel {
   constructor(i, p) {
-    this.index = i;
     this.front = i < 2;
     this.left = (i & 1) === 0;
     const wl = p.wheelLocal[i], cg = p.cgLocal;
-    this.mx = wl[0]; this.my = wl[1]; this.mz = wl[2];                           // hub, model frame, static
     this.bx = wl[0] - cg[0]; this.by = wl[1] - cg[1]; this.bz = wl[2] - cg[2];   // hub, body frame, static
     this.spring = this.front ? p.springF : p.springR;
     this.damper = this.front ? p.damperF : p.damperR;
@@ -98,7 +96,7 @@ class Car {
     this.gripScale = 1;
     this.boostEnergy = 1;
     // active aero actuators and their public, normalised state (see AERO CHANNELS at the top of src/world/carslot.js)
-    this.aero = { trim: 0, frontFlap: 1, rearWing: 1, airBrake: 0, lowDrag: 0, straightMode: 0, downforce: 0, drag: 0 };
+    this.aero = { trim: 0, frontFlap: 1, rearWing: 1, airBrake: 0, lowDrag: 0, straightMode: 0, downforce: 0 };
     this._rand = mulberry32(index * 2654435761 + 12345);
     this.s = 0; this.d = 0; this.trackHint = -1;
     // ---- scratch
@@ -124,12 +122,12 @@ class Car {
     this.rpm = this.engW / RPM;
     this._locked = false; this.turboSpool = 0;
     this.tcF = 1; this._tcI = 1; this._tcB = 1; this._tcFF = 1; this._launchL = -1; this.scCut = 1; this._rRef = 0;
-    this._aidB.fill(0); this._aidMz = 0; this._mzT = 0; this._aAvail = 0; this._rCmd = 0; this._fcap = 0;
+    this._aidB.fill(0); this._aidMz = 0; this._mzT = 0; this._aAvail = 0; this._fcap = 0;
     this._iceSpare = 0; this._coastShare = 1; this.boostLevel = 0; this.boostActive = false; this.motorPower = 0; this.regenPower = 0; this.liftRegen = 0;
     this.overtake = 0; this.lamp = 0; this._lampNext = 0; this._lampPend = 0; this._lampHeld = 0;
     this._brakePressure = brakePressureAt(p, speed);
     const ae = this.aero, tr0 = aeroHoldTrim(p, Math.abs(speed));
-    ae.trim = tr0; ae.frontFlap = ae.rearWing = 1 - tr0; ae.airBrake = 0; ae.lowDrag = 0; ae.straightMode = 0; ae.downforce = 0; ae.drag = 0;
+    ae.trim = tr0; ae.frontFlap = ae.rearWing = 1 - tr0; ae.airBrake = 0; ae.lowDrag = 0; ae.straightMode = 0; ae.downforce = 0;
     this._ldT = 0; this._rideK = 1;
     this._thr = 0; this._brk = 0; this._hb = 0; this._thrSlow = 0; this._popArmed = true; this._pops = 0; this._popT = 0; this._revT = 0;
     this.speed = Math.abs(speed); this.forwardSpeed = speed; this.lateralSpeed = 0;
@@ -197,7 +195,7 @@ class Car {
     const p = this.p, axle = (this.wheels[2].omega + this.wheels[3].omega) * 0.5;
     let engine = 0;
     if (this.gear > 0 && this.rpm < p.limiterRpm) {
-      engine = throttle * engineTorque(p, this.rpm) * p.powerScale;
+      engine = throttle * engineTorque(p, this.rpm);
       if (p.turbo) engine *= lerp(p.turbo.minTorqueFraction, 1, this.turboSpool);
       if (this.rpm > p.redline) engine *= (p.limiterRpm - this.rpm) / (p.limiterRpm - p.redline);
       engine *= p.ratios[this.gear - 1];
@@ -252,7 +250,7 @@ class Car {
     ae.airBrake = mv(ae.airBrake, abT);
     ae.lowDrag = saturate((ae.trim - hold) / Math.max(1e-3, 1 - hold)) * (ldT || ae.lowDrag > 0.01 ? 1 : 0);
     ae.straightMode = ldT && X.lowDragTrim > 0 ? 1 : 0;
-    ae.frontFlap = 1 - ae.trim; ae.rearWing = 1 - ae.trim;
+    ae.frontFlap = ae.rearWing = 1 - ae.trim;
   }
 
   _setDt(dt) {
@@ -386,7 +384,7 @@ class Car {
     // car with no strategy input uses the available charge above reserve when auto is selected.
     const f1 = p.carClass === 'f1';
     this.overtakeEligible = f1 && (!this.ai || this.ai.mode === 'race');
-    const overtake = f1 && this.overtakeEligible && inp.boost;
+    const overtake = this.overtakeEligible && inp.boost;
     const requested = f1 ? overtake || A.autoBoost !== false
       : inp.boost ?? (A.autoBoost !== false && this.boostEnergy > p.boostReserve);
     const reverse = this.gear < 0 && !shifting;
@@ -465,7 +463,6 @@ class Car {
     const wz = r20 * wb[0] + r21 * wb[1] + r22 * wb[2];
     const vx = vel[0], vy = vel[1], vz = vel[2];
     const vbx = r00 * vx + r10 * vy + r20 * vz;      // right
-    const vby = r01 * vx + r11 * vy + r21 * vz;      // up
     const vbz = r02 * vx + r12 * vy + r22 * vz;      // back
     const u = -vbz;
     this.forwardSpeed = u; this.lateralSpeed = vbx;
@@ -586,13 +583,9 @@ class Car {
       if (mag > lim) {
         // saturated: the force no longer stiffens with wheel speed, so the spin solve is explicit here
         const k = lim / mag; Fl *= k; Fs *= k;
-        w.Fa = Fl; w.Bw = 0;
-      } else {
-        const S = tf.dfx;
-        w.Fa = Fl;
-        w.Bw = Rw * (S * Gx + cdw);
-      }
-      w.Fs = Fs;
+        w.Bw = 0;
+      } else w.Bw = Rw * (tf.dfx * Gx + cdw);
+      w.Fa = Fl; w.Fs = Fs;
       // The implicit wheel-speed update changes longitudinal force after this point. Reserve
       // the part of the friction ellipse already used by lateral force, including during trail braking.
       w.lim = Math.sqrt(Math.max(0, lim * lim - (Fs * latScale) ** 2));
@@ -650,19 +643,16 @@ class Car {
       const use = Math.max(rl, rr);
       this._coastShare = Math.sqrt(saturate(1 - use * use));
     } else this._coastShare = 1;
+    // slipper: engine braking and lift-off regen ease off when they start to drag the rear tyres past their peak
+    const kr = -Math.min(wRL.kappa, wRR.kappa), k0 = tt.peakSlipRatio * 0.8;
+    const slipper = kr > k0 ? saturate(1 - (kr - k0) / (k0 * 0.75)) : 1;
     if (!shifting && ratio !== 0) {
       const thr = this._thr * this.tcF * this.scCut;
-      let full = engineTorque(p, rpm) * p.powerScale;
+      let full = engineTorque(p, rpm);
       if (turbo) full *= lerp(turbo.minTorqueFraction, 1, this.turboSpool);
       if (rpm >= p.limiterRpm) full = 0; else if (rpm > p.redline) full *= (p.limiterRpm - rpm) / (p.limiterRpm - p.redline);
-      // engine braking, eased off (slipper clutch) when it starts to drag the rear tyres past their peak
       let eb = locked ? (p.engineBrake[0] + p.engineBrake[1] * rpm) * (1 - this._thr) : 0;
-      if (eb > 0) {
-        const kr = -Math.min(wRL.kappa, wRR.kappa);
-        const k0 = tt.peakSlipRatio * 0.8;
-        if (kr > k0) eb *= saturate(1 - (kr - k0) / (k0 * 0.75));
-        eb *= this._coastShare;
-      }
+      if (eb > 0) eb = eb * slipper * this._coastShare;
       Te = thr * full - eb;
       // ICE power the driver (or traction control) leaves unused: the fuel-flow-limited engine can still make it,
       // and a hybrid with part-throttle harvesting turns it into charge through the MGU-K (energy store permitting)
@@ -688,10 +678,8 @@ class Car {
     let liftTorque = 0;
     if (p.liftRegen > 0 && this.liftRegen > 0.01 && u > p.liftRegenMinSpeed) {
       const budget = Math.min(p.regenPower * p.liftRegen, (1 - this.boostEnergy) * p.boostCapacity / (dt * p.regenEff));
-      liftTorque = Math.min(motorAxleTorque(p, axle, budget), p.liftRegenTorque) * this.liftRegen * saturate((u - p.liftRegenMinSpeed) / 8);
-      const kr = -Math.min(wRL.kappa, wRR.kappa), k0 = tt.peakSlipRatio * 0.8;
-      if (kr > k0) liftTorque *= saturate(1 - (kr - k0) / (k0 * 0.75));
-      liftTorque *= this._coastShare;
+      liftTorque = Math.min(motorAxleTorque(p, axle, budget), p.liftRegenTorque) * this.liftRegen * saturate((u - p.liftRegenMinSpeed) / 8)
+        * slipper * this._coastShare;
     }
     const Taxle = (Te * ratio + motorDrive) * p.efficiency - liftTorque;
     const J = locked ? p.engineInertia * ratio * ratio : 0;
@@ -814,7 +802,7 @@ class Car {
       tbx += DF * (p.b * (1 - bal) - p.a * bal);
     }
     const Fd = 0.5 * AIR_DENSITY * (aeroCdA(p, ae.trim) + ae.airBrake * p.activeAero.airBrakeCdA) * u * Math.abs(u) * (1 - A.draftDrag * this.draft);
-    ae.downforce = DF; ae.drag = Fd;
+    ae.downforce = DF;
     fbz = Fd;                                   // +Z is backward
     tbx += A.dragHeight * Fd;
     const Fside = -0.5 * AIR_DENSITY * A.CsA * vbx * Math.abs(vbx);
@@ -959,9 +947,6 @@ class Car {
     this.angVel[1] += dwy;
   }
 
-  // Interpolated render state between the previous and current fixed step (alpha in [0, 1]).
-  // out.pos / out.quat: MODEL frame (origin at the wheelbase midpoint on the ground at static ride height).
-  // out.wheels[i]: { pos: [x, y, z] world centre, steer (rad, + right), spin (rad), comp (m) }.
   // F1 rear safety lights (FIA C14.3 / B1.5.5; research/f1/specs.md §4). The main light and both endplate LEDs show
   // one state. Steady: wet tyres/conditions, below 20 km/h on track, pit limiter. The energy patterns are about
   // the car slowing unexpectedly at FULL THROTTLE, so they only run with the pedal flat: rapid flashing while the
@@ -990,6 +975,9 @@ class Car {
     if (this._lampPend >= settle && (this.lamp <= 1 || this._lampHeld >= 1)) { this.lamp = want; this._lampHeld = 0; this._lampPend = 0; }
   }
 
+  // Interpolated render state between the previous and current fixed step (alpha in [0, 1]).
+  // out.pos / out.quat: MODEL frame (origin at the wheelbase midpoint on the ground at static ride height).
+  // out.wheels[i]: { pos: [x, y, z] world centre, steer (rad, + right), spin (rad), comp (m) }.
   sampleRender(alpha, out) {
     const a = this.pPos, b = this.pos, qa = this.pQuat, qb = this.quat;
     let bx = qb[0], by = qb[1], bz = qb[2], bw = qb[3];

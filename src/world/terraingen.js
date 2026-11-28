@@ -74,21 +74,11 @@ function resolveSites(track, env) {
       return out;
     }
     // surveyed footprint (see footprints.js): a level platform shaped like the footprint, or a mound raised by `raise`.
-    // clearFront adds a tree-free (terrain-neutral) area between the barrier line and the footprint so the seats
-    // look at the track, not into a wood.
     if (t.footprint || t.bank) {
-      const F = prepareFootprint(track, t.footprint || bankFootprint(track, t.bank), t.margin ?? 6);
+      const F = prepareFootprint(track, t.footprint || bankFootprint(track, t.bank));
       if (!F) return [];
       const poly = outlineWorld(F, 6);
-      const out = [{ name: t.name, poly, box: bbox(poly), y: F.y - 0.04, raise: t.raise || 0, blend: t.blend }];
-      if (t.clearFront) {
-        const n = Math.max(2, Math.ceil((F.u1 - F.u0) / 6));
-        out.push(viewPoly(t.name, 0, n, (i) => {
-          const u = F.u0 + (F.u1 - F.u0) * i / n, k = Math.round(track.wrapS(F.s0 + u) / track.ds) % track.n;
-          return [F.world(u, track.wall[F.side][k] + 1), F.world(u, F.dd0 + 1)];
-        }));
-      }
-      return out;
+      return [{ name: t.name, poly, box: bbox(poly), y: F.y - 0.04, raise: t.raise || 0, blend: t.blend }];
     }
     if (!t.track) return { ...t };
     const am = (t.a0 + t.a1) / 2, lm = (t.l0 + t.l1) / 2;

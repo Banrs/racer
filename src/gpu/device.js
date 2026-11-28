@@ -89,12 +89,9 @@ function shader(label, code) {
 }
 
 // Async pipeline creation so shaders compile during the loading screen instead of hitching mid-race.
-function renderPipeline(desc) {
-  return gpu.device.createRenderPipelineAsync(desc).catch((e) => { report('pipeline', `${desc.label}: ${e.message}`); throw e; });
-}
-function computePipeline(desc) {
-  return gpu.device.createComputePipelineAsync(desc).catch((e) => { report('pipeline', `${desc.label}: ${e.message}`); throw e; });
-}
+const reported = (desc, p) => p.catch((e) => { report('pipeline', `${desc.label}: ${e.message}`); throw e; });
+const renderPipeline = (desc) => reported(desc, gpu.device.createRenderPipelineAsync(desc));
+const computePipeline = (desc) => reported(desc, gpu.device.createComputePipelineAsync(desc));
 
 // ---- resources ---------------------------------------------------------------------------------
 const TU = () => GPUTextureUsage;
@@ -135,7 +132,6 @@ function sampler(key) {
     case 'linearRepeat': s = d.createSampler({ magFilter: 'linear', minFilter: 'linear', mipmapFilter: 'linear', addressModeU: 'repeat', addressModeV: 'repeat', addressModeW: 'repeat' }); break;
     case 'aniso': s = d.createSampler({ magFilter: 'linear', minFilter: 'linear', mipmapFilter: 'linear', addressModeU: 'repeat', addressModeV: 'repeat', maxAnisotropy: 16 }); break;
     case 'anisoClamp': s = d.createSampler({ magFilter: 'linear', minFilter: 'linear', mipmapFilter: 'linear', maxAnisotropy: 8 }); break;
-    case 'nearest': s = d.createSampler({ magFilter: 'nearest', minFilter: 'nearest' }); break;
     case 'shadow': s = d.createSampler({ magFilter: 'linear', minFilter: 'linear', compare: 'less-equal' }); break;
     default: throw new Error('unknown sampler ' + key);
   }
@@ -162,26 +158,24 @@ const fsPipelines = new Map();
 async function fullscreenPipeline(label, fragment, targets, entry = 'fs_main') {
   const key = fragment + '\u0000' + entry + JSON.stringify(targets);
   let p = fsPipelines.get(key);
-  if (!p) { p = fullscreenPipeline1(label, fragment, targets, entry); fsPipelines.set(key, p); p.catch(() => fsPipelines.delete(key)); }
+  if (!p) {
+    const module = shader(label, FULLSCREEN_VS + '\n' + fragment);
+    p = renderPipeline({
+      label, layout: 'auto',
+      vertex: { module, entryPoint: 'vs_full' },
+      fragment: { module, entryPoint: entry, targets },
+      primitive: { topology: 'triangle-list' },
+    });
+    fsPipelines.set(key, p); p.catch(() => fsPipelines.delete(key));
+  }
   return p;
 }
-async function fullscreenPipeline1(label, fragment, targets, entry) {
-  const module = shader(label, FULLSCREEN_VS + '\n' + fragment);
-  return renderPipeline({
-    label, layout: 'auto',
-    vertex: { module, entryPoint: 'vs_full' },
-    fragment: { module, entryPoint: entry, targets },
-    primitive: { topology: 'triangle-list' },
-  });
-}
 
+const asResource = (r) => r instanceof GPUBuffer ? { buffer: r } : r instanceof GPUTexture ? r.createView() : r;
 function bindGroup(pipeline, index, entries, label) {
   return gpu.device.createBindGroup({
     label, layout: pipeline.getBindGroupLayout(index),
-    entries: entries.map((resource, binding) => ({
-      binding,
-      resource: resource instanceof GPUBuffer ? { buffer: resource } : resource instanceof GPUTexture ? resource.createView() : resource,
-    })),
+    entries: entries.map((resource, binding) => ({ binding, resource: asResource(resource) })),
   });
 }
 
@@ -217,10 +211,7 @@ function entryBindGroup(pipeline, code, entry, resources, label) {
   const used = pipeline._used || (pipeline._used = usedBindings(code, entry));
   return gpu.device.createBindGroup({
     label, layout: pipeline.getBindGroupLayout(0),
-    entries: [...used].sort((a, b) => a - b).map((binding) => {
-      const r = resources[binding];
-      return { binding, resource: r instanceof GPUBuffer ? { buffer: r } : r instanceof GPUTexture ? r.createView() : r };
-    }),
+    entries: [...used].sort((a, b) => a - b).map((binding) => ({ binding, resource: asResource(resources[binding]) })),
   });
 }
 
@@ -255,9 +246,9 @@ function dispatch2D(pass, pipeline, group, w, h, gx = 8, gy = 8) {
   pass.setBindGroup(0, group);
   pass.dispatchWorkgroups(Math.ceil(w / gx), Math.ceil(h / gy));
 }
-function clearTextures(enc, label, textures, clearValue = [0, 0, 0, 0]) {
+function clearTextures(enc, label, textures) {
   for (const t of textures) {
-    enc.beginRenderPass({ label, colorAttachments: [{ view: t.createView(), loadOp: 'clear', storeOp: 'store', clearValue }] }).end();
+    enc.beginRenderPass({ label, colorAttachments: [{ view: t.createView(), loadOp: 'clear', storeOp: 'store', clearValue: [0, 0, 0, 0] }] }).end();
   }
 }
 
@@ -304,4 +295,4 @@ function dataTexture(label, format, width, height, data, bytesPerPixel) {
   return tex;
 }
 
-export { gpu, GpuUnsupportedError, initGPU, shader, renderPipeline, computePipeline, texture, mipCount, buffer, vertexBuffer, indexBuffer, uniformBuffer, storageBuffer, sampler, FULLSCREEN_VS, fullscreenPipeline, bindGroup, entryBindGroup, drawFullscreen, WGSL_DOWN_COLOR, downsampleMips, computePassPipeline, dispatch2D, clearTextures, readTexture, toHalf, halfArray, dataTexture };
+export { gpu, GpuUnsupportedError, initGPU, shader, renderPipeline, computePipeline, texture, mipCount, buffer, vertexBuffer, indexBuffer, uniformBuffer, storageBuffer, sampler, FULLSCREEN_VS, fullscreenPipeline, bindGroup, entryBindGroup, drawFullscreen, WGSL_DOWN_COLOR, downsampleMips, computePassPipeline, dispatch2D, clearTextures, readTexture, halfArray, dataTexture };

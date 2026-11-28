@@ -472,7 +472,6 @@ fn water(bed: vec3f, ray: vec3f, tw: f32, depthW: f32, L: vec3f, noise: f32, fra
   if (shadow > 0.01 && model != ${MODEL.GRASS}) { shadow *= contactShadow(p + N * 0.01, L, dist, noise); }
   if (dbg == 6) { return vec4f(vec3f(shadow) * 9000.0, 1.0); }
 
-  var color = vec3f(0.0);
   // ---- direct sun
   let hlv = L + Vv;
   let Hh = hlv * inverseSqrt(max(dot(hlv, hlv), 1e-8));
@@ -527,7 +526,7 @@ fn water(bed: vec3f, ray: vec3f, tw: f32, depthW: f32, L: vec3f, noise: f32, fra
     envSpec = envSpec * (1.0 - Fe) + envC * Fe;
     ambient *= (1.0 - Fe);
   }
-  color = direct * sunE * shadow + ambient + envSpec;
+  var color = direct * sunE * shadow + ambient + envSpec;
   color += localLightsShadowed(p, N, Vv, diffC, f0, rough, nv, select(0.0, 0.5, foliage)) * carVis.y;
   color += albedo * emissiveDecode(mat.a);
 

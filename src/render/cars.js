@@ -617,11 +617,9 @@ class Cars {
     this.wheelBuf = buffer('wheel-instances', this.wheels.byteLength, usage);
     this.liveryBuf = buffer('car-liveries', this.liveries.byteLength, GPUBufferUsage.COPY_DST | GPUBufferUsage.STORAGE);
     const layout = d.createPipelineLayout({ bindGroupLayouts: [frameBindGroupLayout()] });
+    const tex = (binding) => ({ binding, visibility: GPUShaderStage.FRAGMENT, texture: { sampleType: 'float', viewDimension: '2d' } });
     const materialLayout = d.createBindGroupLayout({ label: 'car-materials', entries: [
-      { binding: 0, visibility: GPUShaderStage.FRAGMENT, texture: { sampleType: 'float', viewDimension: '2d' } },
-      { binding: 1, visibility: GPUShaderStage.FRAGMENT, sampler: { type: 'filtering' } },
-      { binding: 2, visibility: GPUShaderStage.FRAGMENT, texture: { sampleType: 'float', viewDimension: '2d' } },
-      { binding: 3, visibility: GPUShaderStage.FRAGMENT, texture: { sampleType: 'float', viewDimension: '2d' } },
+      tex(0), { binding: 1, visibility: GPUShaderStage.FRAGMENT, sampler: { type: 'filtering' } }, tex(2), tex(3),
       { binding: 4, visibility: GPUShaderStage.VERTEX | GPUShaderStage.FRAGMENT, buffer: { type: 'read-only-storage' } },
     ] });
     const layoutG = d.createPipelineLayout({ bindGroupLayouts: [frameBindGroupLayout(), materialLayout] });
@@ -681,10 +679,7 @@ class Cars {
     for (const slot of this.slots) delete slot.reflectionBody;
     this.pipeD = await renderPipeline({
       label: 'cars-decal', layout,
-      vertex: { module: s0.module, entryPoint: 'vs_decal', buffers: [{ arrayStride: IF * 4, stepMode: 'instance', attributes: [
-        { shaderLocation: 4, offset: 0, format: 'float32x4' }, { shaderLocation: 5, offset: 16, format: 'float32x4' },
-        { shaderLocation: 6, offset: 32, format: 'float32x4' }, { shaderLocation: 11, offset: 28 * 4, format: 'float32x4' },
-      ] }] },
+      vertex: { module: s0.module, entryPoint: 'vs_decal', buffers: [{ ...inst, attributes: inst.attributes.filter((a) => [4, 5, 6, 11].includes(a.shaderLocation)) }] },
       fragment: { module: s0.module, entryPoint: 'fs_decal', targets: decalTargets },
       primitive: { topology: 'triangle-list', cullMode: 'none' },
       depthStencil: { format: DEPTH_FORMAT, depthWriteEnabled: false, depthCompare: 'greater' },

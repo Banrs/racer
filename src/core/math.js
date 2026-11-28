@@ -31,11 +31,11 @@ function boxSmooth(src, radius, passes = 1) {
   let a = Float64Array.from(src), b = new Float64Array(n);
   for (let p = 0; p < passes; p++) {
     let sum = 0;
-    for (let k = -radius; k <= radius; k++) sum += a[((k % n) + n) % n];
+    for (let k = -radius; k <= radius; k++) sum += a[mod(k, n)];
     const inv = 1 / (2 * radius + 1);
     for (let i = 0; i < n; i++) {
       b[i] = sum * inv;
-      sum += a[(i + radius + 1) % n] - a[(((i - radius) % n) + n) % n];
+      sum += a[(i + radius + 1) % n] - a[mod(i - radius, n)];
     }
     const t = a; a = b; b = t;
   }

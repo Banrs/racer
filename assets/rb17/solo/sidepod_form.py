@@ -215,6 +215,68 @@ def shoulder_edge(bm, boundary, frame_x, spans):
     return crest + [boundary[-1]]
 
 
+def fair_forward_deck(bm, hand, tool, rows, vertices, flange, deck):
+    """Carry a common section from the window sill through the louvre lands."""
+    station = bm.verts.layers.int["StationU"]
+    course = bm.verts.layers.int["CourseV"]
+    sill = {
+        (v[station], v[course]): np.array(v.co) * [1, hand, 1]
+        for v in bm.verts
+        if 79 <= v[station] <= 87 and 3 <= v[course] <= 7 and v.co.y * hand > 0
+    }
+    sections = []
+    for i in range(79, 88):
+        points = np.array([sill[i, j] for j in range(3, 8)])
+        x, y, z = points[2]
+        # Recover the tangent of the existing inner sill on its uneven courses.
+        slope = np.polynomial.polynomial.polyfit(points[:, 1] - y, points[:, 2], 2)[1]
+        sections.append((x, y, z, slope))
+    sections = np.asarray(sections)
+    rail = CubicSpline(sections[:, 0], sections[:, 1:], bc_type="natural", axis=0)
+
+    inner = {
+        v for v in bm.verts
+        if v.co.y * hand > 0 and 5 <= v[course] <= 32
+    }
+    inner.update(vertices[k] for band in tool.band.values() for k in band)
+    # Between the upper stock and the first gill the cassette contains closely
+    # spaced wall courses. At the forward end these lie on the same outer sheet.
+    web = {vertices[k] for row in rows for k in row[:press.DECK_COURSE] if k in vertices}
+    inner.update(web)
+    # The pressed lips, open throats and their folded returns keep their signed
+    # offset from the unpierced deck through the forming operation.
+    lower = set(vertices.values()) - inner
+    original = [v.co.z for v in deck]
+    for v in inner | lower:
+        x, signed_y, z = v.co
+        if not sections[0, 0] < x < 0.16:
+            continue
+        y = hand * signed_y
+        start, height, tangent = rail(x)
+        seat, _, width, *_ = press._lower(x)
+        end = seat + 0.62 * (width - seat)
+        if not start < y < end:
+            continue
+        outer_z = press._deck_z(x, end)
+        h = 0.00025
+        outer_slope = (press._deck_z(x, end + h) - press._deck_z(x, end - h)) / (2 * h)
+        span = end - start
+        t = (y - start) / span
+        a = span * tangent
+        b = span * outer_slope
+        dz = outer_z - height
+        fair = height + t * (a + t * (3 * dz - 2 * a - b + t * (a + b - 2 * dz)))
+        stock = press._deck_z(x, y) if v in lower else z
+        if stock - z > 0.040:
+            continue
+        longitudinal = ease((x + 0.61) / 0.23) * (1 - ease((x - 0.015) / 0.145))
+        v.co.z += longitudinal * (fair - stock)
+    # The bonded flange sits directly below this edge. Carry its gauge through
+    # the displacement or its carbon underside can pierce the lowered paint.
+    for backing, edge, before in zip(flange, deck, original):
+        backing.co.z += edge.co.z - before
+
+
 def join_shoulders(body):
     """Continue the fender grid across the forward sidepod with shared quad edges."""
     mesh = body.data
@@ -301,6 +363,8 @@ def join_shoulders(body):
             face = bm.faces.new([vertices[i] for i in indices])
             face.material_index = int(slot != 0)
             face.smooth = True
+
+        fair_forward_deck(bm, hand, tool, rows, vertices, flange, deck)
 
         # The inboard return now meets the underside of the rolled sill. The
         # outside is one sheet all the way from the crown to the outer roll.

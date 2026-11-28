@@ -7,7 +7,7 @@ import numpy as np
 HERE = Path(__file__).resolve().parent
 
 
-def uv_chart(mesh, style):
+def uv_chart(mesh, style, segments=None):
     name = "Paint grain 96 mm" if style == "paint" else "Surface"
     if mesh.uv_layers.get(name) or (style != "paint" and mesh.uv_layers.active):
         return
@@ -22,10 +22,9 @@ def uv_chart(mesh, style):
     elif style == "tyre":
         # The whole rolling direction is one repeat of the directional slick map.
         phi = np.mod(np.arctan2(p[:, 2], p[:, 0]) / (2 * np.pi), 1.0)
-        idx = np.arange(len(v)).reshape(-1, 160)
-        meridian = v[idx[:, 0]][:, :2]
+        meridian = v[::segments, :2]
         arc = np.r_[0, np.cumsum(np.linalg.norm(np.diff(meridian, axis=0), axis=1))]
-        uv = np.c_[phi, arc[indices // 160] / arc[-1]]
+        uv = np.c_[phi, arc[indices // segments] / arc[-1]]
         for poly in mesh.polygons:
             sl = slice(poly.loop_start, poly.loop_start + poly.loop_total)
             face = uv[sl, 0]
@@ -114,7 +113,7 @@ def apply():
             for m in mesh.materials
             if m and m.node_tree
         ):
-            uv_chart(mesh, style)
+            uv_chart(mesh, style, obj.get("rb17RevolutionSegments"))
     # Images are embedded in the asset. A fresh checkout has no dependency on
     # any of the temporary names originally used to manufacture the image tiles.
     for img in bpy.data.images:

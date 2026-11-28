@@ -799,6 +799,51 @@
         4570
       ]
     ],
+    "rear-wing-near-endplate": [
+      "rbat_rear_lq",
+      [
+        4400,
+        2600,
+        5430,
+        4960
+      ]
+    ],
+    "rear-wing-far-endplate": [
+      "rbat_rear_lq",
+      [
+        9900,
+        2550,
+        11075,
+        4840
+      ]
+    ],
+    "rear-wing-flank-transition": [
+      "rbat_side",
+      [
+        11750,
+        3120,
+        13020,
+        5140
+      ]
+    ],
+    "rear-wing-socket-plan": [
+      "rbat_plan",
+      [
+        12550,
+        5580,
+        13820,
+        6850
+      ]
+    ],
+    "rear-haunch-leading-transition": [
+      "rbat_rear_lq",
+      [
+        2950,
+        2250,
+        4250,
+        3510
+      ]
+    ],
     "underwash-wall-profile": [
       "rbat_side",
       [

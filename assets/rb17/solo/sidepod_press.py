@@ -805,6 +805,21 @@ def _draft_section(s):
         first,
         lower,
     ]
+    # Ahead of the rear wheel the shoulder turns directly into the drafted
+    # side. The tunnel return stays on its own bearing. Distribute the wall
+    # along the draw rather than stacking a second roll against the first.
+    if s > 0.61:
+        weight = _ease(0.61, 0.84, s)
+        chord = outer - top
+        lead = top + min(0.005, chord.length * 0.045) * tangent
+        # Aft rake shortens the undercut's visible reach in the low quarter.
+        # The rake dies at the fixed outer arch of the extractor mouth.
+        aft = Vector((0.040 * _ease(0.63, 0.83, s), -0.019, 0))
+        wall = [top, lead]
+        for u in (0.025, 0.13, 0.34, 0.60, 0.84):
+            wall.append(lead + u * (outer - lead) + 4 * u * (1 - u) * aft)
+        wall[6:] = _turn(wall[6], outer, lip, 0.027)
+        cage[:9] = [old.lerp(new, weight) for old, new in zip(cage, wall)]
     # Ahead of the recess the same clamshell cross section meets the two
     # physical bearings. The transition terminates with zero slope and curvature.
     if s < 0.41:

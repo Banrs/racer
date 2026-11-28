@@ -113,6 +113,7 @@ def add_die(
     facing=1,
     radius=0.0008,
     gauge=0.005,
+    planar_exit=False,
 ):
     centre = np.mean(xy, axis=0)
     chord = np.roll(xy, -1, axis=0) - np.roll(xy, 1, axis=0)
@@ -136,6 +137,14 @@ def add_die(
         )
         bottom.append(inner.z - 0.005 if inner is not None else height - facing * gauge)
     z = np.asarray(z)
+    bottom = np.asarray(bottom)
+    if planar_exit:
+        # The scoop folds back under each outer tip. A cap interpolated as an
+        # n-gon across its steep inside-face samples can cut detached slivers.
+        # Keep the shaped nose and finish the bore past those samples.
+        design = np.column_stack((xy, np.ones(len(xy))))
+        plane = design @ np.linalg.lstsq(design, bottom, rcond=None)[0]
+        bottom = plane + np.min(bottom - plane) - 0.00025
     # The 0.8 mm tool nose forms the return. On a closed panel the
     # cutting channel continues past the inside face of the laminate.
     rings = [
@@ -143,7 +152,7 @@ def add_die(
         (z - facing * 0.075 * radius, 0.94 * radius),
         (z - facing * 0.40 * radius, 0.375 * radius),
         (z - facing * 1.06 * radius, 0.0),
-        (np.asarray(bottom), 0.0),
+        (bottom, 0.0),
     ]
     if facing < 0:
         # Planar tool ends clear the complete curved underside. A nonplanar
@@ -233,7 +242,9 @@ def install(body, scoop, deck):
         stock = BVHTree.FromObject(obj, graph)
         vertices, faces, slots = [], [], []
         for hand in (-1, 1):
-            for spec in specs:
+            for index, spec in enumerate(specs):
+                # The first scoop pierces the upper skin above a separate
+                # plenum floor. Its shorter exit preserves that floor.
                 add_die(
                     vertices,
                     faces,
@@ -242,6 +253,7 @@ def install(body, scoop, deck):
                     stock,
                     obj != body,
                     2,
+                    planar_exit=obj == scoop and index > 0,
                 )
             if obj == body:
                 mouth = data["sidepodUnderside"]
@@ -287,6 +299,9 @@ def install(body, scoop, deck):
         cutter = bpy.data.objects.new(mesh.name, mesh)
         cutter.use_fake_user = True
         tools.objects.link(cutter)
+        if obj == scoop:
+            stock_planes = obj.modifiers.new("Planar stock at scoop cuts", "TRIANGULATE")
+            stock_planes.keep_custom_normals = True
         trim = obj.modifiers.new("Pierce formed laminate", "BOOLEAN")
         trim.operation, trim.solver, trim.material_mode = (
             "DIFFERENCE",
@@ -301,3 +316,15 @@ def install(body, scoop, deck):
             trim.use_hole_tolerant = True
         trim.object = cutter
         obj.modifiers.new("Open ends of returns", "NODES").node_group = opens
+        if obj != deck:
+            # Resolve Boolean n-gons here so each exporter uses the same
+            # tessellation at the narrow lip and the open panel joints.
+            cut_planes = obj.modifiers.new("Triangulate formed intersections", "TRIANGULATE")
+            cut_planes.min_vertices = 5
+            cut_planes.keep_custom_normals = True
+        if obj == body:
+            # Collapse connected micron-scale slivers left by the open-skin
+            # cut. This tolerance is far below the narrowest panel gap.
+            cut_points = obj.modifiers.new("Join coincident cut points", "WELD")
+            cut_points.mode = "CONNECTED"
+            cut_points.merge_threshold = 0.000003

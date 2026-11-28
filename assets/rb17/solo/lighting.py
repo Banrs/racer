@@ -122,7 +122,7 @@ def install_aperture(body, outer, inner, mould):
     selected = set()
     for a, b in zip(side_a, side_b):
         width = np.linalg.norm((a - b)[:2])
-        margin = min(0.011, 0.35 * width + 0.0025)
+        margin = min(0.014, 0.35 * width + 0.0025)
         for offset in np.linspace(-margin, width + margin, 17):
             p = a + (b - a) * (offset / width)
             selected.add(top(p[:2], p[2])[2])

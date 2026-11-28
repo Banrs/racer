@@ -12,7 +12,8 @@
       "samples": 8,
       "rmsMM": 4.52,
       "maxAbsMM": 6.96,
-      "observation": "projected separation of two edges"
+      "observation": "projected separation of two edges",
+      "measuredOn": "146c1e7a2e7def41866d6465504b6a4a8dea2362"
     },
     {
       "feature": "Front outer fender shelf, image left",
@@ -20,7 +21,8 @@
       "samples": 20,
       "rmsMM": 5.69,
       "maxAbsMM": 11.46,
-      "observation": "image-normal outline"
+      "observation": "image-normal outline",
+      "measuredOn": "146c1e7a2e7def41866d6465504b6a4a8dea2362"
     },
     {
       "feature": "Front outer fender shelf, image right",
@@ -28,7 +30,8 @@
       "samples": 20,
       "rmsMM": 6.14,
       "maxAbsMM": 11.93,
-      "observation": "image-normal outline"
+      "observation": "image-normal outline",
+      "measuredOn": "146c1e7a2e7def41866d6465504b6a4a8dea2362"
     },
     {
       "feature": "Raised front cap",
@@ -36,7 +39,8 @@
       "samples": 27,
       "rmsMM": 7.98,
       "maxAbsMM": 8.9,
-      "observation": "image-normal outline"
+      "observation": "image-normal outline",
+      "measuredOn": "146c1e7a2e7def41866d6465504b6a4a8dea2362"
     },
     {
       "feature": "Sidepod outlet, four radiused corners",
@@ -44,7 +48,8 @@
       "samples": 4,
       "rmsMM": 6.21,
       "maxAbsMM": 8.53,
-      "observation": "nearest normal at corresponding trim corner"
+      "observation": "nearest normal at corresponding trim corner",
+      "measuredOn": "146c1e7a2e7def41866d6465504b6a4a8dea2362"
     },
     {
       "feature": "Sidepod outlet, four radiused corners",
@@ -52,7 +57,8 @@
       "samples": 4,
       "rmsMM": 4.33,
       "maxAbsMM": 5.54,
-      "observation": "nearest normal at corresponding trim corner"
+      "observation": "nearest normal at corresponding trim corner",
+      "measuredOn": "146c1e7a2e7def41866d6465504b6a4a8dea2362"
     },
     {
       "feature": "Rear haunch crest",
@@ -60,14 +66,16 @@
       "samples": 141,
       "rmsMM": 2.66,
       "maxAbsMM": 6.42,
-      "observation": "image-normal outline"
+      "observation": "image-normal outline",
+      "measuredOn": "146c1e7a2e7def41866d6465504b6a4a8dea2362"
     },
     {
       "feature": "Rear wheel opening",
       "camera": "rbat_side",
       "rmsMM": 4.53,
       "maxAbsMM": 8.71,
-      "observation": "image-normal outline"
+      "observation": "image-normal outline",
+      "measuredOn": "146c1e7a2e7def41866d6465504b6a4a8dea2362"
     },
     {
       "feature": "Rear flank between X 1.85 and 1.965 m",
@@ -75,7 +83,8 @@
       "samples": 32,
       "rmsMM": 8.93,
       "maxAbsMM": 14.36,
-      "observation": "matched run, physical left flank"
+      "observation": "matched run, physical left flank",
+      "measuredOn": "146c1e7a2e7def41866d6465504b6a4a8dea2362"
     },
     {
       "feature": "Rear flank between X 1.85 and 1.965 m",
@@ -83,20 +92,23 @@
       "samples": 7,
       "rmsMM": 9.74,
       "maxAbsMM": 10.54,
-      "observation": "matched run, physical left flank"
+      "observation": "matched run, physical left flank",
+      "measuredOn": "146c1e7a2e7def41866d6465504b6a4a8dea2362"
     },
     {
       "feature": "Far haunch, incl. X 1.704 m",
       "camera": "rbat_rear_q",
       "samples": 93,
       "maxAbsMM": 12.05,
-      "observation": "true background silhouette"
+      "observation": "true background silhouette",
+      "measuredOn": "146c1e7a2e7def41866d6465504b6a4a8dea2362"
     },
     {
       "feature": "Aft shoulder at rear wing overlap",
       "camera": "tg03_front34",
       "maxAbsMM": 25.27,
-      "observation": "wing element immediately behind painted edge; boundary ownership uncertain"
+      "observation": "wing element immediately behind painted edge; boundary ownership uncertain",
+      "measuredOn": "146c1e7a2e7def41866d6465504b6a4a8dea2362"
     },
     {
       "feature": "Diffuser outer turn, image left",
@@ -364,5 +376,285 @@
         0.36
       ]
     }
+  },
+  "previousBodyMeasurementRevision": "146c1e7a2e7def41866d6465504b6a4a8dea2362",
+  "rearWing": {
+    "units": "mm at nominal vehicle scale",
+    "method": "Identified edge sampled in the original studio image, compared to the projected evaluated mesh at the corresponding native image rows. Signed image offsets are measured normal to the edge and converted at model depth.",
+    "contours": [
+      {
+        "camera": "rbat_rear_lq",
+        "boundary": "Near forward edge",
+        "samples": 18,
+        "rmsMM": 2.29,
+        "maxAbsMM": 4.21
+      },
+      {
+        "camera": "rbat_rear_lq",
+        "boundary": "Near aft edge",
+        "samples": 18,
+        "rmsMM": 1.59,
+        "maxAbsMM": 3.3
+      },
+      {
+        "camera": "rbat_rear_lq",
+        "boundary": "Far outer edge",
+        "samples": 19,
+        "rmsMM": 6.71,
+        "maxAbsMM": 11.85
+      },
+      {
+        "camera": "rbat_side",
+        "boundary": "Side trailing edge",
+        "samples": 21,
+        "rmsMM": 8.65,
+        "maxAbsMM": 14.18
+      },
+      {
+        "camera": "rbat_rear_uq",
+        "boundary": "Far edge in raised rear view",
+        "samples": 13,
+        "rmsMM": 12.44,
+        "maxAbsMM": 14.06
+      },
+      {
+        "camera": "rbat_rear",
+        "boundary": "Direct rear outer edge",
+        "samples": 16,
+        "rmsMM": 10.52,
+        "maxAbsMM": 14.29
+      }
+    ],
+    "lowerOptic": {
+      "sourceViews": [
+        "rbat_rear_lq",
+        "rbat_rear_uq",
+        "rbat_rear"
+      ],
+      "sourceInnerMetres": [
+        2.28324,
+        0.69918,
+        0.34964
+      ],
+      "sourceOuterMetres": [
+        2.32011,
+        0.97777,
+        0.40263
+      ],
+      "sourceOuterCollarMetres": [
+        2.32286,
+        0.98634,
+        0.40583
+      ],
+      "sourceVisibleLengthMM": 286,
+      "sourceEndpointImageFitMM": [
+        1.4,
+        6.3
+      ],
+      "assembly": "The LED is inside the transmissive red polycarbonate cover. The unlit outer collar seats against the folded wing. The top surface of the wing is bare carbon.",
+      "sameRowClearance": {
+        "camera": "rbat_rear_lq",
+        "nativeRow": 3780,
+        "visibleRedEndNativeColumn": {
+          "photograph": 10730,
+          "model": 10738
+        },
+        "fenceEdgeNativeColumn": {
+          "photograph": 10816,
+          "model": 10835
+        },
+        "photographPixels": 86,
+        "modelPixels": 97,
+        "differenceAtModelDepthMM": 3.5,
+        "contact": "Both closed end housings meet their cover, emitter, lower beam and the fixed endplate on the evaluated meshes."
+      }
+    }
+  },
+  "wheelSampling": {
+    "reductionAssembledTriangles": 43904,
+    "maximumSampledDeviationsMM": {
+      "liner": 0.64,
+      "tyre": 0.163,
+      "wheelBarrel": 0.135
+    },
+    "comparison": "Bidirectional surface samples on twelve installed wheel components at their original transforms, against 146c1e7."
+  },
+  "exportTopology": {
+    "assetSHA256": "f3c9946c6049d8b0d39ed87891c73b6a47e5af12269116cc1af713f81a63c1c0",
+    "method": "Each GLB mesh definition inspected with identically positioned vertices joined for the edge audit. Inter-part assembly overlaps are separate from within-mesh edge incidence.",
+    "meshDefinitions": 179,
+    "instances": 199,
+    "looseVertices": 0,
+    "looseEdges": 0,
+    "degenerateTriangles": 0,
+    "inconsistentWindingEdges": 0,
+    "primaryCoachwork": {
+      "triangles": 244992,
+      "connectedShells": 1,
+      "duplicateTriangles": 6,
+      "edgesWithOverTwoIncidentFaces": 169,
+      "boundaryEdges": 6619
+    },
+    "scoop": {
+      "triangles": 39712,
+      "connectedShells": 1,
+      "boundaryEdges": 94,
+      "boundaryLoops": 2,
+      "duplicateTriangles": 0,
+      "edgesWithOverTwoIncidentFaces": 0
+    }
+  },
+  "rearFenderCurrent": {
+    "sourceViews": [
+      "rbat_plan",
+      "rbat_rear_lq",
+      "rbat_side"
+    ],
+    "sourceModelWheelbaseMetres": 3.185,
+    "planComparisonColumns": [
+      "stationXMetres",
+      "signedProjectedOffsetMM"
+    ],
+    "planComparison": [
+      [
+        0.8,
+        -7.0
+      ],
+      [
+        0.83,
+        -2.1
+      ],
+      [
+        0.9,
+        -2.1
+      ],
+      [
+        1.0,
+        -1.2
+      ],
+      [
+        1.07,
+        -1.6
+      ],
+      [
+        1.12,
+        -0.8
+      ],
+      [
+        1.18,
+        -2.1
+      ],
+      [
+        1.24,
+        -2.9
+      ],
+      [
+        1.31,
+        -0.4
+      ],
+      [
+        1.39,
+        -0.4
+      ]
+    ],
+    "lowRearComparisonColumns": [
+      "nativeRow",
+      "referenceColumn",
+      "modelColumn",
+      "signedProjectedOffsetMM"
+    ],
+    "lowRearComparison": [
+      [
+        3050,
+        3485,
+        3351,
+        -44.9
+      ],
+      [
+        3100,
+        3460,
+        3326,
+        -45.1
+      ],
+      [
+        3125,
+        3454,
+        3358,
+        -32.7
+      ],
+      [
+        3150,
+        3455,
+        3392,
+        -21.0
+      ],
+      [
+        3170,
+        3471,
+        3410,
+        -20.3
+      ],
+      [
+        3190,
+        3483,
+        3425,
+        -19.3
+      ],
+      [
+        3220,
+        3491,
+        3445,
+        -15.2
+      ],
+      [
+        3250,
+        3504,
+        3463,
+        -13.6
+      ],
+      [
+        3300,
+        3513,
+        3487,
+        -8.6
+      ],
+      [
+        3350,
+        3524,
+        3510,
+        -4.6
+      ],
+      [
+        3400,
+        3529,
+        3527,
+        -0.7
+      ],
+      [
+        3450,
+        3539,
+        3544,
+        1.6
+      ],
+      [
+        3500,
+        3549,
+        3556,
+        2.3
+      ],
+      [
+        3550,
+        3553,
+        3566,
+        4.3
+      ],
+      [
+        3600,
+        3563,
+        3576,
+        4.3
+      ]
+    ],
+    "measurementNote": "Overhead samples measure the outboard painted envelope. The low rear samples track the forward visible shoulder in another projection. These are image-plane readings at model depth, with different surface points appearing at tangency in each view. The upper corner of the low rear view remains wider in projection. The circular wheel opening is independently constrained by the side photograph."
   }
 }

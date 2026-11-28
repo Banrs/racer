@@ -51,6 +51,79 @@ def leading_hem(section, station, bearing):
         section[j, 1] += seat * (foot[1] - inset - section[j, 1])
 
 
+def leading_flank(row, breadth, roll, shoulder_z):
+    """Meridian from the slot to the rolled opening through one formed shoulder."""
+    start, foot = row[6], row[20]
+    radial = start - foot
+    radial[1] = 0
+    height = radial[2]
+    radial /= np.linalg.norm(radial)
+    # Locate the shoulder by elevation within the oblique transverse frame.
+    fraction = np.clip((start[2] - shoulder_z) / max(0.001, height), 0.06, 0.89)
+    edge = start + fraction * (foot - start)
+    edge[1] = max(breadth, start[1] + 0.002, foot[1] + roll)
+    down = -radial
+    out = np.array([0.0, 1.0, 0.0])
+    # The section below the shoulder has a single draw angle, turning around
+    # the existing arch hem where the wheel cuts through the side face.
+    centre = foot + roll * radial
+    delta = edge - centre
+
+    def hem(f):
+        return centre + roll * (np.cos(f) * out + np.sin(f) * radial)
+
+    # The outer tangent on the forward side of the hem meets the flat wall.
+    angle = np.arctan2(np.dot(delta, radial), delta[1]) - np.arccos(
+        np.clip(roll / np.linalg.norm(delta), -1, 1)
+    )
+    end = hem(angle)
+    lower = end - edge
+    upper = edge - start
+    # A gently convex crown before the shoulder, with its end tangent still
+    # pointing outwards. A short tool radius joins it to the lower draw.
+    top_mid = start + 0.63 * upper
+    top_mid += 0.17 * np.dot(upper, down) * radial
+    u = np.array([0.13, 0.36, 0.61, 0.85, 0.975])[:, None]
+    top = (1 - u)**2 * start + 2 * u * (1 - u) * top_mid + u**2 * edge
+    bottom = edge + np.array([0.035, 0.20, 0.46, 0.72, 1.0])[:, None] * lower
+    brim = [hem(angle + f * (-np.pi / 2 - angle)) for f in (0.3, 0.72)]
+    shoulder = np.vstack((top, edge, bottom, brim))
+
+    # At the wheel the circular opening cuts the shoulder off. Fair the
+    # transverse sections at common elevations: blending course numbers
+    # would turn the horizontal break up the oblique side of the arch.
+    weight = ease((shoulder_z - foot[2] - 0.018) / 0.20)
+    if weight >= 1:
+        return shoulder
+    phi = 0.0
+    lip_drop = max(0.0, (row[4, 2] - row[5, 2]) / max(0.001, row[5, 1] - row[4, 1]))
+    for _ in range(4):
+        seat = hem(phi)
+        maximum = max(breadth, start[1], seat[1])
+        control_y = maximum + np.sqrt((maximum - start[1]) * (maximum - seat[1]))
+        depth = np.dot(start - seat, radial)
+        drop = min(0.5 * depth, lip_drop * (control_y - start[1]))
+        phi = np.arctan2(seat[1] - control_y, depth - drop)
+    control = start - drop * radial
+    control[1] = control_y
+    def fair(u):
+        return (1 - u)**2 * start + 2 * u * (1 - u) * control + u**2 * seat
+
+    upper = fair(np.linspace(0, 1, 97)[:, None])
+    hem_points = [hem(phi + f * (-np.pi / 2 - phi)) for f in (0.2, 0.65)]
+    normal = np.vstack((fair(np.linspace(0, 1, 12)[1:, None]), hem_points))
+    # Sample both meridians where their actual faces cross the same level.
+    reference = np.vstack((upper, hem_points, foot))[::-1]
+    creased = np.vstack((start, shoulder, foot))[::-1]
+    levels = weight * shoulder[:, 2] + (1 - weight) * normal[:, 2]
+    result = np.empty_like(shoulder)
+    for j in range(3):
+        smooth = np.interp(levels, reference[:, 2], reference[:, j])
+        sharp = np.interp(levels, creased[:, 2], creased[:, j])
+        result[:, j] = smooth + weight * (sharp - smooth)
+    return result
+
+
 def partition_jamb(row, y, spacing):
     """Place the slot courses on the same smooth jamb section as the rear arch."""
     top = row[: np.argmax(row[:21, 1]) + 1]
@@ -220,6 +293,15 @@ def form(bm, hand):
             a += before_slot * (jamb - a)
             if t > press.AFT:
                 leading_hem(a, t, drawings["forwardWheelOpeningBearing"])
+        if press.AFT < t < 1.52:
+            # Both trim rails stay on their own seats as the sidepod wall
+            # develops into the leading quadrant of the circular wheel arch.
+            reach = ease((t - press.AFT) / 0.092)
+            shoulder_z = press.seat_section(press.AFT)[1] + 0.026 * (t - press.AFT)
+            reach *= ease((1.52 - t) / 0.14)
+            if reach:
+                flank = leading_flank(a, die.rear_breadth(t), axle.roll, shoulder_z)
+                a[7:20] += reach * (flank - a[7:20])
         rows.append((base + retained * (a - base)) * [1, hand, 1])
     n, m = len(rows), len(chart.v)
     cells = {}

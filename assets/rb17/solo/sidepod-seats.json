@@ -484,19 +484,19 @@
         -0.955135257
       ],
       [
-        0.94048678,
+        0.94008678,
         -0.946282139
       ],
       [
-        0.994963636,
+        0.992163636,
         -1.108257998
       ],
       [
-        1.004815462,
+        1.002215462,
         -1.132716453
       ],
       [
-        1.011116583,
+        1.009016583,
         -1.170821413
       ]
     ],
@@ -630,7 +630,8 @@
     "heightMetres": 0.610895,
     "slope": 0.047654,
     "heightSecondDerivativePerM": -0.088044,
-    "fullSectionAtXMetres": 0.74
+    "fullSectionAtXMetres": 0.74,
+    "breadthSource": "Overhead 005 fixes maximum half-breadth. Side 004 and rear quarter 006 show the change of section at the lower rollover."
   },
   "shoulderFrameSpans": [
     5,

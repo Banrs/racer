@@ -6,6 +6,7 @@ from pathlib import Path
 import bpy
 import bmesh
 import numpy as np
+from scipy.integrate import cumulative_trapezoid
 from scipy.interpolate import PchipInterpolator
 
 DATA = json.loads(Path(__file__).with_name("wheel-openings.json").read_text())
@@ -117,6 +118,19 @@ def laminate_faces(count, width):
     return faces
 
 
+def liner_angles(spec, seat, radius):
+    original = np.linspace(*spec["linerAngleRangeDeg"], spec["linerAngularStations"])
+    guard = 3
+    arc = np.linspace(original[guard - 1], original[-guard], 2049)
+    # Keep the folded end caps and concentrate the other stations where the
+    # circular casing or its outer seating rail bends most sharply.
+    circular = radius * np.deg2rad(1) ** 2
+    density = (np.hypot(circular, seat(arc, 2)) / circular) ** 0.4
+    distance = cumulative_trapezoid(density, arc, initial=0)
+    inner = np.linspace(0, distance[-1], 41 - 2 * guard + 2)[1:-1]
+    return np.r_[original[:guard], np.interp(inner, distance, arc), original[-guard:]]
+
+
 def liners(objects):
     for obj in objects:
         front = "formed carbon front wheel tub" in obj.name
@@ -136,16 +150,16 @@ def liners(objects):
         normal /= np.linalg.norm(normal, axis=1)[:, None]
         back = section + gauge * normal
         contour = np.vstack((section, back[::-1]))
-        angles = np.linspace(*spec["linerAngleRangeDeg"], spec["linerAngularStations"])
+        fit = np.array(spec["linerOuterSeatAngleAndBreadthM"])
+        seat = PchipInterpolator(*fit.T)
+        angles = liner_angles(spec, seat, section[:, 1].max())
         a = np.radians(angles)[:, None]
         rr = contour[None, :, 1]
-        fit = np.array(spec["linerOuterSeatAngleAndBreadthM"])
-        seat = PchipInterpolator(fit[:, 0], fit[:, 1])(angles)
         # The mouth follows the installed backing of the wheel-side lip. The
         # centre and radius of the spun tub stay fixed through the entire arc.
         share = ease((contour[:, 0] - 0.84) / (section[-1, 0] - 0.84))
         yy = sign * (
-            contour[None, :, 0] + (seat - section[-1, 0])[:, None] * share[None, :]
+            contour[None, :, 0] + (seat(angles) - section[-1, 0])[:, None] * share[None, :]
         )
         points = np.stack(
             (tool.centre[0] + rr * np.cos(a), yy, tool.centre[1] + rr * np.sin(a)),
@@ -159,10 +173,42 @@ def liners(objects):
         )
 
 
-def revolve(obj, spec):
-    segments = spec["segments"]
+def wheel_angles(spec, profile, pose, segments):
+    uniform = np.arange(segments) * 2 * np.pi / segments
+    if spec["roadHeightM"] is None:
+        return uniform
+    count = spec["segments"]
+    original = np.arange(count) * 2 * np.pi / count
+    x, y, z, centre = pose[2]
+    height = (
+        profile[:, 0, None] * (x * np.cos(original) + z * np.sin(original))
+        + profile[:, 1, None] * y
+        + centre - spec["roadHeightM"]
+    )
+    contact = np.flatnonzero(height.min(axis=0) < spec["contactBlendMM"] * 0.001)
+    if not len(contact):
+        return uniform
+    retained = original[max(0, contact[0] - 2) : contact[-1] + 3]
+    if len(retained) >= segments:
+        return original
+    # Keep the settled ground-contact vertices and their two neighbours. The
+    # rest of the belt has two nearly uniform arcs meeting at the UV meridian.
+    start, end = retained[[0, -1]]
+    free = segments - len(retained) + 1
+    before = round(free * start / (2 * np.pi - end + start))
+    before = int(np.clip(before, int(start > 0), free - 1))
+    return np.r_[
+        np.linspace(0, start, before + 1)[:-1],
+        retained,
+        np.linspace(end, 2 * np.pi, free - before + 1)[1:-1],
+    ]
+
+
+def revolve(obj, spec, segments):
     p = np.array(spec["radiusAndAxialMetres"])
-    phi = np.arange(segments) * 2 * np.pi / segments
+    transform = np.asarray(obj.matrix_world)
+    phi = wheel_angles(spec, p, transform, segments)
+    segments = len(phi)
     vertices = np.stack(
         (
             p[:, 0, None] * np.cos(phi),
@@ -173,7 +219,6 @@ def revolve(obj, spec):
     ).reshape(-1, 3)
     road = spec["roadHeightM"]
     if road is not None:
-        transform = np.asarray(obj.matrix_world)
         h = vertices @ transform[2, :3] + transform[2, 3] - road
         blend = spec["contactBlendMM"] * 0.001
         t = np.clip(h / blend, 0.0, 1.0)
@@ -189,9 +234,10 @@ def revolve(obj, spec):
         ),
         axis=-1,
     ).reshape(-1, 4)
-    return quad_mesh(
+    mesh = quad_mesh(
         obj.data.name + " · revolved", vertices, faces.tolist(), [obj.data.materials[0]]
     )
+    return mesh, segments
 
 
 def wheels():
@@ -199,11 +245,8 @@ def wheels():
     objects = list(bpy.context.scene.objects)
     for key, spec in forms.items():
         axle = "Front" if key.startswith("front") else "Rear"
-        prefix = (
-            "Michelin competition slick"
-            if key.endswith("Tyre")
-            else "Wheel barrel and polished bead"
-        )
+        tyre = key.endswith("Tyre")
+        prefix = "Michelin competition slick" if tyre else "Wheel barrel and polished bead"
         pair = sorted(
             (o for o in objects if o.name.startswith(prefix) and axle in o.name),
             key=lambda o: o.name,
@@ -211,9 +254,9 @@ def wheels():
         if len(pair) != 2 or pair[0].data != pair[1].data:
             raise ValueError(f"Expected two installed instances of {key}")
         old = pair[0].data
-        mesh = revolve(pair[0], spec)
+        mesh, segments = revolve(pair[0], spec, 112 if tyre else 96)
         for obj in pair:
             obj.data = mesh
-            obj["rb17RevolutionSegments"] = spec["segments"]
+            obj["rb17RevolutionSegments"] = segments
         if not old.users:
             bpy.data.meshes.remove(old)

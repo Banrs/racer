@@ -20,7 +20,6 @@ if [ "${1:-}" = uninstall ]; then
 fi
 
 NODE="$(command -v node)" || { echo "Node.js not found: install Node 22 or later (brew install node)."; exit 1; }
-[ -d "$REPO/node_modules/ws" ] || { echo "Run npm ci in $REPO first."; exit 1; }
 mkdir -p "$LOGS" "$(dirname "$PLIST")"
 cat > "$PLIST" <<EOF
 <?xml version="1.0" encoding="UTF-8"?>
@@ -29,7 +28,7 @@ cat > "$PLIST" <<EOF
   <key>Label</key><string>$LABEL</string>
   <key>ProgramArguments</key><array>
     <string>/usr/bin/caffeinate</string><string>-i</string>
-    <string>$NODE</string><string>$REPO/server/server.mjs</string><string>--tailscale</string>
+    <string>$NODE</string><string>$REPO/server/main.mjs</string><string>--tailscale</string>
   </array>
   <key>WorkingDirectory</key><string>$REPO</string>
   <key>RunAtLoad</key><true/>

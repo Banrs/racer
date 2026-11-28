@@ -11,7 +11,7 @@
 // Messages (JSON unless noted; see src/net/protocol.js):
 //   in   hello { protocol, name, car, bot (a bot driver) } · ping { t } · profile { name, car } · settings { settings } · start (who controls)
 //        loaded { race } · away { away } (tab hidden / shown) · skip (host: skip the formation lap) · CAR (binary)
-//   out  welcome { id } · pong { t, ts } · lobby { players [{ ..., bot, control }], host (player id, 0: none playing), server (host machine), settings, state }
+//   out  welcome { id } · pong { t, ts } · lobby { players [{ ..., bot, control }], host (player id, 0: none playing), server (host machine), join (addresses others connect to), settings, state }
 //        · race { config } · go
 //        handover { slot, to: 'you' | 'host', t, rec } · events { events } · timing · end · error { text } · SNAPSHOT (binary)
 import { CIRCUITS, circuitById } from '../src/world/circuits/index.js';
@@ -87,7 +87,7 @@ class Room {
     const i = this.players.indexOf(p);
     if (i < 0) return;
     this.players.splice(i, 1);
-    this.log(`${p.name} left`);
+    if (p.greeted) this.log(`${p.name} left`);
     const car = this._carOf(p);
     if (car?.remote) this.race.takeOver(car);
     if (!this.players.length) this._end();
@@ -144,7 +144,7 @@ class Room {
   _broadcast(msg) { const b = encodeJSON(msg); for (const p of this.players) if (p.greeted) p.socket.send(b); }
   _lobby() {
     this._broadcast({
-      type: 'lobby', state: this.state, settings: this.settings, host: this.host?.id ?? 0, server: this.name,
+      type: 'lobby', state: this.state, settings: this.settings, host: this.host?.id ?? 0, server: this.name, join: this.joinAt || [],
       players: this.players.filter((p) => p.greeted).map((p) => ({ id: p.id, name: p.name, car: p.car, slot: p.slot, racing: p.slot >= 0, bot: !!p.bot, control: this._controls(p) })),
     });
   }

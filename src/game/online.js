@@ -10,7 +10,7 @@
 import { NetClient } from '../net/client.js';
 import { assistsOf } from '../ui/ui.js';
 
-const LOBBY_KEYS = ['circuit', 'gridSize', 'weather', 'timeOfDay', 'field', 'setup', 'skipFormationLap', 'difficulty', 'grid', 'contact'];
+const LOBBY_KEYS = ['circuit', 'gridSize', 'weather', 'timeOfDay', 'field', 'setup', 'startF1', 'startLM', 'difficulty', 'grid', 'contact'];
 
 // The server's WebSocket next to the page (same host and port), or one given as host[:port].
 function serverUrl(address) {
@@ -37,7 +37,7 @@ function createOnline(hooks) {
     const st = ui.settings;
     hooks.startRace({
       car: config.humans[0].car || st.car, playerSlot: me.slot, difficulty: s.difficulty, setup: s.setup, field: s.field,
-      skipFormationLap: s.skipFormationLap, weather: s.weather, timeOfDay: s.timeOfDay,
+      startF1: s.startF1, startLM: s.startLM, weather: s.weather, timeOfDay: s.timeOfDay,
       assists: assistsOf(st),
       net: { role: 'client', seed: config.seed, humans: config.humans, heroSlot: config.humans[0].slot, ghostHumans: s.contact !== 'full', cars: config.cars ?? 20 },
     });

@@ -33,14 +33,15 @@ const SETTINGS = {
   field: ['same', ['same', 'mixed']],
   setup: ['circuit', ['circuit', 'standard', 'qualifying']],
   contact: ['ghost', ['ghost', 'full']],
-  skipFormationLap: [true, [true, false]],
+  startF1: ['standing', ['standing', 'formation', 'rolling']],     // the start of a field with a Formula 1 car in it
+  startLM: ['rolling', ['rolling', 'standing', 'formation']],      // the start of a field of Le Mans cars
   difficulty: [0.62, [0, 1]],
   grid: [16, [1, CARS]],
   gridSize: [CARS, [0, CARS]],    // the field: the drivers, and AI rivals up to this many cars (0: the drivers only)
 };
 const DEFAULTS = Object.fromEntries(Object.entries(SETTINGS).map(([k, [d]]) => [k, d]));
 // the race options a client reports that the server races with (the rest are the server's own)
-const RACE_KEYS = ['laps', 'setup', 'grip', 'models', 'skipFormationLap', 'difficulty'];
+const RACE_KEYS = ['laps', 'setup', 'grip', 'models', 'start', 'difficulty'];
 
 function cleanSettings(cur, s) {
   const out = { ...cur };

@@ -337,7 +337,7 @@ function startRace(o) {
   const timeOfDay = o.timeOfDay || ui.settings.timeOfDay;
   g.start({ car: o.car || ui.settings.car, playerSlot: o.playerSlot, cars: o.cars, difficulty: o.difficulty, assists: o.assists,
     setup: o.setup ?? ui.settings.setup, field: o.field ?? ui.settings.field,
-    skipFormationLap: o.skipFormationLap ?? ui.settings.skipFormationLap, laps: o.hotlap ? 1 : def.laps, hotlap: o.hotlap,
+    start: o.start, startF1: o.startF1 ?? ui.settings.startF1, startLM: o.startLM ?? ui.settings.startLM, laps: o.hotlap ? 1 : def.laps, hotlap: o.hotlap,
     weather, grip: WEATHER_GRIP[weather] ?? 1, timeOfDay, ...o.net });
   ui.online = !!o.net;
   applyWeather(weather);

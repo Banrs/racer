@@ -101,7 +101,9 @@ const SETTINGS_SCHEMA = {
   circuit: { label: 'Circuit', def: DEFAULT_CIRCUIT, options: CIRCUITS.map((c) => [c.id, c.shortName]), hint: '' },
   car: { label: 'Car', def: MENU_CARS[0].id, options: MENU_CARS.map((c) => [c.id, c.name]), hint: 'Choose a Formula 1 car, Le Mans car or the Alpenglow Prototype.' },
   field: { label: 'Rivals', def: 'same', options: [['same', 'My class'], ['mixed', 'Mixed (F1 + Le Mans)']], hint: 'My class: rivals in the same kind of car as yours. Mixed: Formula 1 and Le Mans cars together, F1 at the front.' },
-  skipFormationLap: { label: 'Start', def: true, options: [[true, 'Standing start'], [false, 'Formation lap']], hint: 'Standing start: the race begins on the grid. Formation lap: follow the field around a lap first.' },
+  // the start, kept per kind of field: a grid with a Formula 1 car in it (startF1), or Le Mans cars only (startLM)
+  startF1: { label: 'Start', def: 'standing', options: [['standing', 'Standing start'], ['formation', 'Formation lap'], ['rolling', 'Rolling start']], hint: 'Standing start: the race begins on the grid. Formation lap: follow the field around a lap first, then the grid. Rolling start: a run-up to the line at pace.' },
+  startLM: { label: 'Start', def: 'rolling', options: [['rolling', 'Rolling start'], ['standing', 'Standing start'], ['formation', 'Formation lap']], hint: 'Rolling start: a run-up to the line at pace. Standing start: the race begins on the grid. Formation lap: a whole lap behind the pace first, then the rolling start.' },
   setup: { label: 'Tyres', def: 'circuit', options: [['circuit', 'Circuit default'], ['standard', 'Race slick'], ['qualifying', 'Quali slick']], hint: 'Le Mans cars and the prototype. Quali slick: more grip, a sharper limit. Spa defaults to the quali slick.' },
   gridSize: { label: 'Grid size', def: 20, options: [[0, 'Drivers only'], [4, '4 cars'], [8, '8 cars'], [12, '12 cars'], [16, '16 cars'], [20, '20 cars']], hint: 'Drivers only: no AI rivals (alone on track in single player). Otherwise AI rivals fill the grid up to this many cars.' },
   difficulty: { label: 'AI difficulty', def: 0.62, options: [[0.45, 'Rookie'], [0.62, 'Pro'], [0.78, 'Ace'], [0.92, 'Legend']], hint: 'How hard the AI rivals push.' },
@@ -185,6 +187,8 @@ function loadSettings() {
   try { saved = JSON.parse(window.localStorage.getItem(STORE_KEY) || 'null'); } catch (e) { saved = null; }
   const out = {};
   if (saved && typeof saved === 'object' && saved.circuit === 'sauvenay') saved.circuit = 'sarthe'; // circuit id before the rename
+  // (the start was one on/off setting that only Formula 1 fields followed)
+  if (saved && typeof saved === 'object' && saved.skipFormationLap === false && !('startF1' in saved)) saved.startF1 = 'formation';
   for (const k in SETTINGS_SCHEMA) out[k] = validSetting(k, saved && typeof saved === 'object' ? saved[k] : undefined);
   // settings saved before the aids preset existed adopt the default preset; a named preset always sets its four levels
   if (!saved || typeof saved !== 'object' || !('aids' in saved)) out.aids = SETTINGS_SCHEMA.aids.def;
@@ -601,6 +605,7 @@ function createUI(root, handlers) {
       const m = activeMenu();
       if (AID_KEYS.includes(k) && m && m.pages && m.page === 'aids') m.show(m.page, m.index);
       if (k === 'car' && m && m.pages && (m.page === 'single' || m.page === 'online')) m.show(m.page, m.index);
+      if (k === 'field' && m && m.pages && m.page === 'grid') m.show(m.page, m.index);      // (the Start row follows the kind of field)
     },
   };
 
@@ -645,7 +650,7 @@ function createUI(root, handlers) {
     const n = soloCars(), grid = Math.min(settings.grid, n);
     call('onStart', {
       car: settings.car, difficulty: settings.difficulty, grid, playerSlot: grid - 1, cars: n, setup: settings.setup, weather: settings.weather, timeOfDay: settings.timeOfDay,
-      field: settings.field, skipFormationLap: settings.skipFormationLap,
+      field: settings.field, startF1: settings.startF1, startLM: settings.startLM,
       assists: assistsOf(settings),
       settings: Object.assign({}, settings),
     });
@@ -665,6 +670,7 @@ function createUI(root, handlers) {
   };
   const optionText = (k) => (SETTINGS_SCHEMA[k].options.find((o) => o[0] === settings[k]) || [0, String(settings[k])])[1];
   const carOf = () => MENU_CARS.find((c) => c.id === settings.car);
+  const startKey = () => (carOf()?.class === 'f1' || settings.field === 'mixed' ? 'startF1' : 'startLM');
   const classText = () => { const c = carOf(); return !c ? '' : c.class === 'f1' ? 'Formula 1' : c.id === PROTOTYPE.id ? 'Prototype' : 'Le Mans Hypercar'; };
   // a room setting: in a lobby only the host changes it, everyone else sees it
   const canSet = () => !lobbyView.connected || (lobbyView.isHost && lobbyView.lobby?.state === 'lobby');
@@ -802,7 +808,7 @@ function createUI(root, handlers) {
     ]; } },
     conditions: { title: 'Conditions', get items() { return [roomRow('weather'), roomRow('timeOfDay'), back]; } },
     grid: { title: 'Grid', get items() {
-      return [roomRow('gridSize'), roomRow('grid'), roomRow('difficulty'), roomRow('field'), roomRow('skipFormationLap'), ...(lobbyView.connected ? [roomRow('contact')] : []), back];
+      return [roomRow('gridSize'), roomRow('grid'), roomRow('difficulty'), roomRow('field'), roomRow(startKey()), ...(lobbyView.connected ? [roomRow('contact')] : []), back];
     } },
     online: onlinePage,
     host: hostPage,
@@ -1280,7 +1286,7 @@ function createUI(root, handlers) {
         S.delta = DASH; R.deltaTxt.textContent = DASH; S.deltaCls = ''; R.delta.className = 'tm-row tm-delta';
       }
       if (s.phase === 'formation') {
-        R.formTitle.textContent = s.standingStart ? 'Formation lap' : 'Rolling start';
+        R.formTitle.textContent = s.standingStart || s.start === 'formation' ? 'Formation lap' : 'Rolling start';
         R.formHint.textContent = s.standingStart ? 'Follow the field back to the grid' : 'Hold position until the line';
         const t = s.timeToGreen, big = !s.standingStart && t <= 10.5;
         if (big !== S.formBig) { S.formBig = big; R.formC.className = big ? 'c big' : 'c'; }

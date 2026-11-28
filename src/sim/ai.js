@@ -170,9 +170,10 @@ class AIDriver {
     const fr = this._fr;
     tr.frame(s, fr);
     const latUse = clamp(Math.abs(av * car.angVel[1]) / Math.max(1, line.brakeDecel(av, s, 1)), 0, 0.95);
+    const longK = Math.sqrt(1 - latUse * latUse);
     // what I can count on under braking right now: a little under the limit, less in a tow, less while cornering
     const dfLoss = car.dirtyAir || 0;   // downforce lost in the wake (race.js wake())
-    const aMe = line.brakeDecel(av, s, 0.92 * this.brakeK, 1 - dfLoss) * Math.sqrt(1 - latUse * latUse);
+    const aMe = line.brakeDecel(av, s, 0.92 * this.brakeK, 1 - dfLoss) * longK;
     const sideGap = 0.45 + 0.005 * av + 0.35 * this.caution; // body-to-body room left to a car alongside (m)
     const keepFor = (o) => p.halfExtents[0] + o.p.halfExtents[0] + sideGap;
     const vHere = line.speedAt(s + av * 0.12, this.profile) * this.pace;
@@ -254,7 +255,7 @@ class AIDriver {
           const gap = ds - lPair - standoff - (vP < 3 ? 2.5 : 0) - back * 1.5;
           const tauP = 0.06;                                  // pedal travel
           // my braking as it will be once we have both slowed (less downforce lower down), not as it is now
-          const aF = Math.min(aMe, line.brakeDecel(av * 0.65, s, 0.92 * this.brakeK) * Math.sqrt(1 - latUse * latUse));
+          const aF = Math.min(aMe, line.brakeDecel(av * 0.65, s, 0.92 * this.brakeK) * longK);
           const k = aF - bP;
           let cap;
           if (k > 0.5) cap = gap > 0 ? vP + (-k * tauP + Math.sqrt(k * k * tauP * tauP + 2 * k * gap)) : vP + gap * 0.6;
@@ -272,7 +273,7 @@ class AIDriver {
             }
             const D = gap + (vP * vP - vF * vF) / (2 * Math.max(bP, 1));
             // (braking only down to that speed, my deceleration is the mean over that range, not the one at the bottom)
-            const aR = vF > 0 ? Math.min(aMe, line.brakeDecel(Math.max(av * 0.65, Math.sqrt((av * av + vF * vF) / 2)), s, 0.92 * this.brakeK) * Math.sqrt(1 - latUse * latUse)) : aF;
+            const aR = vF > 0 ? Math.min(aMe, line.brakeDecel(Math.max(av * 0.65, Math.sqrt((av * av + vF * vF) / 2)), s, 0.92 * this.brakeK) * longK) : aF;
             cap = D > 0 ? -aR * tauP + Math.sqrt(aR * aR * tauP * tauP + vF * vF + 2 * aR * D) : vF * 0.9;
           }
           // steering round a stopped car: keep creeping so the wheels can take me out of line (stoppable in the room left)

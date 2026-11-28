@@ -80,6 +80,14 @@ const UI_CSS = /* css */`
 .ag-row .arr.off{opacity:.15}
 .ag-row .sl{position:relative;width:calc(var(--u)*6.5);height:3px;margin-right:calc(var(--u)*.7);background:var(--hair);overflow:hidden}
 .ag-row .sl i{position:absolute;inset:0;background:var(--ink);transform-origin:left center}
+.ag-field{cursor:text}
+.ag-field input{flex:1;min-width:0;max-width:calc(var(--u)*14);padding:.35em .5em;border:1px solid var(--hair);border-radius:3px;background:rgba(7,10,18,.5);color:var(--ink);font:inherit;text-align:right}
+.ag-field input:focus{outline:none;border-color:var(--glow)}
+.ag-lobby{flex:none;padding:0 calc(var(--u)*.9) calc(var(--u)*.6)}
+.ag-lobby .st{margin:0 0 calc(var(--u)*.5);color:var(--ink-dim)}
+.ag-lobby .pl{display:flex;justify-content:space-between;gap:1em;padding:.3em 0;border-bottom:1px solid var(--hair)}
+.ag-lobby .pl.me{color:var(--glow-hot)}
+.hud-net{position:absolute;right:16px;top:50%;margin:0;padding:.6em .8em;border-radius:4px;background:rgba(7,10,18,.72);font:11px/1.5 ui-monospace,Consolas,monospace;color:var(--ink);pointer-events:auto;cursor:copy}
 .ag-row.focus .sl i{background:var(--glow-hot)}
 .ag-row.back{color:var(--ink-dim);font-size:max(13px,calc(var(--u)*.95))}
 .ag-hint{margin:0;flex:none;min-height:2.7em;font-size:var(--fs-xs);letter-spacing:.07em;line-height:1.35;color:var(--ink-dim);text-shadow:0 1px 2px rgba(0,0,0,.5)}

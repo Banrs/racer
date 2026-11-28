@@ -943,6 +943,7 @@ class Race {
     car.reset(s, d, v);
     car._sPrev = car.s;
     car.ghost = 2.5;
+    car.respawns = (car.respawns || 0) + 1;      // (so a host sees a remote car's jump as a respawn)
     car.ai.syncToCar();
     car.ai.thrOut = 0; car.ai.brkOut = 0; car.ai.steerOut = 0;
     this.events.push({ type: 'respawn', car: car.index });

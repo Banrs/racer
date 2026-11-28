@@ -56,6 +56,20 @@ test('client: only its own car is simulated, and only once the host hands it ove
   assert.equal(race.time, 0, 'the race clock is the host\'s');
 });
 
+test('contact with a remote car moves only the local one; ghost cars do not touch', () => {
+  for (const ghostHumans of [false, true]) {
+    const race = field({ role: 'host', playerSlot: -1, humanSlots: HUMANS, ghostHumans });
+    run(race, 9);
+    const human = race.humans[0], ai = race.cars[0];
+    ai.reset(human.s + 1.5, human.d + 0.4, 0);          // overlapping the parked human car
+    const h0 = at(human), a0 = at(ai);
+    race.step(1 / 60, null);
+    assert.deepEqual(at(human), h0, 'the remote car is its driver\'s to move');
+    const pushed = Math.hypot(ai.pos[0] - a0[0], ai.pos[2] - a0[2]) > 0.05;
+    assert.equal(pushed, !ghostHumans);
+  }
+});
+
 test('every human home ends the session; one does not', () => {
   const race = field({ role: 'host', playerSlot: -1, humanSlots: HUMANS, laps: 1 });
   race.phase = 'racing';

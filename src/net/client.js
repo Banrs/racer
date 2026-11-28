@@ -25,9 +25,9 @@ class NetClient {
     this.id = 0; this.lobbyState = null;
     this.race = null; this.buffers = null; this.snap = null; this.lag = undefined;
     this.delay = 2 * SNAPSHOT_MS;                       // ms behind the server clock that remote cars are drawn
-    this.rec = makeRecord(); this.sendAcc = 0; this.pingAcc = 0;
+    this.rec = makeRecord(); this.sendAcc = 0; this.pingAt = this.clock.now();
     this.stats = { rtt: 0, jitter: 0, delay: 0, snapshotsPerSecond: 0, inKBps: 0, outKBps: 0, extrapolatedMs: 0 };
-    this._count = { snaps: 0, inBytes: 0, outBytes: 0, t: 0 };
+    this._count = { snaps: 0, inBytes: 0, outBytes: 0, t: this.clock.now() };
     const ws = this.ws = connect(url);
     ws.binaryType = 'arraybuffer';
     ws.onopen = () => { this.send({ type: 'hello', protocol: PROTOCOL, ...profile }); for (let i = 0; i < 4; i++) setTimeout(() => this._ping(), i * 150); };
@@ -117,9 +117,10 @@ class NetClient {
   }
 
   update(dt) {
-    this.pingAcc += dt * 1000;
-    if (this.pingAcc >= PING_MS) { this.pingAcc = 0; this._ping(); }
-    this._updateStats(dt);
+    // (pings and the read-out go by the wall clock: the game's dt is capped, so a slow machine would skew them)
+    const now = this.clock.now();
+    if (now - this.pingAt >= PING_MS) { this.pingAt = now; this._ping(); }
+    this._updateStats(now);
     const race = this.race, s = this.snap;
     if (!race || !s) return;
     // race state: the host's, run on to the present
@@ -129,15 +130,12 @@ class NetClient {
     race.timeToGreen = Math.max(0, s.timeToGreen - since);
     const pl = race.player;
     race.phase = pl && pl.finished ? 'finished' : s.phase;
-    // remote cars, DELAY in the past
+    // remote cars: drawn a little in the past; with contact on, the step first meets them where they are now
     this.delay += (Math.max(0, this.lag) + 1.2 * SNAPSHOT_MS + 2 * this.clock.jitter - this.delay) * Math.min(1, dt * 2);
-    const at = this.clock.serverNow() - this.delay;
-    for (const car of race.cars) {
-      if (!car.remote || !this.buffers[car.index].sample(at, this.rec)) continue;
-      writeCar(car, this.rec, dt);
-      car.savePrev();
-    }
-    this.stats.extrapolatedMs = Math.max(0, at - s.clock);
+    const contact = !race.ghostHumans && pl && !pl.remote;
+    this._place(contact ? this.clock.serverNow() : this.clock.serverNow() - this.delay, contact ? 0 : dt);
+    this._drawDt = contact ? dt : 0;
+    this.stats.extrapolatedMs = Math.max(0, this.clock.serverNow() - this.delay - s.clock);
     // the car this machine drives
     if (pl && !pl.remote) {
       this.sendAcc += dt;
@@ -145,14 +143,29 @@ class NetClient {
     }
   }
 
-  _updateStats(dt) {
-    const c = this._count, st = this.stats;
-    c.t += dt;
-    if (c.t < 1) return;
-    st.snapshotsPerSecond = Math.round(c.snaps / c.t);
-    st.inKBps = +(c.inBytes / c.t / 1024).toFixed(1); st.outKBps = +(c.outBytes / c.t / 1024).toFixed(1);
+  // After the race step (Game.afterStep): the remote cars back where they are drawn, when the step met them elsewhere.
+  afterStep() {
+    if (!this._drawDt) return;
+    this._place(this.clock.serverNow() - this.delay, this._drawDt);
+    this._drawDt = 0;
+  }
+
+  // every remote car at server time t (ms); dt: seconds of wheel spin to add
+  _place(t, dt) {
+    for (const car of this.race.cars) {
+      if (!car.remote || !this.buffers[car.index].sample(t, this.rec)) continue;
+      writeCar(car, this.rec, dt);
+      car.savePrev();
+    }
+  }
+
+  _updateStats(now) {
+    const c = this._count, st = this.stats, s = (now - c.t) / 1000;
+    if (s < 1) return;
+    st.snapshotsPerSecond = Math.round(c.snaps / s);
+    st.inKBps = +(c.inBytes / s / 1024).toFixed(1); st.outKBps = +(c.outBytes / s / 1024).toFixed(1);
     st.rtt = +this.clock.rtt.toFixed(1); st.jitter = +this.clock.jitter.toFixed(1); st.delay = Math.round(this.delay);
-    c.snaps = c.inBytes = c.outBytes = c.t = 0;
+    c.snaps = c.inBytes = c.outBytes = 0; c.t = now;
   }
 }
 

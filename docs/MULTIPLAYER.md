@@ -1,197 +1,105 @@
-# Multiplayer plan: LAN first, then the private Mac server
+# Multiplayer
 
-Status: plan, 2026-11-28. Nothing here is built yet.
+Network races for up to 20 drivers, with AI filling the rest of the grid. A small Node server runs the race. Anyone on the same network can host one, and a Mac at home can host one for friends over Tailscale.
 
-## Decisions
+## Hosting
 
-These are the user's answers from 2026-11-28.
+The server needs Node 22 or later. From the repository root:
 
-| Question | Decision |
-| --- | --- |
-| Source | Unbundle `Alpenglow.html` into `src/` ES modules, with a build script that reproduces the file byte for byte. This copy replaces the one kept outside the repository. |
-| Car physics | Each player's browser simulates its own car, as esports racing titles do. The server runs the AI cars and race control. |
-| First milestone | Ghost racing: a shared race with no contact between a human car and any other car. Contact comes in milestone 2. |
-| Field | Net code sized for a full grid of 20 humans. About 4 humans is the expected case, with AI filling the rest. |
-| Devices | Desktop only: Chrome/Edge on Windows and Linux, Safari and Chrome on macOS. No mobile. |
-| Internet access | Tailscale, for the private Mac server. |
-| Testing | Automated tests run in the cloud session. The user tests on several real machines once a milestone is done. All work goes through a PR. |
-
-## What the current code gives us
-
-Findings from reviewing the 2026-11-28 build (commit `17e64fb`):
-
-- **The sim runs without a browser.** `sim/*`, `world/track.js`, `world/surveyedroad.js`, `world/runoff.js`, `world/circuits/*` and `core/math.js` never touch `window`, `document`, the GPU or storage. A 20-car race extracted from the bundle runs in Node 22. In the cloud container it runs at 9–10× real time on one core, and the user's machines are 10–25× faster than that container. Building a track takes 0.04–0.9 s there, and building a `Race` takes 0.8–2 s, almost all of it the racing line.
-- **Fixed-step physics.** `race.step(dt)` runs fixed 1/360 s substeps from an accumulator. `race.alpha`, `car.savePrev()` and `car.sampleRender()` interpolate for rendering.
-- **Seeded randomness.** Every random draw in the sim is seeded (`mulberry32` per race, car and AI driver). Two runs in the same JS engine give the same state hash. `Math.random()` is used only for cosmetic things: the demo camera and gravel bits.
-- **Plain data at the edges.** Input is a plain object (`steer, throttle, brake, handbrake, boost, shiftUp, shiftDown, keyboardSteer`). Shaping happens in `game/input.js`, before the sim sees it. Race events are a queue of plain objects.
-- **A narrow interface to the game.** `Game` reads the race through `race.cars`, `order`, `phase`, `alpha`, `events`, `startLights`, `timeToGreen`, `time` and `player`. Render, audio and effects read fields on `Car` objects.
-- **An existing car snapshot.** `game/flashback.js` already snapshots and restores a car's full dynamic state, using a `SKIP` list of references and scratch fields.
-
-### Gaps
-
-1. **No source in the repository.** This is fixed in phase 0.
-2. **`Race` assumes one human.** `playerIndex`, `player`, `_input`, `_prevUp`/`_prevDown`, `_earlyRelease`, `_humanAssists`, `playerControl` and `respawnPlayer()` all assume a single human. So do the overtake events, and `_finish()`, which ends the session when *the* player finishes.
-3. **JS engines differ.** Chrome (V8) and Safari (JavaScriptCore) do not promise identical `Math.sin`/`exp`/`pow` results. Lockstep or deterministic replay across browsers is therefore out, and the design syncs state instead.
-4. **WebGPU needs a secure context.** `http://192.168.x.x` gives other machines no `navigator.gpu`, so the server must serve HTTPS. The claude.ai artifact cannot reach a LAN server either, so multiplayer runs from the server's own copy.
-5. **Browsers cannot listen for connections.** A game needs a server process.
-6. **Hidden tabs.** Browsers throttle `requestAnimationFrame` in hidden tabs, so a player's own car would stop simulating. The car must be handed to the AI while its tab is hidden.
-
-## Architecture
-
-```
-            ┌──────────────────────────── server (Node 22, any PC or the Mac) ────────────────────────────┐
-            │  HTTPS: serves Alpenglow.html       WSS: lobby + race traffic (same origin)                  │
-            │  Session: headless Race from src/sim — AI cars, formation, lights, timing, classification     │
-            │           human cars are 'remote': state injected from their owners, never stepped here       │
-            └───────────────▲───────────────────────────────────────────────┬─────────────────────────────┘
-          own car state 60 Hz│ + controls, respawns                          │ snapshots 30–60 Hz (all cars),
-                             │                                               │ race state, events, clock
-            ┌────────────────┴───────────── browser (each player) ──────────▼─────────────────────────────┐
-            │  Race in role 'client': own car 'local' (stepped at 360 Hz with this machine's input),       │
-            │  every other car 'remote' (interpolated proxies fed to the unchanged renderer, audio and fx)  │
-            └──────────────────────────────────────────────────────────────────────────────────────────────┘
+```sh
+npm ci
+npm run serve                  # http://localhost:8642, this machine only (see below)
 ```
 
-### Who owns what
+Browsers only give WebGPU to secure pages: `https://…`, or `http://localhost`. A plain `http://192.168.x.x` page on another machine gets no WebGPU at all, so a race between machines needs HTTPS. There are two ways to get it.
 
-| State | Owner |
-| --- | --- |
-| A human car's physics | That player's browser |
-| AI cars | Server |
-| Phase, formation lap, start lights, green time | Server |
-| Lap, sector and finish timing, gaps, order, classification, penalties | Server, computed from the timestamped states it receives |
-| Who controls a car (human, AI, handover) | Server |
-| Camera, HUD, audio, effects, assists, controls | Each browser, locally |
+### Tailscale (simplest, and the same at home and away)
 
-### The race in three roles
+Every player installs [Tailscale](https://tailscale.com) and joins the host's tailnet, or the host shares the machine with them. In the tailnet's admin console, MagicDNS and HTTPS certificates must be on.
 
-`Race` gains a role and a per-car driving mode, and `playerIndex` becomes a set of human slots.
+```sh
+npm run serve -- --tailscale   # plain HTTP on 127.0.0.1 only
+tailscale serve --bg 8642      # HTTPS on https://<machine>.<tailnet>.ts.net/
+```
 
-- **Roles.** `solo` is today's single-player game and must stay unchanged. `host` is the server. `client` is a browser in a network race.
-- **Car modes:**
-  - `ai`: driven by `AIDriver`, as now.
-  - `local`: stepped with this machine's input, as the player car is now.
-  - `remote`: never stepped. Its state is written from the network each tick, with `savePrev()` called first so interpolation and timing keep working.
-- **Input per human.** Inputs are kept per slot (`inputs: Map<slot, input>`). The edge detection (`_prevUp`, `_prevDown`, `_earlyRelease`) and `_humanAssists` move onto the car.
-- **Session end.** It ends when every human has finished or retired, or when `complete` becomes true. It no longer ends when one human finishes.
-- **Client role.** The browser skips `_aiTick` decisions, `_timing` and phase changes, and takes those values from server snapshots. It still runs its own car's wall collisions, and from milestone 2 its own car's contacts.
-- **Single-player check.** `race.player` keeps meaning "the car this screen drives", so `Game.snapshot()`, `results()` and the HUD keep working. A headless state hash of a single-player race must match before and after the refactor.
+Players open `https://<machine>.<tailnet>.ts.net/`. Nothing is opened on the router.
 
-### Net modules
+### LAN with mkcert
 
-Each net module sits behind an interface, so the transport can change later.
+On the host machine, with [mkcert](https://github.com/FiloSottile/mkcert):
 
-- **`src/net/protocol.js`:** message types and a binary codec (`DataView`, little-endian, versioned). Messages:
-  - `hello` / `welcome` (version check, name, slot, server clock)
-  - `lobby` (players, settings, ready flags)
-  - `load` / `loaded` (circuit and race options, the seed, entries)
-  - `start` (server time of the formation or grid)
-  - `input` (rare: shift edges, respawn)
-  - `carState` (client to server)
-  - `snapshot` (server to clients)
-  - `events`
-  - `handover` (server gives a car to its human, or takes it back)
-  - `ping` / `pong`
-  - `bye`
-- **`src/net/carstate.js`:** packs and unpacks the state that a remote car needs for timing, rendering, audio and effects. That is pose, velocity, angular velocity, `s` and `d`, rpm, gear, pedals, steer, boost, aero channels, and per wheel the compression, spin, steer angle, slip, load, surface, contact flag and brake glow. Also a respawn counter, so a jump is never mistaken for motion.
-  - **Size.** About 70 values, quantized to roughly 120–160 bytes per car.
-  - **Bandwidth, 20 cars at 30 Hz.** About 90 KB/s to each client, and about 9 KB/s from each client.
-  - **Bandwidth, 20 humans on a home upload.** Snapshot rate and fields drop for distant cars (pose only beyond about 300 m), and later snapshots go out as deltas.
-- **`src/net/clock.js`:** NTP-style offset and round-trip estimate from pings. It gives each client the server's clock and the race clock.
-- **`src/net/interp.js`:** a snapshot buffer per remote car. Rendering runs at `serverTime − delay`. The delay starts at about 50 ms on a LAN and adapts to jitter. Short extrapolation covers late packets.
-- **`src/net/client.js`:** the WebSocket connection, reconnects and the net stats behind the debug overlay.
-- **`server/`:**
-  - `server.mjs`: HTTPS for static files and WSS. Uses the `ws` package, the only new dependency.
-  - `lobby.mjs`
-  - `session.mjs`: a headless `Race` in `host` role, ticked from the wall clock.
-  - `certs/`: kept out of git.
-  - Run with `npm run serve`. The server imports `src/` directly.
+```sh
+mkcert -install
+mkdir -p server/certs
+mkcert -cert-file server/certs/cert.pem -key-file server/certs/key.pem <host's LAN IP> <hostname>.local localhost
+npm run serve -- --lan         # prints the https:// address to join
+```
 
-### Starting a race
+Every other player's machine must trust the mkcert root once. `mkcert -CAROOT` prints the folder that holds `rootCA.pem`. Copy that file to each machine and add it to the system's trusted roots:
 
-1. **Lobby.** The first player to join is the host. The host picks the circuit, laps, weather, time of day, AI count and difficulty, field mix, ghost or contact (milestone 2), and an assists policy. The policy either allows any assists or caps them.
-2. **Load.** Every client builds the same `Race`: same options, seed, entries and grip. Each also builds the circuit's world, which is the slow part. The server waits until every client reports `loaded`.
-3. **Formation and grid.** The server drives every car, humans included, through the formation lap and the start lights, as the AI does today. Clients render it.
-4. **Green.**
-   - At green, the server sends each human its car's state in a `handover`. The car becomes `local` on its owner's machine and `remote` on the server.
-   - Control starts at the green time on the server clock, so every player gets the car at the same moment whatever their latency.
-   - On a standing start, holding the throttle on the grid primes the launch, as now. The server judges jump starts from the received positions.
-5. **During the race.**
-   - Clients send `carState` 60 times a second, stamped with their race-clock time. The server's timing uses those stamps, not arrival times, so lap times do not depend on latency.
-   - The server sanity-checks each state (speed, teleport distance) and treats a respawn counter change as a respawn.
-6. **Finish.** A finished human's car goes back to the server's cooldown AI, as `_finish` does now. Results come from the server's classification.
+- **macOS:** open it in Keychain Access, then set Trust to Always Trust.
+- **Windows:** `certutil -addstore Root rootCA.pem`.
+- **Linux:** copy it to `/usr/local/share/ca-certificates/` and run `update-ca-certificates`.
 
-### Disconnects, hidden tabs, pause
+Chrome, Edge and Safari all use the system's trusted roots.
 
-- **Disconnects.** When a player disconnects, the server switches their car to AI (`aiActive = true`, `ai.syncToCar()`) from the last state it received. A player who rejoins gets their slot back through a `handover`.
-- **Hidden tabs.** When a tab is hidden (`visibilitychange`), its car is handed to the AI and handed back when the tab is visible again.
-- **Pause.** There is no pause in a network race. Esc opens the menu while the race runs on.
-- **Flashback** is off. **Respawn** stays: it is local, and the car is briefly ghosted, as now.
-- **Formation skip** is host only.
+### Hosting on a Mac
 
-### Contact (milestone 2)
+Put the repository somewhere outside Desktop, Documents and Downloads: macOS blocks background services from reading those folders. Then:
 
-Each owner resolves contacts for the cars it owns, against the best estimate of the others, and applies impulse and push-apart to its own car only.
+```sh
+npm ci
+server/macos/install.sh        # login agent: starts at login, restarts itself, keeps the Mac awake while it runs
+tailscale serve --bg 8642
+```
 
-- **The server** resolves AI against everything, using human states extrapolated to now.
-- **A browser** resolves its own car against proxies extrapolated to now. Those proxies are separate from the delayed proxies used for rendering, so contacts line up with what the physics sees.
-- **The limit.** On a LAN (a few ms) this feels like a shared sim. Over the internet, contacts between humans get softer the higher the latency. That is a known limit of having each player's browser run its own car.
-- **Ghosting.** There will be a contact-ghosting option for laggy players.
+The log is in `~/Library/Logs/Alpenglow/server.log`. To update, `git pull` and then run `server/macos/install.sh` again. To remove it, run `server/macos/install.sh uninstall`.
 
-### HTTPS and connecting
+## Racing
 
-- **LAN.** `npm run serve -- --lan` uses a certificate made with `mkcert` for the host's LAN IP and `<hostname>.local`. Each player installs the mkcert root once; Chrome, Edge and Safari all read the operating system's certificate store. The console prints the join URL.
-- **Tailscale.** `npm run serve -- --tailscale` runs plain HTTP on localhost behind `tailscale serve`, which terminates TLS with a real `*.ts.net` certificate and passes WebSockets through. There is nothing to install apart from Tailscale, so this also works on a LAN.
-- **Development.** `http://localhost` works on the host machine itself with no certificate.
+1. Open the server's address. Every player must load the game from the server, because the claude.ai copy cannot reach it.
+2. Choose **Multiplayer**, enter a name, and press **Connect**. Leave Server empty to use the server the page came from.
+3. The first player in is the host and chooses the settings. The others see those settings, and their machines build the host's circuit while they wait. Each player picks their own car.
+4. The host presses **Start race**. Drivers take the host's grid position and the places in front of it, in the order they joined.
+5. Contact is **Ghost cars** by default: human cars pass through everyone. **Full contact** turns collisions on.
 
-### Private Mac server (milestone 3)
+During a network race:
 
-- `server/macos/`: a `launchd` agent that keeps the server running and restarts it, with logs in `~/Library/Logs/Alpenglow/`.
-- `tailscale serve --bg` exposes it as `https://<mac>.<tailnet>.ts.net`. Friends join the tailnet or are shared the machine. No router ports are opened.
-- The Mac must not sleep while hosting (Energy settings, or `caffeinate` in the agent).
-- Tuning for the internet: adaptive interpolation delay, extrapolation, delta snapshots, distance-based detail levels, reconnects that keep the slot.
-- Sessions that run without a host: the server keeps a lobby open, and whoever joins first becomes host.
+- **Pause:** Esc opens the menu, but the race goes on.
+- **Leave race:** you disconnect, and the server's AI drives your car home.
+- **Hidden tab:** if you switch away from the tab, the AI holds your car until you come back.
+- **Results:** they lead back to the lobby.
+- **F8:** shows a connection read-out (round trip, jitter, how far behind the other cars are drawn, snapshot rate, bandwidth). Click it to copy it.
 
-## Phases and the PR
+## How it works
 
-All work goes on `claude/relaxed-shannon-85kp7h`, in one draft PR. The PR is marked ready for testing when milestone 1 passes its automated tests, and milestones 2 and 3 follow on the same branch or in follow-up PRs.
+Each driver's own browser simulates their car, as in esports racing titles, so the controls have no network lag. The server runs the AI field and race control: formation, lights, timing, results.
 
-| Phase | Work | Done when |
-| --- | --- | --- |
-| 0 | `tools/unbundle.mjs` (one-shot) → `src/`. `tools/build.mjs` rebuilds `Alpenglow.html`, turning `import`/`export` into `__m[...]` registry entries. `tools/headless.mjs` races without a browser. | The rebuild is byte-identical to the committed file. The headless race runs on every circuit. |
-| 1 | `Race` roles, car modes and multiple humans, with no networking yet. | The single-player state hash is unchanged. A headless race with 4 scripted humans and 16 AI finishes with a sane classification. |
-| 2 | `net/protocol`, `net/carstate`, `net/clock`, `net/interp`. | The codec round-trips and stays within its quantization error. Interpolation is tested under simulated jitter. |
-| 3 | `server/`: HTTPS/WSS, lobby, the host-role session, snapshots, handover, disconnect to AI. | Node bot clients complete a race against the server through the latency, jitter and loss proxy. |
-| 4 | Browser client: Multiplayer screen (server URL, name, car, ready, host settings), `client` role, remote proxies through the existing render and audio, the net debug overlay. | Headless Chromium joins, loads, reaches the HUD and receives snapshots (correctness only; it renders in software). |
-| 5 | LAN polish: mkcert and Tailscale modes, join URL, hidden-tab handover, reconnects. | **Milestone 1: ghost racing on a LAN.** Ready for the user to test. |
-| 6 | Contact: owner-resolved contacts, extrapolated collision proxies, ghosting option. | **Milestone 2.** |
-| 7 | Mac: `launchd`, `tailscale serve`, internet tuning, delta snapshots. | **Milestone 3.** |
+- **`src/sim/race.js`.** A `Race` has a role (`solo`, `host` or `client`), and each car can be *remote*: its state is written from the network instead of simulated. The host's lap timing uses the race time each remote state is stamped with, so latency does not change lap times. Contact moves only the cars a machine owns; each side resolves its own half.
+- **`src/net/`.**
+  - **Car state:** one 128-byte record per car.
+  - **Messages:** binary WebSocket messages.
+  - **Clock sync:** from ping/pong.
+  - **Smoothing:** other cars are drawn a little behind the server clock (the age of snapshots on arrival, one snapshot interval and the jitter), blended between snapshots.
+  - **Shared client:** `client.js` is used by the game and by the bot drivers.
+- **`server/`.**
+  - **`room.mjs`:** the lobby, and the race in the `host` role. It runs at 120 Hz, with 30 Hz snapshots (10 Hz for cars more than 500 m from a driver), 5 Hz timing and batched events.
+  - **Handovers:** at the green each driver gets their car's state. If they leave, hide the tab or finish, the server's AI takes the car back.
+  - **`server.mjs`:** serves the page and `/net`.
+- **The game.** `src/game/online.js` runs the lobby and race flow. `Game.start` takes the drivers, seed and host's slot, so every machine builds the same field. The race itself is the offline game, drawing a `client` race.
+- **Bandwidth.** About 90 KB/s down and 8 KB/s up per player with a full field.
 
 ## Testing
 
-The cloud container is 10–25× slower than the user's machines, and it renders WebGPU in software. It tests correctness only. Feel and performance are tested on real hardware.
+- `npm test`: the race roles, the codec, the clock and interpolation, and a server race between two bot drivers, one on a 40 ms link.
+- `node tools/bots.mjs --host --url ws://localhost:8642/net`: AI-driven network clients, with latency and jitter per bot (`--latency 0,30,80 --jitter 5`). Drop `--host` to join a lobby a person hosts.
+- CI (`.github/workflows/ci.yml`): the build check, the tests, and `tools/smoke.mjs`. The smoke test hosts a lobby from headless Chromium with a bot, starts a race and drives off the grid, and saves screenshots as an artifact.
+- `node tools/headless.mjs [circuit]`: a race with no browser, timed, with a hash of every car's pose. The same options in the same engine give the same hash, which checks that solo play is unchanged.
 
-- **Automated, in the cloud session.**
-  - The rebuild is byte-identical.
-  - The single-player headless hash is unchanged.
-  - Codec unit tests.
-  - Multi-human headless races.
-  - **Bot clients:** Node processes that run their own car with `AIDriver` producing the inputs, so they drive like players. They connect through a proxy that adds latency (0, 30, 80, 150 ms), jitter and loss.
-  - **Checks:** the race finishes; the classification and lap times are consistent; remote cars' error against their owner's state stays bounded; nothing leaks over a full race.
-  - A Playwright smoke test of the browser client.
-- **Net debug overlay** (toggled by a key): round trip, jitter, snapshot rate, interpolation delay, bytes per second, late and extrapolated packets. A "copy report" button gives the user something to paste back.
-- **The user's test checklist** goes in the PR description:
-  - start the server
-  - join from each machine
-  - run a 3-lap race with 2–4 players
-  - disconnect and rejoin
-  - hide a tab during the race
-  - try a different circuit
-  - report the overlay numbers
+## Known limits
 
-## Risks
-
-- **Unbundling.** The bundle may not round-trip exactly; renamed destructurings, for example, need `import { a as b }`. If that happens, the build is allowed to differ only in whitespace, and that difference is documented.
-- **Safari.** It has WebGPU but different limits, and 2026 builds have been fixed for Apple GPUs before. The user should test early.
-- **Time per circuit.** Building the world (terrain, trees) is slow on weaker machines. The lobby shows each player's loading progress, and the start waits for everyone.
-- **Upload bandwidth with 20 humans** on a home connection. Distance-based detail levels and deltas are planned before milestone 3.
+- **The grid.** The server holds the car on the grid until the green, so a network race has no launch revving and no jump starts.
+- **Contact between two humans.** It is approximate: each driver's machine resolves its own half against where the other car is predicted to be now. On a LAN this is close to a shared simulation. Over the internet it gets softer as latency rises.
+- **Mixed fields.** Human drivers are not limited to their class's half of the grid.
+- **Joining late.** A player who joins during a race waits in the lobby for the next one.
+- **Hotlap and flashback** are offline only.

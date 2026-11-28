@@ -137,6 +137,12 @@ function startGridSlot(track, slot) {
   return { bar: poleBar - slot * rowGap / 2, d: (slot % 2 === 0 ? poleSide : -poleSide) * lateral };
 }
 
+// A preset named in a.aids first, then any individual levels a sets; h.aids names the preset the result matches.
+function mergeAssists(h, a) {
+  Object.assign(h, a.aids && AID_PRESETS[a.aids] ? AID_PRESETS[a.aids] : null, a);
+  h.aids = aidsPreset(h);
+}
+
 function modelClass(model) { return model?.class === 'f1' ? 'f1' : 'lmh'; }
 
 function physicsDims(model) {
@@ -235,11 +241,7 @@ class Race {
       car.entry = entry;
       car.slot = k;
       car._humanAssists = Object.assign({}, DEFAULT_ASSISTS);
-      if (isPlayer && opts.assists) {
-        const a = opts.assists;
-        Object.assign(car._humanAssists, a.aids && AID_PRESETS[a.aids] ? AID_PRESETS[a.aids] : null, a);
-        car._humanAssists.aids = aidsPreset(car._humanAssists);
-      }
+      if (isPlayer && opts.assists) mergeAssists(car._humanAssists, opts.assists);
       car.assists = isPlayer ? car._humanAssists : Object.assign({}, AI_ASSISTS);
       car.ai = new AIDriver(car, line, {
         skill: isPlayer ? 0.6 : skill, aggression, seed: this.seed + k * 7919, grip: lim.grip, brake: lim.brake,
@@ -438,12 +440,7 @@ class Race {
   }
 
   clearEvents() { this.events.length = 0; }
-  setAssists(a) {
-    if (!this.player) return;
-    const h = this.player._humanAssists;
-    Object.assign(h, a.aids && AID_PRESETS[a.aids] ? AID_PRESETS[a.aids] : null, a);
-    h.aids = aidsPreset(h);
-  }
+  setAssists(a) { if (this.player) mergeAssists(this.player._humanAssists, a); }
 
   get playerControl() { const p = this.player; return !!p && this.phase === 'racing' && !p.finished; }
 

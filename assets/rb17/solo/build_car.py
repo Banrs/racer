@@ -128,6 +128,10 @@ def build(output, glb, counts):
         bpy.data.objects["Engine spine and fin envelope"],
         bpy.data.objects["Carbon roof hoop and engine coaming"],
     )
+    # The subdivided coachwork is uniformly dense. Collapse it where it is flat; the
+    # lips, louvres and rolled edges keep their triangles.
+    reduce = body.modifiers.new("Collapse flat regions", "DECIMATE")
+    reduce.decimate_type, reduce.ratio = "COLLAPSE", spec["coachworkCollapseRatio"]
     totals = assembled_triangles()
     n = sum(totals.values())
     if n > spec["maximumAssembledTriangles"]:

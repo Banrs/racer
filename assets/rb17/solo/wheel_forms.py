@@ -10,6 +10,7 @@ from scipy.integrate import cumulative_trapezoid
 from scipy.interpolate import PchipInterpolator
 
 DATA = json.loads(Path(__file__).with_name("wheel-openings.json").read_text())
+SEGMENTS = json.loads(Path(__file__).with_name("tessellation.json").read_text())["revolutionSegments"]
 
 
 def ease(t):
@@ -254,7 +255,7 @@ def wheels():
         if len(pair) != 2 or pair[0].data != pair[1].data:
             raise ValueError(f"Expected two installed instances of {key}")
         old = pair[0].data
-        mesh, segments = revolve(pair[0], spec, 112 if tyre else 96)
+        mesh, segments = revolve(pair[0], spec, SEGMENTS["tyre" if tyre else "barrel"])
         for obj in pair:
             obj.data = mesh
             obj["rb17RevolutionSegments"] = segments

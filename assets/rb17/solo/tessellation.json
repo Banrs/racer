@@ -1,19 +1,37 @@
 {
   "targetAssembledTriangles": [
-    750000,
-    900000
+    380000,
+    420000
   ],
-  "maximumAssembledTriangles": 1000000,
+  "maximumAssembledTriangles": 450000,
   "standardLevel": 1,
   "componentLevels": {
     "Structure | nose box, cockpit tub and rear impact spine": 0,
-    "Front | gull mainplane, rolled toes and integral wheel fences": 2,
+    "Front | gull mainplane, rolled toes and integral wheel fences": 1,
     "Rear | fixed leading element": 1,
     "Rear | pivoting trailing element": 1,
-    "Floor | continuous double Venturi undertray": 1,
-    "Laminated windscreen": 1,
-    "L | door glazing": 1,
-    "R | door glazing": 1,
-    "Wiper • escutcheon": 0
-  }
+    "Floor | continuous double Venturi undertray": 0,
+    "Laminated windscreen": 0,
+    "L | door glazing": 0,
+    "R | door glazing": 0,
+    "Wiper \u2022 escutcheon": 0,
+    "Primary coachwork": 1,
+    "Carbon roof hoop and engine coaming": 0,
+    "Engine spine and fin envelope": 0,
+    "L | gullwing outer shell": 0,
+    "R | gullwing outer shell": 0,
+    "Left rear wheelhouse liner": 0,
+    "Right rear wheelhouse liner": 0,
+    "L | formed carbon front wheel tub": 0,
+    "R | formed carbon front wheel tub": 0,
+    "L | flush formed headlamp cover": 0,
+    "R | flush formed headlamp cover": 0,
+    "L | recessed optical cassette": 0,
+    "R | recessed optical cassette": 0
+  },
+  "revolutionSegments": {
+    "tyre": 80,
+    "barrel": 64
+  },
+  "coachworkCollapseRatio": 0.45
 }

@@ -332,7 +332,7 @@ function startRace(o) {
   g.inputEnabled = false;
   g.haloInCockpit = ui.settings.haloInCockpit;
   const timeOfDay = o.timeOfDay || ui.settings.timeOfDay;
-  g.start({ car: o.car || ui.settings.car, playerSlot: o.playerSlot, difficulty: o.difficulty, assists: o.assists,
+  g.start({ car: o.car || ui.settings.car, playerSlot: o.playerSlot, cars: o.cars, difficulty: o.difficulty, assists: o.assists,
     setup: o.setup ?? ui.settings.setup, field: o.field ?? ui.settings.field,
     skipFormationLap: o.skipFormationLap ?? ui.settings.skipFormationLap, laps: o.hotlap ? 1 : def.laps, hotlap: o.hotlap,
     weather, grip: WEATHER_GRIP[weather] ?? 1, timeOfDay, ...o.net });
@@ -352,7 +352,7 @@ function toTitle(focus, keepDemo = false) {
   const def = app.world.def;
   if (!keepDemo) startDemo();
   app.ui.online = false;
-  app.ui.showTitle({ circuit: def.name, length: def.officialLength ?? app.track.length, laps: def.laps, cars: 20, focus });
+  app.ui.showTitle({ circuit: def.name, length: def.officialLength ?? app.track.length, laps: def.laps, cars: Math.max(1, app.ui.settings.gridSize ?? 20), focus });
   app.flow = 'title';
 }
 function enterHud() {
@@ -555,7 +555,7 @@ function flowTick(dt) {
   }
   if (a.netStats) app.netStats = !app.netStats;
   const st = app.netStats && app.online.active ? app.online.net.stats : null;
-  ui.setNetStats(st && `round trip ${st.rtt} ms · jitter ${st.jitter} ms\ndrawn ${st.delay} ms behind · coasting ${Math.round(st.extrapolatedMs)} ms\n`
+  ui.setNetStats(st && `round trip ${st.rtt} ms · jitter ${st.jitter} ms\nothers predicted ${Math.round(st.extrapolatedMs)} ms ahead of their newest state\n`
     + `${st.snapshotsPerSecond} snapshots/s · in ${st.inKBps} KB/s · out ${st.outKBps} KB/s`);
   if (app.flow === 'intro') { app.introClock += dt; if (app.introClock > 5) enterHud(); }
   // countdown beeps on the rolling start

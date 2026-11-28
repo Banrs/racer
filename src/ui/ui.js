@@ -102,10 +102,11 @@ const SETTINGS_SCHEMA = {
   field: { label: 'Field', def: 'same', options: [['same', 'Same class as my car'], ['mixed', 'Mixed (F1 + Le Mans)']], hint: 'Mixed fields put Formula 1 cars at the front when both classes are available.' },
   skipFormationLap: { label: 'Skip formation lap', def: true, options: ONOFF, hint: 'Begin on the grid for standing starts. Turn off to follow the field around a full formation lap.' },
   setup: { label: 'Car setup', def: 'circuit', options: [['circuit', 'Circuit default'], ['standard', 'Standard slick'], ['qualifying', 'Confidential slick (qualifying)']], hint: 'Applies to Le Mans cars and the prototype. Spa defaults to the confidential slick.' },
-  difficulty: { label: 'Difficulty', def: 0.62, options: [[0.45, 'Rookie'], [0.62, 'Pro'], [0.78, 'Ace'], [0.92, 'Legend']], hint: 'How hard the nineteen rivals push.' },
+  gridSize: { label: 'Grid size', def: 20, options: [[0, 'Drivers only'], [4, '4 cars'], [8, '8 cars'], [12, '12 cars'], [16, '16 cars'], [20, '20 cars']], hint: 'Drivers only: no AI rivals (alone on track in single player). Otherwise AI rivals fill the grid up to this many cars.' },
+  difficulty: { label: 'Difficulty', def: 0.62, options: [[0.45, 'Rookie'], [0.62, 'Pro'], [0.78, 'Ace'], [0.92, 'Legend']], hint: 'How hard the AI rivals push.' },
   weather: { label: 'Weather', def: 'clear', options: [['clear', 'Clear'], ['drying', 'Drying'], ['rain', 'Rain']], hint: 'Drying: a dry line on a damp track. Rain: standing water, spray and about a fifth less grip for everyone.' },
   timeOfDay: { label: 'Time of day', def: 'afternoon', options: [['afternoon', 'Afternoon'], ['golden', 'Golden hour'], ['dusk', 'Dusk']], hint: 'Afternoon: a high sun and crisp shadows. Golden hour: a low, warm sun through the trees. Dusk: from golden hour into sunset and the blue hour, under the floodlights.' },
-  grid: { label: 'Grid position', def: 16, options: [[20, 'P20'], [16, 'P16'], [12, 'P12'], [8, 'P8'], [4, 'P4'], [1, 'Pole']], hint: 'Choose your starting position. Mixed fields keep your car within its class on the grid.' },
+  grid: { label: 'Grid position', def: 16, options: [[20, 'P20'], [16, 'P16'], [12, 'P12'], [8, 'P8'], [4, 'P4'], [1, 'Pole']], hint: 'Choose your starting position (on a smaller grid, at most last). Mixed fields keep your car within its class on the grid.' },
   aids: { label: 'Driving aids', def: 'full', options: [['off', 'Off'], ['medium', 'Medium'], ['full', 'Full'], ['custom', 'Custom']], hint: 'Full: the car goes where the keys ask (recommended on keyboard). Medium: the electronics of a real track car. Off: the raw car.' },
   abs: { label: 'ABS', def: 2, options: AID, hint: 'Stops the wheels locking under heavy braking.' },
   tc: { label: 'Traction control', def: 2, options: AID, hint: 'Trims power when the rear tyres spin up.' },
@@ -622,9 +623,12 @@ function createUI(root, handlers) {
       { key: 'hudMap' }, { key: 'volMaster' }, { key: 'volEngine' }, { key: 'volEffects' }, back] },
     controls: { title: 'Controls', items: [{ node: buildLegend }, back] },
   };
+  // the cars in a single-player race: you, and AI rivals up to the grid size
+  const soloCars = () => Math.max(1, settings.gridSize);
   function start() {
+    const n = soloCars(), grid = Math.min(settings.grid, n);
     call('onStart', {
-      car: settings.car, difficulty: settings.difficulty, grid: settings.grid, playerSlot: settings.grid - 1, setup: settings.setup, weather: settings.weather, timeOfDay: settings.timeOfDay,
+      car: settings.car, difficulty: settings.difficulty, grid, playerSlot: grid - 1, cars: n, setup: settings.setup, weather: settings.weather, timeOfDay: settings.timeOfDay,
       field: settings.field, skipFormationLap: settings.skipFormationLap,
       assists: { aids: settings.aids, abs: settings.abs, tc: settings.tc, sc: settings.sc, steerHelp: settings.steerHelp, autoGears: settings.autoGears, autoBoost: settings.autoBoost },
       settings: Object.assign({}, settings),
@@ -633,7 +637,7 @@ function createUI(root, handlers) {
   const NAVHINT = '↑↓ select · ←→ change · Enter confirm';
   // ---- Multiplayer: the connection, then the lobby (the server's players and the host's settings)
   const NAME_KEY = 'alpenglow.name', SERVER_KEY = 'alpenglow.server';
-  const LOBBY_KEYS = ['circuit', 'weather', 'timeOfDay', 'field', 'setup', 'skipFormationLap', 'difficulty', 'grid', 'contact'];
+  const LOBBY_KEYS = ['circuit', 'gridSize', 'weather', 'timeOfDay', 'field', 'setup', 'skipFormationLap', 'difficulty', 'grid', 'contact'];
   const stored = (k) => { try { return localStorage.getItem(k) || ''; } catch { return ''; } };
   const store = (k, v) => { try { localStorage.setItem(k, v); } catch { /* storage unavailable */ } };
   let lobbyView = { connected: false, status: '' };
@@ -680,17 +684,20 @@ function createUI(root, handlers) {
     if (titleMenu.page === 'online') titleMenu.show('online', Math.min(titleMenu.index, titleMenu.rows.length));
     else if (view.open) { titleMenu.open(titlePages, 'main'); titleMenu.enter('online'); }
   };
+  const rivalsText = () => { const r = soloCars() - 1; return r === 0 ? 'Alone on track.' : r === 1 ? 'One rival.' : `${r} rivals.`; };
   const titlePages = Object.assign({
+    // the title menu: three ways in; the rest is one level down
     main: { items: [
-      { label: 'Start race', primary: true, run: start, hint: () => lapsText(circuitOf(settings.circuit).laps) + (settings.timeOfDay === 'dusk' ? ' into the dusk' : settings.timeOfDay === 'golden' ? ' at golden hour' : ' in the afternoon') + '. Nineteen rivals. ' + NAVHINT },
+      { label: 'Singleplayer', primary: true, page: 'single', hint: () => circuitOf(settings.circuit).name + ': ' + lapsText(circuitOf(settings.circuit).laps).toLowerCase() + '. ' + rivalsText() + ' ' + NAVHINT },
       { label: 'Multiplayer', page: 'online', hint: 'Race friends on your network or your own server.' },
+      { label: 'Settings', page: 'settings', hint: 'Driving aids, camera, graphics, sound, controls and credits.' },
+    ] },
+    single: { title: 'Singleplayer', items: [
+      { label: 'Start race', primary: true, run: start, hint: () => lapsText(circuitOf(settings.circuit).laps) + (settings.timeOfDay === 'dusk' ? ' into the dusk' : settings.timeOfDay === 'golden' ? ' at golden hour' : ' in the afternoon') + '. ' + rivalsText() + ' ' + NAVHINT },
       { key: 'circuit', hint: () => circuitOf(settings.circuit).blurb || '' },
       { label: 'Car', page: 'cars', detail: () => MENU_CARS.find((c) => c.id === settings.car)?.name, hint: SETTINGS_SCHEMA.car.hint },
-      { key: 'field' }, { key: 'skipFormationLap' }, { key: 'setup' }, { key: 'difficulty' }, { key: 'grid' }, { key: 'weather' }, { key: 'timeOfDay' },
-      { label: 'Driving aids', page: 'aids', hint: 'ABS, traction and stability control, steering help, gearbox.' },
-      { label: 'Settings', page: 'settings', hint: 'Camera, graphics, track map, units and sound.' },
-      { label: 'Controls', page: 'controls', cls: 'only-narrow', hint: 'Keyboard and gamepad layout.' },
-      { label: 'Credits', page: 'credits', hint: 'Car model authors and licences.' },
+      { key: 'gridSize' }, { key: 'field' }, { key: 'skipFormationLap' }, { key: 'setup' }, { key: 'difficulty' }, { key: 'grid' }, { key: 'weather' }, { key: 'timeOfDay' },
+      back,
     ] },
     cars: { title: 'Car', items: [...CAR_GROUPS.flatMap(([name, cars]) => cars.length ? [
       { node: () => el('div', 'ag-car-group ag-cap', name) },
@@ -701,7 +708,16 @@ function createUI(root, handlers) {
     ] : []), back] },
     credits: { title: 'Credits', items: [{ node: credits }, back] },
     online: onlinePage,
-  }, subPages);
+  }, subPages, {
+    // (the title's Settings holds what the main menu used to: the pause menu keeps its own short list)
+    settings: { title: 'Settings', items: [
+      { label: 'Driving aids', page: 'aids', hint: 'ABS, traction and stability control, steering help, gearbox.' },
+      ...subPages.settings.items.filter((it) => !it.back),
+      { label: 'Controls', page: 'controls', cls: 'only-narrow', hint: 'Keyboard and gamepad layout.' },
+      { label: 'Credits', page: 'credits', hint: 'Car model authors and licences.' },
+      back,
+    ] },
+  });
   function resume() { ui.showHud(); call('onResume'); }
   function pause() { if (ui.screen !== 'hud') return; ui.showPause(); call('onPause'); }
   const pausePages = Object.assign({

@@ -46,9 +46,10 @@ function startBot({ url, name, latency = 0, jitter = 0, host = null, log = () =>
       const def = circuitById(config.settings.circuit);
       await prepareCircuit(def);
       const s = config.settings, slot = config.humans.find((h) => h.id === net.id)?.slot ?? -1;
-      const opts = { laps: host?.laps ?? def.laps, models: Array(20).fill({ class: 'f1' }), setup: s.setup, skipFormationLap: s.skipFormationLap,
+      const n = config.cars ?? 20;
+      const opts = { laps: host?.laps ?? def.laps, models: Array(n).fill({ class: 'f1' }), setup: s.setup, skipFormationLap: s.skipFormationLap,
         difficulty: s.difficulty, grip: WEATHER_GRIP[s.weather] ?? 1 };
-      bot.race = new Race({ ...opts, track: getTrack(def.id), carCount: 20, seed: config.seed, role: 'client', playerSlot: slot,
+      bot.race = new Race({ ...opts, track: getTrack(def.id), carCount: n, seed: config.seed, role: 'client', playerSlot: slot,
         humanSlots: config.humans.map((h) => h.slot), ghostHumans: s.contact !== 'full' });
       net.follow(bot.race);
       net.loaded(opts);
@@ -60,6 +61,7 @@ function startBot({ url, name, latency = 0, jitter = 0, host = null, log = () =>
         last = now;
         net.update(dt);
         bot.race?.step(dt, null);
+        net.afterStep();
         bot.race?.clearEvents();
       }, 1000 / 60);
     },

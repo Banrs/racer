@@ -3,11 +3,13 @@
 //   JSON      control: lobby, race setup, events, timing (rare or small)       { type, ... }
 //   CAR       browser -> server, ~60 Hz: the state of the car it drives       { t (race time), rec }
 //   SNAPSHOT  server -> browsers, ~30 Hz: every car the receiver does not drive, and the race clock
-//             { clock (server ms), time (race s), phase, startLights, timeToGreen, cars: [{ slot, rec }] }
+//             { clock (server ms), time (race s), phase, startLights, timeToGreen, cars: [{ slot, age, rec }] }
+//             clock is the moment the race state is for; each car's own state is age ms older than that (a human
+//             car's state is its driver's, as stamped on their machine, so it is as old as it took to arrive)
 // Timing (laps, sectors, gaps, order) changes slowly and goes as JSON (timingOf / applyTiming).
 import { makeRecord, encodeCar, decodeCar } from './carstate.js';
 
-const PROTOCOL = 1;
+const PROTOCOL = 2;
 const KIND = { JSON: 0, CAR: 1, SNAPSHOT: 2 };
 const PHASES = ['formation', 'grid', 'racing', 'finished'];
 
@@ -52,12 +54,12 @@ function encodeCarMsg(t, rec) {
   return w.bytes();
 }
 
-// cars: [{ slot, rec }]
+// cars: [{ slot, age (ms), rec }]
 function encodeSnapshot(clock, race, cars) {
   const w = new Writer(64 + cars.length * 160);
   w.u8(KIND.SNAPSHOT); w.f64(clock); w.f64(race.time);
   w.u8(PHASES.indexOf(race.phase)); w.u8(race.startLights); w.f32(race.timeToGreen); w.u8(cars.length);
-  for (const c of cars) { w.u8(c.slot); encodeCar(w, c.rec); }
+  for (const c of cars) { w.u8(c.slot); w.f32(c.age || 0); encodeCar(w, c.rec); }
   return w.bytes();
 }
 
@@ -74,7 +76,7 @@ function decodeKind(bytes) {
   if (kind === KIND.SNAPSHOT) {
     const clock = r.f64(), time = r.f64(), phase = PHASES[r.u8()], startLights = r.u8(), timeToGreen = r.f32(), n = r.u8();
     const cars = [];
-    for (let i = 0; i < n; i++) cars.push({ slot: r.u8(), rec: decodeCar(r, makeRecord()) });
+    for (let i = 0; i < n; i++) cars.push({ slot: r.u8(), age: r.f32(), rec: decodeCar(r, makeRecord()) });
     return { kind, clock, time, phase, startLights, timeToGreen, cars };
   }
   return null;

@@ -2,10 +2,11 @@
 // Builds Alpenglow.html from src/: every module reachable from src/main.js, in depth-first dependency order (imports in
 // source order), each wrapped as an entry of the __m registry inside src/index.html.
 //
-//   node tools/build.mjs [--out <file>] [--carassets <file>] [--check]
+//   node tools/build.mjs [--out <file>] [--carassets <file>] [--single-player] [--check]
 //
 //   --out        output file (default: Alpenglow.html at the repository root)
 //   --carassets  use this file as world/carassets.js (the imported car models, which stay out of this repository)
+//   --single-player  no Multiplayer on the title menu (a copy that cannot reach a race server: the claude.ai artifact)
 //   --check      build in memory and exit 1 if the output differs from the file on disk
 //
 // The build is a text transform, so modules keep to a shape it can rely on (anything else is an error):
@@ -62,7 +63,7 @@ function transform(id, text) {
   return { deps, code: out.join('\n') + '\n' };
 }
 
-function build({ carassets } = {}) {
+function build({ carassets, singlePlayer } = {}) {
   const modules = new Map();
   const order = [];
   const visit = (id, chain) => {
@@ -81,16 +82,18 @@ function build({ carassets } = {}) {
   const template = fs.readFileSync(path.join(SRC, 'index.html'), 'utf8');
   if (template.split(PLACEHOLDER).length !== 2) throw new BuildError(`src/index.html must contain ${PLACEHOLDER.trim()} once`);
   const body = order.map((id) => `/* ==== ${id} ==== */\n__m["${id}"] = (() => {\n${modules.get(id).code}})();\n\n`).join('');
-  return { html: template.replace(PLACEHOLDER, () => body), count: order.length };
+  const flags = singlePlayer ? 'const __SINGLE_PLAYER = true;\n' : '';
+  return { html: template.replace(PLACEHOLDER, () => flags + body), count: order.length };
 }
 
 function main(argv) {
-  const opt = { out: path.join(ROOT, 'Alpenglow.html'), carassets: null, check: false };
+  const opt = { out: path.join(ROOT, 'Alpenglow.html'), carassets: null, singlePlayer: false, check: false };
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i];
     if (a === '--out') opt.out = path.resolve(argv[++i]);
     else if (a === '--carassets') opt.carassets = argv[++i];
     else if (a === '--check') opt.check = true;
+    else if (a === '--single-player') opt.singlePlayer = true;
     else throw new BuildError(`unknown option ${a}`);
   }
   const { html, count } = build(opt);

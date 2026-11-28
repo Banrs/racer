@@ -92,7 +92,7 @@ const AERO_CHANNELS = ['frontFlap', 'rearWing', 'airBrake', 'lowDrag'];
 //   lamp      rs.lamp: 0 off, 1 steady, 2 rapid flash (~6 Hz), 3 single flash every second
 //   compFL, compFR, compRL, compRR   suspension compression from static (m, + = wheel up toward the body); used
 //             unscaled in metres (a slide's offset is per metre)
-//   mode      spare status value (rs.mode), hide: per-car switch (Cars.setHide)
+//   mode      spare status value (rs.mode), hide: per-car switch (always 0 for now)
 //   x0        rs.x0: 0 mirror lights off, 1 amber flash (~2 Hz); accepts rs.hazard as a fallback; x1: unused
 const RIG_CHANNELS = ['steer', 'rpm', 'interior', 'lamp', 'compFL', 'compFR', 'compRL', 'compRR', 'mode', 'hide', 'x0', 'x1'];
 

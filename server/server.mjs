@@ -49,21 +49,29 @@ function serveGame(req, res) {
   });
 }
 
+// A connection from this machine itself (its player is the host player). Through a proxy on this machine
+// (tailscale serve) every player arrives from loopback: the forwarding headers tell them apart.
+function fromThisMachine(req) {
+  const a = req.socket.remoteAddress || '';
+  const loop = a === '127.0.0.1' || a === '::1' || a === '::ffff:127.0.0.1';
+  return loop && !req.headers['x-forwarded-for'] && !req.headers['tailscale-user-login'];
+}
+
 // Start a server; resolves with { port, close() } once it listens.
 function startServer(o) {
   const log = o.quiet ? () => {} : (...a) => console.log(new Date().toISOString().slice(11, 19), ...a);
   const tls = o.cert && o.key;
   if (tls && !(fs.existsSync(o.cert) && fs.existsSync(o.key))) throw new Error(`certificate files not found: ${o.cert}, ${o.key}`);
   const server = tls ? https.createServer({ cert: fs.readFileSync(o.cert), key: fs.readFileSync(o.key) }, serveGame) : http.createServer(serveGame);
-  const room = new Room({ log, defaults: { gridSize: o.gridSize ?? 20 } });
+  const room = new Room({ log, defaults: { gridSize: o.gridSize ?? 20 }, name: os.hostname() });
   const wss = new WebSocketServer({ server, path: '/net', maxPayload: 1 << 16 });
-  wss.on('connection', (ws) => {
+  wss.on('connection', (ws, req) => {
     ws.binaryType = 'nodebuffer';
     const player = room.join({
       send: (bytes) => { if (ws.readyState === ws.OPEN) ws.send(bytes); },
       close: () => ws.close(),
       get buffered() { return ws.bufferedAmount; },
-    });
+    }, { local: fromThisMachine(req) });
     ws.on('message', (data, binary) => {
       const m = binary ? decode(new Uint8Array(data.buffer, data.byteOffset, data.byteLength)) : null;
       if (m?.kind === KIND.JSON) room.message(player, m.msg);

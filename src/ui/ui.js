@@ -651,6 +651,7 @@ function createUI(root, handlers) {
   const optionText = (k) => (SETTINGS_SCHEMA[k].options.find((o) => o[0] === settings[k]) || [0, String(settings[k])])[1];
   function lobbyNode() {
     const v = lobbyView, l = v.lobby, box = el('div', 'ag-lobby');
+    if (v.connected && l?.server) box.append(el('p', 'st', 'Hosted by ' + l.server + (l.host ? '' : ' · anyone here can set up and start the race')));
     if (v.status) box.append(el('p', 'st', v.status));
     for (const p of (v.connected && l?.players) || []) {
       const tags = [p.id === l.host ? 'Host' : '', p.racing && l.state !== 'lobby' ? 'Racing' : ''].filter(Boolean).join(' · ');
@@ -723,7 +724,7 @@ function createUI(root, handlers) {
   const pausePages = Object.assign({
     // (a network race runs on behind the menu, and cannot be restarted from here)
     main: { onBack: resume, get items() { return [
-      { label: 'Resume', primary: true, run: resume, hint: ui.online ? 'The race goes on while this menu is open.' : '' },
+      { label: 'Resume', primary: true, run: resume, hint: ui.online ? 'The race goes on: the AI drives your car while this menu is open.' : '' },
       ...(ui.online ? [] : [{ label: 'Restart race', run: () => call('onRestart'), hint: 'Return to the start.' }]),
       { label: 'Driving aids', page: 'aids', hint: 'Changes apply immediately.' },
       { label: 'Settings', page: 'settings', hint: 'Camera, graphics, track map, units and sound.' },

@@ -368,6 +368,9 @@ function startDemo(car = app.ui.settings.car) {
   app.ui.restrictSetting('camera', app.game.camera.views);
 }
 // (in a network race the host asks the server; the others cannot skip)
+// In a network race the room's AI drives this car while the driver cannot see the road: the tab hidden, or the
+// pause menu over it. Back in view, the car comes back where the AI has it.
+const netAway = () => app.online.away(document.hidden || app.ui.screen === 'pause');
 const skipFormation = () => (app.ui.online ? app.online.skip() : app.game.skipFormation());
 
 const handlers = {
@@ -383,8 +386,9 @@ const handlers = {
     else if (app.flow === 'results') app.online.backToLobby();
     else { app.online.leave(); toTitle(); }
   },
-  onPause() { if (!app.ui.online) app.game.paused = true; app.audio.setPaused(true); },     // (a network race goes on)
-  onResume() { app.game.paused = false; app.audio.setPaused(false); },
+  // (a network race goes on behind the pause menu, with the room's AI driving this car until the menu closes)
+  onPause() { if (!app.ui.online) app.game.paused = true; app.audio.setPaused(true); netAway(); },
+  onResume() { app.game.paused = false; app.audio.setPaused(false); netAway(); },
   onSkipIntro() { if (app.flow === 'intro') enterHud(); },
   onRespawn() { app.game.respawn(); },
   onSkipFormation() { if (app.flow === 'race') skipFormation(); },
@@ -711,8 +715,8 @@ async function boot() {
     };
     for (const t of WAKE) window.addEventListener(t, wake, { passive: true });
     document.addEventListener('visibilitychange', () => {
-      app.online.away(document.hidden);           // a hidden tab stops driving: the server's AI holds the car
       if (document.hidden && app.flow === 'race' && app.ui.screen === 'hud' && app.game.state !== 'finished') { app.ui.showPause(); handlers.onPause(); }
+      netAway();                                   // a hidden tab stops driving: the room's AI holds the car
       // (title, intro and results keep the demo engines running otherwise; the pause menu stays silent when shown again)
       if (app.audio && app.audio.ok) app.audio.setPaused(document.hidden || app.ui.screen === 'pause');
     });

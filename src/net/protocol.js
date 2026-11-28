@@ -9,7 +9,7 @@
 // Timing (laps, sectors, gaps, order) changes slowly and goes as JSON (timingOf / applyTiming).
 import { makeRecord, encodeCar, decodeCar } from './carstate.js';
 
-const PROTOCOL = 3;
+const PROTOCOL = 4;
 const KIND = { JSON: 0, CAR: 1, SNAPSHOT: 2 };
 const PHASES = ['formation', 'grid', 'racing', 'finished'];
 

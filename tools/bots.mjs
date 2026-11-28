@@ -39,7 +39,7 @@ function startBot({ url, name, latency = 0, jitter = 0, host = null, log = () =>
   const bot = { name, race: null, handovers: 0, finished: false };
   let timer = null;
   const stop = () => { clearInterval(timer); timer = null; bot.race = null; };
-  const net = bot.net = new NetClient(url, { name, car: null }, {
+  const net = bot.net = new NetClient(url, { name, car: null, bot: true }, {
     lobby: (l) => host?.onLobby?.(net, l),
     race: async (config) => {
       stop();

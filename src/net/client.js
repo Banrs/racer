@@ -50,7 +50,10 @@ class NetClient {
   loaded(raceOptions) { this.send({ type: 'loaded', race: raceOptions }); }
   close() { this.handlers = {}; this.ws.close(); }
 
-  get isHost() { return !!this.lobbyState && this.lobbyState.host === this.id; }
+  // may choose the settings and start (the host player, or anyone while nobody plays on the host machine)
+  get isHost() { return !!this.lobbyState?.players?.find((p) => p.id === this.id)?.control; }
+  // plays on the host machine itself
+  get isHostPlayer() { return !!this.lobbyState && this.lobbyState.host === this.id; }
 
   follow(race) {
     this.race = race;

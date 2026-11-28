@@ -701,9 +701,12 @@ function createUI(root, handlers) {
     if (on) { probe(); probing = setInterval(() => (ui.screen === 'title' ? probe() : watchLocal(false)), 2000); }
   }
   titleMenu.onShow = (page) => watchLocal(!lobbyView.connected && (page === 'online' || page === 'host'));
-  const localText = () => (localServer
-    ? `Race server running on this computer (${localServer.name})` + (localServer.players ? ` · ${localServer.players} in the lobby` : '')
-    : 'No race server running on this computer.');
+  // eslint-disable-next-line no-undef
+  const BUILD = typeof __BUILD === 'string' ? __BUILD : '';
+  const otherVersion = (s) => !!(s && BUILD && s.build && s.build !== BUILD);
+  const localText = () => (!localServer ? 'No race server running on this computer.'
+    : otherVersion(localServer) ? `The race server on this computer (${localServer.name}) runs a different version of the game: start it from this copy of the file`
+      : `Race server running on this computer (${localServer.name})` + (localServer.players ? ` · ${localServer.players} in the lobby` : ''));
   // the command that starts the server carried in this file (tools/build.mjs): node reads the file and runs it
   const filePath = () => {
     const p = decodeURIComponent(location.pathname);
@@ -713,7 +716,7 @@ function createUI(root, handlers) {
   const isWindows = /Windows/.test(navigator.userAgent);
   function hostNode() {
     const box = el('div', 'ag-lobby');
-    if (localServer) box.append(el('p', 'st ok', localText()));
+    if (localServer) box.append(el('p', 'st' + (otherVersion(localServer) ? '' : ' ok'), localText()));
     const steps = el('ol');
     const step = (...parts) => { const li = el('li'); li.append(...parts); steps.append(li); return li; };
     step(el('b', '', 'Install Node.js'), ' once, from nodejs.org (the LTS download). Many computers already have it.');
@@ -731,7 +734,7 @@ function createUI(root, handlers) {
   }
   function lobbyNode() {
     const v = lobbyView, l = v.lobby, box = el('div', 'ag-lobby');
-    if (!v.connected) box.append(el('p', 'st' + (localServer ? ' ok' : ''), localText()));
+    if (!v.connected) box.append(el('p', 'st' + (localServer && !otherVersion(localServer) ? ' ok' : ''), localText()));
     if (v.connected && l?.server) box.append(el('p', 'st', 'Hosted by ' + l.server + (l.host ? '' : ' · anyone here can set up and start the race')));
     if (v.connected && l?.join?.length) box.append(el('p', 'st', 'Others on your network join with ' + l.join.join(' or ')));
     if (v.status) box.append(el('p', 'st', v.status));

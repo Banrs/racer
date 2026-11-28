@@ -22,6 +22,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { createHash } from 'node:crypto';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const SRC = path.join(ROOT, 'src');
@@ -95,7 +96,13 @@ function build({ carassets, singlePlayer } = {}) {
   visit(ENTRY, []);
   const template = fs.readFileSync(path.join(SRC, 'index.html'), 'utf8');
   if (template.split(PLACEHOLDER).length !== 2) throw new BuildError(`src/index.html must contain ${PLACEHOLDER.trim()} once`);
-  const flags = singlePlayer ? 'const __SINGLE_PLAYER = true;\n' : '';
+  const server = singlePlayer ? null : serverModules(modules);
+  // the build's version: a hash of all the code (game and server). Network players must have the same one.
+  const hash = createHash('sha256');
+  for (const id of order) hash.update(modules.get(id).code);
+  for (const id of server?.order || []) hash.update(server.own.get(id).code);
+  const version = hash.digest('hex').slice(0, 10);
+  const flags = `const __BUILD = '${version}';\n` + (singlePlayer ? 'const __SINGLE_PLAYER = true;\n' : '');
   const [before, after] = template.split(PLACEHOLDER);
   // each module's registry entry, and where it sits in the output (the server takes its shared modules from there)
   const at = new Map();
@@ -108,16 +115,16 @@ function build({ carassets, singlePlayer } = {}) {
   }
   if (body.includes('</script')) throw new BuildError('a module contains "</script", which ends the page\'s script early (write <\\/script)');
   let html = before + flags + body + after;
-  if (!singlePlayer) {
+  if (server) {
     const end = html.lastIndexOf('</body>');
     if (end < 0) throw new BuildError('src/index.html must end with </body>');
-    html = html.slice(0, end) + serverBlock(modules, order, at) + html.slice(end);
+    html = html.slice(0, end) + serverBlock(server, order, at, version) + html.slice(end);
   }
-  return { html, count: order.length };
+  return { html, count: order.length, version };
 }
 
-// The embedded race server: its own modules, plus the positions of the game modules it shares, in dependency order.
-function serverBlock(game, gameOrder, at) {
+// The embedded race server's own modules (server/), and the game modules it shares, in dependency order.
+function serverModules(game) {
   const own = new Map(), order = [], shared = new Set();
   const share = (id) => { if (shared.has(id)) return; shared.add(id); for (const d of game.get(id).deps) share(d); };
   const visit = (id) => {
@@ -135,9 +142,15 @@ function serverBlock(game, gameOrder, at) {
     order.push(id);
   };
   visit(SERVER_ENTRY);
+  return { own, order, shared };
+}
+
+// The embedded race server: its own modules, plus the positions of the game modules it shares.
+function serverBlock({ own, order, shared }, gameOrder, at, version) {
   const spans = gameOrder.filter((id) => shared.has(id)).map((id) => at.get(id));
   const code = `'use strict';
 // Alpenglow race server (server/standalone.mjs), run by the command on the Multiplayer › Host a race page.
+const __BUILD = '${version}';
 const __m = Object.create(null);
 {
   const html = require('node:fs').readFileSync(gameFile, 'utf8');
@@ -158,7 +171,7 @@ function main(argv) {
     else if (a === '--single-player') opt.singlePlayer = true;
     else throw new BuildError(`unknown option ${a}`);
   }
-  const { html, count } = build(opt);
+  const { html, count, version } = build(opt);
   const current = fs.existsSync(opt.out) ? fs.readFileSync(opt.out, 'utf8') : null;
   const rel = path.relative(process.cwd(), opt.out);
   if (opt.check) {
@@ -167,7 +180,7 @@ function main(argv) {
     return;
   }
   if (current !== html) fs.writeFileSync(opt.out, html);
-  console.log(`${rel}: ${count} modules, ${(Buffer.byteLength(html) / 1e6).toFixed(2)} MB${current === html ? ' (unchanged)' : ''}`);
+  console.log(`${rel}: ${count} modules, ${(Buffer.byteLength(html) / 1e6).toFixed(2)} MB, version ${version}${current === html ? ' (unchanged)' : ''}`);
 }
 
 try {

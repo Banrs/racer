@@ -3,6 +3,8 @@
 import { vertexBuffer, indexBuffer } from '../gpu/device.js';
 
 const STRIDE = 32;
+const snorm16 = (v) => Math.round(Math.max(-1, Math.min(1, v)) * 32767);
+const unorm8 = (v) => Math.round(Math.min(Math.max(v, 0), 1) * 255);
 class MeshBuilder {
   constructor(vcap = 4096, icap = 8192) {
     this.buf = new ArrayBuffer(vcap * STRIDE);
@@ -22,11 +24,9 @@ class MeshBuilder {
     const i = this.vcount, o = i * 8, n = i * 16, c = i * 32;
     const f = this.f32, s = this.i16, u8 = this.u8;
     f[o] = x; f[o + 1] = y; f[o + 2] = z;
-    const cl = (v) => Math.round(Math.max(-1, Math.min(1, v)) * 32767);
-    s[n + 6] = cl(nx); s[n + 7] = cl(ny); s[n + 8] = cl(nz); s[n + 9] = 0;
+    s[n + 6] = snorm16(nx); s[n + 7] = snorm16(ny); s[n + 8] = snorm16(nz); s[n + 9] = 0;
     f[o + 5] = u; f[o + 6] = v;
-    u8[c + 28] = Math.round(Math.min(Math.max(r, 0), 1) * 255); u8[c + 29] = Math.round(Math.min(Math.max(g, 0), 1) * 255);
-    u8[c + 30] = Math.round(Math.min(Math.max(b, 0), 1) * 255); u8[c + 31] = Math.round(Math.min(Math.max(a, 0), 1) * 255);
+    u8[c + 28] = unorm8(r); u8[c + 29] = unorm8(g); u8[c + 30] = unorm8(b); u8[c + 31] = unorm8(a);
     const mn = this.min, mx = this.max;
     if (x < mn[0]) mn[0] = x; if (y < mn[1]) mn[1] = y; if (z < mn[2]) mn[2] = z;
     if (x > mx[0]) mx[0] = x; if (y > mx[1]) mx[1] = y; if (z > mx[2]) mx[2] = z;

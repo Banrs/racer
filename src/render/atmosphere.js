@@ -1,0 +1,524 @@
+// Physically based sky (after S. Hillaire, "A Scalable and Production Ready Sky and Atmosphere Rendering Technique"):
+// transmittance and multiple-scattering LUTs, a per-frame sky-view LUT, and an environment probe
+// (radiance cube with GGX-prefiltered mips + diffuse irradiance cube) built from it.
+// Distances inside the atmosphere model are kilometres. LUT radiance is per unit of top-of-atmosphere
+// illuminance; multiply by SUN_ILLUMINANCE for nits.
+import { gpu, texture, uniformBuffer, fullscreenPipeline, bindGroup, drawFullscreen, sampler, WGSL_DOWN_COLOR } from '../gpu/device.js';
+import { WGSL_COMMON } from './common.js';
+import { WGSL_FARFIELD } from './farfield.js';
+import { clamp } from '../core/math.js';
+
+const SUN_ILLUMINANCE = [120000, 118000, 114500];   // lux above the atmosphere, slightly warm white
+const SKY_VIEW_SIZE = [192, 108];
+const TRANS_SIZE = [256, 64];
+const MS_SIZE = 32;
+const PROBE_SIZE = 128;
+const PROBE_MIPS = 5;
+const IRR_SIZE = 16;
+
+const RG = 6360, RT = 6460;
+const RAY_S = [5.802e-3, 13.558e-3, 33.1e-3], MIE_S = 3.996e-3, MIE_A = 4.4e-3, OZO_A = [0.65e-3, 1.881e-3, 0.085e-3];
+
+const WGSL_ATMO = /* wgsl */`
+const RG = 6360.0;
+const RT = 6460.0;
+const RAY_S = vec3f(5.802e-3, 13.558e-3, 33.1e-3);
+const MIE_S = 3.996e-3;
+const MIE_A = 4.4e-3;
+const OZO_A = vec3f(0.65e-3, 1.881e-3, 0.085e-3);
+struct AtmoU {
+  sunDir: vec4f,     // world-space unit vector to the sun
+  p0: vec4f,         // x = camera altitude (km above sea level), y = haze amount, z = haze scale height (km), w = haze base altitude (km)
+  p1: vec4f,         // x = ground albedo, y = mie anisotropy, z = cube face, w = roughness
+  sunE: vec4f,       // rgb = sun illuminance above the atmosphere
+}
+struct Medium { rayS: vec3f, mieS: f32, ext: vec3f }
+fn mediumAt(h: f32, au: AtmoU) -> Medium {
+  let hh = max(h, 0.0);
+  let dR = exp(-hh / 8.0);
+  let dM = exp(-hh / 1.2) + au.p0.y * exp(-max(hh - au.p0.w, 0.0) / au.p0.z);
+  let dO = max(0.0, 1.0 - abs(hh - 25.0) / 15.0);
+  var m: Medium;
+  m.rayS = RAY_S * dR; m.mieS = MIE_S * dM;
+  m.ext = m.rayS + vec3f((MIE_S + MIE_A) * dM) + OZO_A * dO;
+  return m;
+}
+fn phaseR(c: f32) -> f32 { return 3.0 / (16.0 * PI) * (1.0 + c * c); }
+fn phaseM(c: f32, g: f32) -> f32 {
+  let g2 = g * g;
+  return 3.0 / (8.0 * PI) * ((1.0 - g2) * (1.0 + c * c)) / ((2.0 + g2) * pow(max(1.0 + g2 - 2.0 * g * c, 1e-4), 1.5));
+}
+// nearest positive hit of a ray with a sphere centred at the origin, or -1
+fn raySphere(ro: vec3f, rd: vec3f, rad: f32) -> f32 {
+  let b = dot(ro, rd); let c = dot(ro, ro) - rad * rad;
+  let disc = b * b - c;
+  if (disc < 0.0) { return -1.0; }
+  let sq = sqrt(disc);
+  let t0 = -b - sq; let t1 = -b + sq;
+  if (t0 > 0.0) { return t0; }
+  if (t1 > 0.0) { return t1; }
+  return -1.0;
+}
+fn transUV(r: f32, mu: f32) -> vec2f {
+  let H = sqrt(RT * RT - RG * RG);
+  let rho = sqrt(max(r * r - RG * RG, 0.0));
+  let disc = r * r * (mu * mu - 1.0) + RT * RT;
+  let d = max(-r * mu + sqrt(max(disc, 0.0)), 0.0);
+  let dmin = RT - r; let dmax = rho + H;
+  return vec2f((d - dmin) / (dmax - dmin), rho / H);
+}
+fn transLut(t: texture_2d<f32>, s: sampler, r: f32, mu: f32) -> vec3f {
+  return textureSampleLevel(t, s, transUV(r, mu), 0.0).rgb;
+}
+// sky-view LUT mapping: v = elevation (horizon at 0.5, squared for resolution there), u = azimuth from the sun
+fn skyViewUV(dir: vec3f, sunDir: vec3f, camAlt: f32) -> vec2f {
+  let r = RG + camAlt;
+  let beta = asin(clamp(sqrt(max(r * r - RG * RG, 0.0)) / r, 0.0, 1.0));
+  let el = asin(clamp(dir.y, -1.0, 1.0));
+  var v: f32;
+  if (el >= -beta) { v = 0.5 * (1.0 - sqrt(sat((el + beta) / (0.5 * PI + beta)))); v = min(v, 0.5 - 0.5 / ${SKY_VIEW_SIZE[1]}.0); }
+  else { v = 0.5 * (1.0 + sqrt(sat((-beta - el) / (0.5 * PI - beta)))); v = max(v, 0.5 + 0.5 / ${SKY_VIEW_SIZE[1]}.0); }
+  let a = normalize(vec2f(dir.x, dir.z) + vec2f(1e-6, 0.0)); let b = normalize(vec2f(sunDir.x, sunDir.z) + vec2f(1e-6, 0.0));
+  let phi = acos(clamp(dot(a, b), -1.0, 1.0));
+  return vec2f(sqrt(phi / PI), v);
+}`;
+
+// Shared sun transmittance & sky-view lookups (expect au: AtmoU, transTex / skyTex, lin: sampler).
+const WGSL_SUN_AT = /* wgsl */`
+fn sunAtAlt(h: f32) -> vec3f {
+  let r = RG + au.p0.w + max(h, -100.0) * 0.001;
+  let mu = au.sunDir.y;
+  let limb = -sqrt(max(1.0 - (RG * RG) / (r * r), 0.0));
+  return au.sunE.rgb * transLut(transTex, lin, r, mu) * smoothstep(limb - 0.0046, limb + 0.0046, mu);
+}`;
+const WGSL_SKY_RAD = /* wgsl */`
+fn skyRad(dir: vec3f) -> vec3f { return textureSampleLevel(skyTex, lin, skyViewUV(dir, au.sunDir.xyz, au.p0.x), 0.0).rgb * au.sunE.rgb; }`;
+
+// Cloud panorama mapping (upper hemisphere): u = azimuth, v = sqrt(elevation / 90 deg) for resolution at the horizon.
+const WGSL_DOME_UV = /* wgsl */`
+fn domeUV(d: vec3f) -> vec2f {
+  let u = atan2(d.z, d.x) / TAU + 0.5;
+  let v = sqrt(asin(clamp(d.y, 0.0, 1.0)) / (0.5 * PI));
+  return vec2f(u, clamp(v, 0.004, 0.996));
+}
+fn domeDir(uv: vec2f) -> vec3f {
+  let az = (uv.x - 0.5) * TAU; let el = uv.y * uv.y * 0.5 * PI;
+  return vec3f(cos(el) * cos(az), sin(el), cos(el) * sin(az));
+}`;
+
+const TRANS_FS = /* wgsl */`
+${WGSL_COMMON}
+${WGSL_ATMO}
+@group(0) @binding(0) var<uniform> au: AtmoU;
+@fragment fn fs_main(in: FsOut) -> @location(0) vec4f {
+  let H = sqrt(RT * RT - RG * RG);
+  let rho = H * in.uv.y;
+  let r = sqrt(rho * rho + RG * RG);
+  let dmin = RT - r; let dmax = rho + H;
+  let d = dmin + in.uv.x * (dmax - dmin);
+  var mu = 1.0;
+  if (d > 0.0) { mu = clamp((H * H - rho * rho - d * d) / (2.0 * r * d), -1.0, 1.0); }
+  // optical depth to the top of the atmosphere
+  let N = 48;
+  var od = vec3f(0.0);
+  for (var i = 0; i < N; i++) {
+    let x = (f32(i) + 0.5) / f32(N);
+    let t = d * x * x;                         // denser near the start, where the haze layer is
+    let dt = d * 2.0 * x / f32(N);
+    let h = sqrt(r * r + t * t + 2.0 * r * t * mu) - RG;
+    od += mediumAt(h, au).ext * dt;
+  }
+  return vec4f(exp(-od), 1.0);
+}`;
+
+const MS_FS = /* wgsl */`
+${WGSL_COMMON}
+${WGSL_ATMO}
+@group(0) @binding(0) var<uniform> au: AtmoU;
+@group(0) @binding(1) var transTex: texture_2d<f32>;
+@group(0) @binding(2) var samp: sampler;
+@fragment fn fs_main(in: FsOut) -> @location(0) vec4f {
+  let muS = in.uv.x * 2.0 - 1.0;
+  let r = RG + 0.01 + in.uv.y * (RT - RG - 0.02);
+  let sun = vec3f(sqrt(max(1.0 - muS * muS, 0.0)), muS, 0.0);
+  let pos = vec3f(0.0, r, 0.0);
+  var L2 = vec3f(0.0); var fms = vec3f(0.0);
+  let SQ = 8;
+  for (var i = 0; i < SQ; i++) { for (var j = 0; j < SQ; j++) {
+    let u = (f32(i) + 0.5) / f32(SQ); let v = (f32(j) + 0.5) / f32(SQ);
+    let ct = 1.0 - 2.0 * u; let st = sqrt(max(1.0 - ct * ct, 0.0)); let ph = TAU * v;
+    let dir = vec3f(st * cos(ph), ct, st * sin(ph));
+    let tg = raySphere(pos, dir, RG); let ta = raySphere(pos, dir, RT);
+    let tmax = select(ta, tg, tg > 0.0);
+    var T = vec3f(1.0); var Lp = vec3f(0.0); var Lf = vec3f(0.0);
+    let N = 20;
+    let dt = tmax / f32(N);
+    for (var k = 0; k < N; k++) {
+      let p = pos + dir * (f32(k) + 0.3) * dt;
+      let pr = length(p);
+      let m = mediumAt(pr - RG, au);
+      let sc = m.rayS + vec3f(m.mieS);
+      let muP = dot(p, sun) / pr;
+      var Ts = transLut(transTex, samp, pr, muP);
+      if (raySphere(p, sun, RG) > 0.0) { Ts = vec3f(0.0); }
+      let stepT = exp(-m.ext * dt);
+      let integ = (vec3f(1.0) - stepT) / max(m.ext, vec3f(1e-7));
+      Lp += T * sc * Ts * (1.0 / (4.0 * PI)) * integ;
+      Lf += T * sc * integ;
+      T *= stepT;
+    }
+    if (tg > 0.0) {
+      let p = pos + dir * tg; let pr = length(p);
+      let muP = dot(p, sun) / pr;
+      Lp += T * transLut(transTex, samp, pr, muP) * sat(muP) * au.p1.x / PI;
+    }
+    L2 += Lp; fms += Lf;
+  } }
+  let n = f32(SQ * SQ);
+  L2 /= n; fms /= n;
+  return vec4f(L2 / (vec3f(1.0) - fms), 1.0);
+}`;
+
+const SKYVIEW_FS = /* wgsl */`
+${WGSL_COMMON}
+${WGSL_ATMO}
+@group(0) @binding(0) var<uniform> au: AtmoU;
+@group(0) @binding(1) var transTex: texture_2d<f32>;
+@group(0) @binding(2) var msTex: texture_2d<f32>;
+@group(0) @binding(3) var samp: sampler;
+@fragment fn fs_main(in: FsOut) -> @location(0) vec4f {
+  let r = RG + au.p0.x;
+  let beta = asin(clamp(sqrt(max(r * r - RG * RG, 0.0)) / r, 0.0, 1.0));
+  var el: f32;
+  if (in.uv.y < 0.5) { let t = 1.0 - 2.0 * in.uv.y; el = -beta + (0.5 * PI + beta) * t * t; }
+  else { let t = 2.0 * in.uv.y - 1.0; el = -beta - (0.5 * PI - beta) * t * t; }
+  let phi = PI * in.uv.x * in.uv.x;
+  let dir = vec3f(cos(el) * cos(phi), sin(el), cos(el) * sin(phi));
+  let sEl = asin(clamp(au.sunDir.y, -1.0, 1.0));
+  let sun = vec3f(cos(sEl), sin(sEl), 0.0);
+  let pos = vec3f(0.0, r, 0.0);
+  let tg = raySphere(pos, dir, RG); let ta = raySphere(pos, dir, RT);
+  let tmax = select(ta, tg, tg > 0.0);
+  let cosT = dot(dir, sun);
+  let pR = phaseR(cosT); let pM = phaseM(cosT, au.p1.y);
+  var T = vec3f(1.0); var L = vec3f(0.0);
+  let N = 40;
+  for (var k = 0; k < N; k++) {
+    let x0 = f32(k) / f32(N); let x1 = f32(k + 1) / f32(N);
+    let t0 = tmax * x0 * x0; let t1 = tmax * x1 * x1;
+    let dt = t1 - t0;
+    let p = pos + dir * (t0 + 0.4 * dt);
+    let pr = length(p);
+    let m = mediumAt(pr - RG, au);
+    let muP = dot(p, sun) / pr;
+    var Ts = transLut(transTex, samp, pr, muP);
+    if (raySphere(p, sun, RG) > 0.0) { Ts = vec3f(0.0); }
+    let ms = textureSampleLevel(msTex, samp, vec2f(muP * 0.5 + 0.5, sat((pr - RG) / (RT - RG))), 0.0).rgb;
+    let S = (m.rayS * pR + vec3f(m.mieS * pM)) * Ts + (m.rayS + vec3f(m.mieS)) * ms;
+    let stepT = exp(-m.ext * dt);
+    L += T * S * (vec3f(1.0) - stepT) / max(m.ext, vec3f(1e-7));
+    T *= stepT;
+  }
+  return vec4f(L, luma(T));
+}`;
+
+// Cube face from the sky-view LUT; below the horizon a hazy ground stands in for the landscape.
+const CUBE_WGSL = /* wgsl */`
+fn cubeDir(face: i32, uv: vec2f) -> vec3f {
+  let a = uv.x * 2.0 - 1.0; let b = 1.0 - uv.y * 2.0;
+  switch (face) {
+    case 0 { return normalize(vec3f(1.0, b, -a)); }
+    case 1 { return normalize(vec3f(-1.0, b, a)); }
+    case 2 { return normalize(vec3f(a, 1.0, -b)); }
+    case 3 { return normalize(vec3f(a, -1.0, b)); }
+    case 4 { return normalize(vec3f(a, b, 1.0)); }
+    default { return normalize(vec3f(-a, b, -1.0)); }
+  }
+}`;
+const PROBE_FACE_FS = /* wgsl */`
+${WGSL_COMMON}
+${WGSL_ATMO}
+${CUBE_WGSL}
+${WGSL_DOME_UV}
+@group(0) @binding(0) var<uniform> au: AtmoU;
+@group(0) @binding(1) var skyTex: texture_2d<f32>;
+@group(0) @binding(2) var transTex: texture_2d<f32>;
+@group(0) @binding(3) var samp: sampler;
+@group(0) @binding(4) var domeTex: texture_2d<f32>;
+@group(0) @binding(5) var domeSamp: sampler;
+// the land around the camera: mountains and forest from the far-field height pyramid, so reflections and the
+// ambient light see real ridges instead of a flat hazy ground
+@group(1) @binding(0) var<uniform> ff: FarU;
+@group(1) @binding(1) var farPyr: texture_2d<f32>;
+@group(1) @binding(2) var farNormal: texture_2d<f32>;
+@group(1) @binding(3) var forestMask: texture_2d<f32>;
+@group(1) @binding(4) var horizonTex: texture_2d<f32>;
+@group(1) @binding(5) var lin: sampler;
+@group(1) @binding(6) var<uniform> probeCam: vec4f;       // xyz = probe position (world, m), w = 1 to trace the land
+${WGSL_FARFIELD}
+@fragment fn fs_main(in: FsOut) -> @location(0) vec4f {
+  let dir = cubeDir(i32(au.p1.z + 0.5), in.uv);
+  let sun = au.sunDir.xyz;
+  var sky = textureSampleLevel(skyTex, samp, skyViewUV(dir, sun, au.p0.x), 0.0).rgb * au.sunE.rgb;
+  // clouds from the panorama
+  let cl = mix(vec4f(0.0, 0.0, 0.0, 1.0), textureSampleLevel(domeTex, domeSamp, domeUV(dir), 0.0), smoothstep(-0.01, 0.01, dir.y));
+  sky = sky * cl.a + cl.rgb;
+  let up = textureSampleLevel(skyTex, samp, skyViewUV(vec3f(0.0, 1.0, 0.0), sun, au.p0.x), 0.0).rgb * au.sunE.rgb;
+  let hz = textureSampleLevel(skyTex, samp, skyViewUV(normalize(vec3f(dir.x, max(dir.y, 0.0) * 0.5 + 0.02, dir.z)), sun, au.p0.x), 0.0).rgb * au.sunE.rgb;
+  if (dir.y < 0.0) {
+    // ground stand-in: lit by sun and sky, fading into the horizon haze
+    let r = RG + au.p0.x;
+    let Ts = transLut(transTex, samp, r, sun.y) * step(-0.02, sun.y);
+    let E = au.sunE.rgb * Ts * max(sun.y, 0.0) + up * PI * 0.8;
+    let ground = vec3f(0.055, 0.075, 0.04) * E / PI;
+    sky = mix(ground, hz, exp(dir.y * 9.0));
+  }
+  if (probeCam.w > 0.5 && dir.y < 0.4) {
+    let ro = probeCam.xyz + vec3f(0.0, 1.5, 0.0);
+    let t = traceFar(ro, dir, 30.0, 40);
+    if (t > 0.0) {
+      let hit = ro + dir * t;
+      let rh = RG + au.p0.w + max(hit.y, -100.0) * 0.001;
+      let sunE = au.sunE.rgb * transLut(transTex, samp, rh, sun.y) * smoothstep(-0.01, 0.0, sun.y);
+      let land = shadeFar(hit, sunE, sun, up * 0.8);
+      // aerial perspective toward the horizon haze of that azimuth
+      sky = mix(hz, land, exp(-t * 0.00011));
+    }
+  }
+  return vec4f(sky, 1.0);
+}`;
+
+const PREFILTER_FS = /* wgsl */`
+${WGSL_COMMON}
+${WGSL_ATMO}
+${CUBE_WGSL}
+@group(0) @binding(0) var<uniform> au: AtmoU;
+@group(0) @binding(1) var src: texture_cube<f32>;
+@group(0) @binding(2) var samp: sampler;
+fn hammersley(i: u32, n: u32) -> vec2f {
+  var b = (i << 16u) | (i >> 16u);
+  b = ((b & 0x55555555u) << 1u) | ((b & 0xAAAAAAAAu) >> 1u);
+  b = ((b & 0x33333333u) << 2u) | ((b & 0xCCCCCCCCu) >> 2u);
+  b = ((b & 0x0F0F0F0Fu) << 4u) | ((b & 0xF0F0F0F0u) >> 4u);
+  b = ((b & 0x00FF00FFu) << 8u) | ((b & 0xFF00FF00u) >> 8u);
+  return vec2f(f32(i) / f32(n), f32(b) * 2.3283064365386963e-10);
+}
+@fragment fn fs_main(in: FsOut) -> @location(0) vec4f {
+  let N = cubeDir(i32(au.p1.z + 0.5), in.uv);
+  let rough = au.p1.w;
+  let a = rough * rough;
+  let B = orthoBasis(N);
+  let tx = B[0]; let ty = B[1];
+  var sum = vec3f(0.0); var wsum = 0.0;
+  let COUNT = 40u;
+  let srcSize = f32(textureDimensions(src).x);
+  for (var i = 0u; i < COUNT; i++) {
+    let xi = hammersley(i, COUNT);
+    let phi = TAU * xi.x;
+    let ct = sqrt((1.0 - xi.y) / (1.0 + (a * a - 1.0) * xi.y));
+    let st = sqrt(max(1.0 - ct * ct, 0.0));
+    let H = normalize(tx * st * cos(phi) + ty * st * sin(phi) + N * ct);
+    let L = reflect(-N, H);
+    let nl = dot(N, L);
+    if (nl > 0.0) {
+      // pick the source mip from the sample's solid angle to suppress fireflies
+      let d = (a * a - 1.0) * ct * ct + 1.0;
+      let pdf = a * a / (PI * d * d) * 0.25;
+      let saSample = 1.0 / (f32(COUNT) * pdf + 1e-4);
+      let saTexel = 4.0 * PI / (6.0 * srcSize * srcSize);
+      let lod = max(0.5 * log2(saSample / saTexel) + 1.0, 0.0);
+      sum += textureSampleLevel(src, samp, L, lod).rgb * nl; wsum += nl;
+    }
+  }
+  return vec4f(sum / max(wsum, 1e-4), 1.0);
+}`;
+
+const IRRADIANCE_FS = /* wgsl */`
+${WGSL_COMMON}
+${WGSL_ATMO}
+${CUBE_WGSL}
+@group(0) @binding(0) var<uniform> au: AtmoU;
+@group(0) @binding(1) var src: texture_cube<f32>;
+@group(0) @binding(2) var samp: sampler;
+@fragment fn fs_main(in: FsOut) -> @location(0) vec4f {
+  let N = cubeDir(i32(au.p1.z + 0.5), in.uv);
+  let B = orthoBasis(N);
+  var sum = vec3f(0.0);
+  let SQ = 10;
+  for (var i = 0; i < SQ; i++) { for (var j = 0; j < SQ; j++) {
+    // cosine-weighted hemisphere: the estimator of E / pi is the plain average of radiance
+    let d = sampleCosHemisphere(B, (f32(i) + 0.5) / f32(SQ), (f32(j) + 0.5) / f32(SQ));
+    // (sky-only variant: the lower hemisphere is left to the ground-bounce pass)
+    sum += textureSampleLevel(src, samp, d, 3.0).rgb * select(1.0, smoothstep(-0.04, 0.02, d.y), au.sunE.w > 0.5);
+  } }
+  return vec4f(sum / f32(SQ * SQ), 1.0);
+}`;
+
+class Atmosphere {
+  constructor() {
+    this.sunDir = [0, 1, 0];
+    this.camAltKm = 1.1;
+    this.haze = 6.0;          // strength of the valley haze layer (multiplies clean-air Mie density)
+    this.hazeScale = 0.45;    // km
+    this.hazeBase = 1.1;      // km above sea level: the valley floor
+    this.groundAlbedo = 0.25;
+    this.mieG = 0.78;
+    this.sunColor = [0, 0, 0];
+    this._lutKey = '';
+  }
+
+  async init() {
+    const d = gpu.device;
+    const RT_USE = GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.TEXTURE_BINDING;
+    this.transTex = texture('atmo-trans', 'rgba16float', TRANS_SIZE[0], TRANS_SIZE[1], { usage: RT_USE });
+    this.msTex = texture('atmo-ms', 'rgba16float', MS_SIZE, MS_SIZE, { usage: RT_USE });
+    this.skyTex = texture('atmo-skyview', 'rgba16float', SKY_VIEW_SIZE[0], SKY_VIEW_SIZE[1], { usage: RT_USE });
+    this.transView = this.transTex.createView();
+    this.msView = this.msTex.createView();
+    this.skyView = this.skyTex.createView();
+    this.cube = texture('probe', 'rgba16float', PROBE_SIZE, PROBE_SIZE, { usage: RT_USE, layers: 6, mips: PROBE_MIPS });
+    this.rawCube = texture('probe-raw', 'rgba16float', PROBE_SIZE, PROBE_SIZE, { usage: RT_USE, layers: 6, mips: PROBE_MIPS });
+    this.irr = texture('probe-irr', 'rgba16float', IRR_SIZE, IRR_SIZE, { usage: RT_USE, layers: 6 });
+    this.cubeView = this.cube.createView({ dimension: 'cube' });
+    this.irrView = this.irr.createView({ dimension: 'cube' });
+    // sky-only irradiance (no stand-in ground below the horizon) for surfaces that get a real ground bounce
+    this.irrSky = texture('probe-irr-sky', 'rgba16float', IRR_SIZE, IRR_SIZE, { usage: RT_USE, layers: 6 });
+    this.irrSkyView = this.irrSky.createView({ dimension: 'cube' });
+    const fmt = [{ format: 'rgba16float' }];
+    [this.pTrans, this.pMs, this.pSky, this.pFace, this.pPre, this.pIrr, this.pDown] = await Promise.all([
+      fullscreenPipeline('atmo-trans', TRANS_FS, fmt), fullscreenPipeline('atmo-ms', MS_FS, fmt),
+      fullscreenPipeline('atmo-sky', SKYVIEW_FS, fmt), fullscreenPipeline('probe-face', PROBE_FACE_FS, fmt),
+      fullscreenPipeline('probe-prefilter', PREFILTER_FS, fmt), fullscreenPipeline('probe-irr', IRRADIANCE_FS, fmt),
+      fullscreenPipeline('probe-down', WGSL_DOWN_COLOR, fmt),
+    ]);
+    const lin = sampler('linear');
+    // one uniform buffer holding every (face, mip) slot at 256-byte alignment so a single upload carries every pass
+    const faceSlots = 6 * (PROBE_MIPS + 2);
+    this.ubo = uniformBuffer('atmo', 64);
+    this.uData = new Float32Array(16);
+    this.probeData = new Float32Array(4);
+    this.faceBuf = uniformBuffer('atmo-faces', faceSlots * 256);
+    this.faceData = new Float32Array(faceSlots * 64);
+    const faceSlot = (i) => ({ buffer: this.faceBuf, offset: i * 256, size: 64 });
+    this._faceSlot = faceSlot;
+    this.gTrans = bindGroup(this.pTrans, 0, [this.ubo]);
+    this.gMs = bindGroup(this.pMs, 0, [this.ubo, this.transView, lin]);
+    this.gSky = bindGroup(this.pSky, 0, [this.ubo, this.transView, this.msView, lin]);
+    this.faceGroups = []; this.preGroups = []; this.irrGroups = []; this.faceViews = []; this.rawViews = []; this.irrViews = []; this.downGroups = [];
+    this.irrSkyViews = []; this.irrSkyGroups = [];
+    const rawCubeView = this.rawCube.createView({ dimension: 'cube' });
+    // clear placeholder until the clouds supply their panorama (setCloudDome)
+    const dome = d.createTexture({ size: [1, 1], format: 'rgba16float', usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_DST });
+    d.queue.writeTexture({ texture: dome }, new Uint16Array([0, 0, 0, 0x3c00]), { bytesPerRow: 8 }, [1, 1]);
+    this._placeholderDome = dome;
+    this._placeholderDomeView = dome.createView();
+    this.setCloudDome(this._placeholderDomeView);
+    this.setFarfield(null);
+    for (let f = 0; f < 6; f++) {
+      this.rawViews.push([]); this.faceViews.push([]); this.preGroups.push([]); this.downGroups.push([]);
+      for (let m = 0; m < PROBE_MIPS; m++) {
+        this.rawViews[f].push(this.rawCube.createView({ dimension: '2d', baseArrayLayer: f, arrayLayerCount: 1, baseMipLevel: m, mipLevelCount: 1 }));
+        this.faceViews[f].push(this.cube.createView({ dimension: '2d', baseArrayLayer: f, arrayLayerCount: 1, baseMipLevel: m, mipLevelCount: 1 }));
+        this.preGroups[f].push(bindGroup(this.pPre, 0, [faceSlot(6 + f * PROBE_MIPS + m), rawCubeView, lin]));
+        if (m > 0) this.downGroups[f].push(bindGroup(this.pDown, 0, [lin, this.rawViews[f][m - 1]]));
+      }
+      this.irrViews.push(this.irr.createView({ dimension: '2d', baseArrayLayer: f, arrayLayerCount: 1 }));
+      this.irrGroups.push(bindGroup(this.pIrr, 0, [faceSlot(f), rawCubeView, lin]));
+      this.irrSkyViews.push(this.irrSky.createView({ dimension: '2d', baseArrayLayer: f, arrayLayerCount: 1 }));
+      this.irrSkyGroups.push(bindGroup(this.pIrr, 0, [faceSlot(6 * (PROBE_MIPS + 1) + f), rawCubeView, lin]));
+    }
+  }
+
+  // Far-field terrain for the probe faces (a new world brings a new far field). Call with null to drop it.
+  setFarfield(ff, terrain) {
+    const d = gpu.device;
+    if (!this.probeUbo) this.probeUbo = uniformBuffer('probe-cam', 16);
+    if (!this.noLandGroup) {
+      const t = d.createTexture({ size: [1, 1], format: 'rgba16float', usage: GPUTextureUsage.TEXTURE_BINDING });
+      const v = t.createView(), u = uniformBuffer('probe-noland', 48);
+      this._noLand = [t, u];
+      this.noLandGroup = bindGroup(this.pFace, 1, [u, v, v, v, v, sampler('linear'), this.probeUbo]);
+    }
+    this.landGroup = ff ? bindGroup(this.pFace, 1, [ff.ubo, ff.pyrView, terrain.normalFar.createView(), terrain.forest.createView(), ff.horizonView, sampler('linear'), this.probeUbo]) : null;
+  }
+
+  // The probe faces composite this cloud panorama (see WGSL_DOME_UV).
+  setCloudDome(view) {
+    if (this._placeholderDome && view !== this._placeholderDomeView) {
+      this._placeholderDome.destroy();
+      this._placeholderDome = this._placeholderDomeView = null;
+    }
+    this.faceGroups = [];
+    for (let f = 0; f < 6; f++) {
+      this.faceGroups.push(bindGroup(this.pFace, 0, [this._faceSlot(f), this.skyView, this.transView, sampler('linear'), view, sampler('linearRepeat')]));
+    }
+  }
+
+  // CPU mirror of the medium, for the direct sun colour at the camera.
+  _transmittanceToSun(altKm, mu) {
+    const r = RG + altKm;
+    const b = r * mu, c = r * r - RG * RG;
+    if (mu < 0 && b * b - c >= 0) return [0, 0, 0];           // the planet is in the way
+    const disc = r * r * (mu * mu - 1) + RT * RT;
+    const d = Math.max(-r * mu + Math.sqrt(Math.max(disc, 0)), 0);
+    const N = 64, od = [0, 0, 0];
+    for (let i = 0; i < N; i++) {
+      const x = (i + 0.5) / N, t = d * x * x, dt = d * 2 * x / N;
+      const h = Math.max(Math.sqrt(r * r + t * t + 2 * r * t * mu) - RG, 0);
+      const dR = Math.exp(-h / 8), dM = Math.exp(-h / 1.2) + this.haze * Math.exp(-Math.max(h - this.hazeBase, 0) / this.hazeScale);
+      const dO = Math.max(0, 1 - Math.abs(h - 25) / 15);
+      for (let k = 0; k < 3; k++) od[k] += (RAY_S[k] * dR + (MIE_S + MIE_A) * dM + OZO_A[k] * dO) * dt;
+    }
+    return od.map((v) => Math.exp(-v));
+  }
+
+  _packU(out, o, face, rough, skyOnly = 0) {
+    out[o] = this.sunDir[0]; out[o + 1] = this.sunDir[1]; out[o + 2] = this.sunDir[2]; out[o + 3] = 0;
+    out[o + 4] = this.camAltKm; out[o + 5] = this.haze; out[o + 6] = this.hazeScale; out[o + 7] = this.hazeBase;
+    out[o + 8] = this.groundAlbedo; out[o + 9] = this.mieG; out[o + 10] = face; out[o + 11] = rough;
+    out[o + 12] = SUN_ILLUMINANCE[0]; out[o + 13] = SUN_ILLUMINANCE[1]; out[o + 14] = SUN_ILLUMINANCE[2]; out[o + 15] = skyOnly;
+  }
+
+  // Encodes the per-frame sky work. camY in metres (world), sunDir world-space unit vector.
+  update(encoder, sunDir, camY) {
+    this.sunDir = sunDir;
+    this.camAltKm = clamp(this.hazeBase + camY / 1000, 0.02, 20);
+    const T = this._transmittanceToSun(this.camAltKm, sunDir[1]);
+    // fade through the last half-degree as the disc crosses the geometric horizon
+    const horizon = -Math.asin(Math.sqrt(Math.max(1 - (RG * RG) / ((RG + this.camAltKm) ** 2), 0)));
+    const disc = clamp((Math.asin(sunDir[1]) - horizon + 0.0046) / 0.0092, 0, 1);
+    for (let k = 0; k < 3; k++) this.sunColor[k] = SUN_ILLUMINANCE[k] * T[k] * disc;
+    this._packU(this.uData, 0, 0, 0);
+    gpu.device.queue.writeBuffer(this.ubo, 0, this.uData);
+    const key = [this.haze, this.hazeScale, this.hazeBase, this.groundAlbedo].join(',');
+    const pass = (pipe, view, groups, label) => drawFullscreen(encoder, pipe, [view], groups, label, [0, 0, 0, 0]);
+    if (key !== this._lutKey) {
+      this._lutKey = key;
+      pass(this.pTrans, this.transView, [this.gTrans], 'atmo-trans');
+      pass(this.pMs, this.msView, [this.gMs], 'atmo-ms');
+    }
+    pass(this.pSky, this.skyView, [this.gSky], 'atmo-sky');
+    if (this.onSky) this.onSky(encoder);          // work that needs this frame's sky-view LUT before the probe (cloud panorama)
+    // probe: raw faces + box mips, then GGX prefilter into the bound cube, then irradiance
+    const pc = this.probeCam || [0, 0, 0], pd = this.probeData;
+    pd[0] = pc[0]; pd[1] = pc[1]; pd[2] = pc[2]; pd[3] = this.landGroup && this.traceLand !== false ? 1 : 0;
+    gpu.device.queue.writeBuffer(this.probeUbo, 0, pd);
+    const fd = this.faceData;
+    for (let f = 0; f < 6; f++) {
+      this._packU(fd, f * 64, f, 0);
+      for (let m = 0; m < PROBE_MIPS; m++) this._packU(fd, (6 + f * PROBE_MIPS + m) * 64, f, Math.max(m / (PROBE_MIPS - 1), 0.02));
+      this._packU(fd, (6 * (PROBE_MIPS + 1) + f) * 64, f, 0, 1);
+    }
+    gpu.device.queue.writeBuffer(this.faceBuf, 0, fd);
+    const landG = this.landGroup || this.noLandGroup;
+    for (let f = 0; f < 6; f++) pass(this.pFace, this.rawViews[f][0], [this.faceGroups[f], landG], 'probe-face');
+    for (let f = 0; f < 6; f++) for (let m = 1; m < PROBE_MIPS; m++) pass(this.pDown, this.rawViews[f][m], [this.downGroups[f][m - 1]], 'probe-down');
+    for (let f = 0; f < 6; f++) {
+      for (let m = 0; m < PROBE_MIPS; m++) pass(this.pPre, this.faceViews[f][m], [this.preGroups[f][m]], 'probe-prefilter');
+      pass(this.pIrr, this.irrViews[f], [this.irrGroups[f]], 'probe-irr');
+      pass(this.pIrr, this.irrSkyViews[f], [this.irrSkyGroups[f]], 'probe-irr-sky');
+    }
+  }
+}
+
+export { PROBE_MIPS, WGSL_ATMO, WGSL_DOME_UV, WGSL_SUN_AT, WGSL_SKY_RAD, Atmosphere };

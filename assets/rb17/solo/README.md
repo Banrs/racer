@@ -4,11 +4,11 @@ Standalone final-design model for Racer. [Game GLB](model/rb17-r57.glb) · [Edit
 
 | Model data | Value |
 | --- | --- |
-| Assembled triangles | 721,204 |
-| Triangles in mesh definitions | 674,468 |
-| Mesh instances | 199 |
+| Assembled triangles | 675,080 |
+| Triangles in mesh definitions | 628,344 |
+| Mesh instances | 203 |
 | Maximum subdivision | Catmull–Clark level 2 |
-| Requested assembled range and ceiling | 750,000–900,000 and 1,000,000 |
+| Requested assembled range and ceiling | 500,000–750,000 and 750,000 |
 | Authoring coordinate system | Metres, X aft, Y right, Z up |
 | Runtime coordinate system | glTF Y-up, nose along negative X |
 
@@ -30,13 +30,27 @@ The rear fender carries a single shoulder into the wheel opening. The overhead h
 
 The exported primary coachwork has one connected shell, six duplicate triangles and 169 edges incident to more than two faces. The open trim and panel boundaries are recorded separately. Across all 179 mesh definitions the topology check found zero loose vertices or edges, degenerate triangles, or inconsistent winding. [Export measurements](photo-fit.json)
 
+## Cockpit
+
+The side glass ends ahead of the door's rear shutline on a long swept edge. The shutline is vertical in the side view from the beltline to the roof, and the carbon behind it belongs to the fixed coaming. A flush round fuel filler flap sits on the coaming behind each window, and a recessed teardrop handle straddles the shutline. These were placed on the greenhouse surface from the side photograph (the flap from the side and plan photographs together) and checked in the side, front three-quarter and plan views. [Feature coordinates](cockpit-features.json) · [Side original](https://www.topgear.com/sites/default/files/2025/12/004_0.jpg) · [Front three-quarter original](https://www.topgear.com/sites/default/files/2025/12/003_0.jpg)
+
+## Open points
+
+The rear fender is unchanged from the earlier revision. Against the plan and side photographs its shoulder edge is a single crisp line from the door to the crown vent, with a steep facet below it; in the model the edge fades out near X = 0.8 m and the crown slot begins at 1.1 m. The leading corner stands about 33–45 mm proud in the low rear view. Two attempts to correct the cage in place (moving its vertices onto a refitted surface) removed the offset but introduced a step at the sidepod junction and lumps along the shoulder, and were withdrawn. The suspension bay rims are part of the cage (27 rim edges at the rear) and read as soft curves where the car has near-straight sides and tight corners.
+
+## Checking a build
+
+`tools/compare.py` renders a built car through the calibrated photo cameras as three panels per view: outlines on the native photo window, clay shading and zebra stripes. The form is judged on the clay and zebra panels first, and only then against the photograph. `tools/requirements.txt` lists what the tools need beyond the build. `fitting/`, `skin/`, `slabs/` and `lines/` hold contour traces and surface-fitting experiments; the build does not read them, apart from `cockpit-features.json`.
+
+    .venv/bin/python tools/compare.py model/rb17-r57.blend build/check.png "rbat_plan:9200,5850,11500,6850:0.67" "rbat_rear_lq:2000,1900,5200,4600:0.3"
+
 ## Photographs
 
 The index covers 60 publisher images. The manifest contains source pages, direct image URLs, native dimensions and SHA-256 hashes. The registered silver overhead is 15,000 pixels wide. Native PNG comparisons use one render pixel per original photograph pixel. [Original photo index](REFERENCES.md) · [Publisher manifest](reference-sources.json) · [Camera and crop coordinates](photo-cameras.json) · [Comparison sheets](preview/native)
 
 ## Build interface
 
-The GLB contains the runtime geometry, materials and 13 images. Its use in a game requires a glTF 2.0 loader. The authoring environment is CPython 3.13 with bpy 5.3.0. The generator contains 4,903 physical lines across 17 Python modules, including comments and blank lines. Two separate scripts handle photographs. The procedural build takes its input from the local source files and the [editable cage library](package). [Dependency versions](requirements.txt)
+The GLB contains the runtime geometry, materials and 13 images. Its use in a game requires a glTF 2.0 loader. The authoring environment is CPython 3.13 with bpy 5.3.0. Two separate scripts handle photographs. The procedural build takes its input from the local source files and the [editable cage library](package). [Dependency versions](requirements.txt)
 
 A clean checkout uses CPython 3.13 with `venv` and `ensurepip` available. The build commands run from the repository root.
 

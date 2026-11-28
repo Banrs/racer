@@ -22,7 +22,6 @@ import finishes
 import nose_form
 import formed_openings
 import engine_cover_seat
-import reshape
 from clamshell_die import Clamshell
 
 
@@ -98,7 +97,6 @@ def build(output, glb, counts):
     sidepod_form.join_shoulders(body)
     engine_cover_seat.install(body)
     sidepod_form.install_ducts(body)
-    print("Rear clamshell correction:", reshape.rear_clamshell(body), flush=True)
     liners(list(bpy.context.scene.objects))
     wheels()
     installed.install(body)
@@ -128,10 +126,6 @@ def build(output, glb, counts):
         bpy.data.objects["Engine spine and fin envelope"],
         bpy.data.objects["Carbon roof hoop and engine coaming"],
     )
-    # The subdivided coachwork is uniformly dense. Collapse it where it is flat; the
-    # lips, louvres and rolled edges keep their triangles.
-    reduce = body.modifiers.new("Collapse flat regions", "DECIMATE")
-    reduce.decimate_type, reduce.ratio = "COLLAPSE", spec["coachworkCollapseRatio"]
     totals = assembled_triangles()
     n = sum(totals.values())
     if n > spec["maximumAssembledTriangles"]:

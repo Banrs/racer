@@ -1,4 +1,4 @@
-"""Trim and tessellate the body slabs into the painted skin.
+"""Trim and tessellate the body slabs into a painted skin (experimental; the car build does not use it).
 
 Each skin is a smooth slab (slabs/*.json) cut by outlines measured in the publisher
 photographs (lines/traces.json). An outline is projected through its calibrated camera
@@ -14,7 +14,7 @@ from skin import photo
 from skin.bspline import Slab
 from skin.tess import Mesh, Trimmed, roll_band, rolled
 
-HERE = Path(__file__).resolve().parent
+HERE = Path(__file__).resolve().parent.parent
 TRACES = json.loads((HERE / "lines" / "traces.json").read_text())
 
 

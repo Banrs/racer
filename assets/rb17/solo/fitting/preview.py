@@ -20,9 +20,9 @@ FLIPPED = {"rear-clam", "front-clam", "mid"}  # left-side slabs whose Su x Sv po
 def render(out, names, views, stripes, mirror=False, skins=False):
     parts = []
     if skins:
-        import body
+        import skins
 
-        for name, mesh in body.left_side():
+        for name, mesh in skins.left_side():
             parts.append((name, mesh, None, None))
             print(name, "triangles", mesh.triangles)
         names = []

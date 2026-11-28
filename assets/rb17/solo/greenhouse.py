@@ -367,29 +367,28 @@ class Greenhouse:
                 j = (i + 1) % count
                 faces.append([a + i, b + i, b + j, a + j])
                 slots.append(1 if k >= 4 else 0)
-        # Handle: a pocket that deepens toward its rear, behind a cut through the panels.
+        # Handle: a crisp-rimmed pocket behind a cut through the panels. Its wall drops
+        # steeply inside the rim and its floor deepens toward the rear, where the hand goes.
         outline = np.asarray(found["handlePocket"]["stationAndPhase"])
         centre = outline.mean(0)
         deep = (outline[:, 0] - outline[:, 0].min()) / np.ptp(outline[:, 0])
-        pocket, pocket_faces = [], []
-        shrink = (1.06, 1.0, 0.82, 0.45)
-        for k, f in enumerate(shrink):
-            ring = centre + f * (outline - centre)
-            for (x, t), w in zip(ring, deep):
-                p, n, _, _ = self.frame(x, t)
-                depth = 0.0 if k < 2 else found["handlePocket"]["depthM"] * (0.25 + 0.75 * w) * (1 - f * f)
-                pocket.append(p + (0.0004 if k == 0 else -depth) * n)
+        depth = found["handlePocket"]["depthM"] * (0.35 + 0.65 * deep)
+        _, normal, _, _ = self.frame(*centre)
         m = len(outline)
-        for k in range(len(shrink) - 1):
+        pocket, pocket_faces = [], []
+        # (scale of the outline, share of the local depth): a hidden flange, the rim, the wall, the floor.
+        profile = ((1.03, -0.03), (1.0, 0.0), (0.965, 0.55), (0.90, 0.86), (0.70, 0.98), (0.35, 1.0))
+        for scale, share in profile:
+            for (x, t), d in zip(centre + scale * (outline - centre), depth):
+                pocket.append(self.frame(x, t)[0] - (0.0008 if share < 0 else share * d) * normal)
+        for k in range(len(profile) - 1):
             for i in range(m):
                 j = (i + 1) % m
                 pocket_faces.append([k * m + i, (k + 1) * m + i, (k + 1) * m + j, k * m + j])
         floor = len(pocket)
-        p, n, _, _ = self.frame(*centre)
-        pocket.append(p - found["handlePocket"]["depthM"] * 0.7 * n)
-        pocket_faces.extend([(len(shrink) - 1) * m + i, floor, (len(shrink) - 1) * m + (i + 1) % m] for i in range(m))
+        pocket.append(self.frame(*centre)[0] - depth.mean() * normal)
+        pocket_faces.extend([(len(profile) - 1) * m + i, floor, (len(profile) - 1) * m + (i + 1) % m] for i in range(m))
         # The cutting die for the panels: the outline swept through the skin.
-        _, normal, _, _ = self.frame(*centre)
         rim = np.array([self.frame(x, t)[0] for x, t in outline])
         die = np.vstack((rim + 0.02 * normal, rim - 0.035 * normal))
         die_faces = [[i, (i + 1) % m, m + (i + 1) % m, m + i] for i in range(m)] + [list(range(m))[::-1], list(range(m, 2 * m))]
@@ -404,9 +403,16 @@ class Greenhouse:
             sharp.data.foreach_set("value", [all(m <= v < 2 * m for v in e.vertices) for e in recess.data.edges])
             cutter = new_part(side + " | handle recess die", die * flip, die_faces, [carbon], tools, None, 0)
             cutter.use_fake_user = True
+            # Flat walls keep the cut's rim crisp: the skin beside it must not shade into the wall.
+            cutter.data.polygons.foreach_set("use_smooth", np.zeros(len(cutter.data.polygons), bool))
             for name in (side + " | gullwing outer shell", "Carbon roof hoop and engine coaming"):
-                cut = bpy.data.objects[name].modifiers.new("Handle recess", "BOOLEAN")
+                panel = bpy.data.objects[name]
+                cut = panel.modifiers.new("Handle recess", "BOOLEAN")
                 cut.operation, cut.solver, cut.object = "DIFFERENCE", "EXACT", cutter
+                if "Handle recess faces" not in panel.modifiers:
+                    # The cut leaves large many-sided faces; split them so they shade evenly.
+                    split = panel.modifiers.new("Handle recess faces", "TRIANGULATE")
+                    split.min_vertices = 5
 
 
 def install(old):

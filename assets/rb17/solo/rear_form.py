@@ -30,6 +30,27 @@ def flank_section(stock, cut, tool):
     return section(FLANK_STATIONS[1:-1])
 
 
+def leading_hem(section, station, bearing):
+    """Seat the low painted wheel return on its measured front bearing."""
+    (z0, y0), (z1, y1) = bearing["heightAndHalfBreadthM"]
+    foot = section[20]
+    top_z = section[15, 2]
+    seat = ease((station - press.AFT) / (bearing["foreSeatXMetres"] - press.AFT))
+    seat *= 1 - ease(
+        (station - bearing["aftSeatXMetres"]) / (1.335 - bearing["aftSeatXMetres"])
+    )
+    y = y0 + (foot[2] - z0) * (y1 - y0) / (z1 - z0)
+    # The delta at the bearing is carried through the adjoining section with
+    # zero end slope and curvature. The upper rollover keeps its own form.
+    deltay = seat * (y - foot[1])
+    depth = (top_z - section[15:21, 2]) / max(0.001, top_z - foot[2])
+    section[15:21, 1] += deltay * ease(depth)
+    # The first lip course and the return lie inside the painted foot. Carry
+    # the fold of the wheel mould through the end of the incoming tunnel.
+    for j, inset in enumerate((0.002, 0.005, 0.016), 21):
+        section[j, 1] += seat * (foot[1] - inset - section[j, 1])
+
+
 def partition_jamb(row, y, spacing):
     """Place the slot courses on the same smooth jamb section as the rear arch."""
     top = row[: np.argmax(row[:21, 1]) + 1]
@@ -192,9 +213,13 @@ def form(bm, hand):
                 # painted wall down to the arch, including its inner return.
                 incoming = die.housing_dock(t, start, 20)
                 incoming[11:] = press.wheelhouse_frame(t)
-                reach = ease((t - press.AFT) / (1.25 - press.AFT))
+                # The lower shoulder remains nearly level to the last
+                # observed side section. The wheel mould takes over beyond it.
+                reach = ease((t - 1.11) / (1.25 - 1.11))
                 jamb = incoming + reach * (jamb - incoming)
             a += before_slot * (jamb - a)
+            if t > press.AFT:
+                leading_hem(a, t, drawings["forwardWheelOpeningBearing"])
         rows.append((base + retained * (a - base)) * [1, hand, 1])
     n, m = len(rows), len(chart.v)
     cells = {}

@@ -9,7 +9,14 @@ from scipy.interpolate import BSpline, CubicSpline
 from scipy.optimize import brentq
 
 from wheel_forms import ease
-from sidepod_press import AFT, housing_deck, mounting_return, parting_line, seat_section
+from sidepod_press import (
+    AFT,
+    WHEELHOUSE_ROLL_M,
+    housing_deck,
+    mounting_return,
+    contour_position,
+    seat_section,
+)
 
 HERE = Path(__file__).resolve().parent
 SEAT_START, SEAT_END = 0.25, 1.27
@@ -39,7 +46,7 @@ class Clamshell:
             outer, z = seat_section(x)
             if x > SEAT_START:
                 f = ramp(x, SEAT_START, 0.38)
-                inner, trim_z = parting_line(x)
+                inner, trim_z = contour_position(x)
                 outer += f * (inner - outer)
                 z += f * (trim_z - z)
             return outer, z - self.sample(x, outer)
@@ -106,7 +113,7 @@ class Clamshell:
         return height
 
     def housing_dock(self, x, root, course):
-        """Painted stock from the centre deck across the shutline to the brow."""
+        """Painted stock from the centre deck across the rising contour to the brow."""
         edge = 32 - course
         row = np.empty((44 - course, 3))
         delta = 0.0004
@@ -124,7 +131,7 @@ class Clamshell:
             return self.housing_dock(x, root, course)
         rail = seat_section(AFT)[0]
         width = rail + ramp(x, 0.71, 0.91) * (self.rear_breadth(x) - rail)
-        radius = 0.004 + 0.027 * ramp(x, 0.65, 1.16)
+        radius = 0.004 + (WHEELHOUSE_ROLL_M - 0.004) * ramp(x, 0.65, 1.16)
         centre_y = width - radius
         # The shoulder is tangent to the deck at the top and the recessed
         # wall below. The underside never crosses back through the outer skin.

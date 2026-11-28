@@ -5,6 +5,7 @@ import bpy
 import numpy as np
 from mathutils import Vector
 from mathutils.bvhtree import BVHTree
+from scipy.interpolate import CubicSpline
 from panel_work import edit
 from wheel_forms import ease
 from clamshell_die import Clamshell
@@ -60,10 +61,10 @@ def mount(bm, hand):
         if inner_course < 16:
             start = row[inner_course].co.y * hand
             end = min(root[1], start + 0.59 * (seat[1] - start))
-            # Leave room inboard of the actual shutline for regular deck
+            # Leave room inboard of the painted contour for regular deck
             # courses as the clamshell widens over the wheel.
-            seam_y = press.housing_seam(s)[1]
-            end = min(end, start + 0.62 * (seam_y - start))
+            crest_y = press.housing_contour(s)[1]
+            end = min(end, start + 0.62 * (crest_y - start))
             redistribute = weight * ease((t + 0.52) / 0.34)
             for j in range(inner_course + 1, 17):
                 phase = (j - inner_course) / (16 - inner_course)
@@ -143,6 +144,77 @@ def mount(bm, hand):
             bm.edges.remove(e)
 
 
+def shoulder_edge(bm, boundary, frame_x, spans):
+    """Carry the sidepod's longitudinal courses into the clamshell as quads."""
+    inset = []
+    removed = set()
+    guides = [{} for _ in range(4)]
+    for i, (a, b) in enumerate(zip(boundary, boundary[1:])):
+        strip = []
+        for ring in guides:
+            edge = bm.edges.get((a, b))
+            adjacent = [f for f in edge.link_faces if f not in removed] if edge else []
+            if len(adjacent) != 1 or len(adjacent[0].verts) != 4:
+                break
+            face = adjacent[0]
+            verts = list(face.verts)
+            k = verts.index(a)
+            step = 1 if verts[(k + 1) % 4] == b else -1
+            c, d = verts[(k - step) % 4], verts[(k + 2 * step) % 4]
+            ring[i], ring[i + 1] = np.array(c.co), np.array(d.co)
+            strip.append((c, d, face.material_index))
+            removed.add(face)
+            a, b = c, d
+        if not strip:
+            raise ValueError("Missing painted clamshell quad at the housing contour")
+        inset.append(strip)
+    bmesh.ops.delete(bm, geom=list(removed), context="FACES_ONLY")
+    curves = [
+        CubicSpline(
+            frame_x[sorted(ring)],
+            [ring[i] for i in sorted(ring)],
+            axis=0,
+            bc_type="natural",
+        )
+        if len(ring) >= 2
+        else None
+        for ring in guides
+    ]
+
+    def quad(ring, material):
+        face = bm.faces.new(ring)
+        face.smooth = True
+        face.material_index = material
+
+    crest = []
+    for i, (a, b, count, strip) in enumerate(zip(boundary, boundary[1:], spans, inset)):
+        fractions = np.linspace(0, 1, count + 1)
+        x = frame_x[i] + (frame_x[i + 1] - frame_x[i]) * fractions
+        outside = (
+            [a] + [bm.verts.new(a.co.lerp(b.co, f)) for f in fractions[1:-1]] + [b]
+        )
+        crest.extend(outside[:-1])
+        for depth, (c, d, material) in enumerate(strip):
+            if depth == len(strip) - 1:
+                # Odd edge counts reduce in pairs well inboard of the crest.
+                quad((c, d, outside[-1], outside[-2]), material)
+                for j in range(count - 2, 0, -2):
+                    quad((c, outside[j + 1], outside[j], outside[j - 1]), material)
+                break
+            inside = [c]
+            for f, u in zip(fractions[1:-1], x[1:-1]):
+                position = curves[depth](u)
+                v = bm.verts.new(position)
+                v.copy_from_vert_interp((c, d), f)
+                v.co = position
+                inside.append(v)
+            inside.append(d)
+            for k in range(count):
+                quad((outside[k], outside[k + 1], inside[k + 1], inside[k]), material)
+            outside = inside
+    return crest + [boundary[-1]]
+
+
 def join_shoulders(body):
     """Continue the fender grid across the forward sidepod with shared quad edges."""
     mesh = body.data
@@ -168,18 +240,18 @@ def join_shoulders(body):
         ]
         bmesh.ops.delete(bm, geom=returns, context="FACES_ONLY")
 
-        # The outer band is part of the sidepod pressing. Remove the blank
-        # stock on the clamshell before installing its real inboard return.
+        # The outer blank is replaced by the continuation of the same
+        # painted sheet, from the rising shoulder into the extractor wall.
         layer = bm.faces.layers.int["Removable cassette stock"]
         cut = {f for f in bm.faces if f[layer] and f.calc_center_median().y * hand > 0}
-        seam_edges = {
+        crest_edges = {
             e
             for f in cut
             for e in f.edges
             if all(v[lv] == 26 for v in e.verts)
             and any(other not in cut for other in e.link_faces)
         }
-        seam_verts = {v for e in seam_edges for v in e.verts}
+        crest_verts = {v for e in crest_edges for v in e.verts}
         # The full upper panel is severed on a common transverse frame at
         # each end. The band uses those same vertices through its breadth.
         ends = {}
@@ -192,35 +264,29 @@ def join_shoulders(body):
                 for j in range(25, 44 if x == press.AFT else 32)
             }
         bmesh.ops.delete(bm, geom=list(cut), context="FACES_ONLY")
-        # The clamshell shutline has a formed backing land. Its painted
-        # top terminates at the sampled seam, with no opening to the bay.
-        folded = {
-            v: bm.verts.new(v.co + Vector((0, hand * 0.00035, -0.0015)))
-            for v in seam_verts
-        }
-        land = {
-            v: bm.verts.new(v.co + Vector((0, hand * 0.008, -0.003)))
-            for v in seam_verts
-        }
-        for edge in seam_edges:
-            a, b = edge.verts
-            for ids in (
-                (a, b, folded[b], folded[a]),
-                (folded[a], folded[b], land[b], land[a]),
-            ):
-                face = bm.faces.new(ids)
-                face.smooth = True
-                face.material_index = 1
-
-        tool, rows = press.pressing(hand)
+        boundary = sorted(crest_verts, key=lambda v: v.co.x)
+        frame_x = np.array([v.co.x for v in boundary])
+        spans = press.SHOULDER_SPANS
+        if len(spans) + 1 != len(frame_x):
+            raise ValueError("Unexpected number of clamshell frames at the shoulder")
+        fine_x = np.r_[
+            np.concatenate(
+                [
+                    np.linspace(a, b, n, endpoint=False)
+                    for a, b, n in zip(frame_x, frame_x[1:], spans)
+                ]
+            ),
+            frame_x[-1],
+        ]
+        crest = shoulder_edge(bm, boundary, frame_x, spans)
+        tool, rows = press.pressing(hand, fine_x)
         active = {index for face in tool.faces for index in face}
         anchors = {rows[i][press.DECK_COURSE]: deck[i] for i in range(n)}
+        for vertex, cells in zip(crest, tool.band.values(), strict=True):
+            anchors[cells[0]] = vertex
         for x, section in ends.items():
             for j, index in enumerate(tool.band[x], 25):
-                point = section[j]
-                # Station m is copied from the parent frame in the editable cage.
-                if abs(point.co.x - x) < 0.003:
-                    anchors[index] = point
+                anchors[index] = section[j]
         for j, index in enumerate(rows[-1][: press.ROOF_COURSE + 1], 31):
             point = ends[press.AFT][j]
             if abs(point.co.x - press.AFT) < 0.003:

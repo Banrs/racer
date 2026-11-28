@@ -128,9 +128,9 @@
       -0.03,
       -0.12
     ],
-    "description": "The upper shutline rises with positive elevation curvature. The outer rollover has a shallow positive slope. Its reflected edge moves between the side and three-quarter views.",
-    "foreSeamMeasurements": {
-      "origin": "Native Top Gear studio side plate 004 and plan plate 005. Dark trim center. Nearby bright edge was checked independently.",
+    "description": "The rising silver feature is the contour of a continuous painted panel. The lower edge gains height slowly and approaches level near the rear wheel.",
+    "foreContourMeasurements": {
+      "origin": "Native Top Gear studio side plate 004 and plan plate 005. Readings along the high-contrast shoulder contour, with an adjacent bright edge for comparison.",
       "columns": [
         "X metres",
         "half-breadth metres",
@@ -261,7 +261,108 @@
           3806
         ]
       ]
-    }
+    },
+    "lowerRollSidePhotoXZMetres": [
+      [
+        0.74,
+        0.6022
+      ],
+      [
+        0.79,
+        0.6051
+      ],
+      [
+        0.84,
+        0.6078
+      ],
+      [
+        0.89,
+        0.6104
+      ],
+      [
+        0.94,
+        0.6127
+      ],
+      [
+        0.99,
+        0.6149
+      ],
+      [
+        1.04,
+        0.6168
+      ],
+      [
+        1.07,
+        0.6177
+      ],
+      [
+        1.11,
+        0.6189
+      ]
+    ],
+    "lowerRollObservation": "Model-scale positions conditional on the measured plan breadth. The soft side highlight gives about 2\u20135 mm of placement uncertainty. The quarter reflection is 11\u201313 mm lower and also levels toward the wheel."
   },
-  "continuity": "Regular bicubic surface interiors have continuous second derivatives. The evaluated assembly also contains physical parting lines, cut edges, separate components and extraordinary subdivision vertices. Whole-assembly G2 continuity is not established."
+  "continuity": "Regular bicubic surface interiors have continuous second derivatives. The evaluated assembly also contains physical parting lines, cut edges, separate components and extraordinary subdivision vertices. Whole-assembly G2 continuity is not established.",
+  "rearWheelLeadingHem": {
+    "sourceViews": [
+      "rbat_side",
+      "tg03_front34"
+    ],
+    "axisReference": "wheel-openings.json",
+    "description": "Signed difference between the triangulated painted edge and the model. X is positive aft and breadth is positive outboard. The carbon deflector overlaps the lowest station in the quarter view.",
+    "columns": [
+      "heightMM",
+      "referenceMinusModelLongitudinalMM",
+      "referenceMinusModelHalfBreadthMM"
+    ],
+    "observations": [
+      [
+        370,
+        12.9,
+        1.03
+      ],
+      [
+        380,
+        9.2,
+        2.08
+      ],
+      [
+        390,
+        5.5,
+        2.34
+      ],
+      [
+        400,
+        3.0,
+        2.39
+      ],
+      [
+        420,
+        0.4,
+        1.54
+      ],
+      [
+        440,
+        -0.4,
+        1.85
+      ],
+      [
+        460,
+        0.0,
+        0.88
+      ]
+    ],
+    "sampledFinClearanceMM": {
+      "minimumFromInnerFace": 13.706,
+      "minimumFromOuterFace": 14.503,
+      "longitudinalRangeM": [
+        1.04,
+        1.208
+      ],
+      "verticalRangeM": [
+        0.295,
+        0.36
+      ]
+    }
+  }
 }

@@ -302,12 +302,27 @@
   ],
   "engineCoverJointEndsXYm": [
     [
-      0.4391,
-      0.6818
+      0.439843,
+      0.681605
     ],
     [
       1.0651,
       0.5175
     ]
-  ]
+  ],
+  "forwardWheelOpeningBearing": {
+    "heightAndHalfBreadthM": [
+      [
+        0.37,
+        0.9627
+      ],
+      [
+        0.46,
+        0.9727
+      ]
+    ],
+    "foreSeatXMetres": 1.16,
+    "aftSeatXMetres": 1.245,
+    "source": "Silver side 004 and front quarter 003. Visible painted return ahead of the rear tyre."
+  }
 }

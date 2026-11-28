@@ -1768,5 +1768,76 @@
     3313.5
   ],
   "formula": "Multiply each conditional endpoint by sqrt((actual effective front diameter / 710) * (actual effective rear diameter / 730)) to change the mounted circumference datum. Distances Df,Dr are contact-free physical diameters in millimetres. The native axle separation divided by the geometric mean of both local longitudinal magnifications is exact on a common projective line. Unequal transverse track, suspension height, residual steering and axial offsets between the tread and the observed hub affect its application to a real car. The blue garage tyres and the marked Goodwood fittings are compared conditionally.",
-  "limits": "One garage exposure, circular free-tread sections and shared longitudinal axle direction. The complete casing is partly occluded. Dark shoulders and loaded footprints are excluded. Measured edge width, departure from one conic, lens principal point and curvature, and omission of whole free sectors are exposed. Tyre operation and differences between the garage car and the moving car have no published tolerance. The source has no camera EXIF. The factory has not published a wheelbase."
+  "limits": "One garage exposure, circular free-tread sections and shared longitudinal axle direction. The complete casing is partly occluded. Dark shoulders and loaded footprints are excluded. Measured edge width, departure from one conic, lens principal point and curvature, and omission of whole free sectors are exposed. Tyre operation and differences between the garage car and the moving car have no published tolerance. The source has no camera EXIF. The factory has not published a wheelbase.",
+  "wheelbaseCandidates": {
+    "modelMM": 3185,
+    "earlierPackageMM": 3150,
+    "originalCalibrationCandidateMM": [
+      3185,
+      3205
+    ],
+    "modelProvenance": "The original nine-camera calibration compared two preset wheelbases under assumed tyre and flange dimensions. The earlier package recorded 3150 mm as an input. The studio side camera used axles at X = \u00b11.5925 m.",
+    "stationaryBlue": {
+      "source": "https://images.evo.co.uk/evo/2026/04%20April/Red%20Bull%20RB17%20evo%2003_xfipf4.jpg",
+      "nominalOutsideDiameterMM": {
+        "front": 710,
+        "rear": 730
+      },
+      "trialCount": 24,
+      "completeEnvelopeMM": [
+        3031.55,
+        3313.5
+      ],
+      "commonOverlapMM": [
+        3136.83,
+        3224.46
+      ],
+      "centreLensTrialRangeMM": [
+        3092.68,
+        3267.03
+      ],
+      "requiredTreadChordAt3150px": 380.86,
+      "requiredTreadChordAt3185px": 376.67
+    },
+    "studioSilver": {
+      "source": "https://www.topgear.com/sites/default/files/2025/12/004_0.jpg",
+      "hubPicksNativePx": [
+        [
+          3224,
+          4360
+        ],
+        [
+          10803,
+          4327
+        ]
+      ],
+      "projectedHubSpacingPx": 7579.07,
+      "frontFlangeDiameterPx": [
+        1202.3,
+        1207.1
+      ],
+      "rearFlangeDiameterPx": [
+        1222.4,
+        1228.1
+      ],
+      "requiredGeometricMeanExternalFlangeDiameterMM": {
+        "3150": [
+          503.9,
+          506.0
+        ],
+        "3185": [
+          509.5,
+          511.7
+        ]
+      }
+    },
+    "tyreMarkings": {
+      "front": "31/71-18",
+      "rear": "34/73-18",
+      "beadSeatDiameterMM": 457.2,
+      "frontPhoto": "https://levolant.jp/wp-content/uploads/2026/07/RB17_06_LV_260728_Goodwood_FoS.jpg",
+      "rearPhoto": "https://levolant.jp/wp-content/uploads/2026/07/RB17_07_LV_260728_Goodwood_FoS.jpg"
+    },
+    "conclusion": "Both candidates lie within every tested parked-blue image interval. The silver image resolves the flange and hub spacing in pixels. Absolute scale still requires a measured external flange or operating tyre diameter."
+  }
 }

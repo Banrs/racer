@@ -7,7 +7,7 @@ face above the rear fork.
 """
 
 from functools import lru_cache
-from math import cos, pi, sin
+from math import asin, atan2, cos, pi, sin, tan
 from mathutils import Vector
 from pathlib import Path
 import json
@@ -32,7 +32,8 @@ _rail = _cubic("breadthAndTangentAngle")
 _ledge = np.asarray(_seats["upperLedgeXZMetres"])
 _pitch = np.diff(_ledge[:, 1])[0] / np.diff(_ledge[:, 0])[0]
 _fore_height = _cubic("foreHeight")
-_parting = _cubic("upperPartingLine")
+_contour = _cubic("housingContour")
+_aft_roll = _seats["aftLowerRollover"]
 
 
 @lru_cache(maxsize=8192)
@@ -40,58 +41,67 @@ def seat_section(x):
     if x < _ledge[0, 0]:
         z = _fore_height(x)
     else:
-        z = _ledge[0, 1] + (x - _ledge[0, 0]) * _pitch
+        straight = _ledge[0, 1] + (x - _ledge[0, 0]) * _pitch
+        q = x - _aft_roll["originXMetres"]
+        sweep = _aft_roll["heightMetres"] + q * (
+            _aft_roll["slope"] + 0.5 * q * _aft_roll["heightSecondDerivativePerM"]
+        )
+        z = _mix(
+            straight, sweep, _ease(_ledge[0, 0], _aft_roll["fullSectionAtXMetres"], x)
+        )
     return float(_rail(x)[0]), float(z)
 
 
-def parting_line(x):
-    """Reference rail of the rear clamshell, above and inboard of the brow."""
-    return _parting(x)
+def contour_position(x):
+    """Breadth and elevation of the rising painted shoulder."""
+    return _contour(x)
 
 
-# Two panels are cut from this common upper section. The centre controls
-# share a tangent through the surveyed shutline. The last three carry the
-# same tangent and zero transverse curvature as the extractor wall.
+# One cubic sheet crosses the elevated shoulder and runs to the lower roll.
+# Its final controls carry the tangent of the extractor wall.
 _band_knots = np.r_[np.zeros(4), np.arange(1, 7), np.full(4, 7)]
 _band_basis = BSpline(_band_knots, np.eye(10), 3)
 
 
-def housing_seam(x):
+def housing_contour(x):
     outer = np.asarray(outer_coedge(x))
     lip = outer - 0.012 * np.asarray(seat_tangent(x))
     if x <= FRONT_FRAMES[-1]:
-        return _mix(lip, np.r_[x, _parting(x)], _ease(-0.45, FRONT_FRAMES[-1], x))
-    return np.r_[x, _parting(x)]
+        return _mix(lip, np.r_[x, _contour(x)], _ease(-0.45, FRONT_FRAMES[-1], x))
+    return np.r_[x, _contour(x)]
 
 
 def housing_deck(x, root, slope, fraction):
     end = np.asarray(outer_coedge(x))
     tangent = seat_tangent(x)
     offset = np.array([0, 1, tangent.z / tangent.y])
-    seam = housing_seam(x)
+    crest = housing_contour(x)
     root = np.asarray(root, float)
     start_y = root[1]
-    shortened = start_y > seam[1] - 0.010
+    shortened = start_y > crest[1] - 0.010
     if shortened:
-        root = np.array([x, seam[1] - 0.055, seam[2] + 0.004])
-    span = end[1] - seam[1]
-    g = min(0.012, 0.13 * span)
-    inward = np.array([0, 1, -0.09 - 0.20 * _ease(0.60, 1.02, x)])
-    root_handle = min(0.055, 0.21 * (seam[1] - root[1]))
+        root = np.array([x, crest[1] - 0.055, crest[2] + 0.004])
+    span = end[1] - crest[1]
+    handle = min(0.020, 0.18 * span, 0.17 * (crest[1] - root[1]))
+    top_tangent = np.array([0, 1, -0.09 - 0.20 * _ease(0.60, 1.02, x)])
+    crossfall = (end - crest) / span
+    inward = crest - handle * top_tangent
+    outward = crest + handle * _mix(top_tangent, crossfall, 0.42)
+    # The limit of a uniform cubic at the middle knot has weights 1:4:1.
+    middle = (6 * crest - inward - outward) / 4
+    root_handle = min(0.055, 0.21 * (crest[1] - root[1]))
     a = root + root_handle * np.array([0, 1, slope])
-    c = seam - g * inward
-    lead = seam + g * inward
     fin = end - 0.105 * span * offset
     entry = 3 * fin - 2 * end
     controls = np.array(
         [
             root,
             a,
-            _mix(a, c, 0.57),
-            c,
-            seam,
-            lead,
-            _mix(lead, entry, 0.5),
+            _mix(a, inward, 0.57),
+            inward,
+            middle,
+            outward,
+            _mix(outward, entry, 0.5),
             entry,
             fin,
             end,
@@ -191,6 +201,8 @@ _vault = _seats["vault"]
 _vault_rails = BSpline(_vault["knots"], _vault["controlSections"], 3)
 SHELF_PLANE = np.array(_vault["shelfPlane"])
 HOUSING_ROLL_M = _vault["upperRollRadiusM"]
+WHEELHOUSE_ROLL_M = _vault["wheelhouseRollRadiusM"]
+SHOULDER_SPANS = tuple(_seats["shoulderFrameSpans"])
 FORK_START = 0.864
 ROOF_COURSE, SILL_COURSE, DECK_COURSE = 12, 18, 22
 # Cross section through the actual tool; all interior knots have multiplicity one.
@@ -323,7 +335,7 @@ def _longitudinal(field):
         np.r_[
             _rail.t,
             _fore_height.t,
-            _parting.t,
+            _contour.t,
             _vault_rails.t,
             -0.18,
             0.16,
@@ -747,16 +759,17 @@ def _draft_section(s):
     down = Vector((0, tangent.z, -tangent.y))
     rail = [Vector(p) for p in _vault_rails(np.clip(s, 0.15, AFT))]
     outer, lip, wall_top, wall_foot = rail
-    # A constant section along the visible edge. The first three controls
-    # continue the planar bearing with zero transverse curvature at the joint.
-    r = HOUSING_ROLL_M
-    # Turn only as far as the physical wall requires. Above the extractor
-    # the skin returns inboard. Ahead of the wheel it descends almost
-    # vertically, over the broader shoulder of the wheel housing.
-    wall = (outer - top).normalized()
-    drawing = _ease(0.34, 0.52, s)
-    exit_direction = down.lerp(wall, drawing).normalized()
-    run = min((r + 0.030 * _ease(0.77, 1.05, s)), 0.31 * (outer - top).length)
+    # The wall from the end of the roll to the shoulder is tangent to the
+    # forming radius. Its angle closes toward the wheel. The corresponding
+    # tangent setback shortens as the angle closes.
+    radius = _mix(HOUSING_ROLL_M, WHEELHOUSE_ROLL_M, _ease(0.72, 1.16, s))
+    radius = min(radius, 0.24 * (outer - top).length)
+    to_shoulder = outer - (top + radius * down)
+    angle = atan2(to_shoulder.dot(down), to_shoulder.dot(tangent))
+    angle += asin(radius / to_shoulder.length)
+    angle = _mix(pi / 2, angle, _ease(0.34, 0.52, s))
+    exit_direction = cos(angle) * tangent + sin(angle) * down
+    run = radius * tan(angle / 2)
     after_roll = top + run * (tangent + exit_direction)
     a, crown, b = _turn(after_roll, outer, lip, 0.027)
     c, nose, d = _turn(b, lip, wall_top, 0.031)
@@ -877,7 +890,7 @@ class _Cage:
         self.material.append(material)
 
 
-def pressing(sign):
+def pressing(sign, crest_stations):
     g = _Cage(sign)
     grid = []
     removed = {}
@@ -888,41 +901,24 @@ def pressing(sign):
         web = _web(s)
         cross = [*web[:-1], *deck, *_roll(deck[-1])]
         grid.append([g.vertex(p) for p in cross])
-    # Across the visible brow the broad painted band and extractor wall
-    # are one quad sheet. Its only free upper edge is the actual inboard
-    # clamshell shutline. Both ends share the transverse body frame.
+    # Each course follows one forming surface. The crest uses the frame
+    # spacing of the clamshell. The lower edge shares the extractor vertices.
+    first = next(i for i, row in enumerate(STATIONS) if row[0] >= FRONT_FRAMES[-1])
     bands = []
-    for i, (station, _, _) in enumerate(STATIONS):
-        if station < FRONT_FRAMES[-1]:
-            continue
-        seam = housing_seam(station)
-        stock = seam - np.array([0, 0.12, 0.0])
-        section = housing_deck(station, stock, 0, np.linspace(3, 7, 7) / 7)
-        ids = [g.vertex(Vector(p)) for p in section[:-1]] + [grid[i][0]]
-        g.band[station] = ids
-        bands.append(ids)
+    for i, crest_x in enumerate(crest_stations, first):
+        station = STATIONS[i][0]
+        cells = []
+        for fraction in np.linspace(0, 1, 7)[:-1]:
+            x = _mix(crest_x, station, _ease(0, 1, fraction))
+            root = housing_contour(x) - np.array([0, 0.12, 0])
+            point = housing_deck(x, root, 0, (3 + 4 * fraction) / 7)
+            cells.append(g.vertex(Vector(point)))
+        cells.append(grid[i][0])
+        g.band[station] = cells
+        bands.append(cells)
     for a, b in zip(bands, bands[1:]):
         for j in range(len(a) - 1):
             g.face((a[j], b[j], b[j + 1], a[j + 1]))
-
-    # The exposed edge of the removable skin doubles back beneath the
-    # mating upper panel. The thin parting line is closed to the wheel bay.
-    upper_returns = []
-    for station, ids in g.band.items():
-        seam = Vector(g.verts[ids[0]])
-        tangent = Vector(
-            (0, sign, -0.09 - 0.20 * _ease(0.60, 1.02, station))
-        ).normalized()
-        inside = Vector((0, sign * tangent.z, -abs(tangent.y)))
-        row = [ids[0]]
-        for width, gauge in ((0.0005, 0.0017), (0.009, 0.0028)):
-            p = seam - width * tangent + gauge * inside
-            row.append(len(g.verts))
-            g.verts.append(tuple(p))
-        upper_returns.append(row)
-    for a, b in zip(upper_returns, upper_returns[1:]):
-        for j in range(2):
-            g.face((a[j + 1], b[j + 1], b[j], a[j]), 1)
 
     # Identify apertures topologically. Their borders are shared with the
     # parent shell and turn back into the open cooling passage.

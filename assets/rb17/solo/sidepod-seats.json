@@ -34,6 +34,7 @@
       1.07
     ],
     "upperRollRadiusM": 0.0085,
+    "wheelhouseRollRadiusM": 0.031,
     "shelfPlane": [
       -0.17183,
       0.19135,
@@ -540,7 +541,7 @@
       0.575302
     ]
   },
-  "upperPartingLine": {
+  "housingContour": {
     "columns": [
       "halfBreadthM",
       "elevationM"
@@ -623,5 +624,34 @@
         0.745622489
       ]
     ]
-  }
+  },
+  "aftLowerRollover": {
+    "originXMetres": 0.9,
+    "heightMetres": 0.610895,
+    "slope": 0.047654,
+    "heightSecondDerivativePerM": -0.088044,
+    "fullSectionAtXMetres": 0.74
+  },
+  "shoulderFrameSpans": [
+    5,
+    5,
+    5,
+    1,
+    3,
+    1,
+    5,
+    3,
+    5,
+    1,
+    3,
+    3,
+    3,
+    3,
+    1,
+    1,
+    1,
+    1,
+    1,
+    1
+  ]
 }

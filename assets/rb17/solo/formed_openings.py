@@ -217,9 +217,7 @@ def open_ends(end_material):
 def install(body, scoop, deck):
     data = json.loads(Path(__file__).with_name("upper-openings.json").read_text())
     rear = json.loads(Path(__file__).with_name("rear-press.json").read_text())
-    cover_joint = np.asarray(rear["engineCoverJointEndsXYm"])
-    lead = cover_joint[1] - cover_joint[0]
-    cover_joint[0] -= 0.025 * lead / np.linalg.norm(lead)
+    cover_joint = rear["engineCoverJointEndsXYm"]
     bay_joint = rear["rearPanelJointXYm"]
     tools = bpy.data.collections.new("Upper panel trimming dies")
     tools.use_fake_user = True

@@ -36,19 +36,19 @@ FORE, AFT = -0.883, 1.070
 # Longitudinal sections. Full breadth of the louvred mould, top of its outer
 # roll, keel height, radial distance from shoulder to sill tangent, in metres.
 SECTIONS = (
-    (FORE, 0.978, 0.629, 0.619, 0.014),
-    (-0.780, 0.898, 0.639, 0.626, 0.024),
-    (-0.680, 0.876, 0.649, 0.635, 0.036),
-    (-0.580, 0.866, 0.652, 0.637, 0.052),
-    (-0.450, 0.869, 0.630, 0.610, 0.074),
-    (-0.300, 0.892, 0.601, 0.540, 0.094),
-    (-0.150, 0.916, 0.552, 0.436, 0.108),
-    (0.035, 0.949, 0.481, 0.332, 0.116),
-    (0.235, 0.964, 0.408, 0.242, 0.114),
-    (0.435, 0.950, 0.342, 0.202, 0.106),
-    (0.610, 0.916, 0.282, 0.170, 0.092),
-    (0.750, 0.876, 0.242, 0.156, 0.076),
-    (0.855, 0.836, 0.224, 0.160, 0.064),
+    (FORE, 0.968, 0.629, 0.619, 0.014),
+    (-0.780, 0.890, 0.639, 0.626, 0.024),
+    (-0.680, 0.830, 0.649, 0.635, 0.036),
+    (-0.580, 0.804, 0.652, 0.637, 0.052),
+    (-0.450, 0.817, 0.630, 0.610, 0.074),
+    (-0.300, 0.847, 0.601, 0.540, 0.094),
+    (-0.150, 0.875, 0.552, 0.436, 0.108),
+    (0.035, 0.902, 0.481, 0.332, 0.116),
+    (0.235, 0.910, 0.408, 0.242, 0.114),
+    (0.435, 0.894, 0.342, 0.202, 0.106),
+    (0.610, 0.853, 0.282, 0.170, 0.092),
+    (0.750, 0.833, 0.242, 0.156, 0.076),
+    (0.855, 0.816, 0.224, 0.160, 0.064),
     (0.935, 0.766, 0.230, 0.182, 0.054),
     (1.005, 0.679, 0.246, 0.210, 0.040),
     (AFT, 0.606, 0.264, 0.238, 0.025),
@@ -236,6 +236,19 @@ def _deck_z(x, y):
     # The crossfall grows towards the outer return. The gentle elevated inboard
     # shoulder produces a broad highlight through all of the louvre lands.
     z = _mix(z0, shoulder, 0.50 * t + 0.33 * t * t + 0.17 * t * t * t)
+    if x < 0.245:
+        # At the front the cassette continues the upper clamshell's tangent.
+        # Its outer roll and the clamshell seat determine a single section.
+        # Farther aft the two branches separate into the extraction passage.
+        across_width = w - y0
+        tangent = seat_tangent(x)
+        slope = tangent.z / max(.10, tangent.y)
+        s = 1 - t
+        joined = (
+            (1 + 2 * t) * s * s * z0 + t * t * (3 - 2 * t) * shoulder
+            + across_width * t * s * (s * slope + .14 * t)
+        )
+        z = _mix(joined, z, _ease(.055, .245, x))
     # The louvres sit in one shallow pressing that fades into the outer flank.
     transverse = _clamp((y - 0.682) / 0.238)
     front = -0.205 + 0.185 * transverse**1.70

@@ -5,6 +5,7 @@ import numpy as np
 from mathutils import Vector
 from panel_work import edit
 from wheel_forms import ease
+from clamshell_die import Clamshell
 import sidepod_press as press
 
 
@@ -28,11 +29,12 @@ def mount(bm, hand):
     old = {v for f in to_remove for v in f.verts}
     bmesh.ops.delete(bm, geom=list(to_remove), context="FACES_ONLY")
     grid = []
+    die = Clamshell()
     mirror = np.array([1, hand, 1])
     for i, row in rows.items():
         original = np.array([np.array(row[j].co) * mirror for j in range(16, 44)])
         t = original[9, 0]
-        weight = ease((t + 0.889) / 0.095) * ease((1.090 - t) / 0.081)
+        weight = ease((t + 0.889) / 0.095) * ease((1.090 - t) / 0.043)
         if not weight > 0 or i in (u0, u1):
             grid.append([row[j] for j in range(16, 44)])
             continue
@@ -41,15 +43,26 @@ def mount(bm, hand):
         # Give the removable cassette its real 1.4 mm assembly reveal.
         tangent = np.asarray(press.seat_tangent(s))
         seat = seat - 0.0014 * tangent
+        shoulder = ease((t - .71) / .20)
+        if shoulder > 0:
+            # The outer lip overlaps the cassette's mounting ledge on the
+            # underside. Its painted extremity follows the rear fender die.
+            seat[1] += shoulder * (die.rear_breadth(t) - seat[1])
+            seat[2] += .0028 * shoulder
         root = original[0].copy()
-        shift = max(0, root[1] - (seat[1] - 0.041))
-        # Carry the mounting ledge into the actual adjoining inboard deck.
-        # The indexed rear suspension bay is outside this forming operation.
-        if shift > 0:
-            for j in range(6, 17):
-                if j in row:
-                    row[j].co.y -= hand * weight * shift * ease((j - 6) / 10)
-            root[1] -= shift
+        # Spread the mounting courses across the deck. Stacking them close
+        # to the seat makes the limit surface crease as the rear arch rises.
+        inner_course = 16
+        while inner_course > 6 and inner_course - 1 in row:
+            inner_course -= 1
+        if inner_course < 16:
+            start = row[inner_course].co.y * hand
+            end = min(root[1], start + .59 * (seat[1] - start))
+            redistribute = weight * ease((t + .25) / .55) * ease((1.00 - t) / .13)
+            for j in range(inner_course + 1, 17):
+                phase = (j - inner_course) / (16 - inner_course)
+                breadth = start + phase * (end - start)
+                row[j].co.y += redistribute * (hand * breadth - row[j].co.y)
         root = np.array(row[16].co) * mirror
         tangent2 = np.array([0, tangent[1], tangent[2]])
         length = np.linalg.norm(seat - root)

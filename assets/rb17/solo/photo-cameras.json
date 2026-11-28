@@ -879,6 +879,24 @@
         4730,
         4520
       ]
+    ],
+    "front-fender-sidepod-plan": [
+      "rbat_plan",
+      [
+        4810,
+        1695,
+        6090,
+        2495
+      ]
+    ],
+    "rear-fender-sidepod-plan": [
+      "rbat_plan",
+      [
+        9150,
+        1650,
+        10500,
+        2450
+      ]
     ]
   }
 }

@@ -3,18 +3,20 @@
 import json
 from pathlib import Path
 import numpy as np
-from scipy.interpolate import CubicSpline, PchipInterpolator
+from scipy.interpolate import BSpline, CubicSpline, PchipInterpolator
 from panel_work import Panel, edit, stations
 from wheel_forms import WheelOpening, ease
+from clamshell_die import Clamshell
 
 
 def form(bm, hand):
-    chart = Panel(bm, hand, 99, 111, 20, 43)
+    chart = Panel(bm, hand, 98, 111, 20, 43)
     p = chart.p.copy()
     p[:, :, 1] *= hand
     x = p[:, 4, 0]
     blend = CubicSpline(x, p, axis=0)
     axle = WheelOpening("rear")
+    die = Clamshell()
     edge = p[:, 20].copy()
     angle = np.degrees(
         np.unwrap(
@@ -47,15 +49,18 @@ def form(bm, hand):
         )
         rim = a[20].copy()
         circular = axle.circular(azimuth(np.clip(t, x[1], x[-2])))
-        rim[[0, 2]] += retained * (circular - rim[[0, 2]])
+        # Ahead of the tyre the jamb follows the sidepod exit. Spinning this
+        # part of the panel about the axle pulls the shoulder aft at its join.
+        on_wheel = retained * ease((t - 1.105) / .205)
+        rim[[0, 2]] += on_wheel * (circular - rim[[0, 2]])
         r0 = np.clip(t, t0, t1)
         y_read, z_top, z_low = shots(r0)
-        centre = a[3:8][np.argmax(a[3:8, 2])]
+        land = a[0, 1] + .69 * (rim[1] - a[0, 1])
         photo_weight = ease((t - t0 + 0.11) / 0.11) * ease((t1 + 0.11 - t) / 0.11)
-        top = (1.0 - photo_weight) * centre[2] + photo_weight * (
+        top = (1.0 - photo_weight) * die.height(t, land) + photo_weight * (
             z_top + (t - r0) * shots(r0, 1)[1]
         )
-        ycut = centre[1] + photo_weight * (y_read - centre[1])
+        ycut = land + photo_weight * (y_read - land)
         ycut = np.clip(ycut, a[0, 1] + 0.024, rim[1] - 0.023)
         gap = (
             ease((t - 1.19) / 0.15)
@@ -64,7 +69,9 @@ def form(bm, hand):
         )
         start = a[0].copy()
         joint = np.array([t, ycut, top])
-        low = joint + [0, 0.0020, -gap - 0.0016]
+        opened = ease((t - 1.15) / .14) * ease((2.12 - t) / .09)
+        spacing = (1 - opened) * .022 + opened * .002
+        low = joint + [0, spacing, -gap - opened * .0016]
         width = max(0.01, rim[1] - low[1])
         direction = low[[0, 2]] - rim[[0, 2]]
         unit = np.array([direction[0], 0, direction[1]]) / max(
@@ -74,6 +81,23 @@ def form(bm, hand):
         radius = axle.roll
         centre_roll = rim + radius * unit
         root = centre_roll + radius * outer
+        # The rear wheel lip turns in below the shoulder. Its breadth is
+        # independent of the sprung body's widest point seen in plan.
+        shoulder_y = float(die.rear_breadth(t))
+        dx, dz = root[0] - low[0], root[2] - low[2]
+        shoulder = BSpline(
+            [0, 0, 0, 0, .23, .48, .75, 1, 1, 1, 1],
+            [
+                low,
+                [t, low[1] + .58 * (shoulder_y-low[1]), low[2]],
+                [t + .04*dx, shoulder_y - .002, low[2] + .035*dz],
+                [t + .14*dx, shoulder_y + .0015, low[2] + .18*dz],
+                [t + .44*dx, shoulder_y + .001, low[2] + .51*dz],
+                [root[0] - .18*dx, root[1] + .35*(shoulder_y-root[1]), root[2] - .19*dz],
+                root,
+            ],
+            3,
+        )
 
         def section(f):
             # An ellipse has a vertical tangent at the hem and a transverse
@@ -82,11 +106,12 @@ def form(bm, hand):
             point = root + np.sin(theta) * (low - root)
             # The lateral travel runs from the outer hem inboard to the slot.
             point[1] = root[1] + (low[1] - root[1]) * (1.0 - np.cos(theta))
-            return point
+            cheek = 1 - ease((t - 1.34) / .24)
+            return point + cheek * (shoulder(1 - f) - point)
 
         for j, f in ((1, 0.35), (2, 0.64), (3, 0.87), (4, 0.974), (5, 1.0)):
             a[j] = start + f * (joint - start)
-            a[j, 2] += 0.006 * np.sin(np.pi * f)
+            a[j, 2] += 0.003 * np.sin(np.pi * f)
         a[6] = low
         for j, f in enumerate(
             (
@@ -124,7 +149,7 @@ def form(bm, hand):
                 else chart.vertex(row[j])
             )
     chart.connect([r[0] for r in chart.grid], [cells[i, 1] for i in range(n)])
-    core = np.flatnonzero((dense >= 1.18) & (dense <= 2.09))
+    core = np.flatnonzero((dense >= 1.31) & (dense <= 2.09))
     first, last = core[0], core[-1]
     for i in range(n - 1):
         for j in range(1, m - 1):

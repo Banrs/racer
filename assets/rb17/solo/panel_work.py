@@ -52,16 +52,43 @@ class Panel:
         return f
 
     def connect(self, coarse, fine):
-        # Two quadrangles convert one tangential bay into three. Poles live
-        # on the outer transition courses, clear of all rolled profiles.
+        # Carry the additional stations across the neighbouring painted quads.
+        # End the three-to-one change on the return at the suspension opening.
+        # All crown and crest faces then have matching longitudinal edge flow.
+        used = set()
+        strips = []
         for i, (a, b) in enumerate(zip(coarse, coarse[1:])):
-            w, x, y, z = fine[3 * i : 3 * i + 4]
-            if i % 2:
-                self.face([a, b, z, y])
-                self.face([a, y, x, w])
-            else:
-                self.face([a, b, x, w])
-                self.face([b, z, y, x])
+            row = fine[3 * i : 3 * i + 4]
+            strip = []
+            edge = self.bm.edges.get((a, b))
+            while edge:
+                faces = [f for f in edge.link_faces if f not in used]
+                if len(faces) != 1 or len(faces[0].verts) != 4:
+                    break
+                face = faces[0]
+                if face.material_index != self.material or face.normal.z < .22:
+                    break
+                ring = list(face.verts)
+                k = ring.index(a)
+                step = 1 if ring[(k + 1) % 4] == b else -1
+                c, d = ring[(k - step) % 4], ring[(k + 2 * step) % 4]
+                if c.co.y * self.sign < .01 or d.co.y * self.sign < .01:
+                    break
+                strip.append((a, b, face.material_index))
+                used.add(face)
+                a, b = c, d
+                edge = self.bm.edges.get((a, b))
+            strips.append((row, strip, a, b))
+        bmesh.ops.delete(self.bm, geom=list(used), context="FACES_ONLY")
+        for row, strip, a, b in strips:
+            for c, d, material in strip:
+                across = [c, self.vertex(c.co.lerp(d.co, 1 / 3)),
+                          self.vertex(c.co.lerp(d.co, 2 / 3)), d]
+                for k in range(3):
+                    self.face([row[k], row[k + 1], across[k + 1], across[k]], material)
+                row = across
+            self.face([a, b, row[3], row[2]])
+            self.face([a, row[2], row[1], row[0]])
 
 
 def edit(body, work):

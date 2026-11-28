@@ -10,6 +10,8 @@ Start with the silver studio exposures for the parked shape. The blue studio and
 - **Rear openings and diffuser**. [Top Gear 009 direct rear](<https://www.topgear.com/sites/default/files/2025/12/009_0.jpg>) · [Top Gear 007 rear three-quarter](<https://www.topgear.com/sites/default/files/2025/12/007_0.jpg>) · [Top Gear 013 rear suspension detail](<https://www.topgear.com/sites/default/files/2025/12/013_0.jpg>) · [Top Gear blue Goodwood rear](<https://www.topgear.com/sites/default/files/2026/07/729AB430-CF13-46EC-8745-DDF2D996789D2.jpg>)
 - **Fender crowns and opening shoulders**. [Top Gear 003 front quarter](<https://www.topgear.com/sites/default/files/2025/12/003_0.jpg>) · [Top Gear 004 side profile](<https://www.topgear.com/sites/default/files/2025/12/004_0.jpg>) · [Top Gear 012 steep front suspension detail](<https://www.topgear.com/sites/default/files/2025/12/012_0.jpg>) · [Top Gear 008 elevated rear haunches](<https://www.topgear.com/sites/default/files/2025/12/008_0.jpg>)
 
+The side exposure resolves six swept openings on each sidepod. Four are fully visible overhead. The narrow horizontal opening above the rear pair is a separate vent. [Native side crop](preview/native/louvre-count.png) · [Full side original](https://www.topgear.com/sites/default/files/2025/12/004_0.jpg) · [Full overhead original](https://www.topgear.com/sites/default/files/2025/12/005_0.jpg)
+
 ## Full source inventory
 
 The list retains all 60 useful source assets from the photo audit, including the car-only portrait-format suspension detail. Dimensions are native pixels. The 2024 show car, people portraits and lower-resolution copies of retained exposures were excluded.

@@ -684,13 +684,6 @@ class Post {
     eu[12] = P('guideLo', 0.03); eu[13] = P('guideHi', 5);
     q.writeBuffer(this.expoU, 0, eu);
   }
-  // Developer read-back of the meter: { e, avg (nits), goal, ev }
-  async readExposure() {
-    const d = gpu.device, b = d.createBuffer({ size: 16, usage: GPUBufferUsage.COPY_DST | GPUBufferUsage.MAP_READ });
-    const enc = d.createCommandEncoder(); enc.copyBufferToBuffer(this.expoBuf, 0, b, 0, 16); d.queue.submit([enc.finish()]);
-    await b.mapAsync(GPUMapMode.READ); const f = new Float32Array(b.getMappedRange().slice(0)); b.unmap(); b.destroy();
-    return { e: f[0], avg: f[1], goal: f[2], ev: f[3] };
-  }
 
   // Encodes the chain; `target` is the canvas view. `exposure` scales the bloom's firefly filter to the image.
   run(enc, target, exposure, reset = false) {

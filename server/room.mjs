@@ -147,7 +147,7 @@ class Room {
     };
     this.raceOpts = null;
     this.state = 'loading';
-    this.log(`race: ${this.settings.circuit}, ${players.length} driver(s)`);
+    this.log(`race: ${this.settings.circuit}, ${players.length} driver(s), ${n} cars`);
     const def = circuitById(this.settings.circuit);
     this.trackP = prepareCircuit(def).then(() => getTrack(def.id));
     this.loadTimer = setTimeout(() => this._begin(), LOAD_TIMEOUT_MS);

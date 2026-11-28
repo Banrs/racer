@@ -11,6 +11,8 @@ import { lerp, saturate, PI, DEG } from '../core/math.js';
 const G = 9.81;
 const AIR_DENSITY = 1.2;
 const SIM_HZ = 360;          // fixed physics rate
+// Tyre friction on the track as a share of the dry, per Weather setting (Race's grip option; wet tyres in the rain)
+const WEATHER_GRIP = { clear: 1, drying: 0.93, rain: 0.78 };
 const RAD_TO_RPM = 30 / PI;
 
 // Estimated full-throttle curve [rpm, N m] for the 4.5 l naturally aspirated V10.
@@ -358,4 +360,4 @@ function gearForSpeed(p, v) {
   return p.ratios.length;
 }
 
-export { G, AIR_DENSITY, SIM_HZ, RAD_TO_RPM, F1_2030, classParams, makeCarParams, engineTorque, motorAxleTorque, brakePressureAt, brakePedalDemand, driveForceAt, aeroHoldTrim, aeroClA, aeroCdA, aeroDownforce, aeroDrag, gearForSpeed };
+export { G, AIR_DENSITY, SIM_HZ, WEATHER_GRIP, RAD_TO_RPM, F1_2030, classParams, makeCarParams, engineTorque, motorAxleTorque, brakePressureAt, brakePedalDemand, driveForceAt, aeroHoldTrim, aeroClA, aeroCdA, aeroDownforce, aeroDrag, gearForSpeed };

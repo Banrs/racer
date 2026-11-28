@@ -4,7 +4,7 @@
 // The slice directions rotate every frame; the denoiser blurs this frame's result with depth-aware weights, then
 // blends it with last frame's (reprojected by the G-buffer velocity, clamped to this frame's neighbourhood and
 // dropped where the depth no longer matches). The lighting pass upsamples the result with depth-aware weights.
-import { gpu, texture, fullscreenPipeline, uniformBuffer, bindGroup, computePassPipeline, dispatch2D } from '../gpu/device.js';
+import { gpu, texture, fullscreenPipeline, uniformBuffer, bindGroup, computePassPipeline, dispatch2D, drawFullscreen } from '../gpu/device.js';
 import { WGSL_VIEW, WGSL_COMMON, WGSL_TEMPORAL } from './common.js';
 
 const AO_FS = /* wgsl */`
@@ -144,8 +144,7 @@ class SSAO {
   }
   run(enc, reset) {
     gpu.device.queue.writeBuffer(this.ubo, 0, new Float32Array([this.slices, this.steps, this.radius, this.temporal && !reset ? 0.12 : 1]));
-    const pass = enc.beginRenderPass({ label: 'ssao', colorAttachments: [{ view: this.rawView, loadOp: 'clear', storeOp: 'store', clearValue: [1, 6e4, 0, 0] }] });
-    pass.setPipeline(this.pipeline); pass.setBindGroup(0, this.group); pass.draw(3); pass.end();
+    drawFullscreen(enc, this.pipeline, [this.rawView], [this.group], 'ssao', [1, 6e4, 0, 0]);
     const c = enc.beginComputePass({ label: 'ssao-denoise' });
     dispatch2D(c, this.pDenoise, this.gDenoise, this.hw, this.hh);
     c.end();

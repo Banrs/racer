@@ -1,0 +1,244 @@
+// Master vehicle package & shared boundary curves for the procedural Red Bull RB17.
+// Locked to 3.150 m wheelbase (confirmed against Michelin 31/71-18 front & 34/73-18 rear slicks on studio plates).
+// Car Frame: [s, w, h] in metres (s = aft from axle midpoint, w = right, h = up).
+import { pchipPts, cubicPts, clamp, sstep5 } from './cad.js';
+
+const SCALE_FROM_R57 = 3.150 / 3.185;
+
+// ---- Locked Master Dimensions (metres) -------------------------------------------------------------
+const PKG = {
+  wheelbase: 3.150,
+  sFront: -1.575,
+  sRear: 1.575,
+
+  // True Michelin competition slick specs (designation = tread width / OD - rim inches):
+  //   Front 31/71-18: 315 mm tread, 347 mm section width on 13.0 x 18 rim, 710 mm OD
+  //   Rear  34/73-18: 340 mm tread, 375 mm section width on 14.0 x 18 rim, 730 mm OD
+  trackF: 1.640,          // halfTrackF = 0.820 -> outer sidewall 0.9935 m (tucked ~18 mm inside 1.012 m arch)
+  trackR: 1.636,          // halfTrackR = 0.818 -> outer sidewall 1.0055 m (tucked ~10 mm inside 1.015 m arch)
+  halfTrackF: 0.820,
+  halfTrackR: 0.818,
+
+  tyreF: {
+    radius: 0.355,        // 710 mm OD
+    loadedH: 0.352,       // static loaded axle height (3 mm contact deflection)
+    treadHalfW: 0.1575,   // 315 mm tread width
+    sectionHalfW: 0.1735, // 347 mm sidewall-to-sidewall
+    rimBeadR: 0.2286,     // 18 inch = 457.2 mm bead seat
+    rimFlangeR: 0.250,    // 500 mm external carbon rim flange OD
+    rimHalfW: 0.165,      // 13.0 inch = 330 mm rim width
+  },
+  tyreR: {
+    radius: 0.365,        // 730 mm OD
+    loadedH: 0.362,       // static loaded axle height
+    treadHalfW: 0.170,    // 340 mm tread width
+    sectionHalfW: 0.1875, // 375 mm sidewall-to-sidewall
+    rimBeadR: 0.2286,     // 18 inch bead seat
+    rimFlangeR: 0.252,    // 504 mm external carbon rim flange OD
+    rimHalfW: 0.178,      // 14.0 inch = 356 mm rim width
+  },
+
+  // Wheelhouse arch openings (in Car Frame s, h)
+  archF: { s: -1.575, h: 0.355, r: 0.376, rollR: 0.004 },
+  archR: { s: 1.575, h: 0.364, r: 0.386, rollR: 0.004 },
+
+  // Brake discs (carbon-carbon)
+  brakeF: { outerR: 0.186, innerR: 0.114, thick: 0.034, wOffset: 0.046 },
+  brakeR: { outerR: 0.174, innerR: 0.106, thick: 0.032, wOffset: 0.044 },
+
+  // Overall envelope (metres)
+  sNoseTip: -2.567,
+  sFrontWingLE: -2.595,
+  sTailEnd: 2.438,
+  length: 5.033,
+  width: 2.040,
+  height: 1.100,
+
+  // Part IDs for Alpenglow active aero & rig channels (see src/world/carslot.js)
+  PART: {
+    BODY: 0,
+    REAR_FLAP: 1,
+    STEER_WHEEL: 2,
+    FRONT_FLAP: 3,
+    UPRIGHT_FL: 4, UPRIGHT_FR: 5, UPRIGHT_RL: 6, UPRIGHT_RR: 7,
+    SUSP_FL: 8, SUSP_FR: 9, SUSP_RL: 10, SUSP_RR: 11,
+  },
+};
+
+// ---- Shared Master Boundary Curves (0.000 mm seam guarantee across independent section modules) ----
+
+// 1. Carbon greenhouse / roof hoop / engine coaming outer boundary: s in [-1.902, +2.190] -> { w, h }
+//    Shared by forebody (bonnet cowl), sidepod (door beltline), rear (haunch engine-cover split), and greenhouse!
+const _ghEdgeW = pchipPts([
+  [-1.902, 0.000],
+  [-1.880, 0.015],
+  [-1.750, 0.057],
+  [-1.580, 0.145],
+  [-1.375, 0.246],
+  [-1.180, 0.340],
+  [-1.060, 0.390],
+  [-0.830, 0.466],
+  [-0.620, 0.514],
+  [-0.453, 0.534],
+  [-0.220, 0.538],
+  [-0.076, 0.533],
+  [ 0.025, 0.522],
+  [ 0.254, 0.469],
+  [ 0.475, 0.381],
+  [ 0.583, 0.334],
+  [ 0.712, 0.290],
+  [ 0.870, 0.255],
+  [ 0.950, 0.243],
+  [ 1.177, 0.215],
+  [ 1.572, 0.183],
+  [ 1.924, 0.166],
+  [ 2.190, 0.141],
+]);
+
+const _ghEdgeH = cubicPts([
+  [-1.902, 0.586],
+  [-1.750, 0.609],
+  [-1.560, 0.614],
+  [-1.375, 0.615],
+  [-1.180, 0.642],
+  [-1.060, 0.668],
+  [-0.830, 0.693],
+  [-0.453, 0.708],
+  [-0.076, 0.731],
+  [ 0.254, 0.769],
+  [ 0.583, 0.832],
+  [ 0.870, 0.817],
+  [ 1.177, 0.773],
+  [ 1.572, 0.632],
+  [ 1.924, 0.589],
+  [ 2.190, 0.580],
+]);
+
+function greenhouseEdge(s) {
+  const sc = clamp(s, -1.902, 2.190);
+  return { w: Math.max(0, _ghEdgeW.eval(sc)), h: _ghEdgeH.eval(sc) };
+}
+
+// 2. Greenhouse centreline spine height h(s): windscreen -> roof crown -> engine coaming
+const _ghSpineH = cubicPts([
+  [-1.902, 0.589],
+  [-1.750, 0.614],
+  [-1.520, 0.662],
+  [-1.375, 0.714],
+  [-1.180, 0.808],
+  [-1.060, 0.865],
+  [-0.830, 0.950],
+  [-0.600, 1.002],
+  [-0.453, 1.013],
+  [-0.220, 1.005],
+  [-0.076, 0.991],
+  [ 0.254, 0.958],
+  [ 0.583, 0.932],
+  [ 0.870, 0.899],
+  [ 1.177, 0.828],
+  [ 1.572, 0.663],
+  [ 1.924, 0.592],
+  [ 2.190, 0.583],
+]);
+
+function greenhouseSpineH(s) {
+  return _ghSpineH.eval(clamp(s, -1.902, 2.190));
+}
+
+// 3. Forebody-to-Sidepod join curve at s = -0.88 m (transverse section shared cleanly between forebody & sidepod)
+//    Runs from greenhouseEdge(-0.88) = (w=0.452, h=0.689) across the waist deck out to the fender shoulder rail (w=0.955, h=0.640)
+const FOREBODY_AFT_S = -0.88;
+function forebodyAftSection(t) {
+  // t in [0, 1]: 0 = greenhouse beltline, 1 = outer fender shoulder edge
+  const ge = greenhouseEdge(FOREBODY_AFT_S);
+  const w0 = ge.w, h0 = ge.h;
+  const w1 = 0.955, h1 = 0.635;
+  const w = w0 + (w1 - w0) * t;
+  // Subtle concave-to-convex waist deck (dips ~42 mm in the valley behind front bay, rises to fender shoulder)
+  const valley = -0.044 * Math.sin(Math.PI * Math.pow(t, 0.85)) * (1 - 0.35 * t);
+  const crest = 0.022 * Math.pow(Math.sin(Math.PI * clamp((t - 0.35) / 0.65, 0, 1)), 1.5);
+  const h = h0 + (h1 - h0) * sstep5(0, 1, t) + valley + crest;
+  return [FOREBODY_AFT_S, w, h];
+}
+
+// 4. Sidepod-to-Rear Haunch rising crest rail (s in [0.35, 2.18]) — razor-crisp shoulder line!
+//    Shared by sidepod upper return & rear haunch leading/outer edge.
+const _rearCrestW = cubicPts([
+  [0.35, 0.605],
+  [0.52, 0.695],
+  [0.72, 0.825],
+  [0.92, 0.938],
+  [1.15, 0.992],
+  [1.40, 1.012],
+  [1.65, 1.014],
+  [1.90, 0.996],
+  [2.10, 0.968],
+  [2.19, 0.945],
+]);
+const _rearCrestH = cubicPts([
+  [0.35, 0.602],
+  [0.52, 0.618],
+  [0.72, 0.648],
+  [0.92, 0.688],
+  [1.15, 0.728],
+  [1.40, 0.768],
+  [1.58, 0.782],
+  [1.76, 0.768],
+  [1.96, 0.722],
+  [2.19, 0.642],
+]);
+function rearCrest(s) {
+  const sc = clamp(s, 0.35, 2.19);
+  return { w: _rearCrestW.eval(sc), h: _rearCrestH.eval(sc) };
+}
+
+// 5. Rear wheel opening contour in (s, h) — fixes R57's front-upper arc eccentricity!
+//    angle theta in radians (0 = aft, PI/2 = top, PI = front): slightly broader forward upper arc matching studio 004.
+function rearArchPoint(theta) {
+  const c = Math.cos(theta), sn = Math.sin(theta);
+  // Subtle +14 mm forward upper flare centered around theta = 135 deg (3*PI/4)
+  const flare = 0.014 * Math.exp(-Math.pow((theta - 2.35) / 0.55, 2));
+  const r = PKG.archR.r + flare;
+  return [PKG.archR.s + r * c, PKG.archR.h + r * sn];
+}
+
+// Front wheel opening circular arc
+function frontArchPoint(theta) {
+  return [PKG.archF.s + PKG.archF.r * Math.cos(theta), PKG.archF.h + PKG.archF.r * Math.sin(theta)];
+}
+
+// 6. Suspension pickup hardpoints (right side, Car Frame [s, w, h], scaled to 3.150 m)
+const SUSP_PTS = {
+  front: {
+    upperForeIn: [-1.71, 0.19, 0.49],
+    upperAftIn:  [-1.27, 0.21, 0.50],
+    upperOut:    [-1.56, 0.73, 0.51],
+    lowerForeIn: [-1.88, 0.19, 0.25],
+    lowerAftIn:  [-1.26, 0.21, 0.25],
+    lowerOut:    [-1.58, 0.75, 0.23],
+    pushIn:      [-1.54, 0.22, 0.54],
+    pushOut:     [-1.58, 0.72, 0.26],
+    trackRodIn:  [-1.67, 0.21, 0.27],
+    trackRodOut: [-1.67, 0.73, 0.26],
+  },
+  rear: {
+    upperForeIn: [1.24, 0.18, 0.54],
+    upperAftIn:  [1.71, 0.19, 0.55],
+    upperOut:    [1.56, 0.74, 0.54],
+    lowerForeIn: [1.18, 0.20, 0.29],
+    lowerAftIn:  [1.81, 0.20, 0.30],
+    lowerOut:    [1.58, 0.76, 0.24],
+    pushIn:      [1.53, 0.22, 0.58],
+    pushOut:     [1.57, 0.73, 0.27],
+    toeLinkIn:   [1.70, 0.21, 0.31],
+    toeLinkOut:  [1.70, 0.74, 0.27],
+  },
+};
+
+export {
+  SCALE_FROM_R57, PKG,
+  greenhouseEdge, greenhouseSpineH,
+  FOREBODY_AFT_S, forebodyAftSection,
+  rearCrest, rearArchPoint, frontArchPoint,
+  SUSP_PTS,
+};

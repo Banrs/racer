@@ -3,6 +3,23 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { startServer } from '../server/server.mjs';
 import { startBot, autoHost } from '../tools/bots.mjs';
+import { Room } from '../server/room.mjs';
+import { PROTOCOL } from '../src/net/protocol.js';
+
+test('the host machine hosts: its own person controls the race; with none, anyone here does', () => {
+  const room = new Room({ log: () => {}, name: 'rig' }), sock = () => ({ send() {}, close() {}, buffered: 0 });
+  const hello = (p, name, bot) => room.message(p, { type: 'hello', protocol: PROTOCOL, name, bot });
+  const ai = room.join(sock(), { local: true }); hello(ai, 'AI', true);
+  assert.equal(room.host, null, 'a bot on the host machine is no host player');
+  assert.ok(room._controls(ai), 'alone, the bot may start');
+  const mac = room.join(sock()); hello(mac, 'Mac');
+  assert.ok(room._controls(mac) && !room._controls(ai), 'with nobody playing on the host machine, the people control');
+  const pc = room.join(sock(), { local: true }); hello(pc, 'PC');
+  assert.equal(room.host, pc, 'a person on the host machine is the host player');
+  assert.ok(room._controls(pc) && !room._controls(mac), 'and controls alone');
+  room.leave(pc);
+  assert.ok(room._controls(mac), 'back to the people when they leave');
+});
 
 const until = async (what, ok, ms = 90000) => {
   const t0 = Date.now();

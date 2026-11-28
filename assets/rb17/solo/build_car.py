@@ -97,6 +97,7 @@ def build(output, glb, counts):
     sidepod_form.join_shoulders(body)
     engine_cover_seat.install(body)
     sidepod_form.install_ducts(body)
+    sidepod_form.crest_edge(body)
     liners(list(bpy.context.scene.objects))
     wheels()
     installed.install(body)

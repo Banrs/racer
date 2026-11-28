@@ -394,3 +394,44 @@ def install_ducts(body):
     skin = BVHTree.FromObject(body, bpy.context.evaluated_depsgraph_get())
     for hand in (-1, 1):
         press.inner_duct(body.users_collection[0], body.data.materials[1], hand, skin)
+
+
+CREST_COURSE = 26  # the cage row that lies on the crest of the painted shoulder
+CREST_CREASE = 0.7  # subdivision crease along it: a tight edge, not a knife
+CREST_SPAN = (0.10, 0.30, 1.13)  # the crease fades in from the door and runs to the crown slot
+
+
+def crest_edge(body):
+    """Keep the crest of the painted shoulder crisp from the door to the crown slot.
+
+    The cage carries a single row of vertices on the crest, with its neighbours some
+    centimetres away, so subdivision alone rounds it off. In the plan and side
+    photographs it is a crisp line all the way to the slot.
+    """
+    mesh = body.data
+    n = len(mesh.vertices)
+    co = np.empty(n * 3)
+    mesh.vertices.foreach_get("co", co)
+    x, y = co[0::3], co[1::3]
+    course = np.zeros(n, np.int32)
+    mesh.attributes["CourseV"].data.foreach_get("value", course)
+    edges = np.empty(len(mesh.edges) * 2, np.int32)
+    mesh.edges.foreach_get("vertices", edges)
+    a, b = edges[0::2], edges[1::2]
+    start, full, end = CREST_SPAN
+    middle = 0.5 * (x[a] + x[b])
+    along = (
+        (course[a] == CREST_COURSE)
+        & (course[b] == CREST_COURSE)
+        & (y[a] * y[b] > 0)
+        & (middle > start)
+        & (middle < end)
+    )
+    layer = mesh.attributes.get("crease_edge") or mesh.attributes.new("crease_edge", "FLOAT", "EDGE")
+    crease = np.zeros(len(mesh.edges), np.float32)
+    layer.data.foreach_get("value", crease)
+    crease[along] = CREST_CREASE * np.clip((middle[along] - start) / (full - start), 0.0, 1.0)
+    layer.data.foreach_set("value", crease)
+    mesh.update()
+    return int(along.sum())
+

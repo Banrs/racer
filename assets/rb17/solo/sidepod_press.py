@@ -71,6 +71,13 @@ def housing_contour(x):
     return np.r_[x, _contour(x)]
 
 
+# How the painted deck breaks over its crest. The crest is a crisp line in the plan and
+# side photographs with a flat facet below it: the handles of the crest are short, and
+# the skin leaves the crest almost along the facet.
+CREST_HANDLE_M = 0.020
+CREST_BREAK = 0.42
+
+
 def housing_deck(x, root, slope, fraction):
     end = np.asarray(outer_coedge(x))
     tangent = seat_tangent(x)
@@ -82,11 +89,11 @@ def housing_deck(x, root, slope, fraction):
     if shortened:
         root = np.array([x, crest[1] - 0.055, crest[2] + 0.004])
     span = end[1] - crest[1]
-    handle = min(0.020, 0.18 * span, 0.17 * (crest[1] - root[1]))
+    handle = min(CREST_HANDLE_M, 0.18 * span, 0.17 * (crest[1] - root[1]))
     top_tangent = np.array([0, 1, -0.09 - 0.20 * _ease(0.60, 1.02, x)])
     crossfall = (end - crest) / span
     inward = crest - handle * top_tangent
-    outward = crest + handle * _mix(top_tangent, crossfall, 0.42)
+    outward = crest + handle * _mix(top_tangent, crossfall, CREST_BREAK)
     # The limit of a uniform cubic at the middle knot has weights 1:4:1.
     middle = (6 * crest - inward - outward) / 4
     root_handle = min(0.055, 0.21 * (crest[1] - root[1]))

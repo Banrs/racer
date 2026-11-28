@@ -4,8 +4,8 @@ Standalone final-design model for Racer. [Game GLB](model/rb17-r57.glb) · [Edit
 
 | Model data | Value |
 | --- | --- |
-| Assembled triangles | 675,080 |
-| Triangles in mesh definitions | 628,344 |
+| Assembled triangles | 675,206 |
+| Triangles in mesh definitions | 628,470 |
 | Mesh instances | 203 |
 | Maximum subdivision | Catmull–Clark level 2 |
 | Requested assembled range and ceiling | 500,000–750,000 and 750,000 |
@@ -28,15 +28,26 @@ At the nominal 3,185 mm wheelbase, the near rear-wing edges in low rear view 006
 
 The rear fender carries a single shoulder into the wheel opening. The overhead half-breadths are within 3 mm at the measured stations from X 0.83 to 1.39 m. The leading corner still falls about 33 mm forward in the low rear projection, with an offset of 45 mm on the approach. Along the lower return the offset falls to 5 mm or less between native rows 3350 and 3600. The painted deck below the side windows uses a shared transverse section through the two panel joins. [Fender comparison](preview/native/rear-haunch-leading-transition.png) · [Overhead original](https://www.topgear.com/sites/default/files/2025/12/005_0.jpg) · [Low rear original](https://www.topgear.com/sites/default/files/2025/12/006_0.jpg)
 
-The exported primary coachwork has one connected shell, six duplicate triangles and 169 edges incident to more than two faces. The open trim and panel boundaries are recorded separately. Across all 179 mesh definitions the topology check found zero loose vertices or edges, degenerate triangles, or inconsistent winding. [Export measurements](photo-fit.json)
+The exported primary coachwork has one connected shell, six duplicate triangles and 169 edges incident to more than two faces. The open trim and panel boundaries are recorded separately. Those coachwork counts and the winding check date from the earlier revision. Across the 183 mesh definitions of this revision a check of the evaluated meshes found no loose vertices and no zero-area triangles. [Export measurements](photo-fit.json)
 
 ## Cockpit
 
 The side glass ends ahead of the door's rear shutline on a long swept edge. The shutline is vertical in the side view from the beltline to the roof, and the carbon behind it belongs to the fixed coaming. A flush round fuel filler flap sits on the coaming behind each window, and a recessed teardrop handle straddles the shutline. These were placed on the greenhouse surface from the side photograph (the flap from the side and plan photographs together) and checked in the side, front three-quarter and plan views. [Feature coordinates](cockpit-features.json) · [Side original](https://www.topgear.com/sites/default/files/2025/12/004_0.jpg) · [Front three-quarter original](https://www.topgear.com/sites/default/files/2025/12/003_0.jpg)
 
+## Rear fender and the low-rear camera
+
+The crest of the fender's leading shoulder is a crisp line in the plan, side and front three-quarter photographs, and the model's crest rail lies on it. The cage carries one row of vertices on that rail; it now has a subdivision crease from the door to the crown slot, where the edge used to fade out near X = 0.8 m. Below the crest, aft of the door, the section is a near-vertical wall, a concave corner and a shelf out to the outer rail, in place of a rounded shoulder. Both rails are unchanged, so the plan and side outlines do not move. [Section](sidepod_press.py) · [Crease](sidepod_form.py)
+
+The low-rear camera `rbat_rear_lq` is not reliable away from the rear of the car. The side and plan photographs locate the centre of the fuel filler flap to 5 mm, and the front three-quarter view agrees to about 10 mm; the low-rear camera places it about 45 mm away. `rbat_rear_lq_refit` is a provisional refit on the flap and the rear hub that holds the wing, arch top and rear tyre where they were; with it the door handle recess and the sidepod louvres fall into place. The 33 mm and 45 mm offsets quoted for the leading corner under Measured photo fit came from the earlier camera and overstate the error. The rim flanges measure 506 mm (front) and 514 mm (rear) in the side photograph and 500 mm in the model. [Camera refit](tools/refit_camera.py) · [Cameras](photo-cameras.json)
+
+Outlines and dimensions are taken from the four orthogonal photographs (side, plan, front, rear). The three-quarter views are for judging form by eye.
+
 ## Open points
 
-The rear fender is unchanged from the earlier revision. Against the plan and side photographs its shoulder edge is a single crisp line from the door to the crown vent, with a steep facet below it; in the model the edge fades out near X = 0.8 m and the crown slot begins at 1.1 m. The leading corner stands about 33–45 mm proud in the low rear view. Two attempts to correct the cage in place (moving its vertices onto a refitted surface) removed the offset but introduced a step at the sidepod junction and lumps along the shoulder, and were withdrawn. The suspension bay rims are part of the cage (27 rim edges at the rear) and read as soft curves where the car has near-straight sides and tight corners.
+- **Leading face of the rear fender.** On the car the face between the crisp leading edge and the wheel-arch lip is one broad, nearly flat wall. In the model it is still a rounded pillow with a bulbous corner, which is what reads as the shell standing proud in the low-rear view. The step under the crest corrects only the first 5 cm. The wall sections between the outer rail and the arch lip need re-authoring ([rear_form.py](rear_form.py), `wheelhouse_frame` in [sidepod_press.py](sidepod_press.py)).
+- **Waviness.** Against a low-order B-spline fitted to the rear deck itself, 81% of the deck departs by 0.8 mm RMS; the rest departs by 3 mm or more in bands beside the suspension bay, the crown vent and the joins between section formulas. Moving the smooth interior toward that master made no measurable difference and is not in the build: the waviness that shows is in those bands, and removing it means re-authoring the sections there. [Waviness map tool](tools/waviness.py)
+- **Suspension bays.** Their rims are part of the cage (27 rim edges at the rear) and read as soft curves where the car has near-straight sides and tight corners.
+- **Oblique cameras.** Only the low-rear camera has been tested against independent control points.
 
 ## Checking a build
 

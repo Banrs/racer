@@ -15,7 +15,7 @@ fs.mkdirSync(out, { recursive: true });
 const t0 = Date.now(), log = (...a) => console.log(`[${Math.round((Date.now() - t0) / 1000)}s]`, ...a);
 const MIN = 60000;
 
-const server = await startServer({ port: 0, bind: '127.0.0.1', quiet: true });
+const server = await startServer({ game: path.resolve('Alpenglow.html'), port: 0, bind: '127.0.0.1', quiet: true });
 const browser = await chromium.launch({
   args: ['--enable-unsafe-webgpu', '--enable-unsafe-swiftshader', '--enable-features=Vulkan', '--use-vulkan=swiftshader',
     '--use-webgpu-adapter=swiftshader', '--use-angle=swiftshader', '--ignore-gpu-blocklist'],

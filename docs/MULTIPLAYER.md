@@ -2,16 +2,26 @@
 
 Network races for up to 20 drivers, with AI filling the rest of the grid. A small Node server runs the race. Anyone on the same network can host one, and a Mac at home can host one for friends over Tailscale.
 
-## Hosting
+## Hosting from the game file (no repository)
 
-The server needs Node 22 or later. From the repository root:
+The race server is carried inside `Alpenglow.html`. On the computer that hosts:
+
+1. Install [Node.js](https://nodejs.org) once (the LTS download). Nothing else is needed: the server uses no packages.
+2. Open the file, choose **Multiplayer**, then **Host a race**. It shows one command, with this file's path already filled in. Press **Copy command**, then paste it into PowerShell (Windows) or Terminal (Mac) and run it.
+3. Keep that window open: it is the server, and it prints the address other players use (this computer's network address and port 8642).
+4. Back in the game, the Multiplayer page shows **Race server running on this computer**. Press **Connect**.
+
+Other players on the same network open their own copy of the file, choose **Multiplayer**, enter the host's address (for example `192.168.0.62:8642`) as **Server**, and press **Connect**. The lobby shows the address too. A copy opened from a file has WebGPU, so no HTTPS is needed this way. Some networks (schools, offices, hotels) keep the computers on them apart, and then players cannot reach each other.
+
+## Hosting from the repository
+
+The server needs Node 22 or later and no packages. From the repository root:
 
 ```sh
-npm ci
-npm run serve                  # http://localhost:8642, this machine only (see below)
+npm run serve                  # http://localhost:8642
 ```
 
-Browsers only give WebGPU to secure pages: `https://…`, or `http://localhost`. A plain `http://192.168.x.x` page on another machine gets no WebGPU at all, so a race between machines needs HTTPS. There are two ways to get it.
+Players can join as above, with their own copy of the file. To have them open the game from the server instead, the server must be HTTPS: browsers only give WebGPU to secure pages (`https://…`, `http://localhost` or a file), and a plain `http://192.168.x.x` page on another machine gets none. There are two ways to get it.
 
 ### Tailscale (simplest, and the same at home and away)
 
@@ -48,7 +58,6 @@ Chrome, Edge and Safari all use the system's trusted roots.
 Put the repository somewhere outside Desktop, Documents and Downloads: macOS blocks background services from reading those folders. Then:
 
 ```sh
-npm ci
 server/macos/install.sh        # login agent: starts at login, restarts itself, keeps the Mac awake while it runs
 tailscale serve --bg 8642
 ```
@@ -57,9 +66,9 @@ The log is in `~/Library/Logs/Alpenglow/server.log`. To update, `git pull` and t
 
 ## Racing
 
-1. Open the server's address. Every player must load the game from the server, because the claude.ai copy cannot reach it.
-2. Choose **Multiplayer**, enter a name, and press **Connect**. Leave Server empty to use the server the page came from.
-3. The first player in is the host and chooses the settings. The others see those settings, and their machines build the host's circuit while they wait. Each player picks their own car.
+1. Open the game: your own copy of the file, or the server's address. The claude.ai copy has no multiplayer.
+2. Choose **Multiplayer**, enter a name, and press **Connect**. Leave Server empty to join the server on this computer (or the one the page came from); otherwise enter the host's address.
+3. The player on the host's computer chooses the settings (with nobody playing there, anyone in the lobby can). The others see those settings, and their machines build the host's circuit while they wait. Each player picks their own car.
 4. The host presses **Start race**. Drivers take the host's grid position and the places in front of it, in the order they joined.
 5. Contact is **Ghost cars** by default: human cars pass through everyone. **Full contact** turns collisions on.
 

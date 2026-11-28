@@ -92,6 +92,12 @@ const UI_CSS = /* css */`
 .ag-lobby .st{margin:0 0 calc(var(--u)*.5);color:var(--ink-dim)}
 .ag-lobby .pl{display:flex;justify-content:space-between;gap:1em;padding:.3em 0;border-bottom:1px solid var(--hair)}
 .ag-lobby .pl.me{color:var(--glow-hot)}
+.ag-lobby .st.ok{color:var(--ink)}
+.ag-lobby .st.ok::before{content:"";display:inline-block;width:.55em;height:.55em;margin-right:.5em;border-radius:50%;background:#5fd38d;box-shadow:0 0 6px rgba(95,211,141,.7)}
+.ag-lobby ol{margin:0 0 calc(var(--u)*.6);padding-left:1.3em;color:var(--ink-dim);line-height:1.45}
+.ag-lobby ol li{margin-bottom:.35em}
+.ag-lobby ol b{color:var(--ink);font-weight:600}
+.ag-lobby .cmd{display:block;margin:.4em 0 .2em;padding:.55em .7em;border:1px solid var(--hair);border-radius:3px;background:rgba(7,10,18,.6);font:11px/1.45 ui-monospace,Consolas,monospace;color:var(--ink);word-break:break-all;user-select:all;pointer-events:auto}
 .hud-net{position:absolute;right:16px;top:50%;margin:0;padding:.6em .8em;border-radius:4px;background:rgba(7,10,18,.72);font:11px/1.5 ui-monospace,Consolas,monospace;color:var(--ink);pointer-events:auto;cursor:copy}
 .ag-row.focus .sl i{background:var(--glow-hot)}
 .ag-row.back{color:var(--ink-dim);font-size:max(13px,calc(var(--u)*.95))}

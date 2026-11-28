@@ -19,4 +19,4 @@ Every car uses the placeholder model from `buildStandInCar()` in `src/world/cars
 
 `assets/rb17/` is the RB17 study (Python and Blender), which will supply that model. Its own `README.md` covers the build.
 
-Multiplayer: `npm ci && npm run serve` starts a race server; `docs/MULTIPLAYER.md` covers hosting on a LAN, over Tailscale and on a Mac.
+Multiplayer: the game file carries its own race server: Multiplayer › Host a race gives the one command to run (Node.js only). `npm run serve` starts it from the repository; `docs/MULTIPLAYER.md` covers hosting on a LAN, over Tailscale and on a Mac.

@@ -6,8 +6,7 @@
 // Along-track coordinate `s` is plan-view arc length from the start/finish line; lateral offset `d`
 // is positive to the LEFT of the direction of travel. The circuit runs clockwise.
 import { clamp, lerp, mod, DEG, boxSmooth } from '../core/math.js';
-import { ARVENNE } from './circuits/arvenne.js';
-import { circuitById } from './circuits/index.js';
+import { circuitById, DEFAULT_CIRCUIT } from './circuits/index.js';
 import { surveyedRoad } from './surveyedroad.js';
 import { runoffDistances, runoffMaterial } from './runoff.js';
 
@@ -25,8 +24,8 @@ const BARRIER_CODE = { armco: BARRIER.ARMCO, wall: BARRIER.WALL, wallFence: BARR
 // ------------------------------------------------------------------------------------------------
 
 class Track {
-  // def: a circuit definition (default: Circuit du Val d'Arvenne)
-  constructor(def = ARVENNE) {
+  // def: a circuit definition
+  constructor(def) {
     this.def = def;
     this.id = def.id;
     this.name = def.name;
@@ -483,7 +482,7 @@ class Track {
 
 // One shared Track per circuit id (default: the original circuit, so headless tools keep working unchanged).
 const shared = new Map();
-function getTrack(id = ARVENNE.id) {
+function getTrack(id = DEFAULT_CIRCUIT) {
   let t = shared.get(id);
   if (!t) shared.set(id, t = new Track(circuitById(id)));
   return t;

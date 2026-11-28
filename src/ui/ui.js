@@ -128,6 +128,9 @@ const SETTINGS_SCHEMA = {
   hudMap: { label: 'Track map', def: 'zoom', options: [['zoom', 'Zoomed'], ['full', 'Circuit']], hint: 'Zoomed follows the car with the road ahead pointing up, so the next corners can be read early; it draws back as the speed rises. Circuit shows the whole lap.' },
 };
 
+// a single-player build (tools/build.mjs --single-player) has no Multiplayer
+// eslint-disable-next-line no-undef
+const SINGLE_PLAYER = typeof __SINGLE_PLAYER !== 'undefined' && __SINGLE_PLAYER === true;
 const MINUS = '−', DASH = '–';
 const AERO_NAMES = { high: 'High DF', low: 'Low drag', brake: 'Air brake' };
 
@@ -690,7 +693,7 @@ function createUI(root, handlers) {
     // the title menu: three ways in; the rest is one level down
     main: { items: [
       { label: 'Singleplayer', primary: true, page: 'single', hint: () => circuitOf(settings.circuit).name + ': ' + lapsText(circuitOf(settings.circuit).laps).toLowerCase() + '. ' + rivalsText() + ' ' + NAVHINT },
-      { label: 'Multiplayer', page: 'online', hint: 'Race friends on your network or your own server.' },
+      ...(SINGLE_PLAYER ? [] : [{ label: 'Multiplayer', page: 'online', hint: 'Race friends on your network or your own server.' }]),
       { label: 'Settings', page: 'settings', hint: 'Driving aids, camera, graphics, sound, controls and credits.' },
     ] },
     single: { title: 'Singleplayer', items: [

@@ -26,6 +26,7 @@ import { CAMERA_MODES } from './game/camera.js';
 import { createUI, fmtLap, AID_KEYS } from './ui/ui.js';
 import { GameAudio } from './audio/audio.js';
 import { steerLevel } from './sim/aids.js';
+import { WEATHER_GRIP } from './sim/params.js';
 
 const canvas = document.getElementById('gfx');
 const diag = document.getElementById('diag');
@@ -90,12 +91,12 @@ const scaleMin = () => (app.quality === 'ultra' ? 0.8 : 0.5);
 // Weather ('Weather' setting): water on the track (0 dry .. 1 soaked), rain falling (0..1), cloud cover (above 1.1
 // the layer has no gaps), a closed deck lit from within (overcast), the altitude of the layer's base and top (m: a rain
 // deck hangs low enough to take the summits), how much of the sun the cloud shadow takes, mist as a
-// multiple of the clear-day haze, the tyres' friction as a share of the dry (wet tyres in the rain), and how much the
-// camera opens up under the cloud.
+// multiple of the clear-day haze, and how much the camera opens up under the cloud. (The tyres' grip in each is
+// WEATHER_GRIP, in sim/params.js.)
 const WEATHER = {
-  clear: { wet: 0, rain: 0, cover: 0.6, cirrus: 0.55, overcast: 0, base: 2600, top: 5300, shade: 0.82, mist: 1, grip: 1, expose: 1 },
-  drying: { wet: 0.55, rain: 0, cover: 0.76, cirrus: 0.8, overcast: 0, base: 2300, top: 5000, shade: 0.86, mist: 1.4, grip: 0.93, expose: 1.1 },
-  rain: { wet: 0.85, rain: 1, cover: 1.2, cirrus: 0, overcast: 1, base: 1250, top: 4200, shade: 1, mist: 3.2, grip: 0.78, expose: 1.1 },
+  clear: { wet: 0, rain: 0, cover: 0.6, cirrus: 0.55, overcast: 0, base: 2600, top: 5300, shade: 0.82, mist: 1, expose: 1 },
+  drying: { wet: 0.55, rain: 0, cover: 0.76, cirrus: 0.8, overcast: 0, base: 2300, top: 5000, shade: 0.86, mist: 1.4, expose: 1.1 },
+  rain: { wet: 0.85, rain: 1, cover: 1.2, cirrus: 0, overcast: 1, base: 1250, top: 4200, shade: 1, mist: 3.2, expose: 1.1 },
 };
 const CLEAR_HAZE = 0.000035;
 function applyWeather(weather = app.ui.settings.weather) {
@@ -333,7 +334,7 @@ function startRace(o) {
   g.start({ car: o.car || ui.settings.car, playerSlot: o.playerSlot, difficulty: o.difficulty, assists: o.assists,
     setup: o.setup ?? ui.settings.setup, field: o.field ?? ui.settings.field,
     skipFormationLap: o.skipFormationLap ?? ui.settings.skipFormationLap, laps: o.hotlap ? 1 : def.laps, hotlap: o.hotlap,
-    weather, grip: (WEATHER[weather] || WEATHER.clear).grip, timeOfDay });
+    weather, grip: WEATHER_GRIP[weather] ?? 1, timeOfDay });
   applyWeather(weather);
   app.input.shaper.level = steerLevel(o.assists || {});
   ui.restrictSetting('camera', g.camera.views);
@@ -358,7 +359,7 @@ function enterHud() {
 
 function startDemo(car = app.ui.settings.car) {
   const weather = app.ui.settings.weather;
-  app.game.start({ demo: true, evening: 0.34, car, weather, grip: (WEATHER[weather] || WEATHER.clear).grip });
+  app.game.start({ demo: true, evening: 0.34, car, weather, grip: WEATHER_GRIP[weather] ?? 1 });
   app.ui.restrictSetting('camera', app.game.camera.views);
 }
 

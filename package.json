@@ -2,10 +2,16 @@
   "name": "alpenglow",
   "private": true,
   "type": "module",
-  "engines": { "node": ">=22" },
+  "engines": {
+    "node": ">=22"
+  },
   "scripts": {
     "build": "node tools/build.mjs",
     "check": "node tools/build.mjs --check",
-    "test": "node --test test/*.test.mjs"
+    "test": "node --test test/*.test.mjs",
+    "serve": "node server/server.mjs"
+  },
+  "dependencies": {
+    "ws": "^8.23.1"
   }
 }

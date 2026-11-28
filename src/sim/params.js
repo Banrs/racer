@@ -91,7 +91,7 @@ const F1_2030 = {
   // at rest that is ~0.3 of the 300 km/h value.
   brakeTorqueF: 4250, brakeTorqueR: 2800, brakeLowPressure: 0.30, brakeFullSpeed: 300 / 3.6,
   handbrakeTorque: 0,
-  cylinders: 8, displacementL: 2.1,
+  cylinders: 8,
   turbo: { timeConstant: 0.065, minTorqueFraction: 0.68 },
   // Below the fuel-flow knee the torque knots represent increasing boost and effective BTE.
   powerPlateauRpm: F1_FLOW_KNEE_RPM, powerPlateauWatts: F1_PEAK_POWER,
@@ -186,7 +186,7 @@ function makeCarParams(...settings) {
       pitchSens: 0.6,                   // balance shift per metre of front-minus-rear compression
       dragHeight: 0.06,                 // centre of drag above the CG
       sideZ: 0.3, sideHeight: 0.05,     // centre of side force (behind / above the CG)
-      draftDrag: 0.32, draftDF: 0.12, dirtyAirModel: true,   // slipstream: drag and downforce lost at full tow
+      draftDrag: 0.32,                  // slipstream: drag lost at full tow
     },
     // ---- active aero (front wing flaps, rear wing, diffuser flaps), one controller per car; see Car._activeAero().
     // trim: 0 = maximum attack (ClA / CdA above), 1 = fully trimmed (ClALow / CdALow). Balance is held through the trim.
@@ -212,7 +212,6 @@ function makeCarParams(...settings) {
     // ---- powertrain
     cylinders: 10,
     torqueCurve: TORQUE_CURVE,
-    powerScale: 1.0,
     idleRpm: 3000, launchRpm: 9000, clutchLockRpm: 3600,
     redline: 15000, limiterRpm: 15000,   // Cosworth's published electronic engine-speed limit
     engineInertia: 0.06,
@@ -243,7 +242,6 @@ function makeCarParams(...settings) {
     steerLock: 18 * DEG,                // max road-wheel angle: 18 degrees of front lock (rad)
     crawlLock: 0.55,                    // steering help below ~4 m/s: recovery lock (turning circle ~10 m)
     steerSlipGain: 0.2,                 // steering help: full input = grip-limited kinematic angle + this x the peak slip angle
-    steerForceBlend: 1,                 // Full assist accounts for the front slip needed on either slick
     steerRate: 0.8,                     // the driver's hands: max road-wheel rate (rad/s; ~460 deg/s at a 10:1 steering wheel)
     steerTau: 0.05,                     // and their smoothing lag (s)
     steerTauAI: 0.035,                  // steering lag of the AI drivers' cars (ai.js has its own steering model)
@@ -262,7 +260,6 @@ function makeCarParams(...settings) {
     }
   }
   // ---- unsprung masses and tyre carcass (defaults: wheel, tyre, upright, brakes and half the links per corner)
-  p.tyreDamp ??= 3000;                              // N s/m radial carcass damping
   p.tire.patchHalf ??= 0.09;                        // half the contact-patch length (m): the tyre envelopes over it
   p.tire.treadF ??= 0.31; p.tire.treadR ??= 0.36;   // tread widths (m) for the envelope across the patch
   // ---- derived
@@ -312,19 +309,18 @@ function brakePedalDemand(pedal) {
   return pedal * (1 + 0.6 * (1 - pedal));
 }
 
-// Best full-throttle drive force at the rear wheels for a road speed (N), over all gears. Used by speed profiles.
-// hybrid: include the electric motor at full deployment.
-function driveForceAt(p, v, hybrid = false) {
+// Best full-throttle drive force at the rear wheels for a road speed (N), over all gears, plus the electric motor at
+// motorPower (W). Used by speed profiles.
+function driveForceAt(p, v, motorPower) {
   let best = 0;
   for (let g = 0; g < p.ratios.length; g++) {
     let rpm = (v / p.wheelRadius) * p.ratios[g] * RAD_TO_RPM;
     if (rpm > p.redline || rpm >= p.limiterRpm) continue;
     if (rpm < p.launchRpm && g === 0) rpm = p.launchRpm;      // slipping clutch off the line
-    const T = engineTorque(p, rpm) * p.powerScale;
+    const T = engineTorque(p, rpm);
     const f = T * p.ratios[g] * p.efficiency / p.wheelRadius;
     if (f > best) best = f;
   }
-  const motorPower = typeof hybrid === 'number' ? hybrid : hybrid ? p.boostPower : 0;
   return best + (motorPower ? motorAxleTorque(p, v / p.wheelRadius, motorPower) * p.efficiency / p.wheelRadius : 0);
 }
 

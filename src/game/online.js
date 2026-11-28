@@ -41,7 +41,8 @@ function createOnline(hooks) {
       assists: Object.fromEntries(ASSIST_KEYS.map((k) => [k, st[k]])),
       net: { role: 'client', seed: config.seed, humans: config.humans, heroSlot: config.humans[0].slot, ghostHumans: s.contact !== 'full' },
     });
-    const game = hooks.game();
+    const game = hooks.game(), client = net;
+    game.afterStep = () => { if (net === client && game.race === client.race) client.afterStep(); };
     net.follow(game.race);
     net.loaded(game.raceOptions);
     racing = true;

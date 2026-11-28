@@ -31,7 +31,8 @@ def run(prefixes, sheets):
         line = LineString(points).simplify(0.25)
         kept = np.asarray(line.coords)
         done[name] = {"camera": entry["camera"], "closed": closed, "points": kept.round(2).tolist()}
-        print(f"{name}: {len(points)} samples -> {len(kept)} kept, edge strength {quality:.2f}")
+        kink = np.abs(np.diff(points, 2, axis=0)).max() if len(points) > 2 else 0.0
+        print(f"{name}: {len(points)} samples -> {len(kept)} kept, edge strength {quality:.2f}, worst kink {kink:.1f} px")
         if sheets:
             sheets.mkdir(parents=True, exist_ok=True)
             lo, hi = points.min(0) - 60, points.max(0) + 60

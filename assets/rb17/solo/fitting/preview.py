@@ -23,8 +23,7 @@ def render(out, names, views, stripes, mirror=False, skins=False):
         import body
 
         for name, mesh in body.left_side():
-            quads = [f if len(f) == 4 else [*f, f[-1]] for f in mesh.faces]
-            parts.append((name, mesh.P, np.asarray(quads), None))
+            parts.append((name, mesh, None, None))
             print(name, "triangles", mesh.triangles)
         names = []
     for name in names:
@@ -33,7 +32,14 @@ def render(out, names, views, stripes, mirror=False, skins=False):
         parts.append((name, p, quads, n))
         if mirror:
             parts.append((name + " R", p * [1, -1, 1], quads[:, ::-1], n * [1, -1, 1]))
-    scene = preview_scene(parts)
+    scene = preview_scene([p for p in parts if p[2] is not None])
+    if skins:
+        import bpy
+        from skin.blender import mesh_object
+
+        blank = bpy.data.materials.new("preview")
+        for name, mesh, _, _ in parts:
+            mesh_object(name, mesh, {tag: blank for tag in set(mesh.tags)})
     passes.SCRATCH = str(WORK)
     out.mkdir(parents=True, exist_ok=True)
     for spec in views:
@@ -50,6 +56,7 @@ def render(out, names, views, stripes, mirror=False, skins=False):
         overlay = photo.copy()
         overlay[edge] = (255, 40, 40)
         Image.fromarray(overlay).save(out / f"{tag}_overlay.png")
+        Image.fromarray(np.hstack((overlay, np.repeat(clay[..., None], 3, axis=2)))).save(out / f"{tag}_pair.png")
         Image.fromarray(clay).save(out / f"{tag}_clay.png")
         Image.fromarray(zebra).save(out / f"{tag}_zebra.png")
         print(tag, photo.shape)

@@ -93,12 +93,38 @@ class Fit:
             unit[:, c] = 1.0
             self._add(rows, unit, target[:, c], weight)
 
-    def smooth_across(self, u, v, axis, weight=1.0, epsilon=1e-7):
-        """Make the cross derivative continuous over an iso-line (undo a crease locally)."""
+    def smooth_across(self, u, v, axis, weight=1.0, epsilon=1e-7, order=1):
+        """Make the cross derivative of the given order continuous over an iso-line.
+
+        Orders 1 and 2 together undo a crease locally: the surface there is as smooth
+        as an ordinary cubic knot line.
+        """
         u, v = np.atleast_1d(np.asarray(u, float)), np.atleast_1d(np.asarray(v, float))
-        d = (1, 0) if axis == 0 else (0, 1)
+        d = (order, 0) if axis == 0 else (0, order)
         lo = (u - epsilon, v) if axis == 0 else (u, v - epsilon)
         self.linear(self._rows(*lo, *d) - self._rows(u, v, *d), 0.0, weight)
+
+    def toward(self, points, normals, weight=1.0, reach=0.05, grid=(220, 160), agreement=0.3, flip=False):
+        """Point-to-plane pull toward curated target points (with their normals).
+
+        Each target claims the nearest point of the present surface whose normal agrees.
+        Returns the signed gaps (metres) of the targets that were used.
+        """
+        from scipy.spatial import cKDTree
+
+        slab = self.slab
+        u0, u1, v0, v1 = slab.domain
+        U, V = (a.ravel() for a in np.meshgrid(np.linspace(u0, u1, grid[0]), np.linspace(v0, v1, grid[1]), indexing="ij"))
+        p, n, _, _ = slab.frame(U, V)
+        if flip:
+            n = -n
+        distance, index = cKDTree(p).query(points, distance_upper_bound=reach)
+        ok = np.isfinite(distance)
+        index = np.where(ok, index, 0)
+        ok &= (n[index] * normals).sum(1) > agreement
+        if ok.any():
+            self.plane(U[index[ok]], V[index[ok]], normals[ok], points[ok], weight)
+        return ((p[index[ok]] - points[ok]) * normals[ok]).sum(1)
 
     def control(self, i, j, target, weight=1.0):
         """Pin control points directly."""

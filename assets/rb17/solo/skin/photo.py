@@ -80,12 +80,14 @@ def resample(points, spacing):
 
 
 def silhouette(fit, cam, contour, weight=1.0, reach=40.0, u_range=None, v_range=None,
-               n=(160, 120), spacing=10.0):
+               n=(160, 120), spacing=10.0, outward=None):
     """Pull the slab's occluding contour onto a contour traced in the photograph.
 
-    Every sample of the photo contour claims the nearest point of the slab's present
-    silhouette within reach, and that point is held on the contour's view plane. The
-    silhouette is re-detected on the present surface, so call this inside an iteration.
+    Every sample of the photo contour claims one point of the slab's present silhouette
+    within reach, and that point is held on the contour's view plane. With `outward`
+    (an image direction pointing away from the body) the claim goes to the outermost
+    silhouette branch at that station, as the photograph's contour is the outermost one;
+    otherwise to the nearest. Call inside an iteration: the silhouette moves with the fit.
     Returns the signed pixel offsets of the matched samples.
     """
     slab = fit.slab
@@ -97,11 +99,25 @@ def silhouette(fit, cam, contour, weight=1.0, reach=40.0, u_range=None, v_range=
     line = resample(contour, spacing)
     tangent = np.gradient(line, axis=0)
     tangent /= np.maximum(1e-12, np.linalg.norm(tangent, axis=1, keepdims=True))
-    distance, index = cKDTree(pixels).query(line, distance_upper_bound=reach)
-    ok = np.isfinite(distance)
+    tree = cKDTree(pixels)
+    chosen = np.full(len(line), -1)
+    if outward is None:
+        distance, index = tree.query(line, distance_upper_bound=reach)
+        chosen = np.where(np.isfinite(distance), index, -1)
+    else:
+        outward = np.asarray(outward, float) / np.linalg.norm(outward)
+        for i, near in enumerate(tree.query_ball_point(line, reach)):
+            if not near:
+                continue
+            near = np.asarray(near)
+            along = np.abs((pixels[near] - line[i]) @ tangent[i])
+            near = near[along <= 1.5 * spacing]
+            if len(near):
+                chosen[i] = near[np.argmax(pixels[near] @ outward)]
+    ok = chosen >= 0
     if not ok.any():
         return np.zeros(0)
-    q, t, k = line[ok], tangent[ok], index[ok]
+    q, t, k = line[ok], tangent[ok], chosen[ok]
     normal = np.cross(cam.ray(q), cam.ray(q + t))
     normal /= np.linalg.norm(normal, axis=1, keepdims=True)
     fit.plane(uv[k, 0], uv[k, 1], normal, cam.C, weight)
@@ -109,7 +125,7 @@ def silhouette(fit, cam, contour, weight=1.0, reach=40.0, u_range=None, v_range=
     return ((pixels[k] - q) * across).sum(1)
 
 
-def to_uv(slab, cam, pixels, u_range=None, v_range=None, iterations=25, coarse=(90, 60),
+def to_uv(slab, cam, pixels, u_range=None, v_range=None, iterations=25, coarse=(240, 160),
           nearest=True):
     """Project photo pixels through the camera onto the slab: (N, 2) parameters, residual px.
 
@@ -153,4 +169,9 @@ def to_uv(slab, cam, pixels, u_range=None, v_range=None, iterations=25, coarse=(
         step = np.clip(step, -limit, limit)
         uv = np.clip(uv + step, lo, hi)
     residual = np.linalg.norm(cam.project(slab.at(uv[:, 0], uv[:, 1]))[0] - pixels, axis=1)
+    # Where the refinement wandered (steep or folded surface) keep the sampled candidate.
+    start = np.column_stack((U.ravel()[index], V.ravel()[index]))
+    first = np.linalg.norm(grid_px[index] - pixels, axis=1)
+    worse = residual > np.maximum(2.0, first)
+    uv[worse], residual[worse] = start[worse], first[worse]
     return uv, residual

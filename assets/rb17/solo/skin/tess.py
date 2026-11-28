@@ -74,6 +74,8 @@ class Trimmed:
         self.tag = tag
         self.region = box(u0, v0, u1, v1)
         self.sources = {}
+        self.named = {}
+        self.fixed = set()
 
     # -- trimming -------------------------------------------------------------------
     def _polygon(self, name, points):
@@ -87,8 +89,18 @@ class Trimmed:
         self.region = self.region.intersection(self._polygon(name, points))
         return self
 
-    def cut(self, name, points):
+    def cut(self, name, points, fixed=False):
+        """Remove a polygon. fixed keeps its vertices as given (to meet a ring built elsewhere)."""
         self.region = self.region.difference(self._polygon(name, points))
+        if fixed:
+            self.fixed.add(name)
+        return self
+
+    def name_edge(self, name, points):
+        """Give part of a trim boundary its own name (for a lip of its own)."""
+        from shapely.geometry import LineString
+
+        self.named[name] = LineString(np.asarray(points, float))
         return self
 
     def window(self, u0, u1, v0, v1):
@@ -101,6 +113,9 @@ class Trimmed:
         u0, u1, v0, v1 = self.slab.domain
         for name, value, axis in (("u0", u0, 0), ("u1", u1, 0), ("v0", v0, 1), ("v1", v1, 1)):
             if abs(a[axis] - value) < TOL and abs(b[axis] - value) < TOL:
+                return name
+        for name, line in self.named.items():
+            if line.distance(mid) < 1e-6:
                 return name
         best, distance = "window", 1e-6
         for name, line in self.sources.items():
@@ -139,7 +154,9 @@ class Trimmed:
                 arcs.append((tags[a], pts[order], False))
         out = []
         for tag, line, closed in arcs:
-            if tag in ("u0", "u1", "v0", "v1"):
+            if tag in self.fixed:
+                new = line
+            elif tag in ("u0", "u1", "v0", "v1"):
                 axis = 1 if tag[0] == "u" else 0
                 grid = self.vs if axis == 1 else self.us
                 lo, hi = sorted((line[0, axis], line[-1, axis]))
@@ -329,3 +346,75 @@ def rolled(radius, depth, steps=3, tag="paint", wall="carbon"):
     if depth > 0:
         rows.append((radius, radius + depth, wall))
     return {"rows": rows}
+
+
+def roll_band(slab, loop_uv, radius, flip=False, tag="paint", wall_tag="carbon", wall_depth=0.03,
+              steps=6, spacing=0.012, end=np.radians(75.0)):
+    """A rolled lip around a closed opening, as concentric rings on and below the slab.
+
+    The skin leaves the slab tangentially one roll width outside the loop, turns through
+    `end` on a circular section of radius(xyz), and continues as a straight wall down to
+    wall_depth. Returns the band mesh and the outer ring in (u, v), which is the trim
+    that the surrounding skin must be cut to (with fixed vertices).
+    """
+    from shapely.geometry import Polygon
+
+    loop = np.asarray(loop_uv, float)
+    if np.linalg.norm(loop[0] - loop[-1]) < 1e-9:
+        loop = loop[:-1]
+    closed = np.vstack((loop, loop[:1]))
+    xyz = slab.at(*slab.clamp(closed[:, 0], closed[:, 1]))
+    s = np.r_[0, np.cumsum(np.linalg.norm(np.diff(xyz, axis=0), axis=1))]
+    count = max(12, int(round(s[-1] / spacing)))
+    t = np.linspace(0, s[-1], count, endpoint=False)
+    uv = np.column_stack([np.interp(t, s, closed[:, k]) for k in range(2)])
+    p, normal, su, sv = slab.frame(uv[:, 0], uv[:, 1])
+    out = -normal if flip else normal
+    tangent = np.roll(p, -1, axis=0) - np.roll(p, 1, axis=0)
+    tangent /= np.linalg.norm(tangent, axis=1, keepdims=True)
+    h = np.cross(tangent, out)
+    h /= np.linalg.norm(h, axis=1, keepdims=True)
+    duv = np.empty((count, 2))
+    for i in range(count):
+        duv[i] = np.linalg.lstsq(np.column_stack((su[i], sv[i])), h[i], rcond=None)[0]
+    hole = Polygon(loop).buffer(0)
+    probe = uv + 1e-4 * duv / np.linalg.norm(duv, axis=1, keepdims=True)
+    inward = shapely.contains_xy(hole, probe[:, 0], probe[:, 1])
+    if inward.mean() > 0.5:
+        h, duv = -h, -duv
+    r = np.maximum(1e-4, np.asarray(radius(p), float))
+    mesh = Mesh()
+    rings, ring_normals = [], []
+    points = []
+    thetas = np.linspace(end, 0.0, steps + 1)
+    outer = uv
+    for theta in thetas:
+        reach = r * (np.sin(end) - np.sin(theta))
+        ring_uv = uv + duv * reach[:, None]
+        base, n_base, _, _ = slab.frame(*slab.clamp(ring_uv[:, 0], ring_uv[:, 1]))
+        n_out = -n_base if flip else n_base
+        points.append(base - (r * (1.0 - np.cos(theta)))[:, None] * n_out)
+        ring_normals.append(np.cos(theta) * n_out - np.sin(theta) * h)
+        outer = ring_uv
+    # The wall continues the roll's end tangent into the opening.
+    down = -np.cos(end) * h - np.sin(end) * out
+    length = np.maximum(0.004, (wall_depth - r * (1.0 - np.cos(end))) / np.sin(end))
+    wall = [points[0] + down * (f * length)[:, None] for f in (1.0, 0.5)]
+    points = wall + points
+    ring_normals = [ring_normals[0], ring_normals[0]] + ring_normals
+    tags = [wall_tag, tag] + [tag] * steps
+    mesh.P = np.vstack(points)
+    mesh.uv = np.full((len(mesh.P), 2), np.nan)
+    for k in range(len(points) - 1):
+        a, b = k * count, (k + 1) * count
+        for i in range(count):
+            j = (i + 1) % count
+            face = [a + i, a + j, b + j, b + i]
+            normals = np.array([ring_normals[k][i], ring_normals[k][j], ring_normals[k + 1][j], ring_normals[k + 1][i]])
+            geometric = np.cross(mesh.P[face[1]] - mesh.P[face[0]], mesh.P[face[3]] - mesh.P[face[0]])
+            if (geometric * normals.mean(0)).sum() < 0:
+                face, normals = face[::-1], normals[::-1]
+            mesh.faces.append(face)
+            mesh.normals.append(normals)
+            mesh.tags.append(tags[k])
+    return mesh, outer

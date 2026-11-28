@@ -1261,6 +1261,7 @@ const SPA_SECTIONS_Z = "3H1pshwhru6GKhzJDGtx9P638UojggQyj+3b0fH+OMpHn8SYIISQfv8O
 
 return { SPA_GEOMETRY, SPA_TURNS, SPA_BAND_STEP, SPA_SECTIONS_Z };
 })();
+
 /* ==== world/circuits/spa_terrain.js ==== */
 __m["world/circuits/spa_terrain.js"] = (() => {
 // SPW, 2021–2022 airborne LiDAR ground model (losslessly byte-shuffled deflate-raw).
@@ -1268,6 +1269,7 @@ const SPA_HEIGHTS = {"x0":-1050,"y0":-2375,"spacing":5,"nx":501,"ny":676,"offset
 
 return { SPA_HEIGHTS };
 })();
+
 /* ==== world/circuits/spa_profile.js ==== */
 __m["world/circuits/spa_profile.js"] = (() => {
 // Cross-section measurements in metres (losslessly byte-shuffled deflate-raw).
@@ -1275,6 +1277,7 @@ const SPA_PROFILE = {sectionsZ:'FJx3ONVtHMa/ZplZmckqSdkZWSUrexORVfaeZZOdyKrM7C0K
 
 return { SPA_PROFILE };
 })();
+
 /* ==== world/circuits/spa.js ==== */
 __m["world/circuits/spa.js"] = (() => {
 // The SPW air survey records both sides of the GP circuit, including lateral changes of material.
@@ -1347,6 +1350,7 @@ const EIFEL_HEIGHTS = {"x0":-3100,"y0":-2450,"spacing":25,"nx":317,"ny":327,"zMi
 
 return { NORDSCHLEIFE_LAYOUT, N24_LAYOUT, EIFEL_HEIGHTS };
 })();
+
 /* ==== world/circuits/nurburgring.js ==== */
 __m["world/circuits/nurburgring.js"] = (() => {
 const { NORDSCHLEIFE_LAYOUT, N24_LAYOUT, EIFEL_HEIGHTS } = __m["world/circuits/nurburgring_layout.js"];
@@ -27024,8 +27028,7 @@ app.switchCircuit = async (id) => { app.ui.setSetting('circuit', id); if (app.fl
 app.gpuMem = () => ({ ...gpu.mem });
 
 boot();
-
-return {  };
+return {};
 })();
 
 })();

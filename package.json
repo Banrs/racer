@@ -1,0 +1,11 @@
+{
+  "name": "alpenglow",
+  "private": true,
+  "type": "module",
+  "engines": { "node": ">=22" },
+  "scripts": {
+    "build": "node tools/build.mjs",
+    "check": "node tools/build.mjs --check",
+    "test": "node --test test/"
+  }
+}

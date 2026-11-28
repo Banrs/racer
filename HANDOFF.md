@@ -4,7 +4,7 @@ The next step is to plan the RB17 work with the user.
 
 ## State
 
-**Game.** `Alpenglow.html` is the whole game in one file: a WebGPU racing game with five circuits. Since 2026-11-26 it is built, not edited in place: the source is plain ES modules (`src/`, kept outside this repository) bundled by `tools/build.mjs --no-cars` into the module registry the file contains (`__m["world/carslot.js"]`, `__m["ui/ui.js"]`, …). Edit the source and rebuild rather than patching this file.
+**Game.** `Alpenglow.html` is the whole game in one file: a WebGPU racing game with five circuits. It is built, not edited in place: the source is plain ES modules in `src/` (moved into this repository on 2026-11-28, unbundled from the built file), bundled by `tools/build.mjs` into the module registry the file contains (`__m["world/carslot.js"]`, `__m["ui/ui.js"]`, …). Edit `src/` and run `npm run build`.
 - Every car here is the placeholder from `buildStandInCar()` in `world/carslot.js`, listed as "Alpenglow Prototype". The car-slot contract is documented in that module's header comment. A model installed with `setCarModel()` before the game boots takes the prototype's place.
 - The published artifact https://claude.ai/artifact/73TFK36s5VUpnMx1JkZsPM is built from the same source, but also carries imported car models. Those stay out of this repository (see the decisions below), so the two files differ in that module only.
 - Settings → "Onboard HUD" (on by default) switches the T-cam and cockpit graphics: the broadcast tag and instrument strip, the cockpit read-outs and the steering-wheel display.

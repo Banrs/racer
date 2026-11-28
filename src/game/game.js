@@ -1,0 +1,607 @@
+// Race session: owns the Race (physics + AI), feeds the car renderer and the camera, keeps the timing extras the
+// HUD needs, and runs the compressed evening across the three laps.
+import { Flashback } from './flashback.js';
+import { Race, DEFAULT_ASSISTS, modelClass } from '../sim/race.js';
+import { makeRenderState } from '../sim/vehicle.js';
+import { CarCamera, cameraSubject } from './camera.js';
+import { clamp, damp, mulberry32, srgbHex, smoothstep, DEG } from '../core/math.js';
+import { TEAMS, DRIVERS, teamLivery, tyreColor } from './teams.js';
+import { partBounds } from '../world/carslot.js';
+
+const DEMO_FIRST = ['WHI', 'R. Whitlock'];
+
+const MARK = 20;      // metres between delta-trace marks
+const linearRGB = (rgb) => rgb.map((s) => s <= 0.04045 ? s / 12.92 : ((s + 0.055) / 1.055) ** 2.4);
+const NO_TYRE_COLOR = [0, 0, 0];
+const G = 9.81;
+
+// F1 active aero is two homologated states: corner mode, and straight mode in the FIA zones
+const F1_AERO_NAMES = { high: 'Corner mode', low: 'Straight mode', brake: 'Corner mode' };
+
+class DriverHead {
+  constructor() {
+    this.angle = [0, 0, 0]; this.velocity = [0, 0, 0]; this.pose = [0, 0, 0];
+    this.rumble = 0; this.t = 0;
+  }
+
+  update(dt, car) {
+    if (!(dt > 0)) return this.pose;
+    // Proper acceleration in the seat's axes: remove gravity from the sim's world acceleration.
+    const [ax, ay, az] = car.accel, f = car.fwd, r = car.right;
+    const longitudinal = (ax * f[0] + (ay + G) * f[1] + az * f[2]) / G;
+    const lateral = (ax * r[0] + (ay + G) * r[1] + az * r[2]) / G;
+    // Right-handed Y yaw turns left, X pitch tips back, Z roll tips left.
+    const yaw = clamp(0.26 * car.angVelB[1] - 9 * DEG * car.steer, -14 * DEG, 14 * DEG) * smoothstep(2, 18, car.speed);
+    const pitch = clamp(0.95 * DEG * longitudinal, -4 * DEG, 2.5 * DEG);
+    const roll = clamp(0.65 * DEG * lateral, -3.5 * DEG, 3.5 * DEG);
+    const w = 14, decay = Math.exp(-w * dt);
+    for (let i = 0; i < 3; i++) {
+      const target = i === 0 ? yaw : i === 1 ? pitch : roll;
+      const offset = this.angle[i] - target, drift = this.velocity[i] + w * offset;
+      this.angle[i] = target + (offset + drift * dt) * decay;
+      this.velocity[i] = (this.velocity[i] - w * drift * dt) * decay;
+    }
+    this.t += dt;
+    this.rumble = damp(this.rumble, clamp(car.kerbRumble || 0, 0, 1), 15, dt);
+    this.pose[0] = clamp(this.angle[0], -14 * DEG, 14 * DEG);
+    this.pose[1] = clamp(this.angle[1] + 0.24 * DEG * this.rumble * Math.sin(53 * this.t), -4 * DEG, 2.5 * DEG);
+    this.pose[2] = clamp(this.angle[2] + 0.18 * DEG * this.rumble * Math.sin(61 * this.t + 1.2), -3.5 * DEG, 3.5 * DEG);
+    return this.pose;
+  }
+}
+
+function haloGuide(model) {
+  if (modelClass(model) !== 'f1') return null;
+  const part = model.haloPart ?? 5, { body, dims } = model;
+  const bounds = partBounds(body, part);
+  if (bounds) {
+    const { min, max } = bounds, length = max[2] - min[2], height = max[1] - min[1];
+    const centre = (min[0] + max[0]) * 0.5, pillarWidth = (max[0] - min[0]) * 0.16;
+    let left, right;
+    const pillar = new Array(4).fill(null), pillarDepth = length * 0.55;
+    for (let i = 0; i < body.parts.length; i++) {
+      if (body.parts[i] !== part) continue;
+      const j = i * 3, x = body.positions[j], y = body.positions[j + 1], z = body.positions[j + 2];
+      // Measure the upper hoop's flanks, excluding the mounts behind the driver.
+      if (y >= max[1] - height * 0.38 && z < min[2] + length * 0.72) {
+        if (!left || x < left[0]) left = [x, y, z];
+        if (!right || x > right[0]) right = [x, y, z];
+      }
+      if (Math.abs(x - centre) < pillarWidth && z < min[2] + pillarDepth) {
+        const k = Math.min(pillar.length - 1, Math.floor((z - min[2]) / pillarDepth * pillar.length));
+        if (!pillar[k] || y < pillar[k][1]) pillar[k] = [centre, y, z];
+      }
+    }
+    const foot = pillar.filter(Boolean);
+    if (left && right && right[0] - left[0] > pillarWidth && foot.length) return [left, right, ...foot];
+  }
+  // Approximate the hoop and pillar for legacy imports whose halo is still part of the body shell.
+  const h = dims?.height || 1.15, wb = dims?.wheelbase || 3.4, span = (dims?.width || 1.9) * 0.17;
+  return [[-span, h * 0.84, -wb * 0.16], [span, h * 0.84, -wb * 0.16], [0, h * 0.67, -wb * 0.27]];
+}
+
+// Time of day: the [start, end] of the sun's path over a race, in main.js setEvening's units
+// (-1 = 33 deg mid-afternoon, 0 = 11 deg golden hour, 0.63 = sunset, 1 = blue hour).
+const TIME_OF_DAY = {
+  afternoon: [-1, -0.55],     // 33 deg -> 23 deg
+  golden: [-0.2, 0.3],        // 15 deg -> 6 deg
+  dusk: [0.05, 0.97],         // 10 deg -> -6 deg
+};
+
+class Game {
+  // o: { track, cars (renderer Cars), model (CarModel), sampler (TerrainSampler), input (Input), setEvening(t) }
+  constructor(o) {
+    Object.assign(this, o);
+    this.models = (o.models && o.models.length) ? o.models : [o.model];
+    this.model = this.models[0];
+    this.carModels = new Array(20).fill(this.model);
+    this.camera = new CarCamera(this.model.anchors, this.model.dims, modelClass(this.model));
+    this.haloGuides = this.models.map(haloGuide);
+    this.haloInCockpit = true;
+    this._haloWorld = [0, 0, 0]; this._haloScreen = [[0, 0], [0, 0], [0, 0]];
+    this._haloLayout = { x: 0, y: 0, width: 0 };
+    this.camera.ground = (x, z) => o.sampler.height(x, z);
+    this.rs = [];
+    for (let i = 0; i < 20; i++) this.rs.push(makeRenderState());
+    this.race = null; this.entries = []; this.demo = true;
+    this.state = 'idle';              // 'demo' | 'formation' | 'grid' | 'racing' | 'finished'
+    this.paused = false;
+    this.evening = 0.3; this.eveningTarget = 0.3;
+    this.events = [];                 // this frame's race events, for audio / HUD / effects
+    this.finishClock = 0;
+    this.follow = 0; this.followClock = 0;
+    this.glow = new Float32Array(4);
+    this.snap = null;
+    this._car = {};                   // camera subject scratch (cameraSubject in camera.js)
+  }
+
+  // opts: { demo, playerSlot (0-based grid slot), difficulty 0..1, assists, laps }
+  start(opts = {}) {
+    // hotlap: the player alone on the circuit (no field), as many laps as wanted
+    const demo = !!opts.demo, n = opts.hotlap && !demo ? 1 : 20;
+    let slot = demo ? -1 : clamp(opts.hotlap ? 0 : opts.playerSlot ?? 15, 0, n - 1);
+    this.demo = demo;
+    this.opts = opts;
+    const rnd = mulberry32(opts.seed ?? 4217);
+    const ids = [...Array(n).keys()];
+    for (let i = n - 1; i > 0; i--) { const j = Math.floor(rnd() * (i + 1)); [ids[i], ids[j]] = [ids[j], ids[i]]; }
+    const models = this.models;
+    const chosenIdx = Math.max(0, models.findIndex((m) => m.id === opts.car));
+    const chosenModel = models[chosenIdx];
+    const chosenClass = modelClass(chosenModel), otherClass = chosenClass === 'f1' ? 'lmh' : 'f1';
+    const pools = { f1: [], lmh: [] };
+    models.forEach((m, i) => pools[modelClass(m)].push(i));
+    const imports = pools.lmh.filter((i) => models[i].id !== 'prototype');
+    if (imports.length) pools.lmh = imports;
+    const mixed = opts.field === 'mixed' && pools[otherClass].length > 0 && n > 1;
+    const teamClass = (team) => mixed && team % 2 === 1 ? otherClass : chosenClass;
+    const counters = { f1: 0, lmh: 0 };
+    const teamModels = TEAMS.map((_, team) => {
+      const cls = teamClass(team), pool = pools[cls];
+      const pick = pool[counters[cls]++ % pool.length];
+      return team === 0 ? chosenIdx : pick;
+    });
+    if (mixed) {
+      ids.sort((a, b) => Number(teamClass(b >> 1) === 'f1') - Number(teamClass(a >> 1) === 'f1'));
+      if (!demo) slot = chosenClass === 'f1' ? clamp(slot, 0, 9) : clamp(slot, 10, 19);
+    }
+    const heroSlot = demo ? (mixed && chosenClass === 'lmh' ? 10 : 0) : slot;
+    const k = ids.indexOf(0);
+    [ids[k], ids[heroSlot]] = [ids[heroSlot], ids[k]];
+    this.model = chosenModel;
+    this.entries = ids.map((id, gridSlot) => {
+      const teamIdx = id >> 1;
+      const team = TEAMS[teamIdx], d = id === 0 && demo ? DEMO_FIRST : DRIVERS[id];
+      const isPlayer = !demo && gridSlot === slot;
+      const factory = teamIdx === 0;
+      const modelIdx = teamModels[teamIdx];
+      const mdl = models[modelIdx];
+      return {
+        id, team, code: d[0].slice(0, 3), name: d[1], number: team.numbers[id & 1],
+        color: factory && mdl.primary ? mdl.primary : team.primary,
+        accent: factory && mdl.accent ? mdl.accent : team.accent,
+        pattern: factory && mdl.pattern != null ? mdl.pattern : team.patterns[id & 1],
+        modelIdx, isPlayer, factory,
+      };
+    });
+    this.carModels = this.entries.map((e) => models[e.modelIdx]);
+    this.heads = this.carModels.map((m) => modelClass(m) === 'f1' ? new DriverHead() : null);
+    this.overtakeRequested = false; this.overtakeOn = false;
+    this.snap = null;
+    this.flashback?.clear(); this._fbShown = 0; this._lapRec = null; this._lapRecT = -1;
+    this.race = new Race({
+      track: this.track, laps: opts.laps ?? 3, carCount: n, playerSlot: slot, setup: opts.setup, grip: opts.grip,
+      models: this.carModels, skipFormationLap: opts.skipFormationLap, flyingStart: opts.hotlap && !demo ? { distance: 1000 } : null,
+      difficulty: opts.difficulty ?? 0.62, assists: { ...DEFAULT_ASSISTS, ...(opts.assists || {}) }, seed: opts.seed ?? 20261121,
+    });
+    this.entries.forEach((e, i) => {
+      const mdl = this.carModels[i];
+      if (this.cars.setModel) this.cars.setModel(i, e.modelIdx);
+      this.cars.setLivery(i, srgbHex(e.color), srgbHex(e.accent), e.pattern);
+      if (this.cars.setLiveryColors && (mdl.textures?.livery || modelClass(mdl) === 'f1')) {
+        const colors = e.factory && mdl.livery?.colors ? mdl.livery.colors.map(linearRGB) : teamLivery(e.color, e.accent);
+        this.cars.setLiveryColors(i, colors, modelClass(mdl) === 'f1' ? tyreColor(i, e.isPlayer, opts.weather) : NO_TYRE_COLOR);
+      }
+      this.cars.resetMotion(i);
+    });
+    if (this.cars.setActiveBlas && this.cars.setActiveBlas(chosenIdx) && this.renderer && this.renderer.rt) {
+      this.renderer.setScene(this.renderer.rt, this.renderer.signTex);
+    }
+    this.cars.visible = n;
+    if (this.fx) this.fx.clear();
+    this._fxAcc = new Float32Array(n * 4);
+    this._spray = new Float32Array(n * 4);
+    this.state = demo ? 'demo' : this.race.phase;
+    this.finishClock = 0; this.paused = false;
+    this.camera.orbit = demo ? 9 : 0;
+    this.camera.reset();
+    const demoLead = this.entries.findIndex((e) => e.id === 0);
+    this.follow = demo ? (demoLead >= 0 ? demoLead : 0) : slot;
+    this.followClock = 0;
+    this._setCameraModel(this.follow);
+    const marks = Math.ceil(this.track.length / MARK) + 1;
+    this.trace = new Float32Array(marks); this.bestTrace = new Float32Array(marks); this.hasBest = false;
+    this.sectorState = ['none', 'none', 'none']; this.sectorTime = [0, 0, 0]; this.sectorClear = 0;
+    // the race runs one stretch of the sun's path (main.js setEvening), chosen by the Time of day setting
+    this.sunArc = TIME_OF_DAY[opts.timeOfDay] || TIME_OF_DAY.afternoon;
+    this.evening = this.eveningTarget = demo ? (opts.evening ?? 0.3) : this.sunArc[0];
+    if (this.setEvening) this.setEvening(this.evening);
+    this.update(0);
+  }
+
+  get player() { return this.race ? this.race.player : null; }
+
+  // Player lap telemetry, in the trace format of tools/spapace.mjs ({ standard: { duration, length, samples } }), so a
+  // driven lap compares with the reference laps (research/f1/pace_f1.py). The last completed lap is kept in
+  // this.lastLapTrace / 'alpenglow.lastLap', the fastest in this.bestLapTrace / 'alpenglow.bestLap' (localStorage);
+  // window.__ag.game.saveLap() downloads the fastest as JSON.
+  _recordLap(car, race) {
+    if (!this.opts.hotlap || car.lap < 1) { this._lapRec = null; this._lapRecT = -1; return; }
+    if (!this._lapRec || this._lapRecLap !== car.lapsDone) {
+      if (this._lapRec && car.lapsDone === this._lapRecLap + 1 && this._lapRec.length > 20) {
+        const lap = { standard: { duration: car.lastLap, length: race.track.length, samples: this._lapRec }, flashbacks: this.flashback?.used ?? 0,
+          track: race.track.id, carClass: car.p.carClass, recorded: new Date().toISOString() };
+        this.lastLapTrace = lap;
+        if (car.lastLap <= car.bestLap + 1e-6) {
+          this.bestLapTrace = lap;
+          try { localStorage.setItem('alpenglow.bestLap', JSON.stringify(lap)); } catch { /* storage unavailable */ }
+          // hotlap on the dev server: the fastest lap lands in shots/hotlap-best.json (tools/serve.mjs /__save)
+          if (this.dev && car.isPlayer) this._postLap('hotlap-best.json', lap);
+        }
+        if (this.dev && car.isPlayer) this._postLap(`hotlap-${Date.now()}.json`, lap);
+        try { localStorage.setItem('alpenglow.lastLap', JSON.stringify(lap)); } catch { /* storage unavailable */ }
+      }
+      this._lapRec = car.finished ? null : []; this._lapRecLap = car.lapsDone; this._lapRecT = -1;
+    }
+    if (car.finished || !this._lapRec || this._lapRec.length >= 18000) return;
+    const lapT = race.time - car.lapStart;
+    if (this._lapRecT >= 0 && lapT - this._lapRecT < 0.05) return;
+    this._lapRecT = lapT;
+    const inp = car.input;
+    this._lapRec.push({ t: lapT, s: car.s, kmh: car.speed * 3.6, x: car.pos[0], z: car.pos[2], d: car.d,
+      throttle: inp.throttle, brake: inp.brake, steer: car.steer, gear: car.gear, rpm: car.rpm,
+      latG: car.speed > 1 ? (car.vel[0] * car.accel[2] - car.vel[2] * car.accel[0]) / (car.speed * 9.81) : 0,
+      downforceKg: car.aero.downforce / 9.81, straightMode: car.aero.straightMode, outside: car.wheels.every((w) => w.surf.edge > 0) });
+  }
+
+  // which: 'best' (default: the fastest lap this session, else the stored one) or 'last'
+  _postLap(name, lap) {
+    fetch('/__save?name=' + name, { method: 'POST', body: JSON.stringify(lap) })
+      .then((r) => { if (r.ok) this.lapSaved = true; }).catch(() => {});
+  }
+
+  saveLap(which = 'best') {
+    const key = which === 'last' ? 'alpenglow.lastLap' : 'alpenglow.bestLap';
+    const lap = (which === 'last' ? this.lastLapTrace : this.bestLapTrace) || (() => { try { return JSON.parse(localStorage.getItem(key)); } catch { return null; } })();
+    if (!lap) return 'no completed lap yet';
+    const a = document.createElement('a');
+    const url = URL.createObjectURL(new Blob([JSON.stringify(lap)], { type: 'application/json' }));
+    a.href = url;
+    a.download = `alpenglow-lap-${lap.track}-${lap.standard.duration.toFixed(3)}.json`;
+    a.click();
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
+    return a.download;
+  }
+
+  update(dt, extInp) {
+    const race = this.race;
+    if (!race) return;
+    const ev = this.events; ev.length = 0;
+    const pl = race.player;
+    // (a hotlap's flying run-up waits, at speed, until the driver has the controls)
+    if (!this.paused && dt > 0 && (!race.standingStart || this.demo || this.inputEnabled !== false) && !(this.opts.hotlap && this.inputEnabled === false)) {
+      const inp = extInp !== undefined ? extInp : (pl && this.input && this.inputEnabled !== false ? this.input.poll(dt, pl.speed) : null);
+      this.camera.lookBack = !!(inp && inp.lookBack);          // held: the rear-facing onboard
+      // F1: Shift / pad A toggles Overtake on and off (it stays on until pressed again or the store runs dry);
+      // other classes keep hold-to-boost
+      if (inp && pl?.p.carClass === 'f1') {
+        if (inp.boostHit) this.overtakeOn = !this.overtakeOn;
+        if (pl.boostEnergy <= pl.p.boostReserve || pl.aiActive) this.overtakeOn = false;
+        inp.boost = this.overtakeOn;
+      }
+      this.overtakeRequested = !!inp?.boost && !pl?.aiActive;
+      // hotlap flashback: held, the run steps back through the last ~15 s instead of advancing
+      const fb = this.opts.hotlap && pl && !pl.finished ? (this.flashback ??= new Flashback()) : null;
+      if (fb && inp?.rewind && fb.rewind(pl, race, dt, this)) {
+        if (this._lapRec) {
+          const t = race.time - pl.lapStart;
+          while (this._lapRec.length && this._lapRec.at(-1).t > t) this._lapRec.pop();
+          this._lapRecT = this._lapRec.length ? this._lapRec.at(-1).t : -1;
+        }
+        if (fb.used !== this._fbShown) { this._fbShown = fb.used; race.events.push({ type: 'flashback', car: pl.index, count: fb.used }); }
+      } else {
+        fb?.release();
+        race.step(dt, inp);
+        fb?.record(pl, race, dt, this);
+        if (pl && this.opts.hotlap) this._recordLap(pl, race);
+      }
+      for (const e of race.events) { ev.push(e); this._onEvent(e); }
+      race.clearEvents();
+      if (!this.demo) this.state = race.phase;
+      if (this.state === 'finished') this.finishClock += dt;
+      if (this.sectorClear > 0) { this.sectorClear -= dt; if (this.sectorClear <= 0) { this.sectorState = ['none', 'none', 'none']; this.sectorTime = [0, 0, 0]; } }
+      this._effects(dt);
+    }
+    this.setStartLights?.(race.startLights);
+    // ---- poses
+    const cars = race.cars, n = cars.length;
+    const lightsOn = clamp(0.35 + (this.evening - 0.3) * 2.6, 0.35, 1);
+    // the car whose cabin the camera sits in is drawn from the inside: no canopy glass in the way (render/cars.js)
+    const cam = this.camera;
+    this.cars.interior = pl && !(cam.orbit > 0) && cam.view === 'cockpit' && !cam.lookBack ? race.playerIndex : -1;
+    this.cars.hideHalo = !this.haloInCockpit;
+    const poseDt = this.paused ? 0 : dt;
+    for (let i = 0; i < n; i++) {
+      const c = cars[i], rs = this.rs[i];
+      c.sampleRender(race.alpha, rs);
+      const head = this.heads[i];
+      if (head) this.cars.setHead(i, ...head.update(poseDt, c));
+      for (let k = 0; k < 4; k++) this.glow[k] = c.wheels[k].brakeGlow || 0;
+      this.cars.set(i, rs, c.brake > 0.04 ? 1 : 0, lightsOn, this.glow);
+    }
+    // ---- headlamps once the light fades (rigged per-car from each hypercar's physical headlight anchors)
+    const L = this.lights;
+    if (L) {
+      L.clearDynamic();
+      const sy = this.renderer.sunDir[1], beam = clamp((0.075 - sy) / 0.07, 0, 1);
+      if (beam > 0.01) {
+        const lead = pl ? race.playerIndex : this.follow;
+        const addLamp = (i, h, cd, range, spreadH) => {
+          const c = cars[i], rs = this.rs[i], f = c.fwd, u = c.up, r = c.right;
+          const d = [f[0] - u[0] * 0.045, f[1] - u[1] * 0.045, f[2] - u[2] * 0.045];
+          L.addDynamic({
+            pos: [
+              rs.pos[0] + r[0] * h[0] + u[0] * h[1] - f[0] * h[2],
+              rs.pos[1] + r[1] * h[0] + u[1] * h[1] - f[1] * h[2],
+              rs.pos[2] + r[2] * h[0] + u[2] * h[1] - f[2] * h[2],
+            ],
+            dir: d, color: [0.9, 0.95, 1.0], cd: cd * beam, range, kind: 2, spreadH, spreadV: 0.11, radius: 0.35,
+          });
+        };
+        const leadHls = this.carModels[lead].anchors.headlights || [];
+        // Lead car casts crisp twin left+right endurance headlight beams
+        for (const h of leadHls) addLamp(lead, h, 260000, 175, 0.48);
+        for (let i = 0; i < n; i++) {
+          if (i === lead) continue;
+          const hls = this.carModels[i].anchors.headlights || [];
+          if (!hls.length) continue;
+          const hm = hls.length > 1
+            ? [0, 0.5 * (hls[0][1] + hls[1][1]), 0.5 * (hls[0][2] + hls[1][2])]
+            : hls[0];
+          addLamp(i, hm, 160000, 95, 0.52);
+        }
+      }
+    }
+    // ---- camera subject
+    if (this.demo && !this.paused) {
+      this.followClock += dt;
+      if (this.followClock > 14) {
+        this.followClock = 0;
+        this.follow = race.order[Math.floor(Math.random() * 6)] ?? 0;
+        this._setCameraModel(this.follow);
+        this.camera.reset();
+      }
+    }
+    // the camera reads the same interpolated pose the car is drawn with (see camera.js and tools/camtest.mjs)
+    const fi = pl ? race.playerIndex : this.follow, fc = cars[fi], frs = this.rs[fi];
+    if (this.fx) this.fx.camVel = fc.vel;
+    this._car.headPose = this.heads[fi]?.pose;
+    this.camera.update(poseDt, cameraSubject(fc, frs, this._car));
+    // ---- the sun moves along the chosen arc as the race goes on (dusk: golden hour on lap 1, sunset on lap 2,
+    // blue hour on lap 3)
+    if (!this.demo) {
+      const [a0, a1] = this.sunArc, span = a1 - a0;
+      if (this.state === 'formation' || this.state === 'grid') this.eveningTarget = a0;
+      else {
+        const prog = clamp(pl.raceDist / (race.laps * this.track.length), 0, 1);
+        this.eveningTarget = Math.max(this.eveningTarget, a0 + span * (0.02 + 0.98 * prog) + span * Math.min(this.finishClock * 0.0043, 0.033));
+      }
+    }
+    this.evening = dt > 0 ? damp(this.evening, this.eveningTarget, 0.8, dt) : this.eveningTarget;
+    if (this.setEvening) this.setEvening(this.evening);
+    // ---- delta trace (record first entry into each 20 m mark, not exit)
+    if (pl && this.state === 'racing' && pl.lap >= 1) {
+      const lapT = race.time - pl.lapStart, m = Math.min(this.trace.length - 1, Math.floor(pl.s / MARK));
+      if (lapT > 0 && (this.trace[m] === 0 || lapT < this.trace[m])) this.trace[m] = lapT;
+    }
+  }
+
+  // Smoke from sliding tyres, dust and stones off the track, and the particle simulation itself.
+  _effects(dt) {
+    const fx = this.fx;
+    if (!fx) return;
+    const cars = this.race.cars, cw = this.camera.world, cx = cw[12], cy = cw[13], cz = cw[14], acc = this._fxAcc;
+    const busy = fx.live > 3000 ? 0.4 : 1;
+    const wet = this.wet || 0;                          // water on the track (main.js sets it from the weather)
+    const spray = this._spray || (this._spray = new Float32Array(cars.length * 4));
+    for (let i = 0; i < cars.length; i++) {
+      const c = cars[i], p = c.pos, dist = Math.hypot(p[0] - cx, p[1] - cy, p[2] - cz);
+      if (dist > 280) continue;
+      const lod = (dist < 70 ? 1 : dist < 160 ? 0.6 : 0.35) * busy, v = c.vel, sp = c.speed;
+      for (let k = 0; k < 4; k++) {
+        const w = c.wheels[k];
+        if (!w.contact) continue;
+        if (this.renderer.tracks) this.renderer.tracks.wheel(i * 4 + k, w, c.p.wheelRadius, wet);      // ruts, pressed grass, rubber, parted water
+        let rate = 0, kk = 0;
+        const sf = w.surface, loose = sf === 2 || sf === 3;
+        if (loose) {
+          // fewer puffs than stones: a crawling car raises almost none
+          if (sp > 4) { rate = (sf === 3 ? Math.min(sp, 40) : Math.min(sp * 0.5, 22)) * clamp((sp - 3) / 10, 0.15, 1); kk = clamp(sp / 40, 0, 1); }
+        } else if (w.slip > 1.3) {
+          // sliding speed of the tread over the road (m/s) decides how much rubber burns
+          const vs = Math.min(Math.max(Math.abs(w.slipRatio), Math.abs(Math.tan(w.slipAngle))), 3) * Math.max(sp, 3);
+          kk = clamp((w.slip - 1.3) * 0.7, 0, 1) * clamp(vs / 7, 0, 1) * clamp(w.load / 3200, 0.3, 1.4);
+          if (kk > 0.04) rate = 44 * Math.min(kk, 1) * (1 - 0.8 * wet);          // a wet road cools the tyre: little smoke
+        }
+        // water lifted by the tyre: a mist that trails the car, more from the driven rear wheels and with speed
+        if (wet > 0.2 && !loose && sp > 9) {
+          const kw = clamp((sp - 9) / 45, 0, 1) * clamp((wet - 0.2) / 0.5, 0, 1);
+          let s = spray[i * 4 + k] + (k < 2 ? 9 : 20) * (0.35 + 0.65 * kw) * lod * dt;
+          while (s >= 1) { s -= 1; fx.spray(w.cx, w.cy, w.cz, v[0], v[1], v[2], kw); }
+          spray[i * 4 + k] = s;
+        }
+        if (rate <= 0) continue;
+        let a = acc[i * 4 + k] + rate * lod * dt;
+        while (a >= 1) {
+          a -= 1;
+          if (!loose) fx.tyreSmoke(w.cx, w.cy, w.cz, v[0], v[1], v[2], Math.min(kk, 1));
+          else {
+            fx.dust(w.cx, w.cy, w.cz, v[0], v[1], v[2], sf === 3, kk);
+            if (Math.random() < (sf === 3 ? 0.7 : 0.4)) fx.bits(w.cx, w.cy, w.cz, v[0], v[1], v[2], sf === 3);
+          }
+        }
+        acc[i * 4 + k] = a;
+      }
+    }
+    const wd = this.renderer.wind;
+    fx.wind[0] = wd[0] * 1.2 * wd[2]; fx.wind[2] = wd[1] * 1.2 * wd[2];
+    fx.update(dt);
+  }
+
+  _fxEvent(e) {
+    const fx = this.fx, cars = this.race.cars, cw = this.camera.world;
+    if (e.type === 'backfire') {
+      const c = cars[e.car], rs = this.rs[e.car], f = c.fwd, u = c.up, r = c.right, v = c.vel;
+      if (Math.hypot(rs.pos[0] - cw[12], rs.pos[2] - cw[14]) > 220) return;
+      const exAnchors = (this.carModels[e.car] || this.model).anchors.exhausts || [];
+      for (const a of exAnchors) {
+        fx.flash(rs.pos[0] + r[0] * a[0] + u[0] * a[1] - f[0] * a[2], rs.pos[1] + r[1] * a[0] + u[1] * a[1] - f[1] * a[2], rs.pos[2] + r[2] * a[0] + u[2] * a[1] - f[2] * a[2], v[0], v[1], v[2], f[0], f[1], f[2]);
+      }
+      return;
+    }
+    if (e.x === undefined || Math.hypot(e.x - cw[12], e.z - cw[14]) > 300) return;
+    if (e.type === 'collision') {
+      const a = cars[e.a].vel, b = cars[e.b].vel;
+      fx.sparks(e.x, e.y, e.z, (a[0] + b[0]) * 0.5, 0, (a[2] + b[2]) * 0.5, Math.min(16, 3 + Math.floor(e.impulse / 1500)), 5, 3.5);
+      return;
+    }
+    const v = cars[e.car].vel;
+    if (e.type === 'bottom') fx.sparks(e.x, e.y, e.z, v[0], v[1], v[2], 3 + Math.min(9, Math.floor(e.load / 6000)), 2.5, 1.6);
+    else if (e.type === 'wallHit') {
+      fx.sparks(e.x, e.y, e.z, v[0], v[1], v[2], Math.min(40, 8 + Math.floor(e.speed * 5)), 7, 5);
+      for (let i = 0; i < 5; i++) fx.dust(e.x, e.y - 0.3, e.z, v[0] * 0.5, 0, v[2] * 0.5, true, 0.5);
+    } else if (e.type === 'wallScrape') fx.sparks(e.x, e.y, e.z, v[0], v[1], v[2], 5, 3, 2.5);
+  }
+
+  _onEvent(e) {
+    const race = this.race, pi = race.playerIndex;
+    if (this.fx) this._fxEvent(e);
+    if (e.type === 'respawn') {
+      this.cars.resetMotion(e.car);
+      if (this.heads[e.car]) this.heads[e.car] = new DriverHead();
+      if (e.car === (race.player ? pi : this.follow)) this.camera.reset();
+    }
+    else if (e.type === 'sector' && e.car === pi) {
+      this.sectorState[e.sector] = e.overallBest ? 'best' : e.best ? 'pb' : 'slower';
+      this.sectorTime[e.sector] = e.time;
+      if (e.sector === 0) { this.sectorState[1] = 'none'; this.sectorState[2] = 'none'; this.sectorTime[1] = 0; this.sectorTime[2] = 0; this.sectorClear = 0; }
+    } else if (e.type === 'lap' && e.car === pi) {
+      if (e.best) { this.bestTrace.set(this.trace); this.hasBest = true; }
+      this.trace.fill(0);
+      this.sectorClear = 6;
+    }
+  }
+
+  cycleCamera() { this.camera.cycle(); }
+  _setCameraModel(i) {
+    const model = this.carModels[i];
+    this.camera.setModel(model.anchors, model.dims, modelClass(model));
+  }
+  respawn() {
+    if (!this.player) return;
+    const i = this.race.playerIndex;
+    this.race.respawnPlayer(); this.cars.resetMotion(i); this.camera.reset();
+    if (this.heads[i]) this.heads[i] = new DriverHead();
+  }
+  skipFormation() { if (this.race && this.race.phase === 'formation') { this.race.skipFormation(); for (let i = 0; i < this.race.cars.length; i++) this.cars.resetMotion(i); this.camera.reset(); } }
+
+  // World position of a MODEL-frame point on car i, as drawn this frame.
+  toWorld(i, lp, out) {
+    const rs = this.rs[i], q = rs.quat, x = q[0], y = q[1], z = q[2], w = q[3];
+    const tx = 2 * (y * lp[2] - z * lp[1]), ty = 2 * (z * lp[0] - x * lp[2]), tz = 2 * (x * lp[1] - y * lp[0]);
+    out[0] = rs.pos[0] + lp[0] + w * tx + (y * tz - z * ty);
+    out[1] = rs.pos[1] + lp[1] + w * ty + (z * tx - x * tz);
+    out[2] = rs.pos[2] + lp[2] + w * tz + (x * ty - y * tx);
+    return out;
+  }
+
+  _projectHaloHud(i) {
+    const guide = this.haloGuides[this.entries[i].modelIdx], cam = this.camera;
+    if (!guide) return null;
+    const screen = this._haloScreen;
+    const layout = this._haloLayout;
+    let bottom = -Infinity;
+    for (let k = 0; k < guide.length; k++) {
+      const w = this.toWorld(i, guide[k], this._haloWorld);
+      const p = screen[Math.min(k, 2)];
+      if (cam.project(w[0], w[1], w[2], p) <= 0.12) {
+        if (k < 2) return null;
+        continue;
+      }
+      if (k >= 2 && p[1] > bottom) { bottom = p[1]; layout.x = p[0]; }
+    }
+    if (!Number.isFinite(bottom)) return null;
+    const [left, right] = screen;
+    layout.y = bottom;
+    layout.width = Math.abs(right[0] - left[0]) * 0.55;
+    return layout;
+  }
+
+  // Plain-data state for the HUD (see src/ui/ui.js for the contract).
+  snapshot() {
+    const race = this.race, pl = race.player, E = this.entries;
+    if (!pl) return null;
+    const p = pl.p, order = race.order, place = pl.place;
+    const lapT = pl.lap >= 1 && race.phase !== 'formation' ? race.time - pl.lapStart : 0;
+    let delta = null;
+    if (this.hasBest && pl.lap >= 1 && this.state === 'racing') {
+      const x = pl.s / MARK, m = Math.min(this.bestTrace.length - 2, Math.floor(x)), b0 = this.bestTrace[m], b1 = this.bestTrace[m + 1] || b0;
+      if (b0 > 0 || m === 0) delta = lapT - (b0 + (Math.max(b1, b0) - b0) * (x - m));
+    }
+    const ahead = place >= 2 ? order[place - 2] : -1, behind = place < order.length ? order[place] : -1;
+    const s = this.snap || (this.snap = { standings: [], sectors: [{}, {}, {}], minimap: { cars: new Float32Array(order.length * 2), playerIndex: 0 } });
+    s.phase = race.phase; s.timeToGreen = race.timeToGreen;
+    s.standingStart = race.standingStart; s.startLights = race.startLights;
+    s.speed = pl.speed; s.gear = pl.gear; s.rpm = pl.rpm; s.rpmMax = p.redline; s.rpmShift = p.shiftUpRpm;
+    s.throttle = pl.throttle; s.brake = pl.brake; s.boostEnergy = pl.boostEnergy; s.boostActive = pl.boostActive;
+    s.tc = pl.tcActive; s.abs = pl.absActive;
+    s.gLat = pl.angVel ? clamp(pl.speed * pl.angVel[1] / 9.81, -6, 6) : 0; s.kerb = pl.kerbRumble || 0;
+    // for the car panel and the steering wheel's screen: which view is up, who is driving, and the energy and
+    // aero state in car-neutral terms
+    const cam = this.camera, me = E[race.playerIndex], ae = pl.aero, A = this.carModels[race.playerIndex].anchors;
+    s.view = cam.orbit > 0 ? '' : cam.view; s.rearView = !!cam.lookBack;
+    s.code = me.code; s.driver = me.name; s.number = me.number; s.color = me.color;
+    s.topGear = p.ratios.length;
+    s.isF1 = modelClass(this.carModels[race.playerIndex]) === 'f1';
+    s.energyName = s.isF1 ? 'ERS' : 'Hybrid';
+    s.straightMode = !!ae.straightMode;
+    // Overtake (F1): 0 off, 1 switched on (waiting for full throttle), 2 deploying the extra 100 kW
+    s.overtake = s.isF1 ? (this.overtakeOn ? (pl.overtake === 2 ? 2 : 1) : 0) : this.overtakeRequested && pl.boostActive ? 2 : 0;
+    s.haloHud = s.isF1 && s.view === 'tcam' && !s.rearView ? this._projectHaloHud(race.playerIndex) : null;
+    s.regen = pl.regenPower > 2000;                                  // harvesting under braking
+    s.aeroMode = ae.airBrake > 0.3 ? 'brake' : (s.isF1 ? ae.straightMode > 0 : ae.lowDrag > 0.5) ? 'low' : 'high';
+    s.aeroNames = s.isF1 ? F1_AERO_NAMES : null;
+    // apparent height of the wheel display (CSS px): below a readable size the cockpit view adds a small speed read-out
+    s.wheelDisplay = !!A.wheelDisplay; s.displayPx = 0;
+    if (!s.isF1 && s.view === 'cockpit' && A.wheelDisplay) {
+      const D = A.wheelDisplay, w = this.toWorld(race.playerIndex, D.centre, this._wp || (this._wp = [0, 0, 0])), e = cam.eye;
+      s.displayPx = Math.hypot(D.up[0], D.up[1], D.up[2]) / (Math.hypot(w[0] - e[0], w[1] - e[1], w[2] - e[2]) * Math.tan(cam.fovY / 2)) * window.innerHeight;
+    }
+    s.lap = clamp(pl.lap, 1, race.laps); s.laps = race.laps; s.place = place; s.cars = order.length;
+    s.lapTime = lapT; s.lastLap = pl.lastLap; s.bestLap = pl.bestLap; s.delta = delta;
+    s.sector = pl.sector;
+    for (let i = 0; i < 3; i++) { s.sectors[i].time = this.sectorTime[i]; s.sectors[i].state = this.sectorState[i]; }
+    s.gapAhead = ahead >= 0 ? { name: E[ahead].name, code: E[ahead].code, gap: pl.gapAhead } : null;
+    s.gapBehind = behind >= 0 ? { name: E[behind].name, code: E[behind].code, gap: race.cars[behind].gapAhead } : null;
+    for (let i = 0; i < order.length; i++) {
+      const ci = order[i], c = race.cars[ci], e = E[ci];
+      const row = s.standings[i] || (s.standings[i] = {});
+      row.place = i + 1; row.code = e.code; row.name = e.name; row.team = e.team.name; row.color = e.color; row.number = e.number;
+      row.gap = i === 0 ? 0 : c.gapLeader; row.isPlayer = e.isPlayer; row.lastLap = c.lastLap; row.finished = c.finished;
+      s.minimap.cars[i * 2] = c.pos[0]; s.minimap.cars[i * 2 + 1] = c.pos[2];
+    }
+    s.minimap.playerIndex = place - 1;
+    s.wrongWay = pl.wrongWay; s.offTrack = pl.offTrack; s.raceTime = race.time; s.evening = this.evening;
+    return s;
+  }
+
+  results() {
+    const race = this.race, E = this.entries, pl = race.player;
+    const cls = race.getClassification();
+    let fl = null;
+    const pi = race.playerIndex;
+    for (const r of cls) if (r.bestLap > 0 && (!fl || r.bestLap < fl.time)) fl = { code: E[r.car].code, time: r.bestLap, car: r.car };
+    const mine = cls.find((r) => r.car === pi);
+    return {
+      place: mine ? mine.place : pl.place, cars: cls.length, laps: race.laps, totalTime: mine ? mine.time : 0,
+      bestLap: pl.bestLap, bestLapIsFastest: !!fl && fl.car === pi, topSpeed: pl.topSpeed,
+      classification: cls.map((r) => {
+        const e = E[r.car];
+        return { place: r.place, code: e.code, name: e.name, team: e.team.name, color: e.color, number: e.number, time: r.time, gap: r.gap, bestLap: r.bestLap, isPlayer: e.isPlayer, finished: r.finished, provisional: r.provisional };
+      }),
+      fastestLap: fl ? { code: fl.code, time: fl.time } : null,
+    };
+  }
+}
+
+export { TIME_OF_DAY, Game };

@@ -1,0 +1,614 @@
+// Static scenery: barriers, buildings, stands, signage. One shader; the material is chosen per vertex
+// (colour.a = material id, colour.rgb = tint, uv = material coordinates, mostly metres).
+import { gpu, shader, renderPipeline, vertexBuffer, indexBuffer } from '../gpu/device.js';
+import { WGSL_VIEW, WGSL_COMMON, WGSL_GBUFFER, WGSL_FRAME_BINDINGS, WGSL_LAYERS, frameBindGroupLayout, gbufferTargets, DEPTH_MAIN, depthShadow, shadowPrimitive, VERTEX_LAYOUT, MODEL } from './common.js';
+import { MAT } from './textures.js';
+import { crowdAtlas, CROWD } from './crowdatlas.js';
+import { aabbInFrustum } from '../core/math.js';
+
+const SM = {
+  CONCRETE: 0,   // uv metres; panel joints every 4 m along u
+  GALV: 1,       // galvanised steel
+  PAINT: 2,      // plain painted surface
+  RUBBER: 3,     // belts, tyres
+  WOOD: 5,
+  FENCE: 6,      // wire mesh, uv metres (see-through)
+  GLASS: 7,      // glazing with mullions; windows light up at dusk. uv metres
+  LAMP: 8,       // emissive: uv.x = nits when on; uv.y = 0 switches on at dusk, 1 always on
+  SIGN: 9,       // signage atlas, uv = atlas coordinates; back-lit at dusk
+  ROOF: 11,      // standing-seam metal, uv metres
+  ASPHALT: 12,
+  CLOTH: 14,     // flags and banners (lit from both sides)
+  // grandstands (src/world/grandstands.js); seats and figures: uv.x = seat index along the row from the building's
+  // start, tint = [row id / 255, row fraction 0 front .. 1 top, seats per row / 4080]
+  SEATBACK: 15,  // seat backs on a pedestal, card standing on the tread, uv.y 0 tread .. 1 top of the back
+  SEATPAN: 16,   // seat pans, card over the tread, uv.y across
+  FIGURE: 17,    // seated (some standing, some waving) spectator per seat, uv.y metres above the tread
+  CURTAIN: 18,   // curtain wall with interior rooms behind it, uv metres; tint.g * 10 = storey height, tint.r cell seed
+  SOFFIT: 19,    // roof underside with translucent strips (uv.x metres along), glows at night
+  SCREENGLASS: 20, // see-through glass screens and balustrades with thin mullions, uv metres
+  BARRIER: 22,   // precast concrete barrier units: uv.x metres along, uv.y metres up the profile from the track-side foot
+  BOARD: 23,     // sponsor board, printed vinyl on a panel: uv = atlas coordinates (not lit from behind)
+  BELT: 24,      // energy-absorbing barrier blocks (moulded modules 1.5 m long): uv metres (x along, y up the face and over the top), tint = the block's colour
+  RAIL: 25,      // armco rail: uv.x metres along (a lap joint every 4 m), uv.y metres across the profile
+  CLAD: 26,      // wall of flat panels (painted metal or precast), uv metres: joints every 1.5 m x 3.2 m, weathered
+  DECK: 27,      // profiled metal roof deck seen from below, uv metres (ribs across uv.x)
+  SHUTTER: 28,   // roller shutter door, uv metres (slats across uv.y)
+  PERSON: 21,    // one spectator: a quad whose four corners all sit at the seat (the top pair 2 m higher); the vertex
+                 // shader stands the figure up toward the viewer. normal.xz faces the track, normal.y = -+1 (top) or
+                 // -+0.5 (bottom) for the left / right corner, uv.x = seat index, tint as for FIGURE
+};
+// The crowd's two levels of detail cross-fade between these distances (metres): single figures (PERSON) inside,
+// row cards (FIGURE) outside. Chunks are added with { near } / { far } so the level not needed is not drawn.
+const CROWD_LOD = { far: 95, near: 132 };
+
+const STATIC_WGSL = /* wgsl */`
+diagnostic(off, derivative_uniformity);
+${WGSL_VIEW}
+${WGSL_COMMON}
+${WGSL_GBUFFER}
+${WGSL_FRAME_BINDINGS}
+${WGSL_LAYERS}
+@group(1) @binding(0) var signTex: texture_2d<f32>;
+@group(1) @binding(1) var crowdA: texture_2d<f32>;
+@group(1) @binding(2) var crowdB: texture_2d<f32>;
+struct VIn { @location(0) pos: vec3f, @location(1) normal: vec4f, @location(2) uv: vec2f, @location(3) color: vec4f }
+struct VOut {
+  @builtin(position) pos: vec4f,
+  @location(0) world: vec3f, @location(1) normal: vec3f, @location(2) uv: vec2f,
+  @location(3) color: vec3f, @location(4) @interpolate(flat) mat: f32,
+  @location(5) cur: vec4f, @location(6) prev: vec4f,
+  @location(7) @interpolate(flat) aux: vec4f,
+}
+const CROWD_FADE0 = ${CROWD_LOD.far}.0;
+const CROWD_FADE1 = ${CROWD_LOD.near}.0;
+
+// ---- spectators: who sits in a seat, and what they wear. Shared by the single figures and the far row cards, so
+// the two levels of detail agree seat by seat. seat: index along the row; row: global row id; tint: see SM.FIGURE.
+struct Person { on: f32, stand: f32, cell: f32, flip: f32, sc: f32, dx: f32 }
+fn personAt(seat: f32, row: f32, tint: vec3f) -> Person {
+  var P: Person;
+  let L = max(tint.b * 4080.0, 16.0);
+  let xc = abs(seat / L - 0.5) * 2.0;
+  let h = hash22(vec2f(seat, row * 17.0 + 3.0));
+  let h2 = hash22(vec2f(seat * 1.3 + 11.0, row * 5.0));
+  let h3 = hash22(vec2f(seat * 0.7 + 5.0, row * 2.3 + 9.0));
+  // occupancy: a slowly varying density, fuller in the middle and lower down, with thin blocks and a few empty ones
+  let blk = vnoise2(vec2f(seat / 15.0, row / 5.0) + vec2f(tint.b * 913.0, 3.0));
+  let blot = hash21(vec2f(floor(seat / 13.0) + 5.0, floor(row / 4.0)));
+  let occ = (0.98 - 0.32 * tint.g * tint.g - 0.3 * xc * xc * xc) * mix(0.5, 1.04, smoothstep(0.22, 0.6, blk)) - 0.6 * step(0.94, blot);
+  P.on = step(h.x, occ);
+  // here and there a group is on its feet
+  let ex = vnoise2(vec2f(seat / 7.0 + 40.0, row / 2.5 + tint.b * 517.0));
+  P.stand = step(h2.x, 0.02 + 0.5 * smoothstep(0.76, 0.88, ex));
+  var cell = floor(h3.x * 47.999);
+  if (cell % 16.0 >= 14.0 && ex < 0.62 && h3.y < 0.75) { cell -= 14.0; }      // raised arms mostly where it is lively
+  if (P.stand > 0.5) { cell = 48.0 + floor(h3.x * 15.999); }
+  P.cell = cell;
+  P.flip = select(-1.0, 1.0, h2.y > 0.5);
+  P.sc = 0.93 + 0.14 * h3.y;
+  P.dx = (h.y - 0.5) * 0.1;
+  return P;
+}
+// Clothing: mostly muted everyday colours, some whites, a share of team colours.
+fn cloth(u: f32, v: f32) -> vec3f {
+  let k = u * 100.0;
+  var c = vec3f(0.6, 0.6, 0.58);
+  if (k > 21.0) { c = vec3f(0.03, 0.031, 0.035); }
+  if (k > 35.0) { c = vec3f(0.028, 0.042, 0.095); }
+  if (k > 49.0) { c = vec3f(0.17, 0.17, 0.175); }
+  if (k > 58.0) { c = vec3f(0.09, 0.15, 0.27); }
+  if (k > 66.0) { c = vec3f(0.34, 0.28, 0.19); }
+  if (k > 72.0) { c = vec3f(0.07, 0.085, 0.05); }
+  if (k > 77.0) { c = vec3f(0.15, 0.035, 0.04); }
+  if (k > 81.0) { c = vec3f(0.36, 0.055, 0.045); }
+  if (k > 87.0) { c = vec3f(0.52, 0.19, 0.1); }
+  if (k > 91.0) { c = vec3f(0.48, 0.37, 0.09); }
+  if (k > 92.5) { c = vec3f(0.05, 0.2, 0.19); }
+  if (k > 95.0) { c = vec3f(0.27, 0.4, 0.55); }
+  if (k > 97.5) { c = vec3f(0.42, 0.23, 0.27); }
+  if (k > 99.0) { c = vec3f(0.11, 0.24, 0.1); }
+  return c * (0.72 + 0.5 * v);
+}
+struct Dress { top: vec3f, legs: vec3f, skin: vec3f, accent: vec3f, hair: vec3f }
+fn dress(seat: f32, row: f32) -> Dress {
+  var D: Dress;
+  let a = hash22(vec2f(seat * 1.9 + 2.0, row * 3.1 + 7.0));
+  let b = hash22(vec2f(seat * 0.53 + 9.0, row * 7.7 + 1.0));
+  let c = hash22(vec2f(seat * 2.7 + 4.0, row * 1.3 + 5.0));
+  // friends and fan groups dress alike: a few neighbouring seats share a shirt
+  let g = floor((seat + floor(hash11(row + 0.5) * 3.0)) / 3.0);
+  let gh = hash22(vec2f(g * 1.7 + 0.5, row * 9.1 + 2.0));
+  var u = a.x;
+  if (gh.x > 0.9) { u = 0.81 + 0.11 * gh.y; }
+  D.top = cloth(u, a.y);
+  let lk = b.x;
+  D.legs = vec3f(0.03, 0.042, 0.075);
+  if (lk > 0.45) { D.legs = vec3f(0.022, 0.022, 0.026); }
+  if (lk > 0.65) { D.legs = vec3f(0.13, 0.18, 0.26); }
+  if (lk > 0.77) { D.legs = vec3f(0.3, 0.25, 0.17); }
+  if (lk > 0.89) { D.legs = vec3f(0.14, 0.14, 0.14); }
+  if (lk > 0.95) { D.legs = vec3f(0.5, 0.5, 0.48); }
+  D.legs *= 0.8 + 0.4 * b.y;
+  D.skin = mix(vec3f(0.5, 0.31, 0.22), vec3f(0.36, 0.2, 0.125), smoothstep(0.0, 0.7, c.x));
+  D.skin = mix(D.skin, vec3f(0.13, 0.072, 0.045), smoothstep(0.78, 0.95, c.x));
+  D.accent = cloth(c.y * c.y * 0.97, 0.3 + 0.7 * a.y);
+  D.hair = vec3f(0.028, 0.019, 0.012);
+  if (b.y > 0.35) { D.hair = vec3f(0.012, 0.011, 0.01); }
+  if (b.y > 0.6) { D.hair = vec3f(0.085, 0.05, 0.025); }
+  if (b.y > 0.75) { D.hair = vec3f(0.3, 0.21, 0.1); }
+  if (b.y > 0.87) { D.hair = vec3f(0.36, 0.36, 0.34); }
+  return D;
+}
+
+@vertex fn vs(v: VIn) -> VOut {
+  var o: VOut;
+  var wpos = v.pos;
+  o.normal = v.normal.xyz; o.uv = v.uv; o.color = v.color.rgb; o.mat = v.color.a * 255.0;
+  o.aux = vec4f(0.0, 0.0, 0.0, v.normal.w);     // w: the share of the sky a surface inside a building has lost
+  var cull = false;
+  if (i32(o.mat + 0.5) == ${SM.PERSON}) {
+    let side = sign(v.normal.y); let topv = step(0.75, abs(v.normal.y));
+    let seat = v.uv.x; let row = floor(v.color.r * 255.0 + 0.5);
+    let P = personAt(seat, row, v.color.rgb);
+    let pivot = v.pos - vec3f(0.0, topv * 2.0, 0.0);
+    let toCam = view.camPos.xyz - pivot;
+    cull = P.on < 0.5 || dot(toCam, toCam) > (CROWD_FADE1 + 3.0) * (CROWD_FADE1 + 3.0);
+    // the figure turns most of the way toward the viewer (people are seen from all sides, cards are not)
+    let f0 = normalize(vec3f(v.normal.x, 0.0, v.normal.z));
+    let f = normalize(f0 * 0.3 + normalize(vec3f(toCam.x, 0.0, toCam.z) + vec3f(1e-5, 0.0, 0.0)) * 0.7);
+    let right = vec3f(f.z, 0.0, -f.x);
+    let along = vec3f(f0.z, 0.0, -f0.x);
+    let tall = mix(0.78, 1.0, P.stand);
+    wpos = pivot + along * P.dx + right * (side * 0.4 * P.sc) + vec3f(0.0, topv * 2.0 * tall * P.sc, 0.0);
+    let col = P.cell % ${CROWD.COLS}.0; let rw = floor(P.cell / ${CROWD.COLS}.0);
+    o.uv = vec2f((col + 0.5 + side * P.flip * 0.4) / ${CROWD.COLS}.0, (rw + 1.0 - topv * tall) / ${CROWD.ROWS}.0);
+    o.normal = f;
+    o.aux = vec4f(seat, row, 0.0, 0.0);
+  }
+  let wp = vec4f(wpos, 1.0);
+  o.world = wpos;
+  o.pos = view.viewProj * wp;
+  o.cur = view.viewProjNJ * wp;
+  o.prev = view.prevViewProjNJ * wp;
+  if (cull) { o.pos = vec4f(2.0, 2.0, 2.0, 1.0); }
+  return o;
+}
+@vertex fn vs_shadow(v: VIn) -> @builtin(position) vec4f { return view.viewProj * vec4f(v.pos, 1.0); }
+@fragment fn fs_shadow() {}
+
+fn sideVec(N: vec3f) -> vec3f { return normalize(cross(vec3f(0.0, 1.0, 0.0), N) + vec3f(1e-5, 0.0, 0.0)); }
+fn safeNorm(v: vec3f, fb: vec3f) -> vec3f { let l2 = dot(v, v); return select(fb, v * inverseSqrt(max(l2, 1e-20)), l2 > 1e-12); }
+fn noiseGrad(uv: vec2f, gx: vec2f, gy: vec2f, sc: vec2f) -> vec4f { return textureSampleGrad(noiseTex, sampAniso, uv / sc, gx / sc, gy / sc); }
+fn textured(layer: i32, uv: vec2f, gx: vec2f, gy: vec2f, tbn: mat3x3f, k: f32) -> Surface {
+  var s = surfaceDefault();
+  let l = lay(layer, uv, gx, gy);
+  s.albedo = l.c; s.roughness = l.r; s.ao = l.ao;
+  s.N = normalize(tbn * vec3f(l.n * k, 1.0));
+  return s;
+}
+
+// One seat-colour graphic per grandstand: navy at the front rising through blue into a coral wave with a pale crest,
+// the boundaries dithered seat by seat (see SM.SEATBACK for the tint layout).
+fn standSeat(u: f32, tint: vec3f) -> vec3f {
+  let seat = floor(u);
+  let x = seat / max(tint.b * 4080.0, 16.0);
+  let t = tint.g + 0.17 * sin(6.2832 * (x * 1.6 + 0.12)) + 0.05 * sin(6.2832 * x * 5.0)
+    + (hash21(vec2f(seat, floor(tint.r * 255.0 + 0.5) * 7.0 + 1.0)) - 0.5) * 0.14;
+  var c = vec3f(0.016, 0.03, 0.085);
+  if (t > 0.4) { c = vec3f(0.03, 0.075, 0.19); }
+  if (t > 0.63) { c = vec3f(0.42, 0.115, 0.065); }
+  if (t > 0.88) { c = vec3f(0.5, 0.49, 0.46); }
+  return c;
+}
+
+@fragment fn fs_gbuffer(in: VOut) -> GOut {
+  let m = i32(in.mat + 0.5);
+  var N = normalize(in.normal);
+  let tint = in.color;
+  let uv = in.uv;
+  let toEye = view.camPos.xyz - in.world;
+  let gx = dpdx(uv); let gy = dpdy(uv);
+  let fwu = abs(gx) + abs(gy);
+  let noise = ign(in.pos.xy, view.camUp.w);
+  let noise2 = ign(in.pos.xy + vec2f(31.0, 17.0), view.camUp.w);       // crowd level-of-detail cross-fade
+  var s = surfaceDefault();
+  s.N = N;
+  // The crowd and its seats are most of the pixels of a full stand and are drawn several layers deep: they are
+  // shaded here and leave before the texture reads the other materials share. (The material is constant across a
+  // triangle, so derivatives stay valid on both sides of this branch: see the diagnostic directive above.)
+  if (m == ${SM.SEATBACK} || m == ${SM.SEATPAN} || m == ${SM.FIGURE} || m == ${SM.PERSON}) {
+    if (m == ${SM.SEATBACK} || m == ${SM.SEATPAN}) {
+      // grandstand seats as cut-out cards: one seat per unit of uv.x, each building's seats painted as one graphic
+      if (dot(N, toEye) < 0.0) { N = -N; }
+      let seatPx = 1.0 / max(fwu.x, 1e-4);
+      let sx = fract(uv.x) - 0.5;
+      var keep = abs(sx) < 0.43 && uv.y > 0.06 && uv.y < 0.94;
+      if (m == ${SM.SEATBACK}) {
+        // pedestal under the pan (uv.y < 0.47), then a shell with rounded top corners
+        let q = vec2f(abs(sx) - 0.32, uv.y - 0.87);
+        keep = (abs(sx) < 0.07 && uv.y <= 0.48) || (abs(sx) < 0.42 && uv.y > 0.46 && uv.y < 0.97 && length(max(q, vec2f(0.0))) < 0.1);
+        N = normalize(N + sideVec(N) * sx * 1.4);
+      }
+      if (!keep && seatPx > 2.5) { discard; }
+      let col = standSeat(uv.x, tint);
+      s.albedo = select(mix(vec3f(0.12), col, 0.8), col * select(0.75, 1.0, uv.y > 0.47 || m == ${SM.SEATPAN}), keep);
+      s.roughness = 0.42; s.N = N; s.ao = select(0.7, 1.0, m == ${SM.SEATPAN});
+    } else if (m == ${SM.FIGURE}) {
+      // the crowd's far level: one card per row, each seat a block of its spectator's colours (uv.x seat index,
+      // uv.y metres above the tread). Fades in where the single figures fade out.
+      if (dot(N, toEye) < 0.0) { N = -N; }
+      if (smoothstep(CROWD_FADE0, CROWD_FADE1, length(toEye)) <= noise2) { discard; }
+      let seat = floor(uv.x);
+      let row = floor(tint.r * 255.0 + 0.5);
+      let P = personAt(seat, row, tint);
+      if (P.on < 0.5) { discard; }
+      let D = dress(seat, row);
+      let y = uv.y / (P.sc * mix(1.0, 1.32, P.stand));
+      let fx = abs(fract(uv.x) - 0.5 - P.dx) * 2.0;
+      var c = D.top; var w = 0.8;
+      if (y < 0.5) { c = D.legs; w = 0.62; } else if (y > 1.05) { c = mix(D.skin, mix(D.hair, D.accent, step(0.6, fract(P.cell * 0.37))), step(1.17, y)); w = 0.34; }
+      // several seats to a pixel (the stand seen along its length): the blocks melt into the crowd's average
+      let melt = sat((fwu.x - 0.5) / 1.5);
+      if (y > 1.3 || (fx > w && noise > melt)) { discard; }
+      s.albedo = mix(c, vec3f(0.15, 0.145, 0.15), melt * 0.6) * mix(0.7, 1.0, sat(y)); s.roughness = 0.8; s.N = N; s.ao = 0.55 + 0.45 * sat(y);
+    } else {
+      // one spectator from the atlas (see crowdatlas.js), dressed by seat
+      let ta = textureSampleGrad(crowdA, sampClamp, uv, gx, gy);
+      let tb = textureSampleGrad(crowdB, sampClamp, uv, gx, gy);
+      if (ta.a < mix(0.3, 0.7, noise) || smoothstep(CROWD_FADE0, CROWD_FADE1, length(toEye)) > noise2) { discard; }
+      let inv = 1.0 / max(ta.a, 0.04);
+      let D = dress(in.aux.x, in.aux.y);
+      let hgt = (1.0 - fract(uv.y * ${CROWD.ROWS}.0)) * 2.0;                 // metres up the cell
+      let rest = max(ta.a - ta.r - ta.g - ta.b - tb.a, 0.0);
+      let dark = select(vec3f(0.018), D.hair, hgt > 0.5);
+      let c = (D.top * ta.r + D.skin * ta.g + D.legs * ta.b + D.accent * tb.a + dark * rest) * inv;
+      let shade = sat(tb.b * inv * 1.25);
+      let nxy = clamp((tb.rg * inv - 0.5) * 2.0, vec2f(-1.0), vec2f(1.0));
+      let f = normalize(in.normal);
+      s.N = normalize(vec3f(f.z, 0.0, -f.x) * nxy.x + vec3f(0.0, nxy.y, 0.0) + f * sqrt(max(1.0 - dot(nxy, nxy), 0.04)));
+      s.albedo = c * mix(1.0, shade, 0.55);
+      s.roughness = 0.78; s.ao = shade * mix(0.6, 1.0, smoothstep(0.2, 1.1, hgt));
+      if (ta.g * inv > 0.6) { s.roughness = 0.6; }
+    }
+    return packG(s, velocityFrom(in.cur, in.prev));
+  }
+  let tbn = cotangentFrame(N, in.world, uv);
+  let wall = 1.0 - smoothstep(0.3, 0.7, abs(N.y));
+  let dusk = smoothstep(0.11, 0.015, view.sunDir.y);          // lamps come on as the sun gets low
+  if (m == ${SM.CONCRETE}) {
+    let nz = noiseGrad(uv, gx, gy, vec2f(37.0));
+    let nz2 = noiseGrad(uv, gx, gy, vec2f(3.0, 40.0));
+    s = textured(${MAT.CONCRETE}, uv / 2.6, gx / 2.6, gy / 2.6, tbn, 0.7);
+    // pours meet in a joint every 4 m, each with its own tone; formwork ties in a regular grid on upright faces
+    let ju = abs(fract(uv.x / 4.0 + 0.5) - 0.5) * 4.0;
+    let unit = hash21(vec2f(floor(uv.x / 4.0 + 0.5), 3.0));
+    s.albedo *= tint * (0.95 + 0.07 * unit) * (0.96 + 0.08 * nz.r);
+    let gap = smoothstep(0.014 + fwu.x, 0.004, ju);
+    s.albedo *= 1.0 - 0.6 * gap; s.ao *= 1.0 - 0.5 * gap;
+    let tq = fract(uv / vec2f(1.0, 0.75)) - 0.5;
+    let tie = smoothstep(0.022 + fwu.x, 0.012, length(tq * vec2f(1.0, 0.75))) * wall * smoothstep(0.08, 0.02, max(fwu.x, fwu.y));
+    s.albedo *= 1.0 - 0.45 * tie; s.ao *= 1.0 - 0.4 * tie;
+    // fair-faced concrete in good order: of rain and grime only a trace
+    let streak = smoothstep(0.42, 0.85, nz2.a) * (0.4 + 0.6 * nz.g);
+    s.albedo *= 1.0 - 0.03 * streak * wall;
+    s.albedo = mix(s.albedo, s.albedo * vec3f(0.8, 0.76, 0.66), 0.04 * smoothstep(0.5, 0.8, nz.a));
+    s.roughness = sat(s.roughness + 0.02 * streak);
+  } else if (m == ${SM.GALV}) {
+    s = textured(${MAT.GALV}, uv / 1.3, gx / 1.3, gy / 1.3, tbn, 0.5);
+    s.albedo *= tint; s.metallic = 0.9;
+  } else if (m == ${SM.PAINT}) {
+    let nz = noiseGrad(uv, gx, gy, vec2f(37.0));
+    let nz2 = noiseGrad(uv, gx, gy, vec2f(3.0, 40.0));
+    // paint is never perfectly even: a little tone and gloss variation, faint runs on upright faces
+    s.albedo = tint * (0.94 + 0.1 * nz.r) * (1.0 - 0.1 * smoothstep(0.5, 0.9, nz2.a) * wall);
+    s.roughness = 0.42 + 0.16 * nz.g;
+  } else if (m == ${SM.RUBBER}) {
+    let nz3 = noiseGrad(uv, gx, gy, vec2f(2.2));
+    s.albedo = tint * (0.8 + 0.3 * nz3.b); s.roughness = 0.82;
+    s.albedo *= mix(0.7, 1.0, smoothstep(0.0, 0.05, abs(fract(uv.x / 6.0) - 0.5) * 6.0 - 0.02));   // belt joints
+  } else if (m == ${SM.WOOD}) {
+    s = textured(${MAT.WOOD}, uv / 1.6, gx / 1.6, gy / 1.6, tbn, 0.8);
+    s.albedo *= tint;
+  } else if (m == ${SM.FENCE}) {
+    if (dot(N, toEye) < 0.0) { N = -N; }
+    // woven wire: a diamond mesh that thickens into a grey veil as the view grazes it or it gets too fine to resolve
+    let fg = vec2f(uv.x + uv.y, uv.x - uv.y) / 0.085;
+    let fw = max(abs(dpdx(fg)) + abs(dpdy(fg)), vec2f(1e-4));
+    let line = abs(fract(fg) - 0.5) * 2.0;
+    let w = 0.09;
+    let pat = max(smoothstep(1.0 - w - fw.x, 1.0 - w + fw.x, line.x), smoothstep(1.0 - w - fw.y, 1.0 - w + fw.y, line.y));
+    let nvF = abs(dot(N, normalize(toEye)));
+    let veil = min(0.17 / max(nvF, 0.14), 0.9);
+    let far = sat(max(fw.x, fw.y) * 1.3);
+    // tension cables every 0.75 m and a selvedge along the top, kept at least a pixel's worth of coverage wide
+    let cd = abs(fract(uv.y / 0.75) - 0.5) * 0.75;
+    let cw = 0.011;
+    let cable = sat((cw + fwu.y * 0.5 - cd) / max(fwu.y, 1e-4)) * min(1.0, 2.0 * cw / max(fwu.y, 1e-4) + 0.25);
+    let cov = max(mix(pat, veil, far), cable);
+    if (cov < noise * 0.999 + 0.001) { discard; }
+    // (black powder coat: a modern debris fence all but disappears against what stands behind it)
+    s.albedo = mix(vec3f(0.028, 0.029, 0.031), vec3f(0.05, 0.05, 0.053), cable); s.metallic = 0.3; s.roughness = 0.45; s.N = N;
+  } else if (m == ${SM.GLASS}) {
+    let cell = floor(uv / vec2f(3.0, 3.4));
+    let f = fract(uv / vec2f(1.5, 3.4));
+    let frame = max(smoothstep(0.035, 0.02, f.x) + smoothstep(0.965, 0.98, f.x), smoothstep(0.03, 0.015, f.y) + smoothstep(0.97, 0.985, f.y));
+    let lit = step(0.42, hash21(cell + tint.rg * 91.0)) * dusk;
+    let warm = mix(vec3f(1.0, 0.72, 0.42), vec3f(0.85, 0.9, 1.0), hash21(cell * 1.7 + 3.0));
+    // no two panes sit in quite the same plane, so the reflection breaks at every mullion
+    let ph = hash22(floor(uv / vec2f(1.5, 3.4)) + tint.rg * 17.0) - 0.5;
+    let t0 = safeNorm(tbn[0], sideVec(N)); let t1 = safeNorm(tbn[1], cross(N, t0));
+    s.N = normalize(N + (t0 * ph.x + t1 * ph.y) * 0.025 * (1.0 - sat(frame)));
+    s.albedo = mix(mix(vec3f(0.012, 0.016, 0.02), warm * 0.5, lit), vec3f(0.03), sat(frame));
+    s.roughness = mix(0.04, 0.4, sat(frame)); s.model = ${MODEL.CLEARCOAT}.0; s.param = 1.0 - sat(frame);
+    s.emissive = lit * (1.0 - sat(frame)) * mix(120.0, 420.0, hash21(cell + 7.0));
+  } else if (m == ${SM.LAMP}) {
+    s.albedo = tint; s.roughness = 0.4;
+    s.emissive = uv.x * mix(dusk, 1.0, step(0.5, uv.y));
+  } else if (m == ${SM.SIGN}) {
+    let signC = textureSampleGrad(signTex, sampAniso, uv, gx, gy);
+    s.albedo = signC.rgb * tint; s.roughness = 0.35;
+    s.emissive = dusk * 150.0;
+  } else if (m == ${SM.ROOF}) {
+    let seam = smoothstep(0.42, 0.5, abs(fract(uv.x / 0.6) - 0.5));
+    s.albedo = tint * (1.0 - 0.25 * seam); s.metallic = 0.1; s.roughness = 0.55;
+  } else if (m == ${SM.ASPHALT}) {
+    s = textured(${MAT.ASPHALT}, uv / 2.1, gx / 2.1, gy / 2.1, tbn, 0.6);
+    s.albedo *= tint;
+  } else if (m == ${SM.CURTAIN}) {
+    // curtain wall with rooms behind it (interior mapping): uv metres; tint.g * 10 = storey height
+    let sh = max(tint.g * 10.0, 2.5);
+    let cw = 6.0; let dep = 5.0;
+    let Vd = -normalize(toEye);
+    let t0 = safeNorm(tbn[0], sideVec(N)); let t1 = safeNorm(tbn[1], cross(N, t0));
+    let d = vec3f(dot(Vd, t0), dot(Vd, t1), min(dot(Vd, N), -0.05));
+    let p = vec2f(fract(uv.x / cw) * cw, fract(uv.y / sh) * sh);
+    let tx = select((0.0 - p.x) / min(d.x, -1e-4), (cw - p.x) / max(d.x, 1e-4), d.x > 0.0);
+    let ty = select((0.0 - p.y) / min(d.y, -1e-4), (sh - p.y) / max(d.y, 1e-4), d.y > 0.0);
+    let tz = dep / -d.z;
+    let t = min(tx, min(ty, tz));
+    let hp = p + d.xy * t;
+    let cell = floor(uv / vec2f(cw, sh)) + tint.rr * 37.0;
+    var room = vec3f(0.3, 0.27, 0.23);                                     // back wall
+    var glow = 1.0;
+    if (t == ty) {
+      // floor, or a ceiling with rows of light panels
+      let hz = -d.z * t;
+      let panel = step(abs(fract(hp.x / 1.5) - 0.5), 0.2) * step(abs(fract(hz / 1.7) - 0.5), 0.12);
+      room = select(vec3f(0.06, 0.05, 0.05), vec3f(0.55, 0.54, 0.51), d.y > 0.0); glow = select(0.4, 1.0 + 4.0 * panel, d.y > 0.0);
+    } else if (t == tx) { room = vec3f(0.22, 0.2, 0.18); glow = 0.8; }
+    else {
+      // back wall, with furniture and people dark against it low down
+      let low = step(hp.y, 0.75 + 0.75 * hash21(floor(vec2f(hp.x * 1.9, 1.0)) + cell));
+      room = mix(room, vec3f(0.045, 0.04, 0.038), 0.85 * low); glow = mix(1.0, 0.5, low);
+    }
+    room *= mix(vec3f(1.0), vec3f(1.0, 0.82, 0.62), 0.6) * exp(-t * 0.06);
+    let lit = step(0.12, hash21(cell)) * dusk;
+    let f = abs(fract(vec2f(uv.x / 1.5, uv.y / sh)) - 0.5);
+    let slab = step(fract(uv.y / sh) * sh, 0.38);
+    let frame = max(max(smoothstep(0.47, 0.48, f.x), smoothstep(0.488, 0.494, f.y)), slab);
+    // panes 1.5 m wide, each a touch out of true; blinds drawn part of the way down behind some of them
+    let ph = hash22(floor(vec2f(uv.x / 1.5, uv.y / sh)) + tint.rr * 53.0);
+    let blind = step(0.8, ph.x) * (0.15 + 0.4 * ph.y);
+    let drawn = step(1.0 - blind, fract(uv.y / sh)) * (1.0 - frame);
+    let slat = 0.82 + 0.18 * step(0.5, fract(uv.y / 0.06));
+    s.albedo = mix(mix(room * 0.3, vec3f(0.2, 0.2, 0.19) * slat, drawn), select(vec3f(0.2, 0.205, 0.215), vec3f(0.42, 0.42, 0.41), slab > 0.5), frame);
+    s.N = normalize(N + (t0 * (ph.x - 0.5) + t1 * (ph.y - 0.5)) * 0.028 * (1.0 - frame));
+    s.roughness = mix(0.04, 0.5, frame); s.model = ${MODEL.CLEARCOAT}.0; s.param = 1.0 - frame;
+    s.emissive = (1.0 - frame) * mix(glow, 0.5, drawn) * (lit * 420.0 + 30.0 * (1.0 - dusk));
+  } else if (m == ${SM.SOFFIT}) {
+    let nz = noiseGrad(uv, gx, gy, vec2f(37.0));
+    // roof deck from below: ribs every 0.3 m, translucent strips every structural bay (uv.x metres along)
+    let w = fract(uv.x / 15.4);
+    let strip = smoothstep(0.38, 0.39, w) * smoothstep(0.52, 0.51, w);
+    let res = smoothstep(0.25, 0.06, fwu.x) * (1.0 - strip);
+    let rib = smoothstep(0.3, 0.55, abs(fract(uv.x / 0.3) - 0.5) * 2.0);
+    s.albedo = tint * (1.0 + 0.15 * strip) * (0.95 + 0.08 * nz.r) * mix(1.0, mix(0.72, 1.0, rib), res);
+    s.ao = mix(1.0, mix(0.7, 1.0, rib), res); s.roughness = 0.55;
+    s.emissive = strip * 60.0 * (1.0 - dusk) + (2.5 + 4.0 * strip) * dusk;
+  } else if (m == ${SM.SCREENGLASS}) {
+    // glass screens and balustrades: screen-door transparency between thin mullions (uv metres)
+    if (dot(N, toEye) < 0.0) { N = -N; }
+    let f = abs(fract(uv / vec2f(1.5, 2.2)) - 0.5);
+    let frame = max(smoothstep(0.47, 0.48, f.x), smoothstep(0.486, 0.492, f.y));
+    if (frame < 0.5 && noise > 0.45) { discard; }
+    s.albedo = mix(vec3f(0.02, 0.035, 0.045), vec3f(0.32, 0.33, 0.34), frame); s.roughness = mix(0.05, 0.4, frame);
+    s.model = ${MODEL.CLEARCOAT}.0; s.param = 1.0 - frame; s.N = N;
+  } else if (m == ${SM.BARRIER}) {
+    let nz = noiseGrad(uv, gx, gy, vec2f(37.0));
+    let nz4 = noiseGrad(uv, gx, gy, vec2f(7.0, 0.55));
+    // A wall as a circuit renovated today builds it: slip-formed units 4 m long with a tight joint, painted satin
+    // white, on a graphite plinth, with the circuit's coral line under the coping of the track face. The cast
+    // surface shows through the paint as the faintest tooth; of dust and tyre marks only a trace.
+    s = textured(${MAT.CONCRETE}, uv / 2.6, gx / 2.6, gy / 2.6, tbn, 0.22);
+    let ju = abs(fract(uv.x / 4.0 + 0.5) - 0.5) * 4.0;
+    let unit = hash21(vec2f(floor(uv.x / 4.0 + 0.5), 9.0));
+    var c = vec3f(0.69, 0.695, 0.70) * tint * (0.975 + 0.04 * unit) * (0.98 + 0.04 * nz.r);
+    let face = smoothstep(1.12, 1.02, uv.y);                              // the track face (the top and back follow)
+    let aa = max(fwu.y, 1e-4);
+    let plinth = sat((0.105 - uv.y) / aa + 0.5);
+    c = mix(c, vec3f(0.045, 0.047, 0.052), plinth);
+    let line = sat((uv.y - 0.9) / aa + 0.5) * sat((0.975 - uv.y) / aa + 0.5) * face;
+    c = mix(c, vec3f(0.78, 0.13, 0.055), line);
+    let gap = smoothstep(0.009 + fwu.x, 0.003, ju);
+    c *= 1.0 - 0.7 * gap; s.ao *= 1.0 - 0.5 * gap;
+    c = mix(c, vec3f(0.19, 0.165, 0.13), 0.05 * smoothstep(0.3, 0.02, uv.y) * (0.4 + 0.6 * nz.g) * (1.0 - plinth));
+    let smear = smoothstep(0.6, 0.78, nz4.r) * smoothstep(0.45, 0.7, nz.a) * smoothstep(0.12, 0.3, uv.y) * smoothstep(0.9, 0.7, uv.y) * face;
+    c = mix(c, vec3f(0.03), 0.1 * smear);
+    s.albedo = c; s.roughness = 0.4 + 0.08 * nz.g + 0.15 * smear;
+  } else if (m == ${SM.BOARD}) {
+    let signC = textureSampleGrad(signTex, sampAniso, uv, gx, gy);
+    let wuv = vec2f((in.world.x + in.world.z) / 6.0, in.world.y / 2.5);
+    let nzw = textureSampleGrad(noiseTex, sampAniso, wuv, dpdx(wuv), dpdy(wuv));
+    // printed vinyl on a panel: a slight sheen, never quite flat, dust low down
+    let cv = fract(uv.y * 8.0);                                            // 0 top .. 1 bottom of the board's atlas row
+    var c = signC.rgb * tint * (0.9 + 0.14 * nzw.r);
+    c = mix(c, vec3f(0.3, 0.27, 0.22), 0.3 * smoothstep(0.55, 1.0, cv) * (0.3 + 0.7 * nzw.g));
+    s.N = normalize(N + sideVec(N) * (nzw.r - 0.5) * 0.14 + vec3f(0.0, (nzw.a - 0.5) * 0.08, 0.0));
+    s.albedo = c; s.roughness = 0.3 + 0.2 * nzw.b;
+  } else if (m == ${SM.BELT}) {
+    let nz = noiseGrad(uv, gx, gy, vec2f(37.0));
+    let nz3 = noiseGrad(uv, gx, gy, vec2f(2.2));
+    // energy-absorbing barrier blocks, as circuits fit them today in place of belted tyre stacks: moulded modules
+    // 1.5 m long, butted with a shadow gap, two recessed strap channels round each, a clean satin skin
+    let mx = fract(uv.x / 1.5);
+    let jx = (0.5 - abs(mx - 0.5)) * 1.5;                                  // metres from the nearest joint
+    let res = smoothstep(0.3, 0.08, fwu.x);
+    let joint = smoothstep(0.028 + fwu.x, 0.008, jx) * res;
+    let round = smoothstep(0.14, 0.02, jx) * res;                          // the rounded edge of a module turns from the light
+    let strap = sat(smoothstep(0.04 + fwu.y, 0.022, abs(uv.y - 0.3)) + smoothstep(0.04 + fwu.y, 0.022, abs(uv.y - 0.72))) * smoothstep(0.2, 0.05, fwu.y);
+    var c = tint * (0.96 + 0.06 * nz.r);
+    c *= (1.0 - 0.75 * joint) * (1.0 - 0.3 * strap) * (1.0 - 0.12 * round);
+    s.albedo = c; s.roughness = 0.4 + 0.1 * nz3.b;
+    s.ao = (1.0 - 0.5 * joint) * (1.0 - 0.25 * strap);
+  } else if (m == ${SM.RAIL}) {
+    let nz = noiseGrad(uv, gx, gy, vec2f(37.0));
+    let nz2 = noiseGrad(uv, gx, gy, vec2f(3.0, 40.0));
+    s = textured(${MAT.GALV}, uv / 1.3, gx / 1.3, gy / 1.3, tbn, 0.5);
+    // galvanised steel kept in good order: bright zinc with a soft sheen that shows the sky and the track in its
+    // corrugations; sheets lap every 4 m and are bolted through at the lap
+    var c = mix(s.albedo, vec3f(0.58, 0.59, 0.6), 0.55) * tint * (0.9 + 0.14 * nz.r);
+    let ju = fract(uv.x / 4.0) * 4.0;
+    let lap = smoothstep(0.014 + fwu.x, 0.004, abs(ju - 0.17));
+    c *= 1.0 - 0.6 * lap;
+    let bq = vec2f((fract(ju / 0.085) - 0.5) * 0.085, (fract(uv.y / 0.14 + 0.25) - 0.5) * 0.14);
+    let bolt = smoothstep(0.016 + fwu.x, 0.01, length(bq)) * step(ju, 0.17) * smoothstep(0.05, 0.015, fwu.x);
+    c = mix(c, vec3f(0.17, 0.16, 0.15), 0.8 * bolt);
+    // a little road dust below the laps, nothing more
+    let run = smoothstep(0.55, 0.9, nz2.a) * (0.5 + 0.5 * smoothstep(0.5, 0.2, ju));
+    c = mix(c, vec3f(0.2, 0.18, 0.16), 0.12 * run);
+    s.N = normalize(s.N + sideVec(N) * (nz.g - 0.5) * 0.1);                       // never quite straight along its length
+    s.albedo = c; s.metallic = 0.85 * (1.0 - 0.3 * run); s.roughness = 0.34 + 0.12 * nz.g + 0.1 * run;
+  } else if (m == ${SM.CLAD}) {
+    let nz = noiseGrad(uv, gx, gy, vec2f(37.0));
+    let nz2 = noiseGrad(uv, gx, gy, vec2f(3.0, 40.0));
+    // flat panels 1.5 m x 3.2 m with open joints: each a touch different, the faintest rain mark under a joint,
+    // and the even satin sheen of coated metal
+    let pq = uv / vec2f(1.5, 3.2);
+    let pid = hash22(floor(pq) + tint.rg * 31.0);
+    let jd = (0.5 - abs(fract(pq) - 0.5)) * vec2f(1.5, 3.2);              // metres from the nearest joint
+    let joint = max(smoothstep(0.012 + fwu.x, 0.004, jd.x), smoothstep(0.012 + fwu.y, 0.004, jd.y)) * smoothstep(0.2, 0.05, max(fwu.x, fwu.y));
+    var c = tint * (0.93 + 0.1 * pid.x) * (0.95 + 0.1 * nz.r);
+    c *= 1.0 - 0.06 * smoothstep(0.4, 0.85, nz2.a) * wall * (0.3 + 0.7 * smoothstep(0.9, 0.0, fract(pq.y)));
+    c *= 1.0 - 0.7 * joint;
+    s.N = normalize(N + (sideVec(N) * (pid.x - 0.5) + vec3f(0.0, pid.y - 0.5, 0.0)) * 0.02 * wall);   // panels never sit quite true
+    s.albedo = c; s.roughness = 0.3 + 0.1 * nz.g + 0.3 * joint; s.ao = 1.0 - 0.5 * joint;
+  } else if (m == ${SM.DECK}) {
+    let nz = noiseGrad(uv, gx, gy, vec2f(37.0));
+    // trapezoidal roof deck from below: ribs every 0.25 m across uv.x
+    let r = abs(fract(uv.x / 0.25) - 0.5) * 2.0;
+    let res = smoothstep(0.2, 0.05, fwu.x);
+    let rib = smoothstep(0.35, 0.55, r);
+    s.albedo = tint * (0.95 + 0.08 * nz.r) * mix(1.0, mix(0.74, 1.0, rib), res);
+    s.ao = mix(1.0, mix(0.7, 1.0, rib), res);
+    s.roughness = 0.5; s.metallic = 0.0;
+  } else if (m == ${SM.SHUTTER}) {
+    let nz = noiseGrad(uv, gx, gy, vec2f(37.0));
+    let nz2 = noiseGrad(uv, gx, gy, vec2f(3.0, 40.0));
+    // roller shutter: slats 8 cm high, guides at the sides drawn by geometry
+    let sl = fract(uv.y / 0.08);
+    let res = smoothstep(0.08, 0.02, fwu.y);
+    s.N = normalize(N + vec3f(0.0, (sl - 0.5) * 0.9 * res, 0.0));
+    s.albedo = tint * (0.92 + 0.1 * nz.r) * mix(1.0, mix(0.6, 1.0, smoothstep(0.0, 0.18, sl)), res) * (1.0 - 0.12 * smoothstep(0.5, 0.9, nz2.a));
+    s.roughness = 0.4; s.metallic = 0.3;
+  } else {
+    if (dot(N, toEye) < 0.0) { N = -N; }
+    s.albedo = tint; s.roughness = 0.7; s.N = N; s.model = ${MODEL.FOLIAGE}.0; s.param = 0.35;
+  }
+  // rooms open on one side (pit garages): the builder marks how little of the sky their surfaces see
+  s.ao *= 1.0 - in.aux.w;
+  return packG(s, velocityFrom(in.cur, in.prev));
+}`;
+
+class StaticScene {
+  // rt: optional RtScene (rtscene.js) that collects the geometry for ray-traced reflections
+  constructor(rt = null) { this.chunks = []; this.rt = rt; }
+
+  // mb: MeshBuilder holding world-space geometry. shadow: also drawn into the sun shadow cascades.
+  // lod: { near: d } draws the chunk only within d metres of the camera, { far: d } only where it reaches beyond d.
+  add(mb, shadow = true, label = 'static', lod = null) {
+    if (!mb.icount) return;
+    if (this.rt) this.rt.addMesh(mb);                    // the reflection tracer keeps its own copy of the triangles
+    // a CPU copy for now: init() packs every chunk into a few shared vertex/index buffers, so drawing a chunk is a
+    // single drawIndexed at an offset (no buffer rebinding between chunks)
+    const mesh = { v: mb.vertexData.slice(), i: mb.indexData.slice(), indexCount: mb.icount, vertexCount: mb.vcount, min: mb.min.slice(), max: mb.max.slice() };
+    if (lod) for (let i = 0; i < 3; i++) { mesh.min[i] -= 0.6; mesh.max[i] += 0.6; }     // figures stand wider than their seats
+    const size = Math.hypot(mesh.max[0] - mesh.min[0], mesh.max[1] - mesh.min[1], mesh.max[2] - mesh.min[2]);
+    this.chunks.push({ mesh, shadow, min: mesh.min, max: mesh.max, size, near: (lod && lod.near) || 0, far: (lod && lod.far) || 0 });
+  }
+
+  // Size culling: a chunk whose bounding box would span fewer than ~2.5 pixels (main view) or 2 shadow texels
+  // (cascades) is skipped; frustum culling uses the exact box.
+  prepare(renderer, view) {
+    this.pxPerRad = (renderer.height / 2) / Math.tan(renderer.fovY / 2);
+    this.camPos = view.pos;
+  }
+  _tooSmall(c, view, shadow) {
+    if (shadow) return view.sphere ? c.size < 4 * view.sphere[3] / view.width : false;
+    const P = this.camPos;
+    if (!P) return false;
+    const dx = Math.max(c.min[0] - P[0], 0, P[0] - c.max[0]), dy = Math.max(c.min[1] - P[1], 0, P[1] - c.max[1]), dz = Math.max(c.min[2] - P[2], 0, P[2] - c.max[2]);
+    const dist = Math.hypot(dx, dy, dz);
+    if (c.near && dist > c.near) return true;
+    if (c.far && Math.hypot(Math.max(P[0] - c.min[0], c.max[0] - P[0]), Math.max(P[1] - c.min[1], c.max[1] - P[1]), Math.max(P[2] - c.min[2], c.max[2] - P[2])) < c.far) return true;
+    return c.size * this.pxPerRad < 2.5 * dist;
+  }
+
+  // Shared buffers of up to 128 MB of vertices each; every chunk keeps its pool, first index and base vertex.
+  _pack() {
+    const pools = []; let cur = null;
+    for (const c of this.chunks) {
+      const vb = c.mesh.v.byteLength;
+      if (!cur || cur.vbytes + vb > (128 << 20)) { cur = { vbytes: 0, icount: 0, list: [] }; pools.push(cur); }
+      c.pool = pools.length - 1; c.baseVertex = cur.vbytes / 32; c.firstIndex = cur.icount;
+      // (by the length of the index array, not the draw count: a chunk may start hidden with a count of zero and
+      // still needs its range in the pool)
+      cur.vbytes += vb; cur.icount += c.mesh.i.length; cur.list.push(c);
+    }
+    for (const P of pools) {
+      const vdata = new Uint8Array(P.vbytes), idata = new Uint32Array(P.icount);
+      for (const c of P.list) { vdata.set(c.mesh.v, c.baseVertex * 32); idata.set(c.mesh.i, c.firstIndex); c.mesh.v = c.mesh.i = null; }
+      P.vb = vertexBuffer('static-pool-vb', vdata); P.ib = indexBuffer('static-pool-ib', idata);
+      P.list = null;
+    }
+    this.pools = pools;
+  }
+
+  async init(signTexture) {
+    const d = gpu.device;
+    this._pack();
+    const crowd = await crowdAtlas(), tex = (binding) => ({ binding, visibility: GPUShaderStage.FRAGMENT, texture: {} });
+    this.layout = d.createBindGroupLayout({ label: 'static', entries: [tex(0), tex(1), tex(2)] });
+    this.signTex = signTexture;
+    this.group = d.createBindGroup({ layout: this.layout, entries: [{ binding: 0, resource: signTexture.createView() }, { binding: 1, resource: crowd.a.createView() }, { binding: 2, resource: crowd.b.createView() }] });
+    const module = shader('static', STATIC_WGSL);
+    const layout = d.createPipelineLayout({ bindGroupLayouts: [frameBindGroupLayout(), this.layout] });
+    [this.pipeG, this.pipeS] = await Promise.all([
+      renderPipeline({
+        label: 'static-gbuffer', layout, vertex: { module, entryPoint: 'vs', buffers: [VERTEX_LAYOUT] },
+        fragment: { module, entryPoint: 'fs_gbuffer', targets: gbufferTargets() },
+        primitive: { topology: 'triangle-list', cullMode: 'none' }, depthStencil: DEPTH_MAIN,
+      }),
+      renderPipeline({
+        label: 'static-shadow', layout, vertex: { module, entryPoint: 'vs_shadow', buffers: [VERTEX_LAYOUT] },
+        fragment: { module, entryPoint: 'fs_shadow', targets: [] },
+        primitive: shadowPrimitive('none'), depthStencil: depthShadow(2, 2.2),
+      }),
+    ]);
+  }
+
+  draw(pass, kind, viewIndex, view) {
+    const shadow = kind === 'shadow';
+    let bound = false, pool = -1;
+    for (const c of this.chunks) {
+      if (!c.mesh.indexCount || (shadow && !c.shadow)) continue;
+      if (!aabbInFrustum(view.planes, view.planeCount, c.min[0], c.min[1], c.min[2], c.max[0], c.max[1], c.max[2])) continue;
+      if (this._tooSmall(c, view, shadow)) continue;
+      if (!bound) { pass.setPipeline(shadow ? this.pipeS : this.pipeG); pass.setBindGroup(1, this.group); bound = true; }
+      if (c.pool !== pool) { pool = c.pool; const P = this.pools[pool]; pass.setVertexBuffer(0, P.vb); pass.setIndexBuffer(P.ib, 'uint32'); }
+      pass.drawIndexed(c.mesh.indexCount, 1, c.firstIndex, c.baseVertex);
+    }
+  }
+}
+
+export { SM, CROWD_LOD, StaticScene };

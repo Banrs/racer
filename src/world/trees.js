@@ -1,0 +1,409 @@
+// Forest: procedurally grown trees, hedges and undergrowth (see vegetation/treegen.js), placed from the baked forest
+// density with species patches, clearings, graded edges and litter near the track. Every plant lives in one storage
+// buffer; a compute pass sorts the visible ones each frame into per-view, per-type, per-LOD lists that are drawn with
+// indirect draws: full mesh near, reduced mesh in the middle, and hemi-octahedral impostors (baked on the GPU at load
+// from the full mesh: albedo, normal, depth) in the distance, with dithered cross-fades between all three.
+import { gpu, shader, renderPipeline, computePipeline, computePassPipeline, buffer, uniformBuffer, sampler, bindGroup } from '../gpu/device.js';
+import { frameBindGroupLayout, gbufferTargets, DEPTH_MAIN, depthShadow, shadowPrimitive, VERTEX_LAYOUT, V } from '../render/common.js';
+import { createFoliageTextures, buildMips, downsamplePipeline, createAlbedoNormalPair, createMsaaTargets, msaaResolvePass, FOLIAGE_TRANS } from './foliagetex.js';
+import { buildVegetation } from './vegetation/treegen.js';
+import { VEG_WGSL, IMP_WGSL, CULL_WGSL, HIZ0_WGSL, HIZ_DOWN_WGSL, IMP, MAX_TYPES } from './vegetation/shaders.js';
+import { TERRAIN } from './terraingen.js';
+import { blocked } from './sites.js';
+import { cross } from './geom.js';
+import { mulberry32, hash2, smoothstep } from '../core/math.js';
+
+const VIEWS = 5;               // main view + four shadow cascades
+const DRAW_STRIDE = 256;
+const CULL_BYTES = 48 + 30 * 16 + 64 + 16;
+// per quality: full-mesh, reduced-mesh and undergrowth distance scales, undergrowth density
+const QUALITY = { low: [0, 0.8, 0.55, 0.35], medium: [0.72, 0.9, 0.75, 0.7], high: [1, 1, 1, 1], ultra: [1.15, 1.2, 1.3, 1], auto: [1, 1, 1, 1] };
+
+function vnoise(x, z) {
+  const ix = Math.floor(x), iz = Math.floor(z), fx = x - ix, fz = z - iz;
+  const u = fx * fx * (3 - 2 * fx), v = fz * fz * (3 - 2 * fz);
+  const a = hash2(ix, iz), b = hash2(ix + 1, iz), c = hash2(ix, iz + 1), d = hash2(ix + 1, iz + 1);
+  return a + (b - a) * u + (c - a) * v + (a - b - c + d) * u * v;
+}
+// hemi-octahedral direction of frame (i, j) on an F x F grid
+function hemiDec(u, v) {
+  const tx = u * 2 - 1, ty = v * 2 - 1, px = (tx + ty) / 2, pz = (tx - ty) / 2;
+  const y = Math.max(0, 1 - Math.abs(px) - Math.abs(pz)), l = Math.hypot(px, y, pz);
+  return [px / l, y / l, pz / l];
+}
+
+class Trees {
+  constructor(track, sampler_) {
+    this.track = track; this.sampler = sampler_;
+    this.env = track.def.env.trees.species === 'country' ? 'country' : 'alpine';
+    this.k = QUALITY.high;
+    this.ready = false;
+  }
+  setQuality(q) { this.k = QUALITY[q] || QUALITY.high; }
+
+  // ---- placement --------------------------------------------------------------------------------------------------
+  _place(types) {
+    const T = TERRAIN, sm = this.sampler, track = this.track, country = this.env === 'country';
+    const roles = {};
+    types.forEach((t, i) => { (roles[t.def.role] = roles[t.def.role] || []).push(i); });
+    const pick = (role, r) => { const l = roles[role]; return l ? l[Math.min(l.length - 1, Math.floor(r * l.length))] : -1; };
+    const per = types.map(() => []);
+    const add = (t, x, y, z, yaw, scale, seed, tint) => { if (t >= 0) per[t].push(x, y, z, yaw, scale, t, seed, tint); };
+    const rnd = mulberry32(90210);
+    const info = {}, loc = {};
+    const TS = track.def.env.trees;
+    const melezes = TS.larches ? [track.sOf(TS.larches[0]), track.sOf(TS.larches[1])] : [0, -1];
+    const okGround = (x, z, minBeyond) => {
+      if (!sm.info(x, z, info) || info.beyond < minBeyond || blocked(x, z)) return NaN;
+      if (TS.reach && info.beyond > TS.reach) return NaN;
+      const y = sm.height(x, z);
+      if (y < T.lakeLevel + 2.2) return NaN;
+      const g1 = sm.height(x + 2, z) - y, g2 = sm.height(x, z + 2) - y;
+      if (g1 * g1 + g2 * g2 > 2.6) return NaN;
+      return y;
+    };
+    const spacing = 5.2, n = Math.floor(T.nearSize / spacing);
+    for (let j = 0; j < n; j++) for (let i = 0; i < n; i++) {
+      const x = T.nearOrigin[0] + (i + rnd()) * spacing, z = T.nearOrigin[1] + (j + rnd()) * spacing;
+      const r1 = rnd(), r2 = rnd(), r3 = rnd(), r4 = rnd(), r5 = rnd();
+      if (TS.ellipse) {
+        const ex = (x - T.center[0]) / TS.ellipse, ez = (z - T.center[1]) / TS.ellipse;
+        if (ex * ex + ez * ez > 1) continue;
+      }
+      const dens = sm.forest(x, z);
+      const lone = hash2(Math.floor(x / 37), Math.floor(z / 37)) > 0.86 ? 0.05 : 0.004;
+      if (r1 > dens * 0.92 + lone) continue;
+      // clearings and thinner patches inside the stands
+      const gap = vnoise(x / 70 + 3.1, z / 70 + 7.7);
+      if (dens > 0.45 && r5 > smoothstep(0.1, 0.3, gap) + 0.04) continue;
+      const y = okGround(x, z, 7.5);
+      if (!Number.isFinite(y)) continue;
+      // how open is the ground around (edge-grown trees keep their branches low)
+      const fx1 = sm.forest(x + 9, z), fx0 = sm.forest(x - 9, z), fz1 = sm.forest(x, z + 9), fz0 = sm.forest(x, z - 9);
+      const around = (fx1 + fx0 + fz1 + fz0) / 4;
+      const open = Math.max(1 - around * 1.15, info.beyond < 22 ? 0.5 : 0);
+      // seed: fraction random, integer part how deep inside a stand the tree stands (0..7: sky hidden low down)
+      const interior = Math.max(0, Math.min(1, (around - 0.4) / 0.45)) * (info.beyond < 16 ? 0.35 : 1);
+      const seed = rnd() * 0.999 + Math.round(interior * 7), tint = r4;
+      const addHedge = (x, z, spread, s0, s1) => {
+        const ox = x + (rnd() - 0.5) * spread, oz = z + (rnd() - 0.5) * spread, oy = okGround(ox, oz, 6.5);
+        if (Number.isFinite(oy)) add(pick('hedge', rnd()), ox, oy - 0.1, oz, rnd() * 6.283, s0 + s1 * rnd(), rnd(), rnd());
+      };
+      if (country) {
+        const hedge = dens > 0.45 && around < 0.42;
+        if (hedge) {
+          // hedgerow: shrubs close together, a field oak now and then, poplar lines along some
+          const poplars = hash2(Math.floor(x / 160), Math.floor(z / 160)) > 0.84;
+          if (r2 < 0.07) add(pick('field', r3), x, y - 0.15, z, r4 * 6.283, 0.75 + 0.45 * r3, seed, tint);
+          else if (poplars && r2 < 0.5) add(pick('poplar', r3), x, y - 0.15, z, r4 * 6.283, 0.8 + 0.3 * r3, seed, tint);
+          else { add(pick('hedge', r3), x, y - 0.1, z, r4 * 6.283, 0.75 + 0.5 * r3, seed, tint); addHedge(x, z, 4, 0.65, 0.5); }
+          continue;
+        }
+        if (dens < 0.25) { add(pick('field', r3), x, y - 0.15, z, r4 * 6.283, 0.7 + 0.5 * r3, seed, tint); continue; }
+        // pine forest with oaks mixed in; younger pines and shrubs on the edges
+        const oaks = vnoise(x / 110 + 11, z / 110 + 5) > 0.66;
+        let t;
+        if (oaks && r2 < 0.55) t = pick('broad', r3);
+        else if (open > 0.4) t = r2 < 0.5 ? pick('edge', r3) : pick('forest', r3);
+        else t = pick('forest', r2 / 0.99);
+        const sc = (0.78 + 0.35 * r3 * r3 + 0.12 * dens) * (open > 0.4 ? 0.85 : 1);
+        add(t, x, y - 0.18, z, r4 * 6.283, sc, seed, tint);
+        if (open > 0.35 && rnd() < 0.6) addHedge(x, z, 6, 0.5, 0.4);
+        continue;
+      }
+      // alpine: spruce, with fir in patches and larch along the larch valley and on open ground
+      let sp = 0;
+      const firs = vnoise(x / 95 + 1.7, z / 95 + 4.2);
+      let wLarch = open > 0.45 ? 0.3 : 0.08;
+      if (info.beyond < 240) { track.locate(x, z, -1, loc); if (loc.s > melezes[0] && loc.s < melezes[1]) wLarch = 0.68; }
+      if (y > 45) wLarch += Math.min(0.3, (y - 45) / 200);
+      if (r2 < wLarch) sp = 2; else if (firs > 0.6 && r2 < wLarch + 0.75) sp = 1;
+      const edge = open > 0.4;
+      const roleT = sp === 0 ? (edge ? [1] : [0, 2]) : sp === 1 ? (edge ? [4] : [3]) : (edge ? [6] : [5]);
+      const t = roleT[Math.floor(r3 * roleT.length) % roleT.length];
+      const sc = edge ? 0.55 + 0.55 * r3 : 0.74 + 0.42 * r3 * r3 + 0.14 * dens;
+      add(t, x, y - 0.18, z, r4 * 6.283, sc, seed, tint);
+      // graded edge: saplings and shrubs on the open side of edge trees
+      if (open > 0.3 && rnd() < 0.55) {
+        let gx = fx0 - fx1, gz = fz0 - fz1; const gl = Math.hypot(gx, gz) || 1; gx /= gl; gz /= gl;
+        const k = 1 + Math.floor(rnd() * 2);
+        for (let q = 0; q < k; q++) {
+          const dd = 2.5 + rnd() * 4, ox = x + gx * dd + (rnd() - 0.5) * 3, oz = z + gz * dd + (rnd() - 0.5) * 3;
+          const sap = rnd() < 0.6, oy = okGround(ox, oz, sap ? 7.5 : 6.5);
+          if (!Number.isFinite(oy)) continue;
+          if (sap) add(pick('sapling', rnd()), ox, oy - 0.05, oz, rnd() * 6.283, 0.55 + 0.7 * rnd(), rnd(), rnd());
+          else add(pick('bush', rnd()), ox, oy - 0.05, oz, rnd() * 6.283, 0.7 + 0.6 * rnd(), rnd(), rnd());
+        }
+      }
+    }
+    // ---- undergrowth and litter in a band behind the barriers, where the driver sees it
+    const tr = track, step = 2.6;
+    const rsm = mulberry32(4711);
+    for (let s = 0; s < tr.length; s += step) {
+      const i = Math.min(tr.n - 1, Math.floor(s / tr.ds));
+      for (let side = 0; side < 2; side++) {
+        const sg = side === 0 ? 1 : -1, edgeD = tr.wall[side][i];
+        for (let q = 0; q < 8; q++) {
+          const b = 6.5 + 40 * Math.pow(rsm(), 1.6), along = (rsm() - 0.5) * step;
+          const d = sg * (edgeD + b);
+          const x = tr.px[i] + tr.lx[i] * d - tr.lz[i] * along, z = tr.pz[i] + tr.lz[i] * d + tr.lx[i] * along;
+          const ra = rsm(), rb = rsm(), rc = rsm();
+          const dens = sm.forest(x, z);
+          if (dens < 0.25) continue;
+          // plants grow in patches
+          const patch = vnoise(x / 13 + 5.3, z / 13 + 1.1);
+          if (rsm() > smoothstep(0.25, 0.7, patch) + 0.15) continue;
+          const isSapling = dens >= 0.35 && ra >= 0.6 && ra < 0.68 && !country;
+          const y = okGround(x, z, isSapling ? 7.5 : 6.5);
+          if (!Number.isFinite(y)) continue;
+          let t = -1, sc = 1, sink = 0.05;
+          if (dens < 0.35) { t = pick('bush', rb); sc = 0.6 + 0.6 * rc; }
+          else if (ra < 0.42) { t = pick('fern', rb); sc = 0.7 + 0.6 * rc; }
+          else if (ra < 0.6) { t = pick('bush', rb); sc = 0.6 + 0.7 * rc; }
+          else if (isSapling) { t = pick('sapling', rb); sc = 0.45 + 0.8 * rc; }
+          else if (ra < 0.72) { t = pick('log', rb); sc = 0.6 + 0.6 * rc; sink = 0.12; }
+          else if (ra < 0.78) { t = pick('stump', rb); sc = 0.7 + 0.6 * rc; sink = 0.08; }
+          else if (ra < 0.84 && !country) { t = pick('rock', rb); sc = 0.35 + 1.1 * rc * rc; sink = 0.25 * sc; }
+          else { t = pick('fern', rb); sc = 0.6 + 0.5 * rc; }
+          add(t, x, y - sink, z, rsm() * 6.283, sc, rsm(), rsm());
+        }
+      }
+    }
+    return per;
+  }
+
+  async init() {
+    const d = gpu.device;
+    const ftP = createFoliageTextures(), veg = buildVegetation(this.env), ft = await ftP;
+    this.foliage = ft;
+    this.types = veg.types; this.quadFirst = veg.quadFirst;
+    this.mesh = veg.mb.upload('vegetation');
+    const nT = this.types.length;
+    // ---- instances, sorted by type
+    const per = this._place(this.types);
+    const counts = per.map((a) => a.length / 8), N = counts.reduce((a, b) => a + b, 0);
+    this.count = N;
+    const inst = new Float32Array(Math.max(1, N) * 8);
+    const typeBase = [];
+    let o = 0;
+    for (let t = 0; t < nT; t++) { typeBase.push(o / 8); inst.set(per[t], o); o += per[t].length; }
+    this.instBuf = buffer('veg-instances', inst, GPUBufferUsage.STORAGE);
+    this.visBuf = buffer('veg-visible', VIEWS * 3 * Math.max(1, N) * 4, GPUBufferUsage.STORAGE);
+    // ---- per-type table
+    let layer = 0;
+    const tdata = new Float32Array(MAX_TYPES * 16);
+    this.types.forEach((ty, t) => {
+      const def = ty.def, P = ty.P, b = ty.bounds;
+      ty.layer = def.imp ? layer++ : -1;
+      const small = !def.imp;
+      tdata.set([def.lod[0], def.lod[1], small ? 6 : 12, small ? 14 : 30], t * 16);
+      tdata.set([b.rh, b.y0, b.y1, ty.layer], t * 16 + 4);
+      const bark = P.bark || [0.8, 0.7, 0.6];
+      ty.tone = [bark[0], bark[1], bark[2], P.layer !== undefined ? FOLIAGE_TRANS[P.layer] : 0];       // bark colour, foliage translucency
+      tdata.set(ty.tone, t * 16 + 8);
+      tdata.set([typeBase[t], def.shadow, 0, small ? 1 : 0], t * 16 + 12);
+    });
+    this.impLayers = layer;
+    this.typeBuf = buffer('veg-types', tdata, GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST);
+    // ---- indirect args and per-draw uniforms: slot = (view * types + type) * 3 + lod
+    const slots = VIEWS * nT * 3;
+    this.argsTemplate = new Uint32Array(slots * 5);
+    const du = new Uint32Array(slots * DRAW_STRIDE / 4);
+    for (let v = 0; v < VIEWS; v++) for (let t = 0; t < nT; t++) for (let l = 0; l < 3; l++) {
+      const slot = (v * nT + t) * 3 + l, r = l < 2 ? this.types[t].ranges[l] : { first: this.quadFirst, count: 6 };
+      this.argsTemplate.set([r.count, 0, r.first, 0, 0], slot * 5);
+      du.set([(v * 3 + l) * N + typeBase[t], l, v, 0], slot * DRAW_STRIDE / 4);
+    }
+    this.argsBuf = buffer('veg-args', this.argsTemplate, GPUBufferUsage.STORAGE | GPUBufferUsage.INDIRECT | GPUBufferUsage.COPY_DST | GPUBufferUsage.COPY_SRC);
+    this.drawBuf = buffer('veg-draw', du, GPUBufferUsage.UNIFORM);
+    this.vegU = uniformBuffer('veg-u', 32);
+    this.cullU = uniformBuffer('veg-cull', CULL_BYTES);
+    this.cullData = new ArrayBuffer(CULL_BYTES);
+    // occlusion: a depth pyramid of the previous frame
+    this.hizMips = 10;
+    this.hiz = d.createTexture({ label: 'veg-hiz', format: 'r32float', size: [512, 256], mipLevelCount: this.hizMips, usage: GPUTextureUsage.STORAGE_BINDING | GPUTextureUsage.TEXTURE_BINDING });
+    this.hizViews = [];
+    for (let m = 0; m < this.hizMips; m++) this.hizViews.push(this.hiz.createView({ baseMipLevel: m, mipLevelCount: 1 }));
+    // ---- impostor atlases
+    const F = IMP.F, AW = F * IMP.FW, AH = F * IMP.FH;
+    this.impMips = 5;
+    ({ albedo: this.impA, normal: this.impN } = createAlbedoNormalPair('veg-imp', AW, AH, Math.max(1, this.impLayers), this.impMips));
+    this.dummy = d.createTexture({ label: 'veg-dummy', format: 'rgba8unorm', size: [1, 1, 1], usage: GPUTextureUsage.TEXTURE_BINDING });
+
+    // ---- pipelines
+    const VF = GPUShaderStage.VERTEX | GPUShaderStage.FRAGMENT;
+    this.layout = d.createBindGroupLayout({
+      label: 'veg',
+      entries: [
+        { binding: 0, visibility: VF, buffer: { type: 'uniform', hasDynamicOffset: true, minBindingSize: 16 } },
+        { binding: 1, visibility: VF, buffer: { type: 'uniform' } },
+        { binding: 2, visibility: GPUShaderStage.VERTEX, buffer: { type: 'read-only-storage' } },
+        { binding: 3, visibility: GPUShaderStage.VERTEX, buffer: { type: 'read-only-storage' } },
+        { binding: 4, visibility: VF, buffer: { type: 'uniform' } },
+        ...[5, 6, 7, 8].map((binding) => ({ binding, visibility: GPUShaderStage.FRAGMENT, texture: { viewDimension: '2d-array' } })),
+        { binding: 9, visibility: GPUShaderStage.FRAGMENT, sampler: {} },
+      ],
+    });
+    const group = (impA, impN) => d.createBindGroup({
+      layout: this.layout,
+      entries: [
+        { binding: 0, resource: { buffer: this.drawBuf, size: 16 } }, { binding: 1, resource: { buffer: this.vegU } },
+        { binding: 2, resource: { buffer: this.instBuf } }, { binding: 3, resource: { buffer: this.visBuf } }, { binding: 4, resource: { buffer: this.typeBuf } },
+        { binding: 5, resource: ft.albedo.createView({ dimension: '2d-array' }) }, { binding: 6, resource: ft.normal.createView({ dimension: '2d-array' }) },
+        { binding: 7, resource: impA.createView({ dimension: '2d-array' }) }, { binding: 8, resource: impN.createView({ dimension: '2d-array' }) },
+        { binding: 9, resource: sampler('anisoClamp') },
+      ],
+    });
+    this.group = group(this.impA, this.impN);
+    this.bakeVegGroup = group(this.dummy, this.dummy);
+    this.bakeLayout = d.createBindGroupLayout({ label: 'veg-bake', entries: [{ binding: 0, visibility: VF, buffer: { type: 'uniform', hasDynamicOffset: true, minBindingSize: 80 } }] });
+    const vm = shader('vegetation', VEG_WGSL), im = shader('impostors', IMP_WGSL), cm = shader('veg-cull', CULL_WGSL);
+    const layout = d.createPipelineLayout({ bindGroupLayouts: [frameBindGroupLayout(), this.layout] });
+    const bakeLayout = d.createPipelineLayout({ bindGroupLayouts: [frameBindGroupLayout(), this.layout, this.bakeLayout] });
+    [this.pipeMG, this.pipeMS, this.pipeIG, this.pipeIS, this.pipeBake, this.pipeCull] = await Promise.all([
+      renderPipeline({ label: 'veg-gbuffer', layout, vertex: { module: vm, entryPoint: 'vs', buffers: [VERTEX_LAYOUT] },
+        fragment: { module: vm, entryPoint: 'fs_gbuffer', targets: gbufferTargets() }, primitive: { topology: 'triangle-list', cullMode: 'none' }, depthStencil: DEPTH_MAIN }),
+      renderPipeline({ label: 'veg-shadow', layout, vertex: { module: vm, entryPoint: 'vs', buffers: [VERTEX_LAYOUT] },
+        fragment: { module: vm, entryPoint: 'fs_shadow', targets: [] }, primitive: shadowPrimitive('none'), depthStencil: depthShadow(4, 3.0) }),
+      renderPipeline({ label: 'veg-imp', layout, vertex: { module: im, entryPoint: 'vs_imp', buffers: [] },
+        fragment: { module: im, entryPoint: 'fs_imp', targets: gbufferTargets() }, primitive: { topology: 'triangle-list', cullMode: 'none' }, depthStencil: DEPTH_MAIN }),
+      renderPipeline({ label: 'veg-imp-shadow', layout, vertex: { module: im, entryPoint: 'vs_imp', buffers: [] },
+        fragment: { module: im, entryPoint: 'fs_imp_shadow', targets: [] }, primitive: shadowPrimitive('none'), depthStencil: depthShadow(4, 3.0) }),
+      renderPipeline({ label: 'veg-bake', layout: bakeLayout, vertex: { module: vm, entryPoint: 'vs_bake', buffers: [VERTEX_LAYOUT] },
+        fragment: { module: vm, entryPoint: 'fs_bake', targets: [{ format: 'rgba8unorm-srgb' }, { format: 'rgba8unorm' }] },
+        primitive: { topology: 'triangle-list', cullMode: 'none' },
+        depthStencil: { format: 'depth32float', depthWriteEnabled: true, depthCompare: 'greater' }, multisample: { count: 4, alphaToCoverageEnabled: true } }),
+      computePipeline({ label: 'veg-cull', layout: 'auto', compute: { module: cm, entryPoint: 'cull' } }),
+      computePassPipeline('veg-hiz0', HIZ0_WGSL, 'main'),
+      computePassPipeline('veg-hizdown', HIZ_DOWN_WGSL, 'main'),
+    ]).then((p) => { [this.pipeHiz0, this.pipeHizDown] = p.slice(6); return p; });
+    this.hizDown = [];
+    for (let m = 1; m < this.hizMips; m++) this.hizDown.push(bindGroup(this.pipeHizDown, 0, [this.hizViews[m - 1], this.hizViews[m]]));
+    this.hizSrc = null;
+    this.cullGroup = bindGroup(this.pipeCull, 0, [this.cullU, this.instBuf, this.visBuf, this.argsBuf, this.typeBuf, this.hiz.createView()]);
+    // impostor frame uniforms: per impostor type and frame, the frame basis and extents
+    const FR = F * F, bk = new Float32Array(Math.max(1, this.impLayers) * FR * DRAW_STRIDE / 4);
+    for (const ty of this.types) {
+      if (ty.layer < 0) continue;
+      const b = ty.bounds, hx = b.rh * 1.03 + 0.05, He = b.y1 - b.y0, cy = (b.y0 + b.y1) / 2, rad = Math.hypot(b.rh, He / 2);
+      for (let j = 0; j < F; j++) for (let i = 0; i < F; i++) {
+        const dd = hemiDec(i / (F - 1), j / (F - 1));
+        let r = [dd[2], 0, -dd[0]]; const rl = Math.hypot(r[0], r[2]); r = rl > 1e-4 ? [r[0] / rl, 0, r[2] / rl] : [1, 0, 0];
+        const u = cross(dd, r);
+        const sy = dd[1], cyy = Math.sqrt(Math.max(0, 1 - sy * sy));
+        const hy = 0.5 * (He * cyy + 2 * b.rh * sy) * 1.03 + 0.05;
+        bk.set([...r, 0, ...u, 0, ...dd, 0, hx, hy, cy, rad, ...ty.tone], (ty.layer * FR + j * F + i) * DRAW_STRIDE / 4);
+      }
+    }
+    this.bakeBuf = buffer('veg-bake-u', bk, GPUBufferUsage.UNIFORM);
+    this.bakeGroup = d.createBindGroup({ layout: this.bakeLayout, entries: [{ binding: 0, resource: { buffer: this.bakeBuf, size: 80 } }] });
+    this.downPipe = await downsamplePipeline();
+    this.planes = new Float32Array(30 * 4);
+    this.baked = false;
+    this.ready = true;
+  }
+
+  // Renders every impostor type from F x F directions into its atlas layer (4x MSAA, alpha to coverage), then mips.
+  _bake(frameGroup) {
+    const d = gpu.device, F = IMP.F, AW = F * IMP.FW, AH = F * IMP.FH;
+    if (this.impLayers > 0) {
+      const msaa = createMsaaTargets(AW, AH);
+      const enc = d.createCommandEncoder();
+      for (const ty of this.types) {
+        if (ty.layer < 0) continue;
+        const pass = msaaResolvePass(enc, msaa, this.impA, this.impN, ty.layer, [0.035, 0.06, 0.03, 0], [0.5, 0.5, 0.5, 0.6]);
+        pass.setPipeline(this.pipeBake);
+        pass.setBindGroup(0, frameGroup);
+        pass.setBindGroup(1, this.bakeVegGroup, [0]);
+        pass.setVertexBuffer(0, this.mesh.vb); pass.setIndexBuffer(this.mesh.ib, 'uint32');
+        const r = ty.ranges[0];
+        for (let j = 0; j < F; j++) for (let i = 0; i < F; i++) {
+          pass.setViewport(i * IMP.FW, j * IMP.FH, IMP.FW, IMP.FH, 0, 1);
+          pass.setBindGroup(2, this.bakeGroup, [(ty.layer * F * F + j * F + i) * DRAW_STRIDE]);
+          pass.drawIndexed(r.count, 1, r.first, 0, 0);
+        }
+        pass.end();
+      }
+      buildMips(enc, this.downPipe, this.impA, this.impN, this.impLayers, this.impMips);
+      d.queue.submit([enc.finish()]);
+      for (const t of [msaa.msA, msaa.msN, msaa.msD]) t.destroy();
+    }
+    this.bakeBuf?.destroy();
+    this.dummy?.destroy();
+    this.bakeBuf = this.dummy = this.bakeVegGroup = this.bakeGroup = null;
+    this.baked = true;
+  }
+
+  prepare(renderer, view, enc) {
+    if (!this.ready || !this.count) return;
+    const d = gpu.device;
+    if (!this.baked) this._bake(view.group);
+    const ls = renderer.lodScale || 1, k = this.k;
+    const cam = view.pos;
+    const f = new Float32Array(this.cullData), u = new Uint32Array(this.cullData);
+    f.set([cam[0], cam[1], cam[2], ls, k[0], k[1], k[2], k[3]], 0);
+    // no shadow lists while the sun is down or for cached cascades not refreshed this frame
+    const sunUp = view.data[V.sunDir + 3] > 0.5;
+    let mask = 0;
+    if (sunUp) for (let i = 0; i < 4; i++) if (!renderer.shadows.refresh || renderer.shadows.refresh[i]) mask |= 1 << i;
+    u.set([this.count, sunUp ? VIEWS : 1, this.types.length, mask], 8);
+    const pl = this.planes;
+    const fill = (v, V) => {
+      for (let p = 0; p < 6; p++) {
+        const o = (v * 6 + p) * 4;
+        if (V && p < V.planeCount) pl.set(V.planes.subarray(p * 4, p * 4 + 4), o); else pl.set([0, 0, 0, 1], o);
+      }
+    };
+    fill(0, view);
+    const sv = renderer.shadows.views;
+    for (let i = 0; i < 4; i++) fill(1 + i, sv[i]);
+    f.set(pl, 12);
+    // occlusion against last frame's depth, unless the camera cut or the target was just made
+    const depth = renderer.targets && renderer.targets.depth;
+    const fresh = depth !== this.hizSrc;
+    if (fresh && depth) { this.hizSrc = depth; this.hiz0 = d.createBindGroup({ layout: this.pipeHiz0.getBindGroupLayout(0), entries: [{ binding: 0, resource: depth.createView() }, { binding: 1, resource: this.hizViews[0] }] }); }
+    const occ = !!depth && !fresh && !renderer.resetHistory;
+    f.set(view.prevViewProjNJ, 12 + 120);
+    f.set([view.projNJ[0], view.projNJ[5], occ ? 1 : 0, 2.0], 12 + 120 + 16);
+    d.queue.writeBuffer(this.cullU, 0, this.cullData);
+    d.queue.writeBuffer(this.vegU, 0, f.subarray(0, 8));
+    d.queue.writeBuffer(this.argsBuf, 0, this.argsTemplate);
+    const own = !enc;
+    if (own) enc = d.createCommandEncoder();
+    const pass = enc.beginComputePass({ label: 'veg-cull' });
+    if (occ) {
+      pass.setPipeline(this.pipeHiz0); pass.setBindGroup(0, this.hiz0); pass.dispatchWorkgroups(64, 32);
+      pass.setPipeline(this.pipeHizDown);
+      for (let m = 1; m < this.hizMips; m++) { pass.setBindGroup(0, this.hizDown[m - 1]); pass.dispatchWorkgroups(Math.ceil(Math.max(1, 512 >> m) / 8), Math.ceil(Math.max(1, 256 >> m) / 8)); }
+    }
+    pass.setPipeline(this.pipeCull); pass.setBindGroup(0, this.cullGroup);
+    pass.dispatchWorkgroups(Math.ceil(this.count / 64));
+    pass.end();
+    if (own) d.queue.submit([enc.finish()]);
+  }
+
+  draw(pass, kind, v) {
+    if (!this.ready || !this.count) return;
+    const shadow = kind === 'shadow', nT = this.types.length;
+    pass.setVertexBuffer(0, this.mesh.vb);
+    pass.setIndexBuffer(this.mesh.ib, 'uint32');
+    pass.setPipeline(shadow ? this.pipeMS : this.pipeMG);
+    for (let t = 0; t < nT; t++) {
+      if (shadow && v - 1 > this.types[t].def.shadow) continue;
+      for (let l = shadow ? 1 : 0; l < 2; l++) {
+        const slot = (v * nT + t) * 3 + l;
+        pass.setBindGroup(1, this.group, [slot * DRAW_STRIDE]);
+        pass.drawIndexedIndirect(this.argsBuf, slot * 20);
+      }
+    }
+    pass.setPipeline(shadow ? this.pipeIS : this.pipeIG);
+    for (let t = 0; t < nT; t++) {
+      if (this.types[t].layer < 0) continue;
+      const slot = (v * nT + t) * 3 + 2;
+      pass.setBindGroup(1, this.group, [slot * DRAW_STRIDE]);
+      pass.drawIndexedIndirect(this.argsBuf, slot * 20);
+    }
+  }
+}
+
+export { Trees };

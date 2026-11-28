@@ -4,9 +4,10 @@ The next step is to plan the RB17 work with the user.
 
 ## State
 
-**Game.** `Alpenglow.html` is the whole game in one file: a WebGPU racing game with five circuits. Since 2026-11-26 it is built, not edited in place: the source is plain ES modules (`src/`, kept outside this repository) bundled by `tools/build.mjs --no-cars` into the module registry the file contains (`__m["world/carslot.js"]`, `__m["ui/ui.js"]`, …). Edit the source and rebuild rather than patching this file.
+**Game.** `Alpenglow.html` is the whole game in one file: a WebGPU racing game with five circuits. It is built, not edited in place: the source is plain ES modules in `src/` (moved into this repository on 2026-11-28, unbundled from the built file), bundled by `tools/build.mjs` into the module registry the file contains (`__m["world/carslot.js"]`, `__m["ui/ui.js"]`, …). Edit `src/` and run `npm run build`.
 - Every car here is the placeholder from `buildStandInCar()` in `world/carslot.js`, listed as "Alpenglow Prototype". The car-slot contract is documented in that module's header comment. A model installed with `setCarModel()` before the game boots takes the prototype's place.
-- The published artifact https://claude.ai/artifact/73TFK36s5VUpnMx1JkZsPM is built from the same source, but also carries imported car models. Those stay out of this repository (see the decisions below), so the two files differ in that module only.
+- The published artifact https://claude.ai/artifact/73TFK36s5VUpnMx1JkZsPM is built from the same source with `--single-player` (no Multiplayer, no embedded server).
+- Multiplayer (2026-11-28, PR #3): a Node race server (`server/`, `npm run serve`) runs network races for up to 20 drivers; each driver's browser simulates its own car. `docs/MULTIPLAYER.md` covers hosting (LAN with mkcert, Tailscale, a Mac login agent), the design and the known limits. `npm test` and CI (`.github/workflows/ci.yml`, with a headless-browser smoke test) cover it; solo play is unchanged (headless pose hashes match the earlier build).
 - Settings → "Onboard HUD" (on by default) switches the T-cam and cockpit graphics: the broadcast tag and instrument strip, the cockpit read-outs and the steering-wheel display.
 
 **RB17.** `assets/rb17/` is a procedural Python/Blender study: a bicubic NURBS master with editable subdivision cages, built into a four-wheel GLB. It is at revision r05 (commit `cb40af7`, "r05b-secondary-final"), with the old Codex-era agent instructions removed in `818d077`.
@@ -18,7 +19,7 @@ The next step is to plan the RB17 work with the user.
 
 - r05 is the baseline. Revisions r06–r16 were discarded: in the user's judgement none improved on r05.
 - Any photo of the 2026 final-design RB17 may be used as a reference, not only the Top Gear studio set.
-- The game keeps the placeholder car until the RB17 is ready. No third-party or copyrighted car models go in the repository.
+- The imported car models are in the repository (`src/world/cars/`, CC BY 4.0 and CC BY-SA 4.0; credits in README.md). The RB17 study will add its own model.
 - One version of the game in the repository; git history replaces checkpoint copies.
 - The earlier behavioural rules (accuracy targets, review gates, process instructions) were removed on purpose.
 

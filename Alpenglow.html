@@ -23032,9 +23032,9 @@ class NetClient {
     this.id = 0; this.lobbyState = null;
     this.race = null; this.buffers = null; this.snap = null; this.lag = undefined;
     this.delay = 2 * SNAPSHOT_MS;                       // ms behind the server clock that remote cars are drawn
-    this.rec = makeRecord(); this.sendAcc = 0; this.pingAcc = 0;
+    this.rec = makeRecord(); this.sendAcc = 0; this.pingAt = this.clock.now();
     this.stats = { rtt: 0, jitter: 0, delay: 0, snapshotsPerSecond: 0, inKBps: 0, outKBps: 0, extrapolatedMs: 0 };
-    this._count = { snaps: 0, inBytes: 0, outBytes: 0, t: 0 };
+    this._count = { snaps: 0, inBytes: 0, outBytes: 0, t: this.clock.now() };
     const ws = this.ws = connect(url);
     ws.binaryType = 'arraybuffer';
     ws.onopen = () => { this.send({ type: 'hello', protocol: PROTOCOL, ...profile }); for (let i = 0; i < 4; i++) setTimeout(() => this._ping(), i * 150); };
@@ -23124,9 +23124,10 @@ class NetClient {
   }
 
   update(dt) {
-    this.pingAcc += dt * 1000;
-    if (this.pingAcc >= PING_MS) { this.pingAcc = 0; this._ping(); }
-    this._updateStats(dt);
+    // (pings and the read-out go by the wall clock: the game's dt is capped, so a slow machine would skew them)
+    const now = this.clock.now();
+    if (now - this.pingAt >= PING_MS) { this.pingAt = now; this._ping(); }
+    this._updateStats(now);
     const race = this.race, s = this.snap;
     if (!race || !s) return;
     // race state: the host's, run on to the present
@@ -23165,14 +23166,13 @@ class NetClient {
     }
   }
 
-  _updateStats(dt) {
-    const c = this._count, st = this.stats;
-    c.t += dt;
-    if (c.t < 1) return;
-    st.snapshotsPerSecond = Math.round(c.snaps / c.t);
-    st.inKBps = +(c.inBytes / c.t / 1024).toFixed(1); st.outKBps = +(c.outBytes / c.t / 1024).toFixed(1);
+  _updateStats(now) {
+    const c = this._count, st = this.stats, s = (now - c.t) / 1000;
+    if (s < 1) return;
+    st.snapshotsPerSecond = Math.round(c.snaps / s);
+    st.inKBps = +(c.inBytes / s / 1024).toFixed(1); st.outKBps = +(c.outBytes / s / 1024).toFixed(1);
     st.rtt = +this.clock.rtt.toFixed(1); st.jitter = +this.clock.jitter.toFixed(1); st.delay = Math.round(this.delay);
-    c.snaps = c.inBytes = c.outBytes = c.t = 0;
+    c.snaps = c.inBytes = c.outBytes = 0; c.t = now;
   }
 }
 

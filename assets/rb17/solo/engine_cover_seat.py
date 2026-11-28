@@ -29,6 +29,11 @@ def install(body):
         ]
     )
     target = PchipInterpolator(*rail.T)
+    ends = np.asarray(
+        json.loads(Path(__file__).with_name("rear-press.json").read_text())[
+            "engineCoverJointEndsXYm"
+        ]
+    )
     xs = np.linspace(-0.14, 2.04, 36)
     us = np.linspace(0, 1, 25)
     left = 0.070
@@ -50,6 +55,9 @@ def install(body):
         # span for the section. The narrower rear section ends at the wheel bay.
         broad = ease((x + 0.04) / 0.33) * (1 - ease((x - 0.77) / 0.29))
         requested = 0.135 + broad * max(0.0, 0.65 - y - 0.135)
+        joint_extent = ease((x - 0.34) / 0.15) * ease((1.14 - x) / 0.13)
+        seam_y = np.interp(x, ends[:, 0], ends[:, 1])
+        requested += joint_extent * max(0, seam_y + 0.100 - y - requested)
         reach = requested
         previous = None
         for distance in np.arange(0.010, requested + 0.001, 0.005):

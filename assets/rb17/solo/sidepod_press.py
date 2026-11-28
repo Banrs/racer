@@ -15,19 +15,34 @@ import numpy as np
 from scipy.interpolate import CubicHermiteSpline, CubicSpline, PchipInterpolator
 from lighting import new_part
 
-_rail_data = np.asarray(
-    json.loads(Path(__file__).with_name("sidepod-seats.json").read_text())["seats"]
-)
+_seats = json.loads(Path(__file__).with_name("sidepod-seats.json").read_text())
+_rail_data = np.asarray(_seats["planAndTransverseTangents"])
 _rail = CubicSpline(_rail_data[:, 0], _rail_data[:, 1:], axis=0)
+_ledge = np.asarray(_seats["upperLedgeXZMetres"])
+_pitch = (_ledge[1, 1] - _ledge[0, 1]) / (_ledge[1, 0] - _ledge[0, 0])
+_fore = np.vstack((_seats["foreLedgeXZMetres"], _ledge[0]))
+_aft = np.vstack((_ledge[1], _seats["aftLedgeXZMetres"]))
+_fore_height = CubicSpline(*_fore.T, bc_type=("not-a-knot", (1, _pitch)))
+_aft_height = CubicSpline(*_aft.T, bc_type=((1, _pitch), "not-a-knot"))
+
+
+@lru_cache(maxsize=8192)
+def seat_section(x):
+    if x < _ledge[0, 0]:
+        z = _fore_height(x)
+    elif x > _ledge[1, 0]:
+        z = _aft_height(x)
+    else:
+        z = _ledge[0, 1] + (x - _ledge[0, 0]) * _pitch
+    return float(_rail(x)[0]), float(z)
 
 
 def outer_coedge(x):
-    y, z, _, _ = _rail(x)
-    return Vector((x, y, z))
+    return Vector((x, *seat_section(x)))
 
 
 def seat_tangent(x):
-    _, _, a, b = _rail(x)
+    _, a, b = _rail(x)
     return Vector((0, a, b)).normalized()
 
 
@@ -460,7 +475,7 @@ def _roll(p):
     ]
 
 
-def inner_duct(collection, material, sign):
+def inner_duct(collection, material, sign, skin):
     """Inner surface of the carbon laminate and the upward inboard duct wall.
 
     From the gills the camera sees the back of the strongly incurved shoulder,
@@ -497,17 +512,14 @@ def inner_duct(collection, material, sign):
             (py + 0.006, pz + 1.8 * gauge + 0.018 * taper),
             (py + 0.014 * taper, _mix(pz + gauge, zi - 0.025, 0.88 * taper)),
         ]
-        # The inboard carbon wall carries the upper outlet and screens the
-        # rear wheel bay. Keep its top below the silver mould throughout.
+        # The inboard wall carries the upper outlet and screens the wheel bay.
+        wall_height = p[-1][1]
         rise = _ease(0.30, 0.54, x) * (1.0 - _ease(0.850, 0.990, x))
         if rise:
             deck = Vector((x, yi, zi))
             pocket = _web(x, deck)
             wall = min(py + 0.010, min(point.y for point in pocket) - 0.025)
-            p[-1] = (
-                _mix(p[-1][0], wall, rise),
-                _mix(p[-1][1], outer_coedge(x).z - 0.022, rise),
-            )
+            p[-1] = (_mix(p[-1][0], wall, rise), wall_height)
         if x > 0.77:
             # The floor and both edges of its vertical separator turn around
             # the reverse-curved lower tongue together.
@@ -517,6 +529,14 @@ def inner_duct(collection, material, sign):
             for j in (5, 6, 7):
                 y, h = p[j]
                 p[j] = (_mix(y, min(y, envelope - 0.001 * (j - 5)), slip), h)
+        if rise:
+            # The cover slopes towards the wheel. The ceiling above the duct
+            # is at the inboard wall, well below the outboard cassette seat.
+            y = p[-1][0]
+            roof, normal, _, _ = skin.ray_cast((x, sign * y, 1.45), (0, 0, -1))
+            if roof is not None and roof.z > p[-2][1]:
+                clearance = 0.012 / max(0.4, abs(normal.z))
+                p[-1] = (y, _mix(wall_height, roof.z - clearance, rise))
         rows.append([g.vertex(Vector((x, y, h))) for y, h in p])
     for a, b in zip(rows, rows[1:]):
         for j in range(len(a) - 1):
@@ -561,11 +581,14 @@ def _web(s, lower):
     t = _ease(0.160, 0.480, s)
     draw = _section(DRAW, s)[0]
     height = u.z - lower.z
-    handle = min(0.028, max(0.004, 0.09 * span))
+    # A rounded lip turns into the recessed wall. Its section follows the
+    # upper ledge independently of the descending lower branch.
+    radius = 0.0085
+    down = Vector((0, tangent.z, -tangent.y))
     free = [
         u,
-        u + tangent * handle,
-        Vector((s, u.y + 0.28 * handle - 0.06 * draw, u.z - 0.22 * height)),
+        u + tangent * (0.55 * radius),
+        u + radius * (tangent + down),
         Vector((s, _mix(u.y, lower.y, 0.30) - 0.22 * draw, u.z - 0.48 * height)),
         Vector((s, _mix(u.y, lower.y, 0.56) - 0.40 * draw, u.z - 0.68 * height)),
         Vector((s, lower.y - 0.65 * draw, lower.z + 0.12 * height)),
@@ -578,7 +601,6 @@ def _web(s, lower):
         yl, zl = _section(LOWER_CUT, s)
         roof = Vector((s, yu, zu))
         sill = Vector((s, min(yl, lower.y - 0.016), max(zl, lower.z + 0.009)))
-        free[2] = free[2].lerp(Vector((s, _mix(u.y, yu, 0.38), _mix(u.z, zu, 0.36))), f)
         free[3] = free[3].lerp(roof, f)
         turn = roof.lerp(sill, 0.48)
         turn.x -= 0.010

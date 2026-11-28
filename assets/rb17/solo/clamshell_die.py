@@ -8,6 +8,7 @@ import numpy as np
 from scipy.interpolate import BSpline, CubicSpline
 
 from wheel_forms import ease
+from sidepod_press import seat_section
 
 HERE = Path(__file__).resolve().parent
 
@@ -25,10 +26,6 @@ class Clamshell:
         self.transverse = BSpline(data["transverseKnots"], np.eye(9), 3)
         breadth = np.asarray(data["rearOuterPlanMetres"])
         self.rear_breadth = CubicSpline(breadth[:, 0], breadth[:, 1], bc_type="natural")
-        mount = np.asarray(
-            json.loads((HERE / "sidepod-seats.json").read_text())["seats"]
-        )
-        self.seat = CubicSpline(mount[:, 0], mount[:, 1:3], axis=0, bc_type="natural")
         lip = np.asarray(data["frontLipMetres"])
         self.front = CubicSpline(lip[:, 0], lip[:, 1:], axis=0, bc_type="natural")
         rear = np.asarray(
@@ -59,22 +56,24 @@ class Clamshell:
                 lift * ramp(x, -2.05, -1.91) * (1 - ramp(x, -1.03, -0.85))
             ), float(y)
         if x > 0.73:
-            t = np.clip(x, 1.389, 1.962)
+            t = np.clip(x, self.rear.x[0], self.rear.x[-1])
             y, z, _ = self.rear(t)
             lift = z + 0.002 - self.sample(t, y)
-            return float(lift * ramp(x, 0.76, 1.42)), float(y)
+            # Spread the crown elevation across a fixed breadth. The wandering
+            # free edge of the upper skin belongs to the trim drawing.
+            return float(lift * ramp(x, 0.76, 1.42)), 0.81
         return 0.0, 0.85
 
     def height(self, x, y):
         lift, land = self.datum(float(x))
         height = self.sample(x, y) + lift * ramp(y, 0.49, land)
-        if 0.42 < x < 1.27:
+        if 0.25 < x < 1.27:
             t = min(x, 1.07)
-            outer, z = self.seat(t)
+            outer, z = seat_section(t)
             dz = z - self.sample(t, outer)
             height += (
                 dz
-                * ramp(x, 0.42, 0.70)
+                * ramp(x, 0.25, 0.39)
                 * (1 - ramp(x, 1.07, 1.27))
                 * ramp(y, 0.61, outer)
             )
@@ -82,7 +81,7 @@ class Clamshell:
 
     def rear_jamb(self, x, root, course, foot):
         """Loft the solid shoulder ahead of the rear wheel to the underwash wall."""
-        rail = self.seat(min(x, 1.07))[0]
+        rail = seat_section(min(x, 1.07))[0]
         width = rail + ramp(x, 0.71, 0.91) * (self.rear_breadth(x) - rail)
         radius = 0.004 + 0.027 * ramp(x, 0.65, 1.16)
         centre_y = width - radius

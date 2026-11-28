@@ -96,6 +96,7 @@ def build(output, glb, counts):
     nose_form.ShoulderPress(optical_edge).form(body)
     sidepod_form.join_shoulders(body)
     engine_cover_seat.install(body)
+    sidepod_form.install_ducts(body)
     liners(list(bpy.context.scene.objects))
     wheels()
     installed.install(body)

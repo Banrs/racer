@@ -4,8 +4,8 @@ Standalone final-design model for Racer. [Game GLB](model/rb17-r57.glb) · [Edit
 
 | Model data | Value |
 | --- | --- |
-| Assembled triangles | 804,122 |
-| Triangles in mesh definitions | 742,602 |
+| Assembled triangles | 810,436 |
+| Triangles in mesh definitions | 748,916 |
 | Mesh instances | 199 |
 | Maximum subdivision | Catmull–Clark level 2 |
 | Requested assembled range and ceiling | 750,000–900,000 and 1,000,000 |
@@ -16,6 +16,8 @@ Standalone final-design model for Racer. [Game GLB](model/rb17-r57.glb) · [Edit
 
 The front and rear wheel shoulders have continuous transverse sections tangent to their circular rolled openings. Each long crown slot is trimmed into its shoulder at the position derived from the overhead and side photographs. The forward sidepod shoulder shares vertices with the front fender. At the rear wheel the sidepod deck turns into the underwash wall on a common rounded section. A cubic section spans the carbon engine cover and its painted shoulder. The small openings are subtractive trims applied after subdivision. Their formed edges terminate inside the laminates. The parent control cages and the cutting profiles are editable. Each wheel crown has a long relief and five small openings beside the suspension bay. The roof scoop has a forward inlet and four openings on either side of its centre ridge. Two hooked through-openings flank the exhaust on the carbon deck. Each retains a tongue of the parent laminate. The studio side exposure shows six swept sidepod louvres per side and a separate upper slot. Four sidepod louvres are fully visible in the overhead exposure. [Front and rear openings, overhead original](https://www.topgear.com/sites/default/files/2025/12/005_0.jpg) · [Side original](https://www.topgear.com/sites/default/files/2025/12/004_0.jpg) · [Rear oblique original](https://www.topgear.com/sites/default/files/2025/12/008_0.jpg)
 
+The sidepod upper lip rises 26 mm along its straight 390 mm longitudinal span. The plan widens towards the rear wheel. A rounded section turns the painted lip into the recessed wall. The lower lip descends independently. The inboard engine-cover joint and the transverse rear panel joint are straight cuts in plan through the finished parent surface. Both cooling ducts have clearance beneath the painted shoulder. [Front three-quarter original](https://www.topgear.com/sites/default/files/2025/12/003_0.jpg) · [Sidepod ledge geometry](sidepod-seats.json) · [Rear panel geometry](rear-press.json)
+
 The model wheelbase is 3,185 mm. The parked blue car photograph yields 3,032–3,314 mm with nominal tyre diameters of 710 mm front and 730 mm rear. The wheel-opening radii in the model are 380 mm front and 390 mm rear. The local section radii, laminate thicknesses and concealed duct depths are photographic reconstructions. [Scale measurements](photo-scale.json) · [Clamshell sections](clamshell-die.json) · [Upper openings](upper-openings.json)
 
 ## Photographs
@@ -24,7 +26,7 @@ The index covers 60 publisher images. The manifest contains source pages, direct
 
 ## Build interface
 
-The GLB contains the runtime geometry, materials and 13 images. Its use in a game requires a glTF 2.0 loader. The authoring environment is CPython 3.13 with bpy 5.3.0. The generator contains 3,956 physical lines across 17 Python modules, including comments and blank lines. Two separate scripts handle photographs. The procedural build takes its input from the local source files and the [editable cage library](package). [Dependency versions](requirements.txt)
+The GLB contains the runtime geometry, materials and 13 images. Its use in a game requires a glTF 2.0 loader. The authoring environment is CPython 3.13 with bpy 5.3.0. The generator contains 4,044 physical lines across 17 Python modules, including comments and blank lines. Two separate scripts handle photographs. The procedural build takes its input from the local source files and the [editable cage library](package). [Dependency versions](requirements.txt)
 
 | Entry point | Output |
 | --- | --- |

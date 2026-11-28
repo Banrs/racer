@@ -10,6 +10,22 @@ from clamshell_die import Clamshell
 import sidepod_press as press
 
 
+def partition_jamb(row, y, spacing):
+    """Place the slot courses on the same smooth jamb section as the rear arch."""
+    top = row[: np.argmax(row[:21, 1]) + 1]
+    length = np.r_[0, np.cumsum(np.linalg.norm(np.diff(row[:21], axis=0), axis=1))]
+    upper, lower = np.interp([y, y + spacing], top[:, 1], length[: len(top)])
+    inner = upper * np.array([0.0, 0.35, 0.64, 0.87, 0.974, 1.0])
+    outer = np.linspace(lower, length[20], 15)
+    row[:21] = np.column_stack(
+        [
+            np.interp(np.r_[inner, outer], length, coordinates)
+            for coordinates in row[:21].T
+        ]
+    )
+    return row
+
+
 def form(bm, hand):
     moulded = bm.verts.layers.int["Rear formed section"]
     chart = Panel(bm, hand, 98, 111, 20, 43)
@@ -30,11 +46,10 @@ def form(bm, hand):
     angle = np.degrees(np.unwrap(np.radians(angle)))
     angle -= 360 * round((angle[0] - 190) / 360)
     azimuth = PchipInterpolator(x[1:-1], angle)
-    observation = np.array(
-        json.loads(Path(__file__).with_name("rear-press.json").read_text())[
-            "stationsXZandBreadth"
-        ]
-    )
+    drawings = json.loads(Path(__file__).with_name("rear-press.json").read_text())
+    observation = np.array(drawings["stationsXZandBreadth"])
+    plan = np.array(drawings["planShoulderEdgeMetres"])
+    slot_y = PchipInterpolator(*plan.T)
     t0, t1 = observation[[0, -1], 0]
     shots = CubicSpline(
         observation[:, 0], observation[:, 1:], axis=0, bc_type="natural"
@@ -43,19 +58,26 @@ def form(bm, hand):
     datum_y = 0.775
     # Longitudinal crown elevation is a single cubic rail independent of the
     # S-shaped slot in plan. The silver side exposure fixes the open lip height.
-    samples = np.linspace(t0, t1, 25)
+    samples = np.linspace(t0, t1, 39)
     levels = []
     for q in samples:
-        rim = blend(q)[20]
-        rim[[0, 2]] = axle.circular(azimuth(q))
-        y, _, low_z = shots(q)
-        side = WheelShoulder.lateral(datum_y, rim[1] + axle.roll, die.rear_breadth(q))
-        angle_at_cut = WheelShoulder.angle(y, *side)
-        depth = max(0.015, low_z - rim[2])
-        power = 1 + 3 * ease((depth - 0.055) / 0.20)
-        fraction = 1 - (1 - np.cos(angle_at_cut)) ** power
-        levels.append(rim[2] + depth / fraction)
-    knots = np.r_[[t0] * 4, [1.56, 1.76], [t1] * 4]
+        y = float(slot_y(q))
+        _, _, low_z = shots(q)
+        level = low_z + die.height(q, datum_y) - die.height(q, y)
+        on_arch = ease((q - 1.23) / 0.15)
+        if on_arch:
+            rim = blend(q)[20]
+            rim[[0, 2]] = axle.circular(azimuth(q))
+            side = WheelShoulder.lateral(
+                datum_y, rim[1] + axle.roll, die.rear_breadth(q)
+            )
+            angle_at_cut = WheelShoulder.angle(y, *side)
+            depth = max(0.015, low_z - rim[2])
+            power = 1 + 3 * ease((depth - 0.055) / 0.20)
+            fraction = 1 - (1 - np.cos(angle_at_cut)) ** power
+            level += on_arch * (rim[2] + depth / fraction - level)
+        levels.append(level)
+    knots = np.r_[[t0] * 4, [1.30, 1.58, 1.81], [t1] * 4]
     height_rail = make_lsq_spline(samples, levels, knots, k=3)
 
     # The shell and its return share this press. Only the slot separates the
@@ -74,24 +96,15 @@ def form(bm, hand):
         on_wheel = retained * ease((t - 1.105) / 0.205)
         rim[[0, 2]] += on_wheel * (circular - rim[[0, 2]])
         r0 = np.clip(t, t0, t1)
-        y_read, z_top, z_low = shots(r0)
-        land = a[0, 1] + 0.69 * (rim[1] - a[0, 1])
+        _, z_top, z_low = shots(r0)
         photo_weight = ease((t - t0 + 0.11) / 0.11) * ease((t1 + 0.11 - t) / 0.11)
-        top = (1.0 - photo_weight) * die.height(t, land) + photo_weight * (
-            z_top + (t - r0) * shots(r0, 1)[1]
-        )
-        ycut = land + photo_weight * (y_read - land)
-        ycut = np.clip(ycut, a[0, 1] + 0.024, rim[1] - 0.023)
-        gap = (
-            ease((t - 1.19) / 0.15)
-            * ease((2.09 - t) / 0.10)
-            * max(0.003, z_top - z_low - 0.0024)
-        )
         start = a[0].copy()
-        joint = np.array([t, ycut, top])
-        opened = ease((t - 1.15) / 0.14) * ease((2.12 - t) / 0.09)
-        spacing = (1 - opened) * 0.022 + opened * 0.002
-        low = joint + [0, spacing, -gap - opened * 0.0016]
+        ycut = np.clip(
+            slot_y(np.clip(t, *plan[[0, -1], 0])),
+            start[1] + 0.010,
+            die.rear_breadth(t) - 0.003,
+        )
+        spacing = 0.0018
         stock_height = die.height(t, datum_y)
         elevation = stock_height + photo_weight * (
             height_rail(r0) + (t - r0) * height_rail(r0, 1) - stock_height
@@ -104,16 +117,16 @@ def form(bm, hand):
             axle.roll,
             power,
         )
-        lower_cut = stock.trimmed_at(low[1])
+        lower_cut = stock.trimmed_at(ycut + spacing)
         a[6] = stock.point(lower_cut)
         # The upper skin carries a broad offset for the free laminate. Moving
         # the slit changes only its trim lines, never the adjacent shoulder.
-        lid = max(0.0024, z_top - z_low)
+        lid = 0.0024 + photo_weight * max(0, z_top - z_low - 0.0024)
         inner = min(start[1], datum_y - 0.045)
         base_z = die.height(t, inner)
         slope = (die.height(t, inner + 0.001) - die.height(t, inner - 0.001)) / 0.002
         for j, f in ((1, 0.35), (2, 0.64), (3, 0.87), (4, 0.974), (5, 1.0)):
-            y = start[1] + f * (joint[1] - start[1])
+            y = start[1] + f * (ycut - start[1])
             if y >= datum_y:
                 point = stock.point(stock.trimmed_at(y))
             else:
@@ -143,6 +156,12 @@ def form(bm, hand):
             if t < press.AFT:
                 web = press._web(t, press._blade_row((t, None, "land"))[0])
                 press.mounting_return(jamb, 20, t, web)
+            jamb = partition_jamb(jamb, ycut, spacing)
+            # Use the same longitudinal crown rail all the way to the
+            # sidepod. The interior mount and the wheel return keep their seats.
+            breadth = ease((jamb[:, 1] - start[1]) / max(0.03, ycut - start[1]))
+            depth = ease((jamb[:, 2] - rim[2]) / max(0.025, jamb[5, 2] - rim[2]))
+            jamb[:, 2] += (elevation - stock_height) * breadth * depth
             a += before_slot * (jamb - a)
         rows.append((base + retained * (a - base)) * [1, hand, 1])
     n, m = len(rows), len(chart.v)
@@ -158,10 +177,10 @@ def form(bm, hand):
                 vertex = chart.vertex(row[j])
                 vertex[course] = int(chart.v[j]) + 1
                 vertex[station] = dense[i]
-                vertex[moulded] = int(j >= 5)
+                vertex[moulded] = 1
             cells[i, j] = vertex
     chart.connect([r[0] for r in chart.grid], [cells[i, 1] for i in range(n)])
-    core = np.flatnonzero((dense >= 1.31) & (dense <= 2.09))
+    core = np.flatnonzero((dense >= 1.035) & (dense <= plan[-1, 0]))
     first, last = core[0], core[-1]
     for i in range(n - 1):
         for j in range(1, m - 1):

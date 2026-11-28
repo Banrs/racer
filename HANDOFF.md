@@ -4,8 +4,8 @@ The standalone final-design Red Bull RB17 is on the `model/rb17-solo-r57` branch
 
 | R57 asset fact | Value |
 | --- | --- |
-| Installed triangles | 804,122 |
-| Triangles in mesh definitions | 742,602 |
+| Installed triangles | 810,436 |
+| Triangles in mesh definitions | 748,916 |
 | Installed mesh instances | 199 |
 | Maximum Catmull–Clark level | 2 |
 | Model wheelbase | 3.185 m, photo-derived |

@@ -4,10 +4,10 @@
     900000
   ],
   "ceiling": 1000000,
-  "assembledTriangles": 804122,
+  "assembledTriangles": 810436,
   "instances": 199,
   "trianglesByInstalledPart": {
-    "Primary coachwork": 219387,
+    "Primary coachwork": 225701,
     "Engine spine and fin envelope": 39105,
     "Right rear wheelhouse liner": 16416,
     "Left rear wheelhouse liner": 16416,
@@ -207,6 +207,6 @@
     "Wiper \u2022 tapered carbon arm": 312,
     "Wiper \u2022 tension link": 68
   },
-  "GLBAssembledTriangles": 804122,
-  "GLBTrianglesInDefinitions": 742602
+  "GLBAssembledTriangles": 810436,
+  "GLBTrianglesInDefinitions": 748916
 }

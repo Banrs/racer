@@ -1,8 +1,10 @@
 """Trim the clamshell to the sidepod assembly seat and form the rear wheelhouse jamb."""
 
 import bmesh
+import bpy
 import numpy as np
 from mathutils import Vector
+from mathutils.bvhtree import BVHTree
 from panel_work import edit
 from wheel_forms import ease
 from clamshell_die import Clamshell
@@ -183,7 +185,6 @@ def join_shoulders(body):
             face = bm.faces.new((flange[i], flange[i + 1], pan[i + 1], pan[i]))
             face.material_index = 1
             face.smooth = True
-        press.inner_duct(body.users_collection[0], mesh.materials[1], hand)
     for edge in list(bm.edges):
         if not edge.link_faces:
             bm.edges.remove(edge)
@@ -198,3 +199,10 @@ def join_shoulders(body):
 
 def form_seats(body):
     edit(body, mount)
+
+
+def install_ducts(body):
+    bpy.context.view_layer.update()
+    skin = BVHTree.FromObject(body, bpy.context.evaluated_depsgraph_get())
+    for hand in (-1, 1):
+        press.inner_duct(body.users_collection[0], body.data.materials[1], hand, skin)

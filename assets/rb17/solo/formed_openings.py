@@ -6,7 +6,6 @@ from pathlib import Path
 import bmesh
 import bpy
 import numpy as np
-from mathutils import Vector
 from mathutils.bvhtree import BVHTree
 from scipy.interpolate import CubicSpline
 
@@ -49,7 +48,7 @@ def outline(spec, scoop, hand):
     return (path + cross * width) * [1, hand]
 
 
-def add_die(vertices, faces, slots, xy, surface, double_skin, end_slot):
+def add_die(vertices, faces, slots, xy, surface, double_skin, end_slot, heights=None):
     centre = np.mean(xy, axis=0)
     chord = np.roll(xy, -1, axis=0) - np.roll(xy, 1, axis=0)
     out = np.column_stack((chord[:, 1], -chord[:, 0]))
@@ -58,22 +57,27 @@ def add_die(vertices, faces, slots, xy, surface, double_skin, end_slot):
         out *= -1
     z = []
     bottom = []
-    for x, y in xy:
-        p = surface.ray_cast(Vector((x, y, 2)), Vector((0, 0, -1)))[0]
-        z.append(p.z)
+    for i, (x, y) in enumerate(xy):
+        height = (
+            heights[i]
+            if heights is not None
+            else surface.ray_cast((x, y, 2), (0, 0, -1))[0].z
+        )
+        z.append(height)
         inner = (
-            surface.ray_cast(Vector((x, y, p.z - 0.0015)), Vector((0, 0, -1)))[0]
+            surface.ray_cast((x, y, height - 0.0015), (0, 0, -1))[0]
             if double_skin
             else None
         )
-        bottom.append(inner.z - 0.005 if inner is not None else p.z - 0.005)
+        bottom.append(inner.z - 0.005 if inner is not None else height - 0.005)
     z = np.asarray(z)
     # The 0.8 mm tool nose forms the return. On a closed panel the
     # cutting channel continues past the inside face of the laminate.
+    radius = 0.00025 if heights is not None else 0.0008
     rings = [
-        (z + 0.012, 0.0008),
-        (z - 0.00006, 0.00075),
-        (z - 0.00032, 0.00030),
+        (z + 0.012, radius),
+        (z - 0.00006, 0.94 * radius),
+        (z - 0.00032, 0.375 * radius),
         (z - 0.00085, 0.0),
         (np.asarray(bottom), 0.0),
     ]
@@ -92,6 +96,24 @@ def add_die(vertices, faces, slots, xy, surface, double_skin, end_slot):
     end = first + (len(rings) - 1) * n
     faces.append(tuple(range(end, end + n)))
     slots.append(end_slot)
+
+
+def panel_joint(drawing, hand, surface):
+    """Cut a narrow joint from one free edge of the clamshell to the next."""
+    start, end = np.asarray(drawing) * [1, hand]
+    chord = end - start
+    length = np.linalg.norm(chord)
+    s = np.linspace(0, 1, 1 + int(np.ceil(length / 0.012)))
+    xy = start + s[:, None] * chord
+    cross = (0.00055 / length) * np.array([-chord[1], chord[0]])
+    # The tool projects just beyond each physical panel edge. Continue the
+    # surface height across those last millimetres of open air.
+    hits = [surface.ray_cast((*p, 1.50), (0, 0, -1)) for p in xy]
+    present = np.array(
+        [p is not None and p.z > 0.48 and n.z > 0.12 for p, n, _, _ in hits]
+    )
+    z = np.interp(s, s[present], [hit[0].z for hit, keep in zip(hits, present) if keep])
+    return np.vstack((xy + cross, (xy - cross)[::-1])), np.r_[z, z[::-1]]
 
 
 def open_ends(end_material):
@@ -117,6 +139,11 @@ def open_ends(end_material):
 
 def install(body, scoop, deck):
     data = json.loads(Path(__file__).with_name("upper-openings.json").read_text())
+    rear = json.loads(Path(__file__).with_name("rear-press.json").read_text())
+    cover_joint = np.asarray(rear["engineCoverJointEndsXYm"])
+    lead = cover_joint[1] - cover_joint[0]
+    cover_joint[0] -= 0.025 * lead / np.linalg.norm(lead)
+    bay_joint = rear["rearPanelJointXYm"]
     tools = bpy.data.collections.new("Upper panel trimming dies")
     tools.use_fake_user = True
     end = bpy.data.materials.new("Trim tool end")
@@ -141,6 +168,10 @@ def install(body, scoop, deck):
                     obj != body,
                     2,
                 )
+            if obj == body:
+                for drawing in (cover_joint, bay_joint):
+                    xy, z = panel_joint(drawing, hand, stock)
+                    add_die(vertices, faces, slots, xy, stock, False, 2, heights=z)
         mesh = bpy.data.meshes.new(obj.name + " trim profiles")
         mesh.from_pydata(vertices, [], faces)
         mesh.materials.append(obj.data.materials[0])

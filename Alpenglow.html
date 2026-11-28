@@ -7117,7 +7117,7 @@ function makeCarParams(...settings) {
       refLoad: 3200,
       peakSlipRatio: 0.085,
       peakSlipAngle: 0.115,             // standard slick builds force over a wider slip-angle range
-      shapeC: 1.27,                     // more progressive breakaway than the confidential slick
+      shapeC: 1.27,                     // more progressive breakaway than the quali slick
       relaxLong: 0.16, relaxLat: 0.36,  // relaxation lengths (m)
       stillDampLong: 18000, stillDampLat: 11000, // standstill bristle damping (N s/m at ref load)
       stillSpeed: 4.0,                  // damping fades out by this contact speed (m/s)
@@ -23447,7 +23447,12 @@ const UI_CSS = /* css */`
 .ag-row .go{color:var(--ink-dim);font-size:1.15em;line-height:1;transition:transform .14s ease-out}
 .ag-row.focus .go{color:var(--glow-hot);transform:translateX(.25em)}
 .ag-row .val{display:flex;align-items:center;gap:calc(var(--u)*.2);font-weight:600;font-stretch:88%;letter-spacing:.04em;white-space:nowrap}
-.ag-row .val em{min-width:calc(var(--u)*4.6);text-align:center}
+.ag-row .val em{flex:1;min-width:calc(var(--u)*4.6);text-align:center}
+.ag-row .step{display:flex;align-items:center;justify-content:space-between;min-width:max(190px,calc(var(--u)*12));border:1px solid rgba(243,239,232,.16);border-radius:3px;background:rgba(7,10,18,.3)}
+.ag-row.focus .step{border-color:rgba(255,195,154,.5)}
+.ag-row .val.ro{color:var(--ink-dim);font-weight:500}
+.ag-row.sub .lab{display:flex;flex-direction:column;gap:.2em;padding:.5em 0}
+.ag-row .sum{font-size:.8em;font-weight:500;letter-spacing:.03em;color:var(--ink-dim);overflow:hidden;text-overflow:ellipsis}
 .ag-row .arr{padding:.5em .55em;color:var(--ink-dim);opacity:.5;line-height:1}
 .ag-row.focus .arr{opacity:1;color:var(--glow-hot)}
 .ag-row .arr.off{opacity:.15}
@@ -23473,9 +23478,6 @@ const UI_CSS = /* css */`
 .tl-tag{margin:calc(var(--u)*.95) 0 0;font-size:var(--fs-s);font-weight:500;letter-spacing:.15em;line-height:1.65;text-transform:uppercase;color:var(--ink-dim);text-shadow:0 1px 2px rgba(0,0,0,.5)}
 .tl-tag b{color:var(--ink);font-weight:650}
 .tl-tag span{color:var(--glow-hot)}
-.tl-legend{position:absolute;right:var(--pr);bottom:var(--pb);width:calc(var(--u)*25);padding:calc(var(--u)*1.1) calc(var(--u)*1.3) calc(var(--u)*1.2);
-  background:linear-gradient(180deg,rgba(var(--n),.84),rgba(var(--n),.74));border-top:1px solid var(--glow);display:none}
-@media (min-width:1000px) and (min-height:560px){.tl-legend{display:block}.ag-title .only-narrow{display:none}}
 .ps-head{font-stretch:125%;font-weight:800;font-size:calc(var(--u)*2.1);letter-spacing:.3em;text-transform:uppercase;line-height:1}
 .ps-sub{margin-top:calc(var(--u)*.6)}
 
@@ -24089,11 +24091,11 @@ const MENU_CARS = CAR_GROUPS.flatMap(([, cars]) => cars);
 const SETTINGS_SCHEMA = {
   circuit: { label: 'Circuit', def: DEFAULT_CIRCUIT, options: CIRCUITS.map((c) => [c.id, c.shortName]), hint: '' },
   car: { label: 'Car', def: MENU_CARS[0].id, options: MENU_CARS.map((c) => [c.id, c.name]), hint: 'Choose a Formula 1 car, Le Mans car or the Alpenglow Prototype.' },
-  field: { label: 'Field', def: 'same', options: [['same', 'Same class as my car'], ['mixed', 'Mixed (F1 + Le Mans)']], hint: 'Mixed fields put Formula 1 cars at the front when both classes are available.' },
-  skipFormationLap: { label: 'Skip formation lap', def: true, options: ONOFF, hint: 'Begin on the grid for standing starts. Turn off to follow the field around a full formation lap.' },
-  setup: { label: 'Car setup', def: 'circuit', options: [['circuit', 'Circuit default'], ['standard', 'Standard slick'], ['qualifying', 'Confidential slick (qualifying)']], hint: 'Applies to Le Mans cars and the prototype. Spa defaults to the confidential slick.' },
+  field: { label: 'Rivals', def: 'same', options: [['same', 'My class'], ['mixed', 'Mixed (F1 + Le Mans)']], hint: 'My class: rivals in the same kind of car as yours. Mixed: Formula 1 and Le Mans cars together, F1 at the front.' },
+  skipFormationLap: { label: 'Start', def: true, options: [[true, 'Standing start'], [false, 'Formation lap']], hint: 'Standing start: the race begins on the grid. Formation lap: follow the field around a lap first.' },
+  setup: { label: 'Tyres', def: 'circuit', options: [['circuit', 'Circuit default'], ['standard', 'Race slick'], ['qualifying', 'Quali slick']], hint: 'Le Mans cars and the prototype. Quali slick: more grip, a sharper limit. Spa defaults to the quali slick.' },
   gridSize: { label: 'Grid size', def: 20, options: [[0, 'Drivers only'], [4, '4 cars'], [8, '8 cars'], [12, '12 cars'], [16, '16 cars'], [20, '20 cars']], hint: 'Drivers only: no AI rivals (alone on track in single player). Otherwise AI rivals fill the grid up to this many cars.' },
-  difficulty: { label: 'Difficulty', def: 0.62, options: [[0.45, 'Rookie'], [0.62, 'Pro'], [0.78, 'Ace'], [0.92, 'Legend']], hint: 'How hard the AI rivals push.' },
+  difficulty: { label: 'AI difficulty', def: 0.62, options: [[0.45, 'Rookie'], [0.62, 'Pro'], [0.78, 'Ace'], [0.92, 'Legend']], hint: 'How hard the AI rivals push.' },
   weather: { label: 'Weather', def: 'clear', options: [['clear', 'Clear'], ['drying', 'Drying'], ['rain', 'Rain']], hint: 'Drying: a dry line on a damp track. Rain: standing water, spray and about a fifth less grip for everyone.' },
   timeOfDay: { label: 'Time of day', def: 'afternoon', options: [['afternoon', 'Afternoon'], ['golden', 'Golden hour'], ['dusk', 'Dusk']], hint: 'Afternoon: a high sun and crisp shadows. Golden hour: a low, warm sun through the trees. Dusk: from golden hour into sunset and the blue hour, under the floodlights.' },
   grid: { label: 'Grid position', def: 16, options: [[20, 'P20'], [16, 'P16'], [12, 'P12'], [8, 'P8'], [4, 'P4'], [1, 'Pole']], hint: 'Choose your starting position (on a smaller grid, at most last). Mixed fields keep your car within its class on the grid.' },
@@ -24360,16 +24362,23 @@ function createMenu(host, hintEl, api) {
       const node = el('div', 'ag-row' + (it.primary ? ' primary' : '') + (it.back ? ' back' : '') + (it.cls ? ' ' + it.cls : ''));
       node.setAttribute('role', 'menuitem'); node.tabIndex = -1;
       const row = { node, item: it };
-      node.append(el('span', 'lab', it.back ? '‹ Back' : it.key ? SETTINGS_SCHEMA[it.key].label : it.label));
+      // Three kinds of row, each with its own look on the right:
+      //   a setting: its value in a boxed ‹ value › stepper, changed in place
+      //   a further page: a › alone, with a summary of what is inside under the label
+      //   an action: nothing (the page's main action: →); a setting shown but not changeable here: its value, dimmed
+      const lab = el('span', 'lab', it.back ? '‹ Back' : it.key ? SETTINGS_SCHEMA[it.key].label : it.label);
+      node.append(lab);
       if (it.key) {
-        const val = el('span', 'val');
+        const val = el('span', 'val'), box = el('span', 'step');
         row.prev = el('span', 'arr', '‹'); row.next = el('span', 'arr', '›'); row.valEl = el('em');
         if (SETTINGS_SCHEMA[it.key].range) { const sl = el('span', 'sl'); row.fill = el('i'); sl.append(row.fill); val.append(sl); }
-        val.append(row.prev, row.valEl, row.next);
+        box.append(row.prev, row.valEl, row.next);
+        val.append(box);
         node.append(val);
         refresh(row);
-      } else if (it.detail) node.append(el('span', 'val', it.detail()));
-      else if (!it.back) node.append(el('span', 'go', it.primary ? '→' : '›'));
+      } else if (it.detail && it.page) { node.classList.add('sub'); lab.append(el('small', 'sum', it.detail())); }
+      else if (it.detail) node.append(el('span', 'val ro', it.detail()));
+      if (it.primary || it.page) node.append(el('span', 'go', it.primary ? '→' : '›'));
       const i = m.rows.length;
       node.addEventListener('pointerenter', (e) => { if (e.pointerType !== 'touch') m.focus(i, true); });
       node.addEventListener('click', (e) => {
@@ -24491,8 +24500,7 @@ function createUI(root, handlers) {
     <section class="ag-sec ag-error" role="alert"><div class="er-in">${markHtml(true)}<h1 data-r="errT"></h1><p data-r="errD"></p></div></section>
     <section class="ag-sec ag-title"><div class="ag-col"><div class="ag-brand">${markHtml(false)}<p class="tl-tag" data-r="tag"></p></div>
     <div class="tl-side"><div class="ag-menu" data-r="titleMenu"></div><p class="ag-hint" data-r="titleHint"></p>
-    <p class="ag-hint tl-cred" data-r="credits"></p></div></div>
-    <aside class="tl-legend" data-r="legend"></aside></section>
+    <p class="ag-hint tl-cred" data-r="credits"></p></div></div></section>
     <section class="ag-sec ag-intro"><div class="in-card"><div class="ag-cap in-kick" data-r="inKick"></div><h1 data-r="inName"></h1>
     <div class="in-facts" data-r="inFacts"></div><div class="in-cond">${DIAL_SVG}<span data-r="inCond"></span></div>
     <div class="in-skip ag-cap" data-r="inSkip" role="button" tabindex="0"><kbd>Enter</kbd><span>Skip</span></div></div><div class="in-map" data-r="inMap"></div></section>
@@ -24516,7 +24524,6 @@ function createUI(root, handlers) {
   const introSun = secs.intro.querySelector('.sun');
   const startLampEls = Array.from(R.startLights.children);
   placeSun(introSun, introSunT(settings.timeOfDay));
-  R.legend.append(buildLegend());
 
   // tower rows
   const tower = [];
@@ -24590,6 +24597,7 @@ function createUI(root, handlers) {
       setSetting(k, v);
       const m = activeMenu();
       if (AID_KEYS.includes(k) && m && m.pages && m.page === 'aids') m.show(m.page, m.index);
+      if (k === 'car' && m && m.pages && (m.page === 'single' || m.page === 'online')) m.show(m.page, m.index);
     },
   };
 
@@ -24610,11 +24618,23 @@ function createUI(root, handlers) {
     if (!list.children.length) list.append(el('p', '', 'Alpenglow Prototype'));
     return list;
   };
+  const pct = (k) => Math.round(settings[k] * 100) + '%';
   const subPages = {
+    settings: { title: 'Settings', items: [
+      { label: 'Driving aids', page: 'aids', detail: () => optionText('aids') + ' aids · ' + optionText('autoGears') + ' gears', hint: 'ABS, traction and stability control, steering help, gearbox and energy deploy.' },
+      { label: 'Camera & HUD', page: 'view', detail: () => optionText('camera') + ' camera · ' + optionText('units'), hint: 'Camera view, halo, track map and speed units.' },
+      { label: 'Graphics', page: 'graphics', detail: () => optionText('quality') + ' quality · ' + optionText('renderScale') + ' resolution', hint: 'Quality, resolution scale, motion blur and HDR.' },
+      { label: 'Sound', page: 'sound', detail: () => 'Master ' + pct('volMaster'), hint: 'Master, engine and effects volume.' },
+      { label: 'Controls', page: 'controls', hint: 'Keyboard and gamepad layout.' },
+      { label: 'Credits', page: 'credits', hint: 'Car model authors and licences.' },
+      back,
+    ] },
     aids: { title: 'Driving aids', items: [{ key: 'aids' }, { key: 'abs' }, { key: 'tc' }, { key: 'sc' }, { key: 'steerHelp' }, { key: 'autoGears' }, { key: 'autoBoost' }, back] },
-    settings: { title: 'Settings', items: [{ key: 'camera' }, { key: 'haloInCockpit' }, { key: 'quality' }, { key: 'renderScale' }, { key: 'motionBlur' }, { key: 'hdr' }, { key: 'units' },
-      { key: 'hudMap' }, { key: 'volMaster' }, { key: 'volEngine' }, { key: 'volEffects' }, back] },
+    view: { title: 'Camera & HUD', items: [{ key: 'camera' }, { key: 'haloInCockpit' }, { key: 'hudMap' }, { key: 'units' }, back] },
+    graphics: { title: 'Graphics', items: [{ key: 'quality' }, { key: 'renderScale' }, { key: 'motionBlur' }, { key: 'hdr' }, back] },
+    sound: { title: 'Sound', items: [{ key: 'volMaster' }, { key: 'volEngine' }, { key: 'volEffects' }, back] },
     controls: { title: 'Controls', items: [{ node: buildLegend }, back] },
+    credits: { title: 'Credits', items: [{ node: credits }, back] },
   };
   // the cars in a single-player race: you, and AI rivals up to the grid size
   const soloCars = () => Math.max(1, settings.gridSize);
@@ -24630,7 +24650,6 @@ function createUI(root, handlers) {
   const NAVHINT = '↑↓ select · ←→ change · Enter confirm';
   // ---- Multiplayer: the connection, then the lobby (the server's players and the host's settings)
   const NAME_KEY = 'alpenglow.name', SERVER_KEY = 'alpenglow.server';
-  const LOBBY_KEYS = ['circuit', 'gridSize', 'weather', 'timeOfDay', 'field', 'setup', 'skipFormationLap', 'difficulty', 'grid', 'contact'];
   const stored = (k) => { try { return localStorage.getItem(k) || ''; } catch { return ''; } };
   const store = (k, v) => { try { localStorage.setItem(k, v); } catch { /* storage unavailable */ } };
   let lobbyView = { connected: false, status: '' };
@@ -24642,6 +24661,19 @@ function createUI(root, handlers) {
     return row;
   };
   const optionText = (k) => (SETTINGS_SCHEMA[k].options.find((o) => o[0] === settings[k]) || [0, String(settings[k])])[1];
+  const carOf = () => MENU_CARS.find((c) => c.id === settings.car);
+  const classText = () => { const c = carOf(); return !c ? '' : c.class === 'f1' ? 'Formula 1' : c.id === PROTOTYPE.id ? 'Prototype' : 'Le Mans Hypercar'; };
+  // a room setting: in a lobby only the host changes it, everyone else sees it
+  const canSet = () => !lobbyView.connected || (lobbyView.isHost && lobbyView.lobby?.state === 'lobby');
+  const roomRow = (k, extra) => (canSet() ? Object.assign({ key: k }, extra) : { label: SETTINGS_SCHEMA[k].label, detail: () => optionText(k), hint: 'The host chooses.' });
+  const gridText = () => (settings.gridSize === 0 ? 'Drivers only' : settings.gridSize + ' cars') + ' · ' + optionText('grid');
+  const raceRows = () => [
+    roomRow('circuit', { hint: () => circuitOf(settings.circuit).blurb || '' }),
+    { key: 'car', hint: () => classText() + '. ' + SETTINGS_SCHEMA.car.hint },
+    ...(carOf()?.class === 'f1' ? [] : [roomRow('setup')]),
+    { label: 'Conditions', page: 'conditions', detail: () => optionText('timeOfDay') + ' · ' + optionText('weather'), hint: 'Weather and time of day.' },
+    { label: 'Grid', page: 'grid', detail: gridText, hint: 'Grid size, your starting place, the rivals and the start.' },
+  ];
   function lobbyNode() {
     const v = lobbyView, l = v.lobby, box = el('div', 'ag-lobby');
     if (v.connected && l?.server) box.append(el('p', 'st', 'Hosted by ' + l.server + (l.host ? '' : ' · anyone here can set up and start the race')));
@@ -24667,15 +24699,14 @@ function createUI(root, handlers) {
       const host = v.isHost && v.lobby?.state === 'lobby';
       return [{ node: lobbyNode },
         ...(host ? [{ label: 'Start race', primary: true, run: () => call('onLobbyStart'), hint: 'Everyone in the lobby races; rivals fill the rest of the grid.' }] : []),
-        { label: 'Car', page: 'cars', detail: () => MENU_CARS.find((c) => c.id === settings.car)?.name, hint: SETTINGS_SCHEMA.car.hint },
-        ...LOBBY_KEYS.map((k) => (host ? { key: k } : { label: SETTINGS_SCHEMA[k].label, detail: () => optionText(k), hint: 'The host chooses.' })),
+        ...raceRows(),
         { label: 'Leave', run: () => call('onLeave'), hint: 'Disconnect from the race server.' }];
     },
   };
   ui.showLobby = (view) => {
     lobbyView = view;
     if (ui.screen !== 'title') return;
-    if (titleMenu.page === 'online') titleMenu.show('online', Math.min(titleMenu.index, titleMenu.rows.length));
+    if (['online', 'conditions', 'grid'].includes(titleMenu.page)) titleMenu.show(titleMenu.page, Math.min(titleMenu.index, titleMenu.rows.length));
     else if (view.open) { titleMenu.open(titlePages, 'main'); titleMenu.enter('online'); }
   };
   const rivalsText = () => { const r = soloCars() - 1; return r === 0 ? 'Alone on track.' : r === 1 ? 'One rival.' : `${r} rivals.`; };
@@ -24684,34 +24715,19 @@ function createUI(root, handlers) {
     main: { items: [
       { label: 'Singleplayer', primary: true, page: 'single', hint: () => circuitOf(settings.circuit).name + ': ' + lapsText(circuitOf(settings.circuit).laps).toLowerCase() + '. ' + rivalsText() + ' ' + NAVHINT },
       ...(SINGLE_PLAYER ? [] : [{ label: 'Multiplayer', page: 'online', hint: 'Race friends on your network or your own server.' }]),
-      { label: 'Settings', page: 'settings', hint: 'Driving aids, camera, graphics, sound, controls and credits.' },
+      { label: 'Settings', page: 'settings', hint: 'Driving aids, camera & HUD, graphics, sound, controls and credits.' },
     ] },
-    single: { title: 'Singleplayer', items: [
+    single: { title: 'Singleplayer', get items() { return [
       { label: 'Start race', primary: true, run: start, hint: () => lapsText(circuitOf(settings.circuit).laps) + (settings.timeOfDay === 'dusk' ? ' into the dusk' : settings.timeOfDay === 'golden' ? ' at golden hour' : ' in the afternoon') + '. ' + rivalsText() + ' ' + NAVHINT },
-      { key: 'circuit', hint: () => circuitOf(settings.circuit).blurb || '' },
-      { label: 'Car', page: 'cars', detail: () => MENU_CARS.find((c) => c.id === settings.car)?.name, hint: SETTINGS_SCHEMA.car.hint },
-      { key: 'gridSize' }, { key: 'field' }, { key: 'skipFormationLap' }, { key: 'setup' }, { key: 'difficulty' }, { key: 'grid' }, { key: 'weather' }, { key: 'timeOfDay' },
+      ...raceRows(),
       back,
-    ] },
-    cars: { title: 'Car', items: [...CAR_GROUPS.flatMap(([name, cars]) => cars.length ? [
-      { node: () => el('div', 'ag-car-group ag-cap', name) },
-      ...cars.map((car) => ({ label: car.name, detail: () => car.id === settings.car ? 'Selected' : '', run: () => {
-        setSetting('car', car.id);
-        titleMenu.back();
-      } })),
-    ] : []), back] },
-    credits: { title: 'Credits', items: [{ node: credits }, back] },
+    ]; } },
+    conditions: { title: 'Conditions', get items() { return [roomRow('weather'), roomRow('timeOfDay'), back]; } },
+    grid: { title: 'Grid', get items() {
+      return [roomRow('gridSize'), roomRow('grid'), roomRow('difficulty'), roomRow('field'), roomRow('skipFormationLap'), ...(lobbyView.connected ? [roomRow('contact')] : []), back];
+    } },
     online: onlinePage,
-  }, subPages, {
-    // (the title's Settings holds what the main menu used to: the pause menu keeps its own short list)
-    settings: { title: 'Settings', items: [
-      { label: 'Driving aids', page: 'aids', hint: 'ABS, traction and stability control, steering help, gearbox.' },
-      ...subPages.settings.items.filter((it) => !it.back),
-      { label: 'Controls', page: 'controls', cls: 'only-narrow', hint: 'Keyboard and gamepad layout.' },
-      { label: 'Credits', page: 'credits', hint: 'Car model authors and licences.' },
-      back,
-    ] },
-  });
+  }, subPages);
   function resume() { ui.showHud(); call('onResume'); }
   function pause() { if (ui.screen !== 'hud') return; ui.showPause(); call('onPause'); }
   const pausePages = Object.assign({
@@ -24719,9 +24735,7 @@ function createUI(root, handlers) {
     main: { onBack: resume, get items() { return [
       { label: 'Resume', primary: true, run: resume, hint: ui.online ? 'The race goes on: the AI drives your car while this menu is open.' : '' },
       ...(ui.online ? [] : [{ label: 'Restart race', run: () => call('onRestart'), hint: 'Return to the start.' }]),
-      { label: 'Driving aids', page: 'aids', hint: 'Changes apply immediately.' },
-      { label: 'Settings', page: 'settings', hint: 'Camera, graphics, track map, units and sound.' },
-      { label: 'Controls', page: 'controls', hint: 'Keyboard and gamepad layout.' },
+      { label: 'Settings', page: 'settings', hint: 'Driving aids, camera & HUD, graphics, sound and controls. Changes apply immediately.' },
       { label: ui.online ? 'Leave race' : 'Quit to title', run: () => call('onQuit'), hint: ui.online ? 'Disconnect: the server’s AI drives your car home.' : '' },
     ]; } },
   }, subPages);

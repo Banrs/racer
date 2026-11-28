@@ -39,7 +39,7 @@
 //  FULL    the car goes where the keys ask: yaw-rate command steering, envelope protection, firmer stability control.
 // AI cars come here too, with AI_ASSISTS (race.js); their steering skips the hands' rate limit and uses steerTauAI.
 import { clamp, saturate, lerp } from '../core/math.js';
-import { SURFACE, tireMu } from './tire.js';
+import { SURFACE, tireMu, slipLoadScale } from './tire.js';
 
 const AID_PRESETS = {
   off: { abs: 0, tc: 0, sc: 0, steerHelp: 0 },
@@ -63,8 +63,8 @@ const AIDS = {
     { slip: 1.05, combo: 1.08, over: 10, under: 1.3, ff: 1.0, ellipse: true, spinUp: 1, hold: 0.03, launch: 6.6 }],
   abs: [null, { slip: 0.95, corner: 1, trail: 0, combo: false }, { slip: 0.95, corner: 1, trail: 0.5, combo: true }],
   sc: [null,
-    { db: 0.25, rear: 1.15, kR: 9, kB: 45, torque: 0, cut: 5, cutMin: 0.1 },
-    { db: 0.1, rear: 1.1, kR: 12, kB: 60, torque: 0, torqueOff: 8000, cut: 1.2, cutMin: 0.6 }],   // torque / torqueOff: an idealised yaw torque (N m) beyond the brakes', on / off the track (on it, it would be grip the tyres do not have)
+    { db: 0.25, rear: 1.15, kR: 9, kB: 45, cut: 5, cutMin: 0.1 },
+    { db: 0.1, rear: 1.1, kR: 12, kB: 60, torqueOff: 8000, cut: 1.2, cutMin: 0.6 }],   // torqueOff: an idealised yaw torque (N m) beyond the brakes', off the track only
 };
 
 // Lateral grip available now (m/s^2), filtered so a wheel touching the grass does not step the command.
@@ -100,11 +100,7 @@ function mediumLock(car, u) {
 
 // The tyre's peak slip grows with its load (tire.js slipLoadExp): each axle's peak at its mean load now, so the aids
 // (lock limit, slip band, catch thresholds) use the peak the tyre actually has, not the one at the reference load.
-function peakLoadScale(T, a, b) {
-  if (!T.slipLoadExp) return 1;
-  const Fz = Math.max(0.05 * T.refLoad, 0.5 * (Math.max(a.load, 0) + Math.max(b.load, 0)));
-  return Math.pow(Fz / T.refLoad, T.slipLoadExp);
-}
+const peakLoadScale = (T, a, b) => slipLoadScale(T, 0.5 * (Math.max(a.load, 0) + Math.max(b.load, 0)));
 
 const looseRear = (W) => SURFACE[W[2].surface || 0].mu < 0.8 || SURFACE[W[3].surface || 0].mu < 0.8;
 
@@ -122,7 +118,7 @@ function runAbs(car, dt, au, st, brk, dir, Q, aidBrk, splitLimit) {
   for (let i = 0; i < 4; i++) {
     const w = W[i];
     if (Q && (brk > 0.02 || aidBrk) && au > 2 && w.onGround) {
-      const ls = T.slipLoadExp ? Math.pow(Math.max(w.load, 0.05 * T.refLoad) / T.refLoad, T.slipLoadExp) : 1;
+      const ls = slipLoadScale(T, w.load);
       let kt = p.tire.peakSlipRatio * w.slipScale * ls * Q.slip;
       if (i >= 2) kt *= Math.max(0.35, 1 - Q.corner * Math.abs(Math.tan(w.slipAngle)) / (T.bPeak * w.slipScale * ls));
       else kt *= 1 - Q.trail * Math.abs(st);
@@ -209,7 +205,7 @@ function applyAids(car, dt, u, vbx, st, thr, brk, dir, shifting) {
     // steering progressively adds the slip correction over the upper input range.
     const keys = car.input.keyboardSteer;
     const blend = keys ? 1 : saturate((Math.abs(st) - 0.4) / 0.4);
-    if (p.steerForceBlend > 0 && au > 40 && st !== 0 && blend > 0) {
+    if (au > 40 && st !== 0 && blend > 0) {
       let capacity = 0;
       for (let i = 0; i < 2; i++) {
         const wheel = W[i], surface = SURFACE[wheel.surface];
@@ -226,7 +222,7 @@ function applyAids(car, dt, u, vbx, st, thr, brk, dir, shifting) {
         const usage = clamp(frontForce / capacity, 0, keys ? S.use : 1);
         const slip = Math.atan(Math.tan(aPkF) * Math.tan(Math.asin(usage) / car.tire.C) / car.tire.B);
         const extra = Math.max(0, sign * (d - thF) + slip);
-        d -= sign * extra * p.steerForceBlend * saturate((au - 40) / 20) * blend;
+        d -= sign * extra * saturate((au - 40) / 20) * blend;
       }
     } else car._fcap = 0;
     // front slip band: up to the peak the way the key asks, only a little the other way while a key is held
@@ -236,7 +232,6 @@ function applyAids(car, dt, u, vbx, st, thr, brk, dir, shifting) {
     target = lerp(st * lockLow, d, w);
     rate = S.rate;
   }
-  car._rCmd = rRef;
   const maxLock = sl > 0 ? p.crawlLock : p.steerLock;
   const hands = car.isPlayer && !car.aiActive;
   if (hands || sl > 0) car._steerCmd += clamp(target - car._steerCmd, -rate * dt, rate * dt);
@@ -271,11 +266,11 @@ function applyAids(car, dt, u, vbx, st, thr, brk, dir, shifting) {
     cutT = clamp(1 - ex * C.cut, C.cutMin, 1);
   }
   car._mzT += (Mz - car._mzT) * E.k30;
-  const mz = car._mzT, C2 = A.sc > 0 ? AIDS.sc[A.sc] : null;
+  const mz = car._mzT;
   let mzT = 0, mzB = mz;
   // (the idealised torque only off the road, where it catches a spin on the grass but cannot buy lap time: on the track
   // the catch is the brakes' and the power trim's alone, so the aid never holds the car beyond its tyres' grip)
-  const tqMax = C2 ? (car._surfMu() < 0.8 ? C2.torqueOff || 0 : C2.torque) : 0;
+  const tqMax = A.sc > 0 && car._surfMu() < 0.8 ? AIDS.sc[A.sc].torqueOff || 0 : 0;
   if (tqMax > 0) { mzT = clamp(mz, -tqMax, tqMax); mzB = mz - mzT; }
   car._aidMz = mzT;
   // the rest from one-wheel braking: a negative moment (yaw right) brakes the right side, mostly the front

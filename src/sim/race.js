@@ -32,7 +32,7 @@
 // race.skipFormation()   // fast-forward to the rolling green flag or to the standing grid
 // race.setAssists({...}) // change human assists on the fly
 // race.getClassification()  // [{ car, place, laps, time, gap, bestLap, finished, provisional }]
-// race.line              // RacingLine: .d/.x/.z/.k/.v arrays per sample (m = samples, ds = spacing), offsetAt(s), speedAt(s)
+// race.line              // RacingLine: .d/.k/.v arrays per sample (m = samples, ds = spacing), offsetAt(s), speedAt(s)
 // race.complete          // every car classified
 // race.humans            // the human cars (race.player is the one this machine drives, if any)
 //
@@ -57,7 +57,6 @@
 //             load (N) · onGround · omega (rad/s) · comp (suspension travel, m) · brakeGlow (0..1) · brakeTemp (deg C)
 //             px/py/pz (world centre, current step) · steer (rad)
 // feel        car.kerbRumble (0..1) · car.offTrack (wheels on grass/gravel) · car.airborne · car.draft (0..1 tow)
-//             car.wallContact (s since the last barrier touch)
 //             car.dirtyAir (0..1 share of downforce lost in the wake of cars ahead; see wake() below)
 // track       car.s (m along the lap) · car.d (m left of the centreline)
 // race        car.lap (1-based current lap, 0 before the line) · car.lapsDone · car.place (1-based) · car.raceDist (m)
@@ -138,6 +137,12 @@ function startGridSlot(track, slot) {
   return { bar: poleBar - slot * rowGap / 2, d: (slot % 2 === 0 ? poleSide : -poleSide) * lateral };
 }
 
+// A preset named in a.aids first, then any individual levels a sets; h.aids names the preset the result matches.
+function mergeAssists(h, a) {
+  Object.assign(h, a.aids && AID_PRESETS[a.aids] ? AID_PRESETS[a.aids] : null, a);
+  h.aids = aidsPreset(h);
+}
+
 function modelClass(model) { return model?.class === 'f1' ? 'f1' : 'lmh'; }
 
 function physicsDims(model) {
@@ -150,12 +155,12 @@ function physicsDims(model) {
   return dims;
 }
 
-// Maps driver skill (0..1) and field difficulty (0..1) to the AI's limits.
+// Maps driver skill (0..1) and field difficulty (0..1) to the AI's limits. Every car has the same engine: skill shows
+// in the corners and under braking only.
 function aiLimits(skill, difficulty) {
   return {
     grip: (0.875 + 0.125 * skill) * (0.84 + 0.16 * difficulty),
     brake: (0.88 + 0.12 * skill) * (0.9 + 0.1 * difficulty),
-    power: 1,              // every car has the same engine: skill shows in the corners and under braking only
   };
 }
 
@@ -219,13 +224,12 @@ class Race {
       this.entries.push(entry);
       const lim = aiLimits(isPlayer ? 0.6 : skill, this.difficulty);
       const cls = classes[k], dims = physicsDims(models[k]), settings = classParams(cls, setup);
-      const base = wet(makeCarParams(...settings, overrides, dims));
-      const cp = wet(makeCarParams(...settings, overrides, dims, { powerScale: base.powerScale * (isPlayer ? 1 : lim.power) }));
+      const cp = wet(makeCarParams(...settings, overrides, dims));
       // Use the player's model as its class representative, and the first grid entry of each other class.
       let line = this.lines.get(cls);
       if (!line) {
         const ownClass = cls === classes[ownSlot];
-        const representative = ownClass && k !== ownSlot ? wet(makeCarParams(...settings, overrides, physicsDims(models[ownSlot]))) : base;
+        const representative = ownClass && k !== ownSlot ? wet(makeCarParams(...settings, overrides, physicsDims(models[ownSlot]))) : cp;
         line = (ownClass && opts.line) || buildRacingLine(track, representative);
         this.lines.set(cls, line);
       }
@@ -237,15 +241,11 @@ class Race {
       car.entry = entry;
       car.slot = k;
       car._humanAssists = Object.assign({}, DEFAULT_ASSISTS);
-      if (isPlayer && opts.assists) {
-        const a = opts.assists;
-        Object.assign(car._humanAssists, a.aids && AID_PRESETS[a.aids] ? AID_PRESETS[a.aids] : null, a);
-        car._humanAssists.aids = aidsPreset(car._humanAssists);
-      }
+      if (isPlayer && opts.assists) mergeAssists(car._humanAssists, opts.assists);
       car.assists = isPlayer ? car._humanAssists : Object.assign({}, AI_ASSISTS);
       car.ai = new AIDriver(car, line, {
         skill: isPlayer ? 0.6 : skill, aggression, seed: this.seed + k * 7919, grip: lim.grip, brake: lim.brake,
-        profile: line.makeProfile({ grip: lim.grip, brake: lim.brake, power: isPlayer ? 1 : lim.power }),
+        profile: line.makeProfile({ grip: lim.grip, brake: lim.brake }),
       });
       car.aiActive = true;
       car.remote = !this.control;     // a client simulates no car until the host hands it one
@@ -360,7 +360,6 @@ class Race {
   _timeToLine(s) { const f = this.track.wrapS(s) / this.line.ds, i = Math.min(this.line.m - 1, Math.floor(f)); return lerp(this._paceTime[i], this._paceTime[i + 1], f - i); }
 
   _placeOnGrid() {
-    const tr = this.track;
     for (const c of this.cars) {
       const slot = this.grid[c.index];
       c.reset(slot.s, slot.d, 0, slot.yaw);
@@ -441,12 +440,7 @@ class Race {
   }
 
   clearEvents() { this.events.length = 0; }
-  setAssists(a) {
-    if (!this.player) return;
-    const h = this.player._humanAssists;
-    Object.assign(h, a.aids && AID_PRESETS[a.aids] ? AID_PRESETS[a.aids] : null, a);
-    h.aids = aidsPreset(h);
-  }
+  setAssists(a) { if (this.player) mergeAssists(this.player._humanAssists, a); }
 
   get playerControl() { const p = this.player; return !!p && this.phase === 'racing' && !p.finished; }
 
@@ -561,7 +555,7 @@ class Race {
   }
 
   _aiTick(dt) {
-    const cars = this.cars, n = cars.length, tr = this.track, L = tr.length;
+    const cars = this.cars, n = cars.length, tr = this.track;
     if (this.control) this._updateOrder();
     // (remote cars are skipped throughout: their own machine drives them, and works out their tow and flags)
     // slipstream and dirty air: every car ahead within reach contributes; deficits combine as 1 - prod(1 - w)
@@ -922,7 +916,7 @@ class Race {
   respawnPlayer() { if (this.player && (this.phase === 'racing' || this.phase === 'finished')) this.respawn(this.player); }
 
   respawn(car) {
-    const tr = this.track, line = car.line, cars = this.cars, L = tr.length;
+    const tr = this.track, line = car.line, cars = this.cars;
     let s = car.s === car.s ? car.s : 0;
     let d = 0;
     for (let attempt = 0; attempt < 9; attempt++) {

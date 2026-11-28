@@ -1,6 +1,6 @@
 // Alpenglow audio DSP kernel: every sound in the game is synthesised here, sample by sample.
-// createKernel() references nothing but paramLayout(); audio.js embeds the source text of both functions in
-// the AudioWorklet module, and tools/audiotest.mjs imports them directly to verify the output in Node.
+// createKernel() references nothing but paramLayout(): audio.js embeds the source text of both functions in
+// the AudioWorklet module.
 //
 // Each cylinder follows its engine's firing order and generates a separate
 // blowdown pulse whose strength, sharpness and timing vary from cylinder to cylinder and cycle to cycle. The pulses
@@ -1099,7 +1099,6 @@ function createKernel(sampleRate) {
   }
 
   return {
-    layout: L,
     setParams(p) {
       const n = Math.min(p.length, L.COUNT);
       for (let i = 0; i < n; i++) { const x = p[i]; if (x === x) P[i] = x; }

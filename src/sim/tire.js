@@ -78,15 +78,19 @@ function tireMu(T, Fz) {
   return T.mu * Math.pow(Math.max(Fz, 0.05 * T.refLoad) / T.refLoad, -T.loadExp);
 }
 
+// Peak-slip scale at a vertical load: the carcass and the longer patch of a loaded tyre reach their peak at larger
+// slip (cornering stiffness grows less than load).
+function slipLoadScale(T, Fz) {
+  return T.slipLoadExp ? Math.pow(Math.max(Fz, 0.05 * T.refLoad) / T.refLoad, T.slipLoadExp) : 1;
+}
+
 // Tyre forces for slip states (kappa = slip ratio, beta = tan(slip angle)) at load Fz.
 // Writes o.fx, o.fy (N, in the contact frame: + forward, + left), o.dfx (dFx/dkappa >= 0, for the implicit
 // wheel solver), o.rho (normalised combined slip, 1 = peak) and o.lim (friction limit, N).
 function tireForce(T, kappa, beta, Fz, muScale, slipScale, o) {
   const mu = tireMu(T, Fz) * muScale;
   const Fm = mu * Fz;
-  // the carcass and the longer patch of a loaded tyre reach their peak at larger slip (cornering stiffness grows
-  // less than load)
-  const ls = T.slipLoadExp ? Math.pow(Math.max(Fz, 0.05 * T.refLoad) / T.refLoad, T.slipLoadExp) : 1;
+  const ls = slipLoadScale(T, Fz);
   const kp = T.kPeak * slipScale * ls, bp = T.bPeak * slipScale * ls;
   const kn = kappa / kp, bn = beta / bp;
   const rho = Math.sqrt(kn * kn + bn * bn);
@@ -109,4 +113,4 @@ function tireForce(T, kappa, beta, Fz, muScale, slipScale, o) {
   return o;
 }
 
-export { SURFACE, surfaceSink, makeTire, tireMu, tireForce };
+export { SURFACE, surfaceSink, makeTire, tireMu, slipLoadScale, tireForce };

@@ -86,7 +86,7 @@ def mount(bm, hand):
                 + 3 * f * f * (1 - f) * B
                 + f**3 * seat
             )
-        side = press._web(s, press._blade_row((s, None, "land"))[0])
+        side = press._web(s)
         depth = ease((s - 0.33) / 0.44)
         heel = seat + np.array([0, -0.011, -0.006])
         # A bonded return behind the roof ends at the *upper* free edge of

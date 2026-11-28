@@ -255,8 +255,7 @@ STATIONS = _stations()
 COEDGE_STATIONS = tuple(r[0] for r in STATIONS)
 
 
-@lru_cache(maxsize=12000)
-def _lower(x):
+def _draft_lower(x):
     w, shoulder, keel, roll = _section(SECTIONS, x)
     upper = outer_coedge(x)
     y0 = upper.y + (w - upper.y) * 0.055
@@ -266,6 +265,43 @@ def _lower(x):
         t = _ease(0.160, 0.302, x)
         y0, z0 = _mix(y0, y, t), _mix(z0, z, t)
     return y0, z0, w, shoulder, keel, roll
+
+
+def _longitudinal(field):
+    # Common cubic basis includes the exact straight-ledge joins. Collocation
+    # converts the authored sections once into one tensor-product control net.
+    interior = np.unique(
+        np.r_[
+            _rail.t,
+            _fore_height.t,
+            _aft_height.t,
+            _vault_rails.t,
+            -0.18,
+            0.16,
+            0.302,
+            0.39,
+            0.78,
+            0.855,
+        ]
+    )
+    interior = interior[(interior > FORE + 0.001) & (interior < AFT - 0.001)]
+    knots = np.r_[[FORE] * 4, interior, [AFT] * 4]
+    n = len(knots) - 4
+    greville = np.array([np.mean(knots[i + 1 : i + 4]) for i in range(n)])
+    samples = np.asarray([field(float(x)) for x in greville])
+    basis = BSpline.design_matrix(greville, knots, 3).toarray()
+    controls = np.linalg.solve(basis, samples.reshape(n, -1)).reshape(samples.shape)
+    return BSpline(knots, controls, 3)
+
+
+@lru_cache(maxsize=1)
+def _lower_tool():
+    return _longitudinal(_draft_lower)
+
+
+@lru_cache(maxsize=12000)
+def _lower(x):
+    return _lower_tool()(float(x))
 
 
 def _deck_z(x, y):
@@ -559,14 +595,13 @@ def inner_duct(collection, material, sign, skin):
         wall_height = p[-1][1]
         rise = _ease(0.30, 0.54, x) * (1.0 - _ease(0.850, 0.990, x))
         if rise:
-            deck = Vector((x, yi, zi))
-            pocket = _web(x, deck)
+            pocket = _web(x)
             wall = min(py + 0.010, min(point.y for point in pocket) - 0.025)
             p[-1] = (_mix(p[-1][0], wall, rise), wall_height)
         if x > 0.77:
             # The floor and both edges of its vertical separator turn around
             # the reverse-curved lower tongue together.
-            rim = _web(x, Vector((x, yi, zi)))
+            rim = _web(x)
             envelope = min(vertex.y for vertex in rim) - 0.031
             slip = _ease(0.77, 0.85, x)
             for j in (5, 6, 7):
@@ -618,8 +653,7 @@ def _turn(left, edge, right, reach):
     return a, (6 * edge - a - b) / 4, b
 
 
-@lru_cache(maxsize=2048)
-def _mould(s):
+def _draft_section(s):
     """Transverse controls of the continuous cubic sidepod loft, in metres."""
     lower = Vector((s, *_lower(s)[:2]))
     top = outer_coedge(s)
@@ -684,19 +718,23 @@ def _mould(s):
     return np.asarray(cage)
 
 
-def _web(s, lower):
+@lru_cache(maxsize=1)
+def _tool():
+    return _longitudinal(_draft_section)
+
+
+def _web(s):
     # Trim the *evaluated* wall along the independent inner aperture. The
     # tool surface and its normal field do not move when its trim line moves.
-    controls = _mould(float(s))
+    controls = _tool()(float(s))
     points = _section_basis @ controls
     if 0.819 < s < 0.905:
         taper = _ease(0.819, FORK_START, s) * (1 - _ease(FORK_START, 0.905, s))
         for i in range(ROOF_COURSE + 1, SILL_COURSE):
             a = (i - ROOF_COURSE) / (SILL_COURSE - ROOF_COURSE)
-            points[i] = _section_basis[i] @ _mould(
+            points[i] = _section_basis[i] @ _tool()(
                 float(s - 0.013 * taper * sin(pi * a))
             )
-    points[-1] = lower
     return [Vector(p) for p in points]
 
 
@@ -738,7 +776,7 @@ def pressing(sign):
     for row in STATIONS:
         s = row[0]
         deck = _blade_row(row)
-        web = _web(s, deck[0])
+        web = _web(s)
         cross = [*web[:-1], *deck, *_roll(deck[-1])]
         grid.append([g.vertex(p) for p in cross])
     # Identify apertures topologically. Their borders are shared with the

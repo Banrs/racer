@@ -192,7 +192,7 @@ fn layAvg(layer: i32) -> Lay {
   // of single trees and tops that catch the light
   let cr = textureSampleGrad(noiseTex, sampAniso, p.xz / ${CROWN_TILE} + vec2f(0.21, 0.63), gx / ${CROWN_TILE}, gy / ${CROWN_TILE});
   let crown = ${CROWN};
-${env.kind === 'country' ? `  let canopyN = fD * smoothstep(${(env.trees.reach - 25).toFixed(1)}, ${(env.trees.reach + 20).toFixed(1)}, nI.y);
+${country ? `  let canopyN = fD * smoothstep(${(env.trees.reach - 25).toFixed(1)}, ${(env.trees.reach + 20).toFixed(1)}, nI.y);
   let forest0 = mix(nF.a, canopyN, wN);`
     : `  // painted from the baked forest density (normalFar.a) wherever no trees are planted
   let forest0 = nF.a * smoothstep(${((env.trees?.ellipse ?? 0) - 30).toFixed(1)}, ${((env.trees?.ellipse ?? 0) + 20).toFixed(1)}, distance(p.xz, vec2f(${TERRAIN.center[0].toFixed(1)}, ${TERRAIN.center[1].toFixed(1)})));`}
@@ -220,7 +220,7 @@ ${env.kind === 'country' ? `  let canopyN = fD * smoothstep(${(env.trees.reach -
   if (nearK > 0.0) { dirt = layMix(dirt, lay(${MAT.DIRT}, p.xz / 3.7, gx / 3.7, gy / 3.7), nearK); }
   let wDirt = sat(alpine * (0.3 + 0.8 * m60.g) + smoothstep(0.2, 0.34, slope) * 0.6) * (1.0 - farForest);
   ground = hblend(ground, dirt, wDirt);
-${env.kind === 'country' ? `  // ---- fields in June: pasture, standing and mown hay, wheat and barley with their tramlines, young maize, fallow.
+${country ? `  // ---- fields in June: pasture, standing and mown hay, wheat and barley with their tramlines, young maize, fallow.
   // The plot hash picks the crop; rows, swaths and tramlines run along one axis of the field frame.
   let fc = fieldCell(p.xz, ${env.fields.size.toFixed(1)});
   let fq = fieldCoord(p.xz);
@@ -340,8 +340,8 @@ ${env.kind === 'country' ? `  // ---- fields in June: pasture, standing and mown
 };
 
 class Terrain {
-  // env: the circuit's environment (default: the alpine valley)
-  constructor(tex, _sampler, env = { kind: 'alpine', snowLine: 1380, treeLine: 980 }) {
+  // env: the circuit's environment
+  constructor(tex, _sampler, env) {
     this.env = env;
     this.tex = tex;
     this.gridN = 48;
@@ -405,7 +405,6 @@ class Terrain {
     });
     this.ubo = uniformBuffer('terrain', 48);
     this.uboData = new Float32Array(12);
-    this.snowLine = this.env.snowLine; this.treeLine = this.env.treeLine;
     this._writeUbo();
     const t = this.tex;
     const views = [t.heightNear, t.heightFar, t.normalNear, t.normalFar, t.nearInfo, t.forest, t.farMat, t.farPyr];
@@ -449,12 +448,12 @@ class Terrain {
   _writeUbo() {
     const T = TERRAIN;
     this.uboData.set([T.nearOrigin[0], T.nearOrigin[1], T.nearSize, T.farSize, T.farOrigin[0], T.farOrigin[1], this.gridN, this.r0,
-      T.nearRes, T.farRes, this.snowLine, this.treeLine]);
+      T.nearRes, T.farRes, this.env.snowLine, this.env.treeLine]);
     gpu.device.queue.writeBuffer(this.ubo, 0, this.uboData);
   }
 
   // Selects quadtree nodes for the main camera view.
-  select(planes, planeCount, lodPos, maxLevel = TERRAIN.levels - 1) {
+  select(planes, planeCount, lodPos) {
     const T = TERRAIN, out = this.nodeData, r0 = this.r0;
     let count = 0;
     const cx = lodPos[0], cy = lodPos[1], cz = lodPos[2];
@@ -476,10 +475,9 @@ class Terrain {
       rec(level - 1, nx * 2, nz * 2); rec(level - 1, nx * 2 + 1, nz * 2);
       rec(level - 1, nx * 2, nz * 2 + 1); rec(level - 1, nx * 2 + 1, nz * 2 + 1);
     };
-    rec(maxLevel, 0, 0);
+    rec(T.levels - 1, 0, 0);
     this.count = count;
     gpu.device.queue.writeBuffer(this.nodeBuf, 0, out, 0, count * NODE_FLOATS);
-    return count;
   }
 
   prepare(renderer, view) {

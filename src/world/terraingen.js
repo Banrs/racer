@@ -7,7 +7,6 @@
 import { gpu, texture, dataTexture, shader, renderPipeline, fullscreenPipeline, drawFullscreen, sampler, uniformBuffer, storageBuffer, bindGroup, readTexture, mipCount, FULLSCREEN_VS, WGSL_DOWN_COLOR, downsampleMips } from '../gpu/device.js';
 import { clamp, lerp, smoothstep } from '../core/math.js';
 import { WGSL_COMMON } from '../render/common.js';
-import { SURF } from './track.js';
 import { surveyHeights } from './surveyedroad.js';
 import { SITES, setSites } from './sites.js';
 import { prepareFootprint, outlineWorld, bankFootprint } from './footprints.js';
@@ -295,7 +294,7 @@ function surveyCode(h, datum) {
   if (!h) return defaultForest + 'fn surveyMask(p: vec2f) -> f32 { return 0.0; } fn surveyLand(p: vec2f, base: f32) -> f32 { return base; }';
   const [ox, oy] = h.offset;
   const uv = `(vec2f(p.x, -p.y) + vec2f(${(ox-h.x0).toFixed(3)}, ${(oy-h.y0).toFixed(3)})) / ${h.spacing.toFixed(3)}`;
-  const hasForest = !!(h.forest || h.forestZ || h.forestBytes);
+  const hasForest = !!h.forestBytes;
   return `@group(0) @binding(3) var<storage, read> heights: array<f32>;
 ${hasForest ? `fn surveyForest(p: vec2f, base: f32) -> f32 {
   let q = vec2i(round(${uv}));
@@ -560,7 +559,6 @@ ${WGSL_FOREST_DENSITY(country)}
 
 // Height pyramid over the far map (r16float, filterable): mip 0 is the far heights at half resolution. The terrain
 // grid reads band-limited heights from it in the distance, and the far-field lighting marches it.
-const FAR_PYR_RES = 1024, FAR_PYR_MIPS = 8;
 const PYR_DOWN_FS = /* wgsl */`
 @group(0) @binding(0) var src: texture_2d<f32>;
 @fragment fn fs_main(in: FsOut) -> @location(0) vec4f {
@@ -682,7 +680,7 @@ async function generateTerrain(track) {
   let surveyBuf;
   if (env.heightfield) {
     const heights = track.surveyRoad ? track.surveyRoad.heights : surveyHeights(env.heightfield);
-    const fBits = env.heightfield.forestBytes || (env.heightfield.forest ? Uint8Array.from(atob(env.heightfield.forest), (c) => c.charCodeAt(0)) : null);
+    const fBits = env.heightfield.forestBytes;
     if (fBits) {
       const data = new Float32Array(heights.length * 2);
       data.set(heights);

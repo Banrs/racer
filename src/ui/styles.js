@@ -97,7 +97,6 @@ const UI_CSS = /* css */`
 .ag-row.back{color:var(--ink-dim);font-size:max(13px,calc(var(--u)*.95))}
 .ag-hint{margin:0;flex:none;min-height:2.7em;font-size:var(--fs-xs);letter-spacing:.07em;line-height:1.35;color:var(--ink-dim);text-shadow:0 1px 2px rgba(0,0,0,.5)}
 .tl-cred{font-size:.78em;opacity:.62;margin-top:.6em}
-.ag-car-group{padding:.9em 1em .35em}
 .ag-model-credits{display:grid;gap:.8em;padding:.7em 1em 1em}
 .credit-model{display:grid;gap:.15em}
 .credit-model a{color:inherit;text-underline-offset:.22em}

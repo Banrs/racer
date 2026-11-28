@@ -70,7 +70,7 @@ const FLOOR = 0.6;                          // floor above the track's height be
 
 // ---- planning -------------------------------------------------------------------------------------------------
 // P: { stands (mapped outlines), margin, buildings: [{ name, kind, side, s: [s0, s1], dF?, fit?, feature? }] }
-// Each building: { name, kind, K, side, sg, s0, s1, nb, st: [{ s, x, z, ax, az, y (floor), g (ground), dF }], feature }
+// Each building: { name, K, side, sg, s0, s1, nb, st: [{ s, x, z, ax, az, y (floor), g (ground), dF }], feature }
 function planGrandstands(track, P) {
   const c = track._gsPlan;
   if (c && c.P === P) return c.plan;
@@ -85,7 +85,7 @@ function planBuilding(track, P, b) {
   let s0, s1;
   if (b.s) [s0, s1] = b.s;
   else {
-    // the lap extent of the named mapped stands on this side (`pad` metres more at each end)
+    // the lap extent of the named mapped stands on this side
     let ref = null; s0 = Infinity; s1 = -Infinity;
     for (const st of P.stands) {
       if (!b.from.includes(st.name)) continue;
@@ -97,7 +97,6 @@ function planBuilding(track, P, b) {
         s0 = Math.min(s0, s); s1 = Math.max(s1, s);
       }
     }
-    s0 -= b.pad || 0; s1 += b.pad || 0;
   }
   const wall = (s) => track.wall[b.side][Math.round(track.wrapS(s) / track.ds) % track.n];
   let d0, d1;
@@ -144,7 +143,7 @@ function planBuilding(track, P, b) {
     const s = s0 + (s1 - s0) * k / nb, F = front(s);
     st.push({ s, x: F.x, z: F.z, ax: F.f.lx * sg, az: F.f.lz * sg, y: F.f.y + FLOOR, g: F.f.y, dF: F.d });
   }
-  return { name: b.name, kind: b.kind, K, side: b.side, sg, s0, s1, nb, st, feature: b.feature ?? null, len };
+  return { name: b.name, K, side: b.side, sg, s0, s1, nb, st, feature: b.feature ?? null };
 }
 
 // A straight building laid out from a frame F ({ x, y, z, tx, tz, lx, lz, gy? }: +l away from the track) between
@@ -155,7 +154,7 @@ function straightStand(F, a0, a1, front, K, name, sg = 1) {
     const a = a0 + (a1 - a0) * k / nb, g = F.y + (F.gy || 0) * a;
     st.push({ s: a, x: F.x + F.tx * a + F.lx * front, z: F.z + F.tz * a + F.lz * front, ax: F.lx, az: F.lz, y: g + FLOOR, g, dF: front });
   }
-  return { name, kind: 'straight', K, side: sg > 0 ? 0 : 1, sg, s0: a0, s1: a1, nb, st, feature: null, len: a1 - a0 };
+  return { name, K, side: sg > 0 ? 0 : 1, sg, s0: a0, s1: a1, nb, st, feature: null };
 }
 
 // World point of building B at fractional station k, l metres back from the front, h above the floor.

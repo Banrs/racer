@@ -199,7 +199,8 @@ class Trees {
       tdata.set([def.lod[0], def.lod[1], small ? 6 : 12, small ? 14 : 30], t * 16);
       tdata.set([b.rh, b.y0, b.y1, ty.layer], t * 16 + 4);
       const bark = P.bark || [0.8, 0.7, 0.6];
-      tdata.set([bark[0], bark[1], bark[2], P.layer !== undefined ? FOLIAGE_TRANS[P.layer] : 0], t * 16 + 8);
+      ty.tone = [bark[0], bark[1], bark[2], P.layer !== undefined ? FOLIAGE_TRANS[P.layer] : 0];       // bark colour, foliage translucency
+      tdata.set(ty.tone, t * 16 + 8);
       tdata.set([typeBase[t], def.shadow, 0, small ? 1 : 0], t * 16 + 12);
     });
     this.impLayers = layer;
@@ -285,14 +286,13 @@ class Trees {
     for (const ty of this.types) {
       if (ty.layer < 0) continue;
       const b = ty.bounds, hx = b.rh * 1.03 + 0.05, He = b.y1 - b.y0, cy = (b.y0 + b.y1) / 2, rad = Math.hypot(b.rh, He / 2);
-      const bark = ty.P.bark || [0.8, 0.7, 0.6];
       for (let j = 0; j < F; j++) for (let i = 0; i < F; i++) {
         const dd = hemiDec(i / (F - 1), j / (F - 1));
         let r = [dd[2], 0, -dd[0]]; const rl = Math.hypot(r[0], r[2]); r = rl > 1e-4 ? [r[0] / rl, 0, r[2] / rl] : [1, 0, 0];
         const u = cross(dd, r);
         const sy = dd[1], cyy = Math.sqrt(Math.max(0, 1 - sy * sy));
         const hy = 0.5 * (He * cyy + 2 * b.rh * sy) * 1.03 + 0.05;
-        bk.set([...r, 0, ...u, 0, ...dd, 0, hx, hy, cy, rad, bark[0], bark[1], bark[2], ty.P.layer !== undefined ? FOLIAGE_TRANS[ty.P.layer] : 0], (ty.layer * FR + j * F + i) * DRAW_STRIDE / 4);
+        bk.set([...r, 0, ...u, 0, ...dd, 0, hx, hy, cy, rad, ...ty.tone], (ty.layer * FR + j * F + i) * DRAW_STRIDE / 4);
       }
     }
     this.bakeBuf = buffer('veg-bake-u', bk, GPUBufferUsage.UNIFORM);

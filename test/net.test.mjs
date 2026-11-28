@@ -1,0 +1,94 @@
+// Net codec, clock and interpolation.
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { circuitById } from '../src/world/circuits/index.js';
+import { prepareCircuit } from '../src/world/surveyedroad.js';
+import { getTrack } from '../src/world/track.js';
+import { Race } from '../src/sim/race.js';
+import { FIELDS, makeRecord, readCar, writeCar, blendRecords } from '../src/net/carstate.js';
+import { encodeCarMsg, encodeSnapshot, encodeJSON, decode, timingOf, applyTiming, KIND } from '../src/net/protocol.js';
+import { Clock } from '../src/net/clock.js';
+import { StateBuffer } from '../src/net/interp.js';
+
+await prepareCircuit(circuitById('arvenne'));
+const track = getTrack('arvenne');
+const race = (opts) => new Race({ track, carCount: 4, playerSlot: -1, models: Array(4).fill({ class: 'f1' }), skipFormationLap: true, ...opts });
+// a field at racing speed, so every field of the state is busy
+const live = race();
+for (let i = 0; i < 60 * 14; i++) { live.step(1 / 60, null); live.clearEvents(); }
+const car = live.cars[0];
+
+test('a car state survives the wire within its precision', () => {
+  const rec = readCar(car, makeRecord());
+  const back = decode(encodeCarMsg(12.5, rec));
+  assert.equal(back.kind, KIND.CAR);
+  assert.equal(back.t, 12.5);
+  FIELDS.forEach((f, i) => {
+    const tol = f.type === 'f32' ? Math.abs(rec[i]) * 1e-6 + 1e-6 : f.unit / 2 + 1e-9;
+    assert.ok(Math.abs(back.rec[i] - rec[i]) <= tol, `field ${i}: ${rec[i]} -> ${back.rec[i]}`);
+  });
+  assert.ok(encodeCarMsg(0, rec).length < 140, 'compact');
+});
+
+test('a written state rebuilds the derived state the renderer and audio read', () => {
+  const other = race({ role: 'client', playerSlot: 0 }).cars[0];
+  const rec = decode(encodeCarMsg(0, readCar(car, makeRecord()))).rec;
+  writeCar(other, rec, 1 / 30);
+  for (const k of ['fwd', 'up', 'right']) for (let i = 0; i < 3; i++) assert.ok(Math.abs(other[k][i] - car[k][i]) < 1e-3, k);
+  assert.ok(Math.abs(other.speed - car.speed) < 0.05);
+  assert.ok(Math.abs(other.forwardSpeed - car.forwardSpeed) < 0.05);
+  assert.ok(Math.abs(other.s - car.s) < 1e-2 && Math.abs(other.d - car.d) < 1e-3);
+  other.wheels.forEach((w, i) => assert.ok(Math.hypot(w.px - car.wheels[i].px, w.pz - car.wheels[i].pz) < 0.01));
+});
+
+test('snapshots carry the race clock and many cars', () => {
+  const cars = live.cars.map((c, slot) => ({ slot, rec: readCar(c, makeRecord()) }));
+  const s = decode(encodeSnapshot(123456.75, live, cars));
+  assert.equal(s.kind, KIND.SNAPSHOT);
+  assert.equal(s.clock, 123456.75);
+  assert.equal(s.time, live.time);
+  assert.equal(s.phase, 'racing');
+  assert.deepEqual(s.cars.map((c) => c.slot), [0, 1, 2, 3]);
+  assert.equal(decode(new Uint8Array([KIND.SNAPSHOT, 1, 2])), null, 'a truncated message is dropped');
+});
+
+test('timing reaches a client race', () => {
+  const client = race({ role: 'client', playerSlot: 1 });
+  applyTiming(client, decode(encodeJSON(timingOf(live))).msg);
+  assert.deepEqual(client.order, live.order);
+  live.cars.forEach((c, i) => { assert.equal(client.cars[i].place, c.place); assert.equal(client.cars[i].raceDist, c.raceDist); });
+});
+
+test('blending takes the short way round the quaternion', () => {
+  const a = readCar(car, makeRecord()), b = a.slice();
+  for (let i = 3; i < 7; i++) b[i] = -a[i];                      // the same rotation, other hemisphere
+  b[0] = a[0] + 2;
+  const m = blendRecords(makeRecord(), a, b, 0.5);
+  assert.ok(Math.abs(m[0] - a[0] - 1) < 1e-9);
+  for (let i = 3; i < 7; i++) assert.ok(Math.abs(m[i] - a[i]) < 1e-9);
+});
+
+test('the state buffer interpolates, holds the past and coasts past the newest', () => {
+  const buf = new StateBuffer(), r = makeRecord(), out = makeRecord();
+  for (let k = 0; k < 5; k++) { r[0] = k * 10; r[7] = 300; buf.push(1000 + k * 33, r); }   // x = 10 per 33 ms, vx = 300 m/s
+  buf.push(1050, r);                                             // late: ignored
+  assert.ok(buf.sample(1000 + 33 * 1.5, out)); assert.ok(Math.abs(out[0] - 15) < 1e-9);
+  buf.sample(0, out); assert.equal(out[0], 0);
+  buf.sample(1132 + 100, out); assert.ok(Math.abs(out[0] - (40 + 300 * 0.1)) < 1e-9);
+  buf.sample(1132 + 5000, out); assert.ok(Math.abs(out[0] - (40 + 300 * 0.2)) < 1e-9, 'coasting stops');
+});
+
+test('the clock finds the server time through jitter', () => {
+  let local = 0;
+  const clock = new Clock(() => local), offset = 50000;
+  for (let k = 0; k < 16; k++) {
+    const up = 2 + (k * 7 % 5), down = 2 + (k * 3 % 11);       // asymmetric, jittery legs (ms)
+    const sent = local; local += up;
+    const server = local + offset; local += down;
+    clock.sample(sent, server);
+    local += 100;
+  }
+  assert.ok(clock.synced);
+  assert.ok(Math.abs(clock.serverNow() - (local + offset)) < 4, `offset error ${clock.serverNow() - local - offset}`);
+  assert.ok(clock.rtt >= 4 && clock.rtt < 8);
+});

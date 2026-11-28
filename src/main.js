@@ -347,12 +347,13 @@ function startRace(o) {
   app.flow = 'intro'; app.introClock = 0; app.countLast = 99; app.lastStartLights = 0;
 }
 // keepDemo: the demo race warmUp() just started is kept (building a race costs up to a second on a phone)
-function toTitle(focus, keepDemo = false) {
+// keepMenu: the title menu stays on the page it was on (after a circuit chosen there has loaded)
+function toTitle(focus, keepDemo = false, keepMenu = false) {
   if (!app.world) return; // a circuit switch is under way; it shows the title when the new world is up
   const def = app.world.def;
   if (!keepDemo) startDemo();
   app.ui.online = false;
-  app.ui.showTitle({ circuit: def.name, length: def.officialLength ?? app.track.length, laps: def.laps, cars: Math.max(1, app.ui.settings.gridSize ?? 20), focus });
+  app.ui.showTitle({ circuit: def.name, length: def.officialLength ?? app.track.length, laps: def.laps, cars: Math.max(1, app.ui.settings.gridSize ?? 20), focus, keepMenu });
   app.flow = 'title';
 }
 function enterHud() {
@@ -528,7 +529,7 @@ async function switchCircuit(id) {
       app.timings.switch = Math.round(performance.now() - t0);
       app.switching = false;
     }
-    toTitle(1, true);
+    toTitle(undefined, true, true);
   })();
   try { await switching; } catch (e) { failed = true; console.error(e); } finally {
     switching = null; app.switching = failed;

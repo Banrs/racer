@@ -3,8 +3,9 @@
 import json
 from pathlib import Path
 import numpy as np
-from scipy.interpolate import BSpline, CubicHermiteSpline, CubicSpline
+from scipy.interpolate import BSpline, CubicHermiteSpline, CubicSpline, make_lsq_spline
 from wheel_forms import WheelOpening, ease
+from clamshell_die import Clamshell
 
 
 def ramp(x, lo, hi):
@@ -21,15 +22,24 @@ class Fender:
             if isinstance(rec, dict)
         }
         p = json.loads(Path(__file__).with_name("arch-mould.json").read_text())
-        self.mould = BSpline(p["stationKnots"], p["sectionDisplacementXZ"], 3)
-        self.bend_length = p["transverseBendLengthM"]
-        self.residual_slope = p["residualSlope"]
         stations, widths = np.asarray(p["rearCheekHalfBreadthM"]).T
         self.cheek_width = CubicSpline(stations, widths, bc_type="natural")
-        slot = np.asarray(p["rearCheekSlotMetres"])
-        self.cheek_slot = CubicSpline(slot[:, 0], slot[:, 1:], bc_type="natural")
         sill = np.asarray(p["sillTurn"]["stations"])
         self.sill = CubicHermiteSpline(sill[:, 0], sill[:, 1:3], sill[:, 3:])
+        self.die = Clamshell()
+        self.datum_breadth = p["shoulderDatumBreadthM"]
+        # The untrimmed panel elevation is one cubic rail. Its height samples
+        # use the measured slot and the circular wheel opening in the side view.
+        xs = np.linspace(-2.04, -0.945, 35)
+        heights = []
+        for x in xs:
+            rim = self.wheel_edge(x)
+            line, _, lower = self.slot(x)
+            _, offset, span, skew = self.lateral_section(x, rim[1] + self.opening.roll)
+            theta = self.cut_angle(line, offset, span, skew)
+            heights.append(rim[2] + (lower - rim[2]) / self.radial_fraction(x, theta))
+        knots = np.r_[[xs[0]] * 4, [-1.81, -1.59, -1.40, -1.21], [xs[-1]] * 4]
+        self.elevation = make_lsq_spline(xs, heights, knots, k=3)
 
     def curve(self, key, t):
         s = self.curves[key]
@@ -37,117 +47,120 @@ class Fender:
 
     def rim(self, t):
         angle = self.curve("radialAngle", t)
-        a = np.radians(angle)
-        rad = np.array([np.cos(a), 0.0, np.sin(a)])
-        tangent = np.array([-rad[2], 0.0, rad[0]])
         arc = self.curve("wheelRail", t)
         # Two separate tangential exits meet the axle-centred die at its ends.
         amount = ramp(t, -2.105, -2.035) * (1 - ramp(t, -1.188, -1.127))
         arc[[0, 2]] += amount * (self.opening.circular(angle) - arc[[0, 2]])
-        return arc, rad, tangent
+        return arc
 
-    def rear_cheek(self, t, row):
-        # Behind the wheel the cross-section turns over the shoulder, then
-        # descends inboard toward the inlet sill. The radial crown tool has
-        # only the first of those tangents. Use the full section of the side
-        # mould here, trimming it with the same wheel cylinder as the crown.
-        shoulder = ramp(t, -1.54, -1.32) * (1 - ramp(t, -0.989, -0.936))
-        if shoulder == 0:
-            return
-        # The circular opening leaves the tyre on a tangent, rolls under the
-        # cheek, then runs up to the inlet on a straight sill. Carry its turned
-        # flange with the edge. The cheek surface below develops from this die.
-        foot = ramp(t, -1.314, -1.294) * (1 - ramp(t, -1.063, -1.052))
-        if foot > 0:
-            delta = foot * (self.sill(t) - row[40][[0, 2]])
+    def slot(self, t):
+        x = np.clip(t, -1.99, -0.97)
+        return self.die.front(x) + (t - x) * self.die.front(x, 1)
+
+    def wheel_edge(self, t):
+        edge = self.rim(t)
+        sill = ramp(t, -1.314, -1.294) * (1 - ramp(t, -1.063, -1.052))
+        if sill:
+            edge[[0, 2]] += sill * (self.sill(t) - edge[[0, 2]])
+        return edge
+
+    def lateral_section(self, t, edge_y):
+        # An elliptic quadrant with a shear reaches its measured maximum
+        # breadth before turning in to the wheel. The trim never sets its radius.
+        reach = ramp(t, -1.81, -1.55)
+        outer = edge_y + reach * max(
+            0.0, self.cheek_width(np.clip(t, -1.57, -0.94)) - edge_y
+        )
+        excess = outer - edge_y
+        skew = excess + np.sqrt(2 * max(0.0, outer - self.datum_breadth) * excess)
+        centre = self.datum_breadth - skew
+        return outer, centre, edge_y - centre, skew
+
+    @staticmethod
+    def cut_angle(y, centre, span, skew):
+        return np.arcsin(
+            np.clip((y - centre) / np.hypot(span, skew), -1.0, 1.0)
+        ) - np.arctan2(skew, span)
+
+    @staticmethod
+    def flank_exponent(t):
+        # The crown above the tyre is round. Toward the deep inlet jamb
+        # the same skin has a broad deck and a nearly upright outer wall.
+        return 1.0 + 3.5 * ramp(t, -1.64, -1.24)
+
+    def radial_fraction(self, t, angle):
+        return 1.0 - (1.0 - np.cos(angle)) ** self.flank_exponent(t)
+
+    def form_flank(self, t, row, weight):
+        rim = row[40].copy()
+        sill = ramp(t, -1.314, -1.294) * (1 - ramp(t, -1.063, -1.052))
+        if sill:
+            shift = sill * (self.sill(t) - rim[[0, 2]])
             for j in (40, 41, 42, 43):
                 if j in row:
-                    row[j][[0, 2]] += delta
-        # Both sides of the physical opening use the same span measured in
-        # the side exposure, at the shutline breadth seen overhead. Carry the
-        # height through the lid and folded bearing so the laminate stays seated.
-        low, high = self.cheek_slot(t)
-        lid_depth = max(0.0018, self.curve("lidGauge", t))
-        lid_lift = high + lid_depth - row[25][2]
-        bottom_lift = low - 0.001 - row[26][2]
-        lid_weight = {j: ease((j - 18) / 7.0) for j in range(18, 26)}
-        lid_weight.update({44: 1, 45: 1, 46: 1})
-        for backing, surface in zip((47, 48, 49, 50), (23, 22, 21, 20)):
-            lid_weight[backing] = lid_weight[surface]
-        for j, w in lid_weight.items():
-            if j in row:
-                row[j][2] += shoulder * w * lid_lift
-        for j in range(51, 58):
-            if j in row:
-                row[j][2] += shoulder * bottom_lift
-        start, rim = row[26], row[40]
-        x, y, z = start
-        z += bottom_lift
-        run, depth = rim[0] - x, z - rim[2]
-        outer = self.cheek_width(t)
-        shoulder_width = outer - y
-        toward_skin = np.array([-0.22 * run, 0.48 * (outer - rim[1]), 0.22 * depth])
-        radial = np.array([toward_skin[0], 0.0, toward_skin[2]])
-        radial_length = np.linalg.norm(radial)
-        radial /= radial_length
-        angle = np.arctan2(radial_length, -toward_skin[1])
-        roll = self.opening.roll
-        breadth = np.array([0, 1, 0])
-
-        def bent_edge(phi):
-            return rim + roll * (np.sin(phi) * breadth + (1 + np.cos(phi)) * radial)
-
-        end = bent_edge(angle)
-        # Common material coordinates through the shoulder, flank and hem
-        # keep the curvature flowing longitudinally as the section gets deeper.
-        controls = np.array([
-            [x, y, z],
-            [x, y + 0.43 * shoulder_width, z + 0.001],
-            [x + 0.014 * run, outer - 0.18 * shoulder_width, z],
-            [x + 0.055 * run, outer - 0.014 * shoulder_width, z - 0.045 * depth],
-            [x + 0.16 * run, outer + 0.003, z - 0.18 * depth],
-            [x + 0.44 * run, outer, z - 0.48 * depth],
-            end + toward_skin,
-            end,
-        ])
-        curve = BSpline([0, 0, 0, 0, 0.18, 0.38, 0.59, 0.80, 1, 1, 1, 1], controls, 3)
-        for j, u in enumerate(
-            (0, 0.09, 0.18, 0.28, 0.38, 0.49, 0.60, 0.71, 0.82, 0.91, 0.97, 1),
-            26,
-        ):
-            point = curve(u)
-            row[j] += shoulder * (point - row[j])
-        for j, f in zip((38, 39), (0.34, 0.68)):
-            point = bent_edge(angle + f * (np.pi - angle))
-            row[j] += shoulder * (point - row[j])
-
-    def section(self, t):
-        arc, rad, tangent = self.rim(t)
-        section = self.mould(np.clip(t, self.mould.t[3], self.mould.t[-4]))
-        direction = np.array([section[0], 0.0, section[1]])
-        reach = np.linalg.norm(direction)
-        unit = direction / reach
-        B, tail, roll = self.bend_length, self.residual_slope, self.opening.roll
-        angle = np.arctan(reach * (1 + tail) / B)
+                    row[j][[0, 2]] += shift
+            rim = row[40]
+        height = float(self.elevation(t))
+        parent = np.array([t, self.datum_breadth, height])
+        radial = parent - rim
+        radial[1] = 0.0
+        radial /= np.linalg.norm(radial)
         breadth = np.array([0.0, 1.0, 0.0])
+        radius = self.opening.roll
 
         def hem(phi):
-            return arc + roll * (np.sin(phi) * breadth + (1 + np.cos(phi)) * unit)
+            return rim + radius * (np.sin(phi) * breadth + (1 + np.cos(phi)) * radial)
 
-        rim = hem(angle)
+        phi = np.pi / 2
+        for _ in range(3):
+            end = hem(phi)
+            _, centre, span, skew = self.lateral_section(t, end[1])
+            depth = np.linalg.norm((parent - end)[[0, 2]])
+            phi = np.arctan2(depth * self.flank_exponent(t), -skew)
+        end = hem(phi)
 
-        def skin(d):
-            # One untrimmed section, with a common tangent through the rolled
-            # edge. A slit moved in plan only changes where this tool is trimmed.
-            development = -np.expm1(-d / B) + tail * d / B
-            return rim - d * breadth + direction * development
+        def skin(angle):
+            point = end + (parent - end) * self.radial_fraction(t, angle)
+            point[1] = centre + span * np.sin(angle) + skew * np.cos(angle)
+            return point
 
-        joint = self.curve("jointBreadth", t)
-        cut_depth = max(0.008, rim[1] - (joint + 0.00065))
-        lower = skin(cut_depth)
-        upper = skin(cut_depth + 0.00130)
-        upper[2] += max(0.0028, self.curve("jointSeparation", t))
+        line, top_z, _ = self.slot(t)
+        first = self.cut_angle(line + 0.00065, centre, span, skew)
+        lower = skin(first)
+        lower_shift = lower - row[26]
+        for j, f in enumerate(np.linspace(0, 1, 12), 26):
+            target = skin(first + f * (np.pi / 2 - first))
+            row[j] += weight * (target - row[j])
+        for j, f in ((38, 0.34), (39, 0.68)):
+            row[j] += weight * (hem(phi + f * (np.pi - phi)) - row[j])
+        # The channel and its inner folded bearing follow the trimmed lip as a unit.
+        for j in range(51, 58):
+            if j in row:
+                row[j] += weight * lower_shift
+        lip = np.array(
+            [t, line - 0.00065, top_z + max(0.0018, self.curve("lidGauge", t))]
+        )
+        lift = lip - row[25]
+        for j in range(18, 26):
+            row[j] += weight * ease((j - 18) / 7.0) * lift
+        for j, k in (
+            (44, 25),
+            (45, 25),
+            (46, 25),
+            (47, 23),
+            (48, 22),
+            (49, 21),
+            (50, 20),
+        ):
+            if j in row:
+                row[j] += weight * ease((k - 18) / 7.0) * lift
+
+    def section(self, t):
+        arc = self.rim(t)
+        line, top, bottom = self.slot(t)
         gauge = max(0.0018, self.curve("lidGauge", t))
+        upper = np.array([t, line - 0.00065, top + gauge])
+        lower = np.array([t, line + 0.00065, bottom])
         inner_y, inner_z = self.curve("innerField", t)
         inner = np.array([t, inner_y, inner_z])
         span = max(0.025, upper[1] - inner_y)
@@ -174,12 +187,8 @@ class Fender:
             18,
         ):
             row[j] = cap(u)
-        for j, f in enumerate(
-            [0.0, 0.105, 0.21, 0.32, 0.43, 0.54, 0.65, 0.75, 0.84, 0.91, 0.968, 1.0], 26
-        ):
-            row[j] = skin((1 - f) * cut_depth)
-        for j, f in zip((38, 39, 40), (0.34, 0.68, 1.0)):
-            row[j] = hem(angle + f * (np.pi - angle))
+        row[26] = lower
+        row[40] = arc
         flange = np.clip(self.curve("wheelReturnBreadth", t), 0.012, 0.052)
         for j, f in zip((41, 42, 43), (0.20, 0.62, 1.0)):
             row[j] = arc - [0, flange * f, 0]
@@ -219,13 +228,15 @@ def install(body, former):
             continue
         if weight > 0:
             section = former.section(t)
-            targets = np.asarray([section[course[i]] for i in ids])
-            targets[:, 1] *= np.sign(p[ids, 1])
-            p[ids] += weight * (targets - p[ids])
-        if tail:
-            section = {course[i]: p[i].copy() for i in ids if p[i, 1] > 0}
-            former.rear_cheek(t, section)
-            targets = np.asarray([section[course[i]] for i in ids])
+            active = np.array([i for i in ids if course[i] in section])
+            targets = np.asarray([section[course[i]] for i in active])
+            targets[:, 1] *= np.sign(p[active, 1])
+            p[active] += weight * (targets - p[active])
+        transition = ramp(t, -2.038, -1.936) * (1 - ramp(t, -0.989, -0.936))
+        if transition:
+            row = {course[i]: p[i].copy() for i in ids if p[i, 1] > 0}
+            former.form_flank(t, row, transition)
+            targets = np.asarray([row[course[i]] for i in ids])
             targets[:, 1] *= np.sign(p[ids, 1])
             p[ids] = targets
     mesh.vertices.foreach_set("co", np.asarray(p, dtype="f4").ravel())

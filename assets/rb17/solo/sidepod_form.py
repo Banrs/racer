@@ -13,6 +13,9 @@ def mount(bm, hand):
     U = bm.verts.layers.int["StationU"]
     V = bm.verts.layers.int["CourseV"]
     under = bm.faces.layers.int["Sidepod underwash"]
+    formed_section = bm.verts.layers.int.get(
+        "Rear formed section"
+    ) or bm.verts.layers.int.new("Rear formed section")
     u0, u1 = 74, 100
     rows = {
         i: {v[V] - 1: v for v in bm.verts if v[U] - 1 == i and hand * v.co.y > 0}
@@ -34,8 +37,8 @@ def mount(bm, hand):
     for i, row in rows.items():
         original = np.array([np.array(row[j].co) * mirror for j in range(16, 44)])
         t = original[9, 0]
-        weight = ease((t + 0.889) / 0.095) * ease((1.090 - t) / 0.043)
-        if not weight > 0 or i in (u0, u1):
+        weight = ease((t + 0.889) / 0.095)
+        if not weight > 0 or i == u0:
             grid.append([row[j] for j in range(16, 44)])
             continue
         s = np.clip(t, press.FORE, press.AFT)
@@ -58,7 +61,7 @@ def mount(bm, hand):
         if inner_course < 16:
             start = row[inner_course].co.y * hand
             end = min(root[1], start + 0.59 * (seat[1] - start))
-            redistribute = weight * ease((t + 0.25) / 0.55) * ease((1.00 - t) / 0.13)
+            redistribute = weight * ease((t + 0.25) / 0.55)
             for j in range(inner_course + 1, 17):
                 phase = (j - inner_course) / (16 - inner_course)
                 breadth = start + phase * (end - start)
@@ -104,6 +107,9 @@ def mount(bm, hand):
         ):
             formed.append((1 - f) * inner + f * heel)
         formed = np.asarray(formed)
+        shoulder_weight = ease((t - 0.57) / 0.18)
+        if shoulder_weight:
+            formed += shoulder_weight * (die.rear_jamb(t, root, 16, heel) - formed)
         # Shared vertices at the fore and aft abutments carry the wheelhouse
         # wall into its proper painted jamb. Both branches stay open between.
         points = original + weight * (formed - original)
@@ -111,6 +117,8 @@ def mount(bm, hand):
         for j, p in enumerate(points[1:], 17):
             v = row[j]
             v.co = Vector(p * mirror)
+            if shoulder_weight and j >= 30:
+                v[formed_section] = 1
             cells.append(v)
         grid.append(cells)
     for a, b in zip(grid, grid[1:]):

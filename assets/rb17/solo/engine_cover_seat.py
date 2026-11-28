@@ -7,7 +7,13 @@ import bpy
 import numpy as np
 from mathutils import Vector
 from mathutils.bvhtree import BVHTree
-from scipy.interpolate import BPoly, CubicSpline, PchipInterpolator, RectBivariateSpline
+from scipy.interpolate import (
+    CubicHermiteSpline,
+    CubicSpline,
+    PchipInterpolator,
+    RectBivariateSpline,
+    make_smoothing_spline,
+)
 
 from greenhouse import Greenhouse
 from wheel_forms import ease
@@ -39,27 +45,37 @@ def install(body):
         def paint_height(v):
             return shell.ray_cast(Vector((x, v, 1.6)), Vector((0, 0, -1)))[0]
 
-        reach = 0.130
-        for distance in np.arange(0.010, 0.134, 0.004):
+        # Around the engine bay the exposed painted slope extends from the
+        # carbon cover down to the saddle above the underwash. Use that full
+        # span for the section. The narrower rear section ends at the wheel bay.
+        broad = ease((x + 0.04) / 0.33) * (1 - ease((x - 0.77) / 0.29))
+        requested = 0.135 + broad * max(0.0, 0.65 - y - 0.135)
+        reach = requested
+        previous = None
+        for distance in np.arange(0.010, requested + 0.001, 0.005):
             p = paint_height(y + distance)
-            if p is None:
-                reach = distance - 0.004
+            if p is None or (previous is not None and abs(p.z - previous) > 0.016):
+                reach = distance - 0.005
                 break
-        right = min(0.105, 0.75 * reach)
+            previous = p.z
+        right = 0.81 * reach
         outer_reach.append(right)
         lo, hi = y - left, y + right
-        # Both edges of the tooling meet the untouched laminate with its
-        # position, tangent and normal curvature. The finish boundary lies
-        # inside that one continuous section.
-        carbon = [float(inner(lo, k)) for k in (0, 1, 2)]
-        ys = hi + (reach - right) * np.array([0.0, 0.35, 0.85])
-        zs = [paint_height(v).z for v in ys]
-        a, b, c = np.polyfit(ys - hi, zs, 2)
-        curve = BPoly.from_derivatives([lo, hi], [carbon, [c, b, 2 * a]])
+        carbon_z, carbon_slope = (float(inner(lo, k)) for k in (0, 1))
+        halo = hi + (reach - right) * np.array([0.0, 0.4, 0.85])
+        out_z = np.array([paint_height(v).z for v in halo])
+        paint_slope, paint_z = np.polyfit(halo - hi, out_z, 1)
+        # A single minimum-bending cubic joins the measured end tangents.
+        # High-order fits to a few millimetres of adjacent stock create a
+        # curvature reversal in the middle of this otherwise broad panel.
+        curve = CubicHermiteSpline(
+            [lo, hi], [carbon_z, paint_z], [carbon_slope, paint_slope]
+        )
         profiles.append(curve(lo + (hi - lo) * us))
     width = CubicSpline(xs, breadth, bc_type="natural")
     reach = PchipInterpolator(xs, outer_reach)
-    field = RectBivariateSpline(xs, us, np.asarray(profiles))
+    sections = make_smoothing_spline(xs, np.asarray(profiles), lam=0.000035)(xs)
+    field = RectBivariateSpline(xs, us, sections)
 
     def formed(p):
         x, y, z = p.T
@@ -79,8 +95,7 @@ def install(body):
                 ay[i] < w[i], (ay[i] - w[i]) / left, (ay[i] - w[i]) / right[i]
             )
             run = ease((xi + 0.14) / 0.23) * (1 - ease((xi - 1.87) / 0.17))
-            near = 1 - ease((np.abs(nominal - z[i]) - 0.047) / 0.035)
-            blend = run * near
+            blend = run
             shift = target(np.clip(xi, rail[0, 0], rail[-1, 0])) - w[i]
             out[i, 1] += np.sign(y[i]) * shift * blend * (1 - ease(np.abs(side)))
             out[i, 2] += (nominal - z[i]) * blend

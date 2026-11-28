@@ -10,12 +10,12 @@ from clamshell_die import Clamshell
 
 
 def form(bm, hand):
-    moulded = bm.verts.layers.int.get("Rear wheel return") or bm.verts.layers.int.new("Rear wheel return")
+    moulded = bm.verts.layers.int["Rear formed section"]
     chart = Panel(bm, hand, 98, 111, 20, 43)
     p = chart.p.copy()
     p[:, :, 1] *= hand
     x = p[:, 4, 0]
-    blend = CubicSpline(x, p, axis=0)
+    blend = PchipInterpolator(x, p, axis=0)
     axle = WheelOpening("rear")
     die = Clamshell()
     edge = p[:, 20].copy()
@@ -52,11 +52,11 @@ def form(bm, hand):
         circular = axle.circular(azimuth(np.clip(t, x[1], x[-2])))
         # Ahead of the tyre the jamb follows the sidepod exit. Spinning this
         # part of the panel about the axle pulls the shoulder aft at its join.
-        on_wheel = retained * ease((t - 1.105) / .205)
+        on_wheel = retained * ease((t - 1.105) / 0.205)
         rim[[0, 2]] += on_wheel * (circular - rim[[0, 2]])
         r0 = np.clip(t, t0, t1)
         y_read, z_top, z_low = shots(r0)
-        land = a[0, 1] + .69 * (rim[1] - a[0, 1])
+        land = a[0, 1] + 0.69 * (rim[1] - a[0, 1])
         photo_weight = ease((t - t0 + 0.11) / 0.11) * ease((t1 + 0.11 - t) / 0.11)
         top = (1.0 - photo_weight) * die.height(t, land) + photo_weight * (
             z_top + (t - r0) * shots(r0, 1)[1]
@@ -70,9 +70,9 @@ def form(bm, hand):
         )
         start = a[0].copy()
         joint = np.array([t, ycut, top])
-        opened = ease((t - 1.15) / .14) * ease((2.12 - t) / .09)
-        spacing = (1 - opened) * .022 + opened * .002
-        low = joint + [0, spacing, -gap - opened * .0016]
+        opened = ease((t - 1.15) / 0.14) * ease((2.12 - t) / 0.09)
+        spacing = (1 - opened) * 0.022 + opened * 0.002
+        low = joint + [0, spacing, -gap - opened * 0.0016]
         direction = low[[0, 2]] - rim[[0, 2]]
         unit = np.array([direction[0], 0, direction[1]]) / max(
             0.0001, np.linalg.norm(direction)
@@ -86,14 +86,18 @@ def form(bm, hand):
         shoulder_y = float(die.rear_breadth(t))
         dx, dz = root[0] - low[0], root[2] - low[2]
         shoulder = BSpline(
-            [0, 0, 0, 0, .23, .48, .75, 1, 1, 1, 1],
+            [0, 0, 0, 0, 0.23, 0.48, 0.75, 1, 1, 1, 1],
             [
                 low,
-                [t, low[1] + .58 * (shoulder_y-low[1]), low[2]],
-                [t + .04*dx, shoulder_y - .002, low[2] + .035*dz],
-                [t + .14*dx, shoulder_y + .0015, low[2] + .18*dz],
-                [t + .44*dx, shoulder_y + .001, low[2] + .51*dz],
-                [root[0] - .18*dx, root[1] + .35*(shoulder_y-root[1]), root[2] - .19*dz],
+                [t, low[1] + 0.58 * (shoulder_y - low[1]), low[2]],
+                [t + 0.04 * dx, shoulder_y - 0.002, low[2] + 0.035 * dz],
+                [t + 0.14 * dx, shoulder_y + 0.0015, low[2] + 0.18 * dz],
+                [t + 0.44 * dx, shoulder_y + 0.001, low[2] + 0.51 * dz],
+                [
+                    root[0] - 0.18 * dx,
+                    root[1] + 0.35 * (shoulder_y - root[1]),
+                    root[2] - 0.19 * dz,
+                ],
                 root,
             ],
             3,
@@ -106,7 +110,7 @@ def form(bm, hand):
             point = root + np.sin(theta) * (low - root)
             # The lateral travel runs from the outer hem inboard to the slot.
             point[1] = root[1] + (low[1] - root[1]) * (1.0 - np.cos(theta))
-            cheek = 1 - ease((t - 1.34) / .24)
+            cheek = 1 - ease((t - 1.34) / 0.24)
             return point + cheek * (shoulder(1 - f) - point)
 
         inner_offset = start[2] - die.height(*start[:2])
@@ -114,7 +118,11 @@ def form(bm, hand):
         for j, f in ((1, 0.35), (2, 0.64), (3, 0.87), (4, 0.974), (5, 1.0)):
             a[j] = start + f * (joint - start)
             section_weight = ease(f)
-            a[j, 2] = die.height(*a[j, :2]) + (1-section_weight)*inner_offset + section_weight*outer_offset
+            a[j, 2] = (
+                die.height(*a[j, :2])
+                + (1 - section_weight) * inner_offset
+                + section_weight * outer_offset
+            )
         a[6] = low
         for j, f in enumerate(
             (
@@ -140,6 +148,10 @@ def form(bm, hand):
         width = max(0.014, rim[1] - base[-1, 1])
         for j, frac in ((21, 0.24), (22, 0.68), (23, 1.0)):
             a[j] = rim - frac * width * outer
+        if t < 1.335:
+            before_slot = 1 - ease((t - 1.14) / 0.195)
+            jamb = die.rear_jamb(t, start, 20, rim)
+            a += before_slot * (jamb - a)
         rows.append((base + retained * (a - base)) * [1, hand, 1])
     n, m = len(rows), len(chart.v)
     cells = {}
@@ -152,7 +164,7 @@ def form(bm, hand):
                 vertex = chart.grid[0 if i == 0 else -1][j]
             else:
                 vertex = chart.vertex(row[j])
-                vertex[course] = int(chart.v[j])+1
+                vertex[course] = int(chart.v[j]) + 1
                 vertex[station] = dense[i]
                 vertex[moulded] = int(j >= 5)
             cells[i, j] = vertex

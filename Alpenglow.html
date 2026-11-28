@@ -574,7 +574,7 @@ const ARVENNE = {
   id: 'arvenne',
   name: "Circuit du Val d'Arvenne",
   shortName: "Val d'Arvenne",
-  blurb: '5.2 km through an alpine valley and along the lake shore. Three laps.',
+  blurb: '5.2 km through an alpine valley and along the lake shore.',
   laps: 3,
   credits: [],
 
@@ -1050,7 +1050,7 @@ const SARTHE = {
   id: 'sarthe',
   name: 'Circuit de la Sarthe',
   shortName: 'La Sarthe',
-  blurb: '13.6 km of closed country roads through pine woods and fields, two chicanes on the Hunaudières straight. One lap.',
+  blurb: '13.6 km of closed country roads through pine woods and fields, two chicanes on the Hunaudières straight.',
   laps: 1,
   credits: [
     'Track layout derived from OpenStreetMap data © OpenStreetMap contributors, available under the Open Database Licence (ODbL 1.0): openstreetmap.org/copyright',
@@ -24073,7 +24073,7 @@ const AID = [[0, 'Off'], [1, 'Medium'], [2, 'Full']];
 const AID_KEYS = ['aids', 'abs', 'tc', 'sc', 'steerHelp'];
 const ONOFF = [[false, 'Off'], [true, 'On']];
 const circuitOf = (id) => CIRCUITS.find((c) => c.id === id) || CIRCUITS[0];
-const lapsText = (n) => (n === 1 ? 'One lap' : n === 2 ? 'Two laps' : n === 3 ? 'Three laps' : n + ' laps');
+const lapsText = (n) => n + (n === 1 ? ' lap' : ' laps');
 const conditionsText = (tod, weather) => {
   const light = tod === 'afternoon' ? 'Afternoon sun' : tod === 'golden' ? 'Golden hour' : 'Golden hour → blue hour';
   return light + (weather === 'rain' ? ' · Rain' : weather === 'drying' ? ' · Drying track' : '');
@@ -24669,7 +24669,7 @@ function createUI(root, handlers) {
   const gridText = () => (settings.gridSize === 0 ? 'Drivers only' : settings.gridSize + ' cars') + ' · ' + optionText('grid');
   const raceRows = () => [
     // (a list to pick from, not a stepper: every circuit change loads a new world)
-    canSet() ? { label: 'Circuit', page: 'circuits', detail: () => circuitOf(settings.circuit).shortName + ' · ' + lapsText(circuitOf(settings.circuit).laps).toLowerCase(),
+    canSet() ? { label: 'Circuit', page: 'circuits', detail: () => circuitOf(settings.circuit).shortName + ' · ' + lapsText(circuitOf(settings.circuit).laps),
       hint: () => circuitOf(settings.circuit).blurb || '' } : roomRow('circuit'),
     { key: 'car', hint: () => classText() + '. ' + SETTINGS_SCHEMA.car.hint },
     ...(carOf()?.class === 'f1' ? [] : [roomRow('setup')]),

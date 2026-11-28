@@ -7,7 +7,7 @@ const ARVENNE = {
   id: 'arvenne',
   name: "Circuit du Val d'Arvenne",
   shortName: "Val d'Arvenne",
-  blurb: '5.2 km through an alpine valley and along the lake shore. Three laps.',
+  blurb: '5.2 km through an alpine valley and along the lake shore.',
   laps: 3,
   credits: [],
 

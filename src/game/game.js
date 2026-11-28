@@ -116,6 +116,8 @@ class Game {
   }
 
   // opts: { demo, playerSlot (0-based grid slot), difficulty 0..1, assists, laps }
+  // Network races add: role 'client', seed, ghostHumans, humans [{ slot, name, car }] (every driver, this one
+  // included) and heroSlot (the host's slot). The field then comes out the same on every machine.
   start(opts = {}) {
     // hotlap: the player alone on the circuit (no field), as many laps as wanted
     const demo = !!opts.demo, n = opts.hotlap && !demo ? 1 : 20;
@@ -143,9 +145,9 @@ class Game {
     });
     if (mixed) {
       ids.sort((a, b) => Number(teamClass(b >> 1) === 'f1') - Number(teamClass(a >> 1) === 'f1'));
-      if (!demo) slot = chosenClass === 'f1' ? clamp(slot, 0, 9) : clamp(slot, 10, 19);
+      if (!demo && !opts.humans) slot = chosenClass === 'f1' ? clamp(slot, 0, 9) : clamp(slot, 10, 19);
     }
-    const heroSlot = demo ? (mixed && chosenClass === 'lmh' ? 10 : 0) : slot;
+    const heroSlot = demo ? (mixed && chosenClass === 'lmh' ? 10 : 0) : opts.heroSlot ?? slot;
     const k = ids.indexOf(0);
     [ids[k], ids[heroSlot]] = [ids[heroSlot], ids[k]];
     this.model = chosenModel;
@@ -154,10 +156,13 @@ class Game {
       const team = TEAMS[teamIdx], d = id === 0 && demo ? DEMO_FIRST : DRIVERS[id];
       const isPlayer = !demo && gridSlot === slot;
       const factory = teamIdx === 0;
-      const modelIdx = teamModels[teamIdx];
+      // a network race's drivers take their own names and cars
+      const human = opts.humans?.find((h) => h.slot === gridSlot), humanCar = human && models.findIndex((m) => m.id === human.car);
+      const modelIdx = humanCar >= 0 ? humanCar : teamModels[teamIdx];
       const mdl = models[modelIdx];
+      const code = human ? human.name.replace(/[^\p{L}]/gu, '').slice(0, 3).toUpperCase() || 'DRV' : d[0].slice(0, 3);
       return {
-        id, team, code: d[0].slice(0, 3), name: d[1], number: team.numbers[id & 1],
+        id, team, code, name: human ? human.name : d[1], number: team.numbers[id & 1],
         color: factory && mdl.primary ? mdl.primary : team.primary,
         accent: factory && mdl.accent ? mdl.accent : team.accent,
         pattern: factory && mdl.pattern != null ? mdl.pattern : team.patterns[id & 1],
@@ -173,7 +178,12 @@ class Game {
       track: this.track, laps: opts.laps ?? 3, carCount: n, playerSlot: slot, setup: opts.setup, grip: opts.grip,
       models: this.carModels, skipFormationLap: opts.skipFormationLap, flyingStart: opts.hotlap && !demo ? { distance: 1000 } : null,
       difficulty: opts.difficulty ?? 0.62, assists: { ...DEFAULT_ASSISTS, ...(opts.assists || {}) }, seed: opts.seed ?? 20261121,
+      role: opts.role, humanSlots: opts.humans?.map((h) => h.slot), ghostHumans: opts.ghostHumans,
     });
+    // what a race server needs to run the same race (server/room.mjs): the car models as physics metadata only
+    const r = this.race;
+    this.raceOptions = { laps: r.laps, setup: opts.setup, grip: r.grip, skipFormationLap: opts.skipFormationLap, difficulty: r.difficulty,
+      models: this.carModels.map((m) => ({ id: m.id, class: m.class, dims: m.dims })) };
     this.entries.forEach((e, i) => {
       const mdl = this.carModels[i];
       if (this.cars.setModel) this.cars.setModel(i, e.modelIdx);

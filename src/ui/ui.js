@@ -14,6 +14,9 @@
 //     onRespawn()             the "Reset to track" hint was tapped (keyboard R is the game's own binding).
 //     onSkipFormation()       "Skip to the start" was tapped on the rolling-start panel (touch screens).
 //     onSetting(key, value)   any setting changed (menu or ui.setSetting).
+//     onConnect({ address, name })  "Connect" on the Multiplayer page (address '' = the server this page came from)
+//     onLobbyStart() / onLeave()    the lobby's "Start race" (host) / "Leave"; onQuit() from the results of a network race
+//                                   means back to the lobby
 //   ui.setLoading(progress01, label)   boot screen; ui.showError(title, detail)
 //   ui.setTrack(track)                 once, before the first HUD frame (see contract below)
 //   ui.showTitle(info?)                info = { circuit, length (m), laps, cars, conditions } (defaults from setTrack)
@@ -25,7 +28,11 @@
 //   ui.message(text, kind, seconds, icon)  banner; kind 'info' | 'good' | 'best' | 'warn' | 'flag'; icon 'up' | 'time' |
 //                                      'warn' | 'flag' | '' (by default the kind picks it)
 //   ui.nav(action)                     gamepad: 'up' | 'down' | 'left' | 'right' | 'accept' | 'back' | 'pause'
-//   ui.setSetting(key, value)          programmatic change (e.g. the C key cycling the camera); fires onSetting
+//   ui.setSetting(key, value, persist?) programmatic change (e.g. the C key cycling the camera); fires onSetting
+//   ui.showLobby(view)                 the Multiplayer lobby: view = { lobby (server's lobby message) | null, me (id), isHost,
+//                                      status (text), connected }
+//   ui.online                          true while a network race is up: the pause and results menus change to suit
+//   ui.setNetStats(text | null)        a small read-out of the connection over the HUD (null hides it)
 //   ui.restrictSetting(key, allowed)   keep only these choices of a setting (camera views the car model offers)
 //   ui.onboard                         the steering wheel's screen (ui/onboard.js); ui.onboard.display is its image
 //   ui.settings / ui.screen / ui.touch { active, steer -1..1 (+ = right), throttle, brake, boost }
@@ -116,6 +123,7 @@ const SETTINGS_SCHEMA = {
   volMaster: { label: 'Master volume', def: 0.8, range: [0, 1, 0.1], hint: '' },
   volEngine: { label: 'Engine volume', def: 0.9, range: [0, 1, 0.1], hint: '' },
   volEffects: { label: 'Effects volume', def: 0.8, range: [0, 1, 0.1], hint: '' },
+  contact: { label: 'Contact', def: 'ghost', options: [['ghost', 'Ghost cars'], ['full', 'Full contact']], hint: 'Network races. Ghost cars: drivers pass through each other and the rivals. Full contact: everyone collides.' },
   hudMap: { label: 'Track map', def: 'zoom', options: [['zoom', 'Zoomed'], ['full', 'Circuit']], hint: 'Zoomed follows the car with the road ahead pointing up, so the next corners can be read early; it draws back as the speed rises. Circuit shows the whole lap.' },
 };
 
@@ -406,9 +414,10 @@ function createMenu(host, hintEl, api) {
     const it = row.item;
     if (it.key) step(row, 1, true);
     else if (it.back) m.back();
-    else if (it.page) { m.stack.push([m.page, m.index]); m.show(it.page, 0); }
+    else if (it.page) m.enter(it.page);
     else if (it.run) it.run();
   };
+  m.enter = (name) => { m.stack.push([m.page, m.index]); m.show(name, 0); };
   m.back = () => {
     if (m.stack.length) { const top = m.stack.pop(); m.show(top[0], top[1]); return; }
     const def = m.pages[m.page];
@@ -447,6 +456,7 @@ const HUD_HTML = `<div class="hud-pos">
   <div class="rpm"><b data-r="rpm">0</b><span class="ag-cap">rpm</span></div><div class="gearbox"><b class="gear" data-r="gear">N</b></div>
   <div class="spd"><b data-r="speed">0</b><span class="ag-cap" data-r="unit">km/h</span></div></div></div>
   <div class="hud-green" data-r="green"><b>Green flag</b></div>
+  <pre class="hud-net" data-r="net" title="Click to copy" hidden></pre>
   <div class="hud-start" data-r="startLights" role="status" aria-label="Starting lights"><i></i><i></i><i></i><i></i><i></i></div>
   <div class="hud-mid"><div class="hud-msg" data-r="msg"><i data-r="msgIc"></i><span data-r="msgTxt"></span></div><div class="hud-warn" data-r="warn">Wrong way</div>
   <div class="hud-reset" data-r="reset"><kbd>R</kbd>Reset to track</div>
@@ -475,7 +485,7 @@ function createUI(root, handlers) {
     document.head.appendChild(st);
   }
   const settings = loadSettings();
-  const ui = { settings, screen: '', touch: { active: false, steer: 0, throttle: 0, brake: 0, boost: false } };
+  const ui = { settings, screen: '', online: false, touch: { active: false, steer: 0, throttle: 0, brake: 0, boost: false } };
 
   // ---------------------------------------------------------------- DOM
   const ag = el('div', 'ag');
@@ -563,8 +573,8 @@ function createUI(root, handlers) {
     applySetting(key);
     call('onSetting', key, value);
   }
-  ui.setSetting = (key, value) => {
-    setSetting(key, value);
+  ui.setSetting = (key, value, persist = true) => {
+    setSetting(key, value, persist);
     const m = activeMenu();
     if (m && m.pages) m.show(m.page, m.index);
   };
@@ -621,9 +631,59 @@ function createUI(root, handlers) {
     });
   }
   const NAVHINT = '↑↓ select · ←→ change · Enter confirm';
+  // ---- Multiplayer: the connection, then the lobby (the server's players and the host's settings)
+  const NAME_KEY = 'alpenglow.name', SERVER_KEY = 'alpenglow.server';
+  const LOBBY_KEYS = ['circuit', 'weather', 'timeOfDay', 'field', 'setup', 'skipFormationLap', 'difficulty', 'grid', 'contact'];
+  const stored = (k) => { try { return localStorage.getItem(k) || ''; } catch { return ''; } };
+  const store = (k, v) => { try { localStorage.setItem(k, v); } catch { /* storage unavailable */ } };
+  let lobbyView = { connected: false, status: '' };
+  const textField = (label, key, placeholder) => () => {
+    const row = el('label', 'ag-row ag-field'), input = el('input');
+    input.value = stored(key); input.placeholder = placeholder; input.maxLength = 64; input.spellcheck = false;
+    input.addEventListener('input', () => store(key, input.value.trim()));
+    row.append(el('span', 'lab', label), input);
+    return row;
+  };
+  const optionText = (k) => (SETTINGS_SCHEMA[k].options.find((o) => o[0] === settings[k]) || [0, String(settings[k])])[1];
+  function lobbyNode() {
+    const v = lobbyView, l = v.lobby, box = el('div', 'ag-lobby');
+    if (v.status) box.append(el('p', 'st', v.status));
+    for (const p of (v.connected && l?.players) || []) {
+      const tags = [p.id === l.host ? 'Host' : '', p.racing && l.state !== 'lobby' ? 'Racing' : ''].filter(Boolean).join(' · ');
+      const row = el('div', 'pl' + (p.id === v.me ? ' me' : ''));
+      row.append(el('span', '', p.name), el('span', 'ag-cap', tags));
+      box.append(row);
+    }
+    if (v.connected && l && l.state !== 'lobby') box.append(el('p', 'st', 'A race is under way: you join the next one.'));
+    return box;
+  }
+  const onlinePage = {
+    get title() { return lobbyView.connected ? 'Lobby' : 'Multiplayer'; },
+    get items() {
+      const v = lobbyView;
+      if (!v.connected) return [{ node: lobbyNode }, { node: textField('Name', NAME_KEY, 'Driver') },
+        { node: textField('Server', SERVER_KEY, location.host ? 'This page’s server' : 'host:port') },
+        { label: 'Connect', primary: true, run: () => call('onConnect', { address: stored(SERVER_KEY), name: stored(NAME_KEY) || 'Driver' }),
+          hint: 'Race friends through an Alpenglow race server (npm run serve). Leave Server empty to use the one this page came from.' },
+        back];
+      const host = v.isHost && v.lobby?.state === 'lobby';
+      return [{ node: lobbyNode },
+        ...(host ? [{ label: 'Start race', primary: true, run: () => call('onLobbyStart'), hint: 'Everyone in the lobby races; rivals fill the rest of the grid.' }] : []),
+        { label: 'Car', page: 'cars', detail: () => MENU_CARS.find((c) => c.id === settings.car)?.name, hint: SETTINGS_SCHEMA.car.hint },
+        ...LOBBY_KEYS.map((k) => (host ? { key: k } : { label: SETTINGS_SCHEMA[k].label, detail: () => optionText(k), hint: 'The host chooses.' })),
+        { label: 'Leave', run: () => call('onLeave'), hint: 'Disconnect from the race server.' }];
+    },
+  };
+  ui.showLobby = (view) => {
+    lobbyView = view;
+    if (ui.screen !== 'title') return;
+    if (titleMenu.page === 'online') titleMenu.show('online', Math.min(titleMenu.index, titleMenu.rows.length));
+    else if (view.open) { titleMenu.open(titlePages, 'main'); titleMenu.enter('online'); }
+  };
   const titlePages = Object.assign({
     main: { items: [
       { label: 'Start race', primary: true, run: start, hint: () => lapsText(circuitOf(settings.circuit).laps) + (settings.timeOfDay === 'dusk' ? ' into the dusk' : settings.timeOfDay === 'golden' ? ' at golden hour' : ' in the afternoon') + '. Nineteen rivals. ' + NAVHINT },
+      { label: 'Multiplayer', page: 'online', hint: 'Race friends on your network or your own server.' },
       { key: 'circuit', hint: () => circuitOf(settings.circuit).blurb || '' },
       { label: 'Car', page: 'cars', detail: () => MENU_CARS.find((c) => c.id === settings.car)?.name, hint: SETTINGS_SCHEMA.car.hint },
       { key: 'field' }, { key: 'skipFormationLap' }, { key: 'setup' }, { key: 'difficulty' }, { key: 'grid' }, { key: 'weather' }, { key: 'timeOfDay' },
@@ -640,23 +700,27 @@ function createUI(root, handlers) {
       } })),
     ] : []), back] },
     credits: { title: 'Credits', items: [{ node: credits }, back] },
+    online: onlinePage,
   }, subPages);
   function resume() { ui.showHud(); call('onResume'); }
   function pause() { if (ui.screen !== 'hud') return; ui.showPause(); call('onPause'); }
   const pausePages = Object.assign({
-    main: { onBack: resume, items: [
-      { label: 'Resume', primary: true, run: resume, hint: '' },
-      { label: 'Restart race', run: () => call('onRestart'), hint: 'Return to the start.' },
+    // (a network race runs on behind the menu, and cannot be restarted from here)
+    main: { onBack: resume, get items() { return [
+      { label: 'Resume', primary: true, run: resume, hint: ui.online ? 'The race goes on while this menu is open.' : '' },
+      ...(ui.online ? [] : [{ label: 'Restart race', run: () => call('onRestart'), hint: 'Return to the start.' }]),
       { label: 'Driving aids', page: 'aids', hint: 'Changes apply immediately.' },
       { label: 'Settings', page: 'settings', hint: 'Camera, graphics, track map, units and sound.' },
       { label: 'Controls', page: 'controls', hint: 'Keyboard and gamepad layout.' },
-      { label: 'Quit to title', run: () => call('onQuit'), hint: '' },
-    ] },
+      { label: ui.online ? 'Leave race' : 'Quit to title', run: () => call('onQuit'), hint: ui.online ? 'Disconnect: the server’s AI drives your car home.' : '' },
+    ]; } },
   }, subPages);
-  const resultsPages = { main: { items: [
-    { label: 'Race again', primary: true, run: () => call('onRestart') },
-    { label: 'Back to title', run: () => call('onQuit') },
-  ] } };
+  const resultsPages = { main: { get items() {
+    return ui.online ? [{ label: 'Back to lobby', primary: true, run: () => call('onQuit') }] : [
+      { label: 'Race again', primary: true, run: () => call('onRestart') },
+      { label: 'Back to title', run: () => call('onQuit') },
+    ];
+  } } };
 
   // ---------------------------------------------------------------- HUD state
   const S = {
@@ -1247,6 +1311,13 @@ function createUI(root, handlers) {
     resetHud();
     setScreen('intro');
   };
+  ui.setNetStats = (text) => {
+    R.net.hidden = !text;
+    if (text && R.net.textContent !== text) R.net.textContent = text;
+  };
+  R.net.addEventListener('click', () => {
+    navigator.clipboard?.writeText(R.net.textContent).then(() => ui.message('Connection report copied', 'info', 2), () => {});
+  });
   ui.showHud = () => {
     S.t30 = S.t20 = S.t10 = S.t4 = S.t1 = 0; S.lastNow = 0;
     setScreen('hud');
@@ -1299,6 +1370,7 @@ function createUI(root, handlers) {
   };
   function onKey(e) {
     if (e.defaultPrevented || e.ctrlKey || e.metaKey || e.altKey) return;
+    if (e.target?.tagName === 'INPUT' && e.code !== 'Escape') return;      // typing a name or a server address
     const sc = ui.screen, k = e.code;
     if (e.target?.closest?.('.ag-model-credits a') && (k === 'Enter' || k === 'NumpadEnter')) return;
     if (sc === 'title' || sc === 'pause' || sc === 'results') {

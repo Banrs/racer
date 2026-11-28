@@ -22832,7 +22832,7 @@ __m["net/protocol.js"] = (() => {
 // Timing (laps, sectors, gaps, order) changes slowly and goes as JSON (timingOf / applyTiming).
 const { makeRecord, encodeCar, decodeCar } = __m["net/carstate.js"];
 
-const PROTOCOL = 3;
+const PROTOCOL = 4;
 const KIND = { JSON: 0, CAR: 1, SNAPSHOT: 2 };
 const PHASES = ['formation', 'grid', 'racing', 'finished'];
 
@@ -23092,7 +23092,10 @@ class NetClient {
   loaded(raceOptions) { this.send({ type: 'loaded', race: raceOptions }); }
   close() { this.handlers = {}; this.ws.close(); }
 
-  get isHost() { return !!this.lobbyState && this.lobbyState.host === this.id; }
+  // may choose the settings and start (the host player, or anyone while nobody plays on the host machine)
+  get isHost() { return !!this.lobbyState?.players?.find((p) => p.id === this.id)?.control; }
+  // plays on the host machine itself
+  get isHostPlayer() { return !!this.lobbyState && this.lobbyState.host === this.id; }
 
   follow(race) {
     this.race = race;
@@ -23317,9 +23320,9 @@ function createOnline(hooks) {
       const client = net = new NetClient(serverUrl(address), { name, car: ui.settings.car }, {
         lobby: (l) => {
           lobby = l;
-          // everyone sees (and builds) the host's choices; only the host's own menu changes them. A new host's menu
-          // goes to the room as it stands, so what the host sees is what the room races with.
-          if (!client.isHost) { for (const k of LOBBY_KEYS) if (k in l.settings) ui.setSetting(k, l.settings[k], false); }
+          // everyone sees (and builds) the room's settings. The host player's menu goes to the room as it stands when
+          // they join, so what they see is what the room races with; anyone else's menu follows the room.
+          if (!client.isHostPlayer) { for (const k of LOBBY_KEYS) if (k in l.settings) ui.setSetting(k, l.settings[k], false); }
           else if (!client.sentSettings && l.state === 'lobby') {
             client.sentSettings = true;
             client.settings(Object.fromEntries(LOBBY_KEYS.map((k) => [k, ui.settings[k]])));
@@ -24638,6 +24641,7 @@ function createUI(root, handlers) {
   const optionText = (k) => (SETTINGS_SCHEMA[k].options.find((o) => o[0] === settings[k]) || [0, String(settings[k])])[1];
   function lobbyNode() {
     const v = lobbyView, l = v.lobby, box = el('div', 'ag-lobby');
+    if (v.connected && l?.server) box.append(el('p', 'st', 'Hosted by ' + l.server + (l.host ? '' : ' · anyone here can set up and start the race')));
     if (v.status) box.append(el('p', 'st', v.status));
     for (const p of (v.connected && l?.players) || []) {
       const tags = [p.id === l.host ? 'Host' : '', p.racing && l.state !== 'lobby' ? 'Racing' : ''].filter(Boolean).join(' · ');
@@ -24710,7 +24714,7 @@ function createUI(root, handlers) {
   const pausePages = Object.assign({
     // (a network race runs on behind the menu, and cannot be restarted from here)
     main: { onBack: resume, get items() { return [
-      { label: 'Resume', primary: true, run: resume, hint: ui.online ? 'The race goes on while this menu is open.' : '' },
+      { label: 'Resume', primary: true, run: resume, hint: ui.online ? 'The race goes on: the AI drives your car while this menu is open.' : '' },
       ...(ui.online ? [] : [{ label: 'Restart race', run: () => call('onRestart'), hint: 'Return to the start.' }]),
       { label: 'Driving aids', page: 'aids', hint: 'Changes apply immediately.' },
       { label: 'Settings', page: 'settings', hint: 'Camera, graphics, track map, units and sound.' },
@@ -27364,6 +27368,9 @@ function startDemo(car = app.ui.settings.car) {
   app.ui.restrictSetting('camera', app.game.camera.views);
 }
 // (in a network race the host asks the server; the others cannot skip)
+// In a network race the room's AI drives this car while the driver cannot see the road: the tab hidden, or the
+// pause menu over it. Back in view, the car comes back where the AI has it.
+const netAway = () => app.online.away(document.hidden || app.ui.screen === 'pause');
 const skipFormation = () => (app.ui.online ? app.online.skip() : app.game.skipFormation());
 
 const handlers = {
@@ -27379,8 +27386,9 @@ const handlers = {
     else if (app.flow === 'results') app.online.backToLobby();
     else { app.online.leave(); toTitle(); }
   },
-  onPause() { if (!app.ui.online) app.game.paused = true; app.audio.setPaused(true); },     // (a network race goes on)
-  onResume() { app.game.paused = false; app.audio.setPaused(false); },
+  // (a network race goes on behind the pause menu, with the room's AI driving this car until the menu closes)
+  onPause() { if (!app.ui.online) app.game.paused = true; app.audio.setPaused(true); netAway(); },
+  onResume() { app.game.paused = false; app.audio.setPaused(false); netAway(); },
   onSkipIntro() { if (app.flow === 'intro') enterHud(); },
   onRespawn() { app.game.respawn(); },
   onSkipFormation() { if (app.flow === 'race') skipFormation(); },
@@ -27707,8 +27715,8 @@ async function boot() {
     };
     for (const t of WAKE) window.addEventListener(t, wake, { passive: true });
     document.addEventListener('visibilitychange', () => {
-      app.online.away(document.hidden);           // a hidden tab stops driving: the server's AI holds the car
       if (document.hidden && app.flow === 'race' && app.ui.screen === 'hud' && app.game.state !== 'finished') { app.ui.showPause(); handlers.onPause(); }
+      netAway();                                   // a hidden tab stops driving: the room's AI holds the car
       // (title, intro and results keep the demo engines running otherwise; the pause menu stays silent when shown again)
       if (app.audio && app.audio.ok) app.audio.setPaused(document.hidden || app.ui.screen === 'pause');
     });

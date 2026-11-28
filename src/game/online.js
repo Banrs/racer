@@ -59,9 +59,9 @@ function createOnline(hooks) {
       const client = net = new NetClient(serverUrl(address), { name, car: ui.settings.car }, {
         lobby: (l) => {
           lobby = l;
-          // everyone sees (and builds) the host's choices; only the host's own menu changes them. A new host's menu
-          // goes to the room as it stands, so what the host sees is what the room races with.
-          if (!client.isHost) { for (const k of LOBBY_KEYS) if (k in l.settings) ui.setSetting(k, l.settings[k], false); }
+          // everyone sees (and builds) the room's settings. The host player's menu goes to the room as it stands when
+          // they join, so what they see is what the room races with; anyone else's menu follows the room.
+          if (!client.isHostPlayer) { for (const k of LOBBY_KEYS) if (k in l.settings) ui.setSetting(k, l.settings[k], false); }
           else if (!client.sentSettings && l.state === 'lobby') {
             client.sentSettings = true;
             client.settings(Object.fromEntries(LOBBY_KEYS.map((k) => [k, ui.settings[k]])));

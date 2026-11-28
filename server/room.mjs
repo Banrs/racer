@@ -1,14 +1,18 @@
 // One race room: the lobby (who is in, the host's settings) and the race it runs.
 //
-// The first player in is the host: they choose the settings and start. Starting sends every player the race setup
+// The host is the machine the server runs on (the room's name is that machine's). A person playing on it (connected
+// from that machine itself) is the host player: they choose the settings and start. With nobody playing on it (a
+// server on its own, or with only bot drivers there), any person in the lobby may; bots only with no person in.
+// Starting sends every player the race setup
 // ('race'); each builds the circuit and its race and answers 'loaded' with the race options it built (the host's are
 // the ones raced here). Then the server runs the race in the 'host' role: the AI field and race control here, each
 // human car on its driver's machine (see NETWORK ROLES in src/sim/race.js).
 //
 // Messages (JSON unless noted; see src/net/protocol.js):
-//   in   hello { protocol, name, car } · ping { t } · profile { name, car } · settings { settings } (host) · start (host)
+//   in   hello { protocol, name, car, bot (a bot driver) } · ping { t } · profile { name, car } · settings { settings } · start (who controls)
 //        loaded { race } · away { away } (tab hidden / shown) · skip (host: skip the formation lap) · CAR (binary)
-//   out  welcome { id } · pong { t, ts } · lobby { players, host, settings, state } · race { config } · go
+//   out  welcome { id } · pong { t, ts } · lobby { players [{ ..., bot, control }], host (player id, 0: none playing), server (host machine), settings, state }
+//        · race { config } · go
 //        handover { slot, to: 'you' | 'host', t, rec } · events { events } · timing · end · error { text } · SNAPSHOT (binary)
 import { CIRCUITS, circuitById } from '../src/world/circuits/index.js';
 import { prepareCircuit } from '../src/world/surveyedroad.js';
@@ -51,9 +55,10 @@ function cleanSettings(cur, s) {
 const cleanName = (n) => String(n ?? '').replace(/[^\p{L}\p{N} ._'-]/gu, '').trim().slice(0, 18) || 'Driver';
 
 class Room {
-  // defaults: settings to start the lobby with (a server's --grid-size, say)
-  constructor({ log = console.log, defaults = {} } = {}) {
+  // name: the host machine's, for the lobby · defaults: settings to start the lobby with (a server's --grid-size, say)
+  constructor({ log = console.log, defaults = {}, name = '' } = {}) {
     this.log = log;
+    this.name = String(name).slice(0, 40);
     this.players = [];           // in joining order; the first one through hello is the host
     this.nextId = 1;
     this.settings = cleanSettings(DEFAULTS, defaults);
@@ -61,11 +66,19 @@ class Room {
     this.race = null;
   }
 
-  get host() { return this.players.find((p) => p.greeted) || null; }
+  // the host player: the first person playing on the host machine itself, if any
+  get host() { return this.players.find((p) => p.greeted && p.local && !p.bot) || null; }
 
-  // socket: { send(bytes), close(), buffered }
-  join(socket) {
-    const p = { id: this.nextId++, socket, name: 'Driver', car: null, slot: -1, loaded: false, away: false, greeted: false };
+  // who may choose the settings and start: the host player; with none, any person in; with no person, the bots
+  _controls(p) {
+    const h = this.host;
+    if (h) return p === h;
+    return this.players.some((q) => q.greeted && !q.bot) ? !p.bot : true;
+  }
+
+  // socket: { send(bytes), close(), buffered } · local: the connection comes from the host machine itself
+  join(socket, { local = false } = {}) {
+    const p = { id: this.nextId++, socket, local, name: 'Driver', car: null, slot: -1, loaded: false, away: false, greeted: false };
     this.players.push(p);
     return p;
   }
@@ -85,11 +98,11 @@ class Room {
   message(p, m) {
     if (!m || typeof m.type !== 'string') return;
     if (!p.greeted && m.type !== 'hello') return;
-    const host = p === this.host;
+    const host = this._controls(p);
     switch (m.type) {
       case 'hello':
         if (m.protocol !== PROTOCOL) { this._send(p, { type: 'error', text: 'This game is a different version from the server. Reload the page.' }); p.socket.close(); return; }
-        p.greeted = true; p.name = cleanName(m.name); p.car = typeof m.car === 'string' ? m.car : null;
+        p.greeted = true; p.name = cleanName(m.name); p.car = typeof m.car === 'string' ? m.car : null; p.bot = m.bot === true;
         this._send(p, { type: 'welcome', id: p.id });
         this.log(`${p.name} joined`);
         if (this.state !== 'lobby') this._send(p, { type: 'error', text: 'A race is under way: you will join the next one.' });
@@ -131,8 +144,8 @@ class Room {
   _broadcast(msg) { const b = encodeJSON(msg); for (const p of this.players) if (p.greeted) p.socket.send(b); }
   _lobby() {
     this._broadcast({
-      type: 'lobby', state: this.state, settings: this.settings, host: this.host?.id ?? 0,
-      players: this.players.filter((p) => p.greeted).map((p) => ({ id: p.id, name: p.name, car: p.car, slot: p.slot, racing: p.slot >= 0 })),
+      type: 'lobby', state: this.state, settings: this.settings, host: this.host?.id ?? 0, server: this.name,
+      players: this.players.filter((p) => p.greeted).map((p) => ({ id: p.id, name: p.name, car: p.car, slot: p.slot, racing: p.slot >= 0, bot: !!p.bot, control: this._controls(p) })),
     });
   }
 

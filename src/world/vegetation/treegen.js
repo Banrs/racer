@@ -443,7 +443,7 @@ function growLog(g) {
 }
 function growStump(g) {
   const { P, lod } = g, mb = g.mb, sides = lod === 0 ? 10 : 6;
-  g.H = P.H; g.cbH = 99;
+  g.cbH = 99;
   g.trunk(P.H, P.TR, { sides, rings: lod === 0 ? 4 : 2, flat: true });
   const ct = g.centre(P.H);
   capFan(mb, ct[0], P.H, ct[1], Y, sides, 0.8, (a) => [ct[0] + Math.cos(a) * P.TR * 0.88, P.H, ct[1] + Math.sin(a) * P.TR * 0.88]);

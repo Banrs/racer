@@ -383,7 +383,7 @@ function outlineWalls(B, F, top, mat, col) {
 }
 // Building on its footprint: plain walls with parapet and a flush flat roof.
 function footprintBuilding(track, scene, b) {
-  const F = prepareFootprint(track, b.pts, 6);
+  const F = prepareFootprint(track, b.pts);
   if (!F) return;
   const B = new GeomBuilder(), h = (b.levels || 2) * 3.1 + 1.2;
   outlineWalls(B, F, () => h + 0.25, SM.CLAD, [0.6, 0.58, 0.54]);

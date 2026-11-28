@@ -13,6 +13,11 @@ const nrm = (a) => { const l = Math.hypot(a[0], a[1], a[2]) || 1; return [a[0] /
 const hash = (n) => { const x = Math.sin(n * 127.1 + 311.7) * 43758.5453; return x - Math.floor(x); };
 const lin = srgbHex;
 
+// Unit normal of the face spanned by e1, e2, turned to agree with `hint` (a rough outward direction) if given.
+const faceN = (e1, e2, hint) => {
+  const n = nrm(cross(e1, e2));
+  return hint && n[0] * hint[0] + n[1] * hint[1] + n[2] * hint[2] < 0 ? [-n[0], -n[1], -n[2]] : n;
+};
 // World point in frame F: a along tangent, l along lateral axis, h above F.y (sheared by F.gy if present).
 const pt = (F, a, l, h) => [F.x + F.tx * a + F.lx * l, F.gy ? F.y + h + F.gy * a : F.y + h, F.z + F.tz * a + F.lz * l];
 
@@ -24,9 +29,7 @@ class GeomBuilder {
   // Flat quad a-b-c-d (around the face). hint: rough outward direction.
   // uv: [u0, v0, u1, v1] mapped a=(u0,v0) b=(u1,v0) c=(u1,v1) d=(u0,v1); by default metres along a->b and a->d.
   quad(a, b, c, d, mat, col, hint, uv) {
-    const e1 = sub(b, a), e2 = sub(d, a);
-    let n = nrm(cross(e1, e2));
-    if (hint && n[0] * hint[0] + n[1] * hint[1] + n[2] * hint[2] < 0) n = [-n[0], -n[1], -n[2]];
+    const e1 = sub(b, a), e2 = sub(d, a), n = faceN(e1, e2, hint);
     const u = uv || [0, 0, Math.hypot(e1[0], e1[1], e1[2]), Math.hypot(e2[0], e2[1], e2[2])];
     const mb = this.mb, m = mat / 255;
     const i0 = mb.vertex(a[0], a[1], a[2], n[0], n[1], n[2], u[0], u[1], col[0], col[1], col[2], m);
@@ -38,8 +41,7 @@ class GeomBuilder {
   }
 
   tri(a, b, c, mat, col, hint) {
-    let n = nrm(cross(sub(b, a), sub(c, a)));
-    if (hint && n[0] * hint[0] + n[1] * hint[1] + n[2] * hint[2] < 0) n = [-n[0], -n[1], -n[2]];
+    const n = faceN(sub(b, a), sub(c, a), hint);
     const mb = this.mb, m = mat / 255;
     const ids = [a, b, c].map((p) => mb.vertex(p[0], p[1], p[2], n[0], n[1], n[2], p[0] + p[2], p[1], col[0], col[1], col[2], m));
     mb.tri(ids[0], ids[1], ids[2]);

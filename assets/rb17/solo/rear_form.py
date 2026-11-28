@@ -154,8 +154,7 @@ def form(bm, hand):
             before_slot = 1 - ease((t - 1.14) / 0.195)
             jamb = die.rear_jamb(t, start, 20, rim)
             if t < press.AFT:
-                web = press._web(t, press._blade_row((t, None, "land"))[0])
-                press.mounting_return(jamb, 20, t, web)
+                press.mounting_return(jamb, 20, t)
             jamb = partition_jamb(jamb, ycut, spacing)
             # Use the same longitudinal crown rail all the way to the
             # sidepod. The interior mount and the wheel return keep their seats.

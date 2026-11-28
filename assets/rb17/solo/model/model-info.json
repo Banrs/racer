@@ -4,10 +4,10 @@
     900000
   ],
   "ceiling": 1000000,
-  "assembledTriangles": 810436,
+  "assembledTriangles": 818497,
   "instances": 199,
   "trianglesByInstalledPart": {
-    "Primary coachwork": 225701,
+    "Primary coachwork": 233314,
     "Engine spine and fin envelope": 39105,
     "Right rear wheelhouse liner": 16416,
     "Left rear wheelhouse liner": 16416,
@@ -82,8 +82,8 @@
     "R | recessed optical cassette": 7824,
     "R | bonnet light guide": 5696,
     "R | six projector optics": 1416,
-    "Inner carbon duct laminate L": 1512,
-    "Inner carbon duct laminate R": 1512,
+    "Inner carbon duct laminate L": 1736,
+    "Inner carbon duct laminate R": 1736,
     "Brake bell \u00b7 Front Left": 2432,
     "Brake bell \u00b7 Front Right": 2432,
     "Brake bell.001 \u00b7 Rear Left": 2368,
@@ -207,6 +207,6 @@
     "Wiper \u2022 tapered carbon arm": 312,
     "Wiper \u2022 tension link": 68
   },
-  "GLBAssembledTriangles": 810436,
-  "GLBTrianglesInDefinitions": 748916
+  "GLBAssembledTriangles": 818497,
+  "GLBTrianglesInDefinitions": 756977
 }

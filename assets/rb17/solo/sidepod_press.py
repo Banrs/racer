@@ -7,7 +7,7 @@ face above the rear fork.
 """
 
 from functools import lru_cache
-from math import sin, pi
+from math import atan, atan2, cos, pi, sin
 from mathutils import Vector
 from pathlib import Path
 import json
@@ -65,15 +65,15 @@ FRONT_FRAMES = (
 # roll, keel height, radial distance from shoulder to sill tangent, in metres.
 SECTIONS = (
     (FORE, 0.968, 0.629, 0.619, 0.014),
-    (-0.780, 0.890, 0.639, 0.626, 0.024),
-    (-0.680, 0.830, 0.649, 0.635, 0.036),
-    (-0.580, 0.804, 0.652, 0.637, 0.052),
-    (-0.450, 0.817, 0.630, 0.610, 0.074),
-    (-0.300, 0.847, 0.601, 0.540, 0.094),
-    (-0.150, 0.875, 0.552, 0.436, 0.108),
-    (0.035, 0.902, 0.481, 0.332, 0.116),
-    (0.235, 0.910, 0.408, 0.242, 0.114),
-    (0.435, 0.894, 0.342, 0.202, 0.106),
+    (-0.780, 0.891, 0.626, 0.611, 0.024),
+    (-0.680, 0.829, 0.637, 0.615, 0.036),
+    (-0.580, 0.800, 0.640, 0.613, 0.052),
+    (-0.450, 0.815, 0.626, 0.601, 0.074),
+    (-0.300, 0.844, 0.594, 0.555, 0.094),
+    (-0.150, 0.866, 0.551, 0.460, 0.108),
+    (0.035, 0.887, 0.491, 0.350, 0.116),
+    (0.235, 0.891, 0.423, 0.257, 0.114),
+    (0.435, 0.884, 0.348, 0.205, 0.106),
     (0.610, 0.853, 0.282, 0.170, 0.092),
     (0.750, 0.833, 0.242, 0.156, 0.076),
     (0.855, 0.816, 0.224, 0.160, 0.064),
@@ -127,24 +127,29 @@ DRAW = (
     (AFT, 0.056),
 )
 # Monotonic sweeping free edges of the upper rear housing and lower passage.
-UPPER_CUT = (
-    (0.740, 0.680, 0.460),
-    (0.800, 0.704, 0.452),
-    (0.855, 0.744, 0.430),
-    (0.910, 0.810, 0.392),
-    (0.965, 0.882, 0.342),
-    (1.015, 0.932, 0.306),
-    (AFT, 0.960, 0.290),
+# The roof of the open passage turns down inside the wheel housing. Its
+# outboard moulding continues independently to the outside of the rear tyre.
+FORK_ROOF = CubicHermiteSpline(
+    [0.86, AFT], [[0.631, 0.428], [0.646, 0.295]], [[0.32, 1.20], [-0.20, -1.80]]
 )
 LOWER_CUT = (
     (0.740, 0.656, 0.396),
     (0.800, 0.660, 0.374),
-    (0.855, 0.644, 0.344),
-    (0.910, 0.616, 0.314),
-    (0.965, 0.576, 0.292),
-    (1.015, 0.538, 0.276),
-    (AFT, 0.515, 0.269),
+    (0.855, 0.624, 0.385),
+    (0.910, 0.600, 0.360),
+    (0.965, 0.567, 0.331),
+    (1.015, 0.534, 0.303),
+    (AFT, 0.506, 0.276),
 )
+# The underside of the upper lip is a ruled draw tangent to the rolled edge.
+# The rear arch turns from the side of the wheelhouse into its inner vault.
+HOUSING_LIP_RADIUS = 0.0194
+ARCH_SECTION = CubicHermiteSpline(
+    [0.680, 0.938, 1.005, AFT],
+    [[0.808, 0.548], [0.862, 0.268], [0.917, 0.252], [0.960, 0.290]],
+    [[0.61, 0.03], [0.09, -1.80], [0.84, 0.30], [0.35, 0.63]],
+)
+ROOF_COURSE, SILL_COURSE, DECK_COURSE = 10, 12, 13
 
 
 def _mix(a, b, f):
@@ -203,9 +208,14 @@ def _stations():
             0.774,
             0.783,
             0.815,
+            0.837,
             0.860,
+            0.878,
+            0.895,
             0.910,
+            0.933,
             0.955,
+            0.976,
             1.000,
             1.040,
             AFT,
@@ -224,15 +234,6 @@ def _lower(x):
     upper = outer_coedge(x)
     y0 = upper.y + (w - upper.y) * 0.055
     z0 = upper.z - _section(DROP, x)[0]
-    if x < -0.300:
-        tangent = seat_tangent(x)
-        slope = tangent.z / tangent.y
-        # A single convex shoulder rolls away from the fender into the sill.
-        # Both the underside and the outer edge follow the section's draw.
-        fair = 1 - _ease(-0.520, -0.300, x)
-        draw = fair * (z0 + (w - y0) * (slope - 0.09) - shoulder)
-        shoulder += draw
-        keel += draw
     if x > 0.160:
         y, z = _section(BRANCH, x)
         t = _ease(0.160, 0.302, x)
@@ -467,10 +468,25 @@ def _roll(p):
     _, _, w, z, k, run = _lower(x)
     iy, iz = _section(PAN, x)
     depth = z - k
+    # One continuous turn connects the deck tangent to the sill and undertray.
+    start = Vector((x, w, z))
+    end = Vector((x, w - run, k + 0.10 * depth))
+    dy = 0.0003
+    deck_slope = (_deck_z(x, w) - _deck_z(x, w - dy)) / dy
+    pan_slope = (underside_height(x, end.y) - underside_height(x, end.y - dy)) / dy
+    # Two cubic arcs share the vertical tangent at the broadest point.
+    round_width = min(0.18 * run, 0.28 * depth)
+    nose = Vector((x, w + round_width, z - 0.36 * depth))
+    c1 = start + Vector((0, 0.70 * round_width, 0.70 * round_width * deck_slope))
+    c2 = nose + Vector((0, 0, 0.18 * depth))
+    c3 = nose - Vector((0, 0, 0.47 * depth))
+    c4 = end + Vector((0, 0.40 * run, 0.40 * run * pan_slope))
     return [
-        Vector((x, w + 0.041 * run, z - 0.39 * depth)),
-        Vector((x, w - 0.33 * run, k - 0.047 * depth)),
-        Vector((x, w - run, k + 0.10 * depth)),
+        _bezier(start, c1, c2, nose, 0.55),
+        nose,
+        _bezier(nose, c3, c4, end, 0.35),
+        _bezier(nose, c3, c4, end, 0.70),
+        end,
         Vector((x, iy, iz)),
     ]
 
@@ -560,87 +576,123 @@ def _bezier(a, b, c, d, t):
     return s * s * s * a + 3 * s * s * t * b + 3 * s * t * t * c + t * t * t * d
 
 
+def _housing_roll(x, fraction, radius):
+    top = outer_coedge(x)
+    tangent = seat_tangent(x)
+    down = Vector((0, tangent.z, -tangent.y))
+    crossfall = _mix(0.178, 0.221, _clamp((x - 0.58) / 0.20))
+    angle = fraction * (pi + atan2(tangent.z, tangent.y) - atan(crossfall))
+    return top + radius * (sin(angle) * tangent + (1 - cos(angle)) * down), crossfall
+
+
+def shelf_height(x, y):
+    """Underside tangent plane of the rear housing at a longitudinal section."""
+    contact, slope = _housing_roll(x, 1.0, HOUSING_LIP_RADIUS)
+    return contact.z + slope * (y - contact.y)
+
+
 def _web(s, lower):
+    """Sweep one skin from the rolled upper edge around the casting to the lower arm."""
     u = outer_coedge(s)
     tangent = seat_tangent(s)
     span = (u - lower).length
-    # The first strip has exactly the tangent of the physical clamshell at
-    # the shared boundary. No false crease is added before the pocket opens.
-    simple = [
+    phases = (
+        0,
+        0.045,
+        0.09,
+        0.15,
+        0.23,
+        0.31,
+        0.38,
+        0.45,
+        0.54,
+        0.62,
+        0.71,
+        0.79,
+        0.89,
+        1,
+    )
+    front = [
         _bezier(
             u,
-            u + tangent * (span * 0.28),
-            lower - Vector((0, 1.0, -0.18)) * (span * 0.27),
+            u + tangent * (0.28 * span),
+            lower - Vector((0, 1, -0.18)) * (0.27 * span),
             lower,
             t,
         )
-        for t in (0.0, 0.12, 0.27, 0.43, 0.58, 0.76, 1.0)
+        for t in phases
     ]
-    if s <= 0.160:
-        return simple
-    t = _ease(0.160, 0.480, s)
+    if s <= 0.16:
+        return front
     draw = _section(DRAW, s)[0]
-    height = u.z - lower.z
-    # A rounded lip turns into the recessed wall. Its section follows the
-    # upper ledge independently of the descending lower branch.
-    radius = 0.0085
-    down = Vector((0, tangent.z, -tangent.y))
-    free = [
-        u,
-        u + tangent * (0.55 * radius),
-        u + radius * (tangent + down),
-        Vector((s, _mix(u.y, lower.y, 0.30) - 0.22 * draw, u.z - 0.48 * height)),
-        Vector((s, _mix(u.y, lower.y, 0.56) - 0.40 * draw, u.z - 0.68 * height)),
-        Vector((s, lower.y - 0.65 * draw, lower.z + 0.12 * height)),
+    weight = _ease(0.16, 0.38, s)
+    radius = min(HOUSING_LIP_RADIUS, 0.31 * max(0.0, u.z - lower.z))
+    roll = [_housing_roll(s, f, radius)[0] for f in (0, 0.30, 0.66, 1.0)]
+    contact = roll[-1]
+    _, slope = _housing_roll(s, 1.0, radius)
+    roof_y = lower.y - 0.80 * draw
+    rolled_depth = min(0.028, 0.30 * max(0, (contact.y - roof_y)))
+    roof = Vector((s, roof_y, contact.z + slope * (roof_y - contact.y) - rolled_depth))
+    sill = Vector((s, lower.y - 0.65 * draw, lower.z + 0.12 * (u.z - lower.z)))
+    passage = _ease(0.735, 0.854, s)
+    if passage:
+        cut = max(s, 0.86)
+        y, z = FORK_ROOF(cut) + (s - cut) * FORK_ROOF(cut, 1)
+        roof = roof.lerp(Vector((s, y, z)), passage)
+        y, z = _section(LOWER_CUT, s)
+        sill = sill.lerp(
+            Vector((s, min(y, lower.y - 0.016), max(z, lower.z + 0.009))), passage
+        )
+
+    # The small outlet is trimmed afterwards. Across its stock the wall has
+    # one transverse pitch all the way to the turn into the large passage.
+    land_y = roof.y + min(0.022, 0.24 * max(0, contact.y - roof.y))
+    land = Vector((s, land_y, contact.z + slope * (land_y - contact.y)))
+    land = land.lerp(roof + Vector((0, 0.024, 0.025)), passage)
+    jamb = contact.lerp(land, 0.55)
+    sweep = _ease(0.605, 0.760, s)
+    if sweep:
+        arch_y, arch_z = ARCH_SECTION(max(0.680, s))
+        jamb = jamb.lerp(Vector((s, arch_y, arch_z)), sweep)
+
+    # Radius the turn from the flank into the tunnel. The two tangent lengths
+    # scale with the available width at the narrow leading end of the pressing.
+    outside = contact - jamb
+    inside = land - jamb
+    run = min(0.057, 0.33 * outside.length, 0.33 * inside.length)
+    a = jamb + run * outside.normalized()
+    b = jamb + run * inside.normalized()
+    crown = 0.25 * a + 0.5 * jamb + 0.25 * b
+    nose = roof.lerp(sill, 0.5)
+    nose.x -= 0.017 * passage
+    nose.y -= 0.012 * passage
+    courses = [
+        *roll,
+        contact.lerp(a, 0.48),
+        a,
+        crown,
+        b,
+        b.lerp(land, 0.50),
+        land,
+        roof,
+        nose,
+        sill,
         lower,
     ]
-    # The two free edges separate toward the rear wheelhouse and the floor.
-    f = _ease(0.715, 0.845, s)
-    if f:
-        yu, zu = _section(UPPER_CUT, s)
-        yl, zl = _section(LOWER_CUT, s)
-        roof = Vector((s, yu, zu))
-        sill = Vector((s, min(yl, lower.y - 0.016), max(zl, lower.z + 0.009)))
-        free[3] = free[3].lerp(roof, f)
-        turn = roof.lerp(sill, 0.48)
-        turn.x -= 0.010
-        turn.y -= 0.018
-        turn.z += 0.006
-        free[4] = free[4].lerp(turn, f)
-        free[5] = free[5].lerp(sill, f)
-    # The casting continues into the actual rear-wheel jamb. Its final
-    # transverse section is shared with the housing on the other side of the
-    # parting plane and the lower branch terminates independently below.
-    closing = _ease(0.955, AFT, s)
-    if closing:
-        heel = Vector((s, 0.960, 0.290))
-        for j, frac in enumerate((0.0, 0.05, 0.465, 1.0)):
-            q = u.lerp(heel, frac)
-            q.y += 0.007 * sin(pi * frac)
-            free[j] = free[j].lerp(q, closing)
-    return [a.lerp(b, t) for a, b in zip(simple, free)]
+    return [p.lerp(q, weight) for p, q in zip(front, courses)]
 
 
-def mounting_return(section, course, s, web):
-    """Form the inboard bond flange against the actual sidepod cassette wall."""
-    # The upper extractor opens between the second and third web courses.
-    # Its mounting flange stops above the port. Aft of the extractor the
-    # flange continues to the upper edge of the fork.
-    end = _ease(0.79, 0.87, s)
-    rail = np.array(
-        [tuple(p) for p in (*web[:3], web[2].lerp(web[3], max(0.005, end)))]
-    )
-    tangent = np.gradient(rail[:, 1:], axis=0)
-    tangent /= np.linalg.norm(tangent, axis=1)[:, None]
-    inside = rail.copy()
-    inside[:, 1] += 0.012 * tangent[:, 1]
-    inside[:, 2] -= 0.012 * tangent[:, 0]
-    distances = np.r_[0.0, np.cumsum(np.linalg.norm(np.diff(inside, axis=0), axis=1))]
-    profile = PchipInterpolator(distances / distances[-1], inside, axis=0)
+def mounting_return(section, course, s):
+    """Turn the short bond flange back under the deck at its cassette seat."""
     start = 32 - course
-    seat = section[start] - inside[0]
+    tangent = np.asarray(seat_tangent(s))
+    down = np.array([0, tangent[2], -tangent[1]])
+    seat = section[start - 1].copy()
     for j, u in enumerate(np.linspace(0, 1, len(section) - start)):
-        section[start + j] = profile(u) + (1 - _ease(0, 0.42, u)) * seat
+        # Fold through the 3 mm gauge and tuck the bonding land under the lid.
+        section[start + j] = (
+            seat + (0.003 + 0.002 * u) * down - (0.002 + 0.014 * u) * tangent
+        )
     return section
 
 
@@ -669,38 +721,28 @@ def pressing(sign):
         s = row[0]
         deck = _blade_row(row)
         web = _web(s, deck[0])
-        # The small upper extractor is in the recessed wall, above the bank
-        # of six deck pressings. Its two ends are rounded in that wall's plane.
-        vector = web[3] - web[2]
-        span = max(0.0001, vector.length)
-        phase = np.clip((s - 0.578) / (0.783 - 0.578), 0.0, 1.0)
-        half = (0.0012 + 0.0068 * np.sqrt(max(0.0, np.sin(np.pi * phase)))) / span
-        half = min(0.14, half)
-        f = 0.73
-        lanes = [
-            web[2] + vector * q
-            for q in (f - half - 0.035, f - half, f + half, f + half + 0.035)
-        ]
-        cross = web[:3] + lanes + web[3:-1] + deck + _roll(deck[-1])
+        cross = [*web[:-1], *deck, *_roll(deck[-1])]
         grid.append([g.vertex(p) for p in cross])
     # Identify apertures topologically. Their borders are shared with the
     # parent shell and turn back into the open cooling passage.
     for i, (s, idx, phase) in enumerate(STATIONS[:-1]):
         if phase == "lip":
             removed["louvre " + str(idx)] = {
-                (k, j) for k in (i, i + 1) for j in range(12, 18)
+                (k, j)
+                for k in (i, i + 1)
+                for j in range(DECK_COURSE + 2, DECK_COURSE + 8)
             }
-    removed["upper extractor"] = {
-        (i, 4) for i, r in enumerate(STATIONS[:-1]) if 0.578 <= r[0] < 0.783
-    }
     removed["fork"] = {
-        (i, j) for i, r in enumerate(STATIONS[:-1]) if r[0] >= 0.860 for j in (7, 8)
+        (i, j)
+        for i, r in enumerate(STATIONS[:-1])
+        if r[0] >= 0.860
+        for j in range(ROOF_COURSE, SILL_COURSE)
     }
     absent = set().union(*removed.values())
     for i in range(number - 1):
         for j in range(len(grid[0]) - 1):
             if (i, j) not in absent and not (
-                STATIONS[i][0] < FRONT_FRAMES[-1] and j < 10
+                STATIONS[i][0] < FRONT_FRAMES[-1] and j < DECK_COURSE
             ):
                 g.face(
                     [grid[i][j], grid[i + 1][j], grid[i + 1][j + 1], grid[i][j + 1]],

@@ -9,6 +9,8 @@ import numpy as np
 from mathutils.bvhtree import BVHTree
 from scipy.interpolate import CubicSpline
 
+from sidepod_press import shelf_height
+
 
 def outline(spec, scoop, hand):
     if "perimeterXYm" in spec:
@@ -48,7 +50,70 @@ def outline(spec, scoop, hand):
     return (path + cross * width) * [1, hand]
 
 
-def add_die(vertices, faces, slots, xy, surface, double_skin, end_slot, heights=None):
+def rounded_polygon(drawing, hand):
+    """Circular corner fillets tangent to the straight sides of the outlet."""
+    corners = np.asarray(drawing["cornerXYm"])
+    loop = []
+    for i, (p, radius) in enumerate(zip(corners, drawing["cornerRadiiM"])):
+        a = corners[i - 1] - p
+        b = corners[(i + 1) % len(corners)] - p
+        a, b = a / np.linalg.norm(a), b / np.linalg.norm(b)
+        half = 0.5 * np.arccos(np.clip(a @ b, -1, 1))
+        length = radius / np.tan(half)
+        bisect = (a + b) / np.linalg.norm(a + b)
+        centre = p + (radius / np.sin(half)) * bisect
+        start, stop = p + length * a - centre, p + length * b - centre
+        angle = np.arctan2(start[0] * stop[1] - start[1] * stop[0], start @ stop)
+        t = np.arctan2(start[1], start[0]) + np.linspace(0, angle, 9)
+        loop.extend(centre + radius * np.column_stack((np.cos(t), np.sin(t))))
+    xy = np.array(loop) * [1, hand]
+    edges = np.roll(xy, -1, axis=0) - xy
+    # Each straight side crosses multiple longitudinal sections of the shell.
+    return np.concatenate(
+        [
+            p
+            + edge
+            * np.linspace(
+                0, 1, max(1, int(np.ceil(np.linalg.norm(edge) / 0.008))), endpoint=False
+            )[:, None]
+            for p, edge in zip(xy, edges)
+        ]
+    )
+
+
+def underside_trim(drawing, hand, surface):
+    xy = rounded_polygon(drawing, hand)
+    heights = []
+    for x, y in xy:
+        datum = shelf_height(x, abs(y))
+        origin = datum - 0.060
+        candidates = []
+        while origin < datum + 0.040:
+            p, normal, _, _ = surface.ray_cast((x, y, origin), (0, 0, 1))
+            if p is None or p.z > datum + 0.040:
+                break
+            if normal.z < -0.35:
+                candidates.append(p.z)
+            origin = p.z + 0.0001
+        if not candidates:
+            raise ValueError(f"Sidepod outlet missed its underside at {x:.4f}, {y:.4f}")
+        heights.append(min(candidates, key=lambda z: abs(z - datum)))
+    return xy, heights
+
+
+def add_die(
+    vertices,
+    faces,
+    slots,
+    xy,
+    surface,
+    double_skin,
+    end_slot,
+    heights=None,
+    facing=1,
+    radius=0.0008,
+    gauge=0.005,
+):
     centre = np.mean(xy, axis=0)
     chord = np.roll(xy, -1, axis=0) - np.roll(xy, 1, axis=0)
     out = np.column_stack((chord[:, 1], -chord[:, 0]))
@@ -69,18 +134,25 @@ def add_die(vertices, faces, slots, xy, surface, double_skin, end_slot, heights=
             if double_skin
             else None
         )
-        bottom.append(inner.z - 0.005 if inner is not None else height - 0.005)
+        bottom.append(inner.z - 0.005 if inner is not None else height - facing * gauge)
     z = np.asarray(z)
     # The 0.8 mm tool nose forms the return. On a closed panel the
     # cutting channel continues past the inside face of the laminate.
-    radius = 0.00025 if heights is not None else 0.0008
     rings = [
-        (z + 0.012, radius),
-        (z - 0.00006, 0.94 * radius),
-        (z - 0.00032, 0.375 * radius),
-        (z - 0.00085, 0.0),
+        (z + facing * 0.012, radius),
+        (z - facing * 0.075 * radius, 0.94 * radius),
+        (z - facing * 0.40 * radius, 0.375 * radius),
+        (z - facing * 1.06 * radius, 0.0),
         (np.asarray(bottom), 0.0),
     ]
+    if facing < 0:
+        # Planar tool ends clear the complete curved underside. A nonplanar
+        # n-gon could tessellate through the casting between its four corners.
+        design = np.column_stack((xy, np.ones(len(xy))))
+        plane = design @ np.linalg.lstsq(design, z, rcond=None)[0]
+        deviation = z - plane
+        rings[0] = (plane + np.min(deviation) - 0.023, radius)
+        rings[-1] = (plane + np.max(deviation) + gauge, 0.0)
     first = len(vertices)
     n = len(xy)
     for heights, expansion in rings:
@@ -169,9 +241,34 @@ def install(body, scoop, deck):
                     2,
                 )
             if obj == body:
+                mouth = data["sidepodUnderside"]
+                xy, z = underside_trim(mouth, hand, stock)
+                add_die(
+                    vertices,
+                    faces,
+                    slots,
+                    xy,
+                    stock,
+                    False,
+                    2,
+                    heights=z,
+                    facing=-1,
+                    radius=mouth["edgeRadiusM"],
+                    gauge=mouth["returnDepthM"],
+                )
                 for drawing in (cover_joint, bay_joint):
                     xy, z = panel_joint(drawing, hand, stock)
-                    add_die(vertices, faces, slots, xy, stock, False, 2, heights=z)
+                    add_die(
+                        vertices,
+                        faces,
+                        slots,
+                        xy,
+                        stock,
+                        False,
+                        2,
+                        heights=z,
+                        radius=0.00025,
+                    )
         mesh = bpy.data.meshes.new(obj.name + " trim profiles")
         mesh.from_pydata(vertices, [], faces)
         mesh.materials.append(obj.data.materials[0])

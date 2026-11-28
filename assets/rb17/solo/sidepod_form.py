@@ -91,7 +91,9 @@ def mount(bm, hand):
         heel = seat + np.array([0, -0.011, -0.006])
         # A bonded return behind the roof ends at the *upper* free edge of
         # the extraction passage. The lower torpedo has its own free edge.
-        heel = (1 - depth) * heel + depth * (np.asarray(side[3]) + [0, -0.010, 0.002])
+        heel = (1 - depth) * heel + depth * (
+            np.asarray(side[press.ROOF_COURSE]) + [0, -0.010, 0.002]
+        )
         inner = seat + np.array([0, -0.006, -0.0034])
         for f in (
             0.042,
@@ -112,8 +114,9 @@ def mount(bm, hand):
         shoulder_weight = ease((t - 0.57) / 0.18)
         if shoulder_weight:
             shoulder = die.rear_jamb(t, root, 16, heel)
-            press.mounting_return(shoulder, 16, t, side)
             formed += shoulder_weight * (shoulder - formed)
+        if t >= press.FRONT_FRAMES[-1]:
+            press.mounting_return(formed, 16, t)
         # Shared vertices at the fore and aft abutments carry the wheelhouse
         # wall into its proper painted jamb. Both branches stay open between.
         points = original + weight * (formed - original)
@@ -166,7 +169,7 @@ def join_shoulders(body):
 
         tool, rows = press.pressing(hand)
         active = {index for face in tool.faces for index in face}
-        anchors = {rows[i][10]: deck[i] for i in range(n)}
+        anchors = {rows[i][press.DECK_COURSE]: deck[i] for i in range(n)}
         vertices = {
             i: anchors[i] if i in anchors else bm.verts.new(tool.verts[i])
             for i in sorted(active)

@@ -20,12 +20,18 @@ const browser = await chromium.launch({
   args: ['--enable-unsafe-webgpu', '--enable-unsafe-swiftshader', '--enable-features=Vulkan', '--use-vulkan=swiftshader',
     '--use-webgpu-adapter=swiftshader', '--use-angle=swiftshader', '--ignore-gpu-blocklist'],
 });
-const page = await browser.newPage({ viewport: { width: 1280, height: 720 } });
+// software WebGPU takes seconds per frame: the cheapest settings, a small window, and patient waits
+const page = await browser.newPage({ viewport: { width: 960, height: 540 } });
+await page.addInitScript(() => {
+  try { localStorage.setItem('alpenglow.settings.v1', JSON.stringify({ quality: 'low', renderScale: 0.5, motionBlur: false, hdr: false })); } catch { /* no storage */ }
+});
+page.setDefaultTimeout(3 * 60000);
 const errors = [];
 page.on('pageerror', (e) => errors.push(e.message));
 page.on('console', (m) => { if (m.type() === 'error') errors.push(m.text()); });
 let bot = null;
-const shot = (name) => page.screenshot({ path: path.join(out, name + '.png') });
+// (a screenshot waits for a fresh frame; it is evidence, not a step, so one that times out is only logged)
+const shot = (name) => page.screenshot({ path: path.join(out, name + '.png'), timeout: 5 * 60000 }).catch((e) => log(`no ${name} screenshot: ${e.message.split('\n')[0]}`));
 const until = (what, fn, ms, arg) => page.waitForFunction(fn, arg, { timeout: ms, polling: 500 }).catch((e) => { throw new Error(`${what}: ${e.message.split('\n')[0]}`); });
 
 try {
@@ -62,7 +68,7 @@ try {
   if (errors.length) throw new Error('page errors:\n' + errors.join('\n'));
   log('ok');
 } catch (e) {
-  await shot('failure').catch(() => {});
+  await shot('failure');
   console.error('smoke test failed:', e.message);
   if (errors.length) console.error('page errors:\n' + errors.slice(0, 20).join('\n'));
   process.exitCode = 1;

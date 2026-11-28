@@ -9894,7 +9894,10 @@ __m["sim/race.js"] = (() => {
 // const race = new Race({
 //   track,            // optional Track (defaults to getTrack())
 //   laps: 3, carCount: 20,
-//   playerSlot: 15,   // 0-based grid slot of the human car (0 = pole); -1 = no human, all AI
+//   playerSlot: 15,   // 0-based grid slot of the car this machine drives (0 = pole); -1 = none (all AI, or a server)
+//   humanSlots: [...], // grid slots driven by people (default: [playerSlot]); the others are AI
+//   role: 'solo',     // 'solo' | 'host' | 'client' (network races; see NETWORK ROLES below)
+//   ghostHumans: false, // no contact between a human car and any other car
 //   difficulty: 0.6,  // 0..1 field pace (1 = AI at the car's limit)
 //   rubberBand: 0,    // 0..1 optional catch-up (AI ahead ease off, AI behind push)
 //   entries: [{ skill, aggression }, ...],   // optional, per grid slot, both 0..1
@@ -9921,6 +9924,16 @@ __m["sim/race.js"] = (() => {
 // race.getClassification()  // [{ car, place, laps, time, gap, bestLap, finished, provisional }]
 // race.line              // RacingLine: .d/.x/.z/.k/.v arrays per sample (m = samples, ds = spacing), offsetAt(s), speedAt(s)
 // race.complete          // every car classified
+// race.humans            // the human cars (race.player is the one this machine drives, if any)
+//
+// ---------------------------------------------------------------------------------------- network roles
+// Each human car is simulated by its driver's machine; the host runs the AI cars and race control.
+//  - A REMOTE car (car.remote) is never stepped: its state is written from outside, then race.remoteMoved(car, t)
+//    gives the race time the state is for, which the host's timing uses (so lap times do not depend on latency).
+//  - 'host': race control as in 'solo', with no player. Human cars turn remote at the green and go back to the AI
+//    (race.takeOver) when they finish or their driver leaves. Contact with a remote car moves the local car only.
+//  - 'client': follows a host. Only race.player is simulated here, and only while it is not remote; phase, time,
+//    order and timing are written from the host's snapshots. race.giveControl(car) hands the car to the driver.
 //
 // ---------------------------------------------------------------------------------------- per-car state (read-only for the game)
 // pose        car.pos [x,y,z] CG world · car.quat [x,y,z,w] body->world · car.vel · car.angVel (world rad/s)
@@ -9941,7 +9954,8 @@ __m["sim/race.js"] = (() => {
 //             car.lastLap · car.bestLap · car.lapTimes[] · car.lapStart (race time the current lap began)
 //             car.sector (0..2 current) · car.sectorTimes[3] (this lap) · car.lastSectors[3] · car.bestSectors[3]
 //             car.gapAhead · car.gapLeader (s) · car.finished · car.finishTime · car.finishPlace
-//             car.wrongWay · car.ghost (> 0 while collisions with other cars are off) · car.isPlayer · car.aiActive
+//             car.wrongWay · car.ghost (> 0 while collisions with other cars are off) · car.isPlayer (a human car) · car.aiActive
+//             car.remote (state written from the network; see NETWORK ROLES)
 //             car.topSpeed (m/s) · car.entry { skill, aggression }
 // render      car.sampleRender(alpha, out)  ->  out.pos / out.quat in the MODEL frame (origin: wheelbase midpoint on
 //             the ground, +X right, +Y up, -Z forward), out.wheels[i] { pos (world centre), steer, spin, comp }.
@@ -10042,6 +10056,11 @@ class Race {
     const n = this.carCount = opts.carCount ?? 20;
     this.playerIndex = opts.playerSlot === undefined ? Math.min(15, n - 1) : opts.playerSlot;
     if (this.playerIndex >= n) this.playerIndex = n - 1;
+    this.role = opts.role || 'solo';
+    this.control = this.role !== 'client';      // runs race control: phases, the AI field, timing
+    this.ghostHumans = !!opts.ghostHumans;
+    const humanSlots = new Set((opts.humanSlots || []).filter((k) => k >= 0 && k < n));
+    if (this.playerIndex >= 0) humanSlots.add(this.playerIndex);
     this.difficulty = opts.difficulty ?? 0.6;
     this.rubberBand = opts.rubberBand ?? 0;
     this.seed = opts.seed ?? 20261121;
@@ -10083,7 +10102,7 @@ class Race {
     this.entries = [];
     for (let k = 0; k < n; k++) {
       const e = (opts.entries && opts.entries[k]) || {};
-      const isPlayer = k === this.playerIndex;
+      const isPlayer = humanSlots.has(k);
       const skill = e.skill ?? clamp(1 - k / Math.max(1, n - 1) + (rnd() - 0.5) * 0.1, 0, 1);
       const aggression = e.aggression ?? 0.35 + rnd() * 0.55;
       const entry = { skill, aggression };
@@ -10119,12 +10138,15 @@ class Race {
         profile: line.makeProfile({ grip: lim.grip, brake: lim.brake, power: isPlayer ? 1 : lim.power }),
       });
       car.aiActive = true;
+      car.remote = !this.control;     // a client simulates no car until the host hands it one
+      car._tPrev = car._tNow = 0;     // race times of a remote car's previous and latest states
       car.ai.mode = 'formation';
       this._initRaceState(car);
       this.cars.push(car);
       this.order.push(k);
     }
     this.player = this.playerIndex >= 0 ? this.cars[this.playerIndex] : null;
+    this.humans = this.cars.filter((c) => c.isPlayer);
     this.params = this.cars[ownSlot].p;
     this.line = this.cars[ownSlot].line;
 
@@ -10301,8 +10323,10 @@ class Race {
         this.events.push({ type: 'jumpStart', car: pl.index, penalty: pl.penalty });
       }
     }
+    if (!this.control) return;      // a client's lights and green come from the host
     this._gridElapsed += h;
     this.startLights = Math.min(5, Math.floor(this._gridElapsed));
+    this.timeToGreen = this._lightsOut - this._gridElapsed;
     if (this._gridElapsed >= this._lightsOut) this._green(h);
   }
 
@@ -10319,7 +10343,7 @@ class Race {
   // Advances the race by real time dt (seconds), applying the human input.
   step(dt, input) {
     if (dt > 0.1) dt = 0.1;
-    if (this.phase === 'grid') {
+    if (this.phase === 'grid' && this.control) {
       const up = !!input?.shiftUp;
       if (up && !this._prevUp && input.throttle > 0) this._earlyRelease = true;
       this._prevUp = up;
@@ -10361,16 +10385,16 @@ class Race {
 
   _fixed(h) {
     if (this.standingStart && (this.phase === 'formation' || this.phase === 'grid')) {
-      if (this.phase === 'formation') this._standingFormation(h);
-      else this._gridStep(h);
+      if (this.phase === 'grid') this._gridStep(h);
+      else if (this.control) this._standingFormation(h);
       this.clock += h;
       return;
     }
     const cars = this.cars, n = cars.length;
-    for (let i = 0; i < n; i++) cars[i].savePrev();
+    for (let i = 0; i < n; i++) if (!cars[i].remote) cars[i].savePrev();
     if (this.tick % this.aiDecim === 0) this._aiTick(h * this.aiDecim);
     const pl = this.player;
-    if (pl && !pl.aiActive) {
+    if (pl && !pl.aiActive && !pl.remote) {
       const inp = pl.input, src = this._input;
       inp.keyboardSteer = !!src?.keyboardSteer;
       if (src) {
@@ -10384,6 +10408,7 @@ class Race {
     const sp = this.phase === 'formation' || this.phase === 'grid' || (this.standingStart && this.time < 2.5);
     for (let i = 0; i < n; i++) {
       const c = cars[i];
+      if (c.remote) continue;
       c.startPhase = sp;
       if (this.standingStart && c.aiActive && c.ai.reaction > 0) {
         if (this.time < c.ai.reaction) continue;
@@ -10395,10 +10420,10 @@ class Race {
       if (c.ghost > 0) c.ghost -= h;
     }
     this._collideCars();
-    this._timing(h);
+    if (this.control) this._timing(h);          // (a client's timing and race clock come from the host)
     this.tick++;
     this.clock += h;
-    if (this.phase !== 'formation') this.time += h;
+    if (this.control && this.phase !== 'formation') this.time += h;
   }
 
   // ------------------------------------------------------------------------------------ AI / pack bookkeeping
@@ -10427,12 +10452,14 @@ class Race {
 
   _aiTick(dt) {
     const cars = this.cars, n = cars.length, tr = this.track, L = tr.length;
-    this._updateOrder();
+    if (this.control) this._updateOrder();
+    // (remote cars are skipped throughout: their own machine drives them, and works out their tow and flags)
     // slipstream and dirty air: every car ahead within reach contributes; deficits combine as 1 - prod(1 - w)
     // (two cars ahead tow more than one, never more than the full effect); smoothed over ~0.25 s so it never steps
     const wk = this._wake || (this._wake = { tow: 0, dirty: 0 });
     for (let i = 0; i < n; i++) {
       const a = cars[i];
+      if (a.remote) continue;
       let keepT = 1, keepD = 1;
       for (let j = 0; j < n; j++) {
         if (j === i) continue;
@@ -10450,7 +10477,7 @@ class Race {
       if (a.speed > a.topSpeed) a.topSpeed = a.speed;
     }
     // formation targets
-    if (this.phase === 'formation') {
+    if (this.control && this.phase === 'formation') {
       const lead = cars[0];
       this.timeToGreen = this._timeToLine(lead.s);
       for (let k = 0; k < n; k++) {
@@ -10468,7 +10495,7 @@ class Race {
     // drivers
     for (let k = 0; k < n; k++) {
       const c = cars[k];
-      if (!c.aiActive) continue;
+      if (!c.aiActive || c.remote) continue;
       const ai = c.ai;
       if (this.standingStart && ai.reaction > 0) continue;
       if (rb > 0 && pl && ai.mode === 'race') ai.pace = clamp(1 - rb * 0.03 * clamp((c.raceDist - pl.raceDist) / 400, -1, 1), 0.96, 1);   // never past the driver's own limit
@@ -10482,6 +10509,7 @@ class Race {
     const fr = this._fr || (this._fr = {});
     for (let k = 0; k < n; k++) {
       const c = cars[k];
+      if (c.remote) continue;
       tr.frame(c.s, fr);
       const along = c.fwd[0] * fr.tx + c.fwd[2] * fr.tz;
       if (along < -0.3 && c.speed > 3) c._wrongT += dt; else c._wrongT = 0;
@@ -10501,6 +10529,7 @@ class Race {
       }
       this._prevPlace = place;
     }
+    if (!this.control) return;
     // live gaps (10 Hz)
     this._gapT -= dt;
     if (this._gapT <= 0) { this._gapT = 0.1; this._updateGaps(); }
@@ -10562,6 +10591,8 @@ class Race {
       for (let j = i + 1; j < n; j++) {
         const B = cars[j];
         if (B.ghost > 0) continue;
+        // a remote car is moved by its own machine; this one resolves the contact for its own car only
+        if ((A.remote && B.remote) || (this.ghostHumans && (A.isPlayer || B.isPlayer))) continue;
         const dx = B.bcx - A.bcx, dz = B.bcz - A.bcz;
         const reach = Math.hypot(A.p.halfExtents[0], A.p.halfExtents[2]) + Math.hypot(B.p.halfExtents[0], B.p.halfExtents[2]);
         if (dx * dx + dz * dz > reach * reach) continue;
@@ -10622,24 +10653,27 @@ class Race {
       const kt = 1 / mA + 1 / mB + rtA * rtA / IA + rtB * rtB / IB;
       const mu = 0.3, jt = clamp(vt / kt, -mu * jn, mu * jn);
       const jx = nx * jn + tx * jt, jz = nz * jn + tz * jt;
-      A.vel[0] -= jx / mA; A.vel[2] -= jz / mA; B.vel[0] += jx / mB; B.vel[2] += jz / mB;
-      A._yawImpulse(-(rnA * jn + rtA * jt) / IA);
-      B._yawImpulse((rnB * jn + rtB * jt) / IB);
+      if (!A.remote) { A.vel[0] -= jx / mA; A.vel[2] -= jz / mA; A._yawImpulse(-(rnA * jn + rtA * jt) / IA); }
+      if (!B.remote) { B.vel[0] += jx / mB; B.vel[2] += jz / mB; B._yawImpulse((rnB * jn + rtB * jt) / IB); }
       if (jn / mA > 0.7) this.events.push({ type: 'collision', a: A.index, b: B.index, x: cx, y: A.pos[1] + 0.25, z: cz, impulse: jn });
     }
     // push apart
     const pushA = minO * 0.85 * mB / (mA + mB), pushB = minO * 0.85 * mA / (mA + mB);
-    A.pos[0] -= nx * pushA; A.pos[2] -= nz * pushA; B.pos[0] += nx * pushB; B.pos[2] += nz * pushB;
+    if (!A.remote) { A.pos[0] -= nx * pushA; A.pos[2] -= nz * pushA; }
+    if (!B.remote) { B.pos[0] += nx * pushB; B.pos[2] += nz * pushB; }
   }
 
   // ------------------------------------------------------------------------------------ timing
-  _timing(h) {
+  _timing(step) {
     const cars = this.cars, n = cars.length, tr = this.track, L = tr.length;
     const S1 = tr.sectors[0], S2 = tr.sectors[1];
     for (let i = 0; i < n; i++) {
       const car = cars[i];
       const sPrev = car._sPrev, sNow = car.s;
       car._sPrev = sNow;
+      // the race-time span of this movement: this step, or for a remote car the stamps of its last two states
+      const t0 = car.remote ? car._tPrev : this.time, h = car.remote ? car._tNow - car._tPrev : step;
+      car._tPrev = car._tNow;
       let ds = sNow - sPrev, crossed = 0;
       if (ds < -L * 0.5) { ds += L; crossed = 1; } else if (ds > L * 0.5) { ds -= L; crossed = -1; }
       if (crossed === 1) {
@@ -10654,7 +10688,7 @@ class Race {
           }
           this._green(h * frac);
         }
-        const t = Math.max(0, this.time + h * frac);
+        const t = Math.max(0, t0 + h * frac);
         car.crossings++;
         if (car.crossings > car._maxCross) {
           car._maxCross = car.crossings;
@@ -10663,14 +10697,14 @@ class Race {
         }
       } else if (crossed === -1) car.crossings--;
       else if (ds > 0 && car.lap >= 1 && !car.finished) {
-        if (car.sector === 0 && sPrev < S1 && sNow >= S1) this._sectorDone(car, 0, this.time + h * (S1 - sPrev) / ds);
-        else if (car.sector === 1 && sPrev < S2 && sNow >= S2) this._sectorDone(car, 1, this.time + h * (S2 - sPrev) / ds);
+        if (car.sector === 0 && sPrev < S1 && sNow >= S1) this._sectorDone(car, 0, t0 + h * (S1 - sPrev) / ds);
+        else if (car.sector === 1 && sPrev < S2 && sNow >= S2) this._sectorDone(car, 1, t0 + h * (S2 - sPrev) / ds);
       }
       car.raceDist = (car.crossings - 1) * L + sNow;
       if (this.phase !== 'formation') {
         const m = Math.floor(car.raceDist / MARK);
         if (m > car._markIdx && m < car._marks.length) {
-          const t = this.time + h;
+          const t = t0 + h;
           for (let k = car._markIdx + 1; k <= m; k++) if (k >= 0) car._marks[k] = t;
           car._markIdx = m;
         }
@@ -10736,7 +10770,8 @@ class Race {
       ai.reaction = this.standingStart ? (c.isPlayer ? 0 : clamp(0.15 + 0.17 * (1 - ai.skill) + 0.06 * (ai._rand() - 0.5), 0.15, 0.35))
         : c.index === 0 ? 0 : 0.02 + ai._rand() * 0.05 * (1.25 - ai.skill);
       ai.launch = 1.5;
-      if (c.isPlayer) { c.aiActive = false; c.assists = c._humanAssists; c.allowReverse = true; }
+      if (c === this.player) this.giveControl(c);
+      else if (c.isPlayer) this.setRemote(c);       // (host) its driver's machine takes it from here
     }
     this.events.push({ type: 'green' });
     this._setPhase('racing');
@@ -10750,13 +10785,28 @@ class Race {
     this.events.push({ type: 'finish', car: car.index, place: car.finishPlace, time: t });
     car.ai.mode = 'cooldown'; car.ai.pace = 0.72;
     if (car.isPlayer) {
-      car.aiActive = true; car.assists = AI_ASSISTS; car.allowReverse = false;
-      car.ai.syncToCar();
-      this._setPhase('finished');
+      this.takeOver(car);
+      if (this.humans.every((c) => c.finished)) this._setPhase('finished');
     }
   }
 
   _setPhase(p) { if (this.phase !== p) { this.phase = p; this.events.push({ type: 'phase', phase: p }); } }
+
+  // ------------------------------------------------------------------------------------ who drives (see NETWORK ROLES)
+  // The car's state now arrives from outside: its driver's machine (host), or the host (client).
+  setRemote(car) { car.remote = true; car._tPrev = car._tNow = this.time; }
+  // A remote car's state was just written; t is the race time it is for. A respawned car crosses no timing lines.
+  remoteMoved(car, t, respawned = false) {
+    car._tNow = t;
+    if (respawned) car._sPrev = car.s;
+  }
+  // This machine's AI drives the car (a finished car's cooldown lap, a driver who left).
+  takeOver(car) {
+    car.remote = false; car.aiActive = true; car.assists = AI_ASSISTS; car.allowReverse = false;
+    car.ai.syncToCar();
+  }
+  // The person at this machine drives the car.
+  giveControl(car) { car.remote = false; car.aiActive = false; car.assists = car._humanAssists; car.allowReverse = true; }
 
   // ------------------------------------------------------------------------------------ respawn
   respawnPlayer() { if (this.player && (this.phase === 'racing' || this.phase === 'finished')) this.respawn(this.player); }

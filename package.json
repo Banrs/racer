@@ -6,6 +6,6 @@
   "scripts": {
     "build": "node tools/build.mjs",
     "check": "node tools/build.mjs --check",
-    "test": "node --test test/"
+    "test": "node --test test/*.test.mjs"
   }
 }

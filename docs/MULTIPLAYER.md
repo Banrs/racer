@@ -11,7 +11,7 @@ The race server is carried inside `Alpenglow.html`. On the computer that hosts:
 3. Keep that window open: it is the server, and it prints the address other players use (this computer's network address and port 8642).
 4. Back in the game, the Multiplayer page shows **Race server running on this computer**. Press **Connect**.
 
-Other players on the same network open their own copy of the file, choose **Multiplayer**, enter the host's address (for example `192.168.0.62:8642`) as **Server**, and press **Connect**. The lobby shows the address too. A copy opened from a file has WebGPU, so no HTTPS is needed this way. Some networks (schools, offices, hotels) keep the computers on them apart, and then players cannot reach each other.
+Other players on the same network open their own copy of the file, choose **Multiplayer**, enter the host's address (for example `192.168.0.62:8642`) as **Server**, and press **Connect**. The lobby shows the address too. A copy opened from a file has WebGPU, so no HTTPS is needed this way. Everyone needs the same version of the file: send the other players the host's copy. A copy of another version is turned away when it connects (the game says so), and the Multiplayer page warns when the server on this computer was started from another version. Some networks (schools, offices, hotels) keep the computers on them apart, and then players cannot reach each other.
 
 ## Hosting from the repository
 

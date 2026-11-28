@@ -2,11 +2,11 @@
 // Started from the repository (server/main.mjs, `npm run serve`) or from the game file itself (server/standalone.mjs,
 // the command on the Multiplayer › Host a race page).
 //
-//   startServer({ game, port = 8642, bind = '0.0.0.0', cert, key, quiet, gridSize }) -> { port, room, close() }
-//   game: the Alpenglow.html file to serve
+//   startServer({ game, build, port = 8642, bind = '0.0.0.0', cert, key, quiet, gridSize }) -> { port, room, close() }
+//   game: the Alpenglow.html file to serve · build: its version (players with another one are turned away)
 //
 //   GET /         the game
-//   GET /status   { app: 'alpenglow', protocol, name, port, join: ['address:port', ...], players, state } (CORS open:
+//   GET /status   { app: 'alpenglow', protocol, build, name, port, join: ['address:port', ...], players, state } (CORS open:
 //                 a game page on this machine asks whether a server runs here)
 //   /net          the race's WebSocket
 import fs from 'node:fs';
@@ -52,9 +52,9 @@ function startServer(o) {
   const log = o.quiet ? () => {} : (...a) => console.log(new Date().toISOString().slice(11, 19), ...a);
   const tls = o.cert && o.key;
   if (tls && !(fs.existsSync(o.cert) && fs.existsSync(o.key))) throw new Error(`certificate files not found: ${o.cert}, ${o.key}`);
-  const room = new Room({ log, defaults: { gridSize: o.gridSize ?? 20 }, name: os.hostname() });
+  const room = new Room({ log, defaults: { gridSize: o.gridSize ?? 20 }, name: os.hostname(), build: o.build });
   let port = 0;
-  const status = () => ({ app: 'alpenglow', protocol: PROTOCOL, name: room.name, port, join: room.joinAt, players: room.players.filter((p) => p.greeted).length, state: room.state });
+  const status = () => ({ app: 'alpenglow', protocol: PROTOCOL, build: o.build, name: room.name, port, join: room.joinAt, players: room.players.filter((p) => p.greeted).length, state: room.state });
   const serve = (req, res) => {
     const path = new URL(req.url, 'http://x').pathname;
     const open = { 'access-control-allow-origin': '*', 'access-control-allow-private-network': 'true', 'cache-control': 'no-cache' };

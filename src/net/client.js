@@ -33,9 +33,12 @@ class NetClient {
     this._count = { snaps: 0, inBytes: 0, outBytes: 0, t: this.clock.now() };
     const ws = this.ws = connect(url);
     ws.binaryType = 'arraybuffer';
-    ws.onopen = () => { this.send({ type: 'hello', protocol: PROTOCOL, ...profile }); for (let i = 0; i < 4; i++) setTimeout(() => this._ping(), i * 150); };
+    // (__BUILD: the page's version, written by tools/build.mjs; Node tools have none)
+    // eslint-disable-next-line no-undef
+    ws.onopen = () => { this.send({ type: 'hello', protocol: PROTOCOL, build: typeof __BUILD === 'string' ? __BUILD : undefined, ...profile }); for (let i = 0; i < 4; i++) setTimeout(() => this._ping(), i * 150); };
     ws.onmessage = (e) => this._receive(e.data);
-    ws.onclose = () => { this.closed = true; this.handlers.error?.('The connection to the race server closed.'); };
+    // (a server that turns this player away says why first: that reason outlasts the close)
+    ws.onclose = () => { this.closed = true; this.handlers.error?.(this.refused || 'The connection to the race server closed.'); };
   }
 
   send(msg) { this._out(encodeJSON(msg)); }
@@ -79,7 +82,7 @@ class NetClient {
       case 'race': this.race = null; h.race?.(msg.config); break;
       case 'go': h.go?.(); break;
       case 'end': this.race = null; h.end?.(); break;
-      case 'error': h.error?.(msg.text); break;
+      case 'error': this.refused = msg.text; h.error?.(msg.text); break;
       case 'timing':
         if (!this.race) break;
         applyTiming(this.race, msg);

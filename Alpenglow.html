@@ -8207,6 +8207,24 @@ class Car {
     this.throttle = thr; this.brake = brk;
   }
 
+  // fwd / up / right, the world angular velocity, speed and the wheel centres, from the pose and body rates
+  // (each step; and for a car whose state arrives over the network)
+  updateBasis() {
+    const q = this.quat, wb = this.angVelB, vel = this.vel;
+    const qx = q[0], qy = q[1], qz = q[2], qw = q[3];
+    const R00 = 1 - 2 * (qy * qy + qz * qz), R01 = 2 * (qx * qy - qw * qz), R02 = 2 * (qx * qz + qw * qy);
+    const R10 = 2 * (qx * qy + qw * qz), R11 = 1 - 2 * (qx * qx + qz * qz), R12 = 2 * (qy * qz - qw * qx);
+    const R20 = 2 * (qx * qz - qw * qy), R21 = 2 * (qy * qz + qw * qx), R22 = 1 - 2 * (qx * qx + qy * qy);
+    this.right[0] = R00; this.right[1] = R10; this.right[2] = R20;
+    this.up[0] = R01; this.up[1] = R11; this.up[2] = R21;
+    this.fwd[0] = -R02; this.fwd[1] = -R12; this.fwd[2] = -R22;
+    this.angVel[0] = R00 * wb[0] + R01 * wb[1] + R02 * wb[2];
+    this.angVel[1] = R10 * wb[0] + R11 * wb[1] + R12 * wb[2];
+    this.angVel[2] = R20 * wb[0] + R21 * wb[1] + R22 * wb[2];
+    this.speed = Math.sqrt(vel[0] * vel[0] + vel[1] * vel[1] + vel[2] * vel[2]);
+    this._updateWheelCentres();
+  }
+
   _updateWheelCentres() {
     const pos = this.pos, R = this.right, U = this.up, F = this.fwd;
     for (let i = 0; i < 4; i++) {
@@ -8642,17 +8660,7 @@ class Car {
     q[0] = nqx; q[1] = nqy; q[2] = nqz; q[3] = nqw;
 
     // ---------------------------------------------------------------- 7. derived public state
-    const R00 = 1 - 2 * (nqy * nqy + nqz * nqz), R01 = 2 * (nqx * nqy - nqw * nqz), R02 = 2 * (nqx * nqz + nqw * nqy);
-    const R10 = 2 * (nqx * nqy + nqw * nqz), R11 = 1 - 2 * (nqx * nqx + nqz * nqz), R12 = 2 * (nqy * nqz - nqw * nqx);
-    const R20 = 2 * (nqx * nqz - nqw * nqy), R21 = 2 * (nqy * nqz + nqw * nqx), R22 = 1 - 2 * (nqx * nqx + nqy * nqy);
-    this.right[0] = R00; this.right[1] = R10; this.right[2] = R20;
-    this.up[0] = R01; this.up[1] = R11; this.up[2] = R21;
-    this.fwd[0] = -R02; this.fwd[1] = -R12; this.fwd[2] = -R22;
-    this.angVel[0] = R00 * wb[0] + R01 * wb[1] + R02 * wb[2];
-    this.angVel[1] = R10 * wb[0] + R11 * wb[1] + R12 * wb[2];
-    this.angVel[2] = R20 * wb[0] + R21 * wb[1] + R22 * wb[2];
-    this.speed = Math.sqrt(vel[0] * vel[0] + vel[1] * vel[1] + vel[2] * vel[2]);
-    this._updateWheelCentres();
+    this.updateBasis();
     const loc = this._loc;
     track.locate(pos[0], pos[2], this.trackHint, loc);
     this.trackHint = loc.i; this.s = loc.s; this.d = loc.d;

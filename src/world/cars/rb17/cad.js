@@ -279,6 +279,47 @@ class NurbsSurface {
   }
 }
 
+// A scalar field z(x, y) as a uniform bicubic B-spline (C2 everywhere): coefficient (i, j) sits at
+// (x0 + (i - 1) dx, y0 + (j - 1) dy), so the field is defined on [x0, x0 + (nx - 3) dx] x [y0, y0 + (ny - 3) dy]
+// and held at the border value outside. mirrorY: the stored columns start at y = 0 and the field is even in y.
+// The fitted fields of fitdata.js (tools/rb17/fit_fore.py) use this basis.
+class UniformField {
+  constructor(spec, mirrorY = false) {
+    this.x0 = spec.s0; this.dx = spec.ds; this.nx = spec.ns;
+    this.y0 = spec.w0; this.dy = spec.dw;
+    this.mirrorY = mirrorY;
+    if (mirrorY) {
+      // Stored column k is at y = k dy; add the mirrored column at -dy in front.
+      this.ny = spec.nw + 1;
+      this.c = new Float64Array(this.nx * this.ny);
+      for (let i = 0; i < this.nx; i++) {
+        for (let j = 0; j < this.ny; j++) this.c[i * this.ny + j] = spec.c[i * spec.nw + Math.abs(j - 1)];
+      }
+    } else {
+      this.ny = spec.nw;
+      this.c = Float64Array.from(spec.c);
+    }
+  }
+  eval(x, y) {
+    if (this.mirrorY) y = Math.abs(y);
+    let fx = (x - this.x0) / this.dx, fy = (y - this.y0) / this.dy;
+    const mx = this.nx - 3 - 1e-9, my = this.ny - 3 - 1e-9;
+    fx = fx < 0 ? 0 : fx > mx ? mx : fx;
+    fy = fy < 0 ? 0 : fy > my ? my : fy;
+    const ix = Math.floor(fx), iy = Math.floor(fy), tx = fx - ix, ty = fy - iy;
+    const ux = 1 - tx, uy = 1 - ty;
+    const bx0 = ux * ux * ux / 6, bx1 = (3 * tx * tx * tx - 6 * tx * tx + 4) / 6, bx2 = (-3 * tx * tx * tx + 3 * tx * tx + 3 * tx + 1) / 6, bx3 = tx * tx * tx / 6;
+    const by0 = uy * uy * uy / 6, by1 = (3 * ty * ty * ty - 6 * ty * ty + 4) / 6, by2 = (-3 * ty * ty * ty + 3 * ty * ty + 3 * ty + 1) / 6, by3 = ty * ty * ty / 6;
+    const c = this.c, ny = this.ny;
+    let k = ix * ny + iy;
+    const r0 = c[k] * by0 + c[k + 1] * by1 + c[k + 2] * by2 + c[k + 3] * by3; k += ny;
+    const r1 = c[k] * by0 + c[k + 1] * by1 + c[k + 2] * by2 + c[k + 3] * by3; k += ny;
+    const r2 = c[k] * by0 + c[k + 1] * by1 + c[k + 2] * by2 + c[k + 3] * by3; k += ny;
+    const r3 = c[k] * by0 + c[k + 1] * by1 + c[k + 2] * by2 + c[k + 3] * by3;
+    return r0 * bx0 + r1 * bx1 + r2 * bx2 + r3 * bx3;
+  }
+}
+
 // Wrap any analytical function fn(u, v) -> [s, w, h] with exact central-diff tangents & analytical normal.
 function analyticSurface(fn, du = 1e-4, dv = 1e-4) {
   return {
@@ -458,7 +499,24 @@ class CarMesh {
     }
   }
 
+  // Drops zero-area triangles (a trimmed patch can leave slivers where two cut points coincide) and winds every
+  // triangle to agree with its vertex normals.
+  tidy() {
+    const p = this.p, n = this.n, ix = this.i, kept = [];
+    for (let t = 0; t < ix.length; t += 3) {
+      const a = ix[t] * 3, b = ix[t + 1] * 3, c = ix[t + 2] * 3;
+      const ux = p[b] - p[a], uy = p[b + 1] - p[a + 1], uz = p[b + 2] - p[a + 2];
+      const vx = p[c] - p[a], vy = p[c + 1] - p[a + 1], vz = p[c + 2] - p[a + 2];
+      const nx = uy * vz - uz * vy, ny = uz * vx - ux * vz, nz = ux * vy - uy * vx;
+      if (!(nx * nx + ny * ny + nz * nz > 4e-20)) continue;
+      const facing = nx * (n[a] + n[b] + n[c]) + ny * (n[a + 1] + n[b + 1] + n[c + 1]) + nz * (n[a + 2] + n[b + 2] + n[c + 2]);
+      if (facing < 0) kept.push(ix[t], ix[t + 2], ix[t + 1]); else kept.push(ix[t], ix[t + 1], ix[t + 2]);
+    }
+    this.i = kept;
+  }
+
   build() {
+    this.tidy();
     const out = {
       positions: new Float32Array(this.p),
       normals: new Float32Array(this.n),
@@ -1090,11 +1148,4 @@ function emitThickSurface(mesh, surf, us, vs, thickness, opts = {}) {
   return { vStart, iStart };
 }
 
-export {
-  TAU, clamp, lerp, sstep, sstep5,
-  vAdd, vSub, vScale, vDot, vCross, vLen, vNorm, vLerp, linspace,
-  Pchip1D, CubicSpline1D, pchipPts, cubicPts,
-  clampedKnots, uniformKnots, NurbsCurve, NurbsSurface, analyticSurface,
-  sdfCircle, sdfEllipse, sdfCapsule, sdfRoundedBox, sdfPolygon, roundPolygon2D, sdfKeep, sdfHole,
-  CarMesh, emitSurface, emitTrimFlange, emitRevolve, emitSweep, emitWing, emitThickSurface,
-};
+export { TAU, clamp, lerp, sstep, sstep5, vAdd, vSub, vScale, vDot, vCross, vLen, vNorm, vLerp, linspace, Pchip1D, CubicSpline1D, pchipPts, cubicPts, clampedKnots, uniformKnots, NurbsCurve, NurbsSurface, UniformField, analyticSurface, sdfCircle, sdfEllipse, sdfCapsule, sdfRoundedBox, sdfPolygon, roundPolygon2D, sdfKeep, sdfHole, CarMesh, emitSurface, emitTrimFlange, emitRevolve, emitSweep, emitWing, emitThickSurface };

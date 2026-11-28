@@ -1,7 +1,8 @@
 // Master vehicle package & shared boundary curves for the procedural Red Bull RB17.
 // Locked to 3.150 m wheelbase (confirmed against Michelin 31/71-18 front & 34/73-18 rear slicks on studio plates).
 // Car Frame: [s, w, h] in metres (s = aft from axle midpoint, w = right, h = up).
-import { pchipPts, cubicPts, clamp, sstep5 } from './cad.js';
+import { pchipPts, cubicPts, clamp, sstep5, UniformField } from './cad.js';
+import { FIT } from './fitdata.js';
 
 const SCALE_FROM_R57 = 3.150 / 3.185;
 
@@ -14,10 +15,11 @@ const PKG = {
   // True Michelin competition slick specs (designation = tread width / OD - rim inches):
   //   Front 31/71-18: 315 mm tread, 347 mm section width on 13.0 x 18 rim, 710 mm OD
   //   Rear  34/73-18: 340 mm tread, 375 mm section width on 14.0 x 18 rim, 730 mm OD
-  trackF: 1.640,          // halfTrackF = 0.820 -> outer sidewall 0.9935 m (tucked ~18 mm inside 1.012 m arch)
-  trackR: 1.636,          // halfTrackR = 0.818 -> outer sidewall 1.0055 m (tucked ~10 mm inside 1.015 m arch)
-  halfTrackF: 0.820,
-  halfTrackR: 0.818,
+  // The outer sidewall sits a few millimetres inside the fender lip (photos 001, 003, 009, 010):
+  trackF: 1.673,          // halfTrackF = 0.8365 -> outer sidewall 1.010 m, lip of the front arch 1.014 m
+  trackR: 1.643,          // halfTrackR = 0.8215 -> outer sidewall 1.009 m, lip of the rear arch 1.020 m
+  halfTrackF: 0.8365,
+  halfTrackR: 0.8215,
 
   tyreF: {
     radius: 0.355,        // 710 mm OD
@@ -66,14 +68,22 @@ const PKG = {
 };
 
 // ---- Shared Master Boundary Curves (0.000 mm seam guarantee across independent section modules) ----
+const FOREBODY_AFT_S = -0.88;
 
 // 1. Carbon greenhouse / roof hoop / engine coaming outer boundary: s in [-1.902, +2.190] -> { w, h }
 //    Shared by forebody (bonnet cowl), sidepod (door beltline), rear (haunch engine-cover split), and greenhouse!
 const _ghEdgeW = pchipPts([
-  [-1.902, 0.000],
-  [-1.880, 0.015],
-  [-1.750, 0.057],
-  [-1.580, 0.145],
+  [-1.880, 0.0650],
+  [-1.800, 0.0655],
+  [-1.740, 0.0665],
+  [-1.705, 0.0700],
+  [-1.663, 0.0840],
+  [-1.621, 0.1020],
+  [-1.582, 0.1230],
+  [-1.543, 0.1450],
+  [-1.504, 0.1680],
+  [-1.465, 0.1910],
+  [-1.426, 0.2140],
   [-1.375, 0.246],
   [-1.180, 0.340],
   [-1.060, 0.390],
@@ -114,9 +124,29 @@ const _ghEdgeH = cubicPts([
   [ 2.190, 0.580],
 ]);
 
+// Upper skin of the forebody: a smooth height field h(s, w) fitted to the reference car (tools/rb17/fit_fore.py).
+const _deckField = new UniformField(FIT.deck, true);
+const DECK_AFT_S = -0.62;   // the fitted field ends just aft of this; the hand-drawn rails take over behind it
+function upperDeckH(s, w) {
+  return _deckField.eval(s, w);
+}
+
+// The cowl tongue starts with a flat front edge at s = -1.902: half-width 43 mm, then a 22 mm corner radius
+// into near-parallel sides 130 mm apart (photo 002).
+const COWL_FRONT_S = -1.902, COWL_FRONT_W = 0.043, COWL_CORNER_R = 0.022;
+function greenhouseEdgeW(sc) {
+  if (sc >= COWL_FRONT_S + COWL_CORNER_R) return _ghEdgeW.eval(sc);
+  const d = COWL_CORNER_R - (sc - COWL_FRONT_S);
+  return COWL_FRONT_W + Math.sqrt(Math.max(0, COWL_CORNER_R * COWL_CORNER_R - d * d));
+}
+
+// Forward of the sidepods the greenhouse stands on the fitted deck; further aft on the hand-drawn rail.
 function greenhouseEdge(s) {
   const sc = clamp(s, -1.902, 2.190);
-  return { w: Math.max(0, _ghEdgeW.eval(sc)), h: _ghEdgeH.eval(sc) };
+  const w = Math.max(0, greenhouseEdgeW(sc));
+  const rail = _ghEdgeH.eval(sc);
+  const k = sstep5(FOREBODY_AFT_S, DECK_AFT_S - 0.03, sc);
+  return { w, h: k >= 1 ? rail : upperDeckH(sc, w) * (1 - k) + rail * k };
 }
 
 // 2. Greenhouse centreline spine height h(s): windscreen -> roof crown -> engine coaming
@@ -141,24 +171,21 @@ const _ghSpineH = cubicPts([
   [ 2.190, 0.583],
 ]);
 
+// The cowl tongue lies flush in the nose skin, so its centre line is the deck's; the canopy rises from it further aft.
 function greenhouseSpineH(s) {
-  return _ghSpineH.eval(clamp(s, -1.902, 2.190));
+  const sc = clamp(s, -1.902, 2.190);
+  const rail = _ghSpineH.eval(sc);
+  const k = sstep5(-1.76, -1.56, sc);
+  return k >= 1 ? rail : upperDeckH(sc, 0) * (1 - k) + rail * k;
 }
 
 // 3. Forebody-to-Sidepod join curve at s = -0.88 m (transverse section shared cleanly between forebody & sidepod)
 //    Runs from greenhouseEdge(-0.88) = (w=0.452, h=0.689) across the waist deck out to the fender shoulder rail (w=0.955, h=0.640)
-const FOREBODY_AFT_S = -0.88;
 function forebodyAftSection(t) {
-  // t in [0, 1]: 0 = greenhouse beltline, 1 = outer fender shoulder edge
-  const ge = greenhouseEdge(FOREBODY_AFT_S);
-  const w0 = ge.w, h0 = ge.h;
-  const w1 = 0.955, h1 = 0.635;
+  // t in [0, 1]: 0 = greenhouse beltline, 1 = where the fender's outer roll begins
+  const w0 = greenhouseEdge(FOREBODY_AFT_S).w, w1 = 0.930;
   const w = w0 + (w1 - w0) * t;
-  // Subtle concave-to-convex waist deck (dips ~42 mm in the valley behind front bay, rises to fender shoulder)
-  const valley = -0.044 * Math.sin(Math.PI * Math.pow(t, 0.85)) * (1 - 0.35 * t);
-  const crest = 0.022 * Math.pow(Math.sin(Math.PI * clamp((t - 0.35) / 0.65, 0, 1)), 1.5);
-  const h = h0 + (h1 - h0) * sstep5(0, 1, t) + valley + crest;
-  return [FOREBODY_AFT_S, w, h];
+  return [FOREBODY_AFT_S, w, upperDeckH(FOREBODY_AFT_S, w)];
 }
 
 // 4. Sidepod-to-Rear Haunch rising crest rail (s in [0.35, 2.18]) — razor-crisp shoulder line!
@@ -212,33 +239,27 @@ const SUSP_PTS = {
   front: {
     upperForeIn: [-1.71, 0.19, 0.49],
     upperAftIn:  [-1.27, 0.21, 0.50],
-    upperOut:    [-1.56, 0.73, 0.51],
+    upperOut:    [-1.56, PKG.halfTrackF - 0.090, 0.51],
     lowerForeIn: [-1.88, 0.19, 0.25],
     lowerAftIn:  [-1.26, 0.21, 0.25],
-    lowerOut:    [-1.58, 0.75, 0.23],
+    lowerOut:    [-1.58, PKG.halfTrackF - 0.070, 0.23],
     pushIn:      [-1.54, 0.22, 0.54],
-    pushOut:     [-1.58, 0.72, 0.26],
+    pushOut:     [-1.58, PKG.halfTrackF - 0.100, 0.26],
     trackRodIn:  [-1.67, 0.21, 0.27],
-    trackRodOut: [-1.67, 0.73, 0.26],
+    trackRodOut: [-1.67, PKG.halfTrackF - 0.090, 0.26],
   },
   rear: {
     upperForeIn: [1.24, 0.18, 0.54],
     upperAftIn:  [1.71, 0.19, 0.55],
-    upperOut:    [1.56, 0.74, 0.54],
+    upperOut:    [1.56, PKG.halfTrackR - 0.078, 0.54],
     lowerForeIn: [1.18, 0.20, 0.29],
     lowerAftIn:  [1.81, 0.20, 0.30],
-    lowerOut:    [1.58, 0.76, 0.24],
+    lowerOut:    [1.58, PKG.halfTrackR - 0.058, 0.24],
     pushIn:      [1.53, 0.22, 0.58],
-    pushOut:     [1.57, 0.73, 0.27],
+    pushOut:     [1.57, PKG.halfTrackR - 0.088, 0.27],
     toeLinkIn:   [1.70, 0.21, 0.31],
-    toeLinkOut:  [1.70, 0.74, 0.27],
+    toeLinkOut:  [1.70, PKG.halfTrackR - 0.078, 0.27],
   },
 };
 
-export {
-  SCALE_FROM_R57, PKG,
-  greenhouseEdge, greenhouseSpineH,
-  FOREBODY_AFT_S, forebodyAftSection,
-  rearCrest, rearArchPoint, frontArchPoint,
-  SUSP_PTS,
-};
+export { SCALE_FROM_R57, PKG, upperDeckH, greenhouseEdge, greenhouseSpineH, FOREBODY_AFT_S, forebodyAftSection, rearCrest, rearArchPoint, frontArchPoint, SUSP_PTS };

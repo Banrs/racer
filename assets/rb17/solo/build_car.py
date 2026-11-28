@@ -22,6 +22,7 @@ import finishes
 import nose_form
 import formed_openings
 import engine_cover_seat
+import reshape
 from clamshell_die import Clamshell
 
 
@@ -97,6 +98,7 @@ def build(output, glb, counts):
     sidepod_form.join_shoulders(body)
     engine_cover_seat.install(body)
     sidepod_form.install_ducts(body)
+    print("Rear clamshell correction:", reshape.rear_clamshell(body), flush=True)
     liners(list(bpy.context.scene.objects))
     wheels()
     installed.install(body)

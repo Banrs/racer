@@ -163,5 +163,31 @@ def rear_clam(edge=0.014):
     return mesh.weld()
 
 
+def rear_clam_domain():
+    """Where the rear clamshell slab is the real panel, as a polygon in (u, v).
+
+    Outside it the slab is only a fair extension (under the sidepod brow, across the
+    wheel opening) and must not be used as a target.
+    """
+    from shapely.geometry import Polygon
+
+    s = slab("rear-clam")
+    u0, u1, v0, v1 = s.domain
+    v_brow = s.marks["vBrow"]
+    flank = {"v_range": (v_brow, v1)}
+    lead = on_slab(s, "rc.wall.lead.side", **flank)
+    foot = on_slab(s, "rc.wall.foot.side", **flank)
+    arch_front = on_slab(s, "rc.arch.front.side", **flank)
+    arch_rear = on_slab(s, "rc.arch.side", **flank)
+    tail_foot = on_slab(s, "rc.tail.foot.side", **flank)
+    void = np.vstack((
+        [[u0 - 0.05, v_brow], [lead[0, 0], v_brow]],
+        lead, foot, arch_front, arch_rear, tail_foot,
+        [[u1 + 0.05, tail_foot[-1, 1]], [u1 + 0.05, v1 + 0.05], [u0 - 0.05, v1 + 0.05]],
+    ))
+    whole = Polygon([(0.32, v0 - 0.01), (2.14, v0 - 0.01), (2.14, v1), (0.32, v1)])
+    return s, whole.difference(Polygon(void).buffer(0))
+
+
 def left_side():
     return [("Rear clamshell", rear_clam())]

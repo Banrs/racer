@@ -222,9 +222,9 @@ def build_studio(scene):
     split = tree.nodes.new("ShaderNodeSeparateXYZ")
     ramp = tree.nodes.new("ShaderNodeValToRGB")
     ramp.color_ramp.elements[0].position = 0.0
-    ramp.color_ramp.elements[0].color = (0.50, 0.56, 0.66, 1.0)
-    ramp.color_ramp.elements[1].position = 0.55
-    ramp.color_ramp.elements[1].color = (0.10, 0.12, 0.16, 1.0)
+    ramp.color_ramp.elements[0].color = (0.66, 0.72, 0.84, 1.0)
+    ramp.color_ramp.elements[1].position = 0.60
+    ramp.color_ramp.elements[1].color = (0.17, 0.20, 0.26, 1.0)
     path = tree.nodes.new("ShaderNodeLightPath")
     mix = tree.nodes.new("ShaderNodeMixShader")
     tree.links.new(coord.outputs["Generated"], split.inputs[0])
@@ -245,11 +245,11 @@ def build_studio(scene):
     bsdf.inputs["Roughness"].default_value = 0.22
     rig.append(quad("Studio floor", (0, 0, 0), (60, 0, 0), (0, 60, 0), floor, scene))
     boxes = [
-        ("Softbox top", (0.0, 0.0, 5.2), (4.6, 0, 0), (0, 2.6, 0), 1.9),
-        ("Softbox left", (0.0, -6.0, 2.6), (6.5, 0, 0), (0, 0.55, 1.3), 1.7),
-        ("Softbox right", (0.0, 6.0, 2.6), (6.5, 0, 0), (0, -0.55, 1.3), 1.0),
-        ("Softbox front", (-8.5, 0.0, 3.0), (0, 4.5, 0), (0.6, 0, 1.4), 1.1),
-        ("Softbox rear", (8.5, 0.0, 3.0), (0, 4.5, 0), (-0.6, 0, 1.4), 1.1),
+        ("Softbox top", (0.0, 0.0, 5.2), (4.6, 0, 0), (0, 2.6, 0), 1.7),
+        ("Softbox left", (0.0, -6.0, 2.2), (6.5, 0, 0), (0, 0.6, 1.7), 2.4),
+        ("Softbox right", (0.0, 6.0, 2.2), (6.5, 0, 0), (0, -0.6, 1.7), 2.4),
+        ("Softbox front", (-8.5, 0.0, 2.6), (0, 4.5, 0), (0.6, 0, 1.7), 1.6),
+        ("Softbox rear", (8.5, 0.0, 2.6), (0, 4.5, 0), (-0.6, 0, 1.7), 1.6),
     ]
     for name, c, u, v, strength in boxes:
         obj = quad(name, c, u, v, emitter(name, strength, (0.93, 0.96, 1.0)), scene)

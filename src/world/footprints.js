@@ -37,10 +37,8 @@ function densify(P, step) {
 // pts: [[x, z], ...] world footprint. margin: metres kept clear behind the barrier line.
 // The footprint gets its own straight frame at the closest point of the track to its centre: u along the track
 // there, dd straight away from it, so the surveyed shape is kept exactly and its rows face that piece of track.
-// Returns null when nothing is left, else
-// { sg (+1 left, -1 right), side (0 left, 1 right), s0 (lap position of the frame), poly: [[u, dd]] counter-clockwise,
-//   dd0 / dd1 (front / back), u0 / u1, y (base height), clipped (metres cut from the front), axes { ox, oz, tx, tz, ax, az },
-//   world(u, dd, h) }.
+// Returns null when nothing is left, else { poly: [[u, dd]] counter-clockwise, dd0 / dd1 (front / back),
+//   y (base height), world(u, dd, h) }.
 function prepareFootprint(track, pts, margin = 6) {
   let cx = 0, cz = 0;
   for (const p of pts) { cx += p[0] / pts.length; cz += p[1] / pts.length; }
@@ -48,12 +46,11 @@ function prepareFootprint(track, pts, margin = 6) {
   const f = track.frame(s0, {});
   const ox = f.x, oz = f.z, tx = f.tx, tz = f.tz, ax = f.lx * sg, az = f.lz * sg;
   const local = ([x, z]) => [(x - ox) * tx + (z - oz) * tz, (x - ox) * ax + (z - oz) * az];
-  const world = (u, dd, h = 0) => [ox + tx * u + ax * dd, y + h, oz + tz * u + az * dd];
+  const world = (u, dd, h = 0) => [ox + tx * u + ax * dd, f.y + h, oz + tz * u + az * dd];
   let poly = pts.map(local);
   if (area(poly) < 0) poly.reverse();
   // cut the front back until every point is `margin` behind the barrier line of the track beside it
-  let cut = -Infinity, clipped = 0;
-  const front0 = Math.min(...poly.map((p) => p[1]));
+  let cut = -Infinity;
   for (let it = 0; it < 6; it++) {
     let need = -Infinity;
     for (const [u, dd] of densify(poly, 2)) {
@@ -68,11 +65,9 @@ function prepareFootprint(track, pts, margin = 6) {
     if (poly.length < 3 || Math.abs(area(poly)) < 20) return null;
   }
   if (poly.length < 3 || Math.abs(area(poly)) < 20) return null;
-  let dd0 = Infinity, dd1 = -Infinity, u0 = Infinity, u1 = -Infinity;
-  for (const p of poly) { dd0 = Math.min(dd0, p[1]); dd1 = Math.max(dd1, p[1]); u0 = Math.min(u0, p[0]); u1 = Math.max(u1, p[0]); }
-  clipped = Math.max(0, dd0 - front0);
-  const y = f.y;
-  return { sg, side, s0, poly, dd0, dd1, u0, u1, y, clipped, axes: { ox, oz, tx, tz, ax, az }, world };
+  let dd0 = Infinity, dd1 = -Infinity;
+  for (const p of poly) { dd0 = Math.min(dd0, p[1]); dd1 = Math.max(dd1, p[1]); }
+  return { poly, dd0, dd1, y: f.y, world };
 }
 
 // The footprint outline in world x/z, edges subdivided every `step` metres.

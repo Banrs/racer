@@ -9,7 +9,7 @@
 // human car on its driver's machine (see NETWORK ROLES in src/sim/race.js).
 //
 // Messages (JSON unless noted; see src/net/protocol.js):
-//   in   hello { protocol, name, car, bot (a bot driver) } · ping { t } · profile { name, car } · settings { settings } · start (who controls)
+//   in   hello { protocol, build (the game's version), name, car, bot (a bot driver) } · ping { t } · profile { name, car } · settings { settings } · start (who controls)
 //        loaded { race } · away { away } (tab hidden / shown) · skip (host: skip the formation lap) · CAR (binary)
 //   out  welcome { id } · pong { t, ts } · lobby { players [{ ..., bot, control }], host (player id, 0: none playing), server (host machine), join (addresses others connect to), settings, state }
 //        · race { config } · go
@@ -56,7 +56,9 @@ const cleanName = (n) => String(n ?? '').replace(/[^\p{L}\p{N} ._'-]/gu, '').tri
 
 class Room {
   // name: the host machine's, for the lobby · defaults: settings to start the lobby with (a server's --grid-size, say)
-  constructor({ log = console.log, defaults = {}, name = '' } = {}) {
+  // build: the game's version; a player whose copy says another is turned away (tools and tests send none)
+  constructor({ log = console.log, defaults = {}, name = '', build } = {}) {
+    this.build = build;
     this.log = log;
     this.name = String(name).slice(0, 40);
     this.players = [];           // in joining order; the first one through hello is the host
@@ -101,7 +103,13 @@ class Room {
     const host = this._controls(p);
     switch (m.type) {
       case 'hello':
-        if (m.protocol !== PROTOCOL) { this._send(p, { type: 'error', text: 'This game is a different version from the server. Reload the page.' }); p.socket.close(); return; }
+        const other = m.protocol !== PROTOCOL || (this.build && m.build && m.build !== this.build);
+        if (other) {
+          this.log(`turned away a copy of another version (${m.build || 'protocol ' + m.protocol}; this server: ${this.build || 'protocol ' + PROTOCOL})`);
+          this._send(p, { type: 'error', code: 'version', text: 'Your copy of the game is a different version from the host’s. Everyone needs the same Alpenglow.html: get the host’s copy.' });
+          p.socket.close();
+          return;
+        }
         p.greeted = true; p.name = cleanName(m.name); p.car = typeof m.car === 'string' ? m.car : null; p.bot = m.bot === true;
         this._send(p, { type: 'welcome', id: p.id });
         this.log(`${p.name} joined`);

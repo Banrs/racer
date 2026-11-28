@@ -19,7 +19,7 @@ The next step is to plan the RB17 work with the user.
 
 - r05 is the baseline. Revisions r06–r16 were discarded: in the user's judgement none improved on r05.
 - Any photo of the 2026 final-design RB17 may be used as a reference, not only the Top Gear studio set.
-- The imported car models are in the repository (`src/world/cars/`, CC BY 4.0 and CC BY-SA 4.0; credits in README.md). The RB17 study will add its own model.
+- The repository carries two imported car models, one per class: the Ferrari SF-26 (F1, CC BY 4.0) and the Ferrari 499P (LMH, CC BY-SA 4.0), in `src/world/cars/`, credited in README.md. Other models stay out of the repository (the claude.ai artifact is built with its own set through `--carassets`). The RB17 study will add its own model.
 - One version of the game in the repository; git history replaces checkpoint copies.
 - The earlier behavioural rules (accuracy targets, review gates, process instructions) were removed on purpose.
 

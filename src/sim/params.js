@@ -170,7 +170,7 @@ function makeCarParams(...settings) {
       refLoad: 3200,
       peakSlipRatio: 0.085,
       peakSlipAngle: 0.115,             // standard slick builds force over a wider slip-angle range
-      shapeC: 1.27,                     // more progressive breakaway than the confidential slick
+      shapeC: 1.27,                     // more progressive breakaway than the quali slick
       relaxLong: 0.16, relaxLat: 0.36,  // relaxation lengths (m)
       stillDampLong: 18000, stillDampLat: 11000, // standstill bristle damping (N s/m at ref load)
       stillSpeed: 4.0,                  // damping fades out by this contact speed (m/s)

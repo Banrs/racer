@@ -31,7 +31,7 @@ const SARTHE = {
   id: 'sarthe',
   name: 'Circuit de la Sarthe',
   shortName: 'La Sarthe',
-  blurb: '13.6 km of closed country roads through pine woods and fields, two chicanes on the Hunaudières straight. One lap.',
+  blurb: '13.6 km of closed country roads through pine woods and fields, two chicanes on the Hunaudières straight.',
   laps: 1,
   credits: [
     'Track layout derived from OpenStreetMap data © OpenStreetMap contributors, available under the Open Database Licence (ODbL 1.0): openstreetmap.org/copyright',

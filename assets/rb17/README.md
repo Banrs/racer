@@ -1,5 +1,7 @@
 # RB17 study
 
+The final-design R57 solo asset includes the standalone GLB, its editable source and direct links to the original photography. [R57 model and build](solo/README.md) · [Reference photographs](solo/REFERENCES.md)
+
 A procedural Python/Blender model of the 2026 Red Bull RB17, built for the Alpenglow game. The source is in `model/`; see `model/README.md` for the layout and commands.
 
 Requirements: Blender 5.3, Node 22 or later (run `npm ci` once for the glTF-Transform packer), and Python 3 with NumPy. `model/master_surface.py` also needs `rhino3dm`.

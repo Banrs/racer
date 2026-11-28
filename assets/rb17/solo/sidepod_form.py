@@ -1,0 +1,120 @@
+"""Trim the clamshell to the sidepod assembly seat and form the rear wheelhouse jamb."""
+
+import bmesh
+import numpy as np
+from mathutils import Vector
+from panel_work import edit
+from wheel_forms import ease
+import sidepod_press as press
+
+
+def mount(bm, hand):
+    U = bm.verts.layers.int["StationU"]
+    V = bm.verts.layers.int["CourseV"]
+    under = bm.faces.layers.int["Sidepod underwash"]
+    u0, u1 = 74, 100
+    rows = {
+        i: {v[V] - 1: v for v in bm.verts if v[U] - 1 == i and hand * v.co.y > 0}
+        for i in range(u0, u1 + 1)
+    }
+    panel = {v for row in rows.values() for j, v in row.items() if 16 <= j <= 43}
+    to_remove = {
+        f for q in panel for f in q.link_faces if all(v in panel for v in f.verts)
+    }
+    for f in bm.faces:
+        co = f.calc_center_median()
+        if f[under] in (2, 3, 4) and co.y * hand > 0 and -0.886 < co.x < 1.090:
+            to_remove.add(f)
+    old = {v for f in to_remove for v in f.verts}
+    bmesh.ops.delete(bm, geom=list(to_remove), context="FACES_ONLY")
+    grid = []
+    mirror = np.array([1, hand, 1])
+    for i, row in rows.items():
+        original = np.array([np.array(row[j].co) * mirror for j in range(16, 44)])
+        t = original[9, 0]
+        weight = ease((t + 0.889) / 0.095) * ease((1.090 - t) / 0.081)
+        if not weight > 0 or i in (u0, u1):
+            grid.append([row[j] for j in range(16, 44)])
+            continue
+        s = np.clip(t, press.FORE, press.AFT)
+        seat = np.asarray(press.outer_coedge(s))
+        # Give the removable cassette its real 1.4 mm assembly reveal.
+        tangent = np.asarray(press.seat_tangent(s))
+        seat = seat - 0.0014 * tangent
+        root = original[0].copy()
+        shift = max(0, root[1] - (seat[1] - 0.041))
+        # Carry the mounting ledge into the actual adjoining inboard deck.
+        # The indexed rear suspension bay is outside this forming operation.
+        if shift > 0:
+            for j in range(6, 17):
+                if j in row:
+                    row[j].co.y -= hand * weight * shift * ease((j - 6) / 10)
+            root[1] -= shift
+        root = np.array(row[16].co) * mirror
+        tangent2 = np.array([0, tangent[1], tangent[2]])
+        length = np.linalg.norm(seat - root)
+        deck_direction = np.array(
+            [0, 1.0, (seat[2] - root[2]) / max(0.04, seat[1] - root[1])]
+        )
+        deck_direction /= np.linalg.norm(deck_direction)
+        A = root + 0.34 * length * deck_direction
+        B = seat - 0.36 * length * tangent2
+        formed = []
+        for phase in np.linspace(0, 1, 16):
+            f = phase
+            formed.append(
+                (1 - f) ** 3 * root
+                + 3 * f * (1 - f) ** 2 * A
+                + 3 * f * f * (1 - f) * B
+                + f**3 * seat
+            )
+        side = press._web(s, press._blade_row((s, None, "land"))[0])
+        depth = ease((s - 0.33) / 0.44)
+        heel = seat + np.array([0, -0.011, -0.006])
+        # A bonded return behind the roof ends at the *upper* free edge of
+        # the extraction passage. The lower torpedo has its own free edge.
+        heel = (1 - depth) * heel + depth * (np.asarray(side[3]) + [0, -0.010, 0.002])
+        inner = seat + np.array([0, -0.006, -0.0034])
+        for f in (
+            0.042,
+            0.102,
+            0.174,
+            0.253,
+            0.345,
+            0.452,
+            0.58,
+            0.713,
+            0.835,
+            0.925,
+            0.98,
+            1.0,
+        ):
+            formed.append((1 - f) * inner + f * heel)
+        formed = np.asarray(formed)
+        # Shared vertices at the fore and aft abutments carry the wheelhouse
+        # wall into its proper painted jamb. Both branches stay open between.
+        points = original + weight * (formed - original)
+        cells = [row[16]]
+        for j, p in enumerate(points[1:], 17):
+            v = row[j]
+            v.co = Vector(p * mirror)
+            cells.append(v)
+        grid.append(cells)
+    for a, b in zip(grid, grid[1:]):
+        for j in range(len(a) - 1):
+            f = bm.faces.new((a[j], a[j + 1], b[j + 1], b[j]))
+            f.smooth = True
+            f.material_index = int(j >= 16)
+    for q in old:
+        if q.is_valid and not q.link_faces:
+            bm.verts.remove(q)
+    for e in list(bm.edges):
+        if not e.link_faces:
+            bm.edges.remove(e)
+
+
+def install(body):
+    edit(body, mount)
+    press.install(
+        body.users_collection[0], body.data.materials[0], body.data.materials[1]
+    )

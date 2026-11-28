@@ -1,0 +1,15 @@
+{
+  "targetAssembledTriangles": [
+    750000,
+    900000
+  ],
+  "maximumAssembledTriangles": 1000000,
+  "standardLevel": 1,
+  "componentLevels": {
+    "Structure | nose box, cockpit tub and rear impact spine": 0,
+    "Front | gull mainplane, rolled toes and integral wheel fences": 2,
+    "Rear | fixed leading element": 1,
+    "Rear | pivoting trailing element": 1,
+    "Floor | continuous double Venturi undertray": 1
+  }
+}

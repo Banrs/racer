@@ -373,6 +373,41 @@
         8438
       ],
       "photo": "tg_studio_11_011_0.jpg"
+    },
+    "rbat_rear_lq_refit": {
+      "location": [
+        7.57154396977495,
+        -3.190663421102319,
+        0.5575396222285616
+      ],
+      "cameraToWorld": [
+        [
+          0.46324175385609456,
+          -0.03578829330416252,
+          0.8855090509282084
+        ],
+        [
+          0.8862286820248028,
+          0.015989862202872664,
+          -0.46297198405725926
+        ],
+        [
+          0.0024098116517595482,
+          0.9992314683021287,
+          0.03912378270464708
+        ]
+      ],
+      "focalPixels": 20762.726084211263,
+      "principalPoint": [
+        6774.336059927404,
+        4087.4054478504986
+      ],
+      "native": [
+        11860,
+        6671
+      ],
+      "photo": "tg_studio_06_006_0.jpg",
+      "note": "Provisional refit of rbat_rear_lq on the fuel flap centre and rear hub (located in the side and plan photographs), holding the wing, arch top and rear tyre. See README."
     }
   },
   "windows": {

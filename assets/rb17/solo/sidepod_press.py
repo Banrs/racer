@@ -78,6 +78,39 @@ CREST_HANDLE_M = 0.020
 CREST_BREAK = 0.42
 
 
+# Aft of the door the painted deck ends at its crest in a step: a near-vertical wall
+# directly under the crest, a concave corner and a shelf out to the outer edge. From
+# behind, the crest is the silhouette of the shell; a rounded shoulder would stand
+# proud of it.
+STEP_FADE = (0.30, 0.45)  # stations over which the step replaces the rounded section
+WALL_DRAFT = 0.07  # radians by which the wall leans outward as it drops
+STEP_CORNER_M = 0.012  # length of each leg taken up by the concave corner
+
+
+def _step_section(crest, end, slope):
+    """The stepped section from the crest to the outer edge as a function of s in [0, 1]."""
+    wall = np.array([0.0, sin(WALL_DRAFT), -cos(WALL_DRAFT)])
+    shelf = np.array([0.0, 1.0, slope]) / np.hypot(1.0, slope)
+    drop = (crest[2] - end[2] - slope * (crest[1] - end[1])) / (
+        cos(WALL_DRAFT) + slope * sin(WALL_DRAFT)
+    )
+    corner = crest + drop * wall
+    if drop < 0.008 or end[1] - corner[1] < 0.008:
+        return None  # the crest does not stand clear of the shelf here
+    leg = min(STEP_CORNER_M, 0.4 * drop, 0.4 * np.linalg.norm(end - corner))
+    a, b = corner - leg * wall, corner + leg * shelf
+
+    def point(s):
+        if s <= 1 / 3:
+            return _mix(crest, a, 3 * s)
+        if s <= 1 / 2:
+            t = 6 * (s - 1 / 3)
+            return (1 - t) ** 2 * a + 2 * t * (1 - t) * corner + t * t * b
+        return _mix(b, end, 2 * s - 1)
+
+    return point
+
+
 def housing_deck(x, root, slope, fraction):
     end = np.asarray(outer_coedge(x))
     tangent = seat_tangent(x)
@@ -118,7 +151,16 @@ def housing_deck(x, root, slope, fraction):
     if shortened:
         stop = max(root[1], min(end[1], start_y))
         start = brentq(lambda u: (_band_basis(u) @ controls)[1] - stop, 0, 7)
-    return _band_basis(start + (7 - start) * np.asarray(fraction)) @ controls
+    u = start + (7 - start) * np.asarray(fraction, float)
+    section = _band_basis(u) @ controls
+    share = _ease(*STEP_FADE, x)
+    step = _step_section(crest, end, tangent.z / tangent.y) if share > 0 and not shortened else None
+    if step is not None:
+        rows, at = np.atleast_2d(section), np.atleast_1d(u)  # one point or a whole section
+        for k in np.flatnonzero(at > 3.0 + 1e-9):
+            rows[k] = _mix(rows[k], step((at[k] - 3.0) / 4.0), share)
+        section = rows.reshape(section.shape)
+    return section
 
 
 def outer_coedge(x):

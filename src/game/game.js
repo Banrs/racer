@@ -302,6 +302,7 @@ class Game {
       } else {
         fb?.release();
         race.step(dt, inp);
+        this.afterStep?.();                   // (a network race puts the other cars back where they are drawn)
         fb?.record(pl, race, dt, this);
         if (pl && this.opts.hotlap) this._recordLap(pl, race);
       }

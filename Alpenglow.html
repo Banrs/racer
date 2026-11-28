@@ -22195,6 +22195,7 @@ class Game {
       } else {
         fb?.release();
         race.step(dt, inp);
+        this.afterStep?.();                   // (a network race puts the other cars back where they are drawn)
         fb?.record(pl, race, dt, this);
         if (pl && this.opts.hotlap) this._recordLap(pl, race);
       }
@@ -23135,19 +23136,32 @@ class NetClient {
     race.timeToGreen = Math.max(0, s.timeToGreen - since);
     const pl = race.player;
     race.phase = pl && pl.finished ? 'finished' : s.phase;
-    // remote cars, DELAY in the past
+    // remote cars: drawn a little in the past; with contact on, the step first meets them where they are now
     this.delay += (Math.max(0, this.lag) + 1.2 * SNAPSHOT_MS + 2 * this.clock.jitter - this.delay) * Math.min(1, dt * 2);
-    const at = this.clock.serverNow() - this.delay;
-    for (const car of race.cars) {
-      if (!car.remote || !this.buffers[car.index].sample(at, this.rec)) continue;
-      writeCar(car, this.rec, dt);
-      car.savePrev();
-    }
-    this.stats.extrapolatedMs = Math.max(0, at - s.clock);
+    const contact = !race.ghostHumans && pl && !pl.remote;
+    this._place(contact ? this.clock.serverNow() : this.clock.serverNow() - this.delay, contact ? 0 : dt);
+    this._drawDt = contact ? dt : 0;
+    this.stats.extrapolatedMs = Math.max(0, this.clock.serverNow() - this.delay - s.clock);
     // the car this machine drives
     if (pl && !pl.remote) {
       this.sendAcc += dt;
       if (this.sendAcc >= 1 / SEND_HZ) { this.sendAcc %= 1 / SEND_HZ; this._out(encodeCarMsg(race.time, readCar(pl, this.rec))); }
+    }
+  }
+
+  // After the race step (Game.afterStep): the remote cars back where they are drawn, when the step met them elsewhere.
+  afterStep() {
+    if (!this._drawDt) return;
+    this._place(this.clock.serverNow() - this.delay, this._drawDt);
+    this._drawDt = 0;
+  }
+
+  // every remote car at server time t (ms); dt: seconds of wheel spin to add
+  _place(t, dt) {
+    for (const car of this.race.cars) {
+      if (!car.remote || !this.buffers[car.index].sample(t, this.rec)) continue;
+      writeCar(car, this.rec, dt);
+      car.savePrev();
     }
   }
 
@@ -23210,7 +23224,8 @@ function createOnline(hooks) {
       assists: Object.fromEntries(ASSIST_KEYS.map((k) => [k, st[k]])),
       net: { role: 'client', seed: config.seed, humans: config.humans, heroSlot: config.humans[0].slot, ghostHumans: s.contact !== 'full' },
     });
-    const game = hooks.game();
+    const game = hooks.game(), client = net;
+    game.afterStep = () => { if (net === client && game.race === client.race) client.afterStep(); };
     net.follow(game.race);
     net.loaded(game.raceOptions);
     racing = true;
@@ -27243,7 +27258,8 @@ function toTitle(focus, keepDemo = false) {
 function enterHud() {
   app.ui.showHud(); app.flow = 'race';
   const race = app.game.race;
-  if (race.standingStart && race.phase === 'grid') app.ui.message('Hold throttle for lights out', 'info', 4);
+  // (online the server holds the car until the green, so there is no launch to prime)
+  if (race.standingStart && race.phase === 'grid' && !app.ui.online) app.ui.message('Hold throttle for lights out', 'info', 4);
 }
 
 function startDemo(car = app.ui.settings.car) {

@@ -146,13 +146,10 @@ class RtScene {
     }
   }
   build() {
-    const t0 = performance.now();
     const p = pack(this._f, this._u, this.count);
     this.tris = storageBuffer('rt-tris', p.tris);
     this.nodes = storageBuffer('rt-nodes', p.nodes);
-    this.triCount = p.triCount; this.nodeCount = p.nodeCount;
     this._f = this._u = null;
-    this.buildMs = Math.round(performance.now() - t0);
     return this;
   }
 }
@@ -175,7 +172,7 @@ function packCarBlas(body) {
 
 // Store every model's hierarchy in one binding. Nodes come first, then triangles, with leaf
 // and child indices rebased so the tracer can use the same traversal for every model.
-function packCarAtlas(bodies) {
+function buildCarBlas(bodies) {
   const models = bodies.map(packCarBlas);
   const roots = new Uint32Array(models.length);
   const triBase = models.reduce((sum, model) => sum + model.nodeCount * 2, 0);
@@ -191,12 +188,7 @@ function packCarAtlas(bodies) {
     node += model.nodeCount;
     tri += model.triCount;
   }
-  return { data, roots, triBase, triCount };
-}
-
-function buildCarBlas(bodies) {
-  const atlas = packCarAtlas(bodies);
-  return { ...atlas, data: storageBuffer('rt-car-blas', atlas.data) };
+  return { data: storageBuffer('rt-car-blas', data), roots, triBase };
 }
 
 // WGSL: nearest hit of a ray with one hierarchy. `nodes` / `tris` name the storage arrays (array<vec4f>).

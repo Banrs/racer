@@ -74,9 +74,8 @@ fn across(in: VO) -> vec2f {
   return vec4f(s * top, 0.0, 0.0, 0.0);
 }
 
-// ---- water: what a tyre does to the film. prm: x = half width of the tyre, z = share pushed aside (not thrown
-// up as spray), w = share of the film it clears
-@vertex fn vs_cut(@builtin(vertex_index) vi: u32, @location(0) seg: vec4f, @location(1) prm: vec4f) -> VO { return capsule(vi, seg, prm, 1.0, 1.0); }
+// ---- water: what a tyre does to the film (fs_cut is drawn with vs). prm: x = half width of the tyre, z = share
+// pushed aside (not thrown up as spray), w = share of the film it clears
 @fragment fn fs_cut(in: VO) -> @location(0) vec4f {            // blended with min: the footprint is cleared
   let d = across(in).x;
   if (d >= 1.0) { discard; }
@@ -153,7 +152,7 @@ class WheelTracks {
     });
     [this.pipeline, this.pipeCut, this.pipeRim, this.pipeSim] = await Promise.all([
       pipe('wheel-tracks', 'vs', 'fs', 'rgba8unorm', 'max'),
-      pipe('wheel-water-cut', 'vs_cut', 'fs_cut', 'r16float', 'min'),
+      pipe('wheel-water-cut', 'vs', 'fs_cut', 'r16float', 'min'),
       pipe('wheel-water-rim', 'vs_rim', 'fs_rim', 'r16float', 'add'),
       fullscreenPipeline('wheel-water-sim', SIM, [{ format: 'r16float' }], 'fs_sim'),
     ]);

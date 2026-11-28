@@ -14,6 +14,9 @@ const LOD_FULL_PX = 250, LOD_MID_PX = 85, LOD_SHADOW_FULL_PX = 480;
 const CAR_DATA_FLOATS = 28;   // four linear colours, tyre compound, head/halo flags, previous head pose
 const HEAD_OFFSET = 20, PREV_HEAD_OFFSET = 24;
 const DEFAULT_TYRE = [0.8, 0.025, 0.018];
+// WGSL literals from JS numbers: integers keep a decimal point so they stay f32
+const num = (x) => (Number.isInteger(x) ? x.toFixed(1) : String(x));
+const vec3 = (a) => `vec3f(${a.map(num).join(', ')})`;
 
 // Rigged parts (CarModel.articulations, see carslot.js): each is a rotation of the vertices tagged with its part id about
 // a pivot and axis by mix(angle[0], angle[1], channel), or a slide by offset * channel (channel^2 with power: 2; faded in
@@ -21,8 +24,6 @@ const DEFAULT_TYRE = [0.8, 0.025, 0.018];
 // nothing.
 function articulationWgsl(model, head) {
   const arts = model.articulations || [];
-  const f = (x) => (Number.isInteger(x) ? x.toFixed(1) : String(x));
-  const v3 = (a) => `vec3f(${a.map(f).join(', ')})`;
   let body = '';
   for (const a of arts) {
     // the channel's value: an aero channel (ch) or a rig channel (r0, r1, r2: RIG_CHANNELS in fours)
@@ -30,17 +31,17 @@ function articulationWgsl(model, head) {
     const val = ai >= 0 ? `ch[${ai}]` : ri >= 0 ? `r${ri >> 2}[${ri & 3}]` : '';
     if (!val) continue;
     if (a.offset) {
-      const d = `${v3(a.offset)} * ${a.power === 2 ? `${val} * ${val}` : val}`;
+      const d = `${vec3(a.offset)} * ${a.power === 2 ? `${val} * ${val}` : val}`;
       if (a.from && a.to) {
         const e = a.to.map((x, k) => x - a.from[k]), l2 = e[0] * e[0] + e[1] * e[1] + e[2] * e[2] || 1;
-        body += `  if (part == ${a.part}) { r = slide(r, ${d}, ${v3(a.from)}, ${v3(e.map((x) => x / l2))}); }\n`;
+        body += `  if (part == ${a.part}) { r = slide(r, ${d}, ${vec3(a.from)}, ${vec3(e.map((x) => x / l2))}); }\n`;
       } else {
         body += `  if (part == ${a.part}) { r.p += ${d}; }\n`;
       }
       continue;
     }
     const ax = a.axis || [1, 0, 0], l = Math.hypot(ax[0], ax[1], ax[2]) || 1;
-    body += `  if (part == ${a.part}) { let ang = mix(${f(a.angle[0])}, ${f(a.angle[1])}, ${val}); r = rotAbout(r, ${v3(a.pivot)}, ${v3(ax.map((x) => x / l))}, ang); }
+    body += `  if (part == ${a.part}) { let ang = mix(${num(a.angle[0])}, ${num(a.angle[1])}, ${val}); r = rotAbout(r, ${vec3(a.pivot)}, ${vec3(ax.map((x) => x / l))}, ang); }
 `;
   }
   return `
@@ -58,7 +59,7 @@ fn articulate(p: vec3f, n: vec3f, part: i32, ch: vec4f, r0: vec4f, r1: vec4f, r2
 ${body}  return r;
 }
 ${head ? `fn poseHead(a: Art, pose: vec3f) -> Art {
-  let neck = ${v3(head.neck)};
+  let neck = ${vec3(head.neck)};
   let roll = rotAbout(a, neck, vec3f(0.0, 0.0, 1.0), pose.z);
   let pitch = rotAbout(roll, neck, vec3f(1.0, 0.0, 0.0), pose.y);
   return rotAbout(pitch, neck, vec3f(0.0, 1.0, 0.0), pose.x);
@@ -69,14 +70,12 @@ ${head ? `fn poseHead(a: Art, pose: vec3f) -> Art {
 // maps onto ZONE.DISPLAY triangles (uv from the un-rigged model position, so the image turns with the wheel).
 function displayWgsl(model) {
   const A = model.anchors || {}, D = A.wheelDisplay, L = A.shiftLights || [-0.12, 0.12];
-  const f = (x) => (Number.isInteger(x) ? x.toFixed(1) : String(x));
-  const v3 = (a) => `vec3f(${a.map(f).join(', ')})`;
   const inv = (a) => { const l2 = a[0] * a[0] + a[1] * a[1] + a[2] * a[2] || 1; return a.map((x) => x / l2); };
   return `
-const DISP_C = ${v3(D ? D.centre : [0, -100, 0])};
-const DISP_R = ${v3(D ? inv(D.right) : [1, 0, 0])};
-const DISP_U = ${v3(D ? inv(D.up) : [0, 1, 0])};
-const LED_X0 = ${f(L[0])}; const LED_X1 = ${f(L[1])};
+const DISP_C = ${vec3(D ? D.centre : [0, -100, 0])};
+const DISP_R = ${vec3(D ? inv(D.right) : [1, 0, 0])};
+const DISP_U = ${vec3(D ? inv(D.up) : [0, 1, 0])};
+const LED_X0 = ${num(L[0])}; const LED_X1 = ${num(L[1])};
 fn displayUV(lp: vec3f) -> vec2f { let d = lp - DISP_C; return vec2f(dot(d, DISP_R), -dot(d, DISP_U)) * 0.5 + 0.5; }`;
 }
 
@@ -486,6 +485,8 @@ const usesCarUV = (z) => z === ZONE.PAINT || z === ZONE.TEX || z === ZONE.TEXMET
 const fixtureZone = (zone) => zone === ZONE.HEADLIGHT || zone === ZONE.TAILLIGHT ||
   zone === ZONE.DISPLAY || zone === ZONE.SHIFTLED || zone === ZONE.RAINLIGHT ||
   zone === ZONE.STATUSLED || zone === ZONE.MIRRORLIGHT;
+// a lamp or instrument vertex of a small part/material group (counts from carFaceAreas): kept through simplification
+const smallFixture = (mesh, counts, v) => { const z = mesh.zones[v]; return fixtureZone(z) && counts[(mesh.parts?.[v] || 0) * 256 + z] <= 256; };
 
 // A budget fallback for disconnected faces or dense seams. Give each part/material a representative
 // triangle, then prioritise lamp, instrument and large surface triangles.
@@ -493,8 +494,7 @@ function capCarTriangles(mesh, indices, target) {
   const { area, keep, counts } = carFaceAreas(mesh, indices);
   const order = new Uint32Array(area.length);
   for (let i = 0; i < area.length; i++) {
-    const v = indices[i * 3], z = mesh.zones[v];
-    if (fixtureZone(z) && counts[(mesh.parts?.[v] || 0) * 256 + z] <= 256) area[i] += 1;
+    if (smallFixture(mesh, counts, indices[i * 3])) area[i] += 1;
     order[i] = i;
   }
   for (const i of keep.values()) area[i] = Infinity;
@@ -512,7 +512,7 @@ function simplifyCarMesh(mesh, target) {
   if (mesh.indices.length <= target * 3) return mesh;
   let indices = mesh.indices;
   const { keep, counts } = carFaceAreas(mesh, indices);
-  const fixed = Uint8Array.from(mesh.zones, (z, i) => fixtureZone(z) && counts[(mesh.parts?.[i] || 0) * 256 + z] <= 256 ? 1 : 0);
+  const fixed = Uint8Array.from(mesh.zones, (z, i) => smallFixture(mesh, counts, i) ? 1 : 0);
   for (const t of keep.values()) {
     for (let j = t * 3; j < t * 3 + 3; j++) fixed[indices[j]] = 1;
   }
@@ -725,9 +725,6 @@ class Cars {
       gpu.device.queue.copyExternalImageToTexture({ source: levels[m] }, { texture: this.displayTex, mipLevel: m }, [DISPLAY_SIZE[0] >> m, DISPLAY_SIZE[1] >> m]);
     }
   }
-  // Per-car switch for model parts rigged to the 'hide' channel.
-  setHide(i, on) { this.body[i * IF + 45] = on ? 1 : 0; }
-
   // Called before set(), while the previous body pose and the reset flag are still intact.
   setHead(i, yaw, pitch, roll) {
     const data = this.liveries, offset = i * CAR_DATA_FLOATS;
@@ -766,7 +763,7 @@ class Cars {
     // active aero channels for the rigged parts (AERO_CHANNELS order); the stand-in's rear wing uses rearWing / airBrake
     const ae = rs.aero;
     if (ae) { b[o + 32] = ae.frontFlap; b[o + 33] = ae.rearWing; b[o + 34] = ae.airBrake; b[o + 35] = ae.lowDrag; }
-    // rig channels (RIG_CHANNELS order): steer, rpm, interior, lamp; suspension compressions; mode ([45] hide: setHide)
+    // rig channels (RIG_CHANNELS order): steer, rpm, interior, lamp; suspension compressions; mode ([45] hide: left 0)
     b[o + 36] = rs.wheels[0].steer; b[o + 37] = rs.rpmN || 0; b[o + 38] = i === this.interior ? 1 : 0; b[o + 39] = rs.lamp ? rs.lamp + (rs.lampPhase || 0) * 0.999 : 0;
     const halo = i === this.interior && this.hideHalo ? 1 : 0, haloOffset = i * CAR_DATA_FLOATS + HEAD_OFFSET + 3;
     if (this.liveries[haloOffset] !== halo) { this.liveries[haloOffset] = halo; this.liveryDirty = true; }

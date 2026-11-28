@@ -86,10 +86,6 @@ function onboardRig(anchors, dims, carClass) {
   };
 }
 
-function modeAvailable(rig, m) {
-  return rig.cycle.includes(m) && (m !== BONNET || !!rig.bonnet) && (m !== COCKPIT || !!rig.cockpit);
-}
-
 class CarCamera {
   // anchors, dims: the CarModel's (see src/world/carslot.js)
   constructor(anchors, dims, carClass) {
@@ -115,7 +111,7 @@ class CarCamera {
   }
   // A view the car model cannot offer (no eye point for it) falls back to the chase camera; the chosen view comes back
   // when the camera moves to a car that has it (setModel).
-  available(m) { return modeAvailable(this.rig, m); }
+  available(m) { const R = this.rig; return R.cycle.includes(m) && (m !== BONNET || !!R.bonnet) && (m !== COCKPIT || !!R.cockpit); }
   get mode() { return this._mode; }
   set mode(m) { this._want = m | 0; this._mode = this.available(this._want) ? this._want : CHASE; }
   // the followed car changed model: its eye points

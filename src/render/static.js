@@ -531,10 +531,11 @@ class StaticScene {
     if (this.rt) this.rt.addMesh(mb);                    // the reflection tracer keeps its own copy of the triangles
     // a CPU copy for now: init() packs every chunk into a few shared vertex/index buffers, so drawing a chunk is a
     // single drawIndexed at an offset (no buffer rebinding between chunks)
-    const mesh = { v: mb.vertexData.slice(), i: mb.indexData.slice(), indexCount: mb.icount, vertexCount: mb.vcount, min: mb.min.slice(), max: mb.max.slice() };
-    if (lod) for (let i = 0; i < 3; i++) { mesh.min[i] -= 0.6; mesh.max[i] += 0.6; }     // figures stand wider than their seats
-    const size = Math.hypot(mesh.max[0] - mesh.min[0], mesh.max[1] - mesh.min[1], mesh.max[2] - mesh.min[2]);
-    this.chunks.push({ mesh, shadow, min: mesh.min, max: mesh.max, size, near: (lod && lod.near) || 0, far: (lod && lod.far) || 0 });
+    const mesh = { v: mb.vertexData.slice(), i: mb.indexData.slice(), indexCount: mb.icount };
+    const min = mb.min.slice(), max = mb.max.slice();
+    if (lod) for (let i = 0; i < 3; i++) { min[i] -= 0.6; max[i] += 0.6; }     // figures stand wider than their seats
+    const size = Math.hypot(max[0] - min[0], max[1] - min[1], max[2] - min[2]);
+    this.chunks.push({ mesh, shadow, min, max, size, near: lod?.near || 0, far: lod?.far || 0 });
   }
 
   // Size culling: a chunk whose bounding box would span fewer than ~2.5 pixels (main view) or 2 shadow texels

@@ -252,8 +252,8 @@ fn macroNoise(xz: vec2f, gx: vec2f, gy: vec2f) -> Macro {
 // Meadow grass. Terrain and verges call this with the same inputs so they meet without a seam.
 // beyond = metres outside the barrier line (negative inside the circuit corridor).
 fn meadow(xz: vec2f, gx: vec2f, gy: vec2f, dist: f32, cav: f32, alpine: f32, beyond: f32, m: Macro) -> Lay {
-  var grass = lay(${3}, xz / 2.3, gx / 2.3, gy / 2.3);
-  let grassFar = lay(${3}, xz / 17.0, gx / 17.0, gy / 17.0);
+  var grass = lay(3, xz / 2.3, gx / 2.3, gy / 2.3);
+  let grassFar = lay(3, xz / 17.0, gx / 17.0, gy / 17.0);
   grass.c = mix(grass.c, grassFar.c, 0.45 * smoothstep(6.0, 60.0, dist));
   var gt = mix(vec3f(0.80, 1.0, 0.70), vec3f(1.25, 1.12, 0.62), sat(m.m60.g * 1.3 - 0.25 + m.m9.r * 0.3 - cav * 1.5));
   gt = mix(gt, vec3f(1.45, 1.22, 0.7), alpine * 0.7);

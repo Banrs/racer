@@ -65,7 +65,11 @@ fn evalLight(l: Light, p: vec3f, N: vec3f, Vv: vec3f, diffC: vec3f, f0: vec3f, r
   let spec = F_Schlick(f0, vh) * (D_GGX(nh, a) * V_Smith(nv, max(nl, 1e-3), a) * norm * norm);
   return (diffC / PI * diff + spec * sat(nl)) * E;
 }`;
-const wgslLightsLoop = (shadowed = false) => /* wgsl */`
+const wgslLightsLoop = (shadowed = false) => {
+  const add = (l, s) => shadowed
+    ? `let e = evalLight(${l}, p, N, Vv, diffC, f0, rough, nv, wrap)${s}; if (max(e.r, max(e.g, e.b)) > 0.004) { sum += e * lampShadow(${l}, p); } else { sum += e; }`
+    : `sum += evalLight(${l}, p, N, Vv, diffC, f0, rough, nv, wrap)${s};`;
+  return /* wgsl */`
 fn ${shadowed ? 'localLightsShadowed' : 'localLights'}(p: vec3f, N: vec3f, Vv: vec3f, diffC: vec3f, f0: vec3f, rough: f32, nv: f32, wrap: f32) -> vec3f {
   var sum = vec3f(0.0);
   let level = lightU.head2.y;
@@ -77,16 +81,17 @@ fn ${shadowed ? 'localLightsShadowed' : 'localLights'}(p: vec3f, N: vec3f, Vv: v
       for (var k = 0u; k < ${PER_CELL}u; k++) {
         let id = (lightCells[ci + (k >> 3u)][(k >> 1u) & 3u] >> ((k & 1u) * 16u)) & 0xffffu;
         if (id == 0xffffu) { break; }
-        ${shadowed ? 'let e = evalLight(staticLights[id], p, N, Vv, diffC, f0, rough, nv, wrap) * level; if (max(e.r, max(e.g, e.b)) > 0.004) { sum += e * lampShadow(staticLights[id], p); } else { sum += e; }' : 'sum += evalLight(staticLights[id], p, N, Vv, diffC, f0, rough, nv, wrap) * level;'}
+        ${add('staticLights[id]', ' * level')}
       }
     }
   }
   let n = i32(lightU.head2.x);
   for (var i = 0; i < n; i++) {
-    ${shadowed ? 'let e = evalLight(lightU.dyn[i], p, N, Vv, diffC, f0, rough, nv, wrap); if (max(e.r, max(e.g, e.b)) > 0.004) { sum += e * lampShadow(lightU.dyn[i], p); } else { sum += e; }' : 'sum += evalLight(lightU.dyn[i], p, N, Vv, diffC, f0, rough, nv, wrap);'}
+    ${add('lightU.dyn[i]', '')}
   }
   return sum;
 }`;
+};
 const WGSL_LIGHTS = `${WGSL_LIGHTS_CORE}\n${wgslLightsLoop(false)}`;
 
 const cosd = (deg) => Math.cos(deg * DEG);
@@ -163,10 +168,9 @@ class Lights {
       list.sort((a, b) => score[c * PER_CELL + b] - score[c * PER_CELL + a]);
       for (let k = 0; k < PER_CELL; k++) { const id = k < list.length ? ids[c * PER_CELL + list[k]] : 0xffff; cells[c * W + (k >> 1)] |= id << ((k & 1) * 16); }
     }
-    const d = gpu.device;
     this.staticBuf.destroy();
     this.staticBuf = storageBuffer('static-lights', arr);
-    d.queue.writeBuffer(this.cellBuf, 0, cells);
+    gpu.device.queue.writeBuffer(this.cellBuf, 0, cells);
     this.version++;
   }
 

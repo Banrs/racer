@@ -996,6 +996,33 @@
         9477,
         4672
       ]
+    ],
+    "sidepod-rising-rail-side": [
+      "rbat_side",
+      [
+        8815,
+        3490,
+        9665,
+        3940
+      ]
+    ],
+    "sidepod-rising-rail-quarter": [
+      "tg03_front34",
+      [
+        9460,
+        3354,
+        10280,
+        3804
+      ]
+    ],
+    "sidepod-lower-return": [
+      "rbat_side",
+      [
+        6170,
+        4100,
+        7530,
+        4800
+      ]
     ]
   }
 }

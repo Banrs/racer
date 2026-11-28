@@ -100,10 +100,34 @@ class Fender:
 
         line, top_z, _ = self.slot(t)
         first = section.trimmed_at(line + 0.00065)
+        last = np.pi / 2
+        sweep = last - first
         lower = section.point(first)
         lower_shift = lower - row[26]
+        turn = ramp(t, -1.755, -1.615) * (1 - ramp(t, -1.59, -1.40))
+        if turn:
+            # Shorten the two tangent handles to draw in the shoulder while
+            # keeping its slot bearing and rolled hem tangent to the skin.
+            hem = section.point(last)
+            fraction = 0.0001
+            step = fraction * sweep
+            slot_handle = lower + (0.26 / (2 * fraction)) * (
+                section.point(first + step) - section.point(first - step)
+            )
+            hem_handle = hem - (0.19 / (2 * fraction)) * (
+                section.point(last + step) - section.point(last - step)
+            )
         for j, f in enumerate(np.linspace(0, 1, 12), 26):
-            target = section.point(first + f * (np.pi / 2 - first))
+            target = section.point(first + f * sweep)
+            if turn:
+                s = 1 - f
+                tighter = (
+                    s**3 * lower
+                    + 3 * s * s * f * slot_handle
+                    + 3 * s * f * f * hem_handle
+                    + f**3 * hem
+                )
+                target += turn * (tighter - target)
             row[j] += weight * (target - row[j])
         for j, f in ((38, 0.34), (39, 0.68)):
             row[j] += weight * (

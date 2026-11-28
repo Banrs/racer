@@ -163,7 +163,31 @@
       0.709406
     ]
   ],
-  "description": "Vehicle coordinates in metres. The longitudinal lip heights are cubic fits to the upper and lower edges in silver side exposure 004. The paired visible edges in overhead exposure 005 supply the rear shoulder breadth and the transverse panel split.",
+  "description": "Vehicle coordinates in metres. The longitudinal lip heights are cubic fits to the upper and lower edges in silver side exposure 004. The paired visible edges in overhead exposure 005 supply the rear shoulder breadth and the transverse panel split. The outer flank tool is a longitudinal cubic with inward and downward control movements. Its aft crown follows the shared visible shoulder in 003 and 007 up to the rear wing.",
+  "outerFlankTool": {
+    "knotsMetres": [
+      1.39, 1.39, 1.39, 1.39, 1.41, 1.43, 1.52, 1.62, 1.74, 1.85,
+      1.91, 1.96, 2.022, 2.055, 2.085, 2.095, 2.105, 2.105, 2.105, 2.105
+    ],
+    "controlMovementsMetres": [
+      [0, 0],
+      [0, 0],
+      [0, 0],
+      [0, 0],
+      [0.00287, 0.00008],
+      [0.00707, 0],
+      [0.00575, 0.00157],
+      [0.00593, 0.01657],
+      [0.00618, 0.02746],
+      [0.00274, 0.03095],
+      [0, 0.02279],
+      [0.00001, 0.00599],
+      [0, 0],
+      [0, 0],
+      [0, 0],
+      [0, 0]
+    ]
+  },
   "planShoulderEdgeMetres": [
     [
       0.48322,

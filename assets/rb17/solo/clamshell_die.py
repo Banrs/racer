@@ -9,9 +9,10 @@ from scipy.interpolate import BSpline, CubicSpline
 from scipy.optimize import brentq
 
 from wheel_forms import ease
-from sidepod_press import seat_section
+from sidepod_press import AFT, housing_deck, mounting_return, parting_line, seat_section
 
 HERE = Path(__file__).resolve().parent
+SEAT_START, SEAT_END = 0.25, 1.27
 
 
 def ramp(x, a, b):
@@ -33,6 +34,24 @@ class Clamshell:
             json.loads((HERE / "rear-press.json").read_text())["stationsXZandBreadth"]
         )
         self.rear = CubicSpline(rear[:, 0], rear[:, 1:], axis=0, bc_type="natural")
+
+        def seat_offset(x):
+            outer, z = seat_section(x)
+            if x > 0.29:
+                f = ramp(x, 0.29, 0.47)
+                inner, trim_z = parting_line(x)
+                outer += f * (inner - outer)
+                z += f * (trim_z - z)
+            return outer, z - self.sample(x, outer)
+
+        # Retain the seat's outgoing curvature before carrying its last datum
+        # into the existing taper. One cubic field spans the aft join.
+        stations = np.r_[np.linspace(SEAT_START, AFT, 42), AFT + 0.003, AFT + 0.010]
+        self.seat_correction = CubicSpline(
+            np.r_[stations, SEAT_END],
+            [seat_offset(x) for x in stations] + [seat_offset(AFT)],
+            bc_type="natural",
+        )
 
     @lru_cache(maxsize=4096)
     def _section(self, x):
@@ -76,21 +95,34 @@ class Clamshell:
     def height(self, x, y):
         lift, land = self.datum(float(x))
         height = self.sample(x, y) + lift * ramp(y, 0.49, land)
-        if 0.25 < x < 1.27:
-            t = min(x, 1.07)
-            outer, z = seat_section(t)
-            dz = z - self.sample(t, outer)
+        if SEAT_START < x < SEAT_END:
+            outer, dz = self.seat_correction(x)
             height += (
                 dz
-                * ramp(x, 0.25, 0.39)
-                * (1 - ramp(x, 1.07, 1.27))
+                * ramp(x, SEAT_START, 0.39)
+                * (1 - ramp(x, AFT, SEAT_END))
                 * ramp(y, 0.61, outer)
             )
         return height
 
+    def housing_dock(self, x, root, course):
+        """Painted stock from the centre deck across the shutline to the brow."""
+        edge = 32 - course
+        row = np.empty((44 - course, 3))
+        delta = 0.0004
+        slope = (
+            self.height(root[0], root[1] + delta)
+            - self.height(root[0], root[1] - delta)
+        ) / (2 * delta)
+        phases = np.r_[np.linspace(0, 3, 26 - course), np.linspace(3, 7, 7)[1:]] / 7
+        row[:edge] = housing_deck(x, root, slope, phases)
+        return mounting_return(row, course, x)
+
     def rear_jamb(self, x, root, course, foot):
         """Loft the solid shoulder ahead of the rear wheel to the underwash wall."""
-        rail = seat_section(min(x, 1.07))[0]
+        if x <= AFT:
+            return self.housing_dock(x, root, course)
+        rail = seat_section(AFT)[0]
         width = rail + ramp(x, 0.71, 0.91) * (self.rear_breadth(x) - rail)
         radius = 0.004 + 0.027 * ramp(x, 0.65, 1.16)
         centre_y = width - radius
@@ -122,7 +154,8 @@ class Clamshell:
             row.append(start + f * (foot - start))
         for inset in (0.002, 0.005, 0.009):
             row.append(foot - [0, inset, 0])
-        return np.asarray(row)
+        row = np.asarray(row)
+        return row
 
     def form(self, body):
         mesh = body.data

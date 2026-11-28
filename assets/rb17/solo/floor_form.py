@@ -25,11 +25,25 @@ def rails():
     return [PchipInterpolator(r[:, 0], r[:, 1:], axis=0) for r in (inner, outer)]
 
 
+def form_diffuser_roll(mid):
+    center = mid.shape[1] // 2
+    station = mid[:, center, 0]
+    # Widen the inner tangent course as the throat becomes the diffuser ramp.
+    # Keep the crest and centre courses at their existing heights and breadths.
+    roll_course = 3
+    advance = ease((station - 1.275) / 0.370)
+    release = ease((station - 1.710) / 0.290)
+    widening = 0.035 * advance * (1 - release)
+    mid[:, center - roll_course, 1] -= widening
+    mid[:, center + roll_course, 1] += widening
+
+
 def make(floor):
     with np.load(HERE / "package/venturi-sections.npz") as data:
         mid = data["midsurface"]
         half_gauge = data["gaugeVector"]
         bleeds = data["bleeds"]
+    form_diffuser_roll(mid)
     ni, nj = mid.shape[:2]
     root, foot = rails()
     flange = {}

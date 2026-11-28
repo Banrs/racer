@@ -15,6 +15,9 @@ def mount(bm, hand):
     U = bm.verts.layers.int["StationU"]
     V = bm.verts.layers.int["CourseV"]
     under = bm.faces.layers.int["Sidepod underwash"]
+    cassette = bm.faces.layers.int.get(
+        "Removable cassette stock"
+    ) or bm.faces.layers.int.new("Removable cassette stock")
     formed_section = bm.verts.layers.int.get(
         "Rear formed section"
     ) or bm.verts.layers.int.new("Rear formed section")
@@ -48,12 +51,6 @@ def mount(bm, hand):
         # Give the removable cassette its real 1.4 mm assembly reveal.
         tangent = np.asarray(press.seat_tangent(s))
         seat = seat - 0.0014 * tangent
-        shoulder = ease((t - 0.71) / 0.20)
-        if shoulder > 0:
-            # The outer lip overlaps the cassette's mounting ledge on the
-            # underside. Its painted extremity follows the rear fender die.
-            seat[1] += shoulder * (die.rear_breadth(t) - seat[1])
-            seat[2] += 0.0028 * shoulder
         root = original[0].copy()
         # Spread the mounting courses across the deck. Stacking them close
         # to the seat makes the limit surface crease as the rear arch rises.
@@ -69,54 +66,48 @@ def mount(bm, hand):
                 breadth = start + phase * (end - start)
                 row[j].co.y += redistribute * (hand * breadth - row[j].co.y)
         root = np.array(row[16].co) * mirror
-        tangent2 = np.array([0, tangent[1], tangent[2]])
-        length = np.linalg.norm(seat - root)
-        deck_direction = np.array(
-            [0, 1.0, (seat[2] - root[2]) / max(0.04, seat[1] - root[1])]
-        )
-        deck_direction /= np.linalg.norm(deck_direction)
-        A = root + 0.34 * length * deck_direction
-        B = seat - 0.36 * length * tangent2
-        formed = []
-        for phase in np.linspace(0, 1, 16):
-            f = phase
-            formed.append(
-                (1 - f) ** 3 * root
-                + 3 * f * (1 - f) ** 2 * A
-                + 3 * f * f * (1 - f) * B
-                + f**3 * seat
-            )
-        side = press._web(s)
-        depth = ease((s - 0.33) / 0.44)
-        heel = seat + np.array([0, -0.011, -0.006])
-        # A bonded return behind the roof ends at the *upper* free edge of
-        # the extraction passage. The lower torpedo has its own free edge.
-        heel = (1 - depth) * heel + depth * (
-            np.asarray(side[press.ROOF_COURSE]) + [0, -0.010, 0.002]
-        )
-        inner = seat + np.array([0, -0.006, -0.0034])
-        for f in (
-            0.042,
-            0.102,
-            0.174,
-            0.253,
-            0.345,
-            0.452,
-            0.58,
-            0.713,
-            0.835,
-            0.925,
-            0.98,
-            1.0,
-        ):
-            formed.append((1 - f) * inner + f * heel)
-        formed = np.asarray(formed)
-        shoulder_weight = ease((t - 0.57) / 0.18)
-        if shoulder_weight:
-            shoulder = die.rear_jamb(t, root, 16, heel)
-            formed += shoulder_weight * (shoulder - formed)
         if t >= press.FRONT_FRAMES[-1]:
-            press.mounting_return(formed, 16, t)
+            if t > 0.20:
+                root[2] += ease((t - 0.20) / 0.18) * (
+                    die.height(root[0], root[1]) - root[2]
+                )
+            formed = die.housing_dock(t, root, 16)
+        else:
+            tangent2 = np.array([0, tangent[1], tangent[2]])
+            length = np.linalg.norm(seat - root)
+            deck_direction = np.array(
+                [0, 1.0, (seat[2] - root[2]) / max(0.04, seat[1] - root[1])]
+            )
+            deck_direction /= np.linalg.norm(deck_direction)
+            A = root + 0.34 * length * deck_direction
+            B = seat - 0.36 * length * tangent2
+            formed = []
+            for phase in np.linspace(0, 1, 16):
+                f = phase
+                formed.append(
+                    (1 - f) ** 3 * root
+                    + 3 * f * (1 - f) ** 2 * A
+                    + 3 * f * f * (1 - f) * B
+                    + f**3 * seat
+                )
+            heel = seat + np.array([0, -0.011, -0.006])
+            inner = seat + np.array([0, -0.006, -0.0034])
+            for f in (
+                0.042,
+                0.102,
+                0.174,
+                0.253,
+                0.345,
+                0.452,
+                0.58,
+                0.713,
+                0.835,
+                0.925,
+                0.98,
+                1.0,
+            ):
+                formed.append((1 - f) * inner + f * heel)
+            formed = np.asarray(formed)
         # Shared vertices at the fore and aft abutments carry the wheelhouse
         # wall into its proper painted jamb. Both branches stay open between.
         points = original + weight * (formed - original)
@@ -124,7 +115,7 @@ def mount(bm, hand):
         for j, p in enumerate(points[1:], 17):
             v = row[j]
             v.co = Vector(p * mirror)
-            if shoulder_weight and j >= 30:
+            if t >= press.FRONT_FRAMES[-1]:
                 v[formed_section] = 1
             cells.append(v)
         grid.append(cells)
@@ -134,6 +125,12 @@ def mount(bm, hand):
             f.smooth = True
             edge_course = 18 if a[0].co.x >= 0.57 else 16
             f.material_index = int(j >= edge_course)
+            if (
+                j + 16 >= 25
+                and a[0].co.x >= press.FRONT_FRAMES[-1] - 0.0001
+                and b[0].co.x <= press.AFT + 0.0001
+            ):
+                f[cassette] = 1
     for q in old:
         if q.is_valid and not q.link_faces:
             bm.verts.remove(q)
@@ -167,9 +164,63 @@ def join_shoulders(body):
         ]
         bmesh.ops.delete(bm, geom=returns, context="FACES_ONLY")
 
+        # The outer band is part of the sidepod pressing. Remove the blank
+        # stock on the clamshell before installing its real inboard return.
+        layer = bm.faces.layers.int["Removable cassette stock"]
+        cut = {f for f in bm.faces if f[layer] and f.calc_center_median().y * hand > 0}
+        seam_edges = {
+            e
+            for f in cut
+            for e in f.edges
+            if all(v[lv] == 26 for v in e.verts)
+            and any(other not in cut for other in e.link_faces)
+        }
+        seam_verts = {v for e in seam_edges for v in e.verts}
+        # The full upper panel is severed on a common transverse frame at
+        # each end. The band uses those same vertices through its breadth.
+        ends = {}
+        for x in (press.FRONT_FRAMES[-1], press.AFT):
+            ends[x] = {
+                j: min(
+                    (v for v in bm.verts if v[lv] == j + 1 and hand * v.co.y > 0),
+                    key=lambda v: abs(v.co.x - x),
+                )
+                for j in range(25, 44 if x == press.AFT else 32)
+            }
+        bmesh.ops.delete(bm, geom=list(cut), context="FACES_ONLY")
+        # The clamshell shutline has a formed backing land. Its painted
+        # top terminates at the sampled seam, with no opening to the bay.
+        folded = {
+            v: bm.verts.new(v.co + Vector((0, hand * 0.00035, -0.0015)))
+            for v in seam_verts
+        }
+        land = {
+            v: bm.verts.new(v.co + Vector((0, hand * 0.008, -0.003)))
+            for v in seam_verts
+        }
+        for edge in seam_edges:
+            a, b = edge.verts
+            for ids in (
+                (a, b, folded[b], folded[a]),
+                (folded[a], folded[b], land[b], land[a]),
+            ):
+                face = bm.faces.new(ids)
+                face.smooth = True
+                face.material_index = 1
+
         tool, rows = press.pressing(hand)
         active = {index for face in tool.faces for index in face}
         anchors = {rows[i][press.DECK_COURSE]: deck[i] for i in range(n)}
+        for x, section in ends.items():
+            for j, index in enumerate(tool.band[x], 25):
+                point = section[j]
+                # Station m is copied from the parent frame in the editable cage.
+                if abs(point.co.x - x) < 0.003:
+                    anchors[index] = point
+        for j, index in enumerate(rows[-1][: press.ROOF_COURSE + 1], 31):
+            point = ends[press.AFT][j]
+            if abs(point.co.x - press.AFT) < 0.003:
+                anchors[index] = point
         vertices = {
             i: anchors[i] if i in anchors else bm.verts.new(tool.verts[i])
             for i in sorted(active)

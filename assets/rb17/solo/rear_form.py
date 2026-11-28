@@ -3,11 +3,31 @@
 import json
 from pathlib import Path
 import numpy as np
-from scipy.interpolate import CubicSpline, PchipInterpolator, make_lsq_spline
+from scipy.interpolate import (
+    BSpline,
+    CubicSpline,
+    PchipInterpolator,
+    make_interp_spline,
+    make_lsq_spline,
+)
 from panel_work import Panel, edit, stations
 from wheel_forms import WheelOpening, WheelShoulder, ease
 from clamshell_die import Clamshell
 import sidepod_press as press
+
+
+FLANK_STATIONS = np.r_[0.0, np.linspace(0.07, 1.0, 12)]
+# Order of the intermediate controls runs outward from the slot to the roll.
+FLANK_CONTROLS = np.array([0.05, 0.34, 0.67, 0.94, 1.02, 0.96, 1.16])
+
+
+def flank_section(stock, cut, tool):
+    angles = cut + FLANK_STATIONS * (np.pi / 2 - cut)
+    section = make_interp_spline(FLANK_STATIONS, [stock.point(a) for a in angles])
+    # The end triples retain the position and end derivatives of the nominal
+    # section where it meets the lower slot lip and the circular arch roll.
+    section.c[3:-3, 1:] -= np.outer(FLANK_CONTROLS, tool)
+    return section(FLANK_STATIONS[1:-1])
 
 
 def partition_jamb(row, y, spacing):
@@ -49,12 +69,17 @@ def form(bm, hand):
     drawings = json.loads(Path(__file__).with_name("rear-press.json").read_text())
     observation = np.array(drawings["stationsXZandBreadth"])
     plan = np.array(drawings["planShoulderEdgeMetres"])
+    flank = drawings["outerFlankTool"]
+    flank_tool = BSpline(flank["knotsMetres"], flank["controlMovementsMetres"], 3)
     slot_y = PchipInterpolator(*plan.T)
     t0, t1 = observation[[0, -1], 0]
     shots = CubicSpline(
         observation[:, 0], observation[:, 1:], axis=0, bc_type="natural"
     )
     dense = stations(x)
+    # Keep the common rear transverse frame of the removable upper clamshell.
+    bearing = np.argmin(abs(dense - press.AFT))
+    dense[bearing] = press.AFT
     datum_y = 0.775
     # Longitudinal crown elevation is a single cubic rail independent of the
     # S-shaped slot in plan. The silver side exposure fixes the open lip height.
@@ -142,8 +167,8 @@ def form(bm, hand):
                 )
             point[2] += lid * ease((y - inner) / (datum_y - inner))
             a[j] = point
-        for j, f in enumerate(np.linspace(0.07, 1, 12), 7):
-            a[j] = stock.point(lower_cut + f * (np.pi / 2 - lower_cut))
+        flank_station = np.clip(t, flank_tool.t[0], flank_tool.t[-1])
+        a[7:18] = flank_section(stock, lower_cut, flank_tool(flank_station))
         for j, f in ((18, 0.2), (19, 0.65), (20, 1.0)):
             a[j] = stock.hem(stock.contact + f * (np.pi - stock.contact))
         outer = np.array([0.0, 1.0, 0.0])
@@ -153,18 +178,27 @@ def form(bm, hand):
         if t < 1.335:
             before_slot = 1 - ease((t - 1.14) / 0.195)
             jamb = die.rear_jamb(t, start, 20, rim)
-            if t < press.AFT:
-                press.mounting_return(jamb, 20, t)
-            jamb = partition_jamb(jamb, ycut, spacing)
+            if t > press.AFT:
+                jamb = partition_jamb(jamb, ycut, spacing)
             # Use the same longitudinal crown rail all the way to the
             # sidepod. The interior mount and the wheel return keep their seats.
             breadth = ease((jamb[:, 1] - start[1]) / max(0.03, ycut - start[1]))
             depth = ease((jamb[:, 2] - rim[2]) / max(0.025, jamb[5, 2] - rim[2]))
-            jamb[:, 2] += (elevation - stock_height) * breadth * depth
+            after_dock = ease((t - press.AFT) / 0.18)
+            jamb[:, 2] += after_dock * (elevation - stock_height) * breadth * depth
+            if press.AFT - 0.00001 <= t < 1.25:
+                # The transverse frame at the aft end of the extractor is
+                # the forward frame of the wheelhouse. Carry the entire
+                # painted wall down to the arch, including its inner return.
+                incoming = die.housing_dock(t, start, 20)
+                incoming[11:] = press.wheelhouse_frame(t)
+                reach = ease((t - press.AFT) / (1.25 - press.AFT))
+                jamb = incoming + reach * (jamb - incoming)
             a += before_slot * (jamb - a)
         rows.append((base + retained * (a - base)) * [1, hand, 1])
     n, m = len(rows), len(chart.v)
     cells = {}
+    cassette = bm.faces.layers.int.get("Removable cassette stock")
     chart.remove_old()
     course = bm.verts.layers.int["CourseV"]
     station = bm.verts.layers.float["Frame station m"]
@@ -179,16 +213,18 @@ def form(bm, hand):
                 vertex[moulded] = 1
             cells[i, j] = vertex
     chart.connect([r[0] for r in chart.grid], [cells[i, 1] for i in range(n)])
-    core = np.flatnonzero((dense >= 1.035) & (dense <= plan[-1, 0]))
+    core = np.flatnonzero((dense >= 1.105) & (dense <= plan[-1, 0]))
     first, last = core[0], core[-1]
     for i in range(n - 1):
         for j in range(1, m - 1):
             if j == 5 and first <= i < last:
                 continue
-            chart.face(
+            face = chart.face(
                 [cells[i, j], cells[i + 1, j], cells[i + 1, j + 1], cells[i, j + 1]],
                 1 if j >= 21 else chart.material,
             )
+            if j >= 5 and dense[i + 1] <= press.AFT + 0.00001:
+                face[cassette] = 1
     path = [(i, 5) for i in range(first, last + 1)] + [
         (i, 6) for i in range(last, first - 1, -1)
     ]

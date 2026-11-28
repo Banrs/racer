@@ -10,6 +10,7 @@ from mathutils.bvhtree import BVHTree
 from scipy.interpolate import (
     CubicSpline,
     PchipInterpolator,
+    make_lsq_spline,
     make_smoothing_spline,
 )
 
@@ -26,13 +27,21 @@ def install(body):
             "carbonBoundaryXYm"
         ]
     )
-    target = PchipInterpolator(*rail.T)
     ends = np.asarray(
         json.loads(Path(__file__).with_name("rear-press.json").read_text())[
             "engineCoverJointEndsXYm"
         ]
     )
     xs = np.linspace(-0.14, 2.04, 36)
+    # Fit a simple C2 plan rail through the photograph readings. Constant end
+    # observations carry the measured breadth into the forming fade.
+    rail_x, rail_y = rail.T
+    target = make_lsq_spline(
+        np.r_[xs[0], (xs[0] + rail_x[0]) / 2, rail_x, xs[-1]],
+        np.r_[rail_y[0], rail_y[0], rail_y, rail_y[-1]],
+        np.r_[[xs[0]] * 4, [0.18, 0.41, 0.69, 1.22], [xs[-1]] * 4],
+        k=3,
+    )
     left = 0.070
     breadth = []
     outer_reach = []
@@ -104,7 +113,7 @@ def install(body):
             # a short span. End the forming displacement with zero slope and
             # curvature on both margins of the continuous shoulder.
             blend = run * ease(ui / 0.17) * ease((1 - ui) / 0.35)
-            shift = target(np.clip(xi, rail[0, 0], rail[-1, 0])) - w[i]
+            shift = target(xi) - w[i]
             out[i, 1] += np.sign(y[i]) * shift * blend * (1 - ease(np.abs(side)))
             out[i, 2] += (nominal - z[i]) * blend
         return out

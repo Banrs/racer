@@ -602,7 +602,7 @@ fn wideAvg(q: vec2i, od: vec2i, sc: i32) -> vec4f {
   var wide = curc;
   if (wideK > 0.01) { wide = wideAvg(q, od, sc); curc = mix(curc, wide, wideK); }
   var outc = curc;
-  let rp = reprojectPixel(q, od, i32(su.p1.w));
+  let rp = reprojectPixel(q, od, sc);
   if (su.p1.y < 0.5 && rp.valid) {
     // colour filtered, the moving-reflection flag from the nearest texel (filtering would mix it into the alpha)
     var h = textureSampleLevel(hist, lin, rp.puv, 0.0);
@@ -613,7 +613,7 @@ fn wideAvg(q: vec2i, od: vec2i, sc: i32) -> vec4f {
     var a = mix(su.p1.x, 0.45, sat(rp.speed * dtScale60() / 40.0));   // per 1/60 s (see the TAA)
     // disocclusion: last frame showed something moving differently there (the car that covered this bit of road),
     // and that surface's reflections are no history for this one
-    let v = textureLoad(velTex, min(q * i32(su.p1.w), vec2i(view.size.xy) - 1), 0).xy;
+    let v = textureLoad(velTex, min(q * sc, vec2i(view.size.xy) - 1), 0).xy;
     let ps = vec2i(textureDimensions(velPrevTex));
     let vp = textureLoad(velPrevTex, clamp(vec2i(rp.puv * vec2f(ps)), vec2i(0), ps - 1), 0).xy * prevDtScale();   // to this frame's dt
     let dv = length((vp - v) * view.size.xy);

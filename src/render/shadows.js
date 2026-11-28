@@ -96,19 +96,20 @@ class Shadows {
     this.splits = [0.1, 13, 44, 150, 520];
     this.views = [];
     for (let i = 0; i < CASCADES; i++) this.views.push(new View('shadow' + i));
-    this.cacheFrom = 2;
-    this.setResolution(resolution);
-    this.ubo = uniformBuffer('shadows', (CASCADES * 16 + CASCADES * 4 * 2 + 4) * 4);
-    this.data = new Float32Array(CASCADES * 16 + CASCADES * 8 + 4);
-    this._world = m4.create(); this._proj = m4.create();
-    this.casterDistance = 700;      // how far toward the sun casters are kept
     // Far cascades keep their static casters in a cache that is re-rendered on a stagger (cascade 2 every other
     // frame, cascade 3 every fourth, never both in one frame); moving casters (cars) are drawn over a copy of the
     // cache every frame, with the matrix the cache was rendered with. 0 = every cascade live.
-    this.refresh = new Array(CASCADES).fill(true);
+    this.cacheFrom = 2;
+    this.setResolution(resolution);
+    this.data = new Float32Array(CASCADES * 16 + CASCADES * 8 + 4);
+    this.ubo = uniformBuffer('shadows', this.data.byteLength);
+    this._world = m4.create(); this._proj = m4.create();
+    this.casterDistance = 700;      // how far toward the sun casters are kept
     this.frame = 0;
-    this._last = [];
   }
+
+  // Every cascade is rendered afresh next frame (the cached ones too).
+  invalidate() { this.refresh = new Array(CASCADES).fill(true); this._last = []; }
 
   // (Re)creates the cascade array. Everything that bound the old views must rebind (the renderer arranges it).
   setResolution(resolution) {
@@ -124,7 +125,7 @@ class Shadows {
     this.cache = texture('shadow-cache', SHADOW_FORMAT, resolution, resolution, { layers: nc, usage: GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.COPY_SRC });
     this.cacheViews = [];
     for (let i = 0; i < nc; i++) this.cacheViews.push(this.cache.createView({ dimension: '2d', baseArrayLayer: i, arrayLayerCount: 1 }));
-    this.refresh = new Array(CASCADES).fill(true); this._last = [];
+    this.invalidate();
     this.arrayView = this.tex.createView({ dimension: '2d-array' });
     return true;
   }

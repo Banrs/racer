@@ -1,5 +1,5 @@
 // Frame orchestration: owns render targets, per-view uniforms and the pass sequence.
-import { gpu, texture, uniformBuffer } from '../gpu/device.js';
+import { gpu, texture, uniformBuffer, drawFullscreen } from '../gpu/device.js';
 import { m4, v3, frustumPlanes, clamp, saturate, DEG } from '../core/math.js';
 import { GBUFFER_FORMATS, DEPTH_FORMAT, HDR_FORMAT, VIEW_FLOATS, V, frameBindGroup, halton } from './common.js';
 import { Atmosphere } from './atmosphere.js';
@@ -20,7 +20,6 @@ import { TERRAIN } from '../world/terraingen.js';
 // Per-view state: matrices, frustum planes and the uniform buffer scene shaders read.
 class View {
   constructor(label) {
-    this.label = label;
     this.data = new Float32Array(VIEW_FLOATS);
     this.ubo = uniformBuffer('view-' + label, VIEW_FLOATS * 4);
     this.view = m4.create(); this.proj = m4.create(); this.projNJ = m4.create();
@@ -66,17 +65,18 @@ class View {
 // Developer GPU profiler: wraps a command encoder so every pass records begin/end timestamps.
 // results: { total, passes: [[label, ms], ...] } of the last resolved frame.
 const PROF_MAX = 512;
+const member = (t, k) => { const v = t[k]; return typeof v === 'function' ? v.bind(t) : v; };
 class GpuProfiler {
   constructor() {
     const d = gpu.device;
     this.qs = d.createQuerySet({ type: 'timestamp', count: PROF_MAX * 2 });
     this.resolve = d.createBuffer({ size: PROF_MAX * 16, usage: GPUBufferUsage.QUERY_RESOLVE | GPUBufferUsage.COPY_SRC });
     this.read = d.createBuffer({ size: PROF_MAX * 16, usage: GPUBufferUsage.COPY_DST | GPUBufferUsage.MAP_READ });
-    this.busy = false; this.results = null; this.labels = [];
+    this.busy = false; this.results = null;
   }
   wrap(enc) {
     if (this.busy) return enc;
-    const labels = this.labels = [], qs = this.qs;
+    const labels = [], qs = this.qs;
     const tw = (desc) => {
       if (labels.length >= PROF_MAX) return desc;
       const i = labels.length; labels.push(desc.label || '?');
@@ -90,8 +90,7 @@ class GpuProfiler {
         get(t, k) {
           if (k === 'draw') return (vc, ic = 1, ...r) => { s.draws++; s.tris += Math.floor(vc / 3) * ic; t.draw(vc, ic, ...r); };
           if (k === 'drawIndexed') return (xc, ic = 1, ...r) => { s.draws++; s.tris += Math.floor(xc / 3) * ic; t.drawIndexed(xc, ic, ...r); };
-          const v = t[k];
-          return typeof v === 'function' ? v.bind(t) : v;
+          return member(t, k);
         },
       });
     };
@@ -104,8 +103,7 @@ class GpuProfiler {
           if (n) { t.resolveQuerySet(qs, 0, n, self.resolve, 0); t.copyBufferToBuffer(self.resolve, 0, self.read, 0, n * 8); self.pending = labels.slice(); }
           return t.finish(desc);
         };
-        const v = t[k];
-        return typeof v === 'function' ? v.bind(t) : v;
+        return member(t, k);
       },
     });
   }
@@ -189,7 +187,7 @@ class Renderer {
 
   // 'low' | 'medium' | 'high' | 'ultra' | 'auto' (= high): the light-transport features of this renderer
   setLightQuality(q) {
-    const t = this.lightTier = q === 'auto' || !q ? 'high' : q;
+    const t = q === 'auto' || !q ? 'high' : q;
     // reflections: the roughest surface traced and the trace length
     this.ssr.enabled = t !== 'low';
     this.ssr.maxRough = { medium: 0.4, high: 0.62, ultra: 0.75 }[t] || 0.6;
@@ -205,10 +203,7 @@ class Renderer {
     // shadow is a pixel or two)
     this.shadows.splits = t === 'low' || t === 'medium' ? [0.1, 13, 46, 180, 520] : [0.1, 14, 52, 220, 750];
     this.shadows.casterDistance = t === 'low' || t === 'medium' ? 700 : 950;
-    if (this.shadows.setResolution(res)) {
-      this.lights.version++;
-      if (this.terrain) this.gi.setWorld(this.shadows, this.atmo.irrSkyView, this.terrain, this.gi._world.nearInfo);
-    }
+    if (this.shadows.setResolution(res)) { this.lights.version++; this.gi.bindTrace(); }
     // ground bounce: rays per pixel (Low: an analytic stand-in in the lighting pass)
     this.gi.enabled = t !== 'low';
     this.gi.rays = { medium: 1, high: 2, ultra: 8 }[t] || 2;
@@ -229,7 +224,7 @@ class Renderer {
     this.terrain = terrain;
     this.rt = null; this.signTex = null;          // the old world's ray-tracing scene goes with it (setScene brings the new one)
     this.tracks.reset();
-    this.shadows._last = []; this.shadows.refresh.fill(true);
+    this.shadows.invalidate();
     if (this.farfield) this.farfield.destroy();
     this.farfield = new FarField(terrain);
     await this.farfield.init();
@@ -249,9 +244,8 @@ class Renderer {
     this.width = w; this.height = h;
     if (this.targets) for (const t of Object.values(this.targets)) t.destroy();
     const g = GBUFFER_FORMATS.map((f, i) => texture('g' + i, f, w, h));
-    this.targets = { g0: g[0], g1: g[1], g2: g[2], g3: g[3], depth: texture('depth', DEPTH_FORMAT, w, h), hdr: texture('hdr', HDR_FORMAT, w, h), lit: texture('lit', HDR_FORMAT, w, h) };
-    const T = this.targets;
-    this.gViews = [T.g0, T.g1, T.g2, T.g3].map((t) => t.createView());
+    const T = this.targets = { g0: g[0], g1: g[1], g2: g[2], g3: g[3], depth: texture('depth', DEPTH_FORMAT, w, h), hdr: texture('hdr', HDR_FORMAT, w, h), lit: texture('lit', HDR_FORMAT, w, h) };
+    this.gViews = g.map((t) => t.createView());
     this.depthView = T.depth.createView();
     this.hdrView = T.hdr.createView();
     this.litView = T.lit.createView();
@@ -313,7 +307,7 @@ class Renderer {
     const C = this._cars();
     const out = this.carData;
     let n = 0;
-    if (C && this.carOcc !== false) {
+    if (C) {
       const P = this.main.pos, b = C.body, IF = b.length / C.count;
       for (let i = 0; i < C.visible && n < MAX_CAR_OCC; i++) {
         const o = i * IF, x = b[o + 3], y = b[o + 7], z = b[o + 11];
@@ -405,7 +399,7 @@ class Renderer {
     view.upload();
     this.tracks.encode(enc);
     if (sunUp) {
-      if (!this._sunWasUp) { this.shadows._last = []; this.shadows.refresh.fill(true); }
+      if (!this._sunWasUp) this.shadows.invalidate();
       this.shadows.update(view, this.sunDir, vd[V.misc], vd[V.misc + 1]);
       this._shadowCasterPlanes();
     } else {
@@ -451,15 +445,9 @@ class Renderer {
     this.gi.run(enc, 1 - this.post.flip, this.resetHistory);
     this.clouds.run(enc);
     this.vol.run(enc);
-    {
-      const pass = enc.beginRenderPass({ label: 'lighting', colorAttachments: [{ view: this.litView, loadOp: 'clear', storeOp: 'store', clearValue: [0, 0, 0, 1] }] });
-      pass.setPipeline(this.lighting.pipeline); pass.setBindGroup(0, this.lightGroup.lit); pass.draw(3); pass.end();
-    }
-    {
-      // sky, lake, aerial perspective, cloud and froxel light over the lit surfaces
-      const pass = enc.beginRenderPass({ label: 'atmosphere', colorAttachments: [{ view: this.hdrView, loadOp: 'clear', storeOp: 'store', clearValue: [0, 0, 0, 1] }] });
-      pass.setPipeline(this.lighting.atmoPipeline); pass.setBindGroup(0, this.lightGroup.atmo); pass.draw(3); pass.end();
-    }
+    drawFullscreen(enc, this.lighting.pipeline, [this.litView], [this.lightGroup.lit], 'lighting', [0, 0, 0, 1]);
+    // sky, lake, aerial perspective, cloud and froxel light over the lit surfaces
+    drawFullscreen(enc, this.lighting.atmoPipeline, [this.hdrView], [this.lightGroup.atmo], 'atmosphere', [0, 0, 0, 1]);
     if (this.onTransparent) {
       // forward pass for particles: blends over the lit scene, tested against (but not writing) scene depth
       const pass = enc.beginRenderPass({

@@ -183,8 +183,7 @@ class Volumetrics {
 
   async init() {
     this.ubo = uniformBuffer('volumetrics', this.data.byteLength);
-    this._dummy = texture('vol-dummy', 'rgba16float', 1, 1, { layers: 1, dimension: '3d', usage: GPUTextureUsage.TEXTURE_BINDING });
-    this._dummyView = this._dummy.createView({ dimension: '3d' });
+    this._dummyView = texture('vol-dummy', 'rgba16float', 1, 1, { layers: 1, dimension: '3d', usage: GPUTextureUsage.TEXTURE_BINDING }).createView({ dimension: '3d' });
     [this.pInject, this.pIntegrate] = await Promise.all([
       computePassPipeline('vol-inject', INJECT_CS, 'inject'),
       computePassPipeline('vol-integrate', INTEGRATE_CS, 'integrate'),
@@ -192,13 +191,13 @@ class Volumetrics {
     this._alloc();
   }
 
+  // the froxel grid of the current quality, null when off
+  get _gridSize() { return this.enabled ? GRIDS[this.quality] || GRIDS.high : null; }
+
   setQuality(q) {
-    q = q === 'auto' ? 'high' : q;
-    if (q === this.quality && (this.scat || !this.enabled)) return;
-    const oldGrid = this.enabled ? (GRIDS[this.quality] || GRIDS.high) : null;
-    this.quality = q;
-    const newGrid = this.enabled ? (GRIDS[q] || GRIDS.high) : null;
-    if (newGrid !== oldGrid) this._alloc();
+    const old = this._gridSize;
+    this.quality = q === 'auto' ? 'high' : q;
+    if (this._gridSize !== old) this._alloc();
   }
 
   _alloc() {
@@ -214,7 +213,7 @@ class Volumetrics {
       this.version++;
       return;
     }
-    const [gx, gy, gz] = this.grid = GRIDS[this.quality] || GRIDS.high;
+    const [gx, gy, gz] = this.grid = this._gridSize;
     const U = GPUTextureUsage;
     const mk = (label, usage) => texture(label, 'rgba16float', gx, gy, { layers: gz, dimension: '3d', usage });
     this.scat = mk('vol-scatter', U.STORAGE_BINDING | U.TEXTURE_BINDING | U.COPY_SRC);
@@ -230,14 +229,14 @@ class Volumetrics {
   bind(res) {
     this.res = res;
     if (!this.scat) return;
-    const lin = sampler('linear'), Ff = res.farfield, Li = res.lights, C = res.clouds, A = res.atmosphere;
+    const lin = sampler('linear'), Ff = res.farfield, Li = res.lights, C = res.clouds, A = res.atmosphere, scat = this.scat.createView({ dimension: '3d' });
     this.gInject = bindGroup(this.pInject, 0, [
       res.viewUbo, this.ubo, res.shadows.ubo, res.shadows.arrayView, sampler('shadow'),
       Ff.ubo, Ff.horizonView, Ff.pyrView, lin, Li.ubo, Li.staticBuf, Li.cellBuf,
-      C.detailView, sampler('linearRepeat'), this.hist.createView({ dimension: '3d' }), this.scat.createView({ dimension: '3d' }),
+      C.detailView, sampler('linearRepeat'), this.hist.createView({ dimension: '3d' }), scat,
       C.ubo, C.shadowView, A.ubo, A.transTex,
     ]);
-    this.gIntegrate = bindGroup(this.pIntegrate, 0, [res.viewUbo, this.ubo, this.scat.createView({ dimension: '3d' }), this.integView]);
+    this.gIntegrate = bindGroup(this.pIntegrate, 0, [res.viewUbo, this.ubo, scat, this.integView]);
   }
 
   // night: 0 by day .. 1 when the floodlights are full on

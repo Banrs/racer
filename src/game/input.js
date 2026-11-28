@@ -1,6 +1,6 @@
 // Player input: keyboard and gamepad merged into one driving state, plus edge-triggered actions.
 //   Keyboard  arrows / WASD steer, throttle, brake · Space also brakes · H handbrake · Shift hybrid boost · E / X shift up · Q / Z shift down
-//             C camera · R respawn · Esc / P pause · Enter skip
+//             C camera · R respawn · Esc / P pause · Enter skip · F8 connection read-out (network races)
 //   Gamepad   left stick steer · RT throttle · LT brake · A boost · B / RB shift up · X / LB shift down · Y camera
 //             Back respawn · Start pause
 import { clamp } from '../core/math.js';
@@ -103,7 +103,7 @@ class Input {
     this.usingPad = false;
     this.touch = null;                 // optional { active, steer, throttle, brake, boost } supplied by the UI
     this.state = { steer: 0, throttle: 0, brake: 0, handbrake: 0, shiftUp: false, shiftDown: false, boost: false, boostHit: false };
-    this.actions = { camera: false, respawn: false, skip: false };                       // edge events from keyboard or gamepad
+    this.actions = { camera: false, respawn: false, skip: false, netStats: false };      // edge events from keyboard or gamepad
     this.pad = { up: false, down: false, left: false, right: false, accept: false, back: false, pause: false };   // gamepad-only menu navigation
     const drive = new Set(['ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight', 'Space', 'KeyW', 'KeyA', 'KeyS', 'KeyD']);
     this._target = target;
@@ -150,7 +150,7 @@ class Input {
     let up = hit('KeyE', 'KeyX'), dn = hit('KeyQ', 'KeyZ');
     let lookBack = down('KeyB');                             // held: the rear-facing onboard camera
     let rewind = down('KeyF');                               // held: flashback (hotlap sessions)
-    a.camera = hit('KeyC'); a.respawn = hit('KeyR'); a.skip = hit('Enter');
+    a.camera = hit('KeyC'); a.respawn = hit('KeyR'); a.skip = hit('Enter'); a.netStats = hit('F8');
     const pd = this.pad;
     pd.up = pd.down = pd.left = pd.right = pd.accept = pd.back = pd.pause = false;
     // ---- gamepad

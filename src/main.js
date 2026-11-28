@@ -23,6 +23,7 @@ import { loadCarModels } from './world/carassets.js';
 import { Game } from './game/game.js';
 import { Input } from './game/input.js';
 import { CAMERA_MODES } from './game/camera.js';
+import { createOnline } from './game/online.js';
 import { createUI, fmtLap, AID_KEYS } from './ui/ui.js';
 import { GameAudio } from './audio/audio.js';
 import { steerLevel } from './sim/aids.js';
@@ -334,13 +335,15 @@ function startRace(o) {
   g.start({ car: o.car || ui.settings.car, playerSlot: o.playerSlot, difficulty: o.difficulty, assists: o.assists,
     setup: o.setup ?? ui.settings.setup, field: o.field ?? ui.settings.field,
     skipFormationLap: o.skipFormationLap ?? ui.settings.skipFormationLap, laps: o.hotlap ? 1 : def.laps, hotlap: o.hotlap,
-    weather, grip: WEATHER_GRIP[weather] ?? 1, timeOfDay });
+    weather, grip: WEATHER_GRIP[weather] ?? 1, timeOfDay, ...o.net });
+  ui.online = !!o.net;
   applyWeather(weather);
   app.input.shaper.level = steerLevel(o.assists || {});
   ui.restrictSetting('camera', g.camera.views);
   g.camera.mode = Math.max(0, CAMERA_MODES.indexOf(ui.settings.camera));
   g.camera.reset();
-  ui.showIntro({ grid: g.race.playerIndex + 1, circuit: def.name, length: def.officialLength ?? app.track.length, laps: o.hotlap ? 1 : def.laps, cars: g.race.cars.length, weather, timeOfDay });
+  ui.showIntro({ grid: g.race.playerIndex + 1, circuit: def.name, length: def.officialLength ?? app.track.length, laps: o.hotlap ? 1 : def.laps, cars: g.race.cars.length, weather, timeOfDay,
+    kicker: o.net ? 'Online race' : undefined });
   app.flow = 'intro'; app.introClock = 0; app.countLast = 99; app.lastStartLights = 0;
 }
 // keepDemo: the demo race warmUp() just started is kept (building a race costs up to a second on a phone)
@@ -348,6 +351,7 @@ function toTitle(focus, keepDemo = false) {
   if (!app.world) return; // a circuit switch is under way; it shows the title when the new world is up
   const def = app.world.def;
   if (!keepDemo) startDemo();
+  app.ui.online = false;
   app.ui.showTitle({ circuit: def.name, length: def.officialLength ?? app.track.length, laps: def.laps, cars: 20, focus });
   app.flow = 'title';
 }
@@ -362,6 +366,8 @@ function startDemo(car = app.ui.settings.car) {
   app.game.start({ demo: true, evening: 0.34, car, weather, grip: WEATHER_GRIP[weather] ?? 1 });
   app.ui.restrictSetting('camera', app.game.camera.views);
 }
+// (in a network race the host asks the server; the others cannot skip)
+const skipFormation = () => (app.ui.online ? app.online.skip() : app.game.skipFormation());
 
 const handlers = {
   onStart(o) {
@@ -369,12 +375,21 @@ const handlers = {
     startRace(o);
   },
   onRestart() { app.audio.setPaused(false); startRace(app.lastOptions); },
-  onQuit() { app.audio.setPaused(false); toTitle(); },
-  onPause() { app.game.paused = true; app.audio.setPaused(true); },
+  // a network race: from its results back to the lobby; from the pause menu, out of it altogether
+  onQuit() {
+    app.audio.setPaused(false);
+    if (!app.ui.online) toTitle();
+    else if (app.flow === 'results') app.online.backToLobby();
+    else { app.online.leave(); toTitle(); }
+  },
+  onPause() { if (!app.ui.online) app.game.paused = true; app.audio.setPaused(true); },     // (a network race goes on)
   onResume() { app.game.paused = false; app.audio.setPaused(false); },
   onSkipIntro() { if (app.flow === 'intro') enterHud(); },
   onRespawn() { app.game.respawn(); },
-  onSkipFormation() { if (app.flow === 'race') app.game.skipFormation(); },
+  onSkipFormation() { if (app.flow === 'race') skipFormation(); },
+  onConnect({ address, name }) { if (!app.audio.ok) app.audio.init().then(applyVolumes); app.online.connect(address, name); },
+  onLobbyStart() { app.online.start(); },
+  onLeave() { app.online.leave(); toTitle(1); },
   onSetting(key, value) {
     const g = app.game;
     if (key === 'camera') { g.camera.mode = Math.max(0, CAMERA_MODES.indexOf(value)); g.camera.reset(); }
@@ -394,6 +409,7 @@ const handlers = {
     else if (key === 'circuit' && app.flow === 'title') switchCircuit(value);
     else if (key === 'car' && app.flow === 'title' && app.game) startDemo(value);
     if (STEER_KEYS.has(key)) app.input.shaper.level = steerLevel(app.ui.settings);   // key ramps per steering level
+    if (app.online.active) { app.online.setting(key, value); if (key === 'car') app.online.profile(); }
     if (app.audio.ok) app.audio.ui('select');
   },
 };
@@ -534,8 +550,12 @@ function flowTick(dt) {
   if (onHud && !g.paused) {
     if (a.camera) { g.cycleCamera(); ui.setSetting('camera', CAMERA_MODES[g.camera.mode]); }
     if (a.respawn) g.respawn();
-    if (a.skip) g.skipFormation();
+    if (a.skip) skipFormation();
   }
+  if (a.netStats) app.netStats = !app.netStats;
+  const st = app.netStats && app.online.active ? app.online.net.stats : null;
+  ui.setNetStats(st && `round trip ${st.rtt} ms · jitter ${st.jitter} ms\ndrawn ${st.delay} ms behind · coasting ${Math.round(st.extrapolatedMs)} ms\n`
+    + `${st.snapshotsPerSecond} snapshots/s · in ${st.inKBps} KB/s · out ${st.outKBps} KB/s`);
   if (app.flow === 'intro') { app.introClock += dt; if (app.introClock > 5) enterHud(); }
   // countdown beeps on the rolling start
   if (onHud && pl && !race.standingStart && race.phase === 'formation' && app.audio.ok) {
@@ -585,6 +605,7 @@ function frame(dt) {
     }
     g.camera.aspect = app.renderer.width / app.renderer.height;
     const extInp = polled ? (app.ui.screen === 'hud' && !g.paused && g.race.player ? app.input.state : null) : undefined;
+    app.online.update(dt);              // (a network race: the other cars and the race clock, before the step)
     g.update(dt, extInp);
     const ui = app.ui;
     // Project the halo from the camera and car pose used for this render, then upload the wheel display.
@@ -632,6 +653,10 @@ async function boot() {
   const t0 = performance.now();
   const ui = app.ui = createUI(document.getElementById('ui'), handlers);
   app.handlers = handlers;
+  app.online = createOnline({
+    ui, game: () => app.game, startRace: handlers.onStart, toTitle: () => toTitle(),
+    switchCircuit: (id) => (app.world?.id === id && !switching ? Promise.resolve() : switchCircuit(id)),
+  });
   ui.setLoading(0.02, 'Waking the GPU');
   const hzP = measureRefresh();                      // (runs alongside the boot; read before the first race frame)
   document.getElementById('preload')?.remove();
@@ -685,6 +710,7 @@ async function boot() {
     };
     for (const t of WAKE) window.addEventListener(t, wake, { passive: true });
     document.addEventListener('visibilitychange', () => {
+      app.online.away(document.hidden);           // a hidden tab stops driving: the server's AI holds the car
       if (document.hidden && app.flow === 'race' && app.ui.screen === 'hud' && app.game.state !== 'finished') { app.ui.showPause(); handlers.onPause(); }
       // (title, intro and results keep the demo engines running otherwise; the pause menu stays silent when shown again)
       if (app.audio && app.audio.ok) app.audio.setPaused(document.hidden || app.ui.screen === 'pause');

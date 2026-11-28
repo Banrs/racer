@@ -23,13 +23,17 @@ test('two drivers race through the server; one leaves and the AI takes their car
       const car = race.cars[slot(b)];
       assert.ok(car.remote, `${b.name}'s car is driven by ${b.name}`);
       assert.ok(car.raceDist > dist0[i] + 150, `${b.name} moved ${car.raceDist - dist0[i]} m on the server`);
-      assert.equal(b.race.player.place, car.place, 'timing reaches the driver');
+      assert.equal(b.race.player.lap, car.lap, 'timing reaches the driver');
+      assert.ok(Math.abs(b.race.player.place - car.place) <= 1, `${b.name} is P${b.race.player.place} here, P${car.place} on the server`);
     }
-    // each sees the other where the server has it, give or take the interpolation delay
+    // each sees the other where it is now: within what the other moves while its state is on the way (and a frame)
     for (const [b, other] of [[near, far], [far, near]]) {
       const mirror = b.race.cars[slot(other)], truth = race.cars[slot(other)];
       const gap = Math.hypot(mirror.pos[0] - truth.pos[0], mirror.pos[2] - truth.pos[2]);
-      assert.ok(gap < truth.speed * (b.net.delay + 60) / 1000 + 5, `${b.name} sees ${other.name} ${gap.toFixed(1)} m off`);
+      const own = other.race.cars[slot(other)];                     // (the other driver's own car: the truth)
+      const off = Math.hypot(mirror.pos[0] - own.pos[0], mirror.pos[2] - own.pos[2]);
+      assert.ok(off < own.speed * 0.05 + 1, `${b.name} sees ${other.name} ${off.toFixed(1)} m from where ${other.name} is`);
+      assert.ok(gap < truth.speed * 0.15 + 2, `${b.name} sees ${other.name} ${gap.toFixed(1)} m from where the server has it`);
     }
     // Far leaves: the server's AI drives on
     const left = race.cars[slot(far)];

@@ -5,7 +5,7 @@ import { circuitById } from '../src/world/circuits/index.js';
 import { prepareCircuit } from '../src/world/surveyedroad.js';
 import { getTrack } from '../src/world/track.js';
 import { Race } from '../src/sim/race.js';
-import { FIELDS, makeRecord, readCar, writeCar, blendRecords } from '../src/net/carstate.js';
+import { FIELDS, POS, Q0, VEL, ANG, makeRecord, readCar, writeCar, blendRecords } from '../src/net/carstate.js';
 import { encodeCarMsg, encodeSnapshot, encodeJSON, decode, timingOf, applyTiming, KIND } from '../src/net/protocol.js';
 import { Clock } from '../src/net/clock.js';
 import { StateBuffer } from '../src/net/interp.js';
@@ -42,13 +42,14 @@ test('a written state rebuilds the derived state the renderer and audio read', (
 });
 
 test('snapshots carry the race clock and many cars', () => {
-  const cars = live.cars.map((c, slot) => ({ slot, rec: readCar(c, makeRecord()) }));
+  const cars = live.cars.map((c, slot) => ({ slot, age: slot * 4.5, rec: readCar(c, makeRecord()) }));
   const s = decode(encodeSnapshot(123456.75, live, cars));
   assert.equal(s.kind, KIND.SNAPSHOT);
   assert.equal(s.clock, 123456.75);
   assert.equal(s.time, live.time);
   assert.equal(s.phase, 'racing');
   assert.deepEqual(s.cars.map((c) => c.slot), [0, 1, 2, 3]);
+  assert.deepEqual(s.cars.map((c) => c.age), [0, 4.5, 9, 13.5], 'each car carries the age of its own state');
   assert.equal(decode(new Uint8Array([KIND.SNAPSHOT, 1, 2])), null, 'a truncated message is dropped');
 });
 
@@ -75,7 +76,20 @@ test('the state buffer interpolates, holds the past and coasts past the newest',
   assert.ok(buf.sample(1000 + 33 * 1.5, out)); assert.ok(Math.abs(out[0] - 15) < 1e-9);
   buf.sample(0, out); assert.equal(out[0], 0);
   buf.sample(1132 + 100, out); assert.ok(Math.abs(out[0] - (40 + 300 * 0.1)) < 1e-9);
-  buf.sample(1132 + 5000, out); assert.ok(Math.abs(out[0] - (40 + 300 * 0.2)) < 1e-9, 'coasting stops');
+  buf.sample(1132 + 5000, out); assert.ok(Math.abs(out[0] - (40 + 300 * 0.25)) < 1e-9, 'prediction stops');
+});
+
+test('a car is predicted on with its acceleration and its rotation rate', () => {
+  const buf = new StateBuffer(), r = makeRecord(), out = makeRecord();
+  r[Q0 + 3] = 1;                                                  // facing the default way
+  r[VEL] = 50; buf.push(1000, r);
+  r[POS] = 0.8; r[VEL] = 46; r[ANG + 1] = 1; buf.push(1016, r);  // braking at 250 m/s² (more than any car: capped), turning at 1 rad/s
+  buf.sample(1016 + 50, out);
+  const a = -60, dt = 0.05;                                      // (capped at MAX_ACCEL)
+  assert.ok(Math.abs(out[POS] - (0.8 + 46 * dt + 0.5 * a * dt * dt)) < 1e-9, `x ${out[POS]}`);
+  assert.ok(Math.abs(out[VEL] - (46 + a * dt)) < 1e-9);
+  const yaw = 2 * Math.atan2(out[Q0 + 1], out[Q0 + 3]);
+  assert.ok(Math.abs(yaw - dt) < 1e-4, `turned ${yaw} rad`);
 });
 
 test('the clock finds the server time through jitter', () => {

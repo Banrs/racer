@@ -117,10 +117,10 @@ class Game {
 
   // opts: { demo, playerSlot (0-based grid slot), difficulty 0..1, assists, laps }
   // Network races add: role 'client', seed, ghostHumans, humans [{ slot, name, car }] (every driver, this one
-  // included) and heroSlot (the host's slot). The field then comes out the same on every machine.
+  // included), heroSlot (the host's slot) and cars (the field's size). The field then comes out the same on every machine.
   start(opts = {}) {
     // hotlap: the player alone on the circuit (no field), as many laps as wanted
-    const demo = !!opts.demo, n = opts.hotlap && !demo ? 1 : 20;
+    const demo = !!opts.demo, n = opts.hotlap && !demo ? 1 : clamp(Math.round(opts.cars ?? 20), 1, 20);
     let slot = demo ? -1 : clamp(opts.hotlap ? 0 : opts.playerSlot ?? 15, 0, n - 1);
     this.demo = demo;
     this.opts = opts;

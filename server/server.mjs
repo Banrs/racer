@@ -1,7 +1,8 @@
 #!/usr/bin/env node
 // Alpenglow race server: serves the game and runs its network races (server/room.mjs).
 //
-//   npm run serve -- [--port 8642] [--lan | --tailscale | --cert <file> --key <file>]
+//   npm run serve -- [--port 8642] [--grid-size 20] [--lan | --tailscale | --cert <file> --key <file>]
+//   --grid-size: the lobby's grid size to begin with: the drivers and AI rivals up to this many cars (0: drivers only)
 //
 //   (none)        plain HTTP on every interface. Fine on this machine (http://localhost:8642); other machines
 //                 need HTTPS, since browsers only give WebGPU to secure pages.
@@ -23,7 +24,7 @@ const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const GAME = path.join(ROOT, 'Alpenglow.html');
 
 function options(argv) {
-  const o = { port: 8642, bind: '0.0.0.0', cert: null, key: null, quiet: false };
+  const o = { port: 8642, bind: '0.0.0.0', cert: null, key: null, quiet: false, gridSize: 20 };
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i];
     if (a === '--port') o.port = +argv[++i];
@@ -32,6 +33,7 @@ function options(argv) {
     else if (a === '--cert') o.cert = argv[++i];
     else if (a === '--key') o.key = argv[++i];
     else if (a === '--quiet') o.quiet = true;
+    else if (a === '--grid-size') o.gridSize = +argv[++i];
     else throw new Error(`unknown option ${a}`);
   }
   return o;
@@ -53,7 +55,7 @@ function startServer(o) {
   const tls = o.cert && o.key;
   if (tls && !(fs.existsSync(o.cert) && fs.existsSync(o.key))) throw new Error(`certificate files not found: ${o.cert}, ${o.key}`);
   const server = tls ? https.createServer({ cert: fs.readFileSync(o.cert), key: fs.readFileSync(o.key) }, serveGame) : http.createServer(serveGame);
-  const room = new Room({ log });
+  const room = new Room({ log, defaults: { gridSize: o.gridSize ?? 20 } });
   const wss = new WebSocketServer({ server, path: '/net', maxPayload: 1 << 16 });
   wss.on('connection', (ws) => {
     ws.binaryType = 'nodebuffer';

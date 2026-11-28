@@ -9,7 +9,7 @@
 //   online.update(dt)            every frame, before the game steps · online.away(hidden) · online.active
 import { NetClient } from '../net/client.js';
 
-const LOBBY_KEYS = ['circuit', 'weather', 'timeOfDay', 'field', 'setup', 'skipFormationLap', 'difficulty', 'grid', 'contact'];
+const LOBBY_KEYS = ['circuit', 'gridSize', 'weather', 'timeOfDay', 'field', 'setup', 'skipFormationLap', 'difficulty', 'grid', 'contact'];
 const ASSIST_KEYS = ['aids', 'abs', 'tc', 'sc', 'steerHelp', 'autoGears', 'autoBoost'];
 
 // The server's WebSocket next to the page (same host and port), or one given as host[:port].
@@ -39,7 +39,7 @@ function createOnline(hooks) {
       car: config.humans[0].car || st.car, playerSlot: me.slot, difficulty: s.difficulty, setup: s.setup, field: s.field,
       skipFormationLap: s.skipFormationLap, weather: s.weather, timeOfDay: s.timeOfDay,
       assists: Object.fromEntries(ASSIST_KEYS.map((k) => [k, st[k]])),
-      net: { role: 'client', seed: config.seed, humans: config.humans, heroSlot: config.humans[0].slot, ghostHumans: s.contact !== 'full' },
+      net: { role: 'client', seed: config.seed, humans: config.humans, heroSlot: config.humans[0].slot, ghostHumans: s.contact !== 'full', cars: config.cars ?? 20 },
     });
     const game = hooks.game(), client = net;
     game.afterStep = () => { if (net === client && game.race === client.race) client.afterStep(); };
@@ -59,8 +59,13 @@ function createOnline(hooks) {
       const client = net = new NetClient(serverUrl(address), { name, car: ui.settings.car }, {
         lobby: (l) => {
           lobby = l;
-          // everyone sees (and builds) the host's choices; only the host's own menu changes them
-          if (!client.isHost) for (const k of LOBBY_KEYS) if (k in l.settings) ui.setSetting(k, l.settings[k], false);
+          // everyone sees (and builds) the host's choices; only the host's own menu changes them. A new host's menu
+          // goes to the room as it stands, so what the host sees is what the room races with.
+          if (!client.isHost) { for (const k of LOBBY_KEYS) if (k in l.settings) ui.setSetting(k, l.settings[k], false); }
+          else if (!client.sentSettings && l.state === 'lobby') {
+            client.sentSettings = true;
+            client.settings(Object.fromEntries(LOBBY_KEYS.map((k) => [k, ui.settings[k]])));
+          }
           if (status === 'Connecting…') status = '';
           if (!racing) show();
         },

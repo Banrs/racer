@@ -8,15 +8,18 @@
 //   net.follow(race)              then once per frame, before stepping it: net.update(dt)
 //   net.away(bool) · net.close() · net.stats
 //
-// Every car this machine does not drive is drawn a little behind the server's clock (the age of snapshots on arrival,
-// plus one snapshot interval and the jitter), blended between the snapshots around that moment. The car it drives is simulated here from the host's handover on, and its state goes back to
-// the server 60 times a second, stamped with the race time.
+// Every car this machine does not drive is drawn where it is now, by the server's clock: from its newest state, which
+// carries its own moment (a human car's is its driver's own stamp), carried on by its motion (interp.js). When a newer
+// state corrects the prediction, the difference fades out over SMOOTH s instead of jumping. The car this machine
+// drives is simulated here from the host's handover on; after each step its state goes to the server (up to SEND_HZ),
+// stamped with the moment it is for. The order and places are worked out here every frame from the cars as drawn
+// (lap counts from the host), so the tower agrees with what is on screen.
 import { PROTOCOL, KIND, encodeJSON, encodeCarMsg, decode, applyTiming } from './protocol.js';
-import { makeRecord, readCar, writeCar } from './carstate.js';
+import { POS, VEL, S, RESPAWNS, makeRecord, readCar, writeCar } from './carstate.js';
 import { Clock } from './clock.js';
 import { StateBuffer } from './interp.js';
 
-const SEND_HZ = 60, PING_MS = 1000, SNAPSHOT_MS = 1000 / 30;
+const SEND_HZ = 120, PING_MS = 1000, SMOOTH = 0.08, SNAP_M = 4;
 
 class NetClient {
   constructor(url, profile, handlers = {}, connect = (u) => new WebSocket(u)) {
@@ -24,7 +27,7 @@ class NetClient {
     this.clock = new Clock();
     this.id = 0; this.lobbyState = null;
     this.race = null; this.buffers = null; this.snap = null; this.lag = undefined;
-    this.delay = 2 * SNAPSHOT_MS;                       // ms behind the server clock that remote cars are drawn
+    this.delay = 0;                                     // ms the newest states are behind the present (how far they are predicted)
     this.rec = makeRecord(); this.sendAcc = 0; this.pingAt = this.clock.now();
     this.stats = { rtt: 0, jitter: 0, delay: 0, snapshotsPerSecond: 0, inKBps: 0, outKBps: 0, extrapolatedMs: 0 };
     this._count = { snaps: 0, inBytes: 0, outBytes: 0, t: this.clock.now() };
@@ -52,6 +55,9 @@ class NetClient {
   follow(race) {
     this.race = race;
     this.buffers = race.cars.map(() => new StateBuffer());
+    // per remote car: the correction still fading out, and what was drawn last
+    this.smooth = race.cars.map(() => ({ off: [0, 0, 0], version: -1, pos: [0, 0, 0], vel: [0, 0, 0], t: 0, respawns: -1 }));
+    this.srvDist = race.cars.map((c) => c.raceDist);     // each car's distance at the host's latest timing
     this.snap = null;
   }
 
@@ -71,7 +77,12 @@ class NetClient {
       case 'go': h.go?.(); break;
       case 'end': this.race = null; h.end?.(); break;
       case 'error': h.error?.(msg.text); break;
-      case 'timing': if (this.race) applyTiming(this.race, msg); break;
+      case 'timing':
+        if (!this.race) break;
+        applyTiming(this.race, msg);
+        this.race.cars.forEach((c, i) => { this.srvDist[i] = c.raceDist; });
+        this._order();
+        break;
       case 'events': if (this.race) this._events(msg.events); break;
       case 'handover': if (this.race) this._handover(msg); break;
     }
@@ -81,10 +92,11 @@ class NetClient {
     if (!this.race) return;
     this._count.snaps++;
     this.snap = s;
-    // how old snapshots are on arrival (one-way latency plus queueing), smoothed: drawing waits for it
+    // how old snapshots are on arrival (one-way latency plus queueing), smoothed, for the read-out
     const lag = this.clock.serverNow() - s.clock;
     this.lag = this.lag === undefined ? lag : this.lag + (lag - this.lag) * 0.05;
-    for (const c of s.cars) this.buffers[c.slot]?.push(s.clock, c.rec);
+    // each car at its own moment (a human car's state is older than the race state: it came from its driver first)
+    for (const c of s.cars) this.buffers[c.slot]?.push(s.clock - c.age, c.rec);
   }
 
   // The host's events, less the physical ones of the car this machine drives (it raises those itself).
@@ -130,33 +142,61 @@ class NetClient {
     race.timeToGreen = Math.max(0, s.timeToGreen - since);
     const pl = race.player;
     race.phase = pl && pl.finished ? 'finished' : s.phase;
-    // remote cars: drawn a little in the past; with contact on, the step first meets them where they are now
-    this.delay += (Math.max(0, this.lag) + 1.2 * SNAPSHOT_MS + 2 * this.clock.jitter - this.delay) * Math.min(1, dt * 2);
-    const contact = !race.ghostHumans && pl && !pl.remote;
-    this._place(contact ? this.clock.serverNow() : this.clock.serverNow() - this.delay, contact ? 0 : dt);
-    this._drawDt = contact ? dt : 0;
-    this.stats.extrapolatedMs = Math.max(0, this.clock.serverNow() - this.delay - s.clock);
-    // the car this machine drives
-    if (pl && !pl.remote) {
-      this.sendAcc += dt;
-      if (this.sendAcc >= 1 / SEND_HZ) { this.sendAcc %= 1 / SEND_HZ; this._out(encodeCarMsg(race.time, readCar(pl, this.rec))); }
-    }
+    // the other cars where they are now (the step meets them there, for contact too)
+    const at = this.clock.serverNow();
+    this._place(at, dt);
+    this._order();
+    let reach = 0, k = 0;
+    for (const car of race.cars) if (car.remote && this.buffers[car.index].n) { reach += at - this.buffers[car.index].newest; k++; }
+    this.delay += ((k ? reach / k : 0) - this.delay) * Math.min(1, dt * 4);
+    this.stats.extrapolatedMs = this.delay;
+    this.sendAcc += dt;
   }
 
-  // After the race step (Game.afterStep): the remote cars back where they are drawn, when the step met them elsewhere.
+  // After the race step (Game.afterStep): the car this machine drives goes to the server, stamped with the moment its
+  // state is for (this frame's race time, less the part of a physics step the race has not taken yet).
   afterStep() {
-    if (!this._drawDt) return;
-    this._place(this.clock.serverNow() - this.delay, this._drawDt);
-    this._drawDt = 0;
+    const race = this.race, pl = race?.player;
+    if (!pl || pl.remote || this.sendAcc < 1 / SEND_HZ) return;
+    this.sendAcc = 0;
+    this._out(encodeCarMsg(race.time - race.acc, readCar(pl, this.rec)));
   }
 
   // every remote car at server time t (ms); dt: seconds of wheel spin to add
   _place(t, dt) {
+    const L = this.race.track.length, fade = Math.exp(-dt / SMOOTH), rec = this.rec;
     for (const car of this.race.cars) {
-      if (!car.remote || !this.buffers[car.index].sample(t, this.rec)) continue;
-      writeCar(car, this.rec, dt);
+      const buf = this.buffers[car.index];
+      if (!car.remote || !buf.sample(t, rec)) continue;
+      const sm = this.smooth[car.index], off = sm.off;
+      if (rec[RESPAWNS] !== sm.respawns) off.fill(0);
+      else if (sm.version >= 0 && buf.version !== sm.version) {
+        // a newer state moved the prediction: go on from where the car was drawn and fade the difference out (a jump
+        // of metres, a collision say, is drawn as it is)
+        const h = (t - sm.t) / 1000;
+        let jump = 0;
+        for (let i = 0; i < 3; i++) { off[i] = sm.pos[i] + sm.vel[i] * h + off[i] - rec[POS + i]; jump += off[i] * off[i]; }
+        if (jump > SNAP_M * SNAP_M) off.fill(0);
+      }
+      for (let i = 0; i < 3; i++) { off[i] *= fade; sm.pos[i] = rec[POS + i]; sm.vel[i] = rec[VEL + i]; rec[POS + i] += off[i]; }
+      sm.version = buf.version; sm.t = t; sm.respawns = rec[RESPAWNS];
+      rec[S] = ((rec[S] % L) + L) % L;
+      writeCar(car, rec, dt);
       car.savePrev();
     }
+  }
+
+  // The order and places from the cars as drawn: each car's distance is the host's latest, moved on by how far the car
+  // has come along the track since (so a pass on screen is a pass in the tower, at once).
+  _order() {
+    const race = this.race;
+    if (!race || !this.srvDist || race.phase === 'formation') return;
+    const tr = race.track, L = tr.length;
+    for (const car of race.cars) {
+      const d = this.srvDist[car.index];
+      car.raceDist = d + tr.deltaS(((d % L) + L) % L, car.s);
+    }
+    race._updateOrder();
   }
 
   _updateStats(now) {

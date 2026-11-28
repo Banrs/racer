@@ -1,7 +1,8 @@
 #!/usr/bin/env node
 // Alpenglow race server: serves the game and runs its network races (server/room.mjs).
 //
-//   npm run serve -- [--port 8642] [--lan | --tailscale | --cert <file> --key <file>]
+//   npm run serve -- [--port 8642] [--grid-size 20] [--lan | --tailscale | --cert <file> --key <file>]
+//   --grid-size: the lobby's grid size to begin with: the drivers and AI rivals up to this many cars (0: drivers only)
 //
 //   (none)        plain HTTP on every interface. Fine on this machine (http://localhost:8642); other machines
 //                 need HTTPS, since browsers only give WebGPU to secure pages.
@@ -23,7 +24,7 @@ const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const GAME = path.join(ROOT, 'Alpenglow.html');
 
 function options(argv) {
-  const o = { port: 8642, bind: '0.0.0.0', cert: null, key: null, quiet: false };
+  const o = { port: 8642, bind: '0.0.0.0', cert: null, key: null, quiet: false, gridSize: 20 };
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i];
     if (a === '--port') o.port = +argv[++i];
@@ -32,6 +33,7 @@ function options(argv) {
     else if (a === '--cert') o.cert = argv[++i];
     else if (a === '--key') o.key = argv[++i];
     else if (a === '--quiet') o.quiet = true;
+    else if (a === '--grid-size') o.gridSize = +argv[++i];
     else throw new Error(`unknown option ${a}`);
   }
   return o;
@@ -47,21 +49,29 @@ function serveGame(req, res) {
   });
 }
 
+// A connection from this machine itself (its player is the host player). Through a proxy on this machine
+// (tailscale serve) every player arrives from loopback: the forwarding headers tell them apart.
+function fromThisMachine(req) {
+  const a = req.socket.remoteAddress || '';
+  const loop = a === '127.0.0.1' || a === '::1' || a === '::ffff:127.0.0.1';
+  return loop && !req.headers['x-forwarded-for'] && !req.headers['tailscale-user-login'];
+}
+
 // Start a server; resolves with { port, close() } once it listens.
 function startServer(o) {
   const log = o.quiet ? () => {} : (...a) => console.log(new Date().toISOString().slice(11, 19), ...a);
   const tls = o.cert && o.key;
   if (tls && !(fs.existsSync(o.cert) && fs.existsSync(o.key))) throw new Error(`certificate files not found: ${o.cert}, ${o.key}`);
   const server = tls ? https.createServer({ cert: fs.readFileSync(o.cert), key: fs.readFileSync(o.key) }, serveGame) : http.createServer(serveGame);
-  const room = new Room({ log });
+  const room = new Room({ log, defaults: { gridSize: o.gridSize ?? 20 }, name: os.hostname() });
   const wss = new WebSocketServer({ server, path: '/net', maxPayload: 1 << 16 });
-  wss.on('connection', (ws) => {
+  wss.on('connection', (ws, req) => {
     ws.binaryType = 'nodebuffer';
     const player = room.join({
       send: (bytes) => { if (ws.readyState === ws.OPEN) ws.send(bytes); },
       close: () => ws.close(),
       get buffered() { return ws.bufferedAmount; },
-    });
+    }, { local: fromThisMachine(req) });
     ws.on('message', (data, binary) => {
       const m = binary ? decode(new Uint8Array(data.buffer, data.byteOffset, data.byteLength)) : null;
       if (m?.kind === KIND.JSON) room.message(player, m.msg);

@@ -48,7 +48,7 @@ for (let w = 0; w < 4; w++) {
 }
 // record index of a car-level field
 const offsetOf = (path) => CAR.slice(0, CAR.findIndex(([p]) => p === path)).reduce((n, f) => n + f[1], 0);
-const POS = offsetOf('pos'), Q0 = offsetOf('quat'), VEL = offsetOf('vel');
+const POS = offsetOf('pos'), Q0 = offsetOf('quat'), VEL = offsetOf('vel'), ANG = offsetOf('angVelB'), S = offsetOf('s'), RESPAWNS = offsetOf('respawns');
 
 const makeRecord = () => new Float64Array(FIELDS.length);
 
@@ -103,4 +103,4 @@ function blendRecords(out, a, b, t) {
   return out;
 }
 
-export { FIELDS, POS, VEL, makeRecord, readCar, writeCar, encodeCar, decodeCar, blendRecords };
+export { FIELDS, POS, Q0, VEL, ANG, S, RESPAWNS, makeRecord, readCar, writeCar, encodeCar, decodeCar, blendRecords };

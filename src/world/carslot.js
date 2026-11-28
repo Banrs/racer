@@ -443,7 +443,6 @@ function buildStandInCar() {
 }
 
 let current = null;
-let catalog = null;
 function setCarModel(model) { current = model; }
 function getCarModel() { return current || (current = buildStandInCar()); }
 // The stand-in as a selectable car (the only model with a cockpit, a steering-wheel display and shift lights so far).
@@ -454,7 +453,6 @@ function prototypeCar() {
   for (const k in PROTOTYPE) if (k === 'id' || m[k] === undefined) m[k] = PROTOTYPE[k];
   return m;
 }
-function setCarModels(models) { catalog = models && models.length ? models : null; if (catalog) current = catalog[0]; }
-function getCarModels() { return catalog || [getCarModel()]; }
+function setCarModels(models) { if (models && models.length) current = models[0]; }
 
-export { AERO_CHANNELS, RIG_CHANNELS, partBounds, driverHeadRig, ZONE, buildStandInCar, setCarModel, getCarModel, PROTOTYPE, prototypeCar, setCarModels, getCarModels };
+export { AERO_CHANNELS, RIG_CHANNELS, partBounds, driverHeadRig, ZONE, buildStandInCar, setCarModel, getCarModel, PROTOTYPE, prototypeCar, setCarModels };

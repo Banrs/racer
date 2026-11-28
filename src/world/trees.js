@@ -182,7 +182,7 @@ class Trees {
     // ---- instances, sorted by type
     const per = this._place(this.types);
     const counts = per.map((a) => a.length / 8), N = counts.reduce((a, b) => a + b, 0);
-    this.count = N; this.counts = counts;
+    this.count = N;
     const inst = new Float32Array(Math.max(1, N) * 8);
     const typeBase = [];
     let o = 0;
@@ -362,7 +362,7 @@ class Trees {
     const depth = renderer.targets && renderer.targets.depth;
     const fresh = depth !== this.hizSrc;
     if (fresh && depth) { this.hizSrc = depth; this.hiz0 = d.createBindGroup({ layout: this.pipeHiz0.getBindGroupLayout(0), entries: [{ binding: 0, resource: depth.createView() }, { binding: 1, resource: this.hizViews[0] }] }); }
-    const occ = !!depth && !fresh && !renderer.resetHistory && this.occlusion !== false;
+    const occ = !!depth && !fresh && !renderer.resetHistory;
     f.set(view.prevViewProjNJ, 12 + 120);
     f.set([view.projNJ[0], view.projNJ[5], occ ? 1 : 0, 2.0], 12 + 120 + 16);
     d.queue.writeBuffer(this.cullU, 0, this.cullData);

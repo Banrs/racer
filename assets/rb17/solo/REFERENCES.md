@@ -1,6 +1,6 @@
 # Final-design Red Bull RB17 references
 
-Start with the silver studio exposures for the parked shape. The blue studio and paddock views show the panel edges under different lighting. Running photographs show the working stance, tyre deflection and clearance. Workshop photographs document visible parts and the cockpit buck.
+The silver studio exposures show the stationary final-design body. The blue studio and paddock views show the panel edges under different lighting. Running photographs show the working stance, tyre deflection and clearance. Workshop photographs document visible parts and the cockpit buck.
 
 ## Original images by feature
 
@@ -14,7 +14,7 @@ The side exposure resolves six swept openings on each sidepod. Four are fully vi
 
 ## Full source inventory
 
-The list retains all 60 useful source assets from the photo audit, including the car-only portrait-format suspension detail. Dimensions are native pixels. The 2024 show car, people portraits and lower-resolution copies of retained exposures were excluded.
+The list retains 60 publisher source assets, including the car-only portrait-format suspension detail. Dimensions are native pixels. The 2024 show car, people portraits and lower-resolution copies of retained exposures were excluded.
 
 ### Final-design silver studio sources
 
@@ -110,8 +110,8 @@ The manifest records each direct asset URL, publication page, local path, native
 
 [Machine-readable source manifest](reference-sources.json) · [Python download helper](fetch_originals.py)
 
-To retrieve the full set of approximately 99 MB, run the helper from the directory where you want the local references folder. Pass the script path if you run it from another directory.
+The full download is approximately 99 MB. The destination is the helper’s positional argument.
 
     python3 fetch_originals.py .
 
-To retrieve only the silver studio exposures, add --group silver-studio. The helper keeps existing files with matching checksums and verifies new bytes before saving them.
+The `--group silver-studio` filter selects the stationary silver exposures. The helper keeps existing files with matching checksums and verifies new bytes before saving them.

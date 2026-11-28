@@ -89,6 +89,8 @@ const scaleMax = (w, h) => (app.quality === 'ultra' || (app.quality === 'auto' &
 // (Ultra is a choice of image over frame rate: it gives up a fifth of the resolution at most, where Auto goes to half.
 // Half resolution upscaled to a 4K panel reads as a broken image, and that is where a 120 Hz budget drove it.)
 const scaleMin = () => (app.quality === 'ultra' ? 0.8 : 0.5);
+// a fresh start for the measured GPU cost, with no scale change for `hold` seconds
+const restartScale = (hold) => { app.gpuAvg = 0; app.latAvg = 0; app.scaleClock = 0; app.scaleHold = hold; };
 // Weather ('Weather' setting): water on the track (0 dry .. 1 soaked), rain falling (0..1), cloud cover (above 1.1
 // the layer has no gaps), a closed deck lit from within (overcast), the altitude of the layer's base and top (m: a rain
 // deck hangs low enough to take the summits), how much of the sun the cloud shadow takes, mist as a
@@ -127,12 +129,12 @@ function applyQuality() {
   app.pixelBudget = BUDGET[q] || BUDGET.high;
   app.userScale = s.renderScale || 1;
   app.dynScale = 0;                                    // 0 = choose a starting point on the next resize
-  app.gpuAvg = 0; app.latAvg = 0; app.scaleClock = 0; app.scaleHold = 2;
+  restartScale(2);
   const tier = !q || q === 'auto' ? (app.autoTier || 'high') : q;
   if (app.renderer) {
-    app.renderer.post.motionBlur = !!s.motionBlur && q !== 'low';
-    app.renderer.post.lens = q !== 'low';              // flare ghosts and chromatic aberration
     const post = app.renderer.post;
+    post.motionBlur = !!s.motionBlur && q !== 'low';
+    post.lens = q !== 'low';                           // flare ghosts and chromatic aberration
     if (post.hdrWanted !== (s.hdr !== false)) {
       post.hdrWanted = s.hdr !== false;
       post.setOutput(post.hdrWanted);
@@ -243,7 +245,7 @@ function adaptScale(dt) {
       if (app.tierClock < 0) app.tierMax = ti - 1;
       app.autoTier = TIERS[ti + (app.tierClock > 0 ? 1 : -1)];
       applyTier(app.autoTier, app.quality);
-      app.tierClock = 0; app.scaleClock = 0; app.scaleHold = 4; app.gpuAvg = 0; app.latAvg = 0;
+      app.tierClock = 0; restartScale(4);
       return;
     }
   }
@@ -251,10 +253,10 @@ function adaptScale(dt) {
     // (straight to the scale the measured cost asks for: every change restarts the temporal filters, and a staircase
     // of small steps showed as shadows and exposure settling again and again)
     app.dynScale = Math.max(scaleMin(), Math.min(s - 0.05, Math.floor(s * Math.sqrt(GPU_BUDGET * 0.92 / cost) * 20) / 20));
-    app.scaleClock = 0; app.scaleHold = 6; app.gpuAvg = 0; app.latAvg = 0;
+    restartScale(6);
   } else if (app.scaleClock < -4) {
     app.dynScale = Math.min(sMax, s + 0.05);
-    app.scaleClock = 0; app.scaleHold = 2; app.gpuAvg = 0; app.latAvg = 0;
+    restartScale(2);
   }
 }
 

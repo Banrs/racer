@@ -216,26 +216,28 @@ function loft(g, st, K, zoneOf, split = 0.36) {
   }
 }
 
-// Convex prism: a polygon in the (z, y) plane extruded along X from x0 to x1. Hard edges.
-function prismX(g, poly, x0, x1, zone, ao = 1) {
+// Convex prism: a polygon poly ([[a, b], ...]) extruded from e0 to e1, at(p, e) placing polygon point p at extrusion
+// e. Hard edges. prismX: polygon in the (z, y) plane extruded along X; prismZ: in the (x, y) plane along Z.
+function prism(g, poly, e0, e1, zone, ao, at) {
   const n = poly.length;
-  let cz = 0, cy = 0;
-  for (const q of poly) { cz += q[0] / n; cy += q[1] / n; }
-  const ctr = [(x0 + x1) / 2, cy, cz];
-  for (const x of [x0, x1]) {
-    const fCap = g.i.length, c = g.v(x, cy, cz, zone, ao), b = g.count;
-    for (const q of poly) g.v(x, q[1], q[0], zone, ao);
+  let ca = 0, cb = 0;
+  for (const q of poly) { ca += q[0] / n; cb += q[1] / n; }
+  const ctr = at([ca, cb], (e0 + e1) / 2);
+  for (const e of [e0, e1]) {
+    const fCap = g.i.length, c = g.v(...at([ca, cb], e), zone, ao), b = g.count;
+    for (const q of poly) g.v(...at(q, e), zone, ao);
     for (let k = 0; k < n; k++) g.tri(c, b + k, b + (k + 1) % n);
     g.orient(fCap, ctr);
   }
   const fSide = g.i.length;
   for (let k = 0; k < n; k++) {
     const q = poly[k], r = poly[(k + 1) % n];
-    const a = g.v(x0, q[1], q[0], zone, ao), b = g.v(x1, q[1], q[0], zone, ao), c = g.v(x1, r[1], r[0], zone, ao), d = g.v(x0, r[1], r[0], zone, ao);
-    g.quad(a, b, c, d);
+    g.quad(g.v(...at(q, e0), zone, ao), g.v(...at(q, e1), zone, ao), g.v(...at(r, e1), zone, ao), g.v(...at(r, e0), zone, ao));
   }
   g.orient(fSide, ctr);
 }
+const prismX = (g, poly, x0, x1, zone, ao = 1) => prism(g, poly, x0, x1, zone, ao, (q, x) => [x, q[1], q[0]]);
+const prismZ = (g, poly, z0, z1, zone, ao = 1) => prism(g, poly, z0, z1, zone, ao, (q, z) => [q[0], q[1], z]);
 const box = (g, x0, x1, y0, y1, z0, z1, zone, ao = 1) => prismX(g, [[z0, y0], [z0, y1], [z1, y1], [z1, y0]], x0, x1, zone, ao);
 
 // Surface of revolution about the X axis. prof: [[x, r], ...]; smooth along the profile.
@@ -262,25 +264,6 @@ const interp = (pts, x) => {       // piecewise-linear table lookup with smooth 
   return pts[pts.length - 1][1];
 };
 
-// Convex prism: a polygon in the (x, y) plane extruded along Z from z0 to z1. Hard edges.
-function prismZ(g, poly, z0, z1, zone, ao = 1) {
-  const n = poly.length;
-  let cx = 0, cy = 0;
-  for (const q of poly) { cx += q[0] / n; cy += q[1] / n; }
-  const ctr = [cx, cy, (z0 + z1) / 2];
-  for (const z of [z0, z1]) {
-    const fCap = g.i.length, c = g.v(cx, cy, z, zone, ao), b = g.count;
-    for (const q of poly) g.v(q[0], q[1], z, zone, ao);
-    for (let k = 0; k < n; k++) g.tri(c, b + k, b + (k + 1) % n);
-    g.orient(fCap, ctr);
-  }
-  const fSide = g.i.length;
-  for (let k = 0; k < n; k++) {
-    const q = poly[k], r = poly[(k + 1) % n];
-    g.quad(g.v(q[0], q[1], z0, zone, ao), g.v(q[0], q[1], z1, zone, ao), g.v(r[0], r[1], z1, zone, ao), g.v(r[0], r[1], z0, zone, ao));
-  }
-  g.orient(fSide, ctr);
-}
 const ngon = (x, y, r, n = 10) => Array.from({ length: n }, (_, k) => [x + r * Math.cos(k / n * TAU), y + r * Math.sin(k / n * TAU)]);
 
 // Steering wheel, display and dash of the stand-in. The wheel is built in its own frame (x right, y up the wheel's

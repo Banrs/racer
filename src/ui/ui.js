@@ -428,7 +428,7 @@ function createMenu(host, hintEl, api) {
     else if (it.page) m.enter(it.page);
     else if (it.run) it.run();
   };
-  m.enter = (name) => { m.stack.push([m.page, m.index]); m.show(name, 0); };
+  m.enter = (name) => { m.stack.push([m.page, m.index]); m.show(name, m.pages[name].start?.() ?? 0); };
   m.back = () => {
     if (m.stack.length) { const top = m.stack.pop(); m.show(top[0], top[1]); return; }
     const def = m.pages[m.page];
@@ -676,7 +676,9 @@ function createUI(root, handlers) {
   const roomRow = (k, extra) => (canSet() ? Object.assign({ key: k }, extra) : { label: SETTINGS_SCHEMA[k].label, detail: () => optionText(k), hint: 'The host chooses.' });
   const gridText = () => (settings.gridSize === 0 ? 'Drivers only' : settings.gridSize + ' cars') + ' · ' + optionText('grid');
   const raceRows = () => [
-    roomRow('circuit', { hint: () => circuitOf(settings.circuit).blurb || '' }),
+    // (a list to pick from, not a stepper: every circuit change loads a new world)
+    canSet() ? { label: 'Circuit', page: 'circuits', detail: () => circuitOf(settings.circuit).shortName + ' · ' + lapsText(circuitOf(settings.circuit).laps).toLowerCase(),
+      hint: () => circuitOf(settings.circuit).blurb || '' } : roomRow('circuit'),
     { key: 'car', hint: () => classText() + '. ' + SETTINGS_SCHEMA.car.hint },
     ...(carOf()?.class === 'f1' ? [] : [roomRow('setup')]),
     { label: 'Conditions', page: 'conditions', detail: () => optionText('timeOfDay') + ' · ' + optionText('weather'), hint: 'Weather and time of day.' },
@@ -728,6 +730,13 @@ function createUI(root, handlers) {
     single: { title: 'Singleplayer', get items() { return [
       { label: 'Start race', primary: true, run: start, hint: () => lapsText(circuitOf(settings.circuit).laps) + (settings.timeOfDay === 'dusk' ? ' into the dusk' : settings.timeOfDay === 'golden' ? ' at golden hour' : ' in the afternoon') + '. ' + rivalsText() + ' ' + NAVHINT },
       ...raceRows(),
+      back,
+    ]; } },
+    circuits: { title: 'Circuit', start: () => Math.max(0, CIRCUITS.findIndex((c) => c.id === settings.circuit)), get items() { return [
+      ...CIRCUITS.map((c) => ({ label: c.name, detail: () => (c.id === settings.circuit ? 'Selected' : ''), hint: c.blurb || '', run: () => {
+        if (c.id !== settings.circuit) setSetting('circuit', c.id);
+        titleMenu.back();
+      } })),
       back,
     ]; } },
     conditions: { title: 'Conditions', get items() { return [roomRow('weather'), roomRow('timeOfDay'), back]; } },
@@ -1322,8 +1331,8 @@ function createUI(root, handlers) {
     titleCondEl = el('span', '', info.conditions || conditionsText(settings.timeOfDay, settings.weather));
     R.tag.textContent = '';
     R.tag.append(el('b', '', info.circuit || T.name), el('br'), km(info.length || T.length) + ' · ' + laps + (laps === 1 ? ' lap · ' : ' laps · ') + cars + ' cars', el('br'), titleCondEl);
-    titleMenu.open(titlePages, 'main');
-    if (info.focus) titleMenu.focus(info.focus);
+    if (info.keepMenu && titleMenu.pages === titlePages) titleMenu.show(titleMenu.page, titleMenu.index);
+    else { titleMenu.open(titlePages, 'main'); if (info.focus) titleMenu.focus(info.focus); }
     showCredits();
     setScreen('title');
   };

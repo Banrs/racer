@@ -1,6 +1,7 @@
 """Form the screen, gullwing doors, roof hoop and engine coaming on one transverse mould."""
 
 from collections import defaultdict
+import json
 from pathlib import Path
 
 import bpy
@@ -59,6 +60,34 @@ class Greenhouse:
         routed = t / np.sqrt(k + (1 - k) * t * t)
         return t + strength * (routed - t)
 
+    def door_rails(self, ts, post, door):
+        """Rear shutline of the door and rear edge of its glass, by column.
+
+        Both were placed on this surface from the side photograph (cockpit-features.json):
+        the shutline is vertical in that view from the beltline to the roof, and the
+        glass ends ahead of it on a swept edge.
+        """
+        found = json.loads((HERE / "cockpit-features.json").read_text())
+
+        def by_phase(name):
+            line = np.asarray(found[name]["stationAndPhase"])
+            order = np.argsort(line[:, 1])
+            return line[order, 1], line[order, 0]
+
+        def station(curve, t):
+            x = np.interp(abs(t), *curve)
+            for _ in range(8):  # the column's phase depends on the station it lands on
+                x = np.interp(abs(self.bridge(x, t)), *curve)
+            return x
+
+        shut, edge = by_phase("doorShutline"), by_phase("glassRearEdge")
+        width = np.abs(ts)
+        line = np.array([station(shut, t) for t in ts])
+        new_door = door + ease((width - 0.20) / 0.10) * (line - door)
+        swept = np.minimum(np.array([station(edge, t) for t in ts]), new_door - 0.03)
+        inner = post + 0.70 * (new_door - post)
+        return new_door, inner + ease((width - 0.47) / 0.06) * (swept - inner)
+
     def blank(self):
         # Rows follow the shutlines of the real panels. Adjacent parts get their
         # mating edges from these same coordinates while retaining independent skins.
@@ -97,6 +126,7 @@ class Greenhouse:
         X0, X1 = self.x[[0, -1]]
         front = self.parting(abs(ts))
         screen0, header, post, door = front.T
+        door, glass = self.door_rails(ts, post, door)
         base = np.full(len(ts), X0)
 
         def full(v):
@@ -141,9 +171,11 @@ class Greenhouse:
         band(
             "door",
             post,
-            door,
+            glass,
             [0.015, 0.05, 0.145, 0.27, 0.43, 0.60, 0.75, 0.875, 0.956, 0.987, 1.0],
         )
+        # The carbon of the door between the glass and its rear shutline.
+        band("door panel", glass, door, [0.2, 0.5, 0.8, 1.0])
         band("roof", door, start, [0.08, 0.24, 0.51, 0.73, 0.91, 0.982, 1.0])
         band(
             "duct",
@@ -212,7 +244,7 @@ class Greenhouse:
                     name = "Laminated windscreen"
                 elif bandname == "door" and 0.50 < u < 0.985:
                     name = side + " | door glazing"
-                elif bandname in ("door", "roof") and u > 0.337:
+                elif bandname in ("door", "door panel") and u > 0.337:
                     name = side + " | gullwing outer shell"
                 glass = name == "Laminated windscreen" or "door glazing" in name
                 edge_zone = (
@@ -287,7 +319,94 @@ class Greenhouse:
             )
             obj["Role"] = "Laminated panel" if glass else "Structural cabin panel"
         bpy.data.objects.remove(old, do_unlink=True)
+        self.details(collection, carbon, seal)
         return collection
+
+    def frame(self, x, t):
+        """Point, outward unit normal and the two parameter tangents on the left side."""
+        d = 2e-4
+        p = self.section(x, t)
+        sx = (self.section(x + d, t) - self.section(x - d, t)) / (2 * d)
+        st = (self.section(x, t + d) - self.section(x, t - d)) / (2 * d)
+        n = np.cross(sx, st)
+        n /= np.linalg.norm(n)
+        return p, (n if n[2] > 0 else -n), sx, st
+
+    def on_surface(self, centre, offsets):
+        """Surface points at tangent-plane offsets (metres along X, metres across) from a point."""
+        x, t = centre
+        p, n, sx, st = self.frame(x, t)
+        across = np.cross(n, sx / np.linalg.norm(sx))
+        targets = np.outer(offsets[:, 0], sx / np.linalg.norm(sx)) + np.outer(offsets[:, 1], across)
+        steps = np.linalg.lstsq(np.column_stack((sx, st)), targets.T, rcond=None)[0].T
+        points = np.array([self.frame(x + a, t + b)[:2] for a, b in steps])
+        return points[:, 0], points[:, 1]
+
+    def details(self, collection, carbon, seal):
+        """The fuel filler flap and the recessed door handle behind each side window."""
+        found = json.loads((HERE / "cockpit-features.json").read_text())
+        dark = material("Handle recess", (0.012, 0.014, 0.018), 0.1, 0.5)
+        # Fuel flap: a flush round lid outlined by its gap.
+        flap = found["fuelFlap"]
+        radii = np.array([0.0, 0.3, 0.6, 0.85, 0.975, 1.0, 1.03]) * flap["radiusM"]
+        angles = np.linspace(0, 2 * np.pi, 40, endpoint=False)
+        rings = [np.column_stack((r * np.cos(angles), r * np.sin(angles))) for r in radii[1:]]
+        p0, n0 = self.on_surface(flap["stationAndPhase"], np.zeros((1, 2)))
+        vertices, flap_normals, faces, slots = [p0[0] + 0.0006 * n0[0]], [n0[0]], [], []
+        for k, ring in enumerate(rings):
+            p, n = self.on_surface(flap["stationAndPhase"], ring)
+            vertices.extend(p + (0.0002 if k >= 4 else 0.0006) * n)
+            flap_normals.extend(n)  # the lid reflects as part of the surface it closes
+        count = len(angles)
+        for i in range(count):
+            faces.append([0, 1 + i, 1 + (i + 1) % count])
+            slots.append(0)
+        for k in range(len(rings) - 1):
+            a, b = 1 + k * count, 1 + (k + 1) * count
+            for i in range(count):
+                j = (i + 1) % count
+                faces.append([a + i, b + i, b + j, a + j])
+                slots.append(1 if k >= 4 else 0)
+        # Handle: a pocket that deepens toward its rear, behind a cut through the panels.
+        outline = np.asarray(found["handlePocket"]["stationAndPhase"])
+        centre = outline.mean(0)
+        deep = (outline[:, 0] - outline[:, 0].min()) / np.ptp(outline[:, 0])
+        pocket, pocket_faces = [], []
+        shrink = (1.06, 1.0, 0.82, 0.45)
+        for k, f in enumerate(shrink):
+            ring = centre + f * (outline - centre)
+            for (x, t), w in zip(ring, deep):
+                p, n, _, _ = self.frame(x, t)
+                depth = 0.0 if k < 2 else found["handlePocket"]["depthM"] * (0.25 + 0.75 * w) * (1 - f * f)
+                pocket.append(p + (0.0004 if k == 0 else -depth) * n)
+        m = len(outline)
+        for k in range(len(shrink) - 1):
+            for i in range(m):
+                j = (i + 1) % m
+                pocket_faces.append([k * m + i, (k + 1) * m + i, (k + 1) * m + j, k * m + j])
+        floor = len(pocket)
+        p, n, _, _ = self.frame(*centre)
+        pocket.append(p - found["handlePocket"]["depthM"] * 0.7 * n)
+        pocket_faces.extend([(len(shrink) - 1) * m + i, floor, (len(shrink) - 1) * m + (i + 1) % m] for i in range(m))
+        # The cutting die for the panels: the outline swept through the skin.
+        _, normal, _, _ = self.frame(*centre)
+        rim = np.array([self.frame(x, t)[0] for x, t in outline])
+        die = np.vstack((rim + 0.02 * normal, rim - 0.035 * normal))
+        die_faces = [[i, (i + 1) % m, m + (i + 1) % m, m + i] for i in range(m)] + [list(range(m))[::-1], list(range(m, 2 * m))]
+        tools = bpy.data.collections.new("Handle recess dies")
+        for hand, side in ((-1.0, "L"), (1.0, "R")):  # built on the right, mirrored to the left
+            flip = np.array([1.0, hand, 1.0])
+            lid = new_part(side + " | fuel filler flap", np.asarray(vertices) * flip, faces, [carbon, seal], collection, slots, 0)
+            lid.data.normals_split_custom_set_from_vertices((np.asarray(flap_normals) * flip).tolist())
+            recess = new_part(side + " | door handle recess", np.asarray(pocket) * flip, pocket_faces, [dark], collection, None, 0)
+            # A crisp rim where the panel breaks into the pocket.
+            sharp = recess.data.attributes.new("sharp_edge", "BOOLEAN", "EDGE")
+            sharp.data.foreach_set("value", [all(m <= v < 2 * m for v in e.vertices) for e in recess.data.edges])
+            cutter = new_part(side + " | handle recess die", die * flip, die_faces, [carbon], tools, None, 0)
+            cutter.use_fake_user = True
+            for name in (side + " | gullwing outer shell", "Carbon roof hoop and engine coaming"):
+                cut = bpy.data.objects[name].modifiers.new("Handle recess", "BOOLEAN")
+                cut.operation, cut.solver, cut.object = "DIFFERENCE", "EXACT", cutter
 
 
 def install(old):

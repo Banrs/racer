@@ -147,7 +147,19 @@ const _k2Sp = pchipPts([
   [ 1.575, 6.80], [ 1.924, 3.50], [ 2.190, 3.50],
 ]);
 
-function ghPoint(s, v) {
+// Height offsets through the upper windscreen surround. 005 fixes the breadth
+// of each station; the same carbon-to-glass join in 002 gives its height.
+const screenSection = cubicPts([[0, -.0112], [.05, -.0103], [.15, -.0038],
+  [.24, 0], [.33, 0], [.45, -.010], [.59, -.033], [.70, -.042],
+  [.80, -.043], [.88, -.036], [.93, -.029], [.97, -.013], [1, 0]]);
+const exhaustCentre = [1.6137, 0, .6875];
+const exhaustRun = .0681, exhaustRise = .0645, exhaustBreadth = .0830;
+const outletRadius = (s, w) => (Math.abs((s - exhaustCentre[0]) / exhaustRun) ** 2.56
+  + Math.abs(w / exhaustBreadth) ** 2.56) ** (1 / 2.56);
+const troughFloor = pchipPts([[1.40,.736], [1.50,.695], [1.57,.663], [1.63,.639],
+  [1.682,.621], [1.76,.601], [1.88,.578], [2.03,.547], [2.13,.529], [2.19,.5194]]);
+
+function ghPoint(s, v, shapeTrough = true) {
   const sc = clamp(s, GH_S0, 2.190);
   const vc = clamp(v, 0, 1);
   const ge = greenhouseEdge(sc);
@@ -155,7 +167,26 @@ function ghPoint(s, v) {
   const wn = vc + _c1Sp.eval(sc) * Math.sin(Math.PI * vc) + _c2Sp.eval(sc) * Math.sin(TAU * vc);
   const u = 1 - vc;
   const hn = vc * vc * (1 + _k0Sp.eval(sc) * u + _k1Sp.eval(sc) * u * u + _k2Sp.eval(sc) * u * u * u);
-  return [sc, ge.w * wn, h0 - (h0 - ge.h) * hn];
+  const screen = sstep5(-1.48, -.92, sc) * (1 - sstep5(-.565, -.12, sc));
+  const offset = screen * Math.min(1, (h0 - ge.h) / .277) * screenSection.eval(vc);
+  const w = ge.w * wn;
+  let h = h0 - (h0 - ge.h) * hn + offset;
+  if (shapeTrough && sc > 1.40) {
+    // The centre of the trailing clam falls between two shoulders. Its
+    // last cross section meets the scallop observed directly in 009.
+    const middle = troughFloor.eval(sc), y = w / ge.w;
+    const trough = lerp(middle + .040 * y * y, ge.h, y ** 3);
+    const rail = .007 * Math.exp(-(((w - .107) / .016) ** 2))
+      * sstep5(1.59,1.72,sc) * (1 - sstep5(2.06,2.19,sc)) * (1 - sstep5(.82,1,y));
+    h = lerp(h, trough + rail, sstep5(1.4,1.58,sc));
+    // The floor sweeps up to the underside of the tube. The upstream
+    // overhanging cover is a separate skin with its own rolled rear edge.
+    const r = outletRadius(sc, w);
+    const plane = exhaustCentre[2] - (sc - exhaustCentre[0]) * exhaustRise / exhaustRun;
+    const socket = (1 - sstep5(1.015,1.80,r)) * (1 - sstep5(.78,1,y));
+    h = lerp(h, plane - .0018 - .003 * sstep5(1.02,1.24,r), socket);
+  }
+  return [sc, w, h];
 }
 
 // Analytical surface frame on master envelope with exact symmetry at v = 0 and pole-safe nose at s = -1.902.
@@ -216,7 +247,7 @@ function ghEvalAtSW(s, wTarget) {
   }
   const c1 = _c1Sp.eval(sc), c2 = _c2Sp.eval(sc), targetWn = wa / ge.w;
   let lo = 0, hi = 1;
-  for (let it = 0; it < 12; it++) {
+  for (let it = 0; it < 29; it++) {
     const mid = 0.5 * (lo + hi);
     const wn = mid + c1 * Math.sin(Math.PI * mid) + c2 * Math.sin(TAU * mid);
     if (wn < targetWn) lo = mid; else hi = mid;
@@ -226,26 +257,60 @@ function ghEvalAtSW(s, wTarget) {
   return { v, h: fr.p[2], n: fr.n, p: fr.p };
 }
 
+// The rear edge of the dorsal shell is an open horseshoe. In plan 005
+// its centre ends first. Both shoulders turn around the metal pipe and
+// run aft along the low channel seen in the original 013 close-up.
+const hoodRim = pchipPts([[0,1.528], [.28,1.529], [.48,1.535], [.64,1.547],
+  [.76,1.569], [.84,1.601], [.89,1.647], [.95,1.697], [1,1.714]]);
+const coverSection = pchipPts([[0,1], [.17,.995], [.36,.969], [.52,.906],
+  [.68,.785], [.79,.605], [.88,.354], [.95,.103], [1,0]]);
+const hoodReturn = pchipPts([[0,.0125], [.42,.0135], [.65,.012], [.82,.0085],
+  [.91,.004], [1,0]]);
+const plenumEndAt = t => hoodRim.eval(clamp(t, 0, 1));
+
+function roofDuctPoint(s, t) {
+  const v = clamp(t, 0, 1), end = plenumEndAt(v), sc = clamp(s, -.02, end);
+  const w = _plenumHalfW.eval(sc) * v, foot = ghEvalAtSW(sc, w);
+  const reference = (at, point) => at <= 1.40 ? point.h
+    : lerp(ghPoint(at, point.v, false)[2], point.h, sstep5(.84, 1, v));
+  const base = reference(sc, foot);
+  const q = 1 - v * v, round = q * q * (1 + 1.60 * v * v);
+  const section = lerp(round, coverSection.eval(v), sstep5(.86,1.38,sc));
+  let h = lerp(base, _plenumCrownH.eval(sc), section);
+  if (sc > 1.28) {
+    const endFoot = ghEvalAtSW(end, _plenumHalfW.eval(end) * v);
+    const natural = lerp(reference(end, endFoot), _plenumCrownH.eval(end), coverSection.eval(v));
+    h += (endFoot.h + hoodReturn.eval(v) - natural) * sstep5(1.28,1.49,sc);
+  }
+  return [sc, w, h];
+}
+
 // ---- Exact Parametric SDFs for Glazing, Gullwing Door, Handle Pocket, Fuel Flap & Exhaust ----------
 // Metric scaling V_SCALE ~ 0.55 m/unit makes corner radii and gap widths isotropic in (s, v * V_SCALE).
 const V_SCALE = 0.55;
 const toSV = (pts) => pts.map(([s, v]) => [s, v * V_SCALE]);
 
 // 1. Wraparound Windscreen polygon (symmetric across v = 0 -> ZERO seam cut down centreline!)
-// Its front reaches the wiper pivot at s = -1.642 and from there follows the canopy's base about 18 mm in
-// (photo 005): the carbon ahead of and around it is the wiper housing.
-const _wsHalf = [
-  [-1.642, 0.00], [-1.636, 0.34], [-1.618, 0.60], [-1.590, 0.775], [-1.545, 0.862], [-1.480, 0.895], [-1.400, 0.915], [-1.310, 0.925],
-  [-0.805, 0.925], [-0.715, 0.80], [-0.625, 0.62], [-0.568, 0.46], [-0.618, 0.24], [-0.662, 0.00],
-];
+// The pivot sits forward of the pane, on the woven cowl. The other end
+// of the pane is the forward edge of the woven roof, visible across 005.
+// Follow that same edge around the roof corner and down its pillar in 002.
+const paneBow = (rows, samples) => {
+  const curve = pchipPts(rows);
+  return linspace(rows[0][0], rows.at(-1)[0], samples).map(v => [curve.eval(v), v]);
+};
+const frontBow = paneBow([[0,-1.564], [.29,-1.562], [.455,-1.555], [.60,-1.543],
+  [.687,-1.527], [.757,-1.508], [.868,-1.467], [.916,-1.418]], 34);
+const rearBow = paneBow([[0,-.794], [.079,-.790], [.147,-.782], [.212,-.768],
+  [.275,-.747], [.334,-.719], [.390,-.675], [.419,-.637], [.447,-.599]], 26);
+const screenPost = paneBow([[.447,-.599], [.516,-.623], [.595,-.657], [.687,-.693],
+  [.803,-.736], [.930,-.773]], 24);
+const _wsHalf = [...frontBow, [-1.368,.925], [-1.275,.937], [-1.12,.945], [-.91,.946],
+  ...screenPost.slice().reverse(), ...rearBow.slice(0,-1).reverse()];
 const _wsPolyRaw = [
   ..._wsHalf,
   ..._wsHalf.slice(1, -1).reverse().map(([s, v]) => [s, -v]),
 ];
-const _wsPoly = roundPolygon2D(toSV(_wsPolyRaw), _wsPolyRaw.map((_, idx) => {
-  const k = idx < _wsHalf.length ? idx : (_wsPolyRaw.length - idx);
-  return (k === 7 || k === 8 || k === 11) ? 0.036 : 0.018;
-}), 5);
+const _wsPoly = roundPolygon2D(toSV(_wsPolyRaw), .0055, 3);
 const sdfWindscreen = (s, v) => sdfPolygon(s, v * V_SCALE, _wsPoly);
 
 // 2. Gullwing Door Side Window polygon (exact glassRearEdge from cockpit-features.json!)
@@ -302,11 +367,7 @@ const sdfHookVent = (s, w) => sdfPolygon(s, w, _hookVentPoly);
 
 // 7. Split-Oval Exhaust Opening Cutout on Master Coaming (symmetric across w = 0)
 function sdfExhaustCut(s, w) {
-  const ds = (s - 1.625) / 0.082;
-  const dw = w / 0.088;
-  // Super-oval exponent 2.4 matching Top Gear 013 stadium-oval exhaust mouth
-  const r = Math.pow(Math.pow(Math.abs(ds), 2.4) + Math.pow(Math.abs(dw), 2.4), 1 / 2.4);
-  return (r - 1) * 0.080;
+  return (outletRadius(s,w) - 1.012) * exhaustBreadth;
 }
 
 // ---- Dorsal Airbox Scoop Crown & Shark Fin Curves (calibrated to spine_fin_profile & 004_side) -----
@@ -314,19 +375,21 @@ const _plenumCrownH = cubicPts([
   [-0.02, 1.070], [0.06, 1.073], [0.14, 1.064], [0.22, 1.050],
   [ 0.34, 1.034], [0.46, 1.018], [0.62, 0.992], [0.78, 0.970],
   [ 0.94, 0.939], [1.10, 0.908], [1.26, 0.868], [1.40, 0.826],
-  [ 1.48, 0.795], [1.555, 0.764],
+  [ 1.48, 0.795], [1.546, 0.762], [1.613, 0.701],
+  [ 1.680, 0.640], [1.700, 0.630],
 ]);
 const _plenumHalfW = pchipPts([
   [-0.02, 0.180], [0.08, 0.182], [0.35, 0.176], [0.65, 0.168],
   [ 0.95, 0.156], [1.25, 0.142], [1.45, 0.125], [1.56, 0.108],
+  [ 1.68, 0.095], [1.70, 0.095],
 ]);
 // Taut straight upper spine to s=1.05 (h=1.099), tight ~11 cm upper-rear shoulder corner (s=1.05..1.18),
-// then dead-straight ~46 deg trailing sweep (dh/ds ~ -1.03) straight down into the exhaust collar (s=1.48)!
+// then dead-straight ~46 deg trailing sweep (dh/ds ~ -1.03) down to the measured exhaust mouth (s=1.48).
 const _finTopH = pchipPts([
   [0.06, 1.074], [0.14, 1.082], [0.32, 1.087], [0.56, 1.093],
   [0.80, 1.0978], [0.96, 1.0992], [1.04, 1.0990], [1.09, 1.0955],
   [1.13, 1.0865], [1.165, 1.0705], [1.20, 1.0445], [1.28, 0.9625],
-  [1.36, 0.8805], [1.44, 0.7985], [1.485, 0.7850],
+  [1.36, 0.8805], [1.44, 0.818], [1.48, 0.7935], [1.511, 0.776],
 ]);
 
 // 4 paired transverse crown bleed slots on the dorsal airbox scoop (greenhouse_spec.json)
@@ -337,8 +400,39 @@ const SCOOP_SLOTS = [
   { ax: 0.3364, ay: 0.0151, bx: 0.3783, by: 0.1152, r: 0.0050 },
 ];
 
+// The two optical faces share one trimmed footprint. Join them along its
+// perimeter, including any edge where the trim leaves the parameter grid.
+function addLaminatedPane(mesh, stations, widths, aperture) {
+  const { vStart, iStart } = emitSurface(mesh, makeOffsetGhSurf(-.0025), stations, widths, {
+    trim: (s, v) => .006 - aperture(s, v), zone: ZONE.GLASS, mirror: false,
+  });
+  const count = mesh.vertexCount - vStart, end = mesh.i.length;
+  const inner = makeOffsetGhSurf(-.0057), edges = new Map();
+  for (let i = vStart; i < vStart + count; i++) {
+    const u = mesh.uv[2 * i], v = mesh.uv[2 * i + 1], f = inner.frame(u, v);
+    mesh.v(f.p, vScale(f.n, -1), ZONE.GLASS, 1, u, v);
+  }
+  function edge(a, b) {
+    const key = (Math.min(a, b) - vStart) * count + Math.max(a, b) - vStart;
+    if (!edges.delete(key)) edges.set(key, [a, b]);
+  }
+  for (let i = iStart; i < end; i += 3) {
+    const [a, b, c] = mesh.i.slice(i, i + 3);
+    mesh.tri(a + count, c + count, b + count);
+    edge(a, b); edge(b, c); edge(c, a);
+  }
+  const p = i => [mesh.p[i * 3 + 2], mesh.p[i * 3], mesh.p[i * 3 + 1]];
+  for (const [a, b] of edges.values()) {
+    if (mesh.uv[2 * a + 1] === 0 && mesh.uv[2 * b + 1] === 0) continue;
+    const outsideA = p(a), outsideB = p(b), insideA = p(a + count), insideB = p(b + count);
+    const n = vNorm(vCross(vSub(outsideA, outsideB), vSub(insideA, outsideA)));
+    mesh.quad(...[outsideB, outsideA, insideA, insideB].map(point => mesh.v(point, n, ZONE.GLASS)));
+  }
+  mesh.mirrorRange(vStart, iStart);
+}
+
 // ---- Assembly 1: Master Teardrop Canopy, Carbon Roof Hoop, Glazing, Door Shutline & Features -------
-function addMasterCanopyAndCoaming(mesh) {
+function addMasterCanopyAndCoaming(mesh, glazing = mesh) {
   const sGridMain = gridRanges([
     [GH_S0, -1.870, 12],      // the wiper housing's half-round nose
     [-1.870, -1.52, 16],
@@ -346,7 +440,9 @@ function addMasterCanopyAndCoaming(mesh) {
     [-0.505, -0.06, 20],
     [-0.06,   0.30, 30],
     [ 0.30,   1.34, 22],
-    [ 1.34,   1.76, 30],
+    [ 1.34,   1.45, 15],
+    [ 1.45,   1.74, 85],
+    [ 1.74,   1.76, 5],
     [ 1.76,   2.19, 14],
   ]);
   const vGridMain = gridRanges([
@@ -444,26 +540,8 @@ function addMasterCanopyAndCoaming(mesh) {
   };
   addSealRibbon();
 
-  // Pass 1D: Wraparound Laminated Windscreen (ZONE.GLASS, flush-recessed -2.5 mm, +6 mm tuck under carbon lip!)
-  const ghGlassSurf = makeOffsetGhSurf(-0.0025);
-  const sGridWS = linspace(-1.66, -0.52, 54);
-  const vGridWS = linspace(0.0, 0.97, 36);
-  emitSurface(mesh, ghGlassSurf, sGridWS, vGridWS, {
-    trim: (s, v) => -sdfWindscreen(s, v) + 0.006,
-    zone: ZONE.GLASS,
-    ao: (s, v) => lerp(0.96, 0.84, v),
-    mirror: true,
-  });
-
-  // Pass 1E: Gullwing Door Side Glazing (ZONE.GLASS, flush-recessed -2.5 mm, +6 mm tuck under carbon lip!)
-  const sGridSG = linspace(-0.77, 0.04, 38);
-  const vGridSG = linspace(0.49, 0.98, 26);
-  emitSurface(mesh, ghGlassSurf, sGridSG, vGridSG, {
-    trim: (s, v) => -sdfSideGlass(s, v) + 0.006,
-    zone: ZONE.GLASS,
-    ao: (s, v) => lerp(0.94, 0.82, (v - 0.5) * 2),
-    mirror: true,
-  });
+  addLaminatedPane(glazing, linspace(-1.58, -.57, 61), linspace(0, .98, 43), sdfWindscreen);
+  addLaminatedPane(glazing, linspace(-.77, .04, 42), linspace(.49, .98, 30), sdfSideGlass);
 
   // Structural A-pillar / roof-hoop window surround return flanges (20 mm deep -> meets inner liner!)
   const emitParamLoopFlange = (polySV, openCentreline, opts) => {
@@ -507,8 +585,6 @@ function addMasterCanopyAndCoaming(mesh) {
   // Pass 1I: Hooked Exhaust-Deck Through-Openings (flanges + dark engine-bay recessed backing)
   addHookedExhaustVents(mesh, fixedRes.loops);
 
-  // Pass 1J: Raised Aft Central Carbon Spine Fairing & Creased Aero Ridge (s in [1.69, 2.19])
-  addAftSpineRidge(mesh);
 }
 
 // Flush circular carbon fuel filler cap with crisp 2.7 mm chamfered dark ring groove (Top Gear 015 & 016)
@@ -645,60 +721,6 @@ function addHookedExhaustVents(mesh, fixedLoops) {
   });
 }
 
-// Crisp raised central carbon spine fairing & creased ridge aft of exhaust (s in [1.698, 2.19], Top Gear 008 & 013)
-function addAftSpineRidge(mesh) {
-  const wMaxAt = (s) => lerp(0.095, 0.068, sstep5(1.70, 2.19, s));
-  const sLead = (t) => 1.700 - 0.016 * Math.sin(Math.PI * 0.5 * clamp(t, 0, 1));
-  const hRidgeAt = (s) => {
-    const baseH = greenhouseSpineH(s);
-    // Ramps smoothly up right behind the rear exhaust collar into a taut +28 -> +16 mm aero keel
-    const ramp = sstep5(1.696, 1.755, s);
-    return baseH + lerp(0.004, lerp(0.028, 0.016, sstep5(1.74, 2.19, s)), ramp);
-  };
-
-  const aftSurf = analyticSurface((u, t) => {
-    const uc = clamp(u, 0, 1), tc = clamp(t, 0, 1);
-    const s = lerp(sLead(tc), 2.190, uc);
-    const wMax = wMaxAt(s);
-    const w = wMax * tc;
-    const base = ghEvalAtSW(s, w);
-    const crownDelta = hRidgeAt(s) - greenhouseSpineH(s);
-    // Crisp central crease ridge at w = 0 rolling smoothly into a tangent fillet onto ghSurf at t = 1
-    const q = Math.max(0, 1 - tc);
-    const ridge = q * q * (1 + 0.65 * tc);
-    const h = base.h + crownDelta * ridge;
-    return [s, w, h];
-  }, 1e-4, 1e-4);
-
-  const uGrid = linspace(0, 1, 28);
-  const tGrid = linspace(0, 1, 16);
-  const flip = aftSurf.frame(0.5, 0.5).n[2] < 0;
-  emitSurface(mesh, aftSurf, uGrid, tGrid, {
-    flip,
-    zone: ZONE.CARBON,
-    ao: (u, t) => lerp(0.95, 0.80, t),
-    mirror: true,
-  });
-
-  // Clean vertical trailing end-cap closing the aft spine keel at s = 2.190 (tapered tip triangle at t = 1!)
-  const vStart = mesh.vertexCount, iStart = mesh.i.length;
-  const nCap = [1, 0, 0];
-  const topIds = [], botIds = [];
-  for (let j = 0; j < tGrid.length; j++) {
-    const t = tGrid[j];
-    const pTop = aftSurf.frame(1, t).p;
-    const pBot = ghEvalAtSW(2.190, pTop[1]).p;
-    topIds.push(mesh.v(pTop, nCap, ZONE.CARBON, 0.72));
-    botIds.push(mesh.v(pBot, nCap, ZONE.CARBON, 0.60));
-  }
-  const L = tGrid.length;
-  for (let j = 0; j < L - 2; j++) {
-    mesh.quad(topIds[j], botIds[j], botIds[j + 1], topIds[j + 1]);
-  }
-  mesh.tri(topIds[L - 2], botIds[L - 2], botIds[L - 1]);
-  mesh.mirrorRange(vStart, iStart);
-}
-
 // ---- Assembly 2: Dorsal Roof Airbox Scoop, 4 Paired Bleed Slots & Tall Shark Fin -------------------
 function addRoofScoopAndSharkFin(mesh) {
   // Leading edge sweep sLE(t): arches slightly forward at crown (s = -0.015), sweeps back to +0.020 at root
@@ -707,36 +729,28 @@ function addRoofScoopAndSharkFin(mesh) {
   // Pure C-infinity polynomial cross-section: (1 - t^2)^2 * (1 + 1.6 * t^2)
   // Exact symmetry dh/dt = 0 at t = 0 AND exact G1 tangent blend onto GH_SURF at t = 1 (ZERO ripples!)
   const plenumPoint = (s, t) => {
-    const sc = clamp(s, -0.02, 1.560);
-    const tc = clamp(t, 0, 1);
-    const wMax = _plenumHalfW.eval(sc);
-    const w = wMax * tc;
-    const base = ghEvalAtSW(sc, w);
-    const delta = Math.max(0.008, _plenumCrownH.eval(sc) - greenhouseSpineH(sc));
-    const t2 = tc * tc;
-    const q = 1 - t2;
-    const shape = q * q * (1 + 1.60 * t2);
-    return [sc, w, base.h + delta * shape];
+    return roofDuctPoint(s, t);
   };
 
-  // Parameterize u in [0, 1] -> s from sScoopLE(t) to 1.552 so the forward oval mouth edge is exact at u = 0!
+  // Parameterize u in [0, 1] -> s from sScoopLE(t) to the matched aft-keel boundary.
   const plenumSurf = {
     frame(u, t) {
       const s0 = sScoopLE(t);
-      const s = lerp(s0, 1.552, u);
+      const sEnd = plenumEndAt(t);
+      const s = lerp(s0, sEnd, u);
       const p = plenumPoint(s, t);
       const du = 2e-4, dt = 2e-4;
       const uA = Math.max(0, u - du), uB = Math.min(1, u + du);
       const tA = Math.max(0, t - dt), tB = Math.min(1, t + dt);
-      const pUA = plenumPoint(lerp(s0, 1.552, uA), t);
-      const pUB = plenumPoint(lerp(s0, 1.552, uB), t);
+      const pUA = plenumPoint(lerp(s0, sEnd, uA), t);
+      const pUB = plenumPoint(lerp(s0, sEnd, uB), t);
       const su = vScale(vSub(pUB, pUA), 1 / (uB - uA));
       if (t < 1e-4) {
         const n = vNorm([-su[2], 0, su[0]]);
         return { p, su, sv: [0, 1, 0], n };
       }
-      const pTA = plenumPoint(lerp(sScoopLE(tA), 1.552, u), tA);
-      const pTB = plenumPoint(lerp(sScoopLE(tB), 1.552, u), tB);
+      const pTA = plenumPoint(lerp(sScoopLE(tA), plenumEndAt(tA), u), tA);
+      const pTB = plenumPoint(lerp(sScoopLE(tB), plenumEndAt(tB), u), tB);
       const sv = vScale(vSub(pTB, pTA), 1 / (tB - tA));
       const cr = vCross(su, sv);
       const n = vLen(cr) > 1e-10 ? vNorm(cr) : vNorm([-su[2], 0, su[0]]);
@@ -749,16 +763,17 @@ function addRoofScoopAndSharkFin(mesh) {
     [0.000, 0.095, 10],
     [0.095, 0.270, 56], // ~4.8 mm resolution -> cleanly resolves all 4 x 10.5 mm wide slots!
     [0.270, 0.720, 22],
-    [0.720, 1.000, 18],
+    [0.720, 0.900, 38],
+    [0.900, 1.000, 45],
   ]);
   const tGridPlenum = gridRanges([
-    [0.00, 0.72, 22],
-    [0.72, 1.00, 10],
+    [0.00, 0.72, 38],
+    [0.72, 1.00, 31],
   ]);
 
   const sdfScoopTrim = (u, t, p) => {
     const s = p[0], w = p[1];
-    let d = sdfExhaustCut(s, w);
+    let d = Infinity;
     for (let i = 0; i < SCOOP_SLOTS.length; i++) {
       const sl = SCOOP_SLOTS[i];
       const di = sdfCapsule(s, w, sl.ax, sl.ay, sl.bx, sl.by, sl.r);
@@ -775,6 +790,16 @@ function addRoofScoopAndSharkFin(mesh) {
     ao: (u, t) => lerp(0.97, 0.82, sstep5(0.75, 1.0, t)),
     mirror: true,
   });
+
+  // Follow the real swept end of the cover down to its return. Beyond
+  // this edge the exposed trough runs unbroken to the back of the car.
+  const lip = analyticSurface((v, u) => {
+    const end = plenumEndAt(v), top = roofDuctPoint(end, v);
+    const sink = hoodReturn.eval(v) + .0006;
+    const roll = Math.min(.0014, sink * .30);
+    return [end + roll * Math.sin(Math.PI * u), top[1], top[2] - sink * u];
+  });
+  emitSurface(mesh, lip, linspace(0,1,84), linspace(0,1,9), { flip: true, zone: ZONE.CARBON });
 
   // Rolled carbon lips on all 4 paired crown bleed slots + dark recessed plenum backing tray underneath!
   for (const lp of plRes.loops) {
@@ -907,17 +932,17 @@ function addSharkFinBlade(mesh, plenumPoint) {
     [0.065, 0.45, 16],
     [0.45,  1.00, 18],
     [1.00,  1.22, 22], // crisp tight ~11 cm upper-rear shoulder corner!
-    [1.22,  1.485, 18], // dead-straight ~46 deg trailing sweep cleanly into exhaust base
+    [1.22,  1.511, 24], // dead-straight ~46 deg trailing sweep cleanly into exhaust base
   ]);
   const vGrid = linspace(0, 1, 12);
 
   // Subtle aerodynamic root fillet half-width (keeps clear of the 4 crown bleed slots in s in [0.16, 0.38]!)
   const wRootAt = (s) => {
     const slotClear = 1 - 0.30 * Math.exp(-Math.pow((s - 0.27) / 0.14, 2));
-    const tailTaper = 1 - 0.55 * sstep5(1.28, 1.485, s);
+    const tailTaper = 1 - 0.55 * sstep5(1.28, 1.511, s);
     return 0.0155 * slotClear * tailTaper;
   };
-  const wTopAt = (s) => lerp(0.0026, 0.0018, sstep5(1.06, 1.485, s));
+  const wTopAt = (s) => lerp(0.0026, 0.0018, sstep5(1.06, 1.511, s));
 
   // Flank surface: v = 0 at plenum root fillet -> v = 1 at crisp top ridge shoulder
   const finFlank = analyticSurface((s, v) => {
@@ -961,23 +986,19 @@ function addSharkFinBlade(mesh, plenumPoint) {
   mesh.mirrorRange(vStart, iStart);
 }
 
-// ---- Assembly 3: Inset Split-Oval Titanium V10 Exhaust Outlet (s in [1.55, 1.70], Top Gear 008 & 013)
+// ---- Assembly 3: Recessed Split-Oval Titanium V10 Exhaust Outlet (s in [1.546, 1.680], Top Gear 008 & 013)
 function addSplitOvalExhaust(mesh) {
-  // Sloped exhaust plane matching Top Gear 008, 009, 013 & exhaust_bbox:
-  // Forward-top rim at s = 1.562, h = 0.766; rear-bottom rim at s = 1.682, h = 0.638 (flush on spine!); w = +/-0.083 m.
-  const C = [1.622, 0.0, 0.702];
-  const eAxis = vNorm([0.73, 0, 0.68]);   // points UP and AFT out of exhaust pipe
-  const eUp   = vNorm([-0.68, 0, 0.73]);  // points forward-up along sloped dorsal spine
-  const eW    = [0, 1, 0];                // points right (+w)
-
-  const rw = 0.0825, ru = 0.0885, pExp = 0.78;
+  // Front and aft ends of the steel mouth triangulated in 005 and 008.
+  // The pipe rests within the lowered coaming behind the free carbon lip.
+  const C = exhaustCentre, ru = Math.hypot(exhaustRun,exhaustRise), rw = exhaustBreadth;
+  const eAxis = vNorm([exhaustRise,0,exhaustRun]);
+  const eUp = vNorm([-exhaustRun,0,exhaustRise]), eW = [0,1,0], pExp = 2 / 2.56;
   // Super-oval rim point on right half: theta in [0, PI] (0 = top-forward, PI/2 = right cheek, PI = bottom-rear)
   const rimLocal = (theta, scaleW = 1, scaleU = 1) => {
     const c = Math.cos(theta), sn = Math.sin(theta);
-    // Subtle stadium-oval flattening + gentle taper toward rear-bottom chin (Top Gear 013)
-    const chinTaper = 1 - 0.06 * sstep5(0.45, 1.0, theta / Math.PI);
+    // Powered oval matches the trimmed deck aperture at every point, so the recessed lip has no free edge.
     const u = ru * scaleU * Math.sign(c) * Math.pow(Math.abs(c), pExp);
-    const w = rw * scaleW * chinTaper * Math.pow(Math.max(0, sn), pExp);
+    const w = rw * scaleW * Math.pow(Math.max(0, sn), pExp);
     return [u, w];
   };
   const toCar = (u, w, ax) => [
@@ -987,66 +1008,8 @@ function addSplitOvalExhaust(mesh) {
   ];
 
   // 3A: Sculpted Carbon Exhaust Surround Collar (outer smooth fairing + crisp inner recess lip -> 0 folds!)
-  const nTheta = 32;
-  const emitCollarSeg = (rings, wantDir) => {
-    const vStart = mesh.vertexCount, iStart = mesh.i.length;
-    const R = rings.length;
-    const pts = Array.from({ length: R }, () => new Array(nTheta + 1));
-    for (let r = 0; r < R; r++) {
-      const cr = rings[r];
-      for (let j = 0; j <= nTheta; j++) {
-        const th = (j / nTheta) * Math.PI;
-        const [u, w] = rimLocal(th, cr.scW, cr.scU);
-        const pPipe = toCar(u, w, cr.axOff);
-        if (cr.hugBase > 0) {
-          const base = ghEvalAtSW(pPipe[0], w);
-          pPipe[2] = lerp(pPipe[2], Math.min(pPipe[2], base.h), cr.hugBase);
-        }
-        pts[r][j] = pPipe;
-      }
-    }
-    const grid = new Int32Array(R * (nTheta + 1));
-    for (let r = 0; r < R; r++) {
-      const r0 = Math.max(0, r - 1), r1 = Math.min(R - 1, r + 1);
-      for (let j = 0; j <= nTheta; j++) {
-        const j0 = Math.max(0, j - 1), j1 = Math.min(nTheta, j + 1);
-        const tr = vSub(pts[r1][j], pts[r0][j]);
-        const tj = vSub(pts[r][j1], pts[r][j0]);
-        let n = vCross(tr, tj);
-        if (j === 0 || j === nTheta) n = [n[0], 0, n[2]];
-        n = vLen(n) > 1e-10 ? vNorm(n) : eAxis;
-        grid[r * (nTheta + 1) + j] = mesh.v(pts[r][j], n, rings[r].zone, rings[r].ao);
-      }
-    }
-    const midId = grid[((R >> 1)) * (nTheta + 1) + (nTheta >> 1)];
-    const nCar = [mesh.n[midId * 3 + 2], mesh.n[midId * 3], mesh.n[midId * 3 + 1]];
-    const flip = vDot(nCar, wantDir) < 0;
-    if (flip) {
-      for (let k = vStart; k < mesh.vertexCount; k++) {
-        mesh.n[k * 3] = -mesh.n[k * 3]; mesh.n[k * 3 + 1] = -mesh.n[k * 3 + 1]; mesh.n[k * 3 + 2] = -mesh.n[k * 3 + 2];
-      }
-    }
-    for (let r = 0; r < R - 1; r++) {
-      for (let j = 0; j < nTheta; j++) {
-        const a = grid[r * (nTheta + 1) + j], b = grid[(r + 1) * (nTheta + 1) + j];
-        const c = grid[(r + 1) * (nTheta + 1) + j + 1], d = grid[r * (nTheta + 1) + j + 1];
-        if (flip) mesh.quad(a, d, c, b); else mesh.quad(a, b, c, d);
-      }
-    }
-    mesh.mirrorRange(vStart, iStart);
-  };
-  emitCollarSeg([
-    { scW: 1.34, scU: 1.25, axOff: -0.015, hugBase: 0.90, zone: ZONE.CARBON, ao: 0.90 },
-    { scW: 1.19, scU: 1.15, axOff: -0.004, hugBase: 0.35, zone: ZONE.CARBON, ao: 0.92 },
-    { scW: 1.08, scU: 1.07, axOff:  0.0018, hugBase: 0.00, zone: ZONE.CARBON, ao: 0.94 },
-    { scW: 1.03, scU: 1.025, axOff: 0.0028, hugBase: 0.00, zone: ZONE.CARBON, ao: 0.92 },
-  ], eAxis);
-  emitCollarSeg([
-    { scW: 1.03, scU: 1.025, axOff:  0.0028, hugBase: 0.00, zone: ZONE.CARBON, ao: 0.78 },
-    { scW: 1.01, scU: 1.010, axOff: -0.0070, hugBase: 0.00, zone: ZONE.TRIM,   ao: 0.32 },
-  ], [-1, -1, 0]);
-
-  // 3B: Chamfered Titanium Split-Oval Rim & Deep Recessed V10 Throat (explicit crisp creases on bezel!)
+  const nTheta = 72;
+  // 3B: Flush carbon seat, inset titanium lip and a real deep V10 throat.
   // Split into 3 smooth crease-separated segments: outer wall, chamfered metallic lip face, inner deep throat.
   const emitExhBand = (profile, flipHint) => {
     const vStart = mesh.vertexCount, iStart = mesh.i.length;
@@ -1057,7 +1020,11 @@ function addSplitOvalExhaust(mesh) {
       for (let j = 0; j <= nTheta; j++) {
         const th = (j / nTheta) * Math.PI;
         const [u, w] = rimLocal(th, pr.sc, pr.sc);
-        pts[i][j] = toCar(u, w, pr.ax);
+        // On the way into the duct, the lower wall sweeps up into the
+        // divided throat. In 013 its curvature obscures the lower septum.
+        const rise = pr.rise || 0;
+        const pPipe = toCar(u + rise * (1 - u / ru) * .5, w, pr.ax);
+        pts[i][j] = pPipe;
       }
     }
     const grid = new Int32Array(M * (nTheta + 1));
@@ -1092,34 +1059,36 @@ function addSplitOvalExhaust(mesh) {
     mesh.mirrorRange(vStart, iStart);
   };
 
-  // Band 1: Outer metallic titanium wall rising +4.5 mm above collar recess (points outward +w)
+  // Slightly flared pipe wall inside the carbon seat. Its bright edge is
+  // thin even where the surrounding dark return is clearly visible.
   emitExhBand([
-    { sc: 1.005, ax: -0.014, zone: ZONE.METAL,  ao: 0.72 },
-    { sc: 1.005, ax:  0.004, zone: ZONE.CHROME, ao: 0.98 },
-  ], eW);
-  // Band 2: Crisp chamfered metallic rim lip face (points out along +eAxis!)
-  emitExhBand([
-    { sc: 1.005, ax:  0.004, zone: ZONE.CHROME, ao: 1.00 },
-    { sc: 0.980, ax:  0.006, zone: ZONE.CHROME, ao: 1.00 },
-    { sc: 0.955, ax:  0.003, zone: ZONE.CHROME, ao: 0.94 },
+    { sc: 1.018, ax: -.0042, zone: ZONE.METAL, ao: .74 },
+    { sc: 1.010, ax: -.0008, zone: ZONE.METAL, ao: .92 },
+    { sc: 1.000, ax: 0, zone: ZONE.CHROME, ao: 1 },
+    { sc: .986, ax: -.0006, zone: ZONE.CHROME, ao: .98 },
+    { sc: .973, ax: -.0030, zone: ZONE.METAL, ao: .92 },
+    { sc: .950, ax: -.008, zone: ZONE.METAL, ao: .85 },
   ], eAxis);
   // Band 3: Inner metallic lip transitioning smoothly into deep soot-dark V10 exhaust throat (points inward -w!)
   emitExhBand([
-    { sc: 0.955, ax:  0.003, zone: ZONE.METAL, ao: 0.85 },
-    { sc: 0.950, ax: -0.016, zone: ZONE.METAL, ao: 0.56 },
-    { sc: 0.935, ax: -0.048, zone: ZONE.TRIM,  ao: 0.28 },
-    { sc: 0.905, ax: -0.095, zone: ZONE.TRIM,  ao: 0.12 },
-    { sc: 0.860, ax: -0.138, zone: ZONE.TRIM,  ao: 0.06 },
+    { sc: 0.950, ax: -0.008, zone: ZONE.METAL, ao: 0.75 },
+    { sc: 0.942, ax: -0.018, rise: .0020, zone: ZONE.METAL, ao: 0.73 },
+    { sc: 0.937, ax: -0.030, rise: .0085, zone: ZONE.METAL, ao: 0.67 },
+    { sc: 0.934, ax: -0.043, rise: .0190, zone: ZONE.METAL, ao: 0.60 },
+    { sc: 0.930, ax: -0.059, rise: .0335, zone: ZONE.METAL, ao: 0.52 },
+    { sc: 0.918, ax: -0.079, rise: .0490, zone: ZONE.METAL, ao: 0.43 },
+    { sc: 0.900, ax: -0.101, rise: .0600, zone: ZONE.METAL, ao: 0.30 },
+    { sc: 0.860, ax: -0.138, rise: .0700, zone: ZONE.METAL, ao: 0.14 },
   ], [-1, -1, 0]);
 
   // Solid dark internal end-cap closing the bottom of the exhaust throat at ax = -0.138 (stays tucked above h = 0.54!)
   {
     const vStart = mesh.vertexCount, iStart = mesh.i.length;
-    const cId = mesh.v(toCar(0, 0, -0.138), eAxis, ZONE.TRIM, 0.05);
+    const cId = mesh.v(toCar(.035, 0, -.138), eAxis, ZONE.TRIM, .05);
     const ids = [];
     for (let j = 0; j <= nTheta; j++) {
-      const [u, w] = rimLocal((j / nTheta) * Math.PI, 0.865, 0.865);
-      ids.push(mesh.v(toCar(u, w, -0.138), eAxis, ZONE.TRIM, 0.05));
+      const [u, w] = rimLocal((j / nTheta) * Math.PI, .860, .860);
+      ids.push(mesh.v(toCar(u + .035 * (1 - u / ru), w, -.138), eAxis, ZONE.TRIM, .05));
     }
     for (let j = 0; j < nTheta; j++) mesh.tri(cId, ids[j + 1], ids[j]);
     mesh.mirrorRange(vStart, iStart);
@@ -1130,20 +1099,21 @@ function addSplitOvalExhaust(mesh) {
   {
     const vStart = mesh.vertexCount, iStart = mesh.i.length;
     const nU = 18;
-    const halfT = 0.0018;
+    const halfT = 0.00095;
     const uMax = ru * 0.965;
-    // Slight graceful concave sweep at visible exit lip (ax = -0.001 at walls, -0.005 at mid-height)
-    const axLip = (f) => -0.001 - 0.004 * Math.sin(Math.PI * f);
+    // 013 shows the septum diving into the lower half of the throat.
+    const axLip = f => -.0015 - .082 * (1 - sstep5(.06,.71,f));
+    const axMid = f => lerp(axLip(f), -.134, .37);
     const axBack = -0.134;
 
     // Right side flank of divider vane (mirrored to left!)
     const fLipIds = [], fMidIds = [], fBackIds = [];
     for (let i = 0; i <= nU; i++) {
       const f = i / nU;
-      const u = lerp(-uMax, uMax, f);
+      const u = lerp(-.034, uMax, f);
       const ax0 = axLip(f);
       fLipIds.push(mesh.v(toCar(u, halfT, ax0), eW, ZONE.CHROME, 0.90));
-      fMidIds.push(mesh.v(toCar(u, halfT, -0.042), eW, ZONE.METAL, 0.42));
+      fMidIds.push(mesh.v(toCar(u, halfT, axMid(f)), eW, ZONE.METAL, 0.42));
       fBackIds.push(mesh.v(toCar(u, halfT, axBack), eW, ZONE.TRIM, 0.08));
     }
     for (let i = 0; i < nU; i++) {
@@ -1155,7 +1125,7 @@ function addSplitOvalExhaust(mesh) {
     const eCtrIds = [], eSideIds = [];
     for (let i = 0; i <= nU; i++) {
       const f = i / nU;
-      const u = lerp(-uMax, uMax, f);
+      const u = lerp(-.034, uMax, f);
       const ax0 = axLip(f);
       eCtrIds.push(mesh.v(toCar(u, 0, ax0 + 0.0016), eAxis, ZONE.CHROME, 1.0));
       eSideIds.push(mesh.v(toCar(u, halfT, ax0), vNorm(vAdd(eAxis, vScale(eW, 0.45))), ZONE.CHROME, 0.96));
@@ -1178,7 +1148,7 @@ function addSwanNeckMirrors(mesh) {
     [-0.926, 0.808, 0.692],
     [-0.912, 0.838, 0.750],
     [-0.895, 0.880, 0.795],
-    [-0.878, 0.920, 0.809], // into the head's inboard end
+    [-0.872, 0.941, 0.811], // overlaps the inboard cheek of the mirror
   ], 3);
   const stalkPts = linspace(0, 1, 28).map((t) => stalkCurve.eval(t));
   emitSmoothTube(mesh, stalkPts, (t, phi) => {
@@ -1187,7 +1157,8 @@ function addSwanNeckMirrors(mesh) {
     const rootFlare = 1 + 0.45 * Math.pow(Math.max(0, 1 - t / 0.22), 2);
     const halfThick = lerp(0.0056, 0.0036, t) * rootFlare;
     const halfChord = lerp(0.0300, 0.0140, t) * rootFlare;
-    return [halfThick * c, halfChord * sn];
+    // The transported first axis follows the fore-aft chord.
+    return [halfChord * c, halfThick * sn];
   }, { nSect: 24, zone: ZONE.PAINT, ao: 0.94, mirror: true, refUp: [1, 0, 0] });
 
   // 4B: Razor-Sleek Sculpted Teardrop Mirror Shell (ZONE.PAINT) + Recessed Dark Bezel + Mirror Glass (ZONE.CHROME)
@@ -1398,8 +1369,8 @@ function addCentreWiper(mesh) {
   emitSmoothTube(mesh, spine, oval(0.0024, 0.0016), { nSect: 8, zone: ZONE.METAL, ao: 0.95, mirror: false, refUp: [0, 1, 0] });
 }
 
-function addGreenhouse(mesh) {
-  addMasterCanopyAndCoaming(mesh);
+function addGreenhouse(mesh, glazing = mesh) {
+  addMasterCanopyAndCoaming(mesh, glazing);
   addRoofScoopAndSharkFin(mesh);
   addSplitOvalExhaust(mesh);
   addSwanNeckMirrors(mesh);

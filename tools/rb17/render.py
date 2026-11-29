@@ -23,7 +23,7 @@ warnings.filterwarnings("ignore", category=DeprecationWarning)
 
 import bpy
 import numpy as np
-from mathutils import Matrix
+from mathutils import Matrix, Vector
 from PIL import Image, ImageDraw, ImageFont
 
 HERE = Path(__file__).resolve().parent
@@ -62,6 +62,9 @@ ZONES = {
     19: ("CHROME", dict(base=(0.9, 0.9, 0.9), metallic=1.0, rough=0.06)),
     20: ("HELMET", dict(base=(0.6, 0.6, 0.6), metallic=0.0, rough=0.3, coat=1.0)),
     21: ("MIRRORLIGHT", dict(base=(1, 0.3, 0), emit=(1.0, 0.32, 0.015), strength=3.0)),
+    22: ("LENS", dict(base=(0.985, 0.994, 1.0), rough=0.025, transmission=1.0, ior=1.49)),
+    23: ("TOWSTRAP", dict(base=(0.46, 0.013, 0.009), rough=0.77)),
+    24: ("MACHINED", dict(base=(0.72, 0.74, 0.76), metallic=1.0, rough=0.31)),
 }
 ZONE_FLAT = {
     0: (200, 204, 212), 1: (40, 70, 160), 2: (52, 54, 60), 3: (30, 90, 120), 4: (255, 255, 160), 5: (255, 40, 40),
@@ -100,8 +103,10 @@ def view_camera(name):
     return cam, [0, 0, *cam.size]
 
 
-def material(zone):
+def material(zone, laminated=False):
     name, s = ZONES.get(zone, (f"zone{zone}", dict(base=(1, 0, 1), rough=0.5)))
+    if laminated:
+        name, s = "CANOPY_GLAZING", dict(base=(0.80, 0.85, 0.88), rough=0.028, transmission=1.0, ior=1.52)
     mat = bpy.data.materials.get(name)
     if mat:
         return mat
@@ -118,6 +123,9 @@ def material(zone):
     put("Roughness", s.get("rough", 0.5))
     if "specular" in s:
         put("Specular IOR Level", s["specular"])
+    if "transmission" in s:
+        put("Transmission Weight", s["transmission"])
+        put("IOR", s["ior"])
     if "coat" in s:
         put("Coat Weight", s["coat"])
         put("Coat Roughness", s.get("coat_rough", 0.03))
@@ -150,7 +158,7 @@ def load_dump(folder, scene, hide=()):
         used = sorted(set(tri_zone.tolist()))
         slot = np.zeros(256, np.int32)
         for k, z in enumerate(used):
-            me.materials.append(material(z))
+            me.materials.append(material(z, laminated=(o.get("kind") == "glazing" and z == 3)))
             slot[z] = k
         me.polygons.foreach_set("material_index", slot[tri_zone])
         me.polygons.foreach_set("use_smooth", np.ones(nt, bool))
@@ -258,6 +266,65 @@ def build_studio(scene):
     return rig
 
 
+def diffuser_lights(scene):
+    """Soft, low raking light across the physical carbon tunnel and its free edges."""
+    fixtures = []
+    for name, position, target, size, power in [
+        ("Rear key", (4.5, -1.4, 0.68), (1.95, 0.0, 0.30), (1.8, 0.65), 540),
+        ("Tunnel fill", (3.7, 0.60, 0.12), (1.55, -0.12, 0.28), (1.4, 0.16), 180),
+        ("Exit rim", (2.9, 1.85, 1.12), (2.05, 0.1, 0.30), (1.1, 0.5), 240),
+    ]:
+        data = bpy.data.lights.new(name, "AREA")
+        data.shape, data.size, data.size_y, data.energy = "RECTANGLE", *size, power
+        lamp = bpy.data.objects.new(name, data)
+        scene.collection.objects.link(lamp)
+        lamp.location = position
+        lamp.rotation_euler = (Vector(target) - Vector(position)).to_track_quat("-Z", "Y").to_euler()
+        fixtures.append(lamp)
+    return fixtures
+
+
+def softlight_world():
+    """A broad overhead source and two strip reflections for reading the whole body."""
+    world = bpy.data.worlds.new("Bodywork studio")
+    world.use_nodes = True
+    tree = world.node_tree
+    tree.nodes.clear()
+    direction = tree.nodes.new("ShaderNodeTexCoord").outputs["Generated"]
+    energy = tree.nodes.new("ShaderNodeValue").outputs[0]
+    energy.default_value = .10
+    for axis, exponent, strength in [
+        ((-.25, -.68, .69), 5, 2.8), ((.48, .76, .43), 14, 3.5),
+        ((-.90, .23, .37), 8, 1.30), ((.86, -.37, .34), 8, 1.50),
+    ]:
+        dot = tree.nodes.new("ShaderNodeVectorMath")
+        dot.operation = "DOT_PRODUCT"
+        dot.inputs[1].default_value = Vector(axis).normalized()
+        tree.links.new(direction, dot.inputs[0])
+        positive = tree.nodes.new("ShaderNodeMath")
+        positive.operation, positive.inputs[1].default_value = "MAXIMUM", 0
+        tree.links.new(dot.outputs["Value"], positive.inputs[0])
+        power = tree.nodes.new("ShaderNodeMath")
+        power.operation, power.inputs[1].default_value = "POWER", exponent
+        tree.links.new(positive.outputs[0], power.inputs[0])
+        add = tree.nodes.new("ShaderNodeMath")
+        add.operation, add.inputs[1].default_value = "MULTIPLY_ADD", strength
+        tree.links.new(power.outputs[0], add.inputs[0])
+        tree.links.new(energy, add.inputs[2])
+        energy = add.outputs[0]
+    light = tree.nodes.new("ShaderNodeBackground")
+    light.inputs[0].default_value = (.77, .85, 1, 1)
+    tree.links.new(energy, light.inputs["Strength"])
+    background = tree.nodes.new("ShaderNodeBackground")
+    background.inputs[0].default_value = (.075, .105, .16, 1)
+    mix = tree.nodes.new("ShaderNodeMixShader")
+    tree.links.new(tree.nodes.new("ShaderNodeLightPath").outputs["Is Camera Ray"], mix.inputs[0])
+    tree.links.new(light.outputs[0], mix.inputs[1])
+    tree.links.new(background.outputs[0], mix.inputs[2])
+    tree.links.new(mix.outputs[0], tree.nodes.new("ShaderNodeOutputWorld").inputs["Surface"])
+    return world
+
+
 def use_gpu(scene):
     prefs = bpy.context.preferences.addons["cycles"].preferences
     for kind in ("OPTIX", "CUDA"):
@@ -277,7 +344,7 @@ def use_gpu(scene):
     return "CPU"
 
 
-def studio_render(scene, cam, rect, scale, samples, device):
+def studio_render(scene, cam, rect, scale, samples, device, inspection=False):
     passes.aim(scene, cam, rect, scale)
     scene.render.engine = "CYCLES"
     scene.cycles.device = "GPU" if device != "CPU" else "CPU"
@@ -293,9 +360,9 @@ def studio_render(scene, cam, rect, scale, samples, device):
     scene.render.image_settings.color_depth = "8"
     # The photographs are punchy: bright paint, near-black glass and carbon. AgX flattens that; the plain
     # transform with a contrast look is closer.
-    scene.view_settings.view_transform = "Standard"
+    scene.view_settings.view_transform = "AgX" if inspection else "Standard"
     try:
-        scene.view_settings.look = "Medium High Contrast"
+        scene.view_settings.look = "AgX - Medium High Contrast" if inspection else "Medium High Contrast"
     except TypeError:
         pass
     scene.view_settings.exposure = -0.55
@@ -363,6 +430,31 @@ def render_view(scene, rig, name, args, device, out):
     if "studio" in want:
         panels["studio"] = studio_render(scene, cam, rect, scale, args.samples, device)
         size = size or panels["studio"].size
+    if "softlight" in want:
+        old = scene.world
+        scene.world = softlight_world()
+        cards = [obj for obj in rig if obj.name.startswith("Softbox")]
+        for obj in cards:
+            obj.hide_render = True
+        try:
+            panels["softlight"] = studio_render(scene, cam, rect, scale, args.samples, device, inspection=True)
+            size = size or panels["softlight"].size
+        finally:
+            work = scene.world
+            scene.world = old
+            bpy.data.worlds.remove(work)
+            for obj in cards:
+                obj.hide_render = False
+    if "inspection" in want:
+        fixtures = diffuser_lights(scene)
+        try:
+            panels["inspection"] = studio_render(scene, cam, rect, scale, args.samples, device, inspection=True)
+            size = size or panels["inspection"].size
+        finally:
+            for lamp in fixtures:
+                data = lamp.data
+                bpy.data.objects.remove(lamp, do_unlink=True)
+                bpy.data.lights.remove(data)
     if cam.photo:
         photo = refview.crop(cam.photo, rect, 1.0)
         photo = photo.resize(size, Image.LANCZOS)
@@ -373,7 +465,7 @@ def render_view(scene, rig, name, args, device, out):
             over = np.asarray(photo).copy()
             over[edge] = (255, 40, 200)
             panels["outline"] = Image.fromarray(over)
-    order = [p for p in ("photo", "studio", "outline", "clay", "zebra") if p in panels]
+    order = [p for p in ("photo", "studio", "softlight", "inspection", "outline", "clay", "zebra") if p in panels]
     for key in order:
         panels[key].save(out / f"{name}__{key}.jpg", quality=92)
     tiles = [label(panels[key].copy(), f"{name} | {key}") for key in order]

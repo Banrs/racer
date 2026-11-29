@@ -1,6 +1,8 @@
-# Red Bull RB17 R57
+# Red Bull RB17 r57 Blender archive
 
-Standalone final-design model for Racer. [Game GLB](model/rb17-r57.glb) · [Editable assembly](model/rb17-r57.blend) · [Per-part triangle counts](model/model-info.json)
+R57 is the historical standalone study. Its measurements and files below describe that revision. Continue current exterior work in the native JavaScript generator. [Current handoff](../../../HANDOFF.md) · [Native RB17](../../../src/world/cars/rb17.js)
+
+[Archived GLB](model/rb17-r57.glb) · [Archived Blender assembly](model/rb17-r57.blend) · [R57 triangle counts](model/model-info.json)
 
 | Model data | Value |
 | --- | --- |

@@ -1,8 +1,8 @@
-# RB17 study
+# Archived RB17 studies and photographic sources
 
-The final-design R57 solo asset includes the standalone GLB, its editable source and direct links to the original photography. [R57 model and build](solo/README.md) · [Reference photographs](solo/REFERENCES.md)
+Current modelling continues in the native JavaScript car. [Active handoff](../../HANDOFF.md) · [Generator](../../src/world/cars/rb17.js)
 
-A procedural Python/Blender model of the 2026 Red Bull RB17, built for the Alpenglow game. The source is in `model/`; see `model/README.md` for the layout and commands.
+This directory preserves the r05 Python/Blender study in `model/`, its later standalone r57 successor in `solo/`, and the photographs shared with the native model. The build commands below describe the archived studies. [R57 study](solo/README.md) · [Source photographs](solo/REFERENCES.md)
 
 Requirements: Blender 5.3, Node 22 or later (run `npm ci` once for the glTF-Transform packer), and Python 3 with NumPy. `model/master_surface.py` also needs `rhino3dm`.
 

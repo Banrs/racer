@@ -15,7 +15,7 @@
 //                                  turns it around for the left side and spins/steers it.
 //   wheelRear: { ...same fields... } OPTIONAL rear wheel; defaults to wheel
 //   dims:  { wheelbase, trackF, trackR, wheelRadius, wheelRadiusR, length, width, height }
-//          Must agree with the physics: pass different numbers to the Race as `car` overrides if your car differs.
+//          Set dims.useForPhysics to take the simulation's wheelbase, tracks and tyre radii from these dimensions.
 //   anchors: {
 //     headlights: [[x,y,z], ...],      lamp positions (light is cast along -Z); empty on F1
 //     taillights: [[x,y,z], [x,y,z]],
@@ -143,6 +143,9 @@ const ZONE = {
   CHROME: 19,
   HELMET: 20,     // primary livery colour modulated by the detail atlas
   MIRRORLIGHT: 21, // amber lateral safety LED
+  LENS: 22,        // clear optical cover, submitted in the forward transparent pass
+  TOWSTRAP: 23,    // dyed red recovery webbing
+  MACHINED: 24,    // unpainted machined aluminium
 };
 
 const TAU = Math.PI * 2;
@@ -333,7 +336,7 @@ function addCockpit(g, Z) {
 
 // A deliberately simple LMH-shaped stand-in: waisted hull, four wheel pods, bubble canopy, fin and full-width wing.
 function buildStandInCar() {
-  const dims = { wheelbase: 3.10, trackF: 1.66, trackR: 1.62, wheelRadius: 0.355, length: 4.9, width: 2.0, height: 1.15 };
+  const dims = { wheelbase: 3.185, trackF: 1.66, trackR: 1.62, wheelRadius: 0.355, length: 4.9, width: 2.0, height: 1.15 };
   const Z = ZONE, g = new Geo();
   const zf = -dims.wheelbase / 2, zr = dims.wheelbase / 2;
 

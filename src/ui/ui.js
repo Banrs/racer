@@ -91,7 +91,8 @@ const kickerText = (tod) => (tod === 'afternoon' ? 'Afternoon race' : tod === 'g
 const introSunT = (tod) => (tod === 'afternoon' ? -0.9 : tod === 'golden' ? -0.15 : 0.12);
 const CAR_GROUPS = [
   ['Formula 1', CAR_CATALOG.filter((c) => c.class === 'f1')],
-  ['Le Mans', CAR_CATALOG.filter((c) => c.class !== 'f1')],
+  ['Le Mans', CAR_CATALOG.filter((c) => c.class !== 'f1' && c.class !== 'track')],
+  ['Track hypercars', CAR_CATALOG.filter((c) => c.class === 'track')],
   ['Prototype', [PROTOTYPE]],
 ];
 const MENU_CARS = CAR_GROUPS.flatMap(([, cars]) => cars);
@@ -99,7 +100,7 @@ const MENU_CARS = CAR_GROUPS.flatMap(([, cars]) => cars);
 // Every persisted setting: its choices (or [min, max, step] range), default and menu copy.
 const SETTINGS_SCHEMA = {
   circuit: { label: 'Circuit', def: DEFAULT_CIRCUIT, options: CIRCUITS.map((c) => [c.id, c.shortName]), hint: '' },
-  car: { label: 'Car', def: MENU_CARS[0].id, options: MENU_CARS.map((c) => [c.id, c.name]), hint: 'Choose a Formula 1 car, Le Mans car or the Alpenglow Prototype.' },
+  car: { label: 'Car', def: MENU_CARS[0].id, options: MENU_CARS.map((c) => [c.id, c.name]), hint: 'Choose a Formula 1 car, Le Mans car, track hypercar or the Alpenglow Prototype.' },
   field: { label: 'Rivals', def: 'same', options: [['same', 'My class'], ['mixed', 'Mixed (F1 + Le Mans)']], hint: 'My class: rivals in the same kind of car as yours. Mixed: Formula 1 and Le Mans cars together, F1 at the front.' },
   skipFormationLap: { label: 'Start', def: true, options: [[true, 'Standing start'], [false, 'Formation lap']], hint: 'Standing start: the race begins on the grid. Formation lap: follow the field around a lap first.' },
   setup: { label: 'Tyres', def: 'circuit', options: [['circuit', 'Circuit default'], ['standard', 'Race slick'], ['qualifying', 'Quali slick']], hint: 'Le Mans cars and the prototype. Quali slick: more grip, a sharper limit. Spa defaults to the quali slick.' },
@@ -665,7 +666,12 @@ function createUI(root, handlers) {
   };
   const optionText = (k) => (SETTINGS_SCHEMA[k].options.find((o) => o[0] === settings[k]) || [0, String(settings[k])])[1];
   const carOf = () => MENU_CARS.find((c) => c.id === settings.car);
-  const classText = () => { const c = carOf(); return !c ? '' : c.class === 'f1' ? 'Formula 1' : c.id === PROTOTYPE.id ? 'Prototype' : 'Le Mans Hypercar'; };
+  const classText = () => {
+    const c = carOf();
+    if (!c) return '';
+    if (c.id === PROTOTYPE.id) return 'Prototype';
+    return { f1: 'Formula 1', track: 'Track hypercar' }[c.class] ?? 'Le Mans Hypercar';
+  };
   // a room setting: in a lobby only the host changes it, everyone else sees it
   const canSet = () => !lobbyView.connected || (lobbyView.isHost && lobbyView.lobby?.state === 'lobby');
   const roomRow = (k, extra) => (canSet() ? Object.assign({ key: k }, extra) : { label: SETTINGS_SCHEMA[k].label, detail: () => optionText(k), hint: 'The host chooses.' });

@@ -2,8 +2,11 @@
 // 6-piston monoblock calipers, wheel uprights, and spun carbon wheelhouse liners for Red Bull RB17.
 // Authoring Car Frame: [s, w, h] in metres (s = aft, w = right, h = up) -> MODEL [x = w, y = h, z = s].
 import { ZONE } from '../../carslot.js';
-import { TAU, clamp, lerp, sstep, sstep5, vAdd, vSub, vScale, vDot, vCross, vLen, vNorm, vLerp, CarMesh } from './cad.js';
-import { PKG, SUSP_PTS } from './package.js';
+import { makeCarParams } from '../../../sim/params.js';
+import { TAU, clamp, lerp, sstep, sstep5, vAdd, vSub, vScale, vDot, vCross, vLen, vNorm, vLerp, analyticSurface, emitThickSurface, linspace, CarMesh } from './cad.js';
+import { PKG, SUSP_PTS, frontArchRadius } from './package.js';
+import { forebodyDeckHeight, frontLinerInnerWidth } from './forebody.js';
+import { deckHeight, rearLinerInnerWidth } from './sidepod.js';
 
 // ---- Self-consistent local CAD primitives (guaranteed dot(geoN, vertN) > 0 & outward normals) ------
 
@@ -746,23 +749,18 @@ function buildRearWheel() { return buildWheelMesh(true); }
 
 // ---- PART 2: Stationary Spun Carbon Wheelhouse Liners, 6-Piston Monoblock Calipers & Uprights ------
 
-// Thin closed-shell spun carbon wheelhouse liner (4 mm wall thickness) so BOTH the tyre-facing arch tunnel
-// and the suspension-bay-facing exterior skin have exact outward normals and zero z-fighting with bodywork!
+// Form the liner between the wheel's swept envelope and the inside of the painted fender.
 function emitWheelhouseLiner(mesh, opts) {
   const {
     sCenter, hCenter, rBaseFn, wIn, wOut, wTaperStart, taperDrop, innerRollDrop,
+    tyre, bump, droop, lock = 0,
     thetaStart, thetaEnd, nTheta = 34, nW = 9, thickness = 0.004,
-    bulkheadTheta0 = null, bulkheadWIn = 0.53,
+    bulkheadTheta0 = null, bulkheadWIn = 0.53, roof = null, returnDepth = 0, mouthWidth = null,
   } = opts;
   const vStart = mesh.vertexCount;
   const iStart = mesh.i.length;
 
   // Transverse stations from inboard suspension-bay lip (wIn) out to fender arch hem (wOut)
-  const ws = new Float64Array(nW);
-  for (let j = 0; j < nW; j++) {
-    const v = j / (nW - 1);
-    ws[j] = lerp(wIn, wOut, v);
-  }
   const ths = new Float64Array(nTheta);
   for (let i = 0; i < nTheta; i++) {
     ths[i] = lerp(thetaStart, thetaEnd, i / (nTheta - 1));
@@ -772,11 +770,31 @@ function emitWheelhouseLiner(mesh, opts) {
   // Tapers smoothly inward near the inboard suspension bay edge so it clears the sloping fender crown
   // (forebody_spec/rear_spec verified!) while wrapping cleanly around the tyre shoulder.
   const evalRadius = (theta, w) => {
-    const r0 = rBaseFn(theta);
+    const c = Math.cos(theta), sn = Math.sin(theta);
+    // Support of a steered slick in this radial direction, plus axle travel.
+    // The wheel opening sets the outer return; the liner sits behind that lip.
+    const axial = Math.min(Math.abs(c) * Math.sin(lock), tyre.sectionHalfW / Math.hypot(tyre.radius, tyre.sectionHalfW));
+    const swept = tyre.radius * Math.sqrt(1 - axial * axial) + tyre.sectionHalfW * axial +
+      Math.max(bump * sn, -droop * sn);
+    const r0 = Math.max(rBaseFn(theta), swept + .006);
     const tIn = sstep(wTaperStart, wIn, w);
     const rDrop = taperDrop * tIn * tIn;
     const roll = innerRollDrop * Math.pow(sstep(wIn + 0.022, wIn, w), 1.8);
-    return r0 - rDrop - roll;
+    const radius = r0 - rDrop - roll;
+    if (!roof || sn <= 0) return radius;
+    const behindLip = returnDepth * sstep(wIn + .031, wIn, w);
+    const inside = r => {
+      const s = sCenter + r * c;
+      const ceiling = Math.min(roof(s, w), roof(s, w - thickness));
+      return hCenter + r * sn + thickness + .0004 + behindLip <= ceiling;
+    };
+    if (inside(radius)) return radius;
+    let lo = 0, hi = radius;
+    for (let k = 0; k < 16; k++) {
+      const r = (lo + hi) / 2;
+      if (inside(r)) lo = r; else hi = r;
+    }
+    return lo;
   };
 
   const innerP = new Array(nTheta * nW);
@@ -787,8 +805,9 @@ function emitWheelhouseLiner(mesh, opts) {
 
   for (let i = 0; i < nTheta; i++) {
     const th = ths[i], c = Math.cos(th), sn = Math.sin(th);
+    const innerLip = mouthWidth ? mouthWidth(sCenter + rBaseFn(th) * c, wIn) : wIn;
     for (let j = 0; j < nW; j++) {
-      const w = ws[j];
+      const w = lerp(innerLip, wOut, j / (nW - 1));
       const r = evalRadius(th, w);
       innerP[i * nW + j] = [sCenter + r * c, w, hCenter + r * sn];
     }
@@ -828,7 +847,7 @@ function emitWheelhouseLiner(mesh, opts) {
     }
   }
 
-  // Close the 4 thin 4 mm carbon perimeter rims cleanly
+  // Join the two faces along all four perimeter edges.
   const closeRim = (list, flipDir) => {
     const L = list.length;
     const base = mesh.vertexCount;
@@ -850,34 +869,18 @@ function emitWheelhouseLiner(mesh, opts) {
   closeRim(Array.from({ length: nW }, (_, j) => j), true);                         // aft exit lip
   closeRim(Array.from({ length: nW }, (_, j) => (nTheta - 1) * nW + j), false);    // forward lower lip
 
-  // Forward inboard splash bulkhead (only ahead of suspension bay so top suspension bay stays 100% open!)
+  // Forward inboard splash panel, with a returned edge at each end.
   if (bulkheadTheta0 !== null) {
-    const nB = 10;
-    const bIn = new Array(nB), bOut = new Array(nB);
-    const bNorm = new Array(nB);
-    for (let i = 0; i < nB; i++) {
-      const th = lerp(bulkheadTheta0, thetaEnd, i / (nB - 1));
+    const splash = analyticSurface((th, u) => {
       const c = Math.cos(th), sn = Math.sin(th);
       const r = evalRadius(th, wIn) - 0.002;
-      bOut[i] = [sCenter + r * c, wIn, hCenter + r * sn];
-      bIn[i] = [sCenter + (r - 0.020) * c, bulkheadWIn, hCenter + (r - 0.020) * sn];
-      bNorm[i] = [-c, 0, -sn];
-    }
-    const emitSide = (sign) => {
-      const base = mesh.vertexCount;
-      for (let i = 0; i < nB; i++) {
-        const nrm = vScale(bNorm[i], sign);
-        const off = vScale(bNorm[i], sign * 0.002);
-        mesh.v(vAdd(bIn[i], off), nrm, ZONE.CARBON, 0.28, 0, 0, PKG.PART.BODY);
-        mesh.v(vAdd(bOut[i], off), nrm, ZONE.CARBON, 0.32, 1, 0, PKG.PART.BODY);
-      }
-      for (let i = 0; i < nB - 1; i++) {
-        const a = base + i * 2, b = a + 1, c = a + 3, d = a + 2;
-        if (sign > 0) mesh.quad(a, d, c, b); else mesh.quad(a, b, c, d);
-      }
-    };
-    emitSide(1);
-    emitSide(-1);
+      const inner = Math.min(r - 0.020, evalRadius(th, bulkheadWIn) - 0.002);
+      const w = lerp(bulkheadWIn, wIn, u);
+      const rad = Math.min(lerp(inner, r, u), evalRadius(th, w) - .003);
+      return [sCenter + rad * c, w, hCenter + rad * sn];
+    });
+    emitThickSurface(mesh, splash, linspace(bulkheadTheta0, thetaEnd, 18), linspace(0, 1, 9), thickness,
+      { zone: ZONE.CARBON, ao: .30, mirror: false });
   }
 
   mesh.mirrorRange(vStart, iStart);
@@ -1087,24 +1090,28 @@ function emitWheelUpright(mesh, opts) {
 function addWheelhouseAndBrakes(bodyMesh) {
   const prevPart = bodyMesh.curPart;
   bodyMesh.curPart = PKG.PART.BODY;
+  const { bumpF, bumpR, droop, steerLock } = makeCarParams();
 
   // 1. Front Spun Carbon Wheelhouse Liner (mirrors automatically across w = 0)
-  //    Clears PKG.archF (r=0.376) with +4 mm radial offset (zero z-fighting), tapers cleanly inboard
-  //    inside the sloping front fender crown, leaves the top suspension bay & aft wake exit open!
+  //    Follow the surveyed wheel opening and keep the inboard return
+  //    underneath the formed shoulder on the same shell as the arch.
   emitWheelhouseLiner(bodyMesh, {
     sCenter: PKG.archF.s,
     hCenter: PKG.archF.h,
-    rBaseFn: () => PKG.archF.r + 0.004,
-    wIn: 0.615,
+    tyre: PKG.tyreF, bump: bumpF, droop, lock: steerLock,
+    rBaseFn: theta => frontArchRadius(theta) + .004,
+    wIn: 0.6275,
     wOut: 0.970,
     wTaperStart: 0.74,
     taperDrop: 0.022,
     innerRollDrop: 0.020,
     thetaStart: 0.62,             // ~35.5 deg upper-aft -> leaves front wheel-exit wake tunnel open!
     thetaEnd: 3.58,               // ~205 deg forward-low -> seals front nose/splitter cavity
-    nTheta: 34,
-    nW: 9,
-    thickness: 0.004,
+    nTheta: 80,
+    nW: 28,
+    roof: forebodyDeckHeight,
+    mouthWidth: frontLinerInnerWidth,
+    thickness: 0.0012,
     bulkheadTheta0: 2.45,         // forward of suspension bay only (~140..205 deg)
     bulkheadWIn: 0.54,
   });
@@ -1115,6 +1122,7 @@ function addWheelhouseAndBrakes(bodyMesh) {
   emitWheelhouseLiner(bodyMesh, {
     sCenter: PKG.archR.s,
     hCenter: PKG.archR.h,
+    tyre: PKG.tyreR, bump: bumpR, droop,
     rBaseFn: (theta) => PKG.archR.r + 0.014 * Math.exp(-Math.pow((theta - 2.35) / 0.55, 2)) + 0.004,
     wIn: 0.615,
     wOut: 0.972,
@@ -1123,11 +1131,14 @@ function addWheelhouseAndBrakes(bodyMesh) {
     innerRollDrop: 0.018,
     thetaStart: 0.34,             // ~19.5 deg aft-mid -> leaves lower-aft tyre & diffuser exit open!
     thetaEnd: 3.76,               // ~215 deg forward-low -> seals sidepod trailing edge
-    nTheta: 36,
-    nW: 9,
-    thickness: 0.004,
+    nTheta: 72,
+    nW: 49,
+    roof: deckHeight,
+    mouthWidth: rearLinerInnerWidth,
+    returnDepth: .016,
+    thickness: 0.0018,
     bulkheadTheta0: 2.55,         // forward of rear suspension bay only (~146..215 deg)
-    bulkheadWIn: 0.53,
+    bulkheadWIn: 0.555,
   });
 
   // 3. Front 6-Piston Monoblock Brake Calipers (aft-low ~4-5 o'clock: -82 deg to -14 deg) & Uprights

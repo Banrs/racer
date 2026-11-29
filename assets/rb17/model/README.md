@@ -1,4 +1,6 @@
-# RB17 model source
+# RB17 r05 Blender archive
+
+This source and its adapter reproduce the earlier r05 study. Current exterior work continues in the native JavaScript car. [Current handoff](../../../HANDOFF.md)
 
 Units are metres. The origin is on the ground at the axle midpoint; X points to the tail, Y across the car, Z up.
 
@@ -33,12 +35,12 @@ python3 model/master_surface.py output/rb17-master-net.json output/rb17-master.3
 
 `build.py --stage surface` builds the body without the small fittings.
 
-## Installing in the game
+## Archived r05 game adapter
 
-`pack_alpenglow.py` produces `rb17-alpenglow.js`, a classic script that defines `globalThis.RB17Alpenglow`. Load it before the game's main script, then, just before the game's `getCarModel()` call at startup:
+`pack_alpenglow.py` produced `rb17-alpenglow.js` for an earlier game revision. That prototype loaded the script before startup and called the following before `getCarModel()`.
 
 ```js
 await globalThis.RB17Alpenglow.install(__m["world/carslot.js"]);
 ```
 
-and pass `car: globalThis.RB17Alpenglow.physics` in the race options in `Game.start()`. The adapter was written against an earlier game revision; rerun `check_alpenglow.mjs` against the current `Alpenglow.html` before integrating.
+The prototype passed `car: globalThis.RB17Alpenglow.physics` to `Game.start()`. The present game registers the procedural RB17 in its native catalogue. [Current registration](../../../src/world/carassets.js)

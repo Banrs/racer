@@ -1,78 +1,119 @@
 // Upper rear wing and its two rolled carbon returns, in the car's [s,w,h] frame.
 import { ZONE } from '../../carslot.js';
 import { PKG } from './package.js';
-import { deckHeight } from './sidepod.js';
-import { analyticSurface, clamp, emitSurface, emitWing, lerp, linspace, pchipPts, sstep5, vNorm } from './cad.js';
+import { deckHeight, tailStation } from './sidepod.js';
+import { analyticSurface, clamp, cubicPts, emitSurface, emitSweep, emitWing, lerp, linspace, sstep5, vNorm } from './cad.js';
 
 // Transverse pivot retained inside the overlap between the fixed nose and the moving element.
-const REAR_WING_PIVOT = [0, .734, 2.209];
+const REAR_WING_PIVOT = [0, .740, 2.240];
 
-// Half span, three plan edges in 005 (fore, slot, aft), lower and upper
-// projected edges in 009. The thin slotted section between them is inferred.
+// Half span, stations of the nose, slot and tail, then nose and tail height.
+// The centre crown in 009 flattens well before either support. Let the wing
+// sweep forward continuously from there into the raked plates seen in 004.
 const upper = [
   [0,     2.153, 2.244, 2.429, .724, .819],
-  [.085,  2.152, 2.242, 2.428, .720, .815],
-  [.140,  2.151, 2.241, 2.427, .709, .808],
-  [.240,  2.146, 2.236, 2.424, .688, .793],
-  [.380,  2.141, 2.232, 2.419, .686, .786],
-  [.560,  2.131, 2.222, 2.408, .686, .782],
-  [.700,  2.120, 2.212, 2.396, .684, .778],
-  [.773,  2.113, 2.204, 2.388, .682, .775],
-  [.830,  2.108, 2.198, 2.382, .679, .771],
-  [.870,  2.102, 2.190, 2.375, .677, .765],
-  [.911,  2.094, 2.182, 2.365, .674, .752],
-  [.942,  2.085, 2.174, 2.354, .667, .735],
+  [.110,  2.152, 2.243, 2.428, .715, .813],
+  [.265,  2.145, 2.236, 2.423, .689, .790],
+  [.430,  2.139, 2.230, 2.417, .687, .786],
+  [.660,  2.129, 2.220, 2.406, .685, .781],
+  [.773,  2.124, 2.216, 2.400, .683, .777],
+  [.865,  2.120, 2.212, 2.394, .679, .768],
+  [.915,  2.117, 2.209, 2.390, .673, .754],
+  [.944,  2.115, 2.207, 2.387, .664, .737],
 ];
-const bySpan = upper[0].slice(1).map((_, col) => pchipPts(upper.map(row => [row[0], row[col+1]])));
+const bySpan = upper[0].slice(1).map((_, col) => cubicPts(upper.map(row => [row[0], row[col + 1]]), 0));
 function topSection(w, aft) {
   const [nose, seam, tail, low, high] = bySpan.map(curve => curve.eval(w));
-  const split = lerp(low, high, .27);
-  return aft ? [seam + .003, w, split + .003, tail, w, high]
-    : [nose, w, low, seam - .004, w, split - .002];
+  // The aft foil's rounded nose sits beneath the lip of the forward foil.
+  // From 007 its underside is a band; there is no daylight stripe across it.
+  const split = lerp(low, high, .24);
+  return aft ? [seam - .002, w, split - .010, tail, w, high]
+    : [nose, w, low, seam, w, split + .004];
 }
 
-// Each terminal course is a real longitudinal chord. In 004 the forward
-// blade ends high in front of the broader, lower rear plate. The shoulder
-// depth and obscured parts of the lower courses are bounded by 005 and 009.
+// At each course: [s,w,h] of the nose and tail of one foil. Both rake
+// forward as they descend in 004. The aft rim stands OUTBOARD of the
+// forward blade in 009; the far end of the wing in 006 shows the open slot.
 const foreReturn = [
-  [2.085,.968,.652, 2.176,.965,.678], [2.089,.990,.624, 2.180,.984,.658],
-  [2.099,1.002,.582, 2.189,.994,.608], [2.103,1.007,.503, 2.189,.997,.520],
-  [2.096,1.005,.418, 2.174,.995,.428], [2.076,1.000,.338, 2.155,.987,.342],
-  [2.057,.993,.258, 2.133,.978,.259], [2.038,.982,.187, 2.114,.967,.195],
-  [2.041,.980,.173, 2.101,.965,.176],
+  [2.112,.970,.644, 2.198,.966,.665], [2.106,.990,.602, 2.189,.983,.625],
+  [2.092,1.000,.513, 2.174,.993,.522], [2.080,1.001,.459, 2.162,.995,.462],
+  [2.067,.991,.416, 2.150,.984,.416], [2.055,.966,.363, 2.142,.963,.363],
+  [2.039,.955,.257, 2.127,.955,.257], [2.027,.948,.178, 2.113,.951,.178],
 ];
 const aftReturn = [
-  [2.179,.969,.685, 2.353,.964,.712], [2.183,.984,.665, 2.352,.974,.679],
-  [2.189,.993,.636, 2.350,.983,.640], [2.194,1.004,.573, 2.347,.990,.558],
-  [2.192,1.011,.503, 2.341,.993,.490], [2.176,1.011,.426, 2.332,.987,.414],
-  [2.155,1.003,.348, 2.310,.978,.344], [2.132,.994,.269, 2.282,.970,.266],
-  [2.100,.984,.181, 2.254,.962,.178], [2.077,.974,.106, 2.231,.953,.110],
-  [2.071,.970,.088, 2.217,.950,.092], [2.073,.970,.083, 2.205,.950,.084],
+  [2.203,.970,.651, 2.383,.969,.714], [2.197,.991,.616, 2.374,.991,.675],
+  [2.187,1.001,.558, 2.360,1.005,.616], [2.177,1.006,.501, 2.339,1.016,.527],
+  [2.167,1.005,.452, 2.323,1.014,.462], [2.158,.996,.414, 2.309,1.002,.414],
+  [2.151,.979,.360, 2.291,.987,.355], [2.133,.970,.257, 2.263,.980,.257],
+  [2.119,.966,.178, 2.241,.974,.178],
 ];
 const shelf = [
-  [2.165,1.007,.418, 2.333,.987,.414],
+  [2.151,.998,.416, 2.309,1.002,.414],
   [2.134,.981,.389, 2.313,.966,.407], [2.146,.878,.365, 2.294,.871,.389],
   [2.168,.706,.334, 2.271,.677,.352],
 ];
 
-function loft(mesh, rows, { part = 0, thickness, camber, capStart = true, chord = 30 }) {
+// 004 sees a rounded crest ahead of the extreme aft station. 007 sees
+// the face turning down behind it. A knife edge raised to the 009 skyline
+// put the full height at the wrong end of the chord.
+const aftCamber = cubicPts([[0,0], [.25,.011], [.55,.024], [.70,.032], [.78,.025],
+  [.91,.003], [1,-.020]]);
+const aftBend = (section, x) => aftCamber.eval(x) * Math.max(0, section.up[2]) ** 2
+  * lerp(1, .24, sstep5(.10, .44, section.le[1]));
+
+function loft(mesh, rows, { part = 0, thickness, camber, capStart = true, capEnd = true, sectionBend }) {
   const d = [0];
   for (let i = 1; i < rows.length; i++) {
     d.push(d.at(-1) + Math.hypot(...rows[i].map((value, j) => value - rows[i-1][j])));
   }
-  const rails = rows[0].map((_, j) => pchipPts(rows.map((p, i) => [d[i], p[j]])));
-  const sample = t => rails.map(c => c.eval(clamp(t, 0, d.at(-1))));
+  const rails = rows[0].map((_, j) => cubicPts(rows.map((p, i) => [d[i], p[j]])));
   const stops = [0];
   for (let i = 1; i < rows.length; i++) stops.push(...linspace(d[i-1], d[i], Math.max(3, Math.ceil((d[i]-d[i-1])/.013))).slice(1));
   const sections = stops.map(t => {
-    const r = sample(t), a = sample(t-.0005), b = sample(t+.0005);
-    const centre = rows[0][1] === 0 ? sstep5(0, .075, r[1]) : 1;
-    const up = vNorm([0, centre * (a[2]+a[5]-b[2]-b[5]), b[1]+b[4]-a[1]-a[4]]);
+    const r = rails.map(c => c.eval(t));
+    const dh = rails[2].deriv(t) + rails[5].deriv(t);
+    const dw = rails[1].deriv(t) + rails[4].deriv(t);
+    const centre = rows[0][1] === 0 ? sstep5(0, .085, r[1]) : 1;
+    const up = vNorm([0, -centre * dh, dw]);
     const vertical = sstep5(.12,.90,Math.abs(up[1]));
     return { le:r.slice(0,3), te:r.slice(3), up, thickness:lerp(thickness,.009,vertical),
       camber:lerp(camber,.0015,vertical), teThick:.0023 };
   });
-  emitWing(mesh, sections, { zone:ZONE.CARBON, part, capStart, nChord:chord });
+  return emitWing(mesh, sections, { zone:ZONE.CARBON, part, capStart, capEnd, nChord:30, sectionBend });
+}
+
+// 006 and 007 see daylight all the way down the slot to a short carbon
+// sill. Below it both blades form ONE rounded foot. Continue the two actual
+// foil skins around its outside and close only the exposed end of the slot.
+function addFoot(mesh, frontFoil, backFoil) {
+  const fore = frontFoil.endRing, aft = backFoil.endRing;
+  const nose = (aft.length - 1) / 2;
+  const a = nose - 3, b = nose + 3;
+  const joined = (f, r) => [...r.slice(0, a + 1), ...f, ...r.slice(b)];
+  const rim = joined(fore, aft), previous = joined(frontFoil.previousRing, backFoil.previousRing);
+  const le = fore[nose], te = aft[0];
+  const leadingIndex = a + 1 + nose;
+  const sections = linspace(0, 1, 23).map(t => {
+    const ring = rim.map(([s, w, h], k) => {
+      const x = clamp((s - le[0]) / (te[0] - le[0]), 0, 1);
+      const face = k <= leadingIndex ? 1 : -1;
+      const footW = lerp(.941, .969, x) + face * (.0013 * x + .0055 * Math.sin(Math.PI * Math.sqrt(x)));
+      const round = t ** 6;
+      const [ps, pw, ph] = previous[k], step = .088 / (ph - h);
+      const ds = (s - ps) * step, dw = (w - pw) * step;
+      return [s + t * lerp(ds, -lerp(.020, .031, x), t) + (.003 * (1-x) - .011 * x) * round,
+        w + t * lerp(dw, footW - w, t), h - .088 * t + round * (.004 * (1-x) ** 8 + .009 * x ** 8)];
+    });
+    return { ring, le:ring[leadingIndex], te:ring[0] };
+  });
+  emitWing(mesh, sections, { zone:ZONE.CARBON, capStart:false });
+
+  const vs = mesh.vertexCount, ix = mesh.i.length;
+  const sill = [fore[0], ...aft.slice(a, b + 1), fore.at(-1)];
+  const verts = sill.map(p => mesh.v(p, [0, 0, 1], ZONE.CARBON));
+  // Fan from the fore trailing edge, one triangle for each exposed nose segment.
+  for (let i = 1; i < verts.length - 1; i++) mesh.tri(verts[0], verts[i+1], verts[i]);
+  mesh.mirrorRange(vs, ix);
 }
 
 function addSupport(mesh, outer) {
@@ -92,7 +133,7 @@ function addSupport(mesh, outer) {
     const w = lerp(footW, lerp(heel[1],headW,q), t) + width*side;
     const h0 = deckHeight(footS, footW + halfWidth*(1-.66*q)*side) - .0007;
     const h1 = top - .019*(1-sstep5(0,.40,q)) - .009*sstep5(.76,1,q);
-    return [lerp(footS, lerp(forward,trailing,q), t), w, lerp(h0,h1,t)];
+    return [lerp(tailStation(footS, w), lerp(forward,trailing,q), t), w, lerp(h0,h1,t)];
   });
   emitSurface(mesh,pylon,linspace(0,1,20),linspace(0,2*Math.PI,45),{zone:ZONE.CARBON});
   const cap = analyticSurface((u,v) => {
@@ -111,12 +152,17 @@ function addTailWing(mesh) {
   // lateral clearance keeps the rigid flap clear of its fixed return.
   aft.push(topSection(splitW-.0018,true));
   fixed.unshift(topSection(splitW+.0018,true));
-  loft(mesh, [...fore,...foreReturn], {thickness:.019,camber:-.0025,capStart:false});
-  loft(mesh, aft, {thickness:.016,camber:-.005,capStart:false,part:PKG.PART.REAR_FLAP});
-  loft(mesh, [...fixed,...aftReturn], {thickness:.016,camber:-.005});
+  const foreFoot = loft(mesh, [...fore,...foreReturn], {thickness:.018,camber:-.003,capStart:false,capEnd:false});
+  loft(mesh, aft, {thickness:.016,camber:-.012,capStart:false,part:PKG.PART.REAR_FLAP,sectionBend:aftBend});
+  const aftFoot = loft(mesh, [...fixed,...aftReturn], {thickness:.016,camber:-.012,capEnd:false,sectionBend:aftBend});
+  addFoot(mesh, foreFoot, aftFoot);
   loft(mesh, shelf, {thickness:.014,camber:.003});
   addSupport(mesh,false);
   addSupport(mesh,true);
+  // The small stay is visible across the daylight gap in 003, 006 and 009.
+  const pin = [[2.041,.971,.483], [2.061,.986,.483], [2.096,1.001,.483]];
+  emitSweep(mesh, pin, (_, a) => [.0035 * Math.cos(a), .0035 * Math.sin(a)],
+    { zone:ZONE.METAL, nSect:16 });
 }
 
 export { addTailWing, REAR_WING_PIVOT };

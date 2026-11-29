@@ -370,7 +370,7 @@ function enterHud() {
   }
   const race = app.game.race;
   // (online the server holds the car until the green, so there is no launch to prime)
-  if (race.lemans && race.phase === 'grid' && !app.ui.online) app.ui.message('Wait for lights out · WASD sprint · E door · C eye cam', 'info', 5);
+  if (race.lemans && race.phase === 'grid') app.ui.message('Wait for lights out · WASD sprint · E door · C eye cam', 'info', 5);
   else if (race.standingStart && race.phase === 'grid' && !app.ui.online) app.ui.message('Hold throttle for lights out', 'info', 4);
 }
 
@@ -689,6 +689,7 @@ async function boot() {
   app.handlers = handlers;
   app.online = createOnline({
     ui, game: () => app.game, startRace: handlers.onStart, toTitle: () => toTitle(),
+    onGo: () => { if (app.flow === 'intro') enterHud(); },
     switchCircuit: (id) => (app.world?.id === id && !switching ? Promise.resolve() : switchCircuit(id)),
   });
   ui.setLoading(0.02, 'Waking the GPU');

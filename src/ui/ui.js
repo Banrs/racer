@@ -676,7 +676,8 @@ function createUI(root, handlers) {
   };
   const optionText = (k) => (SETTINGS_SCHEMA[k].options.find((o) => o[0] === settings[k]) || [0, String(settings[k])])[1];
   const carOf = () => MENU_CARS.find((c) => c.id === settings.car);
-  const startKey = () => (carOf()?.class === 'f1' || settings.field === 'mixed' ? 'startF1' : 'startLM');
+  const lobbyHasF1 = () => !!(lobbyView.connected && lobbyView.lobby?.players?.some((p) => p.car && MENU_CARS.find((c) => c.id === p.car)?.class === 'f1'));
+  const startKey = () => (carOf()?.class === 'f1' || settings.field === 'mixed' || lobbyHasF1() ? 'startF1' : 'startLM');
   const classText = () => { const c = carOf(); return !c ? '' : c.class === 'f1' ? 'Formula 1' : c.id === PROTOTYPE.id ? 'Prototype' : 'Le Mans Hypercar'; };
   // a room setting: in a lobby only the host changes it, everyone else sees it
   const canSet = () => !lobbyView.connected || (lobbyView.isHost && lobbyView.lobby?.state === 'lobby');
@@ -790,7 +791,7 @@ function createUI(root, handlers) {
   ui.showLobby = (view) => {
     lobbyView = view;
     if (ui.screen !== 'title') return;
-    if (['online', 'conditions', 'grid'].includes(titleMenu.page)) titleMenu.show(titleMenu.page, Math.min(titleMenu.index, titleMenu.rows.length));
+    if (['online', 'conditions', 'grid', 'start'].includes(titleMenu.page)) titleMenu.show(titleMenu.page, Math.min(titleMenu.index, Math.max(0, titleMenu.rows.length - 1)));
   };
   const rivalsText = () => { const r = soloCars() - 1; return r === 0 ? 'Alone on track.' : r === 1 ? 'One rival.' : `${r} rivals.`; };
   const titlePages = Object.assign({

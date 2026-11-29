@@ -34,7 +34,7 @@ body { background: var(--night); color: var(--ink); font-family: var(--font-text
 (() => {
 'use strict';
 const __m = Object.create(null);
-const __BUILD = 'b85c27dbf1';
+const __BUILD = '0cd03575bb';
 /* ==== gpu/device.js ==== */
 __m["gpu/device.js"] = (() => {
 // WebGPU device bring-up and small helpers shared by every render module.
@@ -10250,6 +10250,10 @@ class Race {
     for (const c of this.cars) {
       const r = c.runner, b = c.board;
       if (!r || !b || r.state === 'away') continue;
+      if (c.remote && (c.speed > 0.5 || Math.hypot(c.pos[0] - (c._gridX ?? c.pos[0]), c.pos[2] - (c._gridZ ?? c.pos[2])) > 0.6)) {
+        r.state = 'away'; r.doorOpen = 0; r.speed = 0; r.accel = 0; r.turnRate = 0;
+        continue;
+      }
       const strideLen = 2.25;
       // Keep door anchor fresh if car was nudged
       r.doorX = c.pos[0] + c.right[0] * -1.32 - c.fwd[0] * -0.02;
@@ -10498,7 +10502,7 @@ class Race {
   _gridStep(h) {
     const pl = this.player, input = this._input;
     for (const c of this.cars) { c.startPhase = true; c.savePrev(); }
-    if (pl && this.lemans && pl.runner) {
+    if (pl && this.control && this.lemans && pl.runner) {
       // Le Mans start: pressing W (throttle) off the start circle before lights out is a Jump-Start DSQ!
       const r = pl.runner;
       if (!r.dsq && input && (+input.throttle || 0) > 0.08) {
@@ -24900,7 +24904,7 @@ class Game {
     const ev = this.events; ev.length = 0;
     const pl = race.player;
     // (a hotlap's flying run-up waits, at speed, until the driver has the controls)
-    if (!this.paused && dt > 0 && (!race.standingStart || this.demo || this.inputEnabled !== false) && !(this.opts.hotlap && this.inputEnabled === false)) {
+    if (!this.paused && dt > 0 && (!race.standingStart || this.demo || !race.control || this.inputEnabled !== false) && !(this.opts.hotlap && this.inputEnabled === false)) {
       const inp = extInp !== undefined ? extInp : (pl && this.input && this.inputEnabled !== false ? this.input.poll(dt, pl.speed) : null);
       this.camera.lookBack = !!(inp && inp.lookBack);          // held: the rear-facing onboard
       const onFoot = !!(pl && race.lemans && !this.demo && pl.runner && pl.runner.state !== 'away');
@@ -25971,8 +25975,10 @@ class NetClient {
     car.savePrev();
     car.ai.mode = 'race';
     race.phase = 'racing'; race.time = msg.t;
-    race.takeOver(car);
-    for (let left = Math.min(this.raceTimeNow() - msg.t, 0.5); left > 1e-4; left -= 0.1) race.step(Math.min(left, 0.1), null);
+    if (!(race.lemans && car.runner && car.runner.state !== 'away')) {
+      race.takeOver(car);
+      for (let left = Math.min(this.raceTimeNow() - msg.t, 0.5); left > 1e-4; left -= 0.1) race.step(Math.min(left, 0.1), null);
+    }
     race.giveControl(car);
     this.handlers.handover?.(msg.to);
   }
@@ -25995,10 +26001,11 @@ class NetClient {
     // race state: the host's, run on to the present
     const since = Math.max(0, this.clock.serverNow() - s.clock) / 1000;
     race.time = this.raceTimeNow();
-    race.startLights = s.startLights;
-    race.timeToGreen = Math.max(0, s.timeToGreen - since);
     const pl = race.player;
-    race.phase = pl && pl.finished ? 'finished' : s.phase;
+    const handedRacing = !!(pl && !pl.remote && (s.phase === 'formation' || s.phase === 'grid'));
+    race.phase = pl && pl.finished ? 'finished' : handedRacing ? 'racing' : s.phase;
+    race.startLights = race.phase === 'grid' ? s.startLights : 0;
+    race.timeToGreen = race.phase === 'formation' || race.phase === 'grid' ? Math.max(0, s.timeToGreen - since) : 0;
     // the other cars where they are now (the step meets them there, for contact too)
     const at = this.clock.serverNow();
     this._place(at, dt);
@@ -27372,7 +27379,8 @@ function createUI(root, handlers) {
   };
   const optionText = (k) => (SETTINGS_SCHEMA[k].options.find((o) => o[0] === settings[k]) || [0, String(settings[k])])[1];
   const carOf = () => MENU_CARS.find((c) => c.id === settings.car);
-  const startKey = () => (carOf()?.class === 'f1' || settings.field === 'mixed' ? 'startF1' : 'startLM');
+  const lobbyHasF1 = () => !!(lobbyView.connected && lobbyView.lobby?.players?.some((p) => p.car && MENU_CARS.find((c) => c.id === p.car)?.class === 'f1'));
+  const startKey = () => (carOf()?.class === 'f1' || settings.field === 'mixed' || lobbyHasF1() ? 'startF1' : 'startLM');
   const classText = () => { const c = carOf(); return !c ? '' : c.class === 'f1' ? 'Formula 1' : c.id === PROTOTYPE.id ? 'Prototype' : 'Le Mans Hypercar'; };
   // a room setting: in a lobby only the host changes it, everyone else sees it
   const canSet = () => !lobbyView.connected || (lobbyView.isHost && lobbyView.lobby?.state === 'lobby');
@@ -27486,7 +27494,7 @@ function createUI(root, handlers) {
   ui.showLobby = (view) => {
     lobbyView = view;
     if (ui.screen !== 'title') return;
-    if (['online', 'conditions', 'grid'].includes(titleMenu.page)) titleMenu.show(titleMenu.page, Math.min(titleMenu.index, titleMenu.rows.length));
+    if (['online', 'conditions', 'grid', 'start'].includes(titleMenu.page)) titleMenu.show(titleMenu.page, Math.min(titleMenu.index, Math.max(0, titleMenu.rows.length - 1)));
   };
   const rivalsText = () => { const r = soloCars() - 1; return r === 0 ? 'Alone on track.' : r === 1 ? 'One rival.' : `${r} rivals.`; };
   const titlePages = Object.assign({
@@ -28348,7 +28356,7 @@ function createOnline(hooks) {
           if (!racing) show();
         },
         race: (config) => { race(config).catch((e) => say('The race could not start: ' + e.message)); },
-        go: () => ui.message('All drivers ready', 'info', 3),
+        go: () => { ui.message('All drivers ready', 'info', 3); hooks.onGo?.(); },
         handover: (to) => { if (to === 'host') ui.message(hooks.game().race.player?.finished ? 'The car cools down' : 'The car is in the server’s hands', 'info', 3); },
         end: () => { racing = false; if (ui.screen !== 'results') online.backToLobby(); },
         error: (text) => {
@@ -28364,10 +28372,10 @@ function createOnline(hooks) {
     },
 
     leave() {
-      if (!net) return;
       const n = net;
       net = null; lobby = null; racing = false; status = '';
-      n.close();
+      if (n) n.close();
+      show();
     },
 
     // after the results (or when the server ends the race): the lobby again, still connected
@@ -30302,7 +30310,7 @@ function enterHud() {
   }
   const race = app.game.race;
   // (online the server holds the car until the green, so there is no launch to prime)
-  if (race.lemans && race.phase === 'grid' && !app.ui.online) app.ui.message('Wait for lights out · WASD sprint · E door · C eye cam', 'info', 5);
+  if (race.lemans && race.phase === 'grid') app.ui.message('Wait for lights out · WASD sprint · E door · C eye cam', 'info', 5);
   else if (race.standingStart && race.phase === 'grid' && !app.ui.online) app.ui.message('Hold throttle for lights out', 'info', 4);
 }
 
@@ -30621,6 +30629,7 @@ async function boot() {
   app.handlers = handlers;
   app.online = createOnline({
     ui, game: () => app.game, startRace: handlers.onStart, toTitle: () => toTitle(),
+    onGo: () => { if (app.flow === 'intro') enterHud(); },
     switchCircuit: (id) => (app.world?.id === id && !switching ? Promise.resolve() : switchCircuit(id)),
   });
   ui.setLoading(0.02, 'Waking the GPU');
@@ -30869,11 +30878,11 @@ return {};
 <script type=text/plain id=alpenglow-server>
 'use strict';
 // Alpenglow race server (server/standalone.mjs), run by the command on the Multiplayer › Host a race page.
-const __BUILD = 'b85c27dbf1';
+const __BUILD = '0cd03575bb';
 const __m = Object.create(null);
 {
   const html = require('node:fs').readFileSync(gameFile, 'utf8');
-  for (const [a, b] of [[18347,27252],[27296,41216],[41266,50842],[50896,56327],[56370,75358],[75405,160763],[160811,1003442],[1003490,1823580],[1823620,1827992],[1828047,2087192],[2087240,2091625],[2091667,2092802],[2092842,2107499],[2107533,2109463],[2109496,2133772],[2390354,2413850],[2413880,2420716],[2420746,2444815],[2444848,2504138],[2504168,2520946],[2520974,2570077],[2570107,2639426],[13476162,13481916],[13481950,13487151]]) new Function('__m', '"use strict";\n' + html.slice(a, b))(__m);
+  for (const [a, b] of [[18347,27252],[27296,41216],[41266,50842],[50896,56327],[56370,75358],[75405,160763],[160811,1003442],[1003490,1823580],[1823620,1827992],[1828047,2087192],[2087240,2091625],[2091667,2092802],[2092842,2107499],[2107533,2109463],[2109496,2133772],[2390354,2413850],[2413880,2420716],[2420746,2444815],[2444848,2504138],[2504168,2520946],[2520974,2570077],[2570107,2639683],[13476436,13482190],[13482224,13487425]]) new Function('__m', '"use strict";\n' + html.slice(a, b))(__m);
 }
 /* ==== server/room.mjs ==== */
 __m["../server/room.mjs"] = (() => {
@@ -30913,7 +30922,7 @@ const SETTINGS = {
   setup: ['circuit', ['circuit', 'standard', 'qualifying']],
   contact: ['ghost', ['ghost', 'full']],
   startF1: ['standing', ['standing', 'formation', 'rolling']],     // the start of a field with a Formula 1 car in it
-  startLM: ['rolling', ['rolling', 'standing', 'formation']],      // the start of a field of Le Mans cars
+  startLM: ['rolling', ['rolling', 'lemans', 'standing', 'formation']],      // the start of a field of Le Mans cars
   difficulty: [0.62, [0, 1]],
   grid: [16, [1, CARS]],
   gridSize: [CARS, [0, CARS]],    // the field: the drivers, and AI rivals up to this many cars (0: the drivers only)
@@ -30972,7 +30981,7 @@ class Room {
     if (p.greeted) this.log(`${p.name} left`);
     const car = this._carOf(p);
     if (car?.remote) this.race.takeOver(car);
-    if (!this.players.length) this._end();
+    if (!this.players.length || (this.state !== 'lobby' && !this.players.some((q) => q.slot >= 0))) this._end();
     else if (this.state === 'loading') this._maybeBegin();
     this._lobby();
   }
@@ -31129,20 +31138,24 @@ class Room {
     const race = this.race, now = performance.now();
     race.step((now - this.last) / 1000, null);
     this.last = now;
+    let urgent = false;
     for (const e of race.events) {
       this.pending.push(e);
       if (e.type === 'green') {
+        urgent = true;
         for (const car of race.humans) {
           const p = this._ownerOf(car.index);
           if (p?.loaded && !p.away) this._handTo(p); else race.takeOver(car);
         }
+      } else if (e.type === 'phase') {
+        urgent = true;
       } else if (e.type === 'finish' && race.cars[e.car].isPlayer) {
         const p = this._ownerOf(e.car);
         if (p) this._send(p, { type: 'handover', slot: e.car, to: 'host' });
       }
     }
     race.clearEvents();
-    if (now >= this.nextSnap) { this.nextSnap = now + SNAPSHOT_MS; this._snapshot(now); }
+    if (urgent || now >= this.nextSnap) { this.nextSnap = now + SNAPSHOT_MS; this._snapshot(now); }
     if (now >= this.nextTiming) { this.nextTiming = now + TIMING_MS; this._broadcast(timingOf(race)); }
     // over: every car classified, or the humans home a while, or nobody left racing
     if (race.phase === 'finished' && !this.finishedAt) this.finishedAt = now;

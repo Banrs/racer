@@ -34,7 +34,7 @@ const SETTINGS = {
   setup: ['circuit', ['circuit', 'standard', 'qualifying']],
   contact: ['ghost', ['ghost', 'full']],
   startF1: ['standing', ['standing', 'formation', 'rolling']],     // the start of a field with a Formula 1 car in it
-  startLM: ['rolling', ['rolling', 'standing', 'formation']],      // the start of a field of Le Mans cars
+  startLM: ['rolling', ['rolling', 'lemans', 'standing', 'formation']],      // the start of a field of Le Mans cars
   difficulty: [0.62, [0, 1]],
   grid: [16, [1, CARS]],
   gridSize: [CARS, [0, CARS]],    // the field: the drivers, and AI rivals up to this many cars (0: the drivers only)
@@ -93,7 +93,7 @@ class Room {
     if (p.greeted) this.log(`${p.name} left`);
     const car = this._carOf(p);
     if (car?.remote) this.race.takeOver(car);
-    if (!this.players.length) this._end();
+    if (!this.players.length || (this.state !== 'lobby' && !this.players.some((q) => q.slot >= 0))) this._end();
     else if (this.state === 'loading') this._maybeBegin();
     this._lobby();
   }
@@ -250,20 +250,24 @@ class Room {
     const race = this.race, now = performance.now();
     race.step((now - this.last) / 1000, null);
     this.last = now;
+    let urgent = false;
     for (const e of race.events) {
       this.pending.push(e);
       if (e.type === 'green') {
+        urgent = true;
         for (const car of race.humans) {
           const p = this._ownerOf(car.index);
           if (p?.loaded && !p.away) this._handTo(p); else race.takeOver(car);
         }
+      } else if (e.type === 'phase') {
+        urgent = true;
       } else if (e.type === 'finish' && race.cars[e.car].isPlayer) {
         const p = this._ownerOf(e.car);
         if (p) this._send(p, { type: 'handover', slot: e.car, to: 'host' });
       }
     }
     race.clearEvents();
-    if (now >= this.nextSnap) { this.nextSnap = now + SNAPSHOT_MS; this._snapshot(now); }
+    if (urgent || now >= this.nextSnap) { this.nextSnap = now + SNAPSHOT_MS; this._snapshot(now); }
     if (now >= this.nextTiming) { this.nextTiming = now + TIMING_MS; this._broadcast(timingOf(race)); }
     // over: every car classified, or the humans home a while, or nobody left racing
     if (race.phase === 'finished' && !this.finishedAt) this.finishedAt = now;

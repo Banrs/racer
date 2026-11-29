@@ -325,7 +325,7 @@ def main():
     cli = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     cli.add_argument("--no-write", action="store_true", help="leave fitdata.js alone")
     cli.add_argument("--lam", type=float, default=6e-4)
-    cli.add_argument("--lam3", type=float, default=5e-3, help="weight of the third differences on the fender's rails")
+    cli.add_argument("--lam3", type=float, default=1.2e-2, help="weight of the third differences on the fender's rails")
     cli.add_argument("--no-photo", action="store_true")
     cli.add_argument("--rounds", type=int, default=3)
     cli.add_argument("--rays", default="fore_side_gen", help="comma-separated outline files of out/sil to use")

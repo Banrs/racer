@@ -14,6 +14,19 @@
 7. **QA.** Never sign off on one view or on a number. Square-on photographs (001 front, 004 side, 005 plan) are measured; the oblique ones are also read by eye, side by side with a render through the same camera.
 8. **Diffuser (user).** Do not copy R57's. Match photos `009_0.jpg` and `006_0.jpg`: twin cathedral tunnels, three nested arched shells per side, open floor void with a thin keel.
 
+## 1a. The user's corrections so far: read before touching anything, do not repeat these
+
+The user marks up the sheets in `tools\rb17\out\cp1\` (open `index.html`; photograph left, model right, same camera). Regenerate them after every change that shows (commands in section 5) and ask for the next round of marks rather than guessing.
+
+1. **Compare with the photographs, never with R57.** R57 has "its own major issues" (section 2).
+2. **Shape and clean surfaces first.** "No use keeping within 10 px if it looks like an ugly, wavy mess with wrong contours." Waviness has to go over the whole body, not in one spot.
+3. **Tolerance in millimetres, worst case.** 5 to 10 mm worst case is fine; creeping drifts and whole-area offsets are the real errors.
+4. **Oblique photographs are for the eye**, several views together; outline numbers only from the square-on ones.
+5. **Headlamp.** The six projector blocks are *square to the ground* (upright boxes looking straight out), not square to the skin. They are a little smaller than the pod's width suggests, and the tub is deep. The light strip tapers *only at the blocks' end*, where it grows out of the pod; it does not overlap the pod, and it does not taper at its far tip (look at photos 002 and 010).
+6. **Fender slot.** There is *no black section* under the cap's edge. The lower surface simply runs on beneath the cap and the cap casts a shadow on it. The slightly darker thing seen in the slot in photo 004 is a carbon-fibre strut (not modelled yet).
+7. **Wiper.** It lies on the convex screen and follows it (the first version curved the wrong way); its housing is the carbon tongue with a half-round nose ahead of the glass.
+8. Best modelling method even when harder; no short-term shortcuts.
+
 ## 2. What was found out about R57 and the cameras
 
 R57 (`assets\rb17\solo\model\rb17-r57.glb`) has the photographs' outlines on the fenders, but its surfaces are lumpy and **between the suspension bays its nose is 20 to 40 mm too low**: it has none of the raised centre panel. Measured, with two or three photographs agreeing to 1 to 3 mm:
@@ -46,11 +59,15 @@ Two traps met on the way:
 
 ## 4. State
 
-`node tools/rb17/audit.mjs --strict`: 342,614 triangles, 0 defects.
+`node tools/rb17/audit.mjs --strict`: 340,966 triangles, 0 defects.
 
-Side photograph 004, upper outline of nose and fender, photograph minus model by 100 mm bins from `s -2.5` to `-1.5`: -4.9, -1.4, -3.1, -4.6, -0.2, +0.9, -1.7, -3.5, -0.5, -1.1 mm (before this work: +8, +21, +21, +7, +3, +5, +2, 0, -6, -8). The bin at the very tip is noisy.
+Side photograph 004, upper outline of nose and fender, photograph minus model by 200 mm bins from `s -2.6` to `-1.4`: -6.0, -2.3, -2.8, -1.1, -2.6, -0.7 mm (before this work it ran from +21 at the nose to -8 at the crest). The first bin holds the noisy tip.
+
+Smoothing as committed: deck `fit_deck.py --lam3 1.2e-2` (fender 4.6 mm rms off R57's lumpy surface, measured lines within 10 mm worst), skirt `fit_skirt.py` flank 7, brow 3, corner 1.5 (flank 2.9 mm rms, 19 mm worst off R57's stations). **This last, heavier smoothing was not looked at in zebra or clay renders**; do that first (`render.py --views fore --panels studio,clay,zebra`).
 
 Looked at in renders next to the photographs and judged better than before: overall nose volume, bay opening in 002 and 010, headlamp in 001, 002 and 010, canopy front and wiper housing in 002, shut-line in 002.
+
+Known defect: a small black triangle on the fender just behind the lamp, at the forward start of the cap's lip (about `s -1.96, w 0.885`), visible in the lamp sheets.
 
 **Not right yet, in order of how much it shows:**
 1. **Fender slot from the side** still does not read like photo 004 (a thin bright edge over a crisp dark slot from `s -1.75` all the way aft). Heights along the aft run of the lip were not measured: the automatic reading fails where the canopy is the backdrop.

@@ -1,16 +1,7 @@
-# Racer model state
+# RB17 modelling handoff
 
-The standalone final-design Red Bull RB17 is on the `model/rb17-solo-r57` branch. The game entry point is `Alpenglow.html`. The standalone asset and build source are in [assets/rb17/solo](assets/rb17/solo).
+Continue the **native JavaScript Red Bull RB17** in this worktree. The game builds it with `buildRB17Car()` and lists it as **Red Bull RB17** in the car selector. Its target is the silver final-design car in the studio photographs. [Generator](src/world/cars/rb17.js) · [Section handoff](src/world/cars/rb17/HANDOFF.md) · [Packaged game](Alpenglow.html)
 
-| R57 asset fact | Value |
-| --- | --- |
-| Installed triangles | 675,206 |
-| Triangles in mesh definitions | 628,470 |
-| Installed mesh instances | 203 |
-| Maximum Catmull–Clark level | 2 |
-| Model wheelbase | 3.185 m nominal. The independent photos also admit 3.150 m |
-| Original publisher images indexed | 60 |
+This pass ends with game build `85484da70a`. The rear is open above the tow fixture. Both rear tyres reach the painted inner haunch at about 13 mm of compression. The local review pairs the original photographs with the emitted geometry. Start a fresh session in this worktree with the section handoff and these comparisons. [Rear opening](tools/rb17/out/front-revision/finish-lit/rear_fixture.jpg) · [Whole-car review](tools/rb17/out/front-revision/index.html) · [Photo catalogue](tools/rb17/reference-2026.json)
 
-[Standalone GLB](assets/rb17/solo/model/rb17-r57.glb) · [Editable assembly](assets/rb17/solo/model/rb17-r57.blend) · [Source and dimensions](assets/rb17/solo/README.md) · [Per-part counts](assets/rb17/solo/model/model-info.json) · [Original photographs](assets/rb17/solo/REFERENCES.md)
-
-The earlier r05 study is in [assets/rb17/model](assets/rb17/model). The WebGPU game uses `buildStandInCar()` for its placeholder and exposes `setCarModel()` for a replacement.
+The checkout name `rb17-solo-r57` records its history. R57 is the earlier standalone Blender reconstruction with a nominal 3.185 m wheelbase. Its sections helped start this car. The current JavaScript package uses a 3.150 m wheelbase. The r05 and Ferrari models are separate assets. [Historical R57 study](assets/rb17/solo/README.md)

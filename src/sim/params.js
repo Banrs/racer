@@ -133,7 +133,7 @@ function makeCarParams(...settings) {
     inertia: [1227, 1344, 352],         // kg m² about X (pitch), Y (yaw), Z (roll), estimated at solo running mass
     length: 4.9, width: 2.0, height: 1.15,
     halfExtents: [1.0, 0.575, 2.45],    // collision box half sizes (x, y, z), centred on the model origin + [0, 0.575, 0]
-    wheelbase: 3.10,
+    wheelbase: 3.185,                   // RB17 R57 model: 3,185 mm nominal (assets/rb17/solo/README.md)
     frontWeight: 0.43,                  // static front axle load fraction (mid-engined, rear-drive)
     trackF: 1.66, trackR: 1.62,
     wheelRadius: 0.355,
@@ -269,9 +269,10 @@ function makeCarParams(...settings) {
   p.a = p.wheelbase * (1 - p.frontWeight);          // CG to front axle
   p.b = p.wheelbase * p.frontWeight;                // CG to rear axle
   p.cgLocal = [0, p.cgHeight, p.a - p.wheelbase / 2];   // CG in the model frame
+  p.wheelRadiusR ??= p.wheelRadius;
   p.wheelLocal = [                                  // wheel centres in the model frame: FL, FR, RL, RR
     [-p.trackF / 2, p.wheelRadius, -p.wheelbase / 2], [p.trackF / 2, p.wheelRadius, -p.wheelbase / 2],
-    [-p.trackR / 2, p.wheelRadius, p.wheelbase / 2], [p.trackR / 2, p.wheelRadius, p.wheelbase / 2],
+    [-p.trackR / 2, p.wheelRadiusR, p.wheelbase / 2], [p.trackR / 2, p.wheelRadiusR, p.wheelbase / 2],
   ];
   p.staticLoadF = p.mass * G * p.frontWeight / 2;
   p.staticLoadR = p.mass * G * (1 - p.frontWeight) / 2;
@@ -312,16 +313,17 @@ function brakePedalDemand(pedal) {
 // Best full-throttle drive force at the rear wheels for a road speed (N), over all gears, plus the electric motor at
 // motorPower (W). Used by speed profiles.
 function driveForceAt(p, v, motorPower) {
+  const radius = p.wheelRadiusR ?? p.wheelRadius;
   let best = 0;
   for (let g = 0; g < p.ratios.length; g++) {
-    let rpm = (v / p.wheelRadius) * p.ratios[g] * RAD_TO_RPM;
+    let rpm = (v / radius) * p.ratios[g] * RAD_TO_RPM;
     if (rpm > p.redline || rpm >= p.limiterRpm) continue;
     if (rpm < p.launchRpm && g === 0) rpm = p.launchRpm;      // slipping clutch off the line
     const T = engineTorque(p, rpm);
-    const f = T * p.ratios[g] * p.efficiency / p.wheelRadius;
+    const f = T * p.ratios[g] * p.efficiency / radius;
     if (f > best) best = f;
   }
-  return best + (motorPower ? motorAxleTorque(p, v / p.wheelRadius, motorPower) * p.efficiency / p.wheelRadius : 0);
+  return best + (motorPower ? motorAxleTorque(p, v / radius, motorPower) * p.efficiency / radius : 0);
 }
 
 // Effective diffuser increment to lift area in m². Below bleed onset it augments the floor.
@@ -349,8 +351,9 @@ function aeroDrag(p, v) { return 0.5 * AIR_DENSITY * v * v * aeroCdA(p, aeroHold
 
 // Lowest gear (1-based) that keeps the engine below p.gearHoldRpm at a road speed.
 function gearForSpeed(p, v) {
+  const radius = p.wheelRadiusR ?? p.wheelRadius;
   for (let g = 0; g < p.ratios.length; g++) {
-    const rpm = (v / p.wheelRadius) * p.ratios[g] * RAD_TO_RPM;
+    const rpm = (v / radius) * p.ratios[g] * RAD_TO_RPM;
     if (rpm < p.gearHoldRpm) return g + 1;
   }
   return p.ratios.length;

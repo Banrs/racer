@@ -412,7 +412,7 @@ class Game {
       for (let k = 0; k < 4; k++) {
         const w = c.wheels[k];
         if (!w.contact) continue;
-        if (this.renderer.tracks) this.renderer.tracks.wheel(i * 4 + k, w, c.p.wheelRadius, wet);      // ruts, pressed grass, rubber, parted water
+        if (this.renderer.tracks) this.renderer.tracks.wheel(i * 4 + k, w, w.radius, wet);      // ruts, pressed grass, rubber, parted water
         let rate = 0, kk = 0;
         const sf = w.surface, loose = sf === 2 || sf === 3;
         if (loose) {

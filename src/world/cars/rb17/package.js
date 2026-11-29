@@ -49,7 +49,7 @@ const PKG = {
   brakeR: { outerR: 0.174, innerR: 0.106, thick: 0.032, wOffset: 0.044 },
 
   // Overall envelope (metres)
-  sNoseTip: -2.567,
+  sNoseTip: -2.5486,
   sFrontWingLE: -2.595,
   sTailEnd: 2.438,
   length: 5.033,
@@ -234,29 +234,44 @@ function rearArchPoint(theta) {
   return [PKG.archR.s + r * c, PKG.archR.h + r * sn];
 }
 
-// Front wheel opening circular arc
+// Polar survey of the painted front arch in side view 004. The rear flank
+// opens away from the tyre before it turns under the fender at the sill.
+const frontOpeningRadius = cubicPts([[-4, .4068], [0, .4030], [8, .4005],
+  [17, .3975], [29, .3945], [43, .3900], [54, .3864], [66, .3820],
+  [78, .3790], [93, .3779], [112, .3784], [127, .3775], [143, .3760],
+  [158, .3759], [170, .3747], [180, .3757]]);
+function frontArchRadius(theta) {
+  return frontOpeningRadius.eval(clamp(theta * 180 / Math.PI, -4, 180));
+}
 function frontArchPoint(theta) {
-  return [PKG.archF.s + PKG.archF.r * Math.cos(theta), PKG.archF.h + PKG.archF.r * Math.sin(theta)];
+  const r = frontArchRadius(theta);
+  return [PKG.archF.s + r * Math.cos(theta), PKG.archF.h + r * Math.sin(theta)];
 }
 
 // 6. Suspension pickup hardpoints (right side, Car Frame [s, w, h], scaled to 3.150 m)
 const SUSP_PTS = {
   front: {
-    upperForeIn: [-1.71, 0.19, 0.49],
-    upperAftIn:  [-1.27, 0.21, 0.50],
-    upperOut:    [-1.56, PKG.halfTrackF - 0.090, 0.51],
+    // Visible axes of the upper wishbone and track rod from 005 and 001.
+    // The mount centres under the skin are continuations of those axes.
+    upperForeIn: [-1.819, 0.19, 0.577],
+    upperAftIn:  [-1.273, 0.21, 0.575],
+    upperOut:    [-1.505, PKG.halfTrackF - 0.090, 0.535],
     lowerForeIn: [-1.88, 0.19, 0.25],
     lowerAftIn:  [-1.26, 0.21, 0.25],
     lowerOut:    [-1.58, PKG.halfTrackF - 0.070, 0.23],
-    pushIn:      [-1.54, 0.22, 0.54],
-    pushOut:     [-1.58, PKG.halfTrackF - 0.100, 0.26],
-    trackRodIn:  [-1.67, 0.21, 0.27],
-    trackRodOut: [-1.67, PKG.halfTrackF - 0.090, 0.26],
+    // Centre of the diagonal strut between the upper wishbone and track
+    // rod in 001 and 002. Both ends disappear behind the deck or wheel liner.
+    pushIn:      [-1.550, 0.218, 0.6006],
+    pushOut:     [-1.812, PKG.halfTrackF - 0.100, 0.6105 - 0.55 * (PKG.halfTrackF - 0.300)],
+    trackRodIn:  [-1.774, 0.21, 0.520],
+    trackRodOut: [-1.683, PKG.halfTrackF - 0.090, 0.497],
   },
   rear: {
-    upperForeIn: [1.24, 0.18, 0.54],
-    upperAftIn:  [1.71, 0.19, 0.55],
-    upperOut:    [1.56, PKG.halfTrackR - 0.078, 0.54],
+    upperForeIn: [1.144, 0.18, 0.552],
+    upperAftIn:  [1.594, 0.18, 0.554],
+    // The two formed branches merge inside the visible bay and continue
+    // underneath the wheel-side return to the upper upright bearing.
+    upperOut:    [1.557, 0.724, 0.521],
     lowerForeIn: [1.18, 0.20, 0.29],
     lowerAftIn:  [1.81, 0.20, 0.30],
     lowerOut:    [1.58, PKG.halfTrackR - 0.058, 0.24],
@@ -267,4 +282,4 @@ const SUSP_PTS = {
   },
 };
 
-export { SCALE_FROM_R57, PKG, GH_S0, upperDeckH, greenhouseEdge, greenhouseSpineH, FOREBODY_AFT_S, forebodyAftSection, rearCrest, rearArchPoint, frontArchPoint, SUSP_PTS };
+export { SCALE_FROM_R57, PKG, GH_S0, upperDeckH, greenhouseEdge, greenhouseSpineH, FOREBODY_AFT_S, forebodyAftSection, rearCrest, rearArchPoint, frontArchRadius, frontArchPoint, SUSP_PTS };

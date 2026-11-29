@@ -10,9 +10,11 @@
 // runs on beneath it out to the skirt, which leaves the pressure-relief gap of photos 005, 010 and 011.
 // Also here: suspension bay, flush headlamp, inboard louvres, nose keel, front wing, bay structure.
 // Authoring Car Frame: [s, w, h] in metres (s = aft from axle midpoint, w = right, h = up).
-import { TAU, clamp, lerp, sstep, sstep5, vAdd, vSub, vScale, vDot, vCross, vLen, vNorm, vLerp, linspace, pchipPts, CubicSpline1D, NurbsSurface, RailLoft, analyticSurface, sdfCapsule, sdfPolygon, sdfRoundedBox, emitSurface, emitTrimFlange, emitWing, emitThickSurface } from './cad.js';
-import { PKG, GH_S0, upperDeckH, greenhouseEdge, FOREBODY_AFT_S } from './package.js';
+import { TAU, clamp, lerp, sstep, sstep5, vAdd, vSub, vScale, vDot, vCross, vLen, vNorm, vLerp, linspace, pchipPts, cubicPts, CubicSpline1D, NurbsSurface, RailLoft, analyticSurface, sdfPolygon, emitSurface, emitTrimFlange, emitWing, emitThickSurface } from './cad.js';
+import { PKG, GH_S0, upperDeckH, greenhouseEdge, FOREBODY_AFT_S, frontArchPoint } from './package.js';
 import { FIT } from './fitdata.js';
+import { formNoseLip } from './noseLip.js';
+import { emitCutDeck } from './deckMesh.js';
 import { ZONE } from '../../carslot.js';
 
 const pairs = (flat, n = 2) => { const out = []; for (let i = 0; i < flat.length; i += n) out.push(flat.slice(i, i + n)); return out; };
@@ -28,8 +30,7 @@ function buildNonUniformGrid(segments) {
 }
 
 // ---- Skirt -----------------------------------------------------------------------------------------
-const _skirt = (() => {
-  const { nt, np, c } = FIT.skirt;
+function fittedSurface({ nt, np, c }) {
   const grid = [];
   for (let i = 0; i < nt; i++) {
     const row = [];
@@ -37,18 +38,60 @@ const _skirt = (() => {
     grid.push(row);
   }
   return new NurbsSurface(grid);
+}
+const [noseSkirt, _lipReturn] = formNoseLip(fittedSurface(FIT.skirt), fittedSurface(FIT.lipReturn));
+// Seat the headlight deck and the top course of the rolled edge on one
+// tangent plane. The lower course remains the measured silhouette.
+const browSkirt = (() => {
+  const ts = linspace(0, 1, 241), lift = [], slope = [];
+  for (const t of ts) {
+    const f = noseSkirt.frame(t, 0), [s, w, h] = f.p;
+    const k = sstep5(0.05, 0.113, t) * (1 - sstep5(0.49, 0.555, t));
+    const ds = 0.0005;
+    const hs = (upperDeckH(s + ds, w) - upperDeckH(s - ds, w)) / (2 * ds);
+    const hw = (upperDeckH(s, w + ds) - upperDeckH(s, w - ds)) / (2 * ds);
+    lift.push(k * (upperDeckH(s, w) - h));
+    const lensLand = sstep5(0.073, 0.115, t);
+    slope.push(k * lensLand * (hs * f.sv[0] + hw * f.sv[1] - f.sv[2]));
+  }
+  const a = new CubicSpline1D(ts, lift), b = new CubicSpline1D(ts, slope);
+  const fair = analyticSurface((t, p) => {
+    const q = noseSkirt.frame(t, p).p;
+    return [q[0], q[1], q[2] + (a.eval(t) + b.eval(t) * p) * (1 - sstep5(0, 0.54, p))];
+  }, 0.00014, 0.00045);
+  return { frame: (t, p) => t < 0.05 || t > 0.555 || p >= 0.54 ? noseSkirt.frame(t, p) : fair.frame(t, p) };
 })();
 
-// Ahead of the wheel opening the skirt's last row turns under into the lip's return (same t, q from the turn inboard).
-const _lipReturn = (() => {
-  const { nt, np, c } = FIT.lipReturn;
-  const grid = [];
-  for (let i = 0; i < nt; i++) {
-    const row = [];
-    for (let j = 0; j < np; j++) { const k = (i * np + j) * 3; row.push([c[k], c[k + 1], c[k + 2]]); }
-    grid.push(row);
-  }
-  return new NurbsSurface(grid);
+// The outer wheel shoulder is a formed roll all the way from the cheek
+// to the rear of the arch. Its maximum breadth comes from the plan outline.
+// Parameterising that roll by height avoids a crease where the arch clips
+// a different course of the skirt at each successive station.
+const _skirt = (() => {
+  const widths = cubicPts([[-2.030, 0.966], [-1.994, 0.983], [-1.947, 0.994],
+    [-1.895, 1.003], [-1.845, 1.008], [-1.785, 1.014], [-1.700, 1.019],
+    [-1.590, 1.020], [-1.490, 1.017], [-1.390, 1.013], [-1.290, 1.006], [-1.205, 0.997]]);
+  const top = new Map();
+  const roll = analyticSurface((t, p) => {
+    const q = browSkirt.frame(t, p).p;
+    let rim = top.get(t);
+    if (!rim) {
+      rim = browSkirt.frame(t, 0).p;
+      if (top.size > 600) top.clear();
+      top.set(t, rim);
+    }
+    const [s, w, h] = rim;
+    const outer = widths.eval(clamp(s, -2.030, -1.205)), span = Math.max(0.006, outer - w);
+    const drop = Math.max(0, h - q[2]);
+    const arch = PKG.archF;
+    const openH = arch.h + Math.sqrt(Math.max(0, arch.r ** 2 - (s - arch.s) ** 2));
+    const depth = clamp(h - openH, 0.025, 0.095);
+    const a = clamp(drop / depth, 0, 1);
+    const breadth = w + span * (1 - (1 - a) ** 3);
+    const seat = sstep5(0, 0.007, drop) * (1 - sstep5(0.105, 0.175, drop));
+    const blend = sstep5(-2.030, -1.952, s) * (1 - sstep5(-1.315, -1.205, s)) * seat;
+    return [q[0], lerp(q[1], breadth, blend), q[2]];
+  }, 0.00018, 0.0005);
+  return { frame: (t, p) => t < 0.482 || t > 0.855 || p <= 0 ? browSkirt.frame(t, p) : roll.frame(t, p) };
 })();
 
 // t at which the skirt's lower edge reaches the front of the wheel opening: the leg's rear edge.
@@ -124,20 +167,61 @@ function nearestEdge(s, w) {
 const [GAP_S0, GAP_S1] = FIT.gap.range;
 const GAP_EASE = FIT.gap.ease;
 const GAP_UNDER = 0.032;         // how far the shoulder runs on beneath the cap where the slot is closed
-const GAP_REVEAL = 0.004;        // where it is open: paint ends this far outboard of the lip, then the throat
-const GAP_THROAT = 0.030;        // depth the throat reaches beneath the cap
 const LIP_THICK = 0.0052;        // thickness of the cap's edge where the slot is fully open (photo 004)
 const _outerField = new RailLoft(FIT.loft, FIT.loft.low);
 const _gapEdgeW = pchipPts(pairs(FIT.gap.edge).filter((_, i, a) => i % 3 === 0 || i === a.length - 1));
 const gapEdgeW = (s) => _gapEdgeW.eval(clamp(s, GAP_S0, GAP_S1));
 const inGap = (s) => s > GAP_S0 && s < GAP_S1;
 const gapOpen = (s) => sstep5(GAP_S0, GAP_S0 + GAP_EASE, s) * (1 - sstep5(GAP_S1 - GAP_EASE, GAP_S1, s));
-// Nothing under the lip is black (user's note on photo 004): the shoulder simply runs on beneath the cap and
-// lies in the shadow it casts. So the throat is closed everywhere; this would be 1 where a vent should open.
-const throatOpen = (_s) => 0;
-// Inner edge of the painted shoulder, measured from the lip (negative = beneath the cap).
-const shelfInner = (s) => lerp(-GAP_UNDER, GAP_REVEAL, throatOpen(s));
+// The shoulder runs beneath the cap only as far as their separation allows.
+const shelfInner = s => -Math.min(GAP_UNDER, 3 * Math.max(0, gapStep(s))) * gapOpen(s);
 const deckRaw = upperDeckH;
+// Height corrections on the fender crown from the exposed side silhouette
+// in 004. The lens seat and the outer skirt meet the original section.
+const archCrown = cubicPts([[-2.115, 0], [-2.065, 0.004], [-2.015, 0.0080],
+  [-1.930, 0.0090], [-1.840, 0.0067], [-1.766, 0.0008], [-1.688, -0.0033],
+  [-1.598, -0.0041], [-1.505, -0.0036], [-1.426, -0.0020], [-1.33, 0]]);
+// Front (001) gives the whole transverse section at the wheel: a steep
+// bank beside the suspension, a single large radius, then a broad shelf.
+// 004 gives its rising and falling height. 005 locates the inboard seat
+// and the edge of the cap as the shoulder sweeps aft under the mirror.
+const fenderCross = cubicPts([[0, 0], [.034, .132], [.060, .267], [.090, .422],
+  [.120, .546], [.161, .660], [.208, .741], [.271, .807], [.342, .855],
+  [.446, .904], [.550, .941], [.670, .971], [.790, .991], [.908, .999], [1, 1]], 2.8, 0);
+const fenderCrest = cubicPts([[-2.086, .558], [-2.025, .593], [-1.963, .633],
+  [-1.900, .671], [-1.837, .705], [-1.775, .733], [-1.714, .754], [-1.652, .768],
+  [-1.591, .775], [-1.551, .776], [-1.493, .773], [-1.431, .769], [-1.369, .762],
+  [-1.306, .752], [-1.244, .741], [-1.181, .729], [-1.119, .716], [-1.026, .697]]);
+const fenderToe = cubicPts([[-2.086, .563], [-1.970, .558], [-1.900, .553],
+  [-1.810, .564], [-1.710, .574], [-1.610, .582], [-1.510, .592],
+  [-1.410, .601], [-1.310, .634], [-1.210, .646], [-1.105, .650]]);
+const fenderShelfW = cubicPts([[-2.086, .820], [-1.960, .887], [-1.825, .914],
+  [-1.680, .929], [-1.535, .934], [-1.405, .930], [-1.275, .918], [-1.105, .906]]);
+const fenderSections = new Map();
+function crownHeight(s, w) {
+  if (s <= -2.115 || s >= -1.105 || w <= .55 || w >= .98) return 0;
+  const breadth = sstep5(0.67, 0.735, w) * (1 - sstep5(0.944, 0.980, w));
+  const lensSeat = 1 - (1 - sstep5(-2.015, -1.944, s)) * sstep5(0.78, 0.847, w);
+  const base = s >= -1.33 || !breadth ? 0 : archCrown.eval(s) * breadth * lensSeat * sstep5(0, .031, nearestEdge(s, w).d);
+  const span = sstep5(-2.063, -1.865, s) * (1 - sstep5(-1.43, -1.13, s));
+  if (!span) return base;
+  let section = fenderSections.get(s);
+  if (!section) {
+    const toe = fenderToe.eval(s), crest = fenderShelfW.eval(s);
+    const high = fenderCrest.eval(s) - .0035 * sstep5(-1.94, -1.75, s) * (1 - sstep5(-1.37, -1.18, s));
+    section = { toe, crest, low: upperDeckH(s, toe), high };
+    if (fenderSections.size > 256) fenderSections.clear();
+    fenderSections.set(s, section);
+  }
+  const { toe, crest, low, high } = section;
+  // The cap's seam turns sharply inboard aft of the axle in 005. The
+  // shelf continues over the lower panel beneath that seam (010/011).
+  const across = sstep5(toe + .002, toe + .029, w) * (1 - sstep5(crest - .006, .976, w));
+  if (!across) return base;
+  const t = clamp((w - toe) / (crest - toe), 0, 1);
+  const formed = lerp(low, high, fenderCross.eval(t));
+  return lerp(base, formed - upperDeckH(s, w), span * across * lensSeat);
+}
 // Along the cap's outboard side the height of its edge above the shoulder was read off the side photograph
 // (FIT.gapStep). Forward of the first reading it eases to nothing where the lip starts; behind the last one
 // (the rear corner) the two lofts' own difference carries on.
@@ -208,12 +292,12 @@ function lockTerm(s, w) {
 function deckUpper(s, w) {
   const sc = clamp(s, -2.66, FOREBODY_AFT_S + 0.2);
   const free = sstep5(GAP_S0, GAP_S0 + 0.02, sc) * (1 - sstep5(GAP_S1 - 0.02, GAP_S1, sc));
-  return deckRaw(sc, w) + (free >= 1 ? 0 : lockTerm(sc, w) * (1 - free));
+  return deckRaw(sc, w) + crownHeight(sc, w) + louvreRelief(sc, w) + (free >= 1 ? 0 : lockTerm(sc, w) * (1 - free));
 }
 // Lower layer: the shelf under the gap, the same surface as the upper layer outside the gap's span.
 function deckLower(s, w) {
   const sc = clamp(s, -2.66, FOREBODY_AFT_S + 0.2);
-  return shelfRaw(sc, w) + lockTerm(sc, w);
+  return shelfRaw(sc, w) + crownHeight(sc, w) + lockTerm(sc, w);
 }
 
 const _deckSurf = analyticSurface((s, w) => [s, w, deckUpper(s, w)], 1.5e-3, 1.5e-3);
@@ -222,49 +306,88 @@ const deckFrame = (s, w) => _deckSurf.frame(s, w);
 
 // ---- Outlines traced from the reference car --------------------------------------------------------
 const _bayPoly = pairs(FIT.bay);
-const _bayBox = _bayPoly.reduce((b, p) => [Math.min(b[0], p[0]), Math.max(b[1], p[0]), Math.min(b[2], p[1]), Math.max(b[3], p[1])], [9, -9, 9, -9]);
-function sdfBay(s, w) {
-  if (s < _bayBox[0] - 0.06 || s > _bayBox[1] + 0.06 || w < _bayBox[2] - 0.06 || w > _bayBox[3] + 0.06) return 0.06;
-  return sdfPolygon(s, w, _bayPoly);
-}
 // The opening's rim rolls in (photos 002, 010): tight along the front and along the foot of the fender's wall,
 // full along the inboard side and round the aft tip, where the skin stands well above the opening's dark edge.
 // The traced outline is that dark edge, so the skin is cut back from it by the roll's radius.
 function bayRoll(s, w) {
   const inboard = 1 - sstep(0.22, 0.62, (w - 0.24 - 0.36 * (s + 2.07)) / 0.30);
   const aft = sstep(-2.03, -1.90, s);
-  return lerp(0.0045, 0.017, Math.max(inboard * aft, sstep(-1.32, -1.20, s) * 0.8));
+  return lerp(0.0018, 0.0034, Math.max(inboard * aft, sstep(-1.32, -1.20, s) * 0.8));
 }
 
-// Five slim louvres along the outboard side of the bay: centre, direction, half-length.
-const _louvres = pairs(FIT.louvres, 5).map(([cs, cw, ax, ay, hl]) => {
-  const len = Math.max(0.016, hl - 0.004);
-  return { a: [cs - ax * len, cw - ay * len], b: [cs + ax * len, cw + ay * len], r: 0.0048 };
+// Each opening is a slit pressed around three sides of a tongue. 005
+// resolves the returning inner corner; 002 shows the rise on the aft lip.
+const _louvres = FIT.louvreGuides.map((points, i) => {
+  const arc = [0];
+  for (let j = 1; j < points.length; j++) arc.push(arc.at(-1) +
+    Math.hypot(points[j][0] - points[j - 1][0], points[j][1] - points[j - 1][1]));
+  const length = arc.at(-1), sCurve = new CubicSpline1D(arc, points.map(p => p[0]));
+  const wCurve = new CubicSpline1D(arc, points.map(p => p[1]));
+  const centre = [], left = [], right = [], reach = 0.068, slit = [0.0037, 0.0024, 0.0030, 0.0036, 0.0041][i];
+  for (const t of linspace(0, 1, 46)) {
+    const u = t * length, s = sCurve.eval(u), w = wCurve.eval(u);
+    const ds = sCurve.deriv(u), dw = wCurve.deriv(u), d = Math.hypot(ds, dw);
+    const width = slit * Math.sin(t * Math.PI) ** 0.65;
+    centre.push([s, w]);
+    left.push([s + width * dw / d, w - width * ds / d]);
+    right.push([s - width * dw / d, w + width * ds / d]);
+  }
+  const x = centre.map(p => p[0]), y = centre.map(p => p[1]);
+  const segments = centre.slice(1).map(([s, w], j) => {
+    const [a, b] = centre[j], ds = s - a, dw = w - b, den = ds * ds + dw * dw;
+    return { a, b, ds, dw, den, inv: 1 / Math.sqrt(den) };
+  });
+  return { centre, sCurve, wCurve, length, poly: [...left, ...right.slice(1, -1).reverse()], segments, reach, slit,
+    s0: Math.min(...x) - reach, s1: Math.max(...x) + reach,
+    w0: Math.min(...y) - reach, w1: Math.max(...y) + reach,
+    lift: [0.0050, 0.0041, 0.0057, 0.0075, 0.0090][i] };
 });
-function sdfLouvres(s, w) {
-  if (s < -1.80 || s > -1.14 || w < 0.55 || w > 0.74) return 0.05;
-  let d = Infinity;
-  for (const L of _louvres) d = Math.min(d, sdfCapsule(s, w, L.a[0], L.a[1], L.b[0], L.b[1], L.r));
-  return d;
+function louvreRelief(s, w) {
+  if (s < -1.80 || s > -1.07 || w < 0.55 || w > 0.75) return 0;
+  let lift = 0;
+  for (const l of _louvres) {
+    if (s < l.s0 || s > l.s1 || w < l.w0 || w > l.w1) continue;
+    let best = l.reach * l.reach, at = 0, across = 0;
+    for (let j = 0; j < l.segments.length; j++) {
+      const seg = l.segments[j], x = s - seg.a, y = w - seg.b;
+      const u = clamp((x * seg.ds + y * seg.dw) / seg.den, 0, 1);
+      const dx = x - u * seg.ds, dy = y - u * seg.dw, dist = dx * dx + dy * dy;
+      if (dist < best) {
+        best = dist; at = (j + u) / l.segments.length;
+        across = (x * seg.dw - y * seg.ds) * seg.inv;
+      }
+    }
+    const fade = Math.sin(Math.PI * at) ** 1.1, distance = Math.sqrt(best);
+    const falloff = 1 - sstep5(0, l.reach, distance);
+    const press = lerp(-0.30, 1, sstep5(-l.slit, l.slit, across));
+    lift += l.lift * fade * falloff * press;
+  }
+  return lift;
 }
-
 // Headlamp: the outline traced in the front photograph and laid on the skin (tools/rb17/onskin.py): a pod on the
 // fender's front face and a slim strip running from it along the brow. Its two long sides are paired point by
 // point; x runs along the lamp from the pod's head (0) to the strip's tip (1), a across it from the brow side (-1)
 // to the aft side (+1).
 const _lamp = (() => {
-  const aft = pairs(FIT.lampOutline.aft), brow = pairs(FIT.lampOutline.brow);
+  // At the inboard tip the image trace runs across the tangent of the
+  // rolled nose. Keep the complete housing on the deck with a painted land.
+  function onDeck([s, w]) {
+    const { k } = nearestEdge(s, w);
+    const ts = _edgeSpS.deriv(k), tw = _edgeSpW.deriv(k), len = Math.hypot(ts, tw);
+    const ns = tw / len, nw = -ts / len;
+    const gap = (s - _edgeSpS.eval(k)) * ns + (w - _edgeSpW.eval(k)) * nw;
+    const land = .0018, blend = .0006;
+    if (gap >= land + blend) return [s, w];
+    const inset = gap <= land - blend ? land - gap : (land + blend - gap) ** 2 / (4 * blend);
+    return [s + ns * inset, w + nw * inset];
+  }
+  const aft = pairs(FIT.lampOutline.aft).map(onDeck), brow = pairs(FIT.lampOutline.brow).map(onDeck);
   const M = aft.length;
   const centre = [], half = [];
   for (let k = 0; k < M; k++) {
     const vx = 0.5 * (aft[k][0] - brow[k][0]), vy = 0.5 * (aft[k][1] - brow[k][1]);
     centre.push([0.5 * (aft[k][0] + brow[k][0]), 0.5 * (aft[k][1] + brow[k][1])]);
     half.push([vx, vy]);
-  }
-  // Both ends close to a point; keep a sliver of width there so the surfaces built on it do not fold.
-  for (const [end, next] of [[0, 1], [M - 1, M - 2]]) {
-    const l = Math.hypot(half[next][0], half[next][1]) || 1;
-    if (Math.hypot(half[end][0], half[end][1]) < 0.0012) half[end] = [half[next][0] / l * 0.0012, half[next][1] / l * 0.0012];
   }
   const poly = [];
   for (let k = 0; k < M; k++) poly.push([centre[k][0] + half[k][0], centre[k][1] + half[k][1]]);
@@ -279,51 +402,23 @@ const _lamp = (() => {
   };
   return { poly, box, at, centre, half, M };
 })();
-const LAMP_M = _lamp.M;
-// Along the brow the paint between the lens and the deck's edge is only a few millimetres wide, too thin for the
-// deck's grid to hold, and at the pod it turns through the tight roll of the front corner. So that paint is a band
-// of its own all along the lamp, lens edge to skirt, and the deck is cut back to the skirt there.
-const _surround = (() => {
-  const N = 180, x0 = 0;
-  const foot = (x) => {
-    const p = _lamp.at(x, -1), k = nearestEdge(p[0], p[1]).k;
-    return [_edgeSpS.eval(k), _edgeSpW.eval(k)];
-  };
-  // Cut-out of the deck: the lens plus the band, the band's outer side pushed 4 mm past the deck edge.
-  const cut = [];
-  for (let k = 0; k < LAMP_M; k++) cut.push(_lamp.at(k / (LAMP_M - 1), 1));
-  for (let i = N; i >= 0; i--) {
-    const x = x0 + (1 - x0) * (i / N), p = _lamp.at(x, -1), f = foot(x);
-    const dx = f[0] - p[0], dy = f[1] - p[1], dl = Math.hypot(dx, dy) || 1;
-    cut.push([f[0] + dx / dl * 0.004, f[1] + dy / dl * 0.004]);
-  }
-  for (let k = LAMP_M - 1; k >= 0; k--) {
-    const x = k / (LAMP_M - 1);
-    if (x <= x0 + 1e-9) cut.push(_lamp.at(x, -1));
-  }
-  return { x0, foot, cut };
-})();
-function sdfLamp(s, w) {
-  const b = _lamp.box;
-  if (s < b[0] - 0.05 || s > b[1] + 0.05 || w < b[2] - 0.05 || w > b[3] + 0.05) return 0.05;
-  return sdfPolygon(s, w, _surround.cut);
-}
-
 // Wheel opening and the fender tail's lower and rear edge, seen from the side: the region cut from the skirt's wall.
 const _wallCut = (() => {
   const raw = pairs(FIT.wallEdge);
   const A = PKG.archF, poly = [];
   // Leg: bottom edge and its upright rear edge up to the axle line.
   for (const p of raw) if (p[0] < A.s - A.r - 0.004) poly.push(p);
-  // The opening itself is the true circle, from the axle line forward of the wheel over the top to where the tail starts.
-  const tailStart = raw.findIndex((p) => p[0] > A.s && p[1] < A.h + 0.075);
-  const end = raw[tailStart], aEnd = Math.atan2(end[1] - A.h, end[0] - A.s);
-  for (let k = 0; k <= 48; k++) {
-    const a = lerp(Math.PI, aEnd, k / 48);
-    poly.push([A.s + A.r * Math.cos(a), A.h + A.r * Math.sin(a)]);
-  }
-  // Tail: down its front edge, along the bottom, up the rear edge.
-  for (let i = tailStart + 1; i < raw.length; i++) poly.push(raw[i]);
+  for (const a of linspace(Math.PI, -4 * Math.PI / 180, 128)) poly.push(frontArchPoint(a));
+  // Lower rear heel and the rising edge of the lateral wheel exit in 004.
+  // The narrow shelf below the exit bends aft and inboard in 007 and 011.
+  const jaw = [[-1.167, .316], [-1.163, .309], [-1.155, .305], [-1.139, .305],
+    [-1.080, .308], [-1.022, .310], [-1.004, .310], [-1.002, .338], [-1.002, .349],
+    [-.998, .374], [-.991, .402], [-.984, .431], [-.975, .473], [-.962, .514],
+    [-.954, .537], [-.943, .559], [-.929, .576], [-.912, .591], [-.895, .600], [-.874, .606]];
+  const lengths = [0];
+  for (let i = 1; i < jaw.length; i++) lengths.push(lengths[i - 1] + Math.hypot(jaw[i][0] - jaw[i - 1][0], jaw[i][1] - jaw[i - 1][1]));
+  const ss = new CubicSpline1D(lengths, jaw.map(p => p[0])), hh = new CubicSpline1D(lengths, jaw.map(p => p[1]));
+  for (const d of linspace(0, lengths.at(-1), 92)) poly.push([ss.eval(d), hh.eval(d)]);
   const last = poly[poly.length - 1];
   poly.push([last[0] + 0.3, last[1] + 0.06], [last[0] + 0.3, -0.3], [poly[0][0], -0.3]);
   return poly;
@@ -344,15 +439,44 @@ function cleanTrimLoop(surf, loop, minDist, keep = null) {
   return { closed: loop.closed && !keep, pts: kept };
 }
 
-function loopInfo(surf, loop) {
-  let s0 = Infinity, s1 = -Infinity, w0 = Infinity, w1 = -Infinity, sc = 0, wc = 0;
-  for (const pt of loop.pts) {
-    const p = surf.frame(pt.u, pt.v).p;
-    s0 = Math.min(s0, p[0]); s1 = Math.max(s1, p[0]); w0 = Math.min(w0, p[1]); w1 = Math.max(w1, p[1]);
-    sc += p[0]; wc += p[1];
+// Roll the visible aperture into a carbon reveal. A vertical drop off the
+// fender and a drop normal to the bonnet are very different directions;
+// construct each section in the plane perpendicular to the local rim tangent.
+function addBayReveal(mesh, loop) {
+  const startV = mesh.vertexCount, startI = mesh.i.length;
+  const ring = loop.pts.map(pt => _deckSurf.frame(pt.u, pt.v));
+  const count = ring.length, rows = [];
+  for (let i = 0; i < count; i++) {
+    const { p, n } = ring[i];
+    const prev = ring[(i + count - 1) % count].p, next = ring[(i + 1) % count].p;
+    const t = vNorm(vSub(next, prev)), into = vNorm(vCross(t, n));
+    const down = [0, 0, -1];
+    const wall = vNorm(vSub(vSub(down, vScale(t, vDot(down, t))), vScale(into, 0.10)));
+    const turn = Math.atan2(-vDot(wall, n), vDot(wall, into));
+    const r = bayRoll(p[0], p[1]), row = [];
+    const roll = a => vAdd(p, vAdd(vScale(into, r * Math.sin(a)), vScale(n, r * (Math.cos(a) - 1))));
+    const normal = a => vNorm(vAdd(vScale(n, Math.cos(a)), vScale(into, Math.sin(a))));
+    for (let j = 0; j <= 8; j++) {
+      const a = turn * j / 8;
+      row.push(mesh.v(roll(a), normal(a), ZONE.PAINT, 1 - 0.09 * j / 8));
+    }
+    // Duplicate the paint/carbon seam for an unambiguous material boundary.
+    const root = roll(turn), wallNormal = normal(turn);
+    const depth = 0.092 + 0.35 * sstep5(-1.40, -1.17, p[0]);
+    for (const d of [0, 0.009, 0.031, 0.064, 0.092, depth]) {
+      const pt = vAdd(root, vScale(wall, d));
+      pt[0] += 0.14 * Math.max(0, d - 0.092);
+      row.push(mesh.v(pt, wallNormal, ZONE.CARBON, lerp(0.82, 0.34, Math.min(1, d / 0.092))));
+    }
+    rows.push(row);
   }
-  const n = loop.pts.length || 1;
-  return { s0, s1, w0, w1, sc: sc / n, wc: wc / n, closed: loop.closed };
+  for (let i = 0; i < count; i++) {
+    const a = rows[i], b = rows[(i + 1) % count];
+    for (let j = 0; j + 1 < a.length; j++) {
+      if (j !== 8) mesh.quad(a[j], a[j + 1], b[j + 1], b[j]);
+    }
+  }
+  mesh.mirrorRange(startV, startI);
 }
 
 // ---- Section 1: painted deck, shelf and gap lip ----------------------------------------------------
@@ -367,38 +491,38 @@ function addDeck(mesh) {
   ]);
   const ws = buildNonUniformGrid([
     [0.000, 0.540, 50],
-    [0.540, 0.740, 24],      // finer across the louvres
+    [0.540, 0.740, 42],
     [0.740, 1.010, 28],
   ]);
 
-  const trimUpper = (s, w) => {
-    let d = -sdfPolygon(s, w, _deckPoly);
-    d = Math.min(d, FOREBODY_AFT_S - s);
-    if (s >= GH_S0) d = Math.min(d, w - greenhouseEdge(s).w);
-    d = Math.min(d, sdfBay(s, w) - bayRoll(s, w), sdfLamp(s, w), sdfLouvres(s, w));
-    if (inGap(s)) d = Math.min(d, gapEdgeW(s) - w);
-    return d;
+  const bay = _bayPoly.map(([s, w], i, rim) => {
+    const prev = rim[(i + rim.length - 1) % rim.length], next = rim[(i + 1) % rim.length];
+    const ds = next[0] - prev[0], dw = next[1] - prev[1];
+    const offset = bayRoll(s, w) / Math.hypot(ds, dw);
+    return [s - dw * offset, w + ds * offset];
+  });
+  const slots = _louvres.map(l => l.poly);
+  const limits = (s, mid) => {
+    const inner = s > GH_S0 ? greenhouseEdge(s).w : 0;
+    if (inGap(mid)) return [inner, gapEdgeW(s)];
+    let lo = 0, hi = EDGE_N - 1;
+    for (let n = 0; n < 24; n++) {
+      const k = (lo + hi) / 2;
+      if (_edgeSpS.eval(k) < s) lo = k; else hi = k;
+    }
+    return [inner, Math.max(0, _edgeSpW.eval((lo + hi) / 2))];
   };
-
-  const { loops } = emitSurface(mesh, _deckSurf, us, ws, { trim: trimUpper, zone: ZONE.PAINT, ao: 1.0, mirror: true });
-
-  for (const loop of loops) {
-    const info = loopInfo(_deckSurf, loop);
-    // Suspension bay: a deep rolled rim into the carbon bay
-    if (info.closed && info.s1 - info.s0 > 0.6 && info.wc > 0.3 && info.wc < 0.56 && info.w1 < 0.66) {
-      emitTrimFlange(mesh, _deckSurf, cleanTrimLoop(_deckSurf, loop, 0.010), {
-        rollR: (p) => bayRoll(p[0], p[1]), depth: 0.075, rollSegs: 6, depthSegs: 2,
-        zone: ZONE.PAINT, innerZone: ZONE.CARBON, aoStart: 1.0, aoEnd: 0.08, mirror: true,
-      });
-      continue;
-    }
-    // Louvres
-    if (info.closed && info.s1 - info.s0 < 0.12 && info.w1 - info.w0 < 0.08 && info.wc > 0.55 && info.wc < 0.74 && info.sc > -1.80 && info.sc < -1.14) {
-      emitTrimFlange(mesh, _deckSurf, cleanTrimLoop(_deckSurf, loop, 0.004), {
-        rollR: 0.0018, depth: 0.012, rollSegs: 2, depthSegs: 1,
-        zone: ZONE.PAINT, innerZone: ZONE.CARBON, aoStart: 0.96, aoEnd: 0.15, mirror: true,
-      });
-    }
+  // Extra stations around the two rounded tips prevent long radial triangles.
+  const topS = [...new Set([...us.filter(s => s >= _edge.s[0]), ..._edge.s.slice(0, 62), GH_S0,
+    GH_S0 + 0.0004, GH_S0 + 0.0018, GH_S0 + 0.005])].sort((a, b) => a - b);
+  const [bayLoop, , ...slotLoops] = emitCutDeck(mesh, _deckSurf, topS, ws, limits,
+    [bay, _lamp.poly, ...slots], ZONE.PAINT);
+  addBayReveal(mesh, bayLoop);
+  for (const loop of slotLoops) {
+    emitTrimFlange(mesh, _deckSurf, loop, {
+      rollR: 0.0008, depth: 0.015, rollSegs: 3, depthSegs: 2,
+      zone: ZONE.PAINT, innerZone: ZONE.CARBON, aoStart: 0.96, aoEnd: 0.15, mirror: true,
+    });
   }
 
   // Shoulder beneath the cap, out to the skirt.
@@ -414,21 +538,7 @@ function addDeck(mesh) {
   });
 
   // Rows along the lip, for the strips that follow it.
-  const lipS = linspace(GAP_S0 + 0.002, GAP_S1 - 0.002, 150).filter((s) => gapStep(s) > 0.0009);
-
-  // Throat of the vent: from the painted shoulder's inner edge down and in under the cap, black.
-  const throat = analyticSurface((s, q) => {
-    const sc = clamp(s, GAP_S0, GAP_S1), k = throatOpen(sc);
-    const w0 = gapEdgeW(sc) + shelfInner(sc);
-    const w = w0 - q * 0.034;
-    return [sc, w, deckLower(sc, w) - GAP_THROAT * k * sstep(0, 1, q)];
-  }, 1.5e-3, 2e-3);
-  emitSurface(mesh, throat, lipS.filter((s) => throatOpen(s) > 0.02), linspace(0, 1, 8), {
-    flip: true,
-    zone: ZONE.CARBON,
-    ao: (_s, q) => lerp(0.30, 0.04, sstep(0.0, 0.5, q)),
-    mirror: true,
-  });
+  const lipS = linspace(GAP_S0, GAP_S1, 190).filter(s => gapStep(s) > 0.0001);
 
   // Edge of the cap: a small round into a face square to the skin, then the underside running back inboard.
   const lipFrame = (s) => {
@@ -439,7 +549,7 @@ function addDeck(mesh) {
     const pa = [sc - ds, gapEdgeW(sc - ds), 0], pb = [sc + ds, gapEdgeW(sc + ds), 0];
     pa[2] = deckUpper(pa[0], pa[1]); pb[2] = deckUpper(pb[0], pb[1]);
     const T = vNorm(vSub(pb, pa));
-    const O = vNorm(vCross(T, fr.n));            // along the skin, outboard, square to the lip
+    const O = vNorm(vCross(fr.n, T));            // along the skin, outboard, square to the lip
     const step = gapStep(sc);
     const thick = Math.min(LIP_THICK, 0.62 * step);
     return { p: fr.p, n: fr.n, O, thick, r: Math.min(0.0011, 0.3 * thick) };
@@ -456,11 +566,11 @@ function addDeck(mesh) {
   emitSurface(mesh, lipFace, lipS, [0, 0.17, 0.34, 0.5, 0.75, 1], { zone: ZONE.PAINT, ao: 1.0, mirror: true });
   const lipUnder = analyticSurface((s, q) => {
     const f = lipFrame(s);
-    const back = 0.0012 + q * Math.min(0.022, 6 * f.thick);
+    const back = q * Math.min(0.022, 6 * f.thick);
     return vAdd(f.p, vAdd(vScale(f.O, f.r - back), vScale(f.n, -f.thick - 0.004 * q)));
   }, 1.5e-3, 2e-3);
   emitSurface(mesh, lipUnder, lipS, [0, 0.12, 0.4, 1], {
-    zone: (s) => (throatOpen(s) > 0.5 ? ZONE.CARBON : ZONE.PAINT),
+    zone: ZONE.PAINT,
     ao: (_s, q) => lerp(0.40, 0.08, sstep(0.0, 0.5, q)),
     mirror: true,
   });
@@ -484,9 +594,10 @@ function addSkirt(mesh) {
   const ts = buildNonUniformGrid([
     [0.000, 0.300, 62],
     [0.300, 0.560, 84],      // lamp corner, cheek and leg
-    [0.560, 1.000, 96],
+    [0.560, 0.820, 84],
+    [0.820, 1.000, 88],
   ]);
-  const ps = linspace(0, 1, 33);
+  const ps = linspace(0, 1, 46);
 
   const trim = (_t, _p, P) => Math.min(FOREBODY_AFT_S - P[0], sdfPolygon(P[0], P[2], _wallCut));
   const { loops } = emitSurface(mesh, _skirtShaded, ts, ps, {
@@ -544,16 +655,15 @@ function addSkirt(mesh) {
     ao: (_t, q) => lerp(0.55, 0.18, sstep(0.0, 0.6, q)),
     mirror: true,
   });
+  return loops;
 }
 
 // ---- Section 3: headlamp ---------------------------------------------------------------------------
-// A tub sunk into the skin along the lamp's outline (photos 002, 010): a painted chamfer at the rim, gloss-black
-// walls and floor, six projector blocks standing on the floor of the pod and, along the brow, a shallow channel
-// with a light bar. There is no cover over it: the game has no clear material, and the tub reads the same without.
-const TUB_DEPTH = 0.020;         // floor of the pod below the skin
+// Recessed pod with an optical cover, six projectors and a shallow light-guide channel.
+const TUB_DEPTH = 0.036;         // floor of the pod below the skin
 const STRIP_DEPTH = 0.0032;      // floor of the channel along the brow
 const TUB_FLOOR = 0.80;          // share of the outline's width the floor keeps: the walls lean in
-const RIM_A = 0.962, RIM_DROP = 0.0011;
+const RIM_A = 0.962, RIM_DROP = 0.0011, SEAL_A = .914;
 const BAR_A = 0.30, BAR_DEPTH = 0.0010;
 // A point of the lamp: plan position from the outline's own coordinates (x along it, a across), sunk square to the skin.
 function lampPoint(x, a, depth = 0) {
@@ -561,19 +671,6 @@ function lampPoint(x, a, depth = 0) {
   if (depth === 0) return [s, w, deckUpper(s, w)];
   const fr = deckFrame(s, w);
   return [fr.p[0] - fr.n[0] * depth, fr.p[1] - fr.n[1] * depth, fr.p[2] - fr.n[2] * depth];
-}
-// Length along the lamp's centre line, on the skin, at 400 steps of x; and x at a given length.
-const _lampArc = (() => {
-  const n = 400, arc = [0];
-  let prev = lampPoint(0, 0);
-  for (let i = 1; i <= n; i++) { const p = lampPoint(i / n, 0); arc.push(arc[i - 1] + vLen(vSub(p, prev))); prev = p; }
-  return arc;
-})();
-function lampXAt(length) {
-  const n = _lampArc.length - 1;
-  let i = 1;
-  while (i < n && _lampArc[i] < length) i++;
-  return (i - 1 + (length - _lampArc[i - 1]) / (_lampArc[i] - _lampArc[i - 1] || 1)) / n;
 }
 const lampWidth = (x) => vLen(vSub(lampPoint(x, 1), lampPoint(x, -1)));
 // The pod ends, and the strip begins, where the lamp has narrowed to seven tenths of the pod's width.
@@ -584,33 +681,18 @@ const LAMP_NECK = (() => {
   return 0.35;
 })();
 const BAR_X0 = LAMP_NECK + 0.010, BAR_X1 = 0.985;
-// Six blocks fill the pod from 14 mm inside its head to the neck.
-const POD_LENGTH = _lampArc[Math.round(LAMP_NECK * 400)];
-const BLOCK_PITCH = (POD_LENGTH - 0.026) / 6, BLOCK_FIRST = 0.014 + 0.5 * BLOCK_PITCH;
-const lampDepth = (x) => lerp(TUB_DEPTH, STRIP_DEPTH, sstep5(LAMP_NECK - 0.07, LAMP_NECK + 0.01, x));
-// The six projector blocks stand square to the ground (user's note on photos 002 and 010), not square to the
-// skin: each is an upright box, its lit face vertical and looking straight out of the fender's front, its sides
-// vertical and its top level, and they step down the pod like stairs. T is the box's level axis across, B is up,
-// n is the way it faces; c is the middle of its back.
-const BLOCK_HALF_W = 0.0140, BLOCK_HALF_H = 0.0100, BLOCK_HALF_D = 0.0075;
-const LAMP_BLOCKS = (() => {
-  const out = [];
-  for (let i = 0; i < 6; i++) {
-    const x = lampXAt(BLOCK_FIRST + i * BLOCK_PITCH);
-    const [s, w] = _lamp.at(x, 0);
-    const skin = deckFrame(s, w);
-    const level = Math.hypot(skin.n[0], skin.n[1]) || 1;
-    const n = [skin.n[0] / level, skin.n[1] / level, 0];
-    const B = [0, 0, 1];
-    const T = vCross(B, n);
-    // Deep enough that the box's upper front edge stays 2 mm under the skin.
-    const reach = BLOCK_HALF_D * vDot(skin.n, n) + BLOCK_HALF_H * skin.n[2];
-    const depth = Math.min(TUB_DEPTH - 0.002, reach + 0.002);
-    const centre = vSub(skin.p, vScale(skin.n, depth));
-    out.push({ c: vSub(centre, vScale(n, BLOCK_HALF_D)), T, B, n, hl: BLOCK_HALF_W, hw: BLOCK_HALF_H, H: 2 * BLOCK_HALF_D });
-  }
-  return out;
-})();
+const lampDepth = (x) => lerp(TUB_DEPTH, STRIP_DEPTH, sstep5(LAMP_NECK - 0.035, LAMP_NECK + 0.065, x));
+
+// Centres of the six emitting faces. In 001 the faces are upright and step
+// down the housing; 005 locates each one's station along the wheel pod.
+const LAMP_BLOCKS = [
+  [-2.0049, 0.8877, 0.5695], [-2.0307, 0.8772, 0.5504],
+  [-2.0561, 0.8667, 0.5329], [-2.0819, 0.8562, 0.5159],
+  [-2.1068, 0.8450, 0.4983], [-2.1311, 0.8345, 0.4798],
+].map(face => {
+  const T = vNorm([0.32, 1, 0]), B = [0, 0, 1], n = vCross(T, B).map(x => -x);
+  return { c: vSub(face, vScale(n, 0.018)), T, B, n, hl: 0.0144, hw: 0.0102, H: 0.018 };
+});
 
 // Emit fn(u, v) with its normals turned toward `toward(u, v, p)`.
 function emitFacing(mesh, fn, us, vs, toward, opts) {
@@ -623,13 +705,15 @@ function emitFacing(mesh, fn, us, vs, toward, opts) {
 // One projector block: bright-metal walls, a bevel and a flat face that are lit.
 function emitLampBlock(mesh, blk) {
   const H = blk.H, bev = 0.0028, r = 0.0038, N = 6;
-  const ring = (hl, hw, rr, z, tilt) => {
+  const ring = (hl, hw, rr, z, tilt, flare = 0) => {
     const pts = [];
     const corners = [[hl - rr, hw - rr, 0], [-(hl - rr), hw - rr, 0.5 * Math.PI], [-(hl - rr), -(hw - rr), Math.PI], [hl - rr, -(hw - rr), 1.5 * Math.PI]];
     for (const [cu, cv, a0] of corners) {
       for (let k = 0; k <= N; k++) {
         const a = a0 + (k / N) * 0.5 * Math.PI, ca = Math.cos(a), sa = Math.sin(a);
-        const p = vAdd(blk.c, vAdd(vAdd(vScale(blk.T, cu + rr * ca), vScale(blk.B, cv + rr * sa)), vScale(blk.n, z)));
+        const u = cu + rr * ca, v = cv + rr * sa;
+        const cheek = 1 + flare * (0.44 - v / hw);
+        const p = vAdd(blk.c, vAdd(vAdd(vScale(blk.T, u * cheek), vScale(blk.B, v)), vScale(blk.n, z)));
         const out = vAdd(vScale(blk.T, ca), vScale(blk.B, sa));
         pts.push({ p, n: vNorm(vAdd(vScale(out, 1 - tilt), vScale(blk.n, tilt))) });
       }
@@ -642,11 +726,20 @@ function emitLampBlock(mesh, blk) {
     for (let k = 0; k < m; k++) { const k2 = (k + 1) % m; mesh.quad(a[k], a[k2], b[k2], b[k]); }
   };
   const { hl, hw } = blk;
-  band(ring(hl, hw, r, 0, 0), ring(hl, hw, r, H - bev, 0), ZONE.CHROME, 0.9);
-  band(ring(hl, hw, r, H - bev, 0.6), ring(hl - bev, hw - bev, Math.max(0.0012, r - bev), H, 0.6), ZONE.CHROME, 1.0);
-  const top = ring(hl - bev, hw - bev, Math.max(0.0012, r - bev), H, 1);
-  const centre = mesh.v(vAdd(blk.c, vScale(blk.n, H)), blk.n, ZONE.HEADLIGHT, 1.0);
-  const idx = top.map((q) => mesh.v(q.p, blk.n, ZONE.HEADLIGHT, 1.0));
+  const housing = ring(hl, hw, 0.0066, H - bev, 0.28, 0.22);
+  band(ring(hl * 0.66, hw * 0.84, r, 0, 0), housing, ZONE.METAL, 0.85);
+  const lip = ring(hl - 0.0008, hw - 0.0006, 0.0061, H, 1, 0.22);
+  band(housing, lip, ZONE.CHROME, 1);
+  // Each reflector has its own recessed seat, polished shoulder and convex
+  // projector. Only the smaller rectangular core emits light.
+  const cup = ring(0.0090, 0.0091, 0.0033, H - 0.0022, 0.68);
+  band(lip, cup, ZONE.CHROME, 0.95);
+  const lens = ring(0.0076, 0.0084, 0.0028, H - 0.0006, 0.80);
+  band(cup, lens, ZONE.METAL, 1);
+  const face = ring(0.0067, 0.0075, 0.0022, H + 0.0008, 1);
+  band(lens, face, ZONE.CHROME, 1);
+  const centre = mesh.v(vAdd(blk.c, vScale(blk.n, H + 0.0014)), blk.n, ZONE.HEADLIGHT, 1);
+  const idx = face.map(q => mesh.v(q.p, q.n, ZONE.HEADLIGHT, 1));
   for (let k = 0; k < idx.length; k++) mesh.tri(centre, idx[k], idx[(k + 1) % idx.length]);
 }
 
@@ -664,28 +757,19 @@ function addHeadlamps(mesh) {
     // painted chamfer at the rim
     emitFacing(mesh, (x, q) => lampPoint(clamp(x, 0, 1), side * lerp(1, RIM_A, q), RIM_DROP * q), xs, [0, 1], outward,
       { zone: ZONE.PAINT, ao: 1.0, mirror: true });
-    // wall
+    // The gasket sits immediately below the clear shell. The angled metal
+    // return below it belongs to the reflector carrier.
+    const sealDepth = 0.0017, sealHalf = SEAL_A;
+    emitFacing(mesh, (x, q) => lampPoint(clamp(x, 0, 1), side * lerp(RIM_A, sealHalf, q),
+      lerp(RIM_DROP, sealDepth, q)), xs, [0, 0.5, 1], outward, { zone: ZONE.TRIM, ao: 0.86, mirror: true });
     emitFacing(mesh, (x, q) => {
       const xc = clamp(x, 0, 1), qc = clamp(q, 0, 1);
-      return lampPoint(xc, side * lerp(RIM_A, TUB_FLOOR, qc), lerp(RIM_DROP, lampDepth(xc), Math.pow(qc, 0.8)));
-    }, xs, linspace(0, 1, 5), inward, { zone: ZONE.GLASS, ao: (_x, q) => lerp(0.7, 0.35, q), mirror: true });
+      return lampPoint(xc, side * lerp(sealHalf, TUB_FLOOR, qc), lerp(sealDepth, lampDepth(xc), Math.pow(qc, 0.8)));
+    }, xs, linspace(0, 1, 7), inward, { zone: ZONE.METAL, ao: (_x, q) => lerp(0.82, 0.55, q), mirror: true });
   }
   // floor
   emitFacing(mesh, (x, a) => { const xc = clamp(x, 0, 1); return lampPoint(xc, clamp(a, -1, 1) * TUB_FLOOR, lampDepth(xc)); },
-    xs, linspace(-1, 1, 9), outward, { zone: ZONE.GLASS, ao: 0.45, mirror: true });
-
-  // Paint band between the lamp and the skirt along the brow
-  const band = analyticSurface((x, q) => {
-    const xc = clamp(x, _surround.x0, 1), a = _lamp.at(xc, -1), b = _surround.foot(xc);
-    const s = lerp(a[0], b[0], q), w = lerp(a[1], b[1], q);
-    return [s, w, deckUpper(s, w)];
-  }, 8e-4, 4e-3);
-  emitSurface(mesh, band, [_surround.x0, ...xs.filter((x) => x > _surround.x0 + 1e-4)], linspace(0, 1, 6), {
-    flip: true,
-    zone: ZONE.PAINT,
-    ao: 1.0,
-    mirror: true,
-  });
+    xs, linspace(-1, 1, 9), outward, { zone: ZONE.METAL, ao: 0.62, mirror: true });
 
   // Projector blocks
   const v0 = mesh.vertexCount, i0 = mesh.i.length;
@@ -703,6 +787,39 @@ function addHeadlamps(mesh) {
     emitFacing(mesh, (x, q) => lampPoint(clamp(x, BAR_X0, BAR_X1), side * barA(clamp(x, BAR_X0, BAR_X1)) * (1 + 0.06 * q), lerp(BAR_DEPTH, STRIP_DEPTH, q)), barX, [0, 1],
       (x, _q, p) => vSub(p, lampPoint(x, 0, STRIP_DEPTH)), { zone: ZONE.CHROME, ao: 0.8, mirror: true });
   }
+}
+
+function addLampCovers(mesh) {
+  // Keep a continuous seal around the optical pane, including the two
+  // cusps where a percentage of the housing width would vanish.
+  const sealWidth = .0010, seat = .5 * (RIM_A + SEAL_A);
+  const halfWidth = t => {
+    const a = _lamp.at(t, -1), b = _lamp.at(t, 1);
+    return .5 * Math.hypot(b[0] - a[0], b[1] - a[1]);
+  };
+  const tip = end => {
+    let outside = end, inside = end + (end === 0 ? 1 : -1) / (_lamp.M - 1);
+    for (let i = 0; i < 18; i++) {
+      const mid = .5 * (outside + inside);
+      if (halfWidth(mid) > sealWidth) inside = mid; else outside = mid;
+    }
+    return outside;
+  };
+  const first = tip(0), last = tip(1);
+  const cover = analyticSurface((x, a) => {
+    const u = clamp(x, 0, 1), t = lerp(first, last, u), v = clamp(a, -1, 1);
+    const extent = Math.max(0, Math.min(seat, 1 - sealWidth / halfWidth(t)));
+    const p = lampPoint(t, extent * v);
+    const fr = deckFrame(p[0], p[1]);
+    const bow = 0.0007 * (1 - v * v) * Math.sin(u * Math.PI);
+    return vAdd(fr.p, vScale(fr.n, bow - 0.0004));
+  }, 0.0002, 0.001);
+  // Each pointed end is a single physical tip. Both side returns meet on
+  // its thickness edge, so its normal must also have a single limit.
+  const start = cover.frame(0, 0), end = cover.frame(1, 0);
+  const lens = { frame: (x, a) => x === 0 ? start : x === 1 ? end : cover.frame(x, a) };
+  emitThickSurface(mesh, lens, linspace(0, 1, 186), linspace(-1, 1, 11), 0.0014,
+    { zone: ZONE.LENS, capU0: false, capU1: false, flip: cover.frame(0.48, 0).n[2] < 0 });
 }
 
 // ---- Nose panel's shut-line (photos 001, 002, 005) --------------------------------------------------
@@ -731,12 +848,21 @@ function addShutLines(mesh) {
 
 // ---- Section 4: Flared Central Carbon Nose Keel (001, 002) -----------------------------------------
 function addNoseKeel(mesh) {
+  // Profile 004: the unpainted support sweeps aft beneath the nose, reaches
+  // its narrow waist, then rakes forward to meet the wing. Its upper end
+  // runs inside the return so the paint/carbon junction has no daylight.
+  const leading = cubicPts([
+    [0.065, -2.503], [0.155, -2.475], [0.201, -2.458], [0.247, -2.444],
+    [0.276, -2.435], [0.291, -2.433], [0.310, -2.437], [0.323, -2.449],
+    [0.3374, -2.473], [0.3442, -2.4865], [0.3510, -2.5021],
+    [0.3577, -2.5168], [0.3611, -2.5250], [0.365, -2.5360],
+  ]);
   // u in [0, 1]: height bottom to top (+h), v in [0, 1]: chord LE to TE (+s)
   // su = +h, sv = +s -> (+h) x (+s) = +w (OUTWARD RIGHT!) -> flip: false!
   const keelSurf = analyticSurface((u, v) => {
     const uc = clamp(u, 0, 1), vc = clamp(v, 0, 1);
     const h = lerp(0.065, 0.365, uc);
-    const sLE = lerp(-2.555, -2.525, uc) - 0.012 * Math.sin(Math.PI * uc);
+    const sLE = leading.eval(h);
     const sTE = lerp(-2.240, -2.140, uc);
     const x = 0.5 * (1 - Math.cos(vc * Math.PI));
     const s = lerp(sLE, sTE, x);
@@ -747,7 +873,7 @@ function addNoseKeel(mesh) {
     return [s, halfW, h];
   }, 5e-4, 5e-4);
 
-  emitSurface(mesh, keelSurf, linspace(0, 1, 24), linspace(0.002, 0.998, 20), {
+  emitSurface(mesh, keelSurf, linspace(0, 1, 86), linspace(0, 1, 40), {
     flip: false,
     zone: ZONE.CARBON,
     ao: (u) => lerp(0.55, 0.85, Math.sin(Math.PI * clamp(u, 0, 1))),
@@ -964,47 +1090,32 @@ function addStructureAndLiners(mesh) {
   const sStructAft = FOREBODY_AFT_S - 0.002;
   const under = (s, w, clearance) => deckUpper(s, w) - clearance;
 
-  // 6A. Monocoque nose tub: side wall at the inboard suspension pickups, capped top deck
-  const tubW = pchipPts([
-    [-2.06, 0.175], [-1.85, 0.185], [-1.58, 0.195],
-    [-1.26, 0.212], [-1.14, 0.260], [-0.88, 0.340],
-  ]);
-  const tubHTop = pchipPts([
-    [-2.06, 0.495], [-1.85, 0.535], [-1.58, 0.552],
-    [-1.26, 0.570], [-1.14, 0.585], [-0.88, 0.605],
-  ]);
-  const tubHBot = pchipPts([
-    [-2.06, 0.155], [-1.88, 0.122], [-1.58, 0.115], [-0.88, 0.115],
-  ]);
-  const tubTop = (s, w) => Math.min(tubHTop.eval(s), under(s, w, 0.030));
-
-  const tubSideSurf = analyticSurface((u, v) => {
-    const uc = clamp(u, 0, 1), vc = clamp(v, 0, 1);
-    const s = lerp(-2.06, sStructAft, uc);
-    const w = tubW.eval(s) + 0.008 * Math.sin(Math.PI * vc);
-    return [s, w, lerp(tubHBot.eval(s), tubTop(s, w), vc)];
-  }, 5e-4, 5e-4);
-  emitSurface(mesh, tubSideSurf, linspace(0, 1, 20), linspace(0, 1, 8), {
-    flip: true, zone: ZONE.CARBON, ao: (_u, v) => lerp(0.24, 0.50, v), mirror: true,
-  });
-
-  const tubTopSurf = analyticSurface((u, v) => {
-    const uc = clamp(u, 0, 1), vc = clamp(v, 0, 1);
-    const s = lerp(-2.06, sStructAft, uc);
-    const w = vc * tubW.eval(s);
-    return [s, w, Math.min(tubHTop.eval(s) + 0.008 * (1 - vc * vc), under(s, w, 0.024))];
-  }, 5e-4, 5e-4);
-  emitSurface(mesh, tubTopSurf, linspace(0, 1, 16), linspace(0, 1, 6), {
-    flip: false, zone: ZONE.CARBON, ao: 0.30, mirror: true,
-  });
-
-  // 6B. Crash-box front bulkhead
-  const frontBulkhead = analyticSurface((u, v) => [
-    -2.06, clamp(u, 0, 1) * 0.175, lerp(0.155, 0.335, clamp(v, 0, 1)),
-  ], 5e-4, 5e-4);
-  emitSurface(mesh, frontBulkhead, linspace(0, 1, 5), linspace(0, 1, 5), {
-    flip: true, zone: ZONE.CARBON, ao: 0.25, mirror: true,
-  });
+  // In 001 the central carbon keel opens into the nose tub, with both
+  // suspension links emerging from rounded flanks. 003 sees those flanks
+  // through the main inlet. A transverse plate would face that camera.
+  const tubW = pchipPts([[-2.215,0],[-2.18,.026],[-2.11,.073],[-2.035,.117],
+    [-1.94,.157],[-1.85,.185],[-1.58,.195],[-1.26,.212],[-1.14,.260],[-.88,.340]]);
+  const tubHTop = pchipPts([[-2.215,.344],[-2.14,.387],[-2.06,.465],[-1.85,.535],
+    [-1.58,.552],[-1.26,.570],[-1.14,.585],[-.88,.605]]);
+  const tubHBot = pchipPts([[-2.215,.18],[-2.14,.158],[-2.06,.145],[-1.88,.122],
+    [-1.58,.115],[-.88,.115]]);
+  const tubPoint = (s, theta) => {
+    const c = Math.max(0,Math.cos(theta)), sn = Math.sin(theta);
+    const w = tubW.eval(s) * c ** .64;
+    const high = Math.min(tubHTop.eval(s), under(s,w,.028)), low = tubHBot.eval(s);
+    const h = lerp(low,high,.5 + .5 * Math.sign(sn) * Math.abs(sn) ** .72);
+    // The foremost cross section nests in the back of the nose keel.
+    const reach = .035 * sstep5(-2.10,-2.215,s) * (h - .18) / .164;
+    return [s+reach,w,h];
+  };
+  // At the nose these sections close onto a vertical line. Run both
+  // quarter-sections from the axis toward the flank so the first diagonals
+  // enter the side of the tub at both ends of that line.
+  for (const sign of [-1, 1]) {
+    const quarter = analyticSurface((s, arc) => tubPoint(s, sign * (Math.PI / 2 - arc)), .00025, .00025);
+    emitSurface(mesh, quarter, linspace(-2.215, sStructAft, 86), linspace(0, Math.PI / 2, 22),
+      { flip: sign < 0, zone: ZONE.CARBON, ao: .53 });
+  }
 
   // 6C. Suspension bay floor / forward undertray
   const bayFloorSurf = analyticSurface((u, v) => {
@@ -1017,18 +1128,6 @@ function addStructureAndLiners(mesh) {
   }, 5e-4, 5e-4);
   emitThickSurface(mesh, bayFloorSurf, linspace(0, 1, 16), linspace(0, 1, 8), 0.008, {
     flip: false, zone: ZONE.CARBON, ao: 0.26, mirror: true, capV0: false, capU1: false,
-  });
-
-  // 6D. Rear bay bulkhead / footwell wall
-  const rearBayWall = analyticSurface((u, v) => {
-    const uc = clamp(u, 0, 1), vc = clamp(v, 0, 1);
-    const w = lerp(0.25, 0.60, uc);
-    const hTop = Math.min(0.585, under(-1.14, w, 0.030));
-    const s = -1.14 - 0.020 * Math.sin(Math.PI * uc);
-    return [s, w, lerp(0.116, hTop, vc)];
-  }, 5e-4, 5e-4);
-  emitSurface(mesh, rearBayWall, linspace(0, 1, 8), linspace(0, 1, 8), {
-    flip: true, zone: ZONE.CARBON, ao: (_u, v) => lerp(0.20, 0.42, v), mirror: true,
   });
 
   // 6E. Outboard bay wall: closes the bay toward the wheelhouse below the fender's inner slope
@@ -1065,20 +1164,14 @@ function addStructureAndLiners(mesh) {
 
   // 6G. Dark backing cup under each louvre
   for (const L of _louvres) {
-    const dx = L.b[0] - L.a[0], dy = L.b[1] - L.a[1];
-    const len = Math.hypot(dx, dy) || 1;
-    let ux = dx / len, uy = dy / len;
-    if (ux < 0) { ux = -ux; uy = -uy; }
-    const ox = ux === dx / len ? L.a[0] : L.b[0], oy = ux === dx / len ? L.a[1] : L.b[1];
-    const pad = L.r + 0.0025;
     const cupSurf = analyticSurface((u, v) => {
-      const along = lerp(-pad * 0.85, len + pad * 0.85, clamp(u, 0, 1));
-      const across = (clamp(v, 0, 1) - 0.5) * (pad * 2.0);
-      const s = ox + ux * along - uy * across, w = oy + uy * along + ux * across;
-      const fr = deckFrame(s, w);
-      return vAdd(fr.p, vScale(fr.n, -0.012));
+      const t = clamp(u, 0, 1), d = L.length * t;
+      const ds = L.sCurve.deriv(d), dw = L.wCurve.deriv(d);
+      const across = (2 * v - 1) * (0.0014 + L.slit * Math.sin(Math.PI * t) ** 0.65) / Math.hypot(ds, dw);
+      const s = L.sCurve.eval(d) - dw * across, w = L.wCurve.eval(d) + ds * across;
+      return [s, w, deckUpper(s, w) - 0.018];
     }, 5e-4, 5e-4);
-    emitSurface(mesh, cupSurf, linspace(0, 1, 6), linspace(0, 1, 3), {
+    emitSurface(mesh, cupSurf, linspace(0, 1, 45), linspace(0, 1, 5), {
       flip: false, zone: ZONE.CARBON, ao: 0.12, mirror: true,
     });
   }
@@ -1095,4 +1188,24 @@ function addForebody(mesh) {
   addStructureAndLiners(mesh);
 }
 
-export { addForebody };
+// The first full waist section continues the actual mould at the cutoff.
+function forebodyJoin(p = 0, s = FOREBODY_AFT_S) {
+  let lo = 0.8, hi = 1;
+  for (let i = 0; i < 26; i++) {
+    const t = (lo + hi) / 2;
+    if (_skirt.frame(t, p).p[0] < s) lo = t; else hi = t;
+  }
+  return _skirt.frame((lo + hi) / 2, p).p;
+}
+
+const forebodyDeckHeight = deckUpper;
+// Carry the wheelhouse edge outboard of the stamped fender outlets so each
+// slit still has an open passage below its turned lip.
+const frontLinerRail = pchipPts(_louvres.map(louvre =>
+  louvre.poly.reduce((a, b) => a[1] > b[1] ? a : b)));
+function frontLinerInnerWidth(s, nominal) {
+  const first = _louvres[0].s0, last = _louvres.at(-1).s1;
+  const fade = sstep5(first - .04, first + .04, s) * (1 - sstep5(last - .04, last + .04, s));
+  return lerp(nominal, Math.max(nominal, frontLinerRail.eval(s) + .019), fade);
+}
+export { addForebody, addLampCovers, forebodyJoin, forebodyDeckHeight, frontLinerInnerWidth };

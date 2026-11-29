@@ -3,7 +3,7 @@
 //
 //   node tools/rb17/debug.mjs forebody "name1, name2" 'expression using those names'
 //
-// Example: node tools/rb17/debug.mjs forebody "sdfLamp, deckUpper" "[sdfLamp(-2.11, 0.895), deckUpper(-2.11, 0.895)]"
+// Example: node tools/rb17/debug.mjs forebody "deckUpper" "deckUpper(-2.11, 0.895)"
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';

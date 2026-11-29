@@ -1,18 +1,20 @@
-// Procedural Class-A Red Bull RB17 (final 2026 production specification, 3.150 m wheelbase).
+// Procedural Red Bull RB17, fitted to the silver final-design studio car on a 3.150 m model wheelbase.
 // Pure JavaScript NURBS / trimmed B-spline / analytical CAD generator — zero external binary meshes.
 import { CarMesh } from './rb17/cad.js';
 import { PKG, SUSP_PTS } from './rb17/package.js';
 import { buildFrontWheel, buildRearWheel, addWheelhouseAndBrakes } from './rb17/wheels.js';
-import { addForebody } from './rb17/forebody.js';
+import { addForebody, addLampCovers } from './rb17/forebody.js';
 import { addGreenhouse } from './rb17/greenhouse.js';
 import { addSuspension } from './rb17/suspension.js';
 import { addCockpit } from './rb17/cockpit.js';
+import { addSidepods } from './rb17/sidepod.js';
+import { addRear } from './rb17/rear.js';
 
 const RB17_META = {
   id: 'redbull_rb17',
   name: 'Red Bull RB17',
   shortName: 'RB17',
-  class: 'lmh',
+  class: 'track',
   primary: '#c4cad4',
   accent: '#0c1c3d',
   pattern: 5,
@@ -24,8 +26,8 @@ function buildArticulations(cockpitAnchors) {
   const toModel = (p, side = 1) => [p[1] * side, p[2], p[0]];
   const arts = [
     // Active rear wing trailing flap + airbrake (part 1)
-    { part: P.REAR_FLAP, channel: 'rearWing', pivot: [0, 0.72, 2.22], axis: [1, 0, 0], angle: [0.16, 0] },
-    { part: P.REAR_FLAP, channel: 'airBrake', pivot: [0, 0.72, 2.22], axis: [1, 0, 0], angle: [0, -0.52] },
+    { part: P.REAR_FLAP, channel: 'rearWing', pivot: [0, 0.772, 2.317], axis: [1, 0, 0], angle: [0.16, 0] },
+    { part: P.REAR_FLAP, channel: 'airBrake', pivot: [0, 0.772, 2.317], axis: [1, 0, 0], angle: [0, -0.52] },
     // Active front wing upper gull flap (part 3)
     { part: P.FRONT_FLAP, channel: 'frontFlap', pivot: [0, 0.145, -2.24], axis: [1, 0, 0], angle: [-0.14, 0] },
   ];
@@ -61,16 +63,24 @@ function buildRB17Car(opts = {}) {
   const body = new CarMesh();
   let cockpitAnchors = null;
 
-  if (want('forebody')) addForebody(body);
-  if (want('greenhouse')) addGreenhouse(body);
+  const lenses = new CarMesh();
+  const glazing = new CarMesh();
+  if (want('forebody')) {
+    addForebody(body);
+    addLampCovers(lenses);
+  }
+  if (want('greenhouse')) addGreenhouse(body, glazing);
   if (want('wheels') || want('brakes')) addWheelhouseAndBrakes(body);
   if (want('suspension')) addSuspension(body);
   if (want('cockpit')) cockpitAnchors = addCockpit(body);
+  if (want('sidepod')) addSidepods(body);
+  if (want('rear')) addRear(body);
 
   const wheel = want('wheels') ? buildFrontWheel() : new CarMesh().build();
   const wheelRear = want('wheels') ? buildRearWheel() : new CarMesh().build();
 
   const dims = {
+    useForPhysics: true,
     wheelbase: PKG.wheelbase,
     trackF: PKG.trackF,
     trackR: PKG.trackR,
@@ -85,6 +95,8 @@ function buildRB17Car(opts = {}) {
   return {
     ...RB17_META,
     body: body.build(),
+    lampCovers: lenses.build(),
+    glazing: glazing.build(),
     wheel,
     wheelRear,
     dims,

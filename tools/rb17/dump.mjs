@@ -72,6 +72,8 @@ for (const name of SECTIONS) {
   let car;
   try { car = buildRB17Car({ sections: [name] }); } catch (err) { console.error(`section ${name}: ${err.message}`); process.exit(1); }
   push(name, 'body', car.body);
+  if (name === 'forebody' && car.lampCovers) push('lamp_covers', 'optics', car.lampCovers);
+  if (name === 'greenhouse' && car.glazing) push('canopy_glazing', 'glazing', car.glazing);
   if (name === 'wheels') wheels = car;
 }
 if (wheels) {

@@ -168,6 +168,22 @@ def iso_contour(photo_name, rect, level, seed, sigma=1.5, channel=None, bright=F
     return best[:, ::-1] + [x0, y0]
 
 
+def insert_reviewed_arc(points, observations):
+    """Replace one ambiguous bank of a closed image trace with its independent survey."""
+    from scipy.interpolate import PchipInterpolator
+    points = np.asarray(points)
+    samples = np.asarray(observations)
+    y = np.linspace(samples[0, 1], samples[-1, 1], int(np.ptp(samples[:, 1]) / 2) + 1)
+    arc = np.column_stack((PchipInterpolator(samples[:, 1], samples[:, 0])(y), y))
+    a, b = [np.argmin(np.linalg.norm(points - p, axis=1)) for p in arc[[0, -1]]]
+    rotated = np.roll(points, -a, axis=0)
+    j = (b - a) % len(points)
+    lengths = np.linalg.norm(np.diff(np.vstack((rotated, rotated[0])), axis=0), axis=1)
+    if lengths[:j].sum() < lengths[j:].sum():
+        return np.vstack((arc, rotated[j + 1:]))
+    return np.vstack((rotated[1:j], arc[::-1]))
+
+
 def run_traces(prefixes, sheets=True):
     import trace as edge_trace
 
@@ -188,6 +204,8 @@ def run_traces(prefixes, sheets=True):
             options = {k: entry[k] for k in ("mode", "corridor", "sigma", "snap", "smoothing", "refine", "gamma") if k in entry}
             points, quality = edge_trace.follow(cam.photo, entry["seeds"], closed=closed,
                                                 waypoints=closed or entry.get("waypoints", False), **options)
+        if "reviewedArc" in entry:
+            points = insert_reviewed_arc(points, entry["reviewedArc"])
         done[name] = {"feature": entry.get("feature", name.split(".")[0]), "camera": entry["camera"],
                       "side": entry.get("side", "R"), "closed": closed, "points": np.round(points, 2).tolist()}
         print(f"{name}: {len(points)} points, strength {quality:.2f}")

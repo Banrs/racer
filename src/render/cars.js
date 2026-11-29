@@ -1,7 +1,8 @@
 // Car renderer: the field is drawn as instanced draws (bodies, wheels) per CarModel and level of detail (models live in
 // the car slot, src/world/carslot.js), plus a soft contact-occlusion decal under each car.
-import { gpu, shader, renderPipeline, buffer, indexBuffer, texture, mipCount, sampler, fullscreenPipeline, downsampleMips, WGSL_DOWN_COLOR } from '../gpu/device.js';
-import { WGSL_VIEW, WGSL_COMMON, WGSL_GBUFFER, WGSL_FRAME_BINDINGS, frameBindGroupLayout, gbufferTargets, DEPTH_MAIN, depthShadow, shadowPrimitive, VERTEX_LAYOUT, MODEL, GBUFFER_FORMATS, DEPTH_FORMAT } from './common.js';
+import { gpu, shader, renderPipeline, buffer, indexBuffer, texture, mipCount, sampler, bindGroup, fullscreenPipeline, downsampleMips, WGSL_DOWN_COLOR } from '../gpu/device.js';
+import { WGSL_VIEW, WGSL_COMMON, WGSL_GBUFFER, WGSL_FRAME_BINDINGS, frameBindGroupLayout, gbufferTargets, transparentTargets, DEPTH_READ, DEPTH_MAIN, depthShadow, shadowPrimitive, VERTEX_LAYOUT, MODEL, GBUFFER_FORMATS, DEPTH_FORMAT } from './common.js';
+import { WGSL_CAR_LENSES } from './carlenses.js';
 import { MeshBuilder } from './mesh.js';
 import { ZONE, AERO_CHANNELS, RIG_CHANNELS, driverHeadRig } from '../world/carslot.js';
 import { sphereInFrustum, clamp, saturate } from '../core/math.js';
@@ -246,6 +247,10 @@ ${model.textures?.detail ? `    if (in.flags.x > 0.5) {
     if (zone == ${ZONE.STATUSLED}) { col = vec3f(0.025, 1.0, 0.12); on = 1.0; strength = 0.3; }
     s.albedo = mix(col * 0.026 + 0.004, col, on); s.roughness = 0.32;
     s.emissive = safetyLedNits(view.sunColor.w) * strength * on;
+  } else if (zone == ${ZONE.TOWSTRAP}) {
+    s.albedo = vec3f(0.46, 0.013, 0.009); s.roughness = 0.77;
+  } else if (zone == ${ZONE.MACHINED}) {
+    s.albedo = vec3f(0.72, 0.74, 0.76); s.metallic = 1.0; s.roughness = 0.31;
   } else if (zone == ${ZONE.CARBON}) {
     let weave = 0.8 + 0.2 * step(0.5, fract((lp.x + lp.z) * 55.0)) * step(0.5, fract((lp.x - lp.z) * 55.0));
     s.albedo = vec3f(0.018) * weave; s.roughness = 0.4; s.model = ${MODEL.CLEARCOAT}.0; s.param = 0.4;
@@ -635,6 +640,14 @@ class Cars {
       attributes: [4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15].map((loc, i) => ({ shaderLocation: loc, offset: i * 16, format: 'float32x4' })),
     };
     const buffers = [VERTEX_LAYOUT, inst];
+    if (this.models.some(m => m.lampCovers?.indices.length || m.glazing?.indices.length)) {
+      const module = shader('car-glazing', WGSL_CAR_LENSES);
+      this.lensPipeline = await renderPipeline({
+        label: 'car-glazing', layout: 'auto', vertex: { module, entryPoint: 'vs', buffers },
+        fragment: { module, entryPoint: 'fs', targets: transparentTargets() },
+        primitive: { topology: 'triangle-list', cullMode: 'back' }, depthStencil: DEPTH_READ,
+      });
+    }
     const decalTargets = GBUFFER_FORMATS.map((format, i) => (i === 2
       ? { format, writeMask: GPUColorWrite.BLUE, blend: { color: { srcFactor: 'zero', dstFactor: 'src' }, alpha: { srcFactor: 'zero', dstFactor: 'one' } } }
       : { format, writeMask: 0 }));
@@ -672,7 +685,8 @@ class Cars {
       ]);
       const { min, max } = body[0];
       const radius = Math.max(3.2, Math.hypot(Math.max(-min[0], max[0]), Math.max(0.55 - min[1], max[1] - 0.55), Math.max(-min[2], max[2])));
-      return { radius, pipeG, pipeS, module, materialGroup, shadowMaterial, lods: body.map((b, l) => [b, front[l], rear[l]]), reflectionBody: bodyLods[1] };
+      const optics = [m.glazing, m.lampCovers].filter(p => p?.indices.length).map((p, i) => toMesh(p, tag + '-glass-' + i));
+      return { radius, pipeG, pipeS, module, materialGroup, shadowMaterial, optics, lods: body.map((b, l) => [b, front[l], rear[l]]), reflectionBody: bodyLods[1] };
     }));
     const s0 = this.slots[0];
     this.blas = buildCarBlas(this.slots.map((slot) => slot.reflectionBody));
@@ -837,6 +851,28 @@ class Cars {
         const key = this.modelIndex[i] * 3 + lod[i * 2 + sh], L = runs.length;
         if (L && runs[L - 3] === key && runs[L - 2] + runs[L - 1] === i) runs[L - 1]++;
         else runs.push(key, i, 1);
+      }
+    }
+  }
+
+  drawGlazing(pass, renderer) {
+    const runs = this.runs?.[0];
+    if (!this.lensPipeline || !runs?.length) return;
+    if (this.lensSky !== renderer.atmo.cubeView || this.lensView !== renderer.main.ubo) {
+      this.lensSky = renderer.atmo.cubeView;
+      this.lensView = renderer.main.ubo;
+      this.lensGroup = bindGroup(this.lensPipeline, 0, [this.lensView, this.lensSky, sampler('linear')], 'car-glazing');
+    }
+    for (let r = 0; r < runs.length; r += 3) {
+      const optics = this.slots[Math.floor(runs[r] / 3)].optics;
+      if (!optics.length) continue;
+      pass.setPipeline(this.lensPipeline);
+      pass.setBindGroup(0, this.lensGroup);
+      pass.setVertexBuffer(1, this.bodyBuf);
+      for (const mesh of optics) {
+        pass.setVertexBuffer(0, mesh.vb);
+        pass.setIndexBuffer(mesh.ib, 'uint32');
+        pass.drawIndexed(mesh.indexCount, runs[r + 2], 0, 0, runs[r + 1]);
       }
     }
   }

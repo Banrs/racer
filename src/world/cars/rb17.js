@@ -9,6 +9,7 @@ import { addSuspension } from './rb17/suspension.js';
 import { addCockpit } from './rb17/cockpit.js';
 import { addSidepods } from './rb17/sidepod.js';
 import { addRear, RAIN_LENS } from './rb17/rear.js';
+import { REAR_WING_PIVOT } from './rb17/tailWing.js';
 
 const RB17_META = {
   id: 'redbull_rb17',
@@ -26,8 +27,8 @@ function buildArticulations(cockpitAnchors) {
   const toModel = (p, side = 1) => [p[1] * side, p[2], p[0]];
   const arts = [
     // Active rear wing trailing flap + airbrake (part 1)
-    { part: P.REAR_FLAP, channel: 'rearWing', pivot: [0, 0.772, 2.317], axis: [1, 0, 0], angle: [0.16, 0] },
-    { part: P.REAR_FLAP, channel: 'airBrake', pivot: [0, 0.772, 2.317], axis: [1, 0, 0], angle: [0, -0.52] },
+    { part: P.REAR_FLAP, channel: 'rearWing', pivot: REAR_WING_PIVOT, axis: [1, 0, 0], angle: [0.16, 0] },
+    { part: P.REAR_FLAP, channel: 'airBrake', pivot: REAR_WING_PIVOT, axis: [1, 0, 0], angle: [0, -0.52] },
     // Active front wing upper gull flap (part 3)
     { part: P.FRONT_FLAP, channel: 'frontFlap', pivot: [0, 0.145, -2.24], axis: [1, 0, 0], angle: [-0.14, 0] },
   ];

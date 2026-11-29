@@ -5,7 +5,7 @@ import { CubicSpline1D, NurbsCurve, UniformField, analyticSurface, clamp, cubicP
 import { FOREBODY_AFT_S, PKG, greenhouseEdge } from './package.js';
 import { forebodyDeckHeight, forebodyJoin } from './forebody.js';
 import { floorCrest } from './floor.js';
-import { CLAM_SECTIONS, CLAM_KNOTS, VAULT, VAULT_KNOTS } from './bodySections.js';
+import { CLAM_SECTIONS, CLAM_KNOTS, INBOARD_CLAM, VAULT, VAULT_KNOTS } from './bodySections.js';
 import { REAR_BAY, REAR_DIE } from './rearBayFit.js';
 import { emitCutDeck } from './deckMesh.js';
 
@@ -26,8 +26,14 @@ const rails = CLAM_SECTIONS[0].slice(1).map((_, j) =>
 const endWidth = rails[16];
 const widthDelta = JOIN[1] - endWidth.eval(FOREBODY_AFT_S);
 const tailWidth = 0.953;
-const deckWidth = s => endWidth.eval(s) + widthDelta * (1 - sstep5(FOREBODY_AFT_S, -0.67, s))
+const stockDeckWidth = s => endWidth.eval(s) + widthDelta * (1 - sstep5(FOREBODY_AFT_S, -0.67, s))
   + (tailWidth - endWidth.eval(END)) * sstep5(1.87, END, s);
+// In 005 the front of the rear haunch crosses the gilled blade at about
+// s = .60 m. The outer paint overhangs the narrower vault revealed in 003.
+const leadingHaunch = cubicPts([[.30,0], [.37,.007], [.41,.019], [.45,.033], [.49,.044],
+  [.55,.054], [.64,.057], [.72,.053], [.81,.044], [.90,.035], [.98,.022],
+  [1.06,.008], [1.13,.0015], [1.18,0]], 0, 0);
+const deckWidth = s => stockDeckWidth(s) + leadingHaunch.eval(clamp(s, .30, 1.18));
 // Upper edge of the rear wheel exit in 009 at its trailing station. The
 // shallow centre and the outside turn are also visible below the wing in 007.
 const exitCrown = pchipPts([[0.141, 0.580], [0.158, 0.600], [0.184, 0.612],
@@ -48,7 +54,7 @@ function deckSection(s) {
   const w = [], h = [], inner = controls[0], outer = controls.at(-1);
   for (let k = 0; k <= 28; k++) {
     const p = cross.eval(k / 28), t = (p[1] - inner[1]) / (outer[1] - inner[1]);
-    w.push(lerp(root.w, deckWidth(s), t));
+    w.push(lerp(root.w, stockDeckWidth(s), t) + leadingHaunch.eval(clamp(s, .30, 1.18)) * sstep5(.47, 1, t));
     h.push(p[2] + (root.h - inner[2]) * (1 - t) ** 2 +
       crown.eval(clamp(s, 0.55, END)) * sstep5(0.50, 0.83, w[k]));
   }
@@ -90,10 +96,16 @@ function baseDeckHeight(s, w) {
   return h + band * lift;
 }
 const rearDie = new UniformField(REAR_DIE);
+const inboardClam = new UniformField(INBOARD_CLAM);
 function clamPressHeight(s, w) {
+  const root = greenhouseEdge(s);
   const mask = sstep5(0.78, 1.00, s) * (1 - sstep5(1.93, 2.16, s))
-    * sstep5(0.002, 0.052, w - greenhouseEdge(s).w) * (1 - sstep5(0.68, 0.82, w));
-  return baseDeckHeight(s, w) + mask * rearDie.eval(s, w);
+    * sstep5(0.002, 0.052, w - root.w) * (1 - sstep5(0.68, 0.82, w));
+  const stock = baseDeckHeight(s, w) + mask * rearDie.eval(s, w);
+  const fair = sstep5(.26, .58, s) * (1 - sstep5(1.67, 1.94, s)) * (1 - sstep5(.505, .625, w));
+  if (fair === 0) return stock;
+  const t = (w - root.w) / (.638 - root.w);
+  return lerp(stock, root.h + inboardClam.eval(s, t) - inboardClam.eval(s, 0), fair);
 }
 // The five extraction mouths are cut into the steep wheel-side wall.
 // 005 establishes their stations; 008 exposes the upper edge hidden in
@@ -124,52 +136,38 @@ const extractorHoles = extractorGuides.map(([toe, shoulder], i) => {
   }));
   return [...sides[0], ...sides[1].reverse().slice(1, -1)];
 });
-// The foreground fender in 001 hides the lower half of the rear haunch.
-// The exposed upper silhouette gives the breadth and turn of the section;
-// 004 constrains its crown, and 013 shows the steep return over the tyre.
-const browInboard = pchipPts([[1.33,0],[1.55,0],[1.61,-.003],[1.68,-.0115],
-  [1.74,-.0155],[1.80,-.0095],[1.90,0]]);
-const browRise = pchipPts([[1.33,0],[1.56,0],[1.64,.008],[1.72,.014],
-  [1.79,.009],[1.90,0]]);
-const extractorSections = new Map();
-function extractorHeight(s, w) {
-  // In 005 the wheel shoulder starts its rise ahead of the first cut and
-  // rolls out well past the last. Carry that mould along the entire haunch.
-  const domain = sstep5(.80, 1.33, s) * (1 - sstep5(1.85, 2.17, s));
-  if (domain <= 0 || w < .565 || w > .945) return clamPressHeight(s, w);
-  let section = extractorSections.get(s);
-  if (!section) {
-    let rim = .55;
-    for (let i = 0; i < REAR_BAY.length; i++) {
-      const a = REAR_BAY[i], b = REAR_BAY[(i + 1) % REAR_BAY.length];
-      if ((a[0] > s) !== (b[0] > s)) rim = Math.max(rim, lerp(a[1], b[1], (s - a[0]) / (b[0] - a[0])));
-    }
-    const sw = shoulderRails.map(([width, height], i) => {
-      const at = clamp(s, extractorGuides[0][i][0], extractorGuides.at(-1)[i][0]);
-      return [width.eval(at), height.eval(at)];
-    });
-    const at = clamp(s,1.33,1.90);
-    sw[1][0] += browInboard.eval(at);
-    sw[1][1] += browRise.eval(at);
-    const start = Math.min(rim, sw[0][0] - .0035), end = .945;
-    const crown = clamPressHeight(s, .899) - .008;
-    // The bank turns up immediately outside the openings and then folds
-    // over the tyre. Its near-vertical face is visible along the full arch
-    // in the 013 close-up. A straight diagonal here passes through the tyre.
-    const shoulder = [[.019,.16], [.055,.395], [.105,.565], [.175,.675],
-      [.29,.789], [.48,.89], [.70,.965], [1,1]]
-      .map(([u, v]) => [lerp(sw[1][0], .899, u), lerp(sw[1][1], crown, v)]);
-    shoulder.push([end, clamPressHeight(s,end)]);
-    section = { start, spline: pchipPts([[start, clamPressHeight(s, start)], ...sw, ...shoulder]) };
-    if (extractorSections.size > 150) extractorSections.clear();
-    extractorSections.set(s, section);
-  }
-  const h = clamPressHeight(s, w);
-  const join = sstep5(section.start, section.start + .003, w) * (1 - sstep5(.905, .945, w));
-  return lerp(h, section.spline.eval(w), domain * join);
-}
+// The strip of rear paint visible above the front fender in 001 is the
+// crown of the rear wheel cover. These transverse heights follow that strip
+// at its high station. 005 locates the slit across the crown, while 006/008
+// show the upper skin continuing over the recessed outboard wheel shoulder.
+const crownAcross = cubicPts([[.540,.609], [.567,.609], [.589,.6095], [.602,.612],
+  [.611,.620], [.620,.635], [.628,.654], [.636,.676], [.642,.696], [.648,.712], [.661,.728], [.684,.744],
+  [.705,.753], [.731,.761], [.756,.768], [.784,.7735], [.816,.7785],
+  [.848,.782], [.879,.7845], [.911,.786], [.951,.7867], [.972,.787],
+  [.991,.785], [1.008,.778], [1.025,.762]]);
+const crownAlong = cubicPts([[.72,-.169], [.83,-.156], [.93,-.140], [1.02,-.117],
+  [1.10,-.089], [1.18,-.055], [1.28,-.025],
+  [1.40,-.009], [1.52,-.002], [1.59,0], [1.67,-.0045], [1.77,-.016],
+  [1.87,-.030], [1.97,-.057], [2.07,-.100], [2.15,-.144]]);
+// Follow the bank as it leans outboard aft of the extractors. The transverse
+// crown is the same continuous shoulder that appears in 001 and 013.
+const bankBend = cubicPts([[.74,-.057], [.94,-.035], [1.10,-.020], [1.29,-.011],
+  [1.52,-.009], [1.65,-.009], [1.74,-.004], [1.84,.013], [1.95,.020], [2.13,.026]]);
+const bankFoot = cubicPts([[.74,.575], [.88,.573], [1.04,.554], [1.12,.563],
+  [1.20,.574], [1.31,.595], [1.43,.610], [1.53,.622], [1.62,.636],
+  [1.73,.649], [1.79,.650], [1.86,.642], [1.91,.633], [2.04,.635], [2.14,.630]]);
 function deckHeight(s, w) {
-  return extractorHeight(s, w);
+  const stock = clamPressHeight(s, w);
+  const run = sstep5(.73, 1.00, s) * (1 - sstep5(1.94, 2.15, s));
+  if (!run) return stock;
+  const fair = run * sstep5(.468, .573, w);
+  if (!fair) return stock;
+  const shift = bankBend.eval(clamp(s, .74, 2.13)) * sstep5(.574, .635, w) * (1 - sstep5(.68, .80, w));
+  const foot = bankFoot.eval(clamp(s, .74, 2.14)), peak = .786 + crownAlong.eval(s);
+  const section = (crownAcross.eval(w - shift) - .609) / (.786 - .609);
+  const upper = crownAcross.eval(w) + crownAlong.eval(s);
+  const mould = lerp(lerp(foot, peak, section), upper, sstep5(.724, .810, w));
+  return lerp(stock, mould, fair);
 }
 const deck = analyticSurface((s, w) => [s, w, deckHeight(s, w)], 0.0006, 0.0005);
 
@@ -210,59 +208,107 @@ const bladeSections = [
   [0.905, 0.779, 0.262, 0.731, 0.230], [0.950, 0.748, 0.278, 0.692, 0.254],
   [1.005, 0.686, 0.280, 0.640, 0.256], [1.061, 0.609, 0.264, 0.581, 0.241],
 ];
-// [station, sweep, inner breadth, outer breadth, half chord, throat depth].
-// Four openings are exposed in 005. 004 and 003 reveal the other two
-// under the rear shoulder, on the same descending silver blade.
+// Inner and outer stations and breadths, forward bow, plan gap and press
+// depth. 005/011 give the rounded forward lips. From 004/015 the next leaf
+// drops behind that lip and rises gradually into the following one.
 const LOUVRES = [
-  [-0.128, 0.152, 0.700, 0.864, 0.0145, 0.020],
-  [ 0.028, 0.152, 0.704, 0.864, 0.0145, 0.020],
-  [ 0.186, 0.148, 0.710, 0.860, 0.0140, 0.019],
-  [ 0.354, 0.137, 0.710, 0.866, 0.0135, 0.019],
-  [ 0.509, 0.139, 0.705, 0.826, 0.0134, 0.019],
-  [ 0.646, 0.134, 0.679, 0.790, 0.0125, 0.017],
+  [-.116, .025, .674, .868, .055, .019, .033],
+  [ .048, .160, .686, .853, .059, .020, .035],
+  [ .221, .316, .706, .852, .063, .022, .037],
+  [ .383, .463, .715, .840, .064, .021, .036],
+  [ .533, .595, .705, .809, .053, .019, .032],
+  [ .664, .734, .680, .782, .053, .016, .028],
 ];
-function louvreRise(s, w) {
-  let rise = 0;
-  for (const [start, sweep, innerW, outerW, half] of LOUVRES) {
-    if (s < start - 0.05 || s > start + sweep + 0.05) continue;
-    if (w < innerW || w > outerW) continue;
-    const q = clamp((w - innerW) / Math.max(0.01, outerW - innerW), 0, 1);
-    const end = Math.sin(Math.PI * q) ** 0.72;
-    const centre = start + sweep * (q + 0.17 * Math.sin(Math.PI * q));
-    const fore = centre - half * end - 0.003;
-    const aft = centre + half * end + 0.004;
-    rise += 0.009 * end * Math.exp(-(((s - fore) / 0.021) ** 2));
-    rise += 0.014 * end * Math.exp(-(((s - aft) / 0.028) ** 2));
-  }
-  return rise;
+function louvreLip(louvre, q) {
+  return lerp(louvre[0], louvre[1], q) - louvre[4] * Math.sqrt(4 * q * (1 - q));
 }
-function louvrePolygon([start, sweep, innerW, outerW, half]) {
-  const path = sign => linspace(0, 1, 30).map(t => {
-    const s = start + sweep * (t + 0.17 * Math.sin(Math.PI * t));
-    return [s + sign * half * Math.sin(Math.PI * t) ** 0.75, lerp(innerW, outerW, t)];
+function louvreFall(s, w) {
+  let drop = 0;
+  for (const louvre of LOUVRES) {
+    const [start, end, inner, outer, bow, gap, depth] = louvre;
+    if (s < start - bow || s > end + .16 || w <= inner || w >= outer) continue;
+    const q = (w - inner) / (outer - inner), envelope = 4 * q * (1 - q);
+    const fore = louvreLip(louvre, q), aft = fore + gap * Math.sqrt(envelope);
+    if (s <= fore || s >= aft + .138) continue;
+    const amplitude = depth * sstep5(0, .16, q) * (1 - sstep5(.82, 1, q));
+    const recovery = 1 - Math.max(0, s - aft) / .138;
+    drop += amplitude * sstep5(fore, aft, s) * recovery ** 3;
+  }
+  return drop;
+}
+function louvrePolygon(louvre) {
+  const path = aft => linspace(0, Math.PI, 39).map(angle => {
+    const q = (1 - Math.cos(angle)) / 2;
+    return [louvreLip(louvre, q) + aft * louvre[5] * Math.sin(angle), lerp(louvre[2], louvre[3], q)];
   });
-  return [...path(1), ...path(-1).reverse().slice(1, -1)];
+  return [...path(1), ...path(0).reverse().slice(1, -1)];
 }
 const columns = (rows, fn = cubicPts) => rows[0].slice(1).map((_, j) => fn(rows.map(r => [r[0], r[j + 1]])));
 const [bladeWidth, bladeHeight, hemWidth, hemHeight] = columns(bladeSections);
 const vaultRails = [0, 1, 2, 3].map(i => new NurbsCurve(VAULT.map(row => row[i]), 3, VAULT_KNOTS));
 const vaultS = linspace(VAULT_KNOTS[0], VAULT_KNOTS.at(-1), 101);
 const vaultMouth = columns(vaultS.map(s => vaultRails[0].eval(s)), pchipPts);
+const vaultInside = columns(vaultS.map(s => vaultRails[1].eval(s)), pchipPts);
 const [branchW, branchH] = columns(vaultS.map(s => vaultRails[3].eval(s)), pchipPts);
 // Rear wheel cap edge in plan and its lift above the shoulder, in metres.
-const capSections = [[0.972, 0.928, 0.002], [1.078, 0.941, 0.002], [1.18, 0.950, 0.004],
-  [1.35, 0.959, 0.009], [1.46, 0.959, 0.011], [1.495, 0.954, 0.011], [1.535, 0.920, 0.011],
-  [1.576, 0.865, 0.011], [1.62, 0.831, 0.010], [1.68, 0.820, 0.008], [1.82, 0.827, 0.006],
-  [1.96, 0.850, 0.005], [2.034, 0.870, 0.005]];
-const [capW, capStep] = columns(capSections, pchipPts);
+const capSections = [[.938,.936,.000], [1.014,.946,.002], [1.10,.954,.004],
+  [1.18,.958,.006], [1.28,.962,.009], [1.39,.964,.012], [1.46,.965,.017],
+  [1.480,.964,.021], [1.499,.960,.024], [1.516,.951,.027], [1.537,.928,.030],
+  [1.563,.896,.033], [1.589,.868,.035], [1.614,.848,.036], [1.641,.836,.037],
+  [1.676,.829,.039], [1.714,.827,.040], [1.83,.835,.034], [1.96,.854,.018],
+  [2.034,.871,.006], [2.10,.885,0]];
+const [capW, capStep] = columns(capSections);
 const capStart = capSections[0][0], capEnd = capSections.at(-1)[0];
 const capOpen = s => sstep5(capStart, capStart + 0.065, s) * (1 - sstep5(capEnd - 0.055, capEnd, s));
+const capLap = .042;
+// The side elevation sees the near guard outside the vent. From 001 that
+// breadth sits behind the mirror. Carry the measured 004 crown on this
+// outboard roll while the inboard cap retains its head-on cross section.
+const sideCrown = cubicPts([[.96,.632], [1.10,.720], [1.214,.757], [1.30,.7794],
+  [1.388,.7991], [1.477,.8102], [1.538,.8129], [1.581,.8137], [1.614,.8127],
+  [1.666,.8078], [1.722,.7982], [1.77,.7876], [1.83,.7703], [1.889,.7541],
+  [1.948,.7330], [2.04,.685], [2.11,.639]]);
+// Outside the open slit the wheel guard has its own, lower crown. The side
+// and low rear views show a continuous arc above the wheel opening.
+const guardRail = cubicPts([[1.05,.639], [1.13,.681], [1.20,.717], [1.27,.741],
+  [1.34,.755], [1.41,.763], [1.48,.767], [1.55,.769], [1.62,.765],
+  [1.68,.755], [1.74,.741], [1.80,.730], [1.88,.718], [1.96,.701], [2.08,.648]]);
+function wheelShoulderHeight(s, w) {
+  const h = deckHeight(s, w), open = capOpen(s);
+  if (!open) return h;
+  const lip = capW.eval(s), outside = deckWidth(s);
+  const cross = sstep5(lip, outside, w);
+  const sideRelief = lerp(.25, .69, sstep5(1.48, 1.70, s));
+  const depth = capStep.eval(s) * open;
+  const shoulder = h - depth * lerp(1, sideRelief, cross);
+  const fair = sstep5(1.08, 1.25, s) * (1 - sstep5(1.94, 2.085, s));
+  const width = outside - lip, t = Math.max(0, (w - lip) / width), b = 1 - t;
+  const lap = Math.max(0, lip - w);
+  const inner = deckHeight(s, lip) - depth - .12 * lap + .003 * sstep5(.016, capLap, lap);
+  const outer = guardRail.eval(s);
+  const guard = lerp(shoulder, b * b * (1 + 2 * t) * inner + t * t * (3 - 2 * t) * outer
+    + width * t * b * (.12 * b + .55 * t), fair);
+  if (w <= .951 || s <= 1.00 || s >= 2.09) return guard;
+  const crest = outside - .017;
+  const side = sstep5(1.00, 1.10, s) * (1 - sstep5(1.98, 2.09, s)) * sstep5(.951, crest, w);
+  const roll = .009 * (Math.max(0, w - crest) / .017) ** 2;
+  return lerp(guard, sideCrown.eval(s) - roll, side);
+}
+// The fixed liner sits beneath the receiving panel, including its inboard
+// overlap below the wheel cover. Its rolled edge stays visible in 006/008.
+function rearLinerCeiling(s, w) {
+  const open = capOpen(s);
+  if (!open) return deckHeight(s, w);
+  const lip = capW.eval(s), start = lip - capLap * open;
+  return lerp(deckHeight(s, w), wheelShoulderHeight(s, w) - .002 * open,
+    sstep5(start - .022, start, w));
+}
 // The forebody exit is a lateral aperture beneath the uninterrupted waist.
 // Only at the rear-wheel tunnel does the vented shell leave the upper deck.
 const bladeSectionsAt = new Map();
 function bladeSection(s) {
   if (bladeSectionsAt.has(s)) return bladeSectionsAt.get(s);
-  const at = clamp(s, vaultS[0], vaultS.at(-1)), fork = sstep5(vaultS[0], .245, s);
+  const at = clamp(s, vaultS[0], vaultS.at(-1)), fork = sstep5(.30, .51, s);
   const seam = deckWidth(s), seamH = deckHeight(s, seam);
   const wi = lerp(seam, branchW.eval(at), fork), hi = lerp(seamH, branchH.eval(at), fork);
   const wo = bladeWidth.eval(s), ho = bladeHeight.eval(s), wh = hemWidth.eval(s), hh = hemHeight.eval(s);
@@ -282,7 +328,7 @@ function bladeZ(s, w) {
   const span = Math.max(.002, wt - wi), t = (w - wi) / span, b = 1 - t;
   const h = b * b * (1 + 2 * t) * hi + t * t * (3 - 2 * t) * ho
     + span * t * b * (b * innerSlope - t * outerSlope);
-  return h + louvreRise(s, w);
+  return h - louvreFall(s, w);
 }
 const blade = analyticSurface((s, w) => [s, w, bladeZ(s, w)], 0.0006, 0.0005);
 
@@ -292,9 +338,9 @@ function addLowerBlade(mesh) {
   const loops = emitCutDeck(mesh, blade, sGrid, linspace(0.50, 1.0, 82),
     s => { const p = bladeSection(s); return [p.wi, p.wt]; }, holes, ZONE.PAINT);
   for (let i = 0; i < loops.length; i++) {
-    const depth = LOUVRES[i][5];
+    const depth = LOUVRES[i][6];
     emitTrimFlange(mesh, blade, loops[i], {
-      rollR: 0.005, depth, zone: ZONE.PAINT, innerZone: ZONE.CARBON, rollSegs: 6, depthSegs: 3,
+      rollR: 0.0021, depth, zone: ZONE.PAINT, innerZone: ZONE.CARBON, rollSegs: 6, depthSegs: 3,
     });
     emitPocketFloor(mesh, blade, loops[i], depth + .006);
   }
@@ -342,9 +388,8 @@ function addUpperClam(mesh) {
     });
   }
   const shoulder = analyticSurface((s, t) => {
-    const open = capOpen(s), lip = capW.eval(s), w = lerp(lip - open * 0.015, deckWidth(s), t);
-    const recess = capStep.eval(s) * open * (1 - sstep5(lip + 0.005, deckWidth(s), w));
-    return [s, w, deckHeight(s, w) - recess];
+    const w = lerp(capW.eval(s) - capOpen(s) * capLap, deckWidth(s), t);
+    return [s, w, wheelShoulderHeight(s, w)];
   });
   const edgeS = linspace(capStart, capEnd, 164);
   emitSurface(mesh, shoulder, edgeS, linspace(0, 1, 20), { zone: ZONE.PAINT });
@@ -358,13 +403,30 @@ function addUpperClam(mesh) {
   const bottom = pchipPts([[1.04, 0.276], [1.10, 0.235], [1.18, 0.125], [1.47, 0.115], [1.83, 0.175],
     [1.96, 0.396], [2.08, 0.419], [END, 0.432]]);
   const wall = analyticSurface((s, u) => {
-    const topW = deckWidth(s), topH = deckHeight(s, topW), t = clamp(u, 0, 1);
+    const topW = deckWidth(s), topH = wheelShoulderHeight(s, topW), t = clamp(u, 0, 1);
     const rise = sstep5(0.14, 0.34, s), arch = sstep5(1.04, 1.17, s);
     const at = clamp(s, vaultS[0], vaultS.at(-1));
     const hem = lerp(topH, lerp(vaultMouth[1].eval(at), bottom.eval(Math.max(s, 1.04)), arch), rise);
     const hemW = lerp(topW, lerp(vaultMouth[0].eval(at), topW - 0.008, arch), rise);
-    const w = lerp(topW, hemW, t * t) + rise * 0.008 * Math.sin(Math.PI * Math.min(1, t * 2));
-    return [s, lerp(w, exitSideWidth(topW, t), sstep5(2.00, END, s)), lerp(topH, hem, t)];
+    const sideRoll = .012 * (1 - Math.exp(-7 * t)) * (1 - t) ** 2 * rise;
+    const shoulderSlope = (topH - wheelShoulderHeight(s, topW - .001)) / .001;
+    const w = lerp(topW, hemW, t * t) + sideRoll;
+    const fade = sstep5(2.00, END, s);
+    const side = [s, lerp(w, exitSideWidth(topW, t), fade),
+      lerp(lerp(topH, hem, t * t * (2 - t)) + sideRoll * shoulderSlope, lerp(topH, hem, t), fade)];
+    const wrap = rise * (1 - sstep5(.96, 1.13, s));
+    if (!wrap) return side;
+    // In 003 the roof curls into the mouth and down its rear jamb. Follow
+    // the roof tangent over the edge, then turn inboard into the vault.
+    const drop = Math.max(0, topH - hem);
+    const out = Math.min(.019, drop * .40), back = Math.min(.055, drop * .42);
+    const slope = (topH - deckHeight(s, topW - .001)) / .001;
+    const inner = vaultInside.map(rail => rail.eval(at));
+    const underSlope = clamp((inner[1] - hem) / Math.min(-.003, inner[0] - hemW), -1, 1);
+    const a = 1 - t, b = 3 * a * t;
+    const sw = a ** 3 * topW + b * (a * (topW + out) + t * (hemW + back)) + t ** 3 * hemW;
+    const sh = a ** 3 * topH + b * (a * (topH + out * slope) + t * (hem + back * underSlope)) + t ** 3 * hem;
+    return [s, lerp(side[1], sw, wrap), lerp(side[2], sh, wrap)];
   });
   const A = PKG.archR;
   const cut = (_s, _t, p) => Math.hypot(p[0] - A.s, p[2] - A.h) -
@@ -400,7 +462,7 @@ function addUpperClam(mesh) {
     const a = roof.frame(s, 1).p, b = vaultRails[2].eval(s), c = vaultRails[3].eval(s);
     return vLerp(vLerp(a, b, t), vLerp(b, c, t), t);
   });
-  emitSurface(mesh, duct, vaultS, linspace(0, 1, 20), { zone: ZONE.CARBON, ao: 0.54 });
+  emitSurface(mesh, duct, vaultS, linspace(0, 1, 20), { zone: (_s, t) => t < .65 ? ZONE.PAINT : ZONE.CARBON, ao: .65 });
 }
 
 function addFloorFences(mesh) {
@@ -463,4 +525,4 @@ function addSidepods(mesh) {
   addFloorFences(mesh);
 }
 
-export { addSidepods, deckWidth, deckHeight, baseDeckHeight, tailExitSide, rearLinerInnerWidth };
+export { addSidepods, deckWidth, deckHeight, baseDeckHeight, tailExitSide, rearLinerCeiling, rearLinerInnerWidth };

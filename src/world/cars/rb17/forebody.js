@@ -117,10 +117,8 @@ function nearestEdge(s, w) {
 // ---- Fender cap and the slot along its edge ----------------------------------------------------------
 // Over the wheel the fender is two layers (photos 002, 004, 005, 011). The cap is the upper one: the deck's own
 // surface (package.js upperDeckH), ending in a crisp edge about 5 mm thick, the lip. The outer body carries on
-// beneath it as a shoulder. Along the cap's outboard side and round its rear corner the shoulder falls away under
-// the lip into the throat of a vent, so the edge stands over a black slot: a hairline at its forward end, 5 mm by
-// the wheel's crown, 10 mm at the corner (read off the side photograph column by column). Behind the corner,
-// where the lip runs aft toward the mirror, the slot closes and the cap just steps down onto the painted pocket.
+// beneath it as a shoulder and runs on under the lip, in its shadow: a hairline of a step at the forward end,
+// 10 mm by the wheel's crown, 15 mm at the rear corner (read off the side photograph column by column).
 // The shoulder's surface is a second loft (FIT.loft.low); both were fitted to the same skin for the first and
 // last 60 mm of the lip's run, so the step opens from nothing at both ends.
 const [GAP_S0, GAP_S1] = FIT.gap.range;
@@ -134,8 +132,9 @@ const _gapEdgeW = pchipPts(pairs(FIT.gap.edge).filter((_, i, a) => i % 3 === 0 |
 const gapEdgeW = (s) => _gapEdgeW.eval(clamp(s, GAP_S0, GAP_S1));
 const inGap = (s) => s > GAP_S0 && s < GAP_S1;
 const gapOpen = (s) => sstep5(GAP_S0, GAP_S0 + GAP_EASE, s) * (1 - sstep5(GAP_S1 - GAP_EASE, GAP_S1, s));
-// 1 where the slot is a vent, 0 where it is closed.
-const throatOpen = (s) => sstep5(-1.93, -1.80, s) * (1 - sstep5(-1.42, -1.35, s));
+// Nothing under the lip is black (user's note on photo 004): the shoulder simply runs on beneath the cap and
+// lies in the shadow it casts. So the throat is closed everywhere; this would be 1 where a vent should open.
+const throatOpen = (_s) => 0;
 // Inner edge of the painted shoulder, measured from the lip (negative = beneath the cap).
 const shelfInner = (s) => lerp(-GAP_UNDER, GAP_REVEAL, throatOpen(s));
 const deckRaw = upperDeckH;
@@ -551,11 +550,11 @@ function addSkirt(mesh) {
 // A tub sunk into the skin along the lamp's outline (photos 002, 010): a painted chamfer at the rim, gloss-black
 // walls and floor, six projector blocks standing on the floor of the pod and, along the brow, a shallow channel
 // with a light bar. There is no cover over it: the game has no clear material, and the tub reads the same without.
-const TUB_DEPTH = 0.011;         // floor of the pod below the skin
+const TUB_DEPTH = 0.020;         // floor of the pod below the skin
 const STRIP_DEPTH = 0.0032;      // floor of the channel along the brow
 const TUB_FLOOR = 0.80;          // share of the outline's width the floor keeps: the walls lean in
 const RIM_A = 0.962, RIM_DROP = 0.0011;
-const BAR_A = 0.34, BAR_DEPTH = 0.0010;
+const BAR_A = 0.30, BAR_DEPTH = 0.0010;
 // A point of the lamp: plan position from the outline's own coordinates (x along it, a across), sunk square to the skin.
 function lampPoint(x, a, depth = 0) {
   const [s, w] = _lamp.at(x, a);
@@ -584,24 +583,31 @@ const LAMP_NECK = (() => {
   for (let i = 10; i <= 80; i++) if (lampWidth(i / 100) < 0.7 * widest) return i / 100;
   return 0.35;
 })();
-const BAR_X0 = LAMP_NECK - 0.012, BAR_X1 = 0.985;
+const BAR_X0 = LAMP_NECK + 0.010, BAR_X1 = 0.985;
 // Six blocks fill the pod from 14 mm inside its head to the neck.
 const POD_LENGTH = _lampArc[Math.round(LAMP_NECK * 400)];
 const BLOCK_PITCH = (POD_LENGTH - 0.026) / 6, BLOCK_FIRST = 0.014 + 0.5 * BLOCK_PITCH;
 const lampDepth = (x) => lerp(TUB_DEPTH, STRIP_DEPTH, sstep5(LAMP_NECK - 0.07, LAMP_NECK + 0.01, x));
-// The six projector blocks: centre on the floor, axes along and across the pod, half-sizes.
+// The six projector blocks stand square to the ground (user's note on photos 002 and 010), not square to the
+// skin: each is an upright box, its lit face vertical and looking straight out of the fender's front, its sides
+// vertical and its top level, and they step down the pod like stairs. T is the box's level axis across, B is up,
+// n is the way it faces; c is the middle of its back.
+const BLOCK_HALF_W = 0.0140, BLOCK_HALF_H = 0.0100, BLOCK_HALF_D = 0.0075;
 const LAMP_BLOCKS = (() => {
   const out = [];
   for (let i = 0; i < 6; i++) {
     const x = lampXAt(BLOCK_FIRST + i * BLOCK_PITCH);
     const [s, w] = _lamp.at(x, 0);
-    const n = deckFrame(s, w).n;
-    const c = lampPoint(x, 0, TUB_DEPTH);
-    let T = vSub(lampPoint(x + 0.008, 0, TUB_DEPTH), lampPoint(x - 0.008, 0, TUB_DEPTH));
-    T = vNorm(vSub(T, vScale(n, vDot(T, n))));
-    const B = vCross(n, T);
-    const half = 0.5 * vLen(vSub(lampPoint(x, 1), lampPoint(x, -1)));
-    out.push({ c, T, B, n, hl: 0.435 * BLOCK_PITCH, hw: Math.min(0.0140, half * TUB_FLOOR * 0.72) });
+    const skin = deckFrame(s, w);
+    const level = Math.hypot(skin.n[0], skin.n[1]) || 1;
+    const n = [skin.n[0] / level, skin.n[1] / level, 0];
+    const B = [0, 0, 1];
+    const T = vCross(B, n);
+    // Deep enough that the box's upper front edge stays 2 mm under the skin.
+    const reach = BLOCK_HALF_D * vDot(skin.n, n) + BLOCK_HALF_H * skin.n[2];
+    const depth = Math.min(TUB_DEPTH - 0.002, reach + 0.002);
+    const centre = vSub(skin.p, vScale(skin.n, depth));
+    out.push({ c: vSub(centre, vScale(n, BLOCK_HALF_D)), T, B, n, hl: BLOCK_HALF_W, hw: BLOCK_HALF_H, H: 2 * BLOCK_HALF_D });
   }
   return out;
 })();
@@ -616,7 +622,7 @@ function emitFacing(mesh, fn, us, vs, toward, opts) {
 
 // One projector block: bright-metal walls, a bevel and a flat face that are lit.
 function emitLampBlock(mesh, blk) {
-  const H = TUB_DEPTH - 0.0030, bev = 0.0040, r = 0.0052, N = 6;
+  const H = blk.H, bev = 0.0028, r = 0.0038, N = 6;
   const ring = (hl, hw, rr, z, tilt) => {
     const pts = [];
     const corners = [[hl - rr, hw - rr, 0], [-(hl - rr), hw - rr, 0.5 * Math.PI], [-(hl - rr), -(hw - rr), Math.PI], [hl - rr, -(hw - rr), 1.5 * Math.PI]];
@@ -688,10 +694,13 @@ function addHeadlamps(mesh) {
 
   // Light bar in the channel: a lit face standing a little proud of the floor, bright-metal sides
   const barX = linspace(BAR_X0, BAR_X1, 90);
-  emitFacing(mesh, (x, a) => lampPoint(clamp(x, BAR_X0, BAR_X1), clamp(a, -1, 1) * BAR_A, BAR_DEPTH), barX, [-1, -0.5, 0, 0.5, 1], outward,
+  // The bar tapers only at the blocks' end, where it grows out of the pod from a point (user's note); toward the
+  // strip's tip it keeps its share of the channel, which narrows of itself.
+  const barA = (x) => BAR_A * (0.06 + 0.94 * sstep(BAR_X0, BAR_X0 + 0.09, x));
+  emitFacing(mesh, (x, a) => lampPoint(clamp(x, BAR_X0, BAR_X1), clamp(a, -1, 1) * barA(clamp(x, BAR_X0, BAR_X1)), BAR_DEPTH), barX, [-1, -0.5, 0, 0.5, 1], outward,
     { zone: ZONE.HEADLIGHT, ao: 1.0, mirror: true });
   for (const side of [1, -1]) {
-    emitFacing(mesh, (x, q) => lampPoint(clamp(x, BAR_X0, BAR_X1), side * BAR_A * (1 + 0.06 * q), lerp(BAR_DEPTH, STRIP_DEPTH, q)), barX, [0, 1],
+    emitFacing(mesh, (x, q) => lampPoint(clamp(x, BAR_X0, BAR_X1), side * barA(clamp(x, BAR_X0, BAR_X1)) * (1 + 0.06 * q), lerp(BAR_DEPTH, STRIP_DEPTH, q)), barX, [0, 1],
       (x, _q, p) => vSub(p, lampPoint(x, 0, STRIP_DEPTH)), { zone: ZONE.CHROME, ao: 0.8, mirror: true });
   }
 }

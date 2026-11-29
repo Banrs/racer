@@ -28,7 +28,7 @@ VIEWS = {
     "crown_plan": {"cam": "rbat_plan", "rect": [1400, 4300, 6200, 7100], "zebraAxis": (0.0, 1.0, 0.0)},
     # The forebody through each calibrated camera, large enough to read form and outline together
     "fore_side": {"cam": "rbat_side", "rect": [600, 2900, 5500, 4700]},
-    "fore_front": {"cam": "rbat_front", "rect": [1300, 2000, 5700, 4500]},
+    "fore_front": {"cam": "rbat_front", "rect": [1300, 1700, 5700, 4500]},
     "fore_high": {"cam": "tg02_high_front", "rect": [1900, 1500, 7000, 5000]},
     "fore_q34": {"cam": "tg03_front34", "rect": [700, 2500, 6700, 5300]},
     "fore_plan": {"cam": "rbat_plan", "rect": [1100, 4100, 6300, 7300], "zebraAxis": (0.0, 1.0, 0.0)},

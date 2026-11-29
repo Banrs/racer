@@ -366,8 +366,11 @@ def main():
         # is right to a few millimetres) and the lamp's surround (the lamp lies on the photographs in three views).
         # The lamp's anchors run all round its outline: a few single ones each leave a dimple of their own.
         cover = np.asarray(json.loads((SCAN / "curves_fore.json").read_text())["lampCover"], float)[::8]
+        # The front edge of the nose is right in the earlier car as well (side photograph, s < -2.5): pin the
+        # correction there, or the raised centre panel behind it lifts the brow's lip too.
+        tip = sil[(sil[:, 1] < 0.30)][::6] + [0.012, 0.0]
         anchors = np.array([(a, b) for a in np.arange(-2.0, -0.85, 0.10) for b in np.arange(0.72, 1.03, 0.075)]
-                           + [(a, b) for a, b in cover])
+                           + [(a, b) for a, b in cover] + [(a, b) for a, b in tip])
         pts = photo_points()
         if len(slot):
             # the top of the cap's edge, a few millimetres in from the lip

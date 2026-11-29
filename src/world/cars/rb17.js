@@ -8,7 +8,7 @@ import { addGreenhouse } from './rb17/greenhouse.js';
 import { addSuspension } from './rb17/suspension.js';
 import { addCockpit } from './rb17/cockpit.js';
 import { addSidepods } from './rb17/sidepod.js';
-import { addRear } from './rb17/rear.js';
+import { addRear, RAIN_LENS } from './rb17/rear.js';
 
 const RB17_META = {
   id: 'redbull_rb17',
@@ -104,8 +104,8 @@ function buildRB17Car(opts = {}) {
     articulations: buildArticulations(cockpitAnchors),
     anchors: {
       headlights: [[-0.84, 0.52, -2.08], [0.84, 0.52, -2.08]],
-      taillights: [[-0.82, 0.36, 2.30], [0.82, 0.36, 2.30]],
-      rainLight: [0, 0.318, 2.432],
+      taillights: [[-0.824, .373, 2.288], [0.824, .373, 2.288]],
+      rainLight: [0, RAIN_LENS.h, RAIN_LENS.s],
       exhausts: [[0, 0.71, 1.66]],
       chase: [0, 0.68, 0],
       bonnet: [0, 0.86, -1.25],

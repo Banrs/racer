@@ -1,7 +1,7 @@
 // Master vehicle package & shared boundary curves for the procedural Red Bull RB17.
 // Locked to 3.150 m wheelbase (confirmed against Michelin 31/71-18 front & 34/73-18 rear slicks on studio plates).
 // Car Frame: [s, w, h] in metres (s = aft from axle midpoint, w = right, h = up).
-import { pchipPts, cubicPts, clamp, sstep5, UniformField } from './cad.js';
+import { pchipPts, cubicPts, clamp, sstep5, RailLoft } from './cad.js';
 import { FIT } from './fitdata.js';
 
 const SCALE_FROM_R57 = 3.150 / 3.185;
@@ -70,11 +70,16 @@ const PKG = {
 // ---- Shared Master Boundary Curves (0.000 mm seam guarantee across independent section modules) ----
 const FOREBODY_AFT_S = -0.88;
 
-// 1. Carbon greenhouse / roof hoop / engine coaming outer boundary: s in [-1.902, +2.190] -> { w, h }
+// 1. Carbon greenhouse / roof hoop / engine coaming outer boundary: s in [GH_S0, +2.190] -> { w, h }
 //    Shared by forebody (bonnet cowl), sidepod (door beltline), rear (haunch engine-cover split), and greenhouse!
+//    Its front is the wiper housing (photo 005): a tongue of carbon with a half-round nose at s = -1.918,
+//    46 mm wide a side there and widening to 64 mm before it flares into the windscreen's base.
+const GH_S0 = -1.918, COWL_NOSE_R = 0.046;
 const _ghEdgeW = pchipPts([
-  [-1.880, 0.0650],
-  [-1.800, 0.0655],
+  [-1.918, 0.0400],
+  [-1.872, 0.0470],
+  [-1.830, 0.0560],
+  [-1.790, 0.0630],
   [-1.740, 0.0665],
   [-1.705, 0.0700],
   [-1.663, 0.0840],
@@ -106,7 +111,7 @@ const _ghEdgeW = pchipPts([
 ]);
 
 const _ghEdgeH = cubicPts([
-  [-1.902, 0.586],
+  [GH_S0, 0.586],
   [-1.750, 0.609],
   [-1.560, 0.614],
   [-1.375, 0.615],
@@ -124,25 +129,25 @@ const _ghEdgeH = cubicPts([
   [ 2.190, 0.580],
 ]);
 
-// Upper skin of the forebody: a smooth height field h(s, w) fitted to the reference car (tools/rb17/fit_fore.py).
-const _deckField = new UniformField(FIT.deck, true);
+// Upper skin of the forebody: a height field h(s, w) lofted through rails that follow the car's own lines, their
+// heights fitted to lines and outlines measured in the photographs (tools/rb17/loft.py, fit_deck.py).
+const _deckField = new RailLoft(FIT.loft, FIT.loft.cap);
 const DECK_AFT_S = -0.62;   // the fitted field ends just aft of this; the hand-drawn rails take over behind it
 function upperDeckH(s, w) {
   return _deckField.eval(s, w);
 }
 
-// The cowl tongue starts with a flat front edge at s = -1.902: half-width 43 mm, then a 22 mm corner radius
-// into near-parallel sides 130 mm apart (photo 002).
-const COWL_FRONT_S = -1.902, COWL_FRONT_W = 0.043, COWL_CORNER_R = 0.022;
 function greenhouseEdgeW(sc) {
-  if (sc >= COWL_FRONT_S + COWL_CORNER_R) return _ghEdgeW.eval(sc);
-  const d = COWL_CORNER_R - (sc - COWL_FRONT_S);
-  return COWL_FRONT_W + Math.sqrt(Math.max(0, COWL_CORNER_R * COWL_CORNER_R - d * d));
+  const d = sc - GH_S0;
+  const side = _ghEdgeW.eval(sc);
+  if (d >= COWL_NOSE_R) return side;
+  const u = 1 - Math.max(0, d) / COWL_NOSE_R;
+  return side * Math.sqrt(Math.max(0, 1 - u * u));
 }
 
 // Forward of the sidepods the greenhouse stands on the fitted deck; further aft on the hand-drawn rail.
 function greenhouseEdge(s) {
-  const sc = clamp(s, -1.902, 2.190);
+  const sc = clamp(s, GH_S0, 2.190);
   const w = Math.max(0, greenhouseEdgeW(sc));
   const rail = _ghEdgeH.eval(sc);
   const k = sstep5(FOREBODY_AFT_S, DECK_AFT_S - 0.03, sc);
@@ -151,7 +156,7 @@ function greenhouseEdge(s) {
 
 // 2. Greenhouse centreline spine height h(s): windscreen -> roof crown -> engine coaming
 const _ghSpineH = cubicPts([
-  [-1.902, 0.589],
+  [GH_S0, 0.589],
   [-1.750, 0.614],
   [-1.520, 0.662],
   [-1.375, 0.714],
@@ -173,7 +178,7 @@ const _ghSpineH = cubicPts([
 
 // The cowl tongue lies flush in the nose skin, so its centre line is the deck's; the canopy rises from it further aft.
 function greenhouseSpineH(s) {
-  const sc = clamp(s, -1.902, 2.190);
+  const sc = clamp(s, GH_S0, 2.190);
   const rail = _ghSpineH.eval(sc);
   const k = sstep5(-1.76, -1.56, sc);
   return k >= 1 ? rail : upperDeckH(sc, 0) * (1 - k) + rail * k;
@@ -262,4 +267,4 @@ const SUSP_PTS = {
   },
 };
 
-export { SCALE_FROM_R57, PKG, upperDeckH, greenhouseEdge, greenhouseSpineH, FOREBODY_AFT_S, forebodyAftSection, rearCrest, rearArchPoint, frontArchPoint, SUSP_PTS };
+export { SCALE_FROM_R57, PKG, GH_S0, upperDeckH, greenhouseEdge, greenhouseSpineH, FOREBODY_AFT_S, forebodyAftSection, rearCrest, rearArchPoint, frontArchPoint, SUSP_PTS };

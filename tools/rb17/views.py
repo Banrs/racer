@@ -26,6 +26,21 @@ VIEWS = {
     "gap": {"cam": "tg11_rearward_detail", "rect": [2600, 200, 7400, 3000]},
     "bay": {"cam": "tg02_high_front", "rect": [2100, 2000, 6600, 4700]},
     "crown_plan": {"cam": "rbat_plan", "rect": [1400, 4300, 6200, 7100], "zebraAxis": (0.0, 1.0, 0.0)},
+    # The forebody through each calibrated camera, large enough to read form and outline together
+    "fore_side": {"cam": "rbat_side", "rect": [600, 2900, 5500, 4700]},
+    "fore_front": {"cam": "rbat_front", "rect": [1300, 2000, 5700, 4500]},
+    "fore_high": {"cam": "tg02_high_front", "rect": [1900, 1500, 7000, 5000]},
+    "fore_q34": {"cam": "tg03_front34", "rect": [700, 2500, 6700, 5300]},
+    "fore_plan": {"cam": "rbat_plan", "rect": [1100, 4100, 6300, 7300], "zebraAxis": (0.0, 1.0, 0.0)},
+    "fore_low": {"cam": "tg10_low_front_detail", "rect": [1500, 300, 13500, 6800]},
+    "fore_rear": {"cam": "tg11_rearward_detail", "rect": [1500, 0, 9500, 4600]},
+    "capedge": {"cam": "tg02_high_front", "rect": [2050, 2250, 3350, 3750]},
+    "lamp_hf": {"cam": "tg02_high_front", "rect": [2300, 3250, 3500, 4450]},
+    "ws_hf": {"cam": "tg02_high_front", "rect": [4300, 800, 8700, 3700]},
+    "ws_plan": {"cam": "rbat_plan", "rect": [2600, 3300, 7600, 5150], "zebraAxis": (0.0, 1.0, 0.0)},
+    "ws_side": {"cam": "rbat_side", "rect": [3300, 2300, 7300, 4100]},
+    "lamp_front": {"cam": "rbat_front", "rect": [1750, 2550, 2950, 3550]},
+    "capside": {"cam": "rbat_side", "rect": [2500, 3250, 4500, 3750]},
     # Free cameras on spots that needed a closer look
     "gapstart": {"eye": (-2.45, 1.55, 1.05), "target": (-1.93, 0.90, 0.62), "fov": 16, "size": (1600, 1000)},
     "tail": {"eye": (-0.25, 1.75, 1.15), "target": (-0.98, 0.92, 0.60), "fov": 18, "size": (1600, 1000)},
@@ -37,4 +52,5 @@ SETS = {
     "rearset": ["rear_lq", "rear_q", "rear_uq", "rear"],
     "cp1": ["front", "high_front", "front34", "side", "plan", "nose_detail", "rearward_detail"],
     "close": ["cowl", "lamp", "corner", "corner_far", "gap", "bay", "crown_plan"],
+    "fore": ["fore_side", "fore_front", "fore_high", "fore_q34", "fore_plan", "fore_low", "fore_rear"],
 }

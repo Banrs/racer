@@ -43,6 +43,7 @@ GAP_EASE = 0.06
 CENTRE_POINTS = [(-2.529, 0.405), (-2.371, 0.483), (-1.906, 0.603), (-1.762, 0.640)]
 # The rim of the bay rolls in. Along the far rim (inboard and aft) the photographs show the roll's foot, which lies
 # below and inside the skin's own edge; along the near rim (front) they show the skin itself.
+SKIN_LINES = ("shut", "bay")     # lines of photo-curves.json measured in space, which the skin must pass through
 BAY_ROLL_DROP = 0.018
 BAY_ROLL_REACH = 0.015
 
@@ -109,6 +110,8 @@ def photo_points():
     path = HERE / "photo-curves.json"
     curves = json.loads(path.read_text()) if path.exists() else {}
     for name, rec in curves.items():
+        if name not in SKIN_LINES:
+            continue          # lines laid on the skin (the lamp's outline) say nothing about where the skin is
         p = np.asarray(rec["points"], float)
         if name == "bay":
             front = (p[:, 0] < -1.96) & (p[:, 1] > 0.25) & (p[:, 1] < 0.50)
@@ -361,8 +364,10 @@ def main():
             print(f"centre line from the side photograph: {len(centre)} points, s {centre[:, 0].min():.2f} to {centre[:, 0].max():.2f}")
         # Where the earlier car is believed: the fender's cap and outer shoulder (its outline in the side photograph
         # is right to a few millimetres) and the lamp's surround (the lamp lies on the photographs in three views).
+        # The lamp's anchors run all round its outline: a few single ones each leave a dimple of their own.
+        cover = np.asarray(json.loads((SCAN / "curves_fore.json").read_text())["lampCover"], float)[::8]
         anchors = np.array([(a, b) for a in np.arange(-2.0, -0.85, 0.10) for b in np.arange(0.72, 1.03, 0.075)]
-                           + [(-2.10, 0.88), (-2.16, 0.80), (-2.24, 0.70), (-2.32, 0.58), (-2.39, 0.46), (-2.44, 0.34)])
+                           + [(a, b) for a, b in cover])
         pts = photo_points()
         if len(slot):
             # the top of the cap's edge, a few millimetres in from the lip

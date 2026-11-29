@@ -103,7 +103,7 @@ const SETTINGS_SCHEMA = {
   field: { label: 'Rivals', def: 'same', options: [['same', 'My class'], ['mixed', 'Mixed (F1 + Le Mans)']], hint: 'My class: rivals in the same kind of car as yours. Mixed: Formula 1 and Le Mans cars together, F1 at the front.' },
   // the start, kept per kind of field: a grid with a Formula 1 car in it (startF1), or Le Mans cars only (startLM)
   startF1: { label: 'Start', def: 'standing', options: [['standing', 'Standing start'], ['formation', 'Formation lap'], ['rolling', 'Rolling start']], hint: 'Standing start: the race begins on the grid. Formation lap: follow the field around a lap first, then the grid. Rolling start: a run-up to the line at pace.' },
-  startLM: { label: 'Start', def: 'rolling', options: [['rolling', 'Rolling start'], ['standing', 'Standing start'], ['formation', 'Formation lap']], hint: 'Rolling start: a run-up to the line at pace. Standing start: the race begins on the grid. Formation lap: a whole lap behind the pace first, then the rolling start.' },
+  startLM: { label: 'Start', def: 'rolling', options: [['rolling', 'Rolling start'], ['lemans', 'Le Mans start'], ['standing', 'Standing start'], ['formation', 'Formation lap']], hint: 'Rolling start: a run-up to the line at pace. Le Mans start: cars in echelon along the pit wall as drivers sprint across and climb in. Standing start: the race begins on the grid. Formation lap: a whole lap behind the pace first.' },
   setup: { label: 'Tyres', def: 'circuit', options: [['circuit', 'Circuit default'], ['standard', 'Race slick'], ['qualifying', 'Quali slick']], hint: 'Le Mans cars and the prototype. Quali slick: more grip, a sharper limit. Spa defaults to the quali slick.' },
   gridSize: { label: 'Grid size', def: 20, options: [[0, 'Drivers only'], [4, '4 cars'], [8, '8 cars'], [12, '12 cars'], [16, '16 cars'], [20, '20 cars']], hint: 'Drivers only: no AI rivals (alone on track in single player). Otherwise AI rivals fill the grid up to this many cars.' },
   difficulty: { label: 'AI difficulty', def: 0.62, options: [[0.45, 'Rookie'], [0.62, 'Pro'], [0.78, 'Ace'], [0.92, 'Legend']], hint: 'How hard the AI rivals push.' },
@@ -385,10 +385,12 @@ function createMenu(host, hintEl, api) {
       } else if (it.detail && it.page) { node.classList.add('sub'); lab.append(el('small', 'sum', it.detail())); }
       else if (it.detail) node.append(el('span', 'val ro', it.detail()));
       if (it.primary || it.page) node.append(el('span', 'go', it.primary ? '→' : '›'));
+      if (it.disabled) { node.style.opacity = '0.42'; node.setAttribute('aria-disabled', 'true'); }
       const i = m.rows.length;
       node.addEventListener('pointerenter', (e) => { if (e.pointerType !== 'touch') m.focus(i, true); });
       node.addEventListener('click', (e) => {
         m.focus(i, true);
+        if (it.disabled) return;
         if (it.key) step(row, e.target === row.prev ? -1 : 1, e.target !== row.prev && e.target !== row.next);
         else m.accept();
       });
@@ -420,7 +422,7 @@ function createMenu(host, hintEl, api) {
   };
   m.accept = () => {
     const row = m.rows[m.index];
-    if (!row) return;
+    if (!row || row.item.disabled) return;
     const it = row.item;
     if (it.key) step(row, 1, true);
     else if (it.back) m.back();
@@ -616,11 +618,15 @@ function createUI(root, handlers) {
   const back = { back: true, hint: '' };
   const credits = () => {
     const list = el('div', 'ag-model-credits');
-    for (const car of MENU_CARS) {
-      if (!car.author && !car.licence && !car.source) continue;
-      const entry = el('div', 'credit-model'), label = el(car.source ? 'a' : 'strong', '', car.name);
-      if (car.source) { label.href = car.source; label.target = '_blank'; label.rel = 'noopener noreferrer'; }
-      entry.append(label, el('span', '', [car.author, car.licence].filter(Boolean).join(' · ')));
+    const extraCredits = [
+      { name: 'MakeHuman Base Mesh, Rig & Morph Targets', author: 'MakeHuman Team', licence: 'CC0 1.0', source: 'https://github.com/makehumancommunity/makehuman' },
+      { name: 'F1 Helmet Austrian GP 2018 (modified)', author: 'VTX (@VTX_car)', licence: 'CC BY-NC-SA 4.0', source: 'https://sketchfab.com/3d-models/f1-helmet-austrian-gp-2018-4c655f55a60a4600a21a90f47edae638' },
+    ];
+    for (const item of [...MENU_CARS, ...extraCredits]) {
+      if (!item.author && !item.licence && !item.source) continue;
+      const entry = el('div', 'credit-model'), label = el(item.source ? 'a' : 'strong', '', item.name);
+      if (item.source) { label.href = item.source; label.target = '_blank'; label.rel = 'noopener noreferrer'; }
+      entry.append(label, el('span', '', [item.author, item.licence].filter(Boolean).join(' · ')));
       list.append(entry);
     }
     if (!list.children.length) list.append(el('p', '', 'Alpenglow Prototype'));
@@ -808,7 +814,33 @@ function createUI(root, handlers) {
     ]; } },
     conditions: { title: 'Conditions', get items() { return [roomRow('weather'), roomRow('timeOfDay'), back]; } },
     grid: { title: 'Grid', get items() {
-      return [roomRow('gridSize'), roomRow('grid'), roomRow('difficulty'), roomRow('field'), roomRow(startKey()), ...(lobbyView.connected ? [roomRow('contact')] : []), back];
+      const sk = startKey();
+      const startRow = canSet()
+        ? { label: 'Start', page: 'start', detail: () => optionText(sk), hint: 'How the race starts (Le Mans start is available for Le Mans Hypercar fields).' }
+        : roomRow(sk);
+      return [roomRow('gridSize'), roomRow('grid'), roomRow('difficulty'), roomRow('field'), startRow, ...(lobbyView.connected ? [roomRow('contact')] : []), back];
+    } },
+    start: { title: 'Start', get items() {
+      const sk = startKey(), allowLM = sk === 'startLM';
+      const choices = [
+        ['rolling', 'Rolling start', 'A run-up to the line at pace.'],
+        ['standing', 'Standing start', 'The race begins from a standstill on the grid.'],
+        ['formation', 'Formation lap', 'Follow the field around a full lap behind the pace first.'],
+        ['lemans', 'Le Mans start', allowLM
+          ? 'Cars stand in echelon along the pit wall; drivers sprint across the tarmac, climb in and drive away.'
+          : 'Available for Le Mans Hypercar fields only (disabled for Formula 1 and mixed fields).'],
+      ];
+      return [
+        ...choices.map(([id, label, hint]) => {
+          const disabled = id === 'lemans' && !allowLM;
+          return {
+            label, disabled, hint,
+            detail: () => (disabled ? 'LMH only' : settings[sk] === id ? 'Selected' : ''),
+            run: () => { if (disabled) return; setSetting(sk, id); titleMenu.back(); },
+          };
+        }),
+        back,
+      ];
     } },
     online: onlinePage,
     host: hostPage,

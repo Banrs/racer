@@ -370,9 +370,20 @@ class Race {
 
   // Where a car's driver is in the Le Mans start (see LE MANS START above).
   boardStage(car, out = {}) {
-    const b = car.board;
+    const b = car.board, r = car.runner;
     out.stage = 'away'; out.t = 1;
     if (!b) return out;
+    if (r) {
+      if (this.phase === 'formation' || this.phase === 'grid') {
+        out.stage = r.dsq ? 'dsq' : 'wait'; out.t = 0; return out;
+      }
+      out.stage = r.state;
+      if (r.state === 'enter') out.t = clamp(r.enterT, 0, 1);
+      else if (r.state === 'fire') out.t = clamp(r.fireT, 0, 1);
+      else if (r.state === 'run') out.t = clamp(1 - r.dDoor / Math.max(1, r.totalDist), 0, 1);
+      else out.t = r.state === 'away' ? 1 : 0;
+      return out;
+    }
     if (this.phase === 'formation' || this.phase === 'grid') { out.stage = 'wait'; out.t = 0; return out; }
     let t = this.time;
     for (const stage of ['react', 'run', 'enter', 'fire']) {
@@ -382,9 +393,10 @@ class Race {
     return out;
   }
 
-  // How far the driver's door stands open in the Le Mans start: pulled open over DOOR_SWING seconds as the driver
-  // arrives (from the last strides of the run), open while they climb in, shut again before the engine fires.
+  // How far the driver's door stands open in the Le Mans start: pulled open as the driver arrives at the left door,
+  // held open while climbing in, pulled shut again before the engine fires.
   doorOpen(car) {
+    if (car.runner) return car.runner.doorOpen;
     const b = car.board;
     if (!b) return 0;
     const st = this.boardStage(car, this._stage || (this._stage = {}));
@@ -392,6 +404,184 @@ class Race {
     if (st.stage === 'enter') return smoothstep(0, 1, (DOOR_REACH + st.t * b.enter) / DOOR_SWING);
     if (st.stage === 'fire') return 1 - smoothstep(0, 1, st.t * b.fire / Math.min(DOOR_SWING, 0.6 * b.fire));
     return 0;
+  }
+
+  // Initialize live kinematic Le Mans runner state for every car from its placed echelon pose and start circle.
+  _initLeMansRunners() {
+    if (!this.lemans) return;
+    for (const c of this.cars) {
+      const b = c.board;
+      if (!b) continue;
+      const mp = this.track.toWorld(b.s, b.d);
+      // Left door arrival anchor in car MODEL space: [-1.32, 0, -0.02] (32 cm clear of the x=-1.00 sidepod, wide-open rear doorway)
+      const doorX = c.pos[0] + c.right[0] * -1.32 - c.fwd[0] * -0.02;
+      const doorZ = c.pos[2] + c.right[2] * -1.32 - c.fwd[2] * -0.02;
+      const dx = doorX - mp[0], dz = doorZ - mp[2];
+      const totalDist = Math.hypot(dx, dz) || 1;
+      const runYaw = Math.atan2(-dx / totalDist, -dz / totalDist);
+      const doorFaceYaw = Math.atan2(-c.right[0], -c.right[2]);
+      c.disqualified = false;
+      c.runner = {
+        x: mp[0], z: mp[2],
+        startX: mp[0], startZ: mp[2],
+        doorX, doorZ,
+        totalDist, dDoor: totalDist,
+        vx: 0, vz: 0, speed: 0, accel: 0, turnRate: 0,
+        yaw: runYaw, runYaw, doorFaceYaw,
+        phase: 0, dist: 0,
+        state: 'wait', enterT: 0, fireT: 0,
+        doorOpen: 0, doorReach: 0, nearDoor: false, doorPrompted: false,
+        dsq: false, dsqClock: 0,
+        entryX: doorX, entryZ: doorZ, entryYaw: doorFaceYaw,
+      };
+    }
+  }
+
+  // Step all live Le Mans runners (human player controlled live with WASD + E to open door; AI runs same kinematics).
+  _stepLeMansRunners(h) {
+    const src = this._input;
+    for (const c of this.cars) {
+      const r = c.runner, b = c.board;
+      if (!r || !b || r.state === 'away') continue;
+      const strideLen = 2.25;
+      // Keep door anchor fresh if car was nudged
+      r.doorX = c.pos[0] + c.right[0] * -1.32 - c.fwd[0] * -0.02;
+      r.doorZ = c.pos[2] + c.right[2] * -1.32 - c.fwd[2] * -0.02;
+      r.doorFaceYaw = Math.atan2(-c.right[0], -c.right[2]);
+
+      if (r.dsq) {
+        r.dsqClock += h;
+        r.speed = Math.max(0, r.speed - 10 * h);
+        r.accel = 0; r.turnRate = 0;
+        if (c.isPlayer && !c.finished && r.dsqClock > 2.8) {
+          c.finished = true; c.finishTime = Infinity;
+          this._setPhase('finished');
+        }
+        continue;
+      }
+
+      const humanLive = c.isPlayer && !c.aiActive && !c.remote && src !== null;
+      if (r.state === 'enter') {
+        r.speed = 0; r.accel = 0; r.turnRate = 0;
+        r.enterT += h / Math.max(0.5, b.enter);
+        // Human player physically opens the door from 0 -> 1 after pressing E; AI matches timetable DOOR_SWING
+        r.doorOpen = humanLive
+          ? smoothstep(0.04, 0.28, r.enterT)
+          : smoothstep(0, 1, (DOOR_REACH + r.enterT * b.enter) / DOOR_SWING);
+        if (r.enterT >= 1) { r.enterT = 1; r.state = 'fire'; r.fireT = 0; }
+        continue;
+      }
+      if (r.state === 'fire') {
+        r.speed = 0; r.accel = 0; r.turnRate = 0;
+        r.fireT += h / Math.max(0.3, b.fire);
+        r.doorOpen = 1 - smoothstep(0, 1, r.fireT / 0.60);
+        if (r.fireT >= 1) {
+          r.fireT = 1; r.doorOpen = 0; r.state = 'away';
+          // Sync AI launch clock if AI, or immediately release human car!
+          if (c.aiActive) c.ai.reaction = 0;
+        }
+        continue;
+      }
+
+      // On-foot sprint: 'wait' or 'run'
+      const toDoorX = r.doorX - r.x, toDoorZ = r.doorZ - r.z;
+      const dDoor = Math.hypot(toDoorX, toDoorZ);
+      r.dDoor = dDoor;
+      const prevSpeed = r.speed;
+
+      if (humanLive) {
+        // LIVE WASD / Arrow / Gamepad control — timed by when the player presses W; press E at the door to open & enter!
+        const fwd = clamp(+src.throttle || 0, 0, 1);
+        const rev = clamp(+src.brake || 0, 0, 1);
+        const steer = clamp(+src.steer || 0, -1, 1);
+        if (r.state === 'wait' && (fwd > 0.05 || Math.abs(steer) > 0.15)) r.state = 'run';
+        if (r.state === 'run') {
+          const vMax = 7.0;
+          const turnRate = -steer * 2.7;
+          r.turnRate = turnRate;
+          r.yaw += turnRate * h;
+          const targetSpeed = fwd * vMax;
+          let a = 0;
+          if (rev > 0.05) a = -9.5 * rev;
+          else if (targetSpeed > r.speed) a = Math.min(6.6, (targetSpeed - r.speed) / Math.max(0.05, h));
+          else a = Math.max(-6.2, (targetSpeed - r.speed) / Math.max(0.05, h));
+          r.speed = clamp(r.speed + a * h, 0, vMax);
+          const fx = -Math.sin(r.yaw), fz = -Math.cos(r.yaw);
+          r.vx = fx * r.speed; r.vz = fz * r.speed;
+          r.x += r.vx * h; r.z += r.vz * h;
+          // Push cleanly outside all parked car hulls (including 32 cm limb/stride clearance) so the runner never clips into bodywork
+          for (const oc of this.cars) {
+            const rx = r.x - oc.pos[0], rz = r.z - oc.pos[2];
+            const carX = rx * oc.right[0] + rz * oc.right[2];
+            const carZ = -(rx * oc.fwd[0] + rz * oc.fwd[2]);
+            if (carX > -1.30 && carX < 1.30 && carZ > -2.72 && carZ < 2.72) {
+              const dl = Math.abs(carX - (-1.32)), dr = Math.abs(1.32 - carX);
+              const df = Math.abs(carZ - (-2.74)), db = Math.abs(2.74 - carZ);
+              const mn = Math.min(dl, dr, df, db);
+              if (mn === dl) { const p = -1.32 - carX; r.x += oc.right[0] * p; r.z += oc.right[2] * p; }
+              else if (mn === dr) { const p = 1.32 - carX; r.x += oc.right[0] * p; r.z += oc.right[2] * p; }
+              else if (mn === df) { const p = -2.74 - carZ; r.x -= oc.fwd[0] * p; r.z -= oc.fwd[2] * p; }
+              else { const p = 2.74 - carZ; r.x -= oc.fwd[0] * p; r.z -= oc.fwd[2] * p; }
+            }
+          }
+          const newDDoor = Math.hypot(r.doorX - r.x, r.doorZ - r.z);
+          r.dDoor = newDDoor;
+          const ownCarX = (r.x - c.pos[0]) * c.right[0] + (r.z - c.pos[2]) * c.right[2];
+          r.nearDoor = newDDoor < 2.15 && ownCarX < -0.95;
+          r.doorReach = smoothstep(1.85, 0.75, newDDoor);
+          r.doorOpen = 0; // Door stays SHUT until the player presses E to open it!
+          if (r.nearDoor && !r.doorPrompted) {
+            r.doorPrompted = true;
+            this.events.push({ type: 'doorPrompt', car: c.index });
+          } else if (!r.nearDoor) {
+            r.doorPrompted = false;
+          }
+          if (r.nearDoor && this._interactHit) {
+            this._interactHit = false;
+            r.state = 'enter'; r.enterT = 0; r.doorOpen = 0; r.nearDoor = false;
+            r.entryX = r.x; r.entryZ = r.z; r.entryYaw = r.yaw;
+            r.x = r.doorX; r.z = r.doorZ; r.yaw = r.doorFaceYaw;
+            r.speed = 0; r.accel = 0; r.turnRate = 0;
+            continue;
+          }
+        }
+      } else {
+        // AI runner (or headless test without live input): matches exact board timetable while keeping live kinematics!
+        if (this.time >= b.react) {
+          r.state = 'run';
+          const u = clamp((this.time - b.react) / Math.max(0.4, b.run), 0, 1);
+          // Smooth S-curve acceleration/cruise/braking arrival right at t = b.react + b.run
+          const sPos = u * u * (3 - 2 * u);
+          const nx = r.startX + (r.doorX - r.startX) * sPos;
+          const nz = r.startZ + (r.doorZ - r.startZ) * sPos;
+          const stepX = nx - r.x, stepZ = nz - r.z;
+          const stepD = Math.hypot(stepX, stepZ);
+          r.x = nx; r.z = nz;
+          r.speed = stepD / h;
+          r.vx = stepX / h; r.vz = stepZ / h;
+          const aimYaw = r.runYaw;
+          const turnK = smoothstep(0.76, 1.0, u);
+          const dYaw = ((r.doorFaceYaw - aimYaw + Math.PI) % (2 * Math.PI) + 2 * Math.PI) % (2 * Math.PI) - Math.PI;
+          const nextYaw = aimYaw + dYaw * turnK;
+          r.turnRate = (nextYaw - r.yaw) / h;
+          r.yaw = nextYaw;
+          r.dDoor = Math.hypot(r.doorX - r.x, r.doorZ - r.z);
+          r.doorReach = smoothstep(0.80, 0.99, u);
+          r.doorOpen = smoothstep(0, 1, (u * b.run - (b.run - DOOR_REACH)) / DOOR_SWING);
+          if (u >= 1) {
+            r.state = 'enter'; r.enterT = 0;
+            r.x = r.doorX; r.z = r.doorZ; r.yaw = r.doorFaceYaw;
+            r.speed = 0; r.accel = 0; r.turnRate = 0;
+            continue;
+          }
+        }
+      }
+      const instAcc = (r.speed - prevSpeed) / h;
+      r.accel += (instAcc - r.accel) * Math.min(1, h * 12);
+      const stepDist = r.speed * h;
+      r.dist += stepDist;
+      r.phase += stepDist / strideLen;
+    }
   }
 
   // The field two by two at the formation pace, its leader `distance` metres before the line.
@@ -465,6 +655,7 @@ class Race {
       c.ai.thrOut = c.ai.brkOut = c.ai.steerOut = 0;
       c.input.throttle = c.input.brake = c.input.steer = 0;
     }
+    this._initLeMansRunners();
     this._updateOrder();
   }
 
@@ -500,6 +691,24 @@ class Race {
   _gridStep(h) {
     const pl = this.player, input = this._input;
     for (const c of this.cars) { c.startPhase = true; c.savePrev(); }
+    if (pl && this.lemans && pl.runner) {
+      // Le Mans start: pressing W (throttle) off the start circle before lights out is a Jump-Start DSQ!
+      const r = pl.runner;
+      if (!r.dsq && input && (+input.throttle || 0) > 0.08) {
+        r.dsq = true; r.state = 'dsq'; r.dsqClock = 0;
+        const fx = -Math.sin(r.yaw), fz = -Math.cos(r.yaw);
+        r.x += fx * 0.35; r.z += fz * 0.35;
+        pl.disqualified = true; pl.penalty = 9999;
+        this.events.push({ type: 'jumpStart', car: pl.index, dsq: true, penalty: 0 });
+      }
+      if (r.dsq) {
+        r.dsqClock += h;
+        if (!pl.finished && r.dsqClock > 2.8) {
+          pl.finished = true; pl.finishTime = Infinity;
+          this._setPhase('finished');
+        }
+      }
+    }
     if (pl && !this.lemans) {            // (Le Mans start: nobody is in the car yet)
       // Holding throttle primes the automatic clutch. Shift-up can release it early.
       pl.throttle = clamp(+input?.throttle || 0, 0, 1);
@@ -547,10 +756,15 @@ class Race {
       this._prevUp = up;
     }
     if (input && this.playerControl) {
-      const up = !!input.shiftUp, down = !!input.shiftDown;
-      if (up && !this._prevUp) this.player.requestShift(1);
-      if (down && !this._prevDown) this.player.requestShift(-1);
-      this._prevUp = up; this._prevDown = down;
+      const onFoot = this.lemans && this.player.runner && (this.player.runner.state === 'wait' || this.player.runner.state === 'run');
+      if (onFoot) {
+        if (input.interact || input.shiftUp) this._interactHit = true;
+      } else {
+        const up = !!input.shiftUp, down = !!input.shiftDown;
+        if (up && !this._prevUp) this.player.requestShift(1);
+        if (down && !this._prevDown) this.player.requestShift(-1);
+        this._prevUp = up; this._prevDown = down;
+      }
     }
     this._input = input || null;
     this.acc += dt;
@@ -561,6 +775,7 @@ class Race {
       this.acc -= h;
       if (++steps >= 48) { this.acc = 0; break; }
     }
+    this._interactHit = false;
     this.alpha = this.acc / h;
   }
 
@@ -606,13 +821,15 @@ class Race {
       else { inp.steer = 0; inp.throttle = 0; inp.brake = 0; inp.handbrake = 0; inp.boost = false; }
     }
     const sp = this.phase === 'formation' || this.phase === 'grid' || (this.standingStart && this.time < 2.5);
+    if (this.lemans) this._stepLeMansRunners(h);
     for (let i = 0; i < n; i++) {
       const c = cars[i];
       if (c.remote) continue;
       c.startPhase = sp;
       if (this.lemans && c.board) {
-        // the car stands until its driver is in (a knock from a car going by moves it no further than the contact did)
-        if (this.time < c.board.end) { c.vel[0] = c.vel[1] = c.vel[2] = 0; c.angVelB[0] = c.angVelB[1] = c.angVelB[2] = 0; continue; }
+        // the car stands until its driver is seated and fires the engine (or permanently if jump-start DSQ!)
+        const inCar = c.runner ? (!c.disqualified && c.runner.state === 'away') : (this.time >= c.board.end);
+        if (!inCar) { c.vel[0] = c.vel[1] = c.vel[2] = 0; c.angVelB[0] = c.angVelB[1] = c.angVelB[2] = 0; continue; }
         c.startPhase = this.time < c.board.end + 2.5;
       }
       if (this.standingStart && c.aiActive && c.ai.reaction > 0) {
@@ -650,7 +867,7 @@ class Race {
     const lo = Math.min(car.d, ai.formD), hi = Math.max(car.d, ai.formD);
     for (const o of this.cars) {
       if (o === car) continue;
-      const moving = !o.board || this.time >= o.board.end ? Math.max(0, o.forwardSpeed) : -1;      // (-1: still standing in its slot)
+      const moving = !o.board || (o.runner ? (!o.disqualified && o.runner.state === 'away') : this.time >= o.board.end) ? Math.max(0, o.forwardSpeed) : -1;      // (-1: still standing in its slot)
       const ds = track.deltaS(s, o.s), reach = (car.p.width + o.p.width) * 0.5 + 0.45;
       if (inSlot && moving > 2 && ds < 6 && ds > -(12 + 1.4 * moving) && o.d > slot.d + 1.2 && o.d < lane + 3.2) { target = 0; break; }
       if (moving < 0 || ds <= 0 || ds > 90 || o.d < lo - reach || o.d > hi + reach) continue;
@@ -1084,12 +1301,12 @@ class Race {
         const avg = c.raceDist > 200 && this.time > 5 ? c.raceDist / this.time : 55;
         time = this.time + Math.max(0, total - c.raceDist) / Math.max(20, avg);
       }
-      rows.push({ car: c.index, laps: c.finished ? this.laps : c.lapsDone, time: time + c.penalty, bestLap: c.bestLap, finished: c.finished, provisional, place: 0, gap: 0 });
+      rows.push({ car: c.index, laps: c.finished && !c.disqualified ? this.laps : c.lapsDone, time: c.disqualified ? Infinity : time + c.penalty, bestLap: c.bestLap, finished: c.finished && !c.disqualified, provisional, dsq: !!c.disqualified, place: 0, gap: 0 });
     }
-    rows.sort((a, b) => (a.finished !== b.finished ? (a.finished ? -1 : 1) : a.time - b.time));
-    for (let i = 0; i < rows.length; i++) { rows[i].place = i + 1; rows[i].gap = rows[i].time - rows[0].time; }
+    rows.sort((a, b) => (a.dsq !== b.dsq ? (a.dsq ? 1 : -1) : a.finished !== b.finished ? (a.finished ? -1 : 1) : a.time - b.time));
+    for (let i = 0; i < rows.length; i++) { rows[i].place = i + 1; rows[i].gap = rows[i].dsq ? Infinity : rows[i].time - rows[0].time; }
     return rows;
   }
 }
 
-export { DEFAULT_ASSISTS, START_GRID_SIZE, startGridSlot, modelClass, Race };
+export { DEFAULT_ASSISTS, START_GRID_SIZE, LEMANS, startGridSlot, modelClass, Race };

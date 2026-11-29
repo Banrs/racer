@@ -3,7 +3,7 @@
 // and Door Handle Recesses for the Red Bull RB17 (3.150 m wheelbase).
 // Authoring Car Frame: [s, w, h] in metres (s = aft from axle midpoint, w = right, h = up).
 import { ZONE } from '../../carslot.js';
-import { TAU, clamp, lerp, sstep, sstep5, vAdd, vSub, vScale, vDot, vCross, vLen, vNorm, vLerp, linspace, pchipPts, cubicPts, NurbsCurve, analyticSurface, sdfCapsule, sdfPolygon, roundPolygon2D, emitSurface, emitTrimFlange, emitRevolve } from './cad.js';
+import { TAU, clamp, lerp, sstep, sstep5, vAdd, vSub, vScale, vDot, vCross, vLen, vNorm, vLerp, linspace, pchipPts, cubicPts, CubicSpline1D, analyticSurface, sdfCapsule, sdfPolygon, roundPolygon2D, emitSurface, emitTrimFlange, emitRevolve } from './cad.js';
 import { GH_S0, SCALE_FROM_R57, greenhouseEdge, greenhouseSpineH } from './package.js';
 
 // ---- Utility: merge piecewise-dense sorted 1D sample grids -----------------------------------------
@@ -171,6 +171,9 @@ function ghPoint(s, v, shapeTrough = true) {
   const offset = screen * Math.min(1, (h0 - ge.h) / .277) * screenSection.eval(vc);
   const w = ge.w * wn;
   let h = h0 - (h0 - ge.h) * hn + offset;
+  // The roof runs into the low sill of the forward-facing intake in 002/004.
+  h -= .012 * sstep5(-.23, -.035, sc) * (1 - sstep5(.025, .22, sc))
+    * (1 - sstep5(.038, .149, w));
   if (shapeTrough && sc > 1.40) {
     // The centre of the trailing clam falls between two shoulders. Its
     // last cross section meets the scallop observed directly in 009.
@@ -264,18 +267,24 @@ const hoodRim = pchipPts([[0,1.528], [.28,1.529], [.48,1.535], [.64,1.547],
   [.76,1.569], [.84,1.601], [.89,1.647], [.95,1.697], [1,1.714]]);
 const coverSection = pchipPts([[0,1], [.17,.995], [.36,.969], [.52,.906],
   [.68,.785], [.79,.605], [.88,.354], [.95,.103], [1,0]]);
+// Section through the roof intake in 001 and 002, from the crown to the
+// carbon foot. It carries the lip rearwards as one housing above the cabin.
+const intakeSection = pchipPts([[0, 1], [.18, .993], [.36, .962], [.55, .886],
+  [.72, .773], [.83, .635], [.915, .452], [.963, .260], [.987, .084], [1, 0]]);
+const intakeStation = v => .054 - .071 * v * v;
 const hoodReturn = pchipPts([[0,.0125], [.42,.0135], [.65,.012], [.82,.0085],
   [.91,.004], [1,0]]);
 const plenumEndAt = t => hoodRim.eval(clamp(t, 0, 1));
 
 function roofDuctPoint(s, t) {
-  const v = clamp(t, 0, 1), end = plenumEndAt(v), sc = clamp(s, -.02, end);
+  const v = clamp(t, 0, 1), end = plenumEndAt(v), sc = clamp(s, -.035, end);
   const w = _plenumHalfW.eval(sc) * v, foot = ghEvalAtSW(sc, w);
   const reference = (at, point) => at <= 1.40 ? point.h
     : lerp(ghPoint(at, point.v, false)[2], point.h, sstep5(.84, 1, v));
   const base = reference(sc, foot);
   const q = 1 - v * v, round = q * q * (1 + 1.60 * v * v);
-  const section = lerp(round, coverSection.eval(v), sstep5(.86,1.38,sc));
+  const forward = lerp(intakeSection.eval(v), round, sstep5(.10, .70, sc));
+  const section = lerp(forward, coverSection.eval(v), sstep5(.86,1.38,sc));
   let h = lerp(base, _plenumCrownH.eval(sc), section);
   if (sc > 1.28) {
     const endFoot = ghEvalAtSW(end, _plenumHalfW.eval(end) * v);
@@ -378,8 +387,8 @@ const _plenumCrownH = cubicPts([
   [ 1.48, 0.795], [1.546, 0.762], [1.613, 0.701],
   [ 1.680, 0.640], [1.700, 0.630],
 ]);
-const _plenumHalfW = pchipPts([
-  [-0.02, 0.180], [0.08, 0.182], [0.35, 0.176], [0.65, 0.168],
+const _plenumHalfW = cubicPts([
+  [-0.035, 0.149], [0.02, 0.150], [0.12, 0.160], [0.23, 0.173], [0.35, 0.176], [0.65, 0.168],
   [ 0.95, 0.156], [1.25, 0.142], [1.45, 0.125], [1.56, 0.108],
   [ 1.68, 0.095], [1.70, 0.095],
 ]);
@@ -723,14 +732,7 @@ function addHookedExhaustVents(mesh, fixedLoops) {
 
 // ---- Assembly 2: Dorsal Roof Airbox Scoop, 4 Paired Bleed Slots & Tall Shark Fin -------------------
 function addRoofScoopAndSharkFin(mesh) {
-  // Leading edge sweep sLE(t): arches slightly forward at crown (s = -0.015), sweeps back to +0.020 at root
-  const sScoopLE = (t) => -0.014 + 0.034 * sstep5(0.25, 1.0, t);
-
-  // Pure C-infinity polynomial cross-section: (1 - t^2)^2 * (1 + 1.6 * t^2)
-  // Exact symmetry dh/dt = 0 at t = 0 AND exact G1 tangent blend onto GH_SURF at t = 1 (ZERO ripples!)
-  const plenumPoint = (s, t) => {
-    return roofDuctPoint(s, t);
-  };
+  const sScoopLE = intakeStation, plenumPoint = roofDuctPoint;
 
   // Parameterize u in [0, 1] -> s from sScoopLE(t) to the matched aft-keel boundary.
   const plenumSurf = {
@@ -760,8 +762,8 @@ function addRoofScoopAndSharkFin(mesh) {
 
   // Dense u sampling across the 4 paired crown bleed slots (s in [0.14, 0.40] -> u in [0.10, 0.27])
   const uGridPlenum = gridRanges([
-    [0.000, 0.095, 10],
-    [0.095, 0.270, 56], // ~4.8 mm resolution -> cleanly resolves all 4 x 10.5 mm wide slots!
+    [0.000, 0.063, 10],
+    [0.063, 0.270, 82], // Sample both sides of the narrow cuts across the swept leading edge.
     [0.270, 0.720, 22],
     [0.720, 0.900, 38],
     [0.900, 1.000, 45],
@@ -824,106 +826,61 @@ function addRoofScoopAndSharkFin(mesh) {
   });
 
   // 2B: Forward Sculpted Oval Airbox Intake Lip & Deep Recessed Dark Throat (Top Gear 001, 002, 016)
-  addAirboxIntakeMouth(mesh, plenumPoint, sScoopLE);
+  addAirboxIntakeMouth(mesh, plenumPoint, sScoopLE, tGridPlenum);
 
   // 2C: Tall Razor-Taut Aerodynamic Shark Fin Blade (s in [0.06, 1.545], peaks at h = 1.099 m!)
   addSharkFinBlade(mesh, plenumPoint);
 }
 
-function addAirboxIntakeMouth(mesh, plenumPoint, sScoopLE) {
-  const nArc = 32;
-  // Smooth C1 closed-arch outer perimeter (right half, phi in [0..PI]: top crown -> rounded outer cheek -> roof floor)
-  // Smooth super-oval arch avoids sharp lower-outer corner folds while hugging the plenum leading edge seamlessly!
-  const sRoofC = -0.015;
-  const hRoofC = ghEvalAtSW(sRoofC, 0).h + 0.002;
-  const hCrown = _plenumCrownH.eval(sScoopLE(0));
-  const cH = 0.5 * (hCrown + hRoofC);
-  const rH = 0.5 * (hCrown - hRoofC);
-  const rW = _plenumHalfW.eval(0.01) * 0.96;
-
-  const mouthOuter = [];
-  for (let j = 0; j <= nArc; j++) {
-    const phi = (j / nArc) * Math.PI; // 0 = top crown, PI/2 = outer cheek, PI = bottom floor centre
-    const c = Math.cos(phi), sn = Math.sin(phi);
-    // Smooth rounded-trapezoid super-oval matching RB17 overhead scoop (Top Gear 001, 002, 016)
-    const expW = 0.72, expH = 0.80;
-    const wNorm = Math.pow(Math.max(0, sn), expW);
-    const hNorm = Math.sign(c) * Math.pow(Math.abs(c), expH);
-    const s = lerp(sScoopLE(0), sScoopLE(1), wNorm * 0.85);
-    const w = rW * wNorm;
-    // Upper half hugs plenumPoint; lower half gently arches above roof crown
-    const hOval = cH + rH * hNorm;
-    const base = ghEvalAtSW(s, w);
-    const h = Math.max(hOval, base.h + 0.0015 * (1 - 0.5 * wNorm));
-    mouthOuter.push([s, w, h]);
-  }
-
-  // Longitudinal stations along smooth 9 mm bullnose carbon lip -> deep dark internal airbox duct
-  const lipStations = [
-    { ds:  0.000, shrink: 0.00, zone: ZONE.CARBON, ao: 0.96 },
-    { ds: -0.005, shrink: 0.04, zone: ZONE.CARBON, ao: 0.98 },
-    { ds: -0.008, shrink: 0.11, zone: ZONE.CARBON, ao: 0.96 },
-    { ds: -0.005, shrink: 0.18, zone: ZONE.CARBON, ao: 0.84 },
-    { ds:  0.006, shrink: 0.23, zone: ZONE.CARBON, ao: 0.62 },
-    { ds:  0.038, shrink: 0.26, zone: ZONE.TRIM,   ao: 0.36 },
-    { ds:  0.115, shrink: 0.30, zone: ZONE.TRIM,   ao: 0.18 },
-    { ds:  0.240, shrink: 0.36, zone: ZONE.TRIM,   ao: 0.07 },
-  ];
-
-  const m = lipStations.length;
-  const ringPts = Array.from({ length: m }, () => new Array(nArc + 1));
-  for (let i = 0; i < m; i++) {
-    const st = lipStations[i];
-    for (let j = 0; j <= nArc; j++) {
-      const po = mouthOuter[j];
-      const rw = po[1] * (1 - st.shrink * 0.80);
-      const rh = lerp(po[2], cH, st.shrink * 0.92);
-      ringPts[i][j] = [po[0] + st.ds, rw, rh];
+function addAirboxIntakeMouth(mesh, plenumPoint, sScoopLE, shellWidths) {
+  // 004 gives the forward rake from roof sill to crown. 002 gives the
+  // inner oval. The outside of the roll is the first row of the plenum.
+  const foot = plenumPoint(sScoopLE(1), 1), centreH = 1.0145;
+  const curves = new Map();
+  function contour(angle) {
+    if (curves.has(angle)) return curves.get(angle);
+    const a = clamp(angle, 0, Math.PI), upper = a <= Math.PI / 2;
+    const t = upper ? a * 2 / Math.PI : 2 - a * 2 / Math.PI;
+    const outerS = upper ? sScoopLE(t) : lerp(-.029, foot[0], t * t);
+    const w = foot[1] * t;
+    const outer = upper ? plenumPoint(outerS, t)
+      : [outerS, w, ghEvalAtSW(outerS, w).h + .0003 * (1 - t * t)];
+    const c = Math.cos(a);
+    const height = centreH + .0395 * Math.sign(c) * Math.abs(c) ** .84;
+    const lip = [-.022 + .55 * (height - .978),
+      .109 * Math.max(0, Math.sin(a)) ** .82, height];
+    const chord = vLen(vSub(lip, outer));
+    let first = vLerp(outer, lip, .36);
+    if (upper && t < 1) {
+      const forward = vNorm(vSub(outer, plenumPoint(outerS + .001, t)));
+      first = vLerp(vAdd(outer, vScale(forward, chord * .46)), first, sstep5(.78, 1, t));
     }
+    const curve = { outer, first, lip };
+    curves.set(angle, curve);
+    return curve;
   }
+  const face = analyticSurface((u, a) => {
+    const { outer, first, lip } = contour(a);
+    const k = clamp(u, 0, 1), last = [lip[0] - .006, lip[1], lip[2]];
+    const left = vLerp(outer, first, k), middle = vLerp(first, last, k), right = vLerp(last, lip, k);
+    return vLerp(vLerp(left, middle, k), vLerp(middle, right, k), k);
+  }, .0003, .0002);
+  const arc = [...shellWidths, ...shellWidths.slice(0, -1).reverse().map(t => 2 - t)]
+    .map(t => t * Math.PI / 2);
+  emitSurface(mesh, face, linspace(0, 1, 15), arc, { flip: true, zone: ZONE.CARBON });
 
-  const vStart = mesh.vertexCount, iStart = mesh.i.length;
-  const grid = new Int32Array(m * (nArc + 1));
-  for (let i = 0; i < m; i++) {
-    const i0 = Math.max(0, i - 1), i1 = Math.min(m - 1, i + 1);
-    for (let j = 0; j <= nArc; j++) {
-      const j0 = Math.max(0, j - 1), j1 = Math.min(nArc, j + 1);
-      const ti = vSub(ringPts[i1][j], ringPts[i0][j]);
-      const tj = vSub(ringPts[i][j1], ringPts[i][j0]);
-      // Matches quad(a, b, c, d) whose geometric normal is ti x tj!
-      let n = vCross(ti, tj);
-      if (j === 0 || j === nArc) n = [n[0], 0, n[2]];
-      n = vLen(n) > 1e-10 ? vNorm(n) : [-1, 0, 0];
-      grid[i * (nArc + 1) + j] = mesh.v(ringPts[i][j], n, lipStations[i].zone, lipStations[i].ao);
-    }
-  }
-  // Check orientation at frontmost nose apex (i=2, j=0): forward normal must have ns < 0 (MODEL z < 0)
-  const noseIdx = grid[2 * (nArc + 1)];
-  const needFlip = mesh.n[noseIdx * 3 + 2] > 0;
-  if (needFlip) {
-    for (let k = vStart; k < mesh.vertexCount; k++) {
-      mesh.n[k * 3] = -mesh.n[k * 3];
-      mesh.n[k * 3 + 1] = -mesh.n[k * 3 + 1];
-      mesh.n[k * 3 + 2] = -mesh.n[k * 3 + 2];
-    }
-  }
-  for (let i = 0; i < m - 1; i++) {
-    for (let j = 0; j < nArc; j++) {
-      const a = grid[i * (nArc + 1) + j];
-      const b = grid[(i + 1) * (nArc + 1) + j];
-      const c = grid[(i + 1) * (nArc + 1) + j + 1];
-      const d = grid[i * (nArc + 1) + j + 1];
-      if (needFlip) mesh.quad(a, d, c, b); else mesh.quad(a, b, c, d);
-    }
-  }
+  const inside = analyticSurface((d, a) => {
+    const { lip } = contour(a), fade = sstep5(0, .19, d);
+    return [lip[0] + d, lip[1] * (1 - .16 * fade),
+      lerp(lip[2], centreH, .30 * fade) - .007 * fade];
+  }, .0002, .0002);
+  emitSurface(mesh, inside, linspace(0, .19, 14), arc,
+    { flip: true, zone: ZONE.CARBON, ao: d => lerp(.72, .12, sstep5(0, .15, d)) });
 
-  // Solid pitch-dark internal bulkhead closing the back of the intake throat at s = 0.24
-  const nBack = [-1, 0, 0];
-  const cBack = mesh.v([0.245, 0, cH], nBack, ZONE.TRIM, 0.06);
-  const backIds = [];
-  for (let j = 0; j <= nArc; j++) backIds.push(mesh.v(ringPts[m - 1][j], nBack, ZONE.TRIM, 0.06));
-  for (let j = 0; j < nArc; j++) mesh.tri(cBack, backIds[j], backIds[j + 1]);
-
+  const vStart = mesh.vertexCount, iStart = mesh.i.length, normal = [-1, 0, 0];
+  const centre = mesh.v([.19, 0, centreH - .007], normal, ZONE.TRIM, .09);
+  const rim = arc.map(a => mesh.v(inside.frame(.19, a).p, normal, ZONE.TRIM, .09));
+  for (let i = 1; i < rim.length; i++) mesh.tri(centre, rim[i - 1], rim[i]);
   mesh.mirrorRange(vStart, iStart);
 }
 
@@ -1137,161 +1094,73 @@ function addSplitOvalExhaust(mesh) {
   }
 }
 
-// ---- Assembly 4: Side mirrors on swan-neck stalks (photos 001, 002, 004, 005, 011) -----------------
-// Measured in the three square-on photographs: the head is a slim plate, 140 mm wide and 52 mm tall, about
-// 30 to 45 mm deep, swept so its outboard end sits 40 mm further aft; it spans w 0.92 to 1.06 at h 0.81.
-// Its rear face is the glass inside a thin bright rim (photo 011), its front a shallow dome (photo 001).
-// A tapering blade of a stalk rises from the fender's tail to its inboard end.
+// Form the stalk and housing on sections square to the bend. The chord stays
+// in the fore-aft direction and the rear-facing glass has one optical surface.
+// 001/004 constrain the rise and roll, 005 the chord and sweep. 003 and 011
+// show how the blade thickens into the head and how the frame carries the pane.
 function addSwanNeckMirrors(mesh) {
-  const stalkCurve = new NurbsCurve([
-    [-0.930, 0.800, 0.640], // inside the fender's tail
-    [-0.926, 0.808, 0.692],
-    [-0.912, 0.838, 0.750],
-    [-0.895, 0.880, 0.795],
-    [-0.872, 0.941, 0.811], // overlaps the inboard cheek of the mirror
-  ], 3);
-  const stalkPts = linspace(0, 1, 28).map((t) => stalkCurve.eval(t));
-  emitSmoothTube(mesh, stalkPts, (t, phi) => {
-    const c = Math.cos(phi), sn = Math.sin(phi);
-    // Streamlined airfoil-oval cross-section flaring smoothly at fender root for seamless blend
-    const rootFlare = 1 + 0.45 * Math.pow(Math.max(0, 1 - t / 0.22), 2);
-    const halfThick = lerp(0.0056, 0.0036, t) * rootFlare;
-    const halfChord = lerp(0.0300, 0.0140, t) * rootFlare;
-    // The transported first axis follows the fore-aft chord.
-    return [halfChord * c, halfThick * sn];
-  }, { nSect: 24, zone: ZONE.PAINT, ao: 0.94, mirror: true, refUp: [1, 0, 0] });
-
-  // 4B: Razor-Sleek Sculpted Teardrop Mirror Shell (ZONE.PAINT) + Recessed Dark Bezel + Mirror Glass (ZONE.CHROME)
-  // Aft rim plane centered at M0, yawed 14 deg inward so glass faces driver's eyes!
-  const yaw = 16 * Math.PI / 180;
-  const cy = Math.cos(yaw), sy = Math.sin(yaw);
-  const mAft = [cy, -sy, 0];  // aft-inboard normal of mirror glass
-  const mOut = [sy,  cy, 0];  // outboard axis along bezel
-  const mUp  = [0,   0,  1];
-  const M0   = [-0.846, 0.990, 0.812];
-  const rw   = 0.070;
-  const rh   = 0.026;
-  const noseLen = 0.046;
-
-  // Almond-oval bezel profile (full inboard, tapering to razor-sleek aerodynamic tip outboard!)
-  const bezelOffset = (phi, scale = 1) => {
-    const c = Math.cos(phi), sn = Math.sin(phi);
-    const tipPinch = 1 - 0.20 * sstep5(0.0, 1.0, c);
-    const lw = rw * scale * c;
-    const lh = rh * scale * sn * tipPinch;
-    return [lw, lh];
-  };
-
-  // Sculpted ellipsoidal/teardrop aero pod (broad rounded leading edge, ZERO cone tip in plan view!)
-  const shellPoint = (u, phi) => {
-    const theta = u * Math.PI * 0.5;
-    const radScale = Math.pow(Math.sin(theta), 0.44) * (1 + 0.06 * Math.sin(Math.PI * u));
-    const [lw, lh] = bezelOffset(phi, radScale);
-    const nosePos = [M0[0] - noseLen, M0[1] - 0.004, M0[2] + 0.002];
-    const rimPos  = [
-      M0[0] + mOut[0] * lw,
-      M0[1] + mOut[1] * lw,
-      M0[2] + lh,
-    ];
-    // Ellipsoidal axial progress (1 - cos(theta)) gives a smooth blunt aerodynamic bullet dome!
-    const axProg = 1 - Math.cos(theta);
-    return [
-      lerp(nosePos[0], rimPos[0], axProg),
-      lerp(nosePos[1], rimPos[1], u) + (1 - u) * mOut[1] * lw * 0.55,
-      lerp(nosePos[2], rimPos[2], u) + (1 - u) * lh * 0.55,
-    ];
-  };
-
-  const nU = 24, nPhi = 40;
-  const vStart = mesh.vertexCount, iStart = mesh.i.length;
-
-  // Build outer teardrop painted shell with exact pole tip at u = 0 (outward normal = tp x tu)
-  const nosePos = shellPoint(0, 0);
-  const noseId = mesh.v(nosePos, [-1, 0, 0], ZONE.PAINT, 0.98);
-  const shellPts = Array.from({ length: nU }, () => new Array(nPhi));
-  const uVals = linspace(0.03, 1.0, nU);
-  for (let i = 0; i < nU; i++) {
-    for (let j = 0; j < nPhi; j++) {
-      shellPts[i][j] = shellPoint(uVals[i], (j / nPhi) * TAU);
-    }
-  }
-  const sGrid = new Int32Array(nU * nPhi);
-  for (let i = 0; i < nU; i++) {
-    const i0 = Math.max(0, i - 1), i1 = Math.min(nU - 1, i + 1);
-    for (let j = 0; j < nPhi; j++) {
-      const j0 = (j - 1 + nPhi) % nPhi, j1 = (j + 1) % nPhi;
-      const tu = vSub(shellPts[i1][j], i === 0 ? nosePos : shellPts[i0][j]);
-      const tp = vSub(shellPts[i][j1], shellPts[i][j0]);
-      const n = vNorm(vCross(tp, tu));
-      sGrid[i * nPhi + j] = mesh.v(shellPts[i][j], n, ZONE.PAINT, lerp(0.98, 0.92, i / (nU - 1)));
-    }
-  }
-  for (let j = 0; j < nPhi; j++) mesh.tri(noseId, sGrid[(j + 1) % nPhi], sGrid[j]);
-  for (let i = 0; i < nU - 1; i++) {
-    for (let j = 0; j < nPhi; j++) {
-      const j2 = (j + 1) % nPhi;
-      mesh.quad(sGrid[i * nPhi + j], sGrid[i * nPhi + j2], sGrid[(i + 1) * nPhi + j2], sGrid[(i + 1) * nPhi + j]);
-    }
-  }
-
-  // Smooth 6-step rolled painted aft bezel lip -> 8 mm recessed dark inner housing (ZONE.TRIM)
-  const rimProf = [
-    { sc: 1.000, ax:  0.0000, zone: ZONE.PAINT, ao: 0.92 },
-    { sc: 0.992, ax:  0.0014, zone: ZONE.PAINT, ao: 0.92 },
-    { sc: 0.976, ax:  0.0020, zone: ZONE.PAINT, ao: 0.90 },
-    { sc: 0.958, ax:  0.0012, zone: ZONE.PAINT, ao: 0.84 },
-    { sc: 0.945, ax: -0.0005, zone: ZONE.PAINT, ao: 0.74 },
-    { sc: 0.935, ax: -0.0020, zone: ZONE.PAINT, ao: 0.50 },
-    { sc: 0.922, ax: -0.0034, zone: ZONE.TRIM,  ao: 0.30 },
+  // Centre breadth and height, section half-thickness, fore-aft chord (m).
+  const sections = [
+    [.798, .646, .009, .105], [.811, .688, .007, .082],
+    [.827, .735, .0065, .065], [.840, .765, .008, .056],
+    [.858, .782, .013, .051], [.887, .791, .022, .055],
+    [.926, .794, .028, .064], [.966, .794, .030, .069],
+    [.988, .7945, .028, .060], [1.005, .796, .024, .045],
+    [1.020, .797, .017, .023], [1.028, .798, 0, 0],
   ];
-  const R = rimProf.length;
-  const rPts = Array.from({ length: R }, () => new Array(nPhi));
-  for (let r = 0; r < R; r++) {
-    const rp = rimProf[r];
-    for (let j = 0; j < nPhi; j++) {
-      const [lw, lh] = bezelOffset((j / nPhi) * TAU, rp.sc);
-      rPts[r][j] = [
-        M0[0] + mOut[0] * lw + mAft[0] * rp.ax,
-        M0[1] + mOut[1] * lw + mAft[1] * rp.ax,
-        M0[2] + lh,
-      ];
-    }
+  const arc = [0];
+  for (let i = 1; i < sections.length; i++) {
+    arc.push(arc[i - 1] + Math.hypot(sections[i][0] - sections[i - 1][0], sections[i][1] - sections[i - 1][1]));
   }
-  const rGrid = new Int32Array(R * nPhi);
-  for (let r = 0; r < R; r++) {
-    const r0 = Math.max(0, r - 1), r1 = Math.min(R - 1, r + 1);
-    for (let j = 0; j < nPhi; j++) {
-      const j0 = (j - 1 + nPhi) % nPhi, j1 = (j + 1) % nPhi;
-      const tr = vSub(rPts[r1][j], rPts[r0][j]);
-      const tp = vSub(rPts[r][j1], rPts[r][j0]);
-      const n = vNorm(vCross(tp, tr));
-      rGrid[r * nPhi + j] = mesh.v(rPts[r][j], n, rimProf[r].zone, rimProf[r].ao);
-    }
+  // Sampling by angle at the outer tip gives the rolled end a finite radius.
+  const length = arc.at(-1), uAt = d => 1 - Math.sqrt(Math.max(0, 1 - d / length));
+  const distances = arc.map(uAt);
+  const [breadth, elevation, radius, chord] = [0, 1, 2, 3].map((axis) =>
+    new CubicSpline1D(distances, sections.map(row => row[axis]), null, axis < 2 ? 0 : null));
+  // The final tangent follows the almost level housing as its section closes.
+  function ringPoint(u, across, nose) {
+    const t = clamp(u, 0, 1), at = Math.min(t, .999);
+    const dw = breadth.deriv(at), dh = elevation.deriv(at), speed = Math.hypot(dw, dh);
+    const offset = radius.eval(t) * across;
+    const w = breadth.eval(t) - offset * dh / speed, h = elevation.eval(t) + offset * dw / speed;
+    const bearing = -.821 + .30 * (w - 1.028) + .055 * (h - .798);
+    const crown = .0008 * (1 - ((w - .950) / .078) ** 2);
+    const foot = .016 * (1 - sstep5(.655, .769, elevation.eval(t)));
+    return [bearing + crown - foot - chord.eval(t) * nose, w, h];
   }
-  for (let r = 0; r < R - 1; r++) {
-    for (let j = 0; j < nPhi; j++) {
-      const j2 = (j + 1) % nPhi;
-      mesh.quad(rGrid[r * nPhi + j], rGrid[r * nPhi + j2], rGrid[(r + 1) * nPhi + j2], rGrid[(r + 1) * nPhi + j]);
-    }
+  const cutAt = u => lerp(.22, 1.08, sstep5(.835, .879, breadth.eval(clamp(u, 0, 1))));
+  const shellPoint = (u, v) => {
+    const cut = cutAt(u), a = lerp(cut, TAU - cut, v);
+    return ringPoint(u, Math.sin(a), (Math.cos(cut) - Math.cos(a)) / (1 + Math.cos(cut)));
+  };
+  const aftPoint = (u, v) => ringPoint(u, v * Math.sin(cutAt(u)), 0);
+  const head0 = uAt(lerp(arc[4], arc[5], .57)), head1 = uAt(lerp(arc[10], length, .60));
+  const paneWidth = u => {
+    const t = clamp((breadth.eval(u) - breadth.eval(head0)) / (breadth.eval(head1) - breadth.eval(head0)), 0, 1);
+    return .93 * Math.sqrt(Math.max(0, 1 - (2 * t - 1) ** 6));
+  };
+  const ug = linspace(0, 1, 78), head = [head0, ...ug.filter(u => u > head0 && u < head1), head1];
+  const stations = [...ug.filter(u => u < head0), ...head, ...ug.filter(u => u > head1)];
+  const meridian = linspace(0, 1, 32);
+  emitSurface(mesh, analyticSurface(shellPoint, .0002, .0002), stations, meridian, { zone: ZONE.PAINT });
+  const aft = analyticSurface(aftPoint, .0002, .0002);
+  for (const range of [stations.filter(u => u <= head0), stations.filter(u => u >= head1)]) {
+    emitSurface(mesh, aft, range, linspace(-1, 1, 9), { zone: ZONE.PAINT });
   }
+  for (const sign of [-1, 1]) {
+    const lip = analyticSurface((u, t) => aftPoint(u, sign * lerp(paneWidth(u), 1, t)), .0002, .0002);
+    emitSurface(mesh, lip, head, linspace(0, 1, 4), { flip: sign < 0, zone: ZONE.PAINT });
+  }
+  const glass = analyticSurface((u, v) => aftPoint(u, v * paneWidth(u)), .0002, .0002);
+  emitSurface(mesh, glass, head, linspace(-1, 1, 13), { zone: ZONE.CHROME });
 
-  // Gently convex reflective mirror glass face (ZONE.CHROME) seated cleanly inside recessed housing!
-  const gCtrPos = vAdd(M0, vScale(mAft, -0.0022));
-  const gCtrId = mesh.v(gCtrPos, mAft, ZONE.CHROME, 0.98);
-  const gRing = [];
-  for (let j = 0; j < nPhi; j++) {
-    const [lw, lh] = bezelOffset((j / nPhi) * TAU, 0.922);
-    const gp = [
-      M0[0] + mOut[0] * lw + mAft[0] * -0.0034,
-      M0[1] + mOut[1] * lw + mAft[1] * -0.0034,
-      M0[2] + lh,
-    ];
-    const gn = vNorm(vAdd(mAft, vAdd(vScale(mOut, lw * 0.4), vScale(mUp, lh * 0.4))));
-    gRing.push(mesh.v(gp, gn, ZONE.CHROME, 0.94));
-  }
-  for (let j = 0; j < nPhi; j++) mesh.tri(gCtrId, gRing[j], gRing[(j + 1) % nPhi]);
-
-  mesh.mirrorRange(vStart, iStart);
+  const first = mesh.vertexCount, indices = mesh.i.length;
+  const normal = vNorm([0, -breadth.deriv(0), -elevation.deriv(0)]);
+  const centre = mesh.v(ringPoint(0, 0, .5), normal, ZONE.PAINT);
+  const foot = [...meridian.map(v => shellPoint(0, v)), ...linspace(-1, 1, 9).slice(1, -1).map(v => aftPoint(0, v))];
+  const edge = foot.map(p => mesh.v(p, normal, ZONE.PAINT));
+  for (let i = 0; i < edge.length; i++) mesh.tri(centre, edge[i], edge[(i + 1) % edge.length]);
+  mesh.mirrorRange(first, indices);
 }
 
 // ---- Assembly 5: Wiper housing details and the centre wiper (photos 002, 004, 005) -----------------

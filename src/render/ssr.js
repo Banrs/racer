@@ -394,6 +394,8 @@ fn traceWorld(ro: vec3f, rd: vec3f) -> vec3f {
       let lamps = lampLevel(ci.c1.w);
       if (zone == ${ZONE.PAINT} || zone == ${ZONE.HELMET}) { ca = palette.c0.rgb; cf = 0.04; }
       else if (zone == ${ZONE.ACCENT}) { ca = palette.c1.rgb; cf = 0.04; }
+      else if (zone == ${ZONE.TOWSTRAP}) { ca = vec3f(0.46, 0.013, 0.009); }
+      else if (zone == ${ZONE.MACHINED}) { ca = vec3f(0.72, 0.74, 0.76); cf = 0.70; }
       else if (zone == ${ZONE.TEX}) { ca = vec3f(0.23); cf = 0.04; }
       else if (zone == ${ZONE.TEXMETAL}) { ca = vec3f(0.22); cf = 0.6; }
       else if (zone == ${ZONE.CHROME}) { ca = vec3f(0.7); cf = 0.94; }

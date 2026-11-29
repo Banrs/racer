@@ -5,7 +5,7 @@ import { ZONE } from '../../carslot.js';
 import { makeCarParams } from '../../../sim/params.js';
 import { TAU, clamp, lerp, sstep, sstep5, vAdd, vSub, vScale, vDot, vCross, vLen, vNorm, vLerp, analyticSurface, emitThickSurface, linspace, CarMesh } from './cad.js';
 import { PKG, SUSP_PTS, frontArchRadius } from './package.js';
-import { forebodyDeckHeight, frontLinerInnerWidth } from './forebody.js';
+import { frontLinerCeiling, frontLinerInnerWidth } from './forebody.js';
 import { rearLinerCeiling, rearLinerInnerWidth } from './sidepod.js';
 
 // ---- Self-consistent local CAD primitives (guaranteed dot(geoN, vertN) > 0 & outward normals) ------
@@ -1109,7 +1109,7 @@ function addWheelhouseAndBrakes(bodyMesh) {
     thetaEnd: 3.58,               // ~205 deg forward-low -> seals front nose/splitter cavity
     nTheta: 80,
     nW: 28,
-    roof: forebodyDeckHeight,
+    roof: frontLinerCeiling,
     mouthWidth: frontLinerInnerWidth,
     thickness: 0.0012,
     bulkheadTheta0: 2.45,         // forward of suspension bay only (~140..205 deg)

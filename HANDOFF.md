@@ -18,7 +18,7 @@
 - `car.board` is each driver's timetable, `race.boardStage(car)` the stage they are in, `race.doorOpen(car)` the door's position (the `door` rig channel).
 - Not done: the drivers themselves (figure, race suit, helmet, the run and the climb in), a camera for the start (the chase camera sits inside the pit fence while the cars stand in echelon), the menu entry. When it goes in the menu it must show disabled for F1 and mixed fields, not be missing.
 
-**Red Bull RB17.** The game builds the silver final-design car with `buildRB17Car()` on a 3.150 m wheelbase. Its geometry comes from game checkpoint `85484da70a`, preserved in Git commit `d79d34b`. The earlier R57 Blender study used a 3.185 m wheelbase. The section handoff covers the original photographs, measured clearances and remaining shape discrepancies. [Generator](src/world/cars/rb17.js) · [Section handoff](src/world/cars/rb17/HANDOFF.md) · [Local photo comparison](tools/rb17/out/front-revision/index.html) · [Reference catalogue](tools/rb17/reference-2026.json)
+**Red Bull RB17.** The current build is `5f9fa9cc0d` (November 30, evening). The native silver car retains its 3.150 m wheelbase. Its top is one solved skin with three steep banks; the latest pass refits the headlamp, makes the leading edge tangent to the deck all round, and cuts the flat flow channel beside the engine cover into the rear bay. The original native checkpoint is `d79d34b`; `7e0ae26` and `4b406f1` are the two preceding wing shapes. [Generator](src/world/cars/rb17.js) · [Current findings and reproduction commands](src/world/cars/rb17/HANDOFF.md) · [Local photo comparisons](tools/rb17/out/visual-refit/index.html) · [Reference catalogue](tools/rb17/reference-2026.json)
 
 ## Decisions the user has made
 

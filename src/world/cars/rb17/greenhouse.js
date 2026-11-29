@@ -5,6 +5,7 @@
 import { ZONE } from '../../carslot.js';
 import { TAU, clamp, lerp, sstep, sstep5, vAdd, vSub, vScale, vDot, vCross, vLen, vNorm, vLerp, linspace, pchipPts, cubicPts, CubicSpline1D, analyticSurface, sdfCapsule, sdfPolygon, roundPolygon2D, emitSurface, emitTrimFlange, emitRevolve } from './cad.js';
 import { GH_S0, SCALE_FROM_R57, greenhouseEdge, greenhouseSpineH } from './package.js';
+import { forebodyDeckHeight } from './forebody.js';
 
 // ---- Utility: merge piecewise-dense sorted 1D sample grids -----------------------------------------
 function gridRanges(segs) {
@@ -172,8 +173,8 @@ function ghPoint(s, v, shapeTrough = true) {
   const w = ge.w * wn;
   let h = h0 - (h0 - ge.h) * hn + offset;
   // The roof runs into the low sill of the forward-facing intake in 002/004.
-  h -= .012 * sstep5(-.23, -.035, sc) * (1 - sstep5(.025, .22, sc))
-    * (1 - sstep5(.038, .149, w));
+  h -= .022 * sstep5(-.52, -.15, sc) * (1 - sstep5(.07, .30, sc))
+    * (1 - sstep5(.070, .216, w));
   if (shapeTrough && sc > 1.40) {
     // The centre of the trailing clam falls between two shoulders. Its
     // last cross section meets the scallop observed directly in 009.
@@ -267,24 +268,23 @@ const hoodRim = pchipPts([[0,1.528], [.28,1.529], [.48,1.535], [.64,1.547],
   [.76,1.569], [.84,1.601], [.89,1.647], [.95,1.697], [1,1.714]]);
 const coverSection = pchipPts([[0,1], [.17,.995], [.36,.969], [.52,.906],
   [.68,.785], [.79,.605], [.88,.354], [.95,.103], [1,0]]);
-// Section through the roof intake in 001 and 002, from the crown to the
-// carbon foot. It carries the lip rearwards as one housing above the cabin.
-const intakeSection = pchipPts([[0, 1], [.18, .993], [.36, .962], [.55, .886],
-  [.72, .773], [.83, .635], [.915, .452], [.963, .260], [.987, .084], [1, 0]]);
-const intakeStation = v => .054 - .071 * v * v;
+// In 001 the cabin roof hides the sill. 002 and 003 see the lip turn
+// underneath, and 005 sees the shoulders project beyond the feet.
+const ductWrap = 2.32;
+const ductArc = t => (Math.cos(ductWrap * t) - Math.cos(ductWrap)) / (1 - Math.cos(ductWrap));
+const intakeStation = t => lerp(.004, .074, ductArc(t));
 const hoodReturn = pchipPts([[0,.0125], [.42,.0135], [.65,.012], [.82,.0085],
   [.91,.004], [1,0]]);
 const plenumEndAt = t => hoodRim.eval(clamp(t, 0, 1));
 
 function roofDuctPoint(s, t) {
   const v = clamp(t, 0, 1), end = plenumEndAt(v), sc = clamp(s, -.035, end);
-  const w = _plenumHalfW.eval(sc) * v, foot = ghEvalAtSW(sc, w);
+  const taper = .70 * sstep5(.065, .46, sc) + .30 * sstep5(.52, 1.38, sc);
+  const w = _plenumHalfW.eval(sc) * lerp(Math.sin(ductWrap * v), v, taper), foot = ghEvalAtSW(sc, w);
   const reference = (at, point) => at <= 1.40 ? point.h
     : lerp(ghPoint(at, point.v, false)[2], point.h, sstep5(.84, 1, v));
   const base = reference(sc, foot);
-  const q = 1 - v * v, round = q * q * (1 + 1.60 * v * v);
-  const forward = lerp(intakeSection.eval(v), round, sstep5(.10, .70, sc));
-  const section = lerp(forward, coverSection.eval(v), sstep5(.86,1.38,sc));
+  const section = lerp(ductArc(v), coverSection.eval(v), taper);
   let h = lerp(base, _plenumCrownH.eval(sc), section);
   if (sc > 1.28) {
     const endFoot = ghEvalAtSW(end, _plenumHalfW.eval(end) * v);
@@ -388,7 +388,7 @@ const _plenumCrownH = cubicPts([
   [ 1.680, 0.640], [1.700, 0.630],
 ]);
 const _plenumHalfW = cubicPts([
-  [-0.035, 0.149], [0.02, 0.150], [0.12, 0.160], [0.23, 0.173], [0.35, 0.176], [0.65, 0.168],
+  [-0.035, 0.138], [0.02, 0.139], [0.12, 0.143], [0.23, 0.153], [0.35, 0.163], [0.65, 0.168],
   [ 0.95, 0.156], [1.25, 0.142], [1.45, 0.125], [1.56, 0.108],
   [ 1.68, 0.095], [1.70, 0.095],
 ]);
@@ -835,25 +835,24 @@ function addRoofScoopAndSharkFin(mesh) {
 function addAirboxIntakeMouth(mesh, plenumPoint, sScoopLE, shellWidths) {
   // 004 gives the forward rake from roof sill to crown. 002 gives the
   // inner oval. The outside of the roll is the first row of the plenum.
-  const foot = plenumPoint(sScoopLE(1), 1), centreH = 1.0145;
+  const foot = plenumPoint(sScoopLE(1), 1), centreH = 1.015;
   const curves = new Map();
   function contour(angle) {
     if (curves.has(angle)) return curves.get(angle);
-    const a = clamp(angle, 0, Math.PI), upper = a <= Math.PI / 2;
-    const t = upper ? a * 2 / Math.PI : 2 - a * 2 / Math.PI;
-    const outerS = upper ? sScoopLE(t) : lerp(-.029, foot[0], t * t);
+    const a = clamp(angle, 0, Math.PI), upper = a <= ductWrap;
+    const t = upper ? a / ductWrap : Math.sin(a) / Math.sin(ductWrap);
+    const outerS = upper ? sScoopLE(t) : lerp(-.006, foot[0], t * t);
     const w = foot[1] * t;
     const outer = upper ? plenumPoint(outerS, t)
       : [outerS, w, ghEvalAtSW(outerS, w).h + .0003 * (1 - t * t)];
     const c = Math.cos(a);
-    const height = centreH + .0395 * Math.sign(c) * Math.abs(c) ** .84;
-    const lip = [-.022 + .55 * (height - .978),
-      .109 * Math.max(0, Math.sin(a)) ** .82, height];
+    const height = centreH + .041 * c;
+    const lip = [-.002 + .54 * (height - .974), .109 * Math.sin(a), height];
     const chord = vLen(vSub(lip, outer));
     let first = vLerp(outer, lip, .36);
-    if (upper && t < 1) {
+    if (upper) {
       const forward = vNorm(vSub(outer, plenumPoint(outerS + .001, t)));
-      first = vLerp(vAdd(outer, vScale(forward, chord * .46)), first, sstep5(.78, 1, t));
+      first = vLerp(vAdd(outer, vScale(forward, chord * .42)), first, sstep5(.88, 1, t));
     }
     const curve = { outer, first, lip };
     curves.set(angle, curve);
@@ -865,8 +864,7 @@ function addAirboxIntakeMouth(mesh, plenumPoint, sScoopLE, shellWidths) {
     const left = vLerp(outer, first, k), middle = vLerp(first, last, k), right = vLerp(last, lip, k);
     return vLerp(vLerp(left, middle, k), vLerp(middle, right, k), k);
   }, .0003, .0002);
-  const arc = [...shellWidths, ...shellWidths.slice(0, -1).reverse().map(t => 2 - t)]
-    .map(t => t * Math.PI / 2);
+  const arc = [...shellWidths.map(t => t * ductWrap), ...linspace(ductWrap, Math.PI, 27).slice(1)];
   emitSurface(mesh, face, linspace(0, 1, 15), arc, { flip: true, zone: ZONE.CARBON });
 
   const inside = analyticSurface((d, a) => {
@@ -1118,7 +1116,7 @@ function addSwanNeckMirrors(mesh) {
   const [breadth, elevation, radius, chord] = [0, 1, 2, 3].map((axis) =>
     new CubicSpline1D(distances, sections.map(row => row[axis]), null, axis < 2 ? 0 : null));
   // The final tangent follows the almost level housing as its section closes.
-  function ringPoint(u, across, nose) {
+  function mirrorSection(u, across, nose) {
     const t = clamp(u, 0, 1), at = Math.min(t, .999);
     const dw = breadth.deriv(at), dh = elevation.deriv(at), speed = Math.hypot(dw, dh);
     const offset = radius.eval(t) * across;
@@ -1127,6 +1125,13 @@ function addSwanNeckMirrors(mesh) {
     const crown = .0008 * (1 - ((w - .950) / .078) ** 2);
     const foot = .016 * (1 - sstep5(.655, .769, elevation.eval(t)));
     return [bearing + crown - foot - chord.eval(t) * nose, w, h];
+  }
+  function ringPoint(u, across, nose) {
+    const p = mirrorSection(u, across, nose);
+    if (p[2] >= .763) return p;
+    const foot = mirrorSection(0, across, nose);
+    p[2] += (forebodyDeckHeight(foot[0], foot[1]) - .0015 - foot[2]) * (1 - sstep5(.646, .763, p[2]));
+    return p;
   }
   const cutAt = u => lerp(.22, 1.08, sstep5(.835, .879, breadth.eval(clamp(u, 0, 1))));
   const shellPoint = (u, v) => {

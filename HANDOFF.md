@@ -1,48 +1,41 @@
-# Handoff, 2026-11-26
-
-The next step is to plan the RB17 work with the user.
+# Handoff, 2026-11-29
 
 ## State
 
-**Game.** `Alpenglow.html` is the whole game in one file: a WebGPU racing game with five circuits. It is built, not edited in place: the source is plain ES modules in `src/` (moved into this repository on 2026-11-28, unbundled from the built file), bundled by `tools/build.mjs` into the module registry the file contains (`__m["world/carslot.js"]`, `__m["ui/ui.js"]`, …). Edit `src/` and run `npm run build`.
-- Every car here is the placeholder from `buildStandInCar()` in `world/carslot.js`, listed as "Alpenglow Prototype". The car-slot contract is documented in that module's header comment. A model installed with `setCarModel()` before the game boots takes the prototype's place.
-- The published artifact https://claude.ai/artifact/73TFK36s5VUpnMx1JkZsPM is built from the same source with `--single-player` (no Multiplayer, no embedded server).
-- Multiplayer (2026-11-28, PR #3): a Node race server (`server/`, `npm run serve`) runs network races for up to 20 drivers; each driver's browser simulates its own car. `docs/MULTIPLAYER.md` covers hosting (LAN with mkcert, Tailscale, a Mac login agent), the design and the known limits. `npm test` and CI (`.github/workflows/ci.yml`, with a headless-browser smoke test) cover it; solo play is unchanged (headless pose hashes match the earlier build).
-- Settings → "Onboard HUD" (on by default) switches the T-cam and cockpit graphics: the broadcast tag and instrument strip, the cockpit read-outs and the steering-wheel display.
+**Game.** `Alpenglow.html` is the whole game in one file: a WebGPU racing game with four circuits. It is built, not edited in place: the source is plain ES modules in `src/`, bundled by `tools/build.mjs`. Edit `src/`, then `npm run build`; `npm test` runs the Node tests.
+- The published artifact https://claude.ai/artifact/73TFK36s5VUpnMx1JkZsPM is built from the same source with `--single-player` (no Multiplayer, no embedded server) and its own car set (`--carassets`).
+- Multiplayer: a Node race server (`server/`, `npm run serve`) runs network races for up to 20 drivers. `docs/MULTIPLAYER.md` covers hosting, the design and the known limits.
 
-**RB17.** `assets/rb17/` is a procedural Python/Blender study: a bicubic NURBS master with editable subdivision cages, built into a four-wheel GLB. It is at revision r05 (commit `cb40af7`, "r05b-secondary-final"), with the old Codex-era agent instructions removed in `818d077`.
-- It builds and passes its checks: 0 tyre clearance hits, 403,728 triangles and 238,244 vertices against the adapter's 500,000 / 250,000 budget, 5.128 × 2.032 × 1.090 m.
-- It is not in the game yet. `model/pack_alpenglow.py` turns the GLB into `rb17-alpenglow.js`, `model/check_alpenglow.mjs` verifies it, and `assets/rb17/model/README.md` ("Installing in the game") covers the install call. The adapter was written against game revision `1795413046-5420`. Since then the car slot has only gained optional fields (cockpit and T-cam eye points, the wheel display, shift lights, material zones 9 and up), so rerun the check against the current `Alpenglow.html` before integrating.
-- `assets/rb17/model/README.md` lists the source files and commands. The old render, photo-comparison and web-inspection tools were removed; the studio camera in `model/studio.py` is a fixed front three-quarter view.
+**Cars.** Two imported models, one per class, in `src/world/cars/`; the car format is documented in the header of `src/world/carslot.js`.
+- Ferrari SF-26 (F1): still the simplified mesh. Its full-detail source is the same file as before, so a re-import would need a new importer path (the tool below was written for the 499P's FBX).
+- Ferrari 499P (LMH): the full-detail MattDoesBlender FBX, written by `tools/import_car.py` (README, "Importing a car"). About 330,000 body triangles; the game builds its lower levels of detail from it at load.
+  - Size: 5.01 × 2.005 m on a 3.10 m wheelbase, 0.3% from the FBX as authored, so its tracks and wheel radius equal the LMH physics.
+  - Moving parts: the rear wing flap (1), the steering wheel (2), the left door with its inner panel (3) and gas strut (6, 7), the brake uprights (11, 15, 19, 24). The door turns on the model's own two hinge blocks, 74° up and forward; the strut stays on both mounts.
+  - Cockpit textures come from the FBX's own files, with other makers' marks blurred.
+  - **No livery.** The FBX has no painted skin. The paint is one plain colour until a mask is made and passed to the importer as `--livery`. The suspension arms do not move.
+
+**Starts.** The Start setting (`startF1`, `startLM`) gives a standing start, a rolling start or a formation lap for either class. The race also runs a Le Mans start (`start: 'lemans'` in `src/sim/race.js`, see "LE MANS START" there):
+- `car.board` is each driver's timetable, `race.boardStage(car)` the stage they are in, `race.doorOpen(car)` the door's position (the `door` rig channel).
+- Not done: the drivers themselves (figure, race suit, helmet, the run and the climb in), a camera for the start (the chase camera sits inside the pit fence while the cars stand in echelon), the menu entry. When it goes in the menu it must show disabled for F1 and mixed fields, not be missing.
+
+**RB17.** `assets/rb17/` is a procedural Python/Blender study, worked on in its own branch (`model/rb17-solo-r57`); see that branch and `assets/rb17/model/README.md` for its state. It is not in the game.
 
 ## Decisions the user has made
 
-- r05 is the baseline. Revisions r06–r16 were discarded: in the user's judgement none improved on r05.
-- Any photo of the 2026 final-design RB17 may be used as a reference, not only the Top Gear studio set.
-- The repository carries two imported car models, one per class: the Ferrari SF-26 (F1, CC BY 4.0) and the Ferrari 499P (LMH, CC BY-SA 4.0), in `src/world/cars/`, credited in README.md. Other models stay out of the repository (the claude.ai artifact is built with its own set through `--carassets`). The RB17 study will add its own model.
 - One version of the game in the repository; git history replaces checkpoint copies.
-- The earlier behavioural rules (accuracy targets, review gates, process instructions) were removed on purpose.
+- The repository carries one imported car per class (SF-26, 499P), credited in README.md. Other models stay out.
+- The 499P is the MattDoesBlender FBX (sculpted underfloor, full cockpit), not the derivative with the flat floor.
+- The 499P's livery, and the driver figure with its suit and helmet, are being made separately; neither is in this branch.
+- Textures and liveries: clean boundaries filled flat, no blur, no masks resampled from another asset; fine details of the real design (the thin secondary stripes) must survive.
+- Moving parts follow the model's own hardware (hinges, struts) rather than being forced to match a photograph.
+- Later, not now: choices at the Le Mans start (such as not doing up the belts) should affect the race.
 
-## Open questions for the user
+## Open
 
-- Which approach to take for the RB17 shape.
-- Which photos to gather, and whether they stay out of git like the current `references/`.
-- How the user wants to review progress, and what "ready for the game" means.
-- Tyre package. r05 has 350 / 380 mm tyres, Ø696 / 710 mm, no camber. In the discarded work the user supplied 31/71-18 front and 34/73-18 rear slicks and camber of about −3.5° front and −1.5° rear. Confirm before changing `model/package.py`.
-- Whether anything from the discarded work comes back. The camera survey (cameras solved from 91 marks on the studio plates) and a least-squares section fitter existed only in r06–r16; they are not in git.
+- 499P livery mask; SF-26 at full detail.
+- Drivers for the Le Mans start, then its camera and menu entry.
+- Whether the LMH physics should take the real car's 3.15 m wheelbase: the model's axles are 3.09 m apart as authored, so the wheels would sit about 3 cm off their arches at each end.
 
-## Setup
+## Running it
 
-From `assets/rb17/`, with Blender 5.3, Node 22 or later, and Python 3 with NumPy (rhino3dm for `master_surface.py`):
-
-```sh
-npm ci
-blender -b --python-exit-code 1 -P model/build.py -- --output output
-python3 model/verify.py output/rb17.glb output/model-report.json
-python3 model/pack_alpenglow.py output/rb17.glb output/rb17-alpenglow.js
-node model/check_alpenglow.mjs output/rb17-alpenglow.js output/rb17.glb > output/abi.json
-```
-
-`output/`, `references/`, `revisions/`, `node_modules/` and `.py313/` are not in git. The build takes a few seconds.
-
-To run the game, serve the repository root (`python3 -m http.server 8642 --bind 127.0.0.1`) and open `http://localhost:8642/Alpenglow.html` in a browser with WebGPU.
+Serve the repository root (`python3 -m http.server 8642 --bind 127.0.0.1`) and open `http://localhost:8642/Alpenglow.html` in a browser with WebGPU. On localhost the page exposes developer hooks as `window.__ag` (see "developer hooks" in `src/main.js`).

@@ -124,7 +124,7 @@ function runAbs(car, dt, au, st, brk, dir, Q, aidBrk, splitLimit) {
       else kt *= 1 - Q.trail * Math.abs(st);
       const vDir = Math.abs(w.vl) > 0.2 ? Math.sign(w.vl) : dir;
       const rollingSpeed = w.vl * vDir;
-      const k = (rollingSpeed - w.omega * vDir * p.wheelRadius) / Math.max(rollingSpeed, 3);
+      const k = (rollingSpeed - w.omega * vDir * w.radius) / Math.max(rollingSpeed, 3);
       let e = (kt - k) / kt;
       if (Q.combo) e = Math.min(e, (1.0 - w.slip) * 3);
       e = clamp(e, -2, 1);
@@ -279,7 +279,7 @@ function applyAids(car, dt, u, vbx, st, thr, brk, dir, shifting) {
   if (Math.abs(mzB) > 1) {
     const F = Math.abs(mzB) / (0.5 * p.trackF), side = mzB < 0 ? 1 : 0;
     B[side] = Math.min(F * 0.75 * p.wheelRadius, p.brakeTorqueF * 0.6);
-    B[side + 2] = Math.min(F * 0.25 * p.wheelRadius, p.brakeTorqueR * 0.4);
+    B[side + 2] = Math.min(F * 0.25 * p.wheelRadiusR, p.brakeTorqueR * 0.4);
   }
   car.scCut += clamp((cutT - car.scCut) * E.k30, -5 * dt, 2 * dt);
   car.scActive = Math.abs(mz) > 400;
@@ -298,7 +298,7 @@ function applyAids(car, dt, u, vbx, st, thr, brk, dir, shifting) {
   else if (A.tc > 0 && thr > 0.02 && car.gear !== 0) {
     const T = AIDS.tc[A.tc];
     const kt = p.tire.peakSlipRatio * Math.max(W[2].slipScale || 1, W[3].slipScale || 1) * peakLoadScale(car.tire, W[2], W[3]) * T.slip;
-    const sv = Math.max((W[2].omega * p.wheelRadius - W[2].vl) * dir, (W[3].omega * p.wheelRadius - W[3].vl) * dir), svT = kt * Math.max(au, 4);
+    const sv = Math.max((W[2].omega * p.wheelRadiusR - W[2].vl) * dir, (W[3].omega * p.wheelRadiusR - W[3].vl) * dir), svT = kt * Math.max(au, 4);
     let e = (svT - sv) / svT;
     if (au > 6 && Math.abs(W[2].slipAngle) + Math.abs(W[3].slipAngle) > 0.03) {
       const rho = Math.max(W[2].onGround ? W[2].slip : 0, W[3].onGround ? W[3].slip : 0);
@@ -327,7 +327,7 @@ function applyAids(car, dt, u, vbx, st, thr, brk, dir, shifting) {
     // (in 1st that is ~15 % of the car's mass): budget for it, or the cap leaves the tyres short of their limit
     const demand = car._driveDemand(thr);
     if (demand > 1) {
-      const ratio = car._locked && car.gear > 0 ? p.ratios[car.gear - 1] : 0, r2 = p.wheelRadius * p.wheelRadius;
+      const ratio = car._locked && car.gear > 0 ? p.ratios[car.gear - 1] : 0, r2 = p.wheelRadiusR * p.wheelRadiusR;
       const spin = T.spinUp * (2 * p.wheelInertia + p.engineInertia * ratio * ratio) / r2 * cap * T.ff / p.mass;
       ff = saturate((cap * T.ff + spin) / demand);
     }

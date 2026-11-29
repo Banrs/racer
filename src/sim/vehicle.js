@@ -14,6 +14,7 @@ const KAPPA_MAX = 2.5, BETA_MAX = 3.0;
 class Wheel {
   constructor(i, p) {
     this.front = i < 2;
+    this.radius = this.front ? p.wheelRadius : p.wheelRadiusR;
     this.left = (i & 1) === 0;
     const wl = p.wheelLocal[i], cg = p.cgLocal;
     this.bx = wl[0] - cg[0]; this.by = wl[1] - cg[1]; this.bz = wl[2] - cg[2];   // hub, body frame, static
@@ -118,7 +119,7 @@ class Car {
     this.draft = 0; this.dirtyAir = 0;
     this.gear = speed < 0 ? -1 : gearForSpeed(p, Math.abs(speed));
     this.pendingGear = this.gear; this.shiftTimer = 0; this.shiftCool = 0; this._shiftReq = 0;
-    this.engW = Math.max(p.idleRpm * RPM, (speed / p.wheelRadius) * (this.gear > 0 ? p.ratios[this.gear - 1] : 0));
+    this.engW = Math.max(p.idleRpm * RPM, (speed / p.wheelRadiusR) * (this.gear > 0 ? p.ratios[this.gear - 1] : 0));
     this.rpm = this.engW / RPM;
     this._locked = false; this.turboSpool = 0;
     this.tcF = 1; this._tcI = 1; this._tcB = 1; this._tcFF = 1; this._launchL = -1; this.scCut = 1; this._rRef = 0;
@@ -159,7 +160,7 @@ class Car {
     this.angVelB[0] = this.angVelB[1] = this.angVelB[2] = 0;
     this.angVel[0] = this.angVel[1] = this.angVel[2] = 0;
     for (const w of this.wheels) {
-      w.omega = speed / p.wheelRadius; w.vl = speed; w.kappa = 0; w.beta = 0; w.comp = 0; w.compVel = 0; w.defl = w.tyreStatic; w.tyreF = w.staticLoad;
+      w.omega = speed / w.radius; w.vl = speed; w.kappa = 0; w.beta = 0; w.comp = 0; w.compVel = 0; w.defl = w.tyreStatic; w.tyreF = w.staticLoad;
       w.contact = false; w.absF = 1; w.absI = 1; w.hint = sf.i; w.load = w.staticLoad; w.onGround = true; w.slip = 0; w.slipRatio = 0; w.slipAngle = 0;
       w.steer = 0; w.slipScale = 1; w.Fa = 0; w.Bw = 0; w.Fs = 0; w.lim = 0; w.Fres = 0; w.FresLat = 0;
       w.surface = sf.type;
@@ -188,7 +189,7 @@ class Car {
   _brakeTorque(w, brk) {
     const demand = brakePedalDemand(brk);
     const limit = w.brakeMax * this._brakePressure;
-    return demand * (w.front || this.assists.abs < 2 ? limit : Math.min(limit, w.lim * this.p.wheelRadius * 1.08));
+    return demand * (w.front || this.assists.abs < 2 ? limit : Math.min(limit, w.lim * w.radius * 1.08));
   }
 
   _driveDemand(throttle) {
@@ -200,7 +201,7 @@ class Car {
       if (this.rpm > p.redline) engine *= (p.limiterRpm - this.rpm) / (p.limiterRpm - p.redline);
       engine *= p.ratios[this.gear - 1];
     }
-    return (engine + this.boostLevel * motorAxleTorque(p, axle)) * p.efficiency / p.wheelRadius;
+    return (engine + this.boostLevel * motorAxleTorque(p, axle)) * p.efficiency / p.wheelRadiusR;
   }
 
   _limitSplitBraking(brk) {
@@ -322,7 +323,7 @@ class Car {
     if (g > p.ratios.length) g = p.ratios.length;
     if (g === g0) return;
     if (g > 0 && g0 > 0 && dir < 0) {
-      const rpmNew = Math.abs(this.forwardSpeed) / p.wheelRadius * p.ratios[g - 1] / RPM;
+      const rpmNew = Math.abs(this.forwardSpeed) / p.wheelRadiusR * p.ratios[g - 1] / RPM;
       if (rpmNew > p.limiterRpm + 250) return;          // refuse a money shift
     }
     this.pendingGear = g;
@@ -368,8 +369,8 @@ class Car {
       if (req === 0 && A.autoGears && this.gear > 0 && this.shiftCool <= 0) {
         // Downshifts go by road speed, so a locked or spinning axle cannot fool the gearbox.
         const g = this.gear, rpm = this.rpm;
-        const rpmDown = au / p.wheelRadius * (g > 1 ? p.ratios[g - 2] : 0) / RPM;
-        const roadRpm = au * p.ratios[g - 1] / (p.wheelRadius * RPM);
+        const rpmDown = au / p.wheelRadiusR * (g > 1 ? p.ratios[g - 2] : 0) / RPM;
+        const roadRpm = au * p.ratios[g - 1] / (p.wheelRadiusR * RPM);
         if (g < p.ratios.length && this._locked && rpm > p.shiftUpRpm && thr > 0.15 &&
             (ksRear < 0.3 || roadRpm >= p.shiftUpRpm * 0.98)) req = 1;
         else if (g > 1) {
@@ -470,12 +471,11 @@ class Car {
 
     this._driver(dt, u, vbx);
 
-    const m = p.mass, Rw = p.wheelRadius, Ls = p.strut;
+    const m = p.mass, Ls = p.strut;
     let Fx = 0, Fy = -m * G, Fz = 0, Tx = 0, Ty = 0, Tz = 0;
     const px = pos[0], py = pos[1], pz = pos[2];
     const hsp = Math.hypot(vx, vz);
     const dnx = -r01, dny = -r11, dnz = -r21;       // suspension travel direction (body down)
-    const reach = Ls + Rw;
 
     // ---------------------------------------------------------------- 1. contacts: tyre springs on unsprung masses
     // Each wheel is an unsprung mass moving along the suspension axis. The tyre (radial spring and damper, enveloping
@@ -486,7 +486,7 @@ class Car {
     const hp = p.tire.patchHalf, fh0 = -r02, fh2 = -r22, fhl = 1 / (Math.hypot(fh0, fh2) || 1);
     const ex = fh0 * fhl * hp, ez = fh2 * fhl * hp, esf = this._esf;
     for (let i = 0; i < 4; i++) {
-      const w = W[i];
+      const w = W[i], Rw = w.radius, reach = Ls + Rw;
       const mbx = w.bx, mby = w.by + Ls, mbz = w.bz;
       const Mx = px + r00 * mbx + r01 * mby + r02 * mbz;
       const My = py + r10 * mbx + r11 * mby + r12 * mbz;
@@ -531,7 +531,7 @@ class Car {
     const sxL = tt.relaxLong, sxS = tt.relaxLat;
     let rumble = 0, off = 0;
     for (let i = 0; i < 4; i++) {
-      const w = W[i];
+      const w = W[i], Rw = w.radius;
       const load = w.load;
       w.onGround = load > 0;
       w.steer = w.front ? this.steerAngle : 0;
@@ -689,7 +689,8 @@ class Car {
     const dW = wRL.omega - wRR.omega;
     const diff = p.activeDiff;
     const pathSplit = wRL.onGround && wRR.onGround ? wRL.vl - wRR.vl : 0;
-    const slipSplit = Math.abs(dW * Rw - pathSplit) / Math.max(Math.abs(u), 4);
+    const rearRadius = p.wheelRadiusR, frontRadius = p.wheelRadius;
+    const slipSplit = Math.abs(dW * rearRadius - pathSplit) / Math.max(Math.abs(u), 4);
     const spin = saturate(slipSplit / tt.peakSlipRatio);
     const targetLock = diff.preload + diff.brakeLock * this._brk
       + diff.driveRamp * Math.max(0, reverseDrive ? -Taxle : Taxle) + diff.slipLock * this._thr * spin;
@@ -699,13 +700,13 @@ class Car {
     if (Math.abs(cvis * dW) > lockMax) { Tl = dW > 0 ? -lockMax : lockMax; cvis = 0; }
     const hbT = this._hb * p.handbrakeTorque;
     const drive = hbT > 0 ? 0 : Taxle * 0.5;
-    const a11 = Iw + dt * Rw * wRL.Bw + J * 0.25 + dt * cvis, a22 = Iw + dt * Rw * wRR.Bw + J * 0.25 + dt * cvis, a12 = J * 0.25 - dt * cvis;
-    const b1 = dt * (drive + Tl - cvis * dW - Rw * wRL.Fa), b2 = dt * (drive - Tl + cvis * dW - Rw * wRR.Fa);
+    const a11 = Iw + dt * rearRadius * wRL.Bw + J * 0.25 + dt * cvis, a22 = Iw + dt * rearRadius * wRR.Bw + J * 0.25 + dt * cvis, a12 = J * 0.25 - dt * cvis;
+    const b1 = dt * (drive + Tl - cvis * dW - rearRadius * wRL.Fa), b2 = dt * (drive - Tl + cvis * dW - rearRadius * wRR.Fa);
     const det = a11 * a22 - a12 * a12;
     const dRL = (b1 * a22 - a12 * b2) / det, dRR = (a11 * b2 - a12 * b1) / det;
     // front axle: free rolling
-    const aF0 = Iw + dt * Rw * wFL.Bw, aF1 = Iw + dt * Rw * wFR.Bw;
-    const dFL = -dt * Rw * wFL.Fa / aF0, dFR = -dt * Rw * wFR.Fa / aF1;
+    const aF0 = Iw + dt * frontRadius * wFL.Bw, aF1 = Iw + dt * frontRadius * wFR.Bw;
+    const dFL = -dt * frontRadius * wFL.Fa / aF0, dFR = -dt * frontRadius * wFR.Fa / aF1;
     // brakes (Coulomb friction on the wheel, may lock it)
     const brk = this._brk;
     // One generator on the rear axle. Allocate only the torque both rear brakes can actually

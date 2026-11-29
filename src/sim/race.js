@@ -171,10 +171,13 @@ function mergeAssists(h, a) {
 function modelClass(model) { return model?.class === 'f1' ? 'f1' : 'lmh'; }
 
 function physicsDims(model) {
-  if (modelClass(model) !== 'f1' || !model.dims) return null;
+  const source = model?.dims;
+  if (!source || (!source.useForPhysics && modelClass(model) !== 'f1')) return null;
   const dims = {};
-  for (const key of ['wheelbase', 'trackF', 'trackR', 'wheelRadius']) {
-    const value = model.dims[key];
+  const keys = ['wheelbase', 'trackF', 'trackR', 'wheelRadius'];
+  if (source.useForPhysics) keys.push('wheelRadiusR');
+  for (const key of keys) {
+    const value = source[key];
     if (Number.isFinite(value) && value > 0) dims[key] = value;
   }
   return dims;
@@ -682,12 +685,11 @@ class Race {
       const d = lerp(c.line.offsetAt(s), box.d, gridBlend);
       const px = c.pos[0], py = c.pos[1], pz = c.pos[2];
       const qx = c.quat[0], qy = c.quat[1], qz = c.quat[2], qw = c.quat[3];
-      const sp0 = c.wheels[0].spin;
       c.reset(s, d, speed);
       c.startPhase = true;
       c.pPos[0] = px; c.pPos[1] = py; c.pPos[2] = pz;
       c.pQuat[0] = qx; c.pQuat[1] = qy; c.pQuat[2] = qz; c.pQuat[3] = qw;
-      for (const w of c.wheels) { w.pSpin = sp0; w.spin = sp0 + ds / c.p.wheelRadius; }
+      for (const w of c.wheels) { w.pSpin = w.spin; w.spin += ds / w.radius; }
       c.raceDist = s;
     }
   }

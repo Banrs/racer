@@ -948,6 +948,10 @@ class Car {
     this.angVel[1] += dwy;
   }
 
+  _wetSafetyLight() {
+    return this.p.tire.mu / this.p.dryTireMu * this.gripScale < 0.95;
+  }
+
   // F1 rear safety lights (FIA C14.3 / B1.5.5; research/f1/specs.md §4). The main light and both endplate LEDs show
   // one state. Steady: wet tyres/conditions, below 20 km/h on track, pit limiter. The energy patterns are about
   // the car slowing unexpectedly at FULL THROTTLE, so they only run with the pedal flat: rapid flashing while the
@@ -959,9 +963,8 @@ class Car {
     const p = this.p;
     const onTrack = this.wheels.some(wheel => wheel.surf.edge <= 0);
     const slow = !this.startPhase && onTrack && this.speed < 20 / 3.6;
-    const wet = p.tire.mu / p.dryTireMu * this.gripScale < 0.95;
     let want = 0;
-    if (wet || slow) want = 1;
+    if (this._wetSafetyLight() || slow) want = 1;
     else if (gear > 0 && this.input.throttle > 0.95 && this.shiftTimer <= 0) {
       const permitted = this.overtake === 2 ? p.boostPower : p.autoBoostPower;
       if (this.regenPower > 1000) want = 2;
@@ -1010,7 +1013,7 @@ class Car {
     // actuators are slew-limited (activeAero.rate), so the latest step's value is smooth enough to draw
     const ao = out.aero, ae = this.aero;
     if (ao) { ao.frontFlap = ae.frontFlap; ao.rearWing = ae.rearWing; ao.airBrake = ae.airBrake; ao.lowDrag = ae.lowDrag; ao.trim = ae.trim; ao.straightMode = ae.straightMode; }
-    out.lamp = out.hazard = out.mode = out.overtake = 0;
+    out.lamp = out.lampPhase = out.hazard = out.mode = out.overtake = 0;
     if (this.p.carClass === 'f1') {
       out.mode = ae.straightMode;
       out.overtake = this.overtake;
@@ -1020,6 +1023,8 @@ class Car {
       const spun = this.speed > 20 / 3.6 && (this.wrongWay || Math.abs(this.lateralSpeed) > Math.abs(this.forwardSpeed));
       out.hazard = Number(spun || (slow && !starting));
       out.lamp = this.lamp; out.lampPhase = this.lampPhase;
+    } else if (this.model?.anchors?.rainLight) {
+      out.lamp = Number(this._wetSafetyLight());
     }
     out.rpmN = this.rpm / this.p.redline;       // rig: shift lights
     return out;

@@ -288,17 +288,35 @@ def lamp_line(n=72):
     return f"  lampOutline: {{ aft: {num(aft)}, brow: {num(brow)} }},"
 
 
+def shut_line(n=44):
+    """Plan line of the nose panel's shut-line (measure.py, `shut`): from the centre line across the nose, round
+    its front corner and aft beside the bay, as (s, w) pairs at even spacing. The last readings wander; left off."""
+    path = HERE / "photo-curves.json"
+    curves = json.loads(path.read_text()) if path.exists() else {}
+    if "shut" not in curves:
+        return None
+    p = np.asarray(curves["shut"]["points"], float)[:-2, :2]
+    p[0, 1] = 0.0
+    arc = np.r_[0, np.cumsum(np.linalg.norm(np.diff(p, axis=0), axis=1))]
+    u = np.linspace(0, arc[-1], n)
+    q = np.column_stack([np.interp(u, arc, p[:, 0]), np.interp(u, arc, p[:, 1])])
+    return "  shutLine: [" + ",".join(f"{x:.4f}" for x in q.ravel()) + "],"
+
+
 def update_fitdata():
     """Put the loft into the generator's fitdata.js, in place of an earlier loft or of the old deck fields."""
     target = ROOT / "src" / "world" / "cars" / "rb17" / "fitdata.js"
     lines = target.read_text(encoding="utf-8").split("\n")
-    kept = [ln for ln in lines if not re.match(r"\s*(deck|deckLow|loft|gapStep|lampOutline):", ln)]
+    kept = [ln for ln in lines if not re.match(r"\s*(deck|deckLow|loft|gapStep|lampOutline|shutLine):", ln)]
     at = next(i for i, ln in enumerate(kept) if ln.startswith("const FIT = {")) + 1
     kept.insert(at, loft_line())
     kept.insert(at + 1, step_line())
     lamp = lamp_line()
     if lamp:
         kept.insert(at + 2, lamp)
+    shut = shut_line()
+    if shut:
+        kept.insert(at + 2, shut)
     target.write_text("\n".join(kept), encoding="utf-8", newline="\n")
     print(f"updated {target} ({target.stat().st_size / 1024:.1f} KB)")
 

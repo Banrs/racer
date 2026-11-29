@@ -40,22 +40,25 @@ Two traps met on the way:
 - **Headlamp**: outline traced in photo 002 and laid on the skin (`onskin.py`; 1.4 mm mean against the trace in 010, 2.4 mm against 001), stored as `FIT.lampOutline`. A tub 11 mm deep with gloss-black walls and floor, six projector blocks (bright-metal sides, lit face) filling the pod, a shallow channel with a light bar along the brow. No cover: the game has no clear material.
 - **Greenhouse front** (`package.js`, `greenhouse.js`): canopy now starts at `GH_S0 = -1.918` with the wiper housing's half-round nose (46 mm radius); windscreen front brought forward to the pivot at `s -1.642`, following the canopy base 18 mm in; emblem, pivot fairing, and a wiper that follows the glass from the pivot to `s -0.90` (arm about 20 mm off the glass, blade below a knuckle at `-1.18`). The side photograph shows the wiper 20 to 28 mm proud of the glass, which is where those numbers come from.
 - **Mirrors**: resized and moved from the three square-on photographs (head 140 x 52 mm, `w 0.92 .. 1.06`, `h 0.81`, swept 16 degrees). **Not yet rendered or checked.**
-- Skirt (brow lip, cheek, leg, fender wall), keel, front wing, bay structure: unchanged from before.
+- **Nose panel's shut-line**: the measured line (`FIT.shutLine`) drawn as a dark hairline 0.5 mm proud of the skin; the skin is not cut (a 2 mm slot is finer than the deck's grid can trim).
+- **Skirt** (brow lip, cheek, leg, fender roll and wall): still R57's station grid, refitted by `tools\rb17\fit_skirt.py`: its roll rows are lifted by the deck's correction so its top row is the deck's edge again, and the net is smoothed more along the flank and brow than at the front corner.
+- Keel, front wing, bay structure: unchanged from before.
 
 ## 4. State
 
-`node tools/rb17/audit.mjs`: 340,904 triangles, 0 defects at the last run (before the final refit of this session; rerun it).
+`node tools/rb17/audit.mjs --strict`: 342,614 triangles, 0 defects.
 
-Looked at in renders next to the photographs and judged better than before: overall nose volume, bay opening in 002 and 010, headlamp in 001, 002 and 010, canopy front in 002.
+Side photograph 004, upper outline of nose and fender, photograph minus model by 100 mm bins from `s -2.5` to `-1.5`: -4.9, -1.4, -3.1, -4.6, -0.2, +0.9, -1.7, -3.5, -0.5, -1.1 mm (before this work: +8, +21, +21, +7, +3, +5, +2, 0, -6, -8). The bin at the very tip is noisy.
+
+Looked at in renders next to the photographs and judged better than before: overall nose volume, bay opening in 002 and 010, headlamp in 001, 002 and 010, canopy front and wiper housing in 002, shut-line in 002.
 
 **Not right yet, in order of how much it shows:**
-1. **Skirt is still the lumpy R57 fit.** The outer shoulder and wall over the wheel have wavy reflections, and at the nose the deck now sits up to 10 mm above the skirt's top row and is bent down to it. Plan: refit the saved station grid (`out\fit\fore_fit.npz`, key `grid`) with heavier smoothing along the flank, and lift its top rows by the deck's correction (`out\fit\deck_loft.npz`, keys `corr_s`, `corr_w`, `corr`, written by `fit_deck.py`).
-2. **Fender slot from the side** still does not read like photo 004 (a thin bright edge over a crisp dark slot from `s -1.75` all the way aft). Heights along the aft run of the lip were not measured: the automatic reading fails where the canopy is the backdrop.
-3. **Nose-panel shut-line** is measured (`photo-curves.json`, `shut`) but not modelled; it is the main character line of the nose.
-4. Cowl line (glass base) traces are poor and unused; the deck aft of `s -1.38` near the canopy rests on the correction's run-on.
-5. A stray dark triangle shows on the fender just behind the lamp (near the lip's forward end).
-6. Mirrors, the render's new tone settings, and the last refit are unchecked. Front-view outline of the fender cap was not measured (the `fore_front` window cuts it off).
-7. Checkpoint 1 comparison sheets (`tools\rb17\out\cp1\`) are out of date.
+1. **Fender slot from the side** still does not read like photo 004 (a thin bright edge over a crisp dark slot from `s -1.75` all the way aft). Heights along the aft run of the lip were not measured: the automatic reading fails where the canopy is the backdrop.
+2. **Outer shoulder and wall over the wheel** still carry some of R57's waviness; `fit_skirt.py --flank` trades it against fidelity to R57's stations (at 3: 2 mm rms, 13 mm worst). The right fix is the deck's method: measure the wall's lines in 001, 004 and 005 and loft through them.
+3. Cowl line (glass base) traces are poor and unused; the deck aft of `s -1.38` near the canopy rests on the correction's run-on. The shut-line's continuation aft of `s -1.42` and the short cross lines to the bay and to the canopy are not drawn.
+4. Mirrors were only seen small in two renders; front-view outline of the fender cap was not measured (the `fore_front` window cuts it off); the greenhouse outline in 001 and 004 was checked only along the centre line (within 2 mm from `s -0.8` to `-0.05`).
+5. Lamp blocks are plain lit faces with bright-metal sides; the photographs show faceted lenses.
+6. Checkpoint 1 comparison sheets (`tools\rb17\out\cp1\`) are out of date.
 
 Then Checkpoint 2 as before: `sidepod.js`, `rear.js` (rule 8), integration (`rb17.js`, `src\world\carassets.js`, `node tools/build.mjs`, `--check`, tests, headless run; `src\sim\params.js` has an uncommitted `wheelbase: 3.185`, the car is 3.150). Use the same method there: measure lines and outlines in the photographs first, loft through rails, R57 only to fill in.
 
@@ -76,10 +79,11 @@ python tools/rb17/measure.py FEATURE --views "001,002" [--write]   heights of a 
 python tools/rb17/tri.py FEATURE A B --check C        a closed outline triangulated from two photographs
 python tools/rb17/onskin.py FEATURE VIEW --check "..." --write NAME   a traced line laid on the generator's skin
 python tools/rb17/silcheck.py VIEW [--only-above H]   model outline against the photograph's, in mm, binned, worst first
-python tools/rb17/fit_deck.py                         fit the loft, write loft / gapStep / lampOutline into fitdata.js
-python tools/rb17/fit_fore.py                         the old R57 fit: still the source of skirt, lipReturn, gap edge, bay, louvres
+python tools/rb17/fit_deck.py                         fit the loft; write loft / gapStep / lampOutline / shutLine into fitdata.js
+python tools/rb17/fit_skirt.py                        refit the skirt from fit_fore's station grid, lifted with the deck
+python tools/rb17/fit_fore.py                         the old R57 fit: source of the skirt's station grid, gap edge, bay, louvres
 ```
 
-`fit_fore.py` rewrites the whole of `fitdata.js` and does not know the loft lines: run `fit_deck.py` after it.
+Order after any change to the deck's data: `fit_deck.py`, then `onskin.py lamp 002 --write lampOutline` (it lays the lamp on the skin just fitted), then `fit_deck.py` once more or its `update_fitdata()`, then `fit_skirt.py`. `fit_fore.py` rewrites the whole of `fitdata.js` and knows none of these lines: run the others after it. Only the lines named in `SKIN_LINES` of `fit_deck.py` are taken as measurements of the skin; a line laid on the skin (`lampOutline`) must never be, or the fit chases itself.
 
 Views: whole photographs `front`, `high_front`, `front34`, `side`, `plan`, `nose_detail`, `rearward_detail`; the forebody through each camera `fore_side`, `fore_front`, `fore_high`, `fore_q34`, `fore_plan`, `fore_low`, `fore_rear`; close-ups `cowl`, `lamp`, `lamp_hf`, `lamp_front`, `corner`, `gap`, `bay`, `capedge`, `capside`, `ws_hf`, `ws_plan`, `ws_side`.

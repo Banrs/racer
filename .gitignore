@@ -4,3 +4,4 @@ __pycache__/
 node_modules/
 server/certs/
 smoke/
+.claude/

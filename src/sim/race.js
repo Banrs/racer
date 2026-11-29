@@ -60,6 +60,7 @@
 //                 reaction to the flag, the sprint, opening the door and getting in, shutting it and firing the
 //                 engine), end (their sum) }
 //   race.boardStage(car) -> { stage: 'wait' | 'react' | 'run' | 'enter' | 'fire' | 'away', t: 0..1 through it }
+//   race.doorOpen(car)   -> 0 shut .. 1 open: the driver's door (the 'door' rig channel, see world/carslot.js)
 // A car does not move before race.time reaches its board.end. Then its driver (AI or human) has it; an AI driver
 // waits for a gap in the cars already going by before pulling out.
 //
@@ -152,6 +153,7 @@ const START_GRID_SIZE = { slots: 20, width: 3, bracket: 0.55, stroke: 0.12 };
 // from the wall, how far inside the far edge the drivers stand, and the lane (m left of a parked car's centre) that
 // clears the noses of the cars still standing.
 const LEMANS = { angle: 0.61, gap: 7.4, wallClear: 0.45, mark: 0.9, lane: 4.1 };
+const DOOR_SWING = 0.55, DOOR_REACH = 0.2;      // seconds: the door's travel, and how long before arriving the driver has it moving
 const STARTS = ['standing', 'rolling', 'formation', 'lemans'];
 
 // Signed lap coordinate of the white front bar and the lateral centre of a marked grid box.
@@ -378,6 +380,18 @@ class Race {
       t -= b[stage];
     }
     return out;
+  }
+
+  // How far the driver's door stands open in the Le Mans start: pulled open over DOOR_SWING seconds as the driver
+  // arrives (from the last strides of the run), open while they climb in, shut again before the engine fires.
+  doorOpen(car) {
+    const b = car.board;
+    if (!b) return 0;
+    const st = this.boardStage(car, this._stage || (this._stage = {}));
+    if (st.stage === 'run') return smoothstep(0, 1, (st.t * b.run - (b.run - DOOR_REACH)) / DOOR_SWING);
+    if (st.stage === 'enter') return smoothstep(0, 1, (DOOR_REACH + st.t * b.enter) / DOOR_SWING);
+    if (st.stage === 'fire') return 1 - smoothstep(0, 1, st.t * b.fire / Math.min(DOOR_SWING, 0.6 * b.fire));
+    return 0;
   }
 
   // The field two by two at the formation pace, its leader `distance` metres before the line.

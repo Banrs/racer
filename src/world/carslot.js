@@ -93,8 +93,9 @@ const AERO_CHANNELS = ['frontFlap', 'rearWing', 'airBrake', 'lowDrag'];
 //   compFL, compFR, compRL, compRR   suspension compression from static (m, + = wheel up toward the body); used
 //             unscaled in metres (a slide's offset is per metre)
 //   mode      spare status value (rs.mode), hide: per-car switch (always 0 for now)
-//   x0        rs.x0: 0 mirror lights off, 1 amber flash (~2 Hz); accepts rs.hazard as a fallback; x1: unused
-const RIG_CHANNELS = ['steer', 'rpm', 'interior', 'lamp', 'compFL', 'compFR', 'compRL', 'compRR', 'mode', 'hide', 'x0', 'x1'];
+//   x0        rs.x0: 0 mirror lights off, 1 amber flash (~2 Hz); accepts rs.hazard as a fallback
+//   door      rs.door: 0 shut .. 1 fully open (the driver's door in the Le Mans start, see race.doorOpen)
+const RIG_CHANNELS = ['steer', 'rpm', 'interior', 'lamp', 'compFL', 'compFR', 'compRL', 'compRR', 'mode', 'hide', 'x0', 'door'];
 
 function partBounds(mesh, part) {
   if (!(part > 0) || !mesh?.parts) return null;

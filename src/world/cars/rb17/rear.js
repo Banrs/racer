@@ -1,9 +1,9 @@
 // Floor, central rear fixture, wraparound wing and light signatures.
 import { ZONE } from '../../carslot.js';
-import { PKG } from './package.js';
 import { addFloor } from './floor.js';
+import { addTailWing } from './tailWing.js';
 import { deckHeight, deckWidth, tailExitSide } from './sidepod.js';
-import { analyticSurface, clamp, cubicPts, emitRevolve, emitSurface, emitSweep, emitThickSurface, emitWing, lerp, linspace, sstep5, vNorm } from './cad.js';
+import { analyticSurface, clamp, cubicPts, emitRevolve, emitSurface, emitSweep, emitThickSurface, lerp, linspace, sstep5, vNorm } from './cad.js';
 
 // Rear-facing surface of the dark window under the centre carrier's rolled lip.
 const RAIN_LENS = { s: 2.3802, h: .4474 };
@@ -16,90 +16,11 @@ function pathThrough(points) {
   return u => curves.map(curve => curve.eval(clamp(u, 0, 1)));
 }
 
-function addTailWing(mesh) {
-  // Separate leading and trailing rails of the return. In side view 004
-  // both sweep towards the wheel as they descend. In plan 005 the leading
-  // rail wraps around the OUTSIDE of the rear shoulder. 009 supplies the
-  // height and width around the corner and across the lower light shelf.
-  const section = pathThrough([
-    [2.115, 0.000, 0.726, 2.428, 0.000, 0.819],
-    [2.115, 0.122, 0.720, 2.427, 0.120, 0.814],
-    [2.116, 0.242, 0.702, 2.425, 0.240, 0.797],
-    [2.119, 0.473, 0.697, 2.416, 0.475, 0.790],
-    [2.119, 0.740, 0.693, 2.392, 0.740, 0.785],
-    [2.115, 0.851, 0.688, 2.385, 0.850, 0.778],
-    [2.089, 0.932, 0.684, 2.405, 0.927, 0.755],
-    [2.064, 0.972, 0.679, 2.414, 0.965, 0.719],
-    [2.043, 1.000, 0.650, 2.399, 0.990, 0.657],
-    [2.025, 1.016, 0.565, 2.374, 1.002, 0.555],
-    [2.012, 1.021, 0.477, 2.348, 1.003, 0.470],
-    [2.010, 1.014, 0.411, 2.332, 0.988, 0.413],
-    [2.080, 0.983, 0.389, 2.313, 0.966, 0.407],
-    [2.146, 0.878, 0.365, 2.294, 0.871, 0.389],
-    [2.168, 0.706, 0.334, 2.271, 0.677, 0.352],
-  ]);
-  const wing = linspace(0, 1, 126).map(t => {
-    const station = section(t), rolling = sstep5(0.57, 0.86, t);
-    const p = section(t - 0.001), q = section(t + 0.001);
-    const roll = sstep5(0, .122, station[1]);
-    const up = vNorm([0, roll * (p[2] + p[5] - q[2] - q[5]), q[1] + q[4] - p[1] - p[4]]);
-    return { le: station.slice(0, 3), te: station.slice(3), up,
-      thickness: lerp(0.027, 0.014, rolling), camber: 0.004, teThick: 0.003 };
-  });
-  // The central chord carries the active flap. The curved returns remain fixed.
-  const nFlap = wing.findIndex(p => p.le[1] > 0.858);
-  const main = wing.slice(0, nFlap + 1).map(p => ({
-    ...p, te: p.le.map((x, i) => lerp(x, p.te[i], i === 2 ? 0.60 : 0.65)), teThick: 0.004,
-  }));
-  const flap = wing.slice(0, nFlap + 1).map((p, i) => ({
-    ...p, le: [main[i].te[0] + 0.0035, main[i].te[1], main[i].te[2] + 0.0025],
-    thickness: 0.012, camber: 0.002,
-  }));
-  emitWing(mesh, main, { nChord: 32, zone: ZONE.CARBON, capStart: false });
-  emitWing(mesh, flap, { nChord: 24, zone: ZONE.CARBON, part: PKG.PART.REAR_FLAP, capStart: false });
-  // In 004 the exterior endplate continues past the lamp without a
-  // horizontal break. The lamp shelf branches from its *inside* in 006.
-  const split = wing.findIndex(p => p.le[2] < .414);
-  const corner = wing[split];
-  const endplate = linspace(0, 1, 34).slice(1).map(t => {
-    const roll = t ** 7;
-    return {
-      le: [lerp(corner.le[0], 1.932, t) + .015 * roll, lerp(corner.le[1], .963, t),
-        lerp(corner.le[2], .082, t) + .010 * roll],
-      te: [lerp(corner.te[0], 2.221, t) - .006 * roll, lerp(corner.te[1], .951, t),
-        lerp(corner.te[2], .082, t) + .010 * roll],
-      up: vNorm([0, 1, lerp(corner.up[2], -.12, sstep5(0,.16,t))]),
-      thickness: lerp(corner.thickness,.008,t), camber: lerp(corner.camber,.002,t), teThick: .003,
-    };
-  });
-  emitWing(mesh, [...wing.slice(nFlap, split + 1), ...endplate], { nChord: 36, zone: ZONE.CARBON });
-  const shelf = wing.slice(split).map((p, i) => {
-    const seat = .0045 * (1 - sstep5(0, 4, i));
-    return { ...p, le: [p.le[0], p.le[1] - seat, p.le[2]], te: [p.te[0], p.te[1] - seat, p.te[2]] };
-  });
-  emitWing(mesh, shelf, { nChord: 25, zone: ZONE.CARBON });
-  addOutboardLamps(mesh);
-
-  // Two supports sit inside the bays in 007/008; their feet track the clam.
-  for (const w of [0.14, 0.82]) {
-    const foil = main.reduce((a, b) => Math.abs(a.le[1] - w) < Math.abs(b.le[1] - w) ? a : b);
-    const pylon = analyticSurface((t, phi) => {
-      const q = (1 - Math.cos(phi)) / 2;
-      const foot = 2.036 + 0.103 * q, head = 2.156 + 0.097 * q;
-      const s = lerp(foot, head, t), y = w + 0.010 * Math.sin(Math.PI * t)
-        + lerp(0.0064, 0.0039, t) * Math.sin(phi) * (1.30 - 0.64 * q);
-      const chord = (head - foil.le[0]) / (foil.te[0] - foil.le[0]);
-      const ceiling = lerp(foil.le[2], foil.te[2], chord) - 0.007 * Math.sin(Math.PI * chord);
-      return [s, y, lerp(deckHeight(foot, y) - 0.0008, ceiling, t)];
-    });
-    emitSurface(mesh, pylon, linspace(0, 1, 22), linspace(0, 2 * Math.PI, 40), { zone: ZONE.CARBON });
-  }
-}
-
 function addOutboardLamps(mesh) {
   // In 006 and 007 the strip ends inside a black ferrule, with a short
   // light-coloured pin at the diffuser. 008 sees the top of the shelf.
-  // Both opposite quarters put the inner end forward of the outer one.
+  // The elevation fixes breadth and height. The side and plan plates
+  // conceal the ends' fore-aft stations, estimated along the fixed shelf.
   const rail = w => {
     const t = (w - .685) / (.962 - .685);
     return [2.270 + .0375 * t - .0015 * t * t, w, .3466 + .0534 * t];
@@ -301,6 +222,7 @@ function addRear(mesh) {
   addRearFixture(mesh);
   addTrailingEdge(mesh);
   addTailWing(mesh);
+  addOutboardLamps(mesh);
 }
 
 export { addRear, RAIN_LENS };

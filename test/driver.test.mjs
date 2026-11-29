@@ -1,6 +1,7 @@
 // Driver assets (MakeHuman CC0 body + refined VTX helmet), per-driver anatomical profiles, and 22-bone IK/FK rig.
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { Buffer } from 'node:buffer';
 import { loadDriverBody } from '../src/world/people/driverasset.js';
 import { loadDriverHelmet } from '../src/world/people/helmetasset.js';
 import { DRIVER_COUNT, PROFILES, driverProfile } from '../src/world/people/profiles.js';
@@ -14,8 +15,23 @@ import { circuitById, DEFAULT_CIRCUIT } from '../src/world/circuits/index.js';
 import { prepareCircuit } from '../src/world/surveyedroad.js';
 import { getTrack } from '../src/world/track.js';
 
-const body = await loadDriverBody();
-const helmet = await loadDriverHelmet();
+async function loadDriverAssets() {
+  // Browser asset loaders use the native API; Node 22 needs it supplied for this fixture.
+  if (typeof Uint8Array.fromBase64 === 'function') {
+    return Promise.all([loadDriverBody(), loadDriverHelmet()]);
+  }
+  Object.defineProperty(Uint8Array, 'fromBase64', {
+    configurable: true,
+    value: (data) => Uint8Array.from(Buffer.from(data, 'base64')),
+  });
+  try {
+    return await Promise.all([loadDriverBody(), loadDriverHelmet()]);
+  } finally {
+    delete Uint8Array.fromBase64;
+  }
+}
+
+const [body, helmet] = await loadDriverAssets();
 const rig = new DriverRig(body, helmet);
 
 function skinPoint(pose, p, joints, weights) {

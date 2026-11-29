@@ -40,6 +40,7 @@ VIEWS = {
     "ws_plan": {"cam": "rbat_plan", "rect": [2600, 3300, 7600, 5150], "zebraAxis": (0.0, 1.0, 0.0)},
     "ws_side": {"cam": "rbat_side", "rect": [3300, 2300, 7300, 4100]},
     "lamp_front": {"cam": "rbat_front", "rect": [1750, 2550, 2950, 3550]},
+    "brow_hf": {"cam": "tg02_high_front", "rect": [2500, 3500, 4300, 4700]},
     "capside": {"cam": "rbat_side", "rect": [2500, 3250, 4500, 3750]},
     # Free cameras on spots that needed a closer look
     "gapstart": {"eye": (-2.45, 1.55, 1.05), "target": (-1.93, 0.90, 0.62), "fov": 16, "size": (1600, 1000)},

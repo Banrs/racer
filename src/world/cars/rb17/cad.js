@@ -320,6 +320,69 @@ class UniformField {
   }
 }
 
+// A height field lofted through rails (tools/rb17/loft.py). Each rail is a plan line w_k(s) and a height h_k(s),
+// both uniform cubic B-splines of s with few coefficients; the section across the car at any station is the C2
+// cubic spline through the rails' points, flat at the centre line and natural at the outer end. Even in w.
+// spec: { s0, ds, n, k, plan: [k * n] }, heights: [k * n].
+class RailLoft {
+  constructor(spec, heights) {
+    this.s0 = spec.s0; this.ds = spec.ds; this.n = spec.n; this.k = spec.k;
+    this.plan = Float64Array.from(spec.plan);
+    this.h = Float64Array.from(heights);
+    const k = this.k;
+    this._s = NaN;
+    this._x = new Float64Array(k); this._y = new Float64Array(k); this._m = new Float64Array(k);
+    this._c = new Float64Array(k); this._d = new Float64Array(k);
+  }
+  _station(s) {
+    const { n, k } = this;
+    let f = (s - this.s0) / this.ds;
+    const mx = n - 3 - 1e-9;
+    f = f < 0 ? 0 : f > mx ? mx : f;
+    const i = Math.floor(f), t = f - i, u = 1 - t;
+    const b0 = u * u * u / 6, b1 = (3 * t * t * t - 6 * t * t + 4) / 6, b2 = (-3 * t * t * t + 3 * t * t + 3 * t + 1) / 6, b3 = t * t * t / 6;
+    const x = this._x, y = this._y, m = this._m, c = this._c, d = this._d, P = this.plan, H = this.h;
+    for (let r = 0; r < k; r++) {
+      const o = r * n + i;
+      x[r] = P[o] * b0 + P[o + 1] * b1 + P[o + 2] * b2 + P[o + 3] * b3;
+      y[r] = H[o] * b0 + H[o + 1] * b1 + H[o + 2] * b2 + H[o + 3] * b3;
+    }
+    // Second derivatives by the Thomas algorithm: zero slope at x[0], zero curvature at x[k - 1].
+    let h0 = x[1] - x[0];
+    let beta = 2 * h0;
+    c[0] = h0 / beta;
+    d[0] = 6 * (y[1] - y[0]) / h0 / beta;
+    for (let r = 1; r < k - 1; r++) {
+      const ha = x[r] - x[r - 1], hb = x[r + 1] - x[r];
+      const rhs = 6 * ((y[r + 1] - y[r]) / hb - (y[r] - y[r - 1]) / ha);
+      beta = 2 * (ha + hb) - ha * c[r - 1];
+      c[r] = hb / beta;
+      d[r] = (rhs - ha * d[r - 1]) / beta;
+    }
+    m[k - 1] = 0;
+    for (let r = k - 2; r >= 0; r--) m[r] = d[r] - c[r] * m[r + 1];
+    this._s = s;
+  }
+  eval(s, w) {
+    if (s !== this._s) this._station(s);
+    const x = this._x, y = this._y, m = this._m, k = this.k;
+    const a = w < 0 ? -w : w;
+    if (a >= x[k - 1]) {
+      const hl = x[k - 1] - x[k - 2];
+      return y[k - 1] + (a - x[k - 1]) * ((y[k - 1] - y[k - 2]) / hl + hl * m[k - 2] / 6);
+    }
+    let i = 0;
+    while (i < k - 2 && a >= x[i + 1]) i++;
+    const h = x[i + 1] - x[i], p = (x[i + 1] - a) / h, q = (a - x[i]) / h;
+    return p * y[i] + q * y[i + 1] + ((p * p * p - p) * m[i] + (q * q * q - q) * m[i + 1]) * h * h / 6;
+  }
+  // Plan position of rail r at station s.
+  rail(s, r) {
+    if (s !== this._s) this._station(s);
+    return this._x[r];
+  }
+}
+
 // Wrap any analytical function fn(u, v) -> [s, w, h] with exact central-diff tangents & analytical normal.
 function analyticSurface(fn, du = 1e-4, dv = 1e-4) {
   return {
@@ -724,6 +787,7 @@ function chainBoundarySegments(segs) {
 // ---- Rolled Hem / Beveled Flange Return along any boundary loop on a surface -----------------------
 // Sweeps a smooth cross-section profile `[[intoHoleDist, inwardNormalDist], ...]` off a trim loop.
 // Starts at [0, 0] tangent to parent surface -> crisp G1 highlight roll into suspension bays, louvres, arches!
+// rollR may be a function of the boundary point [s, w, h], for a rim that is tight on one side and full on another.
 function emitTrimFlange(mesh, surf, loop, opts = {}) {
   const {
     flip = false, rollR = 0.008, depth = 0.045, rollSegs = 4, depthSegs = 2,
@@ -735,14 +799,15 @@ function emitTrimFlange(mesh, surf, loop, opts = {}) {
   if (n < 2) return;
   const vStart = mesh.vertexCount, iStart = mesh.i.length;
 
-  // Build profile stations: [offsetAlongInwardB, offsetAlongSurfNormal, tangentAngle]
-  // Starts at (0, 0) with normal = +N, rolls around quarter circle of radius rollR, then drops to depth
+  // Build profile stations for a unit roll: [offsetAlongInwardB, offsetAlongSurfNormal] in radii, plus the wall's
+  // share of the depth. Starts at (0, 0) with normal = +N, rolls around a quarter circle, then drops to depth.
   const prof = [];
   for (let k = 0; k <= rollSegs; k++) {
     const a = (k / rollSegs) * (Math.PI * 0.5);
     prof.push({
-      b: rollR * Math.sin(a),
-      d: -rollR * (1 - Math.cos(a)),
+      b: Math.sin(a),
+      d: -(1 - Math.cos(a)),
+      w: 0,
       nb: Math.sin(a),
       nd: Math.cos(a),
       t: k / (rollSegs + depthSegs),
@@ -750,16 +815,17 @@ function emitTrimFlange(mesh, surf, loop, opts = {}) {
     });
   }
   for (let k = 1; k <= depthSegs; k++) {
-    const frac = k / depthSegs;
     prof.push({
-      b: rollR,
-      d: -rollR - depth * frac,
+      b: 1,
+      d: -1,
+      w: k / depthSegs,
       nb: 1,
       nd: 0,
       t: (rollSegs + k) / (rollSegs + depthSegs),
       inWall: true,
     });
   }
+  const radiusAt = typeof rollR === 'function' ? rollR : () => rollR;
 
   // Evaluate surface frames & smoothed boundary tangents
   const P = new Array(n), N = new Array(n), B = new Array(n);
@@ -779,13 +845,14 @@ function emitTrimFlange(mesh, surf, loop, opts = {}) {
   const m = prof.length;
   const grid = new Int32Array(n * m);
   for (let i = 0; i < n; i++) {
-    const p0 = P[i], n0 = N[i], b0 = B[i];
+    const p0 = P[i], n0 = N[i], b0 = B[i], r = radiusAt(p0);
     for (let k = 0; k < m; k++) {
       const pr = prof[k];
+      const ob = pr.b * r, od = pr.d * r - pr.w * depth;
       const pos = [
-        p0[0] + b0[0] * pr.b + n0[0] * pr.d,
-        p0[1] + b0[1] * pr.b + n0[1] * pr.d,
-        p0[2] + b0[2] * pr.b + n0[2] * pr.d,
+        p0[0] + b0[0] * ob + n0[0] * od,
+        p0[1] + b0[1] * ob + n0[1] * od,
+        p0[2] + b0[2] * ob + n0[2] * od,
       ];
       // Outward normal of the rolled flange (points away from material, into opening)
       const nrm = vNorm([
@@ -1148,4 +1215,4 @@ function emitThickSurface(mesh, surf, us, vs, thickness, opts = {}) {
   return { vStart, iStart };
 }
 
-export { TAU, clamp, lerp, sstep, sstep5, vAdd, vSub, vScale, vDot, vCross, vLen, vNorm, vLerp, linspace, Pchip1D, CubicSpline1D, pchipPts, cubicPts, clampedKnots, uniformKnots, NurbsCurve, NurbsSurface, UniformField, analyticSurface, sdfCircle, sdfEllipse, sdfCapsule, sdfRoundedBox, sdfPolygon, roundPolygon2D, sdfKeep, sdfHole, CarMesh, emitSurface, emitTrimFlange, emitRevolve, emitSweep, emitWing, emitThickSurface };
+export { TAU, clamp, lerp, sstep, sstep5, vAdd, vSub, vScale, vDot, vCross, vLen, vNorm, vLerp, linspace, Pchip1D, CubicSpline1D, pchipPts, cubicPts, clampedKnots, uniformKnots, NurbsCurve, NurbsSurface, UniformField, RailLoft, analyticSurface, sdfCircle, sdfEllipse, sdfCapsule, sdfRoundedBox, sdfPolygon, roundPolygon2D, sdfKeep, sdfHole, CarMesh, emitSurface, emitTrimFlange, emitRevolve, emitSweep, emitWing, emitThickSurface };

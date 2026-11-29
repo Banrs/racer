@@ -4,7 +4,7 @@
 // Authoring Car Frame: [s, w, h] in metres (s = aft from axle midpoint, w = right, h = up).
 import { ZONE } from '../../carslot.js';
 import { TAU, clamp, lerp, sstep, sstep5, vAdd, vSub, vScale, vDot, vCross, vLen, vNorm, vLerp, linspace, pchipPts, cubicPts, NurbsCurve, analyticSurface, sdfCapsule, sdfPolygon, roundPolygon2D, emitSurface, emitTrimFlange, emitRevolve } from './cad.js';
-import { SCALE_FROM_R57, greenhouseEdge, greenhouseSpineH } from './package.js';
+import { GH_S0, SCALE_FROM_R57, greenhouseEdge, greenhouseSpineH } from './package.js';
 
 // ---- Utility: merge piecewise-dense sorted 1D sample grids -----------------------------------------
 function gridRanges(segs) {
@@ -112,43 +112,43 @@ function cleanTrimLoop(surf, loop, minDist3D = 0.0035) {
   return { closed: loop.closed, pts: out };
 }
 
-// ---- Master C2 Analytical Canopy & Engine Coaming Surface (s in [-1.902, +2.190], v in [0, 1]) -----
+// ---- Master C2 Analytical Canopy & Engine Coaming Surface (s in [GH_S0, +2.190], v in [0, 1]) -----
 // Meets greenhouseSpineH(s) at v = 0 (w = 0, exact symmetry tangent dh/dw = 0) and
 // greenhouseEdge(s) at v = 1 to 0.000 mm along the entire 4.092 m run.
 const _c1Sp = pchipPts([
-  [-1.902, 0.000], [-1.580, 0.005], [-1.395, 0.067], [-1.206, 0.095],
+  [GH_S0, 0.000], [-1.580, 0.005], [-1.395, 0.067], [-1.206, 0.095],
   [-0.971, 0.106], [-0.692, 0.127], [-0.514, 0.130], [-0.359, 0.123],
   [-0.178, 0.106], [-0.026, 0.091], [ 0.159, 0.072], [ 0.348, 0.045],
   [ 0.524, 0.034], [ 0.913, 0.038], [ 1.242, 0.028], [ 1.575, 0.018],
   [ 1.779, 0.007], [ 1.924, 0.000], [ 2.190, 0.000],
 ]);
 const _c2Sp = pchipPts([
-  [-1.902,  0.000], [-1.580,  0.000], [-1.395, -0.019], [-1.090, -0.023],
+  [GH_S0,  0.000], [-1.580,  0.000], [-1.395, -0.019], [-1.090, -0.023],
   [-0.692, -0.026], [-0.514, -0.028], [-0.178, -0.023], [ 0.159, -0.014],
   [ 0.348, -0.010], [ 1.054, -0.009], [ 1.575, -0.006], [ 1.924,  0.000],
   [ 2.190,  0.000],
 ]);
 const _k0Sp = pchipPts([
-  [-1.902, -0.30], [-1.395, -0.22], [-1.090,  0.26], [-0.841,  0.40],
+  [GH_S0, -0.30], [-1.395, -0.22], [-1.090,  0.26], [-0.841,  0.40],
   [-0.692,  0.40], [-0.514,  0.27], [-0.178,  0.03], [ 0.159,  0.06],
   [ 0.348, -0.07], [ 0.524, -0.45], [ 0.913, -0.16], [ 1.384, -0.05],
   [ 1.575, -0.31], [ 1.924, -0.50], [ 2.190, -0.50],
 ]);
 const _k1Sp = pchipPts([
-  [-1.902, -2.50], [-1.395, -4.23], [-1.090, -4.91], [-0.841, -5.23],
+  [GH_S0, -2.50], [-1.395, -4.23], [-1.090, -4.91], [-0.841, -5.23],
   [-0.692, -4.98], [-0.514, -4.17], [-0.178, -3.04], [ 0.159, -2.79],
   [ 0.348, -1.87], [ 0.524, -0.94], [ 0.913, -1.72], [ 1.384, -3.15],
   [ 1.575, -4.00], [ 1.924, -1.50], [ 2.190, -1.50],
 ]);
 const _k2Sp = pchipPts([
-  [-1.902, 3.50], [-1.395, 6.92], [-1.090, 6.82], [-0.841, 6.68],
+  [GH_S0, 3.50], [-1.395, 6.92], [-1.090, 6.82], [-0.841, 6.68],
   [-0.692, 6.13], [-0.514, 4.94], [-0.178, 3.10], [ 0.159, 2.65],
   [ 0.348, 2.84], [ 0.524, 3.08], [ 0.913, 3.57], [ 1.384, 5.29],
   [ 1.575, 6.80], [ 1.924, 3.50], [ 2.190, 3.50],
 ]);
 
 function ghPoint(s, v) {
-  const sc = clamp(s, -1.902, 2.190);
+  const sc = clamp(s, GH_S0, 2.190);
   const vc = clamp(v, 0, 1);
   const ge = greenhouseEdge(sc);
   const h0 = greenhouseSpineH(sc);
@@ -161,11 +161,11 @@ function ghPoint(s, v) {
 // Analytical surface frame on master envelope with exact symmetry at v = 0 and pole-safe nose at s = -1.902.
 const GH_SURF = {
   frame(s, v) {
-    const sc = clamp(s, -1.902, 2.190);
+    const sc = clamp(s, GH_S0, 2.190);
     const vc = clamp(v, 0, 1);
     const p = ghPoint(sc, vc);
     const ds = 2e-4, dv = 2e-4;
-    const s0 = Math.max(-1.902, sc - ds), s1 = Math.min(2.190, sc + ds);
+    const s0 = Math.max(GH_S0, sc - ds), s1 = Math.min(2.190, sc + ds);
     const pS0 = ghPoint(s0, vc), pS1 = ghPoint(s1, vc);
     const invS = 1 / (s1 - s0);
     const su = [(pS1[0] - pS0[0]) * invS, (pS1[1] - pS0[1]) * invS, (pS1[2] - pS0[2]) * invS];
@@ -203,7 +203,7 @@ function makeOffsetGhSurf(off) {
 
 // Invert w(s, v) = wTarget on GH_SURF (fast 10-iter bisection; wn(v) is strictly monotone!)
 function ghEvalAtSW(s, wTarget) {
-  const sc = clamp(s, -1.902, 2.190);
+  const sc = clamp(s, GH_S0, 2.190);
   const ge = greenhouseEdge(sc);
   const wa = Math.abs(wTarget);
   if (ge.w < 1e-5 || wa <= 0) {
@@ -232,8 +232,10 @@ const V_SCALE = 0.55;
 const toSV = (pts) => pts.map(([s, v]) => [s, v * V_SCALE]);
 
 // 1. Wraparound Windscreen polygon (symmetric across v = 0 -> ZERO seam cut down centreline!)
+// Its front reaches the wiper pivot at s = -1.642 and from there follows the canopy's base about 18 mm in
+// (photo 005): the carbon ahead of and around it is the wiper housing.
 const _wsHalf = [
-  [-1.500, 0.00], [-1.488, 0.25], [-1.452, 0.52], [-1.390, 0.76], [-1.310, 0.925],
+  [-1.642, 0.00], [-1.636, 0.34], [-1.618, 0.60], [-1.590, 0.775], [-1.545, 0.862], [-1.480, 0.895], [-1.400, 0.915], [-1.310, 0.925],
   [-0.805, 0.925], [-0.715, 0.80], [-0.625, 0.62], [-0.568, 0.46], [-0.618, 0.24], [-0.662, 0.00],
 ];
 const _wsPolyRaw = [
@@ -242,7 +244,7 @@ const _wsPolyRaw = [
 ];
 const _wsPoly = roundPolygon2D(toSV(_wsPolyRaw), _wsPolyRaw.map((_, idx) => {
   const k = idx < _wsHalf.length ? idx : (_wsPolyRaw.length - idx);
-  return (k === 4 || k === 5 || k === 8) ? 0.036 : 0.018;
+  return (k === 7 || k === 8 || k === 11) ? 0.036 : 0.018;
 }), 5);
 const sdfWindscreen = (s, v) => sdfPolygon(s, v * V_SCALE, _wsPoly);
 
@@ -338,8 +340,8 @@ const SCOOP_SLOTS = [
 // ---- Assembly 1: Master Teardrop Canopy, Carbon Roof Hoop, Glazing, Door Shutline & Features -------
 function addMasterCanopyAndCoaming(mesh) {
   const sGridMain = gridRanges([
-    [-1.902, -1.876, 7],       // the cowl tongue's rounded front corners
-    [-1.876, -1.52, 14],
+    [GH_S0, -1.870, 12],      // the wiper housing's half-round nose
+    [-1.870, -1.52, 16],
     [-1.52,  -0.505, 42],
     [-0.505, -0.06, 20],
     [-0.06,   0.30, 30],
@@ -444,7 +446,7 @@ function addMasterCanopyAndCoaming(mesh) {
 
   // Pass 1D: Wraparound Laminated Windscreen (ZONE.GLASS, flush-recessed -2.5 mm, +6 mm tuck under carbon lip!)
   const ghGlassSurf = makeOffsetGhSurf(-0.0025);
-  const sGridWS = linspace(-1.54, -0.52, 48);
+  const sGridWS = linspace(-1.66, -0.52, 54);
   const vGridWS = linspace(0.0, 0.97, 36);
   emitSurface(mesh, ghGlassSurf, sGridWS, vGridWS, {
     trim: (s, v) => -sdfWindscreen(s, v) + 0.006,
@@ -486,7 +488,7 @@ function addMasterCanopyAndCoaming(mesh) {
 
   // Pass 1F: Structural Inner A-Pillar & Roof Hoop Liner (offset -20 mm inward, faces into cockpit!)
   const ghInnerSurf = makeOffsetGhSurf(-0.020);
-  const sGridIn = linspace(-1.52, 0.24, 42);
+  const sGridIn = linspace(-1.65, 0.24, 46);
   const vGridIn = linspace(0.0, 0.99, 28);
   emitSurface(mesh, ghInnerSurf, sGridIn, vGridIn, {
     trim: (s, v) => Math.min(sdfWindscreen(s, v), sdfSideGlass(s, v)),
@@ -1165,38 +1167,40 @@ function addSplitOvalExhaust(mesh) {
   }
 }
 
-// ---- Assembly 4: Aerodynamic Swan-Neck Side Mirrors (Top Gear 001, 002, 003, 011, 015, 016) ---------
+// ---- Assembly 4: Side mirrors on swan-neck stalks (photos 001, 002, 004, 005, 011) -----------------
+// Measured in the three square-on photographs: the head is a slim plate, 140 mm wide and 52 mm tall, about
+// 30 to 45 mm deep, swept so its outboard end sits 40 mm further aft; it spans w 0.92 to 1.06 at h 0.81.
+// Its rear face is the glass inside a thin bright rim (photo 011), its front a shallow dome (photo 001).
+// A tapering blade of a stalk rises from the fender's tail to its inboard end.
 function addSwanNeckMirrors(mesh) {
-  // 4A: Sweeping Swan-Neck Airfoil Stalk (ZONE.PAINT) arching UP and OVER top-inboard mirror shoulder
-  // Matches mirror_R_bbox: s in [-0.965, -0.813], w in [0.798, 1.023], h in [0.638, 0.802].
   const stalkCurve = new NurbsCurve([
-    [-0.935, 0.816, 0.622], // tucked solidly ~20 mm into painted front fender shoulder
-    [-0.932, 0.834, 0.684], // rises smoothly off front fender trailing crest
-    [-0.920, 0.876, 0.750], // sweeps gracefully upward & outboard
-    [-0.904, 0.916, 0.790], // true swan-neck crest arching over top-inboard edge (Top Gear 011 & 016!)
-    [-0.888, 0.950, 0.785], // merges cleanly downward into upper-forward mirror shell spine
+    [-0.930, 0.800, 0.640], // inside the fender's tail
+    [-0.926, 0.808, 0.692],
+    [-0.912, 0.838, 0.750],
+    [-0.895, 0.880, 0.795],
+    [-0.878, 0.920, 0.809], // into the head's inboard end
   ], 3);
   const stalkPts = linspace(0, 1, 28).map((t) => stalkCurve.eval(t));
   emitSmoothTube(mesh, stalkPts, (t, phi) => {
     const c = Math.cos(phi), sn = Math.sin(phi);
     // Streamlined airfoil-oval cross-section flaring smoothly at fender root for seamless blend
-    const rootFlare = 1 + 0.55 * Math.pow(Math.max(0, 1 - t / 0.22), 2);
-    const halfThick = lerp(0.0066, 0.0042, t) * rootFlare;
-    const halfChord = lerp(0.0150, 0.0102, t) * rootFlare;
+    const rootFlare = 1 + 0.45 * Math.pow(Math.max(0, 1 - t / 0.22), 2);
+    const halfThick = lerp(0.0056, 0.0036, t) * rootFlare;
+    const halfChord = lerp(0.0300, 0.0140, t) * rootFlare;
     return [halfThick * c, halfChord * sn];
   }, { nSect: 24, zone: ZONE.PAINT, ao: 0.94, mirror: true, refUp: [1, 0, 0] });
 
   // 4B: Razor-Sleek Sculpted Teardrop Mirror Shell (ZONE.PAINT) + Recessed Dark Bezel + Mirror Glass (ZONE.CHROME)
   // Aft rim plane centered at M0, yawed 14 deg inward so glass faces driver's eyes!
-  const yaw = 14 * Math.PI / 180;
+  const yaw = 16 * Math.PI / 180;
   const cy = Math.cos(yaw), sy = Math.sin(yaw);
   const mAft = [cy, -sy, 0];  // aft-inboard normal of mirror glass
   const mOut = [sy,  cy, 0];  // outboard axis along bezel
   const mUp  = [0,   0,  1];
-  const M0   = [-0.844, 0.956, 0.768];
-  const rw   = 0.064;  // outer tip reaches w = 0.956 + 0.064 * 0.97 = 1.018 m (exact mirror_R_bbox!)
-  const rh   = 0.025;
-  const noseLen = 0.106; // rounded forward teardrop dome reaches s = -0.950 m!
+  const M0   = [-0.846, 0.990, 0.812];
+  const rw   = 0.070;
+  const rh   = 0.026;
+  const noseLen = 0.046;
 
   // Almond-oval bezel profile (full inboard, tapering to razor-sleek aerodynamic tip outboard!)
   const bezelOffset = (phi, scale = 1) => {
@@ -1266,8 +1270,8 @@ function addSwanNeckMirrors(mesh) {
     { sc: 0.976, ax:  0.0020, zone: ZONE.PAINT, ao: 0.90 },
     { sc: 0.958, ax:  0.0012, zone: ZONE.PAINT, ao: 0.84 },
     { sc: 0.945, ax: -0.0005, zone: ZONE.PAINT, ao: 0.74 },
-    { sc: 0.935, ax: -0.0040, zone: ZONE.TRIM,  ao: 0.42 },
-    { sc: 0.915, ax: -0.0090, zone: ZONE.TRIM,  ao: 0.24 },
+    { sc: 0.935, ax: -0.0020, zone: ZONE.PAINT, ao: 0.50 },
+    { sc: 0.922, ax: -0.0034, zone: ZONE.TRIM,  ao: 0.30 },
   ];
   const R = rimProf.length;
   const rPts = Array.from({ length: R }, () => new Array(nPhi));
@@ -1301,14 +1305,14 @@ function addSwanNeckMirrors(mesh) {
   }
 
   // Gently convex reflective mirror glass face (ZONE.CHROME) seated cleanly inside recessed housing!
-  const gCtrPos = vAdd(M0, vScale(mAft, -0.007));
+  const gCtrPos = vAdd(M0, vScale(mAft, -0.0022));
   const gCtrId = mesh.v(gCtrPos, mAft, ZONE.CHROME, 0.98);
   const gRing = [];
   for (let j = 0; j < nPhi; j++) {
-    const [lw, lh] = bezelOffset((j / nPhi) * TAU, 0.915);
+    const [lw, lh] = bezelOffset((j / nPhi) * TAU, 0.922);
     const gp = [
-      M0[0] + mOut[0] * lw + mAft[0] * -0.0085,
-      M0[1] + mOut[1] * lw + mAft[1] * -0.0085,
+      M0[0] + mOut[0] * lw + mAft[0] * -0.0034,
+      M0[1] + mOut[1] * lw + mAft[1] * -0.0034,
       M0[2] + lh,
     ];
     const gn = vNorm(vAdd(mAft, vAdd(vScale(mOut, lw * 0.4), vScale(mUp, lh * 0.4))));
@@ -1319,58 +1323,79 @@ function addSwanNeckMirrors(mesh) {
   mesh.mirrorRange(vStart, iStart);
 }
 
-// ---- Assembly 5: Centre Windscreen Wiper (w = 0, s in [-1.66, -1.07], Top Gear 001, 002, 012) ------
+// ---- Assembly 5: Wiper housing details and the centre wiper (photos 002, 004, 005) -----------------
+// On the carbon housing ahead of the windscreen: a slim bright emblem on the centre line and, at the glass's
+// front tip, the faired wiper pivot. The single wiper lies parked along the centre line of the screen, from the
+// pivot at s = -1.645 to its tip at s = -0.90. It follows the glass (the screen is convex, and so is the wiper):
+// the arm rides about 20 mm off the glass to a knuckle at s = -1.18, and the blade hangs from there with its
+// rubber on the glass and a bright spine along its back.
+const WIPER_PIVOT_S = -1.645, WIPER_KNUCKLE_S = -1.18, WIPER_TIP_S = -0.900, WIPER_BLADE_S0 = -1.470;
+const GLASS_SINK = 0.0025;       // the glazing sits this far below the canopy's master surface
+// A point on the centre line of the canopy, `lift` above the glass.
+function onScreen(s, lift) {
+  const fr = GH_SURF.frame(s, 0);
+  return vAdd(fr.p, vScale(fr.n, lift - GLASS_SINK));
+}
 function addCentreWiper(mesh) {
-  // 5A: Low-profile dark carbon cowl pivot escutcheon & metallic drive spindle cap at s = -1.655, w = 0
-  const sPiv = -1.655;
-  const hPiv = greenhouseSpineH(sPiv);
-  emitRevolve(mesh, [sPiv, 0, hPiv - 0.002], 'h', [
-    { r: 0.015, a: 0.000, sharp: true,  zone: ZONE.CARBON, ao: 0.72 },
-    { r: 0.013, a: 0.004, sharp: false, zone: ZONE.CARBON, ao: 0.86 },
-    { r: 0.008, a: 0.007, sharp: true,  zone: ZONE.CARBON, ao: 0.90 },
-    { r: 0.006, a: 0.007, sharp: true,  zone: ZONE.METAL,  ao: 0.88 },
-    { r: 0.006, a: 0.010, sharp: true,  zone: ZONE.METAL,  ao: 0.92 },
-    { r: 0.001, a: 0.0105, sharp: true, zone: ZONE.METAL,  ao: 0.94 },
-  ], 22, { mirror: false, closedProfile: false });
+  const oval = (hw, hh) => (_t, phi) => [hw * Math.cos(phi), hh * Math.sin(phi)];
 
-  // 5B: Slim tapered aero carbon wiper arm seated snug ~6.5 mm above windscreen glazing (s in [-1.655, -1.255])
-  // Note: windscreen glass sits at -2.5 mm along GH_SURF normal, so +4.5 mm above GH_SURF = +7.0 mm above glass!
-  const armSpine = linspace(0, 1, 22).map((t) => {
-    const s = lerp(-1.655, -1.255, t);
-    const fr = GH_SURF.frame(s, 0);
-    const lift = lerp(0.0065, 0.0042, sstep5(0.0, 0.45, t)) + 0.0014 * Math.sin(Math.PI * t);
-    return vAdd(fr.p, vScale(fr.n, lift));
-  });
-  emitSmoothTube(mesh, armSpine, (t, phi) => {
-    const c = Math.cos(phi), sn = Math.sin(phi);
-    const hw = lerp(0.0060, 0.0032, t);
-    const hh = lerp(0.0032, 0.0022, t);
-    return [hh * c, hw * sn];
-  }, { nSect: 12, zone: ZONE.CARBON, ao: 0.88, mirror: false, refUp: [0, 1, 0] });
+  // Emblem: a slim double loop of bright wire, 134 x 20 mm, lying on the housing.
+  const E0 = -1.843, E1 = -1.709, EW = 0.0100, ER = 0.0013;
+  const emblemPoint = (s, w) => {
+    const e = ghEvalAtSW(s, Math.abs(w)), p = vAdd(e.p, vScale(e.n, ER * 0.6));
+    return w < 0 ? [p[0], -p[1], p[2]] : p;
+  };
+  const loop = (s0, s1) => {
+    const pts = [], r = EW, n = 10;
+    for (let k = 0; k <= n; k++) { const a = Math.PI * (0.5 + k / n); pts.push([s0 + r + r * Math.cos(a), r * Math.sin(a)]); }
+    for (let k = 0; k <= n; k++) { const a = Math.PI * (-0.5 + k / n); pts.push([s1 - r + r * Math.cos(a), r * Math.sin(a)]); }
+    pts.push(pts[0]);
+    return pts.map(([s, w]) => emblemPoint(s, w));
+  };
+  const mid = lerp(E0, E1, 0.54);
+  for (const [a, b] of [[E0, mid - 0.004], [mid + 0.004, E1]]) {
+    emitSmoothTube(mesh, loop(a, b), oval(ER, ER), { nSect: 8, zone: ZONE.CHROME, ao: 0.95, mirror: false, capStart: false, capEnd: false, refUp: [0, 0, 1] });
+  }
 
-  // Compact central blade mounting bridge clip at s = -1.275
-  const clipSpine = linspace(-1.300, -1.250, 6).map((s) => {
-    const fr = GH_SURF.frame(s, 0);
-    return vAdd(fr.p, vScale(fr.n, 0.0038));
-  });
-  emitSmoothTube(mesh, clipSpine, (_, phi) => [0.0034 * Math.cos(phi), 0.0048 * Math.sin(phi)], {
-    nSect: 10, zone: ZONE.CARBON, ao: 0.82, mirror: false, refUp: [0, 1, 0],
-  });
+  // Pivot fairing: a low teardrop on the housing where the glass begins, with the spindle's cap on top.
+  const fairing = linspace(0, 1, 14).map((u) => onScreen(lerp(-1.682, -1.612, u), 0.0045));
+  emitSmoothTube(mesh, fairing, (u, phi) => {
+    const k = Math.sqrt(Math.max(0.02, Math.sin(Math.PI * u)));
+    return [0.017 * k * Math.cos(phi), 0.0085 * k * Math.sin(phi)];
+  }, { nSect: 18, zone: ZONE.CARBON, ao: 0.82, mirror: false, refUp: [0, 1, 0] });
+  const cap = onScreen(WIPER_PIVOT_S, 0.012);
+  emitRevolve(mesh, [cap[0], 0, cap[2]], 'h', [
+    { r: 0.0075, a: 0.000, sharp: true,  zone: ZONE.METAL, ao: 0.80 },
+    { r: 0.0075, a: 0.005, sharp: true,  zone: ZONE.METAL, ao: 0.92 },
+    { r: 0.0050, a: 0.007, sharp: false, zone: ZONE.METAL, ao: 0.95 },
+    { r: 0.0008, a: 0.0075, sharp: true, zone: ZONE.METAL, ao: 0.95 },
+  ], 18, { mirror: false, closedProfile: false });
 
-  // 5C: Articulated compliant rubber aero-spoiler wiper blade seated directly onto the recessed windscreen glass!
-  // Glass sits at -2.5 mm; blade centre at +1.4 mm with hh = 3.8 mm places the squeegee edge cleanly on the glass!
-  const bladeSpine = linspace(0, 1, 28).map((t) => {
-    const s = lerp(-1.515, -1.070, t);
-    const fr = GH_SURF.frame(s, 0);
-    return vAdd(fr.p, vScale(fr.n, 0.0014));
-  });
-  emitSmoothTube(mesh, bladeSpine, (t, phi) => {
-    const c = Math.cos(phi), sn = Math.sin(phi);
-    const tip = 0.68 + 0.32 * Math.sin(Math.PI * t);
-    const hh = 0.0038 * tip;
-    const hw = 0.0028 * tip * (1 - 0.35 * Math.max(0, -c));
-    return [hh * c, hw * sn];
-  }, { nSect: 12, zone: ZONE.TRIM, ao: 0.68, mirror: false, refUp: [0, 1, 0] });
+  // Arm: from the spindle up to its ride height, then along the screen to the knuckle.
+  const armLift = (s) => lerp(0.016, 0.0215, sstep5(WIPER_PIVOT_S, WIPER_PIVOT_S + 0.14, s));
+  const arm = linspace(WIPER_PIVOT_S, WIPER_KNUCKLE_S, 40).map((s) => onScreen(s, armLift(s)));
+  emitSmoothTube(mesh, arm, (u, phi) => {
+    const hw = lerp(0.0036, 0.0022, u), hh = lerp(0.0042, 0.0030, u);
+    return [hw * Math.cos(phi), hh * Math.sin(phi)];
+  }, { nSect: 10, zone: ZONE.METAL, ao: 0.92, mirror: false, refUp: [0, 1, 0] });
+
+  // Knuckle: the block that carries the blade.
+  const knuckle = linspace(WIPER_KNUCKLE_S - 0.016, WIPER_KNUCKLE_S + 0.016, 6).map((s) => onScreen(s, 0.0185));
+  emitSmoothTube(mesh, knuckle, oval(0.0048, 0.0058), { nSect: 10, zone: ZONE.METAL, ao: 0.88, mirror: false, refUp: [0, 1, 0] });
+
+  // Blade: a tall slim beam from just above the glass up to the arm's height, its rubber on the glass.
+  const bladeTop = (s) => 0.0175 * (0.72 + 0.28 * Math.sin(Math.PI * (s - WIPER_BLADE_S0) / (WIPER_TIP_S - WIPER_BLADE_S0)));
+  const blade = linspace(WIPER_BLADE_S0, WIPER_TIP_S, 60).map((s) => onScreen(s, 0.5 * bladeTop(s) + 0.0006));
+  emitSmoothTube(mesh, blade, (u, phi) => {
+    const s = lerp(WIPER_BLADE_S0, WIPER_TIP_S, u), c = Math.cos(phi), sn = Math.sin(phi);
+    const hh = 0.5 * bladeTop(s);
+    // slim toward the glass, like a blade's rubber; fuller at its back
+    const hw = 0.0030 * (0.55 + 0.45 * Math.max(0, sn)) * (0.75 + 0.25 * Math.sin(Math.PI * u));
+    return [hw * c, hh * sn];
+  }, { nSect: 12, zone: ZONE.TRIM, ao: 0.70, mirror: false, refUp: [0, 1, 0] });
+  // and the bright spine along its back, which is what shows from above
+  const spine = linspace(WIPER_BLADE_S0 + 0.004, WIPER_TIP_S - 0.004, 60).map((s) => onScreen(s, bladeTop(s) + 0.0012));
+  emitSmoothTube(mesh, spine, oval(0.0024, 0.0016), { nSect: 8, zone: ZONE.METAL, ao: 0.95, mirror: false, refUp: [0, 1, 0] });
 }
 
 function addGreenhouse(mesh) {

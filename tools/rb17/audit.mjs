@@ -28,6 +28,8 @@ const box = (name, s0, s1, w0, w1, h0, h1) => ({
 const EXPECTED = [
   box('front wing endplate', -2.42, -1.88, 0.96, 1.03, 0.03, 0.30),
   box('endplate stay and boss', -2.14, -2.03, 0.90, 1.00, 0.15, 0.21),
+  // the dark underside of the fender cap's edge, which stands over the shoulder beneath it
+  box('underside of the fender cap', -1.98, -0.98, 0.78, 0.99, 0.60, 0.80),
 ];
 
 const CELL = 0.004;           // metres per height-map cell

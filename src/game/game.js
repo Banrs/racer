@@ -307,7 +307,7 @@ class Game {
     const ev = this.events; ev.length = 0;
     const pl = race.player;
     // (a hotlap's flying run-up waits, at speed, until the driver has the controls)
-    if (!this.paused && dt > 0 && (!race.standingStart || this.demo || this.inputEnabled !== false) && !(this.opts.hotlap && this.inputEnabled === false)) {
+    if (!this.paused && dt > 0 && (!race.standingStart || this.demo || !race.control || this.inputEnabled !== false) && !(this.opts.hotlap && this.inputEnabled === false)) {
       const inp = extInp !== undefined ? extInp : (pl && this.input && this.inputEnabled !== false ? this.input.poll(dt, pl.speed) : null);
       this.camera.lookBack = !!(inp && inp.lookBack);          // held: the rear-facing onboard
       const onFoot = !!(pl && race.lemans && !this.demo && pl.runner && pl.runner.state !== 'away');

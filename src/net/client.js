@@ -117,8 +117,10 @@ class NetClient {
     car.savePrev();
     car.ai.mode = 'race';
     race.phase = 'racing'; race.time = msg.t;
-    race.takeOver(car);
-    for (let left = Math.min(this.raceTimeNow() - msg.t, 0.5); left > 1e-4; left -= 0.1) race.step(Math.min(left, 0.1), null);
+    if (!(race.lemans && car.runner && car.runner.state !== 'away')) {
+      race.takeOver(car);
+      for (let left = Math.min(this.raceTimeNow() - msg.t, 0.5); left > 1e-4; left -= 0.1) race.step(Math.min(left, 0.1), null);
+    }
     race.giveControl(car);
     this.handlers.handover?.(msg.to);
   }
@@ -141,10 +143,11 @@ class NetClient {
     // race state: the host's, run on to the present
     const since = Math.max(0, this.clock.serverNow() - s.clock) / 1000;
     race.time = this.raceTimeNow();
-    race.startLights = s.startLights;
-    race.timeToGreen = Math.max(0, s.timeToGreen - since);
     const pl = race.player;
-    race.phase = pl && pl.finished ? 'finished' : s.phase;
+    const handedRacing = !!(pl && !pl.remote && (s.phase === 'formation' || s.phase === 'grid'));
+    race.phase = pl && pl.finished ? 'finished' : handedRacing ? 'racing' : s.phase;
+    race.startLights = race.phase === 'grid' ? s.startLights : 0;
+    race.timeToGreen = race.phase === 'formation' || race.phase === 'grid' ? Math.max(0, s.timeToGreen - since) : 0;
     // the other cars where they are now (the step meets them there, for contact too)
     const at = this.clock.serverNow();
     this._place(at, dt);

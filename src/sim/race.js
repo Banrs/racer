@@ -443,6 +443,10 @@ class Race {
     for (const c of this.cars) {
       const r = c.runner, b = c.board;
       if (!r || !b || r.state === 'away') continue;
+      if (c.remote && (c.speed > 0.5 || Math.hypot(c.pos[0] - (c._gridX ?? c.pos[0]), c.pos[2] - (c._gridZ ?? c.pos[2])) > 0.6)) {
+        r.state = 'away'; r.doorOpen = 0; r.speed = 0; r.accel = 0; r.turnRate = 0;
+        continue;
+      }
       const strideLen = 2.25;
       // Keep door anchor fresh if car was nudged
       r.doorX = c.pos[0] + c.right[0] * -1.32 - c.fwd[0] * -0.02;
@@ -691,7 +695,7 @@ class Race {
   _gridStep(h) {
     const pl = this.player, input = this._input;
     for (const c of this.cars) { c.startPhase = true; c.savePrev(); }
-    if (pl && this.lemans && pl.runner) {
+    if (pl && this.control && this.lemans && pl.runner) {
       // Le Mans start: pressing W (throttle) off the start circle before lights out is a Jump-Start DSQ!
       const r = pl.runner;
       if (!r.dsq && input && (+input.throttle || 0) > 0.08) {

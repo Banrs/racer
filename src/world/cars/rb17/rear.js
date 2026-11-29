@@ -2,7 +2,7 @@
 import { ZONE } from '../../carslot.js';
 import { addFloor } from './floor.js';
 import { addTailWing } from './tailWing.js';
-import { deckHeight, deckWidth, tailExitSide } from './sidepod.js';
+import { deckHeight, deckWidth, tailExitSide, tailStation } from './sidepod.js';
 import { analyticSurface, clamp, cubicPts, emitRevolve, emitSurface, emitSweep, emitThickSurface, lerp, linspace, sstep5, vNorm } from './cad.js';
 
 // Rear-facing surface of the dark window under the centre carrier's rolled lip.
@@ -184,11 +184,11 @@ function addTrailingEdge(mesh) {
   const rim = u => {
     if (u <= 1) {
       const w = lerp(wi, wo, clamp(u, 0, 1));
-      return [s, w, deckHeight(s, w)];
+      return [tailStation(s, w), w, deckHeight(s, w)];
     }
     if (u <= 2) return tailExitSide(u - 1);
     const v = clamp(u - 2, 0, 1), [w, h] = sill(v);
-    return [s - 0.020 * v * v, w, h];
+    return [tailStation(s, w) - lerp(.014, .020, v), w, h];
   };
   const strip = analyticSurface((u, v) => {
     const p = rim(u), a = rim(u - 0.0005), b = rim(u + 0.0005);

@@ -1,7 +1,7 @@
 // Class-A procedural forebody for the Red Bull RB17: nose, bonnet and front fenders.
 //
 // The painted skin is two smooth surfaces fitted to the reference car (fitdata.js, tools/rb17/fit_fore.py):
-//   deck   the upper skin, a height field h(s, w) (package.js upperDeckH)
+//   deck   the upper skin, a height field h(s, w): the car's one top skin (skin.js)
 //   skirt  what hangs from the deck's outer edge all the way round, as one B-spline surface P(t, p): the brow lip
 //          at the nose, the cheek and leg at the front corner, the fender's roll and outer wall along the flank.
 //          t runs along the plan silhouette from the nose tip aft, p from the deck edge down to the lower edge.
@@ -11,10 +11,11 @@
 // Also here: suspension bay, flush headlamp, inboard louvres, nose keel, front wing, bay structure.
 // Authoring Car Frame: [s, w, h] in metres (s = aft from axle midpoint, w = right, h = up).
 import { TAU, clamp, lerp, sstep, sstep5, vAdd, vSub, vScale, vDot, vCross, vLen, vNorm, vLerp, linspace, pchipPts, cubicPts, CubicSpline1D, NurbsSurface, RailLoft, analyticSurface, sdfPolygon, emitSurface, emitTrimFlange, emitWing, emitThickSurface } from './cad.js';
-import { PKG, GH_S0, upperDeckH, greenhouseEdge, FOREBODY_AFT_S, frontArchPoint } from './package.js';
+import { PKG, GH_S0, greenhouseEdge, FOREBODY_AFT_S, frontArchPoint } from './package.js';
 import { FIT } from './fitdata.js';
 import { formNoseLip } from './noseLip.js';
-import { fenderHeight, fenderWeight } from './frontFender.js';
+import { fenderWeight, exitRoofWeight } from './frontFender.js';
+import { skinHeight } from './skin.js';
 import { emitCutDeck } from './deckMesh.js';
 import { ZONE } from '../../carslot.js';
 
@@ -41,26 +42,64 @@ function fittedSurface({ nt, np, c }) {
   return new NurbsSurface(grid);
 }
 const [noseSkirt, _lipReturn] = formNoseLip(fittedSurface(FIT.skirt), fittedSurface(FIT.lipReturn));
-// Seat the headlight deck and the top course of the rolled edge on one
-// tangent plane. The lower course remains the measured silhouette.
+// The skirt's top course. The fitted sections and the brow's analytic sections (noseLip.js) were made against
+// silhouettes and leave the deck's edge 10 to 40 degrees steeper than the deck. Over its first SEAT_ARC of arc each
+// section is laid again as a cubic Hermite: from the edge, lifted onto the skin, along the skin's own tangent plane,
+// into the section's own course, with the legs of a circular arc between the two directions. So the edge has no
+// crease and rolls over the same short length along the brow and round the corner below the lamp. Behind the corner
+// the fender's shelf takes the top course over (outerFender) and this lets go. Above the edge (p < 0) the surface
+// runs on along its tangent, so the frames taken there by central differences see no clamp.
+const SEAT_ARC = 0.014;
 const _skirt = (() => {
-  const ts = linspace(0, 1, 241), lift = [], slope = [];
-  for (const t of ts) {
-    const f = noseSkirt.frame(t, 0), [s, w, h] = f.p;
-    const k = sstep5(0.05, 0.113, t) * (1 - sstep5(0.49, 0.555, t));
-    const ds = 0.0005;
-    const hs = (upperDeckH(s + ds, w) - upperDeckH(s - ds, w)) / (2 * ds);
-    const hw = (upperDeckH(s, w + ds) - upperDeckH(s, w - ds)) / (2 * ds);
-    lift.push(k * (upperDeckH(s, w) - h));
-    const lensLand = sstep5(0.073, 0.115, t);
-    slope.push(k * lensLand * (hs * f.sv[0] + hw * f.sv[1] - f.sv[2]));
-  }
-  const a = new CubicSpline1D(ts, lift), b = new CubicSpline1D(ts, slope);
-  const fair = analyticSurface((t, p) => {
+  // First each section is moved up or down onto the skin at its top, the shift fading over the upper half of the
+  // section (the brow's sections stand up to 11 mm proud of the skin round the corner below the lamp).
+  const ts = linspace(0, 1, 241);
+  const shift = new CubicSpline1D(ts, ts.map((t) => { const [s, w, h] = noseSkirt.frame(t, 0).p; return skinHeight(s, w) - h; }));
+  const at = (t, p) => {
     const q = noseSkirt.frame(t, p).p;
-    return [q[0], q[1], q[2] + (a.eval(t) + b.eval(t) * p) * (1 - sstep5(0, 0.54, p))];
+    return [q[0], q[1], q[2] + shift.eval(t) * (1 - sstep5(0, .54, p))];
+  };
+  const cols = Array.from({ length: 13 }, () => []);
+  for (const t of ts) {
+    const top = at(t, 0);
+    let arc = 0, prev = top, p = 0, pl = 0.6;
+    for (let k = 1; k <= 360; k++) {
+      const pk = k / 600, q = at(t, pk), step = vLen(vSub(q, prev));
+      if (arc + step >= SEAT_ARC) { pl = pk - (1 / 600) * (arc + step - SEAT_ARC) / step; break; }
+      arc += step; prev = q; p = pk;
+    }
+    const land = at(t, pl), t1 = vNorm(vSub(at(t, pl + 1e-4), at(t, pl - 1e-4)));
+    const [s, w] = top, e = 5e-4;
+    const hs = (skinHeight(s + e, w) - skinHeight(s - e, w)) / (2 * e);
+    const hw = (skinHeight(s, w + e) - skinHeight(s, w - e)) / (2 * e);
+    const n = vNorm([-hs, -hw, 1]), down = vNorm(vSub(at(t, 1e-4), top));
+    const t0 = vNorm(vSub(down, vScale(n, vDot(down, n))));
+    const edge = [s, w, skinHeight(s, w)];
+    const turn = Math.acos(clamp(vDot(t0, t1), -1, 1));
+    const leg = vLen(vSub(land, edge)) * (turn > 1e-3 ? 2 * Math.tan(turn / 4) / Math.sin(turn / 2) : 1);
+    [...edge, ...vScale(t0, leg), ...land, ...vScale(t1, leg), pl].forEach((v, i) => cols[i].push(v));
+  }
+  const sp = cols.map((c) => new CubicSpline1D(ts, c));
+  const v3 = (i, t) => [sp[i].eval(t), sp[i + 1].eval(t), sp[i + 2].eval(t)];
+  const own = (t, p) => {
+    if (p >= 0) return at(t, p);
+    const a = at(t, 0), b = at(t, 1e-4);
+    return vAdd(a, vScale(vSub(b, a), p / 1e-4));
+  };
+  const laid = (t, p) => {
+    const pl = sp[12].eval(t);
+    if (p >= pl) return at(t, p);
+    const E = v3(0, t), M0 = v3(3, t), Q = v3(6, t), M1 = v3(9, t);
+    if (p <= 0) return vAdd(E, vScale(M0, p / pl));
+    const u = p / pl, u2 = u * u, u3 = u2 * u;
+    const h00 = 2 * u3 - 3 * u2 + 1, h10 = u3 - 2 * u2 + u, h01 = 3 * u2 - 2 * u3, h11 = u3 - u2;
+    return [0, 1, 2].map((k) => h00 * E[k] + h10 * M0[k] + h01 * Q[k] + h11 * M1[k]);
+  };
+  const seated = analyticSurface((t, p) => {
+    const k = 1 - sstep5(.49, .555, t);
+    return k >= 1 ? laid(t, p) : k <= 0 ? own(t, p) : vLerp(own(t, p), laid(t, p), k);
   }, 0.00014, 0.00045);
-  return { frame: (t, p) => t < 0.05 || t > 0.555 || p >= 0.54 ? noseSkirt.frame(t, p) : fair.frame(t, p) };
+  return { frame: (t, p) => (t > .555 || p >= .6 ? noseSkirt.frame(t, p) : seated.frame(t, p)) };
 })();
 
 // Maximum breadth of the wheel shoulder from the plan outline.
@@ -133,16 +172,16 @@ function nearestEdge(s, w) {
 
 // ---- Fender cap and the slot along its edge ----------------------------------------------------------
 // Over the wheel the fender is two layers (photos 002, 004, 005, 011). The cap is the upper one: the deck's own
-// surface (package.js upperDeckH), ending in a crisp edge about 5 mm thick, the lip. The outer body carries on
+// surface (the top skin, skin.js), ending in a crisp edge about 5 mm thick, the lip. The outer body carries on
 // beneath it as a shoulder and runs on under the lip, in its shadow: a hairline of a step at the forward end,
 // 10 mm by the wheel's crown, 15 mm at the rear corner (read off the side photograph column by column).
-// The shoulder's surface is a second loft (FIT.loft.low); both were fitted to the same skin for the first and
-// last 60 mm of the lip's run, so the step opens from nothing at both ends.
+// The shoulder is the same skin set down by the height of the lip: outboard of the lip the skin was solved to the
+// shoulder raised by that step (tools/rb17/skin), so one surface carries both layers and the step opens from
+// nothing at both ends of the lip's run.
 const [GAP_S0, GAP_S1] = FIT.gap.range;
 const GAP_EASE = FIT.gap.ease;
 const GAP_UNDER = 0.032;         // how far the shoulder runs on beneath the cap where the slot is closed
 const LIP_THICK = 0.0052;        // thickness of the cap's edge where the slot is fully open (photo 004)
-const _outerField = new RailLoft(FIT.loft, FIT.loft.low);
 const _gapEdgeW = pchipPts(pairs(FIT.gap.edge).filter((_, i, a) => i % 3 === 0 || i === a.length - 1));
 // Native 005 resolves the continuous leading edge from the lamp to the
 // wheel crest. It becomes a sharper, inward-swept corner behind the axle.
@@ -157,42 +196,18 @@ const inGap = (s) => s > GAP_S0 && s < GAP_S1;
 const gapOpen = (s) => sstep5(GAP_S0, GAP_S0 + GAP_EASE, s) * (1 - sstep5(GAP_S1 - GAP_EASE, GAP_S1, s));
 // The shoulder runs beneath the cap only as far as their separation allows.
 const shelfInner = s => -Math.min(GAP_UNDER, 3 * Math.max(0, gapStep(s))) * gapOpen(s);
-const deckRaw = upperDeckH;
+const deckRaw = skinHeight;
 // Along the cap's outboard side the height of its edge above the shoulder was read off the side photograph
-// (FIT.gapStep). Forward of the first reading it eases to nothing where the lip starts; behind the last one
-// (the rear corner) the two lofts' own difference carries on.
-const _stepM = pchipPts(pairs(FIT.gapStep));
-const STEP_S0 = FIT.gapStep[0], STEP_S1 = FIT.gapStep[FIT.gapStep.length - 2];
-const measuredStep = (s) => (s <= STEP_S0 ? _stepM.eval(STEP_S0) * sstep5(GAP_S0, STEP_S0, s) : _stepM.eval(Math.min(s, STEP_S1)));
-const stepPinned = (s) => 1 - sstep5(STEP_S1, STEP_S1 + 0.07, s);
-// The lofts' own step: the lower loft, never above the cap, and nothing at both ends of the lip's run.
-const loftStep = (s, w) => { const open = gapOpen(s); return open <= 0 ? 0 : Math.max(0, upperDeckH(s, w) - _outerField.eval(s, w)) * open; };
-// Shoulder beneath and outboard of the cap.
-function shelfRaw(s, w) {
-  const inner = upperDeckH(s, w);
-  if (!inGap(s)) return inner;
-  let h = inner - loftStep(s, w);
-  const k = stepPinned(s);
-  if (k > 0) {
-    // Bring the step at the lip to the measured one; the adjustment fades out over the shoulder.
-    const wl = gapEdgeW(s) + 0.005;
-    h -= (measuredStep(s) - loftStep(s, wl)) * k * (1 - sstep(0.005, 0.060, w - gapEdgeW(s)));
-  }
-  return h;
-}
-// Height of the cap's skin above the shoulder where it shows, just outboard of the lip.
-const gapStep = (s) => { const w = gapEdgeW(s) + 0.005; return upperDeckH(s, w) - shelfRaw(s, w); };
-
-function shoulderHeight(s, w) {
-  const flat = fenderHeight(s, w) - gapStep(s);
-  const roll = sstep5(-1.96, -1.80, s) * (1 - sstep5(-1.42, -1.19, s));
-  if (!roll) return flat;
-  // The upper shelf turns down about 45 mm inside the widest paint in 001.
-  // Round into the diagonal face that is visible under the dark slot in 012.
-  const inset = w - (wheelShoulderW.eval(s) - .045);
-  const fall = .5 * (inset + Math.hypot(inset, .007));
-  return flat - .74 * roll * fall;
-}
+// (FIT.gapStep). Forward of the first reading it eases to nothing where the lip starts. At the rearward bend the
+// plan view hides the shelf, but the reverse three-quarter (011) sees a deeper opening under the free silver lip.
+const _stepM = cubicPts([...pairs(FIT.gapStep), [-1.39,.023], [-1.34,.027],
+  [-1.26,.022], [-1.13,.010], [-1.04,.003], [GAP_S1,0]]);
+const STEP_S0 = FIT.gapStep[0];
+const measuredStep = s => s <= STEP_S0 ? _stepM.eval(STEP_S0) * sstep5(GAP_S0, STEP_S0, s)
+  : Math.max(0, _stepM.eval(Math.min(s, GAP_S1)));
+// Height of the cap's edge above the shoulder, and the shoulder beneath and outboard of the cap.
+const gapStep = (s) => (inGap(s) ? measuredStep(s) : 0);
+const shelfRaw = (s, w) => deckRaw(s, w) - gapStep(s);
 
 // ---- Deck layers, bent to meet the skirt -----------------------------------------------------------
 const LOCK_D = 0.07;
@@ -234,24 +249,24 @@ function lockTerm(s, w) {
   return (_lock.err.eval(near.k) + _lock.slope.eval(near.k) * near.d) * (1 - sstep5(0, LOCK_D, near.d));
 }
 
-// Upper layer: the visible bonnet and fender crown. Inside the gap's span it stops at the lip, well clear of the
-// skirt, and is left as fitted; elsewhere it is the whole deck and meets the skirt.
+// Upper layer: the visible bonnet and fender crown, which is the top skin itself. The skin was solved through
+// the skirt's first row in height and slope, so the lock only takes up what is left (well under a millimetre),
+// and only where the skirt is the fitted one: over the wheel and along the exit the skirt is hung from the deck
+// instead (outerFender), and inside the gap's span the cap stops at its lip, clear of the skirt.
+const skirtFollows = (s, w) => lerp(fenderWeight(s, w), 1, exitRoofWeight(s, w));
 function deckUpper(s, w) {
   const sc = clamp(s, -2.66, FOREBODY_AFT_S + 0.2);
-  const weight = fenderWeight(sc, w);
-  const relief = louvreRelief(sc, w);
-  if (weight === 1) return fenderHeight(sc, w) + relief;
   const free = sstep5(GAP_S0, GAP_S0 + 0.02, sc) * (1 - sstep5(GAP_S1 - 0.02, GAP_S1, sc));
-  const inner = deckRaw(sc, w) + (free >= 1 ? 0 : lockTerm(sc, w) * (1 - free));
-  return (weight ? lerp(inner, fenderHeight(sc, w), weight) : inner) + relief;
+  const hold = (1 - free) * (1 - skirtFollows(sc, w));
+  return deckRaw(sc, w) + (hold > 0 ? lockTerm(sc, w) * hold : 0) + louvreRelief(sc, w);
 }
 // Lower layer: the shelf under the gap, the same surface as the upper layer outside the gap's span.
+const NOSE_END = -2.22;
 function deckLower(s, w) {
   const sc = clamp(s, -2.66, FOREBODY_AFT_S + 0.2);
-  const weight = fenderWeight(sc, w);
-  if (weight === 1) return shoulderHeight(sc, w);
-  const inner = shelfRaw(sc, w) + lockTerm(sc, w);
-  return weight ? lerp(inner, shoulderHeight(sc, w), weight) : inner;
+  if (sc < NOSE_END && w < .56) return deckUpper(sc, w);
+  const hold = 1 - skirtFollows(sc, w);
+  return shelfRaw(sc, w) + (hold > 0 ? lockTerm(sc, w) * hold : 0);
 }
 
 const _deckSurf = analyticSurface((s, w) => [s, w, deckUpper(s, w)], 1.5e-3, 1.5e-3);
@@ -265,13 +280,15 @@ const outerFender = (() => {
   for (const t of ts) {
     const f = _skirt.frame(t, 0), [s, w, h] = f.p;
     edgeS.push(s); edgeW.push(w); edgeH.push(h);
-    const weight = fenderWeight(s, w);
-    if (weight === 0) { lift.push(0); tangent.push(0); edgeSlope.push(0); continue; }
+    const exit = exitRoofWeight(s, w), weight = fenderWeight(s, w);
+    const influence = lerp(weight, 1, exit);
+    if (!influence) { lift.push(0); tangent.push(0); edgeSlope.push(0); continue; }
     const d = .0005;
-    const hs = (shoulderHeight(s + d, w) - shoulderHeight(s - d, w)) / (2 * d);
-    const hw = (shoulderHeight(s, w + d) - shoulderHeight(s, w - d)) / (2 * d);
-    lift.push(weight * (shoulderHeight(s, w) - h));
-    tangent.push(weight * (hs * f.sv[0] + hw * f.sv[1] - f.sv[2]));
+    const target = shelfRaw;
+    const hs = (target(s + d, w) - target(s - d, w)) / (2 * d);
+    const hw = (target(s, w + d) - target(s, w - d)) / (2 * d);
+    lift.push(influence * (target(s, w) - h));
+    tangent.push(influence * (hs * f.sv[0] + hw * f.sv[1] - f.sv[2]));
     edgeSlope.push(hw);
   }
   const z = new CubicSpline1D(ts, lift), dz = new CubicSpline1D(ts, tangent);
@@ -284,14 +301,17 @@ const outerFender = (() => {
     const s = station.eval(t), depth = Math.max(0, top.eval(t) - q[2]);
     const roll = sstep5(-2.035, -1.917, s) * (1 - sstep5(-1.34, -1.18, s))
       * (1 - sstep5(.11, .20, depth));
-    if (!roll) return [q[0], q[1], h];
-    const w = width.eval(t), span = wheelShoulderW.eval(s) - w;
-    const drop = z.eval(t) * (1 - sstep5(0, .18, depth));
-    const below = Math.max(0, depth + z.eval(t) - drop);
-    const side = w - span * Math.expm1(-below / (span * Math.max(.18, -slope.eval(t))));
-    return [lerp(q[0], s, roll), lerp(q[1], side, roll), lerp(h, q[2] + drop, roll)];
+    let panel = [q[0], q[1], h];
+    if (roll) {
+      const w = width.eval(t), span = wheelShoulderW.eval(s) - w;
+      const drop = z.eval(t) * (1 - sstep5(0, .18, depth));
+      const below = Math.max(0, depth + z.eval(t) - drop);
+      const side = w - span * Math.expm1(-below / (span * Math.max(.18, -slope.eval(t))));
+      panel = [lerp(q[0], s, roll), lerp(q[1], side, roll), lerp(h, q[2] + drop, roll)];
+    }
+    return panel;
   }, .00016, .0004);
-  return { frame: (t, p) => t < .22 || t > .95 ? _skirt.frame(t, p) : face.frame(t, p) };
+  return { frame: (t, p) => t < .22 ? _skirt.frame(t, p) : face.frame(t, p) };
 })();
 
 // ---- Outlines traced from the reference car --------------------------------------------------------
@@ -851,7 +871,7 @@ function addNoseKeel(mesh) {
   // su = +h, sv = +s -> (+h) x (+s) = +w (OUTWARD RIGHT!) -> flip: false!
   const keelSurf = analyticSurface((u, v) => {
     const uc = clamp(u, 0, 1), vc = clamp(v, 0, 1);
-    const h = lerp(0.065, 0.365, uc);
+    const h = lerp(.091, .365, uc);
     const sLE = leading.eval(h);
     const sTE = lerp(-2.240, -2.140, uc);
     const x = 0.5 * (1 - Math.cos(vc * Math.PI));
@@ -873,7 +893,7 @@ function addNoseKeel(mesh) {
   // Crisp trailing-edge closeout strip (normal = +s)
   const keelTeSurf = analyticSurface((u, v) => {
     const uc = clamp(u, 0, 1), vc = clamp(v, 0, 1);
-    const h = lerp(0.065, 0.365, uc);
+    const h = lerp(.091, .365, uc);
     const sTE = lerp(-2.240, -2.140, uc);
     const wMax = 0.002 + 0.002 * (Math.pow(Math.max(1 - uc, 0), 4.0) + Math.pow(Math.max(uc, 0), 4.0));
     return [sTE, vc * wMax, h];
@@ -901,35 +921,34 @@ function addFrontWing(mesh) {
     [0.64, -2.254], [0.72, -2.231], [0.80, -2.144], [0.88, -2.025],
     [0.95, -1.918], [0.996, -1.908],
   ]);
-  const mpHLE = pchipPts([
-    [0.00, 0.062], [0.12, 0.064], [0.24, 0.070], [0.36, 0.080],
-    [0.48, 0.097], [0.56, 0.114], [0.63, 0.130], [0.665, 0.122],
-    [0.70, 0.098], [0.735, 0.072], [0.77, 0.056], [0.82, 0.053],
-    [0.90, 0.053], [0.96, 0.054], [0.996, 0.056],
-  ]);
   const mpHTE = pchipPts([
     [0.00, 0.096], [0.12, 0.098], [0.24, 0.105], [0.36, 0.118],
-    [0.48, 0.134], [0.56, 0.148], [0.63, 0.154], [0.665, 0.144],
-    [0.70, 0.116], [0.735, 0.086], [0.77, 0.069], [0.82, 0.065],
-    [0.90, 0.065], [0.96, 0.066], [0.996, 0.068],
+    [0.48, 0.132], [0.56, 0.143], [0.63, 0.149], [.676,.146],
+    [.707,.129], [.728,.084], [.76,.071], [.88,.070], [.996,.074],
   ]);
-
-  const wsMP = buildNonUniformGrid([
-    [0.00, 0.58, 16],
-    [0.58, 0.80, 16],
-    [0.80, 0.996, 12],
-  ]);
-
-  const mpStations = wsMP.map((w, i) => {
-    const le = [mpSLE.eval(w), w, mpHLE.eval(w)];
-    const te = [mpSTE.eval(w), w, mpHTE.eval(w)];
-    const w0 = wsMP[Math.max(0, i - 1)], w1 = wsMP[Math.min(wsMP.length - 1, i + 1)];
-    const spanT = vNorm(vSub([mpSLE.eval(w1), w1, mpHLE.eval(w1)], [mpSLE.eval(w0), w0, mpHLE.eval(w0)]));
-    const chDir = vNorm(vSub(te, le));
-    const up = vNorm(vCross(chDir, spanT));
-    const thick = lerp(0.022, 0.013, sstep(0.66, 0.84, w));
-    const cam = lerp(-0.009, -0.002, sstep(0.65, 0.82, w));
-    return { le, te, up, thickness: thick, camber: cam, teThick: 0.003 };
+  // 001 sees the nose of the fixed foil roll down into a long shelf, then
+  // curl under again at the free tip. 003 and 005 distinguish that edge
+  // from the higher moving flap and from the wheel fence farther aft.
+  // Use distance around the section: width alone cannot describe a return.
+  const section = [[0,.105], [.24,.109], [.46,.129], [.585,.151],
+    [.650,.163], [.683,.161], [.706,.149], [.719,.130],
+    [.723,.112], [.725,.100], [.738,.094], [.80,.091], [.872,.092],
+    [.916,.098], [.949,.112], [.969,.119], [.985,.118], [1.000,.109],
+    [1.007,.095], [1.006,.080], [1.000,.073]];
+  const run = [0];
+  for (let i=1; i<section.length; i++) {
+    run.push(run[i-1] + Math.hypot(section[i][0]-section[i-1][0], section[i][1]-section[i-1][1]));
+  }
+  const breadth = new CubicSpline1D(run, section.map(p => p[0]), 1);
+  const height = new CubicSpline1D(run, section.map(p => p[1]), 0);
+  const mpStations = linspace(0, run.at(-1), 144).map(t => {
+    const w = breadth.eval(t), h = height.eval(t);
+    const tip = sstep5(run[15], run.at(-1), t);
+    const le = [mpSLE.eval(Math.min(w,.996)) + .018*tip, w, h];
+    const te = [lerp(mpSTE.eval(Math.min(w,.996)), -2.145, tip), w,
+      lerp(mpHTE.eval(Math.min(w,.996)), h-.008, sstep5(.93,.987,w))];
+    return { le, te, up:vNorm([0,-height.deriv(t),breadth.deriv(t)]),
+      thickness:lerp(.035,.008,sstep5(.675,.76,w)), camber:lerp(-.009,.001,sstep5(.67,.79,w)), teThick:.0025 };
   });
 
   emitWing(mesh, mpStations, {
@@ -939,24 +958,7 @@ function addFrontWing(mesh) {
     part: PKG.PART.BODY,
     mirror: true,
     capStart: false,
-    capEnd: false,
-  });
-
-  // 5B. Rolled Under-Arch Vortex Scroll Strake (001, 002 under gull S-toe w = 0.66..0.75)
-  const scrollSurf = analyticSurface((u, v) => {
-    const uc = clamp(u, 0, 1), vc = clamp(v, 0, 1);
-    const s = lerp(-2.46, -2.02, uc);
-    const a = vc * Math.PI * 0.72;
-    const w = 0.745 - 0.055 * Math.sin(a) + 0.015 * uc;
-    const h = 0.050 + 0.036 * (1 - Math.cos(a)) * (1 - 0.25 * uc);
-    return [s, w, h];
-  }, 5e-4, 5e-4);
-
-  emitThickSurface(mesh, scrollSurf, linspace(0, 1, 14), linspace(0, 1, 8), 0.006, {
-    zone: ZONE.CARBON,
-    ao: 0.52,
-    part: PKG.PART.BODY,
-    mirror: true,
+    capEnd: true,
   });
 
   // 5C. Razor-Vertical Outer Wheel-Wake Fence / Endplate (001, 002, 003, 004, 010 & front_wing_slices)
@@ -1183,12 +1185,29 @@ function forebodyJoin(p = 0, s = FOREBODY_AFT_S) {
   let lo = 0.8, hi = 1;
   for (let i = 0; i < 26; i++) {
     const t = (lo + hi) / 2;
-    if (_skirt.frame(t, p).p[0] < s) lo = t; else hi = t;
+    if (outerFender.frame(t, p).p[0] < s) lo = t; else hi = t;
   }
-  return _skirt.frame((lo + hi) / 2, p).p;
+  return outerFender.frame((lo + hi) / 2, p).p;
 }
 
 const forebodyDeckHeight = deckUpper;
+function frontLinerCeiling(s, w) {
+  const cap = deckUpper(s, w);
+  if (!inGap(s)) return cap;
+  const start = gapEdgeW(s) + shelfInner(s);
+  if (w < start - .025) return cap;
+  return lerp(cap, deckLower(s, w), sstep5(start - .025, start, w));
+}
+// Trace the actual trimmed section, including the bend down around the
+// wheel exit. The sidepod begins on this same perimeter below the mirror.
+function forebodyExitProfile(s) {
+  let top = 0, bottom = 1;
+  for (let i = 0; i < 18; i++) {
+    const mid = (top + bottom) / 2, [, , h] = forebodyJoin(mid, s);
+    if (sdfPolygon(s, h, _wallCut) > 0) top = mid; else bottom = mid;
+  }
+  return linspace(0, top, 61).map(p => forebodyJoin(p, s));
+}
 // Carry the wheelhouse edge outboard of the stamped fender outlets so each
 // slit still has an open passage below its turned lip.
 const frontLinerRail = pchipPts(_louvres.map(louvre =>
@@ -1198,4 +1217,4 @@ function frontLinerInnerWidth(s, nominal) {
   const fade = sstep5(first - .04, first + .04, s) * (1 - sstep5(last - .04, last + .04, s));
   return lerp(nominal, Math.max(nominal, frontLinerRail.eval(s) + .019), fade);
 }
-export { addForebody, addLampCovers, forebodyJoin, forebodyDeckHeight, frontLinerInnerWidth };
+export { addForebody, addLampCovers, forebodyJoin, forebodyExitProfile, forebodyDeckHeight, frontLinerCeiling, frontLinerInnerWidth };

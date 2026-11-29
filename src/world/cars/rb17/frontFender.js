@@ -1,35 +1,36 @@
-// Height of the painted front shoulder in metres. The 001 foreground contour,
-// the crown in 004 and the two edges of the headlamp seat constrain this mould.
-// The cap and the shoulder underneath its slot are cut from the same sweep.
-import { cubicPts, sstep5, UniformField } from './cad.js';
+// Painted front wheel cover, measured in the car's [s,w,h] frame.
+import { CubicSpline1D, cubicPts, sstep5 } from './cad.js';
 
-// Foot of the inboard bank. Stretch the transverse coordinate around this
-// line so the same cubic surface can resolve the tight radius and broad crown.
-const toe = cubicPts([[-2.46, .550], [-2.12, .550], [-1.94, .552],
-  [-1.75, .570], [-1.52, .588], [-1.40, .605], [-1.27, .639], [-1.04, .650], [-.89, .646]]);
-const height = new UniformField({
-  s0: -2.48, ds: .13, ns: 15, w0: -1.7, dw: .50, nw: 12,
-  c: [
-    0.348933, 0.358134, 0.382925, 0.404328, 0.411878, 0.411792, 0.411265, 0.408886, 0.395390, 0.360551, 0.302153, 0.222716,
-    0.425568, 0.403271, 0.391399, 0.393407, 0.395015, 0.393577, 0.391258, 0.387267, 0.375608, 0.343890, 0.282090, 0.186036,
-    0.464395, 0.457186, 0.447507, 0.441377, 0.437131, 0.433331, 0.428677, 0.421805, 0.407140, 0.372025, 0.300155, 0.183698,
-    0.489001, 0.489580, 0.497122, 0.497521, 0.494717, 0.492808, 0.491034, 0.487799, 0.478118, 0.439850, 0.354282, 0.219061,
-    0.538293, 0.501585, 0.507030, 0.518439, 0.522132, 0.524531, 0.529248, 0.541623, 0.558817, 0.532131, 0.443074, 0.298369,
-    0.623245, 0.530862, 0.509107, 0.521905, 0.532395, 0.554337, 0.580451, 0.609581, 0.639497, 0.638492, 0.560313, 0.421268,
-    0.703610, 0.558802, 0.518008, 0.530738, 0.544515, 0.595523, 0.652975, 0.691196, 0.706051, 0.722561, 0.678391, 0.569855,
-    0.744735, 0.575867, 0.532947, 0.545824, 0.560294, 0.628878, 0.709746, 0.748228, 0.751071, 0.765326, 0.759354, 0.703072,
-    0.744690, 0.593055, 0.555097, 0.565105, 0.581046, 0.649952, 0.720236, 0.753916, 0.761602, 0.767311, 0.782846, 0.778108,
-    0.717257, 0.608708, 0.583262, 0.594174, 0.613399, 0.674555, 0.731774, 0.749823, 0.759314, 0.769083, 0.773970, 0.782677,
-    0.680211, 0.618290, 0.609643, 0.627042, 0.648658, 0.682605, 0.715516, 0.744298, 0.757289, 0.753445, 0.742612, 0.739337,
-    0.652422, 0.626797, 0.630056, 0.648408, 0.667734, 0.687082, 0.708538, 0.730294, 0.736821, 0.723653, 0.702695, 0.678242,
-    0.650676, 0.642142, 0.642923, 0.650869, 0.662263, 0.673032, 0.684533, 0.697193, 0.704064, 0.692991, 0.664758, 0.620687,
-    0.682629, 0.665670, 0.650739, 0.641383, 0.639137, 0.640948, 0.645691, 0.654527, 0.663124, 0.657025, 0.628844, 0.577592,
-    0.749266, 0.696838, 0.653990, 0.621635, 0.601027, 0.592657, 0.595219, 0.604832, 0.613959, 0.612787, 0.593344, 0.552302,
-  ],
-});
-
+// Follow the foot of the bank, rather than stacking a bump onto a flat
+// bonnet. In 002 the bank is steepest beside the bay; 005 and 011 show
+// that the outboard crown is one uninterrupted sheet all the way to its lip.
+const toe = cubicPts([[-2.42,.550], [-2.09,.550], [-1.93,.554], [-1.77,.567],
+  [-1.60,.580], [-1.44,.600], [-1.28,.636], [-1.11,.648], [-.90,.646]]);
+const offsets = [-.080,-.026,.016,.056,.120,.210,.310,.430];
+const sections = [
+  // Axial station, then transverse heights in metres at the offsets above.
+  [-2.42, .418,.416,.414,.410,.402,.384,.357,.319],
+  [-2.26, .479,.477,.474,.471,.464,.448,.417,.372],
+  [-2.09, .510,.516,.524,.532,.546,.551,.529,.482],
+  [-1.93, .520,.533,.562,.598,.631,.651,.646,.614],
+  [-1.77, .534,.548,.603,.668,.710,.728,.734,.722],
+  [-1.60, .556,.571,.635,.704,.746,.760,.768,.758],
+  [-1.44, .586,.605,.668,.718,.747,.760,.766,.758],
+  [-1.28, .618,.635,.673,.710,.737,.750,.748,.736],
+  [-1.11, .639,.649,.665,.684,.705,.716,.708,.691],
+  [ -.90, .648,.643,.642,.645,.653,.657,.649,.635],
+];
+const stations = sections.map(row => row[0]);
+const heights = offsets.map((_, j) => new CubicSpline1D(stations, sections.map(row => row[j+1])));
+const crossSections = new Map();
 function fenderHeight(s, w) {
-  return height.eval(s, Math.asinh((w - toe.eval(s)) / .065));
+  let cross = crossSections.get(s);
+  if (!cross) {
+    cross = new CubicSpline1D(offsets, heights.map(rail => rail.eval(s)));
+    if (crossSections.size >= 128) crossSections.clear();
+    crossSections.set(s, cross);
+  }
+  return cross.eval(w - toe.eval(s));
 }
 
 function fenderWeight(s, w) {
@@ -39,4 +40,18 @@ function fenderWeight(s, w) {
     * sstep5(bank - .102, bank - .012, w);
 }
 
-export { fenderHeight, fenderWeight };
+// The painted roof of the front wheel exit crosses the forebody/sidepod
+// construction joint. 003 and 011 show a shallow crossfall under the mirror.
+const exitBelt = cubicPts([[-1.30,.727], [-1.12,.695], [-.98,.660], [-.88,.644],
+  [-.78,.638], [-.65,.636], [-.52,.632], [-.38,.622], [-.23,.600]]);
+const exitBreadth = cubicPts([[-1.30,1.006], [-1.10,.982], [-.97,.980], [-.88,.955],
+  [-.77,.882], [-.64,.805], [-.55,.790], [-.40,.812], [-.23,.848]]);
+function exitRoofHeight(s, w) {
+  const across = w - exitBreadth.eval(s);
+  return exitBelt.eval(s) - across * (.13 + .17 * across);
+}
+const exitRoofWeight = (s, w) => sstep5(-1.30, -1.00, s) * (1 - sstep5(-.60, -.25, s))
+  * sstep5(.565, .76, w);
+
+const fenderToe = s => toe.eval(s);
+export { fenderHeight, fenderWeight, exitRoofHeight, exitRoofWeight, fenderToe };

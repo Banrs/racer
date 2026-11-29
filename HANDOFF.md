@@ -18,12 +18,12 @@
 - `car.board` is each driver's timetable, `race.boardStage(car)` the stage they are in, `race.doorOpen(car)` the door's position (the `door` rig channel).
 - Not done: the drivers themselves (figure, race suit, helmet, the run and the climb in), a camera for the start (the chase camera sits inside the pit fence while the cars stand in echelon), the menu entry. When it goes in the menu it must show disabled for F1 and mixed fields, not be missing.
 
-**RB17.** `assets/rb17/` is a procedural Python/Blender study, worked on in its own branch (`model/rb17-solo-r57`); see that branch and `assets/rb17/model/README.md` for its state. It is not in the game.
+**Red Bull RB17.** The game builds the silver final-design car with `buildRB17Car()` on a 3.150 m wheelbase. Its geometry comes from game checkpoint `85484da70a`, preserved in Git commit `d79d34b`. The earlier R57 Blender study used a 3.185 m wheelbase. The section handoff covers the original photographs, measured clearances and remaining shape discrepancies. [Generator](src/world/cars/rb17.js) · [Section handoff](src/world/cars/rb17/HANDOFF.md) · [Local photo comparison](tools/rb17/out/front-revision/index.html) · [Reference catalogue](tools/rb17/reference-2026.json)
 
 ## Decisions the user has made
 
 - One version of the game in the repository; git history replaces checkpoint copies.
-- The repository carries one imported car per class (SF-26, 499P), credited in README.md. Other models stay out.
+- The repository carries the imported SF-26 and 499P, credited in README.md, alongside the procedural RB17 and the Alpenglow Prototype.
 - The 499P is the MattDoesBlender FBX (sculpted underfloor, full cockpit), not the derivative with the flat floor.
 - The 499P's livery, and the driver figure with its suit and helmet, are being made separately; neither is in this branch.
 - Textures and liveries: clean boundaries filled flat, no blur, no masks resampled from another asset; fine details of the real design (the thin secondary stripes) must survive.

@@ -63,10 +63,11 @@ function writeCar(car, rec, dt = 0) {
   const q = car.quat, l = 1 / (Math.hypot(q[0], q[1], q[2], q[3]) || 1);
   q[0] *= l; q[1] *= l; q[2] *= l; q[3] *= l;
   car.updateBasis();
-  const v = car.vel, f = car.fwd, r = car.right, u = car.up, R = car.p.wheelRadius;
+  const v = car.vel, f = car.fwd, r = car.right, u = car.up;
   car.forwardSpeed = v[0] * f[0] + v[1] * f[1] + v[2] * f[2];
   car.lateralSpeed = v[0] * r[0] + v[1] * r[1] + v[2] * r[2];
   for (const w of car.wheels) {
+    const R = w.radius;
     w.spin += w.omega * dt;
     w.cx = w.px - u[0] * R; w.cy = w.py - u[1] * R; w.cz = w.pz - u[2] * R;
   }

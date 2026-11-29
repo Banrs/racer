@@ -1,0 +1,556 @@
+{
+  "target": "Silver RB17 final design",
+  "note": "Studio camera alignment uses the original image dimensions. The July running prototype supplies secondary detail only. Dates on the supplementary entries are publisher dates.",
+  "images": [
+    {
+      "group": "Silver final design",
+      "title": "001 · Front",
+      "file": "assets/rb17/solo/photo-library/references/raw/topgear_studio/tg_studio_01_001_0.jpg",
+      "pixels": [
+        10915,
+        6140
+      ],
+      "source": "https://www.topgear.com/car-news/first-look/final-design-red-bulls-wild-rb17-hypercar",
+      "asset": "https://www.topgear.com/sites/default/files/2025/12/001_0.jpg",
+      "date": "",
+      "role": "Primary studio plate for the final-design exterior.",
+      "sha256": "7891837ed43f98a8ed0bb4d6232e31213941c7612584d483bf623bc66580e67e"
+    },
+    {
+      "group": "Silver final design",
+      "title": "002 · High front",
+      "file": "assets/rb17/solo/photo-library/references/raw/topgear_studio/tg_studio_02_002_0.jpg",
+      "pixels": [
+        12930,
+        7273
+      ],
+      "source": "https://www.topgear.com/car-news/first-look/final-design-red-bulls-wild-rb17-hypercar",
+      "asset": "https://www.topgear.com/sites/default/files/2025/12/002_0.jpg",
+      "date": "",
+      "role": "Primary studio plate for the final-design exterior.",
+      "sha256": "bc4ba72ef3bd30e0095179d05b258dc494547e5abcebe12c1cb4b34ccd0248fb"
+    },
+    {
+      "group": "Silver final design",
+      "title": "003 · Front three-quarter",
+      "file": "assets/rb17/solo/photo-library/references/raw/topgear_studio/tg_studio_03_003_0.jpg",
+      "pixels": [
+        13099,
+        7369
+      ],
+      "source": "https://www.topgear.com/car-news/first-look/final-design-red-bulls-wild-rb17-hypercar",
+      "asset": "https://www.topgear.com/sites/default/files/2025/12/003_0.jpg",
+      "date": "",
+      "role": "Primary studio plate for the final-design exterior.",
+      "sha256": "9b42669baa5661cc6303bbbe5d5704e12251237247693cd890c13a4aab04b4e8"
+    },
+    {
+      "group": "Silver final design",
+      "title": "004 · Side",
+      "file": "assets/rb17/solo/photo-library/references/raw/topgear_studio/tg_studio_04_004_0.jpg",
+      "pixels": [
+        13712,
+        7713
+      ],
+      "source": "https://www.topgear.com/car-news/first-look/final-design-red-bulls-wild-rb17-hypercar",
+      "asset": "https://www.topgear.com/sites/default/files/2025/12/004_0.jpg",
+      "date": "",
+      "role": "Primary studio plate for the final-design exterior.",
+      "sha256": "45dde25fc54324e757ffff63e6d02e1273452d9ebfe2b833527f20b4b42c6809"
+    },
+    {
+      "group": "Silver final design",
+      "title": "005 · Plan",
+      "file": "assets/rb17/solo/photo-library/references/raw/topgear_studio/tg_studio_05_005_0.jpg",
+      "pixels": [
+        15000,
+        8438
+      ],
+      "source": "https://www.topgear.com/car-news/first-look/final-design-red-bulls-wild-rb17-hypercar",
+      "asset": "https://www.topgear.com/sites/default/files/2025/12/005_0.jpg",
+      "date": "",
+      "role": "Primary studio plate for the final-design exterior.",
+      "sha256": "9ad5125c5273ace4534478402233e0e21393a168f05fbcfd34f6f7542bd1dc0d"
+    },
+    {
+      "group": "Silver final design",
+      "title": "006 · Low rear",
+      "file": "assets/rb17/solo/photo-library/references/raw/topgear_studio/tg_studio_06_006_0.jpg",
+      "pixels": [
+        11860,
+        6671
+      ],
+      "source": "https://www.topgear.com/car-news/first-look/final-design-red-bulls-wild-rb17-hypercar",
+      "asset": "https://www.topgear.com/sites/default/files/2025/12/006_0.jpg",
+      "date": "",
+      "role": "Primary studio plate for the final-design exterior.",
+      "sha256": "c18ed59c7c06747220d18275dfc637d9f47604423de39fc0a0351211c03f7da7"
+    },
+    {
+      "group": "Silver final design",
+      "title": "007 · Rear three-quarter",
+      "file": "assets/rb17/solo/photo-library/references/raw/topgear_studio/tg_studio_07_007_0.jpg",
+      "pixels": [
+        7680,
+        4320
+      ],
+      "source": "https://www.topgear.com/car-news/first-look/final-design-red-bulls-wild-rb17-hypercar",
+      "asset": "https://www.topgear.com/sites/default/files/2025/12/007_0.jpg",
+      "date": "",
+      "role": "Primary studio plate for the final-design exterior.",
+      "sha256": "9140ec64d7b61b2b6d1deb4d8f69dc37d00fffef3ef0e5abec9e46021a4b9ffa"
+    },
+    {
+      "group": "Silver final design",
+      "title": "008 · High rear",
+      "file": "assets/rb17/solo/photo-library/references/raw/topgear_studio/tg_studio_08_008_0.jpg",
+      "pixels": [
+        11840,
+        6660
+      ],
+      "source": "https://www.topgear.com/car-news/first-look/final-design-red-bulls-wild-rb17-hypercar",
+      "asset": "https://www.topgear.com/sites/default/files/2025/12/008_0.jpg",
+      "date": "",
+      "role": "Primary studio plate for the final-design exterior.",
+      "sha256": "0ecc0a7cbbe88b0b9a76d15000c22fac8e7e0c8c6588ab964d94c29cf796c624"
+    },
+    {
+      "group": "Silver final design",
+      "title": "009 · Rear",
+      "file": "assets/rb17/solo/photo-library/references/raw/topgear_studio/tg_studio_09_009_0.jpg",
+      "pixels": [
+        10874,
+        6116
+      ],
+      "source": "https://www.topgear.com/car-news/first-look/final-design-red-bulls-wild-rb17-hypercar",
+      "asset": "https://www.topgear.com/sites/default/files/2025/12/009_0.jpg",
+      "date": "",
+      "role": "Primary studio plate for the final-design exterior.",
+      "sha256": "cc220eec72a676b2fc8b5afeb4f5b9990947c0884071155cff5d4f5676abe56f"
+    },
+    {
+      "group": "Silver final design",
+      "title": "010 · Headlight detail",
+      "file": "assets/rb17/solo/photo-library/references/raw/topgear_studio/tg_studio_10_010_0.jpg",
+      "pixels": [
+        15000,
+        8438
+      ],
+      "source": "https://www.topgear.com/car-news/first-look/final-design-red-bulls-wild-rb17-hypercar",
+      "asset": "https://www.topgear.com/sites/default/files/2025/12/010_0.jpg",
+      "date": "",
+      "role": "Primary studio plate for the final-design exterior.",
+      "sha256": "31ff38776c0beffa4b3e8b32f3e076566f75f99af7b8ce1350740dfad83c34a1"
+    },
+    {
+      "group": "Silver final design",
+      "title": "011 · Front wheel exit",
+      "file": "assets/rb17/solo/photo-library/references/raw/topgear_studio/tg_studio_11_011_0.jpg",
+      "pixels": [
+        15000,
+        8438
+      ],
+      "source": "https://www.topgear.com/car-news/first-look/final-design-red-bulls-wild-rb17-hypercar",
+      "asset": "https://www.topgear.com/sites/default/files/2025/12/011_0.jpg",
+      "date": "",
+      "role": "Primary studio plate for the final-design exterior.",
+      "sha256": "da898ff791d223253ace2275c5ab54914b071288081a08aa7425458090c74f12"
+    },
+    {
+      "group": "Silver final design",
+      "title": "013 · Exhaust and rear suspension detail",
+      "file": "assets/rb17/solo/photo-library/references/raw/topgear_studio/tg_studio_12_013_0.jpg",
+      "pixels": [
+        14998,
+        8437
+      ],
+      "source": "https://www.topgear.com/car-news/first-look/final-design-red-bulls-wild-rb17-hypercar",
+      "asset": "https://www.topgear.com/sites/default/files/2025/12/013_0.jpg",
+      "date": "",
+      "role": "Primary studio plate for the final-design exterior.",
+      "sha256": "39d4f9eb7a91aa07b7e97b12ecd00387a802f955a8660bf2d94a058682006740"
+    },
+    {
+      "group": "Silver final design",
+      "title": "014 · Cockpit and mirror close-up",
+      "file": "assets/rb17/solo/photo-library/references/raw/topgear_studio/tg_studio_13_014_0.jpg",
+      "pixels": [
+        15000,
+        8438
+      ],
+      "source": "https://www.topgear.com/car-news/first-look/final-design-red-bulls-wild-rb17-hypercar",
+      "asset": "https://www.topgear.com/sites/default/files/2025/12/014_0.jpg",
+      "date": "",
+      "role": "Primary studio plate for the final-design exterior.",
+      "sha256": "05e04dc97590e41963975e702b669b2c1261b371d83cc21cf81894c9b7d5142e"
+    },
+    {
+      "group": "Silver final design",
+      "title": "015 · Raised-door side close-up",
+      "file": "assets/rb17/solo/photo-library/references/raw/topgear_studio/tg_studio_14_015_0.jpg",
+      "pixels": [
+        15000,
+        8438
+      ],
+      "source": "https://www.topgear.com/car-news/first-look/final-design-red-bulls-wild-rb17-hypercar",
+      "asset": "https://www.topgear.com/sites/default/files/2025/12/015_0.jpg",
+      "date": "",
+      "role": "Primary studio plate for the final-design exterior.",
+      "sha256": "fcb7a0e8666922a6d7ec475ca0ccbd7390f4e0ff3658eb9262656d55dfc10bd7"
+    },
+    {
+      "group": "Silver final design",
+      "title": "015 · Overhead cockpit with both doors raised",
+      "file": "assets/rb17/solo/photo-library/references/raw/topgear_studio/tg_studio_15_016.jpg",
+      "pixels": [
+        15000,
+        8438
+      ],
+      "source": "https://www.topgear.com/car-news/first-look/final-design-red-bulls-wild-rb17-hypercar",
+      "asset": "https://www.topgear.com/sites/default/files/2025/12/016.jpg",
+      "date": "",
+      "role": "Primary studio plate for the final-design exterior.",
+      "sha256": "b961260cc045c41d8add86a0a17d15c41cf519d9c70e14f118156ef1052ff262"
+    },
+    {
+      "group": "Silver final design",
+      "title": "012 · High front detail",
+      "file": "assets/rb17/solo/photo-library/references/raw/topgear_studio/tg_studio_16_012_0.jpg",
+      "pixels": [
+        8437,
+        14998
+      ],
+      "source": "https://www.topgear.com/car-news/first-look/final-design-red-bulls-wild-rb17-hypercar",
+      "asset": "https://www.topgear.com/sites/default/files/2025/12/012_0.jpg",
+      "date": "",
+      "role": "Primary studio plate for the final-design exterior.",
+      "sha256": "2f737eaa4465bae08b7ae33d236d87bf082049d96f51e2d5d77cda9456a4c526"
+    },
+    {
+      "group": "Physical car",
+      "title": "Goodwood paddock, doors open",
+      "file": "tools/rb17/out/reference-2026/physical/SI202607090401.jpg",
+      "pixels": [
+        2399,
+        1600
+      ],
+      "source": "https://totalcar.hu/galeria/2026/07/10/adrian-newey-x-red-bull-rb17-goodwood-2026/",
+      "asset": "https://totalcar.hu/media/images/SI202607090401.format-jpeg.max-2560x1600.jpg",
+      "date": "2026-07-10",
+      "role": "Elevated view of the physical nose and wheel exits. Dom Gibbons / Red Bull Content Pool via Totalcar.",
+      "sha256": "20471bff955d196dee7f49acfd456dfd423dccd2830bfbb3f6b5789ace288839"
+    },
+    {
+      "group": "Physical car",
+      "title": "Goodwood running car",
+      "file": "tools/rb17/out/reference-2026/physical/goodwood-running-frontquarter.jpg",
+      "pixels": [
+        4552,
+        2560
+      ],
+      "source": "https://www.goodwood.com/grr/event-coverage/festival-of-speed/interview-adrian-newey-reveals-all-after-his-first-drive-in-the-rb17-at-goodwood/",
+      "asset": "https://www.goodwood.com/globalassets/.road--racing/event-coverage/fos/2026/07-july/rb17-feature/rb17-interview-fos-26-1.jpg",
+      "date": "2026-07-24",
+      "role": "Daylight view of the arch shoulders and lower wing. Goodwood Road & Racing.",
+      "sha256": "806ac1af15669bc62a1dc6885b5d073cf18bd0e0ed9ea3cd8ee1ca8daa5c66d7"
+    },
+    {
+      "group": "Physical car",
+      "title": "Head-on paddock photograph",
+      "file": "tools/rb17/out/reference-2026/physical/edgcumbe-107a5999.jpg",
+      "pixels": [
+        1600,
+        1127
+      ],
+      "source": "https://robedgcumbe.com/red-bull-rb17/",
+      "asset": "https://robedgcumbe.com/wp-content/uploads/2026/09/107a5999.jpg",
+      "date": "2026-10-03",
+      "role": "Front of the static car with both doors raised. Rob Edgcumbe.",
+      "sha256": "28cdcd54b6a7dd943524a32ce8aed73a828ced0dc9852eb28b02c09e0cdb10e1"
+    },
+    {
+      "group": "Physical car",
+      "title": "High-angle shakedown photograph",
+      "file": "tools/rb17/out/reference-2026/physical/evo-shakedown-high-angle.jpg",
+      "pixels": [
+        2745,
+        1544
+      ],
+      "source": "https://www.evo.co.uk/news/206964/red-bull-rb17-hypercar-pictures",
+      "asset": "https://images.evo.co.uk/evo/2026/08%20August/Red%20Bull%20RB17%20testing%2001_csn74g.jpg",
+      "date": "2026-08-12",
+      "role": "The moving car shows the relationship between the bonnet, bays and wheels.",
+      "sha256": "90206071b733e6b0de41aa31f56158865f0708a897064abeef584bbd77eb6449"
+    },
+    {
+      "group": "Physical car",
+      "title": "Goodwood paddock three-quarter",
+      "file": "tools/rb17/out/reference-2026/physical/evo-goodwood-doors-open.jpg",
+      "pixels": [
+        2745,
+        1544
+      ],
+      "source": "https://www.evo.co.uk/news/206964/red-bull-rb17-hypercar-pictures",
+      "asset": "https://images.evo.co.uk/evo/2026/08%20August/Red%20Bull%20RB17%20Goodwood%2004_ozhk3u.jpg",
+      "date": "2026-08-12",
+      "role": "A second elevated sightline into the nose and front wheel exit.",
+      "sha256": "a8026a255076b3be7995f266d0878863af4ac32ec445963d82f1683be9b82fc5"
+    },
+    {
+      "group": "Physical car",
+      "title": "Running side profile",
+      "file": "tools/rb17/out/reference-2026/physical/jack-whyte-cd-cover.png",
+      "pixels": [
+        1024,
+        683
+      ],
+      "source": "https://www.caranddriver.com/features/a71920446/red-bull-rb17-goodwood-festival-of-speed/",
+      "asset": "https://hips.hearstapps.com/hmg-prod/images/52d304b4-f839-4310-a05a-882227782c7d.png?resize=1800:*",
+      "date": "2026-07-14; hero caption identifies 2026-07-11",
+      "role": "Secondary profile at Goodwood. Jack Whyte / Car and Driver.",
+      "sha256": "2273ec67b2a3ab382daa1e9407939805c7ef83443ff8ec64a2ead0bf289cda24"
+    },
+    {
+      "group": "Physical car",
+      "title": "Front three-quarter on the hill",
+      "file": "tools/rb17/out/reference-2026/photos/goodwood-2026-racer-cover.jpg",
+      "pixels": [
+        1100,
+        718
+      ],
+      "source": "https://racer.com/2026/07/15/red-bull-rb17-makes-public-track-debut-at-goodwood",
+      "asset": "https://cdn-cs-images.racer.com/v3/assets/blte77f57883ea46be1/blt069d256ad1ac153d/6a57d9f015befe88553a7f4e/SI202607080094.jpg?environment=live",
+      "date": "2026-07-15 article; depicts Goodwood 2026",
+      "role": "Getty Images / Red Bull Content Pool; RACER credits Getty Images/Red Bull Content Pool",
+      "sha256": "0a0fd5c423fb210d4b86d2b40269bcf0dbadbbf41fd2618766e808eab24c66ff"
+    },
+    {
+      "group": "Physical car",
+      "title": "On the Goodwood course",
+      "file": "tools/rb17/out/reference-2026/photos/goodwood-2026-simon-galloway.jpg",
+      "pixels": [
+        1024,
+        683
+      ],
+      "source": "https://racer.com/2026/07/15/red-bull-rb17-makes-public-track-debut-at-goodwood",
+      "asset": "https://cdn-cs-images.racer.com/v3/assets/blte77f57883ea46be1/blt3fa68d661b2d0fdf/6a57da79b7e707f9e30190b9/GettyImages-2285374470.jpg",
+      "date": "2026-07-15 article; depicts Goodwood 2026",
+      "role": "Simon Galloway/Getty Images; RACER caption",
+      "sha256": "2ce8fbbc22653889be3374c07ab9085004cbbfb418f0c1ef4e087017b70454f1"
+    },
+    {
+      "group": "Physical car",
+      "title": "Daylight bodywork detail",
+      "file": "tools/rb17/out/reference-2026/photos/goodwood-2026-detail.jpg",
+      "pixels": [
+        1024,
+        683
+      ],
+      "source": "https://racer.com/2026/07/15/red-bull-rb17-makes-public-track-debut-at-goodwood",
+      "asset": "https://cdn-cs-images.racer.com/v3/assets/blte77f57883ea46be1/blt06ac11893454804e/6a57dc15a40cc27c57b6094c/GettyImages-2285388752.jpg",
+      "date": "2026-07-15 article gallery; depicts Goodwood 2026",
+      "role": "Getty Images / Red Bull Content Pool (RACER page gallery); exact individual caption not exposed in text extraction",
+      "sha256": "134ed08f58c4f787c91e8d64acd35aad48190b46577b0916447bf6278c844dd4"
+    },
+    {
+      "group": "Workshop comparison",
+      "title": "Interim/alternative workshop display, low front three-quarter on plinth",
+      "file": "tools/rb17/out/reference-2026/video/tg_2026-01-02_03-50_workshop-alternative-styling-display.png",
+      "pixels": [
+        1920,
+        1080
+      ],
+      "source": "https://www.youtube.com/watch?v=T9eOMEX6ZeI&t=230s",
+      "asset": "",
+      "date": "2026-01-02",
+      "role": "Different headlight treatment. Excluded from final-design measurements.",
+      "sha256": "041f44c839b42da6a821aac0d22c7d8a629c27e785b1ee0bd3c15ba5598beba1",
+      "timecode": "00:03:50"
+    },
+    {
+      "group": "Goodwood footage",
+      "title": "Direct rear on the Goodwood hill, exiting a corner",
+      "file": "tools/rb17/out/reference-2026/video/goodwood_2026-07-31_07-04_rear-running-prototype.png",
+      "pixels": [
+        1920,
+        1080
+      ],
+      "source": "https://www.youtube.com/watch?v=PSnkrAfIptk&t=424s",
+      "asset": "",
+      "date": "2026-07-31",
+      "role": "Rear width, engine-cover/fin silhouette, rear track and underbody opening",
+      "sha256": "e2f9a405ece8e58c24efc05e78e2123ff4dd8589a6e782da17057e0e26831ac6",
+      "timecode": "00:07:04"
+    },
+    {
+      "group": "Goodwood footage",
+      "title": "Rear three-quarter pan, receding from camera",
+      "file": "tools/rb17/out/reference-2026/video/goodwood_2026-07-31_07-05_rear-three-quarter-receding-prototype.png",
+      "pixels": [
+        1920,
+        1080
+      ],
+      "source": "https://www.youtube.com/watch?v=PSnkrAfIptk&t=425s",
+      "asset": "",
+      "date": "2026-07-31",
+      "role": "Moving rear-quarter silhouette and track stance",
+      "sha256": "59a04598d5f74e897b7be760d5c8e7f588ec651ebd9d779ad24f1f18e344a20d",
+      "timecode": "00:07:05"
+    },
+    {
+      "group": "Goodwood footage",
+      "title": "Front three-quarter approach on the Goodwood hill",
+      "file": "tools/rb17/out/reference-2026/video/goodwood_2026-07-31_08-01_front-running-prototype.png",
+      "pixels": [
+        1920,
+        1080
+      ],
+      "source": "https://www.youtube.com/watch?v=PSnkrAfIptk&t=481s",
+      "asset": "",
+      "date": "2026-07-31",
+      "role": "Running stance, front track, front arch shoulders and nose clearance",
+      "sha256": "4266876033fd9e4cf0d5062a4b866981fd722975bc02600bf384a7810f269442",
+      "timecode": "00:08:01"
+    },
+    {
+      "group": "July gallery",
+      "title": "Front angled",
+      "file": "tools/rb17/out/reference-2026/photos/front-angled.jpg",
+      "pixels": [
+        3200,
+        1800
+      ],
+      "source": "https://www.autoexpress.co.uk/news/363749/new-red-bull-rb17-revealed-pictures",
+      "asset": "https://images.autoexpress.co.uk/autoexpress/2026/07/Red%20Bull%20RB17%20-%20front%20angled_r6wetb.jpg",
+      "date": "2026-07-08",
+      "role": "Additional published crop of the silver studio imagery.",
+      "sha256": "e997e916d4dc36a1b9deb5c73e7acb40d53146640141a7a737656f902fe3e980"
+    },
+    {
+      "group": "July gallery",
+      "title": "Front wing",
+      "file": "tools/rb17/out/reference-2026/photos/front-wing.jpg",
+      "pixels": [
+        3200,
+        1800
+      ],
+      "source": "https://www.autoexpress.co.uk/news/363749/new-red-bull-rb17-revealed-pictures",
+      "asset": "https://images.autoexpress.co.uk/autoexpress/2026/07/Red%20Bull%20RB17%20-%20front%20wing_a1b7nq.jpg",
+      "date": "2026-07-08",
+      "role": "Additional published crop of the silver studio imagery.",
+      "sha256": "96e1ae3174e032701a0a500d9a85a1d5db6ae057caa2489ff859d9ddd1e1aa29"
+    },
+    {
+      "group": "July gallery",
+      "title": "Headlight",
+      "file": "tools/rb17/out/reference-2026/photos/headlight.jpg",
+      "pixels": [
+        3200,
+        1800
+      ],
+      "source": "https://www.autoexpress.co.uk/news/363749/new-red-bull-rb17-revealed-pictures",
+      "asset": "https://images.autoexpress.co.uk/autoexpress/2026/07/Red%20Bull%20RB17%20-%20headlight_gpwj9g.jpg",
+      "date": "2026-07-08",
+      "role": "Additional published crop of the silver studio imagery.",
+      "sha256": "3ba5fc8940718d291547fc093f1782278405e59f9da3e7aba605c9686572bfe3"
+    },
+    {
+      "group": "July gallery",
+      "title": "Side profile",
+      "file": "tools/rb17/out/reference-2026/photos/side-profile.jpg",
+      "pixels": [
+        3200,
+        1800
+      ],
+      "source": "https://www.autoexpress.co.uk/news/363749/new-red-bull-rb17-revealed-pictures",
+      "asset": "https://images.autoexpress.co.uk/autoexpress/2026/07/Red%20Bull%20RB17%20-%20side%20profile_tzmosn.jpg",
+      "date": "2026-07-08",
+      "role": "Additional published crop of the silver studio imagery.",
+      "sha256": "57108e247cd48efc065420ead32d9381ec3269d08774ac590fab185c4bc62aa5"
+    },
+    {
+      "group": "July gallery",
+      "title": "Front end",
+      "file": "tools/rb17/out/reference-2026/photos/front-end.jpg",
+      "pixels": [
+        3200,
+        1800
+      ],
+      "source": "https://www.autoexpress.co.uk/news/363749/new-red-bull-rb17-revealed-pictures",
+      "asset": "https://images.autoexpress.co.uk/autoexpress/2026/07/Red%20Bull%20RB17%20-%20front%20end_hzmg98.jpg",
+      "date": "2026-07-08",
+      "role": "Additional published crop of the silver studio imagery.",
+      "sha256": "551028c5faf3cffba05873b04835102041c26251a74feba1abd7cf4001726327"
+    },
+    {
+      "group": "July gallery",
+      "title": "Rear overhead",
+      "file": "tools/rb17/out/reference-2026/photos/rear-overhead.jpg",
+      "pixels": [
+        3200,
+        1800
+      ],
+      "source": "https://www.autoexpress.co.uk/news/363749/new-red-bull-rb17-revealed-pictures",
+      "asset": "https://images.autoexpress.co.uk/autoexpress/2026/07/Red%20Bull%20RB17%20-%20rear%20overhead_obqszm.jpg",
+      "date": "2026-07-08",
+      "role": "Additional published crop of the silver studio imagery.",
+      "sha256": "4cef0f1b99b7073a42a46d2424ae783d32650b411d4a8f7be9c91020f3e0d9ee"
+    },
+    {
+      "group": "July gallery",
+      "title": "Overhead",
+      "file": "tools/rb17/out/reference-2026/photos/overhead.jpg",
+      "pixels": [
+        3200,
+        1800
+      ],
+      "source": "https://www.autoexpress.co.uk/news/363749/new-red-bull-rb17-revealed-pictures",
+      "asset": "https://images.autoexpress.co.uk/autoexpress/2026/07/Red%20Bull%20RB17%20-%20overhead_cic4sb.jpg",
+      "date": "2026-07-08",
+      "role": "Additional published crop of the silver studio imagery.",
+      "sha256": "723396589722890eaf79e55781a4eeb7997c68d0ccc174e83a3be8fd2a645690"
+    },
+    {
+      "group": "July gallery",
+      "title": "Front",
+      "file": "tools/rb17/out/reference-2026/photos/front.jpg",
+      "pixels": [
+        3200,
+        1800
+      ],
+      "source": "https://www.autoexpress.co.uk/news/363749/new-red-bull-rb17-revealed-pictures",
+      "asset": "https://images.autoexpress.co.uk/autoexpress/2026/07/Red%20Bull%20RB17%20-%20front_niqwgl.jpg",
+      "date": "2026-07-08",
+      "role": "Additional published crop of the silver studio imagery.",
+      "sha256": "f10de98cd3dcb439235d43a5eaf037f01e65285645eb421b6d949e009bc31e5f"
+    },
+    {
+      "group": "July gallery",
+      "title": "Suspension linkages",
+      "file": "tools/rb17/out/reference-2026/photos/suspension-linkages.jpg",
+      "pixels": [
+        3200,
+        1800
+      ],
+      "source": "https://www.autoexpress.co.uk/news/363749/new-red-bull-rb17-revealed-pictures",
+      "asset": "https://images.autoexpress.co.uk/autoexpress/2026/07/Red%20Bull%20RB17%20-%20suspension%20linkages_lsadgc.jpg",
+      "date": "2026-07-08",
+      "role": "Additional published crop of the silver studio imagery.",
+      "sha256": "11a919b87d9644f2bc6d6ab4956ca1fe99147ce2b2f2ab88338d53cc20d94316"
+    },
+    {
+      "group": "July gallery",
+      "title": "Vents",
+      "file": "tools/rb17/out/reference-2026/photos/vents.jpg",
+      "pixels": [
+        3200,
+        1800
+      ],
+      "source": "https://www.autoexpress.co.uk/news/363749/new-red-bull-rb17-revealed-pictures",
+      "asset": "https://images.autoexpress.co.uk/autoexpress/2026/07/Red%20Bull%20RB17%20-%20vents_wktq9y.jpg",
+      "date": "2026-07-08",
+      "role": "Additional published crop of the silver studio imagery.",
+      "sha256": "278227213f5ce354306aaa8235395d0c0996690cc4355a26cf3e7566dee0ddb1"
+    }
+  ]
+}

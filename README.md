@@ -20,7 +20,7 @@ python3 -m http.server 8642 --bind 127.0.0.1   # then open http://localhost:8642
 
 ## Cars
 
-The cars are imported models in `src/world/cars/`, listed in `src/world/carassets.js`, plus the original Alpenglow Prototype, built in code (`buildStandInCar()` in `src/world/carslot.js`, whose header documents the car format: zones, rigged parts, anchors). `node tools/build.mjs --carassets <file>` builds with a different `world/carassets.js`.
+The car catalogue includes two imported Ferraris, the original Alpenglow Prototype and the native Red Bull RB17. `src/world/carassets.js` registers the cars. `buildStandInCar()` in `src/world/carslot.js` builds the prototype and the header documents the car format. `node tools/build.mjs --carassets <file>` builds with an alternative catalogue.
 
 Each model is modified for Alpenglow (rigging, procedural materials, other makers' marks removed):
 
@@ -30,6 +30,8 @@ Each model is modified for Alpenglow (rigging, procedural materials, other maker
 - **F1 Helmet Austrian GP 2018** by VTX (Sketchfab [@VTX_car](https://sketchfab.com/VTX_car)), [CC BY-NC-SA 4.0](https://creativecommons.org/licenses/by-nc-sa/4.0/): [model](https://sketchfab.com/3d-models/f1-helmet-austrian-gp-2018-4c655f55a60a4600a21a90f47edae638). Imported via `tools/import_helmet.py` into `src/world/people/helmetdata.js` with exact authored topology preserved, floating brow strip and sponsor overlays removed, and parts mapped to Alpenglow zones.
 
 The game's Settings › Credits page lists them too.
+
+The game generates the **Red Bull RB17** in JavaScript from the silver final-design studio references. The section handoff records the measurements and photographic review for checkpoint `85484da70a`. [RB17 handoff](src/world/cars/rb17/HANDOFF.md) · [Native generator](src/world/cars/rb17.js)
 
 ### Importing a car
 
@@ -45,7 +47,6 @@ python tools/import_car.py <car.fbx> <textures dir> <existing car .js> <out .js>
 - `--livery` is the livery mask: an RGBA image, one channel per livery colour, laid out on the FBX's own paint texture coordinates. Without it the paint is plain.
 - `--preview` renders a sheet of views without the game; `--open 1` draws it with the door open.
 
-`assets/rb17/` is the RB17 study (Python and Blender), which will supply that model. Its own `README.md` covers the build.
 
 ## Starts
 

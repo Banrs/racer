@@ -66,7 +66,7 @@ function push(name, kind, mesh, place = null) {
 }
 
 const known = new Set((opt.sections ?? SECTIONS));
-let wheels = null;
+let wheels = null, rearWingRig;
 for (const name of SECTIONS) {
   if (!known.has(name)) continue;
   let car;
@@ -75,6 +75,7 @@ for (const name of SECTIONS) {
   if (name === 'forebody' && car.lampCovers) push('lamp_covers', 'optics', car.lampCovers);
   if (name === 'greenhouse' && car.glazing) push('canopy_glazing', 'glazing', car.glazing);
   if (name === 'wheels') wheels = car;
+  if (name === 'rear') rearWingRig = car.articulations.filter(a => a.channel === 'rearWing' || a.channel === 'airBrake');
 }
 if (wheels) {
   const place = (side, halfTrack, h, s) => ({ turn: side < 0, offset: [side * halfTrack, h, s] });
@@ -85,7 +86,7 @@ if (wheels) {
 }
 
 writeFileSync(join(opt.out, 'mesh.bin'), Buffer.concat(chunks));
-writeFileSync(join(opt.out, 'mesh.json'), JSON.stringify({ frame: 'car [s, w, h]', wheelbase: PKG.wheelbase, objects }, null, 1));
+writeFileSync(join(opt.out, 'mesh.json'), JSON.stringify({ frame: 'car [s, w, h]', wheelbase: PKG.wheelbase, rearWingRig, objects }, null, 1));
 const total = objects.reduce((sum, o) => sum + o.triangles, 0);
 console.log(`${objects.length} objects, ${total.toLocaleString('en')} triangles -> ${opt.out}`);
 for (const o of objects) console.log(`  ${o.name.padEnd(11)} ${String(o.triangles).padStart(7)} tris  ${String(o.vertices).padStart(7)} verts`);

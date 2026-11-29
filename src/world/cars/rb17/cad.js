@@ -394,10 +394,16 @@ function analyticSurface(fn, du = 1e-4, dv = 1e-4) {
       const sv = [(pv1[0] - pv0[0]) / (2 * dv), (pv1[1] - pv0[1]) / (2 * dv), (pv1[2] - pv0[2]) / (2 * dv)];
       let cr = vCross(su, sv);
       if (vLen(cr) < 1e-10) {
-        // Fallback near degenerate pole: shift slightly inward
-        const p2 = fn(u + du * 2, v + dv * 2);
-        const su2 = vSub(p2, fn(u, v + dv * 2)), sv2 = vSub(p2, fn(u + du * 2, v));
-        cr = vCross(su2, sv2);
+        // At a collapsed end (e.g. a pointed lens) one partial vanishes.
+        // Use the limiting tangent plane from an adjacent non-collapsed cell.
+        let area = vLen(cr);
+        for (const i of [-1, 1]) for (const j of [-1, 1]) {
+          const a = u + i * du, b = v + j * dv;
+          const next = vCross(vSub(fn(a + du, b), fn(a - du, b)),
+            vSub(fn(a, b + dv), fn(a, b - dv)));
+          const size = vLen(next) / (4 * du * dv);
+          if (size > area) { cr = next; area = size; }
+        }
       }
       return { p, su, sv, n: vNorm(cr) };
     },
@@ -564,8 +570,8 @@ class CarMesh {
 
   // Drops zero-area triangles (a trimmed patch can leave slivers where two cut points coincide) and winds every
   // triangle to agree with its vertex normals.
-  tidy() {
-    const p = this.p, n = this.n, ix = this.i, kept = [];
+  tidy(p = this.p, n = this.n) {
+    const ix = this.i, kept = [];
     for (let t = 0; t < ix.length; t += 3) {
       const a = ix[t] * 3, b = ix[t + 1] * 3, c = ix[t + 2] * 3;
       const ux = p[b] - p[a], uy = p[b + 1] - p[a + 1], uz = p[b + 2] - p[a + 2];
@@ -579,10 +585,12 @@ class CarMesh {
   }
 
   build() {
-    this.tidy();
+    // Rounding a narrow trimmed triangle onto the GPU grid can change its winding or collapse its area.
+    const positions = new Float32Array(this.p), normals = new Float32Array(this.n);
+    this.tidy(positions, normals);
     const out = {
-      positions: new Float32Array(this.p),
-      normals: new Float32Array(this.n),
+      positions,
+      normals,
       zones: new Uint8Array(this.zone),
       ao: new Float32Array(this.ao),
       indices: new Uint32Array(this.i),

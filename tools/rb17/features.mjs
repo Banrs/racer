@@ -17,6 +17,7 @@ let text = readFileSync(join(dir, 'forebody.js'), 'utf8');
 text = text.replace(/^export \{[^}]*\};\s*$/m, '');
 // Appended to the module, so it sees the private construction names without the shipped file carrying QA code.
 text += `
+import { CarMesh as FeatureMesh } from './cad.js';
 function __features() {
   const out = {};
   const on = (pts) => pts.map(([s, w]) => [s, w, deckUpper(s, w)]);
@@ -27,7 +28,9 @@ function __features() {
   if (has(() => _lamp.poly)) out.lamp = on(closed(_lamp.poly));
   if (has(() => LAMP_BLOCKS)) {
     LAMP_BLOCKS.forEach((b, i) => {
-      out['block' + i] = [[-1, -1], [1, -1], [1, 1], [-1, 1], [-1, -1]].map(([a, c]) => vAdd(b.c, vAdd(vAdd(vScale(b.T, a * b.hl), vScale(b.B, c * b.hw)), vScale(b.n, TUB_DEPTH - 0.003))));
+      const centre = vAdd(b.c, vScale(b.n, b.H + 0.0008));
+      out['block' + i] = [[-1, -1], [1, -1], [1, 1], [-1, 1], [-1, -1]].map(([a, c]) =>
+        vAdd(centre, vAdd(vScale(b.T, a * 0.0067), vScale(b.B, c * 0.0075))));
     });
   } else if (has(() => LAMP_CELLS)) {
     LAMP_CELLS.forEach((c, i) => {
@@ -49,16 +52,21 @@ function __features() {
   out.centre = centre;
   for (let i = 0; i <= 120; i++) { const s = lerp(-1.902, FOREBODY_AFT_S, i / 120), e = greenhouseEdge(s); cowl.push([s, e.w, e.h]); }
   out.cowl = cowl;
-  const arch = [], tyre = [], rim = [];
+  const tyre = [], rim = [];
   const wOut = PKG.halfTrackF + PKG.tyreF.sectionHalfW;
-  for (let i = 0; i <= 64; i++) { const a = Math.PI * i / 64; arch.push([PKG.archF.s + PKG.archF.r * Math.cos(a), wOut + 0.004, PKG.archF.h + PKG.archF.r * Math.sin(a)]); }
+  const angle = p => Math.atan2(p[2] - PKG.archF.h, p[0] - PKG.archF.s);
+  const arch = addSkirt(new FeatureMesh()).flatMap(loop => loop.pts.map(({u, v}) => _skirt.frame(u, v).p))
+    .filter(p => {
+      const a = angle(p), q = frontArchPoint(a);
+      return a >= -4 * Math.PI / 180 && Math.hypot(p[0] - q[0], p[2] - q[1]) < .001;
+    }).sort((a, b) => angle(a) - angle(b));
   for (let i = 0; i <= 96; i++) {
     const a = TAU * i / 96, c = Math.cos(a), sn = Math.sin(a);
     tyre.push([PKG.sFront + PKG.tyreF.radius * c, wOut - 0.045, PKG.tyreF.radius + PKG.tyreF.radius * sn]);
     rim.push([PKG.sFront + PKG.tyreF.rimFlangeR * c, wOut - 0.012, PKG.tyreF.radius + PKG.tyreF.rimFlangeR * sn]);
   }
   out.arch = arch; out.tyre = tyre; out.rim = rim;
-  if (has(() => _louvres)) _louvres.forEach((L, i) => { out['louvre' + i] = on([L.a, L.b]); });
+  if (has(() => _louvres)) _louvres.forEach((L, i) => { out['louvre' + i] = on(L.centre); });
   // Sections of the deck across the car, for reading the surface against the photographs' highlights and horizons.
   for (const s of [-2.4, -2.2, -2.0, -1.8, -1.6, -1.4, -1.2, -1.0]) {
     const row = [];

@@ -21,12 +21,11 @@ function addBox(mesh, s0, s1, w0, w1, h0, h1, zone, ao = 0.7, part = 0) {
   face([[s0, w0, h0], [s0, w0, h1], [s0, w1, h1], [s0, w1, h0]], [-1, 0, 0]);
 }
 
-// Structural carbon monocoque core (nose box, cockpit floor tub, side sills, firewall, rear engine/gearbox spine)
-// Ensures looking into the suspension bays or cockpit never reveals hollow voids.
+// Structural nose box, cockpit floor, sills, firewall and rear drivetrain housing.
 function addMonocoqueAndTub(mesh) {
-  // 1. Nose crash box & central chassis core inside front/rear suspension bays (s = -2.02 to +2.30)
-  const coreSurf = analyticSurface((u, v) => {
-    const s = lerp(-2.02, 2.28, u);
+  // 1. Nose crash box, chassis core and the gearbox tail ahead of the tow fixture.
+  const gearboxShoulder = PKG.sRear + .085, gearboxTip = PKG.sRear + .365;
+  const coreSurf = analyticSurface((s, v) => {
     // Half-width of structural carbon tub: narrow nose box, wider cockpit tub, slim V10/gearbox spine
     let wMax;
     if (s < -1.10) wMax = lerp(0.15, 0.34, sstep5(-2.02, -1.10, s));
@@ -34,7 +33,14 @@ function addMonocoqueAndTub(mesh) {
     else if (s < 1.05) wMax = lerp(0.42, 0.20, sstep5(0.25, 1.05, s));
     else wMax = lerp(0.20, 0.14, sstep5(1.05, 2.28, s));
 
-    const hBot = s < -1.45 ? lerp(0.22, 0.14, sstep5(-2.02, -1.45, s)) : (s > 1.35 ? lerp(0.14, 0.26, sstep5(1.35, 2.28, s)) : 0.14);
+    // The gearbox closes around the drivetrain forward of the open space in
+    // 007 and 009. Its underside clears the rising tunnel roof.
+    const tail = clamp((s - gearboxShoulder) / (gearboxTip - gearboxShoulder), 0, 1);
+    const radius = Math.sqrt(Math.max(0, 1 - tail * tail));
+    const neck = sstep5(0, 1, tail);
+    wMax = lerp(wMax, .060, neck) * radius;
+    const hBot = (s < -1.45 ? lerp(0.22, 0.14, sstep5(-2.02, -1.45, s)) : lerp(.14, .26, sstep5(1.35, 2.28, s)))
+      + .055 * neck;
     const hTop = s < -1.10 ? lerp(0.46, 0.56, sstep5(-2.02, -1.10, s))
       : (s < 0.25 ? 0.52 : lerp(0.56, 0.48, sstep5(0.25, 2.28, s)));
 
@@ -43,12 +49,31 @@ function addMonocoqueAndTub(mesh) {
     const c = Math.cos(ang), sn = Math.sin(ang);
     const exp = 0.62;
     const w = wMax * Math.pow(Math.max(0, c), exp);
-    const h = 0.5 * (hBot + hTop) + 0.5 * (hTop - hBot) * Math.sign(sn) * Math.pow(Math.abs(sn), exp);
+    const centreH = lerp(.5 * (hBot + hTop), .386, neck);
+    const h = centreH + .5 * (hTop - hBot) * radius * Math.sign(sn) * Math.pow(Math.abs(sn), exp);
     return [s, w, h];
   });
   // Emit only outside cockpit cabin (fore nose box & aft engine/gearbox casing) so cockpit interior stays open
-  emitSurface(mesh, coreSurf, linspace(0, 0.21, 18), linspace(0, 1, 16), { zone: ZONE.CARBON, ao: 0.40, mirror: true });
-  emitSurface(mesh, coreSurf, linspace(0.54, 1.0, 24), linspace(0, 1, 16), { zone: ZONE.CARBON, ao: 0.38, mirror: true });
+  const section = linspace(0, 1, 16);
+  const nose = linspace(-2.02, -1.117, 18);
+  const gearbox = [...linspace(.302, gearboxShoulder, 28).slice(0, -1),
+    ...linspace(0, Math.PI / 2, 21).map(t => lerp(gearboxShoulder, gearboxTip, Math.sin(t)))];
+  for (const [stations, ao] of [[nose, .40], [gearbox, .38]]) {
+    emitSurface(mesh, coreSurf, stations, section, { zone: ZONE.CARBON, ao });
+    const faces = [[stations[0], -1]];
+    if (stations === nose) faces.push([stations.at(-1), 1]);
+    for (const [s, sign] of faces) {
+      const start = mesh.vertexCount, first = mesh.i.length, n = [sign, 0, 0];
+      const rim = section.map(v => coreSurf.frame(s, v).p);
+      const center = mesh.v(vLerp(rim[0], rim.at(-1), .5), n, ZONE.CARBON, ao);
+      const ring = rim.map(p => mesh.v(p, n, ZONE.CARBON, ao));
+      for (let i = 1; i < ring.length; i++) {
+        if (sign > 0) mesh.tri(center, ring[i - 1], ring[i]);
+        else mesh.tri(center, ring[i], ring[i - 1]);
+      }
+      mesh.mirrorRange(start, first);
+    }
+  }
 
   // 2. Stepped lower cockpit inner tub (floor + inner sills + curved bulkhead)
   const floorSurf = analyticSurface((u, v) => {

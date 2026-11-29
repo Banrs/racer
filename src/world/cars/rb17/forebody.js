@@ -696,6 +696,30 @@ function addHeadlamps(mesh) {
   }
 }
 
+// ---- Nose panel's shut-line (photos 001, 002, 005) --------------------------------------------------
+// The centre panel of the nose is outlined by a shut-line: across the nose 190 mm behind its tip, round a corner
+// and aft beside each bay (measured in three photographs, FIT.shutLine). It is drawn as a dark hairline lying
+// half a millimetre proud of the skin; the skin itself is not cut.
+function addShutLines(mesh) {
+  const pts = pairs(FIT.shutLine);
+  const arc = [0];
+  for (let i = 1; i < pts.length; i++) arc.push(arc[i - 1] + Math.hypot(pts[i][0] - pts[i - 1][0], pts[i][1] - pts[i - 1][1]));
+  const L = arc[arc.length - 1];
+  const lineS = pchipPts(arc.map((a, i) => [a, pts[i][0]])), lineW = pchipPts(arc.map((a, i) => [a, pts[i][1]]));
+  const HALF = 0.0012, LIFT = 0.0005;
+  emitFacing(mesh, (u, q) => {
+    const a = clamp(u, 0, 1) * L, e = 0.003;
+    const a0 = Math.max(0, a - e), a1 = Math.min(L, a + e);
+    let tx = lineS.eval(a1) - lineS.eval(a0), ty = lineW.eval(a1) - lineW.eval(a0);
+    const tl = Math.hypot(tx, ty) || 1;
+    // the line thins out toward its aft end
+    const half = HALF * (1 - 0.85 * sstep(0.94, 1.0, u)) * clamp(q, -1, 1);
+    const s = lineS.eval(a) - ty / tl * half, w = Math.max(0, lineW.eval(a) + tx / tl * half);
+    const fr = deckFrame(s, w);
+    return vAdd(fr.p, vScale(fr.n, LIFT));
+  }, linspace(0, 1, 180), [-1, 0, 1], () => [0, 0, 1], { zone: ZONE.TRIM, ao: 0.22, mirror: true });
+}
+
 // ---- Section 4: Flared Central Carbon Nose Keel (001, 002) -----------------------------------------
 function addNoseKeel(mesh) {
   // u in [0, 1]: height bottom to top (+h), v in [0, 1]: chord LE to TE (+s)
@@ -1056,6 +1080,7 @@ function addForebody(mesh) {
   addDeck(mesh);
   addSkirt(mesh);
   addHeadlamps(mesh);
+  addShutLines(mesh);
   addNoseKeel(mesh);
   addFrontWing(mesh);
   addStructureAndLiners(mesh);

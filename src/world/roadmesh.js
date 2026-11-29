@@ -9,7 +9,7 @@ import { MAT } from '../render/textures.js';
 import { RUT_MAX } from '../render/tracks.js';
 import { SURF, KERB_W, GRAVEL_INSET, GRAVEL_OUTSET, SHELF, kerbProfile } from './track.js';
 import { aabbInFrustum, clamp, boxSmooth } from '../core/math.js';
-import { START_GRID_SIZE, startGridSlot } from '../sim/race.js';
+import { START_GRID_SIZE, LEMANS, startGridSlot } from '../sim/race.js';
 
 const KIND = { TRACK: 0, VERGE: 1, KERB: 2, SURVEY: 3, SURVEY_KERB: 4 };
 const OUTER = 3.0;       // shelf behind the barrier line covered by this mesh (m)
@@ -226,7 +226,7 @@ ${WGSL_COMMON}
 ${WGSL_GBUFFER}
 ${WGSL_FRAME_BINDINGS}
 ${WGSL_LAYERS}
-struct RoadU { length: f32, poleBar: f32, slotGap: f32, poleLat: f32, gridStart: f32 }
+struct RoadU { length: f32, poleBar: f32, slotGap: f32, poleLat: f32, gridStart: f32, lemans: f32, lemansPole: f32, pad0: f32 }
 ${mapped ? '@group(1) @binding(3) var runoffMap: texture_2d<f32>;' : ''}
 @group(1) @binding(0) var<uniform> ru: RoadU;
 @group(1) @binding(1) var trackData: texture_2d<f32>;
@@ -380,27 +380,63 @@ fn rutH(t: vec4f) -> f32 {
     if (ru.gridStart == 0.0) {
       paint = max(paint, cov(sRel, 0.35, 1.55, wS) * step(e, -0.34) * step(0.5, abs(chk - 1.0)) * sat(1.3 - max(wS, wD) * 3.0));
     }
-    // Staggered 1x1 grid: a front bar, two rearward brackets and a right sighting line.
+    // Staggered 1x1 grid OR classic Le Mans echelon bay lines & driver start circles.
     var sighting = 0.0;
-    for (var col = 0; col < 2; col++) {
-      let gd = d - select(-ru.poleLat, ru.poleLat, col == 0);
-      let first = ru.poleBar - f32(col) * ru.slotGap;
-      let row = round((first - sRel) / (2.0 * ru.slotGap));
-      if (row >= 0.0 && row < ${(START_GRID_SIZE.slots / 2).toFixed(1)}) {
-        let x = sRel - first + row * (2.0 * ru.slotGap);
-        let width = ${(START_GRID_SIZE.width / 2).toFixed(2)};
-        let halfStroke = ${(START_GRID_SIZE.stroke / 2).toFixed(2)};
-        let bar = cov(x, -halfStroke, halfStroke, wS) * cov(gd, -width, width, wD);
-        let stub = cov(x, -${START_GRID_SIZE.bracket}, halfStroke, wS) * cov(abs(gd), width - 2.0 * halfStroke, width, wD);
-        paint = max(paint, max(bar, stub));
-        sighting = max(sighting, cov(x, 0.0, 2.0, wS) * cov(gd, -width, -width + 0.10, wD));
-        // Rubber from the driven wheels, behind the bar and on the way out of the box.
-        let who = hash21(vec2f(row * 3.0 + f32(col), 7.0));
-        let wob = (nz2(vec2f(s / 14.0, who), vec2f(dux.x / 14.0, 0.0), vec2f(duy.x / 14.0, 0.0)).r - 0.5) * 0.22 * smoothstep(-2.5, 3.0, x);
-        let tr = cov(abs(gd + wob) - 0.82, -0.17, 0.17, wD);
-        let fadeL = smoothstep(-3.3, -2.7, x) * (1.0 - smoothstep(-0.5, 5.8, x)) * (0.35 + 0.65 * who);
-        let lm = tr * fadeL * (0.55 + 0.6 * fine.a);
-        alb = mix(alb, vec3f(0.024), sat(lm) * 0.7); rough = mix(rough, 0.46, sat(lm) * 0.6);
+    if (ru.lemans > 0.5) {
+      let gap = ${LEMANS.gap.toFixed(2)};
+      let ang = ${LEMANS.angle.toFixed(4)};
+      let sn = sin(ang); let cs = cos(ang);
+      // Driver start circles along the far (left) edge of the straight
+      let dMark = t0.x + t0.w - ${LEMANS.mark.toFixed(2)};
+      let s0 = ru.lemansPole - 1.3 * sn;
+      let kMark = round((s0 - sRel) / gap);
+      if (kMark >= 0.0 && kMark < ${START_GRID_SIZE.slots.toFixed(1)}) {
+        let ds = sRel - (s0 - kMark * gap);
+        let dd = d - dMark;
+        let r = length(vec2f(ds, dd));
+        let wR = max(wS, wD);
+        // Crisp painted white ring (radius 0.56 m, 9 cm stroke) + small centre spot
+        paint = max(paint, cov(r, 0.48, 0.57, wR));
+        paint = max(paint, cov(r, -0.01, 0.08, wR) * 0.75);
+      }
+      // Diagonal echelon bay dividers along the pit-wall (right) side
+      let edgeR = -(t0.x - t0.w);
+      let dRight = d - edgeR;
+      if (dRight > -1.2 && dRight < 5.6) {
+        // Transform into angled bay coordinates: u along bay normal, v along bay length (nose toward road)
+        let sBay = sRel - (ru.lemansPole + 0.5 * gap);
+        let uLine = sBay * cs + dRight * sn;
+        let kBay = round(-uLine / (gap * cs));
+        if (kBay >= 0.0 && kBay <= ${START_GRID_SIZE.slots.toFixed(1)}) {
+          let distL = uLine + kBay * gap * cs;
+          let vLen = dRight / max(cs, 0.1);
+          paint = max(paint, cov(distL, -0.06, 0.06, max(wS, wD)) * cov(vLen, 0.3, 5.4, max(wS, wD)));
+        }
+        // Dashed nose alignment guide line parallel to the pit wall
+        let bayRange = step(-0.5, (ru.lemansPole + 2.0 - sRel)) * step(sRel, ru.lemansPole + 2.0) * step(ru.lemansPole - ${START_GRID_SIZE.slots.toFixed(1)} * gap - 2.0, sRel);
+        paint = max(paint, cov(dRight, 4.95, 5.09, wD) * bayRange * 0.85);
+      }
+    } else {
+      for (var col = 0; col < 2; col++) {
+        let gd = d - select(-ru.poleLat, ru.poleLat, col == 0);
+        let first = ru.poleBar - f32(col) * ru.slotGap;
+        let row = round((first - sRel) / (2.0 * ru.slotGap));
+        if (row >= 0.0 && row < ${(START_GRID_SIZE.slots / 2).toFixed(1)}) {
+          let x = sRel - first + row * (2.0 * ru.slotGap);
+          let width = ${(START_GRID_SIZE.width / 2).toFixed(2)};
+          let halfStroke = ${(START_GRID_SIZE.stroke / 2).toFixed(2)};
+          let bar = cov(x, -halfStroke, halfStroke, wS) * cov(gd, -width, width, wD);
+          let stub = cov(x, -${START_GRID_SIZE.bracket}, halfStroke, wS) * cov(abs(gd), width - 2.0 * halfStroke, width, wD);
+          paint = max(paint, max(bar, stub));
+          sighting = max(sighting, cov(x, 0.0, 2.0, wS) * cov(gd, -width, -width + 0.10, wD));
+          // Rubber from the driven wheels, behind the bar and on the way out of the box.
+          let who = hash21(vec2f(row * 3.0 + f32(col), 7.0));
+          let wob = (nz2(vec2f(s / 14.0, who), vec2f(dux.x / 14.0, 0.0), vec2f(duy.x / 14.0, 0.0)).r - 0.5) * 0.22 * smoothstep(-2.5, 3.0, x);
+          let tr = cov(abs(gd + wob) - 0.82, -0.17, 0.17, wD);
+          let fadeL = smoothstep(-3.3, -2.7, x) * (1.0 - smoothstep(-0.5, 5.8, x)) * (0.35 + 0.65 * who);
+          let lm = tr * fadeL * (0.55 + 0.6 * fine.a);
+          alb = mix(alb, vec3f(0.024), sat(lm) * 0.7); rough = mix(rough, 0.46, sat(lm) * 0.6);
+        }
       }
     }
     let wear = smoothstep(0.5, 0.9, L.h * (0.55 + 0.9 * fine.g)) * 0.55 + rub * 0.25;
@@ -577,8 +613,9 @@ class Road {
     const grid = track.def.startGrid;
     const pole = startGridSlot(track, 0), second = startGridSlot(track, 1);
     this.ubo = uniformBuffer('road', 32);
-    d.queue.writeBuffer(this.ubo, 0, new Float32Array([track.length,
-      pole.bar, pole.bar - second.bar, pole.d, grid?.start ?? 0]));
+    this._uboData = new Float32Array([track.length, pole.bar, pole.bar - second.bar, pole.d, grid?.start ?? 0, 0, pole.bar - 3, 0]);
+    this._lemans = false;
+    d.queue.writeBuffer(this.ubo, 0, this._uboData);
     const mb = buildMeshes(track);
     this._chunks(mb.parts);
     this.drawList = [];
@@ -610,6 +647,14 @@ class Road {
       primitive: { topology: 'triangle-list', cullMode: 'back', frontFace: 'ccw' },
       depthStencil: DEPTH_MAIN,
     });
+  }
+
+  setLeMans(on) {
+    const v = !!on;
+    if (this._lemans === v || !this.ubo) return;
+    this._lemans = v;
+    this._uboData[5] = v ? 1 : 0;
+    gpu.device.queue.writeBuffer(this.ubo, 0, this._uboData);
   }
 
   // Refresh the data texture (e.g. once the racing line is known).

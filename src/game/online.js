@@ -70,7 +70,7 @@ function createOnline(hooks) {
           if (!racing) show();
         },
         race: (config) => { race(config).catch((e) => say('The race could not start: ' + e.message)); },
-        go: () => ui.message('All drivers ready', 'info', 3),
+        go: () => { ui.message('All drivers ready', 'info', 3); hooks.onGo?.(); },
         handover: (to) => { if (to === 'host') ui.message(hooks.game().race.player?.finished ? 'The car cools down' : 'The car is in the server’s hands', 'info', 3); },
         end: () => { racing = false; if (ui.screen !== 'results') online.backToLobby(); },
         error: (text) => {
@@ -86,10 +86,10 @@ function createOnline(hooks) {
     },
 
     leave() {
-      if (!net) return;
       const n = net;
       net = null; lobby = null; racing = false; status = '';
-      n.close();
+      if (n) n.close();
+      show();
     },
 
     // after the results (or when the server ends the race): the lobby again, still connected

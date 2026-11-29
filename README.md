@@ -26,6 +26,8 @@ Each model is modified for Alpenglow (rigging, procedural materials, other maker
 
 - **2026 Ferrari SF-26** by Dave Love (Sketchfab [@Tyler_Dave](https://sketchfab.com/Tyler_Dave)), [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/): [model](https://sketchfab.com/3d-models/2026-ferrari-sf-26-e5ca6cecdc42449283f4bed27360f2a7). Simplified geometry.
 - **499P** by [MattDoesBlender](https://sketchfab.com/MattDoesBlender), [CC BY-SA 4.0](https://creativecommons.org/licenses/by-sa/4.0/): [model](https://sketchfab.com/3d-models/499p-e0fc76e9baa444768f0b2bd10ca30baf). Full detail, with the cockpit and a left door that opens. Its livery is not made yet: the paint is one plain colour. The modified model in `src/world/cars/ferrari_499p.js` is shared under the same licence.
+- **Racing drivers** (`src/world/people/driverbody.js`) built via `tools/import_driver.mjs` from [MakeHuman](https://github.com/makehumancommunity/makehuman) base mesh, default rig, weights and male athletic morph targets (MakeHuman Team, [CC0 1.0](https://creativecommons.org/publicdomain/zero/1.0/)), dressed in an FIA 8856-2018 racing suit, gloves, boots and balaclava with per-driver stature and build variation (`src/world/people/profiles.js`).
+- **F1 Helmet Austrian GP 2018** by VTX (Sketchfab [@VTX_car](https://sketchfab.com/VTX_car)), [CC BY-NC-SA 4.0](https://creativecommons.org/licenses/by-nc-sa/4.0/): [model](https://sketchfab.com/3d-models/f1-helmet-austrian-gp-2018-4c655f55a60a4600a21a90f47edae638). Imported via `tools/import_helmet.py` into `src/world/people/helmetdata.js` with exact authored topology preserved, floating brow strip and sponsor overlays removed, and parts mapped to Alpenglow zones.
 
 The game's Settings › Credits page lists them too.
 
@@ -47,7 +49,7 @@ python tools/import_car.py <car.fbx> <textures dir> <existing car .js> <out .js>
 
 ## Starts
 
-The Start setting offers a standing start, a rolling start and a formation lap for both classes. The race also has a Le Mans start for LMH fields (`start: 'lemans'`: cars in echelon by the pit wall, each held until its driver's timetable runs out, the 499P's door opening and shutting on it). It is not in the menu yet, because the drivers are not drawn.
+The Start setting offers a standing start, a rolling start, a formation lap, and a Le Mans start for LMH fields (`start: 'lemans'`: cars in echelon by the pit wall, 20 animated drivers sprinting across the track, climbing into their cockpits as the 499P doors swing open and shut, and pulling away).
 
 ## Multiplayer
 

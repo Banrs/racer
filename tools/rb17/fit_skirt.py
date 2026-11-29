@@ -54,9 +54,9 @@ def fit_net(grid, n_t, n_p, lam_t, lam_p, weight_t):
 def main():
     cli = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     cli.add_argument("--lam", type=float, default=0.08)
-    cli.add_argument("--brow", type=float, default=2.0)
-    cli.add_argument("--corner", type=float, default=1.0)
-    cli.add_argument("--flank", type=float, default=8.0)
+    cli.add_argument("--brow", type=float, default=3.0)
+    cli.add_argument("--corner", type=float, default=1.5)
+    cli.add_argument("--flank", type=float, default=7.0)
     cli.add_argument("--no-write", action="store_true")
     args = cli.parse_args()
     old = np.load(OUT / "fore_fit.npz")

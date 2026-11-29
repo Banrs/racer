@@ -24,7 +24,7 @@ class RacingLine {
       const front = (p.springF / 2 + p.arbF) * p.trackF ** 2;
       const rear = (p.springR / 2 + p.arbR) * p.trackR ** 2;
       this.frontRollShare = front / (front + rear);
-      this.f1SpeedRange = p.limiterRpm / RAD_TO_RPM * p.wheelRadius / p.ratios.at(-1);
+      this.f1SpeedRange = p.limiterRpm / RAD_TO_RPM * p.wheelRadiusR / p.ratios.at(-1);
     }
     const L = this.length = track.length;
     const M = this.m = Math.max(64, Math.round(L / 64) * 64);
@@ -222,7 +222,8 @@ class RacingLine {
         const df = 0.5 * AIR_DENSITY * v * v * aeroClA(p, trim, v);
         const rearStatic = (normal - df) * (1 - p.frontWeight) + df * (1 - p.aero.balance);
         const ratio = p.ratios[gearForSpeed(p, v) - 1];
-        const effectiveMass = m + (4 * p.wheelInertia + p.engineInertia * ratio * ratio) / p.wheelRadius ** 2;
+        const wheelInertiaAtRear = 2 * p.wheelInertia * (1 + (p.wheelRadiusR / p.wheelRadius) ** 2);
+        const effectiveMass = m + (wheelInertiaAtRear + p.engineInertia * ratio * ratio) / p.wheelRadiusR ** 2;
         let push = force;
         for (let it = 0; it < 3; it++) {
           const rear = Math.min(normal, rearStatic + Math.max(0, push) * p.cgHeight / p.wheelbase);
@@ -273,14 +274,14 @@ class RacingLine {
     const p = this.p, total = normalAccel * p.mass;
     const frontStatic = Math.min(total, G * p.mass) * p.frontWeight + Math.max(0, total - G * p.mass) * p.aero.balance;
     const pressure = brakePressureAt(p, speed) * brakePedalDemand(saturate(pedal));
-    const ratio = p.ratios[gearForSpeed(p, speed) - 1], rpm = speed * ratio / p.wheelRadius * RAD_TO_RPM;
+    const ratio = p.ratios[gearForSpeed(p, speed) - 1], rpm = speed * ratio / p.wheelRadiusR * RAD_TO_RPM;
     const engineBrake = rpm >= p.clutchLockRpm ? (p.engineBrake[0] + p.engineBrake[1] * rpm) * ratio * p.efficiency : 0;
     const frontLimit = pressure * 2 * p.brakeTorqueF / p.wheelRadius;
-    const rearLimit = (pressure * 2 * p.brakeTorqueR + engineBrake) / p.wheelRadius;
+    const rearLimit = (pressure * 2 * p.brakeTorqueR + engineBrake) / p.wheelRadiusR;
     // Some caliper torque slows the rotating wheels and the engaged V10. Deduct that torque
     // from the axle's hydraulic force budget before comparing it with the contact-patch limit.
     const frontInertia = 2 * p.wheelInertia / (p.wheelRadius ** 2);
-    const rearInertia = frontInertia + (engineBrake > 0 ? p.engineInertia * (ratio / p.wheelRadius) ** 2 : 0);
+    const rearInertia = 2 * p.wheelInertia / (p.wheelRadiusR ** 2) + (engineBrake > 0 ? p.engineInertia * (ratio / p.wheelRadiusR) ** 2 : 0);
     const share = p.tire.muLongRatio * longitudinalShare;
     let force = Math.min(total * this.tire.mu * share, frontLimit + rearLimit);
     for (let i = 0; i < 2; i++) {

@@ -1,0 +1,1450 @@
+{
+  "schemaVersion": 1,
+  "scope": "Final-design Red Bull RB17 publisher image assets and independently useful factory context.",
+  "coordinates": "Native top-left pixel coordinates. Window rectangles are [left, top, right, bottom] with exclusive right and bottom bounds.",
+  "sourceNote": "URL entries point to publisher asset files. Dimensions and SHA-256 are backed by the acquired asset bytes. The Irish Times, Totalcar and Conor Kenny links retain the public media size or rendition available from the publisher.",
+  "groups": {
+    "silver-studio": "Final-design silver studio sources",
+    "blue-parked": "Final-design blue car, parked and studio",
+    "blue-moving": "Final-design blue car, moving",
+    "factory-context": "RB17 workshop and assembly context"
+  },
+  "sources": [
+    {
+      "id": "rbat_02_rb17-goodwood-2026-harrison",
+      "group": "blue-moving",
+      "publisher": "Red Bull Advanced Technologies",
+      "view": "Goodwood, direct low front",
+      "featureRole": "lamps and nose openings under daylight",
+      "sourceUse": "supporting",
+      "note": "Low frontal Goodwood view shows real lamp lenses and nose openings under different light.",
+      "url": "https://a.storyblok.com/f/286858747198532/1500x1000/1a9097e10e/rb17-goodwood-2026-harrison.webp",
+      "sourcePage": "https://www.redbulladvancedtechnologies.com/projects/rb17",
+      "nativeWidthPx": 1500,
+      "nativeHeightPx": 1000,
+      "format": "WEBP",
+      "bytes": 465264,
+      "sha256": "8e39c23f2d73a7f4a962d8e8dda1c43cdec34d2b1177efe12d38ec631d0c6a2f",
+      "path": "references/raw/rbat/rbat_02_rb17-goodwood-2026-harrison.webp"
+    },
+    {
+      "id": "rbat_16_rb17-close-up-of-the-suspension",
+      "group": "blue-parked",
+      "publisher": "Red Bull Advanced Technologies",
+      "view": "Physical rear suspension close-up",
+      "featureRole": "aperture roll, link stack and small fender gills",
+      "sourceUse": "primary",
+      "note": "Close physical view shows the weave on the arms, link stacking, aperture roll and four separate gill mouths.",
+      "url": "https://a.storyblok.com/f/286858747198532/1500x1000/ac07129935/rb17-close-up-of-the-suspension.webp",
+      "sourcePage": "https://www.redbulladvancedtechnologies.com/projects/rb17",
+      "nativeWidthPx": 1500,
+      "nativeHeightPx": 1000,
+      "format": "WEBP",
+      "bytes": 732938,
+      "sha256": "d00615ffe3329ebdb5171b547d10bbba48f33475922916cf91d6c456dad0410c",
+      "path": "references/raw/rbat/rbat_16_rb17-close-up-of-the-suspension.webp"
+    },
+    {
+      "id": "rbat_17_partner-with-us",
+      "group": "blue-moving",
+      "publisher": "Red Bull Advanced Technologies",
+      "view": "Goodwood approach, direct low rear",
+      "featureRole": "diffuser openings and rear wing",
+      "sourceUse": "primary",
+      "note": "Near-ground rear view with a backlit opening distinguishes the tunnel exits, upper structure and wing endplates.",
+      "url": "https://a.storyblok.com/f/286858747198532/1207x805/0d41ceb237/partner-with-us.webp",
+      "sourcePage": "https://www.redbulladvancedtechnologies.com/projects/rb17",
+      "nativeWidthPx": 1207,
+      "nativeHeightPx": 805,
+      "format": "WEBP",
+      "bytes": 384830,
+      "sha256": "f59e723fb2ab68782f49575fb4cae6772a30195139e4251f2cb7408721acac4e",
+      "path": "references/raw/rbat/rbat_17_partner-with-us.webp"
+    },
+    {
+      "id": "rbat_19_rb17-goodwood-2026",
+      "group": "blue-moving",
+      "publisher": "Red Bull Advanced Technologies",
+      "view": "Goodwood, frontal track view",
+      "featureRole": "front wing clearance and shoulder reflections",
+      "sourceUse": "supporting",
+      "note": "The running car shows reflections moving across the shoulder and the real front wing clear of the road.",
+      "url": "https://a.storyblok.com/f/286858747198532/1200x801/d5707d2ac1/rb17-goodwood-2026.webp",
+      "sourcePage": "https://www.redbulladvancedtechnologies.com/projects/rb17",
+      "nativeWidthPx": 1200,
+      "nativeHeightPx": 801,
+      "format": "WEBP",
+      "bytes": 385468,
+      "sha256": "07e4094733c14a8848e550849d9fa480833aa02fe4ddccfb38fdfadb3ce1c8d7",
+      "path": "references/raw/rbat/rbat_19_rb17-goodwood-2026.webp"
+    },
+    {
+      "id": "tg_studio_01_001_0",
+      "group": "silver-studio",
+      "publisher": "Top Gear",
+      "view": "Direct low front",
+      "featureRole": "nose and lamps",
+      "sourceUse": "primary",
+      "note": "Centred low front elevation shows the stacked wing, outer stays, painted nose and lamps.",
+      "url": "https://www.topgear.com/sites/default/files/2025/12/001_0.jpg",
+      "sourcePage": "https://www.topgear.com/car-news/first-look/final-design-red-bulls-wild-rb17-hypercar",
+      "nativeWidthPx": 10915,
+      "nativeHeightPx": 6140,
+      "format": "JPEG",
+      "bytes": 991353,
+      "sha256": "7891837ed43f98a8ed0bb4d6232e31213941c7612584d483bf623bc66580e67e",
+      "path": "references/raw/topgear_studio/tg_studio_01_001_0.jpg",
+      "modelViewIds": [
+        "rbat_front"
+      ],
+      "nativeWindows": {
+        "front-wing-endplate": [
+          8860,
+          3830,
+          9980,
+          4550
+        ],
+        "front-suspension-bay": [
+          3260,
+          2400,
+          4820,
+          3150
+        ],
+        "canopy-shoulder-opposite": [
+          6800,
+          1410,
+          7480,
+          2140
+        ],
+        "front-body-edge": [
+          1660,
+          2800,
+          2780,
+          3520
+        ],
+        "canopy-shoulder-front": [
+          3680,
+          1450,
+          4300,
+          2220
+        ]
+      }
+    },
+    {
+      "id": "tg_studio_02_002_0",
+      "group": "silver-studio",
+      "publisher": "Top Gear",
+      "view": "Elevated direct front",
+      "featureRole": "nose, front fenders and glazing",
+      "sourceUse": "primary",
+      "note": "The elevated view exposes both aperture shoulders and the relation of the bonnet to the glazing.",
+      "url": "https://www.topgear.com/sites/default/files/2025/12/002_0.jpg",
+      "sourcePage": "https://www.topgear.com/car-news/first-look/final-design-red-bulls-wild-rb17-hypercar",
+      "nativeWidthPx": 12930,
+      "nativeHeightPx": 7273,
+      "format": "JPEG",
+      "bytes": 2466141,
+      "sha256": "bc4ba72ef3bd30e0095179d05b258dc494547e5abcebe12c1cb4b34ccd0248fb",
+      "path": "references/raw/topgear_studio/tg_studio_02_002_0.jpg",
+      "modelViewIds": [
+        "tg02_high_front"
+      ],
+      "nativeWindows": {
+        "front-shoulder-high": [
+          1820,
+          2110,
+          2940,
+          2830
+        ],
+        "front-bay-raised": [
+          3890,
+          2760,
+          5520,
+          4040
+        ],
+        "canopy-shoulder-raised": [
+          4440,
+          1310,
+          5020,
+          1990
+        ],
+        "roof-intake-front": [
+          5890,
+          225,
+          7110,
+          1120
+        ]
+      }
+    },
+    {
+      "id": "tg_studio_03_003_0",
+      "group": "silver-studio",
+      "publisher": "Top Gear",
+      "view": "Low front three-quarter",
+      "featureRole": "front fender, underwash and stance",
+      "sourceUse": "primary",
+      "note": "Shows the front wing, front wheel, sidepod inlet and wheel-to-body stance in one perspective.",
+      "url": "https://www.topgear.com/sites/default/files/2025/12/003_0.jpg",
+      "sourcePage": "https://www.topgear.com/car-news/first-look/final-design-red-bulls-wild-rb17-hypercar",
+      "nativeWidthPx": 13099,
+      "nativeHeightPx": 7369,
+      "format": "JPEG",
+      "bytes": 2763639,
+      "sha256": "9b42669baa5661cc6303bbbe5d5704e12251237247693cd890c13a4aab04b4e8",
+      "path": "references/raw/topgear_studio/tg_studio_03_003_0.jpg",
+      "modelViewIds": [
+        "tg03_front34"
+      ],
+      "nativeWindows": {
+        "sidepod-roof": [
+          6250,
+          3270,
+          7180,
+          3910
+        ],
+        "door-flank": [
+          6910,
+          3150,
+          8030,
+          3870
+        ],
+        "canopy": [
+          5160,
+          2460,
+          6220,
+          3120
+        ],
+        "roof-intake-quarter": [
+          6490,
+          2470,
+          7650,
+          2910
+        ],
+        "fin-shoulder-quarter": [
+          8340,
+          2460,
+          9520,
+          3330
+        ],
+        "wake-sill-front-quarter": [
+          6050,
+          4110,
+          6890,
+          4470
+        ],
+        "front-wheel-quarter": [
+          4240,
+          3030,
+          5320,
+          3650
+        ],
+        "rear-clam-front-quarter": [
+          10080,
+          3025,
+          10840,
+          3525
+        ],
+        "underwash-wall-front": [
+          6360,
+          3415,
+          7000,
+          4035
+        ]
+      }
+    },
+    {
+      "id": "tg_studio_04_004_0",
+      "group": "silver-studio",
+      "publisher": "Top Gear",
+      "view": "Full side elevation",
+      "featureRole": "fender profile, underwash and dorsal fin",
+      "sourceUse": "primary",
+      "note": "The side plate resolves the axle spacing, clamshell outline, sidepod and tall centre fin.",
+      "url": "https://www.topgear.com/sites/default/files/2025/12/004_0.jpg",
+      "sourcePage": "https://www.topgear.com/car-news/first-look/final-design-red-bulls-wild-rb17-hypercar",
+      "nativeWidthPx": 13712,
+      "nativeHeightPx": 7713,
+      "format": "JPEG",
+      "bytes": 3902852,
+      "sha256": "45dde25fc54324e757ffff63e6d02e1273452d9ebfe2b833527f20b4b42c6809",
+      "path": "references/raw/topgear_studio/tg_studio_04_004_0.jpg",
+      "modelViewIds": [
+        "rbat_side"
+      ],
+      "nativeWindows": {
+        "wake-sill-profile": [
+          4450,
+          4200,
+          5570,
+          4620
+        ],
+        "wheel-arch-mid-rear": [
+          3280,
+          3240,
+          4176,
+          3700
+        ],
+        "rear-haunch-profile": [
+          10420,
+          3020,
+          11540,
+          3740
+        ],
+        "sidepod-fore-elbow": [
+          4500,
+          3630,
+          5420,
+          4480
+        ],
+        "underwash-wall-profile": [
+          5166,
+          3588,
+          5806,
+          4208
+        ],
+        "rear-haunch-rising-profile": [
+          9180,
+          3270,
+          10040,
+          3740
+        ],
+        "front-fender-profile": [
+          2490,
+          3200,
+          3850,
+          3800
+        ],
+        "sidepod-lip-side": [
+          4960,
+          3530,
+          6200,
+          4170
+        ],
+        "roof-intake-profile": [
+          6950,
+          2510,
+          8310,
+          3110
+        ],
+        "fin-aft-profile": [
+          9270,
+          2480,
+          10620,
+          3330
+        ],
+        "rear-wing-flank-transition": [
+          11750,
+          3120,
+          13020,
+          5140
+        ]
+      }
+    },
+    {
+      "id": "tg_studio_05_005_0",
+      "group": "silver-studio",
+      "publisher": "Top Gear",
+      "view": "Direct overhead plan",
+      "featureRole": "glazing footprint, wheel openings and floor outline",
+      "sourceUse": "primary",
+      "note": "The 15000-pixel plan distinguishes the four wheel openings, separate gills and cockpit perimeter.",
+      "url": "https://www.topgear.com/sites/default/files/2025/12/005_0.jpg",
+      "sourcePage": "https://www.topgear.com/car-news/first-look/final-design-red-bulls-wild-rb17-hypercar",
+      "nativeWidthPx": 15000,
+      "nativeHeightPx": 8438,
+      "format": "JPEG",
+      "bytes": 2138334,
+      "sha256": "9ad5125c5273ace4534478402233e0e21393a168f05fbcfd34f6f7542bd1dc0d",
+      "path": "references/raw/topgear_studio/tg_studio_05_005_0.jpg",
+      "modelViewIds": [
+        "rbat_plan"
+      ],
+      "nativeWindows": {
+        "front-bay-plan": [
+          2450,
+          2640,
+          4050,
+          3670
+        ],
+        "rear-bay-plan": [
+          10900,
+          3250,
+          12470,
+          3780
+        ],
+        "rear-deck": [
+          12180,
+          4770,
+          13300,
+          5490
+        ],
+        "sidepod-brow": [
+          8270,
+          5510,
+          9390,
+          6230
+        ],
+        "rear-wing-socket-plan": [
+          12550,
+          5580,
+          13820,
+          6850
+        ]
+      }
+    },
+    {
+      "id": "tg_studio_06_006_0",
+      "group": "silver-studio",
+      "publisher": "Top Gear",
+      "view": "Low rear three-quarter",
+      "featureRole": "underwash vane, rear openings and diffuser",
+      "sourceUse": "primary",
+      "note": "The low three-quarter view separates the rear fence, wing underside, tyre and diffuser lip.",
+      "url": "https://www.topgear.com/sites/default/files/2025/12/006_0.jpg",
+      "sourcePage": "https://www.topgear.com/car-news/first-look/final-design-red-bulls-wild-rb17-hypercar",
+      "nativeWidthPx": 11860,
+      "nativeHeightPx": 6671,
+      "format": "JPEG",
+      "bytes": 1644046,
+      "sha256": "c18ed59c7c06747220d18275dfc637d9f47604423de39fc0a0351211c03f7da7",
+      "path": "references/raw/topgear_studio/tg_studio_06_006_0.jpg",
+      "modelViewIds": [
+        "rbat_rear_lq"
+      ],
+      "nativeWindows": {
+        "wake-sill-low-rear": [
+          1810,
+          3540,
+          2900,
+          4010
+        ],
+        "diffuser-stabiliser-low": [
+          7340,
+          4150,
+          7970,
+          4800
+        ],
+        "underwash-wall-low-rear": [
+          2060,
+          3030,
+          2940,
+          3650
+        ],
+        "sidepod-underwash": [
+          2220,
+          2990,
+          3100,
+          3830
+        ],
+        "diffuser-low-rear": [
+          7460,
+          4490,
+          8400,
+          4910
+        ],
+        "rear-wing-near-endplate": [
+          4400,
+          2600,
+          5430,
+          4960
+        ],
+        "rear-wing-far-endplate": [
+          9900,
+          2550,
+          11075,
+          4840
+        ],
+        "rear-haunch-leading-transition": [
+          2950,
+          2250,
+          4250,
+          3510
+        ]
+      }
+    },
+    {
+      "id": "tg_studio_07_007_0",
+      "group": "silver-studio",
+      "publisher": "Top Gear",
+      "view": "Opposite rear three-quarter",
+      "featureRole": "rear bays and opposite underwash mouth",
+      "sourceUse": "primary",
+      "note": "Oblique view into the rear bays, rear attachment points and the descending engine cover.",
+      "url": "https://www.topgear.com/sites/default/files/2025/12/007_0.jpg",
+      "sourcePage": "https://www.topgear.com/car-news/first-look/final-design-red-bulls-wild-rb17-hypercar",
+      "nativeWidthPx": 7680,
+      "nativeHeightPx": 4320,
+      "format": "JPEG",
+      "bytes": 734117,
+      "sha256": "9140ec64d7b61b2b6d1deb4d8f69dc37d00fffef3ef0e5abec9e46021a4b9ffa",
+      "path": "references/raw/topgear_studio/tg_studio_07_007_0.jpg",
+      "modelViewIds": [
+        "rbat_rear_q"
+      ],
+      "nativeWindows": {
+        "rear-clam-oblique": [
+          1590,
+          1260,
+          2370,
+          1770
+        ],
+        "sidepod-lip-opposite-quarter": [
+          5350,
+          1119,
+          5970,
+          1509
+        ],
+        "wake-sill-opposite": [
+          5540,
+          1360,
+          6070,
+          1820
+        ],
+        "diffuser-stabiliser-raised": [
+          2770,
+          2785,
+          3330,
+          3240
+        ],
+        "rear-bay-oblique": [
+          3240,
+          1650,
+          4400,
+          2400
+        ],
+        "underwash-wall-opposite": [
+          5420,
+          1250,
+          6210,
+          1890
+        ]
+      }
+    },
+    {
+      "id": "tg_studio_08_008_0",
+      "group": "silver-studio",
+      "publisher": "Top Gear",
+      "view": "Elevated rear three-quarter",
+      "featureRole": "rear bays, haunches and dorsal spine",
+      "sourceUse": "primary",
+      "note": "The higher rear camera shows both rear aperture turns and the high central spine.",
+      "url": "https://www.topgear.com/sites/default/files/2025/12/008_0.jpg",
+      "sourcePage": "https://www.topgear.com/car-news/first-look/final-design-red-bulls-wild-rb17-hypercar",
+      "nativeWidthPx": 11840,
+      "nativeHeightPx": 6660,
+      "format": "JPEG",
+      "bytes": 1849860,
+      "sha256": "0ecc0a7cbbe88b0b9a76d15000c22fac8e7e0c8c6588ab964d94c29cf796c624",
+      "path": "references/raw/topgear_studio/tg_studio_08_008_0.jpg",
+      "modelViewIds": [
+        "rbat_rear_uq"
+      ],
+      "nativeWindows": {
+        "rear-suspension-bay": [
+          3830,
+          2820,
+          5280,
+          3960
+        ],
+        "rear-clam-elevated": [
+          2820,
+          2370,
+          3730,
+          2910
+        ],
+        "wing-centre": [
+          5560,
+          4010,
+          6500,
+          4570
+        ],
+        "sidepod-lip-opposite-raised": [
+          7407,
+          1304,
+          8027,
+          1694
+        ],
+        "rear-haunch-opposite-elevated": [
+          8190,
+          2380,
+          9120,
+          2850
+        ]
+      }
+    },
+    {
+      "id": "tg_studio_09_009_0",
+      "group": "silver-studio",
+      "publisher": "Top Gear",
+      "view": "Direct rear elevation",
+      "featureRole": "diffuser tunnels and wing structure",
+      "sourceUse": "primary",
+      "note": "Centred rear view resolves the two tunnels, overlying elements, rear lights and wing frame.",
+      "url": "https://www.topgear.com/sites/default/files/2025/12/009_0.jpg",
+      "sourcePage": "https://www.topgear.com/car-news/first-look/final-design-red-bulls-wild-rb17-hypercar",
+      "nativeWidthPx": 10874,
+      "nativeHeightPx": 6116,
+      "format": "JPEG",
+      "bytes": 1011878,
+      "sha256": "cc220eec72a676b2fc8b5afeb4f5b9990947c0884071155cff5d4f5676abe56f",
+      "path": "references/raw/topgear_studio/tg_studio_09_009_0.jpg",
+      "modelViewIds": [
+        "rbat_rear"
+      ],
+      "nativeWindows": {
+        "diffuser-stabiliser-rear": [
+          5250,
+          4010,
+          5720,
+          4550
+        ],
+        "roof-intake-rear": [
+          4890,
+          710,
+          6100,
+          1530
+        ],
+        "diffuser-outlet": [
+          4290,
+          4070,
+          5230,
+          4590
+        ]
+      }
+    },
+    {
+      "id": "tg_studio_10_010_0",
+      "group": "silver-studio",
+      "publisher": "Top Gear",
+      "view": "Low front lamp and fender close-up",
+      "featureRole": "lamps, nose and suspension opening",
+      "sourceUse": "primary",
+      "note": "Dedicated close-up resolves the lamp cells and silver return into the front bay.",
+      "url": "https://www.topgear.com/sites/default/files/2025/12/010_0.jpg",
+      "sourcePage": "https://www.topgear.com/car-news/first-look/final-design-red-bulls-wild-rb17-hypercar",
+      "nativeWidthPx": 15000,
+      "nativeHeightPx": 8438,
+      "format": "JPEG",
+      "bytes": 1727807,
+      "sha256": "31ff38776c0beffa4b3e8b32f3e076566f75f99af7b8ce1350740dfad83c34a1",
+      "path": "references/raw/topgear_studio/tg_studio_10_010_0.jpg",
+      "modelViewIds": [
+        "tg10_low_front_detail"
+      ],
+      "nativeWindows": {}
+    },
+    {
+      "id": "tg_studio_11_011_0",
+      "group": "silver-studio",
+      "publisher": "Top Gear",
+      "view": "Near-side rearward underwash close-up",
+      "featureRole": "wheel-exit jamb, sill, vane and gills",
+      "sourceUse": "primary",
+      "note": "Close view exposes the open side inlet, mirror foot and four sidepod openings.",
+      "url": "https://www.topgear.com/sites/default/files/2025/12/011_0.jpg",
+      "sourcePage": "https://www.topgear.com/car-news/first-look/final-design-red-bulls-wild-rb17-hypercar",
+      "nativeWidthPx": 15000,
+      "nativeHeightPx": 8438,
+      "format": "JPEG",
+      "bytes": 1721017,
+      "sha256": "da898ff791d223253ace2275c5ab54914b071288081a08aa7425458090c74f12",
+      "path": "references/raw/topgear_studio/tg_studio_11_011_0.jpg",
+      "modelViewIds": [
+        "tg11_rearward_detail"
+      ],
+      "nativeWindows": {
+        "wake-sill-close": [
+          6370,
+          4500,
+          8250,
+          5090
+        ],
+        "sidepod-lip-rear-detail": [
+          6650,
+          2560,
+          7820,
+          3240
+        ]
+      }
+    },
+    {
+      "id": "tg_studio_12_013_0",
+      "group": "silver-studio",
+      "publisher": "Top Gear",
+      "view": "Overhead rear suspension close-up",
+      "featureRole": "rear fender, bay opening and hardware",
+      "sourceUse": "primary",
+      "note": "Dedicated overhead close-up shows the rim, adjacent small gills, carbon arms and deck hardware.",
+      "url": "https://www.topgear.com/sites/default/files/2025/12/013_0.jpg",
+      "sourcePage": "https://www.topgear.com/car-news/first-look/final-design-red-bulls-wild-rb17-hypercar",
+      "nativeWidthPx": 14998,
+      "nativeHeightPx": 8437,
+      "format": "JPEG",
+      "bytes": 2668248,
+      "sha256": "39d4f9eb7a91aa07b7e97b12ecd00387a802f955a8660bf2d94a058682006740",
+      "path": "references/raw/topgear_studio/tg_studio_12_013_0.jpg"
+    },
+    {
+      "id": "tg_studio_13_014_0",
+      "group": "silver-studio",
+      "publisher": "Top Gear",
+      "view": "Cockpit and mirror close-up",
+      "featureRole": "screen surround, glazing and cockpit",
+      "sourceUse": "primary",
+      "note": "Dedicated cabin view exposes the steering wheel, mirror, screen surround and sill.",
+      "url": "https://www.topgear.com/sites/default/files/2025/12/014_0.jpg",
+      "sourcePage": "https://www.topgear.com/car-news/first-look/final-design-red-bulls-wild-rb17-hypercar",
+      "nativeWidthPx": 15000,
+      "nativeHeightPx": 8438,
+      "format": "JPEG",
+      "bytes": 1587040,
+      "sha256": "05e04dc97590e41963975e702b669b2c1261b371d83cc21cf81894c9b7d5142e",
+      "path": "references/raw/topgear_studio/tg_studio_13_014_0.jpg"
+    },
+    {
+      "id": "tg_studio_14_015_0",
+      "group": "silver-studio",
+      "publisher": "Top Gear",
+      "view": "Raised-door side close-up",
+      "featureRole": "door hinge, glazing surround and sidepod",
+      "sourceUse": "primary",
+      "note": "The raised door exposes its hinge, opening perimeter and adjacent sidepod.",
+      "url": "https://www.topgear.com/sites/default/files/2025/12/015_0.jpg",
+      "sourcePage": "https://www.topgear.com/car-news/first-look/final-design-red-bulls-wild-rb17-hypercar",
+      "nativeWidthPx": 15000,
+      "nativeHeightPx": 8438,
+      "format": "JPEG",
+      "bytes": 3223737,
+      "sha256": "fcb7a0e8666922a6d7ec475ca0ccbd7390f4e0ff3658eb9262656d55dfc10bd7",
+      "path": "references/raw/topgear_studio/tg_studio_14_015_0.jpg"
+    },
+    {
+      "id": "tg_studio_15_016",
+      "group": "silver-studio",
+      "publisher": "Top Gear",
+      "view": "Overhead cockpit with both doors raised",
+      "featureRole": "roof, seats and centre cover",
+      "sourceUse": "primary",
+      "note": "Overhead with doors raised shows both seats, cockpit aperture and centre cover.",
+      "url": "https://www.topgear.com/sites/default/files/2025/12/016.jpg",
+      "sourcePage": "https://www.topgear.com/car-news/first-look/final-design-red-bulls-wild-rb17-hypercar",
+      "nativeWidthPx": 15000,
+      "nativeHeightPx": 8438,
+      "format": "JPEG",
+      "bytes": 2688715,
+      "sha256": "b961260cc045c41d8add86a0a17d15c41cf519d9c70e14f118156ef1052ff262",
+      "path": "references/raw/topgear_studio/tg_studio_15_016.jpg"
+    },
+    {
+      "id": "tg_studio_16_012_0",
+      "group": "silver-studio",
+      "publisher": "Top Gear",
+      "view": "Steep front suspension close-up",
+      "featureRole": "front aperture depth, fender and nose shutline",
+      "sourceUse": "primary",
+      "note": "Portrait detail reveals the return, nose shutline and depth of the front wheel housing from a steep angle.",
+      "url": "https://www.topgear.com/sites/default/files/2025/12/012_0.jpg",
+      "sourcePage": "https://www.topgear.com/car-news/first-look/final-design-red-bulls-wild-rb17-hypercar",
+      "nativeWidthPx": 8437,
+      "nativeHeightPx": 14998,
+      "format": "JPEG",
+      "bytes": 2701250,
+      "sha256": "2f737eaa4465bae08b7ae33d236d87bf082049d96f51e2d5d77cda9456a4c526",
+      "path": "references/raw/topgear_studio/tg_studio_16_012_0.jpg",
+      "modelViewIds": [
+        "tg16_suspension_plan"
+      ],
+      "nativeWindows": {
+        "front-bay-steep": [
+          2050,
+          8770,
+          3900,
+          9720
+        ]
+      }
+    },
+    {
+      "id": "tg_factory_12_RB17_12",
+      "group": "factory-context",
+      "publisher": "Top Gear",
+      "view": "Workshop, front three-quarter through glass",
+      "featureRole": "silver nose and sidepod under workshop light",
+      "sourceUse": "supporting",
+      "note": "Window and workshop reflections differ from the silver studio set. Visible nose and sidepod aid a qualitative cross-check.",
+      "url": "https://www.topgear.com/sites/default/files/images/big-read/2026/03/558777d05c47186210c4d75e71186f30/RB17%20%2812%29.jpg",
+      "sourcePage": "https://www.topgear.com/car-news/big-reads/rbatcave-secrets-behind-red-bulls-mind-blowing-rb17-hypercar",
+      "nativeWidthPx": 3120,
+      "nativeHeightPx": 1755,
+      "format": "JPEG",
+      "bytes": 2968328,
+      "sha256": "ee14bc56cf77ff1e40687dc11e67740c163f56698e0d38bf994e6a144c45a45f",
+      "path": "references/raw/topgear_factory/tg_factory_12_RB17_12.jpg"
+    },
+    {
+      "id": "tg_factory_14_RB17_14",
+      "group": "factory-context",
+      "publisher": "Top Gear",
+      "view": "Cockpit access buck",
+      "featureRole": "raised door and seating access",
+      "sourceUse": "supporting",
+      "note": "Raised door and seating buck show cockpit access.",
+      "url": "https://www.topgear.com/sites/default/files/2026/03/RB17%20%2814%29.jpg",
+      "sourcePage": "https://www.topgear.com/car-news/big-reads/rbatcave-secrets-behind-red-bulls-mind-blowing-rb17-hypercar",
+      "nativeWidthPx": 3120,
+      "nativeHeightPx": 1755,
+      "format": "JPEG",
+      "bytes": 2170124,
+      "sha256": "32c9cb7340871d7e931423c5a35721abec2b40e18e11dc56ddc7fd8ebee3c634",
+      "path": "references/raw/topgear_factory/tg_factory_14_RB17_14.jpg"
+    },
+    {
+      "id": "tg_factory_16_RB17_16",
+      "group": "factory-context",
+      "publisher": "Top Gear",
+      "view": "Cabin buck, wheel and seat",
+      "featureRole": "driver package and control placement",
+      "sourceUse": "supporting",
+      "note": "Steering-wheel and seat mock-up shows the placement relationship within the cabin.",
+      "url": "https://www.topgear.com/sites/default/files/images/big-read/carousel/2026/03/52449e33d13d1bd9691df849010b6c05/RB17%20%2816%29.jpg",
+      "sourcePage": "https://www.topgear.com/car-news/big-reads/rbatcave-secrets-behind-red-bulls-mind-blowing-rb17-hypercar",
+      "nativeWidthPx": 3120,
+      "nativeHeightPx": 1755,
+      "format": "JPEG",
+      "bytes": 2234337,
+      "sha256": "42787e13f0a110abfd1c17a4782b511e9e8a43e7cc03d30710b71c30e76e3b2d",
+      "path": "references/raw/topgear_factory/tg_factory_16_RB17_16.jpg"
+    },
+    {
+      "id": "tg_factory_17_RB17_17",
+      "group": "factory-context",
+      "publisher": "Top Gear",
+      "view": "Cabin buck, pedal detail",
+      "featureRole": "pedal positions and mounting",
+      "sourceUse": "supporting",
+      "note": "The buck exposes the two pedals and their individual arms and mounting hardware.",
+      "url": "https://www.topgear.com/sites/default/files/images/big-read/carousel/2026/03/52449e33d13d1bd9691df849010b6c05/RB17%20%2817%29.jpg",
+      "sourcePage": "https://www.topgear.com/car-news/big-reads/rbatcave-secrets-behind-red-bulls-mind-blowing-rb17-hypercar",
+      "nativeWidthPx": 3120,
+      "nativeHeightPx": 1755,
+      "format": "JPEG",
+      "bytes": 2254955,
+      "sha256": "07f65936012262e4f19b5831b174cfc9524873463a798940575d67f8c80a6dde",
+      "path": "references/raw/topgear_factory/tg_factory_17_RB17_17.jpg"
+    },
+    {
+      "id": "tg_factory_18_RB17_18",
+      "group": "factory-context",
+      "publisher": "Top Gear",
+      "view": "Isolated upright and hub",
+      "featureRole": "suspension pickup and hub hardware",
+      "sourceUse": "supporting",
+      "note": "Isolated upright shows the hub, pickup lugs and mounting form visible through the wheel.",
+      "url": "https://www.topgear.com/sites/default/files/images/big-read/carousel/2026/03/52449e33d13d1bd9691df849010b6c05/RB17%20%2818%29.jpg",
+      "sourcePage": "https://www.topgear.com/car-news/big-reads/rbatcave-secrets-behind-red-bulls-mind-blowing-rb17-hypercar",
+      "nativeWidthPx": 3120,
+      "nativeHeightPx": 1755,
+      "format": "JPEG",
+      "bytes": 2256542,
+      "sha256": "d783c04d2292e00e990c8ff2106503d9cbcb6c82ab85735286fb62a1cc3fa805",
+      "path": "references/raw/topgear_factory/tg_factory_18_RB17_18.jpg"
+    },
+    {
+      "id": "tg_factory_19_RB17_19",
+      "group": "factory-context",
+      "publisher": "Top Gear",
+      "view": "Bare workshop monocoque",
+      "featureRole": "cockpit cut-out and forward bulkhead",
+      "sourceUse": "primary",
+      "note": "The workshop shell shows the structural section, cockpit cut-out and forward bulkhead before body panels.",
+      "url": "https://www.topgear.com/sites/default/files/images/big-read/carousel/2026/03/52449e33d13d1bd9691df849010b6c05/RB17%20%2819%29.jpg",
+      "sourcePage": "https://www.topgear.com/car-news/big-reads/rbatcave-secrets-behind-red-bulls-mind-blowing-rb17-hypercar",
+      "nativeWidthPx": 3120,
+      "nativeHeightPx": 1755,
+      "format": "JPEG",
+      "bytes": 1836325,
+      "sha256": "1bbe405bdc255e231dd6dd845f897aafbc944b5fc5bf827fe38f1a0b93c4f24a",
+      "path": "references/raw/topgear_factory/tg_factory_19_RB17_19.jpg"
+    },
+    {
+      "id": "tg_factory_20_RB17_20",
+      "group": "factory-context",
+      "publisher": "Top Gear",
+      "view": "Driveline and suspension close-up",
+      "featureRole": "shaft, casing and adjacent hardware",
+      "sourceUse": "supporting",
+      "note": "Close physical view shows the shaft, ribbed casing and adjacent suspension hardware.",
+      "url": "https://www.topgear.com/sites/default/files/images/big-read/carousel/2026/03/52449e33d13d1bd9691df849010b6c05/RB17%20%2820%29.jpg",
+      "sourcePage": "https://www.topgear.com/car-news/big-reads/rbatcave-secrets-behind-red-bulls-mind-blowing-rb17-hypercar",
+      "nativeWidthPx": 3120,
+      "nativeHeightPx": 1755,
+      "format": "JPEG",
+      "bytes": 2704896,
+      "sha256": "2eb818a6c430e00298e46fbd3a40ca1f1bc8e815af37cbadb2cdbf189c73aa10",
+      "path": "references/raw/topgear_factory/tg_factory_20_RB17_20.jpg"
+    },
+    {
+      "id": "tg_gw_01_34691668-3ED2-4ECE-8E92-37B3D99A742A",
+      "group": "blue-moving",
+      "publisher": "Top Gear",
+      "view": "Goodwood, low front three-quarter",
+      "featureRole": "front wing and sidepod",
+      "sourceUse": "supporting",
+      "note": "Low three-quarter running view picks up the leading wing and sidepod.",
+      "url": "https://www.topgear.com/sites/default/files/2026/07/34691668-3ED2-4ECE-8E92-37B3D99A742A.jpg",
+      "sourcePage": "https://www.topgear.com/car-news/adrian-newey-and-others-will-drive-v10-rb17-goodwood-first-time",
+      "nativeWidthPx": 2368,
+      "nativeHeightPx": 1332,
+      "format": "JPEG",
+      "bytes": 335294,
+      "sha256": "14651623fd4a4e14944026dec500fd459a6f8855c93fd2ffc6d2b8527208bd41",
+      "path": "references/raw/goodwood_2026/tg_gw_01_34691668-3ED2-4ECE-8E92-37B3D99A742A.jpg"
+    },
+    {
+      "id": "tg_gw_05_729AB430-CF13-46EC-8745-DDF2D996789D2",
+      "group": "blue-moving",
+      "publisher": "Top Gear",
+      "view": "Goodwood, low rear three-quarter",
+      "featureRole": "diffuser and rear body lip",
+      "sourceUse": "primary",
+      "note": "The view through the wing frame resolves the real diffuser exits and rear body lip.",
+      "url": "https://www.topgear.com/sites/default/files/2026/07/729AB430-CF13-46EC-8745-DDF2D996789D2.jpg",
+      "sourcePage": "https://www.topgear.com/car-news/adrian-newey-and-others-will-drive-v10-rb17-goodwood-first-time",
+      "nativeWidthPx": 2368,
+      "nativeHeightPx": 1332,
+      "format": "JPEG",
+      "bytes": 1841428,
+      "sha256": "abda77c372dc89d2e380139e14a0badb74e79a55950fb060358e3800d3103fc2",
+      "path": "references/raw/goodwood_2026/tg_gw_05_729AB430-CF13-46EC-8745-DDF2D996789D2.jpg",
+      "alternateFinishReference": "running"
+    },
+    {
+      "id": "lv_gw_01_RB17_01_LV_260728_Goodwood_FoS",
+      "group": "blue-moving",
+      "publisher": "Le Volant",
+      "view": "Goodwood, low direct front",
+      "featureRole": "nose, arch and front wing clearance",
+      "sourceUse": "supporting",
+      "note": "Low sun reveals the real nose, front wing ride clearance and arches in frontal perspective.",
+      "url": "https://levolant.jp/wp-content/uploads/2026/07/RB17_01_LV_260728_Goodwood_FoS.jpg",
+      "sourcePage": "https://levolant.jp/2026/07/30/447067/?more=0",
+      "nativeWidthPx": 1280,
+      "nativeHeightPx": 853,
+      "format": "JPEG",
+      "bytes": 146837,
+      "sha256": "88aab6a18dba8d256f9b59103774569c9ce674f8edff988afe467d89c0067ffe",
+      "path": "references/raw/goodwood_2026/lv_gw_01_RB17_01_LV_260728_Goodwood_FoS.jpg"
+    },
+    {
+      "id": "lv_gw_02_RB17_02_LV_260728_Goodwood_FoS",
+      "group": "blue-moving",
+      "publisher": "Le Volant",
+      "view": "Goodwood, front three-quarter",
+      "featureRole": "wheel stance, mirror and wing underside",
+      "sourceUse": "supporting",
+      "note": "Distinct front quarter shows the wheel stance, high mirror and underside of the front wing under lateral lighting.",
+      "url": "https://levolant.jp/wp-content/uploads/2026/07/RB17_02_LV_260728_Goodwood_FoS.jpg",
+      "sourcePage": "https://levolant.jp/2026/07/30/447067/?more=0",
+      "nativeWidthPx": 1280,
+      "nativeHeightPx": 853,
+      "format": "JPEG",
+      "bytes": 163741,
+      "sha256": "daf3da61b005af629f3edcc997e8980ac8d07685248d093cd3263b7f9b0743e2",
+      "path": "references/raw/goodwood_2026/lv_gw_02_RB17_02_LV_260728_Goodwood_FoS.jpg"
+    },
+    {
+      "id": "lv_gw_03_RB17_04_LV_260728_Goodwood_FoS",
+      "group": "blue-parked",
+      "publisher": "Le Volant",
+      "view": "Goodwood paddock, low rear three-quarter",
+      "featureRole": "rear wing, beam and tail gaps",
+      "sourceUse": "primary",
+      "note": "Close paddock rear view shows the real wing frame, beam elements and tail body with visible gaps.",
+      "url": "https://levolant.jp/wp-content/uploads/2026/07/RB17_04_LV_260728_Goodwood_FoS.jpg",
+      "sourcePage": "https://levolant.jp/2026/07/30/447067/?more=0",
+      "nativeWidthPx": 1280,
+      "nativeHeightPx": 853,
+      "format": "JPEG",
+      "bytes": 304124,
+      "sha256": "188f6643740501b4f83acccdae6795709c73258bd5f4a503452efd0e75f44fa4",
+      "path": "references/raw/goodwood_2026/lv_gw_03_RB17_04_LV_260728_Goodwood_FoS.jpg"
+    },
+    {
+      "id": "lv_gw_04_RB17_05_LV_260728_Goodwood_FoS",
+      "group": "blue-parked",
+      "publisher": "Le Volant",
+      "view": "Goodwood paddock, cockpit through raised door",
+      "featureRole": "steering wheel, sill and opening",
+      "sourceUse": "primary",
+      "note": "An open physical car gives a direct look at the wheel, cockpit opening and sill.",
+      "url": "https://levolant.jp/wp-content/uploads/2026/07/RB17_05_LV_260728_Goodwood_FoS.jpg",
+      "sourcePage": "https://levolant.jp/2026/07/30/447067/?more=0",
+      "nativeWidthPx": 1280,
+      "nativeHeightPx": 853,
+      "format": "JPEG",
+      "bytes": 224823,
+      "sha256": "2d590e4b3a1c5f8c944d5b66a5b1f431f4d614f77f5fcd6d4e3757124aa99bdf",
+      "path": "references/raw/goodwood_2026/lv_gw_04_RB17_05_LV_260728_Goodwood_FoS.jpg"
+    },
+    {
+      "id": "lv_gw_05_RB17_06_LV_260728_Goodwood_FoS",
+      "group": "blue-parked",
+      "publisher": "Le Volant",
+      "view": "Goodwood paddock, front wheel close-up",
+      "featureRole": "front tyre size, splitter and mirror",
+      "sourceUse": "primary",
+      "note": "The mirror and front splitter locate the front axle. Raised sidewall lettering identifies the 31/71-18 slick.",
+      "url": "https://levolant.jp/wp-content/uploads/2026/07/RB17_06_LV_260728_Goodwood_FoS.jpg",
+      "sourcePage": "https://levolant.jp/2026/07/30/447067/?more=0",
+      "nativeWidthPx": 1280,
+      "nativeHeightPx": 853,
+      "format": "JPEG",
+      "bytes": 294406,
+      "sha256": "c10874aebdb15840472fa4cdfb120c39edfe9972da758c37b34e28c51145ad46",
+      "path": "references/raw/goodwood_2026/lv_gw_05_RB17_06_LV_260728_Goodwood_FoS.jpg"
+    },
+    {
+      "id": "lv_gw_06_RB17_07_LV_260728_Goodwood_FoS",
+      "group": "blue-parked",
+      "publisher": "Le Volant",
+      "view": "Goodwood paddock, rear wheel close-up",
+      "featureRole": "rear tyre size, endplate and sidepod gills",
+      "sourceUse": "primary",
+      "note": "The rear-wing endplate and adjacent sidepod gills locate the rear axle. The sidewall carries 34/73-18.",
+      "url": "https://levolant.jp/wp-content/uploads/2026/07/RB17_07_LV_260728_Goodwood_FoS.jpg",
+      "sourcePage": "https://levolant.jp/2026/07/30/447067/?more=0",
+      "nativeWidthPx": 1280,
+      "nativeHeightPx": 853,
+      "format": "JPEG",
+      "bytes": 323495,
+      "sha256": "f0039b558df61fadc755f19e2d129b4a2109acc6b54c544e0bfd3a0d24d1a332",
+      "path": "references/raw/goodwood_2026/lv_gw_06_RB17_07_LV_260728_Goodwood_FoS.jpg"
+    },
+    {
+      "id": "lv_gw_07_RB17_08_LV_260728_Goodwood_FoS",
+      "group": "blue-parked",
+      "publisher": "Le Volant",
+      "view": "Goodwood paddock, high rear three-quarter with door raised",
+      "featureRole": "crown, sidepod and rear wing",
+      "sourceUse": "supporting",
+      "note": "High paddock angle with the door raised shows its sweep and sill; people obscure parts of the cockpit.",
+      "url": "https://levolant.jp/wp-content/uploads/2026/07/RB17_08_LV_260728_Goodwood_FoS.jpg",
+      "sourcePage": "https://levolant.jp/2026/07/30/447067/?more=0",
+      "nativeWidthPx": 1280,
+      "nativeHeightPx": 853,
+      "format": "JPEG",
+      "bytes": 412613,
+      "sha256": "09f8bb1e47e8c91eb79750117c0761acfb12626bcf58e5a4038d0db0e56aa4f6",
+      "path": "references/raw/goodwood_2026/lv_gw_07_RB17_08_LV_260728_Goodwood_FoS.jpg",
+      "alternateFinishReference": "parked"
+    },
+    {
+      "id": "lv_gw_08_RB17_09_LV_260728_Goodwood_FoS",
+      "group": "blue-parked",
+      "publisher": "Le Volant",
+      "view": "Goodwood paddock, sidepod gill close-up",
+      "featureRole": "rounded lips, panel edges and floor",
+      "sourceUse": "primary",
+      "note": "Close daylight photograph separates the four openings, rounded lips and panel edges under different reflections.",
+      "url": "https://levolant.jp/wp-content/uploads/2026/07/RB17_09_LV_260728_Goodwood_FoS.jpg",
+      "sourcePage": "https://levolant.jp/2026/07/30/447067/?more=0",
+      "nativeWidthPx": 1280,
+      "nativeHeightPx": 853,
+      "format": "JPEG",
+      "bytes": 309354,
+      "sha256": "8f41af81b26a06d846dd6586273da157efafd9c23a46b976df183ed3e4a679f5",
+      "path": "references/raw/goodwood_2026/lv_gw_08_RB17_09_LV_260728_Goodwood_FoS.jpg"
+    },
+    {
+      "id": "evo_26_01_Red_Bull_RB17_testing_01_csn74g",
+      "group": "blue-moving",
+      "publisher": "evo",
+      "view": "Shakedown, high front three-quarter",
+      "featureRole": "front bay, fender shoulders and sidepod",
+      "sourceUse": "primary",
+      "note": "High front quarter opens the sidepod and front bay to view in sunlight.",
+      "url": "https://images.evo.co.uk/evo/2026/08%20August/Red%20Bull%20RB17%20testing%2001_csn74g.jpg",
+      "sourcePage": "https://www.evo.co.uk/news/206965/red-bull-rb17-the-15000rpm-track-hypercar-that-will-beat-f1-cars-sometimes",
+      "nativeWidthPx": 2745,
+      "nativeHeightPx": 1544,
+      "format": "JPEG",
+      "bytes": 1536855,
+      "sha256": "90206071b733e6b0de41aa31f56158865f0708a897064abeef584bbd77eb6449",
+      "path": "references/raw/goodwood_2026/evo_26_01_Red_Bull_RB17_testing_01_csn74g.jpg"
+    },
+    {
+      "id": "evo_26_02_Red_Bull_RB17_testing_02_s6q8m8",
+      "group": "blue-moving",
+      "publisher": "evo",
+      "view": "Shakedown, panned side-rear",
+      "featureRole": "rear shoulder and floor under load",
+      "sourceUse": "primary",
+      "note": "Side-rear panning view shows the blade on the rear shoulder and the floor edge under load.",
+      "url": "https://images.evo.co.uk/evo/2026/08%20August/Red%20Bull%20RB17%20testing%2002_s6q8m8.jpg",
+      "sourcePage": "https://www.evo.co.uk/news/206965/red-bull-rb17-the-15000rpm-track-hypercar-that-will-beat-f1-cars-sometimes",
+      "nativeWidthPx": 2745,
+      "nativeHeightPx": 1544,
+      "format": "JPEG",
+      "bytes": 1462492,
+      "sha256": "cfd0ee77fcfb9092ae041f3ee210f32c408b3064a4404b721d701062ea0fe0ec",
+      "path": "references/raw/goodwood_2026/evo_26_02_Red_Bull_RB17_testing_02_s6q8m8.jpg"
+    },
+    {
+      "id": "evo_26_03_Red_Bull_RB17_Goodwood_04_ozhk3u",
+      "group": "blue-parked",
+      "publisher": "evo",
+      "view": "Goodwood display, front three-quarter with doors raised",
+      "featureRole": "nose, windscreen and front wing",
+      "sourceUse": "supporting",
+      "note": "The stationary final-design car shows the nose, windscreen and front wing at standing eye level.",
+      "url": "https://images.evo.co.uk/evo/2026/08%20August/Red%20Bull%20RB17%20Goodwood%2004_ozhk3u.jpg",
+      "sourcePage": "https://www.evo.co.uk/news/206965/red-bull-rb17-the-15000rpm-track-hypercar-that-will-beat-f1-cars-sometimes",
+      "nativeWidthPx": 2745,
+      "nativeHeightPx": 1544,
+      "format": "JPEG",
+      "bytes": 2551099,
+      "sha256": "a8026a255076b3be7995f266d0878863af4ac32ec445963d82f1683be9b82fc5",
+      "path": "references/raw/goodwood_2026/evo_26_03_Red_Bull_RB17_Goodwood_04_ozhk3u.jpg"
+    },
+    {
+      "id": "evo_26_04_Red_Bull_RB17_testing_05_zouonk",
+      "group": "blue-moving",
+      "publisher": "evo",
+      "view": "Shakedown, sunlit rear three-quarter",
+      "featureRole": "dorsal body, rear openings and sidepod",
+      "sourceUse": "supporting",
+      "note": "Bright three-quarter action view shows the dorsal body, rear openings and sidepod shadow from the opposite end.",
+      "url": "https://images.evo.co.uk/evo/2026/08%20August/Red%20Bull%20RB17%20testing%2005_zouonk.jpg",
+      "sourcePage": "https://www.evo.co.uk/news/206965/red-bull-rb17-the-15000rpm-track-hypercar-that-will-beat-f1-cars-sometimes",
+      "nativeWidthPx": 2745,
+      "nativeHeightPx": 1544,
+      "format": "JPEG",
+      "bytes": 1510000,
+      "sha256": "55eae008c1931ab9c22a6aee4e2731ef4f781ba0674a0e9a60667a2868b7425d",
+      "path": "references/raw/goodwood_2026/evo_26_04_Red_Bull_RB17_testing_05_zouonk.jpg"
+    },
+    {
+      "id": "evo_26_05_Red_Bull_RB17_July_26-4",
+      "group": "blue-moving",
+      "publisher": "evo",
+      "view": "Goodwood, direct front",
+      "featureRole": "loaded tyres, splitter and bonnet arches",
+      "sourceUse": "primary",
+      "note": "Centred on-track frontal view separates the loaded tyres, splitter and bonnet arches.",
+      "url": "https://images.evo.co.uk/evo/2026/07%20July/Red%20Bull%20RB17%20July%2026-4.jpg",
+      "sourcePage": "https://www.evo.co.uk/news/206965/red-bull-rb17-the-15000rpm-track-hypercar-that-will-beat-f1-cars-sometimes",
+      "nativeWidthPx": 3295,
+      "nativeHeightPx": 1853,
+      "format": "JPEG",
+      "bytes": 2499730,
+      "sha256": "b0cb92b745bfd667ad5ca4092ef30349e67eae9d1d4f2c66f0566f58c217cb4e",
+      "path": "references/raw/goodwood_2026/evo_26_05_Red_Bull_RB17_July_26-4.jpg"
+    },
+    {
+      "id": "evo_26_09_Red_Bull_RB17_evo_01_lc3gjn",
+      "group": "blue-parked",
+      "publisher": "evo",
+      "view": "Studio, front three-quarter",
+      "featureRole": "paint split, clamshell and inlet",
+      "sourceUse": "primary",
+      "note": "Alternate finish and studio illumination separate the paint, clamshell return and inlet surfaces.",
+      "url": "https://images.evo.co.uk/evo/2026/04%20April/Red%20Bull%20RB17%20evo%2001_lc3gjn.jpg",
+      "sourcePage": "https://www.evo.co.uk/news/206965/red-bull-rb17-the-15000rpm-track-hypercar-that-will-beat-f1-cars-sometimes",
+      "nativeWidthPx": 2745,
+      "nativeHeightPx": 1544,
+      "format": "JPEG",
+      "bytes": 2419594,
+      "sha256": "0cc93e1128772d731a22258cb4effd3b70bfd3c7291105e3d18f052a45b3ea66",
+      "path": "references/raw/goodwood_2026/evo_26_09_Red_Bull_RB17_evo_01_lc3gjn.jpg"
+    },
+    {
+      "id": "evo_26_10_Red_Bull_RB17_evo_02_evcbyx",
+      "group": "blue-parked",
+      "publisher": "evo",
+      "view": "Studio, high rear three-quarter",
+      "featureRole": "spine, bay cut-outs and rear attachments",
+      "sourceUse": "primary",
+      "note": "The high view exposes the spine, bay cut-outs and rear attachment points under different lighting.",
+      "url": "https://images.evo.co.uk/evo/2026/04%20April/Red%20Bull%20RB17%20evo%2002_evcbyx.jpg",
+      "sourcePage": "https://www.evo.co.uk/news/206965/red-bull-rb17-the-15000rpm-track-hypercar-that-will-beat-f1-cars-sometimes",
+      "nativeWidthPx": 2745,
+      "nativeHeightPx": 1544,
+      "format": "JPEG",
+      "bytes": 2130596,
+      "sha256": "cbf23eca4463bb54a5962152ff740d0f325eaa4e6e0086486e2e4a4685a3a75e",
+      "path": "references/raw/goodwood_2026/evo_26_10_Red_Bull_RB17_evo_02_evcbyx.jpg"
+    },
+    {
+      "id": "evo_26_11_Red_Bull_RB17_evo_03_xfipf4",
+      "group": "blue-parked",
+      "publisher": "evo",
+      "view": "Studio, full side elevation",
+      "featureRole": "wheel exit, underwash and carbon return",
+      "sourceUse": "primary",
+      "note": "Side view shows the dark carbon return transitioning into the painted sidepod.",
+      "url": "https://images.evo.co.uk/evo/2026/04%20April/Red%20Bull%20RB17%20evo%2003_xfipf4.jpg",
+      "sourcePage": "https://www.evo.co.uk/news/206965/red-bull-rb17-the-15000rpm-track-hypercar-that-will-beat-f1-cars-sometimes",
+      "nativeWidthPx": 2745,
+      "nativeHeightPx": 1544,
+      "format": "JPEG",
+      "bytes": 2429934,
+      "sha256": "2e5794b03f06fea7df9bea9b538207b7705f64bb2d987c7036496e23d4077cde",
+      "path": "references/raw/goodwood_2026/evo_26_11_Red_Bull_RB17_evo_03_xfipf4.jpg"
+    },
+    {
+      "id": "evo_26_12_Red_Bull_RB17_evo_04_wi7ngc",
+      "group": "blue-parked",
+      "publisher": "evo",
+      "view": "Studio, elevated direct front",
+      "featureRole": "front bay rim and canopy shoulder",
+      "sourceUse": "primary",
+      "note": "Different illumination separates the front bay rim, canopy shoulder and inner nose panel.",
+      "url": "https://images.evo.co.uk/evo/2026/04%20April/Red%20Bull%20RB17%20evo%2004_wi7ngc.jpg",
+      "sourcePage": "https://www.evo.co.uk/news/206965/red-bull-rb17-the-15000rpm-track-hypercar-that-will-beat-f1-cars-sometimes",
+      "nativeWidthPx": 2745,
+      "nativeHeightPx": 1544,
+      "format": "JPEG",
+      "bytes": 2370145,
+      "sha256": "2ae4cc94eff339f591659b230d58276ee9039cd869adf5567cc36175a81a287c",
+      "path": "references/raw/goodwood_2026/evo_26_12_Red_Bull_RB17_evo_04_wi7ngc.jpg"
+    },
+    {
+      "id": "evo_26_13_Red_Bull_RB17_evo_05_gfires",
+      "group": "blue-parked",
+      "publisher": "evo",
+      "view": "Studio, direct rear",
+      "featureRole": "flow-through tunnels and centre keel",
+      "sourceUse": "primary",
+      "note": "The brighter studio floor makes the flow-through openings and centre keel independently legible.",
+      "url": "https://images.evo.co.uk/evo/2026/04%20April/Red%20Bull%20RB17%20evo%2005_gfires.jpg",
+      "sourcePage": "https://www.evo.co.uk/news/206965/red-bull-rb17-the-15000rpm-track-hypercar-that-will-beat-f1-cars-sometimes",
+      "nativeWidthPx": 2745,
+      "nativeHeightPx": 1544,
+      "format": "JPEG",
+      "bytes": 2079563,
+      "sha256": "e1fc9d58b3e5a18345c0c1fb0d23e289eba731f5d5eff73798b2566a425b8fc8",
+      "path": "references/raw/goodwood_2026/evo_26_13_Red_Bull_RB17_evo_05_gfires.jpg"
+    },
+    {
+      "id": "evo_26_14_Red_Bull_RB17_evo_06_gnmzm5",
+      "group": "blue-parked",
+      "publisher": "evo",
+      "view": "Studio, raised-door cockpit close-up",
+      "featureRole": "cockpit rim, hinge and sidepod",
+      "sourceUse": "supporting",
+      "note": "Raised door exposes attachment points and cockpit rim in a contrasting finish.",
+      "url": "https://images.evo.co.uk/evo/2026/04%20April/Red%20Bull%20RB17%20evo%2006_gnmzm5.jpg",
+      "sourcePage": "https://www.evo.co.uk/news/206965/red-bull-rb17-the-15000rpm-track-hypercar-that-will-beat-f1-cars-sometimes",
+      "nativeWidthPx": 2745,
+      "nativeHeightPx": 1544,
+      "format": "JPEG",
+      "bytes": 2741952,
+      "sha256": "1145383da20885f6b21560636c50ece5bbcce54091449bacaf4ca6531c388dde",
+      "path": "references/raw/goodwood_2026/evo_26_14_Red_Bull_RB17_evo_06_gnmzm5.jpg"
+    },
+    {
+      "id": "evo_26_15_Red_Bull_RB17_evo_07_ov6rsu",
+      "group": "blue-parked",
+      "publisher": "evo",
+      "view": "Studio, direct overhead plan",
+      "featureRole": "four suspension cut-outs and small adjacent openings",
+      "sourceUse": "primary",
+      "note": "The blue studio photograph independently shows the four cut-outs and small adjacent openings.",
+      "url": "https://images.evo.co.uk/evo/2026/04%20April/Red%20Bull%20RB17%20evo%2007_ov6rsu.jpg",
+      "sourcePage": "https://www.evo.co.uk/news/206965/red-bull-rb17-the-15000rpm-track-hypercar-that-will-beat-f1-cars-sometimes",
+      "nativeWidthPx": 2745,
+      "nativeHeightPx": 1544,
+      "format": "JPEG",
+      "bytes": 2780983,
+      "sha256": "94ae580d69891155158803522ffa8e6684aae899a7b9e90a171b6ea1b43d93aa",
+      "path": "references/raw/goodwood_2026/evo_26_15_Red_Bull_RB17_evo_07_ov6rsu.jpg"
+    },
+    {
+      "id": "evo_26_16_Red_Bull_RB17_evo_08_qinbys",
+      "group": "blue-parked",
+      "publisher": "evo",
+      "view": "Studio, overhead with both doors raised",
+      "featureRole": "cockpit access, seating and cover",
+      "sourceUse": "supporting",
+      "note": "Both raised doors expose the monocoque opening, seating and service cover.",
+      "url": "https://images.evo.co.uk/evo/2026/04%20April/Red%20Bull%20RB17%20evo%2008_qinbys.jpg",
+      "sourcePage": "https://www.evo.co.uk/news/206965/red-bull-rb17-the-15000rpm-track-hypercar-that-will-beat-f1-cars-sometimes",
+      "nativeWidthPx": 2745,
+      "nativeHeightPx": 1544,
+      "format": "JPEG",
+      "bytes": 3039448,
+      "sha256": "34a14ae4e3baa85576e4f6ac66fb16f2506b9e0818934e0aa02efc565c3ffb5d",
+      "path": "references/raw/goodwood_2026/evo_26_16_Red_Bull_RB17_evo_08_qinbys.jpg"
+    },
+    {
+      "id": "evo_26_17_Red_Bull_RB17_evo_10_lowi3m",
+      "group": "blue-parked",
+      "publisher": "evo",
+      "view": "Studio, high front wheel-exit and sidepod detail",
+      "featureRole": "front exit, vane, sill and sidepod gills",
+      "sourceUse": "primary",
+      "note": "High near-side detail looks into the open sidepod inlet and shows its distinct four gills and mirror mount.",
+      "url": "https://images.evo.co.uk/evo/2026/04%20April/Red%20Bull%20RB17%20evo%2010_lowi3m.jpg",
+      "sourcePage": "https://www.evo.co.uk/news/206965/red-bull-rb17-the-15000rpm-track-hypercar-that-will-beat-f1-cars-sometimes",
+      "nativeWidthPx": 2745,
+      "nativeHeightPx": 1544,
+      "format": "JPEG",
+      "bytes": 2811816,
+      "sha256": "5bf46de4f3d690b92ef3e31cc2dd05df1bae865b8f4c159492f3e37309152742",
+      "path": "references/raw/goodwood_2026/evo_26_17_Red_Bull_RB17_evo_10_lowi3m.jpg"
+    },
+    {
+      "id": "evo_26_18_Red_Bull_RB17_evo_11_phoc88",
+      "group": "blue-parked",
+      "publisher": "evo",
+      "view": "Studio, low direct front",
+      "featureRole": "front wing stages and nose clearance",
+      "sourceUse": "supporting",
+      "note": "Low head-on photo separates the leading wing elements and confirms the nose-to-road gap.",
+      "url": "https://images.evo.co.uk/evo/2026/04%20April/Red%20Bull%20RB17%20evo%2011_phoc88.jpg",
+      "sourcePage": "https://www.evo.co.uk/news/206965/red-bull-rb17-the-15000rpm-track-hypercar-that-will-beat-f1-cars-sometimes",
+      "nativeWidthPx": 2745,
+      "nativeHeightPx": 1544,
+      "format": "JPEG",
+      "bytes": 2231379,
+      "sha256": "9499e527bdf6729fdfb2b80d4d68295424ee12229a396a2bfebcbb9978f79ce9",
+      "path": "references/raw/goodwood_2026/evo_26_18_Red_Bull_RB17_evo_11_phoc88.jpg"
+    },
+    {
+      "id": "evo_26_19_Red_Bull_RB17_evo_12_jcqltd",
+      "group": "blue-parked",
+      "publisher": "evo",
+      "view": "Studio, low rear three-quarter",
+      "featureRole": "sidepod lower course and tail",
+      "sourceUse": "supporting",
+      "note": "Rearward side view places the sidepod lower edge and tail against a bright ground plane.",
+      "url": "https://images.evo.co.uk/evo/2026/04%20April/Red%20Bull%20RB17%20evo%2012_jcqltd.jpg",
+      "sourcePage": "https://www.evo.co.uk/news/206965/red-bull-rb17-the-15000rpm-track-hypercar-that-will-beat-f1-cars-sometimes",
+      "nativeWidthPx": 2745,
+      "nativeHeightPx": 1544,
+      "format": "JPEG",
+      "bytes": 2692711,
+      "sha256": "babd864a64344d28647b6c5fde7087b3e1e70025d1a290450c5cfda0490a2210",
+      "path": "references/raw/goodwood_2026/evo_26_19_Red_Bull_RB17_evo_12_jcqltd.jpg"
+    },
+    {
+      "id": "sup_goodwood_01_low_front_running",
+      "group": "blue-moving",
+      "publisher": "Goodwood Road & Racing",
+      "view": "Goodwood, ground-level front three-quarter",
+      "featureRole": "splitter decks, upright stays and front arches",
+      "sourceUse": "primary",
+      "note": "A closer, brighter front-quarter track angle from the opposite side shows the front device from ground height and the shoulder of the nearside wheel arch in the same frame.",
+      "url": "https://www.goodwood.com/globalassets/.road--racing/event-coverage/fos/2026/07-july/rb17-feature/rb17-interview-fos-26-1.jpg",
+      "sourcePage": "https://www.goodwood.com/grr/event-coverage/festival-of-speed/interview-adrian-newey-reveals-all-after-his-first-drive-in-the-rb17-at-goodwood/",
+      "nativeWidthPx": 4552,
+      "nativeHeightPx": 2560,
+      "format": "JPEG",
+      "bytes": 1427668,
+      "sha256": "e3834d5450a1f7459390dca798ac1bae792aa614cab420c226d3c2556a519f3a",
+      "path": "references/supplemental/sup_goodwood_01_low_front_running.jpg"
+    },
+    {
+      "id": "sup_goodwood_02_panned_front_quarter",
+      "group": "blue-moving",
+      "publisher": "Goodwood Road & Racing",
+      "view": "Goodwood, panned front three-quarter",
+      "featureRole": "floor, splitter and loaded stance",
+      "sourceUse": "supporting",
+      "note": "Lower camera position and a looser side angle from a different run show the floor and loaded stance at Goodwood. The earlier high shakedown photo shows the top surfaces more clearly.",
+      "url": "https://www.goodwood.com/globalassets/.road--racing/event-coverage/fos/2026/07-july/rb17-feature/rb17-interview-fos-26-2.jpg?download=1",
+      "sourcePage": "https://www.goodwood.com/grr/event-coverage/festival-of-speed/interview-adrian-newey-reveals-all-after-his-first-drive-in-the-rb17-at-goodwood/",
+      "nativeWidthPx": 4317,
+      "nativeHeightPx": 2428,
+      "format": "JPEG",
+      "bytes": 1862559,
+      "sha256": "372c185290e8118cd3a274329c5dc56694dccc967c18436b9c373909500abd89",
+      "path": "references/supplemental/sup_goodwood_02_panned_front_quarter.jpg",
+      "refreshPublisherCache": true
+    },
+    {
+      "id": "sup_edgcumbe_01_doors_up_splitter",
+      "group": "blue-parked",
+      "publisher": "Rob Edgcumbe Photography / RobsBlogs",
+      "view": "Goodwood, low direct front with doors raised",
+      "featureRole": "lower splitter planes and vertical stays",
+      "sourceUse": "primary",
+      "note": "Doors-up static field photo illuminated by daylight exposes lower plane edges and vertical supports from a lower camera height than the closed-door studio front view.",
+      "url": "https://robedgcumbe.com/wp-content/uploads/2026/09/107a5999.jpg",
+      "sourcePage": "https://robedgcumbe.com/red-bull-rb17/",
+      "nativeWidthPx": 1600,
+      "nativeHeightPx": 1127,
+      "format": "JPEG",
+      "bytes": 307040,
+      "sha256": "28cdcd54b6a7dd943524a32ce8aed73a828ced0dc9852eb28b02c09e0cdb10e1",
+      "path": "references/supplemental/sup_edgcumbe_01_doors_up_splitter.jpg"
+    },
+    {
+      "id": "sup_contentpool_01_cockpit_sidepod",
+      "group": "blue-parked",
+      "publisher": "Red Bull Content Pool via Totalcar",
+      "view": "Goodwood, flank and occupied cockpit before run",
+      "featureRole": "wheel exit, sidepod, grille and door opening",
+      "sourceUse": "primary",
+      "note": "View from behind the door opening shows the intake mouth and seat occupant in context, with sunlight on the grilles behind the side slots. The blue studio image centers its nearer, forward door aperture.",
+      "url": "https://totalcar.hu/media/images/SI202607090403.format-jpeg.max-2560x1600.jpg",
+      "sourcePage": "https://totalcar.hu/galeria/2026/07/10/adrian-newey-x-red-bull-rb17-goodwood-2026/",
+      "nativeWidthPx": 2399,
+      "nativeHeightPx": 1600,
+      "format": "JPEG",
+      "bytes": 492848,
+      "sha256": "a5be7b6529cf69165aa79d8f062af1b0338f99efeeeaa42803d8102eeac74e0c",
+      "path": "references/supplemental/sup_contentpool_01_cockpit_sidepod.jpg"
+    },
+    {
+      "id": "sup_irishtimes_01_open_doors_dorsal_spine",
+      "group": "blue-parked",
+      "publisher": "The Irish Times",
+      "view": "Goodwood display, side view with doors raised",
+      "featureRole": "cockpit, dorsal spine and sidepod slots",
+      "sourceUse": "supporting",
+      "note": "The Le Volant cockpit detail looks down at the steering wheel and seat. This photograph shows the raised doors together with the cockpit, full visible length of the intake spine and cooling slots.",
+      "url": "https://www.irishtimes.com/resizer/v2/QMYOWZXFMJCD7LX4BPMNYO7Q3Y.jpeg?auth=35872bac19b96566d55508e68159c8528096b99ac4621cfe124961d573221b66&width=1600&height=1200",
+      "sourcePage": "https://www.irishtimes.com/motors/2026/07/16/where-f1-greats-irish-engineers-and-multimillion-euro-hypercars-collide/",
+      "nativeWidthPx": 1600,
+      "nativeHeightPx": 1200,
+      "format": "JPEG",
+      "bytes": 489010,
+      "sha256": "2ed0c9158e83275b888aa934599e85c76819442951e4495435017386811781a7",
+      "path": "references/supplemental/sup_irishtimes_01_open_doors_dorsal_spine.jpg"
+    },
+    {
+      "id": "sup_contentpool_02_profile_in_motion",
+      "group": "blue-moving",
+      "publisher": "Red Bull Content Pool via Totalcar",
+      "view": "Goodwood House, opposite near-profile",
+      "featureRole": "working stance and flank silhouette",
+      "sourceUse": "supporting",
+      "note": "The Goodwood House shot records the opposite flank of the working car from near profile. The existing tighter shakedown shot looks at the other side from behind the rear axle.",
+      "url": "https://totalcar.hu/media/images/SI202607090430.format-jpeg.max-2560x1600.jpg",
+      "sourcePage": "https://totalcar.hu/galeria/2026/07/10/adrian-newey-x-red-bull-rb17-goodwood-2026/",
+      "nativeWidthPx": 2400,
+      "nativeHeightPx": 1600,
+      "format": "JPEG",
+      "bytes": 364635,
+      "sha256": "c49011283ff6a83756c35469b317ffec5387deb8f90708f6c11e00df0ef65010",
+      "path": "references/supplemental/sup_contentpool_02_profile_in_motion.jpg"
+    },
+    {
+      "id": "sup_kenny_01_goodwood_diffuser",
+      "group": "blue-parked",
+      "publisher": "Conor Kenny, Goodwood paddock",
+      "view": "Goodwood paddock, direct ground-level rear",
+      "featureRole": "diffuser tunnels, arches and divider",
+      "sourceUse": "primary",
+      "note": "Paddock daylight reveals both open passages, the arched members and the central divider from a low rear sightline.",
+      "url": "https://media.licdn.com/dms/image/v2/D4E22AQHdUpoSOONH1Q/feedshare-shrink_800/B4EZ_uYbPDIgAc-/0/1786410808627?e=2147483647&v=beta&t=WRHgYIxsBrWQwHYbDSta-KT3MmE_kL0pOFyLQQ-_fak",
+      "sourcePage": "https://www.linkedin.com/posts/conor-kenny-93013337a_f1-aero-redbull-activity-7492822143047544832-ekw1",
+      "nativeWidthPx": 800,
+      "nativeHeightPx": 463,
+      "format": "JPEG",
+      "bytes": 61062,
+      "sha256": "e30610366d279d82e5773b61792bbefcbd0a36f22d0b37fc0e0152021ba01c37",
+      "path": "references/supplemental/sup_kenny_01_goodwood_diffuser.jpg"
+    }
+  ]
+}

@@ -1,0 +1,1843 @@
+{
+  "source": "references/raw/goodwood_2026/evo_26_11_Red_Bull_RB17_evo_03_xfipf4.jpg",
+  "publisher": "https://images.evo.co.uk/evo/2026/04%20April/Red%20Bull%20RB17%20evo%2003_xfipf4.jpg",
+  "sha256": "2e5794b03f06fea7df9bea9b538207b7705f64bb2d987c7036496e23d4077cde",
+  "nativeReadings": {
+    "front": [
+      [
+        30,
+        188.5,
+        192.375,
+        0,
+        190.375
+      ],
+      [
+        32,
+        188.5,
+        192.5,
+        0,
+        190.125
+      ],
+      [
+        34,
+        188.75,
+        192.5,
+        0,
+        190.25
+      ],
+      [
+        36,
+        188.75,
+        192.625,
+        0,
+        190.625
+      ],
+      [
+        38,
+        188.5,
+        192.75,
+        0,
+        190.5
+      ],
+      [
+        40,
+        188.375,
+        192.875,
+        0,
+        190.125
+      ],
+      [
+        42,
+        188.75,
+        193.0,
+        0,
+        190.5
+      ],
+      [
+        48,
+        186.625,
+        190.875,
+        1,
+        189.0
+      ],
+      [
+        50,
+        185.75,
+        190.5,
+        1,
+        188.125
+      ],
+      [
+        52,
+        185.875,
+        190.25,
+        1,
+        188.0
+      ],
+      [
+        54,
+        186.125,
+        190.0,
+        1,
+        187.75
+      ],
+      [
+        56,
+        186.25,
+        190.0,
+        1,
+        188.0
+      ],
+      [
+        58,
+        187.0,
+        193.0,
+        1,
+        189.25
+      ],
+      [
+        60,
+        187.625,
+        192.5,
+        1,
+        189.625
+      ],
+      [
+        111,
+        186.625,
+        190.25,
+        2,
+        188.5
+      ],
+      [
+        113,
+        186.625,
+        190.25,
+        2,
+        188.5
+      ],
+      [
+        115,
+        186.75,
+        190.5,
+        2,
+        188.625
+      ],
+      [
+        117,
+        186.75,
+        190.5,
+        2,
+        188.75
+      ],
+      [
+        119,
+        186.875,
+        190.5,
+        2,
+        188.625
+      ],
+      [
+        121,
+        186.875,
+        190.625,
+        2,
+        188.75
+      ],
+      [
+        123,
+        188.5,
+        192.0,
+        2,
+        190.375
+      ],
+      [
+        136,
+        184.125,
+        187.75,
+        3,
+        186.125
+      ],
+      [
+        138,
+        185.125,
+        191.0,
+        3,
+        187.75
+      ],
+      [
+        140,
+        184.5,
+        187.875,
+        3,
+        186.625
+      ],
+      [
+        142,
+        184.0,
+        187.5,
+        3,
+        186.0
+      ],
+      [
+        144,
+        184.25,
+        187.375,
+        3,
+        186.125
+      ],
+      [
+        146,
+        184.5,
+        187.75,
+        3,
+        186.625
+      ],
+      [
+        148,
+        183.875,
+        187.25,
+        3,
+        185.875
+      ],
+      [
+        150,
+        184.125,
+        187.375,
+        3,
+        185.75
+      ],
+      [
+        152,
+        183.875,
+        187.0,
+        3,
+        185.625
+      ],
+      [
+        154,
+        183.375,
+        186.625,
+        3,
+        185.25
+      ]
+    ],
+    "rear": [
+      [
+        -24,
+        188.75,
+        192.25,
+        0,
+        190.625
+      ],
+      [
+        -22,
+        189.125,
+        192.625,
+        0,
+        191.125
+      ],
+      [
+        -20,
+        189.0,
+        192.5,
+        0,
+        191.0
+      ],
+      [
+        -18,
+        188.375,
+        192.375,
+        0,
+        190.75
+      ],
+      [
+        -16,
+        188.625,
+        192.125,
+        0,
+        190.75
+      ],
+      [
+        0,
+        191.75,
+        195.25,
+        1,
+        193.5
+      ],
+      [
+        2,
+        191.875,
+        195.25,
+        1,
+        193.625
+      ],
+      [
+        4,
+        191.75,
+        194.625,
+        1,
+        193.375
+      ],
+      [
+        6,
+        192.0,
+        195.625,
+        1,
+        193.875
+      ],
+      [
+        51,
+        191.5,
+        195.75,
+        2,
+        194.25
+      ],
+      [
+        53,
+        186.875,
+        193.625,
+        2,
+        192.25
+      ],
+      [
+        55,
+        186.375,
+        191.0,
+        2,
+        189.125
+      ],
+      [
+        57,
+        188.875,
+        191.625,
+        2,
+        190.375
+      ],
+      [
+        59,
+        188.5,
+        191.5,
+        2,
+        190.5
+      ],
+      [
+        63,
+        191.375,
+        195.375,
+        2,
+        193.75
+      ],
+      [
+        65,
+        190.625,
+        194.125,
+        2,
+        192.25
+      ],
+      [
+        108,
+        192.0,
+        194.75,
+        3,
+        193.5
+      ],
+      [
+        110,
+        194.625,
+        197.625,
+        3,
+        196.125
+      ],
+      [
+        112,
+        190.625,
+        193.75,
+        3,
+        192.4375
+      ],
+      [
+        114,
+        191.0,
+        194.5,
+        3,
+        192.875
+      ],
+      [
+        116,
+        191.125,
+        194.5,
+        3,
+        193.0
+      ],
+      [
+        118,
+        190.875,
+        194.25,
+        3,
+        193.0
+      ],
+      [
+        135,
+        193.25,
+        197.625,
+        4,
+        195.125
+      ],
+      [
+        137,
+        191.625,
+        197.625,
+        4,
+        194.375
+      ],
+      [
+        141,
+        192.25,
+        195.5,
+        4,
+        194.0
+      ]
+    ]
+  },
+  "wallStraightnessLensTrials": [
+    {
+      "principal": [
+        1372.5,
+        772.0
+      ],
+      "minimumRmsPx": 0.13,
+      "best": 0.00250000000000003,
+      "testedK": [
+        -0.013499999999999984,
+        0.021500000000000047
+      ]
+    },
+    {
+      "principal": [
+        1290.1499999999999,
+        772.0
+      ],
+      "minimumRmsPx": 0.13,
+      "best": 0.00250000000000003,
+      "testedK": [
+        -0.012999999999999984,
+        0.022000000000000047
+      ]
+    },
+    {
+      "principal": [
+        1454.8500000000001,
+        772.0
+      ],
+      "minimumRmsPx": 0.13,
+      "best": 0.00250000000000003,
+      "testedK": [
+        -0.014499999999999985,
+        0.020500000000000046
+      ]
+    },
+    {
+      "principal": [
+        1372.5,
+        725.68
+      ],
+      "minimumRmsPx": 0.13,
+      "best": 0.00250000000000003,
+      "testedK": [
+        -0.013499999999999984,
+        0.021500000000000047
+      ]
+    },
+    {
+      "principal": [
+        1372.5,
+        818.32
+      ],
+      "minimumRmsPx": 0.13,
+      "best": 0.00250000000000003,
+      "testedK": [
+        -0.013499999999999984,
+        0.021500000000000047
+      ]
+    }
+  ],
+  "trials": [
+    {
+      "radialAtHalfWidth": -0.013499999999999984,
+      "principal": [
+        1372.5,
+        772.0
+      ],
+      "omitted": null,
+      "spans": {
+        "front": {
+          "longitudinalDiameterNativePx": [
+            368.172,
+            392.999
+          ],
+          "halfChords": [
+            [
+              186.924,
+              202.801
+            ],
+            [
+              181.332,
+              190.578
+            ]
+          ],
+          "additionalDepartureOfConicPx": 0.0
+        },
+        "rear": {
+          "longitudinalDiameterNativePx": [
+            380.072,
+            397.354
+          ],
+          "halfChords": [
+            [
+              195.101,
+              197.091
+            ],
+            [
+              185.228,
+              200.289
+            ]
+          ],
+          "additionalDepartureOfConicPx": 0.5
+        }
+      },
+      "axleSeparationNativePx": 1676.76,
+      "wheelbaseOverGeometricMeanOperatingDiameter": [
+        4.243139,
+        4.482435
+      ],
+      "conditionalWheelbaseMM": [
+        3054.77,
+        3227.04
+      ]
+    },
+    {
+      "radialAtHalfWidth": 0.00250000000000003,
+      "principal": [
+        1372.5,
+        772.0
+      ],
+      "omitted": null,
+      "spans": {
+        "front": {
+          "longitudinalDiameterNativePx": [
+            361.637,
+            386.001
+          ],
+          "halfChords": [
+            [
+              184.318,
+              200.056
+            ],
+            [
+              177.45,
+              186.426
+            ]
+          ],
+          "additionalDepartureOfConicPx": 0.0
+        },
+        "rear": {
+          "longitudinalDiameterNativePx": [
+            372.884,
+            389.847
+          ],
+          "halfChords": [
+            [
+              190.6,
+              192.537
+            ],
+            [
+              182.461,
+              197.37
+            ]
+          ],
+          "additionalDepartureOfConicPx": 0.5
+        }
+      },
+      "axleSeparationNativePx": 1666.42,
+      "wheelbaseOverGeometricMeanOperatingDiameter": [
+        4.295802,
+        4.537975
+      ],
+      "conditionalWheelbaseMM": [
+        3092.68,
+        3267.03
+      ]
+    },
+    {
+      "radialAtHalfWidth": 0.021500000000000047,
+      "principal": [
+        1372.5,
+        772.0
+      ],
+      "omitted": null,
+      "spans": {
+        "front": {
+          "longitudinalDiameterNativePx": [
+            354.369,
+            378.249
+          ],
+          "halfChords": [
+            [
+              181.372,
+              196.966
+            ],
+            [
+              173.186,
+              181.884
+            ]
+          ],
+          "additionalDepartureOfConicPx": 0.0
+        },
+        "rear": {
+          "longitudinalDiameterNativePx": [
+            364.944,
+            381.516
+          ],
+          "halfChords": [
+            [
+              185.687,
+              187.559
+            ],
+            [
+              179.366,
+              194.069
+            ]
+          ],
+          "additionalDepartureOfConicPx": 0.5
+        }
+      },
+      "axleSeparationNativePx": 1654.62,
+      "wheelbaseOverGeometricMeanOperatingDiameter": [
+        4.355658,
+        4.60107
+      ],
+      "conditionalWheelbaseMM": [
+        3135.77,
+        3312.45
+      ]
+    },
+    {
+      "radialAtHalfWidth": -0.012999999999999984,
+      "principal": [
+        1290.1499999999999,
+        772.0
+      ],
+      "omitted": null,
+      "spans": {
+        "front": {
+          "longitudinalDiameterNativePx": [
+            366.954,
+            391.694
+          ],
+          "halfChords": [
+            [
+              186.394,
+              202.231
+            ],
+            [
+              180.65,
+              189.854
+            ]
+          ],
+          "additionalDepartureOfConicPx": 0.0
+        },
+        "rear": {
+          "longitudinalDiameterNativePx": [
+            381.039,
+            398.365
+          ],
+          "halfChords": [
+            [
+              195.643,
+              197.638
+            ],
+            [
+              185.658,
+              200.751
+            ]
+          ],
+          "additionalDepartureOfConicPx": 0.5
+        }
+      },
+      "axleSeparationNativePx": 1676.76,
+      "wheelbaseOverGeometricMeanOperatingDiameter": [
+        4.244799,
+        4.484154
+      ],
+      "conditionalWheelbaseMM": [
+        3055.96,
+        3228.28
+      ]
+    },
+    {
+      "radialAtHalfWidth": 0.00250000000000003,
+      "principal": [
+        1290.1499999999999,
+        772.0
+      ],
+      "omitted": null,
+      "spans": {
+        "front": {
+          "longitudinalDiameterNativePx": [
+            361.821,
+            386.197
+          ],
+          "halfChords": [
+            [
+              184.4,
+              200.145
+            ],
+            [
+              177.551,
+              186.532
+            ]
+          ],
+          "additionalDepartureOfConicPx": 0.0
+        },
+        "rear": {
+          "longitudinalDiameterNativePx": [
+            372.669,
+            389.622
+          ],
+          "halfChords": [
+            [
+              190.479,
+              192.414
+            ],
+            [
+              182.367,
+              197.268
+            ]
+          ],
+          "additionalDepartureOfConicPx": 0.5
+        }
+      },
+      "axleSeparationNativePx": 1666.37,
+      "wheelbaseOverGeometricMeanOperatingDiameter": [
+        4.2958,
+        4.537971
+      ],
+      "conditionalWheelbaseMM": [
+        3092.68,
+        3267.02
+      ]
+    },
+    {
+      "radialAtHalfWidth": 0.022000000000000047,
+      "principal": [
+        1290.1499999999999,
+        772.0
+      ],
+      "omitted": null,
+      "spans": {
+        "front": {
+          "longitudinalDiameterNativePx": [
+            355.702,
+            379.668
+          ],
+          "halfChords": [
+            [
+              181.989,
+              197.631
+            ],
+            [
+              173.896,
+              182.629
+            ]
+          ],
+          "additionalDepartureOfConicPx": 0.0
+        },
+        "rear": {
+          "longitudinalDiameterNativePx": [
+            363.002,
+            379.474
+          ],
+          "halfChords": [
+            [
+              184.592,
+              186.45
+            ],
+            [
+              178.511,
+              193.142
+            ]
+          ],
+          "additionalDepartureOfConicPx": 0.5
+        }
+      },
+      "axleSeparationNativePx": 1653.84,
+      "wheelbaseOverGeometricMeanOperatingDiameter": [
+        4.357128,
+        4.602525
+      ],
+      "conditionalWheelbaseMM": [
+        3136.83,
+        3313.5
+      ]
+    },
+    {
+      "radialAtHalfWidth": -0.014499999999999985,
+      "principal": [
+        1454.8500000000001,
+        772.0
+      ],
+      "omitted": null,
+      "spans": {
+        "front": {
+          "longitudinalDiameterNativePx": [
+            369.857,
+            394.805
+          ],
+          "halfChords": [
+            [
+              187.657,
+              203.589
+            ],
+            [
+              182.278,
+              191.582
+            ]
+          ],
+          "additionalDepartureOfConicPx": 0.0
+        },
+        "rear": {
+          "longitudinalDiameterNativePx": [
+            379.329,
+            396.578
+          ],
+          "halfChords": [
+            [
+              194.693,
+              196.68
+            ],
+            [
+              184.889,
+              199.924
+            ]
+          ],
+          "additionalDepartureOfConicPx": 0.5
+        }
+      },
+      "axleSeparationNativePx": 1677.61,
+      "wheelbaseOverGeometricMeanOperatingDiameter": [
+        4.239707,
+        4.478854
+      ],
+      "conditionalWheelbaseMM": [
+        3052.29,
+        3224.46
+      ]
+    },
+    {
+      "radialAtHalfWidth": 0.00250000000000003,
+      "principal": [
+        1454.8500000000001,
+        772.0
+      ],
+      "omitted": null,
+      "spans": {
+        "front": {
+          "longitudinalDiameterNativePx": [
+            361.435,
+            385.784
+          ],
+          "halfChords": [
+            [
+              184.225,
+              199.956
+            ],
+            [
+              177.341,
+              186.31
+            ]
+          ],
+          "additionalDepartureOfConicPx": 0.0
+        },
+        "rear": {
+          "longitudinalDiameterNativePx": [
+            373.079,
+            390.052
+          ],
+          "halfChords": [
+            [
+              190.712,
+              192.65
+            ],
+            [
+              182.546,
+              197.461
+            ]
+          ],
+          "additionalDepartureOfConicPx": 0.5
+        }
+      },
+      "axleSeparationNativePx": 1666.39,
+      "wheelbaseOverGeometricMeanOperatingDiameter": [
+        4.295801,
+        4.537976
+      ],
+      "conditionalWheelbaseMM": [
+        3092.68,
+        3267.03
+      ]
+    },
+    {
+      "radialAtHalfWidth": 0.020500000000000046,
+      "principal": [
+        1454.8500000000001,
+        772.0
+      ],
+      "omitted": null,
+      "spans": {
+        "front": {
+          "longitudinalDiameterNativePx": [
+            353.19,
+            376.995
+          ],
+          "halfChords": [
+            [
+              180.806,
+              196.354
+            ],
+            [
+              172.576,
+              181.245
+            ]
+          ],
+          "additionalDepartureOfConicPx": 0.0
+        },
+        "rear": {
+          "longitudinalDiameterNativePx": [
+            366.849,
+            383.519
+          ],
+          "halfChords": [
+            [
+              186.784,
+              188.669
+            ],
+            [
+              180.184,
+              194.953
+            ]
+          ],
+          "additionalDepartureOfConicPx": 0.5
+        }
+      },
+      "axleSeparationNativePx": 1655.0,
+      "wheelbaseOverGeometricMeanOperatingDiameter": [
+        4.352479,
+        4.597801
+      ],
+      "conditionalWheelbaseMM": [
+        3133.48,
+        3310.1
+      ]
+    },
+    {
+      "radialAtHalfWidth": -0.013499999999999984,
+      "principal": [
+        1372.5,
+        725.68
+      ],
+      "omitted": null,
+      "spans": {
+        "front": {
+          "longitudinalDiameterNativePx": [
+            368.219,
+            393.047
+          ],
+          "halfChords": [
+            [
+              186.954,
+              202.82
+            ],
+            [
+              181.351,
+              190.606
+            ]
+          ],
+          "additionalDepartureOfConicPx": 0.0
+        },
+        "rear": {
+          "longitudinalDiameterNativePx": [
+            380.124,
+            397.402
+          ],
+          "halfChords": [
+            [
+              195.122,
+              197.114
+            ],
+            [
+              185.258,
+              200.314
+            ]
+          ],
+          "additionalDepartureOfConicPx": 0.5
+        }
+      },
+      "axleSeparationNativePx": 1676.97,
+      "wheelbaseOverGeometricMeanOperatingDiameter": [
+        4.243147,
+        4.482384
+      ],
+      "conditionalWheelbaseMM": [
+        3054.77,
+        3227.01
+      ]
+    },
+    {
+      "radialAtHalfWidth": 0.00250000000000003,
+      "principal": [
+        1372.5,
+        725.68
+      ],
+      "omitted": null,
+      "spans": {
+        "front": {
+          "longitudinalDiameterNativePx": [
+            361.629,
+            385.993
+          ],
+          "halfChords": [
+            [
+              184.312,
+              200.053
+            ],
+            [
+              177.447,
+              186.421
+            ]
+          ],
+          "additionalDepartureOfConicPx": 0.0
+        },
+        "rear": {
+          "longitudinalDiameterNativePx": [
+            372.875,
+            389.839
+          ],
+          "halfChords": [
+            [
+              190.597,
+              192.533
+            ],
+            [
+              182.456,
+              197.366
+            ]
+          ],
+          "additionalDepartureOfConicPx": 0.5
+        }
+      },
+      "axleSeparationNativePx": 1666.39,
+      "wheelbaseOverGeometricMeanOperatingDiameter": [
+        4.295795,
+        4.537979
+      ],
+      "conditionalWheelbaseMM": [
+        3092.67,
+        3267.03
+      ]
+    },
+    {
+      "radialAtHalfWidth": 0.021500000000000047,
+      "principal": [
+        1372.5,
+        725.68
+      ],
+      "omitted": null,
+      "spans": {
+        "front": {
+          "longitudinalDiameterNativePx": [
+            354.306,
+            378.186
+          ],
+          "halfChords": [
+            [
+              181.333,
+              196.941
+            ],
+            [
+              173.162,
+              181.847
+            ]
+          ],
+          "additionalDepartureOfConicPx": 0.0
+        },
+        "rear": {
+          "longitudinalDiameterNativePx": [
+            364.878,
+            381.46
+          ],
+          "halfChords": [
+            [
+              185.659,
+              187.529
+            ],
+            [
+              179.329,
+              194.042
+            ]
+          ],
+          "additionalDepartureOfConicPx": 0.5
+        }
+      },
+      "axleSeparationNativePx": 1654.32,
+      "wheelbaseOverGeometricMeanOperatingDiameter": [
+        4.355549,
+        4.601049
+      ],
+      "conditionalWheelbaseMM": [
+        3135.69,
+        3312.44
+      ]
+    },
+    {
+      "radialAtHalfWidth": -0.013499999999999984,
+      "principal": [
+        1372.5,
+        818.32
+      ],
+      "omitted": null,
+      "spans": {
+        "front": {
+          "longitudinalDiameterNativePx": [
+            368.136,
+            392.964
+          ],
+          "halfChords": [
+            [
+              186.901,
+              202.788
+            ],
+            [
+              181.32,
+              190.556
+            ]
+          ],
+          "additionalDepartureOfConicPx": 0.0
+        },
+        "rear": {
+          "longitudinalDiameterNativePx": [
+            380.031,
+            397.32
+          ],
+          "halfChords": [
+            [
+              195.086,
+              197.074
+            ],
+            [
+              185.203,
+              200.271
+            ]
+          ],
+          "additionalDepartureOfConicPx": 0.5
+        }
+      },
+      "axleSeparationNativePx": 1676.61,
+      "wheelbaseOverGeometricMeanOperatingDiameter": [
+        4.243128,
+        4.482483
+      ],
+      "conditionalWheelbaseMM": [
+        3054.76,
+        3227.08
+      ]
+    },
+    {
+      "radialAtHalfWidth": 0.00250000000000003,
+      "principal": [
+        1372.5,
+        818.32
+      ],
+      "omitted": null,
+      "spans": {
+        "front": {
+          "longitudinalDiameterNativePx": [
+            361.643,
+            386.007
+          ],
+          "halfChords": [
+            [
+              184.321,
+              200.058
+            ],
+            [
+              177.452,
+              186.429
+            ]
+          ],
+          "additionalDepartureOfConicPx": 0.0
+        },
+        "rear": {
+          "longitudinalDiameterNativePx": [
+            372.89,
+            389.853
+          ],
+          "halfChords": [
+            [
+              190.603,
+              192.54
+            ],
+            [
+              182.465,
+              197.373
+            ]
+          ],
+          "additionalDepartureOfConicPx": 0.5
+        }
+      },
+      "axleSeparationNativePx": 1666.45,
+      "wheelbaseOverGeometricMeanOperatingDiameter": [
+        4.295808,
+        4.537971
+      ],
+      "conditionalWheelbaseMM": [
+        3092.68,
+        3267.02
+      ]
+    },
+    {
+      "radialAtHalfWidth": 0.021500000000000047,
+      "principal": [
+        1372.5,
+        818.32
+      ],
+      "omitted": null,
+      "spans": {
+        "front": {
+          "longitudinalDiameterNativePx": [
+            354.415,
+            378.295
+          ],
+          "halfChords": [
+            [
+              181.403,
+              196.982
+            ],
+            [
+              173.202,
+              181.912
+            ]
+          ],
+          "additionalDepartureOfConicPx": 0.0
+        },
+        "rear": {
+          "longitudinalDiameterNativePx": [
+            364.993,
+            381.556
+          ],
+          "halfChords": [
+            [
+              185.707,
+              187.58
+            ],
+            [
+              179.395,
+              194.088
+            ]
+          ],
+          "additionalDepartureOfConicPx": 0.5
+        }
+      },
+      "axleSeparationNativePx": 1654.85,
+      "wheelbaseOverGeometricMeanOperatingDiameter": [
+        4.35576,
+        4.601083
+      ],
+      "conditionalWheelbaseMM": [
+        3135.84,
+        3312.46
+      ]
+    },
+    {
+      "radialAtHalfWidth": 0.00250000000000003,
+      "principal": [
+        1372.5,
+        772.0
+      ],
+      "omitted": [
+        "front",
+        0
+      ],
+      "spans": {
+        "front": {
+          "longitudinalDiameterNativePx": [
+            353.006,
+            390.923
+          ],
+          "halfChords": [
+            [
+              175.566,
+              202.504
+            ],
+            [
+              177.449,
+              188.892
+            ]
+          ],
+          "additionalDepartureOfConicPx": 0.0
+        },
+        "rear": {
+          "longitudinalDiameterNativePx": [
+            372.884,
+            389.847
+          ],
+          "halfChords": [
+            [
+              190.6,
+              192.537
+            ],
+            [
+              182.461,
+              197.37
+            ]
+          ],
+          "additionalDepartureOfConicPx": 0.5
+        }
+      },
+      "axleSeparationNativePx": 1666.42,
+      "wheelbaseOverGeometricMeanOperatingDiameter": [
+        4.268672,
+        4.593122
+      ],
+      "conditionalWheelbaseMM": [
+        3073.15,
+        3306.73
+      ]
+    },
+    {
+      "radialAtHalfWidth": 0.00250000000000003,
+      "principal": [
+        1372.5,
+        772.0
+      ],
+      "omitted": [
+        "front",
+        1
+      ],
+      "spans": {
+        "front": {
+          "longitudinalDiameterNativePx": [
+            356.458,
+            388.664
+          ],
+          "halfChords": [
+            [
+              179.015,
+              200.275
+            ],
+            [
+              177.45,
+              188.732
+            ]
+          ],
+          "additionalDepartureOfConicPx": 0.0
+        },
+        "rear": {
+          "longitudinalDiameterNativePx": [
+            372.884,
+            389.847
+          ],
+          "halfChords": [
+            [
+              190.6,
+              192.537
+            ],
+            [
+              182.461,
+              197.37
+            ]
+          ],
+          "additionalDepartureOfConicPx": 0.5
+        }
+      },
+      "axleSeparationNativePx": 1666.42,
+      "wheelbaseOverGeometricMeanOperatingDiameter": [
+        4.281059,
+        4.570823
+      ],
+      "conditionalWheelbaseMM": [
+        3082.06,
+        3290.67
+      ]
+    },
+    {
+      "radialAtHalfWidth": 0.00250000000000003,
+      "principal": [
+        1372.5,
+        772.0
+      ],
+      "omitted": [
+        "front",
+        2
+      ],
+      "spans": {
+        "front": {
+          "longitudinalDiameterNativePx": [
+            359.053,
+            390.618
+          ],
+          "halfChords": [
+            [
+              181.657,
+              200.056
+            ],
+            [
+              177.445,
+              190.782
+            ]
+          ],
+          "additionalDepartureOfConicPx": 0.0
+        },
+        "rear": {
+          "longitudinalDiameterNativePx": [
+            372.884,
+            389.847
+          ],
+          "halfChords": [
+            [
+              190.6,
+              192.537
+            ],
+            [
+              182.461,
+              197.37
+            ]
+          ],
+          "additionalDepartureOfConicPx": 0.5
+        }
+      },
+      "axleSeparationNativePx": 1666.42,
+      "wheelbaseOverGeometricMeanOperatingDiameter": [
+        4.270339,
+        4.554277
+      ],
+      "conditionalWheelbaseMM": [
+        3074.35,
+        3278.76
+      ]
+    },
+    {
+      "radialAtHalfWidth": 0.00250000000000003,
+      "principal": [
+        1372.5,
+        772.0
+      ],
+      "omitted": [
+        "front",
+        3
+      ],
+      "spans": {
+        "front": {
+          "longitudinalDiameterNativePx": [
+            358.827,
+            401.726
+          ],
+          "halfChords": [
+            [
+              181.442,
+              200.398
+            ],
+            [
+              177.43,
+              201.33
+            ]
+          ],
+          "additionalDepartureOfConicPx": 0.0
+        },
+        "rear": {
+          "longitudinalDiameterNativePx": [
+            372.884,
+            389.847
+          ],
+          "halfChords": [
+            [
+              190.6,
+              192.537
+            ],
+            [
+              182.461,
+              197.37
+            ]
+          ],
+          "additionalDepartureOfConicPx": 0.5
+        }
+      },
+      "axleSeparationNativePx": 1666.42,
+      "wheelbaseOverGeometricMeanOperatingDiameter": [
+        4.210888,
+        4.555714
+      ],
+      "conditionalWheelbaseMM": [
+        3031.55,
+        3279.8
+      ]
+    },
+    {
+      "radialAtHalfWidth": 0.00250000000000003,
+      "principal": [
+        1372.5,
+        772.0
+      ],
+      "omitted": [
+        "rear",
+        0
+      ],
+      "spans": {
+        "front": {
+          "longitudinalDiameterNativePx": [
+            361.637,
+            386.001
+          ],
+          "halfChords": [
+            [
+              184.318,
+              200.056
+            ],
+            [
+              177.45,
+              186.426
+            ]
+          ],
+          "additionalDepartureOfConicPx": 0.0
+        },
+        "rear": {
+          "longitudinalDiameterNativePx": [
+            372.541,
+            393.935
+          ],
+          "halfChords": [
+            [
+              190.6,
+              195.094
+            ],
+            [
+              182.133,
+              198.877
+            ]
+          ],
+          "additionalDepartureOfConicPx": 0.5
+        }
+      },
+      "axleSeparationNativePx": 1666.42,
+      "wheelbaseOverGeometricMeanOperatingDiameter": [
+        4.273452,
+        4.540061
+      ],
+      "conditionalWheelbaseMM": [
+        3076.59,
+        3268.53
+      ]
+    },
+    {
+      "radialAtHalfWidth": 0.00250000000000003,
+      "principal": [
+        1372.5,
+        772.0
+      ],
+      "omitted": [
+        "rear",
+        1
+      ],
+      "spans": {
+        "front": {
+          "longitudinalDiameterNativePx": [
+            361.637,
+            386.001
+          ],
+          "halfChords": [
+            [
+              184.318,
+              200.056
+            ],
+            [
+              177.45,
+              186.426
+            ]
+          ],
+          "additionalDepartureOfConicPx": 0.0
+        },
+        "rear": {
+          "longitudinalDiameterNativePx": [
+            371.17,
+            391.891
+          ],
+          "halfChords": [
+            [
+              188.818,
+              192.537
+            ],
+            [
+              182.461,
+              199.477
+            ]
+          ],
+          "additionalDepartureOfConicPx": 0.5
+        }
+      },
+      "axleSeparationNativePx": 1666.42,
+      "wheelbaseOverGeometricMeanOperatingDiameter": [
+        4.284585,
+        4.54844
+      ],
+      "conditionalWheelbaseMM": [
+        3084.6,
+        3274.56
+      ]
+    },
+    {
+      "radialAtHalfWidth": 0.00250000000000003,
+      "principal": [
+        1372.5,
+        772.0
+      ],
+      "omitted": [
+        "rear",
+        2
+      ],
+      "spans": {
+        "front": {
+          "longitudinalDiameterNativePx": [
+            361.637,
+            386.001
+          ],
+          "halfChords": [
+            [
+              184.318,
+              200.056
+            ],
+            [
+              177.45,
+              186.426
+            ]
+          ],
+          "additionalDepartureOfConicPx": 0.0
+        },
+        "rear": {
+          "longitudinalDiameterNativePx": [
+            372.479,
+            395.918
+          ],
+          "halfChords": [
+            [
+              190.533,
+              194.063
+            ],
+            [
+              182.135,
+              202.014
+            ]
+          ],
+          "additionalDepartureOfConicPx": 0.5
+        }
+      },
+      "axleSeparationNativePx": 1666.42,
+      "wheelbaseOverGeometricMeanOperatingDiameter": [
+        4.262739,
+        4.540443
+      ],
+      "conditionalWheelbaseMM": [
+        3068.88,
+        3268.8
+      ]
+    },
+    {
+      "radialAtHalfWidth": 0.00250000000000003,
+      "principal": [
+        1372.5,
+        772.0
+      ],
+      "omitted": [
+        "rear",
+        3
+      ],
+      "spans": {
+        "front": {
+          "longitudinalDiameterNativePx": [
+            361.637,
+            386.001
+          ],
+          "halfChords": [
+            [
+              184.318,
+              200.056
+            ],
+            [
+              177.45,
+              186.426
+            ]
+          ],
+          "additionalDepartureOfConicPx": 0.0
+        },
+        "rear": {
+          "longitudinalDiameterNativePx": [
+            376.253,
+            393.411
+          ],
+          "halfChords": [
+            [
+              190.806,
+              192.577
+            ],
+            [
+              185.521,
+              201.015
+            ]
+          ],
+          "additionalDepartureOfConicPx": 0.25
+        }
+      },
+      "axleSeparationNativePx": 1666.42,
+      "wheelbaseOverGeometricMeanOperatingDiameter": [
+        4.276298,
+        4.517609
+      ],
+      "conditionalWheelbaseMM": [
+        3078.64,
+        3252.36
+      ]
+    },
+    {
+      "radialAtHalfWidth": 0.00250000000000003,
+      "principal": [
+        1372.5,
+        772.0
+      ],
+      "omitted": [
+        "rear",
+        4
+      ],
+      "spans": {
+        "front": {
+          "longitudinalDiameterNativePx": [
+            361.637,
+            386.001
+          ],
+          "halfChords": [
+            [
+              184.318,
+              200.056
+            ],
+            [
+              177.45,
+              186.426
+            ]
+          ],
+          "additionalDepartureOfConicPx": 0.0
+        },
+        "rear": {
+          "longitudinalDiameterNativePx": [
+            372.529,
+            390.104
+          ],
+          "halfChords": [
+            [
+              190.6,
+              192.537
+            ],
+            [
+              182.122,
+              197.633
+            ]
+          ],
+          "additionalDepartureOfConicPx": 0.5
+        }
+      },
+      "axleSeparationNativePx": 1666.42,
+      "wheelbaseOverGeometricMeanOperatingDiameter": [
+        4.294389,
+        4.540135
+      ],
+      "conditionalWheelbaseMM": [
+        3091.66,
+        3268.58
+      ]
+    }
+  ],
+  "envelopeAtMarkedNominalDiametersMM": [
+    3031.55,
+    3313.5
+  ],
+  "formula": "Multiply each conditional endpoint by sqrt((actual effective front diameter / 710) * (actual effective rear diameter / 730)) to change the mounted circumference datum. Distances Df,Dr are contact-free physical diameters in millimetres. The native axle separation divided by the geometric mean of both local longitudinal magnifications is exact on a common projective line. Unequal transverse track, suspension height, residual steering and axial offsets between the tread and the observed hub affect its application to a real car. The blue garage tyres and the marked Goodwood fittings are compared conditionally.",
+  "limits": "One garage exposure, circular free-tread sections and shared longitudinal axle direction. The complete casing is partly occluded. Dark shoulders and loaded footprints are excluded. Measured edge width, departure from one conic, lens principal point and curvature, and omission of whole free sectors are exposed. Tyre operation and differences between the garage car and the moving car have no published tolerance. The source has no camera EXIF. The factory has not published a wheelbase.",
+  "wheelbaseCandidates": {
+    "modelMM": 3185,
+    "earlierPackageMM": 3150,
+    "originalCalibrationCandidateMM": [
+      3185,
+      3205
+    ],
+    "modelProvenance": "The original nine-camera calibration compared two preset wheelbases under assumed tyre and flange dimensions. The earlier package recorded 3150 mm as an input. The studio side camera used axles at X = \u00b11.5925 m.",
+    "stationaryBlue": {
+      "source": "https://images.evo.co.uk/evo/2026/04%20April/Red%20Bull%20RB17%20evo%2003_xfipf4.jpg",
+      "nominalOutsideDiameterMM": {
+        "front": 710,
+        "rear": 730
+      },
+      "trialCount": 24,
+      "completeEnvelopeMM": [
+        3031.55,
+        3313.5
+      ],
+      "commonOverlapMM": [
+        3136.83,
+        3224.46
+      ],
+      "centreLensTrialRangeMM": [
+        3092.68,
+        3267.03
+      ],
+      "requiredTreadChordAt3150px": 380.86,
+      "requiredTreadChordAt3185px": 376.67
+    },
+    "studioSilver": {
+      "source": "https://www.topgear.com/sites/default/files/2025/12/004_0.jpg",
+      "hubPicksNativePx": [
+        [
+          3224,
+          4360
+        ],
+        [
+          10803,
+          4327
+        ]
+      ],
+      "projectedHubSpacingPx": 7579.07,
+      "frontFlangeDiameterPx": [
+        1202.3,
+        1207.1
+      ],
+      "rearFlangeDiameterPx": [
+        1222.4,
+        1228.1
+      ],
+      "requiredGeometricMeanExternalFlangeDiameterMM": {
+        "3150": [
+          503.9,
+          506.0
+        ],
+        "3185": [
+          509.5,
+          511.7
+        ]
+      }
+    },
+    "tyreMarkings": {
+      "front": "31/71-18",
+      "rear": "34/73-18",
+      "beadSeatDiameterMM": 457.2,
+      "frontPhoto": "https://levolant.jp/wp-content/uploads/2026/07/RB17_06_LV_260728_Goodwood_FoS.jpg",
+      "rearPhoto": "https://levolant.jp/wp-content/uploads/2026/07/RB17_07_LV_260728_Goodwood_FoS.jpg"
+    },
+    "conclusion": "Both candidates lie within every tested parked-blue image interval. The silver image resolves the flange and hub spacing in pixels. Absolute scale still requires a measured external flange or operating tyre diameter."
+  }
+}

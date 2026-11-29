@@ -722,7 +722,7 @@ async function boot() {
     await Promise.all([rendererP, app.fx.init(), app.rainFx.init(), app.cars.init(), app.people.init()]);
     // rain first (it is everywhere), then the smoke, spray and sparks in front of it; both share the wind and the
     // camera's motion
-    app.renderer.onTransparent = (pass, r) => { app.rainFx.wind = app.fx.wind; app.rainFx.camVel = app.fx.camVel; app.rainFx.draw(pass, r); app.fx.draw(pass, r); };
+    app.renderer.onTransparent = (pass, r) => { app.cars.drawGlazing(pass, r); app.rainFx.wind = app.fx.wind; app.rainFx.camVel = app.fx.camVel; app.rainFx.draw(pass, r); app.fx.draw(pass, r); };
     app.textures = textures;
     app.renderer.add(app.cars);
     app.renderer.add(app.people);

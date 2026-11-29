@@ -12,6 +12,7 @@ import { Trees } from './world/trees.js';
 import { Grass } from './world/grass.js';
 import { Renderer } from './render/renderer.js';
 import { Cars } from './render/cars.js';
+import { People } from './render/people.js';
 import { Particles } from './render/particles.js';
 import { Rain } from './render/rain.js';
 import { StaticScene } from './render/static.js';
@@ -20,6 +21,9 @@ import { buildTrackside } from './world/trackside.js';
 import { createSignAtlas } from './world/signs.js';
 import { getCarModel, setCarModels, prototypeCar } from './world/carslot.js';
 import { loadCarModels } from './world/carassets.js';
+import { loadDriverBody } from './world/people/driverasset.js';
+import { loadDriverHelmet } from './world/people/helmetasset.js';
+import { DriverRig } from './world/people/rig.js';
 import { Game } from './game/game.js';
 import { Input } from './game/input.js';
 import { CAMERA_MODES } from './game/camera.js';
@@ -361,9 +365,13 @@ function toTitle(focus, keepDemo = false, keepMenu = false) {
 }
 function enterHud() {
   app.ui.showHud(); app.flow = 'race';
+  if (app.game?.isLeMansBoarding()) {
+    try { canvas.requestPointerLock?.()?.catch?.(() => {}); } catch { /* ignore */ }
+  }
   const race = app.game.race;
   // (online the server holds the car until the green, so there is no launch to prime)
-  if (race.standingStart && race.phase === 'grid' && !app.ui.online) app.ui.message('Hold throttle for lights out', 'info', 4);
+  if (race.lemans && race.phase === 'grid' && !app.ui.online) app.ui.message('Wait for lights out · WASD sprint · E door · C eye cam', 'info', 5);
+  else if (race.standingStart && race.phase === 'grid' && !app.ui.online) app.ui.message('Hold throttle for lights out', 'info', 4);
 }
 
 function startDemo(car = app.ui.settings.car) {
@@ -478,7 +486,7 @@ function installWorld(w) {
   app.world = w;
   r.setScene(w.rt, w.scene.signTex);
   Object.assign(app, { track: w.track, sampler: w.sampler, terrain: w.terrain, terrainTex: w.terrainTex, road: w.road, scene: w.scene, trackside: w.trackside, trees: w.trees, grass: w.grass });
-  app.game = new Game({ track: w.track, cars: app.cars, model: app.carModel, models: app.carModels, sampler: w.sampler, input: app.input, setEvening: app.setEvening, setStartLights: w.setStartLights, lights: r.lights, renderer: r, fx: app.fx, dev: DEV });
+  app.game = new Game({ track: w.track, cars: app.cars, people: app.people, driverRig: app.driverRig, model: app.carModel, models: app.carModels, sampler: w.sampler, input: app.input, setEvening: app.setEvening, setStartLights: w.setStartLights, lights: r.lights, renderer: r, fx: app.fx, dev: DEV });
   // circuit outline for the minimap
   const tr = w.track, step = 6, np = Math.floor(tr.n / step), pts = new Float32Array(np * 2);
   for (let i = 0; i < np; i++) { pts[i * 2] = tr.px[i * step]; pts[i * 2 + 1] = tr.pz[i * step]; }
@@ -546,6 +554,16 @@ function applyVolumes() {
 function flowTick(dt) {
   const g = app.game, ui = app.ui, inp = app.input, race = g.race, pl = race.player;
   const onHud = ui.screen === 'hud';
+  const mouseLockActive = onHud && !g.paused && !app.freeCam && g.isLeMansBoarding();
+  inp.mouseCapture = mouseLockActive;
+  const wantCursor = mouseLockActive ? 'none' : '';
+  if (document.body.style.cursor !== wantCursor) {
+    document.body.style.cursor = wantCursor;
+    canvas.style.cursor = wantCursor;
+  }
+  if (!mouseLockActive && document.pointerLockElement === canvas) {
+    try { document.exitPointerLock?.(); } catch { /* ignore */ }
+  }
   g.inputEnabled = onHud;
   inp.touch = ui.touch;
   inp.poll(dt, pl ? pl.speed : 0);
@@ -556,7 +574,11 @@ function flowTick(dt) {
   if (pad.pause) ui.nav('pause');
   const a = inp.actions;
   if (onHud && !g.paused) {
-    if (a.camera) { g.cycleCamera(); ui.setSetting('camera', CAMERA_MODES[g.camera.mode]); }
+    if (a.camera) {
+      const lmView = g.cycleCamera();
+      if (lmView) ui.message(lmView === 'eye' ? 'Eye cam' : 'Chase cam', 'info', 1.5);
+      else ui.setSetting('camera', CAMERA_MODES[g.camera.mode]);
+    }
     if (a.respawn) g.respawn();
     if (a.skip) skipFormation();
   }
@@ -587,7 +609,8 @@ function flowTick(dt) {
       else if (mine || myCol || nearCol || isGreen) app.audio.event(e, mine || isGreen || myCol);
     }
     if (!pl) continue;
-    if (e.type === 'jumpStart' && mine) ui.message('Jump start  +' + e.penalty + ' s', 'warn', 6);
+    if (e.type === 'jumpStart' && mine) ui.message(e.dsq ? 'Jump start — DISQUALIFIED' : 'Jump start  +' + e.penalty + ' s', 'warn', e.dsq ? 9 : 6);
+    if (e.type === 'doorPrompt' && mine) ui.message('Press E to open door', 'info', 4);
     if (e.type === 'flashback' && mine) ui.message('Flashback ' + e.count + '  (hold F)', 'info', 2);
     if (e.type === 'lap' && mine && e.lap <= race.laps) {
       if (e.overallBest) ui.message('Fastest lap  ' + fmtLap(e.time), 'best', 4);
@@ -606,10 +629,13 @@ function frame(dt) {
   if (g && g.race) {
     // the road lays its rubber along the race's racing line (built with the race; once per line)
     const line = g.race.line, t = g.race.track;
-    if (line && t && t._rubberLine !== line && app.road && app.road.track === t) {
-      t._rubberLine = line;
-      t.lineD = Float32Array.from({ length: t.n }, (_, i) => line.offsetAt(i * t.ds));
-      app.road.updateData();
+    if (app.road && app.road.track === t) {
+      app.road.setLeMans(g.race.lemans);
+      if (line && t && t._rubberLine !== line) {
+        t._rubberLine = line;
+        t.lineD = Float32Array.from({ length: t.n }, (_, i) => line.offsetAt(i * t.ds));
+        app.road.updateData();
+      }
     }
     g.camera.aspect = app.renderer.width / app.renderer.height;
     const extInp = polled ? (app.ui.screen === 'hud' && !g.paused && g.race.player ? app.input.state : null) : undefined;
@@ -678,21 +704,27 @@ async function boot() {
     if (!CIRCUITS.some((c) => c.id === id)) id = CIRCUITS[0].id;
     ui.setLoading(0.03, 'Waking the GPU', circuitById(id).name);
     const carModelsP = loadCarModels();               // (decompresses in the browser while the textures bake)
+    const driverBodyP = loadDriverBody();
+    const driverHelmetP = loadDriverHelmet();
     const textures = await bakeTextures(); await mark('textures', 0.12, 'Compiling the light');
     app.renderer = new Renderer();
     const rendererP = app.renderer.init(textures, null);     // (its shaders compile while the cars' meshes are prepared)
     app.fx = new Particles();
     app.rainFx = new Rain();
-    app.carModels = [...await carModelsP, prototypeCar()];
+    const [loadedCars, driverBody, driverHelmet] = await Promise.all([carModelsP, driverBodyP, driverHelmetP]);
+    app.carModels = [...loadedCars, prototypeCar()];
     setCarModels(app.carModels);
     app.carModel = getCarModel();
     app.cars = new Cars(app.carModels, 20);
-    await Promise.all([rendererP, app.fx.init(), app.rainFx.init(), app.cars.init()]);
+    app.people = new People(driverBody, driverHelmet, 20);
+    app.driverRig = new DriverRig(driverBody, driverHelmet);
+    await Promise.all([rendererP, app.fx.init(), app.rainFx.init(), app.cars.init(), app.people.init()]);
     // rain first (it is everywhere), then the smoke, spray and sparks in front of it; both share the wind and the
     // camera's motion
     app.renderer.onTransparent = (pass, r) => { app.rainFx.wind = app.fx.wind; app.rainFx.camVel = app.fx.camVel; app.rainFx.draw(pass, r); app.fx.draw(pass, r); };
     app.textures = textures;
     app.renderer.add(app.cars);
+    app.renderer.add(app.people);
     app.input = new Input();
     app.audio = new GameAudio(); await mark('renderer', 0.25, 'Sculpting the land');
     const w = await buildWorld(id, (p, label) => mark('world', 0.25 + p * 0.7, label));
@@ -716,6 +748,11 @@ async function boot() {
       app.audio.init().then((ok) => { if (ok) { applyVolumes(); unwake(); } });
     };
     for (const t of WAKE) window.addEventListener(t, wake, { passive: true });
+    canvas.addEventListener('mousedown', () => {
+      if (app.ui.screen === 'hud' && app.game && !app.game.paused && !app.freeCam && app.game.isLeMansBoarding() && document.pointerLockElement !== canvas) {
+        try { canvas.requestPointerLock?.()?.catch?.(() => {}); } catch { /* ignore */ }
+      }
+    });
     document.addEventListener('visibilitychange', () => {
       if (document.hidden && app.flow === 'race' && app.ui.screen === 'hud' && app.game.state !== 'finished') { app.ui.showPause(); handlers.onPause(); }
       netAway();                                   // a hidden tab stops driving: the room's AI holds the car

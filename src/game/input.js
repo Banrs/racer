@@ -95,7 +95,9 @@ class Input {
     this.padPrev = [];
     this.usingPad = false;
     this.touch = null;                 // optional { active, steer, throttle, brake, boost } supplied by the UI
-    this.state = { steer: 0, throttle: 0, brake: 0, handbrake: 0, shiftUp: false, shiftDown: false, boost: false, boostHit: false };
+    this.mouseCapture = false;         // true during active HUD gameplay: mouse movement pans the camera
+    this._mdx = 0; this._mdy = 0;
+    this.state = { steer: 0, throttle: 0, brake: 0, handbrake: 0, shiftUp: false, shiftDown: false, boost: false, boostHit: false, interact: false, lookX: 0, lookY: 0 };
     this.actions = { camera: false, respawn: false, skip: false, netStats: false };      // edge events from keyboard or gamepad
     this.pad = { up: false, down: false, left: false, right: false, accept: false, back: false, pause: false };   // gamepad-only menu navigation
     const drive = new Set(['ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight', 'Space', 'KeyW', 'KeyA', 'KeyS', 'KeyD']);
@@ -108,7 +110,13 @@ class Input {
       if (drive.has(e.code)) e.preventDefault();
     });
     target.addEventListener('keyup', (e) => { this.keys.delete(e.code); });
-    target.addEventListener('blur', () => { this.keys.clear(); this.pressed.clear(); });
+    target.addEventListener('mousemove', (e) => {
+      const locked = typeof document !== 'undefined' && !!document.pointerLockElement;
+      if (!locked && !this.mouseCapture) return;
+      const dx = e.movementX || 0, dy = e.movementY || 0;
+      if (Math.abs(dx) < 350 && Math.abs(dy) < 350) { this._mdx += dx; this._mdy += dy; }
+    });
+    target.addEventListener('blur', () => { this.keys.clear(); this.pressed.clear(); this._mdx = 0; this._mdy = 0; });
   }
 
   _pad() {
@@ -131,6 +139,7 @@ class Input {
     let steer = ks.steer, throttle = ks.throttle, brake = ks.brake;
     let handbrake = down('KeyH') ? 1 : 0, boost = down('ShiftLeft', 'ShiftRight'), boostHit = hit('ShiftLeft', 'ShiftRight');
     let up = hit('KeyE', 'KeyX'), dn = hit('KeyQ', 'KeyZ');
+    let interact = hit('KeyE', 'KeyF');                      // Le Mans start: open door / enter car
     let lookBack = down('KeyB');                             // held: the rear-facing onboard camera
     let rewind = down('KeyF');                               // held: flashback (hotlap sessions)
     a.camera = hit('KeyC'); a.respawn = hit('KeyR'); a.skip = hit('Enter'); a.netStats = hit('F8');
@@ -151,6 +160,7 @@ class Input {
       if (this.usingPad) { steer = sx; throttle = gt; brake = gb; this.shaper.sync(sx, gt, gb); }
       boost = boost || b(0) > 0.5;
       boostHit = edge(26, b(0) > 0.5) || boostHit;     // a press (latched between polls): toggles F1 Overtake
+      interact = interact || boostHit;
       lookBack = lookBack || b(10) > 0.5;                    // left stick click
       rewind = rewind || b(11) > 0.5;                        // right stick click
       const e1 = edge(1), e5 = edge(5), e2 = edge(2), e4 = edge(4);
@@ -169,7 +179,9 @@ class Input {
     pr.clear();
     s.keyboardSteer = !(p && this.usingPad) && !tLive;
     s.steer = clamp(steer, -1, 1); s.throttle = clamp(throttle, 0, 1); s.brake = clamp(brake, 0, 1);
-    s.handbrake = handbrake; s.boost = boost; s.boostHit = boostHit; s.shiftUp = up; s.shiftDown = dn; s.lookBack = lookBack; s.rewind = rewind;
+    s.handbrake = handbrake; s.boost = boost; s.boostHit = boostHit; s.shiftUp = up; s.shiftDown = dn; s.interact = interact; s.lookBack = lookBack; s.rewind = rewind;
+    s.lookX = this._mdx; s.lookY = this._mdy;
+    this._mdx = 0; this._mdy = 0;
     return s;
   }
 }

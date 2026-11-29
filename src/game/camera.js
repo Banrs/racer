@@ -73,12 +73,17 @@ function onboardRig(anchors, dims, carClass) {
   const h = D.height || 1.15, wb = D.wheelbase || 3.1;
   const f1 = carClass === 'f1';
   const tcam = A.tcam || [0, h + 0.07, wb * (f1 ? 0.04 : 0.06)];
-  const cockpit = A.cockpit || (f1 ? [0, h * 0.72, -wb * 0.10] : null);
+  const rawCockpit = A.cockpit || (f1 ? [0, h * 0.72, -wb * 0.10] : null);
+  // Raise the driving cockpit eye position for a commanding sightline over the steering wheel & dash while keeping roof clearance
+  const cockpit = rawCockpit
+    ? (f1 ? [rawCockpit[0], rawCockpit[1] + 0.045, rawCockpit[2]]
+      : [rawCockpit[0], rawCockpit[1] + 0.085, rawCockpit[2] - 0.010])
+    : null;
   return {
     f1, cycle: f1 ? F1_CYCLE : LMH_CYCLE,
     tcam: f1 ? [0, tcam[1], tcam[2]] : tcam,
     tcamPitch: A.tcamPitch ?? (f1 ? -0.08 : -0.10), tcamFov: A.tcamFov ?? (f1 ? 67 : 62),
-    cockpit, cockpitPitch: A.cockpitPitch ?? (f1 ? -0.13 : -0.05),
+    cockpit, cockpitPitch: f1 ? (A.cockpitPitch ?? -0.13) : (A.cockpitPitch ? A.cockpitPitch - 0.04 : -0.055),
     cockpitFov: A.cockpitFov ?? (f1 ? 78 : 56),
     bonnet: A.bonnet || null,
     wingcam: A.wingcam || [0, h * 0.50, -Math.max(wb * 0.70, (D.length || 0) * 0.46)],
@@ -95,6 +100,10 @@ class CarCamera {
     this.world = m4.create();
     this.eye = v3.create(); this.fovY = 58 * DEG;
     this._mode = 0;
+    this.lemansView = 'chase';      // during Le Mans sprint: ONLY 'chase' or 'eye' cam!
+    this.panYaw = 0;                // mouse camera pan yaw (rad, + = left)
+    this.panPitch = 0;              // mouse camera pan pitch (rad, + = up)
+    this._panIdle = 0;
     this.aspect = 16 / 9;           // viewport width / height, set by the host each frame
     this.lookBack = false;          // held: the rear-facing roll-hoop camera
     this.yaw = spring(); this.pitch = spring(); this.height = spring(); this.slip = spring();
@@ -130,7 +139,26 @@ class CarCamera {
     do { k = (k + 1) % cycle.length; } while (!this.available(cycle[k]));
     this._mode = this._want = cycle[k]; this.fresh = true;
   }
-  reset() { this.fresh = true; }
+  toggleLeMansView() {
+    this.lemansView = this.lemansView === 'eye' ? 'chase' : 'eye';
+    this.panYaw = 0; this.panPitch = 0; this._panIdle = 0;
+    this.fresh = true;
+    return this.lemansView;
+  }
+  pan(dx, dy, dt, autoCenter = false) {
+    if (dx || dy) {
+      this.panYaw = wrapAngle(this.panYaw - dx * 0.0024);
+      this.panPitch = clamp(this.panPitch - dy * 0.0022, -0.55, 0.72);
+      this._panIdle = 0;
+    } else if (autoCenter && dt > 0) {
+      this._panIdle += dt;
+      if (this._panIdle > 1.6) {
+        this.panYaw = damp(this.panYaw, 0, 3.5, dt);
+        this.panPitch = damp(this.panPitch, 0, 3.5, dt);
+      }
+    }
+  }
+  reset() { this.fresh = true; this.panYaw = 0; this.panPitch = 0; this._panIdle = 0; }
 
   _look(eye, fx, fy, fz, roll) {
     const l = Math.hypot(fx, fy, fz) || 1; fx /= l; fy /= l; fz /= l;
@@ -162,7 +190,7 @@ class CarCamera {
     const p = car.pos, sp = car.speed, mode = this._mode;
     const fast = smoothstep(18, 100, sp);          // 100 m/s = 360 km/h, about the car's top speed
     const rear = this.lookBack && !(this.orbit > 0);
-    const fovT = rear || mode === TCAM ? this._fov(this.rig.tcamFov + (this.rig.f1 ? 3 : 4) * fast, 84)
+    const fovT = mode === TCAM ? this._fov(this.rig.tcamFov + (this.rig.f1 ? 3 : 4) * fast, 84)
       : mode === COCKPIT ? this._fov(this.rig.cockpitFov + (this.rig.f1 ? 2 : 3) * fast, 76)
         : mode === WING ? this._fov(this.rig.wingcamFov + 4 * fast, 76)
           : (mode === CHASE ? 60 + 12 * fast : mode === BONNET ? 64 + 10 * fast : 70 + 12 * fast) * DEG;
@@ -179,10 +207,17 @@ class CarCamera {
       this.fresh = false;
       return;
     }
+    if (car.lemans && !rear) {
+      this._lemans(dt, car, f, u, r);
+      this.fresh = false;
+      return;
+    }
+    this._lmActive = false;
     const ch = this.anchors?.chase?.[1] ?? 0.7;
-    if (rear || mode === TCAM) this._tcam(dt, car, f, u, r, rear);
+    if (mode === TCAM) this._tcam(dt, car, f, u, r, rear);
     else if (mode === COCKPIT) {
-      if (this.rig.f1) this._f1Cockpit(dt, car, f, u, r);
+      if (rear) this._cockpitRear(dt, car, f, u, r);
+      else if (this.rig.f1) this._f1Cockpit(dt, car, f, u, r);
       else this._cockpit(dt, car, f, u, r);
     }
     else if (mode === CHASE) {
@@ -210,20 +245,27 @@ class CarCamera {
       const dx = -sy * cp, dy = spi, dz = -cy * cp;
       const dist = 6.3 + 1.3 * fast, h = 1.62;
       const ax = p[0], ay = this.height.x, az = p[2];
-      eye[0] = ax - dx * dist; eye[1] = ay - dy * dist + (h - 0.7); eye[2] = az - dz * dist;
+      // Rear-view in chase mode mirrors ahead of the car looking back at the car and trailing pack
+      const dir = rear ? -1 : 1;
+      eye[0] = ax - dx * dist * dir; eye[1] = ay - dy * dist * dir + (h - 0.7); eye[2] = az - dz * dist * dir;
       if (this.ground) eye[1] = Math.max(eye[1], this.ground(eye[0], eye[2]) + 0.55);
       // A level chase horizon keeps the road's actual crossfall visible while cornering.
-      this._look(eye, ax + dx * 12 - eye[0], ay + dy * 12 + 0.45 - eye[1], az + dz * 12 - eye[2], 0);
+      this._look(eye, ax + dx * 12 * dir - eye[0], ay + dy * 12 * dir + 0.45 - eye[1], az + dz * 12 * dir - eye[2], 0);
     } else {
-      // in-car views: the eye is fixed to the body; the view direction follows the body with its quick pitch and roll
-      // smoothed (a head on a neck, not a camera bolted to the tub), so kerbs and gear-shift pitch do not shake the horizon
-      const a = mode === BONNET ? this.rig.bonnet : mode === WING ? this.rig.wingcam : [0, 0.5, -2.3];
+      // in-car / body-mounted views: bonnet, nose, wing — rear view reflects each view's mirrored longitudinal/height mount
+      const D = this._dims || {};
+      const a = !rear
+        ? (mode === BONNET ? this.rig.bonnet : mode === WING ? this.rig.wingcam : [0, 0.5, -2.3])
+        : (mode === BONNET ? [0, Math.max((this.rig.bonnet?.[1] ?? 0.96) + 0.16, (D.height || 1.15) + 0.04), -(this.rig.bonnet?.[2] ?? -1.23) * 0.85]
+          : mode === WING ? [0, (this.rig.wingcam?.[1] ?? 0.6) + 0.32, -(this.rig.wingcam?.[2] ?? -2.2)]
+            : [0, 0.58, (D.length || 4.8) * 0.52]);
       this._placeEye(p, a, f, u, r);
       const bodyPitch = Math.asin(clamp(f[1], -1, 1)), headRoll = this._headRoll(car, r);
       if (this.fresh) { settle(this.lookPitch, bodyPitch); settle(this.lookRoll, headRoll); }
       track(this.lookPitch, bodyPitch, 0, 12, dt);
       track(this.lookRoll, headRoll, 0, 10, dt);
-      this._aim(eye, f, 0, this.lookPitch.x + (mode === WING ? this.rig.wingcamPitch : -0.03), this.lookRoll.x);
+      if (rear) this._aim(eye, f, Math.PI, -this.lookPitch.x - 0.06, -this.lookRoll.x);
+      else this._aim(eye, f, 0, this.lookPitch.x + (mode === WING ? this.rig.wingcamPitch : -0.03), this.lookRoll.x);
     }
     this.fresh = false;
   }
@@ -323,6 +365,172 @@ class CarCamera {
     eye[1] = p[1] + r[1] * x + u[1] * y - f[1] * z;
     eye[2] = p[2] + r[2] * x + u[2] * y - f[2] * z;
     this._aim(eye, f, this.headYaw.x, this.lookPitch.x + R.cockpitPitch + this.headPitch.x, this.lookRoll.x + this.headRoll.x);
+  }
+
+  // Cockpit rear-view: reflects the cockpit's rear-view mirror camera position (just above the closed-cockpit
+  // roof/bulkhead on LMH or headrest on F1 so the rear bulkhead never blocks the mirror view) using the cockpit lens.
+  _cockpitRear(dt, car, f, u, r) {
+    const R = this.rig, a = R.cockpit, p = car.pos, eye = this.eye;
+    const rearMount = R.f1
+      ? [0, R.tcam[1] - 0.06, a[2] - 0.04]
+      : [a[0] * 0.35, Math.max(a[1] + 0.38, R.tcam[1] - 0.04), 0.16];
+    this._placeEye(p, rearMount, f, u, r);
+    const bodyPitch = Math.asin(clamp(f[1], -1, 1)), headRoll = this._headRoll(car, r);
+    if (this.fresh) { settle(this.lookPitch, bodyPitch); settle(this.lookRoll, headRoll); }
+    track(this.lookPitch, bodyPitch, 0, 12, dt);
+    track(this.lookRoll, headRoll, 0, 10, dt);
+    this._aim(eye, f, Math.PI, -this.lookPitch.x - 0.08, -this.lookRoll.x);
+  }
+
+  // Le Mans start camera: ONLY Chase or Eye cam (toggled by C, with free mouse panning in both!).
+  // NEVER forces Chase into Eye view when entering the cockpit — stays in whichever view the player chose, then
+  // smoothly animates into the player's selected driving camera at the end of 'fire' (unlocking all driving cameras!).
+  _lemans(dt, car, f, u, r) {
+    const lm = car.lemans, st = lm.stage, t = lm.t || 0;
+    const dp = lm.driverPos, mp = lm.markPos, cp = car.pos, eye = this.eye;
+    const ep = lm.eyePos || [dp[0], dp[1] + 1.56, dp[2]];
+    const hf = lm.headFwd || f;
+    const hu = lm.headUp || UP;
+
+    // Base forward heading on XZ: follows live runner heading on foot, or car flank heading when entering
+    let baseYaw;
+    if (lm.yaw != null && (st === 'wait' || st === 'dsq' || st === 'react' || st === 'run')) {
+      baseYaw = lm.yaw;
+    } else if (st === 'enter' || st === 'fire') {
+      baseYaw = Math.atan2(-r[0], -r[2]); // facing into the left door flank from outside
+    } else {
+      const dx = cp[0] - mp[0], dz = cp[2] - mp[2];
+      baseYaw = Math.atan2(-dx, -dz);
+    }
+
+    // Mouse-panned third-person Chase orbit around the driver (free 360° yaw + pitch!)
+    const orbitYaw = baseYaw + this.panYaw;
+    const orbitPitch = clamp(0.16 - this.panPitch, -0.35, 0.72);
+    const cy = Math.cos(orbitYaw), sy = Math.sin(orbitYaw), cpi = Math.cos(orbitPitch), spi = Math.sin(orbitPitch);
+    const lookX = -sy * cpi, lookY = -spi, lookZ = -cy * cpi;
+    const pivotX = (st === 'enter' || st === 'fire') ? cp[0] - r[0] * 0.55 : dp[0];
+    const pivotY = (st === 'enter' || st === 'fire') ? cp[1] + 0.92 : dp[1] + 1.24;
+    const pivotZ = (st === 'enter' || st === 'fire') ? cp[2] - r[2] * 0.55 : dp[2];
+    const orbitDist = (st === 'enter' || st === 'fire') ? 2.85 : 2.55;
+    const chaseEyeX = pivotX - lookX * orbitDist;
+    const chaseEyeY = pivotY - lookY * orbitDist;
+    const chaseEyeZ = pivotZ - lookZ * orbitDist;
+    const chaseAimX = pivotX + lookX * 5.0;
+    const chaseAimY = pivotY + lookY * 5.0;
+    const chaseAimZ = pivotZ + lookZ * 5.0;
+
+    // First-person Eye cam (within the driver's visor, with free mouse look panYaw/panPitch!)
+    const hfYaw = Math.atan2(-hf[0], -hf[2]) + this.panYaw;
+    const hfPitch = clamp(Math.asin(clamp(hf[1], -0.98, 0.98)) + this.panPitch, -1.1, 1.1);
+    const ecy = Math.cos(hfYaw), esy = Math.sin(hfYaw), ecp = Math.cos(hfPitch), esp = Math.sin(hfPitch);
+    const helmAimX = ep[0] - esy * ecp * 10;
+    const helmAimY = ep[1] + esp * 10;
+    const helmAimZ = ep[2] - ecy * ecp * 10;
+    const headRightY = hf[2] * hu[0] - hf[0] * hu[2];
+    const helmRoll = clamp(Math.atan2(headRightY, Math.max(0.25, hu[1])) * 0.30, -0.20, 0.20);
+    const cockpitFov = this._fov(this.rig.cockpitFov, 76);
+
+    const eyeMode = this.lemansView === 'eye';
+    let txEye = chaseEyeX, tyEye = chaseEyeY, tzEye = chaseEyeZ;
+    let txAim = chaseAimX, tyAim = chaseAimY, tzAim = chaseAimZ;
+    let rollGoal = 0;
+    let fovGoal = 58 * DEG;
+    let tight = false;
+
+    if (st === 'wait' || st === 'dsq' || st === 'react' || st === 'run' || st === 'enter') {
+      // Strictly respect the player's chosen Le Mans view (Chase OR Eye) — NEVER force Eye view on cockpit entry!
+      if (eyeMode) {
+        txEye = ep[0]; tyEye = ep[1]; tzEye = ep[2];
+        txAim = helmAimX; tyAim = helmAimY; tzAim = helmAimZ;
+        rollGoal = helmRoll;
+        fovGoal = cockpitFov;
+        tight = true;
+      } else {
+        txEye = chaseEyeX; tyEye = chaseEyeY; tzEye = chaseEyeZ;
+        txAim = chaseAimX; tyAim = chaseAimY; tzAim = chaseAimZ;
+        fovGoal = st === 'wait' ? 56 * DEG : 58 * DEG;
+      }
+    } else {
+      // 'fire': smoothly animate from whichever Le Mans view the player chose (Chase or Eye) into the full driving camera!
+      const mode = this._mode, R = this.rig;
+      const startX = eyeMode ? ep[0] : chaseEyeX;
+      const startY = eyeMode ? ep[1] : chaseEyeY;
+      const startZ = eyeMode ? ep[2] : chaseEyeZ;
+      const startAimX = eyeMode ? helmAimX : chaseAimX;
+      const startAimY = eyeMode ? helmAimY : chaseAimY;
+      const startAimZ = eyeMode ? helmAimZ : chaseAimZ;
+      const startFov = eyeMode ? cockpitFov : 58 * DEG;
+
+      const cA = R.cockpit || [-0.143, 0.799, -0.375];
+      let endX, endY, endZ, endAimX, endAimY, endAimZ, endFov;
+      if (mode === COCKPIT && R.cockpit) {
+        endX = cp[0] + r[0] * cA[0] + u[0] * cA[1] - f[0] * cA[2];
+        endY = cp[1] + r[1] * cA[0] + u[1] * cA[1] - f[1] * cA[2];
+        endZ = cp[2] + r[2] * cA[0] + u[2] * cA[1] - f[2] * cA[2];
+        endAimX = endX + f[0] * 12; endAimY = endY + (f[1] + R.cockpitPitch) * 12; endAimZ = endZ + f[2] * 12;
+        endFov = cockpitFov;
+      } else if (mode === TCAM) {
+        const a = R.tcam;
+        endX = cp[0] + r[0] * a[0] + u[0] * a[1] - f[0] * a[2];
+        endY = cp[1] + r[1] * a[0] + u[1] * a[1] - f[1] * a[2];
+        endZ = cp[2] + r[2] * a[0] + u[2] * a[1] - f[2] * a[2];
+        endAimX = endX + f[0] * 12; endAimY = endY + f[1] * 12 + R.tcamPitch * 12; endAimZ = endZ + f[2] * 12;
+        endFov = this._fov(R.tcamFov, 84);
+      } else if (mode === BONNET || mode === NOSE || mode === WING) {
+        const a = mode === BONNET ? R.bonnet : mode === WING ? R.wingcam : [0, 0.5, -2.3];
+        endX = cp[0] + r[0] * a[0] + u[0] * a[1] - f[0] * a[2];
+        endY = cp[1] + r[1] * a[0] + u[1] * a[1] - f[1] * a[2];
+        endZ = cp[2] + r[2] * a[0] + u[2] * a[1] - f[2] * a[2];
+        endAimX = endX + f[0] * 12; endAimY = endY + f[1] * 12 - 0.35; endAimZ = endZ + f[2] * 12;
+        endFov = (mode === BONNET ? 64 : 70) * DEG;
+      } else {
+        const ch = this.anchors?.chase?.[1] ?? 0.7;
+        endX = cp[0] - f[0] * 5.8 - r[0] * 0.6;
+        endY = cp[1] + ch + 1.05;
+        endZ = cp[2] - f[2] * 5.8 - r[2] * 0.6;
+        endAimX = cp[0] + f[0] * 12; endAimY = cp[1] + ch + 0.45; endAimZ = cp[2] + f[2] * 12;
+        endFov = 60 * DEG;
+      }
+
+      const k = smoothstep(0.45, 1.0, t);
+      txEye = startX + (endX - startX) * k;
+      tyEye = startY + (endY - startY) * k;
+      tzEye = startZ + (endZ - startZ) * k;
+      txAim = startAimX + (endAimX - startAimX) * k;
+      tyAim = startAimY + (endAimY - startAimY) * k;
+      tzAim = startAimZ + (endAimZ - startAimZ) * k;
+      fovGoal = startFov + (endFov - startFov) * k;
+      tight = eyeMode && k < 0.35;
+
+      // Pre-settle driving springs and gently reset mouse pan as we transition to driving controls
+      const bodyYaw = Math.atan2(-f[0], -f[2]);
+      const bodyPitch = Math.asin(clamp(f[1], -1, 1));
+      settle(this.yaw, bodyYaw, 0); settle(this.slip, 0); settle(this.pitch, 0); settle(this.height, cp[1] + (this.anchors?.chase?.[1] ?? 0.7), 0);
+      settle(this.lookPitch, bodyPitch); settle(this.lookRoll, 0);
+      settle(this.headX, 0); settle(this.headZ, 0); settle(this.headYaw, 0); settle(this.headPitch, 0); settle(this.headRoll, 0);
+      settle(this.accel, 0);
+      if (t > 0.65) { this.panYaw = damp(this.panYaw, 0, 5, dt); this.panPitch = damp(this.panPitch, 0, 5, dt); }
+    }
+
+    if (this.ground && !tight) tyEye = Math.max(tyEye, this.ground(txEye, tzEye) + 0.55);
+    const rate = tight ? 24 : 14;
+    if (this.fresh || !this._lmActive) {
+      eye[0] = txEye; eye[1] = tyEye; eye[2] = tzEye;
+      this._lmAim = [txAim, tyAim, tzAim];
+      this._lmRoll = rollGoal;
+      this.fovY = fovGoal;
+    } else {
+      eye[0] = damp(eye[0], txEye, rate, dt);
+      eye[1] = damp(eye[1], tyEye, rate, dt);
+      eye[2] = damp(eye[2], tzEye, rate, dt);
+      this._lmAim[0] = damp(this._lmAim[0], txAim, rate, dt);
+      this._lmAim[1] = damp(this._lmAim[1], tyAim, rate, dt);
+      this._lmAim[2] = damp(this._lmAim[2], tzAim, rate, dt);
+      this._lmRoll = damp(this._lmRoll || 0, rollGoal, 10, dt);
+      this.fovY = damp(this.fovY, fovGoal, 8, dt);
+    }
+    this._lmActive = true;
+    this._look(eye, this._lmAim[0] - eye[0], this._lmAim[1] - eye[1], this._lmAim[2] - eye[2], this._lmRoll || 0);
   }
 
   // Screen position of a world point as this camera last drew it: out = [x, y] in 0..1 of the viewport (y down);

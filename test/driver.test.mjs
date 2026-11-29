@@ -1,0 +1,257 @@
+// Driver assets (MakeHuman CC0 body + refined VTX helmet), per-driver anatomical profiles, and 22-bone IK/FK rig.
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { loadDriverBody } from '../src/world/people/driverasset.js';
+import { loadDriverHelmet } from '../src/world/people/helmetasset.js';
+import { DRIVER_COUNT, PROFILES, driverProfile } from '../src/world/people/profiles.js';
+import { BONE_COUNT, BONE, solveTwoBoneIK, steerWheelInfo, DriverRig, makeDriverPose } from '../src/world/people/rig.js';
+import { PZONE } from '../src/world/people/zones.js';
+import { CAR_FERRARI_499P } from '../src/world/cars/ferrari_499p.js';
+import { CAR_FERRARI_SF26 } from '../src/world/cars/ferrari_sf26.js';
+import { CarCamera } from '../src/game/camera.js';
+import { Race } from '../src/sim/race.js';
+import { circuitById, DEFAULT_CIRCUIT } from '../src/world/circuits/index.js';
+import { prepareCircuit } from '../src/world/surveyedroad.js';
+import { getTrack } from '../src/world/track.js';
+
+const body = await loadDriverBody();
+const helmet = await loadDriverHelmet();
+const rig = new DriverRig(body, helmet);
+
+function skinPoint(pose, p, joints, weights) {
+  const M = pose.bones;
+  let x = 0, y = 0, z = 0;
+  for (let k = 0; k < 4; k++) {
+    const w = weights[k] / 255;
+    if (w <= 0) continue;
+    const o = joints[k] * 12;
+    x += w * (M[o] * p[0] + M[o + 1] * p[1] + M[o + 2] * p[2] + M[o + 3]);
+    y += w * (M[o + 4] * p[0] + M[o + 5] * p[1] + M[o + 6] * p[2] + M[o + 7]);
+    z += w * (M[o + 8] * p[0] + M[o + 9] * p[1] + M[o + 10] * p[2] + M[o + 11]);
+  }
+  return [x, y, z];
+}
+
+function minSoleY(pose, build = 0) {
+  let lo = Infinity;
+  const n = body.zones.length;
+  for (let i = 0; i < n; i++) {
+    if (body.zones[i] !== PZONE.SOLE) continue;
+    const px = body.positions[i * 3] + body.buildDelta[i * 3] * build;
+    const py = body.positions[i * 3 + 1] + body.buildDelta[i * 3 + 1] * build;
+    const pz = body.positions[i * 3 + 2] + body.buildDelta[i * 3 + 2] * build;
+    const w = skinPoint(pose, [px, py, pz], body.joints.subarray(i * 4, i * 4 + 4), body.weights.subarray(i * 4, i * 4 + 4));
+    if (w[1] < lo) lo = w[1];
+  }
+  return lo;
+}
+
+test('MakeHuman CC0 driver body asset decodes cleanly with 22 bones, normalized weights, and build morph', () => {
+  assert.equal(body.bones.length, BONE_COUNT);
+  const nv = body.zones.length;
+  assert.ok(nv > 15000 && body.indices.length > 90000);
+  assert.equal(body.positions.length, nv * 3);
+  assert.equal(body.normals.length, nv * 3);
+  assert.equal(body.buildDelta.length, nv * 3);
+  let maxDelta = 0;
+  for (let i = 0; i < nv; i++) {
+    const sum = body.weights[i * 4] + body.weights[i * 4 + 1] + body.weights[i * 4 + 2] + body.weights[i * 4 + 3];
+    assert.equal(sum, 255, `vertex ${i} skin weights must sum to 255`);
+    for (let k = 0; k < 4; k++) assert.ok(body.joints[i * 4 + k] < BONE_COUNT);
+    assert.ok(body.zones[i] <= PZONE.TRIM);
+    maxDelta = Math.max(maxDelta, Math.hypot(body.buildDelta[i * 3], body.buildDelta[i * 3 + 1], body.buildDelta[i * 3 + 2]));
+  }
+  assert.ok(maxDelta > 0.005 && maxDelta < 0.05, `realistic build morph range (${maxDelta.toFixed(4)} m)`);
+});
+
+test('Refined VTX helmet asset decodes with untouched topology, valid zones, and FIA scale', () => {
+  const nv = helmet.zones.length;
+  assert.ok(nv > 100000 && helmet.indices.length > 300000);
+  assert.equal(helmet.positions.length, nv * 3);
+  assert.equal(helmet.normals.length, nv * 3);
+  assert.ok(helmet.size[0] > 0.21 && helmet.size[0] < 0.27, 'realistic FIA helmet width');
+  assert.ok(helmet.size[1] > 0.22 && helmet.size[1] < 0.27, 'realistic FIA helmet height');
+  for (let i = 0; i < nv; i++) {
+    assert.ok(helmet.zones[i] >= PZONE.SHELL && helmet.zones[i] <= PZONE.VENT);
+  }
+  assert.ok(helmet.positions.every(Number.isFinite));
+  assert.ok(helmet.normals.every(Number.isFinite));
+});
+
+test('20 driver profiles span realistic WEC/F1 statures and builds deterministically', () => {
+  assert.equal(PROFILES.length, DRIVER_COUNT);
+  const heights = new Set();
+  for (let i = 0; i < DRIVER_COUNT; i++) {
+    const p = driverProfile(i);
+    assert.ok(p.height >= 1.68 && p.height <= 1.86);
+    assert.ok(p.build >= -0.9 && p.build <= 0.9);
+    assert.ok(p.shoulderScale >= 0.94 && p.shoulderScale <= 1.07);
+    heights.add(p.height.toFixed(4));
+  }
+  assert.ok(heights.size >= 18, 'drivers have distinct statures');
+  assert.deepEqual(driverProfile(0), driverProfile(DRIVER_COUNT));
+});
+
+test('Analytic 2-bone IK preserves exact segment lengths and reaches target along pole plane', () => {
+  const A = [0, 1.4, 0], T = [0.22, 1.05, -0.32], pole = [0.4, -0.5, 0.8];
+  const L1 = 0.28, L2 = 0.27;
+  const B = [0, 0, 0], C = [0, 0, 0];
+  solveTwoBoneIK(B, C, A, T, L1, L2, pole);
+  const dAB = Math.hypot(B[0] - A[0], B[1] - A[1], B[2] - A[2]);
+  const dBC = Math.hypot(C[0] - B[0], C[1] - B[1], C[2] - B[2]);
+  const dCT = Math.hypot(C[0] - T[0], C[1] - T[1], C[2] - T[2]);
+  assert.ok(Math.abs(dAB - L1) < 1e-6, `upper bone length preserved (${dAB})`);
+  assert.ok(Math.abs(dBC - L2) < 1e-6, `lower bone length preserved (${dBC})`);
+  assert.ok(dCT < 1e-5, `end effector hits reachable target (${dCT})`);
+});
+
+test('Le Mans start choreography produces finite matrices and grounded soles across wait, react, run, enter, fire, away', () => {
+  const pose = makeDriverPose();
+  const pr = driverProfile(0);
+  const car = { pos: [0.94, 0, 0.34], quat: [0, 0, 0, 1], model: CAR_FERRARI_499P, wheelSteer: 0, throttle: 0, brake: 0 };
+  const stages = [
+    ['wait', 0], ['react', 0.5], ['run', 0.1], ['run', 0.36], ['run', 0.65], ['run', 0.95],
+    ['enter', 0.2], ['enter', 0.5], ['enter', 0.85], ['fire', 0.3], ['fire', 0.9], ['away', 1],
+  ];
+  for (const [mode, t] of stages) {
+    rig.pose(pose, { profile: pr, mode, t, time: 1.5, board: { run: 2.3 }, doorOpen: mode === 'enter' ? 1 : 0.4, mark: [0, 0, 12], car });
+    assert.ok(pose.bones.every(Number.isFinite), `${mode} t=${t}: finite bone matrices`);
+    assert.ok(pose.helmet.every(Number.isFinite), `${mode} t=${t}: finite helmet matrix`);
+    if (mode === 'wait' || mode === 'react' || mode === 'run') {
+      const sy = minSoleY(pose, pr.build);
+      assert.ok(sy >= -0.006 && sy <= 0.12, `${mode} t=${t}: boot sole grounded without sinking (minY=${sy.toFixed(4)}m)`);
+    }
+  }
+});
+
+test('Seated driving locks both gloved palms onto rotating 499P and SF-26 steering wheel grips', () => {
+  const pose = makeDriverPose();
+  const pr = driverProfile(0);
+  for (const carModel of [CAR_FERRARI_499P, CAR_FERRARI_SF26]) {
+    const wheel = steerWheelInfo(carModel);
+    for (const ws of [-0.14, 0, 0.14]) {
+      rig.pose(pose, {
+        profile: pr, mode: 'drive', t: 1,
+        car: { pos: [0, 0, 0], quat: [0, 0, 0, 1], model: carModel, wheelSteer: ws, throttle: 0.6, brake: 0 },
+      });
+      assert.ok(pose.bones.every(Number.isFinite));
+      assert.ok(pose.helmet.every(Number.isFinite));
+      // Check posed palmL & palmR distances from wheel pivot equal the wheel's grip radius within 2 cm
+      const pL = skinPoint(pose, body.anchors.palmL, [BONE.handL, 0, 0, 0], [255, 0, 0, 0]);
+      const pR = skinPoint(pose, body.anchors.palmR, [BONE.handR, 0, 0, 0], [255, 0, 0, 0]);
+      const dL = Math.hypot(pL[0] - wheel.pivot[0], pL[1] - wheel.pivot[1], pL[2] - wheel.pivot[2]);
+      const dR = Math.hypot(pR[0] - wheel.pivot[0], pR[1] - wheel.pivot[1], pR[2] - wheel.pivot[2]);
+      assert.ok(Math.abs(dL - (wheel.gripR + 0.011)) < 0.018, `${carModel.id} ws=${ws}: left palm locked on grip (${dL.toFixed(4)}m)`);
+      assert.ok(Math.abs(dR - (wheel.gripR + 0.011)) < 0.018, `${carModel.id} ws=${ws}: right palm locked on grip (${dR.toFixed(4)}m)`);
+      // Verify steering turn actually rotates left hand higher/lower than right hand cleanly
+      if (Math.abs(ws) > 0.1) assert.ok(Math.abs(pL[1] - pR[1]) > 0.14, `${carModel.id} ws=${ws}: hands rotate with wheel`);
+      if (carModel === CAR_FERRARI_499P) {
+        // Verify helmet crown clears the 499P roofline (~1.02 m) and seated eye aligns with raised cockpit cam (+8.5 cm)
+        assert.ok(pose.helmet[7] + 0.13 < 0.99, `499P helmet clears roofline (top=${(pose.helmet[7] + 0.13).toFixed(3)}m)`);
+        const cp = carModel.anchors.cockpit;
+        assert.ok(Math.hypot(pose.eye[0] - cp[0], pose.eye[1] - (cp[1] + 0.085), pose.eye[2] - (cp[2] - 0.01)) < 0.015, 'seated driver eye aligns with raised cockpit cam');
+      }
+    }
+  }
+});
+
+test('Live WASD Le Mans start: jump-start triggers DSQ, sprint to door requires E interaction to open & enter', async () => {
+  await prepareCircuit(circuitById(DEFAULT_CIRCUIT));
+  const track = getTrack(DEFAULT_CIRCUIT);
+  const models = Array.from({ length: 4 }, () => CAR_FERRARI_499P);
+  // 1. Pressing W before lights out -> Jump-Start DSQ!
+  const r1 = new Race({ track, carCount: 4, playerSlot: 0, start: 'lemans', models, seed: 42 });
+  assert.equal(r1.phase, 'grid');
+  r1.step(0.1, { throttle: 1, brake: 0, steer: 0 });
+  assert.equal(r1.player.disqualified, true, 'pressing W on red lights triggers DSQ');
+  assert.ok(r1.events.some((e) => e.type === 'jumpStart' && e.dsq === true), 'emits jumpStart DSQ event');
+
+  // 2. Wait for lights out -> hold W to sprint up to the closed door -> door stays shut until E (interact) is pressed!
+  const r2 = new Race({ track, carCount: 4, playerSlot: 0, start: 'lemans', models, seed: 42 });
+  let guard = 0;
+  while (r2.phase === 'grid' && guard++ < 400) r2.step(0.05, { throttle: 0, brake: 0, steer: 0 });
+  assert.equal(r2.phase, 'racing');
+  assert.equal(r2.player.disqualified, false);
+  assert.equal(r2.boardStage(r2.player).stage, 'wait', 'driver waits on circle until W is pressed');
+  let sawRun = false, sawPrompt = false, sawEnter = false, sawFire = false, sawAway = false;
+  for (let i = 0; i < 120; i++) {
+    r2.step(0.05, { throttle: 1, brake: 0, steer: 0 });
+    const st = r2.boardStage(r2.player).stage;
+    if (st === 'run') sawRun = true;
+    if (r2.events.some((e) => e.type === 'doorPrompt' && e.car === r2.playerIndex)) sawPrompt = true;
+    r2.clearEvents();
+    if (r2.player.runner.nearDoor) break;
+  }
+  assert.ok(sawRun && sawPrompt && r2.player.runner.nearDoor, 'sprinting reaches left door and emits doorPrompt');
+  assert.equal(r2.doorOpen(r2.player), 0, 'door stays closed until player interacts with E');
+  assert.equal(r2.boardStage(r2.player).stage, 'run', 'driver does not auto-enter before pressing E');
+
+  // Press E (interact: true) to open the door, climb in, pull door shut, and launch!
+  r2.step(0.05, { throttle: 0, brake: 0, steer: 0, interact: true });
+  for (let i = 0; i < 200; i++) {
+    r2.step(0.05, { throttle: 1, brake: 0, steer: 0 });
+    const st = r2.boardStage(r2.player).stage;
+    if (st === 'enter') sawEnter = true;
+    if (st === 'fire') sawFire = true;
+    if (st === 'away') { sawAway = true; break; }
+  }
+  assert.ok(sawEnter && sawFire && sawAway, `E interaction opens door and completes boarding (enter=${sawEnter} fire=${sawFire} away=${sawAway})`);
+  for (let i = 0; i < 30; i++) r2.step(0.05, { throttle: 1, brake: 0, steer: 0 });
+  assert.ok(r2.player.speed > 4, `car launches after live Le Mans boarding (speed=${r2.player.speed.toFixed(2)} m/s)`);
+});
+
+test('CarCamera raises driving cockpit cam, reflects active rear-view, and limits sprint to chase & eye cam', () => {
+  const cam = new CarCamera(CAR_FERRARI_499P.anchors, CAR_FERRARI_499P.dims, 'lmh');
+  const car = { pos: [0, 0, 0], quat: [0, 0, 0, 1], speed: 0, yawRate: 0, slip: 0, vy: 0, lateralG: 0, rumble: 0, forwardSpeed: 0 };
+
+  // Driving cockpit cam sits +8.5 cm above raw anchor for clear road visibility over the steering wheel
+  assert.ok(cam.rig.cockpit[1] > CAR_FERRARI_499P.anchors.cockpit[1] + 0.08, `raised 499P cockpit cam (y=${cam.rig.cockpit[1].toFixed(3)})`);
+
+  // Rear-view in CHASE mirrors IN FRONT of the car (-Z) rather than jumping to T-cam!
+  cam.mode = 0; // chase
+  cam.lookBack = true;
+  cam.update(0.016, car);
+  assert.ok(cam.eye[2] < -4.0, `chase rear-view sits ahead of car (z=${cam.eye[2].toFixed(2)})`);
+
+  // Rear-view in NOSE sits at rear bumper (+Z)
+  cam.mode = 2; // nose
+  cam.update(0.016, car);
+  assert.ok(cam.eye[2] > 1.8 && cam.eye[1] < 0.75, `nose rear-view sits low at rear bumper (y=${cam.eye[1].toFixed(2)}, z=${cam.eye[2].toFixed(2)})`);
+
+  // During Le Mans sprint: ONLY Chase and Eye cam exist via toggleLeMansView()
+  cam.lookBack = false;
+  cam.mode = 4; // cockpit
+  cam.lemansView = 'chase';
+  cam.reset();
+  const eyePos = [-8, 1.5, 0];
+  car.lemans = { stage: 'run', t: 0.4, driverPos: [-8, 0, 0], eyePos, headFwd: [1, 0, 0], headUp: [0, 1, 0], markPos: [-10, 0, 0], dDoor: 5, yaw: -Math.PI / 2 };
+  cam.update(0.016, car);
+  assert.ok(Math.hypot(cam.eye[0] - eyePos[0], cam.eye[2] - eyePos[2]) > 1.5, 'sprint chase cam sits behind runner');
+
+  assert.equal(cam.toggleLeMansView(), 'eye');
+  cam.update(0.016, car);
+  assert.ok(Math.hypot(cam.eye[0] - eyePos[0], cam.eye[1] - eyePos[1], cam.eye[2] - eyePos[2]) < 0.02, 'sprint eye cam sits inside driver eye');
+  assert.equal(cam.toggleLeMansView(), 'chase');
+
+  // Entering the cockpit while in Chase NEVER forces into Eye view — stays cleanly in Chase!
+  const enterEye = [-0.5, 1.1, -0.1];
+  car.lemans = { stage: 'enter', t: 0.6, driverPos: [-0.5, 0, -0.1], eyePos: enterEye, headFwd: [0, 0, -1], headUp: [0, 1, 0], markPos: [-10, 0, 0], dDoor: 0, yaw: 0 };
+  for (let i = 0; i < 30; i++) cam.update(0.03, car);
+  const dChaseEnter = Math.hypot(cam.eye[0] - enterEye[0], cam.eye[1] - enterEye[1], cam.eye[2] - enterEye[2]);
+  assert.ok(dChaseEnter > 1.5, `enter stage in Chase stays in Chase, never forced into eye view (dist=${dChaseEnter.toFixed(2)}m)`);
+
+  // Mouse pan rotates camera cleanly during Le Mans start, and NEVER pans normal driving cameras!
+  const prevX = cam.eye[0];
+  cam.pan(200, -40, 0.016, false);
+  cam.update(0.016, car);
+  assert.ok(Math.abs(cam.panYaw) > 0.3 && Math.abs(cam.eye[0] - prevX) > 0.05, 'mouse pan orbits Le Mans chase camera');
+
+  car.lemans = null;
+  cam.mode = 0; // driving chase
+  cam.reset();
+  cam.update(0.016, car);
+  const drvX = cam.eye[0], drvZ = cam.eye[2];
+  cam.pan(300, -60, 0.016, false);
+  cam.update(0.016, car);
+  assert.ok(Math.hypot(cam.eye[0] - drvX, cam.eye[2] - drvZ) < 1e-4, 'driving camera ignores mouse pan once driving starts');
+});

@@ -7,6 +7,8 @@ import { CarCamera, cameraSubject } from './camera.js';
 import { clamp, damp, mulberry32, srgbHex, smoothstep, DEG } from '../core/math.js';
 import { TEAMS, DRIVERS, teamLivery, tyreColor } from './teams.js';
 import { partBounds } from '../world/carslot.js';
+import { driverProfile } from '../world/people/profiles.js';
+import { makeDriverPose } from '../world/people/rig.js';
 
 const DEMO_FIRST = ['WHI', 'R. Whitlock'];
 
@@ -103,6 +105,12 @@ class Game {
     this.camera.ground = (x, z) => o.sampler.height(x, z);
     this.rs = [];
     for (let i = 0; i < 20; i++) this.rs.push(makeRenderState());
+    this._driverPoses = Array.from({ length: 20 }, makeDriverPose);
+    this._driverMarks = Array.from({ length: 20 }, () => new Float32Array(3));
+    this._boardStage = {};
+    this._driverCar = { pos: null, quat: null, model: null, wheelSteer: 0, throttle: 0, brake: 0, headPose: null };
+    this._driverState = { profile: null, mode: 'drive', t: 0, time: 0, board: null, runner: null, doorOpen: 0, mark: null, groundY: null, car: this._driverCar };
+    this._driverClock = 0;
     this.race = null; this.entries = []; this.demo = true;
     this.state = 'idle';              // 'demo' | 'formation' | 'grid' | 'racing' | 'finished'
     this.paused = false;
@@ -170,7 +178,7 @@ class Game {
       };
     });
     this.carModels = this.entries.map((e) => models[e.modelIdx]);
-    this.heads = this.carModels.map((m) => modelClass(m) === 'f1' ? new DriverHead() : null);
+    this.heads = this.carModels.map(() => new DriverHead());
     this.overtakeRequested = false; this.overtakeOn = false;
     this.snap = null;
     this.flashback?.clear(); this._fbShown = 0; this._lapRec = null; this._lapRecT = -1;
@@ -195,7 +203,24 @@ class Game {
         this.cars.setLiveryColors(i, colors, modelClass(mdl) === 'f1' ? tyreColor(i, e.isPlayer, opts.weather) : NO_TYRE_COLOR);
       }
       this.cars.resetMotion(i);
+      if (this.people) {
+        const pr = driverProfile(e.id);
+        const suitPri = srgbHex(e.color), suitAcc = srgbHex(e.accent);
+        // Teammate helmet contrast: car #1 leans crisp white/primary, car #2 leans bold primary/accent
+        const helmBase = (e.id & 1) === 0
+          ? suitPri.map((c) => 0.72 + c * 0.25)
+          : suitPri.map((c, k) => 0.18 + c * 0.68 + suitAcc[k] * 0.14);
+        this.people.setStyle(i, suitPri, suitAcc, helmBase, pr.suitPattern, pr.helmetPattern, pr.build, pr.stanceSeed);
+        this.people.resetMotion(i);
+      }
+      const b = r.cars[i]?.board;
+      if (b) {
+        const p = this.track.toWorld(b.s, b.d);
+        const m = this._driverMarks[i];
+        m[0] = p[0]; m[1] = p[1]; m[2] = p[2];
+      }
     });
+    if (this.people) this.people.visible = n;
     if (this.cars.setActiveBlas && this.cars.setActiveBlas(chosenIdx) && this.renderer && this.renderer.rt) {
       this.renderer.setScene(this.renderer.rt, this.renderer.signTex);
     }
@@ -206,6 +231,7 @@ class Game {
     this.state = demo ? 'demo' : this.race.phase;
     this.finishClock = 0; this.paused = false;
     this.camera.orbit = demo ? 9 : 0;
+    this.camera.lemansView = 'chase';
     this.camera.reset();
     const demoLead = this.entries.findIndex((e) => e.id === 0);
     this.follow = demo ? (demoLead >= 0 ? demoLead : 0) : slot;
@@ -284,6 +310,20 @@ class Game {
     if (!this.paused && dt > 0 && (!race.standingStart || this.demo || this.inputEnabled !== false) && !(this.opts.hotlap && this.inputEnabled === false)) {
       const inp = extInp !== undefined ? extInp : (pl && this.input && this.inputEnabled !== false ? this.input.poll(dt, pl.speed) : null);
       this.camera.lookBack = !!(inp && inp.lookBack);          // held: the rear-facing onboard
+      const onFoot = !!(pl && race.lemans && !this.demo && pl.runner && pl.runner.state !== 'away');
+      if (onFoot && inp && !(this.camera.orbit > 0)) {
+        this.camera.pan(inp.lookX || 0, inp.lookY || 0, dt, false);
+        // On foot: moving forward aligns the runner smoothly to where the mouse camera is looking (standard WASD + mouse feel)
+        if (pl.runner.state === 'run' && (+inp.throttle || 0) > 0.08 && Math.abs(this.camera.panYaw) > 0.002) {
+          const turn = clamp(this.camera.panYaw * Math.min(1, dt * 8), -4.5 * dt, 4.5 * dt);
+          pl.runner.yaw += turn;
+          this.camera.panYaw -= turn;
+        }
+      } else {
+        // Once driving starts (or outside Le Mans start): never pan the camera with the mouse!
+        this.camera.panYaw = 0;
+        this.camera.panPitch = 0;
+      }
       // F1: Shift / pad A toggles Overtake on and off (it stays on until pressed again or the store runs dry);
       // other classes keep hold-to-boost
       if (inp && pl?.p.carClass === 'f1') {
@@ -319,19 +359,70 @@ class Game {
     // ---- poses
     const cars = race.cars, n = cars.length;
     const lightsOn = clamp(0.35 + (this.evening - 0.3) * 2.6, 0.35, 1);
-    // the car whose cabin the camera sits in is drawn from the inside: no canopy glass in the way (render/cars.js)
+    // the car whose cabin the camera sits in is drawn from the inside: no canopy glass in the way (render/cars.js).
+    // During a Le Mans start helmet cam, hide the player's own head/helmet as the camera zooms into their eyes on
+    // approach, and switch the car to interior mode as they climb through the open doorway!
     const cam = this.camera;
-    this.cars.interior = pl && !(cam.orbit > 0) && cam.view === 'cockpit' && !cam.lookBack ? race.playerIndex : -1;
+    const plStage = pl && race.lemans ? race.boardStage(pl, this._plStage || (this._plStage = {})) : null;
+    const plBoarding = !this.demo && !!plStage && plStage.stage !== 'away';
+    // Only hide the player's own head/helmet when actually in Eye cam (never during Chase cam cockpit entry!)
+    const plInEye = plBoarding && !(cam.orbit > 0) && !cam.lookBack && (
+      (cam.lemansView === 'eye' && (plStage.stage !== 'fire' || cam.view === 'cockpit' || plStage.t < 0.65))
+      || (plStage.stage === 'fire' && cam.view === 'cockpit' && plStage.t > 0.78)
+    );
+    const insideCabin = !plBoarding
+      ? (cam.view === 'cockpit')
+      : ((cam.lemansView === 'eye' && (plStage.stage === 'enter' && plStage.t > 0.45 || plStage.stage === 'fire' && (cam.view === 'cockpit' || plStage.t < 0.65)))
+        || (plStage.stage === 'fire' && cam.view === 'cockpit' && plStage.t > 0.78));
+    this.cars.interior = pl && !(cam.orbit > 0) && !cam.lookBack && insideCabin ? race.playerIndex : -1;
     this.cars.hideHalo = !this.haloInCockpit;
     const poseDt = this.paused ? 0 : dt;
+    this._driverClock += poseDt;
+    const interior = this.cars.interior;
+    const hideSelfHead = plInEye ? race.playerIndex : interior;
+    const people = this.people, rig = this.driverRig;
+    const drvLoc = this._drvLoc || (this._drvLoc = {}), drvW = this._drvW || (this._drvW = [0, 0, 0]);
+    let drvHint = -1;
+    const groundFn = (x, z) => {
+      this.track.locate(x, z, drvHint, drvLoc);
+      drvHint = drvLoc.i;
+      return this.track.toWorld(drvLoc.s, drvLoc.d, drvW)[1];
+    };
     for (let i = 0; i < n; i++) {
-      const c = cars[i], rs = this.rs[i];
+      const c = cars[i], rs = this.rs[i], mdl = this.carModels[i];
       c.sampleRender(race.alpha, rs);
       rs.door = race.lemans ? race.doorOpen(c) : 0;
       const head = this.heads[i];
-      if (head) this.cars.setHead(i, ...head.update(poseDt, c));
+      const hp = head ? head.update(poseDt, c) : null;
+      if (hp && modelClass(mdl) === 'f1') this.cars.setHead(i, hp[0], hp[1], hp[2]);
       for (let k = 0; k < 4; k++) this.glow[k] = c.wheels[k].brakeGlow || 0;
       this.cars.set(i, rs, c.brake > 0.04 ? 1 : 0, lightsOn, this.glow);
+      if (people && rig) {
+        const isF1 = modelClass(mdl) === 'f1';
+        const cockpitHide = i === hideSelfHead;
+        // On F1 (SF-26), the car mesh has a baked external driver hidden only in cockpit cam; draw our skinned driver in
+        // cockpit cam for live hands/arms on the rotating wheel. On LMH/499P, draw our driver in every camera & Le Mans start.
+        const bodyVisible = !isF1 || cockpitHide;
+        const helmetVisible = !isF1 && !cockpitHide;
+        if (bodyVisible || helmetVisible) {
+          const st = race.lemans ? race.boardStage(c, this._boardStage) : null;
+          const dCar = this._driverCar;
+          dCar.pos = rs.pos; dCar.quat = rs.quat; dCar.model = mdl;
+          dCar.wheelSteer = rs.wheels[0].steer; dCar.throttle = c.throttle; dCar.brake = c.brake; dCar.headPose = hp;
+          const dState = this._driverState;
+          dState.profile = driverProfile(this.entries[i].id);
+          dState.mode = st ? st.stage : 'drive';
+          dState.t = st ? st.t : 1;
+          dState.time = this._driverClock;
+          dState.board = c.board || null;
+          dState.runner = c.runner || null;
+          dState.doorOpen = rs.door;
+          dState.mark = this._driverMarks[i];
+          dState.groundY = groundFn;
+          rig.pose(this._driverPoses[i], dState);
+        }
+        people.setPose(i, this._driverPoses[i], bodyVisible, helmetVisible, cockpitHide);
+      }
     }
     // ---- headlamps once the light fades (rigged per-car from each hypercar's physical headlight anchors)
     const L = this.lights;
@@ -380,6 +471,20 @@ class Game {
     const fi = pl ? race.playerIndex : this.follow, fc = cars[fi], frs = this.rs[fi];
     if (this.fx) this.fx.camVel = fc.vel;
     this._car.headPose = this.heads[fi]?.pose;
+    if (plBoarding && fi === race.playerIndex) {
+      const lm = this._car.lemans || (this._car.lemans = {});
+      const plPose = this._driverPoses[fi];
+      lm.stage = plStage.stage; lm.t = plStage.t;
+      lm.driverPos = plPose.root;
+      lm.eyePos = plPose.eye;
+      lm.headFwd = plPose.headFwd;
+      lm.headUp = plPose.headUp;
+      lm.markPos = this._driverMarks[fi];
+      lm.dDoor = fc.runner ? fc.runner.dDoor : (1 - plStage.t) * 10;
+      lm.yaw = fc.runner ? fc.runner.yaw : null;
+    } else {
+      this._car.lemans = null;
+    }
     this.camera.update(poseDt, cameraSubject(fc, frs, this._car));
     // ---- the sun moves along the chosen arc as the race goes on (dusk: golden hour on lap 1, sunset on lap 2,
     // blue hour on lap 3)
@@ -482,6 +587,7 @@ class Game {
     if (this.fx) this._fxEvent(e);
     if (e.type === 'respawn') {
       this.cars.resetMotion(e.car);
+      this.people?.resetMotion(e.car);
       if (this.heads[e.car]) this.heads[e.car] = new DriverHead();
       if (e.car === (race.player ? pi : this.follow)) this.camera.reset();
     }
@@ -496,7 +602,15 @@ class Game {
     }
   }
 
-  cycleCamera() { this.camera.cycle(); }
+  isLeMansBoarding() {
+    const r = this.race, pl = r?.player;
+    return !this.demo && !!r?.lemans && !!pl && r.boardStage(pl).stage !== 'away';
+  }
+  cycleCamera() {
+    if (this.isLeMansBoarding()) return this.camera.toggleLeMansView();
+    this.camera.cycle();
+    return null;
+  }
   _setCameraModel(i) {
     const model = this.carModels[i];
     this.camera.setModel(model.anchors, model.dims, modelClass(model));
@@ -504,10 +618,10 @@ class Game {
   respawn() {
     if (!this.player) return;
     const i = this.race.playerIndex;
-    this.race.respawnPlayer(); this.cars.resetMotion(i); this.camera.reset();
+    this.race.respawnPlayer(); this.cars.resetMotion(i); this.people?.resetMotion(i); this.camera.reset();
     if (this.heads[i]) this.heads[i] = new DriverHead();
   }
-  skipFormation() { if (this.race && this.race.phase === 'formation') { this.race.skipFormation(); for (let i = 0; i < this.race.cars.length; i++) this.cars.resetMotion(i); this.camera.reset(); } }
+  skipFormation() { if (this.race && this.race.phase === 'formation') { this.race.skipFormation(); for (let i = 0; i < this.race.cars.length; i++) { this.cars.resetMotion(i); this.people?.resetMotion(i); } this.camera.reset(); } }
 
   // World position of a MODEL-frame point on car i, as drawn this frame.
   toWorld(i, lp, out) {

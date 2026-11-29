@@ -6,7 +6,7 @@ import { makeCarParams } from '../../../sim/params.js';
 import { TAU, clamp, lerp, sstep, sstep5, vAdd, vSub, vScale, vDot, vCross, vLen, vNorm, vLerp, analyticSurface, emitThickSurface, linspace, CarMesh } from './cad.js';
 import { PKG, SUSP_PTS, frontArchRadius } from './package.js';
 import { forebodyDeckHeight, frontLinerInnerWidth } from './forebody.js';
-import { deckHeight, rearLinerInnerWidth } from './sidepod.js';
+import { rearLinerCeiling, rearLinerInnerWidth } from './sidepod.js';
 
 // ---- Self-consistent local CAD primitives (guaranteed dot(geoN, vertN) > 0 & outward normals) ------
 
@@ -1133,7 +1133,7 @@ function addWheelhouseAndBrakes(bodyMesh) {
     thetaEnd: 3.76,               // ~215 deg forward-low -> seals sidepod trailing edge
     nTheta: 72,
     nW: 49,
-    roof: deckHeight,
+    roof: rearLinerCeiling,
     mouthWidth: rearLinerInnerWidth,
     returnDepth: .016,
     thickness: 0.0018,

@@ -62,3 +62,24 @@ test('lemans: the cars stand in echelon until their drivers are in, then all get
   assert.ok(sound(race));
   assert.ok(race.cars.every((c) => c.speed > 15), 'every car is at speed');
 });
+
+test('lemans: each door opens as its driver arrives and is shut again before the car moves', () => {
+  const race = field('lmh', { start: 'lemans' });
+  assert.ok(race.cars.every((c) => race.doorOpen(c) === 0), 'shut while the drivers wait');
+  const open = race.cars.map(() => 0), early = race.cars.map(() => 0), late = race.cars.map(() => 0);
+  for (let f = 0; f < 20 * 60; f++) {
+    race.step(1 / 60, null); race.clearEvents();
+    race.cars.forEach((c, k) => {
+      const d = race.doorOpen(c), b = c.board;
+      assert.ok(d >= 0 && d <= 1);
+      open[k] = Math.max(open[k], d);
+      if (race.phase === 'racing' && race.time < b.react + b.run - 0.3) early[k] = Math.max(early[k], d);
+      if (race.phase === 'racing' && race.time >= b.end) late[k] = Math.max(late[k], d);
+    });
+  }
+  assert.ok(open.every((d) => d === 1), 'every door opens fully');
+  assert.ok(early.every((d) => d === 0), 'no door moves before its driver is there');
+  assert.ok(late.every((d) => d === 0), 'every door is shut when the car is free to go');
+  const rolling = field('lmh', { start: 'rolling' });
+  assert.ok(rolling.cars.every((c) => rolling.doorOpen(c) === 0), 'no boarding outside a Le Mans start');
+});

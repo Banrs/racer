@@ -327,6 +327,7 @@ class Game {
     for (let i = 0; i < n; i++) {
       const c = cars[i], rs = this.rs[i];
       c.sampleRender(race.alpha, rs);
+      rs.door = race.lemans ? race.doorOpen(c) : 0;
       const head = this.heads[i];
       if (head) this.cars.setHead(i, ...head.update(poseDt, c));
       for (let k = 0; k < 4; k++) this.glow[k] = c.wheels[k].brakeGlow || 0;

@@ -765,6 +765,7 @@ class Cars {
     for (let k = 0; k < 4; k++) b[o + 40 + k] = rs.wheels[k].comp || 0;
     b[o + 44] = rs.mode || 0;
     b[o + 46] = rs.x0 ?? rs.hazard ?? 0;
+    b[o + 47] = rs.door || 0;
     b[o + 31] = Math.floor(b[o + 31]) + clamp(lights, 0, 0.99) * 0.5;
     const wb = this.wheels, shape = this.wheelShapes[mi];
     for (let k = 0; k < 4; k++) {

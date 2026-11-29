@@ -10,8 +10,8 @@
 // runs on beneath it out to the skirt, which leaves the pressure-relief gap of photos 005, 010 and 011.
 // Also here: suspension bay, flush headlamp, inboard louvres, nose keel, front wing, bay structure.
 // Authoring Car Frame: [s, w, h] in metres (s = aft from axle midpoint, w = right, h = up).
-import { TAU, clamp, lerp, sstep, sstep5, vAdd, vSub, vScale, vDot, vCross, vLen, vNorm, vLerp, linspace, pchipPts, CubicSpline1D, NurbsSurface, UniformField, analyticSurface, sdfCapsule, sdfPolygon, sdfRoundedBox, emitSurface, emitTrimFlange, emitWing, emitThickSurface } from './cad.js';
-import { PKG, upperDeckH, greenhouseEdge, FOREBODY_AFT_S } from './package.js';
+import { TAU, clamp, lerp, sstep, sstep5, vAdd, vSub, vScale, vDot, vCross, vLen, vNorm, vLerp, linspace, pchipPts, CubicSpline1D, NurbsSurface, RailLoft, analyticSurface, sdfCapsule, sdfPolygon, sdfRoundedBox, emitSurface, emitTrimFlange, emitWing, emitThickSurface } from './cad.js';
+import { PKG, GH_S0, upperDeckH, greenhouseEdge, FOREBODY_AFT_S } from './package.js';
 import { FIT } from './fitdata.js';
 import { ZONE } from '../../carslot.js';
 
@@ -114,28 +114,55 @@ function nearestEdge(s, w) {
   return { d: Math.hypot(rx, ry), k };
 }
 
-// ---- Fender gap: two height fields, split along the lip ---------------------------------------------
-// The inner field (package.js upperDeckH) is the deck: everywhere outside the gap's span, and within it the crown's
-// upper layer, which stops at the lip. The outer field follows the shelf beneath the crown and the roll outboard.
-// Both were fitted to the same skin up to 60 mm inside each end of the span, so the shelf can leave the crown from
-// nothing there: the lip starts as a hairline and opens.
+// ---- Fender cap and the slot along its edge ----------------------------------------------------------
+// Over the wheel the fender is two layers (photos 002, 004, 005, 011). The cap is the upper one: the deck's own
+// surface (package.js upperDeckH), ending in a crisp edge about 5 mm thick, the lip. The outer body carries on
+// beneath it as a shoulder. Along the cap's outboard side and round its rear corner the shoulder falls away under
+// the lip into the throat of a vent, so the edge stands over a black slot: a hairline at its forward end, 5 mm by
+// the wheel's crown, 10 mm at the corner (read off the side photograph column by column). Behind the corner,
+// where the lip runs aft toward the mirror, the slot closes and the cap just steps down onto the painted pocket.
+// The shoulder's surface is a second loft (FIT.loft.low); both were fitted to the same skin for the first and
+// last 60 mm of the lip's run, so the step opens from nothing at both ends.
 const [GAP_S0, GAP_S1] = FIT.gap.range;
 const GAP_EASE = FIT.gap.ease;
-const GAP_DEPTH = 0.3;       // extra depth of the shelf next to the lip, as a share of the fitted step (photo 011)
-const _outerField = new UniformField(FIT.deckLow, true);
+const GAP_UNDER = 0.032;         // how far the shoulder runs on beneath the cap where the slot is closed
+const GAP_REVEAL = 0.004;        // where it is open: paint ends this far outboard of the lip, then the throat
+const GAP_THROAT = 0.030;        // depth the throat reaches beneath the cap
+const LIP_THICK = 0.0052;        // thickness of the cap's edge where the slot is fully open (photo 004)
+const _outerField = new RailLoft(FIT.loft, FIT.loft.low);
 const _gapEdgeW = pchipPts(pairs(FIT.gap.edge).filter((_, i, a) => i % 3 === 0 || i === a.length - 1));
 const gapEdgeW = (s) => _gapEdgeW.eval(clamp(s, GAP_S0, GAP_S1));
 const inGap = (s) => s > GAP_S0 && s < GAP_S1;
 const gapOpen = (s) => sstep5(GAP_S0, GAP_S0 + GAP_EASE, s) * (1 - sstep5(GAP_S1 - GAP_EASE, GAP_S1, s));
+// 1 where the slot is a vent, 0 where it is closed.
+const throatOpen = (s) => sstep5(-1.93, -1.80, s) * (1 - sstep5(-1.42, -1.35, s));
+// Inner edge of the painted shoulder, measured from the lip (negative = beneath the cap).
+const shelfInner = (s) => lerp(-GAP_UNDER, GAP_REVEAL, throatOpen(s));
 const deckRaw = upperDeckH;
+// Along the cap's outboard side the height of its edge above the shoulder was read off the side photograph
+// (FIT.gapStep). Forward of the first reading it eases to nothing where the lip starts; behind the last one
+// (the rear corner) the two lofts' own difference carries on.
+const _stepM = pchipPts(pairs(FIT.gapStep));
+const STEP_S0 = FIT.gapStep[0], STEP_S1 = FIT.gapStep[FIT.gapStep.length - 2];
+const measuredStep = (s) => (s <= STEP_S0 ? _stepM.eval(STEP_S0) * sstep5(GAP_S0, STEP_S0, s) : _stepM.eval(Math.min(s, STEP_S1)));
+const stepPinned = (s) => 1 - sstep5(STEP_S1, STEP_S1 + 0.07, s);
+// The lofts' own step: the lower loft, never above the cap, and nothing at both ends of the lip's run.
+const loftStep = (s, w) => { const open = gapOpen(s); return open <= 0 ? 0 : Math.max(0, upperDeckH(s, w) - _outerField.eval(s, w)) * open; };
+// Shoulder beneath and outboard of the cap.
 function shelfRaw(s, w) {
-  const inner = upperDeckH(s, w), open = gapOpen(s);
-  if (open <= 0) return inner;
-  const step = Math.max(0, inner - _outerField.eval(s, w)) * open;
-  const near = 1 - sstep(0.012, 0.070, w - gapEdgeW(s));
-  return inner - step * (1 + GAP_DEPTH * near);
+  const inner = upperDeckH(s, w);
+  if (!inGap(s)) return inner;
+  let h = inner - loftStep(s, w);
+  const k = stepPinned(s);
+  if (k > 0) {
+    // Bring the step at the lip to the measured one; the adjustment fades out over the shoulder.
+    const wl = gapEdgeW(s) + 0.005;
+    h -= (measuredStep(s) - loftStep(s, wl)) * k * (1 - sstep(0.005, 0.060, w - gapEdgeW(s)));
+  }
+  return h;
 }
-const gapDrop = (s, w) => upperDeckH(s, w) - shelfRaw(s, w);
+// Height of the cap's skin above the shoulder where it shows, just outboard of the lip.
+const gapStep = (s) => { const w = gapEdgeW(s) + 0.005; return upperDeckH(s, w) - shelfRaw(s, w); };
 
 // ---- Deck layers, bent to meet the skirt -----------------------------------------------------------
 const LOCK_D = 0.07;
@@ -198,8 +225,16 @@ const deckFrame = (s, w) => _deckSurf.frame(s, w);
 const _bayPoly = pairs(FIT.bay);
 const _bayBox = _bayPoly.reduce((b, p) => [Math.min(b[0], p[0]), Math.max(b[1], p[0]), Math.min(b[2], p[1]), Math.max(b[3], p[1])], [9, -9, 9, -9]);
 function sdfBay(s, w) {
-  if (s < _bayBox[0] - 0.05 || s > _bayBox[1] + 0.05 || w < _bayBox[2] - 0.05 || w > _bayBox[3] + 0.05) return 0.05;
+  if (s < _bayBox[0] - 0.06 || s > _bayBox[1] + 0.06 || w < _bayBox[2] - 0.06 || w > _bayBox[3] + 0.06) return 0.06;
   return sdfPolygon(s, w, _bayPoly);
+}
+// The opening's rim rolls in (photos 002, 010): tight along the front and along the foot of the fender's wall,
+// full along the inboard side and round the aft tip, where the skin stands well above the opening's dark edge.
+// The traced outline is that dark edge, so the skin is cut back from it by the roll's radius.
+function bayRoll(s, w) {
+  const inboard = 1 - sstep(0.22, 0.62, (w - 0.24 - 0.36 * (s + 2.07)) / 0.30);
+  const aft = sstep(-2.03, -1.90, s);
+  return lerp(0.0045, 0.017, Math.max(inboard * aft, sstep(-1.32, -1.20, s) * 0.8));
 }
 
 // Five slim louvres along the outboard side of the bay: centre, direction, half-length.
@@ -214,63 +249,38 @@ function sdfLouvres(s, w) {
   return d;
 }
 
-// Headlamp lens: the reference cover's pod at the outer end, narrowed to a slim strip along the brow.
-// The traced outline is split into its two long sides and paired point by point; x runs along the lamp from
-// the pod's outer tip (0) to the strip's inner tip (1), a across it from the brow side (-1) to the aft side (+1).
-const LAMP_M = 72;
-const LAMP_START = 0.012;    // share of the traced outline's length left off at the pod's pointed outer tip
-const LAMP_CAP = 0.027;      // length of the rounded end, as a share of the lens's length
+// Headlamp: the outline traced in the front photograph and laid on the skin (tools/rb17/onskin.py): a pod on the
+// fender's front face and a slim strip running from it along the brow. Its two long sides are paired point by
+// point; x runs along the lamp from the pod's head (0) to the strip's tip (1), a across it from the brow side (-1)
+// to the aft side (+1).
 const _lamp = (() => {
-  const loop = pairs(FIT.lamp);
-  let tip = 0, far = 0;
-  for (let i = 0; i < loop.length; i++) {
-    const d = Math.hypot(loop[i][0] - loop[0][0], loop[i][1] - loop[0][1]);
-    if (d > far) { far = d; tip = i; }
-  }
-  const side = (pts) => {
-    const arc = [0];
-    for (let i = 1; i < pts.length; i++) arc.push(arc[i - 1] + Math.hypot(pts[i][0] - pts[i - 1][0], pts[i][1] - pts[i - 1][1]));
-    const out = [];
-    for (let k = 0; k < LAMP_M; k++) {
-      const target = arc[arc.length - 1] * (LAMP_START + (1 - LAMP_START) * k / (LAMP_M - 1));
-      let i = 1;
-      while (i < arc.length - 1 && arc[i] < target) i++;
-      const f = (target - arc[i - 1]) / (arc[i] - arc[i - 1] || 1);
-      out.push([lerp(pts[i - 1][0], pts[i][0], f), lerp(pts[i - 1][1], pts[i][1], f)]);
-    }
-    return out;
-  };
-  const aft = side(loop.slice(0, tip + 1));
-  const brow = side([...loop.slice(tip), loop[0]].reverse());
+  const aft = pairs(FIT.lampOutline.aft), brow = pairs(FIT.lampOutline.brow);
+  const M = aft.length;
   const centre = [], half = [];
-  for (let k = 0; k < LAMP_M; k++) {
-    const x = k / (LAMP_M - 1);
-    const cx = 0.5 * (aft[k][0] + brow[k][0]), cy = 0.5 * (aft[k][1] + brow[k][1]);
+  for (let k = 0; k < M; k++) {
     const vx = 0.5 * (aft[k][0] - brow[k][0]), vy = 0.5 * (aft[k][1] - brow[k][1]);
-    const strip = sstep5(0.27, 0.41, x);
-    const cap = x < LAMP_CAP ? Math.sqrt(Math.max(0, 1 - (1 - x / LAMP_CAP) * (1 - x / LAMP_CAP))) : 1;
-    const scale = lerp(1.0, 0.40, strip) * cap, shift = -0.42 * strip;   // the strip hugs the brow
-    const len = Math.hypot(vx, vy) * scale, blunt = Math.max(1, 0.0016 / (len || 1e-9));
-    centre.push([cx + vx * shift, cy + vy * shift]);
-    half.push([vx * scale * blunt, vy * scale * blunt]);
+    centre.push([0.5 * (aft[k][0] + brow[k][0]), 0.5 * (aft[k][1] + brow[k][1])]);
+    half.push([vx, vy]);
   }
-  for (const [end, next] of [[0, 1], [LAMP_M - 1, LAMP_M - 2]]) {
+  // Both ends close to a point; keep a sliver of width there so the surfaces built on it do not fold.
+  for (const [end, next] of [[0, 1], [M - 1, M - 2]]) {
     const l = Math.hypot(half[next][0], half[next][1]) || 1;
-    if (Math.hypot(half[end][0], half[end][1]) < 0.0015) half[end] = [half[next][0] / l * 0.0015, half[next][1] / l * 0.0015];
+    if (Math.hypot(half[end][0], half[end][1]) < 0.0012) half[end] = [half[next][0] / l * 0.0012, half[next][1] / l * 0.0012];
   }
   const poly = [];
-  for (let k = 0; k < LAMP_M; k++) poly.push([centre[k][0] + half[k][0], centre[k][1] + half[k][1]]);
-  for (let k = LAMP_M - 1; k >= 0; k--) poly.push([centre[k][0] - half[k][0], centre[k][1] - half[k][1]]);
+  for (let k = 0; k < M; k++) poly.push([centre[k][0] + half[k][0], centre[k][1] + half[k][1]]);
+  for (let k = M - 1; k >= 0; k--) poly.push([centre[k][0] - half[k][0], centre[k][1] - half[k][1]]);
   const box = poly.reduce((b, p) => [Math.min(b[0], p[0]), Math.max(b[1], p[0]), Math.min(b[2], p[1]), Math.max(b[3], p[1])], [9, -9, 9, -9]);
   const at = (x, a) => {
-    const f = clamp(x, 0, 1) * (LAMP_M - 1), i = Math.min(LAMP_M - 2, Math.floor(f)), t = f - i;
+    const f = clamp(x, 0, 1) * (M - 1), i = Math.min(M - 2, Math.floor(f)), u = f - i;
     return [
-      lerp(centre[i][0], centre[i + 1][0], t) + a * lerp(half[i][0], half[i + 1][0], t),
-      lerp(centre[i][1], centre[i + 1][1], t) + a * lerp(half[i][1], half[i + 1][1], t),
+      lerp(centre[i][0], centre[i + 1][0], u) + a * lerp(half[i][0], half[i + 1][0], u),
+      lerp(centre[i][1], centre[i + 1][1], u) + a * lerp(half[i][1], half[i + 1][1], u),
     ];
   };
-  return { poly, box, at, centre, half };
+  return { poly, box, at, centre, half, M };
 })();
+const LAMP_M = _lamp.M;
 // Along the brow the paint between the lens and the deck's edge is only a few millimetres wide, too thin for the
 // deck's grid to hold, and at the pod it turns through the tight roll of the front corner. So that paint is a band
 // of its own all along the lamp, lens edge to skirt, and the deck is cut back to the skirt there.
@@ -299,31 +309,6 @@ function sdfLamp(s, w) {
   if (s < b[0] - 0.05 || s > b[1] + 0.05 || w < b[2] - 0.05 || w > b[3] + 0.05) return 0.05;
   return sdfPolygon(s, w, _surround.cut);
 }
-
-// Six LED cells stacked along the pod: rounded squares in plan, turned to the pod's axis.
-const LAMP_CELLS = (() => {
-  const cells = [];
-  for (let i = 0; i < 6; i++) {
-    const x = 0.050 + i * 0.0390;
-    const c = _lamp.at(x, 0), c1 = _lamp.at(x + 0.01, 0), h = _lamp.at(x, 1);
-    const tx = c1[0] - c[0], ty = c1[1] - c[1], tl = Math.hypot(tx, ty) || 1;
-    const across = Math.hypot(h[0] - c[0], h[1] - c[1]);
-    cells.push({ c, t: [tx / tl, ty / tl], hx: 0.0128, hy: Math.min(0.0150, across * 0.66) });
-  }
-  return cells;
-})();
-function sdfCells(s, w) {
-  let d = Infinity;
-  for (const cell of LAMP_CELLS) {
-    const dx = s - cell.c[0], dy = w - cell.c[1];
-    const along = dx * cell.t[0] + dy * cell.t[1], across = -dx * cell.t[1] + dy * cell.t[0];
-    d = Math.min(d, sdfRoundedBox(along, across, 0, 0, cell.hx, cell.hy, 0.0042));
-  }
-  return d;
-}
-// Light bar down the middle of the strip.
-const DRL_X0 = 0.345, DRL_X1 = 0.975, DRL_A = 0.36;
-const sdfDrl = (x, a) => Math.max(Math.abs(a) - DRL_A, (DRL_X0 - x) * 60, (x - DRL_X1) * 60);
 
 // Wheel opening and the fender tail's lower and rear edge, seen from the side: the region cut from the skirt's wall.
 const _wallCut = (() => {
@@ -372,7 +357,6 @@ function loopInfo(surf, loop) {
 }
 
 // ---- Section 1: painted deck, shelf and gap lip ----------------------------------------------------
-const GAP_OVERLAP = 0.030;   // how far the shelf runs on under the upper layer
 
 function addDeck(mesh) {
   // Grid lines fall exactly on both ends of the gap's span, where the deck hands over to the shelf.
@@ -391,8 +375,8 @@ function addDeck(mesh) {
   const trimUpper = (s, w) => {
     let d = -sdfPolygon(s, w, _deckPoly);
     d = Math.min(d, FOREBODY_AFT_S - s);
-    if (s >= -1.902) d = Math.min(d, w - greenhouseEdge(s).w);
-    d = Math.min(d, sdfBay(s, w), sdfLamp(s, w), sdfLouvres(s, w));
+    if (s >= GH_S0) d = Math.min(d, w - greenhouseEdge(s).w);
+    d = Math.min(d, sdfBay(s, w) - bayRoll(s, w), sdfLamp(s, w), sdfLouvres(s, w));
     if (inGap(s)) d = Math.min(d, gapEdgeW(s) - w);
     return d;
   };
@@ -403,9 +387,9 @@ function addDeck(mesh) {
     const info = loopInfo(_deckSurf, loop);
     // Suspension bay: a deep rolled rim into the carbon bay
     if (info.closed && info.s1 - info.s0 > 0.6 && info.wc > 0.3 && info.wc < 0.56 && info.w1 < 0.66) {
-      emitTrimFlange(mesh, _deckSurf, cleanTrimLoop(_deckSurf, loop, 0.012), {
-        rollR: 0.012, depth: 0.050, rollSegs: 4, depthSegs: 2,
-        zone: ZONE.PAINT, innerZone: ZONE.CARBON, aoStart: 1.0, aoEnd: 0.22, mirror: true,
+      emitTrimFlange(mesh, _deckSurf, cleanTrimLoop(_deckSurf, loop, 0.010), {
+        rollR: (p) => bayRoll(p[0], p[1]), depth: 0.075, rollSegs: 6, depthSegs: 2,
+        zone: ZONE.PAINT, innerZone: ZONE.CARBON, aoStart: 1.0, aoEnd: 0.08, mirror: true,
       });
       continue;
     }
@@ -418,21 +402,37 @@ function addDeck(mesh) {
     }
   }
 
-  // Shelf under the gap: outboard of the lip to the skirt, and a little way on underneath the upper layer.
-  const overlap = (s) => GAP_OVERLAP * sstep5(GAP_S0, GAP_S0 + 0.10, s) * (1 - sstep5(GAP_S1 - 0.10, GAP_S1, s));
-  const trimShelf = (s, w) => Math.min(-sdfPolygon(s, w, _deckPoly), w - (gapEdgeW(s) - overlap(s)));
+  // Shoulder beneath the cap, out to the skirt.
+  const trimShelf = (s, w) => Math.min(-sdfPolygon(s, w, _deckPoly), w - (gapEdgeW(s) + shelfInner(s)));
   const iS0 = us.findIndex((u) => Math.abs(u - GAP_S0) < 1e-9);
   const iS1 = us.findIndex((u) => Math.abs(u - GAP_S1) < 1e-9);
   const iW0 = Math.max(0, ws.findIndex((w) => w > 0.74) - 1);
   emitSurface(mesh, _shelfSurf, us.slice(iS0, iS1 + 1), ws.slice(iW0), {
     trim: trimShelf,
     zone: ZONE.PAINT,
-    ao: (s, w) => lerp(0.45, 1.0, sstep(-0.012, 0.035, w - gapEdgeW(s))),
+    ao: (s, w) => lerp(0.22, 1.0, sstep(-0.010, 0.024, w - gapEdgeW(s))),
     mirror: true,
   });
 
-  // Lip of the upper layer: rolls under through a half turn, then returns inboard beneath the crown.
-  const lipSurf = analyticSurface((s, q) => {
+  // Rows along the lip, for the strips that follow it.
+  const lipS = linspace(GAP_S0 + 0.002, GAP_S1 - 0.002, 150).filter((s) => gapStep(s) > 0.0009);
+
+  // Throat of the vent: from the painted shoulder's inner edge down and in under the cap, black.
+  const throat = analyticSurface((s, q) => {
+    const sc = clamp(s, GAP_S0, GAP_S1), k = throatOpen(sc);
+    const w0 = gapEdgeW(sc) + shelfInner(sc);
+    const w = w0 - q * 0.034;
+    return [sc, w, deckLower(sc, w) - GAP_THROAT * k * sstep(0, 1, q)];
+  }, 1.5e-3, 2e-3);
+  emitSurface(mesh, throat, lipS.filter((s) => throatOpen(s) > 0.02), linspace(0, 1, 8), {
+    flip: true,
+    zone: ZONE.CARBON,
+    ao: (_s, q) => lerp(0.30, 0.04, sstep(0.0, 0.5, q)),
+    mirror: true,
+  });
+
+  // Edge of the cap: a small round into a face square to the skin, then the underside running back inboard.
+  const lipFrame = (s) => {
     const sc = clamp(s, GAP_S0, GAP_S1);
     const w = gapEdgeW(sc);
     const fr = deckFrame(sc, w);
@@ -440,19 +440,29 @@ function addDeck(mesh) {
     const pa = [sc - ds, gapEdgeW(sc - ds), 0], pb = [sc + ds, gapEdgeW(sc + ds), 0];
     pa[2] = deckUpper(pa[0], pa[1]); pb[2] = deckUpper(pb[0], pb[1]);
     const T = vNorm(vSub(pb, pa));
-    const O = vNorm(vCross(T, fr.n));            // along the surface, outboard, square to the lip
-    const r = clamp(0.36 * gapDrop(sc, w + 0.008), 0.00025, 0.0034);
-    const turn = 0.62;
-    if (q <= turn) {
-      const a = (q / turn) * Math.PI;
-      return vAdd(fr.p, vAdd(vScale(O, r * Math.sin(a)), vScale(fr.n, -r * (1 - Math.cos(a)))));
+    const O = vNorm(vCross(T, fr.n));            // along the skin, outboard, square to the lip
+    const step = gapStep(sc);
+    const thick = Math.min(LIP_THICK, 0.62 * step);
+    return { p: fr.p, n: fr.n, O, thick, r: Math.min(0.0011, 0.3 * thick) };
+  };
+  const lipFace = analyticSurface((s, q) => {
+    const f = lipFrame(s);
+    if (q <= 0.5) {
+      const a = q / 0.5 * 0.5 * Math.PI;
+      return vAdd(f.p, vAdd(vScale(f.O, f.r * Math.sin(a)), vScale(f.n, -f.r * (1 - Math.cos(a)))));
     }
-    const back = ((q - turn) / (1 - turn)) * Math.min(0.022, 9 * r);
-    return vAdd(fr.p, vAdd(vScale(O, -back), vScale(fr.n, -2 * r)));
+    const down = f.r + (q - 0.5) / 0.5 * Math.max(0, f.thick - f.r);
+    return vAdd(f.p, vAdd(vScale(f.O, f.r), vScale(f.n, -down)));
   }, 1.5e-3, 2e-3);
-  emitSurface(mesh, lipSurf, linspace(GAP_S0 + 0.002, GAP_S1 - 0.002, 132), [0, 0.155, 0.31, 0.465, 0.62, 0.81, 1], {
-    zone: ZONE.PAINT,
-    ao: (_s, q) => lerp(1.0, 0.35, sstep(0.2, 0.75, q)),
+  emitSurface(mesh, lipFace, lipS, [0, 0.17, 0.34, 0.5, 0.75, 1], { zone: ZONE.PAINT, ao: 1.0, mirror: true });
+  const lipUnder = analyticSurface((s, q) => {
+    const f = lipFrame(s);
+    const back = 0.0012 + q * Math.min(0.022, 6 * f.thick);
+    return vAdd(f.p, vAdd(vScale(f.O, f.r - back), vScale(f.n, -f.thick - 0.004 * q)));
+  }, 1.5e-3, 2e-3);
+  emitSurface(mesh, lipUnder, lipS, [0, 0.12, 0.4, 1], {
+    zone: (s) => (throatOpen(s) > 0.5 ? ZONE.CARBON : ZONE.PAINT),
+    ao: (_s, q) => lerp(0.40, 0.08, sstep(0.0, 0.5, q)),
     mirror: true,
   });
 }
@@ -537,31 +547,128 @@ function addSkirt(mesh) {
   });
 }
 
-// ---- Section 3: flush headlamp -----------------------------------------------------------------------
-// The lens is the deck surface itself, cut out of the paint along the lamp outline, so it is flush by construction.
-// Inside it: six LED cells sunk 3 mm behind a chamfer, and a light bar along the strip.
-function addHeadlamps(mesh) {
-  const cellDepth = (s, w) => clamp(-sdfCells(s, w) * 0.75, 0, 0.0030);
-  const lampPoint = (x, a, sink = false) => {
-    const [s, w] = _lamp.at(x, a);
-    return [s, w, deckUpper(s, w) - (sink ? cellDepth(s, w) : 0)];
-  };
-  const lens = analyticSurface((x, a) => lampPoint(x, a), 8e-4, 8e-3);
-  const cells = analyticSurface((x, a) => lampPoint(x, a, true), 8e-4, 8e-3);
+// ---- Section 3: headlamp ---------------------------------------------------------------------------
+// A tub sunk into the skin along the lamp's outline (photos 002, 010): a painted chamfer at the rim, gloss-black
+// walls and floor, six projector blocks standing on the floor of the pod and, along the brow, a shallow channel
+// with a light bar. There is no cover over it: the game has no clear material, and the tub reads the same without.
+const TUB_DEPTH = 0.011;         // floor of the pod below the skin
+const STRIP_DEPTH = 0.0032;      // floor of the channel along the brow
+const TUB_FLOOR = 0.80;          // share of the outline's width the floor keeps: the walls lean in
+const RIM_A = 0.962, RIM_DROP = 0.0011;
+const BAR_A = 0.34, BAR_DEPTH = 0.0010;
+// A point of the lamp: plan position from the outline's own coordinates (x along it, a across), sunk square to the skin.
+function lampPoint(x, a, depth = 0) {
+  const [s, w] = _lamp.at(x, a);
+  if (depth === 0) return [s, w, deckUpper(s, w)];
+  const fr = deckFrame(s, w);
+  return [fr.p[0] - fr.n[0] * depth, fr.p[1] - fr.n[1] * depth, fr.p[2] - fr.n[2] * depth];
+}
+// Length along the lamp's centre line, on the skin, at 400 steps of x; and x at a given length.
+const _lampArc = (() => {
+  const n = 400, arc = [0];
+  let prev = lampPoint(0, 0);
+  for (let i = 1; i <= n; i++) { const p = lampPoint(i / n, 0); arc.push(arc[i - 1] + vLen(vSub(p, prev))); prev = p; }
+  return arc;
+})();
+function lampXAt(length) {
+  const n = _lampArc.length - 1;
+  let i = 1;
+  while (i < n && _lampArc[i] < length) i++;
+  return (i - 1 + (length - _lampArc[i - 1]) / (_lampArc[i] - _lampArc[i - 1] || 1)) / n;
+}
+const lampWidth = (x) => vLen(vSub(lampPoint(x, 1), lampPoint(x, -1)));
+// The pod ends, and the strip begins, where the lamp has narrowed to seven tenths of the pod's width.
+const LAMP_NECK = (() => {
+  let widest = 0;
+  for (let i = 2; i <= 40; i++) widest = Math.max(widest, lampWidth(i / 100));
+  for (let i = 10; i <= 80; i++) if (lampWidth(i / 100) < 0.7 * widest) return i / 100;
+  return 0.35;
+})();
+const BAR_X0 = LAMP_NECK - 0.012, BAR_X1 = 0.985;
+// Six blocks fill the pod from 14 mm inside its head to the neck.
+const POD_LENGTH = _lampArc[Math.round(LAMP_NECK * 400)];
+const BLOCK_PITCH = (POD_LENGTH - 0.026) / 6, BLOCK_FIRST = 0.014 + 0.5 * BLOCK_PITCH;
+const lampDepth = (x) => lerp(TUB_DEPTH, STRIP_DEPTH, sstep5(LAMP_NECK - 0.07, LAMP_NECK + 0.01, x));
+// The six projector blocks: centre on the floor, axes along and across the pod, half-sizes.
+const LAMP_BLOCKS = (() => {
+  const out = [];
+  for (let i = 0; i < 6; i++) {
+    const x = lampXAt(BLOCK_FIRST + i * BLOCK_PITCH);
+    const [s, w] = _lamp.at(x, 0);
+    const n = deckFrame(s, w).n;
+    const c = lampPoint(x, 0, TUB_DEPTH);
+    let T = vSub(lampPoint(x + 0.008, 0, TUB_DEPTH), lampPoint(x - 0.008, 0, TUB_DEPTH));
+    T = vNorm(vSub(T, vScale(n, vDot(T, n))));
+    const B = vCross(n, T);
+    const half = 0.5 * vLen(vSub(lampPoint(x, 1), lampPoint(x, -1)));
+    out.push({ c, T, B, n, hl: 0.435 * BLOCK_PITCH, hw: Math.min(0.0140, half * TUB_FLOOR * 0.72) });
+  }
+  return out;
+})();
 
+// Emit fn(u, v) with its normals turned toward `toward(u, v, p)`.
+function emitFacing(mesh, fn, us, vs, toward, opts) {
+  const surf = analyticSurface(fn, 6e-4, 4e-3);
+  const um = us[us.length >> 1], vm = vs[vs.length >> 1];
+  const fr = surf.frame(um, vm);
+  emitSurface(mesh, surf, us, vs, { ...opts, flip: vDot(fr.n, toward(um, vm, fr.p)) < 0 });
+}
+
+// One projector block: bright-metal walls, a bevel and a flat face that are lit.
+function emitLampBlock(mesh, blk) {
+  const H = TUB_DEPTH - 0.0030, bev = 0.0040, r = 0.0052, N = 6;
+  const ring = (hl, hw, rr, z, tilt) => {
+    const pts = [];
+    const corners = [[hl - rr, hw - rr, 0], [-(hl - rr), hw - rr, 0.5 * Math.PI], [-(hl - rr), -(hw - rr), Math.PI], [hl - rr, -(hw - rr), 1.5 * Math.PI]];
+    for (const [cu, cv, a0] of corners) {
+      for (let k = 0; k <= N; k++) {
+        const a = a0 + (k / N) * 0.5 * Math.PI, ca = Math.cos(a), sa = Math.sin(a);
+        const p = vAdd(blk.c, vAdd(vAdd(vScale(blk.T, cu + rr * ca), vScale(blk.B, cv + rr * sa)), vScale(blk.n, z)));
+        const out = vAdd(vScale(blk.T, ca), vScale(blk.B, sa));
+        pts.push({ p, n: vNorm(vAdd(vScale(out, 1 - tilt), vScale(blk.n, tilt))) });
+      }
+    }
+    return pts;
+  };
+  const band = (lo, hi, zone, ao) => {
+    const m = lo.length, a = [], b = [];
+    for (let k = 0; k < m; k++) { a.push(mesh.v(lo[k].p, lo[k].n, zone, ao)); b.push(mesh.v(hi[k].p, hi[k].n, zone, ao)); }
+    for (let k = 0; k < m; k++) { const k2 = (k + 1) % m; mesh.quad(a[k], a[k2], b[k2], b[k]); }
+  };
+  const { hl, hw } = blk;
+  band(ring(hl, hw, r, 0, 0), ring(hl, hw, r, H - bev, 0), ZONE.CHROME, 0.9);
+  band(ring(hl, hw, r, H - bev, 0.6), ring(hl - bev, hw - bev, Math.max(0.0012, r - bev), H, 0.6), ZONE.CHROME, 1.0);
+  const top = ring(hl - bev, hw - bev, Math.max(0.0012, r - bev), H, 1);
+  const centre = mesh.v(vAdd(blk.c, vScale(blk.n, H)), blk.n, ZONE.HEADLIGHT, 1.0);
+  const idx = top.map((q) => mesh.v(q.p, blk.n, ZONE.HEADLIGHT, 1.0));
+  for (let k = 0; k < idx.length; k++) mesh.tri(centre, idx[k], idx[(k + 1) % idx.length]);
+}
+
+function addHeadlamps(mesh) {
   const xs = buildNonUniformGrid([
-    [0.000, 0.300, 96],
-    [0.300, 0.420, 26],
-    [0.420, 1.000, 64],
+    [0.000, 0.030, 14],
+    [0.030, LAMP_NECK - 0.06, 60],
+    [LAMP_NECK - 0.06, LAMP_NECK + 0.06, 30],
+    [LAMP_NECK + 0.06, 0.970, 60],
+    [0.970, 1.000, 8],
   ]);
-  const as = linspace(-1, 1, 13);
-  emitSurface(mesh, lens, xs, as, {
-    trim: (x, a, P) => Math.min(sdfCells(P[0], P[1]), sdfDrl(x, a)),
-    zone: ZONE.GLASS,
-    ao: 0.95,
-    mirror: true,
-  });
-  // Paint band between the lens and the skirt along the brow
+  const inward = (x, _q, p) => vSub(lampPoint(x, 0, 0.5 * lampDepth(x)), p);
+  const outward = (x, _q, p) => { const [s, w] = _lamp.at(x, 0); return deckFrame(s, w).n; };
+  for (const side of [1, -1]) {
+    // painted chamfer at the rim
+    emitFacing(mesh, (x, q) => lampPoint(clamp(x, 0, 1), side * lerp(1, RIM_A, q), RIM_DROP * q), xs, [0, 1], outward,
+      { zone: ZONE.PAINT, ao: 1.0, mirror: true });
+    // wall
+    emitFacing(mesh, (x, q) => {
+      const xc = clamp(x, 0, 1), qc = clamp(q, 0, 1);
+      return lampPoint(xc, side * lerp(RIM_A, TUB_FLOOR, qc), lerp(RIM_DROP, lampDepth(xc), Math.pow(qc, 0.8)));
+    }, xs, linspace(0, 1, 5), inward, { zone: ZONE.GLASS, ao: (_x, q) => lerp(0.7, 0.35, q), mirror: true });
+  }
+  // floor
+  emitFacing(mesh, (x, a) => { const xc = clamp(x, 0, 1); return lampPoint(xc, clamp(a, -1, 1) * TUB_FLOOR, lampDepth(xc)); },
+    xs, linspace(-1, 1, 9), outward, { zone: ZONE.GLASS, ao: 0.45, mirror: true });
+
+  // Paint band between the lamp and the skirt along the brow
   const band = analyticSurface((x, q) => {
     const xc = clamp(x, _surround.x0, 1), a = _lamp.at(xc, -1), b = _surround.foot(xc);
     const s = lerp(a[0], b[0], q), w = lerp(a[1], b[1], q);
@@ -573,18 +680,20 @@ function addHeadlamps(mesh) {
     ao: 1.0,
     mirror: true,
   });
-  emitSurface(mesh, cells, linspace(0.020, 0.290, 150), linspace(-0.80, 0.80, 21), {
-    trim: (_x, _a, P) => -sdfCells(P[0], P[1]),
-    zone: ZONE.HEADLIGHT,
-    ao: 1.0,
-    mirror: true,
-  });
-  emitSurface(mesh, lens, linspace(DRL_X0 - 0.01, DRL_X1 + 0.01, 110), linspace(-DRL_A - 0.1, DRL_A + 0.1, 5), {
-    trim: (x, a) => -sdfDrl(x, a),
-    zone: ZONE.HEADLIGHT,
-    ao: 1.0,
-    mirror: true,
-  });
+
+  // Projector blocks
+  const v0 = mesh.vertexCount, i0 = mesh.i.length;
+  for (const blk of LAMP_BLOCKS) emitLampBlock(mesh, blk);
+  mesh.mirrorRange(v0, i0);
+
+  // Light bar in the channel: a lit face standing a little proud of the floor, bright-metal sides
+  const barX = linspace(BAR_X0, BAR_X1, 90);
+  emitFacing(mesh, (x, a) => lampPoint(clamp(x, BAR_X0, BAR_X1), clamp(a, -1, 1) * BAR_A, BAR_DEPTH), barX, [-1, -0.5, 0, 0.5, 1], outward,
+    { zone: ZONE.HEADLIGHT, ao: 1.0, mirror: true });
+  for (const side of [1, -1]) {
+    emitFacing(mesh, (x, q) => lampPoint(clamp(x, BAR_X0, BAR_X1), side * BAR_A * (1 + 0.06 * q), lerp(BAR_DEPTH, STRIP_DEPTH, q)), barX, [0, 1],
+      (x, _q, p) => vSub(p, lampPoint(x, 0, STRIP_DEPTH)), { zone: ZONE.CHROME, ao: 0.8, mirror: true });
+  }
 }
 
 // ---- Section 4: Flared Central Carbon Nose Keel (001, 002) -----------------------------------------

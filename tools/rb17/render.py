@@ -43,8 +43,8 @@ Image.MAX_IMAGE_PIXELS = 200_000_000
 ZONES = {
     0: ("PAINT", dict(base=(0.52, 0.54, 0.58), metallic=1.0, rough=0.34, coat=1.0, coat_rough=0.06)),
     1: ("ACCENT", dict(base=(0.02, 0.04, 0.12), metallic=0.3, rough=0.30, coat=1.0, coat_rough=0.05)),
-    2: ("CARBON", dict(base=(0.018, 0.019, 0.022), metallic=0.0, rough=0.38, coat=0.6, coat_rough=0.12)),
-    3: ("GLASS", dict(base=(0.004, 0.005, 0.007), metallic=0.0, rough=0.06, specular=0.22)),
+    2: ("CARBON", dict(base=(0.010, 0.011, 0.013), metallic=0.0, rough=0.45, coat=0.25, coat_rough=0.15)),
+    3: ("GLASS", dict(base=(0.002, 0.003, 0.005), metallic=0.0, rough=0.04, specular=0.03)),
     4: ("HEADLIGHT", dict(base=(1, 1, 1), emit=(1.0, 0.97, 0.92), strength=6.0)),
     5: ("TAILLIGHT", dict(base=(1, 0, 0), emit=(1.0, 0.03, 0.02), strength=5.0)),
     6: ("TYRE", dict(base=(0.012, 0.012, 0.013), metallic=0.0, rough=0.80)),
@@ -291,8 +291,14 @@ def studio_render(scene, cam, rect, scale, samples, device):
     scene.render.image_settings.media_type = "IMAGE"
     scene.render.image_settings.file_format = "PNG"
     scene.render.image_settings.color_depth = "8"
-    scene.view_settings.view_transform = "AgX"
-    scene.view_settings.exposure = 0.0
+    # The photographs are punchy: bright paint, near-black glass and carbon. AgX flattens that; the plain
+    # transform with a contrast look is closer.
+    scene.view_settings.view_transform = "Standard"
+    try:
+        scene.view_settings.look = "Medium High Contrast"
+    except TypeError:
+        pass
+    scene.view_settings.exposure = -0.55
     with tempfile.TemporaryDirectory() as folder:
         path = Path(folder) / "studio.png"
         scene.render.filepath = str(path)

@@ -1,9 +1,12 @@
 // Floor, central rear fixture, wraparound wing and light signatures.
 import { ZONE } from '../../carslot.js';
-import { PKG } from './package.js';
 import { addFloor } from './floor.js';
-import { deckHeight, deckWidth, tailExitSide } from './sidepod.js';
-import { analyticSurface, clamp, cubicPts, emitRevolve, emitSurface, emitSweep, emitThickSurface, emitWing, lerp, linspace, sstep5, vNorm } from './cad.js';
+import { addTailWing } from './tailWing.js';
+import { deckHeight, deckWidth, tailExitSide, tailStation } from './sidepod.js';
+import { analyticSurface, clamp, cubicPts, emitRevolve, emitSurface, emitSweep, emitThickSurface, lerp, linspace, sstep5, vNorm } from './cad.js';
+
+// Rear-facing surface of the dark window under the centre carrier's rolled lip.
+const RAIN_LENS = { s: 2.3802, h: .4474 };
 
 function pathThrough(points) {
   const t = [0];
@@ -13,77 +16,36 @@ function pathThrough(points) {
   return u => curves.map(curve => curve.eval(clamp(u, 0, 1)));
 }
 
-function addTailWing(mesh) {
-  // Separate leading and trailing rails of the return. In side view 004
-  // both sweep towards the wheel as they descend. In plan 005 the leading
-  // rail wraps around the OUTSIDE of the rear shoulder. 009 supplies the
-  // height and width around the corner and across the lower light shelf.
-  const section = pathThrough([
-    [2.115, 0.000, 0.726, 2.428, 0.000, 0.819],
-    [2.115, 0.122, 0.720, 2.427, 0.120, 0.814],
-    [2.116, 0.242, 0.702, 2.425, 0.240, 0.797],
-    [2.119, 0.473, 0.697, 2.416, 0.475, 0.790],
-    [2.119, 0.740, 0.693, 2.392, 0.740, 0.785],
-    [2.115, 0.851, 0.688, 2.385, 0.850, 0.778],
-    [2.089, 0.932, 0.684, 2.405, 0.927, 0.755],
-    [2.064, 0.972, 0.679, 2.414, 0.965, 0.719],
-    [2.043, 1.000, 0.650, 2.399, 0.990, 0.657],
-    [2.025, 1.016, 0.565, 2.374, 1.002, 0.555],
-    [2.012, 1.021, 0.477, 2.348, 1.003, 0.470],
-    [2.010, 1.014, 0.411, 2.332, 0.988, 0.413],
-    [2.089, 0.982, 0.382, 2.330, 0.958, 0.388],
-    [2.182, 0.884, 0.353, 2.344, 0.868, 0.372],
-    [2.222, 0.685, 0.329, 2.364, 0.685, 0.348],
-  ]);
-  const wing = linspace(0, 1, 126).map(t => {
-    const station = section(t), rolling = sstep5(0.57, 0.86, t);
-    const p = section(t - 0.001), q = section(t + 0.001);
-    const roll = sstep5(0, .122, station[1]);
-    const up = vNorm([0, roll * (p[2] + p[5] - q[2] - q[5]), q[1] + q[4] - p[1] - p[4]]);
-    return { le: station.slice(0, 3), te: station.slice(3), up,
-      thickness: lerp(0.027, 0.014, rolling), camber: 0.004, teThick: 0.003 };
-  });
-  // The central chord carries the active flap. The curved returns remain fixed.
-  const nFlap = wing.findIndex(p => p.le[1] > 0.858);
-  const main = wing.slice(0, nFlap + 1).map(p => ({
-    ...p, te: p.le.map((x, i) => lerp(x, p.te[i], i === 2 ? 0.60 : 0.65)), teThick: 0.004,
-  }));
-  const flap = wing.slice(0, nFlap + 1).map((p, i) => ({
-    ...p, le: [main[i].te[0] + 0.0035, main[i].te[1], main[i].te[2] + 0.0025],
-    thickness: 0.012, camber: 0.002,
-  }));
-  emitWing(mesh, main, { nChord: 32, zone: ZONE.CARBON, capStart: false });
-  emitWing(mesh, flap, { nChord: 24, zone: ZONE.CARBON, part: PKG.PART.REAR_FLAP, capStart: false });
-  emitWing(mesh, wing.slice(nFlap), { nChord: 36, zone: ZONE.CARBON });
-
-  const blade = analyticSurface((u, v) => {
-    const t = clamp(v, 0, 1), x = clamp(u, 0, 1);
-    const w = lerp(lerp(1.014, 0.988, x), 0.963 - 0.012 * x, t) + 0.006 * Math.sin(Math.PI * x);
-    const round = t ** 6;
-    const s = lerp(lerp(2.009, 1.932, t) + 0.015 * round, lerp(2.332, 2.236, t) - 0.016 * round, x);
-    const h = lerp(0.412 - 0.014 * x, 0.078 + 0.014 * (2 * x - 1) ** 6, t);
-    return [s, w, h];
-  });
-  emitThickSurface(mesh, blade, linspace(0, 1, 30), linspace(0, 1, 30), 0.008, { zone: ZONE.CARBON });
-  const addLight = (line, part, radius) => emitSweep(mesh, line,
-    (_, phi) => [radius * Math.cos(phi), radius * Math.sin(phi)], { zone: ZONE.TAILLIGHT, part, nSect: 16 });
-  const lowerRail = wing.filter(p => p.te[2] < 0.391 && p.te[1] <= 0.965);
-  addLight(lowerRail.map(p => [p.te[0] + 0.0015, p.te[1], p.te[2]]), PKG.PART.BODY, 0.0045);
-
-  // Two supports sit inside the bays in 007/008; their feet track the clam.
-  for (const w of [0.14, 0.82]) {
-    const foil = main.reduce((a, b) => Math.abs(a.le[1] - w) < Math.abs(b.le[1] - w) ? a : b);
-    const pylon = analyticSurface((t, phi) => {
-      const q = (1 - Math.cos(phi)) / 2;
-      const foot = 2.036 + 0.103 * q, head = 2.156 + 0.097 * q;
-      const s = lerp(foot, head, t), y = w + 0.010 * Math.sin(Math.PI * t)
-        + lerp(0.0064, 0.0039, t) * Math.sin(phi) * (1.30 - 0.64 * q);
-      const chord = (head - foil.le[0]) / (foil.te[0] - foil.le[0]);
-      const ceiling = lerp(foil.le[2], foil.te[2], chord) - 0.007 * Math.sin(Math.PI * chord);
-      return [s, y, lerp(deckHeight(foot, y) - 0.0008, ceiling, t)];
+function addOutboardLamps(mesh) {
+  // In 006 and 007 the strip ends inside a black ferrule, with a short
+  // light-coloured pin at the diffuser. 008 sees the top of the shelf.
+  // The elevation fixes breadth and height. The side and plan plates
+  // conceal the ends' fore-aft stations, estimated along the fixed shelf.
+  const rail = w => {
+    const t = (w - .685) / (.962 - .685);
+    return [2.270 + .0375 * t - .0015 * t * t, w, .3466 + .0534 * t];
+  };
+  const sweep = (a, b, depth, height, ds, dh, zone) => {
+    const path = linspace(a, b, Math.max(2, Math.ceil((b - a) / .008))).map(w => {
+      const [s, , h] = rail(w);
+      return [s + ds, w, h + dh];
     });
-    emitSurface(mesh, pylon, linspace(0, 1, 22), linspace(0, 2 * Math.PI, 40), { zone: ZONE.CARBON });
+    emitSweep(mesh, path, (_, phi) => [height * Math.cos(phi), depth * Math.sin(phi)],
+      { zone, nSect: 20 });
+  };
+  // The lens projects from a shallow black extrusion. Its upper side keys
+  // into the underside of the fixed wing return along the whole span.
+  sweep(.678, .970, .0068, .0060, -.0058, .0024, ZONE.TRIM);
+  sweep(.685, .962, .0033, .0038, 0, 0, ZONE.TAILLIGHT);
+  for (const [a, b] of [[.678, .6852], [.9618, .9695]]) {
+    sweep(a, b, .0056, .0058, -.0009, 0, ZONE.TRIM);
   }
+  sweep(.665, .6783, .0041, .0038, -.0012, -.0003, ZONE.MACHINED);
+  const pin = rail(.6665);
+  emitSweep(mesh, [[2.2725, .650, .332], [2.271, .654, .336], [2.268, .6585, .339],
+    [pin[0] - .0012, pin[1], pin[2] - .0003]],
+    (_, a) => [.0044 * Math.cos(a), .0046 * Math.sin(a)], { zone: ZONE.TRIM, nSect: 16 });
+  sweep(.9692, .988, .0042, .0041, -.0018, -.0004, ZONE.CARBON);
 }
 
 // Thin vertical fin beneath the tunnel roof, visible edge-on in 009.
@@ -106,27 +68,86 @@ function addRearFixture(mesh) {
   const perimeter = pathThrough([[0, .443], [.026, .443], [.048, .443], [.056, .4426],
     [.0602, .4408], [.0620, .4373], [.0623, .432], [.062, .418], [.0611, .411],
     [.0577, .404], [.050, .395], [.036, .382], [.023, .372], [.011, .3653], [0, .3633]]);
+  // 004 resolves the forward slope of the lower lip in profile. 009
+  // resolves the height and width of the shield. The cap clears the plate.
+  const faceS = h => 2.359 + .225 * (h - .3633);
+  const seats = [
+    [.0365, .4094, .0072, faceS(.4094) - .0273, -.58],
+    [0, .3784, .0078, faceS(.3784) - .0175, 0],
+  ];
   const section = pathThrough([
-    // aft station, transverse scale, vertical scale about the centre of the recess
-    [2.416, .95, .95], [2.429, 1, 1], [2.440, 1, 1], [2.444, .99, .992],
-    [2.446, .963, .963], [2.4464, .91, .905], [2.445, .855, .837], [2.441, .829, .801],
-    [2.432, .797, .747], [2.423, .728, .670], [2.419, .615, .564],
-    [2.418, .44, .395], [2.4178, .23, .202], [2.4178, 0, 0],
+    // recess depth, transverse and vertical scale about the centre
+    [-.030, .95, .95], [-.017, 1, 1], [-.006, 1, 1], [-.002, .99, .992],
+    [0, .963, .963], [.0004, .91, .905], [-.001, .855, .837], [-.005, .829, .801],
+    [-.014, .797, .747], [-.023, .728, .670], [-.027, .615, .564],
+    [-.028, .44, .395], [-.0282, .23, .202], [-.0282, 0, 0],
   ]);
   const dish = analyticSurface((u, v) => {
-    const [w, h] = perimeter(u), [s, sw, sh] = section(v);
-    return [s, w * sw, .406 + (h - .406) * sh];
+    const [w, h] = perimeter(u), [ds, sw, sh] = section(v);
+    const height = .406 + (h - .406) * sh;
+    const width = w * sw;
+    let s = faceS(height) + ds;
+    // Each circular insert has a flat seat in the curved bowl.
+    if (v > .115) for (const [bw, bh, r, station, yaw] of seats) {
+      const offset = width - bw, radius = Math.hypot(offset / Math.cos(yaw), height - bh);
+      const weight = sstep5(.115, .180, v) * (1 - sstep5(r + .0006, r + .012, radius));
+      s = lerp(s, station - Math.tan(yaw) * offset, weight);
+    }
+    return [s, width, height];
   });
   const rim = linspace(0, 1, 63);
-  emitSurface(mesh, dish, rim, linspace(0, 1, 49), { zone: ZONE.MACHINED, ao: .96, flip: true });
+  const finish = (_u, v, p) => v < .10 && p[0] < faceS(p[2]) - .006 ? ZONE.CARBON : ZONE.MACHINED;
+  emitSurface(mesh, dish, rim, linspace(0, 1, 70), { zone: finish, ao: .90, flip: true });
+
+  // 006 looks along a top edge from the two forward corners to the rim.
+  // 007 sees the other side and the gap above. The blue paddock car shows
+  // a narrow carbon casing here. Its hidden foot seats on the tunnel roof.
+  const housing = pathThrough([
+    // station, half width, bottom and top of each transverse section
+    [2.161, .042, .303, .440], [2.173, .046, .305, .447],
+    [2.179, .0475, .308, .448], [2.208, .049, .316, .448],
+    [2.259, .053, .327, .449], [2.296, .056, .335, .450],
+    [2.318, .0575, .343, .449], [faceS(.406) - .030, .0623 * .95, .365435, .44115],
+  ]);
+  const casing = analyticSurface((u, t) => {
+    const [w, h] = perimeter(u), [s, width, low, high] = housing(t);
+    const y = lerp(low, high, (h - .3633) / (.443 - .3633));
+    return [s + .225 * (y - .406) * sstep5(.70, 1, t), w * width / .0623, y];
+  });
+  emitSurface(mesh, casing, rim, linspace(0, 1, 45), { zone: ZONE.CARBON, ao: .76, flip: true });
   const vs = mesh.vertexCount, ix = mesh.i.length, forward = [-1, 0, 0];
-  const centre = mesh.v([section(0)[0], 0, .406], forward, ZONE.MACHINED, .75);
-  const back = rim.map(u => mesh.v(dish.frame(u, 0).p, forward, ZONE.MACHINED, .75));
+  const centre = mesh.v([2.161, 0, .376], forward, ZONE.CARBON, .65);
+  const back = rim.map(u => mesh.v(casing.frame(u, 0).p, forward, ZONE.CARBON, .65));
   for (let i = 1; i < back.length; i++) mesh.tri(centre, back[i - 1], back[i]);
   mesh.mirrorRange(vs, ix);
-  const brow = linspace(-1, 1, 37).map(x => [2.433 - .003 * x ** 4, .060 * x, .450 - .0007 * x ** 4]);
-  emitSweep(mesh, brow, (_, p) => [.0033 * Math.cos(p), .009 * Math.sin(p)],
-    { mirror: false, zone: ZONE.CARBON, nSect: 20 });
+
+  const lid = analyticSurface((t, v) => {
+    const end = 2.3838 - .0036 * v ** 6;
+    const s = lerp(2.176 + .001 * v ** 6, end, t);
+    return [s, v * lerp(.048, .061, t), lerp(.4486, .4518, t) - .0007 * v ** 4];
+  });
+  emitThickSurface(mesh, lid, linspace(0, 1, 30), linspace(0, 1, 21), .0026,
+    { zone: ZONE.CARBON, capV0: false });
+  const cheek = analyticSurface((t, v) => {
+    const [s, w, h] = lid.frame(t, .985).p;
+    return [s, w, h + v * (.017 * (1 - clamp(t, 0, 1)) ** 1.3 + .0009)];
+  });
+  emitThickSurface(mesh, cheek, linspace(0, 1, 28), linspace(0, 1, 5), .0022, { zone: ZONE.CARBON });
+  emitSweep(mesh, [[2.1759, .0447, .4460], [2.1773, .0456, .4652]],
+    (_, a) => [.0010 * Math.cos(a), .0012 * Math.sin(a)], { zone: ZONE.MACHINED, nSect: 14 });
+
+  // 009 and the dry Goodwood car show a dark horizontal face below the
+  // lip. Its use as the wet safety optic is inferred from that housing.
+  const bar = (halfWidth, offset, height, depth, zone, exponent) => {
+    const stations = linspace(-1, 1, 43).map(v => [
+      RAIN_LENS.s + offset - .002 * v ** 6, halfWidth * v, RAIN_LENS.h - .00055 * v ** 4,
+    ]);
+    const profile = x => Math.sign(x) * Math.abs(x) ** exponent;
+    emitSweep(mesh, stations, (_, a) => [height * profile(Math.cos(a)), depth * profile(Math.sin(a))],
+      { mirror: false, zone, nSect: 20 });
+  };
+  bar(.0603, -.0162, .0046, .0148, ZONE.TRIM, .45);
+  bar(.0560, -.0022, .0024, .0022, ZONE.RAINLIGHT, .80);
 
   function bolt(center, r, yaw, recessed) {
     const profile = [{ r: r, a: -.004 }, { r, a: 0 }, { r: .92 * r, a: .0009, sharp: true }];
@@ -139,13 +160,15 @@ function addRearFixture(mesh) {
       const ns = n[0], nw = n[1]; n[0] = c * ns - sn * nw; n[1] = sn * ns + c * nw;
     } });
   }
-  for (const side of [-1, 1]) bolt([2.4263, side * .0365, .4094], .0072, -side * .58, false);
-  bolt([2.4395, 0, .3784], .0078, 0, true);
+  for (const [w, h, r, station, yaw] of seats) {
+    bolt([station + .0007, w, h], r, yaw, w === 0);
+    if (w) bolt([station + .0007, -w, h], r, -yaw, false);
+  }
 
   // The red loop is edge-on in 009. Both quarter photographs see through it.
-  const loop = pathThrough([[2.390, 0, .352], [2.375, 0, .349], [2.368, 0, .343], [2.366, 0, .329],
-    [2.369, 0, .316], [2.379, 0, .310], [2.399, 0, .310], [2.408, 0, .315],
-    [2.414, 0, .343], [2.413, 0, .351], [2.402, 0, .353], [2.390, 0, .352]]);
+  const loop = pathThrough([[2.304, 0, .350], [2.288, 0, .347], [2.283, 0, .341], [2.282, 0, .329],
+    [2.285, 0, .318], [2.294, 0, .312], [2.312, 0, .312], [2.319, 0, .317],
+    [2.325, 0, .344], [2.325, 0, .354], [2.314, 0, .356], [2.304, 0, .350]]);
   const flat = x => Math.sign(x) * Math.abs(x) ** .50;
   emitSweep(mesh, linspace(0, 1, 64).map(loop), (_, p) => [.0041 * flat(Math.cos(p)), .0018 * flat(Math.sin(p))],
     { zone: ZONE.TOWSTRAP, mirror: false, nSect: 16, refUp: [0, 1, 0], capStart: false, capEnd: false });
@@ -161,11 +184,11 @@ function addTrailingEdge(mesh) {
   const rim = u => {
     if (u <= 1) {
       const w = lerp(wi, wo, clamp(u, 0, 1));
-      return [s, w, deckHeight(s, w)];
+      return [tailStation(s, w), w, deckHeight(s, w)];
     }
     if (u <= 2) return tailExitSide(u - 1);
     const v = clamp(u - 2, 0, 1), [w, h] = sill(v);
-    return [s - 0.020 * v * v, w, h];
+    return [tailStation(s, w) - lerp(.014, .020, v), w, h];
   };
   const strip = analyticSurface((u, v) => {
     const p = rim(u), a = rim(u - 0.0005), b = rim(u + 0.0005);
@@ -199,6 +222,7 @@ function addRear(mesh) {
   addRearFixture(mesh);
   addTrailingEdge(mesh);
   addTailWing(mesh);
+  addOutboardLamps(mesh);
 }
 
-export { addRear };
+export { addRear, RAIN_LENS };

@@ -7,6 +7,10 @@ const clamp = (x, a, b) => (x < a ? a : x > b ? b : x);
 const lerp = (a, b, t) => a + (b - a) * t;
 const sstep = (a, b, x) => { const t = clamp((x - a) / (b - a), 0, 1); return t * t * (3 - 2 * t); };
 const sstep5 = (a, b, x) => { const t = clamp((x - a) / (b - a), 0, 1); return t * t * t * (10 + t * (-15 + 6 * t)); };
+// Section of a bank that stands on a fair surface: 0 before its foot, 1 beyond its knee, straight between. t runs
+// from 0 at the foot line to 1 at the knee line; the corners are rounded over 2a and 2b of that span, C3 throughout.
+const _ease = (u) => (u <= 0 ? 0 : u >= 1 ? u - 0.5 : u * u * u * u * (u * u - 3 * u + 2.5));
+const bankRamp = (t, a, b) => 2 * a * _ease((t + a) / (2 * a)) - 2 * b * _ease((t - 1 + b) / (2 * b));
 
 // ---- 3D vector helpers (Car Frame [s, w, h]) -------------------------------------------------------
 const vAdd = (a, b) => [a[0] + b[0], a[1] + b[1], a[2] + b[2]];
@@ -325,7 +329,11 @@ class UniformField {
 // cubic spline through the rails' points, flat at the centre line and natural at the outer end. Even in w.
 // spec: { s0, ds, n, k, plan: [k * n] }, heights: [k * n].
 class RailLoft {
-  constructor(spec, heights) {
+  // shaped: the section is the C1 shape-preserving cubic through the rails instead. A natural spline rings on
+  // both sides of a steep bank between two close rails, which put waves into the skin beside every fitted line;
+  // the shape-preserving section keeps a flat flat and a bank a bank. lift(s, r) adds to rail r's height.
+  constructor(spec, heights, { shaped = false, lift = null } = {}) {
+    this.shaped = shaped; this.lift = lift;
     this.s0 = spec.s0; this.ds = spec.ds; this.n = spec.n; this.k = spec.k;
     this.plan = Float64Array.from(spec.plan);
     this.h = Float64Array.from(heights);
@@ -347,6 +355,19 @@ class RailLoft {
       x[r] = P[o] * b0 + P[o + 1] * b1 + P[o + 2] * b2 + P[o + 3] * b3;
       y[r] = H[o] * b0 + H[o + 1] * b1 + H[o + 2] * b2 + H[o + 3] * b3;
     }
+    if (this.lift) for (let r = 0; r < k; r++) y[r] += this.lift(s, r);
+    if (this.shaped) {
+      // Slopes at the rails by the Fritsch-Carlson weighted harmonic mean; level at the centre line.
+      m[0] = 0;
+      for (let r = 1; r < k - 1; r++) {
+        const ha = x[r] - x[r - 1], hb = x[r + 1] - x[r];
+        const da = (y[r] - y[r - 1]) / ha, db = (y[r + 1] - y[r]) / hb;
+        m[r] = da * db > 0 ? (3 * (ha + hb)) / ((2 * hb + ha) / da + (hb + 2 * ha) / db) : 0;
+      }
+      m[k - 1] = (y[k - 1] - y[k - 2]) / (x[k - 1] - x[k - 2]);
+      this._s = s;
+      return;
+    }
     // Second derivatives by the Thomas algorithm: zero slope at x[0], zero curvature at x[k - 1].
     let h0 = x[1] - x[0];
     let beta = 2 * h0;
@@ -367,6 +388,13 @@ class RailLoft {
     if (s !== this._s) this._station(s);
     const x = this._x, y = this._y, m = this._m, k = this.k;
     const a = w < 0 ? -w : w;
+    if (this.shaped) {
+      if (a >= x[k - 1]) return y[k - 1] + (a - x[k - 1]) * m[k - 1];
+      let i = 0;
+      while (i < k - 2 && a >= x[i + 1]) i++;
+      const h = x[i + 1] - x[i], t = (a - x[i]) / h, b = 1 - t;
+      return b * b * (1 + 2 * t) * y[i] + t * t * (3 - 2 * t) * y[i + 1] + h * t * b * (b * m[i] - t * m[i + 1]);
+    }
     if (a >= x[k - 1]) {
       const hl = x[k - 1] - x[k - 2];
       return y[k - 1] + (a - x[k - 1]) * ((y[k - 1] - y[k - 2]) / hl + hl * m[k - 2] / 6);
@@ -1085,7 +1113,7 @@ function emitWing(mesh, stations, opts = {}) {
     // NACA 4-digit smooth thickness distribution with finite TE thickness
     const yt = 5 * t * (0.2969 * Math.sqrt(Math.max(x, 0)) - 0.1260 * x - 0.3516 * x * x + 0.2843 * x * x * x - 0.1015 * x * x * x * x) + 0.5 * teT * x;
     const yc = 4 * cam * x * (1 - x);
-    const y = yc + (upper ? yt : -yt);
+    const y = yc + (upper ? yt : -yt) + (opts.sectionBend ? opts.sectionBend(st, x) : 0);
     return [
       st.le[0] + ch[0] * x + up[0] * y,
       st.le[1] + ch[1] * x + up[1] * y,
@@ -1094,11 +1122,12 @@ function emitWing(mesh, stations, opts = {}) {
   };
 
   // Build continuous closed airfoil loop around LE (TE upper -> LE -> TE lower) with smooth normals
-  const M = nChord * 2 + 1;
   const ringPts = new Array(ns);
   for (let i = 0; i < ns; i++) {
-    const arr = new Array(M);
-    for (let k = 0; k < M; k++) {
+    // A branching foil can carry the exact welded perimeter into the next loft.
+    if (stations[i].ring) { ringPts[i] = stations[i].ring; continue; }
+    const arr = new Array(nChord * 2 + 1);
+    for (let k = 0; k < arr.length; k++) {
       const upper = k <= nChord;
       const idx = upper ? (nChord - k) : (k - nChord);
       const x = 0.5 * (1 - Math.cos((idx / nChord) * Math.PI));
@@ -1106,6 +1135,7 @@ function emitWing(mesh, stations, opts = {}) {
     }
     ringPts[i] = arr;
   }
+  const M = ringPts[0].length;
 
   // Analytical finite-difference normals on the wing skin (split cleanly at trailing edge k=0 and k=M-1!)
   const base = mesh.vertexCount;
@@ -1156,7 +1186,7 @@ function emitWing(mesh, stations, opts = {}) {
   const midSt = stations[ns >> 1];
   mesh.orientOutward(vStart, iStart, vLerp(midSt.le, midSt.te, 0.5));
   if (mirror) mesh.mirrorRange(vStart, iStart);
-  return { vStart, iStart };
+  return { vStart, iStart, endRing: ringPts.at(-1), previousRing: ringPts.at(-2) };
 }
 
 // ---- Thickened Shell / Carbon Plate / Vane with Smooth Faces + Beveled Rim -------------------------
@@ -1223,4 +1253,4 @@ function emitThickSurface(mesh, surf, us, vs, thickness, opts = {}) {
   return { vStart, iStart };
 }
 
-export { TAU, clamp, lerp, sstep, sstep5, vAdd, vSub, vScale, vDot, vCross, vLen, vNorm, vLerp, linspace, Pchip1D, CubicSpline1D, pchipPts, cubicPts, clampedKnots, uniformKnots, NurbsCurve, NurbsSurface, UniformField, RailLoft, analyticSurface, sdfCircle, sdfEllipse, sdfCapsule, sdfRoundedBox, sdfPolygon, roundPolygon2D, sdfKeep, sdfHole, CarMesh, emitSurface, emitTrimFlange, emitRevolve, emitSweep, emitWing, emitThickSurface };
+export { TAU, clamp, lerp, sstep, sstep5, bankRamp, vAdd, vSub, vScale, vDot, vCross, vLen, vNorm, vLerp, linspace, Pchip1D, CubicSpline1D, pchipPts, cubicPts, clampedKnots, uniformKnots, NurbsCurve, NurbsSurface, UniformField, RailLoft, analyticSurface, sdfCircle, sdfEllipse, sdfCapsule, sdfRoundedBox, sdfPolygon, roundPolygon2D, sdfKeep, sdfHole, CarMesh, emitSurface, emitTrimFlange, emitRevolve, emitSweep, emitWing, emitThickSurface };

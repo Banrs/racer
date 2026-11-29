@@ -3,6 +3,7 @@
 // Car Frame: [s, w, h] in metres (s = aft from axle midpoint, w = right, h = up).
 import { pchipPts, cubicPts, clamp, sstep5, RailLoft } from './cad.js';
 import { FIT } from './fitdata.js';
+import { skinHeight } from './skin.js';
 
 const SCALE_FROM_R57 = 3.150 / 3.185;
 
@@ -131,7 +132,13 @@ const _ghEdgeH = cubicPts([
 
 // Upper skin of the forebody: a height field h(s, w) lofted through rails that follow the car's own lines, their
 // heights fitted to lines and outlines measured in the photographs (tools/rb17/loft.py, fit_deck.py).
-const _deckField = new RailLoft(FIT.loft, FIT.loft.cap);
+// The central panel's shut line was triangulated from 002 and 005 (tools/rb17/photo-curves.json, "shut"). The
+// fitted rail under it ran up to 12 mm low between the nose and the bays, which rounded the flat-topped tongue
+// into a hump; this is that difference along the rail.
+const _shutLift = pchipPts([[-2.40, 0], [-2.33, 0], [-2.266, .004], [-2.175, .010], [-2.083, .012],
+  [-1.992, .010], [-1.901, .005], [-1.811, .002], [-1.72, 0], [-1.50, 0]]);
+const _deckLift = (s, r) => (r === 1 && s > -2.40 && s < -1.72 ? _shutLift.eval(s) : 0);
+const _deckField = new RailLoft(FIT.loft, FIT.loft.cap, { shaped: true, lift: _deckLift });
 const DECK_AFT_S = -0.62;   // the fitted field ends just aft of this; the hand-drawn rails take over behind it
 function upperDeckH(s, w) {
   return _deckField.eval(s, w);
@@ -145,13 +152,13 @@ function greenhouseEdgeW(sc) {
   return side * Math.sqrt(Math.max(0, 1 - u * u));
 }
 
-// Forward of the sidepods the greenhouse stands on the fitted deck; further aft on the hand-drawn rail.
+// Forward of the sidepods the greenhouse stands on the top skin (skin.js); further aft on the hand-drawn rail.
 function greenhouseEdge(s) {
   const sc = clamp(s, GH_S0, 2.190);
   const w = Math.max(0, greenhouseEdgeW(sc));
   const rail = _ghEdgeH.eval(sc);
   const k = sstep5(FOREBODY_AFT_S, DECK_AFT_S - 0.03, sc);
-  return { w, h: k >= 1 ? rail : upperDeckH(sc, w) * (1 - k) + rail * k };
+  return { w, h: k >= 1 ? rail : skinHeight(sc, w) * (1 - k) + rail * k };
 }
 
 // 2. Greenhouse centreline spine height h(s): windscreen -> roof crown -> engine coaming
@@ -181,7 +188,7 @@ function greenhouseSpineH(s) {
   const sc = clamp(s, GH_S0, 2.190);
   const rail = _ghSpineH.eval(sc);
   const k = sstep5(-1.76, -1.56, sc);
-  return k >= 1 ? rail : upperDeckH(sc, 0) * (1 - k) + rail * k;
+  return k >= 1 ? rail : skinHeight(sc, 0) * (1 - k) + rail * k;
 }
 
 // 3. Forebody-to-Sidepod join curve at s = -0.88 m (transverse section shared cleanly between forebody & sidepod)

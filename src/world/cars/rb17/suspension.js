@@ -1,218 +1,191 @@
-// Procedural carbon-fibre double-wishbone pushrod suspension, aero wishbone webs, driveshafts & rockers.
-// Authors right side (w > 0) and left side (w < 0) separately so each corner gets its own Alpenglow rig part ID!
+// Suspension of the RB17 as the openings in the bodywork show it: flat carbon blades, one forked upper arm per corner, and
+// moulded boots where they enter the tub. Measured in 005, 012, 002 and 001 (front) and in 005 and 013 (rear).
+// Each corner is authored on the right and mirrored, with its own rig part.
 import { ZONE } from '../../carslot.js';
-import { clamp, pchipPts, sstep5, sdfPolygon, lerp, vAdd, vSub, vScale, vLerp, vNorm, vCross, linspace, emitSweep, emitRevolve, emitSurface, analyticSurface } from './cad.js';
-import { PKG, SUSP_PTS } from './package.js';
+import { clamp, pchipPts, sstep5, lerp, vNorm, linspace, emitSweep, emitSurface, analyticSurface } from './cad.js';
+import { emitFace } from './panels.js';
+import { PKG } from './package.js';
 
-// Emit an aerodynamic teardrop/elliptic carbon link between p0 and p1 on side (+1 right, -1 left)
-function addAeroLink(mesh, p0, p1, chord, thick, side, part, zone = ZONE.CARBON, nSpine = 12, nSect = 18) {
-  const a = [p0[0], p0[1] * side, p0[2]];
-  const b = [p1[0], p1[1] * side, p1[2]];
-  const spine = linspace(0, 1, nSpine).map((t) => vLerp(a, b, t));
-  // Subtle bulge near outboard/inboard rod ends
-  emitSweep(mesh, spine, (t, phi) => {
-    const endFlare = 1 + 0.14 * Math.exp(-Math.pow(t / 0.15, 2)) + 0.18 * Math.exp(-Math.pow((1 - t) / 0.18, 2));
-    // Airfoil-like flattened ellipse: wider along horizontal airflow (B), thinner vertically (N)
-    const c = Math.cos(phi), s = Math.sin(phi);
-    // Slight teardrop taper toward trailing edge
-    const teFactor = 1 - 0.18 * Math.max(0, s);
-    return [0.5 * thick * endFlare * c * teFactor, 0.5 * chord * endFlare * s];
-  }, { nSect, zone, ao: 0.72, part, mirror: false, refUp: [0, 0, 1] });
+// ---- Blades ---------------------------------------------------------------------------------------------------------
+// Half thickness along the chord: a round nose, a flat back and a fine rounded trailing edge.
+function bladeProfile(x, taper = 0.70, round = 0.045) {
+  const nose = x < 0.20 ? Math.sqrt(Math.max(0, 1 - (1 - x / 0.20) ** 2)) : 1;
+  const back = x > 0.20 ? 1 - taper * ((x - 0.20) / 0.80) ** 1.6 : 1;
+  const tail = x > 1 - round ? Math.sqrt(Math.max(0, 1 - ((x - 1 + round) / round) ** 2)) : 1;
+  return nose * back * tail;
+}
+// A blade through rows [w, leading edge s, leading edge h, trailing edge s, trailing edge h, thickness].
+function emitBlade(mesh, rows, { zone = ZONE.CARBON, ao = 0.72, spans = 16, sect = 30, profile = bladeProfile } = {}) {
+  const col = [1, 2, 3, 4, 5].map(c => pchipPts(rows.map(r => [r[0], r[c]])));
+  const w0 = rows[0][0], w1 = rows.at(-1)[0];
+  const at = (w, phi) => {
+    const y = clamp(w, w0, w1), [sl, hl, st, ht, t] = col.map(c => c.eval(y));
+    const x = 0.5 * (1 - Math.cos(phi)), half = 0.5 * t * profile(x) * (Math.sin(phi) >= 0 ? 1 : -1);
+    const cs = st - sl, ch = ht - hl, L = Math.hypot(cs, ch), e = 1e-3;
+    // thickness is square to the blade, which may itself climb across the car
+    const climb = (col[1].eval(clamp(y + e, w0, w1)) - col[1].eval(clamp(y - e, w0, w1))) / (clamp(y + e, w0, w1) - clamp(y - e, w0, w1));
+    const k = half * Math.sqrt(1 + climb * climb);
+    return [lerp(sl, st, x) - ch / L * k, y, lerp(hl, ht, x) + cs / L * k];
+  };
+  const surf = analyticSurface(at, 5e-4, 5e-4), mid = surf.frame((w0 + w1) / 2, Math.PI / 2);
+  const ws = linspace(w0, w1, spans), phis = linspace(0, 2 * Math.PI, sect + 1);
+  emitSurface(mesh, surf, ws, phis, { zone, ao, flip: mid.n[2] < 0, mirror: false });
+  // closed outboard end
+  const hub = at(w1, 0).map((_, i) => (at(w1, 0.9 * Math.PI)[i] + at(w1, 1.1 * Math.PI)[i]) / 2);
+  const c = mesh.v(hub, [0, 1, 0], zone, ao), ring = phis.map(p => mesh.v(at(w1, p), [0, 1, 0], zone, ao));
+  for (let i = 0; i + 1 < ring.length; i++) mesh.tri(c, ring[i], ring[i + 1]);
+}
+// Boot round the root of a blade: it grips the blade at w and flares into the tub at `root`.
+function emitBoot(mesh, [w, sl, hl, st, ht, t], root, { slope = 0, rake = 0, grow = 0.016, depth = 0.034 } = {}) {
+  const row = (y, g, thick) => {
+    const d = y - w;
+    return [y, sl + rake * d - g, hl + slope * d, st + rake * d + g, ht + slope * d, thick];
+  };
+  emitBlade(mesh, [row(root, grow, t + depth), row(lerp(root, w, 0.35), grow * 0.34, t + depth * 0.34), row(lerp(root, w, 0.7), 0.0050, t + 0.0085),
+    row(w, 0.0030, t + 0.0048)], { zone: ZONE.TRIM, ao: 0.6, spans: 14, sect: 30, profile: x => Math.max(0, 1 - Math.abs(2 * x - 1) ** 3.2) ** (1 / 3.2) });
 }
 
-// Rolled gusset at the fork. The bowed inboard edge follows the two legs
-// into their junction as seen through the opening in the overhead image.
-function addWishboneWeb(mesh, pForeIn, pAftIn, pOut, thick, side, part) {
-  const f = [pForeIn[0], pForeIn[1] * side, pForeIn[2]];
-  const a = [pAftIn[0], pAftIn[1] * side, pAftIn[2]];
-  const o = [pOut[0], pOut[1] * side, pOut[2]];
-  const surf = analyticSurface((u, v) => {
-    const start = 0.54 + 0.15 * Math.sin(Math.PI * Math.max(0, Math.min(1, v)));
-    const t = start + (0.96 - start) * u;
-    const pF = vLerp(f, o, t);
-    const pA = vLerp(a, o, t);
-    // Smooth arch across the web
-    const mid = vLerp(pF, pA, v);
-    const bulge = Math.sin(Math.PI * v) * (1 - u) * 0.002;
-    return [mid[0], mid[1], mid[2] + bulge];
-  });
-  const us = linspace(0, 1, 8), vs = linspace(0, 1, 10);
-  // Top and bottom skins of the carbon gusset web
-  const topSurf = analyticSurface((u, v) => {
-    const fr = surf.frame(u, v);
-    const sgn = fr.n[2] >= 0 ? 1 : -1;
-    const taper = 0.5 * thick * (0.4 + 0.6 * Math.sin(Math.PI * v));
-    return vAdd(fr.p, vScale(fr.n, sgn * taper));
-  });
-  const botSurf = analyticSurface((u, v) => {
-    const fr = surf.frame(u, v);
-    const sgn = fr.n[2] >= 0 ? -1 : 1;
-    const taper = 0.5 * thick * (0.4 + 0.6 * Math.sin(Math.PI * v));
-    return vAdd(fr.p, vScale(fr.n, sgn * taper));
-  });
-  const flipTop = topSurf.frame(0.5, 0.5).n[2] < 0;
-  const flipBot = botSurf.frame(0.5, 0.5).n[2] > 0;
-  emitSurface(mesh, topSurf, us, vs, { zone: ZONE.CARBON, ao: 0.78, part, mirror: false, flip: flipTop });
-  emitSurface(mesh, botSurf, us, vs, { zone: ZONE.CARBON, ao: 0.58, part, mirror: false, flip: flipBot });
-  // Form the exposed edge of the gusset at the actual local laminate gauge.
-  for (const [along, uv] of [[us, t => [t, 0]], [vs, t => [1, t]],
-    [us, t => [1 - t, 1]], [vs, t => [0, 1 - t]]]) {
-    const edge = analyticSurface((t, k) => {
-      const [u, v] = uv(t);
-      return vLerp(botSurf.frame(u, v).p, topSurf.frame(u, v).p, k);
-    });
-    emitSurface(mesh, edge, along, [0, 1], { zone: ZONE.CARBON, ao: .68, part, mirror: false, flip: flipTop });
-  }
+// ---- Forked plates ----------------------------------------------------------------------------------------------------
+// A plate with a plan outline and a height field; its edge is a half ellipse `nose` deep all the way round.
+function insetLoop(outline, d) {
+  const n = outline.length, area = outline.reduce((s, p, i) => { const q = outline[(i + 1) % n]; return s + p[0] * q[1] - p[1] * q[0]; }, 0), side = area > 0 ? 1 : -1;
+  const gap = (x, y) => {
+    let m = Infinity;
+    for (let i = 0; i < n; i++) {
+      const a = outline[i], b = outline[(i + 1) % n], u = b[0] - a[0], v = b[1] - a[1], t = clamp(((x - a[0]) * u + (y - a[1]) * v) / (u * u + v * v || 1), 0, 1);
+      m = Math.min(m, Math.hypot(x - a[0] - u * t, y - a[1] - v * t));
+    }
+    return m;
+  };
+  return outline.map((p, i) => {
+    const a = outline[(i + n - 1) % n], b = outline[(i + 1) % n], L = Math.hypot(b[0] - a[0], b[1] - a[1]) || 1;
+    return [p[0] - side * (b[1] - a[1]) / L * d, p[1] + side * (b[0] - a[0]) / L * d];
+  }).filter(([x, y]) => gap(x, y) > 0.94 * d);
 }
-
-// Sections of the rear upper fork. Its leading and trailing rails have
-// different rake. 005 resolves their plan and 008 measures the heights;
-// 013 shows the continuous rolled crotch and the separate link behind it.
-// Rows give breadth, front and rear limits in station, and their heights.
-const forkRows = [
-  [.18,  1.090,1.655, .563,.549], [.25, 1.113,1.627, .569,.553],
-  [.33,  1.177,1.604, .564,.548], [.40, 1.245,1.587, .557,.542],
-  [.46,  1.304,1.575, .552,.538], [.52, 1.360,1.571, .545,.536],
-  [.60,  1.422,1.569, .537,.535], [.65, 1.457,1.571, .532,.532],
-  [.702, 1.515,1.577, .528,.530], [.724,1.540,1.573, .526,.528],
-];
-const forkRails = [1,2,3,4].map(c => pchipPts(forkRows.map(row => [row[0],row[c]])));
-const forkForwardHem = pchipPts([[.18,1.197],[.25,1.231],[.323,1.286],[.36,1.331],
-  [.404,1.371],[.437,1.408],[.456,1.432]]);
-const forkRearHem = pchipPts([[.18,1.534],[.292,1.520],[.332,1.511],[.377,1.501],
-  [.432,1.488],[.452,1.480]]);
-const forkWidths = linspace(.18,.724,72);
-const forkOutline = [
-  ...forkWidths.map(w => [forkRails[0].eval(w),w]),
-  ...forkWidths.slice().reverse().map(w => [forkRails[1].eval(w),w]),
-  ...linspace(.18,.452,34).map(w => [forkRearHem.eval(w),w]),
-  [1.476,.459],[1.470,.464],[1.463,.466],[1.451,.466],[1.442,.463],
-  ...linspace(.456,.18,34).map(w => [forkForwardHem.eval(w),w]),
-];
-
-function addRearUpperFork(mesh, side, part) {
-  const surface = lower => analyticSurface((s, w) => {
-    const lo = forkRails[0].eval(w), hi = forkRails[1].eval(w);
-    const h0 = forkRails[2].eval(w), h1 = forkRails[3].eval(w);
-    const t = clamp((s - lo) / (hi - lo),0,1);
-    const innerFront = forkForwardHem.eval(clamp(w,.18,.456));
-    const innerRear = forkRearHem.eval(clamp(w,.18,.452));
-    const f = clamp((s - lo) / Math.max(.040, innerFront - lo),0,1);
-    const r = clamp((s - innerRear) / Math.max(.040, hi - innerRear),0,1);
-    const front = h0 - .022 * f + .004 * Math.sin(Math.PI * f);
-    const rear = h1 + .019 * (1 - r) + .003 * Math.sin(Math.PI * r);
-    const joint = sstep5(.445,.594,w);
-    const section = lerp(lerp(front, rear, sstep5(innerFront - .011, innerRear + .011, s)),
-      lerp(h0, h1, t) + .0055 * Math.sin(Math.PI * t), joint);
-    return [s, w * side, section - (lower ? .012 : 0)];
-  }, .00015, .00015);
-  const top = surface(false), bottom = surface(true);
-  const stations = linspace(1.076,1.667,99), widths = linspace(.168,.735,86);
-  const radius = .0035;
-  const trim = (s,w) => -sdfPolygon(s,w,forkOutline) - radius;
-  const res = emitSurface(mesh, top, stations, widths, {
-    trim, zone: ZONE.CARBON, flip: side < 0, part, mirror: false,
+function emitPlate(mesh, outline, heightAt, { thick = 0.0140, nose = 0.0110, zone = ZONE.CARBON, ao = 0.76, step = 0.011 } = {}) {
+  const half = thick / 2, e = 6e-4;
+  const sheet = (sign) => ({
+    frame: (s, w) => ({ p: [s, w, heightAt(s, w) + sign * half], n: vNorm([-(heightAt(s + e, w) - heightAt(s - e, w)) / (2 * e), -(heightAt(s, w + e) - heightAt(s, w - e)) / (2 * e), 1]) }),
   });
-  emitSurface(mesh, bottom, stations, widths, {
-    trim, zone: ZONE.CARBON, flip: side > 0, part, mirror: false,
-  });
-  for (const loop of res.loops) {
-    if (!loop.closed) continue;
-    // Form the free edge from resolved perimeter sections. Its rounded
-    // cross section stays the same when the perimeter crosses a mesh row.
-    const sections = loop.pts.map(({u:s,v:w}) => {
-      const e = .00015, frame = top.frame(s,w);
-      const outward = vNorm([sdfPolygon(s+e,w,forkOutline)-sdfPolygon(s-e,w,forkOutline),
-        side*(sdfPolygon(s,w+e,forkOutline)-sdfPolygon(s,w-e,forkOutline)), 0]);
-      const normal = vScale(frame.n,side);
-      return linspace(0, Math.PI, 9).map(a => {
-        const sn = Math.sin(a), cs = Math.cos(a);
-        const p = vAdd(frame.p,vScale(outward,radius*sn));
-        p[2] += .006*(cs-1);
-        const n = vNorm(vAdd(vScale(normal,radius*cs),vScale(outward,.006*sn)));
-        return mesh.v(p,n,ZONE.CARBON,.78,0,0,part);
+  const loop = insetLoop(outline, nose);
+  const span = (k) => { const v = loop.map(p => p[k]), a = Math.min(...v) - 1e-4, b = Math.max(...v) + 1e-4; return linspace(a, b, Math.ceil((b - a) / step) + 1); };
+  const us = span(0), vs = span(1), face = { outer: loop.map(([s, w]) => [s, w, 0]), holes: [] };
+  const chains = emitFace(mesh, sheet(1), us, vs, face, { zone, aoAt: () => ao });
+  const vStart = mesh.vertexCount;
+  emitFace(mesh, sheet(-1), us, vs, face, { zone, aoAt: () => ao * 0.75 });
+  for (let k = vStart; k < mesh.vertexCount; k++) for (let x = 0; x < 3; x++) mesh.n[k * 3 + x] *= -1; // the underside faces down
+  const SEG = 8;
+  for (const { closed, pts } of chains) {
+    const n = pts.length;
+    const rings = pts.map((q, i) => {
+      const a = pts[(i + n - 1) % n].p, b = pts[(i + 1) % n].p, tx = b[0] - a[0], ty = b[1] - a[1], L = Math.hypot(tx, ty) || 1;
+      const out = [ty / L, -tx / L], rise = -(q.n[0] * out[0] + q.n[1] * out[1]) / q.n[2]; // the plate lies to the left; `rise`: its slope outward
+      return Array.from({ length: SEG + 1 }, (_, j) => {
+        const f = Math.PI * j / SEG, c = Math.cos(f), s = Math.sin(f), nx = s * half / nose;
+        return mesh.v([q.p[0] + out[0] * nose * s, q.p[1] + out[1] * nose * s, q.p[2] + rise * nose * s - half * (1 - c)],
+          vNorm([out[0] * nx - rise * out[0] * c, out[1] * nx - rise * out[1] * c, c - rise * nx]), zone, ao);
       });
     });
-    for (let i=0; i<sections.length; i++) {
-      const row=sections[i], next=sections[(i+1)%sections.length];
-      for (let k=1; k<row.length; k++) mesh.quad(row[k-1],next[k-1],next[k],row[k]);
-    }
+    for (let i = 0; i + (closed ? 0 : 1) < n; i++) for (let j = 0; j < SEG; j++) mesh.quad(rings[i][j], rings[i][j + 1], rings[(i + 1) % n][j + 1], rings[(i + 1) % n][j]);
   }
 }
+// Rounds a hand-set outline without moving it far from its corners.
+function soften(loop, passes = 2) {
+  let p = loop;
+  for (let k = 0; k < passes; k++) p = p.flatMap((a, i) => { const b = p[(i + 1) % p.length]; return [0.25, 0.75].map(t => [lerp(a[0], b[0], t), lerp(a[1], b[1], t)]); });
+  return p;
+}
+// Least-squares plane through [s, w, h] points.
+function planeThrough(pts) {
+  const A = [[0, 0, 0], [0, 0, 0], [0, 0, 0]], b = [0, 0, 0];
+  for (const [s, w, h] of pts) { const r = [s, w, 1]; for (let i = 0; i < 3; i++) { b[i] += r[i] * h; for (let j = 0; j < 3; j++) A[i][j] += r[i] * r[j]; } }
+  for (let i = 0; i < 3; i++) for (let k = i + 1; k < 3; k++) {
+    const f = A[k][i] / A[i][i];
+    for (let j = i; j < 3; j++) A[k][j] -= f * A[i][j];
+    b[k] -= f * b[i];
+  }
+  const x = [0, 0, 0];
+  for (let i = 2; i >= 0; i--) { x[i] = b[i]; for (let j = i + 1; j < 3; j++) x[i] -= A[i][j] * x[j]; x[i] /= A[i][i]; }
+  return (s, w) => x[0] * s + x[1] * w + x[2];
+}
+const fork = (fore, aft, split) => (s, w) => lerp(fore(s, w), aft(s, w), sstep5(-0.045, 0.045, s - split(w)));
 
-// Cylindrical machined metal rod/damper/clevis between p0 and p1
-function addCylinderLink(mesh, p0, p1, radius, side, part, zone = ZONE.METAL, nSect = 14) {
-  const a = [p0[0], p0[1] * side, p0[2]];
-  const b = [p1[0], p1[1] * side, p1[2]];
-  const spine = linspace(0, 1, 6).map((t) => vLerp(a, b, t));
-  emitSweep(mesh, spine, (_, phi) => [radius * Math.cos(phi), radius * Math.sin(phi)], {
-    nSect, zone, ao: 0.80, part, mirror: false,
-  });
+// ---- Front ------------------------------------------------------------------------------------------------------------
+const FRONT_FORK = soften([[-1.7780, 0.272], [-1.7533, 0.3149], [-1.7273, 0.3687], [-1.6926, 0.4416], [-1.6649, 0.4936], [-1.6406, 0.5387],
+  [-1.6163, 0.5734], [-1.5930, 0.6020], [-1.5740, 0.6380], [-1.5640, 0.7000], [-1.5620, 0.7600], [-1.4720, 0.7600], [-1.4690, 0.6800], [-1.4706, 0.6012], [-1.4394, 0.5214],
+  [-1.4047, 0.4312], [-1.3804, 0.3670], [-1.3480, 0.2720], [-1.4160, 0.2720], [-1.4463, 0.3496], [-1.4636, 0.3930], [-1.4810, 0.4381], [-1.5053, 0.5248], [-1.5170, 0.5560],
+  [-1.5190, 0.5690], [-1.5255, 0.5745], [-1.5345, 0.5745], [-1.5400, 0.5680], [-1.5480, 0.5480], [-1.5677, 0.5075], [-1.5885, 0.4624], [-1.6180, 0.4034], [-1.6545, 0.3306], [-1.6830, 0.2720]]);
+const frontForkHeight = fork(
+  planeThrough([[-1.7533, 0.3149, 0.5645], [-1.7100, 0.395, 0.5585], [-1.6670, 0.478, 0.5525], [-1.6030, 0.585, 0.5445], [-1.6498, 0.3274, 0.5736], [-1.6163, 0.398, 0.5668], [-1.5754, 0.481, 0.5584], [-1.54, 0.563, 0.550]]),
+  planeThrough([[-1.4392, 0.3461, 0.5272], [-1.4849, 0.4584, 0.5312], [-1.5279, 0.5562, 0.541], [-1.4306, 0.4917, 0.529], [-1.3855, 0.3818, 0.520], [-1.4725, 0.5926, 0.537]]),
+  (w) => lerp(-1.5462, -1.531, clamp((w - 0.35) / 0.2215, 0, 1)));
+
+function addFrontCorner(mesh) {
+  emitPlate(mesh, FRONT_FORK, frontForkHeight);
+  // boots of the two legs
+  emitBoot(mesh, [0.3180, -1.7530, 0.5655, -1.6600, 0.5720, 0.0155], 0.205, { rake: 0.50, slope: -0.07 });
+  emitBoot(mesh, [0.3180, -1.4360, 0.5250, -1.3620, 0.5190, 0.0155], 0.205, { rake: -0.38, slope: 0.05 });
+  // steering link
+  const link = [[0.270, -1.7950, 0.5085, -1.7150, 0.5090, 0.0150], [0.3132, -1.7863, 0.5065, -1.7085, 0.5080, 0.0148], [0.452, -1.7620, 0.4978, -1.6838, 0.5022, 0.0145],
+    [0.5214, -1.7481, 0.4915, -1.6715, 0.4968, 0.0143], [0.5838, -1.7377, 0.4850, -1.6600, 0.4920, 0.0140], [0.770, -1.7060, 0.4680, -1.6360, 0.4740, 0.0135]];
+  emitBlade(mesh, link);
+  emitBoot(mesh, [0.3150, -1.7860, 0.5064, -1.7080, 0.5079, 0.0148], 0.205, { rake: 0.17, slope: -0.05 });
+  // push rod: pitched nose down
+  emitBlade(mesh, [[0.225, -1.6480, 0.5600, -1.5600, 0.5870, 0.0190], [0.3063, -1.6336, 0.5165, -1.5540, 0.5440, 0.0185], [0.376, -1.6250, 0.4795, -1.5469, 0.5070, 0.0185],
+    [0.452, -1.6150, 0.4390, -1.5400, 0.4665, 0.0180], [0.5526, -1.6000, 0.3870, -1.5278, 0.4130, 0.0175], [0.740, -1.5850, 0.2900, -1.5200, 0.3140, 0.0165]]);
+  emitBoot(mesh, [0.3150, -1.6325, 0.5115, -1.5532, 0.5395, 0.0190], 0.235, { rake: 0.12, slope: -0.53, depth: 0.026 });
+  // lower wishbone
+  emitBlade(mesh, [[0.200, -1.7870, 0.3290, -1.6050, 0.3300, 0.0160], [0.347, -1.7600, 0.3190, -1.6050, 0.3195, 0.0158], [0.440, -1.7370, 0.3120, -1.6000, 0.3120, 0.0155], [0.560, -1.7020, 0.3030, -1.5850, 0.3020, 0.0150], [0.770, -1.6550, 0.2870, -1.5600, 0.2890, 0.0145]]);
+  emitBlade(mesh, [[0.200, -1.4480, 0.3070, -1.3180, 0.2850, 0.0180], [0.342, -1.4882, 0.3040, -1.3600, 0.2830, 0.0180], [0.440, -1.5156, 0.3015, -1.3895, 0.2815, 0.0180], [0.506, -1.5363, 0.3000, -1.4085, 0.2805, 0.0180],
+    [0.576, -1.5560, 0.2985, -1.4315, 0.2795, 0.0175], [0.770, -1.6100, 0.2920, -1.4950, 0.2750, 0.0165]], { profile: x => bladeProfile(x, 0.25, 0.05) });
 }
 
-// Inboard rocker bellcrank & damper canister tucked inside the suspension bay bulkhead
-function addInboardRocker(mesh, center, side, part, damperRise = 0.020) {
-  const c = [center[0], center[1] * side, center[2]];
-  // Rocker pivot boss (vertical axis 'h')
-  emitRevolve(mesh, c, 'h', [
-    { r: 0.001, a: -0.022, sharp: true },
-    { r: 0.026, a: -0.022, sharp: true },
-    { r: 0.026, a: 0.022, sharp: true },
-    { r: 0.001, a: 0.022, sharp: true },
-  ], 18, { zone: ZONE.METAL, ao: 0.70, part, mirror: false });
-  // Compact hydraulic damper cylinder angled inboard
-  const d0 = [center[0] - 0.02, center[1] + 0.01, center[2] - 0.01];
-  const d1 = [center[0] - 0.14, center[1] - 0.04, center[2] + damperRise];
-  addCylinderLink(mesh, d0, d1, 0.022, side, part, ZONE.METAL, 16);
-  // Machined collar ring
-  const dMid0 = vLerp(d0, d1, 0.35), dMid1 = vLerp(d0, d1, 0.55);
-  addCylinderLink(mesh, dMid0, dMid1, 0.026, side, part, ZONE.ALLOY, 16);
+// ---- Rear -------------------------------------------------------------------------------------------------------------
+const REAR_FORK = soften([[1.2000, 0.2800], [1.2810, 0.3620], [1.3580, 0.4400], [1.4040, 0.4850], [1.4400, 0.5290], [1.4740, 0.5690], [1.5050, 0.6035], [1.5420, 0.6500], [1.5650, 0.7000], [1.5720, 0.7550],
+  [1.6280, 0.7550], [1.6360, 0.7000], [1.6390, 0.6060], [1.6395, 0.5480], [1.6415, 0.5000], [1.6480, 0.4450], [1.6660, 0.3650], [1.6830, 0.2800], [1.6890, 0.2450], [1.5990, 0.2450],
+  [1.5860, 0.2940], [1.5780, 0.3250], [1.5670, 0.3700], [1.5590, 0.4200], [1.5490, 0.4520], [1.5330, 0.4720], [1.5110, 0.4810], [1.4960, 0.4760], [1.4830, 0.4580], [1.4520, 0.4285], [1.4250, 0.4020], [1.3665, 0.3380], [1.3100, 0.2800]]);
+const rearForkHeight = fork(
+  planeThrough([[1.281, 0.3627, 0.581], [1.3584, 0.44, 0.581], [1.4314, 0.5188, 0.576], [1.5037, 0.6039, 0.577], [1.4828, 0.4511, 0.5586], [1.425, 0.4015, 0.5545], [1.3665, 0.3375, 0.5595]]),
+  planeThrough([[1.5289, 0.4686, 0.5716], [1.5528, 0.4436, 0.5745], [1.5671, 0.3639, 0.5795], [1.5846, 0.2932, 0.5836], [1.6388, 0.6057, 0.5556], [1.6402, 0.5202, 0.5587], [1.6501, 0.4348, 0.5607], [1.6805, 0.2821, 0.5701]]),
+  (w) => lerp(1.455, 1.512, clamp((w - 0.30) / 0.18, 0, 1)));
+
+function addRearCorner(mesh) {
+  emitPlate(mesh, REAR_FORK, rearForkHeight, { thick: 0.0165, nose: 0.0125 });
+  emitBoot(mesh, [0.3400, 1.2590, 0.5820, 1.3690, 0.5590, 0.0175], 0.225, { rake: 0.98, slope: 0.00 });
+  emitBoot(mesh, [0.2930, 1.5860, 0.5835, 1.6810, 0.5700, 0.0175], 0.205, { rake: -0.28, slope: -0.07 });
+  // lower arm, ahead of the fork
+  emitBlade(mesh, [[0.225, 1.0430, 0.4480, 1.1350, 0.4540, 0.0150], [0.380, 1.1901, 0.3850, 1.2830, 0.3930, 0.0150], [0.468, 1.2861, 0.3440, 1.3830, 0.3540, 0.0150], [0.558, 1.3880, 0.3040, 1.4600, 0.3130, 0.0148],
+    [0.607, 1.4460, 0.2830, 1.4900, 0.2900, 0.0145], [0.740, 1.5500, 0.2420, 1.5900, 0.2460, 0.0140]]);
+  // push rod
+  emitBlade(mesh, [[0.258, 1.4810, 0.6380, 1.5430, 0.6420, 0.0140], [0.277, 1.4860, 0.6240, 1.5470, 0.6290, 0.0140], [0.3375, 1.4960, 0.5790, 1.5550, 0.5835, 0.0140], [0.385, 1.5020, 0.5430, 1.5630, 0.5480, 0.0140], [0.620, 1.5300, 0.3650, 1.5850, 0.3690, 0.0135]]);
+  emitBoot(mesh, [0.3100, 1.4905, 0.5990, 1.5510, 0.6035, 0.0150], 0.252, { rake: 0.24, slope: -0.76, grow: 0.007, depth: 0.014 });
+  // broad lower arm behind the fork
+  emitBlade(mesh, [[0.205, 1.6420, 0.2790, 1.7560, 0.2850, 0.0150], [0.243, 1.6380, 0.2795, 1.7550, 0.2850, 0.0150], [0.4287, 1.5900, 0.2800, 1.7350, 0.2850, 0.0150], [0.5955, 1.5500, 0.2800, 1.6840, 0.2830, 0.0150], [0.750, 1.5250, 0.2600, 1.6350, 0.2630, 0.0145]]);
+  // toe link
+  emitBlade(mesh, [[0.205, 1.7590, 0.4185, 1.8400, 0.4215, 0.0155], [0.2733, 1.7580, 0.4160, 1.8353, 0.4190, 0.0155], [0.4465, 1.7575, 0.4110, 1.8300, 0.4140, 0.0152], [0.5573, 1.7570, 0.4055, 1.8263, 0.4080, 0.0150], [0.755, 1.7560, 0.3950, 1.8200, 0.3970, 0.0145]]);
+  emitBoot(mesh, [0.2680, 1.7580, 0.4165, 1.8356, 0.4195, 0.0155], 0.200, { slope: -0.04 });
+  // drive shaft and its gaiter
+  const shaft = [1.5800, 0.360], tube = (r0, r1, a, b, zone) => emitSweep(mesh, linspace(a, b, 8).map(w => [shaft[0], w, shaft[1]]),
+    (t, phi) => { const r = lerp(r0, r1, t); return [r * Math.cos(phi), r * Math.sin(phi)]; }, { nSect: 22, zone, ao: 0.7, mirror: false });
+  tube(0.0292, 0.0292, 0.225, 0.750, ZONE.CARBON);
+  for (let k = 0; k < 4; k++) tube(0.0440 - 0.0030 * k, 0.0360 - 0.0022 * k, 0.205 + 0.013 * k, 0.219 + 0.013 * k, ZONE.TRIM);
 }
 
-// Build complete front & rear visible suspension (with exact Alpenglow per-corner part tagging)
+// ---- Both sides -------------------------------------------------------------------------------------------------------
+function onBothSides(mesh, right, left, build) {
+  const v0 = mesh.vertexCount, i0 = mesh.i.length, was = mesh.curPart;
+  mesh.curPart = right;
+  build(mesh);
+  mesh.curPart = was;
+  const v1 = mesh.vertexCount;
+  mesh.mirrorRange(v0, i0);
+  for (let k = v1; k < mesh.vertexCount; k++) if (mesh.part[k] === right) mesh.part[k] = left;
+}
+
 function addSuspension(mesh) {
   const P = PKG.PART;
-  for (const side of [1, -1]) {
-    // ---- FRONT SUSPENSION ----
-    const pf = SUSP_PTS.front;
-    const partF = side > 0 ? P.SUSP_FR : P.SUSP_FL;
-    // Upper wishbone (two sleek carbon aero legs + sculpted outboard Y-web)
-    addAeroLink(mesh, pf.upperForeIn, pf.upperOut, 0.074, 0.0138, side, partF);
-    addAeroLink(mesh, pf.upperAftIn,  pf.upperOut, 0.071, 0.0135, side, partF);
-    addWishboneWeb(mesh, pf.upperForeIn, pf.upperAftIn, pf.upperOut, 0.011, side, partF);
-    // Lower wishbone (heavier aero section)
-    addAeroLink(mesh, pf.lowerForeIn, pf.lowerOut, 0.064, 0.021, side, partF);
-    addAeroLink(mesh, pf.lowerAftIn,  pf.lowerOut, 0.060, 0.020, side, partF);
-    addWishboneWeb(mesh, pf.lowerForeIn, pf.lowerAftIn, pf.lowerOut, 0.020, side, partF);
-    // Diagonal pushrod & steering track rod
-    addAeroLink(mesh, pf.pushIn, pf.pushOut, 0.028, 0.014, side, partF, ZONE.CARBON, 10, 14);
-    addAeroLink(mesh, pf.trackRodIn, pf.trackRodOut, 0.061, 0.019, side, partF, ZONE.CARBON, 14, 24);
-    // Titanium outboard ball-joint clevises (small bright mechanical accents visible in bay)
-    addCylinderLink(mesh, vLerp(pf.upperForeIn, pf.upperOut, 0.92), pf.upperOut, 0.013, side, partF, ZONE.METAL, 12);
-    addCylinderLink(mesh, vLerp(pf.lowerForeIn, pf.lowerOut, 0.92), pf.lowerOut, 0.014, side, partF, ZONE.METAL, 12);
-    // Inboard rocker & active damper
-    addInboardRocker(mesh, [pf.pushIn[0], pf.pushIn[1] - 0.01, pf.pushIn[2]], side, P.BODY, -0.028);
-
-    // ---- REAR SUSPENSION ----
-    const pr = SUSP_PTS.rear;
-    const partR = side > 0 ? P.SUSP_RR : P.SUSP_RL;
-    // The upper rear arm is one formed aero Y, not two crossing rods with a triangular web.
-    addRearUpperFork(mesh, side, partR);
-    // Lower wishbone + aero shroud
-    addAeroLink(mesh, pr.lowerForeIn, pr.lowerOut, 0.068, 0.022, side, partR);
-    addAeroLink(mesh, pr.lowerAftIn,  pr.lowerOut, 0.066, 0.021, side, partR);
-    addWishboneWeb(mesh, pr.lowerForeIn, pr.lowerAftIn, pr.lowerOut, 0.021, side, partR);
-    // Pushrod & rear toe link
-    addAeroLink(mesh, pr.pushIn, pr.pushOut, 0.030, 0.015, side, partR, ZONE.CARBON, 10, 14);
-    addAeroLink(mesh, pr.toeLinkIn, pr.toeLinkOut, 0.034, 0.015, side, partR, ZONE.CARBON, 10, 14);
-    // Carbon rear driveshaft & CV boots (visible inside rear bay & direct rear view 009!)
-    const dsIn = [PKG.sRear, 0.21, 0.360], dsOut = [PKG.sRear, 0.74, 0.362];
-    addCylinderLink(mesh, dsIn, dsOut, 0.020, side, partR, ZONE.CARBON, 16);
-    addCylinderLink(mesh, dsIn, vLerp(dsIn, dsOut, 0.14), 0.034, side, partR, ZONE.TRIM, 16);
-    addCylinderLink(mesh, vLerp(dsIn, dsOut, 0.86), dsOut, 0.034, side, partR, ZONE.TRIM, 16);
-    // Rear inboard rocker & active damper
-    addInboardRocker(mesh, [pr.pushIn[0], pr.pushIn[1] - 0.01, pr.pushIn[2]], side, P.BODY);
-  }
+  onBothSides(mesh, P.SUSP_FR, P.SUSP_FL, addFrontCorner);
+  onBothSides(mesh, P.SUSP_RR, P.SUSP_RL, addRearCorner);
 }
 
 export { addSuspension };

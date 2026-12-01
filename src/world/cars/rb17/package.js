@@ -16,29 +16,30 @@ const PKG = {
   // True Michelin competition slick specs (designation = tread width / OD - rim inches):
   //   Front 31/71-18: 315 mm tread, 347 mm section width on 13.0 x 18 rim, 710 mm OD
   //   Rear  34/73-18: 340 mm tread, 375 mm section width on 14.0 x 18 rim, 730 mm OD
-  // The outer sidewall sits a few millimetres inside the fender lip (photos 001, 003, 009, 010):
-  trackF: 1.673,          // halfTrackF = 0.8365 -> outer sidewall 1.010 m, lip of the front arch 1.014 m
-  trackR: 1.643,          // halfTrackR = 0.8215 -> outer sidewall 1.009 m, lip of the rear arch 1.020 m
-  halfTrackF: 0.8365,
-  halfTrackR: 0.8215,
+  // The sidewalls stand proud of the fenders: the rim flanges triangulate to w = 1.043 (front, 003) and 1.045 (rear,
+  // 004, 006, 007), the bulge of the tyres to 1.068 (001) and 1.065 (005).
+  trackF: 1.764,
+  trackR: 1.744,
+  halfTrackF: 0.882,
+  halfTrackR: 0.872,
 
   tyreF: {
     radius: 0.355,        // 710 mm OD
     loadedH: 0.352,       // static loaded axle height (3 mm contact deflection)
     treadHalfW: 0.1575,   // 315 mm tread width
-    sectionHalfW: 0.1735, // 347 mm sidewall-to-sidewall
+    sectionHalfW: 0.186,  // sidewall to sidewall
     rimBeadR: 0.2286,     // 18 inch = 457.2 mm bead seat
     rimFlangeR: 0.250,    // 500 mm external carbon rim flange OD
-    rimHalfW: 0.165,      // 13.0 inch = 330 mm rim width
+    rimHalfW: 0.161,
   },
   tyreR: {
     radius: 0.365,        // 730 mm OD
     loadedH: 0.362,       // static loaded axle height
     treadHalfW: 0.170,    // 340 mm tread width
-    sectionHalfW: 0.1875, // 375 mm sidewall-to-sidewall
+    sectionHalfW: 0.1925, // sidewall to sidewall
     rimBeadR: 0.2286,     // 18 inch bead seat
     rimFlangeR: 0.252,    // 504 mm external carbon rim flange OD
-    rimHalfW: 0.178,      // 14.0 inch = 356 mm rim width
+    rimHalfW: 0.173,
   },
 
   // Wheelhouse arch openings (in Car Frame s, h)
@@ -75,59 +76,30 @@ const FOREBODY_AFT_S = -0.88;
 //    Shared by forebody (bonnet cowl), sidepod (door beltline), rear (haunch engine-cover split), and greenhouse!
 //    Its front is the wiper housing (photo 005): a tongue of carbon with a half-round nose at s = -1.918,
 //    46 mm wide a side there and widening to 64 mm before it flares into the windscreen's base.
-const GH_S0 = -1.918, COWL_NOSE_R = 0.046;
+// Read with the panels: the edge of the glass, the cowl tongue and the woven spine against the paint (005, 008, 013).
+const GH_S0 = -1.9355, GH_S1 = 2.2320;
 const _ghEdgeW = pchipPts([
-  [-1.918, 0.0400],
-  [-1.872, 0.0470],
-  [-1.830, 0.0560],
-  [-1.790, 0.0630],
-  [-1.740, 0.0665],
-  [-1.705, 0.0700],
-  [-1.663, 0.0840],
-  [-1.621, 0.1020],
-  [-1.582, 0.1230],
-  [-1.543, 0.1450],
-  [-1.504, 0.1680],
-  [-1.465, 0.1910],
-  [-1.426, 0.2140],
-  [-1.375, 0.246],
-  [-1.180, 0.340],
-  [-1.060, 0.390],
-  [-0.830, 0.466],
-  [-0.620, 0.514],
-  [-0.453, 0.534],
-  [-0.220, 0.538],
-  [-0.076, 0.533],
-  [ 0.025, 0.522],
-  [ 0.254, 0.469],
-  [ 0.475, 0.381],
-  [ 0.583, 0.334],
-  [ 0.712, 0.290],
-  [ 0.870, 0.255],
-  [ 0.950, 0.243],
-  [ 1.177, 0.215],
-  [ 1.572, 0.183],
-  [ 1.924, 0.166],
-  [ 2.190, 0.141],
+  [-1.9355, 0], [-1.9345, 0.0246], [-1.932, 0.0352], [-1.926, 0.0464], [-1.915, 0.0567], [-1.9, 0.0643],
+  [-1.88, 0.07], [-1.85, 0.0751], [-1.8, 0.0834], [-1.75, 0.0916], [-1.7, 0.1], [-1.65, 0.1108], [-1.6, 0.1273],
+  [-1.55, 0.1508], [-1.5, 0.1795], [-1.45, 0.2086], [-1.4, 0.2335], [-1.35, 0.254], [-1.3, 0.2798], [-1.25, 0.3076],
+  [-1.2, 0.3346], [-1.14, 0.3644], [-1.08, 0.3918], [-1.02, 0.4166], [-0.96, 0.4375], [-0.9, 0.4578], [-0.84, 0.4762],
+  [-0.78, 0.4924], [-0.7, 0.5111], [-0.61, 0.5276], [-0.52, 0.5400], [-0.43, 0.5473], [-0.34, 0.5522],
+  [-0.25, 0.5549], [-0.16, 0.5531], [-0.07, 0.5485], [0.02, 0.5397], [0.11, 0.5246], [0.2, 0.5038], [0.26, 0.4863],
+  [0.32, 0.4656], [0.38, 0.4423], [0.44, 0.4169], [0.5, 0.3903], [0.56, 0.364], [0.62, 0.3392], [0.68, 0.3167],
+  [0.74, 0.2975], [0.8, 0.2817], [0.86, 0.2692], [0.9, 0.2623], [1.02, 0.2456], [1.14, 0.2313], [1.26, 0.2188],
+  [1.38, 0.208], [1.5, 0.1987], [1.62, 0.191], [1.74, 0.1845], [1.86, 0.179], [1.98, 0.1745], [2.1, 0.1721],
+  [2.2155, 0.1699], [2.2320, 0.1696],
 ]);
-
-const _ghEdgeH = cubicPts([
-  [GH_S0, 0.586],
-  [-1.750, 0.609],
-  [-1.560, 0.614],
-  [-1.375, 0.615],
-  [-1.180, 0.642],
-  [-1.060, 0.668],
-  [-0.830, 0.693],
-  [-0.453, 0.708],
-  [-0.076, 0.731],
-  [ 0.254, 0.769],
-  [ 0.583, 0.832],
-  [ 0.870, 0.817],
-  [ 1.177, 0.773],
-  [ 1.572, 0.632],
-  [ 1.924, 0.589],
-  [ 2.190, 0.580],
+const _ghEdgeH = pchipPts([
+  [-1.9355, 0.5976], [-1.926, 0.599], [-1.9, 0.6032], [-1.85, 0.6116], [-1.8, 0.6195], [-1.75, 0.6269],
+  [-1.7, 0.6342], [-1.65, 0.641], [-1.6, 0.6465], [-1.55, 0.6506], [-1.5, 0.6539], [-1.45, 0.6573], [-1.4, 0.6615],
+  [-1.35, 0.6665], [-1.3, 0.6693], [-1.25, 0.6703], [-1.14, 0.6704], [-1.02, 0.6724], [-0.9, 0.6768], [-0.84, 0.6780],
+  [-0.78, 0.6754], [-0.7, 0.6726], [-0.61, 0.6731], [-0.52, 0.6772], [-0.43, 0.6877], [-0.34, 0.6989],
+  [-0.25, 0.7047], [-0.16, 0.7087], [-0.07, 0.7129], [0.02, 0.7186], [0.11, 0.7281], [0.2, 0.7427], [0.26, 0.7549],
+  [0.32, 0.7681], [0.38, 0.7818], [0.44, 0.7952], [0.5, 0.8074], [0.56, 0.8167], [0.62, 0.822], [0.68, 0.8229],
+  [0.74, 0.8199], [0.8, 0.814], [0.86, 0.8058], [0.9, 0.7994], [1.02, 0.7798], [1.14, 0.7635], [1.26, 0.7471],
+  [1.38, 0.7307], [1.5, 0.7142], [1.62, 0.6984], [1.74, 0.6836], [1.86, 0.6685], [1.98, 0.6545], [2.1, 0.6430],
+  [2.1700, 0.6240], [2.2155, 0.6066], [2.2320, 0.5985],
 ]);
 
 // Upper skin of the forebody: a height field h(s, w) lofted through rails that follow the car's own lines, their
@@ -144,32 +116,24 @@ function upperDeckH(s, w) {
   return _deckField.eval(s, w);
 }
 
-function greenhouseEdgeW(sc) {
-  const d = sc - GH_S0;
-  const side = _ghEdgeW.eval(sc);
-  if (d >= COWL_NOSE_R) return side;
-  const u = 1 - Math.max(0, d) / COWL_NOSE_R;
-  return side * Math.sqrt(Math.max(0, 1 - u * u));
-}
-
-// Forward of the sidepods the greenhouse stands on the top skin (skin.js); further aft on the hand-drawn rail.
 function greenhouseEdge(s) {
-  const sc = clamp(s, GH_S0, 2.190);
-  const w = Math.max(0, greenhouseEdgeW(sc));
-  const rail = _ghEdgeH.eval(sc);
-  const k = sstep5(FOREBODY_AFT_S, DECK_AFT_S - 0.03, sc);
-  return { w, h: k >= 1 ? rail : skinHeight(sc, w) * (1 - k) + rail * k };
+  const sc = clamp(s, GH_S0, GH_S1);
+  return { w: Math.max(0, _ghEdgeW.eval(sc)), h: _ghEdgeH.eval(sc) };
 }
 
 // 2. Greenhouse centreline spine height h(s): windscreen -> roof crown -> engine coaming
 const _ghSpineH = cubicPts([
-  [GH_S0, 0.589],
-  [-1.750, 0.614],
-  [-1.520, 0.662],
-  [-1.375, 0.714],
-  [-1.180, 0.808],
-  [-1.060, 0.865],
-  [-0.830, 0.950],
+  [GH_S0, 0.5978],
+  [-1.850, 0.6130],
+  [-1.750, 0.6295],
+  [-1.650, 0.6455],
+  [-1.560, 0.6625],
+  [-1.470, 0.6945],
+  [-1.375, 0.7340],
+  [-1.300, 0.7678],
+  [-1.180, 0.8230],
+  [-1.060, 0.8720],
+  [-0.830, 0.9527],
   [-0.600, 1.002],
   [-0.453, 1.013],
   [-0.220, 1.005],
@@ -180,15 +144,11 @@ const _ghSpineH = cubicPts([
   [ 1.177, 0.828],
   [ 1.572, 0.663],
   [ 1.924, 0.592],
-  [ 2.190, 0.583],
+  [ GH_S1, 0.583],
 ]);
 
-// The cowl tongue lies flush in the nose skin, so its centre line is the deck's; the canopy rises from it further aft.
 function greenhouseSpineH(s) {
-  const sc = clamp(s, GH_S0, 2.190);
-  const rail = _ghSpineH.eval(sc);
-  const k = sstep5(-1.76, -1.56, sc);
-  return k >= 1 ? rail : skinHeight(sc, 0) * (1 - k) + rail * k;
+  return _ghSpineH.eval(clamp(s, GH_S0, GH_S1));
 }
 
 // 3. Forebody-to-Sidepod join curve at s = -0.88 m (transverse section shared cleanly between forebody & sidepod)
@@ -262,31 +222,31 @@ const SUSP_PTS = {
     // The mount centres under the skin are continuations of those axes.
     upperForeIn: [-1.819, 0.19, 0.577],
     upperAftIn:  [-1.273, 0.21, 0.575],
-    upperOut:    [-1.505, PKG.halfTrackF - 0.090, 0.535],
+    upperOut: [-1.515, 0.790, 0.538],
     lowerForeIn: [-1.88, 0.19, 0.25],
     lowerAftIn:  [-1.26, 0.21, 0.25],
-    lowerOut:    [-1.58, PKG.halfTrackF - 0.070, 0.23],
+    lowerOut: [-1.600, 0.810, 0.280],
     // Centre of the diagonal strut between the upper wishbone and track
     // rod in 001 and 002. Both ends disappear behind the deck or wheel liner.
     pushIn:      [-1.550, 0.218, 0.6006],
-    pushOut:     [-1.812, PKG.halfTrackF - 0.100, 0.6105 - 0.55 * (PKG.halfTrackF - 0.300)],
+    pushOut: [-1.555, 0.780, 0.300],
     trackRodIn:  [-1.774, 0.21, 0.520],
-    trackRodOut: [-1.683, PKG.halfTrackF - 0.090, 0.497],
+    trackRodOut: [-1.670, 0.790, 0.472],
   },
   rear: {
     upperForeIn: [1.144, 0.18, 0.552],
     upperAftIn:  [1.594, 0.18, 0.554],
     // The two formed branches merge inside the visible bay and continue
     // underneath the wheel-side return to the upper upright bearing.
-    upperOut:    [1.557, 0.724, 0.521],
+    upperOut: [1.600, 0.740, 0.557],
     lowerForeIn: [1.18, 0.20, 0.29],
     lowerAftIn:  [1.81, 0.20, 0.30],
-    lowerOut:    [1.58, PKG.halfTrackR - 0.058, 0.24],
+    lowerOut: [1.570, 0.750, 0.245],
     pushIn:      [1.53, 0.22, 0.58],
-    pushOut:     [1.57, PKG.halfTrackR - 0.088, 0.27],
+    pushOut: [1.565, 0.740, 0.270],
     toeLinkIn:   [1.70, 0.21, 0.31],
-    toeLinkOut:  [1.70, PKG.halfTrackR - 0.078, 0.27],
+    toeLinkOut: [1.787, 0.755, 0.396],
   },
 };
 
-export { SCALE_FROM_R57, PKG, GH_S0, upperDeckH, greenhouseEdge, greenhouseSpineH, FOREBODY_AFT_S, forebodyAftSection, rearCrest, rearArchPoint, frontArchRadius, frontArchPoint, SUSP_PTS };
+export { SCALE_FROM_R57, PKG, GH_S0, GH_S1, upperDeckH, greenhouseEdge, greenhouseSpineH, FOREBODY_AFT_S, forebodyAftSection, rearCrest, rearArchPoint, frontArchRadius, frontArchPoint, SUSP_PTS };

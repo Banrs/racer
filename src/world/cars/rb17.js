@@ -3,7 +3,10 @@
 import { CarMesh } from './rb17/cad.js';
 import { PKG, SUSP_PTS } from './rb17/package.js';
 import { buildFrontWheel, buildRearWheel, addWheelhouseAndBrakes } from './rb17/wheels.js';
-import { addForebody, addLampCovers } from './rb17/forebody.js';
+import { addSkins } from './rb17/body.js';
+import { addLiners } from './rb17/liners.js';
+import { addForebody } from './rb17/forebody.js';
+import { addLampCovers } from './rb17/lamps.js';
 import { addGreenhouse } from './rb17/greenhouse.js';
 import { addSuspension } from './rb17/suspension.js';
 import { addCockpit } from './rb17/cockpit.js';
@@ -66,10 +69,8 @@ function buildRB17Car(opts = {}) {
 
   const lenses = new CarMesh();
   const glazing = new CarMesh();
-  if (want('forebody')) {
-    addForebody(body);
-    addLampCovers(lenses);
-  }
+  if (want('body')) { addSkins(body); addLiners(body); }
+  if (want('forebody')) { addForebody(body); addLampCovers(lenses); }
   if (want('greenhouse')) addGreenhouse(body, glazing);
   if (want('wheels') || want('brakes')) addWheelhouseAndBrakes(body);
   if (want('suspension')) addSuspension(body);

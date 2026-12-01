@@ -8,7 +8,7 @@
 // The deck is bent over its last 70 mm to meet the skirt's first row in position and slope, so there is no seam.
 // Over the wheel the fender crown is two layers: the upper deck stops at a lip (the gap edge) and a lower shelf
 // runs on beneath it out to the skirt, which leaves the pressure-relief gap of photos 005, 010 and 011.
-// Also here: suspension bay, flush headlamp, inboard louvres, nose keel, front wing, bay structure.
+// Also here: suspension bay, flush headlamp, inboard louvres, bay structure. The front wing and the keel are in frontWing.js.
 // Authoring Car Frame: [s, w, h] in metres (s = aft from axle midpoint, w = right, h = up).
 import { TAU, clamp, lerp, sstep, sstep5, vAdd, vSub, vScale, vDot, vCross, vLen, vNorm, vLerp, linspace, pchipPts, cubicPts, CubicSpline1D, NurbsSurface, RailLoft, analyticSurface, sdfPolygon, emitSurface, emitTrimFlange, emitWing, emitThickSurface } from './cad.js';
 import { PKG, GH_S0, greenhouseEdge, FOREBODY_AFT_S, frontArchPoint } from './package.js';
@@ -17,6 +17,9 @@ import { formNoseLip } from './noseLip.js';
 import { fenderWeight, exitRoofWeight } from './frontFender.js';
 import { skinHeight } from './skin.js';
 import { emitCutDeck } from './deckMesh.js';
+import { addNoseKeel, addFrontWing } from './frontWing.js';
+import { addHeadlamps } from './lamps.js';
+import { panelHeight } from './body.js';
 import { ZONE } from '../../carslot.js';
 
 const pairs = (flat, n = 2) => { const out = []; for (let i = 0; i < flat.length; i += n) out.push(flat.slice(i, i + n)); return out; };
@@ -668,168 +671,12 @@ function addSkirt(mesh) {
   return loops;
 }
 
-// ---- Section 3: headlamp ---------------------------------------------------------------------------
-// Recessed pod with an optical cover, six projectors and a shallow light-guide channel.
-const TUB_DEPTH = 0.036;         // floor of the pod below the skin
-const STRIP_DEPTH = 0.0032;      // floor of the channel along the brow
-const TUB_FLOOR = 0.80;          // share of the outline's width the floor keeps: the walls lean in
-const RIM_A = 0.962, RIM_DROP = 0.0011, SEAL_A = .914;
-const BAR_A = 0.30, BAR_DEPTH = 0.0010;
-// A point of the lamp: plan position from the outline's own coordinates (x along it, a across), sunk square to the skin.
-function lampPoint(x, a, depth = 0) {
-  const [s, w] = _lamp.at(x, a);
-  if (depth === 0) return [s, w, deckUpper(s, w)];
-  const fr = deckFrame(s, w);
-  return [fr.p[0] - fr.n[0] * depth, fr.p[1] - fr.n[1] * depth, fr.p[2] - fr.n[2] * depth];
-}
-const lampWidth = (x) => vLen(vSub(lampPoint(x, 1), lampPoint(x, -1)));
-// The pod ends, and the strip begins, where the lamp has narrowed to seven tenths of the pod's width.
-const LAMP_NECK = (() => {
-  let widest = 0;
-  for (let i = 2; i <= 40; i++) widest = Math.max(widest, lampWidth(i / 100));
-  for (let i = 10; i <= 80; i++) if (lampWidth(i / 100) < 0.7 * widest) return i / 100;
-  return 0.35;
-})();
-const BAR_X0 = LAMP_NECK + 0.010, BAR_X1 = 0.985;
-const lampDepth = (x) => lerp(TUB_DEPTH, STRIP_DEPTH, sstep5(LAMP_NECK - 0.035, LAMP_NECK + 0.065, x));
-
-// Centres of the six emitting faces. In 001 the faces are upright and step
-// down the housing; 005 locates each one's station along the wheel pod.
-const LAMP_BLOCKS = [
-  [-2.0049, 0.8877, 0.5695], [-2.0307, 0.8772, 0.5504],
-  [-2.0561, 0.8667, 0.5329], [-2.0819, 0.8562, 0.5159],
-  [-2.1068, 0.8450, 0.4983], [-2.1311, 0.8345, 0.4798],
-].map(face => {
-  const T = vNorm([0.32, 1, 0]), B = [0, 0, 1], n = vCross(T, B).map(x => -x);
-  return { c: vSub(face, vScale(n, 0.018)), T, B, n, hl: 0.0144, hw: 0.0102, H: 0.018 };
-});
-
 // Emit fn(u, v) with its normals turned toward `toward(u, v, p)`.
 function emitFacing(mesh, fn, us, vs, toward, opts) {
   const surf = analyticSurface(fn, 6e-4, 4e-3);
   const um = us[us.length >> 1], vm = vs[vs.length >> 1];
   const fr = surf.frame(um, vm);
   emitSurface(mesh, surf, us, vs, { ...opts, flip: vDot(fr.n, toward(um, vm, fr.p)) < 0 });
-}
-
-// One projector block: bright-metal walls, a bevel and a flat face that are lit.
-function emitLampBlock(mesh, blk) {
-  const H = blk.H, bev = 0.0028, r = 0.0038, N = 6;
-  const ring = (hl, hw, rr, z, tilt, flare = 0) => {
-    const pts = [];
-    const corners = [[hl - rr, hw - rr, 0], [-(hl - rr), hw - rr, 0.5 * Math.PI], [-(hl - rr), -(hw - rr), Math.PI], [hl - rr, -(hw - rr), 1.5 * Math.PI]];
-    for (const [cu, cv, a0] of corners) {
-      for (let k = 0; k <= N; k++) {
-        const a = a0 + (k / N) * 0.5 * Math.PI, ca = Math.cos(a), sa = Math.sin(a);
-        const u = cu + rr * ca, v = cv + rr * sa;
-        const cheek = 1 + flare * (0.44 - v / hw);
-        const p = vAdd(blk.c, vAdd(vAdd(vScale(blk.T, u * cheek), vScale(blk.B, v)), vScale(blk.n, z)));
-        const out = vAdd(vScale(blk.T, ca), vScale(blk.B, sa));
-        pts.push({ p, n: vNorm(vAdd(vScale(out, 1 - tilt), vScale(blk.n, tilt))) });
-      }
-    }
-    return pts;
-  };
-  const band = (lo, hi, zone, ao) => {
-    const m = lo.length, a = [], b = [];
-    for (let k = 0; k < m; k++) { a.push(mesh.v(lo[k].p, lo[k].n, zone, ao)); b.push(mesh.v(hi[k].p, hi[k].n, zone, ao)); }
-    for (let k = 0; k < m; k++) { const k2 = (k + 1) % m; mesh.quad(a[k], a[k2], b[k2], b[k]); }
-  };
-  const { hl, hw } = blk;
-  const housing = ring(hl, hw, 0.0066, H - bev, 0.28, 0.22);
-  band(ring(hl * 0.66, hw * 0.84, r, 0, 0), housing, ZONE.METAL, 0.85);
-  const lip = ring(hl - 0.0008, hw - 0.0006, 0.0061, H, 1, 0.22);
-  band(housing, lip, ZONE.CHROME, 1);
-  // Each reflector has its own recessed seat, polished shoulder and convex
-  // projector. Only the smaller rectangular core emits light.
-  const cup = ring(0.0090, 0.0091, 0.0033, H - 0.0022, 0.68);
-  band(lip, cup, ZONE.CHROME, 0.95);
-  const lens = ring(0.0076, 0.0084, 0.0028, H - 0.0006, 0.80);
-  band(cup, lens, ZONE.METAL, 1);
-  const face = ring(0.0067, 0.0075, 0.0022, H + 0.0008, 1);
-  band(lens, face, ZONE.CHROME, 1);
-  const centre = mesh.v(vAdd(blk.c, vScale(blk.n, H + 0.0014)), blk.n, ZONE.HEADLIGHT, 1);
-  const idx = face.map(q => mesh.v(q.p, q.n, ZONE.HEADLIGHT, 1));
-  for (let k = 0; k < idx.length; k++) mesh.tri(centre, idx[k], idx[(k + 1) % idx.length]);
-}
-
-function addHeadlamps(mesh) {
-  const xs = buildNonUniformGrid([
-    [0.000, 0.030, 14],
-    [0.030, LAMP_NECK - 0.06, 60],
-    [LAMP_NECK - 0.06, LAMP_NECK + 0.06, 30],
-    [LAMP_NECK + 0.06, 0.970, 60],
-    [0.970, 1.000, 8],
-  ]);
-  const inward = (x, _q, p) => vSub(lampPoint(x, 0, 0.5 * lampDepth(x)), p);
-  const outward = (x, _q, p) => { const [s, w] = _lamp.at(x, 0); return deckFrame(s, w).n; };
-  for (const side of [1, -1]) {
-    // painted chamfer at the rim
-    emitFacing(mesh, (x, q) => lampPoint(clamp(x, 0, 1), side * lerp(1, RIM_A, q), RIM_DROP * q), xs, [0, 1], outward,
-      { zone: ZONE.PAINT, ao: 1.0, mirror: true });
-    // The gasket sits immediately below the clear shell. The angled metal
-    // return below it belongs to the reflector carrier.
-    const sealDepth = 0.0017, sealHalf = SEAL_A;
-    emitFacing(mesh, (x, q) => lampPoint(clamp(x, 0, 1), side * lerp(RIM_A, sealHalf, q),
-      lerp(RIM_DROP, sealDepth, q)), xs, [0, 0.5, 1], outward, { zone: ZONE.TRIM, ao: 0.86, mirror: true });
-    emitFacing(mesh, (x, q) => {
-      const xc = clamp(x, 0, 1), qc = clamp(q, 0, 1);
-      return lampPoint(xc, side * lerp(sealHalf, TUB_FLOOR, qc), lerp(sealDepth, lampDepth(xc), Math.pow(qc, 0.8)));
-    }, xs, linspace(0, 1, 7), inward, { zone: ZONE.METAL, ao: (_x, q) => lerp(0.82, 0.55, q), mirror: true });
-  }
-  // floor
-  emitFacing(mesh, (x, a) => { const xc = clamp(x, 0, 1); return lampPoint(xc, clamp(a, -1, 1) * TUB_FLOOR, lampDepth(xc)); },
-    xs, linspace(-1, 1, 9), outward, { zone: ZONE.METAL, ao: 0.62, mirror: true });
-
-  // Projector blocks
-  const v0 = mesh.vertexCount, i0 = mesh.i.length;
-  for (const blk of LAMP_BLOCKS) emitLampBlock(mesh, blk);
-  mesh.mirrorRange(v0, i0);
-
-  // Light bar in the channel: a lit face standing a little proud of the floor, bright-metal sides
-  const barX = linspace(BAR_X0, BAR_X1, 90);
-  // The bar tapers only at the blocks' end, where it grows out of the pod from a point (user's note); toward the
-  // strip's tip it keeps its share of the channel, which narrows of itself.
-  const barA = (x) => BAR_A * (0.06 + 0.94 * sstep(BAR_X0, BAR_X0 + 0.09, x));
-  emitFacing(mesh, (x, a) => lampPoint(clamp(x, BAR_X0, BAR_X1), clamp(a, -1, 1) * barA(clamp(x, BAR_X0, BAR_X1)), BAR_DEPTH), barX, [-1, -0.5, 0, 0.5, 1], outward,
-    { zone: ZONE.HEADLIGHT, ao: 1.0, mirror: true });
-  for (const side of [1, -1]) {
-    emitFacing(mesh, (x, q) => lampPoint(clamp(x, BAR_X0, BAR_X1), side * barA(clamp(x, BAR_X0, BAR_X1)) * (1 + 0.06 * q), lerp(BAR_DEPTH, STRIP_DEPTH, q)), barX, [0, 1],
-      (x, _q, p) => vSub(p, lampPoint(x, 0, STRIP_DEPTH)), { zone: ZONE.CHROME, ao: 0.8, mirror: true });
-  }
-}
-
-function addLampCovers(mesh) {
-  // Keep a continuous seal around the optical pane, including the two
-  // cusps where a percentage of the housing width would vanish.
-  const sealWidth = .0010, seat = .5 * (RIM_A + SEAL_A);
-  const halfWidth = t => {
-    const a = _lamp.at(t, -1), b = _lamp.at(t, 1);
-    return .5 * Math.hypot(b[0] - a[0], b[1] - a[1]);
-  };
-  const tip = end => {
-    let outside = end, inside = end + (end === 0 ? 1 : -1) / (_lamp.M - 1);
-    for (let i = 0; i < 18; i++) {
-      const mid = .5 * (outside + inside);
-      if (halfWidth(mid) > sealWidth) inside = mid; else outside = mid;
-    }
-    return outside;
-  };
-  const first = tip(0), last = tip(1);
-  const cover = analyticSurface((x, a) => {
-    const u = clamp(x, 0, 1), t = lerp(first, last, u), v = clamp(a, -1, 1);
-    const extent = Math.max(0, Math.min(seat, 1 - sealWidth / halfWidth(t)));
-    const p = lampPoint(t, extent * v);
-    const fr = deckFrame(p[0], p[1]);
-    const bow = 0.0007 * (1 - v * v) * Math.sin(u * Math.PI);
-    return vAdd(fr.p, vScale(fr.n, bow - 0.0004));
-  }, 0.0002, 0.001);
-  // Each pointed end is a single physical tip. Both side returns meet on
-  // its thickness edge, so its normal must also have a single limit.
-  const start = cover.frame(0, 0), end = cover.frame(1, 0);
-  const lens = { frame: (x, a) => x === 0 ? start : x === 1 ? end : cover.frame(x, a) };
-  emitThickSurface(mesh, lens, linspace(0, 1, 186), linspace(-1, 1, 11), 0.0014,
-    { zone: ZONE.LENS, capU0: false, capU1: false, flip: cover.frame(0.48, 0).n[2] < 0 });
 }
 
 // ---- Nose panel's shut-line (photos 001, 002, 005) --------------------------------------------------
@@ -856,227 +703,6 @@ function addShutLines(mesh) {
   }, linspace(0, 1, 180), [-1, 0, 1], () => [0, 0, 1], { zone: ZONE.TRIM, ao: 0.22, mirror: true });
 }
 
-// ---- Section 4: Flared Central Carbon Nose Keel (001, 002) -----------------------------------------
-function addNoseKeel(mesh) {
-  // Profile 004: the unpainted support sweeps aft beneath the nose, reaches
-  // its narrow waist, then rakes forward to meet the wing. Its upper end
-  // runs inside the return so the paint/carbon junction has no daylight.
-  const leading = cubicPts([
-    [0.065, -2.503], [0.155, -2.475], [0.201, -2.458], [0.247, -2.444],
-    [0.276, -2.435], [0.291, -2.433], [0.310, -2.437], [0.323, -2.449],
-    [0.3374, -2.473], [0.3442, -2.4865], [0.3510, -2.5021],
-    [0.3577, -2.5168], [0.3611, -2.5250], [0.365, -2.5360],
-  ]);
-  // u in [0, 1]: height bottom to top (+h), v in [0, 1]: chord LE to TE (+s)
-  // su = +h, sv = +s -> (+h) x (+s) = +w (OUTWARD RIGHT!) -> flip: false!
-  const keelSurf = analyticSurface((u, v) => {
-    const uc = clamp(u, 0, 1), vc = clamp(v, 0, 1);
-    const h = lerp(.091, .365, uc);
-    const sLE = leading.eval(h);
-    const sTE = lerp(-2.240, -2.140, uc);
-    const x = 0.5 * (1 - Math.cos(vc * Math.PI));
-    const s = lerp(sLE, sTE, x);
-    const yt = 5 * (0.2969 * Math.sqrt(Math.max(x, 0)) - 0.1260 * x - 0.3516 * x * x + 0.2843 * x * x * x - 0.1015 * x * x * x * x);
-    const flareBot = 0.036 * Math.pow(Math.max(1 - uc, 0), 4.0);
-    const flareTop = 0.040 * Math.pow(Math.max(uc, 0), 4.0);
-    const halfW = (0.017 + flareBot + flareTop) * (yt / 0.595) + 0.002 * x;
-    return [s, halfW, h];
-  }, 5e-4, 5e-4);
-
-  emitSurface(mesh, keelSurf, linspace(0, 1, 86), linspace(0, 1, 40), {
-    flip: false,
-    zone: ZONE.CARBON,
-    ao: (u) => lerp(0.55, 0.85, Math.sin(Math.PI * clamp(u, 0, 1))),
-    mirror: true,
-  });
-
-  // Crisp trailing-edge closeout strip (normal = +s)
-  const keelTeSurf = analyticSurface((u, v) => {
-    const uc = clamp(u, 0, 1), vc = clamp(v, 0, 1);
-    const h = lerp(.091, .365, uc);
-    const sTE = lerp(-2.240, -2.140, uc);
-    const wMax = 0.002 + 0.002 * (Math.pow(Math.max(1 - uc, 0), 4.0) + Math.pow(Math.max(uc, 0), 4.0));
-    return [sTE, vc * wMax, h];
-  }, 5e-4, 5e-4);
-  emitSurface(mesh, keelTeSurf, linspace(0, 1, 14), linspace(0, 1, 2), {
-    flip: true,
-    zone: ZONE.CARBON,
-    ao: 0.45,
-    mirror: true,
-  });
-}
-
-// ---- Section 5: Gull Front Wing Mainplane, Rolled S-Toe, Wheel Fences & Active Upper Flap ----------
-function addFrontWing(mesh) {
-  // 5A. Mainplane + Iconic Rolled S-Toe + Outboard Footplate (fitted to mainplane_w_slices & 001..004)
-  const mpSLE = pchipPts([
-    [0.00, -2.595], [0.08, -2.593], [0.16, -2.588], [0.24, -2.582],
-    [0.32, -2.578], [0.40, -2.566], [0.48, -2.552], [0.56, -2.535],
-    [0.64, -2.524], [0.72, -2.506], [0.80, -2.475], [0.88, -2.446],
-    [0.95, -2.416], [0.996, -2.365],
-  ]);
-  const mpSTE = pchipPts([
-    [0.00, -2.328], [0.08, -2.323], [0.16, -2.313], [0.24, -2.298],
-    [0.32, -2.282], [0.40, -2.274], [0.48, -2.258], [0.56, -2.254],
-    [0.64, -2.254], [0.72, -2.231], [0.80, -2.144], [0.88, -2.025],
-    [0.95, -1.918], [0.996, -1.908],
-  ]);
-  const mpHTE = pchipPts([
-    [0.00, 0.096], [0.12, 0.098], [0.24, 0.105], [0.36, 0.118],
-    [0.48, 0.132], [0.56, 0.143], [0.63, 0.149], [.676,.146],
-    [.707,.129], [.728,.084], [.76,.071], [.88,.070], [.996,.074],
-  ]);
-  // 001 sees the nose of the fixed foil roll down into a long shelf, then
-  // curl under again at the free tip. 003 and 005 distinguish that edge
-  // from the higher moving flap and from the wheel fence farther aft.
-  // Use distance around the section: width alone cannot describe a return.
-  const section = [[0,.105], [.24,.109], [.46,.129], [.585,.151],
-    [.650,.163], [.683,.161], [.706,.149], [.719,.130],
-    [.723,.112], [.725,.100], [.738,.094], [.80,.091], [.872,.092],
-    [.916,.098], [.949,.112], [.969,.119], [.985,.118], [1.000,.109],
-    [1.007,.095], [1.006,.080], [1.000,.073]];
-  const run = [0];
-  for (let i=1; i<section.length; i++) {
-    run.push(run[i-1] + Math.hypot(section[i][0]-section[i-1][0], section[i][1]-section[i-1][1]));
-  }
-  const breadth = new CubicSpline1D(run, section.map(p => p[0]), 1);
-  const height = new CubicSpline1D(run, section.map(p => p[1]), 0);
-  const mpStations = linspace(0, run.at(-1), 144).map(t => {
-    const w = breadth.eval(t), h = height.eval(t);
-    const tip = sstep5(run[15], run.at(-1), t);
-    const le = [mpSLE.eval(Math.min(w,.996)) + .018*tip, w, h];
-    const te = [lerp(mpSTE.eval(Math.min(w,.996)), -2.145, tip), w,
-      lerp(mpHTE.eval(Math.min(w,.996)), h-.008, sstep5(.93,.987,w))];
-    return { le, te, up:vNorm([0,-height.deriv(t),breadth.deriv(t)]),
-      thickness:lerp(.035,.008,sstep5(.675,.76,w)), camber:lerp(-.009,.001,sstep5(.67,.79,w)), teThick:.0025 };
-  });
-
-  emitWing(mesh, mpStations, {
-    nChord: 16,
-    zone: ZONE.CARBON,
-    ao: (p) => lerp(0.45, 0.88, sstep(0.045, 0.14, p[2])),
-    part: PKG.PART.BODY,
-    mirror: true,
-    capStart: false,
-    capEnd: true,
-  });
-
-  // 5C. Razor-Vertical Outer Wheel-Wake Fence / Endplate (001, 002, 003, 004, 010 & front_wing_slices)
-  // Follows exact front_wing_slices planform taper (w = 0.985 at s = -2.40 sweeping smoothly out to
-  // a crisp dead-vertical w = 1.012 carbon wall over s in [-2.25, -1.91], h in [0.075, 0.271] -> ZERO /\ lean!)
-  const epTopS = pchipPts([
-    [0.00, -2.380], [0.22, -2.295], [0.45, -2.205], [0.72, -2.104], [0.92, -2.018], [1.00, -1.995],
-  ]);
-  const epRearS = pchipPts([
-    [0.00, -1.908], [0.35, -1.912], [0.70, -1.930], [0.92, -1.960], [1.00, -1.995],
-  ]);
-  const epH = pchipPts([
-    [0.00, 0.056], [0.10, 0.072], [0.22, 0.102], [0.50, 0.172], [0.78, 0.240], [0.93, 0.266], [1.00, 0.271],
-  ]);
-  // Planform outer width w(s) matching front_wing_slices: tucked at forward corner (-2.38 -> 0.985),
-  // full vertical wall width (1.012) along s in [-2.22, -1.91]!
-  const epPlanW = pchipPts([
-    [-2.40, 0.984], [-2.32, 1.000], [-2.22, 1.010], [-2.10, 1.012], [-1.90, 1.012],
-  ]);
-  // Bottom 12 mm curved footplate roll into vertical wall
-  const epBaseRoll = pchipPts([
-    [0.00, -0.014], [0.07, -0.004], [0.15, 0.000], [1.00, 0.000],
-  ]);
-
-  const endplateSurf = analyticSurface((u, v) => {
-    const uc = clamp(u, 0, 1), vc = clamp(v, 0, 1);
-    const h = epH.eval(vc);
-    const s0 = epTopS.eval(vc);
-    const s1 = epRearS.eval(vc);
-    const s = lerp(s0, Math.max(s0 + 0.015, s1), uc);
-    const w = epPlanW.eval(s) + epBaseRoll.eval(vc);
-    return [s, w, h];
-  }, 5e-4, 5e-4);
-
-  emitThickSurface(mesh, endplateSurf, linspace(0, 1, 18), linspace(0, 1, 14), 0.006, {
-    flip: true,
-    zone: ZONE.CARBON,
-    ao: (_u, v) => lerp(0.55, 0.92, v),
-    part: PKG.PART.BODY,
-    mirror: true,
-    capV0: false,
-  });
-
-  // 5C-2. Stay between the fender leg and the endplate, and its boss on the leg (photo 001)
-  {
-    const a = [-2.060, 0.928, 0.182], b = [-2.118, 0.990, 0.181];
-    const axis = vNorm(vSub(b, a)), up = [0, 0, 1], side = vNorm(vCross(axis, up));
-    const stay = analyticSurface((u, phi) => {
-      const c = vLerp(a, b, clamp(u, 0, 1));
-      return vAdd(c, vAdd(vScale(side, 0.0048 * Math.cos(phi)), vScale(up, 0.0048 * Math.sin(phi))));
-    }, 5e-3, 5e-3);
-    emitSurface(mesh, stay, linspace(0, 1, 5), linspace(0, TAU, 11), { flip: true, zone: ZONE.CARBON, ao: 0.7, mirror: true });
-    const boss = analyticSurface((u, phi) => {
-      const th = clamp(u, 0.02, 0.98) * Math.PI;
-      const r = 0.015 * Math.sin(th), along = -0.010 * Math.cos(th);
-      return vAdd(a, vAdd(vScale(axis, along), vAdd(vScale(side, r * Math.cos(phi)), vScale(up, r * Math.sin(phi)))));
-    }, 5e-3, 5e-3);
-    emitSurface(mesh, boss, linspace(0.02, 0.98, 7), linspace(0, TAU, 13), { flip: true, zone: ZONE.CARBON, ao: 0.75, mirror: true });
-  }
-
-  // 5D. Articulated Active Second Upper Gull Front Flap (flap2_w_slices, part = PKG.PART.FRONT_FLAP!)
-  // Smoothly tucks outer tip (w = 0.64 -> 0.695) cleanly down into the gull S-toe wall!
-  const f2SLE = pchipPts([
-    [0.00, -2.354], [0.16, -2.343], [0.32, -2.313],
-    [0.48, -2.281], [0.56, -2.261], [0.64, -2.244], [0.695, -2.232],
-  ]);
-  const f2STE = pchipPts([
-    [0.00, -2.154], [0.16, -2.146], [0.32, -2.120],
-    [0.48, -2.082], [0.56, -2.052], [0.64, -2.020], [0.695, -2.018],
-  ]);
-  const f2HLE = pchipPts([
-    [0.00, 0.108], [0.16, 0.110], [0.32, 0.120],
-    [0.48, 0.142], [0.56, 0.158], [0.64, 0.160], [0.695, 0.112],
-  ]);
-  const f2HTE = pchipPts([
-    [0.00, 0.142], [0.16, 0.144], [0.32, 0.154],
-    [0.48, 0.175], [0.56, 0.194], [0.64, 0.196], [0.695, 0.132],
-  ]);
-
-  const wsF2 = linspace(0.0, 0.695, 26);
-  const flapStations = wsF2.map((w, i) => {
-    const le = [f2SLE.eval(w), w, f2HLE.eval(w)];
-    const te = [f2STE.eval(w), w, f2HTE.eval(w)];
-    const w0 = wsF2[Math.max(0, i - 1)], w1 = wsF2[Math.min(wsF2.length - 1, i + 1)];
-    const spanT = vNorm(vSub([f2SLE.eval(w1), w1, f2HLE.eval(w1)], [f2SLE.eval(w0), w0, f2HLE.eval(w0)]));
-    const chDir = vNorm(vSub(te, le));
-    const up = vNorm(vCross(chDir, spanT));
-    const cam = -0.008 * (1 - sstep(0.58, 0.695, w));
-    return { le, te, up, thickness: 0.015, camber: cam, teThick: 0.0025 };
-  });
-
-  emitWing(mesh, flapStations, {
-    nChord: 14,
-    zone: ZONE.CARBON,
-    ao: 0.80,
-    part: PKG.PART.FRONT_FLAP,
-    mirror: true,
-    capStart: false,
-    capEnd: true,
-  });
-
-  // 5E. Two Crisp Front-Wing Slot-Gap Adjuster Brackets (at w = 0.28 and w = 0.54)
-  for (const wb of [0.28, 0.54]) {
-    const s0 = f2SLE.eval(wb) - 0.008;
-    const s1 = mpSTE.eval(wb) + 0.022;
-    const h0 = mpHTE.eval(wb) - 0.006;
-    const h1 = f2HLE.eval(wb) + 0.010;
-    const brkSurf = analyticSurface((u, v) => [lerp(s0, s1, clamp(u, 0, 1)), wb, lerp(h0, h1, clamp(v, 0, 1))], 5e-4, 5e-4);
-    emitThickSurface(mesh, brkSurf, linspace(0, 1, 4), linspace(0, 1, 4), 0.005, {
-      flip: true,
-      zone: ZONE.METAL,
-      ao: 0.62,
-      part: PKG.PART.BODY,
-      mirror: true,
-    });
-  }
-}
-
 // ---- Section 6: front monocoque, suspension bay floor and bulkheads, louvre backings ----------------
 function addStructureAndLiners(mesh) {
   const sStructAft = FOREBODY_AFT_S - 0.002;
@@ -1085,17 +711,18 @@ function addStructureAndLiners(mesh) {
   // In 001 the central carbon keel opens into the nose tub, with both
   // suspension links emerging from rounded flanks. 003 sees those flanks
   // through the main inlet. A transverse plate would face that camera.
-  const tubW = pchipPts([[-2.215,0],[-2.18,.026],[-2.11,.073],[-2.035,.117],
-    [-1.94,.157],[-1.85,.185],[-1.58,.195],[-1.26,.212],[-1.14,.260],[-.88,.340]]);
+  const tubW = pchipPts([[-2.215,0],[-2.18,.026],[-2.11,.073],[-2.035,.122],[-1.94,.164],[-1.85,.190],
+    [-1.75,.210],[-1.67,.228],[-1.59,.252],[-1.51,.284],[-1.43,.310],[-1.35,.334],[-1.20,.352],[-1.03,.370],[-.88,.415]]);
   const tubHTop = pchipPts([[-2.215,.344],[-2.14,.387],[-2.06,.465],[-1.85,.535],
     [-1.58,.552],[-1.26,.570],[-1.14,.585],[-.88,.605]]);
-  const tubHBot = pchipPts([[-2.215,.18],[-2.14,.158],[-2.06,.145],[-1.88,.122],
-    [-1.58,.115],[-.88,.115]]);
+  // 001: the lit nose ends in a flat underside at .285. The footwell behind it hangs lower, in the dark.
+  const tubHBot = pchipPts([[-2.215,.272],[-2.10,.262],[-2.035,.212],[-1.95,.206],[-1.85,.186],[-1.75,.165],[-1.67,.138],[-1.58,.120],[-.88,.115]]);
+  const tubRise = (s, theta, w) => {
+    const high = Math.min(tubHTop.eval(s), under(s,w,.028)), low = tubHBot.eval(s), sn = Math.sin(theta);
+    return lerp(low,high,.5 + .5 * Math.sign(sn) * Math.abs(sn) ** .72);
+  };
   const tubPoint = (s, theta) => {
-    const c = Math.max(0,Math.cos(theta)), sn = Math.sin(theta);
-    const w = tubW.eval(s) * c ** .64;
-    const high = Math.min(tubHTop.eval(s), under(s,w,.028)), low = tubHBot.eval(s);
-    const h = lerp(low,high,.5 + .5 * Math.sign(sn) * Math.abs(sn) ** .72);
+    const w = tubW.eval(s) * Math.max(0,Math.cos(theta)) ** .64, h = tubRise(s, theta, w);
     // The foremost cross section nests in the back of the nose keel.
     const reach = .035 * sstep5(-2.10,-2.215,s) * (h - .18) / .164;
     return [s+reach,w,h];
@@ -1103,10 +730,19 @@ function addStructureAndLiners(mesh) {
   // At the nose these sections close onto a vertical line. Run both
   // quarter-sections from the axis toward the flank so the first diagonals
   // enter the side of the tub at both ends of that line.
-  for (const sign of [-1, 1]) {
-    const quarter = analyticSurface((s, arc) => tubPoint(s, sign * (Math.PI / 2 - arc)), .00025, .00025);
-    emitSurface(mesh, quarter, linspace(-2.215, sStructAft, 86), linspace(0, Math.PI / 2, 22),
-      { flip: sign < 0, zone: ZONE.CARBON, ao: .53 });
+  const tubBreak = (s) => {
+    let lo = -Math.PI / 2, hi = 0;
+    for (let i = 0; i < 24; i++) { const m = (lo + hi) / 2; if (tubRise(s, m, tubW.eval(s) * Math.cos(m) ** .64) < .283) lo = m; else hi = m; }
+    return lo;
+  };
+  const tubSkin = (from, to, s0, s1, ns, nt, zone, flip) => emitSurface(mesh,
+    analyticSurface((s, v) => tubPoint(s, lerp(from(s), to(s), v)), .00025, .00025),
+    linspace(s0, s1, ns), linspace(0, 1, nt), { flip, zone, ao: zone === ZONE.TRIM ? .2 : .53 });
+  const axis = () => Math.PI / 2, side = () => 0;
+  for (const [s0, s1, ns, zone] of [[-2.215, -1.80, 50, ZONE.CARBON], [-1.80, sStructAft, 37, ZONE.TRIM]]) {
+    tubSkin(axis, side, s0, s1, ns, 22, zone, false);
+    tubSkin(tubBreak, side, s0, s1, ns, 13, zone, true);
+    tubSkin(() => -Math.PI / 2, tubBreak, s0, s1, ns, 9, ZONE.TRIM, true);
   }
 
   // 6C. Suspension bay floor / forward undertray
@@ -1119,64 +755,39 @@ function addStructureAndLiners(mesh) {
     return [s, w, h];
   }, 5e-4, 5e-4);
   emitThickSurface(mesh, bayFloorSurf, linspace(0, 1, 16), linspace(0, 1, 8), 0.008, {
-    flip: false, zone: ZONE.CARBON, ao: 0.26, mirror: true, capV0: false, capU1: false,
+    flip: false, zone: ZONE.TRIM, ao: 0.26, mirror: true, capV0: false, capU1: false,
   });
 
-  // 6E. Outboard bay wall: closes the bay toward the wheelhouse below the fender's inner slope
-  const bayOuterWall = analyticSurface((u, v) => {
-    const uc = clamp(u, 0, 1), vc = clamp(v, 0, 1);
-    const s = lerp(-2.03, -1.15, uc);
-    const w = 0.612 + 0.012 * Math.sin(Math.PI * uc);
-    return [s, w, lerp(0.118, under(s, w, 0.034), vc)];
-  }, 5e-4, 5e-4);
-  emitSurface(mesh, bayOuterWall, linspace(0, 1, 18), linspace(0, 1, 7), {
-    flip: false, zone: ZONE.CARBON, ao: (_u, v) => lerp(0.16, 0.34, v), mirror: true,
-  });
+  // 6D. Dark tub side behind the suspension, running out to the sidepod's inner wall
+  const sideW = pchipPts([[-1.18, .335], [-1.00, .380], [-.90, .425], [-.80, .472], [-.70, .515], [-.55, .570], [-.40, .625]]);
+  const sideTop = pchipPts([[-1.18, .565], [-1.00, .612], [-.90, .640], [-.80, .652], [-.40, .650]]);
+  const sideBot = pchipPts([[-1.18, .120], [-1.00, .150], [-.90, .168], [-.80, .176], [-.70, .178], [-.40, .172]]);
+  const tubSide = analyticSurface((s, v) => [s, sideW.eval(s) - 0.02 * (2 * clamp(v, 0, 1) - 1) ** 2, lerp(sideBot.eval(s), sideTop.eval(s), clamp(v, 0, 1))], 5e-4, 5e-4);
+  emitSurface(mesh, tubSide, linspace(-1.18, -0.40, 25), linspace(0, 1, 9), { zone: ZONE.TRIM, ao: 0.2, flip: tubSide.frame(-0.8, 0.5).n[1] < 0, mirror: true });
+}
 
-  // 6F. Wheel-exit cavern: roof under the fender tail and inner wall
-  const exitRoofSurf = analyticSurface((u, v) => {
-    const uc = clamp(u, 0, 1), vc = clamp(v, 0, 1);
-    const s = lerp(-1.19, sStructAft, uc);
-    const w = lerp(0.62, 0.945, vc);
-    return [s, w, deckLower(s, w) - 0.022];
-  }, 5e-4, 5e-4);
-  emitSurface(mesh, exitRoofSurf, linspace(0, 1, 12), linspace(0, 1, 7), {
-    flip: true, zone: ZONE.CARBON, ao: 0.20, mirror: true,
+// The oval badge on the tip of the nose (001 and 002): its outline only.
+function addNoseBadge(mesh) {
+  const n = 72, pts = linspace(0, 1, n + 1).slice(0, -1).map(t => {
+    const c = Math.cos(2 * Math.PI * t); // the skin steepens towards the edge, so the oval bunches up in s
+    return [-2.5756 - .01605 * c + .00355 * c * c, .0223 * Math.sin(2 * Math.PI * t)];
   });
-
-  const exitWallSurf = analyticSurface((u, v) => {
-    const uc = clamp(u, 0, 1), vc = clamp(v, 0, 1);
-    const s = lerp(-1.19, sStructAft, uc);
-    const w = lerp(0.612, 0.64, uc);
-    return [s, w, lerp(0.118, deckLower(s, w) - 0.024, vc)];
-  }, 5e-4, 5e-4);
-  emitSurface(mesh, exitWallSurf, linspace(0, 1, 10), linspace(0, 1, 7), {
-    flip: true, zone: ZONE.CARBON, ao: 0.24, mirror: true,
+  const z = (s, w) => Math.min(panelHeight('bonnet', s, Math.abs(w)) ?? Infinity, panelHeight('fenderF', s, Math.abs(w)) ?? Infinity);
+  const at = (s, w) => [s, w, z(s, w)], e = .002;
+  const rows = pts.map((q, i) => {
+    const N = vNorm([-(z(q[0] + e, q[1]) - z(q[0] - e, q[1])) / (2 * e), -(z(q[0], q[1] + e) - z(q[0], q[1] - e)) / (2 * e), 1]);
+    const side = vNorm(vCross(N, vSub(at(...pts[(i + 1) % n]), at(...pts[(i + n - 1) % n])))), base = vAdd(at(...q), vScale(N, .0003));
+    return [-.00045, .00045].map(k => mesh.v(vAdd(base, vScale(side, k)), N, ZONE.CARBON, .9));
   });
-
-  // 6G. Dark backing cup under each louvre
-  for (const L of _louvres) {
-    const cupSurf = analyticSurface((u, v) => {
-      const t = clamp(u, 0, 1), d = L.length * t;
-      const ds = L.sCurve.deriv(d), dw = L.wCurve.deriv(d);
-      const across = (2 * v - 1) * (0.0014 + L.slit * Math.sin(Math.PI * t) ** 0.65) / Math.hypot(ds, dw);
-      const s = L.sCurve.eval(d) - dw * across, w = L.wCurve.eval(d) + ds * across;
-      return [s, w, deckUpper(s, w) - 0.018];
-    }, 5e-4, 5e-4);
-    emitSurface(mesh, cupSurf, linspace(0, 1, 45), linspace(0, 1, 5), {
-      flip: false, zone: ZONE.CARBON, ao: 0.12, mirror: true,
-    });
-  }
+  for (let i = 0; i < n; i++) { const a = rows[i], c = rows[(i + 1) % n]; mesh.quad(a[0], c[0], c[1], a[1]); }
 }
 
 // ---- Master Public Builder -------------------------------------------------------------------------
 function addForebody(mesh) {
-  addDeck(mesh);
-  addSkirt(mesh);
-  addHeadlamps(mesh);
-  addShutLines(mesh);
   addNoseKeel(mesh);
   addFrontWing(mesh);
+  addHeadlamps(mesh);
+  addNoseBadge(mesh);
   addStructureAndLiners(mesh);
 }
 
@@ -1217,4 +828,4 @@ function frontLinerInnerWidth(s, nominal) {
   const fade = sstep5(first - .04, first + .04, s) * (1 - sstep5(last - .04, last + .04, s));
   return lerp(nominal, Math.max(nominal, frontLinerRail.eval(s) + .019), fade);
 }
-export { addForebody, addLampCovers, forebodyJoin, forebodyExitProfile, forebodyDeckHeight, frontLinerCeiling, frontLinerInnerWidth };
+export { addForebody, forebodyJoin, forebodyExitProfile, forebodyDeckHeight, frontLinerCeiling, frontLinerInnerWidth };

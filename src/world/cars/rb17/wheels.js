@@ -3,10 +3,9 @@
 // Authoring Car Frame: [s, w, h] in metres (s = aft, w = right, h = up) -> MODEL [x = w, y = h, z = s].
 import { ZONE } from '../../carslot.js';
 import { makeCarParams } from '../../../sim/params.js';
-import { TAU, clamp, lerp, sstep, sstep5, vAdd, vSub, vScale, vDot, vCross, vLen, vNorm, vLerp, analyticSurface, emitThickSurface, linspace, CarMesh } from './cad.js';
+import { TAU, clamp, lerp, sstep, sstep5, vAdd, vSub, vScale, vDot, vCross, vLen, vNorm, vLerp, analyticSurface, emitThickSurface, linspace, pchipPts, CarMesh } from './cad.js';
 import { PKG, SUSP_PTS, frontArchRadius } from './package.js';
-import { frontLinerCeiling, frontLinerInnerWidth } from './forebody.js';
-import { rearLinerCeiling, rearLinerInnerWidth } from './sidepod.js';
+import { wheelCover } from './body.js';
 
 // ---- Self-consistent local CAD primitives (guaranteed dot(geoN, vertN) > 0 & outward normals) ------
 
@@ -253,9 +252,14 @@ function emitBox(mesh, center, axisU, axisV, axisW, hu, hv, hw, zone, ao = 0.75,
 
 // Build exact Michelin competition slick profile (31/71-18 front, 34/73-18 rear) walking CCW in (a, r):
 // outer bead (+a) -> outer sidewall -> outer shoulder -> flat-crowned tread -> inner shoulder -> inner sidewall -> inner bead (-a).
-function buildTyreProfile(spec) {
+// From the widest place over the shoulder to the crown: [half width, depth below the crown]. 001 sees the front shoulder
+// against the light, 009 the rear one; both are rounder than a square-edged slick.
+const SHOULDER = {
+  front: [[.1855, .0470], [.1830, .0385], [.1785, .0300], [.1720, .0222], [.1630, .0152], [.1510, .0096], [.1350, .0054], [.1080, .0023], [.0600, .0006]],
+  rear: [[.1905, .0515], [.1848, .0430], [.1762, .0345], [.1655, .0264], [.1530, .0187], [.1385, .0120], [.1200, .0067], [.0950, .0032], [.0550, .0009]],
+};
+function buildTyreProfile(spec, isRear) {
   const R = spec.radius;
-  const tw = spec.treadHalfW;
   const sw = spec.sectionHalfW;
   const rFlange = spec.rimFlangeR;
   const rBead = spec.rimBeadR;
@@ -277,8 +281,7 @@ function buildTyreProfile(spec) {
   // 3. Taut motorsport convex sidewall peaking cleanly at EXACT a = sw around mid-sidewall
   const rSide0 = rFlange + 0.014;
   const rPeak = lerp(rFlange, R, 0.47);
-  const rShoulderStart = R - 0.029;
-  const nLower = 5;
+  const nLower = 4;
   for (let i = 1; i <= nLower; i++) {
     const u = i / nLower; // 0 -> 1 from rSide0 to rPeak
     const r = lerp(rSide0, rPeak, u);
@@ -287,44 +290,20 @@ function buildTyreProfile(spec) {
     half.push({ a: i === nLower ? sw : a, r, ao: lerp(0.88, 1.0, u) });
   }
 
-  // 4. Upper sidewall curving smoothly from peak bulge (a = sw) into tread shoulder
-  const nUpper = 5;
-  for (let i = 1; i <= nUpper; i++) {
-    const u = i / nUpper;
-    const r = lerp(rPeak, rShoulderStart, u);
-    const drop = 1 - Math.cos(u * Math.PI * 0.5);
-    const a = lerp(sw, tw + 0.006, Math.pow(drop, 1.35));
-    half.push({ a, r, ao: lerp(1.0, 0.98, u) });
-  }
+  // 4. Over the shoulder to the crown (exact r = R at a = 0)
+  for (const [a, below] of SHOULDER[isRear ? 'rear' : 'front']) half.push({ a, r: R - below, ao: lerp(0.94, 1, below / 0.05) });
 
-  // 5. Crisp radiused motorsport slick tread shoulder (rShoulderStart -> tread crown edge)
-  const aCrownEdge = tw * 0.86;
-  const rCrownEdge = R - 0.0018;
-  const nSh = 5;
-  for (let i = 1; i <= nSh; i++) {
-    const u = i / nSh;
-    const ang = u * Math.PI * 0.5;
-    // Quarter-superellipse shoulder (crisp yet smoothly rounded motorsport slick edge)
-    const ca = Math.cos(ang), sa = Math.sin(ang);
-    const a = aCrownEdge + (tw + 0.006 - aCrownEdge) * Math.pow(ca, 0.88);
-    const r = rShoulderStart + (rCrownEdge - rShoulderStart) * Math.pow(sa, 0.78);
-    half.push({ a, r, ao: lerp(0.98, 0.95, u) });
+  // 003 resolves a fine rib above the rim and three fine lines at the shoulder of the outer side.
+  const outer = half.slice(), wall = pchipPts(half.filter(q => q.r > rSide0 - 0.001 && q.r < R - 0.004).map(q => [q.r, q.a]));
+  for (const [r, lift] of [[rFlange + 0.0215, 0.0006], [R - 0.0400, -0.0007], [R - 0.0350, -0.0007], [R - 0.0300, -0.0007]]) {
+    for (const [d, k] of [[-0.0011, 0], [-0.0004, 1], [0.0004, 1], [0.0011, 0]]) outer.push({ a: wall.eval(r + d) + lift * k, r: r + d - (lift < 0 ? 0.0005 * k : 0), ao: lift < 0 ? 0.94 - 0.14 * k : 0.96 });
   }
-
-  // 6. Flat-crowned competition slick tread contact belt (gentle 1.8 mm crown camber -> exact r = R at a = 0)
-  const nCrown = 4;
-  for (let i = 1; i < nCrown; i++) {
-    const u = i / nCrown;
-    const a = lerp(aCrownEdge, 0, u);
-    const frac = a / aCrownEdge;
-    const r = R - 0.0018 * frac * frac;
-    half.push({ a, r, ao: 0.94 });
-  }
+  outer.splice(0, outer.length, ...outer.slice(0, 5), ...outer.slice(5).sort((p, q) => p.r - q.r));
 
   // Combine outer half + center crown point + mirrored inner half (slightly darker inboard AO)
   const prof = [];
-  for (let i = 0; i < half.length; i++) {
-    prof.push({ r: half[i].r, a: half[i].a, zone: ZONE.TYRE, ao: half[i].ao });
+  for (let i = 0; i < outer.length; i++) {
+    prof.push({ r: outer[i].r, a: outer[i].a, zone: ZONE.TYRE, ao: outer[i].ao });
   }
   prof.push({ r: R, a: 0, zone: ZONE.TYRE, ao: 0.94 });
   for (let i = half.length - 1; i >= 0; i--) {
@@ -333,308 +312,264 @@ function buildTyreProfile(spec) {
   return prof;
 }
 
-// Build stepped laminated carbon rim barrel & chamfered flanges.
-// Walks CCW in (a, r) so outer flange faces +a, stepped outer lip & deep inner barrel bore face INWARD (-r)
-// toward the wheel cavity/spokes/calipers, and inner flange faces -a (100% solid & outward-facing from all angles!).
+// The wheel is one carbon moulding: a flat rim ring, ten lands that fall to the hub, and ten deep windows between
+// them. Front lands run flush into the ring; the rear spider sits behind a 23 mm lip. Axial heights are measured from
+// the wheel's centre plane, radii from 003 (front) and 004/006 (rear).
+const FACE = {
+  front: {
+    dish: pchipPts([[.0760, .1095], [.0785, .1095], [.0815, .1115], [.0850, .1155], [.0885, .1200], [.0920, .1235], [.0970, .1262], [.1100, .1300], [.1500, .1405], [.1900, .1510], [.2180, .1580], [.2300, .1594], [.2400, .1594]]),
+    hubRing: .1175, outer: .2290, outerFillet: .0210, rim: .2297,
+  },
+  rear: {
+    dish: pchipPts([[.0760, .0995], [.0785, .0995], [.0815, .1025], [.0850, .1085], [.0885, .1145], [.0920, .1180], [.0960, .1195], [.1100, .1205], [.1500, .1240], [.1900, .1285], [.2080, .1318], [.2160, .1365], [.2220, .1440], [.2243, .1480], [.2300, .1580]]),
+    hubRing: .1040, outer: .2135, outerFillet: .0240, rim: .2243,
+  },
+};
+const faceOf = isRear => isRear ? FACE.rear : FACE.front;
+const SPOKES = 10, HALF_PITCH = Math.PI / SPOKES;
+// Half a land's width grows from 7.8 mm at the hub to 9.8 mm at r = .19.
+const LAND = .0056, LAND_TAPER = Math.atan(.022), WINDOW_IN = .0875, WINDOW_IN_FILLET = .0125, HUB_EDGE = .0785, WINDOW_DEPTH = .046, EDGE_ROLL = .0024;
+
 function buildRimBarrelProfile(spec, isRear) {
-  const rFl = spec.rimFlangeR;
-  const rBead = spec.rimBeadR;
-  const rimHW = spec.rimHalfW;
-  const aSpokeRim = isRear ? 0.148 : 0.136;
-  const rBore = 0.214; // 11+ mm radial clearance outside 0.203 m front / 0.191 m rear brake caliper!
-
-  return [
-    // Tucked inside inner tyre bead -> inner carbon flange (-a face)
-    { r: rBead, a: -rimHW + 0.011, zone: ZONE.CARBON, ao: 0.35, sharp: true },
-    { r: rFl, a: -rimHW + 0.004, zone: ZONE.CARBON, ao: 0.48 },
-    { r: rFl, a: -rimHW, zone: ZONE.CARBON, ao: 0.55, sharp: true },
-    { r: rFl - 0.006, a: -rimHW, zone: ZONE.CARBON, ao: 0.58, sharp: true },
-    // Inner barrel bore walking from -a toward +a (da > 0 -> nr = -1, facing INWARD into wheel cavity!)
-    { r: 0.226, a: -rimHW + 0.010, zone: ZONE.CARBON, ao: 0.52, sharp: true },
-    { r: 0.221, a: -rimHW + 0.030, zone: ZONE.CARBON, ao: 0.44 },
-    { r: rBore, a: -0.095, zone: ZONE.CARBON, ao: 0.38 },
-    { r: rBore, a: -0.005, zone: ZONE.CARBON, ao: 0.40 },
-    { r: 0.211, a: 0.042, zone: ZONE.CARBON, ao: 0.46 },
-    { r: 0.215, a: aSpokeRim - 0.036, zone: ZONE.CARBON, ao: 0.56 },
-    // Deep recessed outer barrel well & continuous spoke-seat ring (ZONE.ALLOY seamlessly blends with spokes!)
-    { r: 0.221, a: aSpokeRim - 0.018, zone: ZONE.CARBON, ao: 0.68, sharp: true },
-    { r: 0.224, a: aSpokeRim - 0.004, zone: ZONE.ALLOY, ao: 0.80 },
-    { r: 0.229, a: aSpokeRim + 0.003, zone: ZONE.ALLOY, ao: 0.88 },
-    { r: 0.234, a: aSpokeRim + 0.008, zone: ZONE.ALLOY, ao: 0.90, sharp: true },
-    // Stepped outer rim lip climbing out to crisp chamfered carbon flange (matches bright rim ring in wheel_front.png)
-    { r: rFl - 0.013, a: rimHW - 0.009, zone: ZONE.ALLOY, ao: 0.84 },
-    { r: rFl - 0.008, a: rimHW - 0.0025, zone: ZONE.ALLOY, ao: 0.90 },
-    { r: rFl - 0.005, a: rimHW + 0.0005, zone: ZONE.ALLOY, ao: 0.94, sharp: true },
-    { r: rFl, a: rimHW + 0.0005, zone: ZONE.CARBON, ao: 0.92, sharp: true },
-    { r: rFl, a: rimHW - 0.002, zone: ZONE.CARBON, ao: 0.85, sharp: true },
-    { r: rFl - 0.002, a: rimHW - 0.006, zone: ZONE.CARBON, ao: 0.72 },
-    { r: rBead, a: rimHW - 0.011, zone: ZONE.CARBON, ao: 0.45 },
+  const { rimFlangeR: rFl, rimBeadR: rBead, rimHalfW: rimHW } = spec;
+  const face = faceOf(isRear), back = face.dish.eval(face.outer) - WINDOW_DEPTH;
+  const rBore = 0.214; // clears the calipers by 11 mm
+  const bore = [
+    { r: rBead, a: -rimHW + 0.011, ao: 0.35, sharp: true },
+    { r: rFl, a: -rimHW + 0.004, ao: 0.48 },
+    { r: rFl, a: -rimHW, ao: 0.55, sharp: true },
+    { r: rFl - 0.006, a: -rimHW, ao: 0.58, sharp: true },
+    { r: 0.226, a: -rimHW + 0.010, ao: 0.52, sharp: true },
+    { r: 0.221, a: -rimHW + 0.030, ao: 0.44 },
+    { r: rBore, a: -0.095, ao: 0.38 },
+    { r: rBore, a: -0.005, ao: 0.40 },
+    { r: rBore, a: back - .020, ao: 0.46 },
+    { r: rBore + .0012, a: back + .001, ao: 0.52 },
   ];
-}
-
-// Concave axial dish centerline for the 10-spoke spider front face (deep dish, even deeper on rear).
-function spokeFrontA(r, isRear) {
-  const u = clamp((r - 0.082) / (0.230 - 0.082), 0, 1);
-  const aHub = isRear ? 0.078 : 0.086;
-  const aRim = isRear ? 0.149 : 0.137;
-  return lerp(aHub, aRim, Math.pow(u, 0.76));
-}
-
-// Build all 10 muscular sculpted radial tapered concave laminated-carbon spokes with broad organic U-fillets.
-// Spokes sit at phi_k = -PI/2 + (k + 0.5) * TAU/10 so 6 o'clock (-PI/2) is centered cleanly in a window for the valve stem!
-function emitTenSpokes(mesh, isRear) {
-  const nSpokes = 10;
-  const nR = 16;      // radial stations (15 spans, cosine-clustered near root & rim fillets)
-  const nProf = 16;   // smooth closed cross-section points around each spoke
-  const rStart = 0.082;
-  const rEnd = 0.232; // blends seamlessly into the continuous ZONE.ALLOY outer spoke-seat deck (r = 0.224..0.234)
-
-  // Cosine-clustered radial parameter t in [0, 1] for silky-smooth hub & outer-rim U-fillets
-  const ts = new Float64Array(nR);
-  for (let i = 0; i < nR; i++) {
-    const u = i / (nR - 1);
-    ts[i] = 0.5 * (1 - Math.cos(u * Math.PI));
-  }
-
-  // Normalized closed cross-section template in (y_norm in [-1, 1], z_norm in [-1, 1]):
-  // Sculpted motorsport laminated-carbon blade: gently crowned front face (+z), crisp rounded shoulder bevels,
-  // deep slightly flared side cheeks, smoothly arched back face (-z).
-  const sectY = new Float64Array(nProf);
-  const sectZ = new Float64Array(nProf);
-  const sectAo = new Float64Array(nProf);
-  for (let k = 0; k < nProf; k++) {
-    const th = (k / nProf) * TAU; // 0 = +y cheek, PI/2 = +a front crown, PI = -y cheek, 3PI/2 = -a back
-    const ct = Math.cos(th), st = Math.sin(th);
-    const sgnC = ct < 0 ? -1 : 1, sgnS = st < 0 ? -1 : 1;
-    const p = 2.8;
-    let yn = sgnC * Math.pow(Math.abs(ct), 2 / p);
-    let zn = sgnS * Math.pow(Math.abs(st), 2 / p);
-    // Slightly narrower proud front face (0.76) rolling smoothly down into wider deep side cheeks (1.04)
-    const cheekScale = st > 0 ? lerp(1.04, 0.76, st * st) : lerp(1.04, 0.86, st * st);
-    yn *= cheekScale;
-    // Gentle convex crown across the front face (+z)
-    if (st > 0) zn = zn * 0.93 + 0.07 * st * st;
-    sectY[k] = yn;
-    sectZ[k] = zn;
-    sectAo[k] = st >= 0 ? lerp(0.74, 0.98, Math.pow(st, 0.62)) : lerp(0.74, 0.44, -st);
-  }
-
-  for (let sp = 0; sp < nSpokes; sp++) {
-    const phi = -Math.PI * 0.5 + (sp + 0.5) * (TAU / nSpokes);
-
-    const grid = new Array(nR);
-    const aoGrid = new Array(nR);
-    for (let i = 0; i < nR; i++) {
-      const t = ts[i];
-      const r = lerp(rStart, rEnd, t);
-      const aFront = spokeFrontA(r, isRear);
-      // Bold structural axial depth tapering gracefully from hub root into rim seat
-      const depth = lerp(isRear ? 0.036 : 0.033, 0.025, sstep(0.05, 0.92, t));
-      // Tuck outer rim tip softly into outer barrel deck for seamless monolithic blend
-      const rimTuck = 0.004 * Math.pow(Math.max(0, (t - 0.82) / 0.18), 2);
-      const aMid = aFront - rimTuck - depth * 0.5;
-      const ha = depth * 0.5;
-
-      // Muscular RB17 carbon spoke width profile (calibrated directly against wheel_front.png & wheel_rear.png):
-      // Substantial blade tapering smoothly from ~33 mm near hub to ~27 mm before outer rim, with broad organic U-fillets!
-      const hwBase = lerp(0.0168, 0.0136, sstep(0.06, 0.84, t));
-      const hubFlare = 0.0155 * Math.pow(Math.max(0, 1 - t / 0.34), 2.15);
-      const rimFlare = 0.0265 * Math.pow(Math.max(0, (t - 0.66) / 0.34), 2.05);
-      const maxPitchHW = r * Math.sin(Math.PI / nSpokes) * 0.996;
-      const hw = Math.min(hwBase + hubFlare + rimFlare, maxPitchHW);
-
-      const rootBlend = sstep(0.0, 0.18, t) * sstep(1.0, 0.84, t);
-      const radAo = lerp(0.84, 1.0, rootBlend);
-
-      const ring = new Array(nProf);
-      const ringAo = new Array(nProf);
-      for (let k = 0; k < nProf; k++) {
-        const yOff = sectY[k] * hw;
-        const aOff = sectZ[k] * ha;
-        const dPhi = yOff / r;
-        const pAng = phi + dPhi;
-        ring[k] = [r * Math.cos(pAng), aMid + aOff, r * Math.sin(pAng)];
-        ringAo[k] = clamp(sectAo[k] * radAo, 0.36, 1.0);
-      }
-      grid[i] = ring;
-      aoGrid[i] = ringAo;
-    }
-
-    const base = mesh.vertexCount;
-    for (let i = 0; i < nR; i++) {
-      const i0 = Math.max(0, i - 1), i1 = Math.min(nR - 1, i + 1);
-      for (let k = 0; k < nProf; k++) {
-        const kPrev = (k - 1 + nProf) % nProf, kNext = (k + 1) % nProf;
-        const tRad = vSub(grid[i1][k], grid[i0][k]);
-        const tProf = vSub(grid[i][kNext], grid[i][kPrev]);
-        const nrm = vNorm(vCross(tRad, tProf));
-        mesh.v(grid[i][k], nrm, ZONE.ALLOY, aoGrid[i][k], ts[i], k / nProf, mesh.curPart);
-      }
-    }
-    for (let i = 0; i < nR - 1; i++) {
-      for (let k = 0; k < nProf; k++) {
-        const k2 = (k + 1) % nProf;
-        mesh.quad(base + i * nProf + k, base + (i + 1) * nProf + k, base + (i + 1) * nProf + k2, base + i * nProf + k2);
-      }
-    }
-  }
-}
-
-// Build hero centre-lock hub assembly (matched closely to wheel_front.png & wheel_rear.png):
-//  - Stepped spoke-root hub bowl collar (r = 0.068..0.098)
-//  - Recessed scalloped drive-pin collar with 16 TRUE 3D circular machined pockets (r = 0.047..0.069)
-//  - Central stepped anodized locking nut & machined highlight ring (r = 0.000..0.047)
-//  - Inboard hub spindle sleeve bridging back to the brake bell
-function emitCentreLockHub(mesh, isRear, aDiscCenter) {
-  const aHub = spokeFrontA(0.082, isRear);
-  const aDeck = aHub - 0.012; // deep recessed floor of the 16-pocket drive collar
-
-  // 1. Continuous sculpted spoke-root hub bowl collar blending seamlessly into spoke roots (r = 0.068..0.098)
-  //    Walks CCW in (a, r): inner recessed trough wall (da > 0 -> nr = -1, facing INWARD into center cup!),
-  //    outer hub face rising (dr > 0 -> na = +1, OUTBOARD), outer rear step (da < 0 -> nr = +1), back face (dr < 0 -> na = -1).
-  const collarProf = [
-    { r: 0.0685, a: aDeck, zone: ZONE.METAL, ao: 0.56, sharp: true },
-    { r: 0.0705, a: aHub - 0.002, zone: ZONE.METAL, ao: 0.76, sharp: true },
-    { r: 0.0745, a: aHub + 0.002, zone: ZONE.ALLOY, ao: 0.94 },
-    { r: 0.0840, a: aHub + 0.003, zone: ZONE.ALLOY, ao: 0.96 },
-    { r: 0.0960, a: spokeFrontA(0.096, isRear) - 0.001, zone: ZONE.ALLOY, ao: 0.88, sharp: true },
-    { r: 0.0950, a: spokeFrontA(0.096, isRear) - 0.030, zone: ZONE.ALLOY, ao: 0.44, sharp: true },
-    { r: 0.0720, a: aHub - 0.034, zone: ZONE.METAL, ao: 0.34 },
+  // The face's outer edge, rolled over the flange into the bead seat.
+  const flange = [
+    { r: rFl - .0030, a: rimHW, ao: .95 },
+    { r: rFl - .0013, a: rimHW - .0004, ao: .95 },
+    { r: rFl - .0003, a: rimHW - .0014, ao: .92 },
+    { r: rFl, a: rimHW - .0028, ao: .86 },
+    { r: rFl - .0004, a: rimHW - .0050, ao: .74 },
+    { r: rFl - .0040, a: rimHW - .0085, ao: .60 },
+    { r: rBead, a: rimHW - .0125, ao: .45 },
   ];
-  revolveW(mesh, [0, 0, 0], collarProf, 64, { closedProfile: false });
+  const ring = isRear ? [
+    { r: face.rim, a: face.dish.eval(face.rim), ao: .84, sharp: true },
+    { r: .2256, a: .1490, ao: .95, sharp: true },
+    { r: .2265, a: .1512, ao: .90 },
+    { r: .2283, a: .1702, ao: .86 },
+    { r: .2287, a: .1718, ao: .92 },
+    { r: .2297, a: .1728, ao: .95 },
+    { r: .2312, a: .1730, ao: .95 },
+  ] : [
+    { r: face.rim - .0001, a: .1592, ao: .80, sharp: true },
+    { r: face.rim, a: .1602, ao: .86 },
+    { r: face.rim + .0005, a: .1608, ao: .94 },
+    { r: face.rim + .0014, a: .1610, ao: .95 },
+  ];
+  const carbon = p => ({ zone: ZONE.CARBON, ...p });
+  return [bore.map(carbon), [...ring, ...flange].map(carbon)];
+}
 
-  // 2. 16 TRUE 3D Circular Lightening / Drive-Pin Pockets on the recessed collar (r in [0.0465, 0.069])
-  const nPockets = 16;
-  const rIn = 0.0465;
-  const rOut = 0.0690;
-  const rCtr = 0.5 * (rIn + rOut); // 0.05775 m
-  const rHole = 0.0044;
-  const rCham = 0.0053;
-  const pocketDepth = 0.0075;
-  const M = 10;
-  const dHalf = Math.PI / nPockets;
-
-  const outerRectPolar = (alpha) => {
-    const ct = Math.cos(alpha), st = Math.sin(alpha);
-    const halfR = 0.5 * (rOut - rIn);
-    const halfT = rCtr * dHalf;
-    const tx = Math.abs(ct) > 1e-6 ? halfT / Math.abs(ct) : 1e9;
-    const ty = Math.abs(st) > 1e-6 ? halfR / Math.abs(st) : 1e9;
-    const tHit = Math.min(tx, ty);
-    const r = clamp(rCtr + st * tHit, rIn, rOut);
-    const dPhi = clamp((ct * tHit) / rCtr, -dHalf, dHalf);
-    return [r, dPhi];
+// Half the outline of a window, from its inner end to its outer end, as { r, p (angle from the window's centreline) } with
+// the matching point on the edge of its cell: the hub's edge, the centreline of the spoke, then the rim.
+function windowOutline(face) {
+  const rows = [], add = (x, y, edgeR, edgeP) => rows.push({ r: Math.hypot(x, y), p: Math.atan2(x, y), edgeR, edgeP });
+  const lean = HALF_PITCH - LAND_TAPER, side = [Math.cos(lean), -Math.sin(lean)];   // from the window to the land
+  const corner = (radius, fillet, sign) => {
+    const dist = radius + sign * fillet, angle = HALF_PITCH - LAND_TAPER - Math.asin((LAND * Math.cos(LAND_TAPER) + fillet) / dist);
+    const x = dist * Math.sin(angle), y = dist * Math.cos(angle);
+    return { x, y, angle, fillet, end: [x + fillet * side[0], y + fillet * side[1]] };
   };
-
-  for (let k = 0; k < nPockets; k++) {
-    const phiC = (k + 0.5) * (TAU / nPockets);
-    const cC = Math.cos(phiC), sC = Math.sin(phiC);
-    const Rvec = [cC, 0, sC];
-    const Tvec = [-sC, 0, cC];
-    const pCenter = [rCtr * cC, aDeck, rCtr * sC];
-
-    const outV = new Int32Array(M);
-    const chamOuterV = new Int32Array(M);
-    const chamTopV = new Int32Array(M);
-    const chamBotV = new Int32Array(M);
-    const wallTopV = new Int32Array(M);
-    const wallBotV = new Int32Array(M);
-    const floorRimV = new Int32Array(M);
-
-    const floorCtrV = mesh.v(
-      [pCenter[0], aDeck - pocketDepth, pCenter[2]],
-      [0, 1, 0], ZONE.CARBON, 0.16, 0.5, 0.5, mesh.curPart,
-    );
-
-    for (let j = 0; j < M; j++) {
-      const alpha = (j / M) * TAU;
-      const ca = Math.cos(alpha), sa = Math.sin(alpha);
-
-      const [ro, dpo] = outerRectPolar(alpha);
-      const poAng = phiC + dpo;
-      const pOut = [ro * Math.cos(poAng), aDeck, ro * Math.sin(poAng)];
-      outV[j] = mesh.v(pOut, [0, 1, 0], ZONE.METAL, 0.72, 0, 0, mesh.curPart);
-
-      const radDir = [Tvec[0] * ca + Rvec[0] * sa, 0, Tvec[2] * ca + Rvec[2] * sa];
-      const pChamOut = [pCenter[0] + radDir[0] * rCham, aDeck, pCenter[2] + radDir[2] * rCham];
-      const pChamIn = [pCenter[0] + radDir[0] * rHole, aDeck - 0.0010, pCenter[2] + radDir[2] * rHole];
-      const pHoleBot = [pCenter[0] + radDir[0] * rHole, aDeck - pocketDepth, pCenter[2] + radDir[2] * rHole];
-
-      chamOuterV[j] = mesh.v(pChamOut, [0, 1, 0], ZONE.METAL, 0.78, 0, 0, mesh.curPart);
-
-      const nCham = vNorm([-radDir[0] * 0.707, 0.707, -radDir[2] * 0.707]);
-      chamTopV[j] = mesh.v(pChamOut, nCham, ZONE.ALLOY, 0.94, 0, 0, mesh.curPart);
-      chamBotV[j] = mesh.v(pChamIn, nCham, ZONE.ALLOY, 0.76, 0, 0, mesh.curPart);
-
-      const nWall = [-radDir[0], 0, -radDir[2]];
-      wallTopV[j] = mesh.v(pChamIn, nWall, ZONE.METAL, 0.58, 0, 0, mesh.curPart);
-      wallBotV[j] = mesh.v(pHoleBot, nWall, ZONE.METAL, 0.24, 0, 0, mesh.curPart);
-
-      floorRimV[j] = mesh.v(pHoleBot, [0, 1, 0], ZONE.CARBON, 0.18, 0, 0, mesh.curPart);
+  const a = corner(WINDOW_IN, WINDOW_IN_FILLET, 1), b = corner(face.outer, face.outerFillet, -1), spokeEdge = r => [r, HALF_PITCH];
+  const arc = ({ x, y, fillet }, from, n, edge, outwards) => {
+    const span = Math.acos(clamp(from[0] * side[0] + from[1] * side[1], -1, 1));
+    for (const t of linspace(0, 1, n)) {
+      const k = outwards ? 1 - t : t, s0 = Math.sin((1 - k) * span) / Math.sin(span), s1 = Math.sin(k * span) / Math.sin(span);
+      add(x + fillet * (from[0] * s0 + side[0] * s1), y + fillet * (from[1] * s0 + side[1] * s1), ...edge(t));
     }
+  };
+  const inR = Math.hypot(...a.end), outR = Math.hypot(...b.end);
+  for (const t of linspace(0, 1, 3).slice(0, -1)) add(WINDOW_IN * Math.sin(t * a.angle), WINDOW_IN * Math.cos(t * a.angle), HUB_EDGE, t * a.angle);
+  arc(a, [-Math.sin(a.angle), -Math.cos(a.angle)], 11, t => t < .5 ? [HUB_EDGE, lerp(a.angle, HALF_PITCH, t * 2)] : spokeEdge(lerp(HUB_EDGE, inR, t * 2 - 1)), false);
+  for (const t of linspace(0, 1, 4).slice(1, -1)) {
+    const x = lerp(a.end[0], b.end[0], t), y = lerp(a.end[1], b.end[1], t);
+    add(x, y, ...spokeEdge(Math.hypot(x, y)));
+  }
+  arc(b, [Math.sin(b.angle), Math.cos(b.angle)], 9, t => t < .5 ? spokeEdge(lerp(outR, face.rim, t * 2)) : [face.rim, lerp(HALF_PITCH, b.angle, t * 2 - 1)], true);
+  for (const t of linspace(1, 0, 4).slice(1)) add(face.outer * Math.sin(t * b.angle), face.outer * Math.cos(t * b.angle), face.rim, t * b.angle);
+  return rows;
+}
 
-    for (let j = 0; j < M; j++) {
-      const j2 = (j + 1) % M;
-      mesh.quad(chamOuterV[j], outV[j], outV[j2], chamOuterV[j2]);
-      mesh.quad(chamBotV[j], chamTopV[j], chamTopV[j2], chamBotV[j2]);
-      mesh.quad(wallBotV[j], wallTopV[j], wallTopV[j2], wallBotV[j2]);
-      mesh.tri(floorCtrV, floorRimV[j], floorRimV[j2]);
+// Face, rolled edge and drafted wall of the ten windows. Nothing sees the back, inside the barrel.
+function emitSpider(mesh, isRear) {
+  const face = faceOf(isRear), rows = windowOutline(face), n = rows.length;
+  const plan = ({ r, p }) => [r * Math.sin(p), r * Math.cos(p)];
+  const cells = rows.map((row, i) => {
+    // Into the window: the outline runs round the opening with the window on its left.
+    const before = i ? plan(rows[i - 1]) : [-plan(rows[1])[0], plan(rows[1])[1]], after = i < n - 1 ? plan(rows[i + 1]) : [-plan(rows[n - 2])[0], plan(rows[n - 2])[1]];
+    const here = plan(row), dx = after[0] - before[0], dy = after[1] - before[1], l = Math.hypot(dx, dy), into = [-dy / l, dx / l];
+    const radial = [Math.sin(row.p), Math.cos(row.p)], slopeAt = r => (face.dish.eval(r + 1e-4) - face.dish.eval(r - 1e-4)) / 2e-4;
+    const normalAt = (r, p) => { const k = slopeAt(r); return vNorm([-k * Math.sin(p), 1, -k * Math.cos(p)]); };
+    const column = [];
+    for (const t of [0, .25, .5, .75, 1]) {
+      const r = lerp(row.edgeR, row.r, t), p = lerp(row.edgeP, row.p, t);
+      column.push({ p: [r * Math.sin(p), face.dish.eval(r), r * Math.cos(p)], n: normalAt(r, p), ao: .97 });
+    }
+    const top = column[column.length - 1], n0 = top.n, wall = [into[0], 0, into[1]], c = vSub(top.p, vScale(n0, EDGE_ROLL));
+    const span = Math.acos(clamp(vDot(n0, wall), -1, 1));
+    for (const t of linspace(0, 1, 4).slice(1)) {
+      const dir = vNorm(vAdd(vScale(n0, Math.sin((1 - t) * span)), vScale(wall, Math.sin(t * span))));
+      column.push({ p: vAdd(c, vScale(dir, EDGE_ROLL)), n: dir, ao: lerp(.96, .88, t) });
+    }
+    const foot = column[column.length - 1].p, radiality = (into[0] * radial[0] + into[1] * radial[1]) ** 2, draft = lerp(.0070, .0105, radiality);
+    // The end at the hub opens out into a concave ramp.
+    const ramp = .016 * radiality * sstep(.125, .105, row.r);
+    for (const t of [.35, .70, 1]) {
+      const b = draft * t ** 1.7, slope = draft * 1.7 * t ** .7 / WINDOW_DEPTH;
+      const k = ramp * t ** 2.2, kn = ramp * 2.2 * t ** 1.2 / WINDOW_DEPTH;
+      column.push({ p: [foot[0] + into[0] * b + radial[0] * k, foot[1] - (WINDOW_DEPTH - EDGE_ROLL) * t, foot[2] + into[1] * b + radial[1] * k], n: vNorm([into[0], slope + kn, into[1]]), ao: lerp(.86, .46, t), wall: true });
+    }
+    return column;
+  });
+  // The ramps shear the walls, so their normals come from the formed surface.
+  const mirrored = q => ({ ...q, p: [-q.p[0], q.p[1], q.p[2]] });
+  for (let i = 0; i < n; i++) for (let j = 0; j < cells[i].length; j++) {
+    const q = cells[i][j];
+    if (!q.wall) continue;
+    const a = i ? cells[i - 1][j] : mirrored(cells[1][j]), b = i < n - 1 ? cells[i + 1][j] : mirrored(cells[n - 2][j]), below = cells[i][j + 1]?.wall ? cells[i][j + 1] : q;
+    const normal = vNorm(vCross(vSub(cells[i][j - 1].p, below.p), vSub(b.p, a.p)));
+    q.n = vDot(normal, q.n) < 0 ? vScale(normal, -1) : normal;
+  }
+  for (let k = 0; k < SPOKES; k++) for (const side of [1, -1]) {
+    const mid = -Math.PI / 2 + k * 2 * HALF_PITCH, co = Math.cos(mid), sn = Math.sin(mid);
+    // Window frame: second axis along the window's centreline, first across it.
+    const place = ([x, a, y]) => [y * co - side * x * sn, a, y * sn + side * x * co];
+    const grid = cells.map(column => column.map(q => mesh.v(place(q.p), place(q.n), ZONE.CARBON, q.ao, 0, 0, mesh.curPart)));
+    for (let i = 1; i < n; i++) for (let j = 1; j < grid[0].length; j++) {
+      const [a, b, c, d] = [grid[i - 1][j - 1], grid[i][j - 1], grid[i][j], grid[i - 1][j]];
+      if (side > 0) mesh.quad(a, b, c, d); else mesh.quad(a, d, c, b);
     }
   }
+}
 
-  // 3. Central stepped centre-lock nut & machined retaining collar (r = 0.006 -> 0.047)
-  //    Walks from inner center (r = 0.006) OUTWARD to r = 0.047 (dr > 0 -> na = +1 OUTBOARD,
-  //    then da < 0 dropping into pocket deck -> nr = +1 RADIAL OUTWARD!).
-  const nutProf = [
-    { r: 0.0060, a: aHub - 0.0002, zone: ZONE.METAL, ao: 0.92 },
-    { r: 0.0220, a: aHub - 0.0010, zone: ZONE.METAL, ao: 0.90 },
-    { r: 0.0345, a: aHub - 0.0025, zone: ZONE.METAL, ao: 0.86, sharp: true },
-    { r: 0.0365, a: aHub - 0.0055, zone: ZONE.METAL, ao: 0.62, sharp: true },
-    { r: 0.0395, a: aHub - 0.0055, zone: ZONE.METAL, ao: 0.64, sharp: true },
-    { r: 0.0415, a: aHub - 0.0010, zone: ZONE.ALLOY, ao: 0.94, sharp: true },
-    { r: 0.0450, a: aHub - 0.0010, zone: ZONE.ALLOY, ao: 0.92, sharp: true },
-    { r: 0.0468, a: aHub - 0.0038, zone: ZONE.METAL, ao: 0.78, sharp: true },
-    { r: 0.0472, a: aDeck, zone: ZONE.METAL, ao: 0.56 },
-  ];
-  revolveW(mesh, [0, 0, 0], nutProf, 56, { closedProfile: false });
-  revolveCapW(mesh, [0, 0, 0], aHub, 0.0060, aHub - 0.0002, 56, 1, ZONE.METAL, 0.92, 0.92);
-
-  // 4. Inboard hub spindle sleeve closing cleanly behind the hub into the brake bell
-  const spindleProf = [
-    { r: 0.072, a: aHub - 0.034, zone: ZONE.METAL, ao: 0.36, sharp: true },
-    { r: 0.066, a: aDiscCenter + 0.030, zone: ZONE.METAL, ao: 0.38 },
-    { r: 0.056, a: aDiscCenter - 0.024, zone: ZONE.METAL, ao: 0.34, sharp: true },
-    { r: 0.010, a: aDiscCenter - 0.024, zone: ZONE.METAL, ao: 0.30 },
-  ];
-  revolveW(mesh, [0, 0, 0], spindleProf, 36, { closedProfile: false });
+// Centre-lock hub: a thin bright ring, a segmented bowl, a castellated seat with twenty slots, and the toothed cap of the
+// nut standing level with the ring.
+function emitCentreLockHub(mesh, isRear, aDiscCenter) {
+  const top = faceOf(isRear).hubRing, seat = top - .0165;
+  const metal = p => ({ zone: ZONE.METAL, ...p });
+  revolveW(mesh, [0, 0, 0], [
+    { r: .0518, a: seat + .0003, ao: .40 },
+    { r: .0535, a: seat + .0010, ao: .58 },
+    { r: .0580, a: seat + .0026, ao: .62 },
+    { r: .0630, a: seat + .0064, ao: .68 },
+    { r: .0670, a: seat + .0116, ao: .76 },
+    { r: .0692, a: top - .0026, ao: .86 },
+    { r: .0700, a: top - .0008, ao: .95 },
+    { r: .0712, a: top, ao: 1 },
+    { r: .0724, a: top - .0002, ao: 1 },
+    { r: .0735, a: top - .0010, ao: .96 },
+    { r: .0746, a: top - .0030, ao: .84 },
+    { r: .0762, a: lerp(top - .0030, faceOf(isRear).dish.eval(HUB_EDGE), .75), ao: .70 },
+    { r: HUB_EDGE + .0008, a: faceOf(isRear).dish.eval(HUB_EDGE) - .0002, ao: .66 },
+  ].map(metal), 64, { closedProfile: false });
+  // The bowl is ten inset segments, each outlined by a fine dark joint with round corners, with ribs left between them.
+  const bowl = pchipPts([[.0535, seat + .0010], [.0580, seat + .0026], [.0630, seat + .0064], [.0670, seat + .0116], [.0692, top - .0026]]);
+  for (let k = 0; k < 10; k++) {
+    const r0 = .0545, r1 = .0686, corner = .0026, span = r => TAU / 20 - .0017 / r, loop = [];
+    const turnAt = (r, p, ar, ap) => linspace(0, 1, 4).forEach(t => { const a = (ar + t) * Math.PI / 2; loop.push([r + corner * Math.cos(a) * 1, p + corner * Math.sin(a) / r * 1, ap]); });
+    turnAt(r1 - corner, span(r1) - corner / r1, 0); for (const t of [.33, .67]) loop.push([lerp(r1, r0, t), span(lerp(r1, r0, t))]);
+    turnAt(r0 + corner, span(r0) - corner / r0, 1); for (const t of linspace(1, -1, 5).slice(1, -1)) loop.push([r0, t * (span(r0) - corner / r0)]);
+    turnAt(r0 + corner, -span(r0) + corner / r0, 2); for (const t of [.33, .67]) loop.push([lerp(r0, r1, t), -span(lerp(r0, r1, t))]);
+    turnAt(r1 - corner, -span(r1) + corner / r1, 3); for (const t of linspace(-1, 1, 7).slice(1, -1)) loop.push([r1, t * (span(r1) - corner / r1)]);
+    const phi = (k + .5) * TAU / 10, n = loop.length, flat = loop.map(([r, p]) => [r, p * r]);
+    const rows = loop.map(([r, p], i) => {
+      const a = flat[(i + n - 1) % n], b = flat[(i + 1) % n], l = Math.hypot(b[0] - a[0], b[1] - a[1]) || 1, slope = bowl.deriv(r);
+      return [-.00028, .00028].map(o => {
+        const q = r - (b[1] - a[1]) / l * o, w = phi + p + (b[0] - a[0]) / l * o / r, c = Math.cos(w), sn = Math.sin(w);
+        return mesh.v([q * c, bowl.eval(q) + .00045, q * sn], vNorm([-slope * c, 1, -slope * sn]), ZONE.TRIM, .2, 0, 0, mesh.curPart);
+      });
+    });
+    for (let i = 0; i < n; i++) { const a = rows[i], b = rows[(i + 1) % n]; mesh.quad(a[0], a[1], b[1], b[0]); }
+  }
+  // The nut's castellated flange: a shallow cone with twenty notches cut in from its rim.
+  const NOTCHES = 20, pitch = TAU / NOTCHES, root = .0404, rimR = .0515, tooth = .0019, thick = .0075, bevel = .0005;
+  const coneAt = r => top + lerp(.0045, -.0035, (r - .0355) / (rimR - .0355)), coneSlope = -.0080 / (rimR - .0355);
+  const half = r => .5 * pitch * r - tooth, outline = [];
+  for (const t of linspace(0, 1, 5)) {
+    const a = t * Math.PI / 2, w = half(root + .0036), r = root + .0036 * (1 - Math.cos(a));
+    outline.push([r, w * Math.sin(a) / r]);
+  }
+  for (const t of linspace(0, 1, 4).slice(1)) { const r = lerp(root + .0036, rimR - .0010, t); outline.push([r, (half(r) - .0016 * t * t) / r]); }
+  for (const t of linspace(0, 1, 3).slice(1)) { const a = t * Math.PI / 2, r = rimR - .0010 * (1 - Math.sin(a)); outline.push([r, pitch / 2 - (tooth + .0016 - .0010 * (1 - Math.cos(a))) / r]); }
+  outline.push([rimR, pitch / 2]);
+  for (let k = 0; k < NOTCHES; k++) for (const side of [1, -1]) {
+    const phi = (k + .5) * pitch, turn = ([x, a, y]) => [y * Math.cos(phi) - side * x * Math.sin(phi), a, y * Math.sin(phi) + side * x * Math.cos(phi)];
+    const v = (q, n, ao, zone = ZONE.METAL) => mesh.v(turn(q), turn(n), zone, ao, 0, 0, mesh.curPart);
+    const flat = ([r, p]) => [r * Math.sin(p), r * Math.cos(p)];
+    const strips = outline.map(([r, p], i) => {
+      const a = i ? flat(outline[i - 1]) : [-flat(outline[1])[0], flat(outline[1])[1]], b = i < outline.length - 1 ? flat(outline[i + 1]) : [2 * flat(outline[i])[0] - flat(outline[i - 1])[0], flat(outline[i - 1])[1]];
+      const l = Math.hypot(b[0] - a[0], b[1] - a[1]), wall = [-(b[1] - a[1]) / l, 0, (b[0] - a[0]) / l];
+      const n = vNorm([-coneSlope * Math.sin(p), 1, -coneSlope * Math.cos(p)]), at = (rr, h, o = 0) => [rr * Math.sin(p) + wall[0] * o, h, rr * Math.cos(p) + wall[2] * o], chamfer = vNorm(vAdd(wall, n));
+      const inner = .0345;
+      return [v(at(inner, coneAt(inner)), n, .72), v(at(r, coneAt(r)), n, .94), v(at(r, coneAt(r)), chamfer, 1), v(at(r, coneAt(r) - bevel, bevel), chamfer, .92),
+        v(at(r, coneAt(r) - bevel, bevel), wall, .74), v(at(r, coneAt(r) - thick, bevel), wall, .20)];
+    });
+    for (let i = 1; i < strips.length; i++) for (const j of [0, 2, 4]) {
+      const q = [strips[i - 1][j], strips[i - 1][j + 1], strips[i][j + 1], strips[i][j]];
+      if (side > 0) mesh.quad(q[0], q[1], q[2], q[3]); else mesh.quad(q[0], q[3], q[2], q[1]);
+    }
+  }
+  revolveW(mesh, [0, 0, 0], [{ r: .0330, a: seat, ao: .12 }, { r: .0520, a: seat + .0003, ao: .30 }].map(p => ({ zone: ZONE.TRIM, ...p })), 48, { closedProfile: false });
+  // The cap: its ring and, inside a toothed groove, the disc.
+  const cap = top + (isRear ? .0110 : .0080);
+  revolveW(mesh, [0, 0, 0], [
+    { r: .0279, a: cap - .0020, ao: .3, sharp: true },
+    { r: .0280, a: cap - .0002, ao: .95, sharp: true },
+    { r: .0283, a: cap, ao: 1 },
+    { r: .0336, a: cap, ao: 1 },
+    { r: .0344, a: cap - .0004, ao: 1 },
+    { r: .0348, a: cap - .0014, ao: .9 },
+    { r: .0349, a: cap - .0036, ao: .7 },
+    { r: .0345, a: top + .0040, ao: .55 },
+  ].map(q => ({ zone: ZONE.CARBON, ...q })), 48, { closedProfile: false });
+  const TEETH = 36, edge = [];
+  for (let k = 0; k < TEETH * 2; k++) { const p = k * Math.PI / TEETH, r = k % 2 ? .0277 : .0262; edge.push([r, p]); }
+  const disc = edge.map(([r, p]) => mesh.v([r * Math.cos(p), cap + .0002, r * Math.sin(p)], [0, 1, 0], ZONE.CARBON, 1, 0, 0, mesh.curPart));
+  const centre = mesh.v([0, cap + .0002, 0], [0, 1, 0], ZONE.CARBON, 1, 0, 0, mesh.curPart);
+  for (let k = 0; k < edge.length; k++) {
+    const k2 = (k + 1) % edge.length, [ra, pa] = edge[k], [rb, pb] = edge[k2], pos = (r, p, a) => [r * Math.cos(p), a, r * Math.sin(p)];
+    mesh.tri(centre, disc[k2], disc[k]);
+    const A = pos(ra, pa, cap + .0002), B = pos(rb, pb, cap + .0002), C = pos(rb, pb, cap - .003), D = pos(ra, pa, cap - .003);
+    const nrm = vNorm([B[2] - A[2], 0, A[0] - B[0]]), outward = nrm[0] * A[0] + nrm[2] * A[2] > 0 ? nrm : vScale(nrm, -1);
+    const v = [A, B, C, D].map((p, i) => mesh.v(p, outward, ZONE.METAL, i < 2 ? .8 : .3, 0, 0, mesh.curPart));
+    mesh.quad(v[0], v[1], v[2], v[3]);
+    const g = [D, C, pos(.0281, pb, cap - .003), pos(.0281, pa, cap - .003)].map(p => mesh.v(p, [0, 1, 0], ZONE.TRIM, .25, 0, 0, mesh.curPart));
+    mesh.quad(g[0], g[1], g[2], g[3]);
+  }
+  // Spindle behind the hub, down to the brake bell.
+  revolveW(mesh, [0, 0, 0], [
+    { r: .0760, a: top - .0120, ao: .4, sharp: true },
+    { r: .0740, a: top - .0400, ao: .38, sharp: true },
+    { r: .0660, a: aDiscCenter + .030, ao: .38 },
+    { r: .0560, a: aDiscCenter - .024, ao: .34, sharp: true },
+    { r: .0100, a: aDiscCenter - .024, ao: .30 },
+  ].map(metal), 36, { closedProfile: false });
   revolveCapW(mesh, [0, 0, 0], aDiscCenter - 0.024, 0.010, aDiscCenter - 0.024, 36, -1, ZONE.METAL, 0.30, 0.30);
 }
 
-// Machined valve stem at 6 o'clock (phi = -PI/2) sitting cleanly on the outer barrel well.
+// Valve stem at 6 o'clock: on the rear's lip, on the wall of the front's window.
 function emitValveStem(mesh, isRear) {
-  const aStem = (isRear ? 0.148 : 0.136) - 0.010;
-  // Points radially inward (+h) from the bottom barrel well at h = -0.221 up to h = -0.197
-  const spine = [
-    [0, aStem, -0.222],
-    [0, aStem, -0.217],
-    [0, aStem, -0.215],
-    [0, aStem, -0.205],
-    [0, aStem, -0.204],
-    [0, aStem, -0.197],
-  ];
-  const radii = [0.0056, 0.0052, 0.0034, 0.0032, 0.0040, 0.0036];
-  // Base sleeve (ZONE.METAL)
-  emitSolidSweep(mesh, spine.slice(0, 4), (t, th) => {
-    const idx = clamp(t * 3, 0, 3);
-    const i0 = Math.floor(idx), i1 = Math.min(3, i0 + 1);
-    const r = lerp(radii[i0], radii[i1], idx - i0);
+  const a = isRear ? .1560 : .1430, base = isRear ? .2276 : .2262;
+  const stem = [[0, .0078], [.0030, .0074], [.0042, .0046], [.0120, .0036], [.0128, .0045], [.0250, .0041], [.0272, .0034]];
+  const spine = stem.map(([d]) => [0, a, -base + d]);
+  emitSolidSweep(mesh, spine, (t, th) => {
+    const x = t * (stem.length - 1), i = Math.min(stem.length - 2, Math.floor(x)), r = lerp(stem[i][1], stem[i + 1][1], x - i);
     return [r * Math.cos(th), r * Math.sin(th)];
-  }, { nSect: 10, zone: ZONE.METAL, ao: 0.78, capStart: false, capEnd: false, refUp: [1, 0, 0] });
-  // Machined metallic cap tip (ZONE.ALLOY catches the crisp 6 o'clock glint seen in wheel_front.png!)
-  emitSolidSweep(mesh, spine.slice(3), (t, th) => {
-    const r = t < 0.2 ? lerp(0.0034, 0.0042, t / 0.2) : lerp(0.0042, 0.0034, (t - 0.2) / 0.8);
-    return [r * Math.cos(th), r * Math.sin(th)];
-  }, { nSect: 10, zone: ZONE.ALLOY, ao: 0.96, capStart: true, capEnd: true, refUp: [1, 0, 0] });
+  }, { nSect: 12, zone: ZONE.METAL, ao: .9, capStart: false, capEnd: true, refUp: [1, 0, 0] });
 }
 
 // Spinning ventilated carbon-carbon brake disc (ZONE.DISC), anodized brake bell (ZONE.METAL),
@@ -667,7 +602,7 @@ function emitSpinningBrakeRotor(mesh, isRear) {
     { r: rIn + cham, a: aC - ht, zone: ZONE.DISC, ao: 0.66, sharp: true },
     { r: rIn, a: aC - ht + cham, zone: ZONE.DISC, ao: 0.52, sharp: true },
   ];
-  revolveW(mesh, [0, 0, 0], discProf, 64, { closedProfile: true });
+  revolveW(mesh, [0, 0, 0], discProf, 56, { closedProfile: true });
 
   // 24 discrete radial cooling vane bridges spanning the perimeter vent slot
   const nVanes = 24;
@@ -701,7 +636,7 @@ function emitSpinningBrakeRotor(mesh, isRear) {
     { r: 0.082, a: aC + 0.018, zone: ZONE.METAL, ao: 0.42 },
     { r: 0.056, a: aC + 0.024, zone: ZONE.METAL, ao: 0.38 },
   ];
-  revolveW(mesh, [0, 0, 0], bellProf, 48, { closedProfile: true });
+  revolveW(mesh, [0, 0, 0], bellProf, 40, { closedProfile: true });
 
   // 3. 12 machined floating drive bobbins around rotor-to-bell perimeter (ZONE.ALLOY glints behind spokes)
   const nBobbins = 12;
@@ -724,15 +659,15 @@ function buildWheelMesh(isRear) {
   const mesh = new CarMesh();
 
   // 1. Michelin competition slick (exact radius & section width, zero ground squish)
-  revolveW(mesh, [0, 0, 0], buildTyreProfile(spec), 96, { closedProfile: false });
+  revolveW(mesh, [0, 0, 0], buildTyreProfile(spec, isRear), 88, { closedProfile: false });
 
   // 2. Stepped laminated carbon rim barrel & chamfered bead flanges
-  revolveW(mesh, [0, 0, 0], buildRimBarrelProfile(spec, isRear), 96, { closedProfile: false });
+  for (const profile of buildRimBarrelProfile(spec, isRear)) revolveW(mesh, [0, 0, 0], profile, 100, { closedProfile: false });
 
-  // 3. 10 sculpted concave tapered spokes with blended hub & rim fillets
-  emitTenSpokes(mesh, isRear);
+  // 3. Spider: ten lands and their windows
+  emitSpider(mesh, isRear);
 
-  // 4. Deep centre-lock hub & 16 true-3D circular pocket collar
+  // 4. Centre-lock hub
   emitCentreLockHub(mesh, isRear, -brk.wOffset);
 
   // 5. Machined 6 o'clock valve stem
@@ -1109,11 +1044,8 @@ function addWheelhouseAndBrakes(bodyMesh) {
     thetaEnd: 3.58,               // ~205 deg forward-low -> seals front nose/splitter cavity
     nTheta: 80,
     nW: 28,
-    roof: frontLinerCeiling,
-    mouthWidth: frontLinerInnerWidth,
+    roof: wheelCover,
     thickness: 0.0012,
-    bulkheadTheta0: 2.45,         // forward of suspension bay only (~140..205 deg)
-    bulkheadWIn: 0.54,
   });
 
   // 2. Rear Spun Carbon Wheelhouse Liner (mirrors automatically across w = 0)
@@ -1129,12 +1061,11 @@ function addWheelhouseAndBrakes(bodyMesh) {
     wTaperStart: 0.73,
     taperDrop: 0.018,
     innerRollDrop: 0.018,
-    thetaStart: 0.34,             // ~19.5 deg aft-mid -> leaves lower-aft tyre & diffuser exit open!
+    thetaStart: 0.95,             // the tail is open: 006 and 009 see the tyre up to the edge of the deck
     thetaEnd: 3.76,               // ~215 deg forward-low -> seals sidepod trailing edge
     nTheta: 72,
     nW: 49,
-    roof: rearLinerCeiling,
-    mouthWidth: rearLinerInnerWidth,
+    roof: wheelCover,
     returnDepth: .016,
     thickness: 0.0018,
     bulkheadTheta0: 2.55,         // forward of rear suspension bay only (~146..215 deg)

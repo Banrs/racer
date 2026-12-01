@@ -4,7 +4,7 @@
 
 // References and fixed data, not state: shared objects, parameters, the line and the AI (inactive for the player),
 // scratch buffers that every step rewrites, and the gap marks (only used to compare cars).
-const SKIP = new Set(['track', 'p', 'events', '_overtakeField', 'tire', 'input', 'assists', '_tf', '_loc', '_psurf', '_esf',
+const SKIP = new Set(['track', 'p', 'events', 'tire', 'input', 'assists', '_tf', '_loc', '_psurf', '_esf',
   '_frame', 'model', 'line', 'entry', '_humanAssists', 'ai', '_marks', '_e', '_dt']);
 const RACE = ['time', 'clock', 'tick', 'acc', 'alpha', 'bestLap', 'bestLapCar', 'bestSectors'];
 

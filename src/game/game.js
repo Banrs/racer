@@ -17,9 +17,6 @@ const linearRGB = (rgb) => rgb.map((s) => s <= 0.04045 ? s / 12.92 : ((s + 0.055
 const NO_TYRE_COLOR = [0, 0, 0];
 const G = 9.81;
 
-// F1 active aero is two homologated states: corner mode, and straight mode in the FIA zones
-const F1_AERO_NAMES = { high: 'Corner mode', low: 'Straight mode', brake: 'Corner mode' };
-
 class DriverHead {
   constructor() {
     this.angle = [0, 0, 0]; this.velocity = [0, 0, 0]; this.pose = [0, 0, 0];
@@ -179,20 +176,19 @@ class Game {
     });
     this.carModels = this.entries.map((e) => models[e.modelIdx]);
     this.heads = this.carModels.map(() => new DriverHead());
-    this.overtakeRequested = false; this.overtakeOn = false;
     this.snap = null;
     this.flashback?.clear(); this._fbShown = 0; this._lapRec = null; this._lapRecT = -1;
     // the Start setting is kept per kind of field: a grid with an F1 car in it, or Le Mans cars only
     const start = opts.start ?? (this.carModels.some((m) => modelClass(m) === 'f1') ? opts.startF1 : opts.startLM);
     this.race = new Race({
-      track: this.track, laps: opts.laps ?? 3, carCount: n, playerSlot: slot, setup: opts.setup, grip: opts.grip,
-      models: this.carModels, start, skipFormationLap: opts.skipFormationLap, flyingStart: opts.hotlap && !demo ? { distance: 1000 } : null,
+      track: this.track, laps: opts.laps ?? 3, carCount: n, playerSlot: slot, grip: opts.grip,
+      models: this.carModels, start, flyingStart: opts.hotlap && !demo ? { distance: 1000 } : null,
       difficulty: opts.difficulty ?? 0.62, assists: { ...DEFAULT_ASSISTS, ...(opts.assists || {}) }, seed: opts.seed ?? 20261121,
       role: opts.role, humanSlots: opts.humans?.map((h) => h.slot), ghostHumans: opts.ghostHumans,
     });
     // what a race server needs to run the same race (server/room.mjs): the car models as physics metadata only
     const r = this.race;
-    this.raceOptions = { laps: r.laps, setup: opts.setup, grip: r.grip, start: r.start, difficulty: r.difficulty,
+    this.raceOptions = { laps: r.laps, grip: r.grip, start: r.start, difficulty: r.difficulty,
       models: this.carModels.map((m) => ({ id: m.id, class: m.class, dims: m.dims })) };
     this.entries.forEach((e, i) => {
       const mdl = this.carModels[i];
@@ -221,9 +217,6 @@ class Game {
       }
     });
     if (this.people) this.people.visible = n;
-    if (this.cars.setActiveBlas && this.cars.setActiveBlas(chosenIdx) && this.renderer && this.renderer.rt) {
-      this.renderer.setScene(this.renderer.rt, this.renderer.signTex);
-    }
     this.cars.visible = n;
     if (this.fx) this.fx.clear();
     this._fxAcc = new Float32Array(n * 4);
@@ -324,14 +317,6 @@ class Game {
         this.camera.panYaw = 0;
         this.camera.panPitch = 0;
       }
-      // F1: Shift / pad A toggles Overtake on and off (it stays on until pressed again or the store runs dry);
-      // other classes keep hold-to-boost
-      if (inp && pl?.p.carClass === 'f1') {
-        if (inp.boostHit) this.overtakeOn = !this.overtakeOn;
-        if (pl.boostEnergy <= pl.p.boostReserve || pl.aiActive) this.overtakeOn = false;
-        inp.boost = this.overtakeOn;
-      }
-      this.overtakeRequested = !!inp?.boost && !pl?.aiActive;
       // hotlap flashback: held, the run steps back through the last ~15 s instead of advancing
       const fb = this.opts.hotlap && pl && !pl.finished ? (this.flashback ??= new Flashback()) : null;
       if (fb && inp?.rewind && fb.rewind(pl, race, dt, this)) {
@@ -683,12 +668,12 @@ class Game {
     s.isF1 = modelClass(this.carModels[race.playerIndex]) === 'f1';
     s.energyName = s.isF1 ? 'ERS' : 'Hybrid';
     s.straightMode = !!ae.straightMode;
-    // Overtake (F1): 0 off, 1 switched on (waiting for full throttle), 2 deploying the extra 100 kW
-    s.overtake = s.isF1 ? (this.overtakeOn ? (pl.overtake === 2 ? 2 : 1) : 0) : this.overtakeRequested && pl.boostActive ? 2 : 0;
+    s.zoneAvailable = !!ae.zoneAvailable;
+    // Push-to-Pass (F1): 2 while deploying +100 kW from the store, 0 otherwise
+    s.overtake = s.isF1 ? (pl.overtake | 0) : 0;
     s.haloHud = s.isF1 && s.view === 'tcam' && !s.rearView ? this._projectHaloHud(race.playerIndex) : null;
     s.regen = pl.regenPower > 2000;                                  // harvesting under braking
     s.aeroMode = ae.airBrake > 0.3 ? 'brake' : (s.isF1 ? ae.straightMode > 0 : ae.lowDrag > 0.5) ? 'low' : 'high';
-    s.aeroNames = s.isF1 ? F1_AERO_NAMES : null;
     // apparent height of the wheel display (CSS px): below a readable size the cockpit view adds a small speed read-out
     s.wheelDisplay = !!A.wheelDisplay; s.displayPx = 0;
     if (!s.isF1 && s.view === 'cockpit' && A.wheelDisplay) {

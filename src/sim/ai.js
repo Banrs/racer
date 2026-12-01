@@ -17,19 +17,19 @@
 
 import { clamp, saturate, lerp, PI, mulberry32 } from '../core/math.js';
 import { G, aeroDownforce } from './params.js';
+import { tireMu } from './tire.js';
 import { crawlLock } from './aids.js';
 
 const MISTAKE_CFG = { deep: [0.7, 0.5], apex: [1.6, 0.9], exit: [1.6, 1.3] };
 
-// Hybrid deployment, shared by the AI and the human's automatic mode (Race assists.autoBoost): deploy at full
-// throttle where the energy buys the most time, i.e. accelerating out of corners and along the straights, keep a
-// reserve in clear air, save energy when traction-limited or approaching a braking zone.
+// Hybrid / Push-to-Pass deployment, shared by the AI and the human's automatic mode (Race assists.autoBoost):
+// deploy on corner exits and low/mid-speed acceleration (below autoBoostCutSpeed, where electric torque fill buys
+// the most lap time, instead of wasting energy chasing Vmax); fighting / manual Shift overrides the speed cut to overtake.
 function hybridWanted(car, line, fight) {
-  // F1 automatic deployment is managed separately in Car. This channel carries the Overtake button.
-  if (car.p.carClass === 'f1' && !car.aiActive) return false;
   const av = car.forwardSpeed;
   if (car.gear <= 0 || car.throttle < 0.95 || car.brake > 0.03 || car.tcF < 0.8 || car.airborne) return false;
   if (car.boostEnergy <= (fight ? 0.03 : car.p.boostReserve)) return false;
+  if (!fight && car.p.autoBoostCutSpeed && av > car.p.autoBoostCutSpeed) return false;
   return line.speedAt(car.s + clamp(av * 1.25, 30, 150)) >= av - 3;
 }
 
@@ -535,7 +535,7 @@ class AIDriver {
       this._mistake += (this._mistakeTarget - this._mistake) * Math.min(1, dt * 0.8);
       let prof = this.profile;
       if (latePush) prof = this._late || (this._late = line.makeProfile({ grip: this.gripK, brake: this.brakeK * (1.03 + 0.09 * this.traits.lateBrake) }));
-      vt = line.speedAt(s + av * 0.12, prof) * this.pace * this._mistake;
+      vt = line.speedAt(s + av * 0.12, prof.lim || prof) * this.pace * this._mistake;
       if (this.err && this.err.type === 'deep' && this.err.on) vt *= 1.045;            // brakes a touch late
       // dirty air: following closely through a fast corner the car has less downforce, so less grip and less speed
       // (exactly what the car model applies)
@@ -595,11 +595,13 @@ class AIDriver {
     const psi = Math.atan2(fx * tri.hz - fz * tri.hx, fx * tri.hx + fz * tri.hz) + kPath * tri.lab * 0.5;   // + = nose left of the path tangent
     const e = d - tri.d0;                                                                // + = car left of the path
     const yaw = car.angVel[1];                                                           // + = turning left
-    // (the cross-track term is bounded so a car far off its path at low speed does not haul itself into a slide)
-    // (yaw damping grows with speed: a light, powerful car loaded up on the brakes or in traffic must not be
-    // steered into a tank-slapper by its own corrections)
+    // Front slip-angle feedforward: proactively supply part of the steady-state front slip angle needed to hold kPath
+    // while keeping body heading psi for zero-lag yaw damping.
+    const aLatFF = av * av * kPath;
+    const aLatCap = Math.max(8, line._latAccel(av, line.index(s), 1));
+    const slipFF = (v > 0 ? saturate((av - 12) / 14) : 0) * clamp(aLatFF / aLatCap, -0.85, 0.85) * p.tire.peakSlipAngle * 0.32;
     const xtB = clamp(0.3 + (10 - av) * 0.035, 0.3, 0.6);                              // (wider at a crawl: steer round a stopped car)
-    let dL = Math.atan(p.wheelbase * kPath) - 1.15 * psi - clamp(Math.atan(1.9 * e / (av + 4)), -xtB, xtB) - (0.05 + 0.1 * saturate((av - 10) / 20)) * (yaw - av * kPath);
+    let dL = Math.atan(p.wheelbase * kPath) + slipFF - 1.15 * psi - clamp(Math.atan(1.9 * e / (av + 4)), -xtB, xtB) - (0.05 + 0.1 * saturate((av - 10) / 20)) * (yaw - av * kPath);
     if (v < -0.5) dL = -dL;
     // (flat out on a straight, a lane change or a kink in the path is driven gently enough to keep the low-drag trim
     // the car model gives only below its lateral-g limit - what a driver does by feel; not when avoiding a car, nor
@@ -638,10 +640,11 @@ class AIDriver {
     } else if (vt < 1) { thr = 0; brk = 0.5; }                 // told to stop: hold it, do not creep
     else {
       thr = clamp(0.4 + err * 0.5, 0, 1); brk = 0;
-      // friction circle: ease the throttle while the tyres are busy cornering
-      const latMax = p.tire.mu * (G + aeroDownforce(p, av) * (1 - dfLoss) / p.mass);
-      const use = Math.abs(av * yaw) / latMax;
-      const lim = clamp(1 - (use - 0.5) * (1.7 - 0.5 * this.skill), 0.22, 1);
+      // friction circle: ease the throttle when the tyres approach their load-sensitive lateral limit
+      const df = aeroDownforce(p, av) * (1 - dfLoss);
+      const latMax = tireMu(line.tire, (p.mass * G + df) / 4) * (G + df / p.mass);
+      const use = Math.abs(av * yaw) / Math.max(1, latMax);
+      const lim = clamp(1 - (use - 0.72) * (1.4 - 0.5 * this.skill), 0.35, 1);
       if (thr > lim) thr = lim;
       if (car.offTrack >= 2 && thr > 0.6) thr = 0.6;
     }
@@ -659,21 +662,17 @@ class AIDriver {
     }
     // pedals move at human speed
     if (this.launch > 0 && this.reaction <= 0) this.launch -= dt;
-    this.thrOut += clamp(thr - this.thrOut, -dt * 12, dt * (this.launch > 0 && (this.launching || !formation) ? 20 : 7));
+    this.thrOut += clamp(thr - this.thrOut, -dt * 12, dt * (this.launch > 0 && (this.launching || !formation) ? 20 : 11));
     this.brkOut += clamp(brk - this.brkOut, -dt * 14, dt * 16);
     inp.steer = this.steerOut;
     inp.throttle = this.thrOut;
     inp.brake = this.brkOut;
     inp.handbrake = 0;
-    // hybrid: the driver manages its own energy, under exactly the human car's limits
-    // (deploying to attack: closing up in the tow of a car I want to pass, or alongside it)
-    // (only where it can buy the place: close enough in the tow to pull out and get alongside before the next braking
-    // zone; trailing a car at half a second the whole lap on full deployment just empties the battery)
+    // hybrid / Push-to-Pass: the driver manages its own energy, under exactly the human car's limits
     const attackBoost = lead !== null && !brakingZone && leadGap - lLead < av * 0.45 + 3
       && (this.stalkOf === lead.index || av - lead.forwardSpeed > 0.5) && line.speedAt(s + clamp(av * 1.2, 30, 200), this.profile) > av - 2;
-    inp.boost = racing && (car.p.carClass === 'f1'
-      ? car.overtakeEligible && (attackBoost || fight && lead !== null) && hybridWanted(car, line, true)
-      : hybridWanted(car, line, fight || attackBoost));
+    inp.boost = racing && (!car.p.carClass || car.p.carClass !== 'f1' || car.overtakeEligible)
+      && hybridWanted(car, line, fight || attackBoost);
 
     // ---------------------------------------------------------------- trouble detection
     tr.frame(s, fr);

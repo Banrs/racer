@@ -34,7 +34,7 @@ body { background: var(--night); color: var(--ink); font-family: var(--font-text
 (() => {
 'use strict';
 const __m = Object.create(null);
-const __BUILD = '8f39c8244a';
+const __BUILD = '0b25c0523c';
 /* ==== gpu/device.js ==== */
 __m["gpu/device.js"] = (() => {
 // WebGPU device bring-up and small helpers shared by every render module.
@@ -666,9 +666,9 @@ const ARVENNE = {
   speedTrap: ['kinkR', 60, 'end'],
   formationDistance: 560,
   straightModeZones: [
-    { start: 5040, end: 395 }, // final chicane exit to Tribunes, across the line
-    { start: 1620, end: 1910 }, // first Épicéas straight
-    { start: 2270, end: 2600 }, // second Épicéas straight
+    { start: 5040, lowGripStart: 5085, end: 385 }, // Pit straight, Chicane des Chalets exit to Courbe des Tribunes
+    { start: 1635, lowGripStart: 1695, end: 1895 }, // Ligne Droite des Épicéas I, La Bascule exit to Chicane du Torrent
+    { start: 2280, lowGripStart: 2325, end: 2705, lowGripEnd: 2635 }, // Ligne Droite des Épicéas II, shortens before Courbe du Rivage on low grip
   ],
   overtakeDetection: 4980,
   startGrid: { start: 0, poleBar: -10.3, rowGap: 16, poleSide: 1, gantry: 3 },
@@ -1139,9 +1139,15 @@ const SARTHE = {
   ],
 
   straightModeZones: [
-    { start: 2730, end: 3840 }, { start: 4330, end: 5810 }, { start: 6570, end: 7455 }, // Hunaudières
-    { start: 7810, end: 8340 }, { start: 8580, end: 8895 }, // Mulsanne to Indianapolis
-    { start: 10215, end: 10540 }, // Arnage exit
+    { start: 13510, lowGripStart: 13555, end: 435, lowGripEnd: 265 }, // Pit straight, closes before Courbe de la Passerelle on low grip
+    { start: 2305, lowGripStart: 2740, end: 3825 }, // Hunaudières I (through Courbe Antarès in dry; after Antarès on low grip)
+    { start: 4335, lowGripStart: 4390, end: 5790 }, // Hunaudières II (Première Chicane to Deuxième Chicane)
+    { start: 6315, lowGripStart: 6585, end: 7415 }, // Hunaudières III (through Mulsanne kink in dry; after kink on low grip)
+    { start: 7815, lowGripStart: 7860, end: 8335 }, // Mulsanne exit to Golf bend 1
+    { start: 8600, lowGripStart: 8635, end: 8895 }, // Golf bend 1 to Golf bend 2
+    { start: 9140, lowGripStart: null, end: 9460 }, // Golf bend 2 to Indianapolis approach (dry only)
+    { start: 10230, lowGripStart: 10280, end: 10545 }, // Arnage exit to Courbe du Buisson
+    { start: 10875, lowGripStart: null, end: 11260 }, // Ligne Droite du Buisson to Porsche Curves (dry only)
   ],
   overtakeDetection: 2600,
   sectors: [['hunaudieres_b', 0, 'start'], ['golf4', 0, 'end']],
@@ -1263,7 +1269,7 @@ const zone = (side, from, to, barrier) => ({ side, from, to, barrier, runoff: 'g
 const SPA = {
   id: 'spa', name: 'Circuit de Spa-Francorchamps', shortName: 'Spa-Francorchamps',
   blurb: 'The 7.004 km Ardennes circuit. Climb through Eau Rouge and Raidillon, then descend through Bruxelles and Pouhon.',
-  laps: 2, officialLength: 7004, setup: 'qualifying',
+  laps: 2, officialLength: 7004,
   credits: ['Layout © OpenStreetMap contributors, ODbL 1.0 · openstreetmap.org/copyright',
     'Procedural road, kerbs and barriers. Cross-section measurements checked against Fenryr’s Spa-Francorchamps 2025 v1.1 GP reference. youtube.com/watch?v=qXlaGNqrE4Y',
     'Runoff interpreted from SPW Orthophotos 2026, 7 April, with the July FIA T5 update. Terrain from SPW MNT 2021–2022. Woodland from the ULiège / SPW forest mask.'],
@@ -1360,8 +1366,16 @@ function nurburgring(layout, combined) {
     ],
     sectors, speedTrap: combined ? 23400 : 19400, formationDistance: combined ? 470 : 250,
     straightModeZones: combined
-      ? [{ start: 21965, end: 23630 }, { start: 25005, end: 140 }]
-      : [{ start: 17950, end: 19615 }], // Döttinger Höhe, close before Antoniusbuche
+      ? [
+          { start: 3420, lowGripStart: 3465, end: 3570 }, // GP back straight to NGK chicane
+          { start: 14045, lowGripStart: null, end: 14450 }, // Kesselchen uphill (dry only)
+          { start: 21845, lowGripStart: 21975, end: 23640, lowGripEnd: 23540 }, // Döttinger Höhe, before Antoniusbuche
+          { start: 25005, lowGripStart: 25045, end: 120 }, // GP pit straight
+        ]
+      : [
+          { start: 10025, lowGripStart: null, end: 10440 }, // Kesselchen uphill (dry only)
+          { start: 17830, lowGripStart: 17960, end: 19625, lowGripEnd: 19525 }, // Döttinger Höhe, before Antoniusbuche
+        ],
     overtakeDetection: combined ? 21880 : 17865,
     startGrid: combined
       ? { start: 0, poleBar: -10.3, rowGap: 16, poleSide: 1, gantry: 3 }
@@ -2093,11 +2107,14 @@ class Track {
   }
   wrapS(s) { return mod(s, this.length); }
   // Zone starts are inclusive and ends exclusive. One interval can span the control line.
+  // lowGripStart: null disables the zone on low grip; lowGripEnd shortens its end on low grip.
   straightModeAt(s, lowGrip = false) {
     const station = this.wrapS(s);
     return this.def.straightModeZones?.find(zone => {
+      if (lowGrip && zone.lowGripStart === null) return false;
       const start = lowGrip ? zone.lowGripStart ?? zone.start : zone.start;
-      return start <= zone.end ? station >= start && station < zone.end : station >= start || station < zone.end;
+      const end = lowGrip ? zone.lowGripEnd ?? zone.end : zone.end;
+      return start <= end ? station >= start && station < end : station >= start || station < end;
     }) ?? null;
   }
   // Signed shortest along-track distance from s0 to s1 (positive = s1 is ahead).
@@ -6890,11 +6907,8 @@ return { RUT_MAX, WheelTracks };
 
 /* ==== sim/params.js ==== */
 __m["sim/params.js"] = (() => {
-// Car parameter set: a track-only hybrid hypercar with standard and qualifying slick setups.
-// 875 kg vehicle estimate before driver and fuel, naturally aspirated 4.5 l V10 (~1,000 hp,
-// 15,000 rpm) plus a ~200 hp electric motor inside the gearbox, rear-wheel drive through a six-speed sequential box,
-// ~1,200 hp combined; ground-effect aero with active trim: 1,700 kg of downforce at 240 km/h, held there above that
-// speed by trimming the wings (see activeAero). The "stand-in" and the user's car share it.
+// Car parameter sets: unified fastest-slick specs for the track-only hybrid hypercar (RB17 / LMH)
+// and the 2030 Formula 1 car. Both share the same rigid-body, tyre and active-aero physics model.
 // Frames: MODEL frame has its origin at the wheelbase midpoint on the ground at static ride height,
 // +X right, +Y up, -Z forward. The physics BODY frame has the same axes with its origin at the CG.
 
@@ -6915,28 +6929,10 @@ const TORQUE_CURVE = [
   [13000, 546], [14000, 515], [14500, 498], [15000, 472], [15500, 420], [16000, 300],
 ];
 
-// Qualifying slick and its aerodynamic load envelope. These coefficients are game calibration.
-// Red Bull's technical director describes the two slicks and their different load ratings in
-// the interview linked from research/spa/notes.md.
-const QUALIFYING_SETUP = {
-  arbF: 75e3, arbR: 55e3,           // (was 90/40: a little more rear roll stiffness keeps the front biting at Pouhon)
-  // degressive load sensitivity (Fz / 3.2 kN)^-0.17: corner speeds a little below the earlier linear law at high load
-  tire: { mu: 2.12, muLongRatio: 1.00, loadExp: 0.17, slipLoadExp: 0.15, peakSlipAngle: 0.095, shapeC: 1.32 },
-  // Estimated high-downforce package. The larger floor contribution maintains lift with less wing drag, and the
-  // qualifying bodywork trims a little cleaner on the straights. The load ceiling (+12 % on the earlier 2,100 kg) and
-  // the roll stiffness split keep Pouhon flat out inside the white lines: the baseline for a car faster than a 2025 F1 car.
-  aero: { CdA: 1.47, ClA: 8.2, diffuserAssistClA: 3.8, balance: 0.425, pitchSens: 0.6 },
-  activeAero: { holdKg: 2350, CdALow: 1.05 },
-  // qualifying brake pressure (+8 %): 290-100 km/h inside the 2025 F1 pole lap's 1.84 s at La Source; the tyres had
-  // the grip for it, the line pressure was the limit
-  brakeTorqueF: 5300, brakeTorqueR: 3620,
-  gears: [5.577, 4.183, 3.264, 2.58, 2.015, 1.70],   // a slightly taller sixth for the cleaner trim: deployment stays off the limiter
-};
-
-// Car classes. Each class is a list of overrides on the base set below (the base IS the Le Mans/hypercar class).
-// classParams(cls, setup) -> override list for makeCarParams(...); setup: 'standard' | 'qualifying' | null.
-//   lmh: the hybrid hypercar (Le Mans cars and the stand-in prototype)
-//   f1:  2030-style Formula 1 car (2026 geometry, 2.1 l V8 + 200 kW MGU-K, 700 kg with driver) — values in F1_2030
+// Car classes. Each class is a list of overrides on the base set below (the base IS the unified fastest-slick
+// Le Mans / RB17 hypercar class). classParams(cls) -> override list for makeCarParams(...).
+//   lmh: the hybrid hypercar (RB17, Le Mans cars and the prototype)
+//   f1:  2030-style Formula 1 car (2026 geometry, 2.1 l turbo V8 + 200 kW MGU-K, 700 kg with driver)
 const F1_FLOW_KNEE_RPM = 10500;
 const F1_FUEL_POWER = 4500 * 1e6 / 3600;  // 4,500 MJ/h in watts
 const F1_PEAK_POWER = F1_FUEL_POWER * 0.4768;
@@ -6955,32 +6951,23 @@ const F1_2030 = {
   rideF: 0.038, rideR: 0.052, tyreRate: 500e3, tyreDamp: 3000,
   tire: {
     treadF: 0.280, treadR: 0.375,
-    // Degressive load sensitivity, mu = 2.32 (Fz / 3 kN)^-0.26. Calibrated against the 2020 and 2025 Spa pole laps
-    // (TracingInsights acceleration channel, sustained peak per limit corner, each corner's speed and LiDAR camber):
-    // the real cars' corner g scales with speed the way this tyre and aero do, so one multiplier holds everywhere; the
-    // car is ~5% over the faster of the two at each corner. Flat-road steady limit: 2.65 g at 80 km/h, 3.6 g at 150,
-    // 4.55 g at 200, 5.7 g at 250, 6.85 g at 300. On track camber adds to it (La Source's ~5 deg: ~+30%).
-    // Longitudinal/lateral ratio from the Oxford slick at 3 kN.
-    mu: 2.32, muLongRatio: 1.6625 / 1.7125, rearGrip: 1.02, loadExp: 0.26, slipLoadExp: 0.2, refLoad: 3000,
+    // Degressive load sensitivity, mu = 2.24 (Fz / 3 kN)^-0.29: crisp low/mid agility while holding 300 km/h
+    // to ~6.4g (strictly inside +15-25% vs IRL).
+    mu: 2.24, muLongRatio: 1.6625 / 1.7125, rearGrip: 1.02, loadExp: 0.29, slipLoadExp: 0.2, refLoad: 3000,
     peakSlipRatio: 0.10, peakSlipAngle: 0.095, shapeC: 1.32, relaxLat: 0.32,
   },
   aero: {
-    // Corner mode. The 2025 car's lift area is ~5.0 m²; the 2030 car carries ~3% more at 100 kg less. L/D ~4.0 in
-    // corner mode, so the car holds speed through the flat-out corners (Raidillon, Pouhon, Blanchimont) instead of
-    // bleeding it.
-    ClA: 5.15, CdA: 5.4 / 4.2, diffuserAssistClA: 0, balance: 0.445,
+    // Corner mode: higher DF/mass than 2025 F1 on a 700 kg chassis (~1,338 kg @ 240, ~2,090 kg @ 300; L/D ~3.97).
+    ClA: 4.92, CdA: 1.24, balance: 0.445,
     rideSens: 0, pitchSens: 1.2, dragHeight: 0.065,
   },
   activeAero: {
-    // Straight mode: 370 km/h solo in normal running (596 kW ICE + 100 kW nominal MGU-K). Power balance in the sim
-    // (driveline, tyre slip, rolling resistance) gave 353.8 km/h at 1.09 m², and v^3 ~ P / CdA gives
-    // 1.09 * (353.8 / 370)^3 = 0.95 m². Overtake (+100 kW) and a tow add to that.
-    holdKg: null, ClALow: 2.0, CdALow: 0.95,
+    // FIA straight mode: ~375 km/h solo in normal running (596 kW ICE + 100 kW continuous nominal MGU-K);
+    // +100 kW Push-to-Pass reaches ~393 km/h solo and ~402 km/h in a tow.
+    ClALow: 2.0, CdALow: 0.91,
     airBrake: false, airBrakeCdA: 0, airBrakeBalance: 0, rate: 5, tau: 0.045,
   },
-  // Brake torque at full line pressure: 290 -> 100 km/h in ~82 m with a ~5.9 g peak, a little shorter than
-  // Piastri's 91 m (OpenF1, 2025 Spa pole). The driver's pressure follows the grip available, mu (mg + q ClA):
-  // at rest that is ~0.3 of the 300 km/h value.
+  // Brake torque at full line pressure: 290 -> 100 km/h in ~80 m with a ~5.7 g peak.
   brakeTorqueF: 4250, brakeTorqueR: 2800, brakeLowPressure: 0.30, brakeFullSpeed: 300 / 3.6,
   handbrakeTorque: 0,
   cylinders: 8,
@@ -6993,28 +6980,27 @@ const F1_2030 = {
   ],
   idleRpm: 2700, launchRpm: 7800, clutchLockRpm: 3500, redline: 15000, limiterRpm: 15200,
   engineInertia: 0.045, engineBrake: [12, 0.0026],
-  // eighth: the limiter sits just above the Overtake-in-a-tow speed (~401 km/h at 15,000 rpm), so it never caps the car
+  // eighth: the limiter sits just above the Push-to-Pass-in-a-tow speed (~401 km/h at 15,000 rpm)
   gears: [4.48, 3.43, 2.72, 2.25, 1.93, 1.70, 1.51, 1.30], finalDrive: 3.75,
   shiftUpTime: 0.018, shiftDownTime: 0.036, shiftCooldown: 0.08,
   shiftUpRpm: 14800, shiftDownBrakeRpm: 13800, shiftDownCoastRpm: 12100, shiftDownPowerRpm: 11200,
   gearHoldRpm: 13800,
-  boostPower: 200e3, autoBoostPower: 100e3, motorTorque: 330, motorReduction: 8, boostCapacity: 5.5e6,
-  boostReserve: 0.08, regenPower: 200e3,
-  // Part-throttle harvesting: below full throttle the MGU-K (200 kW) charges from the ICE power the driver leaves
-  // unused (share of it taken; capped by the MGU-K rating and the store). The auto map deploys only near full throttle.
+  // 200 kW MGU-K = 100 kW continuous instant nominal PU + 100 kW Push-to-Pass from the 4.0 MJ usable delta-SoC store (40 s P2P).
+  // Auto P2P focuses on corner exits & mid-speed acceleration up to 315 km/h (manual Shift / fighting overrides for Vmax overtakes).
+  boostPower: 200e3, autoBoostPower: 100e3, autoBoostCutSpeed: 315 / 3.6, motorTorque: 330, motorReduction: 8, boostCapacity: 4.0e6,
+  boostReserve: 0.25, regenPower: 200e3,
   partThrottleHarvest: 1,
-  autoBoostMap: { fullCharge: 0.34, exitSpeed: 120 / 3.6, straightSpeed: 250 / 3.6, exitFraction: 0.40 },
   liftRegen: 0.60, liftRegenTorque: 430, liftRegenMinSpeed: 10,
   coastFrictionCircle: true,          // engine braking and coast regen yield to the rear tyres' cornering load
   steerLock: 16 * DEG, crawlLock: 0.42, steerRate: 1,
 };
 const CAR_CLASSES = {
-  lmh: { name: 'Le Mans Hypercar', base: { carClass: 'lmh' }, setups: { qualifying: QUALIFYING_SETUP } },
-  f1: { name: 'Formula 1', base: F1_2030, setups: {} },
+  lmh: { name: 'Le Mans Hypercar', base: { carClass: 'lmh' } },
+  f1: { name: 'Formula 1', base: F1_2030 },
 };
-function classParams(cls, setup) {
+function classParams(cls) {
   const C = CAR_CLASSES[cls] || CAR_CLASSES.lmh;
-  return [C.base, (setup && C.setups[setup]) || null];
+  return [C.base];
 }
 
 function makeCarParams(...settings) {
@@ -7035,8 +7021,7 @@ function makeCarParams(...settings) {
     springF: 300e3, springR: 320e3,     // N/m (stiff: the aero load at 360 km/h is ~3x the car's weight)
     damperF: 23750, damperR: 25000,     // N s/m (low-speed): ~0.45 of critical in body heave on the tyres
     damperKnee: 0.09, damperHigh: 0.34, // digressive above the knee (m/s), high-speed ratio
-    arbF: 45e3, arbR: 75e3,             // standard setup, anti-roll coupling in N per metre of differential travel (was 60/60:
-                                        // more of the roll stiffness at the rear keeps the front biting through Pouhon flat out)
+    arbF: 65e3, arbR: 60e3,             // balanced anti-roll stiffness for the unified fastest-slick setup
     // Estimated hydraulic settings. The actuator supports aero load and controls body motion relative to the road.
     activeSuspension: {
       aeroSupport: 0.65, heightGain: 90e3, maxHeave: 4200, // aero fraction, N/m and N per corner
@@ -7052,27 +7037,25 @@ function makeCarParams(...settings) {
     rideF: 0.045, rideR: 0.055,         // static floor clearance (m)
     tyreRate: 500e3,                    // slick radial stiffness (N/m): low-profile racing slicks ~400-550 kN/m
     tyreDamp: 3000,                     // carcass radial damping (N s/m)
-    // ---- tyres
+    // ---- tyres (unified fastest slick)
     tire: {
-      mu: 1.97,                         // standard warm dry slick, estimated lateral peak at the reference load
-      muLongRatio: 1.00,                // estimated longitudinal / lateral peak
+      mu: 2.28,                         // fastest warm dry slick, peak at the reference load
+      muLongRatio: 1.00,                // longitudinal / lateral peak
       rearGrip: 1.03,                   // wider rear tyres
-      loadExp: 0.12,                    // degressive load sensitivity: mu ~ (Fz / refLoad)^-0.12
-      slipLoadExp: 0.15,                // peak slip grows with load (cornering stiffness grows less than load)
+      loadExp: 0.24,                    // degressive load sensitivity: mu ~ (Fz / refLoad)^-0.24
+      slipLoadExp: 0.16,                // peak slip grows with load (cornering stiffness grows less than load)
       refLoad: 3200,
-      peakSlipRatio: 0.085,
-      peakSlipAngle: 0.115,             // standard slick builds force over a wider slip-angle range
-      shapeC: 1.27,                     // more progressive breakaway than the quali slick
+      peakSlipRatio: 0.09,
+      peakSlipAngle: 0.098,
+      shapeC: 1.32,
       relaxLong: 0.16, relaxLat: 0.36,  // relaxation lengths (m)
       stillDampLong: 18000, stillDampLat: 11000, // standstill bristle damping (N s/m at ref load)
       stillSpeed: 4.0,                  // damping fades out by this contact speed (m/s)
     },
-    // ---- aero
+    // ---- aero (real v² closed-wheel ground-effect aero: ~2,080 kg @ 240 km/h, +22% vs RBAT 1,700 kg; L/D ~6.17)
     aero: {
-      // Effective maximum-attack map includes the low-speed diffuser assistance. The active surfaces
-      // progressively unload it from 150 km/h. The manufacturer's force and drag maps are unpublished.
-      CdA: 1.65, ClA: 6.2, diffuserAssistClA: 2.5,
-      balance: 0.446,                   // estimated front share, calibrated for the solo running mass
+      CdA: 1.24, ClA: 7.65,
+      balance: 0.44,                    // front share, calibrated for the solo running mass
       CsA: 3.0,                         // side-force area
       rideSens: 1.2,                    // downforce gain per metre of mean compression
       pitchSens: 0.6,                   // balance shift per metre of front-minus-rear compression
@@ -7081,15 +7064,17 @@ function makeCarParams(...settings) {
       draftDrag: 0.32,                  // slipstream: drag lost at full tow
     },
     // ---- active aero (front wing flaps, rear wing, diffuser flaps), one controller per car; see Car._activeAero().
-    // trim: 0 = maximum attack (ClA / CdA above), 1 = fully trimmed (ClALow / CdALow). Balance is held through the trim.
+    // trim: 0 = maximum attack (ClA / CdA above), 1 = low-drag straight trim (ClALow / CdALow).
     activeAero: {
-      holdKg: 1900,                     // tyre load envelope in kg-equivalent (1,700 kg is reached at ~225 km/h; +12 % on 1,700)
-      trimStartSpeed: 150 / 3.6,        // onset of aero bleed described by Rob Gray
-      ClALow: 1.9, CdALow: 1.16,        // shared low-drag bodywork, calibrated against the ~370 km/h estimate
-      lowDragSpeed: 200 / 3.6,          // low-drag trim on straights: above this speed, flat out, wheel straight
-      lowDragTrim: 1.0,                 //   how far the straight-line trim goes
-      lowDragLatG: 0.35,                //   lateral g above which the wings stay at (or return to) the hold trim
-      lowDragSteer: 0.12,               //   steering input above which likewise
+      ClALow: 1.9, CdALow: 0.94,        // clean closed-wheel low-drag trim: ~381 km/h ICE, ~401 km/h with manual boost
+      lowDragSpeed: 200 / 3.6,          // low-drag trim on straights above this speed
+      lowDragTrim: 1.0,
+      lowDragLatG: 0.65,                // entry threshold (filtered lateral g)
+      lowDragSteerAngle: 0.020,         // entry threshold (physical road-wheel angle, ~1.15 deg)
+      lowDragExitLatG: 1.45,            // exit threshold (filtered lateral g) — tolerates straight-line nudges
+      lowDragExitSteerAngle: 0.030,     // exit threshold (physical road-wheel angle, ~1.7 deg)
+      lowDragEnterTime: 0.12,           // sustained straight condition required to enter low-drag (s)
+      lowDragExitTime: 0.14,            // grace window before lateral/steer excursion exits low-drag (s)
       airBrakeSpeed: 120 / 3.6,         // air brake (rear wing to its stall angle) under heavy braking above this speed
       airBrakePedal: 0.45,              //   brake input that starts it (full at 1.0)
       airBrakeCdA: 0.55,                //   extra drag at full air brake
@@ -7098,8 +7083,8 @@ function makeCarParams(...settings) {
       tau: 0.05,                        // actuator smoothing time constant (s)
     },
     // ---- brakes
-    brakeTorqueF: 4900, brakeTorqueR: 3350,   // N m per wheel at maximum line pressure
-    brakeLowPressure: 0.32, brakeFullSpeed: 350 / 3.6, // estimated pedal-force schedule for the simcade driver
+    brakeTorqueF: 5250, brakeTorqueR: 3600,   // N m per wheel at maximum line pressure
+    brakeLowPressure: 0.32, brakeFullSpeed: 350 / 3.6, // pedal-force schedule for the simcade driver
     handbrakeTorque: 2600,
     // ---- powertrain
     cylinders: 10,
@@ -7108,25 +7093,26 @@ function makeCarParams(...settings) {
     redline: 15000, limiterRpm: 15000,   // Cosworth's published electronic engine-speed limit
     engineInertia: 0.06,
     engineBrake: [25, 0.0075],          // closed-throttle torque: a + b * rpm (N m)
-    // Six forward gears. Sixth leaves room for tyre slip and a tow above the still-air maximum.
-    gears: [5.577, 4.183, 3.264, 2.58, 2.015, 1.73],
+    // Six forward gears. Sixth leaves room for hybrid deployment and a tow above the still-air maximum.
+    gears: [5.577, 4.183, 3.264, 2.58, 2.015, 1.62],
     reverseSpeed: 25 / 3.6,             // electric reverse manoeuvring speed, m/s
     finalDrive: 3.0,
     efficiency: 0.93,
-    shiftUpTime: 0.05, shiftDownTime: 0.085, shiftCooldown: 0.09,
+    shiftUpTime: 0.024, shiftDownTime: 0.052, shiftCooldown: 0.08,
     shiftUpRpm: 14700, shiftDownBrakeRpm: 13600, shiftDownCoastRpm: 12000, shiftDownPowerRpm: 10000,
     gearHoldRpm: 13000,                 // gearForSpeed(): highest gear that keeps the engine below this
     // Estimated hydraulic clutch capacity (Nm). The axle can differentiate freely through a rolling corner.
     activeDiff: { preload: 45, brakeLock: 210, driveRamp: 0.12, slipLock: 850, responseTime: 0.06 },
     diffViscous: 170,
-    // Effective e-motor reduction to the rear axle models torque fill and electric reverse.
-    // Reduction, torque envelope and store capacity are estimates. Motor speed follows the axle during shifts.
-    boostPower: 149e3,                  // W (~200 hp): 755 kW + 149 kW = ~1,210 hp combined
+    // Effective e-motor reduction to the rear axle models low/mid-speed torque fill and electric reverse.
+    // Auto deployment focuses on corner exits & mid-speed acceleration up to 315 km/h (manual Shift / fighting overrides for overtakes).
+    boostPower: 149e3, autoBoostCutSpeed: 315 / 3.6, // W (~200 hp): 756 kW + 149 kW = ~1,214 hp combined
     motorTorque: 400, motorReduction: 8, // N m on the motor shaft, motor speed / rear axle speed
-    boostCapacity: 4.0e6,               // J usable (= 27 s of full deployment; derived, not published)
+    boostCapacity: 4.0e6,               // J usable (= 27 s of full deployment)
     boostReserve: 0.25,                 // normal auto strategy preserves this fraction, manual deploy can spend it
     reverseReserve: 0.01,               // protect electric manoeuvring energy when boost is held until empty
-    regenPower: 149e3, regenEff: 0.82,
+    regenPower: 220e3, regenEff: 0.85,
+    partThrottleHarvest: 0.9,           // harvests unused V10 capacity on part throttle so hybrid sustains full pace per lap
     // Lift-off regeneration (the coast map): off both pedals the motor harvests at up to this fraction of the
     // generator's power, capped at a rear-axle torque that feels like firm engine braking (~0.1 g); none at a crawl.
     liftRegen: 0.5, liftRegenTorque: 340, liftRegenMinSpeed: 7,
@@ -7218,28 +7204,13 @@ function driveForceAt(p, v, motorPower) {
   return best + (motorPower ? motorAxleTorque(p, v / radius, motorPower) * p.efficiency / radius : 0);
 }
 
-// Effective diffuser increment to lift area in m². Below bleed onset it augments the floor.
-// Above bleed onset the incremental floor force plateaus. The active diffuser unloads with trim.
-function diffuserAssistArea(p, v) {
-  const start2 = p.activeAero.trimStartSpeed ** 2;
-  return p.aero.diffuserAssistClA * start2 / Math.max(start2, v * v);
-}
-
-// Target cornering trim. The same tyre envelope applies during braking.
-// rideK: the downforce gain from the current ride height (1 = static).
-function aeroHoldTrim(p, v, rideK = 1.012) {
-  const A = p.aero, X = p.activeAero, qd = 0.5 * AIR_DENSITY * v * v;
-  if (X.holdKg == null || qd < 1) return 0;
-  const full = A.ClA + diffuserAssistArea(p, v), need = X.holdKg * G / (qd * rideK);
-  return need >= full ? 0 : saturate((full - need) / (full - X.ClALow));
-}
-// Lift and drag areas (m^2) at a trim 0..1.
-const aeroClA = (p, trim, v = Infinity) => p.activeAero.ClALow + (1 - trim) * (p.aero.ClA + diffuserAssistArea(p, v) - p.activeAero.ClALow);
-// Profile drag changes with actuator angle. The induced component falls with the square of the load.
+// Lift and drag areas (m^2) at active-aero trim 0..1 (0 = corner / attack, 1 = straight / low-drag).
+const aeroClA = (p, trim) => p.activeAero.ClALow + (1 - trim) * (p.aero.ClA - p.activeAero.ClALow);
+// Profile drag changes with actuator angle; induced component falls faster as load trims off.
 const aeroCdA = (p, trim) => p.activeAero.CdALow + (p.aero.CdA - p.activeAero.CdALow) * (1 - trim) * (1 - 0.6 * trim);
-// Steady-state downforce (N) and drag (N) at speed v with the hold trim. Used by speed profiles and assists.
-function aeroDownforce(p, v) { return 0.5 * AIR_DENSITY * v * v * aeroClA(p, aeroHoldTrim(p, v, 1), v); }
-function aeroDrag(p, v) { return 0.5 * AIR_DENSITY * v * v * aeroCdA(p, aeroHoldTrim(p, v, 1)); }
+// Steady-state corner-mode downforce (N) and drag (N) at speed v. Used by speed profiles and assists.
+function aeroDownforce(p, v) { return 0.5 * AIR_DENSITY * v * v * p.aero.ClA; }
+function aeroDrag(p, v) { return 0.5 * AIR_DENSITY * v * v * p.aero.CdA; }
 
 // Lowest gear (1-based) that keeps the engine below p.gearHoldRpm at a road speed.
 function gearForSpeed(p, v) {
@@ -7251,7 +7222,7 @@ function gearForSpeed(p, v) {
   return p.ratios.length;
 }
 
-return { G, AIR_DENSITY, SIM_HZ, WEATHER_GRIP, RAD_TO_RPM, F1_2030, classParams, makeCarParams, engineTorque, motorAxleTorque, brakePressureAt, brakePedalDemand, driveForceAt, aeroHoldTrim, aeroClA, aeroCdA, aeroDownforce, aeroDrag, gearForSpeed };
+return { G, AIR_DENSITY, SIM_HZ, WEATHER_GRIP, RAD_TO_RPM, F1_2030, classParams, makeCarParams, engineTorque, motorAxleTorque, brakePressureAt, brakePedalDemand, driveForceAt, aeroClA, aeroCdA, aeroDownforce, aeroDrag, gearForSpeed };
 })();
 
 /* ==== sim/tire.js ==== */
@@ -7431,19 +7402,35 @@ function aidsPreset(a) {
 }
 const steerLevel = (A) => (A.steerHelp === true ? 2 : A.steerHelp === false ? 0 : (A.steerHelp | 0));
 
-// Tuning, per level (index 1 = Medium, 2 = Full).
-const AIDS = {
-  steer: [null,
-    { rate: 1.6, band: 1.15, follow: 0.5 },
-    { rate: 3.0, band: 1.0, grip: 0.95, kp: 0.6, kUnder: 0.8, kOver: 2, ovDb: 0.1, counter: 0.3, rear: [1.1, 2], rearSC: [0.75, 6], tau: 0.025, kpF: 0.3, use: 0.95 }],
-  tc: [null,
-    { slip: 1.3, combo: 1.25, over: 6, under: 0, ff: 1.35, ellipse: false, spinUp: 0, hold: 0, launch: 0 },
-    { slip: 1.05, combo: 1.08, over: 10, under: 1.3, ff: 1.0, ellipse: true, spinUp: 1, hold: 0.03, launch: 6.6 }],
-  abs: [null, { slip: 0.95, corner: 1, trail: 0, combo: false }, { slip: 0.95, corner: 1, trail: 0.5, combo: true }],
-  sc: [null,
-    { db: 0.25, rear: 1.15, kR: 9, kB: 45, cut: 5, cutMin: 0.1 },
-    { db: 0.1, rear: 1.1, kR: 12, kB: 60, torqueOff: 8000, cut: 1.2, cutMin: 0.6 }],   // torqueOff: an idealised yaw torque (N m) beyond the brakes', off the track only
+// Per-class tuning tables, per level (index 1 = Medium, 2 = Full).
+// Identical Off / Medium / Full preset structure on both classes, calibrated to each car's mass, inertia, and tyres.
+const AIDS_BY_CLASS = {
+  lmh: {
+    steer: [null,
+      { rate: 1.6, band: 1.15, follow: 0.5 },
+      { rate: 3.0, band: 1.0, grip: 0.96, kp: 0.6, kUnder: 0.8, kOver: 2, ovDb: 0.1, counter: 0.3, rear: [1.1, 2], rearSC: [0.75, 6], tau: 0.025, kpF: 0.3, use: 0.95 }],
+    tc: [null,
+      { slip: 1.3, combo: 1.25, over: 6, under: 0, ff: 1.35, ellipse: false, spinUp: 0, hold: 0, launch: 0 },
+      { slip: 1.05, combo: 1.08, over: 10, under: 1.3, ff: 1.0, ellipse: true, spinUp: 1, hold: 0.03, launch: 6.6 }],
+    abs: [null, { slip: 0.95, corner: 1, trail: 0, combo: false }, { slip: 0.95, corner: 1, trail: 0.5, combo: true }],
+    sc: [null,
+      { db: 0.25, rear: 1.15, kR: 9, kB: 45, cut: 3.0, cutMin: 0.35 },
+      { db: 0.1, rear: 1.1, kR: 12, kB: 60, torqueOff: 8000, cut: 1.2, cutMin: 0.6 }],
+  },
+  f1: {
+    steer: [null,
+      { rate: 1.85, band: 1.12, follow: 0.5 },
+      { rate: 3.4, band: 1.0, grip: 0.96, kp: 0.65, kUnder: 0.85, kOver: 2.2, ovDb: 0.1, counter: 0.3, rear: [1.08, 2.2], rearSC: [0.78, 6.5], tau: 0.022, kpF: 0.3, use: 0.95 }],
+    tc: [null,
+      { slip: 1.22, combo: 1.20, over: 7, under: 0, ff: 1.25, ellipse: false, spinUp: 0, hold: 0, launch: 0 },
+      { slip: 1.04, combo: 1.06, over: 10, under: 1.25, ff: 0.98, ellipse: true, spinUp: 1, hold: 0.03, launch: 7.2 }],
+    abs: [null, { slip: 0.96, corner: 1, trail: 0, combo: false }, { slip: 0.96, corner: 1, trail: 0.45, combo: true }],
+    sc: [null,
+      { db: 0.22, rear: 1.12, kR: 10, kB: 48, cut: 2.2, cutMin: 0.48 },
+      { db: 0.1, rear: 1.08, kR: 13, kB: 65, torqueOff: 6500, cut: 1.2, cutMin: 0.62 }],
+  },
 };
+function aidsConfig(carClass) { return AIDS_BY_CLASS[carClass] || AIDS_BY_CLASS.lmh; }
 
 // Lateral grip available now (m/s^2), filtered so a wheel touching the grass does not step the command.
 function availGrip(car, au, dt) {
@@ -7456,7 +7443,7 @@ const crawlLock = (p, au) => lerp(p.steerLock, p.crawlLock, saturate((10 - au) /
 
 // Road-wheel angle equivalent of full key at forward speed u (what the player's full input means), per level.
 function aidSteerLimit(car, u) {
-  const p = car.p, L = steerLevel(car.assists);
+  const p = car.p, L = steerLevel(car.assists), AIDS = aidsConfig(p.carClass);
   if (L === 0) return p.steerLock;
   if (u <= 3) return crawlLock(p, u);
   if (L === 1) return mediumLock(car, u);
@@ -7519,7 +7506,7 @@ function runAbs(car, dt, au, st, brk, dir, Q, aidBrk, splitLimit) {
 // Writes the car's applied steering (steerAngle, steer), tcF, scCut, wheels' absF, per-wheel aid brake torque (_aidB)
 // and yaw torque (_aidMz).
 function applyAids(car, dt, u, vbx, st, thr, brk, dir, shifting) {
-  const p = car.p, A = car.assists, W = car.wheels, E = car._e;
+  const p = car.p, A = car.assists, W = car.wheels, E = car._e, AIDS = aidsConfig(p.carClass);
   const au = Math.abs(u), uu = au > 1 ? au : 1, wy = car.angVelB[1], L = p.wheelbase;
   const sl = steerLevel(A);
   const aAvail = availGrip(car, au, dt);
@@ -7722,7 +7709,7 @@ function applyAids(car, dt, u, vbx, st, thr, brk, dir, shifting) {
   return thr;
 }
 
-return { AID_PRESETS, aidsPreset, steerLevel, crawlLock, aidSteerLimit, applyAids };
+return { AID_PRESETS, aidsPreset, aidsConfig, steerLevel, crawlLock, aidSteerLimit, applyAids };
 })();
 
 /* ==== sim/vehicle.js ==== */
@@ -7733,7 +7720,7 @@ __m["sim/vehicle.js"] = (() => {
 // World: +Y up, X east, Z south. Wheel order: FL, FR, RL, RR. Steering angle is positive to the RIGHT.
 const { clamp, saturate, smoothstep, lerp, sign, quat, mulberry32 } = __m["core/math.js"];
 const { SURF } = __m["world/track/track.js"];
-const { G, AIR_DENSITY, RAD_TO_RPM, engineTorque, motorAxleTorque, brakePressureAt, brakePedalDemand, gearForSpeed, aeroHoldTrim, aeroClA, aeroCdA, aeroDownforce } = __m["sim/params.js"];
+const { G, AIR_DENSITY, RAD_TO_RPM, engineTorque, motorAxleTorque, brakePressureAt, brakePedalDemand, gearForSpeed, aeroClA, aeroCdA, aeroDownforce } = __m["sim/params.js"];
 const { SURFACE, makeTire, tireForce, tireMu, surfaceSink } = __m["sim/tire.js"];
 const { applyAids, aidSteerLimit } = __m["sim/aids.js"];
 
@@ -7819,14 +7806,14 @@ class Car {
     this.rollForce = new Float64Array(2);    // opposing left/right actuator forces, N
     this._aidB = new Float64Array(4);        // per-wheel aid brake torque (aids.js)
     // ---- controls
-    this.input = { steer: 0, keyboardSteer: false, throttle: 0, brake: 0, handbrake: 0, boost: null };
-    this.assists = { abs: 2, tc: 2, sc: 1, steerHelp: 0, autoGears: true };
+    this.input = { steer: 0, keyboardSteer: false, throttle: 0, brake: 0, handbrake: 0, boost: null, straightHit: false };
+    this.assists = { abs: 2, tc: 2, sc: 1, steerHelp: 0, autoGears: true, autoBoost: true };
     this.allowReverse = false;
     this.boostUnlimited = false;
     this.gripScale = 1;
     this.boostEnergy = 1;
     // active aero actuators and their public, normalised state (see AERO CHANNELS at the top of src/world/carslot.js)
-    this.aero = { trim: 0, frontFlap: 1, rearWing: 1, airBrake: 0, lowDrag: 0, straightMode: 0, downforce: 0 };
+    this.aero = { trim: 0, frontFlap: 1, rearWing: 1, airBrake: 0, lowDrag: 0, straightMode: 0, zoneAvailable: 0, downforce: 0 };
     this._rand = mulberry32(index * 2654435761 + 12345);
     this.s = 0; this.d = 0; this.trackHint = -1;
     // ---- scratch
@@ -7856,9 +7843,9 @@ class Car {
     this._iceSpare = 0; this._coastShare = 1; this.boostLevel = 0; this.boostActive = false; this.motorPower = 0; this.regenPower = 0; this.liftRegen = 0;
     this.overtake = 0; this.lamp = 0; this._lampNext = 0; this._lampPend = 0; this._lampHeld = 0;
     this._brakePressure = brakePressureAt(p, speed);
-    const ae = this.aero, tr0 = aeroHoldTrim(p, Math.abs(speed));
-    ae.trim = tr0; ae.frontFlap = ae.rearWing = 1 - tr0; ae.airBrake = 0; ae.lowDrag = 0; ae.straightMode = 0; ae.downforce = 0;
-    this._ldT = 0; this._rideK = 1;
+    const ae = this.aero;
+    ae.trim = 0; ae.frontFlap = ae.rearWing = 1; ae.airBrake = 0; ae.lowDrag = 0; ae.straightMode = 0; ae.zoneAvailable = 0; ae.downforce = 0;
+    this._ldT = 0; this._ldExitT = 0; this._ldActive = false; this._latGFilt = 0; this._straightOn = false; this._rideK = 1;
     this._thr = 0; this._brk = 0; this._hb = 0; this._thrSlow = 0; this._popArmed = true; this._pops = 0; this._popT = 0; this._revT = 0;
     this.speed = Math.abs(speed); this.forwardSpeed = speed; this.lateralSpeed = 0;
     this.throttle = 0; this.brake = 0; this.steer = 0; this.steerAngle = 0; this._steerCmd = 0;
@@ -7930,7 +7917,15 @@ class Car {
       if (this.rpm > p.redline) engine *= (p.limiterRpm - this.rpm) / (p.limiterRpm - p.redline);
       engine *= p.ratios[this.gear - 1];
     }
-    return (engine + this.boostLevel * motorAxleTorque(p, axle)) * p.efficiency / p.wheelRadiusR;
+    let elec = 0;
+    if (p.carClass === 'f1') {
+      const nom = this.gear > 0 ? throttle * motorAxleTorque(p, axle, p.autoBoostPower) : 0;
+      const p2p = this.boostLevel * motorAxleTorque(p, axle, Math.max(0, p.boostPower - p.autoBoostPower));
+      elec = Math.min(p.motorTorque * p.motorReduction, nom + p2p);
+    } else {
+      elec = this.boostLevel * motorAxleTorque(p, axle);
+    }
+    return (engine + elec) * p.efficiency / p.wheelRadiusR;
   }
 
   _limitSplitBraking(brk) {
@@ -7957,28 +7952,67 @@ class Car {
 
   // Active aero controller: picks the wing trim and air brake for this step and moves the actuators toward them
   // (first-order with a slew-rate limit, so the downforce never jumps). Writes this.aero (normalised channels).
-  //   hold      wings at maximum attack until the downforce reaches activeAero.holdKg, then trimmed to hold it
-  //   low drag  flat out on a straight above lowDragSpeed, for long enough: the wings trim further (less drag)
-  //   air brake heavy braking at speed: add drag and move balance rearward within the same tyre load rating
+  //   F1        FIA straight mode: zone-gated, disabled in rain, shortened in drying conditions; AI opens automatically
+  //             in zone at throttle, human toggles per zone via inp.straightHit (auto-clears on brake/lift/zone exit).
+  //   LMH/RB17  asymmetric-hysteresis low-drag on straights using filtered lateral g and physical road-wheel angle so
+  //             small lane-adjustment taps stay in low drag while corner entry or braking immediately restores downforce.
   _activeAero(dt, u, thr, brk, st, wy) {
     const p = this.p, X = p.activeAero, ae = this.aero, au = Math.abs(u);
-    const latG = Math.abs(au * wy) / G;
+    const rawLatG = Math.abs(au * wy) / G;
+    this._latGFilt += (rawLatG - this._latGFilt) * (1 - Math.exp(-dt / 0.12));
     const f1 = p.carClass === 'f1';
-    const straight = f1
-      ? u > 0 && this.gear > 0 && this.input.throttle >= 0.98 && this.input.brake < 0.02
-        && this.track.straightModeAt?.(this.s, p.tire.mu < p.dryTireMu * 0.95)
-      : u > X.lowDragSpeed && thr > 0.95 && brk < 0.02 && latG < X.lowDragLatG
-        && Math.abs(st) < X.lowDragSteer && !this.airborne;
-    this._ldT = straight ? this._ldT + dt : 0;
-    const ldT = Number(f1 ? !!straight : this._ldT > 0.25);
+    const rain = p.tire.mu < p.dryTireMu * 0.85;
+    const lowGrip = p.tire.mu < p.dryTireMu * 0.95;
+    const inZone = f1 && !rain && !!this.track.straightModeAt?.(this.s, lowGrip);
+    ae.zoneAvailable = inZone ? 1 : 0;
+    let ldT = 0;
+    if (f1) {
+      if (this.aiActive) {
+        this._straightOn = inZone && u > 0 && this.gear > 0 && thr >= 0.90 && brk < 0.02 && !this.airborne;
+      } else {
+        if (this.input.straightHit) {
+          this.input.straightHit = false;
+          if (inZone && this.gear > 0 && thr >= 0.85 && brk < 0.02 && !this.airborne) {
+            this._straightOn = !this._straightOn;
+          }
+        }
+        if (!inZone || brk >= 0.02 || thr < 0.85 || this.airborne || this.gear <= 0) {
+          this._straightOn = false;
+        }
+      }
+      ldT = this._straightOn ? 1 : 0;
+    } else {
+      const enterSteer = X.lowDragSteerAngle ?? 0.016;
+      const exitSteer = X.lowDragExitSteerAngle ?? 0.028;
+      const enterLatG = X.lowDragLatG ?? 0.45;
+      const exitLatG = X.lowDragExitLatG ?? 1.25;
+      const enterTime = X.lowDragEnterTime ?? 0.20;
+      const exitTime = X.lowDragExitTime ?? 0.12;
+      const absWheel = Math.abs(this.steerAngle);
+      if (!this._ldActive) {
+        const canEnter = u > X.lowDragSpeed && thr > 0.95 && brk < 0.02
+          && this._latGFilt < enterLatG && absWheel < enterSteer && !this.airborne;
+        this._ldT = canEnter ? this._ldT + dt : 0;
+        if (this._ldT >= enterTime) { this._ldActive = true; this._ldExitT = 0; }
+      } else {
+        const hardExit = brk >= 0.02 || thr < 0.90 || this.airborne || u < X.lowDragSpeed - 4;
+        if (hardExit) {
+          this._ldActive = false; this._ldT = 0; this._ldExitT = 0;
+        } else {
+          const softExit = this._latGFilt > exitLatG || absWheel > exitSteer;
+          this._ldExitT = softExit ? this._ldExitT + dt : 0;
+          if (this._ldExitT >= exitTime) { this._ldActive = false; this._ldT = 0; this._ldExitT = 0; }
+        }
+      }
+      ldT = this._ldActive ? 1 : 0;
+    }
     const abT = X.airBrake !== false && u > 2 ? saturate((brk - X.airBrakePedal) / (1 - X.airBrakePedal)) * saturate((u - X.airBrakeSpeed) / 8) : 0;
-    const hold = aeroHoldTrim(p, au, this._rideK);
-    const trimT = Math.max(hold, ldT * X.lowDragTrim);
+    const trimT = ldT * X.lowDragTrim;
     const k = 1 - Math.exp(-dt / X.tau), lim = X.rate * dt;
     const mv = (x, t) => x + clamp((t - x) * k, -lim, lim);
     ae.trim = mv(ae.trim, trimT);
     ae.airBrake = mv(ae.airBrake, abT);
-    ae.lowDrag = saturate((ae.trim - hold) / Math.max(1e-3, 1 - hold)) * (ldT || ae.lowDrag > 0.01 ? 1 : 0);
+    ae.lowDrag = saturate(ae.trim) * (ldT || ae.lowDrag > 0.01 ? 1 : 0);
     ae.straightMode = ldT && X.lowDragTrim > 0 ? 1 : 0;
     ae.frontFlap = ae.rearWing = 1 - ae.trim;
   }
@@ -8110,30 +8144,19 @@ class Car {
       if (req !== 0) this._startShift(req);
     }
 
-    // In a race the player or the automatic strategy supplies an explicit request. A standalone
-    // car with no strategy input uses the available charge above reserve when auto is selected.
+    // Push-to-Pass (F1 +100 kW delta) and hybrid boost (LMH/RB17 +149 kW) share the same request contract:
+    // explicit inp.boost from Race/player/AI, or standalone fallback above boostReserve when autoBoost is on.
     const f1 = p.carClass === 'f1';
     this.overtakeEligible = f1 && (!this.ai || this.ai.mode === 'race');
-    const overtake = this.overtakeEligible && inp.boost;
-    const requested = f1 ? overtake || A.autoBoost !== false
-      : inp.boost ?? (A.autoBoost !== false && this.boostEnergy > p.boostReserve);
+    const requested = inp.boost ?? (A.autoBoost !== false && this.boostEnergy > p.boostReserve);
     const reverse = this.gear < 0 && !shifting;
     const hasCharge = this.boostUnlimited || this.boostEnergy > (reverse ? 0 : p.reverseReserve);
-    const deploy = ((requested && this.gear > 0) || reverse) && thr > 0 && brk < 0.03 && !hb && hasCharge;
-    const map = p.autoBoostMap;
-    let demand = deploy ? thr : 0;
-    if (demand && f1 && !reverse && p.partThrottleHarvest && thr < 0.9) demand = 0;   // part throttle: harvesting, not deploying
-    if (demand && f1 && !reverse && !overtake) {
-      const charge = saturate((this.boostEnergy - p.boostReserve) / (map.fullCharge - p.boostReserve));
-      const higherSpeed = smoothstep(map.exitSpeed, map.straightSpeed, u);
-      // Spend the store mainly where acceleration is power-limited. Hold some charge for a pass.
-      demand *= (p.autoBoostPower / p.boostPower) * charge * lerp(map.exitFraction, 1, higherSpeed);
-    }
+    const deploy = ((requested && this.gear > 0 && (!f1 || this.overtakeEligible)) || reverse) && thr > 0 && brk < 0.03 && !hb && hasCharge;
+    const demand = deploy ? thr : 0;
     if (deploy) {
       this.boostLevel += (demand - this.boostLevel) * E.k12;
       if (!demand && this.boostLevel < 0.001) this.boostLevel = 0;
     } else this.boostLevel = 0;
-    if (f1 && !reverse && !overtake) this.boostLevel = Math.min(this.boostLevel, p.autoBoostPower / p.boostPower);
     this._activeAero(dt, u, thr, brk, st, wy);
 
     // ---- exhaust pops on lift-off
@@ -8387,22 +8410,38 @@ class Car {
       // and a hybrid with part-throttle harvesting turns it into charge through the MGU-K (energy store permitting)
       this._iceSpare = locked && gear > 0 ? Math.max(0, (1 - thr) * full) * engW : 0;
     } else this._iceSpare = 0;
+    const f1 = p.carClass === 'f1';
     const available = Math.max(0, this.boostEnergy - (gear > 0 ? p.reverseReserve : 0));
-    const powerBudget = this.boostUnlimited ? p.boostPower : Math.min(p.boostPower, available * p.boostCapacity / dt);
-    const electric = this.boostLevel * this.tcF * this.scCut * motorAxleTorque(p, axle, powerBudget);
+    const storePowerMax = f1 ? Math.max(0, p.boostPower - p.autoBoostPower) : p.boostPower;
+    const powerBudget = this.boostUnlimited ? storePowerMax : Math.min(storePowerMax, available * p.boostCapacity / dt);
     const reverseDrive = gear < 0 && !shifting;
-    const motorDrive = gear > 0 && this.pendingGear > 0 ? electric :
-      reverseDrive ? -electric * saturate((p.reverseSpeed + u) / 1.5) : 0;
-    this.motorPower = Math.abs(motorDrive * axle);
-    this.boostActive = this.motorPower > 1000 && gear > 0;
-    if (p.carClass === 'f1') {
-      this.overtake = !this.overtakeEligible ? 0 : this.input.boost && this.motorPower > p.autoBoostPower && gear > 0 ? 2 : 1;
+    let nomDrive = 0, p2pDrive = 0;
+    if (f1) {
+      const thrEff = this._thr * this.tcF * this.scCut;
+      if (gear > 0 && this.pendingGear > 0 && this._brk < 0.03 && !(this._hb > 0)) {
+        nomDrive = thrEff * motorAxleTorque(p, axle, p.autoBoostPower);
+        const p2pRaw = this.boostLevel * this.tcF * this.scCut * motorAxleTorque(p, axle, powerBudget);
+        p2pDrive = Math.min(p2pRaw, Math.max(0, p.motorTorque * p.motorReduction - nomDrive));
+      } else if (reverseDrive) {
+        p2pDrive = -this.boostLevel * this.tcF * this.scCut * motorAxleTorque(p, axle, powerBudget) * saturate((p.reverseSpeed + u) / 1.5);
+      }
+    } else {
+      const electric = this.boostLevel * this.tcF * this.scCut * motorAxleTorque(p, axle, powerBudget);
+      p2pDrive = gear > 0 && this.pendingGear > 0 ? electric :
+        reverseDrive ? -electric * saturate((p.reverseSpeed + u) / 1.5) : 0;
     }
-    if (!this.boostUnlimited) this.boostEnergy = Math.max(0, this.boostEnergy - this.motorPower * dt / p.boostCapacity);
+    const motorDrive = nomDrive + p2pDrive;
+    const storePower = Math.abs(p2pDrive * axle);
+    this.motorPower = Math.abs(motorDrive * axle);
+    this.boostActive = storePower > 1000 && gear > 0;
+    if (f1) {
+      this.overtake = !this.overtakeEligible ? 0 : storePower > 1000 && gear > 0 ? 2 : 0;
+    }
+    if (!this.boostUnlimited) this.boostEnergy = Math.max(0, this.boostEnergy - storePower * dt / p.boostCapacity);
     // Lift-off regeneration: off both pedals the motor harvests against the rear axle, as a hybrid's coast map
     // does. Eased in and out, faded away at low speed, backed off (like the engine braking above) when it starts
     // to drag the rear tyres towards their slip peak, and absent once the store is full.
-    const liftWant = gear > 0 && this._thr < 0.02 && this._brk < 0.01 && !(this._hb > 0) && this.motorPower < 1000 && wRL.onGround && wRR.onGround ? 1 : 0;
+    const liftWant = gear > 0 && this._thr < 0.02 && this._brk < 0.01 && !(this._hb > 0) && storePower < 1000 && wRL.onGround && wRR.onGround ? 1 : 0;
     this.liftRegen += (liftWant - this.liftRegen) * this._e.k12;
     let liftTorque = 0;
     if (p.liftRegen > 0 && this.liftRegen > 0.01 && u > p.liftRegenMinSpeed) {
@@ -8441,7 +8480,7 @@ class Car {
     // One generator on the rear axle. Allocate only the torque both rear brakes can actually
     // supply after ABS, and credit the resulting wheel work after the spin solve.
     const regenBudget = Math.min(p.regenPower, (1 - this.boostEnergy) * p.boostCapacity / (dt * p.regenEff));
-    const regenTorque = brk > 0 && u > 0 && gear > 0 && this.motorPower < 1000 && wRL.onGround && wRR.onGround
+    const regenTorque = brk > 0 && u > 0 && gear > 0 && storePower < 1000 && wRL.onGround && wRR.onGround
       ? Math.min(this._brakeTorque(wRL, brk) * wRL.absF, this._brakeTorque(wRR, brk) * wRR.absF,
           motorAxleTorque(p, axle, regenBudget) * 0.5) : 0;
     // Rear calipers slow a coupled axle. Project the two brake impulses onto their torque
@@ -8507,9 +8546,9 @@ class Car {
     }
 
     if (liftTorque > 0) this.regenPower = Math.min(p.regenPower, this.regenPower + liftTorque * Math.max(0, axle));
-    // Part-throttle harvesting (F1): on the pedal but short of full throttle, not braking and not deploying, the
-    // MGU-K generates from the ICE's spare power at its rated power. The wheels see the torque the driver asked for.
-    if (p.partThrottleHarvest && this._thr > 0.05 && this._thr < 0.95 && this._brk < 0.02 && this.motorPower < 1000 && gear > 0) {
+    // Part-throttle harvesting (F1): on the pedal but short of full throttle, not braking and not deploying P2P, the
+    // MGU-K generates from the ICE's spare power into the P2P store. The wheels see the torque the driver asked for.
+    if (p.partThrottleHarvest && this._thr > 0.05 && this._thr < 0.95 && this._brk < 0.02 && storePower < 1000 && gear > 0) {
       const room = (1 - this.boostEnergy) * p.boostCapacity / (dt * p.regenEff);
       this.regenPower = Math.min(p.regenPower, room, this.regenPower + this._iceSpare * p.partThrottleHarvest);
     }
@@ -8741,7 +8780,7 @@ class Car {
     }
     // actuators are slew-limited (activeAero.rate), so the latest step's value is smooth enough to draw
     const ao = out.aero, ae = this.aero;
-    if (ao) { ao.frontFlap = ae.frontFlap; ao.rearWing = ae.rearWing; ao.airBrake = ae.airBrake; ao.lowDrag = ae.lowDrag; ao.trim = ae.trim; ao.straightMode = ae.straightMode; }
+    if (ao) { ao.frontFlap = ae.frontFlap; ao.rearWing = ae.rearWing; ao.airBrake = ae.airBrake; ao.lowDrag = ae.lowDrag; ao.trim = ae.trim; ao.straightMode = ae.straightMode; ao.zoneAvailable = ae.zoneAvailable; }
     out.lamp = out.lampPhase = out.hazard = out.mode = out.overtake = 0;
     if (this.p.carClass === 'f1') {
       out.mode = ae.straightMode;
@@ -8766,7 +8805,7 @@ function makeRenderState() {
     pos: new Float32Array(3), quat: new Float32Array(4),
     wheels: [0, 1, 2, 3].map(() => ({ pos: new Float32Array(3), steer: 0, spin: 0, comp: 0 })),
     // active aero channels (normalised; see AERO CHANNELS in src/world/carslot.js)
-    aero: { frontFlap: 1, rearWing: 1, airBrake: 0, lowDrag: 0, trim: 0, straightMode: 0 },
+    aero: { frontFlap: 1, rearWing: 1, airBrake: 0, lowDrag: 0, trim: 0, straightMode: 0, zoneAvailable: 0 },
     rpmN: 0, lamp: 0, lampPhase: 0, hazard: 0, mode: 0, overtake: 0,
   };
 }
@@ -8950,9 +8989,9 @@ class RacingLine {
       };
       const front = capacity(fzF, transferF) / p.frontWeight;
       const rear = capacity(fzR, transferR) * p.tire.rearGrip / (1 - p.frontWeight);
-      return (Math.min(front, rear) / p.mass + G * this.bank[i]) * grip;   // grip: the share of the whole limit used
+      return (Math.min(front, rear) * 0.94 / p.mass + G * this.bank[i]) * grip;   // grip: the share of the whole limit used
     }
-    return (tireMu(this.tire, an * this.p.mass / 4) * 1.012 * an * 0.915 + G * this.bank[i]) * grip;
+    return (tireMu(this.tire, an * this.p.mass / 4) * 1.012 * an * 0.94 + G * this.bank[i]) * grip;
   }
 
   _solveCornerSpeed(k, i, grip, vInit) {
@@ -8979,18 +9018,33 @@ class RacingLine {
   // Speed profile (Float32Array, m/s per line sample).
   //  grip: lateral utilisation scale (1 = the car's limit as driven by the best AI)
   //  brake: braking utilisation scale
-  // The acceleration pass assumes full boost (F1: the automatic deployment) and a tow, so the profile never asks a
-  // car to lift on a straight.
+  // Returns honest solo speed profile `v` with `v.lim` (corner + braking envelope without straight-line speed cap)
+  // attached so AI drivers in a tow or deploying Push-to-Pass never lift on straights and brake at the exact point
+  // for their actual arrival speed.
   makeProfile(o = {}) {
     const p = this.p, T = this.tire, M = this.m, k = this.k, dl = this.dl;
     const grip = o.grip ?? 1, brake = o.brake ?? 1;
-    const f1 = p.carClass === 'f1', lowGrip = p.tire.mu < p.dryTireMu * 0.95;
-    const brakeUtil = f1 ? brake : 0.86 * brake, m = p.mass, rot = 1.08;
+    const f1 = p.carClass === 'f1', rain = p.tire.mu < p.dryTireMu * 0.85, lowGrip = p.tire.mu < p.dryTireMu * 0.95;
+    const brakeUtil = 0.90 * brake, m = p.mass, rot = 1.08;
     const vc = new Float32Array(M);
     for (let i = 0; i < M; i++) vc[i] = this._solveCornerSpeed(k[i], i, grip, 45);
+    // Backward braking envelope from corner limits alone (v.lim): used by AI speed targeting so tow / P2P never lifts.
+    const vLim = Float32Array.from(vc);
+    for (let lap = 0; lap < 2; lap++) {
+      for (let i = M - 1; i >= 0; i--) {
+        const j = (i + 1) % M, vj = vLim[j];
+        const an = this._normal(vj, j);
+        const lf = Math.min(1, vj * vj * Math.abs(k[j]) / Math.max(1, this._latAccel(vj, j, grip)));
+        const dragForce = this._brakeDrag(vj, brake);
+        const wheel = this._wheelBraking(an, Math.sqrt(1 - lf * lf) * brakeUtil, vj, brake, dragForce);
+        const a = wheel + dragForce / m + G * this.grade[j];
+        const nv = Math.sqrt(Math.max(1, vj * vj + 2 * a * dl[i]));
+        if (nv < vLim[i]) vLim[i] = nv;
+      }
+    }
     const drag = (v, trim, normal) => {
       const force = trim > 0 ? 0.5 * AIR_DENSITY * v * v * aeroCdA(p, trim) : aeroDrag(p, v);
-      return force * (f1 ? 1 - p.aero.draftDrag : 0.72) + (f1 ? SURFACE[0].rr * normal : 0.012 * m * G);
+      return force + (f1 ? SURFACE[0].rr * normal : 0.012 * m * G);
     };
     const driveAccel = (v, i, trim, longitudinalShare) => {
       const normal = this._normal(v, i, 1, trim) * m;
@@ -9013,31 +9067,21 @@ class RacingLine {
       const cap = tireMu(T, normal / 4) * p.tire.muLongRatio * normal * 0.62;
       return Math.min(force, cap) * 0.96 * longitudinalShare / (m * rot) - resistance / m;
     };
-    const v = Float32Array.from(vc);
+    const v = Float32Array.from(vLim);
     for (let lap = 0; lap < 2; lap++) {
       for (let i = 0; i < M; i++) {
         const j = (i + 1) % M, vi = v[i];
-        // Full-throttle forward pass can use authorised zones. Corner and braking
-        // passes use the closed-wing envelope because those speed limits may require a lift.
-        const trim = f1 && this.track.straightModeAt?.(i * this.ds, lowGrip) ? p.activeAero.lowDragTrim : 0;
+        // Clean-air forward pass: F1 uses FIA straight-mode zones (disabled in rain); LMH uses low-drag above lowDragSpeed.
+        const straight = f1 ? (!rain && !!this.track.straightModeAt?.(i * this.ds, lowGrip))
+          : (vi > p.activeAero.lowDragSpeed && Math.abs(k[i]) * vi * vi < p.activeAero.lowDragLatG * G);
+        const trim = straight ? p.activeAero.lowDragTrim : 0;
         const lf = Math.min(1, vi * vi * Math.abs(k[i]) / Math.max(1, this._latAccel(vi, i, grip, trim)));
         const a = driveAccel(vi, i, trim, Math.sqrt(1 - lf * lf)) - G * this.grade[i];
         const nv = Math.sqrt(Math.max(1, vi * vi + 2 * a * dl[i]));
         if (nv < v[j]) v[j] = nv;
       }
     }
-    for (let lap = 0; lap < 2; lap++) {
-      for (let i = M - 1; i >= 0; i--) {
-        const j = (i + 1) % M, vj = v[j];
-        const an = this._normal(vj, j);
-        const lf = Math.min(1, vj * vj * Math.abs(k[j]) / Math.max(1, this._latAccel(vj, j, grip)));
-        const dragForce = this._brakeDrag(vj, brake);
-        const wheel = this._wheelBraking(an, Math.sqrt(1 - lf * lf) * brakeUtil, vj, brake, dragForce);
-        const a = wheel + dragForce / m + G * this.grade[j];
-        const nv = Math.sqrt(Math.max(1, vj * vj + 2 * a * dl[i]));
-        if (nv < v[i]) v[i] = nv;
-      }
-    }
+    v.lim = vLim;
     return v;
   }
 
@@ -9114,19 +9158,19 @@ __m["sim/ai.js"] = (() => {
 
 const { clamp, saturate, lerp, PI, mulberry32 } = __m["core/math.js"];
 const { G, aeroDownforce } = __m["sim/params.js"];
+const { tireMu } = __m["sim/tire.js"];
 const { crawlLock } = __m["sim/aids.js"];
 
 const MISTAKE_CFG = { deep: [0.7, 0.5], apex: [1.6, 0.9], exit: [1.6, 1.3] };
 
-// Hybrid deployment, shared by the AI and the human's automatic mode (Race assists.autoBoost): deploy at full
-// throttle where the energy buys the most time, i.e. accelerating out of corners and along the straights, keep a
-// reserve in clear air, save energy when traction-limited or approaching a braking zone.
+// Hybrid / Push-to-Pass deployment, shared by the AI and the human's automatic mode (Race assists.autoBoost):
+// deploy on corner exits and low/mid-speed acceleration (below autoBoostCutSpeed, where electric torque fill buys
+// the most lap time, instead of wasting energy chasing Vmax); fighting / manual Shift overrides the speed cut to overtake.
 function hybridWanted(car, line, fight) {
-  // F1 automatic deployment is managed separately in Car. This channel carries the Overtake button.
-  if (car.p.carClass === 'f1' && !car.aiActive) return false;
   const av = car.forwardSpeed;
   if (car.gear <= 0 || car.throttle < 0.95 || car.brake > 0.03 || car.tcF < 0.8 || car.airborne) return false;
   if (car.boostEnergy <= (fight ? 0.03 : car.p.boostReserve)) return false;
+  if (!fight && car.p.autoBoostCutSpeed && av > car.p.autoBoostCutSpeed) return false;
   return line.speedAt(car.s + clamp(av * 1.25, 30, 150)) >= av - 3;
 }
 
@@ -9632,7 +9676,7 @@ class AIDriver {
       this._mistake += (this._mistakeTarget - this._mistake) * Math.min(1, dt * 0.8);
       let prof = this.profile;
       if (latePush) prof = this._late || (this._late = line.makeProfile({ grip: this.gripK, brake: this.brakeK * (1.03 + 0.09 * this.traits.lateBrake) }));
-      vt = line.speedAt(s + av * 0.12, prof) * this.pace * this._mistake;
+      vt = line.speedAt(s + av * 0.12, prof.lim || prof) * this.pace * this._mistake;
       if (this.err && this.err.type === 'deep' && this.err.on) vt *= 1.045;            // brakes a touch late
       // dirty air: following closely through a fast corner the car has less downforce, so less grip and less speed
       // (exactly what the car model applies)
@@ -9692,11 +9736,13 @@ class AIDriver {
     const psi = Math.atan2(fx * tri.hz - fz * tri.hx, fx * tri.hx + fz * tri.hz) + kPath * tri.lab * 0.5;   // + = nose left of the path tangent
     const e = d - tri.d0;                                                                // + = car left of the path
     const yaw = car.angVel[1];                                                           // + = turning left
-    // (the cross-track term is bounded so a car far off its path at low speed does not haul itself into a slide)
-    // (yaw damping grows with speed: a light, powerful car loaded up on the brakes or in traffic must not be
-    // steered into a tank-slapper by its own corrections)
+    // Front slip-angle feedforward: proactively supply part of the steady-state front slip angle needed to hold kPath
+    // while keeping body heading psi for zero-lag yaw damping.
+    const aLatFF = av * av * kPath;
+    const aLatCap = Math.max(8, line._latAccel(av, line.index(s), 1));
+    const slipFF = (v > 0 ? saturate((av - 12) / 14) : 0) * clamp(aLatFF / aLatCap, -0.85, 0.85) * p.tire.peakSlipAngle * 0.32;
     const xtB = clamp(0.3 + (10 - av) * 0.035, 0.3, 0.6);                              // (wider at a crawl: steer round a stopped car)
-    let dL = Math.atan(p.wheelbase * kPath) - 1.15 * psi - clamp(Math.atan(1.9 * e / (av + 4)), -xtB, xtB) - (0.05 + 0.1 * saturate((av - 10) / 20)) * (yaw - av * kPath);
+    let dL = Math.atan(p.wheelbase * kPath) + slipFF - 1.15 * psi - clamp(Math.atan(1.9 * e / (av + 4)), -xtB, xtB) - (0.05 + 0.1 * saturate((av - 10) / 20)) * (yaw - av * kPath);
     if (v < -0.5) dL = -dL;
     // (flat out on a straight, a lane change or a kink in the path is driven gently enough to keep the low-drag trim
     // the car model gives only below its lateral-g limit - what a driver does by feel; not when avoiding a car, nor
@@ -9735,10 +9781,11 @@ class AIDriver {
     } else if (vt < 1) { thr = 0; brk = 0.5; }                 // told to stop: hold it, do not creep
     else {
       thr = clamp(0.4 + err * 0.5, 0, 1); brk = 0;
-      // friction circle: ease the throttle while the tyres are busy cornering
-      const latMax = p.tire.mu * (G + aeroDownforce(p, av) * (1 - dfLoss) / p.mass);
-      const use = Math.abs(av * yaw) / latMax;
-      const lim = clamp(1 - (use - 0.5) * (1.7 - 0.5 * this.skill), 0.22, 1);
+      // friction circle: ease the throttle when the tyres approach their load-sensitive lateral limit
+      const df = aeroDownforce(p, av) * (1 - dfLoss);
+      const latMax = tireMu(line.tire, (p.mass * G + df) / 4) * (G + df / p.mass);
+      const use = Math.abs(av * yaw) / Math.max(1, latMax);
+      const lim = clamp(1 - (use - 0.72) * (1.4 - 0.5 * this.skill), 0.35, 1);
       if (thr > lim) thr = lim;
       if (car.offTrack >= 2 && thr > 0.6) thr = 0.6;
     }
@@ -9756,21 +9803,17 @@ class AIDriver {
     }
     // pedals move at human speed
     if (this.launch > 0 && this.reaction <= 0) this.launch -= dt;
-    this.thrOut += clamp(thr - this.thrOut, -dt * 12, dt * (this.launch > 0 && (this.launching || !formation) ? 20 : 7));
+    this.thrOut += clamp(thr - this.thrOut, -dt * 12, dt * (this.launch > 0 && (this.launching || !formation) ? 20 : 11));
     this.brkOut += clamp(brk - this.brkOut, -dt * 14, dt * 16);
     inp.steer = this.steerOut;
     inp.throttle = this.thrOut;
     inp.brake = this.brkOut;
     inp.handbrake = 0;
-    // hybrid: the driver manages its own energy, under exactly the human car's limits
-    // (deploying to attack: closing up in the tow of a car I want to pass, or alongside it)
-    // (only where it can buy the place: close enough in the tow to pull out and get alongside before the next braking
-    // zone; trailing a car at half a second the whole lap on full deployment just empties the battery)
+    // hybrid / Push-to-Pass: the driver manages its own energy, under exactly the human car's limits
     const attackBoost = lead !== null && !brakingZone && leadGap - lLead < av * 0.45 + 3
       && (this.stalkOf === lead.index || av - lead.forwardSpeed > 0.5) && line.speedAt(s + clamp(av * 1.2, 30, 200), this.profile) > av - 2;
-    inp.boost = racing && (car.p.carClass === 'f1'
-      ? car.overtakeEligible && (attackBoost || fight && lead !== null) && hybridWanted(car, line, true)
-      : hybridWanted(car, line, fight || attackBoost));
+    inp.boost = racing && (!car.p.carClass || car.p.carClass !== 'f1' || car.overtakeEligible)
+      && hybridWanted(car, line, fight || attackBoost);
 
     // ---------------------------------------------------------------- trouble detection
     tr.frame(s, fr);
@@ -9959,7 +10002,11 @@ function wake(out, x, y, vLead, vFollow, W, Lc) {
   out.dirty = sv * near * WAKE.dirtyMax * Math.exp(-x / (WAKE.dirtyLen * Lc)) * Math.exp(-0.5 * (y * y) / (sd * sd));
   return out;
 }
-const AI_ASSISTS = { abs: 2, tc: 2, sc: 1, steerHelp: 0, autoGears: true };
+const AI_ASSISTS_BY_CLASS = {
+  lmh: { abs: 2, tc: 2, sc: 1, steerHelp: 0, autoGears: true, autoBoost: true },
+  f1: { abs: 2, tc: 2, sc: 1, steerHelp: 0, autoGears: true, autoBoost: true },
+};
+const aiAssists = (cls) => Object.assign({}, AI_ASSISTS_BY_CLASS[cls] || AI_ASSISTS_BY_CLASS.lmh);
 const MARK = 25;       // metres between timing marks used for live gaps
 const ROW_GAP = 14;    // formation: metres between rows (room for a flat-out launch at the green)
 const GRID_LAT = 2.9;  // formation: metres either side of the centreline
@@ -10004,8 +10051,8 @@ function physicsDims(model) {
 // in the corners and under braking only.
 function aiLimits(skill, difficulty) {
   return {
-    grip: (0.875 + 0.125 * skill) * (0.84 + 0.16 * difficulty),
-    brake: (0.88 + 0.12 * skill) * (0.9 + 0.1 * difficulty),
+    grip: (0.85 + 0.15 * skill) * (0.70 + 0.30 * difficulty),
+    brake: (0.85 + 0.15 * skill) * (0.72 + 0.28 * difficulty),
   };
 }
 
@@ -10029,7 +10076,6 @@ class Race {
     this.paceSpeed = opts.paceSpeed ?? 33;
     this.formationDistance = opts.formationDistance ?? track.formationDistance ?? 560;
     this.events = [];
-    const setup = opts.setup && opts.setup !== 'circuit' ? opts.setup : track.def?.setup;
     const models = Array.from({ length: n }, (_, k) => opts.models?.[k] ?? (typeof opts.car === 'object' && opts.car?.class ? opts.car : null));
     const classes = models.map(modelClass);
     const overrides = typeof opts.car === 'object' && !opts.car?.class ? opts.car : null;
@@ -10077,7 +10123,7 @@ class Race {
       const entry = { skill, aggression };
       this.entries.push(entry);
       const lim = aiLimits(isPlayer ? 0.6 : skill, this.difficulty);
-      const cls = classes[k], dims = physicsDims(models[k]), settings = classParams(cls, setup);
+      const cls = classes[k], dims = physicsDims(models[k]), settings = classParams(cls);
       const cp = wet(makeCarParams(...settings, overrides, dims));
       // Use the player's model as its class representative, and the first grid entry of each other class.
       let line = this.lines.get(cls);
@@ -10096,7 +10142,7 @@ class Race {
       car.slot = k;
       car._humanAssists = Object.assign({}, DEFAULT_ASSISTS);
       if (isPlayer && opts.assists) mergeAssists(car._humanAssists, opts.assists);
-      car.assists = isPlayer ? car._humanAssists : Object.assign({}, AI_ASSISTS);
+      car.assists = isPlayer ? car._humanAssists : aiAssists(cls);
       car.ai = new AIDriver(car, line, {
         skill: isPlayer ? 0.6 : skill, aggression, seed: this.seed + k * 7919, grip: lim.grip, brake: lim.brake,
         profile: line.makeProfile({ grip: lim.grip, brake: lim.brake }),
@@ -10417,7 +10463,7 @@ class Race {
       const s = track.wrapS(s0 - row * ROW_GAP);
       car.ai.formD = left ? GRID_LAT : -GRID_LAT;
       car.reset(s, car.ai.formD, this.paceAt(s));
-      if (car.aiActive) car.assists = AI_ASSISTS;
+      if (car.aiActive) car.assists = aiAssists(car.class);
       car._sPrev = car.s;
       car.crossings = 0;
       car.raceDist = car.s - L;
@@ -10587,6 +10633,7 @@ class Race {
         if (up && !this._prevUp) this.player.requestShift(1);
         if (down && !this._prevDown) this.player.requestShift(-1);
         this._prevUp = up; this._prevDown = down;
+        if (input.straightHit) this._straightHit = true;
       }
     }
     this._input = input || null;
@@ -10599,6 +10646,7 @@ class Race {
       if (++steps >= 48) { this.acc = 0; break; }
     }
     this._interactHit = false;
+    this._straightHit = false;
     this.alpha = this.acc / h;
   }
 
@@ -10637,11 +10685,13 @@ class Race {
       inp.keyboardSteer = !!src?.keyboardSteer;
       if (src) {
         inp.steer = +src.steer || 0; inp.throttle = +src.throttle || 0; inp.brake = +src.brake || 0; inp.handbrake = +src.handbrake || 0;
-        // Shift / pad button boosts by hand; with the automatic mode on, the hybrid also deploys by itself, using
-        // exactly the rule (and the same energy store) the AI drivers use in clear air
+        // Shift / pad button boosts by hand; with the automatic mode on, the hybrid / Push-to-Pass also deploys by
+        // itself, using exactly the rule (and the same energy store) the AI drivers use in clear air.
         inp.boost = !!src.boost || (!!pl.assists.autoBoost && this.phase === 'racing' && hybridWanted(pl, pl.line, false));
+        inp.straightHit = !!this._straightHit;
+        this._straightHit = false;
       }
-      else { inp.steer = 0; inp.throttle = 0; inp.brake = 0; inp.handbrake = 0; inp.boost = false; }
+      else { inp.steer = 0; inp.throttle = 0; inp.brake = 0; inp.handbrake = 0; inp.boost = false; inp.straightHit = false; }
     }
     const sp = this.phase === 'formation' || this.phase === 'grid' || (this.standingStart && this.time < 2.5);
     if (this.lemans) this._stepLeMansRunners(h);
@@ -11075,7 +11125,7 @@ class Race {
   }
   // This machine's AI drives the car (a finished car's cooldown lap, a driver who left).
   takeOver(car) {
-    car.remote = false; car.aiActive = true; car.assists = AI_ASSISTS; car.allowReverse = false;
+    car.remote = false; car.aiActive = true; car.assists = aiAssists(car.class); car.allowReverse = false;
     car.ai.syncToCar();
   }
   // The person at this machine drives the car.
@@ -18932,7 +18982,10 @@ class Cars {
       ]);
       const { min, max } = body[0];
       const radius = Math.max(3.2, Math.hypot(Math.max(-min[0], max[0]), Math.max(0.55 - min[1], max[1] - 0.55), Math.max(-min[2], max[2])));
-      const optics = [m.glazing, m.lampCovers].filter(p => p?.indices.length).map((p, i) => toMesh(p, tag + '-glass-' + i));
+      const optics = [
+        m.glazing?.indices.length && { ...toMesh(m.glazing, tag + '-glass-0'), interiorCut: !!m.interiorCut },
+        m.lampCovers?.indices.length && { ...toMesh(m.lampCovers, tag + '-glass-1'), interiorCut: false },
+      ].filter(Boolean);
       return { radius, pipeG, pipeS, module, materialGroup, shadowMaterial, optics, lods: body.map((b, l) => [b, front[l], rear[l]]), reflectionBody: bodyLods[1] };
     }));
     const s0 = this.slots[0];
@@ -18948,11 +19001,6 @@ class Cars {
   }
 
   setModel(i, idx) { this.modelIndex[i] = clamp(idx | 0, 0, this.models.length - 1); }
-  // Legacy game hook. Every model now stays in the reflection atlas, so switching the lead car needs no rebind.
-  setActiveBlas(idx) {
-    this.model = this.models[clamp(idx | 0, 0, this.models.length - 1)];
-    return false;
-  }
 
   // Linear RGB colours; an optional fourth component sets clearcoat strength (defaults to 1).
   setLiveryColors(i, colors4, tyreColor) {
@@ -19114,13 +19162,21 @@ class Cars {
     for (let r = 0; r < runs.length; r += 3) {
       const optics = this.slots[Math.floor(runs[r] / 3)].optics;
       if (!optics.length) continue;
+      const start = runs[r + 1], count = runs[r + 2];
       pass.setPipeline(this.lensPipeline);
       pass.setBindGroup(0, this.lensGroup);
       pass.setVertexBuffer(1, this.bodyBuf);
       for (const mesh of optics) {
+        const cut = mesh.interiorCut && this.interior >= start && this.interior < start + count;
+        if (cut && count === 1) continue;
         pass.setVertexBuffer(0, mesh.vb);
         pass.setIndexBuffer(mesh.ib, 'uint32');
-        pass.drawIndexed(mesh.indexCount, runs[r + 2], 0, 0, runs[r + 1]);
+        if (!cut) {
+          pass.drawIndexed(mesh.indexCount, count, 0, 0, start);
+        } else {
+          if (this.interior > start) pass.drawIndexed(mesh.indexCount, this.interior - start, 0, 0, start);
+          if (this.interior + 1 < start + count) pass.drawIndexed(mesh.indexCount, start + count - this.interior - 1, 0, 0, this.interior + 1);
+        }
       }
     }
   }
@@ -23600,176 +23656,6 @@ function buildTrackside(track, sampler, scene) {
 }
 
 return { buildTrackside };
-})();
-
-/* ==== devhooks.js ==== */
-__m["devhooks.js"] = (() => {
-// Developer, capture, and GPU profiling hooks attached to `app` (`window.__ag`).
-const { gpu } = __m["gpu/device.js"];
-const { v3 } = __m["core/math.js"];
-
-function installDevHooks(app, { canvas, frame, flowTick, feedAudio, handlers, switchCircuit, isSwitching, nextTick }) {
-  app.look = (pos, target) => {
-    v3.copy(app.cam.pos, pos);
-    const dx = target[0] - pos[0], dy = target[1] - pos[1], dz = target[2] - pos[2];
-    app.cam.yaw = Math.atan2(-dx, -dz);
-    app.cam.pitch = Math.atan2(dy, Math.hypot(dx, dz));
-  };
-  // camera placed in track coordinates: at (s, d) raised by h, looking at a point `ahead` metres further along
-  app.lookTrack = (s, d = 0, h = 1.3, ahead = 40, d2 = 0, h2 = 0.6) => {
-    const a = app.track.toWorld(s, d), b = app.track.toWorld(s + ahead, d2);
-    app.look([a[0], a[1] + h, a[2]], [b[0], b[1] + h2, b[2]]);
-  };
-  app.renderFrames = async (n = 1, dt = 1 / 60) => {
-    for (let i = 0; i < n; i++) frame(dt);
-    await gpu.device.queue.onSubmittedWorkDone();
-  };
-  async function profileFrames(n, warmup, onSample) {
-    const r = app.renderer, wasPaused = app.paused;
-    app.paused = true; r.profile = true; r.profileLight = false;
-    try {
-      for (let i = 0; i < n; i++) {
-        frame(1 / 60);
-        await gpu.device.queue.onSubmittedWorkDone();
-        await nextTick();
-        const p = r.profiler && r.profiler.results;
-        if (p && i > warmup) onSample(p, r.profiler.stats);
-      }
-      return r;
-    } finally {
-      r.profile = false; app.paused = wasPaused;
-    }
-  }
-  // GPU timing from timestamp queries: renders n frames and returns the median frame time with a per-pass breakdown
-  // and draw-call / triangle counts. Uses the current camera (set freeCam / sizeOverride first).
-  app.gpuTime = async (n = 60) => {
-    const totals = [], acc = {};
-    let stats = null;
-    const r = await profileFrames(n, 4, (p, st) => {
-      totals.push(p.span);
-      for (const [l, ms] of p.passes) acc[l] = (acc[l] || 0) + ms;
-      stats = st;
-    });
-    totals.sort((a, b) => a - b);
-    const k = totals.length || 1, passes = {};
-    for (const l in acc) passes[l] = +(acc[l] / k).toFixed(3);
-    let draws = 0, tris = 0;
-    for (const l in stats || {}) { draws += stats[l].draws; tris += stats[l].tris; }
-    return { median: +(totals[totals.length >> 1] || 0).toFixed(3), scale: r.renderScale, size: [r.width, r.height], passes, draws, tris, stats };
-  };
-  // Like gpuTime, but the best of n frames for every pass and for the whole frame: other tabs sharing the GPU stretch
-  // the averages, never the minimum.
-  app.gpuBest = async (n = 30) => {
-    const best = {};
-    let span = Infinity;
-    const r = await profileFrames(n, 3, (p) => {
-      span = Math.min(span, p.span);
-      for (const [l, ms] of p.passes) best[l] = Math.min(best[l] ?? Infinity, ms);
-    });
-    for (const l in best) best[l] = +best[l].toFixed(3);
-    return { span: +span.toFixed(3), size: [r.width, r.height], passes: best };
-  };
-  async function saveShot(name, sheet, withSize) {
-    const blob = await new Promise((r) => sheet.toBlob(r, 'image/png'));
-    const res = await fetch('/__save?name=' + name, { method: 'POST', body: blob });
-    return (await res.text()) + (withSize ? ` ${sheet.width}x${sheet.height}` : '') + (gpu.errors.length ? ` errors:${gpu.errors.length}` : '');
-  }
-  // Renders views into one contact sheet and stores it under shots/ via the dev server.
-  // views: [{ pos, target } | { s, d, h, ahead, d2, h2 } | { game: true }, ...], each with an optional fn() run first
-  app.sheet = async (name, views, cols = 2, w = 960, h = 540, frames = 12) => {
-    const rows = Math.ceil(views.length / cols);
-    const sheet = document.createElement('canvas');
-    sheet.width = cols * w; sheet.height = rows * h;
-    const ctx = sheet.getContext('2d');
-    const wasPaused = app.paused, gamePaused = app.game ? app.game.paused : false;
-    app.paused = true; app.sizeOverride = [w, h];
-    if (app.game) app.game.paused = true;
-    try {
-      for (let i = 0; i < views.length; i++) {
-        const v = views[i];
-        app.freeCam = !v.game;
-        if (v.game) { /* car camera */ } else if (v.pos) app.look(v.pos, v.target); else app.lookTrack(v.s, v.d, v.h, v.ahead, v.d2, v.h2);
-        if (v.fn) v.fn();
-        app.renderer.resetHistory = true;
-        for (let k = 0; k < frames; k++) frame(1 / 60);
-        ctx.drawImage(canvas, (i % cols) * w, Math.floor(i / cols) * h);
-      }
-    } finally {
-      app.sizeOverride = null; app.paused = wasPaused; app.freeCam = false;
-      if (app.game) app.game.paused = gamePaused;
-    }
-    return saveShot(name, sheet, true);
-  };
-  // Filmstrip: steps the whole loop with tick(dt) at a fixed canvas size and stores every `every`-th frame (n tiles).
-  // crop: [x, y, w, h] of the canvas to keep per tile (default: whole canvas scaled into the tile).
-  app.film = async (name, n = 6, cols = 3, w = 960, h = 540, every = 1, dt = 1 / 60, crop = null) => {
-    const tw = crop ? crop[2] : w, th = crop ? crop[3] : h, rows = Math.ceil(n / cols);
-    const sheet = document.createElement('canvas'); sheet.width = cols * tw; sheet.height = rows * th;
-    const ctx = sheet.getContext('2d'), wasPaused = app.paused;
-    app.paused = true; app.sizeOverride = [w, h];
-    try {
-      for (let i = 0; i < n; i++) {
-        for (let k = 0; k < every; k++) app.tick(dt);
-        const sx = crop ? crop[0] : 0, sy = crop ? crop[1] : 0;
-        ctx.drawImage(canvas, sx, sy, tw, th, (i % cols) * tw, Math.floor(i / cols) * th, tw, th);
-      }
-    } finally {
-      app.sizeOverride = null; app.paused = wasPaused;
-    }
-    return saveShot(name, sheet, false);
-  };
-  // Fast-forwards the race without rendering (seconds of game time).
-  app.sim = (seconds, dt = 1 / 60) => {
-    const g = app.game;
-    for (let t = 0; t < seconds; t += dt) g.update(dt);
-    return g.race.phase + ' t=' + g.race.time.toFixed(1);
-  };
-  // A race from grid slot `slot`, past the formation lap and `seconds` in, with the loop paused (for captures).
-  // weather: a 'Weather' setting to race in; auto: the player's car is driven by the AI, so the camera travels at speed.
-  app.devRace = (slot = 7, seconds = 9, weather, auto = false) => {
-    if (weather) app.ui.settings.weather = weather;
-    handlers.onStart({ playerSlot: slot, difficulty: 0.62, grid: slot + 1, assists: {}, weather: app.ui.settings.weather });
-    handlers.onSkipIntro(); app.game.skipFormation(); app.paused = true;
-    if (auto) app.game.race.player.aiActive = true;
-    return app.sim(seconds);
-  };
-  // One full-size capture of a single view (see sheet for the view forms).
-  app.shot = (name, view, w = 1600, h = 900, frames = 24) => app.sheet(name, [view], 1, w, h, frames);
-  // A view from the car camera's side: lookCar wrapped as a sheet view.
-  app.carView = (right, up, back, tUp = 0.45, i = -1) => ({ pos: [0, 0, 0], target: [0, 0, 1], fn: () => app.lookCar(i < 0 ? app.game.race.playerIndex : i, right, up, back, tUp) });
-  // A view relative to a car (index in grid order): offset in the car's frame (right, up, back), looking at the car.
-  app.lookCar = (i, right, up, back, tUp = 0.5) => {
-    const rs = app.game.rs[i], c = app.game.race.cars[i];
-    const p = [rs.pos[0] + c.right[0] * right + c.up[0] * up - c.fwd[0] * back, rs.pos[1] + c.right[1] * right + c.up[1] * up - c.fwd[1] * back, rs.pos[2] + c.right[2] * right + c.up[2] * up - c.fwd[2] * back];
-    app.look(p, [rs.pos[0], rs.pos[1] + tUp, rs.pos[2]]);
-  };
-  // One step of the whole loop, for driving the game from a script when the tab is not animating.
-  app.tick = (dt = 1 / 60) => { if (app.switching) return; flowTick(dt); frame(dt); feedAudio(dt); }; // like loop(): no frames mid-switch
-  // Standard sheet views for sky and light checks: pit straight, lakeside toward the sun, forest straight, high valley
-  // toward and away from the sun.
-  app.skyViews = (t) => {
-    const a = app.track.toWorld(60, 0), fn = () => app.dusk(t);
-    return [
-      { s: 60, d: 0, h: 1.6, ahead: 60, d2: 0, h2: 4, fn }, { s: 3350, d: 0, h: 1.6, ahead: 60, d2: 0, h2: 6, fn },
-      { s: 1500, d: 2, h: 1.5, ahead: 25, d2: 6, h2: 0.4, fn },
-      { pos: [a[0] + 600, a[1] + 380, a[2] + 900], target: [a[0] - 1500, a[1] + 900, a[2] - 1200], fn },
-      { pos: [a[0] + 600, a[1] + 380, a[2] + 900], target: [a[0] + 3000, a[1] + 1400, a[2] + 1500], fn },
-    ];
-  };
-  // A view from track position s looking toward the sun (yaw: radians to the side), for sun shafts and backlit clouds.
-  app.sunView = (s, t, h = 1.6, yaw = 0) => ({ pos: [0, 0, 0], target: [0, 0, 1], fn: () => {
-    app.dusk(t);
-    const a = app.track.toWorld(s, 0), S = app.renderer.sunDir, c = Math.cos(yaw), sn = Math.sin(yaw);
-    app.look([a[0], a[1] + h, a[2]], [a[0] + (S[0] * c - S[2] * sn) * 100, a[1] + h + S[1] * 100 + 3, a[2] + (S[0] * sn + S[2] * c) * 100]);
-  } });
-  // Sets the evening directly while the game is paused (developer sheets).
-  app.dusk = (t) => { const g = app.game; g.evening = g.eveningTarget = t; app.setEvening(t); app.renderer.farfield.dirty = true; };
-  // Circuit switch as the title menu does it (also persists the choice); resolves when the new world is up.
-  app.switchCircuit = async (id) => { app.ui.setSetting('circuit', id); if (app.flow !== 'title') await switchCircuit(id); else while (isSwitching() || app.switching) await new Promise((r) => setTimeout(r, 50)); return { id: app.world.id, ms: app.timings.switch, mem: { ...gpu.mem } }; };
-  app.gpuMem = () => ({ ...gpu.mem });
-}
-
-return { installDevHooks };
 })();
 
 /* ==== world/cars/ferrari_sf26.js ==== */
@@ -41504,6 +41390,326 @@ async function loadCarModels() {
 return { CAR_CATALOG, loadCarModels };
 })();
 
+/* ==== ui/settings.js ==== */
+__m["ui/settings.js"] = (() => {
+// Settings schema, persistence, circuit/conditions copy, formatters and DOM helpers for the UI layer.
+const { clamp } = __m["core/math.js"];
+const { CIRCUITS, DEFAULT_CIRCUIT } = __m["world/circuits/index.js"];
+const { CAR_CATALOG } = __m["world/carassets.js"];
+const { PROTOTYPE } = __m["world/carslot.js"];
+const { AID_PRESETS, aidsPreset } = __m["sim/aids.js"];
+
+const STORE_KEY = 'alpenglow.settings.v1';
+const AID = [[0, 'Off'], [1, 'Medium'], [2, 'Full']];
+const AID_KEYS = ['aids', 'abs', 'tc', 'sc', 'steerHelp'];
+const ASSIST_KEYS = [...AID_KEYS, 'autoGears', 'autoBoost'];
+const carClassOf = (id) => (MENU_CARS.find((c) => c.id === id)?.class === 'f1' ? 'f1' : 'lmh');
+function assistsOf(s, carClass) {
+  const cls = carClass === 'f1' || carClass === 'lmh' ? carClass : carClassOf(carClass || s?.car);
+  const src = s?.assistsByClass?.[cls] || s || {};
+  return Object.fromEntries(ASSIST_KEYS.map((k) => [k, src[k]]));
+}
+const ONOFF = [[false, 'Off'], [true, 'On']];
+const circuitOf = (id) => CIRCUITS.find((c) => c.id === id) || CIRCUITS[0];
+const lapsText = (n) => n + (n === 1 ? ' lap' : ' laps');
+const conditionsText = (tod, weather) => {
+  const light = tod === 'afternoon' ? 'Afternoon sun' : tod === 'golden' ? 'Golden hour' : 'Golden hour → blue hour';
+  return light + (weather === 'rain' ? ' · Rain' : weather === 'drying' ? ' · Drying track' : '');
+};
+const kickerText = (tod) => (tod === 'afternoon' ? 'Afternoon race' : tod === 'golden' ? 'Golden hour race' : 'Tonight’s race');
+const introSunT = (tod) => (tod === 'afternoon' ? -0.9 : tod === 'golden' ? -0.15 : 0.12);
+const CAR_GROUPS = [
+  ['Formula 1', CAR_CATALOG.filter((c) => c.class === 'f1')],
+  ['Le Mans', CAR_CATALOG.filter((c) => c.class !== 'f1' && c.class !== 'track')],
+  ['Track hypercars', CAR_CATALOG.filter((c) => c.class === 'track')],
+  ['Prototype', [PROTOTYPE]],
+];
+const MENU_CARS = CAR_GROUPS.flatMap(([, cars]) => cars);
+
+// Every persisted setting: its choices (or [min, max, step] range), default and menu copy.
+const SETTINGS_SCHEMA = {
+  circuit: { label: 'Circuit', def: DEFAULT_CIRCUIT, options: CIRCUITS.map((c) => [c.id, c.shortName]), hint: '' },
+  car: { label: 'Car', def: MENU_CARS[0].id, options: MENU_CARS.map((c) => [c.id, c.name]), hint: 'Choose a Formula 1 car, Le Mans car, track hypercar or the Alpenglow Prototype.' },
+  field: { label: 'Rivals', def: 'same', options: [['same', 'My class'], ['mixed', 'Mixed (F1 + Le Mans)']], hint: 'My class: rivals in the same kind of car as yours. Mixed: Formula 1 and Le Mans cars together, F1 at the front.' },
+  // the start, kept per kind of field: a grid with a Formula 1 car in it (startF1), or Le Mans cars only (startLM)
+  startF1: { label: 'Start', def: 'standing', options: [['standing', 'Standing start'], ['formation', 'Formation lap'], ['rolling', 'Rolling start']], hint: 'Standing start: the race begins on the grid. Formation lap: follow the field around a lap first, then the grid. Rolling start: a run-up to the line at pace.' },
+  startLM: { label: 'Start', def: 'rolling', options: [['rolling', 'Rolling start'], ['lemans', 'Le Mans start'], ['standing', 'Standing start'], ['formation', 'Formation lap']], hint: 'Rolling start: a run-up to the line at pace. Le Mans start: cars in echelon along the pit wall as drivers sprint across and climb in. Standing start: the race begins on the grid. Formation lap: a whole lap behind the pace first.' },
+  gridSize: { label: 'Grid size', def: 20, options: [[0, 'Drivers only'], [4, '4 cars'], [8, '8 cars'], [12, '12 cars'], [16, '16 cars'], [20, '20 cars']], hint: 'Drivers only: no AI rivals (alone on track in single player). Otherwise AI rivals fill the grid up to this many cars.' },
+  difficulty: { label: 'AI difficulty', def: 0.62, options: [[0.45, 'Rookie'], [0.62, 'Pro'], [0.78, 'Ace'], [0.92, 'Legend']], hint: 'How hard the AI rivals push.' },
+  weather: { label: 'Weather', def: 'clear', options: [['clear', 'Clear'], ['drying', 'Drying'], ['rain', 'Rain']], hint: 'Drying: a dry line on a damp track. Rain: standing water, spray and about a fifth less grip for everyone.' },
+  timeOfDay: { label: 'Time of day', def: 'afternoon', options: [['afternoon', 'Afternoon'], ['golden', 'Golden hour'], ['dusk', 'Dusk']], hint: 'Afternoon: a high sun and crisp shadows. Golden hour: a low, warm sun through the trees. Dusk: from golden hour into sunset and the blue hour, under the floodlights.' },
+  grid: { label: 'Grid position', def: 16, options: [[20, 'P20'], [16, 'P16'], [12, 'P12'], [8, 'P8'], [4, 'P4'], [1, 'Pole']], hint: 'Choose your starting position (on a smaller grid, at most last). Mixed fields keep your car within its class on the grid.' },
+  aids: { label: 'Driving aids', def: 'full', options: [['off', 'Off'], ['medium', 'Medium'], ['full', 'Full'], ['custom', 'Custom']], hint: 'Full: the car goes where the keys ask (recommended on keyboard). Medium: the electronics of a real track car. Off: the raw car.' },
+  abs: { label: 'ABS', def: 2, options: AID, hint: 'Stops the wheels locking under heavy braking.' },
+  tc: { label: 'Traction control', def: 2, options: AID, hint: 'Trims power when the rear tyres spin up.' },
+  sc: { label: 'Stability control', def: 2, options: AID, hint: 'Catches slides before they become spins.' },
+  steerHelp: { label: 'Steering help', def: 2, options: AID, hint: 'Full: a key asks for a share of the grip and the car follows. Medium: grip-scaled lock.' },
+  autoGears: { label: 'Gearbox', def: true, options: [[false, 'Manual'], [true, 'Auto']], hint: 'Manual: shift with Q / E, or X / B on a gamepad.' },
+  autoBoost: { label: 'Energy deploy', def: true, options: [[false, 'Manual'], [true, 'Auto']], hint: 'Auto deploys from the store where it gains most (F1 +100 kW Push-to-Pass alongside continuous 100 kW nominal hybrid; LMH / RB17 hybrid boost). Hold Shift or A to boost by hand.' },
+  camera: { label: 'Camera', def: 'chase', options: [['chase', 'Chase'], ['cockpit', 'Cockpit'], ['tcam', 'T-cam'], ['bonnet', 'Bonnet'], ['nose', 'Nose'], ['wing', 'Wing']], hint: 'Cycle with C or the Y button while driving. Hold B to look back.' },
+  haloInCockpit: { label: 'Halo in cockpit view', def: true, options: ONOFF, hint: 'Show the halo from the driver’s seat in Formula 1 cars.' },
+  quality: { label: 'Graphics quality', def: 'auto', options: [['auto', 'Auto'], ['low', 'Low'], ['medium', 'Medium'], ['high', 'High'], ['ultra', 'Ultra']], hint: 'Auto matches your display\'s refresh rate: it scales resolution and lighting detail (up to Ultra) to hold it.' },
+  renderScale: { label: 'Resolution scale', def: 1, options: [[0.5, '50%'], [0.67, '67%'], [0.75, '75%'], [0.85, '85%'], [1, '100%']], hint: 'Below 100% the image is rebuilt at full resolution from several frames (temporal upscaling).' },
+  motionBlur: { label: 'Motion blur', def: true, options: ONOFF, hint: '' },
+  hdr: { label: 'HDR output', def: true, options: ONOFF, hint: 'Used only when the display and browser support high dynamic range.' },
+  units: { label: 'Speed units', def: 'kmh', options: [['kmh', 'km/h'], ['mph', 'mph']], hint: '' },
+  volMaster: { label: 'Master volume', def: 0.8, range: [0, 1, 0.1], hint: '' },
+  volEngine: { label: 'Engine volume', def: 0.9, range: [0, 1, 0.1], hint: '' },
+  volEffects: { label: 'Effects volume', def: 0.8, range: [0, 1, 0.1], hint: '' },
+  contact: { label: 'Contact', def: 'ghost', options: [['ghost', 'Ghost cars'], ['full', 'Full contact']], hint: 'Network races. Ghost cars: drivers pass through each other and the rivals. Full contact: everyone collides.' },
+  hudMap: { label: 'Track map', def: 'zoom', options: [['zoom', 'Zoomed'], ['full', 'Circuit']], hint: 'Zoomed follows the car with the road ahead pointing up, so the next corners can be read early; it draws back as the speed rises. Circuit shows the whole lap.' },
+};
+
+const MINUS = '−', DASH = '–';
+const AERO_NAMES = { high: 'High DF', low: 'Low drag', brake: 'Air brake' };
+
+function el(tag, cls, text) {
+  const n = document.createElement(tag);
+  if (cls) n.className = cls;
+  if (text != null) n.textContent = text;
+  return n;
+}
+function addStat(parent, label, value, cls, small) {
+  const d = el('div'), b = el('b', cls || '', value);
+  if (small) b.append(el('small', '', small));
+  d.append(el('span', 'ag-cap', label), b);
+  parent.append(d);
+}
+const two = (n) => (n < 10 ? '0' : '') + n;
+// 1:42.318
+const fmtMs = (ms) => ((ms / 60000) | 0) + ':' + two(((ms % 60000) / 1000) | 0) + '.' + String(ms % 1000).padStart(3, '0');
+const fmtLap = (t) => (t > 0 && isFinite(t) ? fmtMs(Math.round(t * 1000)) : DASH + ':' + DASH + DASH + '.' + DASH + DASH + DASH);
+// (running clock: truncated, so it never shows a time not yet reached)
+const fmtRun = (t) => (t > 0 && isFinite(t) ? fmtMs(Math.floor(t * 1000)) : '0:00.000');
+// 3:21
+function fmtClock(t) {
+  if (!(t > 0) || !isFinite(t)) return '0:00';
+  const s = Math.floor(t);
+  return ((s / 60) | 0) + ':' + two(s % 60);
+}
+// +12.482 / −0.8 / +1:02.4 / "+1 LAP"
+function fmtGap(g, digits) {
+  if (typeof g === 'string') return g === 'LAP' ? '+1 LAP' : g;
+  if (typeof g !== 'number' || !isFinite(g)) return DASH;
+  const a = Math.abs(g), sign = g < 0 ? MINUS : '+';
+  if (a >= 60) return sign + ((a / 60) | 0) + ':' + two(Math.floor(a % 60)) + '.' + Math.floor((a * 10) % 10);
+  return sign + a.toFixed(digits);
+}
+function ordinal(n) {
+  const v = n % 100;
+  return n + (v > 10 && v < 14 ? 'th' : ['th', 'st', 'nd', 'rd'][Math.min(n % 10, 4)] || 'th');
+}
+const NOLAP = fmtLap(0);
+
+function validSetting(key, v) {
+  const sc = SETTINGS_SCHEMA[key];
+  if (sc.range) {
+    if (typeof v !== 'number' || !isFinite(v)) return sc.def;
+    return Math.round(Math.round(clamp(v, sc.range[0], sc.range[1]) / sc.range[2]) * sc.range[2] * 1000) / 1000;
+  }
+  return sc.options.some((o) => o[0] === v) ? v : sc.def;
+}
+function normalizeAssists(raw) {
+  const p = {};
+  for (const k of ASSIST_KEYS) p[k] = validSetting(k, raw && typeof raw === 'object' ? raw[k] : undefined);
+  if (!raw || typeof raw !== 'object' || !('aids' in raw)) p.aids = SETTINGS_SCHEMA.aids.def;
+  if (AID_PRESETS[p.aids]) Object.assign(p, AID_PRESETS[p.aids]); else p.aids = aidsPreset(p);
+  return p;
+}
+function loadSettings() {
+  let saved = null;
+  try { saved = JSON.parse(window.localStorage.getItem(STORE_KEY) || 'null'); } catch (e) { saved = null; }
+  const out = {};
+  if (saved && typeof saved === 'object' && saved.circuit === 'sauvenay') saved.circuit = 'sarthe'; // circuit id before the rename
+  for (const k in SETTINGS_SCHEMA) out[k] = validSetting(k, saved && typeof saved === 'object' ? saved[k] : undefined);
+  // Migrate flat saved driving aids to independent per-class profiles (f1 vs lmh), keeping the active class mirrored on out.
+  if (saved?.assistsByClass && typeof saved.assistsByClass === 'object') {
+    out.assistsByClass = { f1: normalizeAssists(saved.assistsByClass.f1), lmh: normalizeAssists(saved.assistsByClass.lmh) };
+  } else {
+    const migrated = normalizeAssists(saved);
+    out.assistsByClass = { f1: { ...migrated }, lmh: { ...migrated } };
+  }
+  Object.assign(out, out.assistsByClass[carClassOf(out.car)]);
+  return out;
+}
+function saveSettings(s) {
+  try { window.localStorage.setItem(STORE_KEY, JSON.stringify(s)); } catch (e) { /* storage unavailable: settings last for the session */ }
+}
+
+return { AID_KEYS, ASSIST_KEYS, carClassOf, assistsOf, circuitOf, lapsText, conditionsText, kickerText, introSunT, MENU_CARS, SETTINGS_SCHEMA, MINUS, DASH, NOLAP, AERO_NAMES, el, addStat, fmtLap, fmtRun, fmtClock, fmtGap, ordinal, validSetting, loadSettings, saveSettings };
+})();
+
+/* ==== devhooks.js ==== */
+__m["devhooks.js"] = (() => {
+// Developer, capture, and GPU profiling hooks attached to `app` (`window.__ag`).
+const { gpu } = __m["gpu/device.js"];
+const { v3 } = __m["core/math.js"];
+const { assistsOf } = __m["ui/settings.js"];
+
+function installDevHooks(app, { canvas, frame, flowTick, feedAudio, handlers, switchCircuit, isSwitching, nextTick }) {
+  app.look = (pos, target) => {
+    v3.copy(app.cam.pos, pos);
+    const dx = target[0] - pos[0], dy = target[1] - pos[1], dz = target[2] - pos[2];
+    app.cam.yaw = Math.atan2(-dx, -dz);
+    app.cam.pitch = Math.atan2(dy, Math.hypot(dx, dz));
+  };
+  // camera placed in track coordinates: at (s, d) raised by h, looking at a point `ahead` metres further along
+  app.lookTrack = (s, d = 0, h = 1.3, ahead = 40, d2 = 0, h2 = 0.6) => {
+    const a = app.track.toWorld(s, d), b = app.track.toWorld(s + ahead, d2);
+    app.look([a[0], a[1] + h, a[2]], [b[0], b[1] + h2, b[2]]);
+  };
+  app.renderFrames = async (n = 1, dt = 1 / 60) => {
+    for (let i = 0; i < n; i++) frame(dt);
+    await gpu.device.queue.onSubmittedWorkDone();
+  };
+  async function profileFrames(n, warmup, onSample) {
+    const r = app.renderer, wasPaused = app.paused;
+    app.paused = true; r.profile = true; r.profileLight = false;
+    try {
+      for (let i = 0; i < n; i++) {
+        frame(1 / 60);
+        await gpu.device.queue.onSubmittedWorkDone();
+        await nextTick();
+        const p = r.profiler && r.profiler.results;
+        if (p && i > warmup) onSample(p, r.profiler.stats);
+      }
+      return r;
+    } finally {
+      r.profile = false; app.paused = wasPaused;
+    }
+  }
+  // GPU timing from timestamp queries: renders n frames and returns the median frame time with a per-pass breakdown
+  // and draw-call / triangle counts. Uses the current camera (set freeCam / sizeOverride first).
+  app.gpuTime = async (n = 60) => {
+    const totals = [], acc = {};
+    let stats = null;
+    const r = await profileFrames(n, 4, (p, st) => {
+      totals.push(p.span);
+      for (const [l, ms] of p.passes) acc[l] = (acc[l] || 0) + ms;
+      stats = st;
+    });
+    totals.sort((a, b) => a - b);
+    const k = totals.length || 1, passes = {};
+    for (const l in acc) passes[l] = +(acc[l] / k).toFixed(3);
+    let draws = 0, tris = 0;
+    for (const l in stats || {}) { draws += stats[l].draws; tris += stats[l].tris; }
+    return { median: +(totals[totals.length >> 1] || 0).toFixed(3), scale: r.renderScale, size: [r.width, r.height], passes, draws, tris, stats };
+  };
+  // Like gpuTime, but the best of n frames for every pass and for the whole frame: other tabs sharing the GPU stretch
+  // the averages, never the minimum.
+  app.gpuBest = async (n = 30) => {
+    const best = {};
+    let span = Infinity;
+    const r = await profileFrames(n, 3, (p) => {
+      span = Math.min(span, p.span);
+      for (const [l, ms] of p.passes) best[l] = Math.min(best[l] ?? Infinity, ms);
+    });
+    for (const l in best) best[l] = +best[l].toFixed(3);
+    return { span: +span.toFixed(3), size: [r.width, r.height], passes: best };
+  };
+  async function saveShot(name, sheet, withSize) {
+    const blob = await new Promise((r) => sheet.toBlob(r, 'image/png'));
+    const res = await fetch('/__save?name=' + name, { method: 'POST', body: blob });
+    return (await res.text()) + (withSize ? ` ${sheet.width}x${sheet.height}` : '') + (gpu.errors.length ? ` errors:${gpu.errors.length}` : '');
+  }
+  // Renders views into one contact sheet and stores it under shots/ via the dev server.
+  // views: [{ pos, target } | { s, d, h, ahead, d2, h2 } | { game: true }, ...], each with an optional fn() run first
+  app.sheet = async (name, views, cols = 2, w = 960, h = 540, frames = 12) => {
+    const rows = Math.ceil(views.length / cols);
+    const sheet = document.createElement('canvas');
+    sheet.width = cols * w; sheet.height = rows * h;
+    const ctx = sheet.getContext('2d');
+    const wasPaused = app.paused, gamePaused = app.game ? app.game.paused : false;
+    app.paused = true; app.sizeOverride = [w, h];
+    if (app.game) app.game.paused = true;
+    try {
+      for (let i = 0; i < views.length; i++) {
+        const v = views[i];
+        app.freeCam = !v.game;
+        if (v.game) { /* car camera */ } else if (v.pos) app.look(v.pos, v.target); else app.lookTrack(v.s, v.d, v.h, v.ahead, v.d2, v.h2);
+        if (v.fn) v.fn();
+        app.renderer.resetHistory = true;
+        for (let k = 0; k < frames; k++) frame(1 / 60);
+        ctx.drawImage(canvas, (i % cols) * w, Math.floor(i / cols) * h);
+      }
+    } finally {
+      app.sizeOverride = null; app.paused = wasPaused; app.freeCam = false;
+      if (app.game) app.game.paused = gamePaused;
+    }
+    return saveShot(name, sheet, true);
+  };
+  // Filmstrip: steps the whole loop with tick(dt) at a fixed canvas size and stores every `every`-th frame (n tiles).
+  // crop: [x, y, w, h] of the canvas to keep per tile (default: whole canvas scaled into the tile).
+  app.film = async (name, n = 6, cols = 3, w = 960, h = 540, every = 1, dt = 1 / 60, crop = null) => {
+    const tw = crop ? crop[2] : w, th = crop ? crop[3] : h, rows = Math.ceil(n / cols);
+    const sheet = document.createElement('canvas'); sheet.width = cols * tw; sheet.height = rows * th;
+    const ctx = sheet.getContext('2d'), wasPaused = app.paused;
+    app.paused = true; app.sizeOverride = [w, h];
+    try {
+      for (let i = 0; i < n; i++) {
+        for (let k = 0; k < every; k++) app.tick(dt);
+        const sx = crop ? crop[0] : 0, sy = crop ? crop[1] : 0;
+        ctx.drawImage(canvas, sx, sy, tw, th, (i % cols) * tw, Math.floor(i / cols) * th, tw, th);
+      }
+    } finally {
+      app.sizeOverride = null; app.paused = wasPaused;
+    }
+    return saveShot(name, sheet, false);
+  };
+  // Fast-forwards the race without rendering (seconds of game time).
+  app.sim = (seconds, dt = 1 / 60) => {
+    const g = app.game;
+    for (let t = 0; t < seconds; t += dt) g.update(dt);
+    return g.race.phase + ' t=' + g.race.time.toFixed(1);
+  };
+  // A race from grid slot `slot`, past the formation lap and `seconds` in, with the loop paused (for captures).
+  // weather: a 'Weather' setting to race in; auto: the player's car is driven by the AI, so the camera travels at speed.
+  app.devRace = (slot = 7, seconds = 9, weather, auto = false) => {
+    if (weather) app.ui.settings.weather = weather;
+    handlers.onStart({ playerSlot: slot, difficulty: 0.62, grid: slot + 1, assists: assistsOf(app.ui.settings), weather: app.ui.settings.weather });
+    handlers.onSkipIntro(); app.game.skipFormation(); app.paused = true;
+    if (auto) app.game.race.player.aiActive = true;
+    return app.sim(seconds);
+  };
+  // One full-size capture of a single view (see sheet for the view forms).
+  app.shot = (name, view, w = 1600, h = 900, frames = 24) => app.sheet(name, [view], 1, w, h, frames);
+  // A view from the car camera's side: lookCar wrapped as a sheet view.
+  app.carView = (right, up, back, tUp = 0.45, i = -1) => ({ pos: [0, 0, 0], target: [0, 0, 1], fn: () => app.lookCar(i < 0 ? app.game.race.playerIndex : i, right, up, back, tUp) });
+  // A view relative to a car (index in grid order): offset in the car's frame (right, up, back), looking at the car.
+  app.lookCar = (i, right, up, back, tUp = 0.5) => {
+    const rs = app.game.rs[i], c = app.game.race.cars[i];
+    const p = [rs.pos[0] + c.right[0] * right + c.up[0] * up - c.fwd[0] * back, rs.pos[1] + c.right[1] * right + c.up[1] * up - c.fwd[1] * back, rs.pos[2] + c.right[2] * right + c.up[2] * up - c.fwd[2] * back];
+    app.look(p, [rs.pos[0], rs.pos[1] + tUp, rs.pos[2]]);
+  };
+  // One step of the whole loop, for driving the game from a script when the tab is not animating.
+  app.tick = (dt = 1 / 60) => { if (app.switching) return; flowTick(dt); frame(dt); feedAudio(dt); }; // like loop(): no frames mid-switch
+  // Standard sheet views for sky and light checks: pit straight, lakeside toward the sun, forest straight, high valley
+  // toward and away from the sun.
+  app.skyViews = (t) => {
+    const a = app.track.toWorld(60, 0), fn = () => app.dusk(t);
+    return [
+      { s: 60, d: 0, h: 1.6, ahead: 60, d2: 0, h2: 4, fn }, { s: 3350, d: 0, h: 1.6, ahead: 60, d2: 0, h2: 6, fn },
+      { s: 1500, d: 2, h: 1.5, ahead: 25, d2: 6, h2: 0.4, fn },
+      { pos: [a[0] + 600, a[1] + 380, a[2] + 900], target: [a[0] - 1500, a[1] + 900, a[2] - 1200], fn },
+      { pos: [a[0] + 600, a[1] + 380, a[2] + 900], target: [a[0] + 3000, a[1] + 1400, a[2] + 1500], fn },
+    ];
+  };
+  // A view from track position s looking toward the sun (yaw: radians to the side), for sun shafts and backlit clouds.
+  app.sunView = (s, t, h = 1.6, yaw = 0) => ({ pos: [0, 0, 0], target: [0, 0, 1], fn: () => {
+    app.dusk(t);
+    const a = app.track.toWorld(s, 0), S = app.renderer.sunDir, c = Math.cos(yaw), sn = Math.sin(yaw);
+    app.look([a[0], a[1] + h, a[2]], [a[0] + (S[0] * c - S[2] * sn) * 100, a[1] + h + S[1] * 100 + 3, a[2] + (S[0] * sn + S[2] * c) * 100]);
+  } });
+  // Sets the evening directly while the game is paused (developer sheets).
+  app.dusk = (t) => { const g = app.game; g.evening = g.eveningTarget = t; app.setEvening(t); app.renderer.farfield.dirty = true; };
+  // Circuit switch as the title menu does it (also persists the choice); resolves when the new world is up.
+  app.switchCircuit = async (id) => { app.ui.setSetting('circuit', id); if (app.flow !== 'title') await switchCircuit(id); else while (isSwitching() || app.switching) await new Promise((r) => setTimeout(r, 50)); return { id: app.world.id, ms: app.timings.switch, mem: { ...gpu.mem } }; };
+  app.gpuMem = () => ({ ...gpu.mem });
+}
+
+return { installDevHooks };
+})();
+
 /* ==== world/people/driverbody.js ==== */
 __m["world/people/driverbody.js"] = (() => {
 // Generated by tools/import_driver.mjs from MakeHuman CC0 base mesh, rig, weights & targets (MakeHuman Team). Do not edit.
@@ -41734,7 +41940,7 @@ __m["game/flashback.js"] = (() => {
 
 // References and fixed data, not state: shared objects, parameters, the line and the AI (inactive for the player),
 // scratch buffers that every step rewrites, and the gap marks (only used to compare cars).
-const SKIP = new Set(['track', 'p', 'events', '_overtakeField', 'tire', 'input', 'assists', '_tf', '_loc', '_psurf', '_esf',
+const SKIP = new Set(['track', 'p', 'events', 'tire', 'input', 'assists', '_tf', '_loc', '_psurf', '_esf',
   '_frame', 'model', 'line', 'entry', '_humanAssists', 'ai', '_marks', '_e', '_dt']);
 const RACE = ['time', 'clock', 'tick', 'acc', 'alpha', 'bestLap', 'bestLapCar', 'bestSectors'];
 
@@ -42471,9 +42677,6 @@ const linearRGB = (rgb) => rgb.map((s) => s <= 0.04045 ? s / 12.92 : ((s + 0.055
 const NO_TYRE_COLOR = [0, 0, 0];
 const G = 9.81;
 
-// F1 active aero is two homologated states: corner mode, and straight mode in the FIA zones
-const F1_AERO_NAMES = { high: 'Corner mode', low: 'Straight mode', brake: 'Corner mode' };
-
 class DriverHead {
   constructor() {
     this.angle = [0, 0, 0]; this.velocity = [0, 0, 0]; this.pose = [0, 0, 0];
@@ -42633,20 +42836,19 @@ class Game {
     });
     this.carModels = this.entries.map((e) => models[e.modelIdx]);
     this.heads = this.carModels.map(() => new DriverHead());
-    this.overtakeRequested = false; this.overtakeOn = false;
     this.snap = null;
     this.flashback?.clear(); this._fbShown = 0; this._lapRec = null; this._lapRecT = -1;
     // the Start setting is kept per kind of field: a grid with an F1 car in it, or Le Mans cars only
     const start = opts.start ?? (this.carModels.some((m) => modelClass(m) === 'f1') ? opts.startF1 : opts.startLM);
     this.race = new Race({
-      track: this.track, laps: opts.laps ?? 3, carCount: n, playerSlot: slot, setup: opts.setup, grip: opts.grip,
-      models: this.carModels, start, skipFormationLap: opts.skipFormationLap, flyingStart: opts.hotlap && !demo ? { distance: 1000 } : null,
+      track: this.track, laps: opts.laps ?? 3, carCount: n, playerSlot: slot, grip: opts.grip,
+      models: this.carModels, start, flyingStart: opts.hotlap && !demo ? { distance: 1000 } : null,
       difficulty: opts.difficulty ?? 0.62, assists: { ...DEFAULT_ASSISTS, ...(opts.assists || {}) }, seed: opts.seed ?? 20261121,
       role: opts.role, humanSlots: opts.humans?.map((h) => h.slot), ghostHumans: opts.ghostHumans,
     });
     // what a race server needs to run the same race (server/room.mjs): the car models as physics metadata only
     const r = this.race;
-    this.raceOptions = { laps: r.laps, setup: opts.setup, grip: r.grip, start: r.start, difficulty: r.difficulty,
+    this.raceOptions = { laps: r.laps, grip: r.grip, start: r.start, difficulty: r.difficulty,
       models: this.carModels.map((m) => ({ id: m.id, class: m.class, dims: m.dims })) };
     this.entries.forEach((e, i) => {
       const mdl = this.carModels[i];
@@ -42675,9 +42877,6 @@ class Game {
       }
     });
     if (this.people) this.people.visible = n;
-    if (this.cars.setActiveBlas && this.cars.setActiveBlas(chosenIdx) && this.renderer && this.renderer.rt) {
-      this.renderer.setScene(this.renderer.rt, this.renderer.signTex);
-    }
     this.cars.visible = n;
     if (this.fx) this.fx.clear();
     this._fxAcc = new Float32Array(n * 4);
@@ -42778,14 +42977,6 @@ class Game {
         this.camera.panYaw = 0;
         this.camera.panPitch = 0;
       }
-      // F1: Shift / pad A toggles Overtake on and off (it stays on until pressed again or the store runs dry);
-      // other classes keep hold-to-boost
-      if (inp && pl?.p.carClass === 'f1') {
-        if (inp.boostHit) this.overtakeOn = !this.overtakeOn;
-        if (pl.boostEnergy <= pl.p.boostReserve || pl.aiActive) this.overtakeOn = false;
-        inp.boost = this.overtakeOn;
-      }
-      this.overtakeRequested = !!inp?.boost && !pl?.aiActive;
       // hotlap flashback: held, the run steps back through the last ~15 s instead of advancing
       const fb = this.opts.hotlap && pl && !pl.finished ? (this.flashback ??= new Flashback()) : null;
       if (fb && inp?.rewind && fb.rewind(pl, race, dt, this)) {
@@ -43137,12 +43328,12 @@ class Game {
     s.isF1 = modelClass(this.carModels[race.playerIndex]) === 'f1';
     s.energyName = s.isF1 ? 'ERS' : 'Hybrid';
     s.straightMode = !!ae.straightMode;
-    // Overtake (F1): 0 off, 1 switched on (waiting for full throttle), 2 deploying the extra 100 kW
-    s.overtake = s.isF1 ? (this.overtakeOn ? (pl.overtake === 2 ? 2 : 1) : 0) : this.overtakeRequested && pl.boostActive ? 2 : 0;
+    s.zoneAvailable = !!ae.zoneAvailable;
+    // Push-to-Pass (F1): 2 while deploying +100 kW from the store, 0 otherwise
+    s.overtake = s.isF1 ? (pl.overtake | 0) : 0;
     s.haloHud = s.isF1 && s.view === 'tcam' && !s.rearView ? this._projectHaloHud(race.playerIndex) : null;
     s.regen = pl.regenPower > 2000;                                  // harvesting under braking
     s.aeroMode = ae.airBrake > 0.3 ? 'brake' : (s.isF1 ? ae.straightMode > 0 : ae.lowDrag > 0.5) ? 'low' : 'high';
-    s.aeroNames = s.isF1 ? F1_AERO_NAMES : null;
     // apparent height of the wheel display (CSS px): below a readable size the cockpit view adds a small speed read-out
     s.wheelDisplay = !!A.wheelDisplay; s.displayPx = 0;
     if (!s.isF1 && s.view === 'cockpit' && A.wheelDisplay) {
@@ -43290,7 +43481,7 @@ class Input {
     this.touch = null;                 // optional { active, steer, throttle, brake, boost } supplied by the UI
     this.mouseCapture = false;         // true during active HUD gameplay: mouse movement pans the camera
     this._mdx = 0; this._mdy = 0;
-    this.state = { steer: 0, throttle: 0, brake: 0, handbrake: 0, shiftUp: false, shiftDown: false, boost: false, boostHit: false, interact: false, lookX: 0, lookY: 0 };
+    this.state = { steer: 0, throttle: 0, brake: 0, handbrake: 0, shiftUp: false, shiftDown: false, boost: false, boostHit: false, straightHit: false, interact: false, rewind: false, lookX: 0, lookY: 0 };
     this.actions = { camera: false, respawn: false, skip: false, netStats: false };      // edge events from keyboard or gamepad
     this.pad = { up: false, down: false, left: false, right: false, accept: false, back: false, pause: false };   // gamepad-only menu navigation
     const drive = new Set(['ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight', 'Space', 'KeyW', 'KeyA', 'KeyS', 'KeyD']);
@@ -43332,9 +43523,10 @@ class Input {
     let steer = ks.steer, throttle = ks.throttle, brake = ks.brake;
     let handbrake = down('KeyH') ? 1 : 0, boost = down('ShiftLeft', 'ShiftRight'), boostHit = hit('ShiftLeft', 'ShiftRight');
     let up = hit('KeyE', 'KeyX'), dn = hit('KeyQ', 'KeyZ');
-    let interact = hit('KeyE', 'KeyF');                      // Le Mans start: open door / enter car
+    let interact = hit('KeyE');                              // Le Mans start: open door / enter car
     let lookBack = down('KeyB');                             // held: the rear-facing onboard camera
-    let rewind = down('KeyF');                               // held: flashback (hotlap sessions)
+    let rewind = down('Backspace');                          // held: flashback (hotlap sessions)
+    let straightHit = hit('KeyF');                           // edge: toggle F1 straight mode inside FIA zone
     a.camera = hit('KeyC'); a.respawn = hit('KeyR'); a.skip = hit('Enter'); a.netStats = hit('F8');
     const pd = this.pad;
     pd.up = pd.down = pd.left = pd.right = pd.accept = pd.back = pd.pause = false;
@@ -43352,7 +43544,8 @@ class Input {
       else if (want !== 0 || kt || kb) this.usingPad = false;
       if (this.usingPad) { steer = sx; throttle = gt; brake = gb; this.shaper.sync(sx, gt, gb); }
       boost = boost || b(0) > 0.5;
-      boostHit = edge(26, b(0) > 0.5) || boostHit;     // a press (latched between polls): toggles F1 Overtake
+      boostHit = edge(26, b(0) > 0.5) || boostHit;     // a press (latched between polls): Push-to-Pass / interact
+      straightHit = edge(27, b(12) > 0.5) || straightHit;    // D-pad up: toggle F1 straight mode
       interact = interact || boostHit;
       lookBack = lookBack || b(10) > 0.5;                    // left stick click
       rewind = rewind || b(11) > 0.5;                        // right stick click
@@ -43372,7 +43565,7 @@ class Input {
     pr.clear();
     s.keyboardSteer = !(p && this.usingPad) && !tLive;
     s.steer = clamp(steer, -1, 1); s.throttle = clamp(throttle, 0, 1); s.brake = clamp(brake, 0, 1);
-    s.handbrake = handbrake; s.boost = boost; s.boostHit = boostHit; s.shiftUp = up; s.shiftDown = dn; s.interact = interact; s.lookBack = lookBack; s.rewind = rewind;
+    s.handbrake = handbrake; s.boost = boost; s.boostHit = boostHit; s.straightHit = straightHit; s.shiftUp = up; s.shiftDown = dn; s.interact = interact; s.lookBack = lookBack; s.rewind = rewind;
     s.lookX = this._mdx; s.lookY = this._mdy;
     this._mdx = 0; this._mdy = 0;
     return s;
@@ -44427,7 +44620,7 @@ __m["ui/onboard.js"] = (() => {
 //   display: { size: [w, h], levels: [canvas x3] (mip 0..2), dirty: bool }   the wheel's screen, redrawn by update()
 // Snapshot fields used beyond the standard HUD contract (all optional, see Game.snapshot):
 //   view 'cockpit' | ..., topGear, regen, aeroMode 'high' | 'low' | 'brake', wheelDisplay (bool),
-//   isF1, straightMode, overtake, energyName
+//   isF1, straightMode, zoneAvailable, overtake, energyName
 const { clamp } = __m["core/math.js"];
 const { DISPLAY_SIZE } = __m["render/cars.js"];
 
@@ -44467,8 +44660,8 @@ function drawDisplay(ctx, s, v, unit) {
   const dl = s.delta, hasDelta = typeof dl === 'number' && isFinite(dl) && racing;
   if (s.isF1) {
     // Keep the readouts on either side of the centreline, which can be occluded by the wheel mount.
-    cap(s.straightMode ? 'STRAIGHT' : 'CORNER', 22, 31, 'left', s.straightMode ? ICE : DIM);
-    cap('OVERTAKE', W - 22, 31, 'right', s.overtake === 2 ? GREEN : s.overtake === 1 ? ICE : DIM);
+    cap(s.straightMode ? 'STRAIGHT' : s.zoneAvailable ? 'ZONE [F]' : 'CORNER', 22, 31, 'left', s.straightMode ? ICE : s.zoneAvailable ? GREEN : DIM);
+    cap('OVERTAKE', W - 22, 31, 'right', s.overtake === 2 || s.boostActive ? GREEN : DIM);
     const lit = Math.round(clamp((s.rpm / rshift - 0.6) / 0.4, 0, 1) * 15);
     for (let i = 0; i < 15; i++) {
       ctx.fillStyle = shift ? ICE : i >= lit ? '#262b36' : i < 5 ? GREEN : i < 10 ? '#ff5148' : '#6ab8ff';
@@ -44557,141 +44750,6 @@ function createOnboard({ unitK, unitName }) {
 return { createOnboard };
 })();
 
-/* ==== ui/settings.js ==== */
-__m["ui/settings.js"] = (() => {
-// Settings schema, persistence, circuit/conditions copy, formatters and DOM helpers for the UI layer.
-const { clamp } = __m["core/math.js"];
-const { CIRCUITS, DEFAULT_CIRCUIT } = __m["world/circuits/index.js"];
-const { CAR_CATALOG } = __m["world/carassets.js"];
-const { PROTOTYPE } = __m["world/carslot.js"];
-const { AID_PRESETS, aidsPreset } = __m["sim/aids.js"];
-
-const STORE_KEY = 'alpenglow.settings.v1';
-const AID = [[0, 'Off'], [1, 'Medium'], [2, 'Full']];
-const AID_KEYS = ['aids', 'abs', 'tc', 'sc', 'steerHelp'];
-const ASSIST_KEYS = [...AID_KEYS, 'autoGears', 'autoBoost'];
-const assistsOf = (s) => Object.fromEntries(ASSIST_KEYS.map((k) => [k, s[k]]));
-const ONOFF = [[false, 'Off'], [true, 'On']];
-const circuitOf = (id) => CIRCUITS.find((c) => c.id === id) || CIRCUITS[0];
-const lapsText = (n) => n + (n === 1 ? ' lap' : ' laps');
-const conditionsText = (tod, weather) => {
-  const light = tod === 'afternoon' ? 'Afternoon sun' : tod === 'golden' ? 'Golden hour' : 'Golden hour → blue hour';
-  return light + (weather === 'rain' ? ' · Rain' : weather === 'drying' ? ' · Drying track' : '');
-};
-const kickerText = (tod) => (tod === 'afternoon' ? 'Afternoon race' : tod === 'golden' ? 'Golden hour race' : 'Tonight’s race');
-const introSunT = (tod) => (tod === 'afternoon' ? -0.9 : tod === 'golden' ? -0.15 : 0.12);
-const CAR_GROUPS = [
-  ['Formula 1', CAR_CATALOG.filter((c) => c.class === 'f1')],
-  ['Le Mans', CAR_CATALOG.filter((c) => c.class !== 'f1' && c.class !== 'track')],
-  ['Track hypercars', CAR_CATALOG.filter((c) => c.class === 'track')],
-  ['Prototype', [PROTOTYPE]],
-];
-const MENU_CARS = CAR_GROUPS.flatMap(([, cars]) => cars);
-
-// Every persisted setting: its choices (or [min, max, step] range), default and menu copy.
-const SETTINGS_SCHEMA = {
-  circuit: { label: 'Circuit', def: DEFAULT_CIRCUIT, options: CIRCUITS.map((c) => [c.id, c.shortName]), hint: '' },
-  car: { label: 'Car', def: MENU_CARS[0].id, options: MENU_CARS.map((c) => [c.id, c.name]), hint: 'Choose a Formula 1 car, Le Mans car, track hypercar or the Alpenglow Prototype.' },
-  field: { label: 'Rivals', def: 'same', options: [['same', 'My class'], ['mixed', 'Mixed (F1 + Le Mans)']], hint: 'My class: rivals in the same kind of car as yours. Mixed: Formula 1 and Le Mans cars together, F1 at the front.' },
-  // the start, kept per kind of field: a grid with a Formula 1 car in it (startF1), or Le Mans cars only (startLM)
-  startF1: { label: 'Start', def: 'standing', options: [['standing', 'Standing start'], ['formation', 'Formation lap'], ['rolling', 'Rolling start']], hint: 'Standing start: the race begins on the grid. Formation lap: follow the field around a lap first, then the grid. Rolling start: a run-up to the line at pace.' },
-  startLM: { label: 'Start', def: 'rolling', options: [['rolling', 'Rolling start'], ['lemans', 'Le Mans start'], ['standing', 'Standing start'], ['formation', 'Formation lap']], hint: 'Rolling start: a run-up to the line at pace. Le Mans start: cars in echelon along the pit wall as drivers sprint across and climb in. Standing start: the race begins on the grid. Formation lap: a whole lap behind the pace first.' },
-  setup: { label: 'Tyres', def: 'circuit', options: [['circuit', 'Circuit default'], ['standard', 'Race slick'], ['qualifying', 'Quali slick']], hint: 'Le Mans cars and the prototype. Quali slick: more grip, a sharper limit. Spa defaults to the quali slick.' },
-  gridSize: { label: 'Grid size', def: 20, options: [[0, 'Drivers only'], [4, '4 cars'], [8, '8 cars'], [12, '12 cars'], [16, '16 cars'], [20, '20 cars']], hint: 'Drivers only: no AI rivals (alone on track in single player). Otherwise AI rivals fill the grid up to this many cars.' },
-  difficulty: { label: 'AI difficulty', def: 0.62, options: [[0.45, 'Rookie'], [0.62, 'Pro'], [0.78, 'Ace'], [0.92, 'Legend']], hint: 'How hard the AI rivals push.' },
-  weather: { label: 'Weather', def: 'clear', options: [['clear', 'Clear'], ['drying', 'Drying'], ['rain', 'Rain']], hint: 'Drying: a dry line on a damp track. Rain: standing water, spray and about a fifth less grip for everyone.' },
-  timeOfDay: { label: 'Time of day', def: 'afternoon', options: [['afternoon', 'Afternoon'], ['golden', 'Golden hour'], ['dusk', 'Dusk']], hint: 'Afternoon: a high sun and crisp shadows. Golden hour: a low, warm sun through the trees. Dusk: from golden hour into sunset and the blue hour, under the floodlights.' },
-  grid: { label: 'Grid position', def: 16, options: [[20, 'P20'], [16, 'P16'], [12, 'P12'], [8, 'P8'], [4, 'P4'], [1, 'Pole']], hint: 'Choose your starting position (on a smaller grid, at most last). Mixed fields keep your car within its class on the grid.' },
-  aids: { label: 'Driving aids', def: 'full', options: [['off', 'Off'], ['medium', 'Medium'], ['full', 'Full'], ['custom', 'Custom']], hint: 'Full: the car goes where the keys ask (recommended on keyboard). Medium: the electronics of a real track car. Off: the raw car.' },
-  abs: { label: 'ABS', def: 2, options: AID, hint: 'Stops the wheels locking under heavy braking.' },
-  tc: { label: 'Traction control', def: 2, options: AID, hint: 'Trims power when the rear tyres spin up.' },
-  sc: { label: 'Stability control', def: 2, options: AID, hint: 'Catches slides before they become spins.' },
-  steerHelp: { label: 'Steering help', def: 2, options: AID, hint: 'Full: a key asks for a share of the grip and the car follows. Medium: grip-scaled lock.' },
-  autoGears: { label: 'Gearbox', def: true, options: [[false, 'Manual'], [true, 'Auto']], hint: 'Manual: shift with Q / E, or X / B on a gamepad.' },
-  autoBoost: { label: 'Energy deploy', def: true, options: [[false, 'Manual'], [true, 'Auto']], hint: 'Auto spends the battery at full throttle where it gains most. Shift always boosts by hand.' },
-  camera: { label: 'Camera', def: 'chase', options: [['chase', 'Chase'], ['cockpit', 'Cockpit'], ['tcam', 'T-cam'], ['bonnet', 'Bonnet'], ['nose', 'Nose'], ['wing', 'Wing']], hint: 'Cycle with C or the Y button while driving. Hold B to look back.' },
-  haloInCockpit: { label: 'Halo in cockpit view', def: true, options: ONOFF, hint: 'Show the halo from the driver’s seat in Formula 1 cars.' },
-  quality: { label: 'Graphics quality', def: 'auto', options: [['auto', 'Auto'], ['low', 'Low'], ['medium', 'Medium'], ['high', 'High'], ['ultra', 'Ultra']], hint: 'Auto matches your display\'s refresh rate: it scales resolution and lighting detail (up to Ultra) to hold it.' },
-  renderScale: { label: 'Resolution scale', def: 1, options: [[0.5, '50%'], [0.67, '67%'], [0.75, '75%'], [0.85, '85%'], [1, '100%']], hint: 'Below 100% the image is rebuilt at full resolution from several frames (temporal upscaling).' },
-  motionBlur: { label: 'Motion blur', def: true, options: ONOFF, hint: '' },
-  hdr: { label: 'HDR output', def: true, options: ONOFF, hint: 'Used only when the display and browser support high dynamic range.' },
-  units: { label: 'Speed units', def: 'kmh', options: [['kmh', 'km/h'], ['mph', 'mph']], hint: '' },
-  volMaster: { label: 'Master volume', def: 0.8, range: [0, 1, 0.1], hint: '' },
-  volEngine: { label: 'Engine volume', def: 0.9, range: [0, 1, 0.1], hint: '' },
-  volEffects: { label: 'Effects volume', def: 0.8, range: [0, 1, 0.1], hint: '' },
-  contact: { label: 'Contact', def: 'ghost', options: [['ghost', 'Ghost cars'], ['full', 'Full contact']], hint: 'Network races. Ghost cars: drivers pass through each other and the rivals. Full contact: everyone collides.' },
-  hudMap: { label: 'Track map', def: 'zoom', options: [['zoom', 'Zoomed'], ['full', 'Circuit']], hint: 'Zoomed follows the car with the road ahead pointing up, so the next corners can be read early; it draws back as the speed rises. Circuit shows the whole lap.' },
-};
-
-const MINUS = '−', DASH = '–';
-const AERO_NAMES = { high: 'High DF', low: 'Low drag', brake: 'Air brake' };
-
-function el(tag, cls, text) {
-  const n = document.createElement(tag);
-  if (cls) n.className = cls;
-  if (text != null) n.textContent = text;
-  return n;
-}
-function addStat(parent, label, value, cls, small) {
-  const d = el('div'), b = el('b', cls || '', value);
-  if (small) b.append(el('small', '', small));
-  d.append(el('span', 'ag-cap', label), b);
-  parent.append(d);
-}
-const two = (n) => (n < 10 ? '0' : '') + n;
-// 1:42.318
-const fmtMs = (ms) => ((ms / 60000) | 0) + ':' + two(((ms % 60000) / 1000) | 0) + '.' + String(ms % 1000).padStart(3, '0');
-const fmtLap = (t) => (t > 0 && isFinite(t) ? fmtMs(Math.round(t * 1000)) : DASH + ':' + DASH + DASH + '.' + DASH + DASH + DASH);
-// (running clock: truncated, so it never shows a time not yet reached)
-const fmtRun = (t) => (t > 0 && isFinite(t) ? fmtMs(Math.floor(t * 1000)) : '0:00.000');
-// 3:21
-function fmtClock(t) {
-  if (!(t > 0) || !isFinite(t)) return '0:00';
-  const s = Math.floor(t);
-  return ((s / 60) | 0) + ':' + two(s % 60);
-}
-// +12.482 / −0.8 / +1:02.4 / "+1 LAP"
-function fmtGap(g, digits) {
-  if (typeof g === 'string') return g === 'LAP' ? '+1 LAP' : g;
-  if (typeof g !== 'number' || !isFinite(g)) return DASH;
-  const a = Math.abs(g), sign = g < 0 ? MINUS : '+';
-  if (a >= 60) return sign + ((a / 60) | 0) + ':' + two(Math.floor(a % 60)) + '.' + Math.floor((a * 10) % 10);
-  return sign + a.toFixed(digits);
-}
-function ordinal(n) {
-  const v = n % 100;
-  return n + (v > 10 && v < 14 ? 'th' : ['th', 'st', 'nd', 'rd'][Math.min(n % 10, 4)] || 'th');
-}
-const NOLAP = fmtLap(0);
-
-function validSetting(key, v) {
-  const sc = SETTINGS_SCHEMA[key];
-  if (sc.range) {
-    if (typeof v !== 'number' || !isFinite(v)) return sc.def;
-    return Math.round(Math.round(clamp(v, sc.range[0], sc.range[1]) / sc.range[2]) * sc.range[2] * 1000) / 1000;
-  }
-  return sc.options.some((o) => o[0] === v) ? v : sc.def;
-}
-function loadSettings() {
-  let saved = null;
-  try { saved = JSON.parse(window.localStorage.getItem(STORE_KEY) || 'null'); } catch (e) { saved = null; }
-  const out = {};
-  if (saved && typeof saved === 'object' && saved.circuit === 'sauvenay') saved.circuit = 'sarthe'; // circuit id before the rename
-  // (the start was one on/off setting that only Formula 1 fields followed)
-  if (saved && typeof saved === 'object' && saved.skipFormationLap === false && !('startF1' in saved)) saved.startF1 = 'formation';
-  for (const k in SETTINGS_SCHEMA) out[k] = validSetting(k, saved && typeof saved === 'object' ? saved[k] : undefined);
-  // settings saved before the aids preset existed adopt the default preset; a named preset always sets its four levels
-  if (!saved || typeof saved !== 'object' || !('aids' in saved)) out.aids = SETTINGS_SCHEMA.aids.def;
-  if (AID_PRESETS[out.aids]) Object.assign(out, AID_PRESETS[out.aids]); else out.aids = aidsPreset(out);
-  return out;
-}
-function saveSettings(s) {
-  try { window.localStorage.setItem(STORE_KEY, JSON.stringify(s)); } catch (e) { /* storage unavailable: settings last for the session */ }
-}
-
-return { AID_KEYS, ASSIST_KEYS, assistsOf, circuitOf, lapsText, conditionsText, kickerText, introSunT, MENU_CARS, SETTINGS_SCHEMA, MINUS, DASH, NOLAP, AERO_NAMES, el, addStat, fmtLap, fmtRun, fmtClock, fmtGap, ordinal, validSetting, loadSettings, saveSettings };
-})();
-
 /* ==== ui/menu.js ==== */
 __m["ui/menu.js"] = (() => {
 // Focusable menu widget, controls legend, word-mark, evening sun dial, and contour-map backdrop.
@@ -44731,10 +44789,11 @@ function buildLegend() {
     ['Steer', ['←', '→', '/', 'A', 'D'], ['L stick']],
     ['Throttle', ['↑', '/', 'W'], ['RT']],
     ['Brake', ['↓', '/', 'S', '/', 'Space'], ['LT']],
-    ['Hybrid boost · F1 Overtake on/off', ['Shift'], ['A']],
+    ['Hybrid boost · F1 Push-to-Pass', ['Shift'], ['A']],
+    ['Straight mode (F1 zone)', ['F'], ['D-pad ↑']],
     ['Shift down · up', ['Q', 'E', '/', 'Z', 'X'], ['X', 'B', '/', 'LB', 'RB']],
     ['Handbrake', ['H'], null],
-    ['Flashback (hotlap, hold)', ['F'], ['R3']],
+    ['Flashback (hotlap, hold)', ['Backspace'], ['R3']],
     ['Camera', ['C'], ['Y']],
     ['Look back', ['B'], ['L3']],
     ['Reset to track', ['R'], ['Back']],
@@ -44860,8 +44919,9 @@ function createMenu(host, hintEl, api) {
     const def = m.pages[name];
     m.page = name; m.rows = [];
     host.textContent = '';
-    host.setAttribute('aria-label', def.title || 'Main menu');
-    if (def.title) { const hd = el('div', 'ag-mhead', def.title); hd.setAttribute('role', 'presentation'); host.append(hd); }
+    const title = typeof def.title === 'function' ? def.title() : def.title;
+    host.setAttribute('aria-label', title || 'Main menu');
+    if (title) { const hd = el('div', 'ag-mhead', title); hd.setAttribute('role', 'presentation'); host.append(hd); }
     for (const it of def.items) {
       if (it.node) { host.append(it.node()); continue; }
       const node = el('div', 'ag-row' + (it.primary ? ' primary' : '') + (it.back ? ' back' : '') + (it.cls ? ' ' + it.cls : ''));
@@ -45224,7 +45284,7 @@ __m["ui/ui.js"] = (() => {
 // ------------------------------------------------------------------------------------------- contracts
 // snap (ui.update): {
 //   phase: 'formation' | 'racing' | 'finished', timeToGreen (s), raceTime (s), evening 0..1 (as setEvening),
-//   speed (m/s), gear (-1 R, 0 N, 1..7), gears? (7), rpm, rpmMax, rpmShift, throttle 0..1, brake 0..1,
+//   speed (m/s), gear (-1 R, 0 N, 1..8), topGear?, rpm, rpmMax, rpmShift, throttle 0..1, brake 0..1,
 //   boostEnergy 0..1, boostActive, tc (bool, intervening), abs (bool, intervening),
 //   lap (1-based, 0 before the line), laps, place (1-based), cars,
 //   lapTime (s, current lap), lastLap, bestLap (s or 0/null), delta (s vs personal best at this point, or null),
@@ -45234,8 +45294,8 @@ __m["ui/ui.js"] = (() => {
 //   minimap: { cars: Float32Array [x, z, ...] world metres ordered by place, playerIndex },
 //   wrongWay, offTrack,
 //   optional: view ('cockpit' | ...), wheelDisplay (bool), displayPx (apparent height of the wheel's screen, CSS px),
-//   isF1, haloHud { x, y, width } in viewport fractions, straightMode, overtake,
-//   topGear, regen (bool), aeroMode 'high' | 'low' | 'brake', aeroNames { high, low, brake }, energyName, energyState }
+//   isF1, haloHud { x, y, width } in viewport fractions, straightMode, zoneAvailable, overtake,
+//   topGear, regen (bool), aeroMode 'high' | 'low' | 'brake', energyName, energyState }
 // HUD layout: the driving read-outs sit bottom centre under the car (rev lamps; a band of brake, hybrid charge and
 // throttle; revs, gear, speed); the timing tower is top left (lap, race clock, standings), the lap
 // timing panel top right (sectors, position, lap clock, last and best lap, delta), the map bottom left (the whole
@@ -45249,7 +45309,7 @@ __m["ui/ui.js"] = (() => {
 //   fastestLap: { code, time } }
 const { UI_CSS } = __m["ui/styles.js"];
 const { createOnboard } = __m["ui/onboard.js"];
-const { AID_KEYS, ASSIST_KEYS, assistsOf, circuitOf, lapsText, conditionsText, kickerText, introSunT, MENU_CARS, SETTINGS_SCHEMA, MINUS, DASH, NOLAP, AERO_NAMES, el, addStat, fmtLap, fmtRun, fmtClock, fmtGap, ordinal, validSetting, loadSettings, saveSettings } = __m["ui/settings.js"];
+const { AID_KEYS, ASSIST_KEYS, carClassOf, assistsOf, circuitOf, lapsText, conditionsText, kickerText, introSunT, MENU_CARS, SETTINGS_SCHEMA, MINUS, DASH, NOLAP, AERO_NAMES, el, addStat, fmtLap, fmtRun, fmtClock, fmtGap, ordinal, validSetting, loadSettings, saveSettings } = __m["ui/settings.js"];
 const { markHtml, DIAL_SVG, placeSun, buildLegend, drawTopo, createMenu } = __m["ui/menu.js"];
 const { createMinimap } = __m["ui/minimap.js"];
 const { clamp } = __m["core/math.js"];
@@ -45368,6 +45428,11 @@ function createUI(root, handlers) {
   const restricted = {};
   const preferred = { camera: settings.camera };
   let titleCondEl = null;
+  const activeClass = () => ui.assistClass || carClassOf(settings.car);
+  const classLabel = (cls) => (cls === 'f1' ? 'Formula 1' : 'Le Mans / RB17');
+  const syncActiveAssists = (cls = activeClass()) => Object.assign(settings, settings.assistsByClass[cls]);
+  ui.assistClass = null;
+  ui.setAssistClass = (cls) => { ui.assistClass = cls || null; syncActiveAssists(); };
   const optionsFor = (key) => restricted[key] || SETTINGS_SCHEMA[key].options;
   const stepOptionsFor = (key) => {
     const opts = optionsFor(key);
@@ -45386,11 +45451,16 @@ function createUI(root, handlers) {
     if (settings[key] === value) return;
     settings[key] = value;
     if (persist && key in preferred) preferred[key] = value;
-    // the aids preset sets the four levels; changing one of them makes the preset follow (or 'custom')
-    if (key === 'aids' && AID_PRESETS[value]) Object.assign(settings, AID_PRESETS[value]);
-    else if (AID_KEYS.includes(key)) settings.aids = aidsPreset(settings);
+    if (key === 'car') {
+      syncActiveAssists(carClassOf(value));
+    } else {
+      // the aids preset sets the four levels; changing one of them makes the preset follow (or 'custom')
+      if (key === 'aids' && AID_PRESETS[value]) Object.assign(settings, AID_PRESETS[value]);
+      else if (AID_KEYS.includes(key)) settings.aids = aidsPreset(settings);
+      if (ASSIST_KEYS.includes(key)) settings.assistsByClass[activeClass()] = Object.fromEntries(ASSIST_KEYS.map((k) => [k, settings[k]]));
+    }
     if (persist) {
-      const toSave = Object.assign({}, settings);
+      const toSave = Object.assign({}, settings, { assistsByClass: { f1: { ...settings.assistsByClass.f1 }, lmh: { ...settings.assistsByClass.lmh } } });
       for (const pk in preferred) toSave[pk] = preferred[pk];
       saveSettings(toSave);
     }
@@ -45449,7 +45519,7 @@ function createUI(root, handlers) {
   const pct = (k) => Math.round(settings[k] * 100) + '%';
   const subPages = {
     settings: { title: 'Settings', items: [
-      { label: 'Driving aids', page: 'aids', detail: () => optionText('aids') + ' aids · ' + optionText('autoGears') + ' gears', hint: 'ABS, traction and stability control, steering help, gearbox and energy deploy.' },
+      { label: 'Driving aids', page: 'aids', detail: () => classLabel(activeClass()) + ' · ' + optionText('aids') + ' aids · ' + optionText('autoGears') + ' gears', hint: 'ABS, traction and stability control, steering help, gearbox and energy deploy.' },
       { label: 'Camera & HUD', page: 'view', detail: () => optionText('camera') + ' camera · ' + optionText('units'), hint: 'Camera view, halo, track map and speed units.' },
       { label: 'Graphics', page: 'graphics', detail: () => optionText('quality') + ' quality · ' + optionText('renderScale') + ' resolution', hint: 'Quality, resolution scale, motion blur and HDR.' },
       { label: 'Sound', page: 'sound', detail: () => 'Master ' + pct('volMaster'), hint: 'Master, engine and effects volume.' },
@@ -45457,7 +45527,7 @@ function createUI(root, handlers) {
       { label: 'Credits', page: 'credits', hint: 'Car model authors and licences.' },
       back,
     ] },
-    aids: { title: 'Driving aids', items: [{ key: 'aids' }, { key: 'abs' }, { key: 'tc' }, { key: 'sc' }, { key: 'steerHelp' }, { key: 'autoGears' }, { key: 'autoBoost' }, back] },
+    aids: { title: () => 'Driving aids · ' + classLabel(activeClass()), items: [{ key: 'aids' }, { key: 'abs' }, { key: 'tc' }, { key: 'sc' }, { key: 'steerHelp' }, { key: 'autoGears' }, { key: 'autoBoost' }, back] },
     view: { title: 'Camera & HUD', items: [{ key: 'camera' }, { key: 'haloInCockpit' }, { key: 'hudMap' }, { key: 'units' }, back] },
     graphics: { title: 'Graphics', items: [{ key: 'quality' }, { key: 'renderScale' }, { key: 'motionBlur' }, { key: 'hdr' }, back] },
     sound: { title: 'Sound', items: [{ key: 'volMaster' }, { key: 'volEngine' }, { key: 'volEffects' }, back] },
@@ -45469,9 +45539,9 @@ function createUI(root, handlers) {
   function start() {
     const n = soloCars(), grid = Math.min(settings.grid, n);
     call('onStart', {
-      car: settings.car, difficulty: settings.difficulty, grid, playerSlot: grid - 1, cars: n, setup: settings.setup, weather: settings.weather, timeOfDay: settings.timeOfDay,
+      car: settings.car, difficulty: settings.difficulty, grid, playerSlot: grid - 1, cars: n, weather: settings.weather, timeOfDay: settings.timeOfDay,
       field: settings.field, startF1: settings.startF1, startLM: settings.startLM,
-      assists: assistsOf(settings),
+      assists: assistsOf(settings, carClassOf(settings.car)),
       settings: Object.assign({}, settings),
     });
   }
@@ -45507,7 +45577,6 @@ function createUI(root, handlers) {
     canSet() ? { label: 'Circuit', page: 'circuits', detail: () => circuitOf(settings.circuit).shortName + ' · ' + lapsText(circuitOf(settings.circuit).laps),
       hint: () => circuitOf(settings.circuit).blurb || '' } : roomRow('circuit'),
     { key: 'car', hint: () => classText() + '. ' + SETTINGS_SCHEMA.car.hint },
-    ...(carOf()?.class === 'f1' ? [] : [roomRow('setup')]),
     { label: 'Conditions', page: 'conditions', detail: () => optionText('timeOfDay') + ' · ' + optionText('weather'), hint: 'Weather and time of day.' },
     { label: 'Grid', page: 'grid', detail: gridText, hint: 'Grid size, your starting place, the rivals and the start.' },
   ];
@@ -45687,7 +45756,7 @@ function createUI(root, handlers) {
   const S = {
     unitK: 3.6, speed: -1, rpm: -1, gear: null, lit: -1, shift: false, thr: -1, brk: -1,
     phase: '', lap: -1, place: 0, freezeUntil: 0, clock: '', delta: '', deltaCls: '',
-    t30: 0, t20: 0, t10: 0, t4: 0, t1: 0, hyb: -1, hybTxt: '', hybCls: '', aero: '', aeroM: '', driveLayout: '',
+    t30: 0, t20: 0, t10: 0, t4: 0, t1: 0, hyb: -1, hybTxt: '', hybCls: '', aero: '', aeroM: '', aeroReady: false, driveLayout: '',
     tc: null, abs: null, warn: false, reset: false, stuck: 0, lastNow: 0,
     cars: '', lapTxt: '', lapsTxt: '', lapLab: '', ga: '', gb: '', last: NOLAP, best: NOLAP, raceTime: '', corner: '', form: '', formBig: null,
     msgAnim: null, msgTimer: 0, greenAnim: null, startLights: -1, startOn: false, lastSnap: null,
@@ -45701,9 +45770,9 @@ function createUI(root, handlers) {
     S.gear = null; S.lit = -1; S.startLights = -1; S.startOn = false; minimap.reset();
     R.clock.classList.remove('pb');
     R.warn.classList.remove('on'); R.reset.classList.remove('on'); R.form.classList.remove('on');
-    R.startLights.classList.remove('on');
+    R.startLights.classList.remove('on'); R.aero.style.color = '';
     for (const el0 of startLampEls) el0.classList.remove('lit');
-    S.warn = false; S.reset = false;
+    S.warn = false; S.reset = false; S.aeroReady = false;
     trThr.fill(0); trBrk.fill(0);
     if (S.msgAnim) { S.msgAnim.cancel(); S.msgAnim = null; }
     if (S.greenAnim) { S.greenAnim.cancel(); S.greenAnim = null; }
@@ -45852,7 +45921,7 @@ function createUI(root, handlers) {
     const rmax = s.rpmMax || 15000, rshift = s.rpmShift || rmax * 0.97, from = rshift * 0.6;
     const lit = s.rpm > from ? Math.min(LAMPS, Math.floor((s.rpm - from) / (rshift - from) * LAMPS + 0.5)) : 0;
     if (lit !== S.lit) { S.lit = lit; for (let i = 0; i < LAMPS; i++) lamps[i].classList.toggle('on', i < lit); }
-    const sh = s.rpm >= rshift && s.gear > 0 && s.gear < (s.topGear || s.gears || 7);
+    const sh = s.rpm >= rshift && s.gear > 0 && s.gear < (s.topGear || 7);
     if (sh !== S.shift) { S.shift = sh; R.drive.classList.toggle('shift', sh); }
     const v = Math.round(s.speed * S.unitK);
     if (v !== S.speed) { S.speed = v; R.speed.textContent = v; }
@@ -45922,10 +45991,10 @@ function createUI(root, handlers) {
       const rp = Math.round(s.rpm / 50) * 50;
       if (rp !== S.rpm) { S.rpm = rp; R.rpm.textContent = rp; }
       // the charge's colour says what the store is doing: spending (white), harvesting (green), nearly empty (amber)
-      // F1: Overtake armed (ice) / deploying the extra 100 kW (white, pulsing) replaces the store's name
+      // F1: deploying +100 kW Push-to-Pass replaces the store's name while active
       const ot = s.isF1 ? s.overtake | 0 : 0;
-      setText(R.hybTxt, 'hybTxt', (ot ? 'Overtake' : s.energyName || 'Hybrid') + ' ' + e + '%');
-      const hybCls = ot === 2 || (!s.isF1 && s.boostActive) ? 'dep' : s.regen ? 'gen' : ot === 1 ? 'ot' : e < 15 ? 'low' : '';
+      setText(R.hybTxt, 'hybTxt', (ot === 2 ? 'Overtake' : s.energyName || 'Hybrid') + ' ' + e + '%');
+      const hybCls = ot === 2 || s.boostActive ? 'dep' : s.regen ? 'gen' : e < 15 ? 'low' : '';
       if (hybCls !== S.hybCls) { const cl = R.drive.classList; if (S.hybCls) cl.remove(S.hybCls); if (hybCls) cl.add(hybCls); S.hybCls = hybCls; }
     }
     // ---- 10 Hz: delta, formation countdown
@@ -45972,7 +46041,12 @@ function createUI(root, handlers) {
       if (S.best !== (S.best = fmtLap(s.bestLap))) { R.best.textContent = S.best; R.best.classList.toggle('nil', !(s.bestLap > 0)); }
       const am = s.aeroMode || 'high';
       if (am !== S.aeroM) { S.aeroM = am; R.aero.dataset.m = am; }
-      setText(R.aeroTxt, 'aero', (s.aeroNames || AERO_NAMES)[am] || am);
+      const aeroLabel = s.isF1
+        ? (s.straightMode ? 'Straight mode' : s.zoneAvailable ? 'SM ready [F]' : 'Corner mode')
+        : (AERO_NAMES[am] || am);
+      setText(R.aeroTxt, 'aero', aeroLabel);
+      const aeroReady = !!(s.isF1 && s.zoneAvailable && !s.straightMode);
+      if (aeroReady !== S.aeroReady) { S.aeroReady = aeroReady; R.aero.style.color = aeroReady ? 'var(--green)' : ''; }
       if (!!s.tc !== S.tc) { S.tc = !!s.tc; R.tc.classList.toggle('on', S.tc); }
       if (!!s.abs !== S.abs) { S.abs = !!s.abs; R.abs.classList.toggle('on', S.abs); }
       const warn = !!s.wrongWay && s.phase === 'racing';
@@ -46197,7 +46271,7 @@ function createUI(root, handlers) {
   return ui;
 }
 
-return { AID_KEYS, ASSIST_KEYS, assistsOf, fmtLap, createUI };
+return { AID_KEYS, ASSIST_KEYS, carClassOf, assistsOf, fmtLap, createUI };
 })();
 
 /* ==== game/online.js ==== */
@@ -46212,9 +46286,9 @@ __m["game/online.js"] = (() => {
 //   online.setting(key, value)   a lobby setting changed in the menu (sent if this player hosts)
 //   online.update(dt)            every frame, before the game steps · online.away(hidden) · online.active
 const { NetClient } = __m["net/client.js"];
-const { assistsOf } = __m["ui/ui.js"];
+const { assistsOf, carClassOf } = __m["ui/ui.js"];
 
-const LOBBY_KEYS = ['circuit', 'gridSize', 'weather', 'timeOfDay', 'field', 'setup', 'startF1', 'startLM', 'difficulty', 'grid', 'contact'];
+const LOBBY_KEYS = ['circuit', 'gridSize', 'weather', 'timeOfDay', 'field', 'startF1', 'startLM', 'difficulty', 'grid', 'contact'];
 
 // The server's WebSocket next to the page (same host and port), or one given as host[:port].
 function serverUrl(address) {
@@ -46240,9 +46314,9 @@ function createOnline(hooks) {
     if (!net) return;
     const st = ui.settings;
     hooks.startRace({
-      car: config.humans[0].car || st.car, playerSlot: me.slot, difficulty: s.difficulty, setup: s.setup, field: s.field,
+      car: config.humans[0].car || st.car, playerSlot: me.slot, difficulty: s.difficulty, field: s.field,
       startF1: s.startF1, startLM: s.startLM, weather: s.weather, timeOfDay: s.timeOfDay,
-      assists: assistsOf(st),
+      assists: assistsOf(st, carClassOf(me.car || st.car)),
       net: { role: 'client', seed: config.seed, humans: config.humans, heroSlot: config.humans[0].slot, ghostHumans: s.contact !== 'full', cars: config.cars ?? 20 },
     });
     const game = hooks.game(), client = net;
@@ -46405,9 +46479,9 @@ function createKernel(sampleRate) {
   const CYL_ANG = new Float64Array([0, 0.0007, -0.0005, 0.0004, -0.0008, 0.0006, -0.0003, 0.0008, -0.0006, 0.0002]);
   const CYL_DEC = new Float64Array([1.0, 1.06, 0.95, 1.03, 0.97, 1.05, 0.96, 1.04, 0.98, 1.02]);
   const TIN = new Float64Array([13, 15, 17, 19, 21, 23]);
-  const GEARS = new Float64Array([5.577, 4.183, 3.264, 2.58, 2.015, 1.73]);    // gearbox ratios (matches sim/params.js)
+  const GEARS = new Float64Array([5.577, 4.183, 3.264, 2.58, 2.015, 1.62]);    // gearbox ratios (matches sim/params.js)
   const V8_TIN = new Float64Array([13, 15, 17, 19, 21, 23, 25, 27]);
-  const V8_GEARS = new Float64Array([4.48, 3.43, 2.72, 2.25, 1.93, 1.70, 1.51, 1.35]); // matches F1_2030
+  const V8_GEARS = new Float64Array([4.48, 3.43, 2.72, 2.25, 1.93, 1.70, 1.51, 1.30]); // matches F1_2030
   const v8ExhaustFilter = ks(4800);
   let v8Exhaust = 0;
   let order = ORDER, fireInterval = 0.1, turboPhase = 0, turboInc = 0, turboGain = 0;
@@ -47887,7 +47961,7 @@ const { Game } = __m["game/game.js"];
 const { Input } = __m["game/input.js"];
 const { CAMERA_MODES } = __m["game/camera.js"];
 const { createOnline } = __m["game/online.js"];
-const { createUI, fmtLap, AID_KEYS, ASSIST_KEYS, assistsOf } = __m["ui/ui.js"];
+const { createUI, fmtLap, AID_KEYS, ASSIST_KEYS, carClassOf, assistsOf } = __m["ui/ui.js"];
 const { GameAudio } = __m["audio/audio.js"];
 const { steerLevel } = __m["sim/aids.js"];
 const { WEATHER_GRIP } = __m["sim/params.js"];
@@ -48182,7 +48256,7 @@ function feedAudio(dt) {
 
 // ---- game flow ----------------------------------------------------------------------------------------------------
 const QUALITY_KEYS = new Set(['quality', 'renderScale', 'motionBlur', 'hdr']);
-const STEER_KEYS = new Set(AID_KEYS);
+const STEER_KEYS = new Set([...AID_KEYS, 'car']);
 const ASSIST_SET = new Set(ASSIST_KEYS);
 
 // ?hotlap[=circuit]&car=<id>: one flying lap alone (run-up from 1 km before the line; circuit defaults to Spa)
@@ -48198,13 +48272,16 @@ function startRace(o) {
   g.inputEnabled = false;
   g.haloInCockpit = ui.settings.haloInCockpit;
   const timeOfDay = o.timeOfDay || ui.settings.timeOfDay;
-  g.start({ car: o.car || ui.settings.car, playerSlot: o.playerSlot, cars: o.cars, difficulty: o.difficulty, assists: o.assists,
-    setup: o.setup ?? ui.settings.setup, field: o.field ?? ui.settings.field,
+  const car = o.car || ui.settings.car, assists = o.assists ?? assistsOf(ui.settings, carClassOf(car));
+  g.start({ car, playerSlot: o.playerSlot, cars: o.cars, difficulty: o.difficulty, assists,
+    field: o.field ?? ui.settings.field,
     start: o.start, startF1: o.startF1 ?? ui.settings.startF1, startLM: o.startLM ?? ui.settings.startLM, laps: o.hotlap ? 1 : def.laps, hotlap: o.hotlap,
     weather, grip: WEATHER_GRIP[weather] ?? 1, timeOfDay, ...o.net });
+  const plMdl = g.carModels?.[g.race.playerIndex];
+  ui.setAssistClass?.(plMdl ? (plMdl.class === 'f1' ? 'f1' : 'lmh') : carClassOf(car));
   ui.online = !!o.net;
   applyWeather(weather);
-  app.input.shaper.level = steerLevel(o.assists || {});
+  app.input.shaper.level = steerLevel(assists);
   ui.restrictSetting('camera', g.camera.views);
   g.camera.mode = Math.max(0, CAMERA_MODES.indexOf(ui.settings.camera));
   g.camera.reset();
@@ -48218,6 +48295,7 @@ function toTitle(focus, keepDemo = false, keepMenu = false) {
   if (!app.world) return; // a circuit switch is under way; it shows the title when the new world is up
   const def = app.world.def;
   if (!keepDemo) startDemo();
+  app.ui.setAssistClass?.(null);
   app.ui.online = false;
   app.ui.showTitle({ circuit: def.name, length: def.officialLength ?? app.track.length, laps: def.laps, cars: Math.max(1, app.ui.settings.gridSize ?? 20), focus, keepMenu });
   app.flow = 'title';
@@ -48277,7 +48355,7 @@ const handlers = {
     }
     else if (key.startsWith('vol')) applyVolumes();
     else if (ASSIST_SET.has(key)) {
-      const assists = assistsOf(app.ui.settings);
+      const assists = assistsOf(app.ui.settings, app.ui.assistClass);
       if (app.lastOptions) app.lastOptions.assists = assists;
       if (g.race && g.player) g.race.setAssists(assists);
     }
@@ -48470,7 +48548,7 @@ function flowTick(dt) {
     if (!pl) continue;
     if (e.type === 'jumpStart' && mine) ui.message(e.dsq ? 'Jump start — DISQUALIFIED' : 'Jump start  +' + e.penalty + ' s', 'warn', e.dsq ? 9 : 6);
     if (e.type === 'doorPrompt' && mine) ui.message('Press E to open door', 'info', 4);
-    if (e.type === 'flashback' && mine) ui.message('Flashback ' + e.count + '  (hold F)', 'info', 2);
+    if (e.type === 'flashback' && mine) ui.message('Flashback ' + e.count + '  (hold Backspace)', 'info', 2);
     if (e.type === 'lap' && mine && e.lap <= race.laps) {
       if (e.overallBest) ui.message('Fastest lap  ' + fmtLap(e.time), 'best', 4);
       else if (e.best && e.lap > 1) ui.message('Personal best  ' + fmtLap(e.time), 'good', 3.5, 'time');
@@ -48597,8 +48675,8 @@ async function boot() {
     toTitle(undefined, true);
     if (HOTLAP) {
       // ?hotlap: straight onto the circuit alone for one flying lap; Restart runs it again, the fastest is kept
-      const st = ui.settings;
-      handlers.onStart({ hotlap: true, car: HOTLAP.car || st.car, setup: st.setup, weather: 'clear', timeOfDay: st.timeOfDay, assists: assistsOf(st) });
+      const st = ui.settings, hotCar = HOTLAP.car || st.car;
+      handlers.onStart({ hotlap: true, car: hotCar, weather: 'clear', timeOfDay: st.timeOfDay, assists: assistsOf(st, carClassOf(hotCar)) });
     }
     // the first key or click anywhere starts audio (browsers require a user gesture); keeps listening until it runs
     const WAKE = ['pointerdown', 'click', 'keydown', 'touchend'];
@@ -48640,11 +48718,11 @@ return {};
 <script type=text/plain id=alpenglow-server>
 'use strict';
 // Alpenglow race server (server/standalone.mjs), run by the command on the Multiplayer › Host a race page.
-const __BUILD = '8f39c8244a';
+const __BUILD = '0b25c0523c';
 const __m = Object.create(null);
 {
   const html = require('node:fs').readFileSync(gameFile, 'utf8');
-  for (const [a, b] of [[18347,27252],[27296,41226],[41276,50852],[50906,56337],[56380,75388],[75435,160793],[160841,1003472],[1003520,1823610],[1823650,1828022],[1828077,2087222],[2087270,2091655],[2091697,2092832],[2092878,2107541],[2107581,2109517],[2109556,2133850],[2390666,2414265],[2414295,2421137],[2421167,2445236],[2445269,2504927],[2504957,2521871],[2521899,2571002],[2571032,2640694],[16094088,16099843],[16099877,16105078]]) new Function('__m', '"use strict";\n' + html.slice(a, b))(__m);
+  for (const [a, b] of [[18347,27252],[27296,41411],[41461,51037],[51091,56522],[56565,76303],[76350,161708],[161756,1004387],[1004435,1824525],[1824565,1828916],[1828971,2088116],[2088164,2093032],[2093074,2094209],[2094255,2108918],[2108958,2110894],[2110933,2135439],[2392255,2411831],[2411861,2418703],[2418733,2443859],[2443892,2505848],[2505878,2523196],[2523224,2572210],[2572240,2642238],[16106949,16112704],[16112738,16117939]]) new Function('__m', '"use strict";\n' + html.slice(a, b))(__m);
 }
 /* ==== server/room.mjs ==== */
 __m["../server/room.mjs"] = (() => {
@@ -48681,7 +48759,6 @@ const SETTINGS = {
   weather: ['clear', ['clear', 'drying', 'rain']],
   timeOfDay: ['afternoon', ['afternoon', 'golden', 'dusk']],
   field: ['same', ['same', 'mixed']],
-  setup: ['circuit', ['circuit', 'standard', 'qualifying']],
   contact: ['ghost', ['ghost', 'full']],
   startF1: ['standing', ['standing', 'formation', 'rolling']],     // the start of a field with a Formula 1 car in it
   startLM: ['rolling', ['rolling', 'lemans', 'standing', 'formation']],      // the start of a field of Le Mans cars
@@ -48691,7 +48768,7 @@ const SETTINGS = {
 };
 const DEFAULTS = Object.fromEntries(Object.entries(SETTINGS).map(([k, [d]]) => [k, d]));
 // the race options a client reports that the server races with (the rest are the server's own)
-const RACE_KEYS = ['laps', 'setup', 'grip', 'models', 'start', 'difficulty'];
+const RACE_KEYS = ['laps', 'grip', 'models', 'start', 'difficulty'];
 
 function cleanSettings(cur, s) {
   const out = { ...cur };

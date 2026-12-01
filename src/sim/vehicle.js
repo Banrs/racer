@@ -4,7 +4,7 @@
 // World: +Y up, X east, Z south. Wheel order: FL, FR, RL, RR. Steering angle is positive to the RIGHT.
 import { clamp, saturate, smoothstep, lerp, sign, quat, mulberry32 } from '../core/math.js';
 import { SURF } from '../world/track/track.js';
-import { G, AIR_DENSITY, RAD_TO_RPM, engineTorque, motorAxleTorque, brakePressureAt, brakePedalDemand, gearForSpeed, aeroHoldTrim, aeroClA, aeroCdA, aeroDownforce } from './params.js';
+import { G, AIR_DENSITY, RAD_TO_RPM, engineTorque, motorAxleTorque, brakePressureAt, brakePedalDemand, gearForSpeed, aeroClA, aeroCdA, aeroDownforce } from './params.js';
 import { SURFACE, makeTire, tireForce, tireMu, surfaceSink } from './tire.js';
 import { applyAids, aidSteerLimit } from './aids.js';
 
@@ -90,14 +90,14 @@ class Car {
     this.rollForce = new Float64Array(2);    // opposing left/right actuator forces, N
     this._aidB = new Float64Array(4);        // per-wheel aid brake torque (aids.js)
     // ---- controls
-    this.input = { steer: 0, keyboardSteer: false, throttle: 0, brake: 0, handbrake: 0, boost: null };
-    this.assists = { abs: 2, tc: 2, sc: 1, steerHelp: 0, autoGears: true };
+    this.input = { steer: 0, keyboardSteer: false, throttle: 0, brake: 0, handbrake: 0, boost: null, straightHit: false };
+    this.assists = { abs: 2, tc: 2, sc: 1, steerHelp: 0, autoGears: true, autoBoost: true };
     this.allowReverse = false;
     this.boostUnlimited = false;
     this.gripScale = 1;
     this.boostEnergy = 1;
     // active aero actuators and their public, normalised state (see AERO CHANNELS at the top of src/world/carslot.js)
-    this.aero = { trim: 0, frontFlap: 1, rearWing: 1, airBrake: 0, lowDrag: 0, straightMode: 0, downforce: 0 };
+    this.aero = { trim: 0, frontFlap: 1, rearWing: 1, airBrake: 0, lowDrag: 0, straightMode: 0, zoneAvailable: 0, downforce: 0 };
     this._rand = mulberry32(index * 2654435761 + 12345);
     this.s = 0; this.d = 0; this.trackHint = -1;
     // ---- scratch
@@ -127,9 +127,9 @@ class Car {
     this._iceSpare = 0; this._coastShare = 1; this.boostLevel = 0; this.boostActive = false; this.motorPower = 0; this.regenPower = 0; this.liftRegen = 0;
     this.overtake = 0; this.lamp = 0; this._lampNext = 0; this._lampPend = 0; this._lampHeld = 0;
     this._brakePressure = brakePressureAt(p, speed);
-    const ae = this.aero, tr0 = aeroHoldTrim(p, Math.abs(speed));
-    ae.trim = tr0; ae.frontFlap = ae.rearWing = 1 - tr0; ae.airBrake = 0; ae.lowDrag = 0; ae.straightMode = 0; ae.downforce = 0;
-    this._ldT = 0; this._rideK = 1;
+    const ae = this.aero;
+    ae.trim = 0; ae.frontFlap = ae.rearWing = 1; ae.airBrake = 0; ae.lowDrag = 0; ae.straightMode = 0; ae.zoneAvailable = 0; ae.downforce = 0;
+    this._ldT = 0; this._ldExitT = 0; this._ldActive = false; this._latGFilt = 0; this._straightOn = false; this._rideK = 1;
     this._thr = 0; this._brk = 0; this._hb = 0; this._thrSlow = 0; this._popArmed = true; this._pops = 0; this._popT = 0; this._revT = 0;
     this.speed = Math.abs(speed); this.forwardSpeed = speed; this.lateralSpeed = 0;
     this.throttle = 0; this.brake = 0; this.steer = 0; this.steerAngle = 0; this._steerCmd = 0;
@@ -201,7 +201,15 @@ class Car {
       if (this.rpm > p.redline) engine *= (p.limiterRpm - this.rpm) / (p.limiterRpm - p.redline);
       engine *= p.ratios[this.gear - 1];
     }
-    return (engine + this.boostLevel * motorAxleTorque(p, axle)) * p.efficiency / p.wheelRadiusR;
+    let elec = 0;
+    if (p.carClass === 'f1') {
+      const nom = this.gear > 0 ? throttle * motorAxleTorque(p, axle, p.autoBoostPower) : 0;
+      const p2p = this.boostLevel * motorAxleTorque(p, axle, Math.max(0, p.boostPower - p.autoBoostPower));
+      elec = Math.min(p.motorTorque * p.motorReduction, nom + p2p);
+    } else {
+      elec = this.boostLevel * motorAxleTorque(p, axle);
+    }
+    return (engine + elec) * p.efficiency / p.wheelRadiusR;
   }
 
   _limitSplitBraking(brk) {
@@ -228,28 +236,67 @@ class Car {
 
   // Active aero controller: picks the wing trim and air brake for this step and moves the actuators toward them
   // (first-order with a slew-rate limit, so the downforce never jumps). Writes this.aero (normalised channels).
-  //   hold      wings at maximum attack until the downforce reaches activeAero.holdKg, then trimmed to hold it
-  //   low drag  flat out on a straight above lowDragSpeed, for long enough: the wings trim further (less drag)
-  //   air brake heavy braking at speed: add drag and move balance rearward within the same tyre load rating
+  //   F1        FIA straight mode: zone-gated, disabled in rain, shortened in drying conditions; AI opens automatically
+  //             in zone at throttle, human toggles per zone via inp.straightHit (auto-clears on brake/lift/zone exit).
+  //   LMH/RB17  asymmetric-hysteresis low-drag on straights using filtered lateral g and physical road-wheel angle so
+  //             small lane-adjustment taps stay in low drag while corner entry or braking immediately restores downforce.
   _activeAero(dt, u, thr, brk, st, wy) {
     const p = this.p, X = p.activeAero, ae = this.aero, au = Math.abs(u);
-    const latG = Math.abs(au * wy) / G;
+    const rawLatG = Math.abs(au * wy) / G;
+    this._latGFilt += (rawLatG - this._latGFilt) * (1 - Math.exp(-dt / 0.12));
     const f1 = p.carClass === 'f1';
-    const straight = f1
-      ? u > 0 && this.gear > 0 && this.input.throttle >= 0.98 && this.input.brake < 0.02
-        && this.track.straightModeAt?.(this.s, p.tire.mu < p.dryTireMu * 0.95)
-      : u > X.lowDragSpeed && thr > 0.95 && brk < 0.02 && latG < X.lowDragLatG
-        && Math.abs(st) < X.lowDragSteer && !this.airborne;
-    this._ldT = straight ? this._ldT + dt : 0;
-    const ldT = Number(f1 ? !!straight : this._ldT > 0.25);
+    const rain = p.tire.mu < p.dryTireMu * 0.85;
+    const lowGrip = p.tire.mu < p.dryTireMu * 0.95;
+    const inZone = f1 && !rain && !!this.track.straightModeAt?.(this.s, lowGrip);
+    ae.zoneAvailable = inZone ? 1 : 0;
+    let ldT = 0;
+    if (f1) {
+      if (this.aiActive) {
+        this._straightOn = inZone && u > 0 && this.gear > 0 && thr >= 0.90 && brk < 0.02 && !this.airborne;
+      } else {
+        if (this.input.straightHit) {
+          this.input.straightHit = false;
+          if (inZone && this.gear > 0 && thr >= 0.85 && brk < 0.02 && !this.airborne) {
+            this._straightOn = !this._straightOn;
+          }
+        }
+        if (!inZone || brk >= 0.02 || thr < 0.85 || this.airborne || this.gear <= 0) {
+          this._straightOn = false;
+        }
+      }
+      ldT = this._straightOn ? 1 : 0;
+    } else {
+      const enterSteer = X.lowDragSteerAngle ?? 0.016;
+      const exitSteer = X.lowDragExitSteerAngle ?? 0.028;
+      const enterLatG = X.lowDragLatG ?? 0.45;
+      const exitLatG = X.lowDragExitLatG ?? 1.25;
+      const enterTime = X.lowDragEnterTime ?? 0.20;
+      const exitTime = X.lowDragExitTime ?? 0.12;
+      const absWheel = Math.abs(this.steerAngle);
+      if (!this._ldActive) {
+        const canEnter = u > X.lowDragSpeed && thr > 0.95 && brk < 0.02
+          && this._latGFilt < enterLatG && absWheel < enterSteer && !this.airborne;
+        this._ldT = canEnter ? this._ldT + dt : 0;
+        if (this._ldT >= enterTime) { this._ldActive = true; this._ldExitT = 0; }
+      } else {
+        const hardExit = brk >= 0.02 || thr < 0.90 || this.airborne || u < X.lowDragSpeed - 4;
+        if (hardExit) {
+          this._ldActive = false; this._ldT = 0; this._ldExitT = 0;
+        } else {
+          const softExit = this._latGFilt > exitLatG || absWheel > exitSteer;
+          this._ldExitT = softExit ? this._ldExitT + dt : 0;
+          if (this._ldExitT >= exitTime) { this._ldActive = false; this._ldT = 0; this._ldExitT = 0; }
+        }
+      }
+      ldT = this._ldActive ? 1 : 0;
+    }
     const abT = X.airBrake !== false && u > 2 ? saturate((brk - X.airBrakePedal) / (1 - X.airBrakePedal)) * saturate((u - X.airBrakeSpeed) / 8) : 0;
-    const hold = aeroHoldTrim(p, au, this._rideK);
-    const trimT = Math.max(hold, ldT * X.lowDragTrim);
+    const trimT = ldT * X.lowDragTrim;
     const k = 1 - Math.exp(-dt / X.tau), lim = X.rate * dt;
     const mv = (x, t) => x + clamp((t - x) * k, -lim, lim);
     ae.trim = mv(ae.trim, trimT);
     ae.airBrake = mv(ae.airBrake, abT);
-    ae.lowDrag = saturate((ae.trim - hold) / Math.max(1e-3, 1 - hold)) * (ldT || ae.lowDrag > 0.01 ? 1 : 0);
+    ae.lowDrag = saturate(ae.trim) * (ldT || ae.lowDrag > 0.01 ? 1 : 0);
     ae.straightMode = ldT && X.lowDragTrim > 0 ? 1 : 0;
     ae.frontFlap = ae.rearWing = 1 - ae.trim;
   }
@@ -381,30 +428,19 @@ class Car {
       if (req !== 0) this._startShift(req);
     }
 
-    // In a race the player or the automatic strategy supplies an explicit request. A standalone
-    // car with no strategy input uses the available charge above reserve when auto is selected.
+    // Push-to-Pass (F1 +100 kW delta) and hybrid boost (LMH/RB17 +149 kW) share the same request contract:
+    // explicit inp.boost from Race/player/AI, or standalone fallback above boostReserve when autoBoost is on.
     const f1 = p.carClass === 'f1';
     this.overtakeEligible = f1 && (!this.ai || this.ai.mode === 'race');
-    const overtake = this.overtakeEligible && inp.boost;
-    const requested = f1 ? overtake || A.autoBoost !== false
-      : inp.boost ?? (A.autoBoost !== false && this.boostEnergy > p.boostReserve);
+    const requested = inp.boost ?? (A.autoBoost !== false && this.boostEnergy > p.boostReserve);
     const reverse = this.gear < 0 && !shifting;
     const hasCharge = this.boostUnlimited || this.boostEnergy > (reverse ? 0 : p.reverseReserve);
-    const deploy = ((requested && this.gear > 0) || reverse) && thr > 0 && brk < 0.03 && !hb && hasCharge;
-    const map = p.autoBoostMap;
-    let demand = deploy ? thr : 0;
-    if (demand && f1 && !reverse && p.partThrottleHarvest && thr < 0.9) demand = 0;   // part throttle: harvesting, not deploying
-    if (demand && f1 && !reverse && !overtake) {
-      const charge = saturate((this.boostEnergy - p.boostReserve) / (map.fullCharge - p.boostReserve));
-      const higherSpeed = smoothstep(map.exitSpeed, map.straightSpeed, u);
-      // Spend the store mainly where acceleration is power-limited. Hold some charge for a pass.
-      demand *= (p.autoBoostPower / p.boostPower) * charge * lerp(map.exitFraction, 1, higherSpeed);
-    }
+    const deploy = ((requested && this.gear > 0 && (!f1 || this.overtakeEligible)) || reverse) && thr > 0 && brk < 0.03 && !hb && hasCharge;
+    const demand = deploy ? thr : 0;
     if (deploy) {
       this.boostLevel += (demand - this.boostLevel) * E.k12;
       if (!demand && this.boostLevel < 0.001) this.boostLevel = 0;
     } else this.boostLevel = 0;
-    if (f1 && !reverse && !overtake) this.boostLevel = Math.min(this.boostLevel, p.autoBoostPower / p.boostPower);
     this._activeAero(dt, u, thr, brk, st, wy);
 
     // ---- exhaust pops on lift-off
@@ -658,22 +694,38 @@ class Car {
       // and a hybrid with part-throttle harvesting turns it into charge through the MGU-K (energy store permitting)
       this._iceSpare = locked && gear > 0 ? Math.max(0, (1 - thr) * full) * engW : 0;
     } else this._iceSpare = 0;
+    const f1 = p.carClass === 'f1';
     const available = Math.max(0, this.boostEnergy - (gear > 0 ? p.reverseReserve : 0));
-    const powerBudget = this.boostUnlimited ? p.boostPower : Math.min(p.boostPower, available * p.boostCapacity / dt);
-    const electric = this.boostLevel * this.tcF * this.scCut * motorAxleTorque(p, axle, powerBudget);
+    const storePowerMax = f1 ? Math.max(0, p.boostPower - p.autoBoostPower) : p.boostPower;
+    const powerBudget = this.boostUnlimited ? storePowerMax : Math.min(storePowerMax, available * p.boostCapacity / dt);
     const reverseDrive = gear < 0 && !shifting;
-    const motorDrive = gear > 0 && this.pendingGear > 0 ? electric :
-      reverseDrive ? -electric * saturate((p.reverseSpeed + u) / 1.5) : 0;
-    this.motorPower = Math.abs(motorDrive * axle);
-    this.boostActive = this.motorPower > 1000 && gear > 0;
-    if (p.carClass === 'f1') {
-      this.overtake = !this.overtakeEligible ? 0 : this.input.boost && this.motorPower > p.autoBoostPower && gear > 0 ? 2 : 1;
+    let nomDrive = 0, p2pDrive = 0;
+    if (f1) {
+      const thrEff = this._thr * this.tcF * this.scCut;
+      if (gear > 0 && this.pendingGear > 0 && this._brk < 0.03 && !(this._hb > 0)) {
+        nomDrive = thrEff * motorAxleTorque(p, axle, p.autoBoostPower);
+        const p2pRaw = this.boostLevel * this.tcF * this.scCut * motorAxleTorque(p, axle, powerBudget);
+        p2pDrive = Math.min(p2pRaw, Math.max(0, p.motorTorque * p.motorReduction - nomDrive));
+      } else if (reverseDrive) {
+        p2pDrive = -this.boostLevel * this.tcF * this.scCut * motorAxleTorque(p, axle, powerBudget) * saturate((p.reverseSpeed + u) / 1.5);
+      }
+    } else {
+      const electric = this.boostLevel * this.tcF * this.scCut * motorAxleTorque(p, axle, powerBudget);
+      p2pDrive = gear > 0 && this.pendingGear > 0 ? electric :
+        reverseDrive ? -electric * saturate((p.reverseSpeed + u) / 1.5) : 0;
     }
-    if (!this.boostUnlimited) this.boostEnergy = Math.max(0, this.boostEnergy - this.motorPower * dt / p.boostCapacity);
+    const motorDrive = nomDrive + p2pDrive;
+    const storePower = Math.abs(p2pDrive * axle);
+    this.motorPower = Math.abs(motorDrive * axle);
+    this.boostActive = storePower > 1000 && gear > 0;
+    if (f1) {
+      this.overtake = !this.overtakeEligible ? 0 : storePower > 1000 && gear > 0 ? 2 : 0;
+    }
+    if (!this.boostUnlimited) this.boostEnergy = Math.max(0, this.boostEnergy - storePower * dt / p.boostCapacity);
     // Lift-off regeneration: off both pedals the motor harvests against the rear axle, as a hybrid's coast map
     // does. Eased in and out, faded away at low speed, backed off (like the engine braking above) when it starts
     // to drag the rear tyres towards their slip peak, and absent once the store is full.
-    const liftWant = gear > 0 && this._thr < 0.02 && this._brk < 0.01 && !(this._hb > 0) && this.motorPower < 1000 && wRL.onGround && wRR.onGround ? 1 : 0;
+    const liftWant = gear > 0 && this._thr < 0.02 && this._brk < 0.01 && !(this._hb > 0) && storePower < 1000 && wRL.onGround && wRR.onGround ? 1 : 0;
     this.liftRegen += (liftWant - this.liftRegen) * this._e.k12;
     let liftTorque = 0;
     if (p.liftRegen > 0 && this.liftRegen > 0.01 && u > p.liftRegenMinSpeed) {
@@ -712,7 +764,7 @@ class Car {
     // One generator on the rear axle. Allocate only the torque both rear brakes can actually
     // supply after ABS, and credit the resulting wheel work after the spin solve.
     const regenBudget = Math.min(p.regenPower, (1 - this.boostEnergy) * p.boostCapacity / (dt * p.regenEff));
-    const regenTorque = brk > 0 && u > 0 && gear > 0 && this.motorPower < 1000 && wRL.onGround && wRR.onGround
+    const regenTorque = brk > 0 && u > 0 && gear > 0 && storePower < 1000 && wRL.onGround && wRR.onGround
       ? Math.min(this._brakeTorque(wRL, brk) * wRL.absF, this._brakeTorque(wRR, brk) * wRR.absF,
           motorAxleTorque(p, axle, regenBudget) * 0.5) : 0;
     // Rear calipers slow a coupled axle. Project the two brake impulses onto their torque
@@ -778,9 +830,9 @@ class Car {
     }
 
     if (liftTorque > 0) this.regenPower = Math.min(p.regenPower, this.regenPower + liftTorque * Math.max(0, axle));
-    // Part-throttle harvesting (F1): on the pedal but short of full throttle, not braking and not deploying, the
-    // MGU-K generates from the ICE's spare power at its rated power. The wheels see the torque the driver asked for.
-    if (p.partThrottleHarvest && this._thr > 0.05 && this._thr < 0.95 && this._brk < 0.02 && this.motorPower < 1000 && gear > 0) {
+    // Part-throttle harvesting (F1): on the pedal but short of full throttle, not braking and not deploying P2P, the
+    // MGU-K generates from the ICE's spare power into the P2P store. The wheels see the torque the driver asked for.
+    if (p.partThrottleHarvest && this._thr > 0.05 && this._thr < 0.95 && this._brk < 0.02 && storePower < 1000 && gear > 0) {
       const room = (1 - this.boostEnergy) * p.boostCapacity / (dt * p.regenEff);
       this.regenPower = Math.min(p.regenPower, room, this.regenPower + this._iceSpare * p.partThrottleHarvest);
     }
@@ -1012,7 +1064,7 @@ class Car {
     }
     // actuators are slew-limited (activeAero.rate), so the latest step's value is smooth enough to draw
     const ao = out.aero, ae = this.aero;
-    if (ao) { ao.frontFlap = ae.frontFlap; ao.rearWing = ae.rearWing; ao.airBrake = ae.airBrake; ao.lowDrag = ae.lowDrag; ao.trim = ae.trim; ao.straightMode = ae.straightMode; }
+    if (ao) { ao.frontFlap = ae.frontFlap; ao.rearWing = ae.rearWing; ao.airBrake = ae.airBrake; ao.lowDrag = ae.lowDrag; ao.trim = ae.trim; ao.straightMode = ae.straightMode; ao.zoneAvailable = ae.zoneAvailable; }
     out.lamp = out.lampPhase = out.hazard = out.mode = out.overtake = 0;
     if (this.p.carClass === 'f1') {
       out.mode = ae.straightMode;
@@ -1037,7 +1089,7 @@ function makeRenderState() {
     pos: new Float32Array(3), quat: new Float32Array(4),
     wheels: [0, 1, 2, 3].map(() => ({ pos: new Float32Array(3), steer: 0, spin: 0, comp: 0 })),
     // active aero channels (normalised; see AERO CHANNELS in src/world/carslot.js)
-    aero: { frontFlap: 1, rearWing: 1, airBrake: 0, lowDrag: 0, trim: 0, straightMode: 0 },
+    aero: { frontFlap: 1, rearWing: 1, airBrake: 0, lowDrag: 0, trim: 0, straightMode: 0, zoneAvailable: 0 },
     rpmN: 0, lamp: 0, lampPhase: 0, hazard: 0, mode: 0, overtake: 0,
   };
 }

@@ -44,7 +44,7 @@
 // ------------------------------------------------------------------------------------------- contracts
 // snap (ui.update): {
 //   phase: 'formation' | 'racing' | 'finished', timeToGreen (s), raceTime (s), evening 0..1 (as setEvening),
-//   speed (m/s), gear (-1 R, 0 N, 1..7), gears? (7), rpm, rpmMax, rpmShift, throttle 0..1, brake 0..1,
+//   speed (m/s), gear (-1 R, 0 N, 1..8), topGear?, rpm, rpmMax, rpmShift, throttle 0..1, brake 0..1,
 //   boostEnergy 0..1, boostActive, tc (bool, intervening), abs (bool, intervening),
 //   lap (1-based, 0 before the line), laps, place (1-based), cars,
 //   lapTime (s, current lap), lastLap, bestLap (s or 0/null), delta (s vs personal best at this point, or null),
@@ -54,8 +54,8 @@
 //   minimap: { cars: Float32Array [x, z, ...] world metres ordered by place, playerIndex },
 //   wrongWay, offTrack,
 //   optional: view ('cockpit' | ...), wheelDisplay (bool), displayPx (apparent height of the wheel's screen, CSS px),
-//   isF1, haloHud { x, y, width } in viewport fractions, straightMode, overtake,
-//   topGear, regen (bool), aeroMode 'high' | 'low' | 'brake', aeroNames { high, low, brake }, energyName, energyState }
+//   isF1, haloHud { x, y, width } in viewport fractions, straightMode, zoneAvailable, overtake,
+//   topGear, regen (bool), aeroMode 'high' | 'low' | 'brake', energyName, energyState }
 // HUD layout: the driving read-outs sit bottom centre under the car (rev lamps; a band of brake, hybrid charge and
 // throttle; revs, gear, speed); the timing tower is top left (lap, race clock, standings), the lap
 // timing panel top right (sectors, position, lap clock, last and best lap, delta), the map bottom left (the whole
@@ -69,7 +69,7 @@
 //   fastestLap: { code, time } }
 import { UI_CSS } from './styles.js';
 import { createOnboard } from './onboard.js';
-import { AID_KEYS, ASSIST_KEYS, assistsOf, circuitOf, lapsText, conditionsText, kickerText, introSunT, MENU_CARS, SETTINGS_SCHEMA, MINUS, DASH, NOLAP, AERO_NAMES, el, addStat, fmtLap, fmtRun, fmtClock, fmtGap, ordinal, validSetting, loadSettings, saveSettings } from './settings.js';
+import { AID_KEYS, ASSIST_KEYS, carClassOf, assistsOf, circuitOf, lapsText, conditionsText, kickerText, introSunT, MENU_CARS, SETTINGS_SCHEMA, MINUS, DASH, NOLAP, AERO_NAMES, el, addStat, fmtLap, fmtRun, fmtClock, fmtGap, ordinal, validSetting, loadSettings, saveSettings } from './settings.js';
 import { markHtml, DIAL_SVG, placeSun, buildLegend, drawTopo, createMenu } from './menu.js';
 import { createMinimap } from './minimap.js';
 import { clamp } from '../core/math.js';
@@ -188,6 +188,11 @@ function createUI(root, handlers) {
   const restricted = {};
   const preferred = { camera: settings.camera };
   let titleCondEl = null;
+  const activeClass = () => ui.assistClass || carClassOf(settings.car);
+  const classLabel = (cls) => (cls === 'f1' ? 'Formula 1' : 'Le Mans / RB17');
+  const syncActiveAssists = (cls = activeClass()) => Object.assign(settings, settings.assistsByClass[cls]);
+  ui.assistClass = null;
+  ui.setAssistClass = (cls) => { ui.assistClass = cls || null; syncActiveAssists(); };
   const optionsFor = (key) => restricted[key] || SETTINGS_SCHEMA[key].options;
   const stepOptionsFor = (key) => {
     const opts = optionsFor(key);
@@ -206,11 +211,16 @@ function createUI(root, handlers) {
     if (settings[key] === value) return;
     settings[key] = value;
     if (persist && key in preferred) preferred[key] = value;
-    // the aids preset sets the four levels; changing one of them makes the preset follow (or 'custom')
-    if (key === 'aids' && AID_PRESETS[value]) Object.assign(settings, AID_PRESETS[value]);
-    else if (AID_KEYS.includes(key)) settings.aids = aidsPreset(settings);
+    if (key === 'car') {
+      syncActiveAssists(carClassOf(value));
+    } else {
+      // the aids preset sets the four levels; changing one of them makes the preset follow (or 'custom')
+      if (key === 'aids' && AID_PRESETS[value]) Object.assign(settings, AID_PRESETS[value]);
+      else if (AID_KEYS.includes(key)) settings.aids = aidsPreset(settings);
+      if (ASSIST_KEYS.includes(key)) settings.assistsByClass[activeClass()] = Object.fromEntries(ASSIST_KEYS.map((k) => [k, settings[k]]));
+    }
     if (persist) {
-      const toSave = Object.assign({}, settings);
+      const toSave = Object.assign({}, settings, { assistsByClass: { f1: { ...settings.assistsByClass.f1 }, lmh: { ...settings.assistsByClass.lmh } } });
       for (const pk in preferred) toSave[pk] = preferred[pk];
       saveSettings(toSave);
     }
@@ -269,7 +279,7 @@ function createUI(root, handlers) {
   const pct = (k) => Math.round(settings[k] * 100) + '%';
   const subPages = {
     settings: { title: 'Settings', items: [
-      { label: 'Driving aids', page: 'aids', detail: () => optionText('aids') + ' aids · ' + optionText('autoGears') + ' gears', hint: 'ABS, traction and stability control, steering help, gearbox and energy deploy.' },
+      { label: 'Driving aids', page: 'aids', detail: () => classLabel(activeClass()) + ' · ' + optionText('aids') + ' aids · ' + optionText('autoGears') + ' gears', hint: 'ABS, traction and stability control, steering help, gearbox and energy deploy.' },
       { label: 'Camera & HUD', page: 'view', detail: () => optionText('camera') + ' camera · ' + optionText('units'), hint: 'Camera view, halo, track map and speed units.' },
       { label: 'Graphics', page: 'graphics', detail: () => optionText('quality') + ' quality · ' + optionText('renderScale') + ' resolution', hint: 'Quality, resolution scale, motion blur and HDR.' },
       { label: 'Sound', page: 'sound', detail: () => 'Master ' + pct('volMaster'), hint: 'Master, engine and effects volume.' },
@@ -277,7 +287,7 @@ function createUI(root, handlers) {
       { label: 'Credits', page: 'credits', hint: 'Car model authors and licences.' },
       back,
     ] },
-    aids: { title: 'Driving aids', items: [{ key: 'aids' }, { key: 'abs' }, { key: 'tc' }, { key: 'sc' }, { key: 'steerHelp' }, { key: 'autoGears' }, { key: 'autoBoost' }, back] },
+    aids: { title: () => 'Driving aids · ' + classLabel(activeClass()), items: [{ key: 'aids' }, { key: 'abs' }, { key: 'tc' }, { key: 'sc' }, { key: 'steerHelp' }, { key: 'autoGears' }, { key: 'autoBoost' }, back] },
     view: { title: 'Camera & HUD', items: [{ key: 'camera' }, { key: 'haloInCockpit' }, { key: 'hudMap' }, { key: 'units' }, back] },
     graphics: { title: 'Graphics', items: [{ key: 'quality' }, { key: 'renderScale' }, { key: 'motionBlur' }, { key: 'hdr' }, back] },
     sound: { title: 'Sound', items: [{ key: 'volMaster' }, { key: 'volEngine' }, { key: 'volEffects' }, back] },
@@ -289,9 +299,9 @@ function createUI(root, handlers) {
   function start() {
     const n = soloCars(), grid = Math.min(settings.grid, n);
     call('onStart', {
-      car: settings.car, difficulty: settings.difficulty, grid, playerSlot: grid - 1, cars: n, setup: settings.setup, weather: settings.weather, timeOfDay: settings.timeOfDay,
+      car: settings.car, difficulty: settings.difficulty, grid, playerSlot: grid - 1, cars: n, weather: settings.weather, timeOfDay: settings.timeOfDay,
       field: settings.field, startF1: settings.startF1, startLM: settings.startLM,
-      assists: assistsOf(settings),
+      assists: assistsOf(settings, carClassOf(settings.car)),
       settings: Object.assign({}, settings),
     });
   }
@@ -327,7 +337,6 @@ function createUI(root, handlers) {
     canSet() ? { label: 'Circuit', page: 'circuits', detail: () => circuitOf(settings.circuit).shortName + ' · ' + lapsText(circuitOf(settings.circuit).laps),
       hint: () => circuitOf(settings.circuit).blurb || '' } : roomRow('circuit'),
     { key: 'car', hint: () => classText() + '. ' + SETTINGS_SCHEMA.car.hint },
-    ...(carOf()?.class === 'f1' ? [] : [roomRow('setup')]),
     { label: 'Conditions', page: 'conditions', detail: () => optionText('timeOfDay') + ' · ' + optionText('weather'), hint: 'Weather and time of day.' },
     { label: 'Grid', page: 'grid', detail: gridText, hint: 'Grid size, your starting place, the rivals and the start.' },
   ];
@@ -507,7 +516,7 @@ function createUI(root, handlers) {
   const S = {
     unitK: 3.6, speed: -1, rpm: -1, gear: null, lit: -1, shift: false, thr: -1, brk: -1,
     phase: '', lap: -1, place: 0, freezeUntil: 0, clock: '', delta: '', deltaCls: '',
-    t30: 0, t20: 0, t10: 0, t4: 0, t1: 0, hyb: -1, hybTxt: '', hybCls: '', aero: '', aeroM: '', driveLayout: '',
+    t30: 0, t20: 0, t10: 0, t4: 0, t1: 0, hyb: -1, hybTxt: '', hybCls: '', aero: '', aeroM: '', aeroReady: false, driveLayout: '',
     tc: null, abs: null, warn: false, reset: false, stuck: 0, lastNow: 0,
     cars: '', lapTxt: '', lapsTxt: '', lapLab: '', ga: '', gb: '', last: NOLAP, best: NOLAP, raceTime: '', corner: '', form: '', formBig: null,
     msgAnim: null, msgTimer: 0, greenAnim: null, startLights: -1, startOn: false, lastSnap: null,
@@ -521,9 +530,9 @@ function createUI(root, handlers) {
     S.gear = null; S.lit = -1; S.startLights = -1; S.startOn = false; minimap.reset();
     R.clock.classList.remove('pb');
     R.warn.classList.remove('on'); R.reset.classList.remove('on'); R.form.classList.remove('on');
-    R.startLights.classList.remove('on');
+    R.startLights.classList.remove('on'); R.aero.style.color = '';
     for (const el0 of startLampEls) el0.classList.remove('lit');
-    S.warn = false; S.reset = false;
+    S.warn = false; S.reset = false; S.aeroReady = false;
     trThr.fill(0); trBrk.fill(0);
     if (S.msgAnim) { S.msgAnim.cancel(); S.msgAnim = null; }
     if (S.greenAnim) { S.greenAnim.cancel(); S.greenAnim = null; }
@@ -672,7 +681,7 @@ function createUI(root, handlers) {
     const rmax = s.rpmMax || 15000, rshift = s.rpmShift || rmax * 0.97, from = rshift * 0.6;
     const lit = s.rpm > from ? Math.min(LAMPS, Math.floor((s.rpm - from) / (rshift - from) * LAMPS + 0.5)) : 0;
     if (lit !== S.lit) { S.lit = lit; for (let i = 0; i < LAMPS; i++) lamps[i].classList.toggle('on', i < lit); }
-    const sh = s.rpm >= rshift && s.gear > 0 && s.gear < (s.topGear || s.gears || 7);
+    const sh = s.rpm >= rshift && s.gear > 0 && s.gear < (s.topGear || 7);
     if (sh !== S.shift) { S.shift = sh; R.drive.classList.toggle('shift', sh); }
     const v = Math.round(s.speed * S.unitK);
     if (v !== S.speed) { S.speed = v; R.speed.textContent = v; }
@@ -742,10 +751,10 @@ function createUI(root, handlers) {
       const rp = Math.round(s.rpm / 50) * 50;
       if (rp !== S.rpm) { S.rpm = rp; R.rpm.textContent = rp; }
       // the charge's colour says what the store is doing: spending (white), harvesting (green), nearly empty (amber)
-      // F1: Overtake armed (ice) / deploying the extra 100 kW (white, pulsing) replaces the store's name
+      // F1: deploying +100 kW Push-to-Pass replaces the store's name while active
       const ot = s.isF1 ? s.overtake | 0 : 0;
-      setText(R.hybTxt, 'hybTxt', (ot ? 'Overtake' : s.energyName || 'Hybrid') + ' ' + e + '%');
-      const hybCls = ot === 2 || (!s.isF1 && s.boostActive) ? 'dep' : s.regen ? 'gen' : ot === 1 ? 'ot' : e < 15 ? 'low' : '';
+      setText(R.hybTxt, 'hybTxt', (ot === 2 ? 'Overtake' : s.energyName || 'Hybrid') + ' ' + e + '%');
+      const hybCls = ot === 2 || s.boostActive ? 'dep' : s.regen ? 'gen' : e < 15 ? 'low' : '';
       if (hybCls !== S.hybCls) { const cl = R.drive.classList; if (S.hybCls) cl.remove(S.hybCls); if (hybCls) cl.add(hybCls); S.hybCls = hybCls; }
     }
     // ---- 10 Hz: delta, formation countdown
@@ -792,7 +801,12 @@ function createUI(root, handlers) {
       if (S.best !== (S.best = fmtLap(s.bestLap))) { R.best.textContent = S.best; R.best.classList.toggle('nil', !(s.bestLap > 0)); }
       const am = s.aeroMode || 'high';
       if (am !== S.aeroM) { S.aeroM = am; R.aero.dataset.m = am; }
-      setText(R.aeroTxt, 'aero', (s.aeroNames || AERO_NAMES)[am] || am);
+      const aeroLabel = s.isF1
+        ? (s.straightMode ? 'Straight mode' : s.zoneAvailable ? 'SM ready [F]' : 'Corner mode')
+        : (AERO_NAMES[am] || am);
+      setText(R.aeroTxt, 'aero', aeroLabel);
+      const aeroReady = !!(s.isF1 && s.zoneAvailable && !s.straightMode);
+      if (aeroReady !== S.aeroReady) { S.aeroReady = aeroReady; R.aero.style.color = aeroReady ? 'var(--green)' : ''; }
       if (!!s.tc !== S.tc) { S.tc = !!s.tc; R.tc.classList.toggle('on', S.tc); }
       if (!!s.abs !== S.abs) { S.abs = !!s.abs; R.abs.classList.toggle('on', S.abs); }
       const warn = !!s.wrongWay && s.phase === 'racing';
@@ -1017,4 +1031,4 @@ function createUI(root, handlers) {
   return ui;
 }
 
-export { AID_KEYS, ASSIST_KEYS, assistsOf, fmtLap, createUI };
+export { AID_KEYS, ASSIST_KEYS, carClassOf, assistsOf, fmtLap, createUI };

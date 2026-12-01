@@ -100,7 +100,7 @@ Each driver's own browser simulates their car, as in esports racing titles, so t
 
 ## Testing
 
-- `npm test`: runs [test/](../test/) (`net.test.mjs`, `race.test.mjs`, `server.test.mjs`, `start.test.mjs`, `driver.test.mjs`, `rb17-lights.test.mjs`), covering the race roles, the codec, clock sync and prediction, and server races including bot drivers and Le Mans starts.
+- `npm test`: runs [test/](../test/) (`net.test.mjs`, `race.test.mjs`, `server.test.mjs`, `start.test.mjs`, `driver.test.mjs`, `rb17-lights.test.mjs`, `physics.test.mjs`), covering the race roles, the codec, clock sync and prediction, physics/aero/straight-mode contracts, and server races including bot drivers and Le Mans starts.
 - `node tools/bots.mjs --host --url ws://localhost:8642/net`: AI-driven network clients ([tools/bots.mjs](../tools/bots.mjs)), with latency and jitter per bot (`--latency 0,30,80 --jitter 5`). Drop `--host` to join a lobby a person hosts.
 - `node tools/netlag.mjs [--seconds 20] [--latency 0] [--jitter 0]`: measures remote-car lag (ms) and frame-to-frame stutter (cm) in-process ([tools/netlag.mjs](../tools/netlag.mjs)).
 - CI ([.github/workflows/ci.yml](../.github/workflows/ci.yml)): `npm run check`, `npm test`, and [tools/smoke.mjs](../tools/smoke.mjs). The smoke test hosts a lobby from headless Chromium with a bot, starts a race and drives off the grid, and saves screenshots as an artifact.

@@ -126,9 +126,9 @@ const ARVENNE = {
   speedTrap: ['kinkR', 60, 'end'],
   formationDistance: 560,
   straightModeZones: [
-    { start: 5040, end: 395 }, // final chicane exit to Tribunes, across the line
-    { start: 1620, end: 1910 }, // first Épicéas straight
-    { start: 2270, end: 2600 }, // second Épicéas straight
+    { start: 5040, lowGripStart: 5085, end: 385 }, // Pit straight, Chicane des Chalets exit to Courbe des Tribunes
+    { start: 1635, lowGripStart: 1695, end: 1895 }, // Ligne Droite des Épicéas I, La Bascule exit to Chicane du Torrent
+    { start: 2280, lowGripStart: 2325, end: 2705, lowGripEnd: 2635 }, // Ligne Droite des Épicéas II, shortens before Courbe du Rivage on low grip
   ],
   overtakeDetection: 4980,
   startGrid: { start: 0, poleBar: -10.3, rowGap: 16, poleSide: 1, gantry: 3 },

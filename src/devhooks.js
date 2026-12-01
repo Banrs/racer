@@ -1,6 +1,7 @@
 // Developer, capture, and GPU profiling hooks attached to `app` (`window.__ag`).
 import { gpu } from './gpu/device.js';
 import { v3 } from './core/math.js';
+import { assistsOf } from './ui/settings.js';
 
 function installDevHooks(app, { canvas, frame, flowTick, feedAudio, handlers, switchCircuit, isSwitching, nextTick }) {
   app.look = (pos, target) => {
@@ -122,7 +123,7 @@ function installDevHooks(app, { canvas, frame, flowTick, feedAudio, handlers, sw
   // weather: a 'Weather' setting to race in; auto: the player's car is driven by the AI, so the camera travels at speed.
   app.devRace = (slot = 7, seconds = 9, weather, auto = false) => {
     if (weather) app.ui.settings.weather = weather;
-    handlers.onStart({ playerSlot: slot, difficulty: 0.62, grid: slot + 1, assists: {}, weather: app.ui.settings.weather });
+    handlers.onStart({ playerSlot: slot, difficulty: 0.62, grid: slot + 1, assists: assistsOf(app.ui.settings), weather: app.ui.settings.weather });
     handlers.onSkipIntro(); app.game.skipFormation(); app.paused = true;
     if (auto) app.game.race.player.aiActive = true;
     return app.sim(seconds);

@@ -8,9 +8,9 @@
 //   online.setting(key, value)   a lobby setting changed in the menu (sent if this player hosts)
 //   online.update(dt)            every frame, before the game steps · online.away(hidden) · online.active
 import { NetClient } from '../net/client.js';
-import { assistsOf } from '../ui/ui.js';
+import { assistsOf, carClassOf } from '../ui/ui.js';
 
-const LOBBY_KEYS = ['circuit', 'gridSize', 'weather', 'timeOfDay', 'field', 'setup', 'startF1', 'startLM', 'difficulty', 'grid', 'contact'];
+const LOBBY_KEYS = ['circuit', 'gridSize', 'weather', 'timeOfDay', 'field', 'startF1', 'startLM', 'difficulty', 'grid', 'contact'];
 
 // The server's WebSocket next to the page (same host and port), or one given as host[:port].
 function serverUrl(address) {
@@ -36,9 +36,9 @@ function createOnline(hooks) {
     if (!net) return;
     const st = ui.settings;
     hooks.startRace({
-      car: config.humans[0].car || st.car, playerSlot: me.slot, difficulty: s.difficulty, setup: s.setup, field: s.field,
+      car: config.humans[0].car || st.car, playerSlot: me.slot, difficulty: s.difficulty, field: s.field,
       startF1: s.startF1, startLM: s.startLM, weather: s.weather, timeOfDay: s.timeOfDay,
-      assists: assistsOf(st),
+      assists: assistsOf(st, carClassOf(me.car || st.car)),
       net: { role: 'client', seed: config.seed, humans: config.humans, heroSlot: config.humans[0].slot, ghostHumans: s.contact !== 'full', cars: config.cars ?? 20 },
     });
     const game = hooks.game(), client = net;

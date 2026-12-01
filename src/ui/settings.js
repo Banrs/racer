@@ -9,7 +9,12 @@ const STORE_KEY = 'alpenglow.settings.v1';
 const AID = [[0, 'Off'], [1, 'Medium'], [2, 'Full']];
 const AID_KEYS = ['aids', 'abs', 'tc', 'sc', 'steerHelp'];
 const ASSIST_KEYS = [...AID_KEYS, 'autoGears', 'autoBoost'];
-const assistsOf = (s) => Object.fromEntries(ASSIST_KEYS.map((k) => [k, s[k]]));
+const carClassOf = (id) => (MENU_CARS.find((c) => c.id === id)?.class === 'f1' ? 'f1' : 'lmh');
+function assistsOf(s, carClass) {
+  const cls = carClass === 'f1' || carClass === 'lmh' ? carClass : carClassOf(carClass || s?.car);
+  const src = s?.assistsByClass?.[cls] || s || {};
+  return Object.fromEntries(ASSIST_KEYS.map((k) => [k, src[k]]));
+}
 const ONOFF = [[false, 'Off'], [true, 'On']];
 const circuitOf = (id) => CIRCUITS.find((c) => c.id === id) || CIRCUITS[0];
 const lapsText = (n) => n + (n === 1 ? ' lap' : ' laps');
@@ -35,7 +40,6 @@ const SETTINGS_SCHEMA = {
   // the start, kept per kind of field: a grid with a Formula 1 car in it (startF1), or Le Mans cars only (startLM)
   startF1: { label: 'Start', def: 'standing', options: [['standing', 'Standing start'], ['formation', 'Formation lap'], ['rolling', 'Rolling start']], hint: 'Standing start: the race begins on the grid. Formation lap: follow the field around a lap first, then the grid. Rolling start: a run-up to the line at pace.' },
   startLM: { label: 'Start', def: 'rolling', options: [['rolling', 'Rolling start'], ['lemans', 'Le Mans start'], ['standing', 'Standing start'], ['formation', 'Formation lap']], hint: 'Rolling start: a run-up to the line at pace. Le Mans start: cars in echelon along the pit wall as drivers sprint across and climb in. Standing start: the race begins on the grid. Formation lap: a whole lap behind the pace first.' },
-  setup: { label: 'Tyres', def: 'circuit', options: [['circuit', 'Circuit default'], ['standard', 'Race slick'], ['qualifying', 'Quali slick']], hint: 'Le Mans cars and the prototype. Quali slick: more grip, a sharper limit. Spa defaults to the quali slick.' },
   gridSize: { label: 'Grid size', def: 20, options: [[0, 'Drivers only'], [4, '4 cars'], [8, '8 cars'], [12, '12 cars'], [16, '16 cars'], [20, '20 cars']], hint: 'Drivers only: no AI rivals (alone on track in single player). Otherwise AI rivals fill the grid up to this many cars.' },
   difficulty: { label: 'AI difficulty', def: 0.62, options: [[0.45, 'Rookie'], [0.62, 'Pro'], [0.78, 'Ace'], [0.92, 'Legend']], hint: 'How hard the AI rivals push.' },
   weather: { label: 'Weather', def: 'clear', options: [['clear', 'Clear'], ['drying', 'Drying'], ['rain', 'Rain']], hint: 'Drying: a dry line on a damp track. Rain: standing water, spray and about a fifth less grip for everyone.' },
@@ -47,7 +51,7 @@ const SETTINGS_SCHEMA = {
   sc: { label: 'Stability control', def: 2, options: AID, hint: 'Catches slides before they become spins.' },
   steerHelp: { label: 'Steering help', def: 2, options: AID, hint: 'Full: a key asks for a share of the grip and the car follows. Medium: grip-scaled lock.' },
   autoGears: { label: 'Gearbox', def: true, options: [[false, 'Manual'], [true, 'Auto']], hint: 'Manual: shift with Q / E, or X / B on a gamepad.' },
-  autoBoost: { label: 'Energy deploy', def: true, options: [[false, 'Manual'], [true, 'Auto']], hint: 'Auto spends the battery at full throttle where it gains most. Shift always boosts by hand.' },
+  autoBoost: { label: 'Energy deploy', def: true, options: [[false, 'Manual'], [true, 'Auto']], hint: 'Auto deploys from the store where it gains most (F1 +100 kW Push-to-Pass alongside continuous 100 kW nominal hybrid; LMH / RB17 hybrid boost). Hold Shift or A to boost by hand.' },
   camera: { label: 'Camera', def: 'chase', options: [['chase', 'Chase'], ['cockpit', 'Cockpit'], ['tcam', 'T-cam'], ['bonnet', 'Bonnet'], ['nose', 'Nose'], ['wing', 'Wing']], hint: 'Cycle with C or the Y button while driving. Hold B to look back.' },
   haloInCockpit: { label: 'Halo in cockpit view', def: true, options: ONOFF, hint: 'Show the halo from the driver’s seat in Formula 1 cars.' },
   quality: { label: 'Graphics quality', def: 'auto', options: [['auto', 'Auto'], ['low', 'Low'], ['medium', 'Medium'], ['high', 'High'], ['ultra', 'Ultra']], hint: 'Auto matches your display\'s refresh rate: it scales resolution and lighting detail (up to Ultra) to hold it.' },
@@ -111,21 +115,31 @@ function validSetting(key, v) {
   }
   return sc.options.some((o) => o[0] === v) ? v : sc.def;
 }
+function normalizeAssists(raw) {
+  const p = {};
+  for (const k of ASSIST_KEYS) p[k] = validSetting(k, raw && typeof raw === 'object' ? raw[k] : undefined);
+  if (!raw || typeof raw !== 'object' || !('aids' in raw)) p.aids = SETTINGS_SCHEMA.aids.def;
+  if (AID_PRESETS[p.aids]) Object.assign(p, AID_PRESETS[p.aids]); else p.aids = aidsPreset(p);
+  return p;
+}
 function loadSettings() {
   let saved = null;
   try { saved = JSON.parse(window.localStorage.getItem(STORE_KEY) || 'null'); } catch (e) { saved = null; }
   const out = {};
   if (saved && typeof saved === 'object' && saved.circuit === 'sauvenay') saved.circuit = 'sarthe'; // circuit id before the rename
-  // (the start was one on/off setting that only Formula 1 fields followed)
-  if (saved && typeof saved === 'object' && saved.skipFormationLap === false && !('startF1' in saved)) saved.startF1 = 'formation';
   for (const k in SETTINGS_SCHEMA) out[k] = validSetting(k, saved && typeof saved === 'object' ? saved[k] : undefined);
-  // settings saved before the aids preset existed adopt the default preset; a named preset always sets its four levels
-  if (!saved || typeof saved !== 'object' || !('aids' in saved)) out.aids = SETTINGS_SCHEMA.aids.def;
-  if (AID_PRESETS[out.aids]) Object.assign(out, AID_PRESETS[out.aids]); else out.aids = aidsPreset(out);
+  // Migrate flat saved driving aids to independent per-class profiles (f1 vs lmh), keeping the active class mirrored on out.
+  if (saved?.assistsByClass && typeof saved.assistsByClass === 'object') {
+    out.assistsByClass = { f1: normalizeAssists(saved.assistsByClass.f1), lmh: normalizeAssists(saved.assistsByClass.lmh) };
+  } else {
+    const migrated = normalizeAssists(saved);
+    out.assistsByClass = { f1: { ...migrated }, lmh: { ...migrated } };
+  }
+  Object.assign(out, out.assistsByClass[carClassOf(out.car)]);
   return out;
 }
 function saveSettings(s) {
   try { window.localStorage.setItem(STORE_KEY, JSON.stringify(s)); } catch (e) { /* storage unavailable: settings last for the session */ }
 }
 
-export { AID_KEYS, ASSIST_KEYS, assistsOf, circuitOf, lapsText, conditionsText, kickerText, introSunT, MENU_CARS, SETTINGS_SCHEMA, MINUS, DASH, NOLAP, AERO_NAMES, el, addStat, fmtLap, fmtRun, fmtClock, fmtGap, ordinal, validSetting, loadSettings, saveSettings };
+export { AID_KEYS, ASSIST_KEYS, carClassOf, assistsOf, circuitOf, lapsText, conditionsText, kickerText, introSunT, MENU_CARS, SETTINGS_SCHEMA, MINUS, DASH, NOLAP, AERO_NAMES, el, addStat, fmtLap, fmtRun, fmtClock, fmtGap, ordinal, validSetting, loadSettings, saveSettings };

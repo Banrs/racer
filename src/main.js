@@ -29,7 +29,7 @@ import { Game } from './game/game.js';
 import { Input } from './game/input.js';
 import { CAMERA_MODES } from './game/camera.js';
 import { createOnline } from './game/online.js';
-import { createUI, fmtLap, AID_KEYS, ASSIST_KEYS, assistsOf } from './ui/ui.js';
+import { createUI, fmtLap, AID_KEYS, ASSIST_KEYS, carClassOf, assistsOf } from './ui/ui.js';
 import { GameAudio } from './audio/audio.js';
 import { steerLevel } from './sim/aids.js';
 import { WEATHER_GRIP } from './sim/params.js';
@@ -324,7 +324,7 @@ function feedAudio(dt) {
 
 // ---- game flow ----------------------------------------------------------------------------------------------------
 const QUALITY_KEYS = new Set(['quality', 'renderScale', 'motionBlur', 'hdr']);
-const STEER_KEYS = new Set(AID_KEYS);
+const STEER_KEYS = new Set([...AID_KEYS, 'car']);
 const ASSIST_SET = new Set(ASSIST_KEYS);
 
 // ?hotlap[=circuit]&car=<id>: one flying lap alone (run-up from 1 km before the line; circuit defaults to Spa)
@@ -340,13 +340,16 @@ function startRace(o) {
   g.inputEnabled = false;
   g.haloInCockpit = ui.settings.haloInCockpit;
   const timeOfDay = o.timeOfDay || ui.settings.timeOfDay;
-  g.start({ car: o.car || ui.settings.car, playerSlot: o.playerSlot, cars: o.cars, difficulty: o.difficulty, assists: o.assists,
-    setup: o.setup ?? ui.settings.setup, field: o.field ?? ui.settings.field,
+  const car = o.car || ui.settings.car, assists = o.assists ?? assistsOf(ui.settings, carClassOf(car));
+  g.start({ car, playerSlot: o.playerSlot, cars: o.cars, difficulty: o.difficulty, assists,
+    field: o.field ?? ui.settings.field,
     start: o.start, startF1: o.startF1 ?? ui.settings.startF1, startLM: o.startLM ?? ui.settings.startLM, laps: o.hotlap ? 1 : def.laps, hotlap: o.hotlap,
     weather, grip: WEATHER_GRIP[weather] ?? 1, timeOfDay, ...o.net });
+  const plMdl = g.carModels?.[g.race.playerIndex];
+  ui.setAssistClass?.(plMdl ? (plMdl.class === 'f1' ? 'f1' : 'lmh') : carClassOf(car));
   ui.online = !!o.net;
   applyWeather(weather);
-  app.input.shaper.level = steerLevel(o.assists || {});
+  app.input.shaper.level = steerLevel(assists);
   ui.restrictSetting('camera', g.camera.views);
   g.camera.mode = Math.max(0, CAMERA_MODES.indexOf(ui.settings.camera));
   g.camera.reset();
@@ -360,6 +363,7 @@ function toTitle(focus, keepDemo = false, keepMenu = false) {
   if (!app.world) return; // a circuit switch is under way; it shows the title when the new world is up
   const def = app.world.def;
   if (!keepDemo) startDemo();
+  app.ui.setAssistClass?.(null);
   app.ui.online = false;
   app.ui.showTitle({ circuit: def.name, length: def.officialLength ?? app.track.length, laps: def.laps, cars: Math.max(1, app.ui.settings.gridSize ?? 20), focus, keepMenu });
   app.flow = 'title';
@@ -419,7 +423,7 @@ const handlers = {
     }
     else if (key.startsWith('vol')) applyVolumes();
     else if (ASSIST_SET.has(key)) {
-      const assists = assistsOf(app.ui.settings);
+      const assists = assistsOf(app.ui.settings, app.ui.assistClass);
       if (app.lastOptions) app.lastOptions.assists = assists;
       if (g.race && g.player) g.race.setAssists(assists);
     }
@@ -612,7 +616,7 @@ function flowTick(dt) {
     if (!pl) continue;
     if (e.type === 'jumpStart' && mine) ui.message(e.dsq ? 'Jump start — DISQUALIFIED' : 'Jump start  +' + e.penalty + ' s', 'warn', e.dsq ? 9 : 6);
     if (e.type === 'doorPrompt' && mine) ui.message('Press E to open door', 'info', 4);
-    if (e.type === 'flashback' && mine) ui.message('Flashback ' + e.count + '  (hold F)', 'info', 2);
+    if (e.type === 'flashback' && mine) ui.message('Flashback ' + e.count + '  (hold Backspace)', 'info', 2);
     if (e.type === 'lap' && mine && e.lap <= race.laps) {
       if (e.overallBest) ui.message('Fastest lap  ' + fmtLap(e.time), 'best', 4);
       else if (e.best && e.lap > 1) ui.message('Personal best  ' + fmtLap(e.time), 'good', 3.5, 'time');
@@ -739,8 +743,8 @@ async function boot() {
     toTitle(undefined, true);
     if (HOTLAP) {
       // ?hotlap: straight onto the circuit alone for one flying lap; Restart runs it again, the fastest is kept
-      const st = ui.settings;
-      handlers.onStart({ hotlap: true, car: HOTLAP.car || st.car, setup: st.setup, weather: 'clear', timeOfDay: st.timeOfDay, assists: assistsOf(st) });
+      const st = ui.settings, hotCar = HOTLAP.car || st.car;
+      handlers.onStart({ hotlap: true, car: hotCar, weather: 'clear', timeOfDay: st.timeOfDay, assists: assistsOf(st, carClassOf(hotCar)) });
     }
     // the first key or click anywhere starts audio (browsers require a user gesture); keeps listening until it runs
     const WAKE = ['pointerdown', 'click', 'keydown', 'touchend'];

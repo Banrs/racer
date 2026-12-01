@@ -89,9 +89,9 @@ function createKernel(sampleRate) {
   const CYL_ANG = new Float64Array([0, 0.0007, -0.0005, 0.0004, -0.0008, 0.0006, -0.0003, 0.0008, -0.0006, 0.0002]);
   const CYL_DEC = new Float64Array([1.0, 1.06, 0.95, 1.03, 0.97, 1.05, 0.96, 1.04, 0.98, 1.02]);
   const TIN = new Float64Array([13, 15, 17, 19, 21, 23]);
-  const GEARS = new Float64Array([5.577, 4.183, 3.264, 2.58, 2.015, 1.73]);    // gearbox ratios (matches sim/params.js)
+  const GEARS = new Float64Array([5.577, 4.183, 3.264, 2.58, 2.015, 1.62]);    // gearbox ratios (matches sim/params.js)
   const V8_TIN = new Float64Array([13, 15, 17, 19, 21, 23, 25, 27]);
-  const V8_GEARS = new Float64Array([4.48, 3.43, 2.72, 2.25, 1.93, 1.70, 1.51, 1.35]); // matches F1_2030
+  const V8_GEARS = new Float64Array([4.48, 3.43, 2.72, 2.25, 1.93, 1.70, 1.51, 1.30]); // matches F1_2030
   const v8ExhaustFilter = ks(4800);
   let v8Exhaust = 0;
   let order = ORDER, fireInterval = 0.1, turboPhase = 0, turboInc = 0, turboGain = 0;

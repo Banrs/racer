@@ -43,7 +43,7 @@ async function main() {
   t0 = performance.now();
   // The human car (slot 0) holds full throttle on the grid and gets no input after the green, so the hash covers the
   // human input path as well as the AI field.
-  const race = new Race({ track, carCount: o.cars, playerSlot: 0, skipFormationLap: true, models: Array(o.cars).fill({ class: o.cls }) });
+  const race = new Race({ track, carCount: o.cars, playerSlot: 0, start: o.cls === 'f1' ? 'standing' : 'rolling', models: Array(o.cars).fill({ class: o.cls }) });
   const raceMs = ms(t0);
   const launch = { steer: 0, throttle: 1, brake: 0, handbrake: 0, boost: false };
   t0 = performance.now();

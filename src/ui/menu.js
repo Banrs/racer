@@ -35,10 +35,11 @@ function buildLegend() {
     ['Steer', ['←', '→', '/', 'A', 'D'], ['L stick']],
     ['Throttle', ['↑', '/', 'W'], ['RT']],
     ['Brake', ['↓', '/', 'S', '/', 'Space'], ['LT']],
-    ['Hybrid boost · F1 Overtake on/off', ['Shift'], ['A']],
+    ['Hybrid boost · F1 Push-to-Pass', ['Shift'], ['A']],
+    ['Straight mode (F1 zone)', ['F'], ['D-pad ↑']],
     ['Shift down · up', ['Q', 'E', '/', 'Z', 'X'], ['X', 'B', '/', 'LB', 'RB']],
     ['Handbrake', ['H'], null],
-    ['Flashback (hotlap, hold)', ['F'], ['R3']],
+    ['Flashback (hotlap, hold)', ['Backspace'], ['R3']],
     ['Camera', ['C'], ['Y']],
     ['Look back', ['B'], ['L3']],
     ['Reset to track', ['R'], ['Back']],
@@ -164,8 +165,9 @@ function createMenu(host, hintEl, api) {
     const def = m.pages[name];
     m.page = name; m.rows = [];
     host.textContent = '';
-    host.setAttribute('aria-label', def.title || 'Main menu');
-    if (def.title) { const hd = el('div', 'ag-mhead', def.title); hd.setAttribute('role', 'presentation'); host.append(hd); }
+    const title = typeof def.title === 'function' ? def.title() : def.title;
+    host.setAttribute('aria-label', title || 'Main menu');
+    if (title) { const hd = el('div', 'ag-mhead', title); hd.setAttribute('role', 'presentation'); host.append(hd); }
     for (const it of def.items) {
       if (it.node) { host.append(it.node()); continue; }
       const node = el('div', 'ag-row' + (it.primary ? ' primary' : '') + (it.back ? ' back' : '') + (it.cls ? ' ' + it.cls : ''));

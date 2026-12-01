@@ -485,7 +485,10 @@ class Cars {
       ]);
       const { min, max } = body[0];
       const radius = Math.max(3.2, Math.hypot(Math.max(-min[0], max[0]), Math.max(0.55 - min[1], max[1] - 0.55), Math.max(-min[2], max[2])));
-      const optics = [m.glazing, m.lampCovers].filter(p => p?.indices.length).map((p, i) => toMesh(p, tag + '-glass-' + i));
+      const optics = [
+        m.glazing?.indices.length && { ...toMesh(m.glazing, tag + '-glass-0'), interiorCut: !!m.interiorCut },
+        m.lampCovers?.indices.length && { ...toMesh(m.lampCovers, tag + '-glass-1'), interiorCut: false },
+      ].filter(Boolean);
       return { radius, pipeG, pipeS, module, materialGroup, shadowMaterial, optics, lods: body.map((b, l) => [b, front[l], rear[l]]), reflectionBody: bodyLods[1] };
     }));
     const s0 = this.slots[0];
@@ -501,11 +504,6 @@ class Cars {
   }
 
   setModel(i, idx) { this.modelIndex[i] = clamp(idx | 0, 0, this.models.length - 1); }
-  // Legacy game hook. Every model now stays in the reflection atlas, so switching the lead car needs no rebind.
-  setActiveBlas(idx) {
-    this.model = this.models[clamp(idx | 0, 0, this.models.length - 1)];
-    return false;
-  }
 
   // Linear RGB colours; an optional fourth component sets clearcoat strength (defaults to 1).
   setLiveryColors(i, colors4, tyreColor) {
@@ -667,13 +665,21 @@ class Cars {
     for (let r = 0; r < runs.length; r += 3) {
       const optics = this.slots[Math.floor(runs[r] / 3)].optics;
       if (!optics.length) continue;
+      const start = runs[r + 1], count = runs[r + 2];
       pass.setPipeline(this.lensPipeline);
       pass.setBindGroup(0, this.lensGroup);
       pass.setVertexBuffer(1, this.bodyBuf);
       for (const mesh of optics) {
+        const cut = mesh.interiorCut && this.interior >= start && this.interior < start + count;
+        if (cut && count === 1) continue;
         pass.setVertexBuffer(0, mesh.vb);
         pass.setIndexBuffer(mesh.ib, 'uint32');
-        pass.drawIndexed(mesh.indexCount, runs[r + 2], 0, 0, runs[r + 1]);
+        if (!cut) {
+          pass.drawIndexed(mesh.indexCount, count, 0, 0, start);
+        } else {
+          if (this.interior > start) pass.drawIndexed(mesh.indexCount, this.interior - start, 0, 0, start);
+          if (this.interior + 1 < start + count) pass.drawIndexed(mesh.indexCount, start + count - this.interior - 1, 0, 0, this.interior + 1);
+        }
       }
     }
   }

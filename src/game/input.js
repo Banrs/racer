@@ -97,7 +97,7 @@ class Input {
     this.touch = null;                 // optional { active, steer, throttle, brake, boost } supplied by the UI
     this.mouseCapture = false;         // true during active HUD gameplay: mouse movement pans the camera
     this._mdx = 0; this._mdy = 0;
-    this.state = { steer: 0, throttle: 0, brake: 0, handbrake: 0, shiftUp: false, shiftDown: false, boost: false, boostHit: false, interact: false, lookX: 0, lookY: 0 };
+    this.state = { steer: 0, throttle: 0, brake: 0, handbrake: 0, shiftUp: false, shiftDown: false, boost: false, boostHit: false, straightHit: false, interact: false, rewind: false, lookX: 0, lookY: 0 };
     this.actions = { camera: false, respawn: false, skip: false, netStats: false };      // edge events from keyboard or gamepad
     this.pad = { up: false, down: false, left: false, right: false, accept: false, back: false, pause: false };   // gamepad-only menu navigation
     const drive = new Set(['ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight', 'Space', 'KeyW', 'KeyA', 'KeyS', 'KeyD']);
@@ -139,9 +139,10 @@ class Input {
     let steer = ks.steer, throttle = ks.throttle, brake = ks.brake;
     let handbrake = down('KeyH') ? 1 : 0, boost = down('ShiftLeft', 'ShiftRight'), boostHit = hit('ShiftLeft', 'ShiftRight');
     let up = hit('KeyE', 'KeyX'), dn = hit('KeyQ', 'KeyZ');
-    let interact = hit('KeyE', 'KeyF');                      // Le Mans start: open door / enter car
+    let interact = hit('KeyE');                              // Le Mans start: open door / enter car
     let lookBack = down('KeyB');                             // held: the rear-facing onboard camera
-    let rewind = down('KeyF');                               // held: flashback (hotlap sessions)
+    let rewind = down('Backspace');                          // held: flashback (hotlap sessions)
+    let straightHit = hit('KeyF');                           // edge: toggle F1 straight mode inside FIA zone
     a.camera = hit('KeyC'); a.respawn = hit('KeyR'); a.skip = hit('Enter'); a.netStats = hit('F8');
     const pd = this.pad;
     pd.up = pd.down = pd.left = pd.right = pd.accept = pd.back = pd.pause = false;
@@ -159,7 +160,8 @@ class Input {
       else if (want !== 0 || kt || kb) this.usingPad = false;
       if (this.usingPad) { steer = sx; throttle = gt; brake = gb; this.shaper.sync(sx, gt, gb); }
       boost = boost || b(0) > 0.5;
-      boostHit = edge(26, b(0) > 0.5) || boostHit;     // a press (latched between polls): toggles F1 Overtake
+      boostHit = edge(26, b(0) > 0.5) || boostHit;     // a press (latched between polls): Push-to-Pass / interact
+      straightHit = edge(27, b(12) > 0.5) || straightHit;    // D-pad up: toggle F1 straight mode
       interact = interact || boostHit;
       lookBack = lookBack || b(10) > 0.5;                    // left stick click
       rewind = rewind || b(11) > 0.5;                        // right stick click
@@ -179,7 +181,7 @@ class Input {
     pr.clear();
     s.keyboardSteer = !(p && this.usingPad) && !tLive;
     s.steer = clamp(steer, -1, 1); s.throttle = clamp(throttle, 0, 1); s.brake = clamp(brake, 0, 1);
-    s.handbrake = handbrake; s.boost = boost; s.boostHit = boostHit; s.shiftUp = up; s.shiftDown = dn; s.interact = interact; s.lookBack = lookBack; s.rewind = rewind;
+    s.handbrake = handbrake; s.boost = boost; s.boostHit = boostHit; s.straightHit = straightHit; s.shiftUp = up; s.shiftDown = dn; s.interact = interact; s.lookBack = lookBack; s.rewind = rewind;
     s.lookX = this._mdx; s.lookY = this._mdy;
     this._mdx = 0; this._mdy = 0;
     return s;

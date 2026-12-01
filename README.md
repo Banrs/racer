@@ -17,7 +17,7 @@ python3 -m http.server 8642 --bind 127.0.0.1   # then open http://localhost:8642
 
 `node tools/headless.mjs [circuit]` runs a race without a browser (the simulation in `src/sim/` and `src/world/track/track.js` never touches the DOM or GPU).
 
-See [HANDOFF.md](HANDOFF.md) for current project status and open items, and [docs/MULTIPLAYER.md](docs/MULTIPLAYER.md) and [docs/RB17.md](docs/RB17.md) for subsystem documentation.
+See [HANDOFF.md](HANDOFF.md) for current project status and open items, and [docs/MULTIPLAYER.md](docs/MULTIPLAYER.md), [docs/RB17.md](docs/RB17.md), and [docs/F1-2030.md](docs/F1-2030.md) for subsystem documentation. Key driving controls: `Shift` / `A` for hybrid boost / F1 Push-to-Pass, `F` / `D-pad ↑` for F1 Straight Mode in active zones, and `Backspace` / `R3` (hold) for hotlap flashback.
 
 ## Repository layout
 
@@ -29,8 +29,8 @@ See [HANDOFF.md](HANDOFF.md) for current project status and open items, and [doc
   - `src/world/` (`carassets.js`, `carslot.js`, `geom.js`, plus `terrain/`, `track/`, `trackside/`, `vegetation/`, `circuits/`, `cars/`, and `people/` with `rig.js` + `rigmath.js`)
 - `server/` — Node.js multiplayer race server (`main.mjs`, `room.mjs`, `server.mjs`, `standalone.mjs`, `ws.mjs`, `macos/install.sh`)
 - `tools/` — Build, headless sim, multiplayer test tools (`bots.mjs`, `netlag.mjs`, `smoke.mjs`), asset importers (`import_car.py`, `import_fbx.py`, `import_driver.mjs`, `import_helmet.py`), and `tools/rb17/`
-- `test/` — `node --test` suite (`driver.test.mjs`, `net.test.mjs`, `race.test.mjs`, `rb17-lights.test.mjs`, `server.test.mjs`, `start.test.mjs`)
-- `docs/` — [Multiplayer guide](docs/MULTIPLAYER.md) and [Red Bull RB17 guide](docs/RB17.md)
+- `test/` — `node --test` suite (`driver.test.mjs`, `net.test.mjs`, `physics.test.mjs`, `race.test.mjs`, `rb17-lights.test.mjs`, `server.test.mjs`, `start.test.mjs`)
+- `docs/` — [Multiplayer guide](docs/MULTIPLAYER.md), [Red Bull RB17 guide](docs/RB17.md), and [F1 2030 guide](docs/F1-2030.md)
 
 ## Cars and credits
 

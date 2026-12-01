@@ -147,9 +147,15 @@ const SARTHE = {
   ],
 
   straightModeZones: [
-    { start: 2730, end: 3840 }, { start: 4330, end: 5810 }, { start: 6570, end: 7455 }, // Hunaudières
-    { start: 7810, end: 8340 }, { start: 8580, end: 8895 }, // Mulsanne to Indianapolis
-    { start: 10215, end: 10540 }, // Arnage exit
+    { start: 13510, lowGripStart: 13555, end: 435, lowGripEnd: 265 }, // Pit straight, closes before Courbe de la Passerelle on low grip
+    { start: 2305, lowGripStart: 2740, end: 3825 }, // Hunaudières I (through Courbe Antarès in dry; after Antarès on low grip)
+    { start: 4335, lowGripStart: 4390, end: 5790 }, // Hunaudières II (Première Chicane to Deuxième Chicane)
+    { start: 6315, lowGripStart: 6585, end: 7415 }, // Hunaudières III (through Mulsanne kink in dry; after kink on low grip)
+    { start: 7815, lowGripStart: 7860, end: 8335 }, // Mulsanne exit to Golf bend 1
+    { start: 8600, lowGripStart: 8635, end: 8895 }, // Golf bend 1 to Golf bend 2
+    { start: 9140, lowGripStart: null, end: 9460 }, // Golf bend 2 to Indianapolis approach (dry only)
+    { start: 10230, lowGripStart: 10280, end: 10545 }, // Arnage exit to Courbe du Buisson
+    { start: 10875, lowGripStart: null, end: 11260 }, // Ligne Droite du Buisson to Porsche Curves (dry only)
   ],
   overtakeDetection: 2600,
   sectors: [['hunaudieres_b', 0, 'start'], ['golf4', 0, 'end']],

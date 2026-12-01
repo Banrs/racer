@@ -32,8 +32,16 @@ function nurburgring(layout, combined) {
     ],
     sectors, speedTrap: combined ? 23400 : 19400, formationDistance: combined ? 470 : 250,
     straightModeZones: combined
-      ? [{ start: 21965, end: 23630 }, { start: 25005, end: 140 }]
-      : [{ start: 17950, end: 19615 }], // Döttinger Höhe, close before Antoniusbuche
+      ? [
+          { start: 3420, lowGripStart: 3465, end: 3570 }, // GP back straight to NGK chicane
+          { start: 14045, lowGripStart: null, end: 14450 }, // Kesselchen uphill (dry only)
+          { start: 21845, lowGripStart: 21975, end: 23640, lowGripEnd: 23540 }, // Döttinger Höhe, before Antoniusbuche
+          { start: 25005, lowGripStart: 25045, end: 120 }, // GP pit straight
+        ]
+      : [
+          { start: 10025, lowGripStart: null, end: 10440 }, // Kesselchen uphill (dry only)
+          { start: 17830, lowGripStart: 17960, end: 19625, lowGripEnd: 19525 }, // Döttinger Höhe, before Antoniusbuche
+        ],
     overtakeDetection: combined ? 21880 : 17865,
     startGrid: combined
       ? { start: 0, poleBar: -10.3, rowGap: 16, poleSide: 1, gantry: 3 }

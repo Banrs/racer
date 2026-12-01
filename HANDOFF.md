@@ -2,7 +2,11 @@
 
 ## State
 
-**Game.** [Alpenglow.html](Alpenglow.html) is the whole game in one file: a WebGPU racing game with four circuits (Val d'Arvenne, Sarthe, Spa, Nürburgring). It is built, not edited in place: plain ES modules in `src/` (currently 118 modules) are bundled by [tools/build.mjs](tools/build.mjs). Edit `src/`, run `npm run build` (`npm run check` verifies freshness), and run `npm test` (37/37 Node tests passing).
+**Game.** [Alpenglow.html](Alpenglow.html) is the whole game in one file: a WebGPU racing game with four circuits (Val d'Arvenne, Sarthe, Spa, Nürburgring). It is built, not edited in place: plain ES modules in `src/` (currently 118 modules) are bundled by [tools/build.mjs](tools/build.mjs). Edit `src/`, run `npm run build` (`npm run check` verifies freshness), and run `npm test` (43/43 Node tests passing across 7 test files including `physics.test.mjs`).
+- Unified fastest-slick spec across both classes (no Race/Qualifying `setup` split).
+- **F1 2030 (`f1`):** calibrated 700 kg / 3.40 m wheelbase / 2.1 L turbo V8 (`F1_2030` in [src/sim/params.js](src/sim/params.js)), `100 + 100 kW` MGU-K split (`Shift` / `A` Push-to-Pass), and FIA Straight Mode zones across all 5 circuits (`F` / `D-pad ↑` toggle; `Backspace` / `R3` hotlap flashback). See [docs/F1-2030.md](docs/F1-2030.md).
+- **RB17 / LMH (`lmh`):** real `v²` closed-wheel aero (`ClA 7.65` / `CdA 1.24`, L/D `6.17`, `CdALow 0.94`), asymmetric low-drag hysteresis on straights, and RB17 cockpit glazing `interiorCut` fix in [src/render/cars.js](src/render/cars.js).
+- **Per-class Driving Aids:** separate `f1` and `lmh` tuning tables (`aidsConfig` in [src/sim/aids.js](src/sim/aids.js)) and independent `assistsByClass` storage in [src/ui/settings.js](src/ui/settings.js).
 - A single-player web build uses the same source with `--single-player` (no Multiplayer, no embedded server) and an optional `--carassets <file>` catalogue.
 - Multiplayer: the Node race server (`server/`, `npm run serve`) runs network races for up to 20 drivers. See [docs/MULTIPLAYER.md](docs/MULTIPLAYER.md).
 

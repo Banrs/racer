@@ -308,11 +308,14 @@ class Track {
   }
   wrapS(s) { return mod(s, this.length); }
   // Zone starts are inclusive and ends exclusive. One interval can span the control line.
+  // lowGripStart: null disables the zone on low grip; lowGripEnd shortens its end on low grip.
   straightModeAt(s, lowGrip = false) {
     const station = this.wrapS(s);
     return this.def.straightModeZones?.find(zone => {
+      if (lowGrip && zone.lowGripStart === null) return false;
       const start = lowGrip ? zone.lowGripStart ?? zone.start : zone.start;
-      return start <= zone.end ? station >= start && station < zone.end : station >= start || station < zone.end;
+      const end = lowGrip ? zone.lowGripEnd ?? zone.end : zone.end;
+      return start <= end ? station >= start && station < end : station >= start || station < end;
     }) ?? null;
   }
   // Signed shortest along-track distance from s0 to s1 (positive = s1 is ahead).

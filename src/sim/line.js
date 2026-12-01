@@ -172,9 +172,9 @@ class RacingLine {
       };
       const front = capacity(fzF, transferF) / p.frontWeight;
       const rear = capacity(fzR, transferR) * p.tire.rearGrip / (1 - p.frontWeight);
-      return (Math.min(front, rear) / p.mass + G * this.bank[i]) * grip;   // grip: the share of the whole limit used
+      return (Math.min(front, rear) * 0.94 / p.mass + G * this.bank[i]) * grip;   // grip: the share of the whole limit used
     }
-    return (tireMu(this.tire, an * this.p.mass / 4) * 1.012 * an * 0.915 + G * this.bank[i]) * grip;
+    return (tireMu(this.tire, an * this.p.mass / 4) * 1.012 * an * 0.94 + G * this.bank[i]) * grip;
   }
 
   _solveCornerSpeed(k, i, grip, vInit) {
@@ -201,18 +201,33 @@ class RacingLine {
   // Speed profile (Float32Array, m/s per line sample).
   //  grip: lateral utilisation scale (1 = the car's limit as driven by the best AI)
   //  brake: braking utilisation scale
-  // The acceleration pass assumes full boost (F1: the automatic deployment) and a tow, so the profile never asks a
-  // car to lift on a straight.
+  // Returns honest solo speed profile `v` with `v.lim` (corner + braking envelope without straight-line speed cap)
+  // attached so AI drivers in a tow or deploying Push-to-Pass never lift on straights and brake at the exact point
+  // for their actual arrival speed.
   makeProfile(o = {}) {
     const p = this.p, T = this.tire, M = this.m, k = this.k, dl = this.dl;
     const grip = o.grip ?? 1, brake = o.brake ?? 1;
-    const f1 = p.carClass === 'f1', lowGrip = p.tire.mu < p.dryTireMu * 0.95;
-    const brakeUtil = f1 ? brake : 0.86 * brake, m = p.mass, rot = 1.08;
+    const f1 = p.carClass === 'f1', rain = p.tire.mu < p.dryTireMu * 0.85, lowGrip = p.tire.mu < p.dryTireMu * 0.95;
+    const brakeUtil = 0.90 * brake, m = p.mass, rot = 1.08;
     const vc = new Float32Array(M);
     for (let i = 0; i < M; i++) vc[i] = this._solveCornerSpeed(k[i], i, grip, 45);
+    // Backward braking envelope from corner limits alone (v.lim): used by AI speed targeting so tow / P2P never lifts.
+    const vLim = Float32Array.from(vc);
+    for (let lap = 0; lap < 2; lap++) {
+      for (let i = M - 1; i >= 0; i--) {
+        const j = (i + 1) % M, vj = vLim[j];
+        const an = this._normal(vj, j);
+        const lf = Math.min(1, vj * vj * Math.abs(k[j]) / Math.max(1, this._latAccel(vj, j, grip)));
+        const dragForce = this._brakeDrag(vj, brake);
+        const wheel = this._wheelBraking(an, Math.sqrt(1 - lf * lf) * brakeUtil, vj, brake, dragForce);
+        const a = wheel + dragForce / m + G * this.grade[j];
+        const nv = Math.sqrt(Math.max(1, vj * vj + 2 * a * dl[i]));
+        if (nv < vLim[i]) vLim[i] = nv;
+      }
+    }
     const drag = (v, trim, normal) => {
       const force = trim > 0 ? 0.5 * AIR_DENSITY * v * v * aeroCdA(p, trim) : aeroDrag(p, v);
-      return force * (f1 ? 1 - p.aero.draftDrag : 0.72) + (f1 ? SURFACE[0].rr * normal : 0.012 * m * G);
+      return force + (f1 ? SURFACE[0].rr * normal : 0.012 * m * G);
     };
     const driveAccel = (v, i, trim, longitudinalShare) => {
       const normal = this._normal(v, i, 1, trim) * m;
@@ -235,31 +250,21 @@ class RacingLine {
       const cap = tireMu(T, normal / 4) * p.tire.muLongRatio * normal * 0.62;
       return Math.min(force, cap) * 0.96 * longitudinalShare / (m * rot) - resistance / m;
     };
-    const v = Float32Array.from(vc);
+    const v = Float32Array.from(vLim);
     for (let lap = 0; lap < 2; lap++) {
       for (let i = 0; i < M; i++) {
         const j = (i + 1) % M, vi = v[i];
-        // Full-throttle forward pass can use authorised zones. Corner and braking
-        // passes use the closed-wing envelope because those speed limits may require a lift.
-        const trim = f1 && this.track.straightModeAt?.(i * this.ds, lowGrip) ? p.activeAero.lowDragTrim : 0;
+        // Clean-air forward pass: F1 uses FIA straight-mode zones (disabled in rain); LMH uses low-drag above lowDragSpeed.
+        const straight = f1 ? (!rain && !!this.track.straightModeAt?.(i * this.ds, lowGrip))
+          : (vi > p.activeAero.lowDragSpeed && Math.abs(k[i]) * vi * vi < p.activeAero.lowDragLatG * G);
+        const trim = straight ? p.activeAero.lowDragTrim : 0;
         const lf = Math.min(1, vi * vi * Math.abs(k[i]) / Math.max(1, this._latAccel(vi, i, grip, trim)));
         const a = driveAccel(vi, i, trim, Math.sqrt(1 - lf * lf)) - G * this.grade[i];
         const nv = Math.sqrt(Math.max(1, vi * vi + 2 * a * dl[i]));
         if (nv < v[j]) v[j] = nv;
       }
     }
-    for (let lap = 0; lap < 2; lap++) {
-      for (let i = M - 1; i >= 0; i--) {
-        const j = (i + 1) % M, vj = v[j];
-        const an = this._normal(vj, j);
-        const lf = Math.min(1, vj * vj * Math.abs(k[j]) / Math.max(1, this._latAccel(vj, j, grip)));
-        const dragForce = this._brakeDrag(vj, brake);
-        const wheel = this._wheelBraking(an, Math.sqrt(1 - lf * lf) * brakeUtil, vj, brake, dragForce);
-        const a = wheel + dragForce / m + G * this.grade[j];
-        const nv = Math.sqrt(Math.max(1, vj * vj + 2 * a * dl[i]));
-        if (nv < v[i]) v[i] = nv;
-      }
-    }
+    v.lim = vLim;
     return v;
   }
 

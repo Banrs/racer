@@ -53,19 +53,35 @@ function aidsPreset(a) {
 }
 const steerLevel = (A) => (A.steerHelp === true ? 2 : A.steerHelp === false ? 0 : (A.steerHelp | 0));
 
-// Tuning, per level (index 1 = Medium, 2 = Full).
-const AIDS = {
-  steer: [null,
-    { rate: 1.6, band: 1.15, follow: 0.5 },
-    { rate: 3.0, band: 1.0, grip: 0.95, kp: 0.6, kUnder: 0.8, kOver: 2, ovDb: 0.1, counter: 0.3, rear: [1.1, 2], rearSC: [0.75, 6], tau: 0.025, kpF: 0.3, use: 0.95 }],
-  tc: [null,
-    { slip: 1.3, combo: 1.25, over: 6, under: 0, ff: 1.35, ellipse: false, spinUp: 0, hold: 0, launch: 0 },
-    { slip: 1.05, combo: 1.08, over: 10, under: 1.3, ff: 1.0, ellipse: true, spinUp: 1, hold: 0.03, launch: 6.6 }],
-  abs: [null, { slip: 0.95, corner: 1, trail: 0, combo: false }, { slip: 0.95, corner: 1, trail: 0.5, combo: true }],
-  sc: [null,
-    { db: 0.25, rear: 1.15, kR: 9, kB: 45, cut: 5, cutMin: 0.1 },
-    { db: 0.1, rear: 1.1, kR: 12, kB: 60, torqueOff: 8000, cut: 1.2, cutMin: 0.6 }],   // torqueOff: an idealised yaw torque (N m) beyond the brakes', off the track only
+// Per-class tuning tables, per level (index 1 = Medium, 2 = Full).
+// Identical Off / Medium / Full preset structure on both classes, calibrated to each car's mass, inertia, and tyres.
+const AIDS_BY_CLASS = {
+  lmh: {
+    steer: [null,
+      { rate: 1.6, band: 1.15, follow: 0.5 },
+      { rate: 3.0, band: 1.0, grip: 0.96, kp: 0.6, kUnder: 0.8, kOver: 2, ovDb: 0.1, counter: 0.3, rear: [1.1, 2], rearSC: [0.75, 6], tau: 0.025, kpF: 0.3, use: 0.95 }],
+    tc: [null,
+      { slip: 1.3, combo: 1.25, over: 6, under: 0, ff: 1.35, ellipse: false, spinUp: 0, hold: 0, launch: 0 },
+      { slip: 1.05, combo: 1.08, over: 10, under: 1.3, ff: 1.0, ellipse: true, spinUp: 1, hold: 0.03, launch: 6.6 }],
+    abs: [null, { slip: 0.95, corner: 1, trail: 0, combo: false }, { slip: 0.95, corner: 1, trail: 0.5, combo: true }],
+    sc: [null,
+      { db: 0.25, rear: 1.15, kR: 9, kB: 45, cut: 3.0, cutMin: 0.35 },
+      { db: 0.1, rear: 1.1, kR: 12, kB: 60, torqueOff: 8000, cut: 1.2, cutMin: 0.6 }],
+  },
+  f1: {
+    steer: [null,
+      { rate: 1.85, band: 1.12, follow: 0.5 },
+      { rate: 3.4, band: 1.0, grip: 0.96, kp: 0.65, kUnder: 0.85, kOver: 2.2, ovDb: 0.1, counter: 0.3, rear: [1.08, 2.2], rearSC: [0.78, 6.5], tau: 0.022, kpF: 0.3, use: 0.95 }],
+    tc: [null,
+      { slip: 1.22, combo: 1.20, over: 7, under: 0, ff: 1.25, ellipse: false, spinUp: 0, hold: 0, launch: 0 },
+      { slip: 1.04, combo: 1.06, over: 10, under: 1.25, ff: 0.98, ellipse: true, spinUp: 1, hold: 0.03, launch: 7.2 }],
+    abs: [null, { slip: 0.96, corner: 1, trail: 0, combo: false }, { slip: 0.96, corner: 1, trail: 0.45, combo: true }],
+    sc: [null,
+      { db: 0.22, rear: 1.12, kR: 10, kB: 48, cut: 2.2, cutMin: 0.48 },
+      { db: 0.1, rear: 1.08, kR: 13, kB: 65, torqueOff: 6500, cut: 1.2, cutMin: 0.62 }],
+  },
 };
+function aidsConfig(carClass) { return AIDS_BY_CLASS[carClass] || AIDS_BY_CLASS.lmh; }
 
 // Lateral grip available now (m/s^2), filtered so a wheel touching the grass does not step the command.
 function availGrip(car, au, dt) {
@@ -78,7 +94,7 @@ const crawlLock = (p, au) => lerp(p.steerLock, p.crawlLock, saturate((10 - au) /
 
 // Road-wheel angle equivalent of full key at forward speed u (what the player's full input means), per level.
 function aidSteerLimit(car, u) {
-  const p = car.p, L = steerLevel(car.assists);
+  const p = car.p, L = steerLevel(car.assists), AIDS = aidsConfig(p.carClass);
   if (L === 0) return p.steerLock;
   if (u <= 3) return crawlLock(p, u);
   if (L === 1) return mediumLock(car, u);
@@ -141,7 +157,7 @@ function runAbs(car, dt, au, st, brk, dir, Q, aidBrk, splitLimit) {
 // Writes the car's applied steering (steerAngle, steer), tcF, scCut, wheels' absF, per-wheel aid brake torque (_aidB)
 // and yaw torque (_aidMz).
 function applyAids(car, dt, u, vbx, st, thr, brk, dir, shifting) {
-  const p = car.p, A = car.assists, W = car.wheels, E = car._e;
+  const p = car.p, A = car.assists, W = car.wheels, E = car._e, AIDS = aidsConfig(p.carClass);
   const au = Math.abs(u), uu = au > 1 ? au : 1, wy = car.angVelB[1], L = p.wheelbase;
   const sl = steerLevel(A);
   const aAvail = availGrip(car, au, dt);
@@ -344,4 +360,4 @@ function applyAids(car, dt, u, vbx, st, thr, brk, dir, shifting) {
   return thr;
 }
 
-export { AID_PRESETS, aidsPreset, steerLevel, crawlLock, aidSteerLimit, applyAids };
+export { AID_PRESETS, aidsPreset, aidsConfig, steerLevel, crawlLock, aidSteerLimit, applyAids };

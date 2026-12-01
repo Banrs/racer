@@ -8,7 +8,7 @@
 //   display: { size: [w, h], levels: [canvas x3] (mip 0..2), dirty: bool }   the wheel's screen, redrawn by update()
 // Snapshot fields used beyond the standard HUD contract (all optional, see Game.snapshot):
 //   view 'cockpit' | ..., topGear, regen, aeroMode 'high' | 'low' | 'brake', wheelDisplay (bool),
-//   isF1, straightMode, overtake, energyName
+//   isF1, straightMode, zoneAvailable, overtake, energyName
 import { clamp } from '../core/math.js';
 import { DISPLAY_SIZE } from '../render/cars.js';
 
@@ -48,8 +48,8 @@ function drawDisplay(ctx, s, v, unit) {
   const dl = s.delta, hasDelta = typeof dl === 'number' && isFinite(dl) && racing;
   if (s.isF1) {
     // Keep the readouts on either side of the centreline, which can be occluded by the wheel mount.
-    cap(s.straightMode ? 'STRAIGHT' : 'CORNER', 22, 31, 'left', s.straightMode ? ICE : DIM);
-    cap('OVERTAKE', W - 22, 31, 'right', s.overtake === 2 ? GREEN : s.overtake === 1 ? ICE : DIM);
+    cap(s.straightMode ? 'STRAIGHT' : s.zoneAvailable ? 'ZONE [F]' : 'CORNER', 22, 31, 'left', s.straightMode ? ICE : s.zoneAvailable ? GREEN : DIM);
+    cap('OVERTAKE', W - 22, 31, 'right', s.overtake === 2 || s.boostActive ? GREEN : DIM);
     const lit = Math.round(clamp((s.rpm / rshift - 0.6) / 0.4, 0, 1) * 15);
     for (let i = 0; i < 15; i++) {
       ctx.fillStyle = shift ? ICE : i >= lit ? '#262b36' : i < 5 ? GREEN : i < 10 ? '#ff5148' : '#6ab8ff';

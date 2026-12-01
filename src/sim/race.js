@@ -142,7 +142,11 @@ function wake(out, x, y, vLead, vFollow, W, Lc) {
   out.dirty = sv * near * WAKE.dirtyMax * Math.exp(-x / (WAKE.dirtyLen * Lc)) * Math.exp(-0.5 * (y * y) / (sd * sd));
   return out;
 }
-const AI_ASSISTS = { abs: 2, tc: 2, sc: 1, steerHelp: 0, autoGears: true };
+const AI_ASSISTS_BY_CLASS = {
+  lmh: { abs: 2, tc: 2, sc: 1, steerHelp: 0, autoGears: true, autoBoost: true },
+  f1: { abs: 2, tc: 2, sc: 1, steerHelp: 0, autoGears: true, autoBoost: true },
+};
+const aiAssists = (cls) => Object.assign({}, AI_ASSISTS_BY_CLASS[cls] || AI_ASSISTS_BY_CLASS.lmh);
 const MARK = 25;       // metres between timing marks used for live gaps
 const ROW_GAP = 14;    // formation: metres between rows (room for a flat-out launch at the green)
 const GRID_LAT = 2.9;  // formation: metres either side of the centreline
@@ -187,8 +191,8 @@ function physicsDims(model) {
 // in the corners and under braking only.
 function aiLimits(skill, difficulty) {
   return {
-    grip: (0.875 + 0.125 * skill) * (0.84 + 0.16 * difficulty),
-    brake: (0.88 + 0.12 * skill) * (0.9 + 0.1 * difficulty),
+    grip: (0.85 + 0.15 * skill) * (0.70 + 0.30 * difficulty),
+    brake: (0.85 + 0.15 * skill) * (0.72 + 0.28 * difficulty),
   };
 }
 
@@ -212,7 +216,6 @@ class Race {
     this.paceSpeed = opts.paceSpeed ?? 33;
     this.formationDistance = opts.formationDistance ?? track.formationDistance ?? 560;
     this.events = [];
-    const setup = opts.setup && opts.setup !== 'circuit' ? opts.setup : track.def?.setup;
     const models = Array.from({ length: n }, (_, k) => opts.models?.[k] ?? (typeof opts.car === 'object' && opts.car?.class ? opts.car : null));
     const classes = models.map(modelClass);
     const overrides = typeof opts.car === 'object' && !opts.car?.class ? opts.car : null;
@@ -260,7 +263,7 @@ class Race {
       const entry = { skill, aggression };
       this.entries.push(entry);
       const lim = aiLimits(isPlayer ? 0.6 : skill, this.difficulty);
-      const cls = classes[k], dims = physicsDims(models[k]), settings = classParams(cls, setup);
+      const cls = classes[k], dims = physicsDims(models[k]), settings = classParams(cls);
       const cp = wet(makeCarParams(...settings, overrides, dims));
       // Use the player's model as its class representative, and the first grid entry of each other class.
       let line = this.lines.get(cls);
@@ -279,7 +282,7 @@ class Race {
       car.slot = k;
       car._humanAssists = Object.assign({}, DEFAULT_ASSISTS);
       if (isPlayer && opts.assists) mergeAssists(car._humanAssists, opts.assists);
-      car.assists = isPlayer ? car._humanAssists : Object.assign({}, AI_ASSISTS);
+      car.assists = isPlayer ? car._humanAssists : aiAssists(cls);
       car.ai = new AIDriver(car, line, {
         skill: isPlayer ? 0.6 : skill, aggression, seed: this.seed + k * 7919, grip: lim.grip, brake: lim.brake,
         profile: line.makeProfile({ grip: lim.grip, brake: lim.brake }),
@@ -600,7 +603,7 @@ class Race {
       const s = track.wrapS(s0 - row * ROW_GAP);
       car.ai.formD = left ? GRID_LAT : -GRID_LAT;
       car.reset(s, car.ai.formD, this.paceAt(s));
-      if (car.aiActive) car.assists = AI_ASSISTS;
+      if (car.aiActive) car.assists = aiAssists(car.class);
       car._sPrev = car.s;
       car.crossings = 0;
       car.raceDist = car.s - L;
@@ -770,6 +773,7 @@ class Race {
         if (up && !this._prevUp) this.player.requestShift(1);
         if (down && !this._prevDown) this.player.requestShift(-1);
         this._prevUp = up; this._prevDown = down;
+        if (input.straightHit) this._straightHit = true;
       }
     }
     this._input = input || null;
@@ -782,6 +786,7 @@ class Race {
       if (++steps >= 48) { this.acc = 0; break; }
     }
     this._interactHit = false;
+    this._straightHit = false;
     this.alpha = this.acc / h;
   }
 
@@ -820,11 +825,13 @@ class Race {
       inp.keyboardSteer = !!src?.keyboardSteer;
       if (src) {
         inp.steer = +src.steer || 0; inp.throttle = +src.throttle || 0; inp.brake = +src.brake || 0; inp.handbrake = +src.handbrake || 0;
-        // Shift / pad button boosts by hand; with the automatic mode on, the hybrid also deploys by itself, using
-        // exactly the rule (and the same energy store) the AI drivers use in clear air
+        // Shift / pad button boosts by hand; with the automatic mode on, the hybrid / Push-to-Pass also deploys by
+        // itself, using exactly the rule (and the same energy store) the AI drivers use in clear air.
         inp.boost = !!src.boost || (!!pl.assists.autoBoost && this.phase === 'racing' && hybridWanted(pl, pl.line, false));
+        inp.straightHit = !!this._straightHit;
+        this._straightHit = false;
       }
-      else { inp.steer = 0; inp.throttle = 0; inp.brake = 0; inp.handbrake = 0; inp.boost = false; }
+      else { inp.steer = 0; inp.throttle = 0; inp.brake = 0; inp.handbrake = 0; inp.boost = false; inp.straightHit = false; }
     }
     const sp = this.phase === 'formation' || this.phase === 'grid' || (this.standingStart && this.time < 2.5);
     if (this.lemans) this._stepLeMansRunners(h);
@@ -1258,7 +1265,7 @@ class Race {
   }
   // This machine's AI drives the car (a finished car's cooldown lap, a driver who left).
   takeOver(car) {
-    car.remote = false; car.aiActive = true; car.assists = AI_ASSISTS; car.allowReverse = false;
+    car.remote = false; car.aiActive = true; car.assists = aiAssists(car.class); car.allowReverse = false;
     car.ai.syncToCar();
   }
   // The person at this machine drives the car.

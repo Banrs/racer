@@ -6,6 +6,7 @@ import { FOREBODY_AFT_S, PKG, greenhouseEdge } from './package.js';
 import { forebodyDeckHeight, forebodyExitProfile, forebodyJoin } from './forebody.js';
 import { exitRoofHeight, exitRoofWeight } from './frontFender.js';
 import { floorCrest } from './floor.js';
+import { addSideCarbon } from './sideCarbon.js';
 import { CLAM_SECTIONS, CLAM_KNOTS, INBOARD_CLAM, VAULT, VAULT_KNOTS } from './bodySections.js';
 import { REAR_BAY, REAR_DIE } from './rearBayFit.js';
 import { emitCutDeck } from './deckMesh.js';
@@ -591,64 +592,8 @@ function addUpperClam(mesh) {
   emitSurface(mesh, duct, vaultS, linspace(0, 1, 20), { zone: (_s, t) => t < .65 ? ZONE.PAINT : ZONE.CARBON, ao: .65 });
 }
 
-function addFloorFences(mesh) {
-  const rearTop = cubicPts([[.698, .058], [.735, .067], [.785, .100], [.847, .165],
-    [.910, .233], [.968, .297], [1.010, .332], [1.055, .350], [1.102, .356], [1.192, .360]]);
-  const relief = pchipPts([[.698, .056], [.883, .056], [.899, .080], [.932, .119],
-    [.962, .137], [1.010, .143], [1.141, .144], [1.168, .139], [1.181, .105], [1.192, .058]]);
-  const rear = analyticSurface((s, u) => {
-    const t = clamp(u, 0, 1);
-    return [s + .045 * (1 - t) * sstep5(1.04, 1.192, s),
-      1.002 - .012 * t * t + .003 * Math.sin(t * Math.PI), lerp(relief.eval(s), rearTop.eval(s), t)];
-  });
-  emitThickSurface(mesh, rear, linspace(.698, 1.192, 84), linspace(0, 1, 14), .004,
-    { zone: ZONE.CARBON, flip: true, ao: .83 });
-  const reveal = analyticSurface((s, t) => {
-    const p = rear.frame(s, 0).p;
-    return [p[0] - .008 * t, p[1] - .045 * t, p[2] + .002 * Math.sin(Math.PI * t) - .009 * t * t];
-  });
-  emitSurface(mesh, reveal, linspace(.883, 1.192, 54), linspace(0, 1, 7), { zone: ZONE.CARBON, ao: .55 });
-
-  // At a given height the fence runs from inside the wheelhouse to its
-  // trailing edge. The latter can be followed independently in 004/003/007.
-  // Its low end flares onto the floor and its head disappears under the roof.
-  const [edgeS, edgeW] = columns([[.073, -.304, .964], [.087, -.289, .974], [.106, -.284, .978],
-    [.140, -.284, .977], [.172, -.286, .971], [.220, -.303, .952], [.279, -.347, .923],
-    [.355, -.423, .893], [.442, -.525, .855], [.530, -.626, .823], [.590, -.695, .807],
-    [.605, -.707, .805], [.617, -.709, .804]]);
-  const [leadS, leadW] = columns([[.073, -1.300, .965], [.14, -1.253, .962], [.23, -1.195, .950],
-    [.307, -1.170, .888], [.353, -1.163, .845], [.440, -1.135, .775],
-    [.550, -1.085, .710], [.633, -1.015, .680]]);
-  const front = analyticSurface((u, y) => {
-    const s = lerp(leadS.eval(y), edgeS.eval(y), u);
-    const camber = .019 + .056 * sstep5(.15, .32, y);
-    return [s, lerp(leadW.eval(y), edgeW.eval(y), u) - camber * Math.sin(Math.PI * u), y];
-  });
-  emitThickSurface(mesh, front, linspace(0, 1, 71), linspace(.073, .617, 61), .0037,
-    { zone: ZONE.CARBON, flip: true, ao: .76 });
-
-  // In 011 the bright heel turns aft and inboard, then becomes the thin
-  // carbon sill across the exit all the way to the folded fence.
-  const [sillS, sillW, sillH] = columns([[0, -1.002, .945, .353], [.07, -1.002, .945, .340],
-    [.14, -.998, .943, .327], [.23, -.988, .939, .317], [.32, -.973, .930, .312],
-    [.43, -.951, .921, .3105], [.58, -.898, .901, .3125], [.75, -.828, .872, .317],
-    [.91, -.758, .842, .322], [1, -.707, .821, .326]]);
-  const sill = analyticSurface((q, v) => {
-    const s = sillS.eval(q), w = sillW.eval(q), h = sillH.eval(q);
-    return [lerp(-1.155, s, v), w - (1 - v) * (.040 + .035 * q),
-      h - (1 - v) * (.010 + .009 * q) + .005 * Math.sin(v * Math.PI)];
-  });
-  emitThickSurface(mesh, sill, linspace(0, 1, 74), linspace(0, 1, 19), .0038,
-    { zone: (q, v) => q < .46 && v > .94 ? ZONE.PAINT : ZONE.CARBON, ao: .73 });
-  const stay = linspace(0, 1, 10).map(t => vLerp([0.48, 0.990, 0.080], [0.32, 0.881, 0.300], t));
-  emitSweep(mesh, stay, (_, phi) => [0.0016 * Math.cos(phi), 0.0016 * Math.sin(phi)],
-    { zone: ZONE.METAL, nSect: 10 });
-}
-
 function addSidepods(mesh) {
-  addUpperClam(mesh);
-  addLowerBlade(mesh);
-  addFloorFences(mesh);
+  addSideCarbon(mesh);
 }
 
 export { addSidepods, deckWidth, deckHeight, tailExitSide, tailStation, rearLinerCeiling, rearLinerInnerWidth };

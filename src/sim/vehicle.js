@@ -3,7 +3,7 @@
 // Pure JS, allocation-free per step. Body frame: +X right, +Y up, -Z forward, origin at the CG.
 // World: +Y up, X east, Z south. Wheel order: FL, FR, RL, RR. Steering angle is positive to the RIGHT.
 import { clamp, saturate, smoothstep, lerp, sign, quat, mulberry32 } from '../core/math.js';
-import { SURF } from '../world/track.js';
+import { SURF } from '../world/track/track.js';
 import { G, AIR_DENSITY, RAD_TO_RPM, engineTorque, motorAxleTorque, brakePressureAt, brakePedalDemand, gearForSpeed, aeroHoldTrim, aeroClA, aeroCdA, aeroDownforce } from './params.js';
 import { SURFACE, makeTire, tireForce, tireMu, surfaceSink } from './tire.js';
 import { applyAids, aidSteerLimit } from './aids.js';

@@ -15,7 +15,7 @@ import { SSR } from './ssr.js';
 import { GI } from './gi.js';
 import { SkyVis } from './skyvis.js';
 import { WheelTracks } from './tracks.js';
-import { TERRAIN } from '../world/terraingen.js';
+import { TERRAIN } from '../world/terrain/terraingen.js';
 
 // Per-view state: matrices, frustum planes and the uniform buffer scene shaders read.
 class View {

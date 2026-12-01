@@ -31,9 +31,6 @@ if [ "$(uname -s)" = "Linux" ] && [ "$(uname -m)" = "x86_64" ]; then
   ln -sfn "$BLENDER_DIR/blender" "$HOME/.local/bin/blender"
 fi
 
-# Install Node dependencies for the RB17 glTF-Transform packer.
-npm --prefix assets/rb17 ci --no-audit --no-fund
-
 # Install Python dependencies for RB17 modeling, analysis, Rhino export, and Playwright checks.
 python3 -m pip install --no-input --quiet \
   numpy \

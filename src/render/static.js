@@ -19,7 +19,7 @@ const SM = {
   ROOF: 11,      // standing-seam metal, uv metres
   ASPHALT: 12,
   CLOTH: 14,     // flags and banners (lit from both sides)
-  // grandstands (src/world/grandstands.js); seats and figures: uv.x = seat index along the row from the building's
+  // grandstands (src/world/trackside/grandstands.js); seats and figures: uv.x = seat index along the row from the building's
   // start, tint = [row id / 255, row fraction 0 front .. 1 top, seats per row / 4080]
   SEATBACK: 15,  // seat backs on a pedestal, card standing on the tread, uv.y 0 tread .. 1 top of the back
   SEATPAN: 16,   // seat pans, card over the tread, uv.y across

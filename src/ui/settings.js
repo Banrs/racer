@@ -1,0 +1,131 @@
+// Settings schema, persistence, circuit/conditions copy, formatters and DOM helpers for the UI layer.
+import { clamp } from '../core/math.js';
+import { CIRCUITS, DEFAULT_CIRCUIT } from '../world/circuits/index.js';
+import { CAR_CATALOG } from '../world/carassets.js';
+import { PROTOTYPE } from '../world/carslot.js';
+import { AID_PRESETS, aidsPreset } from '../sim/aids.js';
+
+const STORE_KEY = 'alpenglow.settings.v1';
+const AID = [[0, 'Off'], [1, 'Medium'], [2, 'Full']];
+const AID_KEYS = ['aids', 'abs', 'tc', 'sc', 'steerHelp'];
+const ASSIST_KEYS = [...AID_KEYS, 'autoGears', 'autoBoost'];
+const assistsOf = (s) => Object.fromEntries(ASSIST_KEYS.map((k) => [k, s[k]]));
+const ONOFF = [[false, 'Off'], [true, 'On']];
+const circuitOf = (id) => CIRCUITS.find((c) => c.id === id) || CIRCUITS[0];
+const lapsText = (n) => n + (n === 1 ? ' lap' : ' laps');
+const conditionsText = (tod, weather) => {
+  const light = tod === 'afternoon' ? 'Afternoon sun' : tod === 'golden' ? 'Golden hour' : 'Golden hour → blue hour';
+  return light + (weather === 'rain' ? ' · Rain' : weather === 'drying' ? ' · Drying track' : '');
+};
+const kickerText = (tod) => (tod === 'afternoon' ? 'Afternoon race' : tod === 'golden' ? 'Golden hour race' : 'Tonight’s race');
+const introSunT = (tod) => (tod === 'afternoon' ? -0.9 : tod === 'golden' ? -0.15 : 0.12);
+const CAR_GROUPS = [
+  ['Formula 1', CAR_CATALOG.filter((c) => c.class === 'f1')],
+  ['Le Mans', CAR_CATALOG.filter((c) => c.class !== 'f1' && c.class !== 'track')],
+  ['Track hypercars', CAR_CATALOG.filter((c) => c.class === 'track')],
+  ['Prototype', [PROTOTYPE]],
+];
+const MENU_CARS = CAR_GROUPS.flatMap(([, cars]) => cars);
+
+// Every persisted setting: its choices (or [min, max, step] range), default and menu copy.
+const SETTINGS_SCHEMA = {
+  circuit: { label: 'Circuit', def: DEFAULT_CIRCUIT, options: CIRCUITS.map((c) => [c.id, c.shortName]), hint: '' },
+  car: { label: 'Car', def: MENU_CARS[0].id, options: MENU_CARS.map((c) => [c.id, c.name]), hint: 'Choose a Formula 1 car, Le Mans car, track hypercar or the Alpenglow Prototype.' },
+  field: { label: 'Rivals', def: 'same', options: [['same', 'My class'], ['mixed', 'Mixed (F1 + Le Mans)']], hint: 'My class: rivals in the same kind of car as yours. Mixed: Formula 1 and Le Mans cars together, F1 at the front.' },
+  // the start, kept per kind of field: a grid with a Formula 1 car in it (startF1), or Le Mans cars only (startLM)
+  startF1: { label: 'Start', def: 'standing', options: [['standing', 'Standing start'], ['formation', 'Formation lap'], ['rolling', 'Rolling start']], hint: 'Standing start: the race begins on the grid. Formation lap: follow the field around a lap first, then the grid. Rolling start: a run-up to the line at pace.' },
+  startLM: { label: 'Start', def: 'rolling', options: [['rolling', 'Rolling start'], ['lemans', 'Le Mans start'], ['standing', 'Standing start'], ['formation', 'Formation lap']], hint: 'Rolling start: a run-up to the line at pace. Le Mans start: cars in echelon along the pit wall as drivers sprint across and climb in. Standing start: the race begins on the grid. Formation lap: a whole lap behind the pace first.' },
+  setup: { label: 'Tyres', def: 'circuit', options: [['circuit', 'Circuit default'], ['standard', 'Race slick'], ['qualifying', 'Quali slick']], hint: 'Le Mans cars and the prototype. Quali slick: more grip, a sharper limit. Spa defaults to the quali slick.' },
+  gridSize: { label: 'Grid size', def: 20, options: [[0, 'Drivers only'], [4, '4 cars'], [8, '8 cars'], [12, '12 cars'], [16, '16 cars'], [20, '20 cars']], hint: 'Drivers only: no AI rivals (alone on track in single player). Otherwise AI rivals fill the grid up to this many cars.' },
+  difficulty: { label: 'AI difficulty', def: 0.62, options: [[0.45, 'Rookie'], [0.62, 'Pro'], [0.78, 'Ace'], [0.92, 'Legend']], hint: 'How hard the AI rivals push.' },
+  weather: { label: 'Weather', def: 'clear', options: [['clear', 'Clear'], ['drying', 'Drying'], ['rain', 'Rain']], hint: 'Drying: a dry line on a damp track. Rain: standing water, spray and about a fifth less grip for everyone.' },
+  timeOfDay: { label: 'Time of day', def: 'afternoon', options: [['afternoon', 'Afternoon'], ['golden', 'Golden hour'], ['dusk', 'Dusk']], hint: 'Afternoon: a high sun and crisp shadows. Golden hour: a low, warm sun through the trees. Dusk: from golden hour into sunset and the blue hour, under the floodlights.' },
+  grid: { label: 'Grid position', def: 16, options: [[20, 'P20'], [16, 'P16'], [12, 'P12'], [8, 'P8'], [4, 'P4'], [1, 'Pole']], hint: 'Choose your starting position (on a smaller grid, at most last). Mixed fields keep your car within its class on the grid.' },
+  aids: { label: 'Driving aids', def: 'full', options: [['off', 'Off'], ['medium', 'Medium'], ['full', 'Full'], ['custom', 'Custom']], hint: 'Full: the car goes where the keys ask (recommended on keyboard). Medium: the electronics of a real track car. Off: the raw car.' },
+  abs: { label: 'ABS', def: 2, options: AID, hint: 'Stops the wheels locking under heavy braking.' },
+  tc: { label: 'Traction control', def: 2, options: AID, hint: 'Trims power when the rear tyres spin up.' },
+  sc: { label: 'Stability control', def: 2, options: AID, hint: 'Catches slides before they become spins.' },
+  steerHelp: { label: 'Steering help', def: 2, options: AID, hint: 'Full: a key asks for a share of the grip and the car follows. Medium: grip-scaled lock.' },
+  autoGears: { label: 'Gearbox', def: true, options: [[false, 'Manual'], [true, 'Auto']], hint: 'Manual: shift with Q / E, or X / B on a gamepad.' },
+  autoBoost: { label: 'Energy deploy', def: true, options: [[false, 'Manual'], [true, 'Auto']], hint: 'Auto spends the battery at full throttle where it gains most. Shift always boosts by hand.' },
+  camera: { label: 'Camera', def: 'chase', options: [['chase', 'Chase'], ['cockpit', 'Cockpit'], ['tcam', 'T-cam'], ['bonnet', 'Bonnet'], ['nose', 'Nose'], ['wing', 'Wing']], hint: 'Cycle with C or the Y button while driving. Hold B to look back.' },
+  haloInCockpit: { label: 'Halo in cockpit view', def: true, options: ONOFF, hint: 'Show the halo from the driver’s seat in Formula 1 cars.' },
+  quality: { label: 'Graphics quality', def: 'auto', options: [['auto', 'Auto'], ['low', 'Low'], ['medium', 'Medium'], ['high', 'High'], ['ultra', 'Ultra']], hint: 'Auto matches your display\'s refresh rate: it scales resolution and lighting detail (up to Ultra) to hold it.' },
+  renderScale: { label: 'Resolution scale', def: 1, options: [[0.5, '50%'], [0.67, '67%'], [0.75, '75%'], [0.85, '85%'], [1, '100%']], hint: 'Below 100% the image is rebuilt at full resolution from several frames (temporal upscaling).' },
+  motionBlur: { label: 'Motion blur', def: true, options: ONOFF, hint: '' },
+  hdr: { label: 'HDR output', def: true, options: ONOFF, hint: 'Used only when the display and browser support high dynamic range.' },
+  units: { label: 'Speed units', def: 'kmh', options: [['kmh', 'km/h'], ['mph', 'mph']], hint: '' },
+  volMaster: { label: 'Master volume', def: 0.8, range: [0, 1, 0.1], hint: '' },
+  volEngine: { label: 'Engine volume', def: 0.9, range: [0, 1, 0.1], hint: '' },
+  volEffects: { label: 'Effects volume', def: 0.8, range: [0, 1, 0.1], hint: '' },
+  contact: { label: 'Contact', def: 'ghost', options: [['ghost', 'Ghost cars'], ['full', 'Full contact']], hint: 'Network races. Ghost cars: drivers pass through each other and the rivals. Full contact: everyone collides.' },
+  hudMap: { label: 'Track map', def: 'zoom', options: [['zoom', 'Zoomed'], ['full', 'Circuit']], hint: 'Zoomed follows the car with the road ahead pointing up, so the next corners can be read early; it draws back as the speed rises. Circuit shows the whole lap.' },
+};
+
+const MINUS = '−', DASH = '–';
+const AERO_NAMES = { high: 'High DF', low: 'Low drag', brake: 'Air brake' };
+
+function el(tag, cls, text) {
+  const n = document.createElement(tag);
+  if (cls) n.className = cls;
+  if (text != null) n.textContent = text;
+  return n;
+}
+function addStat(parent, label, value, cls, small) {
+  const d = el('div'), b = el('b', cls || '', value);
+  if (small) b.append(el('small', '', small));
+  d.append(el('span', 'ag-cap', label), b);
+  parent.append(d);
+}
+const two = (n) => (n < 10 ? '0' : '') + n;
+// 1:42.318
+const fmtMs = (ms) => ((ms / 60000) | 0) + ':' + two(((ms % 60000) / 1000) | 0) + '.' + String(ms % 1000).padStart(3, '0');
+const fmtLap = (t) => (t > 0 && isFinite(t) ? fmtMs(Math.round(t * 1000)) : DASH + ':' + DASH + DASH + '.' + DASH + DASH + DASH);
+// (running clock: truncated, so it never shows a time not yet reached)
+const fmtRun = (t) => (t > 0 && isFinite(t) ? fmtMs(Math.floor(t * 1000)) : '0:00.000');
+// 3:21
+function fmtClock(t) {
+  if (!(t > 0) || !isFinite(t)) return '0:00';
+  const s = Math.floor(t);
+  return ((s / 60) | 0) + ':' + two(s % 60);
+}
+// +12.482 / −0.8 / +1:02.4 / "+1 LAP"
+function fmtGap(g, digits) {
+  if (typeof g === 'string') return g === 'LAP' ? '+1 LAP' : g;
+  if (typeof g !== 'number' || !isFinite(g)) return DASH;
+  const a = Math.abs(g), sign = g < 0 ? MINUS : '+';
+  if (a >= 60) return sign + ((a / 60) | 0) + ':' + two(Math.floor(a % 60)) + '.' + Math.floor((a * 10) % 10);
+  return sign + a.toFixed(digits);
+}
+function ordinal(n) {
+  const v = n % 100;
+  return n + (v > 10 && v < 14 ? 'th' : ['th', 'st', 'nd', 'rd'][Math.min(n % 10, 4)] || 'th');
+}
+const NOLAP = fmtLap(0);
+
+function validSetting(key, v) {
+  const sc = SETTINGS_SCHEMA[key];
+  if (sc.range) {
+    if (typeof v !== 'number' || !isFinite(v)) return sc.def;
+    return Math.round(Math.round(clamp(v, sc.range[0], sc.range[1]) / sc.range[2]) * sc.range[2] * 1000) / 1000;
+  }
+  return sc.options.some((o) => o[0] === v) ? v : sc.def;
+}
+function loadSettings() {
+  let saved = null;
+  try { saved = JSON.parse(window.localStorage.getItem(STORE_KEY) || 'null'); } catch (e) { saved = null; }
+  const out = {};
+  if (saved && typeof saved === 'object' && saved.circuit === 'sauvenay') saved.circuit = 'sarthe'; // circuit id before the rename
+  // (the start was one on/off setting that only Formula 1 fields followed)
+  if (saved && typeof saved === 'object' && saved.skipFormationLap === false && !('startF1' in saved)) saved.startF1 = 'formation';
+  for (const k in SETTINGS_SCHEMA) out[k] = validSetting(k, saved && typeof saved === 'object' ? saved[k] : undefined);
+  // settings saved before the aids preset existed adopt the default preset; a named preset always sets its four levels
+  if (!saved || typeof saved !== 'object' || !('aids' in saved)) out.aids = SETTINGS_SCHEMA.aids.def;
+  if (AID_PRESETS[out.aids]) Object.assign(out, AID_PRESETS[out.aids]); else out.aids = aidsPreset(out);
+  return out;
+}
+function saveSettings(s) {
+  try { window.localStorage.setItem(STORE_KEY, JSON.stringify(s)); } catch (e) { /* storage unavailable: settings last for the session */ }
+}
+
+export { AID_KEYS, ASSIST_KEYS, assistsOf, circuitOf, lapsText, conditionsText, kickerText, introSunT, MENU_CARS, SETTINGS_SCHEMA, MINUS, DASH, NOLAP, AERO_NAMES, el, addStat, fmtLap, fmtRun, fmtClock, fmtGap, ordinal, validSetting, loadSettings, saveSettings };

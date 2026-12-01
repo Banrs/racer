@@ -255,26 +255,6 @@ function addBeam(mesh) {
   emitWing(mesh, stations, { zone: ZONE.CARBON });
 }
 
-// A support lofted along s: closed sections with a rounded crown, walls that flare into a filleted foot, and a
-// rounded tail edge that lifts off behind the foot.
-function pylon(mesh, { stations, crown, floor, half, flare, fillet, lift }) {
-  const sections = stations.map(s => {
-    const [w, top] = crown(s), b = half(s), [inner, outer] = flare(s), round = lift(s);
-    const lo = floor(s, w), r = Math.min(b, Math.max(0.0003, (top - lo) * 0.5)), knee = top - r;
-    const side = (sign, out, soft) => linspace(0, 1, 17).map(q => {
-      const foot = floor(s, w + sign * (b + out)), h = lerp(Math.min(foot, knee), knee, q ** 1.5);
-      const x = clamp((h - foot) / Math.max(0.0005, Math.min(soft, knee - foot)), 0, 1);
-      const y = clamp((h - lo) / Math.max(0.0005, Math.min(b, knee - lo)), 0, 1);
-      const tail = lerp(1, Math.sqrt(1 - (1 - y) ** 2), round);
-      return [s, w + sign * (b * tail + out * (1 - Math.sqrt(1 - (1 - x) ** 2))), h];
-    });
-    const arc = linspace(Math.PI, 0, 15).slice(1, -1).map(a => [s, w + b * Math.cos(a), knee + r * Math.sin(a)]);
-    const ring = [[s, w, lo], ...side(-1, inner, fillet[0]), ...arc, ...side(1, outer, fillet[1]).reverse(), [s, w, lo]];
-    return { ring, te: ring[0], le: [s, w, top] };
-  });
-  emitWing(mesh, sections, { zone: ZONE.CARBON });
-}
-
 // Inner support: a broad panel that springs from the carbon tail, passes over the fixed foil and carries the hinge of the
 // moving one. Wide concave feet run down to the deck on both sides and end flush with the lip of the tail, where the
 // tail edge starts up to the hinge in one hollow sweep (006 x 007 x 008).

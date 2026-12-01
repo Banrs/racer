@@ -176,7 +176,7 @@ const ARVENNE = {
     ],
   },
 
-  // ---- venue (see src/world/trackside.js)
+  // ---- venue (see src/world/trackside/trackside.js)
   venue: {
     grandstand: { a0: -46, a1: 262 },
     pits: { a0: -130, a1: 230, lane: [-186, 286] },

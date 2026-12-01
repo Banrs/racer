@@ -84,26 +84,27 @@ During a network race:
 
 Each driver's own browser simulates their car, as in esports racing titles, so the controls have no network lag. The server runs the AI field and race control: formation, lights, timing, results.
 
-- **`src/sim/race.js`.** A `Race` has a role (`solo`, `host` or `client`), and each car can be *remote*: its state is written from the network instead of simulated. The host's lap timing uses the race time each remote state is stamped with, so latency does not change lap times. Contact moves only the cars a machine owns; each side resolves its own half.
+- **[src/sim/race.js](../src/sim/race.js).** A `Race` has a role (`solo`, `host` or `client`), and each car can be *remote*: its state is written from the network instead of simulated. The host's lap timing uses the race time each remote state is stamped with, so latency does not change lap times. Contact moves only the cars a machine owns; each side resolves its own half.
 - **`src/net/`.**
-  - **Car state:** one 128-byte record per car.
-  - **Messages:** binary WebSocket messages.
-  - **Clock sync:** from ping/pong.
-  - **Smoothing:** other cars are drawn a little behind the server clock (the age of snapshots on arrival, one snapshot interval and the jitter), blended between snapshots.
-  - **Shared client:** `client.js` is used by the game and by the bot drivers.
+  - **Car state ([carstate.js](../src/net/carstate.js)):** one 128-byte record per car.
+  - **Messages ([protocol.js](../src/net/protocol.js)):** binary WebSocket messages.
+  - **Clock sync ([clock.js](../src/net/clock.js)):** from ping/pong.
+  - **Prediction and smoothing ([interp.js](../src/net/interp.js), [client.js](../src/net/client.js)):** other cars are drawn at the current server clock; each remote car's newest stamped state is carried forward by its velocity, recent acceleration, and body rotation rate (up to 250 ms), and corrections from new snapshots fade out over 80 ms instead of snapping.
+  - **Shared client ([client.js](../src/net/client.js)):** used by the game and by the bot drivers.
 - **`server/`.**
-  - **`room.mjs`:** the lobby, and the race in the `host` role. It runs at 120 Hz, with 30 Hz snapshots (10 Hz for cars more than 500 m from a driver), 5 Hz timing and batched events.
+  - **[room.mjs](../server/room.mjs):** the lobby, and the race in the `host` role. It steps at 120 Hz, sends 60 Hz snapshots (10 Hz for cars more than 500 m from a driver) plus immediate forwards of incoming human states, 5 Hz timing, and batched events.
   - **Handovers:** at the green each driver gets their car's state. If they leave, hide the tab or finish, the server's AI takes the car back.
-  - **`server.mjs`:** serves the page and `/net`.
-- **The game.** `src/game/online.js` runs the lobby and race flow. `Game.start` takes the drivers, seed and host's slot, so every machine builds the same field. The race itself is the offline game, drawing a `client` race.
-- **Bandwidth.** About 90 KB/s down and 8 KB/s up per player with a full field.
+  - **[server.mjs](../server/server.mjs):** serves the page, `/status`, and `/net`.
+- **The game.** [src/game/online.js](../src/game/online.js) runs the lobby and race flow. `Game.start` ([src/game/game.js](../src/game/game.js)) takes the drivers, seed and host's slot, so every machine builds the same field. The race itself is the offline game, drawing a `client` race.
+- **Traffic.** Drivers send 128-byte `CAR` states up to 120 Hz while driving, and receive `SNAPSHOT` updates at up to 60 Hz (10 Hz beyond 500 m; snapshots are skipped if a client's send buffer exceeds 64 KB).
 
 ## Testing
 
-- `npm test`: the race roles, the codec, the clock and interpolation, and a server race between two bot drivers, one on a 40 ms link.
-- `node tools/bots.mjs --host --url ws://localhost:8642/net`: AI-driven network clients, with latency and jitter per bot (`--latency 0,30,80 --jitter 5`). Drop `--host` to join a lobby a person hosts.
-- CI (`.github/workflows/ci.yml`): the build check, the tests, and `tools/smoke.mjs`. The smoke test hosts a lobby from headless Chromium with a bot, starts a race and drives off the grid, and saves screenshots as an artifact.
-- `node tools/headless.mjs [circuit]`: a race with no browser, timed, with a hash of every car's pose. The same options in the same engine give the same hash, which checks that solo play is unchanged.
+- `npm test`: runs [test/](../test/) (`net.test.mjs`, `race.test.mjs`, `server.test.mjs`, `start.test.mjs`, `driver.test.mjs`, `rb17-lights.test.mjs`), covering the race roles, the codec, clock sync and prediction, and server races including bot drivers and Le Mans starts.
+- `node tools/bots.mjs --host --url ws://localhost:8642/net`: AI-driven network clients ([tools/bots.mjs](../tools/bots.mjs)), with latency and jitter per bot (`--latency 0,30,80 --jitter 5`). Drop `--host` to join a lobby a person hosts.
+- `node tools/netlag.mjs [--seconds 20] [--latency 0] [--jitter 0]`: measures remote-car lag (ms) and frame-to-frame stutter (cm) in-process ([tools/netlag.mjs](../tools/netlag.mjs)).
+- CI ([.github/workflows/ci.yml](../.github/workflows/ci.yml)): `npm run check`, `npm test`, and [tools/smoke.mjs](../tools/smoke.mjs). The smoke test hosts a lobby from headless Chromium with a bot, starts a race and drives off the grid, and saves screenshots as an artifact.
+- `node tools/headless.mjs [circuit]`: a race with no browser ([tools/headless.mjs](../tools/headless.mjs)), timed, with a hash of every car's pose. The same options in the same engine give the same hash, which checks that solo play is unchanged.
 
 ## Known limits
 

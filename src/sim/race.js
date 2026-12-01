@@ -105,7 +105,7 @@
 // { type: 'finish', car, place, time }                       car took the chequered flag
 // { type: 'respawn', car }
 import { clamp, lerp, smoothstep, mulberry32 } from '../core/math.js';
-import { getTrack } from '../world/track.js';
+import { getTrack } from '../world/track/track.js';
 import { makeCarParams, classParams, SIM_HZ, RAD_TO_RPM } from './params.js';
 import { Car } from './vehicle.js';
 import { buildRacingLine } from './line.js';

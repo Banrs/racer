@@ -2,8 +2,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { circuitById, DEFAULT_CIRCUIT } from '../src/world/circuits/index.js';
-import { prepareCircuit } from '../src/world/surveyedroad.js';
-import { getTrack } from '../src/world/track.js';
+import { prepareCircuit } from '../src/world/track/surveyedroad.js';
+import { getTrack } from '../src/world/track/track.js';
 import { Race } from '../src/sim/race.js';
 
 await prepareCircuit(circuitById(DEFAULT_CIRCUIT));

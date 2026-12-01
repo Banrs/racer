@@ -3,7 +3,7 @@
 // Authoring Car Frame: [s, w, h] in metres (s = aft, w = right, h = up) -> MODEL [x = w, y = h, z = s].
 import { ZONE } from '../../carslot.js';
 import { makeCarParams } from '../../../sim/params.js';
-import { TAU, clamp, lerp, sstep, sstep5, vAdd, vSub, vScale, vDot, vCross, vLen, vNorm, vLerp, analyticSurface, emitThickSurface, linspace, pchipPts, CarMesh } from './cad.js';
+import { TAU, clamp, lerp, sstep, vAdd, vSub, vScale, vDot, vCross, vLen, vNorm, vLerp, analyticSurface, emitThickSurface, linspace, pchipPts, CarMesh } from './cad.js';
 import { PKG, SUSP_PTS, frontArchRadius } from './package.js';
 import { wheelCover } from './body.js';
 

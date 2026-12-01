@@ -2,7 +2,7 @@
 // crown, the louvres, the outlet gills beside it and the rounded-square tailpipe.
 // The cover is lofted on a few straight rails measured in 004, 005, 008 and 013. Car frame [s, w, h], metres.
 import { ZONE } from '../../carslot.js';
-import { TAU, clamp, lerp, sstep, sstep5, vAdd, vSub, vScale, vDot, vCross, vLen, vNorm, vLerp, linspace, pchipPts, cubicPts, analyticSurface, emitSurface, emitTrimFlange } from './cad.js';
+import { clamp, lerp, sstep, sstep5, vAdd, vSub, vScale, vDot, vCross, vLen, vNorm, vLerp, linspace, pchipPts, cubicPts, analyticSurface, emitSurface, emitTrimFlange } from './cad.js';
 
 // ---- Rails ------------------------------------------------------------------------------------------
 // Crown of the duct, where the fin stands: level over the intake, easing into one straight fall from s = .65 (004).
@@ -321,4 +321,4 @@ function addSpine(mesh, roof) {
   addTailpipe(mesh);
 }
 
-export { dishDepth, flankHeight, creaseEdge, sdfPipe, coverHeight, sdfGill, addSpine };
+export { dishDepth, creaseEdge, sdfPipe, coverHeight, sdfGill, addSpine };

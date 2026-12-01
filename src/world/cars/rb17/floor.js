@@ -52,14 +52,6 @@ function floorGauge(s, n) {
   return vScale(vLerp([0, 0, 1], n, sstep5(1.20, 1.59, s)), half);
 }
 
-const crest = floorRail(5), crestInner = floorRail(4.8), crestOuter = floorRail(5.2);
-function floorCrest(s) {
-  const mid = crest.map(r => r.eval(s));
-  const ds = crest.map(r => r.deriv(s));
-  const dw = crestOuter.map((r, k) => r.eval(s) - crestInner[k].eval(s));
-  return vAdd(mid, floorGauge(s, vNorm(vCross(ds, dw))));
-}
-
 function addFloor(mesh) {
   const startV = mesh.vertexCount, startI = mesh.i.length;
   const subdivisions = 5, nq = 15 * subdivisions + 1;
@@ -267,4 +259,4 @@ function addUpperBlade(mesh) {
   mesh.mirrorRange(startV, startI);
 }
 
-export { addFloor, floorCrest };
+export { addFloor };

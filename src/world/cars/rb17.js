@@ -10,7 +10,7 @@ import { addLampCovers } from './rb17/lamps.js';
 import { addGreenhouse } from './rb17/greenhouse.js';
 import { addSuspension } from './rb17/suspension.js';
 import { addCockpit } from './rb17/cockpit.js';
-import { addSidepods } from './rb17/sidepod.js';
+import { addSideCarbon } from './rb17/sideCarbon.js';
 import { addRear, RAIN_LENS } from './rb17/rear.js';
 import { REAR_WING_PIVOT } from './rb17/tailWing.js';
 
@@ -75,7 +75,7 @@ function buildRB17Car(opts = {}) {
   if (want('wheels') || want('brakes')) addWheelhouseAndBrakes(body);
   if (want('suspension')) addSuspension(body);
   if (want('cockpit')) cockpitAnchors = addCockpit(body);
-  if (want('sidepod')) addSidepods(body);
+  if (want('sidepod')) addSideCarbon(body);
   if (want('rear')) addRear(body);
 
   const wheel = want('wheels') ? buildFrontWheel() : new CarMesh().build();

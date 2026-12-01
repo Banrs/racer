@@ -1,0 +1,336 @@
+// Grass: instanced tufts of blades on the verges inside the circuit corridor and on a band of meadow behind the
+// barriers. Tufts are scattered in track coordinates, so none ever stands on asphalt, a kerb or a gravel bed. Each
+// 16 m stretch of each side is generated the first time the camera comes near it and stored in random order, so
+// drawing a prefix thins it evenly with distance; blades shrink into the turf before they are dropped.
+import { gpu, shader, renderPipeline, buffer, uniformBuffer, bindGroup } from '../../gpu/device.js';
+import { aabbInFrustum, mulberry32, clamp, lerp, saturate } from '../../core/math.js';
+import { WGSL_VIEW, WGSL_COMMON, WGSL_GBUFFER, WGSL_FRAME_BINDINGS, frameBindGroupLayout, gbufferTargets, DEPTH_MAIN, MODEL } from '../../render/common.js';
+import { MAT } from '../../render/textures.js';
+import { SURF, KERB_W, GRAVEL_INSET, GRAVEL_OUTSET, SHELF } from '../track/track.js';
+import { TERRAIN } from '../terrain/terraingen.js';
+import { blocked } from '../terrain/sites.js';
+
+const CHUNK = 16;            // metres of track per chunk
+const DENS_VERGE = 24;       // tufts per m^2 on the mown verge
+const DENS_BAND = 7;         // on the meadow behind the barrier
+const BAND0 = 0.4, BAND = 11;      // the meadow band starts this far behind the barrier line and is this wide (m)
+const MESH_OUTER = 3.0;      // the corridor mesh reaches this far behind the barrier; terrain takes over beyond
+const BLADES = 12;
+const VERTS = BLADES * 9;
+
+const CODE = /* wgsl */`
+${WGSL_VIEW}
+${WGSL_COMMON}
+${WGSL_GBUFFER}
+${WGSL_FRAME_BINDINGS}
+struct GU { lod: vec4f }       // x = full-density distance, y = far limit, z = density scale, w = unused
+@group(1) @binding(0) var<uniform> gu: GU;
+
+struct VIn { @builtin(vertex_index) vi: u32, @location(0) pos: vec3f, @location(1) prm: u32 }
+struct VOut {
+  @builtin(position) clip: vec4f,
+  @location(0) cur: vec4f,
+  @location(1) prev: vec4f,
+  @location(2) @interpolate(flat) root: vec3f,     // tuft xz, mown (0 / 1)
+  @location(3) @interpolate(flat) gn: vec3f,       // ground normal
+  @location(4) @interpolate(flat) rnd: vec2f,
+  @location(5) tb: vec2f,                          // height along the blade 0..1, side -1..1
+  @location(6) @interpolate(flat) wdir: vec3f,
+}
+
+fn windGust(ph: f32, z: f32, fb: f32) -> f32 {
+  return (0.55 + 0.45 * sin(ph) + 0.25 * sin(ph * 2.7 + z * 0.9 + fb)) * view.wind.z;
+}
+
+@vertex fn vs(in: VIn) -> VOut {
+  var o: VOut;
+  let blade = in.vi / 9u; let v = in.vi % 9u;
+  // two quads and a tip: rows at 0, 0.5 and 1 of the blade's height
+  let t = select(select(0.0, 0.5, v == 2u || (v >= 4u && v <= 7u)), 1.0, v == 8u);
+  let sd = select(select(-1.0, 1.0, v == 1u || v == 3u || v == 4u || v == 7u), 0.0, v == 8u);
+  let r = f32(in.prm & 255u) / 255.0;
+  let hc = (in.prm >> 8u) & 63u;                                  // 0 = no tuft here
+  let hgt = select(0.0, 0.02 + f32(hc) / 63.0 * 0.5, hc > 0u);
+  let seed = f32((in.prm >> 14u) & 63u);
+  let mown = f32((in.prm >> 20u) & 1u);
+  let nxz = vec2f(f32((in.prm >> 21u) & 31u) - 16.0, f32((in.prm >> 26u) & 31u) - 16.0) / 15.0 * 0.62;
+  let gn = vec3f(nxz.x, sqrt(max(1.0 - dot(nxz, nxz), 0.05)), nxz.y);
+  let fb = f32(blade);
+  let h1 = hash22(in.pos.xz * 17.3 + vec2f(fb * 7.1 + seed, fb * 3.3));
+  let h2 = hash22(in.pos.xz * 31.7 + vec2f(fb * 1.9, seed * 0.37 + fb));
+  let dist = distance(in.pos, view.camPos.xyz);
+  // share of the tufts that stands at this distance; a tuft sinks into the turf as its turn to go approaches
+  let f = pow(sat(1.0 - (dist - gu.lod.x) / (gu.lod.y - gu.lod.x)), 1.5) * gu.lod.z;
+  let grow = smoothstep(r, r + 0.1, f * 1.1);
+  let ang = h1.x * TAU;
+  let off = vec2f(cos(ang), sin(ang)) * sqrt(h1.y) * mix(0.34, 0.27, mown);
+  var root = in.pos + vec3f(off.x, 0.0, off.y);
+  root.y -= (gn.x * off.x + gn.z * off.y) / gn.y;                 // stay on the ground plane
+  // wheels press the grass flat where they have run (the track map); it stands up again within a minute or two
+  let turf = wheelTracks(root.xz);
+  let bh = hgt * (0.55 + 0.6 * h2.x) * grow * (1.0 - 0.9 * max(turf.g, turf.a));
+  // a blade never turns edge-on: its width leans toward lying across the line of sight
+  let toCam = normalize(view.camPos.xyz - root);
+  let across = normalize(cross(vec3f(0.0, 1.0, 0.0), toCam) + vec3f(1e-5, 0.0, 0.0));
+  let fa = h2.y * TAU;
+  let rdir = vec3f(cos(fa), 0.0, sin(fa));
+  let wdir = normalize(mix(rdir, across * select(-1.0, 1.0, dot(rdir, across) >= 0.0), 0.62));
+  let width = (0.007 + 0.005 * h1.x) * (1.0 + dist * 0.07) * mix(1.3, 1.0, mown) * min(1.0, bh * 30.0);
+  // droop, plus wind in travelling gusts
+  let lean = vec3f(cos(fa + 1.3), 0.0, sin(fa + 1.3)) * ((0.25 + 0.65 * h2.x) * bh);
+  let ph = dot(root.xz, view.wind.xy) * 0.31 - view.camPos.w * 2.3;
+  let gust = windGust(ph, root.z, fb);
+  let bend = vec3f(view.wind.x, 0.0, view.wind.y) * (gust * bh * 0.45);
+  let p = root + vec3f(0.0, bh * t, 0.0) + (lean + bend) * (t * t) + wdir * (sd * width * (1.0 - t * t * 0.8));
+  // the blade's position a frame ago (wind phase one frame back) for a true motion vector
+  let gustP = windGust(ph + view.camFwd.w * 2.3, root.z, fb);
+  let pPrev = p + vec3f(view.wind.x, 0.0, view.wind.y) * ((gustP - gust) * bh * 0.45 * t * t);
+  o.clip = view.viewProj * vec4f(p, 1.0);
+  o.cur = view.viewProjNJ * vec4f(p, 1.0);
+  o.prev = view.prevViewProjNJ * vec4f(pPrev, 1.0);
+  o.root = vec3f(in.pos.xz, mown);
+  o.gn = gn;
+  o.rnd = vec2f(h1.x, h2.x);
+  o.tb = vec2f(t, sd);
+  o.wdir = wdir;
+  return o;
+}
+
+@fragment fn fs(in: VOut) -> GOut {
+  // the colour of the turf under the tuft, as the ground shaders compute it (see meadow())
+  let xz = in.root.xy;
+  let base = textureSampleLevel(matAlbedo, sampAniso, xz / 2.3, ${MAT.GRASS}, 3.5).rgb;
+  let m60 = textureSampleLevel(noiseTex, sampAniso, xz / 233.0 + vec2f(0.37, 0.11), 0.0);
+  let m9 = textureSampleLevel(noiseTex, sampAniso, xz / 31.0 + vec2f(0.71, 0.53), 0.0);
+  var gt = mix(vec3f(0.80, 1.0, 0.70), vec3f(1.25, 1.12, 0.62), sat(m60.g * 1.3 - 0.25 + m9.r * 0.3));
+  gt *= 0.82 + 0.36 * m9.a;
+  var c = base * gt;
+  c = mix(c, c * vec3f(1.05, 1.12, 0.86), in.root.z * 0.6);
+  // dark in the thatch, lighter and a little yellower toward the tip; a few blades have dried out
+  let t = in.tb.x;
+  let dry = smoothstep(0.87, 1.0, in.rnd.x);
+  c *= mix(0.74, 1.1, t) * (0.88 + 0.24 * in.rnd.y);
+  c = mix(c, vec3f(luma(c)) * vec3f(1.5, 1.32, 0.78), dry * 0.5 + t * 0.1);
+  var s = surfaceDefault();
+  s.albedo = c;
+  // mostly the ground's own normal, so the field lights like the turf beneath it
+  s.N = normalize(in.gn + in.wdir * (in.tb.y * 0.22));
+  s.roughness = 0.6; s.ao = mix(0.74, 1.0, t);
+  s.model = ${MODEL.GRASS}.0; s.param = 0.5;
+  return packG(s, velocityFrom(in.cur, in.prev));
+}`;
+
+class Grass {
+  // track: Track; sampler: TerrainSampler
+  constructor(track, sampler) {
+    this.track = track; this.sampler = sampler;
+    this.meshOuter = track.def.env.meshOuter ?? MESH_OUTER;
+    this.meshSkirt = track.def.env.meshSkirt ?? 0;
+    this.density = 1;            // 0 switches the grass off; quality settings scale it
+    this.near = 26; this.far = 120;
+    const n = track.n, ds = track.ds;
+    this.per = Math.max(1, Math.round(CHUNK / ds));            // centreline samples per chunk
+    this.chunks = Math.ceil(n / this.per);
+    const C2 = this.chunks * 2;
+    this.first = new Uint32Array(C2); this.count = new Uint32Array(C2); this.ready = new Uint8Array(C2);
+    this.box = new Float32Array(C2 * 6);                       // min xyz, max xyz
+    let total = 0;
+    const st = [0, 0, 0, 0, 0, 0];
+    for (let c = 0; c < this.chunks; c++) for (let side = 0; side < 2; side++) {
+      const c2 = c * 2 + side, i0 = c * this.per, i1 = Math.min(n, i0 + this.per);
+      let area = 0, band = 0;
+      for (let i = i0; i < i1; i++) { this._strips(i, side, st); area += (st[1] - st[0] + st[3] - st[2]) * ds; band += (st[5] - st[4]) * ds; }
+      const cnt = Math.round(area * DENS_VERGE + band * DENS_BAND);
+      this.first[c2] = total; this.count[c2] = cnt; total += cnt;
+      // provisional bounds from the centreline, replaced by exact ones when the chunk is generated
+        const im = Math.min(n - 1, (i0 + i1) >> 1), sg = side === 0 ? 1 : -1, off = track.hw[im] + sg * track.edgeShift[im] + track.runW[side][im] * 0.5 + 3;
+      const mx = track.px[im] + track.lx[im] * off * sg, mz = track.pz[im] + track.lz[im] * off * sg, my = track.py[im];
+      const rr = CHUNK * 0.5 + track.runW[side][im] * 0.5 + BAND;
+      this.box.set([mx - rr, my - 6, mz - rr, mx + rr, my + 6, mz + rr], c2 * 6);
+    }
+    this.total = total;
+    this.list = [];              // this frame's draws: first, count pairs
+    this.u = new Float32Array(4);
+  }
+
+  // Lateral strips of grass at centreline sample i on a side, as distances beyond the track edge:
+  // out = [a0, b0, a1, b1 (verge), a2, b2 (meadow band behind the barrier)]. Empty strips have b <= a.
+  _strips(i, side, out) {
+    const tr = this.track, w = tr.runW[side][i], rt = tr.runType[side][i];
+    const e0 = tr.surveyRoad ? tr.surveyRoad.kerbReach[2*i+side]+0.3 : tr.kerb[side][i] ? KERB_W+0.18 : 0.3;
+    out[0] = out[1] = out[2] = out[3] = 0;
+    if (tr.runoffMap) {
+      const hi = w - 0.3;
+      if (hi > e0) {
+        const steps = Math.max(4, Math.min(24, Math.ceil((hi - e0) / 1.5)));
+        const de = (hi - e0) / steps;
+        let slot = 0, start = -1;
+        for (let k = 0; k <= steps; k++) {
+          const e = e0 + k * de;
+          const grass = k < steps && tr.zoneAt(i, side, e + de * 0.5, 0.5) === SURF.GRASS;
+          if (grass && start < 0) start = e;
+          else if (!grass && start >= 0) {
+            if (slot < 4) { out[slot] = start; out[slot + 1] = e; slot += 2; }
+            else out[3] = e;
+            start = -1;
+          }
+        }
+      }
+    } else if (rt === SURF.GRASS) { out[0] = e0; out[1] = Math.max(e0, w - 0.3); }
+    else if (rt === SURF.GRAVEL) { out[0] = e0; out[1] = Math.max(e0, GRAVEL_INSET - 0.2); out[2] = w - GRAVEL_OUTSET + 0.2; out[3] = Math.max(out[2], w - 0.3); }
+    out[4] = w + BAND0; out[5] = w + BAND0 + BAND;
+    return out;
+  }
+
+  async init() {
+    const d = gpu.device;
+    this.layout = d.createBindGroupLayout({ label: 'grass', entries: [{ binding: 0, visibility: GPUShaderStage.VERTEX, buffer: { type: 'uniform' } }] });
+    const module = shader('grass', CODE);
+    this.pipeline = await renderPipeline({
+      label: 'grass', layout: d.createPipelineLayout({ bindGroupLayouts: [frameBindGroupLayout(), this.layout] }),
+      vertex: {
+        module, entryPoint: 'vs',
+        buffers: [{ arrayStride: 16, stepMode: 'instance', attributes: [{ shaderLocation: 0, offset: 0, format: 'float32x3' }, { shaderLocation: 1, offset: 12, format: 'uint32' }] }],
+      },
+      fragment: { module, entryPoint: 'fs', targets: gbufferTargets() },
+      primitive: { topology: 'triangle-list', cullMode: 'none' },
+      depthStencil: DEPTH_MAIN,
+    });
+    this.buf = buffer('grass', Math.max(16, this.total * 16), GPUBufferUsage.VERTEX | GPUBufferUsage.COPY_DST);
+    this.ubo = uniformBuffer('grass-u', 16);
+    this.group = bindGroup(this.pipeline, 1, [this.ubo]);
+  }
+
+  // Scatters one chunk (c2 = chunk * 2 + side) and uploads it.
+  _generate(c2) {
+    const tr = this.track, sm = this.sampler, n = tr.n;
+    const c = c2 >> 1, side = c2 & 1, sg = side === 0 ? 1 : -1;
+    const i0 = c * this.per, i1 = Math.min(n, i0 + this.per), m = i1 - i0, N = this.count[c2];
+    this.ready[c2] = 1;
+    if (!N) return;
+    const rnd = mulberry32(0x9e3779b1 ^ (c2 * 7919));
+    // cumulative weights: per sample, verge then band
+    const cum = new Float32Array(m * 2), st = [0, 0, 0, 0, 0, 0];
+    let acc = 0;
+    for (let k = 0; k < m; k++) {
+      this._strips(i0 + k, side, st);
+      acc += (st[1] - st[0] + st[3] - st[2]) * DENS_VERGE; cum[k * 2] = acc;
+      acc += (st[5] - st[4]) * DENS_BAND; cum[k * 2 + 1] = acc;
+    }
+    const ab = new ArrayBuffer(N * 16), fl = new Float32Array(ab), u32 = new Uint32Array(ab);
+    const info = {}, nrm = [0, 1, 0], meshOuter = this.meshOuter, meshSkirt = this.meshSkirt;
+    let minX = Infinity, minY = Infinity, minZ = Infinity, maxX = -Infinity, maxY = -Infinity, maxZ = -Infinity;
+    let valid = 0;
+    for (let q = 0; q < N; q++) {
+      let x = 0, y = 0, z = 0, h = 0, mown = 1, nx = 0, nz = 0;
+      for (let attempt = 0; attempt < 3; attempt++) {
+        // pick a sample and a strip by area
+        const pick = rnd() * acc;
+        let j = 0;
+        while (j < m * 2 - 1 && cum[j] <= pick) j++;
+        const k = j >> 1, isBand = (j & 1) === 1, a = i0 + k, b = a + 1 === n ? 0 : a + 1, u = rnd();
+        this._strips(a, side, st);
+        let e;
+        if (isBand) e = st[4] + rnd() * (st[5] - st[4]);
+        else { const w0 = st[1] - st[0], w1 = st[3] - st[2]; e = rnd() * (w0 + w1) < w0 ? st[0] + rnd() * w0 : st[2] + rnd() * w1; }
+        const hw = lerp(tr.hw[a], tr.hw[b], u);
+        const d = lerp(tr.edgeShift[a], tr.edgeShift[b], u) + sg * (hw + e);
+        let lx = lerp(tr.lx[a], tr.lx[b], u), lz = lerp(tr.lz[a], tr.lz[b], u);
+        const ll = Math.hypot(lx, lz) || 1; lx /= ll; lz /= ll;
+        x = lerp(tr.px[a], tr.px[b], u) + lx * d; z = lerp(tr.pz[a], tr.pz[b], u) + lz * d;
+        const yc = lerp(tr.py[a], tr.py[b], u), slope = lerp(tr.slope[a], tr.slope[b], u), grade = lerp(tr.grade[a], tr.grade[b], u);
+        const lim = hw + SHELF, w = tr.runW[side][a], beyond = e - w;
+        const patch = 0.5 + 0.5 * Math.sin(x * 0.37 + z * 0.21) * Math.sin(z * 0.29 - x * 0.17);       // taller and shorter stands
+        if (beyond < meshOuter) {
+          // on the corridor mesh: the road's cross slope carries SHELF metres past the edge, then it is level sideways
+          const skirtK = beyond > 1.5 && meshSkirt ? meshSkirt / Math.max(1e-3, meshOuter - 1.5) : 0;
+          y = yc + slope * clamp(d, -lim, lim) - (beyond > 1.5 ? skirtK * (beyond - 1.5) : 0);
+          const ls = skirtK ? -sg * skirtK : (Math.abs(d) > lim ? 0 : slope), tx = -lz, tz = lx;
+          nx = -ls * lx - grade * tx; nz = -ls * lz - grade * tz;
+          const nl = Math.hypot(nx, 1, nz); nx /= nl; nz /= nl;
+          if (tr.surveyRoad) {
+            const ground = tr.surveyedGround(x, z, -beyond);
+            if (ground.material === SURF.KERB) continue;
+            const gl = Math.hypot(ground.dx, 1, ground.dz);
+            y = ground.y; nx = -ground.dx / gl; nz = -ground.dz / gl;
+          }
+          if (beyond < 0) {
+            if (tr.runoffMap && tr.zoneAt(a, side, e, u) !== SURF.GRASS) continue;
+            // mown verge: turf right up to the asphalt, a little thinner in its first half metre, left longer where
+            // the mower cannot reach by the barrier
+            if (e < 0.8 && rnd() > 0.6 + 0.5 * e) continue;
+            h = (0.06 + 0.06 * rnd()) * (0.75 + 0.5 * patch) * (e < 1.2 ? 0.72 + 0.23 * e : 1) * (w - e < 0.8 ? 1.7 : 1);
+          } else {
+            if (tr.surveyRoad && sm.info(x, z, info)?.hard > 1.5) continue;
+            if (blocked(x, z, 1.0)) continue;                 // pit lane, grandstand apron
+            h = 0.12 + 0.16 * rnd() + 0.1 * patch;
+          }
+        } else {
+          // open meadow behind the barrier: on the terrain, where it is neither built on, wooded, steep nor wet
+          if (blocked(x, z, 1.0)) continue;
+          const inf = sm.info(x, z, info);
+          if (!inf || inf.beyond < 1.5 || inf.hard > 1.5) continue;
+          y = sm.height(x, z);
+          if (y < TERRAIN.lakeLevel + 0.6 || sm.forest(x, z) > 0.3 + rnd() * 0.4) continue;
+          sm.normal(x, z, nrm);
+          if (nrm[1] < 0.8) continue;
+          nx = nrm[0]; nz = nrm[2];
+          const far = Math.min(1, (beyond - meshOuter) / 5);
+          h = 0.13 + (0.14 + 0.2 * far) * rnd() + (0.1 + 0.14 * far) * patch; mown = beyond < 6.5 ? 1 : 0;
+        }
+        break;
+      }
+      if (h <= 0) continue;
+      const o = valid * 4;
+      fl[o] = x; fl[o + 1] = y - 0.012; fl[o + 2] = z;
+      const hc = clamp(Math.round((h - 0.02) / 0.5 * 63), 1, 63);
+      const cx = clamp(Math.round(nx / 0.62 * 15) + 16, 1, 31), cz = clamp(Math.round(nz / 0.62 * 15) + 16, 1, 31);
+      u32[o + 3] = ((hc << 8) | (Math.floor(rnd() * 64) << 14) | (mown << 20) | (cx << 21) | (cz << 26)) >>> 0;
+      if (x < minX) minX = x; if (x > maxX) maxX = x; if (y < minY) minY = y; if (y > maxY) maxY = y; if (z < minZ) minZ = z; if (z > maxZ) maxZ = z;
+      valid++;
+    }
+    this.count[c2] = valid;
+    if (!valid) return;
+    for (let q = 0; q < valid; q++) u32[q * 4 + 3] = (u32[q * 4 + 3] | Math.floor(q * 256 / valid)) >>> 0;
+    this.box.set([minX - 0.5, minY - 0.2, minZ - 0.5, maxX + 0.5, maxY + 0.8, maxZ + 0.5], c2 * 6);
+    gpu.device.queue.writeBuffer(this.buf, this.first[c2] * 16, ab, 0, valid * 16);
+  }
+
+  prepare(renderer, view) {
+    const list = this.list; list.length = 0;
+    if (this.density <= 0) return;
+    // ranges follow the projected size of a blade (resolution, field of view and quality)
+    const k = clamp(renderer.lodScale || 1, 0.7, 1.35);
+    const C2 = this.chunks * 2, P = view.pos, far = this.far * k, near = this.near * k, box = this.box;
+    let budget = 2;
+    for (let c2 = 0; c2 < C2; c2++) {
+      if (!this.count[c2]) continue;
+      const o = c2 * 6;
+      // distance from the camera to the chunk's box
+      const dx = Math.max(box[o] - P[0], 0, P[0] - box[o + 3]), dy = Math.max(box[o + 1] - P[1], 0, P[1] - box[o + 4]), dz = Math.max(box[o + 2] - P[2], 0, P[2] - box[o + 5]);
+      const dist = Math.hypot(dx, dy, dz);
+      if (dist > far) continue;
+      if (!this.ready[c2]) {
+        // nearest first would be better still, but two a frame keeps up with a car at full speed
+        if (budget > 0 && dist < far - 8) { this._generate(c2); budget--; } else continue;
+      }
+      if (!aabbInFrustum(view.planes, view.planeCount, box[o], box[o + 1], box[o + 2], box[o + 3], box[o + 4], box[o + 5])) continue;
+      const f = Math.pow(saturate(1 - (dist - near) / (far - near)), 1.5) * this.density;
+      const cnt = Math.min(this.count[c2], Math.ceil(this.count[c2] * Math.min(1, f * 1.1 + 0.02)));
+      if (cnt > 0) list.push(this.first[c2], cnt);
+    }
+    this.u[0] = near; this.u[1] = far; this.u[2] = this.density;
+    gpu.device.queue.writeBuffer(this.ubo, 0, this.u);
+  }
+
+  draw(pass, kind) {
+    const list = this.list;
+    if (kind !== 'gbuffer' || !list.length) return;
+    pass.setPipeline(this.pipeline);
+    pass.setBindGroup(1, this.group);
+    pass.setVertexBuffer(0, this.buf);
+    for (let i = 0; i < list.length; i += 2) pass.draw(VERTS, list[i + 1], 0, list[i]);
+  }
+}
+
+export { Grass };

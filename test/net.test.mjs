@@ -2,8 +2,8 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { circuitById } from '../src/world/circuits/index.js';
-import { prepareCircuit } from '../src/world/surveyedroad.js';
-import { getTrack } from '../src/world/track.js';
+import { prepareCircuit } from '../src/world/track/surveyedroad.js';
+import { getTrack } from '../src/world/track/track.js';
 import { Race } from '../src/sim/race.js';
 import { FIELDS, POS, Q0, VEL, ANG, makeRecord, readCar, writeCar, blendRecords } from '../src/net/carstate.js';
 import { encodeCarMsg, encodeSnapshot, encodeJSON, decode, timingOf, applyTiming, KIND } from '../src/net/protocol.js';

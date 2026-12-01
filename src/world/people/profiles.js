@@ -70,4 +70,4 @@ function driverProfile(id) {
   return PROFILES[i];
 }
 
-export { BASE_HEIGHT, DRIVER_COUNT, PROFILES, driverProfile };
+export { DRIVER_COUNT, PROFILES, driverProfile };

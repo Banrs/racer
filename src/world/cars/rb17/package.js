@@ -1,9 +1,7 @@
 // Master vehicle package & shared boundary curves for the procedural Red Bull RB17.
 // Locked to 3.150 m wheelbase (confirmed against Michelin 31/71-18 front & 34/73-18 rear slicks on studio plates).
 // Car Frame: [s, w, h] in metres (s = aft from axle midpoint, w = right, h = up).
-import { pchipPts, cubicPts, clamp, sstep5, RailLoft } from './cad.js';
-import { FIT } from './fitdata.js';
-import { skinHeight } from './skin.js';
+import { pchipPts, cubicPts, clamp } from './cad.js';
 
 const SCALE_FROM_R57 = 3.150 / 3.185;
 
@@ -102,20 +100,6 @@ const _ghEdgeH = pchipPts([
   [2.1700, 0.6240], [2.2155, 0.6066], [2.2320, 0.5985],
 ]);
 
-// Upper skin of the forebody: a height field h(s, w) lofted through rails that follow the car's own lines, their
-// heights fitted to lines and outlines measured in the photographs (tools/rb17/loft.py, fit_deck.py).
-// The central panel's shut line was triangulated from 002 and 005 (tools/rb17/photo-curves.json, "shut"). The
-// fitted rail under it ran up to 12 mm low between the nose and the bays, which rounded the flat-topped tongue
-// into a hump; this is that difference along the rail.
-const _shutLift = pchipPts([[-2.40, 0], [-2.33, 0], [-2.266, .004], [-2.175, .010], [-2.083, .012],
-  [-1.992, .010], [-1.901, .005], [-1.811, .002], [-1.72, 0], [-1.50, 0]]);
-const _deckLift = (s, r) => (r === 1 && s > -2.40 && s < -1.72 ? _shutLift.eval(s) : 0);
-const _deckField = new RailLoft(FIT.loft, FIT.loft.cap, { shaped: true, lift: _deckLift });
-const DECK_AFT_S = -0.62;   // the fitted field ends just aft of this; the hand-drawn rails take over behind it
-function upperDeckH(s, w) {
-  return _deckField.eval(s, w);
-}
-
 function greenhouseEdge(s) {
   const sc = clamp(s, GH_S0, GH_S1);
   return { w: Math.max(0, _ghEdgeW.eval(sc)), h: _ghEdgeH.eval(sc) };
@@ -149,56 +133,6 @@ const _ghSpineH = cubicPts([
 
 function greenhouseSpineH(s) {
   return _ghSpineH.eval(clamp(s, GH_S0, GH_S1));
-}
-
-// 3. Forebody-to-Sidepod join curve at s = -0.88 m (transverse section shared cleanly between forebody & sidepod)
-//    Runs from greenhouseEdge(-0.88) = (w=0.452, h=0.689) across the waist deck out to the fender shoulder rail (w=0.955, h=0.640)
-function forebodyAftSection(t) {
-  // t in [0, 1]: 0 = greenhouse beltline, 1 = where the fender's outer roll begins
-  const w0 = greenhouseEdge(FOREBODY_AFT_S).w, w1 = 0.930;
-  const w = w0 + (w1 - w0) * t;
-  return [FOREBODY_AFT_S, w, upperDeckH(FOREBODY_AFT_S, w)];
-}
-
-// 4. Sidepod-to-Rear Haunch rising crest rail (s in [0.35, 2.18]) — razor-crisp shoulder line!
-//    Shared by sidepod upper return & rear haunch leading/outer edge.
-const _rearCrestW = cubicPts([
-  [0.35, 0.605],
-  [0.52, 0.695],
-  [0.72, 0.825],
-  [0.92, 0.938],
-  [1.15, 0.992],
-  [1.40, 1.012],
-  [1.65, 1.014],
-  [1.90, 0.996],
-  [2.10, 0.968],
-  [2.19, 0.945],
-]);
-const _rearCrestH = cubicPts([
-  [0.35, 0.602],
-  [0.52, 0.618],
-  [0.72, 0.648],
-  [0.92, 0.688],
-  [1.15, 0.728],
-  [1.40, 0.768],
-  [1.58, 0.782],
-  [1.76, 0.768],
-  [1.96, 0.722],
-  [2.19, 0.642],
-]);
-function rearCrest(s) {
-  const sc = clamp(s, 0.35, 2.19);
-  return { w: _rearCrestW.eval(sc), h: _rearCrestH.eval(sc) };
-}
-
-// 5. Rear wheel opening contour in (s, h) — fixes R57's front-upper arc eccentricity!
-//    angle theta in radians (0 = aft, PI/2 = top, PI = front): slightly broader forward upper arc matching studio 004.
-function rearArchPoint(theta) {
-  const c = Math.cos(theta), sn = Math.sin(theta);
-  // Subtle +14 mm forward upper flare centered around theta = 135 deg (3*PI/4)
-  const flare = 0.014 * Math.exp(-Math.pow((theta - 2.35) / 0.55, 2));
-  const r = PKG.archR.r + flare;
-  return [PKG.archR.s + r * c, PKG.archR.h + r * sn];
 }
 
 // Polar survey of the painted front arch in side view 004. The rear flank
@@ -249,4 +183,4 @@ const SUSP_PTS = {
   },
 };
 
-export { SCALE_FROM_R57, PKG, GH_S0, GH_S1, upperDeckH, greenhouseEdge, greenhouseSpineH, FOREBODY_AFT_S, forebodyAftSection, rearCrest, rearArchPoint, frontArchRadius, frontArchPoint, SUSP_PTS };
+export { SCALE_FROM_R57, PKG, GH_S0, GH_S1, greenhouseEdge, greenhouseSpineH, FOREBODY_AFT_S, frontArchRadius, frontArchPoint, SUSP_PTS };

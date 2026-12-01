@@ -7,10 +7,6 @@ const clamp = (x, a, b) => (x < a ? a : x > b ? b : x);
 const lerp = (a, b, t) => a + (b - a) * t;
 const sstep = (a, b, x) => { const t = clamp((x - a) / (b - a), 0, 1); return t * t * (3 - 2 * t); };
 const sstep5 = (a, b, x) => { const t = clamp((x - a) / (b - a), 0, 1); return t * t * t * (10 + t * (-15 + 6 * t)); };
-// Section of a bank that stands on a fair surface: 0 before its foot, 1 beyond its knee, straight between. t runs
-// from 0 at the foot line to 1 at the knee line; the corners are rounded over 2a and 2b of that span, C3 throughout.
-const _ease = (u) => (u <= 0 ? 0 : u >= 1 ? u - 0.5 : u * u * u * u * (u * u - 3 * u + 2.5));
-const bankRamp = (t, a, b) => 2 * a * _ease((t + a) / (2 * a)) - 2 * b * _ease((t - 1 + b) / (2 * b));
 
 // ---- 3D vector helpers (Car Frame [s, w, h]) -------------------------------------------------------
 const vAdd = (a, b) => [a[0] + b[0], a[1] + b[1], a[2] + b[2]];
@@ -135,19 +131,7 @@ class CubicSpline1D {
 const pchipPts = (pts) => new Pchip1D(pts.map((p) => p[0]), pts.map((p) => p[1]));
 const cubicPts = (pts, d0 = null, d1 = null) => new CubicSpline1D(pts.map((p) => p[0]), pts.map((p) => p[1]), d0, d1);
 
-// ---- Clamped B-Spline & Rational NURBS Curves and Surfaces -----------------------------------------
-function clampedKnots(breaks, creases = [], degree = 3) {
-  const out = [];
-  for (let i = 0; i <= degree; i++) out.push(breaks[0]);
-  for (let i = 1; i < breaks.length - 1; i++) {
-    const v = breaks[i];
-    const mult = creases.some((c) => Math.abs(c - v) < 1e-9) ? degree : 1;
-    for (let k = 0; k < mult; k++) out.push(v);
-  }
-  for (let i = 0; i <= degree; i++) out.push(breaks[breaks.length - 1]);
-  return out;
-}
-
+// ---- Clamped B-Spline & Rational NURBS Surfaces ----------------------------------------------------
 function uniformKnots(nCtrl, degree = 3, t0 = 0, t1 = 1) {
   const m = nCtrl + degree + 1;
   const out = new Array(m);
@@ -207,39 +191,6 @@ function bsplineBasisDeriv(knots, degree, u, fromRight = false) {
   return { span, N, dN };
 }
 
-class NurbsCurve {
-  // pts: [[s, w, h], ...], weights: optional [w0, ...], degree: 1..3
-  constructor(pts, degree = 3, knots = null, weights = null) {
-    this.pts = pts;
-    this.degree = Math.min(degree, pts.length - 1);
-    this.knots = knots || uniformKnots(pts.length, this.degree, 0, 1);
-    this.weights = weights;
-  }
-  eval(u) {
-    const { span, N } = bsplineBasisDeriv(this.knots, this.degree, u);
-    const p = this.degree, pts = this.pts, W = this.weights;
-    let x = 0, y = 0, z = 0, sw = 0;
-    for (let j = 0; j <= p; j++) {
-      const idx = span - p + j, c = pts[idx], w = (W ? W[idx] : 1) * N[j];
-      x += c[0] * w; y += c[1] * w; z += c[2] * w; sw += w;
-    }
-    return sw ? [x / sw, y / sw, z / sw] : [0, 0, 0];
-  }
-  evalDeriv(u) {
-    const { span, N, dN } = bsplineBasisDeriv(this.knots, this.degree, u);
-    const p = this.degree, pts = this.pts, W = this.weights;
-    let x = 0, y = 0, z = 0, sw = 0, dx = 0, dy = 0, dz = 0, dsw = 0;
-    for (let j = 0; j <= p; j++) {
-      const idx = span - p + j, c = pts[idx], wi = W ? W[idx] : 1;
-      const bw = wi * N[j], dbw = wi * dN[j];
-      x += c[0] * bw; y += c[1] * bw; z += c[2] * bw; sw += bw;
-      dx += c[0] * dbw; dy += c[1] * dbw; dz += c[2] * dbw; dsw += dbw;
-    }
-    const inv = 1 / (sw || 1), px = x * inv, py = y * inv, pz = z * inv;
-    return { p: [px, py, pz], d: [(dx - dsw * px) * inv, (dy - dsw * py) * inv, (dz - dsw * pz) * inv] };
-  }
-}
-
 class NurbsSurface {
   // grid: nu x nv array of [s, w, h] control points; weights: optional nu x nv
   constructor(grid, degU = 3, degV = 3, knotsU = null, knotsV = null, weights = null) {
@@ -283,134 +234,6 @@ class NurbsSurface {
   }
 }
 
-// A scalar field z(x, y) as a uniform bicubic B-spline (C2 everywhere): coefficient (i, j) sits at
-// (x0 + (i - 1) dx, y0 + (j - 1) dy), so the field is defined on [x0, x0 + (nx - 3) dx] x [y0, y0 + (ny - 3) dy]
-// and held at the border value outside. mirrorY: the stored columns start at y = 0 and the field is even in y.
-// The fitted fields of fitdata.js (tools/rb17/fit_fore.py) use this basis.
-class UniformField {
-  constructor(spec, mirrorY = false) {
-    this.x0 = spec.s0; this.dx = spec.ds; this.nx = spec.ns;
-    this.y0 = spec.w0; this.dy = spec.dw;
-    this.mirrorY = mirrorY;
-    if (mirrorY) {
-      // Stored column k is at y = k dy; add the mirrored column at -dy in front.
-      this.ny = spec.nw + 1;
-      this.c = new Float64Array(this.nx * this.ny);
-      for (let i = 0; i < this.nx; i++) {
-        for (let j = 0; j < this.ny; j++) this.c[i * this.ny + j] = spec.c[i * spec.nw + Math.abs(j - 1)];
-      }
-    } else {
-      this.ny = spec.nw;
-      this.c = Float64Array.from(spec.c);
-    }
-  }
-  eval(x, y) {
-    if (this.mirrorY) y = Math.abs(y);
-    let fx = (x - this.x0) / this.dx, fy = (y - this.y0) / this.dy;
-    const mx = this.nx - 3 - 1e-9, my = this.ny - 3 - 1e-9;
-    fx = fx < 0 ? 0 : fx > mx ? mx : fx;
-    fy = fy < 0 ? 0 : fy > my ? my : fy;
-    const ix = Math.floor(fx), iy = Math.floor(fy), tx = fx - ix, ty = fy - iy;
-    const ux = 1 - tx, uy = 1 - ty;
-    const bx0 = ux * ux * ux / 6, bx1 = (3 * tx * tx * tx - 6 * tx * tx + 4) / 6, bx2 = (-3 * tx * tx * tx + 3 * tx * tx + 3 * tx + 1) / 6, bx3 = tx * tx * tx / 6;
-    const by0 = uy * uy * uy / 6, by1 = (3 * ty * ty * ty - 6 * ty * ty + 4) / 6, by2 = (-3 * ty * ty * ty + 3 * ty * ty + 3 * ty + 1) / 6, by3 = ty * ty * ty / 6;
-    const c = this.c, ny = this.ny;
-    let k = ix * ny + iy;
-    const r0 = c[k] * by0 + c[k + 1] * by1 + c[k + 2] * by2 + c[k + 3] * by3; k += ny;
-    const r1 = c[k] * by0 + c[k + 1] * by1 + c[k + 2] * by2 + c[k + 3] * by3; k += ny;
-    const r2 = c[k] * by0 + c[k + 1] * by1 + c[k + 2] * by2 + c[k + 3] * by3; k += ny;
-    const r3 = c[k] * by0 + c[k + 1] * by1 + c[k + 2] * by2 + c[k + 3] * by3;
-    return r0 * bx0 + r1 * bx1 + r2 * bx2 + r3 * bx3;
-  }
-}
-
-// A height field lofted through rails (tools/rb17/loft.py). Each rail is a plan line w_k(s) and a height h_k(s),
-// both uniform cubic B-splines of s with few coefficients; the section across the car at any station is the C2
-// cubic spline through the rails' points, flat at the centre line and natural at the outer end. Even in w.
-// spec: { s0, ds, n, k, plan: [k * n] }, heights: [k * n].
-class RailLoft {
-  // shaped: the section is the C1 shape-preserving cubic through the rails instead. A natural spline rings on
-  // both sides of a steep bank between two close rails, which put waves into the skin beside every fitted line;
-  // the shape-preserving section keeps a flat flat and a bank a bank. lift(s, r) adds to rail r's height.
-  constructor(spec, heights, { shaped = false, lift = null } = {}) {
-    this.shaped = shaped; this.lift = lift;
-    this.s0 = spec.s0; this.ds = spec.ds; this.n = spec.n; this.k = spec.k;
-    this.plan = Float64Array.from(spec.plan);
-    this.h = Float64Array.from(heights);
-    const k = this.k;
-    this._s = NaN;
-    this._x = new Float64Array(k); this._y = new Float64Array(k); this._m = new Float64Array(k);
-    this._c = new Float64Array(k); this._d = new Float64Array(k);
-  }
-  _station(s) {
-    const { n, k } = this;
-    let f = (s - this.s0) / this.ds;
-    const mx = n - 3 - 1e-9;
-    f = f < 0 ? 0 : f > mx ? mx : f;
-    const i = Math.floor(f), t = f - i, u = 1 - t;
-    const b0 = u * u * u / 6, b1 = (3 * t * t * t - 6 * t * t + 4) / 6, b2 = (-3 * t * t * t + 3 * t * t + 3 * t + 1) / 6, b3 = t * t * t / 6;
-    const x = this._x, y = this._y, m = this._m, c = this._c, d = this._d, P = this.plan, H = this.h;
-    for (let r = 0; r < k; r++) {
-      const o = r * n + i;
-      x[r] = P[o] * b0 + P[o + 1] * b1 + P[o + 2] * b2 + P[o + 3] * b3;
-      y[r] = H[o] * b0 + H[o + 1] * b1 + H[o + 2] * b2 + H[o + 3] * b3;
-    }
-    if (this.lift) for (let r = 0; r < k; r++) y[r] += this.lift(s, r);
-    if (this.shaped) {
-      // Slopes at the rails by the Fritsch-Carlson weighted harmonic mean; level at the centre line.
-      m[0] = 0;
-      for (let r = 1; r < k - 1; r++) {
-        const ha = x[r] - x[r - 1], hb = x[r + 1] - x[r];
-        const da = (y[r] - y[r - 1]) / ha, db = (y[r + 1] - y[r]) / hb;
-        m[r] = da * db > 0 ? (3 * (ha + hb)) / ((2 * hb + ha) / da + (hb + 2 * ha) / db) : 0;
-      }
-      m[k - 1] = (y[k - 1] - y[k - 2]) / (x[k - 1] - x[k - 2]);
-      this._s = s;
-      return;
-    }
-    // Second derivatives by the Thomas algorithm: zero slope at x[0], zero curvature at x[k - 1].
-    let h0 = x[1] - x[0];
-    let beta = 2 * h0;
-    c[0] = h0 / beta;
-    d[0] = 6 * (y[1] - y[0]) / h0 / beta;
-    for (let r = 1; r < k - 1; r++) {
-      const ha = x[r] - x[r - 1], hb = x[r + 1] - x[r];
-      const rhs = 6 * ((y[r + 1] - y[r]) / hb - (y[r] - y[r - 1]) / ha);
-      beta = 2 * (ha + hb) - ha * c[r - 1];
-      c[r] = hb / beta;
-      d[r] = (rhs - ha * d[r - 1]) / beta;
-    }
-    m[k - 1] = 0;
-    for (let r = k - 2; r >= 0; r--) m[r] = d[r] - c[r] * m[r + 1];
-    this._s = s;
-  }
-  eval(s, w) {
-    if (s !== this._s) this._station(s);
-    const x = this._x, y = this._y, m = this._m, k = this.k;
-    const a = w < 0 ? -w : w;
-    if (this.shaped) {
-      if (a >= x[k - 1]) return y[k - 1] + (a - x[k - 1]) * m[k - 1];
-      let i = 0;
-      while (i < k - 2 && a >= x[i + 1]) i++;
-      const h = x[i + 1] - x[i], t = (a - x[i]) / h, b = 1 - t;
-      return b * b * (1 + 2 * t) * y[i] + t * t * (3 - 2 * t) * y[i + 1] + h * t * b * (b * m[i] - t * m[i + 1]);
-    }
-    if (a >= x[k - 1]) {
-      const hl = x[k - 1] - x[k - 2];
-      return y[k - 1] + (a - x[k - 1]) * ((y[k - 1] - y[k - 2]) / hl + hl * m[k - 2] / 6);
-    }
-    let i = 0;
-    while (i < k - 2 && a >= x[i + 1]) i++;
-    const h = x[i + 1] - x[i], p = (x[i + 1] - a) / h, q = (a - x[i]) / h;
-    return p * y[i] + q * y[i + 1] + ((p * p * p - p) * m[i] + (q * q * q - q) * m[i + 1]) * h * h / 6;
-  }
-  // Plan position of rail r at station s.
-  rail(s, r) {
-    if (s !== this._s) this._station(s);
-    return this._x[r];
-  }
-}
-
 // Wrap any analytical function fn(u, v) -> [s, w, h] with exact central-diff tangents & analytical normal.
 function analyticSurface(fn, du = 1e-4, dv = 1e-4) {
   return {
@@ -438,26 +261,6 @@ function analyticSurface(fn, du = 1e-4, dv = 1e-4) {
   };
 }
 
-// ---- 2D Signed Distance Field library for exact parametric trimming (> 0 = keep, < 0 = cut) --------
-// Positive OUTSIDE shape (cuts the shape out as a hole). Negate to KEEP only inside shape.
-const sdfCircle = (x, y, cx, cy, r) => Math.hypot(x - cx, y - cy) - r;
-const sdfEllipse = (x, y, cx, cy, rx, ry) => {
-  const dx = (x - cx) / rx, dy = (y - cy) / ry;
-  const k = Math.hypot(dx, dy);
-  return (k - 1) * Math.min(rx, ry);
-};
-const sdfCapsule = (x, y, ax, ay, bx, by, r) => {
-  const pax = x - ax, pay = y - ay, bax = bx - ax, bay = by - ay;
-  const h = clamp((pax * bax + pay * bay) / (bax * bax + bay * bay || 1), 0, 1);
-  return Math.hypot(pax - bax * h, pay - bay * h) - r;
-};
-const sdfRoundedBox = (x, y, cx, cy, hx, hy, r = 0, angle = 0) => {
-  let dx = x - cx, dy = y - cy;
-  if (angle) { const c = Math.cos(-angle), s = Math.sin(-angle); const tx = dx * c - dy * s; dy = dx * s + dy * c; dx = tx; }
-  const qx = Math.abs(dx) - (hx - r), qy = Math.abs(dy) - (hy - r);
-  return Math.hypot(Math.max(qx, 0), Math.max(qy, 0)) + Math.min(Math.max(qx, qy), 0) - r;
-};
-
 // Exact signed distance to an arbitrary closed 2D polygon poly = [[x0,y0], ...] (> 0 outside, < 0 inside).
 // Subtracting cornerR rounds outward corners slightly; expanding poly inward by r rounds inner corners.
 function sdfPolygon(x, y, poly, cornerR = 0) {
@@ -475,41 +278,6 @@ function sdfPolygon(x, y, poly, cornerR = 0) {
   const d = Math.sqrt(d2);
   return (inside ? -d : d) - cornerR;
 }
-
-// Smooth polygon corner rounding: inset then outset? Even simpler: rounded polygon via Chaikin/arc polyline!
-function roundPolygon2D(pts, radii, segsPerCorner = 6) {
-  const n = pts.length, out = [];
-  for (let i = 0; i < n; i++) {
-    const prev = pts[(i - 1 + n) % n], cur = pts[i], next = pts[(i + 1) % n];
-    const r = Array.isArray(radii) ? radii[i] : radii;
-    if (!(r > 1e-6)) { out.push(cur); continue; }
-    const e1 = [prev[0] - cur[0], prev[1] - cur[1]], l1 = Math.hypot(e1[0], e1[1]) || 1;
-    const e2 = [next[0] - cur[0], next[1] - cur[1]], l2 = Math.hypot(e2[0], e2[1]) || 1;
-    const u1 = [e1[0] / l1, e1[1] / l1], u2 = [e2[0] / l2, e2[1] / l2];
-    const dot = clamp(u1[0] * u2[0] + u1[1] * u2[1], -0.999, 0.999);
-    const halfAng = Math.acos(dot) * 0.5;
-    const tanDist = Math.min(r / Math.tan(halfAng), l1 * 0.45, l2 * 0.45);
-    const actualR = tanDist * Math.tan(halfAng);
-    const p1 = [cur[0] + u1[0] * tanDist, cur[1] + u1[1] * tanDist];
-    const p2 = [cur[0] + u2[0] * tanDist, cur[1] + u2[1] * tanDist];
-    const bis = [u1[0] + u2[0], u1[1] + u2[1]], bl = Math.hypot(bis[0], bis[1]) || 1;
-    const cDist = actualR / Math.sin(halfAng);
-    const ctr = [cur[0] + bis[0] / bl * cDist, cur[1] + bis[1] / bl * cDist];
-    let a1 = Math.atan2(p1[1] - ctr[1], p1[0] - ctr[0]);
-    let a2 = Math.atan2(p2[1] - ctr[1], p2[0] - ctr[0]);
-    let da = a2 - a1;
-    while (da > Math.PI) da -= TAU;
-    while (da < -Math.PI) da += TAU;
-    for (let k = 0; k <= segsPerCorner; k++) {
-      const a = a1 + da * (k / segsPerCorner);
-      out.push([ctr[0] + Math.cos(a) * actualR, ctr[1] + Math.sin(a) * actualR]);
-    }
-  }
-  return out;
-}
-
-const sdfKeep = (a, b) => Math.min(a, b);   // intersect kept domains (i.e. union of holes)
-const sdfHole = (d) => d;                   // d > 0 outside hole (keep), d < 0 inside hole (cut)
 
 // ---- CarMesh: Direct emitter into Alpenglow MODEL frame (with exact analytical normals) ------------
 class CarMesh {
@@ -1253,4 +1021,4 @@ function emitThickSurface(mesh, surf, us, vs, thickness, opts = {}) {
   return { vStart, iStart };
 }
 
-export { TAU, clamp, lerp, sstep, sstep5, bankRamp, vAdd, vSub, vScale, vDot, vCross, vLen, vNorm, vLerp, linspace, Pchip1D, CubicSpline1D, pchipPts, cubicPts, clampedKnots, uniformKnots, NurbsCurve, NurbsSurface, UniformField, RailLoft, analyticSurface, sdfCircle, sdfEllipse, sdfCapsule, sdfRoundedBox, sdfPolygon, roundPolygon2D, sdfKeep, sdfHole, CarMesh, emitSurface, emitTrimFlange, emitRevolve, emitSweep, emitWing, emitThickSurface };
+export { TAU, clamp, lerp, sstep, sstep5, vAdd, vSub, vScale, vDot, vCross, vLen, vNorm, vLerp, linspace, CubicSpline1D, pchipPts, cubicPts, NurbsSurface, analyticSurface, sdfPolygon, CarMesh, emitSurface, emitTrimFlange, emitRevolve, emitSweep, emitWing, emitThickSurface };

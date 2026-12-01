@@ -2,7 +2,7 @@
 // kilometre scale — the valley falls into shade while the peaks stay lit) and ray marching against the terrain
 // (lake reflections).
 import { gpu, texture, uniformBuffer, fullscreenPipeline, bindGroup, drawFullscreen, sampler } from '../gpu/device.js';
-import { TERRAIN } from '../world/terraingen.js';
+import { TERRAIN } from '../world/terrain/terraingen.js';
 import { smoothstep } from '../core/math.js';
 
 const HORIZON_RES = 768;

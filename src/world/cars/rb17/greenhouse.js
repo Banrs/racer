@@ -3,9 +3,10 @@
 // and Door Handle Recesses for the Red Bull RB17 (3.150 m wheelbase).
 // Authoring Car Frame: [s, w, h] in metres (s = aft from axle midpoint, w = right, h = up).
 import { ZONE } from '../../carslot.js';
-import { TAU, clamp, lerp, sstep, sstep5, vAdd, vSub, vScale, vDot, vCross, vLen, vNorm, vLerp, linspace, pchipPts, cubicPts, CubicSpline1D, analyticSurface, sdfCapsule, sdfPolygon, roundPolygon2D, emitSurface, emitTrimFlange, emitRevolve } from './cad.js';
-import { GH_S0, SCALE_FROM_R57, greenhouseEdge, greenhouseSpineH } from './package.js';
-import { forebodyDeckHeight } from './forebody.js';
+import { TAU, clamp, lerp, sstep, sstep5, vAdd, vSub, vScale, vDot, vCross, vLen, vNorm, vLerp, linspace, pchipPts, cubicPts, CubicSpline1D, analyticSurface, sdfPolygon, emitSurface, emitTrimFlange, emitRevolve } from './cad.js';
+import { GH_S0, GH_S1, greenhouseEdge, greenhouseSpineH } from './package.js';
+import { panelHeight, skinHeight, topFrame } from './body.js';
+import { addSpine, coverHeight, creaseEdge, dishDepth, sdfGill, sdfPipe } from './spine.js';
 
 // ---- Utility: merge piecewise-dense sorted 1D sample grids -----------------------------------------
 function gridRanges(segs) {
@@ -153,54 +154,50 @@ const _k2Sp = pchipPts([
 const screenSection = cubicPts([[0, -.0112], [.05, -.0103], [.15, -.0038],
   [.24, 0], [.33, 0], [.45, -.010], [.59, -.033], [.70, -.042],
   [.80, -.043], [.88, -.036], [.93, -.029], [.97, -.013], [1, 0]]);
-const exhaustCentre = [1.6137, 0, .6875];
-const exhaustRun = .0681, exhaustRise = .0645, exhaustBreadth = .0830;
-const outletRadius = (s, w) => (Math.abs((s - exhaustCentre[0]) / exhaustRun) ** 2.56
-  + Math.abs(w / exhaustBreadth) ** 2.56) ** (1 / 2.56);
-const troughFloor = pchipPts([[1.40,.736], [1.50,.695], [1.57,.663], [1.63,.639],
-  [1.682,.621], [1.76,.601], [1.88,.578], [2.03,.547], [2.13,.529], [2.19,.5194]]);
-
-function ghPoint(s, v, shapeTrough = true) {
-  const sc = clamp(s, GH_S0, 2.190);
+// Breadth at a station. Aft of the doors the middle of the parameter follows the crease beside the duct.
+function widthAt(s, v) {
+  const ge = greenhouseEdge(s), cover = sstep5(.135, .34, s);
+  const roof = cover < 1 ? ge.w * (v + _c1Sp.eval(s) * Math.sin(Math.PI * v) + _c2Sp.eval(s) * Math.sin(TAU * v)) : 0;
+  if (cover === 0) return roof;
+  const crease = creaseEdge(s), deck = v < .5 ? crease * v * 2 : crease + (ge.w - crease) * (v * 2 - 1);
+  return lerp(roof, deck, cover);
+}
+// The cowl swells to a low hood over the wiper's root (003, highlights along its sides in 005 and 012).
+function cowlHood(s, w) {
+  if (s < -1.92 || s > -1.56 || w > .105) return 0;
+  return .0120 * sstep5(-1.92, -1.655, s) * (1 - sstep5(-1.640, -1.560, s)) * (1 - sstep5(.022, .105, w));
+}
+function ghPoint(s, v) {
+  const sc = clamp(s, GH_S0, GH_S1);
   const vc = clamp(v, 0, 1);
   const ge = greenhouseEdge(sc);
   const h0 = greenhouseSpineH(sc);
-  const wn = vc + _c1Sp.eval(sc) * Math.sin(Math.PI * vc) + _c2Sp.eval(sc) * Math.sin(TAU * vc);
-  const u = 1 - vc;
-  const hn = vc * vc * (1 + _k0Sp.eval(sc) * u + _k1Sp.eval(sc) * u * u + _k2Sp.eval(sc) * u * u * u);
-  const screen = sstep5(-1.48, -.92, sc) * (1 - sstep5(-.565, -.12, sc));
-  const offset = screen * Math.min(1, (h0 - ge.h) / .277) * screenSection.eval(vc);
-  const w = ge.w * wn;
-  let h = h0 - (h0 - ge.h) * hn + offset;
-  // The roof runs into the low sill of the forward-facing intake in 002/004.
-  h -= .022 * sstep5(-.52, -.15, sc) * (1 - sstep5(.07, .30, sc))
-    * (1 - sstep5(.070, .216, w));
-  if (shapeTrough && sc > 1.40) {
-    // The centre of the trailing clam falls between two shoulders. Its
-    // last cross section meets the scallop observed directly in 009.
-    const middle = troughFloor.eval(sc), y = w / ge.w;
-    const trough = lerp(middle + .040 * y * y, ge.h, y ** 3);
-    const rail = .007 * Math.exp(-(((w - .107) / .016) ** 2))
-      * sstep5(1.59,1.72,sc) * (1 - sstep5(2.06,2.19,sc)) * (1 - sstep5(.82,1,y));
-    h = lerp(h, trough + rail, sstep5(1.4,1.58,sc));
-    // The floor sweeps up to the underside of the tube. The upstream
-    // overhanging cover is a separate skin with its own rolled rear edge.
-    const r = outletRadius(sc, w);
-    const plane = exhaustCentre[2] - (sc - exhaustCentre[0]) * exhaustRise / exhaustRun;
-    const socket = (1 - sstep5(1.015,1.80,r)) * (1 - sstep5(.78,1,y));
-    h = lerp(h, plane - .0018 - .003 * sstep5(1.02,1.24,r), socket);
+  const w = widthAt(sc, vc);
+  const cover = sstep5(-.03, .20, sc);
+  let h = 0;
+  if (cover < 1) {
+    const u = 1 - vc;
+    const hn = vc * vc * (1 + _k0Sp.eval(sc) * u + _k1Sp.eval(sc) * u * u + _k2Sp.eval(sc) * u * u * u);
+    const screen = sstep5(-1.48, -.92, sc) * (1 - sstep5(-.565, -.12, sc));
+    const offset = screen * Math.min(1, (h0 - ge.h) / .277) * screenSection.eval(vc);
+    h = h0 - (h0 - ge.h) * hn + offset;
+    // The rear of the roof carries a flat crown into the intake (silhouettes in 002 and 004).
+    h += .0088 * sstep5(-.74, -.50, sc) * (1 - sstep5(-.02, .11, sc)) * (1 - sstep5(.88, 1, vc));
+    h -= .0212 * sstep5(-.45, -.04, sc) * (1 - sstep5(.04, .185, w));
   }
-  return [sc, w, h];
+  if (cover > 0) h = lerp(h, coverHeight(sc, w, ge), cover);
+  if (sc > -.05 && sc < .16) h -= dishDepth(sc, w);
+  return [sc, w, h + cowlHood(sc, w)];
 }
 
 // Analytical surface frame on master envelope with exact symmetry at v = 0 and pole-safe nose at s = -1.902.
 const GH_SURF = {
   frame(s, v) {
-    const sc = clamp(s, GH_S0, 2.190);
+    const sc = clamp(s, GH_S0, GH_S1);
     const vc = clamp(v, 0, 1);
     const p = ghPoint(sc, vc);
     const ds = 2e-4, dv = 2e-4;
-    const s0 = Math.max(GH_S0, sc - ds), s1 = Math.min(2.190, sc + ds);
+    const s0 = Math.max(GH_S0, sc - ds), s1 = Math.min(GH_S1, sc + ds);
     const pS0 = ghPoint(s0, vc), pS1 = ghPoint(s1, vc);
     const invS = 1 / (s1 - s0);
     const su = [(pS1[0] - pS0[0]) * invS, (pS1[1] - pS0[1]) * invS, (pS1[2] - pS0[2]) * invS];
@@ -238,7 +235,7 @@ function makeOffsetGhSurf(off) {
 
 // Invert w(s, v) = wTarget on GH_SURF (fast 10-iter bisection; wn(v) is strictly monotone!)
 function ghEvalAtSW(s, wTarget) {
-  const sc = clamp(s, GH_S0, 2.190);
+  const sc = clamp(s, GH_S0, GH_S1);
   const ge = greenhouseEdge(sc);
   const wa = Math.abs(wTarget);
   if (ge.w < 1e-5 || wa <= 0) {
@@ -249,174 +246,119 @@ function ghEvalAtSW(s, wTarget) {
     const fr = GH_SURF.frame(sc, 1);
     return { v: 1, h: fr.p[2], n: fr.n, p: fr.p };
   }
-  const c1 = _c1Sp.eval(sc), c2 = _c2Sp.eval(sc), targetWn = wa / ge.w;
   let lo = 0, hi = 1;
   for (let it = 0; it < 29; it++) {
     const mid = 0.5 * (lo + hi);
-    const wn = mid + c1 * Math.sin(Math.PI * mid) + c2 * Math.sin(TAU * mid);
-    if (wn < targetWn) lo = mid; else hi = mid;
+    if (widthAt(sc, mid) < wa) lo = mid; else hi = mid;
   }
   const v = 0.5 * (lo + hi);
   const fr = GH_SURF.frame(sc, v);
   return { v, h: fr.p[2], n: fr.n, p: fr.p };
 }
 
-// The rear edge of the dorsal shell is an open horseshoe. In plan 005
-// its centre ends first. Both shoulders turn around the metal pipe and
-// run aft along the low channel seen in the original 013 close-up.
-const hoodRim = pchipPts([[0,1.528], [.28,1.529], [.48,1.535], [.64,1.547],
-  [.76,1.569], [.84,1.601], [.89,1.647], [.95,1.697], [1,1.714]]);
-const coverSection = pchipPts([[0,1], [.17,.995], [.36,.969], [.52,.906],
-  [.68,.785], [.79,.605], [.88,.354], [.95,.103], [1,0]]);
-// In 001 the cabin roof hides the sill. 002 and 003 see the lip turn
-// underneath, and 005 sees the shoulders project beyond the feet.
-const ductWrap = 2.32;
-const ductArc = t => (Math.cos(ductWrap * t) - Math.cos(ductWrap)) / (1 - Math.cos(ductWrap));
-const intakeStation = t => lerp(.004, .074, ductArc(t));
-const hoodReturn = pchipPts([[0,.0125], [.42,.0135], [.65,.012], [.82,.0085],
-  [.91,.004], [1,0]]);
-const plenumEndAt = t => hoodRim.eval(clamp(t, 0, 1));
-
-function roofDuctPoint(s, t) {
-  const v = clamp(t, 0, 1), end = plenumEndAt(v), sc = clamp(s, -.035, end);
-  const taper = .70 * sstep5(.065, .46, sc) + .30 * sstep5(.52, 1.38, sc);
-  const w = _plenumHalfW.eval(sc) * lerp(Math.sin(ductWrap * v), v, taper), foot = ghEvalAtSW(sc, w);
-  const reference = (at, point) => at <= 1.40 ? point.h
-    : lerp(ghPoint(at, point.v, false)[2], point.h, sstep5(.84, 1, v));
-  const base = reference(sc, foot);
-  const section = lerp(ductArc(v), coverSection.eval(v), taper);
-  let h = lerp(base, _plenumCrownH.eval(sc), section);
-  if (sc > 1.28) {
-    const endFoot = ghEvalAtSW(end, _plenumHalfW.eval(end) * v);
-    const natural = lerp(reference(end, endFoot), _plenumCrownH.eval(end), coverSection.eval(v));
-    h += (endFoot.h + hoodReturn.eval(v) - natural) * sstep5(1.28,1.49,sc);
-  }
-  return [sc, w, h];
-}
-
-// ---- Exact Parametric SDFs for Glazing, Gullwing Door, Handle Pocket, Fuel Flap & Exhaust ----------
-// Metric scaling V_SCALE ~ 0.55 m/unit makes corner radii and gap widths isotropic in (s, v * V_SCALE).
-const V_SCALE = 0.55;
+// ---- Outlines on the canopy -----------------------------------------------------------------------
+// 004, 005 and 012 see the same lines from the side, from above and from ahead. Put on this surface they agree within 4 mm,
+// and the tables are their mean. A unit of v is close to .63 m over the doors, which makes widths and radii true in (s, v * V_SCALE).
+const V_SCALE = 0.63;
 const toSV = (pts) => pts.map(([s, v]) => [s, v * V_SCALE]);
 
-// 1. Wraparound Windscreen polygon (symmetric across v = 0 -> ZERO seam cut down centreline!)
-// The pivot sits forward of the pane, on the woven cowl. The other end
-// of the pane is the forward edge of the woven roof, visible across 005.
-// Follow that same edge around the roof corner and down its pillar in 002.
+// A smooth line through the points, sampled every `step` metres.
+function through(points, step = .008) {
+  const q = toSV(points).map((p, i, all) => (i === 0 || i === all.length - 1 ? p : [0, 1].map(k => .25 * all[i - 1][k] + .5 * p[k] + .25 * all[i + 1][k])));
+  const t = [0];
+  for (let i = 1; i < q.length; i++) t.push(t[i - 1] + Math.hypot(q[i][0] - q[i - 1][0], q[i][1] - q[i - 1][1]));
+  const x = cubicPts(t.map((k, i) => [k, q[i][0]])), y = cubicPts(t.map((k, i) => [k, q[i][1]]));
+  return linspace(0, t.at(-1), Math.max(2, Math.ceil(t.at(-1) / step))).map(k => [x.eval(k), y.eval(k)]);
+}
+
+// 1. The door's shut line, up the screen pillar, over the roof and down to the sill.
+const DOOR_PILLAR = [[-.7735, 1], [-.7725, .9820], [-.7700, .9439], [-.7590, .9033], [-.7465, .8632], [-.7330, .8240], [-.7150, .7805], [-.6970, .7383],
+  [-.6820, .7008], [-.6665, .6579], [-.6520, .6233], [-.6395, .5929], [-.6305, .5689], [-.6190, .5397], [-.6050, .5031], [-.5950, .4699], [-.5875, .4446]];
+const DOOR_ROOF = [[-.5875, .4446], [-.5790, .4152], [-.5720, .3866], [-.5650, .3590], [-.5570, .3314], [-.5460, .2973], [-.5335, .2542], [-.5195, .2138],
+  [-.5000, .1765], [-.4755, .1458], [-.4490, .1302], [-.4230, .1225], [-.3700, .1205], [-.2870, .1205], [-.2050, .1225], [-.1640, .1285],
+  [-.1230, .1395], [-.0900, .156], [-.0565, .177], [-.0280, .196], [-.0059, .214], [.0090, .231], [.0210, .252], [.0300, .275],
+  [.0365, .300], [.0410, .324], [.0437, .350], [.0450, .390], [.0453, .430], [.0454, .6025], [.0461, .720], [.0468, .850], [.0475, .975], [.0476, 1]];
+const _pillar = through(DOOR_PILLAR), _doorTop = through(DOOR_ROOF);
+const _doorPath = [..._pillar, ..._doorTop.slice(1)];
+const _doorPanelPoly = [[-.774, 1.25 * V_SCALE], ..._doorPath, [.048, 1.25 * V_SCALE]];
+const sdfDoorPanel = (s, v) => sdfPolygon(s, v * V_SCALE, _doorPanelPoly);
+const SHUT = .00165, EDGE_R = .0010;                   // half the open gap, and the radius of its carbon edges
+
+// 2. The panes. The screen runs under the woven roof's forward edge and back to the shut line, and the side window starts there.
+// There is no pillar between them on the outside: it stands behind the black border of the glass.
 const paneBow = (rows, samples) => {
   const curve = pchipPts(rows);
   return linspace(rows[0][0], rows.at(-1)[0], samples).map(v => [curve.eval(v), v]);
 };
-const frontBow = paneBow([[0,-1.564], [.29,-1.562], [.455,-1.555], [.60,-1.543],
-  [.687,-1.527], [.757,-1.508], [.868,-1.467], [.916,-1.418]], 34);
-const rearBow = paneBow([[0,-.794], [.079,-.790], [.147,-.782], [.212,-.768],
-  [.275,-.747], [.334,-.719], [.390,-.675], [.419,-.637], [.447,-.599]], 26);
-const screenPost = paneBow([[.447,-.599], [.516,-.623], [.595,-.657], [.687,-.693],
-  [.803,-.736], [.930,-.773]], 24);
-const _wsHalf = [...frontBow, [-1.368,.925], [-1.275,.937], [-1.12,.945], [-.91,.946],
-  ...screenPost.slice().reverse(), ...rearBow.slice(0,-1).reverse()];
-const _wsPolyRaw = [
-  ..._wsHalf,
-  ..._wsHalf.slice(1, -1).reverse().map(([s, v]) => [s, -v]),
-];
-const _wsPoly = roundPolygon2D(toSV(_wsPolyRaw), .0055, 3);
+const FRONT_BOW = [[0, -1.564], [.29, -1.562], [.455, -1.555], [.60, -1.543], [.687, -1.527], [.757, -1.508], [.868, -1.467], [.916, -1.418]];
+const ROOF_BOW = [[-.5875, .4446], [-.604, .4338], [-.6225, .4207], [-.652, .3973], [-.679, .3695], [-.703, .3356], [-.7255, .3013], [-.742, .2628],
+  [-.755, .2283], [-.7665, .1876], [-.7765, .1387], [-.7835, .0816], [-.788, .0408], [-.790, 0]];
+const mirrored = half => [...half, ...half.slice(1, -1).reverse().map(([s, y]) => [s, -y])];
+const _wsPoly = mirrored([...toSV(paneBow(FRONT_BOW, 34)), ...toSV([[-1.368, .925], [-1.275, .937], [-1.12, .945], [-.91, .9661], [-.7725, .9820]]),
+  ..._pillar.filter(([, y]) => y < .94 * V_SCALE), ...through(ROOF_BOW).slice(1)]);
 const sdfWindscreen = (s, v) => sdfPolygon(s, v * V_SCALE, _wsPoly);
 
-// 2. Gullwing Door Side Window polygon (exact glassRearEdge from cockpit-features.json!)
-const _sideGlassRaw = [
-  [-0.735, 0.942], [-0.645, 0.79], [-0.552, 0.62], [-0.478, 0.538],
-  [-0.355, 0.545], [-0.222, 0.571], [-0.169, 0.610], [-0.119, 0.672],
-  [-0.079, 0.753], [-0.041, 0.830], [-0.008, 0.912], [ 0.006, 0.942],
-  [-0.220, 0.942], [-0.480, 0.942],
-];
-const _sideGlassPoly = roundPolygon2D(toSV(_sideGlassRaw), _sideGlassRaw.map((_, i) => (
-  (i === 0 || i === 3 || i === 5 || i === 11) ? 0.022 : 0.008
-)), 5);
+const ROOF_SIDE = [[-.5875, .4446], [-.561, .4638], [-.538, .4782], [-.500, .5000], [-.458, .5208], [-.412, .5425], [-.370, .557], [-.329, .573],
+  [-.288, .585], [-.247, .5945], [-.212, .6055], [-.185, .6215], [-.156, .650], [-.135, .673], [-.110, .706], [-.0815, .753], [-.0585, .802],
+  [-.020, .882], [.010, .937], [.0270, .966], [.0310, .975]];
+const _sideGlassPoly = [...through(ROOF_SIDE), ...toSV([[.0310, .978], [-.12, .979], [-.30, .977], [-.45, .9730], [-.60, .9820], [-.772, .9820]]),
+  ..._pillar.filter(([, y]) => y < .94 * V_SCALE).slice(0, -1)];
 const sdfSideGlass = (s, v) => sdfPolygon(s, v * V_SCALE, _sideGlassPoly);
 
-// 3. Gullwing Door Outer Panel Shutline (exact doorShutline from cockpit-features.json + roof hinge)
-//    Extends past v = 1.0 (to v = 1.25) so beltline seam v = 1.0 is NEVER cut!
-const _doorPanelRaw = [
-  [-0.780, 1.25], [-0.768, 0.96], [-0.680, 0.78], [-0.590, 0.58], [-0.535, 0.300],
-  [-0.250, 0.300], [ 0.0122, 0.300], [ 0.0168, 0.390], [ 0.0207, 0.568],
-  [ 0.0243, 0.720], [ 0.0269, 0.830], [ 0.0292, 0.933], [ 0.0308, 1.000], [ 0.0320, 1.25],
-];
-const _doorPanelPoly = roundPolygon2D(toSV(_doorPanelRaw), _doorPanelRaw.map((_, i) => (
-  (i === 4 || i === 6) ? 0.034 : 0.006
-)), 5);
-const sdfDoorPanel = (s, v) => sdfPolygon(s, v * V_SCALE, _doorPanelPoly);
+// The clear part of each pane inside its black border.
+const _clearFront = mirrored([...toSV(paneBow(FRONT_BOW.map(([v, s]) => [v * .955, s + .040 + .03 * v * v]), 30)), ...toSV([[-1.26, .893], [-1.10, .903], [-.96, .9098]]),
+  ...through([[-.905, .8983], [-.877, .8838], [-.839, .8598], [-.808, .8269], [-.775, .7784], [-.747, .7197], [-.724, .6583], [-.705, .6169], [-.6860, .5734],
+    [-.6745, .5192], [-.6705, .4832], [-.6765, .4465], [-.6930, .4149], [-.7160, .3796], [-.7420, .3412], [-.7690, .2895], [-.7860, .2609], [-.8060, .2178],
+    [-.8270, .1880], [-.8510, .1628], [-.8730, .1489], [-.8960, .1335], [-.9130, .1121], [-.9220, .0858], [-.9265, .0505], [-.9280, 0]])]);
+const sdfClearFront = (s, v) => sdfPolygon(s, v * V_SCALE, _clearFront);
+const _clearSide = through([[-.690, .9391], [-.6620, .8733], [-.6390, .8040], [-.6200, .7470], [-.5980, .6755], [-.5775, .6145], [-.5620, .5693], [-.5510, .5476], [-.5350, .5340],
+  [-.5150, .5311], [-.4880, .5374], [-.4480, .5548], [-.4000, .572], [-.3500, .587], [-.3090, .600], [-.2680, .613], [-.2265, .631], [-.1985, .6495],
+  [-.1740, .672], [-.1490, .7025], [-.1270, .745], [-.1050, .790], [-.0830, .828], [-.0600, .865], [-.0480, .889], [-.0460, .908], [-.0530, .927],
+  [-.0720, .9385], [-.110, .942], [-.300, .943], [-.480, .9417], [-.600, .9561], [-.660, .9566], [-.6860, .9519], [-.6930, .9457], [-.690, .9391]]);
+const sdfClearSide = (s, v) => sdfPolygon(s, v * V_SCALE, _clearSide);
 
-// 4. Recessed Teardrop Door Handle Pocket (exact handlePocket loop from cockpit-features.json)
-const _handleRawSV = [
-  [-0.0262, 0.6868], [-0.0185, 0.6745], [-0.0051, 0.6713], [ 0.0145, 0.6780],
-  [ 0.0327, 0.6845], [ 0.0602, 0.6898], [ 0.0882, 0.7018], [ 0.1163, 0.7239],
-  [ 0.1268, 0.7520], [ 0.1214, 0.7806], [ 0.0931, 0.7870], [ 0.0634, 0.7820],
-  [ 0.0346, 0.7916], [ 0.0064, 0.7898], [-0.0099, 0.7549], [-0.0197, 0.7175],
-];
-const _handlePoly = roundPolygon2D(toSV(_handleRawSV), 0.006, 3);
-const sdfHandlePocket = (s, v) => sdfPolygon(s, v * V_SCALE, _handlePoly);
+// 3. The cover over each roof hinge, crossing the shut line, with the release lever standing on it.
+const _hingePoly = through([[-.672, .2921], [-.658, .3073], [-.632, .3370], [-.592, .3738], [-.553, .4023], [-.515, .4250], [-.472, .4468], [-.4320, .4665],
+  [-.4215, .4750], [-.4180, .487], [-.4225, .499], [-.4340, .5020], [-.456, .4943], [-.498, .4729], [-.540, .4495], [-.580, .4229], [-.620, .3922],
+  [-.654, .3596], [-.6800, .3323], [-.6895, .3202], [-.6910, .3070], [-.6840, .2947], [-.672, .2921]], .005);
+const sdfHinge = (s, v) => sdfPolygon(s, v * V_SCALE, _hingePoly);
 
-// 5. Flush Circular Fuel Filler Flap (cockpit-features.json: s = 0.184, v = 0.605, true 3D circle!)
-const FUEL_S = 0.184;
-const FUEL_V = 0.605;
-const FUEL_R_DISC = 0.0585;
-const FUEL_R_HOLE = 0.0612;
-const _fuelCenterFr = GH_SURF.frame(FUEL_S, FUEL_V);
+// 4. The handle: a flush paddle in the door's rear edge, and a scoop behind the shut line to reach under it.
+const _paddlePoly = [...through([[.060, .7045], [.044, .7055], [.025, .7050], [.0065, .7035], [-.0030, .7070], [-.0080, .7165], [-.0062, .7270], [.0030, .7530],
+  [.0145, .7785], [.0245, .7985], [.0330, .8065], [.046, .808], [.060, .808]], .004)];
+const sdfPaddle = (s, v) => sdfPolygon(s, v * V_SCALE, _paddlePoly);
+const _scoopTop = through([[.030, .7020], [.049, .703], [.078, .708], [.106, .7165], [.130, .7320], [.1440, .7510], [.1515, .7700], [.1520, .7800]], .004);
+const _scoopFoot = through([[.030, .8085], [.049, .807], [.070, .802], [.090, .7985], [.120, .794], [.1400, .7910], [.1495, .7870], [.1520, .7800]], .004);
+const _scoopPoly = [..._scoopTop, ..._scoopFoot.slice(0, -1).reverse()];
+const sdfScoop = (s, v) => sdfPolygon(s, v * V_SCALE, _scoopPoly);
+
+// The cowl ends in a lip over the wiper's root; behind it the surface drops into a lens-shaped trough (005 and 012).
+const TROUGH_LIP = pchipPts([[0, -1.6466], [.029, -1.6464], [.0400, -1.6440], [.0466, -1.6403], [.0558, -1.6295], [.0625, -1.6150], [.0660, -1.6055]]);
+const TROUGH_AFT = pchipPts([[0, -1.5890], [.030, -1.5895], [.040, -1.5920], [.053, -1.5995], [.0660, -1.6050]]);
+const _troughHalf = [...linspace(0, .0660, 24).map(w => [TROUGH_LIP.eval(w), w]), ...linspace(.0660, 0, 24).map(w => [TROUGH_AFT.eval(w), w]).slice(1)];
+const _troughPoly = [..._troughHalf, ..._troughHalf.slice(1, -1).reverse().map(([s, w]) => [s, -w])];
+const sdfTrough = (s, w) => (s > -1.70 && s < -1.55 ? sdfPolygon(s, w, _troughPoly) : .05);
+
+// 5. Flush circular fuel filler flap, placed from 004 and 005
+const FUEL_S = .209, FUEL_W = .340;
+const FUEL_R_DISC = 0.0780;
+const FUEL_R_HOLE = 0.0804;
+const _fuelCenterFr = GH_SURF.frame(FUEL_S, ghEvalAtSW(FUEL_S, FUEL_W).v);
 const sdfFuelHole3D = (p) => vLen(vSub(p, _fuelCenterFr.p)) - FUEL_R_HOLE;
 
-// 6. Hooked Exhaust-Deck Through-Openings (upper-openings.json scaled to 3.150 m)
-const _hookVentSW = [
-  [1.4263, 0.1673], [1.4520, 0.1615], [1.4782, 0.1531], [1.4868, 0.1453],
-  [1.4917, 0.1326], [1.4983, 0.1206], [1.5085, 0.1208], [1.5159, 0.1238],
-  [1.5163, 0.1279], [1.5081, 0.1485], [1.4995, 0.1588], [1.4803, 0.1626],
-  [1.4480, 0.1654],
-].map(([s, w]) => [s * SCALE_FROM_R57, w * SCALE_FROM_R57]);
-const _hookVentPoly = roundPolygon2D(_hookVentSW, 0.0025, 3);
-const sdfHookVent = (s, w) => sdfPolygon(s, w, _hookVentPoly);
+// 6. Shut line between the cover's legs and the channel
+const sdfLegGap = (s, w) => Math.max(Math.abs(w - creaseEdge(s)) - .0005, 1.731 - s);
 
-// 7. Split-Oval Exhaust Opening Cutout on Master Coaming (symmetric across w = 0)
-function sdfExhaustCut(s, w) {
-  return (outletRadius(s,w) - 1.012) * exhaustBreadth;
-}
-
-// ---- Dorsal Airbox Scoop Crown & Shark Fin Curves (calibrated to spine_fin_profile & 004_side) -----
-const _plenumCrownH = cubicPts([
-  [-0.02, 1.070], [0.06, 1.073], [0.14, 1.064], [0.22, 1.050],
-  [ 0.34, 1.034], [0.46, 1.018], [0.62, 0.992], [0.78, 0.970],
-  [ 0.94, 0.939], [1.10, 0.908], [1.26, 0.868], [1.40, 0.826],
-  [ 1.48, 0.795], [1.546, 0.762], [1.613, 0.701],
-  [ 1.680, 0.640], [1.700, 0.630],
-]);
-const _plenumHalfW = cubicPts([
-  [-0.035, 0.138], [0.02, 0.139], [0.12, 0.143], [0.23, 0.153], [0.35, 0.163], [0.65, 0.168],
-  [ 0.95, 0.156], [1.25, 0.142], [1.45, 0.125], [1.56, 0.108],
-  [ 1.68, 0.095], [1.70, 0.095],
-]);
-// Taut straight upper spine to s=1.05 (h=1.099), tight ~11 cm upper-rear shoulder corner (s=1.05..1.18),
-// then dead-straight ~46 deg trailing sweep (dh/ds ~ -1.03) down to the measured exhaust mouth (s=1.48).
-const _finTopH = pchipPts([
-  [0.06, 1.074], [0.14, 1.082], [0.32, 1.087], [0.56, 1.093],
-  [0.80, 1.0978], [0.96, 1.0992], [1.04, 1.0990], [1.09, 1.0955],
-  [1.13, 1.0865], [1.165, 1.0705], [1.20, 1.0445], [1.28, 0.9625],
-  [1.36, 0.8805], [1.44, 0.818], [1.48, 0.7935], [1.511, 0.776],
-]);
-
-// 4 paired transverse crown bleed slots on the dorsal airbox scoop (greenhouse_spec.json)
-const SCOOP_SLOTS = [
-  { ax: 0.1637, ay: 0.0132, bx: 0.1983, by: 0.1052, r: 0.0050 },
-  { ax: 0.2186, ay: 0.0163, bx: 0.2528, by: 0.1082, r: 0.0054 },
-  { ax: 0.2771, ay: 0.0173, bx: 0.3150, by: 0.1117, r: 0.0054 },
-  { ax: 0.3364, ay: 0.0151, bx: 0.3783, by: 0.1152, r: 0.0050 },
-];
+const GLASS_SINK = .0003;       // the glazing sits this far below the canopy's master surface
 
 // The two optical faces share one trimmed footprint. Join them along its
 // perimeter, including any edge where the trim leaves the parameter grid.
-function addLaminatedPane(mesh, stations, widths, aperture) {
-  const { vStart, iStart } = emitSurface(mesh, makeOffsetGhSurf(-.0025), stations, widths, {
-    trim: (s, v) => .006 - aperture(s, v), zone: ZONE.GLASS, mirror: false,
+function addLaminatedPane(mesh, solid, stations, widths, aperture) {
+  const { vStart, iStart } = emitSurface(mesh, makeOffsetGhSurf(-GLASS_SINK), stations, widths, {
+    trim: (s, v) => -aperture(s, v), zone: ZONE.GLASS, mirror: false,
   });
   const count = mesh.vertexCount - vStart, end = mesh.i.length;
-  const inner = makeOffsetGhSurf(-.0057), edges = new Map();
+  const inner = makeOffsetGhSurf(-GLASS_SINK - .0042), edges = new Map();
   for (let i = vStart; i < vStart + count; i++) {
     const u = mesh.uv[2 * i], v = mesh.uv[2 * i + 1], f = inner.frame(u, v);
     mesh.v(f.p, vScale(f.n, -1), ZONE.GLASS, 1, u, v);
@@ -430,34 +372,53 @@ function addLaminatedPane(mesh, stations, widths, aperture) {
     mesh.tri(a + count, c + count, b + count);
     edge(a, b); edge(b, c); edge(c, a);
   }
+  // The blackened edge is opaque, so it does not shine through the next pane.
+  const solidV = solid.vertexCount, solidI = solid.i.length;
   const p = i => [mesh.p[i * 3 + 2], mesh.p[i * 3], mesh.p[i * 3 + 1]];
   for (const [a, b] of edges.values()) {
     if (mesh.uv[2 * a + 1] === 0 && mesh.uv[2 * b + 1] === 0) continue;
     const outsideA = p(a), outsideB = p(b), insideA = p(a + count), insideB = p(b + count);
     const n = vNorm(vCross(vSub(outsideA, outsideB), vSub(insideA, outsideA)));
-    mesh.quad(...[outsideB, outsideA, insideA, insideB].map(point => mesh.v(point, n, ZONE.GLASS)));
+    solid.quad(...[outsideB, outsideA, insideA, insideB].map(point => solid.v(point, n, ZONE.TRIM, .4)));
   }
   mesh.mirrorRange(vStart, iStart);
+  solid.mirrorRange(solidV, solidI);
 }
 
 // ---- Assembly 1: Master Teardrop Canopy, Carbon Roof Hoop, Glazing, Door Shutline & Features -------
 function addMasterCanopyAndCoaming(mesh, glazing = mesh) {
   const sGridMain = gridRanges([
     [GH_S0, -1.870, 12],      // the wiper housing's half-round nose
-    [-1.870, -1.52, 16],
-    [-1.52,  -0.505, 42],
-    [-0.505, -0.06, 20],
-    [-0.06,   0.30, 30],
-    [ 0.30,   1.34, 22],
-    [ 1.34,   1.45, 15],
-    [ 1.45,   1.74, 85],
-    [ 1.74,   1.76, 5],
-    [ 1.76,   2.19, 14],
+    [-1.870, -1.66, 10],
+    [-1.66, -1.58, 20],
+    [-1.58, -1.52, 3],
+    [-1.52,  -0.80, 20],
+    [-0.80,  -0.61, 22],
+    [-0.61,  -0.565, 18],
+    [-0.565, -0.40, 18],
+    [-0.40,  -0.06, 16],
+    [-0.06,   0.036, 8],
+    [ 0.036,  0.056, 10],
+    [ 0.056,  0.16, 16],
+    [ 0.16,   0.36, 22],
+    [ 0.36,   1.34, 40],
+    [ 1.34,   1.42, 6],
+    [ 1.42,   1.56, 54],
+    [ 1.56,   1.76, 50],
+    [ 1.76,   GH_S1, 24],
   ]);
   const vGridMain = gridRanges([
-    [0.00, 0.26, 10],
-    [0.26, 0.68, 22],
-    [0.68, 1.00, 20],
+    [0.00, 0.10, 5],
+    [0.10, 0.30, 13],
+    [0.30, 0.362, 4],
+    [0.362, 0.446, 18],
+    [0.446, 0.492, 3],
+    [0.492, 0.508, 3],
+    [0.508, 0.696, 12],
+    [0.696, 0.712, 5],
+    [0.712, 0.798, 6],
+    [0.798, 0.814, 5],
+    [0.814, 1.00, 13],
   ]);
 
   const carbonAo = (s, v) => {
@@ -465,135 +426,218 @@ function addMasterCanopyAndCoaming(mesh, glazing = mesh) {
     const rearFade = 1 - 0.08 * sstep5(1.30, 2.19, s);
     return 0.96 * beltFade * rearFade;
   };
+  const GROOVE = .0015, SEAT = .0008;      // half of a cover's groove, and the gap round a pane
+  const inDoor = (s, v) => -sdfDoorPanel(s, v) - SHUT - EDGE_R, outDoor = (s, v) => sdfDoorPanel(s, v) - SHUT - EDGE_R;
 
-  // Pass 1A: Fixed Carbon Shell (cowl tongue, A-pillar outer leg, central roof spine, engine coaming)
-  const fixedTrim = (s, v, p) => {
-    const dWS = sdfWindscreen(s, v);
-    const dDoor = sdfDoorPanel(s, v) - 0.0012;
-    const dHand = sdfHandlePocket(s, v);
-    const dFuel = sdfFuelHole3D(p);
-    const dExh = sdfExhaustCut(s, p[1]);
-    const dHook = sdfHookVent(s, p[1]);
-    return Math.min(dWS, dDoor, dHand, dFuel, dExh, dHook);
+  // Roll the carbon over at every edge that one of `edges` cuts, and turn it down into the gap.
+  const finish = (loops, edges, opts) => {
+    for (const loop of loops) {
+      const near = loop.pts.map(q => edges.some(f => Math.abs(f(q.u, q.v)) < 2e-4));
+      if (loop.closed && near.every(Boolean)) { emitTrimFlange(mesh, GH_SURF, loop, opts); continue; }
+      let pts = loop.pts, on = near;
+      if (loop.closed) { const k = near.indexOf(false); pts = [...pts.slice(k), ...pts.slice(0, k)]; on = [...near.slice(k), ...near.slice(0, k)]; }
+      let run = [];
+      for (let i = 0; i <= pts.length; i++) {
+        if (i < pts.length && on[i]) { run.push(pts[i]); continue; }
+        if (run.length > 1) emitTrimFlange(mesh, GH_SURF, { closed: false, pts: run }, opts);
+        run = [];
+      }
+    }
   };
+  const shutEdge = { rollR: EDGE_R, depth: .0070, rollSegs: 3, depthSegs: 1, zone: ZONE.CARBON, innerZone: ZONE.TRIM, aoStart: .92, aoEnd: .25, mirror: true };
+  const fineEdge = { rollR: .0005, depth: .0050, rollSegs: 2, depthSegs: 1, zone: ZONE.CARBON, innerZone: ZONE.TRIM, aoStart: .90, aoEnd: .25, mirror: true };
+
+  // The fixed shell: cowl tongue, roof, belt and engine cover.
+  const aroundScreen = (s, v) => sdfWindscreen(s, v) - SEAT, aroundHinge = (s, v) => sdfHinge(s, v) - GROOVE;
+  const aroundScoop = (s, v) => sdfScoop(s, v);
   const fixedRes = emitSurface(mesh, GH_SURF, sGridMain, vGridMain, {
-    trim: fixedTrim, zone: ZONE.CARBON, ao: carbonAo, mirror: true,
+    trim: (s, v, p) => Math.min(aroundScreen(s, v), outDoor(s, v), aroundHinge(s, v), aroundScoop(s, v), sdfFuelHole3D(p), sdfTrough(s, p[1]),
+      sdfPipe(s, p[1]), sdfLegGap(s, p[1]), sdfGill(s, p[1]), Math.max(.16 - s, s - 1.50, p[1] - creaseEdge(s) + .005)),
+    zone: ZONE.CARBON, ao: carbonAo, mirror: true,
   });
+  finish(fixedRes.loops, [outDoor], shutEdge);
+  finish(fixedRes.loops, [aroundScreen, aroundHinge], fineEdge);
+  finish(fixedRes.loops, [(s, v) => sdfTrough(s, widthAt(s, v))], { ...fineEdge, rollR: .0018, depth: .0040, rollSegs: 5, innerZone: ZONE.CARBON, aoEnd: .6 });
+  finish(fixedRes.loops, [aroundScoop], { ...fineEdge, rollR: .0016, depth: .0030, rollSegs: 4, innerZone: ZONE.CARBON, aoEnd: .6 });
 
-  // Pass 1B: Flush Gullwing Door Carbon Frame (trimmed cleanly with 2.4 mm physical gap vs Fixed Shell!)
-  const sGridDoor = gridRanges([
-    [-0.84, -0.44, 22],
-    [-0.44, -0.05, 22],
-    [-0.05,  0.06, 12],
-  ]);
-  const vGridDoor = gridRanges([
-    [0.26, 0.56, 18],
-    [0.56, 1.00, 24],
-  ]);
-  const doorTrim = (s, v) => {
-    const inDoor = -(sdfDoorPanel(s, v) + 0.0012);
-    const outGlass = sdfSideGlass(s, v);
-    const outHand = sdfHandlePocket(s, v);
-    return Math.min(inDoor, outGlass, outHand);
-  };
-  emitSurface(mesh, GH_SURF, sGridDoor, vGridDoor, {
-    trim: doorTrim, zone: ZONE.CARBON, ao: carbonAo, mirror: true,
+  // The door's woven skin.
+  const aroundSide = (s, v) => sdfSideGlass(s, v) - SEAT, aroundPaddle = (s, v) => sdfPaddle(s, v) - .0009;
+  const doorRes = emitSurface(mesh, GH_SURF, gridRanges([[-.80, -.61, 18], [-.61, -.565, 18], [-.565, -.40, 18], [-.40, -.05, 22], [-.05, .036, 10], [.036, .052, 8]]), gridRanges([[.11, .30, 13], [.30, .362, 4], [.362, .446, 18], [.446, .696, 18], [.696, .712, 5], [.712, .798, 6], [.798, .814, 5], [.814, 1.00, 13]]), {
+    trim: (s, v) => Math.min(inDoor(s, v), aroundSide(s, v), aroundHinge(s, v), aroundPaddle(s, v)), zone: ZONE.CARBON, ao: carbonAo, mirror: true,
   });
+  finish(doorRes.loops, [inDoor], shutEdge);
+  finish(doorRes.loops, [aroundSide, aroundHinge, aroundPaddle], fineEdge);
 
-  // Pass 1C: Recessed Dark Door Shutline Weatherseal Backing Ribbon (underneath the 2.4 mm door gap!)
-  // Built as a clean non-self-intersecting open chain from rear beltline -> roof hinge -> forward A-pillar!
-  const sealCtrl = [
-    [ 0.0308, 1.000], [ 0.0292, 0.933], [ 0.0269, 0.830], [ 0.0243, 0.720],
-    [ 0.0207, 0.568], [ 0.0168, 0.390], [ 0.0140, 0.335], [ 0.0020, 0.304],
-    [-0.0260, 0.300], [-0.1400, 0.300], [-0.2800, 0.300], [-0.4200, 0.300],
-    [-0.5050, 0.300], [-0.5300, 0.312], [-0.5420, 0.348], [-0.5640, 0.455],
-    [-0.5900, 0.580], [-0.6800, 0.780], [-0.7680, 0.960], [-0.7740, 1.000],
-  ];
-  // Uniformly resample open polyline by arc length for smooth, fold-free weatherseal quads
-  const sealOpen = [];
-  for (let i = 0; i < sealCtrl.length - 1; i++) {
-    const a = sealCtrl[i], b = sealCtrl[i + 1];
-    const segLen = Math.hypot(b[0] - a[0], (b[1] - a[1]) * V_SCALE);
-    const steps = Math.max(2, Math.ceil(segLen / 0.025));
-    for (let k = (i === 0 ? 0 : 1); k <= steps; k++) {
-      const f = k / steps;
-      sealOpen.push([lerp(a[0], b[0], f), lerp(a[1], b[1], f)]);
-    }
-  }
-  const addSealRibbon = () => {
-    const vStart = mesh.vertexCount, iStart = mesh.i.length;
-    const nPts = sealOpen.length;
-    const halfW = 0.0060, depthOff = -0.0032;
-    const rows = [];
-    for (let i = 0; i < nPts; i++) {
-      const [sc, vc] = sealOpen[i];
-      if (sdfHandlePocket(sc, vc) < -0.002) { rows.push(null); continue; }
-      const fr = GH_SURF.frame(sc, vc);
-      const pPrev = GH_SURF.frame(sealOpen[Math.max(0, i - 1)][0], sealOpen[Math.max(0, i - 1)][1]).p;
-      const pNext = GH_SURF.frame(sealOpen[Math.min(nPts - 1, i + 1)][0], sealOpen[Math.min(nPts - 1, i + 1)][1]).p;
-      const tang = vNorm(vSub(pNext, pPrev));
-      const side = vNorm(vCross(fr.n, tang));
-      const base = vAdd(fr.p, vScale(fr.n, depthOff));
-      const idL = mesh.v(vAdd(base, vScale(side, -halfW)), fr.n, ZONE.TRIM, 0.22);
-      const idC = mesh.v(base, fr.n, ZONE.TRIM, 0.14);
-      const idR = mesh.v(vAdd(base, vScale(side,  halfW)), fr.n, ZONE.TRIM, 0.22);
-      rows.push([idL, idC, idR]);
-    }
-    for (let i = 0; i < nPts - 1; i++) {
-      if (!rows[i] || !rows[i + 1]) continue;
-      // tang x side = tang x (n x tang) = +n -> matches quad(L_i, L_{i+1}, C_{i+1}, C_i)!
-      mesh.quad(rows[i][0], rows[i + 1][0], rows[i + 1][1], rows[i][1]);
-      mesh.quad(rows[i][1], rows[i + 1][1], rows[i + 1][2], rows[i][2]);
-    }
+  // A dark seal under the shut line. Across the scoop it lies at the bottom of the recess.
+  {
+    const vStart = mesh.vertexCount, iStart = mesh.i.length, rows = [];
+    const path = _doorPath.map(([s, y]) => [s, y / V_SCALE]);
+    path.forEach(([s, v], i) => {
+      const f = GH_SURF.frame(s, v), before = GH_SURF.frame(...path[Math.max(0, i - 1)]).p, after = GH_SURF.frame(...path[Math.min(path.length - 1, i + 1)]).p;
+      const side = vNorm(vCross(f.n, vNorm(vSub(after, before)))), base = vAdd(f.p, vScale(f.n, sdfScoop(s, v) < -.001 ? -.0195 : -.0066));
+      rows.push([-.0065, 0, .0065].map((k, j) => mesh.v(vAdd(base, vScale(side, k)), f.n, ZONE.TRIM, j === 1 ? .14 : .22)));
+    });
+    for (let i = 1; i < rows.length; i++) for (const j of [0, 1]) mesh.quad(rows[i - 1][j], rows[i][j], rows[i][j + 1], rows[i - 1][j + 1]);
     mesh.mirrorRange(vStart, iStart);
-  };
-  addSealRibbon();
+  }
 
-  addLaminatedPane(glazing, linspace(-1.58, -.57, 61), linspace(0, .98, 43), sdfWindscreen);
-  addLaminatedPane(glazing, linspace(-.77, .04, 42), linspace(.49, .98, 30), sdfSideGlass);
-
-  // Structural A-pillar / roof-hoop window surround return flanges (20 mm deep -> meets inner liner!)
-  const emitParamLoopFlange = (polySV, openCentreline, opts) => {
-    const pts = [];
-    for (let i = 0; i < polySV.length; i++) {
-      const [sx, vy] = polySV[i];
-      const vv = vy / V_SCALE;
-      if (openCentreline && vv < -1e-4) continue;
-      pts.push({ u: sx, v: clamp(vv, 0, 1) });
+  const screenS = gridRanges([[-1.59, -.95, 20], [-.95, -.62, 16], [-.62, -.56, 14]]), screenV = gridRanges([[0, .37, 13], [.37, .45, 14], [.45, .985, 22]]);
+  const sideS = gridRanges([[-.80, -.62, 12], [-.62, -.56, 14], [-.56, -.02, 24], [-.02, .045, 8]]), sideV = gridRanges([[.42, .47, 8], [.47, .94, 22], [.94, .99, 6]]);
+  // The panes, flush with the carbon, and the black border printed on their inner face. It hides the screen pillar.
+  addLaminatedPane(glazing, mesh, screenS, screenV, (s, v) => Math.max(sdfWindscreen(s, v) + SEAT, -outDoor(s, v) - EDGE_R));
+  addLaminatedPane(glazing, mesh, sideS, sideV, (s, v) => Math.max(sdfSideGlass(s, v) + SEAT, -inDoor(s, v) - EDGE_R));
+  const printed = makeOffsetGhSurf(-GLASS_SINK - .0046);
+  const border = (us, vs, pane, clear) => {
+    const { loops } = emitSurface(mesh, printed, us, vs, { trim: (s, v) => Math.min(.004 - pane(s, v), clear(s, v)), zone: ZONE.TRIM, ao: .80, mirror: true });
+    for (const loop of loops) if (loop.pts.every(q => Math.abs(clear(q.u, q.v)) < 3e-4)) {
+      emitTrimFlange(mesh, printed, loop, { rollR: .0004, depth: .0150, rollSegs: 1, depthSegs: 1, zone: ZONE.TRIM, aoStart: .6, aoEnd: .3, mirror: true });
     }
-    if (pts.length < 3) return;
-    emitTrimFlange(mesh, GH_SURF, { closed: !openCentreline, pts }, opts);
   };
-  emitParamLoopFlange(_wsPoly, true, {
-    rollR: 0.0022, depth: 0.018, rollSegs: 3, depthSegs: 2,
-    zone: ZONE.CARBON, innerZone: ZONE.TRIM, aoStart: 0.92, aoEnd: 0.35, mirror: true, inwardSign: 1,
-  });
-  emitParamLoopFlange(_sideGlassPoly, false, {
-    rollR: 0.0022, depth: 0.018, rollSegs: 3, depthSegs: 2,
-    zone: ZONE.CARBON, innerZone: ZONE.TRIM, aoStart: 0.92, aoEnd: 0.35, mirror: true, inwardSign: -1,
+  border(screenS, screenV, sdfWindscreen, sdfClearFront);
+  border(sideS, sideV, sdfSideGlass, sdfClearSide);
+
+  // The structure behind, faced inwards to the cabin.
+  emitSurface(mesh, makeOffsetGhSurf(-0.020), linspace(-1.65, 0.24, 50), linspace(0.0, 0.99, 30), {
+    trim: (s, v) => Math.min(sdfClearFront(s, v), sdfClearSide(s, v)), flip: true, zone: ZONE.CARBON, ao: 0.44, mirror: true,
   });
 
-  // Pass 1F: Structural Inner A-Pillar & Roof Hoop Liner (offset -20 mm inward, faces into cockpit!)
-  const ghInnerSurf = makeOffsetGhSurf(-0.020);
-  const sGridIn = linspace(-1.65, 0.24, 46);
-  const vGridIn = linspace(0.0, 0.99, 28);
-  emitSurface(mesh, ghInnerSurf, sGridIn, vGridIn, {
-    trim: (s, v) => Math.min(sdfWindscreen(s, v), sdfSideGlass(s, v)),
-    flip: true,
-    zone: ZONE.CARBON,
-    ao: 0.44,
-    mirror: true,
-  });
-
-  // Pass 1G: Flush Circular Fuel Filler Flap (s = 0.184, v = 0.605, r = 58.5 mm inside 61.2 mm hole)
   addFuelFillerFlap(mesh, fixedRes.loops);
+  addDoorFurniture(mesh, finish, fineEdge, shutEdge, inDoor, outDoor, GROOVE);
+}
 
-  // Pass 1H: Recessed Teardrop Door Handle Pocket & Internal Pull Paddle (s in [-0.026, +0.127])
-  addDoorHandlePocket(mesh);
+// A disc lying on the canopy: a fastener through the glass, or a screw sunk in the carbon.
+function addStud(mesh, s, v, rings) {
+  const f = GH_SURF.frame(s, v), e1 = vNorm(f.su), e2 = vNorm(vCross(f.n, e1)), vStart = mesh.vertexCount, iStart = mesh.i.length, n = 20;
+  const at = (r, h, a) => vAdd(f.p, vAdd(vScale(f.n, h), vAdd(vScale(e1, r * Math.cos(a)), vScale(e2, r * Math.sin(a)))));
+  for (let k = 1; k < rings.length; k++) {
+    const [r0, h0, zone] = rings[k - 1], [r1, h1] = rings[k], l = Math.hypot(r1 - r0, h1 - h0) || 1;
+    const row = (r, h) => linspace(0, TAU, n + 1).map(a => mesh.v(at(r, h, a), vNorm(vAdd(vScale(f.n, (r0 - r1) / l), vScale(vAdd(vScale(e1, Math.cos(a)), vScale(e2, Math.sin(a))), (h1 - h0) / l))), zone, .85));
+    const a = row(r0, h0), b = row(r1, h1);
+    for (let i = 0; i < n; i++) mesh.quad(a[i], a[i + 1], b[i + 1], b[i]);
+  }
+  mesh.mirrorRange(vStart, iStart);
+}
 
-  // Pass 1I: Hooked Exhaust-Deck Through-Openings (flanges + dark engine-bay recessed backing)
-  addHookedExhaustVents(mesh, fixedRes.loops);
+// The release lever on a hinge cover: a rod leaning outboard and a little forward from a low tab.
+function addLever(mesh, f, zone) {
+  const aft = vNorm(vSub([1, 0, 0], vScale(f.n, f.n[0]))), out = vNorm(vCross(f.n, aft)), base = vAdd(f.p, vScale(f.n, .0008));
+  const lean = vNorm(vAdd(vScale(f.n, .85), vAdd(vScale(out, .46), vScale(aft, -.20)))), round = (x, from) => (x > from ? Math.sqrt(Math.max(.04, 1 - ((x - from) / (1 - from)) ** 2)) : 1);
+  emitSmoothTube(mesh, linspace(-1, 1, 11).map(x => vAdd(base, vAdd(vScale(aft, .0075 * x + .002), vScale(f.n, .0012)))), (u, a) => { const k = round(Math.abs(2 * u - 1), .55); return [.0042 * k * Math.cos(a), .0034 * k * Math.sin(a)]; },
+    { nSect: 16, zone, ao: .75, mirror: true, refUp: f.n });
+  emitSmoothTube(mesh, linspace(0, 1, 14).map(x => vAdd(base, vScale(lean, .0285 * x))), (u, a) => { const k = round(u, .9); return [.0040 * k * Math.cos(a), .0040 * k * Math.sin(a)]; },
+    { nSect: 16, zone, ao: .9, mirror: true, refUp: aft });
+}
 
+// The painted skins still end on the earlier, 10 mm wider outline of the canopy between the screen and the door. This strip carries the paint
+// on to the carbon edge, just below the skins' own level.
+const SKIN_EDGE = pchipPts([[-1.02, .4176], [-.96, .4412], [-.9, .4632], [-.85, .4808], [-.8, .4968], [-.75, .5098], [-.7, .5200], [-.65, .5294], [-.6, .5361], [-.52, .5423], [-.45, .5466]]);
+// The skins' nets stop at that outline and at the door's shut line; `onSkin` carries them on straight.
+function onSkin(s, w, lift = 0) {
+  const { p, n } = topFrame(s, w);
+  return { p: [s, w, p[2] - ((s - p[0]) * n[0] + (w - p[1]) * n[1]) / n[2] + lift], n };
+}
+function addSillFill(mesh) {
+  const vStart = mesh.vertexCount, iStart = mesh.i.length, R = .0012;
+  const at = (s, w) => onSkin(s, w, -.0003);
+  for (const [a, b] of [[-1.02, -.7735 - SHUT], [-.7735 + SHUT, -.45]]) {
+    const rows = linspace(a, b, Math.ceil((b - a) / .012) + 1).map(s => {
+      const inner = greenhouseEdge(s).w + .0010, outer = Math.max(inner + R + .0002, SKIN_EDGE.eval(s) + .0008);
+      const rim = at(s, inner + R), low = vSub(rim.p, vScale(rim.n, R)), side = vNorm([0, -rim.n[2], rim.n[1]]);
+      const roll = [2.2, 1.6, 1.05, .5].map(k => { const n = vAdd(vScale(rim.n, Math.cos(k)), vScale(side, Math.sin(k))); return mesh.v(vAdd(low, vScale(n, R)), n, ZONE.PAINT, .9); });
+      return [...roll, ...linspace(0, 1, 4).map(t => { const f = at(s, lerp(inner + R, outer, t)); return mesh.v(f.p, f.n, ZONE.PAINT, 1); })];
+    });
+    for (let i = 1; i < rows.length; i++) for (let j = 1; j < rows[0].length; j++) mesh.quad(rows[i - 1][j - 1], rows[i][j - 1], rows[i][j], rows[i - 1][j]);
+  }
+  mesh.mirrorRange(vStart, iStart);
+}
+
+// The second hinge cover of each door lies on the painted shoulder (005 and 012). The panel there is not cut:
+// the cover stands a little proud of it, over the shut line, and the groove is drawn round it.
+function addShoulderCover(mesh) {
+  const outer = [[-.8505, .5010], [-.8300, .5080], [-.8056, .5152], [-.7790, .5222], [-.7509, .5286], [-.7225, .5348], [-.6963, .5414], [-.6700, .5470], [-.6460, .5520]];
+  const inner = [[-.6370, .5300], [-.6640, .5235], [-.6963, .5160], [-.7225, .5095], [-.7509, .5025], [-.7790, .4965], [-.8056, .4900], [-.8300, .4845], [-.8430, .4820]]
+    .map(([s, w]) => [s, Math.max(w, greenhouseEdge(s).w + .0045)]);
+  // Two skins meet under the cover, a few millimetres apart in places: it follows the higher one past the shut line.
+  const JOIN = -.7735, clam = (s, w) => { const f = onSkin(Math.max(s, -.7799), w); return f.p[2] - (s - f.p[0]) * f.n[0] / f.n[2]; };
+  const bonnet = (s, w) => panelHeight('bonnet', s, w) ?? clam(s, w);
+  const height = (s, w) => {
+    if (s < JOIN - .07) return bonnet(s, w);
+    if (s > JOIN + .06) return clam(s, w);
+    const step = sstep5(-.0015, .0015, bonnet(JOIN, w) - clam(JOIN, w));
+    return lerp(bonnet(s, w), clam(s, w), lerp(sstep5(JOIN - .06, JOIN, s), sstep5(JOIN, JOIN + .05, s), step));
+  };
+  const skin = (s, w) => {
+    const e = .002;
+    return { p: [s, w, height(s, w)], n: vNorm([-(height(s + e, w) - height(s - e, w)) / (2 * e), -(height(s, w + e) - height(s, w - e)) / (2 * e), 1]) };
+  };
+  const corner = (a, b, c, r) => {                       // a fillet between two sides of the loop
+    const u = vNorm([a[0] - b[0], a[1] - b[1], 0]), v = vNorm([c[0] - b[0], c[1] - b[1], 0]);
+    return linspace(0, 1, 7).map(t => [0, 1].map(k => (1 - t) ** 2 * (b[k] + u[k] * r) + 2 * t * (1 - t) * b[k] + t * t * (b[k] + v[k] * r)));
+  };
+  const loop = [], all = [...outer, ...inner], sharp = new Set([0, outer.length - 1, outer.length, all.length - 1]);
+  all.forEach((q, i) => loop.push(...(sharp.has(i) ? corner(all.at(i - 1), q, all[(i + 1) % all.length], .0085) : [q])));
+  const vStart = mesh.vertexCount, iStart = mesh.i.length, n = loop.length;
+  const rows = loop.map((q, i) => {
+    const f = skin(...q), a = loop.at(i - 1), b = loop[(i + 1) % n], t = vNorm(vSub(skin(...b).p, skin(...a).p)), side = vNorm(vCross(f.n, t));
+    return [-.0016, 0, .0016].map(k => mesh.v(vAdd(vAdd(f.p, vScale(f.n, .0017)), vScale(side, k)), f.n, ZONE.TRIM, .18));
+  });
+  for (let i = 0; i < n; i++) for (const j of [0, 1]) mesh.quad(rows[i][j], rows[(i + 1) % n][j], rows[(i + 1) % n][j + 1], rows[i][j + 1]);
+  // the cover itself, from its inner to its outer side
+  const rail = (k) => { const c = [0, 1].map(x => pchipPts(linspace(0, 1, k.length).map((t, i) => [t, k[i][x]]))); return t => c.map(q => q.eval(t)); };
+  const lo = rail([...inner].reverse()), hi = rail(outer), inside = (s, w) => sdfPolygon(s, w, loop);
+  const plate = analyticSurface((t, k) => { const a = lo(clamp(t, 0, 1)), b = hi(clamp(t, 0, 1)), f = skin(lerp(a[0], b[0], k), lerp(a[1], b[1], k)); return vAdd(f.p, vScale(f.n, .0010)); }, 1e-3, 1e-3);
+  emitSurface(mesh, plate, linspace(0, 1, 31), linspace(0, 1, 9), { trim: (t, k, p) => -inside(p[0], p[1]) - .0010, zone: ZONE.PAINT, ao: 1, flip: plate.frame(.5, .5).n[2] < 0, mirror: false });
+  mesh.mirrorRange(vStart, iStart);
+  addLever(mesh, skin(-.7030, .5262), ZONE.MACHINED);
+}
+
+// Hinge covers with their levers, the handle, the fasteners and the panel joint on the roof.
+function addDoorFurniture(mesh, finish, fineEdge, shutEdge, inDoor, outDoor, groove) {
+  const darkBed = (poly, us, vs, grow, depth) => emitSurface(mesh, makeOffsetGhSurf(-depth), us, vs, { trim: (s, v) => grow - poly(s, v), zone: ZONE.TRIM, ao: .18, mirror: true });
+
+  const inHinge = (s, v) => -sdfHinge(s, v) - groove;
+  const hingeS = linspace(-.700, -.408, 60), hingeV = linspace(.270, .515, 34);
+  const cover = emitSurface(mesh, GH_SURF, hingeS, hingeV, { trim: inHinge, zone: ZONE.CARBON, ao: .92, mirror: true });
+  finish(cover.loops, [inHinge], fineEdge);
+  darkBed(sdfHinge, hingeS, hingeV, .004, .0044);
+  addLever(mesh, GH_SURF.frame(-.4845, .4645), ZONE.TRIM);
+  addShoulderCover(mesh);
+
+  const inPaddle = (s, v) => -sdfPaddle(s, v) - .0009;
+  const paddleS = linspace(-.012, .0475, 40), paddleV = linspace(.695, .816, 34);
+  const paddle = emitSurface(mesh, GH_SURF, paddleS, paddleV, { trim: (s, v) => Math.min(inPaddle(s, v), inDoor(s, v)), zone: ZONE.CARBON, ao: .94, mirror: true });
+  finish(paddle.loops, [inPaddle], fineEdge);
+  finish(paddle.loops, [inDoor], { ...shutEdge, depth: .0200, depthSegs: 2 });
+  emitSurface(mesh, makeOffsetGhSurf(-.0046), paddleS, paddleV, { trim: (s, v) => Math.min(.003 - sdfPaddle(s, v), inDoor(s, v)), zone: ZONE.TRIM, ao: .18, mirror: true });
+
+  // The scoop runs from edge to edge, deepest at the shut line and under its upper lip, and shallows to the tail.
+  const along = line => { const n = line.length - 1; return u => { const x = clamp(u, 0, 1) * n, i = Math.min(n - 1, Math.floor(x)); return [0, 1].map(k => lerp(line[i][k], line[i + 1][k], x - i)); }; };
+  const upper = along(_scoopTop), foot = along(_scoopFoot);
+  const sunk = (u, t) => {
+    const a = upper(u), b = foot(u), s = lerp(a[0], b[0], t), v = lerp(a[1], b[1], t) / V_SCALE, f = GH_SURF.frame(s, v), k = 2 * clamp(t, 0, 1) ** .80 - 1;
+    const tail = clamp((s - .046) / .106, 0, 1);
+    return [s, v, f, .0016 + .0175 * (1 - tail ** 1.5) * (1 - Math.abs(k) ** 3.0)];
+  };
+  const scoop = analyticSurface((u, t) => { const [, , f, d] = sunk(u, t); return vAdd(f.p, vScale(f.n, -d)); }, 2e-3, 4e-3);
+  const first = (() => { let u = 0; while (u < .5 && outDoor(...sunk(u, .5).slice(0, 2)) < -EDGE_R) u += .002; return u; })();
+  emitSurface(mesh, scoop, linspace(first, 1, 34), linspace(0, 1, 25), { zone: ZONE.CARBON, ao: (u, t) => 1 - 26 * sunk(u, t)[3], mirror: true });
+
+  for (const [s, v] of [[-.6355, .4475], [-.7865, .1755], [-.7015, .671], [-.794, .867]]) {
+    addStud(mesh, s, v, [[.0068, -.0008, ZONE.METAL], [.0068, .0036, ZONE.METAL], [.0060, .0044, ZONE.METAL], [.0022, .0044, ZONE.TRIM], [.0014, .0036, ZONE.TRIM], [0, .0036, ZONE.TRIM]]);
+  }
+  for (const [s, v] of [[-.5685, .3340], [-.7200, .2730], [-.5960, .4225], [-.0180, .7700]]) {
+    addStud(mesh, s, v, [[.0046, .00005, ZONE.TRIM], [.0042, .00025, ZONE.METAL], [.0014, .0003, ZONE.TRIM], [0, .0003, ZONE.TRIM]]);
+  }
+
+  // The joint between the roof's forward corner piece and the roof.
+  const joint = through([[-.5615, .3290], [-.585, .3040], [-.6090, .2860], [-.645, .2670], [-.692, .2585], [-.7395, .2625]], .010).map(([s, y]) => GH_SURF.frame(s, y / V_SCALE));
+  const vStart = mesh.vertexCount, iStart = mesh.i.length;
+  const rows = joint.map((f, i) => {
+    const side = vNorm(vCross(f.n, vSub(joint[Math.min(i + 1, joint.length - 1)].p, joint[Math.max(i - 1, 0)].p))), p = vAdd(f.p, vScale(f.n, .00015));
+    return [-1, 1].map(k => mesh.v(vAdd(p, vScale(side, k * .0006)), f.n, ZONE.TRIM, .3));
+  });
+  for (let i = 1; i < rows.length; i++) mesh.quad(rows[i - 1][0], rows[i][0], rows[i][1], rows[i - 1][1]);
+  mesh.mirrorRange(vStart, iStart);
 }
 
 // Flush circular carbon fuel filler cap with crisp 2.7 mm chamfered dark ring groove (Top Gear 015 & 016)
@@ -616,17 +660,20 @@ function addFuelFillerFlap(mesh, fixedLoops) {
   const e2 = vNorm(vCross(cFr.n, e1));
   const vStart = mesh.vertexCount, iStart = mesh.i.length;
 
+  // The point of the skin at a true distance from the centre, so the flap stays round on the slope.
   const evalOnGh = (x, y, normalOff = 0) => {
-    const target = vAdd(cFr.p, vAdd(vScale(e1, x), vScale(e2, y)));
-    const hit = ghEvalAtSW(target[0], target[1]);
-    return {
-      p: vAdd(hit.p, vScale(hit.n, normalOff)),
-      n: hit.n,
-    };
+    const radius = Math.hypot(x, y);
+    let k = 1, hit;
+    for (let i = 0; i < 5; i++) {
+      const target = vAdd(cFr.p, vAdd(vScale(e1, x * k), vScale(e2, y * k)));
+      hit = ghEvalAtSW(target[0], target[1]);
+      if (radius > 1e-6) k *= radius / vLen(vSub(hit.p, cFr.p));
+    }
+    return { p: vAdd(hit.p, vScale(hit.n, normalOff)), n: hit.n };
   };
 
   // 2. Annular dark recessed groove channel floor ONLY beneath the 2.7 mm ring gap (zero overlap under cap center!)
-  const nSeg = 36;
+  const nSeg = 56;
   const gIn = [], gOut = [];
   for (let k = 0; k < nSeg; k++) {
     const a = (k / nSeg) * TAU;
@@ -641,7 +688,7 @@ function addFuelFillerFlap(mesh, fixedLoops) {
     mesh.quad(gIn[k], gOut[k], gOut[k2], gIn[k2]);
   }
 
-  // 3. Flush sculpted carbon fuel flap disc (r = 58.5 mm) with crisp 1.2 mm rolled chamfered rim
+  // 3. Flush sculpted carbon fuel flap disc with crisp 1.2 mm rolled chamfered rim
   const rings = [0.24, 0.50, 0.76, 0.945, 0.985, 1.00, 1.00];
   const offN  = [0.000, 0.000, 0.000, 0.000, -0.0004, -0.0014, -0.0042];
   const ctrTop = evalOnGh(0, 0, 0);
@@ -672,583 +719,228 @@ function addFuelFillerFlap(mesh, fixedLoops) {
   mesh.mirrorRange(vStart, iStart);
 }
 
-// Recessed sculpted teardrop door handle pocket + internal release pull paddle (Top Gear 004 & 015)
-function addDoorHandlePocket(mesh) {
-  const n = _handlePoly.length;
-  const pts = _handlePoly.map(([s, vy]) => ({ u: s, v: clamp(vy / V_SCALE, 0, 1) }));
-  // Verify loop winding so emitTrimFlange rolls INWARD into the pocket
-  let area = 0;
-  for (let i = 0; i < n; i++) {
-    const a = _handlePoly[i], b = _handlePoly[(i + 1) % n];
-    area += a[0] * b[1] - b[0] * a[1];
-  }
-  const inwardSign = area > 0 ? -1 : 1;
-  emitTrimFlange(mesh, GH_SURF, { closed: true, pts }, {
-    rollR: 0.004, depth: 0.020, rollSegs: 4, depthSegs: 2,
-    zone: ZONE.CARBON, innerZone: ZONE.TRIM, aoStart: 0.90, aoEnd: 0.22,
-    mirror: true, inwardSign,
-  });
-
-  // Recessed dark backing floor (-22 mm along -n) spanning the teardrop pocket
-  const ghBack = makeOffsetGhSurf(-0.022);
-  emitSurface(mesh, ghBack, linspace(-0.032, 0.132, 16), linspace(0.665, 0.802, 12), {
-    trim: (s, v) => -sdfHandlePocket(s, v) + 0.005,
-    zone: ZONE.TRIM, ao: 0.22, mirror: true,
-  });
-
-  // Sleek anodized/carbon flush door-release pull paddle tucked cleanly inside the recessed pocket
-  const padSpine = linspace(0, 1, 10).map((t) => {
-    const sc = lerp(-0.006, 0.088, t);
-    const vc = lerp(0.736, 0.744, t);
-    const fr = GH_SURF.frame(sc, vc);
-    return vAdd(fr.p, vScale(fr.n, -0.011 - 0.003 * Math.sin(Math.PI * t)));
-  });
-  emitSmoothTube(mesh, padSpine, (t, phi) => {
-    const taper = 0.65 + 0.35 * Math.sin(Math.PI * t);
-    return [0.0042 * taper * Math.cos(phi), 0.010 * taper * Math.sin(phi)];
-  }, { nSect: 10, zone: ZONE.METAL, ao: 0.58, mirror: true });
-}
-
-// Hooked exhaust-deck through-openings flanking the V10 exhaust (Top Gear 005 & 013)
-function addHookedExhaustVents(mesh, fixedLoops) {
-  for (const lp of fixedLoops) {
-    if (!lp.closed || lp.pts.length < 6) continue;
-    const p0 = GH_SURF.frame(lp.pts[0].u, lp.pts[0].v).p;
-    if (p0[0] > 1.38 && p0[0] < 1.54 && p0[1] > 0.10 && p0[1] < 0.18) {
-      const clp = cleanTrimLoop(GH_SURF, lp, 0.0040);
-      emitTrimFlange(mesh, GH_SURF, clp, {
-        rollR: 0.0006, depth: 0.022, rollSegs: 2, depthSegs: 2,
-        zone: ZONE.CARBON, innerZone: ZONE.TRIM, aoStart: 0.88, aoEnd: 0.18, mirror: true,
-      });
-    }
-  }
-  // Dark recessed backing baffle underneath the hooked vent so nothing leaks through
-  const ghVentBack = makeOffsetGhSurf(-0.025);
-  emitSurface(mesh, ghVentBack, linspace(1.40, 1.515, 10), linspace(0.56, 0.92, 10), {
-    trim: (s, v, p) => -sdfHookVent(s, p[1]) + 0.008,
-    zone: ZONE.TRIM, ao: 0.14, mirror: true,
-  });
-}
-
-// ---- Assembly 2: Dorsal Roof Airbox Scoop, 4 Paired Bleed Slots & Tall Shark Fin -------------------
-function addRoofScoopAndSharkFin(mesh) {
-  const sScoopLE = intakeStation, plenumPoint = roofDuctPoint;
-
-  // Parameterize u in [0, 1] -> s from sScoopLE(t) to the matched aft-keel boundary.
-  const plenumSurf = {
-    frame(u, t) {
-      const s0 = sScoopLE(t);
-      const sEnd = plenumEndAt(t);
-      const s = lerp(s0, sEnd, u);
-      const p = plenumPoint(s, t);
-      const du = 2e-4, dt = 2e-4;
-      const uA = Math.max(0, u - du), uB = Math.min(1, u + du);
-      const tA = Math.max(0, t - dt), tB = Math.min(1, t + dt);
-      const pUA = plenumPoint(lerp(s0, sEnd, uA), t);
-      const pUB = plenumPoint(lerp(s0, sEnd, uB), t);
-      const su = vScale(vSub(pUB, pUA), 1 / (uB - uA));
-      if (t < 1e-4) {
-        const n = vNorm([-su[2], 0, su[0]]);
-        return { p, su, sv: [0, 1, 0], n };
-      }
-      const pTA = plenumPoint(lerp(sScoopLE(tA), plenumEndAt(tA), u), tA);
-      const pTB = plenumPoint(lerp(sScoopLE(tB), plenumEndAt(tB), u), tB);
-      const sv = vScale(vSub(pTB, pTA), 1 / (tB - tA));
-      const cr = vCross(su, sv);
-      const n = vLen(cr) > 1e-10 ? vNorm(cr) : vNorm([-su[2], 0, su[0]]);
-      return { p, su, sv, n };
-    },
-  };
-
-  // Dense u sampling across the 4 paired crown bleed slots (s in [0.14, 0.40] -> u in [0.10, 0.27])
-  const uGridPlenum = gridRanges([
-    [0.000, 0.063, 10],
-    [0.063, 0.270, 82], // Sample both sides of the narrow cuts across the swept leading edge.
-    [0.270, 0.720, 22],
-    [0.720, 0.900, 38],
-    [0.900, 1.000, 45],
-  ]);
-  const tGridPlenum = gridRanges([
-    [0.00, 0.72, 38],
-    [0.72, 1.00, 31],
-  ]);
-
-  const sdfScoopTrim = (u, t, p) => {
-    const s = p[0], w = p[1];
-    let d = Infinity;
-    for (let i = 0; i < SCOOP_SLOTS.length; i++) {
-      const sl = SCOOP_SLOTS[i];
-      const di = sdfCapsule(s, w, sl.ax, sl.ay, sl.bx, sl.by, sl.r);
-      if (di < d) d = di;
-    }
-    return d;
-  };
-
-  const flipPlenum = plenumSurf.frame(0.5, 0.4).n[2] < 0;
-  const plRes = emitSurface(mesh, plenumSurf, uGridPlenum, tGridPlenum, {
-    trim: sdfScoopTrim,
-    flip: flipPlenum,
-    zone: ZONE.CARBON,
-    ao: (u, t) => lerp(0.97, 0.82, sstep5(0.75, 1.0, t)),
-    mirror: true,
-  });
-
-  // Follow the real swept end of the cover down to its return. Beyond
-  // this edge the exposed trough runs unbroken to the back of the car.
-  const lip = analyticSurface((v, u) => {
-    const end = plenumEndAt(v), top = roofDuctPoint(end, v);
-    const sink = hoodReturn.eval(v) + .0006;
-    const roll = Math.min(.0014, sink * .30);
-    return [end + roll * Math.sin(Math.PI * u), top[1], top[2] - sink * u];
-  });
-  emitSurface(mesh, lip, linspace(0,1,84), linspace(0,1,9), { flip: true, zone: ZONE.CARBON });
-
-  // Rolled carbon lips on all 4 paired crown bleed slots + dark recessed plenum backing tray underneath!
-  for (const lp of plRes.loops) {
-    if (!lp.closed || lp.pts.length < 5) continue;
-    const p0 = plenumSurf.frame(lp.pts[0].u, lp.pts[0].v).p;
-    if (p0[0] > 0.50) continue; // skip rear exhaust boundary
-    const clp = cleanTrimLoop(plenumSurf, lp, 0.0038);
-    emitTrimFlange(mesh, plenumSurf, clp, {
-      flip: flipPlenum, rollR: 0.0005, depth: 0.015, rollSegs: 2, depthSegs: 1,
-      zone: ZONE.CARBON, innerZone: ZONE.TRIM, aoStart: 0.90, aoEnd: 0.16, mirror: true,
-    });
-  }
-  const plenumTray = {
-    frame(u, t) {
-      const fr = plenumSurf.frame(u, t);
-      const n = flipPlenum ? vScale(fr.n, -1) : fr.n;
-      return { p: vAdd(fr.p, vScale(n, -0.016)), su: fr.su, sv: fr.sv, n };
-    },
-  };
-  emitSurface(mesh, plenumTray, linspace(0.095, 0.275, 16), linspace(0.04, 0.74, 14), {
-    zone: ZONE.TRIM, ao: 0.12, mirror: true,
-  });
-
-  // 2B: Forward Sculpted Oval Airbox Intake Lip & Deep Recessed Dark Throat (Top Gear 001, 002, 016)
-  addAirboxIntakeMouth(mesh, plenumPoint, sScoopLE, tGridPlenum);
-
-  // 2C: Tall Razor-Taut Aerodynamic Shark Fin Blade (s in [0.06, 1.545], peaks at h = 1.099 m!)
-  addSharkFinBlade(mesh, plenumPoint);
-}
-
-function addAirboxIntakeMouth(mesh, plenumPoint, sScoopLE, shellWidths) {
-  // 004 gives the forward rake from roof sill to crown. 002 gives the
-  // inner oval. The outside of the roll is the first row of the plenum.
-  const foot = plenumPoint(sScoopLE(1), 1), centreH = 1.015;
-  const curves = new Map();
-  function contour(angle) {
-    if (curves.has(angle)) return curves.get(angle);
-    const a = clamp(angle, 0, Math.PI), upper = a <= ductWrap;
-    const t = upper ? a / ductWrap : Math.sin(a) / Math.sin(ductWrap);
-    const outerS = upper ? sScoopLE(t) : lerp(-.006, foot[0], t * t);
-    const w = foot[1] * t;
-    const outer = upper ? plenumPoint(outerS, t)
-      : [outerS, w, ghEvalAtSW(outerS, w).h + .0003 * (1 - t * t)];
-    const c = Math.cos(a);
-    const height = centreH + .041 * c;
-    const lip = [-.002 + .54 * (height - .974), .109 * Math.sin(a), height];
-    const chord = vLen(vSub(lip, outer));
-    let first = vLerp(outer, lip, .36);
-    if (upper) {
-      const forward = vNorm(vSub(outer, plenumPoint(outerS + .001, t)));
-      first = vLerp(vAdd(outer, vScale(forward, chord * .42)), first, sstep5(.88, 1, t));
-    }
-    const curve = { outer, first, lip };
-    curves.set(angle, curve);
-    return curve;
-  }
-  const face = analyticSurface((u, a) => {
-    const { outer, first, lip } = contour(a);
-    const k = clamp(u, 0, 1), last = [lip[0] - .006, lip[1], lip[2]];
-    const left = vLerp(outer, first, k), middle = vLerp(first, last, k), right = vLerp(last, lip, k);
-    return vLerp(vLerp(left, middle, k), vLerp(middle, right, k), k);
-  }, .0003, .0002);
-  const arc = [...shellWidths.map(t => t * ductWrap), ...linspace(ductWrap, Math.PI, 27).slice(1)];
-  emitSurface(mesh, face, linspace(0, 1, 15), arc, { flip: true, zone: ZONE.CARBON });
-
-  const inside = analyticSurface((d, a) => {
-    const { lip } = contour(a), fade = sstep5(0, .19, d);
-    return [lip[0] + d, lip[1] * (1 - .16 * fade),
-      lerp(lip[2], centreH, .30 * fade) - .007 * fade];
-  }, .0002, .0002);
-  emitSurface(mesh, inside, linspace(0, .19, 14), arc,
-    { flip: true, zone: ZONE.CARBON, ao: d => lerp(.72, .12, sstep5(0, .15, d)) });
-
-  const vStart = mesh.vertexCount, iStart = mesh.i.length, normal = [-1, 0, 0];
-  const centre = mesh.v([.19, 0, centreH - .007], normal, ZONE.TRIM, .09);
-  const rim = arc.map(a => mesh.v(inside.frame(.19, a).p, normal, ZONE.TRIM, .09));
-  for (let i = 1; i < rim.length; i++) mesh.tri(centre, rim[i - 1], rim[i]);
-  mesh.mirrorRange(vStart, iStart);
-}
-
-function addSharkFinBlade(mesh, plenumPoint) {
-  const sGrid = gridRanges([
-    [0.065, 0.45, 16],
-    [0.45,  1.00, 18],
-    [1.00,  1.22, 22], // crisp tight ~11 cm upper-rear shoulder corner!
-    [1.22,  1.511, 24], // dead-straight ~46 deg trailing sweep cleanly into exhaust base
-  ]);
-  const vGrid = linspace(0, 1, 12);
-
-  // Subtle aerodynamic root fillet half-width (keeps clear of the 4 crown bleed slots in s in [0.16, 0.38]!)
-  const wRootAt = (s) => {
-    const slotClear = 1 - 0.30 * Math.exp(-Math.pow((s - 0.27) / 0.14, 2));
-    const tailTaper = 1 - 0.55 * sstep5(1.28, 1.511, s);
-    return 0.0155 * slotClear * tailTaper;
-  };
-  const wTopAt = (s) => lerp(0.0026, 0.0018, sstep5(1.06, 1.511, s));
-
-  // Flank surface: v = 0 at plenum root fillet -> v = 1 at crisp top ridge shoulder
-  const finFlank = analyticSurface((s, v) => {
-    const vc = clamp(v, 0, 1);
-    const hTop = _finTopH.eval(s);
-    const wR = wRootAt(s);
-    const wT = wTopAt(s);
-    // Concave aerodynamic root fillet flaring smoothly into the plenum crown, taut sleek airfoil wall above
-    const w = wT + (wR - wT) * Math.pow(Math.max(0, 1 - vc), 2.8);
-    const tPlenum = clamp(w / _plenumHalfW.eval(s), 0, 1);
-    const hBase = Math.min(hTop - 0.003, plenumPoint(s, tPlenum)[2] - 0.003);
-    const h = lerp(hBase, hTop, vc);
-    return [s, w, h];
-  }, 1e-4, 1e-4);
-
-  // Verify flank normal points outward (+w)
-  const flipFlank = finFlank.frame(0.80, 0.5).n[1] < 0;
-  emitSurface(mesh, finFlank, sGrid, vGrid, {
-    flip: flipFlank,
-    zone: ZONE.CARBON,
-    ao: (s, v) => lerp(0.82, 0.98, sstep5(0, 0.35, v)),
-    mirror: true,
-  });
-
-  // Explicit crisp-creased beveled top & swept trailing-edge ridge cap (5 mm wide carbon crest!)
-  const vStart = mesh.vertexCount, iStart = mesh.i.length;
-  const cIds = [], eIds = [];
-  for (let i = 0; i < sGrid.length; i++) {
-    const s = sGrid[i];
-    const hTop = _finTopH.eval(s);
-    const dhds = _finTopH.deriv(s);
-    const wT = wTopAt(s);
-    const nUp = vNorm([-dhds, 0, 1]);
-    const nBevel = vNorm([-dhds, 0.22, 1]);
-    cIds.push(mesh.v([s, 0, hTop + 0.0012], nUp, ZONE.CARBON, 1.0));
-    eIds.push(mesh.v([s, wT, hTop], nBevel, ZONE.CARBON, 0.96));
-  }
-  for (let i = 0; i < sGrid.length - 1; i++) {
-    mesh.quad(cIds[i], cIds[i + 1], eIds[i + 1], eIds[i]);
-  }
-  mesh.mirrorRange(vStart, iStart);
-}
-
-// ---- Assembly 3: Recessed Split-Oval Titanium V10 Exhaust Outlet (s in [1.546, 1.680], Top Gear 008 & 013)
-function addSplitOvalExhaust(mesh) {
-  // Front and aft ends of the steel mouth triangulated in 005 and 008.
-  // The pipe rests within the lowered coaming behind the free carbon lip.
-  const C = exhaustCentre, ru = Math.hypot(exhaustRun,exhaustRise), rw = exhaustBreadth;
-  const eAxis = vNorm([exhaustRise,0,exhaustRun]);
-  const eUp = vNorm([-exhaustRun,0,exhaustRise]), eW = [0,1,0], pExp = 2 / 2.56;
-  // Super-oval rim point on right half: theta in [0, PI] (0 = top-forward, PI/2 = right cheek, PI = bottom-rear)
-  const rimLocal = (theta, scaleW = 1, scaleU = 1) => {
-    const c = Math.cos(theta), sn = Math.sin(theta);
-    // Powered oval matches the trimmed deck aperture at every point, so the recessed lip has no free edge.
-    const u = ru * scaleU * Math.sign(c) * Math.pow(Math.abs(c), pExp);
-    const w = rw * scaleW * Math.pow(Math.max(0, sn), pExp);
-    return [u, w];
-  };
-  const toCar = (u, w, ax) => [
-    C[0] + eUp[0] * u + eAxis[0] * ax,
-    w,
-    C[2] + eUp[2] * u + eAxis[2] * ax,
-  ];
-
-  // 3A: Sculpted Carbon Exhaust Surround Collar (outer smooth fairing + crisp inner recess lip -> 0 folds!)
-  const nTheta = 72;
-  // 3B: Flush carbon seat, inset titanium lip and a real deep V10 throat.
-  // Split into 3 smooth crease-separated segments: outer wall, chamfered metallic lip face, inner deep throat.
-  const emitExhBand = (profile, flipHint) => {
-    const vStart = mesh.vertexCount, iStart = mesh.i.length;
-    const M = profile.length;
-    const pts = Array.from({ length: M }, () => new Array(nTheta + 1));
-    for (let i = 0; i < M; i++) {
-      const pr = profile[i];
-      for (let j = 0; j <= nTheta; j++) {
-        const th = (j / nTheta) * Math.PI;
-        const [u, w] = rimLocal(th, pr.sc, pr.sc);
-        // On the way into the duct, the lower wall sweeps up into the
-        // divided throat. In 013 its curvature obscures the lower septum.
-        const rise = pr.rise || 0;
-        const pPipe = toCar(u + rise * (1 - u / ru) * .5, w, pr.ax);
-        pts[i][j] = pPipe;
-      }
-    }
-    const grid = new Int32Array(M * (nTheta + 1));
-    for (let i = 0; i < M; i++) {
-      const i0 = Math.max(0, i - 1), i1 = Math.min(M - 1, i + 1);
-      for (let j = 0; j <= nTheta; j++) {
-        const j0 = Math.max(0, j - 1), j1 = Math.min(nTheta, j + 1);
-        const ti = vSub(pts[i1][j], pts[i0][j]);
-        const tj = vSub(pts[i][j1], pts[i][j0]);
-        let n = vCross(ti, tj);
-        if (j === 0 || j === nTheta) n = [n[0], 0, n[2]];
-        n = vLen(n) > 1e-10 ? vNorm(n) : eAxis;
-        grid[i * (nTheta + 1) + j] = mesh.v(pts[i][j], n, profile[i].zone, profile[i].ao);
-      }
-    }
-    // Check desired orientation against flipHint direction at mid-band right side (j = nTheta/2)
-    const midId = grid[((M >> 1)) * (nTheta + 1) + (nTheta >> 1)];
-    const nCar = [mesh.n[midId * 3 + 2], mesh.n[midId * 3], mesh.n[midId * 3 + 1]];
-    const flip = vDot(nCar, flipHint) < 0;
-    if (flip) {
-      for (let k = vStart; k < mesh.vertexCount; k++) {
-        mesh.n[k * 3] = -mesh.n[k * 3]; mesh.n[k * 3 + 1] = -mesh.n[k * 3 + 1]; mesh.n[k * 3 + 2] = -mesh.n[k * 3 + 2];
-      }
-    }
-    for (let i = 0; i < M - 1; i++) {
-      for (let j = 0; j < nTheta; j++) {
-        const a = grid[i * (nTheta + 1) + j], b = grid[(i + 1) * (nTheta + 1) + j];
-        const c = grid[(i + 1) * (nTheta + 1) + j + 1], d = grid[i * (nTheta + 1) + j + 1];
-        if (flip) mesh.quad(a, d, c, b); else mesh.quad(a, b, c, d);
-      }
-    }
-    mesh.mirrorRange(vStart, iStart);
-  };
-
-  // Slightly flared pipe wall inside the carbon seat. Its bright edge is
-  // thin even where the surrounding dark return is clearly visible.
-  emitExhBand([
-    { sc: 1.018, ax: -.0042, zone: ZONE.METAL, ao: .74 },
-    { sc: 1.010, ax: -.0008, zone: ZONE.METAL, ao: .92 },
-    { sc: 1.000, ax: 0, zone: ZONE.CHROME, ao: 1 },
-    { sc: .986, ax: -.0006, zone: ZONE.CHROME, ao: .98 },
-    { sc: .973, ax: -.0030, zone: ZONE.METAL, ao: .92 },
-    { sc: .950, ax: -.008, zone: ZONE.METAL, ao: .85 },
-  ], eAxis);
-  // Band 3: Inner metallic lip transitioning smoothly into deep soot-dark V10 exhaust throat (points inward -w!)
-  emitExhBand([
-    { sc: 0.950, ax: -0.008, zone: ZONE.METAL, ao: 0.75 },
-    { sc: 0.942, ax: -0.018, rise: .0020, zone: ZONE.METAL, ao: 0.73 },
-    { sc: 0.937, ax: -0.030, rise: .0085, zone: ZONE.METAL, ao: 0.67 },
-    { sc: 0.934, ax: -0.043, rise: .0190, zone: ZONE.METAL, ao: 0.60 },
-    { sc: 0.930, ax: -0.059, rise: .0335, zone: ZONE.METAL, ao: 0.52 },
-    { sc: 0.918, ax: -0.079, rise: .0490, zone: ZONE.METAL, ao: 0.43 },
-    { sc: 0.900, ax: -0.101, rise: .0600, zone: ZONE.METAL, ao: 0.30 },
-    { sc: 0.860, ax: -0.138, rise: .0700, zone: ZONE.METAL, ao: 0.14 },
-  ], [-1, -1, 0]);
-
-  // Solid dark internal end-cap closing the bottom of the exhaust throat at ax = -0.138 (stays tucked above h = 0.54!)
-  {
-    const vStart = mesh.vertexCount, iStart = mesh.i.length;
-    const cId = mesh.v(toCar(.035, 0, -.138), eAxis, ZONE.TRIM, .05);
-    const ids = [];
-    for (let j = 0; j <= nTheta; j++) {
-      const [u, w] = rimLocal((j / nTheta) * Math.PI, .860, .860);
-      ids.push(mesh.v(toCar(u + .035 * (1 - u / ru), w, -.138), eAxis, ZONE.TRIM, .05));
-    }
-    for (let j = 0; j < nTheta; j++) mesh.tri(cId, ids[j + 1], ids[j]);
-    mesh.mirrorRange(vStart, iStart);
-  }
-
-  // 3C: Signature Welded Vertical Central Titanium Divider Vane (w = 0, Top Gear 008, 009, 013!)
-  // Thin 3.6 mm vertical septum splitting the oval outlet in two, with crisp bright metallic trailing edge!
-  {
-    const vStart = mesh.vertexCount, iStart = mesh.i.length;
-    const nU = 18;
-    const halfT = 0.00095;
-    const uMax = ru * 0.965;
-    // 013 shows the septum diving into the lower half of the throat.
-    const axLip = f => -.0015 - .082 * (1 - sstep5(.06,.71,f));
-    const axMid = f => lerp(axLip(f), -.134, .37);
-    const axBack = -0.134;
-
-    // Right side flank of divider vane (mirrored to left!)
-    const fLipIds = [], fMidIds = [], fBackIds = [];
-    for (let i = 0; i <= nU; i++) {
-      const f = i / nU;
-      const u = lerp(-.034, uMax, f);
-      const ax0 = axLip(f);
-      fLipIds.push(mesh.v(toCar(u, halfT, ax0), eW, ZONE.CHROME, 0.90));
-      fMidIds.push(mesh.v(toCar(u, halfT, axMid(f)), eW, ZONE.METAL, 0.42));
-      fBackIds.push(mesh.v(toCar(u, halfT, axBack), eW, ZONE.TRIM, 0.08));
-    }
-    for (let i = 0; i < nU; i++) {
-      mesh.quad(fLipIds[i], fMidIds[i], fMidIds[i + 1], fLipIds[i + 1]);
-      mesh.quad(fMidIds[i], fBackIds[i], fBackIds[i + 1], fMidIds[i + 1]);
-    }
-
-    // Crisp bright rounded-chamfer trailing edge of the vertical titanium divider (faces out +eAxis!)
-    const eCtrIds = [], eSideIds = [];
-    for (let i = 0; i <= nU; i++) {
-      const f = i / nU;
-      const u = lerp(-.034, uMax, f);
-      const ax0 = axLip(f);
-      eCtrIds.push(mesh.v(toCar(u, 0, ax0 + 0.0016), eAxis, ZONE.CHROME, 1.0));
-      eSideIds.push(mesh.v(toCar(u, halfT, ax0), vNorm(vAdd(eAxis, vScale(eW, 0.45))), ZONE.CHROME, 0.96));
-    }
-    for (let i = 0; i < nU; i++) {
-      mesh.quad(eCtrIds[i], eSideIds[i], eSideIds[i + 1], eCtrIds[i + 1]);
-    }
-    mesh.mirrorRange(vStart, iStart);
-  }
-}
-
 // Form the stalk and housing on sections square to the bend. The chord stays
 // in the fore-aft direction and the rear-facing glass has one optical surface.
 // 001/004 constrain the rise and roll, 005 the chord and sweep. 003 and 011
 // show how the blade thickens into the head and how the frame carries the pane.
 function addSwanNeckMirrors(mesh) {
-  // Centre breadth and height, section half-thickness, fore-aft chord (m).
+  // Centre breadth and height, half-thickness, trailing edge, leading edge (m): a flat blade up from its base on the
+  // fender, bent over into a pod with a recessed glass (edges from 004 and 005, thickness and bend from 001).
   const sections = [
-    [.798, .646, .009, .105], [.811, .688, .007, .082],
-    [.827, .735, .0065, .065], [.840, .765, .008, .056],
-    [.858, .782, .013, .051], [.887, .791, .022, .055],
-    [.926, .794, .028, .064], [.966, .794, .030, .069],
-    [.988, .7945, .028, .060], [1.005, .796, .024, .045],
-    [1.020, .797, .017, .023], [1.028, .798, 0, 0],
+    [.8330, .6720, .0050, -.8942, -.9758], [.8355, .6880, .0048, -.8912, -.9680], [.8398, .7080, .0047, -.8876, -.9590],
+    [.8445, .7280, .0046, -.8840, -.9500], [.8495, .7475, .0046, -.8802, -.9412], [.8545, .7635, .0050, -.8764, -.9338],
+    [.8607, .7758, .0062, -.8726, -.9272], [.8693, .7852, .0082, -.8684, -.9222], [.8822, .7910, .0118, -.8636, -.9186],
+    [.8998, .7932, .0182, -.8578, -.9153], [.9250, .7930, .0252, -.8497, -.9120], [.9530, .7928, .0293, -.8408, -.9092],
+    [.9830, .7930, .0303, -.8314, -.9026], [1.0080, .7933, .0284, -.8243, -.8890], [1.0250, .7935, .0244, -.8203, -.8700],
+    [1.0360, .7938, .0188, -.8180, -.8512], [1.0415, .7940, .0122, -.8169, -.8365], [1.0438, .7940, 0, -.8163, -.8163],
   ];
   const arc = [0];
-  for (let i = 1; i < sections.length; i++) {
-    arc.push(arc[i - 1] + Math.hypot(sections[i][0] - sections[i - 1][0], sections[i][1] - sections[i - 1][1]));
-  }
+  for (let i = 1; i < sections.length; i++) arc.push(arc[i - 1] + Math.hypot(sections[i][0] - sections[i - 1][0], sections[i][1] - sections[i - 1][1]));
   // Sampling by angle at the outer tip gives the rolled end a finite radius.
   const length = arc.at(-1), uAt = d => 1 - Math.sqrt(Math.max(0, 1 - d / length));
   const distances = arc.map(uAt);
-  const [breadth, elevation, radius, chord] = [0, 1, 2, 3].map((axis) =>
+  const [breadth, elevation, radius, trailing, leading] = [0, 1, 2, 3, 4].map((axis) =>
     new CubicSpline1D(distances, sections.map(row => row[axis]), null, axis < 2 ? 0 : null));
-  // The final tangent follows the almost level housing as its section closes.
-  function mirrorSection(u, across, nose) {
-    const t = clamp(u, 0, 1), at = Math.min(t, .999);
-    const dw = breadth.deriv(at), dh = elevation.deriv(at), speed = Math.hypot(dw, dh);
-    const offset = radius.eval(t) * across;
-    const w = breadth.eval(t) - offset * dh / speed, h = elevation.eval(t) + offset * dw / speed;
-    const bearing = -.821 + .30 * (w - 1.028) + .055 * (h - .798);
-    const crown = .0008 * (1 - ((w - .950) / .078) ** 2);
-    const foot = .016 * (1 - sstep5(.655, .769, elevation.eval(t)));
-    return [bearing + crown - foot - chord.eval(t) * nose, w, h];
-  }
-  function ringPoint(u, across, nose) {
-    const p = mirrorSection(u, across, nose);
-    if (p[2] >= .763) return p;
-    const foot = mirrorSection(0, across, nose);
-    p[2] += (forebodyDeckHeight(foot[0], foot[1]) - .0015 - foot[2]) * (1 - sstep5(.646, .763, p[2]));
-    return p;
-  }
-  const cutAt = u => lerp(.22, 1.08, sstep5(.835, .879, breadth.eval(clamp(u, 0, 1))));
+  const podded = u => sstep5(.862, .905, breadth.eval(clamp(u, 0, 1)));
+  const cutAt = u => 1.08 * podded(u);
+  const ringPoint = (u, across, nose) => {
+    const t = clamp(u, 0, 1), at = Math.min(t, .999), dw = breadth.deriv(at), dh = elevation.deriv(at), speed = Math.hypot(dw, dh);
+    const offset = Math.max(0, radius.eval(t)) * across;
+    return [lerp(trailing.eval(t), leading.eval(t), nose), breadth.eval(t) - offset * dh / speed, elevation.eval(t) + offset * dw / speed];
+  };
   const shellPoint = (u, v) => {
-    const cut = cutAt(u), a = lerp(cut, TAU - cut, v);
-    return ringPoint(u, Math.sin(a), (Math.cos(cut) - Math.cos(a)) / (1 + Math.cos(cut)));
+    const cut = cutAt(u), a = lerp(cut, TAU - cut, v), e = lerp(.60, 1, podded(u)), power = x => Math.sign(x) * Math.abs(x) ** e;
+    const c = Math.cos(cut), k = power(Math.cos(a));
+    return ringPoint(u, power(Math.sin(a)), (c - k) / (1 + c));
   };
-  const aftPoint = (u, v) => ringPoint(u, v * Math.sin(cutAt(u)), 0);
-  const head0 = uAt(lerp(arc[4], arc[5], .57)), head1 = uAt(lerp(arc[10], length, .60));
-  const paneWidth = u => {
-    const t = clamp((breadth.eval(u) - breadth.eval(head0)) / (breadth.eval(head1) - breadth.eval(head0)), 0, 1);
-    return .93 * Math.sqrt(Math.max(0, 1 - (2 * t - 1) ** 6));
-  };
-  const ug = linspace(0, 1, 78), head = [head0, ...ug.filter(u => u > head0 && u < head1), head1];
-  const stations = [...ug.filter(u => u < head0), ...head, ...ug.filter(u => u > head1)];
-  const meridian = linspace(0, 1, 32);
+  const aftPoint = (u, y) => ringPoint(u, y * Math.sin(cutAt(u)) ** lerp(.60, 1, podded(u)), 0);
+  // The glass: where its frame starts and ends along the pod, and the frame's half-height there.
+  const uOf = w => { let lo = 0, hi = 1; for (let k = 0; k < 50; k++) { const m = (lo + hi) / 2; if (breadth.eval(m) < w) lo = m; else hi = m; } return (lo + hi) / 2; };
+  const W0 = .8950, W1 = 1.0388;
+  const paneWidth = w => .94 * Math.max(0, 1 - Math.abs(2 * (w - W0) / (W1 - W0) - 1) ** 2.7) ** (1 / 2.7);
+  const paneW = linspace(0, Math.PI, 41).map(a => lerp(W0, W1, (1 - Math.cos(a)) / 2)), paneU = paneW.map(uOf);
+  const ug = linspace(0, 1, 90), stations = [...ug.filter(u => u < paneU[0] - .004), ...paneU, ...ug.filter(u => u > paneU.at(-1) + .004)];
+  const meridian = linspace(0, 1, 37);
   emitSurface(mesh, analyticSurface(shellPoint, .0002, .0002), stations, meridian, { zone: ZONE.PAINT });
   const aft = analyticSurface(aftPoint, .0002, .0002);
-  for (const range of [stations.filter(u => u <= head0), stations.filter(u => u >= head1)]) {
+  for (const range of [stations.filter((u, i) => u <= paneU[0] && cutAt(stations[i + 1]) > 0), stations.filter(u => u >= paneU.at(-1) && u < .9995)]) {
     emitSurface(mesh, aft, range, linspace(-1, 1, 9), { zone: ZONE.PAINT });
   }
   for (const sign of [-1, 1]) {
-    const lip = analyticSurface((u, t) => aftPoint(u, sign * lerp(paneWidth(u), 1, t)), .0002, .0002);
-    emitSurface(mesh, lip, head, linspace(0, 1, 4), { flip: sign < 0, zone: ZONE.PAINT });
+    const lip = analyticSurface((u, t) => aftPoint(u, sign * lerp(paneWidth(breadth.eval(clamp(u, 0, 1))), 1, t)), .0002, .0002);
+    emitSurface(mesh, lip, paneU, linspace(0, 1, 4), { flip: sign < 0, zone: ZONE.PAINT });
   }
-  const glass = analyticSurface((u, v) => aftPoint(u, v * paneWidth(u)), .0002, .0002);
-  emitSurface(mesh, glass, head, linspace(-1, 1, 13), { zone: ZONE.CHROME });
-
+  // Frame: the lip rolls in, a wall runs forward, a dark gap, and the glass 9 mm back.
   const first = mesh.vertexCount, indices = mesh.i.length;
-  const normal = vNorm([0, -breadth.deriv(0), -elevation.deriv(0)]);
-  const centre = mesh.v(ringPoint(0, 0, .5), normal, ZONE.PAINT);
-  const foot = [...meridian.map(v => shellPoint(0, v)), ...linspace(-1, 1, 9).slice(1, -1).map(v => aftPoint(0, v))];
-  const edge = foot.map(p => mesh.v(p, normal, ZONE.PAINT));
-  for (let i = 0; i < edge.length; i++) mesh.tri(centre, edge[i], edge[(i + 1) % edge.length]);
+  const rim = [...paneU.map((u, i) => [u, paneWidth(paneW[i])]), ...[...paneU.keys()].reverse().slice(1, -1).map(i => [paneU[i], -paneWidth(paneW[i])])];
+  const centre = [.5 * (W0 + W1), .7932];
+  const ring = (inset, depth) => rim.map(([u, y]) => {
+    const p = aftPoint(u, y), dw = centre[0] - p[1], dh = centre[1] - p[2], l = Math.hypot(dw, dh * 2.4) || 1;
+    return [p[0] - depth, p[1] + inset * dw / l, p[2] + inset * dh * 2.4 / l];
+  });
+  const roll = .0022, frame = [
+    ...linspace(0, Math.PI / 2, 5).map(a => ({ p: ring(roll * Math.sin(a), roll * (1 - Math.cos(a))), a, zone: ZONE.PAINT, ao: lerp(1, .8, a / 1.57) })),
+    { p: ring(roll + .0003, .0085), a: Math.PI / 2, zone: ZONE.PAINT, ao: .55 },
+    { p: ring(roll + .0003, .0085), a: 0, zone: ZONE.TRIM, ao: .2, seam: true }, { p: ring(roll + .0014, .0094), a: 0, zone: ZONE.TRIM, ao: .1 },
+    { p: ring(roll + .0014, .0094), a: -.5, zone: ZONE.CHROME, ao: .9, seam: true }, { p: ring(roll + .0022, .0086), a: -.2, zone: ZONE.CHROME, ao: 1 },
+  ];
+  const facing = [.957, -.29, 0], rows = frame.map(({ p, a, zone, ao }) => p.map((q, k) => {
+    const inDir = vNorm([0, centre[0] - q[1], (centre[1] - q[2]) * 2.4]);
+    return mesh.v(q, vNorm(vAdd(vScale(facing, Math.cos(a)), vScale(inDir, Math.sin(a)))), zone, ao);
+  }));
+  for (let r = 1; r < rows.length; r++) if (!frame[r].seam) for (let k = 0; k < rim.length; k++) {
+    const m = (k + 1) % rim.length;
+    mesh.quad(rows[r - 1][k], rows[r - 1][m], rows[r][m], rows[r][k]);
+  }
+  const glass = ring(roll + .0022, .0086), hub = mesh.v(glass.reduce((c, p) => vAdd(c, vScale(p, 1 / glass.length)), [0, 0, 0]), facing, ZONE.CHROME, 1);
+  const pane = glass.map(p => mesh.v(p, facing, ZONE.CHROME, 1));
+  for (let k = 0; k < pane.length; k++) mesh.tri(hub, pane[k], pane[(k + 1) % pane.length]);
   mesh.mirrorRange(first, indices);
+
+  // Base: a separate plinth on the fender, its egg-shaped shut line around it, filleted up into the blade.
+  const oval = (v, out = 0) => {
+    const a = TAU * v, c = Math.cos(a), s = -.9400 + (.0578 + out) * c, w = .8278 + .0016 * c - (.0178 + out) * (1 - .16 * c) * Math.sin(a);
+    return [s, w, skinHeight(s, w) + .0002];
+  };
+  const skirt = patch2((t, v) => {
+    const o = oval(v), r = shellPoint(0, v), up = vNorm(vSub(shellPoint(.02, v), r)), rise = r[2] - o[2];
+    const b = vAdd(o, [.60 * (r[0] - o[0]), .60 * (r[1] - o[1]), .0012]), c = vSub(r, vScale(up, Math.max(.004, .75 * rise))), q = 1 - t;
+    return [0, 1, 2].map(k => q * q * q * o[k] + 3 * q * q * t * b[k] + 3 * q * t * t * c[k] + t * t * t * r[k]);
+  });
+  emitSurface(mesh, skirt, linspace(0, 1, 13), linspace(0, 1, 49), { zone: ZONE.PAINT });
+  const shut = patch2((t, v) => oval(v, lerp(.0014, 0, t)));
+  emitSurface(mesh, shut, [0, 1], linspace(0, 1, 49), { zone: ZONE.TRIM, ao: .25 });
 }
+// Frames of a patch by central differences inside u, v in [0, 1]; closed in v.
+const patch2 = fn => ({
+  frame(u, v) {
+    const d = 1e-4, wrap = x => x < 0 ? x + 1 : x > 1 ? x - 1 : x, u0 = Math.max(0, u - d), u1 = Math.min(1, u + d);
+    const p = fn(u, v), su = vSub(fn(u1, v), fn(u0, v)), sv = vSub(fn(u, wrap(v + d)), fn(u, wrap(v - d)));
+    return { p, n: vNorm(vCross(su, sv)) };
+  },
+});
 
 // ---- Assembly 5: Wiper housing details and the centre wiper (photos 002, 004, 005) -----------------
-// On the carbon housing ahead of the windscreen: a slim bright emblem on the centre line and, at the glass's
-// front tip, the faired wiper pivot. The single wiper lies parked along the centre line of the screen, from the
-// pivot at s = -1.645 to its tip at s = -0.90. It follows the glass (the screen is convex, and so is the wiper):
-// the arm rides about 20 mm off the glass to a knuckle at s = -1.18, and the blade hangs from there with its
-// rubber on the glass and a bright spine along its back.
-const WIPER_PIVOT_S = -1.645, WIPER_KNUCKLE_S = -1.18, WIPER_TIP_S = -0.900, WIPER_BLADE_S0 = -1.470;
-const GLASS_SINK = 0.0025;       // the glazing sits this far below the canopy's master surface
-// A point on the centre line of the canopy, `lift` above the glass.
-function onScreen(s, lift) {
-  const fr = GH_SURF.frame(s, 0);
-  return vAdd(fr.p, vScale(fr.n, lift - GLASS_SINK));
-}
+// The carbon cowl ahead of the windscreen carries the bonnet latch and ends in a lip over a trough, out of which the single wiper stands.
+// It lies parked along the centre line of the screen, to its tip at s = -0.87.
+// the joint, as s over w
+const cowlJoint = pchipPts([[.0640, -1.6060], [.0745, -1.5905], [.0840, -1.5760], [.1000, -1.5580], [.1160, -1.5425]]);
 function addCentreWiper(mesh) {
   const oval = (hw, hh) => (_t, phi) => [hw * Math.cos(phi), hh * Math.sin(phi)];
 
-  // Emblem: a slim double loop of bright wire, 134 x 20 mm, lying on the housing.
-  const E0 = -1.843, E1 = -1.709, EW = 0.0100, ER = 0.0013;
-  const emblemPoint = (s, w) => {
-    const e = ghEvalAtSW(s, Math.abs(w)), p = vAdd(e.p, vScale(e.n, ER * 0.6));
-    return w < 0 ? [p[0], -p[1], p[2]] : p;
-  };
-  const loop = (s0, s1) => {
-    const pts = [], r = EW, n = 10;
-    for (let k = 0; k <= n; k++) { const a = Math.PI * (0.5 + k / n); pts.push([s0 + r + r * Math.cos(a), r * Math.sin(a)]); }
-    for (let k = 0; k <= n; k++) { const a = Math.PI * (-0.5 + k / n); pts.push([s1 - r + r * Math.cos(a), r * Math.sin(a)]); }
-    pts.push(pts[0]);
-    return pts.map(([s, w]) => emblemPoint(s, w));
-  };
-  const mid = lerp(E0, E1, 0.54);
-  for (const [a, b] of [[E0, mid - 0.004], [mid + 0.004, E1]]) {
-    emitSmoothTube(mesh, loop(a, b), oval(ER, ER), { nSect: 8, zone: ZONE.CHROME, ao: 0.95, mirror: false, capStart: false, capEnd: false, refUp: [0, 0, 1] });
+  // The trough: a glossy scoop under the lip, then a dark well, then the apron's front edge.
+  {
+    const floor = analyticSurface((w, x) => {
+      const y = Math.abs(w), a = TROUGH_LIP.eval(y) - .0016, c = TROUGH_AFT.eval(y) + .0016, gap = clamp((c - a) / .058, 0, 1), s = lerp(a, c, x);
+      const drop = (x < .58 ? .021 * (1 - (1 - x / .58) ** 2.2) : lerp(.021, .004, sstep5(.80, 1, x))) * gap ** .8 + .0034;
+      const e = ghEvalAtSW(s, y);
+      return [s, w, e.h - drop];
+    }, 4e-4, 2e-3);
+    const ws = linspace(-.0655, .0655, 41), up = floor.frame(0, .5).n[2] < 0;
+    emitSurface(mesh, floor, ws, linspace(0, .44, 11), { zone: ZONE.CARBON, ao: .55, flip: up, mirror: false });
+    emitSurface(mesh, floor, ws, linspace(.44, 1, 12), { zone: ZONE.TRIM, ao: .3, flip: up, mirror: false });
   }
+  const onHousing = (s, w, lift) => {
+    const e = ghEvalAtSW(s, Math.abs(w)), n = w < 0 ? [e.n[0], -e.n[1], e.n[2]] : e.n;
+    return { p: vAdd([s, w, e.h], vScale(n, lift)), n };
+  };
+  const ribbon = (line, half, lift, closed) => {
+    const n = line.length, rows = line.map((q, i) => {
+      const f = onHousing(...q, lift), A = line[closed ? (i + n - 1) % n : Math.max(0, i - 1)], B = line[closed ? (i + 1) % n : Math.min(n - 1, i + 1)];
+      const side = vNorm(vCross(f.n, [B[0] - A[0], B[1] - A[1], 0]));
+      return [-half, half].map(k => mesh.v(vAdd(f.p, vScale(side, k)), f.n, ZONE.TRIM, .2));
+    });
+    for (let i = 0; i + (closed ? 0 : 1) < n; i++) { const a = rows[i], c = rows[(i + 1) % n]; mesh.quad(a[0], c[0], c[1], a[1]); }
+  };
+  // The joint between the cowl and the apron under the glass runs out from the trough's corners.
+  for (const sign of [1, -1]) ribbon(linspace(0, 1, 16).map(t => {
+    const w = lerp(.0650, .1160, t);
+    return [cowlJoint.eval(w), sign * w];
+  }), .0008, .0003, false);
 
-  // Pivot fairing: a low teardrop on the housing where the glass begins, with the spindle's cap on top.
-  const fairing = linspace(0, 1, 14).map((u) => onScreen(lerp(-1.682, -1.612, u), 0.0045));
-  emitSmoothTube(mesh, fairing, (u, phi) => {
-    const k = Math.sqrt(Math.max(0.02, Math.sin(Math.PI * u)));
-    return [0.017 * k * Math.cos(phi), 0.0085 * k * Math.sin(phi)];
-  }, { nSect: 18, zone: ZONE.CARBON, ao: 0.82, mirror: false, refUp: [0, 1, 0] });
-  const cap = onScreen(WIPER_PIVOT_S, 0.012);
-  emitRevolve(mesh, [cap[0], 0, cap[2]], 'h', [
-    { r: 0.0075, a: 0.000, sharp: true,  zone: ZONE.METAL, ao: 0.80 },
-    { r: 0.0075, a: 0.005, sharp: true,  zone: ZONE.METAL, ao: 0.92 },
-    { r: 0.0050, a: 0.007, sharp: false, zone: ZONE.METAL, ao: 0.95 },
-    { r: 0.0008, a: 0.0075, sharp: true, zone: ZONE.METAL, ao: 0.95 },
-  ], 18, { mirror: false, closedProfile: false });
+  // The latch on the tongue: a tapered bezel round two dark wells, with the lever standing in the front one.
+  const track = (s0, r0, s1, r1) => {                    // two rounded ends of different width, joined straight
+    const out = [], corner = .75;
+    for (const [s, r, from] of [[s0, r0, .5], [s1, r1, -.5]]) for (const k of linspace(0, 1, 15)) {
+      const a = Math.PI * (from + k), c = Math.cos(a), q = Math.sin(a), e = corner;
+      out.push([s + (from > 0 ? r : -r) + r * Math.sign(c) * Math.abs(c) ** e, r * Math.sign(q) * Math.abs(q) ** e]);
+    }
+    return out.flatMap((p, i) => { const q = out[(i + 1) % out.length], n = Math.max(1, Math.round(Math.hypot(q[0] - p[0], q[1] - p[1]) / .006)); return linspace(0, 1, n + 1).slice(0, -1).map(k => [lerp(p[0], q[0], k), lerp(p[1], q[1], k)]); });
+  };
+  const fill = (loop, lift, zone) => {
+    const v = loop.map(q => { const f = onHousing(...q, lift); return mesh.v(f.p, f.n, zone, .3); });
+    const c = loop.reduce((m, q) => [m[0] + q[0] / loop.length, m[1] + q[1] / loop.length], [0, 0]), f = onHousing(...c, lift), m = mesh.v(f.p, f.n, zone, .3);
+    for (let i = 0; i < v.length; i++) mesh.tri(m, v[(i + 1) % v.length], v[i]);
+  };
+  const bead = (loop, r, zone) => emitSmoothTube(mesh, [...loop, loop[0]].map(q => onHousing(...q, r * .35).p), oval(r, r), { nSect: 8, zone, ao: .9, mirror: false, capStart: false, capEnd: false, refUp: [0, 0, 1] });
+  ribbon(track(-1.8447, .0128, -1.7027, .0177), .0013, .0003, true);
+  bead(track(-1.8421, .0106, -1.7053, .0153), .0011, ZONE.METAL);
+  for (const well of [track(-1.8356, .0082, -1.7654, .0113), track(-1.7560, .0128, -1.7110, .0131)]) { fill(well, .0003, ZONE.TRIM); bead(well, .0009, ZONE.METAL); }
+  const lever = (rows) => {                              // rows: s, height over the housing, depth along the arc
+    const spine = rows.map(([s, h]) => { const f = onHousing(s, 0, 0); return [s, -.0015, f.p[2] + h]; });
+    const depth = pchipPts(rows.map((r, i) => [i / (rows.length - 1), r[2] / 2]));
+    const c = [0, 1, 2].map(k => pchipPts(spine.map((p, i) => [i / (spine.length - 1), p[k]])));
+    emitSmoothTube(mesh, linspace(0, 1, 22).map(u => c.map(q => q.eval(u))), (u, phi) => [.0024 * Math.cos(phi), depth.eval(u) * Math.sin(phi)],
+      { nSect: 12, zone: ZONE.TRIM, ao: .9, mirror: false, refUp: [0, 1, 0] });
+  };
+  lever([[-1.838, -.002, .009], [-1.829, .0065, .009], [-1.815, .0130, .0075], [-1.800, .0165, .0055], [-1.785, .0180, .0016]]);
+  lever([[-1.814, -.002, .006], [-1.8105, .0055, .0055], [-1.802, .0105, .005], [-1.790, .0122, .005], [-1.779, .0102, .0055], [-1.772, .005, .006], [-1.769, -.002, .007]]);
 
   // Arm: from the spindle up to its ride height, then along the screen to the knuckle.
-  const armLift = (s) => lerp(0.016, 0.0215, sstep5(WIPER_PIVOT_S, WIPER_PIVOT_S + 0.14, s));
-  const arm = linspace(WIPER_PIVOT_S, WIPER_KNUCKLE_S, 40).map((s) => onScreen(s, armLift(s)));
-  emitSmoothTube(mesh, arm, (u, phi) => {
-    const hw = lerp(0.0036, 0.0022, u), hh = lerp(0.0042, 0.0030, u);
-    return [hw * Math.cos(phi), hh * Math.sin(phi)];
-  }, { nSect: 10, zone: ZONE.METAL, ao: 0.92, mirror: false, refUp: [0, 1, 0] });
+  // Seen from the side (003 and 004) both the arm and the blade are deep, thin fairings. A fairing is ruled between its upper and its lower edge.
+  const fairing = (rows, half, zone, n, ao = .85) => {       // rows: u, upper s and h, lower s and h
+    const c = [1, 2, 3, 4].map(k => pchipPts(rows.map(r => [r[0], r[k]]))), u0 = rows[0][0], u1 = rows.at(-1)[0];
+    const surf = analyticSurface((u, phi) => {
+      const x = clamp(u, u0, u1), [s1, h1, s0, h0] = c.map(q => q.eval(x)), v = Math.sin(phi), e = Math.cos(phi), y = .5 + .5 * Math.sign(v) * Math.abs(v) ** .8;
+      return [lerp(s0, s1, y), half(x) * Math.sign(e) * Math.abs(e) ** .55, lerp(h0, h1, y)];
+    }, 1e-3, 1e-3);
+    const f = surf.frame(lerp(u0, u1, .6), .01);
+    emitSurface(mesh, surf, linspace(u0, u1, n), linspace(0, TAU, 29), { zone, ao, flip: f.n[1] < 0, mirror: false });
+    for (const u of [u0, u1]) {
+      const ring = linspace(0, TAU, 29).slice(0, -1).map(p => surf.frame(u, p).p), m = ring.reduce((q, r) => vAdd(q, vScale(r, 1 / ring.length)), [0, 0, 0]), nn = u === u0 ? [-1, 0, 0] : [1, 0, 0];
+      const c0 = mesh.v(m, nn, zone, ao), ids = ring.map(r => mesh.v(r, nn, zone, ao));
+      for (let i = 0; i < ids.length; i++) { const q = ids[(i + 1) % ids.length]; mesh.tri(c0, u === u0 ? q : ids[i], u === u0 ? ids[i] : q); }
+    }
+  };
+  fairing([[-.06, -1.6270, .6400, -1.5900, .6400], [0, -1.6307, .6571, -1.5844, .6612], [.06, -1.6353, .6736, -1.5768, .6715], [.11, -1.6330, .6866, -1.5652, .6833], [.16, -1.6280, .6945, -1.5520, .6930],
+    [.21, -1.6198, .7007, -1.5400, .7003], [.30, -1.5685, .7233, -1.5150, .7145], [.40, -1.5086, .7490, -1.4790, .7320], [.52, -1.4248, .7845, -1.4130, .7590], [.64, -1.3404, .8172, -1.3340, .7925],
+    [.76, -1.2554, .8510, -1.2483, .8278], [.86, -1.2040, .8712, -1.1937, .8506], [.90, -1.1834, .8793, -1.1851, .8529], [.93, -1.1730, .8827, -1.1765, .8505], [.96, -1.1627, .8818, -1.1690, .8465],
+    [.98, -1.1524, .8760, -1.1625, .8432], [1, -1.1386, .8686, -1.1559, .8402], [1.03, -1.1172, .8590, -1.1450, .8450]], u => lerp(.0052, .0042, clamp(u / .4, 0, 1)), ZONE.CARBON, 90);
+  const glass = (s) => GH_SURF.frame(s, 0).p[2], blade = [[-1.4735, .7094], [-1.3828, .7478], [-1.3107, .7792], [-1.2471, .8062], [-1.1645, .8390], [-1.1070, .8629], [-1.0128, .8970], [-.9422, .9212], [-.8680, .9425]];
+  const foot = pchipPts(blade), crown = pchipPts([[-1.4735, .7110], [-1.4651, .7227], [-1.4551, .7325], [-1.4467, .7380], [-1.4181, .7550], [-1.3777, .7728], [-1.3065, .8022], [-1.2383, .8302], [-1.1937, .8488], [-1.1382, .8691],
+    [-1.0943, .8855], [-1.0408, .9050], [-.9871, .9229], [-.9331, .9399], [-.9114, .9453], [-.8978, .9466], [-.8843, .9464], [-.8740, .9452], [-.8680, .9432]]);
+  fairing(linspace(-1.4735, -.8680, 60).map(s => [s, s, crown.eval(s), s, Math.min(foot.eval(s), crown.eval(s) - .0006)]), () => .0027, ZONE.CARBON, 100);
+  fairing(linspace(-1.4700, -.8660, 50).map(s => [s, s, foot.eval(Math.min(s, -.868)) + .002, s, glass(s) + .0004]), () => .0017, ZONE.TRIM, 70, .5);
+}
 
-  // Knuckle: the block that carries the blade.
-  const knuckle = linspace(WIPER_KNUCKLE_S - 0.016, WIPER_KNUCKLE_S + 0.016, 6).map((s) => onScreen(s, 0.0185));
-  emitSmoothTube(mesh, knuckle, oval(0.0048, 0.0058), { nSect: 10, zone: ZONE.METAL, ao: 0.88, mirror: false, refUp: [0, 1, 0] });
-
-  // Blade: a tall slim beam from just above the glass up to the arm's height, its rubber on the glass.
-  const bladeTop = (s) => 0.0175 * (0.72 + 0.28 * Math.sin(Math.PI * (s - WIPER_BLADE_S0) / (WIPER_TIP_S - WIPER_BLADE_S0)));
-  const blade = linspace(WIPER_BLADE_S0, WIPER_TIP_S, 60).map((s) => onScreen(s, 0.5 * bladeTop(s) + 0.0006));
-  emitSmoothTube(mesh, blade, (u, phi) => {
-    const s = lerp(WIPER_BLADE_S0, WIPER_TIP_S, u), c = Math.cos(phi), sn = Math.sin(phi);
-    const hh = 0.5 * bladeTop(s);
-    // slim toward the glass, like a blade's rubber; fuller at its back
-    const hw = 0.0030 * (0.55 + 0.45 * Math.max(0, sn)) * (0.75 + 0.25 * Math.sin(Math.PI * u));
-    return [hw * c, hh * sn];
-  }, { nSect: 12, zone: ZONE.TRIM, ao: 0.70, mirror: false, refUp: [0, 1, 0] });
-  // and the bright spine along its back, which is what shows from above
-  const spine = linspace(WIPER_BLADE_S0 + 0.004, WIPER_TIP_S - 0.004, 60).map((s) => onScreen(s, bladeTop(s) + 0.0012));
-  emitSmoothTube(mesh, spine, oval(0.0024, 0.0016), { nSect: 8, zone: ZONE.METAL, ao: 0.95, mirror: false, refUp: [0, 1, 0] });
+// The carbon strip along the edge of the engine cover, the cover's rear end and its fasteners. 005, 007, 008 and 013 agree
+// within 3 mm.
+function addTailJoints(mesh) {
+  const on = (s, w) => ghEvalAtSW(s, w);
+  const line = (points, step, half) => {
+    const width = pchipPts(points), s0 = points[0][0], s1 = points.at(-1)[0];
+    const path = linspace(s0, s1, Math.ceil((s1 - s0) / step) + 1).map(s => on(s, width.eval(s))), vStart = mesh.vertexCount, iStart = mesh.i.length;
+    const rows = path.map((f, i) => {
+      const side = vNorm(vCross(f.n, vSub(path[Math.min(i + 1, path.length - 1)].p, path[Math.max(i - 1, 0)].p)));
+      return [-1, 1].map(k => mesh.v(vAdd(f.p, vAdd(vScale(side, k * half), vScale(f.n, .00022))), f.n, ZONE.TRIM, .3));
+    });
+    for (let i = 1; i < rows.length; i++) mesh.quad(rows[i - 1][0], rows[i][0], rows[i][1], rows[i - 1][1]);
+    mesh.mirrorRange(vStart, iStart);
+  };
+  line([[1.300, .2050], [1.400, .1970], [1.498, .1895], [1.575, .1848], [1.660, .1788], [1.705, .1769], [1.750, .1746], [1.795, .1722], [1.846, .1692], [1.930, .1661], [1.990, .1641], [2.060, .1605], [2.140, .1553]], .012, .0007);
+  line([[1.8758, .1066], [1.8800, .1120], [1.8920, .1246], [1.9056, .1378], [1.9191, .1511], [1.9335, .1658]], .004, .0006);
+  for (const [s, w] of [[1.4113, .1865], [1.6630, .1692], [1.9102, .1563], [1.8757, .1222]]) {
+    addStud(mesh, s, on(s, w).v, [[.0046, .00025, ZONE.TRIM], [.0042, .0004, ZONE.TRIM], [.0014, .0004, ZONE.TRIM], [.0012, -.0004, ZONE.METAL], [0, -.0004, ZONE.METAL]]);
+  }
 }
 
 function addGreenhouse(mesh, glazing = mesh) {
+  addSillFill(mesh);
   addMasterCanopyAndCoaming(mesh, glazing);
-  addRoofScoopAndSharkFin(mesh);
-  addSplitOvalExhaust(mesh);
+  addSpine(mesh, (s, w) => ghEvalAtSW(s, w).h);
+  addTailJoints(mesh);
   addSwanNeckMirrors(mesh);
   addCentreWiper(mesh);
 }
 
-export { addGreenhouse };
+export { addGreenhouse, ghEvalAtSW };

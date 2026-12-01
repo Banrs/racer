@@ -7,7 +7,7 @@ import { SARTHE_LAYOUT } from './sarthe_layout.js';
 import { SARTHE_STRUCTURES } from './sarthe_structures.js';
 
 const L = SARTHE_LAYOUT, ST = SARTHE_STRUCTURES;
-// Grandstands (src/world/grandstands.js) where the mapped stands are: one main grandstand along the whole pit
+// Grandstands (src/world/trackside/grandstands.js) where the mapped stands are: one main grandstand along the whole pit
 // straight into the first curve, opposite the pits, with a deeper roof section over the line carrying the main
 // screen; the pit-side and corner stands as separate, smaller buildings in the same language. s: lap positions of the
 // ends, or from: the mapped stands whose lap extent it takes; the distance from the track follows the mapped stands (fit: 'const' keeps it parallel to the track) unless dF
@@ -192,7 +192,7 @@ const SARTHE = {
     ],
   },
 
-  // ---- venue (see src/world/trackside.js)
+  // ---- venue (see src/world/trackside/trackside.js)
   venue: {
     pits: { a0: -110, a1: 170, lane: [-150, 236] },
     pitWing: true,                       // the pit building under a wing roof like the grandstand's (trackside.js)

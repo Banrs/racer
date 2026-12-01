@@ -1,41 +1,38 @@
-# Handoff, 2026-11-29
+# Handoff, 2026-12-01
 
 ## State
 
-**Game.** `Alpenglow.html` is the whole game in one file: a WebGPU racing game with four circuits. It is built, not edited in place: the source is plain ES modules in `src/`, bundled by `tools/build.mjs`. Edit `src/`, then `npm run build`; `npm test` runs the Node tests.
-- The published artifact https://claude.ai/artifact/73TFK36s5VUpnMx1JkZsPM is built from the same source with `--single-player` (no Multiplayer, no embedded server) and its own car set (`--carassets`).
-- Multiplayer: a Node race server (`server/`, `npm run serve`) runs network races for up to 20 drivers. `docs/MULTIPLAYER.md` covers hosting, the design and the known limits.
+**Game.** [Alpenglow.html](Alpenglow.html) is the whole game in one file: a WebGPU racing game with four circuits (Val d'Arvenne, Sarthe, Spa, Nürburgring). It is built, not edited in place: plain ES modules in `src/` (currently 118 modules) are bundled by [tools/build.mjs](tools/build.mjs). Edit `src/`, run `npm run build` (`npm run check` verifies freshness), and run `npm test` (37/37 Node tests passing).
+- A single-player web build uses the same source with `--single-player` (no Multiplayer, no embedded server) and an optional `--carassets <file>` catalogue.
+- Multiplayer: the Node race server (`server/`, `npm run serve`) runs network races for up to 20 drivers. See [docs/MULTIPLAYER.md](docs/MULTIPLAYER.md).
 
-**Cars.** Two imported models, one per class, in `src/world/cars/`; the car format is documented in the header of `src/world/carslot.js`.
-- Ferrari SF-26 (F1): still the simplified mesh. Its full-detail source is the same file as before, so a re-import would need a new importer path (the tool below was written for the 499P's FBX).
-- Ferrari 499P (LMH): the full-detail MattDoesBlender FBX, written by `tools/import_car.py` (README, "Importing a car"). About 330,000 body triangles; the game builds its lower levels of detail from it at load.
-  - Size: 5.01 × 2.005 m on a 3.10 m wheelbase, 0.3% from the FBX as authored, so its tracks and wheel radius equal the LMH physics.
-  - Moving parts: the rear wing flap (1), the steering wheel (2), the left door with its inner panel (3) and gas strut (6, 7), the brake uprights (11, 15, 19, 24). The door turns on the model's own two hinge blocks, 74° up and forward; the strut stays on both mounts.
-  - Cockpit textures come from the FBX's own files, with other makers' marks blurred.
-  - **No livery.** The FBX has no painted skin. The paint is one plain colour until a mask is made and passed to the importer as `--livery`. The suspension arms do not move.
+**Cars.** Registered in [src/world/carassets.js](src/world/carassets.js); the `CarModel` format is documented in [src/world/carslot.js](src/world/carslot.js):
+- **Ferrari SF-26 (F1, [src/world/cars/ferrari_sf26.js](src/world/cars/ferrari_sf26.js)):** simplified geometry. Re-importing at full detail requires an F1 importer path (`tools/import_car.py` targets the 499P's Assetto Corsa scene).
+- **Ferrari 499P (LMH, [src/world/cars/ferrari_499p.js](src/world/cars/ferrari_499p.js)):** full-detail MattDoesBlender FBX built via [tools/import_car.py](tools/import_car.py) (~330k body triangles; 5.01 × 2.005 m on a 3.10 m wheelbase, 0.3% from the FBX as authored). Articulated rear wing flap (part 1), steering wheel (2), left door with inner panel (3) and gas strut (6, 7), and brake uprights (11, 15, 19, 24). Cockpit textures come from the FBX with other makers' marks blurred; paint is one plain colour until a `--livery` mask is authored, and suspension arms are static.
+- **Red Bull RB17 (Track hypercar, PR #5, [src/world/cars/rb17.js](src/world/cars/rb17.js)):** procedural pure-JavaScript NURBS, trimmed B-spline, and analytic CAD generator on a 3.150 m wheelbase across 19 modules in `src/world/cars/rb17/`, with active aero flaps, steering, per-corner upright/wishbone suspension articulations, headlamp covers, canopy glazing, and weather-reactive rear safety light. **Work in progress (~60% complete):** exterior modelling is still unfinished, and doors will be rigged once modelling finishes. See [docs/RB17.md](docs/RB17.md) for the module map, coordinate frame, rig channels, and active `tools/rb17/` verification commands.
+- **Alpenglow Prototype ([src/world/carslot.js](src/world/carslot.js)):** procedural stand-in built by `prototypeCar()` / `buildStandInCar()`.
 
-**Starts.** The Start setting (`startF1`, `startLM`) gives a standing start, a rolling start or a formation lap for either class. The race also runs a Le Mans start (`start: 'lemans'` in `src/sim/race.js`, see "LE MANS START" there):
-- `car.board` is each driver's timetable, `race.boardStage(car)` the stage they are in, `race.doorOpen(car)` the door's position (the `door` rig channel).
-- Not done: the drivers themselves (figure, race suit, helmet, the run and the climb in), a camera for the start (the chase camera sits inside the pit fence while the cars stand in echelon), the menu entry. When it goes in the menu it must show disabled for F1 and mixed fields, not be missing.
-
-**Red Bull RB17.** The current build is `5f9fa9cc0d` (November 30, evening). The native silver car retains its 3.150 m wheelbase. Its top is one solved skin with three steep banks; the latest pass refits the headlamp, makes the leading edge tangent to the deck all round, and cuts the flat flow channel beside the engine cover into the rear bay. The original native checkpoint is `d79d34b`; `7e0ae26` and `4b406f1` are the two preceding wing shapes. [Generator](src/world/cars/rb17.js) · [Current findings and reproduction commands](src/world/cars/rb17/HANDOFF.md) · [Local photo comparisons](tools/rb17/out/visual-refit/index.html) · [Reference catalogue](tools/rb17/reference-2026.json)
+**Starts and drivers.** All four start modes (`standing`, `rolling`, `formation`, `lemans`) are implemented end-to-end:
+- Menu selection (`startLM` in [src/ui/settings.js](src/ui/settings.js) and [src/ui/ui.js](src/ui/ui.js)) enables the Le Mans start for LMH fields and displays it disabled for F1 and mixed fields.
+- 20 animated drivers (`src/world/people/`: MakeHuman CC0 body in `driverbody.js`, VTX Austrian GP 2018 helmet in `helmetdata.js`, per-driver stature/build in `profiles.js`, 2-bone IK and sprint/boarding choreography in `rig.js` + `rigmath.js`) stand across the track, sprint on lights out (human WASD + `E` door interaction with jump-start DSQ in [src/sim/race.js](src/sim/race.js)), open and shut the 499P door (`door` rig channel), and pull away.
+- The Le Mans start camera (`CarCamera` in [src/game/camera.js](src/game/camera.js)) supports `chase` and `eye` views (`C` toggle, free mouse pan) during boarding and blends smoothly into the driving camera.
 
 ## Decisions the user has made
 
 - One version of the game in the repository; git history replaces checkpoint copies.
-- The repository carries the imported SF-26 and 499P, credited in README.md, alongside the procedural RB17 and the Alpenglow Prototype.
+- The repository carries the imported SF-26 and 499P (credited in [README.md](README.md)) alongside the procedural RB17 and Alpenglow Prototype.
 - The 499P is the MattDoesBlender FBX (sculpted underfloor, full cockpit), not the derivative with the flat floor.
-- The 499P's livery, and the driver figure with its suit and helmet, are being made separately; neither is in this branch.
-- Textures and liveries: clean boundaries filled flat, no blur, no masks resampled from another asset; fine details of the real design (the thin secondary stripes) must survive.
+- Textures and liveries: clean boundaries filled flat, no blur, no masks resampled from another asset; fine details of the real design (thin secondary stripes) must survive.
 - Moving parts follow the model's own hardware (hinges, struts) rather than being forced to match a photograph.
-- Later, not now: choices at the Le Mans start (such as not doing up the belts) should affect the race.
+- Later, not now: choices at the Le Mans start (such as not fastening belts) should affect the race.
 
 ## Open
 
-- 499P livery mask; SF-26 at full detail.
-- Drivers for the Le Mans start, then its camera and menu entry.
-- Whether the LMH physics should take the real car's 3.15 m wheelbase: the model's axles are 3.09 m apart as authored, so the wheels would sit about 3 cm off their arches at each end.
+- 499P livery mask (`--livery` input for `tools/import_car.py`).
+- Ferrari SF-26 at full detail.
+- Future Le Mans start choices (e.g. belt/cockpit prep) affecting race behaviour.
+- Whether LMH physics should adopt the real 499P's 3.15 m wheelbase instead of 3.10 m: the model's axles are 3.09 m apart as authored, so 3.15 m would shift the wheels ~3 cm off their arches at each end.
 
 ## Running it
 
-Serve the repository root (`python3 -m http.server 8642 --bind 127.0.0.1`) and open `http://localhost:8642/Alpenglow.html` in a browser with WebGPU. On localhost the page exposes developer hooks as `window.__ag` (see "developer hooks" in `src/main.js`).
+Serve the repository root (`python3 -m http.server 8642 --bind 127.0.0.1`) or run `npm run serve`, and open `http://localhost:8642/Alpenglow.html` in a browser with WebGPU. On localhost the page exposes `window.__ag` developer hooks (defined in [src/devhooks.js](src/devhooks.js), installed by [src/main.js](src/main.js)).

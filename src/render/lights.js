@@ -2,7 +2,7 @@
 // (headlamps). Unshadowed; evaluated in the deferred lighting pass.
 import { gpu, uniformBuffer, storageBuffer } from '../gpu/device.js';
 import { DEG } from '../core/math.js';
-import { TERRAIN } from '../world/terraingen.js';
+import { TERRAIN } from '../world/terrain/terraingen.js';
 
 const MAX_DYNAMIC = 32;
 const LIGHTS_PER_CELL = 16;    // static lights a cell of the ground grid can hold

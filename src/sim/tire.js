@@ -44,7 +44,7 @@ const eased = (name, real, ease, slip, rumble) => ({
   cornerEase: CORNER_EASE, rumble,
 });
 
-// Per-surface behaviour, indexed by the SURF code from world/track.js.
+// Per-surface behaviour, indexed by the SURF code from world/track/track.js.
 //  mu: grip multiplier on the tyre's asphalt friction, slip: peak-slip multiplier (loose surfaces peak later),
 //  rr: rolling resistance coefficient, sink / sinkV / skim: speed-dependent plough resistance (coefficient, m/s; skim:
 //  fades with speed instead of building up), cornerEase: lateral grip multiplier on top of mu, rumble: vibration (audio).

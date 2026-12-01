@@ -12,8 +12,8 @@ import { CAR_FERRARI_SF26 } from '../src/world/cars/ferrari_sf26.js';
 import { CarCamera } from '../src/game/camera.js';
 import { Race } from '../src/sim/race.js';
 import { circuitById, DEFAULT_CIRCUIT } from '../src/world/circuits/index.js';
-import { prepareCircuit } from '../src/world/surveyedroad.js';
-import { getTrack } from '../src/world/track.js';
+import { prepareCircuit } from '../src/world/track/surveyedroad.js';
+import { getTrack } from '../src/world/track/track.js';
 
 async function loadDriverAssets() {
   // Browser asset loaders use the native API; Node 22 needs it supplied for this fixture.

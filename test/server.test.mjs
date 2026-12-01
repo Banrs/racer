@@ -9,8 +9,8 @@ import { NetClient } from '../src/net/client.js';
 import { makeRecord, readCar } from '../src/net/carstate.js';
 import { createOnline } from '../src/game/online.js';
 import { circuitById } from '../src/world/circuits/index.js';
-import { prepareCircuit } from '../src/world/surveyedroad.js';
-import { getTrack } from '../src/world/track.js';
+import { prepareCircuit } from '../src/world/track/surveyedroad.js';
+import { getTrack } from '../src/world/track/track.js';
 import { Race } from '../src/sim/race.js';
 import { WEATHER_GRIP } from '../src/sim/params.js';
 

@@ -1,8 +1,0 @@
-node_modules/
-revisions/
-references/
-dist/
-.venv/
-__pycache__/
-*.pyc
-.py313/

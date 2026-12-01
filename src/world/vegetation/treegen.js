@@ -8,7 +8,7 @@
 // colour r = ambient occlusion, g = flex (0 at the trunk .. 1 at a branch tip), b = branch phase, a = card random.
 import { MeshBuilder } from '../../render/mesh.js';
 import { mulberry32 } from '../../core/math.js';
-import { FOLIAGE } from '../foliagetex.js';
+import { FOLIAGE } from './foliagetex.js';
 import { UP as Y, add, cross, nrm as norm } from '../geom.js';
 
 const CODE = { BARK: 0, TWIG: 1, ROCK: 2, WOOD: 3, LEAF: 8 };

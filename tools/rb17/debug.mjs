@@ -3,7 +3,7 @@
 //
 //   node tools/rb17/debug.mjs forebody "name1, name2" 'expression using those names'
 //
-// Example: node tools/rb17/debug.mjs forebody "deckUpper" "deckUpper(-2.11, 0.895)"
+// Example: node tools/rb17/debug.mjs package "frontOpeningRadius" "frontOpeningRadius.eval(90)"
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';

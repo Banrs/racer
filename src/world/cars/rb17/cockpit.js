@@ -1,7 +1,7 @@
 // Procedural RB17 two-seat cockpit interior, monocoque structural tub, tactile rotary switch spine,
 // dual CFRP seats with cushions/harnesses, and rigged butterfly steering wheel with live OLED & shift LEDs.
 import { ZONE } from '../../carslot.js';
-import { TAU, clamp, lerp, sstep5, vAdd, vSub, vScale, vLerp, vNorm, linspace, analyticSurface, emitSurface, emitSweep, emitRevolve, emitThickSurface } from './cad.js';
+import { TAU, clamp, lerp, sstep5, vLerp, vNorm, linspace, analyticSurface, emitSurface, emitSweep, emitRevolve, emitThickSurface } from './cad.js';
 import { PKG, greenhouseEdge } from './package.js';
 
 // Emit an oriented box in Car Frame [s, w, h] (hard edges for crisp interior mechanical parts)

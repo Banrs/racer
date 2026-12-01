@@ -1,4 +1,0 @@
-OpenEXR==3.5.5
-scikit-image==0.26.0
-shapely==2.2.0
-triangle==20250106

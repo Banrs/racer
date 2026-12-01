@@ -15,8 +15,8 @@
 //        · race { config } · go
 //        handover { slot, to: 'you' | 'host', t, rec } · events { events } · timing · end · error { text } · SNAPSHOT (binary)
 import { CIRCUITS, circuitById } from '../src/world/circuits/index.js';
-import { prepareCircuit } from '../src/world/surveyedroad.js';
-import { getTrack } from '../src/world/track.js';
+import { prepareCircuit } from '../src/world/track/surveyedroad.js';
+import { getTrack } from '../src/world/track/track.js';
 import { Race } from '../src/sim/race.js';
 import { makeRecord, readCar, writeCar } from '../src/net/carstate.js';
 import { PROTOCOL, encodeJSON, encodeSnapshot, timingOf } from '../src/net/protocol.js';

@@ -2,8 +2,7 @@
 //
 // Each car is drawn from a CarModel picked from the catalog (setCarModels: the imported models of world/carassets.js,
 // when the build has them, then the prototype). Until the real model is ready, the simple stand-in built by
-// buildStandInCar() is the prototype. To swap it: produce a CarModel from your geometry and call setCarModel(model)
-// before the game boots (it then takes the prototype's place, see prototypeCar()), or replace buildStandInCar().
+// buildStandInCar() is the prototype.
 //
 // CarModel — lengths in metres, MODEL frame: origin at the midpoint of the wheelbase, on the ground at static ride
 // height; +X right, +Y up, -Z forward (the same frame the physics uses, see src/sim/params.js):
@@ -430,11 +429,9 @@ function buildStandInCar() {
 }
 
 let current = null;
-function setCarModel(model) { current = model; }
 function getCarModel() { return current || (current = buildStandInCar()); }
 // The stand-in as a selectable car (the only model with a cockpit, a steering-wheel display and shift lights so far).
 const PROTOTYPE = { id: 'prototype', name: 'Alpenglow Prototype', shortName: 'Prototype', primary: '#d8d2c4', accent: '#ff8a5b', pattern: 1 };
-// A model installed with setCarModel() before boot takes the prototype's place (keeping its own name and colours).
 function prototypeCar() {
   const m = current || buildStandInCar();
   for (const k in PROTOTYPE) if (k === 'id' || m[k] === undefined) m[k] = PROTOTYPE[k];
@@ -442,4 +439,4 @@ function prototypeCar() {
 }
 function setCarModels(models) { if (models && models.length) current = models[0]; }
 
-export { AERO_CHANNELS, RIG_CHANNELS, partBounds, driverHeadRig, ZONE, buildStandInCar, setCarModel, getCarModel, PROTOTYPE, prototypeCar, setCarModels };
+export { AERO_CHANNELS, RIG_CHANNELS, partBounds, driverHeadRig, ZONE, getCarModel, PROTOTYPE, prototypeCar, setCarModels };

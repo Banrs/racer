@@ -302,4 +302,4 @@ function decodeLoop(data) {
 }
 const decodePanel = (d) => ({ net: d.net, flip: d.flip, surface: decodeNet(d.net), faces: d.faces.map(f => ({ outer: decodeLoop(f[0]), holes: f.slice(1).map(decodeLoop) })) });
 
-export { decodePanel, decodeNet, emitPanel, emitFace, rollEdges, adaptiveLines };
+export { decodePanel, emitPanel, emitFace, rollEdges };

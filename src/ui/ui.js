@@ -69,385 +69,18 @@
 //   fastestLap: { code, time } }
 import { UI_CSS } from './styles.js';
 import { createOnboard } from './onboard.js';
+import { AID_KEYS, ASSIST_KEYS, assistsOf, circuitOf, lapsText, conditionsText, kickerText, introSunT, MENU_CARS, SETTINGS_SCHEMA, MINUS, DASH, NOLAP, AERO_NAMES, el, addStat, fmtLap, fmtRun, fmtClock, fmtGap, ordinal, validSetting, loadSettings, saveSettings } from './settings.js';
+import { markHtml, DIAL_SVG, placeSun, buildLegend, drawTopo, createMenu } from './menu.js';
+import { createMinimap } from './minimap.js';
 import { clamp } from '../core/math.js';
-import { CIRCUITS, DEFAULT_CIRCUIT } from '../world/circuits/index.js';
-import { CAR_CATALOG } from '../world/carassets.js';
+import { CIRCUITS } from '../world/circuits/index.js';
 import { PROTOTYPE } from '../world/carslot.js';
 import { AID_PRESETS, aidsPreset } from '../sim/aids.js';
-
-const STORE_KEY = 'alpenglow.settings.v1';
-const AID = [[0, 'Off'], [1, 'Medium'], [2, 'Full']];
-const AID_KEYS = ['aids', 'abs', 'tc', 'sc', 'steerHelp'];
-const ASSIST_KEYS = [...AID_KEYS, 'autoGears', 'autoBoost'];
-const assistsOf = (s) => Object.fromEntries(ASSIST_KEYS.map((k) => [k, s[k]]));
-const ONOFF = [[false, 'Off'], [true, 'On']];
-const circuitOf = (id) => CIRCUITS.find((c) => c.id === id) || CIRCUITS[0];
-const lapsText = (n) => n + (n === 1 ? ' lap' : ' laps');
-const conditionsText = (tod, weather) => {
-  const light = tod === 'afternoon' ? 'Afternoon sun' : tod === 'golden' ? 'Golden hour' : 'Golden hour → blue hour';
-  return light + (weather === 'rain' ? ' · Rain' : weather === 'drying' ? ' · Drying track' : '');
-};
-const kickerText = (tod) => (tod === 'afternoon' ? 'Afternoon race' : tod === 'golden' ? 'Golden hour race' : 'Tonight’s race');
-const introSunT = (tod) => (tod === 'afternoon' ? -0.9 : tod === 'golden' ? -0.15 : 0.12);
-const CAR_GROUPS = [
-  ['Formula 1', CAR_CATALOG.filter((c) => c.class === 'f1')],
-  ['Le Mans', CAR_CATALOG.filter((c) => c.class !== 'f1' && c.class !== 'track')],
-  ['Track hypercars', CAR_CATALOG.filter((c) => c.class === 'track')],
-  ['Prototype', [PROTOTYPE]],
-];
-const MENU_CARS = CAR_GROUPS.flatMap(([, cars]) => cars);
-
-// Every persisted setting: its choices (or [min, max, step] range), default and menu copy.
-const SETTINGS_SCHEMA = {
-  circuit: { label: 'Circuit', def: DEFAULT_CIRCUIT, options: CIRCUITS.map((c) => [c.id, c.shortName]), hint: '' },
-  car: { label: 'Car', def: MENU_CARS[0].id, options: MENU_CARS.map((c) => [c.id, c.name]), hint: 'Choose a Formula 1 car, Le Mans car, track hypercar or the Alpenglow Prototype.' },
-  field: { label: 'Rivals', def: 'same', options: [['same', 'My class'], ['mixed', 'Mixed (F1 + Le Mans)']], hint: 'My class: rivals in the same kind of car as yours. Mixed: Formula 1 and Le Mans cars together, F1 at the front.' },
-  // the start, kept per kind of field: a grid with a Formula 1 car in it (startF1), or Le Mans cars only (startLM)
-  startF1: { label: 'Start', def: 'standing', options: [['standing', 'Standing start'], ['formation', 'Formation lap'], ['rolling', 'Rolling start']], hint: 'Standing start: the race begins on the grid. Formation lap: follow the field around a lap first, then the grid. Rolling start: a run-up to the line at pace.' },
-  startLM: { label: 'Start', def: 'rolling', options: [['rolling', 'Rolling start'], ['lemans', 'Le Mans start'], ['standing', 'Standing start'], ['formation', 'Formation lap']], hint: 'Rolling start: a run-up to the line at pace. Le Mans start: cars in echelon along the pit wall as drivers sprint across and climb in. Standing start: the race begins on the grid. Formation lap: a whole lap behind the pace first.' },
-  setup: { label: 'Tyres', def: 'circuit', options: [['circuit', 'Circuit default'], ['standard', 'Race slick'], ['qualifying', 'Quali slick']], hint: 'Le Mans cars and the prototype. Quali slick: more grip, a sharper limit. Spa defaults to the quali slick.' },
-  gridSize: { label: 'Grid size', def: 20, options: [[0, 'Drivers only'], [4, '4 cars'], [8, '8 cars'], [12, '12 cars'], [16, '16 cars'], [20, '20 cars']], hint: 'Drivers only: no AI rivals (alone on track in single player). Otherwise AI rivals fill the grid up to this many cars.' },
-  difficulty: { label: 'AI difficulty', def: 0.62, options: [[0.45, 'Rookie'], [0.62, 'Pro'], [0.78, 'Ace'], [0.92, 'Legend']], hint: 'How hard the AI rivals push.' },
-  weather: { label: 'Weather', def: 'clear', options: [['clear', 'Clear'], ['drying', 'Drying'], ['rain', 'Rain']], hint: 'Drying: a dry line on a damp track. Rain: standing water, spray and about a fifth less grip for everyone.' },
-  timeOfDay: { label: 'Time of day', def: 'afternoon', options: [['afternoon', 'Afternoon'], ['golden', 'Golden hour'], ['dusk', 'Dusk']], hint: 'Afternoon: a high sun and crisp shadows. Golden hour: a low, warm sun through the trees. Dusk: from golden hour into sunset and the blue hour, under the floodlights.' },
-  grid: { label: 'Grid position', def: 16, options: [[20, 'P20'], [16, 'P16'], [12, 'P12'], [8, 'P8'], [4, 'P4'], [1, 'Pole']], hint: 'Choose your starting position (on a smaller grid, at most last). Mixed fields keep your car within its class on the grid.' },
-  aids: { label: 'Driving aids', def: 'full', options: [['off', 'Off'], ['medium', 'Medium'], ['full', 'Full'], ['custom', 'Custom']], hint: 'Full: the car goes where the keys ask (recommended on keyboard). Medium: the electronics of a real track car. Off: the raw car.' },
-  abs: { label: 'ABS', def: 2, options: AID, hint: 'Stops the wheels locking under heavy braking.' },
-  tc: { label: 'Traction control', def: 2, options: AID, hint: 'Trims power when the rear tyres spin up.' },
-  sc: { label: 'Stability control', def: 2, options: AID, hint: 'Catches slides before they become spins.' },
-  steerHelp: { label: 'Steering help', def: 2, options: AID, hint: 'Full: a key asks for a share of the grip and the car follows. Medium: grip-scaled lock.' },
-  autoGears: { label: 'Gearbox', def: true, options: [[false, 'Manual'], [true, 'Auto']], hint: 'Manual: shift with Q / E, or X / B on a gamepad.' },
-  autoBoost: { label: 'Energy deploy', def: true, options: [[false, 'Manual'], [true, 'Auto']], hint: 'Auto spends the battery at full throttle where it gains most. Shift always boosts by hand.' },
-  camera: { label: 'Camera', def: 'chase', options: [['chase', 'Chase'], ['cockpit', 'Cockpit'], ['tcam', 'T-cam'], ['bonnet', 'Bonnet'], ['nose', 'Nose'], ['wing', 'Wing']], hint: 'Cycle with C or the Y button while driving. Hold B to look back.' },
-  haloInCockpit: { label: 'Halo in cockpit view', def: true, options: ONOFF, hint: 'Show the halo from the driver’s seat in Formula 1 cars.' },
-  quality: { label: 'Graphics quality', def: 'auto', options: [['auto', 'Auto'], ['low', 'Low'], ['medium', 'Medium'], ['high', 'High'], ['ultra', 'Ultra']], hint: 'Auto matches your display\'s refresh rate: it scales resolution and lighting detail (up to Ultra) to hold it.' },
-  renderScale: { label: 'Resolution scale', def: 1, options: [[0.5, '50%'], [0.67, '67%'], [0.75, '75%'], [0.85, '85%'], [1, '100%']], hint: 'Below 100% the image is rebuilt at full resolution from several frames (temporal upscaling).' },
-  motionBlur: { label: 'Motion blur', def: true, options: ONOFF, hint: '' },
-  hdr: { label: 'HDR output', def: true, options: ONOFF, hint: 'Used only when the display and browser support high dynamic range.' },
-  units: { label: 'Speed units', def: 'kmh', options: [['kmh', 'km/h'], ['mph', 'mph']], hint: '' },
-  volMaster: { label: 'Master volume', def: 0.8, range: [0, 1, 0.1], hint: '' },
-  volEngine: { label: 'Engine volume', def: 0.9, range: [0, 1, 0.1], hint: '' },
-  volEffects: { label: 'Effects volume', def: 0.8, range: [0, 1, 0.1], hint: '' },
-  contact: { label: 'Contact', def: 'ghost', options: [['ghost', 'Ghost cars'], ['full', 'Full contact']], hint: 'Network races. Ghost cars: drivers pass through each other and the rivals. Full contact: everyone collides.' },
-  hudMap: { label: 'Track map', def: 'zoom', options: [['zoom', 'Zoomed'], ['full', 'Circuit']], hint: 'Zoomed follows the car with the road ahead pointing up, so the next corners can be read early; it draws back as the speed rises. Circuit shows the whole lap.' },
-};
 
 // a single-player build (tools/build.mjs --single-player) has no Multiplayer
 // eslint-disable-next-line no-undef
 const SINGLE_PLAYER = typeof __SINGLE_PLAYER !== 'undefined' && __SINGLE_PLAYER === true;
-const MINUS = '−', DASH = '–';
-const AERO_NAMES = { high: 'High DF', low: 'Low drag', brake: 'Air brake' };
 
-function el(tag, cls, text) {
-  const n = document.createElement(tag);
-  if (cls) n.className = cls;
-  if (text != null) n.textContent = text;
-  return n;
-}
-function addStat(parent, label, value, cls, small) {
-  const d = el('div'), b = el('b', cls || '', value);
-  if (small) b.append(el('small', '', small));
-  d.append(el('span', 'ag-cap', label), b);
-  parent.append(d);
-}
-const two = (n) => (n < 10 ? '0' : '') + n;
-// 1:42.318
-const fmtMs = (ms) => ((ms / 60000) | 0) + ':' + two(((ms % 60000) / 1000) | 0) + '.' + String(ms % 1000).padStart(3, '0');
-const fmtLap = (t) => (t > 0 && isFinite(t) ? fmtMs(Math.round(t * 1000)) : DASH + ':' + DASH + DASH + '.' + DASH + DASH + DASH);
-// (running clock: truncated, so it never shows a time not yet reached)
-const fmtRun = (t) => (t > 0 && isFinite(t) ? fmtMs(Math.floor(t * 1000)) : '0:00.000');
-// 3:21
-function fmtClock(t) {
-  if (!(t > 0) || !isFinite(t)) return '0:00';
-  const s = Math.floor(t);
-  return ((s / 60) | 0) + ':' + two(s % 60);
-}
-// +12.482 / −0.8 / +1:02.4 / "+1 LAP"
-function fmtGap(g, digits) {
-  if (typeof g === 'string') return g === 'LAP' ? '+1 LAP' : g;
-  if (typeof g !== 'number' || !isFinite(g)) return DASH;
-  const a = Math.abs(g), sign = g < 0 ? MINUS : '+';
-  if (a >= 60) return sign + ((a / 60) | 0) + ':' + two(Math.floor(a % 60)) + '.' + Math.floor((a * 10) % 10);
-  return sign + a.toFixed(digits);
-}
-function ordinal(n) {
-  const v = n % 100;
-  return n + (v > 10 && v < 14 ? 'th' : ['th', 'st', 'nd', 'rd'][Math.min(n % 10, 4)] || 'th');
-}
-
-function validSetting(key, v) {
-  const sc = SETTINGS_SCHEMA[key];
-  if (sc.range) {
-    if (typeof v !== 'number' || !isFinite(v)) return sc.def;
-    return Math.round(Math.round(clamp(v, sc.range[0], sc.range[1]) / sc.range[2]) * sc.range[2] * 1000) / 1000;
-  }
-  return sc.options.some((o) => o[0] === v) ? v : sc.def;
-}
-function loadSettings() {
-  let saved = null;
-  try { saved = JSON.parse(window.localStorage.getItem(STORE_KEY) || 'null'); } catch (e) { saved = null; }
-  const out = {};
-  if (saved && typeof saved === 'object' && saved.circuit === 'sauvenay') saved.circuit = 'sarthe'; // circuit id before the rename
-  // (the start was one on/off setting that only Formula 1 fields followed)
-  if (saved && typeof saved === 'object' && saved.skipFormationLap === false && !('startF1' in saved)) saved.startF1 = 'formation';
-  for (const k in SETTINGS_SCHEMA) out[k] = validSetting(k, saved && typeof saved === 'object' ? saved[k] : undefined);
-  // settings saved before the aids preset existed adopt the default preset; a named preset always sets its four levels
-  if (!saved || typeof saved !== 'object' || !('aids' in saved)) out.aids = SETTINGS_SCHEMA.aids.def;
-  if (AID_PRESETS[out.aids]) Object.assign(out, AID_PRESETS[out.aids]); else out.aids = aidsPreset(out);
-  return out;
-}
-function saveSettings(s) {
-  try { window.localStorage.setItem(STORE_KEY, JSON.stringify(s)); } catch (e) { /* storage unavailable: settings last for the session */ }
-}
-
-let uid = 0;
-// Ridge line whose summits catch the last light; sits on the word-mark's horizon line.
-function ridgeSvg() {
-  const id = 'ag-rg' + (++uid);
-  return '<svg viewBox="0 0 112 25" aria-hidden="true"><defs><linearGradient id="' + id + '" x1="0" y1="0" x2="0" y2="1">'
-    + '<stop offset="0" stop-color="#ffc39a"/><stop offset=".6" stop-color="#ff8a5b" stop-opacity="0"/></linearGradient></defs>'
-    + '<path d="M0 25 L13 14 L20 18 L36 3 L47 13 L55 8 L70 21 L80 16 L92 23 L112 25" stroke="rgba(243,239,232,.36)"/>'
-    + '<path d="M13 14 L20 18 L36 3 L47 13 L55 8 L70 21" stroke="url(#' + id + ')" stroke-width="1.5"/></svg>';
-}
-const markHtml = (small) => '<div class="ag-mark' + (small ? ' sm' : '') + '"><b>Alpenglow</b><i></i>' + ridgeSvg() + '</div>';
-
-// Evening dial: the sun sliding down its path toward the horizon line. t follows the game's evening (as main.js
-// setEvening: -1 high afternoon sun at 33 deg, 0 golden hour at 11 deg, 1 deep blue hour at -6.5 deg); the arc spans
-// 33 deg .. -6.5 deg and crosses the horizon line 33/39.5 of the way along.
-const DIAL_SVG = '<svg viewBox="0 0 64 32" aria-hidden="true"><path class="arc" d="M5 4.5 L59 30.75"/><line class="hz" x1="0" y1="26.4" x2="64" y2="26.4"/><circle class="sun" r="3.2" cx="5" cy="4.5" fill="#ffd98a"/></svg>';
-const sunElevDeg = (t) => (t < 0 ? 11 - 22 * t : 11 - 17.5 * t);
-function placeSun(c, t) {
-  const el0 = sunElevDeg(clamp(t, -1, 1)), p = clamp((33 - el0) / 39.5, 0, 1);
-  c.setAttribute('cx', (5 + 54 * p).toFixed(1));
-  c.setAttribute('cy', (4.5 + 26.25 * p).toFixed(1));
-  if (el0 < -0.6) { c.setAttribute('fill', 'none'); c.setAttribute('stroke', '#9fd8ff'); c.setAttribute('stroke-width', '1.4'); }
-  else { c.setAttribute('fill', el0 > 15 ? '#fff1c9' : el0 > 4 ? '#ffd98a' : '#ff8a5b'); c.removeAttribute('stroke'); }
-  return el0 > 16 ? 'Afternoon' : el0 > 4 ? 'Golden hour' : el0 > -1 ? 'Sunset' : 'Blue hour';
-}
-
-function buildLegend() {
-  const g = el('div', 'ag-keys');
-  g.setAttribute('role', 'group');
-  g.setAttribute('aria-label', 'Controls');
-  const rows = [
-    ['Steer', ['←', '→', '/', 'A', 'D'], ['L stick']],
-    ['Throttle', ['↑', '/', 'W'], ['RT']],
-    ['Brake', ['↓', '/', 'S', '/', 'Space'], ['LT']],
-    ['Hybrid boost · F1 Overtake on/off', ['Shift'], ['A']],
-    ['Shift down · up', ['Q', 'E', '/', 'Z', 'X'], ['X', 'B', '/', 'LB', 'RB']],
-    ['Handbrake', ['H'], null],
-    ['Flashback (hotlap, hold)', ['F'], ['R3']],
-    ['Camera', ['C'], ['Y']],
-    ['Look back', ['B'], ['L3']],
-    ['Reset to track', ['R'], ['Back']],
-    ['Pause', ['Esc', '/', 'P'], ['Start']],
-  ];
-  g.append(el('span', 'h', 'Controls'), el('span', 'h', 'Keyboard'), el('span', 'h', 'Gamepad'));
-  for (const [name, keys, pad] of rows) {
-    g.append(el('span', 'a', name));
-    const k = el('span');
-    for (const key of keys) k.append(key === '/' ? el('span', 'or', '/') : el('kbd', '', key));
-    g.append(k);
-    const p = el('span');
-    if (pad) for (const key of pad) p.append(key === '/' ? el('span', 'or', '/') : el('kbd', 'pad', key)); else p.append(el('span', 'or', DASH));
-    g.append(p);
-  }
-  return g;
-}
-
-const MS_SEG = [null, [3, 0], [0, 1], [3, 1], [1, 2], [3, 0, 1, 2], [0, 2], [3, 2], [3, 2], [0, 2], [0, 1, 3, 2], [1, 2], [3, 1], [0, 1], [3, 0]];
-
-// Contour-map backdrop: iso-lines of a smooth height field; index contours are stronger and the summits glow coral.
-function drawTopo(canvas) {
-  const w = canvas.clientWidth, h = canvas.clientHeight;
-  if (!w || !h) return;
-  const dpr = Math.min(window.devicePixelRatio || 1, 2);
-  canvas.width = Math.round(w * dpr); canvas.height = Math.round(h * dpr);
-  const ctx = canvas.getContext('2d');
-  ctx.scale(dpr, dpr);
-  const cs = clamp(Math.min(w, h) / 46, 9, 22), nx = Math.ceil(w / cs) + 1, ny = Math.ceil(h / cs) + 1;
-  const hash = (i, j) => { const s = Math.sin(i * 127.1 + j * 311.7) * 43758.5453; return s - Math.floor(s); };
-  const noise = (x, y) => {
-    const i = Math.floor(x), j = Math.floor(y), fx = x - i, fy = y - j;
-    const u = fx * fx * (3 - 2 * fx), v = fy * fy * (3 - 2 * fy);
-    return (hash(i, j) * (1 - u) + hash(i + 1, j) * u) * (1 - v) + (hash(i, j + 1) * (1 - u) + hash(i + 1, j + 1) * u) * v;
-  };
-  const f = new Float32Array(nx * ny);
-  const scale = 1 / (cs * 17);
-  let lo = 1e9, hi = -1e9;
-  for (let j = 0; j < ny; j++) for (let i = 0; i < nx; i++) {
-    const x = i * cs * scale + 3.1, y = j * cs * scale + 7.7;
-    const v = noise(x, y) * 0.62 + noise(x * 2.1 + 9, y * 2.1 + 4) * 0.27 + noise(x * 4.3 + 2, y * 4.3 + 13) * 0.11;
-    f[i + j * nx] = v; if (v < lo) lo = v; if (v > hi) hi = v;
-  }
-  const LEVELS = 17;
-  ctx.lineWidth = 1; ctx.lineJoin = 'round';
-  for (let l = 1; l < LEVELS; l++) {
-    const L = lo + (hi - lo) * (l / LEVELS), top = l >= LEVELS - 3, major = l % 4 === 0;
-    ctx.strokeStyle = top ? 'rgba(255,138,91,' + (0.2 + 0.1 * (l - LEVELS + 3)) + ')' : 'rgba(243,239,232,' + (major ? 0.15 : 0.075) + ')';
-    ctx.beginPath();
-    for (let j = 0; j < ny - 1; j++) for (let i = 0; i < nx - 1; i++) {
-      const a = f[i + j * nx], b = f[i + 1 + j * nx], c = f[i + 1 + (j + 1) * nx], d = f[i + (j + 1) * nx];
-      const idx = (a > L ? 1 : 0) | (b > L ? 2 : 0) | (c > L ? 4 : 0) | (d > L ? 8 : 0);
-      if (idx === 0 || idx === 15) continue;
-      const x0 = i * cs, y0 = j * cs;
-      const tx = x0 + cs * (L - a) / (b - a), rx = y0 + cs * (L - b) / (c - b), bx = x0 + cs * (L - d) / (c - d), lx = y0 + cs * (L - a) / (d - a);
-      const seg = (e1, e2) => {
-        ctx.moveTo(e1 === 0 ? tx : e1 === 1 ? x0 + cs : e1 === 2 ? bx : x0, e1 === 0 ? y0 : e1 === 1 ? rx : e1 === 2 ? y0 + cs : lx);
-        ctx.lineTo(e2 === 0 ? tx : e2 === 1 ? x0 + cs : e2 === 2 ? bx : x0, e2 === 0 ? y0 : e2 === 1 ? rx : e2 === 2 ? y0 + cs : lx);
-      };
-      const edges = MS_SEG[idx];
-      seg(edges[0], edges[1]);
-      if (edges.length > 2) seg(edges[2], edges[3]);
-    }
-    ctx.stroke();
-  }
-  // spot heights on the summits
-  ctx.font = '600 9px Archivo, Arial, sans-serif'; ctx.fillStyle = 'rgba(243,239,232,.34)';
-  let marks = 0;
-  for (let j = 2; j < ny - 2 && marks < 6; j += 2) for (let i = 2; i < nx - 4 && marks < 6; i += 2) {
-    const v = f[i + j * nx];
-    if (v < lo + (hi - lo) * 0.84) continue;
-    let peak = true;
-    for (let q = -2; q <= 2 && peak; q++) for (let p = -2; p <= 2; p++) if (f[i + p + (j + q) * nx] > v) { peak = false; break; }
-    if (!peak) continue;
-    const x = i * cs, y = j * cs;
-    ctx.fillRect(x - 3.5, y - 0.5, 7, 1); ctx.fillRect(x - 0.5, y - 3.5, 1, 7);
-    ctx.fillText(String(Math.round(1500 + (v - lo) / (hi - lo) * 1740)), x + 7, y + 3);
-    marks++;
-  }
-}
-
-// Menu: one focusable column of rows (actions, sub-pages, settings) with page stack and scroll-into-view.
-function createMenu(host, hintEl, api) {
-  const m = { pages: null, page: '', stack: [], rows: [], index: 0 };
-  host.setAttribute('role', 'menu');
-  host.setAttribute('aria-orientation', 'vertical');
-
-  function refresh(row) {
-    const key = row.item.key;
-    if (!key) return;
-    const sc = SETTINGS_SCHEMA[key], v = api.get(key);
-    let atMin = false, atMax = false;
-    if (sc.range) {
-      row.valEl.textContent = Math.round(v * 100) + '%';
-      row.fill.style.transform = 'scaleX(' + ((v - sc.range[0]) / (sc.range[1] - sc.range[0])).toFixed(3) + ')';
-      atMin = v <= sc.range[0]; atMax = v >= sc.range[1];
-    } else {
-      const opts = api.options(key), stepOpts = api.stepOptions(key);
-      const found = opts.find((o) => o[0] === v) || sc.options.find((o) => o[0] === v) || opts[0];
-      row.valEl.textContent = found ? found[1] : String(v);
-      const si = stepOpts.findIndex((o) => o[0] === v);
-      atMin = si === 0; atMax = si >= 0 && si === stepOpts.length - 1;
-    }
-    row.prev.classList.toggle('off', atMin);
-    row.next.classList.toggle('off', atMax);
-    row.node.setAttribute('aria-label', sc.label + ': ' + row.valEl.textContent);
-  }
-  function step(row, dir, wrap) {
-    const key = row.item.key, sc = SETTINGS_SCHEMA[key], v = api.get(key);
-    let nv;
-    if (sc.range) nv = Math.round(clamp(v + dir * sc.range[2], sc.range[0], sc.range[1]) * 1000) / 1000;
-    else {
-      const opts = api.stepOptions(key), n = opts.length;
-      if (!n) return;
-      const cur = opts.findIndex((o) => o[0] === v);
-      const i = cur < 0 ? (dir > 0 ? n - 1 : 0) : (wrap ? (cur + dir + n) % n : clamp(cur + dir, 0, n - 1));
-      nv = opts[i][0];
-    }
-    if (nv !== v) { api.set(key, nv); refresh(row); if (typeof row.item.hint === 'function' && hintEl) hintEl.textContent = row.item.hint(); }
-  }
-
-  m.show = (name, focus) => {
-    const def = m.pages[name];
-    m.page = name; m.rows = [];
-    host.textContent = '';
-    host.setAttribute('aria-label', def.title || 'Main menu');
-    if (def.title) { const hd = el('div', 'ag-mhead', def.title); hd.setAttribute('role', 'presentation'); host.append(hd); }
-    for (const it of def.items) {
-      if (it.node) { host.append(it.node()); continue; }
-      const node = el('div', 'ag-row' + (it.primary ? ' primary' : '') + (it.back ? ' back' : '') + (it.cls ? ' ' + it.cls : ''));
-      node.setAttribute('role', 'menuitem'); node.tabIndex = -1;
-      const row = { node, item: it };
-      // Three kinds of row, each with its own look on the right:
-      //   a setting: its value in a boxed ‹ value › stepper, changed in place
-      //   a further page: a › alone, with a summary of what is inside under the label
-      //   an action: nothing (the page's main action: →); a setting shown but not changeable here: its value, dimmed
-      const lab = el('span', 'lab', it.back ? '‹ Back' : it.key ? SETTINGS_SCHEMA[it.key].label : it.label);
-      node.append(lab);
-      if (it.key) {
-        const val = el('span', 'val'), box = el('span', 'step');
-        row.prev = el('span', 'arr', '‹'); row.next = el('span', 'arr', '›'); row.valEl = el('em');
-        if (SETTINGS_SCHEMA[it.key].range) { const sl = el('span', 'sl'); row.fill = el('i'); sl.append(row.fill); val.append(sl); }
-        box.append(row.prev, row.valEl, row.next);
-        val.append(box);
-        node.append(val);
-        refresh(row);
-      } else if (it.detail && it.page) { node.classList.add('sub'); lab.append(el('small', 'sum', it.detail())); }
-      else if (it.detail) node.append(el('span', 'val ro', it.detail()));
-      if (it.primary || it.page) node.append(el('span', 'go', it.primary ? '→' : '›'));
-      if (it.disabled) { node.style.opacity = '0.42'; node.setAttribute('aria-disabled', 'true'); }
-      const i = m.rows.length;
-      node.addEventListener('pointerenter', (e) => { if (e.pointerType !== 'touch') m.focus(i, true); });
-      node.addEventListener('click', (e) => {
-        m.focus(i, true);
-        if (it.disabled) return;
-        if (it.key) step(row, e.target === row.prev ? -1 : 1, e.target !== row.prev && e.target !== row.next);
-        else m.accept();
-      });
-      m.rows.push(row);
-      host.append(node);
-    }
-    host.scrollTop = 0;
-    m.focus(focus || 0);
-    m.onShow?.(name);
-  };
-  m.focus = (i, quiet) => {
-    const n = m.rows.length;
-    if (!n) return;
-    i = ((i % n) + n) % n;
-    m.index = i;
-    for (let k = 0; k < n; k++) m.rows[k].node.classList.toggle('focus', k === i);
-    const row = m.rows[i], it = row.item;
-    if (hintEl) hintEl.textContent = typeof it.hint === 'function' ? it.hint() : it.hint != null ? it.hint : it.key ? SETTINGS_SCHEMA[it.key].hint : '';
-    if (quiet) return;
-    try { row.node.focus({ preventScroll: true }); } catch (e) { /* focus is a nicety */ }
-    const r = row.node.getBoundingClientRect(), hr = host.getBoundingClientRect();
-    if (r.top < hr.top) host.scrollTop -= hr.top - r.top; else if (r.bottom > hr.bottom) host.scrollTop += r.bottom - hr.bottom;
-  };
-  m.move = (dir) => {
-    const n = m.rows.length;
-    let i = m.index;
-    for (let k = 0; k < n; k++) { i = (i + dir + n) % n; if (m.rows[i].node.offsetParent !== null) break; }
-    m.focus(i);
-  };
-  m.accept = () => {
-    const row = m.rows[m.index];
-    if (!row || row.item.disabled) return;
-    const it = row.item;
-    if (it.key) step(row, 1, true);
-    else if (it.back) m.back();
-    else if (it.page) m.enter(it.page);
-    else if (it.run) it.run();
-  };
-  m.enter = (name) => { m.stack.push([m.page, m.index]); m.show(name, m.pages[name].start?.() ?? 0); };
-  m.back = () => {
-    if (m.stack.length) { const top = m.stack.pop(); m.show(top[0], top[1]); return; }
-    const def = m.pages[m.page];
-    if (def && def.onBack) def.onBack();
-  };
-  m.nav = (a) => {
-    if (a === 'up') m.move(-1);
-    else if (a === 'down') m.move(1);
-    else if (a === 'left' || a === 'right') { const row = m.rows[m.index]; if (row && row.item.key) step(row, a === 'left' ? -1 : 1, false); }
-    else if (a === 'accept') m.accept();
-    else if (a === 'back') m.back();
-  };
-  m.open = (pages, name) => { m.pages = pages; m.stack = []; m.show(name || 'main', 0); };
-  return m;
-}
-
-const NOLAP = fmtLap(0);
 const HUD_HTML = `<div class="hud-pos">
   <div class="tw-top"><div class="tw-band tw-ses"><b class="ses">Race</b>${DIAL_SVG}</div>
   <div class="tw-band"><div class="hud-lap"><span class="ag-cap" data-r="lapLab">Lap</span><b data-r="lap"></b><span data-r="laps"></span></div><span class="rt" data-r="raceTime">0:00</span></div></div>
@@ -879,13 +512,13 @@ function createUI(root, handlers) {
     cars: '', lapTxt: '', lapsTxt: '', lapLab: '', ga: '', gb: '', last: NOLAP, best: NOLAP, raceTime: '', corner: '', form: '', formBig: null,
     msgAnim: null, msgTimer: 0, greenAnim: null, startLights: -1, startOn: false, lastSnap: null,
   };
-  const T = { points: null, n: 0, name: 'Circuit du Val d’Arvenne', length: 5199, corners: [], sectorMarks: [], minX: 0, minZ: 0, maxX: 1, maxZ: 1 };
-  const map = { sc: 1, ox: 0, oz: 0, px: 0, layer: null, ctx: null, near: -1, ang: null, look: 300, tPrev: 0 };
+  const minimap = createMinimap(R.map);
+  const drawAnyMap = (s, now) => minimap.draw(settings.hudMap, s, now);
   const setText = (node, key, str) => { if (S[key] !== str) { S[key] = str; node.textContent = str; } };
 
   function resetHud() {
     S.phase = ''; S.lap = -1; S.place = 0; S.twInit = false; S.twMe = 0; S.twPl = {}; S.twMk = {}; S.freezeUntil = 0; S.stuck = 0; S.t20 = S.t10 = S.t4 = S.t1 = 0;
-    S.gear = null; S.lit = -1; S.startLights = -1; S.startOn = false; map.near = -1; map.ang = null;
+    S.gear = null; S.lit = -1; S.startLights = -1; S.startOn = false; minimap.reset();
     R.clock.classList.remove('pb');
     R.warn.classList.remove('on'); R.reset.classList.remove('on'); R.form.classList.remove('on');
     R.startLights.classList.remove('on');
@@ -936,207 +569,9 @@ function createUI(root, handlers) {
   }
 
   // ---------------------------------------------------------------- minimap
-  function mapLayout() {
-    if (!map.ro && typeof ResizeObserver === 'function') { map.ro = new ResizeObserver(() => { map.css = R.map.clientWidth; }); map.ro.observe(R.map); }
-    const css = map.ro ? (map.css ?? (map.css = R.map.clientWidth)) : R.map.clientWidth;
-    if (!css || !T.points) return false;
-    const px = Math.round(css * Math.min(window.devicePixelRatio || 1, 3));
-    if (px === map.px) return true;
-    map.px = px; R.map.width = R.map.height = px;
-    map.ctx = R.map.getContext('2d');
-    const pad = px * 0.1, sc = Math.min((px - 2 * pad) / (T.maxX - T.minX), (px - 2 * pad) / (T.maxZ - T.minZ));
-    map.sc = sc; map.ox = (px - (T.maxX - T.minX) * sc) / 2 - T.minX * sc; map.oz = (px - (T.maxZ - T.minZ) * sc) / 2 - T.minZ * sc;
-    const layer = map.layer || (map.layer = document.createElement('canvas'));
-    layer.width = layer.height = px;
-    const c = layer.getContext('2d'), P = T.points;
-    c.beginPath();
-    for (let i = 0; i < T.n; i++) { const x = P[2 * i] * sc + map.ox, y = P[2 * i + 1] * sc + map.oz; if (i) c.lineTo(x, y); else c.moveTo(x, y); }
-    c.closePath();
-    c.lineJoin = 'round';
-    c.strokeStyle = 'rgba(7,10,18,.62)'; c.lineWidth = px * 0.05; c.stroke();
-    c.strokeStyle = 'rgba(243,239,232,.92)'; c.lineWidth = Math.max(1.5, px * 0.017); c.stroke();
-    const tick = (idx, len, color, width) => {
-      const i = ((idx % T.n) + T.n) % T.n, j = (i + 1) % T.n;
-      const x = P[2 * i] * sc + map.ox, y = P[2 * i + 1] * sc + map.oz;
-      let dx = P[2 * j] - P[2 * i], dy = P[2 * j + 1] - P[2 * i + 1];
-      const d = Math.hypot(dx, dy) || 1; dx /= d; dy /= d;
-      c.beginPath(); c.moveTo(x - dy * len, y + dx * len); c.lineTo(x + dy * len, y - dx * len);
-      c.strokeStyle = color; c.lineWidth = width; c.stroke();
-    };
-    for (const sm of T.sectorMarks) if (sm % T.n !== 0) tick(sm, px * 0.035, 'rgba(159,216,255,.95)', Math.max(1.5, px * 0.012));
-    tick(0, px * 0.05, '#ff8a5b', Math.max(2, px * 0.02));
-    return true;
-  }
-  const disc = (c, x, y, r, fill) => { c.fillStyle = fill; c.beginPath(); c.arc(x, y, r, 0, 6.2832); c.fill(); };
-  function drawMap(mm, st) {
-    if (!mm || !mm.cars || !mapLayout()) return;
-    const c = map.ctx, px = map.px, cars = mm.cars, n = cars.length >> 1, me = mm.playerIndex, sc = map.sc;
-    c.clearRect(0, 0, px, px);
-    c.drawImage(map.layer, 0, 0);
-    const r = Math.max(2, px * 0.019);
-    // the other cars in their team colours, last place first so the leaders sit on top
-    for (let i = n - 1; i >= 0; i--) {
-      if (i === me) continue;
-      const x = cars[2 * i] * sc + map.ox, y = cars[2 * i + 1] * sc + map.oz;
-      disc(c, x, y, r * 1.4, 'rgba(11,13,20,.85)');
-      disc(c, x, y, r, (st && st[i] && st[i].color) || '#c9cedb');
-    }
-    if (me >= 0 && me < n) {
-      const x = cars[2 * me] * sc + map.ox, y = cars[2 * me + 1] * sc + map.oz;
-      disc(c, x, y, r * 3.1, 'rgba(255,138,91,.28)');
-      disc(c, x, y, r * 1.75, '#0b0d14');
-      disc(c, x, y, r * 1.3, '#ff8a5b');
-    }
-  }
-  // Centreline point nearest (x, z): a short search around the last answer (which also keeps to the right piece of
-  // road where two run side by side), the whole lap when that one is lost.
-  function nearIdx(x, z) {
-    const P = T.points, n = T.n;
-    let best = -1, bd = Infinity;
-    const scan = (from, count) => {
-      for (let k = 0; k < count; k++) { const i = ((from + k) % n + n) % n, dx = P[2 * i] - x, dz = P[2 * i + 1] - z, d = dx * dx + dz * dz; if (d < bd) { bd = d; best = i; } }
-    };
-    if (map.near >= 0) scan(map.near - 24, 49);
-    if (best < 0 || bd > 3600) scan(0, n);
-    map.near = best;
-    return best;
-  }
-  // Zoomed map: the road around the car, drawn heading-up with the car low in the frame so most of it is road
-  // still to come. It looks further ahead as the speed rises (about four and a half seconds of road, 180 to 420 m)
-  // and fades out at its rim.
-  function drawZoom(mm, st, speed, now) {
-    if (!mm || !mm.cars || !mapLayout()) return;
-    const cars = mm.cars, me = mm.playerIndex, nc = cars.length >> 1;
-    if (!(me >= 0 && me < nc)) return;
-    const c = map.ctx, px = map.px, P = T.points, n = T.n;
-    const x0 = cars[2 * me], z0 = cars[2 * me + 1], i0 = nearIdx(x0, z0);
-    const dt = map.tPrev ? Math.min(0.25, (now - map.tPrev) / 1000) : 0;
-    map.tPrev = now;
-    // heading: the road's own direction here (steadier than the car's), eased so the map turns smoothly
-    const ia = ((i0 - 2) % n + n) % n, ib = (i0 + 3) % n;
-    const target = -Math.PI / 2 - Math.atan2(P[2 * ib + 1] - P[2 * ia + 1], P[2 * ib] - P[2 * ia]);
-    if (map.ang == null || !dt) map.ang = target;
-    else { let d = (target - map.ang) % 6.283185; if (d > Math.PI) d -= 6.283185; else if (d < -Math.PI) d += 6.283185; map.ang += d * (1 - Math.exp(-dt / 0.14)); }
-    const want = clamp((speed || 0) * 4.5, 180, 420);
-    map.look += (want - map.look) * (dt ? 1 - Math.exp(-dt / 0.9) : 1);
-    const cx = px / 2, cy = px * 0.72, sc = (cy - px * 0.08) / map.look, co = Math.cos(map.ang) * sc, si = Math.sin(map.ang) * sc;
-    const X = (x, z) => cx + (x - x0) * co - (z - z0) * si, Y = (x, z) => cy + (x - x0) * si + (z - z0) * co;
-    c.clearRect(0, 0, px, px);
-    // the road: from a little behind the car to well past the top of the frame
-    const perM = n / T.length, from = i0 - Math.ceil(map.look * 0.45 * perM), count = Math.min(n, Math.ceil(map.look * 2.1 * perM));
-    c.beginPath();
-    for (let k = 0; k <= count; k++) { const i = ((from + k) % n + n) % n, x = X(P[2 * i], P[2 * i + 1]), y = Y(P[2 * i], P[2 * i + 1]); if (k) c.lineTo(x, y); else c.moveTo(x, y); }
-    const road = Math.max(px * 0.068, 12 * sc);
-    c.lineJoin = c.lineCap = 'round';
-    c.strokeStyle = 'rgba(7,10,18,.8)'; c.lineWidth = road + px * 0.034; c.stroke();
-    c.strokeStyle = 'rgba(243,239,232,.94)'; c.lineWidth = road; c.stroke();
-    // the line and the sector marks, where they are in view
-    const tick = (idx, color) => {
-      const i = ((idx % n) + n) % n, d = ((i - from) % n + n) % n;
-      if (d > count) return;
-      const j = (i + 1) % n, x = X(P[2 * i], P[2 * i + 1]), y = Y(P[2 * i], P[2 * i + 1]);
-      let dx = X(P[2 * j], P[2 * j + 1]) - x, dy = Y(P[2 * j], P[2 * j + 1]) - y;
-      const len = Math.hypot(dx, dy) || 1, h = road * 0.5 + px * 0.03; dx /= len; dy /= len;
-      c.beginPath(); c.moveTo(x - dy * h, y + dx * h); c.lineTo(x + dy * h, y - dx * h);
-      c.strokeStyle = color; c.lineWidth = Math.max(2, px * 0.016); c.lineCap = 'butt'; c.stroke();
-    };
-    for (const sm of T.sectorMarks) if (sm % n !== 0) tick(sm, 'rgba(159,216,255,.95)');
-    tick(0, '#ff8a5b');
-    // the other cars in their team colours, last place first so the leaders sit on top
-    const r = Math.max(3, px * 0.03);
-    for (let i = nc - 1; i >= 0; i--) {
-      if (i === me) continue;
-      const x = X(cars[2 * i], cars[2 * i + 1]), y = Y(cars[2 * i], cars[2 * i + 1]);
-      if (x < -r || y < -r || x > px + r || y > px + r) continue;
-      disc(c, x, y, r * 1.38, 'rgba(11,13,20,.9)');
-      disc(c, x, y, r, (st && st[i] && st[i].color) || '#c9cedb');
-    }
-    // fade the rim, so the road dissolves instead of being cut off
-    const fade = c.createRadialGradient(cx, px * 0.5, px * 0.36, cx, px * 0.5, px * 0.49);
-    fade.addColorStop(0, 'rgba(0,0,0,1)'); fade.addColorStop(1, 'rgba(0,0,0,0)');
-    c.globalCompositeOperation = 'destination-in'; c.fillStyle = fade; c.fillRect(0, 0, px, px);
-    c.globalCompositeOperation = 'source-over';
-    // the player: an arrowhead pointing up the road
-    const a = px * 0.062;
-    c.beginPath(); c.moveTo(cx, cy - a * 1.25); c.lineTo(cx + a * 0.88, cy + a * 0.85); c.lineTo(cx, cy + a * 0.38); c.lineTo(cx - a * 0.88, cy + a * 0.85); c.closePath();
-    c.lineJoin = 'round'; c.strokeStyle = '#0b0d14'; c.lineWidth = Math.max(3, px * 0.03); c.stroke();
-    c.fillStyle = '#ff8a5b'; c.fill();
-  }
-  const drawAnyMap = (s, now) => { if (settings.hudMap === 'full') drawMap(s.minimap, s.standings); else drawZoom(s.minimap, s.standings, s.speed, now); };
-  // Corner call-out: the name of the corner the player is approaching or in.
-  function cornerAt(x, z) {
-    if (!T.points || !T.corners.length) return '';
-    const n = T.n, best = nearIdx(x, z);
-    const perM = n / T.length, ahead = 170 * perM, behind = 55 * perM;
-    for (const c of T.corners) {
-      const d = ((c.index - best) % n + n) % n;
-      if (d <= ahead || n - d <= behind) return c.name;
-    }
-    return '';
-  }
-
-  function trackSvg() {
-    // the loop sits between two margins wide enough for the corner names
-    const P = T.points, n = T.n, W = 470, padX = 120, pad = 14;
-    const sc = (W - 2 * padX) / Math.max(T.maxX - T.minX, 1), H = Math.round((T.maxZ - T.minZ) * sc + 2 * pad);
-    const X = (i) => (P[2 * i] - T.minX) * sc + padX, Y = (i) => (P[2 * i + 1] - T.minZ) * sc + pad;
-    const step = Math.max(1, Math.floor(n / 420));
-    let d = '';
-    for (let i = 0; i < n; i += step) d += (i ? 'L' : 'M') + X(i).toFixed(1) + ' ' + Y(i).toFixed(1);
-    d += 'Z';
-    let cx = 0, cy = 0;
-    for (let i = 0; i < n; i += step) { cx += X(i); cy += Y(i); }
-    const cnt = Math.ceil(n / step); cx /= cnt; cy /= cnt;
-    let s = '<svg viewBox="0 0 ' + W + ' ' + H + '" role="img" aria-label="Circuit map"><path d="' + d + '" fill="none" stroke="rgba(7,10,18,.6)" stroke-width="7" stroke-linejoin="round"/>'
-      + '<path d="' + d + '" fill="none" stroke="rgba(243,239,232,.92)" stroke-width="2" stroke-linejoin="round"/>'
-      + '<circle cx="' + X(0).toFixed(1) + '" cy="' + Y(0).toFixed(1) + '" r="3.6" fill="#ff8a5b"/>';
-    // corner names sit outside the loop on the side of their corner, nudged apart so they never stack
-    const seen = {}, sides = [[], []], ends = [], boxes = [];
-    const dot = (x, y) => '<circle cx="' + x.toFixed(1) + '" cy="' + y.toFixed(1) + '" r="1.7" fill="#ffc39a"/>';
-    const label = (x, y, anchor, name) => {
-      const w = name.length * 5.4 + 4, x0 = anchor === 'start' ? x : anchor === 'end' ? x - w : x - w / 2;
-      boxes.push([x0, y - 9, x0 + w, y + 2]);
-      return '<text x="' + x.toFixed(1) + '" y="' + y.toFixed(1) + '" text-anchor="' + anchor + '">' + name + '</text>';
-    };
-    for (const c of T.corners) {
-      if (seen[c.name]) continue;
-      seen[c.name] = 1;
-      const i = ((c.index % n) + n) % n, x = X(i), y = Y(i), name = String(c.name).replace(/[<>&]/g, '');
-      if (Math.abs(y - cy) > Math.abs(x - cx) * 1.6) ends.push({ x, y, name, up: y < cy });   // top or bottom of the loop
-      else sides[x > cx ? 1 : 0].push({ x, y, ty: y + 3, east: x > cx, name });
-    }
-    for (const side of sides) {
-      side.sort((a, b) => a.ty - b.ty);
-      for (let k = 1; k < side.length; k++) if (side[k].ty - side[k - 1].ty < 12) side[k].ty = side[k - 1].ty + 12;
-      for (const c of side) s += dot(c.x, c.y) + label(c.x + (c.east ? 9 : -9), c.ty, c.east ? 'start' : 'end', c.name);
-    }
-    // names at the loop's ends go beyond it, stepping further out while they would touch another name
-    for (const c of ends) {
-      const w = c.name.length * 5.4 + 4;
-      let ty = c.up ? c.y - 7 : c.y + 14;
-      for (let tries = 0; tries < 4; tries++) {
-        const hit = boxes.some((b) => c.x - w / 2 < b[2] && c.x + w / 2 > b[0] && ty - 9 < b[3] && ty + 2 > b[1]);
-        if (!hit) break;
-        ty += c.up ? -12 : 12;
-      }
-      s += dot(c.x, c.y) + label(c.x, ty, 'middle', c.name);
-    }
-    return s + '</svg>';
-  }
-
   ui.setTrack = (track) => {
-    const P = track.points;
-    T.points = P; T.n = P.length >> 1;
-    T.name = track.name || T.name; T.length = track.length || T.length;
-    T.corners = (track.corners || []).slice().sort((a, b) => a.index - b.index);
-    T.sectorMarks = track.sectorMarks || [];
-    T.minX = T.minZ = Infinity; T.maxX = T.maxZ = -Infinity;
-    for (let i = 0; i < T.n; i++) {
-      const x = P[2 * i], z = P[2 * i + 1];
-      if (x < T.minX) T.minX = x; if (x > T.maxX) T.maxX = x; if (z < T.minZ) T.minZ = z; if (z > T.maxZ) T.maxZ = z;
-    }
-    map.px = 0; map.near = -1; map.ang = null;
-    R.inMap.innerHTML = trackSvg();
+    minimap.setTrack(track);
+    R.inMap.innerHTML = minimap.trackSvg();
   };
 
   // ---------------------------------------------------------------- banners
@@ -1368,7 +803,7 @@ function createUI(root, handlers) {
       const reset = S.stuck > 3.5;
       if (reset !== S.reset) { S.reset = reset; R.reset.classList.toggle('on', reset); }
       if (s.minimap && s.minimap.cars && s.minimap.playerIndex >= 0) {
-        const mi = s.minimap.playerIndex * 2, name = cornerAt(s.minimap.cars[mi], s.minimap.cars[mi + 1]);
+        const mi = s.minimap.playerIndex * 2, name = minimap.cornerAt(s.minimap.cars[mi], s.minimap.cars[mi + 1]);
         if (name !== S.corner) { S.corner = name; if (name) R.corner.textContent = name; R.corner.classList.toggle('on', !!name); }
       }
     }
@@ -1437,7 +872,7 @@ function createUI(root, handlers) {
     const laps = info.laps || 3, cars = info.cars || 20;
     titleCondEl = el('span', '', conditionsText(settings.timeOfDay, settings.weather));
     R.tag.textContent = '';
-    R.tag.append(el('b', '', info.circuit || T.name), el('br'), km(info.length || T.length) + ' · ' + laps + (laps === 1 ? ' lap · ' : ' laps · ') + cars + ' cars', el('br'), titleCondEl);
+    R.tag.append(el('b', '', info.circuit || minimap.track.name), el('br'), km(info.length || minimap.track.length) + ' · ' + laps + (laps === 1 ? ' lap · ' : ' laps · ') + cars + ' cars', el('br'), titleCondEl);
     if (info.keepMenu && titleMenu.pages === titlePages) titleMenu.show(titleMenu.page, titleMenu.index);
     else { titleMenu.open(titlePages, 'main'); if (info.focus) titleMenu.focus(info.focus); }
     showCredits();
@@ -1445,10 +880,10 @@ function createUI(root, handlers) {
   };
   ui.showIntro = (info) => {
     info = info || {};
-    const laps = info.laps || 3, len = info.length || T.length, grid = info.grid || settings.grid;
+    const laps = info.laps || 3, len = info.length || minimap.track.length, grid = info.grid || settings.grid;
     const tod = info.timeOfDay || settings.timeOfDay, wx = info.weather || settings.weather;
     R.inKick.textContent = info.kicker || kickerText(tod);
-    R.inName.textContent = info.circuit || T.name;
+    R.inName.textContent = info.circuit || minimap.track.name;
     R.inFacts.textContent = '';
     addStat(R.inFacts, 'Laps', String(laps));
     addStat(R.inFacts, 'Distance', (laps * len / 1000).toFixed(1) + ' km');
@@ -1472,7 +907,7 @@ function createUI(root, handlers) {
   };
   ui.showPause = () => {
     const s = S.lastSnap;
-    R.psSub.textContent = s && s.phase !== 'formation' ? 'Lap ' + clamp(s.lap || 1, 1, s.laps || 1) + '/' + (s.laps || 1) + ' · P' + (s.place || DASH) : T.name;
+    R.psSub.textContent = s && s.phase !== 'formation' ? 'Lap ' + clamp(s.lap || 1, 1, s.laps || 1) + '/' + (s.laps || 1) + ' · P' + (s.place || DASH) : minimap.track.name;
     pauseMenu.open(pausePages, 'main');
     setScreen('pause');
   };
@@ -1567,14 +1002,14 @@ function createUI(root, handlers) {
   R.tPause.addEventListener('click', pause);
   function onFirstTouch(e) {
     if (e.pointerType !== 'touch' || tc.active) return;
-    tc.active = true; ag.classList.add('touch'); map.px = 0;
+    tc.active = true; ag.classList.add('touch'); minimap.invalidate();
   }
   window.addEventListener('pointerdown', onFirstTouch, { passive: true });
 
   let resizeTimer = 0;
   function onResize() {
     clearTimeout(resizeTimer);
-    resizeTimer = setTimeout(() => { map.px = 0; refreshTopo(); }, 120);
+    resizeTimer = setTimeout(() => { minimap.invalidate(); refreshTopo(); }, 120);
   }
   window.addEventListener('resize', onResize);
 

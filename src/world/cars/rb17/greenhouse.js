@@ -3,7 +3,7 @@
 // and Door Handle Recesses for the Red Bull RB17 (3.150 m wheelbase).
 // Authoring Car Frame: [s, w, h] in metres (s = aft from axle midpoint, w = right, h = up).
 import { ZONE } from '../../carslot.js';
-import { TAU, clamp, lerp, sstep, sstep5, vAdd, vSub, vScale, vDot, vCross, vLen, vNorm, vLerp, linspace, pchipPts, cubicPts, CubicSpline1D, analyticSurface, sdfPolygon, emitSurface, emitTrimFlange, emitRevolve } from './cad.js';
+import { TAU, clamp, lerp, sstep5, vAdd, vSub, vScale, vDot, vCross, vLen, vNorm, vLerp, linspace, pchipPts, cubicPts, CubicSpline1D, analyticSurface, sdfPolygon, emitSurface, emitTrimFlange } from './cad.js';
 import { GH_S0, GH_S1, greenhouseEdge, greenhouseSpineH } from './package.js';
 import { panelHeight, skinHeight, topFrame } from './body.js';
 import { addSpine, coverHeight, creaseEdge, dishDepth, sdfGill, sdfPipe } from './spine.js';

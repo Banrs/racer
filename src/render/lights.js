@@ -119,6 +119,8 @@ class Lights {
   // Drops the static lights and re-sizes the light grid for the current world (TERRAIN); call before a new world's addStatic().
   reset() {
     this.statics = [];
+    if (this.staticBuf) this.staticBuf.destroy();
+    this.staticBuf = storageBuffer('static-lights', 64 * 4);
     this._allocCells();
     this.version++;
   }

@@ -375,13 +375,15 @@ function uploadCarLods(lods, label) {
 }
 
 async function carTexture(label, format, image, fallback) {
-  const d = gpu.device, width = image?.width || 1, height = image?.height || 1;
+  const hasImage = !!(image && image.width > 0 && image.height > 0);
+  const d = gpu.device, width = hasImage ? image.width : 1, height = hasImage ? image.height : 1;
   const mips = mipCount(width, height);
   const tex = texture(label, format, width, height, {
     mips, usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_DST | GPUTextureUsage.RENDER_ATTACHMENT,
   });
-  if (image) {
+  if (hasImage) {
     d.queue.copyExternalImageToTexture({ source: image }, { texture: tex, premultipliedAlpha: false }, [width, height]);
+    image.close?.();
     if (mips > 1) {
       const pipeline = await fullscreenPipeline('car-texture-mip', WGSL_DOWN_COLOR, [{ format }]);
       const enc = d.createCommandEncoder({ label });
@@ -467,10 +469,14 @@ class Cars {
       const body = uploadCarLods(bodyLods, `car-body-${tag}`);
       const front = uploadCarLods(buildCarLods(m.wheel, 6500, 2400), `car-front-${tag}`);
       const rear = m.wheelRear ? uploadCarLods(buildCarLods(m.wheelRear, 6500, 2400), `car-rear-${tag}`) : front;
+      const liveryImg = m.textures?.livery, detailImg = m.textures?.detail;
       const [mask, detail] = await Promise.all([
-        m.textures?.livery ? carTexture(`car-livery-${tag}`, maskFormat, m.textures.livery) : defaultMask,
-        m.textures?.detail ? carTexture(`car-detail-${tag}`, detailFormat, m.textures.detail) : defaultDetail,
+        liveryImg?.width ? carTexture(`car-livery-${tag}`, maskFormat, liveryImg) : defaultMask,
+        detailImg?.width ? carTexture(`car-detail-${tag}`, detailFormat, detailImg) : defaultDetail,
       ]);
+      // Release uploaded ImageBitmap references while keeping truthy flags for shader generation and livery checks.
+      if (liveryImg?.close) m.textures.livery = true;
+      if (detailImg?.close) m.textures.detail = true;
       const materialGroup = d.createBindGroup({ label: `car-materials-${tag}`, layout: materialLayout, entries: [
         { binding: 0, resource: display }, { binding: 1, resource: materialSampler }, { binding: 2, resource: mask },
         { binding: 3, resource: detail }, { binding: 4, resource: { buffer: this.liveryBuf } },
@@ -652,20 +658,31 @@ class Cars {
       lod[i * 2 + 1] = distance <= shadowScale * radius ? 0 : 1;
     }
     // Per-view culling and runs of consecutive cars with the same model and LOD.
+    // Far shadow cascades (v >= 3: cascades 2-3, 150-750 m) use LOD 2; near cascades keep 0|1.
     const shadows = renderer.shadows.views, sunUp = view.data[V.sunDir + 3];
     for (let v = 0; v <= shadows.length; v++) {
       const runs = this.runs[v] ??= [];
       runs.length = 0;
       if (v && !sunUp) continue;
-      const frustum = v ? shadows[v - 1] : view, sh = v > 0 ? 1 : 0;
+      const frustum = v ? shadows[v - 1] : view, sh = v > 0 ? 1 : 0, farShadow = v >= 3;
       for (let i = 0; i < this.visible; i++) {
         const o = i * IF;
         if (!sphereInFrustum(frustum.planes, frustum.planeCount, this.body[o + 3], this.body[o + 7] + 0.55, this.body[o + 11], this.body[o + 25])) continue;
-        const key = this.modelIndex[i] * 3 + lod[i * 2 + sh], L = runs.length;
+        const level = farShadow ? 2 : lod[i * 2 + sh];
+        const key = this.modelIndex[i] * 3 + level, L = runs.length;
         if (L && runs[L - 3] === key && runs[L - 2] + runs[L - 1] === i) runs[L - 1]++;
         else runs.push(key, i, 1);
       }
     }
+  }
+
+  hasGlazing() {
+    const runs = this.runs?.[0];
+    if (!this.lensPipeline || !runs?.length) return false;
+    for (let r = 0; r < runs.length; r += 3) {
+      if (this.slots[Math.floor(runs[r] / 3)].optics.length) return true;
+    }
+    return false;
   }
 
   drawGlazing(pass, renderer) {
@@ -676,12 +693,16 @@ class Cars {
       this.lensView = renderer.main.ubo;
       this.lensGroup = bindGroup(this.lensPipeline, 0, [this.lensView, this.lensSky, sampler('linear')], 'car-glazing');
     }
+    let bound = false;
     for (let r = 0; r < runs.length; r += 3) {
       const optics = this.slots[Math.floor(runs[r] / 3)].optics;
       if (!optics.length) continue;
-      pass.setPipeline(this.lensPipeline);
-      pass.setBindGroup(0, this.lensGroup);
-      pass.setVertexBuffer(1, this.bodyBuf);
+      if (!bound) {
+        pass.setPipeline(this.lensPipeline);
+        pass.setBindGroup(0, this.lensGroup);
+        pass.setVertexBuffer(1, this.bodyBuf);
+        bound = true;
+      }
       for (const mesh of optics) {
         pass.setVertexBuffer(0, mesh.vb);
         pass.setIndexBuffer(mesh.ib, mesh.indexFormat);

@@ -172,20 +172,38 @@ class GI {
       computePassPipeline('gi-denoise', DENOISE_CS, 'denoise'),
     ]);
     this.ubo = uniformBuffer('gi', 32);
+    this._dummyView = texture('gi-dummy', 'rgba16float', 1, 1, { usage: GPUTextureUsage.TEXTURE_BINDING }).createView();
+    this.view = this._dummyView;
+  }
+  _free() {
+    for (const t of this.textures) t.destroy();
+    this.textures = [];
+    this.raw = this.out = this.hist = null;
+    this.gTrace = this.gDenoise = null;
+    this.view = this._dummyView;
+  }
+  setEnabled(enabled) {
+    enabled = !!enabled;
+    if (enabled === this.enabled) return false;
+    this.enabled = enabled;
+    if (this._size) this.resize(...this._size);
+    return true;
   }
   resize(w, h, viewUbo, depthView, normalView, velView, histViews, velHistViews) {
-    for (const t of this.textures) t.destroy();
-    const U = GPUTextureUsage, hw = Math.max(1, w >> 1), hh = Math.max(1, h >> 1);
+    this._size = [w, h, viewUbo, depthView, normalView, velView, histViews, velHistViews];
+    this._free();
+    this.hw = Math.max(1, w >> 1); this.hh = Math.max(1, h >> 1);
+    this._res = { viewUbo, depthView, normalView, velView, histViews, velHistViews };
+    this.cleared = false;
+    if (!this.enabled) return;
+    const U = GPUTextureUsage;
     const use = U.TEXTURE_BINDING | U.STORAGE_BINDING | U.COPY_SRC | U.COPY_DST | U.RENDER_ATTACHMENT;
-    const mkTex = (label) => texture(label, 'rgba16float', hw, hh, { usage: use });
+    const mkTex = (label) => texture(label, 'rgba16float', this.hw, this.hh, { usage: use });
     this.raw = mkTex('gi-raw'); this.out = mkTex('gi'); this.hist = mkTex('gi-hist');
     this.textures = [this.raw, this.out, this.hist];
     this.view = this.out.createView();
-    this.hw = hw; this.hh = hh;
-    this._res = { viewUbo, depthView, normalView, velView, histViews, velHistViews };
     this.gDenoise = bindGroup(this.pDenoise, 0, [viewUbo, this.ubo, this.raw, this.hist, velView, this.out]);
     this.bindTrace();
-    this.cleared = false;
   }
   // world-dependent inputs: shadows, the sky-only irradiance probe and the terrain's near height map
   setWorld(shadows, irrSkyView, terrain, nearInfo) {
@@ -195,16 +213,17 @@ class GI {
   // (also after the shadow cascades are re-created)
   bindTrace() {
     const R = this._res, W = this._world;
-    if (!R || !W) { this.gTrace = null; return; }
+    if (!this.enabled || !this.raw || !R || !W) { this.gTrace = null; return; }
     this.gTrace = R.histViews.map((hv, i) => bindGroup(this.pTrace, 0, [
       R.viewUbo, this.ubo, R.depthView, R.normalView, hv, sampler('linear'),
       W.shadows.ubo, W.shadows.arrayView, sampler('shadow'), W.irrSkyView, W.terrain.heightNear, this.raw, R.velHistViews[i],
     ]));
   }
   run(enc, latest, reset) {
+    if (!this.enabled || !this.out) return;
     const N = this._world?.nearInfo;
     gpu.device.queue.writeBuffer(this.ubo, 0, new Float32Array([this.rays, this.maxDist, reset ? 1 : 0.1, this.albedo, ...(N || [0, 0, 1, 1])]));
-    if (!this.enabled || !this.gTrace) {
+    if (!this.gTrace) {
       if (!this.cleared) { clearTextures(enc, 'gi-clear', [this.out, this.hist]); this.cleared = true; }
       return;
     }

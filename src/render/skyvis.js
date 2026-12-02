@@ -127,23 +127,41 @@ class SkyVis {
       computePassPipeline('skyvis-denoise', DENOISE_CS, 'denoise'),
     ]);
     this.ubo = uniformBuffer('skyvis', 16);
+    this._dummyView = texture('skyvis-dummy', 'rgba16float', 1, 1, { usage: GPUTextureUsage.TEXTURE_BINDING }).createView();
+    this.view = this._dummyView;
+  }
+  _free() {
+    for (const t of this.textures) t.destroy();
+    this.textures = [];
+    this.raw = this.acc = this.hist = this.out = null;
+    this.gTrace = this.gDenoise = null;
+    this.view = this._dummyView;
+  }
+  setEnabled(enabled) {
+    enabled = !!enabled;
+    if (enabled === this.enabled) return false;
+    this.enabled = enabled;
+    if (this._size) this.resize(...this._size);
+    return true;
   }
   // aoTex: the screen-space occlusion texture (ssao.tex), the same size as this pass's targets
   resize(w, h, viewUbo, depthView, normalView, velView, aoTex) {
-    for (const t of this.textures) t.destroy();
-    const U = GPUTextureUsage, hw = Math.max(1, w >> 1), hh = Math.max(1, h >> 1);
-    const mk = (label, usage) => texture(label, 'rgba16float', hw, hh, { usage });
+    this._size = [w, h, viewUbo, depthView, normalView, velView, aoTex];
+    this._free();
+    this.hw = Math.max(1, w >> 1); this.hh = Math.max(1, h >> 1);
+    this._res = { viewUbo, depthView, normalView };
+    this.fresh = true;
+    if (!this.enabled) return;
+    const U = GPUTextureUsage;
+    const mk = (label, usage) => texture(label, 'rgba16float', this.hw, this.hh, { usage });
     this.raw = mk('skyvis-raw', U.TEXTURE_BINDING | U.STORAGE_BINDING);
     this.acc = mk('skyvis-acc', U.TEXTURE_BINDING | U.STORAGE_BINDING | U.COPY_SRC);
     this.hist = mk('skyvis-hist', U.TEXTURE_BINDING | U.COPY_DST);
     this.out = mk('skyvis-ao', U.TEXTURE_BINDING | U.STORAGE_BINDING);
     this.textures = [this.raw, this.acc, this.hist, this.out];
     this.view = this.out.createView();
-    this.hw = hw; this.hh = hh;
-    this._res = { viewUbo, depthView, normalView };
     this.gDenoise = bindGroup(this.pDenoise, 0, [viewUbo, this.ubo, this.raw, this.hist, velView, aoTex, this.acc, this.out, normalView]);
     this._bindTrace();
-    this.fresh = true;
   }
   // rt: the built RtScene of the current world, or null while there is none
   setScene(rt) {
@@ -152,7 +170,7 @@ class SkyVis {
   }
   _bindTrace() {
     const R = this._res, rt = this.rt;
-    this.gTrace = R && rt && rt.tris ? bindGroup(this.pTrace, 0, [R.viewUbo, this.ubo, R.depthView, R.normalView, rt.nodes, rt.tris, this.raw]) : null;
+    this.gTrace = this.enabled && this.raw && R && rt && rt.tris ? bindGroup(this.pTrace, 0, [R.viewUbo, this.ubo, R.depthView, R.normalView, rt.nodes, rt.tris, this.raw]) : null;
   }
   // true when this frame's lighting should read `view` in place of the screen-space occlusion texture
   get active() { return this.enabled && !!this.gTrace; }

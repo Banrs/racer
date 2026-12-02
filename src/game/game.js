@@ -249,8 +249,7 @@ class Game {
 
   get player() { return this.race ? this.race.player : null; }
 
-  // Player lap telemetry, in the trace format of tools/spapace.mjs ({ standard: { duration, length, samples } }), so a
-  // driven lap compares with the reference laps (research/f1/pace_f1.py). The last completed lap is kept in
+  // Player lap telemetry ({ standard: { duration, length, samples } }). The last completed lap is kept in
   // this.lastLapTrace / 'alpenglow.lastLap', the fastest in this.bestLapTrace / 'alpenglow.bestLap' (localStorage);
   // window.__ag.game.saveLap() downloads the fastest as JSON.
   _recordLap(car, race) {
@@ -263,7 +262,7 @@ class Game {
         if (car.lastLap <= car.bestLap + 1e-6) {
           this.bestLapTrace = lap;
           try { localStorage.setItem('alpenglow.bestLap', JSON.stringify(lap)); } catch { /* storage unavailable */ }
-          // hotlap on the dev server: the fastest lap lands in shots/hotlap-best.json (tools/serve.mjs /__save)
+          // hotlap on a dev server with /__save: post the fastest lap as hotlap-best.json
           if (this.dev && car.isPlayer) this._postLap('hotlap-best.json', lap);
         }
         if (this.dev && car.isPlayer) this._postLap(`hotlap-${Date.now()}.json`, lap);
@@ -467,7 +466,7 @@ class Game {
         this.camera.reset();
       }
     }
-    // the camera reads the same interpolated pose the car is drawn with (see camera.js and tools/camtest.mjs)
+    // the camera reads the same interpolated pose the car is drawn with (see camera.js)
     const fi = pl ? race.playerIndex : this.follow, fc = cars[fi], frs = this.rs[fi];
     if (this.fx) this.fx.camVel = fc.vel;
     this._car.headPose = this.heads[fi]?.pose;

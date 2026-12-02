@@ -431,11 +431,11 @@ fn remaining(dist: f32, centre: f32, width: f32, scale: f32) -> f32 {
 fn lodCutoffs(T: TypeI, dist: f32, size: f32, hasImp: bool) -> u32 {
   // Authored bands and widths are in metres. Quality and plant size are independent of render resolution.
   var scales = vec2f(cu.k.z);
-  if (hasImp) { scales = max(cu.k.xy, vec2f(1.0, 0.85)) * clamp(size, 0.8, 1.35); }
+  if (hasImp) { scales = cu.k.xy * clamp(size, 0.8, 1.35); }
   let full = remaining(dist, T.lod.x, T.lod.z, scales.x);
   let reduced = remaining(dist, T.lod.y, T.lod.w, scales.y);
-  var caster = reduced; // plants without an impostor cast with the reduced mesh until their final fade
-  if (hasImp) { caster = remaining(dist, T.lod.x, T.lod.z, cu.k.x); }
+  // Trees with an impostor cast reduced-mesh shadows within the full-mesh band, and impostor shadows beyond.
+  let caster = select(reduced, full, hasImp);
   return pack4x8unorm(vec4f(full, reduced, caster, 0.0));
 }
 @compute @workgroup_size(64) fn cull(@builtin(global_invocation_id) gid: vec3u) {

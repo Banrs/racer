@@ -5,8 +5,8 @@
 //             Back respawn · Start pause
 import { clamp } from '../core/math.js';
 
-// Digital keys -> analogue steer / throttle / brake. Pure (no DOM), so tools/keytest.mjs drives the car through
-// exactly this code. keys: { left, right, up, down } booleans; speed in m/s.
+// Digital keys -> analogue steer / throttle / brake. Pure (no DOM); keys: { left, right, up, down } booleans;
+// speed in m/s.
 //
 // A key is on or off; the shaping only decides how the car gets from one to the other, and it is kept simple and
 // predictable, like a well-behaved racing-game keyboard filter:
@@ -130,7 +130,7 @@ class Input {
     const k = this.keys, pr = this.pressed, s = this.state, a = this.actions;
     const down = (...codes) => codes.some((c) => k.has(c));
     const hit = (...codes) => codes.some((c) => pr.has(c));
-    // ---- keyboard (shaped by KeyShaper, which runs headless in tools/keytest.mjs too)
+    // ---- keyboard (shaped by KeyShaper)
     const kk = this._kk;
     kk.left = down('ArrowLeft', 'KeyA'); kk.right = down('ArrowRight', 'KeyD');
     kk.up = down('ArrowUp', 'KeyW'); kk.down = down('ArrowDown', 'KeyS', 'Space');      // Space is a brake pedal, not the handbrake

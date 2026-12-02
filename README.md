@@ -31,7 +31,7 @@ See [HANDOFF.md](HANDOFF.md) for current project status and open items, and [doc
   - `src/world/` (`carassets.js`, `carslot.js`, `geom.js`, plus `terrain/`, `track/`, `trackside/`, `vegetation/`, `circuits/`, `cars/`, and `people/` with `rig.js` + `rigmath.js`)
 - `server/` — Node.js multiplayer race server (`main.mjs`, `room.mjs`, `server.mjs`, `standalone.mjs`, `ws.mjs`, `macos/install.sh`)
 - `tools/` — Build, headless sim, multiplayer test tools (`bots.mjs`, `netlag.mjs`, `smoke.mjs`), asset importers (`import_car.py`, `import_fbx.py`, `import_driver.mjs`, `import_helmet.py`), and `tools/rb17/`
-- `test/` — `node --test` suite (`car-lod.test.mjs`, `driver.test.mjs`, `meshindices.test.mjs`, `net.test.mjs`, `packing.test.mjs`, `race.test.mjs`, `rb17-lights.test.mjs`, `server.test.mjs`, `start.test.mjs`)
+- `test/` — `node --test` suite (`car-lod.test.mjs`, `driver.test.mjs`, `meshindices.test.mjs`, `net.test.mjs`, `packing.test.mjs`, `race.test.mjs`, `rb17-lights.test.mjs`, `render-polish.test.mjs`, `server.test.mjs`, `start.test.mjs`)
 - `docs/` — [Multiplayer guide](docs/MULTIPLAYER.md) and [Red Bull RB17 guide](docs/RB17.md)
 
 ## Cars and credits

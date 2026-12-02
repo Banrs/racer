@@ -1,7 +1,7 @@
 // Cameras: chase, bonnet, nose and wing views, the two onboards (T-cam and cockpit), and a slow orbit for the
 // title screen.
 //
-// Smoothness rules (tools/camtest.mjs measures them at 60 Hz, 144 Hz and an uneven frame time):
+// Smoothness rules:
 //  - the camera reads ONLY the interpolated render pose of the car (Car.sampleRender at race.alpha), the same pose the
 //    car is drawn with, plus smooth scalar telemetry; never raw fixed-step positions or accelerations
 //  - every follow term is a critically damped spring advanced with its exact solution, so it is frame-rate independent

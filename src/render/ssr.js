@@ -659,23 +659,35 @@ class SSR {
     ]);
     this.ubo = uniformBuffer('ssr', 32);
     this.rtUbo = uniformBuffer('ssr-rt', 32);
+    this._dummyView = texture('ssr-dummy', 'rgba16float', 1, 1, { usage: GPUTextureUsage.TEXTURE_BINDING }).createView();
+    this.view = this._dummyView;
+  }
+  _free() {
+    for (const t of this.textures) t.destroy();
+    this.textures = [];
+    this.hiz = this.trace = this.out = this.hist = null;
+    this.gCopy = this.gDown = this.gTrace = this.gTemporal = null;
+    this.view = this._dummyView;
   }
   // w, h: scene resolution. histViews: the post chain's two resolved-frame textures (radiance source), velHistViews
   // their motion vectors.
   resize(w, h, viewUbo, depthView, normalView, materialView, velView, histViews, velHistViews) {
     this._size = [w, h, viewUbo, depthView, normalView, materialView, velView, histViews, velHistViews];
-    for (const t of this.textures) t.destroy();
+    this._free();
+    this.w = w; this.h = h;
+    this.hw = Math.max(1, Math.ceil(w / this.div)); this.hh = Math.max(1, Math.ceil(h / this.div));
+    this.cleared = false;
+    this.fresh = true;
+    if (!this.enabled) return;
     const U = GPUTextureUsage;
     const levels = Math.min(HIZ_LEVELS, 1 + Math.floor(Math.log2(Math.max(w, h))));
     this.hiz = texture('hiz', 'r32float', w, h, { mips: levels, usage: U.TEXTURE_BINDING | U.STORAGE_BINDING });
     this.levels = levels;
-    const hw = Math.max(1, Math.ceil(w / this.div)), hh = Math.max(1, Math.ceil(h / this.div));
     const su = U.TEXTURE_BINDING | U.STORAGE_BINDING | U.COPY_SRC | U.COPY_DST | U.RENDER_ATTACHMENT;
-    const mkTex = (label) => texture(label, 'rgba16float', hw, hh, { usage: su });
+    const mkTex = (label) => texture(label, 'rgba16float', this.hw, this.hh, { usage: su });
     this.trace = mkTex('ssr-trace'); this.out = mkTex('ssr-out'); this.hist = mkTex('ssr-hist');
     this.textures = [this.hiz, this.trace, this.out, this.hist];
     this.view = this.out.createView();
-    this.hw = hw; this.hh = hh; this.w = w; this.h = h;
     const mipView = (m) => this.hiz.createView({ baseMipLevel: m, mipLevelCount: 1 });
     this.gCopy = bindGroup(this.pCopy, 0, [depthView, mipView(0)]);
     this.gDown = [];
@@ -683,15 +695,17 @@ class SSR {
     const lin = sampler('linear'), hizAll = this.hiz.createView();
     this.gTrace = histViews.map((hv, i) => bindGroup(this.pTrace, 0, [viewUbo, this.ubo, hizAll, normalView, materialView, hv, lin, this.trace, velView, ...(this.prevVel ? [velHistViews[i]] : [])]));
     this.gTemporal = velHistViews.map((vh) => bindGroup(this.pTemporal, 0, [viewUbo, this.ubo, this.trace, this.hist, velView, lin, this.out, vh, normalView, materialView]));
-    this.cleared = false;
   }
-  // Half or full resolution; the caller re-binds whatever samples this.view afterwards.
-  setDivisor(div) {
-    if (div === this.div) return false;
+  // Enable/disable and half or full resolution; the caller re-binds whatever samples this.view afterwards.
+  setQuality(enabled, div) {
+    enabled = !!enabled;
+    const changed = enabled !== this.enabled || (enabled && div !== this.div);
+    this.enabled = enabled;
     this.div = div;
-    if (this._size) this.resize(...this._size);
-    return true;
+    if (changed && this._size) this.resize(...this._size);
+    return changed;
   }
+  setDivisor(div) { return this.setQuality(this.enabled, div); }
   // The world the rays go on into. res: { rt (RtScene), cars (Cars), terrain (generateTerrain result), farfield,
   // shadows, atmosphere, clouds, lights, signTex }; call again whenever one of them re-creates a resource.
   bindWorld(res) {
@@ -708,14 +722,16 @@ class SSR {
   }
   // latest: index of the post chain's most recently resolved frame
   run(enc, latest, reset) {
+    if (!this.enabled || !this.out) return;
     const d = gpu.device, C = this.cars;
-    d.queue.writeBuffer(this.ubo, 0, new Float32Array([this.maxRough, this.maxRough * 0.72, this.iterations, 0.25, 0.14, reset ? 1 : 0, this.levels - 1, this.div]));
+    d.queue.writeBuffer(this.ubo, 0, new Float32Array([this.maxRough, this.maxRough * 0.72, this.iterations, 0.25, 0.14, reset || this.fresh ? 1 : 0, this.levels - 1, this.div]));
     d.queue.writeBuffer(this.rtUbo, 0, new Float32Array([C?.visible ?? 0, C?.blas?.triBase ?? 0, C?.count ?? 0, this.world ? 1 : 0, this.parts, this.reach, 0, 0]));
-    if (!this.enabled || !this.gWorld) {
+    if (!this.gWorld) {
       if (!this.cleared) { clearTextures(enc, 'ssr-clear', [this.out, this.hist]); this.cleared = true; }
       return;
     }
     this.cleared = false;
+    this.fresh = false;
     // three passes so the developer profiler times the depth pyramid, the rays and the resolve separately
     let c = enc.beginComputePass({ label: 'hiz' });
     dispatch2D(c, this.pCopy, this.gCopy, this.w, this.h);

@@ -188,13 +188,13 @@ class Renderer {
   // 'low' | 'medium' | 'high' | 'ultra' | 'auto' (= high): the light-transport features of this renderer
   setLightQuality(q) {
     const t = q === 'auto' || !q ? 'high' : q;
+    let rebind = false;
     // reflections: the roughest surface traced and the trace length
-    this.ssr.enabled = t !== 'low';
     this.ssr.maxRough = { medium: 0.4, high: 0.62, ultra: 0.75 }[t] || 0.6;
     // rays the screen cannot answer are traced through the world on High and Ultra (Medium: screen space only)
     this.ssr.world = t === 'high' || t === 'ultra';
-    // Ultra traces a ray for every pixel, the other tiers one per 2 x 2 (a new size means new bindings)
-    if (this.ssr.setDivisor(t === 'ultra' ? 1 : 2) && this.targets) this._bindLighting();
+    // Ultra traces a ray for every pixel, the other tiers one per 2 x 2 (a new size or enable toggle means new bindings)
+    if (this.ssr.setQuality(t !== 'low', t === 'ultra' ? 1 : 2)) rebind = true;
     this.ssr.iterations = { medium: 36, high: 56, ultra: 80 }[t] || 56;
     // sun shadows: cascade resolution, and how far the last cascade reaches (large structures keep their shadows
     // out to 750 m on High and Ultra); a new resolution makes everything that sampled the cascades rebind
@@ -205,14 +205,14 @@ class Renderer {
     this.shadows.casterDistance = t === 'low' || t === 'medium' ? 700 : 950;
     if (this.shadows.setResolution(res)) { this.lights.version++; this.gi.bindTrace(); }
     // ground bounce: rays per pixel (Low: an analytic stand-in in the lighting pass)
-    this.gi.enabled = t !== 'low';
+    if (this.gi.setEnabled(t !== 'low')) rebind = true;
     this.gi.rays = { medium: 1, high: 2, ultra: 8 }[t] || 2;
     // ambient occlusion: horizon slices x steps per pixel (the denoiser accumulates them over frames)
     [this.ssao.slices, this.ssao.steps] = { low: [2, 3], medium: [2, 4], high: [3, 5], ultra: [5, 7] }[t] || [3, 5];
     // sky occlusion traced through the venue (roofs, garages, walls): rays per pixel; Low and Medium go without
-    const sky = t === 'high' || t === 'ultra';
     this.skyvis.rays = t === 'ultra' ? 4 : 1; this.skyvis.maxDist = t === 'ultra' ? 70 : 45;
-    if (sky !== this.skyvis.enabled) { this.skyvis.enabled = sky; if (sky) this.skyvis.fresh = true; if (this.targets) this._bindLighting(); }
+    if (this.skyvis.setEnabled(t === 'high' || t === 'ultra')) rebind = true;
+    if (rebind && this.targets) this._bindLighting();
   }
 
   add(drawable) { this.drawables.push(drawable); }
@@ -362,7 +362,7 @@ class Renderer {
     this.vol.prepare(this.lights.level, dt, this.resetHistory);
     this.farfield.update(enc, this.sunDir, this.time);
     this.atmo.probeCam = view.pos;
-    this.atmo.update(enc, this.sunDir, view.pos[1]);
+    this.atmo.update(enc, this.sunDir, view.pos[1], this.resetHistory);
     if (this.lights.version !== this.lightsVersion || this.vol.version !== this.volVersion || this.clouds.version !== this.cloudsVersion) this._bindLighting();
     this.lights.upload();
     const sunC = this.atmo.sunColor;
@@ -448,8 +448,8 @@ class Renderer {
     drawFullscreen(enc, this.lighting.pipeline, [this.litView], [this.lightGroup.lit], 'lighting', [0, 0, 0, 1]);
     // sky, lake, aerial perspective, cloud and froxel light over the lit surfaces
     drawFullscreen(enc, this.lighting.atmoPipeline, [this.hdrView], [this.lightGroup.atmo], 'atmosphere', [0, 0, 0, 1]);
-    if (this.onTransparent) {
-      // forward pass for particles: blends over the lit scene, tested against (but not writing) scene depth
+    if (this.onTransparent && (this.onTransparent.hasWork?.() ?? true)) {
+      // Glazing, rain and particles blend over the lit scene using read-only scene depth.
       const pass = enc.beginRenderPass({
         // particles also blend their own motion into the velocity target, so TAA and motion blur follow them
         label: 'transparent', colorAttachments: [{ view: this.hdrView, loadOp: 'load', storeOp: 'store' }, { view: this.gViews[3], loadOp: 'load', storeOp: 'store' }],

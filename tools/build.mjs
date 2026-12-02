@@ -8,11 +8,11 @@
 //   --carassets  use this file as world/carassets.js instead of src/world/carassets.js (another set of car models)
 //   --single-player  no Multiplayer on the title menu (a copy that cannot reach a race server: the claude.ai artifact)
 //                    and no embedded race server
-//   --check      build in memory and exit 1 if the output differs from the file on disk
+//   --check      build in memory and exit 1 if the file on disk differs semantically (ignoring raw deflate bytes)
 //
 // The race server rides along in the same file (unless --single-player): server/standalone.mjs and the server modules
 // it imports, as an inert <script type=text/plain> block at the end. It does not repeat the game modules it shares
-// (the race simulation, tracks, net codec): it takes them from the game's own script in the same file, by position.
+// (the race simulation, tracks, net codec): it inflates just the shared blocks of the game's module registry.
 // The Multiplayer › Host a race page gives the one-line `node -e` command that reads the file and runs the block.
 //
 // The build is a text transform, so modules keep to a shape it can rely on (anything else is an error):
@@ -20,6 +20,8 @@
 //    server modules may also import Node's own modules, `import x from 'node:x';` or named),
 //  - a module exports with at most one `export { a, b };` line, which is the last line of the file.
 import fs from 'node:fs';
+import { deflateRawSync, inflateRawSync } from 'node:zlib';
+import { base64Bytes } from '../src/core/binary.js';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { createHash } from 'node:crypto';
@@ -27,7 +29,7 @@ import { createHash } from 'node:crypto';
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const SRC = path.join(ROOT, 'src');
 const ENTRY = 'main.js';
-const PLACEHOLDER = '/* @modules */\n';
+const PLACEHOLDER = '<!-- @game -->';
 const SERVER_ENTRY = '../server/standalone.mjs';            // (registry ids are relative to src/)
 const SERVER_TAG = '<script type=text/plain id=alpenglow-server>';
 
@@ -78,7 +80,7 @@ function transform(id, text, node = false) {
   return { deps, code: out.join('\n') + '\n' };
 }
 
-function build({ carassets, singlePlayer } = {}) {
+function build({ carassets, singlePlayer, level = 6 } = {}) {
   const modules = new Map();
   const order = [];
   const visit = (id, chain) => {
@@ -94,7 +96,10 @@ function build({ carassets, singlePlayer } = {}) {
     order.push(id);
   };
   visit(ENTRY, []);
-  const template = fs.readFileSync(path.join(SRC, 'index.html'), 'utf8');
+  const template = fs.readFileSync(path.join(SRC, 'index.html'), 'utf8')
+    .replace('/* @font-license */', () => '/*\n' + fs.readFileSync(path.join(SRC, 'ui/fonts/OFL.txt'), 'utf8') + '*/')
+    .replace(/url\((ui\/fonts\/[a-z-]+\.woff2)\)/g, (_, file) =>
+      'url(data:font/woff2;base64,' + fs.readFileSync(path.join(SRC, file)).toString('base64') + ')');
   if (template.split(PLACEHOLDER).length !== 2) throw new BuildError(`src/index.html must contain ${PLACEHOLDER.trim()} once`);
   const server = singlePlayer ? null : serverModules(modules);
   // the build's version: a hash of all the code (game and server). Network players must have the same one.
@@ -103,24 +108,41 @@ function build({ carassets, singlePlayer } = {}) {
   for (const id of server?.order || []) hash.update(server.own.get(id).code);
   const version = hash.digest('hex').slice(0, 10);
   const flags = `const __BUILD = '${version}';\n` + (singlePlayer ? 'const __SINGLE_PLAYER = true;\n' : '');
-  const [before, after] = template.split(PLACEHOLDER);
-  // each module's registry entry, and where it sits in the output (the server takes its shared modules from there)
-  const at = new Map();
-  let pos = before.length + flags.length, body = '';
+  // Preserve execution order. A standalone host can read the shared blocks without unpacking renderer assets.
+  const rawBlocks = [];
   for (const id of order) {
-    const head = `/* ==== ${id} ==== */\n`, entry = `__m["${id}"] = (() => {\n${modules.get(id).code}})();`;
-    at.set(id, [pos + head.length, pos + head.length + entry.length]);
-    body += head + entry + '\n\n';
-    pos += head.length + entry.length + 2;
+    const kind = server?.shared.has(id) ? 'shared' : 'client';
+    if (rawBlocks.at(-1)?.kind !== kind) rawBlocks.push({ kind, entries: [] });
+    rawBlocks.at(-1).entries.push(`/* ==== ${id} ==== */\n__m["${id}"] = (() => {\n${modules.get(id).code}})();\n`);
   }
-  if (body.includes('</script')) throw new BuildError('a module contains "</script", which ends the page\'s script early (write <\\/script)');
-  let html = before + flags + body + after;
-  if (server) {
-    const end = html.lastIndexOf('</body>');
-    if (end < 0) throw new BuildError('src/index.html must end with </body>');
-    html = html.slice(0, end) + serverBlock(server, order, at, version) + html.slice(end);
-  }
-  return { html, count: order.length, version };
+  const blocks = rawBlocks.map(({ kind, entries }) => ({ kind, body: entries.join('\n') }));
+  const packed = blocks.map(({ kind, body }) => {
+    const bytes = deflateRawSync(Buffer.from(body), { level });
+    return `<script type=text/plain data-ag=${kind}>${bytes.toString('base64')}</script>`;
+  }).join('\n');
+  const prologue = "(() => {\n'use strict';\n" + flags + 'const __m = Object.create(null);';
+  const bootstrap = `<script>
+(async () => {
+  ${base64Bytes}
+  const nodes = document.querySelectorAll('script[data-ag]');
+  const parts = await Promise.all(Array.from(nodes, node => {
+    const bytes = base64Bytes(node.textContent);
+    node.remove();
+    return new Response(new Blob([bytes]).stream().pipeThrough(new DecompressionStream('deflate-raw'))).text();
+  }));
+  const script = document.createElement('script');
+  script.textContent = [${JSON.stringify(prologue)}, ...parts, '})();'].join('\\n');
+  document.body.append(script);
+  script.remove();
+})().catch(error => {
+  const diagnostic = document.getElementById('diag');
+  diagnostic.hidden = false;
+  diagnostic.textContent = 'Could not unpack Alpenglow. ' + error.message;
+});
+</script>`;
+  const game = [packed, bootstrap, server && serverBlock(server, version)].filter(Boolean).join('\n');
+  const html = template.replace(PLACEHOLDER, () => game);
+  return { html, count: order.length, version, blocks };
 }
 
 // The embedded race server's own modules (server/), and the game modules it shares, in dependency order.
@@ -145,20 +167,79 @@ function serverModules(game) {
   return { own, order, shared };
 }
 
-// The embedded race server: its own modules, plus the positions of the game modules it shares.
-function serverBlock({ own, order, shared }, gameOrder, at, version) {
-  const spans = gameOrder.filter((id) => shared.has(id)).map((id) => at.get(id));
+// The race host reads the same dependency-closed simulation blocks as the browser.
+function serverBlock({ own, order }, version) {
   const code = `'use strict';
 // Alpenglow race server (server/standalone.mjs), run by the command on the Multiplayer › Host a race page.
 const __BUILD = '${version}';
 const __m = Object.create(null);
 {
   const html = require('node:fs').readFileSync(gameFile, 'utf8');
-  for (const [a, b] of ${JSON.stringify(spans)}) new Function('__m', '"use strict";\\n' + html.slice(a, b))(__m);
+  const blocks = html.matchAll(/<script type=text[/]plain data-ag=shared>([^<]+)<[/]script>/g);
+  const inflate = require('node:zlib').inflateRawSync;
+  for (const match of blocks) new Function('__m', '"use strict";\\n' + inflate(Buffer.from(match[1], 'base64')).toString('utf8'))(__m);
 }
 ` + order.map((id) => `/* ==== ${id.slice(3)} ==== */\n__m["${id}"] = (() => {\n${own.get(id).code}})();\n`).join('\n');
   if (code.includes('</script')) throw new BuildError('the server code must not contain "</script"');
   return `${SERVER_TAG}\n${code}</script>\n`;
+}
+
+const PACKED_BLOCK = /<script type=text\/plain data-ag=([^\s>]+)>([^<]*)<\/script>/g;
+const BASE64 = /^[A-Za-z0-9+/]+={0,2}$/;
+
+// Unpack an Alpenglow HTML bundle into its surrounding segments and inflated module blocks.
+function unpackHtml(html) {
+  const segments = [];
+  const blocks = [];
+  let cursor = 0;
+  for (const match of html.matchAll(PACKED_BLOCK)) {
+    const [full, kind, payload] = match;
+    if (kind !== 'shared' && kind !== 'client') {
+      throw new BuildError(`unexpected packed block kind "${kind}"`);
+    }
+    if (!payload || payload.length % 4 !== 0 || !BASE64.test(payload)) {
+      throw new BuildError(`packed block ${blocks.length} (${kind}) is not valid base64`);
+    }
+    let body;
+    try {
+      body = inflateRawSync(Buffer.from(payload, 'base64')).toString('utf8');
+    } catch (e) {
+      throw new BuildError(`packed block ${blocks.length} (${kind}) failed to inflate: ${e.message}`);
+    }
+    segments.push(html.slice(cursor, match.index));
+    blocks.push({ kind, body });
+    cursor = match.index + full.length;
+  }
+  segments.push(html.slice(cursor));
+  return { segments, blocks };
+}
+
+// Verify an HTML bundle semantically against a fresh build, ignoring differences in deflate compression bytes.
+function checkHtml(current, built, label = 'Alpenglow.html') {
+  if (current === null) throw new BuildError(`${label} does not exist: run node tools/build.mjs`);
+  const actual = unpackHtml(current);
+  const expected = unpackHtml(built.html);
+  if (actual.blocks.length !== built.blocks.length) {
+    throw new BuildError(`${label} is out of date (expected ${built.blocks.length} packed blocks, found ${actual.blocks.length}): run node tools/build.mjs`);
+  }
+  for (let i = 0; i < built.blocks.length; i++) {
+    const a = actual.blocks[i], e = built.blocks[i];
+    if (a.kind !== e.kind) {
+      throw new BuildError(`${label} is out of date (block ${i} is ${a.kind}, expected ${e.kind}): run node tools/build.mjs`);
+    }
+    if (a.body !== e.body) {
+      throw new BuildError(`${label} is out of date (block ${i} (${e.kind}) contents differ): run node tools/build.mjs`);
+    }
+  }
+  const buildHashes = (segs) => [...segs.join('').matchAll(/const __BUILD = '([a-f0-9]+)';/g)].map((m) => m[1]);
+  const actualBuilds = buildHashes(actual.segments);
+  const expectedBuilds = buildHashes(expected.segments);
+  if (actualBuilds.length !== expectedBuilds.length || actualBuilds.some((h) => h !== built.version)) {
+    throw new BuildError(`${label} is out of date (__BUILD hash mismatch, expected ${built.version}): run node tools/build.mjs`);
+  }
+  if (actual.segments.length !== expected.segments.length || actual.segments.some((seg, i) => seg !== expected.segments[i])) {
+    throw new BuildError(`${label} is out of date (template, bootstrap, or server block differs): run node tools/build.mjs`);
+  }
 }
 
 function main(argv) {
@@ -171,22 +252,28 @@ function main(argv) {
     else if (a === '--single-player') opt.singlePlayer = true;
     else throw new BuildError(`unknown option ${a}`);
   }
-  const { html, count, version } = build(opt);
+  const built = build(opt);
+  const { html, count, version } = built;
   const current = fs.existsSync(opt.out) ? fs.readFileSync(opt.out, 'utf8') : null;
   const rel = path.relative(process.cwd(), opt.out);
   if (opt.check) {
-    if (current !== html) throw new BuildError(`${rel} is out of date: run node tools/build.mjs`);
-    console.log(`${rel} is up to date (${count} modules)`);
+    checkHtml(current, built, rel);
+    console.log(`${rel} is up to date (${count} modules, version ${version})`);
     return;
   }
   if (current !== html) fs.writeFileSync(opt.out, html);
   console.log(`${rel}: ${count} modules, ${(Buffer.byteLength(html) / 1e6).toFixed(2)} MB, version ${version}${current === html ? ' (unchanged)' : ''}`);
 }
 
-try {
-  main(process.argv.slice(2));
-} catch (e) {
-  if (!(e instanceof BuildError)) throw e;
-  console.error('build: ' + e.message);
-  process.exit(1);
+const isMain = process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url);
+if (isMain) {
+  try {
+    main(process.argv.slice(2));
+  } catch (e) {
+    if (!(e instanceof BuildError)) throw e;
+    console.error('build: ' + e.message);
+    process.exit(1);
+  }
 }
+
+export { BuildError, build, unpackHtml, checkHtml };

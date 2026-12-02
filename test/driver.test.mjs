@@ -1,11 +1,11 @@
 // Driver assets (MakeHuman CC0 body + refined VTX helmet), per-driver anatomical profiles, and 22-bone IK/FK rig.
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { Buffer } from 'node:buffer';
 import { loadDriverBody } from '../src/world/people/driverasset.js';
 import { loadDriverHelmet } from '../src/world/people/helmetasset.js';
 import { DRIVER_COUNT, PROFILES, driverProfile } from '../src/world/people/profiles.js';
 import { BONE_COUNT, BONE, solveTwoBoneIK, steerWheelInfo, DriverRig, makeDriverPose } from '../src/world/people/rig.js';
+import { People } from '../src/render/people.js';
 import { PZONE } from '../src/world/people/zones.js';
 import { CAR_FERRARI_499P } from '../src/world/cars/ferrari_499p.js';
 import { CAR_FERRARI_SF26 } from '../src/world/cars/ferrari_sf26.js';
@@ -15,23 +15,7 @@ import { circuitById, DEFAULT_CIRCUIT } from '../src/world/circuits/index.js';
 import { prepareCircuit } from '../src/world/track/surveyedroad.js';
 import { getTrack } from '../src/world/track/track.js';
 
-async function loadDriverAssets() {
-  // Browser asset loaders use the native API; Node 22 needs it supplied for this fixture.
-  if (typeof Uint8Array.fromBase64 === 'function') {
-    return Promise.all([loadDriverBody(), loadDriverHelmet()]);
-  }
-  Object.defineProperty(Uint8Array, 'fromBase64', {
-    configurable: true,
-    value: (data) => Uint8Array.from(Buffer.from(data, 'base64')),
-  });
-  try {
-    return await Promise.all([loadDriverBody(), loadDriverHelmet()]);
-  } finally {
-    delete Uint8Array.fromBase64;
-  }
-}
-
-const [body, helmet] = await loadDriverAssets();
+const [body, helmet] = await Promise.all([loadDriverBody(), loadDriverHelmet()]);
 const rig = new DriverRig(body, helmet);
 
 function skinPoint(pose, p, joints, weights) {
@@ -270,4 +254,21 @@ test('CarCamera raises driving cockpit cam, reflects active rear-view, and limit
   cam.pan(300, -60, 0.016, false);
   cam.update(0.016, car);
   assert.ok(Math.hypot(cam.eye[0] - drvX, cam.eye[2] - drvZ) < 1e-4, 'driving camera ignores mouse pan once driving starts');
+});
+
+test('a driver returning to view starts motion history at the visible pose', () => {
+  const people = new People(body, helmet, 1), pose = makeDriverPose();
+  people.setPose(0, pose, true, true, false);
+  people.dirty = false;
+  people.setPose(0, null, false, false, false);
+  assert.equal(people.dirty, false);
+  pose.bones.fill(3);
+  pose.helmet.fill(4);
+  people.setPose(0, pose, true, true, false);
+  assert.deepEqual(people.prevBones, pose.bones);
+  assert.deepEqual(people.prevHelmets, pose.helmet);
+  pose.bones.fill(5);
+  people.setPose(0, pose, true, true, false);
+  assert.equal(people.prevBones[0], 3);
+  assert.equal(people.curBones[0], 5);
 });

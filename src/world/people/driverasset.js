@@ -9,87 +9,14 @@
 //   weights     4 planes of n bytes, slot 0 the largest; each vertex's four weights sum to exactly 255
 //   zones       n bytes: SUIT 0, GLOVE 1, BOOT 2, SOLE 3, BALACLAVA 4 (see zones.js)
 //   fold        n bytes: how strongly the cloth creases here when the joints bend, 0 rigid .. 255 at the joints
-//   indices     m LEB128 varints, each the zigzagged difference from the previous index (triangles, counter-clockwise
-//               seen from outside)
+//   indices     m LEB128 varints in triangle order, decoded by readMeshIndices according to DRIVER_BODY.recentIndices
 //   buildDelta  optional trailing block: f32 morphMax, then 3 planes (x, y, z) of n int8 delta-coded offsets
 //               (scaled by morphMax / 127) giving the MakeHuman CC0 lean <-> stocky driver variation morph
 // loadDriverBody() resolves to { ...metadata (bones, anchors, counts, height, ...), positions: Float32Array(3n),
 // normals: Float32Array(3n), buildDelta: Float32Array(3n), joints: Uint8Array(4n), weights: Uint8Array(4n),
 // zones: Uint8Array(n), fold: Uint8Array(n), indices: Uint32Array(m) }; the result is shared between callers.
+import { meshLoader } from './meshasset.js';
 import { DRIVER_BODY } from './driverbody.js';
 
-function decodeDriverBody(raw) {
-  const view = new DataView(raw.buffer, raw.byteOffset, raw.byteLength);
-  const n = view.getUint32(0, true), m = view.getUint32(4, true);
-  const min = [0, 1, 2].map(k => view.getFloat32(8 + k * 4, true));
-  const extent = [0, 1, 2].map(k => view.getFloat32(20 + k * 4, true));
-  let offset = 32;
-  const bytes = (count) => { const value = raw.subarray(offset, offset + count); offset += count; return value; };
-  const unzig = (value) => (value >>> 1) ^ -(value & 1);
-  const positions = new Float32Array(n * 3);
-  for (let axis = 0; axis < 3; axis++) {
-    const low = bytes(n), high = bytes(n);
-    let q = 0;
-    for (let i = 0; i < n; i++) {
-      q = (q + unzig(low[i] | (high[i] << 8))) & 65535;
-      positions[i * 3 + axis] = min[axis] + q / 65535 * extent[axis];
-    }
-  }
-  const normals = new Float32Array(n * 3);
-  const nu = bytes(n), nv = bytes(n);
-  for (let i = 0; i < n; i++) {
-    let x = nu[i] / 255 * 2 - 1, y = nv[i] / 255 * 2 - 1;
-    const z = 1 - Math.abs(x) - Math.abs(y);
-    if (z < 0) {
-      const fx = (1 - Math.abs(y)) * (x >= 0 ? 1 : -1), fy = (1 - Math.abs(x)) * (y >= 0 ? 1 : -1);
-      x = fx; y = fy;
-    }
-    const length = Math.hypot(x, y, z) || 1;
-    normals[i * 3] = x / length; normals[i * 3 + 1] = y / length; normals[i * 3 + 2] = z / length;
-  }
-  const interleave = () => {
-    const out = new Uint8Array(n * 4);
-    for (let k = 0; k < 4; k++) { const plane = bytes(n); for (let i = 0; i < n; i++) out[i * 4 + k] = plane[i]; }
-    return out;
-  };
-  const joints = interleave(), weights = interleave();
-  const zones = bytes(n).slice(), fold = bytes(n).slice();
-  const indices = new Uint32Array(m);
-  let previous = 0;
-  for (let i = 0; i < m; i++) {
-    let value = 0, shift = 1, byte;
-    do { byte = raw[offset++]; value += (byte & 127) * shift; shift *= 128; } while (byte & 128);
-    previous += unzig(value);
-    indices[i] = previous;
-  }
-  const buildDelta = new Float32Array(n * 3);
-  if (offset + 4 + n * 3 <= raw.length) {
-    const morphMax = view.getFloat32(offset, true);
-    offset += 4;
-    const scale = morphMax / 127;
-    for (let axis = 0; axis < 3; axis++) {
-      const plane = bytes(n);
-      let q = 0;
-      for (let i = 0; i < n; i++) {
-        q = ((q + plane[i]) << 24) >> 24;
-        buildDelta[i * 3 + axis] = q * scale;
-      }
-    }
-  }
-  return { positions, normals, buildDelta, joints, weights, zones, fold, indices };
-}
-
-let cached;
-async function loadDriverBody() {
-  cached ??= (async () => {
-    const { data, ...meta } = DRIVER_BODY;
-    const stream = new Blob([Uint8Array.fromBase64(data)]).stream().pipeThrough(new DecompressionStream('deflate-raw'));
-    const raw = new Uint8Array(await new Response(stream).arrayBuffer());
-    return { ...meta, ...decodeDriverBody(raw) };
-  })().catch(error => {
-    cached = undefined;
-    throw error;
-  });
-  return cached;
-}
+const loadDriverBody = meshLoader(DRIVER_BODY, true);
 export { loadDriverBody };

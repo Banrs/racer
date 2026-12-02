@@ -1,4 +1,5 @@
 // A network race end to end: the server, and two bot drivers (one on a laggy link) racing through it.
+import { readFile } from 'node:fs/promises';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { startServer } from '../server/server.mjs';
@@ -13,6 +14,28 @@ import { prepareCircuit } from '../src/world/track/surveyedroad.js';
 import { getTrack } from '../src/world/track/track.js';
 import { Race } from '../src/sim/race.js';
 import { WEATHER_GRIP } from '../src/sim/params.js';
+
+test('the hosted game survives gzip transfer and conditional reloads', async () => {
+  const game = new URL('../Alpenglow.html', import.meta.url);
+  const server = await startServer({ game, port: 0, bind: '127.0.0.1', quiet: true });
+  const url = `http://127.0.0.1:${server.port}`;
+  try {
+    const source = await readFile(game);
+    const response = await fetch(url, { headers: { 'accept-encoding': 'gzip' } });
+    assert.equal(response.headers.get('content-encoding'), 'gzip');
+    assert.deepEqual(Buffer.from(await response.arrayBuffer()), source);
+    const tag = response.headers.get('etag');
+    assert.ok(tag);
+    const reload = await fetch(url + '/Alpenglow.html', { headers: { 'if-none-match': tag } });
+    assert.equal(reload.status, 304);
+    const identity = await fetch(url, { headers: { 'accept-encoding': '*;q=1, gzip;q=0' } });
+    assert.equal(identity.headers.get('content-encoding'), null);
+    assert.equal(+identity.headers.get('content-length'), source.length);
+    assert.deepEqual(Buffer.from(await identity.arrayBuffer()), source);
+  } finally {
+    await server.close();
+  }
+});
 
 test('the host machine hosts: its own person controls the race; with none, anyone here does', () => {
   const room = new Room({ log: () => {}, name: 'rig' }), sock = () => ({ send() {}, close() {}, buffered: 0 });

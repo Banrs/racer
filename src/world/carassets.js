@@ -1,4 +1,5 @@
 // The embedded car models (src/world/cars/*.js) and their decoder. tools/import_car.py writes a car file from an FBX.
+import { base64Bytes, inflateRaw } from '../core/binary.js';
 import { CAR_FERRARI_SF26 } from './cars/ferrari_sf26.js';
 import { CAR_FERRARI_499P } from './cars/ferrari_499p.js';
 import { RB17_META, buildRB17Car } from './cars/rb17.js';
@@ -81,21 +82,19 @@ function decodeGeometry(raw) {
 }
 
 async function decodeCar({ data, ...meta }) {
-  const raw = Uint8Array.fromBase64(data);
+  const raw = base64Bytes(data);
   const header = new DataView(raw.buffer, raw.byteOffset, raw.byteLength);
   const liveryStart = 8 + header.getUint32(0, true);
   const detailStart = liveryStart + header.getUint32(4, true);
-  const geometry = new Blob([raw.subarray(8, liveryStart)]).stream()
-    .pipeThrough(new DecompressionStream('deflate-raw'));
   const webp = (start, end) => new Blob([raw.subarray(start, end)], { type: 'image/webp' });
-  const [buffer, livery, detail] = await Promise.all([
-    new Response(geometry).arrayBuffer(),
+  const [geometry, livery, detail] = await Promise.all([
+    inflateRaw(raw.subarray(8, liveryStart)),
     createImageBitmap(webp(liveryStart, detailStart), {
       colorSpaceConversion: 'none', premultiplyAlpha: 'none',
     }),
     createImageBitmap(webp(detailStart)),
   ]);
-  return { ...meta, ...decodeGeometry(new Uint8Array(buffer)), textures: { livery, detail } };
+  return { ...meta, ...decodeGeometry(geometry), textures: { livery, detail } };
 }
 
 let cached;

@@ -183,13 +183,14 @@ function physicsDims(model) {
   return dims;
 }
 
-// Maps driver skill (0..1) and field difficulty (0..1) to the AI's limits. Every car has the same engine: skill shows
-// in the corners and under braking only.
+// Maps driver skill (0..1) and field difficulty (0..1) to the AI's limits: the share of the car's cornering limit and
+// of its AI braking limit (params aiLimit) it uses. Every car has the same engine, so skill shows there only.
+// Difficulty sets the field's pace against the best AI lap (Legend, 0.92): Ace (0.78) is ~2 % slower, Pro (0.62)
+// ~5 %, Rookie (0.45) ~12 %, for a beginner. Skill spreads a field over ~2 % at any difficulty.
 function aiLimits(skill, difficulty) {
-  return {
-    grip: (0.875 + 0.125 * skill) * (0.84 + 0.16 * difficulty),
-    brake: (0.88 + 0.12 * skill) * (0.9 + 0.1 * difficulty),
-  };
+  const x = 0.92 - difficulty;
+  const grip = Math.min(1.02, 1 - 0.45 * x - 0.5 * x * Math.abs(x)), brake = Math.min(1.02, 1 - x - 0.25 * x * Math.abs(x));
+  return { grip: grip * (0.96 + 0.04 * skill), brake: brake * (0.94 + 0.06 * skill) };
 }
 
 class Race {

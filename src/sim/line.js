@@ -19,13 +19,11 @@ class RacingLine {
   constructor(track, p) {
     this.track = track;
     this.p = p;
-    if (p.carClass === 'f1') {
-      // Axle roll stiffness from the wheel rates and anti-roll coupling, in Nm/rad.
-      const front = (p.springF / 2 + p.arbF) * p.trackF ** 2;
-      const rear = (p.springR / 2 + p.arbR) * p.trackR ** 2;
-      this.frontRollShare = front / (front + rear);
-      this.f1SpeedRange = p.limiterRpm / RAD_TO_RPM * p.wheelRadiusR / p.ratios.at(-1);
-    }
+    // Axle roll stiffness from the wheel rates and anti-roll coupling, in Nm/rad.
+    const rollF = (p.springF / 2 + p.arbF) * p.trackF ** 2;
+    const rollR = (p.springR / 2 + p.arbR) * p.trackR ** 2;
+    this.frontRollShare = rollF / (rollF + rollR);
+    this.speedRange = p.limiterRpm / RAD_TO_RPM * p.wheelRadiusR / p.ratios.at(-1);
     const L = this.length = track.length;
     const M = this.m = Math.max(64, Math.round(L / 64) * 64);
     const ds = this.ds = L / M;
@@ -154,48 +152,44 @@ class RacingLine {
     // (v^2 |k| sin(bank)) adds tyre load, as the share of gravity along the slope adds lateral force (below).
     const an = Math.max(2.5, this._normal(v, i, 1, trim) + v * v * Math.abs(curvature) * this.bank[i]);
     const p = this.p;
-    if (p.carClass === 'f1') {
-      const q = 0.5 * AIR_DENSITY * v * v;
-      const df = q * aeroClA(p, trim, v);
-      const normal = an * p.mass - df;
-      const fzF = normal * p.frontWeight + df * p.aero.balance;
-      const fzR = normal + df - fzF;
-      // In steady yaw equilibrium the front axle supplies b/L of the lateral force.
-      // Split the lateral roll moment by axle stiffness before evaluating each tyre.
-      const lateral = Math.max(0, v * v * Math.abs(curvature) - G * this.bank[i]);
-      const moment = p.mass * lateral * p.cgHeight;
-      const transferF = Math.min(fzF / 2, moment * this.frontRollShare / p.trackF);
-      const transferR = Math.min(fzR / 2, moment * (1 - this.frontRollShare) / p.trackR);
-      const capacity = (total, transfer) => {
-        const inside = total / 2 - transfer, outside = total / 2 + transfer;
-        return inside * tireMu(this.tire, inside) + outside * tireMu(this.tire, outside);
-      };
-      const front = capacity(fzF, transferF) / p.frontWeight;
-      const rear = capacity(fzR, transferR) * p.tire.rearGrip / (1 - p.frontWeight);
-      return (Math.min(front, rear) / p.mass + G * this.bank[i]) * grip;   // grip: the share of the whole limit used
-    }
-    return (tireMu(this.tire, an * this.p.mass / 4) * 1.012 * an * 0.915 + G * this.bank[i]) * grip;
+    const q = 0.5 * AIR_DENSITY * v * v;
+    const df = q * aeroClA(p, trim, v);
+    const normal = an * p.mass - df;
+    const fzF = normal * p.frontWeight + df * p.aero.balance;
+    const fzR = normal + df - fzF;
+    // In steady yaw equilibrium the front axle supplies b/L of the lateral force.
+    // Split the lateral roll moment by axle stiffness before evaluating each tyre.
+    const lateral = Math.max(0, v * v * Math.abs(curvature) - G * this.bank[i]);
+    const moment = p.mass * lateral * p.cgHeight;
+    const transferF = Math.min(fzF / 2, moment * this.frontRollShare / p.trackF);
+    const transferR = Math.min(fzR / 2, moment * (1 - this.frontRollShare) / p.trackR);
+    const capacity = (total, transfer) => {
+      const inside = total / 2 - transfer, outside = total / 2 + transfer;
+      return inside * tireMu(this.tire, inside) + outside * tireMu(this.tire, outside);
+    };
+    const front = capacity(fzF, transferF) / p.frontWeight;
+    const rear = capacity(fzR, transferR) * p.tire.rearGrip / (1 - p.frontWeight);
+    return (Math.min(front, rear) / p.mass + G * this.bank[i]) * grip;   // grip: the share of the whole limit used
   }
 
-  _solveCornerSpeed(k, i, grip, vInit) {
+  _solveCornerSpeed(k, i, grip) {
+    // The wheel-speed range brackets the useful root of m v² |k| = available lateral force.
     const ak = Math.abs(k);
-    if (this.p.carClass === 'f1') {
-      // The wheel-speed range brackets the useful root of m v² |k| = available lateral force.
-      let lo = 0, hi = this.f1SpeedRange;
-      for (let it = 0; it < 14; it++) {
-        const v = (lo + hi) / 2;
-        if (v * v * ak > this._latAccel(v, i, grip, 0, k)) hi = v;
-        else lo = v;
-      }
-      return lo;
+    let lo = 0, hi = this.speedRange;
+    for (let it = 0; it < 14; it++) {
+      const v = (lo + hi) / 2;
+      if (v * v * ak > this._latAccel(v, i, grip, 0, k)) hi = v;
+      else lo = v;
     }
-    if (ak < 1e-5) return 112;
-    let v = vInit;
-    for (let it = 0; it < 8; it++) {
-      const nv = Math.sqrt(Math.max(1, this._latAccel(v, i, grip, 0, k)) / ak);
-      v = nv > 112 ? 112 : 0.5 * v + 0.5 * nv;
-    }
-    return v;
+    return lo;
+  }
+
+  // The car's own low-drag rule (vehicle.js _activeAero): F1 in the FIA's straight-mode zones, the hypercar flat out
+  // above its low-drag speed while cornering under its lateral-g limit.
+  _lowDragAt(v, i, lowGrip) {
+    const p = this.p, X = p.activeAero;
+    if (p.carClass === 'f1') return !!this.track.straightModeAt?.(i * this.ds, lowGrip);
+    return !!X.lowDragLatG && v > X.lowDragSpeed && v * v * Math.abs(this.k[i]) < X.lowDragLatG * G;
   }
 
   // Speed profile (Float32Array, m/s per line sample).
@@ -206,34 +200,35 @@ class RacingLine {
   makeProfile(o = {}) {
     const p = this.p, T = this.tire, M = this.m, k = this.k, dl = this.dl;
     const grip = o.grip ?? 1, brake = o.brake ?? 1;
-    const f1 = p.carClass === 'f1', lowGrip = p.tire.mu < p.dryTireMu * 0.95;
-    const brakeUtil = f1 ? brake : 0.86 * brake, m = p.mass, rot = 1.08;
+    const lowGrip = p.tire.mu < p.dryTireMu * 0.95;
+    // (a late-braking push may ask for a little over the limit, never much: past it the car steps out on turn-in)
+    const brakeUtil = p.aiLimit.brake * Math.min(brake, 1.03), m = p.mass;
+    // (F1: the automatic deployment; the hypercar deploys its whole motor)
+    const motor = p.autoBoostPower ?? p.boostPower;
     const vc = new Float32Array(M);
-    for (let i = 0; i < M; i++) vc[i] = this._solveCornerSpeed(k[i], i, grip, 45);
+    for (let i = 0; i < M; i++) vc[i] = this._solveCornerSpeed(k[i], i, grip);
+    // (drag in a tow, rolling resistance on the tyres' load)
     const drag = (v, trim, normal) => {
       const force = trim > 0 ? 0.5 * AIR_DENSITY * v * v * aeroCdA(p, trim) : aeroDrag(p, v);
-      return force * (f1 ? 1 - p.aero.draftDrag : 0.72) + (f1 ? SURFACE[0].rr * normal : 0.012 * m * G);
+      return force * (1 - p.aero.draftDrag) + SURFACE[0].rr * normal;
     };
+    // Rear-wheel drive: the rear tyres' traction with the load moved onto them, through the rotating inertia
     const driveAccel = (v, i, trim, longitudinalShare) => {
       const normal = this._normal(v, i, 1, trim) * m;
       const resistance = drag(v, trim, normal);
-      const force = driveForceAt(p, v, f1 ? p.autoBoostPower : p.boostPower);
-      if (f1) {
-        const df = 0.5 * AIR_DENSITY * v * v * aeroClA(p, trim, v);
-        const rearStatic = (normal - df) * (1 - p.frontWeight) + df * (1 - p.aero.balance);
-        const ratio = p.ratios[gearForSpeed(p, v) - 1];
-        const wheelInertiaAtRear = 2 * p.wheelInertia * (1 + (p.wheelRadiusR / p.wheelRadius) ** 2);
-        const effectiveMass = m + (wheelInertiaAtRear + p.engineInertia * ratio * ratio) / p.wheelRadiusR ** 2;
-        let push = force;
-        for (let it = 0; it < 3; it++) {
-          const rear = Math.min(normal, rearStatic + Math.max(0, push) * p.cgHeight / p.wheelbase);
-          const cap = rear * tireMu(T, rear / 2) * T.muLongRatio * p.tire.rearGrip;
-          push = Math.min(force, cap * longitudinalShare) - resistance;
-        }
-        return push / effectiveMass;
+      const force = driveForceAt(p, v, motor);
+      const df = 0.5 * AIR_DENSITY * v * v * aeroClA(p, trim, v);
+      const rearStatic = (normal - df) * (1 - p.frontWeight) + df * (1 - p.aero.balance);
+      const ratio = p.ratios[gearForSpeed(p, v) - 1];
+      const wheelInertiaAtRear = 2 * p.wheelInertia * (1 + (p.wheelRadiusR / p.wheelRadius) ** 2);
+      const effectiveMass = m + (wheelInertiaAtRear + p.engineInertia * ratio * ratio) / p.wheelRadiusR ** 2;
+      let push = force;
+      for (let it = 0; it < 3; it++) {
+        const rear = Math.min(normal, rearStatic + Math.max(0, push) * p.cgHeight / p.wheelbase);
+        const cap = rear * tireMu(T, rear / 2) * T.muLongRatio * p.tire.rearGrip;
+        push = Math.min(force, cap * longitudinalShare) - resistance;
       }
-      const cap = tireMu(T, normal / 4) * p.tire.muLongRatio * normal * 0.62;
-      return Math.min(force, cap) * 0.96 * longitudinalShare / (m * rot) - resistance / m;
+      return push / effectiveMass;
     };
     const v = Float32Array.from(vc);
     for (let lap = 0; lap < 2; lap++) {
@@ -241,7 +236,7 @@ class RacingLine {
         const j = (i + 1) % M, vi = v[i];
         // Full-throttle forward pass can use authorised zones. Corner and braking
         // passes use the closed-wing envelope because those speed limits may require a lift.
-        const trim = f1 && this.track.straightModeAt?.(i * this.ds, lowGrip) ? p.activeAero.lowDragTrim : 0;
+        const trim = this._lowDragAt(vi, i, lowGrip) ? p.activeAero.lowDragTrim : 0;
         const lf = Math.min(1, vi * vi * Math.abs(k[i]) / Math.max(1, this._latAccel(vi, i, grip, trim)));
         const a = driveAccel(vi, i, trim, Math.sqrt(1 - lf * lf)) - G * this.grade[i];
         const nv = Math.sqrt(Math.max(1, vi * vi + 2 * a * dl[i]));
@@ -266,7 +261,7 @@ class RacingLine {
   // ---- point estimates for the AI (same tyre / aero model as the profiles), at track distance s
   // Grip-limited speed (m/s) on a path of curvature k (1/m, either sign) at s; grip as in makeProfile.
   cornerSpeed(k, s, grip = 1) {
-    return this._solveCornerSpeed(k, this.index(s), grip, 40);
+    return this._solveCornerSpeed(k, this.index(s), grip);
   }
   // Axles saturate separately. Braking transfers normal load forward, so unused rear hydraulic
   // capacity cannot compensate for front saturation. Iterate the load transfer with the resulting force.
@@ -296,12 +291,12 @@ class RacingLine {
   _brakeDrag(speed, pedal) {
     const p = this.p, wing = p.activeAero;
     const angle = wing.airBrake === false ? 0 : saturate((pedal - wing.airBrakePedal) / (1 - wing.airBrakePedal)) * saturate((speed - wing.airBrakeSpeed) / 8);
-    const rolling = p.carClass === 'f1' ? SURFACE[0].rr * (p.mass * G + aeroDownforce(p, speed)) : 0.012 * p.mass * G;
+    const rolling = SURFACE[0].rr * (p.mass * G + aeroDownforce(p, speed));
     return aeroDrag(p, speed) + 0.5 * AIR_DENSITY * speed * speed * wing.airBrakeCdA * angle + rolling;
   }
 
   // Straight-line braking deceleration (m/s^2) at speed v and s. util = share of the tyres' peak used
-  // (the profiles use 0.86 * brake skill); df = downforce scale (e.g. reduced in a tow).
+  // (the profiles use aiLimit.brake * brake skill); df = downforce scale (e.g. reduced in a tow).
   brakeDecel(v, s, util = 0.86, df = 1) {
     const i = this.index(s), m = this.p.mass;
     const an = this._normal(v, i, df);

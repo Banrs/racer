@@ -9,25 +9,6 @@ import { wheelCover } from './body.js';
 
 // ---- Self-consistent local CAD primitives (guaranteed dot(geoN, vertN) > 0 & outward normals) ------
 
-// Mirror a vertex/triangle range across w = 0 (MODEL x = 0), optionally reassigning the mirrored part ID
-// (critical for left/right uprights so FL/FR and RL/RR articulate independently under suspension/steer).
-function mirrorRangeWithPart(mesh, vStart, iStart, mirroredPart = null) {
-  const vEnd = mesh.vertexCount;
-  const iEnd = mesh.i.length;
-  const offset = vEnd - vStart;
-  for (let k = vStart; k < vEnd; k++) {
-    mesh.p.push(-mesh.p[k * 3], mesh.p[k * 3 + 1], mesh.p[k * 3 + 2]);
-    mesh.n.push(-mesh.n[k * 3], mesh.n[k * 3 + 1], mesh.n[k * 3 + 2]);
-    mesh.zone.push(mesh.zone[k]);
-    mesh.ao.push(mesh.ao[k]);
-    mesh.part.push(mirroredPart !== null ? mirroredPart : mesh.part[k]);
-    mesh.uv.push(mesh.uv[k * 2], mesh.uv[k * 2 + 1]);
-  }
-  for (let t = iStart; t < iEnd; t += 3) {
-    mesh.i.push(mesh.i[t] + offset, mesh.i[t + 2] + offset, mesh.i[t + 1] + offset);
-  }
-}
-
 // Analytical surface of revolution around the w-axis (axle along w, radius r in (s, h) plane, axial offset a along w).
 // Walking CCW around a solid cross-section in (a, r) (+a right, +r up) yields exact outward vertex normals AND
 // matching CCW triangle winding (dot(geoN, vertN) === +1).
@@ -927,7 +908,7 @@ function emitMonoblockCaliper(mesh, opts) {
     );
   }
 
-  mirrorRangeWithPart(mesh, vStart, iStart, partLeft);
+  mesh.mirrorRange(vStart, iStart, partLeft);
 }
 
 // Compact billet aluminum wheel upright / hub carrier bridging the brake caliper and suspension ball-joints.
@@ -1018,7 +999,7 @@ function emitWheelUpright(mesh, opts) {
     part: partRight, phiStart: shStart, phiEnd: shEnd, closedProfile: true,
   });
 
-  mirrorRangeWithPart(mesh, vStart, iStart, partLeft);
+  mesh.mirrorRange(vStart, iStart, partLeft);
 }
 
 // Add spun carbon wheelhouse liners, 6-piston monoblock brake calipers, and uprights to bodyMesh.

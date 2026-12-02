@@ -21,7 +21,7 @@ See [HANDOFF.md](HANDOFF.md) for current project status and open items, and [doc
 
 ## Repository layout
 
-- `src/` — Browser ES modules (`tools/build.mjs` bundles 118 modules from `src/main.js` into `Alpenglow.html`):
+- `src/` — Browser ES modules (`tools/build.mjs` bundles modules from `src/main.js` into `Alpenglow.html`):
   - `src/main.js`, `src/index.html`, `src/devhooks.js` (`window.__ag` dev, capture and GPU profiling hooks)
   - `src/core/`, `src/gpu/`, `src/audio/`, `src/net/`, `src/sim/`, `src/game/`
   - `src/render/` (WebGPU pipeline, including `cars.js` and `carlod.js` for CPU LOD decimation)

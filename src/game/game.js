@@ -185,14 +185,14 @@ class Game {
     // the Start setting is kept per kind of field: a grid with an F1 car in it, or Le Mans cars only
     const start = opts.start ?? (this.carModels.some((m) => modelClass(m) === 'f1') ? opts.startF1 : opts.startLM);
     this.race = new Race({
-      track: this.track, laps: opts.laps ?? 3, carCount: n, playerSlot: slot, setup: opts.setup, grip: opts.grip,
+      track: this.track, laps: opts.laps ?? 3, carCount: n, playerSlot: slot, grip: opts.grip,
       models: this.carModels, start, skipFormationLap: opts.skipFormationLap, flyingStart: opts.hotlap && !demo ? { distance: 1000 } : null,
       difficulty: opts.difficulty ?? 0.62, assists: { ...DEFAULT_ASSISTS, ...(opts.assists || {}) }, seed: opts.seed ?? 20261121,
       role: opts.role, humanSlots: opts.humans?.map((h) => h.slot), ghostHumans: opts.ghostHumans,
     });
     // what a race server needs to run the same race (server/room.mjs): the car models as physics metadata only
     const r = this.race;
-    this.raceOptions = { laps: r.laps, setup: opts.setup, grip: r.grip, start: r.start, difficulty: r.difficulty,
+    this.raceOptions = { laps: r.laps, grip: r.grip, start: r.start, difficulty: r.difficulty,
       models: this.carModels.map((m) => ({ id: m.id, class: m.class, dims: m.dims })) };
     this.entries.forEach((e, i) => {
       const mdl = this.carModels[i];

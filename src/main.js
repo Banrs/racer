@@ -341,7 +341,7 @@ function startRace(o) {
   g.haloInCockpit = ui.settings.haloInCockpit;
   const timeOfDay = o.timeOfDay || ui.settings.timeOfDay;
   g.start({ car: o.car || ui.settings.car, playerSlot: o.playerSlot, cars: o.cars, difficulty: o.difficulty, assists: o.assists,
-    setup: o.setup ?? ui.settings.setup, field: o.field ?? ui.settings.field,
+    field: o.field ?? ui.settings.field,
     start: o.start, startF1: o.startF1 ?? ui.settings.startF1, startLM: o.startLM ?? ui.settings.startLM, laps: o.hotlap ? 1 : def.laps, hotlap: o.hotlap,
     weather, grip: WEATHER_GRIP[weather] ?? 1, timeOfDay, ...o.net });
   ui.online = !!o.net;
@@ -762,7 +762,7 @@ async function boot() {
     if (HOTLAP) {
       // ?hotlap: straight onto the circuit alone for one flying lap; Restart runs it again, the fastest is kept
       const st = ui.settings;
-      handlers.onStart({ hotlap: true, car: HOTLAP.car || st.car, setup: st.setup, weather: 'clear', timeOfDay: st.timeOfDay, assists: assistsOf(st) });
+      handlers.onStart({ hotlap: true, car: HOTLAP.car || st.car, weather: 'clear', timeOfDay: st.timeOfDay, assists: assistsOf(st) });
     }
     // the first key or click anywhere starts audio (browsers require a user gesture); keeps listening until it runs
     const WAKE = ['pointerdown', 'click', 'keydown', 'touchend'];

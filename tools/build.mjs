@@ -8,7 +8,7 @@
 //   --carassets  use this file as world/carassets.js instead of src/world/carassets.js (another set of car models)
 //   --single-player  no Multiplayer on the title menu (a copy that cannot reach a race server: the claude.ai artifact)
 //                    and no embedded race server
-//   --check      build in memory and exit 1 if the output differs from the file on disk
+//   --check      build in memory and exit 1 if the file on disk differs semantically (ignoring raw deflate bytes)
 //
 // The race server rides along in the same file (unless --single-player): server/standalone.mjs and the server modules
 // it imports, as an inert <script type=text/plain> block at the end. It does not repeat the game modules it shares
@@ -20,7 +20,7 @@
 //    server modules may also import Node's own modules, `import x from 'node:x';` or named),
 //  - a module exports with at most one `export { a, b };` line, which is the last line of the file.
 import fs from 'node:fs';
-import pako from 'pako';
+import { deflateRawSync, inflateRawSync } from 'node:zlib';
 import { base64Bytes } from '../src/core/binary.js';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -80,7 +80,7 @@ function transform(id, text, node = false) {
   return { deps, code: out.join('\n') + '\n' };
 }
 
-function build({ carassets, singlePlayer } = {}) {
+function build({ carassets, singlePlayer, level = 6 } = {}) {
   const modules = new Map();
   const order = [];
   const visit = (id, chain) => {
@@ -109,15 +109,16 @@ function build({ carassets, singlePlayer } = {}) {
   const version = hash.digest('hex').slice(0, 10);
   const flags = `const __BUILD = '${version}';\n` + (singlePlayer ? 'const __SINGLE_PLAYER = true;\n' : '');
   // Preserve execution order. A standalone host can read the shared blocks without unpacking renderer assets.
-  const blocks = [];
+  const rawBlocks = [];
   for (const id of order) {
     const kind = server?.shared.has(id) ? 'shared' : 'client';
-    if (blocks.at(-1)?.kind !== kind) blocks.push({ kind, entries: [] });
-    blocks.at(-1).entries.push(`/* ==== ${id} ==== */\n__m["${id}"] = (() => {\n${modules.get(id).code}})();\n`);
+    if (rawBlocks.at(-1)?.kind !== kind) rawBlocks.push({ kind, entries: [] });
+    rawBlocks.at(-1).entries.push(`/* ==== ${id} ==== */\n__m["${id}"] = (() => {\n${modules.get(id).code}})();\n`);
   }
-  const packed = blocks.map(({ kind, entries }) => {
-    const bytes = pako.deflateRaw(Buffer.from(entries.join('\n')), { level: 6 });
-    return `<script type=text/plain data-ag=${kind}>${Buffer.from(bytes).toString('base64')}</script>`;
+  const blocks = rawBlocks.map(({ kind, entries }) => ({ kind, body: entries.join('\n') }));
+  const packed = blocks.map(({ kind, body }) => {
+    const bytes = deflateRawSync(Buffer.from(body), { level });
+    return `<script type=text/plain data-ag=${kind}>${bytes.toString('base64')}</script>`;
   }).join('\n');
   const prologue = "(() => {\n'use strict';\n" + flags + 'const __m = Object.create(null);';
   const bootstrap = `<script>
@@ -141,7 +142,7 @@ function build({ carassets, singlePlayer } = {}) {
 </script>`;
   const game = [packed, bootstrap, server && serverBlock(server, version)].filter(Boolean).join('\n');
   const html = template.replace(PLACEHOLDER, () => game);
-  return { html, count: order.length, version };
+  return { html, count: order.length, version, blocks };
 }
 
 // The embedded race server's own modules (server/), and the game modules it shares, in dependency order.
@@ -183,6 +184,64 @@ const __m = Object.create(null);
   return `${SERVER_TAG}\n${code}</script>\n`;
 }
 
+const PACKED_BLOCK = /<script type=text\/plain data-ag=([^\s>]+)>([^<]*)<\/script>/g;
+const BASE64 = /^[A-Za-z0-9+/]+={0,2}$/;
+
+// Unpack an Alpenglow HTML bundle into its surrounding segments and inflated module blocks.
+function unpackHtml(html) {
+  const segments = [];
+  const blocks = [];
+  let cursor = 0;
+  for (const match of html.matchAll(PACKED_BLOCK)) {
+    const [full, kind, payload] = match;
+    if (kind !== 'shared' && kind !== 'client') {
+      throw new BuildError(`unexpected packed block kind "${kind}"`);
+    }
+    if (!payload || payload.length % 4 !== 0 || !BASE64.test(payload)) {
+      throw new BuildError(`packed block ${blocks.length} (${kind}) is not valid base64`);
+    }
+    let body;
+    try {
+      body = inflateRawSync(Buffer.from(payload, 'base64')).toString('utf8');
+    } catch (e) {
+      throw new BuildError(`packed block ${blocks.length} (${kind}) failed to inflate: ${e.message}`);
+    }
+    segments.push(html.slice(cursor, match.index));
+    blocks.push({ kind, body });
+    cursor = match.index + full.length;
+  }
+  segments.push(html.slice(cursor));
+  return { segments, blocks };
+}
+
+// Verify an HTML bundle semantically against a fresh build, ignoring differences in deflate compression bytes.
+function checkHtml(current, built, label = 'Alpenglow.html') {
+  if (current === null) throw new BuildError(`${label} does not exist: run node tools/build.mjs`);
+  const actual = unpackHtml(current);
+  const expected = unpackHtml(built.html);
+  if (actual.blocks.length !== built.blocks.length) {
+    throw new BuildError(`${label} is out of date (expected ${built.blocks.length} packed blocks, found ${actual.blocks.length}): run node tools/build.mjs`);
+  }
+  for (let i = 0; i < built.blocks.length; i++) {
+    const a = actual.blocks[i], e = built.blocks[i];
+    if (a.kind !== e.kind) {
+      throw new BuildError(`${label} is out of date (block ${i} is ${a.kind}, expected ${e.kind}): run node tools/build.mjs`);
+    }
+    if (a.body !== e.body) {
+      throw new BuildError(`${label} is out of date (block ${i} (${e.kind}) contents differ): run node tools/build.mjs`);
+    }
+  }
+  const buildHashes = (segs) => [...segs.join('').matchAll(/const __BUILD = '([a-f0-9]+)';/g)].map((m) => m[1]);
+  const actualBuilds = buildHashes(actual.segments);
+  const expectedBuilds = buildHashes(expected.segments);
+  if (actualBuilds.length !== expectedBuilds.length || actualBuilds.some((h) => h !== built.version)) {
+    throw new BuildError(`${label} is out of date (__BUILD hash mismatch, expected ${built.version}): run node tools/build.mjs`);
+  }
+  if (actual.segments.length !== expected.segments.length || actual.segments.some((seg, i) => seg !== expected.segments[i])) {
+    throw new BuildError(`${label} is out of date (template, bootstrap, or server block differs): run node tools/build.mjs`);
+  }
+}
+
 function main(argv) {
   const opt = { out: path.join(ROOT, 'Alpenglow.html'), carassets: null, singlePlayer: false, check: false };
   for (let i = 0; i < argv.length; i++) {
@@ -193,22 +252,28 @@ function main(argv) {
     else if (a === '--single-player') opt.singlePlayer = true;
     else throw new BuildError(`unknown option ${a}`);
   }
-  const { html, count, version } = build(opt);
+  const built = build(opt);
+  const { html, count, version } = built;
   const current = fs.existsSync(opt.out) ? fs.readFileSync(opt.out, 'utf8') : null;
   const rel = path.relative(process.cwd(), opt.out);
   if (opt.check) {
-    if (current !== html) throw new BuildError(`${rel} is out of date: run node tools/build.mjs`);
-    console.log(`${rel} is up to date (${count} modules)`);
+    checkHtml(current, built, rel);
+    console.log(`${rel} is up to date (${count} modules, version ${version})`);
     return;
   }
   if (current !== html) fs.writeFileSync(opt.out, html);
   console.log(`${rel}: ${count} modules, ${(Buffer.byteLength(html) / 1e6).toFixed(2)} MB, version ${version}${current === html ? ' (unchanged)' : ''}`);
 }
 
-try {
-  main(process.argv.slice(2));
-} catch (e) {
-  if (!(e instanceof BuildError)) throw e;
-  console.error('build: ' + e.message);
-  process.exit(1);
+const isMain = process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url);
+if (isMain) {
+  try {
+    main(process.argv.slice(2));
+  } catch (e) {
+    if (!(e instanceof BuildError)) throw e;
+    console.error('build: ' + e.message);
+    process.exit(1);
+  }
 }
+
+export { BuildError, build, unpackHtml, checkHtml };

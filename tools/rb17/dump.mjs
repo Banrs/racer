@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// Dumps the procedural RB17 as raw buffers for the Blender QA renderer (tools/rb17/render.py).
+// Dumps the procedural RB17 as raw buffers for external QA rendering.
 //
 //   node tools/rb17/dump.mjs [--out tools/rb17/out/dump] [--sections forebody,greenhouse,...]
 //

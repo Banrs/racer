@@ -134,7 +134,7 @@ test('Room accepts startLM=lemans, ends when no racing players remain, and runs 
       await prepareCircuit(def);
       const s = config.settings, slot = config.humans.find((h) => h.id === net.id)?.slot ?? -1;
       const n = config.cars ?? 4;
-      const opts = { laps: 1, models: Array(n).fill({ class: 'lmh' }), setup: s.setup, start: s.startLM,
+      const opts = { laps: 1, models: Array(n).fill({ class: 'lmh' }), start: s.startLM,
         difficulty: s.difficulty, grip: WEATHER_GRIP[s.weather] ?? 1 };
       clientRace = new Race({ ...opts, track: getTrack(def.id), carCount: n, seed: config.seed, role: 'client', playerSlot: slot,
         humanSlots: config.humans.map((h) => h.slot), ghostHumans: s.contact !== 'full' });
@@ -218,7 +218,7 @@ test('createOnline leave() notifies ui.showLobby with connected=false mid-race a
     ws.onmessage({ data: encodeJSON({ type: 'welcome', id: 7 }).buffer });
     ws.onmessage({ data: encodeJSON({
       type: 'race',
-      config: { seed: 1, cars: 4, settings: { circuit: 'arvenne', startLM: 'lemans', startF1: 'standing', difficulty: 0.62, setup: 'circuit', field: 'same', weather: 'clear', timeOfDay: 'afternoon', contact: 'ghost' }, humans: [{ id: 7, name: 'Alice', car: 'ferrari_499p', slot: 0 }] },
+      config: { seed: 1, cars: 4, settings: { circuit: 'arvenne', startLM: 'lemans', startF1: 'standing', difficulty: 0.62, field: 'same', weather: 'clear', timeOfDay: 'afternoon', contact: 'ghost' }, humans: [{ id: 7, name: 'Alice', car: 'ferrari_499p', slot: 0 }] },
     }).buffer });
     await sleep(10);
     ws.onmessage({ data: encodeJSON({ type: 'go' }).buffer });

@@ -1,7 +1,8 @@
 // Body and helmet share quantized positions, octahedral normals, zones and delta-coded indices.
 import { base64Bytes, inflateRaw } from '../../core/binary.js';
+import { readMeshIndices } from '../meshindices.js';
 
-function decodeMesh(raw, skinned) {
+function decodeMesh(raw, skinned, recentIndices) {
   const view = new DataView(raw.buffer, raw.byteOffset, raw.byteLength);
   const n = view.getUint32(0, true), m = view.getUint32(4, true);
   const min = [0, 1, 2].map(k => view.getFloat32(8 + k * 4, true));
@@ -39,18 +40,7 @@ function decodeMesh(raw, skinned) {
   const zones = bytes(n).slice();
   if (skin) skin.fold = bytes(n).slice();
   const indices = new Uint32Array(m);
-  let previous = 0;
-  for (let i = 0; i < m; i++) {
-    let value = 0, shift = 1, byte;
-    do {
-      if (offset >= raw.length || shift > 2 ** 28) throw new Error('Invalid driver triangle stream');
-      byte = raw[offset++];
-      value += (byte & 127) * shift;
-      shift *= 128;
-    } while (byte & 128);
-    previous += unzig(value);
-    indices[i] = previous;
-  }
+  offset = readMeshIndices(raw, offset, indices, recentIndices);
   const mesh = { positions, normals, zones, indices };
   if (!skin) return mesh;
   const buildDelta = new Float32Array(n * 3);
@@ -71,11 +61,11 @@ function decodeMesh(raw, skinned) {
 }
 
 // Share in-flight decoding and allow a new attempt if loading fails.
-function meshLoader({ data, ...metadata }, skinned = false) {
+function meshLoader({ data, recentIndices = false, ...metadata }, skinned = false) {
   let cached;
   async function load() {
     const raw = await inflateRaw(base64Bytes(data));
-    return { ...metadata, ...decodeMesh(raw, skinned) };
+    return { ...metadata, ...decodeMesh(raw, skinned, recentIndices) };
   }
   return () => cached ??= load().catch(error => { cached = undefined; throw error; });
 }

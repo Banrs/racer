@@ -1,5 +1,6 @@
 // The embedded car models (src/world/cars/*.js) and their decoder. tools/import_car.py writes a car file from an FBX.
 import { base64Bytes, inflateRaw } from '../core/binary.js';
+import { readMeshIndices } from './meshindices.js';
 import { CAR_FERRARI_SF26 } from './cars/ferrari_sf26.js';
 import { CAR_FERRARI_499P } from './cars/ferrari_499p.js';
 import { RB17_META, buildRB17Car } from './cars/rb17.js';
@@ -62,18 +63,7 @@ function decodeGeometry(raw) {
     const ao = new Float32Array(vertices).fill(1);
     const parts = (flags & 1) ? bytes(vertices) : undefined;
     const indices = new Uint32Array(count);
-    let last = 0;
-    for (let i = 0; i < count; i++) {
-      let code = 0, shift = 0, byte;
-      do {
-        if (offset >= raw.length || shift > 28) throw new Error('Truncated car triangle stream');
-        byte = raw[offset++];
-        code |= (byte & 127) << shift;
-        shift += 7;
-      } while (byte & 128);
-      last += unzig(code);
-      indices[i] = last;
-    }
+    offset = readMeshIndices(raw, offset, indices, flags & 4);
     return { positions, normals, uvs, zones, ao, parts, indices };
   }
   const result = { body: mesh(), wheel: mesh(), wheelRear: mesh() };

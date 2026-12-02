@@ -13,30 +13,11 @@ const MAX_TYPES = 16;
 const WGSL_VEG_TYPES = /* wgsl */`
 struct Inst { a: vec4f, b: vec4f }
 struct TypeI { lod: vec4f, imp: vec4f, look: vec4f, misc: vec4f }
-struct VegU { cam: vec4f, k: vec4f }   // cam: main camera, lod scale; k: full, reduced, undergrowth distance scales, undergrowth density
-// distances of this type at this frame: x full->reduced, y reduced->far, z/w fade widths
-fn lodRange(T: TypeI, ls: f32, k: vec4f) -> vec4f {
-  let small = T.misc.w > 0.5;
-  let s0 = select(k.x, k.z, small) * ls; let s1 = select(k.y, k.z, small) * ls;
-  return vec4f(T.lod.x * s0, T.lod.y * s1, max(T.lod.z * s0, 1.0), max(T.lod.w * s1, 1.0));
-}
-// fade in / fade out of a LOD at a distance. Shadow casters: the reduced mesh inside the full-mesh range, the
-// impostor beyond (plants without an impostor cast with the reduced mesh as far as they are drawn)
-fn lodFade(R: vec4f, lod: u32, dist: f32, shadow: bool, imp: bool) -> vec2f {
-  if (shadow && imp) {
-    if (lod == 2u) { return vec2f(sat((dist - (R.x - R.z * 0.5)) / R.z), 1.0); }
-    return vec2f(1.0, sat((R.x + R.z * 0.5 - dist) / R.z));
-  }
-  if (lod == 0u) { return vec2f(1.0, sat((R.x + R.z * 0.5 - dist) / R.z)); }
-  if (lod == 1u) { return vec2f(select(sat((dist - (R.x - R.z * 0.5)) / R.z), 1.0, shadow), sat((R.y + R.w * 0.5 - dist) / R.w)); }
-  return vec2f(sat((dist - (R.y - R.w * 0.5)) / R.w), 1.0);
-}
 fn standAO(stand: vec2f, lh: f32) -> f32 { return 1.0 - stand.x * 0.6 * (1.0 - sat(lh / max(stand.y * 0.8, 1.0))); }`;
 
 const GROUP1 = /* wgsl */`
 struct DrawU { base: u32, lod: u32, view: u32, _pad: u32 }
 @group(1) @binding(0) var<uniform> du: DrawU;
-@group(1) @binding(1) var<uniform> vu: VegU;
 @group(1) @binding(2) var<storage, read> inst: array<Inst>;
 @group(1) @binding(3) var<storage, read> vis: array<u32>;
 @group(1) @binding(4) var<uniform> types: array<TypeI, ${MAX_TYPES}>;
@@ -45,6 +26,19 @@ struct DrawU { base: u32, lod: u32, view: u32, _pad: u32 }
 @group(1) @binding(7) var impA: texture_2d_array<f32>;
 @group(1) @binding(8) var impN: texture_2d_array<f32>;
 @group(1) @binding(9) var vsamp: sampler;
+// The first word per plant in vis holds the cutoffs used to emit its lists.
+fn lodInterval(id: u32) -> vec2f {
+  let cuts = unpack4x8unorm(vis[id]);
+  let edges = select(cuts.xy, vec2f(0.0, cuts.z), du.view > 0u);
+  if (du.lod == 0u) { return vec2f(0.0, edges.x); }
+  if (du.lod == 1u) { return edges; }
+  return vec2f(edges.y, 1.0);
+}
+fn outsideLod(pixel: vec2f, frame: f32, interval: vec2f) -> bool {
+  if (interval.x == 0.0 && interval.y == 1.0) { return false; }
+  let noise = ign(pixel, frame);
+  return noise < interval.x || noise >= interval.y;
+}
 fn rotY(p: vec3f, c: f32, s: f32) -> vec3f { return vec3f(c * p.x + s * p.z, p.y, -s * p.x + c * p.z); }
 fn unrotY(p: vec3f, c: f32, s: f32) -> vec3f { return vec3f(c * p.x - s * p.z, p.y, s * p.x + c * p.z); }
 // instance tint: per tree a shift between darker blue-green and lighter yellow-green
@@ -113,8 +107,7 @@ fn windAt(lp: vec3f, H: f32, col: vec4f, seed: f32, base: vec3f, t: f32, gph: f3
   o.nrm = rotY(v.normal.xyz, c, s);
   o.uv = v.uv; o.col = v.col;
   o.code = u32(round(v.normal.w * 32767.0 / 512.0));
-  let dist = distance(base, vu.cam.xyz);
-  o.fade = lodFade(lodRange(T, vu.cam.w, vu.k), du.lod, dist, du.view > 0u, T.imp.w >= 0.0);
+  o.fade = lodInterval(id);
   o.look = vec4f(treeTint(I.b.w), T.look.w);
   o.bark = T.look.rgb * (0.85 + 0.3 * fract(seed * 7.13));
   o.lh = lp.y;
@@ -125,6 +118,22 @@ fn windAt(lp: vec3f, H: f32, col: vec4f, seed: f32, base: vec3f, t: f32, gph: f3
   return o;
 }
 
+struct ShadowOut {
+  @builtin(position) pos: vec4f,
+  @location(0) uv: vec2f,
+  @location(1) @interpolate(flat) code: u32,
+  @location(2) @interpolate(flat) fade: vec2f,
+}
+@vertex fn vs_shadow(v: VIn, @builtin(instance_index) ii: u32) -> ShadowOut {
+  let id = vis[du.base + ii];
+  let I = inst[id];
+  let lp = v.pos * I.b.x;
+  let H = types[u32(I.b.y)].imp.z * I.b.x;
+  let still = I.a.xyz + rotY(lp, cos(I.a.w), sin(I.a.w));
+  let wp = still + windAt(lp, H, v.col, fract(I.b.z), I.a.xyz, view.camPos.w, view.wind.w);
+  return ShadowOut(view.viewProj * vec4f(wp, 1.0), v.uv, u32(round(v.normal.w * 32767.0 / 512.0)), lodInterval(id));
+}
+
 // Bake: the full mesh of one type into one impostor frame (orthographic along -bk.d), no wind.
 @vertex fn vs_bake(v: VIn) -> VOut {
   var o: VOut;
@@ -132,7 +141,7 @@ fn windAt(lp: vec3f, H: f32, col: vec4f, seed: f32, base: vec3f, t: f32, gph: f3
   o.pos = vec4f(dot(q, bk.r.xyz) / bk.ext.x, dot(q, bk.u.xyz) / bk.ext.y, 0.5 + 0.5 * dot(q, bk.d.xyz) / bk.ext.w, 1.0);
   o.world = v.pos; o.nrm = v.normal.xyz; o.uv = v.uv; o.col = v.col;
   o.code = u32(round(v.normal.w * 32767.0 / 512.0));
-  o.fade = vec2f(1.0); o.look = vec4f(1.0, 1.0, 1.0, bk.look.w); o.bark = bk.look.rgb;
+  o.fade = vec2f(0.0, 1.0); o.look = vec4f(1.0, 1.0, 1.0, bk.look.w); o.bark = bk.look.rgb;
   o.lh = v.pos.y;
   o.stand = vec2f(0.0, 10.0);
   o.cur = o.pos; o.prev = o.pos;
@@ -140,11 +149,14 @@ fn windAt(lp: vec3f, H: f32, col: vec4f, seed: f32, base: vec3f, t: f32, gph: f3
 }
 
 struct VegS { albedo: vec3f, N: vec3f, alpha: f32, rough: f32, ao: f32, param: f32, model: f32 }
+struct VegGrad { px: vec3f, py: vec3f, ux: vec2f, uy: vec2f }
+fn vegGrad(in: VOut) -> VegGrad {
+  return VegGrad(dpdx(in.world), dpdy(in.world), dpdx(in.uv), dpdy(in.uv));
+}
 // toEye: unit vector from the surface toward the viewer
-fn vegSurface(in: VOut, toEye: vec3f, dist: f32) -> VegS {
-  // derivatives first, in uniform control flow
-  let dpx = dpdx(in.world); let dpy = dpdy(in.world);
-  let dux = dpdx(in.uv); let duy = dpdy(in.uv);
+fn vegSurface(in: VOut, toEye: vec3f, dist: f32, grad: VegGrad) -> VegS {
+  let dpx = grad.px; let dpy = grad.py;
+  let dux = grad.ux; let duy = grad.uy;
   let Nv = normalize(in.nrm);
   let cp = cross(dpx, dpy);
   let cpl = length(cp);
@@ -215,21 +227,20 @@ fn vegSurface(in: VOut, toEye: vec3f, dist: f32) -> VegS {
 }
 
 @fragment fn fs_gbuffer(in: VOut) -> GOut {
+  let grad = vegGrad(in); // derivatives in uniform control flow before the LOD discard
+  if (outsideLod(in.pos.xy, view.camUp.w, in.fade)) { discard; }
   let toEye = view.camPos.xyz - in.world;
   let dist = length(toEye);
-  let S = vegSurface(in, toEye / dist, dist);
-  let noise = ign(in.pos.xy, view.camUp.w);
-  // complementary dither between neighbouring LODs
-  if (noise >= in.fade.y || noise < 1.0 - in.fade.x) { discard; }
-  if (S.alpha < 0.5 + (noise - 0.5) * 0.3) { discard; }
+  let S = vegSurface(in, toEye / dist, dist, grad);
+  let alphaNoise = ign(in.pos.yx, view.camUp.w);
+  if (S.alpha < 0.5 + (alphaNoise - 0.5) * 0.3) { discard; }
   var s = surfaceDefault();
   s.albedo = S.albedo; s.N = S.N; s.roughness = S.rough; s.ao = S.ao; s.model = S.model; s.param = S.param;
   return packG(s, velocityFrom(in.cur, in.prev));
 }
 
-@fragment fn fs_shadow(in: VOut) {
-  let noise = ign(in.pos.xy, 0.0);
-  if (noise >= in.fade.y || noise < 1.0 - in.fade.x) { discard; }
+@fragment fn fs_shadow(in: ShadowOut) {
+  if (outsideLod(in.pos.xy, 0.0, in.fade)) { discard; }
   if (in.code >= ${8}u) {
     let a = textureSampleLevel(sprayA, vsamp, in.uv, i32(in.code) - 8, 2.0).a;
     if (a * 1.35 < 0.5) { discard; }
@@ -238,7 +249,7 @@ fn vegSurface(in: VOut, toEye: vec3f, dist: f32) -> VegS {
 
 struct BakeOut { @location(0) a: vec4f, @location(1) n: vec4f }
 @fragment fn fs_bake(in: VOut) -> BakeOut {
-  let S = vegSurface(in, bk.d.xyz, 200.0);
+  let S = vegSurface(in, bk.d.xyz, 200.0, vegGrad(in));
   var o: BakeOut;
   // depth of the surface along the frame direction, -1..1 of the bounding radius
   let z = dot(in.world - vec3f(0.0, bk.ext.z, 0.0), bk.d.xyz) / bk.ext.w;
@@ -270,6 +281,12 @@ fn hemiDec(uv: vec2f) -> vec3f {
 fn frameRight(d: vec3f) -> vec3f { let r = vec3f(d.z, 0.0, -d.x); let l = length(r); return select(vec3f(1.0, 0.0, 0.0), r / l, l > 1e-4); }
 fn halfH(T: TypeI, d: vec3f) -> f32 { let sy = d.y; let cy = sqrt(max(1.0 - sy * sy, 0.0)); return 0.5 * ((T.imp.z - T.imp.y) * cy + 2.0 * T.imp.x * sy) * 1.03 + 0.05; }
 
+fn projectFrame(T: TypeI, frame: vec2f, q: vec3f, hx: f32) -> vec2f {
+  let d = hemiDec(frame / (F - 1.0));
+  let r = frameRight(d); let u = cross(d, r);
+  return vec2f(0.5 + 0.5 * dot(q, r) / hx, 0.5 - 0.5 * dot(q, u) / halfH(T, d));
+}
+
 struct IOut {
   @builtin(position) pos: vec4f,
   @location(0) uv0: vec2f, @location(1) uv1: vec2f, @location(2) uv2: vec2f,
@@ -292,54 +309,47 @@ struct IOut {
   let cy = (T.imp.y + T.imp.z) * 0.5;
   let ctr = I.a.xyz + vec3f(0.0, cy * sc, 0.0);
   let shadow = du.view > 0u;
-  var eyeW = normalize(view.camPos.xyz - ctr);
-  if (shadow) { eyeW = -view.camFwd.xyz; }
+  var eyeW = -view.camFwd.xyz;
+  if (!shadow) { eyeW = normalize(view.camPos.xyz - ctr); }
   var el = unrotY(eyeW, c, s);
   el = normalize(vec3f(el.x, max(el.y, 0.0), el.z) + vec3f(0.0, 1e-4, 0.0));
-  // three nearest frames on the hemi-octahedral grid
   let g = clamp(hemiEnc(el) * (F - 1.0), vec2f(0.0), vec2f(F - 1.0 - 1e-3));
-  let cell = floor(g); let f = g - cell;
-  var f0 = cell; var f1 = cell + vec2f(1.0, 0.0); var f2 = cell + vec2f(0.0, 1.0);
-  var w = vec3f(1.0 - f.x - f.y, f.x, f.y);
-  if (f.x + f.y > 1.0) { f0 = cell + vec2f(1.0, 1.0); w = vec3f(f.x + f.y - 1.0, 1.0 - f.y, 1.0 - f.x); }
   // billboard in the plane facing the viewer, sized to the crown cylinder
   let rV = frameRight(el); let uV = cross(el, rV);
   let corner = vec2f(f32(vi & 1u), f32(vi >> 1u)) * 2.0 - 1.0;
   let hx = T.imp.x * 1.03 + 0.05;
   let q = rV * (corner.x * hx) + uV * (corner.y * halfH(T, el));
   let p = ctr + rotY(q * sc, c, s);
-  // uv of this corner in each frame (orthographic projection along the frame's direction)
-  var uvs: array<vec2f, 3>;
-  var frs = array<vec2f, 3>(f0, f1, f2);
-  for (var k = 0; k < 3; k++) {
-    let d = hemiDec(frs[k] / (F - 1.0));
-    let r = frameRight(d); let u = cross(d, r);
-    uvs[k] = vec2f(0.5 + 0.5 * dot(q, r) / hx, 0.5 - 0.5 * dot(q, u) / halfH(T, d));
+  var f0 = round(g); // shadow silhouette from the nearest grid frame along the light direction
+  if (!shadow) {
+    let cell = floor(g); let f = g - cell;
+    f0 = cell;
+    let f1 = cell + vec2f(1.0, 0.0); let f2 = cell + vec2f(0.0, 1.0);
+    var w = vec3f(1.0 - f.x - f.y, f.x, f.y);
+    if (f.x + f.y > 1.0) { f0 += vec2f(1.0); w = vec3f(f.x + f.y - 1.0, 1.0 - f.y, 1.0 - f.x); }
+    o.uv1 = projectFrame(T, f1, q, hx);
+    o.uv2 = projectFrame(T, f2, q, hx);
+    o.fr.y = f1.x + f1.y * F; o.fr.z = f2.x + f2.y * F;
+    o.w = w;
   }
-  o.uv0 = uvs[0]; o.uv1 = uvs[1]; o.uv2 = uvs[2];
-  o.fr = vec3f(f0.x + f0.y * F, f1.x + f1.y * F, f2.x + f2.y * F);
-  o.w = w;
-  // shadow casters use the nearest frame only
-  if (shadow) {
-    if (w.y > w.x && w.y >= w.z) { o.fr.x = o.fr.y; o.uv0 = o.uv1; } else if (w.z > w.x) { o.fr.x = o.fr.z; o.uv0 = o.uv2; }
-  }
+  o.uv0 = projectFrame(T, f0, q, hx);
+  o.fr.x = f0.x + f0.y * F;
   o.world = p;
-  let dist = distance(I.a.xyz, vu.cam.xyz);
-  // texels of the frame per screen pixel
+  // World metres per pixel at the billboard centre. A shadow cascade is orthographic.
   let texel = 2.0 * hx * sc / ${IMP.FW}.0;
-  let pix = distance(p, view.camPos.xyz) * 2.0 * view.misc.y * view.size.w;
-  // (shadow casters: the full frame near the camera, where the cascades can hold the outline of a branch)
-  let lvl = select(clamp(log2(max(pix / texel, 1.0)), 0.0, 4.0), clamp(log2(max(dist / 60.0, 1.0)), 0.0, 2.0), shadow);
+  var pix = 2.0 * view.misc.y * view.size.w;
+  if (!shadow) { pix *= dot(ctr - view.camPos.xyz, view.camFwd.xyz); }
+  let lvl = clamp(log2(max(pix / texel, 1.0)), 0.0, select(4.0, 2.0, shadow));
   o.rot = vec4f(c, s, lvl, T.imp.w);
   o.look = vec4f(treeTint(I.b.w), T.look.w);
   o.stand = vec3f(floor(I.b.z) / 7.0, T.imp.z * sc, I.a.y);
-  o.fade = lodFade(lodRange(T, vu.cam.w, vu.k), 2u, dist, shadow, true);
+  o.fade = lodInterval(id);
   o.pos = view.viewProj * vec4f(p, 1.0);
   return o;
 }
 
 fn impUV(fr: f32, uv: vec2f, lvl: f32) -> vec2f {
-  let m = vec2f(0.5 / ${IMP.FW}.0, 0.5 / ${IMP.FH}.0) * exp2(lvl);
+  let m = vec2f(0.5 / ${IMP.FW}.0, 0.5 / ${IMP.FH}.0) * exp2(ceil(lvl));
   return (vec2f(fr % F, floor(fr / F)) + clamp(uv, m, vec2f(1.0) - m)) / F;
 }
 fn impSample(fr: f32, uv: vec2f, layer: i32, lvl: f32) -> vec4f {
@@ -354,14 +364,14 @@ fn impNormal(fr: f32, uv: vec2f, layer: i32, lvl: f32) -> vec4f {
 // One of the three nearest frames per pixel, chosen with probability equal to its weight; the temporal filter
 // blends them. Two texture reads per pixel, and no depth output, so early depth testing stays on.
 @fragment fn fs_imp(in: IOut) -> GOut {
-  let noise = ign(in.pos.xy, view.camUp.w);
-  if (noise >= in.fade.y || noise < 1.0 - in.fade.x) { discard; }
-  let pick = ign(in.pos.xy + vec2f(17.0, 41.0), view.camUp.w + 7.0);
+  if (outsideLod(in.pos.xy, view.camUp.w, in.fade)) { discard; }
+  let pick = ign(vec2f(-in.pos.y, in.pos.x), view.camUp.w + 7.0);
   var fr = in.fr.x; var uv = in.uv0;
   if (pick >= in.w.x) { if (pick < in.w.x + in.w.y) { fr = in.fr.y; uv = in.uv1; } else { fr = in.fr.z; uv = in.uv2; } }
   let layer = i32(in.rot.w); let lvl = in.rot.z;
   let a = impSample(fr, uv, layer, lvl);
-  if (a.a * (1.0 + lvl * 0.3) < 0.5 + (noise - 0.5) * 0.3) { discard; }
+  let alphaNoise = ign(in.pos.yx, view.camUp.w);
+  if (a.a * (1.0 + lvl * 0.3) < 0.5 + (alphaNoise - 0.5) * 0.3) { discard; }
   let n = impNormal(fr, uv, layer, lvl);
   var s = surfaceDefault();
   s.albedo = a.rgb * in.look.rgb;
@@ -371,14 +381,10 @@ fn impNormal(fr: f32, uv: vec2f, layer: i32, lvl: f32) -> vec4f {
 }
 // shadow casters: one frame, coverage only, flat at the crown's centre plane (keeps early depth testing)
 @fragment fn fs_imp_shadow(in: IOut) {
-  let noise = ign(in.pos.xy, 0.0);
-  if (noise >= in.fade.y || noise < 1.0 - in.fade.x) { discard; }
-  // Near the camera a hard cut keeps the outline of the branches. Further off the frame is read at a coarser level,
-  // where a thin crown top averages to less than half and a hard cut dropped it whole: the far cascades drew every
-  // tree's shadow short, and it grew to its full length as the car came close. There the coverage is kept in
-  // proportion instead (a dither the shadow filter blends), so a shadow is as long 500 m away as under the tree.
+  if (outsideLod(in.pos.xy, 0.0, in.fade)) { discard; }
+  // Fine cascades resolve branches. On coarser mips, dither fractional coverage to keep thin crown tips.
   let cover = impSample(in.fr.x, in.uv0, i32(in.rot.w), in.rot.z).a * (1.15 + 0.125 * in.rot.z);
-  if (cover < mix(0.5, clamp(ign(in.pos.xy, 3.0), 0.06, 0.94), sat(in.rot.z * 1.5))) { discard; }
+  if (cover < mix(0.5, clamp(ign(in.pos.yx, 3.0), 0.06, 0.94), sat(in.rot.z * 1.5))) { discard; }
 }
 `;
 
@@ -416,7 +422,21 @@ fn occluded(ctr: vec3f, rad0: f32) -> bool {
 fn emit(v: u32, t: u32, l: u32, i: u32, off: u32) {
   let slot = (v * cu.n.z + t) * 3u + l;
   let k = atomicAdd(&args[slot * 5u + 1u], 1u);
-  vis[(v * 3u + l) * cu.n.x + off + k] = i;
+  // Block 0 holds cutoffs, 1..3 main LODs, then two caster lists per cascade.
+  vis[(1u + 2u * v + l) * cu.n.x + off + k] = i;
+}
+fn remaining(dist: f32, centre: f32, width: f32, scale: f32) -> f32 {
+  return sat(0.5 + (centre * scale - dist) / max(width * scale, 1.0));
+}
+fn lodCutoffs(T: TypeI, dist: f32, size: f32, hasImp: bool) -> u32 {
+  // Authored bands and widths are in metres. Quality and plant size are independent of render resolution.
+  var scales = vec2f(cu.k.z);
+  if (hasImp) { scales = cu.k.xy * clamp(size, 0.8, 1.35); }
+  let full = remaining(dist, T.lod.x, T.lod.z, scales.x);
+  let reduced = remaining(dist, T.lod.y, T.lod.w, scales.y);
+  // Trees with an impostor cast reduced-mesh shadows within the full-mesh band, and impostor shadows beyond.
+  let caster = select(reduced, full, hasImp);
+  return pack4x8unorm(vec4f(full, reduced, caster, 0.0));
 }
 @compute @workgroup_size(64) fn cull(@builtin(global_invocation_id) gid: vec3u) {
   let i = gid.x;
@@ -427,12 +447,14 @@ fn emit(v: u32, t: u32, l: u32, i: u32, off: u32) {
   if (T.misc.w > 0.5 && fract(I.b.z) > cu.k.w) { return; }
   let sc = I.b.x;
   let dist = distance(I.a.xyz, cu.cam.xyz);
-  let R = lodRange(T, cu.cam.w, cu.k);
   let hasImp = T.imp.w >= 0.0;
-  let m0 = R.x > 0.5 && dist < R.x + R.z * 0.5;
-  let m1 = dist > R.x - R.z * 0.5 && dist < R.y + R.w * 0.5;
-  let m2 = hasImp && dist > R.y - R.w * 0.5;
+  let packed = lodCutoffs(T, dist, sc, hasImp);
+  let cuts = unpack4x8unorm(packed);
+  let m0 = cuts.x > 0.0;
+  let m1 = cuts.x < cuts.y;
+  let m2 = hasImp && cuts.y < 1.0;
   if (!(m0 || m1 || m2)) { return; }
+  vis[i] = packed;
   let ctr = I.a.xyz + vec3f(0.0, (T.imp.y + T.imp.z) * 0.5 * sc, 0.0);
   let rad = length(vec2f(T.imp.x, (T.imp.z - T.imp.y) * 0.5)) * sc + 0.8;
   let off = u32(T.misc.x);
@@ -444,7 +466,7 @@ fn emit(v: u32, t: u32, l: u32, i: u32, off: u32) {
     var inside = true;
     for (var p = 0u; p < 6u; p++) {
       let pl = cu.planes[v * 6u + p];
-      if (dot(pl.xyz, ctr) + pl.w < -rad) { inside = false; }
+      if (dot(pl.xyz, ctr) + pl.w < -rad) { inside = false; break; }
     }
     if (!inside) { continue; }
     if (v == 0u) {
@@ -452,10 +474,10 @@ fn emit(v: u32, t: u32, l: u32, i: u32, off: u32) {
       if (m0) { emit(v, t, 0u, i, off); }
       if (m1) { emit(v, t, 1u, i, off); }
       if (m2) { emit(v, t, 2u, i, off); }
-    } else if (hasImp) {
-      if (dist < R.x + R.z * 0.5) { emit(v, t, 1u, i, off); }
-      if (dist > R.x - R.z * 0.5) { emit(v, t, 2u, i, off); }
-    } else if (m0 || m1) { emit(v, t, 1u, i, off); }
+    } else {
+      if (cuts.z > 0.0) { emit(v, t, 1u, i, off); }
+      if (hasImp && cuts.z < 1.0) { emit(v, t, 2u, i, off); }
+    }
   }
 }`;
 

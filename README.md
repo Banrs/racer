@@ -1,10 +1,12 @@
 # Alpenglow
 
-A WebGPU racing game with four circuits (Val d'Arvenne, Sarthe, Spa, Nürburgring). The source is plain ES modules in `src/`; `tools/build.mjs` bundles them into `Alpenglow.html`, a single file that runs with no server. Because `Alpenglow.html` is committed, rebuild it after editing `src/`:
+A WebGPU racing game with four circuits (Val d'Arvenne, Sarthe, Spa, Nürburgring). The source is plain ES modules in `src/`; `tools/build.mjs` bundles them (together with offline Archivo fonts and the embedded race server) into `Alpenglow.html`, a single self-contained standalone HTML file that runs with no server and no network access.
+
+Building, checking, testing, and serving have **zero build or runtime npm dependencies** — plain Node.js >= 22 runs everything directly without `npm ci` (`playwright` is an optional devDependency used only for the manual browser smoke test `tools/smoke.mjs`). Because `Alpenglow.html` is committed, rebuild it after editing `src/`:
 
 ```sh
-npm run build        # src/ -> Alpenglow.html
-npm run check        # fails if Alpenglow.html is stale
+npm run build        # src/ -> Alpenglow.html (or: node tools/build.mjs)
+npm run check        # semantic check: fails if Alpenglow.html is stale
 npm test             # Node test suite (test/*.test.mjs)
 npm run serve        # starts the race server on http://localhost:8642
 ```
@@ -21,20 +23,20 @@ See [HANDOFF.md](HANDOFF.md) for current project status and open items, and [doc
 
 ## Repository layout
 
-- `src/` — Browser ES modules (`tools/build.mjs` bundles 118 modules from `src/main.js` into `Alpenglow.html`):
+- `src/` — Browser ES modules (`tools/build.mjs` bundles modules from `src/main.js` into `Alpenglow.html`):
   - `src/main.js`, `src/index.html`, `src/devhooks.js` (`window.__ag` dev, capture and GPU profiling hooks)
   - `src/core/`, `src/gpu/`, `src/audio/`, `src/net/`, `src/sim/`, `src/game/`
   - `src/render/` (WebGPU pipeline, including `cars.js` and `carlod.js` for CPU LOD decimation)
-  - `src/ui/` (`ui.js`, `settings.js`, `menu.js`, `minimap.js`, `onboard.js`, `styles.js`)
+  - `src/ui/` (`ui.js`, `settings.js`, `menu.js`, `minimap.js`, `onboard.js`, `styles.js`, and offline Archivo latin/latin-ext fonts in `fonts/`)
   - `src/world/` (`carassets.js`, `carslot.js`, `geom.js`, plus `terrain/`, `track/`, `trackside/`, `vegetation/`, `circuits/`, `cars/`, and `people/` with `rig.js` + `rigmath.js`)
 - `server/` — Node.js multiplayer race server (`main.mjs`, `room.mjs`, `server.mjs`, `standalone.mjs`, `ws.mjs`, `macos/install.sh`)
 - `tools/` — Build, headless sim, multiplayer test tools (`bots.mjs`, `netlag.mjs`, `smoke.mjs`), asset importers (`import_car.py`, `import_fbx.py`, `import_driver.mjs`, `import_helmet.py`), and `tools/rb17/`
-- `test/` — `node --test` suite (`driver.test.mjs`, `net.test.mjs`, `race.test.mjs`, `rb17-lights.test.mjs`, `server.test.mjs`, `start.test.mjs`)
+- `test/` — `node --test` suite (`car-lod.test.mjs`, `driver.test.mjs`, `meshindices.test.mjs`, `net.test.mjs`, `packing.test.mjs`, `race.test.mjs`, `rb17-lights.test.mjs`, `render-polish.test.mjs`, `server.test.mjs`, `start.test.mjs`)
 - `docs/` — [Multiplayer guide](docs/MULTIPLAYER.md) and [Red Bull RB17 guide](docs/RB17.md)
 
 ## Cars and credits
 
-The car catalogue includes two imported Ferraris, the procedural Red Bull RB17, and the Alpenglow Prototype. `src/world/carassets.js` registers the catalogue; `prototypeCar()` (backed by `buildStandInCar()`) in `src/world/carslot.js` builds the prototype, and the `carslot.js` header documents the `CarModel` format. `node tools/build.mjs --carassets <file>` builds with an alternative catalogue.
+Alpenglow is moving in a **procedural-first** direction — generating cars directly in pure JavaScript (starting with the Red Bull RB17 and Alpenglow Prototype). The two imported Ferraris (499P and SF-26) are temporary in the catalogue until replaced by procedural models. `src/world/carassets.js` registers the catalogue; `prototypeCar()` (backed by `buildStandInCar()`) in `src/world/carslot.js` builds the prototype, and the `carslot.js` header documents the `CarModel` format. `node tools/build.mjs --carassets <file>` builds with an alternative catalogue.
 
 Each imported model is modified for Alpenglow (rigging, procedural materials, other makers' marks removed):
 

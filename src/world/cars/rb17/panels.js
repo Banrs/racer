@@ -1,14 +1,34 @@
 // Trimmed bicubic panels: the paint skins of the RB17. A panel is one stiff control net plus the loops that cut it; every
 // cut edge is rolled over and returned, so a shut line is a real gap between two formed edges.
+import { base64Bytes } from '../../../core/binary.js';
 import { NurbsSurface, clamp, vAdd, vCross, vDot, vLen, vNorm, vScale, vSub } from './cad.js';
 
-// Net text: control points in tenths of a millimetre, row by row, first differences along the row.
-function decodeNet({ nu, nv, ku, kv, c }) {
+// The fit stores first differences along each row in units of 1e-5 m. In the frozen
+// asset, each difference is predicted by the same column of the preceding row.
+// Residuals are zigzagged signed integers encoded as unsigned LEB128.
+function decodeNet({ nu, nv, ku, kv, packed, c, offset: translation = [0, 0, 0] }) {
+  if (packed) {
+    const bytes = base64Bytes(packed), stride = 3 * nv;
+    c = new Int32Array(nu * stride);
+    let offset = 0;
+    for (let i = 0; i < c.length; i++) {
+      let value = 0, shift = 0, byte;
+      do {
+        if (offset === bytes.length || shift > 28) throw new Error('Invalid RB17 control net');
+        byte = bytes[offset++];
+        value |= (byte & 127) << shift;
+        shift += 7;
+      } while (byte & 128);
+      c[i] = ((value >>> 1) ^ -(value & 1)) + (i >= stride ? c[i - stride] : 0);
+    }
+    if (offset !== bytes.length) throw new Error('Unexpected bytes after RB17 control net');
+  }
   const grid = [];
   let k = 0;
   for (let i = 0; i < nu; i++) {
     const row = [];
-    let s = 0, w = 0, h = 0;
+    // Apply a shared net's translation in the original integer units before scaling.
+    let [s, w, h] = translation;
     for (let j = 0; j < nv; j++, k += 3) {
       s += c[k]; w += c[k + 1]; h += c[k + 2];
       row.push([s * 1e-5, w * 1e-5, h * 1e-5]);

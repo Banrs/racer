@@ -204,7 +204,7 @@ class Volumetrics {
     if (this.scat) {
       for (const t of [this.scat, this.hist, this.integ]) t.destroy();
       this.scat = this.hist = this.integ = null;
-      this.gInject = this.gIntegrate = null;
+      this.scatterViews = this.groups = null;
     }
     if (!this.enabled) {
       this.grid = [1, 1, 1];
@@ -216,8 +216,10 @@ class Volumetrics {
     const [gx, gy, gz] = this.grid = this._gridSize;
     const U = GPUTextureUsage;
     const mk = (label, usage) => texture(label, 'rgba16float', gx, gy, { layers: gz, dimension: '3d', usage });
-    this.scat = mk('vol-scatter', U.STORAGE_BINDING | U.TEXTURE_BINDING | U.COPY_SRC);
-    this.hist = mk('vol-history', U.TEXTURE_BINDING | U.COPY_DST);
+    this.scat = mk('vol-scatter', U.STORAGE_BINDING | U.TEXTURE_BINDING);
+    this.hist = mk('vol-history', U.STORAGE_BINDING | U.TEXTURE_BINDING);
+    this.scatterViews = [this.scat.createView(), this.hist.createView()];
+    this.writeIndex = 0;
     this.integ = mk('vol-integrated', U.STORAGE_BINDING | U.TEXTURE_BINDING);
     this.integView = this.integ.createView({ dimension: '3d' });
     this.reset = true;
@@ -229,19 +231,23 @@ class Volumetrics {
   bind(res) {
     this.res = res;
     if (!this.scat) return;
-    const lin = sampler('linear'), Ff = res.farfield, Li = res.lights, C = res.clouds, A = res.atmosphere, scat = this.scat.createView({ dimension: '3d' });
-    this.gInject = bindGroup(this.pInject, 0, [
-      res.viewUbo, this.ubo, res.shadows.ubo, res.shadows.arrayView, sampler('shadow'),
-      Ff.ubo, Ff.horizonView, Ff.pyrView, lin, Li.ubo, Li.staticBuf, Li.cellBuf,
-      C.detailView, sampler('linearRepeat'), this.hist.createView({ dimension: '3d' }), scat,
-      C.ubo, C.shadowView, A.ubo, A.transTex,
-    ]);
-    this.gIntegrate = bindGroup(this.pIntegrate, 0, [res.viewUbo, this.ubo, scat, this.integView]);
+    const lin = sampler('linear'), Ff = res.farfield, Li = res.lights, C = res.clouds, A = res.atmosphere;
+    const views = this.scatterViews;
+    this.groups = views.map((out, i) => ({
+      inject: bindGroup(this.pInject, 0, [
+        res.viewUbo, this.ubo, res.shadows.ubo, res.shadows.arrayView, sampler('shadow'),
+        Ff.ubo, Ff.horizonView, Ff.pyrView, lin, Li.ubo, Li.staticBuf, Li.cellBuf,
+        C.detailView, sampler('linearRepeat'), views[1 - i], out,
+        C.ubo, C.shadowView, A.ubo, A.transTex,
+      ]),
+      integrate: bindGroup(this.pIntegrate, 0, [res.viewUbo, this.ubo, out, this.integView]),
+    }));
   }
 
   // night: 0 by day .. 1 when the floodlights are full on
   prepare(night, dt, reset) {
     this.frame++;
+    if (reset) this.reset = true;
     const [gx, gy, gz] = this.grid, u = this.data;
     const i = (this.frame % 16) + 1;
     this.drift[0] += 0.82 * 1.6 * dt; this.drift[1] += 0.35 * dt; this.drift[2] += 0.57 * 1.6 * dt;
@@ -249,22 +255,23 @@ class Volumetrics {
     u.set([gx, gy, gz, this.enabled ? 1 : 0], 0);
     u.set([this.near, this.far, Math.log(this.far / this.near), 0.12], 4);
     u.set([this.haze + (this.hazeNight - this.haze) * night, mist, this.mistHeight, this.anisotropy], 8);
-    u.set([(halton(i, 3) - 0.5) * 0.9, (halton(i, 5) - 0.5) * 0.9, halton(i, 2), reset || this.reset ? 1 : 0], 12);
+    u.set([(halton(i, 3) - 0.5) * 0.9, (halton(i, 5) - 0.5) * 0.9, halton(i, 2), this.reset ? 1 : 0], 12);
     u.set([this.drift[0], this.drift[1], this.drift[2], this.noise], 16);
     gpu.device.queue.writeBuffer(this.ubo, 0, u);
-    this.reset = false;
   }
 
   run(enc) {
-    if (!this.enabled || !this.gInject) return;
+    if (!this.enabled || !this.groups) return;
+    const group = this.groups[this.writeIndex];
     const [gx, gy, gz] = this.grid;
     let c = enc.beginComputePass({ label: 'vol-inject' });
-    c.setPipeline(this.pInject); c.setBindGroup(0, this.gInject); c.dispatchWorkgroups(gx / 4 | 0, Math.ceil(gy / 4), gz / 4 | 0);
+    c.setPipeline(this.pInject); c.setBindGroup(0, group.inject); c.dispatchWorkgroups(Math.ceil(gx / 4), Math.ceil(gy / 4), Math.ceil(gz / 4));
     c.end();
-    enc.copyTextureToTexture({ texture: this.scat }, { texture: this.hist }, [gx, gy, gz]);
     c = enc.beginComputePass({ label: 'vol-integrate' });
-    dispatch2D(c, this.pIntegrate, this.gIntegrate, gx, gy);
+    dispatch2D(c, this.pIntegrate, group.integrate, gx, gy);
     c.end();
+    this.writeIndex = 1 - this.writeIndex;
+    this.reset = false;
   }
 }
 

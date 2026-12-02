@@ -3,6 +3,7 @@
 A WebGPU racing game with four circuits (Val d'Arvenne, Sarthe, Spa, Nürburgring). The source is plain ES modules in `src/`; `tools/build.mjs` bundles them into `Alpenglow.html`, a single file that runs with no server. Because `Alpenglow.html` is committed, rebuild it after editing `src/`:
 
 ```sh
+npm ci               # install the pinned build tools
 npm run build        # src/ -> Alpenglow.html
 npm run check        # fails if Alpenglow.html is stale
 npm test             # Node test suite (test/*.test.mjs)

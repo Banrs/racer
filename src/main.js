@@ -423,7 +423,7 @@ const handlers = {
       if (app.lastOptions) app.lastOptions.assists = assists;
       if (g.race && g.player) g.race.setAssists(assists);
     }
-    else if (key === 'circuit' && app.flow === 'title') switchCircuit(value);
+    else if (key === 'circuit' && app.flow === 'title') switchCircuit(value).catch((e) => console.error(e));
     else if (key === 'car' && app.flow === 'title' && app.game) startDemo(value);
     if (STEER_KEYS.has(key)) app.input.shaper.level = steerLevel(app.ui.settings);   // key ramps per steering level
     if (app.online.active) { app.online.setting(key, value); if (key === 'car') app.online.profile(); }
@@ -444,10 +444,12 @@ async function buildWorld(id, progress) {
     w.terrainTex = await generateTerrain(w.track);
     w.sampler = new TerrainSampler(w.terrainTex.cpu);
     w.terrain = new Terrain(w.terrainTex, w.sampler, def.env);
-    await w.terrain.init();
-    await app.renderer.setTerrain(w.terrainTex); await progress(0.4, 'Laying the circuit');
+    await progress(0.4, 'Laying the circuit');
     w.road = new Road(w.track);
-    await w.road.init(); await progress(0.55, 'Raising the grandstands');
+    // All three allocate into the current world. Finish them before releasing that scope on error.
+    const built = await Promise.allSettled([w.terrain.init(), app.renderer.setTerrain(w.terrainTex), w.road.init()]);
+    for (const result of built) if (result.status === 'rejected') throw result.reason;
+    await progress(0.55, 'Raising the grandstands');
     w.rt = new RtScene();                               // the venue's triangles, for ray-traced reflections
     w.scene = new StaticScene(w.rt);
     w.trackside = buildTrackside(w.track, w.sampler, w.scene);
@@ -502,20 +504,30 @@ function disposeWorld(w) {
   w.gpu.length = 0;
   if (app.world === w) app.world = null;
 }
-// warm up: a few frames so pipelines and LUTs are ready before the title appears
+// The first frame bakes the impostor atlas. Wait for that draw before showing the title.
 async function warmUp() {
   app.setEvening(0.34);
   startDemo();
-  resize();
-  for (let i = 0; i < 3; i++) frame(1 / 60);
+  frame(1 / 60);
   await gpu.device.queue.onSubmittedWorkDone();
+}
+async function loadWorld(id, progress) {
+  const w = await buildWorld(id, progress);
+  try {
+    installWorld(w);
+    await warmUp();
+    return w;
+  } catch (e) {
+    disposeWorld(w);
+    throw e;
+  }
 }
 // Rebuilds the world in place for another circuit (the page is never reloaded). Requests made while a switch is
 // running are queued; only the latest one is built.
 let switching = null, switchWanted = null;
 async function switchCircuit(id) {
   switchWanted = id;
-  if (switching) { try { await switching; } catch { /* handled by primary caller */ } return; }
+  if (switching) return switching;
   const wasAudioPaused = app.audio?.paused;
   app.audio?.setPaused(true);
   let failed = false;
@@ -526,23 +538,19 @@ async function switchCircuit(id) {
       app.ui.setLoading(0.02, 'Leaving the circuit', def.name);
       await nextTick();
       disposeWorld(app.world);
-      let w;
       try {
-        w = await buildWorld(next, (p, label) => { app.ui.setLoading(0.05 + p * 0.9, label, def.name); return nextTick(); });
+        await loadWorld(next, (p, label) => { app.ui.setLoading(0.05 + p * 0.9, label, def.name); return nextTick(); });
       } catch (e) {
-        // (the loop stays paused: the old world is gone and the new one did not come up)
-        app.world = null; switchWanted = null; failed = true;
+        switchWanted = null;
         app.ui.showError('This circuit could not be built', 'Reload the page to try again. ' + (e && e.message ? e.message : String(e)));
         throw e;
       }
-      installWorld(w);
-      await warmUp();
       app.timings.switch = Math.round(performance.now() - t0);
       app.switching = false;
     }
     toTitle(undefined, true, true);
   })();
-  try { await switching; } catch (e) { failed = true; console.error(e); } finally {
+  try { await switching; } catch (e) { failed = true; throw e; } finally {
     switching = null; app.switching = failed;
     if (!failed && !wasAudioPaused && !document.hidden) app.audio?.setPaused(false);
   }
@@ -706,6 +714,16 @@ async function initDrivers() {
   await app.people.init();
 }
 
+function hasTransparentDraws() {
+  if (app.rainFx.amount > 0 || app.fx.live) return true;
+  const cars = app.cars;
+  // Include every active car regardless of LOD or frustum, even models with only lamp covers.
+  for (let i = 0; i < cars.visible; i++) {
+    if (cars.slots[cars.modelIndex[i]].optics.length) return true;
+  }
+  return false;
+}
+
 async function boot() {
   const t0 = performance.now();
   const ui = app.ui = createUI(document.getElementById('ui'), handlers);
@@ -730,17 +748,19 @@ async function boot() {
     app.fx = new Particles();
     app.rainFx = new Rain();
     await Promise.all([initRenderer(mark), initCars(), initDrivers(), app.fx.init(), app.rainFx.init()]);
-    // rain first (it is everywhere), then the smoke, spray and sparks in front of it; both share the wind and the
-    // camera's motion
-    app.renderer.onTransparent = (pass, r) => { app.cars.drawGlazing(pass, r); app.rainFx.wind = app.fx.wind; app.rainFx.camVel = app.fx.camVel; app.rainFx.draw(pass, r); app.fx.draw(pass, r); };
+    app.renderer.onTransparent = (pass, r) => {
+      app.cars.drawGlazing(pass, r);
+      app.rainFx.wind = app.fx.wind; app.rainFx.camVel = app.fx.camVel;
+      app.rainFx.draw(pass, r);
+      app.fx.draw(pass, r);
+    };
+    app.renderer.onTransparent.hasWork = hasTransparentDraws;
     app.renderer.add(app.cars);
     app.renderer.add(app.people);
     app.input = new Input();
     app.audio = new GameAudio(); await mark('renderer', 0.25, 'Sculpting the land');
-    const w = await buildWorld(id, (p, label) => mark('world', 0.25 + p * 0.7, label));
-    installWorld(w);
+    const w = await loadWorld(id, (p, label) => mark('world', 0.25 + p * 0.7, label));
     app.timings.world = w.buildMs;
-    await warmUp();
     setRefresh(await hzP);
     await mark('ready', 1, 'Ready');
     app.ready = true;

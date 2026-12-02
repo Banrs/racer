@@ -1,7 +1,9 @@
 import { clamp, lerp } from '../../core/math.js';
 import { base64Bytes, inflateRaw } from '../../core/binary.js';
 
-async function decodeSurvey(text, stride) {
+const PROFILE_COLUMNS = 39;
+
+async function decodeSurvey(text, stride, deltaColumns) {
   const raw = await inflateRaw(base64Bytes(text));
   if (stride === 1) return raw;
   const n = raw.length / stride, out = new Uint8Array(raw.length);
@@ -9,17 +11,26 @@ async function decodeSurvey(text, stride) {
     const base = lane * n;
     for (let i = 0; i < n; i++) out[i * stride + lane] = raw[base + i];
   }
+  if (deltaColumns) {
+    if (out.length % (4 * deltaColumns)) throw new Error('Incomplete survey profile row');
+    // Each uint32 is the modular difference of two float bit patterns.
+    const view = new DataView(out.buffer), rowBytes = 4 * deltaColumns;
+    for (let i = rowBytes; i < out.length; i += 4) {
+      view.setUint32(i, view.getUint32(i, true) + view.getUint32(i - rowBytes, true), true);
+    }
+  }
   return out;
 }
 
 // Both Nürburgring layouts share their heightfield. Share concurrent reads too,
-// but keep different payloads (and byte-plane widths) independent.
+// but keep different payloads and encodings independent.
 const surveyCache = new Map();
-function inflate(text, stride = 1) {
-  let cache = surveyCache.get(stride);
-  if (!cache) surveyCache.set(stride, cache = new Map());
+function inflate(text, stride = 1, deltaColumns = 0) {
+  const format = `${stride}/${deltaColumns}`;
+  let cache = surveyCache.get(format);
+  if (!cache) surveyCache.set(format, cache = new Map());
   if (!cache.has(text)) {
-    const decoded = decodeSurvey(text, stride).catch(error => { cache.delete(text); throw error; });
+    const decoded = decodeSurvey(text, stride, deltaColumns).catch(error => { cache.delete(text); throw error; });
     cache.set(text, decoded);
   }
   return cache.get(text);
@@ -32,7 +43,10 @@ async function prepareCircuit(def) {
     if (h.forestZ && !h.forestBytes) h.forestBytes = await inflate(h.forestZ, 1);
   }
   const sp = def.surveyProfile;
-  if (sp && sp.sectionsZ && !sp.sectionsBytes) sp.sectionsBytes = await inflate(sp.sectionsZ, 4);
+  if (sp && !sp.sectionsBytes) {
+    if (sp.sectionsDeltaZ) sp.sectionsBytes = await inflate(sp.sectionsDeltaZ, 4, PROFILE_COLUMNS);
+    else if (sp.sectionsZ) sp.sectionsBytes = await inflate(sp.sectionsZ, 4);
+  }
   if (def.crossSectionsZ && !def.crossSections) {
     def.crossSections = JSON.parse(new TextDecoder().decode(await inflate(def.crossSectionsZ, 1)));
   }
@@ -208,11 +222,11 @@ class SurveyRoad extends TriangleSurface {
     const sec = profile.sectionsBytes;
     const rows = new Float32Array(sec.buffer, sec.byteOffset, sec.byteLength / 4);
     const n = track.n, columns = 31, mid = 15;
-    if (rows.length !== n * 39) throw new Error('Spa cross-section count does not match lap stations');
+    if (rows.length !== n * PROFILE_COLUMNS) throw new Error('Spa cross-section count does not match lap stations');
     const xyz = new Float32Array(n * columns * 3), offsets = new Float32Array(n * columns);
     const edges = new Float32Array(n * 2), kerbReach = new Float32Array(n * 2), faces = [], kinds = [];
     for (let i = 0; i < n; i++) {
-      const base = i * 39;
+      const base = i * PROFILE_COLUMNS;
       const point = (col, d, y) => {
         const j = i * columns + col;
         offsets[j] = d;

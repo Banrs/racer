@@ -684,6 +684,28 @@ function loop(t) {
   adaptScale(dt);
 }
 
+async function initRenderer(mark) {
+  app.textures = await bakeTextures();
+  await mark('textures', 0.12, 'Compiling the light');
+  app.renderer = new Renderer();
+  await app.renderer.init(app.textures, null);
+}
+
+async function initCars() {
+  app.carModels = [...await loadCarModels(), prototypeCar()];
+  setCarModels(app.carModels);
+  app.carModel = getCarModel();
+  app.cars = new Cars(app.carModels, 20);
+  await app.cars.init();
+}
+
+async function initDrivers() {
+  const [body, helmet] = await Promise.all([loadDriverBody(), loadDriverHelmet()]);
+  app.people = new People(body, helmet, 20);
+  app.driverRig = new DriverRig(body, helmet);
+  await app.people.init();
+}
+
 async function boot() {
   const t0 = performance.now();
   const ui = app.ui = createUI(document.getElementById('ui'), handlers);
@@ -705,26 +727,12 @@ async function boot() {
     let id = HOTLAP ? HOTLAP.circuit : ui.settings.circuit;
     if (!CIRCUITS.some((c) => c.id === id)) id = CIRCUITS[0].id;
     ui.setLoading(0.03, 'Waking the GPU', circuitById(id).name);
-    const carModelsP = loadCarModels();               // (decompresses in the browser while the textures bake)
-    const driverBodyP = loadDriverBody();
-    const driverHelmetP = loadDriverHelmet();
-    const textures = await bakeTextures(); await mark('textures', 0.12, 'Compiling the light');
-    app.renderer = new Renderer();
-    const rendererP = app.renderer.init(textures, null);     // (its shaders compile while the cars' meshes are prepared)
     app.fx = new Particles();
     app.rainFx = new Rain();
-    const [loadedCars, driverBody, driverHelmet] = await Promise.all([carModelsP, driverBodyP, driverHelmetP]);
-    app.carModels = [...loadedCars, prototypeCar()];
-    setCarModels(app.carModels);
-    app.carModel = getCarModel();
-    app.cars = new Cars(app.carModels, 20);
-    app.people = new People(driverBody, driverHelmet, 20);
-    app.driverRig = new DriverRig(driverBody, driverHelmet);
-    await Promise.all([rendererP, app.fx.init(), app.rainFx.init(), app.cars.init(), app.people.init()]);
+    await Promise.all([initRenderer(mark), initCars(), initDrivers(), app.fx.init(), app.rainFx.init()]);
     // rain first (it is everywhere), then the smoke, spray and sparks in front of it; both share the wind and the
     // camera's motion
     app.renderer.onTransparent = (pass, r) => { app.cars.drawGlazing(pass, r); app.rainFx.wind = app.fx.wind; app.rainFx.camVel = app.fx.camVel; app.rainFx.draw(pass, r); app.fx.draw(pass, r); };
-    app.textures = textures;
     app.renderer.add(app.cars);
     app.renderer.add(app.people);
     app.input = new Input();

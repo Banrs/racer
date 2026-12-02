@@ -1,7 +1,8 @@
 // Skinned driver & helmet renderer: draws up to 20 racing drivers (MakeHuman CC0 FIA 8856-2018 suit/gloves/boots +
 // VTX F1 helmet) for the Le Mans start sprint, cockpit entry, and live driving in both LMH and F1 cockpits.
-import { gpu, shader, renderPipeline, buffer, indexBuffer } from '../gpu/device.js';
+import { gpu, shader, renderPipeline, buffer, vertexBuffer } from '../gpu/device.js';
 import { WGSL_VIEW, WGSL_COMMON, WGSL_GBUFFER, WGSL_FRAME_BINDINGS, frameBindGroupLayout, gbufferTargets, DEPTH_MAIN, depthShadow, shadowPrimitive, MODEL } from './common.js';
+import { uploadIndices } from './mesh.js';
 import { PZONE } from '../world/people/zones.js';
 import { BONE_COUNT, BONE } from '../world/people/rig.js';
 import { sphereInFrustum, clamp } from '../core/math.js';
@@ -349,10 +350,7 @@ function uploadBodyMesh(body) {
     u8[bo + 46] = cockpitHide;
     u8[bo + 47] = 255;
   }
-  const vb = buffer('driver-body-vb', ab.byteLength, GPUBufferUsage.VERTEX | GPUBufferUsage.COPY_DST);
-  gpu.device.queue.writeBuffer(vb, 0, ab);
-  const ib = indexBuffer('driver-body-ib', body.indices);
-  return { vb, ib, indexCount: body.indices.length };
+  return { vb: vertexBuffer('driver-body-vb', ab), ...uploadIndices('driver-body-ib', body.indices, n) };
 }
 
 function uploadHelmetMesh(helmet) {
@@ -367,10 +365,7 @@ function uploadHelmetMesh(helmet) {
     u8[bo + 24] = zon[i];
     u8[bo + 25] = 0; u8[bo + 26] = 0; u8[bo + 27] = 255;
   }
-  const vb = buffer('driver-helmet-vb', ab.byteLength, GPUBufferUsage.VERTEX | GPUBufferUsage.COPY_DST);
-  gpu.device.queue.writeBuffer(vb, 0, ab);
-  const ib = indexBuffer('driver-helmet-ib', helmet.indices);
-  return { vb, ib, indexCount: helmet.indices.length };
+  return { vb: vertexBuffer('driver-helmet-vb', ab), ...uploadIndices('driver-helmet-ib', helmet.indices, n) };
 }
 
 class People {
@@ -479,27 +474,25 @@ class People {
   // Upload one driver's posed skinning palette + helmet matrix + visibility flags
   setPose(i, pose, bodyVisible, helmetVisible, cockpitHide) {
     const mo = i * META_FLOATS, bo = i * BONE_FLOATS, ho = i * HELMET_FLOATS;
-    const f = this.fresh[i];
-    if (!f) {
-      this.prevBones.set(this.curBones.subarray(bo, bo + BONE_FLOATS), bo);
-      this.prevHelmets.set(this.curHelmets.subarray(ho, ho + HELMET_FLOATS), ho);
-    }
-    if (bodyVisible || helmetVisible) {
-      this.curBones.set(pose.bones, bo);
-      this.curHelmets.set(pose.helmet, ho);
-      this.roots[i * 3] = pose.root[0]; this.roots[i * 3 + 1] = pose.root[1]; this.roots[i * 3 + 2] = pose.root[2];
-    }
-    if (f) {
-      this.prevBones.set(this.curBones.subarray(bo, bo + BONE_FLOATS), bo);
-      this.prevHelmets.set(this.curHelmets.subarray(ho, ho + HELMET_FLOATS), ho);
-      this.fresh[i] = 0;
-    }
     const m = this.meta;
     const ch = cockpitHide ? 1 : 0, bv = bodyVisible ? 1 : 0, hv = helmetVisible ? 1 : 0;
     if (m[mo + 12] !== ch || m[mo + 13] !== bv || m[mo + 14] !== hv) {
       m[mo + 12] = ch; m[mo + 13] = bv; m[mo + 14] = hv;
       this.metaDirty = true;
     }
+    if (!bv && !hv) {
+      this.fresh[i] = 1;
+      return;
+    }
+    // On the first visible frame, the previous pose is the new pose. A hidden
+    // driver can have travelled a long way since it last contributed a pixel.
+    const fresh = this.fresh[i];
+    this.prevBones.set(fresh ? pose.bones : this.curBones.subarray(bo, bo + BONE_FLOATS), bo);
+    this.prevHelmets.set(fresh ? pose.helmet : this.curHelmets.subarray(ho, ho + HELMET_FLOATS), ho);
+    this.curBones.set(pose.bones, bo);
+    this.curHelmets.set(pose.helmet, ho);
+    this.roots.set(pose.root, i * 3);
+    this.fresh[i] = 0;
     this.dirty = true;
   }
 
@@ -557,7 +550,7 @@ class People {
       pass.setPipeline(shadow ? this.bodyPipeS : this.bodyPipeG);
       pass.setBindGroup(1, this.bindGroup);
       pass.setVertexBuffer(0, this.bodyMesh.vb);
-      pass.setIndexBuffer(this.bodyMesh.ib, 'uint32');
+      pass.setIndexBuffer(this.bodyMesh.ib, this.bodyMesh.indexFormat);
       for (let r = 0; r < rb.length; r += 2) {
         pass.drawIndexed(this.bodyMesh.indexCount, rb[r + 1], 0, 0, rb[r]);
       }
@@ -566,7 +559,7 @@ class People {
       pass.setPipeline(shadow ? this.helmPipeS : this.helmPipeG);
       pass.setBindGroup(1, this.bindGroup);
       pass.setVertexBuffer(0, this.helmetMesh.vb);
-      pass.setIndexBuffer(this.helmetMesh.ib, 'uint32');
+      pass.setIndexBuffer(this.helmetMesh.ib, this.helmetMesh.indexFormat);
       for (let r = 0; r < rh.length; r += 2) {
         pass.drawIndexed(this.helmetMesh.indexCount, rh[r + 1], 0, 0, rh[r]);
       }

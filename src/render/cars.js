@@ -1,9 +1,9 @@
 // Car renderer: the field is drawn as instanced draws (bodies, wheels) per CarModel and level of detail (models live in
 // the car slot, src/world/carslot.js), plus a soft contact-occlusion decal under each car.
-import { gpu, shader, renderPipeline, buffer, indexBuffer, texture, mipCount, sampler, bindGroup, fullscreenPipeline, downsampleMips, WGSL_DOWN_COLOR } from '../gpu/device.js';
+import { gpu, shader, renderPipeline, buffer, vertexBuffer, texture, mipCount, sampler, bindGroup, fullscreenPipeline, downsampleMips, WGSL_DOWN_COLOR } from '../gpu/device.js';
 import { WGSL_VIEW, WGSL_COMMON, WGSL_GBUFFER, WGSL_FRAME_BINDINGS, frameBindGroupLayout, gbufferTargets, transparentTargets, DEPTH_READ, DEPTH_MAIN, depthShadow, shadowPrimitive, VERTEX_LAYOUT, MODEL, GBUFFER_FORMATS, DEPTH_FORMAT } from './common.js';
 import { WGSL_CAR_LENSES } from './carlenses.js';
-import { MeshBuilder } from './mesh.js';
+import { MeshBuilder, uploadIndices } from './mesh.js';
 import { ZONE, AERO_CHANNELS, RIG_CHANNELS, driverHeadRig } from '../world/carslot.js';
 import { sphereInFrustum, clamp, saturate } from '../core/math.js';
 import { F1_2030 } from '../sim/params.js';
@@ -354,20 +354,23 @@ struct DOut { @builtin(position) pos: vec4f, @location(0) lp: vec2f, @location(1
 }`;
 
 function toMesh(part, label) {
-  const mb = new MeshBuilder(part.zones.length + 16, part.indices.length + 16);
+  const vertices = part.zones.length;
+  const mb = new MeshBuilder(vertices, 0);
   const p = part.positions, n = part.normals, uv = part.uvs;
   for (let i = 0; i < part.zones.length; i++) {
     mb.vertex(p[i * 3], p[i * 3 + 1], p[i * 3 + 2], n[i * 3], n[i * 3 + 1], n[i * 3 + 2],
       uv ? uv[i * 2] : 0, uv ? uv[i * 2 + 1] : 0, part.ao ? part.ao[i] : 1, part.zones[i] / 255, part.parts ? part.parts[i] / 255 : 0, uv ? 1 : 0);
   }
-  for (let i = 0; i < part.indices.length; i += 3) mb.tri(part.indices[i], part.indices[i + 1], part.indices[i + 2]);
-  return mb.upload(label);
+  return {
+    vb: vertexBuffer(label + '-vb', mb.vertexData), min: mb.min, max: mb.max,
+    ...uploadIndices(label + '-ib', part.indices, vertices),
+  };
 }
 
 function uploadCarLods(lods, label) {
   const mesh = toMesh(lods[0], label);
-  const mid = lods[1] === lods[0] ? mesh : { ...mesh, ib: indexBuffer(label + '-mid', lods[1].indices), indexCount: lods[1].indices.length };
-  const far = lods[2] === lods[1] ? mid : { ...mesh, ib: indexBuffer(label + '-far', lods[2].indices), indexCount: lods[2].indices.length };
+  const mid = lods[1] === lods[0] ? mesh : { ...mesh, ...uploadIndices(label + '-mid', lods[1].indices, lods[0].zones.length) };
+  const far = lods[2] === lods[1] ? mid : { ...mesh, ...uploadIndices(label + '-far', lods[2].indices, lods[0].zones.length) };
   return [mesh, mid, far];
 }
 
@@ -672,7 +675,7 @@ class Cars {
       pass.setVertexBuffer(1, this.bodyBuf);
       for (const mesh of optics) {
         pass.setVertexBuffer(0, mesh.vb);
-        pass.setIndexBuffer(mesh.ib, 'uint32');
+        pass.setIndexBuffer(mesh.ib, mesh.indexFormat);
         pass.drawIndexed(mesh.indexCount, runs[r + 2], 0, 0, runs[r + 1]);
       }
     }
@@ -703,7 +706,7 @@ class Cars {
               if (!shadow || slot.shadowMaterial) pass.setBindGroup(1, slot.materialGroup);
               bound = true;
             }
-            if (!set) { pass.setVertexBuffer(0, mesh.vb); pass.setVertexBuffer(1, buf, offset); pass.setIndexBuffer(mesh.ib, 'uint32'); set = true; }
+            if (!set) { pass.setVertexBuffer(0, mesh.vb); pass.setVertexBuffer(1, buf, offset); pass.setIndexBuffer(mesh.ib, mesh.indexFormat); set = true; }
             pass.drawIndexed(mesh.indexCount, runs[r + 2] * mul, 0, 0, runs[r + 1] * mul);
           }
           if (!set) break;

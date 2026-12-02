@@ -1,33 +1,28 @@
 import { clamp, lerp } from '../../core/math.js';
+import { base64Bytes, inflateRaw } from '../../core/binary.js';
 
-// Procedural cross-sections shared by the renderer and the wheel-contact solver.
-function bytes(text) {
-  if (Uint8Array.fromBase64) return Uint8Array.fromBase64(text);
-  const bin = atob(text), out = new Uint8Array(bin.length);
-  for (let i = 0; i < bin.length; i++) out[i] = bin.charCodeAt(i);
+async function decodeSurvey(text, stride) {
+  const raw = await inflateRaw(base64Bytes(text));
+  if (stride === 1) return raw;
+  const n = raw.length / stride, out = new Uint8Array(raw.length);
+  for (let lane = 0; lane < stride; lane++) {
+    const base = lane * n;
+    for (let i = 0; i < n; i++) out[i * stride + lane] = raw[base + i];
+  }
   return out;
 }
 
-const inflatedCache = new Map();
-async function inflate(text, stride = 1) {
-  const key = stride + ':' + text.slice(0, 32) + ':' + text.length;
-  let out = inflatedCache.get(key);
-  if (out) return out;
-  const ds = new DecompressionStream('deflate-raw');
-  const w = ds.writable.getWriter();
-  w.write(bytes(text)); w.close();
-  const raw = new Uint8Array(await new Response(ds.readable).arrayBuffer());
-  if (stride <= 1) out = raw;
-  else {
-    const n = raw.length / stride;
-    out = new Uint8Array(raw.length);
-    for (let lane = 0; lane < stride; lane++) {
-      const base = lane * n;
-      for (let i = 0; i < n; i++) out[i * stride + lane] = raw[base + i];
-    }
+// Both Nürburgring layouts share their heightfield. Share concurrent reads too,
+// but keep different payloads (and byte-plane widths) independent.
+const surveyCache = new Map();
+function inflate(text, stride = 1) {
+  let cache = surveyCache.get(stride);
+  if (!cache) surveyCache.set(stride, cache = new Map());
+  if (!cache.has(text)) {
+    const decoded = decodeSurvey(text, stride).catch(error => { cache.delete(text); throw error; });
+    cache.set(text, decoded);
   }
-  inflatedCache.set(key, out);
-  return out;
+  return cache.get(text);
 }
 
 async function prepareCircuit(def) {

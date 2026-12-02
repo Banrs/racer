@@ -56,4 +56,10 @@ class MeshBuilder {
   }
 }
 
-export { MeshBuilder };
+function uploadIndices(label, indices, vertexCount) {
+  const narrow = vertexCount <= 65536;
+  const data = narrow ? new Uint16Array(indices) : indices;
+  return { ib: indexBuffer(label, data), indexCount: indices.length, indexFormat: narrow ? 'uint16' : 'uint32' };
+}
+
+export { MeshBuilder, uploadIndices };

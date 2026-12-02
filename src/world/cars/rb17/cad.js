@@ -142,53 +142,48 @@ function uniformKnots(nCtrl, degree = 3, t0 = 0, t1 = 1) {
   return out;
 }
 
-// Cox-de Boor: returns { span, N, dN } (basis values & 1st derivatives of length degree+1 at u).
-function bsplineBasisDeriv(knots, degree, u, fromRight = false) {
-  const n = knots.length - degree - 1;
-  const u0 = knots[degree], u1 = knots[n];
-  u = clamp(u, u0, u1);
-  let span = degree;
-  if (u >= u1) {
-    span = n - 1;
-    while (span > degree && knots[span] >= u1) span--;
-  } else if (fromRight) {
-    span = degree;
-    while (span < n - 1 && knots[span + 1] <= u) span++;
-  } else {
-    let lo = degree, hi = n;
+// Cox-de Boor basis and first derivative. Each surface axis owns its scratch table.
+// The result is consumed by frame() before the next evaluation of that axis.
+function basisEvaluator(knots, p) {
+  const n = knots.length - p - 1, u0 = knots[p], u1 = knots[n];
+  const ndu = Array.from({ length: p + 1 }, () => new Float64Array(p + 1));
+  const left = new Float64Array(p + 1), right = new Float64Array(p + 1);
+  const result = { span: p, N: new Float64Array(p + 1), dN: new Float64Array(p + 1) };
+  let previous;
+  ndu[0][0] = 1;
+  return (u) => {
+    u = clamp(u, u0, u1);
+    if (u === previous) return result;
+    previous = u;
+    let lo = p, hi = n;
     while (lo < hi - 1) {
       const mid = (lo + hi) >> 1;
       if (u < knots[mid]) hi = mid; else lo = mid;
     }
-    span = lo;
-  }
-  // Compute full triangular table ndu[j][k] (Piegl & Tiller Alg A2.3)
-  const p = degree;
-  const ndu = Array.from({ length: p + 1 }, () => new Float64Array(p + 1));
-  const left = new Float64Array(p + 1), right = new Float64Array(p + 1);
-  ndu[0][0] = 1;
-  for (let j = 1; j <= p; j++) {
-    left[j] = u - knots[span + 1 - j];
-    right[j] = knots[span + j] - u;
-    let saved = 0;
-    for (let r = 0; r < j; r++) {
-      ndu[j][r] = right[r + 1] + left[j - r];
-      const temp = ndu[j][r] > 1e-14 ? ndu[r][j - 1] / ndu[j][r] : 0;
-      ndu[r][j] = saved + right[r + 1] * temp;
-      saved = left[j - r] * temp;
+    let span = lo;
+    while (span > p && knots[span] >= u1) span--;
+    result.span = span;
+    for (let j = 1; j <= p; j++) {
+      left[j] = u - knots[span + 1 - j];
+      right[j] = knots[span + j] - u;
+      let saved = 0;
+      for (let r = 0; r < j; r++) {
+        ndu[j][r] = right[r + 1] + left[j - r];
+        const temp = ndu[j][r] > 1e-14 ? ndu[r][j - 1] / ndu[j][r] : 0;
+        ndu[r][j] = saved + right[r + 1] * temp;
+        saved = left[j - r] * temp;
+      }
+      ndu[j][j] = saved;
     }
-    ndu[j][j] = saved;
-  }
-  const N = new Float64Array(p + 1);
-  const dN = new Float64Array(p + 1);
-  for (let j = 0; j <= p; j++) N[j] = ndu[j][p];
-  for (let r = 0; r <= p; r++) {
-    let d = 0;
-    if (r > 0 && ndu[p][r - 1] > 1e-14) d += ndu[r - 1][p - 1] / ndu[p][r - 1];
-    if (r < p && ndu[p][r] > 1e-14) d -= ndu[r][p - 1] / ndu[p][r];
-    dN[r] = d * p;
-  }
-  return { span, N, dN };
+    for (let r = 0; r <= p; r++) {
+      result.N[r] = ndu[r][p];
+      let d = 0;
+      if (r > 0 && ndu[p][r - 1] > 1e-14) d += ndu[r - 1][p - 1] / ndu[p][r - 1];
+      if (r < p && ndu[p][r] > 1e-14) d -= ndu[r][p - 1] / ndu[p][r];
+      result.dN[r] = d * p;
+    }
+    return result;
+  };
 }
 
 class NurbsSurface {
@@ -201,14 +196,16 @@ class NurbsSurface {
     this.degV = Math.min(degV, this.nv - 1);
     this.knotsU = knotsU || uniformKnots(this.nu, this.degU, 0, 1);
     this.knotsV = knotsV || uniformKnots(this.nv, this.degV, 0, 1);
+    this.basisU = basisEvaluator(this.knotsU, this.degU);
+    this.basisV = basisEvaluator(this.knotsV, this.degV);
     this.weights = weights;
   }
   get domain() {
     return [this.knotsU[this.degU], this.knotsU[this.nu], this.knotsV[this.degV], this.knotsV[this.nv]];
   }
   frame(u, v) {
-    const bu = bsplineBasisDeriv(this.knotsU, this.degU, u);
-    const bv = bsplineBasisDeriv(this.knotsV, this.degV, v);
+    const bu = this.basisU(u);
+    const bv = this.basisV(v);
     const pu = this.degU, pv = this.degV, G = this.grid, W = this.weights;
     let x = 0, y = 0, z = 0, sw = 0;
     let ux = 0, uy = 0, uz = 0, usw = 0;
@@ -317,7 +314,7 @@ class CarMesh {
   }
 
   // Emit a mirrored copy of triangles/vertices added since vStart / iStart across w = 0 (MODEL x = 0)
-  mirrorRange(vStart, iStart) {
+  mirrorRange(vStart, iStart, mirroredPart = null) {
     const vEnd = this.zone.length, iEnd = this.i.length;
     const offset = vEnd - vStart;
     for (let k = vStart; k < vEnd; k++) {
@@ -325,7 +322,7 @@ class CarMesh {
       this.n.push(-this.n[k * 3], this.n[k * 3 + 1], this.n[k * 3 + 2]);
       this.zone.push(this.zone[k]);
       this.ao.push(this.ao[k]);
-      this.part.push(this.part[k]);
+      this.part.push(mirroredPart ?? this.part[k]);
       this.uv.push(this.uv[k * 2], this.uv[k * 2 + 1]);
     }
     for (let t = iStart; t < iEnd; t += 3) {
@@ -367,7 +364,8 @@ class CarMesh {
   // Drops zero-area triangles (a trimmed patch can leave slivers where two cut points coincide) and winds every
   // triangle to agree with its vertex normals.
   tidy(p = this.p, n = this.n) {
-    const ix = this.i, kept = [];
+    const ix = this.i;
+    let kept = 0;
     for (let t = 0; t < ix.length; t += 3) {
       const a = ix[t] * 3, b = ix[t + 1] * 3, c = ix[t + 2] * 3;
       const ux = p[b] - p[a], uy = p[b + 1] - p[a + 1], uz = p[b + 2] - p[a + 2];
@@ -375,9 +373,12 @@ class CarMesh {
       const nx = uy * vz - uz * vy, ny = uz * vx - ux * vz, nz = ux * vy - uy * vx;
       if (!(nx * nx + ny * ny + nz * nz > 4e-20)) continue;
       const facing = nx * (n[a] + n[b] + n[c]) + ny * (n[a + 1] + n[b + 1] + n[c + 1]) + nz * (n[a + 2] + n[b + 2] + n[c + 2]);
-      if (facing < 0) kept.push(ix[t], ix[t + 2], ix[t + 1]); else kept.push(ix[t], ix[t + 1], ix[t + 2]);
+      const second = ix[t + 1], third = ix[t + 2];
+      ix[kept++] = ix[t];
+      ix[kept++] = facing < 0 ? third : second;
+      ix[kept++] = facing < 0 ? second : third;
     }
-    this.i = kept;
+    ix.length = kept;
   }
 
   build() {

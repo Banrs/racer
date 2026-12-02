@@ -94,7 +94,10 @@ function build({ carassets, singlePlayer } = {}) {
     order.push(id);
   };
   visit(ENTRY, []);
-  const template = fs.readFileSync(path.join(SRC, 'index.html'), 'utf8');
+  const template = fs.readFileSync(path.join(SRC, 'index.html'), 'utf8')
+    .replace('/* @font-license */', () => '/*\n' + fs.readFileSync(path.join(SRC, 'ui/fonts/OFL.txt'), 'utf8') + '*/')
+    .replace(/url\((ui\/fonts\/[a-z-]+\.woff2)\)/g, (_, file) =>
+      'url(data:font/woff2;base64,' + fs.readFileSync(path.join(SRC, file)).toString('base64') + ')');
   if (template.split(PLACEHOLDER).length !== 2) throw new BuildError(`src/index.html must contain ${PLACEHOLDER.trim()} once`);
   const server = singlePlayer ? null : serverModules(modules);
   // the build's version: a hash of all the code (game and server). Network players must have the same one.

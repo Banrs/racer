@@ -13,6 +13,8 @@ import fs from 'node:fs';
 import http from 'node:http';
 import https from 'node:https';
 import os from 'node:os';
+import { pipeline } from 'node:stream';
+import { createGzip } from 'node:zlib';
 import { KIND, PROTOCOL, decode } from '../src/net/protocol.js';
 import { Room } from './room.mjs';
 import { WebSocketServer } from './ws.mjs';
@@ -47,6 +49,17 @@ function fromThisMachine(req) {
   return loop && !req.headers['x-forwarded-for'] && !req.headers['tailscale-user-login'];
 }
 
+// Prefer an explicit gzip weight to the wildcard when both are offered.
+function acceptsGzip(header = '') {
+  let wildcard = false;
+  for (const item of header.split(',')) {
+    const [coding, weight = '1'] = item.trim().toLowerCase().split(/\s*;\s*q\s*=\s*/);
+    if (coding === 'gzip') return Number(weight) > 0;
+    if (coding === '*') wildcard = Number(weight) > 0;
+  }
+  return wildcard;
+}
+
 // Start a server; resolves with { port, room, close() } once it listens.
 function startServer(o) {
   const log = o.quiet ? () => {} : (...a) => console.log(new Date().toISOString().slice(11, 19), ...a);
@@ -64,8 +77,18 @@ function startServer(o) {
     if (path !== '/' && path !== '/Alpenglow.html') { res.writeHead(404).end(); return; }
     fs.stat(o.game, (err, st) => {
       if (err) { res.writeHead(500, { 'content-type': 'text/plain' }).end(`${o.game} is missing`); return; }
-      res.writeHead(200, { 'content-type': 'text/html; charset=utf-8', 'content-length': st.size, 'cache-control': 'no-cache' });
-      fs.createReadStream(o.game).pipe(res);
+      const tag = 'W/"' + st.size + '-' + st.mtimeMs + '"';
+      const headers = { etag: tag, vary: 'Accept-Encoding', 'cache-control': 'no-cache' };
+      const matches = (req.headers['if-none-match'] || '').split(',').map(value => value.trim().replace(/^W\//, ''));
+      if (matches.includes('*') || matches.includes(tag.slice(2))) { res.writeHead(304, headers).end(); return; }
+      headers['content-type'] = 'text/html; charset=utf-8';
+      const gzip = acceptsGzip(req.headers['accept-encoding']);
+      if (gzip) headers['content-encoding'] = 'gzip';
+      else headers['content-length'] = st.size;
+      res.writeHead(200, headers);
+      const source = fs.createReadStream(o.game);
+      const streams = gzip ? [source, createGzip({ level: 1 }), res] : [source, res];
+      pipeline(streams, err => { if (err && err.code !== 'ERR_STREAM_PREMATURE_CLOSE') log(err.message); });
     });
   };
   const server = tls ? https.createServer({ cert: fs.readFileSync(o.cert), key: fs.readFileSync(o.key) }, serve) : http.createServer(serve);

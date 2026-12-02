@@ -8,7 +8,7 @@ const zone = (side, from, to, barrier) => ({ side, from, to, barrier, runoff: 'g
 const SPA = {
   id: 'spa', name: 'Circuit de Spa-Francorchamps', shortName: 'Spa-Francorchamps',
   blurb: 'The 7.004 km Ardennes circuit. Climb through Eau Rouge and Raidillon, then descend through Bruxelles and Pouhon.',
-  laps: 2, officialLength: 7004, setup: 'qualifying',
+  laps: 2, officialLength: 7004,
   credits: ['Layout © OpenStreetMap contributors, ODbL 1.0 · openstreetmap.org/copyright',
     'Procedural road, kerbs and barriers. Cross-section measurements checked against Fenryr’s Spa-Francorchamps 2025 v1.1 GP reference. youtube.com/watch?v=qXlaGNqrE4Y',
     'Runoff interpreted from SPW Orthophotos 2026, 7 April, with the July FIA T5 update. Terrain from SPW MNT 2021–2022. Woodland from the ULiège / SPW forest mask.'],

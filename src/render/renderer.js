@@ -448,8 +448,8 @@ class Renderer {
     drawFullscreen(enc, this.lighting.pipeline, [this.litView], [this.lightGroup.lit], 'lighting', [0, 0, 0, 1]);
     // sky, lake, aerial perspective, cloud and froxel light over the lit surfaces
     drawFullscreen(enc, this.lighting.atmoPipeline, [this.hdrView], [this.lightGroup.atmo], 'atmosphere', [0, 0, 0, 1]);
-    if (this.onTransparent) {
-      // forward pass for particles: blends over the lit scene, tested against (but not writing) scene depth
+    if (this.onTransparent && (this.onTransparent.hasWork?.() ?? true)) {
+      // Glazing, rain and particles blend over the lit scene using read-only scene depth.
       const pass = enc.beginRenderPass({
         // particles also blend their own motion into the velocity target, so TAA and motion blur follow them
         label: 'transparent', colorAttachments: [{ view: this.hdrView, loadOp: 'load', storeOp: 'store' }, { view: this.gViews[3], loadOp: 'load', storeOp: 'store' }],

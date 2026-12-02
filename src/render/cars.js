@@ -1,18 +1,17 @@
 // Car renderer: the field is drawn as instanced draws (bodies, wheels) per CarModel and level of detail (models live in
 // the car slot, src/world/carslot.js), plus a soft contact-occlusion decal under each car.
 import { gpu, shader, renderPipeline, buffer, vertexBuffer, texture, mipCount, sampler, bindGroup, fullscreenPipeline, downsampleMips, WGSL_DOWN_COLOR } from '../gpu/device.js';
-import { WGSL_VIEW, WGSL_COMMON, WGSL_GBUFFER, WGSL_FRAME_BINDINGS, frameBindGroupLayout, gbufferTargets, transparentTargets, DEPTH_READ, DEPTH_MAIN, depthShadow, shadowPrimitive, VERTEX_LAYOUT, MODEL, GBUFFER_FORMATS, DEPTH_FORMAT } from './common.js';
+import { V, WGSL_VIEW, WGSL_COMMON, WGSL_GBUFFER, WGSL_FRAME_BINDINGS, frameBindGroupLayout, gbufferTargets, transparentTargets, DEPTH_READ, DEPTH_MAIN, depthShadow, shadowPrimitive, VERTEX_LAYOUT, MODEL, GBUFFER_FORMATS, DEPTH_FORMAT } from './common.js';
 import { WGSL_CAR_LENSES } from './carlenses.js';
 import { MeshBuilder, uploadIndices } from './mesh.js';
 import { ZONE, AERO_CHANNELS, RIG_CHANNELS, driverHeadRig } from '../world/carslot.js';
 import { sphereInFrustum, clamp, saturate } from '../core/math.js';
 import { F1_2030 } from '../sim/params.js';
 import { buildCarBlas, CAR_BLAS_LIMIT } from './rtscene.js';
-import { buildCarLods, wheelCylinder } from './carlod.js';
+import { carLod, buildCarLods, wheelCylinder } from './carlod.js';
 
 const IF = 48;                 // floats per instance: 3x4 world rows, 3x4 previous rows, two parameter vectors, aero channels, three rig vectors
 const DISPLAY_SIZE = [512, 304];
-const LOD_FULL_PX = 250, LOD_MID_PX = 85, LOD_SHADOW_FULL_PX = 480;
 const CAR_DATA_FLOATS = 28;   // four linear colours, tyre compound, head/halo flags, previous head pose
 const HEAD_OFFSET = 20, PREV_HEAD_OFFSET = 24;
 const DEFAULT_TYRE = [0.8, 0.025, 0.018];
@@ -201,10 +200,11 @@ ${displayWgsl(model)}
   var s = surfaceDefault();
   let zone = i32(in.zone + 0.5);
   let lp = in.local;
-  // Derivatives are taken before discard or material branches.
+  // Mips follow the output pixel footprint when upscaling, and the finer scene footprint when supersampling.
   let duv = displayUV(lp);
-  let dux = dpdx(duv); let duy = dpdy(duv);
-  let uvx = dpdx(in.uv); let uvy = dpdy(in.uv);
+  let gradScale = min(view.size.xy * view.outSize.zw, vec2f(1.0));
+  let dux = dpdx(duv) * gradScale.x; let duy = dpdy(duv) * gradScale.y;
+  let uvx = dpdx(in.uv) * gradScale.x; let uvy = dpdy(in.uv) * gradScale.y;
   let interior = in.rig.z > 0.5;
   if (interior && in.flags.y > 0.5) { discard; }
 ${model.interiorCut ? `  if (interior && zone == ${ZONE.GLASS}) { discard; }      // seen from the driver's seat: no canopy in the way
@@ -400,6 +400,10 @@ class Cars {
     this.models = Array.isArray(models) ? models : [models];
     this.model = this.models[0]; this.count = count;
     this.modelIndex = new Uint8Array(count);
+    this.lod = new Uint8Array(count * 2).fill(2);
+    this.runs = [];
+    this.firstDrawRun = new Int32Array(this.models.length * 3);
+    this.nextDrawRun = new Int32Array(count);
     this.body = new Float32Array(count * IF);
     this.wheels = new Float32Array(count * 4 * IF);
     this.liveries = new Float32Array(count * CAR_DATA_FLOATS);
@@ -437,7 +441,7 @@ class Cars {
       carTexture('car-livery-default', maskFormat, null, [255, 0, 0, 0]),
       carTexture('car-detail-default', detailFormat, null, [129, 129, 129, 255]),
     ]);
-    const display = this.displayTex.createView(), linear = sampler('linear');
+    const display = this.displayTex.createView(), materialSampler = sampler('anisoClamp');
     const inst = {
       arrayStride: IF * 4, stepMode: 'instance',
       attributes: [4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15].map((loc, i) => ({ shaderLocation: loc, offset: i * 16, format: 'float32x4' })),
@@ -468,7 +472,7 @@ class Cars {
         m.textures?.detail ? carTexture(`car-detail-${tag}`, detailFormat, m.textures.detail) : defaultDetail,
       ]);
       const materialGroup = d.createBindGroup({ label: `car-materials-${tag}`, layout: materialLayout, entries: [
-        { binding: 0, resource: display }, { binding: 1, resource: linear }, { binding: 2, resource: mask },
+        { binding: 0, resource: display }, { binding: 1, resource: materialSampler }, { binding: 2, resource: mask },
         { binding: 3, resource: detail }, { binding: 4, resource: { buffer: this.liveryBuf } },
       ] });
       const head = driverHeadRig(m), halo = m.class === 'f1' ? (m.haloPart ?? 5) : 0;
@@ -550,7 +554,7 @@ class Cars {
   }
 
   // Forget the previous pose (after a teleport) so motion vectors do not streak.
-  resetMotion(i) { this.fresh[i] = 1; }
+  resetMotion(i) { this.fresh[i] = 1; this.lod[i * 2] = 2; }
 
   // rs: render state from Car.sampleRender(); brake 0..1 (tail lamps), lights 0..1 (headlamps), glow[4] brake discs 0..1
   set(i, rs, brake, lights, glow) {
@@ -634,24 +638,29 @@ class Cars {
       q.writeBuffer(this.liveryBuf, 0, this.liveries);
       this.liveryDirty = false;
     }
-    // Screen-space radius selects the body and wheel LODs. Shadow silhouettes use at least the mid LOD.
-    const lod = this.lod || (this.lod = new Uint8Array(this.count * 2));
-    const px = view.proj[5] * 0.5 * view.height, cx = view.pos[0], cy = view.pos[1], cz = view.pos[2];
+    // Bodies and wheels share a projected radius. Shadows retain their render-resolution distance threshold.
+    const lod = this.lod, camera = view.world;
+    const focal = view.proj[5] * 0.5;
+    const visualPx = focal * Math.max(renderer.outH, view.height), shadowScale = focal * view.height / 480;
+    const cx = view.pos[0], cy = view.pos[1], cz = view.pos[2];
     for (let i = 0; i < this.visible; i++) {
-      const o = i * IF, d = Math.hypot(this.body[o + 3] - cx, this.body[o + 7] - cy, this.body[o + 11] - cz) || 1e-3;
-      const r = px * this.body[o + 25] / d;
-      lod[i * 2] = r >= LOD_FULL_PX ? 0 : r >= LOD_MID_PX ? 1 : 2;
-      lod[i * 2 + 1] = r >= LOD_SHADOW_FULL_PX ? 0 : 1;
+      const o = i * IF, radius = this.body[o + 25];
+      const dx = this.body[o + 3] - cx, dy = this.body[o + 7] - cy, dz = this.body[o + 11] - cz;
+      const distance = Math.sqrt(dx * dx + dy * dy + dz * dz);
+      const depth = -(dx * camera[8] + dy * camera[9] + dz * camera[10]);
+      lod[i * 2] = carLod(distance, depth > 0 ? visualPx * radius / depth : 0, lod[i * 2]);
+      lod[i * 2 + 1] = distance <= shadowScale * radius ? 0 : 1;
     }
     // Per-view culling and runs of consecutive cars with the same model and LOD.
-    const views = [view, ...renderer.shadows.views];
-    if (!this.runs) this.runs = views.map(() => []);
-    for (let v = 0; v < views.length; v++) {
-      const V = views[v], runs = this.runs[v], pl = V.planes, pc = V.planeCount, sh = v > 0 ? 1 : 0;
+    const shadows = renderer.shadows.views, sunUp = view.data[V.sunDir + 3];
+    for (let v = 0; v <= shadows.length; v++) {
+      const runs = this.runs[v] ??= [];
       runs.length = 0;
+      if (v && !sunUp) continue;
+      const frustum = v ? shadows[v - 1] : view, sh = v > 0 ? 1 : 0;
       for (let i = 0; i < this.visible; i++) {
         const o = i * IF;
-        if (!sphereInFrustum(pl, pc, this.body[o + 3], this.body[o + 7] + 0.55, this.body[o + 11], this.body[o + 25])) continue;
+        if (!sphereInFrustum(frustum.planes, frustum.planeCount, this.body[o + 3], this.body[o + 7] + 0.55, this.body[o + 11], this.body[o + 25])) continue;
         const key = this.modelIndex[i] * 3 + lod[i * 2 + sh], L = runs.length;
         if (L && runs[L - 3] === key && runs[L - 2] + runs[L - 1] === i) runs[L - 1]++;
         else runs.push(key, i, 1);
@@ -682,34 +691,43 @@ class Cars {
   }
 
   draw(pass, kind, viewIndex = 0) {
-    const runs = this.runs ? this.runs[viewIndex] : null;
-    if (!runs || !runs.length) return;
+    const runs = this.runs[viewIndex];
+    if (!runs?.length) return;
     if (kind === 'gbuffer') {
       pass.setPipeline(this.pipeD);
       pass.setVertexBuffer(0, this.bodyBuf);
       for (let r = 0; r < runs.length; r += 3) pass.draw(6, runs[r + 2], 0, runs[r + 1]);
     }
     const shadow = kind === 'shadow';
+    // Link runs with the same model and LOD, backwards to retain their original draw order.
+    // Each car starts at most one run, so the scratch arrays serve every view and pass.
+    const first = this.firstDrawRun, next = this.nextDrawRun;
+    first.fill(-1);
+    for (let r = runs.length - 3; r >= 0; r -= 3) {
+      const key = runs[r];
+      next[r / 3] = first[key];
+      first[key] = r;
+    }
     for (let mi = 0; mi < this.slots.length; mi++) {
       const slot = this.slots[mi];
       let bound = false;
       for (let l = 0; l < 3; l++) {
-        const key = mi * 3 + l, lm = slot.lods[l];
+        const start = first[mi * 3 + l], lm = slot.lods[l];
+        if (start < 0) continue;
+        if (!bound) {
+          pass.setPipeline(shadow ? slot.pipeS : slot.pipeG);
+          if (!shadow || slot.shadowMaterial) pass.setBindGroup(1, slot.materialGroup);
+          bound = true;
+        }
         for (let part = 0; part < 3; part++) {
           const mesh = lm[part], buf = part ? this.wheelBuf : this.bodyBuf, mul = part ? 2 : 1;
           const offset = part === 2 ? this.count * 2 * IF * 4 : 0;
-          let set = false;
-          for (let r = 0; r < runs.length; r += 3) {
-            if (runs[r] !== key) continue;
-            if (!bound) {
-              pass.setPipeline(shadow ? slot.pipeS : slot.pipeG);
-              if (!shadow || slot.shadowMaterial) pass.setBindGroup(1, slot.materialGroup);
-              bound = true;
-            }
-            if (!set) { pass.setVertexBuffer(0, mesh.vb); pass.setVertexBuffer(1, buf, offset); pass.setIndexBuffer(mesh.ib, mesh.indexFormat); set = true; }
+          pass.setVertexBuffer(0, mesh.vb);
+          pass.setVertexBuffer(1, buf, offset);
+          pass.setIndexBuffer(mesh.ib, mesh.indexFormat);
+          for (let r = start; r >= 0; r = next[r / 3]) {
             pass.drawIndexed(mesh.indexCount, runs[r + 2] * mul, 0, 0, runs[r + 1] * mul);
           }
-          if (!set) break;
         }
       }
     }

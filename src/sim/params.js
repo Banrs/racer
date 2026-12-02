@@ -27,14 +27,17 @@ const TORQUE_CURVE = [
 // Car classes. Each class is a set of overrides on the base set below (the base IS the Le Mans/hypercar class).
 // classParams(cls) -> override list for makeCarParams(...).
 //   lmh: the hybrid hypercar on its qualifying slick (Le Mans cars and the stand-in prototype)
-//   f1:  2030-style Formula 1 car (2026 geometry, 2.1 l V8 + 200 kW MGU-K, 700 kg with driver) — values in F1_2030
+//   f1:  2030 Formula 1 car — values in F1_2030. Dimensions come from the 3D model (the 2026 SF-26); the rest follows
+//        the FIA's 2030 framework (Nov 2026: 2.1 l turbo V8 on sustainable fuel, limited hybrid, a lighter car) with
+//        the 2026 active-aero principles. Simcade-optimistic: 850 hp ICE, a 200 kW MGU-K (100 kW always, +100 kW
+//        push-to-pass), under 700 kg; it laps Spa with the RB17 (~1:35), lighter but with less downforce below ~240 km/h.
 const F1_FLOW_KNEE_RPM = 10500;
-const F1_FUEL_POWER = 4500 * 1e6 / 3600;  // 4,500 MJ/h in watts
-const F1_PEAK_POWER = F1_FUEL_POWER * 0.4768;
+const F1_FUEL_POWER = 4787 * 1e6 / 3600;  // 4,787 MJ/h in watts
+const F1_PEAK_POWER = F1_FUEL_POWER * 0.4768;  // 634 kW (850 hp) above the fuel-flow knee
 
 const F1_2030 = {
   carClass: 'f1',
-  vehicleMass: 613, driverMass: 82, fuelMass: 5, // operating fluids included, short qualifying run
+  vehicleMass: 608, driverMass: 82, fuelMass: 5, // operating fluids included: 690 kg with driver, short qualifying run
   inertia: [810, 920, 135], wheelInertia: 1.35,
   length: 5.5, width: 1.9, height: 1.05, halfExtents: [0.95, 0.525, 2.75],
   wheelbase: 3.40, trackF: 1.58, trackR: 1.52, wheelRadius: 0.349,
@@ -56,30 +59,30 @@ const F1_2030 = {
     peakSlipRatio: 0.10, peakSlipAngle: 0.095, shapeC: 1.32, relaxLat: 0.32,
   },
   aero: {
-    // Corner mode. The 2025 car's lift area is ~5.0 m²; the 2030 car carries ~3% more at 100 kg less. L/D ~4.0 in
-    // corner mode, so the car holds speed through the flat-out corners (Raidillon, Pouhon, Blanchimont) instead of
-    // bleeding it.
-    ClA: 5.15, CdA: 5.4 / 4.2, diffuserAssistClA: 0, balance: 0.445,
+    // Corner mode. The 2025 car's lift area is ~5.0 m² and the 2026 rules cut downforce ~30 % (~3.5 m²); the 2030 car
+    // is between, 4.5 m² after four years of development. With no tyre-protection cap it keeps building load above
+    // 240 km/h, so it out-corners the RB17 only in the fastest corners. L/D 3.5 in corner mode.
+    ClA: 4.5, CdA: 5.4 / 4.2, diffuserAssistClA: 0, balance: 0.445,
     rideSens: 0, pitchSens: 1.2, dragHeight: 0.065,
   },
   activeAero: {
-    // Straight mode: 370 km/h solo in normal running (596 kW ICE + 100 kW nominal MGU-K). Power balance in the sim
-    // (driveline, tyre slip, rolling resistance) gave 353.8 km/h at 1.09 m², and v^3 ~ P / CdA gives
-    // 1.09 * (353.8 / 370)^3 = 0.95 m². Overtake (+100 kW) and a tow add to that.
+    // Straight mode at 0.95 m²: terminal speed ~381 km/h solo in normal running (634 kW ICE + 100 kW nominal MGU-K;
+    // ~363 on the engine alone), ~397 with push-to-pass (+100 kW); a tow adds to that.
     holdKg: null, ClALow: 2.0, CdALow: 0.95,
     airBrake: false, airBrakeCdA: 0, airBrakeBalance: 0, rate: 5, tau: 0.045,
   },
-  // Brake torque at full line pressure: 290 -> 100 km/h in ~82 m with a ~5.9 g peak, a little shorter than
-  // Piastri's 91 m (OpenF1, 2025 Spa pole). The driver's pressure follows the grip available, mu (mg + q ClA):
-  // at rest that is ~0.3 of the 300 km/h value.
-  brakeTorqueF: 4250, brakeTorqueR: 2800, brakeLowPressure: 0.30, brakeFullSpeed: 300 / 3.6,
+  // Brake torque at full line pressure: 300 -> 120 km/h in ~76 m in a straight line, a little shorter than the 2025
+  // Spa poles' 77-84 m into the Bus Stop (OpenF1): ~110 kg lighter than a 2025 car with a little more load per
+  // kilogram. ~10 m shorter than the heavier RB17, ~6 m above the tyres' own limit. The driver's pressure follows the
+  // grip available, mu (mg + q ClA): at rest that is ~0.3 of the 300 km/h value.
+  brakeTorqueF: 5050, brakeTorqueR: 3330, brakeLowPressure: 0.30, brakeFullSpeed: 300 / 3.6,
   handbrakeTorque: 0,
   cylinders: 8,
   turbo: { timeConstant: 0.065, minTorqueFraction: 0.68 },
   // Below the fuel-flow knee the torque knots represent increasing boost and effective BTE.
   powerPlateauRpm: F1_FLOW_KNEE_RPM, powerPlateauWatts: F1_PEAK_POWER,
   torqueCurve: [
-    [0, 100], [2700, 153], [4000, 239], [5500, 342], [7000, 430], [8500, 496], [9500, 527],
+    [0, 106], [2700, 163], [4000, 254], [5500, 364], [7000, 457], [8500, 528], [9500, 561],
     [F1_FLOW_KNEE_RPM, F1_PEAK_POWER * RAD_TO_RPM / F1_FLOW_KNEE_RPM],
   ],
   idleRpm: 2700, launchRpm: 7800, clutchLockRpm: 3500, redline: 15000, limiterRpm: 15200,
@@ -147,7 +150,8 @@ function makeCarParams(...settings) {
       // A qualifying-only compound (2.07 at 7.6 kN, Pouhon's tyre load) with a racing slick's load sensitivity. Physics
       // stays honest: the car carries less load per kilogram than an F1 car, so it brakes a touch longer (see
       // brakeTorqueF). Design choices (downforce envelope, the compound, the active-aero strategy) set the pace: the AI's
-      // Spa lap is ~1:35.2 (real car ~1:38 est.), and every corner's minimum is above the 2025 pole laps (OpenF1).
+      // Spa lap is ~1:35.2, ~0.25 s off the F1 (real car ~1:38 est.), and every corner's minimum is above the 2025 pole
+      // laps (OpenF1).
       mu: 2.32,                         // warm dry quali slick, lateral peak at the reference load
       muLongRatio: 1.00,                // estimated longitudinal / lateral peak
       rearGrip: 1.03,                   // wider rear tyres

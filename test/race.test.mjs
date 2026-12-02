@@ -1,5 +1,6 @@
 // Race roles: a host with several human cars, and a client that simulates only its own.
 import { test } from 'node:test';
+import { deflateRawSync } from 'node:zlib';
 import assert from 'node:assert/strict';
 import { circuitById } from '../src/world/circuits/index.js';
 import { prepareCircuit } from '../src/world/track/surveyedroad.js';
@@ -79,4 +80,14 @@ test('every human home ends the session; one does not', () => {
   assert.equal(a.aiActive, true);
   race._finish(b, 101);
   assert.equal(race.phase, 'finished');
+});
+
+test('equal-length circuit payloads with a shared prefix keep their own data', async () => {
+  for (const last of [1, 2]) {
+    const mask = Buffer.alloc(64);
+    mask[63] = last;
+    const heightfield = { forestZ: deflateRawSync(mask, { level: 0 }).toString('base64') };
+    await prepareCircuit({ env: { heightfield } });
+    assert.deepEqual(heightfield.forestBytes, new Uint8Array(mask));
+  }
 });

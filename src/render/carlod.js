@@ -1,5 +1,12 @@
-// Pure CPU LOD decimation and tyre cylinder measurement for CarModel meshes.
+// Pure CPU LOD selection, decimation and tyre cylinder measurement for CarModel meshes.
 import { ZONE } from '../world/carslot.js';
+
+// The near range covers chase, onboard and nearby opponents at any resolution.
+// Separate entry and exit thresholds keep a car from switching meshes every frame.
+function carLod(distance, radiusPx, previous = 2) {
+  if (distance <= (previous === 0 ? 18 : 16) || radiusPx >= (previous === 0 ? 225 : 250)) return 0;
+  return radiusPx >= (previous === 2 ? 85 : 76) ? 1 : 2;
+}
 
 // Batch short, connected edge collapses. Keeping an existing endpoint preserves its exact attributes.
 // Open edges include UV seams, split normals and material boundaries in indexed meshes. Only relax
@@ -202,4 +209,4 @@ function wheelCylinder(mesh, fallbackRadius) {
   return [Math.sqrt(radius2) || fallbackRadius || 0.35, halfWidth || 0.16];
 }
 
-export { buildCarLods, wheelCylinder };
+export { carLod, buildCarLods, wheelCylinder };

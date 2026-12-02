@@ -12,7 +12,7 @@
 //
 // The race server rides along in the same file (unless --single-player): server/standalone.mjs and the server modules
 // it imports, as an inert <script type=text/plain> block at the end. It does not repeat the game modules it shares
-// (the race simulation, tracks, net codec): it takes them from the game's own script in the same file, by position.
+// (the race simulation, tracks, net codec): it inflates just the shared blocks of the game's module registry.
 // The Multiplayer › Host a race page gives the one-line `node -e` command that reads the file and runs the block.
 //
 // The build is a text transform, so modules keep to a shape it can rely on (anything else is an error):
@@ -20,6 +20,8 @@
 //    server modules may also import Node's own modules, `import x from 'node:x';` or named),
 //  - a module exports with at most one `export { a, b };` line, which is the last line of the file.
 import fs from 'node:fs';
+import pako from 'pako';
+import { base64Bytes } from '../src/core/binary.js';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { createHash } from 'node:crypto';
@@ -27,7 +29,7 @@ import { createHash } from 'node:crypto';
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const SRC = path.join(ROOT, 'src');
 const ENTRY = 'main.js';
-const PLACEHOLDER = '/* @modules */\n';
+const PLACEHOLDER = '<!-- @game -->';
 const SERVER_ENTRY = '../server/standalone.mjs';            // (registry ids are relative to src/)
 const SERVER_TAG = '<script type=text/plain id=alpenglow-server>';
 
@@ -106,23 +108,39 @@ function build({ carassets, singlePlayer } = {}) {
   for (const id of server?.order || []) hash.update(server.own.get(id).code);
   const version = hash.digest('hex').slice(0, 10);
   const flags = `const __BUILD = '${version}';\n` + (singlePlayer ? 'const __SINGLE_PLAYER = true;\n' : '');
-  const [before, after] = template.split(PLACEHOLDER);
-  // each module's registry entry, and where it sits in the output (the server takes its shared modules from there)
-  const at = new Map();
-  let pos = before.length + flags.length, body = '';
+  // Preserve execution order. A standalone host can read the shared blocks without unpacking renderer assets.
+  const blocks = [];
   for (const id of order) {
-    const head = `/* ==== ${id} ==== */\n`, entry = `__m["${id}"] = (() => {\n${modules.get(id).code}})();`;
-    at.set(id, [pos + head.length, pos + head.length + entry.length]);
-    body += head + entry + '\n\n';
-    pos += head.length + entry.length + 2;
+    const kind = server?.shared.has(id) ? 'shared' : 'client';
+    if (blocks.at(-1)?.kind !== kind) blocks.push({ kind, entries: [] });
+    blocks.at(-1).entries.push(`/* ==== ${id} ==== */\n__m["${id}"] = (() => {\n${modules.get(id).code}})();\n`);
   }
-  if (body.includes('</script')) throw new BuildError('a module contains "</script", which ends the page\'s script early (write <\\/script)');
-  let html = before + flags + body + after;
-  if (server) {
-    const end = html.lastIndexOf('</body>');
-    if (end < 0) throw new BuildError('src/index.html must end with </body>');
-    html = html.slice(0, end) + serverBlock(server, order, at, version) + html.slice(end);
-  }
+  const packed = blocks.map(({ kind, entries }) => {
+    const bytes = pako.deflateRaw(Buffer.from(entries.join('\n')), { level: 6 });
+    return `<script type=text/plain data-ag=${kind}>${Buffer.from(bytes).toString('base64')}</script>`;
+  }).join('\n');
+  const prologue = "(() => {\n'use strict';\n" + flags + 'const __m = Object.create(null);';
+  const bootstrap = `<script>
+(async () => {
+  ${base64Bytes}
+  const nodes = document.querySelectorAll('script[data-ag]');
+  const parts = await Promise.all(Array.from(nodes, node => {
+    const bytes = base64Bytes(node.textContent);
+    node.remove();
+    return new Response(new Blob([bytes]).stream().pipeThrough(new DecompressionStream('deflate-raw'))).text();
+  }));
+  const script = document.createElement('script');
+  script.textContent = [${JSON.stringify(prologue)}, ...parts, '})();'].join('\\n');
+  document.body.append(script);
+  script.remove();
+})().catch(error => {
+  const diagnostic = document.getElementById('diag');
+  diagnostic.hidden = false;
+  diagnostic.textContent = 'Could not unpack Alpenglow. ' + error.message;
+});
+</script>`;
+  const game = [packed, bootstrap, server && serverBlock(server, version)].filter(Boolean).join('\n');
+  const html = template.replace(PLACEHOLDER, () => game);
   return { html, count: order.length, version };
 }
 
@@ -148,16 +166,17 @@ function serverModules(game) {
   return { own, order, shared };
 }
 
-// The embedded race server: its own modules, plus the positions of the game modules it shares.
-function serverBlock({ own, order, shared }, gameOrder, at, version) {
-  const spans = gameOrder.filter((id) => shared.has(id)).map((id) => at.get(id));
+// The race host reads the same dependency-closed simulation blocks as the browser.
+function serverBlock({ own, order }, version) {
   const code = `'use strict';
 // Alpenglow race server (server/standalone.mjs), run by the command on the Multiplayer › Host a race page.
 const __BUILD = '${version}';
 const __m = Object.create(null);
 {
   const html = require('node:fs').readFileSync(gameFile, 'utf8');
-  for (const [a, b] of ${JSON.stringify(spans)}) new Function('__m', '"use strict";\\n' + html.slice(a, b))(__m);
+  const blocks = html.matchAll(/<script type=text[/]plain data-ag=shared>([^<]+)<[/]script>/g);
+  const inflate = require('node:zlib').inflateRawSync;
+  for (const match of blocks) new Function('__m', '"use strict";\\n' + inflate(Buffer.from(match[1], 'base64')).toString('utf8'))(__m);
 }
 ` + order.map((id) => `/* ==== ${id.slice(3)} ==== */\n__m["${id}"] = (() => {\n${own.get(id).code}})();\n`).join('\n');
   if (code.includes('</script')) throw new BuildError('the server code must not contain "</script"');

@@ -6,7 +6,7 @@ import { NurbsSurface, clamp, vAdd, vCross, vDot, vLen, vNorm, vScale, vSub } fr
 // The fit stores first differences along each row in units of 1e-5 m. In the frozen
 // asset, each difference is predicted by the same column of the preceding row.
 // Residuals are zigzagged signed integers encoded as unsigned LEB128.
-function decodeNet({ nu, nv, ku, kv, packed, c }) {
+function decodeNet({ nu, nv, ku, kv, packed, c, offset: translation = [0, 0, 0] }) {
   if (packed) {
     const bytes = base64Bytes(packed), stride = 3 * nv;
     c = new Int32Array(nu * stride);
@@ -27,7 +27,8 @@ function decodeNet({ nu, nv, ku, kv, packed, c }) {
   let k = 0;
   for (let i = 0; i < nu; i++) {
     const row = [];
-    let s = 0, w = 0, h = 0;
+    // Apply a shared net's translation in the original integer units before scaling.
+    let [s, w, h] = translation;
     for (let j = 0; j < nv; j++, k += 3) {
       s += c[k]; w += c[k + 1]; h += c[k + 2];
       row.push([s * 1e-5, w * 1e-5, h * 1e-5]);

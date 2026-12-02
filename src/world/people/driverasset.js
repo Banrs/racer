@@ -9,8 +9,7 @@
 //   weights     4 planes of n bytes, slot 0 the largest; each vertex's four weights sum to exactly 255
 //   zones       n bytes: SUIT 0, GLOVE 1, BOOT 2, SOLE 3, BALACLAVA 4 (see zones.js)
 //   fold        n bytes: how strongly the cloth creases here when the joints bend, 0 rigid .. 255 at the joints
-//   indices     m LEB128 varints, each the zigzagged difference from the previous index (triangles, counter-clockwise
-//               seen from outside)
+//   indices     m LEB128 varints in triangle order, decoded by readMeshIndices according to DRIVER_BODY.recentIndices
 //   buildDelta  optional trailing block: f32 morphMax, then 3 planes (x, y, z) of n int8 delta-coded offsets
 //               (scaled by morphMax / 127) giving the MakeHuman CC0 lean <-> stocky driver variation morph
 // loadDriverBody() resolves to { ...metadata (bones, anchors, counts, height, ...), positions: Float32Array(3n),

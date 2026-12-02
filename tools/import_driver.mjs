@@ -1512,8 +1512,16 @@ function encode() {
   bytes.push(ou, ov);
   for (const arr of [joints, weights]) for (let k = 0; k < 4; k++) { const b = Buffer.alloc(n); for (let i = 0; i < n; i++) b[i] = arr[i * 4 + k]; bytes.push(b); }
   bytes.push(Buffer.from(zones), Buffer.from(fold));
-  const iv = []; let prev = 0;
-  for (const v of indices) { const d = v - prev; prev = v; let z = d >= 0 ? d * 2 : -d * 2 - 1; while (z >= 128) { iv.push((z & 127) | 128); z = Math.floor(z / 128); } iv.push(z); }
+  const iv = [];
+  for (let i = 0; i < indices.length; i++) {
+    const v = indices[i], d = v - (i ? indices[i - 1] : 0);
+    let code = (d >= 0 ? d * 2 : -d * 2 - 1) + 5;
+    for (let lag = 2; lag <= 6 && lag <= i; lag++) {
+      if (indices[i - lag] === v) { code = lag - 2; break; }
+    }
+    while (code >= 128) { iv.push((code & 127) | 128); code = Math.floor(code / 128); }
+    iv.push(code);
+  }
   bytes.push(Buffer.from(iv));
   // Optional trailing block: MakeHuman CC0 build morph deltas (3 planes of int8 delta-coded, scaled by MORPH_MAX / 127)
   f32(MORPH_MAX);
@@ -1546,6 +1554,7 @@ const lines = [
   '  ],',
   `  anchors: ${JSON.stringify(anchors).replace(/"(\w+)":/g, '$1: ')},`,
   `  counts: ${JSON.stringify({ vertices: nVerts, triangles: nTris, perZone }).replace(/"(\w+)":/g, '$1: ')},`,
+  '  recentIndices: true,',
   `  data: '${data}',`,
   '};',
   'export { DRIVER_BODY };',

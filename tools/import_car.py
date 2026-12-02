@@ -150,7 +150,8 @@ def tile_uv(uv, name):                       # uv: unit square, v down -> the at
 
 # ------------------------------------------------------------------------------------------------------------- meshes
 # One mesh in the layout decodeGeometry() reads: quantised positions and octahedral normals as zigzag deltas, UVs,
-# zones, parts, then the index stream as zigzag-delta varints. Corners that quantise alike become one vertex.
+# zones, parts, then the index stream as recent references or zigzag-delta varints.
+# Corners that quantise alike become one vertex.
 def encode(P, N, U, Z, T, uvs):
     mn = P.min(0); scale = np.maximum((P.max(0) - mn) / 65535.0, 1e-9)
     q = np.clip(np.rint((P - mn) / scale), 0, 65535).astype(np.int64)
@@ -162,7 +163,8 @@ def encode(P, N, U, Z, T, uvs):
     uniq, inv = np.unique(np.concatenate([q, o, qu, Z[:, None], T[:, None]], 1), axis=0, return_inverse=True)
     tri = inv.reshape(-1, 3); tri = tri[(tri[:, 0] != tri[:, 1]) & (tri[:, 1] != tri[:, 2]) & (tri[:, 0] != tri[:, 2])]
     idx = tri.reshape(-1).astype(np.int64)
-    out = bytearray(struct.pack("<3f3f3I", *mn, *scale, len(uniq), len(idx), 3 if uvs else 1))
+    flags = 1 | 4 | (2 if uvs else 0)
+    out = bytearray(struct.pack("<3f3f3I", *mn, *scale, len(uniq), len(idx), flags))
     def stream16(col):
         d = ((np.diff(uniq[:, col], prepend=0) + 32768) % 65536) - 32768; c = ((d << 1) ^ (d >> 15)) & 0xFFFF
         return (c & 255).astype(np.uint8).tobytes() + (c >> 8).astype(np.uint8).tobytes()
@@ -173,7 +175,10 @@ def encode(P, N, U, Z, T, uvs):
     if uvs:
         for a in (5, 6): out += stream16(a)
     out += uniq[:, 7].astype(np.uint8).tobytes() + uniq[:, 8].astype(np.uint8).tobytes()
-    d = np.diff(idx, prepend=0); v = (d << 1) ^ (d >> 63)          # varints: 7 bits a byte, low first, the top bit says "more"
+    d = np.diff(idx, prepend=0); v = ((d << 1) ^ (d >> 63)) + 5
+    # Adjacent triangles often reuse an edge. Prefer the nearest matching reference.
+    for lag in range(6, 1, -1):
+        np.copyto(v[lag:], lag - 2, where=idx[lag:] == idx[:-lag])
     count = np.ones(len(v), np.int64); rest = v >> 7
     while rest.any(): count += rest > 0; rest = rest >> 7
     cols = np.stack([((v >> (7 * c)) & 127) | np.where(c < count - 1, 128, 0) for c in range(int(count.max()))], 1)

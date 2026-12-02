@@ -29,14 +29,19 @@ fn shadowTap(p: vec3f, off: vec3f) -> vec2f {
   return vec2f(1.0, 0.0);
 }`;
 
+// The sample disk is fixed. Only its rotation changes per pixel, including in cascade overlaps.
+function vogelDisk(samples, phase) {
+  const offsets = Array.from({ length: samples }, (_, i) => {
+    const radius = Math.sqrt((i + 0.5) / samples), angle = i * 2.39996323 + phase;
+    return `vec2f(${(Math.cos(angle) * radius).toFixed(9)}, ${(Math.sin(angle) * radius).toFixed(9)})`;
+  });
+  return `array<vec2f, ${samples}>(${offsets.join(', ')})`;
+}
+
 const WGSL_SHADOWS = /* wgsl */`
 ${WGSL_SHADOW_U}
-const VOGEL_GOLDEN = 2.39996323;
-fn vogel(i: i32, n: i32, phi: f32) -> vec2f {
-  let r = sqrt((f32(i) + 0.5) / f32(n));
-  let a = f32(i) * VOGEL_GOLDEN + phi;
-  return vec2f(cos(a), sin(a)) * r;
-}
+const BLOCKER_DISK = ${vogelDisk(8, 1.3)};
+const FILTER_DISK = ${vogelDisk(14, 0)};
 // The including shader declares the globals: shadowU (ShadowU), shadowTex (texture_depth_2d_array), shadowCmp (sampler_comparison).
 // Sun visibility 0..1 at world position p with geometric normal N. noise in [0, 1).
 // x = visibility, y = how far the cascades cover this point (1 inside, fading to 0 at the end of the last one).
@@ -49,14 +54,17 @@ fn sunShadowW(p: vec3f, N: vec3f, L: vec3f, noise: f32) -> vec2f {
     if (d < s.w * 0.94) { ci = i; fade = smoothstep(s.w * 0.80, s.w * 0.94, d); break; }
   }
   if (ci < 0) { return vec2f(1.0, 0.0); }
-  var vis = shadowCascade(ci, p, N, L, noise);
+  let angle = noise * TAU;
+  let spin = vec2f(cos(angle), sin(angle));
+  let rotation = mat2x2f(spin, vec2f(-spin.y, spin.x));
+  var vis = shadowCascade(ci, p, N, L, rotation);
   if (fade > 0.0) {
-    if (ci + 1 < ${CASCADES}) { vis = mix(vis, shadowCascade(ci + 1, p, N, L, noise), fade); }
+    if (ci + 1 < ${CASCADES}) { vis = mix(vis, shadowCascade(ci + 1, p, N, L, rotation), fade); }
     else { return vec2f(vis, 1.0 - fade); }
   }
   return vec2f(vis, 1.0);
 }
-fn shadowCascade(ci: i32, p: vec3f, N: vec3f, L: vec3f, noise: f32) -> f32 {
+fn shadowCascade(ci: i32, p: vec3f, N: vec3f, L: vec3f, rotation: mat2x2f) -> f32 {
   let texel = shadowU.info[ci].x;
   let ndl = sat(dot(N, L));
   // normal-offset bias grows at grazing light. In the two far cascades it is a fraction of that in texels: their
@@ -69,13 +77,12 @@ fn shadowCascade(ci: i32, p: vec3f, N: vec3f, L: vec3f, noise: f32) -> f32 {
   let uv = c.xy * vec2f(0.5, -0.5) + 0.5;
   if (uv.x <= 0.0 || uv.x >= 1.0 || uv.y <= 0.0 || uv.y >= 1.0) { return 1.0; }
   let res = shadowU.params.x;
-  let phi = noise * TAU;
   // blocker search for contact-hardening penumbrae
   var blockSum = 0.0; var blockN = 0.0;
   let searchR = min(shadowU.params.z, 0.5 / texel) / res;
   let maxI = vec2i(i32(res) - 1);
   for (var i = 0; i < 8; i++) {
-    let o = vogel(i, 8, phi + 1.3) * searchR;
+    let o = rotation * BLOCKER_DISK[i] * searchR;
     let dz = textureLoad(shadowTex, clamp(vec2i((uv + o) * res), vec2i(0), maxI), ci, 0);
     if (dz < c.z - 0.00004) { blockSum += dz; blockN += 1.0; }
   }
@@ -85,7 +92,7 @@ fn shadowCascade(ci: i32, p: vec3f, N: vec3f, L: vec3f, noise: f32) -> f32 {
   let radius = clamp(penumbra * 0.5 / texel, 1.1, shadowU.params.z) / res;
   var sum = 0.0;
   for (var i = 0; i < 14; i++) {
-    let o = vogel(i, 14, phi) * radius;
+    let o = rotation * FILTER_DISK[i] * radius;
     sum += textureSampleCompareLevel(shadowTex, shadowCmp, uv + o, ci, c.z);
   }
   return sum / 14.0;

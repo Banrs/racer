@@ -17,7 +17,7 @@ const VIEWS = 5;               // main view + four shadow cascades
 const DRAW_STRIDE = 256;
 const CULL_BYTES = 48 + 30 * 16 + 64 + 16;
 // per quality: full-mesh, reduced-mesh and undergrowth distance scales, undergrowth density
-const QUALITY = { low: [0, 0.8, 0.55, 0.35], medium: [0.72, 0.9, 0.75, 0.7], high: [1, 1, 1, 1], ultra: [1.15, 1.2, 1.3, 1], auto: [1, 1, 1, 1] };
+const QUALITY = { low: [0.6, 0.8, 0.55, 0.35], medium: [0.72, 0.9, 0.75, 0.7], high: [1, 1, 1, 1], ultra: [1.15, 1.2, 1.3, 1], auto: [1, 1, 1, 1] };
 
 function vnoise(x, z) {
   const ix = Math.floor(x), iz = Math.floor(z), fx = x - ix, fz = z - iz;
@@ -188,7 +188,9 @@ class Trees {
     let o = 0;
     for (let t = 0; t < nT; t++) { typeBase.push(o / 8); inst.set(per[t], o); o += per[t].length; }
     this.instBuf = buffer('veg-instances', inst, GPUBufferUsage.STORAGE);
-    this.visBuf = buffer('veg-visible', VIEWS * 3 * Math.max(1, N) * 4, GPUBufferUsage.STORAGE);
+    // One cutoff word per plant, three main lists, then reduced mesh and impostor per cascade.
+    const visBlocks = 1 + 3 + 2 * (VIEWS - 1);
+    this.visBuf = buffer('veg-visible', visBlocks * Math.max(1, N) * 4, GPUBufferUsage.STORAGE);
     // ---- per-type table
     let layer = 0;
     const tdata = new Float32Array(MAX_TYPES * 16);
@@ -212,11 +214,10 @@ class Trees {
     for (let v = 0; v < VIEWS; v++) for (let t = 0; t < nT; t++) for (let l = 0; l < 3; l++) {
       const slot = (v * nT + t) * 3 + l, r = l < 2 ? this.types[t].ranges[l] : { first: this.quadFirst, count: 6 };
       this.argsTemplate.set([r.count, 0, r.first, 0, 0], slot * 5);
-      du.set([(v * 3 + l) * N + typeBase[t], l, v, 0], slot * DRAW_STRIDE / 4);
+      du.set([(1 + 2 * v + l) * N + typeBase[t], l, v, 0], slot * DRAW_STRIDE / 4);
     }
     this.argsBuf = buffer('veg-args', this.argsTemplate, GPUBufferUsage.STORAGE | GPUBufferUsage.INDIRECT | GPUBufferUsage.COPY_DST | GPUBufferUsage.COPY_SRC);
     this.drawBuf = buffer('veg-draw', du, GPUBufferUsage.UNIFORM);
-    this.vegU = uniformBuffer('veg-u', 32);
     this.cullU = uniformBuffer('veg-cull', CULL_BYTES);
     this.cullData = new ArrayBuffer(CULL_BYTES);
     // occlusion: a depth pyramid of the previous frame
@@ -236,7 +237,6 @@ class Trees {
       label: 'veg',
       entries: [
         { binding: 0, visibility: VF, buffer: { type: 'uniform', hasDynamicOffset: true, minBindingSize: 16 } },
-        { binding: 1, visibility: VF, buffer: { type: 'uniform' } },
         { binding: 2, visibility: GPUShaderStage.VERTEX, buffer: { type: 'read-only-storage' } },
         { binding: 3, visibility: GPUShaderStage.VERTEX, buffer: { type: 'read-only-storage' } },
         { binding: 4, visibility: VF, buffer: { type: 'uniform' } },
@@ -247,7 +247,7 @@ class Trees {
     const group = (impA, impN) => d.createBindGroup({
       layout: this.layout,
       entries: [
-        { binding: 0, resource: { buffer: this.drawBuf, size: 16 } }, { binding: 1, resource: { buffer: this.vegU } },
+        { binding: 0, resource: { buffer: this.drawBuf, size: 16 } },
         { binding: 2, resource: { buffer: this.instBuf } }, { binding: 3, resource: { buffer: this.visBuf } }, { binding: 4, resource: { buffer: this.typeBuf } },
         { binding: 5, resource: ft.albedo.createView({ dimension: '2d-array' }) }, { binding: 6, resource: ft.normal.createView({ dimension: '2d-array' }) },
         { binding: 7, resource: impA.createView({ dimension: '2d-array' }) }, { binding: 8, resource: impN.createView({ dimension: '2d-array' }) },
@@ -263,7 +263,7 @@ class Trees {
     [this.pipeMG, this.pipeMS, this.pipeIG, this.pipeIS, this.pipeBake, this.pipeCull] = await Promise.all([
       renderPipeline({ label: 'veg-gbuffer', layout, vertex: { module: vm, entryPoint: 'vs', buffers: [VERTEX_LAYOUT] },
         fragment: { module: vm, entryPoint: 'fs_gbuffer', targets: gbufferTargets() }, primitive: { topology: 'triangle-list', cullMode: 'none' }, depthStencil: DEPTH_MAIN }),
-      renderPipeline({ label: 'veg-shadow', layout, vertex: { module: vm, entryPoint: 'vs', buffers: [VERTEX_LAYOUT] },
+      renderPipeline({ label: 'veg-shadow', layout, vertex: { module: vm, entryPoint: 'vs_shadow', buffers: [VERTEX_LAYOUT] },
         fragment: { module: vm, entryPoint: 'fs_shadow', targets: [] }, primitive: shadowPrimitive('none'), depthStencil: depthShadow(4, 3.0) }),
       renderPipeline({ label: 'veg-imp', layout, vertex: { module: im, entryPoint: 'vs_imp', buffers: [] },
         fragment: { module: im, entryPoint: 'fs_imp', targets: gbufferTargets() }, primitive: { topology: 'triangle-list', cullMode: 'none' }, depthStencil: DEPTH_MAIN }),
@@ -338,10 +338,10 @@ class Trees {
     if (!this.ready || !this.count) return;
     const d = gpu.device;
     if (!this.baked) this._bake(view.group);
-    const ls = renderer.lodScale || 1, k = this.k;
+    const k = this.k;
     const cam = view.pos;
     const f = new Float32Array(this.cullData), u = new Uint32Array(this.cullData);
-    f.set([cam[0], cam[1], cam[2], ls, k[0], k[1], k[2], k[3]], 0);
+    f.set([cam[0], cam[1], cam[2], 0, k[0], k[1], k[2], k[3]], 0);
     // no shadow lists while the sun is down or for cached cascades not refreshed this frame
     const sunUp = view.data[V.sunDir + 3] > 0.5;
     let mask = 0;
@@ -366,7 +366,6 @@ class Trees {
     f.set(view.prevViewProjNJ, 12 + 120);
     f.set([view.projNJ[0], view.projNJ[5], occ ? 1 : 0, 2.0], 12 + 120 + 16);
     d.queue.writeBuffer(this.cullU, 0, this.cullData);
-    d.queue.writeBuffer(this.vegU, 0, f.subarray(0, 8));
     d.queue.writeBuffer(this.argsBuf, 0, this.argsTemplate);
     const own = !enc;
     if (own) enc = d.createCommandEncoder();

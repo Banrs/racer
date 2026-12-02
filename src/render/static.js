@@ -1,6 +1,6 @@
 // Static scenery: barriers, buildings, stands, signage. One shader; the material is chosen per vertex
 // (colour.a = material id, colour.rgb = tint, uv = material coordinates, mostly metres).
-import { gpu, shader, renderPipeline, vertexBuffer, indexBuffer } from '../gpu/device.js';
+import { gpu, shader, renderPipeline } from '../gpu/device.js';
 import { WGSL_VIEW, WGSL_COMMON, WGSL_GBUFFER, WGSL_FRAME_BINDINGS, WGSL_LAYERS, frameBindGroupLayout, gbufferTargets, DEPTH_MAIN, depthShadow, shadowPrimitive, VERTEX_LAYOUT, MODEL } from './common.js';
 import { MAT } from './textures.js';
 import { crowdAtlas, CROWD } from './crowdatlas.js';
@@ -529,8 +529,7 @@ class StaticScene {
   add(mb, shadow = true, label = 'static', lod = null) {
     if (!mb.icount) return;
     if (this.rt) this.rt.addMesh(mb);                    // the reflection tracer keeps its own copy of the triangles
-    // a CPU copy for now: init() packs every chunk into a few shared vertex/index buffers, so drawing a chunk is a
-    // single drawIndexed at an offset (no buffer rebinding between chunks)
+    // Keep the occupied ranges until init() packs them. Builders may reuse their backing arrays.
     const mesh = { v: mb.vertexData.slice(), i: mb.indexData.slice(), indexCount: mb.icount };
     const min = mb.min.slice(), max = mb.max.slice();
     if (lod) for (let i = 0; i < 3; i++) { min[i] -= 0.6; max[i] += 0.6; }     // figures stand wider than their seats
@@ -555,21 +554,40 @@ class StaticScene {
     return c.size * this.pxPerRad < 2.5 * dist;
   }
 
-  // Shared buffers of up to 128 MB of vertices each; every chunk keeps its pool, first index and base vertex.
+  // Pool-relative indices let adjacent visible chunks share one draw.
   _pack() {
+    const device = gpu.device, maxBytes = device.limits.maxBufferSize;
+    const maxVertexBytes = Math.min(128 << 20, maxBytes), stride = VERTEX_LAYOUT.arrayStride;
     const pools = []; let cur = null;
     for (const c of this.chunks) {
-      const vb = c.mesh.v.byteLength;
-      if (!cur || cur.vbytes + vb > (128 << 20)) { cur = { vbytes: 0, icount: 0, list: [] }; pools.push(cur); }
-      c.pool = pools.length - 1; c.baseVertex = cur.vbytes / 32; c.firstIndex = cur.icount;
+      const vb = c.mesh.v.byteLength, icount = c.mesh.i.length;
+      if (!cur || cur.vbytes + vb > maxVertexBytes || (cur.icount + icount) * 4 > maxBytes) {
+        cur = { vbytes: 0, icount: 0, list: [] };
+        pools.push(cur);
+      }
+      c.pool = pools.length - 1; c.firstIndex = cur.icount;
       // (by the length of the index array, not the draw count: a chunk may start hidden with a count of zero and
       // still needs its range in the pool)
-      cur.vbytes += vb; cur.icount += c.mesh.i.length; cur.list.push(c);
+      cur.vbytes += vb; cur.icount += icount; cur.list.push(c);
     }
     for (const P of pools) {
-      const vdata = new Uint8Array(P.vbytes), idata = new Uint32Array(P.icount);
-      for (const c of P.list) { vdata.set(c.mesh.v, c.baseVertex * 32); idata.set(c.mesh.i, c.firstIndex); c.mesh.v = c.mesh.i = null; }
-      P.vb = vertexBuffer('static-pool-vb', vdata); P.ib = indexBuffer('static-pool-ib', idata);
+      P.vb = device.createBuffer({ label: 'static-pool-vb', size: P.vbytes, usage: GPUBufferUsage.VERTEX, mappedAtCreation: true });
+      P.ib = device.createBuffer({ label: 'static-pool-ib', size: P.icount * 4, usage: GPUBufferUsage.INDEX, mappedAtCreation: true });
+      const vertices = new Uint8Array(P.vb.getMappedRange()), indices = new Uint32Array(P.ib.getMappedRange());
+      let vertexOffset = 0;
+      for (const c of P.list) {
+        const { v, i: localIndices } = c.mesh;
+        vertices.set(v, vertexOffset);
+        const baseVertex = vertexOffset / stride;
+        if (baseVertex === 0) {
+          indices.set(localIndices, c.firstIndex);
+        } else {
+          for (let i = 0; i < localIndices.length; i++) indices[c.firstIndex + i] = localIndices[i] + baseVertex;
+        }
+        vertexOffset += v.byteLength;
+        c.mesh.v = c.mesh.i = null;
+      }
+      P.vb.unmap(); P.ib.unmap();
       P.list = null;
     }
     this.pools = pools;
@@ -600,15 +618,25 @@ class StaticScene {
 
   draw(pass, kind, viewIndex, view) {
     const shadow = kind === 'shadow';
-    let bound = false, pool = -1;
+    let pool = -1, first = 0, count = 0;
     for (const c of this.chunks) {
       if (!c.mesh.indexCount || (shadow && !c.shadow)) continue;
       if (!aabbInFrustum(view.planes, view.planeCount, c.min[0], c.min[1], c.min[2], c.max[0], c.max[1], c.max[2])) continue;
       if (this._tooSmall(c, view, shadow)) continue;
-      if (!bound) { pass.setPipeline(shadow ? this.pipeS : this.pipeG); pass.setBindGroup(1, this.group); bound = true; }
-      if (c.pool !== pool) { pool = c.pool; const P = this.pools[pool]; pass.setVertexBuffer(0, P.vb); pass.setIndexBuffer(P.ib, 'uint32'); }
-      pass.drawIndexed(c.mesh.indexCount, 1, c.firstIndex, c.baseVertex);
+      if (pool === c.pool && first + count === c.firstIndex) {
+        count += c.mesh.indexCount;
+        continue;
+      }
+      if (count) pass.drawIndexed(count, 1, first);
+      if (c.pool !== pool) {
+        if (pool < 0) { pass.setPipeline(shadow ? this.pipeS : this.pipeG); pass.setBindGroup(1, this.group); }
+        pool = c.pool;
+        pass.setVertexBuffer(0, this.pools[pool].vb);
+        pass.setIndexBuffer(this.pools[pool].ib, 'uint32');
+      }
+      first = c.firstIndex; count = c.mesh.indexCount;
     }
+    if (count) pass.drawIndexed(count, 1, first);
   }
 }
 

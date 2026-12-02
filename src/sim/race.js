@@ -212,7 +212,6 @@ class Race {
     this.paceSpeed = opts.paceSpeed ?? 33;
     this.formationDistance = opts.formationDistance ?? track.formationDistance ?? 560;
     this.events = [];
-    const setup = opts.setup && opts.setup !== 'circuit' ? opts.setup : track.def?.setup;
     const models = Array.from({ length: n }, (_, k) => opts.models?.[k] ?? (typeof opts.car === 'object' && opts.car?.class ? opts.car : null));
     const classes = models.map(modelClass);
     const overrides = typeof opts.car === 'object' && !opts.car?.class ? opts.car : null;
@@ -260,7 +259,7 @@ class Race {
       const entry = { skill, aggression };
       this.entries.push(entry);
       const lim = aiLimits(isPlayer ? 0.6 : skill, this.difficulty);
-      const cls = classes[k], dims = physicsDims(models[k]), settings = classParams(cls, setup);
+      const cls = classes[k], dims = physicsDims(models[k]), settings = classParams(cls);
       const cp = wet(makeCarParams(...settings, overrides, dims));
       // Use the player's model as its class representative, and the first grid entry of each other class.
       let line = this.lines.get(cls);

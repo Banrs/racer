@@ -289,7 +289,7 @@ function createUI(root, handlers) {
   function start() {
     const n = soloCars(), grid = Math.min(settings.grid, n);
     call('onStart', {
-      car: settings.car, difficulty: settings.difficulty, grid, playerSlot: grid - 1, cars: n, setup: settings.setup, weather: settings.weather, timeOfDay: settings.timeOfDay,
+      car: settings.car, difficulty: settings.difficulty, grid, playerSlot: grid - 1, cars: n, weather: settings.weather, timeOfDay: settings.timeOfDay,
       field: settings.field, startF1: settings.startF1, startLM: settings.startLM,
       assists: assistsOf(settings),
       settings: Object.assign({}, settings),
@@ -327,7 +327,6 @@ function createUI(root, handlers) {
     canSet() ? { label: 'Circuit', page: 'circuits', detail: () => circuitOf(settings.circuit).shortName + ' · ' + lapsText(circuitOf(settings.circuit).laps),
       hint: () => circuitOf(settings.circuit).blurb || '' } : roomRow('circuit'),
     { key: 'car', hint: () => classText() + '. ' + SETTINGS_SCHEMA.car.hint },
-    ...(carOf()?.class === 'f1' ? [] : [roomRow('setup')]),
     { label: 'Conditions', page: 'conditions', detail: () => optionText('timeOfDay') + ' · ' + optionText('weather'), hint: 'Weather and time of day.' },
     { label: 'Grid', page: 'grid', detail: gridText, hint: 'Grid size, your starting place, the rivals and the start.' },
   ];

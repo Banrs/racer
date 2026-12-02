@@ -715,13 +715,7 @@ async function initDrivers() {
 }
 
 function hasTransparentDraws() {
-  if (app.rainFx.amount > 0 || app.fx.live) return true;
-  const cars = app.cars;
-  // Include every active car regardless of LOD or frustum, even models with only lamp covers.
-  for (let i = 0; i < cars.visible; i++) {
-    if (cars.slots[cars.modelIndex[i]].optics.length) return true;
-  }
-  return false;
+  return app.rainFx.amount > 0 || app.fx.live || app.cars.hasGlazing();
 }
 
 async function boot() {

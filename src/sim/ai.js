@@ -605,7 +605,7 @@ class AIDriver {
     // the car model gives only below its lateral-g limit - what a driver does by feel; not when avoiding a car, nor
     // when well off the path or near the edge of the road: getting back onto it comes first)
     const XA = p.activeAero;
-    if (p.carClass !== 'f1' && XA.lowDragLatG && av > XA.lowDragSpeed && !this.evading && v > 0 && Math.abs(e) < 0.5 && d < line.maxAt(s) + 0.4 && d > line.minAt(s) - 0.4) {
+    if (XA.lowDragLatG && av > XA.lowDragSpeed && !this.evading && v > 0 && Math.abs(e) < 0.5 && d < line.maxAt(s) + 0.4 && d > line.minAt(s) - 0.4) {
       const kLim = 0.8 * XA.lowDragLatG * G / (av * av);
       const kR = line.curvatureAt(s + La), kRoad = Math.max(Math.abs(line.curvatureAt(s)), Math.abs(kR), Math.abs(line.curvatureAt(s + 2 * La)));
       // (the allowance opens up again smoothly as the road itself starts to bend: no step into the corner)
@@ -630,6 +630,13 @@ class AIDriver {
       // traffic: being over the following speed means braking now, not gently
       brk = clamp(-err * (traffic ? 0.9 : 0.34), 0, 1); thr = 0;
       if (this._wide && !traffic && brk > 0.3) brk = 0.3;
+      // near full lock the front tyres have nothing left to give: braking there only unloads the rear and turns the
+      // car round (a light car in a chicane), so the speed comes off with a lift and no more than a dab, under the
+      // gearbox's braking threshold so it does not drop a gear mid-corner (a little more for a car ahead; a car that
+      // steps out braking off the plan eases it in as the lock winds on: aiLimit)
+      const lock = Math.abs(this.steerOut), taper = p.aiLimit.trafficLockTaper;
+      const lockBrk = !traffic ? (lock > 0.8 ? 0.04 : 1) : taper > 0 ? 0.3 + 0.7 * saturate((0.8 - lock) / taper) : lock > 0.8 ? 0.3 : 1;
+      if (brk > lockBrk) brk = lockBrk;
       // trail-braking: keep some grip for the corner when the tyres are already working hard sideways
       if (traffic) {
         const use = Math.abs(av * yaw) / Math.max(1, line.brakeDecel(av, s, 1));

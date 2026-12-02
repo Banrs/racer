@@ -30,7 +30,8 @@ const TORQUE_CURVE = [
 //   f1:  2030 Formula 1 car — values in F1_2030. Dimensions come from the 3D model (the 2026 SF-26); the rest follows
 //        the FIA's 2030 framework (Nov 2026: 2.1 l turbo V8 on sustainable fuel, limited hybrid, a lighter car) with
 //        the 2026 active-aero principles. Simcade-optimistic: 850 hp ICE, a 200 kW MGU-K (100 kW always, +100 kW
-//        push-to-pass), under 700 kg; it laps Spa with the RB17 (~1:35), lighter but with less downforce below ~240 km/h.
+//        push-to-pass), under 700 kg, near 2025 downforce; it laps Spa ~0.4 s quicker than the RB17 (~1:34), lighter
+//        but with less downforce below ~240 km/h.
 const F1_FLOW_KNEE_RPM = 10500;
 const F1_FUEL_POWER = 4787 * 1e6 / 3600;  // 4,787 MJ/h in watts
 const F1_PEAK_POWER = F1_FUEL_POWER * 0.4768;  // 634 kW (850 hp) above the fuel-flow knee
@@ -60,9 +61,10 @@ const F1_2030 = {
   },
   aero: {
     // Corner mode. The 2025 car's lift area is ~5.0 m² and the 2026 rules cut downforce ~30 % (~3.5 m²); the 2030 car
-    // is between, 4.5 m² after four years of development. With no tyre-protection cap it keeps building load above
-    // 240 km/h, so it out-corners the RB17 only in the fastest corners. L/D 3.5 in corner mode.
-    ClA: 4.5, CdA: 5.4 / 4.2, diffuserAssistClA: 0, balance: 0.445,
+    // is near the 2025 level, 4.8 m², after four years of development (simcade-optimistic), and cleaner, at L/D 4.0.
+    // Below ~240 km/h it still carries less than the RB17's envelope; with no tyre-protection cap it keeps building
+    // load above that, so it out-corners the RB17 in the fastest corners.
+    ClA: 4.8, CdA: 4.8 / 4.0, diffuserAssistClA: 0, balance: 0.445,
     rideSens: 0, pitchSens: 1.2, dragHeight: 0.065,
   },
   activeAero: {
@@ -75,8 +77,12 @@ const F1_2030 = {
   // Spa poles' 77-84 m into the Bus Stop (OpenF1): ~110 kg lighter than a 2025 car with a little more load per
   // kilogram. ~10 m shorter than the heavier RB17, ~6 m above the tyres' own limit. The driver's pressure follows the
   // grip available, mu (mg + q ClA): at rest that is ~0.3 of the 300 km/h value.
-  brakeTorqueF: 5050, brakeTorqueR: 3330, brakeLowPressure: 0.30, brakeFullSpeed: 300 / 3.6,
+  brakeTorqueF: 5300, brakeTorqueR: 3495, brakeLowPressure: 0.30, brakeFullSpeed: 300 / 3.6,
   handbrakeTorque: 0,
+  // AI braking: the share of the tyres' peak the best AI plans with (RacingLine profiles), well under 0.9: past it the
+  // light car steps out turning in under brakes (the Bus Stop), more so in traffic. In traffic it keeps its brakes up to near full lock (it
+  // needs them not to run into the car ahead, and stays straight).
+  aiLimit: { brake: 0.85, trafficLockTaper: 0 },
   cylinders: 8,
   turbo: { timeConstant: 0.065, minTorqueFraction: 0.68 },
   // Below the fuel-flow knee the torque knots represent increasing boost and effective BTE.
@@ -150,7 +156,7 @@ function makeCarParams(...settings) {
       // A qualifying-only compound (2.07 at 7.6 kN, Pouhon's tyre load) with a racing slick's load sensitivity. Physics
       // stays honest: the car carries less load per kilogram than an F1 car, so it brakes a touch longer (see
       // brakeTorqueF). Design choices (downforce envelope, the compound, the active-aero strategy) set the pace: the AI's
-      // Spa lap is ~1:35.2, ~0.25 s off the F1 (real car ~1:38 est.), and every corner's minimum is above the 2025 pole
+      // Spa lap is ~1:34.2, ~0.4 s off the F1 (real car ~1:38 est.), and every corner's minimum is above the 2025 pole
       // laps (OpenF1).
       mu: 2.32,                         // warm dry quali slick, lateral peak at the reference load
       muLongRatio: 1.00,                // estimated longitudinal / lateral peak
@@ -213,6 +219,10 @@ function makeCarParams(...settings) {
     brakeTorqueF: 5300, brakeTorqueR: 3620,
     brakeLowPressure: 0.32, brakeFullSpeed: 300 / 3.6, // estimated pedal-force schedule for the simcade driver
     handbrakeTorque: 2600,
+    // AI braking: the share of the tyres' peak the best AI plans with (RacingLine profiles; cornering uses the whole
+    // modelled limit for every car). Braking for traffic in a corner eases off from half lock (trafficLockTaper: the
+    // lock range it eases over), as the heavier car steps out braking with the wheel turned.
+    aiLimit: { brake: 0.90, trafficLockTaper: 0.4 },
     // ---- powertrain
     cylinders: 10,
     torqueCurve: TORQUE_CURVE,

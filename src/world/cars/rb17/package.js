@@ -144,10 +144,6 @@ const frontOpeningRadius = cubicPts([[-4, .4068], [0, .4030], [8, .4005],
 function frontArchRadius(theta) {
   return frontOpeningRadius.eval(clamp(theta * 180 / Math.PI, -4, 180));
 }
-function frontArchPoint(theta) {
-  const r = frontArchRadius(theta);
-  return [PKG.archF.s + r * Math.cos(theta), PKG.archF.h + r * Math.sin(theta)];
-}
 
 // 6. Suspension pickup hardpoints (right side, Car Frame [s, w, h], scaled to 3.150 m)
 const SUSP_PTS = {
@@ -183,4 +179,4 @@ const SUSP_PTS = {
   },
 };
 
-export { SCALE_FROM_R57, PKG, GH_S0, GH_S1, greenhouseEdge, greenhouseSpineH, FOREBODY_AFT_S, frontArchRadius, frontArchPoint, SUSP_PTS };
+export { SCALE_FROM_R57, PKG, GH_S0, GH_S1, greenhouseEdge, greenhouseSpineH, FOREBODY_AFT_S, frontArchRadius, SUSP_PTS };

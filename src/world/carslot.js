@@ -79,7 +79,7 @@
 // every member is sheared so its outboard joint follows the upright exactly while its chassis end stays put:
 //   { part, channel: 'compFR', offset: [0, 1, 0], from: [inboard pivot or hinge foot], to: [outboard joint] }
 //   { part, channel: 'steer', offset: [-rz, 0, rx], from, to }  and  { ..., power: 2, offset: [-rx / 2, 0, -rz / 2] }
-// with r = joint - hub, the first two terms of the wheel's turn at the joint. See tools/carformat.md.
+// with r = joint - hub, the first two terms of the wheel's turn at the joint.
 
 const AERO_CHANNELS = ['frontFlap', 'rearWing', 'airBrake', 'lowDrag'];
 

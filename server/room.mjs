@@ -31,7 +31,6 @@ const SETTINGS = {
   weather: ['clear', ['clear', 'drying', 'rain']],
   timeOfDay: ['afternoon', ['afternoon', 'golden', 'dusk']],
   field: ['same', ['same', 'mixed']],
-  setup: ['circuit', ['circuit', 'standard', 'qualifying']],
   contact: ['ghost', ['ghost', 'full']],
   startF1: ['standing', ['standing', 'formation', 'rolling']],     // the start of a field with a Formula 1 car in it
   startLM: ['rolling', ['rolling', 'lemans', 'standing', 'formation']],      // the start of a field of Le Mans cars
@@ -41,7 +40,7 @@ const SETTINGS = {
 };
 const DEFAULTS = Object.fromEntries(Object.entries(SETTINGS).map(([k, [d]]) => [k, d]));
 // the race options a client reports that the server races with (the rest are the server's own)
-const RACE_KEYS = ['laps', 'setup', 'grip', 'models', 'start', 'difficulty'];
+const RACE_KEYS = ['laps', 'grip', 'models', 'start', 'difficulty'];
 
 function cleanSettings(cur, s) {
   const out = { ...cur };

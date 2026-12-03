@@ -7,6 +7,7 @@ import { SURF } from '../world/track/track.js';
 import { G, AIR_DENSITY, RAD_TO_RPM, engineTorque, motorAxleTorque, brakePressureAt, brakePedalDemand, gearForSpeed, aeroHoldTrim, aeroClA, aeroCdA, aeroDownforce } from './params.js';
 import { SURFACE, makeTire, tireForce, tireMu, surfaceSink } from './tire.js';
 import { applyAids, aidSteerLimit } from './aids.js';
+import { autoDeploy } from './energy.js';
 
 const RPM = 1 / RAD_TO_RPM;      // rpm -> rad/s
 const KAPPA_MAX = 2.5, BETA_MAX = 3.0;
@@ -192,16 +193,17 @@ class Car {
     return demand * (w.front || this.assists.abs < 2 ? limit : Math.min(limit, w.lim * w.radius * 1.08));
   }
 
-  _driveDemand(throttle) {
+  // Drive force (N at the rear tyres) the engine at this throttle and the motor at this deployment level ask for.
+  _driveDemand(throttle, motor = this.boostLevel) {
     const p = this.p, axle = (this.wheels[2].omega + this.wheels[3].omega) * 0.5;
     let engine = 0;
-    if (this.gear > 0 && this.rpm < p.limiterRpm) {
+    if (this.gear !== 0 && this.rpm < p.limiterRpm) {
       engine = throttle * engineTorque(p, this.rpm);
       if (p.turbo) engine *= lerp(p.turbo.minTorqueFraction, 1, this.turboSpool);
       if (this.rpm > p.redline) engine *= (p.limiterRpm - this.rpm) / (p.limiterRpm - p.redline);
-      engine *= p.ratios[this.gear - 1];
+      engine *= this.gear > 0 ? p.ratios[this.gear - 1] : -p.reverseRatio;
     }
-    return (engine + this.boostLevel * motorAxleTorque(p, axle)) * p.efficiency / p.wheelRadiusR;
+    return (engine + (this.gear > 0 ? motor * motorAxleTorque(p, axle) : 0)) * p.efficiency / p.wheelRadiusR;
   }
 
   _limitSplitBraking(brk) {
@@ -381,30 +383,28 @@ class Car {
       if (req !== 0) this._startShift(req);
     }
 
-    // In a race the player or the automatic strategy supplies an explicit request. A standalone
-    // car with no strategy input uses the available charge above reserve when auto is selected.
+    // Manual deployment (F1: Overtake, the full 200 kW; LMH: the boost button) spends the store down to empty.
+    // Otherwise, with the automatic mode on (always for the AI), the automatic map (energy.js) decides, at full
+    // throttle only (F1: up to autoBoostPower), from the energy's lap-time value here and the charge left.
     const f1 = p.carClass === 'f1';
     this.overtakeEligible = f1 && (!this.ai || this.ai.mode === 'race');
-    const overtake = this.overtakeEligible && inp.boost;
-    const requested = f1 ? overtake || A.autoBoost !== false
-      : inp.boost ?? (A.autoBoost !== false && this.boostEnergy > p.boostReserve);
-    const reverse = this.gear < 0 && !shifting;
-    const hasCharge = this.boostUnlimited || this.boostEnergy > (reverse ? 0 : p.reverseReserve);
-    const deploy = ((requested && this.gear > 0) || reverse) && thr > 0 && brk < 0.03 && !hb && hasCharge;
-    const map = p.autoBoostMap;
-    let demand = deploy ? thr : 0;
-    if (demand && f1 && !reverse && p.partThrottleHarvest && thr < 0.9) demand = 0;   // part throttle: harvesting, not deploying
-    if (demand && f1 && !reverse && !overtake) {
-      const charge = saturate((this.boostEnergy - p.boostReserve) / (map.fullCharge - p.boostReserve));
-      const higherSpeed = smoothstep(map.exitSpeed, map.straightSpeed, u);
-      // Spend the store mainly where acceleration is power-limited. Hold some charge for a pass.
-      demand *= (p.autoBoostPower / p.boostPower) * charge * lerp(map.exitFraction, 1, higherSpeed);
+    const manual = (!f1 || this.overtakeEligible) && !!inp.boost;
+    const overtake = f1 && manual;
+    const hasCharge = this.boostUnlimited || this.boostEnergy > 0;
+    const deploy = this.gear > 0 && (manual || A.autoBoost !== false) && thr > 0 && brk < 0.03 && !hb && hasCharge;
+    let demand = 0;
+    if (deploy && !(f1 && p.partThrottleHarvest && thr < 0.9)) {      // F1 part throttle: harvesting, not deploying
+      if (manual) demand = thr;
+      else if (thr >= 0.9) {
+        const scale = f1 ? p.autoBoostPower / p.boostPower : 1;
+        demand = thr * scale * (this.boostUnlimited ? 1 : autoDeploy(this, this.line, scale));
+      }
     }
     if (deploy) {
       this.boostLevel += (demand - this.boostLevel) * E.k12;
       if (!demand && this.boostLevel < 0.001) this.boostLevel = 0;
     } else this.boostLevel = 0;
-    if (f1 && !reverse && !overtake) this.boostLevel = Math.min(this.boostLevel, p.autoBoostPower / p.boostPower);
+    if (f1 && !overtake) this.boostLevel = Math.min(this.boostLevel, p.autoBoostPower / p.boostPower);
     this._activeAero(dt, u, thr, brk, st, wy);
 
     // ---- exhaust pops on lift-off
@@ -610,18 +610,18 @@ class Car {
     // ---------------------------------------------------------------- 3. powertrain and wheel spin (implicit)
     const wFL = W[0], wFR = W[1], wRL = W[2], wRR = W[3];
     const gear = this.gear, shifting = this.shiftTimer > 0;
-    const ratio = gear > 0 ? p.ratios[gear - 1] : 0;
+    const ratio = gear > 0 ? p.ratios[gear - 1] : gear < 0 ? p.reverseRatio : 0;
     const axle = 0.5 * (wRL.omega + wRR.omega);
     const lockW = axle * ratio;
     const idleW = p.idleRpm * RPM;
     let engW, locked = false;
     if (shifting) {
-      const pr = this.pendingGear > 0 ? p.ratios[this.pendingGear - 1] : 0;
+      const pr = this.pendingGear > 0 ? p.ratios[this.pendingGear - 1] : this.pendingGear < 0 ? p.reverseRatio : 0;
       const tgt = Math.max(idleW, axle * pr);
       engW = this.engW + (tgt - this.engW) * this._e.k25;
     } else {
       // The clutch slips (engine held at the launch speed) until the wheels catch up with it.
-      const launch = idleW + (gear > 0 ? this._thr : 0) * (p.launchRpm * RPM - idleW);
+      const launch = idleW + (gear !== 0 ? this._thr : 0) * (p.launchRpm * RPM - idleW);
       if (ratio !== 0 && lockW >= p.clutchLockRpm * RPM && lockW >= launch * 0.985) { engW = lockW; locked = true; }
       else {
         const tgt = lockW > launch ? lockW : launch;
@@ -648,7 +648,8 @@ class Car {
     const kr = -Math.min(wRL.kappa, wRR.kappa), k0 = tt.peakSlipRatio * 0.8;
     const slipper = kr > k0 ? saturate(1 - (kr - k0) / (k0 * 0.75)) : 1;
     if (!shifting && ratio !== 0) {
-      const thr = this._thr * this.tcF * this.scCut;
+      // (reverse: the mechanical gear, the throttle fading out as the car reaches the manoeuvring speed)
+      const thr = this._thr * this.tcF * this.scCut * (gear < 0 ? saturate((p.reverseSpeed + u) / 1.5) : 1);
       let full = engineTorque(p, rpm);
       if (turbo) full *= lerp(turbo.minTorqueFraction, 1, this.turboSpool);
       if (rpm >= p.limiterRpm) full = 0; else if (rpm > p.redline) full *= (p.limiterRpm - rpm) / (p.limiterRpm - p.redline);
@@ -659,12 +660,10 @@ class Car {
       // and a hybrid with part-throttle harvesting turns it into charge through the MGU-K (energy store permitting)
       this._iceSpare = locked && gear > 0 ? Math.max(0, (1 - thr) * full) * engW : 0;
     } else this._iceSpare = 0;
-    const available = Math.max(0, this.boostEnergy - (gear > 0 ? p.reverseReserve : 0));
-    const powerBudget = this.boostUnlimited ? p.boostPower : Math.min(p.boostPower, available * p.boostCapacity / dt);
+    const powerBudget = this.boostUnlimited ? p.boostPower : Math.min(p.boostPower, Math.max(0, this.boostEnergy) * p.boostCapacity / dt);
     const electric = this.boostLevel * this.tcF * this.scCut * motorAxleTorque(p, axle, powerBudget);
     const reverseDrive = gear < 0 && !shifting;
-    const motorDrive = gear > 0 && this.pendingGear > 0 ? electric :
-      reverseDrive ? -electric * saturate((p.reverseSpeed + u) / 1.5) : 0;
+    const motorDrive = gear > 0 && this.pendingGear > 0 ? electric : 0;
     this.motorPower = Math.abs(motorDrive * axle);
     this.boostActive = this.motorPower > 1000 && gear > 0;
     if (p.carClass === 'f1') {

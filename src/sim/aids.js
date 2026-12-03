@@ -26,10 +26,14 @@
 //     yaw rate beyond the request also takes steering off at once (a kerb or a lift setting the rear loose).
 //  6. Traction control on the friction ellipse (Full): the drive torque is capped at what the rear tyres have left
 //     after their cornering force, plus a slip-ratio feedback; on a straight without slip there is no cut at all.
-//     From rest on the keys a launch control brings the drive up to that cap at once (smoothly, ~0.15 s).
+//     From rest on the keys a launch control brings the drive up to that cap at once (smoothly, ~0.15 s). Torque-based
+//     (applyTc): both limits are drive forces in units of the tyres' capacity, so a car that asks twice its grip (the
+//     F1 in the low gears, a turbo spooling, the motor deploying) is held at the limit as cleanly as one that asks
+//     about as much (the LMH).
 //  7. Brake assist: hydraulic fronts and rear brake-by-wire with ABS holding peak slip (Full), cornering brake control and
 //     trail-braking share of the front ellipse; split-surface yaw-moment limitation. Medium: a realistic ABS.
 //  Every intervention is first-order filtered and slew-limited: nothing steps or chatters.
+//  Each car carries its own calibration of these (params aidTune, overrides per level on AIDS below; see aid()).
 //
 // Levels (car.assists.steerHelp / tc / abs / sc, each 0 Off, 1 Medium, 2 Full; car.assists.aids names the preset).
 //  OFF     raw car: the key ramp (input.js) and a plain steering rack with the hands' rate limit.
@@ -66,6 +70,12 @@ const AIDS = {
     { db: 0.25, rear: 1.15, kR: 9, kB: 45, cut: 5, cutMin: 0.1 },
     { db: 0.1, rear: 1.1, kR: 12, kB: 60, torqueOff: 8000, cut: 1.2, cutMin: 0.6 }],   // torqueOff: an idealised yaw torque (N m) beyond the brakes', off the track only
 };
+// A car's own calibration of the aids: the tuning above with the car's overrides (params aidTune, e.g.
+// { abs: { 2: { trail: 0.8 } } }), as a road car's ECU carries a calibration per model. Cached on the car.
+function aid(car, kind, level) {
+  const C = car._aidCal || (car._aidCal = {}), key = kind + level;
+  return C[key] || (C[key] = { ...AIDS[kind][level], ...car.p.aidTune?.[kind]?.[level] });
+}
 
 // Lateral grip available now (m/s^2), filtered so a wheel touching the grass does not step the command.
 function availGrip(car, au, dt) {
@@ -82,7 +92,7 @@ function aidSteerLimit(car, u) {
   if (L === 0) return p.steerLock;
   if (u <= 3) return crawlLock(p, u);
   if (L === 1) return mediumLock(car, u);
-  const k = Math.min((car._aAvail || car._latGrip(u) * car._surfMu()) * AIDS.steer[2].grip / (u * u), Math.tan(crawlLock(p, u)) / p.wheelbase);
+  const k = Math.min((car._aAvail || car._latGrip(u) * car._surfMu()) * aid(car, 'steer', 2).grip / (u * u), Math.tan(crawlLock(p, u)) / p.wheelbase);
   return Math.atan(p.wheelbase * k);
 }
 // Medium's slide catch (the hands on a real car, not a controller): once the rear axle is past rearPk x its peak slip
@@ -104,11 +114,20 @@ const peakLoadScale = (T, a, b) => slipLoadScale(T, 0.5 * (Math.max(a.load, 0) +
 
 const looseRear = (W) => SURFACE[W[2].surface || 0].mu < 0.8 || SURFACE[W[3].surface || 0].mu < 0.8;
 
-function applyTcSlew(car, dt, thr, tcT, ff) {
-  const E = car._e;
-  car._tcB += clamp((tcT - car._tcB) * E.k80, -7 * dt, 4 * dt);
-  car._tcFF += clamp((ff - car._tcFF) * E.k80, (looseRear(car.wheels) ? -7 : -6) * dt, 4 * dt);
-  car.tcF = Math.min(car._tcB, car._tcFF);
+// Traction control is torque-based, as an engine ECU's torque structure is: the slip controller and the feed-forward
+// each set a limit on the drive force at the rear contact patches, in units of what the rear tyres can transmit now
+// (cap), and the delivered share of the driver's request is that limit over the request, worked out fresh every step.
+// So a request that changes at once (a throttle step, a turbo spooling up, the motor deploying, a gear change) is met
+// at once, and the controller's own states move at the same rate on every car, whatever its power over its grip (the
+// F1 asks for twice what its rears take in the low gears, the LMH for about as much). Spark-cut style: the cut acts on
+// the delivered torque, never on the driver's throttle, so a turbo keeps its boost through it.
+function applyTc(car, dt, thr, demand, limB, limFF, scale) {
+  const E = car._e, cap = car._tcCap;
+  // (slew rates per second in units of full throttle's request, scale = that in units of cap: the same as a share of
+  // the driver's request on every car)
+  car._tcB += clamp((limB - car._tcB) * E.k80, -7 * scale * dt, 4 * scale * dt);
+  car._tcFF = limFF;
+  car.tcF = demand > 1 && cap > 0 ? saturate(Math.min(car._tcB, car._tcFF) * cap / demand) : 1;
   car.tcActive = car.tcF < 0.9 && thr > 0.05;
 }
 
@@ -155,7 +174,7 @@ function applyAids(car, dt, u, vbx, st, thr, brk, dir, shifting) {
   let target, rate, rRef = 0;
   if (sl === 0) { target = st * p.steerLock; rate = p.steerRate; rRef = -u * Math.tan(target) / L; }   // (the stability control's reference: the yaw rate the applied lock asks)
   else if (sl === 1) {
-    const S = AIDS.steer[1], w = fwd ? saturate((au - 3) / 7) : 0;
+    const S = aid(car, 'steer', 1), w = fwd ? saturate((au - 3) / 7) : 0;
     rate = S.rate;
     const cl = crawlLock(p, au), lock = au > 3 ? lerp(cl, mediumLock(car, au), w) : cl;
     let d = st * lock;
@@ -178,7 +197,7 @@ function applyAids(car, dt, u, vbx, st, thr, brk, dir, shifting) {
     }
     target = d;
   } else {
-    const S = AIDS.steer[2], w = fwd ? saturate((au - 4) / 4) : 0;
+    const S = aid(car, 'steer', 2), w = fwd ? saturate((au - 4) / 4) : 0;
     const lockLow = crawlLock(p, au);
     const kMax = Math.min(aAvail * S.grip / (uu * uu), Math.tan(lockLow) / L);
     const rReq = -st * kMax * uu;                                               // the player's yaw-rate request (+ left)
@@ -238,13 +257,13 @@ function applyAids(car, dt, u, vbx, st, thr, brk, dir, shifting) {
   else car._steerCmd = target;
   target = clamp(car._steerCmd, -maxLock, maxLock);
   // (Full: a quicker wheel lag than the hands' steerTau; AI uses steerTauAI since ai.js has its own smoothing)
-  car.steerAngle += (target - car.steerAngle) * (sl === 2 ? 1 - Math.exp(-dt / AIDS.steer[2].tau) : hands ? E.steer : E.steerAI);
+  car.steerAngle += (target - car.steerAngle) * (sl === 2 ? 1 - Math.exp(-dt / aid(car, 'steer', 2).tau) : hands ? E.steer : E.steerAI);
   car.steer = clamp(car.steerAngle / p.steerLock, -1, 1);
 
   // ---------------------------------------------------------------- stability control (yaw moment)
   let Mz = 0, cutT = 1;
   if (A.sc > 0 && u > 8) {
-    const C = AIDS.sc[A.sc], rLim = aAvail / uu;
+    const C = aid(car, 'sc', A.sc), rLim = aAvail / uu;
     // the reference: Full uses the steering command; otherwise the yaw rate the applied angle asks (lagged like the car)
     const sgn = wy >= 0 ? 1 : -1;
     car._rRef += (clamp(rRef, -rLim, rLim) - car._rRef) * (1 - Math.exp(-dt / 0.15));
@@ -270,7 +289,7 @@ function applyAids(car, dt, u, vbx, st, thr, brk, dir, shifting) {
   let mzT = 0, mzB = mz;
   // (the idealised torque only off the road, where it catches a spin on the grass but cannot buy lap time: on the track
   // the catch is the brakes' and the power trim's alone, so the aid never holds the car beyond its tyres' grip)
-  const tqMax = A.sc > 0 && car._surfMu() < 0.8 ? AIDS.sc[A.sc].torqueOff || 0 : 0;
+  const tqMax = A.sc > 0 && car._surfMu() < 0.8 ? aid(car, 'sc', A.sc).torqueOff || 0 : 0;
   if (tqMax > 0) { mzT = clamp(mz, -tqMax, tqMax); mzB = mz - mzT; }
   car._aidMz = mzT;
   // the rest from one-wheel braking: a negative moment (yaw right) brakes the right side, mostly the front
@@ -288,15 +307,32 @@ function applyAids(car, dt, u, vbx, st, thr, brk, dir, shifting) {
   // launch control (keys, standing start in 1st): the throttle key's soft ramp is meant for feeding power in on the
   // move; from rest the held key asks for everything the tyres take, so the drive rises at T.launch per second (0.11 of
   // full per frame) and the cap below holds it at the traction limit. Ends on lifting, braking, a shift or by 20 m/s.
-  const TL = A.tc > 0 ? AIDS.tc[A.tc].launch : 0;
+  const TL = A.tc > 0 ? aid(car, 'tc', A.tc).launch : 0;
   if (TL > 0 && car.input.keyboardSteer && car.gear === 1 && !shifting && thr > 0.02 && brk < 0.02 && au < 20 && (car._launchL >= 0 || au < 1)) {
     car._launchL = Math.min(1, Math.max(0, car._launchL) + TL * dt);
     thr = Math.max(thr, car._launchL);
   } else car._launchL = -1;
-  let tcT = 1, ff = 1;
-  if (A.tc > 0 && thr > 0.02 && car.gear !== 0 && shifting) { tcT = car._tcB; ff = car._tcFF; }
-  else if (A.tc > 0 && thr > 0.02 && car.gear !== 0) {
-    const T = AIDS.tc[A.tc];
+  // What the rear tyres can transmit now (N): their longitudinal peak (on Full: what they have left after their cornering
+  // force), filtered over ~12 ms so a single sample of a kerb does not step the limit.
+  if (A.tc > 0) {
+    let cap = 0;
+    const T = aid(car, 'tc', A.tc);
+    for (let i = 2; i < 4; i++) {
+      const w = W[i]; if (!(w.load > 0)) continue;
+      const lim = tireMu(car.tire, w.load) * SURFACE[w.surface].mu * w.gripScale * car.gripScale * p.tire.muLongRatio * w.load;
+      if (T.ellipse) { const ce = SURFACE[w.surface].cornerEase || 1, fs = (w.Fs || 0) / ce; cap += Math.sqrt(Math.max(lim * lim * 0.04, lim * lim - fs * fs)); }
+      else cap += lim;
+    }
+    // (it falls at up to 6 /s (7 on a loose surface) and rises at up to 4 /s of itself: a wheel dropping onto the grass
+    // phases the cut in over a few hundredths, not one step)
+    const c0 = car._tcCap;
+    car._tcCap = c0 > 0 ? c0 + clamp((cap - c0) * E.k80, -(looseRear(W) ? 7 : 6) * c0 * dt, 4 * c0 * dt) : cap;
+  } else car._tcCap = 0;
+  const cap = car._tcCap, demand = A.tc > 0 ? car._driveDemand(thr) : 0;
+  const full = cap > 0 ? car._driveDemand(1) / cap : 0;                        // full throttle's request, in units of cap
+  if (A.tc > 0 && thr > 0.02 && car.gear !== 0 && shifting) applyTc(car, dt, thr, demand, car._tcB, car._tcFF, Math.max(1, full));
+  else if (A.tc > 0 && thr > 0.02 && car.gear !== 0 && cap > 0) {
+    const T = aid(car, 'tc', A.tc);
     const kt = p.tire.peakSlipRatio * Math.max(W[2].slipScale || 1, W[3].slipScale || 1) * peakLoadScale(car.tire, W[2], W[3]) * T.slip;
     const sv = Math.max((W[2].omega * p.wheelRadiusR - W[2].vl) * dir, (W[3].omega * p.wheelRadiusR - W[3].vl) * dir), svT = kt * Math.max(au, 4);
     let e = (svT - sv) / svT;
@@ -311,31 +347,26 @@ function applyAids(car, dt, u, vbx, st, thr, brk, dir, shifting) {
       }
     }
     e = clamp(e, -2, 1);
-    // anti-windup: while the feed-forward cap is what limits the drive, the slip loop waits just above it, so a tyre
-    // that starts to spin is trimmed at once instead of after the loop has wound down from full
-    car._tcI = clamp((T.hold > 0 ? Math.min(car._tcI, car._tcFF + T.hold) : car._tcI) + e * p.tcGain * dt, 0.03, 1);
-    tcT = saturate(car._tcI + 0.12 * e);
-    // feed-forward: what the rear tyres can transmit (on Full: what they have left after their cornering force)
-    let cap = 0;
-    for (let i = 2; i < 4; i++) {
-      const w = W[i]; if (!(w.load > 0)) continue;
-      const lim = tireMu(car.tire, w.load) * SURFACE[w.surface].mu * w.gripScale * car.gripScale * p.tire.muLongRatio * w.load;
-      if (T.ellipse) { const ce = SURFACE[w.surface].cornerEase || 1, fs = (w.Fs || 0) / ce; cap += Math.sqrt(Math.max(lim * lim * 0.04, lim * lim - fs * fs)); }
-      else cap += lim;
-    }
-    // the drive force that puts cap on the road also spins up the driven wheels and, with the clutch engaged, the engine
-    // (in 1st that is ~15 % of the car's mass): budget for it, or the cap leaves the tyres short of their limit
-    const demand = car._driveDemand(thr);
-    if (demand > 1) {
-      const ratio = car._locked && car.gear > 0 ? p.ratios[car.gear - 1] : 0, r2 = p.wheelRadiusR * p.wheelRadiusR;
-      const spin = T.spinUp * (2 * p.wheelInertia + p.engineInertia * ratio * ratio) / r2 * cap * T.ff / p.mass;
-      ff = saturate((cap * T.ff + spin) / demand);
-    }
-  } else car._tcI = Math.min(1, car._tcI + 4 * dt);
-  applyTcSlew(car, dt, thr, tcT, ff);
+    // feed-forward limit: the tyres' capacity x T.ff, plus what spins up the driven wheels and, with the clutch engaged,
+    // the engine (in 1st that is ~15 % of the car's mass): budget for it, or the limit leaves the tyres short
+    const ratio = car._locked && car.gear > 0 ? p.ratios[car.gear - 1] : 0, r2 = p.wheelRadiusR * p.wheelRadiusR;
+    const limFF = T.ff * (1 + T.spinUp * (2 * p.wheelInertia + p.engineInertia * ratio * ratio) / r2 / p.mass);
+    // slip loop (units of cap), never above full throttle's request (no wind-up past "no cut"); anti-windup: while the
+    // feed-forward is what limits the drive, it waits just above it, so a tyre that starts to spin is trimmed at once
+    const hi = Math.max(full, 0.03);
+    car._tcI = clamp(Math.min(car._tcI, hi, T.hold > 0 ? car._tcFF + T.hold : Infinity) + e * p.tcGain * dt, 0.03, hi);
+    applyTc(car, dt, thr, demand, Math.max(0, car._tcI + 0.12 * e), limFF, Math.max(1, full));
+  } else {
+    // off the throttle (or no aid): the limits relax back to "no cut"
+    const hi = Math.max(full, 1);
+    car._tcI = Math.min(hi, car._tcI + 4 * dt);
+    car._tcB = Math.min(hi, car._tcB + 4 * hi * dt);
+    car.tcF = Math.min(1, car.tcF + 4 * dt);
+    car.tcActive = false;
+  }
 
   // ---------------------------------------------------------------- ABS + stability inside-brake release
-  runAbs(car, dt, au, st, brk, dir, A.abs > 0 ? AIDS.abs[A.abs] : null, B[0] + B[1] + B[2] + B[3] > 1, A.abs >= 1);
+  runAbs(car, dt, au, st, brk, dir, A.abs > 0 ? aid(car, 'abs', A.abs) : null, B[0] + B[1] + B[2] + B[3] > 1, A.abs >= 1);
   if (Math.abs(mzB) > 1 && brk > 0.05 && A.sc > 0) {
     // braking while unstable: ease the brakes on the inside wheels pulling the car round (applied after ABS so it persists)
     const rel = clamp(1 - Math.abs(mzB) / 4000, 0.2, 1), o = mzB < 0 ? 0 : 1;

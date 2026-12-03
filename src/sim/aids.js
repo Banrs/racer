@@ -43,7 +43,7 @@
 //  FULL    the car goes where the keys ask: yaw-rate command steering, envelope protection, firmer stability control.
 // AI cars come here too, with AI_ASSISTS (race.js); their steering skips the hands' rate limit and uses steerTauAI.
 import { clamp, saturate, lerp } from '../core/math.js';
-import { SURFACE, tireMu, slipLoadScale } from './tire.js';
+import { SURFACE, tireMu, driveRatio, slipLoadScale } from './tire.js';
 
 const AID_PRESETS = {
   off: { abs: 0, tc: 0, sc: 0, steerHelp: 0 },
@@ -319,7 +319,7 @@ function applyAids(car, dt, u, vbx, st, thr, brk, dir, shifting) {
     const T = aid(car, 'tc', A.tc);
     for (let i = 2; i < 4; i++) {
       const w = W[i]; if (!(w.load > 0)) continue;
-      const lim = tireMu(car.tire, w.load) * SURFACE[w.surface].mu * w.gripScale * car.gripScale * p.tire.muLongRatio * w.load;
+      const lim = tireMu(car.tire, w.load) * SURFACE[w.surface].mu * w.gripScale * car.gripScale * driveRatio(car.tire, 0.5 * (Math.max(0, W[2].load) + Math.max(0, W[3].load))) * w.load;
       if (T.ellipse) { const ce = SURFACE[w.surface].cornerEase || 1, fs = (w.Fs || 0) / ce; cap += Math.sqrt(Math.max(lim * lim * 0.04, lim * lim - fs * fs)); }
       else cap += lim;
     }

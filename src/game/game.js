@@ -364,15 +364,12 @@ class Game {
     const cam = this.camera;
     const plStage = pl && race.lemans ? race.boardStage(pl, this._plStage || (this._plStage = {})) : null;
     const plBoarding = !this.demo && !!plStage && plStage.stage !== 'away';
-    // Only hide the player's own head/helmet when actually in Eye cam (never during Chase cam cockpit entry!)
-    const plInEye = plBoarding && !(cam.orbit > 0) && !cam.lookBack && (
-      (cam.lemansView === 'eye' && (plStage.stage !== 'fire' || cam.view === 'cockpit' || plStage.t < 0.65))
-      || (plStage.stage === 'fire' && cam.view === 'cockpit' && plStage.t > 0.78)
-    );
-    const insideCabin = !plBoarding
-      ? (cam.view === 'cockpit')
-      : ((cam.lemansView === 'eye' && (plStage.stage === 'enter' && plStage.t > 0.45 || plStage.stage === 'fire' && (cam.view === 'cockpit' || plStage.t < 0.65)))
-        || (plStage.stage === 'fire' && cam.view === 'cockpit' && plStage.t > 0.78));
+    // While boarding, go by where the Le Mans camera really is (as of its last frame; see camera.js _lemans): the head
+    // is hidden only with the camera in it (not in the overview, nor on the way in), the cabin drawn from the inside
+    // only with the camera inside the car.
+    const lmCam = plBoarding && !(cam.orbit > 0) && !cam.lookBack;
+    const plInEye = lmCam && cam.lmEyeWeight > 0.9;
+    const insideCabin = !plBoarding ? cam.view === 'cockpit' : lmCam && !!cam.lmInCabin;
     this.cars.interior = pl && !(cam.orbit > 0) && !cam.lookBack && insideCabin ? race.playerIndex : -1;
     this.cars.hideHalo = !this.haloInCockpit;
     const poseDt = this.paused ? 0 : dt;
@@ -481,6 +478,8 @@ class Game {
       lm.markPos = this._driverMarks[fi];
       lm.dDoor = fc.runner ? fc.runner.dDoor : (1 - plStage.t) * 10;
       lm.yaw = fc.runner ? fc.runner.yaw : null;
+      lm.toGreen = race.phase === 'grid' || race.phase === 'formation' ? (race.timeToGreen ?? 99) : null;      // (the overview)
+      lm.map = this._circuitMap();
     } else {
       this._car.lemans = null;
     }
@@ -599,6 +598,23 @@ class Game {
       this.trace.fill(0);
       this.sectorClear = 6;
     }
+  }
+
+  // The circuit's extent for the Le Mans start's overview: the centre of its centreline's bounds and the radius about
+  // it (m), worked out once per track.
+  _circuitMap() {
+    const tr = this.track;
+    if (this._map && this._mapTrack === tr) return this._map;
+    let x0 = Infinity, x1 = -Infinity, z0 = Infinity, z1 = -Infinity, y = 0;
+    for (let i = 0; i < tr.n; i++) {
+      x0 = Math.min(x0, tr.px[i]); x1 = Math.max(x1, tr.px[i]); z0 = Math.min(z0, tr.pz[i]); z1 = Math.max(z1, tr.pz[i]);
+      y += tr.py ? tr.py[i] : 0;
+    }
+    const cx = (x0 + x1) / 2, cz = (z0 + z1) / 2;
+    let radius = 0;
+    for (let i = 0; i < tr.n; i++) radius = Math.max(radius, Math.hypot(tr.px[i] - cx, tr.pz[i] - cz));
+    this._mapTrack = tr;
+    return (this._map = { cx, cy: y / Math.max(1, tr.n), cz, radius });
   }
 
   isLeMansBoarding() {

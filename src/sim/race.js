@@ -109,7 +109,7 @@ import { getTrack } from '../world/track/track.js';
 import { makeCarParams, classParams, SIM_HZ, RAD_TO_RPM } from './params.js';
 import { Car } from './vehicle.js';
 import { buildRacingLine } from './line.js';
-import { AIDriver, hybridWanted } from './ai.js';
+import { AIDriver } from './ai.js';
 import { AID_PRESETS, aidsPreset } from './aids.js';
 
 // aids: the driving-aids preset ('off' | 'medium' | 'full' | 'custom', src/sim/aids.js); abs / tc / sc / steerHelp are its levels 0..2
@@ -820,9 +820,9 @@ class Race {
       inp.keyboardSteer = !!src?.keyboardSteer;
       if (src) {
         inp.steer = +src.steer || 0; inp.throttle = +src.throttle || 0; inp.brake = +src.brake || 0; inp.handbrake = +src.handbrake || 0;
-        // Shift / pad button boosts by hand; with the automatic mode on, the hybrid also deploys by itself, using
-        // exactly the rule (and the same energy store) the AI drivers use in clear air
-        inp.boost = !!src.boost || (!!pl.assists.autoBoost && this.phase === 'racing' && hybridWanted(pl, pl.line, false));
+        // Shift / pad button boosts by hand; with the automatic mode on, the hybrid also deploys by itself (Car, with
+        // the automatic map the AI drivers use in clear air: energy.js)
+        inp.boost = !!src.boost;
       }
       else { inp.steer = 0; inp.throttle = 0; inp.brake = 0; inp.handbrake = 0; inp.boost = false; }
     }

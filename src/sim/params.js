@@ -33,6 +33,11 @@ const TORQUE_CURVE = [
 //        push-to-pass), under 700 kg, near 2025 downforce; it laps Spa ~0.4 s quicker than the RB17 (~1:34), lighter
 //        but with less downforce below ~240 km/h.
 const F1_FLOW_KNEE_RPM = 10500;
+// Automatic deployment threshold (energy.js): the lap time (s/MJ) a spot must buy to get energy with the store half
+// full. The charge settles where deployment matches harvesting whatever this is (the steady lap time barely changes);
+// 2 keeps both cars near half charge (F1 ~45-60 %, LMH ~40-55 % at Spa and Arvenne), with room for Overtake / boost
+// and for the next braking zone's harvest.
+const DEPLOY_VALUE = 2;
 const F1_FUEL_POWER = 4787 * 1e6 / 3600;  // 4,787 MJ/h in watts
 const F1_PEAK_POWER = F1_FUEL_POWER * 0.4768;  // 634 kW (850 hp) above the fuel-flow knee
 
@@ -101,12 +106,14 @@ const F1_2030 = {
   shiftUpTime: 0.018, shiftDownTime: 0.036, shiftCooldown: 0.08,
   shiftUpRpm: 14800, shiftDownBrakeRpm: 13800, shiftDownCoastRpm: 12100, shiftDownPowerRpm: 11200,
   gearHoldRpm: 13800,
+  // Store: 5.5 MJ usable, between the pre-2026 cars (4 MJ, 120 kW MGU-K) and the 2026 rules (~9 MJ a lap through a
+  // 350 kW MGU-K), interpolated for this car's 200 kW. No reserve: the automatic map (deploy) manages the charge.
   boostPower: 200e3, autoBoostPower: 100e3, motorTorque: 330, motorReduction: 8, boostCapacity: 5.5e6,
-  boostReserve: 0.08, regenPower: 200e3,
+  regenPower: 200e3,
   // Part-throttle harvesting: below full throttle the MGU-K (200 kW) charges from the ICE power the driver leaves
   // unused (share of it taken; capped by the MGU-K rating and the store). The auto map deploys only near full throttle.
   partThrottleHarvest: 1,
-  autoBoostMap: { fullCharge: 0.34, exitSpeed: 120 / 3.6, straightSpeed: 250 / 3.6, exitFraction: 0.40 },
+  deploy: { value: DEPLOY_VALUE },
   liftRegen: 0.60, liftRegenTorque: 430, liftRegenMinSpeed: 10,
   coastFrictionCircle: true,          // engine braking and coast regen yield to the rear tyres' cornering load
   steerLock: 16 * DEG, crawlLock: 0.42, steerRate: 1,
@@ -237,7 +244,8 @@ function makeCarParams(...settings) {
     engineBrake: [25, 0.0075],          // closed-throttle torque: a + b * rpm (N m)
     // Six forward gears. Sixth leaves room for tyre slip and a tow above the still-air maximum.
     gears: [5.577, 4.183, 3.264, 2.58, 2.015, 1.70],
-    reverseSpeed: 25 / 3.6,             // electric reverse manoeuvring speed, m/s
+    reverseSpeed: 25 / 3.6,             // reverse: the throttle fades out as the car reaches this (m/s)
+    reverseGear: null,                  // mechanical reverse in the gearbox (ratio estimated: as short as first)
     finalDrive: 3.0,
     efficiency: 0.93,
     shiftUpTime: 0.05, shiftDownTime: 0.085, shiftCooldown: 0.09,
@@ -246,13 +254,14 @@ function makeCarParams(...settings) {
     // Estimated hydraulic clutch capacity (Nm). The axle can differentiate freely through a rolling corner.
     activeDiff: { preload: 45, brakeLock: 210, driveRamp: 0.12, slipLock: 850, responseTime: 0.06 },
     diffViscous: 170,
-    // Effective e-motor reduction to the rear axle models torque fill and electric reverse.
+    // Effective e-motor reduction to the rear axle models torque fill.
     // Reduction, torque envelope and store capacity are estimates. Motor speed follows the axle during shifts.
     boostPower: 151.4e3,                // W (~203 hp): 756 kW + 151 kW = 907 kW (~1,217 hp) combined
     motorTorque: 400, motorReduction: 8, // N m on the motor shaft, motor speed / rear axle speed
     boostCapacity: 4.0e6,               // J usable (= 27 s of full deployment; derived, not published)
-    boostReserve: 0.25,                 // normal auto strategy preserves this fraction, manual deploy can spend it
-    reverseReserve: 0.01,               // protect electric manoeuvring energy when boost is held until empty
+    // Automatic deployment (energy.js): spends a joule where it buys the most lap time, more freely the fuller the
+    // store (value: the s/MJ a spot must be worth with the store half full). No reserve; manual boost can empty it.
+    deploy: { value: DEPLOY_VALUE },
     regenPower: 151.4e3, regenEff: 0.82,
     // Lift-off regeneration (the coast map): off both pedals the motor harvests at up to this fraction of the
     // generator's power, capped at a rear-axle torque that feels like firm engine braking (~0.1 g); none at a crawl.
@@ -297,6 +306,7 @@ function makeCarParams(...settings) {
   p.staticLoadF = p.mass * G * p.frontWeight / 2;
   p.staticLoadR = p.mass * G * (1 - p.frontWeight) / 2;
   p.ratios = p.gears.map((g) => g * p.finalDrive);
+  p.reverseRatio = -(p.reverseGear ?? p.gears[0]) * p.finalDrive;    // < 0: the engine drives the car backwards
   return p;
 }
 

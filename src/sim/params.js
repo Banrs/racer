@@ -90,7 +90,7 @@ const F1_2030 = {
   // AI braking: the share of the tyres' peak the best AI plans with (RacingLine profiles), well under 0.9: past it the
   // light car steps out turning in under brakes (the Bus Stop), more so in traffic. In traffic it keeps its brakes up to near full lock (it
   // needs them not to run into the car ahead, and stays straight).
-  aiLimit: { brake: 0.85, trafficLockTaper: 0 },
+  aiLimit: { brake: 0.85, trafficLockTaper: 0, grip: 1 },
   cylinders: 8,
   turbo: { timeConstant: 0.065, minTorqueFraction: 0.68 },
   // Below the fuel-flow knee the torque knots represent increasing boost and effective BTE.
@@ -231,10 +231,12 @@ function makeCarParams(...settings) {
     brakeTorqueF: 5300, brakeTorqueR: 3620,
     brakeLowPressure: 0.32, brakeFullSpeed: 300 / 3.6, // estimated pedal-force schedule for the simcade driver
     handbrakeTorque: 2600,
-    // AI braking: the share of the tyres' peak the best AI plans with (RacingLine profiles; cornering uses the whole
-    // modelled limit for every car). Braking for traffic in a corner eases off from half lock (trafficLockTaper: the
-    // lock range it eases over), as the heavier car steps out braking with the wheel turned.
-    aiLimit: { brake: 0.90, trafficLockTaper: 0.4 },
+    // AI braking: the share of the tyres' peak the best AI plans with (RacingLine profiles). Braking for traffic in a
+    // corner eases off from half lock (trafficLockTaper: the lock range it eases over), as the heavier car steps out
+    // braking with the wheel turned. grip: the AI's cornering plan over the shared skill scale (race.js aiLimits). The
+    // planted, heavier car holds more cleanly (2.5 % was still clean, 4 % starts sliding at Le Mans); it plans 2 %
+    // more. The F1 gains nothing consistent (Spa's Bus Stop limits it), so it keeps 1.
+    aiLimit: { brake: 0.90, trafficLockTaper: 0.4, grip: 1.02 },
     // ---- powertrain
     cylinders: 10,
     torqueCurve: TORQUE_CURVE,

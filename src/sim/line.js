@@ -126,6 +126,28 @@ class RacingLine {
 
     this.tire = makeTire(p.tire);
     this.v = this.makeProfile();                 // reference profile (full skill)
+    this.run = this._runLengths(this.v);         // m to the next braking point (energy.js)
+  }
+
+  // Distance from each sample to the next braking point of a speed profile: the start of a fall of more than 3 m/s
+  // (smaller dips, a lift through a kink, count as part of the straight). 0 inside the braking zones.
+  _runLengths(v) {
+    const M = this.m, ds = this.ds, run = new Float32Array(M), brake = new Uint8Array(M);
+    for (let i = 0; i < M; i++) {
+      if (!(v[(i + 1) % M] < v[i]) || (i > 0 && v[i] < v[i - 1]) || (i === 0 && v[0] < v[M - 1])) continue;
+      let j = i, n = 0;                        // a fall starts at i: follow it to its bottom
+      while (n < M && v[(j + 1) % M] < v[j]) { j = (j + 1) % M; n++; }
+      if (v[i] - v[j] > 3) for (let k = 0, x = i; k < n; k++, x = (x + 1) % M) brake[x] = 1;
+    }
+    let start = brake.indexOf(1);
+    if (start < 0) return run.fill(this.length);
+    let d = 0;
+    for (let k = 0; k < M; k++) {
+      const i = (start - k + M) % M;
+      d = brake[i] ? 0 : d + ds;
+      run[i] = d;
+    }
+    return run;
   }
 
   // ---- lookups by track distance s (linear interpolation, periodic)
@@ -137,6 +159,7 @@ class RacingLine {
   offsetAt(s) { return this._lerp(this.d, s); }
   curvatureAt(s) { return this._lerp(this.k, s); }
   speedAt(s, profile) { return this._lerp(profile || this.v, s); }
+  runAt(s) { return this._lerp(this.run, s); }
   minAt(s) { return this._lerp(this.dMin, s); }
   maxAt(s) { return this._lerp(this.dMax, s); }
 

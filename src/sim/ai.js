@@ -10,7 +10,7 @@
 //  - defends with one move before the braking zone, never under braking, never against a much faster car,
 //  - has stable traits (aggression, patience, consistency, late-braking confidence) and makes occasional small,
 //    recoverable errors under pressure (runs deep, misses an apex, runs wide on exit),
-//  - manages its hybrid energy (deploys out of slow corners and on straights, more in a fight),
+//  - deploys its hybrid energy by hand in a fight (the automatic map, energy.js, runs it in clear air),
 //  - flags when it is stuck / reversed so the race can put it back on the road.
 // Distances, braking and grip all come from the car (RacingLine.brakeDecel / cornerSpeed and the collision box), so
 // the behaviour follows a retune of the car.
@@ -21,15 +21,13 @@ import { crawlLock } from './aids.js';
 
 const MISTAKE_CFG = { deep: [0.7, 0.5], apex: [1.6, 0.9], exit: [1.6, 1.3] };
 
-// Hybrid deployment, shared by the AI and the human's automatic mode (Race assists.autoBoost): deploy at full
-// throttle where the energy buys the most time, i.e. accelerating out of corners and along the straights, keep a
-// reserve in clear air, save energy when traction-limited or approaching a braking zone.
-function hybridWanted(car, line, fight) {
-  // F1 automatic deployment is managed separately in Car. This channel carries the Overtake button.
-  if (car.p.carClass === 'f1' && !car.aiActive) return false;
+// The AI's manual deployment (LMH: the boost button, F1: Overtake) in a fight: at full throttle, out of traction
+// trouble, with room to use it before the next braking zone, down to an empty store. In clear air the automatic
+// map (energy.js, inside Car) deploys instead.
+function hybridWanted(car, line) {
   const av = car.forwardSpeed;
   if (car.gear <= 0 || car.throttle < 0.95 || car.brake > 0.03 || car.tcF < 0.8 || car.airborne) return false;
-  if (car.boostEnergy <= (fight ? 0.03 : car.p.boostReserve)) return false;
+  if (!(car.boostEnergy > 0)) return false;
   return line.speedAt(car.s + clamp(av * 1.25, 30, 150)) >= av - 3;
 }
 
@@ -679,8 +677,8 @@ class AIDriver {
     const attackBoost = lead !== null && !brakingZone && leadGap - lLead < av * 0.45 + 3
       && (this.stalkOf === lead.index || av - lead.forwardSpeed > 0.5) && line.speedAt(s + clamp(av * 1.2, 30, 200), this.profile) > av - 2;
     inp.boost = racing && (car.p.carClass === 'f1'
-      ? car.overtakeEligible && (attackBoost || fight && lead !== null) && hybridWanted(car, line, true)
-      : hybridWanted(car, line, fight || attackBoost));
+      ? car.overtakeEligible && (attackBoost || fight && lead !== null) && hybridWanted(car, line)
+      : (fight || attackBoost) && hybridWanted(car, line));
 
     // ---------------------------------------------------------------- trouble detection
     tr.frame(s, fr);

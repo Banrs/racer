@@ -327,7 +327,7 @@ class Game {
       // other classes keep hold-to-boost
       if (inp && pl?.p.carClass === 'f1') {
         if (inp.boostHit) this.overtakeOn = !this.overtakeOn;
-        if (pl.boostEnergy <= pl.p.boostReserve || pl.aiActive) this.overtakeOn = false;
+        if (!(pl.boostEnergy > 0) || pl.aiActive) this.overtakeOn = false;
         inp.boost = this.overtakeOn;
       }
       this.overtakeRequested = !!inp?.boost && !pl?.aiActive;

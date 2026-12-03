@@ -124,6 +124,62 @@ function solveTwoBoneIK(outB, outC, A, target, L1, L2, pole) {
   outC[2] = A[2] + _ikU[2] * dist;
 }
 
+// Rotation matrix (row-major) -> unit quaternion [x, y, z, w], the inverse of m3fromQuat.
+function quatFromM3(m, q) {
+  const tr = m[0] + m[4] + m[8];
+  if (tr > 0) {
+    const s = Math.sqrt(tr + 1) * 2;
+    q[3] = 0.25 * s; q[0] = (m[7] - m[5]) / s; q[1] = (m[2] - m[6]) / s; q[2] = (m[3] - m[1]) / s;
+  } else if (m[0] > m[4] && m[0] > m[8]) {
+    const s = Math.sqrt(1 + m[0] - m[4] - m[8]) * 2;
+    q[3] = (m[7] - m[5]) / s; q[0] = 0.25 * s; q[1] = (m[1] + m[3]) / s; q[2] = (m[2] + m[6]) / s;
+  } else if (m[4] > m[8]) {
+    const s = Math.sqrt(1 + m[4] - m[0] - m[8]) * 2;
+    q[3] = (m[2] - m[6]) / s; q[0] = (m[1] + m[3]) / s; q[1] = 0.25 * s; q[2] = (m[5] + m[7]) / s;
+  } else {
+    const s = Math.sqrt(1 + m[8] - m[0] - m[4]) * 2;
+    q[3] = (m[3] - m[1]) / s; q[0] = (m[2] + m[6]) / s; q[1] = (m[5] + m[7]) / s; q[2] = 0.25 * s;
+  }
+  return q;
+}
+// o = rotation part-way from A to B (t = 0..1), blended as quaternions so the result stays a rotation.
+const _qa = new Float64Array(4), _qb = new Float64Array(4);
+function m3blend(o, A, B, t) {
+  quatFromM3(A, _qa); quatFromM3(B, _qb);
+  const s = _qa[0] * _qb[0] + _qa[1] * _qb[1] + _qa[2] * _qb[2] + _qa[3] * _qb[3] < 0 ? -1 : 1;
+  for (let k = 0; k < 4; k++) _qa[k] += (s * _qb[k] - _qa[k]) * t;
+  const l = Math.hypot(_qa[0], _qa[1], _qa[2], _qa[3]) || 1;
+  for (let k = 0; k < 4; k++) _qa[k] /= l;
+  return m3fromQuat(o, _qa);
+}
+
+// Keyframed channels: keys is a flat list of rows [t, v1 .. vn] (t ascending). Sampled as a monotone cubic Hermite
+// curve per channel (Fritsch-Butland tangents): the motion eases through every key, never overshoots one (a hand set on
+// a door edge or a boot lifted over a sill stays where it was put), and comes to rest at the first and last keys.
+function keySlope(keys, s, K, i, c) {
+  if (i <= 0 || i >= K - 1) return 0;
+  const tp = keys[(i - 1) * s], t = keys[i * s], tn = keys[(i + 1) * s];
+  const dp = (keys[i * s + 1 + c] - keys[(i - 1) * s + 1 + c]) / (t - tp);
+  const dn = (keys[(i + 1) * s + 1 + c] - keys[i * s + 1 + c]) / (tn - t);
+  if (dp * dn <= 0) return 0;
+  const hp = t - tp, hn = tn - t;
+  return 3 * (hp + hn) / ((2 * hn + hp) / dp + (hn + 2 * hp) / dn);
+}
+function sampleKeys(keys, n, t, out) {
+  const s = n + 1, K = (keys.length / s) | 0, last = (K - 1) * s;
+  if (t <= keys[0]) { for (let c = 0; c < n; c++) out[c] = keys[1 + c]; return out; }
+  if (t >= keys[last]) { for (let c = 0; c < n; c++) out[c] = keys[last + 1 + c]; return out; }
+  let i = 0;
+  while (keys[(i + 1) * s] <= t) i++;
+  const a = i * s, b = a + s, h = keys[b] - keys[a], u = (t - keys[a]) / h, u2 = u * u, u3 = u2 * u;
+  const h00 = 2 * u3 - 3 * u2 + 1, h10 = u3 - 2 * u2 + u, h01 = 3 * u2 - 2 * u3, h11 = u3 - u2;
+  for (let c = 0; c < n; c++) {
+    out[c] = h00 * keys[a + 1 + c] + h10 * h * keySlope(keys, s, K, i, c)
+      + h01 * keys[b + 1 + c] + h11 * h * keySlope(keys, s, K, i + 1, c);
+  }
+  return out;
+}
+
 // Steering wheel metadata extracted once from a CarModel
 function steerWheelInfo(model) {
   if (!model) return null;
@@ -165,7 +221,7 @@ function steerWheelInfo(model) {
 
 // Articulated points on the left dihedral door (part 3) in car MODEL space for a given doorOpen in [0, 1].
 // Verified against CAR_FERRARI_499P door mesh: closed bbox x=[-0.514,-0.081], y=[0.578,1.045], z=[-0.674,+0.017].
-const DOOR_EXT_HANDLE = [-0.52, 0.66, -0.10]; // outer rear-mid edge (flung up/forward by left hand from outside)
+const DOOR_EXT_HANDLE = [-0.40, 0.88, -0.01]; // outer rear edge at mid height: where the left hand takes the door from outside
 const DOOR_INT_HANDLE = [-0.31, 0.71, -0.26]; // inner mid-lower door grip (below visor, inside doorway, zero clip)
 const _doorRotM = new Float64Array(9);
 function doorPoint(wheel, localPt, doorOpen, out = [0, 0, 0]) {
@@ -205,4 +261,4 @@ function sampleSprintProfile(t) {
   return { u: lerp(u[i], u[i + 1], a), du: lerp(v[i], v[i + 1], a) };
 }
 
-export { v3set, v3copy, v3add, v3sub, v3lerp, v3dot, v3len, v3dist, v3norm, v3cross, m3id, m3copy, m3mul, m3mulT, m3vec, m3euler, m3fromQuat, m3fromAxisAngle, m3fromCols, m3frame, solveTwoBoneIK, steerWheelInfo, DOOR_EXT_HANDLE, DOOR_INT_HANDLE, doorPoint, sampleSprintProfile };
+export { v3set, v3copy, v3add, v3sub, v3lerp, v3dot, v3len, v3dist, v3norm, v3cross, m3id, m3copy, m3mul, m3mulT, m3vec, m3euler, m3fromQuat, m3fromAxisAngle, m3fromCols, m3frame, quatFromM3, m3blend, sampleKeys, solveTwoBoneIK, steerWheelInfo, DOOR_EXT_HANDLE, DOOR_INT_HANDLE, doorPoint, sampleSprintProfile };

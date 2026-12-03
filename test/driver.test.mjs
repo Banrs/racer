@@ -200,7 +200,7 @@ test('Live WASD Le Mans start: jump-start triggers DSQ, sprint to door requires 
   assert.ok(r2.player.speed > 4, `car launches after live Le Mans boarding (speed=${r2.player.speed.toFixed(2)} m/s)`);
 });
 
-test('CarCamera raises driving cockpit cam, reflects active rear-view, and limits sprint to chase & eye cam', () => {
+test('CarCamera raises driving cockpit cam, reflects active rear-view, limits sprint to chase & eye cam, and hands over cleanly', () => {
   const cam = new CarCamera(CAR_FERRARI_499P.anchors, CAR_FERRARI_499P.dims, 'lmh');
   const car = { pos: [0, 0, 0], quat: [0, 0, 0, 1], speed: 0, yawRate: 0, slip: 0, vy: 0, lateralG: 0, rumble: 0, forwardSpeed: 0 };
 
@@ -230,8 +230,11 @@ test('CarCamera raises driving cockpit cam, reflects active rear-view, and limit
 
   assert.equal(cam.toggleLeMansView(), 'eye');
   cam.update(0.016, car);
+  assert.ok(Math.hypot(cam.eye[0] - eyePos[0], cam.eye[2] - eyePos[2]) > 1.0, 'toggling to the eye cam glides across (no cut)');
+  for (let i = 0; i < 30; i++) cam.update(0.016, car);
   assert.ok(Math.hypot(cam.eye[0] - eyePos[0], cam.eye[1] - eyePos[1], cam.eye[2] - eyePos[2]) < 0.02, 'sprint eye cam sits inside driver eye');
   assert.equal(cam.toggleLeMansView(), 'chase');
+  for (let i = 0; i < 30; i++) cam.update(0.016, car);
 
   // Entering the cockpit while in Chase NEVER forces into Eye view — stays cleanly in Chase!
   const enterEye = [-0.5, 1.1, -0.1];
@@ -254,6 +257,73 @@ test('CarCamera raises driving cockpit cam, reflects active rear-view, and limit
   cam.pan(300, -60, 0.016, false);
   cam.update(0.016, car);
   assert.ok(Math.hypot(cam.eye[0] - drvX, cam.eye[2] - drvZ) < 1e-4, 'driving camera ignores mouse pan once driving starts');
+
+  // The car sits at the origin unrotated, so its model frame is the world frame. The body box: |x| < 1.05, |z| < 2.6, y < 1.32.
+  const inBox = (e) => Math.abs(e[0]) < 1.05 && Math.abs(e[2]) < 2.6 && e[1] < 1.32 && e[1] > -0.3;
+  const seated = [-0.143, 0.80, -0.37];
+  const board = (stage, t, over = {}) => ({ stage, t, driverPos: [seated[0], 0, seated[2]], eyePos: seated, headFwd: [0, 0, -1], headUp: [0, 1, 0], markPos: [-10, 0, 0], dDoor: 0, yaw: null, ...over });
+  const doorAt = (t) => 1 - Math.min(1, Math.max(0, (t - 0.06) / 0.42)) ** 2 * (3 - 2 * Math.min(1, Math.max(0, (t - 0.06) / 0.42)));
+  // drive a hand-over: the end of 'enter', then 'fire'; returns the eye path with the door's opening at each sample
+  const handOver = () => {
+    const path = [];
+    for (let t = 0.5; t <= 1.0001; t += 0.01) { car.lemans = board('enter', Math.min(1, t)); cam.update(1 / 60, car); path.push({ e: [...cam.eye], door: 1 }); }
+    for (let t = 0; t <= 1.0001; t += 0.01) { car.lemans = board('fire', Math.min(1, t)); cam.update(1 / 60, car); path.push({ e: [...cam.eye], door: doorAt(t), fov: cam.fovY }); }
+    const end = { e: [...cam.eye], fov: cam.fovY, fwd: [-cam.world[8], -cam.world[9], -cam.world[10]] };
+    car.lemans = null; cam.update(1 / 60, car);
+    const jump = Math.hypot(cam.eye[0] - end.e[0], cam.eye[1] - end.e[1], cam.eye[2] - end.e[2]);
+    const turn = Math.acos(Math.min(1, -cam.world[8] * end.fwd[0] - cam.world[9] * end.fwd[1] - cam.world[10] * end.fwd[2]));
+    return { path, jump, turn, dFov: Math.abs(cam.fovY - end.fov) };
+  };
+
+  // Chase -> chase driving camera, from the far (right) side of the car: over the car, never through it, and the glide
+  // ends on the driving camera's first frame
+  cam.mode = 0; cam.lemansView = 'chase'; cam.reset();
+  cam.panYaw = Math.PI;
+  let ho = handOver();
+  assert.equal(cam.view, 'chase');
+  assert.ok(ho.path.every((p) => !inBox(p.e)), 'chase hand-over from the far side passes over the car, not through it');
+  assert.ok(ho.jump < 0.02 && ho.turn < 0.01 && ho.dFov < 0.002, `chase hand-over ends on the driving camera (jump ${ho.jump.toFixed(3)} m, turn ${ho.turn.toFixed(4)} rad)`);
+
+  // Chase -> cockpit: in at the open door, through the doorway while it is still well open, and stays in
+  cam.mode = 4; cam.lemansView = 'chase'; cam.reset();
+  ho = handOver();
+  const firstIn = ho.path.findIndex((p) => inBox(p.e));
+  assert.ok(firstIn > 0, 'chase to cockpit ends inside the cabin');
+  assert.ok(ho.path.slice(firstIn).every((p) => inBox(p.e)), 'once through the doorway the camera stays in the cabin');
+  assert.ok(ho.path[firstIn].door > 0.5, `enters through the doorway while the door is open (${ho.path[firstIn].door.toFixed(2)})`);
+  assert.ok(ho.jump < 0.02 && ho.turn < 0.01 && ho.dFov < 0.002, `cockpit hand-over ends on the driving camera (jump ${ho.jump.toFixed(3)} m)`);
+
+  // Eye -> the cockpit (never out to the chase), whatever the player's driving camera was; the head stays hidden throughout
+  cam.mode = 0; cam.lemansView = 'eye'; cam.reset();
+  car.lemans = board('enter', 0.9); cam.update(1 / 60, car);
+  let minW = 1;
+  ho = handOver();
+  for (const p of ho.path) assert.ok(Math.hypot(p.e[0] - seated[0], p.e[1] - seated[1], p.e[2] - seated[2]) < 0.15, 'eye hand-over stays in the driver\'s head');
+  assert.equal(cam.view, 'cockpit', 'Eye view hands over to the cockpit camera');
+  assert.ok(ho.jump < 0.02 && ho.turn < 0.01, 'eye hand-over ends on the cockpit camera');
+  car.lemans = board('fire', 0.5); cam.update(1 / 60, car); minW = Math.min(minW, cam.lmEyeWeight);
+  assert.ok(minW > 0.9, 'the head is hidden while the camera is in it');
+
+  // Before the green: the whole circuit from high above, then down into the Le Mans view by 0.3 s before the lights
+  cam.mode = 0; cam.lemansView = 'chase'; cam.reset();
+  const map = { cx: 300, cy: 0, cz: -200, radius: 900 };
+  const wait = (toGreen) => ({ stage: 'wait', t: 0, driverPos: [-8, 0, 0], eyePos: [-8, 1.56, 0], headFwd: [1, 0, 0], headUp: [0, 1, 0], markPos: [-8, 0, 0], dDoor: 8, yaw: -Math.PI / 2, toGreen, map });
+  car.lemans = wait(7); cam.update(1 / 60, car);
+  assert.ok(cam.eye[1] > 900 && cam.lmEyeWeight === 0, `overview from high above the circuit (y=${cam.eye[1].toFixed(0)} m)`);
+  let prevY = cam.eye[1], prevStep = Infinity, smooth = true;
+  for (let tg = 7; tg > 0.2; tg -= 1 / 60) {
+    car.lemans = wait(tg); cam.update(1 / 60, car);
+    const step = prevY - cam.eye[1];
+    if (step < -1e-6 || (tg < 2 && step > prevStep + 1e-6)) smooth = false;      // descends, slowing near the driver
+    prevY = cam.eye[1]; prevStep = step;
+  }
+  assert.ok(smooth, 'the descent only goes down, and slows as it reaches the driver');
+  const atView = [...cam.eye];
+  car.lemans = wait(0.25); cam.update(1 / 60, car);
+  car.lemans = { ...wait(0), toGreen: null, stage: 'wait' }; cam.update(1 / 60, car);
+  assert.ok(Math.hypot(cam.eye[0] - atView[0], cam.eye[1] - atView[1], cam.eye[2] - atView[2]) < 1e-3 && Math.abs(cam.fovY - 58 * Math.PI / 180) < 1e-6,
+    'the overview has landed on the chase view before the green, and the lights going out change nothing');
+  car.lemans = null;
 });
 
 test('a driver returning to view starts motion history at the visible pose', () => {

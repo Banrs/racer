@@ -66,7 +66,7 @@ function makeTire(t) {
   const C = t.shapeC, B = Math.tan(PI / (2 * C));   // peak of sin(C atan(B x)) sits at x = 1
   return {
     C, B, CB: C * B,
-    mu: t.mu, muLongRatio: t.muLongRatio, refLoad: t.refLoad,
+    mu: t.mu, muLongRatio: t.muLongRatio, muDriveRatio: t.muDriveRatio ?? t.muLongRatio, driveLoad: t.driveLoad ?? [0, 1], refLoad: t.refLoad,
     loadExp: t.loadExp ?? 0.12, slipLoadExp: t.slipLoadExp ?? 0,
     kPeak: t.peakSlipRatio, bPeak: Math.tan(t.peakSlipAngle),
   };
@@ -78,6 +78,18 @@ function tireMu(T, Fz) {
   return T.mu * Math.pow(Math.max(Fz, 0.05 * T.refLoad) / T.refLoad, -T.loadExp);
 }
 
+// Longitudinal peak over the lateral one while the tyre drives the car (kappa > 0), at Fz = the driven axle's mean load
+// per tyre (weight, weight transfer and aero: not the corner-to-corner split, so a fast corner's light inside wheel is
+// not mistaken for a standing start): muDriveRatio at light load (up to driveLoad[0]), easing back to the braking value
+// muLongRatio by driveLoad[1]. The grip curve is calibrated
+// on cornering at speed; extrapolated to the light loads of a standing start it put both cars ~40-60 % over real
+// traction-limited launches, so the drive peak is calibrated there on its own (see params) and the cars are unchanged
+// in cornering, in braking and once the aero load is on the rear tyres.
+function driveRatio(T, Fz) {
+  const [a, b] = T.driveLoad;
+  return T.muDriveRatio + (T.muLongRatio - T.muDriveRatio) * Math.min(1, Math.max(0, (Fz - a) / (b - a)));
+}
+
 // Peak-slip scale at a vertical load: the carcass and the longer patch of a loaded tyre reach their peak at larger
 // slip (cornering stiffness grows less than load).
 function slipLoadScale(T, Fz) {
@@ -86,18 +98,21 @@ function slipLoadScale(T, Fz) {
 
 // Tyre forces for slip states (kappa = slip ratio, beta = tan(slip angle)) at load Fz.
 // Writes o.fx, o.fy (N, in the contact frame: + forward, + left), o.dfx (dFx/dkappa >= 0, for the implicit
-// wheel solver), o.rho (normalised combined slip, 1 = peak) and o.lim (friction limit, N).
-function tireForce(T, kappa, beta, Fz, muScale, slipScale, o) {
+// wheel solver), o.rho (normalised combined slip, 1 = peak), o.lim (friction limit, N) and o.ratio (the longitudinal peak
+// over the lateral one in use: driveRatio() while the tyre drives the car, kappa > 0, muLongRatio while it brakes).
+// Fd: the axle's mean load per tyre for driveRatio (default Fz).
+function tireForce(T, kappa, beta, Fz, muScale, slipScale, o, Fd = Fz) {
   const mu = tireMu(T, Fz) * muScale;
   const Fm = mu * Fz;
   const ls = slipLoadScale(T, Fz);
   const kp = T.kPeak * slipScale * ls, bp = T.bPeak * slipScale * ls;
   const kn = kappa / kp, bn = beta / bp;
   const rho = Math.sqrt(kn * kn + bn * bn);
-  o.lim = Fm * T.muLongRatio;
+  const lr = o.ratio = kappa > 0 ? driveRatio(T, Fd) : T.muLongRatio;
+  o.lim = Fm * lr;
   if (rho < 1e-7) {
     o.fx = 0; o.fy = 0; o.rho = 0;
-    o.dfx = Fm * T.muLongRatio * T.CB / kp;
+    o.dfx = Fm * lr * T.CB / kp;
     return o;
   }
   const br = T.B * rho;
@@ -105,12 +120,12 @@ function tireForce(T, kappa, beta, Fz, muScale, slipScale, o) {
   const f = Math.sin(T.C * at);
   const df = Math.cos(T.C * at) * T.CB / (1 + br * br);
   const c = kn / rho, s = bn / rho;
-  o.fx = Fm * T.muLongRatio * f * c;
+  o.fx = Fm * lr * f * c;
   o.fy = Fm * f * s;
   const slope = df * c * c + (f / rho) * (1 - c * c);
-  o.dfx = slope > 0 ? Fm * T.muLongRatio * slope / kp : 0;
+  o.dfx = slope > 0 ? Fm * lr * slope / kp : 0;
   o.rho = rho;
   return o;
 }
 
-export { SURFACE, surfaceSink, makeTire, tireMu, slipLoadScale, tireForce };
+export { SURFACE, surfaceSink, makeTire, tireMu, driveRatio, slipLoadScale, tireForce };

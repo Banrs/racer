@@ -57,6 +57,7 @@ const F1_2030 = {
     // 4.55 g at 200, 5.7 g at 250, 6.85 g at 300. On track camber adds to it (La Source's ~5 deg: ~+30%).
     // Longitudinal/lateral ratio from the Oxford slick at 3 kN.
     mu: 2.32, muLongRatio: 1.6625 / 1.7125, rearGrip: 1.02, loadExp: 0.26, slipLoadExp: 0.2, refLoad: 3000,
+    muDriveRatio: 0.84, driveLoad: [2900, 3300],
     peakSlipRatio: 0.10, peakSlipAngle: 0.095, shapeC: 1.32, relaxLat: 0.32,
   },
   aero: {
@@ -160,6 +161,7 @@ function makeCarParams(...settings) {
       // laps (OpenF1).
       mu: 2.32,                         // warm dry quali slick, lateral peak at the reference load
       muLongRatio: 1.00,                // estimated longitudinal / lateral peak
+      muDriveRatio: 0.84, driveLoad: [4450, 5000],
       rearGrip: 1.03,                   // wider rear tyres
       loadExp: 0.13,                    // degressive load sensitivity: mu ~ (Fz / refLoad)^-0.13
       slipLoadExp: 0.15,                // peak slip grows with load (cornering stiffness grows less than load)
@@ -274,6 +276,7 @@ function makeCarParams(...settings) {
     }
   }
   // ---- unsprung masses and tyre carcass (defaults: wheel, tyre, upright, brakes and half the links per corner)
+  p.tire.muDriveRatio ??= p.tire.muLongRatio;     // traction peak (see the classes): the braking one unless set
   p.tire.patchHalf ??= 0.09;                        // half the contact-patch length (m): the tyre envelopes over it
   p.tire.treadF ??= 0.31; p.tire.treadR ??= 0.36;   // tread widths (m) for the envelope across the patch
   // ---- derived

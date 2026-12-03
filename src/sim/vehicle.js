@@ -530,6 +530,7 @@ class Car {
     const sd = Math.sin(this.steerAngle), cd = Math.cos(this.steerAngle);
     const sxL = tt.relaxLong, sxS = tt.relaxLat;
     let rumble = 0, off = 0;
+    const rearMean = 0.5 * (Math.max(0, W[2].load) + Math.max(0, W[3].load));   // (the drive peak's axle load)
     for (let i = 0; i < 4; i++) {
       const w = W[i], Rw = w.radius;
       const load = w.load;
@@ -565,7 +566,7 @@ class Car {
       let kappa = clamp(w.kappa * Ex + sx * Gx, -KAPPA_MAX, KAPPA_MAX);
       let beta = clamp(w.beta * Ey + sy * Gy, -BETA_MAX, BETA_MAX);
       w.kappa = kappa; w.beta = beta;
-      tireForce(T, kappa, beta, load, sp.mu * w.gripScale * this.gripScale, sp.slip, tf);
+      tireForce(T, kappa, beta, load, sp.mu * w.gripScale * this.gripScale, sp.slip, tf, w.front ? load : rearMean);
       const ce = sp.cornerEase || 1;                       // extra cornering grip on loose surfaces (tire.js)
       let Fl = tf.fx, Fs = tf.fy * ce, cdw = 0;
       const cs = Math.sqrt(vl * vl + vs * vs);
@@ -578,7 +579,7 @@ class Car {
           Fl += cdw * sx; Fs += tt.stillDampLat * ls * wgt * sy;
         }
       }
-      const lim = tf.lim, latScale = tt.muLongRatio / ce;
+      const lim = tf.lim, latScale = tf.ratio / ce;
       const mag = Math.hypot(Fl, Fs * latScale);
       if (mag > lim) {
         // saturated: the force no longer stiffens with wheel speed, so the spin solve is explicit here

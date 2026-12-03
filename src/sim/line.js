@@ -5,7 +5,7 @@
 // power and brakes with a forward (traction) and backward (braking) pass.
 import { clamp, lerp, saturate, mod, boxSmooth } from '../core/math.js';
 import { G, AIR_DENSITY, RAD_TO_RPM, driveForceAt, aeroDownforce, aeroDrag, aeroClA, aeroCdA, brakePressureAt, brakePedalDemand, gearForSpeed } from './params.js';
-import { makeTire, SURFACE, tireMu } from './tire.js';
+import { makeTire, SURFACE, tireMu, driveRatio } from './tire.js';
 
 const STEPS = [64, 32, 16, 8, 4, 2, 1];
 
@@ -225,7 +225,7 @@ class RacingLine {
       let push = force;
       for (let it = 0; it < 3; it++) {
         const rear = Math.min(normal, rearStatic + Math.max(0, push) * p.cgHeight / p.wheelbase);
-        const cap = rear * tireMu(T, rear / 2) * T.muLongRatio * p.tire.rearGrip;
+        const cap = rear * tireMu(T, rear / 2) * driveRatio(T, rear / 2) * p.tire.rearGrip;
         push = Math.min(force, cap * longitudinalShare) - resistance;
       }
       return push / effectiveMass;

@@ -226,8 +226,9 @@ class RacingLine {
     const lowGrip = p.tire.mu < p.dryTireMu * 0.95;
     // (a late-braking push may ask for a little over the limit, never much: past it the car steps out on turn-in)
     const brakeUtil = p.aiLimit.brake * Math.min(brake, 1.03), m = p.mass;
-    // (F1: the automatic deployment; the hypercar deploys its whole motor)
-    const motor = p.autoBoostPower ?? p.boostPower;
+    // (the automatic map may deploy the whole motor: the F1's push-to-pass too on Auto; below the plan where it holds
+    // back)
+    const motor = p.boostPower;
     const vc = new Float32Array(M);
     for (let i = 0; i < M; i++) vc[i] = this._solveCornerSpeed(k[i], i, grip);
     // (drag in a tow, rolling resistance on the tyres' load)

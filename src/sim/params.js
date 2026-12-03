@@ -107,6 +107,12 @@ const F1_2030 = {
   liftRegen: 0.60, liftRegenTorque: 430, liftRegenMinSpeed: 10,
   coastFrictionCircle: true,          // engine braking and coast regen yield to the rear tyres' cornering load
   steerLock: 16 * DEG, crawlLock: 0.42, steerRate: 1,
+  // The car's own calibration of the driving aids (overrides on src/sim/aids.js AIDS, per level). ABS cornering
+  // priority (trail: how far a front's slip target drops with the steering, 1 - trail x |steer|): the pedal schedule
+  // asks this light car for ~84 % of its grip at 60-130 km/h (the LMH: ~77 %), so turning in on the brakes with the
+  // shared calibration its fronts spent their grip stopping and it pushed wide (~0.59 of its cornering grip at 90 km/h
+  // on Full, the LMH ~0.67). With these it turns in like the LMH (Full ~0.69, Medium ~0.66) for a little less decel.
+  aidTune: { abs: { 1: { trail: 0.7 }, 2: { trail: 0.8 } } },
 };
 const CAR_CLASSES = {
   lmh: { name: 'Le Mans Hypercar', base: { carClass: 'lmh' } },

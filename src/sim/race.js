@@ -280,9 +280,10 @@ class Race {
       car._humanAssists = Object.assign({}, DEFAULT_ASSISTS);
       if (isPlayer && opts.assists) mergeAssists(car._humanAssists, opts.assists);
       car.assists = isPlayer ? car._humanAssists : Object.assign({}, AI_ASSISTS);
+      const aiGrip = lim.grip * (cp.aiLimit.grip ?? 1);         // (the class's own cornering plan: params aiLimit)
       car.ai = new AIDriver(car, line, {
-        skill: isPlayer ? 0.6 : skill, aggression, seed: this.seed + k * 7919, grip: lim.grip, brake: lim.brake,
-        profile: line.makeProfile({ grip: lim.grip, brake: lim.brake }),
+        skill: isPlayer ? 0.6 : skill, aggression, seed: this.seed + k * 7919, grip: aiGrip, brake: lim.brake,
+        profile: line.makeProfile({ grip: aiGrip, brake: lim.brake }),
       });
       car.aiActive = true;
       car.remote = !this.control;     // a client simulates no car until the host hands it one

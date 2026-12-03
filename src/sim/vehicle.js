@@ -122,7 +122,7 @@ class Car {
     this.engW = Math.max(p.idleRpm * RPM, (speed / p.wheelRadiusR) * (this.gear > 0 ? p.ratios[this.gear - 1] : 0));
     this.rpm = this.engW / RPM;
     this._locked = false; this.turboSpool = 0;
-    this.tcF = 1; this._tcI = 1; this._tcB = 1; this._tcFF = 1; this._launchL = -1; this.scCut = 1; this._rRef = 0;
+    this.tcF = 1; this._tcI = 1; this._tcB = 1; this._tcFF = 1; this._tcCap = 0; this._launchL = -1; this.scCut = 1; this._rRef = 0;
     this._aidB.fill(0); this._aidMz = 0; this._mzT = 0; this._aAvail = 0; this._fcap = 0;
     this._iceSpare = 0; this._coastShare = 1; this.boostLevel = 0; this.boostActive = false; this.motorPower = 0; this.regenPower = 0; this.liftRegen = 0;
     this.overtake = 0; this.lamp = 0; this._lampNext = 0; this._lampPend = 0; this._lampHeld = 0;

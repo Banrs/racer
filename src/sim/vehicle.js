@@ -383,28 +383,28 @@ class Car {
       if (req !== 0) this._startShift(req);
     }
 
-    // Manual deployment (F1: Overtake, the full 200 kW; LMH: the boost button) spends the store down to empty.
-    // Otherwise, with the automatic mode on (always for the AI), the automatic map (energy.js) decides, at full
-    // throttle only (F1: up to autoBoostPower), from the energy's lap-time value here and the charge left.
-    const f1 = p.carClass === 'f1';
+    // Deployment. The automatic map (energy.js) spends the store at full throttle where a joule buys the most lap time.
+    // F1: its nominal 100 kW (autoBoostPower) always runs on the map. The 100 kW push-to-pass on top is the driver's:
+    // Overtake (Shift, toggled) by hand on the Manual setting, or on Auto (always for the AI) the map uses it too, to
+    // the full 200 kW; Overtake still forces it on anywhere and can empty the store.
+    // LMH: the whole motor is the boost: the button (held) by hand, or the map on Auto (always for the AI).
+    const f1 = p.carClass === 'f1', autoMode = A.autoBoost !== false;
     this.overtakeEligible = f1 && (!this.ai || this.ai.mode === 'race');
     const manual = (!f1 || this.overtakeEligible) && !!inp.boost;
     const overtake = f1 && manual;
     const hasCharge = this.boostUnlimited || this.boostEnergy > 0;
-    const deploy = this.gear > 0 && (manual || A.autoBoost !== false) && thr > 0 && brk < 0.03 && !hb && hasCharge;
+    const deploy = this.gear > 0 && (manual || autoMode || p.autoBoostPower > 0) && thr > 0 && brk < 0.03 && !hb && hasCharge;
+    const mapScale = !autoMode && p.autoBoostPower > 0 ? p.autoBoostPower / p.boostPower : 1;   // the map's share
     let demand = 0;
     if (deploy && !(f1 && p.partThrottleHarvest && thr < 0.9)) {      // F1 part throttle: harvesting, not deploying
       if (manual) demand = thr;
-      else if (thr >= 0.9) {
-        const scale = f1 ? p.autoBoostPower / p.boostPower : 1;
-        demand = thr * scale * (this.boostUnlimited ? 1 : autoDeploy(this, this.line, scale));
-      }
+      else if (thr >= 0.9) demand = thr * mapScale * (this.boostUnlimited ? 1 : autoDeploy(this, this.line, mapScale));
     }
     if (deploy) {
       this.boostLevel += (demand - this.boostLevel) * E.k12;
       if (!demand && this.boostLevel < 0.001) this.boostLevel = 0;
     } else this.boostLevel = 0;
-    if (f1 && !overtake) this.boostLevel = Math.min(this.boostLevel, p.autoBoostPower / p.boostPower);
+    if (!manual) this.boostLevel = Math.min(this.boostLevel, mapScale);
     this._activeAero(dt, u, thr, brk, st, wy);
 
     // ---- exhaust pops on lift-off
@@ -667,7 +667,7 @@ class Car {
     this.motorPower = Math.abs(motorDrive * axle);
     this.boostActive = this.motorPower > 1000 && gear > 0;
     if (p.carClass === 'f1') {
-      this.overtake = !this.overtakeEligible ? 0 : this.input.boost && this.motorPower > p.autoBoostPower && gear > 0 ? 2 : 1;
+      this.overtake = !this.overtakeEligible ? 0 : this.input.boost && this.motorPower > 1000 && gear > 0 ? 2 : 1;
     }
     if (!this.boostUnlimited) this.boostEnergy = Math.max(0, this.boostEnergy - this.motorPower * dt / p.boostCapacity);
     // Lift-off regeneration: off both pedals the motor harvests against the rear axle, as a hybrid's coast map
@@ -966,7 +966,7 @@ class Car {
     let want = 0;
     if (this._wetSafetyLight() || slow) want = 1;
     else if (gear > 0 && this.input.throttle > 0.95 && this.shiftTimer <= 0) {
-      const permitted = this.overtake === 2 ? p.boostPower : p.autoBoostPower;
+      const permitted = this.overtake === 2 || this.assists.autoBoost !== false ? p.boostPower : p.autoBoostPower;
       if (this.regenPower > 1000) want = 2;
       else if (this.motorPower < 1000) want = 4;
       else if (this.motorPower < permitted * 0.95) want = 3;

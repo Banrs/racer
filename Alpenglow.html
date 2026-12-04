@@ -191,7 +191,7 @@ body { margin: 0; padding: 0; background: var(--night); color: var(--ink); font-
     return new Response(new Blob([bytes]).stream().pipeThrough(new DecompressionStream('deflate-raw'))).text();
   }));
   const script = document.createElement('script');
-  script.textContent = ["(() => {\n'use strict';\nconst __BUILD = 'e61e101c98';\nconst __m = Object.create(null);", ...parts, '})();'].join('\n');
+  script.textContent = ["(() => {\n'use strict';\nconst __BUILD = '7a00499e84';\nconst __m = Object.create(null);", ...parts, '})();'].join('\n');
   document.body.append(script);
   script.remove();
 })().catch(error => {
@@ -203,7 +203,7 @@ body { margin: 0; padding: 0; background: var(--night); color: var(--ink); font-
 <script type=text/plain id=alpenglow-server>
 'use strict';
 // Alpenglow race server (server/standalone.mjs), run by the command on the Multiplayer › Host a race page.
-const __BUILD = 'e61e101c98';
+const __BUILD = '7a00499e84';
 const __m = Object.create(null);
 {
   const html = require('node:fs').readFileSync(gameFile, 'utf8');
@@ -374,7 +374,10 @@ class Room {
   }
 
   _start() {
-    const players = this.players.filter((p) => p.greeted);
+    const waiting = this.players.filter((p) => p.greeted);
+    // the first MAX_CARS drivers race; anyone beyond that waits in the lobby for the next race
+    const players = waiting.slice(0, CARS);
+    for (const p of this.players) p.slot = -1;
     // humans take the host's grid position and the places in front of it, in joining order (wrapping round the grid)
     const n = Math.min(CARS, Math.max(this.settings.gridSize, players.length, 1)), first = Math.min(this.settings.grid, n) - 1;
     players.forEach((p, k) => { p.slot = (first - k + n * 2) % n; p.loaded = false; p.away = false; });
@@ -384,7 +387,7 @@ class Room {
     };
     this.raceOpts = null;
     this.state = 'loading';
-    this.log(`race: ${this.settings.circuit}, ${players.length} driver(s), ${n} cars`);
+    this.log(`race: ${this.settings.circuit}, ${players.length} driver(s), ${n} cars` + (waiting.length > players.length ? ` (${waiting.length - players.length} waiting)` : ''));
     const def = circuitById(this.settings.circuit);
     this.trackP = prepareCircuit(def).then(() => getTrack(def.id));
     this.loadTimer = setTimeout(() => this._begin(), LOAD_TIMEOUT_MS);
@@ -654,6 +657,9 @@ function options(argv, o = {}) {
     else if (a === '--grid-size') o.gridSize = +argv[++i];
     else throw new Error(`unknown option ${a}`);
   }
+  if (!!o.cert !== !!o.key) throw new Error('--cert and --key must be given together');
+  if (!Number.isInteger(o.port) || o.port < 0 || o.port > 65535) throw new Error(`invalid port: ${o.port}`);
+  if (!Number.isInteger(o.gridSize) || o.gridSize < 0 || o.gridSize > MAX_CARS) throw new Error(`invalid grid size: ${o.gridSize}`);
   return o;
 }
 
@@ -686,7 +692,8 @@ function acceptsGzip(header = '') {
 // Start a server; resolves with { port, room, close() } once it listens.
 function startServer(o) {
   const log = o.quiet ? () => {} : (...a) => console.log(new Date().toISOString().slice(11, 19), ...a);
-  const tls = o.cert && o.key;
+  if (!!o.cert !== !!o.key) throw new Error('cert and key must be given together');
+  const tls = !!o.cert;
   if (tls && !(fs.existsSync(o.cert) && fs.existsSync(o.key))) throw new Error(`certificate files not found: ${o.cert}, ${o.key}`);
   const room = new Room({ log, defaults: { gridSize: o.gridSize ?? MAX_CARS }, name: os.hostname(), build: o.build });
   let port = 0;

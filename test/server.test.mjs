@@ -2,7 +2,7 @@
 import { readFile } from 'node:fs/promises';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { startServer } from '../server/server.mjs';
+import { startServer, options } from '../server/server.mjs';
 import { startBot, autoHost } from '../tools/bots.mjs';
 import { Room } from '../server/room.mjs';
 import { PROTOCOL, encodeJSON, encodeSnapshot } from '../src/net/protocol.js';
@@ -294,4 +294,11 @@ test('NetClient _handover on Le Mans start does not regress phase on stale snaps
   assert.equal(remoteCar.runner.doorOpen, 0);
 
   net.close();
+});
+
+test('server options reject half TLS and out-of-range numbers', () => {
+  assert.throws(() => options(['--cert', 'cert.pem']), /together/);
+  assert.throws(() => options(['--key', 'key.pem']), /together/);
+  assert.throws(() => options(['--port', 'nope']), /invalid port/);
+  assert.throws(() => options(['--grid-size', '21']), /invalid grid size/);
 });

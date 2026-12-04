@@ -159,7 +159,10 @@ class Room {
   }
 
   _start() {
-    const players = this.players.filter((p) => p.greeted);
+    const waiting = this.players.filter((p) => p.greeted);
+    // the first MAX_CARS drivers race; anyone beyond that waits in the lobby for the next race
+    const players = waiting.slice(0, CARS);
+    for (const p of this.players) p.slot = -1;
     // humans take the host's grid position and the places in front of it, in joining order (wrapping round the grid)
     const n = Math.min(CARS, Math.max(this.settings.gridSize, players.length, 1)), first = Math.min(this.settings.grid, n) - 1;
     players.forEach((p, k) => { p.slot = (first - k + n * 2) % n; p.loaded = false; p.away = false; });
@@ -169,7 +172,7 @@ class Room {
     };
     this.raceOpts = null;
     this.state = 'loading';
-    this.log(`race: ${this.settings.circuit}, ${players.length} driver(s), ${n} cars`);
+    this.log(`race: ${this.settings.circuit}, ${players.length} driver(s), ${n} cars` + (waiting.length > players.length ? ` (${waiting.length - players.length} waiting)` : ''));
     const def = circuitById(this.settings.circuit);
     this.trackP = prepareCircuit(def).then(() => getTrack(def.id));
     this.loadTimer = setTimeout(() => this._begin(), LOAD_TIMEOUT_MS);

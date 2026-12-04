@@ -32,6 +32,9 @@ function options(argv, o = {}) {
     else if (a === '--grid-size') o.gridSize = +argv[++i];
     else throw new Error(`unknown option ${a}`);
   }
+  if (!!o.cert !== !!o.key) throw new Error('--cert and --key must be given together');
+  if (!Number.isInteger(o.port) || o.port < 0 || o.port > 65535) throw new Error(`invalid port: ${o.port}`);
+  if (!Number.isInteger(o.gridSize) || o.gridSize < 0 || o.gridSize > MAX_CARS) throw new Error(`invalid grid size: ${o.gridSize}`);
   return o;
 }
 
@@ -64,7 +67,8 @@ function acceptsGzip(header = '') {
 // Start a server; resolves with { port, room, close() } once it listens.
 function startServer(o) {
   const log = o.quiet ? () => {} : (...a) => console.log(new Date().toISOString().slice(11, 19), ...a);
-  const tls = o.cert && o.key;
+  if (!!o.cert !== !!o.key) throw new Error('cert and key must be given together');
+  const tls = !!o.cert;
   if (tls && !(fs.existsSync(o.cert) && fs.existsSync(o.key))) throw new Error(`certificate files not found: ${o.cert}, ${o.key}`);
   const room = new Room({ log, defaults: { gridSize: o.gridSize ?? MAX_CARS }, name: os.hostname(), build: o.build });
   let port = 0;

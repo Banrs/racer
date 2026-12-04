@@ -30,7 +30,8 @@ struct CloudU {
   misc: vec4f,      // x aerial-perspective distance (m), y detail erosion, z ambient scale, w cirrus amount
   extra: vec4f,     // x trace step (1: every half-resolution pixel each frame, 2: one of each 2x2 block),
                     // y screen-space contact shadows in the lighting pass (tier flag carried here),
-                    // z overcast: 0 broken cloud lit by the sun, 1 a closed rain deck lit only from within
+                    // z overcast: 0 broken cloud lit by the sun, 1 a closed rain deck lit only from within,
+                    // w ray-traced diffuse light in the GI texture (another tier flag for the lighting pass)
 }`;
 
 // Lighting-pass helpers. Expect: cu (CloudU), cloudShadowTex, lin (clamp sampler), view (View).
@@ -449,7 +450,7 @@ const QUALITY = {
   // steps, light steps, history weight of a fresh sample, trace step (2: a quarter of the pixels per frame)
   medium: [40, 4, 0.4, 2],
   high: [64, 6, 0.2, 1],
-  ultra: [96, 6, 0.15, 1],
+  ultra: [160, 10, 0.12, 1],
 };
 
 class Clouds {
@@ -577,7 +578,7 @@ class Clouds {
     u.set([this.wind[0], this.wind[1], time, time * 2.2], 20);
     u.set([camPos[0], camPos[1], camPos[2], ((this.frame * 0.618034) % 1)], 24);
     u.set([this.apDistance, this.detail, this.ambient, this.cirrus], 28);
-    u.set([st, this.traced && this.contactShadows ? 1 : 0, this.overcast, 0], 32);
+    u.set([st, this.traced && this.contactShadows ? 1 : 0, this.overcast, this.rtgi ? 1 : 0], 32);
     gpu.device.queue.writeBuffer(this.ubo, 0, u);
     this.reset = false;
     this.shadowOn = strength > 0;

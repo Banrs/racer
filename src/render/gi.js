@@ -1,4 +1,10 @@
-// Indirect light: one bounce from the ground, per pixel at half resolution.
+// Indirect light: one bounce, per pixel at half resolution, from the surfaces on screen and from the ground.
+//
+// Every ray first walks the depth buffer (a short screen-space march): where it meets a surface on screen, that
+// surface's light comes from the previous resolved frame (a sunlit wall lights the road at its foot, a red kerb
+// tints a car's flank, the floor of a grandstand takes the light of its sunlit seats). The sky that such a surface
+// hides is already gone from the ambient through the occlusion passes, so this is the light that replaces it.
+// What the march does not meet, below the horizon, is the ground (below):
 //
 // WebGPU has no hardware ray tracing, and a probe volume either leaks through the thin roofs and walls of a circuit
 // or needs a voxel scene we do not have. What a racing circuit's shade mostly lacks is light bounced off the sunlit
@@ -17,6 +23,7 @@ import { WGSL_SHADOW_U, WGSL_SHADOW_TAP } from './shadows.js';
 const WGSL_GI_U = /* wgsl */`
 struct GiU {
   p0: vec4f,       // x = rays per pixel, y = max ray length (m), z = temporal blend (1 = none), w = ground albedo scale
+  p1: vec4f,       // x = screen march length (m), y = march steps, z = history clamp (sigmas), w = unused
   near: vec4f,     // xy = near height map origin (world xz), z = near map size (m), w = resolution
 }`;
 
@@ -52,6 +59,38 @@ fn sunTap(q: vec3f) -> f32 {
   if (view.sunDir.w < 0.5) { return 0.0; }
   return shadowTap(q, vec3f(1.0, 2.0, 0.0)).x;
 }
+// light last frame at a surface the march found on screen, at full-resolution pixel px of view depth zs
+fn hitRadiance(px: vec2i, zs: f32) -> vec4f {
+  let qh = view.camPos.xyz + viewRay((vec2f(px) + 0.5) / view.size.xy) * zs;
+  let pc = view.prevViewProjNJ * vec4f(qh, 1.0);
+  if (pc.w <= 0.0) { return vec4f(0.0, 0.0, 0.0, -1.0); }
+  let pu = ndcToUv(pc.xy / pc.w);
+  if (any(pu <= vec2f(0.0)) || any(pu >= vec2f(1.0))) { return vec4f(0.0, 0.0, 0.0, -1.0); }
+  var Lh = textureSampleLevel(prevColor, lin, pu, 0.0).rgb;
+  // keep lamp glare and sun glints from turning into fireflies
+  Lh *= min(1.0, 4.0 / max(luma(Lh) * view.sunColor.w, 1e-6));
+  return vec4f(Lh, 1.0);
+}
+// Walks the ray p + w t (0 < t < maxT) through the depth buffer, quadratically spaced steps. a = 1 and the radiance
+// where it meets a surface, 0 where it ran its length unblocked, -1 where it left the screen first (unknown).
+fn screenMarch(p: vec3f, w: vec3f, maxT: f32, jit: f32, full: vec2i) -> vec4f {
+  let n = i32(gu.p1.y);
+  for (var i = 0; i < n; i++) {
+    let s = (f32(i) + jit) / f32(n);
+    let t = maxT * s * s + 0.04;
+    let c = view.viewProjNJ * vec4f(p + w * t, 1.0);
+    if (c.w <= view.camRight.w) { return vec4f(0.0, 0.0, 0.0, -1.0); }
+    let su = ndcToUv(c.xy / c.w);
+    if (any(su <= vec2f(0.0)) || any(su >= vec2f(1.0))) { return vec4f(0.0, 0.0, 0.0, -1.0); }
+    let px = clamp(vec2i(su * view.size.xy), vec2i(0), full - 1);
+    let ds = textureLoad(gDepth, px, 0);
+    if (ds <= 0.0) { continue; }
+    let zs = view.camRight.w / ds;
+    let dz = c.w - zs;                       // > 0: the step lies behind what the screen shows there
+    if (dz > 0.02 + t * 0.015 && dz < 0.5 + t * 0.3) { return hitRadiance(px, zs); }
+  }
+  return vec4f(0.0);
+}
 @compute @workgroup_size(8, 8) fn trace(@builtin(global_invocation_id) id: vec3u) {
   let od = vec2i(textureDimensions(outTex));
   let q0 = vec2i(id.xy);
@@ -68,7 +107,12 @@ fn sunTap(q: vec3f) -> f32 {
   let nuv = (p.xz - gu.near.xy) / gu.near.z;
   if (zv > 600.0 || any(nuv < vec2f(0.0)) || any(nuv > vec2f(1.0))) { textureStore(outTex, q0, vec4f(0.0)); return; }
   let above = p.y - groundHeight(p.xz);
-  if (above <= 0.12 || N.y >= 0.97) { textureStore(outTex, q0, vec4f(0.0)); return; }
+  // the ground itself (and anything lying on it) takes no light from the ground plane, only from what stands on it
+  let onGround = above <= 0.12 || N.y >= 0.97;
+  let march = gu.p1.x > 0.0 && zv < 250.0;
+  if (onGround && !march) { textureStore(outTex, q0, vec4f(0.0)); return; }
+  let ps = p + N * (0.02 + zv * 0.002);
+  let jit = hash21(vec2f(q0) * 0.71 + fract(view.camUp.w * 0.381966) * 97.0);
   var sum = vec3f(0.0);
   let n = i32(gu.p0.x);
   // ground lit by the sun (where the cascades let it through) and the sky, seen from above
@@ -83,8 +127,14 @@ fn sunTap(q: vec3f) -> f32 {
     let u = fract((f32(i) + r0) / f32(n));
     let v = fract(r1 + f32(i) * 0.618034);
     let w = sampleCosHemisphere(onb, u, v);
-    if (w.y > -0.03) { continue; }                                // the upper hemisphere is the sky probe's
-    let t = above / -w.y;
+    let down = w.y <= -0.03 && !onGround;
+    let tg = select(1e9, above / max(-w.y, 1e-4), down);
+    if (march) {
+      let h = screenMarch(ps, w, min(gu.p1.x, tg), fract(jit + f32(i) * 0.754877), full);
+      if (h.a > 0.5) { sum += h.rgb; continue; }
+    }
+    if (!down) { continue; }                                      // open sky: the sky probe's
+    let t = tg;
     if (t > gu.p0.y) { sum += alb * skyUp; continue; }            // far away: the ground at large, without sun
     let q = p + w * t;
     var Lg = vec3f(0.0);
@@ -156,7 +206,7 @@ ${WGSL_TEMPORAL}
       if (h.a > 0.0 && abs(h.a - pz) < pz * 0.04) {
         let mean = m1 / max(cnt, 1.0);
         let sig = sqrt(max(m2 / max(cnt, 1.0) - mean * mean, vec3f(0.0)));
-        let hv = clamp(h.rgb, mean - sig * 2.0 - vec3f(1e-3), mean + sig * 2.0 + vec3f(1e-3));
+        let hv = clamp(h.rgb, mean - sig * gu.p1.z - vec3f(1e-3), mean + sig * gu.p1.z + vec3f(1e-3));
         v = mix(hv, v, mix(gu.p0.z, 0.4, sat(rp.speed * dtScale60() / 30.0)));
       }
     }
@@ -164,21 +214,52 @@ ${WGSL_TEMPORAL}
   textureStore(outTex, q, vec4f(hdr3(max(v, vec3f(0.0))), z));
 }`;
 
+// Edge-aware spread after the temporal pass (a-trous, taps two texels apart): the history keeps the unspread result,
+// the lighting pass reads this one. Weights fall with the depth and normal difference to the centre.
+const BLUR_CS = /* wgsl */`
+${WGSL_VIEW}
+${WGSL_COMMON}
+@group(0) @binding(0) var<uniform> view: View;
+@group(0) @binding(1) var src: texture_2d<f32>;
+@group(0) @binding(2) var gNormal: texture_2d<f32>;
+@group(0) @binding(3) var outTex: texture_storage_2d<rgba16float, write>;
+@compute @workgroup_size(8, 8) fn blur(@builtin(global_invocation_id) id: vec3u) {
+  let od = vec2i(textureDimensions(outTex));
+  let q = vec2i(id.xy);
+  if (q.x >= od.x || q.y >= od.y) { return; }
+  let c0 = textureLoad(src, q, 0);
+  let z = c0.a;
+  if (z <= 0.0) { textureStore(outTex, q, c0); return; }
+  let full = vec2i(view.size.xy) - 1;
+  let n0 = octDecode(textureLoad(gNormal, min(q * 2, full), 0).xy);
+  var sum = vec3f(0.0); var wsum = 0.0;
+  for (var y = -2; y <= 2; y++) { for (var x = -2; x <= 2; x++) {
+    let p = clamp(q + vec2i(x, y) * 2, vec2i(0), od - 1);
+    let t = textureLoad(src, p, 0);
+    if (t.a <= 0.0) { continue; }
+    let n = octDecode(textureLoad(gNormal, min(p * 2, full), 0).xy);
+    let w = exp(-0.18 * f32(x * x + y * y)) * pow(sat(dot(n, n0)), 16.0) / (0.02 + abs(t.a - z) / z * 30.0);
+    sum += t.rgb * w; wsum += w;
+  } }
+  textureStore(outTex, q, vec4f(sum / max(wsum, 1e-6), z));
+}`;
+
 class GI {
-  constructor() { this.enabled = true; this.rays = 2; this.maxDist = 60; this.albedo = 1; this.textures = []; }
+  constructor() { this.enabled = true; this.rays = 2; this.maxDist = 60; this.march = 10; this.steps = 12; this.albedo = 1; this.textures = []; }
   async init() {
-    [this.pTrace, this.pDenoise] = await Promise.all([
+    [this.pTrace, this.pDenoise, this.pBlur] = await Promise.all([
       computePassPipeline('gi-trace', TRACE_CS, 'trace'),
       computePassPipeline('gi-denoise', DENOISE_CS, 'denoise'),
+      computePassPipeline('gi-blur', BLUR_CS, 'blur'),
     ]);
-    this.ubo = uniformBuffer('gi', 32);
+    this.ubo = uniformBuffer('gi', 48);
     this._dummyView = texture('gi-dummy', 'rgba16float', 1, 1, { usage: GPUTextureUsage.TEXTURE_BINDING }).createView();
     this.view = this._dummyView;
   }
   _free() {
     for (const t of this.textures) t.destroy();
     this.textures = [];
-    this.raw = this.out = this.hist = null;
+    this.raw = this.out = this.hist = this.final = null;
     this.gTrace = this.gDenoise = null;
     this.view = this._dummyView;
   }
@@ -199,10 +280,11 @@ class GI {
     const U = GPUTextureUsage;
     const use = U.TEXTURE_BINDING | U.STORAGE_BINDING | U.COPY_SRC | U.COPY_DST | U.RENDER_ATTACHMENT;
     const mkTex = (label) => texture(label, 'rgba16float', this.hw, this.hh, { usage: use });
-    this.raw = mkTex('gi-raw'); this.out = mkTex('gi'); this.hist = mkTex('gi-hist');
-    this.textures = [this.raw, this.out, this.hist];
-    this.view = this.out.createView();
+    this.raw = mkTex('gi-raw'); this.out = mkTex('gi-temporal'); this.hist = mkTex('gi-hist'); this.final = mkTex('gi');
+    this.textures = [this.raw, this.out, this.hist, this.final];
+    this.view = this.final.createView();
     this.gDenoise = bindGroup(this.pDenoise, 0, [viewUbo, this.ubo, this.raw, this.hist, velView, this.out]);
+    this.gBlur = bindGroup(this.pBlur, 0, [viewUbo, this.out, normalView, this.final]);
     this.bindTrace();
   }
   // world-dependent inputs: shadows, the sky-only irradiance probe and the terrain's near height map
@@ -219,18 +301,21 @@ class GI {
       W.shadows.ubo, W.shadows.arrayView, sampler('shadow'), W.irrSkyView, W.terrain.heightNear, this.raw, R.velHistViews[i],
     ]));
   }
-  run(enc, latest, reset) {
+  // traced: the raw texture was filled by the ray-traced diffuse pass (ssr.runGI): denoise only, with a longer
+  // history and a looser clamp (one or two rays a pixel are noisy)
+  run(enc, latest, reset, traced = false) {
     if (!this.enabled || !this.out) return;
     const N = this._world?.nearInfo;
-    gpu.device.queue.writeBuffer(this.ubo, 0, new Float32Array([this.rays, this.maxDist, reset ? 1 : 0.1, this.albedo, ...(N || [0, 0, 1, 1])]));
+    gpu.device.queue.writeBuffer(this.ubo, 0, new Float32Array([this.rays, this.maxDist, reset ? 1 : traced ? 0.06 : 0.1, this.albedo, this.march, this.steps, traced ? 3 : 2, 0, ...(N || [0, 0, 1, 1])]));
     if (!this.gTrace) {
-      if (!this.cleared) { clearTextures(enc, 'gi-clear', [this.out, this.hist]); this.cleared = true; }
+      if (!this.cleared) { clearTextures(enc, 'gi-clear', [this.out, this.hist, this.final]); this.cleared = true; }
       return;
     }
     this.cleared = false;
     const c = enc.beginComputePass({ label: 'gi' });
-    dispatch2D(c, this.pTrace, this.gTrace[latest], this.hw, this.hh);
+    if (!traced) dispatch2D(c, this.pTrace, this.gTrace[latest], this.hw, this.hh);
     dispatch2D(c, this.pDenoise, this.gDenoise, this.hw, this.hh);
+    dispatch2D(c, this.pBlur, this.gBlur, this.hw, this.hh);
     c.end();
     enc.copyTextureToTexture({ texture: this.out }, { texture: this.hist }, [this.hw, this.hh]);
   }

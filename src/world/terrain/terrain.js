@@ -4,7 +4,7 @@
 import { gpu, shader, renderPipeline, vertexBuffer, indexBuffer, uniformBuffer, buffer } from '../../gpu/device.js';
 import { WGSL_VIEW, WGSL_COMMON, WGSL_GBUFFER, WGSL_FRAME_BINDINGS, WGSL_LAYERS, frameBindGroupLayout, gbufferTargets, DEPTH_MAIN } from '../../render/common.js';
 import { TERRAIN, WGSL_FIELDS, WGSL_TEX_BIL } from './terraingen.js';
-import { MAT } from '../../render/textures.js';
+import { MAT, MAT_LOD_SHIFT } from '../../render/textures.js';
 import { aabbInFrustum, clamp, smoothstep } from '../../core/math.js';
 
 const NODE_FLOATS = 4;
@@ -119,8 +119,8 @@ fn bumpH(N: vec3f, sx: vec3f, sy: vec3f, hx: f32, hy: f32) -> vec3f {
 }
 // A material layer's average (its smallest mip): what the tiling detail converges to in the distance.
 fn layAvg(layer: i32) -> Lay {
-  let a = textureSampleLevel(matAlbedo, sampAniso, vec2f(0.5), layer, 9.0);
-  let b = textureSampleLevel(matNormal, sampAniso, vec2f(0.5), layer, 9.0);
+  let a = textureSampleLevel(matAlbedo, sampAniso, vec2f(0.5), layer, ${(9 + MAT_LOD_SHIFT).toFixed(1)});
+  let b = textureSampleLevel(matNormal, sampAniso, vec2f(0.5), layer, ${(9 + MAT_LOD_SHIFT).toFixed(1)});
   var l: Lay; l.c = a.rgb; l.h = a.a; l.n = vec2f(0.0); l.r = b.b; l.ao = b.a;
   return l;
 }

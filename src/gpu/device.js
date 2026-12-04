@@ -96,7 +96,7 @@ const computePipeline = (desc) => reported(desc, gpu.device.createComputePipelin
 // ---- resources ---------------------------------------------------------------------------------
 const TU = () => GPUTextureUsage;
 function texture(label, format, width, height, opts = {}) {
-  const usage = opts.usage ?? (TU().TEXTURE_BINDING | TU().RENDER_ATTACHMENT);
+  const usage = opts.usage ?? (TU().TEXTURE_BINDING | TU().RENDER_ATTACHMENT | TU().COPY_SRC);   // (copy source: developer read-backs)
   return gpu.device.createTexture({
     label, format, usage,
     size: [Math.max(1, width | 0), Math.max(1, height | 0), opts.layers || 1],

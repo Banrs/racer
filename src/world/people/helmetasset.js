@@ -56,4 +56,4 @@ function orientShell(mesh) {
 const loadRaw = meshLoader(HELMET_DATA);
 let cached;
 const loadDriverHelmet = () => cached ??= loadRaw().then(orientShell).catch((error) => { cached = undefined; throw error; });
-export { loadDriverHelmet, orientShell };
+export { loadDriverHelmet };

@@ -1,5 +1,5 @@
 // The painted skins of the RB17: stiff bicubic nets fitted to the studio photographs, cut along the measured shut lines and openings. See panels.js.
-import { ZONE } from '../../carslot.js';
+import { ZONE } from '../zones.js';
 import { clamp, linspace, pchipPts } from './cad.js';
 import { decodePanel, emitPanel } from './panels.js';
 import { PANEL_DATA } from './panelData.js';

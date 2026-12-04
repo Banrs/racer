@@ -1,6 +1,7 @@
 // Alpenglow — boot, game flow, main loop and developer hooks.
 import { gpu, initGPU, GpuUnsupportedError } from './gpu/device.js';
 import { m4, v3, clamp, DEG } from './core/math.js';
+import { MAX_CARS } from './core/limits.js';
 import { getTrack } from './world/track/track.js';
 import { prepareCircuit } from './world/track/surveyedroad.js';
 import { circuitById, CIRCUITS } from './world/circuits/index.js';
@@ -32,7 +33,7 @@ import { createOnline } from './game/online.js';
 import { createUI, fmtLap, AID_KEYS, ASSIST_KEYS, assistsOf } from './ui/ui.js';
 import { GameAudio } from './audio/audio.js';
 import { steerLevel } from './sim/aids.js';
-import { WEATHER_GRIP } from './sim/params.js';
+import { WEATHER, WEATHER_GRIP } from './sim/weather.js';
 
 const canvas = document.getElementById('gfx');
 const diag = document.getElementById('diag');
@@ -96,16 +97,7 @@ const scaleMax = (w, h) => (app.quality === 'ultra' || (app.quality === 'auto' &
 const scaleMin = () => (app.quality === 'ultra' ? 0.8 : 0.5);
 // a fresh start for the measured GPU cost, with no scale change for `hold` seconds
 const restartScale = (hold) => { app.gpuAvg = 0; app.latAvg = 0; app.scaleClock = 0; app.scaleHold = hold; };
-// Weather ('Weather' setting): water on the track (0 dry .. 1 soaked), rain falling (0..1), cloud cover (above 1.1
-// the layer has no gaps), a closed deck lit from within (overcast), the altitude of the layer's base and top (m: a rain
-// deck hangs low enough to take the summits), how much of the sun the cloud shadow takes, mist as a
-// multiple of the clear-day haze, and how much the camera opens up under the cloud. (The tyres' grip in each is
-// WEATHER_GRIP, in sim/params.js.)
-const WEATHER = {
-  clear: { wet: 0, rain: 0, cover: 0.6, cirrus: 0.55, overcast: 0, base: 2600, top: 5300, shade: 0.82, mist: 1, expose: 1 },
-  drying: { wet: 0.55, rain: 0, cover: 0.76, cirrus: 0.8, overcast: 0, base: 2300, top: 5000, shade: 0.86, mist: 1.4, expose: 1.1 },
-  rain: { wet: 0.85, rain: 1, cover: 1.2, cirrus: 0, overcast: 1, base: 1250, top: 4200, shade: 1, mist: 3.2, expose: 1.1 },
-};
+// Weather presets (sim/weather.js): water, rain, cloud, haze and exposure; CLEAR_HAZE scales their mist.
 const CLEAR_HAZE = 0.000035;
 function applyWeather(weather = app.ui.settings.weather) {
   const W = WEATHER[weather] || WEATHER.clear, r = app.renderer;
@@ -271,7 +263,7 @@ const audioSnap = {
   player: null, rivals: [], env: { evening: 0, crowd: 0, forest: 0, open: 1 },
 };
 const audioPlayer = { rpm: 0, rpmIdle: 3000, rpmMax: 15000, carClass: 'lmh', cylinders: 10, turboSpool: 0, throttle: 0, brake: 0, gear: 1, shifting: false, speed: 0, boost: 0, regen: 0, tc: false, limiter: false, kerb: 0, draft: 0, wheels: null, airBrake: 0, aeroMove: 0 };
-const audioRivalPool = Array.from({ length: 20 }, () => ({ pos: null, vel: null, fwd: null, rpm: 0, throttle: 0, speed: 0, shifting: false, carClass: 'lmh', cylinders: 10, s: 0, id: 0 }));
+const audioRivalPool = Array.from({ length: MAX_CARS }, () => ({ pos: null, vel: null, fwd: null, rpm: 0, throttle: 0, speed: 0, shifting: false, carClass: 'lmh', cylinders: 10, s: 0, id: 0 }));
 const AUDIO_REFL = [0.55, 0.9, 0.75, 0.3, 0.95];      // barrier reflectivity by track BARRIER code: armco, wall, wall+fence, tyres, pit wall
 let audioWing = -1;
 function feedAudio(dt) {
@@ -361,7 +353,7 @@ function toTitle(focus, keepDemo = false, keepMenu = false) {
   const def = app.world.def;
   if (!keepDemo) startDemo();
   app.ui.online = false;
-  app.ui.showTitle({ circuit: def.name, length: def.officialLength ?? app.track.length, laps: def.laps, cars: Math.max(1, app.ui.settings.gridSize ?? 20), focus, keepMenu });
+  app.ui.showTitle({ circuit: def.name, length: def.officialLength ?? app.track.length, laps: def.laps, cars: Math.max(1, app.ui.settings.gridSize ?? MAX_CARS), focus, keepMenu });
   app.flow = 'title';
 }
 function enterHud() {
@@ -378,6 +370,7 @@ function enterHud() {
 function startDemo(car = app.ui.settings.car) {
   const weather = app.ui.settings.weather;
   app.game.start({ demo: true, evening: 0.34, car, weather, grip: WEATHER_GRIP[weather] ?? 1 });
+  applyWeather(weather);
   app.ui.restrictSetting('camera', app.game.camera.views);
 }
 // In a network race the room's AI drives this car while the driver cannot see the road: the tab hidden, or the
@@ -703,13 +696,13 @@ async function initCars() {
   app.carModels = [...await loadCarModels(), prototypeCar()];
   setCarModels(app.carModels);
   app.carModel = getCarModel();
-  app.cars = new Cars(app.carModels, 20);
+  app.cars = new Cars(app.carModels, MAX_CARS);
   await app.cars.init();
 }
 
 async function initDrivers() {
   const [body, helmet] = await Promise.all([loadDriverBody(), loadDriverHelmet()]);
-  app.people = new People(body, helmet, 20);
+  app.people = new People(body, helmet, MAX_CARS);
   app.driverRig = new DriverRig(body, helmet);
   await app.people.init();
 }
@@ -721,7 +714,6 @@ function hasTransparentDraws() {
 async function boot() {
   const t0 = performance.now();
   const ui = app.ui = createUI(document.getElementById('ui'), handlers);
-  app.handlers = handlers;
   app.online = createOnline({
     ui, game: () => app.game, startRace: handlers.onStart, toTitle: () => toTitle(),
     onGo: () => { if (app.flow === 'intro') enterHud(); },

@@ -63,7 +63,7 @@ const KINDS = {
 };
 function scaffoldKind(rows) {
   const top = 1.6 + rows * 0.4, back = 0.9 + rows * GO + 0.5;
-  return { tiers: [{ l0: 0.9, h0: 1.6, n: rows, rise: 0.4 }], back, facade: top + 1.1, roof: null, boards: true, scaffold: true, skirt: 6,
+  return { tiers: [{ l0: 0.9, h0: 1.6, n: rows, rise: 0.4 }], back, facade: top + 1.1, roof: null, scaffold: true, skirt: 6,
     screen: [[0, 2.7], [back - 0.5, top + 1.1], [back, top + 1.1]], depth: back + 0.3, vom: [], cores: 0 };
 }
 const FLOOR = 0.6;                          // floor above the track's height beside it

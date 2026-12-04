@@ -7,7 +7,7 @@
 import { gpu, fullscreenPipeline, drawFullscreen, WGSL_DOWN_COLOR, downsampleMips } from '../gpu/device.js';
 import { WGSL_COMMON } from './common.js';
 
-const CROWD = { COLS: 16, ROWS: 4, SEATED: 48, STANDING: 16, W: 2048, H: 1024, MIPS: 6 };
+const CROWD = { COLS: 16, ROWS: 4, SEATED: 48, W: 2048, H: 1024, MIPS: 6 };
 
 const FIGURE_FS = /* wgsl */`
 ${WGSL_COMMON}

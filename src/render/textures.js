@@ -356,6 +356,7 @@ async function bakeTextures() {
   ]);
 
   const strengths = [1.5, 1.4, 4.6, 2.4, 3.6, 4.2, 2.4, 0.8, 3.0, 0.35, 2.0];
+if (strengths.length !== MAT_COUNT) throw new Error(`material strengths: ${strengths.length} entries for ${MAT_COUNT} materials`);
   const stride = 256, ubo = uniformBuffer('bake-params', MAT_COUNT * stride), ubo2 = uniformBuffer('normal-params', MAT_COUNT * stride);
   const mData = new Float32Array(MAT_COUNT * 64), nData = new Float32Array(MAT_COUNT * 64);
   for (let layer = 0; layer < MAT_COUNT; layer++) {

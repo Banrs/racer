@@ -7,7 +7,7 @@
 // Authoring Car Frame: [s, w, h] in metres (s = aft from axle midpoint, w = right, h = up).
 import { TAU, clamp, lerp, sstep5, vAdd, vSub, vScale, vDot, vCross, vLen, vNorm, vLerp, linspace, pchipPts, cubicPts } from './cad.js';
 import { PKG } from './package.js';
-import { ZONE } from '../../carslot.js';
+import { ZONE } from '../zones.js';
 
 // ---- Tools -----------------------------------------------------------------------------------------
 // Curve through points; the parameter is the index of the point.

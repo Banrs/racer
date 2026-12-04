@@ -1,7 +1,7 @@
 // Forebody assembly for the Red Bull RB17: nose keel, front wing, headlamps, nose badge, and monocoque tub/liners.
 // Outer painted skins live in body.js (panelData.js).
 // Authoring Car Frame: [s, w, h] in metres (s = aft from axle midpoint, w = right, h = up).
-import { ZONE } from '../../carslot.js';
+import { ZONE } from '../zones.js';
 import { clamp, lerp, sstep, sstep5, vAdd, vSub, vScale, vCross, vNorm, linspace, pchipPts, analyticSurface, emitSurface, emitThickSurface } from './cad.js';
 import { FOREBODY_AFT_S } from './package.js';
 import { addNoseKeel, addFrontWing } from './frontWing.js';

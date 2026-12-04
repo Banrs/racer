@@ -3,7 +3,7 @@
 // Pure JS, allocation-free per step. Body frame: +X right, +Y up, -Z forward, origin at the CG.
 // World: +Y up, X east, Z south. Wheel order: FL, FR, RL, RR. Steering angle is positive to the RIGHT.
 import { clamp, saturate, smoothstep, lerp, sign, quat, mulberry32 } from '../core/math.js';
-import { SURF } from '../world/track/track.js';
+import { SURF, BARRIER } from '../world/track/track.js';
 import { G, AIR_DENSITY, RAD_TO_RPM, engineTorque, motorAxleTorque, brakePressureAt, brakePedalDemand, gearForSpeed, aeroHoldTrim, aeroClA, aeroCdA, aeroDownforce } from './params.js';
 import { SURFACE, makeTire, tireForce, tireMu, surfaceSink } from './tire.js';
 import { applyAids, aidSteerLimit } from './aids.js';
@@ -97,7 +97,7 @@ class Car {
     this.boostUnlimited = false;
     this.gripScale = 1;
     this.boostEnergy = 1;
-    // active aero actuators and their public, normalised state (see AERO CHANNELS at the top of src/world/carslot.js)
+    // active aero actuators and their public, normalised state (see AERO CHANNELS in src/world/cars/zones.js)
     this.aero = { trim: 0, frontFlap: 1, rearWing: 1, airBrake: 0, lowDrag: 0, straightMode: 0, downforce: 0 };
     this._rand = mulberry32(index * 2654435761 + 12345);
     this.s = 0; this.d = 0; this.trackHint = -1;
@@ -903,7 +903,7 @@ class Car {
       let nx = sgn * tr.lx[a] + ws * tr.tx[a], nz = sgn * tr.lz[a] + ws * tr.tz[a];
       const nl = 1 / Math.hypot(nx, nz); nx *= nl; nz *= nl;
       if (pen > maxPen) { maxPen = pen; pnx = nx; pnz = nz; }
-      const soft = tr.barType[side][a] === 3;       // tyre wall
+      const soft = tr.barType[side][a] === BARRIER.TIRES;       // tyre wall
       const wy = this.angVel[1];
       const vpx = vel[0] + wy * rz, vpz = vel[2] - wy * rx;
       const vn = vpx * nx + vpz * nz;
@@ -1019,7 +1019,7 @@ class Car {
       out.overtake = this.overtake;
       const onTrack = this.wheels.some(wheel => wheel.surf.edge <= 0);
       const slow = onTrack && this.speed < 20 / 3.6;
-      const starting = !!this.startPhase || this.ai?.mode === 'formation';
+      const starting = !!this.startPhase;
       const spun = this.speed > 20 / 3.6 && (this.wrongWay || Math.abs(this.lateralSpeed) > Math.abs(this.forwardSpeed));
       out.hazard = Number(spun || (slow && !starting));
       out.lamp = this.lamp; out.lampPhase = this.lampPhase;
@@ -1036,7 +1036,7 @@ function makeRenderState() {
   return {
     pos: new Float32Array(3), quat: new Float32Array(4),
     wheels: [0, 1, 2, 3].map(() => ({ pos: new Float32Array(3), steer: 0, spin: 0, comp: 0 })),
-    // active aero channels (normalised; see AERO CHANNELS in src/world/carslot.js)
+    // active aero channels (normalised; see AERO CHANNELS in src/world/cars/zones.js)
     aero: { frontFlap: 1, rearWing: 1, airBrake: 0, lowDrag: 0, trim: 0, straightMode: 0 },
     rpmN: 0, lamp: 0, lampPhase: 0, hazard: 0, mode: 0, overtake: 0,
   };

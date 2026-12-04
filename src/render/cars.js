@@ -4,7 +4,8 @@ import { gpu, shader, renderPipeline, buffer, vertexBuffer, texture, mipCount, s
 import { V, WGSL_VIEW, WGSL_COMMON, WGSL_GBUFFER, WGSL_FRAME_BINDINGS, frameBindGroupLayout, gbufferTargets, transparentTargets, DEPTH_READ, DEPTH_MAIN, depthShadow, shadowPrimitive, VERTEX_LAYOUT, MODEL, GBUFFER_FORMATS, DEPTH_FORMAT } from './common.js';
 import { WGSL_CAR_LENSES } from './carlenses.js';
 import { MeshBuilder, uploadIndices } from './mesh.js';
-import { ZONE, AERO_CHANNELS, RIG_CHANNELS, driverHeadRig } from '../world/carslot.js';
+import { ZONE, AERO_CHANNELS, RIG_CHANNELS } from '../world/cars/zones.js';
+import { driverHeadRig } from '../world/carslot.js';
 import { sphereInFrustum, clamp, saturate } from '../core/math.js';
 import { F1_2030 } from '../sim/params.js';
 import { buildCarBlas, CAR_BLAS_LIMIT } from './rtscene.js';
@@ -400,7 +401,7 @@ class Cars {
   // models: one CarModel or a list of them (each car picks one with setModel; all share the instance buffers)
   constructor(models, count) {
     this.models = Array.isArray(models) ? models : [models];
-    this.model = this.models[0]; this.count = count;
+    this.count = count;
     this.modelIndex = new Uint8Array(count);
     this.lod = new Uint8Array(count * 2).fill(2);
     this.runs = [];
@@ -514,12 +515,6 @@ class Cars {
   }
 
   setModel(i, idx) { this.modelIndex[i] = clamp(idx | 0, 0, this.models.length - 1); }
-  // Legacy game hook. Every model now stays in the reflection atlas, so switching the lead car needs no rebind.
-  setActiveBlas(idx) {
-    this.model = this.models[clamp(idx | 0, 0, this.models.length - 1)];
-    return false;
-  }
-
   // Linear RGB colours; an optional fourth component sets clearcoat strength (defaults to 1).
   setLiveryColors(i, colors4, tyreColor) {
     const offset = i * CAR_DATA_FLOATS, data = this.liveries;
@@ -593,6 +588,7 @@ class Cars {
     b[o + 44] = rs.mode || 0;
     b[o + 46] = rs.x0 ?? rs.hazard ?? 0;
     b[o + 47] = rs.door || 0;
+    // body c1.w packs the livery pattern (integer part) and the lamp level (fraction)
     b[o + 31] = Math.floor(b[o + 31]) + clamp(lights, 0, 0.99) * 0.5;
     const wb = this.wheels, shape = this.wheelShapes[mi];
     for (let k = 0; k < 4; k++) {

@@ -44,10 +44,10 @@ function autoDeploy(car, line, scale = 1) {
   const E = car.boostEnergy;
   if (!(E > 0)) return 0;
   const traction = Math.min(tractionRoom(car, scale), smoothstep(0.7, 0.9, car.tcF ?? 1));
-  if (!line || car.s === undefined) return traction;
+  if (!line) return traction;
   const q = (1 - E) / E;                       // 1 with the store half full, 0 full, unbounded empty
   const threshold = car.p.deploy.value * q * q;
   return threshold > 0 ? traction * smoothstep(0.75, 1.25, deployValue(car, line) / threshold) : traction;   // full: spend
 }
 
-export { deployValue, tractionRoom, autoDeploy };
+export { autoDeploy };

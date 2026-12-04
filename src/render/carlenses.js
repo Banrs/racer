@@ -1,7 +1,7 @@
 // The forward pass reflects the sky from the optical surfaces. Scene colour
 // supplies the light transmitted from the cabin and headlight reflectors.
 import { WGSL_VIEW, WGSL_COMMON, WGSL_GBUFFER } from './common.js';
-import { ZONE } from '../world/carslot.js';
+import { ZONE } from '../world/cars/zones.js';
 
 const WGSL_CAR_LENSES = /* wgsl */`
 ${WGSL_VIEW}

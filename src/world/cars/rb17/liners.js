@@ -1,5 +1,5 @@
 // Unpainted skins behind the openings of the body: what one sees past the rolled edges.
-import { ZONE } from '../../carslot.js';
+import { ZONE } from '../zones.js';
 import { analyticSurface, clamp, emitThickSurface, lerp, linspace, pchipPts, sstep5 } from './cad.js';
 import { MOUTH_LIP } from './panelData.js';
 

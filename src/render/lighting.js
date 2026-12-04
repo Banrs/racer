@@ -10,7 +10,9 @@ import { WGSL_VOL_U, WGSL_VOL_APPLY } from './volumetrics.js';
 import { WGSL_FAR_U, WGSL_TERRAIN_SUN, wgslFarTrace } from './farfield.js';
 import { WGSL_LIGHTS_CORE, wgslLightsLoop } from './lights.js';
 
-const MAX_CAR_OCC = 20;
+import { MAX_CARS } from '../core/limits.js';
+
+const MAX_CAR_OCC = MAX_CARS;
 
 // Shared aerial perspective (used by lighting.js and ssr.js; expects view, skyRad, lin, irrVar).
 const wgslFog = (irrVar, deckExpr) => /* wgsl */`
@@ -133,7 +135,7 @@ fn aoMultiBounce(v: f32, albedo: vec3f) -> vec3f {
 }
 // ---- cars as analytic occluders: an ellipsoid hugging each body darkens the ground beneath and around it
 // (screen-space occlusion cannot see under a car). Cosine-weighted sphere occlusion (Quilez) in ellipsoid space.
-struct CarU { head: vec4f, cars: array<vec4f, ${MAX_CAR_OCC * 4}> }   // head: count, half width, height, half length
+struct CarU { head: vec4f, cars: array<vec4f, ${MAX_CAR_OCC * 4}> }   // head.x: count
 fn sphereOcc(q: vec3f, n: vec3f) -> f32 {
   let l = length(q);
   if (l <= 1.0) { return 1.0; }
@@ -447,7 +449,7 @@ fn water(bed: vec3f, ray: vec3f, tw: f32, depthW: f32, L: vec3f, noise: f32, fra
   if (dbg == 2) { return vec4f((N * 0.5 + 0.5) * 9000.0, 1.0); }
   if (dbg == 3) { return vec4f(vec3f(rough) * 9000.0, 1.0); }
   if (dbg == 4) { return vec4f(vec3f(ao) * 0.5 / view.sunColor.w, 1.0); }
-  if (dbg == 13) { return vec4f(vec3f(carVis.x, aoS.w, carU.head.x / 20.0) * 0.5 / view.sunColor.w, 1.0); }
+  if (dbg == 13) { return vec4f(vec3f(carVis.x, aoS.w, carU.head.x / ${MAX_CARS}.0) * 0.5 / view.sunColor.w, 1.0); }
   if (dbg == 14) { return vec4f((Nb * 0.5 + 0.5) * 0.5 / view.sunColor.w, 1.0); }
   if (dbg == 7) { return vec4f(vec3f(terrainSun(p), 0.0) * 9000.0, 1.0); }
 

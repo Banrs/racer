@@ -120,7 +120,6 @@ class CarCamera {
     this.lemansView = 'chase';      // during Le Mans sprint: ONLY 'chase' or 'eye' cam!
     this.panYaw = 0;                // mouse camera pan yaw (rad, + = left)
     this.panPitch = 0;              // mouse camera pan pitch (rad, + = up)
-    this._panIdle = 0;
     this.aspect = 16 / 9;           // viewport width / height, set by the host each frame
     this.lookBack = false;          // held: the rear-facing roll-hoop camera
     this.yaw = spring(); this.pitch = spring(); this.height = spring(); this.slip = spring();
@@ -158,23 +157,15 @@ class CarCamera {
   }
   toggleLeMansView() {
     this.lemansView = this.lemansView === 'eye' ? 'chase' : 'eye';
-    this.panYaw = 0; this.panPitch = 0; this._panIdle = 0;      // (glides across: see _lemans)
+    this.panYaw = 0; this.panPitch = 0;      // (glides across: see _lemans)
     return this.lemansView;
   }
-  pan(dx, dy, dt, autoCenter = false) {
-    if (dx || dy) {
-      this.panYaw = wrapAngle(this.panYaw - dx * 0.0024);
-      this.panPitch = clamp(this.panPitch - dy * 0.0022, -0.55, 0.72);
-      this._panIdle = 0;
-    } else if (autoCenter && dt > 0) {
-      this._panIdle += dt;
-      if (this._panIdle > 1.6) {
-        this.panYaw = damp(this.panYaw, 0, 3.5, dt);
-        this.panPitch = damp(this.panPitch, 0, 3.5, dt);
-      }
-    }
+  pan(dx, dy) {
+    if (!dx && !dy) return;
+    this.panYaw = wrapAngle(this.panYaw - dx * 0.0024);
+    this.panPitch = clamp(this.panPitch - dy * 0.0022, -0.55, 0.72);
   }
-  reset() { this.fresh = true; this.panYaw = 0; this.panPitch = 0; this._panIdle = 0; }
+  reset() { this.fresh = true; this.panYaw = 0; this.panPitch = 0; }
 
   _look(eye, fx, fy, fz, roll) {
     const l = Math.hypot(fx, fy, fz) || 1; fx /= l; fy /= l; fz /= l;

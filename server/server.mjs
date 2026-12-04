@@ -16,11 +16,12 @@ import os from 'node:os';
 import { pipeline } from 'node:stream';
 import { createGzip } from 'node:zlib';
 import { KIND, PROTOCOL, decode } from '../src/net/protocol.js';
+import { MAX_CARS } from '../src/core/limits.js';
 import { Room } from './room.mjs';
 import { WebSocketServer } from './ws.mjs';
 
 function options(argv, o = {}) {
-  o = { port: 8642, bind: '0.0.0.0', cert: null, key: null, quiet: false, gridSize: 20, ...o };
+  o = { port: 8642, bind: '0.0.0.0', cert: null, key: null, quiet: false, gridSize: MAX_CARS, ...o };
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i];
     if (a === '--port') o.port = +argv[++i];
@@ -65,7 +66,7 @@ function startServer(o) {
   const log = o.quiet ? () => {} : (...a) => console.log(new Date().toISOString().slice(11, 19), ...a);
   const tls = o.cert && o.key;
   if (tls && !(fs.existsSync(o.cert) && fs.existsSync(o.key))) throw new Error(`certificate files not found: ${o.cert}, ${o.key}`);
-  const room = new Room({ log, defaults: { gridSize: o.gridSize ?? 20 }, name: os.hostname(), build: o.build });
+  const room = new Room({ log, defaults: { gridSize: o.gridSize ?? MAX_CARS }, name: os.hostname(), build: o.build });
   let port = 0;
   const status = () => ({ app: 'alpenglow', protocol: PROTOCOL, build: o.build, name: room.name, port, join: room.joinAt, players: room.players.filter((p) => p.greeted).length, state: room.state });
   const serve = (req, res) => {

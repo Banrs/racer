@@ -8,12 +8,11 @@
 // +X right, +Y up, -Z forward. The physics BODY frame has the same axes with its origin at the CG.
 
 import { lerp, saturate, PI, DEG } from '../core/math.js';
+import { WEATHER_GRIP } from './weather.js';
 
 const G = 9.81;
 const AIR_DENSITY = 1.2;
 const SIM_HZ = 360;          // fixed physics rate
-// Tyre friction on the track as a share of the dry, per Weather setting (Race's grip option; wet tyres in the rain)
-const WEATHER_GRIP = { clear: 1, drying: 0.93, rain: 0.78 };
 const RAD_TO_RPM = 30 / PI;
 
 // Estimated full-throttle curve [rpm, N m] for the 4.5 l naturally aspirated V10.

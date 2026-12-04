@@ -5,6 +5,7 @@ import { Race, DEFAULT_ASSISTS, modelClass } from '../sim/race.js';
 import { makeRenderState } from '../sim/vehicle.js';
 import { CarCamera, cameraSubject } from './camera.js';
 import { clamp, damp, mulberry32, srgbHex, smoothstep, DEG } from '../core/math.js';
+import { MAX_CARS } from '../core/limits.js';
 import { TEAMS, DRIVERS, teamLivery, tyreColor } from './teams.js';
 import { partBounds } from '../world/carslot.js';
 import { driverProfile } from '../world/people/profiles.js';
@@ -96,7 +97,7 @@ class Game {
     Object.assign(this, o);
     this.models = (o.models && o.models.length) ? o.models : [o.model];
     this.model = this.models[0];
-    this.carModels = new Array(20).fill(this.model);
+    this.carModels = new Array(MAX_CARS).fill(this.model);
     this.camera = new CarCamera(this.model.anchors, this.model.dims, modelClass(this.model));
     this.haloGuides = this.models.map(haloGuide);
     this.haloInCockpit = true;
@@ -104,9 +105,9 @@ class Game {
     this._haloLayout = { x: 0, y: 0, width: 0 };
     this.camera.ground = (x, z) => o.sampler.height(x, z);
     this.rs = [];
-    for (let i = 0; i < 20; i++) this.rs.push(makeRenderState());
-    this._driverPoses = Array.from({ length: 20 }, makeDriverPose);
-    this._driverMarks = Array.from({ length: 20 }, () => new Float32Array(3));
+    for (let i = 0; i < MAX_CARS; i++) this.rs.push(makeRenderState());
+    this._driverPoses = Array.from({ length: MAX_CARS }, makeDriverPose);
+    this._driverMarks = Array.from({ length: MAX_CARS }, () => new Float32Array(3));
     this._boardStage = {};
     this._driverCar = { pos: null, quat: null, model: null, wheelSteer: 0, throttle: 0, brake: 0, headPose: null };
     this._driverState = { profile: null, mode: 'drive', t: 0, time: 0, board: null, runner: null, doorOpen: 0, mark: null, groundY: null, car: this._driverCar };
@@ -128,7 +129,7 @@ class Game {
   // included), heroSlot (the host's slot) and cars (the field's size). The field then comes out the same on every machine.
   start(opts = {}) {
     // hotlap: the player alone on the circuit (no field), as many laps as wanted
-    const demo = !!opts.demo, n = opts.hotlap && !demo ? 1 : clamp(Math.round(opts.cars ?? 20), 1, 20);
+    const demo = !!opts.demo, n = opts.hotlap && !demo ? 1 : clamp(Math.round(opts.cars ?? MAX_CARS), 1, MAX_CARS);
     let slot = demo ? -1 : clamp(opts.hotlap ? 0 : opts.playerSlot ?? 15, 0, n - 1);
     this.demo = demo;
     this.opts = opts;
@@ -180,6 +181,8 @@ class Game {
     this.carModels = this.entries.map((e) => models[e.modelIdx]);
     this.heads = this.carModels.map(() => new DriverHead());
     this.overtakeRequested = false; this.overtakeOn = false;
+    this._driverClock = 0;
+    for (const m of this._driverMarks) m.fill(0);
     this.snap = null;
     this.flashback?.clear(); this._fbShown = 0; this._lapRec = null; this._lapRecT = -1;
     // the Start setting is kept per kind of field: a grid with an F1 car in it, or Le Mans cars only
@@ -221,9 +224,6 @@ class Game {
       }
     });
     if (this.people) this.people.visible = n;
-    if (this.cars.setActiveBlas && this.cars.setActiveBlas(chosenIdx) && this.renderer && this.renderer.rt) {
-      this.renderer.setScene(this.renderer.rt, this.renderer.signTex);
-    }
     this.cars.visible = n;
     if (this.fx) this.fx.clear();
     this._fxAcc = new Float32Array(n * 4);
@@ -311,7 +311,7 @@ class Game {
       this.camera.lookBack = !!(inp && inp.lookBack);          // held: the rear-facing onboard
       const onFoot = !!(pl && race.lemans && !this.demo && pl.runner && pl.runner.state !== 'away');
       if (onFoot && inp && !(this.camera.orbit > 0)) {
-        this.camera.pan(inp.lookX || 0, inp.lookY || 0, dt, false);
+        this.camera.pan(inp.lookX || 0, inp.lookY || 0);
         // On foot: moving forward aligns the runner smoothly to where the mouse camera is looking (standard WASD + mouse feel)
         if (pl.runner.state === 'run' && (+inp.throttle || 0) > 0.08 && Math.abs(this.camera.panYaw) > 0.002) {
           const turn = clamp(this.camera.panYaw * Math.min(1, dt * 8), -4.5 * dt, 4.5 * dt);
@@ -494,8 +494,10 @@ class Game {
         this.eveningTarget = Math.max(this.eveningTarget, a0 + span * (0.02 + 0.98 * prog) + span * Math.min(this.finishClock * 0.0043, 0.033));
       }
     }
-    this.evening = dt > 0 ? damp(this.evening, this.eveningTarget, 0.8, dt) : this.eveningTarget;
-    if (this.setEvening) this.setEvening(this.evening);
+    if (!this.paused) {
+      this.evening = dt > 0 ? damp(this.evening, this.eveningTarget, 0.8, dt) : this.eveningTarget;
+      if (this.setEvening) this.setEvening(this.evening);
+    }
     // ---- delta trace (record first entry into each 20 m mark, not exit)
     if (pl && this.state === 'racing' && pl.lap >= 1) {
       const lapT = race.time - pl.lapStart, m = Math.min(this.trace.length - 1, Math.floor(pl.s / MARK));

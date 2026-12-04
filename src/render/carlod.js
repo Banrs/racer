@@ -1,5 +1,5 @@
 // Pure CPU LOD selection, decimation and tyre cylinder measurement for CarModel meshes.
-import { ZONE } from '../world/carslot.js';
+import { ZONE } from '../world/cars/zones.js';
 
 // The near range covers chase, onboard and nearby opponents at any resolution.
 // Separate entry and exit thresholds keep a car from switching meshes every frame.

@@ -8,7 +8,8 @@ import { WGSL_SHADOW_U } from './shadows.js';
 import { WGSL_LIGHTS } from './lights.js';
 import { clamp, TAU } from '../core/math.js';
 
-const MAX = 4096;       // pool size (12-bit index in the sort key)
+const MAX = 4096;       // pool size (power of two; its bits form the low half of the sort key)
+const KEY_BITS = Math.round(Math.log2(MAX)), KEY_MASK = MAX - 1, KEY_MAX = 2 ** (32 - KEY_BITS) - 1;
 const S = 23;           // floats of simulation state per particle
 const F = 20;           // floats per instance
 // kinds: 0 smoke / dust (soft, lit), 1 solid bit (lit), 2 spark (streak, emissive), 3 glow (emissive)
@@ -292,7 +293,7 @@ class Particles {
       if (d[o + 7] <= 0) continue;
       const depth = (d[o] - cx) * fx + (d[o + 1] - cy) * fy + (d[o + 2] - cz) * fz;
       if (depth < -4 || depth > 900) continue;
-      keys[n++] = (clamp(depth * 32, 0, 1048575) | 0) * 4096 + i;
+      keys[n++] = (clamp(depth * 32, 0, KEY_MAX) | 0) * MAX + i;
     }
     if (!n) return 0;
     const sub = keys.subarray(0, n);
@@ -303,7 +304,7 @@ class Particles {
     const out = this.inst, cv = this.camVel;
     let q = 0;
     for (let j = n - 1; j >= 0; j--) {
-      const o = (sub[j] & 4095) * S;
+      const o = (sub[j] & KEY_MASK) * S;
       const t = d[o + 6] / d[o + 7], kind = d[o + 12], it = 1 - t;
       let size = d[o + 8], r = d[o + 13], g = d[o + 14], b = d[o + 15], a = d[o + 16], ax = 0, ay = 1, az = 0, len = 0;
       if (kind === 0) {

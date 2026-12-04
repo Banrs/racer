@@ -266,9 +266,6 @@ class Track {
       if (!a) this._grid.set(key, a = []);
       a.push(i);
     }
-    let minX = Infinity, maxX = -Infinity, minZ = Infinity, maxZ = -Infinity;
-    for (let i = 0; i < n; i++) { minX = Math.min(minX, px[i]); maxX = Math.max(maxX, px[i]); minZ = Math.min(minZ, pz[i]); maxZ = Math.max(maxZ, pz[i]); }
-    this.bounds = { minX, maxX, minZ, maxZ };
   }
 
   // Position reference [segment id, offset, 'start' | 'end'] -> s (may be outside [0, length)).

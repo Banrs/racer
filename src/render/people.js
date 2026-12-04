@@ -1,4 +1,4 @@
-// Skinned driver & helmet renderer: draws up to 20 racing drivers (MakeHuman CC0 FIA 8856-2018 suit/gloves/boots +
+// Skinned driver & helmet renderer: draws up to MAX_CARS racing drivers (MakeHuman CC0 FIA 8856-2018 suit/gloves/boots +
 // VTX F1 helmet) for the Le Mans start sprint, cockpit entry, and live driving in both LMH and F1 cockpits.
 import { gpu, shader, renderPipeline, buffer, vertexBuffer } from '../gpu/device.js';
 import { WGSL_VIEW, WGSL_COMMON, WGSL_GBUFFER, WGSL_FRAME_BINDINGS, frameBindGroupLayout, gbufferTargets, DEPTH_MAIN, depthShadow, shadowPrimitive, MODEL } from './common.js';
@@ -6,6 +6,7 @@ import { uploadIndices } from './mesh.js';
 import { PZONE } from '../world/people/zones.js';
 import { BONE_COUNT, BONE } from '../world/people/rig.js';
 import { sphereInFrustum, clamp } from '../core/math.js';
+import { MAX_CARS } from '../core/limits.js';
 
 const META_FLOATS = 16;             // 4 vec4f per driver: c0 (primary, suitPat), c1 (accent, helmPat), c2 (helmCol, build), flags
 const BONE_FLOATS = BONE_COUNT * 12; // 22 x 3x4 row-major skinning matrices per driver
@@ -369,7 +370,7 @@ function uploadHelmetMesh(helmet) {
 }
 
 class People {
-  constructor(bodyMesh, helmetMesh, count = 20) {
+  constructor(bodyMesh, helmetMesh, count = MAX_CARS) {
     this.bodyAsset = bodyMesh;
     this.helmetAsset = helmetMesh;
     this.count = count;

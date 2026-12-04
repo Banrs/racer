@@ -222,7 +222,7 @@ class SurveyRoad extends TriangleSurface {
     const sec = profile.sectionsBytes;
     const rows = new Float32Array(sec.buffer, sec.byteOffset, sec.byteLength / 4);
     const n = track.n, columns = 31, mid = 15;
-    if (rows.length !== n * PROFILE_COLUMNS) throw new Error('Spa cross-section count does not match lap stations');
+    if (rows.length !== n * PROFILE_COLUMNS) throw new Error('survey cross-section count does not match lap stations');
     const xyz = new Float32Array(n * columns * 3), offsets = new Float32Array(n * columns);
     const edges = new Float32Array(n * 2), kerbReach = new Float32Array(n * 2), faces = [], kinds = [];
     for (let i = 0; i < n; i++) {

@@ -1,6 +1,6 @@
 // Upper rear wing: two foils that turn down into paired side blades, a beam under them, and four supports.
 // Car frame [s aft, w right, h up]. Every rail below is triangulated from three or more studio photographs.
-import { ZONE } from '../../carslot.js';
+import { ZONE } from '../zones.js';
 import { PKG, greenhouseEdge } from './package.js';
 import { panelHeight, panelSurface, skinHeight } from './body.js';
 import { ghEvalAtSW } from './greenhouse.js';

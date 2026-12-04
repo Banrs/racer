@@ -1,7 +1,7 @@
 // Suspension of the RB17 as the openings in the bodywork show it: flat carbon blades, one forked upper arm per corner, and
 // moulded boots where they enter the tub. Measured in 005, 012, 002 and 001 (front) and in 005 and 013 (rear).
 // Each corner is authored on the right and mirrored, with its own rig part.
-import { ZONE } from '../../carslot.js';
+import { ZONE } from '../zones.js';
 import { clamp, pchipPts, sstep5, lerp, vNorm, linspace, emitSweep, emitSurface, analyticSurface } from './cad.js';
 import { emitFace } from './panels.js';
 import { PKG } from './package.js';

@@ -56,7 +56,7 @@ const PKG = {
   width: 2.040,
   height: 1.100,
 
-  // Part IDs for Alpenglow active aero & rig channels (see src/world/carslot.js)
+  // Part IDs for Alpenglow active aero & rig channels (see src/world/cars/zones.js)
   PART: {
     BODY: 0,
     REAR_FLAP: 1,

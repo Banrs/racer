@@ -60,7 +60,7 @@
 //                 reaction to the flag, the sprint, opening the door and getting in, shutting it and firing the
 //                 engine), end (their sum) }
 //   race.boardStage(car) -> { stage: 'wait' | 'react' | 'run' | 'enter' | 'fire' | 'away', t: 0..1 through it }
-//   race.doorOpen(car)   -> 0 shut .. 1 open: the driver's door (the 'door' rig channel, see world/carslot.js)
+//   race.doorOpen(car)   -> 0 shut .. 1 open: the driver's door (the 'door' rig channel, see world/cars/zones.js)
 // A car does not move before race.time reaches its board.end. Then its driver (AI or human) has it; an AI driver
 // waits for a gap in the cars already going by before pulling out.
 //
@@ -105,7 +105,8 @@
 // { type: 'finish', car, place, time }                       car took the chequered flag
 // { type: 'respawn', car }
 import { clamp, lerp, smoothstep, wrapAngle, mulberry32 } from '../core/math.js';
-import { getTrack } from '../world/track/track.js';
+import { MAX_CARS } from '../core/limits.js';
+import { getTrack, SURF } from '../world/track/track.js';
 import { makeCarParams, classParams, SIM_HZ, RAD_TO_RPM } from './params.js';
 import { Car } from './vehicle.js';
 import { buildRacingLine } from './line.js';
@@ -149,7 +150,7 @@ const ROW_GAP = 14;    // formation: metres between rows (room for a flat-out la
 const GRID_LAT = 2.9;  // formation: metres either side of the centreline
 const LAUNCH_DISTANCE = 300;
 
-const START_GRID_SIZE = { slots: 20, width: 3, bracket: 0.55, stroke: 0.12 };
+const START_GRID_SIZE = { slots: MAX_CARS, width: 3, bracket: 0.55, stroke: 0.12 };
 // Le Mans start: echelon angle (rad, nose toward the road), metres between cars along the wall, clearance of the tail
 // from the wall, how far inside the far edge the drivers stand, and the lane (m left of a parked car's centre) that
 // clears the noses of the cars still standing.
@@ -199,7 +200,7 @@ class Race {
   constructor(opts = {}) {
     const track = this.track = opts.track || getTrack();
     this.laps = opts.laps ?? 3;
-    const n = this.carCount = opts.carCount ?? 20;
+    const n = this.carCount = opts.carCount ?? MAX_CARS;
     this.playerIndex = opts.playerSlot === undefined ? Math.min(15, n - 1) : opts.playerSlot;
     if (this.playerIndex >= n) this.playerIndex = n - 1;
     this.role = opts.role || 'solo';
@@ -356,7 +357,7 @@ class Race {
     return this.cars.map((c, k) => {
       const s = poleBar - 3 - k * LEMANS.gap, f = track.frame(s, fr), i = f.i;
       // tail toward the wall: out on the paved apron where there is one, otherwise just inside the road's edge
-      const edgeR = f.hw - f.edgeShift, apron = track.runType[1][i] === 4 && track.wall[1][i] - edgeR > 1.2;
+      const edgeR = f.hw - f.edgeShift, apron = track.runType[1][i] === SURF.RUNOFF && track.wall[1][i] - edgeR > 1.2;
       const reach = c.p.halfExtents[2] * sin + c.p.halfExtents[0] * cos;
       const d = -((apron ? track.wall[1][i] - LEMANS.wallClear : edgeR - 0.3) - reach);
       // the driver's mark: across the road from the left door (about 1.3 m out from the car's centreline)
@@ -737,7 +738,7 @@ class Race {
         const fx = -Math.sin(r.yaw), fz = -Math.cos(r.yaw);
         r.x += fx * 0.35; r.z += fz * 0.35;
         pl.disqualified = true; pl.penalty = 9999;
-        this.events.push({ type: 'jumpStart', car: pl.index, dsq: true, penalty: 0 });
+        this.events.push({ type: 'jumpStart', car: pl.index, dsq: true, penalty: pl.penalty });
       }
       if (r.dsq) {
         r.dsqClock += h;
@@ -1243,13 +1244,9 @@ class Race {
         c._sPrev = c.s;
         c._markIdx = Math.floor(c.raceDist / MARK);
         c._markStart = Math.max(0, c._markIdx + 1);
-        c.lap = 1; c.lapStart = 0;
       }
-      if (c.crossings > 0) {
-        c._maxCross = c.crossings;
-        c.lap = 1;
-        c.lapStart = 0;
-      }
+      if (c.crossings > 0) c._maxCross = c.crossings;
+      if (this.standingStart || c.crossings > 0) { c.lap = 1; c.lapStart = 0; }
       const ai = c.ai;
       ai.mode = 'race';
       ai.syncToCar();

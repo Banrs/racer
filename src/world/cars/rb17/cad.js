@@ -2,10 +2,8 @@
 // Authoring Car Frame: [s, w, h] in metres (s = aft from wheelbase midpoint, w = right, h = up).
 // Emits directly into Alpenglow MODEL frame: [x = w, y = h, z = s] (det = +1, right-handed).
 
-const TAU = Math.PI * 2;
-const clamp = (x, a, b) => (x < a ? a : x > b ? b : x);
-const lerp = (a, b, t) => a + (b - a) * t;
-const sstep = (a, b, x) => { const t = clamp((x - a) / (b - a), 0, 1); return t * t * (3 - 2 * t); };
+import { TAU, clamp, lerp, smoothstep as sstep } from '../../../core/math.js';
+
 const sstep5 = (a, b, x) => { const t = clamp((x - a) / (b - a), 0, 1); return t * t * t * (10 + t * (-15 + 6 * t)); };
 
 // ---- 3D vector helpers (Car Frame [s, w, h]) -------------------------------------------------------

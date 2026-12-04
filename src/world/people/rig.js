@@ -49,8 +49,6 @@ class DriverRig {
   constructor(bodyMeta, helmetMeta) {
     this.bones = bodyMeta.bones;
     this.anchors = bodyMeta.anchors;
-    this.height = bodyMeta.height || 1.77;
-    this.helmetRimY = helmetMeta?.anchors?.rimY ?? -0.121;
     // Rest joint heads, parent indices, bone lengths, and rest directions
     this.parent = new Int8Array(BONE_COUNT);
     this.restHead = Array.from({ length: BONE_COUNT }, () => new Float64Array(3));

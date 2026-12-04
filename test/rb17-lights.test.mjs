@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { makeCarParams, WEATHER_GRIP } from '../src/sim/params.js';
 import { Car, makeRenderState } from '../src/sim/vehicle.js';
 import { buildRB17Car } from '../src/world/cars/rb17.js';
-import { ZONE } from '../src/world/carslot.js';
+import { ZONE } from '../src/world/cars/zones.js';
 
 test('RB17 rear safety light has its own lens and follows track conditions', () => {
   const model = buildRB17Car({ sections: ['rear'] });

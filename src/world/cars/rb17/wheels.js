@@ -1,7 +1,7 @@
 // Procedural hero wheels, Michelin competition slicks, ventilated carbon-carbon brakes,
 // 6-piston monoblock calipers, wheel uprights, and spun carbon wheelhouse liners for Red Bull RB17.
 // Authoring Car Frame: [s, w, h] in metres (s = aft, w = right, h = up) -> MODEL [x = w, y = h, z = s].
-import { ZONE } from '../../carslot.js';
+import { ZONE } from '../zones.js';
 import { makeCarParams } from '../../../sim/params.js';
 import { TAU, clamp, lerp, sstep, vAdd, vSub, vScale, vDot, vCross, vLen, vNorm, vLerp, analyticSurface, emitThickSurface, linspace, pchipPts, CarMesh } from './cad.js';
 import { PKG, SUSP_PTS, frontArchRadius } from './package.js';

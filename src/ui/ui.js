@@ -73,6 +73,7 @@ import { AID_KEYS, ASSIST_KEYS, assistsOf, circuitOf, lapsText, conditionsText, 
 import { markHtml, DIAL_SVG, placeSun, buildLegend, drawTopo, createMenu } from './menu.js';
 import { createMinimap } from './minimap.js';
 import { clamp } from '../core/math.js';
+import { MAX_CARS } from '../core/limits.js';
 import { CIRCUITS } from '../world/circuits/index.js';
 import { PROTOTYPE } from '../world/carslot.js';
 import { AID_PRESETS, aidsPreset } from '../sim/aids.js';
@@ -770,7 +771,7 @@ function createUI(root, handlers) {
     if (now - S.t4 >= 240) {
       const dt = S.lastNow ? Math.min(1, (now - S.lastNow) / 1000) : 0;
       S.t4 = now; S.lastNow = now;
-      setText(R.cars, 'cars', '/' + (s.cars || 20));
+      setText(R.cars, 'cars', '/' + (s.cars || MAX_CARS));
       const formation = s.phase === 'formation';
       const beforeStart = formation || s.phase === 'grid';
       setText(R.lapLab, 'lapLab', formation ? 'Formation' : beforeStart ? 'Grid' : 'Lap');
@@ -886,7 +887,7 @@ function createUI(root, handlers) {
     R.inFacts.textContent = '';
     addStat(R.inFacts, 'Laps', String(laps));
     addStat(R.inFacts, 'Distance', (laps * len / 1000).toFixed(1) + ' km');
-    addStat(R.inFacts, 'Field', (info.cars || 20) + ' cars');
+    addStat(R.inFacts, 'Field', (info.cars || MAX_CARS) + ' cars');
     addStat(R.inFacts, 'You start', 'P' + grid, 'me');
     placeSun(introSun, introSunT(tod));
     R.inCond.textContent = conditionsText(tod, wx);
@@ -914,7 +915,7 @@ function createUI(root, handlers) {
     r = r || {};
     const place = r.place || 0, mph = settings.units === 'mph';
     R.rsPlace.textContent = place || DASH;
-    R.rsOf.textContent = 'of ' + (r.cars || 20);
+    R.rsOf.textContent = 'of ' + (r.cars || MAX_CARS);
     R.rsHead.textContent = place === 1 ? 'Victory' : place > 1 && place <= 3 ? 'Podium finish' : ordinal(place || 0) + ' place';
     R.rsStats.textContent = '';
     addStat(R.rsStats, 'Race time', fmtLap(r.totalTime));

@@ -161,7 +161,7 @@ class WheelTracks {
   }
 
   // forget everything (a new world)
-  reset() { this.head = 0; this.count = 0; this.lo = this.hi = -1; this.last.fill(0); this.wcount = 0; this.waterFresh = true; }
+  reset() { this.head = 0; this.count = 0; this.lo = this.hi = -1; this.last.fill(0); this.wcount = 0; this.waterFresh = true; this.cleared = false; }
 
   // One wheel in contact with the ground this frame. id: stable per wheel; w: the wheel (cx, cz: contact point,
   // surface: SURF of the track, load: N, slip: 1 = at the tyre's peak, front); radius: of the wheel (m); wet: water

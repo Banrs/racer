@@ -1,5 +1,5 @@
 // Carbon floor and the short blades carried above the diffuser outlets.
-import { ZONE } from '../../carslot.js';
+import { ZONE } from '../zones.js';
 import { SCALE_FROM_R57 } from './package.js';
 import { clamp, cubicPts, emitWing, lerp, linspace, pchipPts, sstep5, vAdd, vCross, vLen, vLerp, vNorm, vScale, vSub } from './cad.js';
 import { panelHeight } from './body.js';

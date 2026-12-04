@@ -574,8 +574,8 @@ class Post {
     // motion blur tiles: K pixels square, K = the largest blur radius (so a moving object is at most one tile away)
     const K = Math.max(8, Math.round(24 * h / 1080));
     const tw = Math.ceil(w / K), th = Math.ceil(h / K);
-    this.tileX = mkv('mb-tilex', tw, h); this.tile = mkv('mb-tile', tw, th); this.nbr = mkv('mb-nbr', tw, th);
-    [this.tileXView, this.tileView, this.nbrView] = [this.tileX, this.tile, this.nbr].map((t) => t.createView());
+    const tileX = mkv('mb-tilex', tw, h), tile = mkv('mb-tile', tw, th), nbr = mkv('mb-nbr', tw, th);
+    [this.tileXView, this.tileView, this.nbrView] = [tileX, tile, nbr].map((t) => t.createView());
     d.queue.writeBuffer(this.mbUbo, 0, new Float32Array([K, K, 0, 0]));
     this.bloom = []; this.bloomViews = [];
     let bw = w, bh = h;

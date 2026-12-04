@@ -192,9 +192,9 @@ function buildMeshes(track) {
   return mb;
 }
 
-// Laps longer than a texture row (more than FOLD_W samples) store each data row folded over several texture rows
-// and interpolate by hand.
-const FOLD_W = 4096;
+// Laps longer than two texture rows (more than FOLD_MIN samples) store each data row folded over several texture
+// rows and interpolate by hand.
+const FOLD_W = 4096, FOLD_MIN = FOLD_W * 2;
 const foldRows = (n) => Math.ceil(n / FOLD_W);
 function foldData(data, n) {
   const K = foldRows(n), out = new Uint16Array(FOLD_W * DATA_ROWS * K * 4);
@@ -231,7 +231,7 @@ ${mapped ? '@group(1) @binding(3) var runoffMap: texture_2d<f32>;' : ''}
 @group(1) @binding(0) var<uniform> ru: RoadU;
 @group(1) @binding(1) var trackData: texture_2d<f32>;
 @group(1) @binding(2) var dataSamp: sampler;
-${n > 8192 ? TDATA_FOLDED(n) : TDATA}
+${n > FOLD_MIN ? TDATA_FOLDED(n) : TDATA}
 
 struct VIn { @location(0) pos: vec3f, @location(1) normal: vec4f, @location(2) uv: vec2f, @location(3) color: vec4f }
 struct VOut {
@@ -607,7 +607,7 @@ class Road {
     const d = gpu.device, track = this.track;
     const map = track.runoffMap;
     const surfaceTex = map && dataTexture('runoff-survey', 'rg8unorm', 2 * map.span, map.count, map.distances, 2);
-    this.folded = track.n > 8192;
+    this.folded = track.n > FOLD_MIN;
     const [tw, th] = this._texShape();
     this.dataTex = dataTexture('trackData', 'rgba16float', tw, th, this._data(), 8);
     const grid = track.def.startGrid;

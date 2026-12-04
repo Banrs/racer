@@ -4,7 +4,7 @@
 import { clamp, lerp, sstep5, pchipPts, vAdd, vSub, vScale, vDot, vCross, vLen, vNorm, vLerp, linspace } from './cad.js';
 import { panelSurface } from './body.js';
 import { emitFace, rollEdges } from './panels.js';
-import { ZONE } from '../../carslot.js';
+import { ZONE } from '../zones.js';
 
 // Edge of the paint, traced in the four photographs and laid on the skin: out along the brow side from the strip's tip,
 // round the head of the pod, back along the fender side. [s, w]

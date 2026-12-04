@@ -19,9 +19,10 @@ import { prepareCircuit } from '../src/world/track/surveyedroad.js';
 import { getTrack } from '../src/world/track/track.js';
 import { Race } from '../src/sim/race.js';
 import { makeRecord, readCar, writeCar } from '../src/net/carstate.js';
+import { MAX_CARS } from '../src/core/limits.js';
 import { PROTOCOL, encodeJSON, encodeSnapshot, timingOf } from '../src/net/protocol.js';
 
-const CARS = 20;                // the most cars a race can have
+const CARS = MAX_CARS;           // the most cars a race can have
 const TICK_MS = 1000 / 120, SNAPSHOT_MS = 1000 / 60, TIMING_MS = 200;
 const LOAD_TIMEOUT_MS = 120000, FINISHED_LINGER_MS = 30000;
 const FAR_M = 500;              // along the lap: beyond this a car is sent at a sixth of the snapshot rate (10 Hz)

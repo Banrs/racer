@@ -38,7 +38,7 @@ class NetClient {
     ws.onopen = () => { this.send({ type: 'hello', protocol: PROTOCOL, build: typeof __BUILD === 'string' ? __BUILD : undefined, ...profile }); for (let i = 0; i < 4; i++) setTimeout(() => this._ping(), i * 150); };
     ws.onmessage = (e) => this._receive(e.data);
     // (a server that turns this player away says why first: that reason outlasts the close)
-    ws.onclose = () => { this.closed = true; this.handlers.error?.(this.refused || 'The connection to the race server closed.'); };
+    ws.onclose = () => { this.closed = true; if (!this.refused) this.handlers.error?.('The connection to the race server closed.'); };
   }
 
   send(msg) { this._out(encodeJSON(msg)); }

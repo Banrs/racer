@@ -27,7 +27,7 @@ import { wgslFog } from './lighting.js';
 import { WGSL_CAR_MATERIAL } from './cars.js';
 import { WGSL_RT_COMMON, rtTraceWgsl } from './rtscene.js';
 import { SM } from './static.js';
-import { ZONE } from '../world/carslot.js';
+import { ZONE } from '../world/cars/zones.js';
 
 const HIZ_LEVELS = 9;
 
@@ -705,7 +705,6 @@ class SSR {
     if (changed && this._size) this.resize(...this._size);
     return changed;
   }
-  setDivisor(div) { return this.setQuality(this.enabled, div); }
   // The world the rays go on into. res: { rt (RtScene), cars (Cars), terrain (generateTerrain result), farfield,
   // shadows, atmosphere, clouds, lights, signTex }; call again whenever one of them re-creates a resource.
   bindWorld(res) {

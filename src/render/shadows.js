@@ -128,7 +128,7 @@ class Shadows {
     for (let i = 0; i < CASCADES; i++) this.layerViews.push(this.tex.createView({ dimension: '2d', baseArrayLayer: i, arrayLayerCount: 1 }));
     // (one cache layer per cached cascade: cache layer i - cacheFrom holds cascade i)
     if (this.cache) this.cache.destroy();
-    const nc = Math.max(1, CASCADES - (this.cacheFrom || CASCADES));
+    const nc = Math.max(1, CASCADES - this.cacheFrom);
     this.cache = texture('shadow-cache', SHADOW_FORMAT, resolution, resolution, { layers: nc, usage: GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.COPY_SRC });
     this.cacheViews = [];
     for (let i = 0; i < nc; i++) this.cacheViews.push(this.cache.createView({ dimension: '2d', baseArrayLayer: i, arrayLayerCount: 1 }));

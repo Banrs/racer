@@ -1,14 +1,15 @@
-// Deterministic anatomical and stylistic profiles for the 20 drivers on the grid.
+// Deterministic anatomical and stylistic profiles for the MAX_CARS drivers on the grid.
 // Base MakeHuman CC0 figure is the average WEC/F1 male athlete (1.77 m barefoot, ~72 kg lean athletic).
 // Each driver varies subtly in stature, MakeHuman CC0 build morph (-1 lean F1 .. +1 stockier WEC), shoulder/torso
-// proportions, stride cadence, ready-stance asymmetry, and helmet stripe pattern so no two drivers on the
+// proportions, ready-stance asymmetry, and helmet stripe pattern so no two drivers on the
 // Le Mans start line look cloned while everyone still fits cleanly inside both the LMH and F1 cockpits.
 import { mulberry32, clamp } from '../../core/math.js';
+import { MAX_CARS } from '../../core/limits.js';
 
 const BASE_HEIGHT = 1.77;
-const DRIVER_COUNT = 20;
+const DRIVER_COUNT = MAX_CARS;
 
-// Build a deterministic table of 20 distinct, realistic WEC/F1 driver physiques.
+// Build a deterministic table of MAX_CARS distinct, realistic WEC/F1 driver physiques.
 // Driver 0 ("You") is the canonical 1.77 m / neutral-athletic baseline; drivers 1..19 span 1.69 m .. 1.85 m.
 const PROFILES = (() => {
   const list = [];
@@ -22,7 +23,6 @@ const PROFILES = (() => {
         shoulderScale: 1,
         torsoScale: 1,
         legScale: 1,
-        strideScale: 1,
         armCarry: 0,
         stanceSeed: 0.25,
         helmetPattern: 0,
@@ -41,7 +41,6 @@ const PROFILES = (() => {
     // Keep total standing height equal to heightScale while subtly varying leg-vs-torso split
     const legScale = heightScale * legRatio;
     const torsoScale = heightScale * (2 - legRatio);
-    const strideScale = clamp(legScale * (0.97 + rnd() * 0.06), 0.93, 1.08);
     const armCarry = (rnd() - 0.5) * 0.14;
     const stanceSeed = rnd();
     const helmetPattern = id % 5;
@@ -54,7 +53,6 @@ const PROFILES = (() => {
       shoulderScale,
       torsoScale,
       legScale,
-      strideScale,
       armCarry,
       stanceSeed,
       helmetPattern,

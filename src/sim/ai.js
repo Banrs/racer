@@ -89,6 +89,7 @@ class AIDriver {
     this.concedeTo = -1; this._liftFor = false; this._liftT = 0; this._settle = 0;
     this.edge = 0; this.edgeOf = -1; this.weave = 0; this.stalkOf = -1; this._seen.clear();
     this.stuckT = 0; this.wrongT = 0; this.wantsRespawn = false;
+    this._trailS.fill(-1e9); this._trailV.fill(0);
     this.steerOut = car.input.steer || 0; this.thrOut = car.input.throttle || 0; this.brkOut = car.input.brake || 0;
   }
 
@@ -718,4 +719,4 @@ class AIDriver {
   }
 }
 
-export { hybridWanted, AIDriver };
+export { AIDriver };

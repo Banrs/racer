@@ -1,13 +1,13 @@
 // CPU mesh assembly in the standard 32-byte vertex layout (see VERTEX_LAYOUT in common.js):
 // position f32x3 | normal snorm16x4 | uv f32x2 | colour unorm8x4
 import { vertexBuffer, indexBuffer } from '../gpu/device.js';
+import { VERTEX_STRIDE } from './common.js';
 
-const STRIDE = 32;
 const snorm16 = (v) => Math.round(Math.max(-1, Math.min(1, v)) * 32767);
 const unorm8 = (v) => Math.round(Math.min(Math.max(v, 0), 1) * 255);
 class MeshBuilder {
   constructor(vcap = 4096, icap = 8192) {
-    this.buf = new ArrayBuffer(vcap * STRIDE);
+    this.buf = new ArrayBuffer(vcap * VERTEX_STRIDE);
     this.f32 = new Float32Array(this.buf); this.i16 = new Int16Array(this.buf); this.u8 = new Uint8Array(this.buf);
     this.idx = new Uint32Array(icap);
     this.vcount = 0; this.icount = 0;
@@ -20,7 +20,7 @@ class MeshBuilder {
   }
   // colour components are 0..1
   vertex(x, y, z, nx, ny, nz, u = 0, v = 0, r = 1, g = 1, b = 1, a = 1) {
-    if ((this.vcount + 1) * STRIDE > this.buf.byteLength) this._growV();
+    if ((this.vcount + 1) * VERTEX_STRIDE > this.buf.byteLength) this._growV();
     const i = this.vcount, o = i * 8, n = i * 16, c = i * 32;
     const f = this.f32, s = this.i16, u8 = this.u8;
     f[o] = x; f[o + 1] = y; f[o + 2] = z;
@@ -46,7 +46,7 @@ class MeshBuilder {
     if (gx * s[a * 16 + 6] + gy * s[a * 16 + 7] + gz * s[a * 16 + 8] >= 0) this.tri(a, b, c); else this.tri(a, c, b);
   }
   quadN(a, b, c, d) { this.triN(a, b, c); this.triN(a, c, d); }
-  get vertexData() { return new Uint8Array(this.buf, 0, this.vcount * STRIDE); }
+  get vertexData() { return new Uint8Array(this.buf, 0, this.vcount * VERTEX_STRIDE); }
   get indexData() { return this.idx.subarray(0, this.icount); }
   upload(label) {
     return {

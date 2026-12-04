@@ -320,8 +320,6 @@ class Renderer {
         out[k + 12] = b[o + 2]; out[k + 13] = b[o + 6]; out[k + 14] = b[o + 10]; out[k + 15] = 0;
         n++;
       }
-      const D = C.model.dims;
-      out[1] = D.width / 2; out[2] = D.height; out[3] = D.length / 2;
     }
     out[0] = n;
     gpu.device.queue.writeBuffer(this.carUbo, 0, out, 0, 4 + Math.max(n, 1) * 16);

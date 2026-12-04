@@ -1,7 +1,7 @@
 // RB17 dorsal spine: the roof intake, the straight duct that tapers from it to the tailpipe, the fin along its
 // crown, the louvres, the outlet gills beside it and the rounded-square tailpipe.
 // The cover is lofted on a few straight rails measured in 004, 005, 008 and 013. Car frame [s, w, h], metres.
-import { ZONE } from '../../carslot.js';
+import { ZONE } from '../zones.js';
 import { clamp, lerp, sstep, sstep5, vAdd, vSub, vScale, vDot, vCross, vLen, vNorm, vLerp, linspace, pchipPts, cubicPts, analyticSurface, emitSurface, emitTrimFlange } from './cad.js';
 
 // ---- Rails ------------------------------------------------------------------------------------------

@@ -29,4 +29,4 @@ function doorOpenAt(stage, t) {
 // lays the stance foot down with exactly that travel, so the planted boot never slides.
 const strideLength = (v) => clamp(1.15 + 0.31 * v, 1.2, 3.4);
 
-export { ARRIVAL, DOOR_PULL, DOOR_HANDED, DOOR_SHUT, doorOpenAt, strideLength };
+export { ARRIVAL, doorOpenAt, strideLength };

@@ -1,5 +1,5 @@
 // Floor, central rear fixture, wraparound wing and light signatures.
-import { ZONE } from '../../carslot.js';
+import { ZONE } from '../zones.js';
 import { addFloor } from './floor.js';
 import { addTailWing, lightBar } from './tailWing.js';
 import { panelSurface } from './body.js';

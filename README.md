@@ -1,71 +1,74 @@
 # Alpenglow
 
-A WebGPU racing game with four circuits (Val d'Arvenne, Sarthe, Spa, Nürburgring). The source is plain ES modules in `src/`; `tools/build.mjs` bundles them (together with offline Archivo fonts and the embedded race server) into `Alpenglow.html`, a single self-contained standalone HTML file that runs with no server and no network access.
+A racing game for the browser, built on WebGPU. The whole game is one file, [Alpenglow.html](Alpenglow.html), which runs offline with no install.
 
-Building, checking, testing, and serving have **zero build or runtime npm dependencies** — plain Node.js >= 22 runs everything directly without `npm ci` (`playwright` is an optional devDependency used only for the manual browser smoke test `tools/smoke.mjs`). Because `Alpenglow.html` is committed, rebuild it after editing `src/`:
+## Playing
 
-```sh
-npm run build        # src/ -> Alpenglow.html (or: node tools/build.mjs)
-npm run check        # semantic check: fails if Alpenglow.html is stale
-npm test             # Node test suite (test/*.test.mjs)
-npm run serve        # starts the race server on http://localhost:8642
-```
+Open `Alpenglow.html` in a browser with WebGPU (current Chrome, Edge or Safari). To race with friends, see [docs/MULTIPLAYER.md](docs/MULTIPLAYER.md).
 
-Open `Alpenglow.html` in a browser with WebGPU, or serve the repository root:
+**Circuits:** Val d'Arvenne, Sarthe, Spa-Francorchamps, and the Nürburgring as both the Nordschleife and the 24h layout.
 
-```sh
-python3 -m http.server 8642 --bind 127.0.0.1   # then open http://localhost:8642/Alpenglow.html
-```
+**Cars:** two classes, Formula 1 and Le Mans Hypercar (LMH), plus the Red Bull RB17 track car.
 
-`node tools/headless.mjs [circuit]` runs a race without a browser (the simulation in `src/sim/` and `src/world/track/track.js` never touches the DOM or GPU).
+**Starts:** standing, rolling, a formation lap, or, for LMH fields, a Le Mans start. In a Le Mans start the drivers sprint across the track and climb into cars parked along the pit wall. The option shows greyed out for F1 and mixed fields.
 
-See [HANDOFF.md](HANDOFF.md) for current project status and open items, and [docs/MULTIPLAYER.md](docs/MULTIPLAYER.md) and [docs/RB17.md](docs/RB17.md) for subsystem documentation.
+**Driving model:**
+- Driving aids start from realistic values.
+- Traction control works on torque.
+- Hybrid energy is deployed automatically.
+- The F1 car follows the regulation model: 100 kW always available from a 5.5 MJ store, plus push-to-pass.
+- One AI model drives both classes across a wide range of difficulties.
 
-## Repository layout
+## Working on it
 
-- `src/` — Browser ES modules (`tools/build.mjs` bundles modules from `src/main.js` into `Alpenglow.html`):
-  - `src/main.js`, `src/index.html`, `src/devhooks.js` (`window.__ag` dev, capture and GPU profiling hooks)
-  - `src/core/`, `src/gpu/`, `src/audio/`, `src/net/`, `src/sim/`, `src/game/`
-  - `src/render/` (WebGPU pipeline, including `cars.js` and `carlod.js` for CPU LOD decimation)
-  - `src/ui/` (`ui.js`, `settings.js`, `menu.js`, `minimap.js`, `onboard.js`, `styles.js`, and offline Archivo latin/latin-ext fonts in `fonts/`)
-  - `src/world/` (`carassets.js`, `carslot.js`, `geom.js`, plus `terrain/`, `track/`, `trackside/`, `vegetation/`, `circuits/`, `cars/`, and `people/` with `rig.js` + `rigmath.js`)
-- `server/` — Node.js multiplayer race server (`main.mjs`, `room.mjs`, `server.mjs`, `standalone.mjs`, `ws.mjs`, `macos/install.sh`)
-- `tools/` — Build, headless sim, multiplayer test tools (`bots.mjs`, `netlag.mjs`, `smoke.mjs`), asset importers (`import_car.py`, `import_fbx.py`, `import_driver.mjs`, `import_helmet.py`), and `tools/rb17/`
-- `test/` — `node --test` suite (`car-lod.test.mjs`, `driver.test.mjs`, `meshindices.test.mjs`, `net.test.mjs`, `packing.test.mjs`, `race.test.mjs`, `rb17-lights.test.mjs`, `render-polish.test.mjs`, `server.test.mjs`, `start.test.mjs`)
-- `docs/` — [Multiplayer guide](docs/MULTIPLAYER.md) and [Red Bull RB17 guide](docs/RB17.md)
-
-## Cars and credits
-
-Alpenglow is moving in a **procedural-first** direction — generating cars directly in pure JavaScript (starting with the Red Bull RB17 and Alpenglow Prototype). The two imported Ferraris (499P and SF-26) are temporary in the catalogue until replaced by procedural models. `src/world/carassets.js` registers the catalogue; `prototypeCar()` (backed by `buildStandInCar()`) in `src/world/carslot.js` builds the prototype, and the `carslot.js` header documents the `CarModel` format. `node tools/build.mjs --carassets <file>` builds with an alternative catalogue.
-
-Each imported model is modified for Alpenglow (rigging, procedural materials, other makers' marks removed):
-
-- **2026 Ferrari SF-26** by Dave Love (Sketchfab [@Tyler_Dave](https://sketchfab.com/Tyler_Dave)), [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/): [model](https://sketchfab.com/3d-models/2026-ferrari-sf-26-e5ca6cecdc42449283f4bed27360f2a7). Simplified geometry in [src/world/cars/ferrari_sf26.js](src/world/cars/ferrari_sf26.js).
-- **499P** by [MattDoesBlender](https://sketchfab.com/MattDoesBlender), [CC BY-SA 4.0](https://creativecommons.org/licenses/by-sa/4.0/): [model](https://sketchfab.com/3d-models/499p-e0fc76e9baa444768f0b2bd10ca30baf). Full detail, with cockpit and a left door that opens. Its livery mask is not made yet: the paint is one plain colour. The modified model in [src/world/cars/ferrari_499p.js](src/world/cars/ferrari_499p.js) is shared under the same licence.
-- **Red Bull RB17** — generated procedurally in pure JavaScript on a 3.150 m wheelbase from the silver final-design studio references (~60% complete: exterior unfinished, interior/rigging not done). See [docs/RB17.md](docs/RB17.md) and [src/world/cars/rb17.js](src/world/cars/rb17.js).
-- **Racing drivers** (`src/world/people/driverbody.js`) built via `tools/import_driver.mjs` from [MakeHuman](https://github.com/makehumancommunity/makehuman) base mesh, default rig, weights and male athletic morph targets (MakeHuman Team, [CC0 1.0](https://creativecommons.org/publicdomain/zero/1.0/)), dressed in an FIA 8856-2018 racing suit, gloves, boots and balaclava with per-driver stature and build variation (`src/world/people/profiles.js`).
-- **F1 Helmet Austrian GP 2018** by VTX (Sketchfab [@VTX_car](https://sketchfab.com/VTX_car)), [CC BY-NC-SA 4.0](https://creativecommons.org/licenses/by-nc-sa/4.0/): [model](https://sketchfab.com/3d-models/f1-helmet-austrian-gp-2018-4c655f55a60a4600a21a90f47edae638). Imported via `tools/import_helmet.py` into `src/world/people/helmetdata.js` with exact authored topology preserved, floating brow strip and sponsor overlays removed, and parts mapped to Alpenglow zones.
-
-The game's Settings › Credits page lists them too.
-
-### Importing a car
-
-`tools/import_car.py` writes a car file from an FBX (it was written for the 499P's scene; its header lists what it expects). It needs Python 3 with numpy, scipy and Pillow, and Blender 4 or newer:
+The source is plain JavaScript modules in `src/`. `tools/build.mjs` bundles them into `Alpenglow.html`, which is committed, so rebuild after every change to `src/`. Everything runs on Node.js 22 or later with no packages to install.
 
 ```sh
-python tools/import_car.py <car.fbx> <textures dir> <existing car .js> <out .js> \
-       --blender <blender executable> --wheelbase 3.10 [--livery mask.png] [--preview sheet.png] [--open 1]
+npm run build    # src/ -> Alpenglow.html
+npm run check    # fails if Alpenglow.html is out of date
+npm test         # the test suite in test/
+npm run serve    # the race server, on http://localhost:8642
 ```
 
-- The existing car file supplies the names, credits, cameras and livery colours.
-- `--wheelbase` sets the size. 3.10 m is what the LMH physics uses, and 0.3% from the 499P as authored.
-- `--livery` is the livery mask: an RGBA image, one channel per livery colour, laid out on the FBX's own paint texture coordinates. Without it the paint is plain.
-- `--preview` renders a sheet of views without the game; `--open 1` draws it with the door open.
+CI runs `check` and `test` on every push and pull request. On localhost the page exposes developer hooks as `window.__ag` (see `src/devhooks.js`).
 
-## Starts
+### Where things are
 
-The Start setting (`startF1` for Formula 1 / mixed fields, `startLM` for Le Mans Hypercar fields) offers a standing start, a rolling start, a formation lap, and a Le Mans start for LMH fields (`start: 'lemans'`: cars in echelon along the pit wall, 20 animated drivers sprinting across the track, opening and closing the 499P doors, climbing into their cockpits, and pulling away).
+| Folder | What it holds |
+| --- | --- |
+| `src/sim/` | Physics, tyres, driving aids, hybrid energy, AI and race control. No browser needed. |
+| `src/world/` | Circuits, track and terrain building, trackside, cars and the people at the Le Mans start |
+| `src/render/` | The WebGPU renderer |
+| `src/game/`, `src/ui/` | Game flow, cameras, input, menus and HUD |
+| `src/net/`, `server/` | Multiplayer client and the Node race server |
+| `test/` | `node --test` suite |
+| `tools/` | Build, benches and importers (below) |
+| `docs/` | [Multiplayer](docs/MULTIPLAYER.md) and [RB17 model](docs/RB17.md) guides |
 
-## Multiplayer
+### Tools
 
-`Alpenglow.html` carries its own race server: Multiplayer › Host a race gives the one command to run (Node.js 22+ only). `npm run serve` starts it from the repository; [docs/MULTIPLAYER.md](docs/MULTIPLAYER.md) covers hosting on a LAN, over Tailscale and on a Mac, plus the wire protocol and testing tools.
+Each tool explains its options in its first lines.
+
+- **Build and smoke test:** `build.mjs`; `smoke.mjs` (browser race, needs Playwright).
+- **Simulation benches, no browser:**
+  - `headless.mjs`: a timed race with a repeatability hash.
+  - `ailap.mjs`: AI lap times.
+  - `aidbench.mjs` and `gripbench.mjs`: driving-aid behaviour, run on the flat test pad in `skidpad.mjs`.
+- **Multiplayer:** `bots.mjs` (AI network drivers); `netlag.mjs` (measures remote-car lag).
+- **Importers:**
+  - `import_car.py` and `import_fbx.py`: FBX cars, using Blender.
+  - `import_driver.mjs`: the driver body.
+  - `import_helmet.py`: the helmet.
+  - `pack_spa_profile.mjs`: the Spa track survey.
+- **RB17 model checks:** in `tools/rb17/` (see [docs/RB17.md](docs/RB17.md)).
+
+## Credits
+
+The imported models were changed for Alpenglow: rigged, given procedural materials, and stripped of other makers' marks. The game's Settings › Credits page lists them as well.
+
+- **2026 Ferrari SF-26** by Dave Love ([@Tyler_Dave](https://sketchfab.com/Tyler_Dave)), [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/): [source model](https://sketchfab.com/3d-models/2026-ferrari-sf-26-e5ca6cecdc42449283f4bed27360f2a7). Simplified geometry in `src/world/cars/ferrari_sf26.js`.
+- **Ferrari 499P** by [MattDoesBlender](https://sketchfab.com/MattDoesBlender), [CC BY-SA 4.0](https://creativecommons.org/licenses/by-sa/4.0/): [source model](https://sketchfab.com/3d-models/499p-e0fc76e9baa444768f0b2bd10ca30baf). Full detail, with an opening door. It is painted one plain colour for now. The modified model, `src/world/cars/ferrari_499p.js`, is shared under the same licence.
+- **Red Bull RB17:** generated in code (`src/world/cars/rb17/`), about 60 % complete. See [docs/RB17.md](docs/RB17.md).
+- **Drivers:** built from the [MakeHuman](https://github.com/makehumancommunity/makehuman) base mesh, rig and morph targets (MakeHuman Team, [CC0 1.0](https://creativecommons.org/publicdomain/zero/1.0/)). They are dressed in FIA-standard race suits, and each driver has their own height and build.
+- **F1 Helmet Austrian GP 2018** by VTX ([@VTX_car](https://sketchfab.com/VTX_car)), [CC BY-NC-SA 4.0](https://creativecommons.org/licenses/by-nc-sa/4.0/): [source model](https://sketchfab.com/3d-models/f1-helmet-austrian-gp-2018-4c655f55a60a4600a21a90f47edae638).
+- **Fonts:** Archivo, bundled for offline use.

@@ -15,15 +15,15 @@ const DENS_VERGE = 24;       // tufts per m^2 on the mown verge
 const DENS_BAND = 7;         // on the meadow behind the barrier
 const BAND0 = 0.4, BAND = 11;      // the meadow band starts this far behind the barrier line and is this wide (m)
 const MESH_OUTER = 3.0;      // the corridor mesh reaches this far behind the barrier; terrain takes over beyond
-const BLADES = 12;
-const VERTS = BLADES * 9;
+// blades per tuft by quality: drawing fewer of a tuft's blades thins it evenly (each blade is placed by its own hash)
+const BLADES = { low: 8, medium: 10, high: 14, ultra: 18, cinematic: 24 };
 
 const CODE = /* wgsl */`
 ${WGSL_VIEW}
 ${WGSL_COMMON}
 ${WGSL_GBUFFER}
 ${WGSL_FRAME_BINDINGS}
-struct GU { lod: vec4f }       // x = full-density distance, y = far limit, z = density scale, w = unused
+struct GU { lod: vec4f }       // x = full-density distance, y = far limit, z = density scale, w = blades per tuft
 @group(1) @binding(0) var<uniform> gu: GU;
 
 struct VIn { @builtin(vertex_index) vi: u32, @location(0) pos: vec3f, @location(1) prm: u32 }
@@ -36,6 +36,8 @@ struct VOut {
   @location(4) @interpolate(flat) rnd: vec2f,
   @location(5) tb: vec2f,                          // height along the blade 0..1, side -1..1
   @location(6) @interpolate(flat) wdir: vec3f,
+  @location(7) face: vec3f,                        // the blade's own normal (one side), curling across its width
+  @location(8) @interpolate(flat) near: f32,       // how much of the blade's own shading shows (1 close, 0 far)
 }
 
 fn windGust(ph: f32, z: f32, fb: f32) -> f32 {
@@ -75,7 +77,10 @@ fn windGust(ph: f32, z: f32, fb: f32) -> f32 {
   let fa = h2.y * TAU;
   let rdir = vec3f(cos(fa), 0.0, sin(fa));
   let wdir = normalize(mix(rdir, across * select(-1.0, 1.0, dot(rdir, across) >= 0.0), 0.62));
-  let width = (0.007 + 0.005 * h1.x) * (1.0 + dist * 0.07) * mix(1.3, 1.0, mown) * min(1.0, bh * 30.0);
+  // a real blade (3-6 mm a side), but never narrower than about two thirds of a pixel: the field keeps its cover at a
+  // distance without fat ribbons up close, and the finer the image, the finer the grass
+  let px = dist * 2.0 * view.misc.y * view.size.w;
+  let width = max((0.0032 + 0.0032 * h1.x) * mix(1.25, 1.0, mown), px * 0.36 * (12.0 / gu.lod.w)) * min(1.0, bh * 30.0);
   // droop, plus wind in travelling gusts
   let lean = vec3f(cos(fa + 1.3), 0.0, sin(fa + 1.3)) * ((0.25 + 0.65 * h2.x) * bh);
   let ph = dot(root.xz, view.wind.xy) * 0.31 - view.camPos.w * 2.3;
@@ -93,10 +98,14 @@ fn windGust(ph: f32, z: f32, fb: f32) -> f32 {
   o.rnd = vec2f(h1.x, h2.x);
   o.tb = vec2f(t, sd);
   o.wdir = wdir;
+  // the blade's surface: across its width and along its (leaning, bending) length
+  let along = normalize(vec3f(0.0, bh, 0.0) + (lean + bend) * (2.0 * t) + vec3f(0.0, 1e-4, 0.0));
+  o.face = normalize(cross(wdir, along)) + wdir * (sd * 0.45);
+  o.near = 1.0 - smoothstep(4.0, 22.0, dist);
   return o;
 }
 
-@fragment fn fs(in: VOut) -> GOut {
+@fragment fn fs(in: VOut, @builtin(front_facing) front: bool) -> GOut {
   // the colour of the turf under the tuft, as the ground shaders compute it (see meadow())
   let xz = in.root.xy;
   let base = textureSampleLevel(matAlbedo, sampAniso, xz / 2.3, ${MAT.GRASS}, 3.5).rgb;
@@ -105,17 +114,26 @@ fn windGust(ph: f32, z: f32, fb: f32) -> f32 {
   var gt = mix(vec3f(0.80, 1.0, 0.70), vec3f(1.25, 1.12, 0.62), sat(m60.g * 1.3 - 0.25 + m9.r * 0.3));
   gt *= 0.82 + 0.36 * m9.a;
   var c = base * gt;
-  c = mix(c, c * vec3f(1.05, 1.12, 0.86), in.root.z * 0.6);
-  // dark in the thatch, lighter and a little yellower toward the tip; a few blades have dried out
+  // a mown verge is a fresh, even green: a little more chlorophyll than the turf texture alone gives
+  c = mix(c, c * vec3f(0.92, 1.14, 0.78), in.root.z * 0.7);
+  // every blade its own shade: some bluer and darker, some yellower; a few have dried out
   let t = in.tb.x;
-  let dry = smoothstep(0.87, 1.0, in.rnd.x);
-  c *= mix(0.74, 1.1, t) * (0.88 + 0.24 * in.rnd.y);
-  c = mix(c, vec3f(luma(c)) * vec3f(1.5, 1.32, 0.78), dry * 0.5 + t * 0.1);
+  let hv = in.rnd.y - 0.5;
+  c *= vec3f(1.0 + hv * 0.28, 1.0 + hv * 0.08, 1.0 - hv * 0.3) * (0.86 + 0.28 * fract(in.rnd.x * 7.31));
+  let dry = smoothstep(0.9, 1.0, in.rnd.x);
+  c *= mix(0.86, 1.06, t);
+  c = mix(c, vec3f(luma(c)) * vec3f(1.5, 1.32, 0.78), dry * 0.45 + t * 0.06);
   var s = surfaceDefault();
   s.albedo = c;
-  // mostly the ground's own normal, so the field lights like the turf beneath it
-  s.N = normalize(in.gn + in.wdir * (in.tb.y * 0.22));
-  s.roughness = 0.6; s.ao = mix(0.74, 1.0, t);
+  // near the camera each blade shades as itself (the side facing the eye), farther out as the turf beneath it, where
+  // blades are smaller than the pixels and only their average orientation is seen
+  let face = normalize(in.face) * select(-1.0, 1.0, front);
+  // (blades stand mostly upright, but a field of them takes the sun about as the turf does: the blade normal leans
+  // well toward the ground's, or the verge goes darker than the soil showing between its blades)
+  let k = in.near * 0.55;
+  s.N = normalize(mix(normalize(in.gn + in.wdir * (in.tb.y * 0.22)), normalize(face + in.gn * 1.1), k));
+  // a waxy cuticle: a soft sheen close up, which averages away into the matt turf at a distance
+  s.roughness = mix(0.62, 0.42, in.near); s.ao = mix(0.82, 1.0, t);
   s.model = ${MODEL.GRASS}.0; s.param = 0.5;
   return packG(s, velocityFrom(in.cur, in.prev));
 }`;
@@ -127,6 +145,7 @@ class Grass {
     this.meshOuter = track.def.env.meshOuter ?? MESH_OUTER;
     this.meshSkirt = track.def.env.meshSkirt ?? 0;
     this.density = 1;            // 0 switches the grass off; quality settings scale it
+    this.blades = BLADES.high;
     this.near = 26; this.far = 120;
     const n = track.n, ds = track.ds;
     this.per = Math.max(1, Math.round(CHUNK / ds));            // centreline samples per chunk
@@ -296,6 +315,9 @@ class Grass {
     gpu.device.queue.writeBuffer(this.buf, this.first[c2] * 16, ab, 0, valid * 16);
   }
 
+  // quality tier: blades per tuft
+  setQuality(q) { this.blades = BLADES[q] || BLADES.high; }
+
   prepare(renderer, view) {
     const list = this.list; list.length = 0;
     if (this.density <= 0) return;
@@ -319,7 +341,7 @@ class Grass {
       const cnt = Math.min(this.count[c2], Math.ceil(this.count[c2] * Math.min(1, f * 1.1 + 0.02)));
       if (cnt > 0) list.push(this.first[c2], cnt);
     }
-    this.u[0] = near; this.u[1] = far; this.u[2] = this.density;
+    this.u[0] = near; this.u[1] = far; this.u[2] = this.density; this.u[3] = this.blades;
     gpu.device.queue.writeBuffer(this.ubo, 0, this.u);
   }
 
@@ -329,7 +351,8 @@ class Grass {
     pass.setPipeline(this.pipeline);
     pass.setBindGroup(1, this.group);
     pass.setVertexBuffer(0, this.buf);
-    for (let i = 0; i < list.length; i += 2) pass.draw(VERTS, list[i + 1], 0, list[i]);
+    const verts = this.blades * 9;
+    for (let i = 0; i < list.length; i += 2) pass.draw(verts, list[i + 1], 0, list[i]);
   }
 }
 

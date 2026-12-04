@@ -483,7 +483,7 @@ fn water(bed: vec3f, ray: vec3f, tw: f32, depthW: f32, L: vec3f, noise: f32, fra
   // sky from the probe (upper hemisphere), plus light bounced off the ground below
   let bounce = groundBounce(in.pos.xy, view.camRight.w / depth, N);
   if (dbg == 16) { return vec4f(bounce * 4.0, 1.0); }
-  var irr = textureSampleLevel(irrCube, lin, Nb, 0.0).rgb + bounce;
+  let irr = textureSampleLevel(irrCube, lin, Nb, 0.0).rgb;
   let R = reflect(ray, N);
   let Rr = normalize(mix(R, N, a * a));
   var env = textureSampleLevel(envCube, lin, Rr, rough * ${(PROBE_MIPS - 1).toFixed(1)}).rgb;
@@ -496,7 +496,10 @@ fn water(bed: vec3f, ray: vec3f, tw: f32, depthW: f32, L: vec3f, noise: f32, fra
   if (dbg == 11) { return vec4f(ssr.rgb + env * (1.0 - ssr.a) * 0.15, 1.0); }
   if (dbg == 12) { return vec4f(vec3f(ssr.a, 0.0, 0.0) * 0.5 / view.sunColor.w, 1.0); }
   var envSpec = (env * specOcclusion(nv, ao, rough) * horizon * horizon * (1.0 - ssrBase.a) + ssrBase.rgb) * envBRDF(f0, rough, nv);
-  var ambient = diffC * irr * aoMultiBounce(ao, albedo);
+  // the bounce comes from the very surfaces that occlude the sky: it keeps most of its light where the occlusion
+  // passes darken (they already took that sky away), but not under a car (carVis), which the bounce cannot see
+  let aoMB = aoMultiBounce(ao, albedo);
+  var ambient = diffC * (irr * aoMB + bounce * mix(aoMB, vec3f(carVis.x), 0.7));
   var transSun = vec3f(0.0);
 
   if (foliage) {
@@ -516,7 +519,7 @@ fn water(bed: vec3f, ray: vec3f, tw: f32, depthW: f32, L: vec3f, noise: f32, fra
     }
     transSun = trans / PI * sunE * through;
     let irrBack = textureSampleLevel(irrCube, lin, -N, 0.0).rgb;
-    ambient = diffC * (irr * 0.72 + irrBack * 0.28) * ao;
+    ambient = diffC * ((irr * 0.72 + irrBack * 0.28) * ao + bounce * mix(ao, 1.0, 0.5));
     envSpec *= 0.4;
     // a crown in the sun is not black on its shaded side: needles pass the light on to one another. The share that
     // reaches a shaded needle falls with how deep it sits (the baked occlusion), and none of it exists where the

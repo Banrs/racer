@@ -206,7 +206,10 @@ class Renderer {
     if (this.shadows.setResolution(res)) { this.lights.version++; this.gi.bindTrace(); }
     // ground bounce: rays per pixel (Low: an analytic stand-in in the lighting pass)
     if (this.gi.setEnabled(t !== 'low')) rebind = true;
-    this.gi.rays = { medium: 1, high: 2, ultra: 8 }[t] || 2;
+    this.gi.rays = { medium: 1, high: 2, ultra: 4 }[t] || 2;
+    // screen-space bounce off what is on screen: march length (m) and steps per ray (Medium: the ground plane only)
+    this.gi.march = t === 'medium' ? 0 : t === 'ultra' ? 14 : 10;
+    this.gi.steps = t === 'ultra' ? 16 : 12;
     // ambient occlusion: horizon slices x steps per pixel (the denoiser accumulates them over frames)
     [this.ssao.slices, this.ssao.steps] = { low: [2, 3], medium: [2, 4], high: [3, 5], ultra: [5, 7] }[t] || [3, 5];
     // sky occlusion traced through the venue (roofs, garages, walls): rays per pixel; Low and Medium go without

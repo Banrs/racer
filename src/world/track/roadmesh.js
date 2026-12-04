@@ -355,7 +355,7 @@ fn rutH(t: vec4f) -> f32 {
     var rough = L.r + age * 0.05;
     var flatten = 0.0;
     // the share of the surface that is polished stone tops (MODEL.ROAD): more where the cars run, none under dust
-    var polish = 0.3 * (1.0 - age * 0.5);
+    var polish = 0.2 * (1.0 - age * 0.5);
     // drops of oil and coolant: sparse dark, smooth stains, most of them where cars stop and brake
     let stn = nz2(p.xz / 3.7 + vec2f(0.63, 0.19), gx / 3.7, gy / 3.7);
     let stain = smoothstep(0.86, 0.95, stn.g * (0.75 + 0.5 * mMid.g)) * (0.35 + 0.65 * t2.z);
@@ -370,7 +370,7 @@ fn rutH(t: vec4f) -> f32 {
     let load = 0.22 + 0.78 * t0.z;
     let rub = sat((core * 0.75 + skirt * 0.4) * load * (0.5 + 0.75 * streak.a + 0.3 * (streak2.r - 0.5)));
     alb = mix(alb, vec3f(0.03, 0.03, 0.032), rub * 0.42); rough = mix(rough, 0.52, rub * 0.35); flatten = max(flatten, rub * 0.3);
-    polish = mix(polish, 0.5, rub);
+    polish = mix(polish, 0.4, rub);
     // braking and wheelspin streaks: pairs of thin dark lines
     let sk = nz2(vec2f(s / 170.0, d * 0.9), vec2f(dux.x / 170.0, dux.y * 0.9), vec2f(duy.x / 170.0, duy.y * 0.9));
     let skid = t2.z * smoothstep(0.62, 0.74, sk.g) * smoothstep(0.35, 0.6, sk.r) * skirt;

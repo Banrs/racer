@@ -376,7 +376,7 @@ class Atmosphere {
 
   async init() {
     const d = gpu.device;
-    const RT_USE = GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.TEXTURE_BINDING;
+    const RT_USE = GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_SRC;
     this.transTex = texture('atmo-trans', 'rgba16float', TRANS_SIZE[0], TRANS_SIZE[1], { usage: RT_USE });
     this.msTex = texture('atmo-ms', 'rgba16float', MS_SIZE, MS_SIZE, { usage: RT_USE });
     this.skyTex = texture('atmo-skyview', 'rgba16float', SKY_VIEW_SIZE[0], SKY_VIEW_SIZE[1], { usage: RT_USE });

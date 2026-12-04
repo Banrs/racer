@@ -259,7 +259,7 @@ class Renderer {
     this.litView = T.lit.createView();
     this.ssao.resize(w, h, this.main.ubo, this.depthView, this.gViews[1], this.gViews[3]);
     this.skyvis.resize(w, h, this.main.ubo, this.depthView, this.gViews[1], this.gViews[3], this.ssao.tex);
-    this.clouds.resize(w, h, this.main.ubo);
+    this.clouds.resize(w, h, this.main.ubo, this.depthView);
     this.post.resize(outW, outH, this.main.ubo, this.hdrView, this.gViews[3], this.depthView);
     this.ssr.resize(w, h, this.main.ubo, this.depthView, this.gViews[1], this.gViews[2], this.gViews[3], this.post.histViews, this.post.velHistViews);
     this.gi.resize(w, h, this.main.ubo, this.depthView, this.gViews[1], this.gViews[3], this.post.histViews, this.post.velHistViews);

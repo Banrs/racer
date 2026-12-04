@@ -20,7 +20,10 @@ fn fogLayer(y0: f32, dy: f32, dist: f32, H: f32) -> f32 {
   if (abs(k) > 1e-3) { integ *= (1.0 - exp(-k)) / k; }
   return integ * dist;
 }
-fn applyFog(c: vec3f, y0w: f32, ray: vec3f, dist: f32) -> vec3f {
+// sunVis: the share of the haze along the ray that stands in sunlight rather than in cloud shadow (crepuscular rays,
+// clouds.js shaftVis); it takes down the sun's part of the in-scattered light: most of the haze's toward the sun,
+// where forward scattering of the sunlight dominates, less of the air's.
+fn applyFog(c: vec3f, y0w: f32, ray: vec3f, dist: f32, sunVis: f32) -> vec3f {
   let y0 = y0w - view.fog.z;
   let dy = ray.y * dist;
   let Tm = exp(-view.fog.x * (fogLayer(y0, dy, dist, view.fog.y) + 1.5 * fogLayer(y0, dy, dist, 1500.0)));
@@ -34,7 +37,9 @@ fn applyFog(c: vec3f, y0w: f32, ray: vec3f, dist: f32) -> vec3f {
     let deck = textureSampleLevel(${irrVar}, lin, vec3f(0.0, 1.0, 0.0), 0.0).rgb;
     mistC = mix(mistC, deck * 0.9, deckK); airC = mix(airC, deck * vec3f(0.8, 0.9, 1.05), deckK);
   }
-  return c * Tm * Tr + mistC * (1.0 - Tm) + airC * (vec3f(1.0) - Tr) * Tm;
+  let toward = smoothstep(0.0, 1.0, dot(ray, view.sunDir.xyz));
+  let vM = mix(1.0, sunVis, 0.55 + 0.35 * toward); let vR = mix(1.0, sunVis, 0.4);
+  return c * Tm * Tr + mistC * ((1.0 - Tm) * vM) + airC * (vec3f(1.0) - Tr) * (Tm * vR);
 }`;
 
 const LIGHT_FS = /* wgsl */`
@@ -285,6 +290,11 @@ fn screenClouds(uv: vec2f, ray: vec3f) -> vec4f {
   if (cu.march.w > 0.5) { return textureSampleLevel(cloudTex, lin, stableUV(uv), 0.0); }
   return domeClouds(ray);
 }
+// Crepuscular-ray term for a screen pixel (1 where the clouds are not traced)
+fn shaftAt(uv: vec2f) -> f32 {
+  if (cu.march.w < 0.5) { return 1.0; }
+  return textureSampleLevel(cloudDepth, lin, stableUV(uv), 0.0).g;
+}
 fn stars(dir: vec3f) -> f32 {
   let a = abs(dir);
   var uv: vec2f; var face = 1.0;
@@ -356,7 +366,7 @@ fn lakeReflection(pw: vec3f, R: vec3f, L: vec3f, up: vec3f) -> vec3f {
   let th = traceFar(pw + vec3f(0.0, 0.4, 0.0), R, 16.0, 42);
   if (th > 0.0) {
     let hit = pw + R * th;
-    refl = applyFog(shadeFar(hit, sunAtAlt(hit.y), L, up), pw.y, R, th);
+    refl = applyFog(shadeFar(hit, sunAtAlt(hit.y), L, up), pw.y, R, th, 1.0);
   }
   return refl;
 }
@@ -539,6 +549,17 @@ fn water(bed: vec3f, ray: vec3f, tw: f32, depthW: f32, L: vec3f, noise: f32, fra
       let open = terrainSun(p).x * cloudShadow(p);
       ambient += diffC / PI * vec3f(1.12, 1.06, 0.62) * sunE * (0.26 * mat.b * mat.b * open * (1.0 - shadow));
     }
+  } else if (model == ${MODEL.ROAD}) {
+    // asphalt: the tops of the stones, polished by the tyres, are a second, much smoother facet population over a
+    // share (param) of the surface. Their lobe is what makes a road glare toward a low sun and take on the sky's
+    // sheen toward the horizon; the rough binder around them keeps the base lobe.
+    let ra = 0.26 * 0.26 + min(0.5 * nvar, 0.18) * 0.25;
+    let F2 = F_Schlick1(0.045, vh);
+    let polish = sat(param) * (1.0 - metal);
+    let spec2 = F2 * D_GGX(nh, ra) * V_Smith(nv, nl, ra) * nl;
+    direct = direct * (1.0 - polish * F2) + vec3f(spec2 * polish);
+    let env2 = textureSampleLevel(envCube, lin, normalize(mix(R, N, ra)), 0.35 * ${(PROBE_MIPS - 1).toFixed(1)}).rgb * horizon;
+    envSpec = mix(envSpec, (env2 * (1.0 - ssr.a) + ssr.rgb) * specOcclusion(nv, ao, 0.35) * envBRDF(vec3f(0.045), 0.35, nv), polish * 0.6);
   } else if (model == ${MODEL.CLEARCOAT}) {
     // lacquer over the base layer: fixed F0 0.04, smooth
     let cr = 0.045; let ca = cr * cr;
@@ -569,7 +590,11 @@ fn water(bed: vec3f, ray: vec3f, tw: f32, depthW: f32, L: vec3f, noise: f32, fra
 
   if (depth <= 0.0) {
     let sc = screenClouds(in.uv, ray);
-    var sky = skyRad(ray) * sc.a + sc.rgb;
+    // the sky's light scattered below the cloud base is shaded by the clouds as the haze is: about a fifth of the
+    // air's light above the valley, but most of the haze's, which is what the sky toward the sun is made of
+    let tw = max(dot(ray, L), 0.0);
+    let share = mix(0.18, 0.55, tw * tw) * (1.0 - 0.5 * max(ray.y, 0.0));
+    var sky = skyRad(ray) * sc.a * mix(1.0, shaftAt(in.uv), share) + sc.rgb;
     let clear = sc.a;
     // sun disc: keeps the hue of the transmitted light, clipped to a displayable peak
     let sunE = view.sunColor.rgb;
@@ -598,7 +623,7 @@ fn water(bed: vec3f, ray: vec3f, tw: f32, depthW: f32, L: vec3f, noise: f32, fra
     let tw = (view.camPos.y - ff.lake) / -ray.y;
     if (tw < dist) { color = water(color, ray, tw, dist - tw, L, noise, in.pos.xy, view.camRight.w / depth); fogDist = tw; }
   }
-  color = applyFog(color, view.camPos.y, ray, fogDist);
+  color = applyFog(color, view.camPos.y, ray, fogDist, shaftAt(in.uv));
   // high ground seen through or behind the cloud layer
   if (cu.march.w > 0.5 && ray.y > 0.0 && p.y > cu.layer.x - 400.0) {
     let suv = stableUV(in.uv);

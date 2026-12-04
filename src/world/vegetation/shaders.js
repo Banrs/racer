@@ -148,7 +148,7 @@ struct ShadowOut {
   return o;
 }
 
-struct VegS { albedo: vec3f, N: vec3f, alpha: f32, rough: f32, ao: f32, param: f32, model: f32 }
+struct VegS { albedo: vec3f, N: vec3f, alpha: f32, rough: f32, ao: f32, param: f32, model: f32, fuzz: f32 }
 struct VegGrad { px: vec3f, py: vec3f, ux: vec2f, uy: vec2f }
 fn vegGrad(in: VOut) -> VegGrad {
   return VegGrad(dpdx(in.world), dpdy(in.world), dpdx(in.uv), dpdy(in.uv));
@@ -163,7 +163,7 @@ fn vegSurface(in: VOut, toEye: vec3f, dist: f32, grad: VegGrad) -> VegS {
   var Ng = select(Nv, cp / cpl, cpl > 1e-10);
   if (dot(Ng, toEye) < 0.0) { Ng = -Ng; }
   var o: VegS;
-  o.alpha = 1.0; o.rough = 0.8; o.ao = 1.0; o.param = 0.0; o.model = ${MODEL.LIT}.0;
+  o.alpha = 1.0; o.rough = 0.8; o.ao = 1.0; o.param = 0.0; o.model = ${MODEL.LIT}.0; o.fuzz = 0.0;
   let code = in.code;
   // tangent frame from derivatives around the vertex normal (bark) or the card plane (foliage)
   let Nf = select(Nv, Ng, code >= ${8}u);
@@ -177,12 +177,18 @@ fn vegSurface(in: VOut, toEye: vec3f, dist: f32, grad: VegGrad) -> VegS {
     let lvl = max(0.0, 0.5 * log2(max(dot(dux * sz, dux * sz), dot(duy * sz, duy * sz))));
     let ta = textureSampleGrad(sprayA, vsamp, in.uv, layer, dux, duy);
     let tn = textureSampleGrad(sprayN, vsamp, in.uv, layer, dux, duy);
-    // coverage keeps its weight as the texture minifies (alpha-tested mips otherwise thin out)
+    // coverage keeps its weight as the texture minifies (alpha-tested mips otherwise thin out). Once the needles
+    // are smaller than a pixel the outline of a spray is no longer a line but a fringe of partial coverage: the
+    // test against a fixed level (crisp needles close up) becomes a dithered one (fuzz) that the temporal filter
+    // resolves into a soft fringe, so a crown reads as needles rather than a stack of solid green fronds.
+    o.fuzz = smoothstep(1.2, 3.2, lvl);
     o.alpha = ta.a * (1.0 + lvl * 0.42);
     let nt = tn.xy * 2.0 - 1.0;
-    // the crown normal gives the volume, the card and needles the detail; detail fades with distance
-    let det = mix(0.85, 0.35, sat(dist / 60.0));
-    o.N = normalize(Nv * 0.65 + Ng * 0.35 + (Tn * nt.x - Bn * nt.y) * det);
+    // the crown normal gives the volume, the needles the detail (fading with distance). The card's own plane is
+    // kept to a trace: a spray is thousands of needles at every angle, not a flat leaf, and shading by the plane
+    // lit every card as one facet with a hard edge, a low-polygon look.
+    let det = mix(0.7, 0.3, sat(dist / 60.0));
+    o.N = normalize(Nv * 0.85 + Ng * 0.12 + (Tn * nt.x - Bn * nt.y) * det);
     var col = ta.rgb * in.look.rgb;
     // sprays differ: some darker and bluer, some brighter
     let r = in.col.a;
@@ -233,7 +239,7 @@ fn vegSurface(in: VOut, toEye: vec3f, dist: f32, grad: VegGrad) -> VegS {
   let dist = length(toEye);
   let S = vegSurface(in, toEye / dist, dist, grad);
   let alphaNoise = ign(in.pos.yx, view.camUp.w);
-  if (S.alpha < 0.5 + (alphaNoise - 0.5) * 0.3) { discard; }
+  if (S.alpha < mix(0.5 + (alphaNoise - 0.5) * 0.3, alphaNoise * 0.9 + 0.05, S.fuzz)) { discard; }
   var s = surfaceDefault();
   s.albedo = S.albedo; s.N = S.N; s.roughness = S.rough; s.ao = S.ao; s.model = S.model; s.param = S.param;
   return packG(s, velocityFrom(in.cur, in.prev));

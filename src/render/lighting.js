@@ -549,6 +549,17 @@ fn water(bed: vec3f, ray: vec3f, tw: f32, depthW: f32, L: vec3f, noise: f32, fra
       let open = terrainSun(p).x * cloudShadow(p);
       ambient += diffC / PI * vec3f(1.12, 1.06, 0.62) * sunE * (0.26 * mat.b * mat.b * open * (1.0 - shadow));
     }
+  } else if (model == ${MODEL.ROAD}) {
+    // asphalt: the tops of the stones, polished by the tyres, are a second, much smoother facet population over a
+    // share (param) of the surface. Their lobe is what makes a road glare toward a low sun and take on the sky's
+    // sheen toward the horizon; the rough binder around them keeps the base lobe.
+    let ra = 0.2 * 0.2 + min(0.5 * nvar, 0.18) * 0.25;
+    let F2 = F_Schlick1(0.045, vh);
+    let polish = sat(param) * (1.0 - metal);
+    let spec2 = F2 * D_GGX(nh, ra) * V_Smith(nv, nl, ra) * nl;
+    direct = direct * (1.0 - polish * F2) + vec3f(spec2 * polish);
+    let env2 = textureSampleLevel(envCube, lin, normalize(mix(R, N, ra)), 0.32 * ${(PROBE_MIPS - 1).toFixed(1)}).rgb * horizon;
+    envSpec = mix(envSpec, (env2 * (1.0 - ssr.a) + ssr.rgb) * specOcclusion(nv, ao, 0.3) * envBRDF(vec3f(0.045), 0.3, nv), polish);
   } else if (model == ${MODEL.CLEARCOAT}) {
     // lacquer over the base layer: fixed F0 0.04, smooth
     let cr = 0.045; let ca = cr * cr;

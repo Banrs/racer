@@ -13,7 +13,9 @@ const DEPTH_FORMAT = 'depth32float';
 const HDR_FORMAT = 'rgba16float';
 const SHADOW_FORMAT = 'depth32float';
 
-const MODEL = { LIT: 0, FOLIAGE: 1, CLEARCOAT: 2, GRASS: 3 };      // GRASS shades as foliage but takes little screen-space occlusion
+// GRASS shades as foliage but takes little screen-space occlusion. ROAD: asphalt, a two-scale surface (param = the
+// share of it that is the tyre-polished tops of the stones, a second, smoother specular lobe over the rough binder).
+const MODEL = { LIT: 0, FOLIAGE: 1, CLEARCOAT: 2, GRASS: 3, ROAD: 4 };
 
 // View uniform: mat4s then vec4s only, so the JS side writes plain float offsets.
 const VIEW_FLOATS = 112;

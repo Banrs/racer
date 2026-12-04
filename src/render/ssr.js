@@ -562,7 +562,7 @@ fn canopyPass(ro: vec3f, rd: vec3f, tEnd: f32) -> f32 {
     let h = q.y - groundH(q.xz);
     od += f * smoothstep(0.5, 3.0, h) * (1.0 - smoothstep(20.0, 28.0, h)) * dt;
   }
-  return exp(-od * 0.08);
+  return exp(-od * 0.065);
 }
 // One bounce of diffuse light for every pixel of a half-resolution grid: cosine-distributed rays, first through the
 // depth pyramid (what the screen shows answers with its own light from the last frame, which carries that frame's
@@ -591,8 +591,9 @@ fn canopyPass(ro: vec3f, rd: vec3f, tEnd: f32) -> f32 {
   let r0 = ign(vec2f(id.xy), fr);
   let r1 = fract(hash21(vec2f(id.xy) * 1.31 + fract(fr * 0.6180339) * 97.0));
   let up = textureSampleLevel(irrSky, lin, vec3f(0.0, 1.0, 0.0), 0.0).rgb;
-  // the light the forest gives back where a ray ends in it: dark needles lit by the sky above and a little sun
-  let canopyRad = vec3f(0.035, 0.055, 0.025) * (up * 0.8 + view.sunColor.rgb * max(view.sunDir.y, 0.0) * 0.08 / PI);
+  // the light the forest gives back where a ray ends in it: needles lit by the sky and, in the crowns' sunlit outer
+  // layer that most rays meet first, by a share of the sun
+  let canopyRad = vec3f(0.05, 0.085, 0.032) * (up + view.sunColor.rgb * (max(view.sunDir.y, 0.0) * view.sunDir.w * 0.3 / PI));
   var sum = vec3f(0.0);
   for (var i = 0; i < n; i++) {
     let w = sampleCosHemisphere(onb, fract(r0 + f32(i) / f32(n)), fract(r1 + f32(i) * 0.7548777));

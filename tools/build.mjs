@@ -50,36 +50,70 @@ function resolve(from, spec) {
   return id;
 }
 
-// One ES module -> { deps, code } where code is the body of its registry entry.
+// One ES module -> { deps, imports, exported, code } where code is the body of its registry entry.
 function transform(id, text, node = false) {
   const lines = text.split('\n');
   if (lines.at(-1) === '') lines.pop();
-  const deps = [];
+  const deps = [], imports = [], locals = new Set();
   let exported = null;
+  const declared = new Set();
+  for (const line of lines) {
+    const d = line.match(/^(?:export\s+)?(?:async\s+)?(?:function|class|const|let|var)\s+(.+)$/);
+    if (!d) continue;
+    for (const part of d[1].split(',')) {
+      const n = part.trim().match(/^([A-Za-z_$][\w$]*)/);
+      if (n) declared.add(n[1]);
+    }
+  }
   const out = lines.map((line, i) => {
     if (line.startsWith('import ')) {
       const d = node && IMPORT_DEFAULT.exec(line);
-      if (d) return `const ${d[1]} = require('${d[2]}');`;
+      if (d) { locals.add(d[1]); return `const ${d[1]} = require('${d[2]}');`; }
       const m = IMPORT.exec(line);
       if (!m) throw new BuildError(`${id}:${i + 1}: unsupported import form`);
-      const bindings = names(m[1]).map((n) => n.replace(/^(\S+) as (\S+)$/, '$1: $2'));
+      const specs = names(m[1]).map((n) => {
+        const [name, local = name] = n.split(/\s+as\s+/);
+        return { name, local };
+      });
+      const bindings = specs.map(({ name, local }) => name === local ? name : `${name}: ${local}`);
+      for (const { local } of specs) locals.add(local);
       if (node && m[2].startsWith('node:')) return `const { ${bindings.join(', ')} } = require('${m[2]}');`;
       const dep = resolve(id, m[2]);
       deps.push(dep);
+      for (const { name } of specs) imports.push({ dep, name });
       return `const { ${bindings.join(', ')} } = __m["${dep}"];`;
     }
     if (line.startsWith('export ')) {
       const m = EXPORT.exec(line);
       if (!m || i !== lines.length - 1) throw new BuildError(`${id}:${i + 1}: exports must be one \`export { ... };\` line at the end`);
       exported = names(m[1]);
+      for (const name of exported) {
+        if (!locals.has(name) && !declared.has(name)) throw new BuildError(`${id}:${i + 1}: exported name "${name}" is not declared`);
+      }
       return null;
     }
     return line;
   }).filter((line) => line !== null);
   out.push(exported && exported.length ? `return { ${exported.join(', ')} };` : 'return {};');
-  return { deps, code: out.join('\n') + '\n' };
+  return { deps, imports, exported, code: out.join('\n') + '\n' };
 }
 
+// Every imported binding must exist in the dependency export list; every .js file in src/ must be reachable.
+function validateBuild(modules, own = new Map()) {
+  const lookup = (id) => own.get(id) || modules.get(id);
+  for (const [id, mod] of [...modules, ...own]) {
+    for (const { dep, name } of mod.imports) {
+      const target = lookup(dep);
+      if (!target) throw new BuildError(`${id}: cannot resolve ${dep}`);
+      if (!target.exported?.includes(name)) throw new BuildError(`${id}: imports "${name}" from ${dep}, which does not export it`);
+    }
+  }
+  for (const file of fs.readdirSync(SRC, { recursive: true })) {
+    const id = String(file).split(path.sep).join('/');
+    if (!id.endsWith('.js')) continue;
+    if (!modules.has(id)) throw new BuildError(`src/${id} is not reachable from ${ENTRY}`);
+  }
+}
 function build({ carassets, singlePlayer, level = 6 } = {}) {
   const modules = new Map();
   const order = [];
@@ -102,6 +136,7 @@ function build({ carassets, singlePlayer, level = 6 } = {}) {
       'url(data:font/woff2;base64,' + fs.readFileSync(path.join(SRC, file)).toString('base64') + ')');
   if (template.split(PLACEHOLDER).length !== 2) throw new BuildError(`src/index.html must contain ${PLACEHOLDER.trim()} once`);
   const server = singlePlayer ? null : serverModules(modules);
+  validateBuild(modules, server?.own);
   // the build's version: a hash of all the code (game and server). Network players must have the same one.
   const hash = createHash('sha256');
   for (const id of order) hash.update(modules.get(id).code);

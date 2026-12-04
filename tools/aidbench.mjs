@@ -10,7 +10,6 @@
 //   brake    300 -> 100 km/h at full pedal                              -> distance, peak front/rear slip ratio
 // Columns: spin = time with a rear slip ratio over 1.25 x its peak (s); kMax = peak rear slip ratio / its peak;
 // cut = mean TC drive factor while on the throttle; aMax rear slip angle / its peak.
-import { pathToFileURL } from 'node:url';
 import { circuitById, DEFAULT_CIRCUIT } from '../src/world/circuits/index.js';
 import { prepareCircuit } from '../src/world/track/surveyedroad.js';
 import { getTrack } from '../src/world/track/track.js';

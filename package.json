@@ -9,7 +9,8 @@
     "build": "node tools/build.mjs",
     "check": "node tools/build.mjs --check",
     "test": "node --test test/*.test.mjs",
-    "serve": "node server/main.mjs"
+    "serve": "node server/main.mjs",
+    "lint": "node tools/lint.mjs --check"
   },
   "devDependencies": {
     "playwright": "^1.63.0"

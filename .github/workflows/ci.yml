@@ -15,6 +15,7 @@ jobs:
         with: { node-version: 22 }
       - name: Alpenglow.html is built from src/
         run: npm run check
+      - run: npm run lint
       - run: npm test
 
   # Opt-in only: GitHub's CPU-only runners execute WebGPU on SwiftShader, which takes tens of minutes.

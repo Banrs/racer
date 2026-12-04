@@ -5,7 +5,7 @@
 import { gpu, shader, renderPipeline, buffer, uniformBuffer, bindGroup } from '../../gpu/device.js';
 import { aabbInFrustum, mulberry32, clamp, lerp, saturate } from '../../core/math.js';
 import { WGSL_VIEW, WGSL_COMMON, WGSL_GBUFFER, WGSL_FRAME_BINDINGS, frameBindGroupLayout, gbufferTargets, DEPTH_MAIN, MODEL } from '../../render/common.js';
-import { MAT } from '../../render/textures.js';
+import { MAT, MAT_LOD_SHIFT } from '../../render/textures.js';
 import { SURF, KERB_W, GRAVEL_INSET, GRAVEL_OUTSET, SHELF } from '../track/track.js';
 import { TERRAIN } from '../terrain/terraingen.js';
 import { blocked } from '../terrain/sites.js';
@@ -108,7 +108,7 @@ fn windGust(ph: f32, z: f32, fb: f32) -> f32 {
 @fragment fn fs(in: VOut, @builtin(front_facing) front: bool) -> GOut {
   // the colour of the turf under the tuft, as the ground shaders compute it (see meadow())
   let xz = in.root.xy;
-  let base = textureSampleLevel(matAlbedo, sampAniso, xz / 2.3, ${MAT.GRASS}, 3.5).rgb;
+  let base = textureSampleLevel(matAlbedo, sampAniso, xz / 2.3, ${MAT.GRASS}, ${(3.5 + MAT_LOD_SHIFT).toFixed(1)}).rgb;
   let m60 = textureSampleLevel(noiseTex, sampAniso, xz / 233.0 + vec2f(0.37, 0.11), 0.0);
   let m9 = textureSampleLevel(noiseTex, sampAniso, xz / 31.0 + vec2f(0.71, 0.53), 0.0);
   var gt = mix(vec3f(0.80, 1.0, 0.70), vec3f(1.25, 1.12, 0.62), sat(m60.g * 1.3 - 0.25 + m9.r * 0.3));

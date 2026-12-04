@@ -190,31 +190,36 @@ class Renderer {
     const t = q === 'auto' || !q ? 'high' : q;
     let rebind = false;
     // reflections: the roughest surface traced and the trace length
-    this.ssr.maxRough = { medium: 0.4, high: 0.62, ultra: 0.75 }[t] || 0.6;
+    this.ssr.maxRough = { medium: 0.4, high: 0.62, ultra: 1.0 }[t] || 0.6;
     // rays the screen cannot answer are traced through the world on High and Ultra (Medium: screen space only)
     this.ssr.world = t === 'high' || t === 'ultra';
     // Ultra traces a ray for every pixel, the other tiers one per 2 x 2 (a new size or enable toggle means new bindings)
     if (this.ssr.setQuality(t !== 'low', t === 'ultra' ? 1 : 2)) rebind = true;
-    this.ssr.iterations = { medium: 36, high: 56, ultra: 80 }[t] || 56;
+    this.ssr.iterations = { medium: 36, high: 56, ultra: 128 }[t] || 56;
     // sun shadows: cascade resolution, and how far the last cascade reaches (large structures keep their shadows
     // out to 750 m on High and Ultra); a new resolution makes everything that sampled the cascades rebind
-    const res = { low: 1024, medium: 2048, high: 2048, ultra: 4096 }[t] || 2048;
+    const res = { low: 1024, medium: 2048, high: 2048, ultra: 8192 }[t] || 2048;
     // (the third cascade is the last that can hold something a metre high: it reaches 220 m, where a barrier's
     // shadow is a pixel or two)
     this.shadows.splits = t === 'low' || t === 'medium' ? [0.1, 13, 46, 180, 520] : [0.1, 14, 52, 220, 750];
-    this.shadows.casterDistance = t === 'low' || t === 'medium' ? 700 : 950;
+    this.shadows.casterDistance = t === 'low' || t === 'medium' ? 700 : t === 'ultra' ? 1400 : 950;
     if (this.shadows.setResolution(res)) { this.lights.version++; this.gi.bindTrace(); }
     // ground bounce: rays per pixel (Low: an analytic stand-in in the lighting pass)
     if (this.gi.setEnabled(t !== 'low')) rebind = true;
-    this.gi.rays = { medium: 1, high: 2, ultra: 4 }[t] || 2;
+    this.gi.rays = { medium: 1, high: 2, ultra: 8 }[t] || 2;
     // screen-space bounce off what is on screen: march length (m) and steps per ray (Medium: the ground plane only)
-    this.gi.march = t === 'medium' ? 0 : t === 'ultra' ? 14 : 10;
-    this.gi.steps = t === 'ultra' ? 16 : 12;
+    this.gi.march = t === 'medium' ? 0 : t === 'ultra' ? 24 : 10;
+    this.gi.steps = t === 'ultra' ? 24 : 12;
     // ambient occlusion: horizon slices x steps per pixel (the denoiser accumulates them over frames)
-    [this.ssao.slices, this.ssao.steps] = { low: [2, 3], medium: [2, 4], high: [3, 5], ultra: [5, 7] }[t] || [3, 5];
+    [this.ssao.slices, this.ssao.steps] = { low: [2, 3], medium: [2, 4], high: [3, 5], ultra: [8, 12] }[t] || [3, 5];
     // sky occlusion traced through the venue (roofs, garages, walls): rays per pixel; Low and Medium go without
-    this.skyvis.rays = t === 'ultra' ? 4 : 1; this.skyvis.maxDist = t === 'ultra' ? 70 : 45;
-    if (this.skyvis.setEnabled(t === 'high' || t === 'ultra')) rebind = true;
+    this.skyvis.rays = t === 'ultra' ? 8 : 1; this.skyvis.maxDist = t === 'ultra' ? 150 : 45;
+    // Ultra traces the diffuse light itself (ssr.runGI): sky, occlusion and bounce in one, so the venue's sky
+    // occlusion pass is not needed there
+    this.rtgi = t === 'ultra';
+    this.clouds.rtgi = this.rtgi;
+    this.ssr.giRays = 3;
+    if (this.skyvis.setEnabled(t === 'high')) rebind = true;
     if (rebind && this.targets) this._bindLighting();
   }
 
@@ -348,7 +353,7 @@ class Renderer {
     if (!view.first && (mv > Math.max(12, 160 * dt) || turn < 0.82)) { view.first = true; this.resetHistory = true; }
     view.set(camWorld, this._proj, jx, jy, this.width, this.height, this.near);
     // level-of-detail scale: how large a metre looks on screen relative to 1080 lines at a 55 degree field of view
-    this.lodScale = clamp((this.height / 1080) * Math.tan(27.5 * DEG) / Math.tan(this.fovY / 2) * this.lodBias, 0.45, 3);
+    this.lodScale = clamp((this.height / 1080) * Math.tan(27.5 * DEG) / Math.tan(this.fovY / 2) * this.lodBias, 0.45, 5);
     const vd = view.data;
     vd[V.camPos + 3] = this.time; vd[V.camUp + 3] = this.frame; vd[V.camFwd + 3] = Math.max(dt, 1e-4);
     // the previous frame's motion vectors (velocity history) were measured over its own dt: frame times vary, and the
@@ -445,7 +450,8 @@ class Renderer {
     this.ssao.run(enc, this.resetHistory);
     this.skyvis.run(enc, this.resetHistory);
     this.ssr.run(enc, 1 - this.post.flip, this.resetHistory);
-    this.gi.run(enc, 1 - this.post.flip, this.resetHistory);
+    const traced = this.rtgi && this.gi.raw && this.ssr.runGI(enc, 1 - this.post.flip, this.gi.raw);
+    this.gi.run(enc, 1 - this.post.flip, this.resetHistory, traced);
     this.clouds.run(enc);
     this.vol.run(enc);
     drawFullscreen(enc, this.lighting.pipeline, [this.litView], [this.lightGroup.lit], 'lighting', [0, 0, 0, 1]);

@@ -110,7 +110,9 @@ fn ssaoAt(fragPos: vec2f, z: f32) -> vec4f {
 }
 // Ground bounce (half resolution, rgb = E / pi from the lower hemisphere), depth-aware upsample. Where it was not
 // computed (a = 0: tier off, sky, or a ground point), an analytic stand-in: the ground plane's share of the view.
-fn groundBounce(fragPos: vec2f, z: f32, N: vec3f) -> vec3f {
+// rgb: the bounce (or, with ray-traced diffuse light, all the diffuse light arriving), a: 1 where the GI pass
+// answered this pixel, 0 where the analytic stand-in fills in
+fn groundBounce(fragPos: vec2f, z: f32, N: vec3f) -> vec4f {
   let f = (fragPos - 0.5) * 0.5;
   let i0 = vec2i(floor(f)); let w = fract(f);
   let dim = vec2i(textureDimensions(giTex)) - vec2i(1);
@@ -123,7 +125,8 @@ fn groundBounce(fragPos: vec2f, z: f32, N: vec3f) -> vec3f {
   } }
   let skyUp = textureSampleLevel(irrCube, lin, vec3f(0.0, 1.0, 0.0), 0.0).rgb;
   let analytic = vec3f(0.11, 0.115, 0.09) * (view.sunColor.rgb * max(view.sunDir.y, 0.0) * view.sunDir.w / PI + skyUp) * sat(-N.y * 0.5 + 0.5) * 0.85;
-  return select(analytic, sum / max(wsum, 1e-6), valid > 0.5 && wsum > 1e-5);
+  let ok = valid > 0.5 && wsum > 1e-5;
+  return select(vec4f(analytic, 0.0), vec4f(sum / max(wsum, 1e-6), 1.0), ok);
 }
 // Multiple-bounce approximation for ambient occlusion (Jimenez et al. 2016): light bounced inside the occluded
 // region brightens bright materials' crevices.
@@ -481,7 +484,10 @@ fn water(bed: vec3f, ray: vec3f, tw: f32, depthW: f32, L: vec3f, noise: f32, fra
   var direct = (diffC / PI * (vec3f(1.0) - F) + spec) * nl;
   // ---- ambient
   // sky from the probe (upper hemisphere), plus light bounced off the ground below
-  let bounce = groundBounce(in.pos.xy, view.camRight.w / depth, N);
+  let gb = groundBounce(in.pos.xy, view.camRight.w / depth, N);
+  // ray-traced diffuse light (Ultra): the GI pass traced the whole sphere, sky and occlusion included
+  let rtgi = cu.extra.w > 0.5 && gb.a > 0.5;
+  let bounce = select(gb.rgb, vec3f(0.0), rtgi);
   if (dbg == 16) { return vec4f(bounce * 4.0, 1.0); }
   let irr = textureSampleLevel(irrCube, lin, Nb, 0.0).rgb;
   let R = reflect(ray, N);
@@ -500,6 +506,10 @@ fn water(bed: vec3f, ray: vec3f, tw: f32, depthW: f32, L: vec3f, noise: f32, fra
   // passes darken (they already took that sky away), but not under a car (carVis), which the bounce cannot see
   let aoMB = aoMultiBounce(ao, albedo);
   var ambient = diffC * (irr * aoMB + bounce * mix(aoMB, vec3f(carVis.x), 0.7));
+  // (the traced rays know the venue, the cars and the land; the screen-space occlusion keeps only its finest scale:
+  // creases and contact a half-resolution ray grid cannot resolve)
+  let rtAO = mix(vec3f(1.0), aoMB, 0.35);
+  if (rtgi) { ambient = diffC * gb.rgb * rtAO; }
   var transSun = vec3f(0.0);
 
   if (foliage) {
@@ -520,6 +530,7 @@ fn water(bed: vec3f, ray: vec3f, tw: f32, depthW: f32, L: vec3f, noise: f32, fra
     transSun = trans / PI * sunE * through;
     let irrBack = textureSampleLevel(irrCube, lin, -N, 0.0).rgb;
     ambient = diffC * ((irr * 0.72 + irrBack * 0.28) * ao + bounce * mix(ao, 1.0, 0.5));
+    if (rtgi) { ambient = diffC * (gb.rgb * 0.72 * rtAO + irrBack * 0.28 * ao); }
     envSpec *= 0.4;
     // a crown in the sun is not black on its shaded side: needles pass the light on to one another. The share that
     // reaches a shaded needle falls with how deep it sits (the baked occlusion), and none of it exists where the

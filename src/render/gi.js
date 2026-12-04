@@ -23,7 +23,7 @@ import { WGSL_SHADOW_U, WGSL_SHADOW_TAP } from './shadows.js';
 const WGSL_GI_U = /* wgsl */`
 struct GiU {
   p0: vec4f,       // x = rays per pixel, y = max ray length (m), z = temporal blend (1 = none), w = ground albedo scale
-  p1: vec4f,       // x = screen march length (m), y = march steps, zw = unused
+  p1: vec4f,       // x = screen march length (m), y = march steps, z = history clamp (sigmas), w = unused
   near: vec4f,     // xy = near height map origin (world xz), z = near map size (m), w = resolution
 }`;
 
@@ -206,7 +206,7 @@ ${WGSL_TEMPORAL}
       if (h.a > 0.0 && abs(h.a - pz) < pz * 0.04) {
         let mean = m1 / max(cnt, 1.0);
         let sig = sqrt(max(m2 / max(cnt, 1.0) - mean * mean, vec3f(0.0)));
-        let hv = clamp(h.rgb, mean - sig * 2.0 - vec3f(1e-3), mean + sig * 2.0 + vec3f(1e-3));
+        let hv = clamp(h.rgb, mean - sig * gu.p1.z - vec3f(1e-3), mean + sig * gu.p1.z + vec3f(1e-3));
         v = mix(hv, v, mix(gu.p0.z, 0.4, sat(rp.speed * dtScale60() / 30.0)));
       }
     }
@@ -214,12 +214,43 @@ ${WGSL_TEMPORAL}
   textureStore(outTex, q, vec4f(hdr3(max(v, vec3f(0.0))), z));
 }`;
 
+// Edge-aware spread after the temporal pass (a-trous, taps two texels apart): the history keeps the unspread result,
+// the lighting pass reads this one. Weights fall with the depth and normal difference to the centre.
+const BLUR_CS = /* wgsl */`
+${WGSL_VIEW}
+${WGSL_COMMON}
+@group(0) @binding(0) var<uniform> view: View;
+@group(0) @binding(1) var src: texture_2d<f32>;
+@group(0) @binding(2) var gNormal: texture_2d<f32>;
+@group(0) @binding(3) var outTex: texture_storage_2d<rgba16float, write>;
+@compute @workgroup_size(8, 8) fn blur(@builtin(global_invocation_id) id: vec3u) {
+  let od = vec2i(textureDimensions(outTex));
+  let q = vec2i(id.xy);
+  if (q.x >= od.x || q.y >= od.y) { return; }
+  let c0 = textureLoad(src, q, 0);
+  let z = c0.a;
+  if (z <= 0.0) { textureStore(outTex, q, c0); return; }
+  let full = vec2i(view.size.xy) - 1;
+  let n0 = octDecode(textureLoad(gNormal, min(q * 2, full), 0).xy);
+  var sum = vec3f(0.0); var wsum = 0.0;
+  for (var y = -2; y <= 2; y++) { for (var x = -2; x <= 2; x++) {
+    let p = clamp(q + vec2i(x, y) * 2, vec2i(0), od - 1);
+    let t = textureLoad(src, p, 0);
+    if (t.a <= 0.0) { continue; }
+    let n = octDecode(textureLoad(gNormal, min(p * 2, full), 0).xy);
+    let w = exp(-0.18 * f32(x * x + y * y)) * pow(sat(dot(n, n0)), 16.0) / (0.02 + abs(t.a - z) / z * 30.0);
+    sum += t.rgb * w; wsum += w;
+  } }
+  textureStore(outTex, q, vec4f(sum / max(wsum, 1e-6), z));
+}`;
+
 class GI {
   constructor() { this.enabled = true; this.rays = 2; this.maxDist = 60; this.march = 10; this.steps = 12; this.albedo = 1; this.textures = []; }
   async init() {
-    [this.pTrace, this.pDenoise] = await Promise.all([
+    [this.pTrace, this.pDenoise, this.pBlur] = await Promise.all([
       computePassPipeline('gi-trace', TRACE_CS, 'trace'),
       computePassPipeline('gi-denoise', DENOISE_CS, 'denoise'),
+      computePassPipeline('gi-blur', BLUR_CS, 'blur'),
     ]);
     this.ubo = uniformBuffer('gi', 48);
     this._dummyView = texture('gi-dummy', 'rgba16float', 1, 1, { usage: GPUTextureUsage.TEXTURE_BINDING }).createView();
@@ -228,7 +259,7 @@ class GI {
   _free() {
     for (const t of this.textures) t.destroy();
     this.textures = [];
-    this.raw = this.out = this.hist = null;
+    this.raw = this.out = this.hist = this.final = null;
     this.gTrace = this.gDenoise = null;
     this.view = this._dummyView;
   }
@@ -249,10 +280,11 @@ class GI {
     const U = GPUTextureUsage;
     const use = U.TEXTURE_BINDING | U.STORAGE_BINDING | U.COPY_SRC | U.COPY_DST | U.RENDER_ATTACHMENT;
     const mkTex = (label) => texture(label, 'rgba16float', this.hw, this.hh, { usage: use });
-    this.raw = mkTex('gi-raw'); this.out = mkTex('gi'); this.hist = mkTex('gi-hist');
-    this.textures = [this.raw, this.out, this.hist];
-    this.view = this.out.createView();
+    this.raw = mkTex('gi-raw'); this.out = mkTex('gi-temporal'); this.hist = mkTex('gi-hist'); this.final = mkTex('gi');
+    this.textures = [this.raw, this.out, this.hist, this.final];
+    this.view = this.final.createView();
     this.gDenoise = bindGroup(this.pDenoise, 0, [viewUbo, this.ubo, this.raw, this.hist, velView, this.out]);
+    this.gBlur = bindGroup(this.pBlur, 0, [viewUbo, this.out, normalView, this.final]);
     this.bindTrace();
   }
   // world-dependent inputs: shadows, the sky-only irradiance probe and the terrain's near height map
@@ -269,18 +301,21 @@ class GI {
       W.shadows.ubo, W.shadows.arrayView, sampler('shadow'), W.irrSkyView, W.terrain.heightNear, this.raw, R.velHistViews[i],
     ]));
   }
-  run(enc, latest, reset) {
+  // traced: the raw texture was filled by the ray-traced diffuse pass (ssr.runGI): denoise only, with a longer
+  // history and a looser clamp (one or two rays a pixel are noisy)
+  run(enc, latest, reset, traced = false) {
     if (!this.enabled || !this.out) return;
     const N = this._world?.nearInfo;
-    gpu.device.queue.writeBuffer(this.ubo, 0, new Float32Array([this.rays, this.maxDist, reset ? 1 : 0.1, this.albedo, this.march, this.steps, 0, 0, ...(N || [0, 0, 1, 1])]));
+    gpu.device.queue.writeBuffer(this.ubo, 0, new Float32Array([this.rays, this.maxDist, reset ? 1 : traced ? 0.06 : 0.1, this.albedo, this.march, this.steps, traced ? 3 : 2, 0, ...(N || [0, 0, 1, 1])]));
     if (!this.gTrace) {
-      if (!this.cleared) { clearTextures(enc, 'gi-clear', [this.out, this.hist]); this.cleared = true; }
+      if (!this.cleared) { clearTextures(enc, 'gi-clear', [this.out, this.hist, this.final]); this.cleared = true; }
       return;
     }
     this.cleared = false;
     const c = enc.beginComputePass({ label: 'gi' });
-    dispatch2D(c, this.pTrace, this.gTrace[latest], this.hw, this.hh);
+    if (!traced) dispatch2D(c, this.pTrace, this.gTrace[latest], this.hw, this.hh);
     dispatch2D(c, this.pDenoise, this.gDenoise, this.hw, this.hh);
+    dispatch2D(c, this.pBlur, this.gBlur, this.hw, this.hh);
     c.end();
     enc.copyTextureToTexture({ texture: this.out }, { texture: this.hist }, [this.hw, this.hh]);
   }

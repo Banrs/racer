@@ -34,6 +34,7 @@ const SM = {
   CLAD: 26,      // wall of flat panels (painted metal or precast), uv metres: joints every 1.5 m x 3.2 m, weathered
   DECK: 27,      // profiled metal roof deck seen from below, uv metres (ribs across uv.x)
   SHUTTER: 28,   // roller shutter door, uv metres (slats across uv.y)
+  LED: 29,       // LED display board (perimeter boards, grandstand fascia ribbons): uv = atlas coordinates of the artwork
   PERSON: 21,    // one spectator: a quad whose four corners all sit at the seat (the top pair 2 m higher); the vertex
                  // shader stands the figure up toward the viewer. normal.xz faces the track, normal.y = -+1 (top) or
                  // -+0.5 (bottom) for the left / right corner, uv.x = seat index, tint as for FIGURE
@@ -446,6 +447,22 @@ fn standSeat(u: f32, tint: vec3f) -> vec3f {
     c = mix(c, vec3f(0.3, 0.27, 0.22), 0.3 * smoothstep(0.55, 1.0, cv) * (0.3 + 0.7 * nzw.g));
     s.N = normalize(N + sideVec(N) * (nzw.r - 0.5) * 0.14 + vec3f(0.0, (nzw.a - 0.5) * 0.08, 0.0));
     s.albedo = c; s.roughness = 0.3 + 0.2 * nzw.b;
+  } else if (m == ${SM.LED}) {
+    // LED display (perimeter boards and fascia ribbons of a circuit refurbished for the 2030s): the artwork is
+    // light, not paint, behind a matt black louvred face. About 4500 nits at full white as outdoor perimeter LED is
+    // driven by day (dimmed to a fifth at dusk by its light sensor), so it keeps its colour in shade and reads a
+    // little below sunlit paint at noon.
+    // Close up the 10 mm grid of diodes shows; once a pixel covers several, it is their average.
+    let signC = textureSampleGrad(signTex, sampAniso, uv, gx, gy).rgb * tint;
+    let q = vec2f(in.world.x + in.world.z, in.world.y) / 0.01;
+    let fq = max(abs(dpdx(q)) + abs(dpdy(q)), vec2f(1e-4));
+    let dq = abs(fract(q) - 0.5) * 2.0;
+    let dots = smoothstep(0.72 + fq.x, 0.72 - fq.x, dq.x) * smoothstep(0.72 + fq.y, 0.72 - fq.y, dq.y);
+    let fill = mix(dots, 0.52, sat(max(fq.x, fq.y) - 0.5));
+    // (the albedo carries the colour of the light; the face around the diodes is a dark matt black)
+    s.albedo = max(signC, vec3f(0.004)) * 0.12; s.roughness = 0.62;
+    s.emissive = mix(4500.0, 900.0, dusk) / 0.12 * fill / 0.52;
+    s.N = N;
   } else if (m == ${SM.BELT}) {
     let nz = noiseGrad(uv, gx, gy, vec2f(37.0));
     let nz3 = noiseGrad(uv, gx, gy, vec2f(2.2));

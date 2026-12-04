@@ -295,7 +295,7 @@ function buildStand(scene, lights, B, seed) {
         strip(S, k, k + 1, U.front, U.soffit, U.front, U.h0 + 0.4, SM.CLAD, COL.clad, toT(k), [uvA, 0, uvB, U.h0 + 0.4 - U.soffit]);
         if (k % 4 !== 3) {
           const t = Tk(k);
-          S.sign(W(k + 0.5, U.front - 0.04, (U.soffit + U.h0 + 0.4) / 2 + 0.1), [t[0] * B.sg, 0, t[2] * B.sg], 6.4, 0.95, SIGNS.brand((k >> 2) + seed + 2), [1, 1, 1], SM.BOARD, toT(k));
+          S.sign(W(k + 0.5, U.front - 0.04, (U.soffit + U.h0 + 0.4) / 2 + 0.1), [t[0] * B.sg, 0, t[2] * B.sg], 6.4, 0.95, SIGNS.brand((k >> 2) + seed + 2), [1, 1, 1], SM.LED, toT(k));
         }
         strip(S, k, k + 1, U.front - 0.02, U.soffit + 0.35, U.front - 0.02, U.soffit + 0.5, SM.LAMP, COL.lamp, toT(k), [1600, 0, 1600, 0]);
         strip(S, k, k + 1, U.front, U.h0 + 0.4, U.front + 0.25, U.h0 + 0.4, SM.CONCRETE, COL.concrete, UP);

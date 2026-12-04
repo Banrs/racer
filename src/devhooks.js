@@ -161,6 +161,21 @@ function installDevHooks(app, { canvas, frame, flowTick, feedAudio, handlers, sw
   // Circuit switch as the title menu does it (also persists the choice); resolves when the new world is up.
   app.switchCircuit = async (id) => { app.ui.setSetting('circuit', id); if (app.flow !== 'title') await switchCircuit(id); else while (isSwitching() || app.switching) await new Promise((r) => setTimeout(r, 50)); return { id: app.world.id, ms: app.timings.switch, mem: { ...gpu.mem } }; };
   app.gpuMem = () => ({ ...gpu.mem });
+  // HDR radiance (nits, before exposure) of the last rendered frame at screen points uv = [[u, v], ...] (0..1, top left).
+  app.pixels = async (uvs) => {
+    const r = app.renderer, tex = r.targets.hdr, d = gpu.device;
+    const buf = d.createBuffer({ size: 256 * uvs.length, usage: GPUBufferUsage.COPY_DST | GPUBufferUsage.MAP_READ });
+    const enc = d.createCommandEncoder();
+    uvs.forEach(([u, v], i) => enc.copyTextureToBuffer(
+      { texture: tex, origin: [Math.min(r.width - 1, Math.floor(u * r.width)), Math.min(r.height - 1, Math.floor(v * r.height))] },
+      { buffer: buf, offset: 256 * i, bytesPerRow: 256 }, [1, 1]));
+    d.queue.submit([enc.finish()]);
+    await buf.mapAsync(GPUMapMode.READ);
+    const h = new Uint16Array(buf.getMappedRange().slice(0));
+    buf.unmap(); buf.destroy();
+    const f16 = (x) => { const e = (x >> 10) & 31, m = x & 1023, s = x >> 15 ? -1 : 1; return s * (e === 0 ? m / 1024 * 2 ** -14 : e === 31 ? Infinity : (1 + m / 1024) * 2 ** (e - 15)); };
+    return uvs.map((_, i) => [0, 1, 2].map((c) => Math.round(f16(h[i * 128 + c]))));
+  };
   // Graphics benchmark: median GPU frame time (ms, native resolution, no upscaling) for every quality x size x view,
   // in a race paused 9 s after the start. views: sheet views (default: chase camera, pit straight, forest straight).
   // Returns { '<quality> <w>x<h>': { '<view>': { ms, top: [[pass, ms] x 6] } } } and restores the quality setting.

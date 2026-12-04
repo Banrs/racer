@@ -1,5 +1,5 @@
 // Carbon beside the sill: the vane behind the front wheel with its shelf, the fence ahead of the rear wheel, the floor
-// stay and the fixings of the undercut. Edges triangulated from photographs 003, 004, 006 and 007 (see HANDOFF.md).
+// stay and the fixings of the undercut. Edges triangulated from photographs 003, 004, 006 and 007.
 import { ZONE } from '../../carslot.js';
 import { analyticSurface, clamp, emitSurface, emitSweep, emitThickSurface, lerp, linspace, pchipPts, sstep5, vAdd, vLerp, vScale, vSub, vNorm, vCross } from './cad.js';
 

@@ -100,10 +100,10 @@ Each driver's own browser simulates their car, as in esports racing titles, so t
 
 ## Testing
 
-- `npm test`: runs [test/](../test/) (`net.test.mjs`, `race.test.mjs`, `server.test.mjs`, `start.test.mjs`, `driver.test.mjs`, `rb17-lights.test.mjs`), covering the race roles, the codec, clock sync and prediction, and server races including bot drivers and Le Mans starts.
+- `npm test`: the suite in [test/](../test/). The network parts are `net.test.mjs`, `server.test.mjs` and `start.test.mjs`. They cover the race roles, the codec, clock sync and prediction, and server races with bot drivers and Le Mans starts.
 - `node tools/bots.mjs --host --url ws://localhost:8642/net`: AI-driven network clients ([tools/bots.mjs](../tools/bots.mjs)), with latency and jitter per bot (`--latency 0,30,80 --jitter 5`). Drop `--host` to join a lobby a person hosts.
 - `node tools/netlag.mjs [--seconds 20] [--latency 0] [--jitter 0]`: measures remote-car lag (ms) and frame-to-frame stutter (cm) in-process ([tools/netlag.mjs](../tools/netlag.mjs)).
-- CI ([.github/workflows/ci.yml](../.github/workflows/ci.yml)): `npm run check`, `npm test`, and [tools/smoke.mjs](../tools/smoke.mjs). The smoke test hosts a lobby from headless Chromium with a bot, starts a race and drives off the grid, and saves screenshots as an artifact.
+- CI ([.github/workflows/ci.yml](../.github/workflows/ci.yml)): `npm run check` and `npm test` on every push. The browser smoke test, [tools/smoke.mjs](../tools/smoke.mjs), runs only when started by hand, because it is slow on GitHub's CPU-only runners. It hosts a lobby from headless Chromium with a bot, starts a race, drives off the grid, and saves screenshots as an artifact.
 - `node tools/headless.mjs [circuit]`: a race with no browser ([tools/headless.mjs](../tools/headless.mjs)), timed, with a hash of every car's pose. The same options in the same engine give the same hash, which checks that solo play is unchanged.
 
 ## Known limits

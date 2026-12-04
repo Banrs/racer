@@ -9,7 +9,11 @@ const MAT = {
   ASPHALT: 0, CONCRETE: 1, ROCK: 2, GRASS: 3, GRAVEL: 4, BARK: 5, FOREST_FLOOR: 6, SNOW: 7, DIRT: 8, GALV: 9, WOOD: 10,
 };
 const MAT_COUNT = 11;
-const MAT_SIZE = 512;
+// Material resolution: 1024 on desktop (sub-millimetre grit and pores resolve at 4K close to the camera; ~120 MB),
+// 512 on phones and tablets. MAT_LOD_SHIFT: mip levels above the 512 baseline (fixed-level samples add it).
+const PHONE = typeof navigator !== 'undefined' && (navigator.maxTouchPoints || 0) > 1 && typeof matchMedia === 'function' && matchMedia('(pointer: coarse)').matches;
+const MAT_SIZE = PHONE ? 512 : 1024;
+const MAT_LOD_SHIFT = Math.log2(MAT_SIZE / 512);
 const NOISE_SIZE = 1024;
 
 const WGSL_PERIODIC = /* wgsl */`
@@ -360,7 +364,7 @@ async function bakeTextures() {
   const mData = new Float32Array(MAT_COUNT * 64), nData = new Float32Array(MAT_COUNT * 64);
   for (let layer = 0; layer < MAT_COUNT; layer++) {
     mData[layer * 64] = layer;
-    nData[layer * 64] = strengths[layer]; nData[layer * 64 + 1] = 1 / MAT_SIZE;
+    nData[layer * 64] = strengths[layer] * (MAT_SIZE / 512); nData[layer * 64 + 1] = 1 / MAT_SIZE;
   }
   d.queue.writeBuffer(ubo, 0, mData);
   d.queue.writeBuffer(ubo2, 0, nData);
@@ -381,4 +385,4 @@ async function bakeTextures() {
   return { noise, matAlbedo, matNormal };
 }
 
-export { MAT, bakeTextures };
+export { MAT, MAT_SIZE, MAT_LOD_SHIFT, bakeTextures };

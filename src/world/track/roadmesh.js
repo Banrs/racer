@@ -341,25 +341,22 @@ fn rutH(t: vec4f) -> f32 {
     let a2 = lay(${MAT.ASPHALT}, rq * p.xz / 1.13 + vec2f(0.37, 0.61), rq * gx / 1.13, rq * gy / 1.13);
     let fine = nz2(p.xz / 2.7, gx / 2.7, gy / 2.7);
     var L = layMix(a1, a2, smoothstep(0.44, 0.56, nz2(p.xz / 5.3 + vec2f(0.21, 0.4), gx / 5.3, gy / 5.3).r));
-    // one modern, recently laid surface: no lane joints, saw cuts, cracks or patched sections. What a new surface
-    // does show: the passes of the paver (bands about 4.5 m wide along the track, each of a slightly different tone,
-    // meeting without a seam), a large-scale variation in tone, and weathering here and there.
+    // one surface, resurfaced this season: no lane joints, saw cuts, cracks or patched sections, no stains. What a
+    // new surface does show: the passes of the paver (bands about 4.5 m wide along the track, each a shade apart,
+    // meeting without a seam), and a faint large-scale variation in tone.
     let mLong = nz2(vec2f(s / 260.0, d / 37.0), vec2f(dux.x / 260.0, dux.y / 37.0), vec2f(duy.x / 260.0, duy.y / 37.0));
     let mMid = nz2(p.xz / 19.0, gx / 19.0, gy / 19.0);
     let lane = (d + 40.0) / 4.5;
     let lf = fract(lane); let li = floor(lane);
     let tone = mix(hash21(vec2f(li, 3.1)), hash21(vec2f(li + 1.0, 3.1)), smoothstep(0.85, 1.0, lf)) - 0.5;
-    var alb = L.c * (0.88 + 0.24 * mLong.r) * (0.94 + 0.12 * mMid.r) * (1.0 + 0.09 * tone);
-    let age = smoothstep(0.45, 0.85, mLong.g) * 0.5;
-    alb = mix(alb, (vec3f(luma(alb)) * 1.22 + vec3f(0.006, 0.005, 0.003)), age * 0.35);
-    var rough = L.r + age * 0.05;
+    var alb = L.c * (0.94 + 0.12 * mLong.r) * (0.96 + 0.08 * mMid.r) * (1.0 + 0.06 * tone);
+    let age = smoothstep(0.55, 0.9, mLong.g) * 0.3;
+    alb = mix(alb, (vec3f(luma(alb)) * 1.22 + vec3f(0.006, 0.005, 0.003)), age * 0.2);
+    var rough = L.r + age * 0.03;
     var flatten = 0.0;
-    // the share of the surface that is polished stone tops (MODEL.ROAD): more where the cars run, none under dust
+    // the share of the surface that is polished stone tops and bitumen film (MODEL.ROAD): more where the cars run,
+    // none under dust
     var polish = 0.2 * (1.0 - age * 0.5);
-    // drops of oil and coolant: sparse dark, smooth stains, most of them where cars stop and brake
-    let stn = nz2(p.xz / 3.7 + vec2f(0.63, 0.19), gx / 3.7, gy / 3.7);
-    let stain = smoothstep(0.86, 0.95, stn.g * (0.75 + 0.5 * mMid.g)) * (0.35 + 0.65 * t2.z);
-    alb = mix(alb, alb * 0.55, stain * 0.7); rough = mix(rough, 0.4, stain * 0.5);
     // rubber laid on the racing line (t0.y, from the race's line once one is built): a faint darker, slightly
     // smoother core where every car runs and a wide skirt, broken into long streaks; it fills the texture of the
     // stone a little. Kept subtle: from the cockpit it should read as wear, not as a stripe painted down the road.

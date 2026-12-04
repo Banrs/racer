@@ -92,7 +92,7 @@ function buildBarriers(track, scene) {
           if (C.type === BARRIER.TIRES) {
             const rect = SIGNS.brand(Math.floor(A.s / 18) + side * 5);
             const p0 = side === 0 ? A : C, p1 = side === 0 ? C : A, d0 = side === 0 ? 0.03 : -0.03;        // u runs along the viewer's right; inset both ends toward center
-            boards.quad(pt(p0, d0, -1.3, 2.37), pt(p1, -d0, -1.3, 2.37), pt(p1, -d0, -1.3, 1.18), pt(p0, d0, -1.3, 1.18), SM.BOARD, COL.one, [A.lx, 0, A.lz], rect);
+            boards.quad(pt(p0, d0, -1.3, 2.37), pt(p1, -d0, -1.3, 2.37), pt(p1, -d0, -1.3, 1.18), pt(p0, d0, -1.3, 1.18), SM.LED, COL.one, [A.lx, 0, A.lz], rect);
             boards.quad(pt(p0, 0, -1.34, 2.4), pt(p1, 0, -1.34, 2.4), pt(p1, 0, -1.34, 1.15), pt(p0, 0, -1.34, 1.15), SM.PAINT, COL.grey, [-A.lx, 0, -A.lz]);
             // aluminium frame top and bottom, a post at each end with a stay to the ground behind
             for (const h of [1.15, 2.37]) {

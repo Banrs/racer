@@ -98,9 +98,10 @@ struct Params { layer: f32, pad0: f32, pad1: f32, pad2: f32 }
 struct M { c: vec3f, h: f32, r: f32, ao: f32 }
 
 fn mAsphalt(uv: vec2f) -> M {
-  // Stone mastic as laid on a circuit, tiled at about 0.9 m (1.8 mm per texel): crushed stone of 6 to 10 mm with its
-  // tops worn flat and slightly polished, finer grit between, and bitumen that has weathered to a dusty dark grey.
-  // The contrast is kept low: beyond a few metres the surface reads as one even grey with a fine tooth, never as gravel.
+  // Stone mastic as laid on a circuit, tiled at about 0.9 m (1.8 mm per texel): crushed stone of 6 to 10 mm, finer
+  // grit between, in a surface resurfaced this season, so the bitumen is still near black and still films part of
+  // the stones. The contrast is kept low: beyond a few metres the surface reads as one even dark grey with a fine
+  // tooth, never as gravel.
   var m: M;
   let w1 = pworley(uv * 104.0, 104.0);                              // main stones, ~8.6 mm cells
   let w2 = pworley(uv * 212.0 + vec2f(3.7, 9.2), 212.0);            // grit, ~4 mm
@@ -116,11 +117,13 @@ fn mAsphalt(uv: vec2f) -> M {
   stone = mix(stone, vec3f(0.185, 0.180, 0.168), step(0.9, w1.z));
   stone = mix(stone, vec3f(0.105, 0.088, 0.070), step(w1.z, 0.24) * 0.8);
   let grit = mix(vec3f(0.058, 0.058, 0.060), vec3f(0.108, 0.105, 0.098), w2.z);
-  var c = vec3f(0.034, 0.034, 0.036) * (0.8 + 0.4 * binder);
-  c = mix(c, grit, s2 * 0.9);
-  c = mix(c, stone * (0.93 + 0.14 * top), s1);
+  var c = vec3f(0.024, 0.024, 0.026) * (0.8 + 0.4 * binder);
+  c = mix(c, grit * 0.8, s2 * 0.9);
+  // (the film of binder still on the stones: about a third of each face)
+  let film = smoothstep(0.55, 0.8, pfbm(uv * 60.0 + vec2f(1.3, 7.1), 60.0, 3, 0.5) * 0.5 + 0.5);
+  c = mix(c, mix(stone * (0.93 + 0.14 * top), vec3f(0.03), film * 0.7), s1);
   m.c = c * (0.94 + 0.12 * grain);
-  m.r = mix(0.9, mix(0.7, 0.58, w1.z), s1) - s2 * 0.08;
+  m.r = mix(0.84, mix(mix(0.7, 0.58, w1.z), 0.5, film), s1) - s2 * 0.08;
   m.ao = mix(0.66, 1.0, smoothstep(0.08, 0.55, m.h));
   return m;
 }

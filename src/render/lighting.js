@@ -497,13 +497,24 @@ fn water(bed: vec3f, ray: vec3f, tw: f32, depthW: f32, L: vec3f, noise: f32, fra
   if (dbg == 12) { return vec4f(vec3f(ssr.a, 0.0, 0.0) * 0.5 / view.sunColor.w, 1.0); }
   var envSpec = (env * specOcclusion(nv, ao, rough) * horizon * horizon * (1.0 - ssrBase.a) + ssrBase.rgb) * envBRDF(f0, rough, nv);
   var ambient = diffC * irr * aoMultiBounce(ao, albedo);
+  var transSun = vec3f(0.0);
 
   if (foliage) {
     // thin leaves: wrapped diffuse plus light transmitted from behind
     let wrap = sat((ndl + 0.45) / 1.45);
     let back = sat(-ndl) * 0.9 + pow(sat(dot(ray, L)), 6.0) * 0.6;
     let trans = albedo * vec3f(1.35, 1.25, 0.55) * back * param;
-    direct = diffC / PI * wrap + trans / PI + spec * nl * 0.5;
+    direct = diffC / PI * wrap + spec * nl * 0.5;
+    // transmitted sun: a needle or blade on the far side of a crown (or a tuft) lies in the shadow of the foliage in
+    // front of it, but thin foliage passes the light on: what gets through falls with the depth of foliage the
+    // cascades put between it and the sun (about a fifth through a metre of spruce), so backlit crowns glow at their
+    // edges and stay dark at the core, and nothing glows in the shadow of a stand or another tree's trunk
+    var through = shadow;
+    if (luma(sunE) > 0.5 && view.sunDir.w > 0.5 && luma(trans) > 1e-4 && shadow < 0.98) {
+      let open = terrainSun(p).x * cloudShadow(p);
+      through = max(shadow, open * exp(-sunThickness(p, noise) * 1.6));
+    }
+    transSun = trans / PI * sunE * through;
     let irrBack = textureSampleLevel(irrCube, lin, -N, 0.0).rgb;
     ambient = diffC * (irr * 0.72 + irrBack * 0.28) * ao;
     envSpec *= 0.4;
@@ -526,7 +537,7 @@ fn water(bed: vec3f, ray: vec3f, tw: f32, depthW: f32, L: vec3f, noise: f32, fra
     envSpec = envSpec * (1.0 - Fe) + envC * Fe;
     ambient *= (1.0 - Fe);
   }
-  var color = direct * sunE * shadow + ambient + envSpec;
+  var color = direct * sunE * shadow + transSun + ambient + envSpec;
   color += localLightsShadowed(p, N, Vv, diffC, f0, rough, nv, select(0.0, 0.5, foliage)) * carVis.y;
   color += albedo * emissiveDecode(mat.a);
 

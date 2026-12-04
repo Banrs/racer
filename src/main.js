@@ -124,7 +124,7 @@ function applyTier(tier, quality = app.quality) {
     app.renderer.setVolumetricQuality(tier);           // Low: cloud panorama only, no froxel light
     app.renderer.setLightQuality(tier);                // reflections, occlusion, bounce light, shadow detail
   }
-  if (app.grass) app.grass.density = tier === 'low' ? 0 : tier === 'medium' ? 0.6 : 1;
+  if (app.grass) { app.grass.density = tier === 'low' ? 0 : tier === 'medium' ? 0.6 : 1; app.grass.setQuality(tier); }
   if (app.trees) app.trees.setQuality(quality === 'auto' ? tier : quality);
 }
 function applyQuality() {

@@ -64,6 +64,29 @@ fn sunShadowW(p: vec3f, N: vec3f, L: vec3f, noise: f32) -> vec2f {
   }
   return vec2f(vis, 1.0);
 }
+// How much stands between p and the sun along the sun's ray, in metres, from the finest cascade holding p: the
+// distance from the first occluder the cascade recorded to p, over a small rotated 2 x 2 footprint (0 where lit).
+// Thin things (needles, blades, leaves) pass sunlight on through this much of themselves.
+fn sunThickness(p: vec3f, noise: f32) -> f32 {
+  for (var i = 0; i < ${CASCADES}; i++) {
+    let s = shadowU.sphere[i];
+    if (distance(p, s.xyz) >= s.w * 0.94) { continue; }
+    let c = shadowU.vp[i] * vec4f(p, 1.0);
+    let uv = c.xy * vec2f(0.5, -0.5) + 0.5;
+    if (any(uv <= vec2f(0.0)) || any(uv >= vec2f(1.0))) { return 0.0; }
+    let res = shadowU.params.x;
+    let maxI = vec2i(i32(res) - 1);
+    let a = noise * TAU;
+    let o1 = vec2f(cos(a), sin(a)) * 1.5; let o2 = vec2f(-o1.y, o1.x);
+    var t = 0.0;
+    t += max(c.z - textureLoad(shadowTex, clamp(vec2i(uv * res + o1), vec2i(0), maxI), i, 0), 0.0);
+    t += max(c.z - textureLoad(shadowTex, clamp(vec2i(uv * res - o1), vec2i(0), maxI), i, 0), 0.0);
+    t += max(c.z - textureLoad(shadowTex, clamp(vec2i(uv * res + o2), vec2i(0), maxI), i, 0), 0.0);
+    t += max(c.z - textureLoad(shadowTex, clamp(vec2i(uv * res - o2), vec2i(0), maxI), i, 0), 0.0);
+    return t * 0.25 * shadowU.info[i].y;
+  }
+  return 0.0;
+}
 fn shadowCascade(ci: i32, p: vec3f, N: vec3f, L: vec3f, rotation: mat2x2f) -> f32 {
   let texel = shadowU.info[ci].x;
   let ndl = sat(dot(N, L));

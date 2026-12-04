@@ -161,6 +161,37 @@ function installDevHooks(app, { canvas, frame, flowTick, feedAudio, handlers, sw
   // Circuit switch as the title menu does it (also persists the choice); resolves when the new world is up.
   app.switchCircuit = async (id) => { app.ui.setSetting('circuit', id); if (app.flow !== 'title') await switchCircuit(id); else while (isSwitching() || app.switching) await new Promise((r) => setTimeout(r, 50)); return { id: app.world.id, ms: app.timings.switch, mem: { ...gpu.mem } }; };
   app.gpuMem = () => ({ ...gpu.mem });
+  // Graphics benchmark: median GPU frame time (ms, native resolution, no upscaling) for every quality x size x view,
+  // in a race paused 9 s after the start. views: sheet views (default: chase camera, pit straight, forest straight).
+  // Returns { '<quality> <w>x<h>': { '<view>': { ms, top: [[pass, ms] x 6] } } } and restores the quality setting.
+  app.bench = async ({ qualities = ['medium', 'high', 'ultra'], sizes = [[3840, 2160], [2560, 1440], [1920, 1080]], views, frames = 40 } = {}) => {
+    if (!app.game || !app.game.race || app.game.demo) app.devRace(7, 9, 'clear');
+    views = views || { chase: { game: true }, pit: { s: 60, d: 0, h: 1.6, ahead: 60, d2: 0, h2: 4 }, forest: { s: 1500, d: 2, h: 1.5, ahead: 25, d2: 6, h2: 0.4 } };
+    const set = (k, v) => { app.ui.settings[k] = v; handlers.onSetting(k, v); };
+    const was = app.ui.settings.quality, out = {}, gamePaused = app.game.paused;
+    app.game.paused = true;
+    try {
+      for (const q of qualities) {
+        set('quality', q);
+        for (const [w, h] of sizes) {
+          app.sizeOverride = [w, h];
+          const row = out[`${q} ${w}x${h}`] = {};
+          for (const [name, v] of Object.entries(views)) {
+            app.freeCam = !v.game;
+            if (!v.game) { if (v.pos) app.look(v.pos, v.target); else app.lookTrack(v.s, v.d, v.h, v.ahead, v.d2, v.h2); }
+            app.renderer.resetHistory = true;
+            for (let k = 0; k < 12; k++) frame(1 / 60);
+            const r = await app.gpuTime(frames);
+            row[name] = { ms: r.median, top: Object.entries(r.passes).sort((a, b) => b[1] - a[1]).slice(0, 6) };
+          }
+        }
+      }
+    } finally {
+      app.sizeOverride = null; app.freeCam = false; app.game.paused = gamePaused;
+      set('quality', was);
+    }
+    return out;
+  };
 }
 
 export { installDevHooks };

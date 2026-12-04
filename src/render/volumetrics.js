@@ -162,7 +162,7 @@ ${WGSL_VIEW_RAY}
   }
 }`;
 
-const GRIDS = { medium: [96, 54, 48], high: [160, 90, 64], ultra: [192, 108, 96] };
+const GRIDS = { medium: [96, 54, 48], high: [160, 90, 64], ultra: [320, 180, 128] };
 
 class Volumetrics {
   constructor() {

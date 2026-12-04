@@ -17,7 +17,7 @@
 // neighbourhood and blends, which turns the stochastic rays into a stable, roughness-blurred image.
 // Output: rgb = reflected radiance x confidence, a = confidence. With world tracing the confidence is the roughness
 // fade alone; without it (lower tiers) the lighting pass falls back to the environment cube where the screen missed.
-import { gpu, texture, uniformBuffer, sampler, bindGroup, computePassPipeline, dispatch2D, clearTextures } from '../gpu/device.js';
+import { gpu, texture, uniformBuffer, sampler, bindGroup, entryBindGroup, computePassPipeline, dispatch2D, clearTextures } from '../gpu/device.js';
 import { WGSL_VIEW, WGSL_COMMON, WGSL_BRDF, WGSL_VIEW_RAY, WGSL_TEMPORAL, MODEL } from './common.js';
 import { WGSL_SHADOW_U, WGSL_SHADOW_TAP } from './shadows.js';
 import { WGSL_ATMO, WGSL_DOME_UV, WGSL_SKY_RAD } from './atmosphere.js';
@@ -79,7 +79,7 @@ ${WGSL_BRDF}
 ${WGSL_SSR_U}
 struct RtU {
   head: vec4f,     // x = cars drawn, y = car BLAS triangle base (vec4s), z = car capacity, w = trace into the world
-  opt: vec4f,      // x = parts traced (bits: 1 ground, 2 cars, 4 venue, 8 far land), y = reach (m)
+  opt: vec4f,      // x = parts traced (bits: 1 ground, 2 cars, 4 venue, 8 far land), y = reach (m), z = GI rays per pixel
 }
 struct CarInst { m0: vec4f, m1: vec4f, m2: vec4f, q0: vec4f, q1: vec4f, q2: vec4f, c0: vec4f, c1: vec4f, aero: vec4f, rig0: vec4f, rig1: vec4f, rig2: vec4f }
 ${WGSL_SHADOW_U}
@@ -93,6 +93,7 @@ ${WGSL_SHADOW_U}
 @group(0) @binding(7) var outTex: texture_storage_2d<rgba16float, write>;
 @group(0) @binding(8) var velTex: texture_2d<f32>;
 ${prevVel ? '@group(0) @binding(9) var velPrevTex: texture_2d<f32>;    // the motion vectors of prevColor (the TAA writes both)' : ''}
+@group(0) @binding(10) var giOut: texture_storage_2d<rgba16float, write>;   // ray-traced diffuse light (gi entry)
 @group(1) @binding(0) var<uniform> ru: RtU;
 @group(1) @binding(1) var<storage, read> rtNodes: array<vec4f>;
 @group(1) @binding(2) var<storage, read> rtTris: array<vec4f>;
@@ -131,6 +132,8 @@ ${rtTraceWgsl('traceVenue', 'rtNodes', 'rtTris')}
 ${rtTraceWgsl('traceCarBody', 'carBlas', 'carBlas', true)}
 // set by traceWorld when its ray ends on a car: something that moves under the reflecting surface
 var<private> worldDyn = false;
+// set by traceWorld: distance to what the ray met (1e9 when it escaped to the sky or the far land)
+var<private> worldT = 1e9;
 
 // GGX visible-normal sample around the +Z axis (Heitz 2018), returned in tangent space
 fn sampleVNDF(Ve: vec3f, a: f32, u: vec2f) -> vec3f {
@@ -357,6 +360,7 @@ fn traceWorld(ro: vec3f, rd: vec3f) -> vec3f {
     // the clearing the track runs through, so closer in it stands above the road and a ray skimming a puddle would
     // meet a green hillside where the screen shows sky between the trees.
     var tf = -1.0;
+    worldT = 1e9;
     if (rd.y < 0.5 && (parts & 8u) != 0u) { tf = traceFar(ro, rd, max(ru.opt.y, 30.0), 40); }
     if (tf <= 0.0) { return skyAt(rd); }
     let fp = ro + rd * tf;
@@ -367,6 +371,7 @@ fn traceWorld(ro: vec3f, rd: vec3f) -> vec3f {
     return applyFog(land, ro.y, rd, tf);
   }
   let hp = ro + rd * tMax;
+  worldT = tMax;
   worldDyn = kind == 2;
   let s = seen(hp);
   if (s.a > 0.5) { return s.rgb; }
@@ -539,6 +544,93 @@ fn traceWorld(ro: vec3f, rd: vec3f) -> vec3f {
     if ((hitDyn || (worldDyn && wconf > 0.25)) && res.a > 0.02) { res.a += 2.0; }
   }
   textureStore(outTex, vec2i(id.xy), min(finite4(res, vec4f(0.0)), vec4f(6.0e4)));
+}
+
+// ---------------- ray-traced diffuse light (Ultra) ----------------
+// The forest is not in the venue's hierarchy: near the circuit it is a volume over the forest mask, from a few metres
+// above the ground to the crowns' tops, that a ray crosses with an extinction of about 0.08 per metre (a gap between
+// trunks every dozen metres or so). Returns the share of the ray that passes it within tEnd.
+fn canopyPass(ro: vec3f, rd: vec3f, tEnd: f32) -> f32 {
+  let tE = min(tEnd, 90.0);
+  let dt = tE / 10.0;
+  var od = 0.0;
+  for (var i = 0; i < 10; i++) {
+    let q = ro + rd * ((f32(i) + 0.5) * dt);
+    let uv = nearUV(q.xz);
+    if (any(uv <= vec2f(0.0)) || any(uv >= vec2f(1.0))) { continue; }
+    let f = textureSampleLevel(forestMask, lin, uv, 0.0).r;
+    let h = q.y - groundH(q.xz);
+    od += f * smoothstep(0.5, 3.0, h) * (1.0 - smoothstep(20.0, 28.0, h)) * dt;
+  }
+  return exp(-od * 0.08);
+}
+// One bounce of diffuse light for every pixel of a half-resolution grid: cosine-distributed rays, first through the
+// depth pyramid (what the screen shows answers with its own light from the last frame, which carries that frame's
+// bounce: light keeps bouncing from frame to frame), then through the world (venue, cars, land, far mountains,
+// sky with its clouds) and the forest volume. The result is the irradiance / pi the pixel receives from the whole
+// sphere it faces: sky, sun-lit surroundings and occlusion in one, so it replaces the sky probe, the occlusion of
+// the venue and the ground bounce in the lighting pass. a = view depth.
+@compute @workgroup_size(8, 8) fn gi(@builtin(global_invocation_id) id: vec3u) {
+  let od = textureDimensions(giOut);
+  if (id.x >= od.x || id.y >= od.y) { return; }
+  let full = vec2i(view.size.xy);
+  let pix = min(vec2i(id.xy) * 2, full - 1);
+  let depth = textureLoad(hiz, pix, 0).r;
+  if (depth <= 0.0) { textureStore(giOut, vec2i(id.xy), vec4f(0.0)); return; }
+  let zv = view.camRight.w / depth;
+  if (zv > 900.0) { textureStore(giOut, vec2i(id.xy), vec4f(0.0)); return; }
+  let rayU = viewRay((vec2f(pix) + 0.5) / view.size.xy);
+  let p = view.camPos.xyz + rayU * zv;
+  let N = octDecode(textureLoad(gNormal, pix, 0).xy);
+  let onb = orthoBasis(N);
+  let ro = p + N * (0.03 + zv * 0.002);
+  let o = toScreen(ro);
+  let S = vec3f(view.size.xy, 1.0);
+  let n = max(i32(ru.opt.z), 1);
+  let fr = view.camUp.w;
+  let r0 = ign(vec2f(id.xy), fr);
+  let r1 = fract(hash21(vec2f(id.xy) * 1.31 + fract(fr * 0.6180339) * 97.0));
+  let up = textureSampleLevel(irrSky, lin, vec3f(0.0, 1.0, 0.0), 0.0).rgb;
+  // the light the forest gives back where a ray ends in it: dark needles lit by the sky above and a little sun
+  let canopyRad = vec3f(0.035, 0.055, 0.025) * (up * 0.8 + view.sunColor.rgb * max(view.sunDir.y, 0.0) * 0.08 / PI);
+  var sum = vec3f(0.0);
+  for (var i = 0; i < n; i++) {
+    let w = sampleCosHemisphere(onb, fract(r0 + f32(i) / f32(n)), fract(r1 + f32(i) * 0.7548777));
+    var L = vec3f(0.0);
+    var done = false;
+    // ---- the screen
+    let fz = dot(w, view.camFwd.xyz);
+    var len = 120.0;
+    if (fz < 0.0) { len = min(len, max((zv - view.camRight.w * 2.0) / -fz, 0.0)); }
+    var dv = toScreen(ro + w * len) - o;
+    var tMax = 1.0;
+    if (dv.x > 1e-6) { tMax = min(tMax, (1.0 - o.x) / dv.x); } else if (dv.x < -1e-6) { tMax = min(tMax, -o.x / dv.x); }
+    if (dv.y > 1e-6) { tMax = min(tMax, (1.0 - o.y) / dv.y); } else if (dv.y < -1e-6) { tMax = min(tMax, -o.y / dv.y); }
+    dv *= max(tMax, 0.0) * 0.999;
+    if (length(dv.xy * view.size.xy) > 1.0) {
+      let h = traceHiZ(o * S, dv * S, i32(su.p0.z) / 2, i32(su.p1.z));
+      if (h.y > 0.5) {
+        let q = o + dv * h.x;
+        let hp = clamp(vec2i(q.xy * view.size.xy), vec2i(0), full - 1);
+        let Nh = octDecode(textureLoad(gNormal, hp, 0).xy);
+        let hvel = textureLoad(velTex, hp, 0).xy;
+        let puv = q.xy - hvel;
+        if (dot(Nh, w) < 0.2 && su.p1.y < 0.5 && all(puv > vec2f(0.0)) && all(puv < vec2f(1.0)) && prevSame(puv, hvel)) {
+          L = textureSampleLevel(prevColor, lin, puv, 0.0).rgb; done = true;
+        }
+      }
+    }
+    // ---- the world
+    if (!done) {
+      L = traceWorld(ro, w);
+      let T = canopyPass(ro, w, worldT);
+      L = L * T + canopyRad * (1.0 - T);
+    }
+    // keep sun glints and lamps from becoming fireflies
+    L *= min(1.0, 3.0 / max(luma(L) * view.sunColor.w, 1e-6));
+    sum += L;
+  }
+  textureStore(giOut, vec2i(id.xy), vec4f(min(finite4(vec4f(sum / f32(n), 0.0), vec4f(0.0)).rgb, vec3f(6.0e4)), zv));
 }`;
 
 const TEMPORAL_CS = /* wgsl */`
@@ -648,6 +740,7 @@ class SSR {
     this.div = 2;               // scene pixels per reflection pixel: 2 = half resolution, 1 = full
     this.parts = 15;            // what world rays are tested against (bits: 1 ground, 2 cars, 4 venue, 8 far land)
     this.reach = 700;           // how far a world ray looks for the ground, cars and the venue (m)
+    this.giRays = 1;            // ray-traced diffuse light: rays per half-resolution pixel (runGI)
   }
   async init() {
     this.prevVel = gpu.device.limits.maxSampledTexturesPerShaderStage >= 17;
@@ -657,6 +750,8 @@ class SSR {
       computePassPipeline('ssr-trace', traceCs(this.prevVel), 'trace'),
       computePassPipeline('ssr-temporal', TEMPORAL_CS, 'resolve'),
     ]);
+    this.giCode = traceCs(this.prevVel);
+    this.pGI = await computePassPipeline('ssr-gi', this.giCode, 'gi');
     this.ubo = uniformBuffer('ssr', 32);
     this.rtUbo = uniformBuffer('ssr-rt', 32);
     this._dummyView = texture('ssr-dummy', 'rgba16float', 1, 1, { usage: GPUTextureUsage.TEXTURE_BINDING }).createView();
@@ -694,6 +789,8 @@ class SSR {
     for (let m = 1; m < levels; m++) this.gDown.push(bindGroup(this.pDown, 0, [mipView(m - 1), mipView(m)]));
     const lin = sampler('linear'), hizAll = this.hiz.createView();
     this.gTrace = histViews.map((hv, i) => bindGroup(this.pTrace, 0, [viewUbo, this.ubo, hizAll, normalView, materialView, hv, lin, this.trace, velView, ...(this.prevVel ? [velHistViews[i]] : [])]));
+    this._giRes = histViews.map((hv, i) => [viewUbo, this.ubo, hizAll, normalView, materialView, hv, lin, this.trace, velView, this.prevVel ? velHistViews[i] : null]);
+    this.gGI = null; this._giTarget = null;
     this.gTemporal = velHistViews.map((vh) => bindGroup(this.pTemporal, 0, [viewUbo, this.ubo, this.trace, this.hist, velView, lin, this.out, vh, normalView, materialView]));
   }
   // Enable/disable and half or full resolution; the caller re-binds whatever samples this.view afterwards.
@@ -713,19 +810,21 @@ class SSR {
     this.cars = C;
     if (!res.rt || !res.rt.tris || !C || !C.blas || !res.signTex) { this.gWorld = null; return; }
     const T = res.terrain, F = res.farfield, A = res.atmosphere, L = res.lights;
-    this.gWorld = bindGroup(this.pTrace, 1, [
+    this.gWorldGI = null;
+    this._worldList = [
       this.rtUbo, res.rt.nodes, res.rt.tris, C.blas.data, C.liveryBuf, C.bodyBuf, C.wheelBuf,
       T.heightNear, T.nearInfo, F.ubo, F.pyrView, T.normalFar, T.forest, F.horizonView,
       res.shadows.ubo, res.shadows.arrayView, sampler('shadow'), A.irrSkyView, A.ubo, A.skyTex,
       res.clouds.domeView, sampler('linearRepeat'), L.ubo, L.staticBuf, L.cellBuf, res.signTex,
-    ], 'ssr-world');
+    ];
+    this.gWorld = bindGroup(this.pTrace, 1, this._worldList, 'ssr-world');
   }
   // latest: index of the post chain's most recently resolved frame
   run(enc, latest, reset) {
     if (!this.enabled || !this.out) return;
     const d = gpu.device, C = this.cars;
     d.queue.writeBuffer(this.ubo, 0, new Float32Array([this.maxRough, this.maxRough * 0.72, this.iterations, 0.25, 0.14, reset || this.fresh ? 1 : 0, this.levels - 1, this.div]));
-    d.queue.writeBuffer(this.rtUbo, 0, new Float32Array([C?.visible ?? 0, C?.blas?.triBase ?? 0, C?.count ?? 0, this.world ? 1 : 0, this.parts, this.reach, 0, 0]));
+    d.queue.writeBuffer(this.rtUbo, 0, new Float32Array([C?.visible ?? 0, C?.blas?.triBase ?? 0, C?.count ?? 0, this.world ? 1 : 0, this.parts, this.reach, this.giRays, 0]));
     if (!this.gWorld) {
       if (!this.cleared) { clearTextures(enc, 'ssr-clear', [this.out, this.hist]); this.cleared = true; }
       return;
@@ -745,6 +844,22 @@ class SSR {
     dispatch2D(c, this.pTemporal, this.gTemporal[latest], this.hw, this.hh);
     c.end();
     enc.copyTextureToTexture({ texture: this.out }, { texture: this.hist }, [this.hw, this.hh]);
+  }
+  // Ray-traced diffuse light into target (a half-resolution rgba16float storage texture: gi.js denoises it). After
+  // run() (it uses the depth pyramid built there). False when the world is not bound (the caller falls back).
+  runGI(enc, latest, target) {
+    if (!this.enabled || !this.out || !this.gWorld || !this._giRes) return false;
+    if (this._giTarget !== target) {
+      this._giTarget = target;
+      const tv = target.createView();
+      this.gGI = this._giRes.map((r) => entryBindGroup(this.pGI, this.giCode, 'gi', [...r, tv], 'ssr-gi'));
+    }
+    if (!this.gWorldGI) this.gWorldGI = bindGroup(this.pGI, 1, this._worldList, 'ssr-gi-world');
+    const c = enc.beginComputePass({ label: 'rtgi' });
+    c.setPipeline(this.pGI); c.setBindGroup(0, this.gGI[latest]); c.setBindGroup(1, this.gWorldGI);
+    c.dispatchWorkgroups(Math.ceil(target.width / 8), Math.ceil(target.height / 8));
+    c.end();
+    return true;
   }
 }
 

@@ -85,7 +85,7 @@ function updateCamera() {
 // Auto starts at full resolution where it fits and lets measured GPU time move the scale between 0.5 and 1. Below 1
 // the TAA pass reconstructs display resolution from the jittered frames (temporal upscaling).
 const BUDGET = { low: 1.15e6, medium: 2.1e6, high: 3.7e6, ultra: 8.3e6 };
-const LOD_BIAS = { low: 0.75, medium: 0.9, high: 1, ultra: 1.6, auto: 1 };
+const LOD_BIAS = { low: 0.75, medium: 0.9, high: 1, ultra: 3, auto: 1 };
 // Ultra holds the display's refresh rate the way Auto does, with the light transport fixed at its top tier: where
 // the GPU has time to spare the scene renders above the canvas size (supersampling, up to SS_MAX or SS_PIXELS),
 // where it has not the TAA upscales, as in Auto. Auto supersamples too once it has climbed to the Ultra tier.

@@ -16,7 +16,7 @@ const DENS_BAND = 7;         // on the meadow behind the barrier
 const BAND0 = 0.4, BAND = 11;      // the meadow band starts this far behind the barrier line and is this wide (m)
 const MESH_OUTER = 3.0;      // the corridor mesh reaches this far behind the barrier; terrain takes over beyond
 // blades per tuft by quality: drawing fewer of a tuft's blades thins it evenly (each blade is placed by its own hash)
-const BLADES = { low: 8, medium: 10, high: 14, ultra: 18, cinematic: 24 };
+const BLADES = { low: 8, medium: 10, high: 14, ultra: 24 };
 
 const CODE = /* wgsl */`
 ${WGSL_VIEW}
@@ -316,7 +316,10 @@ class Grass {
   }
 
   // quality tier: blades per tuft
-  setQuality(q) { this.blades = BLADES[q] || BLADES.high; }
+  setQuality(q) {
+    this.blades = BLADES[q] || BLADES.high;
+    [this.near, this.far] = q === 'ultra' ? [55, 220] : [26, 120];
+  }
 
   prepare(renderer, view) {
     const list = this.list; list.length = 0;

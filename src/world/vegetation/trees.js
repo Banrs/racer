@@ -17,7 +17,7 @@ const VIEWS = 5;               // main view + four shadow cascades
 const DRAW_STRIDE = 256;
 const CULL_BYTES = 48 + 30 * 16 + 64 + 16;
 // per quality: full-mesh, reduced-mesh and undergrowth distance scales, undergrowth density
-const QUALITY = { low: [0.6, 0.8, 0.55, 0.35], medium: [0.72, 0.9, 0.75, 0.7], high: [1, 1, 1, 1], ultra: [1.15, 1.2, 1.3, 1], auto: [1, 1, 1, 1] };
+const QUALITY = { low: [0.6, 0.8, 0.55, 0.35], medium: [0.72, 0.9, 0.75, 0.7], high: [1, 1, 1, 1], ultra: [2.2, 2.4, 2.2, 1], auto: [1, 1, 1, 1] };
 
 function vnoise(x, z) {
   const ix = Math.floor(x), iz = Math.floor(z), fx = x - ix, fz = z - iz;

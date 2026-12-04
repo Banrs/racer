@@ -368,7 +368,7 @@ fn traceWorld(ro: vec3f, rd: vec3f) -> vec3f {
     if (fs.a > 0.5) { return fs.rgb; }
     let up = textureSampleLevel(irrSky, lin, vec3f(0.0, 1.0, 0.0), 0.0).rgb;
     let land = shadeFar(fp, view.sunColor.rgb, view.sunDir.xyz, up * 0.8);
-    return applyFog(land, ro.y, rd, tf);
+    return applyFog(land, ro.y, rd, tf, 1.0);
   }
   let hp = ro + rd * tMax;
   worldT = tMax;

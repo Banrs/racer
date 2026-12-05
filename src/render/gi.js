@@ -1,124 +1,21 @@
-// Indirect light: one bounce from the ground, per pixel at half resolution.
-//
-// WebGPU has no hardware ray tracing, and a probe volume either leaks through the thin roofs and walls of a circuit
-// or needs a voxel scene we do not have. What a racing circuit's shade mostly lacks is light bounced off the sunlit
-// (or floodlit) ground: under grandstand roofs, on walls and barriers beside the track, on car flanks, under trees.
-// So every pixel shoots a few cosine-distributed rays into its lower hemisphere and intersects them with the local
-// ground plane (the terrain height under the pixel). Where the hit point is visible on screen, its radiance comes
-// from the previous resolved frame (true colour bleeding: red kerbs, green verges, lamp-lit asphalt at night);
-// elsewhere the ground is shaded analytically: an average albedo lit by the sun through the shadow cascades (so the
-// bounce respects the shadows of roofs, stands and trees) plus the sky. The upper hemisphere stays with the sky
-// irradiance probe, which no longer contains a stand-in ground. A temporal/spatial denoiser makes it stable.
-// Output (half resolution): rgb = ground-bounce irradiance / pi, a = view depth (0 where not computed).
-import { gpu, texture, uniformBuffer, sampler, bindGroup, computePassPipeline, dispatch2D, clearTextures } from '../gpu/device.js';
+// Diffuse light at every pixel of a half-resolution grid: the irradiance / pi a surface receives from the whole sphere
+// it faces (the sky, its occlusion by the venue, and the light bounced off the venue and the ground), stored pre-exposed
+// (times view.preExp.x) so night GI stays well above FP16 subnormals and daytime values never clip.
+//   Low, Medium and High: read from the probe volume around the camera (ddgi.js), written straight to `final`.
+//   Ultra: traced by the reflection tracer (ssr.js runGI, into quarter-res `raw`), then denoised via true multi-pass
+//   SVGF (Schied et al., HPG 2017): symmetric tight quarter-to-half bilateral gather, normal/depth/velocity-aware
+//   temporal accumulation (zero-copy ping-pong), and a 3-pass 3x3 B3-spline à-trous filter (strides 1 -> 2 -> 4) with
+//   variance propagation.
+// Output `view` (half resolution): rgb = pre-exposed irradiance / pi, a = view depth (negative for probe light,
+// positive for traced light, 0 where nothing was computed).
+import { gpu, texture, uniformBuffer, sampler, bindGroup, entryBindGroup, computePassPipeline, dispatch2D, clearTextures } from '../gpu/device.js';
 import { WGSL_VIEW, WGSL_COMMON, WGSL_VIEW_RAY, WGSL_TEMPORAL } from './common.js';
-import { WGSL_SHADOW_U, WGSL_SHADOW_TAP } from './shadows.js';
+import { WGSL_DDGI_U, WGSL_DDGI_SAMPLE } from './ddgi.js';
 
 const WGSL_GI_U = /* wgsl */`
 struct GiU {
-  p0: vec4f,       // x = rays per pixel, y = max ray length (m), z = temporal blend (1 = none), w = ground albedo scale
-  near: vec4f,     // xy = near height map origin (world xz), z = near map size (m), w = resolution
-}`;
-
-const TRACE_CS = /* wgsl */`
-${WGSL_VIEW}
-${WGSL_COMMON}
-${WGSL_GI_U}
-${WGSL_SHADOW_U}
-@group(0) @binding(0) var<uniform> view: View;
-@group(0) @binding(1) var<uniform> gu: GiU;
-@group(0) @binding(2) var gDepth: texture_depth_2d;
-@group(0) @binding(3) var gNormal: texture_2d<f32>;
-@group(0) @binding(4) var prevColor: texture_2d<f32>;
-@group(0) @binding(5) var lin: sampler;
-@group(0) @binding(6) var<uniform> shadowU: ShadowU;
-@group(0) @binding(7) var shadowTex: texture_depth_2d_array;
-@group(0) @binding(8) var shadowCmp: sampler_comparison;
-@group(0) @binding(9) var irrSky: texture_cube<f32>;
-@group(0) @binding(10) var heightNear: texture_2d<f32>;
-@group(0) @binding(11) var outTex: texture_storage_2d<rgba16float, write>;
-@group(0) @binding(12) var velPrevTex: texture_2d<f32>;    // prevColor's own motion vectors (the TAA writes both)
-${WGSL_VIEW_RAY}
-${WGSL_SHADOW_TAP}
-
-fn groundHeight(xz: vec2f) -> f32 {
-  let uv = (xz - gu.near.xy) / gu.near.z;
-  let res = i32(gu.near.w);
-  let t = clamp(vec2i(uv * gu.near.w), vec2i(0), vec2i(res - 1));
-  return textureLoad(heightNear, t, 0).r;
-}
-// one comparison tap in the finest cascade that holds the point (bilinear PCF from the sampler)
-fn sunTap(q: vec3f) -> f32 {
-  if (view.sunDir.w < 0.5) { return 0.0; }
-  return shadowTap(q, vec3f(1.0, 2.0, 0.0)).x;
-}
-@compute @workgroup_size(8, 8) fn trace(@builtin(global_invocation_id) id: vec3u) {
-  let od = vec2i(textureDimensions(outTex));
-  let q0 = vec2i(id.xy);
-  if (q0.x >= od.x || q0.y >= od.y) { return; }
-  let full = vec2i(view.size.xy);
-  let pix = min(q0 * 2, full - 1);
-  let depth = textureLoad(gDepth, pix, 0);
-  if (depth <= 0.0) { textureStore(outTex, q0, vec4f(0.0)); return; }
-  let zv = view.camRight.w / depth;
-  let rayU = viewRay((vec2f(pix) + 0.5) / view.size.xy);
-  let p = view.camPos.xyz + rayU * zv;
-  let N = octDecode(textureLoad(gNormal, pix, 0).xy);
-  // beyond the near height map (distant mountainsides) the lighting pass uses its analytic stand-in
-  let nuv = (p.xz - gu.near.xy) / gu.near.z;
-  if (zv > 600.0 || any(nuv < vec2f(0.0)) || any(nuv > vec2f(1.0))) { textureStore(outTex, q0, vec4f(0.0)); return; }
-  let above = p.y - groundHeight(p.xz);
-  if (above <= 0.12 || N.y >= 0.97) { textureStore(outTex, q0, vec4f(0.0)); return; }
-  var sum = vec3f(0.0);
-  let n = i32(gu.p0.x);
-  // ground lit by the sun (where the cascades let it through) and the sky, seen from above
-  let L = view.sunDir.xyz;
-  let skyUp = textureSampleLevel(irrSky, lin, vec3f(0.0, 1.0, 0.0), 0.0).rgb;
-  let alb = vec3f(0.11, 0.115, 0.09) * gu.p0.w;
-  let onb = orthoBasis(N);
-  let r0 = ign(vec2f(q0), view.camUp.w);
-  let r1 = hash21(vec2f(q0) * 1.37 + fract(view.camUp.w * 0.618034) * 113.0);
-  for (var i = 0; i < n; i++) {
-    // stratified cosine-weighted directions, rotated per pixel and per frame
-    let u = fract((f32(i) + r0) / f32(n));
-    let v = fract(r1 + f32(i) * 0.618034);
-    let w = sampleCosHemisphere(onb, u, v);
-    if (w.y > -0.03) { continue; }                                // the upper hemisphere is the sky probe's
-    let t = above / -w.y;
-    if (t > gu.p0.y) { sum += alb * skyUp; continue; }            // far away: the ground at large, without sun
-    let q = p + w * t;
-    var Lg = vec3f(0.0);
-    var found = false;
-    if (gu.p0.z < 0.999) {
-      let c = view.viewProjNJ * vec4f(q, 1.0);
-      if (c.w > view.camRight.w) {
-        let su = ndcToUv(c.xy / c.w);
-        if (all(su > vec2f(0.0)) && all(su < vec2f(1.0))) {
-          let ds = textureLoad(gDepth, clamp(vec2i(su * view.size.xy), vec2i(0), full - 1), 0);
-          let zs = view.camRight.w / max(ds, 1e-7);
-          if (ds > 0.0 && abs(zs - c.w) < c.w * 0.12 + 0.4) {
-            let pc = view.prevViewProjNJ * vec4f(q, 1.0);
-            if (pc.w > 0.0) {
-              let pu = ndcToUv(pc.xy / pc.w);
-              // the ground point stands still: last frame must have shown it moving as it does now, not a car that
-              // covered it then (that car's colour would otherwise linger as bounce light where it has just left)
-              let ps = vec2i(textureDimensions(velPrevTex));
-              let vp = textureLoad(velPrevTex, clamp(vec2i(pu * vec2f(ps)), vec2i(0), ps - 1), 0).xy * clamp(view.camFwd.w / max(view.prevDt.x, 1e-4), 0.25, 4.0);
-              if (all(pu > vec2f(0.0)) && all(pu < vec2f(1.0)) && prevVelSame(vp, su - pu, view.size.xy)) {
-                Lg = textureSampleLevel(prevColor, lin, pu, 0.0).rgb;
-                // keep lamp glare and sun glints from turning into fireflies
-                Lg *= min(1.0, 4.0 / max(luma(Lg) * view.sunColor.w, 1e-6));
-                found = true;
-              }
-            }
-          }
-        }
-      }
-    }
-    if (!found) { Lg = alb * (view.sunColor.rgb * max(L.y, 0.0) * sunTap(q) / PI + skyUp); }
-    sum += Lg;
-  }
-  textureStore(outTex, q0, vec4f(sum / f32(max(n, 1)), zv));
+  p0: vec4f,       // x = least temporal blend (1 = reset), y = history clamp (sigmas), z = blend at speed, w = max history frames
+  p1: vec4f,       // x = 1 when velPrevTex is real previous-frame velocity
 }`;
 
 const DENOISE_CS = /* wgsl */`
@@ -127,60 +24,325 @@ ${WGSL_COMMON}
 ${WGSL_GI_U}
 @group(0) @binding(0) var<uniform> view: View;
 @group(0) @binding(1) var<uniform> gu: GiU;
-@group(0) @binding(2) var cur: texture_2d<f32>;
-@group(0) @binding(3) var hist: texture_2d<f32>;
+@group(0) @binding(2) var cur: texture_2d<f32>;           // this frame's traced samples (quarter-res: pre-exposed rgb, view depth)
+@group(0) @binding(3) var hist: texture_2d<f32>;          // last frame's temporal GI (pre-exposed rgb, view depth)
 @group(0) @binding(4) var velTex: texture_2d<f32>;
 @group(0) @binding(5) var outTex: texture_storage_2d<rgba16float, write>;
+@group(0) @binding(6) var gDepth: texture_depth_2d;
+@group(0) @binding(7) var gNormal: texture_2d<f32>;
+@group(0) @binding(8) var momHist: texture_2d<f32>;       // last frame's moments (m1, m2, historyLen, var)
+@group(0) @binding(9) var momOut: texture_storage_2d<rgba16float, write>;
+@group(0) @binding(10) var prevNTex: texture_2d<u32>;     // last frame's packed octahedral normal (pack2x16snorm)
+@group(0) @binding(11) var nOut: texture_storage_2d<r32uint, write>;
+@group(0) @binding(12) var velPrevTex: texture_2d<f32>;   // last resolved frame's motion vectors
 ${WGSL_TEMPORAL}
+// The texel of each 2 x 2 block of the half-resolution grid that the tracer took this frame (ssr.js giOffset).
+fn giOffset() -> vec2i {
+  let k = u32(view.camUp.w) & 3u;
+  return vec2i(select(0, 1, k == 1u || k == 2u), select(0, 1, k == 1u || k == 3u));
+}
+// Normal- and depth-aware bilinear history reprojection (SVGF section 4.1).
+struct HistTap { c: vec3f, m: vec3f, w: f32 }
+fn historyAt(pix: vec2i, od: vec2i, z: f32, n0: vec3f, vel: vec2f, puv: vec2f) -> HistTap {
+  let pz = prevDepthVel(pix, z, vel);
+  let fc = histCoord(puv, 2);
+  let i0 = vec2i(floor(fc)); let fw = fc - floor(fc);
+  var c = vec3f(0.0); var m = vec3f(0.0); var ws = 0.0;
+  for (var k = 0; k < 4; k++) {
+    let o = vec2i(k & 1, k >> 1);
+    let p = i0 + o;
+    if (any(p < vec2i(0)) || any(p >= od)) { continue; }
+    let h = textureLoad(hist, p, 0);
+    if (h.a <= 0.0 || abs(h.a - pz) >= pz * 0.03) { continue; }
+    let hn = octDecode(unpack2x16snorm(textureLoad(prevNTex, p, 0).r));
+    if (dot(hn, n0) < 0.82) { continue; }
+    let w = select(1.0 - fw.x, fw.x, o.x == 1) * select(1.0 - fw.y, fw.y, o.y == 1);
+    c += h.rgb * w; m += textureLoad(momHist, p, 0).xyz * w; ws += w;
+  }
+  return HistTap(c / max(ws, 1e-6), m / max(ws, 1e-6), ws);
+}
 @compute @workgroup_size(8, 8) fn denoise(@builtin(global_invocation_id) id: vec3u) {
   let od = vec2i(textureDimensions(outTex));
   let q = vec2i(id.xy);
   if (q.x >= od.x || q.y >= od.y) { return; }
-  let c0 = textureLoad(cur, q, 0);
-  let z = c0.a;
-  if (z <= 0.0) { textureStore(outTex, q, vec4f(0.0)); return; }
-  var sum = vec3f(0.0); var wsum = 0.0; var m1 = vec3f(0.0); var m2 = vec3f(0.0); var cnt = 0.0;
-  for (var y = -2; y <= 2; y++) { for (var x = -2; x <= 2; x++) {
-    let t = textureLoad(cur, clamp(q + vec2i(x, y), vec2i(0), od - 1), 0);
+  let full = vec2i(view.size.xy) - 1;
+  let pix = min(q * 2, full);
+  let d = textureLoad(gDepth, pix, 0);
+  if (d <= 0.0) {
+    textureStore(outTex, q, vec4f(0.0));
+    textureStore(momOut, q, vec4f(0.0));
+    textureStore(nOut, q, vec4u(0u));
+    return;
+  }
+  let z = view.camRight.w / d;
+  if (z > 900.0) {
+    textureStore(outTex, q, vec4f(0.0));
+    textureStore(momOut, q, vec4f(0.0));
+    textureStore(nOut, q, vec4u(0u));
+    return;
+  }
+  let oct0 = textureLoad(gNormal, pix, 0).xy;
+  let n0 = octDecode(oct0);
+  textureStore(nOut, q, vec4u(pack2x16snorm(clamp(oct0, vec2f(-1.0), vec2f(1.0))), 0u, 0u, 0u));
+
+  // Symmetric tight quarter-to-half bilateral gather:
+  //   - Traced texel (rel even, even): uses its own exact raw sample (zero pre-blur) + symmetric 3x3 for clamp/variance.
+  //   - Untraced texels: symmetric 2x2 (4-tap) or 2x3 (6-tap) bilateral gather bracketing q cleanly with zero phase skew.
+  let off = giOffset();
+  let cd = vec2i(textureDimensions(cur));
+  let rel = q - off;
+  let evenX = (rel.x & 1) == 0;
+  let evenY = (rel.y & 1) == 0;
+  let isTraced = evenX && evenY;
+  let k0 = vec2i(floor(vec2f(rel) * 0.5));
+  let x0 = select(0, -1, evenX); let y0 = select(0, -1, evenY);
+
+  var sum = vec3f(0.0); var wsum = 0.0;
+  var m1 = vec3f(0.0); var m2 = vec3f(0.0); var l1 = 0.0; var l2 = 0.0; var sw = 0.0;
+  var near = vec3f(0.0); var nearN = 0.0;
+  var ownVal = vec3f(0.0); var hasOwn = false;
+
+  for (var y = y0; y <= 1; y++) { for (var x = x0; x <= 1; x++) {
+    let k = k0 + vec2i(x, y);
+    if (any(k < vec2i(0)) || any(k >= cd)) { continue; }
+    let t = textureLoad(cur, k, 0);
     if (t.a <= 0.0) { continue; }
-    let w = exp(-0.3 * f32(x * x + y * y)) / (0.02 + abs(t.a - z) / z * 40.0);
-    sum += t.rgb * w; wsum += w;
-    if (abs(x) <= 1 && abs(y) <= 1) { m1 += t.rgb; m2 += t.rgb * t.rgb; cnt += 1.0; }
+    let hp = k * 2 + off;
+    let dq = vec2f(hp - q);
+    let nk = octDecode(textureLoad(gNormal, min(hp * 2, full), 0).xy);
+    let wn = pow(sat(dot(nk, n0)), 8.0);
+    let wz = exp(-abs(t.a - z) / (max(z, 0.1) * 0.04));
+    let wt = wn * wz;
+    let wd = exp(-0.35 * dot(dq, dq)) * wt;
+    let lt = luma(t.rgb);
+    if (isTraced && x == 0 && y == 0) { ownVal = t.rgb; hasOwn = true; }
+    sum += t.rgb * wd; wsum += wd;
+    // Un-blurred statistics weights (gentle spatial decay so clamp box & varS reflect real neighbor spread)
+    let ws = exp(-0.15 * dot(dq, dq)) * wt;
+    m1 += t.rgb * ws; m2 += t.rgb * t.rgb * ws; l1 += lt * ws; l2 += lt * lt * ws; sw += ws;
+    if (abs(dq.x) <= 2.0 && abs(dq.y) <= 2.0) { near += t.rgb; nearN += 1.0; }
   } }
-  var v = sum / max(wsum, 1e-6);
-  if (gu.p0.z < 0.999) {
-    let rp = reprojectPixel(q, od, 2);
-    if (rp.valid) {
-      let h = textureLoad(hist, rp.pq, 0);
-      let pz = prevDepth(q, od, z, 2);
-      if (h.a > 0.0 && abs(h.a - pz) < pz * 0.04) {
-        let mean = m1 / max(cnt, 1.0);
-        let sig = sqrt(max(m2 / max(cnt, 1.0) - mean * mean, vec3f(0.0)));
-        let hv = clamp(h.rgb, mean - sig * 2.0 - vec3f(1e-3), mean + sig * 2.0 + vec3f(1e-3));
-        v = mix(hv, v, mix(gu.p0.z, 0.4, sat(rp.speed * dtScale60() / 30.0)));
+
+  let ok = hasOwn || wsum > 1e-4;
+  var v = select(select(near / max(nearN, 1.0), sum / max(wsum, 1e-6), wsum > 1e-4), ownVal, hasOwn);
+  let mean = select(v, m1 / max(sw, 1e-6), sw > 1e-4);
+  let sig = select(vec3f(0.0), sqrt(max(m2 / max(sw, 1e-6) - mean * mean, vec3f(0.0))), sw > 1e-4);
+  let lm = select(luma(v), l1 / max(sw, 1e-6), sw > 1e-4);
+  let varS = select(0.0, max(l2 / max(sw, 1e-6) - lm * lm, 0.0), sw > 1e-4);
+  let lc = luma(v);
+  var mom = vec2f(lc, lc * lc);
+  var n = 1.0;
+  var have = ok || nearN > 0.0;
+
+  if (gu.p0.x < 0.999) {
+    let vel = textureLoad(velTex, pix, 0).xy;
+    let puv = (vec2f(pix) + 0.5) * view.size.zw - vel;
+    if (all(puv > vec2f(0.0)) && all(puv < vec2f(1.0))) {
+      var velOk = true;
+      if (gu.p1.x > 0.5) {
+        let ps = vec2i(textureDimensions(velPrevTex));
+        let vp = textureLoad(velPrevTex, clamp(vec2i(puv * vec2f(ps)), vec2i(0), ps - 1), 0).xy * prevDtScale();
+        velOk = prevVelSame(vp, vel, view.size.xy);
+      }
+      if (velOk) {
+        let h = historyAt(pix, od, z, n0, vel, puv);
+        if (h.w > 0.05) {
+          let ez = view.preExp.z;
+          let hc = h.c * ez;
+          let hm = vec2f(h.m.x * ez, h.m.y * ez * ez);
+          // Clamp in pre-exposed space (white = 0.125 -> 0.0015 padding is 1.2% of white day and night).
+          let pad = vec3f(0.0015);
+          let hv = clamp(hc, mean - sig * gu.p0.y - pad, mean + sig * gu.p0.y + pad);
+          // Lighting-change disocclusion: flush stale under-car dark RTGI when a moving car leaves a road patch,
+          // without perturbing steady static Monte Carlo convergence (where hc stays inside the variance box).
+          let hl = luma(hc);
+          let relDiff = abs(hl - lm) / max(max(hl, lm), 0.008);
+          let clampDist = length(hc - hv) / max(length(sig) + 0.003, 0.003);
+          let lightJump = smoothstep(0.38, 0.85, relDiff) * smoothstep(0.25, 1.25, clampDist);
+          let hLen = mix(h.m.z, 0.0, lightJump);
+          n = select(hLen, min(hLen + 1.0, gu.p0.w), ok);
+          let speed = length(vel * view.size.xy);
+          let spBlend = mix(0.0, gu.p0.z, sat(speed * dtScale60() / 30.0));
+          // On steady untraced frames, keep more converged history so neighbor interpolation does not soften edges.
+          let baseMin = select(min(gu.p0.x, 0.035), gu.p0.x, isTraced);
+          let blend = max(max(max(1.0 / max(n, 1.0), baseMin), spBlend), lightJump * 0.80);
+          v = select(hc, mix(hv, v, blend), ok);
+          let mBlend = max(select(max(blend, 0.15), max(blend, 0.2), isTraced), lightJump * 0.85);
+          mom = select(hm, mix(hm, mom, mBlend), ok);
+          have = true;
+        }
       }
     }
   }
+  if (!have) { textureStore(outTex, q, vec4f(0.0)); textureStore(momOut, q, vec4f(0.0)); return; }
+  let varT = max(mom.y - mom.x * mom.x, 0.0);
+  let vr = mix(max(varS, varT), varT, sat((n - 1.0) / 3.0));
   textureStore(outTex, q, vec4f(hdr3(max(v, vec3f(0.0))), z));
+  textureStore(momOut, q, vec4f(min(finite4(vec4f(mom, n, vr), vec4f(0.0)), vec4f(6.0e4))));
+}`;
+
+// Low, Medium and High: diffuse light from the DDGI probe volume (ddgi.js), stored pre-exposed (* view.preExp.x).
+// a = -view depth (negative marks probe light for lighting.js).
+const PROBE_CS = /* wgsl */`
+${WGSL_VIEW}
+${WGSL_COMMON}
+${WGSL_DDGI_U}
+@group(0) @binding(0) var<uniform> view: View;
+@group(0) @binding(1) var<uniform> ddU: DdgiU;
+@group(0) @binding(2) var gDepth: texture_depth_2d;
+@group(0) @binding(3) var gNormal: texture_2d<f32>;
+@group(0) @binding(4) var gMaterial: texture_2d<f32>;
+@group(0) @binding(5) var irrSky: texture_cube<f32>;
+@group(0) @binding(6) var lin: sampler;
+@group(0) @binding(7) var ddIrr: texture_2d_array<f32>;
+@group(0) @binding(8) var ddDep: texture_2d_array<f32>;
+@group(0) @binding(9) var<storage, read> ddMeta: array<vec4f>;
+@group(0) @binding(10) var outTex: texture_storage_2d<rgba16float, write>;
+@group(0) @binding(11) var specOut: texture_storage_2d<rgba16float, write>;   // r: sky visibility along mirror direction
+${WGSL_VIEW_RAY}
+${WGSL_DDGI_SAMPLE}
+@compute @workgroup_size(8, 8) fn probes(@builtin(global_invocation_id) id: vec3u) {
+  let od = vec2i(textureDimensions(outTex));
+  let q0 = vec2i(id.xy);
+  if (q0.x >= od.x || q0.y >= od.y) { return; }
+  let sd = vec2i(textureDimensions(specOut));
+  let full = vec2i(view.size.xy);
+  let pix = min(q0 * 2, full - 1);
+  let depth = textureLoad(gDepth, pix, 0);
+  if (depth <= 0.0) {
+    textureStore(outTex, q0, vec4f(0.0));
+    if (q0.x < sd.x && q0.y < sd.y) { textureStore(specOut, q0, vec4f(1.0)); }
+    return;
+  }
+  let zv = view.camRight.w / depth;
+  let rayU = viewRay((vec2f(pix) + 0.5) / view.size.xy);
+  let p = view.camPos.xyz + rayU * zv;
+  let nr = textureLoad(gNormal, pix, 0);
+  let N = octDecode(nr.xy);
+  let pr = ddgiIrradiance(p, N, -normalize(rayU));
+  var vis = 1.0;
+  if (nr.z < 0.6 && ddU.grid.z < 2.5) {
+    let R = reflect(normalize(rayU), N);
+    let prR = ddgiIrradiance(p, R, -normalize(rayU));
+    if (prR.a > 0.01) {
+      let skyR = textureSampleLevel(irrSky, lin, R, 0.0).rgb;
+      vis = mix(1.0, sat(luma(prR.rgb / prR.a) / max(luma(skyR), 1e-6)), prR.a * (1.0 - smoothstep(0.45, 0.6, nr.z)));
+    }
+  }
+  if (q0.x < sd.x && q0.y < sd.y) { textureStore(specOut, q0, vec4f(vis, 0.0, 0.0, 1.0)); }
+  var E = pr.rgb;
+  if (pr.a < 0.999) {
+    let skyUp = textureSampleLevel(irrSky, lin, vec3f(0.0, 1.0, 0.0), 0.0).rgb;
+    let ground = vec3f(0.11, 0.115, 0.09) * (view.sunColor.rgb * max(view.sunDir.y, 0.0) * view.sunDir.w / PI + skyUp) * sat(-N.y * 0.5 + 0.5) * 0.85;
+    let occ = textureLoad(gMaterial, pix, 0).b;
+    E += (textureSampleLevel(irrSky, lin, N, 0.0).rgb * occ + ground) * (1.0 - pr.a);
+  }
+  textureStore(outTex, q0, vec4f(hdr3(max(E, vec3f(0.0)) * view.preExp.x), -zv));
+}`;
+
+// True multi-pass 3x3 B3-spline SVGF à-trous wavelet filter (strides 1 -> 2 -> 4, Schied et al. HPG 2017):
+//   - Pass 0 (step = 1): reads hist[cur] + depth/normal-masked 3x3 variance prefilter from mom[cur], writes (rgb, var) to atA.
+//   - Pass 1 (step = 2): reads atA (rgb, var) + hist[cur].a (z), propagates variance, writes (rgb, var) to atB.
+//   - Pass 2 (step = 4): reads atB (rgb, var) + hist[cur].a (z), writes final (rgb, +z) to atA (gi.view).
+// 3x3x3 = 27 taps total covering +-7 half-res texels (28x28 full-res px) with zero parity-sublattice checkerboard holes.
+const ATROUS_CS = /* wgsl */`
+${WGSL_VIEW}
+${WGSL_COMMON}
+@group(0) @binding(0) var<uniform> view: View;
+@group(0) @binding(1) var<uniform> atu: vec4f;           // x = stride (1, 2, 4), y = pass index (0, 1, 2)
+@group(0) @binding(2) var src: texture_2d<f32>;          // pass 0: (rgb, z), pass 1/2: (rgb, variance)
+@group(0) @binding(3) var depthSrc: texture_2d<f32>;     // temporal output holding view depth z in .a
+@group(0) @binding(4) var gNormal: texture_2d<f32>;
+@group(0) @binding(5) var mom: texture_2d<f32>;          // pass 0: z = historyLen, a = variance (pre-exposed)
+@group(0) @binding(6) var outTex: texture_storage_2d<rgba16float, write>;
+@compute @workgroup_size(8, 8) fn atrous(@builtin(global_invocation_id) id: vec3u) {
+  let od = vec2i(textureDimensions(outTex));
+  let q = vec2i(id.xy);
+  if (q.x >= od.x || q.y >= od.y) { return; }
+  let z0 = textureLoad(depthSrc, q, 0).a;
+  if (z0 <= 0.0) { textureStore(outTex, q, vec4f(0.0)); return; }
+  let c0 = textureLoad(src, q, 0);
+  let full = vec2i(view.size.xy) - 1;
+  let n0 = octDecode(textureLoad(gNormal, min(q * 2, full), 0).xy);
+  let step = i32(atu.x);
+  let passIdx = i32(atu.y);
+  let l0 = luma(c0.rgb);
+
+  // Variance at center: on pass 0, depth- and normal-masked 3x3 Gaussian prefilter (ignoring sky / silhouette edges);
+  // on passes 1 and 2, the propagated variance carried in src.a.
+  var v0 = c0.a;
+  if (passIdx == 0) {
+    var vs = 0.0; var vw = 0.0;
+    for (var y = -1; y <= 1; y++) { for (var x = -1; x <= 1; x++) {
+      let p = q + vec2i(x, y);
+      if (any(p < vec2i(0)) || any(p >= od)) { continue; }
+      let mp = textureLoad(mom, p, 0);
+      if (mp.z <= 0.0) { continue; }
+      let zp = textureLoad(depthSrc, p, 0).a;
+      if (zp <= 0.0 || abs(zp - z0) > z0 * 0.05) { continue; }
+      let np = octDecode(textureLoad(gNormal, min(p * 2, full), 0).xy);
+      if (dot(np, n0) < 0.85) { continue; }
+      let w = select(0.5, 1.0, x == 0) * select(0.5, 1.0, y == 0);
+      vs += mp.a * w; vw += w;
+    } }
+    v0 = select(textureLoad(mom, q, 0).a, vs / max(vw, 1e-6), vw > 0.0);
+  }
+
+  let invSigL = 1.0 / (4.0 * sqrt(max(v0, 0.0)) + 0.0008 * (0.15 + l0));
+  let invSigZ = 1.0 / (max(z0, 0.1) * 0.03 * f32(step));
+  // 3x3 B3-spline kernel [1/4, 1/2, 1/4]
+  var sum = c0.rgb * 0.25;
+  var wsum = 0.25;
+  var vsum = v0 * 0.0625;
+  for (var y = -1; y <= 1; y++) { for (var x = -1; x <= 1; x++) {
+    if (x == 0 && y == 0) { continue; }
+    let p = q + vec2i(x, y) * step;
+    if (any(p < vec2i(0)) || any(p >= od)) { continue; }
+    let zp = textureLoad(depthSrc, p, 0).a;
+    if (zp <= 0.0) { continue; }
+    let t = textureLoad(src, p, 0);
+    let np = octDecode(textureLoad(gNormal, min(p * 2, full), 0).xy);
+    let kw = select(0.25, 0.5, x == 0) * select(0.25, 0.5, y == 0);
+    let wn = pow(sat(dot(np, n0)), 16.0);
+    let wz = exp(-abs(zp - z0) * invSigZ);
+    let wl = exp(-abs(luma(t.rgb) - l0) * invSigL);
+    let w = kw * wn * wz * wl;
+    let vp = select(t.a, textureLoad(mom, p, 0).a, passIdx == 0);
+    sum += t.rgb * w; wsum += w; vsum += vp * w * w;
+  } }
+  let res = hdr3(max(sum / max(wsum, 1e-6), vec3f(0.0)));
+  let vOut = min(vsum / max(wsum * wsum, 1e-12), 6.0e4);
+  textureStore(outTex, q, vec4f(res, select(vOut, z0, passIdx == 2)));
 }`;
 
 class GI {
-  constructor() { this.enabled = true; this.rays = 2; this.maxDist = 60; this.albedo = 1; this.textures = []; }
+  constructor() {
+    this.enabled = true; this.traced = false; this.textures = []; this.probes = null;
+    this.flip = 0; this._uboData = new Float32Array(8);
+  }
   async init() {
-    [this.pTrace, this.pDenoise] = await Promise.all([
-      computePassPipeline('gi-trace', TRACE_CS, 'trace'),
+    [this.pDenoise, this.pAtrous, this.pProbe] = await Promise.all([
       computePassPipeline('gi-denoise', DENOISE_CS, 'denoise'),
+      computePassPipeline('gi-atrous', ATROUS_CS, 'atrous'),
+      computePassPipeline('gi-probes', PROBE_CS, 'probes'),
     ]);
     this.ubo = uniformBuffer('gi', 32);
+    // Static uniform buffers for the 3 à-trous passes (strides 1, 2, 4) — uploaded once at init.
+    this.atUbos = [1, 2, 4].map((step, idx) => {
+      const b = uniformBuffer('gi-atrous-' + step, 16);
+      gpu.device.queue.writeBuffer(b, 0, new Float32Array([step, idx, 0, 0]));
+      return b;
+    });
     this._dummyView = texture('gi-dummy', 'rgba16float', 1, 1, { usage: GPUTextureUsage.TEXTURE_BINDING }).createView();
-    this.view = this._dummyView;
+    this.view = this.specView = this._dummyView;
   }
   _free() {
     for (const t of this.textures) t.destroy();
     this.textures = [];
-    this.raw = this.out = this.hist = null;
-    this.gTrace = this.gDenoise = null;
-    this.view = this._dummyView;
+    this.raw = this.final = this.spec = this.atB = null;
+    this.hist = this.mom = this.prevN = null;
+    this.gDenoise = this.gAtrous = this.gProbe = null;
+    this.view = this.specView = this._dummyView;
   }
   setEnabled(enabled) {
     enabled = !!enabled;
@@ -189,50 +351,122 @@ class GI {
     if (this._size) this.resize(...this._size);
     return true;
   }
-  resize(w, h, viewUbo, depthView, normalView, velView, histViews, velHistViews) {
-    this._size = [w, h, viewUbo, depthView, normalView, velView, histViews, velHistViews];
+  // Switch between probe-only allocation (Low/Medium/High: minimal VRAM) and full Ultra SVGF traced allocation.
+  setTraced(on) {
+    on = !!on;
+    if (on === this.traced) return false;
+    this.traced = on;
+    if (this._size) this.resize(...this._size);
+    return true;
+  }
+  resize(w, h, viewUbo, depthView, normalView, materialView, velView, velHistViews = null) {
+    this._size = [w, h, viewUbo, depthView, normalView, materialView, velView, velHistViews];
     this._free();
     this.hw = Math.max(1, w >> 1); this.hh = Math.max(1, h >> 1);
-    this._res = { viewUbo, depthView, normalView, velView, histViews, velHistViews };
+    this._res = { viewUbo, depthView, normalView, materialView };
     this.cleared = false;
+    this.tracedLast = false;
+    this.flip = 0;
     if (!this.enabled) return;
     const U = GPUTextureUsage;
     const use = U.TEXTURE_BINDING | U.STORAGE_BINDING | U.COPY_SRC | U.COPY_DST | U.RENDER_ATTACHMENT;
-    const mkTex = (label) => texture(label, 'rgba16float', this.hw, this.hh, { usage: use });
-    this.raw = mkTex('gi-raw'); this.out = mkTex('gi'); this.hist = mkTex('gi-hist');
-    this.textures = [this.raw, this.out, this.hist];
-    this.view = this.out.createView();
-    this.gDenoise = bindGroup(this.pDenoise, 0, [viewUbo, this.ubo, this.raw, this.hist, velView, this.out]);
-    this.bindTrace();
+    const mkTex = (label, tw = this.hw, th = this.hh) => texture(label, 'rgba16float', tw, th, { usage: use });
+    const mkU32 = (label) => texture(label, 'r32uint', this.hw, this.hh, { usage: U.TEXTURE_BINDING | U.STORAGE_BINDING });
+
+    if (!this.traced) {
+      // Low, Medium and High: allocate only `final` and `spec` (saving 70+ MB VRAM @ 4K vs full SVGF targets).
+      this.final = mkTex('gi');
+      this.spec = mkTex('gi-spec');
+      this.textures = [this.final, this.spec];
+      this.view = this.final.createView();
+      this.specView = this.spec.createView();
+      this.bindProbes();
+      return;
+    }
+
+    // Ultra: quarter-res raw + ping-pong temporal/moments/normals + 2 à-trous ping-pong targets (no prior / no copies).
+    this.raw = mkTex('gi-raw', Math.ceil(this.hw / 2), Math.ceil(this.hh / 2));
+    this.hist = [mkTex('gi-hist0'), mkTex('gi-hist1')];
+    this.mom = [mkTex('gi-mom0'), mkTex('gi-mom1')];
+    this.prevN = [mkU32('gi-n0'), mkU32('gi-n1')];
+    this.final = mkTex('gi');
+    this.atB = mkTex('gi-atrous-b');
+    this.textures = [this.raw, this.hist[0], this.hist[1], this.mom[0], this.mom[1], this.prevN[0], this.prevN[1], this.final, this.atB];
+    this.view = this.final.createView();
+    this.specView = this._dummyView;
+
+    this._hasVelHist = Array.isArray(velHistViews) && velHistViews.length >= 2;
+    const vhs = this._hasVelHist ? velHistViews : [velView, velView];
+    // gDenoise[cur][latest]: writes into slot `cur`, reads history from `1 - cur` and previous velocity from `vhs[latest]`.
+    this.gDenoise = [0, 1].map((cur) => {
+      const prev = 1 - cur;
+      return vhs.map((vh) => bindGroup(this.pDenoise, 0, [
+        viewUbo, this.ubo, this.raw, this.hist[prev], velView, this.hist[cur],
+        depthView, normalView, this.mom[prev], this.mom[cur], this.prevN[prev], this.prevN[cur], vh,
+      ], 'gi-denoise'));
+    });
+    // gAtrous[cur][pass]: 3-pass B3-spline à-trous (1 -> 2 -> 4) from hist[cur] -> final -> atB -> final.
+    this.gAtrous = [0, 1].map((cur) => [
+      bindGroup(this.pAtrous, 0, [viewUbo, this.atUbos[0], this.hist[cur], this.hist[cur], normalView, this.mom[cur], this.final], 'gi-atrous-1'),
+      bindGroup(this.pAtrous, 0, [viewUbo, this.atUbos[1], this.final, this.hist[cur], normalView, this.mom[cur], this.atB], 'gi-atrous-2'),
+      bindGroup(this.pAtrous, 0, [viewUbo, this.atUbos[2], this.atB, this.hist[cur], normalView, this.mom[cur], this.final], 'gi-atrous-4'),
+    ]);
+    this.bindProbes();
   }
-  // world-dependent inputs: shadows, the sky-only irradiance probe and the terrain's near height map
-  setWorld(shadows, irrSkyView, terrain, nearInfo) {
-    this._world = { shadows, irrSkyView, terrain, nearInfo };
-    this.bindTrace();
+  setWorld(irrSkyView) {
+    this._irrSky = irrSkyView;
+    this.bindProbes();
   }
-  // (also after the shadow cascades are re-created)
-  bindTrace() {
-    const R = this._res, W = this._world;
-    if (!this.enabled || !this.raw || !R || !W) { this.gTrace = null; return; }
-    this.gTrace = R.histViews.map((hv, i) => bindGroup(this.pTrace, 0, [
-      R.viewUbo, this.ubo, R.depthView, R.normalView, hv, sampler('linear'),
-      W.shadows.ubo, W.shadows.arrayView, sampler('shadow'), W.irrSkyView, W.terrain.heightNear, this.raw, R.velHistViews[i],
-    ]));
+  setProbes(ddgi) {
+    this.probes = ddgi;
+    this.bindProbes();
   }
-  run(enc, latest, reset) {
-    if (!this.enabled || !this.out) return;
-    const N = this._world?.nearInfo;
-    gpu.device.queue.writeBuffer(this.ubo, 0, new Float32Array([this.rays, this.maxDist, reset ? 1 : 0.1, this.albedo, ...(N || [0, 0, 1, 1])]));
-    if (!this.gTrace) {
-      if (!this.cleared) { clearTextures(enc, 'gi-clear', [this.out, this.hist]); this.cleared = true; }
+  bindProbes() {
+    const R = this._res, P = this.probes;
+    this.gProbe = this.enabled && !this.traced && this.final && this.spec && R && this._irrSky && P
+      ? entryBindGroup(this.pProbe, PROBE_CS, 'probes', [
+        R.viewUbo, P.ubo, R.depthView, R.normalView, R.materialView, this._irrSky, sampler('linear'), P.irrView, P.depView, P.tex.meta, this.final, this.spec,
+      ], 'gi-probes') : null;
+  }
+  // Probe volume light for a secondary view (mirrors.js).
+  probeGroupFor(viewUbo, depthView, normalView, materialView, outView, specView) {
+    const P = this.probes;
+    if (!P || !this._irrSky || !this.pProbe) return null;
+    return entryBindGroup(this.pProbe, PROBE_CS, 'probes', [
+      viewUbo, P.ubo, depthView, normalView, materialView, this._irrSky, sampler('linear'), P.irrView, P.depView, P.tex.meta, outView, specView,
+    ], 'gi-probes-mirror');
+  }
+  run(enc, reset, traced = false, latest = 0) {
+    if (!this.enabled || !this.final) return;
+    if (!traced && !this.gProbe) {
+      if (!this.cleared) { clearTextures(enc, 'gi-clear', this.traced ? [this.final, this.hist[0], this.hist[1]] : [this.final]); this.cleared = true; }
+      this.tracedLast = false;
       return;
     }
     this.cleared = false;
+    if (!traced) {
+      this.tracedLast = false;
+      const c = enc.beginComputePass({ label: 'gi' });
+      dispatch2D(c, this.pProbe, this.gProbe, this.hw, this.hh);
+      c.end();
+      return;
+    }
+    if (!this.gDenoise) return;
+    const fresh = reset || !this.tracedLast;
+    this.tracedLast = true;
+    const cur = this.flip;
+    this.flip = 1 - cur;
+    const u = this._uboData;
+    u[0] = fresh ? 1 : 0.06; u[1] = 1.85; u[2] = 0.25; u[3] = 32;
+    u[4] = this._hasVelHist ? 1 : 0; u[5] = 0; u[6] = 0; u[7] = 0;
+    gpu.device.queue.writeBuffer(this.ubo, 0, u);
+    const li = this._hasVelHist ? (latest & 1) : 0;
     const c = enc.beginComputePass({ label: 'gi' });
-    dispatch2D(c, this.pTrace, this.gTrace[latest], this.hw, this.hh);
-    dispatch2D(c, this.pDenoise, this.gDenoise, this.hw, this.hh);
+    dispatch2D(c, this.pDenoise, this.gDenoise[cur][li], this.hw, this.hh);
+    dispatch2D(c, this.pAtrous, this.gAtrous[cur][0], this.hw, this.hh);
+    dispatch2D(c, this.pAtrous, this.gAtrous[cur][1], this.hw, this.hh);
+    dispatch2D(c, this.pAtrous, this.gAtrous[cur][2], this.hw, this.hh);
     c.end();
-    enc.copyTextureToTexture({ texture: this.out }, { texture: this.hist }, [this.hw, this.hh]);
   }
 }
 

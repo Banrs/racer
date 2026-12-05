@@ -1,5 +1,6 @@
-// Foliage spray atlas, baked on the GPU at load: every layer is a branchlet built from real needle, twig and leaf
-// geometry (thousands of thin quads and leaf polygons), rendered top-down with 4x MSAA into
+// Foliage spray atlas, baked on the GPU at load: every layer is a branchlet or leafy shoot built from real needle, twig
+// and leaf geometry (thousands of thin quads and leaf blades with their veins, each blade carrying its own 3D
+// orientation in the normal map), rendered top-down with 4x MSAA into
 //   albedo  rgba8unorm-srgb  rgb albedo, a coverage
 //   normal  rgba8unorm       xy tangent-space normal (x across the card, y along it), z thickness, w self-occlusion
 // Transparent texels carry the colour of the nearest geometry (a fattened under-pass), so filtering never pulls in
@@ -8,28 +9,38 @@
 import { gpu, shader, renderPipeline, fullscreenPipeline, vertexBuffer, indexBuffer, uniformBuffer } from '../../gpu/device.js';
 import { mulberry32, saturate } from '../../core/math.js';
 
-const FOLIAGE = { SPRUCE: 0, FIR: 1, LARCH: 2, PINE: 3, OAK: 4, POPLAR: 5, HEDGE: 6, FERN: 7, BUSH: 8, DEAD: 9 };
-const FOLIAGE_LAYERS = 10;
-// per layer: translucency of the material (thin broad leaves pass more light than needles)
-const FOLIAGE_TRANS = [0.45, 0.4, 0.65, 0.45, 0.75, 0.8, 0.7, 0.85, 0.75, 0.15];
+const FOLIAGE = { SPRUCE: 0, FIR: 1, LARCH: 2, PINE: 3, OAK: 4, POPLAR: 5, HEDGE: 6, FERN: 7, BUSH: 8, DEAD: 9, BEECH: 10, CHESTNUT: 11 };
+const FOLIAGE_LAYERS = 12;
+// per layer: translucency of the material (thin broad leaves pass more light than needles; the leathery chestnut and
+// the waxy oak less than the thin beech and poplar leaf)
+const FOLIAGE_TRANS = [0.45, 0.4, 0.65, 0.45, 0.72, 0.8, 0.68, 0.85, 0.75, 0.15, 0.82, 0.64];
+// The length in metres a card of each layer stands for at scale 1: the cluster drawn on it then keeps its leaves and
+// needles at their measured sizes (below, per species), and treegen.js sizes its cards from this.
+const CARD_M = [0.56, 0.56, 0.55, 0.8, 0.62, 0.5, 0.4, 0.85, 0.5, 0.9, 0.62, 0.85];
 const W = 256, H = 512;          // card space the branchlets are built in
 const BAKE = 2;                   // texels per card unit: needles are a couple of units wide and keep their outline
 
+// Leaf colours are sRGB, set so their linear values follow measured leaf reflectance (LOPEX93 leaf database,
+// PROSPECT model, Jacquemoud & Baret 1990): the green peak of a fresh broad leaf or larch needle is about 0.10-0.13
+// over the sRGB green band, chlorophyll holds blue to about a third of that and red to about half; spruce and fir
+// needles are darker (green about 0.06). Brighter or more saturated foliage reads lime under a white lamp.
 const lin = (c) => Math.pow(c / 255, 2.2);
 // Primitive list: per vertex base xyz, offset xy (fattened in the under-pass), normal xy, thickness, rgb (linear)
 class Prims {
   constructor() { this.v = []; this.i = []; this.n = 0; }
   _vtx(bx, by, z, ox, oy, nx, ny, th, c) { this.v.push(bx, by, z, ox, oy, nx, ny, th, lin(c[0]), lin(c[1]), lin(c[2])); return this.n++; }
-  // a tapered strip a->b (needle, twig): rounded across its width
-  seg(ax, ay, bx, by, w0, w1, c0, c1, z0, z1, th = 0.5, round = 0.8) {
+  // a tapered strip a->b (needle, twig): rounded across its width; tilt: the xy of its normal where it leaves the card
+  // plane (a needle pointing up toward the viewer shows its upper flank, whose normal leans back along it)
+  seg(ax, ay, bx, by, w0, w1, c0, c1, z0, z1, th = 0.5, round = 0.8, tilt = null) {
     let px = -(by - ay), py = bx - ax; const l = Math.hypot(px, py) || 1; px /= l; py /= l;
-    const a = this._vtx(ax, ay, z0, -px * w0 / 2, -py * w0 / 2, -px * round, -py * round, th, c0);
-    this._vtx(ax, ay, z0, px * w0 / 2, py * w0 / 2, px * round, py * round, th, c0);
-    this._vtx(bx, by, z1, -px * w1 / 2, -py * w1 / 2, -px * round, -py * round, th, c1);
-    this._vtx(bx, by, z1, px * w1 / 2, py * w1 / 2, px * round, py * round, th, c1);
+    const tx = tilt ? tilt[0] : 0, ty = tilt ? tilt[1] : 0;
+    const a = this._vtx(ax, ay, z0, -px * w0 / 2, -py * w0 / 2, tx - px * round, ty - py * round, th, c0);
+    this._vtx(ax, ay, z0, px * w0 / 2, py * w0 / 2, tx + px * round, ty + py * round, th, c0);
+    this._vtx(bx, by, z1, -px * w1 / 2, -py * w1 / 2, tx - px * round, ty - py * round, th, c1);
+    this._vtx(bx, by, z1, px * w1 / 2, py * w1 / 2, tx + px * round, ty + py * round, th, c1);
     this.i.push(a, a + 1, a + 3, a, a + 3, a + 2);
   }
-  // a leaf: fan from the petiole; outline(t) gives the half-width at t in 0..1 along the blade
+  // a small leaf or pinnule: fan from the petiole; outline(t) gives the half-width at t in 0..1 along the blade
   leaf(x, y, ang, len, wid, c0, c1, z, th, outline, fold = 0.35, tilt = [0, 0]) {
     const dx = Math.cos(ang), dy = Math.sin(ang), sx = -dy, sy = dx, N = 10;
     const cx = x + dx * len * 0.5, cy = y + dy * len * 0.5;
@@ -47,39 +58,97 @@ class Prims {
     const m = ring.length;
     for (let k = 0; k < m; k++) this.i.push(centre, first + k, first + ((k + 1) % m));
   }
+  // A leaf blade as seen from above, built as a strip along its midrib (any outline whose width is single-valued along
+  // the blade: lobes, teeth, a cordate base). Its normal carries the blade's own orientation out of the card plane:
+  //   tilt: xy of the blade's unit normal (its inclination and roll),
+  //   fold: the V of the two halves about the midrib (leaves are keeled, Niklas 1999),
+  //   droop: the blade bends down toward its tip, so the normal leans back toward the petiole more and more along it.
+  // Lateral veins are drawn over the blade, paler and slightly sunk (their normal bends into them).
+  blade(x, y, ang, len, wid, c0, c1, z, th, outline, o) {
+    const dx = Math.cos(ang), dy = Math.sin(ang), sx = -dy, sy = dx, N = o.n || 16;
+    const tl = o.tilt || [0, 0], fold = o.fold ?? 0.3, droop = o.droop || 0;
+    const first = this.n;
+    for (let k = 0; k <= N; k++) {
+      const t = k / N, hw = outline(t) * wid * 0.5;
+      const bx = x + dx * len * t, by = y + dy * len * t;
+      const dr = droop * (t - 0.3), zz = z - Math.max(0, droop) * t * t * 0.08;
+      let nx = tl[0] - dx * dr, ny = tl[1] - dy * dr;
+      const nl = Math.hypot(nx, ny); if (nl > 0.6) { nx *= 0.6 / nl; ny *= 0.6 / nl; }
+      const cm = o.vary ? mix3(c0, c1, 0.35 + 0.65 * t) : c1;
+      this._vtx(bx, by, zz + 0.004, 0, 0, nx, ny, th, cm);
+      this._vtx(bx, by, zz, -sx * hw, -sy * hw, nx - sx * fold, ny - sy * fold, th, c0);
+      this._vtx(bx, by, zz, sx * hw, sy * hw, nx + sx * fold, ny + sy * fold, th, c0);
+    }
+    for (let k = 0; k < N; k++) {
+      const a = first + k * 3, b = a + 3;
+      this.i.push(a, a + 1, b + 1, a, b + 1, b, a, b, b + 2, a, b + 2, a + 2);
+    }
+    // midrib and lateral veins
+    const vc = o.vein || mix3(c1, [150, 160, 110], 0.25);
+    this.seg(x, y, x + dx * len * 0.97, y + dy * len * 0.97, o.rib || 1.8, 0.6, vc, vc, z + 0.006, z + 0.006 - Math.max(0, droop) * 0.08, th, -0.25, [tl[0], tl[1]]);
+    const nv = o.veins || 0;
+    for (let k = 1; k <= nv; k++) {
+      const t = (k - 0.3) / (nv + 0.4);
+      for (const side of [-1, 1]) {
+        const t1 = Math.min(0.98, t + (o.veinRise ?? 0.12)), hw = outline(t1) * wid * 0.5 * 0.86;
+        const ax = x + dx * len * t, ay = y + dy * len * t;
+        const bx = x + dx * len * t1 + sx * hw * side, by = y + dy * len * t1 + sy * hw * side;
+        this.seg(ax, ay, bx, by, 0.9, 0.5, vc, mix3(vc, c0, 0.5), z + 0.005, z + 0.005, th, -0.3, [tl[0] + sx * side * fold, tl[1] + sy * side * fold]);
+      }
+    }
+  }
 }
 const mix3 = (a, b, t) => [a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t, a[2] + (b[2] - a[2]) * t];
 
-// Needles along a twig a->b. o: { step, per, len, wid, ang, dark, mid, light, fresh, z }
-function needles(P, rnd, ax, ay, bx, by, o) {
-  const L = Math.hypot(bx - ax, by - ay), dx = (bx - ax) / L, dy = (by - ay) / L;
+// ---- conifer shoots ----------------------------------------------------------------------------------------------
+// Needles all round a shoot (Norway spruce, Picea abies: needles 10-25 mm, four-angled, set spirally all round the
+// twig; Farjon, "A Handbook of the World's Conifers", 2010): needle k at azimuth k x 137.5 deg (spiral phyllotaxis)
+// around the axis, inclined alpha forward of it. Drawn in the card's top view, each is foreshortened by how far it
+// leaves the card plane, so a shoot is a bottle-brush (needles pointing up read as short stubs on top, those pointing
+// down are hidden under the twig), not a flat comb of fern pinnae. pectinate: the two-ranked fir shoot (Abies alba:
+// needles 15-30 mm, flat, spread in two ranks, the upper ones shorter).
+function shoot3(P, rnd, ax, ay, bx, by, o) {
+  const L = Math.hypot(bx - ax, by - ay), ux = (bx - ax) / L, uy = (by - ay) / L, vx = -uy, vy = ux;
   const twigC = o.twig || [70, 50, 34];
   P.seg(ax, ay, bx, by, o.tw0 || 3, o.tw1 || 1.4, twigC, twigC, o.z, o.z + 0.02, 0.2, 0.6);
-  for (let d = o.step * 0.4; d < L + o.step * 0.5; d += o.step * (0.8 + 0.4 * rnd())) {
-    const f = Math.min(d, L) / L, px = ax + dx * Math.min(d, L), py = ay + dy * Math.min(d, L);
+  let phi = rnd() * 6.283;
+  for (let d = o.step * 0.4; d < L + o.step * 0.3; d += o.step * (0.85 + 0.3 * rnd())) {
+    const f = Math.min(d, L) / L, px = ax + ux * Math.min(d, L), py = ay + uy * Math.min(d, L);
     const fresh = o.fresh && f > 1 - o.fresh;
-    for (let k = 0; k < o.per; k++) {
-      const side = (k & 1) ? 1 : -1;
-      const a = Math.atan2(dy, dx) + side * o.ang * (0.75 + 0.5 * rnd()) * (d > L ? 0.35 : 1) + (rnd() - 0.5) * 0.3;
-      const nl = o.len * (0.75 + 0.5 * rnd()) * (0.7 + 0.3 * Math.min(1, (1 - f) * 4 + 0.3));
+    const per = o.per || 1;
+    for (let k = 0; k < per; k++) {
+      phi += o.pect ? Math.PI + (rnd() - 0.5) * 0.5 : 2.39996;
+      let up, side;
+      if (o.pect) { up = (rnd() - 0.3) * 0.35; side = Math.cos(phi) >= 0 ? 1 : -1; }
+      else {
+        up = Math.sin(phi); side = Math.cos(phi);
+        // on a lateral shoot the needles beneath turn out sideways and up toward the light (Farjon 2010)
+        if (up < 0) { up *= 0.45; side = side >= 0 ? Math.max(side, 0.6) : Math.min(side, -0.6); }
+      }
+      const alpha = o.alpha * (0.85 + 0.3 * rnd()) * (1 - 0.3 * f) * (d > L ? 0.4 : 1);
+      // 3D needle direction: (along the shoot, across it in the card plane, out of the card)
+      const sa = Math.sin(alpha), ca = Math.cos(alpha);
+      const da = ca, ds = sa * side, du = sa * up;
+      const n3 = Math.hypot(da, ds, du), pa = da / n3, ps = ds / n3, pu = du / n3;
+      const short = o.pect && up > 0.1 ? 0.7 : 1;
+      const nl = o.len * (0.78 + 0.44 * rnd()) * (0.72 + 0.28 * Math.min(1, (1 - f) * 4 + 0.3)) * short;
+      const ex = px + (ux * pa + vx * ps) * nl, ey = py + (uy * pa + vy * ps) * nl;
       const t = rnd();
-      let c = mix3(o.dark, o.mid, saturate(f * 1.2 + t * 0.4 - 0.2));
-      if (t > 0.6) c = mix3(c, o.light, (t - 0.6) * 2);
+      let c = mix3(o.dark, o.mid, saturate(f * 1.1 + t * 0.4 - 0.2 + pu * 0.3));
+      if (t > 0.62) c = mix3(c, o.light, (t - 0.62) * 2);
       if (fresh) c = mix3(c, o.fresh_c, 0.55 + 0.4 * rnd());
       if (o.shade) c = [c[0] * o.shade, c[1] * o.shade, c[2] * o.shade];
-      const z = o.z + 0.05 + rnd() * 0.25 + (fresh ? 0.1 : 0);
-      P.seg(px, py, px + Math.cos(a) * nl, py + Math.sin(a) * nl, o.wid, o.wid * 0.55, mix3(c, o.dark, 0.35), c, z - 0.04, z, o.th || 0.4);
-    }
-    // needles standing up toward the viewer read as short stubs
-    if (o.up && rnd() < o.up) {
-      const a = rnd() * 6.283, nl = o.len * 0.3;
-      const c = fresh ? o.fresh_c : mix3(o.mid, o.light, rnd());
-      P.seg(px, py, px + Math.cos(a) * nl, py + Math.sin(a) * nl, o.wid * 1.1, o.wid * 0.8, c, c, o.z + 0.35, o.z + 0.4, o.th || 0.4);
+      // needles above the twig on top, those below under it; the flank of a rising needle faces back along it
+      const z = o.z + 0.12 + 0.22 * (pu + 1) + rnd() * 0.06;
+      const pl = Math.hypot(ex - px, ey - py) || 1, tilt = [-(ex - px) / pl * pu * 0.8, -(ey - py) / pl * pu * 0.8];
+      P.seg(px, py, ex, ey, o.wid, o.wid * 0.55, mix3(c, o.dark, 0.3), c, z - 0.05, z + pu * 0.08, o.th || 0.4, 0.7, tilt);
     }
   }
 }
 
-// Pinnate branchlet: main axis with alternating side twigs (spruce, fir), each carrying needles.
+// Branchlet of a spruce or fir: main axis with alternating side shoots (2nd order) and their own side shoots (3rd
+// order), each carrying needles (shoot3). The side shoots shorten toward the tip (the branchlet's outline is a
+// narrow triangle), and spruce side shoots hang a little (the "comb" form of Picea abies).
 function conifer(P, rnd, o) {
   const tip = H * 0.98;
   const wave = (y) => 128 + Math.sin(y * 0.012 + o.wave) * 6;
@@ -88,48 +157,50 @@ function conifer(P, rnd, o) {
     const f = y / tip;
     for (const side of [-1, 1]) {
       if (rnd() < 0.08) continue;
-      const len = (o.side * Math.pow(1 - f, o.taper) + 24) * (0.6 + 0.7 * rnd());
-      const a = Math.PI / 2 - side * (o.sideAng + (rnd() - 0.5) * 0.5);
+      const len = (o.side * Math.pow(1 - f, o.taper) + 22) * (0.65 + 0.6 * rnd());
+      const a = Math.PI / 2 - side * (o.sideAng + (rnd() - 0.5) * 0.45);
       twigs.push([wave(y), y + side * 3, a, len, f]);
     }
   }
   const base = { ...o.n, z: 0.3 };
   for (const [x, y, a, len, f] of twigs) {
     const bx = x + Math.cos(a) * len, by = y + Math.sin(a) * len;
-    const shade = 0.72 + 0.5 * rnd();
-    needles(P, rnd, x, y, bx, by, { ...base, tw0: 2.4, tw1: 1.1, z: 0.3 + 0.1 * f, shade });
-    // tertiary twigs on the longer side twigs
-    if (len > 60) {
+    const shade = 0.74 + 0.48 * rnd();
+    shoot3(P, rnd, x, y, bx, by, { ...base, tw0: 2.2, tw1: 1.0, z: 0.3 + 0.1 * f, shade });
+    if (len > 50) {
       const m = Math.floor(len / o.gap3);
       for (let j = 1; j <= m; j++) {
         const g = j / (m + 1), sx = x + (bx - x) * g, sy = y + (by - y) * g, sd = (j & 1) ? 1 : -1;
-        const l2 = len * (1 - g) * 0.45 + 12, a2 = a + sd * (0.7 + 0.2 * rnd());
-        needles(P, rnd, sx, sy, sx + Math.cos(a2) * l2, sy + Math.sin(a2) * l2, { ...base, tw0: 1.4, tw1: 0.9, z: 0.35, shade: shade * (0.85 + 0.3 * rnd()) });
+        const l2 = len * (1 - g) * 0.5 + 12, a2 = a + sd * (0.75 + 0.2 * rnd());
+        shoot3(P, rnd, sx, sy, sx + Math.cos(a2) * l2, sy + Math.sin(a2) * l2, { ...base, tw0: 1.3, tw1: 0.8, z: 0.36, shade: shade * (0.85 + 0.3 * rnd()) });
       }
     }
   }
-  needles(P, rnd, 128, 0, wave(tip), tip, { ...base, tw0: 5, tw1: 2, z: 0.25 });
+  shoot3(P, rnd, 128, 0, wave(tip), tip, { ...base, tw0: 4.4, tw1: 1.8, z: 0.25 });
 }
 
 function larch(P, rnd) {
-  const o = { dark: [42, 70, 28], mid: [70, 104, 40], light: [106, 140, 60] };
+  const o = { dark: [41, 64, 37], mid: [59, 85, 50], light: [71, 99, 59] };
+  // European larch (Larix decidua): needles 12-30 mm, soft, in rosettes of 30-40 on short shoots along the long
+  // shoots, single and spiral on the year's new shoots (Farjon 2010)
   const rosette = (x, y, r, z) => {
-    const n = 14 + Math.floor(rnd() * 12);
+    const n = 18 + Math.floor(rnd() * 16);
     for (let k = 0; k < n; k++) {
-      const a = rnd() * 6.283, l = r * (0.5 + 0.6 * rnd()), c = mix3(o.mid, o.light, rnd());
-      P.seg(x, y, x + Math.cos(a) * l, y + Math.sin(a) * l, 1.6, 0.9, mix3(c, o.dark, 0.4), c, z, z + 0.15, 0.3);
+      const a = rnd() * 6.283, up = rnd(), l = r * (0.45 + 0.6 * rnd()) * Math.sqrt(1 - up * up * 0.7), c = mix3(o.mid, o.light, rnd());
+      const tilt = [-Math.cos(a) * up * 0.7, -Math.sin(a) * up * 0.7];
+      P.seg(x, y, x + Math.cos(a) * l, y + Math.sin(a) * l, 1.6, 0.9, mix3(c, o.dark, 0.4), c, z, z + 0.15 + up * 0.1, 0.3, 0.7, tilt);
     }
   };
   const twig = (x, y, a, len, depth) => {
     const ex = x + Math.cos(a) * len, ey = y + Math.sin(a) * len;
     P.seg(x, y, ex, ey, depth === 0 ? 4 : 2, depth === 0 ? 2 : 1, [92, 70, 52], [104, 82, 60], 0.2, 0.22, 0.2, 0.6);
-    const n = Math.max(2, Math.floor(len / 13));
+    const n = Math.max(2, Math.floor(len / 10));
     for (let i = 1; i <= n; i++) {
       const f = i / n;
-      rosette(x + (ex - x) * f + (rnd() - 0.5) * 4, y + (ey - y) * f + (rnd() - 0.5) * 4, 10 + 5 * rnd(), 0.4 + 0.4 * rnd());
+      rosette(x + (ex - x) * f + (rnd() - 0.5) * 4, y + (ey - y) * f + (rnd() - 0.5) * 4, 11 + 5 * rnd(), 0.4 + 0.4 * rnd());
     }
     if (depth < 2) {
-      const m = Math.floor(len / (depth === 0 ? 30 : 34));
+      const m = Math.floor(len / (depth === 0 ? 19 : 23));
       for (let j = 1; j <= m; j++) {
         const f = j / (m + 1), sd = (j & 1) ? 1 : -1;
         const l2 = (depth === 0 ? W * 0.4 * Math.pow(1 - f, 0.7) + 16 : len * (1 - f) * 0.5 + 10) * (0.75 + 0.5 * rnd());
@@ -140,9 +211,9 @@ function larch(P, rnd) {
   twig(128, 0, Math.PI / 2, H * 0.95, 0);
 }
 
-// maritime pine: forked twigs whose outer half carries long paired needles in a brush
+// maritime pine (Pinus pinaster): needles 10-25 cm in pairs, stiff, in a brush on the outer part of the shoots
 function pineTuft(P, rnd) {
-  const c = { dark: [32, 48, 30], mid: [52, 74, 44], light: [84, 104, 62] };
+  const c = { dark: [32, 48, 30], mid: [52, 74, 47], light: [75, 97, 62] };
   const brush = (x, y, a, len) => {
     const ex = x + Math.cos(a) * len, ey = y + Math.sin(a) * len;
     P.seg(x, y, ex, ey, 4, 2.5, [112, 76, 48], [120, 86, 54], 0.2, 0.25, 0.2, 0.6);
@@ -150,13 +221,15 @@ function pineTuft(P, rnd) {
       const f = d / len, px = x + Math.cos(a) * d, py = y + Math.sin(a) * d;
       for (let k = 0; k < 2; k++) {
         const side = k ? 1 : -1, na = a + side * (0.25 + 0.55 * rnd() * (1 - f * 0.5)) + (rnd() - 0.5) * 0.2;
-        const nl = (90 + 70 * rnd()) * (0.55 + 0.45 * Math.sin(Math.PI * Math.min(1, f * 1.1)));
+        const up = rnd() * 2 - 1;
+        const nl = (90 + 70 * rnd()) * (0.55 + 0.45 * Math.sin(Math.PI * Math.min(1, f * 1.1))) * Math.sqrt(1 - up * up * 0.5);
         const t = rnd(), col = t < 0.08 ? [120, 96, 60] : mix3(c.mid, c.light, t);
-        const z = 0.35 + 0.5 * rnd();
+        const z = 0.35 + 0.25 * (up + 1);
+        const tilt = [-Math.cos(na) * up * 0.6, -Math.sin(na) * up * 0.6];
         // gently curved needle in two pieces
         const mx = px + Math.cos(na) * nl * 0.55, my = py + Math.sin(na) * nl * 0.55, na2 = na + side * 0.12;
-        P.seg(px, py, mx, my, 2.2, 1.8, mix3(col, c.dark, 0.5), col, z - 0.1, z, 0.4);
-        P.seg(mx, my, mx + Math.cos(na2) * nl * 0.45, my + Math.sin(na2) * nl * 0.45, 1.8, 0.8, col, mix3(col, c.light, 0.3), z, z + 0.05, 0.4);
+        P.seg(px, py, mx, my, 2.2, 1.8, mix3(col, c.dark, 0.5), col, z - 0.1, z, 0.4, 0.8, tilt);
+        P.seg(mx, my, mx + Math.cos(na2) * nl * 0.45, my + Math.sin(na2) * nl * 0.45, 1.8, 0.8, col, mix3(col, c.light, 0.3), z, z + 0.05, 0.4, 0.8, tilt);
       }
     }
     if (rnd() < 0.5) P.seg(ex, ey, ex + Math.cos(a) * 14, ey + Math.sin(a) * 14, 7, 3, [150, 110, 70], [170, 130, 80], 0.95, 0.95, 0.2);
@@ -167,56 +240,112 @@ function pineTuft(P, rnd) {
   brush(120, 250, Math.PI / 2 + 0.2, 160);
 }
 
+// ---- broad leaves ------------------------------------------------------------------------------------------------
+// Outlines: half-width (share of the blade's width) at t along the blade, from the descriptions of each species'
+// leaf (Johnson & More, "Collins Tree Guide", 2004; Mitchell, "Trees of Britain and Northern Europe", 1974).
+const saw = (x) => x - Math.floor(x);
 const OUT = {
-  oak: (t) => { const lobes = 0.72 + 0.28 * Math.abs(Math.sin(t * Math.PI * 4.5)); return Math.pow(Math.sin(Math.PI * Math.min(1, t * 1.05)), 0.7) * (0.35 + 0.65 * Math.min(1, t * 1.6)) * lobes; },
-  poplar: (t) => (t < 0.45 ? t / 0.45 : Math.pow(1 - (t - 0.45) / 0.55, 0.9)) * 1.0,
-  oval: (t) => Math.pow(Math.sin(Math.PI * t), 0.75),
+  // pedunculate oak (Quercus robur): obovate, 4-6 rounded lobes a side with sinuses about half way to the midrib, two
+  // small ears (auricles) at the base
+  oak: (t) => {
+    const env = Math.pow(Math.sin(Math.PI * Math.min(1, Math.pow(t, 0.78))), 0.75) * (0.45 + 0.55 * Math.min(1, t * 1.5));
+    const lobe = 0.5 + 0.5 * Math.pow(Math.abs(Math.sin(Math.PI * (t * 5.2 + 0.15))), 0.55);
+    return Math.max(t < 0.07 ? 0.32 * Math.sin(Math.PI * t / 0.07) : 0, env * lobe);
+  },
+  // beech (Fagus sylvatica): oval to elliptic, widest below the middle, short point, the margin wavy rather than toothed
+  beech: (t) => Math.pow(Math.sin(Math.PI * t), 0.7) * (1 - 0.18 * t) * (1 + 0.04 * Math.sin(t * Math.PI * 15)) * (t > 0.9 ? 1 - (t - 0.9) * 2.5 : 1),
+  // sweet chestnut (Castanea sativa): oblong-lanceolate, 16-28 cm, 15-20 coarse teeth a side ending in a bristle
+  chestnut: (t) => Math.pow(Math.sin(Math.PI * Math.min(1, t * 1.02)), 0.9) * (1 - 0.1 * t) * (0.9 + 0.12 * (1 - saw(t * 17 + 0.2))),
+  // Lombardy poplar (Populus nigra 'Italica'): rhombic-deltoid, widest near the base, long point, finely crenate
+  poplar: (t) => (t < 0.28 ? Math.pow(t / 0.28, 0.65) : Math.pow(1 - (t - 0.28) / 0.72, 1.15)) * (0.96 + 0.05 * (1 - saw(t * 22))),
+  // hawthorn (Crataegus monogyna): small, obovate, cut into 3-7 deep lobes
+  hawthorn: (t) => Math.pow(Math.sin(Math.PI * Math.min(1, Math.pow(t, 0.7))), 0.8) * (0.3 + 0.7 * Math.pow(Math.abs(Math.sin(Math.PI * (t * 2.6 + 0.05))), 0.45)),
+  // hazel and green alder (Corylus avellana, Alnus alnobetula): round, heart-shaped base, short point, double-toothed
+  hazel: (t) => Math.pow(Math.sin(Math.PI * Math.min(1, Math.pow(t, 0.85))), 0.55) * (t > 0.88 ? 1 - (t - 0.88) * 3.5 : 1) * (0.93 + 0.08 * (1 - saw(t * 13)) + 0.03 * (1 - saw(t * 26))),
   pinnule: (t) => Math.pow(Math.sin(Math.PI * t), 0.6),
 };
-// Broadleaf spray: a zig-zag twig carrying leaves on short petioles, crowded toward the tip.
-function leafSpray(P, rnd, o) {
+
+// A leafy shoot with its side shoots, drawn from the base (x, y) at angle a. o (per species):
+//   node: internode length, crowd: leaves crowd toward the shoot tip (oak: the year's leaves cluster at its end),
+//   div: divergence angle between successive leaves (180 deg two-ranked, beech; 144 deg, the 2/5 spiral of oak,
+//   chestnut, poplar and hazel: phyllotaxis, Jean 1994), zig: the zigzag of sympodial shoots (beech, hazel),
+//   spread: angle of the leaf from the shoot, len, aspect, petiole (share of the blade), incl: mean inclination of the
+//   blades out of the card plane (radians), droop, outline, veins.
+// Each leaf's 3D direction around the shoot (azimuth phi) is drawn in the top view. Leaves twist on their petioles so
+// their blades face the light (lamina reorientation, Niinemets & Fleck 2002, "Petiole mechanics, leaf inclination,
+// morphology, and investment in support in relation to light availability in the canopy of Liriodendron tulipifera",
+// Oecologia 132): the ones beneath the shoot swing out to its sides, and blades seen end-on are foreshortened. Leaf
+// inclination: broadleaf trees of the temperate zone hold their leaves planophile to plagiophile rather than at random
+// (Pisek, Sonnentag, Richardson & Mottus 2013, Agricultural and Forest Meteorology 169), so blade normals stay within
+// some 20-50 deg of the shoot plane's normal, which treegen.js turns toward the light.
+function leafShoot(P, rnd, o) {
   const twig = (x, y, a, len, depth) => {
     const n = Math.max(2, Math.round(len / o.node));
-    let px = x, py = y, aa = a;
+    let px = x, py = y, aa = a, phi = rnd() * 6.283;
     for (let i = 1; i <= n; i++) {
-      aa += (i & 1 ? 1 : -1) * 0.12 + (rnd() - 0.5) * 0.1;
-      const nx = px + Math.cos(aa) * len / n, ny = py + Math.sin(aa) * len / n;
-      P.seg(px, py, nx, ny, Math.max(1.2, 3.6 - depth * 1.1), Math.max(1, 3.2 - depth * 1.1), o.twig, o.twig, 0.2, 0.2, 0.2, 0.6);
-      const f = i / n, side = (i & 1) ? 1 : -1;
-      const leaves = f > 0.6 ? 2 : 1;
+      const f0 = (i - 1) / n, f = i / n;
+      // internodes shorten toward the tip where the leaves crowd
+      const seg = len * (Math.pow(f, 1 / (1 + (o.crowd || 0))) - Math.pow(f0, 1 / (1 + (o.crowd || 0))));
+      aa += (i & 1 ? 1 : -1) * (o.zig || 0.08) + (rnd() - 0.5) * 0.1;
+      const nx = px + Math.cos(aa) * seg, ny = py + Math.sin(aa) * seg;
+      P.seg(px, py, nx, ny, Math.max(1.1, o.tw - depth * 1.0 - f * 1.2), Math.max(0.9, o.tw - depth * 1.0 - f * 1.5), o.twig, o.twig, 0.2, 0.2, 0.2, 0.6);
+      const leaves = o.per || 1;
       for (let k = 0; k < leaves; k++) {
-        const la = aa + side * (o.spread + 0.35 * rnd()) * (k ? -1 : 1);
-        const ll = o.len * (0.7 + 0.45 * rnd()) * (0.75 + 0.25 * f);
-        const pet = o.petiole * ll;
+        phi += o.div + (rnd() - 0.5) * 0.2;
+        let side = Math.cos(phi), up = Math.sin(phi);
+        if (up < 0) { up *= 0.25; side = side >= 0 ? 0.85 + 0.15 * rnd() : -0.85 - 0.15 * rnd(); }
+        const sp = o.spread * (0.8 + 0.4 * rnd());
+        // in-plane direction: forward along the shoot plus out to the side; out of plane: up
+        const fwd = Math.cos(sp), lat = Math.sin(sp) * side, out = Math.sin(sp) * up;
+        const pl = Math.hypot(fwd, lat) || 1, la = aa + Math.atan2(lat, fwd);
+        const fore = Math.sqrt(1 - Math.min(0.8, out * out));
+        const ll = o.len * (0.72 + 0.45 * rnd()) * (0.72 + 0.28 * Math.min(1, f * 1.5)) * (depth ? 0.88 : 1);
+        const pet = o.petiole * ll * fore;
         const lx = nx + Math.cos(la) * pet, ly = ny + Math.sin(la) * pet;
-        if (pet > 2) P.seg(nx, ny, lx, ly, 1.4, 1, o.twig, o.twig, 0.3, 0.3, 0.3);
-        const t = rnd(), c0 = mix3(o.dark, o.light, t * 0.7), c1 = mix3(o.dark, o.light, Math.min(1, t * 0.7 + 0.3));
-        const tilt = [(rnd() - 0.5) * 0.5, (rnd() - 0.5) * 0.5];
-        P.leaf(lx, ly, la + (rnd() - 0.5) * 0.4, ll, ll * o.aspect, c0, c1, 0.35 + 0.6 * rnd(), o.th, o.outline, o.fold, tilt);
+        // the cluster stays inside its card (a leaf cut by the card's edge would show the card's straight outline)
+        const tipX = lx + Math.cos(la) * ll * fore, tipY = ly + Math.sin(la) * ll * fore, hw = ll * o.aspect * 0.5;
+        // (within an oval outline: a shoot system tapers to its base and tip, so the card's rectangle never shows)
+        const env = (y) => (W / 2 - 4) * Math.pow(Math.sin(Math.PI * Math.min(1, Math.max(0, y / H))), 0.45);
+        if (Math.abs(tipX - W / 2) + hw > env(tipY) || Math.abs(lx - W / 2) + hw > env(ly) || Math.max(tipY, ly) > H - hw * 0.5 - 4) continue;
+        if (pet > 2) P.seg(nx, ny, lx, ly, 1.4, 1.0, o.twig, mix3(o.twig, o.dark, 0.5), 0.3, 0.32, 0.3, 0.6);
+        // blade orientation: inclined about a random axis by incl (planophile..plagiophile), plus the foreshortening tilt
+        const inc = o.incl * (0.4 + 1.2 * rnd()), az = rnd() * 6.283;  // (|tilt| capped in blade())
+        const tilt = [Math.cos(az) * Math.sin(inc) - Math.cos(la) * out * 0.5, Math.sin(az) * Math.sin(inc) - Math.sin(la) * out * 0.5];
+        const t = rnd(), sun = saturate(0.35 + 0.5 * f + (rnd() - 0.5) * 0.5);
+        const c0 = mix3(o.dark, o.light, t * 0.6 * sun + 0.1), c1 = mix3(o.dark, o.light, Math.min(1, t * 0.6 * sun + 0.35));
+        P.blade(lx, ly, la + (rnd() - 0.5) * 0.25, ll * fore, ll * o.aspect, c0, c1, 0.35 + 0.25 * (up + 1) + 0.1 * rnd(), o.th, o.outline,
+          { n: o.n || 16, fold: o.fold, tilt, droop: o.droop * (0.6 + 0.8 * rnd()), veins: o.veins, veinRise: o.veinRise, rib: o.rib, vary: true });
       }
-      if (depth < 2 && i < n && rnd() < o.branch) twig(nx, ny, aa + side * (0.6 + 0.3 * rnd()), len * (1 - f) * 0.7 + 30, depth + 1);
+      if (depth < 2 && i < n && rnd() < o.branch * (1 - f * 0.5)) {
+        const ba = aa + (i & 1 ? 1 : -1) * (o.branchAng || 0.5) * (0.8 + 0.4 * rnd());
+        // a side shoot ends a leaf's length inside the card
+        const bx = Math.cos(ba), by = Math.sin(ba), m = o.len * 0.75 + 6;
+        const lim = Math.min(bx > 1e-3 ? (W - m - nx) / bx : bx < -1e-3 ? (m - nx) / bx : 1e9, by > 1e-3 ? (H - m - ny) / by : 1e9);
+        const bl = Math.min(len * (1 - f) * 0.72 + 30, lim);
+        if (bl > o.len * 0.6) twig(nx, ny, ba, bl, depth + 1);
+      }
       px = nx; py = ny;
     }
   };
-  twig(128, 0, Math.PI / 2, H * 0.92, 0);
-  if (o.extra) { twig(128, 20, Math.PI / 2 - 0.45, H * 0.6, 1); twig(128, 30, Math.PI / 2 + 0.45, H * 0.6, 1); }
+  twig(128, 0, Math.PI / 2, H * 0.9 - o.len * 0.5, 0);
+  if (o.extra) { twig(128, 18, Math.PI / 2 - 0.32, H * 0.55, 1); twig(128, 28, Math.PI / 2 + 0.32, H * 0.52, 1); }
 }
 
 function fern(P, rnd) {
-  const dark = [44, 80, 24], light = [96, 138, 48];
+  const dark = [39, 71, 34], light = [69, 99, 56];
   let x = 128, y = 0, a = Math.PI / 2 + 0.05;
   const N = 34;
   for (let i = 0; i < N; i++) {
     const f = i / N, seg = (H * 0.96) / N;
     const nx = x + Math.cos(a) * seg, ny = y + Math.sin(a) * seg;
-    P.seg(x, y, nx, ny, 4.5 * (1 - f) + 1.2, 4.5 * (1 - f - 1 / N) + 1.2, [70, 96, 40], [70, 96, 40], 0.3, 0.3, 0.3, 0.6);
+    P.seg(x, y, nx, ny, 4.5 * (1 - f) + 1.2, 4.5 * (1 - f - 1 / N) + 1.2, [62, 85, 48], [62, 85, 48], 0.3, 0.3, 0.3, 0.6);
     if (f > 0.08) {
       const plen = 118 * Math.pow(Math.sin(Math.PI * Math.min(1, (f - 0.05) * 1.02)), 0.8) * (1 - f * 0.35);
       for (const side of [-1, 1]) {
         const pa = a - side * (1.15 - f * 0.25) + (rnd() - 0.5) * 0.08;
         const pn = Math.max(3, Math.floor(plen / 8));
         // pinna: rachilla with alternating pinnules
-        P.seg(x, y, x + Math.cos(pa) * plen, y + Math.sin(pa) * plen, 1.6, 0.8, [80, 110, 46], [80, 110, 46], 0.4, 0.4, 0.4);
+        P.seg(x, y, x + Math.cos(pa) * plen, y + Math.sin(pa) * plen, 1.6, 0.8, [65, 90, 50], [65, 90, 50], 0.4, 0.4, 0.4);
         for (let j = 0; j < pn; j++) {
           const g = (j + 0.5) / pn, qx = x + Math.cos(pa) * plen * g, qy = y + Math.sin(pa) * plen * g;
           const pl = 14 * (1 - g * 0.65) * (0.8 + 0.4 * rnd()) * (0.6 + 0.4 * Math.sin(Math.PI * Math.min(1, f * 1.3)));
@@ -256,20 +385,38 @@ function deadTwigs(P, rnd) {
   twig(128, 0, Math.PI / 2, H * 0.9, 5, 0);
 }
 
+// Card units per metre of each layer (H units span CARD_M metres): leaf and needle sizes below are given in metres.
+const U = (layer, m) => m * H / CARD_M[layer];
 function build(layer) {
   const P = new Prims(), rnd = mulberry32(4242 + layer * 131);
-  const spruceN = { step: 2.4, per: 3, len: 11, wid: 2.4, ang: 1.0, up: 0.85, dark: [12, 26, 16], mid: [24, 46, 28], light: [46, 72, 42], fresh: 0.16, fresh_c: [78, 110, 54], twig: [74, 52, 36], th: 0.35 };
+  const F = FOLIAGE;
   switch (layer) {
-    case FOLIAGE.SPRUCE: conifer(P, rnd, { first: 20, gap: 27, side: 104, taper: 0.5, sideAng: 0.95, gap3: 18, wave: 0.7, n: spruceN }); break;
-    case FOLIAGE.FIR: conifer(P, rnd, { first: 22, gap: 31, side: 96, taper: 0.5, sideAng: 1.1, gap3: 34, wave: 2.1,
-      n: { step: 2.4, per: 2, len: 16, wid: 3.0, ang: 1.35, up: 0.1, dark: [11, 28, 18], mid: [20, 46, 28], light: [38, 70, 44], fresh: 0.14, fresh_c: [70, 108, 58], twig: [80, 64, 44], th: 0.35 } }); break;
-    case FOLIAGE.LARCH: larch(P, rnd); break;
-    case FOLIAGE.PINE: pineTuft(P, rnd); break;
-    case FOLIAGE.OAK: leafSpray(P, rnd, { node: 34, len: 66, aspect: 0.55, petiole: 0.08, spread: 0.9, dark: [30, 54, 18], light: [86, 112, 40], twig: [74, 60, 44], th: 0.6, outline: OUT.oak, fold: 0.3, branch: 0.55, extra: true }); break;
-    case FOLIAGE.POPLAR: leafSpray(P, rnd, { node: 24, len: 50, aspect: 0.95, petiole: 0.55, spread: 1.0, dark: [40, 72, 26], light: [104, 140, 50], twig: [96, 90, 70], th: 0.7, outline: OUT.poplar, fold: 0.2, branch: 0.35 }); break;
-    case FOLIAGE.HEDGE: leafSpray(P, rnd, { node: 16, len: 30, aspect: 0.6, petiole: 0.15, spread: 1.0, dark: [30, 58, 20], light: [92, 126, 44], twig: [70, 56, 42], th: 0.65, outline: OUT.oval, fold: 0.35, branch: 0.8, extra: true }); break;
-    case FOLIAGE.FERN: fern(P, rnd); break;
-    case FOLIAGE.BUSH: leafSpray(P, rnd, { node: 22, len: 40, aspect: 0.62, petiole: 0.1, spread: 0.95, dark: [34, 66, 22], light: [96, 132, 46], twig: [80, 58, 40], th: 0.65, outline: OUT.oval, fold: 0.3, branch: 0.7, extra: true }); break;
+    case F.SPRUCE: conifer(P, rnd, { first: 16, gap: 20, side: 122, taper: 0.5, sideAng: 0.9, gap3: 15, wave: 0.7,
+      n: { step: U(F.SPRUCE, 0.0014), per: 1, len: U(F.SPRUCE, 0.019), wid: U(F.SPRUCE, 0.0013), alpha: 1.05, dark: [12, 26, 16], mid: [24, 46, 28], light: [46, 72, 42], fresh: 0.16, fresh_c: [71, 99, 59], twig: [74, 52, 36], th: 0.35 } }); break;
+    case F.FIR: conifer(P, rnd, { first: 18, gap: 23, side: 112, taper: 0.5, sideAng: 1.1, gap3: 30, wave: 2.1,
+      n: { step: U(F.FIR, 0.0019), per: 1, pect: true, len: U(F.FIR, 0.023), wid: U(F.FIR, 0.0022), alpha: 1.3, dark: [11, 28, 18], mid: [20, 46, 28], light: [38, 70, 44], fresh: 0.14, fresh_c: [65, 95, 58], twig: [80, 64, 44], th: 0.35 } }); break;
+    case F.LARCH: larch(P, rnd); break;
+    case F.PINE: pineTuft(P, rnd); break;
+    // oak leaves 7-12 cm, petiole 2-7 mm, crowded at the shoot tips; 5-7 pairs of veins
+    case F.OAK: leafShoot(P, rnd, { node: 22, crowd: 1.2, per: 2, div: 2.513, zig: 0.06, spread: 0.85, len: U(F.OAK, 0.095), aspect: 0.58, petiole: 0.05, incl: 0.36, droop: 0.3,
+      dark: [31, 54, 28], light: [65, 92, 52], twig: [74, 60, 44], tw: 3.4, th: 0.6, outline: OUT.oak, fold: 0.25, veins: 6, veinRise: 0.1, branch: 0.9, branchAng: 0.55, extra: true, n: 26 }); break;
+    // Lombardy poplar: blades 5-8 cm on flattened petioles about as long, so they flutter
+    case F.POPLAR: leafShoot(P, rnd, { node: 16, crowd: 0.3, div: 2.513, zig: 0.05, spread: 0.9, len: U(F.POPLAR, 0.065), aspect: 0.95, petiole: 0.7, incl: 0.45, droop: 0.22,
+      dark: [39, 65, 35], light: [70, 99, 58], twig: [96, 90, 70], tw: 3, th: 0.7, outline: OUT.poplar, fold: 0.15, veins: 4, veinRise: 0.2, branch: 0.8, branchAng: 0.45, extra: true, n: 18 }); break;
+    // hedgerow: hawthorn, leaves 2-4 cm on 1-2 cm petioles, densely set on short shoots
+    case F.HEDGE: leafShoot(P, rnd, { node: 14, crowd: 0.4, div: 2.513, zig: 0.1, spread: 1.0, len: U(F.HEDGE, 0.032), aspect: 0.8, petiole: 0.4, incl: 0.4, droop: 0.2,
+      dark: [30, 54, 27], light: [62, 89, 50], twig: [70, 56, 42], tw: 2.6, th: 0.65, outline: OUT.hawthorn, fold: 0.3, veins: 0, branch: 0.9, branchAng: 0.55, extra: true, n: 18 }); break;
+    case F.FERN: fern(P, rnd); break;
+    // hazel / green alder: leaves 6-10 cm, double-toothed, on zigzag shoots, 6-8 pairs of veins
+    case F.BUSH: leafShoot(P, rnd, { node: 19, crowd: 0.2, div: Math.PI, zig: 0.16, spread: 1.05, len: U(F.BUSH, 0.075), aspect: 0.85, petiole: 0.12, incl: 0.34, droop: 0.26,
+      dark: [37, 62, 33], light: [68, 95, 55], twig: [80, 58, 40], tw: 2.8, th: 0.65, outline: OUT.hazel, fold: 0.2, veins: 7, veinRise: 0.14, branch: 0.85, branchAng: 0.5, extra: true, n: 26 }); break;
+    // beech: leaves 5-10 cm on short petioles (about 1 cm), two-ranked on zigzag shoots that lie in flat sprays; 5-9
+    // pairs of straight parallel veins
+    case F.BEECH: leafShoot(P, rnd, { node: 21, crowd: 0.1, div: Math.PI, zig: 0.17, spread: 1.0, len: U(F.BEECH, 0.075), aspect: 0.56, petiole: 0.12, incl: 0.24, droop: 0.18,
+      dark: [36, 60, 28], light: [74, 99, 50], twig: [88, 74, 60], tw: 2.6, th: 0.75, outline: OUT.beech, fold: 0.18, veins: 7, veinRise: 0.16, branch: 0.9, branchAng: 0.55, extra: true, n: 24 }); break;
+    // sweet chestnut: leaves 16-28 cm on 1-2.5 cm petioles, glossy, spiral; 15-20 pairs of straight veins
+    case F.CHESTNUT: leafShoot(P, rnd, { node: 26, crowd: 0.5, div: 2.513, zig: 0.05, spread: 0.75, len: U(F.CHESTNUT, 0.19), aspect: 0.3, petiole: 0.1, incl: 0.36, droop: 0.4,
+      dark: [29, 52, 24], light: [62, 88, 44], twig: [92, 70, 50], tw: 3.6, th: 0.55, outline: OUT.chestnut, fold: 0.28, veins: 15, veinRise: 0.08, branch: 0.8, branchAng: 0.5, extra: true, n: 40 }); break;
     default: deadTwigs(P, rnd);
   }
   return P;
@@ -409,4 +556,4 @@ async function createFoliageTextures() {
   } finally { gpu.scope = prevScope; }
 }
 
-export { FOLIAGE, FOLIAGE_TRANS, downsamplePipeline, buildMips, createAlbedoNormalPair, createMsaaTargets, msaaResolvePass, createFoliageTextures };
+export { FOLIAGE, FOLIAGE_TRANS, CARD_M, downsamplePipeline, buildMips, createAlbedoNormalPair, createMsaaTargets, msaaResolvePass, createFoliageTextures };

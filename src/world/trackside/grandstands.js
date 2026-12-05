@@ -295,7 +295,7 @@ function buildStand(scene, lights, B, seed) {
         strip(S, k, k + 1, U.front, U.soffit, U.front, U.h0 + 0.4, SM.CLAD, COL.clad, toT(k), [uvA, 0, uvB, U.h0 + 0.4 - U.soffit]);
         if (k % 4 !== 3) {
           const t = Tk(k);
-          S.sign(W(k + 0.5, U.front - 0.04, (U.soffit + U.h0 + 0.4) / 2 + 0.1), [t[0] * B.sg, 0, t[2] * B.sg], 6.4, 0.95, SIGNS.brand((k >> 2) + seed + 2), [1, 1, 1], SM.BOARD, toT(k));
+          S.sign(W(k + 0.5, U.front - 0.04, (U.soffit + U.h0 + 0.4) / 2 + 0.1), [t[0] * B.sg, 0, t[2] * B.sg], 6.4, 0.95, SIGNS.brand((k >> 2) + seed + 2), [1, 1, 1], SM.LED, toT(k));
         }
         strip(S, k, k + 1, U.front - 0.02, U.soffit + 0.35, U.front - 0.02, U.soffit + 0.5, SM.LAMP, COL.lamp, toT(k), [1600, 0, 1600, 0]);
         strip(S, k, k + 1, U.front, U.h0 + 0.4, U.front + 0.25, U.h0 + 0.4, SM.CONCRETE, COL.concrete, UP);
@@ -360,7 +360,7 @@ function buildStand(scene, lights, B, seed) {
           const j = NJ - 1, a = A[j], l = a.l + (A[NJ].l - a.l) * 0.6, hh = a.bot + (A[NJ].bot - a.bot) * 0.6 - 0.1;
           box(S, k + 0.5, -0.8, 0.8, l - 0.4, l + 0.4, hh - 0.6, hh, SM.PAINT, COL.dark, '');
           S.quad(P(k + 0.5, -0.7, l - 0.42, hh - 0.55), P(k + 0.5, 0.7, l - 0.42, hh - 0.55), P(k + 0.5, 0.7, l - 0.42, hh - 0.1), P(k + 0.5, -0.7, l - 0.42, hh - 0.1), SM.LAMP, COL.lamp, toT(k), [60000, 0, 60000, 0]);
-          if (k % 4 === 2) lights.push({ pos: W(k + 0.5, l - 0.6, hh - 0.6), at: W(k + 0.5, -B.st[k].dF * 0.85, -FLOOR), color: [1.0, 0.95, 0.88], cd: 170000, range: 80, outer: 56 });
+          if (k % 4 === 2) lights.push({ pos: W(k + 0.5, l - 0.6, hh - 0.6), at: W(k + 0.5, -B.st[k].dF * 0.85, -FLOOR), color: [1.0, 0.95, 0.88], cd: 650000, range: 90, outer: 56 });
         }
         // bowl lights under the roof onto the seats
         if (k % 4 === 0) {

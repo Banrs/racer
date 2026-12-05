@@ -383,6 +383,8 @@ class People {
     this.fresh = new Uint8Array(count).fill(1);
     this.dirty = true;
     this.metaDirty = true;
+    this.skipMirror = true;
+    this._views = [];
     for (let i = 0; i < count; i++) {
       this.setStyle(i, [0.65, 0.10, 0.08], [0.90, 0.72, 0.14], [0.92, 0.92, 0.94], 0, 0, 0, 0);
     }
@@ -497,20 +499,29 @@ class People {
   }
 
   get dynamicShadow() { return true; }
+  // Bounding spheres (x, y, z, r, pushed onto out) of the drawn figures: about the hips, wide enough for a running
+  // stride and raised arms (renderer._dynamicFootprints)
+  shadowSpheres(out) {
+    for (let i = 0; i < this.visible; i++) out.push(this.roots[i * 3], this.roots[i * 3 + 1] + 0.85, this.roots[i * 3 + 2], 1.5);
+  }
 
   prepare(renderer, view) {
-    if (!this.visible || !this.bodyMesh) return;
+    const n = this.visible;
+    if (!n || !this.bodyMesh) return;
     const q = gpu.device.queue;
-    if (this.metaDirty) { q.writeBuffer(this.metaBuf, 0, this.meta); this.metaDirty = false; }
+    if (this.metaDirty) { q.writeBuffer(this.metaBuf, 0, this.meta, 0, n * META_FLOATS); this.metaDirty = false; }
     if (this.dirty) {
-      q.writeBuffer(this.curBoneBuf, 0, this.curBones);
-      q.writeBuffer(this.prevBoneBuf, 0, this.prevBones);
-      q.writeBuffer(this.curHelmBuf, 0, this.curHelmets);
-      q.writeBuffer(this.prevHelmBuf, 0, this.prevHelmets);
+      q.writeBuffer(this.curBoneBuf, 0, this.curBones, 0, n * BONE_FLOATS);
+      q.writeBuffer(this.prevBoneBuf, 0, this.prevBones, 0, n * BONE_FLOATS);
+      q.writeBuffer(this.curHelmBuf, 0, this.curHelmets, 0, n * HELMET_FLOATS);
+      q.writeBuffer(this.prevHelmBuf, 0, this.prevHelmets, 0, n * HELMET_FLOATS);
       this.dirty = false;
     }
     // Frustum + distance culling per view (main + shadow cascades)
-    const views = [view, ...renderer.shadows.views];
+    const svs = renderer.shadows.views, views = this._views;
+    views.length = 1 + svs.length;
+    views[0] = view;
+    for (let k = 0; k < svs.length; k++) views[1 + k] = svs[k];
     if (!this.runsBody) {
       this.runsBody = views.map(() => []);
       this.runsHelm = views.map(() => []);
@@ -539,6 +550,25 @@ class People {
           if (L && rh[L - 2] + rh[L - 1] === i) rh[L - 1]++; else rh.push(i, 1);
         }
       }
+    }
+  }
+
+  // The figures another view sees (a mirror's, mirrors.js), culled as prepare culls the main view's, into the runs of
+  // view index v (past the main view and the cascades).
+  cullView(view, v) {
+    if (!this.runsBody) return;
+    const rb = this.runsBody[v] ??= [], rh = this.runsHelm[v] ??= [];
+    rb.length = 0; rh.length = 0;
+    const pl = view.planes, pc = view.planeCount, cx = view.pos[0], cy = view.pos[1], cz = view.pos[2];
+    for (let i = 0; i < this.visible; i++) {
+      const mo = i * META_FLOATS;
+      const bv = this.meta[mo + 13] > 0.5, hv = this.meta[mo + 14] > 0.5 && this.meta[mo + 12] < 0.5;
+      if (!bv && !hv) continue;
+      const rx = this.roots[i * 3], ry = this.roots[i * 3 + 1] + 0.85, rz = this.roots[i * 3 + 2];
+      const dist = Math.hypot(rx - cx, ry - cy, rz - cz);
+      if (dist > BODY_MAX_DIST || !sphereInFrustum(pl, pc, rx, ry, rz, 1.45)) continue;
+      if (bv) { const L = rb.length; if (L && rb[L - 2] + rb[L - 1] === i) rb[L - 1]++; else rb.push(i, 1); }
+      if (hv && dist <= HELMET_MAX_DIST) { const L = rh.length; if (L && rh[L - 2] + rh[L - 1] === i) rh[L - 1]++; else rh.push(i, 1); }
     }
   }
 

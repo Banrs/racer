@@ -2,9 +2,10 @@
 // bedded rock with runnels, scree, alpine and valley meadow, forest canopy and snow, placed by slope, altitude,
 // aspect, curvature and the erosion's drainage and talus maps.
 import { gpu, shader, renderPipeline, vertexBuffer, indexBuffer, uniformBuffer, buffer } from '../../gpu/device.js';
-import { WGSL_VIEW, WGSL_COMMON, WGSL_GBUFFER, WGSL_FRAME_BINDINGS, WGSL_LAYERS, frameBindGroupLayout, gbufferTargets, DEPTH_MAIN } from '../../render/common.js';
+import { WGSL_WET, WGSL_VIEW, WGSL_COMMON, WGSL_GBUFFER, WGSL_FRAME_BINDINGS, WGSL_LAYERS, frameBindGroupLayout, gbufferTargets, DEPTH_MAIN } from '../../render/common.js';
 import { TERRAIN, WGSL_FIELDS, WGSL_TEX_BIL } from './terraingen.js';
-import { MAT } from '../../render/textures.js';
+import { WGSL_RAIN_RINGS, WGSL_PUDDLE_RINGS } from './puddles.js';
+import { MAT, MAT_LOD_SHIFT } from '../../render/textures.js';
 import { aabbInFrustum, clamp, smoothstep } from '../../core/math.js';
 
 const NODE_FLOATS = 4;
@@ -46,6 +47,9 @@ ${WGSL_VIEW}
 ${WGSL_COMMON}
 ${WGSL_GBUFFER}
 ${WGSL_FRAME_BINDINGS}
+${WGSL_WET}
+${WGSL_RAIN_RINGS}
+${WGSL_PUDDLE_RINGS}
 ${WGSL_LAYERS}
 ${WGSL_TERRAIN_SAMPLING}
 @group(1) @binding(0) var<uniform> tu: TerrainU;
@@ -119,8 +123,8 @@ fn bumpH(N: vec3f, sx: vec3f, sy: vec3f, hx: f32, hy: f32) -> vec3f {
 }
 // A material layer's average (its smallest mip): what the tiling detail converges to in the distance.
 fn layAvg(layer: i32) -> Lay {
-  let a = textureSampleLevel(matAlbedo, sampAniso, vec2f(0.5), layer, 9.0);
-  let b = textureSampleLevel(matNormal, sampAniso, vec2f(0.5), layer, 9.0);
+  let a = textureSampleLevel(matAlbedo, sampAniso, vec2f(0.5), layer, ${(9 + MAT_LOD_SHIFT).toFixed(1)});
+  let b = textureSampleLevel(matNormal, sampAniso, vec2f(0.5), layer, ${(9 + MAT_LOD_SHIFT).toFixed(1)});
   var l: Lay; l.c = a.rgb; l.h = a.a; l.n = vec2f(0.0); l.r = b.b; l.ao = b.a;
   return l;
 }
@@ -156,12 +160,32 @@ fn layAvg(layer: i32) -> Lay {
   let skyVis = mix(fM.b, 1.0, wN * 0.6);
 
   // ---- rock structure the height maps are too coarse for
-  // bedding: beds of harder and softer rock dip gently south-east (as the erosion's hardness model has them) and
-  // pinch out over a kilometre or so; the profile across the beds is a line through the tiling noise
-  let bed = alt + p.x * 0.05 - p.z * 0.03 + (m400.r - 0.5) * 150.0 + (m60.r - 0.5) * 24.0;
-  let lat = (p.x + p.z * 0.7) / 11000.0;
+  // bedding: beds of harder and softer rock dip gently south-east (as the erosion's hardness model has them), and the
+  // pile is folded, as in any range thrust up out of a sedimentary basin (Jura, Dolomites, Canadian Rockies): a train
+  // of anticlines and synclines about 6 km apart with axes along the range, and a weaker cross-train 2.6 km apart.
+  // The dip (amplitude x 2 pi / wavelength) runs from level at the hinges to 15-40 degrees on the limbs; the fold
+  // amplitude swells and dies away along the axes, so it changes from one massif to the next. Each bed is a lens that
+  // pinches out over a few hundred metres; the profile across the beds is a line through the tiling noise.
+  let foldM = textureSampleLevel(noiseTex, sampAniso, p.xz / 60000.0 + vec2f(0.41, 0.07), 4.0);
+  let fold = sin(dot(p.xz, vec2f(0.00087, -0.0005)) + foldM.r * 2.0) * mix(250.0, 900.0, sat(foldM.a * 1.6 - 0.3))
+    + sin(dot(p.xz, vec2f(0.0012, 0.0021)) + foldM.a * 2.0) * mix(40.0, 160.0, foldM.r);
+  let bed = alt + fold + p.x * 0.05 - p.z * 0.03 + (m400.r - 0.5) * 150.0 + (m60.r - 0.5) * 24.0;
+  let lat = (p.x + p.z * 0.7) / 3000.0;
   let st = textureSampleGrad(noiseTex, sampAniso, vec2f(bed / 420.0, 0.137 + lat), vec2f(dpdx(bed) / 420.0, dpdx(lat)), vec2f(dpdy(bed) / 420.0, dpdy(lat)));
   let hard = smoothstep(0.40, 0.60, st.r);
+  // the second scale of bedding: within those units the limestone lies in banks a few metres thick, split by thin
+  // partings of marl and clay a hand to half a metre thick that weather back into dark recessed seams (the bank and
+  // parting rhythm of platform limestones, Fischer 1964 "The Lofer cyclothems of the Alpine Triassic"; limestone-marl
+  // alternations, Einsele & Ricken 1991). Bank thickness wanders between about 3 and 12 m along the pile (a slow
+  // warp of the bed coordinate, kept monotonic) and each parting has its own width. Seams finer than a pixel fade to
+  // their average share of the face (the bed coordinate's screen derivative is their footprint).
+  let stB = textureSampleGrad(noiseTex, sampAniso, vec2f(bed / 95.0, 0.61 + lat * 2.3), vec2f(dpdx(bed) / 95.0, dpdx(lat) * 2.3), vec2f(dpdy(bed) / 95.0, dpdy(lat) * 2.3));
+  let ub = bed / 6.5 + (stB.r - 0.5) * 2.4;
+  let dI = 0.5 - abs(fract(ub) - 0.5);                      // distance to the nearest parting, in banks
+  let wP = 0.025 + 0.05 * stB.b;                            // half its width
+  let aaB = fwidth(ub);
+  let partRes = 1.0 - smoothstep(0.12, 0.35, aaB);
+  let parting = mix(2.0 * wP, 1.0 - smoothstep(wP - aaB, wP + aaB, dI), partRes);
   // runnels and buttresses: noise stretched down the fall line, on whichever vertical plane the face looks along
   let an = abs(N.xz) + vec2f(1e-4);
   let gw = an * an / dot(an, an);
@@ -169,19 +193,31 @@ fn layAvg(layer: i32) -> Lay {
   let gB = textureSampleGrad(noiseTex, sampAniso, vec2f(p.x / 460.0 + 0.37, alt / 2400.0 + 0.41), vec2f(gx.x / 460.0, sx.y / 2400.0), vec2f(gy.x / 460.0, sy.y / 2400.0));
   let gu = gA * gw.x + gB * gw.y;
   let runnel = smoothstep(0.55, 0.9, gu.a);
+  // joints: near-vertical fractures cut the beds into blocks some 25 m wide; on a face their traces run down it, and
+  // the open joints weather back into dark slots a metre or two deep (the ridge lines of the same stretched noise).
+  // The filtered texture lets them fade out once they are thinner than a pixel.
+  let jA = textureSampleGrad(noiseTex, sampAniso, vec2f(p.z / 150.0 + 0.53, alt / 700.0), vec2f(gx.y / 150.0, sx.y / 700.0), vec2f(gy.y / 150.0, sy.y / 700.0));
+  let jB = textureSampleGrad(noiseTex, sampAniso, vec2f(p.x / 150.0 + 0.19, alt / 700.0 + 0.66), vec2f(gx.x / 150.0, sx.y / 700.0), vec2f(gy.x / 150.0, sy.y / 700.0));
+  let joint = smoothstep(0.8, 0.96, jA.a * gw.x + jB.a * gw.y);
 
   // ---- zones
-  let treeLine = tu.treeLine + (m400.r - 0.5) * 420.0;
+  // (the tree line stands about 150 m higher on sunny south faces than on north ones: Koerner, Alpine Plant Life, 2003)
+  let treeLine = tu.treeLine + (m400.r - 0.5) * 420.0 + N.z * 150.0;
   let alpine = smoothstep(treeLine - 160.0, treeLine + 160.0, alt);
+  // above the tree line the turf breaks up (Koerner 2003): closed swards on gentle ground for the first few hundred
+  // metres, then patches among bare soil and stones, thinning to scattered cushions some 900 m higher; on steep
+  // ground, where soil does not hold, it gives out sooner
+  let cover = 1.0 - smoothstep(-100.0, 900.0, alt - treeLine) * 0.85 - alpine * smoothstep(0.12, 0.3, slope) * 0.5;
+  let turf = smoothstep(-0.12, 0.12, cover - 0.5 + (m60.g - 0.5) * 0.7 + (m9.r - 0.5) * 0.4);
   // soft beds weather back into ledges that hold scree, grass and snow; hard beds stand as walls
   let steep = smoothstep(0.1, 0.3, slope);
   let slopeE = slope + ((hard - 0.5) * 0.15 + (gu.r - 0.5) * 0.12) * steep + (m60.r - 0.5) * 0.12;
-  var wRock = smoothstep(0.25, 0.42, slopeE + alpine * 0.07);
+  var wRock = smoothstep(0.25, 0.42, slopeE + alpine * 0.15);
   // away from the circuit the lake's banks and the bluffs behind them are overgrown, not a wall of bare rock at
   // the waterline
   ${env.lake ? `let lowBank = smoothstep(120.0, 200.0, beyond) * (1.0 - smoothstep(50.0, 230.0, alt - ${(env.lake.level || 0).toFixed(2)}));
   wRock *= 1.0 - lowBank * 0.8;` : 'let lowBank = 0.0;'}
-  let wScree = sat(smoothstep(0.05, 0.3, talus) + alpine * smoothstep(0.08, 0.2, slope) * (0.2 + 0.75 * m60.g)) * (1.0 - wRock);
+  let wScree = sat(smoothstep(0.05, 0.3, talus) + (1.0 - turf) * smoothstep(0.06, 0.18, slope) * (0.4 + 0.6 * m60.g)) * (1.0 - wRock);
   // snow: lower on north faces, lingering in hollows and couloirs, shed by the walls
   let snowLine = tu.snowLine + (m400.a - 0.5) * 420.0 + N.z * 170.0;
   let snowH = alt + cav * 240.0 + (m60.a - 0.5) * 150.0 + (runnel - 0.35) * 110.0 * wRock;
@@ -196,11 +232,18 @@ ${country ? `  let canopyN = fD * smoothstep(${(env.trees.reach - 25).toFixed(1)
   let forest0 = mix(nF.a, canopyN, wN);`
     : `  // painted from the baked forest density (normalFar.a) wherever no trees are planted
   let forest0 = nF.a * smoothstep(${((env.trees?.ellipse ?? 0) - 30).toFixed(1)}, ${((env.trees?.ellipse ?? 0) + 20).toFixed(1)}, distance(p.xz, vec2f(${TERRAIN.center[0].toFixed(1)}, ${TERRAIN.center[1].toFixed(1)})));`}
-  let farForest = smoothstep(-0.12, 0.12, forest0 - 0.5 + (crown - 0.4) * 0.55) * smoothstep(0.02, 0.12, forest0);
-  ${env.lake ? `let shore = smoothstep(1.7, 0.25, alt - ${(env.lake.level || 0).toFixed(2)});` : 'let shore = 0.0;'}
+  // (the edge of the painted wood is a band of single crowns thinning into the open, lobed at the 60 and 9 m scales
+  // of the macro noise: an edge's depth of influence is some 20-60 m, Harper et al. 2005; see the forest bake)
+  let farForest = smoothstep(-0.12, 0.12, forest0 - 0.5 + (crown - 0.4) * 0.55 + (m60.g - 0.5) * 0.22 + (m9.r - 0.5) * 0.18) * smoothstep(0.02, 0.12, forest0);
+  // (the beach is wide on a gentle bank and a strip of stones under a steep one, and it comes and goes along the shore)
+  ${env.lake ? `let shoreW = mix(0.7, 3.2, sat(m60.r * 1.6 - 0.3)) * (1.0 - 0.7 * smoothstep(0.08, 0.3, slope));
+  let shore = smoothstep(shoreW, 0.2, alt - ${(env.lake.level || 0).toFixed(2)});` : 'let shore = 0.0;'}
 
   // ---- layers (tiling detail near the camera; its average, shaped by the structure above, in the distance)
-  var ground = meadow(p.xz, gx, gy, dist, cav, alpine, beyond, mac);
+  var ground = meadow(p.xz, gx, gy, dist, cav, 0.0, beyond, mac);
+  // alpine turf, short sedge and grass swards (Carex curvula, Sesleria) full of last year's dead leaves, is
+  // olive-brown and darker than the hay meadows below: visible albedo about 0.06-0.08 against 0.09 or so
+  ground.c = mix(ground.c, ground.c * vec3f(1.0, 0.78, 0.92), alpine);
   // beyond the mown band the meadow runs wild: straw-coloured dry patches, lusher hollows
   let wild = smoothstep(7.0, 24.0, beyond);
   let dry = smoothstep(0.45, 0.7, m60.g * 0.55 + m9.g * 0.45 + m400.g * 0.25 - cav * 1.2);
@@ -209,16 +252,25 @@ ${country ? `  let canopyN = fD * smoothstep(${(env.trees.reach - 25).toFixed(1)
   // forest floor
   if (nearK > 0.0 && fD * wN > 0.004) {
     let floorL = lay(${MAT.FOREST_FLOOR}, p.xz / 2.9, gx / 2.9, gy / 2.9);
-    ground = hblend(ground, floorL, sat(fD * wN * 1.25) * nearK);
+    // (litter only under a closed canopy: toward the edge, in the light, herbs and grass take the floor over)
+    ground = hblend(ground, floorL, smoothstep(0.3, 0.7, fD * wN) * nearK);
   }
   // canopy: dark between the crowns, lighter on their tops
   let canopy = mix(${CANOPY_DARK}, ${CANOPY_LIT}, crown) * (0.8 + 0.45 * m60.r) * mix(vec3f(1.0), vec3f(1.5, 1.3, 0.8), alpine * m400.g);
-  ground.c = mix(ground.c, canopy, farForest * 0.96);
-  ground.r = mix(ground.r, 0.72, farForest);
+  // the wood does not end at a line: single trees and clumps stand in the meadow beyond its edge, the clearings on
+  // the mountainsides (avalanche tracks, old pasture) are dotted with young trees and green alder, and at the tree
+  // line the wood gives way to a belt of krummholz, dwarf pine and alder thickets (Koerner 2003). Painted only where
+  // the planted trees and the terrain's own detail no longer carry the edge; the valley floor stays open pasture.
+  let edgeTrees = smoothstep(0.0, 0.25, forest0) * smoothstep(0.5, 0.75, crown);
+  let clearing = (1.0 - alpine) * smoothstep(0.06, 0.16, slope) * smoothstep(0.6, 0.8, crown + (m60.g - 0.5) * 0.5 + (m9.r - 0.5) * 0.2);
+  let krumm = sat(alpine * (1.0 - alpine) * 4.0) * smoothstep(0.45, 0.7, m60.g * 0.6 + m9.r * 0.4) * smoothstep(0.5, 0.75, crown);
+  let shrub = max(max(edgeTrees, clearing), krumm) * (1.0 - farForest) * smoothstep(300.0, 600.0, dist);
+  ground.c = mix(ground.c, canopy, max(farForest * 0.96, shrub * 0.9));
+  ground.r = mix(ground.r, 0.72, max(farForest, shrub));
   // bare alpine soil
   var dirt = layAvg(${MAT.DIRT});
   if (nearK > 0.0) { dirt = layMix(dirt, lay(${MAT.DIRT}, p.xz / 3.7, gx / 3.7, gy / 3.7), nearK); }
-  let wDirt = sat(alpine * (0.3 + 0.8 * m60.g) + smoothstep(0.2, 0.34, slope) * 0.6) * (1.0 - farForest);
+  let wDirt = sat((1.0 - turf) + smoothstep(0.2, 0.34, slope) * 0.6) * (1.0 - farForest);
   ground = hblend(ground, dirt, wDirt);
 ${country ? `  // ---- fields in June: pasture, standing and mown hay, wheat and barley with their tramlines, young maize, fallow.
   // The plot hash picks the crop; rows, swaths and tramlines run along one axis of the field frame.
@@ -288,10 +340,14 @@ ${country ? `  // ---- fields in June: pasture, standing and mown hay, wheat and
     rock = layMix(rock, tri, nearK);
     rockN = normalize(vec3f(0.0, rx.n.y, rx.n.x) * tw.x + vec3f(ry.n.x, 0.0, ry.n.y) * tw.y + vec3f(rz.n.x, rz.n.y, 0.0) * tw.z + N * 1.4);
   }
-  // light and dark beds, warm and cool provinces, water-stained runnels, dark bedding planes
+  // light and dark beds, warm and cool provinces, water-stained runnels, dark bedding planes and joints. (Limestone
+  // and the marly beds between differ by little more than a tenth in albedo; the beds show mostly by their ledges and
+  // the scree and snow those hold, as in photographs of the Dolomites and the Rockies.)
   let warm = sat(m400.g * 0.9 + m60.r * 0.5 - 0.35);
-  var rockTint = mix(vec3f(0.97, 0.98, 1.01), vec3f(1.2, 1.05, 0.86), warm) * mix(0.76, 1.2, sat(st.r * 2.4 - 0.7));
-  rockTint *= mix(1.0, 0.7, runnel * 0.85) * mix(1.0, 0.8, smoothstep(0.7, 0.95, st.a)) * (0.88 + 0.24 * m60.a);
+  var rockTint = mix(vec3f(0.97, 0.98, 1.01), vec3f(1.2, 1.05, 0.86), warm) * mix(0.87, 1.11, sat(st.r * 2.4 - 0.7));
+  rockTint *= mix(1.0, 0.7, runnel * 0.85) * mix(1.0, 0.85, smoothstep(0.7, 0.95, st.a)) * (0.88 + 0.24 * m60.a) * (1.0 - joint * 0.3);
+  // marl partings: darker and browner clay-rich rock, and the seam's recess in its own shade
+  rockTint = mix(rockTint, rockTint * vec3f(0.62, 0.58, 0.54), parting * 0.8);
   rock.c *= rockTint;
   var s = surfaceDefault();
   var L = hblend(ground, rock, wRock);
@@ -300,9 +356,16 @@ ${country ? `  // ---- fields in June: pasture, standing and mown hay, wheat and
   ${env.lake ? `if (shore > 0.0) {
     let peb = lay(${MAT.GRAVEL}, p.xz / 2.1, gx / 2.1, gy / 2.1);
     L = hblend(L, peb, shore * 0.95);
-    let wet = smoothstep(0.75, 0.05, alt - ${(env.lake.level || 0).toFixed(2)});
+    // (wet up to the run-up of the lake's small waves and the water drawn up the gravel: a hand's breadth or two)
+    let wet = smoothstep(0.25, 0.02, alt - ${(env.lake.level || 0).toFixed(2)});
     L.c *= mix(1.0, 0.45, wet);
     L.r = mix(L.r, 0.35, wet * 0.8);
+    // the lake bed: clean stones where the waves work the shallows, giving way below the wave base (a few metres in a
+    // lake this size) to the fine sediment that settles in still water (the coarse littoral and silty deep zones of
+    // a lake; Wetzel, Limnology, 2001). In an oligotrophic glacial lake that is pale grey rock flour, not dark mud.
+    let depth = ${(env.lake.level || 0).toFixed(2)} - alt;
+    L.c = mix(L.c, vec3f(0.19, 0.18, 0.15) * (0.85 + 0.3 * m9.r), smoothstep(1.0, 6.0, depth + (m60.r - 0.5) * 3.0));
+    L.r = mix(L.r, 0.9, smoothstep(1.0, 6.0, depth));
   }` : ''}
 
   // snow last
@@ -320,22 +383,38 @@ ${country ? `  // ---- fields in June: pasture, standing and mown hay, wheat and
   // ---- normal: relief in metres (beds standing proud, buttresses and runnels, crowns, hummocks) bent onto the
   // baked normal, then the tiling detail close to the camera
   let rockK = wRock * (1.0 - wSnow * 0.85);
-  let relief = rockK * ((hard - 0.5) * 9.0 + (gu.r - 0.5) * 26.0 * (0.35 + 1.3 * m60.g) - runnel * 7.0 + (m9.a - 0.5) * 3.0)
+  // (relief finer than about four pixels cannot be drawn as a slope without aliasing into a crawling grain, the
+  // Nyquist limit of the screen-space derivatives: such terms fade out as the pixel footprint passes a quarter of
+  // their wavelength, and the filtered albedo carries them further off)
+  let fp = max(length(sx), length(sy));
+  let fine4 = 1.0 - smoothstep(0.6, 1.5, fp);
+  let crownK = 1.0 - smoothstep(1.5, 4.0, fp);
+  let jointK = 1.0 - smoothstep(3.0, 7.0, fp);
+  let relief = rockK * ((hard - 0.5) * 9.0 + (gu.r - 0.5) * 26.0 * (0.35 + 1.3 * m60.g) - runnel * 7.0 - joint * 2.0 * jointK + (m9.a - 0.5) * 3.0 * fine4
+      - parting * 0.9 * partRes * jointK)
     + wScree * (1.0 - wSnow) * (gu.r - 0.5) * 6.0
-    + farForest * crown * ${CROWN_H}
+    + farForest * crown * ${CROWN_H} * crownK
     + inField * rowRelief
-    + wild * (1.0 - apronW) * (1.0 - farForest) * (1.0 - wRock) * (1.0 - tended) * ((m9.r - 0.5) * 0.24 + (m9.a - 0.5) * 0.12);
+    + wild * (1.0 - apronW) * (1.0 - farForest) * (1.0 - wRock) * (1.0 - tended) * ((m9.r - 0.5) * 0.24 + (m9.a - 0.5) * 0.12) * fine4;
   let Nr = bumpH(N, sx, sy, dpdx(relief), dpdy(relief));
   let dn = normalize(Nr + vec3f(L.n.x, 0.0, L.n.y) * 0.9);
   let rn = normalize(rockN + (Nr - N));
   s.N = normalize(mix(Nr, mix(dn, rn, wRock * (1.0 - wSnow)), nearK));
   s.albedo = L.c;
   s.roughness = L.r;
-  let reliefAo = 1.0 - rockK * (runnel * 0.4 + (1.0 - hard) * 0.12) - farForest * (1.0 - crown) * ${CROWN_AO};
+  let reliefAo = 1.0 - rockK * (runnel * 0.4 + joint * 0.3 + (1.0 - hard) * 0.12 + parting * 0.25) - farForest * (1.0 - crown) * ${CROWN_AO};
   s.ao = L.ao * sat(1.0 - cav * 1.2) * mix(1.0, 0.8, farForest) * smoothstep(0.35, 0.98, skyVis) * reliefAo;
   s.metallic = 0.0;
   ${surveyed ? '// Distant terrain LOD triangles can bridge across a kerb. Only the procedural corridor owns its interior.\n  if (wN > .99 && nI.z > .98) { discard; }' : ''}
-  return packG(s, velocityFrom(in.cur, in.prev));
+  // rain water stands in the hollows of level ground (a few in ten of them hold a puddle after a downpour), on bare
+  // soil, gravel and rock more than among grass (the blades stand through a shallow sheet), not on snow or the forest
+  // floor (the litter soaks it up)
+  let bare = max(max(wRock, wScree), max(wDirt, shore));
+  let pool = sat(cav * 5.0 - 0.1 + (m60.r - 0.5) * 1.6 + (m9.r - 0.5) * 0.8) * mix(0.3, 1.0, bare)
+    * (1.0 - farForest) * (1.0 - sat(fD * wN * 2.0)) * (1.0 - wSnow);
+  // (rain falling rings the puddles; filtered by the pixel's footprint, so they turn to a ruffled sheet far off)
+  let sw = wettenPooled(s, in.world, true, L.h, pool, N, (1.0 - bare) * (1.0 - wSnow));
+  return packG(puddleRings(s, sw, in.world, L.h, pool, N, fp), velocityFrom(in.cur, in.prev));
 }`;
 };
 

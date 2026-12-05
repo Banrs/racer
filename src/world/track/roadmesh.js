@@ -3,10 +3,11 @@
 // Materials are resolved per pixel from track coordinates (uv = s, d) and a small per-metre data texture,
 // so zone borders stay crisp at any distance.
 import { gpu, shader, renderPipeline, uniformBuffer, sampler, dataTexture, halfArray } from '../../gpu/device.js';
-import { WGSL_VIEW, WGSL_COMMON, WGSL_GBUFFER, WGSL_FRAME_BINDINGS, WGSL_LAYERS, frameBindGroupLayout, gbufferTargets, DEPTH_MAIN, VERTEX_LAYOUT } from '../../render/common.js';
+import { WGSL_VIEW, WGSL_COMMON, WGSL_GBUFFER, WGSL_FRAME_BINDINGS, WGSL_LAYERS, frameBindGroupLayout, gbufferTargets, DEPTH_MAIN, VERTEX_LAYOUT, MODEL } from '../../render/common.js';
 import { MeshBuilder } from '../../render/mesh.js';
 import { MAT } from '../../render/textures.js';
 import { RUT_MAX } from '../../render/tracks.js';
+import { WGSL_RAIN_RINGS } from '../terrain/puddles.js';
 import { SURF, KERB_W, GRAVEL_INSET, GRAVEL_OUTSET, SHELF, kerbProfile } from './track.js';
 import { aabbInFrustum, clamp, boxSmooth } from '../../core/math.js';
 import { START_GRID_SIZE, LEMANS, startGridSlot } from '../../sim/race.js';
@@ -270,27 +271,7 @@ fn waterOn(sd: vec2f, dx: vec2f, dy: vec2f, bias: f32, h: f32) -> vec3f {
   let lvl = w * 1.5 - 0.62 + (a.r - 0.5) * 0.75 + (b.g - 0.5) * 1.1 + bias;
   return vec3f(smoothstep(-0.34, 0.02, lvl), smoothstep(0.0, 0.34, lvl), smoothstep(0.4, 0.52, lvl - (h - 0.5) * 0.16));
 }
-// Rain landing on standing water: in every cell of a grid one drop at a time, its ring spreading and dying, two grids
-// overlaid. Returns the slope the rings give the surface (x, z). px: metres per pixel (rings smaller than that fade).
-fn rainRings(p: vec2f, px: f32) -> vec2f {
-  var n = vec2f(0.0);
-  let t = view.camPos.w;
-  for (var l = 0; l < 2; l++) {
-    let q = p / select(0.21, 0.34, l == 1) + vec2f(f32(l) * 17.3, f32(l) * 9.1);
-    let c = floor(q); let f = q - c;
-    let h = hash22(c + f32(l) * 31.0);
-    let life = t * (1.3 + h.x * 0.9) + h.y;
-    let ph = fract(life);
-    let ctr = 0.25 + 0.5 * hash22(c * 1.7 + floor(life) * 13.1);              // where this drop landed
-    let d = f - ctr; let r = length(d);
-    let x = (r - ph * 0.4) / 0.05;
-    n += d / max(r, 1e-4) * (sin(x * 3.0) * exp(-x * x) * (1.0 - ph) * (1.0 - ph));
-  }
-  // the rings' crests are about 2 cm apart: past a pixel of about a centimetre they alias into a flickering speckle
-  // (and the mirror they tilt picks sky or ridge at random), so they fade there and the roughness takes over
-  return n * 0.6 * sat((0.02 - px) / 0.012);
-}
-
+${WGSL_RAIN_RINGS}
 // Height of a gravel bed where wheels have run, in metres (0 = untouched), from the track map (render/tracks.js):
 // t.a = how deep the wheel sank (of RUT_MAX), t.r = that times 1 - q*q across the mark (q: 0 on the tyre's line,
 // 1 at the edge of the mark). The tyre's own width is ploughed down; the stones it pushed aside lie heaped along
@@ -341,15 +322,22 @@ fn rutH(t: vec4f) -> f32 {
     let a2 = lay(${MAT.ASPHALT}, rq * p.xz / 1.13 + vec2f(0.37, 0.61), rq * gx / 1.13, rq * gy / 1.13);
     let fine = nz2(p.xz / 2.7, gx / 2.7, gy / 2.7);
     var L = layMix(a1, a2, smoothstep(0.44, 0.56, nz2(p.xz / 5.3 + vec2f(0.21, 0.4), gx / 5.3, gy / 5.3).r));
-    // one modern, recently laid surface: no lane joints, saw cuts, cracks or patched sections, only a faint
-    // large-scale variation in tone, and a little more weathering here and there
+    // one surface, resurfaced this season: no lane joints, saw cuts, cracks or patched sections, no stains. What a
+    // new surface does show: the passes of the paver (bands about 4.5 m wide along the track, each a shade apart,
+    // meeting without a seam), and a faint large-scale variation in tone.
     let mLong = nz2(vec2f(s / 260.0, d / 37.0), vec2f(dux.x / 260.0, dux.y / 37.0), vec2f(duy.x / 260.0, duy.y / 37.0));
     let mMid = nz2(p.xz / 19.0, gx / 19.0, gy / 19.0);
-    var alb = L.c * (0.93 + 0.14 * mLong.r) * (0.96 + 0.08 * mMid.r);
-    let age = smoothstep(0.45, 0.85, mLong.g) * 0.5;
-    alb = mix(alb, (vec3f(luma(alb)) * 1.22 + vec3f(0.006, 0.005, 0.003)), age * 0.35);
-    var rough = L.r + age * 0.05;
+    let lane = (d + 40.0) / 4.5;
+    let lf = fract(lane); let li = floor(lane);
+    let tone = mix(hash21(vec2f(li, 3.1)), hash21(vec2f(li + 1.0, 3.1)), smoothstep(0.85, 1.0, lf)) - 0.5;
+    var alb = L.c * (0.94 + 0.12 * mLong.r) * (0.96 + 0.08 * mMid.r) * (1.0 + 0.06 * tone);
+    let age = smoothstep(0.55, 0.9, mLong.g) * 0.3;
+    alb = mix(alb, (vec3f(luma(alb)) * 1.22 + vec3f(0.006, 0.005, 0.003)), age * 0.2);
+    var rough = L.r + age * 0.03;
     var flatten = 0.0;
+    // the share of the surface that is polished stone tops and bitumen film (MODEL.ROAD): more where the cars run,
+    // none under dust
+    var polish = 0.2 * (1.0 - age * 0.5);
     // rubber laid on the racing line (t0.y, from the race's line once one is built): a faint darker, slightly
     // smoother core where every car runs and a wide skirt, broken into long streaks; it fills the texture of the
     // stone a little. Kept subtle: from the cockpit it should read as wear, not as a stripe painted down the road.
@@ -359,7 +347,8 @@ fn rutH(t: vec4f) -> f32 {
     let core = exp(-sq(lo / 1.05)); let skirt = exp(-sq(lo / 2.4));
     let load = 0.22 + 0.78 * t0.z;
     let rub = sat((core * 0.75 + skirt * 0.4) * load * (0.5 + 0.75 * streak.a + 0.3 * (streak2.r - 0.5)));
-    alb = mix(alb, vec3f(0.03, 0.03, 0.032), rub * 0.28); rough = mix(rough, 0.52, rub * 0.35); flatten = max(flatten, rub * 0.3);
+    alb = mix(alb, vec3f(0.03, 0.03, 0.032), rub * 0.42); rough = mix(rough, 0.52, rub * 0.35); flatten = max(flatten, rub * 0.3);
+    polish = mix(polish, 0.4, rub);
     // braking and wheelspin streaks: pairs of thin dark lines
     let sk = nz2(vec2f(s / 170.0, d * 0.9), vec2f(dux.x / 170.0, dux.y * 0.9), vec2f(duy.x / 170.0, duy.y * 0.9));
     let skid = t2.z * smoothstep(0.62, 0.74, sk.g) * smoothstep(0.35, 0.6, sk.r) * skirt;
@@ -367,6 +356,7 @@ fn rutH(t: vec4f) -> f32 {
     // dust and marbles toward the edges
     let dust = smoothstep(-1.1, -0.1, e) * (0.3 + 0.7 * fine.r) * (1.0 - rub);
     alb = mix(alb, vec3f(0.115, 0.104, 0.086), dust * 0.3); rough = mix(rough, 0.93, dust * 0.6);
+    polish *= 1.0 - dust * 0.8;
     // ---- paint
     var paint = select(cov(e, -0.34, -0.16, wD), 0.0, surveyed);
     let sRel = s - ru.length * step(ru.length * 0.5, s);                      // metres from the start line, negative before it
@@ -443,7 +433,7 @@ fn rutH(t: vec4f) -> f32 {
     paint *= 1.0 - sat(wear);
     alb = mix(alb, vec3f(0.70, 0.70, 0.67) * (0.82 + 0.25 * fine.b), paint);
     alb = mix(alb, vec3f(0.72, 0.50, 0.035), sighting * (1.0 - sat(wear)));
-    rough = mix(rough, 0.5, paint); flatten = max(flatten, paint * 0.5);
+    rough = mix(rough, 0.5, paint); flatten = max(flatten, paint * 0.5); polish *= 1.0 - paint * 0.6;
     // rubber the tyres have laid sliding: black, and smoother than the stone it fills
     let laid = sat(wheelTracks(p.xz).r * (0.75 + 0.5 * fine.g));
     alb = mix(alb, vec3f(0.02), laid * 0.78); rough = mix(rough, 0.44, laid * 0.5);
@@ -461,8 +451,10 @@ fn rutH(t: vec4f) -> f32 {
     flatten = max(flatten, max(wt.y * 0.55, wt.z));
     // rain falling now: the rings of the drops on the film and the puddles close by, a ruffled surface further off
     let rain = view.misc.z * wt.y;
-    rough = mix(rough, max(rough, 0.11), rain * sat((px - 0.008) / 0.012));
+    rough = rainRuffle(rough, rain, px);
     su.albedo = alb; su.roughness = rough; su.ao = mix(L.ao, 1.0, 0.35);
+    // (a film of water takes the place of the polished tops: the roughness above already carries it)
+    su.model = ${MODEL.ROAD}.0; su.param = polish * (1.0 - wt.y);
     nDetail = L.n * (1.0 - flatten) * 0.7;
     if (rain > 0.01) { nDetail += rainRings(p.xz, px) * rain; }
   } else if (kind == ${KIND.KERB}u) {
@@ -578,6 +570,9 @@ fn rutH(t: vec4f) -> f32 {
     L.c = mix(L.c * mix(vec3f(1.0), vec3f(1.22, 1.2, 0.86), turf.g * 0.8), vec3f(0.085, 0.066, 0.044), torn * 0.85);
     L.r = mix(L.r * (1.0 - 0.22 * turf.g), 0.85, torn);
     su.albedo = L.c * mix(1.0, 0.58, wv.x); su.roughness = mix(mix(mix(L.r, 0.4, wv.x * 0.85), 0.15, wv.y), 0.035, wv.z); su.ao = L.ao;
+    // the turf in the rain: wet blades a little darker, with a sheen (as the meadows, common.js wetten())
+    let turfW = view.misc.w * (1.0 - max(gIn, rMask));
+    su.albedo *= mix(1.0, 0.8, turfW); su.roughness = mix(su.roughness, min(su.roughness, 0.4), turfW);
     nDetail = L.n * mix(0.9, 1.5, gMask) * (1.0 - max(wv.y * 0.55, wv.z));
     nDetail -= rutN;
     su.ao *= 1.0 - 0.3 * rutSunk * gMask;

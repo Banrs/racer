@@ -1,0 +1,259 @@
+// Analytic multi-car airflow & wake field + compact toroidal ground-height map.
+// Replaces the 17-pass 3D Navier-Stokes fluid grid with an exact analytic multi-car wake model:
+//  - Ambient wind vector
+//  - Per-car near & far wake velocity deficit (drag momentum deficit behind the rear wing)
+//  - Counter-rotating Lamb-Oseen rear-wing tip vortices (upwash mushroom between vortices, rising downstream)
+//  - Underfloor diffuser upwash ramp behind the rear axle
+//  - Smooth ground-plane reflection so vortices spread laterally along the asphalt rather than piercing the road
+// Infinite spatial resolution, 0 3D textures, 0 GPU compute passes, and batched low-churn ground height updates.
+import { gpu, texture, uniformBuffer, sampler } from '../gpu/device.js';
+
+const GN = 64;                    // ground map cells per side
+const GH = 2;                     // ground map cell size (m) -> 128 x 128 m coverage around camera
+const MAX_CARS = 20;              // matches race grid size
+const CAR_F = 28;                 // floats per AirCar in uniform buffer
+// Kept as exports for compatibility with any caller referencing legacy grid constants.
+const AIR_N = [128, 24, 128], AIR_H = 0.5, FAR_N = [96, 12, 96], FAR_H = 2, MIST_SCALE = 64;
+
+const WGSL_AIR = /* wgsl */`
+const GN = ${GN};
+const GH = ${GH}.0;
+// A car's frame at the rear axle on the road and its aero parameters:
+// p: rear-axle midpoint on the road, w = speed (m/s)
+// f: forward unit axis, w = half width (m)
+// u: up unit axis, w = body height (m)
+// r: right unit axis, w = rear overhang behind axle (m)
+// v: car world velocity (m/s), w = length ahead of axle (m)
+// k: x = wake deficit fraction, y = rear-wing tip-vortex circulation (m^2/s), z = half wing span (m), w = wing height (m)
+// b: x = body half width (m)
+struct AirCar { p: vec4f, f: vec4f, u: vec4f, r: vec4f, v: vec4f, k: vec4f, b: vec4f }
+struct AirU {
+  org: vec4f,      // camera/focus center xyz (for bounds checks), w = 1 once valid
+  prev: vec4f,     // unused xyz, w = dt
+  wind: vec4f,     // ambient air velocity (m/s), w = active car count
+  prm: vec4f,      // x = diffuser sin(angle), y = wake decay length (m), z = time, w = 0
+  gorg: vec4f,     // ground map's first cell (global xz, GH m cells), z = 1 when populated
+  cars: array<AirCar, ${MAX_CARS}>,
+}
+
+fn lambOseen2D(d: vec2f, gam: f32, rc2: f32) -> vec2f {
+  let r2 = max(dot(d, d), 1e-4);
+  return vec2f(-d.y, d.x) * (gam / (6.2831853 * r2) * (1.0 - exp(-r2 / rc2)));
+}
+
+// Analytic air velocity at world point p (m/s): ambient wind + wakes/vortices of nearby cars.
+fn airAt(p: vec3f) -> vec3f {
+  var u = airU.wind.xyz;
+  let n = i32(airU.wind.w);
+  for (var k = 0; k < n; k++) {
+    let c = airU.cars[k];
+    let sp = c.p.w;
+    if (sp < 2.0) { continue; }
+    let d = p - c.p.xyz;
+    let lz = -dot(d, c.f.xyz);                 // distance behind the rear axle
+    if (lz < -c.v.w - 0.5 || lz > 55.0) { continue; }
+    let lx = dot(d, c.r.xyz);
+    let ly = dot(d, c.u.xyz);
+    let hw = c.f.w; let ht = c.u.w; let rear = c.r.w;
+    let s = max(lz - rear, 0.0);
+    // Lateral & vertical bounding reject (wake widens gently downstream)
+    let spread = 1.0 + s * 0.045;
+    if (abs(lx) > hw * spread + 3.5 || ly < -0.5 || ly > ht * spread + 5.5) { continue; }
+
+    // Inside / immediately around the moving body: air pushed along with car
+    if (lz <= rear + 0.25) {
+      let inBody = smoothstep(0.3, 0.0, max(max(abs(lx) - c.b.x, max(-c.v.w - lz, lz - rear)), max(ly - ht, -ly)));
+      u = mix(u, c.v.xyz, inBody * 0.7);
+      continue;
+    }
+
+    // Downstream decay & self-induced vortex rise (mushroom plume)
+    let decay = exp(-s / max(airU.prm.y, 10.0));
+    let ramp = smoothstep(0.0, 0.8, s);
+    let rise = min(s * 0.065, 2.4);
+    let wy = c.k.w + rise * 0.6;
+    let halfSpan = c.k.z * (1.0 + s * 0.015);
+    let coreR = 0.28 + s * 0.032;
+    let rc2 = coreR * coreR;
+
+    // 1. Velocity deficit (drag wake moving with the car, widening and lifting downstream)
+    let wx = max(hw * (0.85 + s * 0.035), 0.5);
+    let wh = max(ht * (0.7 + s * 0.03), 0.45);
+    let gDef = exp(-sq(lx / wx) - sq((ly - (0.45 * ht + rise)) / wh));
+    u += (c.v.xyz - airU.wind.xyz) * (c.k.x * gDef * decay * ramp);
+
+    // 2. Counter-rotating rear-wing tip vortices + ground image vortices (prevents downwash piercing road)
+    let gam = c.k.y * decay * ramp;
+    let vL = lambOseen2D(vec2f(lx + halfSpan, ly - wy), gam, rc2);
+    let vR = lambOseen2D(vec2f(lx - halfSpan, ly - wy), -gam, rc2);
+    let vLg = lambOseen2D(vec2f(lx + halfSpan, ly + wy), -gam * 0.7, rc2 + 0.12);
+    let vRg = lambOseen2D(vec2f(lx - halfSpan, ly + wy), gam * 0.7, rc2 + 0.12);
+    let crossV = clamp(vL + vR + vLg + vRg, vec2f(-22.0), vec2f(22.0));
+    u += c.r.xyz * crossV.x + c.u.xyz * crossV.y;
+
+    // 3. Diffuser upwash jet behind the rear floor
+    if (s < 14.0) {
+      let gDiff = exp(-sq(lx / (0.75 * hw * spread)) - sq((ly - 0.15 - s * 0.12) / (0.45 + s * 0.08))) * exp(-s * 0.22);
+      u += c.u.xyz * (sp * (1.0 - c.k.x) * airU.prm.x * gDiff * ramp);
+    }
+  }
+  return u;
+}
+
+// Road surface under xz: (height, surfaceType: 0 asphalt, 1 kerb, 2 grass, 3 gravel, 4 run-off), bilinear height.
+// Returns (-1e9, 0) outside the map.
+fn groundAt(xz: vec2f) -> vec2f {
+  let c = xz / GH - airU.gorg.xy - 0.5;
+  if (airU.gorg.z < 0.5 || any(c < vec2f(0.0)) || any(c > vec2f(f32(GN) - 1.0))) { return vec2f(-1e9, 0.0); }
+  let i = vec2i(floor(c)); let f = c - vec2f(i);
+  let g0 = vec2i(airU.gorg.xy) + i;
+  let w = vec2i(GN);
+  let a = textureLoad(groundTex, ((g0 % w) + w) % w, 0).xy;
+  let b = textureLoad(groundTex, (((g0 + vec2i(1, 0)) % w) + w) % w, 0).xy;
+  let cc = textureLoad(groundTex, (((g0 + vec2i(0, 1)) % w) + w) % w, 0).xy;
+  let d = textureLoad(groundTex, (((g0 + vec2i(1, 1)) % w) + w) % w, 0).xy;
+  let h = mix(mix(a.x, b.x, f.x), mix(cc.x, d.x, f.x), f.y);
+  let ty = select(select(a.y, b.y, f.x > 0.5), select(cc.y, d.y, f.x > 0.5), f.y > 0.5);
+  return vec2f(h, ty);
+}
+
+// Car body box hit test (-1: none), returning point in that car's local frame (x right, y up, z behind rear axle).
+fn carHit(p: vec3f, q: ptr<function, vec3f>) -> i32 {
+  let n = i32(airU.wind.w);
+  for (var k = 0; k < n; k++) {
+    let c = airU.cars[k];
+    let d = p - c.p.xyz;
+    let l = vec3f(dot(d, c.r.xyz), dot(d, c.u.xyz), -dot(d, c.f.xyz));
+    if (abs(l.x) < c.b.x && l.y > 0.05 && l.y < c.u.w && l.z > -c.v.w && l.z < c.r.w) { *q = l; return k; }
+  }
+  return -1;
+}`;
+
+// No-op stub kept so legacy imports don't break during parallel branch cleanup.
+const WGSL_MIST = /* wgsl */`
+struct MistU { near: vec4f, far: vec4f }
+fn mistAt(p: vec3f) -> vec4f { return vec4f(0.0); }`;
+
+class AirFlow {
+  constructor() {
+    this.data = new Float32Array(20 + MAX_CARS * CAR_F);
+    this.cars = new Float32Array(MAX_CARS * CAR_F);
+    this.carCount = 0;
+    this.org = [0, 0, 0];          // retained for game.js inBox() compatibility (AIR_H grid units)
+    this.gorg = null;
+    this.wind = [0, 0, 0];
+    this.valid = false;
+    this.reset = true;
+    this.hint = -1;
+    this._q = {};
+    this._scratch = new Float32Array(GN * GN * 2);
+    this._rowBuf = new Float32Array(GN * 2);
+    this._time = 0;
+  }
+
+  async init() {
+    const U = GPUTextureUsage;
+    this.ground = texture('air-ground', 'rg32float', GN, GN, { usage: U.TEXTURE_BINDING | U.COPY_DST });
+    this.groundView = this.ground.createView();
+    this.ubo = uniformBuffer('air-u', this.data.byteLength);
+    this.sampler = sampler('linearRepeat');
+  }
+
+  // Compatibility no-op (no 3D fluid solver)
+  _groups() {}
+
+  // Update toroidal ground-height map (only newly exposed strips, batched with zero per-frame allocations).
+  _ground(track, cx, cz) {
+    const gx = Math.floor(cx / GH) - (GN >> 1), gz = Math.floor(cz / GH) - (GN >> 1);
+    const old = this.gorg;
+    if (old && gx === old[0] && gz === old[1]) return;
+    const dev = gpu.device, q = this._q, scr = this._scratch;
+    const writeRect = (x0, z0, w, h) => {
+      if (w <= 0 || h <= 0) return;
+      for (let j = 0; j < h; j++) {
+        const wz = (z0 + j + 0.5) * GH;
+        const row = j * w * 2;
+        for (let i = 0; i < w; i++) {
+          const r = track.surface((x0 + i + 0.5) * GH, wz, this.hint, q);
+          this.hint = q.i;
+          scr[row + i * 2] = r.y;
+          scr[row + i * 2 + 1] = r.type;
+        }
+      }
+      // Split across toroidal X and Z wrap boundaries (at most 4 batched writeTexture calls!)
+      const tx0 = ((x0 % GN) + GN) % GN, tz0 = ((z0 % GN) + GN) % GN;
+      const w1 = Math.min(w, GN - tx0), w2 = w - w1;
+      const h1 = Math.min(h, GN - tz0), h2 = h - h1;
+      const bpr = w * 8;
+      if (w1 > 0 && h1 > 0) dev.queue.writeTexture({ texture: this.ground, origin: [tx0, tz0] }, scr, { offset: 0, bytesPerRow: bpr }, [w1, h1]);
+      if (w2 > 0 && h1 > 0) dev.queue.writeTexture({ texture: this.ground, origin: [0, tz0] }, scr, { offset: w1 * 8, bytesPerRow: bpr }, [w2, h1]);
+      if (w1 > 0 && h2 > 0) dev.queue.writeTexture({ texture: this.ground, origin: [tx0, 0] }, scr, { offset: h1 * bpr, bytesPerRow: bpr }, [w1, h2]);
+      if (w2 > 0 && h2 > 0) dev.queue.writeTexture({ texture: this.ground, origin: [0, 0] }, scr, { offset: h1 * bpr + w1 * 8, bytesPerRow: bpr }, [w2, h2]);
+    };
+    if (!old || Math.abs(gx - old[0]) >= GN || Math.abs(gz - old[1]) >= GN) {
+      this.hint = -1;
+      writeRect(gx, gz, GN, GN);
+    } else {
+      const dx = gx - old[0], dz = gz - old[1];
+      if (dx > 0) writeRect(old[0] + GN, gz, dx, GN);
+      else if (dx < 0) writeRect(gx, gz, -dx, GN);
+      const rx0 = dx > 0 ? gx : gx - dx, rw = GN - Math.abs(dx);
+      if (rw > 0) {
+        if (dz > 0) writeRect(rx0, old[1] + GN, rw, dz);
+        else if (dz < 0) writeRect(rx0, gz, rw, -dz);
+      }
+    }
+    if (!this.gorg) this.gorg = [gx, gz];
+    else { this.gorg[0] = gx; this.gorg[1] = gz; }
+  }
+
+  update(dt, cam, focus, wind, track) {
+    const cx = focus ? focus[0] + cam[3] * 10 : cam[0] + cam[3] * 22;
+    const cy = focus ? Math.min(focus[1], cam[1]) - 3 : cam[1] - 6;
+    const cz = focus ? focus[2] + cam[4] * 10 : cam[2] + cam[4] * 22;
+    // Keep this.org updated in legacy AIR_H units so game.js inBox() classifies near vs far cars identically.
+    this.org[0] = Math.floor(cx / AIR_H) - (AIR_N[0] >> 1);
+    this.org[1] = Math.floor(cy / AIR_H);
+    this.org[2] = Math.floor(cz / AIR_H) - (AIR_N[2] >> 1);
+    if (track) this._ground(track, cx, cz);
+    const stepDt = Math.min(Math.max(dt, 1e-4), 1 / 20);
+    this._time += stepDt;
+    const u = this.data;
+    u[0] = cx; u[1] = cy; u[2] = cz; u[3] = 1;
+    u[4] = 0; u[5] = 0; u[6] = 0; u[7] = stepDt;
+    u[8] = wind[0]; u[9] = wind[1]; u[10] = wind[2]; u[11] = this.carCount;
+    u[12] = Math.sin(17 * Math.PI / 180); u[13] = 28.0; u[14] = this._time; u[15] = 0;
+    u[16] = this.gorg ? this.gorg[0] : 0; u[17] = this.gorg ? this.gorg[1] : 0; u[18] = track ? 1 : 0; u[19] = 0;
+    if (this.carCount > 0) u.set(this.cars.subarray(0, this.carCount * CAR_F), 20);
+    gpu.device.queue.writeBuffer(this.ubo, 0, u, 0, 20 + this.carCount * CAR_F);
+    this.wind[0] = wind[0]; this.wind[1] = wind[1]; this.wind[2] = wind[2];
+    this.valid = true;
+    this.reset = false;
+  }
+
+  setCars(list) {
+    const c = this.cars;
+    let n = 0;
+    for (let i = 0; i < list.length && n < MAX_CARS; i++) {
+      const e = list[i];
+      const o = n * CAR_F, sp = Math.hypot(e.v[0], e.v[1], e.v[2]);
+      const hw = e.width * 0.5, ht = e.height, span = e.span, rho = 1.2;
+      const deficit = Math.min(0.6, e.cd / (2 * e.width * Math.max(ht, 0.8)) * 1.7);
+      const gam = sp > 3 ? (e.df / 3) / (rho * sp * span) : 0;
+      c[o] = e.a[0]; c[o + 1] = e.a[1]; c[o + 2] = e.a[2]; c[o + 3] = sp;
+      c[o + 4] = e.f[0]; c[o + 5] = e.f[1]; c[o + 6] = e.f[2]; c[o + 7] = hw;
+      c[o + 8] = e.u[0]; c[o + 9] = e.u[1]; c[o + 10] = e.u[2]; c[o + 11] = ht;
+      c[o + 12] = e.r[0]; c[o + 13] = e.r[1]; c[o + 14] = e.r[2]; c[o + 15] = e.rear;
+      c[o + 16] = e.v[0]; c[o + 17] = e.v[1]; c[o + 18] = e.v[2]; c[o + 19] = e.front;
+      c[o + 20] = deficit; c[o + 21] = gam; c[o + 22] = span * 0.5; c[o + 23] = e.wingH;
+      c[o + 24] = e.body ?? hw; c[o + 25] = 0; c[o + 26] = 0; c[o + 27] = 0;
+      n++;
+    }
+    this.carCount = n;
+  }
+
+  // Zero GPU compute passes required — analytic wake evaluated directly in particle/rain shaders!
+  run() {}
+}
+
+export { AirFlow, WGSL_AIR, WGSL_MIST, AIR_N, AIR_H, FAR_N, FAR_H, MIST_SCALE, MAX_CARS, CAR_F };

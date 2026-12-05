@@ -1,7 +1,7 @@
 // Car renderer: the field is drawn as instanced draws (bodies, wheels) per CarModel and level of detail (models live in
 // the car slot, src/world/carslot.js), plus a soft contact-occlusion decal under each car.
 import { gpu, shader, renderPipeline, buffer, vertexBuffer, texture, mipCount, sampler, bindGroup, fullscreenPipeline, downsampleMips, WGSL_DOWN_COLOR } from '../gpu/device.js';
-import { V, WGSL_VIEW, WGSL_COMMON, WGSL_GBUFFER, WGSL_FRAME_BINDINGS, frameBindGroupLayout, gbufferTargets, transparentTargets, DEPTH_READ, DEPTH_MAIN, depthShadow, shadowPrimitive, VERTEX_LAYOUT, MODEL, GBUFFER_FORMATS, DEPTH_FORMAT } from './common.js';
+import { V, WGSL_VIEW, WGSL_COMMON, WGSL_GBUFFER, WGSL_FRAME_BINDINGS, frameBindGroupLayout, gbufferTargets, transparentTargets, DEPTH_READ, DEPTH_MAIN, depthShadow, shadowPrimitive, VERTEX_LAYOUT, MODEL, GBUFFER_FORMATS, DEPTH_FORMAT, WGSL_WET } from './common.js';
 import { WGSL_CAR_LENSES } from './carlenses.js';
 import { MeshBuilder, uploadIndices } from './mesh.js';
 import { ZONE, AERO_CHANNELS, RIG_CHANNELS, driverHeadRig } from '../world/carslot.js';
@@ -9,11 +9,14 @@ import { sphereInFrustum, clamp, saturate } from '../core/math.js';
 import { F1_2030 } from '../sim/params.js';
 import { buildCarBlas, CAR_BLAS_LIMIT } from './rtscene.js';
 import { carLod, buildCarLods, wheelCylinder } from './carlod.js';
+import { LodFades } from './lod.js';
+import { MIRROR_RGB, MIRROR_RUNS } from './mirrors.js';
+import { wiperPeriod, wiperProfileWgsl } from './windscreen.js';
 
 const IF = 48;                 // floats per instance: 3x4 world rows, 3x4 previous rows, two parameter vectors, aero channels, three rig vectors
 const DISPLAY_SIZE = [512, 304];
-const CAR_DATA_FLOATS = 28;   // four linear colours, tyre compound, head/halo flags, previous head pose
-const HEAD_OFFSET = 20, PREV_HEAD_OFFSET = 24;
+const CAR_DATA_FLOATS = 44;   // four linear colours, tyre compound, head/halo flags, previous head pose, previous articulation
+const HEAD_OFFSET = 20, PREV_HEAD_OFFSET = 24, PREV_ART_OFFSET = 28;
 const DEFAULT_TYRE = [0.8, 0.025, 0.018];
 // WGSL literals from JS numbers: integers keep a decimal point so they stay f32
 const num = (x) => (Number.isInteger(x) ? x.toFixed(1) : String(x));
@@ -86,6 +89,8 @@ struct CarLivery {
   c0: vec4f, c1: vec4f, c2: vec4f, c3: vec4f, tyre: vec4f,
   head: vec4f,        // yaw, pitch, roll (rad), hide halo in cockpit
   prevHead: vec4f,
+  // last frame's articulation channels (the instance's aero and rig vectors), for the rigged parts' motion vectors
+  prevAero: vec4f, prevRig0: vec4f, prevRig1: vec4f, prevRig2: vec4f,
 }
 fn lampLevel(c1w: f32) -> f32 { return fract(c1w) * 2.0; }
 // FIA rear safety lights (main light + both endplate LEDs show the same pattern): 1 steady, 2 rapid flashing
@@ -120,11 +125,176 @@ fn livery(lp: vec3f, pat: i32) -> f32 {
   return sill;
 }`;
 
-const CAR_WGSL = (model, head, halo) => /* wgsl */`
+// Exterior-only triplanar bodywork water: fine clear dielectric micro-beads, medium beads, and speed-elongated
+// rivulet streaks on upward/outward exterior clearcoat panels, plus subtle darkening/gloss on wet exterior trim.
+// Strictly excluded from closed-cockpit interiors, cockpit displays/mirrors/rear-view LCDs, and downward-facing
+// surfaces (such as the F1 halo underside or recessed ducts).
+function wetCarWgsl(model, cabin) {
+  const closed = !!(model.interiorCut && cabin);
+  const eye = model.anchors?.cockpit || [0, 0.75, 0.0];
+  const clo = closed ? cabin.lo : [0, 0, 0];
+  const chi = closed ? cabin.hi : [0, 0, 0];
+  const ccut = closed ? cabin.cut : [0, 0, 0, -1];
+  return /* wgsl */`
+const WET_CLOSED = ${closed ? 'true' : 'false'};
+const WET_CAB_LO = vec3f(${num(clo[0] - 0.14)}, ${num(clo[1] - 0.15)}, ${num(clo[2] - 0.08)});
+const WET_CAB_HI = vec3f(${num(chi[0] + 0.14)}, ${num(chi[1] + 0.12)}, ${num(chi[2] + 0.25)});
+const WET_CAB_CUT = vec4f(${num(ccut[0])}, ${num(ccut[1])}, ${num(ccut[2])}, ${num(ccut[3] - 0.06)});
+const WET_EYE = vec3f(${num(eye[0])}, ${num(eye[1])}, ${num(eye[2])});
+
+// Smooth clear water bead layer in 2D plane coordinates: xy = cap slope, z = resolved bead coverage, w = micro-sheen
+fn beadLayer(p: vec2f, cell: f32, dir: vec2f, stretch: f32, cover: f32, seed: f32, fw: f32) -> vec4f {
+  let k = smoothstep(0.65, 2.2, 0.28 * cell / max(fw, 1e-6));
+  let unres = cover * 0.24 * (1.0 - k);
+  if (k <= 0.001) { return vec4f(0.0, 0.0, 0.0, unres); }
+  let q = p / cell; let b = floor(q);
+  var best = vec3f(0.0); var bh = 0.0;
+  for (var j = -1; j <= 1; j++) {
+    for (var i = -1; i <= 1; i++) {
+      let c = b + vec2f(f32(i), f32(j));
+      let h = hash22(c + seed); let g = hash22(c + seed + 19.7);
+      if (g.x > cover) { continue; }
+      let r = mix(0.16, 0.34, h.x * h.x);
+      var d = q - (c + 0.5 + (h - 0.5) * 0.42);
+      // Elongated trailing tail along airflow/gravity direction
+      let a = dot(d, dir);
+      d += dir * (select(a, a / stretch, a < 0.0) - a);
+      let dl = length(d);
+      if (dl >= r) { continue; }
+      let x = dl / r;
+      let hh = sqrt(max(1.0 - x * x, 0.0));
+      if (hh > bh) { bh = hh; best = vec3f(d / max(r, 1e-4), smoothstep(1.0, 0.62, x)); }
+    }
+  }
+  return vec4f(best.xy * k, best.z * k, unres);
+}
+
+// Continuous elongated rivulet streak ridges running along airflow at speed
+fn streakLayer(p: vec2f, dir: vec2f, fast: f32, wet: f32, fw: f32) -> vec3f {
+  let k = smoothstep(0.5, 2.0, 0.003 / max(fw, 1e-6)) * fast * wet;
+  if (k <= 0.001) { return vec3f(0.0); }
+  let perp = vec2f(-dir.y, dir.x);
+  let u = dot(p, perp) / 0.022;
+  let v = dot(p, dir) / 0.14 - view.camPos.w * (3.2 * fast);
+  let cell = floor(u);
+  let f = fract(u) - 0.5;
+  let h = hash11(cell * 13.7 + 4.1);
+  if (h > 0.42 * wet) { return vec3f(0.0); }
+  let wob = 0.18 * sin(v * 2.3 + h * 19.0) + 0.09 * sin(v * 5.1 + h * 7.0);
+  let x = (f - wob) / 0.14;
+  let pulse = smoothstep(0.25, 0.85, sin(v * 1.4 + h * 29.0) * 0.5 + 0.5);
+  let profile = exp(-x * x * 2.5) * pulse * k;
+  let slope = -x * profile * 0.45;
+  return vec3f(perp * slope, profile);
+}
+
+fn wetCar(s0: Surface, wp: vec3f, speed: f32, lp: vec3f, lfw: vec3f, ry: vec3f, rz: vec3f, zone: i32, interior: bool) -> Surface {
+  var s = s0;
+  // Never wet interior screens, mirrors, LEDs, gauges, or cockpit hardware
+  if (zone == ${ZONE.REARVIEW} || zone == ${ZONE.DISPLAY} || zone == ${ZONE.SHIFTLED} || zone == ${ZONE.MIRROR} || zone == ${ZONE.MIRRORLIGHT} || zone == ${ZONE.STATUSLED}) { return s; }
+  // Closed-cockpit exclusion: keep entire cabin interior (dash, consoles, sills, wheel, pillars) 100% dry
+  if (WET_CLOSED) {
+    let inCabBox = all(lp >= WET_CAB_LO) && all(lp <= WET_CAB_HI) && (dot(WET_CAB_CUT.xyz, lp) + WET_CAB_CUT.w < 0.0);
+    if (inCabBox) { return s; }
+    if (interior && length(lp - WET_EYE) < 1.15) { return s; }
+  } else if (interior) {
+    // Open-cockpit (SF-26): keep steering wheel, recessed cockpit tub interior, and inward-facing cockpit walls dry
+    let dEye = lp - WET_EYE;
+    if (abs(dEye.x) < 0.34 && dEye.y < 0.05 && dEye.z > -0.75 && dEye.z < 0.45) { return s; }
+  }
+  let wet = wetAmount(s0, wp, true);
+  if (wet <= 0.001) { return s; }
+  let N = s.N;
+  let rx = cross(ry, rz);
+  let lN = vec3f(dot(N, rx), dot(N, ry), dot(N, rz));
+  // Open-cockpit inward-facing tub walls stay dry
+  if (!WET_CLOSED && interior && dot(lN, normalize(WET_EYE - lp + vec3f(1e-5))) > 0.35 && length(lp - WET_EYE) < 0.95) { return s; }
+  // Downward-facing undersides (e.g., F1 halo underside, overhanging aero ducts) stay free of beads
+  let upMask = smoothstep(0.06, 0.28, lN.y);
+  if (!(s.model == ${MODEL.CLEARCOAT}.0 && s.param > 0.3)) {
+    let rough = smoothstep(0.3, 0.75, s.roughness) * (1.0 - s.metallic);
+    let filmW = wet * smoothstep(-0.15, 0.25, lN.y);
+    s.albedo *= mix(1.0, 0.82, rough * filmW);
+    s.roughness = mix(s.roughness, mix(0.10, 0.28, rough), filmW * 0.65);
+    return s;
+  }
+  // Smooth triplanar weights so beads wrap smoothly across curved fenders/sidepods with zero 45-deg dry seams
+  var tw = pow(abs(lN), vec3f(4.0));
+  tw /= max(tw.x + tw.y + tw.z, 1e-5);
+  let fast = smoothstep(12.0, 52.0, speed);
+  let cover = wet * mix(0.62, 0.34, fast) * upMask;
+  var gw = vec3f(0.0);
+  var cov = 0.0;
+  var unr = 0.0;
+  var stk = 0.0;
+
+  // Top projection (xz): air flows toward +z (rearward)
+  if (tw.y > 0.02 && lN.y > 0.0) {
+    let fw = max(length(lfw.xz), 1e-6);
+    let dir = vec2f(0.0, 1.0);
+    let st = 1.0 + 2.2 * fast;
+    let q = lp.xz - dir * (view.camPos.w * 0.45 * fast);
+    let a = beadLayer(q, 0.0095, dir, st, cover, 0.0, fw);
+    let b = beadLayer(q, 0.0048, dir, 1.0 + 0.8 * fast, cover * 0.75, 11.3, fw);
+    let L = select(b, a, a.z >= b.z);
+    let sk = streakLayer(lp.xz, dir, fast, wet * upMask, fw);
+    let ta = normalize(rx - N * dot(N, rx) + vec3f(1e-6));
+    let tb = normalize(rz - N * dot(N, rz) + vec3f(1e-6));
+    gw += (ta * (L.x + sk.x) + tb * (L.y + sk.y)) * tw.y;
+    cov += L.z * tw.y; unr += (a.w + b.w) * tw.y; stk += sk.z * tw.y;
+  }
+  // Side projection (zy): air flows rearward (+z), gravity down (-y)
+  if (tw.x > 0.02) {
+    let fw = max(length(lfw.zy), 1e-6);
+    let dir = normalize(vec2f(fast * 1.4 + 0.02, -(1.0 - fast * 0.85)));
+    let st = 1.0 + 2.4 * fast + 0.35 * (1.0 - fast);
+    let q = lp.zy - dir * (view.camPos.w * 0.55 * fast);
+    let sideCov = wet * mix(0.52, 0.30, fast) * smoothstep(-0.08, 0.18, lN.y);
+    let a = beadLayer(q, 0.010, dir, st, sideCov, 3.7, fw);
+    let b = beadLayer(q, 0.005, dir, 1.0 + 0.7 * fast, sideCov * 0.7, 17.1, fw);
+    let L = select(b, a, a.z >= b.z);
+    let sk = streakLayer(lp.zy, dir, fast, wet * smoothstep(-0.08, 0.18, lN.y), fw);
+    let ta = normalize(rz - N * dot(N, rz) + vec3f(1e-6));
+    let tb = normalize(ry - N * dot(N, ry) + vec3f(1e-6));
+    gw += (ta * (L.x + sk.x) + tb * (L.y + sk.y)) * tw.x;
+    cov += L.z * tw.x; unr += (a.w + b.w) * tw.x; stk += sk.z * tw.x;
+  }
+  // Front/rear projection (xy): gentle upward/outward flow or gravity
+  if (tw.z > 0.02) {
+    let fw = max(length(lfw.xy), 1e-6);
+    let dir = normalize(vec2f(sign(lp.x) * 0.35 * fast, select(-1.0, 0.75, lN.z < 0.0 && fast > 0.35)));
+    let st = 1.0 + 1.5 * fast;
+    let q = lp.xy - dir * (view.camPos.w * 0.35 * fast);
+    let a = beadLayer(q, 0.009, dir, st, cover * 0.85, 7.9, fw);
+    let ta = normalize(rx - N * dot(N, rx) + vec3f(1e-6));
+    let tb = normalize(ry - N * dot(N, ry) + vec3f(1e-6));
+    gw += (ta * a.x + tb * a.y) * tw.z;
+    cov += a.z * tw.z; unr += a.w * tw.z;
+  }
+
+  // Clear transparent dielectric beads: subtle optical normal tilt (avoids specAA chalkiness and cartoon dark rings)
+  let dropMask = sat(max(cov, stk));
+  let g = gw * mix(0.18, 0.36, dropMask);
+  let g2 = min(dot(g, g), 0.35);
+  s.N = normalize(N * sqrt(1.0 - g2) + g);
+  // Subtle contact-edge optical shadow (max 12% — NEVER black bubble-wrap rings!)
+  let edge = smoothstep(0.55, 0.92, length(gw)) * cov;
+  s.albedo *= 1.0 - 0.12 * edge;
+  // Wet clearcoat is sleek and ultra-glossy; micro-beads soften gloss slightly without turning matte
+  let wetFilm = wet * smoothstep(-0.15, 0.2, lN.y);
+  s.param = mix(s.param, 1.0, max(wetFilm * 0.85, dropMask));
+  let unres = min(unr, 1.0) * smoothstep(-0.1, 0.2, lN.y);
+  s.roughness = mix(s.roughness, mix(0.08, 0.22, unres), wetFilm * 0.65);
+  return s;
+}`;
+}
+
+const CAR_WGSL = (model, head, halo, wiper, cabin) => /* wgsl */`
 ${WGSL_VIEW}
 ${WGSL_COMMON}
 ${WGSL_GBUFFER}
 ${WGSL_FRAME_BINDINGS}
+${WGSL_WET}
 struct VIn {
   @builtin(instance_index) instance: u32,
   @location(0) pos: vec3f, @location(1) normal: vec4f, @location(2) uv: vec2f, @location(3) color: vec4f,
@@ -142,7 +312,10 @@ struct VOut {
   @location(8) @interpolate(flat) rig: vec4f,       // steer, rpm / redline, interior (the cockpit camera's car), lamp
   @location(9) uv: vec2f,
   @location(10) @interpolate(flat) car: u32,
-  @location(11) @interpolate(flat) flags: vec3f,    // has UVs, hide in cockpit, mirror hazard state
+  @location(11) @interpolate(flat) flags: vec4f,    // has UVs, hide in cockpit, mirror hazard state, LOD cross-fade share
+  @location(12) wp: vec4f,                          // world position, w = its speed (m/s)
+  @location(13) @interpolate(flat) ry: vec3f,       // the car's up in the world
+  @location(14) @interpolate(flat) rz: vec3f,       // the car's rearward axis (model +z) in the world
 }
 @group(1) @binding(0) var displayTex: texture_2d<f32>;
 @group(1) @binding(1) var carSamp: sampler;
@@ -151,13 +324,27 @@ struct VOut {
 @group(1) @binding(4) var<storage, read> liveries: array<CarLivery>;
 fn xf(r0: vec4f, r1: vec4f, r2: vec4f, p: vec3f) -> vec3f { return vec3f(dot(r0.xyz, p) + r0.w, dot(r1.xyz, p) + r1.w, dot(r2.xyz, p) + r2.w); }
 ${articulationWgsl(model, head)}
+${wiper ? WGSL_WIPER(wiper, cabin) : ''}
 @vertex fn vs(v: VIn) -> VOut {
   var o: VOut;
   let part = i32(v.color.b * 255.0 + 0.5);
   let car = select(v.instance, v.instance / 2u, v.c0.z > 0.5);
   var art = articulate(v.pos, v.normal.xyz, part, v.aero, v.rig0, v.rig1, v.rig2);
+  // Where the vertex was last frame, for its motion vector: a rigged part (steering wheel, suspension, flaps, door) was
+  // posed by last frame's channels, or a turning steering wheel or a moving flap reads as still and its history ghosts.
+  // (A body instance's; a wheel's instance carries no channels.)
   var prevP = art.p;
-${head ? `  if (part == ${head.part}) {
+  if (v.c0.z < 0.5) {
+    let pl = liveries[car];
+    prevP = articulate(v.pos, v.normal.xyz, part, pl.prevAero, pl.prevRig0, pl.prevRig1, pl.prevRig2).p;
+  }
+${wiper ? `  if (part == ${WIPER_PART}) {
+    let pwa = select(wiperAngle(v.rig2.y), wiperAngle(liveries[car].prevRig2.y), v.c0.z < 0.5);
+    prevP = wiperTurn(art.p, pwa, true);
+    let wa = wiperAngle(v.rig2.y);
+    art.p = wiperTurn(art.p, wa, true); art.n = wiperTurn(art.n, wa, false);
+  }
+` : ''}${head ? `  if (part == ${head.part}) {
     prevP = poseHead(art, liveries[car].prevHead.xyz).p;
     art = poseHead(art, liveries[car].head.xyz);
   }
@@ -168,19 +355,24 @@ ${head ? `  if (part == ${head.part}) {
   o.normal = vec3f(dot(v.m0.xyz, n), dot(v.m1.xyz, n), dot(v.m2.xyz, n));
   o.local = v.pos; o.zone = v.color.g * 255.0; o.ao = v.color.r;
   o.pos = view.viewProj * vec4f(wp, 1.0);
+  o.wp = vec4f(wp, length(wp - pp) / max(view.camFwd.w, 1e-4));
+  o.ry = normalize(vec3f(v.m0.y, v.m1.y, v.m2.y)); o.rz = normalize(vec3f(v.m0.z, v.m1.z, v.m2.z));
   o.cur = view.viewProjNJ * vec4f(wp, 1.0);
   o.prev = view.prevViewProjNJ * vec4f(pp, 1.0);
   o.c0 = v.c0; o.c1 = v.c1; o.rig = v.rig0;
   o.uv = v.uv;
   o.car = car;
   let hide = ${(model.interiorHide || []).map((p) => `part == ${p}`).concat(halo ? ['hideHalo(part, v.rig0.z, car)'] : []).join(' || ') || 'false'};
-  o.flags = vec3f(v.color.a, select(0.0, 1.0, hide), v.rig2.z);
+  // LOD cross-fade (Cars.prepare): c0.z carries the share, scaled by 0.4, about 0 for a body and 2 for a wheel
+  let fadeCode = (v.c0.z - select(0.0, 2.0, v.c0.z > 0.5)) * 2.5;
+  o.flags = vec4f(v.color.a, select(0.0, 1.0, hide), v.rig2.z, fadeCode);
   return o;
 }
 @vertex fn vs_shadow(v: VIn) -> @builtin(position) vec4f {
   let part = i32(v.color.b * 255.0 + 0.5);
   var art = articulate(v.pos, v.normal.xyz, part, v.aero, v.rig0, v.rig1, v.rig2);
 ${head || halo ? `  let car = select(v.instance, v.instance / 2u, v.c0.z > 0.5);
+` : ''}${wiper ? `  if (part == ${WIPER_PART}) { art.p = wiperTurn(art.p, wiperAngle(v.rig2.y), true); }
 ` : ''}${halo ? `  if (hideHalo(part, v.rig0.z, car)) { return vec4f(2.0, 2.0, 0.0, 1.0); }
 ` : ''}${head ? `  if (part == ${head.part}) { art = poseHead(art, liveries[car].head.xyz); }
 ` : ''}
@@ -194,6 +386,7 @@ ${halo ? `fn hideHalo(part: i32, interior: f32, car: u32) -> bool {
 
 ${WGSL_CAR_MATERIAL}
 ${WGSL_CAR_PATTERN}
+${wetCarWgsl(model, cabin)}
 ${displayWgsl(model)}
 
 @fragment fn fs_gbuffer(in: VOut, @builtin(front_facing) front: bool) -> GOut {
@@ -205,8 +398,11 @@ ${displayWgsl(model)}
   let gradScale = min(view.size.xy * view.outSize.zw, vec2f(1.0));
   let dux = dpdx(duv) * gradScale.x; let duy = dpdy(duv) * gradScale.y;
   let uvx = dpdx(in.uv) * gradScale.x; let uvy = dpdy(in.uv) * gradScale.y;
+  let lfw = fwidth(lp);                                 // (for the rain's beads, taken before any branch)
   let interior = in.rig.z > 0.5;
   if (interior && in.flags.y > 0.5) { discard; }
+  // a car changing LOD: the two meshes share the pixels by complementary dither for a moment (lod.js)
+  if (!lodFadeKeep(in.pos.xy, view.camUp.w, in.flags.w)) { discard; }
 ${model.interiorCut ? `  if (interior && zone == ${ZONE.GLASS}) { discard; }      // seen from the driver's seat: no canopy in the way
 ` : ''}  s.N = normalize(in.normal);
   s.ao = in.ao;
@@ -232,6 +428,13 @@ ${model.textures?.livery ? `    if (zone == ${ZONE.PAINT} && in.flags.x > 0.5) {
     if (zone == ${ZONE.TEXMETAL}) { s.metallic = 1.0; s.roughness = 0.3; }
   } else if (zone == ${ZONE.CHROME}) {
     s.albedo = vec3f(0.76); s.metallic = 1.0; s.roughness = 0.08;
+  } else if (zone == ${ZONE.MIRROR}) {
+    // silvered glass, as a polished metal of the mirror's reflectance (mirrors.js): what every car but the one with
+    // the camera shows; the followed car's mirrors on screen are drawn over this from their own views
+    s.albedo = ${vec3(MIRROR_RGB)}; s.metallic = 1.0; s.roughness = 0.02;
+  } else if (zone == ${ZONE.REARVIEW}) {
+    // the rear-view camera's screen, dark behind its cover glass (lit from its camera by mirrors.js)
+    s.albedo = vec3f(0.008); s.roughness = 0.05; s.model = ${MODEL.CLEARCOAT}.0; s.param = 1.0;
   } else if (zone == ${ZONE.HELMET}) {
     var tint = 1.0;
 ${model.textures?.detail ? `    if (in.flags.x > 0.5) {
@@ -329,7 +532,11 @@ ${model.interiorCut ? `  // the shell seen from inside the cabin: lit as an inne
     s.N = -s.N;
     if (zone == ${ZONE.PAINT} || zone == ${ZONE.ACCENT} || zone == ${ZONE.CARBON}) { s.albedo = vec3f(0.022); s.roughness = 0.85; s.metallic = 0.0; s.model = 0.0; s.param = 0.0; }
   }
-` : ''}  return packG(s, velocityFrom(in.cur, in.prev));
+` : ''}  // Rain lies on the outside of the shell. A back face is the shell seen from within (a camera that has passed into
+  // the bodywork, or the cabin from the driver's seat), which no rain reaches: beads drawn there, tilted about the
+  // outer face's normal and darkened at their rims, read as a grid of dark holes punched in the panel.
+  if (view.misc.w > 0.001 && front) { s = wetCar(s, in.wp.xyz, in.wp.w, lp, lfw, in.ry, in.rz, zone, interior); }
+  return packG(s, velocityFrom(in.cur, in.prev));
 }
 
 // ---- contact occlusion under the car: multiplies the ambient-occlusion channel of whatever lies beneath
@@ -367,6 +574,197 @@ function toMesh(part, label) {
   };
 }
 
+// The cabin of a closed-cockpit model for Cars.cabinOf, read off its glass (ZONE.GLASS in the body, and the separate
+// glazing mesh if it has one): the box from below the driver's eye up to the top of the glass, as wide as the panes or
+// the bodywork's inside (the wider), cut at the front by the windscreen: the plane through the front edge of the glass
+// on the centreline, at its foot and at its top (the front-most points, so that glass inside the cabin, such as a
+// display's, does not count).
+function cabinFromGlass(m) {
+  const eye = m.anchors?.cockpit;
+  if (!eye) return null;
+  const lo = [Infinity, Infinity, Infinity], hi = [-Infinity, -Infinity, -Infinity];
+  const mid = [], all = [];
+  const take = (p, i) => {
+    const x = p[i], y = p[i + 1], z = p[i + 2];
+    if (y < eye[1] - 0.5 || Math.abs(x) > 1.1 || Math.abs(z - eye[2]) > 2.2) return;     // lamp glass and the like
+    all.push(x, y, z);
+    if (x < lo[0]) lo[0] = x; if (y < lo[1]) lo[1] = y; if (z < lo[2]) lo[2] = z;
+    if (x > hi[0]) hi[0] = x; if (y > hi[1]) hi[1] = y; if (z > hi[2]) hi[2] = z;
+    if (Math.abs(x) < 0.3 && z < eye[2] - 0.2) mid.push(y, z);
+  };
+  const B = m.body;
+  if (B?.zones) for (let v = 0; v < B.zones.length; v++) if (B.zones[v] === ZONE.GLASS) take(B.positions, v * 3);
+  const G = m.glazing?.positions;
+  if (G) for (let i = 0; i < G.length; i += 3) take(G, i);
+  const roof = (m.anchors.tcam?.[1] ?? eye[1] + 0.5) - 0.1;
+  const glass = hi[1] > lo[1];
+  const inner = (m.dims?.bodyworkWidth || m.dims?.width || 2) * 0.5 - 0.3;
+  const box = {
+    lo: [Math.min(glass ? lo[0] - 0.02 : 0, -inner), eye[1] - 0.6, glass ? lo[2] - 0.02 : eye[2] - 1.0],
+    hi: [Math.max(glass ? hi[0] + 0.02 : 0, inner), glass ? Math.min(hi[1], roof + 0.08) + 0.02 : roof, eye[2] + 0.85],
+    cut: [0, 0, 0, -1],
+  };
+  // the windscreen's foot: its front-most point; its top: the front-most point within 8 cm of its highest
+  let base = null, top = null, yMax = -Infinity;
+  for (let k = 0; k < mid.length; k += 2) yMax = Math.max(yMax, mid[k]);
+  for (let k = 0; k < mid.length; k += 2) {
+    const y = mid[k], z = mid[k + 1];
+    if (!base || z < base[1]) base = [y, z];
+    if (y > yMax - 0.08 && (!top || z < top[1])) top = [y, z];
+  }
+  if (base && top && top[0] - base[0] > 0.1 && top[1] > base[1]) {
+    let a = top[1] - base[1], b = -(top[0] - base[0]);
+    const l = Math.hypot(a, b); a /= l; b /= l;
+    // Outward normal (0, a, b) with -0.015 m outward margin so rain/spray never pierces behind the curved canopy
+    box.cut = [0, a, b, -(a * base[0] + b * base[1]) - 0.015];
+    let L = l, xl = 0, xh = 0;
+    for (let k = 0; k < all.length; k += 3) {
+      const dy = all[k + 1] - base[0], dz = all[k + 2] - base[1], d = Math.abs(a * dy + b * dz), w = -b * dy + a * dz;
+      if (d < 0.06) L = Math.max(L, w);
+      if (d < 0.22 && w > -0.05 && w < L + 0.12) { xl = Math.min(xl, all[k]); xh = Math.max(xh, all[k]); }
+    }
+    box.glass = [base[0], base[1], -b, a, xl, xh, Math.min(L, 1.65), 1];
+    box.curve = fitGlassCurve(all, box.glass);
+  }
+  return box;
+}
+
+// Least-squares quadratic fit h(u, v) = c0 + c1*u^2 + c2*v + c3*v^2 + c4*u^2*v of the curved canopy surface
+// relative to the tangent glass plane, used to keep the animated wiper blade hugging curved windscreens.
+function fitGlassCurve(pts, g) {
+  const [by, bz, sy, sz, xlo, xhi, L] = g;
+  const A = new Float64Array(25), rhs = new Float64Array(5);
+  let cnt = 0;
+  for (let k = 0; k < pts.length; k += 3) {
+    const u = pts[k], dy = pts[k + 1] - by, dz = pts[k + 2] - bz;
+    const v = sy * dy + sz * dz, h = sz * dy - sy * dz;
+    if (u < xlo - 0.02 || u > xhi + 0.02 || v < -0.02 || v > L + 0.05 || h < -0.35 || h > 0.12) continue;
+    const u2 = u * u, b = [1, u2, v, v * v, u2 * v];
+    for (let r = 0; r < 5; r++) {
+      rhs[r] += b[r] * h;
+      for (let c = 0; c < 5; c++) A[r * 5 + c] += b[r] * b[c];
+    }
+    cnt++;
+  }
+  if (cnt < 12) return [0, 0, 0, 0, 0];
+  for (let i = 0; i < 5; i++) A[i * 5 + i] += 1e-5; // Tikhonov regularization for flat/low-curvature screens
+  // 5x5 Gaussian elimination with partial pivoting
+  const M = Array.from({ length: 5 }, (_, r) => [A[r * 5], A[r * 5 + 1], A[r * 5 + 2], A[r * 5 + 3], A[r * 5 + 4], rhs[r]]);
+  for (let c = 0; c < 5; c++) {
+    let piv = c;
+    for (let r = c + 1; r < 5; r++) if (Math.abs(M[r][c]) > Math.abs(M[piv][c])) piv = r;
+    [M[c], M[piv]] = [M[piv], M[c]];
+    const div = M[c][c];
+    if (Math.abs(div) < 1e-12) return [0, 0, 0, 0, 0];
+    for (let j = c; j <= 5; j++) M[c][j] /= div;
+    for (let r = 0; r < 5; r++) {
+      if (r === c) continue;
+      const f = M[r][c];
+      for (let j = c; j <= 5; j++) M[r][j] -= f * M[c][j];
+    }
+  }
+  return M.map((row) => clamp(row[5], -2.5, 2.5));
+}
+
+// The windscreen's wiper in a model's body, to swing it in the rain (WIPER_PART, the vertex shader's wiperTurn): the
+// pieces lying along the glass (up to 10 cm off its plane, and at most 3 cm under it, where the real pane curves
+// away from the plane, but for the arm's drop into the cowl to its spindle below the foot of the glass; none of it
+// glass) wholly within 2.5 cm of the line of the longest such piece, parked along it. Its pivot:
+// just below the lowest of them. Null when the model has none.
+const WIPER_PART = 250;
+function findWiper(m, g) {
+  const B = m.body, P = B.positions, Z = B.zones, I = B.indices, n = Z.length;
+  if (!P || !I) return null;
+  const [by, bz, sy, sz, xlo, xhi, L] = g;
+  const par = new Int32Array(n);
+  for (let i = 0; i < n; i++) par[i] = i;
+  const root = (x) => { while (par[x] !== x) { par[x] = par[par[x]]; x = par[x]; } return x; };
+  for (let t = 0; t < I.length; t += 3) { const a = root(I[t]); par[root(I[t + 1])] = a; par[root(I[t + 2])] = a; }
+  const comps = new Map(), uv = new Float32Array(n * 2);
+  for (let v = 0; v < n; v++) {
+    const r = root(v), dy = P[v * 3 + 1] - by, dz = P[v * 3 + 2] - bz, d = sz * dy - sy * dz, w = sy * dy + sz * dz, u = P[v * 3];
+    uv[v * 2] = u; uv[v * 2 + 1] = w;
+    let c = comps.get(r);
+    if (!c) comps.set(r, c = { ok: true, out: true, u0: 1e9, u1: -1e9, v0: 1e9, v1: -1e9, verts: [] });
+    if (d < 0) c.out = false;
+    if (Z[v] === ZONE.GLASS || d < -0.05 || d > 0.1 || (d < -0.03 && w > 0.02) || u < xlo - 0.05 || u > xhi + 0.05 || w < -0.25 || w > L + 0.1) c.ok = false;
+    if (!c.ok) continue;
+    c.u0 = Math.min(c.u0, u); c.u1 = Math.max(c.u1, u); c.v0 = Math.min(c.v0, w); c.v1 = Math.max(c.v1, w); c.verts.push(v);
+  }
+  const cand = [...comps.values()].filter((c) => c.ok && c.v1 > 0.05);
+  if (!cand.length) return null;
+  // the longest piece wholly outside the glass (the blade) sets the line, through its ends
+  let main = null;
+  for (const c of cand) if (c.out && (!main || Math.hypot(c.u1 - c.u0, c.v1 - c.v0) > Math.hypot(main.u1 - main.u0, main.v1 - main.v0))) main = c;
+  if (!main || Math.hypot(main.u1 - main.u0, main.v1 - main.v0) < 0.15) return null;
+  let e0 = null, e1 = null;
+  for (const v of main.verts) { const w = uv[v * 2 + 1]; if (!e0 || w < e0[1]) e0 = [uv[v * 2], w]; if (!e1 || w > e1[1]) e1 = [uv[v * 2], w]; }
+  const du = e1[0] - e0[0], dw = e1[1] - e0[1], dl = Math.hypot(du, dw), tu = du / dl, tw = dw / dl;
+  // the pieces on that line, each with its span along it; the wiper is the run of them joined to the blade's (gaps
+  // under 3 cm), so that a fitting further up the same line is left alone
+  const along = (v) => (uv[v * 2] - e0[0]) * tu + (uv[v * 2 + 1] - e0[1]) * tw;
+  const onLine = cand.filter((c) => !c.verts.some((v) => Math.abs((uv[v * 2] - e0[0]) * tw - (uv[v * 2 + 1] - e0[1]) * tu) > 0.025))
+    .map((c) => { let t0 = Infinity, t1 = -Infinity; for (const v of c.verts) { const t = along(v); t0 = Math.min(t0, t); t1 = Math.max(t1, t); } return { c, t0, t1 }; });
+  const seed = onLine.find((p) => p.c === main);
+  if (!seed) return null;
+  let lo = seed.t0, hi = seed.t1;
+  const taken = new Set([seed]);
+  for (let grew = true; grew;) {
+    grew = false;
+    for (const p of onLine) if (!taken.has(p) && p.t0 < hi + 0.03 && p.t1 > lo - 0.03) { taken.add(p); lo = Math.min(lo, p.t0); hi = Math.max(hi, p.t1); grew = true; }
+  }
+  const verts = [];
+  for (const p of taken) for (const v of p.c.verts) verts.push(v);
+  // pivot (glass u, v) a little below the lowest piece, on the line; the arm reaches to the highest
+  const pu = e0[0] + tu * (lo - 0.02), pv = e0[1] + tw * (lo - 0.02), len = hi - lo + 0.02;
+  const half = Math.max(Math.abs(xlo - pu), Math.abs(xhi - pu));
+  return {
+    verts, pivot: [pu, by + sy * pv, bz + sz * pv], u: pu, v: pv, len, park: Math.atan2(tu, tw),
+    amp: Math.min(1.2, Math.asin(Math.min(0.95, half / len))), s: [0, sy, sz], n: [0, sz, -sy],
+  };
+}
+// Continuous-phase wiper swing with curved-glass surface projection (hugs curved wraparound canopies).
+// Phase (rad) is monotonically integrated on CPU in Cars.prepare() so rain-intensity changes never jump the blade
+// and previous-frame motion vectors stay exact (eliminating wiper TAA ghosting).
+const WGSL_WIPER = (w, cabin) => {
+  const c = cabin?.curve || [0, 0, 0, 0, 0];
+  const g = cabin?.glass || [0, 0, 0, 1, -0.5, 0.5, 1, 1];
+  return /* wgsl */`
+const WIPER_P = vec3f(${w.pivot.map(num).join(', ')});
+const WIPER_S = vec3f(${w.s.map(num).join(', ')});
+const WIPER_N = vec3f(${w.n.map(num).join(', ')});
+const WIPER_GB = vec2f(${num(g[0])}, ${num(g[1])});
+const WIPER_C0 = vec4f(${num(c[0])}, ${num(c[1])}, ${num(c[2])}, ${num(c[3])});
+const WIPER_C4 = ${num(c[4])};
+fn wiperGlassH(u: f32, v: f32) -> f32 {
+  let u2 = u * u;
+  return WIPER_C0.x + WIPER_C0.y * u2 + WIPER_C0.z * v + WIPER_C0.w * v * v + WIPER_C4 * u2 * v;
+}
+fn wiperAngle(phase: f32) -> f32 {
+  if (phase <= 0.0) { return 0.0; }
+  return ${num(w.amp)} * ${wiperProfileWgsl('phase')};
+}
+// Rotated by d in the glass frame about the pivot, following the curved canopy surface along WIPER_N
+fn wiperTurn(p: vec3f, d: f32, pivot: bool) -> vec3f {
+  let q = p - select(vec3f(0.0), WIPER_P, pivot);
+  let u = q.x; let v = dot(q, WIPER_S); let h = dot(q, WIPER_N);
+  let c = cos(d); let s = sin(d);
+  let ur = u * c + v * s; let vr = v * c - u * s;
+  var dh = 0.0;
+  if (pivot) {
+    let base = vec3f(0.0, WIPER_GB.x, WIPER_GB.y);
+    let po = p - base;
+    let u0 = po.x; let v0 = dot(po, WIPER_S);
+    let pr = WIPER_P + vec3f(ur, 0.0, 0.0) + WIPER_S * vr - base;
+    let u1 = pr.x; let v1 = dot(pr, WIPER_S);
+    // Keep spindle end anchored at pivot; apply curved glass offset smoothly along the arm/blade
+    let armW = smoothstep(0.04, 0.22, length(vec2f(u, v)));
+    dh = clamp(wiperGlassH(u1, v1) - wiperGlassH(u0, v0), -0.14, 0.04) * armW;
+  }
+  return select(vec3f(0.0), WIPER_P, pivot) + vec3f(ur, 0.0, 0.0) + WIPER_S * vr + WIPER_N * (h + dh);
+}`;
+};
+
 function uploadCarLods(lods, label) {
   const mesh = toMesh(lods[0], label);
   const mid = lods[1] === lods[0] ? mesh : { ...mesh, ...uploadIndices(label + '-mid', lods[1].indices, lods[0].zones.length) };
@@ -403,6 +801,11 @@ class Cars {
     this.model = this.models[0]; this.count = count;
     this.modelIndex = new Uint8Array(count);
     this.lod = new Uint8Array(count * 2).fill(2);
+    this.forceLod = -1;            // (developer: every car drawn at this LOD; -1 = selected by projected size)
+    // body LOD per car with its cross-fade (render/lod.js); snap: settle at the selected LOD without a fade
+    this.fades = new LodFades(count, 2, 0.3);
+    this.lodSnap = new Uint8Array(count).fill(1);
+    this.fadeList = [];            // [model * 3 + outgoing LOD, car] for the outgoing half of each cross-fade
     this.runs = [];
     this.firstDrawRun = new Int32Array(this.models.length * 3);
     this.nextDrawRun = new Int32Array(count);
@@ -418,6 +821,9 @@ class Cars {
     this.visible = count;
     this.interior = -1;            // index of the car the cockpit camera sits in (-1: none); set by the game each frame
     this.hideHalo = false;
+    this._wiperPhase = new Float32Array(count);
+    this._wiperPrev = new Float32Array(count);
+    this._wiperInit = new Uint8Array(count);
     for (let i = 0; i < count; i++) {
       this.liveries.set(DEFAULT_TYRE, i * CAR_DATA_FLOATS + 16);
       this.setLivery(i, [0.5, 0.5, 0.5], [0.05, 0.05, 0.05], 0);
@@ -429,6 +835,10 @@ class Cars {
     const usage = GPUBufferUsage.VERTEX | GPUBufferUsage.COPY_DST | GPUBufferUsage.STORAGE;      // the reflection tracer reads the poses
     this.bodyBuf = buffer('car-instances', this.body.byteLength, usage);
     this.wheelBuf = buffer('wheel-instances', this.wheels.byteLength, usage);
+    // copies of the instances of cars fading out of a LOD, drawn with the outgoing mesh (prepare, draw)
+    this.bodyFade = new Float32Array(this.body.length); this.wheelFade = new Float32Array(this.wheels.length);
+    this.bodyFadeBuf = buffer('car-instances-fade', this.body.byteLength, usage);
+    this.wheelFadeBuf = buffer('wheel-instances-fade', this.wheels.byteLength, usage);
     this.liveryBuf = buffer('car-liveries', this.liveries.byteLength, GPUBufferUsage.COPY_DST | GPUBufferUsage.STORAGE);
     const layout = d.createPipelineLayout({ bindGroupLayouts: [frameBindGroupLayout()] });
     const tex = (binding) => ({ binding, visibility: GPUShaderStage.FRAGMENT, texture: { sampleType: 'float', viewDimension: '2d' } });
@@ -466,6 +876,17 @@ class Cars {
       if (idx > 0) await new Promise((resolve) => setTimeout(resolve, 0));
       const tag = m.id || String(idx);
       const bodyLods = buildCarLods(m.body, Math.min(45000, CAR_BLAS_LIMIT));
+      // a closed cockpit's windscreen wiper, swung in the rain: its vertices take a part of their own
+      const cabin = m.interiorCut ? ((this._cabins ??= [])[idx] ??= cabinFromGlass(m)) : null;
+      const wiper = cabin?.glass ? findWiper(m, cabin.glass) : null;
+      if (cabin) cabin.wiper = wiper;
+      if (wiper) {
+        const parts = new Uint8Array(m.body.zones.length);
+        if (m.body.parts) parts.set(m.body.parts);
+        for (const v of wiper.verts) parts[v] = WIPER_PART;
+        const own = { ...bodyLods[0], parts };
+        for (let l = 2; l >= 0; l--) if (bodyLods[l] === m.body) bodyLods[l] = own;
+      }
       const body = uploadCarLods(bodyLods, `car-body-${tag}`);
       const front = uploadCarLods(buildCarLods(m.wheel, 6500, 2400), `car-front-${tag}`);
       const rear = m.wheelRear ? uploadCarLods(buildCarLods(m.wheelRear, 6500, 2400), `car-rear-${tag}`) : front;
@@ -483,7 +904,7 @@ class Cars {
       ] });
       const head = driverHeadRig(m), halo = m.class === 'f1' ? (m.haloPart ?? 5) : 0;
       const shadowMaterial = !!(head || halo);
-      const module = shader(`cars-${tag}`, CAR_WGSL(m, head, halo));
+      const module = shader(`cars-${tag}`, CAR_WGSL(m, head, halo, wiper, cabin));
       const [pipeG, pipeS] = await Promise.all([
         renderPipeline({
           label: `cars-gbuffer-${tag}`, layout: layoutG, vertex: { module, entryPoint: 'vs', buffers },
@@ -499,7 +920,46 @@ class Cars {
       const { min, max } = body[0];
       const radius = Math.max(3.2, Math.hypot(Math.max(-min[0], max[0]), Math.max(0.55 - min[1], max[1] - 0.55), Math.max(-min[2], max[2])));
       const optics = [m.glazing, m.lampCovers].filter(p => p?.indices.length).map((p, i) => toMesh(p, tag + '-glass-' + i));
-      return { radius, pipeG, pipeS, module, materialGroup, shadowMaterial, optics, lods: body.map((b, l) => [b, front[l], rear[l]]), reflectionBody: bodyLods[1] };
+      // Index-only cockpit glazing subset (reusing existing vertex buffer — zero car mesh geometry edits)
+      // Strictly filter to exterior canopy/windscreen glazing, excluding interior wheel LCD / mirror cover glass!
+      let cockpitGlass = null;
+      if (m.interiorCut && cabin?.glass) {
+        const [by, bz, sy, sz] = cabin.glass;
+        const eye = m.anchors?.cockpit || [0, 0.75, 0];
+        const disp = m.anchors?.wheelDisplay?.centre;
+        const mBoxes = (m.mirrorOptics || []).map((o) => o.box).filter(Boolean);
+        const isExteriorGlass = (cx, cy, cz) => {
+          if (cy < by - 0.04) return false;
+          if (disp && Math.hypot(cx - disp[0], cy - disp[1], cz - disp[2]) < 0.28) return false;
+          for (let b = 0; b < mBoxes.length; b++) {
+            const lo = mBoxes[b][0], hi = mBoxes[b][1];
+            if (cx >= lo[0] - 0.04 && cx <= hi[0] + 0.04 && cy >= lo[1] - 0.04 && cy <= hi[1] + 0.04 && cz >= lo[2] - 0.04 && cz <= hi[2] + 0.04) return false;
+          }
+          // Reject any interior instrument glass sitting behind the front windscreen close to the driver
+          const h = sz * (cy - by) - sy * (cz - bz);
+          if (h < -0.14 && Math.abs(cx) < 0.42 && cz > eye[2] - 0.62) return false;
+          return true;
+        };
+        if (m.glazing?.indices?.length) {
+          const P = m.glazing.positions, I = m.glazing.indices, gi = [];
+          for (let t = 0; t < I.length; t += 3) {
+            const a = I[t] * 3, b = I[t + 1] * 3, c = I[t + 2] * 3;
+            const cx = (P[a] + P[b] + P[c]) / 3, cy = (P[a + 1] + P[b + 1] + P[c + 1]) / 3, cz = (P[a + 2] + P[b + 2] + P[c + 2]) / 3;
+            if (isExteriorGlass(cx, cy, cz)) gi.push(I[t], I[t + 1], I[t + 2]);
+          }
+          if (gi.length) cockpitGlass = { vb: optics[0].vb, ...uploadIndices(`car-cockpit-glass-${tag}`, new Uint32Array(gi), P.length / 3) };
+        } else {
+          const P = m.body.positions, Z = m.body.zones, I = m.body.indices, gi = [];
+          for (let t = 0; t < I.length; t += 3) {
+            if (Z[I[t]] !== ZONE.GLASS && Z[I[t + 1]] !== ZONE.GLASS && Z[I[t + 2]] !== ZONE.GLASS) continue;
+            const a = I[t] * 3, b = I[t + 1] * 3, c = I[t + 2] * 3;
+            const cx = (P[a] + P[b] + P[c]) / 3, cy = (P[a + 1] + P[b + 1] + P[c + 1]) / 3, cz = (P[a + 2] + P[b + 2] + P[c + 2]) / 3;
+            if (isExteriorGlass(cx, cy, cz)) gi.push(I[t], I[t + 1], I[t + 2]);
+          }
+          if (gi.length) cockpitGlass = { vb: body[0].vb, ...uploadIndices(`car-cockpit-glass-${tag}`, new Uint32Array(gi), Z.length) };
+        }
+      }
+      return { radius, pipeG, pipeS, module, materialGroup, shadowMaterial, optics, cockpitGlass, lods: body.map((b, l) => [b, front[l], rear[l]]), reflectionBody: bodyLods[1] };
     }));
     const s0 = this.slots[0];
     this.blas = buildCarBlas(this.slots.map((slot) => slot.reflectionBody));
@@ -560,7 +1020,7 @@ class Cars {
   }
 
   // Forget the previous pose (after a teleport) so motion vectors do not streak.
-  resetMotion(i) { this.fresh[i] = 1; this.lod[i * 2] = 2; }
+  resetMotion(i) { this.fresh[i] = 1; this.lod[i * 2] = 2; this.lodSnap[i] = 1; }
 
   // rs: render state from Car.sampleRender(); brake 0..1 (tail lamps), lights 0..1 (headlamps), glow[4] brake discs 0..1
   set(i, rs, brake, lights, glow) {
@@ -582,6 +1042,11 @@ class Cars {
     const defaultShift = this.models[mi].class === 'f1' ? F1_2030.shiftUpRpm / F1_2030.redline : 0.982;
     b[o + 29] = rs.rpmShiftN > 0 ? rs.rpmShiftN : defaultShift;
     b[o + 30] = (dims.length || 5) * 0.5;
+    // last frame's articulation channels (32-47) kept for the rigged parts' motion vectors (CarLivery.prevAero..prevRig2):
+    // copied before this frame's are written, or after them when the pose was reset
+    const lv = this.liveries, pa = i * CAR_DATA_FLOATS + PREV_ART_OFFSET;
+    const keepArt = () => { for (let k = 0; k < 16; k++) if (lv[pa + k] !== b[o + 32 + k]) { lv[pa + k] = b[o + 32 + k]; this.liveryDirty = true; } };
+    if (!fresh) keepArt();
     // active aero channels for the rigged parts (AERO_CHANNELS order); the stand-in's rear wing uses rearWing / airBrake
     const ae = rs.aero;
     if (ae) { b[o + 32] = ae.frontFlap; b[o + 33] = ae.rearWing; b[o + 34] = ae.airBrake; b[o + 35] = ae.lowDrag; }
@@ -593,6 +1058,7 @@ class Cars {
     b[o + 44] = rs.mode || 0;
     b[o + 46] = rs.x0 ?? rs.hazard ?? 0;
     b[o + 47] = rs.door || 0;
+    if (fresh) keepArt();
     b[o + 31] = Math.floor(b[o + 31]) + clamp(lights, 0, 0.99) * 0.5;
     const wb = this.wheels, shape = this.wheelShapes[mi];
     for (let k = 0; k < 4; k++) {
@@ -627,7 +1093,7 @@ class Cars {
         wb[t + 4] = p10 * l00 + p12 * l20; wb[t + 5] = p10 * m01 + p11 * m11 + p12 * m21; wb[t + 6] = p10 * m02 + p11 * m12 + p12 * m22;
         wb[t + 8] = p20 * l00 + p22 * l20; wb[t + 9] = p20 * m01 + p21 * m11 + p22 * m21; wb[t + 10] = p20 * m02 + p21 * m12 + p22 * m22;
       }
-      wb[wo + 24] = shape[axle][0]; wb[wo + 25] = shape[axle][1]; wb[wo + 26] = 1;
+      wb[wo + 24] = shape[axle][0]; wb[wo + 25] = shape[axle][1]; wb[wo + 26] = 2;     // (> 0.5: a wheel; 2 +- 0.4 share: its LOD fade)
       wb[wo + 27] = glow ? glow[k] : 0;
       wb[wo + 31] = saturate((rate - 0.16) / 0.3);
     }
@@ -635,28 +1101,82 @@ class Cars {
   }
 
   get dynamicShadow() { return true; }       // drawn every frame over the cached far shadow cascades
+  // Bounding spheres (x, y, z, r, pushed onto out) of every car as the shadow passes draw it: about the point 0.55 m
+  // up the car's own axis, the body's radius and room for the wheels and moving aero (renderer._dynamicFootprints)
+  shadowSpheres(out) {
+    const B = this.body;
+    for (let i = 0; i < this.count; i++) {
+      const o = i * IF, r = (this.slots?.[this.modelIndex[i]]?.radius ?? 3.2) + 0.75;
+      out.push(B[o + 3] + B[o + 1] * 0.55, B[o + 7] + B[o + 5] * 0.55, B[o + 11] + B[o + 9] * 0.55, r);
+    }
+  }
 
-  prepare(renderer, view) {
+  // Body LOD per car by projected size (carlod.js), changed by a 0.3 s dithered cross-fade (lod.js): the incoming mesh
+  // is drawn from the instance buffers with its share in c0.z (instance float 26), the outgoing one from copies of the
+  // instances with the complementary share. Shadows keep their own distance rule: the two near LODs cast the same
+  // shadow to within a texel, and the far cascades always use LOD 2.
+  _selectLods(renderer, view) {
+    const lod = this.lod, camera = view.world, F = this.fades, B = this.body, WB = this.wheels, n = this.count;
+    // Bodies and wheels share a projected radius, at the output resolution (the upscaler restores its detail).
+    const focal = view.proj[5] * 0.5;
+    const visualPx = focal * Math.max(renderer.outH, view.height), shadowScale = focal * view.height / 480;
+    const cx = view.pos[0], cy = view.pos[1], cz = view.pos[2];
+    const dt = view.data[V.camFwd + 3], snapAll = renderer.resetHistory;
+    this.fadeList.length = 0;
+    for (let i = 0; i < this.visible; i++) {
+      const o = i * IF, radius = B[o + 25];
+      const dx = B[o + 3] - cx, dy = B[o + 7] - cy, dz = B[o + 11] - cz;
+      const distance = Math.sqrt(dx * dx + dy * dy + dz * dz);
+      const depth = -(dx * camera[8] + dy * camera[9] + dz * camera[10]);
+      const target = this.forceLod >= 0 ? this.forceLod : carLod(distance, depth > 0 ? visualPx * radius / depth : 0, F.cur[i]);
+      if (snapAll || this.lodSnap[i]) { F.reset(i, target); this.lodSnap[i] = 0; } else F.update(i, target, dt);
+      lod[i * 2] = F.cur[i];
+      lod[i * 2 + 1] = distance <= shadowScale * radius ? 0 : 1;
+      // the share codes: +share on the incoming draw, -share on the outgoing copy (never 0 while fading: 0 = no fade)
+      const fading = F.fading(i), share = fading ? Math.max(F.share(i), 0.004) : 0;
+      B[o + 26] = share * 0.4;
+      const w0 = (i * 2) * IF, w1 = ((n + i) * 2) * IF;
+      for (const wo of [w0, w0 + IF, w1, w1 + IF]) WB[wo + 26] = 2 + share * 0.4;
+      if (!fading) continue;
+      this.fadeList.push(this.modelIndex[i] * 3 + F.prev[i], i);
+      this.bodyFade.set(B.subarray(o, o + IF), o); this.bodyFade[o + 26] = -share * 0.4;
+      for (const wo of [w0, w0 + IF, w1, w1 + IF]) { this.wheelFade.set(WB.subarray(wo, wo + IF), wo); this.wheelFade[wo + 26] = 2 - share * 0.4; }
+    }
+  }
+
+  prepare(renderer, view, enc) {
     const q = gpu.device.queue;
+    // Smooth continuous per-car wiper phase integration (respects dt=0 pause & snaps prev=cur on history reset)
+    const rain = renderer.rain || 0, rawDt = view.data[V.camFwd + 3];
+    const dt = Number.isFinite(rawDt) ? Math.min(Math.max(rawDt, 0), 0.05) : 1 / 60;
+    const omega = rain >= 0.02 ? (2 * Math.PI) / wiperPeriod(rain) : 0;
+    const snap = !!renderer.resetHistory;
+    const B = this.body, lv = this.liveries, TAU = Math.PI * 2;
+    for (let i = 0; i < this.visible; i++) {
+      let prev = this._wiperPhase[i];
+      let cur = prev;
+      if (omega > 0) {
+        if (!this._wiperInit[i]) { cur = ((i * 0.618) % 1) * TAU + 1e-4; prev = cur; this._wiperInit[i] = 1; }
+        else { cur = prev + omega * dt; if (cur >= TAU) cur -= TAU; if (cur <= 0) cur = 1e-4; }
+        if (snap) prev = cur;
+      } else {
+        cur = 0; prev = 0; this._wiperInit[i] = 0;
+      }
+      this._wiperPrev[i] = prev;
+      this._wiperPhase[i] = cur;
+      const o = i * IF, pa = i * CAR_DATA_FLOATS + PREV_ART_OFFSET + 13;
+      if (lv[pa] !== prev) { lv[pa] = prev; this.liveryDirty = true; }
+      B[o + 45] = cur;
+    }
+    this._selectLods(renderer, view);
     q.writeBuffer(this.bodyBuf, 0, this.body);
     q.writeBuffer(this.wheelBuf, 0, this.wheels);
+    if (this.fadeList.length) { q.writeBuffer(this.bodyFadeBuf, 0, this.bodyFade); q.writeBuffer(this.wheelFadeBuf, 0, this.wheelFade); }
     if (this.liveryDirty) {
       q.writeBuffer(this.liveryBuf, 0, this.liveries);
       this.liveryDirty = false;
     }
-    // Bodies and wheels share a projected radius. Shadows retain their render-resolution distance threshold.
-    const lod = this.lod, camera = view.world;
-    const focal = view.proj[5] * 0.5;
-    const visualPx = focal * Math.max(renderer.outH, view.height), shadowScale = focal * view.height / 480;
-    const cx = view.pos[0], cy = view.pos[1], cz = view.pos[2];
-    for (let i = 0; i < this.visible; i++) {
-      const o = i * IF, radius = this.body[o + 25];
-      const dx = this.body[o + 3] - cx, dy = this.body[o + 7] - cy, dz = this.body[o + 11] - cz;
-      const distance = Math.sqrt(dx * dx + dy * dy + dz * dz);
-      const depth = -(dx * camera[8] + dy * camera[9] + dz * camera[10]);
-      lod[i * 2] = carLod(distance, depth > 0 ? visualPx * radius / depth : 0, lod[i * 2]);
-      lod[i * 2 + 1] = distance <= shadowScale * radius ? 0 : 1;
-    }
+    const lod = this.lod;
     // Per-view culling and runs of consecutive cars with the same model and LOD.
     // Far shadow cascades (v >= 3: cascades 2-3, 150-750 m) use LOD 2; near cascades keep 0|1.
     const shadows = renderer.shadows.views, sunUp = view.data[V.sunDir + 3];
@@ -675,6 +1195,52 @@ class Cars {
       }
     }
   }
+
+  // The closed cabin of car i, for the rain (render/rain.js): out[0..11] the rows of the world-to-car transform
+  // (x, y, z, offset), out[12..14] the cabin box's low corner in the car (w = 1: there is one), out[16..18] its high
+  // corner, out[20..23] the windscreen's plane (inside where n.p + d < 0). The cabin is read off the model's own glass:
+  // the box its panes enclose from the floor of the cockpit up, cut at the front by the plane of the windscreen.
+  // Returns false (and clears the flag) for an open cockpit.
+  cabinOf(i, out) {
+    out[15] = 0;
+    if (i < 0 || i >= this.count) return false;
+    const mi = this.modelIndex[i], m = this.models[mi];
+    const c = (this._cabins || (this._cabins = []))[mi] ?? (this._cabins[mi] = m.interiorCut ? cabinFromGlass(m) : null);
+    if (!c) return false;
+    const b = this.body, o = i * IF;
+    for (let a = 0; a < 3; a++) {
+      const x = b[o + a], y = b[o + 4 + a], z = b[o + 8 + a];
+      out[a * 4] = x; out[a * 4 + 1] = y; out[a * 4 + 2] = z;
+      out[a * 4 + 3] = -(x * b[o + 3] + y * b[o + 7] + z * b[o + 11]);
+    }
+    out.set(c.lo, 12); out[15] = 1; out.set(c.hi, 16); out.set(c.cut, 20);
+    return true;
+  }
+
+  // The windscreen of car i's closed cockpit, for the water on it (render/windscreen.js): out[0..11] the world-to-car
+  // rows as in cabinOf, out[12..13] the foot of the glass on the centre line (y, z), out[14..15] the direction up it
+  // (y, z), out[16..18] its u (x) range and its length up the slope, out[19] = 1; its wiper: out[20..21] the pivot
+  // (glass u, v), out[22] the arm's length, out[23] the swing's amplitude, out[24] where it parks (rad from up the
+  // glass toward +u), out[25] = 1 when there is one. False for an open cockpit.
+  glassOf(i, out) {
+    if (!this.cabinOf(i, out) || !this._cabins[this.modelIndex[i]].glass) return false;
+    const c = this._cabins[this.modelIndex[i]], w = c.wiper;
+    out.set(c.glass, 12);
+    if (w) {
+      out[20] = w.u; out[21] = w.v; out[22] = w.len; out[23] = w.amp; out[24] = w.park; out[25] = 1;
+      out[26] = this._wiperPrev[i]; out[27] = this._wiperPhase[i];
+    } else {
+      out[25] = 0; out[26] = 0; out[27] = 0;
+    }
+    return true;
+  }
+  cockpitGlassOf(i) {
+    if (i < 0 || i >= this.count || !this.slots) return null;
+    const mi = this.modelIndex[i], slot = this.slots[mi], c = this._cabins?.[mi];
+    if (!slot?.cockpitGlass || !c?.glass) return null;
+    return { mesh: slot.cockpitGlass, bodyBuf: this.bodyBuf, instance: i, glass: c.glass, curve: c.curve };
+  }
+  airShapeOf() { return null; }
 
   hasGlazing() {
     const runs = this.runs?.[0];
@@ -749,6 +1315,24 @@ class Cars {
           for (let r = start; r >= 0; r = next[r / 3]) {
             pass.drawIndexed(mesh.indexCount, runs[r + 2] * mul, 0, 0, runs[r + 1] * mul);
           }
+        }
+      }
+    }
+    // the outgoing LOD of each car in a cross-fade (main view and the mirrors' views), from the instance copies with the
+    // complementary share
+    if (kind === 'gbuffer' && (viewIndex === 0 || viewIndex >= MIRROR_RUNS)) {
+      const fl = this.fadeList;
+      for (let f = 0; f < fl.length; f += 2) {
+        const mi = Math.floor(fl[f] / 3), slot = this.slots[mi], lm = slot.lods[fl[f] % 3], i = fl[f + 1];
+        if (!runs.some((x, r) => r % 3 === 1 && i >= x && i < x + runs[r + 1])) continue;      // culled this frame
+        pass.setPipeline(slot.pipeG);
+        pass.setBindGroup(1, slot.materialGroup);
+        for (let part = 0; part < 3; part++) {
+          const mesh = lm[part], buf = part ? this.wheelFadeBuf : this.bodyFadeBuf, mul = part ? 2 : 1;
+          pass.setVertexBuffer(0, mesh.vb);
+          pass.setVertexBuffer(1, buf, part === 2 ? this.count * 2 * IF * 4 : 0);
+          pass.setIndexBuffer(mesh.ib, mesh.indexFormat);
+          pass.drawIndexed(mesh.indexCount, mul, 0, 0, i * mul);
         }
       }
     }

@@ -9,6 +9,10 @@ import { WGSL_FARFIELD } from './farfield.js';
 import { clamp } from '../core/math.js';
 
 const SUN_ILLUMINANCE = [120000, 118000, 114500];   // lux above the atmosphere, slightly warm white
+// The full moon as the light source: about 0.32 lux above the atmosphere (0.27 at the ground with the moon high), a
+// little redder than sunlight (the lunar soil's albedo rises toward the red). The moonlit sky is the daylit sky
+// scattered from this source, so the same model renders it.
+const MOONLIGHT = [2.75e-6, 2.67e-6, 2.45e-6];
 const SKY_VIEW_SIZE = [192, 108];
 const TRANS_SIZE = [256, 64];
 const MS_SIZE = 32;
@@ -17,14 +21,17 @@ const PROBE_MIPS = 5;
 const IRR_SIZE = 16;
 
 const RG = 6360, RT = 6460;
-const RAY_S = [5.802e-3, 13.558e-3, 33.1e-3], MIE_S = 3.996e-3, MIE_A = 4.4e-3, OZO_A = [0.65e-3, 1.881e-3, 0.085e-3];
+// Mie (aerosol) coefficients per km at sea-level density, as Hillaire 2020 and UE's SkyAtmosphere give them:
+// scattering 3.996e-3 and extinction 4.440e-3, so absorption 0.444e-3 and a single-scattering albedo of 0.9, that of
+// continental aerosol (OPAC, Hess et al. 1998).
+const RAY_S = [5.802e-3, 13.558e-3, 33.1e-3], MIE_S = 3.996e-3, MIE_A = 0.444e-3, OZO_A = [0.65e-3, 1.881e-3, 0.085e-3];
 
 const WGSL_ATMO = /* wgsl */`
 const RG = 6360.0;
 const RT = 6460.0;
 const RAY_S = vec3f(5.802e-3, 13.558e-3, 33.1e-3);
 const MIE_S = 3.996e-3;
-const MIE_A = 4.4e-3;
+const MIE_A = 0.444e-3;
 const OZO_A = vec3f(0.65e-3, 1.881e-3, 0.085e-3);
 struct AtmoU {
   sunDir: vec4f,     // world-space unit vector to the sun
@@ -360,23 +367,33 @@ class Atmosphere {
   constructor() {
     this.sunDir = [0, 1, 0];
     this.camAltKm = 1.1;
-    this.haze = 6.0;          // strength of the valley haze layer (multiplies clean-air Mie density)
+    // Strength of the valley haze layer (multiplies clean-air Mie density). At the valley floor it gives a Mie
+    // extinction of 0.052 / km, and with the air's 0.012 a meteorological range (Koschmieder, V = 3.912 / extinction)
+    // of about 60 km, within the 40-80 km of a clear summer day in the Alps.
+    this.haze = 11.3;
     this.hazeScale = 0.45;    // km
     this.hazeBase = 1.1;      // km above sea level: the valley floor
     this.groundAlbedo = 0.25;
     this.mieG = 0.78;
     this.sunColor = [0, 0, 0];
-    this._lutKey = '';
+    this._transOut = [0, 0, 0];
+    this._srcOut = [0, 0, 0];
+    this._zeroCam = [0, 0, 0];
+    this._lutHaze = NaN;
+    this._lutScale = NaN;
+    this._lutBase = NaN;
+    this._lutAlbedo = NaN;
     this._irrSeeded = false;
     this._probeDirty = true;
     this._probeFace = 0;
-    this._probeSun = null;
+    this._probeSun = [0, 0, 0];
+    this._hasProbeSun = false;
     this._probeAlt = NaN;
   }
 
   async init() {
     const d = gpu.device;
-    const RT_USE = GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.TEXTURE_BINDING;
+    const RT_USE = GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_SRC;
     this.transTex = texture('atmo-trans', 'rgba16float', TRANS_SIZE[0], TRANS_SIZE[1], { usage: RT_USE });
     this.msTex = texture('atmo-ms', 'rgba16float', MS_SIZE, MS_SIZE, { usage: RT_USE });
     this.skyTex = texture('atmo-skyview', 'rgba16float', SKY_VIEW_SIZE[0], SKY_VIEW_SIZE[1], { usage: RT_USE });
@@ -461,27 +478,44 @@ class Atmosphere {
 
   // CPU mirror of the medium, for the direct sun colour at the camera.
   _transmittanceToSun(altKm, mu) {
+    const out = this._transOut;
     const r = RG + altKm;
     const b = r * mu, c = r * r - RG * RG;
-    if (mu < 0 && b * b - c >= 0) return [0, 0, 0];           // the planet is in the way
+    if (mu < 0 && b * b - c >= 0) { out[0] = 0; out[1] = 0; out[2] = 0; return out; }           // the planet is in the way
     const disc = r * r * (mu * mu - 1) + RT * RT;
     const d = Math.max(-r * mu + Math.sqrt(Math.max(disc, 0)), 0);
-    const N = 64, od = [0, 0, 0];
+    const N = 64;
+    let od0 = 0, od1 = 0, od2 = 0;
     for (let i = 0; i < N; i++) {
       const x = (i + 0.5) / N, t = d * x * x, dt = d * 2 * x / N;
       const h = Math.max(Math.sqrt(r * r + t * t + 2 * r * t * mu) - RG, 0);
       const dR = Math.exp(-h / 8), dM = Math.exp(-h / 1.2) + this.haze * Math.exp(-Math.max(h - this.hazeBase, 0) / this.hazeScale);
       const dO = Math.max(0, 1 - Math.abs(h - 25) / 15);
-      for (let k = 0; k < 3; k++) od[k] += (RAY_S[k] * dR + (MIE_S + MIE_A) * dM + OZO_A[k] * dO) * dt;
+      const mie = (MIE_S + MIE_A) * dM;
+      od0 += (RAY_S[0] * dR + mie + OZO_A[0] * dO) * dt;
+      od1 += (RAY_S[1] * dR + mie + OZO_A[1] * dO) * dt;
+      od2 += (RAY_S[2] * dR + mie + OZO_A[2] * dO) * dt;
     }
-    return od.map((v) => Math.exp(-v));
+    out[0] = Math.exp(-od0); out[1] = Math.exp(-od1); out[2] = Math.exp(-od2);
+    return out;
+  }
+
+  // illuminance of the light source above the atmosphere: the sun, or the moon once night has fallen (moon = true)
+  source() {
+    if (!this.moon) return SUN_ILLUMINANCE;
+    const o = this._srcOut;
+    o[0] = SUN_ILLUMINANCE[0] * MOONLIGHT[0];
+    o[1] = SUN_ILLUMINANCE[1] * MOONLIGHT[1];
+    o[2] = SUN_ILLUMINANCE[2] * MOONLIGHT[2];
+    return o;
   }
 
   _packU(out, o, face, rough, skyOnly = 0) {
     out[o] = this.sunDir[0]; out[o + 1] = this.sunDir[1]; out[o + 2] = this.sunDir[2]; out[o + 3] = 0;
     out[o + 4] = this.camAltKm; out[o + 5] = this.haze; out[o + 6] = this.hazeScale; out[o + 7] = this.hazeBase;
     out[o + 8] = this.groundAlbedo; out[o + 9] = this.mieG; out[o + 10] = face; out[o + 11] = rough;
-    out[o + 12] = SUN_ILLUMINANCE[0]; out[o + 13] = SUN_ILLUMINANCE[1]; out[o + 14] = SUN_ILLUMINANCE[2]; out[o + 15] = skyOnly;
+    const E = this.source();
+    out[o + 12] = E[0]; out[o + 13] = E[1]; out[o + 14] = E[2]; out[o + 15] = skyOnly;
   }
 
   // Encodes the per-frame sky work. camY in metres (world), sunDir world-space unit vector, reset forces a full 6-face probe rebuild.
@@ -492,38 +526,51 @@ class Atmosphere {
     // fade through the last half-degree as the disc crosses the geometric horizon
     const horizon = -Math.asin(Math.sqrt(Math.max(1 - (RG * RG) / ((RG + this.camAltKm) ** 2), 0)));
     const disc = clamp((Math.asin(sunDir[1]) - horizon + 0.0046) / 0.0092, 0, 1);
-    for (let k = 0; k < 3; k++) this.sunColor[k] = SUN_ILLUMINANCE[k] * T[k] * disc;
+    const E = this.source();
+    for (let k = 0; k < 3; k++) this.sunColor[k] = E[k] * T[k] * disc;
     this._packU(this.uData, 0, 0, 0);
     gpu.device.queue.writeBuffer(this.ubo, 0, this.uData);
-    const key = [this.haze, this.hazeScale, this.hazeBase, this.groundAlbedo].join(',');
-    const lutChanged = key !== this._lutKey;
+    const lutChanged = this.haze !== this._lutHaze || this.hazeScale !== this._lutScale || this.hazeBase !== this._lutBase || this.groundAlbedo !== this._lutAlbedo;
     const pass = (pipe, view, groups, label) => drawFullscreen(encoder, pipe, [view], groups, label, [0, 0, 0, 0]);
     if (lutChanged) {
-      this._lutKey = key;
+      this._lutHaze = this.haze; this._lutScale = this.hazeScale; this._lutBase = this.hazeBase; this._lutAlbedo = this.groundAlbedo;
       pass(this.pTrans, this.transView, [this.gTrans], 'atmo-trans');
       pass(this.pMs, this.msView, [this.gMs], 'atmo-ms');
     }
     pass(this.pSky, this.skyView, [this.gSky], 'atmo-sky');
     // probe uniforms are shared by the sky-only irradiance seed (if needed) and the main probe passes
-    const pc = this.probeCam || [0, 0, 0], pd = this.probeData;
+    const pc = this.probeCam || this._zeroCam, pd = this.probeData;
     pd[0] = pc[0]; pd[1] = pc[1]; pd[2] = pc[2]; pd[3] = this.landGroup ? 1 : 0;
     gpu.device.queue.writeBuffer(this.probeUbo, 0, pd);
-    const fd = this.faceData;
-    for (let f = 0; f < 6; f++) {
-      this._packU(fd, f * 64, f, 0);
-      for (let m = 0; m < PROBE_MIPS; m++) this._packU(fd, (6 + f * PROBE_MIPS + m) * 64, f, Math.max(m / (PROBE_MIPS - 1), 0.02));
-      this._packU(fd, (6 * (PROBE_MIPS + 1) + f) * 64, f, 0, 1);
-    }
-    gpu.device.queue.writeBuffer(this.faceBuf, 0, fd);
     const landG = this.landGroup || this.noLandGroup;
     const prevSun = this._probeSun;
-    const sunDot = prevSun ? prevSun[0] * sunDir[0] + prevSun[1] * sunDir[1] + prevSun[2] * sunDir[2] : -1;
+    const sunDot = this._hasProbeSun ? prevSun[0] * sunDir[0] + prevSun[1] * sunDir[1] + prevSun[2] * sunDir[2] : -1;
     const sunJump = sunDot < 0.999;
     const altJump = !Number.isFinite(this._probeAlt) || Math.abs(this.camAltKm - this._probeAlt) > 0.05;
+    const needSeed = !this._irrSeeded || lutChanged || sunDot < 0.95;
     const fullBake = !this._irrSeeded || this._probeDirty || reset || lutChanged || sunJump || altJump;
+    const fd = this.faceData;
+    if (fullBake || needSeed) {
+      for (let f = 0; f < 6; f++) {
+        this._packU(fd, f * 64, f, 0);
+        for (let m = 0; m < PROBE_MIPS; m++) this._packU(fd, (6 + f * PROBE_MIPS + m) * 64, f, Math.max(m / (PROBE_MIPS - 1), 0.02));
+        this._packU(fd, (6 * (PROBE_MIPS + 1) + f) * 64, f, 0, 1);
+      }
+      gpu.device.queue.writeBuffer(this.faceBuf, 0, fd);
+    } else {
+      const f = this._probeFace;
+      const preSlot = 6 + f * PROBE_MIPS;
+      const skySlot = 6 * (PROBE_MIPS + 1) + f;
+      this._packU(fd, f * 64, f, 0);
+      for (let m = 0; m < PROBE_MIPS; m++) this._packU(fd, (preSlot + m) * 64, f, Math.max(m / (PROBE_MIPS - 1), 0.02));
+      this._packU(fd, skySlot * 64, f, 0, 1);
+      gpu.device.queue.writeBuffer(this.faceBuf, f * 256, fd, f * 64, 16);
+      gpu.device.queue.writeBuffer(this.faceBuf, preSlot * 256, fd, preSlot * 64, PROBE_MIPS * 64);
+      gpu.device.queue.writeBuffer(this.faceBuf, skySlot * 256, fd, skySlot * 64, 16);
+    }
     // Before the first cloud-dome bake (or after a large sky jump), seed irrCube from the clear sky so the dome
     // does not bake dark undersides against an all-zero or stale irradiance cube.
-    if (!this._irrSeeded || lutChanged || sunDot < 0.95) {
+    if (needSeed) {
       const lin = sampler('linear'), rep = sampler('linearRepeat');
       for (let f = 0; f < 6; f++) {
         const g = bindGroup(this.pFace, 0, [this._faceSlot(6 * (PROBE_MIPS + 1) + f), this.skyView, this.transView, lin, this._domeView, rep]);
@@ -553,7 +600,8 @@ class Atmosphere {
     }
     this._probeFace = fullBake ? 0 : (this._probeFace + 1) % 6;
     this._probeDirty = false;
-    this._probeSun = [sunDir[0], sunDir[1], sunDir[2]];
+    prevSun[0] = sunDir[0]; prevSun[1] = sunDir[1]; prevSun[2] = sunDir[2];
+    this._hasProbeSun = true;
     this._probeAlt = this.camAltKm;
   }
 }

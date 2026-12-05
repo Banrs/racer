@@ -11,7 +11,7 @@ import { SM } from './static.js';
 
 // See-through or cut-out materials stay out of the hierarchy: a ray would stop at their whole card.
 const SKIP = new Set([SM.FENCE, SM.SCREENGLASS, SM.SEATBACK, SM.SEATPAN, SM.FIGURE, SM.CLOTH, SM.PERSON]);
-const LEAF = 4, LEAF_MAX = 8, BINS = 12;
+const LEAF = 4, LEAF_MAX = 8, BINS = 16;
 const MIN_WIDTH = 0.025;        // metres: narrower triangles are left out of the venue hierarchy
 
 // Binned surface-area-heuristic build over n boxes (bmin / bmax: 3 floats each). Returns the node records and the
@@ -43,14 +43,18 @@ function buildBvh(n, bmin, bmax) {
     nf[no] = x0; nf[no + 1] = y0; nf[no + 2] = z0; nf[no + 4] = x1; nf[no + 5] = y1; nf[no + 6] = z1;
     let mid = -1;
     if (count > LEAF) {
-      let ext = c1x - c0x, cmin = c0x, C = cx;
-      if (c1y - c0y > ext) { ext = c1y - c0y; cmin = c0y; C = cy; }
-      if (c1z - c0z > ext) { ext = c1z - c0z; cmin = c0z; C = cz; }
-      if (ext > 1e-7) {
+      // the cheapest plane over all three axes (binned SAH as in Wald, "On fast Construction of SAH-based Bounding
+      // Volume Hierarchies", 2007, which bins every axis; the longest axis alone missed the better plane in a car's
+      // cabin and among the stands, where the geometry is layered across the long axis)
+      let best = Infinity, split = -1, C = cx, cmin = 0, scale = 0;
+      const lo = [c0x, c0y, c0z], hi = [c1x, c1y, c1z], CS = [cx, cy, cz];
+      for (let axis = 0; axis < 3; axis++) {
+        const ext = hi[axis] - lo[axis];
+        if (!(ext > 1e-7)) continue;
+        const A = CS[axis], amin = lo[axis], sc = BINS / ext;
         bc.fill(0); b0.fill(Infinity); b1.fill(-Infinity);
-        const scale = BINS / ext;
         for (let i = start; i < end; i++) {
-          const t = order[i], o = t * 3, b = Math.min(BINS - 1, ((C[t] - cmin) * scale) | 0), q = b * 3;
+          const t = order[i], o = t * 3, b = Math.min(BINS - 1, ((A[t] - amin) * sc) | 0), q = b * 3;
           bc[b]++;
           if (bmin[o] < b0[q]) b0[q] = bmin[o]; if (bmin[o + 1] < b0[q + 1]) b0[q + 1] = bmin[o + 1]; if (bmin[o + 2] < b0[q + 2]) b0[q + 2] = bmin[o + 2];
           if (bmax[o] > b1[q]) b1[q] = bmax[o]; if (bmax[o + 1] > b1[q + 1]) b1[q + 1] = bmax[o + 1]; if (bmax[o + 2] > b1[q + 2]) b1[q + 2] = bmax[o + 2];
@@ -63,24 +67,23 @@ function buildBvh(n, bmin, bmax) {
           cnt += bc[s]; ln[s] = cnt; la[s] = cnt ? area(ax, ay, az, bx, by, bz) : 0;
         }
         ax = ay = az = Infinity; bx = by = bz = -Infinity; cnt = 0;
-        let best = Infinity, split = -1;
         for (let s = BINS - 1; s > 0; s--) {
           const q = s * 3;
           if (bc[s]) { ax = Math.min(ax, b0[q]); ay = Math.min(ay, b0[q + 1]); az = Math.min(az, b0[q + 2]); bx = Math.max(bx, b1[q]); by = Math.max(by, b1[q + 1]); bz = Math.max(bz, b1[q + 2]); }
           cnt += bc[s];
           if (!cnt || !ln[s - 1]) continue;
           const cost = la[s - 1] * ln[s - 1] + area(ax, ay, az, bx, by, bz) * cnt;
-          if (cost < best) { best = cost; split = s; }
+          if (cost < best) { best = cost; split = s; C = A; cmin = amin; scale = sc; }
         }
-        if (split > 0 && (count > LEAF_MAX || best < count * area(x0, y0, z0, x1, y1, z1))) {
-          let i = start, j = end - 1;
-          while (i <= j) {
-            const t = order[i];
-            if (Math.min(BINS - 1, ((C[t] - cmin) * scale) | 0) < split) i++;
-            else { order[i] = order[j]; order[j] = t; j--; }
-          }
-          mid = i;
+      }
+      if (split > 0 && (count > LEAF_MAX || best < count * area(x0, y0, z0, x1, y1, z1))) {
+        let i = start, j = end - 1;
+        while (i <= j) {
+          const t = order[i];
+          if (Math.min(BINS - 1, ((C[t] - cmin) * scale) | 0) < split) i++;
+          else { order[i] = order[j]; order[j] = t; j--; }
         }
+        mid = i;
       }
       // everything piled on one spot, or no plane worth taking on a large node: halve it as it lies
       if (mid < 0 && count > LEAF_MAX) mid = start + (count >> 1);
@@ -145,10 +148,17 @@ class RtScene {
       this.count++;
     }
   }
+  // One buffer holds the nodes and then the triangles (a shader stage may bind only eight storage buffers, and the
+  // world tracer in ssr.js needs every one of them): `scene` binds it whole, with the first triangle at vec4 index
+  // triBase (on a 256-byte boundary, should a part ever be bound on its own).
   build() {
     const p = pack(this._f, this._u, this.count);
-    this.tris = storageBuffer('rt-tris', p.tris);
-    this.nodes = storageBuffer('rt-nodes', p.nodes);
+    const nodeVec4 = Math.ceil(p.nodes.length / 4 / 16) * 16;
+    const data = new Uint32Array(nodeVec4 * 4 + p.tris.length);
+    data.set(new Uint32Array(p.nodes.buffer, p.nodes.byteOffset, p.nodes.length));
+    data.set(new Uint32Array(p.tris.buffer), nodeVec4 * 4);
+    this.scene = storageBuffer('rt-scene', data);
+    this.triBase = nodeVec4;
     this._f = this._u = null;
     return this;
   }
@@ -191,6 +201,123 @@ function buildCarBlas(bodies) {
   return { data: storageBuffer('rt-car-blas', data), roots, triBase };
 }
 
+// WGSL shared by the tracers that walk the world (ssr.js: reflections and Ultra's diffuse rays; ddgi.js: the probes):
+// the land, the forest, the sky and the venue's materials as a ray meets them. The including shader declares view,
+// ff (FarU), heightNear, nearInfo, forestMask, domeTex, signTex, lin, rep, and skyRad / domeUV (atmosphere.js).
+const WGSL_WORLD = /* wgsl */`
+// The land around the circuit as a height field (the near height map, which follows the track surface).
+fn nearUV(xz: vec2f) -> vec2f { return (xz - ff.nearOrigin) / ff.nearSize; }
+fn groundH(xz: vec2f) -> f32 {
+  let res = vec2f(textureDimensions(heightNear));
+  let f = nearUV(xz) * res - 0.5;
+  let i = vec2i(floor(f)); let w = f - floor(f);
+  let m = vec2i(res) - 1;
+  let h00 = textureLoad(heightNear, clamp(i, vec2i(0), m), 0).r;
+  let h10 = textureLoad(heightNear, clamp(i + vec2i(1, 0), vec2i(0), m), 0).r;
+  let h01 = textureLoad(heightNear, clamp(i + vec2i(0, 1), vec2i(0), m), 0).r;
+  let h11 = textureLoad(heightNear, clamp(i + vec2i(1, 1), vec2i(0), m), 0).r;
+  return mix(mix(h00, h10, w.x), mix(h01, h11, w.x), w.y);
+}
+fn groundHFast(xz: vec2f) -> f32 {
+  let res = vec2f(textureDimensions(heightNear));
+  let i = clamp(vec2i(nearUV(xz) * res), vec2i(0), vec2i(res) - 1);
+  return textureLoad(heightNear, i, 0).r;
+}
+// Distance along the ray to the ground, or -1. Rays heading down close in on the surface like Newton steps; rays
+// heading up (off the road, toward a bank or a crest) march with growing steps and need the land to rise clearly
+// above them, so the few centimetres between the height map and the road mesh never read as a hit.
+fn traceGround(ro: vec3f, rd: vec3f, tMax: f32) -> f32 {
+  let down = rd.y < -0.02;
+  let bias = select(0.3, 0.02, down);
+  var t = 0.0; var pt = 0.0;
+  var pd = ro.y - groundHFast(ro.xz);
+  if (pd < -0.3) { return -1.0; }
+  if (rd.y > 0.90 && pd > 4.0) { return -1.0; }
+  pd = max(pd, 0.01);
+  for (var i = 0; i < 18; i++) {
+    let adv = select(max(1.0, t * 0.35 + pd * 0.5), clamp(pd / -rd.y * 0.92, 0.25, 80.0), down);
+    t += adv;
+    if (t > tMax) { return -1.0; }
+    let q = ro + rd * t;
+    let uv = nearUV(q.xz);
+    if (any(uv < vec2f(0.0)) || any(uv > vec2f(1.0))) { return -1.0; }
+    let d = q.y - groundHFast(q.xz);
+    if (d < bias) {
+      let db = q.y - groundH(q.xz);
+      let pq = ro + rd * pt;
+      let pdb = max(pq.y - groundH(pq.xz), bias);
+      return mix(pt, t, sat((pdb - bias) / max(pdb - db, 1e-4)));
+    }
+    pt = t; pd = d;
+  }
+  return -1.0;
+}
+// The sky a ray escapes to: the sky-view table and the cloud panorama (no sun disc: the highlight of the sun itself
+// belongs to the direct lighting).
+fn skyAt(dir: vec3f) -> vec3f {
+  let d = normalize(vec3f(dir.x, max(dir.y, 0.004), dir.z));
+  let s = skyRad(d);
+  let c = textureSampleLevel(domeTex, rep, domeUV(d), 0.0);
+  return s * c.a + c.rgb;
+}
+// The forest is not in the venue's hierarchy: near the circuit it is a volume over the forest mask, from a few metres
+// above the ground to the crowns' tops, that a ray crosses with an extinction of about 0.08 per metre (a gap between
+// trunks every dozen metres or so). Returns the share of the ray that passes it within tEnd.
+fn canopyPass(ro: vec3f, rd: vec3f, tEnd: f32) -> f32 {
+  let tE = min(tEnd, 90.0);
+  let dt = tE / 10.0;
+  var od = 0.0;
+  for (var i = 0; i < 10; i++) {
+    let q = ro + rd * ((f32(i) + 0.5) * dt);
+    let uv = nearUV(q.xz);
+    if (any(uv <= vec2f(0.0)) || any(uv >= vec2f(1.0))) { continue; }
+    let f = textureSampleLevel(forestMask, lin, uv, 0.0).r;
+    if (f <= 0.001) { continue; }
+    let h = q.y - groundHFast(q.xz);
+    if (h <= 0.5 || h >= 28.0) { continue; }
+    od += f * smoothstep(0.5, 3.0, h) * (1.0 - smoothstep(20.0, 28.0, h)) * dt;
+    if (od > 55.0) { break; }
+  }
+  return exp(-od * 0.065);
+}
+// The ground's albedo at a hit: asphalt on the track (darkened as it soaks), grass beside it, darker under the trees.
+fn groundAlbedo(hp: vec3f) -> vec3f {
+  let dims = vec2f(textureDimensions(nearInfo));
+  let info = textureLoad(nearInfo, clamp(vec2i(nearUV(hp.xz) * dims), vec2i(0), vec2i(dims) - 1), 0);
+  let wood = textureSampleLevel(forestMask, lin, nearUV(hp.xz), 0.0).r;
+  let ga = mix(vec3f(0.055, 0.08, 0.03), vec3f(0.02, 0.035, 0.016), wood);
+  return mix(vec3f(0.075, 0.075, 0.078) * mix(1.0, 0.6, sat(view.misc.w * 1.6)), ga, smoothstep(-0.2, 0.4, info.x));
+}
+// Average colour (alb), glow (emis) and sheen (f0) of each static material at a venue triangle: static.js draws the
+// detail, a ray needs the tone. bits: the triangle's packed word (material, tint); uv: interpolated (boards, lamps);
+// lamps: whether a lamp's own emitter glows (the probes leave it out: its light reaches every surface through the lamp
+// list already).
+struct VenueMat { alb: vec3f, emis: vec3f, f0: f32 }
+fn venueMaterial(bits: u32, uv: vec2f, lamps: bool) -> VenueMat {
+  let m = i32(bits & 0xffu);
+  let tint = vec3f(f32((bits >> 8u) & 0xffu), f32((bits >> 16u) & 0xffu), f32((bits >> 24u) & 0xffu)) / 255.0;
+  let dusk = smoothstep(0.11, 0.015, view.fog.w);          // (the sun's own elevation: at night the light is the moon)
+  var alb = tint; var emis = vec3f(0.0); var f0 = 0.0;
+  if (m == ${SM.CONCRETE}) { alb = vec3f(0.325, 0.32, 0.305) * tint; }
+  else if (m == ${SM.BARRIER}) { alb = vec3f(0.3, 0.3, 0.28); }
+  else if (m == ${SM.GALV}) { alb = vec3f(0.3) * tint; f0 = 0.5; }
+  else if (m == ${SM.RAIL}) { alb = vec3f(0.3) * tint; f0 = 0.45; }
+  else if (m == ${SM.WOOD}) { alb = vec3f(0.22, 0.14, 0.075) * tint; }
+  else if (m == ${SM.BELT}) { alb = tint * 0.75; }
+  else if (m == ${SM.CLAD} || m == ${SM.ROOF}) { alb = tint * 0.94; f0 = 0.04; }
+  else if (m == ${SM.DECK}) { alb = tint * 0.85; }
+  else if (m == ${SM.SHUTTER}) { alb = tint * 0.85; f0 = 0.08; }
+  else if (m == ${SM.GLASS}) { alb = vec3f(0.014); f0 = 0.04; emis = vec3f(0.9, 0.75, 0.55) * 150.0 * dusk; }
+  else if (m == ${SM.LAMP}) { if (lamps) { emis = tint * uv.x * mix(dusk, 1.0, step(0.5, uv.y)); } else { alb = vec3f(0.3); } }
+  else if (m == ${SM.SIGN}) { alb = textureSampleLevel(signTex, lin, uv, 2.0).rgb * tint; emis = alb * dusk * 150.0; }
+  else if (m == ${SM.BOARD}) { alb = textureSampleLevel(signTex, lin, uv, 2.0).rgb * tint * 0.95; }
+  else if (m == ${SM.LED}) { let lc = textureSampleLevel(signTex, lin, uv, 2.0).rgb * tint; alb = lc * 0.12; emis = lc * 4500.0; }
+  else if (m == ${SM.ASPHALT}) { alb = vec3f(0.07) * tint; }
+  else if (m == ${SM.CURTAIN}) { alb = vec3f(0.08); f0 = 0.04; emis = vec3f(0.09, 0.07, 0.05) * mix(30.0, 370.0, dusk); }
+  else if (m == ${SM.SOFFIT}) { alb = tint * 0.9; emis = vec3f(mix(8.4, 0.6, dusk)); }
+  return VenueMat(alb, emis, f0);
+}`;
+
 // WGSL: nearest hit of a ray with one hierarchy. `nodes` / `tris` name the storage arrays (array<vec4f>).
 const WGSL_RT_COMMON = /* wgsl */`
 struct RtHit { t: f32, tri: i32, u: f32, v: f32 }
@@ -211,6 +338,7 @@ fn ${name}(ro: vec3f, rd: vec3f, tMax: f32${packed ? ', root: u32, triBase: u32'
   var node = ${packed ? 'root' : '0u'};
   if (rtBox(ro, inv, ${nodes}[node * 2u].xyz, ${nodes}[node * 2u + 1u].xyz, tMax) >= 1e30) { return hit; }
   var stack: array<u32, 32>;
+  var stackD: array<f32, 32>;
   var sp = 0;
   for (var it = 0; it < 384; it++) {
     let n0 = ${nodes}[node * 2u]; let n1 = ${nodes}[node * 2u + 1u];
@@ -229,19 +357,27 @@ fn ${name}(ro: vec3f, rd: vec3f, tMax: f32${packed ? ', root: u32, triBase: u32'
         let t = dot(e2, qv) * idet;
         if (t > 1e-4 && t < hit.t) { hit = RtHit(t, i32(lf + i), u, v);${any ? ' return hit;' : ''} }
       }
-      if (sp == 0) { break; }
-      sp--; node = stack[sp];
+      var found = false;
+      while (sp > 0) {
+        sp--;
+        if (stackD[sp] < hit.t) { node = stack[sp]; found = true; break; }
+      }
+      if (!found) { break; }
     } else {
       let da = rtBox(ro, inv, ${nodes}[lf * 2u].xyz, ${nodes}[lf * 2u + 1u].xyz, hit.t);
       let db = rtBox(ro, inv, ${nodes}[lf * 2u + 2u].xyz, ${nodes}[lf * 2u + 3u].xyz, hit.t);
       if (da >= 1e30 && db >= 1e30) {
-        if (sp == 0) { break; }
-        sp--; node = stack[sp];
+        var found = false;
+        while (sp > 0) {
+          sp--;
+          if (stackD[sp] < hit.t) { node = stack[sp]; found = true; break; }
+        }
+        if (!found) { break; }
       } else if (da <= db) {
-        if (db < 1e30 && sp < 32) { stack[sp] = lf + 1u; sp++; }
+        if (db < hit.t && sp < 32) { stack[sp] = lf + 1u; stackD[sp] = db; sp++; }
         node = lf;
       } else {
-        if (da < 1e30 && sp < 32) { stack[sp] = lf; sp++; }
+        if (da < hit.t && sp < 32) { stack[sp] = lf; stackD[sp] = da; sp++; }
         node = lf + 1u;
       }
     }
@@ -249,4 +385,4 @@ fn ${name}(ro: vec3f, rd: vec3f, tMax: f32${packed ? ', root: u32, triBase: u32'
   return hit;
 }`;
 
-export { RtScene, CAR_BLAS_LIMIT, buildCarBlas, WGSL_RT_COMMON, rtTraceWgsl };
+export { RtScene, CAR_BLAS_LIMIT, buildCarBlas, WGSL_RT_COMMON, WGSL_WORLD, rtTraceWgsl };

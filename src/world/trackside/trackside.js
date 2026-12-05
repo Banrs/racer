@@ -9,6 +9,7 @@ import { prepareFootprint, spansAt, trackCoords } from './footprints.js';
 import { buildGrandstands, buildStand, straightStand, scaffoldKind, KINDS } from './grandstands.js';
 import { UP, DOWN, hash, lin, pt, GeomBuilder } from '../geom.js';
 import { TEAMS } from '../../game/teams.js';
+import { illuminance } from '../../render/lights.js';
 
 const COL = {
   one: [1, 1, 1], concrete: [0.95, 0.94, 0.92], pale: [0.72, 0.72, 0.7], white: [0.74, 0.74, 0.72], night: lin('#101a30'), coral: lin('#ff6a45'),
@@ -92,7 +93,7 @@ function buildBarriers(track, scene) {
           if (C.type === BARRIER.TIRES) {
             const rect = SIGNS.brand(Math.floor(A.s / 18) + side * 5);
             const p0 = side === 0 ? A : C, p1 = side === 0 ? C : A, d0 = side === 0 ? 0.03 : -0.03;        // u runs along the viewer's right; inset both ends toward center
-            boards.quad(pt(p0, d0, -1.3, 2.37), pt(p1, -d0, -1.3, 2.37), pt(p1, -d0, -1.3, 1.18), pt(p0, d0, -1.3, 1.18), SM.BOARD, COL.one, [A.lx, 0, A.lz], rect);
+            boards.quad(pt(p0, d0, -1.3, 2.37), pt(p1, -d0, -1.3, 2.37), pt(p1, -d0, -1.3, 1.18), pt(p0, d0, -1.3, 1.18), SM.LED, COL.one, [A.lx, 0, A.lz], rect);
             boards.quad(pt(p0, 0, -1.34, 2.4), pt(p1, 0, -1.34, 2.4), pt(p1, 0, -1.34, 1.15), pt(p0, 0, -1.34, 1.15), SM.PAINT, COL.grey, [-A.lx, 0, -A.lz]);
             // aluminium frame top and bottom, a post at each end with a stay to the ground behind
             for (const h of [1.15, 2.37]) {
@@ -175,15 +176,16 @@ function pitComplex(track, scene, lights, V) {
       B.quad(pt(F, a + 0.45, 27.6, 3.85), pt(F, a + bw - 0.45, 27.6, 3.85), pt(F, a + bw - 0.45, 27.6, 4.4), pt(F, a + 0.45, 27.6, 4.4), SM.SHUTTER, COL.door, toTrack);
       B.quad(pt(F, a, 34, 0), pt(F, a + bw, 34, 0), pt(F, a + bw, 34, 4.4), pt(F, a, 34, 4.4), SM.CLAD, [0.4, 0.4, 0.4], toTrack);
       B.quad(pt(F, a + 0.6, 33.9, 3.0), pt(F, a + bw - 0.6, 33.9, 3.0), pt(F, a + bw - 0.6, 33.9, 3.9), pt(F, a + 0.6, 33.9, 3.9), SM.PAINT, tc, toTrack);
-      for (const l of [29.6, 32.2]) B.quad(pt(F, a + 1.2, l, 4.37), pt(F, a + bw - 1.2, l, 4.37), pt(F, a + bw - 1.2, l + 0.25, 4.37), pt(F, a + 1.2, l + 0.25, 4.37), SM.LAMP, COL.lamp, DOWN, [1400, 1, 1400, 1]);
+      for (const l of [29.6, 32.2]) B.quad(pt(F, a + 1.2, l, 4.37), pt(F, a + bw - 1.2, l, 4.37), pt(F, a + bw - 1.2, l + 0.25, 4.37), pt(F, a + 1.2, l + 0.25, 4.37), SM.LAMP, COL.lamp, DOWN, [3200, 1, 3200, 1]);
       B.box(F, a + 4.7, a + 6.6, 33.0, 33.85, 0, 1.9, SM.PAINT, [0.1, 0.1, 0.11], 'b');
       B.box(F, a + 1.0, a + 3.2, 33.1, 33.85, 0, 1.05, SM.PAINT, [0.13, 0.13, 0.14], 'b');
       B.box(F, a + 0.3, a + 1.0, 29.2, 31.9, 0, 1.25, SM.RUBBER, COL.dark, 'b');
       B.box(F, a + 6.6, a + 7.2, 28.6, 30.4, 0, 1.5, SM.PAINT, [0.07, 0.07, 0.075], 'b');
       B.box(F, a + 0.6, a + bw - 0.6, 28.9, 29.02, 3.3, 3.42, SM.PAINT, tc, '');
       B.occ = 0;
-      // the light of the bay's strips, on its floor, walls and cabinets and spilling out of the door
-      lights.push({ pos: pt(F, a + bw * 0.5, 30.8, 4.15), at: pt(F, a + bw * 0.5, 30.2, 0), color: [1.0, 0.96, 0.9], cd: 5200, range: 10, outer: 84, inner: 40, radius: 1.2 });
+      // the light of the bay's strips, on its floor, walls and cabinets and spilling out of the door; a working garage
+      // keeps them on all day, so they are not dimmed with the floodlights (lights.js always)
+      lights.push({ pos: pt(F, a + bw * 0.5, 30.8, 4.15), at: pt(F, a + bw * 0.5, 30.2, 0), color: [1.0, 0.96, 0.9], cd: 12000, range: 12, outer: 84, inner: 40, radius: 1.2, always: true });
     }
     // (not on surveyed circuits: their pit wall is the surveyed barrier, not the lane edge laid out here)
     if (k % 2 === 0 && k + 1 < bays && !track.surveyRoad) {
@@ -213,8 +215,8 @@ function pitComplex(track, scene, lights, V) {
   B.box(F, a0 - 2, a1 + 2, 23.2, 46, 9.4, 9.95, SM.ROOF, COL.roof, 'bn');
   B.quad(pt(F, a0 - 2, 23.2, 9.4), pt(F, a1 + 2, 23.2, 9.4), pt(F, a1 + 2, 46, 9.4), pt(F, a0 - 2, 46, 9.4), SM.DECK, COL.pale, DOWN);
   B.quad(pt(F, a0 - 2, 23.2, 9.4), pt(F, a1 + 2, 23.2, 9.4), pt(F, a1 + 2, 23.2, 9.95), pt(F, a0 - 2, 23.2, 9.95), SM.PAINT, COL.night, toTrack);
-  for (let a = a0 + 2; a < a1; a += 7.5) B.quad(pt(F, a, 24.2, 9.37), pt(F, a + 3.5, 24.2, 9.37), pt(F, a + 3.5, 24.7, 9.37), pt(F, a, 24.7, 9.37), SM.LAMP, COL.lamp, DOWN, [22000, 0, 22000, 0]);
-  for (let a = a0 + 8; a < a1; a += 22.5) lights.push({ pos: pt(F, a, 24.4, 9.2), at: pt(F, a, 16, 0), color: [1.0, 0.93, 0.84], cd: 26000, range: 34, outer: 68 });
+  for (let a = a0 + 2; a < a1; a += 7.5) B.quad(pt(F, a, 24.2, 9.37), pt(F, a + 3.5, 24.2, 9.37), pt(F, a + 3.5, 24.7, 9.37), pt(F, a, 24.7, 9.37), SM.LAMP, COL.lamp, DOWN, [52000, 0, 52000, 0]);
+  for (let a = a0 + 8; a < a1; a += 22.5) lights.push({ pos: pt(F, a, 24.4, 9.2), at: pt(F, a, 16, 0), color: [1.0, 0.95, 0.88], cd: 70000, range: 36, outer: 68 });
   // race control tower
   B.box(F, a1 + 0.5, a1 + 19, 27, 45, 0, 19.5, SM.CLAD, COL.pale);
   B.quad(pt(F, a1 + 0.5, 26.95, 13.6), pt(F, a1 + 19, 26.95, 13.6), pt(F, a1 + 19, 26.95, 18.4), pt(F, a1 + 0.5, 26.95, 18.4), SM.GLASS, [0.3, 0.1, 0], toTrack);
@@ -229,6 +231,17 @@ function pitComplex(track, scene, lights, V) {
     B.box(F, a + 0.2, a + 2.35, 51, 66, 0.25, 1.05, SM.PAINT, COL.dark, '');
   }
   if (V.pitWing) pitWing(B, F, a0, a1, lights);
+  // Night-race floodlighting of the straight (a 2030s LED system lit for television: about a thousand lux on the
+  // track, even from the back of the grid to the line): floods along the roof edge of the pit building, every
+  // 15 m, aimed across the track at its far and near halves in turn so their beams overlap into an even field.
+  {
+    const fl = V.pitWing ? 20.7 : 23.7, fh = V.pitWing ? 14.0 : 9.0;
+    for (let a = a0 + 4, k = 0; a <= a1 - 4; a += 15, k++) {
+      B.box(F, a - 0.55, a + 0.55, fl - 0.15, fl + 0.45, fh, fh + 0.55, SM.PAINT, COL.dark, '');
+      B.quad(pt(F, a - 0.5, fl - 0.17, fh + 0.05), pt(F, a + 0.5, fl - 0.17, fh + 0.05), pt(F, a + 0.5, fl - 0.02, fh + 0.5), pt(F, a - 0.5, fl - 0.02, fh + 0.5), SM.LAMP, COL.lamp, toTrack, [90000, 0, 90000, 0]);
+      lights.push({ pos: pt(F, a, fl - 0.4, fh + 0.2), at: pt(F, a, k % 2 ? 1.5 : -4.5, 0), color: [1.0, 0.97, 0.93], cd: 700000, range: 80, outer: 46, inner: 18, radius: 0.5 });
+    }
+  }
   scene.add(B.mb, true, 'pits');
 }
 
@@ -392,7 +405,7 @@ function footprintBuilding(track, scene, b) {
 }
 
 // Floodlight mast `gap` metres behind the barrier, aimed across the track.
-function mast(track, scene, lights, s, side, gap, height = 24) {
+function mast(track, scene, lights, s, side, gap, height = 24, cd = 260000) {
   const { F, wall } = wallFrame(track, s, side, gap), B = new GeomBuilder();
   B.pole(F, 0, 0, -5, 3, 0.34, 0.32, SM.GALV, COL.pale);
   B.pole(F, 0, 0, 3, height - 0.2, 0.32, 0.16, SM.GALV, COL.pale);
@@ -409,8 +422,34 @@ function mast(track, scene, lights, s, side, gap, height = 24) {
   }
   for (const a of [-1.2, 1.2]) B.beam(pt(F, a, -0.24, height - 2.25), pt(F, a, -0.24, height - 0.85), 0.05, 0.05, 0.05, SM.GALV, COL.pale);
   addKeepOut(F.x, F.z, 5);
-  lights.push({ pos: pt(F, 0, -1.2, height - 1), at: pt(F, 0, -(wall + gap), 0), color: [1.0, 0.96, 0.9], cd: 260000, range: 95, outer: 52 });
+  lights.push(mastLamp(F, wall, gap, height, cd));
   scene.add(B.mb, true, 'mast');
+}
+// The light of a mast's floods, aimed at the far edge of the road.
+function mastLamp(F, wall, gap, height, cd) {
+  return { pos: pt(F, 0, -1.2, height - 1), at: pt(F, 0, -(wall + gap), 0), color: [1.0, 0.96, 0.9], cd, range: 95, outer: 52 };
+}
+
+// The ends of the floodlit straight. Under its floods the road is lit to some 3000 lux; past the last of them the
+// level would fall to the few hundred lux of a corner mast, or to nothing, within a second at racing speed, far
+// faster than the eye adapts to the dark. Road lighting grades such a step the way it grades a tunnel's ends
+// (CIE 88:2004: a transition zone of steps no more than about 3:1 apart): beyond each end, masts that bring the road
+// to a third, a ninth and a twenty-seventh of the straight's level, about 45 m apart, each sized from what the
+// lights already there put on the road (a step that is lit already gets no mast).
+function gradeLitEnds(track, scene, lights, side) {
+  const road = (s) => illuminance(lights, track.toWorld(track.wrapS(s), 0));
+  const level = [0, 40, 80, 120].reduce((e, s) => e + road(s), 0) / 4;
+  for (const dir of [1, -1]) {
+    let s = 0;
+    while (Math.abs(s) < 900 && road(s) > level / 3) s += dir * 5;
+    for (let k = 1; k <= 3; k++) {
+      const sm = s + dir * (k * 45 - 25), want = level / 3 ** k, have = road(sm);
+      if (have >= want * 0.8) continue;
+      const { F, wall } = wallFrame(track, sm, side, 4.5);
+      const unit = illuminance([mastLamp(F, wall, 4.5, 24, 1)], track.toWorld(track.wrapS(sm), 0));
+      if (unit > 0) mast(track, scene, lights, sm, side, 4.5, 24, Math.min((want - have) / unit, 700000));
+    }
+  }
 }
 
 function marshalPost(track, B, FM, s, side) {
@@ -461,6 +500,8 @@ function buildTrackside(track, sampler, scene) {
   buildBarriers(track, scene);
   if (V.grandstand) mainGrandstand(track, scene, lights, V);
   if (V.pits) pitComplex(track, scene, lights, V);
+  // and opposite the pits, where no grandstand roof carries floods (the back of the grid to the pit entry): masts
+  if (V.pits && V.grandstand) for (let a = V.grandstand.a0 - 22; a > V.pits.lane[0] - 30; a -= 44) mast(track, scene, lights, a, 0, 4.5, 26, 700000);
   const startLamps = startGantry(track, scene);
   // bridges: [position, sign]; a position is a lap reference or { at: [x, z] } (a surveyed crossing)
   for (const [ref, sign] of V.bridges) bridge(track, scene, Array.isArray(ref.at) ? trackCoords(track, ...ref.at).s : S(ref), SIGNS[sign]);
@@ -478,6 +519,7 @@ function buildTrackside(track, sampler, scene) {
   }
   const pm = V.paddockMasts;                                    // paddock side of the pit straight
   for (let a = pm.from; a <= pm.to; a += pm.step) mast(track, scene, lights, a, pm.side, pm.gap, pm.height);
+  if (V.pits && V.grandstand) gradeLitEnds(track, scene, lights, 0);
   const misc = new GeomBuilder(), miscFence = new GeomBuilder();
   for (let s = V.marshal.from, k = 0; s < track.length - 150; s += V.marshal.every, k++) marshalPost(track, misc, miscFence, s, k % 2);
   for (const id of V.boards) {

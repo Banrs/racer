@@ -2,7 +2,6 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { gpu } from '../src/gpu/device.js';
 import { Atmosphere } from '../src/render/atmosphere.js';
-import { SkyVis } from '../src/render/skyvis.js';
 import { GI } from '../src/render/gi.js';
 import { SSR } from '../src/render/ssr.js';
 import { Lights } from '../src/render/lights.js';
@@ -102,45 +101,49 @@ test('Atmosphere seeds irrCube before onSky on boot and time-slices 1 probe face
   assert.equal(atmo._probeFace, 0);
 });
 
-test('SkyVis, GI, and SSR lazy-allocate targets only when enabled and expose 1x1 dummy views when disabled', async (t) => {
+test('GI and SSR lazy-allocate targets only when enabled and expose 1x1 dummy views when disabled', async (t) => {
   const { createdTextures } = installMockGpu(t);
-  const skyvis = new SkyVis();
   const gi = new GI();
   const ssr = new SSR();
-  await Promise.all([skyvis.init(), gi.init(), ssr.init()]);
-  assert.equal(createdTextures.length, 3, 'only three 1x1 dummy textures allocated at init');
+  await Promise.all([gi.init(), ssr.init()]);
+  assert.equal(createdTextures.length, 2, 'only two 1x1 dummy textures allocated at init');
 
   // Disable before first resize (simulating Low preset boot): zero full-res targets allocated.
-  skyvis.setEnabled(false);
   gi.setEnabled(false);
   ssr.setQuality(false, 2);
   const dummy = {};
-  skyvis.resize(1920, 1080, dummy, dummy, dummy, dummy, dummy);
   gi.resize(1920, 1080, dummy, dummy, dummy, dummy, [dummy, dummy], [dummy, dummy]);
   ssr.resize(1920, 1080, dummy, dummy, dummy, dummy, dummy, [dummy, dummy], [dummy, dummy]);
-  assert.equal(createdTextures.length, 3);
-  assert.equal(skyvis.view, skyvis._dummyView);
+  assert.equal(createdTextures.length, 2);
   assert.equal(gi.view, gi._dummyView);
   assert.equal(ssr.view, ssr._dummyView);
 
-  // Enable all three: full targets are created and views switch away from dummies.
-  assert.equal(skyvis.setEnabled(true), true);
+  // Enable both: probe-mode GI allocates only 2 targets (final + spec); SSR allocates 4.
   assert.equal(gi.setEnabled(true), true);
   assert.equal(ssr.setQuality(true, 2), true);
-  assert.equal(skyvis.textures.length, 4);
-  assert.equal(gi.textures.length, 3);
+  assert.equal(gi.textures.length, 2);
   assert.equal(ssr.textures.length, 4);
-  assert.notEqual(skyvis.view, skyvis._dummyView);
   assert.notEqual(gi.view, gi._dummyView);
   assert.notEqual(ssr.view, ssr._dummyView);
 
+  // Switch GI to Ultra SVGF traced mode: destroys probe targets and allocates full 9-texture SVGF ping-pong set.
+  const prevProbe = [...gi.textures];
+  assert.equal(gi.setTraced(true), true);
+  assert.ok(prevProbe.every((tex) => tex.destroyed), 'switching to traced mode destroys prior probe targets');
+  assert.equal(gi.textures.length, 9);
+  assert.equal(gi.specView, gi._dummyView);
+
+  // Switch GI back to probe mode: destroys Ultra targets and returns to compact 2-texture allocation.
+  const prevUltra = [...gi.textures];
+  assert.equal(gi.setTraced(false), true);
+  assert.ok(prevUltra.every((tex) => tex.destroyed), 'switching back to probe mode destroys Ultra SVGF targets');
+  assert.equal(gi.textures.length, 2);
+
   // Disable again: all allocated targets are destroyed and 1x1 dummy views are restored.
-  const prevAllocated = [...skyvis.textures, ...gi.textures, ...ssr.textures];
-  assert.equal(skyvis.setEnabled(false), true);
+  const prevAllocated = [...gi.textures, ...ssr.textures];
   assert.equal(gi.setEnabled(false), true);
   assert.equal(ssr.setQuality(false, 2), true);
   assert.ok(prevAllocated.every((tex) => tex.destroyed), 'all disabled targets must be destroyed');
-  assert.equal(skyvis.view, skyvis._dummyView);
   assert.equal(gi.view, gi._dummyView);
   assert.equal(ssr.view, ssr._dummyView);
 });

@@ -1,8 +1,9 @@
 // Static scenery: barriers, buildings, stands, signage. One shader; the material is chosen per vertex
 // (colour.a = material id, colour.rgb = tint, uv = material coordinates, mostly metres).
 import { gpu, shader, renderPipeline } from '../gpu/device.js';
-import { WGSL_VIEW, WGSL_COMMON, WGSL_GBUFFER, WGSL_FRAME_BINDINGS, WGSL_LAYERS, frameBindGroupLayout, gbufferTargets, DEPTH_MAIN, depthShadow, shadowPrimitive, VERTEX_LAYOUT, MODEL } from './common.js';
+import { WGSL_WET, WGSL_VIEW, WGSL_COMMON, WGSL_GBUFFER, WGSL_FRAME_BINDINGS, WGSL_LAYERS, frameBindGroupLayout, gbufferTargets, DEPTH_MAIN, depthShadow, shadowPrimitive, VERTEX_LAYOUT, MODEL } from './common.js';
 import { MAT } from './textures.js';
+import { WGSL_RAIN_RINGS, WGSL_PUDDLE_RINGS } from '../world/terrain/puddles.js';
 import { crowdAtlas, CROWD } from './crowdatlas.js';
 import { aabbInFrustum } from '../core/math.js';
 
@@ -34,6 +35,7 @@ const SM = {
   CLAD: 26,      // wall of flat panels (painted metal or precast), uv metres: joints every 1.5 m x 3.2 m, weathered
   DECK: 27,      // profiled metal roof deck seen from below, uv metres (ribs across uv.x)
   SHUTTER: 28,   // roller shutter door, uv metres (slats across uv.y)
+  LED: 29,       // LED display board (perimeter boards, grandstand fascia ribbons): uv = atlas coordinates of the artwork
   PERSON: 21,    // one spectator: a quad whose four corners all sit at the seat (the top pair 2 m higher); the vertex
                  // shader stands the figure up toward the viewer. normal.xz faces the track, normal.y = -+1 (top) or
                  // -+0.5 (bottom) for the left / right corner, uv.x = seat index, tint as for FIGURE
@@ -48,6 +50,9 @@ ${WGSL_VIEW}
 ${WGSL_COMMON}
 ${WGSL_GBUFFER}
 ${WGSL_FRAME_BINDINGS}
+${WGSL_WET}
+${WGSL_RAIN_RINGS}
+${WGSL_PUDDLE_RINGS}
 ${WGSL_LAYERS}
 @group(1) @binding(0) var signTex: texture_2d<f32>;
 @group(1) @binding(1) var crowdA: texture_2d<f32>;
@@ -178,11 +183,27 @@ fn dress(seat: f32, row: f32) -> Dress {
 @fragment fn fs_shadow() {}
 
 fn sideVec(N: vec3f) -> vec3f { return normalize(cross(vec3f(0.0, 1.0, 0.0), N) + vec3f(1e-5, 0.0, 0.0)); }
+fn bayer4(p: vec2f) -> f32 {
+  let q = vec2u(p) & vec2u(3u);
+  let x = q.x ^ q.y;
+  let b = ((x & 1u) << 3u) | ((q.y & 1u) << 2u) | (x & 2u) | ((q.y & 2u) >> 1u);
+  return (f32(b) + 0.5) / 16.0;
+}
+// Exact analytic box-filtered periodic pulse of duty cycle w (converges to exact average w above Nyquist -> zero moire)
+fn wirePulse(u: f32, w: f32, fw: f32) -> f32 {
+  let e = max(fw, 1e-4);
+  let a = u - 0.5 * e; let b = u + 0.5 * e;
+  let ia = floor(a) * w + min(fract(a), w);
+  let ib = floor(b) * w + min(fract(b), w);
+  return sat((ib - ia) / e);
+}
 fn safeNorm(v: vec3f, fb: vec3f) -> vec3f { let l2 = dot(v, v); return select(fb, v * inverseSqrt(max(l2, 1e-20)), l2 > 1e-12); }
 fn noiseGrad(uv: vec2f, gx: vec2f, gy: vec2f, sc: vec2f) -> vec4f { return textureSampleGrad(noiseTex, sampAniso, uv / sc, gx / sc, gy / sc); }
+var<private> layH: f32 = 0.5;      // height (0..1) of the last material layer textured() read: the paving's grain for its puddles
 fn textured(layer: i32, uv: vec2f, gx: vec2f, gy: vec2f, tbn: mat3x3f, k: f32) -> Surface {
   var s = surfaceDefault();
   let l = lay(layer, uv, gx, gy);
+  layH = l.h;
   s.albedo = l.c; s.roughness = l.r; s.ao = l.ao;
   s.N = normalize(tbn * vec3f(l.n * k, 1.0));
   return s;
@@ -209,9 +230,10 @@ fn standSeat(u: f32, tint: vec3f) -> vec3f {
   let uv = in.uv;
   let toEye = view.camPos.xyz - in.world;
   let gx = dpdx(uv); let gy = dpdy(uv);
+  let wgx = dpdx(in.world.xz); let wgy = dpdy(in.world.xz);
   let fwu = abs(gx) + abs(gy);
   let noise = ign(in.pos.xy, view.camUp.w);
-  let noise2 = ign(in.pos.xy + vec2f(31.0, 17.0), view.camUp.w);       // crowd level-of-detail cross-fade
+  let noise2 = bayer4(in.pos.xy);       // temporally-stable crowd LOD cross-fade (zero animated fizz)
   var s = surfaceDefault();
   s.N = N;
   // The crowd and its seats are most of the pixels of a full stand and are drawn several layers deep: they are
@@ -271,11 +293,11 @@ fn standSeat(u: f32, tint: vec3f) -> vec3f {
       s.roughness = 0.78; s.ao = shade * mix(0.6, 1.0, smoothstep(0.2, 1.1, hgt));
       if (ta.g * inv > 0.6) { s.roughness = 0.6; }
     }
-    return packG(s, velocityFrom(in.cur, in.prev));
+    return packG(wetten(s, in.world, true), velocityFrom(in.cur, in.prev));
   }
   let tbn = cotangentFrame(N, in.world, uv);
   let wall = 1.0 - smoothstep(0.3, 0.7, abs(N.y));
-  let dusk = smoothstep(0.11, 0.015, view.sunDir.y);          // lamps come on as the sun gets low
+  let dusk = smoothstep(0.11, 0.015, view.fog.w);             // lamps come on as the sun gets low (its own elevation, not the moon's)
   if (m == ${SM.CONCRETE}) {
     let nz = noiseGrad(uv, gx, gy, vec2f(37.0));
     let nz2 = noiseGrad(uv, gx, gy, vec2f(3.0, 40.0));
@@ -312,23 +334,27 @@ fn standSeat(u: f32, tint: vec3f) -> vec3f {
     s.albedo *= tint;
   } else if (m == ${SM.FENCE}) {
     if (dot(N, toEye) < 0.0) { N = -N; }
-    // woven wire: a diamond mesh that thickens into a grey veil as the view grazes it or it gets too fine to resolve
+    // Woven debris fence: analytically box-filtered diamond mesh + horizontal tension cables (zero moire above Nyquist,
+    // capped grazing density so oblique straightaway fences stay see-through instead of turning into a solid black wall).
     let fg = vec2f(uv.x + uv.y, uv.x - uv.y) / 0.085;
     let fw = max(abs(dpdx(fg)) + abs(dpdy(fg)), vec2f(1e-4));
-    let line = abs(fract(fg) - 0.5) * 2.0;
     let w = 0.09;
-    let pat = max(smoothstep(1.0 - w - fw.x, 1.0 - w + fw.x, line.x), smoothstep(1.0 - w - fw.y, 1.0 - w + fw.y, line.y));
+    let px = wirePulse(fg.x, w, fw.x);
+    let py = wirePulse(fg.y, w, fw.y);
+    let wire = px + py - px * py;
     let nvF = abs(dot(N, normalize(toEye)));
-    let veil = min(0.17 / max(nvF, 0.14), 0.9);
-    let far = sat(max(fw.x, fw.y) * 1.3);
-    // tension cables every 0.75 m and a selvedge along the top, kept at least a pixel's worth of coverage wide
-    let cd = abs(fract(uv.y / 0.75) - 0.5) * 0.75;
-    let cw = 0.011;
-    let cable = sat((cw + fwu.y * 0.5 - cd) / max(fwu.y, 1e-4)) * min(1.0, 2.0 * cw / max(fwu.y, 1e-4) + 0.25);
-    let cov = max(mix(pat, veil, far), cable);
-    if (cov < noise * 0.999 + 0.001) { discard; }
+    let far = smoothstep(0.35, 1.1, max(fw.x, fw.y));
+    let grazing = min(wire * mix(1.0, 1.0 / max(nvF, 0.35), far), 0.36);
+    let wireCov = mix(wire, grazing, far);
+    // Tension cables every 0.75 m, analytically filtered so they stay crisp up close and never alias down a straight.
+    let cfw = max(fwu.y / 0.75, 1e-4);
+    let cableRaw = wirePulse(uv.y / 0.75 + 0.5, 0.011 / 0.75, cfw);
+    let cable = cableRaw * (1.0 - smoothstep(0.6, 1.6, cfw));
+    let cov = max(wireCov, cable);
+    let thresh = mix(0.5, bayer4(in.pos.xy), far);
+    if (cov < thresh) { discard; }
     // (black powder coat: a modern debris fence all but disappears against what stands behind it)
-    s.albedo = mix(vec3f(0.028, 0.029, 0.031), vec3f(0.05, 0.05, 0.053), cable); s.metallic = 0.3; s.roughness = 0.45; s.N = N;
+    s.albedo = mix(vec3f(0.028, 0.029, 0.031), vec3f(0.05, 0.05, 0.053), sat(cable * 2.0)); s.metallic = 0.3; s.roughness = 0.48; s.N = N;
   } else if (m == ${SM.GLASS}) {
     let cell = floor(uv / vec2f(3.0, 3.4));
     let f = fract(uv / vec2f(1.5, 3.4));
@@ -411,7 +437,7 @@ fn standSeat(u: f32, tint: vec3f) -> vec3f {
     if (dot(N, toEye) < 0.0) { N = -N; }
     let f = abs(fract(uv / vec2f(1.5, 2.2)) - 0.5);
     let frame = max(smoothstep(0.47, 0.48, f.x), smoothstep(0.486, 0.492, f.y));
-    if (frame < 0.5 && noise > 0.45) { discard; }
+    if (frame < 0.5 && bayer4(in.pos.xy) > 0.45) { discard; }
     s.albedo = mix(vec3f(0.02, 0.035, 0.045), vec3f(0.32, 0.33, 0.34), frame); s.roughness = mix(0.05, 0.4, frame);
     s.model = ${MODEL.CLEARCOAT}.0; s.param = 1.0 - frame; s.N = N;
   } else if (m == ${SM.BARRIER}) {
@@ -446,6 +472,24 @@ fn standSeat(u: f32, tint: vec3f) -> vec3f {
     c = mix(c, vec3f(0.3, 0.27, 0.22), 0.3 * smoothstep(0.55, 1.0, cv) * (0.3 + 0.7 * nzw.g));
     s.N = normalize(N + sideVec(N) * (nzw.r - 0.5) * 0.14 + vec3f(0.0, (nzw.a - 0.5) * 0.08, 0.0));
     s.albedo = c; s.roughness = 0.3 + 0.2 * nzw.b;
+  } else if (m == ${SM.LED}) {
+    // LED display (perimeter boards and fascia ribbons of a circuit refurbished for the 2030s): the artwork is
+    // light, not paint, behind a matt black louvred face. About 4500 nits at full white as outdoor perimeter LED is
+    // driven by day (dimmed to a fifth at dusk by its light sensor), so it keeps its colour in shade and reads a
+    // little below sunlit paint at noon.
+    // Close up the 10 mm grid of diodes shows; once a pixel covers several, it is their average.
+    let signC = textureSampleGrad(signTex, sampAniso, uv, gx, gy).rgb * tint;
+    let q = vec2f(dot(in.world, sideVec(N)), in.world.y) / 0.01;
+    let fq = max(abs(dpdx(q)) + abs(dpdy(q)), vec2f(1e-4));
+    let dq = abs(fract(q) - 0.5) * 2.0;
+    let dots = smoothstep(0.72 + fq.x, 0.72 - fq.x, dq.x) * smoothstep(0.72 + fq.y, 0.72 - fq.y, dq.y);
+    let fill = mix(dots, 0.52, sat(max(fq.x, fq.y) - 0.5));
+    // (the albedo carries the colour of the light; black artwork pixels stay dark matt louvres with zero emission)
+    let art = max(signC, vec3f(0.0));
+    let lit = smoothstep(0.004, 0.018, max(art.r, max(art.g, art.b)));
+    s.albedo = max(art * 0.12, vec3f(0.004)); s.roughness = 0.62;
+    s.emissive = mix(4500.0, 900.0, dusk) / 0.12 * (fill / 0.52) * lit;
+    s.N = N;
   } else if (m == ${SM.BELT}) {
     let nz = noiseGrad(uv, gx, gy, vec2f(37.0));
     let nz3 = noiseGrad(uv, gx, gy, vec2f(2.2));
@@ -517,12 +561,27 @@ fn standSeat(u: f32, tint: vec3f) -> vec3f {
   }
   // rooms open on one side (pit garages): the builder marks how little of the sky their surfaces see
   s.ao *= 1.0 - in.aux.w;
-  return packG(s, velocityFrom(in.cur, in.prev));
+  // Rain on the venue's paving (pit lane, paddock, aprons, garage floors). A slab or a laid surface is never quite
+  // level: floor tolerances allow some 3 to 10 mm of departure over a 3 m straightedge (ACI 117, "Specification for
+  // Tolerances for Concrete Construction"; the F-number survey of ASTM E1155), and rain ponds in those dips as the
+  // "birdbaths" of ACI 302.1R, a few millimetres deep and a metre or a few across, with the grain of the surface
+  // standing through their edges. The dips are the low places of a 2-octave field (slab-scale settlement and the
+  // undulation the screed leaves); the grain is the layer's own height map. wettenPooled (common.js) fills them.
+  let paving = (m == ${SM.CONCRETE} || m == ${SM.ASPHALT}) && N.y > 0.9;
+  if (paving && view.misc.w > 0.001) {
+    let dA = textureSampleGrad(noiseTex, sampAniso, in.world.xz / 9.0 + vec2f(0.31, 0.77), wgx / 9.0, wgy / 9.0).r;
+    let dB = textureSampleGrad(noiseTex, sampAniso, in.world.xz / 2.7 + vec2f(0.58, 0.12), wgx / 2.7, wgy / 2.7).r;
+    let pool = sat((0.5 - dA) * 3.2 + (0.5 - dB) * 1.3 + 0.05);
+    let sw = wettenPooled(s, in.world, true, layH, pool, N, 0.0);
+    let px = max(length(wgx), length(wgy));
+    return packG(puddleRings(s, sw, in.world, layH, pool, N, px), velocityFrom(in.cur, in.prev));
+  }
+  return packG(wetten(s, in.world, true), velocityFrom(in.cur, in.prev));
 }`;
 
 class StaticScene {
   // rt: optional RtScene (rtscene.js) that collects the geometry for ray-traced reflections
-  constructor(rt = null) { this.chunks = []; this.rt = rt; }
+  constructor(rt = null) { this.chunks = []; this.rt = rt; this.rainCaster = true; }
 
   // mb: MeshBuilder holding world-space geometry. shadow: also drawn into the sun shadow cascades.
   // lod: { near: d } draws the chunk only within d metres of the camera, { far: d } only where it reaches beyond d.
@@ -617,10 +676,10 @@ class StaticScene {
   }
 
   draw(pass, kind, viewIndex, view) {
-    const shadow = kind === 'shadow';
+    const shadow = kind === 'shadow', mirror = !shadow && !!(view && view.isMirror);
     let pool = -1, first = 0, count = 0;
     for (const c of this.chunks) {
-      if (!c.mesh.indexCount || (shadow && !c.shadow)) continue;
+      if (!c.mesh.indexCount || (shadow && !c.shadow) || (mirror && c.near)) continue;
       if (!aabbInFrustum(view.planes, view.planeCount, c.min[0], c.min[1], c.min[2], c.max[0], c.max[1], c.max[2])) continue;
       if (this._tooSmall(c, view, shadow)) continue;
       if (pool === c.pool && first + count === c.firstIndex) {

@@ -9,6 +9,8 @@ import { TEAMS, DRIVERS, teamLivery, tyreColor } from './teams.js';
 import { partBounds } from '../world/carslot.js';
 import { driverProfile } from '../world/people/profiles.js';
 import { makeDriverPose } from '../world/people/rig.js';
+import { rainLed } from '../render/particles.js';
+import { aeroDownforce, aeroDrag } from '../sim/params.js';
 
 const DEMO_FIRST = ['WHI', 'R. Whitlock'];
 
@@ -85,9 +87,12 @@ function haloGuide(model) {
 // Time of day: the [start, end] of the sun's path over a race, in main.js setEvening's units
 // (-1 = 33 deg mid-afternoon, 0 = 11 deg golden hour, 0.63 = sunset, 1 = blue hour).
 const TIME_OF_DAY = {
+  morning: [-17, -16.25],     // 07:00 -> 07:45 (core/sun.js clock): 26 deg -> 34 deg in the east, clearing the great wall
+  noon: [-11.5, -10.75],      // 12:30 -> 13:15: 66 deg, just past south
   afternoon: [-1, -0.55],     // 33 deg -> 23 deg
   golden: [-0.2, 0.3],        // 15 deg -> 6 deg
   dusk: [0.05, 0.97],         // 10 deg -> -6 deg
+  night: [2.0, 2.1],          // -24 deg -> -26 deg: full night under the floodlights and a full moon
 };
 
 class Game {
@@ -242,7 +247,7 @@ class Game {
     this.sectorState = ['none', 'none', 'none']; this.sectorTime = [0, 0, 0]; this.sectorClear = 0;
     // the race runs one stretch of the sun's path (main.js setEvening), chosen by the Time of day setting
     this.sunArc = TIME_OF_DAY[opts.timeOfDay] || TIME_OF_DAY.afternoon;
-    this.evening = this.eveningTarget = demo ? (opts.evening ?? 0.3) : this.sunArc[0];
+    this.evening = this.eveningTarget = demo ? (opts.evening ?? (this.sunArc[0] + this.sunArc[1]) / 2) : this.sunArc[0];
     if (this.setEvening) this.setEvening(this.evening);
     this.update(0);
   }
@@ -424,7 +429,7 @@ class Game {
     const L = this.lights;
     if (L) {
       L.clearDynamic();
-      const sy = this.renderer.sunDir[1], beam = clamp((0.075 - sy) / 0.07, 0, 1);
+      const sy = this.renderer.sunSin, beam = clamp((0.075 - sy) / 0.07, 0, 1);
       if (beam > 0.01) {
         const lead = pl ? race.playerIndex : this.follow;
         const addLamp = (i, h, cd, range, spreadH) => {
@@ -451,6 +456,8 @@ class Game {
             : hls[0];
           addLamp(i, hm, 160000, 95, 0.52);
         }
+        this._sparkLights(L, poseDt, beam);
+        this._rainLights(L, beam);
       }
     }
     // ---- camera subject
@@ -465,6 +472,7 @@ class Game {
     }
     // the camera reads the same interpolated pose the car is drawn with (see camera.js)
     const fi = pl ? race.playerIndex : this.follow, fc = cars[fi], frs = this.rs[fi];
+    this.cars.cabinCar = fi;           // (the rain keeps out of its cabin: render/rain.js)
     if (this.fx) this.fx.camVel = fc.vel;
     this._car.headPose = this.heads[fi]?.pose;
     if (plBoarding && fi === race.playerIndex) {
@@ -503,53 +511,236 @@ class Game {
     }
   }
 
-  // Smoke from sliding tyres, dust and stones off the track, and the particle simulation itself.
+  // The rain lights of the cars nearest the camera on the wet road. The FIA rain light is a rear fog lamp, which ECE
+  // R38 allows up to 300 cd along its axis, its beam spread some 10 degrees each side of it and more for an LED; it
+  // shows the car's own pattern (rainLed: steady, or one of three flash rates). On a wet road it lays a red streak
+  // behind the car, the reflection a following driver sees through the spray. Lit only when the daylight fades (the
+  // headlamps' gate): 300 cd puts 5-75 lux on the road within 8 m, under 1% of an overcast day's 10,000 lux. A car
+  // model without a rain light of its own (the 499P) shows it in its tail lamps. At most RAIN_LIGHTS lamps, nearest
+  // first, within 45 m (past that the 8 m pool they light is a few pixels), and only the slots the headlamps and
+  // spark flashes leave free.
+  _rainLights(L, beam) {
+    const RAIN_LIGHTS = 8, race = this.race, cars = race.cars, cw = this.camera.world, t = this.renderer.time;
+    if ((this.wet || 0) < 0.2 && !cars.some((c, i) => this.rs[i].lamp)) return;
+    const near = this._rlNear || (this._rlNear = []);
+    near.length = 0;
+    for (let i = 0; i < cars.length; i++) {
+      const rs = this.rs[i], an = this.carModels[i].anchors || {};
+      const state = rs.lamp ? rs.lamp + (rs.lampPhase || 0) * 0.999 : !an.rainLight && cars[i]._wetSafetyLight?.() ? 1 : 0;
+      const on = state ? rainLed(state, t) : 0;
+      if (!on) continue;
+      const d = Math.hypot(rs.pos[0] - cw[12], rs.pos[1] - cw[13], rs.pos[2] - cw[14]);
+      if (d < 45) near.push([d, i]);
+    }
+    near.sort((a, b) => a[0] - b[0]);
+    let left = Math.min(RAIN_LIGHTS, L.dynFree());
+    for (const [, i] of near) {
+      const c = cars[i], rs = this.rs[i], f = c.fwd, u = c.up, r = c.right, an = this.carModels[i].anchors || {};
+      const pts = an.rainLight ? [an.rainLight] : an.taillights || [];
+      if (!pts.length || pts.length > left) break;
+      // aimed straight back and a few degrees down, at the road behind
+      const dir = [-f[0] - u[0] * 0.08, -f[1] - u[1] * 0.08, -f[2] - u[2] * 0.08];
+      for (const h of pts) {
+        L.addDynamic({
+          pos: [rs.pos[0] + r[0] * h[0] + u[0] * h[1] - f[0] * h[2], rs.pos[1] + r[1] * h[0] + u[1] * h[1] - f[1] * h[2], rs.pos[2] + r[2] * h[0] + u[2] * h[1] - f[2] * h[2]],
+          dir, color: [1, 0.02, 0.01], cd: 300 * beam / pts.length, range: 8, kind: 1, outer: 60, inner: 20, radius: 0.05, rainCar: i,
+        });
+      }
+      left -= pts.length;
+    }
+  }
+
+  // The brief light of a shower of sparks. A spark is a fleck of titanium or steel burning at about 2000-2500 K: some
+  // 1-5 Mcd/m2 (a tungsten filament at 2800 K is about 10 Mcd/m2) over a few tenths of a millimetre, about 1 cd each,
+  // and it glows for the few tenths of a second it flies. A shower lights the road and the car beside it for that long
+  // in the colour of the sparks; the two brightest showers are kept.
+  _sparkLights(L, dt, beam) {
+    const fl = this._flashes;
+    if (!fl || !fl.length) return;
+    for (let k = fl.length - 1; k >= 0; k--) { fl[k].age += dt; if (fl[k].age >= fl[k].life) fl.splice(k, 1); }
+    fl.sort((a, b) => b.cd - a.cd);
+    for (let k = 0; k < Math.min(2, fl.length) && L.dynFree() > 0; k++) {
+      const e = fl[k], it = 1 - e.age / e.life;
+      L.addDynamic({ pos: [e.x, e.y + 0.15, e.z], color: [1.7, 0.85, 0.3], cd: e.cd * it * Math.sqrt(it) * beam, range: 7, kind: 0, radius: 0.2 });
+    }
+  }
+  _flash(x, y, z, n) {
+    const fl = this._flashes || (this._flashes = []);
+    if (fl.length > 6) fl.shift();
+    fl.push({ x, y, z, cd: 1.5 * n, age: 0, life: 0.35 });
+  }
+
+  // What the wheels and floors throw up (water, smoke, dust, stones, turf) and the air the cars stir: the emitters of
+  // the particle simulation (render/particles.js), in physical quantities. The coarse bodies (drops of tenths of a
+  // millimetre and up, stones, turf, cuttings) are parcels; the fine ones (mist, smoke, dust) are sources of the media
+  // field the air carries, as extinction cross-sections (m^2: what they hide of the view) and heat. Fewer parcels
+  // and source points far from the camera. Cars beyond the simulated air box feed the far field (Particles.farSource).
+  //
+  // Calibration of the mist. A tyre sweeps tread width x film depth x speed of water: 57 L/s for a 2026 F1 rear tyre
+  // (0.375 m) through 2.5 mm at 250 km/h, in line with Pirelli's figure for its full wet, 85 L/s per tyre at 300 km/h.
+  // Most of it is pushed aside along the road or thrown as millimetre drops that fall out within metres (the parcels:
+  // an estimated 30%, the bow wave and the tread's sheet, Weir et al. 1978). What hides the view is the small share
+  // torn into mist; its amount is set here so the plume matches what the cameras show of the 2026 cars (not the
+  // 2022-25 ground-effect cars, whose larger floors threw more: the FIA's 2023-24 spray-guard tests on those are an
+  // upper bound). At Interlagos in the wet (2026 São Paulo GP qualifying) a car 30-50 m into the plume of the car ahead
+  // is clearly seen, at roughly half its contrast: an optical depth of about 0.5-0.7 along that line, a mean
+  // extinction near 0.02 /m, some 0.1 /m in the first metres behind the car; the field's accumulated mist washes out
+  // the gantry 150-200 m down the straight without hiding its shape (optical depth 1.5-2). A field of 3 phi / d per
+  // volume fraction phi of drops of diameter d (extinction efficiency 2) makes that, at 250 km/h, about 35 m^2/s of
+  // fine mist (40 um) and 25 m^2/s of coarse (0.25 mm) per car, tyres and floor together: 0.12% and 0.6% of the water
+  // they sweep. Atomisation grows with the air's shear on the drops (the Weber number, rho_a U^2 d / sigma), so with
+  // speed: the shares scale with U.
   _effects(dt) {
     const fx = this.fx;
-    if (!fx) return;
+    if (!fx || dt <= 0) return;
+    const F_FINE = 0.0012, F_COARSE = 0.006, D_FINE = 40e-6, D_COARSE = 250e-6, U_REF = 70;
+    // The floor lifts water by its suction, which goes with the dynamic pressure under it, v^2 (lane C's source: an
+    // estimated 15% of the film under the diffuser's exit width at 250 km/h), and its underfloor shear tears it finer
+    // than a tread does (an estimated 1.5 times the tyres' shares). The 2026 rules took the floor's ground effect down
+    // (a flatter floor and a smaller diffuser: the FIA's 2026 technical regulations, presented June 2024, cut
+    // downforce by about 30%): taken as 0.6 of a 2022-25 floor. A Le Mans Hypercar's flat floor and diffuser, under a
+    // capped lift-to-drag ratio, is taken as the same.
+    const FLOOR = 0.6;
+    // Soil and sand dust off the verge (calibrated to Albon at Spa, 2019: two wheels on the grass at about 300 km/h
+    // threw a tan cloud several metres high, past the marshals' heads, that hid half the trees behind it for tens of
+    // metres: an optical depth of about 0.7 across a cloud 4 m high, 2.8 m^2 of cross-section per metre of the car's
+    // path, 230 m^2/s from the two wheels at 83 m/s). Grains of about 20 um (3 / (rho d) = 57 m^2 per kg of quartz-
+    // density grains): some 2 kg/s a wheel. It goes with the tread's kinetic energy, U^2, and a wet bed gives mud and
+    // clods rather than dust. A gravel trap's washed stones carry fewer fines (taken as 0.6).
+    const DUST_REF = 115, DUST_PER_KG = 57;
     const cars = this.race.cars, cw = this.camera.world, cx = cw[12], cy = cw[13], cz = cw[14], acc = this._fxAcc;
-    const busy = fx.live > 3000 ? 0.4 : 1;
     const wet = this.wet || 0;                          // water on the track (main.js sets it from the weather)
-    const spray = this._spray;
+    // Standing water: Symonds (2022) works his figures for 2.5 mm, and Pirelli's full wet clears 65 L/s per tyre at
+    // 300 km/h, a 0.3-0.4 m tyre through about 2 mm. The weather's wetness 0.2..0.85 (drying .. rain) maps onto up to
+    // 2.5 mm, as its square (a drying track holds water only in its low spots).
+    const wk = clamp((wet - 0.2) / 0.65, 0, 1), film = 2.5e-3 * wk * wk;
+    fx.film = film; fx.humidity = this.renderer?.rain > 0 ? 0.97 : 0.85;
+    if (this.rainFx) this.rainFx.film = film;
+    fx.track = this.track;
+    // the air box: around the car nearest the point the camera looks at, 8 m ahead of it
+    const ahead = [cx - cw[8] * 8, cy - cw[9] * 8, cz - cw[10] * 8];
+    let focus = -1, fd = 45 * 45;
+    for (let i = 0; i < cars.length; i++) {
+      const p = cars[i].pos, d2 = (p[0] - ahead[0]) ** 2 + (p[1] - ahead[1]) ** 2 + (p[2] - ahead[2]) ** 2;
+      if (d2 < fd) { fd = d2; focus = i; }
+    }
+    if (focus >= 0) {
+      const c = cars[focus], h = Math.hypot(c.fwd[0], c.fwd[2]) || 1;
+      fx.focus = [c.pos[0], c.pos[1] - 0.3, c.pos[2], c.fwd[0] / h, c.fwd[2] / h];
+    } else fx.focus = null;
+    const org = fx.air.org, AH = 0.5;
+    const inBox = (p) => org && p[0] > (org[0] + 8) * AH && p[0] < (org[0] + 120) * AH && p[2] > (org[2] + 8) * AH && p[2] < (org[2] + 120) * AH;
+    const airCars = this._airCars || (this._airCars = []);
+    airCars.length = 0;
+    const prev = this._fxPrev?.length === cars.length * 3 ? this._fxPrev : (this._fxPrev = Float32Array.from(cars.flatMap((c) => [c.pos[0], c.pos[1], c.pos[2]])));
+    const diffAcc = this._diffAcc?.length === cars.length ? this._diffAcc : (this._diffAcc = new Float32Array(cars.length));
     for (let i = 0; i < cars.length; i++) {
       const c = cars[i], p = c.pos, dist = Math.hypot(p[0] - cx, p[1] - cy, p[2] - cz);
-      if (dist > 280) continue;
-      const lod = (dist < 70 ? 1 : dist < 160 ? 0.6 : 0.35) * busy, v = c.vel, sp = c.speed;
+      const px = prev[i * 3], py = prev[i * 3 + 1], pz = prev[i * 3 + 2];
+      prev[i * 3] = p[0]; prev[i * 3 + 1] = p[1]; prev[i * 3 + 2] = p[2];
+      if (dist > 300) continue;
+      const near = inBox(p), lod = dist < 40 ? 1 : dist < 90 ? 0.5 : 0.25, v = c.vel, sp = c.speed;
+      const f = c.fwd, u = c.up, r = c.right, dm = this.carModels[i]?.dims || {}, P = c.p;
+      const w2 = c.wheels[2], w3 = c.wheels[3];
+      // the car in the air: its frame at the rear axle, size and aero (airflow.js)
+      if (near && airCars.length < 24) {
+        const wb = dm.wheelbase || 3.4, len = dm.length || wb + 2, width = dm.width || 1.95, ht = Math.min(dm.height || 1, 1.1);
+        const open = P.carClass === 'f1';
+        airCars.push({
+          a: [(w2.cx + w3.cx) / 2, (w2.cy + w3.cy) / 2, (w2.cz + w3.cz) / 2], f, u, r, v,
+          width, height: ht, rear: Math.max(0.4, (len - wb) * 0.45), front: wb + (len - wb) * 0.55,
+          // rear wing: an F1 wing spans 1.23 m (2022 rules), a sports prototype's nearly the car's width
+          span: open ? Math.min(1.23, width) : width * 0.9, wingH: ht * 0.85,
+          // the body's half width: an open-wheel car's floor is at most 1.6 m wide (F1 technical regulations), its wheels
+          // outside it; a closed car's bodywork covers its wheels
+          body: open ? Math.min(0.8, width / 2) : width / 2,
+          df: aeroDownforce(P, sp), cd: sp > 1 ? aeroDrag(P, sp) / (0.6 * sp * sp) : 0,
+        });
+      }
+      let qW = 0, qS = 0, qL = 0, qD = 0;                // far source: cross-sections this frame (m^2)
+      const at = sp / U_REF;
       for (let k = 0; k < 4; k++) {
         const w = c.wheels[k];
         if (!w.contact) continue;
         if (this.renderer.tracks) this.renderer.tracks.wheel(i * 4 + k, w, w.radius, wet);      // ruts, pressed grass, rubber, parted water
-        let rate = 0, kk = 0;
-        const sf = w.surface, loose = sf === 2 || sf === 3;
-        if (loose) {
-          // fewer puffs than stones: a crawling car raises almost none
-          if (sp > 4) { rate = (sf === 3 ? Math.min(sp, 40) : Math.min(sp * 0.5, 22)) * clamp((sp - 3) / 10, 0.15, 1); kk = clamp(sp / 40, 0, 1); }
-        } else if (w.slip > 1.3) {
-          // sliding speed of the tread over the road (m/s) decides how much rubber burns
+        const sf = w.surface, loose = sf === 2 || sf === 3, tw = (k < 2 ? P.tire?.treadF : P.tire?.treadR) || (k < 2 ? 0.3 : 0.38);
+        // ---- water off the tyre
+        if (film > 0 && !loose && sp > 5) {
+          const Vd = tw * film * sp;
+          const qf = 3 * Vd * F_FINE * at / D_FINE * dt, qc = 3 * Vd * F_COARSE * at / D_COARSE * dt;
+          if (near) {
+            // the drops (few, heavy parcels: each stands for many), and the mist over the back of the tyre, from the road
+            // to its top and up to 0.7 m behind it, where the tread's sheet breaks up
+            let s = this._spray[i * 4 + k] + (k < 2 ? 50 : 70) * lod * clamp(sp / 40, 0.2, 1) * dt;
+            const n = Math.floor(s); this._spray[i * 4 + k] = s - n;
+            if (n) fx.tyreWater(w.cx, w.cy, w.cz, v[0], v[1], v[2], f, u, r, w.radius, tw, 0.3 * Vd * dt, n);
+            fx.media(w.cx, w.cy, w.cz, v[0], v[1], v[2], f, u, r, tw / 2 + 0.08, 2 * w.radius, 0.7, [qf, qc, 0, 0, 0, 0], 2 + Math.ceil(10 * lod));
+          } else qW += qf + 0.2 * qc;
+        }
+        let kk = 0;
+        if (!loose && w.slip > 1.3) {
           const vs = Math.min(Math.max(Math.abs(w.slipRatio), Math.abs(Math.tan(w.slipAngle))), 3) * Math.max(sp, 3);
           kk = clamp((w.slip - 1.3) * 0.7, 0, 1) * clamp(vs / 7, 0, 1) * clamp(w.load / 3200, 0.3, 1.4);
-          if (kk > 0.04) rate = 44 * Math.min(kk, 1) * (1 - 0.8 * wet);          // a wet road cools the tyre: little smoke
-        }
-        // water lifted by the tyre: a mist that trails the car, more from the driven rear wheels and with speed
-        if (wet > 0.2 && !loose && sp > 9) {
-          const kw = clamp((sp - 9) / 45, 0, 1) * clamp((wet - 0.2) / 0.5, 0, 1);
-          let s = spray[i * 4 + k] + (k < 2 ? 9 : 20) * (0.35 + 0.65 * kw) * lod * dt;
-          while (s >= 1) { s -= 1; fx.spray(w.cx, w.cy, w.cz, v[0], v[1], v[2], kw); }
-          spray[i * 4 + k] = s;
-        }
-        if (rate <= 0) continue;
-        let a = acc[i * 4 + k] + rate * lod * dt;
-        while (a >= 1) {
-          a -= 1;
-          if (!loose) fx.tyreSmoke(w.cx, w.cy, w.cz, v[0], v[1], v[2], Math.min(kk, 1));
-          else {
-            fx.dust(w.cx, w.cy, w.cz, v[0], v[1], v[2], sf === 3, kk);
-            if (Math.random() < (sf === 3 ? 0.7 : 0.4)) fx.bits(w.cx, w.cy, w.cz, v[0], v[1], v[2], sf === 3);
+          if (kk > 0.04) {
+            // a sliding tyre on a wet road squeezes the film out from under the tread; on a dry one (or the dry part
+            // of a drying road) it burns rubber. Smoke: a heavy lock-up flat-spots a tyre by a millimetre or two over
+            // the contact patch in a second, some 70 g of rubber, a share of it boiled off as oil smoke: about 15 g/s
+            // at full slide (an estimate), 4.4 m^2 of extinction per gram (smoke of pyrolysing material: Mulholland &
+            // Croarkin 2000). Heat into the air: 2% of the friction power mu N v_slide (an estimate; most goes into
+            // the tyre and the road).
+            const dry = 1 - clamp(wet * 1.25, 0, 0.97);
+            const gs = 15 * kk * dry * dt, heat = 0.02 * 1.4 * w.load * vs * kk * dry * dt;
+            const lv = 0.5 * tw * film * vs * kk;              // the film squeezed out (m^3/s)
+            if (near) {
+              let a = acc[i * 4 + k] + 70 * kk * lod * dt;
+              const n = Math.floor(a); acc[i * 4 + k] = a - n;
+              if (dry > 0.03) fx.media(w.cx, w.cy, w.cz, v[0], v[1], v[2], f, u, r, tw / 2 + 0.05, 0.3, 0.4, [0, 0, gs * 4.4, 0, 0, heat], 2 + Math.ceil(6 * lod));
+              if (film > 0) {
+                if (n) fx.lockWater(w.cx, w.cy, w.cz, v[0], v[1], v[2], f, u, r, lv * dt, n * 2);
+                fx.media(w.cx, w.cy, w.cz, v[0], v[1], v[2], f, u, r, tw / 2 + 0.1, 0.3, 0.4, [3 * lv * F_FINE / D_FINE * dt, 3 * lv * F_COARSE / D_COARSE * dt, 0, 0, 0, 0], 2 + Math.ceil(4 * lod));
+              }
+            } else { qS += gs * 4.4; qW += 3 * lv * F_FINE / D_FINE * dt; }
           }
         }
-        acc[i * 4 + k] = a;
+        // ---- off the track: dust, stones, turf and cuttings
+        if (loose && sp > 4) {
+          const ke = (sp / 83) ** 2, dry = 1 - 0.85 * wk;
+          const qd = DUST_REF * ke * (sf === 3 ? 0.6 : 1) * dry * dt;
+          if (near) {
+            fx.media(w.cx, w.cy, w.cz, v[0], v[1], v[2], f, u, r, tw / 2 + 0.15, 0.6, 1.0, sf === 3 ? [0, 0, 0, qd, 0, 0] : [0, 0, 0, 0, qd, 0], 2 + Math.ceil(12 * lod), qd / DUST_PER_KG);
+            // the coarse fraction as bodies: a gravel bed throws stones, a verge cuttings and clods, more the faster the
+            // tread (a few hundred a second a wheel at 300 km/h: an estimate from the footage)
+            let a = acc[i * 4 + k] + (sf === 3 ? 6 : 5) * sp * clamp((sp - 3) / 10, 0.15, 1) * lod * dt;
+            const n = Math.floor(a); acc[i * 4 + k] = a - n;
+            if (n) fx.bits(w.cx, w.cy, w.cz, v[0], v[1], v[2], f, u, r, sf, n);
+          } else if (sf === 3) qL += qd; else qD += qd;
+        }
+      }
+      // ---- water from the floor, thrown out of the diffuser. The exit is read off the car's own numbers: across the
+      // tunnels between the rear tyres, about 0.6 of the rear overhang behind the axle, 0.6 of a wheel radius up.
+      if (film > 0 && sp > 15 && w2.contact && w3.contact) {
+        const wb = dm.wheelbase || 3.2, len = dm.length || wb + 1.9;
+        const back = Math.min(0.7, 0.6 * (len - wb) / 2), lift = 0.6 * (dm.wheelRadiusR || dm.wheelRadius || 0.35);
+        const half = Math.max(0.2, (dm.trackR || 1.5) / 2 - 0.3);
+        const kd = Math.min(at * at, 1.3) * FLOOR;
+        const Vd = 0.15 * 2 * half * film * sp * kd;
+        const qf = 1.5 * 3 * Vd * F_FINE * at / 0.15 / D_FINE * dt, qc = 1.5 * 3 * Vd * F_COARSE * at / 0.15 / D_COARSE * dt;
+        const mx = 0.5 * (w2.cx + w3.cx) - f[0] * back + u[0] * lift, my = 0.5 * (w2.cy + w3.cy) - f[1] * back + u[1] * lift, mz = 0.5 * (w2.cz + w3.cz) - f[2] * back + u[2] * lift;
+        if (near) {
+          let s = diffAcc[i] + 60 * kd * lod * dt;
+          const n = Math.floor(s); diffAcc[i] = s - n;
+          if (n) fx.floorWater(mx, my, mz, v[0], v[1], v[2], f, u, r, half, Vd * dt, n);
+          fx.media(mx, my - lift, mz, v[0], v[1], v[2], f, u, r, half, lift + 0.25, 0.6, [qf, qc, 0, 0, 0, 0], 2 + Math.ceil(10 * lod));
+        } else qW += qf + 0.2 * qc;
+      }
+      // a far car: its frame's share, laid along the road it covered, at the height and spread its wake lifts the near
+      // plumes to within a second or so (read off the near simulation), without the coarse mist that has settled out
+      // by then (all but a fifth)
+      if (!near && dist < 140 && qW + qS + qL + qD > 0) {
+        fx.farSource(px, py + 1.5, pz, p[0], p[1] + 1.5, p[2], 2.5, 1.2, [qW, qS, qL, qD]);
       }
     }
+    fx.setCars(airCars);
     const wd = this.renderer.wind;
     fx.wind[0] = wd[0] * 1.2 * wd[2]; fx.wind[2] = wd[1] * 1.2 * wd[2];
     fx.update(dt);
@@ -569,15 +760,24 @@ class Game {
     if (e.x === undefined || Math.hypot(e.x - cw[12], e.z - cw[14]) > 300) return;
     if (e.type === 'collision') {
       const a = cars[e.a].vel, b = cars[e.b].vel;
-      fx.sparks(e.x, e.y, e.z, (a[0] + b[0]) * 0.5, 0, (a[2] + b[2]) * 0.5, Math.min(16, 3 + Math.floor(e.impulse / 1500)), 5, 3.5);
+      const ns = Math.min(16, 3 + Math.floor(e.impulse / 1500));
+      fx.sparks(e.x, e.y, e.z, (a[0] + b[0]) * 0.5, 0, (a[2] + b[2]) * 0.5, ns, 5, 3.5);
+      this._flash(e.x, e.y, e.z, ns);
       return;
     }
     const v = cars[e.car].vel;
-    if (e.type === 'bottom') fx.sparks(e.x, e.y, e.z, v[0], v[1], v[2], 3 + Math.min(9, Math.floor(e.load / 6000)), 2.5, 1.6);
-    else if (e.type === 'wallHit') {
-      fx.sparks(e.x, e.y, e.z, v[0], v[1], v[2], Math.min(40, 8 + Math.floor(e.speed * 5)), 7, 5);
-      for (let i = 0; i < 5; i++) fx.dust(e.x, e.y - 0.3, e.z, v[0] * 0.5, 0, v[2] * 0.5, true, 0.5);
-    } else if (e.type === 'wallScrape') fx.sparks(e.x, e.y, e.z, v[0], v[1], v[2], 5, 3, 2.5);
+    if (e.type === 'bottom') {
+      const ns = 3 + Math.min(9, Math.floor(e.load / 6000));
+      fx.sparks(e.x, e.y, e.z, v[0], v[1], v[2], ns, 2.5, 1.6);
+      this._flash(e.x, e.y, e.z, ns);
+    } else if (e.type === 'wallHit') {
+      const ns = Math.min(40, 8 + Math.floor(e.speed * 5));
+      fx.sparks(e.x, e.y, e.z, v[0], v[1], v[2], ns, 7, 5);
+      this._flash(e.x, e.y, e.z, ns);
+      const cr = cars[e.car];
+      // (the dust a hit shakes off the car and the wall: some 5 g, an estimate)
+      fx.media(e.x, e.y - 0.3, e.z, v[0] * 0.5, 0, v[2] * 0.5, cr.fwd, cr.up, cr.right, 0.4, 0.8, 0.3, [0, 0, 0, 5e-3 * 57, 0, 0], 12);
+    } else if (e.type === 'wallScrape') { fx.sparks(e.x, e.y, e.z, v[0], v[1], v[2], 5, 3, 2.5); this._flash(e.x, e.y, e.z, 5); }
   }
 
   _onEvent(e) {

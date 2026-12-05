@@ -1,11 +1,20 @@
 // Pure CPU LOD selection, decimation and tyre cylinder measurement for CarModel meshes.
 import { ZONE } from '../world/carslot.js';
 
-// The near range covers chase, onboard and nearby opponents at any resolution.
-// Separate entry and exit thresholds keep a car from switching meshes every frame.
+import { selectLod } from './lod.js';
+
+// Projected radius (px at the output resolution) below which the medium (45k triangles) and the far (12k) mesh are
+// used: chosen by screen-space error (render/lod.js). Measured at 1080p by rendering one car at each LOD from 10 to
+// 80 m (scratch carcmp.js): the medium mesh still differed from the full one in ~1350 pixels at 133 px (25 m) and
+// ~570 at 95 px; the far mesh, a coarse decimation whose holes and slivers sparkle, from the medium in ~900 at
+// 74 px and still ~280 at 30 px (110 m), so it waits until a car is a few dozen pixels long. The old switches (250 px
+// and 85 px) changed thousands of pixels at once. A switch is now also a 0.3 s cross-fade (cars.js).
+const CAR_LOD_PX = [120, 16];
+// The near range covers chase, onboard and nearby opponents at any resolution. Hysteresis (selectLod, 12 %) keeps a
+// car on a boundary from switching back and forth.
 function carLod(distance, radiusPx, previous = 2) {
-  if (distance <= (previous === 0 ? 18 : 16) || radiusPx >= (previous === 0 ? 225 : 250)) return 0;
-  return radiusPx >= (previous === 2 ? 85 : 76) ? 1 : 2;
+  if (distance <= (previous === 0 ? 18 : 16)) return 0;
+  return selectLod(radiusPx, CAR_LOD_PX, previous);
 }
 
 // Batch short, connected edge collapses. Keeping an existing endpoint preserves its exact attributes.

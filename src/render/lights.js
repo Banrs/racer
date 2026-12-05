@@ -5,7 +5,7 @@ import { DEG } from '../core/math.js';
 import { TERRAIN } from '../world/terrain/terraingen.js';
 
 const MAX_DYNAMIC = 32;
-const LIGHTS_PER_CELL = 16;    // static lights a cell of the ground grid can hold
+const LIGHTS_PER_CELL = 32;    // static lights a cell of the ground grid can hold (the stadium straight needs ~25)
 const CELL = 16, PER_CELL = LIGHTS_PER_CELL;      // (PER_CELL: a multiple of 8; a cell is PER_CELL / 8 vec4u of 16-bit indices)
 
 // Needs D_GGX / V_Smith / F_Schlick (WGSL_BRDF). The including shader declares lightU (LightU),
@@ -17,7 +17,8 @@ struct Light {
   dir: vec4f,     // xyz axis, w cos(outer cone)
   prm: vec4f,     // x 1 / (cos inner - cos outer); y, z headlamp spread (tan) horizontal / vertical; w source radius (m)
 }
-struct LightU { head: vec4f, head2: vec4f, dyn: array<Light, ${MAX_DYNAMIC}> }   // head: grid origin xz, cell size, cells per side; head2: dynamic count, static level
+struct LightU { head: vec4f, head2: vec4f, dyn: array<Light, ${MAX_DYNAMIC}> }   // head: grid origin xz, cell size, cells per side; head2: dynamic count, static level,
+                                                                                    // 1 when some static lamps burn all day
 fn lightIrradiance(l: Light, d3: vec3f, d2: f32, minD2: f32) -> vec3f {
   let r2 = l.pos.w * l.pos.w;
   if (d2 > r2 || d2 < 1e-8) { return vec3f(0.0); }
@@ -73,7 +74,7 @@ const wgslLightsLoop = (shadowed = false) => {
 fn ${shadowed ? 'localLightsShadowed' : 'localLights'}(p: vec3f, N: vec3f, Vv: vec3f, diffC: vec3f, f0: vec3f, rough: f32, nv: f32, wrap: f32) -> vec3f {
   var sum = vec3f(0.0);
   let level = lightU.head2.y;
-  if (level > 0.0) {
+  if (level > 0.0 || lightU.head2.z > 0.5) {
     let dim = i32(lightU.head.w);
     let c = vec2i(floor((p.xz - lightU.head.xy) / lightU.head.z));
     if (c.x >= 0 && c.y >= 0 && c.x < dim && c.y < dim) {
@@ -81,7 +82,11 @@ fn ${shadowed ? 'localLightsShadowed' : 'localLights'}(p: vec3f, N: vec3f, Vv: v
       for (var k = 0u; k < ${PER_CELL}u; k++) {
         let id = (lightCells[ci + (k >> 3u)][(k >> 1u) & 3u] >> ((k & 1u) * 16u)) & 0xffffu;
         if (id == 0xffffu) { break; }
-        ${add('staticLights[id]', ' * level')}
+        // lamps that burn all day (a garage's work lights: a negative range marks them) ignore the dimmer; they come
+        // first in a cell, so with the floodlights off the rest of the list is dark
+        let lv = select(level, 1.0, staticLights[id].pos.w < 0.0);
+        if (lv <= 0.0) { break; }
+        ${add('staticLights[id]', ' * lv')}
       }
     }
   }
@@ -96,11 +101,32 @@ const WGSL_LIGHTS = `${WGSL_LIGHTS_CORE}\n${wgslLightsLoop(false)}`;
 
 const cosd = (deg) => Math.cos(deg * DEG);
 
+// Scalar illuminance (lux) a list of lamps (addStatic's form) puts at p, unoccluded: the same falloff, cone and
+// range window the shaders use.
+function illuminance(lamps, p) {
+  let e = 0;
+  for (const L of lamps) {
+    const dx = p[0] - L.pos[0], dy = p[1] - L.pos[1], dz = p[2] - L.pos[2], d2 = dx * dx + dy * dy + dz * dz, r2 = L.range * L.range;
+    if (d2 > r2) continue;
+    let I = 1;
+    if ((L.kind ?? 1) > 0) {
+      const d = L.dir || (L.at ? [L.at[0] - L.pos[0], L.at[1] - L.pos[1], L.at[2] - L.pos[2]] : [0, -1, 0]);
+      const c = (dx * d[0] + dy * d[1] + dz * d[2]) / ((Math.hypot(d[0], d[1], d[2]) || 1) * (Math.sqrt(d2) || 1));
+      const outer = L.outer ?? 60, co = cosd(outer), ci = cosd(L.inner ?? outer * 0.55);
+      I = Math.min(1, Math.max(0, (c - co) / Math.max(ci - co, 1e-3))); I = I * I * (3 - 2 * I);
+    }
+    const win = Math.max(0, 1 - (d2 * d2) / (r2 * r2));
+    e += L.cd * I * win * win / Math.max(d2, 1);
+  }
+  return e;
+}
+
 class Lights {
   constructor() {
     this.statics = [];
     this.data = new Float32Array(8 + MAX_DYNAMIC * 16);
     this.dynCount = 0;
+    this.rainCars = new Set();
     this.level = 0;               // master dimmer of the static lights (0 by day)
     this.ubo = uniformBuffer('lights', this.data.byteLength);
     this.staticBuf = storageBuffer('static-lights', 64 * 4);
@@ -125,7 +151,8 @@ class Lights {
     this.version++;
   }
 
-  // L: { pos, at (aim point) or dir, color [r,g,b] (tint), cd (axial candela), range, outer (cone half-angle, deg), inner, radius }
+  // L: { pos, at (aim point) or dir, color [r,g,b] (tint), cd (axial candela), range, outer (cone half-angle, deg), inner, radius,
+  // always (true: lit by day as well, not dimmed with the floodlights) }
   addStatic(L) { this.statics.push(L); }
 
   static pack(out, o, L) {
@@ -133,11 +160,15 @@ class Lights {
     if (!d) d = L.at ? [L.at[0] - L.pos[0], L.at[1] - L.pos[1], L.at[2] - L.pos[2]] : [0, -1, 0];
     const dl = Math.hypot(d[0], d[1], d[2]) || 1;
     const kind = L.kind ?? 1, outer = L.outer ?? 60, inner = L.inner ?? outer * 0.55;
-    out[o] = L.pos[0]; out[o + 1] = L.pos[1]; out[o + 2] = L.pos[2]; out[o + 3] = L.range;
+    out[o] = L.pos[0]; out[o + 1] = L.pos[1]; out[o + 2] = L.pos[2]; out[o + 3] = L.always ? -L.range : L.range;
     out[o + 4] = L.color[0] * L.cd; out[o + 5] = L.color[1] * L.cd; out[o + 6] = L.color[2] * L.cd; out[o + 7] = kind;
     out[o + 8] = d[0] / dl; out[o + 9] = d[1] / dl; out[o + 10] = d[2] / dl; out[o + 11] = cosd(outer);
     out[o + 12] = 1 / Math.max(cosd(inner) - cosd(outer), 1e-3); out[o + 13] = L.spreadH ?? 0.5; out[o + 14] = L.spreadV ?? 0.12; out[o + 15] = L.radius ?? 0.3;
   }
+
+  // Scalar illuminance (lux) the static lamps put at p, unoccluded and at full level: the incident-light reading the
+  // exposure estimate needs under floodlights (the sun and sky terms alone know nothing of them).
+  illuminanceAt(p) { return illuminance(this.statics, p); }
 
   // Uploads the static lights and bins them. Call after all addStatic().
   build() {
@@ -164,31 +195,37 @@ class Lights {
     }
     const W = PER_CELL / 2, cells = new Uint32Array(dim * dim * W);
     for (let c = 0; c < dim * dim; c++) {
-      // strongest first (the fog reads only the first eight); empty slots last: the shaders stop at the first one
+      // lamps that burn all day first, then strongest first (the fog reads only the first eight); empty slots last:
+      // the shaders stop at the first one
       const list = [];
       for (let k = 0; k < PER_CELL; k++) if (ids[c * PER_CELL + k] !== 0xffff) list.push(k);
-      list.sort((a, b) => score[c * PER_CELL + b] - score[c * PER_CELL + a]);
+      const always = (k) => (this.statics[ids[c * PER_CELL + k]].always ? 1 : 0);
+      list.sort((a, b) => always(b) - always(a) || score[c * PER_CELL + b] - score[c * PER_CELL + a]);
       for (let k = 0; k < PER_CELL; k++) { const id = k < list.length ? ids[c * PER_CELL + list[k]] : 0xffff; cells[c * W + (k >> 1)] |= id << ((k & 1) * 16); }
     }
+    this.anyAlways = this.statics.some((L) => L.always);
     this.staticBuf.destroy();
     this.staticBuf = storageBuffer('static-lights', arr);
     gpu.device.queue.writeBuffer(this.cellBuf, 0, cells);
     this.version++;
   }
 
-  clearDynamic() { this.dynCount = 0; }
+  // (rainCars: the cars whose rain light is among them, so the particles' own rear lamps do not count it twice)
+  clearDynamic() { this.dynCount = 0; this.rainCars.clear(); }
+  dynFree() { return MAX_DYNAMIC - this.dynCount; }
   addDynamic(L) {
     if (this.dynCount >= MAX_DYNAMIC) return;
     Lights.pack(this.data, 8 + this.dynCount * 16, L);
     this.dynCount++;
+    if (L.rainCar !== undefined) this.rainCars.add(L.rainCar);
   }
 
   upload() {
     const u = this.data, T = TERRAIN;
     u[0] = T.nearOrigin[0]; u[1] = T.nearOrigin[1]; u[2] = CELL; u[3] = this.dim;
-    u[4] = this.dynCount; u[5] = this.level;
+    u[4] = this.dynCount; u[5] = this.level; u[6] = this.anyAlways ? 1 : 0;
     gpu.device.queue.writeBuffer(this.ubo, 0, u, 0, 8 + Math.max(this.dynCount, 1) * 16);
   }
 }
 
-export { LIGHTS_PER_CELL, WGSL_LIGHTS_CORE, wgslLightsLoop, WGSL_LIGHTS, Lights };
+export { LIGHTS_PER_CELL, WGSL_LIGHTS_CORE, wgslLightsLoop, WGSL_LIGHTS, Lights, illuminance };

@@ -28,7 +28,7 @@ struct LensV {
   let n = vec3f(dot(v.m0.xyz, v.normal.xyz), dot(v.m1.xyz, v.normal.xyz), dot(v.m2.xyz, v.normal.xyz));
   return LensV(view.viewProj * vec4f(wp, 1), wp, n, view.viewProjNJ * vec4f(wp, 1), view.prevViewProjNJ * vec4f(pp, 1), u32(round(v.color.g * 255.0)));
 }
-struct LensOut { @location(0) color: vec4f, @location(1) velocity: vec4f }
+struct LensOut { @location(0) color: vec4f, @location(1) velocity: vec4f, @location(2) mask: vec4f }
 @fragment fn fs(v: LensV) -> LensOut {
   let eye = normalize(view.camPos.xyz - v.world);
   let n = normalize(v.n);
@@ -42,7 +42,9 @@ struct LensOut { @location(0) color: vec4f, @location(1) velocity: vec4f }
   let colour = (env + view.sunColor.rgb * (sun * 0.012)) * f;
   let transmission = select(1.0, pow(0.81, 1.0 / max(nv, 0.25)), isCanopy);
   let opacity = 1.0 - (1.0 - f) * transmission;
-  return LensOut(vec4f(hdr3(colour), opacity), vec4f(velocityFrom(v.cur, v.prev), 0.0, opacity));
+  // FSR's transparency & composition mask: the sky reflected in a curved lens or canopy slides over it as the car
+  // turns, a change the surface's own motion does not explain (by how much of the pixel the reflection makes up)
+  return LensOut(vec4f(hdr3(colour * view.preExp.x), opacity), vec4f(velocityFrom(v.cur, v.prev), 0.0, opacity), vec4f(0.0, sat(f * 4.0), 0.0, 0.0));
 }`;
 
 export { WGSL_CAR_LENSES };

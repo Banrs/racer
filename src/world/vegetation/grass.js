@@ -4,7 +4,7 @@
 // drawing a prefix thins it evenly with distance; blades shrink into the turf before they are dropped.
 import { gpu, shader, renderPipeline, buffer, uniformBuffer, bindGroup } from '../../gpu/device.js';
 import { aabbInFrustum, mulberry32, clamp, lerp, saturate } from '../../core/math.js';
-import { WGSL_VIEW, WGSL_COMMON, WGSL_GBUFFER, WGSL_FRAME_BINDINGS, frameBindGroupLayout, gbufferTargets, DEPTH_MAIN, MODEL } from '../../render/common.js';
+import { WGSL_WET, WGSL_VIEW, WGSL_COMMON, WGSL_GBUFFER, WGSL_FRAME_BINDINGS, frameBindGroupLayout, gbufferTargets, DEPTH_MAIN, MODEL } from '../../render/common.js';
 import { MAT, MAT_LOD_SHIFT } from '../../render/textures.js';
 import { SURF, KERB_W, GRAVEL_INSET, GRAVEL_OUTSET, SHELF } from '../track/track.js';
 import { TERRAIN } from '../terrain/terraingen.js';
@@ -23,6 +23,7 @@ ${WGSL_VIEW}
 ${WGSL_COMMON}
 ${WGSL_GBUFFER}
 ${WGSL_FRAME_BINDINGS}
+${WGSL_WET}
 struct GU { lod: vec4f }       // x = full-density distance, y = far limit, z = density scale, w = blades per tuft
 @group(1) @binding(0) var<uniform> gu: GU;
 
@@ -135,7 +136,7 @@ fn windGust(ph: f32, z: f32, fb: f32) -> f32 {
   // a waxy cuticle: a soft sheen close up, which averages away into the matt turf at a distance
   s.roughness = mix(0.62, 0.42, in.near); s.ao = mix(0.82, 1.0, t);
   s.model = ${MODEL.GRASS}.0; s.param = 0.5;
-  return packG(s, velocityFrom(in.cur, in.prev));
+  return packG(wetten(s, vec3f(0.0), false), velocityFrom(in.cur, in.prev));
 }`;
 
 class Grass {

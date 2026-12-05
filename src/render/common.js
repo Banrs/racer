@@ -18,11 +18,13 @@ const SHADOW_FORMAT = 'depth32float';
 const MODEL = { LIT: 0, FOLIAGE: 1, CLEARCOAT: 2, GRASS: 3, ROAD: 4 };
 
 // View uniform: mat4s then vec4s only, so the JS side writes plain float offsets.
-const VIEW_FLOATS = 112;
+const VIEW_FLOATS = 120;
+// The rain occlusion map (renderer.js): the venue's top surfaces seen from straight above, as depth below RAIN_TOP over RAIN_RANGE (m).
+const RAIN_TOP = 1500, RAIN_RANGE = 2000;
 const V = {
   viewProj: 0, viewProjNJ: 16, prevViewProjNJ: 32,
   camPos: 48, camRight: 52, camUp: 56, camFwd: 60, size: 64, jitter: 68,
-  sunDir: 72, sunColor: 76, fog: 80, wind: 84, misc: 88, misc2: 92, prevDt: 96, pad: 100, outSize: 104, tracks: 108,
+  sunDir: 72, sunColor: 76, fog: 80, wind: 84, misc: 88, misc2: 92, prevDt: 96, pad: 100, outSize: 104, tracks: 108, rain: 112, preExp: 116,
 };
 
 const WGSL_VIEW = /* wgsl */`
@@ -38,14 +40,16 @@ struct View {
   jitter: vec4f,            // current xy and previous xy, in NDC units
   sunDir: vec4f,            // unit vector toward the sun, w = sun visibility at camera (0..1)
   sunColor: vec4f,          // direct illuminance at the ground (lux, rgb), w = exposure
-  fog: vec4f,               // x = fog density scale, y = height falloff, z = base height, w = unused
+  fog: vec4f,               // x = fog density scale, y = height falloff, z = base height, w = sine of the sun's elevation
   wind: vec4f,              // xy = direction (xz plane), z = strength, w = gust phase
   misc: vec4f,              // x = tan(fovX/2), y = tan(fovY/2), z = rain falling (0..1), w = water on the track (0 dry .. 1 soaked)
   misc2: vec4f,             // x = texture gradient scale (< 1 sharpens mips when upscaling), y = debug mode, z = history reset, w = render scale
   prevDt: vec4f,            // x = the previous frame's dt: motion vectors kept from it scale by camFwd.w / prevDt.x
-  pad: vec4f,               // x = shutter
+  pad: vec4f,               // x = shutter, y = 1 when the light (sunDir, sunColor) is the moon's
   outSize: vec4f,           // display (post) resolution: w, h, 1/w, 1/h; the scene renders at size and TAA upsamples
   tracks: vec4f,            // wheel-track map (tracks.js): xy = world xz of its corner, z = 1 / span (m), w = 1 when it holds anything
+  rain: vec4f,              // rain occlusion map: xy = world xz of its corner, z = 1 / size (m), w = 1 when rendered
+  preExp: vec4f,            // pre-exposure of the HDR targets (hdr3): x = this frame's, y = last frame's, z = x / y, w = 1 / y
 }`;
 
 const WGSL_COMMON = /* wgsl */`
@@ -55,7 +59,13 @@ const PI = 3.14159265358979;
 // compiler folds away as an fpclass check)
 fn finite3(v: vec3f) -> vec3f { return select(v, vec3f(0.0), ((bitcast<vec3u>(v) + vec3u(0x00800000u)) & vec3u(0x7f800000u)) == vec3u(0u)); }
 fn finite4(v: vec4f, fb: vec4f) -> vec4f { return select(v, fb, ((bitcast<vec4u>(v) + vec4u(0x00800000u)) & vec4u(0x7f800000u)) == vec4u(0u)); }
-// radiance for a 16-bit float target: finite, and below half precision's 65504 (Metal stores anything above as inf)
+// radiance for a 16-bit float target: finite, and below half precision's 65504 (Metal stores anything above as inf).
+// The scene's HDR targets (lit, hdr, the TAA history and the post chain after it) hold radiance pre-exposed, times
+// view.preExp.x (renderer.js), as Unreal's PreExposure does (Unreal Engine 4.25 documentation, "Pre-Exposure"): in
+// nits, a 16-bit float holds nothing above 65504, which clipped the sun's disc (1.6e9 nits) and a floodlight's face
+// to a few stops above white and took their glare and ghosts with them. Scaled near the image's own exposure, the same
+// 16 bits span the night sky's 1e-4 nits and the sun alike. Writers pass hdr3(radiance * view.preExp.x); a reader of
+// last frame's target divides by view.preExp.y (or scales by preExp.z to this frame's).
 fn hdr3(v: vec3f) -> vec3f { return min(finite3(v), vec3f(6.0e4)); }
 const TAU = 6.28318530717959;
 fn sat(x: f32) -> f32 { return clamp(x, 0.0, 1.0); }
@@ -76,6 +86,28 @@ fn vnoise2(p: vec2f) -> f32 {
 fn ign(pix: vec2f, frame: f32) -> f32 {
   let p = pix + 5.588238 * (frame % 64.0);
   return fract(52.9829189 * fract(0.06711056 * p.x + 0.00583715 * p.y));
+}
+// Dithered LOD cross-fade (render/lod.js; Unity's LODDitheringTransition, UE's dithered LOD transition): share > 0,
+// this draw is the incoming LOD and keeps that share of the pixels; share < 0, it is the outgoing one and keeps exactly
+// the others (the same noise, complementary threshold: every pixel is covered by one LOD, never both or neither);
+// 0, no fade. The noise moves every frame so the temporal resolve averages the two LODs.
+fn lodFadeKeep(pix: vec2f, frame: f32, share: f32) -> bool {
+  if (share == 0.0) { return true; }
+  let n = ign(pix, frame);
+  return select(n >= -share, (n < share), (share > 0.0));
+}
+// Two-dimensional sample for a pixel and frame, for a stochastic ray that the temporal passes accumulate: per pixel an
+// R2 sequence over the frames (Roberts 2018, the plastic constant's additive recurrence: low discrepancy in 2D however
+// many frames are taken, where a hash per frame is white noise that converges as 1 / sqrt(n)), started at an offset
+// from two interleaved-gradient-noise patterns (Jimenez 2014), so neighbouring pixels take well-spread points of it
+// (Cranley-Patterson rotation). Low discrepancy over time and blue-ish over space: the two properties of
+// spatiotemporal blue noise (Wolfe et al., "Spatiotemporal Blue Noise Masks", EGSR 2022), without a texture. (The
+// frame index wraps at 4096 to keep fract() exact; the recurrence is irrational, so it never locks to the jitter's
+// eight-phase cycle.)
+fn ldNoise2(pix: vec2f, frame: f32) -> vec2f {
+  let k = f32(u32(max(frame, 0.0)) & 4095u);
+  let s = vec2f(ign(pix, 0.0), ign(pix.yx + vec2f(23.0, 61.0), 0.0));
+  return fract(s + k * vec2f(0.7548776662, 0.5698402910));
 }
 fn hg(c: f32, g: f32) -> f32 { let g2 = g * g; return (1.0 - g2) / (4.0 * PI * pow(max(1.0 + g2 - 2.0 * g * c, 1e-4), 1.5)); }
 
@@ -146,12 +178,23 @@ fn velocityFrom(cur: vec4f, prev: vec4f) -> vec2f {
   let v = (cur.xy / max(cur.w, 1e-4) - prev.xy / max(prev.w, 1e-4)) * vec2f(0.5, -0.5);
   return clamp(finite4(vec4f(v, 0.0, 0.0), vec4f(0.0)).xy, vec2f(-2.0), vec2f(2.0));
 }
+// Specular anti-aliasing (Tokuyoshi & Kaplanyan 2019): the GGX lobe widened by the variance of the shading normal
+// across the pixel (alpha^2 += min(2 sigma^2, 0.18), sigma^2 a quarter of the summed squared screen derivatives), so
+// normal-mapped detail smaller than a pixel (asphalt aggregate, gravel, brushed metal, foliage) reads as the rougher
+// surface it averages to instead of glinting pixel by pixel and crawling in motion. (Derivatives taken in whatever
+// control flow the material branch left; a quad straddling two materials gets a little extra roughness at most.)
+@diagnostic(off, derivative_uniformity)
+fn specAA(n: vec3f, r: f32) -> f32 {
+  let dx = dpdx(n); let dy = dpdy(n);
+  let a2 = r * r * r * r + min(0.5 * (dot(dx, dx) + dot(dy, dy)), 0.18);
+  return sqrt(sqrt(min(a2, 1.0)));
+}
 fn packG(s: Surface, vel: vec2f) -> GOut {
   var o: GOut;
   o.albedo = vec4f(finite3(s.albedo), 1.0);
   let nl = dot(s.N, s.N);
   let n = select(vec3f(0.0, 1.0, 0.0), s.N * inverseSqrt(max(nl, 1e-30)), nl > 1e-20);
-  o.normal = vec4f(octEncode(n), clamp(s.roughness, 0.03, 1.0), sat(s.metallic));
+  o.normal = vec4f(octEncode(n), clamp(specAA(n, s.roughness), 0.03, 1.0), sat(s.metallic));
   o.material = vec4f(s.model / 255.0, sat(s.param), sat(s.ao), emissiveEncode(s.emissive));
   o.velocity = vel;
   return o;
@@ -167,6 +210,7 @@ const WGSL_FRAME_BINDINGS = /* wgsl */`
 @group(0) @binding(5) var matNormal: texture_2d_array<f32>;    // rg normal.xy, b roughness, a ao
 @group(0) @binding(6) var trackTex: texture_2d<f32>;           // wheel tracks around the camera (tracks.js)
 @group(0) @binding(7) var waterTex: texture_2d<f32>;           // the water film's simulated depth around the camera
+@group(0) @binding(8) var rainOcc: texture_depth_2d;           // the venue's top surfaces from above (see View.rain)
 // What the wheels have left at a point on the ground (see tracks.js): on gravel r, a = the rut; on grass g = pressed
 // flat, a = torn; on asphalt r = rubber. Each 0..1; nothing outside the map, fading in over its last few metres.
 fn wheelTracks(xz: vec2f) -> vec4f {
@@ -201,6 +245,7 @@ function frameBindGroupLayout() {
       { binding: 5, visibility: GPUShaderStage.FRAGMENT, texture: { sampleType: 'float', viewDimension: '2d-array' } },
       { binding: 6, visibility: VF, texture: { sampleType: 'float', viewDimension: '2d' } },
       { binding: 7, visibility: GPUShaderStage.FRAGMENT, texture: { sampleType: 'float', viewDimension: '2d' } },
+      { binding: 8, visibility: GPUShaderStage.FRAGMENT, texture: { sampleType: 'depth', viewDimension: '2d' } },
     ],
   });
   return frameLayout;
@@ -218,9 +263,78 @@ function frameBindGroup(viewBuffer, textures) {
       { binding: 5, resource: textures.matNormal.createView({ dimension: '2d-array' }) },
       { binding: 6, resource: textures.tracksView },
       { binding: 7, resource: textures.waterView },
+      { binding: 8, resource: textures.rainOccView },
     ],
   });
 }
+
+// Rain on a surface (needs the frame bindings and the G-buffer chunk). Lagarde 2012, "Water drop 2: rendering wet
+// surfaces", after Lekner & Dorf 1988: a porous material (rough dielectrics: concrete, soil, bark, paint gone chalky)
+// soaks up water, and light trapped in the water filling its pores by total internal reflection darkens it to about
+// half; any surface, porous or sealed, gathers a film of water over its roughness, more on flat ground than on a wall
+// it drains from. Wet foliage darkens a little and takes a sheen. What stands above a surface keeps it dry: the rain
+// occlusion map holds the venue's top surfaces seen from straight above (a roof, a stand, the pit building); a wall is
+// tested a metre and a half out from its face, where the rain falls past it. Undersides stay dry.
+const WGSL_WET = /* wgsl */`
+fn rainExposure(p: vec3f, N: vec3f) -> f32 {
+  if (view.rain.w < 0.5) { return 1.0; }
+  let q = p + vec3f(N.x, 0.0, N.z) * 1.6;
+  let uv = (q.xz - view.rain.xy) * view.rain.z;
+  if (any(uv <= vec2f(0.0)) || any(uv >= vec2f(1.0))) { return 1.0; }
+  let dim = vec2i(textureDimensions(rainOcc));
+  let c = uv * vec2f(dim) - 0.5; let i = vec2i(floor(c)); let f = fract(c);
+  var s = 0.0;
+  for (var k = 0; k < 4; k++) {
+    let o = vec2i(k & 1, k >> 1);
+    let top = ${RAIN_TOP}.0 - textureLoad(rainOcc, clamp(i + o, vec2i(0), dim - 1), 0) * ${RAIN_RANGE}.0;
+    let w = select(1.0 - f.x, f.x, o.x == 1) * select(1.0 - f.y, f.y, o.y == 1);
+    s += w * smoothstep(-1.5, -0.4, q.y - top);          // (bilinear over the test: a soft line under an eave)
+  }
+  return s;
+}
+fn wetAmount(s: Surface, p: vec3f, occluded: bool) -> f32 {
+  if (view.misc.w <= 0.001 || s.emissive > 0.0) { return 0.0; }
+  var wet = view.misc.w * smoothstep(-0.35, 0.1, s.N.y);
+  if (occluded && wet > 0.0) { wet *= rainExposure(p, s.N); }
+  return wet;
+}
+fn wetSurface(s0: Surface, wet: f32) -> Surface {
+  var s = s0;
+  if (wet <= 0.001) { return s; }
+  if (s.model == ${MODEL.FOLIAGE}.0 || s.model == ${MODEL.GRASS}.0) {
+    // a film of water on a leaf is a smooth dielectric skin over the waxy cuticle: the sheen of a wet leaf is that
+    // of water, a lobe about as narrow as roughness 0.2 (Bousquet et al. 2005, specular reflection of leaves)
+    s.albedo *= mix(1.0, 0.8, wet);
+    s.roughness = mix(s.roughness, min(s.roughness, 0.2), wet);
+    return s;
+  }
+  let porous = (1.0 - s.metallic) * smoothstep(0.3, 0.75, s.roughness);
+  s.albedo *= mix(1.0, 0.5, porous * wet);
+  let film = wet * mix(0.6, 1.0, smoothstep(0.4, 0.9, s.N.y));
+  s.roughness = mix(s.roughness, mix(0.06, 0.22, porous), film * mix(1.0, 0.75, porous));
+  return s;
+}
+fn wetten(s0: Surface, p: vec3f, occluded: bool) -> Surface { return wetSurface(s0, wetAmount(s0, p, occluded)); }
+// Standing water (Lagarde 2013, "Water drop 3b: physically based wet surfaces"): rain fills a surface's relief from
+// the bottom up. On level ground the water first lies in the grooves between grains, where the relief shows through
+// a flattened, glossier surface, then closes over them into a puddle: a still sheet with the ground's own normal (Ng)
+// and the roughness of water over the soaked ground. h: the relief height at the pixel (0..1, the layer's height
+// map); pool: how much water the spot gathers (0 where it drains, 1 in a hollow on level ground). turf: the share of
+// the ground under grass or a canopy, whose surface is a tangle of wet blades and needles at every angle rather than
+// a film over a grain: it darkens as foliage does and keeps its roughness (no mirror sheet over a wet meadow).
+fn wettenPooled(s0: Surface, p: vec3f, occluded: bool, h: f32, pool: f32, Ng: vec3f, turf: f32) -> Surface {
+  let wet = wetAmount(s0, p, occluded);
+  var s = wetSurface(s0, wet);
+  s.albedo = mix(s.albedo, s0.albedo * mix(1.0, 0.8, wet), turf);
+  s.roughness = mix(s.roughness, mix(s0.roughness, min(s0.roughness, 0.6), wet), turf);
+  let lvl = wet * pool * smoothstep(0.94, 0.985, Ng.y) * 1.15;
+  if (lvl <= 0.001) { return s; }
+  let groove = smoothstep(h - 0.3, h, lvl);
+  let sheet = smoothstep(h - 0.02, h + 0.06, lvl);
+  s.N = normalize(mix(s.N, Ng, max(groove * 0.5, sheet)));
+  s.roughness = mix(mix(s.roughness, min(s.roughness, 0.1), groove), 0.02, sheet);
+  return s;
+}`;
 
 // Material-layer helpers shared by terrain and road shaders (need the frame bindings).
 const WGSL_LAYERS = /* wgsl */`
@@ -284,6 +398,8 @@ function transparentTargets() {
   return [
     { format: HDR_FORMAT, blend: { color: { srcFactor: 'one', dstFactor: 'one-minus-src-alpha' }, alpha: { srcFactor: 'zero', dstFactor: 'one' } } },
     { format: GBUFFER_FORMATS[3], blend: { color: { srcFactor: 'src-alpha', dstFactor: 'one-minus-src-alpha' }, alpha: { srcFactor: 'zero', dstFactor: 'one' } } },
+    // FSR's reactive (r) and transparency & composition (g) masks (fsr3.js), the largest of the layers
+    { format: 'rg8unorm', blend: { color: { operation: 'max', srcFactor: 'one', dstFactor: 'one' }, alpha: { operation: 'max', srcFactor: 'one', dstFactor: 'one' } } },
   ];
 }
 const DEPTH_MAIN = { format: DEPTH_FORMAT, depthWriteEnabled: true, depthCompare: 'greater' };
@@ -357,4 +473,4 @@ fn prevDepth(q: vec2i, od: vec2i, z: f32, scale: i32) -> f32 {
 // ---- shared pass helpers ----
 function halton(i, b) { let f = 1, r = 0; while (i > 0) { f /= b; r += f * (i % b); i = Math.floor(i / b); } return r; }
 
-export { GBUFFER_FORMATS, DEPTH_FORMAT, HDR_FORMAT, SHADOW_FORMAT, MODEL, VIEW_FLOATS, V, WGSL_VIEW, WGSL_COMMON, WGSL_GBUFFER, WGSL_FRAME_BINDINGS, frameBindGroupLayout, frameBindGroup, WGSL_LAYERS, VERTEX_LAYOUT, gbufferTargets, transparentTargets, DEPTH_MAIN, DEPTH_READ, depthShadow, shadowPrimitive, WGSL_BRDF, WGSL_VIEW_RAY, WGSL_TEMPORAL, halton };
+export { RAIN_TOP, RAIN_RANGE, WGSL_WET, GBUFFER_FORMATS, DEPTH_FORMAT, HDR_FORMAT, SHADOW_FORMAT, MODEL, VIEW_FLOATS, V, WGSL_VIEW, WGSL_COMMON, WGSL_GBUFFER, WGSL_FRAME_BINDINGS, frameBindGroupLayout, frameBindGroup, WGSL_LAYERS, VERTEX_LAYOUT, gbufferTargets, transparentTargets, DEPTH_MAIN, DEPTH_READ, depthShadow, shadowPrimitive, WGSL_BRDF, WGSL_VIEW_RAY, WGSL_TEMPORAL, halton };

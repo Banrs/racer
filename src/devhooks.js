@@ -70,6 +70,7 @@ function installDevHooks(app, { canvas, frame, flowTick, feedAudio, handlers, sw
   }
   // Renders views into one contact sheet and stores it under shots/ via the dev server.
   // views: [{ pos, target } | { s, d, h, ahead, d2, h2 } | { game: true }, ...], each with an optional fn() run first
+  // and optional probe uvs whose radiance (nits) is stored on the view as nits
   app.sheet = async (name, views, cols = 2, w = 960, h = 540, frames = 12) => {
     const rows = Math.ceil(views.length / cols);
     const sheet = document.createElement('canvas');
@@ -86,6 +87,7 @@ function installDevHooks(app, { canvas, frame, flowTick, feedAudio, handlers, sw
         if (v.fn) v.fn();
         app.renderer.resetHistory = true;
         for (let k = 0; k < frames; k++) frame(1 / 60);
+        if (v.probe) v.nits = await app.pixels(v.probe);     // (uvs: the HDR radiance there, kept on the view)
         ctx.drawImage(canvas, (i % cols) * w, Math.floor(i / cols) * h);
       }
     } finally {
@@ -156,8 +158,9 @@ function installDevHooks(app, { canvas, frame, flowTick, feedAudio, handlers, sw
     const a = app.track.toWorld(s, 0), S = app.renderer.sunDir, c = Math.cos(yaw), sn = Math.sin(yaw);
     app.look([a[0], a[1] + h, a[2]], [a[0] + (S[0] * c - S[2] * sn) * 100, a[1] + h + S[1] * 100 + 3, a[2] + (S[0] * sn + S[2] * c) * 100]);
   } });
-  // Sets the evening directly while the game is paused (developer sheets).
-  app.dusk = (t) => { const g = app.game; g.evening = g.eveningTarget = t; app.setEvening(t); app.renderer.farfield.dirty = true; };
+  // Sets the evening directly while the game is paused (developer sheets). (The race's own arc is pinned to it too:
+  // on the grid the race pulls the evening back toward the start of its arc every frame.)
+  app.dusk = (t) => { const g = app.game; g.evening = g.eveningTarget = t; if (g.sunArc) g.sunArc = [t, t]; app.setEvening(t); app.renderer.farfield.dirty = true; };
   // Circuit switch as the title menu does it (also persists the choice); resolves when the new world is up.
   app.switchCircuit = async (id) => { app.ui.setSetting('circuit', id); if (app.flow !== 'title') await switchCircuit(id); else while (isSwitching() || app.switching) await new Promise((r) => setTimeout(r, 50)); return { id: app.world.id, ms: app.timings.switch, mem: { ...gpu.mem } }; };
   app.gpuMem = () => ({ ...gpu.mem });
@@ -174,7 +177,8 @@ function installDevHooks(app, { canvas, frame, flowTick, feedAudio, handlers, sw
     const h = new Uint16Array(buf.getMappedRange().slice(0));
     buf.unmap(); buf.destroy();
     const f16 = (x) => { const e = (x >> 10) & 31, m = x & 1023, s = x >> 15 ? -1 : 1; return s * (e === 0 ? m / 1024 * 2 ** -14 : e === 31 ? Infinity : (1 + m / 1024) * 2 ** (e - 15)); };
-    return uvs.map((_, i) => [0, 1, 2].map((c) => Math.round(f16(h[i * 128 + c]))));
+    // (the target holds radiance pre-exposed: back to nits)
+    return uvs.map((_, i) => [0, 1, 2].map((c) => Math.round(f16(h[i * 128 + c]) / (r.preExp || 1))));
   };
   // Graphics benchmark: median GPU frame time (ms, native resolution, no upscaling) for every quality x size x view,
   // in a race paused 9 s after the start. views: sheet views (default: chase camera, pit straight, forest straight).

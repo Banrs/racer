@@ -15,6 +15,10 @@ const FOLIAGE_TRANS = [0.45, 0.4, 0.65, 0.45, 0.75, 0.8, 0.7, 0.85, 0.75, 0.15];
 const W = 256, H = 512;          // card space the branchlets are built in
 const BAKE = 2;                   // texels per card unit: needles are a couple of units wide and keep their outline
 
+// Leaf colours are sRGB, set so their linear values follow measured leaf reflectance (LOPEX93 leaf database,
+// PROSPECT model, Jacquemoud & Baret 1990): the green peak of a fresh broad leaf or larch needle is about 0.10-0.13
+// over the sRGB green band, chlorophyll holds blue to about a third of that and red to about half; spruce and fir
+// needles are darker (green about 0.06). Brighter or more saturated foliage reads lime under a white lamp.
 const lin = (c) => Math.pow(c / 255, 2.2);
 // Primitive list: per vertex base xyz, offset xy (fattened in the under-pass), normal xy, thickness, rgb (linear)
 class Prims {
@@ -112,7 +116,7 @@ function conifer(P, rnd, o) {
 }
 
 function larch(P, rnd) {
-  const o = { dark: [42, 70, 28], mid: [70, 104, 40], light: [106, 140, 60] };
+  const o = { dark: [41, 64, 37], mid: [59, 85, 50], light: [71, 99, 59] };
   const rosette = (x, y, r, z) => {
     const n = 14 + Math.floor(rnd() * 12);
     for (let k = 0; k < n; k++) {
@@ -142,7 +146,7 @@ function larch(P, rnd) {
 
 // maritime pine: forked twigs whose outer half carries long paired needles in a brush
 function pineTuft(P, rnd) {
-  const c = { dark: [32, 48, 30], mid: [52, 74, 44], light: [84, 104, 62] };
+  const c = { dark: [32, 48, 30], mid: [52, 74, 47], light: [75, 97, 62] };
   const brush = (x, y, a, len) => {
     const ex = x + Math.cos(a) * len, ey = y + Math.sin(a) * len;
     P.seg(x, y, ex, ey, 4, 2.5, [112, 76, 48], [120, 86, 54], 0.2, 0.25, 0.2, 0.6);
@@ -203,20 +207,20 @@ function leafSpray(P, rnd, o) {
 }
 
 function fern(P, rnd) {
-  const dark = [44, 80, 24], light = [96, 138, 48];
+  const dark = [39, 71, 34], light = [69, 99, 56];
   let x = 128, y = 0, a = Math.PI / 2 + 0.05;
   const N = 34;
   for (let i = 0; i < N; i++) {
     const f = i / N, seg = (H * 0.96) / N;
     const nx = x + Math.cos(a) * seg, ny = y + Math.sin(a) * seg;
-    P.seg(x, y, nx, ny, 4.5 * (1 - f) + 1.2, 4.5 * (1 - f - 1 / N) + 1.2, [70, 96, 40], [70, 96, 40], 0.3, 0.3, 0.3, 0.6);
+    P.seg(x, y, nx, ny, 4.5 * (1 - f) + 1.2, 4.5 * (1 - f - 1 / N) + 1.2, [62, 85, 48], [62, 85, 48], 0.3, 0.3, 0.3, 0.6);
     if (f > 0.08) {
       const plen = 118 * Math.pow(Math.sin(Math.PI * Math.min(1, (f - 0.05) * 1.02)), 0.8) * (1 - f * 0.35);
       for (const side of [-1, 1]) {
         const pa = a - side * (1.15 - f * 0.25) + (rnd() - 0.5) * 0.08;
         const pn = Math.max(3, Math.floor(plen / 8));
         // pinna: rachilla with alternating pinnules
-        P.seg(x, y, x + Math.cos(pa) * plen, y + Math.sin(pa) * plen, 1.6, 0.8, [80, 110, 46], [80, 110, 46], 0.4, 0.4, 0.4);
+        P.seg(x, y, x + Math.cos(pa) * plen, y + Math.sin(pa) * plen, 1.6, 0.8, [65, 90, 50], [65, 90, 50], 0.4, 0.4, 0.4);
         for (let j = 0; j < pn; j++) {
           const g = (j + 0.5) / pn, qx = x + Math.cos(pa) * plen * g, qy = y + Math.sin(pa) * plen * g;
           const pl = 14 * (1 - g * 0.65) * (0.8 + 0.4 * rnd()) * (0.6 + 0.4 * Math.sin(Math.PI * Math.min(1, f * 1.3)));
@@ -258,18 +262,18 @@ function deadTwigs(P, rnd) {
 
 function build(layer) {
   const P = new Prims(), rnd = mulberry32(4242 + layer * 131);
-  const spruceN = { step: 2.4, per: 3, len: 11, wid: 2.4, ang: 1.0, up: 0.85, dark: [12, 26, 16], mid: [24, 46, 28], light: [46, 72, 42], fresh: 0.16, fresh_c: [78, 110, 54], twig: [74, 52, 36], th: 0.35 };
+  const spruceN = { step: 2.4, per: 3, len: 11, wid: 2.4, ang: 1.0, up: 0.85, dark: [12, 26, 16], mid: [24, 46, 28], light: [46, 72, 42], fresh: 0.16, fresh_c: [71, 99, 59], twig: [74, 52, 36], th: 0.35 };
   switch (layer) {
     case FOLIAGE.SPRUCE: conifer(P, rnd, { first: 20, gap: 27, side: 104, taper: 0.5, sideAng: 0.95, gap3: 18, wave: 0.7, n: spruceN }); break;
     case FOLIAGE.FIR: conifer(P, rnd, { first: 22, gap: 31, side: 96, taper: 0.5, sideAng: 1.1, gap3: 34, wave: 2.1,
-      n: { step: 2.4, per: 2, len: 16, wid: 3.0, ang: 1.35, up: 0.1, dark: [11, 28, 18], mid: [20, 46, 28], light: [38, 70, 44], fresh: 0.14, fresh_c: [70, 108, 58], twig: [80, 64, 44], th: 0.35 } }); break;
+      n: { step: 2.4, per: 2, len: 16, wid: 3.0, ang: 1.35, up: 0.1, dark: [11, 28, 18], mid: [20, 46, 28], light: [38, 70, 44], fresh: 0.14, fresh_c: [65, 95, 58], twig: [80, 64, 44], th: 0.35 } }); break;
     case FOLIAGE.LARCH: larch(P, rnd); break;
     case FOLIAGE.PINE: pineTuft(P, rnd); break;
-    case FOLIAGE.OAK: leafSpray(P, rnd, { node: 34, len: 66, aspect: 0.55, petiole: 0.08, spread: 0.9, dark: [30, 54, 18], light: [86, 112, 40], twig: [74, 60, 44], th: 0.6, outline: OUT.oak, fold: 0.3, branch: 0.55, extra: true }); break;
-    case FOLIAGE.POPLAR: leafSpray(P, rnd, { node: 24, len: 50, aspect: 0.95, petiole: 0.55, spread: 1.0, dark: [40, 72, 26], light: [104, 140, 50], twig: [96, 90, 70], th: 0.7, outline: OUT.poplar, fold: 0.2, branch: 0.35 }); break;
-    case FOLIAGE.HEDGE: leafSpray(P, rnd, { node: 16, len: 30, aspect: 0.6, petiole: 0.15, spread: 1.0, dark: [30, 58, 20], light: [92, 126, 44], twig: [70, 56, 42], th: 0.65, outline: OUT.oval, fold: 0.35, branch: 0.8, extra: true }); break;
+    case FOLIAGE.OAK: leafSpray(P, rnd, { node: 34, len: 66, aspect: 0.55, petiole: 0.08, spread: 0.9, dark: [31, 54, 28], light: [65, 92, 52], twig: [74, 60, 44], th: 0.6, outline: OUT.oak, fold: 0.3, branch: 0.55, extra: true }); break;
+    case FOLIAGE.POPLAR: leafSpray(P, rnd, { node: 24, len: 50, aspect: 0.95, petiole: 0.55, spread: 1.0, dark: [39, 65, 35], light: [70, 99, 58], twig: [96, 90, 70], th: 0.7, outline: OUT.poplar, fold: 0.2, branch: 0.35 }); break;
+    case FOLIAGE.HEDGE: leafSpray(P, rnd, { node: 16, len: 30, aspect: 0.6, petiole: 0.15, spread: 1.0, dark: [34, 59, 30], light: [67, 93, 53], twig: [70, 56, 42], th: 0.65, outline: OUT.oval, fold: 0.35, branch: 0.8, extra: true }); break;
     case FOLIAGE.FERN: fern(P, rnd); break;
-    case FOLIAGE.BUSH: leafSpray(P, rnd, { node: 22, len: 40, aspect: 0.62, petiole: 0.1, spread: 0.95, dark: [34, 66, 22], light: [96, 132, 46], twig: [80, 58, 40], th: 0.65, outline: OUT.oval, fold: 0.3, branch: 0.7, extra: true }); break;
+    case FOLIAGE.BUSH: leafSpray(P, rnd, { node: 22, len: 40, aspect: 0.62, petiole: 0.1, spread: 0.95, dark: [37, 62, 33], light: [68, 95, 55], twig: [80, 58, 40], th: 0.65, outline: OUT.oval, fold: 0.3, branch: 0.7, extra: true }); break;
     default: deadTwigs(P, rnd);
   }
   return P;

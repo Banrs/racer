@@ -33,14 +33,15 @@ configureTerrain(ARVENNE.env);
 
 // Lake outline (world x, z) from the circuit's env.lake: fixed points, then a shore that follows part of the
 // circuit (the fill around the road then forms the actual bank, so the water always ends a natural distance from
-// the barriers), then more fixed points. No lake: one point far away.
+// the barriers), then more fixed points. No lake: one point far away. The third value of each point is how free
+// the outline is to wander there (lakeSdf): 1 on the fixed points, 0 along the circuit's shore.
 function lakePolygon(track, lake) {
-  if (!lake) return [[1e6, 1e6]];
-  const pts = lake.before.map((p) => p.slice());
+  if (!lake) return [[1e6, 1e6, 0]];
+  const pts = lake.before.map((p) => [p[0], p[1], 1]);
   const sh = lake.shore, s0 = track.sOf(sh.from), s1 = track.sOf(sh.to);
   const f = {};
-  for (let s = s0; s <= s1; s += sh.step) { track.frame(s, f); pts.push([f.x + f.lx * sh.offset, f.z + f.lz * sh.offset]); }
-  pts.push(...lake.after.map((p) => p.slice()));
+  for (let s = s0; s <= s1; s += sh.step) { track.frame(s, f); pts.push([f.x + f.lx * sh.offset, f.z + f.lz * sh.offset, 0]); }
+  pts.push(...lake.after.map((p) => [p[0], p[1], 1]));
   return pts;
 }
 
@@ -144,6 +145,7 @@ fn texBil(t: texture_2d<f32>, px: vec2f) -> vec4f {
   return mix(mix(a, b, f.x), mix(c, d, f.x), f.y);
 }`;
 
+const LAKE_WARP = [500, 900, 1100, 1200];   // the outline's largest octave: amplitude and scale (m); its bend: amplitude, scale
 const WGSL_GEN = /* wgsl */`
 ${WGSL_COMMON}
 ${WGSL_GEN_STRUCT}
@@ -196,24 +198,55 @@ fn envelope(theta: f32) -> vec3f {
   let f = fract(t); let u = f * f * (3.0 - 2.0 * f);
   return mix(gen.env[i].xyz, gen.env[j].xyz, u);
 }
-// signed distance to the lake outline: negative inside the water
-fn lakeSdf(p: vec2f) -> f32 {
+// signed distance to the lake's polygon (x, negative inside the water) and how free the outline is to wander at the
+// nearest point of it (y: 0 along the circuit's shore .. 1)
+fn lakePoly(p: vec2f) -> vec2f {
   let n = i32(gen.lakeCount);
   var d = dot(p - lakePts[0].xy, p - lakePts[0].xy);
+  var fw = lakePts[0].z;
   var s = 1.0;
   var j = n - 1;
   for (var i = 0; i < n; i++) {
     let vi = lakePts[i].xy; let vj = lakePts[j].xy;
     let e = vj - vi; let w = p - vi;
-    let b = w - e * clamp(dot(w, e) / max(dot(e, e), 1e-6), 0.0, 1.0);
-    d = min(d, dot(b, b));
+    let t = clamp(dot(w, e) / max(dot(e, e), 1e-6), 0.0, 1.0);
+    let b = w - e * t;
+    let db = dot(b, b);
+    if (db < d) { d = db; fw = mix(lakePts[i].z, lakePts[j].z, t); }
     let c1 = p.y >= vi.y; let c2 = p.y < vj.y; let c3 = e.x * w.y > e.y * w.x;
     if ((c1 && c2 && c3) || (!c1 && !c2 && !c3)) { s = -s; }
     j = i;
   }
-  return s * sqrt(d);
+  return vec2f(s * sqrt(d), fw);
 }
-fn lakeBed(sd: f32) -> f32 { return -min(1.3 + 0.075 * (-sd), 46.0); }
+fn fbmC(p: vec2f) -> f32 { return ((nz(p) - 0.5) + 0.5 * (nz(p * 2.03 + vec2f(7.3, 1.9)) - 0.5) + 0.25 * (nz(p * 4.1 + vec2f(3.7, 8.2)) - 0.5)) * 1.6; }
+// Signed distance to the lake outline: negative inside the water. A glacial lake's shore is no ellipse: bays and
+// headlands at every scale, from the spurs of the valley sides (hundreds of metres) to the coves between rock ribs
+// and the bars of a beach (tens). The polygon is warped by three octaves of noise at those scales, a shoreline whose
+// roughness grows with the scale as a fractal coast does (Mandelbrot 1967; lake shorelines have a development and
+// fractal dimension of about 1.1 to 1.3, Hakanson 1981 "A Manual of Lake Morphometry"); not along the circuit's shore,
+// where the road and its fill are the bank. Its overall measure is the shoreline development D_L = L / (2 sqrt(pi A))
+// (Hutchinson 1957, A Treatise on Limnology; 1 for a circle): glacial and moraine-dammed lakes of the Alps measure
+// about 1.5 to 3, so the largest octave (LAKE_WARP) sets bays and headlands of half a kilometre to a kilometre and a
+// half, which brings the lake from about 1.07 to about 2 (measured on the baked heights).
+fn lakeSdf(p: vec2f) -> f32 { return lakeSdfFrom(p, lakePoly(p)); }
+fn lakeSdfFrom(p: vec2f, r: vec2f) -> f32 {
+  if (r.y <= 0.0 || abs(r.x) > ${LAKE_WARP[0] + LAKE_WARP[2] + 200}.0) { return r.x; }
+  // (the outline is first drawn through a plane bent at the kilometre scale, which turns the even curve of the
+  // polygon into arms and lobes without tearing it, then offset by the octaves below)
+  let q = p + vec2f(fbmC(p / ${LAKE_WARP[3]}.0 + vec2f(2.8, 7.1)), fbmC(p / ${LAKE_WARP[3]}.0 + vec2f(6.4, 1.5))) * ${LAKE_WARP[2]}.0 * r.y;
+  let rq = lakePoly(q).x;
+  let warp = fbmC(p / ${LAKE_WARP[1]}.0 + vec2f(9.2, 0.4)) * ${LAKE_WARP[0]}.0 + fbmC(p / 600.0 + vec2f(4.1, 2.7)) * 60.0 + fbmC(p / 150.0 + vec2f(1.3, 9.1)) * 18.0 + fbmC(p / 40.0 + vec2f(6.6, 3.2)) * 4.0;
+  return rq + warp * r.y;
+}
+// Bed of the lake at signed distance sd (<= 0) from the shore. The side slope of a lake basin is not one gradient:
+// gentle where a valley floor or a delta runs out into the water, steep where a rock wall plunges in; in Alpine lakes
+// the marginal slopes run from about 2 to 9 degrees (Hakanson 1981), here 0.03 to 0.15, varying along the shore. The
+// basin's flat floor lies at 46 m.
+fn lakeGrad(p: vec2f) -> f32 {
+  return mix(0.03, 0.15, smoothstep(0.3, 0.72, nz(p / 1300.0 + vec2f(2.2, 5.4)) * 0.7 + nz(p / 380.0 + vec2f(8.8, 0.6)) * 0.3));
+}
+fn lakeBed(sd: f32, p: vec2f) -> f32 { return -min(1.3 + lakeGrad(p) * (-sd), 46.0); }
 `;
 
 // Alpine valley: mountains by compass direction around the lake.
@@ -243,8 +276,11 @@ fn landHeight(p: vec2f) -> f32 {
 fn landMask(p: vec2f) -> f32 { return smoothstep(-0.03, 0.16, alpineFrame(p).z); }
 fn farLand(p: vec2f, land: f32) -> f32 {
   let sd = lakeSdf(p);
-  let k = smoothstep(30.0, -18.0, sd);
-  return mix(land, lakeBed(min(sd, 0.0)), k);
+  // (the valley floor meets the water in a bank some hundred metres wide, the wave-cut slope and the beach of a lake
+  // whose level moves by a metre or two through the year, about 1 in 8, not a 20 m wall that the far map's 12 m
+  // texels draw as a staircase)
+  let k = smoothstep(95.0, -25.0, sd);
+  return mix(land, lakeBed(min(sd, 0.0), p), k);
 }`;
 
 // Countryside: the land follows the circuit's own heights (a smooth inverse-distance trend of every few track
@@ -317,13 +353,63 @@ ${G}
   return vec4f(surveyLand(p, landHeight(p)), landMask(p) * (1.0 - surveyMask(p)), 0.0, 1.0);
 }`;
 
+// Fan deltas where the streams reach the lake (needs eroMap). A stream entering still water drops its load at the
+// mouth and builds a fan out into the lake: a nearly level delta plain at the water's edge (gradient about 1 %),
+// ending in a steep front of the coarse foresets at 15 to 25 degrees down to the bed (the Gilbert-type delta of
+// mountain lakes: Gilbert 1885; Nemec 1990, "Aspects of sediment movement on steep delta slopes"). Its size grows with
+// the catchment that feeds it (fan area with drainage area, Bull 1964), here with the erosion's drainage at the mouth.
+// Mouths are the erosion map's texels (fixed in the world, so the fan is a smooth envelope of cones) that lie on the
+// shore and carry a strong flow; the result is the fan surface where it stands above the land, else -1e9.
+const DELTA_DRAIN = [0.62, 0.85];      // erosion drainage (0..1) from which a stream builds a delta, and fully
+const WGSL_LAKE_DELTA = /* wgsl */`
+fn lakeDelta(p: vec2f) -> f32 {
+  let r = lakePoly(p);
+  if (r.y <= 0.02) { return -1.0e9; }
+  let sd = lakeSdfFrom(p, r);
+  if (sd > 260.0 || sd < -640.0) { return -1.0e9; }
+  let g = vec2f(lakeSdf(p + vec2f(8.0, 0.0)) - sd, lakeSdf(p + vec2f(0.0, 8.0)) - sd) / 8.0;
+  let res = vec2i(textureDimensions(eroMap));
+  let texel = gen.farSize / f32(res.x);
+  let c = (p - gen.farOrigin) / texel - 0.5;
+  let ci = vec2i(round(c));
+  let K = 13;
+  var best = -1.0e9;
+  for (var y = -K; y <= K; y++) {
+    for (var x = -K; x <= K; x++) {
+      let ij = ci + vec2i(x, y);
+      let q = gen.farOrigin + (vec2f(ij) + 0.5) * texel;
+      let dq = q - p;
+      let d = length(dq);
+      if (d > f32(K) * texel) { continue; }
+      let sq = sd + dot(g, dq);                                   // the shore distance there, to first order
+      if (sq < -12.0 || sq > 90.0) { continue; }
+      let dr = textureLoad(eroMap, clamp(ij, vec2i(0), res - 1), 0).g;
+      var m = smoothstep(${DELTA_DRAIN[0].toFixed(2)}, ${DELTA_DRAIN[1].toFixed(2)}, dr);
+      if (m <= 0.0) { continue; }
+      // a stream, not the sheet wash of a flat floor: the flow must stand well above that of the ground around it
+      var around = 0.0;
+      for (var k = 0; k < 4; k++) {
+        let o = select(vec2i(0, 1 - 2 * (k & 1)), vec2i(1 - 2 * (k & 1), 0), k < 2) * 3;
+        around += textureLoad(eroMap, clamp(ij + o, vec2i(0), res - 1), 0).g;
+      }
+      m *= smoothstep(0.03, 0.1, dr - around * 0.25);
+      if (m <= 0.0) { continue; }
+      let R = (60.0 + 220.0 * m) * r.y;
+      let h = select(0.9 - 0.01 * d, 0.9 - 0.01 * R - 0.36 * (d - R), d > R);
+      best = max(best, h);
+    }
+  }
+  return best;
+}`;
+
 const FAR_FS = (G) => /* wgsl */`
 ${G}
 @group(1) @binding(0) var eroMap: texture_2d<f32>;
 ${WGSL_ERODED}
+${WGSL_LAKE_DELTA}
 @fragment fn fs_main(in: FsOut) -> @location(0) vec4f {
   let p = gen.farOrigin + in.uv * gen.farSize;
-  return vec4f(surveyLand(p, farLand(p, landEroded(p))), 0.0, 0.0, 1.0);
+  return vec4f(surveyLand(p, max(farLand(p, landEroded(p)), lakeDelta(p))), 0.0, 0.0, 1.0);
 }`;
 
 // Inverse-distance interpolation of the track elevation: the gentle surface the circuit is laid on.
@@ -428,6 +514,7 @@ ${G}
 @group(1) @binding(3) var eroMap: texture_2d<f32>;
 ${E.surveyed ? '@group(1) @binding(4) var corridorHeight: texture_2d<f32>;' : ''}
 ${WGSL_ERODED}
+${WGSL_LAKE_DELTA}
 struct NOut { @location(0) height: vec4f, @location(1) info: vec4f }
 @fragment fn fs_main(in: FsOut) -> NOut {
   let p = gen.nearOrigin + in.uv * gen.nearSize;
@@ -448,8 +535,9 @@ struct NOut { @location(0) height: vec4f, @location(1) info: vec4f }
 ${lake ? `  // lake: only beyond the bank, which keeps a varying distance from the barriers
   let sd = lakeSdf(p);
   let bank = 13.0 + 16.0 * nz(p / 85.0 + vec2f(13.0, 4.0));
-  let lakeK = smoothstep(26.0, -14.0, sd) * select(1.0, smoothstep(bank, bank + 20.0, beyond), has);
-  base = mix(base, lakeBed(min(sd, 0.0)), lakeK);` : ''}
+  let lakeK = smoothstep(95.0, -25.0, sd) * select(1.0, smoothstep(bank, bank + 20.0, beyond), has);   // (the far map's bank: farLand)
+  base = mix(base, lakeBed(min(sd, 0.0), p), lakeK);
+  base = max(base, mix(base, lakeDelta(p), lakeK));` : ''}
   // level building sites (paddock, main grandstand)
 ${E.surveyed ? '' : sites.map(siteWGSL).join(' ')}
 
@@ -518,7 +606,13 @@ fn forestDensity(p: vec2f, h: f32, n: vec3f, e: vec4f) -> f32 {
   let tl = gen.extra.w + (nz(p / 1400.0 + vec2f(5.0, 1.0)) - 0.5) * 300.0 + n.z * 120.0;
   let alt = smoothstep(tl + 60.0, tl - 170.0, h);
   let steep = smoothstep(0.42, 0.24, slope);
-  let patches = nz(p / 430.0 + vec2f(1.0, 4.0)) * 0.55 + nz(p / 130.0 + vec2f(9.0, 2.0)) * 0.3 + nz(p / 41.0) * 0.15;
+  // (the outline of a stand is no smooth blob: windthrow, old grazing and the patchy seeding of a mountain forest
+  // leave it lobed and ragged at every scale, so the patches are read through a warped plane and carry a finer
+  // octave; see the near bake below for the edge's gradient)
+  let wq = p + (vec2f(nz(p / 380.0 + vec2f(2.3, 6.1)), nz(p / 380.0 + vec2f(8.4, 0.7))) - 0.5) * 150.0
+             + (vec2f(nz(p / 95.0 + vec2f(5.5, 3.3)), nz(p / 95.0 + vec2f(1.2, 9.9))) - 0.5) * 40.0;
+  let patches = nz(wq / 430.0 + vec2f(1.0, 4.0)) * 0.55 + nz(wq / 130.0 + vec2f(9.0, 2.0)) * 0.3 + nz(wq / 41.0) * 0.15
+    + (nz(p / 17.0 + vec2f(4.4, 4.4)) - 0.5) * 0.1;
   var d = smoothstep(0.3, 0.5, patches + 0.14 - e.b * 0.9) * alt * steep;
   // avalanche tracks: steep drainage lines stay clear
   d *= 1.0 - smoothstep(0.42, 0.7, e.g) * smoothstep(0.1, 0.22, slope);
@@ -593,7 +687,8 @@ fn hLoad(q: vec2i, m: vec2i) -> f32 { return textureLoad(heightTex, clamp(q, vec
   return vec4f(e.g, e.b, 1.0 - occ / 12.0, e.a);
 }`;
 
-const FOREST_FS = (G, nRanges, fields, lake) => /* wgsl */`
+// ellipse: radius (m) around the terrain centre inside which trees are planted (env.trees.ellipse; 0: none)
+const FOREST_FS = (G, nRanges, fields, lake, ellipse) => /* wgsl */`
 ${G}
 ${fields ? WGSL_FIELDS : ''}
 struct Ranges { r: array<vec4f, ${nRanges}> }   // xy = s range that favours (z > 0) or clears (z < 0) forest, w = lateral reach
@@ -602,6 +697,7 @@ struct Ranges { r: array<vec4f, ${nRanges}> }   // xy = s range that favours (z 
 @group(1) @binding(2) var infoTex: texture_2d<f32>;
 @group(1) @binding(3) var field1: texture_2d<f32>;
 @group(1) @binding(4) var<uniform> ranges: Ranges;
+${ellipse > 0 ? '@group(1) @binding(5) var farNrm: texture_2d<f32>;   // far normals, forest density in alpha' : ''}
 @fragment fn fs_main(in: FsOut) -> @location(0) vec4f {
   let p = gen.nearOrigin + in.uv * gen.nearSize;
   let dims = vec2f(textureDimensions(heightTex));
@@ -611,17 +707,44 @@ struct Ranges { r: array<vec4f, ${nRanges}> }   // xy = s range that favours (z 
   let ny = sqrt(max(1.0 - dot(nrm, nrm), 0.0));
   let info = textureLoad(infoTex, pix, 0);
   let f1 = textureLoad(field1, pix, 0);
-  var f = nz(p / 310.0 + vec2f(3.0, 5.0)) * 0.6 + nz(p / 95.0 + vec2f(8.0, 1.0)) * 0.3 + nz(p / 31.0) * 0.1;
-  if (f1.w > 0.5) {
+  // A forest edge is a band, not a line: tree density, cover and stature fall off over some 20 to 60 m into the
+  // stand (the depth of edge influence on structure, Harper et al. 2005, "Edge influence on forest structure and
+  // composition in fragmented landscapes", Conservation Biology 19), single trees and clumps stand out in the open
+  // beyond it, and the outline itself is lobed at every scale. So the density is read through a plane warped at
+  // 90 and 23 m, carries an 11 m octave, and rises over a wide band; the planting (trees.js) follows the density as a
+  // probability, which scatters trees through the band and thins them toward the open.
+  let wq = p + (vec2f(nz(p / 90.0 + vec2f(2.3, 6.1)), nz(p / 90.0 + vec2f(8.4, 0.7))) - 0.5) * 55.0
+             + (vec2f(nz(p / 23.0 + vec2f(5.5, 3.3)), nz(p / 23.0 + vec2f(1.2, 9.9))) - 0.5) * 14.0;
+  var f = nz(wq / 310.0 + vec2f(3.0, 5.0)) * 0.6 + nz(wq / 95.0 + vec2f(8.0, 1.0)) * 0.3 + nz(wq / 31.0) * 0.1
+    + (nz(p / 11.0 + vec2f(6.2, 1.4)) - 0.5) * 0.07;
+${ellipse > 0 ? `  // Toward the edge of the planted ellipse the planting follows the land-cover density the terrain paints beyond it
+  // (pasture on the valley floor, woods on the slopes), at the same place and with the warped planting's fine
+  // octaves, so the planted and the painted forest are one pattern and no circle shows where one hands over to the
+  // other; nearer the circuit the stands keep their own layout.
+  let fuv = (p - gen.farOrigin) / gen.farSize * vec2f(textureDimensions(farNrm));
+  let fFar = 0.535 + (texBil(farNrm, fuv).a - 0.5) * 0.42 + (nz(wq / 31.0) - 0.5) * 0.1 + (nz(p / 11.0 + vec2f(6.2, 1.4)) - 0.5) * 0.07;
+  f = mix(f, fFar, smoothstep(${(ellipse * 0.45).toFixed(1)}, ${(ellipse * 0.9).toFixed(1)}, distance(p, gen.center) + (nz(p / 260.0 + vec2f(3.3, 8.8)) - 0.5) * 300.0));
+` : ''}  if (f1.w > 0.5) {
     let s = f1.z;
     for (var i = 0; i < ${nRanges}; i++) {
       let r = ranges.r[i];
       if (r.w <= 0.0) { continue; }
-      let inS = select(s >= r.x && s <= r.y, s >= r.x || s <= r.y, r.x > r.y);
-      if (inS) { f += r.z * (1.0 - smoothstep(r.w * 0.6, r.w, info.y)); }
+      // (a stand planted or cleared along a stretch of the circuit does not end on a line square to the track nor at
+      // a fixed distance from it: both ends and the far side fade over some 100 m, through the warped plane's noise)
+      let L = gen.trackLen;
+      let len = r.y - r.x + select(0.0, L, r.x > r.y);
+      var u = s - r.x; u -= floor(u / L) * L;
+      if (u > (len + L) * 0.5) { u -= L; }
+      let jS = (nz(wq / 70.0 + vec2f(1.7, 4.2)) - 0.5) * 90.0;
+      let along = smoothstep(-50.0, 50.0, u + jS) * smoothstep(-50.0, 50.0, len - u + jS);
+      let lat = info.y + nz(wq / 110.0 + vec2f(7.1, 0.9)) * 0.35 * r.w;
+      f += r.z * along * (1.0 - smoothstep(r.w * 0.3, r.w * 0.75, lat));
     }
   }
-  var dens = smoothstep(0.47, 0.6, f);
+  var dens = smoothstep(0.43, 0.64, f);
+  // clearings within the stands (windthrow gaps, old pasture), with the same ragged, graded edge
+  let gap = nz(wq / 75.0 + vec2f(3.1, 7.7)) + (nz(wq / 19.0 + vec2f(0.4, 2.2)) - 0.5) * 0.3;
+  dens *= mix(0.06, 1.0, smoothstep(0.06, 0.32, gap));
 ${fields ? `  // hedgerows along the field edges, with gaps for gates and lanes
   let fc = fieldCell(p, gen.extra.y);
   let hedge = (1.0 - smoothstep(1.2, 3.4, fc.y)) * step(0.22, fc.z) * gen.extra.z;
@@ -653,7 +776,7 @@ async function generateTerrain(track) {
   // ---- constant data
   const lake = lakePolygon(track, env.lake);
   const lakeData = new Float32Array(Math.max(lake.length, 1) * 4);
-  lake.forEach((p, i) => { lakeData[i * 4] = p[0]; lakeData[i * 4 + 1] = p[1]; });
+  lake.forEach((p, i) => { lakeData[i * 4] = p[0]; lakeData[i * 4 + 1] = p[1]; lakeData[i * 4 + 2] = p[2]; });
   const idw = [];
   for (let i = 0; i < track.n; i += 10) idw.push(track.px[i], track.pz[i], track.py[i], 1);
   const idwData = new Float32Array(idw);
@@ -730,7 +853,7 @@ async function generateTerrain(track) {
   const fieldModule = shader('track-field', FIELD_WGSL(G, fieldRadius));
   const nearLayout1 = texLayout(track.surveyRoad ? 5 : 4);
   const farLayout1 = texLayout(1);
-  const forestLayout1 = texLayout(4, [{ binding: 4, visibility: GPUShaderStage.FRAGMENT, buffer: { type: 'uniform' } }]);
+  const forestLayout1 = texLayout(4, [{ binding: 4, visibility: GPUShaderStage.FRAGMENT, buffer: { type: 'uniform' } }, { binding: 5, visibility: GPUShaderStage.FRAGMENT, texture: unf }]);
   const farNormalLayout1 = texLayout(2);
   const farMatLayout1 = texLayout(2, [{ binding: 2, visibility: GPUShaderStage.FRAGMENT, texture: {} }, { binding: 3, visibility: GPUShaderStage.FRAGMENT, sampler: {} }]);
   const [pFarMat, pPyrDown, pBase, pFarNormal, pFar, pIdw, pField, pNear, pNormal, pForest, pMip] = await Promise.all([
@@ -750,7 +873,7 @@ async function generateTerrain(track) {
     }),
     fsPipe('terrain-near', NEAR_FS(G, !!env.lake, SITES, T.infoClamp, { surveyed: !!track.surveyRoad, pitLane: track.surveyRoad && track.def.venue.pits?.lane, shelf: env.shelf ?? 5, lift: env.liftBand ?? [1.4, 3.0] }), [{ format: 'r32float' }, { format: 'rgba16float' }], nearLayout1),
     fullscreenPipeline('terrain-normal', NORMAL_FS, [{ format: 'rgba8unorm' }]),
-    fsPipe('terrain-forest', FOREST_FS(G, ranges.length, !!env.fields, !!env.lake), [{ format: 'r8unorm' }], forestLayout1),
+    fsPipe('terrain-forest', FOREST_FS(G, ranges.length, !!env.fields, !!env.lake, country ? 0 : (env.trees?.ellipse || 0)), [{ format: 'r8unorm' }], forestLayout1),
     fullscreenPipeline('terrain-mip', WGSL_DOWN_COLOR, [{ format: 'rgba8unorm' }]),
   ]);
 
@@ -832,7 +955,7 @@ async function generateTerrain(track) {
     const rbuf = uniformBuffer('forest-ranges', rd.byteLength);
     d.queue.writeBuffer(rbuf, 0, rd);
     submit((enc) => drawFullscreen(enc, pForest, [forest.createView()],
-      [genGroup, bindGroup(pForest, 1, [heightNear, normalNear.createView({ baseMipLevel: 0, mipLevelCount: 1 }), nearInfo, field1, rbuf])], 'forest'));
+      [genGroup, bindGroup(pForest, 1, [heightNear, normalNear.createView({ baseMipLevel: 0, mipLevelCount: 1 }), nearInfo, field1, rbuf, normalFar.createView({ baseMipLevel: 0, mipLevelCount: 1 })])], 'forest'));
     temps.push(rbuf);
     field1.destroy();
   }

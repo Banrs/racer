@@ -1,6 +1,7 @@
 // Alpenglow — boot, game flow, main loop and developer hooks.
 import { gpu, initGPU, GpuUnsupportedError } from './gpu/device.js';
 import { m4, v3, clamp, DEG } from './core/math.js';
+import { sunAt } from './core/sun.js';
 import { getTrack } from './world/track/track.js';
 import { prepareCircuit } from './world/track/surveyedroad.js';
 import { circuitById, CIRCUITS } from './world/circuits/index.js';
@@ -57,16 +58,24 @@ window.addEventListener('unhandledrejection', (e) => showError(String((e.reason 
 
 const nextTick = () => new Promise((r) => setTimeout(r, 0));
 
-// Sun position from a compressed evening: t = -1 mid-afternoon .. 0 golden hour .. 1 deep blue hour.
+// Sun position from the race's time parameter (core/sun.js): a compressed evening, t = -1 mid-afternoon .. 0 golden
+// hour .. 1 deep blue hour .. 2 night, or below -2 the clock of a summer day (morning, midday).
+// Once the twilight has gone (the sun 12 degrees down) the scene's light is a full moon, high in the south-east
+// (risen opposite the sunset), with the stars.
+const MOON_EL = 31 * DEG, MOON_AZ = 62 * DEG;
 app.setEvening = (t) => {
-  const el = (t < 0 ? 11 - 22 * t : 11 - 17.5 * t) * DEG;     // +33 deg (afternoon) .. +11 deg (golden hour) .. -6.5 deg
-  const az = (t < 0 ? 203 + 28 * t : 203 + 14 * t) * DEG;     // from west-south-west round past west to north-west; 0 = east, 90 = south
+  const { dir, el } = sunAt(t);
   app.evening = t;
   if (app.renderer) {
-    v3.set(app.renderer.sunDir, Math.cos(el) * Math.cos(az), Math.sin(el), Math.cos(el) * Math.sin(az));
+    const r = app.renderer, moon = el < -12 * DEG;
+    r.sunSin = Math.sin(el);
+    r.setMoonlit(moon);
+    if (moon) v3.set(r.sunDir, Math.cos(MOON_EL) * Math.cos(MOON_AZ), Math.sin(MOON_EL), Math.cos(MOON_EL) * Math.sin(MOON_AZ));
+    else v3.set(r.sunDir, dir[0], dir[1], dir[2]);
     // floodlights come up as the sun gets low (matches the lamp materials in static.js)
     const k = clamp((0.11 - Math.sin(el)) / 0.095, 0, 1);
     app.renderer.lights.level = k * k * (3 - 2 * k);
+    r.vol.setClock(t);                                 // morning valley fog by the clock (volumetrics.js)
   }
 };
 
@@ -99,21 +108,50 @@ const restartScale = (hold) => { app.gpuAvg = 0; app.latAvg = 0; app.scaleClock 
 // Weather ('Weather' setting): water on the track (0 dry .. 1 soaked), rain falling (0..1), cloud cover (above 1.1
 // the layer has no gaps), a closed deck lit from within (overcast), the altitude of the layer's base and top (m: a rain
 // deck hangs low enough to take the summits), how much of the sun the cloud shadow takes, mist as a
-// multiple of the clear-day haze, and how much the camera opens up under the cloud. (The tyres' grip in each is
-// WEATHER_GRIP, in sim/params.js.)
+// multiple of the clear-day haze, and how much the camera opens up under the cloud. genus: the other cloud genera
+// (stratocumulus share of the low layer, altocumulus, altostratus, cirrostratus; see clouds.js). (The tyres' grip in
+// each is WEATHER_GRIP, in sim/params.js.)
 const WEATHER = {
-  clear: { wet: 0, rain: 0, cover: 0.6, cirrus: 0.55, overcast: 0, base: 2600, top: 5300, shade: 0.82, mist: 1, expose: 1 },
-  drying: { wet: 0.55, rain: 0, cover: 0.76, cirrus: 0.8, overcast: 0, base: 2300, top: 5000, shade: 0.86, mist: 1.4, expose: 1.1 },
-  rain: { wet: 0.85, rain: 1, cover: 1.2, cirrus: 0, overcast: 1, base: 1250, top: 4200, shade: 1, mist: 3.2, expose: 1.1 },
+  clear: { wet: 0, rain: 0, cover: 0.55, cirrus: 0.55, genus: [0.35, 0.5, 0.15, 0.2], overcast: 0, shade: 0.82, mist: 1, expose: 1 },
+  drying: { wet: 0.55, rain: 0, cover: 0.72, cirrus: 0.8, genus: [0.65, 0.55, 0.5, 0.45], overcast: 0, shade: 0.86, mist: 1.4, expose: 1.1 },
+  rain: { wet: 0.85, rain: 1, cover: 1.2, cirrus: 0, genus: [0, 0, 0, 0], overcast: 1, shade: 1, mist: 3.2, expose: 1.1 },
 };
+// Where each circuit's clouds sit, in metres above sea level, from the region's summer climate. zero: the height of
+// world y = 0 (the track's survey datum; Arvenne's lake, a fictional one, is put at 750 m like the large lakes of the
+// French and Swiss Alps). base, per weather (clear, drying, rain): the condensation level of fair-weather cumulus on a
+// summer afternoon, lower and damper after rain, and the base of the nimbostratus in rain. Over the Alps it is high,
+// 2.6-2.8 km, with cumulus building on the summits (~3.1 km here); over the humid Ardennes and Eifel about 1-1.2 km
+// above the track; over the plain of the Sarthe about 1.3 km. top: the convective layer's top (fair-weather cumulus
+// stops at the inversion, 3.5-4.5 km in northern Europe, higher over the Alps). mid: altocumulus and altostratus (WMO
+// mid level 2-7 km, mostly 3-5). high: cirrus, cirrocumulus and cirrostratus (6-12 km; the tropopause is ~11 km here).
+// The mix of genera, as multipliers of each weather's amounts (cover: added to the low layer's coverage; genus:
+// stratocumulus share, altocumulus, altostratus, cirrostratus; cirrus: cirrus and cirrocumulus):
+//   Alps: convection over the sunny slopes, so cumulus heaps rather than sheets; altocumulus (often lenticular in
+//     the lee of ridges) common, layered cloud less so.
+//   Sarthe: a continental-Atlantic plain in June: fair-weather cumulus, and cirrus ahead of Atlantic fronts.
+//   Ardennes and Eifel: humid uplands where moist westerlies spread into stratocumulus and altostratus decks; more
+//     cloud and less of it heaped.
+const CLIMATE = {
+  arvenne: { zero: 750, base: [2700, 2300, 1600], top: [5300, 4900, 4800], mid: 5000, high: 9800, cover: 0, genus: [0.55, 1.2, 0.7, 0.9], cirrus: 1 },
+  sarthe: { zero: null, base: [1350, 1050, 650], top: [4000, 3700, 3800], mid: 4200, high: 9500, cover: -0.05, genus: [0.8, 0.8, 0.8, 1.2], cirrus: 1.25 },
+  spa: { zero: null, base: [1550, 1250, 750], top: [4200, 3800, 3800], mid: 4200, high: 9500, cover: 0.08, genus: [1.6, 1, 1.4, 1], cirrus: 0.9 },
+  eifel: { zero: null, base: [1650, 1350, 850], top: [4300, 3900, 3900], mid: 4200, high: 9500, cover: 0.06, genus: [1.5, 1, 1.3, 1], cirrus: 0.9 },
+};
+const climateOf = (id) => CLIMATE[id] || (id === 'nordschleife' || id === 'nurburgring24h' ? CLIMATE.eifel : CLIMATE.arvenne);
 const CLEAR_HAZE = 0.000035;
 function applyWeather(weather = app.ui.settings.weather) {
   const W = WEATHER[weather] || WEATHER.clear, r = app.renderer;
   if (!r) return;
   r.wetness = W.wet; r.rain = W.rain;
-  r.clouds.coverage = W.cover; r.clouds.cirrus = W.cirrus; r.clouds.overcast = W.overcast; r.clouds.shadowStrength = W.shade;
-  r.clouds.base = W.base; r.clouds.top = W.top;
+  r.clouds.overcast = W.overcast; r.clouds.shadowStrength = W.shade;
+  // cloud heights for this circuit, as world y
+  const C = climateOf(app.world ? app.world.def.id : 'arvenne'), k = weather === 'rain' ? 2 : weather === 'drying' ? 1 : 0;
+  const zero = C.zero ?? (app.track ? app.track.datum : 0);
+  r.clouds.coverage = W.cover + C.cover; r.clouds.cirrus = Math.min(W.cirrus * C.cirrus, 1);
+  r.clouds.genus = W.genus.map((g, i) => Math.min(g * C.genus[i], 1));
+  r.clouds.base = C.base[k] - zero; r.clouds.top = C.top[k] - zero; r.clouds.mid = C.mid - zero; r.clouds.high = C.high - zero;
   r.fog[0] = CLEAR_HAZE * W.mist;
+  r.vol.setWeather(weather);
   r.exposureBias = W.expose;
   if (app.rainFx) app.rainFx.amount = W.rain;
   if (app.game) app.game.wet = W.wet;
@@ -139,11 +177,13 @@ function applyQuality() {
   if (app.renderer) {
     const post = app.renderer.post;
     post.motionBlur = !!s.motionBlur && q !== 'low';
+    post.aa = s.antiAlias === 'taa' ? 'taa' : 'fsr';  // FSR 3.1 Native AA, or the legacy TAA (a switch resets the history)
     post.lens = q !== 'low';                           // flare ghosts and chromatic aberration
     if (post.hdrWanted !== (s.hdr !== false)) {
       post.hdrWanted = s.hdr !== false;
       post.setOutput(post.hdrWanted);
     }
+    post.hdrSettings = s;                              // the HDR peak and paper white (read every frame: post.hdrPeak)
     if (!app.hdrWatch && typeof matchMedia === 'function') {
       // the window moved to (or from) an HDR display: re-check support and re-pick the output
       app.hdrWatch = matchMedia('(dynamic-range: high)');
@@ -323,7 +363,7 @@ function feedAudio(dt) {
 }
 
 // ---- game flow ----------------------------------------------------------------------------------------------------
-const QUALITY_KEYS = new Set(['quality', 'renderScale', 'motionBlur', 'hdr']);
+const QUALITY_KEYS = new Set(['quality', 'renderScale', 'antiAlias', 'motionBlur', 'hdr']);
 const STEER_KEYS = new Set(AID_KEYS);
 const ASSIST_SET = new Set(ASSIST_KEYS);
 
@@ -376,8 +416,9 @@ function enterHud() {
 }
 
 function startDemo(car = app.ui.settings.car) {
-  const weather = app.ui.settings.weather;
-  app.game.start({ demo: true, evening: 0.34, car, weather, grip: WEATHER_GRIP[weather] ?? 1 });
+  const { weather, timeOfDay } = app.ui.settings;
+  // the backdrop shows the chosen conditions: the weather, and the middle of the chosen time of day's sun path
+  app.game.start({ demo: true, car, weather, timeOfDay, grip: WEATHER_GRIP[weather] ?? 1 });
   app.ui.restrictSetting('camera', app.game.camera.views);
 }
 // In a network race the room's AI drives this car while the driver cannot see the road: the tab hidden, or the
@@ -417,6 +458,7 @@ const handlers = {
       applyWeather();
       if (app.flow === 'title' && app.game) startDemo();
     }
+    else if (key === 'timeOfDay' && app.flow === 'title' && app.game) startDemo();
     else if (key.startsWith('vol')) applyVolumes();
     else if (ASSIST_SET.has(key)) {
       const assists = assistsOf(app.ui.settings);
@@ -657,14 +699,27 @@ function frame(dt) {
     if (wd.dirty) { wd.dirty = false; app.cars.updateDisplay(wd.levels); }
     if (!app.freeCam) {
       app.renderer.fovY = g.camera.fovY;
-      // pace in the lens (vignette, fringing) from about 140 km/h to 300 km/h, eased; none in orbit/replay views
-      const pl = g.race.player, want = pl && g.camera.orbit <= 0 ? clamp((pl.speed - 39) / 44, 0, 1) : 0;
-      const post = app.renderer.post;
-      post.speedFx = (post.speedFx || 0) + (want * want * (3 - 2 * want) - (post.speedFx || 0)) * Math.min(1, dt * 3);
+      const pl = g.race.player, post = app.renderer.post;
+      // rain on the lens of a camera outside the car (none from the driver's seat), driven back by the air when the
+      // camera rides on the car
+      // From the seat of a closed car the rain is on its windscreen (render/windscreen.js); from an open car's it is on
+      // the helmet's visor, a lens of its own a few centimetres from the eye.
+      const fi = app.cars.cabinCar ?? -1, glass = g.camera.view === 'cockpit' && app.cars.glassOf(fi, post.glass.frame);
+      // The spray of the cars ahead lands on the glass with the rain; the air over the windscreen is solved for the
+      // car's own shape (cars.airShapeOf); a camera riding on the car meets the air at its speed.
+      const spray = post.glass.sprayAhead(g.race, pl, app.renderer.wetness), ride = pl && !(g.camera.orbit > 0) ? pl.speed : 0;
+      post.lensRain = glass ? 0 : app.rainFx.amount;
+      post.glass.sky = app.renderer.atmo.cubeView;
+      post.lensFlow = clamp(ride / 50, 0, 1);
+      post.lensWater.set(glass ? 0 : app.rainFx.amount, ride, dt, g.camera.view === 'cockpit' ? 'visor' : 'lens', g.camera.view, spray);
+      post.glass.set(glass ? post.glass.frame : null, app.rainFx.amount, pl ? pl.speed : 0, dt, glass ? app.cars.modelIndex[fi] + ':' + fi : '', app.renderer.time + dt, fi,
+        glass ? app.cars.airShapeOf(fi) : null, spray);
       app.renderer.render(g.camera.world, dt);
       return;
     }
   }
+  // (the free camera and the capture sheets have no lens out in the rain)
+  app.renderer.post.lensRain = 0; app.renderer.post.lensFlow = 0; app.renderer.post.glass.set(null); app.renderer.post.lensWater.set(0);
   updateCamera();
   app.renderer.fovY = (app.fovOverride || 55) * DEG;
   app.renderer.render(app.cam.world, dt);
@@ -745,10 +800,18 @@ async function boot() {
     app.renderer.onTransparent = (pass, r) => {
       app.cars.drawGlazing(pass, r);
       app.rainFx.wind = app.fx.wind; app.rainFx.camVel = app.fx.camVel;
+      app.cars.cabinOf(app.cars.cabinCar ?? -1, app.rainFx.cabin);
       app.rainFx.draw(pass, r);
       app.fx.draw(pass, r);
     };
     app.renderer.onTransparent.hasWork = hasTransparentDraws;
+    // the particles' compute (air solve, rain and particle simulation, their lit mist), after the shadows and before
+    // the froxels, which draw the mist (particles.js, volumetrics.js)
+    app.renderer.vol.pre = (enc) => {
+      app.rainFx.camVel = app.fx.camVel; app.cars.cabinOf(app.cars.cabinCar ?? -1, app.rainFx.cabin);
+      app.fx.compute(enc, app.renderer, app.rainFx);
+    };
+    app.renderer.vol.setMist(app.fx.mist);
     app.renderer.add(app.cars);
     app.renderer.add(app.people);
     app.input = new Input();

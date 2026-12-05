@@ -12,8 +12,49 @@ import { WGSL_LIGHTS_CORE, wgslLightsLoop } from './lights.js';
 
 const MAX_CAR_OCC = 20;
 
-// Shared aerial perspective (used by lighting.js and ssr.js; expects view, skyRad, lin, irrVar).
-const wgslFog = (irrVar, deckExpr) => /* wgsl */`
+// The morning valley fog beyond the froxel grid (volumetrics.js INJECT_CS holds it out to vu.depth.y, fading it out
+// over its last 40 per cent): the same bank, analytic. A radiation-fog bank is flat-topped at the inversion and
+// close to uniform inside (Whiteman, "Mountain Meteorology", 2000), so along a ray it is one slab, y below the valley
+// floor + the bank's depth, of the grid's mean extinction; it fades in over the depths where the grid's fades out, so
+// the two add up to the whole bank, and the optical depth is the integral of that ramp over the ray's stretch inside
+// the slab (the integral of smoothstep is u^3 - u^4/2). Its light is the grid's: the sky's and the land's
+// (the irradiance probe's mean over the upper and lower hemispheres, E / pi; the lower one, which the sky-only probe
+// here leaves out, as the probe's own stand-in ground lit by the sun and the sky), and the sun through its forward
+// lobe where the terrain and the clouds let it reach the bank.
+const WGSL_FOG_VALLEY = (irrVar) => /* wgsl */`
+fn smoothInt(t: f32, a: f32, b: f32) -> f32 {
+  let w = max(b - a, 1e-3);
+  let u = sat((t - a) / w);
+  return w * (u * u * u - 0.5 * u * u * u * u) + max(t - b, 0.0);
+}
+fn valleyFog(c: vec3f, y0w: f32, ray: vec3f, dist: f32) -> vec3f {
+  if (vu.valley.x <= 0.0) { return c; }
+  let top = vu.valley.y + vu.valley.z;
+  var ta = 0.0; var tb = dist;
+  if (abs(ray.y) < 1e-5) { if (y0w >= top) { return c; } }
+  else if (ray.y < 0.0) { ta = max((top - y0w) / ray.y, 0.0); }
+  else { tb = min(tb, (top - y0w) / ray.y); }
+  if (tb <= ta) { return c; }
+  // (the grid's fade, in view depth, as ray distance)
+  let cf = max(dot(ray, view.camFwd.xyz), 0.05);
+  var a = 0.0; var b = 0.0;
+  if (vu.grid.w > 0.5) { a = 0.6 * vu.depth.y / cf; b = vu.depth.y / cf; }
+  let tau = vu.valley.x * (smoothInt(tb, a, b) - smoothInt(ta, a, b));
+  if (tau <= 1e-5) { return c; }
+  let pm = view.camPos.xyz + ray * (0.5 * (max(ta, a) + tb));
+  let L = view.sunDir.xyz;
+  let up = textureSampleLevel(${irrVar}, lin, vec3f(0.0, 1.0, 0.0), 0.0).rgb;
+  let sunE = sunAtAlt(pm.y);
+  let vis = terrainSun(pm).y * cloudShadow(pm);
+  let down = vec3f(0.055, 0.075, 0.04) * (sunE * (max(L.y, 0.0) * vis) / PI + up * 0.8);
+  let cs = dot(ray, L);
+  let S = 0.5 * (up + down) + sunE * (vis * (0.7 * hg(cs, vu.medium.w) + 0.3 * hg(cs, 0.2)));
+  let T = exp(-tau);
+  return c * T + S * (1.0 - T);
+}`;
+// Shared aerial perspective (used by lighting.js and ssr.js; expects view, skyRad, lin, irrVar). valley: the far part of
+// the morning valley fog too (expects vu, au, sunAtAlt, terrainSun and cloudShadow as well).
+const wgslFog = (irrVar, deckExpr, valley = false) => /* wgsl */`
 fn fogLayer(y0: f32, dy: f32, dist: f32, H: f32) -> f32 {
   let k = dy / H;
   var integ = exp(-max(y0, -200.0) / H);
@@ -23,7 +64,11 @@ fn fogLayer(y0: f32, dy: f32, dist: f32, H: f32) -> f32 {
 // sunVis: the share of the haze along the ray that stands in sunlight rather than in cloud shadow (crepuscular rays,
 // clouds.js shaftVis); it takes down the sun's part of the in-scattered light: most of the haze's toward the sun,
 // where forward scattering of the sunlight dominates, less of the air's.
-fn applyFog(c: vec3f, y0w: f32, ray: vec3f, dist: f32, sunVis: f32) -> vec3f {
+fn applyFog(c0: vec3f, y0w: f32, ray: vec3f, dist: f32, sunVis: f32) -> vec3f {
+  // (the valley's fog bank lies at the end of the ray, under the haze; only on the view's own rays, from the camera,
+  // which the froxel grid it continues covers)
+  var c = c0;
+  if (y0w == view.camPos.y) { c = valleyFog(c0, y0w, ray, dist); }
   let y0 = y0w - view.fog.z;
   let dy = ray.y * dist;
   let Tm = exp(-view.fog.x * (fogLayer(y0, dy, dist, view.fog.y) + 1.5 * fogLayer(y0, dy, dist, 1500.0)));
@@ -35,12 +80,16 @@ fn applyFog(c: vec3f, y0w: f32, ray: vec3f, dist: f32, sunVis: f32) -> vec3f {
   let deckK = ${deckExpr};
   if (deckK > 0.0) {
     let deck = textureSampleLevel(${irrVar}, lin, vec3f(0.0, 1.0, 0.0), 0.0).rgb;
-    mistC = mix(mistC, deck * 0.9, deckK); airC = mix(airC, deck * vec3f(0.8, 0.9, 1.05), deckK);
+    // Under the deck the sky is the CIE overcast distribution, L = Lz(1 + 2 sin el)/3, whose upward irradiance over pi
+    // is 7Lz/9: so the mist's sky at hdir (near the horizon) is about 0.44 of the deck term and the air's at bdir
+    // (about 23 deg up) about 0.76, matching the horizon the clouds draw under the same deck (clouds.js deckAir).
+    mistC = mix(mistC, deck * 0.44, deckK); airC = mix(airC, deck * vec3f(0.7, 0.76, 0.85), deckK);
   }
   let toward = smoothstep(0.0, 1.0, dot(ray, view.sunDir.xyz));
   let vM = mix(1.0, sunVis, 0.55 + 0.35 * toward); let vR = mix(1.0, sunVis, 0.4);
   return c * Tm * Tr + mistC * ((1.0 - Tm) * vM) + airC * (vec3f(1.0) - Tr) * (Tm * vR);
-}`;
+}
+${valley ? WGSL_FOG_VALLEY(irrVar) : 'fn valleyFog(c: vec3f, y0w: f32, ray: vec3f, dist: f32) -> vec3f { return c; }'}`;
 
 const LIGHT_FS = /* wgsl */`
 ${WGSL_VIEW}
@@ -84,6 +133,7 @@ ${WGSL_VOL_U}
 @group(0) @binding(32) var<uniform> carU: CarU;
 @group(0) @binding(33) var giTex: texture_2d<f32>;
 @group(0) @binding(34) var litTex: texture_2d<f32>;      // the atmosphere pass's input: lit surfaces before the lake and fog
+@group(0) @binding(35) var specVisTex: texture_2d<f32>;  // High and Medium: sky visibility along the mirror direction (gi.js)
 ${WGSL_VIEW_RAY}
 ${WGSL_VOL_APPLY}
 ${WGSL_DOME_UV}
@@ -113,25 +163,26 @@ fn ssaoAt(fragPos: vec2f, z: f32) -> vec4f {
   } }
   return vec4f(normalize(bent + vec3f(0.0, 1e-5, 0.0)), sum / max(wsum, 1e-6));
 }
-// Ground bounce (half resolution, rgb = E / pi from the lower hemisphere), depth-aware upsample. Where it was not
-// computed (a = 0: tier off, sky, or a ground point), an analytic stand-in: the ground plane's share of the view.
-// rgb: the bounce (or, with ray-traced diffuse light, all the diffuse light arriving), a: 1 where the GI pass
-// answered this pixel, 0 where the analytic stand-in fills in
+// The GI pass's diffuse light (half resolution, rgb = E / pi from the whole sphere: traced on Ultra, from the probe
+// volume on High and Medium), depth-aware upsample. Where it was not computed (Low, or nothing bound yet), an
+// analytic stand-in: the ground plane's light from below, which the sky probe completes.
+// a: 1 where the GI pass answered this pixel, 2 where it holds the probe volume's light (the GI texture's depth is
+// stored negative there), 0 where the analytic stand-in fills in
 fn groundBounce(fragPos: vec2f, z: f32, N: vec3f) -> vec4f {
   let f = (fragPos - 0.5) * 0.5;
   let i0 = vec2i(floor(f)); let w = fract(f);
   let dim = vec2i(textureDimensions(giTex)) - vec2i(1);
-  var sum = vec3f(0.0); var wsum = 0.0; var valid = 0.0;
+  var sum = vec3f(0.0); var wsum = 0.0; var valid = 0.0; var probes = 0.0;
   for (var j = 0; j < 2; j++) { for (var i = 0; i < 2; i++) {
     let t = textureLoad(giTex, clamp(i0 + vec2i(i, j), vec2i(0), dim), 0);
     let bw = mix(1.0 - w.x, w.x, f32(i)) * mix(1.0 - w.y, w.y, f32(j));
-    let dw = select(0.0, depthWeight(t.a, z, 14.0), t.a > 0.0);
-    sum += t.rgb * bw * dw; wsum += bw * dw; valid = max(valid, step(0.001, t.a));
+    let dw = select(0.0, depthWeight(abs(t.a), z, 14.0), t.a != 0.0);
+    sum += t.rgb * bw * dw; wsum += bw * dw; valid = max(valid, step(0.001, abs(t.a))); probes = max(probes, step(t.a, -0.001));
   } }
   let skyUp = textureSampleLevel(irrCube, lin, vec3f(0.0, 1.0, 0.0), 0.0).rgb;
   let analytic = vec3f(0.11, 0.115, 0.09) * (view.sunColor.rgb * max(view.sunDir.y, 0.0) * view.sunDir.w / PI + skyUp) * sat(-N.y * 0.5 + 0.5) * 0.85;
   let ok = valid > 0.5 && wsum > 1e-5;
-  return select(vec4f(analytic, 0.0), vec4f(sum / max(wsum, 1e-6), 1.0), ok);
+  return select(vec4f(analytic, 0.0), vec4f(sum / max(wsum, 1e-6), 1.0 + probes), ok);
 }
 // Multiple-bounce approximation for ambient occlusion (Jimenez et al. 2016): light bounced inside the occluded
 // region brightens bright materials' crevices.
@@ -242,7 +293,7 @@ fn ssrAt(fragPos: vec2f, z: f32, rough: f32) -> vec4f {
   } }
   return sum / max(wsum, 1e-6);
 }
-${wgslFog('irrCube', 'cu.extra.z')}
+${wgslFog('irrCube', 'cu.extra.z', true)}
 // The sun's shadow of the cars as boxes (the lamp shadow's test with the sun as a far lamp of its angular size).
 // The far cascades cannot hold a car: a texel there is 0.4 to 0.8 m and the receiver's offset more than a car is
 // tall, so past 150 m a car cast nothing and its shadow arrived as it came close. This one is the same at any range.
@@ -313,11 +364,17 @@ fn stars(dir: vec3f) -> f32 {
 // them; the waves are a handful of travelling trains (analytic, so nothing tiles) carrying ripples from the noise
 // texture. Waves smaller than a pixel are not dropped: their slopes go into a variance that widens the glitter,
 // lowers the grazing reflectance and lifts the mirrored sky, which is how water looks from a distance.
-fn waterGust(xz: vec2f) -> f32 {
+// (A cat's paw is the footprint of one gust on the water, some tens to a few hundred metres across with soft,
+// lobed edges: Dorman & Mollo-Christensen 1973, "Observation of the structure on moving gust patterns over a water
+// surface". The gust field takes only the noise's broad octaves, patches of a hundred metres and more with soft
+// edges: read at full detail it held metre-scale octaves, and a narrow threshold turned them into a speckle of dark
+// blotches in the sun's glitter seen from above.
+// foot: metres per pixel, which blurs the field further where even that is finer than a pixel.)
+fn waterGust(xz: vec2f, foot: f32) -> f32 {
   let t = ff.time; let w = view.wind.xy;
-  let g = textureSampleLevel(noiseTex, rep, xz / 730.0 - w * t * 0.0035, 0.0).r * 0.62
-        + textureSampleLevel(noiseTex, rep, xz / 190.0 - w * t * 0.011 + vec2f(0.41, 0.13), 1.0).r * 0.38;
-  return smoothstep(0.40, 0.58, g);
+  let g = textureSampleLevel(noiseTex, rep, xz / 1500.0 - w * t * 0.0017, max(4.0, log2(max(foot, 1e-3) * 1024.0 / 1500.0))).r * 0.65
+        + textureSampleLevel(noiseTex, rep, xz / 420.0 - w * t * 0.006 + vec2f(0.41, 0.13), max(3.5, log2(max(foot, 1e-3) * 1024.0 / 420.0))).r * 0.35;
+  return smoothstep(0.32, 0.68, g);
 }
 // xy: surface slope (dh/dx, dh/dz) of the waves a pixel can resolve; z: slope variance of the rest.
 // foot: metres covered by a pixel on the water; gust: 0 slick .. 1 ruffled.
@@ -326,8 +383,11 @@ fn waterSlope(xz: vec2f, foot: f32, gust: f32) -> vec3f {
   let wa = atan2(view.wind.y, view.wind.x);
   // real crests wander and come in groups: warp the plane the trains run over and vary each train's height
   // (only the broad octaves of the noise: a finer warp curls the crests into marbling)
-  let m1 = textureSampleLevel(noiseTex, rep, xz / 131.0 + w * t * 0.003, 5.0);
-  let m2 = textureSampleLevel(noiseTex, rep, xz.yx / 57.0 - w.yx * t * 0.005 + vec2f(0.17, 0.55), 4.5);
+  // (read no finer than the pixel's footprint: the group heights set the variance of the waves a distant pixel
+  // cannot resolve, and an aliased group field shows from altitude as a speckle of dark and glinting blotches)
+  let fl = log2(max(foot, 1e-3) * 1024.0);
+  let m1 = textureSampleLevel(noiseTex, rep, xz / 131.0 + w * t * 0.003, max(5.0, fl - log2(131.0)));
+  let m2 = textureSampleLevel(noiseTex, rep, xz.yx / 57.0 - w.yx * t * 0.005 + vec2f(0.17, 0.55), max(4.5, fl - log2(57.0)));
   let xw = xz + (m1.ra - 0.45) * 3.4 + (m2.ra - 0.45) * 0.9;
   var sl = vec2f(0.0); var v = 0.0;
   var lam = 7.3;
@@ -376,7 +436,7 @@ fn water(bed: vec3f, ray: vec3f, tw: f32, depthW: f32, L: vec3f, noise: f32, fra
   let pw = view.camPos.xyz + ray * tw;
   let across = tw * view.misc.y * 2.0 / view.size.y;                        // metres across a pixel
   let foot = across / sqrt(max(-ray.y, 0.02));                              // geometric mean of its footprint on the water
-  let gust = waterGust(pw.xz);
+  let gust = waterGust(pw.xz, foot);
   let ws = waterSlope(pw.xz, foot, gust);
   let Nw = normalize(vec3f(-ws.x, 1.0, -ws.y));
   let sig = sqrt(ws.z);
@@ -384,17 +444,36 @@ fn water(bed: vec3f, ray: vec3f, tw: f32, depthW: f32, L: vec3f, noise: f32, fra
   let nvw = clamp(dot(Nw, Vw), 0.001, 1.0);
   // mean Fresnel reflectance over the unresolved slopes (after Bruneton et al. 2010)
   let F = 0.02 + 0.98 * pow(1.0 - nvw, 5.0 * exp(-2.69 * sig)) / (1.0 + 22.7 * pow(sig, 1.5));
-  // ---- below the surface: the bed through absorbing water (down to it and back up the refracted view), plus
-  // light scattered back by the water itself
+  // ---- below the surface: the semi-analytic shallow-water model of Lee et al. 1998/1999 ("Hyperspectral remote
+  // sensing for shallow waters", Applied Optics 37, 38). Light reaches the bed down the refracted sun path and comes
+  // back up the refracted view, each attenuated by Beer-Lambert in the water's absorption a and backscatter b_b; the
+  // water column itself scatters back the deep-water reflectance r = (0.084 + 0.17 u) u, u = b_b / (a + b_b), of
+  // which a column of depth H holds the share 1 - exp(-(Kd + Kc) H) and passes the bed's light times
+  // exp(-(Kd + Kb) H). a: pure water (Pope & Fry 1997, at 650 / 550 / 450 nm 0.34, 0.057, 0.015 /m) with the little
+  // dissolved organic matter of a clear oligotrophic alpine lake (a_g(440) about 0.03 /m, slope 0.015 /nm) and some
+  // 0.03 /m of particles (algae, glacial flour); b_b: pure water's (Morel 1974) plus about 0.008 /m of fine mineral
+  // particles. That puts Kd(green) near 0.1 /m and the Secchi depth (about 1.7 / Kd, Poole & Atkins 1929) near
+  // 17 m, as in the clear lakes of the Alps (10 to 20 m): the bed fades out over the first twenty metres or so.
+  // Leaving the water, radiance loses n^2 and the surface transmission: the 0.52 / (1 - 1.7 r) of Lee et al. (the
+  // bed as lit above the water takes the same factor).
   let sunW = sunAtAlt(pw.y);
   var vis = 0.0;
   if (luma(sunW) > 0.5) { vis = sunVisibility(pw, vec3f(0.0, 1.0, 0.0), L, noise) * cloudShadow(pw); }
   let dv = depthW * max(-ray.y, 0.0);                                       // depth of the bed under this point
-  let cosT = sqrt(1.0 - (1.0 - ray.y * ray.y) / 1.77);
-  let absorb = exp(-(dv + dv / cosT) * vec3f(0.30, 0.066, 0.04));
+  let cosT = sqrt(1.0 - (1.0 - ray.y * ray.y) / 1.77);                      // the view refracted into the water
+  let cosS = sqrt(1.0 - (1.0 - L.y * L.y) / 1.77);                          // and the sun
+  let aW = vec3f(0.37, 0.092, 0.08);
+  let bbW = vec3f(0.0071, 0.0089, 0.0122);
+  let kW = aW + bbW;
+  let uW = bbW / kW;
+  let rDeep = (0.084 + 0.17 * uW) * uW;
+  let Kd = kW / max(cosS, 0.3);
+  let Kc = 1.03 * sqrt(1.0 + 2.4 * uW) * kW / cosT;
+  let Kb = 1.04 * sqrt(1.0 + 5.4 * uW) * kW / cosT;
   let up = textureSampleLevel(irrCube, lin, vec3f(0.0, 1.0, 0.0), 0.0).rgb;
-  let scatter = vec3f(0.007, 0.024, 0.028) * (up + sunW * vis * max(L.y, 0.0) / PI);
-  let under = bed * absorb + scatter * (1.0 - absorb.g);
+  let Ed = (up * PI + sunW * vis * max(L.y, 0.0)) * 0.97;                   // irradiance just under the surface
+  let leave = 0.52 / (1.0 - 1.7 * rDeep);
+  let under = (Ed * rDeep * (1.0 - exp(-(Kd + Kc) * dv)) + bed * exp(-(Kd + Kb) * dv)) * leave;
   // ---- reflection. Unresolved facets seen at a grazing angle are the ones leaning toward the eye: they mirror
   // sky from higher up than the flat surface would.
   var R = reflect(ray, Nw);
@@ -497,8 +576,11 @@ fn water(bed: vec3f, ray: vec3f, tw: f32, depthW: f32, L: vec3f, noise: f32, fra
   let gb = groundBounce(in.pos.xy, view.camRight.w / depth, N);
   // ray-traced diffuse light (Ultra): the GI pass traced the whole sphere, sky and occlusion included
   let rtgi = cu.extra.w > 0.5 && gb.a > 0.5;
-  let bounce = select(gb.rgb, vec3f(0.0), rtgi);
-  if (dbg == 16) { return vec4f(bounce * 4.0, 1.0); }
+  // the probe volume (High and Medium, ddgi.js) holds the same: sky, the venue's occlusion and the bounce
+  let probes = gb.a > 1.5;
+  let fullGI = rtgi || probes;
+  let bounce = select(gb.rgb, vec3f(0.0), fullGI);
+  if (dbg == 16) { return vec4f(gb.rgb, 1.0); }      // (the diffuse light as a white surface would show it)
   let irr = textureSampleLevel(irrCube, lin, Nb, 0.0).rgb;
   let R = reflect(ray, N);
   let Rr = normalize(mix(R, N, a * a));
@@ -511,15 +593,40 @@ fn water(bed: vec3f, ray: vec3f, tw: f32, depthW: f32, L: vec3f, noise: f32, fra
   let ssrBase = select(ssr, vec4f(0.0), coated);
   if (dbg == 11) { return vec4f(ssr.rgb + env * (1.0 - ssr.a) * 0.15, 1.0); }
   if (dbg == 12) { return vec4f(vec3f(ssr.a, 0.0, 0.0) * 0.5 / view.sunColor.w, 1.0); }
-  var envSpec = (env * specOcclusion(nv, ao, rough) * horizon * horizon * (1.0 - ssrBase.a) + ssrBase.rgb) * envBRDF(f0, rough, nv);
+  // Ultra traces reflections only up to a roughness of 0.5 (renderer.js). The environment cube in their place is the
+  // open sky and the land around the valley, so it is scaled by how much of the sky's light the traced diffuse light
+  // says reaches the surface: the irradiance normalisation of reflection probes (Lazarov, "Getting More Physical in
+  // Call of Duty: Black Ops II", SIGGRAPH 2013), kept to darkening only; a rough floor deep in a garage then no longer
+  // reflects the open sky. The roughest lobes gather from nearly the whole hemisphere around the normal, as the
+  // diffuse does, and take the traced diffuse light itself (Lumen reuses its diffuse screen probes for reflections
+  // past its roughness limit; Wright et al., SIGGRAPH 2022): what a soffit's lobe sees is the floor below it, not the
+  // valley's meadows in the cube. The traced light already holds the venue's occlusion, so the specular occlusion
+  // keeps only the screen-space term's finest scale, as the diffuse does (rtAO).
+  // The probe volume's light stands for the traced light on High and Medium: it holds the venue's occlusion at the
+  // probes' scale, and the screen-space and car occlusion add what is finer (aoP below).
+  let aoP = mix(1.0, aoS.w, select(0.95, 0.22, model == ${MODEL.GRASS})) * carVis.x;
+  var envVis = select(1.0, sat(luma(gb.rgb) / max(luma(textureSampleLevel(irrCube, lin, N, 0.0).rgb), 1e-6)), fullGI);
+  // (the probes also measured the sky along the mirror direction: gi.js)
+  if (probes) { envVis = min(envVis, textureLoad(specVisTex, min(pix / 2, vec2i(textureDimensions(specVisTex)) - 1), 0).r); }
+  let aoSpec = select(select(ao, aoP, probes && !foliage), aoS.w, rtgi && !foliage);
+  if (fullGI) { env = mix(env * envVis, gb.rgb, smoothstep(0.35, 0.75, rough)); }
+  var envSpec = (env * specOcclusion(nv, aoSpec, rough) * horizon * horizon * (1.0 - ssrBase.a) + ssrBase.rgb) * envBRDF(f0, rough, nv);
   // the bounce comes from the very surfaces that occlude the sky: it keeps most of its light where the occlusion
   // passes darken (they already took that sky away), but not under a car (carVis), which the bounce cannot see
   let aoMB = aoMultiBounce(ao, albedo);
   var ambient = diffC * (irr * aoMB + bounce * mix(aoMB, vec3f(carVis.x), 0.7));
-  // (the traced rays know the venue, the cars and the land; the screen-space occlusion keeps only its finest scale:
-  // creases and contact a half-resolution ray grid cannot resolve)
-  let rtAO = mix(vec3f(1.0), aoMB, 0.35);
+  // (the traced rays know the venue, the cars and the land, so their occlusion is already in the traced light: the
+  // baked occlusion of the venue's meshes, a floor for the tiers without traced sky light, and the cars' ellipsoids
+  // would count it twice. Only the screen-space occlusion's finest scale stays: creases and contact a half-resolution
+  // ray grid cannot resolve. Foliage keeps its baked occlusion, the depth of a needle in its crown, which the rays
+  // do not see: trees are not in the traced scene.)
+  let rtAO = mix(vec3f(1.0), select(aoMultiBounce(aoS.w, albedo), aoMB, foliage), 0.35);
   if (rtgi) { ambient = diffC * gb.rgb * rtAO; }
+  // (probes 1.5 m apart and more cannot see the creases and contacts the screen-space pass finds within its metre or
+  // so, nor the cars, which are not in their scene: those keep their full occlusion (a probe field resolves nothing
+  // finer than its spacing, so DDGI is paired with ambient occlusion for that scale). The baked occlusion of the
+  // venue's meshes, the floor for the tiers without traced sky light, would count the venue twice.)
+  if (probes) { ambient = diffC * gb.rgb * aoMultiBounce(aoP, albedo); }
   var transSun = vec3f(0.0);
 
   if (foliage) {
@@ -541,7 +648,10 @@ fn water(bed: vec3f, ray: vec3f, tw: f32, depthW: f32, L: vec3f, noise: f32, fra
     let irrBack = textureSampleLevel(irrCube, lin, -N, 0.0).rgb;
     ambient = diffC * ((irr * 0.72 + irrBack * 0.28) * ao + bounce * mix(ao, 1.0, 0.5));
     if (rtgi) { ambient = diffC * (gb.rgb * 0.72 * rtAO + irrBack * 0.28 * ao); }
-    envSpec *= 0.4;
+    if (probes) { ambient = diffC * (gb.rgb * 0.72 * aoMB + irrBack * 0.28 * ao); }
+    // (most of a leaf's reflection lobe sees the leaves around it, not the sky; a narrower lobe, as the water film on
+    // a wet leaf gives (common.js wetSurface), is occluded less, as in the cone model of specular occlusion)
+    envSpec *= mix(0.65, 0.4, smoothstep(0.2, 0.4, rough));
     // a crown in the sun is not black on its shaded side: needles pass the light on to one another. The share that
     // reaches a shaded needle falls with how deep it sits (the baked occlusion), and none of it exists where the
     // whole tree stands in the shadow of a mountain or under cloud.
@@ -558,7 +668,7 @@ fn water(bed: vec3f, ray: vec3f, tw: f32, depthW: f32, L: vec3f, noise: f32, fra
     let polish = sat(param) * (1.0 - metal);
     let spec2 = F2 * D_GGX(nh, ra) * V_Smith(nv, nl, ra) * nl;
     direct = direct * (1.0 - polish * F2) + vec3f(spec2 * polish);
-    let env2 = textureSampleLevel(envCube, lin, normalize(mix(R, N, ra)), 0.35 * ${(PROBE_MIPS - 1).toFixed(1)}).rgb * horizon;
+    let env2 = textureSampleLevel(envCube, lin, normalize(mix(R, N, ra)), 0.35 * ${(PROBE_MIPS - 1).toFixed(1)}).rgb * horizon * envVis;
     envSpec = mix(envSpec, (env2 * (1.0 - ssr.a) + ssr.rgb) * specOcclusion(nv, ao, 0.35) * envBRDF(vec3f(0.045), 0.35, nv), polish * 0.6);
   } else if (model == ${MODEL.CLEARCOAT}) {
     // lacquer over the base layer: fixed F0 0.04, smooth
@@ -573,10 +683,40 @@ fn water(bed: vec3f, ray: vec3f, tw: f32, depthW: f32, L: vec3f, noise: f32, fra
     ambient *= (1.0 - Fe);
   }
   var color = direct * sunE * shadow + transSun + ambient + envSpec;
-  color += localLightsShadowed(p, N, Vv, diffC, f0, rough, nv, select(0.0, 0.5, foliage)) * carVis.y;
+  // A lamp has no shadow map, so on a tree it lit every needle facing it, deep in the crown as brightly as at the
+  // tip. Light reaching a needle has crossed the foliage in front of it and falls off with that depth (Beer-Lambert
+  // through the leaf area, Monsi & Saeki 1953); the baked crown depth (mat.b) stands for it, squared as for the sun's
+  // light scattered inside a crown above. The wrap narrows to the needles' own thin translucency. The stems and
+  // branches (the trees' bark, marked by param on the plain lit model) stand inside the same foliage and below the
+  // crowns of the stand, so the lamp reaches them through the same leaf area: their baked occlusion (crown depth,
+  // and the stand's canopy over the lower stems) attenuates it alike, or the trunks glow as pale poles in a dark wood.
+  let isLeaf = model == ${MODEL.FOLIAGE};
+  let isBark = model == ${MODEL.LIT} && param > 0.5;
+  let crownLamp = select(1.0, mat.b * mat.b, isLeaf || isBark);
+  // A lamp is a small, intense source: its highlight on rippled water is a few pixels' worth of normals that happen to
+  // face it, and the difference to two neighbours above misses most of that spread (one pair of pixels can agree by
+  // chance), so the streak under a floodlight broke into a band of glints. The lamps take the normals' spread over the
+  // 3 x 3 pixels around (on the same surface) instead: the shortening of their mean is Toksvig's measure of it,
+  // variance = (1 - |mean N|) / |mean N| (Toksvig, "Mipmapping Normal Maps", JGT 2005), added to alpha^2 as twice the
+  // variance under the same limit as above (Kaplanyan et al., "Filtering Distributions of Normals for Shading
+  // Antialiasing", HPG 2016; Tokuyoshi & Kaplanyan, "Improved Geometric Specular Antialiasing", I3D 2019).
+  // (only where it matters: a smooth, wet surface while lamps burn; the garages' all-day lamps light dry floors)
+  var roughL = rough;
+  if (r0 < 0.45 && view.misc.w > 0.0 && (lightU.head2.y > 0.0 || lightU.head2.x > 0.5)) {
+    let mx = vec2i(view.size.xy) - 1;
+    var ns = vec3f(0.0); var cnt = 0.0;
+    for (var j = -1; j <= 1; j++) { for (var i = -1; i <= 1; i++) {
+      let q = clamp(pix + vec2i(i, j), vec2i(0), mx);
+      if (abs(textureLoad(gDepth, q, 0) - depth) < depth * 0.03) { ns += octDecode(textureLoad(gNormal, q, 0).xy); cnt += 1.0; }
+    } }
+    let ml = length(ns) / max(cnt, 1.0);
+    let tv = (1.0 - ml) / max(ml, 1e-3);
+    roughL = sqrt(sqrt(min(r0 * r0 * r0 * r0 + min(max(0.5 * nvar, 2.0 * tv), 0.18), 1.0)));
+  }
+  color += localLightsShadowed(p, N, Vv, diffC, f0, roughL, nv, select(0.0, select(0.5, 0.25, isLeaf), foliage)) * (carVis.y * crownLamp);
   color += albedo * emissiveDecode(mat.a);
 
-  return vec4f(hdr3(color), 1.0);
+  return vec4f(hdr3(color * view.preExp.x), 1.0);
 }
 // Atmosphere pass (after lighting): the sky with its clouds, the lake surface over whatever lies under it, aerial
 // perspective, high ground behind the cloud layer and the froxel light, over the lit surfaces in litTex. (A separate
@@ -590,30 +730,46 @@ fn water(bed: vec3f, ray: vec3f, tw: f32, depthW: f32, L: vec3f, noise: f32, fra
 
   if (depth <= 0.0) {
     let sc = screenClouds(in.uv, ray);
-    // the sky's light scattered below the cloud base is shaded by the clouds as the haze is: about a fifth of the
-    // air's light above the valley, but most of the haze's, which is what the sky toward the sun is made of
-    let tw = max(dot(ray, L), 0.0);
-    let share = mix(0.18, 0.55, tw * tw) * (1.0 - 0.5 * max(ray.y, 0.0));
-    var sky = skyRad(ray) * sc.a * mix(1.0, shaftAt(in.uv), share) + sc.rgb;
+    // the sky's light scattered below the cloud base is shaded by the clouds as the haze is
+    var sky = skyRad(ray) * sc.a * mix(1.0, shaftAt(in.uv), shaftShare(ray, L)) + sc.rgb;
     let clear = sc.a;
-    // sun disc: keeps the hue of the transmitted light, clipped to a displayable peak
+    // sun disc: its radiance is the illuminance it puts on the ground over the solid angle of the disc as drawn,
+    // 2 pi (1 - cos) with the edge ramp counted at half weight, 1.04e-4 sr (about 1e9 nits at noon; the pre-exposed
+    // targets hold it, so its glare and ghosts carry its real energy)
     let sunE = view.sunColor.rgb;
     let disc = smoothstep(0.999977, 0.999990, dot(ray, L));
     let peak = max(sunE.r, max(sunE.g, sunE.b));
-    if (peak > 1.0) { sky += sunE / peak * 52000.0 * disc * clear * clear; }
-    // first stars and the evening star once the sun is down
-    let night = smoothstep(-0.015, -0.105, L.y);
+    if (peak > 1.0) { sky += sunE * (disc / 1.037e-4) * clear * clear; }
+    // first stars and the evening star once the sun is down (by the sun's own elevation: at night L is the moon)
+    let sunY = view.fog.w;
+    let night = smoothstep(-0.015, -0.105, sunY);
     if (night > 0.0 && ray.y > 0.0) {
       sky += vec3f(0.9, 0.95, 1.0) * stars(ray) * night * 2.6 * smoothstep(0.0, 0.25, ray.y) * clear;
       let planet = normalize(vec3f(-0.727, 0.208, -0.654));
-      sky += vec3f(1.0, 0.96, 0.88) * smoothstep(0.9999925, 0.9999975, dot(ray, planet)) * 46.0 * smoothstep(0.0, -0.03, L.y) * clear;
+      sky += vec3f(1.0, 0.96, 0.88) * smoothstep(0.9999925, 0.9999975, dot(ray, planet)) * 46.0 * smoothstep(0.0, -0.03, sunY) * clear;
+      // the natural glow of the night sky (airglow and starlight, about 0.0002 nits, faintly green near the horizon)
+      sky += vec3f(1.6e-4, 2.2e-4, 2.0e-4) * night * (1.0 + 1.5 * (1.0 - ray.y)) * clear;
+    }
+    // the moon: a disc of about 2500 nits (the full moon's luminance), its maria darker, in the colour of the light
+    // that crosses the air to it
+    if (view.pad.y > 0.5) {
+      let cm = dot(ray, L);
+      let md = smoothstep(0.9999876, 0.9999906, cm);
+      if (md > 0.0) {
+        let t0 = normalize(cross(L, vec3f(0.0, 1.0, 0.0))); let t1 = cross(t0, L);
+        let q = vec2f(dot(ray, t0), dot(ray, t1)) / 0.00452;               // -1..1 across the disc
+        let mar = smoothstep(0.45, 0.75, vnoise2(q * 2.2 + vec2f(3.1, 1.7)) * 0.7 + vnoise2(q * 5.0) * 0.3);
+        let tint = sunE / max(max(sunE.r, max(sunE.g, sunE.b)), 1e-12);
+        sky += tint * 2500.0 * (1.0 - 0.38 * mar) * md * clear;
+      }
     }
     let fvs = volumetricAt(stableUV(in.uv), 1e6);
-    return vec4f(hdr3(sky * fvs.a + fvs.rgb), 1.0);
+    return vec4f(hdr3((sky * fvs.a + fvs.rgb) * view.preExp.x), 1.0);
   }
-  var color = textureLoad(litTex, pix, 0).rgb;
-  // (debug views of the lighting pass are shown as they are)
-  if (i32(view.misc2.y) != 0) { return vec4f(color, 1.0); }
+  // (the lighting pass wrote its light pre-exposed; its debug views are shown as they are, pre-exposed here)
+  let lit = textureLoad(litTex, pix, 0).rgb;
+  if (i32(view.misc2.y) != 0) { return vec4f(lit * view.preExp.x, 1.0); }
+  var color = lit / view.preExp.x;
   let dist = view.camRight.w / depth * length(rayU);
   let p = view.camPos.xyz + ray * dist;
   let noise = ign(in.pos.xy, view.camUp.w);
@@ -628,13 +784,15 @@ fn water(bed: vec3f, ray: vec3f, tw: f32, depthW: f32, L: vec3f, noise: f32, fra
   if (cu.march.w > 0.5 && ray.y > 0.0 && p.y > cu.layer.x - 400.0) {
     let suv = stableUV(in.uv);
     let front = textureLoad(cloudDepth, clamp(vec2i(suv * cu.dims.xy), vec2i(0), vec2i(cu.dims.xy) - 1), 0).r * 1000.0;
-    // (the cloud thickens over the first few hundred metres inside it: slopes fade into a ragged base, not a cut line)
-    if (fogDist > front) { let cl = textureSampleLevel(cloudTex, lin, suv, 0.0); color = mix(color, color * cl.a + cl.rgb, smoothstep(0.0, 320.0, fogDist - front)); }
+    // (the trace ended its march at this surface, so the cloud here is only what stands in front of it: a slope that
+    // enters the layer fades into the cloud as the cloud thickens in front of it. The front test keeps a cloud that
+    // lies behind a ridge from bleeding onto it through the half-resolution upsample.)
+    if (fogDist > front) { let cl = textureSampleLevel(cloudTex, lin, suv, 0.0); color = mix(color, color * cl.a + cl.rgb, smoothstep(0.0, 40.0, fogDist - front)); }
   }
   // sun shafts, lamp cones and mist from the froxel grid
   let fv = volumetricAt(stableUV(in.uv), fogDist * dot(ray, view.camFwd.xyz));
   color = color * fv.a + fv.rgb;
-  return vec4f(hdr3(color), 1.0);
+  return vec4f(hdr3(color * view.preExp.x), 1.0);
 }`;
 
 async function createLighting() {
@@ -655,7 +813,7 @@ async function createLighting() {
         Ff.ubo, Ff.pyrView, res.terrain.normalFar, Ff.horizonView,
         Li.ubo, Li.staticBuf, Li.cellBuf, res.noise, sampler('linearRepeat'), res.ao,
         res.clouds.ubo, res.clouds.outView, res.clouds.outDView, res.clouds.domeView, res.clouds.shadowView,
-        res.vol.ubo, res.vol.integView, res.ssr, res.carUbo, res.gi, res.lit,
+        res.vol.ubo, res.vol.integView, res.ssr, res.carUbo, res.gi, res.lit, res.giSpec,
       ];
       return { lit: entryBindGroup(pipeline, LIGHT_FS, 'fs_main', all, 'lighting'), atmo: entryBindGroup(atmoPipeline, LIGHT_FS, 'fs_atmo', all, 'atmosphere') };
     },

@@ -1,19 +1,19 @@
 // Forest: procedurally grown trees, hedges and undergrowth (see vegetation/treegen.js), placed from the baked forest
 // density with species patches, clearings, graded edges and litter near the track. Every plant lives in one storage
 // buffer; a compute pass sorts the visible ones each frame into per-view, per-type, per-LOD lists that are drawn with
-// indirect draws: full mesh near, reduced mesh in the middle, and hemi-octahedral impostors (baked on the GPU at load
-// from the full mesh: albedo, normal, depth) in the distance, with dithered cross-fades between all three.
+// indirect draws: full mesh near and hemi-octahedral impostors (baked on the GPU at load from the full mesh: albedo,
+// normal, depth) in the distance for trees, full and reduced mesh for the undergrowth, with dithered cross-fades.
 import { gpu, shader, renderPipeline, computePipeline, computePassPipeline, buffer, uniformBuffer, sampler, bindGroup } from '../../gpu/device.js';
 import { frameBindGroupLayout, gbufferTargets, DEPTH_MAIN, depthShadow, shadowPrimitive, VERTEX_LAYOUT, V } from '../../render/common.js';
 import { createFoliageTextures, buildMips, downsamplePipeline, createAlbedoNormalPair, createMsaaTargets, msaaResolvePass, FOLIAGE_TRANS } from './foliagetex.js';
 import { buildVegetation } from './treegen.js';
-import { VEG_WGSL, IMP_WGSL, CULL_WGSL, HIZ0_WGSL, HIZ_DOWN_WGSL, IMP, MAX_TYPES } from './shaders.js';
+import { VEG_WGSL, IMP_WGSL, CULL_WGSL, HIZ0_WGSL, HIZ_DOWN_WGSL, IMP, MAX_TYPES, VEG_VIEWS } from './shaders.js';
 import { TERRAIN } from '../terrain/terraingen.js';
 import { blocked } from '../terrain/sites.js';
 import { cross } from '../geom.js';
-import { mulberry32, hash2, smoothstep } from '../../core/math.js';
+import { mulberry32, hash2, smoothstep, clamp } from '../../core/math.js';
 
-const VIEWS = 5;               // main view + four shadow cascades
+const VIEWS = VEG_VIEWS;       // main view + four shadow cascades
 const DRAW_STRIDE = 256;
 const CULL_BYTES = 48 + 30 * 16 + 64 + 16;
 // per quality: full-mesh, reduced-mesh and undergrowth distance scales, undergrowth density
@@ -73,9 +73,7 @@ class Trees {
       const dens = sm.forest(x, z);
       const lone = hash2(Math.floor(x / 37), Math.floor(z / 37)) > 0.86 ? 0.05 : 0.004;
       if (r1 > dens * 0.92 + lone) continue;
-      // clearings and thinner patches inside the stands
-      const gap = vnoise(x / 70 + 3.1, z / 70 + 7.7);
-      if (dens > 0.45 && r5 > smoothstep(0.1, 0.3, gap) + 0.04) continue;
+      // (clearings inside the stands, with their graded edges, are in the baked density: terraingen.js FOREST_FS)
       const y = okGround(x, z, 7.5);
       if (!Number.isFinite(y)) continue;
       // how open is the ground around (edge-grown trees keep their branches low)
@@ -189,7 +187,9 @@ class Trees {
     for (let t = 0; t < nT; t++) { typeBase.push(o / 8); inst.set(per[t], o); o += per[t].length; }
     this.instBuf = buffer('veg-instances', inst, GPUBufferUsage.STORAGE);
     // One cutoff word per plant, three main lists, then reduced mesh and impostor per cascade.
-    const visBlocks = 1 + 3 + 2 * (VIEWS - 1);
+    // (and a last block: main-view impostors beyond the shadow cascades, drawn without their depth offset)
+    const visBlocks = 1 + 3 + 2 * (VIEWS - 1) + 1;
+    this.farBlock = visBlocks - 1;
     this.visBuf = buffer('veg-visible', visBlocks * Math.max(1, N) * 4, GPUBufferUsage.STORAGE);
     // ---- per-type table
     let layer = 0;
@@ -198,12 +198,24 @@ class Trees {
       const def = ty.def, P = ty.P, b = ty.bounds;
       ty.layer = def.imp ? layer++ : -1;
       const small = !def.imp;
-      tdata.set([def.lod[0], def.lod[1], small ? 6 : 12, small ? 14 : 30], t * 16);
+      // A plant with an impostor goes from its full mesh straight to the impostor, at 1.35x the authored full-mesh
+      // distance (52 m for a tree: 70 m at 1080p / 55 deg), with no reduced mesh in the main view. Rendered side by
+      // side, the reduced mesh (its own random layout, 60 % of the clusters on larger cards) differed from the full one
+      // more than the impostor baked from the full mesh did (mean |dLuma| 6.2-6.7 against 5.2-5.5 over the forest,
+      // scratch lodcmp.js), so the old full -> reduced swap at 52 m was the most visible step; skipping it costs no
+      // more (impostors replace the reduced meshes from 70 m out). The reduced mesh stays the near shadow caster.
+      // (lod.y < lod.x marks the direct fade for the cull pass, lod.y then being where the shadow caster changes from
+      // the reduced mesh to the impostor: kept at the authored distance, as before, since more reduced-mesh casters in
+      // the cached cascades cost more than the near-identical shadow is worth; fade width 20 % of the distance.)
+      const direct = def.lod[0] * 1.35;
+      tdata.set(small ? [def.lod[0], def.lod[1], 6, 14] : [direct, def.lod[0], direct * 0.2, 12], t * 16);
       tdata.set([b.rh, b.y0, b.y1, ty.layer], t * 16 + 4);
       const bark = P.bark || [0.8, 0.7, 0.6];
       ty.tone = [bark[0], bark[1], bark[2], P.layer !== undefined ? FOLIAGE_TRANS[P.layer] : 0];       // bark colour, foliage translucency
       tdata.set(ty.tone, t * 16 + 8);
-      tdata.set([typeBase[t], def.shadow, 0, small ? 1 : 0], t * 16 + 12);
+      // misc.z: the foliage roughness vegSurface gives this type's sprays (shaders.js), for its impostor to match
+      const rough = P.layer === undefined ? 0.5 : P.layer <= 3 ? 0.72 : P.layer === 9 ? 0.62 : 0.5;
+      tdata.set([typeBase[t], def.shadow, rough, small ? 1 : 0], t * 16 + 12);
     });
     this.impLayers = layer;
     this.typeBuf = buffer('veg-types', tdata, GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST);
@@ -215,6 +227,12 @@ class Trees {
       const slot = (v * nT + t) * 3 + l, r = l < 2 ? this.types[t].ranges[l] : { first: this.quadFirst, count: 6 };
       this.argsTemplate.set([r.count, 0, r.first, 0, 0], slot * 5);
       du.set([(1 + 2 * v + l) * N + typeBase[t], l, v, 0], slot * DRAW_STRIDE / 4);
+    }
+    // the slots (view 1, type, 0), unused by the cascades, hold the far main-view impostors (CULL_WGSL emit)
+    for (let t = 0; t < nT; t++) {
+      const slot = (nT + t) * 3;
+      this.argsTemplate.set([6, 0, this.quadFirst, 0, 0], slot * 5);
+      du.set([this.farBlock * N + typeBase[t], 2, 0, 0], slot * DRAW_STRIDE / 4);
     }
     this.argsBuf = buffer('veg-args', this.argsTemplate, GPUBufferUsage.STORAGE | GPUBufferUsage.INDIRECT | GPUBufferUsage.COPY_DST | GPUBufferUsage.COPY_SRC);
     this.drawBuf = buffer('veg-draw', du, GPUBufferUsage.UNIFORM);
@@ -260,13 +278,15 @@ class Trees {
     const vm = shader('vegetation', VEG_WGSL), im = shader('impostors', IMP_WGSL), cm = shader('veg-cull', CULL_WGSL);
     const layout = d.createPipelineLayout({ bindGroupLayouts: [frameBindGroupLayout(), this.layout] });
     const bakeLayout = d.createPipelineLayout({ bindGroupLayouts: [frameBindGroupLayout(), this.layout, this.bakeLayout] });
-    [this.pipeMG, this.pipeMS, this.pipeIG, this.pipeIS, this.pipeBake, this.pipeCull] = await Promise.all([
+    [this.pipeMG, this.pipeMS, this.pipeIG, this.pipeIF, this.pipeIS, this.pipeBake, this.pipeCull] = await Promise.all([
       renderPipeline({ label: 'veg-gbuffer', layout, vertex: { module: vm, entryPoint: 'vs', buffers: [VERTEX_LAYOUT] },
         fragment: { module: vm, entryPoint: 'fs_gbuffer', targets: gbufferTargets() }, primitive: { topology: 'triangle-list', cullMode: 'none' }, depthStencil: DEPTH_MAIN }),
       renderPipeline({ label: 'veg-shadow', layout, vertex: { module: vm, entryPoint: 'vs_shadow', buffers: [VERTEX_LAYOUT] },
         fragment: { module: vm, entryPoint: 'fs_shadow', targets: [] }, primitive: shadowPrimitive('none'), depthStencil: depthShadow(4, 3.0) }),
       renderPipeline({ label: 'veg-imp', layout, vertex: { module: im, entryPoint: 'vs_imp', buffers: [] },
         fragment: { module: im, entryPoint: 'fs_imp', targets: gbufferTargets() }, primitive: { topology: 'triangle-list', cullMode: 'none' }, depthStencil: DEPTH_MAIN }),
+      renderPipeline({ label: 'veg-imp-far', layout, vertex: { module: im, entryPoint: 'vs_imp', buffers: [] },
+        fragment: { module: im, entryPoint: 'fs_imp_far', targets: gbufferTargets() }, primitive: { topology: 'triangle-list', cullMode: 'none' }, depthStencil: DEPTH_MAIN }),
       renderPipeline({ label: 'veg-imp-shadow', layout, vertex: { module: im, entryPoint: 'vs_imp', buffers: [] },
         fragment: { module: im, entryPoint: 'fs_imp_shadow', targets: [] }, primitive: shadowPrimitive('none'), depthStencil: depthShadow(4, 3.0) }),
       renderPipeline({ label: 'veg-bake', layout: bakeLayout, vertex: { module: vm, entryPoint: 'vs_bake', buffers: [VERTEX_LAYOUT] },
@@ -276,7 +296,7 @@ class Trees {
       computePipeline({ label: 'veg-cull', layout: 'auto', compute: { module: cm, entryPoint: 'cull' } }),
       computePassPipeline('veg-hiz0', HIZ0_WGSL, 'main'),
       computePassPipeline('veg-hizdown', HIZ_DOWN_WGSL, 'main'),
-    ]).then((p) => { [this.pipeHiz0, this.pipeHizDown] = p.slice(6); return p; });
+    ]).then((p) => { [this.pipeHiz0, this.pipeHizDown] = p.slice(7); return p; });
     this.hizDown = [];
     for (let m = 1; m < this.hizMips; m++) this.hizDown.push(bindGroup(this.pipeHizDown, 0, [this.hizViews[m - 1], this.hizViews[m]]));
     this.hizSrc = null;
@@ -341,7 +361,14 @@ class Trees {
     const k = this.k;
     const cam = view.pos;
     const f = new Float32Array(this.cullData), u = new Uint32Array(this.cullData);
-    f.set([cam[0], cam[1], cam[2], 0, k[0], k[1], k[2], k[3]], 0);
+    // Bands follow the projected size of a plant (render resolution, field of view: renderer.lodScale), as selection
+    // by screen-space error asks (Luebke et al. 2002, ch. 4); limited to 0.75..1.15 so native 4K or a narrow view
+    // does not multiply the meshes drawn (the meshes in a band grow with the square of the scale: at 1.3, native 4K
+    // cost 1 ms more in a forest).
+    const ls = clamp(renderer.lodScale || 1, 0.75, 1.15);
+    // w: impostors beyond the farthest cascade (no shadow map there) keep the card's depth (fs_imp_far)
+    const sp = renderer.shadows.splits, farImp = sp[sp.length - 1] * 1.05;
+    f.set([cam[0], cam[1], cam[2], farImp, k[0] * ls, k[1] * ls, k[2] * ls, k[3]], 0);
     // no shadow lists while the sun is down or for cached cascades not refreshed this frame
     const sunUp = view.data[V.sunDir + 3] > 0.5;
     let mask = 0;
@@ -399,6 +426,14 @@ class Trees {
     for (let t = 0; t < nT; t++) {
       if (this.types[t].layer < 0) continue;
       const slot = (v * nT + t) * 3 + 2;
+      pass.setBindGroup(1, this.group, [slot * DRAW_STRIDE]);
+      pass.drawIndexedIndirect(this.argsBuf, slot * 20);
+    }
+    if (shadow) return;
+    pass.setPipeline(this.pipeIF);
+    for (let t = 0; t < nT; t++) {
+      if (this.types[t].layer < 0) continue;
+      const slot = (nT + t) * 3;
       pass.setBindGroup(1, this.group, [slot * DRAW_STRIDE]);
       pass.drawIndexedIndirect(this.argsBuf, slot * 20);
     }

@@ -145,10 +145,17 @@ class RtScene {
       this.count++;
     }
   }
+  // One buffer holds the nodes and then the triangles (a shader stage may bind only eight storage buffers, and the
+  // world tracer in ssr.js needs every one of them): `scene` binds it whole, with the first triangle at vec4 index
+  // triBase (on a 256-byte boundary, should a part ever be bound on its own).
   build() {
     const p = pack(this._f, this._u, this.count);
-    this.tris = storageBuffer('rt-tris', p.tris);
-    this.nodes = storageBuffer('rt-nodes', p.nodes);
+    const nodeVec4 = Math.ceil(p.nodes.length / 4 / 16) * 16;
+    const data = new Uint32Array(nodeVec4 * 4 + p.tris.length);
+    data.set(new Uint32Array(p.nodes.buffer, p.nodes.byteOffset, p.nodes.length));
+    data.set(new Uint32Array(p.tris.buffer), nodeVec4 * 4);
+    this.scene = storageBuffer('rt-scene', data);
+    this.triBase = nodeVec4;
     this._f = this._u = null;
     return this;
   }
@@ -190,6 +197,109 @@ function buildCarBlas(bodies) {
   }
   return { data: storageBuffer('rt-car-blas', data), roots, triBase };
 }
+
+// WGSL shared by the tracers that walk the world (ssr.js: reflections and Ultra's diffuse rays; ddgi.js: the probes):
+// the land, the forest, the sky and the venue's materials as a ray meets them. The including shader declares view,
+// ff (FarU), heightNear, nearInfo, forestMask, domeTex, signTex, lin, rep, and skyRad / domeUV (atmosphere.js).
+const WGSL_WORLD = /* wgsl */`
+// The land around the circuit as a height field (the near height map, which follows the track surface).
+fn nearUV(xz: vec2f) -> vec2f { return (xz - ff.nearOrigin) / ff.nearSize; }
+fn groundH(xz: vec2f) -> f32 {
+  let res = vec2f(textureDimensions(heightNear));
+  let f = nearUV(xz) * res - 0.5;
+  let i = vec2i(floor(f)); let w = f - floor(f);
+  let m = vec2i(res) - 1;
+  let h00 = textureLoad(heightNear, clamp(i, vec2i(0), m), 0).r;
+  let h10 = textureLoad(heightNear, clamp(i + vec2i(1, 0), vec2i(0), m), 0).r;
+  let h01 = textureLoad(heightNear, clamp(i + vec2i(0, 1), vec2i(0), m), 0).r;
+  let h11 = textureLoad(heightNear, clamp(i + vec2i(1, 1), vec2i(0), m), 0).r;
+  return mix(mix(h00, h10, w.x), mix(h01, h11, w.x), w.y);
+}
+// Distance along the ray to the ground, or -1. Rays heading down close in on the surface like Newton steps; rays
+// heading up (off the road, toward a bank or a crest) march with growing steps and need the land to rise clearly
+// above them, so the few centimetres between the height map and the road mesh never read as a hit.
+fn traceGround(ro: vec3f, rd: vec3f, tMax: f32) -> f32 {
+  let down = rd.y < -0.02;
+  let bias = select(0.3, 0.02, down);
+  var t = 0.0; var pt = 0.0;
+  var pd = ro.y - groundH(ro.xz);
+  if (pd < -0.3) { return -1.0; }
+  pd = max(pd, 0.01);
+  for (var i = 0; i < 18; i++) {
+    let adv = select(max(1.0, t * 0.35 + pd * 0.5), clamp(pd / -rd.y * 0.92, 0.25, 80.0), down);
+    t += adv;
+    if (t > tMax) { return -1.0; }
+    let q = ro + rd * t;
+    let uv = nearUV(q.xz);
+    if (any(uv < vec2f(0.0)) || any(uv > vec2f(1.0))) { return -1.0; }
+    let d = q.y - groundH(q.xz);
+    if (d < bias) { return mix(pt, t, sat((pd - bias) / max(pd - d, 1e-4))); }
+    pt = t; pd = d;
+  }
+  return -1.0;
+}
+// The sky a ray escapes to: the sky-view table and the cloud panorama (no sun disc: the highlight of the sun itself
+// belongs to the direct lighting).
+fn skyAt(dir: vec3f) -> vec3f {
+  let d = normalize(vec3f(dir.x, max(dir.y, 0.004), dir.z));
+  let s = skyRad(d);
+  let c = textureSampleLevel(domeTex, rep, domeUV(d), 0.0);
+  return s * c.a + c.rgb;
+}
+// The forest is not in the venue's hierarchy: near the circuit it is a volume over the forest mask, from a few metres
+// above the ground to the crowns' tops, that a ray crosses with an extinction of about 0.08 per metre (a gap between
+// trunks every dozen metres or so). Returns the share of the ray that passes it within tEnd.
+fn canopyPass(ro: vec3f, rd: vec3f, tEnd: f32) -> f32 {
+  let tE = min(tEnd, 90.0);
+  let dt = tE / 10.0;
+  var od = 0.0;
+  for (var i = 0; i < 10; i++) {
+    let q = ro + rd * ((f32(i) + 0.5) * dt);
+    let uv = nearUV(q.xz);
+    if (any(uv <= vec2f(0.0)) || any(uv >= vec2f(1.0))) { continue; }
+    let f = textureSampleLevel(forestMask, lin, uv, 0.0).r;
+    let h = q.y - groundH(q.xz);
+    od += f * smoothstep(0.5, 3.0, h) * (1.0 - smoothstep(20.0, 28.0, h)) * dt;
+  }
+  return exp(-od * 0.065);
+}
+// The ground's albedo at a hit: asphalt on the track (darkened as it soaks), grass beside it, darker under the trees.
+fn groundAlbedo(hp: vec3f) -> vec3f {
+  let dims = vec2f(textureDimensions(nearInfo));
+  let info = textureLoad(nearInfo, clamp(vec2i(nearUV(hp.xz) * dims), vec2i(0), vec2i(dims) - 1), 0);
+  let wood = textureSampleLevel(forestMask, lin, nearUV(hp.xz), 0.0).r;
+  let ga = mix(vec3f(0.055, 0.08, 0.03), vec3f(0.02, 0.035, 0.016), wood);
+  return mix(vec3f(0.075, 0.075, 0.078) * mix(1.0, 0.6, sat(view.misc.w * 1.6)), ga, smoothstep(-0.2, 0.4, info.x));
+}
+// Average colour (alb), glow (emis) and sheen (f0) of each static material at a venue triangle: static.js draws the
+// detail, a ray needs the tone. bits: the triangle's packed word (material, tint); uv: interpolated (boards, lamps);
+// lamps: whether a lamp's own emitter glows (the probes leave it out: its light reaches every surface through the lamp
+// list already).
+struct VenueMat { alb: vec3f, emis: vec3f, f0: f32 }
+fn venueMaterial(bits: u32, uv: vec2f, lamps: bool) -> VenueMat {
+  let m = i32(bits & 0xffu);
+  let tint = vec3f(f32((bits >> 8u) & 0xffu), f32((bits >> 16u) & 0xffu), f32((bits >> 24u) & 0xffu)) / 255.0;
+  let dusk = smoothstep(0.11, 0.015, view.fog.w);          // (the sun's own elevation: at night the light is the moon)
+  var alb = tint; var emis = vec3f(0.0); var f0 = 0.0;
+  if (m == ${SM.CONCRETE}) { alb = vec3f(0.325, 0.32, 0.305) * tint; }
+  else if (m == ${SM.BARRIER}) { alb = vec3f(0.3, 0.3, 0.28); }
+  else if (m == ${SM.GALV}) { alb = vec3f(0.3) * tint; f0 = 0.5; }
+  else if (m == ${SM.RAIL}) { alb = vec3f(0.3) * tint; f0 = 0.45; }
+  else if (m == ${SM.WOOD}) { alb = vec3f(0.22, 0.14, 0.075) * tint; }
+  else if (m == ${SM.BELT}) { alb = tint * 0.75; }
+  else if (m == ${SM.CLAD} || m == ${SM.ROOF}) { alb = tint * 0.94; f0 = 0.04; }
+  else if (m == ${SM.DECK}) { alb = tint * 0.85; }
+  else if (m == ${SM.SHUTTER}) { alb = tint * 0.85; f0 = 0.08; }
+  else if (m == ${SM.GLASS}) { alb = vec3f(0.014); f0 = 0.04; emis = vec3f(0.9, 0.75, 0.55) * 150.0 * dusk; }
+  else if (m == ${SM.LAMP}) { if (lamps) { emis = tint * uv.x * mix(dusk, 1.0, step(0.5, uv.y)); } else { alb = vec3f(0.3); } }
+  else if (m == ${SM.SIGN}) { alb = textureSampleLevel(signTex, lin, uv, 2.0).rgb * tint; emis = alb * dusk * 150.0; }
+  else if (m == ${SM.BOARD}) { alb = textureSampleLevel(signTex, lin, uv, 2.0).rgb * tint * 0.95; }
+  else if (m == ${SM.LED}) { let lc = textureSampleLevel(signTex, lin, uv, 2.0).rgb * tint; alb = lc * 0.12; emis = lc * 4500.0; }
+  else if (m == ${SM.ASPHALT}) { alb = vec3f(0.07) * tint; }
+  else if (m == ${SM.CURTAIN}) { alb = vec3f(0.08); f0 = 0.04; emis = vec3f(0.09, 0.07, 0.05) * mix(30.0, 370.0, dusk); }
+  else if (m == ${SM.SOFFIT}) { alb = tint * 0.9; emis = vec3f(mix(8.4, 0.6, dusk)); }
+  return VenueMat(alb, emis, f0);
+}`;
 
 // WGSL: nearest hit of a ray with one hierarchy. `nodes` / `tris` name the storage arrays (array<vec4f>).
 const WGSL_RT_COMMON = /* wgsl */`
@@ -249,4 +359,4 @@ fn ${name}(ro: vec3f, rd: vec3f, tMax: f32${packed ? ', root: u32, triBase: u32'
   return hit;
 }`;
 
-export { RtScene, CAR_BLAS_LIMIT, buildCarBlas, WGSL_RT_COMMON, rtTraceWgsl };
+export { RtScene, CAR_BLAS_LIMIT, buildCarBlas, WGSL_RT_COMMON, WGSL_WORLD, rtTraceWgsl };

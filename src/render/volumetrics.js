@@ -10,7 +10,6 @@ import { WGSL_ATMO, WGSL_SUN_AT, WGSL_SKY_RAD } from './atmosphere.js';
 import { WGSL_FAR_U, WGSL_TERRAIN_SUN } from './farfield.js';
 import { WGSL_LIGHTS, LIGHTS_PER_CELL } from './lights.js';
 import { WGSL_CLOUD_U, WGSL_CLOUD_SHADOW } from './clouds.js';
-import { WGSL_MIST } from './airflow.js';
 
 const WGSL_VOL_U = /* wgsl */`
 struct VolU {
@@ -89,8 +88,10 @@ fn addLamp(l: Light, p: vec3f, rd: vec3f, scale: f32) -> vec3f {
 @compute @workgroup_size(4, 4, 4) fn inject(@builtin(global_invocation_id) id: vec3u) {
   let g = vu.grid.xyz;
   if (f32(id.x) >= g.x || f32(id.y) >= g.y || f32(id.z) >= g.z) { return; }
-  let fuv = (vec2f(id.xy) + 0.5 + vu.jitter.xy) / g.xy;
-  let zv = sliceZ(f32(id.z) + vu.jitter.z);
+  let sp = ign(vec2f(id.xy), view.camUp.w);
+  let jxy = (vec2f(sp, fract(sp * 1.618034)) - 0.5) * 0.85;
+  let fuv = (vec2f(id.xy) + 0.5 + jxy) / g.xy;
+  let zv = sliceZ(f32(id.z) + fract(vu.jitter.z + sp));
   let rayU = viewRayUV(fuv, vec2f(0.0));
   let p = view.camPos.xyz + rayU * zv;
   let rd = normalize(rayU);
@@ -208,16 +209,7 @@ ${WGSL_VOL_U}
 @group(0) @binding(1) var<uniform> vu: VolU;
 @group(0) @binding(2) var scatTex: texture_3d<f32>;
 @group(0) @binding(3) var outTex: texture_storage_3d<rgba16float, write>;
-// the lit spray mist, tyre smoke and dust of particles.js (WGSL_MIST), and the mist's own transmittance for FSR's
-// reactive mask
-@group(0) @binding(4) var mistNear: texture_3d<f32>;
-@group(0) @binding(5) var mistFar: texture_3d<f32>;
-@group(0) @binding(6) var<uniform> mu: MistU;
-@group(0) @binding(7) var mistRep: sampler;
-@group(0) @binding(8) var mistLin: sampler;
-@group(0) @binding(9) var mistTOut: texture_storage_3d<r32float, write>;
 ${WGSL_VIEW_RAY}
-${WGSL_MIST}
 @compute @workgroup_size(8, 8) fn integrate(@builtin(global_invocation_id) id: vec3u) {
   let g = vu.grid.xyz;
   if (f32(id.x) >= g.x || f32(id.y) >= g.y) { return; }
@@ -225,23 +217,10 @@ ${WGSL_MIST}
   var acc = vec3f(0.0); var T = 1.0;
   var z0 = vu.depth.x;
   let nz = i32(g.z);
-  let rayU = viewRayUV((vec2f(id.xy) + 0.5) / g.xy, vec2f(0.0));
-  var Tm = 1.0;
   for (var z = 0; z < nz; z++) {
     let z1 = vu.depth.x * exp(f32(z + 1) / g.z * vu.depth.z);
-    var s = textureLoad(scatTex, vec3i(vec2i(id.xy), z), 0);
+    let s = textureLoad(scatTex, vec3i(vec2i(id.xy), z), 0);
     let ds = (z1 - z0) * rayLen;
-    // The mist is sampled where the slice lies, not jittered nor kept from frame to frame (it moves with the air, and
-    // the history would trail it): a slice deeper than the mist's half-metre cells takes up to eight samples.
-    if (mu.near.w + mu.far.w > 0.5) {
-      let nm = clamp(i32(ceil(ds / 0.5)), 1, 8);
-      var m = vec4f(0.0);
-      for (var k = 0; k < nm; k++) { m += mistAt(view.camPos.xyz + rayU * mix(z0, z1, (f32(k) + 0.5) / f32(nm))); }
-      m /= f32(nm);
-      s += m;
-      Tm *= exp(-m.a * ds);
-      textureStore(mistTOut, vec3i(vec2i(id.xy), z), vec4f(Tm, 0.0, 0.0, 0.0));
-    } else { textureStore(mistTOut, vec3i(vec2i(id.xy), z), vec4f(1.0, 0.0, 0.0, 0.0)); }
     let tr = exp(-s.a * ds);
     // (in clear air, where the grid holds only the shade of the haze and no medium of its own, the step's source
     // integrates over its length: (1 - tr) / sigma loses all its digits as sigma goes to zero)
@@ -252,7 +231,7 @@ ${WGSL_MIST}
   }
 }`;
 
-const GRIDS = { medium: [96, 54, 48], high: [160, 90, 64], ultra: [320, 180, 128] };
+const GRIDS = { medium: [96, 54, 48], high: [160, 90, 64], ultra: [160, 90, 96] };
 
 class Volumetrics {
   constructor() {
@@ -312,8 +291,8 @@ class Volumetrics {
 
   _alloc() {
     if (this.scat) {
-      for (const t of [this.scat, this.hist, this.integ, this.mistT]) t.destroy();
-      this.scat = this.hist = this.integ = this.mistT = this.mistTView = null;
+      for (const t of [this.scat, this.hist, this.integ]) t.destroy();
+      this.scat = this.hist = this.integ = null;
       this.scatterViews = this.groups = null;
     }
     if (!this.enabled) {
@@ -332,8 +311,6 @@ class Volumetrics {
     this.writeIndex = 0;
     this.integ = mk('vol-integrated', U.STORAGE_BINDING | U.TEXTURE_BINDING);
     this.integView = this.integ.createView({ dimension: '3d' });
-    this.mistT = texture('vol-mist-t', 'r32float', gx, gy, { layers: gz, dimension: '3d', usage: U.STORAGE_BINDING | U.TEXTURE_BINDING });
-    this.mistTView = this.mistT.createView({ dimension: '3d' });
     this.reset = true;
     this.version++;
     if (this.res) this.bind(this.res);
@@ -345,7 +322,6 @@ class Volumetrics {
     if (!this.scat) return;
     const lin = sampler('linear'), Ff = res.farfield, Li = res.lights, C = res.clouds, A = res.atmosphere;
     const views = this.scatterViews;
-    const M = this.mist || this._noMist();
     this.groups = views.map((out, i) => ({
       inject: bindGroup(this.pInject, 0, [
         res.viewUbo, this.ubo, res.shadows.ubo, res.shadows.arrayView, sampler('shadow'),
@@ -353,42 +329,30 @@ class Volumetrics {
         C.detailView, sampler('linearRepeat'), views[1 - i], out,
         C.ubo, C.shadowView, A.ubo, A.transTex, A.irrView, A.skyTex,
       ]),
-      integrate: bindGroup(this.pIntegrate, 0, [res.viewUbo, this.ubo, out, this.integView, M.near, M.far, M.ubo, sampler('linearRepeat'), lin, this.mistTView]),
+      integrate: bindGroup(this.pIntegrate, 0, [res.viewUbo, this.ubo, out, this.integView]),
     }));
-  }
-
-  // The lit mist, smoke and dust of particles.js: { near, far: 3D texture views, ubo: MistU }; without it, empty ones.
-  setMist(m) { this.mist = m; if (this.res) this.bind(this.res); }
-  _noMist() {
-    if (!this._none) {
-      const v = texture('vol-mist-none', 'rgba16float', 1, 1, { layers: 1, dimension: '3d', usage: GPUTextureUsage.TEXTURE_BINDING }).createView({ dimension: '3d' });
-      this._none = { near: v, far: v, ubo: uniformBuffer('vol-mist-none', 32) };
-    }
-    return this._none;
   }
 
   // night: 0 by day .. 1 when the floodlights are full on
   prepare(night, dt, reset) {
     this.frame++;
     if (reset) this.reset = true;
-    const [gx, gy, gz] = this.grid, u = this.data;
+    const g = this.grid, u = this.data;
     const i = (this.frame % 16) + 1;
     this.drift[0] += 0.82 * 1.6 * dt; this.drift[1] += 0.35 * dt; this.drift[2] += 0.57 * 1.6 * dt;
     const mist = this.mistDay + (this.mistNight - this.mistDay) * night;
-    u.set([gx, gy, gz, this.enabled ? 1 : 0], 0);
-    u.set([this.near, this.far, Math.log(this.far / this.near), 0.12], 4);
-    u.set([this.haze + (this.hazeNight - this.haze) * night, mist, this.mistHeight, this.anisotropy], 8);
-    u.set([(halton(i, 3) - 0.5) * 0.9, (halton(i, 5) - 0.5) * 0.9, halton(i, 2), this.reset ? 1 : 0], 12);
-    u.set([this.drift[0], this.drift[1], this.drift[2], this.noise], 16);
+    u[0] = g[0]; u[1] = g[1]; u[2] = g[2]; u[3] = this.enabled ? 1 : 0;
+    u[4] = this.near; u[5] = this.far; u[6] = Math.log(this.far / this.near); u[7] = 0.12;
+    u[8] = this.haze + (this.hazeNight - this.haze) * night; u[9] = mist; u[10] = this.mistHeight; u[11] = this.anisotropy;
+    u[12] = (halton(i, 3) - 0.5) * 0.9; u[13] = (halton(i, 5) - 0.5) * 0.9; u[14] = halton(i, 2); u[15] = this.reset ? 1 : 0;
+    u[16] = this.drift[0]; u[17] = this.drift[1]; u[18] = this.drift[2]; u[19] = this.noise;
     // (as it burns off, the bank thins and its top lifts a little)
     const vf = this.valleyFog;
-    u.set([this.valleyDensity * vf, this.valleyFloor, this.valleyDepth * (1 + 0.4 * (1 - vf)), 0], 20);
+    u[20] = this.valleyDensity * vf; u[21] = this.valleyFloor; u[22] = this.valleyDepth * (1 + 0.4 * (1 - vf)); u[23] = 0;
     gpu.device.queue.writeBuffer(this.ubo, 0, u);
   }
 
   run(enc) {
-    // (work that must follow the shadows and precede the froxels: the particles' air, simulation and lit grids)
-    if (this.pre) this.pre(enc);
     if (!this.enabled || !this.groups) return;
     const group = this.groups[this.writeIndex];
     const [gx, gy, gz] = this.grid;

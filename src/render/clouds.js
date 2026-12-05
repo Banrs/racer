@@ -885,15 +885,11 @@ fn lampHaze(rd: vec3f, tEnd: f32, jit: f32) -> vec3f {
   let hp = vec2f(id.xy) * cu.extra.x + cu.frame.xy;
   let uv = (hp + 0.5 + sub) / cu.dims.xy;
   let rd = normalize(viewRayUV(uv, vec2f(0.0)));
-  // The march's start along the ray: a random offset per pixel, fixed, plus the golden-ratio sequence over frames
-  // (cu.cam.w = frame x 0.618...), the additive recurrence with the lowest discrepancy (Roberts 2018), so each pixel's
-  // history averages its step offsets evenly and what little error is left is uncorrelated from pixel to pixel. With
-  // the frame moved inside interleaved gradient noise instead, a pixel's offset advanced by a near-constant ~0.21 a
-  // frame and clustered with a period of about five: the march's step planes never averaged out and survived as
-  // ripples (stacked bands across lit lobes); with a fixed IGN offset, the error left after averaging kept the IGN's
-  // diagonal lattice.
-  let po = hash22(vec2f(id.xy) + vec2f(0.5, 7.5));
-  let jit = fract(po.x + cu.cam.w);
+  // Low-discrepancy spatiotemporal offset (blue-noise-like spatially, R2 over frames: common.js ldNoise2) so each
+  // pixel's history averages step offsets cleanly without diagonal lattice or white-noise grain.
+  let rn = ldNoise2(vec2f(id.xy), view.camUp.w);
+  let jit = rn.x;
+  let ljit = rn.y;
   // the surface the ray meets: the march ends there (a mountain inside the layer hides the cloud behind it). Read
   // at the pixel's centre, not at its jittered point: on a silhouette the jittered point fell on the ridge one frame
   // and on the sky the next, and the sample flipped between the sky's clouds and the land's, a shimmering rim along
@@ -903,11 +899,23 @@ fn lampHaze(rd: vec3f, tEnd: f32, jit: f32) -> vec3f {
   let d = textureLoad(sceneDepth, dpx, 0);
   var tSurf = 1e9;
   if (d > 0.0) { tSurf = view.camRight.w / d * length(viewRayUV(cuv, vec2f(0.0))); }
-  // The light march's offsets: a sequence of their own, decorrelated from the view's (a second random offset, and
-  // the additive recurrence of the plastic number, 0.7549 a frame, Roberts 2018). Derived from the view's jitter as
-  // fract(5.7 jit), they aliased into a fine lattice across the lit faces and advanced ~0.52 a frame, a sequence of
-  // period ~2 that the history could never average.
-  let ljit = fract(po.y + fract(0.7548777 * (view.camUp.w % 4096.0)));
+  // What this sample is, for the resolve: 1 the sky; 0.5 a surface the lighting pass blends this cloud over (high
+  // ground at or above the layer); 0 a surface below the layer, which hides the sky and whose cloud value nothing reads.
+  var kind = 1.0;
+  if (tSurf < 1e8) { kind = select(0.0, 0.5, rd.y > 0.0 && cu.cam.y + rd.y * tSurf > cu.layer.x - 400.0); }
+  // Early-out for surfaces below the cloud layer: lighting.js never reads cloud colour here (only shaftVis in applyFog
+  // for distant ridges), so skip marchClouds & lampHaze completely, and skip shaftVis too within 250 m.
+  if (kind < 0.25) {
+    var vis0 = 1.0;
+    if (tSurf >= 250.0) {
+      var tEnd0 = min(tSurf, 40000.0);
+      if (cu.cam.y < cu.layer.x && rd.y > 0.0) { tEnd0 = min(tEnd0, max(shellT(cu.cam.y, rd.y, cu.layer.x), 0.0)); }
+      vis0 = shaftVis(rd, tEnd0, fract(jit + 0.5));
+    }
+    textureStore(outColor, id.xy, vec4f(0.0, 0.0, 0.0, 1.0));
+    textureStore(outDepth, id.xy, vec4f(60000.0, vis0, 0.0, 1.0));
+    return;
+  }
   let h = marchClouds(rd, i32(cu.march.x), i32(cu.march.y), jit, ljit, true, tSurf);
   // the air the ray crosses below the layer: to the surface it meets, else to the cloud base (or the horizon)
   var tEnd = min(tSurf, 40000.0);
@@ -916,10 +924,6 @@ fn lampHaze(rd: vec3f, tEnd: f32, jit: f32) -> vec3f {
   // the air between the eye and a cloud stands in that cloud's shadow when the sun is behind it: no glow of the
   // sun's forward lobe over the dark side of a cloud
   let col = vec4f(h.col.rgb - h.ap * (1.0 - vis) * shaftShare(rd, au.sunDir.xyz) + lampHaze(rd, min(tEnd, 6000.0), jit), h.col.a);
-  // What this sample is, for the resolve: 1 the sky; 0.5 a surface the lighting pass blends this cloud over (high
-  // ground at or above the layer); 0 a surface below the layer, which hides the sky and whose cloud value nothing reads.
-  var kind = 1.0;
-  if (tSurf < 1e8) { kind = select(0.0, 0.5, rd.y > 0.0 && cu.cam.y + rd.y * tSurf > cu.layer.x - 400.0); }
   textureStore(outColor, id.xy, finite4(col, vec4f(0.0, 0.0, 0.0, 1.0)));
   textureStore(outDepth, id.xy, vec4f(min(h.front * 0.001, 60000.0), vis, kind, 1.0));
 }`;
@@ -1011,7 +1015,8 @@ fn histCR(uv: vec2f) -> vec4f {
     // box must hold.
     var mu = m1 / 9.0; var sd = sqrt(max(m2 / 9.0 - mu * mu, vec4f(0.0)));
     if (skyLike && sn > 0.0) { mu = s1 / sn; sd = sqrt(max(s2 / sn - mu * mu, vec4f(0.0))); }
-    let lo = max(mn, mu - 1.25 * sd); let hi = min(mx, mu + 1.25 * sd);
+    let sigma = select(2.2, 1.25, isNew);
+    let lo = max(mn, mu - sigma * sd); let hi = min(mx, mu + sigma * sd);
     let pad = (hi - lo) * 0.1 + vec4f(vec3f(0.01), 0.005) * vec4f(vec3f(max(hi.r + hi.g + hi.b, 1.0)), 1.0);
     let raw = histCR(puv);
     let hist = clamp(raw, lo - pad, hi + pad);
@@ -1154,8 +1159,10 @@ const QUALITY = {
   // steps, light steps, history weight of a fresh sample, trace step (2: a quarter of the pixels per frame)
   medium: [40, 4, 0.4, 2],
   high: [64, 6, 0.2, 1],
-  ultra: [160, 10, 0.12, 1],
+  ultra: [80, 6, 0.14, 1],
 };
+const BAYER2 = [[0, 0], [1, 1], [1, 0], [0, 1]];
+const BAYER1 = [0, 0];
 
 class Clouds {
   constructor() {
@@ -1176,8 +1183,16 @@ class Clouds {
     this.wind = [0, 0];
     this.frame = 0;
     this.quarter = 0;
+    this.parity = 0;
     this.version = 0;
     this.data = new Float32Array(60);
+    this.dims = [1, 1, 1, 1];
+    this._fullSun = [0, 0, 0];
+    this._hasFullSun = false;
+    this._shBuild = [0, 0];
+    this._shDone = [0, 0];
+    this._hasShDone = false;
+    this._lampOut = new Float32Array(8);
     this.terrOn = false;
     this.lamps = null;             // the venue's Lights: their light from below on the cloud base and the haze at night
   }
@@ -1199,6 +1214,8 @@ class Clouds {
     this.terrView = this.terrTex.createView();
     this._dummyView = texture('cloud-dummy', 'rgba16float', 1, 1, { usage: C.TEXTURE_BINDING }).createView();
     this.outView = this._dummyView; this.outDView = this._dummyView;
+    this.outViews = [this._dummyView, this._dummyView];
+    this.outDViews = [this._dummyView, this._dummyView];
     this.shapeView = this.shape.createView({ dimension: '3d' });
     this.detailView = this.detailTex.createView({ dimension: '3d' });
     this.weatherView = this.weather.createView();
@@ -1252,10 +1269,12 @@ class Clouds {
 
   _freeScreen() {
     if (!this.out) return;
-    for (const t of [this.traceC, this.traceD, this.out, this.outD, this.hist, this.histD]) t.destroy();
-    this.traceC = this.traceD = this.out = this.outD = this.hist = this.histD = null;
+    for (const t of [this.traceC, this.traceD, this.out[0], this.out[1], this.outD[0], this.outD[1]]) t.destroy();
+    this.traceC = this.traceD = this.out = this.outD = null;
     this.gTrace = this.gResolve = null;
     this.outView = this._dummyView; this.outDView = this._dummyView;
+    this.outViews = [this._dummyView, this._dummyView];
+    this.outDViews = [this._dummyView, this._dummyView];
   }
 
   setMode(mode) {
@@ -1280,13 +1299,15 @@ class Clouds {
     const C = GPUTextureUsage, S = C.STORAGE_BINDING | C.TEXTURE_BINDING;
     this.traceC = texture('cloud-trace', 'rgba16float', cw, ch, { usage: S });
     this.traceD = texture('cloud-trace-depth', 'rgba16float', cw, ch, { usage: S });
-    this.out = texture('clouds', 'rgba16float', cw, ch, { usage: S | C.COPY_SRC });
-    this.outD = texture('clouds-depth', 'rgba16float', cw, ch, { usage: S | C.COPY_SRC });
-    this.hist = texture('clouds-hist', 'rgba16float', cw, ch, { usage: C.TEXTURE_BINDING | C.COPY_DST });
-    this.histD = texture('clouds-hist-depth', 'rgba16float', cw, ch, { usage: C.TEXTURE_BINDING | C.COPY_DST });
-    this.outView = this.out.createView(); this.outDView = this.outD.createView();
-    this.gTrace = bindGroup(this.pTrace, 0, [viewUbo, this.ubo, ...this.marchRes, this.traceC.createView(), this.traceD.createView(), depthView, this.shadowView, this.terrView]);
-    this.gResolve = bindGroup(this.pResolve, 0, [viewUbo, this.ubo, this.traceC.createView(), this.traceD.createView(), this.hist.createView(), this.histD.createView(), sampler('linear'), this.outView, this.outDView]);
+    this.out = [texture('clouds0', 'rgba16float', cw, ch, { usage: S }), texture('clouds1', 'rgba16float', cw, ch, { usage: S })];
+    this.outD = [texture('clouds-depth0', 'rgba16float', cw, ch, { usage: S }), texture('clouds-depth1', 'rgba16float', cw, ch, { usage: S })];
+    this.outViews = [this.out[0].createView(), this.out[1].createView()];
+    this.outDViews = [this.outD[0].createView(), this.outD[1].createView()];
+    this.outView = this.outViews[0]; this.outDView = this.outDViews[0];
+    this.parity = 0;
+    const tcV = this.traceC.createView(), tdV = this.traceD.createView(), lin = sampler('linear');
+    this.gTrace = bindGroup(this.pTrace, 0, [viewUbo, this.ubo, ...this.marchRes, tcV, tdV, depthView, this.shadowView, this.terrView]);
+    this.gResolve = [0, 1].map((p) => bindGroup(this.pResolve, 0, [viewUbo, this.ubo, tcV, tdV, this.outViews[1 - p], this.outDViews[1 - p], lin, this.outViews[p], this.outDViews[p]]));
     this.reset = true;
   }
 
@@ -1297,41 +1318,46 @@ class Clouds {
     this.frame++;
     const q = QUALITY[this.mode] || QUALITY.high;
     this.wind[0] += 0.82 * this.windSpeed * dt; this.wind[1] += 0.57 * this.windSpeed * dt;
-    const u = this.data, st = q[3], bayer = st === 2 ? [[0, 0], [1, 1], [1, 0], [0, 1]][this.frame & 3] : [0, 0];
-    const [cw, ch] = this.size || [1, 1];
-    this.dims = [cw, ch, Math.ceil(cw / st), Math.ceil(ch / st)];
-    u.set([this.base, this.top, this.extinction, this.coverage], 0);
-    u.set([q[0], q[1], 60000, this.traced ? 1 : 0], 4);
-    u.set([bayer[0], bayer[1], q[2], reset || this.reset ? 1 : 0], 8);
-    u.set(this.dims, 12);
+    const u = this.data, st = q[3], bayer = st === 2 ? BAYER2[this.frame & 3] : BAYER1;
+    const cw = this.size ? this.size[0] : 1, ch = this.size ? this.size[1] : 1;
+    const dims = this.dims;
+    dims[0] = cw; dims[1] = ch; dims[2] = Math.ceil(cw / st); dims[3] = Math.ceil(ch / st);
+    u[0] = this.base; u[1] = this.top; u[2] = this.extinction; u[3] = this.coverage;
+    u[4] = q[0]; u[5] = q[1]; u[6] = 60000; u[7] = this.traced ? 1 : 0;
+    u[8] = bayer[0]; u[9] = bayer[1]; u[10] = q[2]; u[11] = reset || this.reset ? 1 : 0;
+    u[12] = dims[0]; u[13] = dims[1]; u[14] = dims[2]; u[15] = dims[3];
     // shadow map: centred where the sun ray from the camera crosses the cloud base, snapped to its texels
     const size = 26000, Ly = Math.max(sunDir[1], 0.035), off = (this.base - camPos[1]) / Ly, texel = size / SHADOW_RES;
     const sx = Math.round((camPos[0] + sunDir[0] * off) / texel) * texel, sz = Math.round((camPos[2] + sunDir[2] * off) / texel) * texel;
     const strength = this.shadows && this.traced ? this.shadowStrength * saturate((sunDir[1] + 0.01) / 0.04) : 0;
-    u.set([sx, sz, size, strength], 16);
-    u.set([this.wind[0], this.wind[1], time, time * 2.2], 20);
-    u.set([camPos[0], camPos[1], camPos[2], ((this.frame * 0.618034) % 1)], 24);
-    u.set([this.apDistance, this.detail, this.ambient, this.cirrus], 28);
-    u.set([st, this.traced && this.contactShadows ? 1 : 0, this.overcast, this.rtgi ? 1 : 0], 32);
-    u.set(this.genus, 36);
-    u.set([this.mid, this.high, 0, 0], 40);
-    if (this.terrOn) u.set([...this.terrArea, 1], 44); else u[47] = 0;
+    u[18] = size; u[19] = strength;
+    u[20] = this.wind[0]; u[21] = this.wind[1]; u[22] = time; u[23] = time * 2.2;
+    u[24] = camPos[0]; u[25] = camPos[1]; u[26] = camPos[2]; u[27] = (this.frame * 0.618034) % 1;
+    u[28] = this.apDistance; u[29] = this.detail; u[30] = this.ambient; u[31] = this.cirrus;
+    u[32] = st; u[33] = this.traced && this.contactShadows ? 1 : 0; u[34] = this.overcast; u[35] = this.rtgi ? 1 : 0;
+    const g = this.genus;
+    u[36] = g[0]; u[37] = g[1]; u[38] = g[2]; u[39] = g[3];
+    u[40] = this.mid; u[41] = this.high; u[42] = 0; u[43] = 0;
+    if (this.terrOn) { const ta = this.terrArea; u[44] = ta[0]; u[45] = ta[1]; u[46] = ta[2]; u[47] = 1; } else u[47] = 0;
     // The panorama and the shadow map are refreshed a quarter at a time, so each texel every fourth frame (the layer
     // drifts by 2 m in that time, the map's texels are 100 m): all at once after a reset, a jump of the sun (over
     // about 0.4 degrees) or when the shadow comes back on. The shadow map is built row by row around a centre held for
     // the four frames, and copied over the one in use on the last of them, so the lighting always samples a whole map
     // around the centre it was built for.
     const ps = this._fullSun, shadowOn = strength > 0;
-    const full = reset || this.reset || !ps || ps[0] * sunDir[0] + ps[1] * sunDir[1] + ps[2] * sunDir[2] < 0.99998 || (shadowOn && !this.shadowOn);
-    if (full) this._fullSun = [sunDir[0], sunDir[1], sunDir[2]];
+    const full = reset || this.reset || !this._hasFullSun || ps[0] * sunDir[0] + ps[1] * sunDir[1] + ps[2] * sunDir[2] < 0.99998 || (shadowOn && !this.shadowOn);
+    if (full) { ps[0] = sunDir[0]; ps[1] = sunDir[1]; ps[2] = sunDir[2]; this._hasFullSun = true; }
     this.quarter = full ? 3 : (this.quarter + 1) & 3;
     this.fullRefresh = full;
-    if (full || this.quarter === 0) this._shBuild = [sx, sz];
-    if (full || this.quarter === 3 || !this._shDone) this._shDone = this._shBuild;
-    u.set([this._shDone[0], this._shDone[1]], 16);
-    u.set([this._shBuild[0], this._shBuild[1], this.quarter, full ? 1 : 0], 48);
+    if (full || this.quarter === 0) { this._shBuild[0] = sx; this._shBuild[1] = sz; }
+    if (full || this.quarter === 3 || !this._hasShDone) { this._shDone[0] = this._shBuild[0]; this._shDone[1] = this._shBuild[1]; this._hasShDone = true; }
+    u[16] = this._shDone[0]; u[17] = this._shDone[1];
+    u[48] = this._shBuild[0]; u[49] = this._shBuild[1]; u[50] = this.quarter; u[51] = full ? 1 : 0;
     const lamp = this._lampSource();
-    if (lamp) { u.set(lamp, 52); } else u[59] = 0;
+    if (lamp) {
+      u[52] = lamp[0]; u[53] = lamp[1]; u[54] = lamp[2]; u[55] = lamp[3];
+      u[56] = lamp[4]; u[57] = lamp[5]; u[58] = lamp[6]; u[59] = lamp[7];
+    } else u[59] = 0;
     this._sunDir = sunDir;
     gpu.device.queue.writeBuffer(this.ubo, 0, u);
     this.reset = false;
@@ -1358,8 +1384,10 @@ class Clouds {
       at.forEach((a, i) => { r2 += flux[i] * ((a[0] - c[0]) ** 2 + (a[2] - c[2]) ** 2); });
       this._lamp = [c[0], c[1], c[2], Math.max(Math.sqrt(r2 / F), 200), col[0] * F * 0.23, col[1] * F * 0.23, col[2] * F * 0.23];
     }
-    const s = this._lamp, lv = Ls.level;
-    return [s[0], s[1], s[2], s[3], s[4] * lv, s[5] * lv, s[6] * lv, 1];
+    const s = this._lamp, lv = Ls.level, o = this._lampOut;
+    o[0] = s[0]; o[1] = s[1]; o[2] = s[2]; o[3] = s[3];
+    o[4] = s[4] * lv; o[5] = s[5] * lv; o[6] = s[6] * lv; o[7] = 1;
+    return o;
   }
 
   // Encoded between the sky-view LUT and the environment probe (the probe composites the panorama).
@@ -1374,16 +1402,15 @@ class Clouds {
     if (this.shadowOn && this.quarter === 3) enc.copyTextureToTexture({ texture: this.shadowWork }, { texture: this.shadowTex }, [SHADOW_RES, SHADOW_RES]);
   }
 
-  // Screen clouds: quarter-resolution trace, then the half-resolution temporal resolve.
+  // Screen clouds: quarter-resolution trace, then the half-resolution temporal resolve (ping-ponged, zero copies).
   run(enc) {
     if (!this.traced || !this.out) return;
-    const [cw, ch, tw, th] = this.dims;
+    const dims = this.dims, cw = dims[0], ch = dims[1], tw = dims[2], th = dims[3];
+    const p = this.parity = 1 - this.parity;
     const c = enc.beginComputePass({ label: 'clouds' });
     dispatch2D(c, this.pTrace, this.gTrace, tw, th);
-    dispatch2D(c, this.pResolve, this.gResolve, cw, ch);
+    dispatch2D(c, this.pResolve, this.gResolve[p], cw, ch);
     c.end();
-    enc.copyTextureToTexture({ texture: this.out }, { texture: this.hist }, [cw, ch]);
-    enc.copyTextureToTexture({ texture: this.outD }, { texture: this.histD }, [cw, ch]);
   }
 }
 

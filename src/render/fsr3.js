@@ -96,7 +96,6 @@ struct ExpoState { e: f32, avg: f32, goal: f32, ev: f32 }
 @group(0) @binding(5) var r_input_velocity: texture_2d<f32>;
 @group(0) @binding(6) var r_input_depth: texture_depth_2d;
 @group(0) @binding(7) var r_input_masks: texture_2d<f32>;
-@group(0) @binding(8) var r_reflections: texture_2d<f32>;
 @group(0) @binding(9) var<storage, read_write> rw_reconstructed_previous_nearest_depth: array<atomic<u32>>;
 @group(0) @binding(10) var r_dilated_motion_vectors: texture_2d<f32>;
 @group(0) @binding(11) var r_dilated_depth: texture_2d<f32>;
@@ -309,7 +308,7 @@ struct PrepOut { @location(0) mv: vec4f, @location(1) depth: vec4f, @location(2)
   let n = Gather3x3Depth(r_input_depth, iPxPos, RenderSize());
   var fNearestCoord = iPxPos; var fNearest = n.zz; var fFarthest = n.zz;
 ${DEPTH_TAPS.slice(1).map(([f, x, y]) => `  { let iPos = iPxPos + vec2i(${x}, ${y});
-    if (IsOnScreen(iPos, RenderSize()) && n.${f} > fNearest) { fFarthest = min(fFarthest, n.${f}); fNearestCoord = iPos; fNearest = n.${f}; } }`).join(String.fromCharCode(10))}
+    if (IsOnScreen(iPos, RenderSize())) { fFarthest = min(fFarthest, n.${f}); if (n.${f} > fNearest) { fNearestCoord = iPos; fNearest = n.${f}; } } }`).join(String.fromCharCode(10))}
   // DilateMotionVector (low-resolution motion vectors: read at the nearest texel)
   let fDilatedMotionVector = LoadInputMotionVector(fNearestCoord);
   ReconstructPrevDepth(iPxPos, fNearest, fDilatedMotionVector);
@@ -840,8 +839,8 @@ struct AccOut { @location(0) history: vec4f, @location(1) excess: vec4f, @locati
 const FSR_RCAS_LIMIT = 0.25 - (1.0 / 16.0);
 fn ffxApproximateReciprocalMedium(v: f32) -> f32 { let b = bitcast<f32>(0x7ef19fffu - bitcast<u32>(v)); return b * (-b * v + 2.0); }
 fn FsrRcasLoadF(p: vec2i) -> vec3f {
-  // (clamped at the frame's edge; a D3D load there reads zero)
-  return textureLoad(r_rcas_input, clamp(p, vec2i(0), UpscaleSize() - 1), 0).rgb * Exposure();
+  // (clamped at the frame's edge; a D3D load there reads zero; tonemapped into [0, 1) so RCAS limiters hold in HDR)
+  return Tonemap(max(textureLoad(r_rcas_input, clamp(p, vec2i(0), UpscaleSize() - 1), 0).rgb, vec3f(0.0)) * Exposure());
 }
 fn min3(a: f32, b: f32, c: f32) -> f32 { return min(a, min(b, c)); }
 fn max3(a: f32, b: f32, c: f32) -> f32 { return max(a, max(b, c)); }
@@ -876,7 +875,7 @@ fn max3(a: f32, b: f32, c: f32) -> f32 { return max(a, max(b, c)); }
   let lmin = min(min3(bL, dL, fL), hL);
   let lowerLimiterMultiplier = select(f32(eL > 0.0), sat(eL / lmin), lmin > 0.0);
   let hitMin = mn4 / max(4.0 * mx4, vec3f(1e-30)) * lowerLimiterMultiplier;
-  let hitMax = (peakC.x - mx4) / (4.0 * mn4 + peakC.y);
+  let hitMax = (peakC.x - mx4) / min(4.0 * mn4 + peakC.y, vec3f(-1e-6));
   let lobeRGB = max(-hitMin, hitMax);
   var lobe = max(-FSR_RCAS_LIMIT, min(max3(lobeRGB.r, lobeRGB.g, lobeRGB.b), 0.0)) * fsr.rcasSharpness;
   lobe *= nz;
@@ -884,7 +883,7 @@ fn max3(a: f32, b: f32, c: f32) -> f32 { return max(a, max(b, c)); }
   let rcpL = ffxApproximateReciprocalMedium(4.0 * lobe + 1.0);
   let c = (lobe * b + lobe * dd + lobe * h + lobe * f + e) * rcpL;
   let x = textureLoad(r_rcas_excess, sp, 0).rgb;
-  return vec4f(hdr3(max(c, vec3f(0.0)) / Exposure() + x), 1.0);
+  return vec4f(hdr3(InverseTonemap(max(c, vec3f(0.0))) / Exposure() + x), 1.0);
 }
 `;
 
@@ -958,16 +957,21 @@ class Fsr3 {
     this._bind();
   }
 
-  setReflections(view) { this.reflView = view; if (this.v) this._bind(); }
+  destroy() {
+    for (const t of this.textures) t.destroy();
+    this.textures = [];
+    this.recon = null; this.newLocks = null;
+    this.v = null; this.groups = null; this.io = null;
+    this.rw = 0; this.rh = 0; this.dw = 0; this.dh = 0;
+  }
 
   _bind() {
     const v = this.v, io = this.io;
     if (!v || !io) return;
     const lin = sampler('linear');
     this.point = this.point || gpu.device.createSampler({ label: 'fsr3-point-clamp' });
-    const refl = this.reflView || io.masks;
     // resources by binding (FSR_WGSL), for frame parity i (current = i, previous = 1 - i)
-    const res = (i) => [io.viewUbo, this.ubo, io.expoBuf, lin, io.color, io.velocity, io.depth, io.masks, refl, { buffer: this.recon },
+    const res = (i) => [io.viewUbo, this.ubo, io.expoBuf, lin, io.color, io.velocity, io.depth, io.masks, null, { buffer: this.recon },
       v.dmv, v.ddepth, v.far, v.luma[i], v.luma[1 - i], v.farMip1, v.spdView, v.spdMip[0], v.spdMip[1], v.spdMip[2],
       v.shading, v.accum[1 - i], v.rmasks, v.lumaHist[1 - i], v.instab, { buffer: this.newLocks }, v.hist[1 - i], v.excess[1 - i],
       v.hist[i], v.excess[i], { buffer: this.recon }, this.point];
@@ -1013,8 +1017,8 @@ class Fsr3 {
     drawFullscreen(enc, this.pShading, [v.shading], [G.shading], 'fsr3-shading-change', [0, 0, 0, 0]);
     drawFullscreen(enc, this.pReact, [v.rmasks, v.accum[i]], [G.react], 'fsr3-prepare-reactivity', [0, 0, 0, 0]);
     drawFullscreen(enc, this.pInstab, [v.lumaHist[i], v.instab], [G.instab], 'fsr3-luma-instability', [0, 0, 0, 0]);
-    drawFullscreen(enc, this.pAccum, [v.hist[i], v.excess[i], io.vel[i]], [G.accum], 'fsr3-accumulate', [0, 0, 0, 0]);
-    drawFullscreen(enc, this.pRcas, [io.out[i]], [G.rcas], 'fsr3-rcas', [0, 0, 0, 1]);
+    drawFullscreen(enc, this.pAccum, [v.hist[i], v.excess[i], io.vel[i] || io.vel[0]], [G.accum], 'fsr3-accumulate', [0, 0, 0, 0]);
+    drawFullscreen(enc, this.pRcas, [io.out[i] || io.out[0]], [G.rcas], 'fsr3-rcas', [0, 0, 0, 1]);
   }
 }
 

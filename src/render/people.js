@@ -383,6 +383,8 @@ class People {
     this.fresh = new Uint8Array(count).fill(1);
     this.dirty = true;
     this.metaDirty = true;
+    this.skipMirror = true;
+    this._views = [];
     for (let i = 0; i < count; i++) {
       this.setStyle(i, [0.65, 0.10, 0.08], [0.90, 0.72, 0.14], [0.92, 0.92, 0.94], 0, 0, 0, 0);
     }
@@ -504,18 +506,22 @@ class People {
   }
 
   prepare(renderer, view) {
-    if (!this.visible || !this.bodyMesh) return;
+    const n = this.visible;
+    if (!n || !this.bodyMesh) return;
     const q = gpu.device.queue;
-    if (this.metaDirty) { q.writeBuffer(this.metaBuf, 0, this.meta); this.metaDirty = false; }
+    if (this.metaDirty) { q.writeBuffer(this.metaBuf, 0, this.meta, 0, n * META_FLOATS); this.metaDirty = false; }
     if (this.dirty) {
-      q.writeBuffer(this.curBoneBuf, 0, this.curBones);
-      q.writeBuffer(this.prevBoneBuf, 0, this.prevBones);
-      q.writeBuffer(this.curHelmBuf, 0, this.curHelmets);
-      q.writeBuffer(this.prevHelmBuf, 0, this.prevHelmets);
+      q.writeBuffer(this.curBoneBuf, 0, this.curBones, 0, n * BONE_FLOATS);
+      q.writeBuffer(this.prevBoneBuf, 0, this.prevBones, 0, n * BONE_FLOATS);
+      q.writeBuffer(this.curHelmBuf, 0, this.curHelmets, 0, n * HELMET_FLOATS);
+      q.writeBuffer(this.prevHelmBuf, 0, this.prevHelmets, 0, n * HELMET_FLOATS);
       this.dirty = false;
     }
     // Frustum + distance culling per view (main + shadow cascades)
-    const views = [view, ...renderer.shadows.views];
+    const svs = renderer.shadows.views, views = this._views;
+    views.length = 1 + svs.length;
+    views[0] = view;
+    for (let k = 0; k < svs.length; k++) views[1 + k] = svs[k];
     if (!this.runsBody) {
       this.runsBody = views.map(() => []);
       this.runsHelm = views.map(() => []);

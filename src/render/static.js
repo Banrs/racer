@@ -336,7 +336,9 @@ fn standSeat(u: f32, tint: vec3f) -> vec3f {
     // (an unresolved veil that is nearly closed or nearly open is drawn closed or open: a dithered tenth of holes onto
     // a bright wall behind is what read as static in motion; only the true middle of the range is dithered)
     let cov = max(mix(pat, sat((veil - 0.22) / 0.38), far), cable);
-    if (cov < noise * 0.999 + 0.001) { discard; }
+    let staticNoise = ign(in.pos.xy, 0.0);
+    let thresh = mix(0.5, staticNoise * 0.999 + 0.001, far * smoothstep(0.05, 0.3, cov) * smoothstep(0.95, 0.7, cov));
+    if (cov < thresh) { discard; }
     // (black powder coat: a modern debris fence all but disappears against what stands behind it)
     s.albedo = mix(vec3f(0.028, 0.029, 0.031), vec3f(0.05, 0.05, 0.053), cable); s.metallic = 0.3; s.roughness = 0.45; s.N = N;
   } else if (m == ${SM.GLASS}) {
@@ -421,7 +423,7 @@ fn standSeat(u: f32, tint: vec3f) -> vec3f {
     if (dot(N, toEye) < 0.0) { N = -N; }
     let f = abs(fract(uv / vec2f(1.5, 2.2)) - 0.5);
     let frame = max(smoothstep(0.47, 0.48, f.x), smoothstep(0.486, 0.492, f.y));
-    if (frame < 0.5 && noise > 0.45) { discard; }
+    if (frame < 0.5 && ign(in.pos.xy, 0.0) > 0.45) { discard; }
     s.albedo = mix(vec3f(0.02, 0.035, 0.045), vec3f(0.32, 0.33, 0.34), frame); s.roughness = mix(0.05, 0.4, frame);
     s.model = ${MODEL.CLEARCOAT}.0; s.param = 1.0 - frame; s.N = N;
   } else if (m == ${SM.BARRIER}) {
@@ -463,14 +465,16 @@ fn standSeat(u: f32, tint: vec3f) -> vec3f {
     // little below sunlit paint at noon.
     // Close up the 10 mm grid of diodes shows; once a pixel covers several, it is their average.
     let signC = textureSampleGrad(signTex, sampAniso, uv, gx, gy).rgb * tint;
-    let q = vec2f(in.world.x + in.world.z, in.world.y) / 0.01;
+    let q = vec2f(dot(in.world, sideVec(N)), in.world.y) / 0.01;
     let fq = max(abs(dpdx(q)) + abs(dpdy(q)), vec2f(1e-4));
     let dq = abs(fract(q) - 0.5) * 2.0;
     let dots = smoothstep(0.72 + fq.x, 0.72 - fq.x, dq.x) * smoothstep(0.72 + fq.y, 0.72 - fq.y, dq.y);
     let fill = mix(dots, 0.52, sat(max(fq.x, fq.y) - 0.5));
-    // (the albedo carries the colour of the light; the face around the diodes is a dark matt black)
-    s.albedo = max(signC, vec3f(0.004)) * 0.12; s.roughness = 0.62;
-    s.emissive = mix(4500.0, 900.0, dusk) / 0.12 * fill / 0.52;
+    // (the albedo carries the colour of the light; black artwork pixels stay dark matt louvres with zero emission)
+    let art = max(signC, vec3f(0.0));
+    let lit = smoothstep(0.004, 0.018, max(art.r, max(art.g, art.b)));
+    s.albedo = max(art * 0.12, vec3f(0.004)); s.roughness = 0.62;
+    s.emissive = mix(4500.0, 900.0, dusk) / 0.12 * (fill / 0.52) * lit;
     s.N = N;
   } else if (m == ${SM.BELT}) {
     let nz = noiseGrad(uv, gx, gy, vec2f(37.0));
@@ -658,10 +662,10 @@ class StaticScene {
   }
 
   draw(pass, kind, viewIndex, view) {
-    const shadow = kind === 'shadow';
+    const shadow = kind === 'shadow', mirror = !shadow && !!(view && view.isMirror);
     let pool = -1, first = 0, count = 0;
     for (const c of this.chunks) {
-      if (!c.mesh.indexCount || (shadow && !c.shadow)) continue;
+      if (!c.mesh.indexCount || (shadow && !c.shadow) || (mirror && c.near)) continue;
       if (!aabbInFrustum(view.planes, view.planeCount, c.min[0], c.min[1], c.min[2], c.max[0], c.max[1], c.max[2])) continue;
       if (this._tooSmall(c, view, shadow)) continue;
       if (pool === c.pool && first + count === c.firstIndex) {

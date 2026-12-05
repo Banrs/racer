@@ -13,15 +13,16 @@ fn rainRings(p: vec2f, px: f32) -> vec2f {
     let h = hash22(c + f32(l) * 31.0);
     let life = t * (1.3 + h.x * 0.9) + h.y;
     let ph = fract(life);
-    let ctr = 0.25 + 0.5 * hash22(c * 1.7 + floor(life) * 13.1);              // where this drop landed
+    let ctr = 0.32 + 0.36 * hash22(c * 1.7 + floor(life) * 13.1);              // stays clear of cell borders
     let d = f - ctr; let r = length(d);
-    let x = (r - ph * 0.4) / 0.05;
-    n += d / max(r, 1e-4) * (sin(x * 3.0) * exp(-x * x) * (1.0 - ph) * (1.0 - ph));
+    let x = (r - ph * 0.25) / 0.042;
+    let edge = smoothstep(0.32, 0.20, r);
+    n += d / max(r, 1e-4) * (sin(x * 3.0) * exp(-x * x) * (1.0 - ph) * (1.0 - ph) * edge);
   }
   // the rings' crests are about 2 cm apart: a pixel of a centimetre is their Nyquist limit, past which they alias
   // into a flickering speckle (and the mirror they tilt picks sky or ridge at random). They keep full strength while
   // a crest spans five pixels or more and are gone at the limit; the roughness takes over from them (rainRuffle).
-  return n * 0.6 * sat((0.01 - px) / 0.006);
+  return n * 0.42 * sat((0.01 - px) / 0.006);
 }
 // Beyond that limit the rings are not lost but filtered: their slopes become roughness, a ruffled sheet whose lobe
 // widens instead of sparkling (the slope variance of unresolved detail folded into the roughness, as for the lake's

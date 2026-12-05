@@ -258,11 +258,7 @@ fn vegSurface(in: VOut, toEye: vec3f, dist: f32, grad: VegGrad, front: bool) -> 
     let lvl = max(0.0, 0.5 * log2(max(dot(dux * sz, dux * sz), dot(duy * sz, duy * sz))));
     let ta = textureSampleGrad(sprayA, vsamp, in.uv, layer, dux, duy);
     let tn = textureSampleGrad(sprayN, vsamp, in.uv, layer, dux, duy);
-    // coverage keeps its weight as the texture minifies (alpha-tested mips otherwise thin out). Once the needles
-    // are smaller than a pixel the outline of a spray is no longer a line but a fringe of partial coverage: the
-    // test against a fixed level (crisp needles close up) becomes a dithered one (fuzz) that the temporal filter
-    // resolves into a soft fringe, so a crown reads as needles rather than a stack of solid green fronds.
-    o.fuzz = smoothstep(1.2, 3.2, lvl);
+    // coverage keeps its weight as the texture minifies (alpha-tested mips otherwise thin out)
     o.alpha = ta.a * (1.0 + lvl * 0.42);
     let nt = (tn.xy * 2.0 - 1.0) * 1.0526;                     // (the bake keeps |xy| <= 0.95)
     let nz = sqrt(max(1.0 - dot(nt, nt), 0.0));
@@ -335,8 +331,7 @@ fn vegSurface(in: VOut, toEye: vec3f, dist: f32, grad: VegGrad, front: bool) -> 
   let toEye = view.camPos.xyz - in.world;
   let dist = length(toEye);
   let S = vegSurface(in, toEye / dist, dist, grad, front);
-  let alphaNoise = ign(in.pos.yx, view.camUp.w);
-  if (S.alpha < mix(0.5 + (alphaNoise - 0.5) * 0.3, alphaNoise * 0.9 + 0.05, S.fuzz)) { discard; }
+  if (S.alpha < 0.5) { discard; }
   var s = surfaceDefault();
   s.albedo = S.albedo; s.N = S.N; s.roughness = S.rough; s.ao = S.ao; s.model = S.model; s.param = S.param;
   return packG(wetten(s, in.world, false), velocityFrom(in.cur, in.prev));
@@ -507,26 +502,61 @@ fn impNormal(fr: f32, uv: vec2f, layer: i32, lvl: f32) -> vec4f {
   return textureSampleLevel(impN, vsamp, impUV(fr, uv, lvl), layer, lvl);
 }
 
-// One of the three nearest frames per pixel, chosen with probability equal to its weight; the temporal filter
-// blends them. Two texture reads per pixel.
+// Deterministic barycentric frame blend: 3-way on near/mid impostors (offset == true), 2-way top-weight on far
+// impostors (offset == false). Avoids stochastic frame-pick stipple and animated alpha-dither shimmer.
 fn impShade(in: IOut, offset: bool) -> GOutD {
   if (outsideLod(in.pos.xy, view.camUp.w, in.fade)) { discard; }
-  let pick = ign(vec2f(-in.pos.y, in.pos.x), view.camUp.w + 7.0);
-  var fr = in.fr.x; var uv = in.uv0;
-  if (pick >= in.w.x) { if (pick < in.w.x + in.w.y) { fr = in.fr.y; uv = in.uv1; } else { fr = in.fr.z; uv = in.uv2; } }
   let layer = i32(in.rot.w); let lvl = in.rot.z;
-  let a = impSample(fr, uv, layer, lvl);
-  let alphaNoise = ign(in.pos.yx, view.camUp.w);
-  if (a.a * (1.0 + lvl * 0.3) < 0.5 + (alphaNoise - 0.5) * 0.3) { discard; }
-  let n = impNormal(fr, uv, layer, lvl);
+  let boost = 1.0 + lvl * 0.3;
+  var col: vec3f;
+  var Nl: vec3f;
+  var depthZ: f32;
+  var ao: f32;
+  if (offset) {
+    let a0 = impSample(in.fr.x, in.uv0, layer, lvl);
+    let a1 = impSample(in.fr.y, in.uv1, layer, lvl);
+    let a2 = impSample(in.fr.z, in.uv2, layer, lvl);
+    let cov = a0.a * in.w.x + a1.a * in.w.y + a2.a * in.w.z;
+    if (cov * boost < 0.5) { discard; }
+    let cw0 = in.w.x * a0.a; let cw1 = in.w.y * a1.a; let cw2 = in.w.z * a2.a;
+    let inv = 1.0 / max(cw0 + cw1 + cw2, 1e-4);
+    let b0 = cw0 * inv; let b1 = cw1 * inv; let b2 = cw2 * inv;
+    col = a0.rgb * b0 + a1.rgb * b1 + a2.rgb * b2;
+    let n0 = impNormal(in.fr.x, in.uv0, layer, lvl);
+    let n1 = impNormal(in.fr.y, in.uv1, layer, lvl);
+    let n2 = impNormal(in.fr.z, in.uv2, layer, lvl);
+    Nl = normalize(octDecode(n0.xy * 2.0 - 1.0) * b0 + octDecode(n1.xy * 2.0 - 1.0) * b1 + octDecode(n2.xy * 2.0 - 1.0) * b2 + vec3f(0.0, 1e-4, 0.0));
+    depthZ = n0.z * b0 + n1.z * b1 + n2.z * b2;
+    ao = n0.w * b0 + n1.w * b1 + n2.w * b2;
+  } else {
+    var fA = in.fr.x; var uA = in.uv0; var wA = in.w.x;
+    var fB = in.fr.y; var uB = in.uv1; var wB = in.w.y;
+    if (in.w.z > wA && wA <= wB) { fA = in.fr.z; uA = in.uv2; wA = in.w.z; }
+    else if (in.w.z > wB) { fB = in.fr.z; uB = in.uv2; wB = in.w.z; }
+    let ws = 1.0 / max(wA + wB, 1e-4);
+    wA *= ws; wB *= ws;
+    let aA = impSample(fA, uA, layer, lvl);
+    let aB = impSample(fB, uB, layer, lvl);
+    let cov = aA.a * wA + aB.a * wB;
+    if (cov * boost < 0.5) { discard; }
+    let cwA = wA * aA.a; let cwB = wB * aB.a;
+    let inv = 1.0 / max(cwA + cwB, 1e-4);
+    let bA = cwA * inv; let bB = cwB * inv;
+    col = aA.rgb * bA + aB.rgb * bB;
+    let nA = impNormal(fA, uA, layer, lvl);
+    let nB = impNormal(fB, uB, layer, lvl);
+    Nl = normalize(octDecode(nA.xy * 2.0 - 1.0) * bA + octDecode(nB.xy * 2.0 - 1.0) * bB + vec3f(0.0, 1e-4, 0.0));
+    depthZ = 0.5;
+    ao = nA.w * bA + nB.w * bB;
+  }
   var s = surfaceDefault();
-  s.albedo = a.rgb * in.look.rgb;
-  s.N = rotY(octDecode(n.xy * 2.0 - 1.0), in.rot.x, in.rot.y);
+  s.albedo = col * in.look.rgb;
+  s.N = rotY(Nl, in.rot.x, in.rot.y);
   // depth: the baked crown surface (in units of the depth radius along the frame's direction, measured from the
   // plane through the crown's centre: the hull's bulge taken out), or the hull's own
-  let ps = select(in.world, in.world - in.bul + normalize(view.camPos.xyz - in.world) * ((n.z * 2.0 - 1.0) * in.dz.w), offset);
+  let ps = select(in.world, in.world - in.bul + normalize(view.camPos.xyz - in.world) * ((depthZ * 2.0 - 1.0) * in.dz.w), offset);
   // the mesh's own foliage roughness and translucency (types misc.z, look.w; see vegSurface)
-  s.roughness = in.stand.w; s.ao = n.w * standAO(in.stand.xy, ps.y - in.stand.z); s.model = ${MODEL.FOLIAGE}.0; s.param = in.look.w;
+  s.roughness = in.stand.w; s.ao = ao * standAO(in.stand.xy, ps.y - in.stand.z); s.model = ${MODEL.FOLIAGE}.0; s.param = in.look.w;
   let g = packG(wetten(s, ps, false), velocityFrom(view.viewProjNJ * vec4f(ps, 1.0), view.prevViewProjNJ * vec4f(ps - in.dsw, 1.0)));
   let c = view.viewProj * vec4f(ps, 1.0);
   return GOutD(g.albedo, g.normal, g.material, g.velocity, sat(c.z / c.w));

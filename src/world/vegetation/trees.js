@@ -17,7 +17,7 @@ const VIEWS = VEG_VIEWS;       // main view + four shadow cascades
 const DRAW_STRIDE = 256;
 const CULL_BYTES = 48 + 30 * 16 + 64 + 16 + 16;
 // per quality: full-mesh, reduced-mesh and undergrowth distance scales, undergrowth density
-const QUALITY = { low: [0.6, 0.8, 0.55, 0.35], medium: [0.72, 0.9, 0.75, 0.7], high: [1, 1, 1, 1], ultra: [2.2, 2.4, 2.2, 1], auto: [1, 1, 1, 1] };
+const QUALITY = { low: [0.6, 0.8, 0.55, 0.35], medium: [0.72, 0.9, 0.75, 0.7], high: [1, 1, 1, 1], ultra: [1.4, 1.6, 1.4, 1], auto: [1, 1, 1, 1] };
 
 function vnoise(x, z) {
   const ix = Math.floor(x), iz = Math.floor(z), fx = x - ix, fz = z - iz;
@@ -244,6 +244,8 @@ class Trees {
     this.drawBuf = buffer('veg-draw', du, GPUBufferUsage.UNIFORM);
     this.cullU = uniformBuffer('veg-cull', CULL_BYTES);
     this.cullData = new ArrayBuffer(CULL_BYTES);
+    this.cullF32 = new Float32Array(this.cullData);
+    this.cullU32 = new Uint32Array(this.cullData);
     // occlusion: a depth pyramid of the previous frame
     this.hizMips = 10;
     this.hiz = d.createTexture({ label: 'veg-hiz', format: 'r32float', size: [512, 256], mipLevelCount: this.hizMips, usage: GPUTextureUsage.STORAGE_BINDING | GPUTextureUsage.TEXTURE_BINDING });
@@ -366,7 +368,7 @@ class Trees {
     if (!this.baked) this._bake(view.group);
     const k = this.k;
     const cam = view.pos;
-    const f = new Float32Array(this.cullData), u = new Uint32Array(this.cullData);
+    const f = this.cullF32, u = this.cullU32;
     // Bands follow the projected size of a plant (render resolution, field of view: renderer.lodScale), as selection
     // by screen-space error asks (Luebke et al. 2002, ch. 4); limited to 0.75..1.15 so native 4K or a narrow view
     // does not multiply the meshes drawn (the meshes in a band grow with the square of the scale: at 1.3, native 4K
@@ -374,17 +376,21 @@ class Trees {
     const ls = clamp(renderer.lodScale || 1, 0.75, 1.15);
     // w: impostors beyond the farthest cascade (no shadow map there) keep the card's depth (fs_imp_far)
     const sp = renderer.shadows.splits, farImp = sp[sp.length - 1] * 1.05;
-    f.set([cam[0], cam[1], cam[2], farImp, k[0] * ls, k[1] * ls, k[2] * ls, k[3]], 0);
+    f[0] = cam[0]; f[1] = cam[1]; f[2] = cam[2]; f[3] = farImp;
+    f[4] = k[0] * ls; f[5] = k[1] * ls; f[6] = k[2] * ls; f[7] = k[3];
     // no shadow lists while the sun is down or for cached cascades not refreshed this frame
     const sunUp = view.data[V.sunDir + 3] > 0.5;
     let mask = 0;
     if (sunUp) for (let i = 0; i < 4; i++) if (!renderer.shadows.refresh || renderer.shadows.refresh[i]) mask |= 1 << i;
-    u.set([this.count, sunUp ? VIEWS : 1, this.types.length, mask], 8);
+    u[8] = this.count; u[9] = sunUp ? VIEWS : 1; u[10] = this.types.length; u[11] = mask;
     const pl = this.planes;
     const fill = (v, V) => {
       for (let p = 0; p < 6; p++) {
         const o = (v * 6 + p) * 4;
-        if (V && p < V.planeCount) pl.set(V.planes.subarray(p * 4, p * 4 + 4), o); else pl.set([0, 0, 0, 1], o);
+        if (V && p < V.planeCount) {
+          const vp = V.planes, po = p * 4;
+          pl[o] = vp[po]; pl[o + 1] = vp[po + 1]; pl[o + 2] = vp[po + 2]; pl[o + 3] = vp[po + 3];
+        } else { pl[o] = 0; pl[o + 1] = 0; pl[o + 2] = 0; pl[o + 3] = 1; }
       }
     };
     fill(0, view);
@@ -397,8 +403,8 @@ class Trees {
     if (fresh && depth) { this.hizSrc = depth; this.hiz0 = d.createBindGroup({ layout: this.pipeHiz0.getBindGroupLayout(0), entries: [{ binding: 0, resource: depth.createView() }, { binding: 1, resource: this.hizViews[0] }] }); }
     const occ = !!depth && !fresh && !renderer.resetHistory;
     f.set(view.prevViewProjNJ, 12 + 120);
-    f.set([view.projNJ[0], view.projNJ[5], occ ? 1 : 0, 2.0], 12 + 120 + 16);
-    f.set([sp[2] || 44, 0, 0, 0], 12 + 120 + 20);
+    f[148] = view.projNJ[0]; f[149] = view.projNJ[5]; f[150] = occ ? 1 : 0; f[151] = 2.0;
+    f[152] = sp[2] || 44; f[153] = 0; f[154] = 0; f[155] = 0;
     d.queue.writeBuffer(this.cullU, 0, this.cullData);
     d.queue.writeBuffer(this.argsBuf, 0, this.argsTemplate);
     const own = !enc;

@@ -432,28 +432,29 @@ class Game {
       const sy = this.renderer.sunSin, beam = clamp((0.075 - sy) / 0.07, 0, 1);
       if (beam > 0.01) {
         const lead = pl ? race.playerIndex : this.follow;
+        const hl = this._hlScratch || (this._hlScratch = { pos: [0, 0, 0], dir: [0, 0, 0], color: [0.9, 0.95, 1.0], cd: 0, range: 0, kind: 2, spreadH: 0, spreadV: 0.11, radius: 0.35 });
+        const hmBuf = this._hmScratch || (this._hmScratch = [0, 0, 0]);
         const addLamp = (i, h, cd, range, spreadH) => {
           const c = cars[i], rs = this.rs[i], f = c.fwd, u = c.up, r = c.right;
-          const d = [f[0] - u[0] * 0.045, f[1] - u[1] * 0.045, f[2] - u[2] * 0.045];
-          L.addDynamic({
-            pos: [
-              rs.pos[0] + r[0] * h[0] + u[0] * h[1] - f[0] * h[2],
-              rs.pos[1] + r[1] * h[0] + u[1] * h[1] - f[1] * h[2],
-              rs.pos[2] + r[2] * h[0] + u[2] * h[1] - f[2] * h[2],
-            ],
-            dir: d, color: [0.9, 0.95, 1.0], cd: cd * beam, range, kind: 2, spreadH, spreadV: 0.11, radius: 0.35,
-          });
+          hl.pos[0] = rs.pos[0] + r[0] * h[0] + u[0] * h[1] - f[0] * h[2];
+          hl.pos[1] = rs.pos[1] + r[1] * h[0] + u[1] * h[1] - f[1] * h[2];
+          hl.pos[2] = rs.pos[2] + r[2] * h[0] + u[2] * h[1] - f[2] * h[2];
+          hl.dir[0] = f[0] - u[0] * 0.045; hl.dir[1] = f[1] - u[1] * 0.045; hl.dir[2] = f[2] - u[2] * 0.045;
+          hl.cd = cd * beam; hl.range = range; hl.spreadH = spreadH;
+          L.addDynamic(hl);
         };
-        const leadHls = this.carModels[lead].anchors.headlights || [];
+        const leadHls = this.carModels[lead].anchors.headlights;
         // Lead car casts crisp twin left+right endurance headlight beams
-        for (const h of leadHls) addLamp(lead, h, 260000, 175, 0.48);
+        if (leadHls) for (let k = 0; k < leadHls.length; k++) addLamp(lead, leadHls[k], 260000, 175, 0.48);
         for (let i = 0; i < n; i++) {
           if (i === lead) continue;
-          const hls = this.carModels[i].anchors.headlights || [];
-          if (!hls.length) continue;
-          const hm = hls.length > 1
-            ? [0, 0.5 * (hls[0][1] + hls[1][1]), 0.5 * (hls[0][2] + hls[1][2])]
-            : hls[0];
+          const hls = this.carModels[i].anchors.headlights;
+          if (!hls || !hls.length) continue;
+          let hm = hls[0];
+          if (hls.length > 1) {
+            hmBuf[0] = 0; hmBuf[1] = 0.5 * (hls[0][1] + hls[1][1]); hmBuf[2] = 0.5 * (hls[0][2] + hls[1][2]);
+            hm = hmBuf;
+          }
           addLamp(i, hm, 160000, 95, 0.52);
         }
         this._sparkLights(L, poseDt, beam);
@@ -521,47 +522,61 @@ class Game {
   // spark flashes leave free.
   _rainLights(L, beam) {
     const RAIN_LIGHTS = 8, race = this.race, cars = race.cars, cw = this.camera.world, t = this.renderer.time;
-    if ((this.wet || 0) < 0.2 && !cars.some((c, i) => this.rs[i].lamp)) return;
+    if ((this.wet || 0) < 0.2) {
+      let anyLamp = false;
+      for (let i = 0; i < cars.length; i++) if (this.rs[i].lamp) { anyLamp = true; break; }
+      if (!anyLamp) return;
+    }
     const near = this._rlNear || (this._rlNear = []);
+    const nearPool = this._rlNearPool || (this._rlNearPool = []);
     near.length = 0;
     for (let i = 0; i < cars.length; i++) {
-      const rs = this.rs[i], an = this.carModels[i].anchors || {};
-      const state = rs.lamp ? rs.lamp + (rs.lampPhase || 0) * 0.999 : !an.rainLight && cars[i]._wetSafetyLight?.() ? 1 : 0;
+      const rs = this.rs[i], an = this.carModels[i].anchors;
+      const state = rs.lamp ? rs.lamp + (rs.lampPhase || 0) * 0.999 : !(an && an.rainLight) && cars[i]._wetSafetyLight?.() ? 1 : 0;
       const on = state ? rainLed(state, t) : 0;
       if (!on) continue;
       const d = Math.hypot(rs.pos[0] - cw[12], rs.pos[1] - cw[13], rs.pos[2] - cw[14]);
-      if (d < 45) near.push([d, i]);
+      if (d < 45) {
+        const slot = nearPool[near.length] || (nearPool[near.length] = { d: 0, i: 0 });
+        slot.d = d; slot.i = i;
+        near.push(slot);
+      }
     }
-    near.sort((a, b) => a[0] - b[0]);
+    near.sort((a, b) => a.d - b.d);
     let left = Math.min(RAIN_LIGHTS, L.dynFree());
-    for (const [, i] of near) {
-      const c = cars[i], rs = this.rs[i], f = c.fwd, u = c.up, r = c.right, an = this.carModels[i].anchors || {};
-      const pts = an.rainLight ? [an.rainLight] : an.taillights || [];
-      if (!pts.length || pts.length > left) break;
+    const rl = this._rlScratch || (this._rlScratch = { pos: [0, 0, 0], dir: [0, 0, 0], color: [1, 0.02, 0.01], cd: 0, range: 8, kind: 1, outer: 60, inner: 20, radius: 0.05, rainCar: 0 });
+    const rlOne = this._rlOne || (this._rlOne = [null]);
+    for (let ni = 0; ni < near.length; ni++) {
+      const i = near[ni].i, c = cars[i], rs = this.rs[i], f = c.fwd, u = c.up, r = c.right, an = this.carModels[i].anchors;
+      let pts;
+      if (an && an.rainLight) { rlOne[0] = an.rainLight; pts = rlOne; }
+      else pts = (an && an.taillights) || null;
+      if (!pts || !pts.length || pts.length > left) break;
       // aimed straight back and a few degrees down, at the road behind
-      const dir = [-f[0] - u[0] * 0.08, -f[1] - u[1] * 0.08, -f[2] - u[2] * 0.08];
-      for (const h of pts) {
-        L.addDynamic({
-          pos: [rs.pos[0] + r[0] * h[0] + u[0] * h[1] - f[0] * h[2], rs.pos[1] + r[1] * h[0] + u[1] * h[1] - f[1] * h[2], rs.pos[2] + r[2] * h[0] + u[2] * h[1] - f[2] * h[2]],
-          dir, color: [1, 0.02, 0.01], cd: 300 * beam / pts.length, range: 8, kind: 1, outer: 60, inner: 20, radius: 0.05, rainCar: i,
-        });
+      rl.dir[0] = -f[0] - u[0] * 0.08; rl.dir[1] = -f[1] - u[1] * 0.08; rl.dir[2] = -f[2] - u[2] * 0.08;
+      rl.cd = 300 * beam / pts.length; rl.rainCar = i;
+      for (let k = 0; k < pts.length; k++) {
+        const h = pts[k];
+        rl.pos[0] = rs.pos[0] + r[0] * h[0] + u[0] * h[1] - f[0] * h[2];
+        rl.pos[1] = rs.pos[1] + r[1] * h[0] + u[1] * h[1] - f[1] * h[2];
+        rl.pos[2] = rs.pos[2] + r[2] * h[0] + u[2] * h[1] - f[2] * h[2];
+        L.addDynamic(rl);
       }
       left -= pts.length;
     }
   }
 
-  // The brief light of a shower of sparks. A spark is a fleck of titanium or steel burning at about 2000-2500 K: some
-  // 1-5 Mcd/m2 (a tungsten filament at 2800 K is about 10 Mcd/m2) over a few tenths of a millimetre, about 1 cd each,
-  // and it glows for the few tenths of a second it flies. A shower lights the road and the car beside it for that long
-  // in the colour of the sparks; the two brightest showers are kept.
   _sparkLights(L, dt, beam) {
     const fl = this._flashes;
     if (!fl || !fl.length) return;
     for (let k = fl.length - 1; k >= 0; k--) { fl[k].age += dt; if (fl[k].age >= fl[k].life) fl.splice(k, 1); }
     fl.sort((a, b) => b.cd - a.cd);
+    const sp = this._spScratch || (this._spScratch = { pos: [0, 0, 0], color: [1.7, 0.85, 0.3], cd: 0, range: 7, kind: 0, radius: 0.2 });
     for (let k = 0; k < Math.min(2, fl.length) && L.dynFree() > 0; k++) {
       const e = fl[k], it = 1 - e.age / e.life;
-      L.addDynamic({ pos: [e.x, e.y + 0.15, e.z], color: [1.7, 0.85, 0.3], cd: e.cd * it * Math.sqrt(it) * beam, range: 7, kind: 0, radius: 0.2 });
+      sp.pos[0] = e.x; sp.pos[1] = e.y + 0.15; sp.pos[2] = e.z;
+      sp.cd = e.cd * it * Math.sqrt(it) * beam;
+      L.addDynamic(sp);
     }
   }
   _flash(x, y, z, n) {
@@ -623,19 +638,24 @@ class Game {
     if (this.rainFx) this.rainFx.film = film;
     fx.track = this.track;
     // the air box: around the car nearest the point the camera looks at, 8 m ahead of it
-    const ahead = [cx - cw[8] * 8, cy - cw[9] * 8, cz - cw[10] * 8];
+    const ax = cx - cw[8] * 8, ay = cy - cw[9] * 8, az = cz - cw[10] * 8;
     let focus = -1, fd = 45 * 45;
     for (let i = 0; i < cars.length; i++) {
-      const p = cars[i].pos, d2 = (p[0] - ahead[0]) ** 2 + (p[1] - ahead[1]) ** 2 + (p[2] - ahead[2]) ** 2;
+      const p = cars[i].pos, d2 = (p[0] - ax) ** 2 + (p[1] - ay) ** 2 + (p[2] - az) ** 2;
       if (d2 < fd) { fd = d2; focus = i; }
     }
     if (focus >= 0) {
       const c = cars[focus], h = Math.hypot(c.fwd[0], c.fwd[2]) || 1;
-      fx.focus = [c.pos[0], c.pos[1] - 0.3, c.pos[2], c.fwd[0] / h, c.fwd[2] / h];
+      const fo = this._fxFocus || (this._fxFocus = [0, 0, 0, 0, 0]);
+      fo[0] = c.pos[0]; fo[1] = c.pos[1] - 0.3; fo[2] = c.pos[2]; fo[3] = c.fwd[0] / h; fo[4] = c.fwd[2] / h;
+      fx.focus = fo;
     } else fx.focus = null;
     const org = fx.air.org, AH = 0.5;
     const inBox = (p) => org && p[0] > (org[0] + 8) * AH && p[0] < (org[0] + 120) * AH && p[2] > (org[2] + 8) * AH && p[2] < (org[2] + 120) * AH;
     const airCars = this._airCars || (this._airCars = []);
+    const airPool = this._airCarPool || (this._airCarPool = Array.from({ length: 24 }, () => ({ a: [0, 0, 0], f: null, u: null, r: null, v: null, width: 0, height: 0, rear: 0, front: 0, span: 0, wingH: 0, body: 0, df: 0, cd: 0 })));
+    const mbuf = this._mediaBuf || (this._mediaBuf = [0, 0, 0, 0, 0, 0]);
+    const fbuf = this._farSrcBuf || (this._farSrcBuf = [0, 0, 0, 0]);
     airCars.length = 0;
     const prev = this._fxPrev?.length === cars.length * 3 ? this._fxPrev : (this._fxPrev = Float32Array.from(cars.flatMap((c) => [c.pos[0], c.pos[1], c.pos[2]])));
     const diffAcc = this._diffAcc?.length === cars.length ? this._diffAcc : (this._diffAcc = new Float32Array(cars.length));
@@ -651,16 +671,14 @@ class Game {
       if (near && airCars.length < 24) {
         const wb = dm.wheelbase || 3.4, len = dm.length || wb + 2, width = dm.width || 1.95, ht = Math.min(dm.height || 1, 1.1);
         const open = P.carClass === 'f1';
-        airCars.push({
-          a: [(w2.cx + w3.cx) / 2, (w2.cy + w3.cy) / 2, (w2.cz + w3.cz) / 2], f, u, r, v,
-          width, height: ht, rear: Math.max(0.4, (len - wb) * 0.45), front: wb + (len - wb) * 0.55,
-          // rear wing: an F1 wing spans 1.23 m (2022 rules), a sports prototype's nearly the car's width
-          span: open ? Math.min(1.23, width) : width * 0.9, wingH: ht * 0.85,
-          // the body's half width: an open-wheel car's floor is at most 1.6 m wide (F1 technical regulations), its wheels
-          // outside it; a closed car's bodywork covers its wheels
-          body: open ? Math.min(0.8, width / 2) : width / 2,
-          df: aeroDownforce(P, sp), cd: sp > 1 ? aeroDrag(P, sp) / (0.6 * sp * sp) : 0,
-        });
+        const ac = airPool[airCars.length];
+        ac.a[0] = (w2.cx + w3.cx) / 2; ac.a[1] = (w2.cy + w3.cy) / 2; ac.a[2] = (w2.cz + w3.cz) / 2;
+        ac.f = f; ac.u = u; ac.r = r; ac.v = v;
+        ac.width = width; ac.height = ht; ac.rear = Math.max(0.4, (len - wb) * 0.45); ac.front = wb + (len - wb) * 0.55;
+        ac.span = open ? Math.min(1.23, width) : width * 0.9; ac.wingH = ht * 0.85;
+        ac.body = open ? Math.min(0.8, width / 2) : width / 2;
+        ac.df = aeroDownforce(P, sp); ac.cd = sp > 1 ? aeroDrag(P, sp) / (0.6 * sp * sp) : 0;
+        airCars.push(ac);
       }
       let qW = 0, qS = 0, qL = 0, qD = 0;                // far source: cross-sections this frame (m^2)
       const at = sp / U_REF;
@@ -674,12 +692,11 @@ class Game {
           const Vd = tw * film * sp;
           const qf = 3 * Vd * F_FINE * at / D_FINE * dt, qc = 3 * Vd * F_COARSE * at / D_COARSE * dt;
           if (near) {
-            // the drops (few, heavy parcels: each stands for many), and the mist over the back of the tyre, from the road
-            // to its top and up to 0.7 m behind it, where the tread's sheet breaks up
             let s = this._spray[i * 4 + k] + (k < 2 ? 50 : 70) * lod * clamp(sp / 40, 0.2, 1) * dt;
             const n = Math.floor(s); this._spray[i * 4 + k] = s - n;
             if (n) fx.tyreWater(w.cx, w.cy, w.cz, v[0], v[1], v[2], f, u, r, w.radius, tw, 0.3 * Vd * dt, n);
-            fx.media(w.cx, w.cy, w.cz, v[0], v[1], v[2], f, u, r, tw / 2 + 0.08, 2 * w.radius, 0.7, [qf, qc, 0, 0, 0, 0], 2 + Math.ceil(10 * lod));
+            mbuf[0] = qf; mbuf[1] = qc; mbuf[2] = 0; mbuf[3] = 0; mbuf[4] = 0; mbuf[5] = 0;
+            fx.media(w.cx, w.cy, w.cz, v[0], v[1], v[2], f, u, r, tw / 2 + 0.08, 2 * w.radius, 0.7, mbuf, 2 + Math.ceil(10 * lod));
           } else qW += qf + 0.2 * qc;
         }
         let kk = 0;
@@ -687,22 +704,20 @@ class Game {
           const vs = Math.min(Math.max(Math.abs(w.slipRatio), Math.abs(Math.tan(w.slipAngle))), 3) * Math.max(sp, 3);
           kk = clamp((w.slip - 1.3) * 0.7, 0, 1) * clamp(vs / 7, 0, 1) * clamp(w.load / 3200, 0.3, 1.4);
           if (kk > 0.04) {
-            // a sliding tyre on a wet road squeezes the film out from under the tread; on a dry one (or the dry part
-            // of a drying road) it burns rubber. Smoke: a heavy lock-up flat-spots a tyre by a millimetre or two over
-            // the contact patch in a second, some 70 g of rubber, a share of it boiled off as oil smoke: about 15 g/s
-            // at full slide (an estimate), 4.4 m^2 of extinction per gram (smoke of pyrolysing material: Mulholland &
-            // Croarkin 2000). Heat into the air: 2% of the friction power mu N v_slide (an estimate; most goes into
-            // the tyre and the road).
             const dry = 1 - clamp(wet * 1.25, 0, 0.97);
             const gs = 15 * kk * dry * dt, heat = 0.02 * 1.4 * w.load * vs * kk * dry * dt;
             const lv = 0.5 * tw * film * vs * kk;              // the film squeezed out (m^3/s)
             if (near) {
               let a = acc[i * 4 + k] + 70 * kk * lod * dt;
               const n = Math.floor(a); acc[i * 4 + k] = a - n;
-              if (dry > 0.03) fx.media(w.cx, w.cy, w.cz, v[0], v[1], v[2], f, u, r, tw / 2 + 0.05, 0.3, 0.4, [0, 0, gs * 4.4, 0, 0, heat], 2 + Math.ceil(6 * lod));
+              if (dry > 0.03) {
+                mbuf[0] = 0; mbuf[1] = 0; mbuf[2] = gs * 4.4; mbuf[3] = 0; mbuf[4] = 0; mbuf[5] = heat;
+                fx.media(w.cx, w.cy, w.cz, v[0], v[1], v[2], f, u, r, tw / 2 + 0.05, 0.3, 0.4, mbuf, 2 + Math.ceil(6 * lod));
+              }
               if (film > 0) {
                 if (n) fx.lockWater(w.cx, w.cy, w.cz, v[0], v[1], v[2], f, u, r, lv * dt, n * 2);
-                fx.media(w.cx, w.cy, w.cz, v[0], v[1], v[2], f, u, r, tw / 2 + 0.1, 0.3, 0.4, [3 * lv * F_FINE / D_FINE * dt, 3 * lv * F_COARSE / D_COARSE * dt, 0, 0, 0, 0], 2 + Math.ceil(4 * lod));
+                mbuf[0] = 3 * lv * F_FINE / D_FINE * dt; mbuf[1] = 3 * lv * F_COARSE / D_COARSE * dt; mbuf[2] = 0; mbuf[3] = 0; mbuf[4] = 0; mbuf[5] = 0;
+                fx.media(w.cx, w.cy, w.cz, v[0], v[1], v[2], f, u, r, tw / 2 + 0.1, 0.3, 0.4, mbuf, 2 + Math.ceil(4 * lod));
               }
             } else { qS += gs * 4.4; qW += 3 * lv * F_FINE / D_FINE * dt; }
           }
@@ -712,17 +727,15 @@ class Game {
           const ke = (sp / 83) ** 2, dry = 1 - 0.85 * wk;
           const qd = DUST_REF * ke * (sf === 3 ? 0.6 : 1) * dry * dt;
           if (near) {
-            fx.media(w.cx, w.cy, w.cz, v[0], v[1], v[2], f, u, r, tw / 2 + 0.15, 0.6, 1.0, sf === 3 ? [0, 0, 0, qd, 0, 0] : [0, 0, 0, 0, qd, 0], 2 + Math.ceil(12 * lod), THROWN * qd / DUST_PER_KG);
-            // the coarse fraction as bodies: a gravel bed throws stones, a verge cuttings and clods, more the faster the
-            // tread (a few hundred a second a wheel at 300 km/h: an estimate from the footage)
+            mbuf[0] = 0; mbuf[1] = 0; mbuf[2] = 0; mbuf[3] = sf === 3 ? qd : 0; mbuf[4] = sf === 3 ? 0 : qd; mbuf[5] = 0;
+            fx.media(w.cx, w.cy, w.cz, v[0], v[1], v[2], f, u, r, tw / 2 + 0.15, 0.6, 1.0, mbuf, 2 + Math.ceil(12 * lod), THROWN * qd / DUST_PER_KG);
             let a = acc[i * 4 + k] + (sf === 3 ? 6 : 5) * sp * clamp((sp - 3) / 10, 0.15, 1) * lod * dt;
             const n = Math.floor(a); acc[i * 4 + k] = a - n;
             if (n) fx.bits(w.cx, w.cy, w.cz, v[0], v[1], v[2], f, u, r, sf, n);
           } else if (sf === 3) qL += qd; else qD += qd;
         }
       }
-      // ---- water from the floor, thrown out of the diffuser. The exit is read off the car's own numbers: across the
-      // tunnels between the rear tyres, about 0.6 of the rear overhang behind the axle, 0.6 of a wheel radius up.
+      // ---- water from the floor, thrown out of the diffuser.
       if (film > 0 && sp > 15 && w2.contact && w3.contact) {
         const wb = dm.wheelbase || 3.2, len = dm.length || wb + 1.9;
         const back = Math.min(0.7, 0.6 * (len - wb) / 2), lift = 0.6 * (dm.wheelRadiusR || dm.wheelRadius || 0.35);
@@ -735,14 +748,13 @@ class Game {
           let s = diffAcc[i] + 60 * kd * lod * dt;
           const n = Math.floor(s); diffAcc[i] = s - n;
           if (n) fx.floorWater(mx, my, mz, v[0], v[1], v[2], f, u, r, half, Vd * dt, n);
-          fx.media(mx, my - lift, mz, v[0], v[1], v[2], f, u, r, half, lift + 0.25, 0.6, [qf, qc, 0, 0, 0, 0], 2 + Math.ceil(10 * lod));
+          mbuf[0] = qf; mbuf[1] = qc; mbuf[2] = 0; mbuf[3] = 0; mbuf[4] = 0; mbuf[5] = 0;
+          fx.media(mx, my - lift, mz, v[0], v[1], v[2], f, u, r, half, lift + 0.25, 0.6, mbuf, 2 + Math.ceil(10 * lod));
         } else qW += qf + 0.2 * qc;
       }
-      // a far car: its frame's share, laid along the road it covered, at the height and spread its wake lifts the near
-      // plumes to within a second or so (read off the near simulation), without the coarse mist that has settled out
-      // by then (all but a fifth)
       if (!near && dist < 140 && qW + qS + qL + qD > 0) {
-        fx.farSource(px, py + 1.5, pz, p[0], p[1] + 1.5, p[2], 2.5, 1.2, [qW, qS, qL, qD]);
+        fbuf[0] = qW; fbuf[1] = qS; fbuf[2] = qL; fbuf[3] = qD;
+        fx.farSource(px, py + 1.5, pz, p[0], p[1] + 1.5, p[2], 2.5, 1.2, fbuf);
       }
     }
     fx.setCars(airCars);
@@ -919,8 +931,10 @@ class Game {
     s.lapTime = lapT; s.lastLap = pl.lastLap; s.bestLap = pl.bestLap; s.delta = delta;
     s.sector = pl.sector;
     for (let i = 0; i < 3; i++) { s.sectors[i].time = this.sectorTime[i]; s.sectors[i].state = this.sectorState[i]; }
-    s.gapAhead = ahead >= 0 ? { name: E[ahead].name, code: E[ahead].code, gap: pl.gapAhead } : null;
-    s.gapBehind = behind >= 0 ? { name: E[behind].name, code: E[behind].code, gap: race.cars[behind].gapAhead } : null;
+    const ga = s._gapAhead || (s._gapAhead = { name: '', code: '', gap: 0 });
+    const gb = s._gapBehind || (s._gapBehind = { name: '', code: '', gap: 0 });
+    if (ahead >= 0) { ga.name = E[ahead].name; ga.code = E[ahead].code; ga.gap = pl.gapAhead; s.gapAhead = ga; } else s.gapAhead = null;
+    if (behind >= 0) { gb.name = E[behind].name; gb.code = E[behind].code; gb.gap = race.cars[behind].gapAhead; s.gapBehind = gb; } else s.gapBehind = null;
     for (let i = 0; i < order.length; i++) {
       const ci = order[i], c = race.cars[ci], e = E[ci];
       const row = s.standings[i] || (s.standings[i] = {});

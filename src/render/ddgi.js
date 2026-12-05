@@ -42,10 +42,10 @@ const PROBES = N * N * NY;      // per cascade
 const WGSL_DDGI_U = /* wgsl */`
 struct DdgiU {
   grid: vec4f,                 // x = columns per side, y = probes per column, z = cascades, w = most history kept per update
-  upd: vec4f,                  // x = first atlas row traced this frame, y = 1: no history (the light changed at a stroke),
-                               // z = first venue triangle in rtScene (vec4s), w = rows traced per frame
-  rot0: vec4f, rot1: vec4f, rot2: vec4f,   // this frame's random rotation of the ray set
-  cas: array<vec4f, ${MAX_CASCADES}>,      // per cascade: xy = world column index of its first column (x, z), z = spacing (m)
+  upd: vec4f,                  // x = unused, y = per-cascade replace bitmask (bit c: no history),
+                               // z = first venue triangle in rtScene (vec4s), w = staging row stride (maxRows)
+  rot0: vec4f, rot1: vec4f, rot2: vec4f,   // xyz = this frame's random rotation; w = rows traced this frame for cascades 0, 1, 2
+  cas: array<vec4f, ${MAX_CASCADES}>,      // per cascade: xy = world column index of its first column (x, z), z = spacing (m), w = first atlas row traced
 }`;
 
 // The probe volume's irradiance at a surface. The including shader declares ddU (DdgiU), ddIrr and ddDep
@@ -61,12 +61,11 @@ fn ddUV(tile: vec2i, d: vec3f, size: f32, dims: vec2f) -> vec2f {
 }
 // One cascade: rgb = irradiance / pi (the probes' normalised blend), a = how much of the point the cascade answers
 // (the trilinear share of probes that have been traced, faded out over the last two columns and above the top level).
-fn ddCascade(c: i32, p: vec3f, n: vec3f, v: vec3f) -> vec4f {
+fn ddCascadeBiased(c: i32, p: vec3f, n: vec3f, v: vec3f, biasM: f32) -> vec4f {
   let cs = ddU.cas[c];
   let s = cs.z;
-  // the shading point moved off the surface, mostly toward the viewer, by about a quarter spacing: the
-  // self-shadowing bias of Majercik et al. 2019, so a surface's own probes do not see it as occluded
-  let q = p + (n * 0.2 + v * 0.8) * (0.75 * s * 0.3);
+  // the shading point moved off the surface, mostly toward the viewer: the self-shadowing bias of Majercik et al. 2019
+  let q = p + (n * 0.2 + v * 0.8) * biasM;
   let g = q.xz / s;
   let i0 = vec2i(floor(g)); let f = g - floor(g);
   let lo = vec2i(cs.xy);
@@ -120,6 +119,9 @@ fn ddCascade(c: i32, p: vec3f, n: vec3f, v: vec3f) -> vec4f {
   let r = sum / wsum;
   return vec4f(r * r, sat(cover) * edge * top);
 }
+fn ddCascade(c: i32, p: vec3f, n: vec3f, v: vec3f) -> vec4f {
+  return ddCascadeBiased(c, p, n, v, 0.75 * ddU.cas[c].z * 0.3);
+}
 // All cascades, the finest first: rgb = irradiance / pi times the share answered, a = that share (0..1).
 fn ddgiIrradiance(p: vec3f, n: vec3f, v: vec3f) -> vec4f {
   var acc = vec3f(0.0); var left = 1.0;
@@ -129,6 +131,39 @@ fn ddgiIrradiance(p: vec3f, n: vec3f, v: vec3f) -> vec4f {
     if (left < 0.01) { break; }
   }
   return vec4f(acc, 1.0 - left);
+}`;
+
+// Fast 1-probe DDGI lookup for off-screen secondary bounces (ssr.js shadeHit): selects the single finest cascade
+// containing p and takes 1 nearest-probe ddIrr fetch (no ddDep Chebyshev fetches — ~40x faster than full ddgiIrradiance).
+const WGSL_DDGI_FAST = /* wgsl */`
+fn ddIndex(c: i32, x: i32, y: i32, z: i32) -> i32 { return ((c * ${N} + z) * ${NY} + y) * ${N} + x; }
+fn ddUV(tile: vec2i, d: vec3f, size: f32, dims: vec2f) -> vec2f {
+  let o = octEncode(normalize(d)) * 0.5 + 0.5;
+  return (vec2f(tile) * size + 1.0 + o * (size - 2.0)) / dims;
+}
+fn ddgiBounceAt(p: vec3f, n: vec3f) -> vec4f {
+  let nc = i32(ddU.grid.z);
+  let irrDims = vec2f(textureDimensions(ddIrr));
+  for (var c = 0; c < nc; c++) {
+    let cs = ddU.cas[c];
+    let s = cs.z;
+    let q = p + n * (0.25 * s);
+    let g = q.xz / s;
+    let lo = vec2f(cs.xy);
+    let e = min(g - lo, lo + vec2f(${N - 1}.0) - g);
+    if (min(e.x, e.y) < 0.5) { continue; }
+    let col = vec2i(round(g));
+    let slot = ((col % vec2i(${N})) + vec2i(${N})) % vec2i(${N});
+    let m = ddMeta[ddIndex(c, slot.x, 0, slot.y) * 2];
+    if (m.w < 0.5 || m.x != f32(col.x) || m.y != f32(col.y)) { continue; }
+    let ky = (q.y - m.z) / s;
+    if (ky >= f32(${NY})) { continue; }
+    let lvl = clamp(i32(round(ky)), 0, ${NY - 1});
+    let tile = vec2i(lvl * ${N} + slot.x, slot.y);
+    let irr = textureSampleLevel(ddIrr, lin, ddUV(tile, n, ${IRR}.0, irrDims), c, 0.0).rgb;
+    return vec4f(irr, 1.0);
+  }
+  return vec4f(0.0);
 }`;
 
 const UPDATE_CS = /* wgsl */`
@@ -193,7 +228,7 @@ fn staticLamps(p: vec3f, N: vec3f, Vv: vec3f, alb: vec3f) -> vec3f {
     if (id == 0xffffu) { break; }
     let lv = select(level, 1.0, staticLights[id].pos.w < 0.0);
     if (lv <= 0.0) { break; }
-    sum += evalLight(staticLights[id], p, N, Vv, alb, vec3f(0.04), 0.7, nv, 0.0) * lv;
+    sum += evalLightDiffuse(staticLights[id], p, N, alb) * lv;
   }
   return sum;
 }
@@ -303,32 +338,33 @@ fn texelDir(t: vec2i, size: i32) -> vec3f {
 var<workgroup> rays: array<vec4f, ${RAYS}>;
 var<workgroup> priorUsed: bool;
 var<workgroup> dirs: array<vec4f, ${RAYS}>;      // xyz direction, w = distance to the venue along it (1e9: none)
+var<workgroup> shIrr: array<vec3f, ${(IRR - 2) * (IRR - 2)}>;
+var<workgroup> shDep: array<vec2f, ${(DEP - 2) * (DEP - 2)}>;
 // One workgroup per probe: x = the probe's tile in its band (level * N + column), y = row of the band, z = cascade.
 @compute @workgroup_size(${RAYS}) fn update(@builtin(workgroup_id) wg: vec3u, @builtin(local_invocation_index) li: u32) {
   let c = i32(wg.z);
+  let rowCnt = select(select(i32(ddU.rot0.w), i32(ddU.rot1.w), c == 1), i32(ddU.rot2.w), c >= 2);
+  if (i32(wg.y) >= rowCnt) { return; }
   let tile = i32(wg.x);
   let x = tile % ${N}; let y = tile / ${N};
-  let z = i32(ddU.upd.x) + i32(wg.y);
   let cs = ddU.cas[c];
+  let z = (i32(cs.w) + i32(wg.y)) % ${N};
   let s = cs.z;
   let lo = vec2i(cs.xy);
   let col = lo + ((vec2i(x, z) - lo) % vec2i(${N}) + vec2i(${N})) % vec2i(${N});
   let cxz = vec2f(col) * s;
   let base = max(groundH(cxz), ff.lake) + 0.5;
   let old = ddMeta[ddIndex(c, x, y, z) * 2];
-  // A probe's maps are the running mean of its updates until they hold about 32 (then an exponential average that
-  // keeps 97%, so the light can change): a new probe's first 64 rays do not linger as blotches, as they would under a
-  // fixed history. A probe that has just entered the cascade starts from the coarser cascade's light where that one
-  // reaches, as one more update's worth (the camera meets the new probes at the leading edge within a few updates).
-  // That prior is the coarser probes' converged light, far less noisy than one update of 64 rays: it counts as
-  // three updates (a Bayesian prior of that weight), so the new probe starts from it and its own rays take over as
-  // they accumulate, and a column scrolled in at speed does not mottle the road with its first rays.
-  let fresh = ddU.upd.y > 0.5 || old.w < 0.5 || old.x != f32(col.x) || old.y != f32(col.y);
-  let prior = fresh && ddU.upd.y < 0.5 && c + 1 < i32(ddU.grid.z);
+  let repl = (u32(ddU.upd.y) & (1u << u32(c))) != 0u;
+  let fresh = repl || old.w < 0.5 || old.x != f32(col.x) || old.y != f32(col.y);
+  let prior = fresh && !repl && c + 1 < i32(ddU.grid.z);
   let off = select(ddMeta[ddIndex(c, x, y, z) * 2 + 1].xyz, vec3f(0.0), fresh);
   let pp = vec3f(cxz.x, base + f32(y) * s, cxz.y) + off;
   let n = select(old.w, 0.0, fresh);
-  if (prior && li == 0u) { priorUsed = ddCascade(c + 1, pp, vec3f(0.0, 1.0, 0.0), vec3f(0.0, 1.0, 0.0)).a > 0.5; }
+  let priorBias = 0.25 * s;
+  if (li == 0u) {
+    priorUsed = prior && ddCascadeBiased(c + 1, pp, vec3f(0.0, 1.0, 0.0), vec3f(0.0, 1.0, 0.0), priorBias).a > 0.5;
+  }
   let R = mat3x3f(ddU.rot0.xyz, ddU.rot1.xyz, ddU.rot2.xyz) * probeTurn(vec3f(vec2f(col), f32(y + c * ${NY})));
   let dir = R * fibDir(f32(li));
   // (the coarser cascades see farther: their probes stand farther apart, and a ray should reach the next ones)
@@ -338,31 +374,37 @@ var<workgroup> dirs: array<vec4f, ${RAYS}>;      // xyz direction, w = distance 
   let pu = workgroupUniformLoad(&priorUsed);
   let pn = select(n, 3.0, prior && pu);
   let hist = min(ddU.grid.w, pn / (pn + 1.0));
-  // irradiance / pi: the cosine-weighted mean of the rays' radiance around each texel's direction
+  // irradiance / pi: integrate interior texels only (36 of 64), then copy borders from shared memory (-44% work)
   {
     let t = vec2i(i32(li) % ${IRR}, i32(li) / ${IRR});
-    let td = texelDir(t, ${IRR});
-    var acc = vec3f(0.0); var wa = 0.0;
-    for (var r = 0; r < ${RAYS}; r++) {
-      let w = max(dot(td, dirs[r].xyz), 0.0);
-      acc += rays[r].rgb * w; wa += w;
+    if (t.x > 0 && t.x < ${IRR - 1} && t.y > 0 && t.y < ${IRR - 1}) {
+      let td = octDecode((vec2f(t - 1) + 0.5) / f32(${IRR - 2}) * 2.0 - 1.0);
+      var acc = vec3f(0.0); var wa = 0.0;
+      for (var r = 0; r < ${RAYS}; r++) {
+        let w = max(dot(td, dirs[r].xyz), 0.0);
+        acc += rays[r].rgb * w; wa += w;
+      }
+      let at = vec2i(tile * ${IRR}, z * ${IRR}) + t;
+      let prev = textureLoad(ddIrr, at, c, 0).rgb;
+      let cur = acc / max(wa, 1e-4);
+      var h = select(hist, 0.0, fresh); var pv = prev;
+      if (prior) {
+        let pc = ddCascadeBiased(c + 1, pp, td, td, priorBias);
+        if (pc.a > 0.5) { pv = pc.rgb; h = 0.75; }
+      }
+      shIrr[(t.y - 1) * ${IRR - 2} + (t.x - 1)] = mix(cur, pv, h);
     }
-    let at = vec2i(tile * ${IRR}, z * ${IRR}) + t;
-    let prev = textureLoad(ddIrr, at, c, 0).rgb;
-    var cur = acc / max(wa, 1e-4);
-    var h = select(hist, 0.0, fresh); var pv = prev;
-    if (prior) {
-      let pc = ddCascade(c + 1, pp, td, td);
-      if (pc.a > 0.5) { pv = pc.rgb; h = 0.75; }
-    }
-    textureStore(stIrr, vec2i(tile * ${IRR}, i32(wg.y) * ${IRR}) + t, c, vec4f(mix(cur, pv, h), 1.0));
+    workgroupBarrier();
+    let q = borderSrc(t, ${IRR});
+    let val = shIrr[(q.y - 1) * ${IRR - 2} + (q.x - 1)];
+    textureStore(stIrr, vec2i(tile * ${IRR}, i32(wg.y) * ${IRR}) + t, c, vec4f(val, 1.0));
   }
-  // distance moments: a sharp power-cosine lobe (DDGI's exponent of 50), distances capped at two spacings (the
-  // farthest a shaded point can be from the probes around it)
+  // distance moments: integrate interior 10x10 texels only (100 of 144), then copy borders from shared memory (-31% pow(,50))
   let dMax = 2.0 * s;
-  for (var k = i32(li); k < ${DEP * DEP}; k += ${RAYS}) {
-    let t = vec2i(k % ${DEP}, k / ${DEP});
-    let td = texelDir(t, ${DEP});
+  for (var k = i32(li); k < ${(DEP - 2) * (DEP - 2)}; k += ${RAYS}) {
+    let ix = k % ${DEP - 2}; let iy = k / ${DEP - 2};
+    let t = vec2i(ix + 1, iy + 1);
+    let td = octDecode((vec2f(f32(ix), f32(iy)) + 0.5) / f32(${DEP - 2}) * 2.0 - 1.0);
     var acc = vec2f(0.0); var wa = 0.0;
     for (var r = 0; r < ${RAYS}; r++) {
       let w = pow(max(dot(td, dirs[r].xyz), 0.0), 50.0);
@@ -371,19 +413,19 @@ var<workgroup> dirs: array<vec4f, ${RAYS}>;      // xyz direction, w = distance 
     }
     let at = vec2i(tile * ${DEP}, z * ${DEP}) + t;
     let prev = textureLoad(ddDep, at, c, 0).rg;
-    let cur = select(prev, acc / max(wa, 1e-6), wa > 1e-6);
-    // (the distances have no prior: a fresh probe takes its own)
-    textureStore(stDep, vec2i(tile * ${DEP}, i32(wg.y) * ${DEP}) + t, c, vec4f(mix(cur, prev, select(hist, 0.0, fresh)), 0.0, 0.0));
+    let fb = select(prev, vec2f(dMax, dMax * dMax), fresh);
+    let cur = select(fb, acc / max(wa, 1e-6), wa > 1e-6);
+    shDep[k] = mix(cur, prev, select(hist, 0.0, fresh));
+  }
+  workgroupBarrier();
+  for (var k = i32(li); k < ${DEP * DEP}; k += ${RAYS}) {
+    let t = vec2i(k % ${DEP}, k / ${DEP});
+    let q = borderSrc(t, ${DEP});
+    let val = shDep[(q.y - 1) * ${DEP - 2} + (q.x - 1)];
+    textureStore(stDep, vec2i(tile * ${DEP}, i32(wg.y) * ${DEP}) + t, c, vec4f(val, 0.0, 0.0));
   }
   if (li == 0u) {
-    // Probe relocation (Majercik, Marrs, Spjut & McGuire, "Scaling Probe-Based Real-Time Dynamic Global Illumination
-    // for Production", JCGT 2021): a probe within a quarter spacing of a surface of the venue (a stand's thin roof, a
-    // wall) sees it as a wall across half its sphere, and its distance moments cannot tell the two sides of the plate
-    // apart at the shading points around it, which shows as a wave along the plate's edge. Such a probe steps away
-    // from the nearest surface its rays met, by what it lacks of that distance, staying within its cell (0.45 spacing
-    // per axis). The venue's triangles carry no reliable facing (drawn double-sided), so the backface count that tells
-    // a probe buried in a solid is not used; a probe ringed by close surfaces (more than a quarter of its rays) stays
-    // put rather than wander. Its maps then follow it over the next updates.
+    // Probe relocation with smooth hysteresis so probes near walls do not jitter on single-frame ray variance.
     let want = 0.25 * s;
     var dmin = 1e9; var dn = vec3f(0.0); var close = 0;
     for (var r = 0; r < ${RAYS}; r++) {
@@ -392,74 +434,69 @@ var<workgroup> dirs: array<vec4f, ${RAYS}>;      // xyz direction, w = distance 
       if (d < dmin) { dmin = d; dn = dirs[r].xyz; }
     }
     var noff = off;
-    if (dmin < want && close * 4 <= ${RAYS}) { noff = clamp(off - dn * (want - dmin), vec3f(-0.45 * s), vec3f(0.45 * s)); }
+    if (dmin < want && close * 4 <= ${RAYS}) {
+      let goal = clamp(off - dn * (want - dmin), vec3f(-0.45 * s), vec3f(0.45 * s));
+      noff = mix(off, goal, select(0.25, 1.0, fresh));
+    }
     let mi = ((c * i32(ddU.upd.w) + i32(wg.y)) * ${N * NY} + tile) * 2;
     stMeta[mi] = vec4f(vec2f(col), base, min(pn + 1.0, 64.0));
     stMeta[mi + 1] = vec4f(noff, 0.0);
   }
 }`;
 
-// a uniformly random rotation (Shoemake, "Uniform random rotations", Graphics Gems III, 1992): three vec4s, the last
-// component unused
-function randomRotation() {
+// a uniformly random rotation (Shoemake, "Uniform random rotations", Graphics Gems III, 1992) written directly into `out`
+function writeRandomRotation(out, o) {
   const u1 = Math.random(), u2 = Math.random() * 2 * Math.PI, u3 = Math.random() * 2 * Math.PI;
   const a = Math.sqrt(1 - u1), b = Math.sqrt(u1);
   const x = a * Math.sin(u2), y = a * Math.cos(u2), z = b * Math.sin(u3), w = b * Math.cos(u3);
-  return [
-    1 - 2 * (y * y + z * z), 2 * (x * y - z * w), 2 * (x * z + y * w), 0,
-    2 * (x * y + z * w), 1 - 2 * (x * x + z * z), 2 * (y * z - x * w), 0,
-    2 * (x * z - y * w), 2 * (y * z + x * w), 1 - 2 * (x * x + y * y), 0,
-  ];
+  out[o] = 1 - 2 * (y * y + z * z); out[o + 1] = 2 * (x * y - z * w); out[o + 2] = 2 * (x * z + y * w);
+  out[o + 4] = 2 * (x * y + z * w); out[o + 5] = 1 - 2 * (x * x + z * z); out[o + 6] = 2 * (y * z - x * w);
+  out[o + 8] = 2 * (x * z - y * w); out[o + 9] = 2 * (y * z + x * w); out[o + 10] = 1 - 2 * (x * x + y * y);
 }
+
+const TIER_ROWS = { low: [2], medium: [4, 2], high: [8, 4, 2], ultra: [4, 2, 2] };
 
 class DDGI {
   constructor() {
-    this.enabled = false; this.cascades = 0; this.rows = 1;
-    // Most history kept per update: 0.97, the hysteresis of Majercik et al. 2019 (and RTXGI's default). At 0.93 each
-    // update of 64 rays moves a probe by 7% of its own noise, every probe of a band in the same frame, so the light
-    // under a stand's roof steps as the band sweeps the grid: a crawl under the soffits. 0.97 leaves the steps 43%
-    // as large and the noise that persists 65% (its variance goes as (1 - h) / (1 + h)). A probe is updated every 4
-    // (High), 8 (Medium) or 16 (Low) frames, so it remembers about 130, 270 or 530 frames; a change of the light at a
-    // stroke (sun for moon, a jump in the time of day) replaces the history outright (replaceAll), and a new probe
-    // averages its first updates evenly (the running mean of the update shader) whatever this is.
+    this.enabled = false; this.cascades = 0; this.maxRows = 0;
+    this.rowCounts = [2, 0, 0];
+    this.rows = [0, 0, 0];
+    this.replace = [0, 0, 0];
     this.hysteresis = 0.97;
-    this.row = 0; this.replace = 0; this.group = null; this.tex = null;
+    this.group = null; this.tex = null;
     this.data = new Float32Array(32);
   }
   async init() {
     this.pUpdate = await computePassPipeline('ddgi-update', UPDATE_CS, 'update');
     this.ubo = uniformBuffer('ddgi', this.data.byteLength);
   }
-  // Medium: two cascades, four rows of each traced per frame; High and Ultra: three cascades, eight rows. On Ultra the
-  // probes are not the diffuse light itself but its fallback: where the traced light's history is short (moving
-  // objects, disocclusion, speed) the GI resolve leans on them, as Lumen's screen probes fall back on the radiance
-  // cache (Wright, SIGGRAPH 2022) and GI-1.0 on its world cache (Boisse et al. 2022). 0.4-0.66 ms at 4K.
-  // True when the textures were made anew (whatever samples them must re-bind).
-  // Low: the finest cascade alone, two rows a frame (the whole grid every 16 frames): without it Low lit a garage's
-  // inside with the open sky times the meshes' baked occlusion, which knows nothing of the walls and roof around it;
-  // the probes' visibility does (and keeps the light from leaking through them), for a few hundredths of a millisecond.
+  // Staggered per-cascade row budgets:
+  //   low: 1 cascade [2], medium: 2 cascades [4, 2], high: 3 cascades [8, 4, 2], ultra: 3 cascades [4, 2, 2]
+  // Ultra uses DDGI solely as a multi-bounce radiance cache queried in ssr.js shadeHit (no screen PROBE_CS pass).
   setTier(t) {
-    const on = t === 'medium' || t === 'high' || t === 'low' || t === 'ultra';
-    const big = t === 'high' || t === 'ultra';
-    const cascades = on ? (big ? 3 : t === 'medium' ? 2 : 1) : 0;
-    this.rows = big ? 8 : t === 'medium' ? 4 : 2;
+    const plan = TIER_ROWS[t] || null;
+    const on = !!plan;
+    const cascades = on ? plan.length : 0;
+    const maxRows = on ? plan[0] : 0;
     this.enabled = on;
-    if (cascades === this.cascades) return false;
+    for (let c = 0; c < MAX_CASCADES; c++) this.rowCounts[c] = plan && c < plan.length ? plan[c] : 0;
+    if (cascades === this.cascades && maxRows === this.maxRows) return false;
     this.cascades = cascades;
+    this.maxRows = maxRows;
     if (this.tex) { for (const x of Object.values(this.tex)) x.destroy(); this.tex = null; }
     this.group = null;
     if (on) {
       const U = GPUTextureUsage;
       const atlas = (label, size) => texture(label, 'rgba16float', N * NY * size, N * size, { layers: cascades, usage: U.TEXTURE_BINDING | U.COPY_DST });
-      const stage = (label, size) => texture(label, 'rgba16float', N * NY * size, this.rows * size, { layers: cascades, usage: U.STORAGE_BINDING | U.COPY_SRC });
+      const stage = (label, size) => texture(label, 'rgba16float', N * NY * size, maxRows * size, { layers: cascades, usage: U.STORAGE_BINDING | U.COPY_SRC });
       this.tex = {
         irr: atlas('ddgi-irradiance', IRR), dep: atlas('ddgi-distance', DEP),
         stIrr: stage('ddgi-stage-irradiance', IRR), stDep: stage('ddgi-stage-distance', DEP),
-        meta: storageBuffer('ddgi-meta', cascades * PROBES * 32), stMeta: storageBuffer('ddgi-stage-meta', MAX_CASCADES * this.rows * N * NY * 32),
+        meta: storageBuffer('ddgi-meta', cascades * PROBES * 32), stMeta: storageBuffer('ddgi-stage-meta', cascades * maxRows * N * NY * 32),
       };
       this.irrView = this.tex.irr.createView({ dimension: '2d-array' });
       this.depView = this.tex.dep.createView({ dimension: '2d-array' });
-      this.row = 0; this.replace = 0;
+      this.rows.fill(0); this.replace.fill(0);
     }
     if (this._world) this.bindWorld(this._world);
     return true;
@@ -481,33 +518,45 @@ class DDGI {
   }
   // A new world: every probe is forgotten.
   reset(enc) { if (this.tex) enc.clearBuffer(this.tex.meta); }
-  // The light changed at a stroke (sun for moon, a jump in the time of day): for one full pass over the grid every
+  // The light changed at a stroke (sun for moon, a jump in the time of day): for one full pass over each cascade every
   // probe takes its new rays without history.
-  replaceAll() { this.replace = N / this.rows; }
-  // Per frame, after the shadow cascades: centre the cascades on the camera and trace this frame's band of probes.
+  replaceAll() {
+    for (let c = 0; c < this.cascades; c++) this.replace[c] = this.rowCounts[c] > 0 ? Math.ceil(N / this.rowCounts[c]) : 0;
+  }
+  // Per frame, after the shadow cascades: centre the cascades on the camera and trace this frame's bands of probes.
   update(enc, camPos) {
     if (!this.ready || !this.group) return;
-    const u = this.data;
-    u.set([N, NY, this.cascades, this.hysteresis, this.row, this.replace > 0 ? 1 : 0, this.triBase, this.rows], 0);
-    u.set(randomRotation(), 8);
-    for (let c = 0; c < this.cascades; c++) {
-      const s = SPACING[c];
-      u[20 + c * 4] = Math.round(camPos[0] / s) - N / 2; u[21 + c * 4] = Math.round(camPos[2] / s) - N / 2; u[22 + c * 4] = s;
+    const u = this.data, C = this.cascades;
+    let repMask = 0;
+    for (let c = 0; c < C; c++) if (this.replace[c] > 0) repMask |= (1 << c);
+    u[0] = N; u[1] = NY; u[2] = C; u[3] = this.hysteresis;
+    u[4] = 0; u[5] = repMask; u[6] = this.triBase; u[7] = this.maxRows;
+    writeRandomRotation(u, 8);
+    u[11] = this.rowCounts[0]; u[15] = this.rowCounts[1]; u[19] = this.rowCounts[2];
+    for (let c = 0; c < C; c++) {
+      const s = SPACING[c], o = 20 + c * 4;
+      u[o] = Math.round(camPos[0] / s) - N / 2;
+      u[o + 1] = Math.round(camPos[2] / s) - N / 2;
+      u[o + 2] = s;
+      u[o + 3] = this.rows[c];
     }
     gpu.device.queue.writeBuffer(this.ubo, 0, u);
-    const T = this.tex, C = this.cascades;
+    const T = this.tex;
     const pass = enc.beginComputePass({ label: 'ddgi' });
     pass.setPipeline(this.pUpdate); pass.setBindGroup(0, this.group);
-    pass.dispatchWorkgroups(N * NY, this.rows, C);
+    pass.dispatchWorkgroups(N * NY, this.maxRows, C);
     pass.end();
-    for (const [st, at, size] of [[T.stIrr, T.irr, IRR], [T.stDep, T.dep, DEP]]) {
-      enc.copyTextureToTexture({ texture: st }, { texture: at, origin: [0, this.row * size, 0] }, [N * NY * size, this.rows * size, C]);
+    const stride = this.maxRows * N * NY * 32;
+    for (let c = 0; c < C; c++) {
+      const r0 = this.rows[c], rc = this.rowCounts[c];
+      if (rc <= 0) continue;
+      enc.copyTextureToTexture({ texture: T.stIrr, origin: [0, 0, c] }, { texture: T.irr, origin: [0, r0 * IRR, c] }, [N * NY * IRR, rc * IRR, 1]);
+      enc.copyTextureToTexture({ texture: T.stDep, origin: [0, 0, c] }, { texture: T.dep, origin: [0, r0 * DEP, c] }, [N * NY * DEP, rc * DEP, 1]);
+      enc.copyBufferToBuffer(T.stMeta, c * stride, T.meta, (c * PROBES + r0 * N * NY) * 32, rc * N * NY * 32);
+      this.rows[c] = (r0 + rc) % N;
+      if (this.replace[c] > 0) this.replace[c]--;
     }
-    const band = this.rows * N * NY * 32;          // (two vec4f per probe: its column, its relocation)
-    for (let c = 0; c < C; c++) enc.copyBufferToBuffer(T.stMeta, c * band, T.meta, (c * PROBES + this.row * N * NY) * 32, band);
-    this.row = (this.row + this.rows) % N;
-    if (this.replace > 0) this.replace--;
   }
 }
 
-export { DDGI, WGSL_DDGI_U, WGSL_DDGI_SAMPLE };
+export { DDGI, WGSL_DDGI_U, WGSL_DDGI_SAMPLE, WGSL_DDGI_FAST };

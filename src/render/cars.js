@@ -11,7 +11,8 @@ import { buildCarBlas, CAR_BLAS_LIMIT } from './rtscene.js';
 import { carLod, buildCarLods, wheelCylinder } from './carlod.js';
 import { LodFades } from './lod.js';
 import { BodyWater } from './bodywater.js';
-import { carSolid } from './windscreen.js';
+import { MIRROR_RGB, MIRROR_RUNS } from './mirrors.js';
+import { carSolid, wiperProfileWgsl, wiperPeriodWgsl } from './windscreen.js';
 
 const IF = 48;                 // floats per instance: 3x4 world rows, 3x4 previous rows, two parameter vectors, aero channels, three rig vectors
 const DISPLAY_SIZE = [512, 304];
@@ -380,6 +381,13 @@ ${model.textures?.livery ? `    if (zone == ${ZONE.PAINT} && in.flags.x > 0.5) {
     if (zone == ${ZONE.TEXMETAL}) { s.metallic = 1.0; s.roughness = 0.3; }
   } else if (zone == ${ZONE.CHROME}) {
     s.albedo = vec3f(0.76); s.metallic = 1.0; s.roughness = 0.08;
+  } else if (zone == ${ZONE.MIRROR}) {
+    // silvered glass, as a polished metal of the mirror's reflectance (mirrors.js): what every car but the one with
+    // the camera shows; the followed car's mirrors on screen are drawn over this from their own views
+    s.albedo = ${vec3(MIRROR_RGB)}; s.metallic = 1.0; s.roughness = 0.02;
+  } else if (zone == ${ZONE.REARVIEW}) {
+    // the rear-view camera's screen, dark behind its cover glass (lit from its camera by mirrors.js)
+    s.albedo = vec3f(0.008); s.roughness = 0.05; s.model = ${MODEL.CLEARCOAT}.0; s.param = 1.0;
   } else if (zone == ${ZONE.HELMET}) {
     var tint = 1.0;
 ${model.textures?.detail ? `    if (in.flags.x > 0.5) {
@@ -477,7 +485,10 @@ ${model.interiorCut ? `  // the shell seen from inside the cabin: lit as an inne
     s.N = -s.N;
     if (zone == ${ZONE.PAINT} || zone == ${ZONE.ACCENT} || zone == ${ZONE.CARBON}) { s.albedo = vec3f(0.022); s.roughness = 0.85; s.metallic = 0.0; s.model = 0.0; s.param = 0.0; }
   }
-` : ''}  if (view.misc.w > 0.001 && !(interior && !front)) { s = wetCar(s, in.wp.xyz, in.wp.w, lp, lfw, in.ry, in.rz, in.car); }
+` : ''}  // Rain lies on the outside of the shell. A back face is the shell seen from within (a camera that has passed into
+  // the bodywork, or the cabin from the driver's seat), which no rain reaches: beads drawn there, tilted about the
+  // outer face's normal and darkened at their rims, read as a grid of dark holes punched in the panel.
+  if (view.misc.w > 0.001 && front) { s = wetCar(s, in.wp.xyz, in.wp.w, lp, lfw, in.ry, in.rz, in.car); }
   return packG(s, velocityFrom(in.cur, in.prev));
 }
 
@@ -629,8 +640,9 @@ function findWiper(m, g) {
     amp: Math.min(1.2, Math.asin(Math.min(0.95, half / len))), s: [0, sy, sz], n: [0, sz, -sy],
   };
 }
-// The wiper's swing (rad, from where it parks): a pendulum about the park position while it rains, each car on its own
-// phase, about 45 wipes a minute in light rain and 60 in heavy (windscreen.js wiperPeriod, which sweeps the water).
+// The wiper's swing (rad, from where it parks): about the park position while it rains, each car on its own phase, at
+// a reversing drive's steady speed with brief turns at the ends, 40 wipes a minute in light rain to 60 in heavy
+// (windscreen.js wiperProfileWgsl and wiperPeriod, which sweep the water the same way).
 const WGSL_WIPER = (w) => /* wgsl */`
 const WIPER_P = vec3f(${w.pivot.map(num).join(', ')});
 const WIPER_S = vec3f(${w.s.map(num).join(', ')});
@@ -638,7 +650,7 @@ const WIPER_N = vec3f(${w.n.map(num).join(', ')});
 fn wiperAngle(time: f32, car: u32) -> f32 {
   let rain = view.misc.z;
   if (rain < 0.02) { return 0.0; }
-  return ${num(w.amp)} * sin(TAU * (time / (1.4 - 0.4 * rain) + fract(f32(car) * 0.618)));
+  return ${num(w.amp)} * ${wiperProfileWgsl(`TAU * (time / ${wiperPeriodWgsl('rain')} + fract(f32(car) * 0.618))`)};
 }
 // turned by d in the glass's plane about the pivot (toward +u from up the glass)
 fn wiperTurn(p: vec3f, d: f32, pivot: bool) -> vec3f {
@@ -952,6 +964,15 @@ class Cars {
   }
 
   get dynamicShadow() { return true; }       // drawn every frame over the cached far shadow cascades
+  // Bounding spheres (x, y, z, r, pushed onto out) of every car as the shadow passes draw it: about the point 0.55 m
+  // up the car's own axis, the body's radius and room for the wheels and moving aero (renderer._dynamicFootprints)
+  shadowSpheres(out) {
+    const B = this.body;
+    for (let i = 0; i < this.count; i++) {
+      const o = i * IF, r = (this.slots?.[this.modelIndex[i]]?.radius ?? 3.2) + 0.75;
+      out.push(B[o + 3] + B[o + 1] * 0.55, B[o + 7] + B[o + 5] * 0.55, B[o + 11] + B[o + 9] * 0.55, r);
+    }
+  }
 
   // Body LOD per car by projected size (carlod.js), changed by a 0.3 s dithered cross-fade (lod.js): the incoming mesh
   // is drawn from the instance buffers with its share in c0.z (instance float 26), the outgoing one from copies of the
@@ -1129,8 +1150,9 @@ class Cars {
         }
       }
     }
-    // the outgoing LOD of each car in a cross-fade (main view only), from the instance copies with the complementary share
-    if (kind === 'gbuffer' && viewIndex === 0) {
+    // the outgoing LOD of each car in a cross-fade (main view and the mirrors' views), from the instance copies with the
+    // complementary share
+    if (kind === 'gbuffer' && (viewIndex === 0 || viewIndex >= MIRROR_RUNS)) {
       const fl = this.fadeList;
       for (let f = 0; f < fl.length; f += 2) {
         const mi = Math.floor(fl[f] / 3), slot = this.slots[mi], lm = slot.lods[fl[f] % 3], i = fl[f + 1];

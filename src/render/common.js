@@ -45,7 +45,8 @@ struct View {
   misc: vec4f,              // x = tan(fovX/2), y = tan(fovY/2), z = rain falling (0..1), w = water on the track (0 dry .. 1 soaked)
   misc2: vec4f,             // x = texture gradient scale (< 1 sharpens mips when upscaling), y = debug mode, z = history reset, w = render scale
   prevDt: vec4f,            // x = the previous frame's dt: motion vectors kept from it scale by camFwd.w / prevDt.x
-  pad: vec4f,               // x = shutter, y = 1 when the light (sunDir, sunColor) is the moon's
+  pad: vec4f,               // x = shutter, y = 1 when the light (sunDir, sunColor) is the moon's, z = 1 in a mirror's
+                            // view (mirrors.js: no screen-space passes, froxels or traced clouds of its own)
   outSize: vec4f,           // display (post) resolution: w, h, 1/w, 1/h; the scene renders at size and TAA upsamples
   tracks: vec4f,            // wheel-track map (tracks.js): xy = world xz of its corner, z = 1 / span (m), w = 1 when it holds anything
   rain: vec4f,              // rain occlusion map: xy = world xz of its corner, z = 1 / size (m), w = 1 when rendered

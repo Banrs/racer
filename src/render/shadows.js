@@ -1,5 +1,5 @@
 // Cascaded shadow maps for the sun: four stable (texel-snapped, rotation-invariant) orthographic cascades.
-import { gpu, texture, uniformBuffer } from '../gpu/device.js';
+import { gpu, texture, uniformBuffer, shader, renderPipeline } from '../gpu/device.js';
 import { m4, v3 } from '../core/math.js';
 import { SHADOW_FORMAT, V } from './common.js';
 
@@ -121,15 +121,27 @@ fn shadowCascade(ci: i32, p: vec3f, N: vec3f, L: vec3f, rotation: mat2x2f) -> f3
   return sum / 14.0;
 }`;
 
+// Puts a cached far cascade back under a moving caster's footprint (a scissor rect): the cached depth, written as is.
+const RESTORE_WGSL = /* wgsl */`
+@group(0) @binding(0) var cacheLayer: texture_depth_2d;
+@vertex fn vs(@builtin(vertex_index) i: u32) -> @builtin(position) vec4f {
+  let p = vec2f(f32((i << 1u) & 2u), f32(i & 2u));
+  return vec4f(p * 2.0 - 1.0, 0.0, 1.0);
+}
+@fragment fn fs(@builtin(position) pos: vec4f) -> @builtin(frag_depth) f32 {
+  return textureLoad(cacheLayer, vec2i(pos.xy), 0);
+}`;
+
 class Shadows {
   constructor(View, resolution = 2048) {
     this.splits = [0.1, 13, 44, 150, 520];
     this.views = [];
     for (let i = 0; i < CASCADES; i++) this.views.push(new View('shadow' + i));
-    // Far cascades keep their static casters in a cache that is re-rendered on a stagger (cascade 2 every other
-    // frame, cascade 3 every fourth, never both in one frame); moving casters (cars) are drawn over a copy of the
-    // cache every frame, with the matrix the cache was rendered with. 0 = every cascade live.
+    // Far cascades keep their static casters in a cache that is re-rendered on a stagger (cascade 2 every 1/30 s,
+    // cascade 3 every 1/15 s of frame time, never both in one frame); moving casters (cars) are drawn over the cache
+    // every frame, with the matrix the cache was rendered with. 0 = every cascade live.
     this.cacheFrom = 2;
+    this.prevRects = [];        // per cached layer: last frame's moving casters' footprints in it (texel rects)
     this.setResolution(resolution);
     this.data = new Float32Array(CASCADES * 16 + CASCADES * 8 + 4);
     this.ubo = uniformBuffer('shadows', this.data.byteLength);
@@ -152,16 +164,51 @@ class Shadows {
     // (one cache layer per cached cascade: cache layer i - cacheFrom holds cascade i)
     if (this.cache) this.cache.destroy();
     const nc = Math.max(1, CASCADES - (this.cacheFrom || CASCADES));
-    this.cache = texture('shadow-cache', SHADOW_FORMAT, resolution, resolution, { layers: nc, usage: GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.COPY_SRC });
+    this.cache = texture('shadow-cache', SHADOW_FORMAT, resolution, resolution, { layers: nc, usage: GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.COPY_SRC | GPUTextureUsage.TEXTURE_BINDING });
     this.cacheViews = [];
     for (let i = 0; i < nc; i++) this.cacheViews.push(this.cache.createView({ dimension: '2d', baseArrayLayer: i, arrayLayerCount: 1 }));
+    this.prevRects = [];
+    this._restoreGroups();
     this.invalidate();
     this.arrayView = this.tex.createView({ dimension: '2d-array' });
     return true;
   }
 
-  // main: the main View (already set for this frame); sunDir: unit vector toward the sun
-  update(main, sunDir, tanX, tanY) {
+  // The pipeline that restores a cached layer under last frame's moving casters (renderer.js), so a frame whose cache
+  // was not re-rendered need not copy the whole layer back (at 8192 texels, 256 MB a layer: 0.5 ms a frame).
+  async init() {
+    this.restorePipe = await renderPipeline({
+      label: 'shadow-restore', layout: 'auto',
+      vertex: { module: shader('shadow-restore', RESTORE_WGSL), entryPoint: 'vs' },
+      fragment: { module: shader('shadow-restore', RESTORE_WGSL), entryPoint: 'fs', targets: [] },
+      primitive: { topology: 'triangle-list' },
+      depthStencil: { format: SHADOW_FORMAT, depthWriteEnabled: true, depthCompare: 'always' },
+    });
+    this._restoreGroups();
+  }
+  _restoreGroups() {
+    if (!this.restorePipe || !this.cacheViews) { this.restoreGroups = null; return; }
+    this.restoreGroups = this.cacheViews.map((v) => gpu.device.createBindGroup({ label: 'shadow-restore', layout: this.restorePipe.getBindGroupLayout(0), entries: [{ binding: 0, resource: v }] }));
+  }
+  // Texel rects [x, y, w, h] covering spheres ([x, y, z, r] each, world) in cascade i as it is set now (its view's
+  // matrix: the cache's, for a cached cascade that was not re-rendered).
+  footprints(i, spheres) {
+    const vp = this.views[i].viewProj, res = this.res, out = [];
+    const k = Math.hypot(vp[0], vp[4], vp[8]) * 0.5 * res;          // texels per metre (orthographic)
+    for (let s = 0; s < spheres.length; s += 4) {
+      const x = spheres[s], y = spheres[s + 1], z = spheres[s + 2];
+      const u = (vp[0] * x + vp[4] * y + vp[8] * z + vp[12]) * 0.5 * res + 0.5 * res;
+      const v = 0.5 * res - (vp[1] * x + vp[5] * y + vp[9] * z + vp[13]) * 0.5 * res;
+      const rt = spheres[s + 3] * k + 2;
+      const x0 = Math.max(0, Math.floor(u - rt)), y0 = Math.max(0, Math.floor(v - rt));
+      const x1 = Math.min(res, Math.ceil(u + rt)), y1 = Math.min(res, Math.ceil(v + rt));
+      if (x1 > x0 && y1 > y0) out.push([x0, y0, x1 - x0, y1 - y0]);
+    }
+    return out;
+  }
+
+  // main: the main View (already set for this frame); sunDir: unit vector toward the sun; time: the renderer's clock (s)
+  update(main, sunDir, tanX, tanY, time) {
     const fwd = [-main.world[8], -main.world[9], -main.world[10]];
     const d = this.data;
     // light basis: looks along -sunDir
@@ -170,19 +217,24 @@ class Shadows {
     const xAxis = v3.normalize([0, 0, 0], v3.cross([0, 0, 0], up, zAxis));
     const yAxis = v3.cross([0, 0, 0], zAxis, xAxis);
     const fr = ++this.frame;
+    let cachedNow = false;
     for (let i = 0; i < CASCADES; i++) {
       const n = this.splits[i], f = this.splits[i + 1];
       if (this.cacheFrom && i >= this.cacheFrom) {
         // a cached cascade is re-rendered when due, or early when the sun, the splits or the view have moved enough
-        // that the old one no longer covers the slice (5% of its radius, or 4 degrees of turn)
+        // that the old one no longer covers the slice (5% of its radius, or 4 degrees of turn). Due by frame time
+        // (1/30 s, 1/15 s): every other and every fourth frame at 60 fps as before, while at 240 or 480 fps the far
+        // cascades cost the same per second instead of four or eight times as much (one at most in a frame)
         const L = this._last[i], P = main.pos;
-        const due = i === this.cacheFrom ? (fr & 1) === 0 : (fr & 3) === 1;
+        const due = time === undefined ? (i === this.cacheFrom ? (fr & 1) === 0 : (fr & 3) === 1)
+          : !cachedNow && (!L || !(time - L.time < (i === this.cacheFrom ? 2 : 4) / 60 - 1e-4));
         const stale = !L || L.n !== n || L.f !== f || L.res !== this.res || L.back !== this.casterDistance
           || L.sun[0] * sunDir[0] + L.sun[1] * sunDir[1] + L.sun[2] * sunDir[2] < 0.999995
           || Math.hypot(P[0] - L.pos[0], P[1] - L.pos[1], P[2] - L.pos[2]) > 0.05 * L.r
           || fwd[0] * L.fwd[0] + fwd[1] * L.fwd[1] + fwd[2] * L.fwd[2] < 0.9976 || Math.abs(L.tan - tanX - tanY) > 0.03 * L.tan;
         this.refresh[i] = due || stale;
         if (!this.refresh[i]) continue;
+        cachedNow = true;
       } else this.refresh[i] = true;
       // bounding sphere of the frustum slice (independent of camera rotation)
       const k = tanX * tanX + tanY * tanY;
@@ -212,7 +264,7 @@ class Shadows {
       d.set(view.viewProj, i * 16);
       d.set([sx, sy, sz, radius], CASCADES * 16 + i * 4);
       d.set([texel, depthRange, 0, 0], CASCADES * 16 + CASCADES * 4 + i * 4);
-      this._last[i] = { n, f, res: this.res, back, r: radius, sun: [sunDir[0], sunDir[1], sunDir[2]], pos: [main.pos[0], main.pos[1], main.pos[2]], fwd, tan: tanX + tanY };
+      this._last[i] = { n, f, res: this.res, back, r: radius, sun: [sunDir[0], sunDir[1], sunDir[2]], pos: [main.pos[0], main.pos[1], main.pos[2]], fwd, tan: tanX + tanY, time };
     }
     // (the widest penumbra is a fixed size in the world, so its radius in texels follows the resolution)
     // penumbra: two thirds of the sun's 0.0093 rad. The blocker search averages a whole crown into one distance,

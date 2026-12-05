@@ -792,8 +792,9 @@ function addSwanNeckMirrors(mesh) {
     const m = (k + 1) % rim.length;
     mesh.quad(rows[r - 1][k], rows[r - 1][m], rows[r][m], rows[r][k]);
   }
-  const glass = ring(roll + .0022, .0086), hub = mesh.v(glass.reduce((c, p) => vAdd(c, vScale(p, 1 / glass.length)), [0, 0, 0]), facing, ZONE.CHROME, 1);
-  const pane = glass.map(p => mesh.v(p, facing, ZONE.CHROME, 1));
+  // (the glass itself: the mirror's reflective face, flat, render/mirrors.js)
+  const glass = ring(roll + .0022, .0086), hub = mesh.v(glass.reduce((c, p) => vAdd(c, vScale(p, 1 / glass.length)), [0, 0, 0]), facing, ZONE.MIRROR, 1);
+  const pane = glass.map(p => mesh.v(p, facing, ZONE.MIRROR, 1));
   for (let k = 0; k < pane.length; k++) mesh.tri(hub, pane[k], pane[(k + 1) % pane.length]);
   mesh.mirrorRange(first, indices);
 

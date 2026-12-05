@@ -711,7 +711,7 @@ function frame(dt) {
       post.lensRain = glass ? 0 : app.rainFx.amount;
       post.glass.sky = app.renderer.atmo.cubeView;
       post.lensFlow = clamp(ride / 50, 0, 1);
-      post.lensWater.set(glass ? 0 : app.rainFx.amount, ride, dt, g.camera.view === 'cockpit' ? 'visor' : 'lens', g.camera.view, spray);
+      post.lensWater.set(glass ? 0 : app.rainFx.amount, ride, dt, g.camera.view === 'cockpit' ? 'visor' : 'lens', glass ? 'glass' : g.camera.view, spray);
       post.glass.set(glass ? post.glass.frame : null, app.rainFx.amount, pl ? pl.speed : 0, dt, glass ? app.cars.modelIndex[fi] + ':' + fi : '', app.renderer.time + dt, fi,
         glass ? app.cars.airShapeOf(fi) : null, spray);
       app.renderer.render(g.camera.world, dt);
@@ -725,26 +725,38 @@ function frame(dt) {
   app.renderer.render(app.cam.world, dt);
 }
 
-let last = 0;
+let last = 0, lastRaf = 0, inflight = 0;
 const dtWin = [];
+// Frames in flight: submitted to the GPU and not yet finished. Without a cap the loop kept submitting while the GPU
+// was behind, and up to six frames queued between an input and its picture (measured: 54 ms from the input poll to
+// the GPU finishing that frame at 1080p, 131 ms at 2160p, at five to six frames each). A frame that would exceed the
+// cap is skipped whole, input poll included, so the next one samples the controls when the GPU can take it (the
+// frame-latency cap of DXGI's SetMaximumFrameLatency and NVIDIA Reflex, which keep the render queue near empty).
+// Two keep the GPU fed while the CPU builds the next frame; one is the lowest latency, with a bubble each frame.
+app.maxInflight = 2;
 function loop(t) {
   requestAnimationFrame(loop);
-  const dt = last ? clamp((t - last) / 1000, 0, 0.1) : 1 / 60; last = t;
+  const rdt = lastRaf ? clamp((t - lastRaf) / 1000, 0, 0.1) : 1 / 60; lastRaf = t;
   // the display can be faster than measured at boot (a throttled iframe before the first tap, low-power mode):
   // every 2 s, if the 10th-percentile frame interval beats the current rate, adopt the faster one
-  if (dt > 0.002) {
-    dtWin.push(dt);
+  if (rdt > 0.002) {
+    dtWin.push(rdt);
     if (dtWin.length >= 120) {
       const q = dtWin.sort((a, b) => a - b)[12], hz = 1 / q;
       if (hz > (app.refreshHz || 60) * 1.15) setRefresh(nearestRate(hz, RATES.slice(2)));
       dtWin.length = 0;
     }
   }
-  if (!app.ready || app.paused || app.switching) return;
+  if (!app.ready || app.paused || app.switching) { last = t; return; }
+  if (inflight >= app.maxInflight) return;          // (the next frame's step spans the skipped interval)
+  const dt = last ? clamp((t - last) / 1000, 0, 0.1) : 1 / 60; last = t;
   flowTick(dt);
   frame(dt);
   feedAudio(dt);
   adaptScale(dt);
+  inflight++;
+  const done = () => { inflight--; };
+  gpu.device.queue.onSubmittedWorkDone().then(done, done);
 }
 
 async function initRenderer(mark) {

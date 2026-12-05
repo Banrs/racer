@@ -20,6 +20,14 @@
 //   size and history (the "computational parcel" of Lagrangian spray models: Gaylard, Kirwan & Lockerby 2017).
 // Cars beyond the air box feed a coarser far field (2 m cells over 192 m) carried by the wind, the same media.
 //
+// On "RAGE-style": Rockstar has published no Navier-Stokes solver for its spray or weather. What it has described is
+// the rendering this feeds: one participating medium of extinction and phase, integrated in camera froxels near and
+// ray-marched far (F. Bauer, "Creating the Atmospheric World of Red Dead Redemption 2", SIGGRAPH 2019 Advances in
+// Real-Time Rendering); GTA V's water and wet surfaces are normal-map and screen-space work (A. Courreges, "GTA V -
+// Graphics Study", 2015). The fluid here is Stam's stable fluids (airflow.js) carrying the media above; the look is
+// Bauer's single medium (volumetrics.js). No sub-grid noise is added to the field: detail below the half-metre cell
+// would have to be invented, and the resolved eddies of the wake and the vortices already break the plume up.
+//
 // Pipeline per frame (compute, run from Volumetrics.run before the froxel passes; see compute()): the air solve,
 // rain (rain.js, which queues its splashes here), this frame's parcels and media sources from the CPU emitters, the
 // move pass (forces, collisions, splashes, lighting of the drawn ones into a draw list), the splash queue, the
@@ -147,8 +155,13 @@ fn lampAdd(sum: ptr<function, LampSum>, e: vec3f, c: f32) {
   (*sum).w += e * phWater(c); (*sum).s += e * phSmoke(c); (*sum).d += e * phDust(c); (*sum).e += e;
 }
 // The floodlights, headlamps and the rear lamps of the cars around p (Hillaire 2015: local lights in participating
-// media, each through the phase at its own scattering angle).
-fn lampsAt(p: vec3f, toCam: vec3f) -> LampSum {
+// media, each through the phase at its own scattering angle). soft2: the square of the distance under which a lamp's
+// 1/d^2 is held. For a grid cell of side h it is the cell's mean irradiance, not its centre's: the light a lamp puts
+// into a cell is at most its intensity times the beam's solid angle Omega, spread over the cell's cross-section, so
+// E <= I Omega / h^2, i.e. d^2 >= h^2 / Omega; for a headlamp's beam (about +-10 degrees, 0.1 sr) and the near grid's
+// half-metre cells that is 2.5 m^2, taken as 1 m^2 for the wider floodlight beams; 4 m^2 for the far field's 2 m
+// cells. (A centre a few centimetres from a lamp would otherwise make the whole cell glow like the lamp itself.)
+fn lampsAt(p: vec3f, toCam: vec3f, soft2: f32) -> LampSum {
   var sum: LampSum;
   let level = lightU.head2.y;
   if (level > 0.0 || lightU.head2.z > 0.5) {
@@ -163,7 +176,7 @@ fn lampsAt(p: vec3f, toCam: vec3f) -> LampSum {
         if (lv <= 0.0) { break; }
         let l = staticLights[id];
         let d3 = l.pos.xyz - p;
-        let e = lightIrradiance(l, d3, dot(d3, d3), 0.3) * lv;
+        let e = lightIrradiance(l, d3, dot(d3, d3), soft2) * lv;
         if (any(e > vec3f(0.0))) { lampAdd(&sum, e, dot(-normalize(d3), toCam)); }
       }
     }
@@ -172,7 +185,7 @@ fn lampsAt(p: vec3f, toCam: vec3f) -> LampSum {
   for (var i = 0; i < n; i++) {
     let l = lightU.dyn[i];
     let d3 = l.pos.xyz - p;
-    let e = lightIrradiance(l, d3, dot(d3, d3), 0.3);
+    let e = lightIrradiance(l, d3, dot(d3, d3), soft2);
     if (any(e > vec3f(0.0))) { lampAdd(&sum, e, dot(-normalize(d3), toCam)); }
   }
   // the rear lamps of the cars: the red glow inside the plume a following driver steers by
@@ -184,7 +197,7 @@ fn lampsAt(p: vec3f, toCam: vec3f) -> LampSum {
     let Ld = d3 * inverseSqrt(max(d2, 1e-6));
     let ax = sat(dot(-Ld, pu.lamp[i * 3 + 2].xyz));
     let win = 1.0 - d2 * d2 / ${LAMP_RANGE ** 4}.0;
-    lampAdd(&sum, pu.lamp[i * 3 + 1].rgb * (ax * ax * win * win / max(d2, 0.3)), dot(-Ld, toCam));
+    lampAdd(&sum, pu.lamp[i * 3 + 1].rgb * (ax * ax * win * win / max(d2, soft2)), dot(-Ld, toCam));
   }
   return sum;
 }
@@ -429,8 +442,15 @@ fn rnd3(i: u32, k: u32) -> vec3f { return vec3f(rnd(i, k), rnd(i, k + 1u), rnd(i
   let k = 1.0 / max(nxt - e.v.w, 1.0) / (AH * AH * AH);
   let s = i * 131u + u32(pu.sim.y) * 7919u + 17u;
   let r = rnd3(s, 1u);
-  let pt = e.p.xyz - e.v.xyz * (pu.sim.x * rnd(s, 4u)) + e.c.xyz * ((2.0 * r.x - 1.0) * e.a.w) + e.b.xyz * (0.04 + e.b.w * r.y)
+  var pt = e.p.xyz - e.v.xyz * (pu.sim.x * rnd(s, 4u)) + e.c.xyz * ((2.0 * r.x - 1.0) * e.a.w) + e.b.xyz * (0.04 + e.b.w * r.y)
          - e.a.xyz * (e.h.z * r.z);
+  // A point inside a car's body (a closed car's wheels are in its bodywork, under the arches) is no place for the air
+  // to carry anything: the air there moves with the car (airflow.js), so what was put there would ride along with it.
+  // What a tyre throws inside the bodywork leaves through the arches' vents and out at the back: it is put just
+  // behind the body instead.
+  var lq: vec3f;
+  let hit = carHit(pt, &lq);
+  if (hit >= 0) { pt -= airU.cars[hit].f.xyz * (airU.cars[hit].r.w - lq.z + 0.3); }
   let ch = array<f32, 6>(e.q.x, e.q.y, e.q.z, e.q.w, e.h.x, e.h.y / 1206.0);
   for (var c = 0u; c < 6u; c++) { if (ch[c] > 0.0) { splat(pt, c, ch[c] * k, s + c * 977u); } }
   // What the tread throws (c.w kg this frame: the dust's mass) leaves it at the speed of the tread where it lets go,
@@ -485,7 +505,7 @@ ${WGSL_SPLASH}
 // what a solid bit, lit (albedo a, facing the sun f), sends back (nits)
 fn litSolid(p: vec3f, alb: vec3f, toCam: vec3f, facing: f32) -> vec3f {
   let irr = textureSampleLevel(irrCube, lin, normalize(vec3f(0.0, 1.0, 0.0) + toCam * 0.5), 0.0).rgb;
-  let ls = lampsAt(p, toCam);
+  let ls = lampsAt(p, toCam, 0.3);
   return alb * (irr + (view.sunColor.rgb * sunVis(p) * facing + ls.e * 0.5) / PI);
 }
 fn pushDraw(p: vec3f, w: f32, vel: vec3f, kind: f32, col: vec3f, op: f32, n: vec4f) {
@@ -579,7 +599,7 @@ fn pushDraw(p: vec3f, w: f32, vel: vec3f, kind: f32, col: vec3f, op: f32, n: vec
       // the larger drops, near enough to show, are drawn as streaks (lit as lenses: the sky around them, the sun and the
       // lamps through the droplet phase function)
       if (d > 2.5e-4 && dist < 35.0) {
-        let ls = lampsAt(p, tc);
+        let ls = lampsAt(p, tc, 0.3);
         let col = ls.w + view.sunColor.rgb * sunVis(p) * phWater(dot(-view.sunDir.xyz, tc));
         // (a parcel of many drops: a few of its drops at most are near enough to be seen as one)
         pushDraw(p, d, v, 1.0, col, min(n, 2.0), vec4f(0.0));
@@ -753,6 +773,29 @@ fn sourceAt1(l: vec3i) -> vec4f {
   let idx = (u32(l.z) * u32(AN.y) + u32(l.y)) * u32(AN.x) + u32(l.x);
   return vec4f(f32(atomicLoad(&acc[4u * NA + idx])), f32(atomicLoad(&acc[5u * NA + idx])), 0.0, 0.0) / ACC;
 }
+// The bow of a car. In the car's frame the air ahead of a bluff body slows to a stagnation point and turns aside, so
+// the mist it meets is carried round the body, not ahead of it; in the ground frame the air is pushed forward only
+// within about a body radius of the nose (potential flow past a sphere: U (R/x)^3 on the axis, an eighth of U one
+// radius out). On the half-metre grid the body's forcing (its 0.35 m margin) and the pressure projection spread that
+// push over two metres, and a medium advected by it rides along in front of the nose as a standing bubble (in rain at
+// night it sat lit 160 kcd-bright by the car's own headlamps a metre or two ahead of them). So, for the media only,
+// the forward part of the air's motion ahead of each nose is taken off, fading out two metres ahead; the mist stays
+// where it hangs, the nose sweeps into it, and what it sweeps is dropped with the body's cells (the share that would
+// spill round the sides is small next to what the car's own tyres throw).
+fn bowFree(p: vec3f, u: vec3f) -> vec3f {
+  var o = u;
+  let n = i32(airU.wind.w);
+  for (var k = 0; k < n; k++) {
+    let c = airU.cars[k];
+    let d = p - c.p.xyz;
+    let l = vec3f(dot(d, c.r.xyz), dot(d, c.u.xyz), -dot(d, c.f.xyz));
+    let ahead = -c.v.w - l.z;
+    if (ahead > -0.5 && ahead < 2.0 && abs(l.x) < c.b.x + 0.5 && l.y > -0.5 && l.y < c.u.w + 0.5) {
+      o -= c.f.xyz * (max(dot(o - airU.wind.xyz, c.f.xyz), 0.0) * min(1.0 - ahead / 2.0, 1.0));
+    }
+  }
+  return o;
+}
 @compute @workgroup_size(4, 4, 4) fn media(@builtin(global_invocation_id) id: vec3u) {
   if (any(vec3i(id) >= AN)) { return; }
   let g0 = cellOfA(id);
@@ -766,9 +809,13 @@ fn sourceAt1(l: vec3i) -> vec4f {
   var a = vec4f(0.0); var b = vec4f(0.0);
   let po = vec3i(airU.prev.xyz);
   let dt = pu.sim.x;
-  if (lift <= 3 && e.y >= 0 && pu.misc.x < 0.5 && airU.prm.w < 0.5 && all(g >= po) && all(g < po + AN)) {
-    let u0 = textureLoad(airVel, airWrap(g), 0).xyz;
-    let um = textureSampleLevel(airVel, airRep, (p - 0.5 * dt * u0) / AH / vec3f(AN), 0.0).xyz;
+  // (nothing inside a car's body: the media flow round it)
+  var lq: vec3f;
+  let inCar = carHit(p, &lq) >= 0;
+  if (!inCar && lift <= 3 && e.y >= 0 && pu.misc.x < 0.5 && airU.prm.w < 0.5 && all(g >= po) && all(g < po + AN)) {
+    let u0 = bowFree(p, textureLoad(airVel, airWrap(g), 0).xyz);
+    let ph = p - 0.5 * dt * u0;
+    let um = bowFree(ph, textureSampleLevel(airVel, airRep, ph / AH / vec3f(AN), 0.0).xyz);
     let pd = p - dt * um;
     let cd = pd / AH - airU.prev.xyz;
     if (all(cd >= vec3f(1.5)) && all(cd <= vec3f(AN) - 1.5)) {
@@ -794,10 +841,22 @@ fn sourceAt1(l: vec3i) -> vec4f {
       // the hot gas loses its excess to the cooler air it does not mix with as well (radiation and the cold, wet road),
       // over some ten seconds
       b.y *= exp(-dt / 10.0);
+      // Turbulent deposition onto the road (the wet surface keeps every drop it is hit by). Drops of tens of microns
+      // are in the inertia-moderated regime (tau+ = tau_p u*^2 / nu in the hundreds behind a car), where the
+      // deposition velocity is about 0.13 u* (Wood 1981, J. Aerosol Sci. 12; Papavergos & Hedley 1984, Chem. Eng. Res.
+      // Des. 62); u* from the log law over wet asphalt (z0 about 2 mm) at the first cell's 0.25 m, kappa / ln(z / z0)
+      // = 0.4 / 4.8 of the air's speed there. In the wake the air runs at tens of m/s over the road and takes some
+      // 0.3 m/s of mist down with it; in still air a few cm/s. The smoke's sub-micron soot is in the diffusion regime
+      // and stays. Through the lowest air cell only, over its height.
+      if (g.y == i32(floor(gy / AH - 0.5)) + 1) {
+        let vd = 0.13 * 0.083 * length(u0);
+        let kd = exp(-dt * vd / AH);
+        a *= vec4f(kd, kd, 1.0, kd); b.x *= kd;
+      }
     }
   }
   // this frame's sources: the cell's own and, for the lowest air cell, those put into the ghost cells under it
-  if (lift <= 3 && e.y >= 0) {
+  if (!inCar && lift <= 3 && e.y >= 0) {
     a += sourceAt(airWrap(g)); b += sourceAt1(airWrap(g));
     let gb = i32(floor(gy / AH - 0.5));
     if (g.y == gb + 1) {
@@ -815,7 +874,7 @@ fn sourceAt1(l: vec3i) -> vec4f {
 const ALB_SMOKE = vec3f(0.85);
 const ALB_DUSTL = vec3f(0.60, 0.54, 0.44);
 const ALB_DUSTD = vec3f(0.36, 0.31, 0.21);
-fn mediumLight(p: vec3f, s: vec4f, tSun: f32, tSky: f32) -> vec3f {
+fn mediumLight(p: vec3f, s: vec4f, tSun: f32, tSky: f32, soft2: f32) -> vec3f {
   let toCam = normalize(view.camPos.xyz - p);
   let L = view.sunDir.xyz;
   let c = dot(-L, toCam);
@@ -825,7 +884,7 @@ fn mediumLight(p: vec3f, s: vec4f, tSun: f32, tSky: f32) -> vec3f {
   // the sky and the ground's light, isotropically (the probe holds E / pi for each hemisphere)
   let amb = 0.5 * (textureSampleLevel(irrCube, lin, vec3f(0.0, 1.0, 0.0), 0.0).rgb + textureSampleLevel(irrCube, lin, vec3f(0.0, -1.0, 0.0), 0.0).rgb);
   o += amb * tSky * (s.x + s.y * ALB_SMOKE + dust);
-  let ls = lampsAt(p, toCam);
+  let ls = lampsAt(p, toCam, soft2);
   o += ls.w * s.x + ls.s * s.y * ALB_SMOKE + ls.d * dust;
   return o;
 }
@@ -863,7 +922,7 @@ fn mediumLight(p: vec3f, s: vec4f, tSun: f32, tSky: f32) -> vec3f {
   // second at half the extinction)
   let tSun = 0.6 * exp(-tauS) + 0.4 * exp(-0.5 * tauS);
   let tSky = 0.6 * (0.6 * exp(-tauU) + 0.4 * exp(-0.5 * tauU)) + 0.4 * tSide * 0.25;
-  textureStore(mistOut, vec3i(id), vec4f(min(mediumLight(p, s, tSun, tSky) / ${MIST_SCALE}.0, vec3f(6.0e4)), st));
+  textureStore(mistOut, vec3i(id), vec4f(min(mediumLight(p, s, tSun, tSky, 1.0) / ${MIST_SCALE}.0, vec3f(6.0e4)), st));
 }
 
 // ---------------------------------------------------------------------------------------------------------------
@@ -922,7 +981,7 @@ fn farCell(id: vec3u) -> vec3i { let o = vec3i(pu.far.xyz); return o + (((vec3i(
   let tU = farAt(p + vec3f(0.0, FH, 0.0));
   let tL = farAt(p + vec3f(FH, 0.0, 0.0)) + farAt(p - vec3f(FH, 0.0, 0.0)) + farAt(p + vec3f(0.0, 0.0, FH)) + farAt(p - vec3f(0.0, 0.0, FH));
   let t = 0.6 * exp(-0.75 * dot(tU, vec4f(1.0)) * FH) + 0.4 * exp(-0.75 * 0.25 * dot(tL, vec4f(1.0)) * FH);
-  textureStore(farOut, vec3i(id), vec4f(min(mediumLight(p, s, t, t) / ${MIST_SCALE}.0, vec3f(6.0e4)), st));
+  textureStore(farOut, vec3i(id), vec4f(min(mediumLight(p, s, t, t, FH * FH) / ${MIST_SCALE}.0, vec3f(6.0e4)), st));
 }`;
 
 
@@ -1182,10 +1241,10 @@ class Particles {
       primitive: { topology: 'triangle-list' },
       depthStencil: { ...DEPTH_READ, depthCompare: 'always' },
     });
-    this.parts = buffer('fx-parts', N * 64, GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST | GPUBufferUsage.COPY_SRC);
+    this.parts = buffer('fx-parts', N * 64, GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST);
     this.queue = buffer('fx-queue', NQ * 64, GPUBufferUsage.STORAGE);
     this.emitBuf = buffer('fx-emit', 2 * MAXE * EMF * 4, GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST);
-    this.ctl = buffer('fx-ctl', 32, GPUBufferUsage.STORAGE | GPUBufferUsage.INDIRECT | GPUBufferUsage.COPY_DST | GPUBufferUsage.COPY_SRC);
+    this.ctl = buffer('fx-ctl', 32, GPUBufferUsage.STORAGE | GPUBufferUsage.INDIRECT | GPUBufferUsage.COPY_DST);
     gpu.device.queue.writeBuffer(this.ctl, 0, new Uint32Array([6, 0, 0, 0, 0, 0, 0, 0]));
     this.drawList = buffer('fx-draw', MAXD * 64, GPUBufferUsage.STORAGE);
     this.acc = buffer('fx-acc', NA * NCH * 4, GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST);

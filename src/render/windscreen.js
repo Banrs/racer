@@ -58,6 +58,15 @@ const D_DROP_MAX = 4;         // mm: the largest raindrops (bigger ones break up
 // is, and the cell-by-cell steps it takes cost a pass pair each (at 4 m/s the screen took 36 substeps a frame at 60 Hz).
 const DROP_RUN = 2.5;
 const LENS_ROWS = 48, LENS_SPAN = 2.4;   // the camera port's grid: cells per frame height, frame heights across
+// The wiper's swing through its cycle, -1..1 of its amplitude at phase x (rad). A race car's wiper is driven by a
+// reversing motor (Bosch Motorsport's Wiper Direct Actuator and Direct Drive, used on prototypes and GT cars), which
+// runs the blade across the screen at a steady speed and slows it only to turn at the ends: asin(k sin x) / asin(k)
+// is that (k -> 0 the crank-and-rocker linkage's near-sine of a road car, k -> 1 a constant speed with a hard
+// reversal); k = 0.9 spends about a tenth of each stroke turning, the brief dwell at the reversals of real footage.
+// Peak angular speed WIPER_PEAK times the sine's.
+const WIPER_K = 0.9;
+const WIPER_PEAK = WIPER_K / Math.asin(WIPER_K);
+const wiperProfileWgsl = (x) => `(asin(${WIPER_K.toFixed(2)} * sin(${x})) / ${Math.asin(WIPER_K).toFixed(7)})`;
 
 // The rain a pane meets per second per square metre: drops (number) and the mean diameter (mm), for a rain of
 // `rain` (0..1 of RAIN_MAX), with the glass's outward normal n (car frame: y up, z back) moving at v (m/s) forward.
@@ -138,6 +147,9 @@ fn wcLanded(m: f32, wet: bool, d: f32, vn: f32, x: f32) -> f32 {
 // A running drop drawn out along its way (Le Grand, Daerr & Limat 2005: the faster, the longer): the stretch of its
 // cap along it and across, keeping its water, at run speed u (m/s).
 fn wcStretch(u: f32) -> vec2f { let s = 1.0 + min(u / 0.4, 1.5); return vec2f(pow(s, 0.6667), pow(s, -0.3333)); }
+// The wiper's swing at phase ph (rad) of its cycle, -1..1 of its amplitude (wiperProfileWgsl; cars.js swings the
+// blade by the same)
+fn wcWiper(ph: f32) -> f32 { return ${wiperProfileWgsl('ph')}; }
 // Schlick's Fresnel reflectance of a water surface (F0 = 0.02) at the cosine c of the angle of incidence
 fn wcFresnel(c: f32) -> f32 { return 0.02 + 0.98 * pow(1.0 - clamp(c, 0.0, 1.0), 5.0); }
 // The one model of a drop's body, shared by every pane that is seen through (the windscreen, a camera's port, a
@@ -175,7 +187,7 @@ struct GlassU {
   grid: vec4f,    // cells across, cells up, cell size across (m), cell size up (m)
   dom: vec4f,     // u at the grid's edge (m), length of the glass up its slope (m), half its width (m), random seed
   air: vec4f,     // x = the car's speed through the air (m/s), y = substeps this frame, z = gravity down the glass (m/s^2), w = substep (s)
-  spawn: vec4f,   // x = raindrops landing per cell per substep, y = their mean diameter (mm), z = spray drops per cell per substep, w = water evaporated per substep (mm^3)
+  spawn: vec4f,   // x = raindrops landing per cell per substep, y = their mean diameter (mm), z = spray drops per cell per substep, w = water a drop of 1 mm base radius evaporates per substep (mm^3; in proportion to its radius)
   wiper: vec4f,   // pivot u, pivot v (m), arm length (m), 1 when it runs
   wipe: vec4f,    // x = the blade's phase at the frame's start (rad), y = its advance over the frame (rad), z = blade start along the arm, w = 1/omega (s)
   blade: vec4f,   // x = where it parks, y = the swing's amplitude (rad from up the glass, toward +u), z = the phase now, w = how long the film it leaves lasts (s)
@@ -184,6 +196,7 @@ struct GlassU {
   ext: vec4f,     // u range of the glass, its length, 1 when drawn
   misc: vec4f,    // x = the drawing pass's pixel size in display pixels, y = pupil radius on the glass (m), z = coalescence reach (cells), w = 1 for a camera port
   phys: vec4f,    // x = pinning force per metre of base radius (N/m), y = the most water a cell holds (mm^3), z = the rain's speed onto the glass (m/s), w = the mount's shaking (m/s^2 rms)
+  gust: vec4f,    // xy = the air across the face per unit speed besides the steady field (a camera port's oncoming gusts: LensWater)
 }
 const MIN_VIS = 2e-4;        // mm^3: less is a dry cell
 const RESID = 4e-3;          // mm^3 a sliding drop now and then leaves behind (a 0.2 mm speck)
@@ -205,8 +218,9 @@ fn idx(q: vec2i) -> u32 { return u32(q.y) * u32(U.grid.x) + u32(q.x); }
 // its weight down the glass and the drag of the air at half its height (A: the air over its cell, see Water.air)
 fn dropForce(m: f32, r: f32, A: vec4f) -> vec2f {
   var F = vec2f(0.0, -1000.0 * m * 1e-9 * U.air.z);
-  let ue = U.air.x * length(A.xy);
-  if (ue > 0.05) { F += wcDrag(r, wcAirAt(r, ue, A.z, U.air.x)) * normalize(A.xy); }
+  let a = A.xy + U.gust.xy;
+  let ue = U.air.x * length(a);
+  if (ue > 0.05) { F += wcDrag(r, wcAirAt(r, ue, A.z, U.air.x)) * normalize(a); }
   return F;
 }
 fn runSpeed(F: vec2f, r: f32) -> f32 { return wcRun(length(F), U.phys.x * r, r); }
@@ -226,8 +240,8 @@ struct StepU { k: vec4f }
 fn salt() -> u32 { return pcg(u32(U.dom.w) * 64u + u32(S.k.x)); }
 fn aff(i: u32) -> f32 { return 0.4 + 0.6 * rnd(i, 7u); }      // the glass's own unevenness: where a drop would rather go
 
-// The blade's angle a fraction f through this frame (as cars.js wiperAngle: a pendulum about where it parks).
-fn bladeAt(f: f32) -> f32 { return U.blade.x + U.blade.y * sin(U.wipe.x + U.wipe.y * f); }
+// The blade's angle a fraction f through this frame (as cars.js wiperAngle: wiperProfileWgsl about where it parks).
+fn bladeAt(f: f32) -> f32 { return U.blade.x + U.blade.y * wcWiper(U.wipe.x + U.wipe.y * f); }
 // Whether the blade passes the point c this substep (the angles between its positions at the substep's ends: the
 // substeps tile each stroke, so every point of the arc is passed once a stroke, at any frame rate), and which way.
 fn swept(c: vec2f) -> i32 {
@@ -263,6 +277,12 @@ fn swept(c: vec2f) -> i32 {
       let x = rnd(i, salt() + 9u);
       let slip = select(0.0, select(-0.7853982, 0.7853982, x > 0.85), x < 0.15 || x > 0.85);
       t = dirOfAngle(atan2(d.y, d.x) + slip) + select(24u, 40u, worn);
+      // Chatter: past the speed at which the air lifts the blade (U.gust.z), the lip loses its grip on the glass now
+      // and then and the blade hops (stick-slip of the rubber on wet glass: Koenen & Sanon, "Tribological and
+      // vibroacoustic behavior of a contact between rubber and glass (application to wiper blade)", Tribology
+      // International 2007), at some 30 hops a second, leaving the water it passes over in bands across the stroke.
+      let ph = U.wipe.x + U.wipe.y * (S.k.x + 0.5) / U.air.y;
+      if (U.gust.z > 0.0 && rnd(u32(floor(ph * U.wipe.w * 30.0) + 4096.0), 37u) < 0.5 * U.gust.z) { t = 0u; }
     } else {
       // a drop touching a bigger one runs into it, all of it (coalescence)
       var best = m; var bd = vec2i(0);
@@ -340,7 +360,8 @@ fn kept(t: u32, m: f32, i: u32) -> f32 {
   // the glass into a bead of what it leaves there; and the finer drops of spray (Weir et al.: mostly 0.1-0.5 mm)
   if (rnd(i, s + 3u) < U.spawn.x) { let d = wcDiameter(U.spawn.y, rnd(i, s + 4u)); nm = landed(nm, d, rnd(i, s + 5u)); }
   if (rnd(i, s + 6u) < U.spawn.z) { let d = min(-0.2 * log(1.0 - 0.999 * rnd(i, s + 7u)), 1.5); nm = landed(nm, d, rnd(i, s + 8u)); }
-  nm = max(nm - U.spawn.w, 0.0);
+  // (evaporation, in proportion to the drop's radius: see Water.frameCommon)
+  nm = max(nm - U.spawn.w * radiusOf(nm) * 1e3, 0.0);
   massOut[i] = min(nm, U.phys.y);
 }`;
 
@@ -525,10 +546,25 @@ class AirSolve {
 }
 
 // ---- the water on a pane: the simulation -------------------------------------------------------------------------
+// How fast a drop dries (mm^3/s per mm of its base radius), at rain 0..1, in air moving past it at speed m/s. A sessile
+// drop evaporates as fast as its vapour diffuses away: dV/dt = -pi R D dc (0.27 theta^2 + 1.30) / rho for a cap of
+// contact angle theta (Hu & Larson, "Evaporation of a sessile droplet on a substrate", J. Phys. Chem. B 2002; the
+// rate in proportion to its radius, as Picknett & Bexon measured, J. Colloid Interface Sci. 1977), with D = 2.5e-5
+// m^2/s for water vapour in air and dc the air's shortfall of vapour from saturation (12.8 g/m^3 at 15 C): about 2 per
+// cent of it in rain, 10 per cent once it stops. Moving air carries the vapour off faster, by the Ranz-Marshall
+// Sherwood number Sh / 2 = 1 + 0.3 Re^0.5 Sc^(1/3) (Ranz & Marshall, Chem. Eng. Prog. 1952) for a drop 2 mm across
+// in air at half the car's speed. So a millimetre drop in still air outlasts a race's rain by an hour, and one at
+// racing speed dries in minutes; the air sheds the bigger ones far sooner (the simulation above).
+function evaporation(rain, speed) {
+  const dc = 12.8e-3 * (0.1 - 0.08 * Math.min(Math.max(rain, 0), 1));
+  const still = Math.PI * 1e-3 * 2.5e-5 * dc * (0.27 * 1.40 ** 2 + 1.30) / 1000 * 1e9;
+  const re = 0.5 * speed * 2e-3 / 1.5e-5;
+  return still * (1 + 0.3 * Math.sqrt(re) * 0.6 ** (1 / 3));
+}
 class Water {
   constructor(GW, GH) {
     this.GW = GW; this.GH = GH;
-    this.u = new Float32Array(56);
+    this.u = new Float32Array(60);
     this.active = false; this.reset = true; this.key = ''; this.seed = 0; this.steps = 4;
   }
   async initSim() {
@@ -555,7 +591,7 @@ class Water {
   // The common part of a frame's uniforms: the substeps (enough that the fastest drop and the blade's tip move at
   // most a cell in one), the car's speed, the rain and spray landing per cell per substep.
   // flux: drops per m^2 per s and their mean diameter (rainFlux); sprayN: spray drops per m^2 per s
-  frameCommon(speed, dt, flux, sprayN, tip = 0, most = MAX_STEPS) {
+  frameCommon(speed, dt, flux, sprayN, tip = 0, most = MAX_STEPS, rain = 1) {
     const u = this.u, cu = u[2], cv = u[3];
     // (even: the water ends in mass[0], which the drawing reads)
     let n = Math.min(most, Math.max(2, Math.ceil(dt * Math.max(DROP_RUN, tip) / Math.min(cu, cv))));
@@ -566,7 +602,7 @@ class Water {
     u[8] = speed; u[9] = n; u[11] = h;
     u[12] = flux[0] * cu * cv * h; u[13] = flux[1];
     u[14] = sprayN * cu * cv * h;
-    u[15] = 2e-3 * h;                                // evaporation (mm^3/s): slow in the saturated air of rain
+    u[15] = evaporation(rain, speed) * h;
     u[52] = 0.078; u[53] = 80; u[55] = 0;            // pinning (see the top), the most water in a cell, no shaking
   }
   simulate(enc) {
@@ -761,12 +797,20 @@ fn sceneAt(uv: vec2f, a: f32) -> vec3f {
     let rho = length(rel);
     let sp = (atan2(rel.x, rel.y) - U.blade.x) / U.blade.y;
     if (rho > U.wipe.z * U.wiper.z && rho < U.wiper.z && abs(sp) < 1.0) {
-      // the time since the blade last passed this point: its phase then was asin(sp) or pi - asin(sp)
-      let x1 = asin(sp); let x2 = PI - x1;
+      // the time since the blade last passed this point: its phase then was x1 or pi - x1 (wcWiper turned back)
+      let x1 = asin(clamp(sin(sp * 1.1197695) / 0.90, -1.0, 1.0)); let x2 = PI - x1;
       let ago = min(fract((U.blade.z - x1) / TAU), fract((U.blade.z - x2) / TAU)) * TAU * U.wipe.w;
       let life = exp(-ago / U.blade.w);
-      // (the ridged share of the stroke: the worn radii, in bands a few millimetres wide)
-      let cover = life * smoothstep(0.55, 0.9, rnd(u32(rho / 4e-3), 31u));
+      // The whole arc: behind a sound lip a film of about a micrometre, its thickness rippled across the stroke as
+      // the lip's pressure varies along the blade (some 1e-3 rad of deflection: lamps drawn into faint lines); on
+      // the worn radii, in bands a few millimetres wide, the ridges; and where the air lifts the blade (U.gust.z) a
+      // thicker film over all of it. The film breaks up as it dewets from the coated glass (a film this thin on a
+      // surface it does not wet is unstable and ruptures into droplets within a fraction of a second: de Gennes,
+      // Brochard-Wyart & Quere, "Capillarity and Wetting Phenomena", 2004, ch. 7), and for a moment the droplets it
+      // leaves scatter the light into a faint haze over the wiped arc: lamps at night glow and streak behind the
+      // blade, then the arc clears.
+      let band = smoothstep(0.55, 0.9, rnd(u32(rho / 4e-3), 31u));
+      let cover = life * min(0.35 + 0.65 * band + U.gust.z, 1.0);
       if (cover > 0.004) {
         // along the blade on the screen: the projection of the radial direction at this point
         let rd = normalize(rel);
@@ -774,11 +818,15 @@ fn sceneAt(uv: vec2f, a: f32) -> vec3f {
         let c1 = view.viewProjNJ * vec4f(toWorld(h2 - vec3f(U.r0.w, U.r1.w, U.r2.w)), 1.0);
         let sd = normalize(ndcToUv(c1.xy / c1.w) - in.uv + vec2f(1e-6));
         // the deflection across the ridges (rad), as a length on the screen (the frame is 2 tan(fovY / 2) tall)
-        let dev = 0.04 * life / (2.0 * view.misc.y);
+        let dev = (0.003 + 0.037 * band + 0.03 * U.gust.z) * life / (2.0 * view.misc.y);
         var st = vec3f(0.0);
         for (var k = -3; k <= 3; k++) { st += textureSampleLevel(fineTex, lin, in.uv + sd * (f32(k) / 3.0 * dev), 0.0).rgb; }
+        // (the haze of the droplets it breaks into: rising as the film ruptures, over the first tenth of a second,
+        // fading as they dry; a few per cent of the light spread over some 20 degrees)
+        let hz = 0.06 * (1.0 - exp(-ago / 0.08)) * cover;
+        st = mix(st / 7.0, sceneAt(in.uv, 0.35), hz / max(cover, 1e-4));
         let fa = cover * (1.0 - al);
-        col += fa * st / 7.0; al += fa;
+        col += fa * st; al += fa;
       }
     }
   }
@@ -823,14 +871,15 @@ class Windscreen extends Water {
     u[0] = GW; u[1] = GH; u[2] = cu; u[3] = cv;
     u[4] = xlo; u[5] = L; u[6] = Math.max(Math.abs(xlo), Math.abs(xhi));
     u[10] = 9.81 * sy;
-    // the car's wiper: a pendulum about where it parks while it rains (cars.js wiperAngle), its phase kept in double
-    // precision here
+    // the car's wiper: its swing (wiperProfileWgsl) about where it parks while it rains (cars.js wiperAngle), its phase
+    // kept in double precision here
     const on = rain >= 0.02 && frame[25] > 0;
     const T = wiperPeriod(rain), w = 2 * Math.PI / T, ph0 = ((car * 0.618) % 1) * 2 * Math.PI;
     const phase = (t) => (w * t + ph0) % (2 * Math.PI);
     u[16] = frame[20]; u[17] = frame[21]; u[18] = frame[22]; u[19] = on ? 1 : 0;
     u[20] = phase(time - dt); u[21] = w * dt; u[22] = 0.25; u[23] = 1 / w;
-    u[24] = frame[24]; u[25] = frame[23]; u[26] = phase(time); u[27] = 0.18;
+    u[24] = frame[24]; u[25] = frame[23]; u[26] = phase(time); u[27] = 0.18 + 0.2 * lift(speed);
+    u[58] = lift(speed); u[59] = 0;
     u.set(frame.subarray(0, 12), 28);
     u[40] = by; u[41] = bz; u[42] = sy; u[43] = sz;
     u[44] = xlo; u[45] = xhi; u[46] = L; u[47] = 1;
@@ -838,7 +887,7 @@ class Windscreen extends Water {
     // rain met by the glass (outward normal (0, sz, -sy)) moving forward, and the spray ahead met at the car's speed
     const flux = rainFlux(rain, sz, -sy, speed);
     const sprayN = sprayDrops(spray) * speed * Math.max(sy, 0);
-    this.frameCommon(speed, dt, flux, sprayN, on ? frame[23] * w * frame[22] : 0);
+    this.frameCommon(speed, dt, flux, sprayN, on ? frame[23] * w * frame[22] * WIPER_PEAK : 0, MAX_STEPS, rain);
     u[54] = 5 * sz + speed * Math.max(sy, 0);        // the speed the rain meets the glass at, along its normal
     this.lastSpray = spray; this.lastFlux = flux;
   }
@@ -874,9 +923,17 @@ class Windscreen extends Water {
   }
 }
 
-// The wiper's period (s) at rain 0..1: about 45 wipes a minute in light rain, 60 in heavy (the high setting of a
-// race car's wiper; FMVSS 104 asks at least 45 a minute of a road car's highest). Shared with cars.js wiperAngle.
-const wiperPeriod = (rain) => 1.4 - 0.4 * rain;
+// The wiper's period (s) at rain 0..1: 40 cycles a minute in light rain to 60 in heavy, the two speeds Bosch
+// Motorsport's Wiper Direct Actuator offers (it is calibrated from 0 to 60 cycles a minute; the WDD2 direct drive
+// reaches 63; FMVSS 104 asks at least 45 a minute of a road car's highest setting). Shared with cars.js wiperAngle.
+const wiperPeriod = (rain) => 60 / (40 + 20 * Math.min(Math.max(rain, 0), 1));
+const wiperPeriodWgsl = (rain) => `(60.0 / (40.0 + 20.0 * clamp(${rain}, 0.0, 1.0)))`;
+// The air would lift a blade off the glass at speed (the lift on its section grows with the square of the speed), but a
+// prototype's wiper is built to stay on the glass at its top speed: a pre-curved beam blade matched to the screen,
+// a spoiler that turns the oncoming air into load on the blade, a stiff arm spring and a direct-drive actuator
+// (Bosch Motorsport WDA/WDD2). These cars wipe in the rain at over 300 km/h on the Mulsanne, so the blade keeps its
+// contact at every speed here: no lift, no chatter (the hooks for them stay at zero: decide, u[27], u[58]).
+const lift = () => 0;
 
 // ---- the camera's port ---------------------------------------------------------------------------------------------
 // The water on the glass in front of a camera outside the car (its port, or the filter on a TV lens), or on an open
@@ -906,10 +963,13 @@ class LensWater extends Water {
   }
   // Each frame: rain 0..1, the camera's speed through the air (m/s, 0 for one standing by the track), mode 'lens' or
   // 'visor', key: a new one starts dry; spray as for the windscreen.
+  // The port stays wet after the rain stops: its drops are only shed by the air or dried (evaporation), so the
+  // simulation runs on while water is left on it (this.water: the total, read back from the GPU twice a second).
   set(rain, speed, dt, mode = 'lens', key = '', spray = 0) {
-    this.active = rain > 0.01;
+    if (key !== this.key) { this.key = key; this.reset = true; this.water = 0; }
+    this.readback();
+    this.active = rain > 0.01 || this.water > 0.05;
     if (!this.active) return;
-    if (key !== this.key) { this.key = key; this.reset = true; }
     if (mode !== this.mode) { this.mode = mode; this.geo = this.airField(mode); this.reset = true; }
     dt = Math.min(dt, 0.05);
     const u = this.u, { H, cell } = this.geo;
@@ -925,19 +985,47 @@ class LensWater extends Water {
     const flux = rainFlux(rain, 0.1, -1, speed);
     if (mode !== 'visor') flux[0] *= Math.max(0, 1 - 0.5 * 5 / Math.max(speed, 1e-3));
     // (at most 12 substeps: a drop on the port's fine grid then runs at most 0.6-1.2 m/s at 60-120 frames a second)
-    this.frameCommon(speed, dt, flux, sprayDrops(spray) * speed, 0, 12);
+    this.frameCommon(speed, dt, flux, sprayDrops(spray) * speed, 0, 12, rain);
     // A camera's port is coated to shed water (theta_a about 110, theta_r about 95 degrees: about half a windscreen's
     // pinning), and the biggest drop it holds is the one its weight slides off a vertical pane (r = 2.2 mm, 17 mm^3).
     // A race car shakes its camera mounts by some g at speed (the engine's firing, the kerbs and the bumps of the
     // track, through a stiff carbon tub: several g rms at the hundreds of hertz of the engine), less as it slows.
     u[52] = 0.04; u[53] = 17; u[54] = speed; u[55] = 40 * Math.min(1, speed / 50);
+    // The oncoming air is not steady. Turbulence and the car's own yaw and pitch through corners and over bumps turn
+    // it a few degrees this way and that, and the stagnation point on the port wanders with it, so the drops near the
+    // middle, which the steady flow leaves pinned, are pushed now one way, now another. Taken as a random flow across
+    // the face of rms Tu times the speed, correlated over a tenth of a second (an Ornstein-Uhlenbeck process): Tu
+    // about 0.1 in clean air (the turbulence a moving car meets on the road is some 2-10 per cent, and yaw adds a few
+    // degrees more), rising toward 0.4 in another car's wake, where its spray is (Wilson, Dominy & Straker, SAE
+    // 2008-01-0658: turbulence intensities over 40 per cent behind a race car).
+    const tu = 0.1 + 0.3 * Math.min(1, spray / 1e-6), e = Math.exp(-dt / 0.1), q = tu * Math.sqrt(1 - e * e);
+    const gauss = () => Math.sqrt(-2 * Math.log(1 - Math.random())) * Math.cos(2 * Math.PI * Math.random());
+    u[56] = u[56] * e + q * gauss(); u[57] = u[57] * e + q * gauss();
     this.frameH = H;
   }
   run(enc) {
     if (!this.active || !this.pDecide) return false;
     this.simulate(enc);
+    // (the water left on the port, twice a second: a copy of the grid to read back once the frame has run)
+    const now = performance.now();
+    if (!this.rbBusy && !this.rbQueued && !(now - (this.rbAt || 0) < 500)) {
+      if (!this.rb) this.rb = gpu.device.createBuffer({ label: 'lens-water-readback', size: this.GW * this.GH * 4, usage: GPUBufferUsage.COPY_DST | GPUBufferUsage.MAP_READ });
+      enc.copyBufferToBuffer(this.mass[0], 0, this.rb, 0, this.GW * this.GH * 4);
+      this.rbQueued = true; this.rbAt = now;
+    }
     return true;
+  }
+  readback() {
+    if (!this.rbQueued || this.rbBusy) return;
+    this.rbQueued = false; this.rbBusy = true;
+    const key = this.key;
+    this.rb.mapAsync(GPUMapMode.READ).then(() => {
+      const m = new Float32Array(this.rb.getMappedRange());
+      let t = 0; for (let i = 0; i < m.length; i++) t += m[i];
+      this.rb.unmap();
+      if (key === this.key) this.water = t;
+    }).catch(() => {}).finally(() => { this.rbBusy = false; });
   }
 }
 
-export { Windscreen, LensWater, carSolid, sprayAhead, wiperPeriod, rainContent, rainFlux, WGSL_GLASS, WGSL_WATER_CORE, LENS_ROWS, LENS_SPAN };
+export { Windscreen, LensWater, carSolid, sprayAhead, wiperPeriod, wiperPeriodWgsl, wiperProfileWgsl, rainContent, rainFlux, WGSL_GLASS, WGSL_WATER_CORE, LENS_ROWS, LENS_SPAN };

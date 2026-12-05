@@ -1077,7 +1077,7 @@ class Post {
     // (w: RCAS sharpens the FSR output, so the display transform's own sharpening stands down)
     pu[22] = P('flareT', 2); pu[23] = this.aa === 'fsr' ? 1 : 0;
     pu.set(this.sunUV, 24); pu[27] = reset ? 1 : 1 - Math.exp(-Math.min(dt, 0.25) / 0.02);
-    pu[28] = this.lens && this.lensWater.active ? this.lensRain || 0 : 0; pu[29] = this.lensFlow || 0; pu[30] = this.glass.active ? 1 : 0;
+    pu[28] = this.lens && this.lensWater.active ? 1 : 0; pu[29] = this.lensFlow || 0; pu[30] = this.glass.active ? 1 : 0;
     q.writeBuffer(this.postU, 0, pu);
     eu[0] = -10; eu[1] = 28; eu[2] = P('pLo', 0.4); eu[3] = P('pHi', 0.93);
     eu[4] = P('rateUp', 1.4); eu[5] = P('rateDown', 2.8); eu[6] = Math.min(dt, 0.25); eu[7] = reset ? 1 : 0;

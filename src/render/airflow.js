@@ -321,7 +321,7 @@ class AirFlow {
 
   async init(wgslCommon) {
     const U = GPUTextureUsage;
-    const mk = (label, fmt) => texture(label, fmt, AN[0], AN[1], { layers: AN[2], dimension: '3d', usage: U.STORAGE_BINDING | U.TEXTURE_BINDING | U.COPY_SRC });
+    const mk = (label, fmt) => texture(label, fmt, AN[0], AN[1], { layers: AN[2], dimension: '3d', usage: U.STORAGE_BINDING | U.TEXTURE_BINDING });
     this.velF = mk('air-vel', 'rgba16float'); this.velT = mk('air-vel-a', 'rgba16float'); this.velC = mk('air-vel-b', 'rgba16float');
     this.curlT = mk('air-curl', 'rgba16float');
     this.presA = mk('air-p0', 'r32float'); this.presB = mk('air-p1', 'r32float'); this.div = mk('air-div', 'r32float');
@@ -356,13 +356,14 @@ class AirFlow {
     };
   }
 
-  // Where the box sits this frame: around the car the camera watches (cx, cy, cz; heading fx, fz), a little more
-  // of it ahead of the car than behind, where the cars it follows are; or around the camera itself when that is far
-  // from any car (a trackside camera).
+  // Where the box sits this frame: around the car the camera watches (cx, cy, cz), a little more of it on the side the
+  // camera looks toward (ahead of the car for a chase camera, where the cars it follows are; behind it for a camera
+  // ahead of the car looking back at its plume); or around the camera itself when that is far from any car (a
+  // trackside camera).
   place(cam, focus) {
     let x, y, z;
     if (focus) {
-      x = focus[0] + focus[3] * 10; z = focus[2] + focus[4] * 10; y = Math.min(focus[1], cam[1]) - 3;
+      x = focus[0] + cam[3] * 10; z = focus[2] + cam[4] * 10; y = Math.min(focus[1], cam[1]) - 3;
     } else {
       x = cam[0] + cam[3] * 22; z = cam[2] + cam[4] * 22; y = cam[1] - 6;
     }

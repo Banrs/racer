@@ -354,6 +354,16 @@ class GI {
       R.viewUbo, P.ubo, R.depthView, R.normalView, R.materialView, this._irrSky, sampler('linear'), P.irrView, P.depView, P.tex.meta, this.prior, this.out,
     ], 'gi-prior') : null;
   }
+  // The probe volume's light for another view's G-buffer (a mirror's, mirrors.js), into outView (rgba16float, half that
+  // view's size) and its mirror-direction sky visibility into specView: the bind group, or null while the volume is
+  // not bound. Dispatched with dispatch2D(pass, gi.pProbe, group, half width, half height).
+  probeGroupFor(viewUbo, depthView, normalView, materialView, outView, specView) {
+    const P = this.probes;
+    if (!P || !this._irrSky || !this.pProbe) return null;
+    return entryBindGroup(this.pProbe, PROBE_CS, 'probes', [
+      viewUbo, P.ubo, depthView, normalView, materialView, this._irrSky, sampler('linear'), P.irrView, P.depView, P.tex.meta, outView, specView,
+    ], 'gi-probes-mirror');
+  }
   // traced: the raw texture was filled by the ray-traced diffuse pass (ssr.runGI, Ultra): denoise it, with a long
   // history and a loose clamp (a few rays a pixel are noisy). Otherwise the probe volume's light, where it is bound.
   run(enc, reset, traced = false) {

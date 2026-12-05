@@ -17,6 +17,7 @@ import { GI } from './gi.js';
 import { RadianceCache } from './radcache.js';
 import { DDGI } from './ddgi.js';
 import { WheelTracks } from './tracks.js';
+import { Mirrors } from './mirrors.js';
 import { TERRAIN } from '../world/terrain/terraingen.js';
 
 // Per-view state: matrices, frustum planes and the uniform buffer scene shaders read.
@@ -78,16 +79,17 @@ class GpuProfiler {
     this.read = d.createBuffer({ size: PROF_MAX * 16, usage: GPUBufferUsage.COPY_DST | GPUBufferUsage.MAP_READ });
     this.busy = false; this.results = null;
   }
-  wrap(enc) {
+  // cont: the same frame's next command encoder (renderer._splitEncoder), its passes numbered on from the last one's
+  wrap(enc, cont = false) {
     if (this.busy) return enc;
-    const labels = [], qs = this.qs;
+    const labels = cont && this.labels ? this.labels : (this.labels = []), qs = this.qs;
     const tw = (desc) => {
       if (labels.length >= PROF_MAX) return desc;
-      const i = labels.length; labels.push(desc.label || '?');
+      const i = labels.length; labels.push((this.prefix || '') + (desc.label || '?'));
       return { ...desc, timestampWrites: { querySet: qs, beginningOfPassWriteIndex: i * 2, endOfPassWriteIndex: i * 2 + 1 } };
     };
     const self = this;
-    const stats = this.stats = {};
+    const stats = cont && this.stats ? this.stats : (this.stats = {});
     const countPass = (p, label) => {
       const s = stats[label] || (stats[label] = { draws: 0, tris: 0 });
       return new Proxy(p, {
@@ -104,7 +106,8 @@ class GpuProfiler {
         if (k === 'beginComputePass') return (desc = {}) => t.beginComputePass(tw(desc));
         if (k === 'finish') return (desc) => {
           const n = labels.length * 2;
-          if (n) { t.resolveQuerySet(qs, 0, n, self.resolve, 0); t.copyBufferToBuffer(self.resolve, 0, self.read, 0, n * 8); self.pending = labels.slice(); }
+          // (hold: a command buffer the frame goes on from; the last one resolves every pass's timestamps)
+          if (n && !self.hold) { t.resolveQuerySet(qs, 0, n, self.resolve, 0); t.copyBufferToBuffer(self.resolve, 0, self.read, 0, n * 8); self.pending = labels.slice(); }
           return t.finish(desc);
         };
         return member(t, k);
@@ -186,9 +189,11 @@ class Renderer {
     // compiles them side by side); the clouds bind to the atmosphere's textures once it is ready.
     this.clouds = new Clouds();
     this.vol = new Volumetrics();
+    // the rear-view mirrors and rear-view camera screen of the followed car, with views of their own (mirrors.js)
+    this.mirrors = new Mirrors(View);
     const atmoP = this.atmo.init();
     const [, lighting] = await Promise.all([atmoP, createLighting(), this.tracks.init(), this.post.init(), this.ssao.init(), this.ssr.init(), this.gi.init(), this.rcache.init(), this.ddgi.init(),
-      this.clouds.init(this.atmo, textures.noise, atmoP), this.vol.init()]);
+      this.clouds.init(this.atmo, textures.noise, atmoP), this.vol.init(), this.mirrors.init(textures), this.shadows.init()]);
     this.lighting = lighting;
     this.atmo.setCloudDome(this.clouds.domeView);
     this.atmo.onSky = (enc) => this.clouds.encodeDome(enc);
@@ -247,6 +252,19 @@ class Renderer {
     // the resolution. Ultra runs it too, as the traced light's fallback where that light's history is short (gi.js)
     if (this.ddgi.setTier(t)) rebind = true;
     if (rebind && this.targets) this._bindLighting();
+  }
+
+  // Footprints in cascade i of everything drawn over the cached cascades each frame (the moving casters' bounding
+  // spheres, shadowSpheres), or null when a moving caster cannot say where it is (then the whole layer is copied).
+  _dynamicFootprints(i) {
+    const s = this._dynSpheres || (this._dynSpheres = []);
+    s.length = 0;
+    for (const dr of this.drawables) {
+      if (!dr.dynamicShadow) continue;
+      if (!dr.shadowSpheres) return null;
+      dr.shadowSpheres(s);
+    }
+    return this.shadows.footprints(i, s);
   }
 
   add(drawable) { this.drawables.push(drawable); }
@@ -320,6 +338,17 @@ class Renderer {
     this.rt = rt; this.signTex = signTex;
     if (this.targets) this._bindLighting();
   }
+  // Submits the frame's commands so far and goes on in a new encoder (the profiler's timestamps go on across it):
+  // what the queue writes from here on (a drawable's culling for the mirrors' views) lands after those commands ran.
+  _splitEncoder(enc) {
+    const p = this._prof;
+    if (p) p.hold = true;
+    gpu.device.queue.submit([enc.finish()]);
+    if (p) p.hold = false;
+    const next = gpu.device.createCommandEncoder();
+    return p ? p.wrap(next, true) : next;
+  }
+
   _cars() { return this.carSource || (this.carSource = this.drawables.find((d) => d.body && d.model && d.model.dims)); }
 
   _bindLighting() {
@@ -339,6 +368,7 @@ class Renderer {
     });
     this.gi.setProbes(this.ddgi.ready && this.ddgi.group ? this.ddgi : null);
     this.post.setReflections(this.ssr.view);
+    this.mirrors.invalidate();
     this.lightsVersion = this.lights.version;
     this.volVersion = this.vol.version;
     this.cloudsVersion = this.clouds.version;
@@ -423,10 +453,13 @@ class Renderer {
     vd[V.prevDt] = this._prevDt || Math.max(dt, 1e-4); this._prevDt = Math.max(dt, 1e-4);
 
     let enc = d.createCommandEncoder();
+    this._prof = null;
     if (this.profile && gpu.features.has('timestamp-query')) {
       const p = this.profiler || (this.profiler = new GpuProfiler());
       p.light = !!this.profileLight;
+      const raw = enc;
       enc = p.wrap(enc);
+      if (enc !== raw) this._prof = p;
     }
     this.clouds.prepare(view.pos, this.sunDir, dt, this.time, this.resetHistory);
     this.vol.prepare(this.lights.level, dt, this.resetHistory);
@@ -489,7 +522,7 @@ class Renderer {
     this.tracks.encode(enc);
     if (sunUp) {
       if (!this._sunWasUp) this.shadows.invalidate();
-      this.shadows.update(view, this.sunDir, vd[V.misc], vd[V.misc + 1]);
+      this.shadows.update(view, this.sunDir, vd[V.misc], vd[V.misc + 1], this.time);
       this._shadowCasterPlanes();
     } else {
       this.shadows.refresh.fill(false);
@@ -502,19 +535,31 @@ class Renderer {
       const Sh = this.shadows;
       for (let i = 0; i < CASCADES; i++) {
         const sv = Sh.views[i], cached = Sh.cacheFrom && i >= Sh.cacheFrom;
-        const casters = (label, target, load, which) => {
+        const casters = (label, target, load, which, restore) => {
           const pass = enc.beginRenderPass({
             label, colorAttachments: [],
             depthStencilAttachment: { view: target, depthClearValue: 1, depthLoadOp: load, depthStoreOp: 'store' },
           });
+          if (restore) {
+            pass.setPipeline(Sh.restorePipe); pass.setBindGroup(0, Sh.restoreGroups[i - Sh.cacheFrom]);
+            for (const [x, y, w, h] of restore) { pass.setScissorRect(x, y, w, h); pass.draw(3); }
+            pass.setScissorRect(0, 0, Sh.res, Sh.res);
+          }
           pass.setBindGroup(0, sv.group);
           for (const dr of this.drawables) if (which === 2 || (which === 1) === !!dr.dynamicShadow) dr.draw(pass, 'shadow', 1 + i, sv);
           pass.end();
         };
         if (!cached) { casters('shadow' + i, Sh.layerViews[i], 'clear', 2); continue; }
-        if (Sh.refresh[i]) casters('shadow' + i + '-static', Sh.cacheViews[i - Sh.cacheFrom], 'clear', 0);
-        enc.copyTextureToTexture({ texture: Sh.cache, origin: [0, 0, i - Sh.cacheFrom] }, { texture: Sh.tex, origin: [0, 0, i] }, [Sh.res, Sh.res, 1]);
-        casters('shadow' + i + '-dynamic', Sh.layerViews[i], 'load', 1);
+        // The layer holds the cache plus last frame's moving casters. Unless the cache was re-rendered, only their
+        // footprints differ from it: the cache is put back under those alone (a scissored draw each) instead of copying
+        // the whole layer, and this frame's casters go on top in the same pass.
+        const li = i - Sh.cacheFrom, prev = Sh.prevRects[li], now = Sh.restoreGroups ? this._dynamicFootprints(i) : null;
+        if (Sh.refresh[i] || !prev || !now) {
+          if (Sh.refresh[i]) casters('shadow' + i + '-static', Sh.cacheViews[li], 'clear', 0);
+          enc.copyTextureToTexture({ texture: Sh.cache, origin: [0, 0, li] }, { texture: Sh.tex, origin: [0, 0, i] }, [Sh.res, Sh.res, 1]);
+          casters('shadow' + i + '-dynamic', Sh.layerViews[i], 'load', 1);
+        } else casters('shadow' + i + '-dynamic', Sh.layerViews[i], 'load', 1, prev);
+        Sh.prevRects[li] = now;
       }
     }
     this._sunWasUp = sunUp;
@@ -527,6 +572,14 @@ class Renderer {
       pass.setBindGroup(0, view.group);
       for (const dr of this.drawables) dr.draw(pass, 'gbuffer', 0, view);
       pass.end();
+    }
+    // The followed car's mirrors and rear-view screen that are on screen: each a view of the scene of its own, through
+    // the same G-buffer, lighting and sky (mirrors.js). In a command buffer of its own: the drawables that cull once a
+    // frame on the GPU (the trees) cull again for these views.
+    this.mirrors.plan(this, dt);
+    if (this.mirrors.rendering) {
+      enc = this._splitEncoder(enc);
+      this.mirrors.render(enc, this);
     }
     this.ssao.run(enc, this.resetHistory);
     // Ultra: the radiance cache behind the traced diffuse light (radcache.js), allocated the first time it is needed.
@@ -547,21 +600,24 @@ class Renderer {
     this.gi.run(enc, this.resetHistory, traced);
     this.clouds.run(enc);
     this.vol.run(enc);
-    drawFullscreen(enc, this.lighting.pipeline, [this.litView], [this.lightGroup.lit], 'lighting', [0, 0, 0, 1]);
+    // (the lighting pass also starts FSR's masks: the composition share of moving reflections, lighting.js)
+    drawFullscreen(enc, this.lighting.pipeline, [this.litView, this.masksView], [this.lightGroup.lit], 'lighting', [0, 0, 0, 1]);
     // sky, lake, aerial perspective, cloud and froxel light over the lit surfaces
     drawFullscreen(enc, this.lighting.atmoPipeline, [this.hdrView], [this.lightGroup.atmo], 'atmosphere', [0, 0, 0, 1]);
-    if (this.onTransparent && (this.onTransparent.hasWork?.() ?? true)) {
+    if ((this.onTransparent && (this.onTransparent.hasWork?.() ?? true)) || this.mirrors.count) {
       // Glazing, rain and particles blend over the lit scene using read-only scene depth.
       const pass = enc.beginRenderPass({
         // particles also blend their own motion into the velocity target, so TAA and motion blur follow them, and
-        // write FSR's reactive and composition masks (max-blended, cleared here)
+        // add to FSR's reactive and composition masks (max-blended over what the lighting pass wrote)
         label: 'transparent', colorAttachments: [{ view: this.hdrView, loadOp: 'load', storeOp: 'store' }, { view: this.gViews[3], loadOp: 'load', storeOp: 'store' },
-          { view: this.masksView, loadOp: 'clear', storeOp: 'store', clearValue: [0, 0, 0, 0] }],
+          { view: this.masksView, loadOp: 'load', storeOp: 'store' }],
         depthStencilAttachment: { view: this.depthView, depthReadOnly: true },
       });
-      this.onTransparent(pass, this);
+      // (the mirrors first: the cabin's glazing lies between the eye and them)
+      this.mirrors.composite(pass, this);
+      if (this.onTransparent && (this.onTransparent.hasWork?.() ?? true)) this.onTransparent(pass, this);
       pass.end();
-    } else enc.beginRenderPass({ label: 'fsr-masks-clear', colorAttachments: [{ view: this.masksView, loadOp: 'clear', storeOp: 'store', clearValue: [0, 0, 0, 0] }] }).end();
+    }
     this.post.bloomMix = this.bloomMix; this.post.sharpen = this.sharpen;
     {
       // the sun on screen (for the lens flare): its direction through the unjittered view-projection, fading out

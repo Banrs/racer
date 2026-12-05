@@ -166,14 +166,11 @@ fn LoadInputMotionVector(p: vec2i) -> vec2f {
   return finite4(vec4f(mv, 0.0, 0.0), vec4f(0.0)).xy;
 }
 fn LoadReactiveMask(p: vec2i) -> f32 { return textureLoad(r_input_masks, p, 0).r * fsr.reactivenessScale; }
-// The transparency & composition mask: the transparents' own, and the reflections of moving things on the wet road
-// (ssr.js flags them with alpha 2 + their confidence; see post.js MB_GATHER), whose light moves with the car it shows
-// while the road's vector streams the other way.
+// The transparency & composition mask: the transparents' own, and the share of a pixel's light that is a reflection of
+// something moving (the lighting pass weighs ssr.js's flag by it, lighting.js), whose light moves with what it shows
+// while the surface's vector streams the other way.
 fn SampleTransparencyAndCompositionMask(uv: vec2f) -> f32 {
-  let m = textureSampleLevel(r_input_masks, s_LinearClamp, uv, 0.0).g;
-  let d = vec2i(textureDimensions(r_reflections));
-  let a = textureLoad(r_reflections, clamp(vec2i(uv * vec2f(d)), vec2i(0), d - 1), 0).a;
-  return max(m, select(0.0, sat(a - 2.0), a >= 1.5));
+  return textureSampleLevel(r_input_masks, s_LinearClamp, uv, 0.0).g;
 }
 fn GetTransparencyAndCompositionMaskResourceDimensions() -> vec2i { return RenderSize(); }
 fn StoreReconstructedDepth(p: vec2i, fDepth: f32) {
@@ -853,6 +850,8 @@ fn max3(a: f32, b: f32, c: f32) -> f32 { return max(a, max(b, c)); }
   let dbg = i32(view.misc2.y + 0.5);
   if (dbg == 9 || dbg == 10) {
     // debug views: 9 = disocclusion (red) / accumulation (green) / shading change (blue), 10 = velocity
+    // (read them from the second frame after switching one on: the first frame's input differs from the last one's
+    // everywhere, which shows as a change of shading over the whole screen)
     let uv = (vec2f(sp) + 0.5) / vec2f(UpscaleSize());
     let m = SampleDilatedReactiveMasks(uv);
     let mv = LoadDilatedMotionVector(vec2i(uv * vec2f(RenderSize())));

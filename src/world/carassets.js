@@ -1,6 +1,7 @@
 // The embedded car models (src/world/cars/*.js) and their decoder. tools/import_car.py writes a car file from an FBX.
 import { base64Bytes, inflateRaw } from '../core/binary.js';
 import { readMeshIndices } from './meshindices.js';
+import { ZONE } from './carslot.js';
 import { CAR_FERRARI_SF26 } from './cars/ferrari_sf26.js';
 import { CAR_FERRARI_499P } from './cars/ferrari_499p.js';
 import { RB17_META, buildRB17Car } from './cars/rb17.js';
@@ -11,6 +12,58 @@ const embedded = [
 ];
 
 const CAR_CATALOG = [...embedded.map(({ data, ...meta }) => meta), RB17_META];
+
+// The imported meshes carry their mirrors' reflective faces as chrome (ZONE.CHROME, as exported). The chrome triangles
+// inside these MODEL-frame boxes (each a flat, rearward-facing cluster of its own: 18 to 64 triangles) are those faces
+// and the 499P's rear-view screen; they are retagged here (zones only: no vertex moves) and given their optics
+// (carslot.js CarModel.mirrorOptics; render/mirrors.js).
+//  SF-26: FIA 2026 F1 Technical Regulations, Section C (issue 17, 28 April 2026), Article C14.2: a reflective surface
+//   projecting onto a vertical rectangle 200 x 50 mm, with no concave part and no normal radius of curvature under
+//   400 mm, whose normals at its inboard and outboard ends, cut by any Z-plane, differ by more than 8 degrees: convex
+//   across. Teams do not publish their radii; the faces here turn 9 degrees across their width (the rule's least
+//   convexity and a degree of margin: R = 1.3 m on the model's 205 mm face), flat in height (the rule cuts only in
+//   Z-planes).
+//  499P: FIA/ACO Le Mans Hypercar Technical Regulations 2024 (WMSC 2023.10.19), Article 14.4: two mirrors of more than
+//   100 cm2 each (the model's are 104 cm2), nothing on their curvature: flat. Cameras and screens for rear vision are
+//   allowed and need a day/night mode; the rear-view screen named in the windscreen article is the one at the top of
+//   the 499P's windscreen, 240 x 50 mm in the model: the size of the Gentex GNTX-R 2.0 race display (spec card, 2021:
+//   "used on LMP1, LMP2, DPi, GTLM"; active area 237.9 x 46.9 mm, 1600 x 320 pixels, 1500 cd/m2, contrast 500:1, a
+//   60 frame/s camera, a dimming input). Its field: about 40 degrees across, Gentex's figure for the picture its
+//   Full Display Mirror shows (a 43.4 degree lens). The camera sits on the centre line 2 cm behind the tail at 0.70 m,
+//   the middle of the regulation's identification boards (400 to 1000 mm high, 5 m behind the rear axle, where the
+//   camera may stand in for the mirrors within 2000 mm of the centre plane): level, its 8.2 degree tall picture spans
+//   0.41 to 0.99 m there, 4.1 m behind it (the rear axle is half the 3.1 m wheelbase behind the model origin), the
+//   boards' 0.40 to 1.00 m to a centimetre, and the horizon. The tail's rear-most point at that height is 2.46 m
+//   behind the model origin (measured on the mesh). Its day/night mode: render/mirrors.js dims it with the light.
+const deg = (d) => d * Math.PI / 180;
+const MIRROR_GLASS = {
+  ferrari_sf26: [
+    { box: [[0.47, 0.74, -0.71], [0.70, 0.82, -0.61]], zone: ZONE.MIRROR, turn: [deg(9), 0] },
+    { box: [[-0.70, 0.74, -0.71], [-0.47, 0.82, -0.61]], zone: ZONE.MIRROR, turn: [deg(9), 0] },
+  ],
+  ferrari_499p: [
+    { box: [[0.83, 0.75, -0.87], [1.0, 0.85, -0.78]], zone: ZONE.MIRROR },
+    { box: [[-1.0, 0.75, -0.87], [-0.83, 0.85, -0.78]], zone: ZONE.MIRROR },
+    { box: [[-0.04, 0.85, -0.71], [0.22, 0.92, -0.64]], zone: ZONE.REARVIEW,
+      camera: { pos: [0, 0.70, 2.48], hfov: 40, lcd: [1600, 320], active: [0.2379, 0.0469], nits: 1500, contrast: 500, fps: 60 } },
+  ],
+};
+function markMirrorGlass(model) {
+  const spec = MIRROR_GLASS[model.id];
+  if (!spec) return model;
+  const B = model.body, P = B.positions, Z = B.zones, I = B.indices;
+  const inside = (b, v) => P[v * 3] >= b[0][0] && P[v * 3] <= b[1][0] && P[v * 3 + 1] >= b[0][1] && P[v * 3 + 1] <= b[1][1] && P[v * 3 + 2] >= b[0][2] && P[v * 3 + 2] <= b[1][2];
+  for (let t = 0; t < I.length; t += 3) {
+    if (Z[I[t]] !== ZONE.CHROME) continue;              // (a triangle takes the zone of its first vertex)
+    for (const e of spec) {
+      if (!inside(e.box, I[t]) || !inside(e.box, I[t + 1]) || !inside(e.box, I[t + 2])) continue;
+      Z[I[t]] = Z[I[t + 1]] = Z[I[t + 2]] = e.zone;
+      break;
+    }
+  }
+  model.mirrorOptics = spec.map(({ box, turn, radius, camera }) => ({ box, turn, radius, camera }));
+  return model;
+}
 
 function decodeGeometry(raw) {
   const view = new DataView(raw.buffer, raw.byteOffset, raw.byteLength);
@@ -84,7 +137,7 @@ async function decodeCar({ data, ...meta }) {
     }),
     createImageBitmap(webp(detailStart)),
   ]);
-  return { ...meta, ...decodeGeometry(geometry), textures: { livery, detail } };
+  return markMirrorGlass({ ...meta, ...decodeGeometry(geometry), textures: { livery, detail } });
 }
 
 let cached;

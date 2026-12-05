@@ -1,20 +1,77 @@
 // WGSL for the forest: the mesh LODs (G-buffer, shadow, impostor bake), the view-dependent impostors (hemi-octahedral,
 // lit by the deferred pipeline from baked albedo, normal and depth) and the per-frame GPU culling pass that sorts
 // every plant into per-view, per-type, per-LOD lists for indirect draws.
-import { WGSL_WET, WGSL_VIEW, WGSL_COMMON, WGSL_GBUFFER, WGSL_FRAME_BINDINGS, WGSL_LAYERS, MODEL } from '../../render/common.js';
+import { WGSL_VIEW, WGSL_COMMON, WGSL_GBUFFER, WGSL_FRAME_BINDINGS, WGSL_WET, WGSL_LAYERS, MODEL } from '../../render/common.js';
 import { MAT } from '../../render/textures.js';
+import { FOLIAGE } from './foliagetex.js';
 
-const IMP = { F: 7, FW: 96, FH: 192 };          // frames per side, frame size in texels
+const IMP = { F: 7, FW: 96, FH: 192, ROWS: 5 };  // frames per side, frame size in texels, rows of the impostor hull
 const MAX_TYPES = 16;
 const VEG_VIEWS = 5;                             // main view + four shadow cascades
+const TYPE_FLOATS = 24;                          // floats per type in the type table (six vec4)
 
 // Instance: a = base xyz, yaw; b = scale, type, seed, tint.
 // Type: lod = full->reduced, reduced->far (m), fade widths; imp = crown radius, y0, y1, impostor layer (-1 none);
-//       look = bark tint, translucency; misc = list offset, last shadow cascade, foliage roughness, mesh flags (1 = undergrowth)
+//       look = bark tint, translucency; misc = list offset, last shadow cascade, foliage roughness, mesh flags (1 = undergrowth);
+//       prof0, prof1.xy: the crown's half-width (share of the impostor's) at the hull's six rows in a side view
 const WGSL_VEG_TYPES = /* wgsl */`
 struct Inst { a: vec4f, b: vec4f }
-struct TypeI { lod: vec4f, imp: vec4f, look: vec4f, misc: vec4f }
+struct TypeI { lod: vec4f, imp: vec4f, look: vec4f, misc: vec4f, prof0: vec4f, prof1: vec4f }
 fn standAO(stand: vec2f, lh: f32) -> f32 { return 1.0 - stand.x * 0.6 * (1.0 - sat(lh / max(stand.y * 0.8, 1.0))); }`;
+
+// Wind, in three levels (Sousa, "Vegetation Procedural Animation and Shading in Crysis", GPU Gems 3 ch. 16, 2007;
+// Zioma, "GPU-Generated Procedural Wind Animations for Trees", GPU Gems 3 ch. 6, 2007):
+//  - main bending: the whole plant leans downwind and sways about the lean, bent along its height by Sousa's smooth
+//    bend factor ((1 + x)^4 - (1 + x)^2, normalised) with the vertex's distance from the base kept (no stretching),
+//    at the stem's natural frequency: f ~ DBH / H^2 (Moore & Maguire, "Natural sway frequencies and damping ratios of
+//    trees", Trees 18, 2004), some 0.2-0.5 Hz for conifers of 15-25 m; here 0.25 Hz at 25 m, as 1 / H;
+//  - branch bending: every branch (its own phase, vertex colour b) bobs up and down and swings downwind, weighted by
+//    how far out it is (flex, colour g), with Sousa's summed smoothed triangle waves at incommensurate rates;
+//  - leaf flutter: card edges flutter along the crown normal at a few hertz; poplars far more (their laterally
+//    flattened petioles twist easily: Niklas, "The elastic moduli and mechanics of Populus tremuloides petioles in
+//    bending and torsion", American Journal of Botany 78, 1991).
+// Gusts are not uniform: they travel downwind across the forest as coherent waves over the canopy (Finnigan,
+// "Turbulence in plant canopies", Annual Review of Fluid Mechanics 32, 2000), here at 5 m/s, so a gust is seen to roll
+// over a hillside. Everything is a function of time, evaluated at this frame's time and the last's for the motion
+// vectors FSR needs on every moving pixel. The impostors take the main bending at their hull's vertices.
+const WGSL_WIND = /* wgsl */`
+fn smoothTri4(x: vec4f) -> vec4f { let t = abs(fract(x + 0.5) * 2.0 - 1.0); return t * t * (3.0 - 2.0 * t); }
+fn gustAt(base: vec3f, t: f32) -> f32 {
+  let dir = view.wind.xy;
+  let x = dot(base.xz, dir) - 5.0 * t; let y = dot(base.xz, vec2f(-dir.y, dir.x));
+  let g = 0.6 * sin(x * 0.045 + 0.8 * sin(y * 0.013)) + 0.4 * sin(x * 0.11 + y * 0.03 + 1.3);
+  return 0.62 + 0.38 * g;
+}
+// displacement of a point at height h (m) over the base of a plant of height H
+fn mainSway(h: f32, H: f32, seed: f32, base: vec3f, t: f32) -> vec3f {
+  let str = view.wind.z;
+  let dir = vec3f(view.wind.x, 0.0, view.wind.y);
+  let g = gustAt(base, t);
+  let f = clamp(6.25 / max(H, 2.0), 0.2, 1.2);
+  let ph = seed * 40.0;
+  let x = sat(h / max(H, 1.0)) + 1.0;
+  let x2 = x * x;
+  let bf = (x2 * x2 - x2) / 12.0;
+  let amp = str * (0.012 * H + 0.03);
+  let along = amp * (0.6 * g + (0.25 + 0.2 * g) * sin(TAU * f * t + ph));
+  let across = amp * 0.22 * g * sin(TAU * f * 1.31 * t + ph * 1.7);
+  return (dir * along + vec3f(-dir.z, 0.0, dir.x) * across) * bf;
+}
+// Sousa's length preservation: the displaced point keeps its distance from the base
+fn bendKeep(lp: vec3f, d: vec3f) -> vec3f { let l = length(lp); return select(lp + d, normalize(lp + d) * l, l > 1e-3); }
+// detail: branch bending and leaf flutter (in world space), for a mesh vertex
+fn detailWind(col: vec4f, edge: f32, flutterK: f32, N: vec3f, seed: f32, base: vec3f, t: f32) -> vec3f {
+  let str = view.wind.z;
+  let dir = vec3f(view.wind.x, 0.0, view.wind.y);
+  let g = gustAt(base, t);
+  let bph = col.b * 37.0 + seed * 11.0 + dot(base, vec3f(0.031, 0.0, 0.017));
+  let w = smoothTri4(vec4f(t * 0.975 + bph, t * 0.393 + bph * 1.3, t * 3.75 + col.a * 13.0 + bph, t * 1.93 + col.a * 7.0)) * 2.0 - 1.0;
+  let fl = col.g * col.g * str * (0.35 + 0.65 * g);
+  var d = vec3f(0.0, (w.x + w.y) * 0.045, 0.0) * fl + dir * ((w.y * 0.5 + 0.5) * 0.05 * fl);
+  // leaf flutter: the card's outer edge and tip, along the crown normal
+  d += N * ((w.z + w.w * 0.5) * 0.014 * edge * flutterK * str * (0.4 + 0.6 * g));
+  return d;
+}`;
 
 const GROUP1 = /* wgsl */`
 struct DrawU { base: u32, lod: u32, view: u32, _pad: u32 }
@@ -27,13 +84,18 @@ struct DrawU { base: u32, lod: u32, view: u32, _pad: u32 }
 @group(1) @binding(7) var impA: texture_2d_array<f32>;
 @group(1) @binding(8) var impN: texture_2d_array<f32>;
 @group(1) @binding(9) var vsamp: sampler;
-// The first word per plant in vis holds the cutoffs used to emit its lists.
+// The first word per plant in vis holds the cutoffs used to emit its lists: x the full mesh's share of the pixels, y
+// the full and reduced meshes' together (the rest is the impostor's), z the full mesh's share in the second cascade.
+// Every view, the main one and the shadow cascades, draws a plant at the same LOD with the same dither (render/lod.js
+// research: UE's shadow depth passes follow the main view's LOD), except that the shadow maps take the reduced mesh
+// (the same layout thinned) in place of the full one where their texels are coarse: the two cached cascades, and the
+// second cascade for trees beyond the receivers it serves (CULL_WGSL).
 fn lodInterval(id: u32) -> vec2f {
   let cuts = unpack4x8unorm(vis[id]);
-  let edges = select(cuts.xy, vec2f(0.0, cuts.z), du.view > 0u);
-  if (du.lod == 0u) { return vec2f(0.0, edges.x); }
-  if (du.lod == 1u) { return edges; }
-  return vec2f(edges.y, 1.0);
+  let full = select(cuts.x, cuts.z, du.view == 2u);
+  if (du.lod == 0u) { return vec2f(0.0, full); }
+  if (du.lod == 1u) { return vec2f(select(full, 0.0, du.view >= 3u), cuts.y); }
+  return vec2f(cuts.y, 1.0);
 }
 fn outsideLod(pixel: vec2f, frame: f32, interval: vec2f) -> bool {
   if (interval.x == 0.0 && interval.y == 1.0) { return false; }
@@ -55,6 +117,7 @@ ${WGSL_WET}
 ${WGSL_LAYERS}
 ${WGSL_VEG_TYPES}
 ${GROUP1}
+${WGSL_WIND}
 struct BakeU { r: vec4f, u: vec4f, d: vec4f, ext: vec4f, look: vec4f }   // frame basis; ext: half width, half height, centre y, depth radius; bark tint, translucency
 @group(2) @binding(0) var<uniform> bk: BakeU;
 
@@ -75,21 +138,18 @@ struct VOut {
   @location(11) @interpolate(flat) stand: vec2f,              // how deep in a stand (0..1), plant height (m)
 }
 
-fn windAt(lp: vec3f, H: f32, col: vec4f, seed: f32, base: vec3f, t: f32, gph: f32) -> vec3f {
-  let dir = vec3f(view.wind.x, 0.0, view.wind.y);
-  let str = view.wind.z;
-  let gust = 0.55 + 0.45 * sin(t * 0.43 + dot(base.xz, vec2f(0.021, 0.017)) + gph * 3.0);
-  let h = sat(lp.y / max(H, 1.0));
-  // the stem bends with height squared; tall stems sway slower
-  let f = 1.6 / sqrt(H + 3.0);
-  let sw = h * h * str * gust * (0.01 * H + 0.03) * (0.75 + 0.35 * sin(t * f * 2.0 + seed * 40.0));
-  var d = dir * sw + vec3f(-dir.z, 0.0, dir.x) * (sw * 0.3 * sin(t * f * 1.3 + seed * 17.0));
-  // branches and sprays flutter
-  let ph = col.b * 37.0 + seed * 11.0;
-  let fl = col.g * col.g * str * (0.45 + 0.55 * gust);
-  d += vec3f(0.0, sin(t * 2.3 + ph) * 0.06 + sin(t * 6.3 + ph * 1.9) * 0.015, 0.0) * fl;
-  d += dir * (sin(t * 1.7 + ph * 0.7) * 0.05 + 0.04) * fl + vec3f(-dir.z, 0.0, dir.x) * (sin(t * 3.1 + ph) * 0.025 * fl);
-  return d;
+fn codeOf(v: VIn) -> u32 { return u32(round(v.normal.w * 32767.0 / 512.0)); }
+// leaf-card edge weight for the flutter (outer edge and tip move, the twig at the base does not), poplar x3
+fn flutterEdge(v: VIn) -> f32 { return select(0.0, abs(v.uv.x - 0.5) * 1.2 + (1.0 - v.uv.y) * 0.6, codeOf(v) >= 8u); }
+fn flutterK(code: u32) -> f32 { return select(1.0, 3.0, code == ${8 + FOLIAGE.POPLAR}u); }
+// world position of a vertex at time t: yaw, main bending, then branch and leaf motion
+fn windPos(v: VIn, I: Inst, H: f32, t: f32) -> vec3f {
+  let c = cos(I.a.w); let s = sin(I.a.w);
+  let lp = rotY(v.pos * I.b.x, c, s);
+  let seed = fract(I.b.z);
+  let bent = bendKeep(lp, mainSway(lp.y, H, seed, I.a.xyz, t));
+  let Nw = rotY(v.normal.xyz, c, s);
+  return I.a.xyz + bent + detailWind(v.col, flutterEdge(v), flutterK(codeOf(v)), Nw, seed, I.a.xyz, t);
 }
 
 @vertex fn vs(v: VIn, @builtin(instance_index) ii: u32) -> VOut {
@@ -99,20 +159,18 @@ fn windAt(lp: vec3f, H: f32, col: vec4f, seed: f32, base: vec3f, t: f32, gph: f3
   let T = types[u32(I.b.y)];
   let c = cos(I.a.w); let s = sin(I.a.w);
   let sc = I.b.x; let seed = fract(I.b.z);
-  let base = I.a.xyz;
-  let lp = v.pos * sc;
   let H = T.imp.z * sc;
   let t = view.camPos.w;
-  let wp = base + rotY(lp, c, s) + windAt(lp, H, v.col, seed, base, t, view.wind.w);
-  let wpPrev = base + rotY(lp, c, s) + windAt(lp, H, v.col, seed, base, t - view.camFwd.w, view.wind.w - 0.21 * view.camFwd.w);
+  let wp = windPos(v, I, H, t);
+  let wpPrev = windPos(v, I, H, t - view.camFwd.w);
   o.world = wp;
   o.nrm = rotY(v.normal.xyz, c, s);
   o.uv = v.uv; o.col = v.col;
-  o.code = u32(round(v.normal.w * 32767.0 / 512.0));
+  o.code = codeOf(v);
   o.fade = lodInterval(id);
   o.look = vec4f(treeTint(I.b.w), T.look.w);
   o.bark = T.look.rgb * (0.85 + 0.3 * fract(seed * 7.13));
-  o.lh = lp.y;
+  o.lh = v.pos.y * sc;
   o.stand = vec2f(floor(I.b.z) / 7.0, T.imp.z * sc);
   o.pos = view.viewProj * vec4f(wp, 1.0);
   o.cur = view.viewProjNJ * vec4f(wp, 1.0);
@@ -129,11 +187,8 @@ struct ShadowOut {
 @vertex fn vs_shadow(v: VIn, @builtin(instance_index) ii: u32) -> ShadowOut {
   let id = vis[du.base + ii];
   let I = inst[id];
-  let lp = v.pos * I.b.x;
-  let H = types[u32(I.b.y)].imp.z * I.b.x;
-  let still = I.a.xyz + rotY(lp, cos(I.a.w), sin(I.a.w));
-  let wp = still + windAt(lp, H, v.col, fract(I.b.z), I.a.xyz, view.camPos.w, view.wind.w);
-  return ShadowOut(view.viewProj * vec4f(wp, 1.0), v.uv, u32(round(v.normal.w * 32767.0 / 512.0)), lodInterval(id));
+  let wp = windPos(v, I, types[u32(I.b.y)].imp.z * I.b.x, view.camPos.w);
+  return ShadowOut(view.viewProj * vec4f(wp, 1.0), v.uv, codeOf(v), lodInterval(id));
 }
 
 // Bake: the full mesh of one type into one impostor frame (orthographic along -bk.d), no wind.
@@ -142,7 +197,7 @@ struct ShadowOut {
   let q = v.pos - vec3f(0.0, bk.ext.z, 0.0);
   o.pos = vec4f(dot(q, bk.r.xyz) / bk.ext.x, dot(q, bk.u.xyz) / bk.ext.y, 0.5 + 0.5 * dot(q, bk.d.xyz) / bk.ext.w, 1.0);
   o.world = v.pos; o.nrm = v.normal.xyz; o.uv = v.uv; o.col = v.col;
-  o.code = u32(round(v.normal.w * 32767.0 / 512.0));
+  o.code = codeOf(v);
   o.fade = vec2f(0.0, 1.0); o.look = vec4f(1.0, 1.0, 1.0, bk.look.w); o.bark = bk.look.rgb;
   o.lh = v.pos.y;
   o.stand = vec2f(0.0, 10.0);
@@ -155,8 +210,32 @@ struct VegGrad { px: vec3f, py: vec3f, ux: vec2f, uy: vec2f }
 fn vegGrad(in: VOut) -> VegGrad {
   return VegGrad(dpdx(in.world), dpdy(in.world), dpdx(in.uv), dpdy(in.uv));
 }
+// Foliage: per-leaf normals and the two sides of a leaf.
+// The atlas stores each blade's (or needle's) own orientation in the card's tangent frame (foliagetex.js). Here it
+// is turned into world space with the card's frame, so every leaf takes the light at its own angle and a crown reads
+// as thousands of leaves rather than one shaded blob; it is blended toward the crown's volume normal (the crown seen
+// as a whole: SpeedTree's and most foliage pipelines' "normal blending toward a sphere"), more so with distance,
+// where single leaves are below a pixel and their spread is better carried by the lighting's wrap than by
+// per-pixel noise (and where the impostor, baked with the far blend, takes over).
+// Thin leaves are two-sided: the front face of a card is the leaves' upper (adaxial) side, the back face their
+// underside, whose normal is the opposite one. The underside is paler and duller: the spongy mesophyll scatters more
+// than the palisade layer, and it lacks the glossy cuticle (abaxial reflectance some 25-35 % higher in the visible,
+// LOPEX93; Jacquemoud & Ustin, "Leaf Optical Properties", 2019, ch. 4); silver fir needles show two white stomatal
+// bands beneath (Farjon 2010). Light from behind passes through (the lighting's foliage model: transmission through
+// the thin leaf, Jimenez et al. 2010, attenuated by the depth of crown the shadow map puts in front).
+// Specular: the waxy cuticle gives broad leaves a narrower lobe than a needle shoot's (Bousquet et al., "Leaf BRDF
+// measurements and model for specular and diffuse components differentiation", Remote Sensing of Environment 98, 2005).
+// The atlas holds one plane per blade half, so the curvature and waviness of a real blade, which spread its glint over
+// part of the leaf, are folded into a wider lobe (as Toksvig folds a normal map's spread into roughness): at 0.48 whole
+// leaves lit up white against the sun like blossom.
+fn leafRough(layer: i32) -> f32 {
+  if (layer <= ${FOLIAGE.PINE}) { return 0.72; }
+  if (layer == ${FOLIAGE.DEAD}) { return 0.62; }
+  if (layer == ${FOLIAGE.CHESTNUT}) { return 0.52; }
+  return 0.6;
+}
 // toEye: unit vector from the surface toward the viewer
-fn vegSurface(in: VOut, toEye: vec3f, dist: f32, grad: VegGrad) -> VegS {
+fn vegSurface(in: VOut, toEye: vec3f, dist: f32, grad: VegGrad, front: bool) -> VegS {
   let dpx = grad.px; let dpy = grad.py;
   let dux = grad.ux; let duy = grad.uy;
   let Nv = normalize(in.nrm);
@@ -185,24 +264,34 @@ fn vegSurface(in: VOut, toEye: vec3f, dist: f32, grad: VegGrad) -> VegS {
     // resolves into a soft fringe, so a crown reads as needles rather than a stack of solid green fronds.
     o.fuzz = smoothstep(1.2, 3.2, lvl);
     o.alpha = ta.a * (1.0 + lvl * 0.42);
-    let nt = tn.xy * 2.0 - 1.0;
-    // the crown normal gives the volume, the needles the detail (fading with distance). The card's own plane is
-    // kept to a trace: a spray is thousands of needles at every angle, not a flat leaf, and shading by the plane
-    // lit every card as one facet with a hard edge, a low-polygon look.
-    let det = mix(0.7, 0.3, sat(dist / 60.0));
-    o.N = normalize(Nv * 0.85 + Ng * 0.12 + (Tn * nt.x - Bn * nt.y) * det);
+    let nt = (tn.xy * 2.0 - 1.0) * 1.0526;                     // (the bake keeps |xy| <= 0.95)
+    let nz = sqrt(max(1.0 - dot(nt, nt), 0.0));
+    let up = select(-Ng, Ng, front);                            // the card's upper (adaxial) side
+    let leafN = normalize(Tn * nt.x - Bn * nt.y + up * nz);
+    let Nl = select(-leafN, leafN, front);                      // the surface seen: the underside's is the opposite
+    let conifer = layer <= ${FOLIAGE.PINE};
+    let wc = mix(select(0.3, 0.5, conifer), select(0.6, 0.72, conifer), smoothstep(12.0, 60.0, dist));
+    // (the crown normal is folded into the visible side of the leaf first: blending a down-facing underside with an
+    // up-facing crown normal gave a sideways normal that caught the sun's specular through the leaf as white specks;
+    // a leaf lit from behind its visible face transmits, it does not reflect)
+    let Nc = Nv + Nl * (2.0 * max(-dot(Nv, Nl), 0.0));
+    o.N = normalize(Nl * (1.0 - wc) + Nc * wc);
     var col = ta.rgb * in.look.rgb;
     // sprays differ: some darker and bluer, some brighter
     let r = in.col.a;
     col *= mix(vec3f(0.78, 0.84, 0.9), vec3f(1.08, 1.06, 0.98), r);
-    o.albedo = mix(col, vec3f(luma(col)), 0.14);
+    col = mix(col, vec3f(luma(col)), 0.14);
+    var rough = leafRough(layer);
+    if (!front && layer >= ${FOLIAGE.OAK} && layer != ${FOLIAGE.DEAD}) {
+      col = mix(col * 1.3, vec3f(luma(col) * 1.3), 0.18);
+      rough = min(rough + 0.18, 0.85);
+    }
+    if (!front && layer == ${FOLIAGE.FIR}) { col = mix(col, vec3f(0.16, 0.2, 0.19), 0.3); }
+    o.albedo = col;
     // (tn.w is the height of a texel within the branchlet: the twigs under the needles sit in their shade)
     o.ao = in.col.r * mix(0.55, 1.0, smoothstep(0.62, 0.84, tn.w));
-    // a needle is a waxy cylinder: its glint is spread around the needle's axis (as on a fibre, Kajiya & Kay 1989),
-    // and a shoot holds them at every angle, so a conifer spray's sheen is a broad lobe; a flat leaf blade keeps a
-    // narrower one. (A narrow lobe over the needle normals lit single texels of the tips as white specks.)
-    o.rough = select(select(0.5, 0.72, layer <= ${3}), 0.62, layer == ${9});
-    o.param = in.look.w * mix(0.55, 1.1, tn.z) * select(1.0, 0.3, layer == ${9});
+    o.rough = rough;
+    o.param = in.look.w * mix(0.55, 1.1, tn.z) * select(1.0, 0.3, layer == ${FOLIAGE.DEAD});
     o.model = ${MODEL.FOLIAGE}.0;
   } else {
     var mat = ${MAT.BARK};
@@ -240,12 +329,12 @@ fn vegSurface(in: VOut, toEye: vec3f, dist: f32, grad: VegGrad) -> VegS {
   return o;
 }
 
-@fragment fn fs_gbuffer(in: VOut) -> GOut {
+@fragment fn fs_gbuffer(in: VOut, @builtin(front_facing) front: bool) -> GOut {
   let grad = vegGrad(in); // derivatives in uniform control flow before the LOD discard
   if (outsideLod(in.pos.xy, view.camUp.w, in.fade)) { discard; }
   let toEye = view.camPos.xyz - in.world;
   let dist = length(toEye);
-  let S = vegSurface(in, toEye / dist, dist, grad);
+  let S = vegSurface(in, toEye / dist, dist, grad, front);
   let alphaNoise = ign(in.pos.yx, view.camUp.w);
   if (S.alpha < mix(0.5 + (alphaNoise - 0.5) * 0.3, alphaNoise * 0.9 + 0.05, S.fuzz)) { discard; }
   var s = surfaceDefault();
@@ -262,8 +351,8 @@ fn vegSurface(in: VOut, toEye: vec3f, dist: f32, grad: VegGrad) -> VegS {
 }
 
 struct BakeOut { @location(0) a: vec4f, @location(1) n: vec4f }
-@fragment fn fs_bake(in: VOut) -> BakeOut {
-  let S = vegSurface(in, bk.d.xyz, 200.0, vegGrad(in));
+@fragment fn fs_bake(in: VOut, @builtin(front_facing) front: bool) -> BakeOut {
+  let S = vegSurface(in, bk.d.xyz, 200.0, vegGrad(in), front);
   var o: BakeOut;
   // depth of the surface along the frame direction, -1..1 of the bounding radius
   let z = dot(in.world - vec3f(0.0, bk.ext.z, 0.0), bk.d.xyz) / bk.ext.w;
@@ -282,6 +371,7 @@ ${WGSL_FRAME_BINDINGS}
 ${WGSL_WET}
 ${WGSL_VEG_TYPES}
 ${GROUP1}
+${WGSL_WIND}
 const F = ${IMP.F}.0;
 fn hemiEnc(d: vec3f) -> vec2f {
   let p = d.xz / (abs(d.x) + abs(d.y) + abs(d.z));
@@ -301,6 +391,10 @@ fn projectFrame(T: TypeI, frame: vec2f, q: vec3f, hx: f32) -> vec2f {
   let r = frameRight(d); let u = cross(d, r);
   return vec2f(0.5 + 0.5 * dot(q, r) / hx, 0.5 - 0.5 * dot(q, u) / halfH(T, d));
 }
+fn rowWidth(T: TypeI, row: u32) -> f32 {
+  let p = array<f32, 6>(T.prof0.x, T.prof0.y, T.prof0.z, T.prof0.w, T.prof1.x, T.prof1.y);
+  return p[min(row, 5u)];
+}
 
 struct IOut {
   @builtin(position) pos: vec4f,
@@ -313,13 +407,24 @@ struct IOut {
   @location(8) @interpolate(flat) fade: vec2f,
   @location(9) @interpolate(flat) stand: vec4f,                // depth in the stand, plant height, base height, roughness
   @location(10) @interpolate(flat) dz: vec4f,                  // shadow: direction toward the light; w: depth radius (m)
+  @location(11) dsw: vec3f,                                    // this frame's sway minus last frame's (motion vectors)
+  @location(12) bul: vec3f,                                    // the hull's bulge toward the viewer here (world m)
 }
-// The G-buffer with the impostor's own depth: each pixel sits on the baked crown surface rather than on the card.
+// The G-buffer with the impostor's own depth: each pixel sits on the baked crown surface rather than on the hull.
 struct GOutD {
   @location(0) albedo: vec4f, @location(1) normal: vec4f, @location(2) material: vec4f, @location(3) velocity: vec2f,
   @builtin(frag_depth) depth: f32,
 }
 
+// The impostor is drawn on a hull rather than a flat card: a grid of three columns by IMP.ROWS rows whose outer
+// columns follow the crown's outline (in views from the side: a cone's billboard is half empty, and every empty
+// texel still costs a shaded fragment) and whose centre column bulges toward the viewer to the crown's front
+// surface. Within the shadow cascades each pixel still moves to the crown surface baked in its frame (the
+// pixel-depth-offset of octahedral impostors, Brucks, "Octahedral Impostors", 2018), since the shadow test needs the
+// needles' own depth (with the hull's approximate depth the LOD error in motion rose from 3.1 to 3.3, scratch
+// popref.js); beyond them (fs_imp_far) the hull's depth stands, and the early depth test rejects the hidden fragments
+// of the crowns behind (a written fragment depth disables it). The hull's vertices take the wind's main bending, as
+// the mesh does.
 @vertex fn vs_imp(@builtin(vertex_index) vi: u32, @builtin(instance_index) ii: u32) -> IOut {
   var o: IOut;
   let id = vis[du.base + ii];
@@ -335,12 +440,30 @@ struct GOutD {
   var el = unrotY(eyeW, c, s);
   el = normalize(vec3f(el.x, max(el.y, 0.0), el.z) + vec3f(0.0, 1e-4, 0.0));
   let g = clamp(hemiEnc(el) * (F - 1.0), vec2f(0.0), vec2f(F - 1.0 - 1e-3));
-  // billboard in the plane facing the viewer, sized to the crown cylinder
   let rV = frameRight(el); let uV = cross(el, rV);
-  let corner = vec2f(f32(vi & 1u), f32(vi >> 1u)) * 2.0 - 1.0;
+  // (the far list, beyond the shadow cascades, draws a plain quad: there a tree is a few pixels tall and the hull's
+  // twenty triangles would cost more in rasterisation than the empty texels they save)
+  // (and a tree under some 48 pixels tall folds its hull into the same quad: the hull's other triangles collapse to
+  // nothing and are dropped before rasterisation; small triangles cost more than the empty texels they would save)
+  let quad = du._pad == 1u;
+  let depthC = max(dot(ctr - view.camPos.xyz, view.camFwd.xyz), 1.0);
+  let small = !shadow && (T.imp.z - T.imp.y) * sc * view.size.y < 96.0 * view.misc.y * depthC;
+  var col = select(vi % 3u, (vi & 1u) * 2u, quad); var row = select(vi / 3u, (vi >> 1u) * ${IMP.ROWS}u, quad);
+  if (small && !quad) { col = select(col, 0u, col == 1u); row = select(0u, ${IMP.ROWS}u, row > ${Math.floor(IMP.ROWS / 2)}u); }
   let hx = T.imp.x * 1.03 + 0.05;
-  let q = rV * (corner.x * hx) + uV * (corner.y * halfH(T, el));
-  let p = ctr + rotY(q * sc, c, s);
+  let hy = halfH(T, el);
+  let side = 1.0 - sat(el.y * 2.5);
+  let wr = select(mix(1.0, rowWidth(T, row), side), 1.0, quad || small);
+  let corner = vec2f((f32(col) - 1.0) * wr, f32(row) / ${IMP.ROWS}.0 * 2.0 - 1.0);
+  let bulge = select(0.0, 0.7 * wr * hx, col == 1u && !shadow);
+  let q = rV * (corner.x * hx) + uV * (corner.y * hy) + el * bulge;
+  // world position with the wind's main bending (about the plant's base, as on the mesh)
+  let lp = rotY(q * sc, c, s) + vec3f(0.0, cy * sc, 0.0);
+  let H = T.imp.z * sc; let seed = fract(I.b.z); let t = view.camPos.w;
+  let p = I.a.xyz + bendKeep(lp, mainSway(lp.y, H, seed, I.a.xyz, t));
+  let pPrev = I.a.xyz + bendKeep(lp, mainSway(lp.y, H, seed, I.a.xyz, t - view.camFwd.w));
+  o.dsw = p - pPrev;
+  o.bul = rotY(el * (bulge * sc), c, s);
   var f0 = round(g); // shadow silhouette from the nearest grid frame along the light direction
   if (!shadow) {
     let cell = floor(g); let f = g - cell;
@@ -365,7 +488,7 @@ struct GOutD {
   o.look = vec4f(treeTint(I.b.w), T.look.w);
   o.stand = vec4f(floor(I.b.z) / 7.0, T.imp.z * sc, I.a.y, T.misc.z);
   o.fade = lodInterval(id);
-  // the bake's depth radius (trees.js: hypot(crown radius, half height)), for the per-pixel depth offset
+  // the bake's depth radius (trees.js: hypot(crown radius, half height)), for the shadow caster's depth offset
   o.dz = vec4f(eyeW, length(vec2f(T.imp.x, (T.imp.z - T.imp.y) * 0.5)) * sc);
   o.pos = view.viewProj * vec4f(p, 1.0);
   return o;
@@ -386,13 +509,6 @@ fn impNormal(fr: f32, uv: vec2f, layer: i32, lvl: f32) -> vec4f {
 
 // One of the three nearest frames per pixel, chosen with probability equal to its weight; the temporal filter
 // blends them. Two texture reads per pixel.
-// Depth: each pixel is moved off the card to the crown surface baked in its frame (normal.z, along the frame's
-// direction, in units of the depth radius): the pixel-depth-offset of octahedral impostors (Brucks, "Octahedral
-// Impostors", shaderbits.com 2018). The deferred passes then shade and shadow the impostor where the mesh's needles
-// were: with a flat card the sun's shadow map (casters on their own plane) cut every crown into a lit and a dark half
-// along the line where the two planes cross, so a tree changed brightness when it swapped LOD (research.md, sec. 4).
-// Beyond the last shadow cascade (fs_imp_far) no shadow map reaches the impostor and the card's own depth is kept: a
-// written depth turns off early depth testing, which cost ~0.6 ms at native 4K over a forested hillside.
 fn impShade(in: IOut, offset: bool) -> GOutD {
   if (outsideLod(in.pos.xy, view.camUp.w, in.fade)) { discard; }
   let pick = ign(vec2f(-in.pos.y, in.pos.x), view.camUp.w + 7.0);
@@ -406,18 +522,21 @@ fn impShade(in: IOut, offset: bool) -> GOutD {
   var s = surfaceDefault();
   s.albedo = a.rgb * in.look.rgb;
   s.N = rotY(octDecode(n.xy * 2.0 - 1.0), in.rot.x, in.rot.y);
-  let ps = in.world + normalize(view.camPos.xyz - in.world) * select(0.0, (n.z * 2.0 - 1.0) * in.dz.w, offset);
+  // depth: the baked crown surface (in units of the depth radius along the frame's direction, measured from the
+  // plane through the crown's centre: the hull's bulge taken out), or the hull's own
+  let ps = select(in.world, in.world - in.bul + normalize(view.camPos.xyz - in.world) * ((n.z * 2.0 - 1.0) * in.dz.w), offset);
   // the mesh's own foliage roughness and translucency (types misc.z, look.w; see vegSurface)
   s.roughness = in.stand.w; s.ao = n.w * standAO(in.stand.xy, ps.y - in.stand.z); s.model = ${MODEL.FOLIAGE}.0; s.param = in.look.w;
-  let g = packG(wetten(s, ps, false), velocityFrom(view.viewProjNJ * vec4f(ps, 1.0), view.prevViewProjNJ * vec4f(ps, 1.0)));
+  let g = packG(wetten(s, ps, false), velocityFrom(view.viewProjNJ * vec4f(ps, 1.0), view.prevViewProjNJ * vec4f(ps - in.dsw, 1.0)));
   let c = view.viewProj * vec4f(ps, 1.0);
   return GOutD(g.albedo, g.normal, g.material, g.velocity, sat(c.z / c.w));
 }
 @fragment fn fs_imp(in: IOut) -> GOutD { return impShade(in, true); }
 @fragment fn fs_imp_far(in: IOut) -> GOut { let g = impShade(in, false); return GOut(g.albedo, g.normal, g.material, g.velocity); }
 // shadow casters: the frame nearest the light, coverage and baked depth, so the crown casts from its sunward surface
-// as the mesh does (same pixel-depth-offset as fs_imp). Written depth gets no rasterizer bias: the caster is pushed
-// back from the light by a texel and a half of the cascade (orthographic: viewProj[0][0] = 1 / half width).
+// as the mesh does (the per-pixel depth offset of Brucks 2018). Written depth gets no rasterizer bias: the caster is
+// pushed back from the light by a texel and a half of the cascade (orthographic: viewProj[0][0] = 1 / half width).
+// (Shadow views draw the hull without its bulge: the baked depth is measured from the frame's plane through the centre.)
 @fragment fn fs_imp_shadow(in: IOut) -> @builtin(frag_depth) f32 {
   if (outsideLod(in.pos.xy, 0.0, in.fade)) { discard; }
   let layer = i32(in.rot.w);
@@ -436,7 +555,7 @@ fn impShade(in: IOut, offset: bool) -> GOutD {
 const CULL_WGSL = /* wgsl */`
 ${WGSL_COMMON}
 ${WGSL_VEG_TYPES}
-struct CullU { cam: vec4f, k: vec4f, n: vec4u, planes: array<vec4f, 30>, pvp: mat4x4f, occ: vec4f }   // occ: proj x, y scale, enabled, margin
+struct CullU { cam: vec4f, k: vec4f, n: vec4u, planes: array<vec4f, 30>, pvp: mat4x4f, occ: vec4f, ext: vec4f }   // occ: proj x, y scale, enabled, margin; ext.x: the second cascade's far split (m)
 @group(0) @binding(0) var<uniform> cu: CullU;
 @group(0) @binding(1) var<storage, read> inst: array<Inst>;
 @group(0) @binding(2) var<storage, read_write> vis: array<u32>;
@@ -463,19 +582,19 @@ fn occluded(ctr: vec3f, rad0: f32) -> bool {
   let m = min(min(textureLoad(hiz, a, li).r, textureLoad(hiz, vec2i(b.x, a.y), li).r), min(textureLoad(hiz, vec2i(a.x, b.y), li).r, textureLoad(hiz, b, li).r));
   return c.z / wn < m;
 }
-// main-view impostors beyond the shadow cascades (cu.cam.w): the slot of view 1 / LOD 0, unused by the cascades,
-// and the last block of vis (trees.js farBlock)
-const FAR_BLOCK = ${1 + 3 + 2 * (VEG_VIEWS - 1)}u;
+// main-view impostors beyond the shadow cascades (cu.cam.w): their own slots after every view's, and the last block
+// of vis (trees.js farBlock)
+const FAR_BLOCK = ${1 + 3 * VEG_VIEWS}u;
 fn emitFar(t: u32, i: u32, off: u32) {
-  let slot = (cu.n.z + t) * 3u;
+  let slot = (${VEG_VIEWS}u * cu.n.z + t) * 3u;
   let k = atomicAdd(&args[slot * 5u + 1u], 1u);
   vis[FAR_BLOCK * cu.n.x + off + k] = i;
 }
 fn emit(v: u32, t: u32, l: u32, i: u32, off: u32) {
   let slot = (v * cu.n.z + t) * 3u + l;
   let k = atomicAdd(&args[slot * 5u + 1u], 1u);
-  // Block 0 holds cutoffs, 1..3 main LODs, then two caster lists per cascade.
-  vis[(1u + 2u * v + l) * cu.n.x + off + k] = i;
+  // Block 0 holds cutoffs, then three lists (full, reduced, impostor) per view: the main one and each cascade.
+  vis[(1u + 3u * v + l) * cu.n.x + off + k] = i;
 }
 fn remaining(dist: f32, centre: f32, width: f32, scale: f32) -> f32 {
   return sat(0.5 + (centre * scale - dist) / max(width * scale, 1.0));
@@ -484,15 +603,16 @@ fn lodCutoffs(T: TypeI, dist: f32, size: f32, hasImp: bool) -> u32 {
   // Authored bands and widths are in metres. Quality and plant size are independent of render resolution.
   var scales = vec2f(cu.k.z);
   if (hasImp) { scales = cu.k.xy * clamp(size, 0.8, 1.35); }
+  // full mesh, then the reduced one (the same layout thinned, treegen.js), then the impostor or nothing; the shadow
+  // casters follow the same cutoffs (GROUP1 lodInterval)
   let full = remaining(dist, T.lod.x, T.lod.z, scales.x);
-  // lod.y < lod.x: full mesh straight to the impostor in the main view (trees.js), no reduced band between them;
-  // lod.y is then where the shadow caster changes from the reduced mesh to the impostor
-  let direct = T.lod.y < T.lod.x;
-  let second = remaining(dist, T.lod.y, T.lod.w, select(scales.y, scales.x, direct));
-  let reduced = select(second, full, direct);
-  // Trees with an impostor cast reduced-mesh shadows near, impostor shadows beyond (with the same dither as the view).
-  let caster = select(reduced, select(full, second, direct), hasImp);
-  return pack4x8unorm(vec4f(full, reduced, caster, 0.0));
+  let reduced = max(full, remaining(dist, T.lod.y, T.lod.w, scales.y));
+  // the second cascade serves receivers out to its far split (cu.ext.x); a tree past 0.4 of that casts there as the
+  // reduced mesh, faded over a band as wide as the view's switch (the full mesh's dappled self-shadowing matters on
+  // the nearest crowns; full meshes in the whole cascade tripled its cost; switching at 0.6 instead of 0.4 cost 0.05 ms
+  // more at 1080p for a forest LOD error of 2.86 against 2.91)
+  let c1 = select(full, min(full, remaining(dist, cu.ext.x * 0.4, T.lod.z, 1.0)), hasImp);
+  return pack4x8unorm(vec4f(full, reduced, c1, 0.0));
 }
 @compute @workgroup_size(64) fn cull(@builtin(global_invocation_id) gid: vec3u) {
   let i = gid.x;
@@ -531,8 +651,13 @@ fn lodCutoffs(T: TypeI, dist: f32, size: f32, hasImp: bool) -> u32 {
       if (m1) { emit(v, t, 1u, i, off); }
       if (m2) { if (cu.cam.w > 0.0 && dist > cu.cam.w) { emitFar(t, i, off); } else { emit(v, t, 2u, i, off); } }
     } else {
-      if (cuts.z > 0.0) { emit(v, t, 1u, i, off); }
-      if (hasImp && cuts.z < 1.0) { emit(v, t, 2u, i, off); }
+      // the two coarse cascades draw the reduced mesh where the view has the full one (lodInterval widens its band)
+      let fullV = select(cuts.x, cuts.z, v == 2u);
+      if (v < 3u) {
+        if (fullV > 0.0) { emit(v, t, 0u, i, off); }
+        if (fullV < cuts.y) { emit(v, t, 1u, i, off); }
+      } else if (cuts.y > 0.0) { emit(v, t, 1u, i, off); }
+      if (m2) { emit(v, t, 2u, i, off); }
     }
   }
 }`;
@@ -562,4 +687,4 @@ const HIZ_DOWN_WGSL = /* wgsl */`
   textureStore(dst, vec2i(g.xy), vec4f(m, 0.0, 0.0, 0.0));
 }`;
 
-export { IMP, MAX_TYPES, VEG_VIEWS, VEG_WGSL, IMP_WGSL, CULL_WGSL, HIZ0_WGSL, HIZ_DOWN_WGSL };
+export { IMP, MAX_TYPES, VEG_VIEWS, TYPE_FLOATS, VEG_WGSL, IMP_WGSL, CULL_WGSL, HIZ0_WGSL, HIZ_DOWN_WGSL };

@@ -427,6 +427,7 @@ fn traceWorld(ro: vec3f, rd: vec3f) -> vec3f {
       else if (zone == ${ZONE.TEX}) { ca = vec3f(0.23); cf = 0.04; }
       else if (zone == ${ZONE.TEXMETAL}) { ca = vec3f(0.22); cf = 0.6; }
       else if (zone == ${ZONE.CHROME}) { ca = vec3f(0.7); cf = 0.94; }
+      else if (zone == ${ZONE.MIRROR}) { ca = vec3f(0.02); cf = 0.86; }        // silvered glass (mirrors.js)
       else if (zone == ${ZONE.GLASS}) { ca = vec3f(0.006); cf = 0.04; }
       else if (zone == ${ZONE.CARBON}) { ca = vec3f(0.017); cf = 0.04; }
       else if (zone == ${ZONE.HEADLIGHT}) { ca = vec3f(0.5); ce = vec3f(0.86, 0.93, 1.0) * mix(600.0, 40000.0, lamps * lamps); }

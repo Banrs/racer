@@ -11,7 +11,7 @@ import { SM } from './static.js';
 
 // See-through or cut-out materials stay out of the hierarchy: a ray would stop at their whole card.
 const SKIP = new Set([SM.FENCE, SM.SCREENGLASS, SM.SEATBACK, SM.SEATPAN, SM.FIGURE, SM.CLOTH, SM.PERSON]);
-const LEAF = 4, LEAF_MAX = 8, BINS = 12;
+const LEAF = 4, LEAF_MAX = 8, BINS = 16;
 const MIN_WIDTH = 0.025;        // metres: narrower triangles are left out of the venue hierarchy
 
 // Binned surface-area-heuristic build over n boxes (bmin / bmax: 3 floats each). Returns the node records and the
@@ -43,14 +43,18 @@ function buildBvh(n, bmin, bmax) {
     nf[no] = x0; nf[no + 1] = y0; nf[no + 2] = z0; nf[no + 4] = x1; nf[no + 5] = y1; nf[no + 6] = z1;
     let mid = -1;
     if (count > LEAF) {
-      let ext = c1x - c0x, cmin = c0x, C = cx;
-      if (c1y - c0y > ext) { ext = c1y - c0y; cmin = c0y; C = cy; }
-      if (c1z - c0z > ext) { ext = c1z - c0z; cmin = c0z; C = cz; }
-      if (ext > 1e-7) {
+      // the cheapest plane over all three axes (binned SAH as in Wald, "On fast Construction of SAH-based Bounding
+      // Volume Hierarchies", 2007, which bins every axis; the longest axis alone missed the better plane in a car's
+      // cabin and among the stands, where the geometry is layered across the long axis)
+      let best = Infinity, split = -1, C = cx, cmin = 0, scale = 0;
+      const lo = [c0x, c0y, c0z], hi = [c1x, c1y, c1z], CS = [cx, cy, cz];
+      for (let axis = 0; axis < 3; axis++) {
+        const ext = hi[axis] - lo[axis];
+        if (!(ext > 1e-7)) continue;
+        const A = CS[axis], amin = lo[axis], sc = BINS / ext;
         bc.fill(0); b0.fill(Infinity); b1.fill(-Infinity);
-        const scale = BINS / ext;
         for (let i = start; i < end; i++) {
-          const t = order[i], o = t * 3, b = Math.min(BINS - 1, ((C[t] - cmin) * scale) | 0), q = b * 3;
+          const t = order[i], o = t * 3, b = Math.min(BINS - 1, ((A[t] - amin) * sc) | 0), q = b * 3;
           bc[b]++;
           if (bmin[o] < b0[q]) b0[q] = bmin[o]; if (bmin[o + 1] < b0[q + 1]) b0[q + 1] = bmin[o + 1]; if (bmin[o + 2] < b0[q + 2]) b0[q + 2] = bmin[o + 2];
           if (bmax[o] > b1[q]) b1[q] = bmax[o]; if (bmax[o + 1] > b1[q + 1]) b1[q + 1] = bmax[o + 1]; if (bmax[o + 2] > b1[q + 2]) b1[q + 2] = bmax[o + 2];
@@ -63,24 +67,23 @@ function buildBvh(n, bmin, bmax) {
           cnt += bc[s]; ln[s] = cnt; la[s] = cnt ? area(ax, ay, az, bx, by, bz) : 0;
         }
         ax = ay = az = Infinity; bx = by = bz = -Infinity; cnt = 0;
-        let best = Infinity, split = -1;
         for (let s = BINS - 1; s > 0; s--) {
           const q = s * 3;
           if (bc[s]) { ax = Math.min(ax, b0[q]); ay = Math.min(ay, b0[q + 1]); az = Math.min(az, b0[q + 2]); bx = Math.max(bx, b1[q]); by = Math.max(by, b1[q + 1]); bz = Math.max(bz, b1[q + 2]); }
           cnt += bc[s];
           if (!cnt || !ln[s - 1]) continue;
           const cost = la[s - 1] * ln[s - 1] + area(ax, ay, az, bx, by, bz) * cnt;
-          if (cost < best) { best = cost; split = s; }
+          if (cost < best) { best = cost; split = s; C = A; cmin = amin; scale = sc; }
         }
-        if (split > 0 && (count > LEAF_MAX || best < count * area(x0, y0, z0, x1, y1, z1))) {
-          let i = start, j = end - 1;
-          while (i <= j) {
-            const t = order[i];
-            if (Math.min(BINS - 1, ((C[t] - cmin) * scale) | 0) < split) i++;
-            else { order[i] = order[j]; order[j] = t; j--; }
-          }
-          mid = i;
+      }
+      if (split > 0 && (count > LEAF_MAX || best < count * area(x0, y0, z0, x1, y1, z1))) {
+        let i = start, j = end - 1;
+        while (i <= j) {
+          const t = order[i];
+          if (Math.min(BINS - 1, ((C[t] - cmin) * scale) | 0) < split) i++;
+          else { order[i] = order[j]; order[j] = t; j--; }
         }
+        mid = i;
       }
       // everything piled on one spot, or no plane worth taking on a large node: halve it as it lies
       if (mid < 0 && count > LEAF_MAX) mid = start + (count >> 1);

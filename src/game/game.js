@@ -586,14 +586,16 @@ class Game {
   // is clearly seen, at roughly half its contrast: an optical depth of about 0.5-0.7 along that line, a mean
   // extinction near 0.02 /m, some 0.1 /m in the first metres behind the car; the field's accumulated mist washes out
   // the gantry 150-200 m down the straight without hiding its shape (optical depth 1.5-2). A field of 3 phi / d per
-  // volume fraction phi of drops of diameter d (extinction efficiency 2) makes that, at 250 km/h, about 35 m^2/s of
-  // fine mist (40 um) and 25 m^2/s of coarse (0.25 mm) per car, tyres and floor together: 0.12% and 0.6% of the water
-  // they sweep. Atomisation grows with the air's shear on the drops (the Weber number, rho_a U^2 d / sigma), so with
-  // speed: the shares scale with U.
+  // volume fraction phi of drops of diameter d (extinction efficiency 2) makes that, at 250 km/h, about 7 m^2/s of
+  // fine mist (40 um) and 7 m^2/s of coarse (0.25 mm) per car, tyres and floor together: 0.025% and 0.16% of the water
+  // they sweep. (A plume of cross-section A carried off at U holds sigma = Q / (A U): 14 m^2/s through some 13 m^2 at
+  // 69 m/s is 0.015 /m, 0.6 over 40 m.) Measured in the game, 25-32 m behind a car, scaled to 250 km/h: an optical
+  // depth of 0.5-0.75 to it along the driver's eye line (RB17 and 499P in a race pack). Atomisation grows with the air's shear on the drops (the Weber number,
+  // rho_a U^2 d / sigma), so with speed: the shares scale with U.
   _effects(dt) {
     const fx = this.fx;
     if (!fx || dt <= 0) return;
-    const F_FINE = 0.0012, F_COARSE = 0.006, D_FINE = 40e-6, D_COARSE = 250e-6, U_REF = 70;
+    const F_FINE = 0.00025, F_COARSE = 0.0016, D_FINE = 40e-6, D_COARSE = 250e-6, U_REF = 70;
     // The floor lifts water by its suction, which goes with the dynamic pressure under it, v^2 (lane C's source: an
     // estimated 15% of the film under the diffuser's exit width at 250 km/h), and its underfloor shear tears it finer
     // than a tread does (an estimated 1.5 times the tyres' shares). The 2026 rules took the floor's ground effect down
@@ -606,8 +608,11 @@ class Game {
     // metres: an optical depth of about 0.7 across a cloud 4 m high, 2.8 m^2 of cross-section per metre of the car's
     // path, 230 m^2/s from the two wheels at 83 m/s). Grains of about 20 um (3 / (rho d) = 57 m^2 per kg of quartz-
     // density grains): some 2 kg/s a wheel. It goes with the tread's kinetic energy, U^2, and a wet bed gives mud and
-    // clods rather than dust. A gravel trap's washed stones carry fewer fines (taken as 0.6).
-    const DUST_REF = 115, DUST_PER_KG = 57;
+    // clods rather than dust. A gravel trap's washed stones carry fewer fines (taken as 0.6). The tread throws more than
+    // the fines: a loam topsoil is some 40% sand to 60% silt and clay (the USDA texture triangle), and turf and grit go
+    // with it; sand grains of tenths of a millimetre stop within metres of air too, so all of it pushes the air up with
+    // the dust (the source's mass, three times the fines', an estimate).
+    const DUST_REF = 115, DUST_PER_KG = 57, THROWN = 3;
     const cars = this.race.cars, cw = this.camera.world, cx = cw[12], cy = cw[13], cz = cw[14], acc = this._fxAcc;
     const wet = this.wet || 0;                          // water on the track (main.js sets it from the weather)
     // Standing water: Symonds (2022) works his figures for 2.5 mm, and Pirelli's full wet clears 65 L/s per tyre at
@@ -707,7 +712,7 @@ class Game {
           const ke = (sp / 83) ** 2, dry = 1 - 0.85 * wk;
           const qd = DUST_REF * ke * (sf === 3 ? 0.6 : 1) * dry * dt;
           if (near) {
-            fx.media(w.cx, w.cy, w.cz, v[0], v[1], v[2], f, u, r, tw / 2 + 0.15, 0.6, 1.0, sf === 3 ? [0, 0, 0, qd, 0, 0] : [0, 0, 0, 0, qd, 0], 2 + Math.ceil(12 * lod), qd / DUST_PER_KG);
+            fx.media(w.cx, w.cy, w.cz, v[0], v[1], v[2], f, u, r, tw / 2 + 0.15, 0.6, 1.0, sf === 3 ? [0, 0, 0, qd, 0, 0] : [0, 0, 0, 0, qd, 0], 2 + Math.ceil(12 * lod), THROWN * qd / DUST_PER_KG);
             // the coarse fraction as bodies: a gravel bed throws stones, a verge cuttings and clods, more the faster the
             // tread (a few hundred a second a wheel at 300 km/h: an estimate from the footage)
             let a = acc[i * 4 + k] + (sf === 3 ? 6 : 5) * sp * clamp((sp - 3) / 10, 0.15, 1) * lod * dt;

@@ -1034,8 +1034,8 @@ fn histCR(uv: vec2f) -> vec4f {
     on = select(hn, min(hn + 1.0, mix(64.0, 3.0, rej * rej)), isNew);
     w = select(w, max(w, 1.0 / on), isNew);
     // (history that held no sky is dropped, judged by the texel the reprojection lands in: a bilinear blend of the
-    // flag along a silhouette replaced most of the sky's history there every frame, and the rim of sky along every
-    // ridge and tree line flickered with the march's noise; the running mean then restarts from this sample)
+    // flag along a silhouette would replace most of the sky's history there every frame, and the rim of sky along
+    // every ridge and tree line would flicker with the march's noise; the running mean then restarts from this sample)
     if (skyLike && hN.b < 0.5) { w = 1.0; on = 1.0; }
     oc = mix(hist, cur, w);
     od = select(hd, cd.r, isNew);

@@ -213,8 +213,8 @@ ${WGSL_DDGI_SAMPLE}
 // luminance difference measured against the expected noise there: SVGF's variance-guided edge-stopping function
 // (Schied et al., HPG 2017, eq. 3 with sigma_l = 4, the variance prefiltered by a 3 x 3 Gaussian), so a texel whose
 // history has converged keeps its own detail (a soffit's shadow line, the light pooled under a car) while one that is
-// still noisy (just uncovered, or on the move) is spread over the whole footprint. The spread used to be the same
-// everywhere: the converged light was blurred for nothing and the fresh noise not enough.
+// still noisy (just uncovered, or on the move) is spread over the whole footprint. A uniform spread would blur the
+// converged light for nothing and spread the fresh noise too little.
 const BLUR_CS = /* wgsl */`
 ${WGSL_VIEW}
 ${WGSL_COMMON}
@@ -382,9 +382,9 @@ class GI {
       return;
     }
     // (the history is also void when last frame did not trace: on High and Medium the temporal texture holds the
-    // probes' mirror visibility instead. At speed the blend rises to a quarter, no longer 0.4: the history length and
-    // the variance-guided spread now take care of what the motion uncovers, and 0.4 left the light as noisy as two
-    // and a half frames of rays whenever the car moved.)
+    // probes' mirror visibility instead. At speed the blend rises to a quarter: the history length and the
+    // variance-guided spread take care of what the motion uncovers, and a blend of 0.4 would leave the light as
+    // noisy as two and a half frames of rays whenever the car moved.)
     const fresh = reset || !this.tracedLast;
     this.tracedLast = true;
     gpu.device.queue.writeBuffer(this.ubo, 0, new Float32Array([fresh ? 1 : 0.06, 3, 0.25, 32, this.gPrior ? 1 : 0, 0, 0, 0]));

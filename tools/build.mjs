@@ -6,7 +6,7 @@
 //
 //   --out        output file (default: Alpenglow.html at the repository root)
 //   --carassets  use this file as world/carassets.js instead of src/world/carassets.js (another set of car models)
-//   --single-player  no Multiplayer on the title menu (a copy that cannot reach a race server: the claude.ai artifact)
+//   --single-player  no Multiplayer on the title menu (for a hosted copy that cannot reach a race server)
 //                    and no embedded race server
 //   --check      build in memory and exit 1 if the file on disk differs semantically (ignoring raw deflate bytes)
 //

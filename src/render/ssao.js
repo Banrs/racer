@@ -33,9 +33,9 @@ fn viewPos(pix: vec2i, full: vec2f) -> vec3f {
   if (rpx < 3.0) { return vec4f(1.0, dist, octEncode(Nw)); }
   // slice rotation and step offset: two independent numbers per pixel and frame, low-discrepancy over the frames
   // (common.js ldNoise2). GTAO takes its rotation and its step offset as two separate spatial and temporal sequences
-  // (Jimenez et al. 2016: six rotations, four offsets); the offset here was the rotation scaled (n1 * 7.31) plus a
-  // little white noise, so the pairs a pixel took over the frames lay along a line rather than over the square, and
-  // the denoiser's history converged to a pattern of its own.
+  // (Jimenez et al. 2016: six rotations, four offsets). An offset derived from the rotation (scaled, plus a little
+  // white noise) would put the pairs a pixel takes over the frames along a line rather than over the square, and
+  // the denoiser's history would converge to a pattern of its own.
   let nn = ldNoise2(in.pos.xy, view.camUp.w);
   let n1 = nn.x; let n2 = nn.y;
   let maxP = vec2i(full) - vec2i(1);

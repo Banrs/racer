@@ -952,7 +952,7 @@ class Car {
     return this.p.tire.mu / this.p.dryTireMu * this.gripScale < 0.95;
   }
 
-  // F1 rear safety lights (FIA C14.3 / B1.5.5; research/f1/specs.md §4). The main light and both endplate LEDs show
+  // F1 rear safety lights (FIA C14.3 / B1.5.5). The main light and both endplate LEDs show
   // one state. Steady: wet tyres/conditions, below 20 km/h on track, pit limiter. The energy patterns are about
   // the car slowing unexpectedly at FULL THROTTLE, so they only run with the pedal flat: rapid flashing while the
   // MGU-K recharges (superclipping), two flashes when it neither deploys nor recharges, one flash when it deploys

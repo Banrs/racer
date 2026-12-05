@@ -421,8 +421,8 @@ struct GOutD {
 // texel still costs a shaded fragment) and whose centre column bulges toward the viewer to the crown's front
 // surface. Within the shadow cascades each pixel still moves to the crown surface baked in its frame (the
 // pixel-depth-offset of octahedral impostors, Brucks, "Octahedral Impostors", 2018), since the shadow test needs the
-// needles' own depth (with the hull's approximate depth the LOD error in motion rose from 3.1 to 3.3, scratch
-// popref.js); beyond them (fs_imp_far) the hull's depth stands, and the early depth test rejects the hidden fragments
+// needles' own depth (with the hull's approximate depth the LOD error in motion rises from 3.1 to 3.3);
+// beyond them (fs_imp_far) the hull's depth stands, and the early depth test rejects the hidden fragments
 // of the crowns behind (a written fragment depth disables it). The hull's vertices take the wind's main bending, as
 // the mesh does.
 @vertex fn vs_imp(@builtin(vertex_index) vi: u32, @builtin(instance_index) ii: u32) -> IOut {

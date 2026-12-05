@@ -416,8 +416,8 @@ class DDGI {
   constructor() {
     this.enabled = false; this.cascades = 0; this.rows = 1;
     // Most history kept per update: 0.97, the hysteresis of Majercik et al. 2019 (and RTXGI's default). At 0.93 each
-    // update of 64 rays moved a probe by 7% of its own noise, every probe of a band in the same frame, so the light
-    // under a stand's roof stepped as the band swept the grid: the crawl under the soffits. 0.97 leaves the steps 43%
+    // update of 64 rays moves a probe by 7% of its own noise, every probe of a band in the same frame, so the light
+    // under a stand's roof steps as the band sweeps the grid: a crawl under the soffits. 0.97 leaves the steps 43%
     // as large and the noise that persists 65% (its variance goes as (1 - h) / (1 + h)). A probe is updated every 4
     // (High), 8 (Medium) or 16 (Low) frames, so it remembers about 130, 270 or 530 frames; a change of the light at a
     // stroke (sun for moon, a jump in the time of day) replaces the history outright (replaceAll), and a new probe

@@ -19,10 +19,10 @@ test('near cars and projected opponents select body and wheel detail across rend
   const view = { world: m4.create(), proj: m4.create(), pos: [0, 0, 0], data: [], planes: [], planeCount: 0 };
   view.proj[5] = 2;
   for (const [outH, height, expected] of [
-    [360, 126, [2, 0, 0, 2]],
-    [1080, 378, [2, 0, 0, 1]],
-    [1080, 1080, [2, 0, 0, 1]],
-    [1080, 1620, [1, 0, 0, 1]],
+    [360, 126, [1, 0, 0, 1]],
+    [1080, 378, [1, 0, 0, 1]],
+    [1080, 1080, [1, 0, 0, 1]],
+    [1080, 1620, [1, 0, 0, 0]],
   ]) {
     view.height = height;
     cars.prepare({ outH, shadows: { views: [] } }, view);
@@ -31,14 +31,14 @@ test('near cars and projected opponents select body and wheel detail across rend
 });
 
 test('distance and projected size have separate entry and exit thresholds', () => {
-  assert.equal(carLod(17, 20, 2), 2);
-  assert.equal(carLod(18, 20, 0), 0);
-  assert.equal(carLod(19, 20, 0), 2);
-  assert.equal(carLod(30, 250, 2), 0);
-  assert.equal(carLod(30, 225, 0), 0);
-  assert.equal(carLod(30, 224, 0), 1);
-  assert.equal(carLod(40, 80, 1), 1);
-  assert.equal(carLod(40, 80, 2), 2);
+  assert.equal(carLod(17, 10, 2), 2);
+  assert.equal(carLod(18, 10, 0), 0);
+  assert.equal(carLod(19, 10, 0), 2);
+  assert.equal(carLod(30, 135, 2), 0);
+  assert.equal(carLod(30, 120, 0), 0);
+  assert.equal(carLod(30, 119, 0), 1);
+  assert.equal(carLod(40, 17, 1), 1);
+  assert.equal(carLod(40, 17, 2), 2);
 });
 
 test('far shadow cascades use car LOD 2 while near cascades keep 0 or 1', (t) => {

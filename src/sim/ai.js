@@ -64,7 +64,7 @@ class AIDriver {
     this.caution = 0;              // 0..1 extra margin in traffic (the race raises it for the opening corners)
     this.passSide = 0; this.passTarget = -1; this.passT = 0; this.passCool = 0; this.stalkOf = -1;
     this.committed = false; this.evading = false;     // pass state: committed alongside at turn-in / avoiding
-    this.edge = 0; this.edgeOf = -1; this.weave = 0;                  // how much quicker than the car ahead I have been (m/s, smoothed)
+    this.edge = 0; this.edgeOf = -1; this.weave = 0;                  // how much quicker than the car ahead this car has been (m/s, smoothed)
     this.defendMoved = false; this.defendWant = 0;
     this.chaserOf = -1; this.chaserT = 0; this.chaserEdge = 0; this.concedeTo = -1; this._liftFor = false;
     this.err = null; this.errCool = 5;                // current small mistake, and time until the next may start
@@ -76,7 +76,7 @@ class AIDriver {
     this._clock = 0;
     this._late = null;             // attacking braking profile (built on first use)
     this._fr = {}; this._fo = {}; this._tri = { d0: 0, hx: 0, hz: 0, lab: 1 };
-    this._trailV = new Float32Array(64); this._trailS = new Float64Array(64).fill(-1e9);   // my speed over the last 256 m (4 m bins)
+    this._trailV = new Float32Array(64); this._trailS = new Float64Array(64).fill(-1e9);   // this car's speed over the last 256 m (4 m bins)
   }
 
   // Call when the car has been re-placed (respawn) or control is handed over.
@@ -144,7 +144,7 @@ class AIDriver {
     return { side: 0, dist: 1e9 };
   }
 
-  // Perceived speed / longitudinal acceleration of car o, lagging the truth by my reaction time.
+  // Perceived speed / longitudinal acceleration of car o, lagging the truth by the driver's reaction time.
   _perceive(o, vl, aLong, dt) {
     let m = this._seen.get(o.index);
     if (!m || this._clock - m.t > 1) { m = { v: vl, a: aLong > 0 ? aLong : 0, t: this._clock }; this._seen.set(o.index, m); }
@@ -169,7 +169,7 @@ class AIDriver {
     tr.frame(s, fr);
     const latUse = clamp(Math.abs(av * car.angVel[1]) / Math.max(1, line.brakeDecel(av, s, 1)), 0, 0.95);
     const longK = Math.sqrt(1 - latUse * latUse);
-    // what I can count on under braking right now: a little under the limit, less in a tow, less while cornering
+    // the deceleration this car can count on right now: a little under the limit, less in a tow, less while cornering
     const dfLoss = car.dirtyAir || 0;   // downforce lost in the wake (race.js wake())
     const aMe = line.brakeDecel(av, s, 0.92 * this.brakeK, 1 - dfLoss) * longK;
     const sideGap = 0.45 + 0.005 * av + 0.35 * this.caution; // body-to-body room left to a car alongside (m)
@@ -196,7 +196,7 @@ class AIDriver {
         const vl = o.forwardSpeed > 0 ? o.forwardSpeed : 0;
         if (ds < 0 && -ds < nbGap && -ds < Math.max(av, 10) * 1.2) { nearBehind = o; nbGap = -ds; }
         const closing = av - vl;
-        // its lateral speed across the road where IT is (in my frame, a car ahead in a corner would seem to slide sideways)
+        // its lateral speed across the road where IT is (in this car's frame, a car ahead in a corner would seem to slide sideways)
         const fo = this._fo;
         tr.frame(o.s, fo);
         const oLat = o.vel[0] * fo.lx + o.vel[2] * fo.lz;
@@ -205,7 +205,7 @@ class AIDriver {
         const alongside = ds > -reachB && ds < reachF && add >= wPair * 0.62;
         if (alongside) {
           alongsideAny = alongsideAny || (ds > -lPair && ds < lPair);
-          // its lateral position a moment from now if it is coming my way (never squeeze; get out of the way)
+          // its lateral position a moment from now if it is coming this way (never squeeze; get out of the way)
           const toward = dd > 0 ? -(oLat - myLat) : oLat - myLat;
           let od = o.d + (toward > 0 ? (dd > 0 ? -1 : 1) * Math.min(toward * 0.3, 1) : 0);
           // and never less than a car's room to the edge of the road: a car pushed wide still gets its lane back
@@ -223,8 +223,8 @@ class AIDriver {
           if (!mine && turnInSoon && ds > lPair * 0.55 && ds < lPair + 0.8 && !formation && vl - 1.5 < yieldV) yieldV = vl - 1.5;
         }
         if (ds > (alongside ? lPair * 0.9 : 0)) {
-          // will my path run through where that car is, or where it is heading?
-          // (going past it: where I am aiming, beside it - not the offset carried along a line that sweeps across)
+          // will this car's path run through where that car is, or where it is heading?
+          // (going past it: the point aimed for, beside it - not the offset carried along a line that sweeps across)
           const passing = this.passSide !== 0 && this.passTarget === o.index;
           let myD = formation ? this.formD : this._targetD(o.s);
           if (passing && !formation) {
@@ -233,32 +233,32 @@ class AIDriver {
           }
           const tArr = closing > 0.5 ? Math.min(1.2, Math.max(0, ds - lPair) / closing) : 0;
           const oPred = clamp(o.d + oLat * tArr, line.minAt(o.s) - 0.5, line.maxAt(o.s) + 0.5);
-          const wPath = wPair + 0.3 + 0.04 * (closing > 0 ? closing : 0);     // more room the faster I come past
+          const wPath = wPair + 0.3 + 0.04 * (closing > 0 ? closing : 0);     // more room the faster this car comes past
           const inPath = Math.abs(o.d - myD) < wPath || Math.abs(oPred - myD) < wPath || add < wPair + 0.2;
           if (!inPath) continue;
           if (ds < leadGap) { lead = o; leadGap = ds; }
           if (formation) continue;
-          // Follow closely, trusting the car ahead to brake at a normal braking point: what limits me is what I
-          // have SEEN it do (perceived with my reaction delay), not the worst it could do. A small time gap,
-          // shorter still when I am attacking it (I want the tow and to pull out).
+          // Follow closely, trusting the car ahead to brake at a normal braking point: what limits this car is what
+          // the driver has SEEN it do (perceived with the reaction delay), not the worst it could do. A small time gap,
+          // shorter still when attacking it (to take the tow and pull out).
           const aLong = o.accel[0] * o.fwd[0] + o.accel[1] * o.fwd[1] + o.accel[2] * o.fwd[2];
           const m = this._perceive(o, vl, aLong, dt);
-          // what I have seen it doing I expect it to keep doing: its speed now is what I saw plus what it has
-          // gained or shed since (otherwise the lag of my perception would be counted twice)
+          // what it has been seen doing it is expected to keep doing: its speed now is what was seen plus what it has
+          // gained or shed since (otherwise the perception lag would be counted twice)
           const bP = m.a < 0 ? -m.a : 0, vP = Math.max(0, m.v + m.a * this.react);
           const attackingIt = (this.passTarget === o.index && this.passSide !== 0) || this.stalkOf === o.index;
           const standoff = (0.8 + 3 * this.caution) * clamp(av / 15, 0.3, 1) + av * (attackingIt ? 0.08 : this.tGap);
-          // a stopped car gets a proper margin, and one rolling backwards toward me eats into the gap
+          // a stopped car gets a proper margin, and one rolling backwards toward this car eats into the gap
           const back = o.forwardSpeed < -0.3 ? -o.forwardSpeed : 0;
           const gap = ds - lPair - standoff - (vP < 3 ? 2.5 : 0) - back * 1.5;
           const tauP = 0.06;                                  // pedal travel
-          // my braking as it will be once we have both slowed (less downforce lower down), not as it is now
+          // this car's braking as it will be once both have slowed (less downforce lower down), not as it is now
           const aF = Math.min(aMe, line.brakeDecel(av * 0.65, s, 0.92 * this.brakeK) * longK);
           const k = aF - bP;
           let cap;
           if (k > 0.5) cap = gap > 0 ? vP + (-k * tauP + Math.sqrt(k * k * tauP * tauP + 2 * k * gap)) : vP + gap * 0.6;
           else {
-            // it is braking at least as hard as I can count on: it stops braking where its corner is (most of the
+            // it is braking at least as hard as this car can count on: it stops braking where its corner is (most of the
             // corner speed there, from the profile), not at a standstill, as long as it is going at its usual pace
             // into a braking zone of its own; anything else (a stop on the straight, a crawl) it may take to a stop
             let vF = 0;
@@ -270,17 +270,17 @@ class AIDriver {
               if (vF > vP) vF = vP;
             }
             const D = gap + (vP * vP - vF * vF) / (2 * Math.max(bP, 1));
-            // (braking only down to that speed, my deceleration is the mean over that range, not the one at the bottom)
+            // (braking only down to that speed, this car's deceleration is the mean over that range, not the one at the bottom)
             const aR = vF > 0 ? Math.min(aMe, line.brakeDecel(Math.max(av * 0.65, Math.sqrt((av * av + vF * vF) / 2)), s, 0.92 * this.brakeK) * longK) : aF;
             cap = D > 0 ? -aR * tauP + Math.sqrt(aR * aR * tauP * tauP + vF * vF + 2 * aR * D) : vF * 0.9;
           }
-          // steering round a stopped car: keep creeping so the wheels can take me out of line (stoppable in the room left)
+          // steering round a stopped car: keep creeping so the wheels can take this car out of line (stoppable in the room left)
           if (this.passSide !== 0 && vl < 2 && back === 0 && ds - lPair > 3 && Math.abs(o.d - myD) > wPair + 0.3) cap = Math.max(cap, Math.min(4, Math.sqrt(4 * (ds - lPair - 2.5))));
           if (cap < followCap) followCap = cap;
-          // unexpected: braking or crawling where I would not (no braking point of mine here) -> go round it
-          // (hard braking where I see no braking point of my own for a good second and a half)
-          // (crawling is judged against the speed where IT is: a car on the brakes for the chicane I am about to
-          // brake for too is not crawling, however fast I am still going on the straight)
+          // unexpected: braking or crawling where this car would not (no braking point of its own here) -> go round it
+          // (hard braking where this car has no braking point of its own for a good second and a half)
+          // (crawling is judged against the speed where IT is: a car on the brakes for the chicane this car is about to
+          // brake for too is not crawling, however fast this car is still going on the straight)
           const vThere = Math.min(vHere, line.speedAt(o.s, this.profile) * this.pace);
           if (o === lead && ((bP > 0.45 * aMe && !brakingZone && line.speedAt(s + clamp(av * 1.6, 25, 220), this.profile) > av - 2) || vP < vThere * 0.6)) {
             unexpected = true; crawl = crawl || vP < vThere * 0.6;
@@ -302,7 +302,7 @@ class AIDriver {
       const reach = clamp(av * 1.4, 20, 120);
       for (let q = 0; q <= 3; q++) {
         const sq = s + reach * q / 3;
-        // (the car alongside follows the racing line's shape: where the line sweeps across toward my side of the road,
+        // (the car alongside follows the racing line's shape: where the line sweeps across toward this car's side of the road,
         // so does it - into a chicane, say - and the room there is what is left between it and the edge)
         const sh = line.offsetAt(sq) - line.offsetAt(s);
         const hi = Math.min(laneMax + sh, line.maxAt(sq) + 0.3), lo = Math.max(laneMin + sh, line.minAt(sq) - 0.3);
@@ -327,8 +327,8 @@ class AIDriver {
       if (this.passCool > 0) this.passCool -= dt;
       const T = this.traits;
       let want = 0, rate = 1.6;
-      // room beside car o on side `side` (+1 left) over the next stretch: >= 0 means my car fits with the side gap
-      // (follow: assume it keeps following the racing line's shape, for a car that is not racing me)
+      // room beside car o on side `side` (+1 left) over the next stretch: >= 0 means this car fits with the side gap
+      // (follow: assume it keeps following the racing line's shape, for a car that is not racing this one)
       const roomBeside = (o, side, n, follow = false) => {
         const keepO = keepFor(o);
         let r = 1e9;
@@ -351,7 +351,7 @@ class AIDriver {
         if (brakingZone || cornerNow) this._settle = 1.5;
       };
 
-      // how much quicker than the car ahead am I? (judged in the corners, where the profile is honest)
+      // how much quicker than the car ahead is this car? (judged in the corners, where the profile is honest)
       if (lead) {
         if (this.edgeOf !== lead.index) { this.edgeOf = lead.index; this.edge = 0; this.weave = 0; }
         // weaving on the straights (lateral speed with no corner to explain it)
@@ -367,12 +367,12 @@ class AIDriver {
       if (racing && lead && this.passSide === 0) {
         const gapB = leadGap - lLead, lv = lead.forwardSpeed, leadClose = av - lv;
         const slow = this.edge > 3 || (cornerNow && lv < vHere * 0.85) || this.weave > 0.9;   // clearly slower, or weaving
-        // braking well before my braking point for the corner ahead: not a hazard but a chance to out-brake it
+        // braking well before this car's braking point for the corner ahead: not a hazard but a chance to out-brake it
         const early = unexpected && !crawl && this._nextCorner(s, clamp(av * 2, 60, 300)).side !== 0;
         // something unexpected ahead (brakes or lifts on a straight, crawls, spun): pull out and go round it
         // (a car crawling or stopping: pull out early, while there is still the room and the speed to steer round it)
-        // (judged on the closing speed I would have at my own pace, not the one left after braking for it: braking
-        // to hold the gap would otherwise never let me get close enough to go round)
+        // (judged on the closing speed this car would have at its own pace, not the one left after braking for it: braking
+        // to hold the gap would otherwise never let it get close enough to go round)
         const pClose = Math.max(leadClose, vHere - lv);
         if (unexpected && !early && vCap < av - 0.5 && gapB < 4 + av * (crawl ? 0.3 : 0.1) + Math.max(0, pClose) * (crawl ? 2.2 : 1.2)) {
           const sL = roomBeside(lead, 1, 2, !crawl), sR = roomBeside(lead, -1, 2, !crawl);
@@ -385,11 +385,11 @@ class AIDriver {
           // tow, then pull out a few metres behind it, or alongside it on the brakes
           const want2 = leadClose > 0.3 + 0.8 * T.patience || this.edge > 0.4 + T.patience * (1.2 - 0.8 * T.aggression) || slow || early;
           if (want2 && gapB < 30 + av) this.stalkOf = lead.index;
-          // pull out when the tow has brought me right up to it (about to run into its gearbox), or a few metres
-          // behind it with its braking point coming up (further back the more I out-brake it), or alongside on
+          // pull out when the tow has brought this car right up to it (about to run into its gearbox), or a few metres
+          // behind it with its braking point coming up (further back the more this car out-brakes it), or alongside on
           // the brakes
           const brakeSoon = line.speedAt(s + clamp(av * 2.5, 40, 400), this.profile) < av - 4;
-          // the tow: while it is strong it is still pulling me up, so stay tucked in until it has brought me right
+          // the tow: while it is strong it is still pulling this car up, so stay tucked in until it has brought it right
           // up to its gearbox; with little tow there is nothing to wait for, so a quicker car pulls out sooner
           const tow = saturate(car.draft || 0);
           const near = gapB < 2 + 2 * (1 - tow) + Math.max(0, leadClose) * (1.0 + 0.6 * (1 - tow)) || (slow && gapB < 3 + av * 0.25) || (brakeSoon && gapB < 2.5 + av * (0.12 + 0.025 * clamp(this.edge, 0, 8))) || (brakingZone && gapB < Lc)
@@ -429,9 +429,9 @@ class AIDriver {
         const lO = o ? p.halfExtents[2] + o.p.halfExtents[2] : Lc, keepO = o ? keepFor(o) : W + sideGap;
         this.passT += dt;
         if (!o || o.ghost > 0 || ods > lO + 10 + av * 0.3) endPass(0.5);                          // it got away
-        else if (ods < -(lO + 2.5)) endPass(0.3);                                  // done: I am past
+        else if (ods < -(lO + 2.5)) endPass(0.3);                                  // done: past it
         else {
-          const overlap = ods < lO * 0.55;            // my front axle up to its mirrors or better
+          const overlap = ods < lO * 0.55;            // this car's front axle up to its mirrors or better
           // the turn-in point itself (a quarter of a second ahead): overlapped by then, or out of it
           const kIn = line.curvatureAt(s + clamp(av * 0.25, 5, 25));
           if (!this.evading && !this.committed && Math.abs(kIn) > 0.005 && !overlap) {
@@ -444,7 +444,7 @@ class AIDriver {
             else if (this.passT > 14) endPass(2);                                    // taking too long
             else {
               let wd = o.d + this.passSide * (keepO + 0.04 * Math.max(0, av - o.forwardSpeed));
-              // (beside it, or on my own line if that already leaves the room: a car drifting away from me across the
+              // (beside it, or on this car's own line if that already leaves the room: a car drifting away from it across the
               // road is not followed across it)
               if (!this.evading) wd = this.passSide > 0 ? Math.max(wd, lineD) : Math.min(wd, lineD);
               // going round a stopped or crawling car: past any other one sitting in that gap too
@@ -475,12 +475,12 @@ class AIDriver {
           this.defendWant = clamp(lineD + nc.side * W * 0.9 * (0.5 + 0.5 * T.aggression), dLo, dHi) - lineD;
         }
       }
-      // a car glued to my gearbox that is clearly quicker through the corners (it keeps closing in where I brake
-      // and turn): stop holding it up corner after corner. No more defending against it, and on the next straight
-      // a lift (part throttle, never the brakes) so it can get by.
-      // (its pace is judged against mine at the same place: the speed it carries where I was a moment ago, from my
-      // own speed trail, in the braking zones and corners; a car stuck on my gearbox through a corner shows nothing,
-      // one that keeps arriving with more speed into every braking zone shows its edge)
+      // a car glued to this car's gearbox that is clearly quicker through the corners (it keeps closing in where this
+      // car brakes and turns): stop holding it up corner after corner. No more defending against it, and on the next
+      // straight a lift (part throttle, never the brakes) so it can get by.
+      // (its pace is judged against this car's at the same place: the speed it carries where this car was a moment
+      // ago, from this car's speed trail, in the braking zones and corners; a car stuck on this car's gearbox through a
+      // corner shows nothing, one that keeps arriving with more speed into every braking zone shows its edge)
       const tb = ((s / 4) | 0) & 63;
       this._trailV[tb] = av; this._trailS[tb] = s;
       if (racing && nearBehind && nbGap < p.halfExtents[2] + nearBehind.p.halfExtents[2] + Math.max(av, 10) * 0.7) {
@@ -493,7 +493,7 @@ class AIDriver {
         const cb = ((nearBehind.s / 4) | 0) & 63;
         const sd = tr.deltaS(this._trailS[cb], nearBehind.s);
         if ((cornerNow || brakingZone) && sd > -6 && sd < 6) {
-          // (and it is doing it in my dirty air, with that much less downforce: what it carries there it would carry
+          // (and it is doing it in this car's dirty air, with that much less downforce: what it carries there it would carry
           // with more in clean air)
           const np = nearBehind.p, vc = nearBehind.forwardSpeed, dfc = aeroDownforce(np, vc) / np.mass, dirty = nearBehind.dirtyAir || 0;
           const vEq = vc * Math.sqrt((G + dfc) / (G + dfc * (1 - dirty)));
@@ -542,7 +542,7 @@ class AIDriver {
       const off = this.offset;
       if (Math.abs(off) > 0.4 || laneMin > -1e8 || laneMax < 1e8 || this.caution > 0.05) {
         // Off the ideal line (or squeezed by a neighbour) the path ahead is tighter than the profile assumes:
-        // take the real curvature of the path I am about to drive and brake for it in time, with the same grip
+        // take the real curvature of the path this car is about to drive and brake for it in time, with the same grip
         // and braking model the profiles use.
         const grip = this.gripK * ((latePush ? 0.9 : 0.86) - 0.1 * this.caution);
         const aB = line.brakeDecel(av, s, 0.6 * this.brakeK);
@@ -562,7 +562,7 @@ class AIDriver {
           if (allow < vt) vt = allow;
         }
       }
-      // running wide of my path in a corner (understeering at the lock, or left out there when a pass ended):
+      // running wide of this car's path in a corner (understeering at the lock, or left out there when a pass ended):
       // the speed for the tighter arc back onto it, taken off with a lift and a dab of brake, not by stamping on them
       this._wide = false;
       const hW = clamp(av * 0.18, 9, 18);
@@ -575,7 +575,7 @@ class AIDriver {
           if (vr < vt) { vt = Math.max(vr, av - 6); this._wide = true; }
         }
       }
-      // going round a car ahead: only brake for it while I am still in line with it
+      // going round a car ahead: only brake for it while still in line with it
       if (vCap < vt) { vt = vCap; traffic = true; }
       if (yieldV < vt) { vt = yieldV; traffic = true; }
       // on the grass: no harder than the grip there allows, but no stamping on the brakes either (keep rolling, steer back)
@@ -671,7 +671,7 @@ class AIDriver {
     inp.brake = this.brkOut;
     inp.handbrake = 0;
     // hybrid: the driver manages its own energy, under exactly the human car's limits
-    // (deploying to attack: closing up in the tow of a car I want to pass, or alongside it)
+    // (deploying to attack: closing up in the tow of a car it wants to pass, or alongside it)
     // (only where it can buy the place: close enough in the tow to pull out and get alongside before the next braking
     // zone; trailing a car at half a second the whole lap on full deployment just empties the battery)
     const attackBoost = lead !== null && !brakingZone && leadGap - lLead < av * 0.45 + 3

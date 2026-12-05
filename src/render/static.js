@@ -1,8 +1,9 @@
 // Static scenery: barriers, buildings, stands, signage. One shader; the material is chosen per vertex
 // (colour.a = material id, colour.rgb = tint, uv = material coordinates, mostly metres).
 import { gpu, shader, renderPipeline } from '../gpu/device.js';
-import { WGSL_VIEW, WGSL_COMMON, WGSL_GBUFFER, WGSL_FRAME_BINDINGS, WGSL_LAYERS, frameBindGroupLayout, gbufferTargets, DEPTH_MAIN, depthShadow, shadowPrimitive, VERTEX_LAYOUT, MODEL } from './common.js';
+import { WGSL_WET, WGSL_VIEW, WGSL_COMMON, WGSL_GBUFFER, WGSL_FRAME_BINDINGS, WGSL_LAYERS, frameBindGroupLayout, gbufferTargets, DEPTH_MAIN, depthShadow, shadowPrimitive, VERTEX_LAYOUT, MODEL } from './common.js';
 import { MAT } from './textures.js';
+import { WGSL_RAIN_RINGS, WGSL_PUDDLE_RINGS } from '../world/terrain/puddles.js';
 import { crowdAtlas, CROWD } from './crowdatlas.js';
 import { aabbInFrustum } from '../core/math.js';
 
@@ -49,6 +50,9 @@ ${WGSL_VIEW}
 ${WGSL_COMMON}
 ${WGSL_GBUFFER}
 ${WGSL_FRAME_BINDINGS}
+${WGSL_WET}
+${WGSL_RAIN_RINGS}
+${WGSL_PUDDLE_RINGS}
 ${WGSL_LAYERS}
 @group(1) @binding(0) var signTex: texture_2d<f32>;
 @group(1) @binding(1) var crowdA: texture_2d<f32>;
@@ -181,9 +185,11 @@ fn dress(seat: f32, row: f32) -> Dress {
 fn sideVec(N: vec3f) -> vec3f { return normalize(cross(vec3f(0.0, 1.0, 0.0), N) + vec3f(1e-5, 0.0, 0.0)); }
 fn safeNorm(v: vec3f, fb: vec3f) -> vec3f { let l2 = dot(v, v); return select(fb, v * inverseSqrt(max(l2, 1e-20)), l2 > 1e-12); }
 fn noiseGrad(uv: vec2f, gx: vec2f, gy: vec2f, sc: vec2f) -> vec4f { return textureSampleGrad(noiseTex, sampAniso, uv / sc, gx / sc, gy / sc); }
+var<private> layH: f32 = 0.5;      // height (0..1) of the last material layer textured() read: the paving's grain for its puddles
 fn textured(layer: i32, uv: vec2f, gx: vec2f, gy: vec2f, tbn: mat3x3f, k: f32) -> Surface {
   var s = surfaceDefault();
   let l = lay(layer, uv, gx, gy);
+  layH = l.h;
   s.albedo = l.c; s.roughness = l.r; s.ao = l.ao;
   s.N = normalize(tbn * vec3f(l.n * k, 1.0));
   return s;
@@ -210,6 +216,7 @@ fn standSeat(u: f32, tint: vec3f) -> vec3f {
   let uv = in.uv;
   let toEye = view.camPos.xyz - in.world;
   let gx = dpdx(uv); let gy = dpdy(uv);
+  let wgx = dpdx(in.world.xz); let wgy = dpdy(in.world.xz);
   let fwu = abs(gx) + abs(gy);
   let noise = ign(in.pos.xy, view.camUp.w);
   let noise2 = ign(in.pos.xy + vec2f(31.0, 17.0), view.camUp.w);       // crowd level-of-detail cross-fade
@@ -272,11 +279,11 @@ fn standSeat(u: f32, tint: vec3f) -> vec3f {
       s.roughness = 0.78; s.ao = shade * mix(0.6, 1.0, smoothstep(0.2, 1.1, hgt));
       if (ta.g * inv > 0.6) { s.roughness = 0.6; }
     }
-    return packG(s, velocityFrom(in.cur, in.prev));
+    return packG(wetten(s, in.world, true), velocityFrom(in.cur, in.prev));
   }
   let tbn = cotangentFrame(N, in.world, uv);
   let wall = 1.0 - smoothstep(0.3, 0.7, abs(N.y));
-  let dusk = smoothstep(0.11, 0.015, view.sunDir.y);          // lamps come on as the sun gets low
+  let dusk = smoothstep(0.11, 0.015, view.fog.w);             // lamps come on as the sun gets low (its own elevation, not the moon's)
   if (m == ${SM.CONCRETE}) {
     let nz = noiseGrad(uv, gx, gy, vec2f(37.0));
     let nz2 = noiseGrad(uv, gx, gy, vec2f(3.0, 40.0));
@@ -326,7 +333,9 @@ fn standSeat(u: f32, tint: vec3f) -> vec3f {
     let cd = abs(fract(uv.y / 0.75) - 0.5) * 0.75;
     let cw = 0.011;
     let cable = sat((cw + fwu.y * 0.5 - cd) / max(fwu.y, 1e-4)) * min(1.0, 2.0 * cw / max(fwu.y, 1e-4) + 0.25);
-    let cov = max(mix(pat, veil, far), cable);
+    // (an unresolved veil that is nearly closed or nearly open is drawn closed or open: a dithered tenth of holes onto
+    // a bright wall behind is what read as static in motion; only the true middle of the range is dithered)
+    let cov = max(mix(pat, sat((veil - 0.22) / 0.38), far), cable);
     if (cov < noise * 0.999 + 0.001) { discard; }
     // (black powder coat: a modern debris fence all but disappears against what stands behind it)
     s.albedo = mix(vec3f(0.028, 0.029, 0.031), vec3f(0.05, 0.05, 0.053), cable); s.metallic = 0.3; s.roughness = 0.45; s.N = N;
@@ -534,12 +543,27 @@ fn standSeat(u: f32, tint: vec3f) -> vec3f {
   }
   // rooms open on one side (pit garages): the builder marks how little of the sky their surfaces see
   s.ao *= 1.0 - in.aux.w;
-  return packG(s, velocityFrom(in.cur, in.prev));
+  // Rain on the venue's paving (pit lane, paddock, aprons, garage floors). A slab or a laid surface is never quite
+  // level: floor tolerances allow some 3 to 10 mm of departure over a 3 m straightedge (ACI 117, "Specification for
+  // Tolerances for Concrete Construction"; the F-number survey of ASTM E1155), and rain ponds in those dips as the
+  // "birdbaths" of ACI 302.1R, a few millimetres deep and a metre or a few across, with the grain of the surface
+  // standing through their edges. The dips are the low places of a 2-octave field (slab-scale settlement and the
+  // undulation the screed leaves); the grain is the layer's own height map. wettenPooled (common.js) fills them.
+  let paving = (m == ${SM.CONCRETE} || m == ${SM.ASPHALT}) && N.y > 0.9;
+  if (paving && view.misc.w > 0.001) {
+    let dA = textureSampleGrad(noiseTex, sampAniso, in.world.xz / 9.0 + vec2f(0.31, 0.77), wgx / 9.0, wgy / 9.0).r;
+    let dB = textureSampleGrad(noiseTex, sampAniso, in.world.xz / 2.7 + vec2f(0.58, 0.12), wgx / 2.7, wgy / 2.7).r;
+    let pool = sat((0.5 - dA) * 3.2 + (0.5 - dB) * 1.3 + 0.05);
+    let sw = wettenPooled(s, in.world, true, layH, pool, N, 0.0);
+    let px = max(length(wgx), length(wgy));
+    return packG(puddleRings(s, sw, in.world, layH, pool, N, px), velocityFrom(in.cur, in.prev));
+  }
+  return packG(wetten(s, in.world, true), velocityFrom(in.cur, in.prev));
 }`;
 
 class StaticScene {
   // rt: optional RtScene (rtscene.js) that collects the geometry for ray-traced reflections
-  constructor(rt = null) { this.chunks = []; this.rt = rt; }
+  constructor(rt = null) { this.chunks = []; this.rt = rt; this.rainCaster = true; }
 
   // mb: MeshBuilder holding world-space geometry. shadow: also drawn into the sun shadow cascades.
   // lod: { near: d } draws the chunk only within d metres of the camera, { far: d } only where it reaches beyond d.

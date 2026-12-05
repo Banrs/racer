@@ -9,6 +9,10 @@ import { WGSL_FARFIELD } from './farfield.js';
 import { clamp } from '../core/math.js';
 
 const SUN_ILLUMINANCE = [120000, 118000, 114500];   // lux above the atmosphere, slightly warm white
+// The full moon as the light source: about 0.32 lux above the atmosphere (0.27 at the ground with the moon high), a
+// little redder than sunlight (the lunar soil's albedo rises toward the red). The moonlit sky is the daylit sky
+// scattered from this source, so the same model renders it.
+const MOONLIGHT = [2.75e-6, 2.67e-6, 2.45e-6];
 const SKY_VIEW_SIZE = [192, 108];
 const TRANS_SIZE = [256, 64];
 const MS_SIZE = 32;
@@ -17,14 +21,17 @@ const PROBE_MIPS = 5;
 const IRR_SIZE = 16;
 
 const RG = 6360, RT = 6460;
-const RAY_S = [5.802e-3, 13.558e-3, 33.1e-3], MIE_S = 3.996e-3, MIE_A = 4.4e-3, OZO_A = [0.65e-3, 1.881e-3, 0.085e-3];
+// Mie (aerosol) coefficients per km at sea-level density, as Hillaire 2020 and UE's SkyAtmosphere give them:
+// scattering 3.996e-3 and extinction 4.440e-3, so absorption 0.444e-3 and a single-scattering albedo of 0.9, that of
+// continental aerosol (OPAC, Hess et al. 1998).
+const RAY_S = [5.802e-3, 13.558e-3, 33.1e-3], MIE_S = 3.996e-3, MIE_A = 0.444e-3, OZO_A = [0.65e-3, 1.881e-3, 0.085e-3];
 
 const WGSL_ATMO = /* wgsl */`
 const RG = 6360.0;
 const RT = 6460.0;
 const RAY_S = vec3f(5.802e-3, 13.558e-3, 33.1e-3);
 const MIE_S = 3.996e-3;
-const MIE_A = 4.4e-3;
+const MIE_A = 0.444e-3;
 const OZO_A = vec3f(0.65e-3, 1.881e-3, 0.085e-3);
 struct AtmoU {
   sunDir: vec4f,     // world-space unit vector to the sun
@@ -360,7 +367,10 @@ class Atmosphere {
   constructor() {
     this.sunDir = [0, 1, 0];
     this.camAltKm = 1.1;
-    this.haze = 6.0;          // strength of the valley haze layer (multiplies clean-air Mie density)
+    // Strength of the valley haze layer (multiplies clean-air Mie density). At the valley floor it gives a Mie
+    // extinction of 0.052 / km, and with the air's 0.012 a meteorological range (Koschmieder, V = 3.912 / extinction)
+    // of about 60 km, within the 40-80 km of a clear summer day in the Alps.
+    this.haze = 11.3;
     this.hazeScale = 0.45;    // km
     this.hazeBase = 1.1;      // km above sea level: the valley floor
     this.groundAlbedo = 0.25;
@@ -477,11 +487,15 @@ class Atmosphere {
     return od.map((v) => Math.exp(-v));
   }
 
+  // illuminance of the light source above the atmosphere: the sun, or the moon once night has fallen (moon = true)
+  source() { return this.moon ? SUN_ILLUMINANCE.map((v, k) => v * MOONLIGHT[k]) : SUN_ILLUMINANCE; }
+
   _packU(out, o, face, rough, skyOnly = 0) {
     out[o] = this.sunDir[0]; out[o + 1] = this.sunDir[1]; out[o + 2] = this.sunDir[2]; out[o + 3] = 0;
     out[o + 4] = this.camAltKm; out[o + 5] = this.haze; out[o + 6] = this.hazeScale; out[o + 7] = this.hazeBase;
     out[o + 8] = this.groundAlbedo; out[o + 9] = this.mieG; out[o + 10] = face; out[o + 11] = rough;
-    out[o + 12] = SUN_ILLUMINANCE[0]; out[o + 13] = SUN_ILLUMINANCE[1]; out[o + 14] = SUN_ILLUMINANCE[2]; out[o + 15] = skyOnly;
+    const E = this.source();
+    out[o + 12] = E[0]; out[o + 13] = E[1]; out[o + 14] = E[2]; out[o + 15] = skyOnly;
   }
 
   // Encodes the per-frame sky work. camY in metres (world), sunDir world-space unit vector, reset forces a full 6-face probe rebuild.
@@ -492,7 +506,8 @@ class Atmosphere {
     // fade through the last half-degree as the disc crosses the geometric horizon
     const horizon = -Math.asin(Math.sqrt(Math.max(1 - (RG * RG) / ((RG + this.camAltKm) ** 2), 0)));
     const disc = clamp((Math.asin(sunDir[1]) - horizon + 0.0046) / 0.0092, 0, 1);
-    for (let k = 0; k < 3; k++) this.sunColor[k] = SUN_ILLUMINANCE[k] * T[k] * disc;
+    const E = this.source();
+    for (let k = 0; k < 3; k++) this.sunColor[k] = E[k] * T[k] * disc;
     this._packU(this.uData, 0, 0, 0);
     gpu.device.queue.writeBuffer(this.ubo, 0, this.uData);
     const key = [this.haze, this.hazeScale, this.hazeBase, this.groundAlbedo].join(',');

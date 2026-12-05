@@ -31,8 +31,13 @@ fn viewPos(pix: vec2i, full: vec2f) -> vec3f {
   let radius = clamp(1.1 + dist * 0.014, 1.1, 7.0) * aoU.z;               // metres; grows gently with distance
   let rpx = min(radius * full.y * 0.5 / (view.misc.y * dist), 170.0);     // in full-resolution pixels
   if (rpx < 3.0) { return vec4f(1.0, dist, octEncode(Nw)); }
-  let n1 = ign(in.pos.xy, view.camUp.w);
-  let n2 = fract(n1 * 7.31 + 0.37 + hash21(in.pos.xy) * 0.25);
+  // slice rotation and step offset: two independent numbers per pixel and frame, low-discrepancy over the frames
+  // (common.js ldNoise2). GTAO takes its rotation and its step offset as two separate spatial and temporal sequences
+  // (Jimenez et al. 2016: six rotations, four offsets); the offset here was the rotation scaled (n1 * 7.31) plus a
+  // little white noise, so the pairs a pixel took over the frames lay along a line rather than over the square, and
+  // the denoiser's history converged to a pattern of its own.
+  let nn = ldNoise2(in.pos.xy, view.camUp.w);
+  let n1 = nn.x; let n2 = nn.y;
   let maxP = vec2i(full) - vec2i(1);
   var vis = 0.0;
   var bent = vec3f(0.0);
@@ -108,14 +113,27 @@ ${WGSL_TEMPORAL}
   if (aoU.w < 0.999) {
     let rp = reprojectPixel(q, od, 2);
     if (rp.valid) {
-      let h = textureLoad(hist, rp.pq, 0);
-      // the history belongs to the same surface when its depth agrees with where that surface was last frame
+      // Bilinear over the four history texels around the reprojected point, each kept where its depth agrees with
+      // where this surface was last frame (Schied et al., SVGF, HPG 2017, section 4.1). The nearest texel alone shifted
+      // the occlusion by up to half a texel (a whole pixel) every frame the camera moved, and the creases crawled.
       let pz = prevDepth(q, od, z, 2);
-      if (h.g < 5.5e4 && abs(h.g - pz) < pz * 0.035) {
-        let hv = clamp(h.r, mn - 0.06, mx + 0.06);
+      let f = rp.puv * vec2f(od) - 0.5;
+      let i0 = vec2i(floor(f)); let fw = f - floor(f);
+      var hr = 0.0; var hb = vec3f(0.0); var hw = 0.0;
+      for (var k = 0; k < 4; k++) {
+        let o = vec2i(k & 1, k >> 1);
+        let p = i0 + o;
+        if (any(p < vec2i(0)) || any(p >= od)) { continue; }
+        let h = textureLoad(hist, p, 0);
+        if (h.g >= 5.5e4 || abs(h.g - pz) >= pz * 0.035) { continue; }
+        let w = select(1.0 - fw.x, fw.x, o.x == 1) * select(1.0 - fw.y, fw.y, o.y == 1);
+        hr += h.r * w; hb += octDecode(h.ba) * w; hw += w;
+      }
+      if (hw > 0.05) {
+        let hv = clamp(hr / hw, mn - 0.06, mx + 0.06);
         let a = mix(aoU.w, 0.35, sat(rp.speed * dtScale60() / 30.0));
         v = mix(hv, v, a);
-        b = normalize(mix(octDecode(h.ba), b, a));
+        b = normalize(mix(normalize(hb + vec3f(0.0, 1e-4, 0.0)), b, a));
       }
     }
   }

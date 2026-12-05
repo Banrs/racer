@@ -1,5 +1,6 @@
 // Focusable menu widget, controls legend, word-mark, evening sun dial, and contour-map backdrop.
 import { clamp } from '../core/math.js';
+import { sunElevDeg, isClock, hoursOf } from '../core/sun.js';
 import { SETTINGS_SCHEMA, DASH, el } from './settings.js';
 
 let uid = 0;
@@ -17,14 +18,14 @@ const markHtml = (small) => '<div class="ag-mark' + (small ? ' sm' : '') + '"><b
 // setEvening: -1 high afternoon sun at 33 deg, 0 golden hour at 11 deg, 1 deep blue hour at -6.5 deg); the arc spans
 // 33 deg .. -6.5 deg and crosses the horizon line 33/39.5 of the way along.
 const DIAL_SVG = '<svg viewBox="0 0 64 32" aria-hidden="true"><path class="arc" d="M5 4.5 L59 30.75"/><line class="hz" x1="0" y1="26.4" x2="64" y2="26.4"/><circle class="sun" r="3.2" cx="5" cy="4.5" fill="#ffd98a"/></svg>';
-const sunElevDeg = (t) => (t < 0 ? 11 - 22 * t : 11 - 17.5 * t);
 function placeSun(c, t) {
-  const el0 = sunElevDeg(clamp(t, -1, 1)), p = clamp((33 - el0) / 39.5, 0, 1);
+  const el0 = sunElevDeg(isClock(t) ? t : clamp(t, -1, 2)), p = clamp((33 - el0) / 39.5, 0, 1);
   c.setAttribute('cx', (5 + 54 * p).toFixed(1));
   c.setAttribute('cy', (4.5 + 26.25 * p).toFixed(1));
   if (el0 < -0.6) { c.setAttribute('fill', 'none'); c.setAttribute('stroke', '#9fd8ff'); c.setAttribute('stroke-width', '1.4'); }
   else { c.setAttribute('fill', el0 > 15 ? '#fff1c9' : el0 > 4 ? '#ffd98a' : '#ff8a5b'); c.removeAttribute('stroke'); }
-  return el0 > 16 ? 'Afternoon' : el0 > 4 ? 'Golden hour' : el0 > -1 ? 'Sunset' : 'Blue hour';
+  if (isClock(t)) return hoursOf(t) < 10.5 ? 'Morning' : hoursOf(t) < 15 ? 'Midday' : 'Afternoon';
+  return el0 > 16 ? 'Afternoon' : el0 > 4 ? 'Golden hour' : el0 > -1 ? 'Sunset' : el0 > -12 ? 'Blue hour' : 'Night';
 }
 
 function buildLegend() {

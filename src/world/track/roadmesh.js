@@ -7,6 +7,7 @@ import { WGSL_VIEW, WGSL_COMMON, WGSL_GBUFFER, WGSL_FRAME_BINDINGS, WGSL_LAYERS,
 import { MeshBuilder } from '../../render/mesh.js';
 import { MAT } from '../../render/textures.js';
 import { RUT_MAX } from '../../render/tracks.js';
+import { WGSL_RAIN_RINGS } from '../terrain/puddles.js';
 import { SURF, KERB_W, GRAVEL_INSET, GRAVEL_OUTSET, SHELF, kerbProfile } from './track.js';
 import { aabbInFrustum, clamp, boxSmooth } from '../../core/math.js';
 import { START_GRID_SIZE, LEMANS, startGridSlot } from '../../sim/race.js';
@@ -270,27 +271,7 @@ fn waterOn(sd: vec2f, dx: vec2f, dy: vec2f, bias: f32, h: f32) -> vec3f {
   let lvl = w * 1.5 - 0.62 + (a.r - 0.5) * 0.75 + (b.g - 0.5) * 1.1 + bias;
   return vec3f(smoothstep(-0.34, 0.02, lvl), smoothstep(0.0, 0.34, lvl), smoothstep(0.4, 0.52, lvl - (h - 0.5) * 0.16));
 }
-// Rain landing on standing water: in every cell of a grid one drop at a time, its ring spreading and dying, two grids
-// overlaid. Returns the slope the rings give the surface (x, z). px: metres per pixel (rings smaller than that fade).
-fn rainRings(p: vec2f, px: f32) -> vec2f {
-  var n = vec2f(0.0);
-  let t = view.camPos.w;
-  for (var l = 0; l < 2; l++) {
-    let q = p / select(0.21, 0.34, l == 1) + vec2f(f32(l) * 17.3, f32(l) * 9.1);
-    let c = floor(q); let f = q - c;
-    let h = hash22(c + f32(l) * 31.0);
-    let life = t * (1.3 + h.x * 0.9) + h.y;
-    let ph = fract(life);
-    let ctr = 0.25 + 0.5 * hash22(c * 1.7 + floor(life) * 13.1);              // where this drop landed
-    let d = f - ctr; let r = length(d);
-    let x = (r - ph * 0.4) / 0.05;
-    n += d / max(r, 1e-4) * (sin(x * 3.0) * exp(-x * x) * (1.0 - ph) * (1.0 - ph));
-  }
-  // the rings' crests are about 2 cm apart: past a pixel of about a centimetre they alias into a flickering speckle
-  // (and the mirror they tilt picks sky or ridge at random), so they fade there and the roughness takes over
-  return n * 0.6 * sat((0.02 - px) / 0.012);
-}
-
+${WGSL_RAIN_RINGS}
 // Height of a gravel bed where wheels have run, in metres (0 = untouched), from the track map (render/tracks.js):
 // t.a = how deep the wheel sank (of RUT_MAX), t.r = that times 1 - q*q across the mark (q: 0 on the tyre's line,
 // 1 at the edge of the mark). The tyre's own width is ploughed down; the stones it pushed aside lie heaped along
@@ -470,7 +451,7 @@ fn rutH(t: vec4f) -> f32 {
     flatten = max(flatten, max(wt.y * 0.55, wt.z));
     // rain falling now: the rings of the drops on the film and the puddles close by, a ruffled surface further off
     let rain = view.misc.z * wt.y;
-    rough = mix(rough, max(rough, 0.11), rain * sat((px - 0.008) / 0.012));
+    rough = rainRuffle(rough, rain, px);
     su.albedo = alb; su.roughness = rough; su.ao = mix(L.ao, 1.0, 0.35);
     // (a film of water takes the place of the polished tops: the roughness above already carries it)
     su.model = ${MODEL.ROAD}.0; su.param = polish * (1.0 - wt.y);
@@ -589,6 +570,9 @@ fn rutH(t: vec4f) -> f32 {
     L.c = mix(L.c * mix(vec3f(1.0), vec3f(1.22, 1.2, 0.86), turf.g * 0.8), vec3f(0.085, 0.066, 0.044), torn * 0.85);
     L.r = mix(L.r * (1.0 - 0.22 * turf.g), 0.85, torn);
     su.albedo = L.c * mix(1.0, 0.58, wv.x); su.roughness = mix(mix(mix(L.r, 0.4, wv.x * 0.85), 0.15, wv.y), 0.035, wv.z); su.ao = L.ao;
+    // the turf in the rain: wet blades a little darker, with a sheen (as the meadows, common.js wetten())
+    let turfW = view.misc.w * (1.0 - max(gIn, rMask));
+    su.albedo *= mix(1.0, 0.8, turfW); su.roughness = mix(su.roughness, min(su.roughness, 0.4), turfW);
     nDetail = L.n * mix(0.9, 1.5, gMask) * (1.0 - max(wv.y * 0.55, wv.z));
     nDetail -= rutN;
     su.ao *= 1.0 - 0.3 * rutSunk * gMask;

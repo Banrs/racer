@@ -14,11 +14,11 @@ const ONOFF = [[false, 'Off'], [true, 'On']];
 const circuitOf = (id) => CIRCUITS.find((c) => c.id === id) || CIRCUITS[0];
 const lapsText = (n) => n + (n === 1 ? ' lap' : ' laps');
 const conditionsText = (tod, weather) => {
-  const light = tod === 'afternoon' ? 'Afternoon sun' : tod === 'golden' ? 'Golden hour' : 'Golden hour → blue hour';
+  const light = tod === 'morning' ? 'Morning sun' : tod === 'noon' ? 'Midday sun' : tod === 'afternoon' ? 'Afternoon sun' : tod === 'golden' ? 'Golden hour' : tod === 'night' ? 'Night, full moon' : 'Golden hour → blue hour';
   return light + (weather === 'rain' ? ' · Rain' : weather === 'drying' ? ' · Drying track' : '');
 };
-const kickerText = (tod) => (tod === 'afternoon' ? 'Afternoon race' : tod === 'golden' ? 'Golden hour race' : 'Tonight’s race');
-const introSunT = (tod) => (tod === 'afternoon' ? -0.9 : tod === 'golden' ? -0.15 : 0.12);
+const kickerText = (tod) => (tod === 'morning' ? 'Morning race' : tod === 'noon' ? 'Midday race' : tod === 'afternoon' ? 'Afternoon race' : tod === 'golden' ? 'Golden hour race' : tod === 'night' ? 'Night race' : 'Tonight’s race');
+const introSunT = (tod) => (tod === 'morning' ? -16.9 : tod === 'noon' ? -11.4 : tod === 'afternoon' ? -0.9 : tod === 'golden' ? -0.15 : tod === 'night' ? 2.0 : 0.12);
 const CAR_GROUPS = [
   ['Formula 1', CAR_CATALOG.filter((c) => c.class === 'f1')],
   ['Le Mans', CAR_CATALOG.filter((c) => c.class !== 'f1' && c.class !== 'track')],
@@ -38,7 +38,7 @@ const SETTINGS_SCHEMA = {
   gridSize: { label: 'Grid size', def: 20, options: [[0, 'Drivers only'], [4, '4 cars'], [8, '8 cars'], [12, '12 cars'], [16, '16 cars'], [20, '20 cars']], hint: 'Drivers only: no AI rivals (alone on track in single player). Otherwise AI rivals fill the grid up to this many cars.' },
   difficulty: { label: 'AI difficulty', def: 0.62, options: [[0.45, 'Rookie'], [0.62, 'Pro'], [0.78, 'Ace'], [0.92, 'Legend']], hint: 'How hard the AI rivals push: Legend drives the car at its limit, Rookie about 12 % slower for beginners.' },
   weather: { label: 'Weather', def: 'clear', options: [['clear', 'Clear'], ['drying', 'Drying'], ['rain', 'Rain']], hint: 'Drying: a dry line on a damp track. Rain: standing water, spray and about a fifth less grip for everyone.' },
-  timeOfDay: { label: 'Time of day', def: 'afternoon', options: [['afternoon', 'Afternoon'], ['golden', 'Golden hour'], ['dusk', 'Dusk']], hint: 'Afternoon: a high sun and crisp shadows. Golden hour: a low, warm sun through the trees. Dusk: from golden hour into sunset and the blue hour, under the floodlights.' },
+  timeOfDay: { label: 'Time of day', def: 'afternoon', options: [['morning', 'Morning'], ['noon', 'Midday'], ['afternoon', 'Afternoon'], ['golden', 'Golden hour'], ['dusk', 'Dusk'], ['night', 'Night']], hint: 'Morning: the sun climbing over the great wall in the east, long shadows. Midday: the sun high in the south, short shadows. Afternoon: a high sun and crisp shadows. Golden hour: a low, warm sun through the trees. Dusk: from golden hour into sunset and the blue hour, under the floodlights. Night: under the floodlights and a full moon.' },
   grid: { label: 'Grid position', def: 16, options: [[20, 'P20'], [16, 'P16'], [12, 'P12'], [8, 'P8'], [4, 'P4'], [1, 'Pole']], hint: 'Choose your starting position (on a smaller grid, at most last). Mixed fields keep your car within its class on the grid.' },
   aids: { label: 'Driving aids', def: 'full', options: [['off', 'Off'], ['medium', 'Medium'], ['full', 'Full'], ['custom', 'Custom']], hint: 'Full: the car goes where the keys ask (recommended on keyboard). Medium: the electronics of a real track car. Off: the raw car.' },
   abs: { label: 'ABS', def: 2, options: AID, hint: 'Stops the wheels locking under heavy braking.' },
@@ -51,8 +51,13 @@ const SETTINGS_SCHEMA = {
   haloInCockpit: { label: 'Halo in cockpit view', def: true, options: ONOFF, hint: 'Show the halo from the driver’s seat in Formula 1 cars.' },
   quality: { label: 'Graphics quality', def: 'auto', options: [['auto', 'Auto'], ['low', 'Low'], ['medium', 'Medium'], ['high', 'High'], ['ultra', 'Ultra']], hint: 'Auto matches your display\'s refresh rate: it scales resolution and lighting detail (up to Ultra) to hold it.' },
   renderScale: { label: 'Resolution scale', def: 1, options: [[0.5, '50%'], [0.67, '67%'], [0.75, '75%'], [0.85, '85%'], [1, '100%']], hint: 'Below 100% the image is rebuilt at full resolution from several frames (temporal upscaling).' },
+  antiAlias: { label: 'Anti-aliasing', def: 'fsr', options: [['fsr', 'FSR 3.1 Native AA'], ['taa', 'TAA (legacy)']], hint: 'FSR 3.1 Native AA: AMD FidelityFX Super Resolution 3.1 at full resolution, with its own sharpening (it also rebuilds the image below 100% resolution). TAA (legacy): the earlier temporal anti-aliasing.' },
   motionBlur: { label: 'Motion blur', def: true, options: ONOFF, hint: '' },
   hdr: { label: 'HDR output', def: true, options: ONOFF, hint: 'Used only when the display and browser support high dynamic range.' },
+  // (HDR output only; a browser that reports the display's headroom overrides these: post.js hdrPeak)
+  hdrPeak: { label: 'HDR peak brightness', def: 1000, options: [[400, '400 nits'], [600, '600 nits'], [800, '800 nits'], [1000, '1000 nits'], [1500, '1500 nits'], [2000, '2000 nits']], hint: 'HDR output only: the brightest your display can show (its DisplayHDR rating or measured peak). Highlights roll off toward it.' },
+  hdrPaper: { label: 'HDR paper white', def: 203, options: [[100, '100 nits'], [130, '130 nits'], [160, '160 nits'], [203, '203 nits'], [250, '250 nits'], [300, '300 nits']], hint: 'HDR output only: how bright the game’s whites are. Lower leaves more of the display’s range for highlights. The HDR reference is 203 nits (ITU-R BT.2408).' },
+  hdrSys: { label: 'System SDR white', def: 240, options: [[80, '80 nits'], [120, '120 nits'], [160, '160 nits'], [200, '200 nits'], [240, '240 nits'], [280, '280 nits'], [320, '320 nits'], [400, '400 nits'], [480, '480 nits']], hint: 'HDR output only: your system’s SDR white level, the brightness the browser shows white at. On Windows it is the SDR content brightness slider: 80 nits plus 4 per step (40 = 240 nits).' },
   units: { label: 'Speed units', def: 'kmh', options: [['kmh', 'km/h'], ['mph', 'mph']], hint: '' },
   volMaster: { label: 'Master volume', def: 0.8, range: [0, 1, 0.1], hint: '' },
   volEngine: { label: 'Engine volume', def: 0.9, range: [0, 1, 0.1], hint: '' },

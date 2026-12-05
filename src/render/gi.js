@@ -150,16 +150,24 @@ fn historyAt(pix: vec2i, od: vec2i, z: f32, n0: vec3f, vel: vec2f, puv: vec2f) -
           let ez = view.preExp.z;
           let hc = h.c * ez;
           let hm = vec2f(h.m.x * ez, h.m.y * ez * ez);
-          // Clamp in pre-exposed space (white = 0.125 -> 0.002 padding is 1.6% of white day and night).
-          let hv = clamp(hc, mean - sig * gu.p0.y - vec3f(0.002), mean + sig * gu.p0.y + vec3f(0.002));
-          n = select(h.m.z, min(h.m.z + 1.0, gu.p0.w), ok);
+          // Clamp in pre-exposed space (white = 0.125 -> 0.0015 padding is 1.2% of white day and night).
+          let pad = vec3f(0.0015);
+          let hv = clamp(hc, mean - sig * gu.p0.y - pad, mean + sig * gu.p0.y + pad);
+          // Lighting-change disocclusion: flush stale under-car dark RTGI when a moving car leaves a road patch,
+          // without perturbing steady static Monte Carlo convergence (where hc stays inside the variance box).
+          let hl = luma(hc);
+          let relDiff = abs(hl - lm) / max(max(hl, lm), 0.008);
+          let clampDist = length(hc - hv) / max(length(sig) + 0.003, 0.003);
+          let lightJump = smoothstep(0.38, 0.85, relDiff) * smoothstep(0.25, 1.25, clampDist);
+          let hLen = mix(h.m.z, 0.0, lightJump);
+          n = select(hLen, min(hLen + 1.0, gu.p0.w), ok);
           let speed = length(vel * view.size.xy);
           let spBlend = mix(0.0, gu.p0.z, sat(speed * dtScale60() / 30.0));
           // On steady untraced frames, keep more converged history so neighbor interpolation does not soften edges.
           let baseMin = select(min(gu.p0.x, 0.035), gu.p0.x, isTraced);
-          let blend = max(max(1.0 / max(n, 1.0), baseMin), spBlend);
+          let blend = max(max(max(1.0 / max(n, 1.0), baseMin), spBlend), lightJump * 0.80);
           v = select(hc, mix(hv, v, blend), ok);
-          let mBlend = select(max(blend, 0.15), max(blend, 0.2), isTraced);
+          let mBlend = max(select(max(blend, 0.15), max(blend, 0.2), isTraced), lightJump * 0.85);
           mom = select(hm, mix(hm, mom, mBlend), ok);
           have = true;
         }
@@ -280,7 +288,7 @@ ${WGSL_COMMON}
     v0 = select(textureLoad(mom, q, 0).a, vs / max(vw, 1e-6), vw > 0.0);
   }
 
-  let invSigL = 1.0 / (4.0 * sqrt(max(v0, 0.0)) + 1e-4 * (0.1 + l0));
+  let invSigL = 1.0 / (4.0 * sqrt(max(v0, 0.0)) + 0.0008 * (0.15 + l0));
   let invSigZ = 1.0 / (max(z0, 0.1) * 0.03 * f32(step));
   // 3x3 B3-spline kernel [1/4, 1/2, 1/4]
   var sum = c0.rgb * 0.25;
@@ -449,7 +457,7 @@ class GI {
     const cur = this.flip;
     this.flip = 1 - cur;
     const u = this._uboData;
-    u[0] = fresh ? 1 : 0.06; u[1] = 3; u[2] = 0.25; u[3] = 32;
+    u[0] = fresh ? 1 : 0.06; u[1] = 1.85; u[2] = 0.25; u[3] = 32;
     u[4] = this._hasVelHist ? 1 : 0; u[5] = 0; u[6] = 0; u[7] = 0;
     gpu.device.queue.writeBuffer(this.ubo, 0, u);
     const li = this._hasVelHist ? (latest & 1) : 0;

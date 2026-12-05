@@ -619,28 +619,38 @@ fn microDrops(pM: vec2f, rainCov: f32, film: f32) -> vec3f {
   // Physically realistic dielectric water Fresnel (F ~ 0.025..0.32 at grazing rim, never opaque mirror!)
   let F = min(wcFresnel(ndv), 0.38);
 
-  // 4. Crisp Snell refraction of the post-AA scene (inverted lens warp inside drop caps + subtle RGB dispersion)
-  let refrScale = mix(0.008, 0.042, dropAlpha) * mix(0.55, 1.15, clamp(dropSize * 260.0, 0.0, 1.0));
+  // 4. Crisp Snell refraction of the post-AA scene (exterior-guarded: never leak black interior A-pillars/mirror pods!)
+  let refrScale = mix(0.007, 0.030, dropAlpha) * mix(0.55, 1.12, clamp(dropSize * 260.0, 0.0, 1.0));
   let uvShift = vec2f(-slope.x, slope.y) * refrScale;
-  let refrUV = clamp(in.uv + uvShift, vec2f(0.002), vec2f(0.998));
-  let refrR = clamp(in.uv + uvShift * 1.04, vec2f(0.002), vec2f(0.998));
-  let refrB = clamp(in.uv + uvShift * 0.96, vec2f(0.002), vec2f(0.998));
+  let rawRefrUV = clamp(in.uv + uvShift, vec2f(0.002), vec2f(0.998));
+  // If refracted UV jumps onto an interior cabin pixel (A-pillar, roof liner, camera pod), stay on exterior glass!
+  let refrMp = clamp(vec2i(rawRefrUV * vec2f(mDim)), vec2i(0), mDim - 1);
+  let refrExterior = textureLoad(glassMeta, refrMp, 0).a;
+  let safeShift = uvShift * select(0.18, 1.0, refrExterior > 0.5);
+  let refrUV = clamp(in.uv + safeShift, vec2f(0.002), vec2f(0.998));
+  let refrR = clamp(in.uv + safeShift * 1.04, vec2f(0.002), vec2f(0.998));
+  let refrB = clamp(in.uv + safeShift * 0.96, vec2f(0.002), vec2f(0.998));
 
-  let defocus = sat(dropAlpha * 0.22 + filmMask * 0.35);
+  let defocus = sat(dropAlpha * 0.20 + filmMask * 0.35);
   let sharpCol = vec3f(
     textureSampleLevel(sceneTex, lin, refrR, 0.0).r,
     textureSampleLevel(sceneTex, lin, refrUV, 0.0).g,
     textureSampleLevel(sceneTex, lin, refrB, 0.0).b
   );
   let softCol = textureSampleLevel(fineTex, lin, refrUV, 0.0).rgb;
-  let refrCol = mix(sharpCol, softCol, defocus);
+  var refrCol = mix(sharpCol, softCol, defocus);
 
-  // 5. Real upper-hemisphere Fresnel sky reflection (reflect off outward-normal hemisphere so sky gleams cleanly)
+  // 5. Real upper-hemisphere Fresnel sky reflection (crystal-clear beads over bright fog, zero dark-inked rings!)
   let reflDir = reflect(viewDir, nWater);
-  let skyDir = normalize(vec3f(reflDir.x, max(reflDir.y, 0.08), reflDir.z));
-  let skyRefl = textureSampleLevel(skyTex, lin, skyDir, 0.6).rgb * view.preExp.x;
-  let rimDark = 1.0 - 0.16 * smoothstep(0.82, 1.45, sLen) * dropAlpha;
-  var col = refrCol * ((1.0 - F) * rimDark) + skyRefl * (F * 0.85);
+  let skyDir = normalize(vec3f(reflDir.x, max(reflDir.y, 0.12), reflDir.z));
+  let skyRefl = textureSampleLevel(skyTex, lin, skyDir, 0.55).rgb * view.preExp.x;
+  // When refracted ray would have hit an interior pillar, blend smoothly with exterior sky/ambient instead of dark rim
+  if (refrExterior < 0.5) {
+    let localExt = textureSampleLevel(fineTex, lin, in.uv, 0.0).rgb;
+    refrCol = mix(localExt, skyRefl, 0.35);
+  }
+  let rimDark = 1.0 - 0.06 * smoothstep(0.95, 1.55, sLen) * dropAlpha;
+  var col = refrCol * ((1.0 - F) * rimDark) + skyRefl * (F * 0.92);
 
   // 6. Crisp specular glints from Sun/Moon + Night Floodlights / Headlights / Taillights (blooms cleanly in post.js!)
   let L = normalize(view.sunDir.xyz);

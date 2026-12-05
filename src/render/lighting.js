@@ -400,15 +400,15 @@ fn sunVisibility(p: vec3f, N: vec3f, L: vec3f, noise: f32) -> f32 {
   let cs = sunShadowW(p, N, L, noise);
   return mix(ts.x, ts.y * cs.x, cs.y);
 }
-// Screen-space contact shadow with soft thickness fade (no hard 0/1 binary edge speckle).
-fn contactShadow(p: vec3f, L: vec3f, dist: f32, noise: f32) -> f32 {
-  if (cu.extra.y < 0.5 || dist > 60.0) { return 1.0; }
+// Screen-space contact shadow with soft thickness fade and grazing-angle taper (no self-occlusion edge stipple).
+fn contactShadow(p: vec3f, L: vec3f, dist: f32, ndl: f32, noise: f32) -> f32 {
+  let fade = (1.0 - smoothstep(40.0, 60.0, dist)) * smoothstep(0.02, 0.12, ndl);
+  if (cu.extra.y < 0.5 || dist > 60.0 || fade <= 0.001) { return 1.0; }
   let len = clamp(dist * 0.025, 0.2, 1.2);
   let dims = vec2i(view.size.xy) - 1;
-  let fade = 1.0 - smoothstep(40.0, 60.0, dist);
   var vis = 1.0;
   for (var i = 0; i < 10; i++) {
-    let t = (f32(i) + noise) / 10.0 * len;
+    let t = (f32(i) + 0.25 + 0.75 * noise) / 10.0 * len;
     let q = p + L * t;
     let c = view.viewProj * vec4f(q, 1.0);
     if (c.w <= view.camRight.w) { break; }
@@ -607,7 +607,10 @@ struct LitOut { @location(0) color: vec4f, @location(1) masks: vec4f }
 @fragment fn fs_main(in: FsOut) -> LitOut {
   gDynShare = 0.0;
   let c = shadeLit(in);
-  return LitOut(c, vec4f(0.0, gDynShare, 0.0, 0.0));
+  // Calibrated FSR reactive mask (.r) only where moving reflections contribute meaningfully (resets accumulation
+  // without hurting AA on steady static surfaces or low-Fresnel car paint).
+  let react = smoothstep(0.08, 0.65, gDynShare) * 0.65;
+  return LitOut(c, vec4f(react, gDynShare, 0.0, 0.0));
 }
 @diagnostic(off, derivative_uniformity)
 fn shadeLit(in: FsOut) -> vec4f {
@@ -647,7 +650,8 @@ fn shadeLit(in: FsOut) -> vec4f {
   if (dbg == 14) { return vec4f((Nb * 0.5 + 0.5) * 0.5 / view.sunColor.w, 1.0); }
   if (dbg == 7) { return vec4f(vec3f(terrainSun(p), 0.0) * 9000.0, 1.0); }
 
-  let noise = blueNoise2(pix, view.camUp.w).x;
+  let bn = blueNoise2(pix, view.camUp.w);
+  let noise = bn.x;
   let nv = max(dot(N, Vv), 1e-3);
   let ndl = dot(N, L);
   let f0 = mix(vec3f(0.04), albedo, metal);
@@ -667,7 +671,7 @@ fn shadeLit(in: FsOut) -> vec4f {
     if (farCar > 0.0 && shadow > 0.01) { shadow = min(shadow, mix(1.0, carSunShadow(p, L), farCar)); }
     shadow *= cloudShadow(p);
   }
-  if (shadow > 0.01 && model != ${MODEL.GRASS}) { shadow *= contactShadow(p + N * 0.01, L, dist, noise); }
+  if (shadow > 0.01 && ndl > 0.02 && model != ${MODEL.GRASS}) { shadow *= contactShadow(p + N * (0.012 + dist * 0.0005 + 0.015 * (1.0 - sat(ndl))), L, dist, ndl, bn.y); }
   if (dbg == 6) { return vec4f(vec3f(shadow) * 9000.0, 1.0); }
 
   // ---- direct sun
@@ -785,7 +789,7 @@ fn shadeLit(in: FsOut) -> vec4f {
   if (!foliage && r0 < 0.35 && view.misc.w > 0.05 && (lightU.head2.y > 0.0 || lightU.head2.x > 0.5)) {
     let mx = vec2i(view.size.xy) - 1;
     var ns = N; var cnt = 1.0;
-    let offs = array<vec2i, 4>(vec2i(-1, 0), vec2i(1, 0), vec2i(0, -1), vec2i(0, 1));
+    var offs = array<vec2i, 4>(vec2i(-1, 0), vec2i(1, 0), vec2i(0, -1), vec2i(0, 1));
     for (var k = 0; k < 4; k++) {
       let q = clamp(pix + offs[k], vec2i(0), mx);
       if (abs(textureLoad(gDepth, q, 0) - depth) < depth * 0.03) { ns += octDecode(textureLoad(gNormal, q, 0).xy); cnt += 1.0; }

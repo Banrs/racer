@@ -105,7 +105,7 @@ struct TaaOut { @location(0) color: vec4f, @location(1) vel: vec4f }
   let disocc = sat((dvel - 1.0) / 2.0) * sat((rel - 0.45) / 0.25);
   let mean = m1 / 9.0;
   let sigma = sqrt(max(m2 / 9.0 - mean * mean, vec3f(0.0)));
-  let gamma = mix(1.35, 0.9, sat(speedN / 4.0)) * mix(1.0, 0.85, edge);
+  let gamma = mix(1.25, 0.78, sat(speedN / 4.0)) * mix(1.0, 0.80, edge);
   let mv = max(sat(speedN / 2.0), edge);
   let lo = mix(mean - gamma * sigma, max(nmin, mean - gamma * sigma), mv);
   let hi = mix(mean + gamma * sigma, min(nmax, mean + gamma * sigma), mv);
@@ -114,8 +114,9 @@ struct TaaOut { @location(0) color: vec4f, @location(1) vel: vec4f }
   let units = abs(dv / ext);
   let mu = max(units.x, max(units.y, units.z));
   if (mu > 1.0) { hist = ctr + dv / mu; }
-  let cap = mix(10.0, 4.5, sat(speedN / 24.0)) * mix(1.0, 0.65, edge);
-  var H = finite4(vec4f(min(hs.a, cap) * (1.0 - disocc) * mix(1.0, 0.55, sat(mu - 1.0))), vec4f(0.0)).x;
+  // Rapidly reset history on strong lighting-change / disocclusion divergence (clears moving-car/wiper trails in 1-2 frames)
+  let cap = mix(10.0, 4.0, sat(speedN / 20.0)) * mix(1.0, 0.60, edge);
+  var H = finite4(vec4f(min(hs.a, cap) * (1.0 - disocc) * mix(1.0, 0.15, sat((mu - 1.0) * 1.5))), vec4f(0.0)).x;
   if (prevUV.x < 0.0 || prevUV.x > 1.0 || prevUV.y < 0.0 || prevUV.y > 1.0 || view.misc2.z > 0.5) { H = 0.0; }
   let wc = max(wmax, 0.03);
   let alpha = wc / (H + wc);
@@ -234,16 +235,21 @@ fn linZ(p: vec2i) -> f32 {
   let vX = capLen(textureLoad(velTex, pix, 0).xy * s, mb.cap) * (1.0 - mX);
   let lenX = max(length(vX), 0.5);
   let zX = linZ(pix);
-  // Subtle spatial-only IGN dither (no per-frame temporal boil after TAA/FSR!)
-  let j = (ign(in.pos.xy, 0.0) - 0.5) * 0.45;
+  // Smooth 4x4 Bayer ordered offset (eliminates diagonal IGN hatching/stipple in strongly blurred asphalt)
+  let bx = u32(pix.x) & 3u; let by = u32(pix.y) & 3u;
+  let b4 = f32(((bx & 1u) << 3u) | (((bx ^ by) & 1u) << 2u) | ((bx & 2u)) | (((bx ^ by) & 2u) >> 1u)) * (1.0 / 16.0);
+  let j = (b4 - 0.5) * 0.35;
   var sum = c0 / lenX; var wsum = 1.0 / lenX;
   const PAIRS = 6;
   let ownDir = lenX > 1.0 && lenX < lenN * 0.7;
   for (var i = 0; i < PAIRS; i++) {
     let useOwn = ownDir && (i & 1) == 1;
     let dv = select(vN, vX, useOwn);
+    let dvLen = max(length(dv), 1e-4);
+    let dvDir = dv / dvLen;
     let t = (f32(i) + 0.5 + j) / f32(PAIRS);
     let dist = t * select(lenN, lenX, useOwn);
+    let alignX = sat(abs(dot(vX, dvDir)) / max(lenX, 0.5));
     for (var sd = -1.0; sd <= 1.0; sd += 2.0) {
       let q = in.pos.xy + dv * (t * sd);
       let qi = clamp(vec2i(q), vec2i(0), maxP);
@@ -252,9 +258,11 @@ fn linZ(p: vec2i) -> f32 {
       let lenY = max(length(vY), 0.5);
       let zY = linZ(qi);
       let ext = 0.025 * min(zX, zY) + 0.04;
-      let fg = sat(1.0 - (zY - zX) / ext) * (1.0 - mX * (1.0 - mY));
-      let bg = sat(1.0 - (zX - zY) / ext) * (1.0 - mY * (1.0 - mX));
-      let a = fg * cone(dist, lenY) + bg * cone(dist, lenX) + 2.0 * cyl(dist, lenY) * cyl(dist, lenX);
+      // Directional velocity alignment (Jimenez 2014): prevents moving foreground cars/wipers from smearing along orthogonal road vectors
+      let alignY = sat(abs(dot(vY, dvDir)) / max(lenY, 0.5));
+      let fg = sat(1.0 - (zY - zX) / ext) * (1.0 - mX * (1.0 - mY)) * alignY;
+      let bg = sat(1.0 - (zX - zY) / ext) * (1.0 - mY * (1.0 - mX)) * alignX;
+      let a = fg * cone(dist, lenY) + bg * cone(dist, lenX) + 2.0 * cyl(dist, lenY) * cyl(dist, lenX) * alignY * alignX;
       sum += textureSampleLevel(src, lin, q / size, 0.0).rgb * a; wsum += a;
     }
   }

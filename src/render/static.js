@@ -183,6 +183,20 @@ fn dress(seat: f32, row: f32) -> Dress {
 @fragment fn fs_shadow() {}
 
 fn sideVec(N: vec3f) -> vec3f { return normalize(cross(vec3f(0.0, 1.0, 0.0), N) + vec3f(1e-5, 0.0, 0.0)); }
+fn bayer4(p: vec2f) -> f32 {
+  let q = vec2u(p) & vec2u(3u);
+  let x = q.x ^ q.y;
+  let b = ((x & 1u) << 3u) | ((q.y & 1u) << 2u) | (x & 2u) | ((q.y & 2u) >> 1u);
+  return (f32(b) + 0.5) / 16.0;
+}
+// Exact analytic box-filtered periodic pulse of duty cycle w (converges to exact average w above Nyquist -> zero moire)
+fn wirePulse(u: f32, w: f32, fw: f32) -> f32 {
+  let e = max(fw, 1e-4);
+  let a = u - 0.5 * e; let b = u + 0.5 * e;
+  let ia = floor(a) * w + min(fract(a), w);
+  let ib = floor(b) * w + min(fract(b), w);
+  return sat((ib - ia) / e);
+}
 fn safeNorm(v: vec3f, fb: vec3f) -> vec3f { let l2 = dot(v, v); return select(fb, v * inverseSqrt(max(l2, 1e-20)), l2 > 1e-12); }
 fn noiseGrad(uv: vec2f, gx: vec2f, gy: vec2f, sc: vec2f) -> vec4f { return textureSampleGrad(noiseTex, sampAniso, uv / sc, gx / sc, gy / sc); }
 var<private> layH: f32 = 0.5;      // height (0..1) of the last material layer textured() read: the paving's grain for its puddles
@@ -219,7 +233,7 @@ fn standSeat(u: f32, tint: vec3f) -> vec3f {
   let wgx = dpdx(in.world.xz); let wgy = dpdy(in.world.xz);
   let fwu = abs(gx) + abs(gy);
   let noise = ign(in.pos.xy, view.camUp.w);
-  let noise2 = ign(in.pos.xy + vec2f(31.0, 17.0), view.camUp.w);       // crowd level-of-detail cross-fade
+  let noise2 = bayer4(in.pos.xy);       // temporally-stable crowd LOD cross-fade (zero animated fizz)
   var s = surfaceDefault();
   s.N = N;
   // The crowd and its seats are most of the pixels of a full stand and are drawn several layers deep: they are
@@ -320,27 +334,27 @@ fn standSeat(u: f32, tint: vec3f) -> vec3f {
     s.albedo *= tint;
   } else if (m == ${SM.FENCE}) {
     if (dot(N, toEye) < 0.0) { N = -N; }
-    // woven wire: a diamond mesh that thickens into a grey veil as the view grazes it or it gets too fine to resolve
+    // Woven debris fence: analytically box-filtered diamond mesh + horizontal tension cables (zero moire above Nyquist,
+    // capped grazing density so oblique straightaway fences stay see-through instead of turning into a solid black wall).
     let fg = vec2f(uv.x + uv.y, uv.x - uv.y) / 0.085;
     let fw = max(abs(dpdx(fg)) + abs(dpdy(fg)), vec2f(1e-4));
-    let line = abs(fract(fg) - 0.5) * 2.0;
     let w = 0.09;
-    let pat = max(smoothstep(1.0 - w - fw.x, 1.0 - w + fw.x, line.x), smoothstep(1.0 - w - fw.y, 1.0 - w + fw.y, line.y));
+    let px = wirePulse(fg.x, w, fw.x);
+    let py = wirePulse(fg.y, w, fw.y);
+    let wire = px + py - px * py;
     let nvF = abs(dot(N, normalize(toEye)));
-    let veil = min(0.17 / max(nvF, 0.14), 0.9);
-    let far = sat(max(fw.x, fw.y) * 1.3);
-    // tension cables every 0.75 m and a selvedge along the top, kept at least a pixel's worth of coverage wide
-    let cd = abs(fract(uv.y / 0.75) - 0.5) * 0.75;
-    let cw = 0.011;
-    let cable = sat((cw + fwu.y * 0.5 - cd) / max(fwu.y, 1e-4)) * min(1.0, 2.0 * cw / max(fwu.y, 1e-4) + 0.25);
-    // (an unresolved veil that is nearly closed or nearly open is drawn closed or open: a dithered tenth of holes onto
-    // a bright wall behind is what read as static in motion; only the true middle of the range is dithered)
-    let cov = max(mix(pat, sat((veil - 0.22) / 0.38), far), cable);
-    let staticNoise = ign(in.pos.xy, 0.0);
-    let thresh = mix(0.5, staticNoise * 0.999 + 0.001, far * smoothstep(0.05, 0.3, cov) * smoothstep(0.95, 0.7, cov));
+    let far = smoothstep(0.35, 1.1, max(fw.x, fw.y));
+    let grazing = min(wire * mix(1.0, 1.0 / max(nvF, 0.35), far), 0.36);
+    let wireCov = mix(wire, grazing, far);
+    // Tension cables every 0.75 m, analytically filtered so they stay crisp up close and never alias down a straight.
+    let cfw = max(fwu.y / 0.75, 1e-4);
+    let cableRaw = wirePulse(uv.y / 0.75 + 0.5, 0.011 / 0.75, cfw);
+    let cable = cableRaw * (1.0 - smoothstep(0.6, 1.6, cfw));
+    let cov = max(wireCov, cable);
+    let thresh = mix(0.5, bayer4(in.pos.xy), far);
     if (cov < thresh) { discard; }
     // (black powder coat: a modern debris fence all but disappears against what stands behind it)
-    s.albedo = mix(vec3f(0.028, 0.029, 0.031), vec3f(0.05, 0.05, 0.053), cable); s.metallic = 0.3; s.roughness = 0.45; s.N = N;
+    s.albedo = mix(vec3f(0.028, 0.029, 0.031), vec3f(0.05, 0.05, 0.053), sat(cable * 2.0)); s.metallic = 0.3; s.roughness = 0.48; s.N = N;
   } else if (m == ${SM.GLASS}) {
     let cell = floor(uv / vec2f(3.0, 3.4));
     let f = fract(uv / vec2f(1.5, 3.4));
@@ -423,7 +437,7 @@ fn standSeat(u: f32, tint: vec3f) -> vec3f {
     if (dot(N, toEye) < 0.0) { N = -N; }
     let f = abs(fract(uv / vec2f(1.5, 2.2)) - 0.5);
     let frame = max(smoothstep(0.47, 0.48, f.x), smoothstep(0.486, 0.492, f.y));
-    if (frame < 0.5 && ign(in.pos.xy, 0.0) > 0.45) { discard; }
+    if (frame < 0.5 && bayer4(in.pos.xy) > 0.45) { discard; }
     s.albedo = mix(vec3f(0.02, 0.035, 0.045), vec3f(0.32, 0.33, 0.34), frame); s.roughness = mix(0.05, 0.4, frame);
     s.model = ${MODEL.CLEARCOAT}.0; s.param = 1.0 - frame; s.N = N;
   } else if (m == ${SM.BARRIER}) {

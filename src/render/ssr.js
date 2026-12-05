@@ -63,7 +63,7 @@ struct SsrU {
   p0: vec4f,     // x = max roughness traced, y = roughness where the fade starts, z = max iterations, w = thickness (m)
   p1: vec4f,     // x = temporal blend, y = reset, z = top Hi-Z level, w = scene pixels per reflection pixel (1 or 2)
   p2: vec4f,     // x = roughness from which a 2 x 2 quad shares one ray (0: every pixel its own), y = this frame's
-                 // pixel of the quad that traces it (0..3), w = 1: no froxel light in reflections (developer switch)
+                 // pixel of the quad that traces it (0..3), z = lake water level (m), w = 1: no froxel light in reflections
 }`;
 
 // prevVel: test prevColor against its own motion vectors (one more sampled texture than WebGPU's base limit of 16)
@@ -485,15 +485,17 @@ fn reflectAt(t: vec2u, allowSkipRough: bool) -> bool {
       textureStore(outTex, vec2i(t), vec4f(0.0, 0.0, 0.0, -1.0));
       return false;
     }
-    didRough = !lake && rough >= su.p2.x;
+    didRough = su.p2.x > 0.0 && !lake && rough >= su.p2.x;
     let p = view.camPos.xyz + rayU * zv;
     let onb = orthoBasis(N);
     let Ve = transpose(onb) * Vv;
     let a = rough * rough;
     var R = reflect(-Vv, N);
     if (a > 0.003) {
-      let u = sampleNoise2(vec2i(t), view.camUp.w);
-      let H = onb * sampleVNDF(Ve, a, u * vec2f(0.92, 1.0));
+      // Sample blue noise on the contiguous quad grid when 2x2 quad-sharing is active to preserve spatial spectrum & R2 sequence.
+      let u = sampleNoise2(select(vec2i(t), vec2i(t >> vec2u(1u)), didRough), view.camUp.w);
+      let trim = mix(0.92, 0.72, smoothstep(0.08, 0.35, rough));
+      let H = onb * sampleVNDF(Ve, a, u * vec2f(trim, 1.0));
       let Rs = reflect(-Vv, H);
       R = select(R, Rs, dot(Rs, N) > 0.02);
     }
@@ -527,7 +529,7 @@ fn reflectAt(t: vec2u, allowSkipRough: bool) -> bool {
           scDist = distance(hw, p);
           scCol = applyFog(prevLight(puv), p.y, R, scDist, 1.0);
         } else { conf = 0.0; }
-        hitDyn = conf > 0.25 && length((hvel - textureLoad(velTex, pix, 0).xy) * view.size.xy) > 1.5;
+        hitDyn = conf > 0.08 && length((hvel - textureLoad(velTex, pix, 0).xy) * view.size.xy) > 1.5;
       }
     }
     var wc = vec3f(0.0); var wconf = 0.0;
@@ -541,12 +543,12 @@ fn reflectAt(t: vec2u, allowSkipRough: bool) -> bool {
       c = (scCol * conf + wc * wconf) / totConf;
       c = froxelSegment(c, p, R, (scDist * conf + min(worldT, 1e4) * wconf) / totConf);
       let expM = max(view.preExp.x * 8.0, 1e-12);
-      let capL = mix(32.0, 6.0, smoothstep(0.05, 0.22, rough));
+      let capL = mix(32.0, 3.2, smoothstep(0.05, 0.28, rough));
       c *= min(1.0, capL / max(luma(c) * expM, 1e-6));
       c *= totConf;
     }
     res = vec4f(c, totConf) * fadeR;
-    if ((hitDyn || (worldDyn && wconf > 0.25)) && res.a > 0.02) { res.a += 2.0; }
+    if ((hitDyn || (worldDyn && wconf > 0.15)) && res.a > 0.02) { res.a += 2.0; }
   }
   textureStore(outTex, vec2i(t), min(finite4(res, vec4f(0.0)), vec4f(6.0e4)));
   return didRough;
@@ -654,6 +656,7 @@ ${WGSL_SSR_U}
 @group(0) @binding(7) var velPrevTex: texture_2d<f32>;    // the last resolved frame's motion vectors
 @group(0) @binding(8) var gNormal: texture_2d<f32>;       // octahedral normal (xy) and roughness (z)
 @group(0) @binding(9) var gMaterial: texture_2d<f32>;     // shading model (r), clear coat (g)
+${WGSL_VIEW_RAY}
 ${WGSL_TEMPORAL}
 fn rayRough(p: vec2i) -> f32 {
   let m = textureLoad(gMaterial, p, 0);
@@ -739,17 +742,22 @@ fn sampleHist(puv: vec2f, od: vec2i, sc: i32) -> HistSSR {
   let z0 = view.camRight.w / d0;
   let nr0 = textureLoad(gNormal, p0, 0);
   let n0 = octDecode(nr0.xy);
-  let rough = rayRough(p0);
+  let rayU = viewRay((vec2f(p0) + 0.5) / view.size.xy);
+  let isLake = view.camPos.y > su.p2.z && rayU.y < -0.0005 && (view.camPos.y + rayU.y * z0 < su.p2.z - 0.03);
+  let rough = select(rayRough(p0), 0.04, isLake);
   let ownRaw = textureLoad(cur, q, 0);
-  let pooled = su.p2.x > 0.0 && rough >= su.p2.x && ownRaw.a < -0.5;
-  // Single-pass 3x3 gather (stride 2 over traced quad rays when pooled -> 9 taps cover a 5x5 footprint, zero duplicate cur loads!).
-  let rStep = select(1, 2, pooled);
-  var rBase = select(q, quadRay(q), pooled);
-  if (pooled && textureLoad(cur, clamp(rBase, vec2i(0), od - 1), 0).a <= 0.0) {
+  // All 4 pixels of a quad-shared rough block (including the traced pixel!) use stride-2 over neighboring traced quads;
+  // otherwise the traced pixel saw 8 skipped -1.0 neighbors (nv=1, sig=0) and wiped its temporal history every 4th frame.
+  let isShared = su.p2.x > 0.0 && rough >= su.p2.x;
+  let rStep = select(1, 2, isShared);
+  let qCenter = quadRay(q);
+  let nBase = select(q, qCenter, isShared);
+  var rBase = select(q, select(qCenter, q, ownRaw.a >= -0.5), isShared);
+  if (isShared && textureLoad(cur, clamp(rBase, vec2i(0), od - 1), 0).a < -0.5) {
     let q0 = q & vec2i(-2);
     for (var k = 0; k < 4; k++) {
       let c2 = clamp(q0 + vec2i(k & 1, k >> 1), vec2i(0), od - 1);
-      if (textureLoad(cur, c2, 0).a > 0.0) { rBase = c2; break; }
+      if (textureLoad(cur, c2, 0).a >= -0.5) { rBase = c2; break; }
     }
   }
   var taps: array<vec4f, 9>;
@@ -758,7 +766,7 @@ fn sampleHist(puv: vec2f, od: vec2i, sc: i32) -> HistSSR {
   var dynSelf = 0.0;
   var idx = 0;
   for (var y = -1; y <= 1; y++) { for (var x = -1; x <= 1; x++) {
-    let k = clamp(rBase + vec2i(x, y) * rStep, vec2i(0), od - 1);
+    let k = select(clamp(nBase + vec2i(x, y) * rStep, vec2i(0), od - 1), clamp(rBase, vec2i(0), od - 1), x == 0 && y == 0);
     var c = textureLoad(cur, k, 0);
     var ok = 0.0;
     if (c.a >= -0.5) {
@@ -785,6 +793,9 @@ fn sampleHist(puv: vec2f, od: vec2i, sc: i32) -> HistSSR {
   } }
   let ffK = smoothstep(0.06, 0.14, rough);
   let cap = select(1.0, mix(1.0, l2, ffK), nv >= 3.0);
+  let roughW = smoothstep(0.08, 0.24, rough);
+  let sEdge = mix(0.5, 0.85, roughW);
+  let sCorn = mix(0.25, 0.65, roughW);
   var m1 = vec4f(0.0); var m2 = vec4f(0.0); var mn = 0.0;
   var c0 = vec4f(0.0); var wsum = 0.0;
   var fb = vec4f(0.0); var fbw = 0.0;
@@ -793,7 +804,7 @@ fn sampleHist(puv: vec2f, od: vec2i, sc: i32) -> HistSSR {
     if (c.a < -0.5) { continue; }
     c = capRay(c, cap);
     let ix = (i % 3) - 1; let iy = (i / 3) - 1;
-    let sw = select(0.5, 1.0, ix == 0 && iy == 0) * select(1.0, 0.5, ix != 0 && iy != 0);
+    let sw = select(select(sEdge, sCorn, ix != 0 && iy != 0), 1.0, ix == 0 && iy == 0);
     let rw = rayWeight(c.rgb);
     fb += c * (sw * rw); fbw += sw * rw;
     if (compat[i] < 0.5) { continue; }
@@ -809,9 +820,9 @@ fn sampleHist(puv: vec2f, od: vec2i, sc: i32) -> HistSSR {
   var mean = m1 / max(mn, 1.0);
   var sig = sqrt(max(m2 / max(mn, 1.0) - mean * mean, vec4f(0.0)));
   var curc = c0 / max(wsum, 1e-6);
-  // Pooled pixels ALREADY gathered 9 stride-2 traced rays above; only non-pooled rough pixels need wideAvg.
-  let wideK = select(smoothstep(0.28, 0.44, rough), 0.0, pooled);
-  var wide = curc; var wideReady = pooled;
+  // Shared-quad pixels ALREADY gathered 9 stride-2 traced rays above; only non-shared rough pixels need wideAvg.
+  let wideK = select(smoothstep(0.28, 0.44, rough), 0.0, isShared);
+  var wide = curc; var wideReady = isShared;
   if (wideK > 0.01) {
     let wa = wideAvg(q, od, sc, z0, n0, nr0.z, cap);
     wide = wa.avg; wideReady = true;
@@ -823,16 +834,21 @@ fn sampleHist(puv: vec2f, od: vec2i, sc: i32) -> HistSSR {
     let hs = sampleHist(rp.puv, od, sc);
     var h = hs.val;
     let hDyn = hs.dyn;
-    let ht = clamp(vec4f(tmc(h.rgb), h.a), mean - sig * 1.5 - vec4f(0.002), mean + sig * 1.5 + vec4f(0.002));
+    let h0t = vec4f(tmc(h.rgb), h.a);
+    let cSig = mix(1.35, 1.15, smoothstep(0.08, 0.25, rough));
+    let ht = clamp(h0t, mean - sig * cSig - vec4f(0.002), mean + sig * cSig + vec4f(0.002));
     h = vec4f(itmc(ht.rgb), sat(ht.a));
-    var a = mix(su.p1.x, 0.45, sat(rp.speed * dtScale60() / 40.0));
+    let roughT = smoothstep(0.10, 0.30, rough);
+    var a = mix(mix(su.p1.x, 0.09, roughT), mix(0.45, 0.26, roughT), sat(rp.speed * dtScale60() / 40.0));
     let v = textureLoad(velTex, p0, 0).xy;
     let ps = vec2i(textureDimensions(velPrevTex));
     let vp = textureLoad(velPrevTex, clamp(vec2i(rp.puv * vec2f(ps)), vec2i(0), ps - 1), 0).xy * prevDtScale();
     let dv = length((vp - v) * view.size.xy);
     let occ = sat((dv - 2.0) / 2.0) * sat((dv / max(max(length(v * view.size.xy), length(vp * view.size.xy)), 1.0) - 0.45) / 0.25);
+    let lJump = smoothstep(0.05, 0.22, length(h0t.rgb - ht.rgb));
     let rej = max(max(dynSelf, hDyn), occ);
-    a = max(a, rej * 0.85);
+    let aDyn = select(0.85, 0.96, hDyn > 0.5 && dynSelf < 0.5);
+    a = max(max(a, rej * aDyn), lJump * 0.72);
     let fresh = max(occ, hDyn * (1.0 - dynSelf));
     let meanLin = vec4f(itmc(mean.rgb), sat(mean.a));
     var start = mix(curc, meanLin, 0.6 * rej * (1.0 - wideK));
@@ -845,6 +861,87 @@ fn sampleHist(puv: vec2f, od: vec2i, sc: i32) -> HistSSR {
   outc = min(max(finite4(outc, vec4f(0.0)), vec4f(0.0)), vec4f(6.0e4));
   outc.a = min(outc.a, 1.0) + 2.0 * dynSelf;
   textureStore(outTex, q, outc);
+}`;
+
+// Post-temporal rough-only cross-bilateral filter (zero extra VRAM: writes into dead ssr-trace as final view).
+// Early-outs immediately on sky, mirrors, clearcoat car bodies, smooth wet puddles, and lake water (rough < 0.09).
+const BLUR_CS = /* wgsl */`
+${WGSL_VIEW}
+${WGSL_COMMON}
+${WGSL_SSR_U}
+@group(0) @binding(0) var<uniform> view: View;
+@group(0) @binding(1) var<uniform> su: SsrU;
+@group(0) @binding(2) var src: texture_2d<f32>;
+@group(0) @binding(3) var gDepth: texture_depth_2d;
+@group(0) @binding(4) var gNormal: texture_2d<f32>;
+@group(0) @binding(5) var gMaterial: texture_2d<f32>;
+@group(0) @binding(6) var outTex: texture_storage_2d<rgba16float, write>;
+${WGSL_VIEW_RAY}
+fn expScale() -> f32 { return max(view.preExp.x * 8.0, 1e-12); }
+fn rayWeight(c: vec3f) -> f32 { return 1.0 / (1.0 + luma(max(c, vec3f(0.0))) * expScale()); }
+@compute @workgroup_size(8, 8) fn blur(@builtin(global_invocation_id) id: vec3u) {
+  let od = vec2i(textureDimensions(outTex));
+  let q = vec2i(id.xy);
+  if (q.x >= od.x || q.y >= od.y) { return; }
+  let c0 = textureLoad(src, q, 0);
+  let dyn0 = step(1.5, c0.a);
+  let a0 = max(c0.a - 2.0 * dyn0, 0.0);
+  let sc = i32(su.p1.w);
+  let full = vec2i(view.size.xy) - 1;
+  let p0 = min(q * sc, full);
+  let d0 = textureLoad(gDepth, p0, 0);
+  if (d0 <= 0.0 || a0 <= 1e-4) {
+    textureStore(outTex, q, c0);
+    return;
+  }
+  let nr0 = textureLoad(gNormal, p0, 0);
+  let m0 = textureLoad(gMaterial, p0, 0);
+  let coat0 = i32(m0.r * 255.0 + 0.5) == ${MODEL.CLEARCOAT} && m0.g > 0.3;
+  let z0 = view.camRight.w / d0;
+  let rayU = viewRay((vec2f(p0) + 0.5) / view.size.xy);
+  let isLake = view.camPos.y > su.p2.z && rayU.y < -0.0005 && (view.camPos.y + rayU.y * z0 < su.p2.z - 0.03);
+  let rough = select(select(nr0.z, 0.045, coat0), 0.04, isLake);
+  if (rough < 0.09) {
+    textureStore(outTex, q, c0);
+    return;
+  }
+  let n0 = octDecode(nr0.xy);
+  let blurK = smoothstep(0.09, 0.22, rough);
+  let invZ = 1.0 / (max(z0, 0.1) * 0.04);
+  let rw0 = rayWeight(c0.rgb);
+  var sum = vec4f(c0.rgb, a0) * rw0;
+  var wsum = rw0;
+  // 8-tap hybrid axial + knight's-move kernel at full-res (spans across 2x2 quads with zero parity holes),
+  // compact 3x3 at half-res.
+  var offsFull = array<vec2i, 8>(
+    vec2i(-1, 0), vec2i(1, 0), vec2i(0, -1), vec2i(0, 1),
+    vec2i(-2, -1), vec2i(2, 1), vec2i(-1, 2), vec2i(1, -2));
+  var offsHalf = array<vec2i, 8>(
+    vec2i(-1, 0), vec2i(1, 0), vec2i(0, -1), vec2i(0, 1),
+    vec2i(-1, -1), vec2i(1, 1), vec2i(-1, 1), vec2i(1, -1));
+  for (var i = 0; i < 8; i++) {
+    let off = select(offsHalf[i], offsFull[i], sc <= 1);
+    let k = clamp(q + off, vec2i(0), od - 1);
+    let ck = textureLoad(src, k, 0);
+    let dynK = step(1.5, ck.a);
+    let ak = max(ck.a - 2.0 * dynK, 0.0);
+    if (ak <= 1e-4) { continue; }
+    let pk = min(k * sc, full);
+    let dk = textureLoad(gDepth, pk, 0);
+    if (dk <= 0.0) { continue; }
+    let zk = view.camRight.w / dk;
+    let nrk = textureLoad(gNormal, pk, 0);
+    let wz = exp(-abs(zk - z0) * invZ);
+    let wn = pow(sat(dot(octDecode(nrk.xy), n0)), 12.0);
+    let wr = exp(-abs(nrk.z - rough) * 10.0);
+    let wd = select(1.0, 0.15, abs(dynK - dyn0) > 0.5);
+    let kw = select(0.55, 0.80, i < 4) * blurK;
+    let w = kw * wz * wn * wr * wd * rayWeight(ck.rgb);
+    sum += vec4f(ck.rgb, ak) * w;
+    wsum += w;
+  }
+  let fin = min(max(finite4(sum / max(wsum, 1e-6), vec4f(c0.rgb, a0)), vec4f(0.0)), vec4f(6.0e4));
+  textureStore(outTex, q, vec4f(fin.rgb, min(fin.a, 1.0) + 2.0 * dyn0));
 }`;
 
 
@@ -869,11 +966,12 @@ class SSR {
     this.useBN = maxTex >= 19;
     this.ddgiBounce = maxTex >= 20;
     this.traceCode = traceCs(this.prevVel, this.volFog, this.useBN, this.ddgiBounce);
-    [this.pCopy, this.pDown, this.pTrace, this.pTemporal, this.pGI] = await Promise.all([
+    [this.pCopy, this.pDown, this.pTrace, this.pTemporal, this.pBlur, this.pGI] = await Promise.all([
       computePassPipeline('hiz-copy', HIZ_COPY_CS, 'copy'),
       computePassPipeline('hiz-down', HIZ_CS, 'down'),
       computePassPipeline('ssr-trace', this.traceCode, 'trace'),
       computePassPipeline('ssr-temporal', TEMPORAL_CS, 'resolve'),
+      computePassPipeline('ssr-blur', BLUR_CS, 'blur'),
       computePassPipeline('ssr-gi', this.traceCode, 'gi'),
     ]);
     this.ubo = uniformBuffer('ssr', 48);
@@ -885,7 +983,7 @@ class SSR {
     for (const t of this.textures) t.destroy();
     this.textures = [];
     this.hiz = this.trace = this.out = this.hist = null;
-    this.gCopy = this.gDown = this.gTrace = this.gTemporal = this.gGI = this._giRes = this._giTarget = null;
+    this.gCopy = this.gDown = this.gTrace = this.gTemporal = this.gBlur = this.gGI = this._giRes = this._giTarget = null;
     this.view = this._dummyView;
   }
   resize(w, h, viewUbo, depthView, normalView, materialView, velView, litView, velHistViews) {
@@ -904,7 +1002,8 @@ class SSR {
     const mkTex = (label) => texture(label, 'rgba16float', this.hw, this.hh, { usage: su });
     this.trace = mkTex('ssr-trace'); this.out = mkTex('ssr-out'); this.hist = mkTex('ssr-hist');
     this.textures = [this.hiz, this.trace, this.out, this.hist];
-    this.view = this.out.createView();
+    // Post-temporal rough blur reuses ssr-trace (dead after ssr-resolve) as the final exposed view — zero extra VRAM.
+    this.view = this.trace.createView();
     const mipView = (m) => this.hiz.createView({ baseMipLevel: m, mipLevelCount: 1 });
     this.gCopy = bindGroup(this.pCopy, 0, [depthView, mipView(0)]);
     this.gDown = [];
@@ -914,6 +1013,7 @@ class SSR {
     this.gTrace = this._giRes.map((r) => entryBindGroup(this.pTrace, this.traceCode, 'trace', r, 'ssr-trace'));
     this.gGI = null; this._giTarget = null;
     this.gTemporal = velHistViews.map((vh) => bindGroup(this.pTemporal, 0, [viewUbo, this.ubo, this.trace, this.hist, velView, depthView, this.out, vh, normalView, materialView]));
+    this.gBlur = bindGroup(this.pBlur, 0, [viewUbo, this.ubo, this.out, depthView, normalView, materialView, this.trace], 'ssr-blur');
   }
   setQuality(enabled, div) {
     enabled = !!enabled;
@@ -941,6 +1041,7 @@ class SSR {
     this.cars = C;
     if (!res.rt || !res.rt.scene || !C || !C.blas || !res.signTex) { this.gWorld = null; return; }
     const T = res.terrain, F = res.farfield, A = res.atmosphere, L = res.lights, D = res.ddgi;
+    this._lakeY = F?.data?.[7] ?? -1e6;
     this.gWorldGI = null;
     this.venueBase = res.rt.triBase;
     this._worldList = [
@@ -967,7 +1068,7 @@ class SSR {
     const u = this._uboData;
     u[0] = this.maxRough; u[1] = this.maxRough * 0.72; u[2] = iters; u[3] = 0.25;
     u[4] = 0.14; u[5] = reset || this.fresh ? 1 : 0; u[6] = this.levels - 1; u[7] = this.div;
-    u[8] = share; u[9] = [0, 3, 1, 2][this.phase]; u[10] = 0; u[11] = this.froxelFog ? 0 : 1;
+    u[8] = share; u[9] = [0, 3, 1, 2][this.phase]; u[10] = this._lakeY ?? -1e6; u[11] = this.froxelFog ? 0 : 1;
     d.queue.writeBuffer(this.ubo, 0, u);
     const ru = this._rtData;
     ru[0] = C?.visible ?? 0; ru[1] = C?.blas?.triBase ?? 0; ru[2] = C?.count ?? 0; ru[3] = this.world ? 1 : 0;
@@ -975,7 +1076,7 @@ class SSR {
     ru[8] = this.venueBase ?? 0; ru[9] = 0; ru[10] = 0; ru[11] = 0;
     d.queue.writeBuffer(this.rtUbo, 0, ru);
     if (!this.gWorld) {
-      if (!this.cleared) { clearTextures(enc, 'ssr-clear', [this.out, this.hist]); this.cleared = true; }
+      if (!this.cleared) { clearTextures(enc, 'ssr-clear', [this.trace, this.out, this.hist]); this.cleared = true; }
       return;
     }
     this.cleared = false;
@@ -994,6 +1095,9 @@ class SSR {
     dispatch2D(c, this.pTemporal, this.gTemporal[latest], this.hw, this.hh);
     c.end();
     enc.copyTextureToTexture({ texture: this.out }, { texture: this.hist }, [this.hw, this.hh]);
+    c = enc.beginComputePass({ label: 'ssr-blur' });
+    dispatch2D(c, this.pBlur, this.gBlur, this.hw, this.hh);
+    c.end();
   }
   runGI(enc, latest, target) {
     if (!this.enabled || !this.out || !this.gWorld || !this._giRes) return false;

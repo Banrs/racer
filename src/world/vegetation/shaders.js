@@ -97,9 +97,16 @@ fn lodInterval(id: u32) -> vec2f {
   if (du.lod == 1u) { return vec2f(select(full, 0.0, du.view >= 3u), cuts.y); }
   return vec2f(cuts.y, 1.0);
 }
+// Temporally-stable 4x4 ordered Bayer threshold for LOD cross-fades (zero animated temporal fizz).
+fn bayer4Veg(p: vec2f) -> f32 {
+  let q = vec2u(p) & vec2u(3u);
+  let x = q.x ^ q.y;
+  let b = ((x & 1u) << 3u) | ((q.y & 1u) << 2u) | (x & 2u) | ((q.y & 2u) >> 1u);
+  return (f32(b) + 0.5) / 16.0;
+}
 fn outsideLod(pixel: vec2f, frame: f32, interval: vec2f) -> bool {
   if (interval.x == 0.0 && interval.y == 1.0) { return false; }
-  let noise = ign(pixel, frame);
+  let noise = bayer4Veg(pixel);
   return noise < interval.x || noise >= interval.y;
 }
 fn rotY(p: vec3f, c: f32, s: f32) -> vec3f { return vec3f(c * p.x + s * p.z, p.y, -s * p.x + c * p.z); }

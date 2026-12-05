@@ -781,14 +781,14 @@ class Mirrors {
         // tightened toward the driver's adapted exposure so dark wet night asphalt does not crank ISO to daytime grey.
         const cam = f.camera, eAdapt = R.post.meteredE > 0 ? R.post.meteredE : R.exposure;
         const dayRatio = Math.min(1, DAY_EXPOSURE / Math.max(eAdapt, 1e-12));
-        const nightDim = 0.42 + 0.58 * Math.min(1, Math.sqrt(dayRatio * 6));
+        const nightDim = 0.62 + 0.38 * Math.min(1, Math.sqrt(dayRatio * 6));
         const peak = cam.nits * dayRatio * nightDim;
         d[o + 28] = peak; d[o + 29] = peak / (cam.contrast || 500);
         d[o + 30] = Math.min(1, cam.active[0] / (2 * f.hu)); d[o + 31] = Math.min(1, cam.active[1] / (2 * f.hv));
         if (!a.held) {
           const eu = R.post._expoU || [], fresh = !this.meterOn || a.fresh;
           const up = eu[4] || 1.4, step = 1 / (cam.fps || 60);
-          const hiBand = 1.15 + ((eu[13] || 5) - 1.15) * Math.sqrt(dayRatio);
+          const hiBand = 1.65 + ((eu[13] || 5) - 1.65) * Math.sqrt(dayRatio);
           const md = this.meterData;
           md[0] = a.w / W; md[1] = a.h / H; md[2] = a.k; md[3] = 0;
           md[4] = 0.18; md[5] = fresh ? 1 : 1 - Math.exp(-step * up); md[6] = eu[12] || 0.03; md[7] = hiBand;

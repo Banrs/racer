@@ -276,6 +276,11 @@ fn Gather3x3(t: texture_2d<f32>, p: vec2i, size: vec2i) -> N3 {
   return N3FromGathers(textureGather(0, t, s_LinearClamp, q * r), textureGather(0, t, s_LinearClamp, (q + vec2f(1.0, 0.0)) * r),
                        textureGather(0, t, s_LinearClamp, (q + vec2f(0.0, 1.0)) * r), textureGather(0, t, s_LinearClamp, (q + 1.0) * r));
 }
+fn Gather3x3G(t: texture_2d<f32>, p: vec2i, size: vec2i) -> N3 {
+  let r = 1.0 / vec2f(size); let q = vec2f(p);
+  return N3FromGathers(textureGather(1, t, s_LinearClamp, q * r), textureGather(1, t, s_LinearClamp, (q + vec2f(1.0, 0.0)) * r),
+                       textureGather(1, t, s_LinearClamp, (q + vec2f(0.0, 1.0)) * r), textureGather(1, t, s_LinearClamp, (q + 1.0) * r));
+}
 fn Gather3x3Depth(t: texture_depth_2d, p: vec2i, size: vec2i) -> N3 {
   let r = 1.0 / vec2f(size); let q = vec2f(p);
   return N3FromGathers(textureGather(t, s_PointClamp, q * r), textureGather(t, s_PointClamp, (q + vec2f(1.0, 0.0)) * r),
@@ -478,7 +483,9 @@ fn ComputeDisocclusions(fUv: vec2f, fMotionVector0: vec2f, fCurrentDepthViewSpac
   // rows, every frame, which drop the history (blocky, aliased output at 50 to 67% render scale). The surface's own
   // change over two pixels is allowed where it is a plane's (DepthSlope); across an edge, or in depth that is noise,
   // nothing is, and the test is AMD's.)
-  let fSlopeAllowance = 2.0 * fDepthSlope;
+  // Scale grazing plane allowance with downscale ratio: tight at native 1:1 AA so road pixels uncovered right behind
+  // a fast-moving car's diffuser, tyres or wings still register as disoccluded, widening only when upscaling from <1x.
+  let fSlopeAllowance = clamp(0.75 / max(DownscaleFactor().x, 0.5), 0.75, 1.5) * fDepthSlope;
   // (unrolled, the four reconstructed depths loaded up front; the loop's early exit is the bPotentialDisocclusion test)
 ${[0, 1, 2, 3].map((i) => `  let z${i} = GetViewSpaceDepth(LoadReconstructedPrevDepth(ClampLoad(bi.base, BILINEAR_OFFSETS[${i}], RenderSize())));`).join(String.fromCharCode(10))}
 ${[0, 1, 2, 3].map((i) => `  if (bPotentialDisocclusion && bi.w[${i}] > fReconstructedDepthBilinearWeightThreshold) {
@@ -501,17 +508,23 @@ fn ComputeMotionDivergence(fUv: vec2f, fMotionVector: vec2f, fCurrentDepthSample
   let fReprojectedMotionVector = select(vec2f(0.0), LoadDilatedMotionVector(p), on);
   let fReprojectedVelocity = Get4KVelocity(fReprojectedMotionVector);
   let f4KVelocity = Get4KVelocity(fMotionVector);
-  // (the result carries a factor of the velocity: a still pixel diverges by nothing, without dividing zero by zero)
-  if (f4KVelocity <= 0.0) { return 0.0; }
+  let fMaxVel = max(f4KVelocity, fReprojectedVelocity);
+  if (fMaxVel <= 0.0) { return 0.0; }
   let fNucleusDepthInMeters = GetViewSpaceDepthInMeters(fReprojectedDepth);
   let fCurrentDepthInMeters = GetViewSpaceDepthInMeters(fCurrentDepthSample);
   let fDistanceFactor = MinDividedByMax(fNucleusDepthInMeters, fCurrentDepthInMeters);
-  let fVelocityFactor = sat(f4KVelocity / 10.0);
-  return (1.0 - sat(fReprojectedVelocity / f4KVelocity)) * fDistanceFactor * fVelocityFactor;
+  // True vector motion divergence: catches opposing/angled velocities AND stationary road uncovering behind a fast car.
+  let fVelDiff = Get4KVelocity(fMotionVector - fReprojectedMotionVector);
+  let fVelocityFactor = sat(fMaxVel / 8.0);
+  return sat(fVelDiff / max(fMaxVel, 1.0)) * fDistanceFactor * fVelocityFactor;
 }
 fn DilateReactiveMasks(iPxPos: vec2i) -> f32 {
   let n = Gather3x3(r_input_masks, iPxPos, RenderSize());
   return max(max(max(max(n.mm, n.zm), max(n.pm, n.mz)), max(max(n.zz, n.pz), max(n.mp, n.zp))), max(0.0, n.pp)) * fsr.reactivenessScale;
+}
+fn DilateTCMasks(iPxPos: vec2i) -> f32 {
+  let n = Gather3x3G(r_input_masks, iPxPos, RenderSize());
+  return max(max(max(max(n.mm, n.zm), max(n.pm, n.mz)), max(max(n.zz, n.pz), max(n.mp, n.zp))), max(0.0, n.pp));
 }
 // a one-pixel ridge or valley in luma that no 2x2 block of similar pixels explains: a thin feature, whose history is
 // locked so the rectification does not erase it in the frames the jitter misses it
@@ -549,10 +562,11 @@ struct ReactOut { @location(0) masks: vec4f, @location(1) accumulation: vec4f }
   let fDisocclusion = ComputeDisocclusions(fUv, fMotionVector, fDilatedDepthViewSpace, DepthSlope(iPxPos, fDilatedDepthViewSpace));
   // ComputeShadingChange (the jitter is put back: the accumulation pass samples it at the jittered position)
   let fShadingChangeUv = ClampUv(fUv - Jitter() / vec2f(RenderSize()), ShadingChangeRenderSize(), ShadingChangeMaxRenderSize());
-  let fShadingChange = max(DilateReactiveMasks(iPxPos), sat(SampleShadingChange(fShadingChangeUv)));
+  let fDilatedReactive = DilateReactiveMasks(iPxPos);
+  let fShadingChange = max(fDilatedReactive, sat(SampleShadingChange(fShadingChangeUv)));
   let fMotionDivergence = ComputeMotionDivergence(fUv, fMotionVector, fDilatedDepth);
-  let fDilatedTransparencyAndComposition = SampleTransparencyAndCompositionMask(ClampUv(fUv, RenderSize(), GetTransparencyAndCompositionMaskResourceDimensions()));
-  let fFinalReactiveness = max(fMotionDivergence, fDilatedTransparencyAndComposition);
+  let fDilatedTransparencyAndComposition = DilateTCMasks(iPxPos);
+  let fFinalReactiveness = max(fMotionDivergence, max(fDilatedReactive, fDilatedTransparencyAndComposition));
   // UpdateAccumulation: how many frames this pixel has gathered, a third more each frame, set back by a change of
   // shading and below zero by a disocclusion (frame 0 after a reset reads no history: the accumulation is cleared)
   let fReprojectedUv = fUv + fMotionVector;
@@ -660,10 +674,10 @@ const KNEE = 199.0;
 fn baseOf(c: vec3f) -> vec3f { return c * min(1.0, KNEE / max(max(c.r, max(c.g, c.b)), 1e-9)); }
 fn UpdateLockStatus(p: Params, d: ptr<function, Data>) {
   (*d).fLock *= f32(!p.bIsNewSample);
-  let fLifetimeDecreaseFactor = max(sat(p.fShadingChange), max(p.fReactiveMask, p.fDisocclusion));
+  let fLifetimeDecreaseFactor = max(sat(p.fShadingChange), max(p.fReactiveMask, max(p.fDisocclusion, sat(p.f4KVelocity / 30.0) * 0.5)));
   (*d).fLock = max(0.0, (*d).fLock - fLifetimeDecreaseFactor * fLockMax);
   (*d).fLockContributionThisFrame = sat(sat((*d).fLock - fLockThreshold) * (fLockMax - fLockThreshold));
-  let fNewLockIntensity = LoadRwNewLocks(p.iPxHrPos) * (1.0 - max(p.fShadingChange * 0.0, p.fReactiveMask));
+  let fNewLockIntensity = LoadRwNewLocks(p.iPxHrPos) * (1.0 - max(max(p.fShadingChange, p.fReactiveMask), p.fDisocclusion));
   (*d).fLock = max(0.0, min((*d).fLock + fNewLockIntensity, fLockMax));
   let fLifetimeDecrease = (0.1 / JitterSequenceLength()) * (1.0 - fLifetimeDecreaseFactor);
   (*d).fLock = max(0.0, (*d).fLock - fLifetimeDecrease);
@@ -741,7 +755,7 @@ fn RectifyHistory(p: Params, d: ptr<function, Data>) {
   let fTransformedHistoryColor = ((*d).fHistoryColor - (*d).clippingBox.boxCenter) / fClampedScaledBoxVec;
   if (length(fTransformedHistoryColor) > 1.0) {
     let fFinalClampedHistoryColor = normalize(fTransformedHistoryColor) * fScaledBoxVec + (*d).clippingBox.boxCenter;
-    let fHistoryContribution = max(p.fLumaInstabilityFactor, (*d).fLockContributionThisFrame) * p.fAccumulation * (1.0 - p.fDisocclusion);
+    let fHistoryContribution = max(p.fLumaInstabilityFactor, (*d).fLockContributionThisFrame) * p.fAccumulation * (1.0 - p.fDisocclusion) * (1.0 - p.fReactiveMask) * (1.0 - p.fShadingChange);
     (*d).fHistoryColor = mix(fFinalClampedHistoryColor, (*d).fHistoryColor, sat(fHistoryContribution));
   }
 }
@@ -809,6 +823,7 @@ struct AccOut { @location(0) history: vec4f, @location(1) excess: vec4f, @locati
   UpdateLockStatus(p, &d);
   // ComputeBaseAccumulationWeight
   d.fHistoryWeight = min(p.fAccumulation, mix(p.fAccumulation, 0.15, sat(max(0.0, p.f4KVelocity * VelocityFactor()) / 0.5)));
+  d.fHistoryWeight *= mix(1.0, 0.15, max(p.fReactiveMask, p.fShadingChange * 0.7));
   ComputeUpsampledColorAndWeight(p, &d);
   RectifyHistory(p, &d);
   Accumulate(&d);
@@ -919,7 +934,7 @@ class Fsr3 {
     this.ubo = uniformBuffer('fsr3-u', 64);
     this.u = new Float32Array(16);
     this.frameIndex = 0;
-    this.sharpness = 0.5;          // FfxFsr3UpscalerDispatchDescription.sharpness, 0..1
+    this.sharpness = 0.35;          // FfxFsr3UpscalerDispatchDescription.sharpness, 0..1 (crisp without amplifying subtle GI/SSR grain)
     this.textures = [];
   }
 

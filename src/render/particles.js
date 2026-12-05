@@ -392,11 +392,12 @@ fn pushDraw(p: vec3f, w: f32, vel: vec3f, kind: f32, col: vec3f, op: f32, n: vec
     let buoy = select(0.0, 1.35 * (1.0 - frac), kind == 12u);
     v = mix(v, targetU + vec3f(0.0, settle + buoy, 0.0), 1.0 - exp(-dt * relax));
     p += v * dt;
-    // Grow puff radius over lifetime (turbulent entrainment widens the wake plume smoothly)
-    let growRate = select(select(0.85, 1.25, kind == 10u), 0.72, kind == 11u);
-    let rad = q.p.w + dt * growRate * (1.0 + 0.04 * length(ua - wind)) / (1.0 + q.p.w * 0.45);
+    // Grow puff radius over lifetime, capped physically so plumes never turn into giant milky screen walls
+    let growRate = select(select(0.68, 0.82, kind == 10u), 0.48, kind == 11u);
+    let maxRad = select(select(2.2, 1.85, kind == 10u), 1.15, kind == 11u);
+    let rad = min(q.p.w + dt * growRate * (1.0 + 0.025 * length(ua - wind)) / (1.0 + q.p.w * 0.65), maxRad);
     // Keep puffs skimming cleanly above the road surface (never sinking underneath asphalt)
-    let floorY = gr.x + rad * 0.28;
+    let floorY = gr.x + rad * 0.25;
     if (p.y < floorY) {
       p.y = floorY;
       if (v.y < 0.0) { v.y *= -0.15; }
@@ -406,11 +407,10 @@ fn pushDraw(p: vec3f, w: f32, vel: vec3f, kind: f32, col: vec3f, op: f32, n: vec
     parts[i] = q;
 
     // Frustum & distance cull before lighting
-    if (dist > 260.0 || dot(-tc, view.camFwd.xyz) < -0.15) { return; }
-    // Smooth fade-in and fade-out over lifetime
-    let env = smoothstep(0.0, 0.09, frac) * (1.0 - smoothstep(0.32, 1.0, frac));
-    // Dilute opacity as puff expands (approximate optical depth conservation)
-    let op = clamp(q.a.z * env / (1.0 + frac * 1.65), 0.0, 0.62);
+    if (dist > 240.0 || dot(-tc, view.camFwd.xyz) < -0.15) { return; }
+    // Smooth fade-in and inverse-area optical dilution as the puff expands (prevents milky wall washout!)
+    let env = smoothstep(0.0, 0.08, frac) * (1.0 - smoothstep(0.24, 1.0, frac));
+    let op = clamp(q.a.z * env / (1.0 + frac * 3.8), 0.0, 0.38);
     if (op < 0.004) { return; }
 
     // Species-specific Mie scattering: Sun (shadowed) + Sky/Ground ambient + Floodlights + Red Rain/Brake Lights
@@ -749,15 +749,15 @@ fn outsideCabin(a: vec3f, b: vec3f) -> vec2f {
   return o;
 }
 
-// Smooth 2-octave procedural billow density for turbulent spray/smoke/dust puffs (zero blocky voxels!)
+// Sculpted 2-octave procedural billow density for turbulent spray/smoke/dust puffs
 fn puffDensity(uv: vec2f, seed: f32, frac: f32) -> f32 {
   let r2 = dot(uv, uv);
   if (r2 >= 1.0) { return 0.0; }
-  let base = pow(1.0 - r2, 1.75);
-  let p = uv * 2.6 + vec2f(seed * 23.7, seed * 41.3 - frac * 1.4);
+  let base = pow(1.0 - r2, 2.15);
+  let p = uv * 3.0 + vec2f(seed * 23.7, seed * 41.3 - frac * 1.6);
   let n1 = vnoise2(p);
-  let n2 = vnoise2(p * 2.15 + vec2f(7.3, -4.1));
-  let billow = mix(0.55, 1.25, n1 * 0.65 + n2 * 0.35);
+  let n2 = vnoise2(p * 2.25 + vec2f(7.3, -4.1));
+  let billow = mix(0.42, 1.32, n1 * 0.62 + n2 * 0.38);
   return sat(base * billow);
 }
 
@@ -790,14 +790,16 @@ fn puffDensity(uv: vec2f, seed: f32, frac: f32) -> f32 {
       let sceneZ = view.camRight.w / dz;
       soft = sat((sceneZ - fragZ + rad * 0.35) / max(rad * 0.85, 0.25));
     }
-    // Gentle near-camera fade so driving through thick spray feels immersive without flat screen pops
-    let nearFade = smoothstep(0.65, 2.2, in.rd.y);
+    // Wider near-camera fade prevents close puffs from turning into a flat milky veil across the windshield
+    let nearFade = smoothstep(1.3, 4.2, in.rd.y);
     // Subtle top-to-bottom self-shading across each billow
     let shade = mix(0.84, 1.08, in.uv.y * 0.5 + 0.5);
     let a = sat(dens * in.col.a * soft * nearFade);
     if (a <= 0.002) { discard; }
     o.color = vec4f(hdr3(in.col.rgb * (shade * a * view.preExp.x)), a);
-    o.mask = vec4f(sat(a * 1.4), 0.0, 0.0, 0.0);
+    // Calibrated reactive (r) + T&C (g) mask so FSR 3.1 never smears cars/road behind translucent spray
+    // (velocity target writeMask is 0 on fx-draw so background surface motion vectors remain untouched!)
+    o.mask = vec4f(sat(a * 2.2), sat(a * 0.9), 0.0, 0.0);
     return o;
   }
 
@@ -905,10 +907,13 @@ class Particles {
     const ps = await Promise.all(names.map((n) => computePassPipeline('fx-' + n, CODE, n)));
     this.p = Object.fromEntries(names.map((n, i) => [n, ps[i]]));
     const dm = shader('fx-draw', DRAW);
+    // Disable velocity writes (target 1 writeMask: 0) so translucent spray/sparks NEVER corrupt background surface motion vectors!
+    const fxTargets = transparentTargets();
+    fxTargets[1] = { ...fxTargets[1], writeMask: 0 };
     this.drawPipe = await renderPipeline({
       label: 'fx-draw', layout: 'auto',
       vertex: { module: dm, entryPoint: 'vs' },
-      fragment: { module: dm, entryPoint: 'fs', targets: transparentTargets() },
+      fragment: { module: dm, entryPoint: 'fs', targets: fxTargets },
       primitive: { topology: 'triangle-list' },
       depthStencil: DEPTH_READ,
     });
@@ -961,35 +966,35 @@ class Particles {
     if (count <= 0) return;
     const sc = this._tierScale;
     const qFine = q[0] || 0, qCoarse = q[1] || 0, qSmoke = q[2] || 0, qDustL = q[3] || 0, qDustD = q[4] || 0;
-    // Fine mist plume (long-lived rising wake plume)
+    // Fine mist plume (wispy rising wake plume — avoids milky whiteout while keeping atmosphere & rain-light glow)
     if (qFine > 1e-4) {
-      const n = Math.max(1, Math.round(count * 0.45 * sc));
-      const op = Math.min(0.42, 0.08 + qFine * 2.2);
-      this._e(10, n, x, y, z, vx, vy, vz, f[0], f[1], f[2], hw + 0.12, u[0], u[1], u[2], ht + 0.15, r[0], r[1], r[2], op, 0.42, 1.9, back);
+      const n = Math.max(1, Math.round(count * 0.40 * sc));
+      const op = Math.min(0.20, 0.035 + qFine * 1.15);
+      this._e(10, n, x, y, z, vx, vy, vz, f[0], f[1], f[2], hw + 0.10, u[0], u[1], u[2], ht + 0.10, r[0], r[1], r[2], op, 0.34, 1.35, back);
     }
-    // Coarse roaring tyre spray roostertail (denser, velocity-stretched, hugs road & wheel wake)
+    // Coarse roaring tyre spray roostertail (sculpted, velocity-stretched, hugs road & rear wheel wake)
     if (qCoarse > 1e-4) {
       const n = Math.max(1, Math.round(count * 0.42 * sc));
-      const op = Math.min(0.48, 0.10 + qCoarse * 2.0);
-      this._e(11, n, x, y, z, vx, vy, vz, f[0], f[1], f[2], hw + 0.05, u[0], u[1], u[2], ht * 0.85, r[0], r[1], r[2], op, 0.28, 0.72, back * 0.8);
+      const op = Math.min(0.32, 0.06 + qCoarse * 1.35);
+      this._e(11, n, x, y, z, vx, vy, vz, f[0], f[1], f[2], hw + 0.04, u[0], u[1], u[2], ht * 0.78, r[0], r[1], r[2], op, 0.22, 0.58, back * 0.75);
     }
     // Tyre smoke
     if (qSmoke > 1e-4) {
       const n = Math.max(1, Math.round(count * 0.55 * sc));
-      const op = Math.min(0.55, 0.14 + qSmoke * 2.8);
-      this._e(12, n, x, y, z, vx, vy, vz, f[0], f[1], f[2], hw + 0.08, u[0], u[1], u[2], ht + 0.15, r[0], r[1], r[2], op, 0.36, 2.4, back);
+      const op = Math.min(0.45, 0.11 + qSmoke * 2.2);
+      this._e(12, n, x, y, z, vx, vy, vz, f[0], f[1], f[2], hw + 0.08, u[0], u[1], u[2], ht + 0.15, r[0], r[1], r[2], op, 0.34, 2.2, back);
     }
     // Light gravel dust
     if (qDustL > 1e-4) {
       const n = Math.max(1, Math.round(count * 0.5 * sc));
-      const op = Math.min(0.52, 0.12 + qDustL * 0.65);
-      this._e(13, n, x, y, z, vx, vy, vz, f[0], f[1], f[2], hw + 0.18, u[0], u[1], u[2], ht + 0.2, r[0], r[1], r[2], op, 0.48, 2.5, back);
+      const op = Math.min(0.42, 0.10 + qDustL * 0.52);
+      this._e(13, n, x, y, z, vx, vy, vz, f[0], f[1], f[2], hw + 0.16, u[0], u[1], u[2], ht + 0.18, r[0], r[1], r[2], op, 0.42, 2.2, back);
     }
     // Dark soil dust
     if (qDustD > 1e-4) {
       const n = Math.max(1, Math.round(count * 0.5 * sc));
-      const op = Math.min(0.50, 0.12 + qDustD * 0.65);
-      this._e(14, n, x, y, z, vx, vy, vz, f[0], f[1], f[2], hw + 0.18, u[0], u[1], u[2], ht + 0.2, r[0], r[1], r[2], op, 0.48, 2.5, back);
+      const op = Math.min(0.40, 0.10 + qDustD * 0.52);
+      this._e(14, n, x, y, z, vx, vy, vz, f[0], f[1], f[2], hw + 0.16, u[0], u[1], u[2], ht + 0.18, r[0], r[1], r[2], op, 0.42, 2.2, back);
     }
   }
   bits(x, y, z, vx, vy, vz, f, u, r, surface, count) {
@@ -1010,8 +1015,8 @@ class Particles {
     const kind = qS > qW && qS >= qL && qS >= qD ? 12 : qL > qW && qL >= qD ? 13 : qD > qW ? 14 : 10;
     const n = Math.max(1, Math.round(2 * this._tierScale));
     const vx = (x1 - x0) * 15, vy = (y1 - y0) * 15, vz = (z1 - z0) * 15;
-    const op = Math.min(0.28, 0.06 + tot * 0.45);
-    this._e(kind, n, x1, y1 - 0.8, z1, vx, vy, vz, 0, 0, 1, sl * 0.6, 0, 1, 0, sy * 0.7, 1, 0, 0, op, 1.35, 2.8, 1.5);
+    const op = Math.min(0.14, 0.03 + tot * 0.25);
+    this._e(kind, n, x1, y1 - 0.8, z1, vx, vy, vz, 0, 0, 1, sl * 0.55, 0, 1, 0, sy * 0.6, 1, 0, 0, op, 0.95, 1.8, 1.2);
   }
 
   setCars(list) { this.air.setCars(list); }

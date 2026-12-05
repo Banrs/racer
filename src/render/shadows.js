@@ -99,7 +99,7 @@ fn shadowCascadeFast(ci: i32, p: vec3f, N: vec3f, L: vec3f, rotation: mat2x2f) -
   let c = shadowU.vp[ci] * vec4f(shadowBiasPos(ci, p, N, L), 1.0);
   let uv = c.xy * vec2f(0.5, -0.5) + 0.5;
   if (uv.x <= 0.0 || uv.x >= 1.0 || uv.y <= 0.0 || uv.y >= 1.0) { return 1.0; }
-  let r = 1.6 / shadowU.params.x;
+  let r = max(1.6, shadowU.params.z * 0.14) / shadowU.params.x;
   var sum = 0.0;
   for (var i = 0; i < 6; i++) {
     sum += textureSampleCompareLevel(shadowTex, shadowCmp, uv + rotation * OVERLAP_DISK[i] * r, ci, c.z);
@@ -114,7 +114,7 @@ fn shadowCascade(ci: i32, p: vec3f, N: vec3f, L: vec3f, rotation: mat2x2f) -> f3
   let res = shadowU.params.x;
   // Blocker search with texel-consistent depth bias (no constant-offset peter-panning) and center tap.
   let bEps = max(1.5 * texel / shadowU.info[ci].y, 1e-5);
-  let searchR = min(shadowU.params.z * 0.75, 0.40 / texel) / res;
+  let searchR = min(shadowU.params.z * 0.65, 0.36 / texel) / res;
   let maxI = vec2i(i32(res) - 1);
   var blockSum = 0.0; var blockN = 0.0;
   let dc = textureLoad(shadowTex, clamp(vec2i(uv * res), vec2i(0), maxI), ci, 0);
@@ -133,7 +133,7 @@ fn shadowCascade(ci: i32, p: vec3f, N: vec3f, L: vec3f, rotation: mat2x2f) -> f3
   } else {
     let gap = max(c.z - blockSum / blockN, 0.0) * shadowU.info[ci].y;
     let penumbra = gap * shadowU.params.w;
-    radius = clamp(penumbra * 0.5 / texel, 1.1, shadowU.params.z) / res;
+    radius = clamp(penumbra * 0.5 / texel, 1.25, shadowU.params.z) / res;
   }
   var sum = 0.0;
   for (var i = 0; i < 14; i++) {

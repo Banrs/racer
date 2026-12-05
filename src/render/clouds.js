@@ -1031,16 +1031,17 @@ fn histCR(uv: vec2f) -> vec4f {
     // 0.2 a frame (5 draws) the march's sampling noise came through as grain.
     let lr = max(luma(raw.rgb), 1e-4);
     let moved = abs(luma(hist.rgb) - lr) / lr + abs(hist.a - raw.a) * 4.0;
+    let panPx = length((puv - uv) * dims);
+    let panBoost = sat((panPx - 2.0) / 10.0);
     let rej = sat(moved * 6.0);
-    var w = select(0.0, mix(cu.frame.z * 0.35, cu.frame.z, rej), isNew);
-    // (a, the number of draws the history holds: after a reset or a rejection it is a plain running mean, 1 / n,
-    // until the exponential weight takes over, so a fresh view converges in a few frames instead of keeping its
-    // first frame's jitter pattern for dozens)
-    on = select(hn, min(hn + 1.0, mix(64.0, 3.0, rej * rej)), isNew);
+    var w = select(0.0, mix(cu.frame.z * 0.35, max(cu.frame.z, 0.45), max(rej, panBoost * 0.45)), isNew);
+    // (a, the number of draws the history holds: after a reset, rejection or fast pan, shorten history so moving
+    // silhouettes clear quickly without smearing while steady cumulus undersides still converge over 25-64 draws)
+    let maxN = mix(64.0, 4.0, max(rej * rej, panBoost * 0.65));
+    on = select(hn, min(hn + 1.0, maxN), isNew);
     w = select(w, max(w, 1.0 / on), isNew);
-    // (history that held no sky is dropped, judged by the texel the reprojection lands in: a bilinear blend of the
-    // flag along a silhouette would replace most of the sky's history there every frame, and the rim of sky along
-    // every ridge and tree line would flicker with the march's noise; the running mean then restarts from this sample)
+    // Drop non-sky history and tighten blend where bilinear reprojection touches a tree/mountain silhouette (hv.y < 1).
+    if (skyLike && hv.y < 0.95) { w = max(w, 1.0 - hv.y); }
     if (skyLike && hN.b < 0.5) { w = 1.0; on = 1.0; }
     oc = mix(hist, cur, w);
     od = select(hd, cd.r, isNew);

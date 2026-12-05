@@ -162,7 +162,7 @@ fn addLamp(l: Light, p: vec3f, rd: vec3f, scale: f32) -> vec3f {
   let nd = i32(lightU.head2.x);
   for (var i = 0; i < nd; i++) {
     Ldyn += addLamp(lightU.dyn[i], p, rd, 1.0);
-    dynNear = max(dynNear, 1.0 - smoothstep(8.0, 20.0, distance(lightU.dyn[i].pos.xyz, p)));
+    dynNear = max(dynNear, 1.0 - smoothstep(18.0, 75.0, distance(lightU.dyn[i].pos.xyz, p)));
   }
   // the fog bank also scatters the light of the sky and of the ground below it (the irradiance probe holds E / pi,
   // the mean radiance over each hemisphere; isotropic scattering of both halves of the sphere)
@@ -187,15 +187,13 @@ fn addLamp(l: Light, p: vec3f, rd: vec3f, scale: f32) -> vec3f {
     if (all(puv > vec2f(0.0)) && all(puv < vec2f(1.0)) && pz > 0.0 && pz < 1.0) {
       let h = textureSampleLevel(histTex, lin, vec3f(puv, pz), 0.0);
       let dynShare = luma(Ldyn) / max(luma(Lin + Lst + Ldyn), 1e-12);
-      // (only without sun shafts, whose shadow edges the depth jitter moves from frame to frame; and only within
-      // 8 to 20 m of a moving lamp, where the volume it leaves behind lies. A lamp moves a metre or two a frame and its
-      // beam farther out shifts by little more, so beyond that the history is not the lamp's. Elsewhere the depth
-      // jitter alone swings a froxel's light by far more than this test allows near a floodlight's head, where the
-      // light falls as the square of the distance, and at the sharp edge of its cone close to the lamp: ungated, the
-      // test let the history go there whenever any headlamp burned anywhere on the circuit, so the halo around a lamp
-      // head and the near edges of the floodlights' cones followed the jitter from frame to frame.)
-      let left = select(0.0, smoothstep(0.6, 0.9, 1.0 - luma(cur.rgb) / max(luma(h.rgb), 1e-12)) * dynNear, nd > 0 && luma(sunE) <= 0.5);
-      cur = mix(h, cur, max(mix(vu.depth.w, 0.6, dynShare), 0.6 * left));
+      // Release stale history rapidly when a moving headlamp cone sweeps off a froxel (both dusk and night, out to
+      // 75 m) or during fast camera pans, while keeping smooth temporal integration for steady sun shafts and floodlights.
+      let left = select(0.0, smoothstep(0.45, 0.85, 1.0 - luma(cur.rgb) / max(luma(h.rgb), 1e-12)) * dynNear, nd > 0 && dynNear > 0.01);
+      let pan = length((puv - (vec2f(id.xy) + 0.5) / g.xy) * g.xy);
+      let panW = sat((pan - 1.0) / 5.0) * 0.35;
+      let alpha = max(max(mix(vu.depth.w, 0.78, dynShare), 0.78 * left), panW);
+      cur = mix(h, cur, alpha);
     }
   }
   textureStore(outTex, id, min(finite4(cur, vec4f(0.0)), vec4f(6.0e4)));

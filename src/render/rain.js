@@ -290,10 +290,13 @@ class Rain {
 
   async init() {
     const module = shader('rain', DRAW);
+    // Disable velocity writes (target 1 writeMask: 0) so falling rain streaks NEVER disturb background surface motion vectors!
+    const rainTargets = transparentTargets();
+    rainTargets[1] = { ...rainTargets[1], writeMask: 0 };
     [this.pipeline, this.simPipe] = await Promise.all([renderPipeline({
       label: 'rain', layout: 'auto',
       vertex: { module, entryPoint: 'vs' },
-      fragment: { module, entryPoint: 'fs', targets: transparentTargets() },
+      fragment: { module, entryPoint: 'fs', targets: rainTargets },
       primitive: { topology: 'triangle-list' },
       depthStencil: DEPTH_READ,
     }), computePassPipeline('rain-sim', SIM, 'sim')]);

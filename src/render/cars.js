@@ -1146,9 +1146,11 @@ class Cars {
 
   prepare(renderer, view, enc) {
     const q = gpu.device.queue;
-    // Smooth continuous per-car wiper phase integration (zero phase jump on rain-rate ramp, exact TAA motion vectors)
-    const rain = renderer.rain || 0, dt = Math.min(view.data[V.camFwd + 3] || 1 / 60, 0.05);
+    // Smooth continuous per-car wiper phase integration (respects dt=0 pause & snaps prev=cur on history reset)
+    const rain = renderer.rain || 0, rawDt = view.data[V.camFwd + 3];
+    const dt = Number.isFinite(rawDt) ? Math.min(Math.max(rawDt, 0), 0.05) : 1 / 60;
     const omega = rain >= 0.02 ? (2 * Math.PI) / wiperPeriod(rain) : 0;
+    const snap = !!renderer.resetHistory;
     const B = this.body, lv = this.liveries, TAU = Math.PI * 2;
     for (let i = 0; i < this.visible; i++) {
       let prev = this._wiperPhase[i];
@@ -1156,6 +1158,7 @@ class Cars {
       if (omega > 0) {
         if (!this._wiperInit[i]) { cur = ((i * 0.618) % 1) * TAU + 1e-4; prev = cur; this._wiperInit[i] = 1; }
         else { cur = prev + omega * dt; if (cur >= TAU) cur -= TAU; if (cur <= 0) cur = 1e-4; }
+        if (snap) prev = cur;
       } else {
         cur = 0; prev = 0; this._wiperInit[i] = 0;
       }

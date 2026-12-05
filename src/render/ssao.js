@@ -170,13 +170,17 @@ ${WGSL_TEMPORAL}
         if (any(p < vec2i(0)) || any(p >= od)) { continue; }
         let h = textureLoad(hist, p, 0);
         if (h.g >= 5.5e4 || abs(h.g - pz) >= pz * 0.035) { continue; }
+        let hbn = octDecode(h.ba);
+        if (dot(hbn, n0) < 0.1) { continue; }
         let w = select(1.0 - fw.x, fw.x, o.x == 1) * select(1.0 - fw.y, fw.y, o.y == 1);
-        hr += h.r * w; hb += octDecode(h.ba) * w; hw += w;
+        hr += h.r * w; hb += hbn * w; hw += w;
       }
       if (hw > 0.05) {
-        let hv = clamp(hr / hw, mn - 0.06, mx + 0.06);
+        let hRaw = hr / hw;
+        let hv = clamp(hRaw, mn - 0.025, mx + 0.025);
         let speed = length(vel * view.size.xy);
-        let a = mix(aoU.w, 0.35, sat(speed * dtScale60() / 30.0));
+        let aoJump = smoothstep(0.10, 0.28, abs(hRaw - v));
+        let a = max(mix(aoU.w, 0.35, sat(speed * dtScale60() / 30.0)), aoJump * 0.85);
         v = mix(hv, v, a);
         b = normalize(mix(normalize(hb + vec3f(0.0, 1e-4, 0.0)), b, a));
       }

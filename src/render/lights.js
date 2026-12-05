@@ -19,15 +19,12 @@ struct Light {
 }
 struct LightU { head: vec4f, head2: vec4f, dyn: array<Light, ${MAX_DYNAMIC}> }   // head: grid origin xz, cell size, cells per side; head2: dynamic count, static level,
                                                                                     // 1 when some static lamps burn all day
-fn lightIrradiance(l: Light, d3: vec3f, d2: f32, minD2: f32) -> vec3f {
-  let r2 = l.pos.w * l.pos.w;
-  if (d2 > r2 || d2 < 1e-8) { return vec3f(0.0); }
-  let dist = sqrt(d2);
-  let Ld = d3 / dist;
+fn lightIrradianceDir(l: Light, Ld: vec3f, d2: f32, r2: f32, minD2: f32) -> vec3f {
   var I = 1.0;
   if (l.color.w > 0.5) {
     let cd = dot(-Ld, l.dir.xyz);
     if (l.color.w < 1.5) {
+      if (cd <= l.dir.w) { return vec3f(0.0); }
       I = sat((cd - l.dir.w) * l.prm.x); I = I * I * (3.0 - 2.0 * I);
     } else {
       if (cd <= 0.04) { return vec3f(0.0); }
@@ -35,9 +32,11 @@ fn lightIrradiance(l: Light, d3: vec3f, d2: f32, minD2: f32) -> vec3f {
       let up0 = select(vec3f(0.0, 1.0, 0.0), vec3f(1.0, 0.0, 0.0), abs(l.dir.y) > 0.99);
       let right = normalize(cross(l.dir.xyz, up0));
       let up = cross(right, l.dir.xyz);
-      let x = dot(-Ld, right) / cd; let y = dot(-Ld, up) / cd;
-      let sx = l.prm.y; let sy = l.prm.z;
-      I = exp(-(x * x) / (sx * sx) - (y * y) / (sy * sy)) + 0.14 * exp(-(x * x) / (sx * sx * 9.0) - (y * y) / (sy * sy * 14.0));
+      let invCd = 1.0 / cd;
+      let x = dot(-Ld, right) * invCd; let y = dot(-Ld, up) * invCd;
+      let sx2 = l.prm.y * l.prm.y; let sy2 = l.prm.z * l.prm.z;
+      let e0 = -(x * x) / sx2 - (y * y) / sy2;
+      I = exp(e0) + 0.14 * exp(-(x * x) / (sx2 * 9.0) - (y * y) / (sy2 * 14.0));
       I *= 0.2 + 0.8 * smoothstep(0.1, -0.03, y);                    // cut-off above the beam axis
     }
     if (I <= 0.0005) { return vec3f(0.0); }
@@ -45,30 +44,54 @@ fn lightIrradiance(l: Light, d3: vec3f, d2: f32, minD2: f32) -> vec3f {
   let win = sat(1.0 - (d2 * d2) / (r2 * r2));
   return l.color.rgb * (I * win * win / max(d2, minD2));
 }
+fn lightIrradiance(l: Light, d3: vec3f, d2: f32, minD2: f32) -> vec3f {
+  let r2 = l.pos.w * l.pos.w;
+  if (d2 >= r2 || d2 < 1e-8) { return vec3f(0.0); }
+  return lightIrradianceDir(l, d3 * inverseSqrt(d2), d2, r2, minD2);
+}
+// Fast diffuse-only evaluation for off-screen secondary bounces (ssr.js shadeHit, ddgi.js staticLamps): skips GGX BRDF.
+fn evalLightDiffuse(l: Light, p: vec3f, N: vec3f, diffC: vec3f) -> vec3f {
+  let d3 = l.pos.xyz - p;
+  let d2 = dot(d3, d3);
+  let r2 = l.pos.w * l.pos.w;
+  if (d2 >= r2 || d2 < 1e-8) { return vec3f(0.0); }
+  let invD = inverseSqrt(d2);
+  let Ld = d3 * invD;
+  let nl = dot(N, Ld);
+  if (nl <= 0.0) { return vec3f(0.0); }
+  let E = lightIrradianceDir(l, Ld, d2, r2, 0.3);
+  return diffC * (nl / PI) * E;
+}
 fn evalLight(l: Light, p: vec3f, N: vec3f, Vv: vec3f, diffC: vec3f, f0: vec3f, rough: f32, nv: f32, wrap: f32) -> vec3f {
   let d3 = l.pos.xyz - p;
   let d2 = dot(d3, d3);
-  let E = lightIrradiance(l, d3, d2, 0.3);
-  if (all(E <= vec3f(0.0))) { return vec3f(0.0); }
-  let dist = sqrt(d2);
-  let Ld = d3 / dist;
+  let r2 = l.pos.w * l.pos.w;
+  if (d2 >= r2 || d2 < 1e-8) { return vec3f(0.0); }
+  let invD = inverseSqrt(d2);
+  let Ld = d3 * invD;
   let nl = dot(N, Ld);
-  // headlamps graze the road: its coarse texture throws light back, which a smooth Lambert surface would not
+  // Early backface reject BEFORE spot-cone / dual-exp headlamp / GGX BRDF (lossless: both diff and spec are 0).
   let wr = max(wrap, select(0.0, 0.2, l.color.w > 1.5));
+  if (nl <= -wr) { return vec3f(0.0); }
+  let E = lightIrradianceDir(l, Ld, d2, r2, 0.3);
+  if (all(E <= vec3f(0.0))) { return vec3f(0.0); }
   let diff = sat((nl + wr) / (1.0 + wr));
-  let hv = Ld + Vv;
-  let H = hv * inverseSqrt(max(dot(hv, hv), 1e-8));
-  let nh = sat(dot(N, H)); let vh = sat(dot(Vv, H));
-  // widen the lobe by the source's angular size so small bright lamps do not sparkle
-  let a0 = rough * rough;
-  let a = sat(a0 + l.prm.w / (2.0 * dist) + 0.02);
-  let norm = (a0 + 0.02) / a;
-  let spec = F_Schlick(f0, vh) * (D_GGX(nh, a) * V_Smith(nv, max(nl, 1e-3), a) * norm * norm);
-  return (diffC / PI * diff + spec * sat(nl)) * E;
+  var spec = vec3f(0.0);
+  if (nl > 0.0) {
+    let hv = Ld + Vv;
+    let H = hv * inverseSqrt(max(dot(hv, hv), 1e-8));
+    let nh = sat(dot(N, H)); let vh = sat(dot(Vv, H));
+    // widen the lobe by the source's angular size so small bright lamps do not sparkle
+    let a0 = rough * rough;
+    let a = sat(a0 + l.prm.w * (0.5 * invD) + 0.02);
+    let norm = (a0 + 0.02) / a;
+    spec = F_Schlick(f0, vh) * (D_GGX(nh, a) * V_Smith(nv, max(nl, 1e-3), a) * norm * norm * nl);
+  }
+  return (diffC / PI * diff + spec) * E;
 }`;
 const wgslLightsLoop = (shadowed = false) => {
   const add = (l, s) => shadowed
-    ? `let e = evalLight(${l}, p, N, Vv, diffC, f0, rough, nv, wrap)${s}; if (max(e.r, max(e.g, e.b)) > 0.004) { sum += e * lampShadow(${l}, p); } else { sum += e; }`
+    ? `let e = evalLight(${l}, p, N, Vv, diffC, f0, rough, nv, wrap)${s}; if (max(e.r, max(e.g, e.b)) * view.preExp.x > 0.0004) { sum += e * lampShadow(${l}, p); } else { sum += e; }`
     : `sum += evalLight(${l}, p, N, Vv, diffC, f0, rough, nv, wrap)${s};`;
   return /* wgsl */`
 fn ${shadowed ? 'localLightsShadowed' : 'localLights'}(p: vec3f, N: vec3f, Vv: vec3f, diffC: vec3f, f0: vec3f, rough: f32, nv: f32, wrap: f32) -> vec3f {
@@ -98,6 +121,30 @@ fn ${shadowed ? 'localLightsShadowed' : 'localLights'}(p: vec3f, N: vec3f, Vv: v
 }`;
 };
 const WGSL_LIGHTS = `${WGSL_LIGHTS_CORE}\n${wgslLightsLoop(false)}`;
+const WGSL_LIGHTS_DIFFUSE = `${WGSL_LIGHTS_CORE}
+fn localLightsDiffuse(p: vec3f, N: vec3f, diffC: vec3f) -> vec3f {
+  var sum = vec3f(0.0);
+  let level = lightU.head2.y;
+  if (level > 0.0 || lightU.head2.z > 0.5) {
+    let dim = i32(lightU.head.w);
+    let c = vec2i(floor((p.xz - lightU.head.xy) / lightU.head.z));
+    if (c.x >= 0 && c.y >= 0 && c.x < dim && c.y < dim) {
+      let ci = u32(c.y * dim + c.x) * ${PER_CELL / 8}u;
+      for (var k = 0u; k < ${PER_CELL}u; k++) {
+        let id = (lightCells[ci + (k >> 3u)][(k >> 1u) & 3u] >> ((k & 1u) * 16u)) & 0xffffu;
+        if (id == 0xffffu) { break; }
+        let lv = select(level, 1.0, staticLights[id].pos.w < 0.0);
+        if (lv <= 0.0) { break; }
+        sum += evalLightDiffuse(staticLights[id], p, N, diffC) * lv;
+      }
+    }
+  }
+  let n = i32(lightU.head2.x);
+  for (var i = 0; i < n; i++) {
+    sum += evalLightDiffuse(lightU.dyn[i], p, N, diffC);
+  }
+  return sum;
+}`;
 
 const cosd = (deg) => Math.cos(deg * DEG);
 
@@ -185,7 +232,7 @@ class Lights {
       for (let cz = c0z; cz <= c1z; cz++) for (let cx = c0x; cx <= c1x; cx++) {
         const px = T.nearOrigin[0] + (cx + 0.5) * CELL - L.pos[0], pz = T.nearOrigin[1] + (cz + 0.5) * CELL - L.pos[2], py = gy - L.pos[1];
         const d2 = px * px + py * py + pz * pz, dist = Math.sqrt(d2);
-        if (dist > L.range + CELL) continue;
+        if (dist > L.range + CELL * 0.72) continue;
         if ((L.kind ?? 1) > 0 && dist > CELL * 1.5 && (px * dx + py * dy + pz * dz) / dist < co) continue;
         const sc = L.cd / Math.max(d2, 1), base = (cz * dim + cx) * PER_CELL;
         let slot = -1, low = sc;
@@ -228,4 +275,4 @@ class Lights {
   }
 }
 
-export { LIGHTS_PER_CELL, WGSL_LIGHTS_CORE, wgslLightsLoop, WGSL_LIGHTS, Lights, illuminance };
+export { LIGHTS_PER_CELL, WGSL_LIGHTS_CORE, wgslLightsLoop, WGSL_LIGHTS, WGSL_LIGHTS_DIFFUSE, Lights, illuminance };

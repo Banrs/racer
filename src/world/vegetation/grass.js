@@ -16,7 +16,7 @@ const DENS_BAND = 7;         // on the meadow behind the barrier
 const BAND0 = 0.4, BAND = 11;      // the meadow band starts this far behind the barrier line and is this wide (m)
 const MESH_OUTER = 3.0;      // the corridor mesh reaches this far behind the barrier; terrain takes over beyond
 // blades per tuft by quality: drawing fewer of a tuft's blades thins it evenly (each blade is placed by its own hash)
-const BLADES = { low: 8, medium: 10, high: 14, ultra: 24 };
+const BLADES = { low: 8, medium: 10, high: 14, ultra: 16 };
 
 const CODE = /* wgsl */`
 ${WGSL_VIEW}
@@ -131,10 +131,10 @@ fn windGust(ph: f32, z: f32, fb: f32) -> f32 {
   let face = normalize(in.face) * select(-1.0, 1.0, front);
   // (blades stand mostly upright, but a field of them takes the sun about as the turf does: the blade normal leans
   // well toward the ground's, or the verge goes darker than the soil showing between its blades)
-  let k = in.near * 0.55;
-  s.N = normalize(mix(normalize(in.gn + in.wdir * (in.tb.y * 0.22)), normalize(face + in.gn * 1.1), k));
-  // a waxy cuticle: a soft sheen close up, which averages away into the matt turf at a distance
-  s.roughness = mix(0.62, 0.42, in.near); s.ao = mix(0.82, 1.0, t);
+  let k = in.near * 0.40;
+  s.N = normalize(mix(normalize(in.gn + in.wdir * (in.tb.y * 0.14)), normalize(face + in.gn * 1.25), k));
+  // matt turf at a distance, softly waxy only close up so mid-range blades do not sparkle white against the sun
+  s.roughness = mix(0.78, 0.58, in.near); s.ao = mix(0.82, 1.0, t);
   s.model = ${MODEL.GRASS}.0; s.param = 0.5;
   return packG(wetten(s, vec3f(0.0), false), velocityFrom(in.cur, in.prev));
 }`;
@@ -147,6 +147,7 @@ class Grass {
     this.meshSkirt = track.def.env.meshSkirt ?? 0;
     this.density = 1;            // 0 switches the grass off; quality settings scale it
     this.blades = BLADES.high;
+    this.skipMirror = true;
     this.near = 26; this.far = 120;
     const n = track.n, ds = track.ds;
     this.per = Math.max(1, Math.round(CHUNK / ds));            // centreline samples per chunk
@@ -319,7 +320,7 @@ class Grass {
   // quality tier: blades per tuft
   setQuality(q) {
     this.blades = BLADES[q] || BLADES.high;
-    [this.near, this.far] = q === 'ultra' ? [55, 220] : [26, 120];
+    [this.near, this.far] = q === 'ultra' ? [38, 160] : [26, 120];
   }
 
   prepare(renderer, view) {

@@ -14,7 +14,6 @@ import { Clouds } from './clouds.js';
 import { Volumetrics } from './volumetrics.js';
 import { SSR } from './ssr.js';
 import { GI } from './gi.js';
-import { RadianceCache } from './radcache.js';
 import { DDGI } from './ddgi.js';
 import { WheelTracks } from './tracks.js';
 import { Mirrors } from './mirrors.js';
@@ -22,6 +21,7 @@ import { TERRAIN } from '../world/terrain/terraingen.js';
 
 // Per-view state: matrices, frustum planes and the uniform buffer scene shaders read.
 const RAIN_RES = 2048;
+const SUN_OFFSETS = [[380, 0], [-380, 0], [0, 380], [0, -380]];
 
 class View {
   constructor(label) {
@@ -152,6 +152,8 @@ class Renderer {
     this.lodBias = 1; this.lodScale = 1;
     this.shutter = 0.5; this.sharpen = 0.12; this.bloomMix = 0.045;
     this._proj = m4.create();
+    this._rcSun = [0, 0, 0];
+    this._hasRcSun = false;
   }
 
   // textures: baked noise + material arrays; terrain: the result of generateTerrain(), or null to install a world
@@ -165,7 +167,6 @@ class Renderer {
     this.ssao = new SSAO();
     this.ssr = new SSR();
     this.gi = new GI();
-    this.rcache = new RadianceCache();
     this.ddgi = new DDGI();
     this.carUbo = uniformBuffer('car-occluders', (4 + MAX_CAR_OCC * 16) * 4);
     this.carData = new Float32Array(4 + MAX_CAR_OCC * 16);
@@ -173,12 +174,14 @@ class Renderer {
     this.tracks = new WheelTracks();
     textures.tracksView = this.tracks.view; textures.waterView = this.tracks.waterView;
     // Rain occlusion: the venue's top surfaces seen from straight above (a depth map over the near terrain, 1.5 m
-    // texels), so the rain wets only what it can reach (common.js WGSL_WET). Rendered once per world, when wet.
+    // texels), so the rain wets only what it can reach (common.js WGSL_WET). Lazily allocated on the first wet frame.
     const RT = GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.TEXTURE_BINDING;
-    this.rainTex = texture('rain-occlusion', 'depth32float', RAIN_RES, RAIN_RES, { usage: RT });
-    textures.rainOccView = this.rainTex.createView();
+    this.rainDummyView = texture('rain-occlusion-none', 'depth32float', 1, 1, { usage: RT }).createView();
+    this.rainTex = null;
+    this.rainTexView = null;
+    textures.rainOccView = this.rainDummyView;
     this.rainView = new View('rain');
-    this.rainView.group = frameBindGroup(this.rainView.ubo, { ...textures, rainOccView: texture('rain-occlusion-none', 'depth32float', 1, 1, { usage: RT }).createView() });
+    this.rainView.group = frameBindGroup(this.rainView.ubo, textures);
     this.rainReady = false;
     this.main.group = frameBindGroup(this.main.ubo, textures);
     this.atmo = new Atmosphere();
@@ -192,7 +195,7 @@ class Renderer {
     // the rear-view mirrors and rear-view camera screen of the followed car, with views of their own (mirrors.js)
     this.mirrors = new Mirrors(View);
     const atmoP = this.atmo.init();
-    const [, lighting] = await Promise.all([atmoP, createLighting(), this.tracks.init(), this.post.init(), this.ssao.init(), this.ssr.init(), this.gi.init(), this.rcache.init(), this.ddgi.init(),
+    const [, lighting] = await Promise.all([atmoP, createLighting(), this.tracks.init(), this.post.init(), this.ssao.init(), this.ssr.init(), this.gi.init(), this.ddgi.init(),
       this.clouds.init(this.atmo, textures.noise, atmoP), this.vol.init(), this.mirrors.init(textures), this.shadows.init()]);
     this.lighting = lighting;
     this.atmo.setCloudDome(this.clouds.domeView);
@@ -212,7 +215,7 @@ class Renderer {
   // from that much dimmer source). Switched once twilight is over, so the sky does not jump.
   setMoonlit(on) {
     if (on === this.moonlit) return;
-    this.moonlit = on; this.atmo.moon = on; this.resetHistory = true; this.rcacheReset = true; this.ddgi.replaceAll();
+    this.moonlit = on; this.atmo.moon = on; this.resetHistory = true; this.ddgi.replaceAll();
   }
 
   setLightQuality(q) {
@@ -231,7 +234,7 @@ class Renderer {
     this.ssr.iterations = { medium: 36, high: 56, ultra: 128 }[t] || 56;
     // sun shadows: cascade resolution, and how far the last cascade reaches (large structures keep their shadows
     // out to 750 m on High and Ultra); a new resolution makes everything that sampled the cascades rebind
-    const res = { low: 1024, medium: 2048, high: 2048, ultra: 8192 }[t] || 2048;
+    const res = { low: 1024, medium: 2048, high: 2048, ultra: 4096 }[t] || 2048;
     // (the third cascade is the last that can hold something a metre high: it reaches 220 m, where a barrier's
     // shadow is a pixel or two)
     this.shadows.splits = t === 'low' || t === 'medium' ? [0.1, 13, 46, 180, 520] : [0.1, 14, 52, 220, 750];
@@ -239,11 +242,9 @@ class Renderer {
     if (this.shadows.setResolution(res)) this.lights.version++;
     // diffuse light at half resolution, from the probe volume (Low, Medium, High) or traced (Ultra)
     if (this.gi.setEnabled(true)) rebind = true;
-    // ambient occlusion: horizon slices x steps per pixel (the denoiser accumulates them over frames: the slices
-    // rotate every frame, so a few per frame converge to many, as in Jimenez et al., SIGGRAPH 2016 course, which take
-    // one per pixel per frame). Ultra's traced diffuse light keeps only a third of this occlusion; 3 x 8 there gives
-    // the 8 x 12 result within 1% at a quarter of the cost (no added temporal noise).
-    [this.ssao.slices, this.ssao.steps] = { low: [2, 3], medium: [2, 4], high: [3, 5], ultra: [3, 8] }[t] || [3, 5];
+    if (this.gi.setTraced?.(t === 'ultra')) rebind = true;
+    // ambient occlusion: horizon slices x steps per pixel (the denoiser accumulates them over frames)
+    [this.ssao.slices, this.ssao.steps] = { low: [2, 3], medium: [2, 4], high: [3, 5], ultra: [3, 5] }[t] || [3, 5];
     // Ultra traces the diffuse light itself (ssr.runGI): sky, occlusion and bounce in one
     this.rtgi = t === 'ultra';
     this.clouds.rtgi = this.rtgi;
@@ -251,6 +252,7 @@ class Renderer {
     // High and Medium: the same from the probe volume around the camera (ddgi.js), at a cost that does not grow with
     // the resolution. Ultra runs it too, as the traced light's fallback where that light's history is short (gi.js)
     if (this.ddgi.setTier(t)) rebind = true;
+    this.mirrors.setQuality(t);
     if (rebind && this.targets) this._bindLighting();
   }
 
@@ -286,7 +288,7 @@ class Renderer {
     this.gi.setWorld(this.atmo.irrSkyView);
     this.lights.reset();
     if (this.targets) this._bindLighting();
-    this.resetHistory = true; this.rcacheReset = true; this.ddgiReset = true;
+    this.resetHistory = true; this.ddgiReset = true;
   }
 
   // outW/outH: canvas backing size. The scene renders at renderScale of that and is upsampled in the final pass.
@@ -305,29 +307,47 @@ class Renderer {
     this.litView = T.lit.createView();
     // the forward transparents' reactive (r) and transparency & composition (g) masks for FSR (common.js transparentTargets)
     T.masks = texture('fsr-masks', 'rg8unorm', w, h); this.masksView = T.masks.createView();
+    this._gColorAtt = this.gViews.map((view) => ({ view, loadOp: 'clear', storeOp: 'store', clearValue: [0, 0, 0, 0] }));
+    this._gDepthAtt = { view: this.depthView, depthClearValue: 0, depthLoadOp: 'clear', depthStoreOp: 'store' };
+    this._transColorAtt = [
+      { view: this.hdrView, loadOp: 'load', storeOp: 'store' },
+      { view: this.gViews[3], loadOp: 'load', storeOp: 'store' },
+      { view: this.masksView, loadOp: 'load', storeOp: 'store' },
+    ];
+    this._transDepthAtt = { view: this.depthView, depthReadOnly: true };
     this.ssao.resize(w, h, this.main.ubo, this.depthView, this.gViews[1], this.gViews[3]);
     this.clouds.resize(w, h, this.main.ubo, this.depthView);
     this.post.resize(outW, outH, this.main.ubo, this.hdrView, this.gViews[3], this.depthView, w, h, this.masksView);
     // (the reflections and Ultra's traced bounce take their radiance from last frame's lit surfaces, before fog and
     // transparents)
     this.ssr.resize(w, h, this.main.ubo, this.depthView, this.gViews[1], this.gViews[2], this.gViews[3], this.litView, this.post.velHistViews);
-    this.gi.resize(w, h, this.main.ubo, this.depthView, this.gViews[1], this.gViews[2], this.gViews[3]);
+    this.gi.resize(w, h, this.main.ubo, this.depthView, this.gViews[1], this.gViews[2], this.gViews[3], this.post.velHistViews);
     this._bindLighting();
     this.main.first = true;
     this.resetHistory = true;
   }
 
   // The built scene of the current world for ray-traced reflections: rt (RtScene, built) and the signage atlas.
-  // The rain occlusion map: everything that casts static shadows, from straight above (see the constructor).
+  // The rain occlusion map: everything that casts static shadows, from straight above (lazily allocated when wet).
   _renderRainOcclusion(enc) {
     const casters = this.drawables.filter((d) => d.rainCaster);
     if (!casters.length) return;
+    if (!this.rainTex) {
+      const RT = GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.TEXTURE_BINDING;
+      this.rainTex = texture('rain-occlusion', 'depth32float', RAIN_RES, RAIN_RES, { usage: RT });
+      this.rainTexView = this.rainTex.createView();
+      this.textures.rainOccView = this.rainTexView;
+      this.main.group = frameBindGroup(this.main.ubo, this.textures);
+      for (const sv of this.shadows.views) sv.group = frameBindGroup(sv.ubo, this.textures);
+      for (const mv of this.mirrors.views) mv.group = frameBindGroup(mv.ubo, this.textures);
+      this.mirrors.union.group = frameBindGroup(this.mirrors.union.ubo, this.textures);
+    }
     const T = TERRAIN, size = T.nearSize, rv = this.rainView;
     const world = m4.fromBasis(m4.create(), [1, 0, 0], [0, 0, -1], [0, 1, 0], [T.nearOrigin[0] + size / 2, RAIN_TOP, T.nearOrigin[1] + size / 2]);
     const proj = m4.ortho(m4.create(), -size / 2, size / 2, -size / 2, size / 2, 0, RAIN_RANGE);
     rv.set(world, proj, 0, 0, RAIN_RES, RAIN_RES, 0.1);
     rv.upload();
-    const pass = enc.beginRenderPass({ label: 'rain-occlusion', colorAttachments: [], depthStencilAttachment: { view: this.rainTex.createView(), depthClearValue: 1, depthLoadOp: 'clear', depthStoreOp: 'store' } });
+    const pass = enc.beginRenderPass({ label: 'rain-occlusion', colorAttachments: [], depthStencilAttachment: { view: this.rainTexView, depthClearValue: 1, depthLoadOp: 'clear', depthStoreOp: 'store' } });
     pass.setBindGroup(0, rv.group);
     for (const dr of casters) dr.draw(pass, 'shadow', 1, rv);
     pass.end();
@@ -352,15 +372,22 @@ class Renderer {
   _cars() { return this.carSource || (this.carSource = this.drawables.find((d) => d.body && d.model && d.model.dims)); }
 
   _bindLighting() {
-    this.lightGroup = this.lighting.bind({
+    const base = {
       viewUbo: this.main.ubo, g0: this.gViews[0], g1: this.gViews[1], g2: this.gViews[2], depth: this.depthView, lit: this.litView,
       shadows: this.shadows, atmosphere: this.atmo, farfield: this.farfield, lights: this.lights, terrain: this.terrain, noise: this.textures.noise, ao: this.ssao.view,
       clouds: this.clouds, vol: this.vol, ssr: this.ssr.view, carUbo: this.carUbo, gi: this.gi.view, giSpec: this.gi.specView,
-    });
+    };
+    this.lightGroup = this.lighting.bind(base);
+    if (this.clouds.traced && this.clouds.outViews) {
+      const c1 = { ubo: this.clouds.ubo, outView: this.clouds.outViews[1], outDView: this.clouds.outDViews[1], domeView: this.clouds.domeView, shadowView: this.clouds.shadowView };
+      this.atmoGroups = [this.lightGroup.atmo, this.lighting.bind({ ...base, clouds: c1 }).atmo];
+    } else {
+      this.atmoGroups = [this.lightGroup.atmo, this.lightGroup.atmo];
+    }
     this.vol.bind({ viewUbo: this.main.ubo, shadows: this.shadows, farfield: this.farfield, lights: this.lights, clouds: this.clouds, atmosphere: this.atmo });
     this.ssr.bindWorld({
       rt: this.rt, cars: this._cars(), terrain: this.terrain, farfield: this.farfield, shadows: this.shadows, atmosphere: this.atmo,
-      clouds: this.clouds, lights: this.lights, signTex: this.signTex, cache: this.rcache, vol: this.vol,
+      clouds: this.clouds, lights: this.lights, signTex: this.signTex, ddgi: this.ddgi, vol: this.vol,
     });
     this.ddgi.bindWorld({
       viewUbo: this.main.ubo, rt: this.rt, signTex: this.signTex, terrain: this.terrain, farfield: this.farfield, shadows: this.shadows,
@@ -387,7 +414,8 @@ class Renderer {
       pl[16] = S[0]; pl[17] = S[1]; pl[18] = S[2]; pl[19] = r - c;          // dot(p, S) >= c - r
       pl[20] = -S[0]; pl[21] = -S[1]; pl[22] = -S[2]; pl[23] = c + reach;   // dot(p, S) <= c + reach
       sv.planeCount = 6;
-      sv.sphere = [cx, cy, cz, r];
+      const sp = sv.sphere || (sv.sphere = [0, 0, 0, 0]);
+      sp[0] = cx; sp[1] = cy; sp[2] = cz; sp[3] = r;
     }
   }
 
@@ -423,8 +451,21 @@ class Renderer {
     this.frame++; this.time += dt;
     m4.perspective(this._proj, this.fovY, this.width / this.height, this.near);
     let jx = 0, jy = 0;
-    // a new anti-aliasing mode starts from no history
-    if (this.post.aa !== this._aa) { this._aa = this.post.aa; this.resetHistory = true; }
+    // a new anti-aliasing mode starts from no history; reallocate post targets before ssr/gi/fsr record commands
+    // so velHistViews (taavel0/1) are never destroyed mid-encoder and fsr.update sees valid dimensions immediately.
+    if (this.post.aa !== this._aa) {
+      this._aa = this.post.aa;
+      this.resetHistory = true;
+      if (this.targets && this.post._aaAlloc !== this.post.aa) {
+        const prevVel = this.post.velHistViews;
+        this.post.resize(this.outW, this.outH, this.main.ubo, this.hdrView, this.gViews[3], this.depthView, this.width, this.height, this.masksView);
+        if (this.post.velHistViews !== prevVel) {
+          this.ssr.resize(this.width, this.height, this.main.ubo, this.depthView, this.gViews[1], this.gViews[2], this.gViews[3], this.litView, this.post.velHistViews);
+          this.gi.resize(this.width, this.height, this.main.ubo, this.depthView, this.gViews[1], this.gViews[2], this.gViews[3], this.post.velHistViews);
+          this._bindLighting();
+        }
+      }
+    }
     if (this.taa && this.post.aa === 'fsr') {
       // FSR's jitter (fsr3.js): Halton(2, 3) over 8 x (display / render)^2 phases, the count stepping by one a frame
       // toward a new target (snapped to it on a cut), in render pixels; the image shifts by +jitter (NDC y is up)
@@ -473,7 +514,7 @@ class Renderer {
     const P = view.pos, S = this.sunDir, ff = this.farfield;
     let lit = ff.sunLit(P[0], P[1] + 2, P[2], S);
     const lit0 = lit;
-    for (const [ox, oz] of [[380, 0], [-380, 0], [0, 380], [0, -380]]) lit = Math.max(lit, ff.sunLit(P[0] + ox, P[1] + 30, P[2] + oz, S));
+    for (let i = 0; i < 4; i++) lit = Math.max(lit, ff.sunLit(P[0] + SUN_OFFSETS[i][0], P[1] + 30, P[2] + SUN_OFFSETS[i][1], S));
     this.camLit += (lit0 - this.camLit) * Math.min(1, dt * 3);
     // a closed rain deck lets nothing of the beam of the sun through: no sun colour for the passes that take it from
     // the view, no shadow cascades to render, and about a quarter of the light for the exposure estimate
@@ -566,13 +607,14 @@ class Renderer {
     {
       const pass = enc.beginRenderPass({
         label: 'gbuffer',
-        colorAttachments: this.gViews.map((v) => ({ view: v, loadOp: 'clear', storeOp: 'store', clearValue: [0, 0, 0, 0] })),
-        depthStencilAttachment: { view: this.depthView, depthClearValue: 0, depthLoadOp: 'clear', depthStoreOp: 'store' },
+        colorAttachments: this._gColorAtt,
+        depthStencilAttachment: this._gDepthAtt,
       });
       pass.setBindGroup(0, view.group);
       for (const dr of this.drawables) dr.draw(pass, 'gbuffer', 0, view);
       pass.end();
     }
+    if (this.onGlassPrepass) this.onGlassPrepass(enc, this, view);
     // The followed car's mirrors and rear-view screen that are on screen: each a view of the scene of its own, through
     // the same G-buffer, lighting and sky (mirrors.js). In a command buffer of its own: the drawables that cull once a
     // frame on the GPU (the trees) cull again for these views.
@@ -582,36 +624,31 @@ class Renderer {
       this.mirrors.render(enc, this);
     }
     this.ssao.run(enc, this.resetHistory);
-    // Ultra: the radiance cache behind the traced diffuse light (radcache.js), allocated the first time it is needed.
-    // Forgotten when the light changes at a stroke (a new world, sun for moon, a jump in the time of day: more than a
-    // degree of sun in one frame), where its old light would linger for a second.
-    if (this.rtgi && this.rcache.enable(view.ubo)) this._bindLighting();
-    const S0 = this._rcSun || this.sunDir;
-    if (S0[0] * this.sunDir[0] + S0[1] * this.sunDir[1] + S0[2] * this.sunDir[2] < 0.99985) { this.rcacheReset = true; this.ddgi.replaceAll(); }
-    this._rcSun = [this.sunDir[0], this.sunDir[1], this.sunDir[2]];
-    if (this.rcacheReset) { this.rcache.clear(enc); this.rcacheReset = false; }
-    this.ssr.cacheOn = this.rtgi && !!this.rcache.buf;
-    this.ssr.run(enc, 1 - this.post.flip, this.resetHistory);
-    const traced = this.rtgi && this.gi.raw && this.ssr.runGI(enc, 1 - this.post.flip, this.gi.raw);
-    if (traced) this.rcache.resolve(enc);
+    // Flush DDGI probes when the sun jumps more than ~1 degree in a single frame.
+    const S0 = this._rcSun;
+    if (this._hasRcSun && S0[0] * this.sunDir[0] + S0[1] * this.sunDir[1] + S0[2] * this.sunDir[2] < 0.99985) this.ddgi.replaceAll();
+    S0[0] = this.sunDir[0]; S0[1] = this.sunDir[1]; S0[2] = this.sunDir[2]; this._hasRcSun = true;
+    const latest = 1 - this.post.flip;
+    this.ssr.run(enc, latest, this.resetHistory);
+    const traced = this.rtgi && this.gi.raw && this.ssr.runGI(enc, latest, this.gi.raw);
     // High and Medium: this frame's band of probes, then the probe light at every pixel (gi.run)
     if (this.ddgiReset) { this.ddgi.reset(enc); this.ddgiReset = false; }
     this.ddgi.update(enc, view.pos);
-    this.gi.run(enc, this.resetHistory, traced);
+    this.gi.run(enc, this.resetHistory, traced, latest);
     this.clouds.run(enc);
     this.vol.run(enc);
     // (the lighting pass also starts FSR's masks: the composition share of moving reflections, lighting.js)
     drawFullscreen(enc, this.lighting.pipeline, [this.litView, this.masksView], [this.lightGroup.lit], 'lighting', [0, 0, 0, 1]);
     // sky, lake, aerial perspective, cloud and froxel light over the lit surfaces
-    drawFullscreen(enc, this.lighting.atmoPipeline, [this.hdrView], [this.lightGroup.atmo], 'atmosphere', [0, 0, 0, 1]);
+    drawFullscreen(enc, this.lighting.atmoPipeline, [this.hdrView], [this.atmoGroups[this.clouds.parity]], 'atmosphere', [0, 0, 0, 1]);
+    if (this.onBeforeTransparent) this.onBeforeTransparent(enc, this, view);
     if ((this.onTransparent && (this.onTransparent.hasWork?.() ?? true)) || this.mirrors.count) {
       // Glazing, rain and particles blend over the lit scene using read-only scene depth.
       const pass = enc.beginRenderPass({
         // particles also blend their own motion into the velocity target, so TAA and motion blur follow them, and
         // add to FSR's reactive and composition masks (max-blended over what the lighting pass wrote)
-        label: 'transparent', colorAttachments: [{ view: this.hdrView, loadOp: 'load', storeOp: 'store' }, { view: this.gViews[3], loadOp: 'load', storeOp: 'store' },
-          { view: this.masksView, loadOp: 'load', storeOp: 'store' }],
-        depthStencilAttachment: { view: this.depthView, depthReadOnly: true },
+        label: 'transparent', colorAttachments: this._transColorAtt,
+        depthStencilAttachment: this._transDepthAtt,
       });
       // (the mirrors first: the cabin's glazing lies between the eye and them)
       this.mirrors.composite(pass, this);

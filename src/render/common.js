@@ -6,7 +6,7 @@
 //            RT2 rgba8unorm       shading model/255, model parameter, ambient occlusion, emissive code
 //            RT3 rg16float        screen-space velocity (uv units, current - previous)
 //            depth32float, reversed Z with an infinite far plane (clear 0, compare greater)
-import { gpu, sampler } from '../gpu/device.js';
+import { gpu, sampler, dataTexture } from '../gpu/device.js';
 
 const GBUFFER_FORMATS = ['rgba8unorm-srgb', 'rgba16float', 'rgba8unorm', 'rg16float'];
 const DEPTH_FORMAT = 'depth32float';
@@ -97,17 +97,14 @@ fn lodFadeKeep(pix: vec2f, frame: f32, share: f32) -> bool {
   let n = ign(pix, frame);
   return select(n >= -share, (n < share), (share > 0.0));
 }
-// Two-dimensional sample for a pixel and frame, for a stochastic ray that the temporal passes accumulate: per pixel an
-// R2 sequence over the frames (Roberts 2018, the plastic constant's additive recurrence: low discrepancy in 2D however
-// many frames are taken, where a hash per frame is white noise that converges as 1 / sqrt(n)), started at an offset
-// from two interleaved-gradient-noise patterns (Jimenez 2014), so neighbouring pixels take well-spread points of it
-// (Cranley-Patterson rotation). Low discrepancy over time and blue-ish over space: the two properties of
-// spatiotemporal blue noise (Wolfe et al., "Spatiotemporal Blue Noise Masks", EGSR 2022), without a texture. (The
-// frame index wraps at 4096 to keep fract() exact; the recurrence is irrational, so it never locks to the jitter's
-// eight-phase cycle.)
+// Two-dimensional spatiotemporal blue noise: per pixel an R2 additive recurrence over frames (Roberts 2018: low
+// discrepancy over time) offset by a spatial pattern (Cranley-Patterson rotation).
+// - ldNoise2: textureless fallback (for shaders at texture limits); uses decorrelated R2-hashed spatial offset
+//   instead of transposed 1D IGN so quarter-res grids avoid diagonal striations.
+// - WGSL_BLUE_NOISE / blueNoise2: true 64x64 tileable Void-and-Cluster 2D blue-noise texture + R2 temporal shift.
 fn ldNoise2(pix: vec2f, frame: f32) -> vec2f {
   let k = f32(u32(max(frame, 0.0)) & 4095u);
-  let s = vec2f(ign(pix, 0.0), ign(pix.yx + vec2f(23.0, 61.0), 0.0));
+  let s = vec2f(ign(pix, 0.0), ign(vec2f(pix.x * 0.71 + pix.y * 1.37 + 19.0, pix.y * 0.63 - pix.x * 1.19 + 47.0), 0.0));
   return fract(s + k * vec2f(0.7548776662, 0.5698402910));
 }
 fn hg(c: f32, g: f32) -> f32 { let g2 = g * g; return (1.0 - g2) / (4.0 * PI * pow(max(1.0 + g2 - 2.0 * g * c, 1e-4), 1.5)); }
@@ -445,33 +442,142 @@ fn viewRay(uv: vec2f) -> vec3f { return viewRayUV(uv, view.jitter.xy); }`;
 const WGSL_TEMPORAL = /* wgsl */`
 fn dtScale60() -> f32 { return clamp((1.0 / 60.0) / max(view.camFwd.w, 1e-4), 0.25, 4.0); }
 fn prevDtScale() -> f32 { return clamp(view.camFwd.w / max(view.prevDt.x, 1e-4), 0.25, 4.0); }
+// Continuous texel coordinate in a (1/scale)-resolution target whose texel k samples full-res pixel k * scale.
+fn histCoord(puv: vec2f, scale: i32) -> vec2f { return (puv * view.size.xy - 0.5) / f32(scale); }
 struct Reproj { pq: vec2i, puv: vec2f, speed: f32, valid: bool }
 fn reprojectPixel(q: vec2i, od: vec2i, scale: i32) -> Reproj {
   let full = vec2i(view.size.xy);
-  let vel = textureLoad(velTex, min(q * scale, full - 1), 0).xy;
-  let puv = (vec2f(q) + 0.5) / vec2f(od) - vel;
-  let pq = vec2i(floor(puv * vec2f(od)));
+  let pix = min(q * scale, full - 1);
+  let vel = textureLoad(velTex, pix, 0).xy;
+  let puv = (vec2f(pix) + 0.5) * view.size.zw - vel;
+  let f = histCoord(puv, scale);
+  let pq = vec2i(floor(f + 0.5));
   let valid = all(puv > vec2f(0.0)) && all(puv < vec2f(1.0)) && all(pq >= vec2i(0)) && all(pq < od);
   return Reproj(pq, puv, length(vel * view.size.xy), valid);
 }
-// The view depth the surface at pixel q (view depth z now) had in the previous frame, for testing a history texel's
-// stored depth. A point standing still moves on screen as the camera alone moves it: then its old depth follows from
-// the previous camera. Anything else (a car) is taken at today's depth: cars move with the chase camera, and the
-// tolerance covers the rest. (A speed-scaled tolerance instead lets the car's history pass for the road beside it.)
-fn prevDepth(q: vec2i, od: vec2i, z: f32, scale: i32) -> f32 {
-  let full = vec2i(view.size.xy);
-  let vel = textureLoad(velTex, min(q * scale, full - 1), 0).xy;
-  let uv = (vec2f(q) + 0.5) / vec2f(od);
-  let ndc = uvToNdc(uv);
+// The view depth the surface at full-res pixel pix (view depth z now, velocity vel) had in the previous frame,
+// matching the jittered camera ray used when gDepth was rendered.
+fn prevDepthVel(pix: vec2i, z: f32, vel: vec2f) -> f32 {
+  let uv = (vec2f(pix) + 0.5) * view.size.zw;
+  let ndc = uvToNdc(uv) - view.jitter.xy;
   let dir = view.camRight.xyz * ndc.x * view.misc.x + view.camUp.xyz * ndc.y * view.misc.y + view.camFwd.xyz;
   let pc = view.prevViewProjNJ * vec4f(view.camPos.xyz + dir * z, 1.0);
   if (pc.w <= 0.0) { return z; }
   let pu = ndcToUv(pc.xy / pc.w);
-  let still = length((uv - pu - vel) * view.size.xy) < 1.5 + 0.1 * length(vel * view.size.xy);
+  let uvnj = uv - view.jitter.xy * vec2f(0.5, -0.5);
+  let still = length((uvnj - pu - vel) * view.size.xy) < 1.5 + 0.1 * length(vel * view.size.xy);
   return select(z, pc.w, still);
+}
+fn prevDepth(q: vec2i, od: vec2i, z: f32, scale: i32) -> f32 {
+  let full = vec2i(view.size.xy);
+  let pix = min(q * scale, full - 1);
+  let vel = textureLoad(velTex, pix, 0).xy;
+  return prevDepthVel(pix, z, vel);
 }`;
+
+// Tileable 64x64 2-channel Void-and-Cluster blue noise (Ulichney 1993) + R2 temporal Cranley-Patterson rotation.
+const WGSL_BLUE_NOISE = /* wgsl */`
+fn blueNoise2(pix: vec2i, frame: f32) -> vec2f {
+  let k = f32(u32(max(frame, 0.0)) & 4095u);
+  let bn = textureLoad(blueNoiseTex, pix & vec2i(63), 0).rg;
+  return fract(bn + k * vec2f(0.7548776662, 0.5698402910));
+}`;
+
+const BN_N = 64, BN_M = BN_N * BN_N, BN_R = 5, BN_W = BN_R * 2 + 1;
+let _bnKernel = null;
+function bnChannel(seed) {
+  if (!_bnKernel) {
+    _bnKernel = new Float32Array(BN_W * BN_W);
+    for (let dy = -BN_R; dy <= BN_R; dy++) for (let dx = -BN_R; dx <= BN_R; dx++) {
+      _bnKernel[(dy + BN_R) * BN_W + (dx + BN_R)] = Math.exp(-(dx * dx + dy * dy) / 4.5);
+    }
+  }
+  const K = _bnKernel, mask = BN_N - 1;
+  const bin = new Uint8Array(BN_M), e = new Float32Array(BN_M), rank = new Uint16Array(BN_M);
+  const rMaxV = new Float32Array(BN_N), rMaxI = new Int32Array(BN_N);
+  const rMinV = new Float32Array(BN_N), rMinI = new Int32Array(BN_N);
+  const scanRow = (y) => {
+    let bv = -1, bi = -1, lv = 1e9, li = -1;
+    const base = y << 6;
+    for (let x = 0; x < BN_N; x++) {
+      const idx = base + x, v = e[idx];
+      if (bin[idx]) { if (v > bv) { bv = v; bi = idx; } } else if (v < lv) { lv = v; li = idx; }
+    }
+    rMaxV[y] = bv; rMaxI[y] = bi; rMinV[y] = lv; rMinI[y] = li;
+  };
+  const splat = (idx, sign, updateRows) => {
+    const cx = idx & mask, cy = idx >> 6;
+    for (let dy = -BN_R; dy <= BN_R; dy++) {
+      const y = (cy + dy) & mask, base = y << 6, kb = (dy + BN_R) * BN_W;
+      for (let dx = -BN_R; dx <= BN_R; dx++) e[base + ((cx + dx) & mask)] += sign * K[kb + dx + BN_R];
+      if (updateRows) scanRow(y);
+    }
+  };
+  const tightest = () => { let bv = -1, bi = -1; for (let y = 0; y < BN_N; y++) if (rMaxV[y] > bv) { bv = rMaxV[y]; bi = rMaxI[y]; } return bi; };
+  const voidest = () => { let lv = 1e9, li = -1; for (let y = 0; y < BN_N; y++) if (rMinV[y] < lv) { lv = rMinV[y]; li = rMinI[y]; } return li; };
+  // Initial prototype binary pattern (~10% ones), relaxed via cluster-void swaps
+  const K0 = Math.round(BN_M * 0.1);
+  let s = seed >>> 0;
+  const rnd = () => { s ^= s << 13; s ^= s >>> 17; s ^= s << 5; return s >>> 0; };
+  for (let placed = 0; placed < K0;) {
+    const idx = rnd() & (BN_M - 1);
+    if (!bin[idx]) { bin[idx] = 1; splat(idx, 1, false); placed++; }
+  }
+  for (let y = 0; y < BN_N; y++) scanRow(y);
+  for (let it = 0; it < 256; it++) {
+    const c = tightest();
+    bin[c] = 0; splat(c, -1, true);
+    const v = voidest();
+    bin[v] = 1; splat(v, 1, true);
+    if (v === c) break;
+  }
+  const initBin = bin.slice(), initE = e.slice();
+  // Phase 1: remove tightest clusters K0-1 .. 0
+  for (let k = K0 - 1; k >= 0; k--) {
+    const c = tightest();
+    bin[c] = 0; rank[c] = k; splat(c, -1, true);
+  }
+  // Phase 2: insert into largest voids K0 .. M/2 - 1
+  bin.set(initBin); e.set(initE);
+  for (let y = 0; y < BN_N; y++) scanRow(y);
+  const half = BN_M >> 1;
+  for (let k = K0; k < half; k++) {
+    const v = voidest();
+    bin[v] = 1; rank[v] = k; splat(v, 1, true);
+  }
+  // Phase 3: invert (track voids of zeros = tightest clusters of zeros) half .. M - 1
+  let kSum = 0;
+  for (let i = 0; i < K.length; i++) kSum += K[i];
+  for (let i = 0; i < BN_M; i++) { bin[i] ^= 1; e[i] = kSum - e[i]; }
+  for (let y = 0; y < BN_N; y++) scanRow(y);
+  for (let k = half; k < BN_M; k++) {
+    const c = tightest();
+    bin[c] = 0; rank[c] = k; splat(c, -1, true);
+  }
+  return rank;
+}
+
+let _bnData = null, _bnTex = null, _bnView = null, _bnDev = null;
+function blueNoiseView() {
+  if (_bnView && _bnDev === gpu.device) return _bnView;
+  if (!_bnData) {
+    const r0 = bnChannel(0x9e3779b9), r1 = bnChannel(0x7f4a7c15);
+    _bnData = new Uint8Array(BN_M * 2);
+    for (let i = 0; i < BN_M; i++) {
+      _bnData[i * 2] = Math.min(255, Math.floor((r0[i] + 0.5) * 256 / BN_M));
+      _bnData[i * 2 + 1] = Math.min(255, Math.floor((r1[i] + 0.5) * 256 / BN_M));
+    }
+  }
+  const prevScope = gpu.scope;
+  gpu.scope = null;
+  try { _bnTex = dataTexture('blue-noise-64', 'rg8unorm', BN_N, BN_N, _bnData, 2); }
+  finally { gpu.scope = prevScope; }
+  _bnView = _bnTex.createView();
+  _bnDev = gpu.device;
+  return _bnView;
+}
 
 // ---- shared pass helpers ----
 function halton(i, b) { let f = 1, r = 0; while (i > 0) { f /= b; r += f * (i % b); i = Math.floor(i / b); } return r; }
 
-export { RAIN_TOP, RAIN_RANGE, WGSL_WET, GBUFFER_FORMATS, DEPTH_FORMAT, HDR_FORMAT, SHADOW_FORMAT, MODEL, VIEW_FLOATS, V, WGSL_VIEW, WGSL_COMMON, WGSL_GBUFFER, WGSL_FRAME_BINDINGS, frameBindGroupLayout, frameBindGroup, WGSL_LAYERS, VERTEX_LAYOUT, gbufferTargets, transparentTargets, DEPTH_MAIN, DEPTH_READ, depthShadow, shadowPrimitive, WGSL_BRDF, WGSL_VIEW_RAY, WGSL_TEMPORAL, halton };
+export { RAIN_TOP, RAIN_RANGE, WGSL_WET, GBUFFER_FORMATS, DEPTH_FORMAT, HDR_FORMAT, SHADOW_FORMAT, MODEL, VIEW_FLOATS, V, WGSL_VIEW, WGSL_COMMON, WGSL_GBUFFER, WGSL_FRAME_BINDINGS, frameBindGroupLayout, frameBindGroup, WGSL_LAYERS, VERTEX_LAYOUT, gbufferTargets, transparentTargets, DEPTH_MAIN, DEPTH_READ, depthShadow, shadowPrimitive, WGSL_BRDF, WGSL_VIEW_RAY, WGSL_TEMPORAL, WGSL_BLUE_NOISE, blueNoiseView, halton };

@@ -118,13 +118,26 @@ test('GI and SSR lazy-allocate targets only when enabled and expose 1x1 dummy vi
   assert.equal(gi.view, gi._dummyView);
   assert.equal(ssr.view, ssr._dummyView);
 
-  // Enable both: full targets are created and views switch away from dummies.
+  // Enable both: probe-mode GI allocates only 2 targets (final + spec); SSR allocates 4.
   assert.equal(gi.setEnabled(true), true);
   assert.equal(ssr.setQuality(true, 2), true);
-  assert.equal(gi.textures.length, 7);
+  assert.equal(gi.textures.length, 2);
   assert.equal(ssr.textures.length, 4);
   assert.notEqual(gi.view, gi._dummyView);
   assert.notEqual(ssr.view, ssr._dummyView);
+
+  // Switch GI to Ultra SVGF traced mode: destroys probe targets and allocates full 9-texture SVGF ping-pong set.
+  const prevProbe = [...gi.textures];
+  assert.equal(gi.setTraced(true), true);
+  assert.ok(prevProbe.every((tex) => tex.destroyed), 'switching to traced mode destroys prior probe targets');
+  assert.equal(gi.textures.length, 9);
+  assert.equal(gi.specView, gi._dummyView);
+
+  // Switch GI back to probe mode: destroys Ultra targets and returns to compact 2-texture allocation.
+  const prevUltra = [...gi.textures];
+  assert.equal(gi.setTraced(false), true);
+  assert.ok(prevUltra.every((tex) => tex.destroyed), 'switching back to probe mode destroys Ultra SVGF targets');
+  assert.equal(gi.textures.length, 2);
 
   // Disable again: all allocated targets are destroyed and 1x1 dummy views are restored.
   const prevAllocated = [...gi.textures, ...ssr.textures];

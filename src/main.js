@@ -94,14 +94,13 @@ function updateCamera() {
 // Auto starts at full resolution where it fits and lets measured GPU time move the scale between 0.5 and 1. Below 1
 // the TAA pass reconstructs display resolution from the jittered frames (temporal upscaling).
 const BUDGET = { low: 1.15e6, medium: 2.1e6, high: 3.7e6, ultra: 8.3e6 };
-const LOD_BIAS = { low: 0.75, medium: 0.9, high: 1, ultra: 3, auto: 1 };
-// Ultra holds the display's refresh rate the way Auto does, with the light transport fixed at its top tier: where
-// the GPU has time to spare the scene renders above the canvas size (supersampling, up to SS_MAX or SS_PIXELS),
-// where it has not the TAA upscales, as in Auto. Auto supersamples too once it has climbed to the Ultra tier.
+const LOD_BIAS = { low: 0.75, medium: 0.9, high: 1, ultra: 1.6, auto: 1 };
+// Supersampling cap: FSR 3.1.6 is an upscaler/Native-AA filter (renderScale <= 1.0); TAAU allows supersampling on Ultra.
 const SS_MAX = 1.5, SS_PIXELS = 12e6;
-const scaleMax = (w, h) => (app.quality === 'ultra' || (app.quality === 'auto' && app.autoTier === 'ultra') ? clamp(Math.sqrt(SS_PIXELS / (w * h)), 1, SS_MAX) : 1);
-// (Ultra is a choice of image over frame rate: it gives up a fifth of the resolution at most, where Auto goes to half.
-// Half resolution upscaled to a 4K panel reads as a broken image, and that is where a 120 Hz budget drove it.)
+const scaleMax = (w, h) => {
+  if (app.renderer?.post?.aa === 'fsr') return 1;
+  return app.quality === 'ultra' || (app.quality === 'auto' && app.autoTier === 'ultra') ? clamp(Math.sqrt(SS_PIXELS / (w * h)), 1, SS_MAX) : 1;
+};
 const scaleMin = () => (app.quality === 'ultra' ? 0.8 : 0.5);
 // a fresh start for the measured GPU cost, with no scale change for `hold` seconds
 const restartScale = (hold) => { app.gpuAvg = 0; app.latAvg = 0; app.scaleClock = 0; app.scaleHold = hold; };
@@ -164,14 +163,19 @@ function applyTier(tier, quality = app.quality) {
   }
   if (app.grass) { app.grass.density = tier === 'low' ? 0 : tier === 'medium' ? 0.6 : 1; app.grass.setQuality(tier); }
   if (app.trees) app.trees.setQuality(quality === 'auto' ? tier : quality);
+  app.rainFx?.setQuality?.(tier);
+  app.fx?.setQuality?.(tier);
 }
 function applyQuality() {
   const s = app.ui.settings, q = s.quality;
   app.quality = q;
-  app.autoScale = !BUDGET[q] || q === 'ultra';
+  app.autoScale = !BUDGET[q];
   app.pixelBudget = BUDGET[q] || BUDGET.high;
   app.userScale = s.renderScale || 1;
   app.dynScale = 0;                                    // 0 = choose a starting point on the next resize
+  app.tierMax = undefined;
+  app.tierCooldown = 0;
+  app.tierClock = 0;
   restartScale(2);
   const tier = !q || q === 'auto' ? (app.autoTier || 'high') : q;
   if (app.renderer) {
@@ -252,9 +256,21 @@ async function measureRefresh(n = 40) {
 function adaptScale(dt) {
   const r = app.renderer;
   if (!app.autoScale || app.sizeOverride || document.hidden) { r.profile = false; return; }
+  const step = Math.min(dt, 0.05);
   let sample = 0;
   if (gpu.features.has('timestamp-query')) {
-    r.profile = true; r.profileLight = true;
+    // Duty-cycle GPU timestamp queries in Auto: sample a 4-frame burst every 0.5 s instead of wrapping every frame.
+    app._profTimer = (app._profTimer || 0) + step;
+    if (app._profBurst > 0) {
+      r.profile = true; r.profileLight = true;
+      app._profBurst--;
+    } else if (app._profTimer >= 0.5) {
+      app._profTimer = 0;
+      app._profBurst = 3;
+      r.profile = true; r.profileLight = true;
+    } else {
+      r.profile = false;
+    }
     const res = r.profiler && r.profiler.results;
     if (res && res !== app.lastProf) { app.lastProf = res; sample = res.span / 1000; }
   } else if (!app.gpuBusy) {
@@ -269,25 +285,26 @@ function adaptScale(dt) {
   }
   if (sample > 0) app.gpuAvg = app.gpuAvg ? app.gpuAvg + (Math.min(sample, 0.05) - app.gpuAvg) * 0.1 : sample;
   else if (app.latAvg) app.gpuAvg = app.latAvg;
-  const step = Math.min(dt, 0.05);
   app.scaleHold -= step;
   const s = app.dynScale || 1, cost = app.gpuAvg, sMax = scaleMax(canvas.width, canvas.height);
   if (!cost) return;
   if (cost > GPU_BUDGET && s > scaleMin()) app.scaleClock += step;
   else if (s < sMax && app.scaleHold <= 0 && cost * ((s + 0.05) / s) ** 2 < GPU_HEADROOM) app.scaleClock -= step;
   else app.scaleClock *= Math.max(0, 1 - step * 2);
-  // Auto also moves between light-transport tiers: up (to Ultra) after 6 s at full resolution with clear headroom,
-  // down after 3 s at the lowest scale still over budget
-  // (a tier that had to be left is not climbed back into this session; phones stop at High: Ultra's 4096 cascades
-  // alone are ~400 MB)
+  // Auto moves across all four tiers (low..ultra): up after 6 s at full resolution with headroom, down after 3 s
+  // over budget at low scale. After a step-down, cool down for 20 s instead of permanently locking out higher tiers.
   if (app.quality === 'auto') {
-    const TIERS = ['medium', 'high', 'ultra'], ti = TIERS.indexOf(app.autoTier || 'high');
-    const top = Math.min(app.tierMax ?? 2, IS_PHONE ? 1 : 2);
+    const TIERS = ['low', 'medium', 'high', 'ultra'], ti = TIERS.indexOf(app.autoTier || 'high');
+    if (app.tierCooldown > 0) {
+      app.tierCooldown -= step;
+      if (app.tierCooldown <= 0) app.tierMax = undefined;
+    }
+    const top = Math.min(app.tierMax ?? 3, IS_PHONE ? 2 : 3);
     if (s >= 1 && app.scaleHold <= 0 && cost < GPU_HEADROOM * 0.75 && ti < top) app.tierClock = (app.tierClock || 0) + step;
     else if (s <= 0.6 && cost > GPU_BUDGET && ti > 0) app.tierClock = (app.tierClock || 0) - step;
     else app.tierClock = (app.tierClock || 0) * Math.max(0, 1 - step);
     if (app.tierClock > 6 || app.tierClock < -3) {
-      if (app.tierClock < 0) app.tierMax = ti - 1;
+      if (app.tierClock < 0) { app.tierMax = ti - 1; app.tierCooldown = 20; }
       app.autoTier = TIERS[ti + (app.tierClock > 0 ? 1 : -1)];
       applyTier(app.autoTier, app.quality);
       app.tierClock = 0; restartScale(4);
@@ -708,18 +725,16 @@ function frame(dt) {
       // The spray of the cars ahead lands on the glass with the rain; the air over the windscreen is solved for the
       // car's own shape (cars.airShapeOf); a camera riding on the car meets the air at its speed.
       const spray = post.glass.sprayAhead(g.race, pl, app.renderer.wetness), ride = pl && !(g.camera.orbit > 0) ? pl.speed : 0;
-      post.lensRain = glass ? 0 : app.rainFx.amount;
       post.glass.sky = app.renderer.atmo.cubeView;
       post.lensFlow = clamp(ride / 50, 0, 1);
       post.lensWater.set(glass ? 0 : app.rainFx.amount, ride, dt, g.camera.view === 'cockpit' ? 'visor' : 'lens', glass ? 'glass' : g.camera.view, spray);
-      post.glass.set(glass ? post.glass.frame : null, app.rainFx.amount, pl ? pl.speed : 0, dt, glass ? app.cars.modelIndex[fi] + ':' + fi : '', app.renderer.time + dt, fi,
-        glass ? app.cars.airShapeOf(fi) : null, spray);
+      post.glass.set(glass ? post.glass.frame : null, app.rainFx.amount, pl ? pl.speed : 0, dt, glass ? app.cars.modelIndex[fi] + ':' + fi : '', app.renderer.time + dt, fi, null, spray);
       app.renderer.render(g.camera.world, dt);
       return;
     }
   }
   // (the free camera and the capture sheets have no lens out in the rain)
-  app.renderer.post.lensRain = 0; app.renderer.post.lensFlow = 0; app.renderer.post.glass.set(null); app.renderer.post.lensWater.set(0);
+  app.renderer.post.lensFlow = 0; app.renderer.post.glass.set(null); app.renderer.post.lensWater.set(0);
   updateCamera();
   app.renderer.fovY = (app.fovOverride || 55) * DEG;
   app.renderer.render(app.cam.world, dt);
@@ -809,21 +824,25 @@ async function boot() {
     app.fx = new Particles();
     app.rainFx = new Rain();
     await Promise.all([initRenderer(mark), initCars(), initDrivers(), app.fx.init(), app.rainFx.init()]);
+    app.renderer.onGlassPrepass = (enc, r, view) => {
+      const carIdx = !app.freeCam && app.cars.interior >= 0 ? app.cars.interior : -1;
+      r.post.glass.renderGlassPrepass?.(enc, app.cars, view, carIdx, r.depthView);
+    };
+    app.renderer.onBeforeTransparent = (enc, r) => {
+      const metaView = r.post.glass.glassMetaView;
+      app.rainFx.setCockpitGlass?.(metaView);
+      app.fx.setCockpitGlass?.(metaView);
+      app.rainFx.wind = app.fx.wind;
+      app.rainFx.camVel = app.fx.camVel;
+      app.cars.cabinOf(app.cars.cabinCar ?? -1, app.rainFx.cabin);
+      app.fx.compute(enc, r, app.rainFx);
+    };
     app.renderer.onTransparent = (pass, r) => {
       app.cars.drawGlazing(pass, r);
-      app.rainFx.wind = app.fx.wind; app.rainFx.camVel = app.fx.camVel;
-      app.cars.cabinOf(app.cars.cabinCar ?? -1, app.rainFx.cabin);
       app.rainFx.draw(pass, r);
       app.fx.draw(pass, r);
     };
     app.renderer.onTransparent.hasWork = hasTransparentDraws;
-    // the particles' compute (air solve, rain and particle simulation, their lit mist), after the shadows and before
-    // the froxels, which draw the mist (particles.js, volumetrics.js)
-    app.renderer.vol.pre = (enc) => {
-      app.rainFx.camVel = app.fx.camVel; app.cars.cabinOf(app.cars.cabinCar ?? -1, app.rainFx.cabin);
-      app.fx.compute(enc, app.renderer, app.rainFx);
-    };
-    app.renderer.vol.setMist(app.fx.mist);
     app.renderer.add(app.cars);
     app.renderer.add(app.people);
     app.input = new Input();

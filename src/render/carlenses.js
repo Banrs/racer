@@ -44,7 +44,7 @@ struct LensOut { @location(0) color: vec4f, @location(1) velocity: vec4f, @locat
   let opacity = 1.0 - (1.0 - f) * transmission;
   // FSR's transparency & composition mask: the sky reflected in a curved lens or canopy slides over it as the car
   // turns, a change the surface's own motion does not explain (by how much of the pixel the reflection makes up)
-  return LensOut(vec4f(hdr3(colour * view.preExp.x), opacity), vec4f(velocityFrom(v.cur, v.prev), 0.0, opacity), vec4f(0.0, sat(f * 4.0), 0.0, 0.0));
+  return LensOut(vec4f(hdr3(colour * view.preExp.x), opacity), vec4f(velocityFrom(v.cur, v.prev), 0.0, opacity), vec4f(0.0, sat(f * 1.4) * 0.55, 0.0, 0.0));
 }`;
 
 export { WGSL_CAR_LENSES };

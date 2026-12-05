@@ -218,6 +218,11 @@ fn groundH(xz: vec2f) -> f32 {
   let h11 = textureLoad(heightNear, clamp(i + vec2i(1, 1), vec2i(0), m), 0).r;
   return mix(mix(h00, h10, w.x), mix(h01, h11, w.x), w.y);
 }
+fn groundHFast(xz: vec2f) -> f32 {
+  let res = vec2f(textureDimensions(heightNear));
+  let i = clamp(vec2i(nearUV(xz) * res), vec2i(0), vec2i(res) - 1);
+  return textureLoad(heightNear, i, 0).r;
+}
 // Distance along the ray to the ground, or -1. Rays heading down close in on the surface like Newton steps; rays
 // heading up (off the road, toward a bank or a crest) march with growing steps and need the land to rise clearly
 // above them, so the few centimetres between the height map and the road mesh never read as a hit.
@@ -225,8 +230,9 @@ fn traceGround(ro: vec3f, rd: vec3f, tMax: f32) -> f32 {
   let down = rd.y < -0.02;
   let bias = select(0.3, 0.02, down);
   var t = 0.0; var pt = 0.0;
-  var pd = ro.y - groundH(ro.xz);
+  var pd = ro.y - groundHFast(ro.xz);
   if (pd < -0.3) { return -1.0; }
+  if (rd.y > 0.90 && pd > 4.0) { return -1.0; }
   pd = max(pd, 0.01);
   for (var i = 0; i < 18; i++) {
     let adv = select(max(1.0, t * 0.35 + pd * 0.5), clamp(pd / -rd.y * 0.92, 0.25, 80.0), down);
@@ -235,8 +241,13 @@ fn traceGround(ro: vec3f, rd: vec3f, tMax: f32) -> f32 {
     let q = ro + rd * t;
     let uv = nearUV(q.xz);
     if (any(uv < vec2f(0.0)) || any(uv > vec2f(1.0))) { return -1.0; }
-    let d = q.y - groundH(q.xz);
-    if (d < bias) { return mix(pt, t, sat((pd - bias) / max(pd - d, 1e-4))); }
+    let d = q.y - groundHFast(q.xz);
+    if (d < bias) {
+      let db = q.y - groundH(q.xz);
+      let pq = ro + rd * pt;
+      let pdb = max(pq.y - groundH(pq.xz), bias);
+      return mix(pt, t, sat((pdb - bias) / max(pdb - db, 1e-4)));
+    }
     pt = t; pd = d;
   }
   return -1.0;
@@ -261,8 +272,11 @@ fn canopyPass(ro: vec3f, rd: vec3f, tEnd: f32) -> f32 {
     let uv = nearUV(q.xz);
     if (any(uv <= vec2f(0.0)) || any(uv >= vec2f(1.0))) { continue; }
     let f = textureSampleLevel(forestMask, lin, uv, 0.0).r;
-    let h = q.y - groundH(q.xz);
+    if (f <= 0.001) { continue; }
+    let h = q.y - groundHFast(q.xz);
+    if (h <= 0.5 || h >= 28.0) { continue; }
     od += f * smoothstep(0.5, 3.0, h) * (1.0 - smoothstep(20.0, 28.0, h)) * dt;
+    if (od > 55.0) { break; }
   }
   return exp(-od * 0.065);
 }
@@ -324,6 +338,7 @@ fn ${name}(ro: vec3f, rd: vec3f, tMax: f32${packed ? ', root: u32, triBase: u32'
   var node = ${packed ? 'root' : '0u'};
   if (rtBox(ro, inv, ${nodes}[node * 2u].xyz, ${nodes}[node * 2u + 1u].xyz, tMax) >= 1e30) { return hit; }
   var stack: array<u32, 32>;
+  var stackD: array<f32, 32>;
   var sp = 0;
   for (var it = 0; it < 384; it++) {
     let n0 = ${nodes}[node * 2u]; let n1 = ${nodes}[node * 2u + 1u];
@@ -342,19 +357,27 @@ fn ${name}(ro: vec3f, rd: vec3f, tMax: f32${packed ? ', root: u32, triBase: u32'
         let t = dot(e2, qv) * idet;
         if (t > 1e-4 && t < hit.t) { hit = RtHit(t, i32(lf + i), u, v);${any ? ' return hit;' : ''} }
       }
-      if (sp == 0) { break; }
-      sp--; node = stack[sp];
+      var found = false;
+      while (sp > 0) {
+        sp--;
+        if (stackD[sp] < hit.t) { node = stack[sp]; found = true; break; }
+      }
+      if (!found) { break; }
     } else {
       let da = rtBox(ro, inv, ${nodes}[lf * 2u].xyz, ${nodes}[lf * 2u + 1u].xyz, hit.t);
       let db = rtBox(ro, inv, ${nodes}[lf * 2u + 2u].xyz, ${nodes}[lf * 2u + 3u].xyz, hit.t);
       if (da >= 1e30 && db >= 1e30) {
-        if (sp == 0) { break; }
-        sp--; node = stack[sp];
+        var found = false;
+        while (sp > 0) {
+          sp--;
+          if (stackD[sp] < hit.t) { node = stack[sp]; found = true; break; }
+        }
+        if (!found) { break; }
       } else if (da <= db) {
-        if (db < 1e30 && sp < 32) { stack[sp] = lf + 1u; sp++; }
+        if (db < hit.t && sp < 32) { stack[sp] = lf + 1u; stackD[sp] = db; sp++; }
         node = lf;
       } else {
-        if (da < 1e30 && sp < 32) { stack[sp] = lf; sp++; }
+        if (da < hit.t && sp < 32) { stack[sp] = lf; stackD[sp] = da; sp++; }
         node = lf + 1u;
       }
     }

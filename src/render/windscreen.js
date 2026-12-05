@@ -735,7 +735,7 @@ fn sceneAt(uv: vec2f, a: f32) -> vec3f {
   if (nc > 0) {
     let rw = refract(rn, -n, 1.0 / 1.333);
     let T0 = 1.0 - fresnel02(dot(rn, n));
-    // (the same disc for every pixel: turned per pixel, the inside of a drop was a grain of eight unrelated views,
+    // (the same disc for every pixel: turned per pixel, the inside of a drop would be a grain of eight unrelated views,
     // which nothing after this pass averages away)
     let turn = 0.0;
     for (var k = 0; k < 8; k++) {

@@ -28,8 +28,8 @@
 //   ~0.25-0.5 g (motorsport safety studies report ~0.4-1 g for DEEP beds). The ceiling is traction: a rear-driven car
 //   pulls away from rest on loose gravel with ~0.4 g (rear axle share x mu), so a bed resisting more than ~0.3 g when
 //   slow would beach it; these beds must let a car drive out.
-//   (The previous baseline, 0.70 x (1 - exp(-v / 20 m/s)), was a deep road arrester bed - Laker, TRRL; Arizona DOT
-//   AZ280 - which is meant to trap a car.)
+//   (A deep road arrester bed, about 0.70 x (1 - exp(-v / 20 m/s)) - Laker, TRRL; Arizona DOT AZ280 - is meant to
+//   trap a car, so it is not the model here.)
 import { PI } from '../core/math.js';
 
 const REF_MU = 1.88;                      // slick on dry asphalt (params.tire.mu), the reference the multipliers use

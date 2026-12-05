@@ -66,7 +66,7 @@ The log is in `~/Library/Logs/Alpenglow/server.log`. To update, `git pull` and t
 
 ## Racing
 
-1. Open the game: your own copy of the file, or the server's address. The claude.ai copy has no multiplayer.
+1. Open the game: your own copy of the file, or the server's address. A copy built with `--single-player` has no multiplayer.
 2. Choose **Multiplayer**, enter a name, and press **Connect**. Leave Server empty to join the server on this computer (or the one the page came from); otherwise enter the host's address.
 3. The player on the host's computer chooses the settings (with nobody playing there, anyone in the lobby can). The others see those settings, and their machines build the host's circuit while they wait. Each player picks their own car.
 4. The host presses **Start race**. Drivers take the host's grid position and the places in front of it, in the order they joined.

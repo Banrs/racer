@@ -81,7 +81,7 @@ function capFan(mb, cx, cy, cz, n, sides, ao, ringPt) {
 //    or fir of a good montane site is some 70-80 years old (yield tables, e.g. Assmann & Franz 1963), 0.3-0.35 m a
 //    year; old subalpine spruce grows slower (25-34 m at 150-270 years: Nikolova et al., "Changes in root-shoot
 //    allometric relations in Alpine Norway spruce trees after strip cutting", Frontiers in Plant Science 12, 2021);
-//    larch, a pioneer, faster. (The earlier 0.72-0.9 m left the crowns in a few see-through tiers.)
+//    larch, a pioneer, faster. (Spacing of 0.72-0.9 m would leave the crowns in a few see-through tiers.)
 //  - shell: only the outer part of each branch carries needles: Norway spruce keeps 6-7 needle cohorts (Reich et
 //    al., Tree Physiology 16, 1996) to about 12 (Niinemets & Lukjanova 2003), times a tip extension of some 0.15-0.2
 //    m a year (estimate), so the outer 1.0-1.5 m; inside, bare wood. Larch's needle rosettes sit on short shoots that

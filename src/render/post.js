@@ -620,8 +620,8 @@ fn bright(uv: vec2f, e: f32) -> vec3f {
     let rs = GS[i].y / abs(s);                 // the aperture disc in the source image
     let p0 = 0.5 + (in.uv - 0.5) / s;          // the source point whose ghost lands here
     // A floodlight or the sun is a texel or two of this level, and a ghost pixel sees it only where one of the taps
-    // falls within the bilinear footprint of that texel: with too few taps over a disc of R texels the ghost was a
-    // pattern of separate dots, one per tap, which crawled as the source moved by a fraction of a texel. So the taps
+    // falls within the bilinear footprint of that texel: with too few taps over a disc of R texels the ghost is a
+    // pattern of separate dots, one per tap, which crawl as the source moves by a fraction of a texel. So the taps
     // are as many as the disc has texels (one per texel, about a texel apart: the footprints overlap), from 16 for
     // the smallest disc to 96 for the widest; the ghost's edge stays as sharp as the level allows.
     let R = rs * rows;

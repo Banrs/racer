@@ -208,10 +208,10 @@ class Trees {
       // Trees go from the full mesh straight to the impostor (baked from the full mesh) at 70 m, at 1080p / 55 deg
       // (scaled by quality, size and renderer.lodScale in the cull pass), over a dithered band a fifth of that wide;
       // the shadow cascades draw them at the same LOD with the same dither, except that the two coarse cascades take
-      // the reduced mesh, the same layout thinned (treegen.js), where the view has the full one. (A main-view band of
-      // the reduced mesh from 34 m was tried: thinning changes the dappled light a crown lets through onto the trees
-      // nearer the camera, and with the casters following the view the LOD error in motion rose from 3.1 to 5.3,
-      // scratch popref.js.) Undergrowth: full, reduced, then a fade-out.
+      // the reduced mesh, the same layout thinned (treegen.js), where the view has the full one. (The main view has no
+      // reduced-mesh band: thinning changes the dappled light a crown lets through onto the trees nearer the camera,
+      // and with the casters following the view the LOD error in motion would rise from 3.1 to 5.3.) Undergrowth:
+      // full, reduced, then a fade-out.
       tdata.set(small ? [def.lod[0], def.lod[1], 6, 14] : [def.lod[0], def.lod[1], def.lod[0] * 0.2, def.lod[0] * 0.2], t * TYPE_FLOATS);
       tdata.set([b.rh, b.y0, b.y1, ty.layer], t * TYPE_FLOATS + 4);
       const bark = P.bark || [0.8, 0.7, 0.6];

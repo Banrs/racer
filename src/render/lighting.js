@@ -509,8 +509,8 @@ fn water(bed: vec3f, ray: vec3f, tw: f32, depthW: f32, L: vec3f, noise: f32, fra
 // is that light's share of the pixel, as FSR's own reactive-mask generation weighs a transparent by how much it
 // changes the colour (AMD FidelityFX FSR 3.1, ffxFsr3UpscalerContextGenerateReactiveMask): a wet road at a grazing
 // angle, where the reflection is most of what the eye gets, keeps a full mask, while lacquer seen face on (Fresnel
-// 0.04) reflects a few percent and keeps the upscaler's history (until now the ray's confidence alone flagged the
-// whole of every car, so the cars kept almost none of it and stayed aliased).
+// 0.04) reflects a few percent and keeps the upscaler's history (the ray's confidence alone would flag the whole
+// of every car, so the cars would keep almost none of it and stay aliased).
 var<private> gDynShare: f32 = 0.0;
 struct LitOut { @location(0) color: vec4f, @location(1) masks: vec4f }
 @fragment fn fs_main(in: FsOut) -> LitOut {

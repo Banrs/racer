@@ -218,7 +218,7 @@ const fLockMax = 2.0;
 const REACTIVE = 0;
 const DISOCCLUSION = 1;
 const SHADING_CHANGE = 2;
-const ACCUMULAION = 3;
+const ACCUMULATION = 3;
 fn ShadingChangeRenderSize() -> vec2i { return vec2i(vec2f(RenderSize()) * 0.5); }
 fn ShadingChangeMaxRenderSize() -> vec2i { return vec2i(vec2f(MaxRenderSize()) * 0.5); }
 fn Get4KVelocity(fMotionVector: vec2f) -> f32 { return length(fMotionVector * vec2f(3840.0, 2160.0)); }
@@ -587,7 +587,7 @@ struct InstabOut { @location(0) history: vec4f, @location(1) instability: vec4f 
     let fUvReactive_HW = ClampUv(fUvCurrFrameJittered, RenderSize(), MaxRenderSize());
     let m = SampleDilatedReactiveMasks(fUvReactive_HW);
     let fReactiveMask = sat(m[REACTIVE]); let fDisocclusion = sat(m[DISOCCLUSION]);
-    let fShadingChange = sat(m[SHADING_CHANGE]); let fAccumulation = sat(m[ACCUMULAION]);
+    let fShadingChange = sat(m[SHADING_CHANGE]); let fAccumulation = sat(m[ACCUMULATION]);
     if (fAccumulation > 0.9) {
       let fCurrentFrameLuma = SampleCurrentLuma(ClampUv(fUvCurrFrameJittered, RenderSize(), MaxRenderSize())) * Exposure();
       fLumaHistory = SampleLumaHistory(ClampUv(fReprojectedUv, PreviousFrameRenderSize(), MaxRenderSize())) * DeltaPreExposure() * Exposure();
@@ -795,7 +795,7 @@ struct AccOut { @location(0) history: vec4f, @location(1) excess: vec4f, @locati
   p.bIsNewSample = !p.bIsExistingSample || FrameIndex() == 0.0;
   let m = SampleDilatedReactiveMasks(p.fLrUv_HwSampler);
   p.fReactiveMask = sat(m[REACTIVE]); p.fDisocclusion = sat(m[DISOCCLUSION]);
-  p.fShadingChange = sat(m[SHADING_CHANGE]); p.fAccumulation = sat(m[ACCUMULAION]);
+  p.fShadingChange = sat(m[SHADING_CHANGE]); p.fAccumulation = sat(m[ACCUMULATION]);
   p.fAccumulation *= f32(round(p.fAccumulation * 100.0) > 1.0);
   d.fHistoryWeight = 1.0;
   let E = Exposure();
@@ -855,7 +855,7 @@ fn max3(a: f32, b: f32, c: f32) -> f32 { return max(a, max(b, c)); }
     let uv = (vec2f(sp) + 0.5) / vec2f(UpscaleSize());
     let m = SampleDilatedReactiveMasks(uv);
     let mv = LoadDilatedMotionVector(vec2i(uv * vec2f(RenderSize())));
-    let c = select(vec3f(m[DISOCCLUSION], m[ACCUMULAION], m[SHADING_CHANGE]), vec3f(min(abs(mv * fsr.upscaleSize) / 16.0, vec2f(1.0)), m[REACTIVE]), dbg == 10);
+    let c = select(vec3f(m[DISOCCLUSION], m[ACCUMULATION], m[SHADING_CHANGE]), vec3f(min(abs(mv * fsr.upscaleSize) / 16.0, vec2f(1.0)), m[REACTIVE]), dbg == 10);
     return vec4f(c * 0.7 / Exposure(), 1.0);
   }
   let b = FsrRcasLoadF(sp + vec2i(0, -1)); let dd = FsrRcasLoadF(sp + vec2i(-1, 0));

@@ -491,9 +491,9 @@ fn reflectAt(t: vec2u, own: bool) -> vec4f {
     let a = rough * rough;
     var R = reflect(-Vv, N);
     if (a > 0.003) {
-      // (a low-discrepancy pair over the frames, spatially well spread: common.js ldNoise2. The second number was a
-      // hash per frame, white noise, so a pixel's rays clumped in the lobe for frames at a time and the history
-      // swung with them.)
+      // (a low-discrepancy pair over the frames, spatially well spread: common.js ldNoise2. With white noise per frame
+      // for the second number, a pixel's rays would clump in the lobe for frames at a time and the history swing with
+      // them.)
       let u = ldNoise2(vec2f(t), view.camUp.w);
       let H = onb * sampleVNDF(Ve, a, u * vec2f(0.92, 1.0));
       let Rs = reflect(-Vv, H);

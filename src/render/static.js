@@ -326,25 +326,28 @@ fn standSeat(u: f32, tint: vec3f) -> vec3f {
     s.albedo *= tint;
   } else if (m == ${SM.FENCE}) {
     if (dot(N, toEye) < 0.0) { N = -N; }
-    // Woven debris fence: analytically box-filtered diamond mesh + horizontal tension cables (zero moire above Nyquist,
-    // capped grazing density so oblique straightaway fences stay see-through instead of turning into a solid black wall).
-    let fg = vec2f(uv.x + uv.y, uv.x - uv.y) / 0.085;
-    let fw = max(abs(dpdx(fg)) + abs(dpdy(fg)), vec2f(1e-4));
-    let w = 0.09;
+    // Woven debris fence: an analytically box-filtered diamond mesh and horizontal tension cables. Past the range at
+    // which a pixel still resolves the mesh (0.3 of a cell per pixel) it is drawn as the same mesh at twice, four
+    // times... the cell: lines about a pixel wide over a fifth of each cell, so a far fence is still a lattice of
+    // wires, as dense to the eye as the near one. (It was a 4 x 4 ordered dither there: a far fence, and every fence
+    // seen along its length, turned into a field of dots that no amount of anti-aliasing resolves, because the
+    // pattern is fixed to the screen.)
+    let fg0 = vec2f(uv.x + uv.y, uv.x - uv.y) / 0.085;
+    let fw00 = max(abs(dpdx(fg0)) + abs(dpdy(fg0)), vec2f(1e-4));
+    let fwm = max(fw00.x, fw00.y);
+    let lod = max(ceil(log2(fwm / 0.3)), 0.0);
+    let fsc = exp2(-lod);
+    let fg = fg0 * fsc; let fw = fw00 * fsc;
+    let w = select(clamp(0.67 * fwm, 0.09, 0.2), 0.2, lod > 0.5);
     let px = wirePulse(fg.x, w, fw.x);
     let py = wirePulse(fg.y, w, fw.y);
     let wire = px + py - px * py;
-    let nvF = abs(dot(N, normalize(toEye)));
-    let far = smoothstep(0.35, 1.1, max(fw.x, fw.y));
-    let grazing = min(wire * mix(1.0, 1.0 / max(nvF, 0.35), far), 0.36);
-    let wireCov = mix(wire, grazing, far);
     // Tension cables every 0.75 m, analytically filtered so they stay crisp up close and never alias down a straight.
     let cfw = max(fwu.y / 0.75, 1e-4);
     let cableRaw = wirePulse(uv.y / 0.75 + 0.5, 0.011 / 0.75, cfw);
     let cable = cableRaw * (1.0 - smoothstep(0.6, 1.6, cfw));
-    let cov = max(wireCov, cable);
-    let thresh = mix(0.5, bayer4(in.pos.xy), far);
-    if (cov < thresh) { discard; }
+    // (a wire narrower than the pixel still shows as a line of pixels: kept from half its own peak coverage)
+    if (wire < 0.5 * min(w / max(fw.x, fw.y), 1.0) && cable < 0.5) { discard; }
     // (black powder coat: a modern debris fence all but disappears against what stands behind it)
     s.albedo = mix(vec3f(0.028, 0.029, 0.031), vec3f(0.05, 0.05, 0.053), sat(cable * 2.0)); s.metallic = 0.3; s.roughness = 0.48; s.N = N;
   } else if (m == ${SM.GLASS}) {

@@ -154,13 +154,17 @@ fn suitAccent(lp: vec3f, pat: i32) -> f32 {
     s.metallic = 0.0;
     s.ao = in.ao;
   } else if (zone == ${PZONE.GLOVE}) {
-    // FIA racing glove: dark charcoal suede/Nomex with subtle team accent on the back of the hand
-    let backHint = smoothstep(0.0, 0.25, in.normal.y);
-    let baseG = mix(vec3f(0.045, 0.047, 0.052), d.c1.rgb * 0.35 + vec3f(0.035), 0.32 * backHint);
-    s.albedo = baseG * (0.97 + 0.03 * wv);
-    s.roughness = 0.72;
+    // FIA racing glove: black Nomex with a suede palm, the back of the hand and the knuckles printed in the team's
+    // colour. Its folds carry the shape: between the fingers and across the knuckles the cloth is creased and sees
+    // little of the sky, and without that a hand on the wheel read as one grey mitten.
+    let backHint = smoothstep(0.05, 0.4, in.normal.y);
+    let palm = vec3f(0.05, 0.048, 0.046);
+    let team = mix(vec3f(0.03, 0.031, 0.034), d.c0.rgb * 0.8, 0.85);
+    let foldG = sat(in.fold * 1.6);
+    s.albedo = mix(palm, team, backHint) * (0.96 + 0.04 * wv) * (1.0 - 0.5 * foldG);
+    s.roughness = mix(0.86, 0.6, backHint);
     s.metallic = 0.0;
-    s.ao = in.ao;
+    s.ao = in.ao * (1.0 - 0.45 * foldG);
   } else if (zone == ${PZONE.BOOT}) {
     // High-top FIA microfiber motorsport boot
     s.albedo = mix(vec3f(0.048, 0.050, 0.056), d.c0.rgb * 0.28 + vec3f(0.03), 0.22);

@@ -45,8 +45,8 @@ const app = {
   sizeOverride: null, paused: false, timings: {}, flow: 'boot', introClock: 0, lastOptions: null,
   pixelBudget: 3.0e6, autoScale: true, userScale: 1, dynScale: 1, scaleClock: 0, scaleHold: 0, gpuBusy: false, _polled: false,
 };
-window.__ag = app;
-app.gpu = gpu;                 // (developer read-backs)
+if (DEV) window.__ag = app;
+if (DEV) app.gpu = gpu;        // (developer read-backs)
 
 function showError(text) {
   if (!DEV && app.ready) return;                       // after boot, players never see raw diagnostics
@@ -885,7 +885,7 @@ async function boot() {
   }
 }
 
-// ---- developer hooks (used for automated visual checks) -----------------------------------------
-installDevHooks(app, { canvas, frame, flowTick, feedAudio, handlers, switchCircuit, isSwitching: () => switching, nextTick });
+// ---- developer hooks (used for automated visual checks; localhost only) -------------------------
+if (DEV) installDevHooks(app, { canvas, frame, flowTick, feedAudio, handlers, switchCircuit, isSwitching: () => switching, nextTick });
 
 boot();

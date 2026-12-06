@@ -171,6 +171,7 @@ function joinRunoff(road, lapLength) {
     const folded=(xyz[3*b]-xyz[3*a])*(xyz[3*c+2]-xyz[3*a+2])>(xyz[3*b+2]-xyz[3*a+2])*(xyz[3*c]-xyz[3*a]);
     priority[i]=(folded?1e4:0)+(material[i]===2?1e3:0)+Math.abs((offsets[a]+offsets[b]+offsets[c])/3);
   }
+  const nStations = stations.length / columns;
   for (let i=0;i<count;i++) {
     const k=4*i, station=Math.floor(faces[3*i]/columns), col=faces[3*i]%columns;
     // The road and kerb cannot reach the inward turn radius. Check the outer runoff and shelf symmetrically.
@@ -183,7 +184,8 @@ function joinRunoff(road, lapLength) {
           if (seen[j]===i+1) continue;
           seen[j]=i+1;
           if (j===i || priority[j]>priority[i] || (priority[j]===priority[i] && j>i)) continue;
-          if (priority[i]<1e4 && Math.abs(Math.floor(faces[at]/columns)-station)<=1) continue;
+          const ds=Math.abs(Math.floor(faces[at]/columns)-station);
+          if (priority[i]<1e4 && Math.min(ds,nStations-ds)<=1) continue;
           if (limits[k]>=limits[m+1] || limits[k+1]<=limits[m] || limits[k+2]>=limits[m+3] || limits[k+3]<=limits[m+2]) continue;
           const clip=triangle(j);
           subject??=triangle(i);

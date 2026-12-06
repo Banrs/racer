@@ -34,9 +34,19 @@ const KEY_TAU = {
 // on that way is a correction and builds over a longer soft start (steerSoftRef / steerSoftTRef), the build eases off
 // toward full lock (steerTaper), and a release eases back slowly for its first 0.15 s (steerHoldK), so the gaps between
 // taps lose little: tapping holds an arc, and a key held through a long corner never winds on in jumps.
+// Three things make Full answer at once without making it twitchy:
+//  steerKick     a press from the centre puts this much on in its first frame (4 % of the grip, a nudge of about
+//                0.2 g): the car is seen to answer the frame the key goes down, where the soft start alone took 60-70
+//                ms to reach that. The soft start is lower by as much, so a 100 ms tap is the size it was.
+//  steerFree     the slow first part of a release is there to bridge the gaps between taps; once a gap has outlasted
+//                it (steerHoldT) the key is simply up, and the return quickens to steerFree x its time constant over
+//                the next steerFreeT s: the car is straight again 0.3 s sooner than with the one time constant.
+//  steerFlick    the opposite key unwinds to the centre and carries on through it with the kick and this much of the
+//                soft start already behind it, so a change of direction does not pause at the centre.
 const KEY_PROFILES = [KEY_TAU,
   { steerRateLow: 5, steerRateHigh: 3.4, steerSoft: 0.45, steerSoftT: 0.15, steerReturnLow: 0.1, steerReturnHigh: 0.13, steerReverse: 10, throttle: 0.065, brake: 0.032 },
-  { steerRateLow: 10, steerRateHigh: 8, steerSoft: 0.175, steerSoftT: 0.14, steerSoftPow: 4, steerSoftRef: 0.12, steerSoftTRef: 0.22,
+  { steerRateLow: 10, steerRateHigh: 8, steerSoft: 0.12, steerSoftT: 0.14, steerSoftPow: 4, steerSoftRef: 0.12, steerSoftTRef: 0.22,
+    steerKick: 0.04, steerFlick: 0.07, steerFree: 0.5, steerFreeT: 0.2,
     steerTaper: 0.6, steerHoldK: 0.8, steerHoldT: 0.15, steerReturnLow: 0.20, steerReturnHigh: 0.26, steerReverse: 9, throttle: 0.06, brake: 0.03 },
 ];
 // Key travel a press has built after being held h seconds, per unit rate: the integral of the soft-start factor
@@ -46,8 +56,10 @@ function softRamp(T, h, refine) {
   const s = refine ? T.steerSoftRef : T.steerSoft, Ts = refine ? T.steerSoftTRef : T.steerSoftT, n = T.steerSoftPow || 1;
   return h < Ts ? s * h + (1 - s) * Ts * Math.pow(h / Ts, n + 1) / (n + 1) : s * Ts + (1 - s) * Ts / (n + 1) + (h - Ts);
 }
-// Release time constant rel seconds after letting go: steerHoldK x longer at first, easing to tau over steerHoldT.
-const relTau = (T, tau, rel) => tau * (1 + T.steerHoldK * Math.max(0, 1 - rel / T.steerHoldT));
+// Release time constant rel seconds after letting go: steerHoldK x longer at first, easing to tau over steerHoldT,
+// then on down to steerFree x tau over steerFreeT.
+const relTau = (T, tau, rel) => tau * (1 + T.steerHoldK * Math.max(0, 1 - rel / T.steerHoldT))
+  * (T.steerFree ? 1 - (1 - T.steerFree) * clamp((rel - T.steerHoldT) / T.steerFreeT, 0, 1) : 1);
 const lp2 = (st, i, x, k) => { st[i] += (x - st[i]) * k; st[i + 1] += (st[i] - st[i + 1]) * k; return st[i + 1]; };
 class KeyShaper {
   constructor(level = 2) { this.level = level; this.s = new Float64Array(4); this._held = 0; this._refine = false; this._rel = 0; this.steer = 0; this.throttle = 0; this.brake = 0; this.out = { steer: 0, throttle: 0, brake: 0 }; }
@@ -62,7 +74,10 @@ class KeyShaper {
     let st = this.steer;
     const P = !!T.steerSoftPow;                                                 // progressive profile (Full, see softRamp)
     if (want !== 0 && want * st >= 0) {                                         // building
-      if (this._held === 0) this._refine = P && Math.abs(st) > 0.05;
+      if (this._held === 0) {
+        this._refine = P && Math.abs(st) > 0.05;
+        if (!this._refine && T.steerKick) st = want * Math.max(Math.abs(st), T.steerKick);
+      }
       this._held += dt; this._rel = 0;
       if (P) st = clamp(st + want * rate * (softRamp(T, this._held, this._refine) - softRamp(T, this._held - dt, this._refine)) * (1 - T.steerTaper * Math.abs(st)), -1, 1);
       else {
@@ -72,6 +87,7 @@ class KeyShaper {
     } else if (want !== 0) {                                                    // opposite key: unwind
       st = want > 0 ? Math.min(0, st + T.steerReverse * dt) : Math.max(0, st - T.steerReverse * dt);
       this._held = 0;                                                           // then builds from a soft start again
+      if (st === 0 && T.steerFlick) { st = want * (T.steerKick || 0); this._held = T.steerFlick; this._refine = false; }
     } else {                                                                    // released: ease back
       this._held = 0; this._rel += dt;
       st *= Math.exp(-dt / (P ? relTau(T, tau, this._rel) : tau));
@@ -174,10 +190,11 @@ class Input {
     // ---- touch
     const t = this.touch;
     const tLive = !!(t && t.active && (Math.abs(t.steer) > 1e-3 || t.throttle > 1e-3 || t.brake > 1e-3 || t.boost));
-    if (tLive) { steer = t.steer; throttle = t.throttle; brake = t.brake; boost = boost || !!t.boost; boostHit = boostHit || (!!t.boost && !this._touchBoost); }
+    const tBoostHit = !!(tLive && t.boost && !this._touchBoost);
+    if (tLive) { steer = t.steer; throttle = t.throttle; brake = t.brake; boost = boost || !!t.boost; boostHit = boostHit || tBoostHit; interact = interact || tBoostHit; }
     this._touchBoost = !!(tLive && t.boost);
     pr.clear();
-    s.keyboardSteer = !(p && this.usingPad) && !tLive;
+    s.keyboardSteer = !(p && this.usingPad) && !tLive && !(t && t.active && want === 0 && !kt && !kb);
     s.steer = clamp(steer, -1, 1); s.throttle = clamp(throttle, 0, 1); s.brake = clamp(brake, 0, 1);
     s.handbrake = handbrake; s.boost = boost; s.boostHit = boostHit; s.shiftUp = up; s.shiftDown = dn; s.interact = interact; s.lookBack = lookBack; s.rewind = rewind;
     s.lookX = this._mdx; s.lookY = this._mdy;

@@ -5,14 +5,49 @@
 // circuit FAR 2048^2 over 24.576 km (12 m texels) and NEAR 2048^2 over 3.072 km (1.5 m texels).
 // World axes: X east, Z south, Y up; the lake surface (where there is one) is y = 0.
 import { gpu, texture, dataTexture, shader, renderPipeline, fullscreenPipeline, drawFullscreen, sampler, uniformBuffer, storageBuffer, bindGroup, readTexture, mipCount, FULLSCREEN_VS, WGSL_DOWN_COLOR, downsampleMips } from '../../gpu/device.js';
-import { clamp, lerp, smoothstep } from '../../core/math.js';
+import { clamp, lerp, saturate, smoothstep } from '../../core/math.js';
 import { WGSL_COMMON } from '../../render/common.js';
 import { surveyHeights } from '../track/surveyedroad.js';
-import { SITES, setSites } from './sites.js';
 import { prepareFootprint, outlineWorld, bankFootprint } from '../trackside/footprints.js';
 import { planGrandstands, gsOutline, gsWorld } from '../trackside/grandstands.js';
 import { ARVENNE } from '../circuits/arvenne.js';
 import { erode, WGSL_ERODED, EROSION } from './erosion.js';
+
+// Building sites (level platforms cut into terrain) and keep-out discs where trees must not grow.
+const SITES = [];
+const keepOut = [];
+function setSites(sites) { SITES.length = 0; SITES.push(...sites); keepOut.length = 0; }
+function addKeepOut(x, z, r) { keepOut.push(x, z, r); }
+function siteLocal(s, x, z) {
+  const dx = x - s.x, dz = z - s.z;
+  return s.cos === undefined ? [dx, dz] : [dx * s.cos + dz * s.sin, -dx * s.sin + dz * s.cos];
+}
+function polyDistance(poly, x, z) {
+  let d = Infinity, inside = false;
+  for (let i = 0, j = poly.length - 1; i < poly.length; j = i++) {
+    const [ax, az] = poly[i], [bx, bz] = poly[j];
+    const ex = bx - ax, ez = bz - az, wx = x - ax, wz = z - az;
+    const t = saturate((wx * ex + wz * ez) / (ex * ex + ez * ez || 1));
+    d = Math.min(d, Math.hypot(wx - ex * t, wz - ez * t));
+    if ((az > z) !== (bz > z) && x < ax + (z - az) / (bz - az) * ex) inside = !inside;
+  }
+  return inside ? -d : d;
+}
+function blocked(x, z, margin = 6) {
+  for (const s of SITES) {
+    if (s.poly) {
+      if (x < s.box[0] - margin || x > s.box[2] + margin || z < s.box[1] - margin || z > s.box[3] + margin) continue;
+      if (polyDistance(s.poly, x, z) < margin) return true;
+      continue;
+    }
+    const q = siteLocal(s, x, z); if (Math.abs(q[0]) < s.hx + margin && Math.abs(q[1]) < s.hz + margin) return true;
+  }
+  for (let i = 0; i < keepOut.length; i += 3) {
+    const dx = x - keepOut[i], dz = z - keepOut[i + 1], r = keepOut[i + 2];
+    if (dx * dx + dz * dz < r * r) return true;
+  }
+  return false;
+}
 
 // Extents of the current world. Mutated in place by configureTerrain() before a world is built (the bundle has no
 // live bindings), read by the terrain, trees, lights and far-field code.
@@ -402,14 +437,15 @@ fn lakeDelta(p: vec2f) -> f32 {
   return best;
 }`;
 
-const FAR_FS = (G) => /* wgsl */`
+const FAR_FS = (G, hasLake) => /* wgsl */`
 ${G}
 @group(1) @binding(0) var eroMap: texture_2d<f32>;
 ${WGSL_ERODED}
-${WGSL_LAKE_DELTA}
+${hasLake ? WGSL_LAKE_DELTA : ''}
 @fragment fn fs_main(in: FsOut) -> @location(0) vec4f {
   let p = gen.farOrigin + in.uv * gen.farSize;
-  return vec4f(surveyLand(p, max(farLand(p, landEroded(p)), lakeDelta(p))), 0.0, 0.0, 1.0);
+  let base = farLand(p, landEroded(p));
+  return vec4f(surveyLand(p, ${hasLake ? 'max(base, lakeDelta(p))' : 'base'}), 0.0, 0.0, 1.0);
 }`;
 
 // Inverse-distance interpolation of the track elevation: the gentle surface the circuit is laid on.
@@ -477,7 +513,7 @@ struct FOut { @location(0) f0: vec4f, @location(1) f1: vec4f, @builtin(frag_dept
 // Final near height: base land, lake, then cut-and-fill earthworks conformed to the circuit.
 // Level building site: a box in its own frame (optionally rotated) whose height may follow a grade along its z axis.
 const siteWGSL = (t) => {
-  if (t.view) return '';                     // keeps trees away only (sites.js blocked())
+  if (t.view) return '';                     // keeps trees away only (blocked())
   if (t.poly) {
     // polygon: exact signed distance to the outline (even-odd inside test), skipped outside its bounding box
     const n = t.poly.length, b = t.box, m = t.blend + 1;
@@ -559,7 +595,7 @@ ${E.surveyed ? '' : sites.map(siteWGSL).join(' ')}
   }
   var o: NOut;
   o.height = vec4f(h, 0.0, 0.0, 1.0);
-  var cover = select(0.0,f1.y,has);
+  var cover = 0.0;
   ${E.pitLane ? `let pitS = f1.z-select(0.0,gen.trackLen,f1.z>gen.trackLen*.5);
   if (has && d<0.0 && pitS>=${E.pitLane[0].toFixed(1)} && pitS<=${E.pitLane[1].toFixed(1)}
       && ((beyond>=0.0 && beyond<=17.2) || (beyond>=35.2 && beyond<=72.2))) { cover=2.0; }` : ''}
@@ -736,7 +772,7 @@ ${ellipse > 0 ? `  // Toward the edge of the planted ellipse the planting follow
       var u = s - r.x; u -= floor(u / L) * L;
       if (u > (len + L) * 0.5) { u -= L; }
       let jS = (nz(wq / 70.0 + vec2f(1.7, 4.2)) - 0.5) * 90.0;
-      let along = smoothstep(-50.0, 50.0, u + jS) * smoothstep(-50.0, 50.0, len - u + jS);
+      let along = smoothstep(-50.0, 50.0, u + jS) * smoothstep(-50.0, 50.0, len - u - jS);
       let lat = info.y + nz(wq / 110.0 + vec2f(7.1, 0.9)) * 0.35 * r.w;
       f += r.z * along * (1.0 - smoothstep(r.w * 0.3, r.w * 0.75, lat));
     }
@@ -760,7 +796,7 @@ function nearestIndexRanges(track) {
   // [s0, s1, bias, reach] from the circuit's env.forest, padded to a multiple of 8 slots
   const R = ([a, b, bias, reach]) => [track.wrapS(track.sOf(a)), track.wrapS(track.sOf(b)), bias, reach];
   const out = track.def.env.forest.map(R);
-  while (out.length % 8) out.push([0, 0, 0, 0]);
+  while (out.length === 0 || out.length % 8) out.push([0, 0, 0, 0]);
   return out;
 }
 
@@ -861,7 +897,7 @@ async function generateTerrain(track) {
     fullscreenPipeline('far-down', PYR_DOWN_FS, [{ format: 'r16float' }]),
     fsPipe('terrain-base', BASE_FS(G), [{ format: 'rg32float' }]),
     fsPipe('terrain-far-normal', FAR_NORMAL_FS(G, country), [{ format: 'rgba8unorm' }], farNormalLayout1),
-    fsPipe('terrain-far', FAR_FS(G), [{ format: 'r32float' }], farLayout1),
+    fsPipe('terrain-far', FAR_FS(G, !!env.lake), [{ format: 'r32float' }], farLayout1),
     fsPipe('terrain-idw', IDW_FS(G), [{ format: 'r32float' }]),
     renderPipeline({
       label: 'track-field',
@@ -1039,4 +1075,4 @@ class TerrainSampler {
   }
 }
 
-export { TERRAIN, configureTerrain, WGSL_FIELDS, WGSL_TEX_BIL, generateTerrain, TerrainSampler };
+export { TERRAIN, configureTerrain, WGSL_FIELDS, WGSL_TEX_BIL, generateTerrain, TerrainSampler, SITES, setSites, addKeepOut, blocked };

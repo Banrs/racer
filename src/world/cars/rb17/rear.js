@@ -21,7 +21,7 @@ function placeFixture(mesh, first, last = mesh.vertexCount, ds = 0, dh = 0) {
     mesh.p[i * 3] *= lerp(1, 1.043, k);
     mesh.p[i * 3 + 1] = lerp(mesh.p[i * 3 + 1], .3488 + (mesh.p[i * 3 + 1] - .3633) * 1.02, k) + dh;
     if (k > 0 && k < 1) {
-      const n = [mesh.n[i * 3], mesh.n[i * 3 + 1], mesh.n[i * 3 + 2] / (1 + gain)], l = Math.hypot(...n);
+      const n = [mesh.n[i * 3], mesh.n[i * 3 + 1], mesh.n[i * 3 + 2] / (1 + gain)], l = Math.hypot(...n) || 1;
       for (let j = 0; j < 3; j++) mesh.n[i * 3 + j] = n[j] / l;
     }
   }
@@ -294,11 +294,6 @@ function addTailShell(mesh) {
       return vSub(px.map(c => c.eval(q)), vScale(n, d + lerp(0.0020 * q, 0, free)));
     };
     const r = wall / 2, mid = inset + r, ring = [];
-    const aftDir = [1, 0, 0];
-    const round = (q, sign) => linspace(0, Math.PI, 9).slice(1, -1).map(g => {
-      const c = at(q, mid + sign * -r * Math.cos(g));
-      return vAdd(c, vScale(aftDir, sign * r * Math.sin(g)));
-    });
     const qs = linspace(0, 1, 26).map(x => x ** 1.25);
     ring.push(at(0, mid - r));
     ring.push(...qs.slice(1).map(q => at(q, mid - r)));

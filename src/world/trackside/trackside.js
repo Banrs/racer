@@ -4,7 +4,7 @@
 import { SM } from '../../render/static.js';
 import { BARRIER } from '../track/track.js';
 import { SIGNS } from './signs.js';
-import { addKeepOut } from '../terrain/sites.js';
+import { addKeepOut } from '../terrain/terraingen.js';
 import { prepareFootprint, spansAt, trackCoords } from './footprints.js';
 import { buildGrandstands, buildStand, straightStand, scaffoldKind, KINDS } from './grandstands.js';
 import { UP, DOWN, hash, lin, pt, GeomBuilder } from '../geom.js';
@@ -225,9 +225,9 @@ function pitComplex(track, scene, lights, V) {
   B.sign(pt(F, a1 + 9.75, 26.9, 11.6), [-F.tx, 0, -F.tz], 16.8, 1.05, SIGNS.circuit);
   // paddock: team transporters
   for (let k = 0, nk = Math.min(20, Math.floor((a1 - a0 - 6) / 17.4)); k < nk; k++) {
-    const a = a0 + 6 + k * 17.4, c = lin(TEAMS[k >> 1].primary);
-    B.box(F, a, a + 2.55, 50, 63.6, 1.05, 4.0, SM.PAINT, c, '');
-    B.box(F, a + 0.1, a + 2.45, 63.9, 66.2, 0.9, 3.5, SM.PAINT, lin(TEAMS[k >> 1].accent), '');
+    const a = a0 + 6 + k * 17.4, tm = TEAMS[(k >> 1) % TEAMS.length];
+    B.box(F, a, a + 2.55, 50, 63.6, 1.05, 4.0, SM.PAINT, lin(tm.primary), '');
+    B.box(F, a + 0.1, a + 2.45, 63.9, 66.2, 0.9, 3.5, SM.PAINT, lin(tm.accent), '');
     B.box(F, a + 0.2, a + 2.35, 51, 66, 0.25, 1.05, SM.PAINT, COL.dark, '');
   }
   if (V.pitWing) pitWing(B, F, a0, a1, lights);
@@ -365,7 +365,51 @@ function cornerStand(track, scene, s, side, gap, length, rows) {
   }
   const depth = rows * 0.82;
   buildStand(scene, [], straightStand(F, -length / 2, length / 2, 0, scaffoldKind(rows), 'stand', side === 0 ? 1 : -1), (s | 0) % 97);
+  if (modernVenue(track) && rows >= 10) standCanopy(scene, F, length, rows);
   addKeepOut(F.x + F.lx * depth * 0.5, F.z + F.lz * depth * 0.5, length * 0.5 + 8);
+}
+
+// The venues of the 2030s: permanent circuits rebuilt for the decade (cantilevered canopies over the stands, LED
+// fascia ribbons, marshal posts with light panels). The Nordschleife keeps its posts in the forest as they were.
+function modernVenue(track) { return !/nurburgring|nordschleife/.test(track.def.id || ''); }
+
+// A cantilevered canopy over a corner stand: a thin wing of white composite rising toward the track from a row of
+// raked steel columns behind the top row, its leading edge a continuous LED ribbon (the circuit's wordmark), the
+// soffit lit along its length. F: the stand's frame (l runs from its front row away from the track).
+function standCanopy(scene, F, length, rows) {
+  const B = new GeomBuilder(), depth = rows * 0.82, top = 1.6 + rows * 0.4;
+  const lf = -1.6, lb = depth + 1.3, hf = top + 4.9, hb = top + 3.1, th = 0.3, a0 = -length / 2 - 0.8, a1 = length / 2 + 0.8;
+  const hAt = (l) => hb + (hf - hb) * (lb - l) / (lb - lf);
+  const toTrack = [-F.lx, 0, -F.lz], away = [F.lx, 0, F.lz];
+  const n = Math.max(1, Math.round((a1 - a0) / 6));
+  for (let i = 0; i < n; i++) {
+    const u0 = a0 + (a1 - a0) * i / n, u1 = a0 + (a1 - a0) * (i + 1) / n;
+    B.quad(pt(F, u0, lf, hf + th), pt(F, u1, lf, hf + th), pt(F, u1, lb, hb + th), pt(F, u0, lb, hb + th), SM.ROOF, [0.78, 0.79, 0.8], UP);
+    B.quad(pt(F, u0, lf, hf), pt(F, u1, lf, hf), pt(F, u1, lb, hb), pt(F, u0, lb, hb), SM.PAINT, COL.white, DOWN);
+    B.quad(pt(F, u0, lb, hb), pt(F, u1, lb, hb), pt(F, u1, lb, hb + th), pt(F, u0, lb, hb + th), SM.PAINT, COL.white, away);
+    // the soffit's light line, a third of the way back from the leading edge (on from dusk)
+    const ll = lf + (lb - lf) * 0.3;
+    B.quad(pt(F, u0 + 0.3, ll, hAt(ll) - 0.02), pt(F, u1 - 0.3, ll, hAt(ll) - 0.02), pt(F, u1 - 0.3, ll + 0.22, hAt(ll + 0.22) - 0.02), pt(F, u0 + 0.3, ll + 0.22, hAt(ll + 0.22) - 0.02), SM.LAMP, COL.lamp, DOWN, [5200, 0, 5200, 0]);
+  }
+  // the LED ribbon on the leading edge: the wordmark, 16:1, repeated along the stand
+  const rh = 0.86, rl = rh * 16, m = Math.max(1, Math.round((a1 - a0) / rl));
+  const rightIsA = F.lx * F.tz - F.lz * F.tx > 0;
+  for (let i = 0; i < m; i++) {
+    const u0 = a0 + (a1 - a0) * i / m, u1 = a0 + (a1 - a0) * (i + 1) / m;
+    // (the artwork's u runs along the viewer's right, seen from the track: that is +a or -a by the frame's handedness)
+    const uL = rightIsA ? u0 : u1, uR = rightIsA ? u1 : u0, ht = hf + th + 0.12;
+    B.quad(pt(F, uL, lf - 0.03, ht), pt(F, uR, lf - 0.03, ht), pt(F, uR, lf - 0.03, ht - rh), pt(F, uL, lf - 0.03, ht - rh), SM.LED, COL.one, toTrack, i % 2 ? SIGNS.circuit : SIGNS.wordmark);
+  }
+  for (const a of [a0, a1]) B.quad(pt(F, a, lf, hf), pt(F, a, lb, hb), pt(F, a, lb, hb + th), pt(F, a, lf, hf + th), SM.PAINT, COL.white, [F.tx * Math.sign(a), 0, F.tz * Math.sign(a)]);
+  // columns behind the top row, each with a raking strut out under the wing
+  const cols = Math.max(2, Math.round(length / 11) + 1), lc = depth + 0.75, ls = depth * 0.42;
+  for (let i = 0; i < cols; i++) {
+    const a = -length / 2 + 1 + (length - 2) * i / (cols - 1);
+    B.pole(F, a, lc, -2.5, hAt(lc), 0.24, 0.19, SM.GALV, COL.pale);
+    B.beam(pt(F, a, lc, top + 0.6), pt(F, a, ls, hAt(ls)), 0.2, 0.34, 0.2, SM.GALV, COL.pale);
+    B.beam(pt(F, a, lc, hAt(lc) - 0.2), pt(F, a, lf + 0.5, hAt(lf + 0.5) - 0.02), 0.18, 0.3, 0.12, SM.GALV, COL.pale);
+  }
+  scene.add(B.mb, true, 'canopy');
 }
 
 // ---- surveyed structures (see footprints.js) ----------------------------------------------------------------------
@@ -454,6 +498,27 @@ function gradeLitEnds(track, scene, lights, side) {
 
 function marshalPost(track, B, FM, s, side) {
   const { F } = wallFrame(track, s, side, 1.6);
+  if (modernVenue(track)) {
+    // A marshal post of the 2030s: a dark composite shelter on a plinth, glazed toward the track, under a thin white
+    // roof with a light line along its lip, and beside it the light panel that has replaced the waved flag (the FIA's
+    // homologated panels: an LED matrix about 0.8 m square on a mast, shown to oncoming cars), green while the
+    // track is clear.
+    B.box(F, -1.3, 1.3, 0, 2.3, -0.6, 0.35, SM.CONCRETE, COL.concrete);
+    B.box(F, -1.3, 1.3, 2.16, 2.3, 0.35, 2.5, SM.CLAD, COL.dark, 'bt');
+    for (const a of [-1.3, 1.24]) B.box(F, a, a + 0.06, 0.9, 2.16, 0.35, 2.5, SM.CLAD, COL.dark, 'bt');
+    FM.box(F, -1.3, 1.3, 0, 0.04, 0.35, 1.45, SM.SCREENGLASS, COL.one, 'bt');
+    B.box(F, -1.55, 1.55, -0.75, 2.45, 2.5, 2.6, SM.PAINT, COL.white, '');
+    B.quad(pt(F, -1.5, -0.76, 2.51), pt(F, 1.5, -0.76, 2.51), pt(F, 1.5, -0.76, 2.59), pt(F, -1.5, -0.76, 2.59), SM.LAMP, [0.7, 0.9, 1.0], [-F.lx, 0, -F.lz], [3200, 0, 3200, 0]);
+    for (const a of [-1.24, 1.24]) B.box(F, a - 0.035, a + 0.035, 0.02, 0.09, 0.35, 2.5, SM.GALV, COL.pale, 'bt');
+    // the light panel, both faces lit: on a mast at the upstream end of the post, clear of its roof
+    const ap = -1.95;
+    B.pole(F, ap, 0.3, -0.6, 2.75, 0.07, 0.06, SM.GALV, COL.pale);
+    B.box(F, ap - 0.07, ap + 0.07, -0.18, 0.78, 2.7, 3.66, SM.PAINT, COL.dark, '');
+    for (const [da, n] of [[-0.075, [-F.tx, 0, -F.tz]], [0.075, [F.tx, 0, F.tz]]]) {
+      B.quad(pt(F, ap + da, -0.12, 2.76), pt(F, ap + da, 0.72, 2.76), pt(F, ap + da, 0.72, 3.6), pt(F, ap + da, -0.12, 3.6), SM.LAMP, [0.03, 1.0, 0.16], n, [7000, 1, 7000, 1]);
+    }
+    return;
+  }
   B.box(F, -1.1, 1.1, 0, 2.2, -0.6, 0.5, SM.CONCRETE, COL.concrete);
   B.box(F, -1.1, 1.1, 0, 2.2, 0.5, 1.5, SM.PAINT, COL.coral, 'bt');
   FM.box(F, -1.1, 1.1, 0, 0.06, 1.5, 2.5, SM.FENCE, COL.one, 'bt');
@@ -519,7 +584,7 @@ function buildTrackside(track, sampler, scene) {
   }
   const pm = V.paddockMasts;                                    // paddock side of the pit straight
   for (let a = pm.from; a <= pm.to; a += pm.step) mast(track, scene, lights, a, pm.side, pm.gap, pm.height);
-  if (V.pits && V.grandstand) gradeLitEnds(track, scene, lights, 0);
+  if (V.pits) gradeLitEnds(track, scene, lights, 0);
   const misc = new GeomBuilder(), miscFence = new GeomBuilder();
   for (let s = V.marshal.from, k = 0; s < track.length - 150; s += V.marshal.every, k++) marshalPost(track, misc, miscFence, s, k % 2);
   for (const id of V.boards) {

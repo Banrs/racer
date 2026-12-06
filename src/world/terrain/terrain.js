@@ -2,9 +2,8 @@
 // bedded rock with runnels, scree, alpine and valley meadow, forest canopy and snow, placed by slope, altitude,
 // aspect, curvature and the erosion's drainage and talus maps.
 import { gpu, shader, renderPipeline, vertexBuffer, indexBuffer, uniformBuffer, buffer } from '../../gpu/device.js';
-import { WGSL_WET, WGSL_VIEW, WGSL_COMMON, WGSL_GBUFFER, WGSL_FRAME_BINDINGS, WGSL_LAYERS, frameBindGroupLayout, gbufferTargets, DEPTH_MAIN } from '../../render/common.js';
+import { WGSL_WET, WGSL_VIEW, WGSL_COMMON, WGSL_GBUFFER, WGSL_FRAME_BINDINGS, WGSL_LAYERS, WGSL_RAIN_RINGS, WGSL_PUDDLE_RINGS, frameBindGroupLayout, gbufferTargets, DEPTH_MAIN } from '../../render/common.js';
 import { TERRAIN, WGSL_FIELDS, WGSL_TEX_BIL } from './terraingen.js';
-import { WGSL_RAIN_RINGS, WGSL_PUDDLE_RINGS } from './puddles.js';
 import { MAT, MAT_LOD_SHIFT } from '../../render/textures.js';
 import { aabbInFrustum, clamp, smoothstep } from '../../core/math.js';
 
@@ -420,7 +419,9 @@ ${country ? `  // ---- fields in June: pasture, standing and mown hay, wheat and
 
 class Terrain {
   // env: the circuit's environment
-  constructor(tex, _sampler, env) {
+  constructor(tex, env) {
+    // (accept legacy 3-arg (tex, _sampler, env) during transition if called from main.js)
+    if (arguments.length >= 3) env = arguments[2];
     this.env = env;
     this.tex = tex;
     this.gridN = 48;

@@ -5,6 +5,7 @@ import { Race, DEFAULT_ASSISTS, modelClass } from '../sim/race.js';
 import { makeRenderState } from '../sim/vehicle.js';
 import { CarCamera, cameraSubject } from './camera.js';
 import { clamp, damp, mulberry32, srgbHex, smoothstep, DEG } from '../core/math.js';
+import { TIME_OF_DAY } from '../core/sun.js';
 import { TEAMS, DRIVERS, teamLivery, tyreColor } from './teams.js';
 import { partBounds } from '../world/carslot.js';
 import { driverProfile } from '../world/people/profiles.js';
@@ -84,17 +85,6 @@ function haloGuide(model) {
   return [[-span, h * 0.84, -wb * 0.16], [span, h * 0.84, -wb * 0.16], [0, h * 0.67, -wb * 0.27]];
 }
 
-// Time of day: the [start, end] of the sun's path over a race, in main.js setEvening's units
-// (-1 = 33 deg mid-afternoon, 0 = 11 deg golden hour, 0.63 = sunset, 1 = blue hour).
-const TIME_OF_DAY = {
-  morning: [-17, -16.25],     // 07:00 -> 07:45 (core/sun.js clock): 26 deg -> 34 deg in the east, clearing the great wall
-  noon: [-11.5, -10.75],      // 12:30 -> 13:15: 66 deg, just past south
-  afternoon: [-1, -0.55],     // 33 deg -> 23 deg
-  golden: [-0.2, 0.3],        // 15 deg -> 6 deg
-  dusk: [0.05, 0.97],         // 10 deg -> -6 deg
-  night: [2.0, 2.1],          // -24 deg -> -26 deg: full night under the floodlights and a full moon
-};
-
 class Game {
   // o: { track, cars (renderer Cars), model (CarModel), sampler (TerrainSampler), input (Input), setEvening(t) }
   constructor(o) {
@@ -116,6 +106,16 @@ class Game {
     this._driverCar = { pos: null, quat: null, model: null, wheelSteer: 0, throttle: 0, brake: 0, headPose: null };
     this._driverState = { profile: null, mode: 'drive', t: 0, time: 0, board: null, runner: null, doorOpen: 0, mark: null, groundY: null, car: this._driverCar };
     this._driverClock = 0;
+    this._drvLoc = {}; this._drvW = [0, 0, 0]; this._drvHint = -1;
+    this._groundFn = (x, z) => {
+      this.track.locate(x, z, this._drvHint, this._drvLoc);
+      this._drvHint = this._drvLoc.i;
+      return this.track.toWorld(this._drvLoc.s, this._drvLoc.d, this._drvW)[1];
+    };
+    this._hlScratch = { pos: [0, 0, 0], dir: [0, 0, 0], color: [0.9, 0.95, 1.0], cd: 0, range: 0, kind: 2, spreadH: 0, spreadV: 0.11, radius: 0.35 };
+    this._hmScratch = [0, 0, 0];
+    this._wallDust = [0, 0, 0, 5e-3 * 57, 0];
+    this._lmStage = {};
     this.race = null; this.entries = []; this.demo = true;
     this.state = 'idle';              // 'demo' | 'formation' | 'grid' | 'racing' | 'finished'
     this.paused = false;
@@ -226,9 +226,6 @@ class Game {
       }
     });
     if (this.people) this.people.visible = n;
-    if (this.cars.setActiveBlas && this.cars.setActiveBlas(chosenIdx) && this.renderer && this.renderer.rt) {
-      this.renderer.setScene(this.renderer.rt, this.renderer.signTex);
-    }
     this.cars.visible = n;
     if (this.fx) this.fx.clear();
     this._fxAcc = new Float32Array(n * 4);
@@ -246,7 +243,7 @@ class Game {
     this.trace = new Float32Array(marks); this.bestTrace = new Float32Array(marks); this.hasBest = false;
     this.sectorState = ['none', 'none', 'none']; this.sectorTime = [0, 0, 0]; this.sectorClear = 0;
     // the race runs one stretch of the sun's path (main.js setEvening), chosen by the Time of day setting
-    this.sunArc = TIME_OF_DAY[opts.timeOfDay] || TIME_OF_DAY.afternoon;
+    this.sunArc = (TIME_OF_DAY[opts.timeOfDay] || TIME_OF_DAY.afternoon).arc;
     this.evening = this.eveningTarget = demo ? (opts.evening ?? (this.sunArc[0] + this.sunArc[1]) / 2) : this.sunArc[0];
     if (this.setEvening) this.setEvening(this.evening);
     this.update(0);
@@ -316,7 +313,7 @@ class Game {
       this.camera.lookBack = !!(inp && inp.lookBack);          // held: the rear-facing onboard
       const onFoot = !!(pl && race.lemans && !this.demo && pl.runner && pl.runner.state !== 'away');
       if (onFoot && inp && !(this.camera.orbit > 0)) {
-        this.camera.pan(inp.lookX || 0, inp.lookY || 0, dt, false);
+        this.camera.pan(inp.lookX || 0, inp.lookY || 0);
         // On foot: moving forward aligns the runner smoothly to where the mouse camera is looking (standard WASD + mouse feel)
         if (pl.runner.state === 'run' && (+inp.throttle || 0) > 0.08 && Math.abs(this.camera.panYaw) > 0.002) {
           const turn = clamp(this.camera.panYaw * Math.min(1, dt * 8), -4.5 * dt, 4.5 * dt);
@@ -382,13 +379,8 @@ class Game {
     const interior = this.cars.interior;
     const hideSelfHead = plInEye ? race.playerIndex : interior;
     const people = this.people, rig = this.driverRig;
-    const drvLoc = this._drvLoc || (this._drvLoc = {}), drvW = this._drvW || (this._drvW = [0, 0, 0]);
-    let drvHint = -1;
-    const groundFn = (x, z) => {
-      this.track.locate(x, z, drvHint, drvLoc);
-      drvHint = drvLoc.i;
-      return this.track.toWorld(drvLoc.s, drvLoc.d, drvW)[1];
-    };
+    this._drvHint = -1;
+    const groundFn = this._groundFn;
     for (let i = 0; i < n; i++) {
       const c = cars[i], rs = this.rs[i], mdl = this.carModels[i];
       c.sampleRender(race.alpha, rs);
@@ -432,20 +424,10 @@ class Game {
       const sy = this.renderer.sunSin, beam = clamp((0.075 - sy) / 0.07, 0, 1);
       if (beam > 0.01) {
         const lead = pl ? race.playerIndex : this.follow;
-        const hl = this._hlScratch || (this._hlScratch = { pos: [0, 0, 0], dir: [0, 0, 0], color: [0.9, 0.95, 1.0], cd: 0, range: 0, kind: 2, spreadH: 0, spreadV: 0.11, radius: 0.35 });
-        const hmBuf = this._hmScratch || (this._hmScratch = [0, 0, 0]);
-        const addLamp = (i, h, cd, range, spreadH) => {
-          const c = cars[i], rs = this.rs[i], f = c.fwd, u = c.up, r = c.right;
-          hl.pos[0] = rs.pos[0] + r[0] * h[0] + u[0] * h[1] - f[0] * h[2];
-          hl.pos[1] = rs.pos[1] + r[1] * h[0] + u[1] * h[1] - f[1] * h[2];
-          hl.pos[2] = rs.pos[2] + r[2] * h[0] + u[2] * h[1] - f[2] * h[2];
-          hl.dir[0] = f[0] - u[0] * 0.045; hl.dir[1] = f[1] - u[1] * 0.045; hl.dir[2] = f[2] - u[2] * 0.045;
-          hl.cd = cd * beam; hl.range = range; hl.spreadH = spreadH;
-          L.addDynamic(hl);
-        };
+        const hl = this._hlScratch, hmBuf = this._hmScratch;
         const leadHls = this.carModels[lead].anchors.headlights;
         // Lead car casts crisp twin left+right endurance headlight beams
-        if (leadHls) for (let k = 0; k < leadHls.length; k++) addLamp(lead, leadHls[k], 260000, 175, 0.48);
+        if (leadHls) for (let k = 0; k < leadHls.length; k++) this._addLamp(L, cars, lead, leadHls[k], 260000 * beam, 175, 0.48, hl);
         for (let i = 0; i < n; i++) {
           if (i === lead) continue;
           const hls = this.carModels[i].anchors.headlights;
@@ -455,7 +437,7 @@ class Game {
             hmBuf[0] = 0; hmBuf[1] = 0.5 * (hls[0][1] + hls[1][1]); hmBuf[2] = 0.5 * (hls[0][2] + hls[1][2]);
             hm = hmBuf;
           }
-          addLamp(i, hm, 160000, 95, 0.52);
+          this._addLamp(L, cars, i, hm, 160000 * beam, 95, 0.52, hl);
         }
         this._sparkLights(L, poseDt, beam);
         this._rainLights(L, beam);
@@ -484,8 +466,6 @@ class Game {
       lm.eyePos = plPose.eye;
       lm.headFwd = plPose.headFwd;
       lm.headUp = plPose.headUp;
-      lm.markPos = this._driverMarks[fi];
-      lm.dDoor = fc.runner ? fc.runner.dDoor : (1 - plStage.t) * 10;
       lm.yaw = fc.runner ? fc.runner.yaw : null;
       lm.toGreen = race.phase === 'grid' || race.phase === 'formation' ? (race.timeToGreen ?? 99) : null;      // (the overview)
       lm.map = this._circuitMap();
@@ -493,9 +473,12 @@ class Game {
       this._car.lemans = null;
     }
     this.camera.update(poseDt, cameraSubject(fc, frs, this._car));
+    // at speed the near shadow cascade's texels travel with the followed car, so its own shadows hold still on it
+    // (render/shadows.js anchor); below 8 m/s they stay with the world, whose shadows would otherwise be seen to shift
+    if (this.renderer && this.renderer.shadows) this.renderer.shadows.anchor = Math.hypot(fc.vel[0], fc.vel[1], fc.vel[2]) > 8 ? frs.pos : null;
     // ---- the sun moves along the chosen arc as the race goes on (dusk: golden hour on lap 1, sunset on lap 2,
     // blue hour on lap 3)
-    if (!this.demo) {
+    if (!this.demo && pl) {
       const [a0, a1] = this.sunArc, span = a1 - a0;
       if (this.state === 'formation' || this.state === 'grid') this.eveningTarget = a0;
       else {
@@ -512,14 +495,17 @@ class Game {
     }
   }
 
-  // The rain lights of the cars nearest the camera on the wet road. The FIA rain light is a rear fog lamp, which ECE
-  // R38 allows up to 300 cd along its axis, its beam spread some 10 degrees each side of it and more for an LED; it
-  // shows the car's own pattern (rainLed: steady, or one of three flash rates). On a wet road it lays a red streak
-  // behind the car, the reflection a following driver sees through the spray. Lit only when the daylight fades (the
-  // headlamps' gate): 300 cd puts 5-75 lux on the road within 8 m, under 1% of an overcast day's 10,000 lux. A car
-  // model without a rain light of its own (the 499P) shows it in its tail lamps. At most RAIN_LIGHTS lamps, nearest
-  // first, within 45 m (past that the 8 m pool they light is a few pixels), and only the slots the headlamps and
-  // spark flashes leave free.
+  _addLamp(L, cars, i, h, cd, range, spreadH, hl) {
+    const c = cars[i], rs = this.rs[i], f = c.fwd, u = c.up, r = c.right;
+    hl.pos[0] = rs.pos[0] + r[0] * h[0] + u[0] * h[1] - f[0] * h[2];
+    hl.pos[1] = rs.pos[1] + r[1] * h[0] + u[1] * h[1] - f[1] * h[2];
+    hl.pos[2] = rs.pos[2] + r[2] * h[0] + u[2] * h[1] - f[2] * h[2];
+    hl.dir[0] = f[0] - u[0] * 0.045; hl.dir[1] = f[1] - u[1] * 0.045; hl.dir[2] = f[2] - u[2] * 0.045;
+    hl.cd = cd; hl.range = range; hl.spreadH = spreadH;
+    L.addDynamic(hl);
+  }
+
+  // Nearest FIA rain lights on the wet road (up to 8 dynamic lights within 45 m).
   _rainLights(L, beam) {
     const RAIN_LIGHTS = 8, race = this.race, cars = race.cars, cw = this.camera.world, t = this.renderer.time;
     if ((this.wet || 0) < 0.2) {
@@ -585,59 +571,18 @@ class Game {
     fl.push({ x, y, z, cd: 1.5 * n, age: 0, life: 0.35 });
   }
 
-  // What the wheels and floors throw up (water, smoke, dust, stones, turf) and the air the cars stir: the emitters of
-  // the particle simulation (render/particles.js), in physical quantities. The coarse bodies (drops of tenths of a
-  // millimetre and up, stones, turf, cuttings) are parcels; the fine ones (mist, smoke, dust) are sources of the media
-  // field the air carries, as extinction cross-sections (m^2: what they hide of the view) and heat. Fewer parcels
-  // and source points far from the camera. Cars beyond the simulated air box feed the far field (Particles.farSource).
-  //
-  // Calibration of the mist. A tyre sweeps tread width x film depth x speed of water: 57 L/s for a 2026 F1 rear tyre
-  // (0.375 m) through 2.5 mm at 250 km/h, in line with Pirelli's figure for its full wet, 85 L/s per tyre at 300 km/h.
-  // Most of it is pushed aside along the road or thrown as millimetre drops that fall out within metres (the parcels:
-  // an estimated 30%, the bow wave and the tread's sheet, Weir et al. 1978). What hides the view is the small share
-  // torn into mist; its amount is set here so the plume matches what the cameras show of the 2026 cars (not the
-  // 2022-25 ground-effect cars, whose larger floors threw more: the FIA's 2023-24 spray-guard tests on those are an
-  // upper bound). At Interlagos in the wet (2026 São Paulo GP qualifying) a car 30-50 m into the plume of the car ahead
-  // is clearly seen, at roughly half its contrast: an optical depth of about 0.5-0.7 along that line, a mean
-  // extinction near 0.02 /m, some 0.1 /m in the first metres behind the car; the field's accumulated mist washes out
-  // the gantry 150-200 m down the straight without hiding its shape (optical depth 1.5-2). A field of 3 phi / d per
-  // volume fraction phi of drops of diameter d (extinction efficiency 2) makes that, at 250 km/h, about 7 m^2/s of
-  // fine mist (40 um) and 7 m^2/s of coarse (0.25 mm) per car, tyres and floor together: 0.025% and 0.16% of the water
-  // they sweep. (A plume of cross-section A carried off at U holds sigma = Q / (A U): 14 m^2/s through some 13 m^2 at
-  // 69 m/s is 0.015 /m, 0.6 over 40 m.) Measured in the game, 25-32 m behind a car, scaled to 250 km/h: an optical
-  // depth of 0.5-0.75 to it along the driver's eye line (RB17 and 499P in a race pack). Atomisation grows with the air's shear on the drops (the Weber number,
-  // rho_a U^2 d / sigma), so with speed: the shares scale with U.
+  // Feed particle emitters (tyre/floor spray, smoke, verge dust, debris) and analytic wake car list (render/particles.js).
   _effects(dt) {
     const fx = this.fx;
     if (!fx || dt <= 0) return;
-    const F_FINE = 0.00025, F_COARSE = 0.0016, D_FINE = 40e-6, D_COARSE = 250e-6, U_REF = 70;
-    // The floor lifts water by its suction, which goes with the dynamic pressure under it, v^2 (lane C's source: an
-    // estimated 15% of the film under the diffuser's exit width at 250 km/h), and its underfloor shear tears it finer
-    // than a tread does (an estimated 1.5 times the tyres' shares). The 2026 rules took the floor's ground effect down
-    // (a flatter floor and a smaller diffuser: the FIA's 2026 technical regulations, presented June 2024, cut
-    // downforce by about 30%): taken as 0.6 of a 2022-25 floor. A Le Mans Hypercar's flat floor and diffuser, under a
-    // capped lift-to-drag ratio, is taken as the same.
-    const FLOOR = 0.6;
-    // Soil and sand dust off the verge (calibrated to Albon at Spa, 2019: two wheels on the grass at about 300 km/h
-    // threw a tan cloud several metres high, past the marshals' heads, that hid half the trees behind it for tens of
-    // metres: an optical depth of about 0.7 across a cloud 4 m high, 2.8 m^2 of cross-section per metre of the car's
-    // path, 230 m^2/s from the two wheels at 83 m/s). Grains of about 20 um (3 / (rho d) = 57 m^2 per kg of quartz-
-    // density grains): some 2 kg/s a wheel. It goes with the tread's kinetic energy, U^2, and a wet bed gives mud and
-    // clods rather than dust. A gravel trap's washed stones carry fewer fines (taken as 0.6). The tread throws more than
-    // the fines: a loam topsoil is some 40% sand to 60% silt and clay (the USDA texture triangle), and turf and grit go
-    // with it; sand grains of tenths of a millimetre stop within metres of air too, so all of it pushes the air up with
-    // the dust (the source's mass, three times the fines', an estimate).
-    const DUST_REF = 115, DUST_PER_KG = 57, THROWN = 3;
+    const F_FINE = 0.00025, F_COARSE = 0.0016, D_FINE = 40e-6, D_COARSE = 250e-6, U_REF = 70, FLOOR = 0.6, DUST_REF = 115;
     const cars = this.race.cars, cw = this.camera.world, cx = cw[12], cy = cw[13], cz = cw[14], acc = this._fxAcc;
     const wet = this.wet || 0;                          // water on the track (main.js sets it from the weather)
-    // Standing water: Symonds (2022) works his figures for 2.5 mm, and Pirelli's full wet clears 65 L/s per tyre at
-    // 300 km/h, a 0.3-0.4 m tyre through about 2 mm. The weather's wetness 0.2..0.85 (drying .. rain) maps onto up to
-    // 2.5 mm, as its square (a drying track holds water only in its low spots).
     const wk = clamp((wet - 0.2) / 0.65, 0, 1), film = 2.5e-3 * wk * wk;
     fx.film = film; fx.humidity = this.renderer?.rain > 0 ? 0.97 : 0.85;
     if (this.rainFx) this.rainFx.film = film;
     fx.track = this.track;
-    // the air box: around the car nearest the point the camera looks at, 8 m ahead of it
+    // Focus car for analytic wake / ground-map center: nearest to 8 m ahead of camera
     const ax = cx - cw[8] * 8, ay = cy - cw[9] * 8, az = cz - cw[10] * 8;
     let focus = -1, fd = 45 * 45;
     for (let i = 0; i < cars.length; i++) {
@@ -650,11 +595,10 @@ class Game {
       fo[0] = c.pos[0]; fo[1] = c.pos[1] - 0.3; fo[2] = c.pos[2]; fo[3] = c.fwd[0] / h; fo[4] = c.fwd[2] / h;
       fx.focus = fo;
     } else fx.focus = null;
-    const org = fx.air.org, AH = 0.5;
-    const inBox = (p) => org && p[0] > (org[0] + 8) * AH && p[0] < (org[0] + 120) * AH && p[2] > (org[2] + 8) * AH && p[2] < (org[2] + 120) * AH;
+    const bx = focus >= 0 ? fx.focus[0] : cx, bz = focus >= 0 ? fx.focus[2] : cz;
     const airCars = this._airCars || (this._airCars = []);
     const airPool = this._airCarPool || (this._airCarPool = Array.from({ length: 24 }, () => ({ a: [0, 0, 0], f: null, u: null, r: null, v: null, width: 0, height: 0, rear: 0, front: 0, span: 0, wingH: 0, body: 0, df: 0, cd: 0 })));
-    const mbuf = this._mediaBuf || (this._mediaBuf = [0, 0, 0, 0, 0, 0]);
+    const mbuf = this._mediaBuf || (this._mediaBuf = [0, 0, 0, 0, 0]);
     const fbuf = this._farSrcBuf || (this._farSrcBuf = [0, 0, 0, 0]);
     airCars.length = 0;
     const prev = this._fxPrev?.length === cars.length * 3 ? this._fxPrev : (this._fxPrev = Float32Array.from(cars.flatMap((c) => [c.pos[0], c.pos[1], c.pos[2]])));
@@ -664,7 +608,7 @@ class Game {
       const px = prev[i * 3], py = prev[i * 3 + 1], pz = prev[i * 3 + 2];
       prev[i * 3] = p[0]; prev[i * 3 + 1] = p[1]; prev[i * 3 + 2] = p[2];
       if (dist > 300) continue;
-      const near = inBox(p), lod = dist < 40 ? 1 : dist < 90 ? 0.5 : 0.25, v = c.vel, sp = c.speed;
+      const near = Math.abs(p[0] - bx) < 28 && Math.abs(p[2] - bz) < 28, lod = dist < 40 ? 1 : dist < 90 ? 0.5 : 0.25, v = c.vel, sp = c.speed;
       const f = c.fwd, u = c.up, r = c.right, dm = this.carModels[i]?.dims || {}, P = c.p;
       const w2 = c.wheels[2], w3 = c.wheels[3];
       // the car in the air: its frame at the rear axle, size and aero (airflow.js)
@@ -695,7 +639,7 @@ class Game {
             let s = this._spray[i * 4 + k] + (k < 2 ? 50 : 70) * lod * clamp(sp / 40, 0.2, 1) * dt;
             const n = Math.floor(s); this._spray[i * 4 + k] = s - n;
             if (n) fx.tyreWater(w.cx, w.cy, w.cz, v[0], v[1], v[2], f, u, r, w.radius, tw, 0.3 * Vd * dt, n);
-            mbuf[0] = qf; mbuf[1] = qc; mbuf[2] = 0; mbuf[3] = 0; mbuf[4] = 0; mbuf[5] = 0;
+            mbuf[0] = qf; mbuf[1] = qc; mbuf[2] = 0; mbuf[3] = 0; mbuf[4] = 0;
             fx.media(w.cx, w.cy, w.cz, v[0], v[1], v[2], f, u, r, tw / 2 + 0.08, 2 * w.radius, 0.7, mbuf, 2 + Math.ceil(10 * lod));
           } else qW += qf + 0.2 * qc;
         }
@@ -705,18 +649,18 @@ class Game {
           kk = clamp((w.slip - 1.3) * 0.7, 0, 1) * clamp(vs / 7, 0, 1) * clamp(w.load / 3200, 0.3, 1.4);
           if (kk > 0.04) {
             const dry = 1 - clamp(wet * 1.25, 0, 0.97);
-            const gs = 15 * kk * dry * dt, heat = 0.02 * 1.4 * w.load * vs * kk * dry * dt;
+            const gs = 15 * kk * dry * dt;
             const lv = 0.5 * tw * film * vs * kk;              // the film squeezed out (m^3/s)
             if (near) {
               let a = acc[i * 4 + k] + 70 * kk * lod * dt;
               const n = Math.floor(a); acc[i * 4 + k] = a - n;
               if (dry > 0.03) {
-                mbuf[0] = 0; mbuf[1] = 0; mbuf[2] = gs * 4.4; mbuf[3] = 0; mbuf[4] = 0; mbuf[5] = heat;
+                mbuf[0] = 0; mbuf[1] = 0; mbuf[2] = gs * 4.4; mbuf[3] = 0; mbuf[4] = 0;
                 fx.media(w.cx, w.cy, w.cz, v[0], v[1], v[2], f, u, r, tw / 2 + 0.05, 0.3, 0.4, mbuf, 2 + Math.ceil(6 * lod));
               }
               if (film > 0) {
                 if (n) fx.lockWater(w.cx, w.cy, w.cz, v[0], v[1], v[2], f, u, r, lv * dt, n * 2);
-                mbuf[0] = 3 * lv * F_FINE / D_FINE * dt; mbuf[1] = 3 * lv * F_COARSE / D_COARSE * dt; mbuf[2] = 0; mbuf[3] = 0; mbuf[4] = 0; mbuf[5] = 0;
+                mbuf[0] = 3 * lv * F_FINE / D_FINE * dt; mbuf[1] = 3 * lv * F_COARSE / D_COARSE * dt; mbuf[2] = 0; mbuf[3] = 0; mbuf[4] = 0;
                 fx.media(w.cx, w.cy, w.cz, v[0], v[1], v[2], f, u, r, tw / 2 + 0.1, 0.3, 0.4, mbuf, 2 + Math.ceil(4 * lod));
               }
             } else { qS += gs * 4.4; qW += 3 * lv * F_FINE / D_FINE * dt; }
@@ -727,8 +671,8 @@ class Game {
           const ke = (sp / 83) ** 2, dry = 1 - 0.85 * wk;
           const qd = DUST_REF * ke * (sf === 3 ? 0.6 : 1) * dry * dt;
           if (near) {
-            mbuf[0] = 0; mbuf[1] = 0; mbuf[2] = 0; mbuf[3] = sf === 3 ? qd : 0; mbuf[4] = sf === 3 ? 0 : qd; mbuf[5] = 0;
-            fx.media(w.cx, w.cy, w.cz, v[0], v[1], v[2], f, u, r, tw / 2 + 0.15, 0.6, 1.0, mbuf, 2 + Math.ceil(12 * lod), THROWN * qd / DUST_PER_KG);
+            mbuf[0] = 0; mbuf[1] = 0; mbuf[2] = 0; mbuf[3] = sf === 3 ? qd : 0; mbuf[4] = sf === 3 ? 0 : qd;
+            fx.media(w.cx, w.cy, w.cz, v[0], v[1], v[2], f, u, r, tw / 2 + 0.15, 0.6, 1.0, mbuf, 2 + Math.ceil(12 * lod));
             let a = acc[i * 4 + k] + (sf === 3 ? 6 : 5) * sp * clamp((sp - 3) / 10, 0.15, 1) * lod * dt;
             const n = Math.floor(a); acc[i * 4 + k] = a - n;
             if (n) fx.bits(w.cx, w.cy, w.cz, v[0], v[1], v[2], f, u, r, sf, n);
@@ -748,7 +692,7 @@ class Game {
           let s = diffAcc[i] + 60 * kd * lod * dt;
           const n = Math.floor(s); diffAcc[i] = s - n;
           if (n) fx.floorWater(mx, my, mz, v[0], v[1], v[2], f, u, r, half, Vd * dt, n);
-          mbuf[0] = qf; mbuf[1] = qc; mbuf[2] = 0; mbuf[3] = 0; mbuf[4] = 0; mbuf[5] = 0;
+          mbuf[0] = qf; mbuf[1] = qc; mbuf[2] = 0; mbuf[3] = 0; mbuf[4] = 0;
           fx.media(mx, my - lift, mz, v[0], v[1], v[2], f, u, r, half, lift + 0.25, 0.6, mbuf, 2 + Math.ceil(10 * lod));
         } else qW += qf + 0.2 * qc;
       }
@@ -792,8 +736,7 @@ class Game {
       fx.sparks(e.x, e.y, e.z, v[0], v[1], v[2], ns, 7, 5);
       this._flash(e.x, e.y, e.z, ns);
       const cr = cars[e.car];
-      // (the dust a hit shakes off the car and the wall: some 5 g, an estimate)
-      fx.media(e.x, e.y - 0.3, e.z, v[0] * 0.5, 0, v[2] * 0.5, cr.fwd, cr.up, cr.right, 0.4, 0.8, 0.3, [0, 0, 0, 5e-3 * 57, 0, 0], 12);
+      fx.media(e.x, e.y - 0.3, e.z, v[0] * 0.5, 0, v[2] * 0.5, cr.fwd, cr.up, cr.right, 0.4, 0.8, 0.3, this._wallDust, 12);
     } else if (e.type === 'wallScrape') { fx.sparks(e.x, e.y, e.z, v[0], v[1], v[2], 5, 3, 2.5); this._flash(e.x, e.y, e.z, 5); }
   }
 
@@ -836,7 +779,7 @@ class Game {
 
   isLeMansBoarding() {
     const r = this.race, pl = r?.player;
-    return !this.demo && !!r?.lemans && !!pl && r.boardStage(pl).stage !== 'away';
+    return !this.demo && !!r?.lemans && !!pl && r.boardStage(pl, this._lmStage).stage !== 'away';
   }
   cycleCamera() {
     if (this.isLeMansBoarding()) return this.camera.toggleLeMansView();
@@ -905,12 +848,9 @@ class Game {
     s.speed = pl.speed; s.gear = pl.gear; s.rpm = pl.rpm; s.rpmMax = p.redline; s.rpmShift = p.shiftUpRpm;
     s.throttle = pl.throttle; s.brake = pl.brake; s.boostEnergy = pl.boostEnergy; s.boostActive = pl.boostActive;
     s.tc = pl.tcActive; s.abs = pl.absActive;
-    s.gLat = pl.angVel ? clamp(pl.speed * pl.angVel[1] / 9.81, -6, 6) : 0; s.kerb = pl.kerbRumble || 0;
-    // for the car panel and the steering wheel's screen: which view is up, who is driving, and the energy and
-    // aero state in car-neutral terms
-    const cam = this.camera, me = E[race.playerIndex], ae = pl.aero, A = this.carModels[race.playerIndex].anchors;
+    // for the car panel and the steering wheel's screen: which view is up, and the energy and aero state
+    const cam = this.camera, ae = pl.aero, A = this.carModels[race.playerIndex].anchors;
     s.view = cam.orbit > 0 ? '' : cam.view; s.rearView = !!cam.lookBack;
-    s.code = me.code; s.driver = me.name; s.number = me.number; s.color = me.color;
     s.topGear = p.ratios.length;
     s.isF1 = modelClass(this.carModels[race.playerIndex]) === 'f1';
     s.energyName = s.isF1 ? 'ERS' : 'Hybrid';
@@ -938,7 +878,7 @@ class Game {
     for (let i = 0; i < order.length; i++) {
       const ci = order[i], c = race.cars[ci], e = E[ci];
       const row = s.standings[i] || (s.standings[i] = {});
-      row.place = i + 1; row.code = e.code; row.name = e.name; row.team = e.team.name; row.color = e.color; row.number = e.number;
+      row.id = ci; row.place = i + 1; row.code = e.code; row.name = e.name; row.team = e.team.name; row.color = e.color;
       row.gap = i === 0 ? 0 : c.gapLeader; row.isPlayer = e.isPlayer; row.lastLap = c.lastLap; row.finished = c.finished;
       s.minimap.cars[i * 2] = c.pos[0]; s.minimap.cars[i * 2 + 1] = c.pos[2];
     }
@@ -959,9 +899,9 @@ class Game {
       bestLap: pl.bestLap, bestLapIsFastest: !!fl && fl.car === pi, topSpeed: pl.topSpeed,
       classification: cls.map((r) => {
         const e = E[r.car];
-        return { place: r.place, code: e.code, name: e.name, team: e.team.name, color: e.color, number: e.number, time: r.time, gap: r.gap, bestLap: r.bestLap, isPlayer: e.isPlayer, finished: r.finished, provisional: r.provisional };
+        return { car: r.car, place: r.place, code: e.code, name: e.name, team: e.team.name, color: e.color, time: r.time, gap: r.gap, bestLap: r.bestLap, isPlayer: e.isPlayer, finished: r.finished, provisional: r.provisional };
       }),
-      fastestLap: fl ? { code: fl.code, time: fl.time } : null,
+      fastestLap: fl ? { car: fl.car, code: fl.code, time: fl.time } : null,
     };
   }
 }

@@ -10,10 +10,10 @@
 //  - Pixel-exact closed-cockpit occlusion via curved glassMeta depth + cabin convex hull so zero spray or mist
 //    ever leaks inside a closed cockpit.
 import { gpu, shader, renderPipeline, uniformBuffer, buffer, sampler, texture, computePassPipeline, entryBindGroup, bindGroup } from '../gpu/device.js';
-import { WGSL_VIEW, WGSL_COMMON, WGSL_BRDF, transparentTargets, DEPTH_READ } from './common.js';
+import { WGSL_VIEW, WGSL_COMMON, WGSL_BRDF, HDR_FORMAT, transparentTargets, DEPTH_READ } from './common.js';
 import { WGSL_SHADOW_U } from './shadows.js';
 import { WGSL_LIGHTS, LIGHTS_PER_CELL } from './lights.js';
-import { AirFlow, WGSL_AIR } from './airflow.js';
+import { AirFlow, WGSL_AIR, WGSL_CABIN } from './airflow.js';
 
 const N = 65536;             // total GPU particles (parcels + volumetric spray/smoke/dust puffs)
 const NQ = 8192;             // GPU splash ring slots (last NQ slots)
@@ -40,7 +40,7 @@ struct PU {
   cabLo: vec4f,    // cabin low corner, w = 1 if closed cabin
   cabHi: vec4f,    // cabin high corner
   cabCut: vec4f,   // windscreen plane (outward normal, d)
-  n: vec4f,        // x rear lamps count, y quality scale (0.45..1.0), z time (s), w active sim cap
+  n: vec4f,        // x rear lamps count, y quality scale (0.45..1.0), z time (s), w 1 when rear-view mirrors are active
   planck: array<vec4f, ${PLANCK_N}>,
   lamp: array<vec4f, ${REAR_LAMPS * 3}>,
 }`;
@@ -97,7 +97,14 @@ fn sunVis(p: vec3f) -> f32 {
       v += textureSampleCompareLevel(shadowTex, shadowCmp, uv + vec2f(-r, r), i, c.z);
       v += textureSampleCompareLevel(shadowTex, shadowCmp, uv + vec2f(r, -r), i, c.z);
       v += textureSampleCompareLevel(shadowTex, shadowCmp, uv + vec2f(-r, -r), i, c.z);
-      return base * v * 0.25;
+      v *= 0.25;
+      if (i == 0 && shadowU.params.y > 0.0) {
+        // (the first cascade holds no tree crowns: those from the second, shadows.js)
+        let c1 = shadowU.vp[1] * vec4f(p + view.sunDir.xyz * shadowU.params.y, 1.0);
+        let uv1 = c1.xy * vec2f(0.5, -0.5) + 0.5;
+        if (all(uv1 > vec2f(0.0)) && all(uv1 < vec2f(1.0))) { v = min(v, textureSampleCompareLevel(shadowTex, shadowCmp, uv1, 1, c1.z)); }
+      }
+      return base * v;
     }
   }
   return base;
@@ -406,8 +413,9 @@ fn pushDraw(p: vec3f, w: f32, vel: vec3f, kind: f32, col: vec3f, op: f32, n: vec
     q.v = vec4f(v, q.v.w);
     parts[i] = q;
 
-    // Frustum & distance cull before lighting
-    if (dist > 240.0 || dot(-tc, view.camFwd.xyz) < -0.15) { return; }
+    // Frustum & distance cull before lighting (keep puffs within 120 m behind camera when mirrors are active)
+    let behind = dot(-tc, view.camFwd.xyz) < -0.15;
+    if (dist > 240.0 || (behind && (pu.n.w < 0.5 || dist > 120.0))) { return; }
     // Smooth fade-in and inverse-area optical dilution as the puff expands (prevents milky wall washout!)
     let env = smoothstep(0.0, 0.08, frac) * (1.0 - smoothstep(0.24, 1.0, frac));
     let op = clamp(q.a.z * env / (1.0 + frac * 3.8), 0.0, 0.38);
@@ -645,24 +653,7 @@ struct VOut {
 }
 struct FOut { @location(0) color: vec4f, @location(1) vel: vec4f, @location(2) mask: vec4f }
 
-fn toCar(p: vec3f) -> vec3f {
-  return vec3f(dot(pu.cab[0].xyz, p) + pu.cab[0].w, dot(pu.cab[1].xyz, p) + pu.cab[1].w, dot(pu.cab[2].xyz, p) + pu.cab[2].w);
-}
-fn outsideCabin(a: vec3f, b: vec3f) -> vec2f {
-  if (pu.cabLo.w < 0.5) { return vec2f(0.0, 1.0); }
-  let la = toCar(a); let lb = toCar(b);
-  var s0 = 0.0; var s1 = 1.0;
-  for (var k = 0; k < 7; k++) {
-    var f0: f32; var f1: f32;
-    if (k < 3) { f0 = pu.cabLo[k] - la[k]; f1 = pu.cabLo[k] - lb[k]; }
-    else if (k < 6) { f0 = la[k - 3] - pu.cabHi[k - 3]; f1 = lb[k - 3] - pu.cabHi[k - 3]; }
-    else { f0 = dot(pu.cabCut.xyz, la) + pu.cabCut.w; f1 = dot(pu.cabCut.xyz, lb) + pu.cabCut.w; }
-    if (f0 > 0.0 && f1 > 0.0) { return vec2f(0.0, 1.0); }
-    if (f0 > 0.0) { s0 = max(s0, f0 / (f0 - f1)); } else if (f1 > 0.0) { s1 = min(s1, f0 / (f0 - f1)); }
-  }
-  if (s0 >= s1) { return vec2f(0.0, 1.0); }
-  return select(vec2f(s1, 1.0), vec2f(0.0, s0), s0 > 1.0 - s1);
-}
+${WGSL_CABIN('pu')}
 
 @vertex fn vs(@builtin(vertex_index) vi: u32, @builtin(instance_index) ii: u32) -> VOut {
   var o: VOut;
@@ -675,12 +666,25 @@ fn outsideCabin(a: vec3f, b: vec3f) -> vec2f {
   let dist = length(rel);
   let linZ = dot(rel, view.camFwd.xyz);
 
+  // In mirror views (view.pad.z > 0.5), render only volumetric spray/smoke/dust puffs (skip tiny drops/sparks).
+  if (view.pad.z > 0.5 && kind < 9.5) { o.pos = vec4f(2.0, 2.0, 2.0, 1.0); return o; }
+
   // Volumetric spray / smoke / dust puffs (kinds 10..14)
   if (kind >= 9.5) {
     let rad = d.p.w;
     if (linZ < 0.35 - rad) { o.pos = vec4f(2.0, 2.0, 2.0, 1.0); return o; }
-    // Keep puffs from popping right inside the driver's eye in a closed cockpit
-    if (pu.cabLo.w > 0.5 && linZ < 1.05 && dist < 1.45) { o.pos = vec4f(2.0, 2.0, 2.0, 1.0); return o; }
+    // A field of twenty cars carries thousands of puffs that have thinned to a few per cent, each a quad of soft,
+    // noise-shaped fragments over the ones behind it: 8 ms of a frame. Together they are the wall of spray behind
+    // the pack, so they are not dropped but thinned: of the puffs under 4.5 per cent a share equal to their opacity
+    // over that is drawn, at 4.5 per cent, which leaves the bank's mean opacity as it was (by the puff's own seed,
+    // so the same puffs stay from frame to frame).
+    var puffA = d.c.a;
+    if (puffA < 0.045) {
+      if (fract(d.n.x * 7.31 + d.n.y * 3.17) * 0.045 > puffA) { o.pos = vec4f(2.0, 2.0, 2.0, 1.0); return o; }
+      puffA = 0.045;
+    }
+    // Keep puffs from popping right inside the driver's eye in a closed cockpit (main view only)
+    if (view.pad.z < 0.5 && pu.cabLo.w > 0.5 && linZ < 1.05 && dist < 1.45) { o.pos = vec4f(2.0, 2.0, 2.0, 1.0); return o; }
     // Velocity-elongated billboard for coarse tyre roostertails (kind 11) and spray sheets
     let camRelV = d.a.xyz - pu.cam.xyz;
     let spd = length(camRelV);
@@ -707,7 +711,7 @@ fn outsideCabin(a: vec3f, b: vec3f) -> vec2f {
     let wp = pc + rtAxis * (q.x * rx) + upAxis * (q.y * ry);
     o.pos = view.viewProj * vec4f(wp, 1.0);
     o.wp = wp;
-    o.col = d.c;
+    o.col = vec4f(d.c.rgb, puffA);
     o.c = vec4f(pc, kind);
     o.mv = vec4f(d.n.x, d.n.y, d.n.z, rad);
     o.rd = vec4f(rad, max(linZ, 0.1), 0.0, 0.0);
@@ -761,7 +765,7 @@ fn puffDensity(uv: vec2f, seed: f32, frac: f32) -> f32 {
   return sat(base * billow);
 }
 
-@fragment fn fs(in: VOut) -> FOut {
+fn shadeFx(in: VOut) -> FOut {
   var o: FOut;
   o.vel = vec4f(0.0);
   let kind = in.c.w;
@@ -779,6 +783,9 @@ fn puffDensity(uv: vec2f, seed: f32, frac: f32) -> f32 {
 
   // Volumetric spray / smoke / dust puffs (kinds 10..14)
   if (kind >= 9.5) {
+    // (the rim of a puff, under a fiftieth of its core, is cut before the noise and the depth read are paid for)
+    let r2 = dot(in.uv, in.uv);
+    if (r2 >= 0.84 || in.col.a * pow(1.0 - r2, 2.15) * 1.32 <= 0.004) { discard; }
     let dens = puffDensity(in.uv, in.mv.x, in.mv.y);
     if (dens <= 0.005) { discard; }
     let rad = in.mv.w;
@@ -795,7 +802,7 @@ fn puffDensity(uv: vec2f, seed: f32, frac: f32) -> f32 {
     // Subtle top-to-bottom self-shading across each billow
     let shade = mix(0.84, 1.08, in.uv.y * 0.5 + 0.5);
     let a = sat(dens * in.col.a * soft * nearFade);
-    if (a <= 0.002) { discard; }
+    if (a <= 0.004) { discard; }
     o.color = vec4f(hdr3(in.col.rgb * (shade * a * view.preExp.x)), a);
     // Calibrated reactive (r) + T&C (g) mask so FSR 3.1 never smears cars/road behind translucent spray
     // (velocity target writeMask is 0 on fx-draw so background surface motion vectors remain untouched!)
@@ -831,7 +838,9 @@ fn puffDensity(uv: vec2f, seed: f32, frac: f32) -> f32 {
   o.color = vec4f(hdr3(L * (a * view.preExp.x)), a);
   o.mask = vec4f(sat(a * 2.0), 0.0, 0.0, 0.0);
   return o;
-}`;
+}
+@fragment fn fs(in: VOut) -> FOut { return shadeFx(in); }
+@fragment fn fs_mirror(in: VOut) -> @location(0) vec4f { return shadeFx(in).color; }`;
 
 function rainLed(state, time) {
   const c = (time + (state % 1)) % 1;
@@ -888,7 +897,9 @@ class Particles {
     this._nearIdx = new Int32Array(32);
     this._nearDist = new Float32Array(32);
     this._glassView = null;
-    this.mist = null;
+    this.idle = true;
+    this._hasDt = false;
+    this._mGroups = [];
   }
 
   setQuality(q) {
@@ -910,13 +921,22 @@ class Particles {
     // Disable velocity writes (target 1 writeMask: 0) so translucent spray/sparks NEVER corrupt background surface motion vectors!
     const fxTargets = transparentTargets();
     fxTargets[1] = { ...fxTargets[1], writeMask: 0 };
-    this.drawPipe = await renderPipeline({
-      label: 'fx-draw', layout: 'auto',
-      vertex: { module: dm, entryPoint: 'vs' },
-      fragment: { module: dm, entryPoint: 'fs', targets: fxTargets },
-      primitive: { topology: 'triangle-list' },
-      depthStencil: DEPTH_READ,
-    });
+    [this.drawPipe, this.mirrorPipe] = await Promise.all([
+      renderPipeline({
+        label: 'fx-draw', layout: 'auto',
+        vertex: { module: dm, entryPoint: 'vs' },
+        fragment: { module: dm, entryPoint: 'fs', targets: fxTargets },
+        primitive: { topology: 'triangle-list' },
+        depthStencil: DEPTH_READ,
+      }),
+      renderPipeline({
+        label: 'fx-draw-mirror', layout: 'auto',
+        vertex: { module: dm, entryPoint: 'vs' },
+        fragment: { module: dm, entryPoint: 'fs_mirror', targets: [{ format: HDR_FORMAT, blend: { color: { srcFactor: 'one', dstFactor: 'one-minus-src-alpha' }, alpha: { srcFactor: 'zero', dstFactor: 'one' } } }] },
+        primitive: { topology: 'triangle-list' },
+        depthStencil: DEPTH_READ,
+      }),
+    ]);
     this.parts = buffer('fx-parts', N * 64, GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST);
     this.queue = buffer('fx-queue', NQ * 64, GPUBufferUsage.STORAGE);
     this.emitBuf = buffer('fx-emit', MAXE * EMF * 4, GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST);
@@ -933,6 +953,7 @@ class Particles {
     // Zero-allocation GPU clear executed on next compute(enc) pass
     this._needClear = true;
     this.live = 0;
+    this.idle = true;
     this.air.reset = true;
   }
 
@@ -1025,6 +1046,7 @@ class Particles {
     this.time += dt;
     this.live = Math.max(0, this.live - dt);
     this.dt = dt;
+    this._hasDt = true;
   }
 
   _rearLamps(r) {
@@ -1033,7 +1055,7 @@ class Particles {
     const b = C.body, IF = b.length / C.count, t = r.time;
     const idx = this._nearIdx, dists = this._nearDist;
     let cnt = 0;
-    for (let i = 0; i < C.count && cnt < 32; i++) {
+    for (let i = 0; i < C.visible && cnt < 32; i++) {
       const o = i * IF, dx = b[o + 3] - c[0], dy = b[o + 7] - c[1], dz = b[o + 11] - c[2], d2 = dx * dx + dy * dy + dz * dz;
       if (d2 < 150 * 150 && (b[o + 39] > 0 || b[o + 27] > 0 || b[o + 31] % 1 > 0)) {
         // Insertion sort small list with zero allocations
@@ -1076,16 +1098,18 @@ class Particles {
     const g = (n) => entryBindGroup(this.p[n], CODE, n, res, 'fx-' + n);
     this.groups = {};
     for (const n of ['emit', 'step', 'flush', 'ctlNext', 'ctlReset']) this.groups[n] = g(n);
-    this.bound = { sh: sh.arrayView, irr: r.atmo.irrView, lv: Li.version, cell: Li.cellBuf };
+    this.bound = { sh: sh.arrayView, irr: r.atmo.irrView, lv: Li.version, cell: Li.cellBuf, rainOcc: r.textures.rainOccView };
     this._drawGroup = null;
     if (rain) rain.bindSim(r, this);
   }
 
   compute(enc, r, rain) {
+    r._fx = this;
     const dev = gpu.device, sh = r.shadows, Li = r.lights;
-    if (!this.groups || this.bound.sh !== sh.arrayView || this.bound.irr !== r.atmo.irrView || this.bound.lv !== Li.version || this.bound.cell !== Li.cellBuf) this._bind(r, rain);
-    const dt = Math.min(Math.max(this.dt || 1 / 60, 1e-4), 1 / 20);
-    this.dt = 0;
+    if (!this.groups || this.bound.sh !== sh.arrayView || this.bound.irr !== r.atmo.irrView || this.bound.lv !== Li.version || this.bound.cell !== Li.cellBuf || this.bound.rainOcc !== r.textures.rainOccView) this._bind(r, rain);
+    const rawDt = this._hasDt ? this.dt : (Number.isFinite(r.dt) ? r.dt : 1 / 60);
+    this._hasDt = false;
+    const dt = rawDt > 0 ? Math.min(rawDt, 1 / 20) : 0;
     const w = r.main.world;
     if (w) {
       this.cam[0] = w[12]; this.cam[1] = w[13]; this.cam[2] = w[14];
@@ -1099,6 +1123,7 @@ class Particles {
       this.ne = 0; this.spawn = 0;
       return;
     }
+    if (dt <= 0 && !this._needClear && !this.ne && !this.idle) return;
     this.idle = false;
     this.frame++;
     if (this._needClear) {
@@ -1112,7 +1137,7 @@ class Particles {
     u[8] = this.camVel[0]; u[9] = this.camVel[1]; u[10] = this.camVel[2]; u[11] = r.shutter ?? 0.5;
     if (rain?.cabin) u.set(rain.cabin, U_CAB);
     else u[U_CAB + 15] = 0;
-    u[U_N] = this._rearLamps(r); u[U_N + 1] = this._tierScale; u[U_N + 2] = this.time; u[U_N + 3] = N;
+    u[U_N] = this._rearLamps(r); u[U_N + 1] = this._tierScale; u[U_N + 2] = this.time; u[U_N + 3] = r.mirrors?.count ? 1 : 0;
     if (this.ne) dev.queue.writeBuffer(this.emitBuf, 0, this.em, 0, this.ne * EMF);
     dev.queue.writeBuffer(this.ubo, 0, u);
 
@@ -1138,6 +1163,21 @@ class Particles {
     }
     pass.setPipeline(this.drawPipe);
     pass.setBindGroup(0, this._drawGroup);
+    pass.drawIndirect(this.ctl, 0);
+  }
+
+  drawMirror(pass, r, viewUbo, depthView, slot) {
+    if (this.idle || !this.mirrorPipe) return;
+    const sky = r.atmo.cubeView;
+    let e = this._mGroups[slot];
+    if (!e || e.sky !== sky || e.depth !== depthView || e.ubo !== viewUbo) {
+      e = this._mGroups[slot] = {
+        sky, depth: depthView, ubo: viewUbo,
+        group: bindGroup(this.mirrorPipe, 0, [viewUbo, this.ubo, { buffer: this.drawList }, sky, sampler('linear'), depthView, this._dummyGlassView], 'fx-draw-mirror'),
+      };
+    }
+    pass.setPipeline(this.mirrorPipe);
+    pass.setBindGroup(0, e.group);
     pass.drawIndirect(this.ctl, 0);
   }
 }

@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { readMeshIndices } from '../src/world/meshindices.js';
+import { readMeshIndices } from '../src/core/binary.js';
 
 test('legacy deltas and recent references preserve the same triangle order and stream boundary', () => {
   const expected = [10, 12, 11, 10, 11, 82];

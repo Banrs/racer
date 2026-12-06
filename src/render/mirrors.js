@@ -29,10 +29,10 @@
 // Cost (renderer.js: only the mirrors on screen, of the followed car only): the shared G-buffer, the probe volume's
 // diffuse light (gi.js) and the lighting and atmosphere passes, at about the glass's size on screen; cut: screen-space
 // ambient occlusion and reflections (the lighting pass's environment and probes stand in), the traced diffuse light of
-// Ultra (the probes stand in), the froxel volume, traced clouds (the cloud panorama stands in) and the transparents
-// (rain streaks, spray). Trees and the terrain take one culling for all the views (the union of their frusta).
+// Ultra (the probes stand in), the froxel volume, traced clouds (the cloud panorama stands in) and falling rain
+// streaks (volumetric spray/smoke/dust puffs ARE drawn). Trees and terrain take one culling for all views.
 import { gpu, texture, uniformBuffer, storageBuffer, shader, renderPipeline, computePassPipeline, sampler, bindGroup, entryBindGroup, vertexBuffer, indexBuffer, dispatch2D, clearTextures } from '../gpu/device.js';
-import { m4, sphereInFrustum, clamp } from '../core/math.js';
+import { v3, m4, sphereInFrustum, clamp } from '../core/math.js';
 import { V, WGSL_VIEW, WGSL_COMMON, GBUFFER_FORMATS, DEPTH_FORMAT, HDR_FORMAT, frameBindGroup, transparentTargets, halton } from './common.js';
 import { ZONE } from '../world/carslot.js';
 import { carLod } from './carlod.js';
@@ -71,6 +71,8 @@ const MIN_PX = [24, 8];
 // The main view's metered exposure on a sunlit afternoon (measured: Sarthe, dusk(-1), the meter at the ceiling of its
 // band, 1.18e-4): the light in which the rear-view screen runs at its full luminance.
 const DAY_EXPOSURE = 1.18e-4;
+// The rear-view screen's white as a share of the display's white (its picture rolls off below that: COMPOSITE).
+const SCREEN_WHITE = 0.85;
 const MAX_TEX = [1024, 320];
 const ROUND = 64;
 const IDLE_FREE_FRAMES = 120;
@@ -336,18 +338,9 @@ function mirrorFaces(model) {
 const CORNERS4 = [[-1, -1], [1, -1], [1, 1], [-1, 1]];
 const TAPS3 = [-1, 0, 1];
 const SIGNS2 = [-1, 1];
-function v3set(out, x, y, z) { out[0] = x; out[1] = y; out[2] = z; return out; }
-function v3add(out, a, b, s = 1) { out[0] = a[0] + b[0] * s; out[1] = a[1] + b[1] * s; out[2] = a[2] + b[2] * s; return out; }
-function v3sub(out, a, b) { out[0] = a[0] - b[0]; out[1] = a[1] - b[1]; out[2] = a[2] - b[2]; return out; }
-function v3cross(out, a, b) {
-  const x = a[1] * b[2] - a[2] * b[1], y = a[2] * b[0] - a[0] * b[2], z = a[0] * b[1] - a[1] * b[0];
-  out[0] = x; out[1] = y; out[2] = z; return out;
-}
-function v3norm(out, a) {
-  const l = Math.hypot(a[0], a[1], a[2]) || 1;
-  out[0] = a[0] / l; out[1] = a[1] / l; out[2] = a[2] / l; return out;
-}
-function v3dot(a, b) { return a[0] * b[0] + a[1] * b[1] + a[2] * b[2]; }
+const v3add = (out, a, b, s = 1) => { out[0] = a[0] + b[0] * s; out[1] = a[1] + b[1] * s; out[2] = a[2] + b[2] * s; return out; };
+const v3sub = (out, a, b) => { out[0] = a[0] - b[0]; out[1] = a[1] - b[1]; out[2] = a[2] - b[2]; return out; };
+const v3dot = (a, b) => a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
 
 class Mirrors {
   // View: the renderer's per-view class (renderer.js)
@@ -382,7 +375,6 @@ class Mirrors {
     this.faceCache = new Map();
     this.meshCache = new Map();
     this.camClock = 0;
-    this._sideTurn = 0;
     this._idleFrames = 0;
     this.dirty = true;
   }
@@ -523,8 +515,8 @@ class Mirrors {
     const b0 = B[o], b1 = B[o + 1], b2 = B[o + 2], b3 = B[o + 3];
     const b4 = B[o + 4], b5 = B[o + 5], b6 = B[o + 6], b7 = B[o + 7];
     const b8 = B[o + 8], b9 = B[o + 9], b10 = B[o + 10], b11 = B[o + 11];
-    const rotTo = (out, p) => v3set(out, b0 * p[0] + b1 * p[1] + b2 * p[2], b4 * p[0] + b5 * p[1] + b6 * p[2], b8 * p[0] + b9 * p[1] + b10 * p[2]);
-    const xfTo = (out, p) => v3set(out, b0 * p[0] + b1 * p[1] + b2 * p[2] + b3, b4 * p[0] + b5 * p[1] + b6 * p[2] + b7, b8 * p[0] + b9 * p[1] + b10 * p[2] + b11);
+    const rotTo = (out, p) => v3.set(out, b0 * p[0] + b1 * p[1] + b2 * p[2], b4 * p[0] + b5 * p[1] + b6 * p[2], b8 * p[0] + b9 * p[1] + b10 * p[2]);
+    const xfTo = (out, p) => v3.set(out, b0 * p[0] + b1 * p[1] + b2 * p[2] + b3, b4 * p[0] + b5 * p[1] + b6 * p[2] + b7, b8 * p[0] + b9 * p[1] + b10 * p[2] + b11);
     const M = main.viewProjNJ, ow = R.outW, oh = R.outH, maxW = this.maxTex[0], maxH = this.maxTex[1];
     const screenPxTo = (out, p) => {
       const cx = M[0] * p[0] + M[4] * p[1] + M[8] * p[2] + M[12], cy = M[1] * p[0] + M[5] * p[1] + M[9] * p[2] + M[13];
@@ -535,9 +527,8 @@ class Mirrors {
     };
     const s0 = this._s0, s1 = this._s1, s2 = this._s2, s3 = this._s3, s4 = this._s4, s5 = this._s5, s6 = this._s6, s7 = this._s7;
     const px = this._px, px0 = this._px0, px1 = this._px1, px2 = this._px2, px3 = this._px3, tan = this._tan;
-    // the screen keeps its picture between the camera's frames; side mirrors alternate at 30 Hz
+    // the screen keeps its picture between the camera's frames
     this.camClock += dt;
-    this._sideTurn++;
     let camDue = false;
     for (let k = 0; k < faces.length; k++) {
       const f = faces[k], slot = this._slotPool[k];
@@ -578,16 +569,16 @@ class Mirrors {
         const due = fresh || this.camClock >= step - 1e-4 || prev.w !== w || prev.h !== h;
         if (!due) {
           slot.w = prev.w; slot.h = prev.h; slot.held = true; slot.near = prev.near;
-          v3set(slot.O, prev.O[0], prev.O[1], prev.O[2]);
+          v3.set(slot.O, prev.O[0], prev.O[1], prev.O[2]);
           this.active.push(slot);
           continue;
         }
         camDue = true;
         // the camera: at the tail, looking straight back, level with the car
         const O = xfTo(slot.O, cam.pos);
-        v3set(s1, -b2, -b6, -b10);                    // back = -rot([0,0,1])
-        v3set(s2, b1, b5, b9);                        // up = rot([0,1,0])
-        v3norm(s3, v3cross(s3, s2, s1));              // right = norm(cross(up, back))
+        v3.set(s1, -b2, -b6, -b10);                    // back = -rot([0,0,1])
+        v3.set(s2, b1, b5, b9);                        // up = rot([0,1,0])
+        v3.normalize(s3, v3.cross(s3, s2, s1));        // right = norm(cross(up, back))
         const tx = Math.tan(cam.hfov * Math.PI / 360), ty = tx * cam.active[1] / cam.active[0];
         tan[0] = -tx; tan[1] = tx; tan[2] = -ty; tan[3] = ty;
         this._setView(mv, R, O, s3, s2, s1, tan, 0.05, w, h, fresh);
@@ -595,13 +586,9 @@ class Mirrors {
         this.active.push(slot);
         continue;
       }
-      // Side mirrors (kind === 1): stagger at 30 Hz (one per frame) when a valid cached layer already exists.
-      if (!fresh && ((this._sideTurn + k) & 1) === 1 && Math.abs(prev.w - w) <= 16 && Math.abs(prev.h - h) <= 16) {
-        slot.w = prev.w; slot.h = prev.h; slot.held = true; slot.near = prev.near;
-        v3set(slot.O, prev.O[0], prev.O[1], prev.O[2]);
-        this.active.push(slot);
-        continue;
-      }
+      // (A mirror is drawn every frame. Drawn every other frame, the frame between showed the last picture from where
+      // the glass now is: at speed the eye had moved a metre and more, the road beside the car stood elsewhere in
+      // it, and the two pictures alternated on the glass as a double image.)
       // The mirror's view. Flat: the eye reflected in the glass's plane. Convex: the eye's paraxial image, nearer the
       // glass by the mirror equation (|s_i| = 1 / (2 k + 1 / s_o), k the stronger curvature).
       const kmax = Math.max(f.ku, f.kv), si = 1 / (2 * kmax + 1 / dEye);
@@ -610,14 +597,14 @@ class Mirrors {
       // the frustum: every direction the glass reflects (corners, edge middles, centre), as tangents in a camera
       // looking through the glass along its normal
       const fwd = N, up = Vv;
-      v3norm(s1, v3cross(s1, fwd, up));               // right
-      v3set(s2, -fwd[0], -fwd[1], -fwd[2]);           // back
+      v3.normalize(s1, v3.cross(s1, fwd, up));         // right
+      v3.set(s2, -fwd[0], -fwd[1], -fwd[2]);           // back
       let x0 = Infinity, x1 = -Infinity, y0 = Infinity, y1 = -Infinity;
       for (let ia = 0; ia < 3; ia++) for (let ib = 0; ib < 3; ib++) {
         const a = TAPS3[ia] * f.hu, b = TAPS3[ib] * f.hv;
         v3add(s3, C, U, a); v3add(s3, s3, Vv, b);                         // p
-        v3add(s4, N, U, a * f.ku); v3add(s4, s4, Vv, b * f.kv); v3norm(s4, s4); // n
-        v3norm(s5, v3sub(s5, s3, eye));                                   // i
+        v3add(s4, N, U, a * f.ku); v3add(s4, s4, Vv, b * f.kv); v3.normalize(s4, s4); // n
+        v3.normalize(s5, v3sub(s5, s3, eye));                             // i
         const idn = 2 * v3dot(s5, s4);
         v3add(s6, s5, s4, -idn);                                          // r
         const z = v3dot(s6, fwd);
@@ -708,14 +695,14 @@ class Mirrors {
     const nL = list.length;
     if (!nL) return;
     const F = this._s0, U0 = this._s1, O = this._s2, up0 = this._s3, right = this._s4, up = this._s5, negF = this._s6, tmp = this._s7;
-    v3set(F, 0, 0, 0); v3set(U0, 0, 0, 0);
+    v3.set(F, 0, 0, 0); v3.set(U0, 0, 0, 0);
     const invL = 1 / nL;
     for (let i = 0; i < nL; i++) {
       const W = list[i].mv.world, pos = list[i].mv.pos;
       F[0] -= W[8]; F[1] -= W[9]; F[2] -= W[10];
       U0[0] += pos[0] * invL; U0[1] += pos[1] * invL; U0[2] += pos[2] * invL;
     }
-    v3norm(F, F);
+    v3.normalize(F, F);
     const pts = this._uPts, dirs = this._uDirs;
     let np = 0;
     for (let i = 0; i < nL; i++) {
@@ -737,10 +724,10 @@ class Mirrors {
       if (b > back) back = b;
     }
     v3add(O, U0, F, -back);
-    if (Math.abs(F[1]) > 0.95) v3set(up0, 1, 0, 0); else v3set(up0, 0, 1, 0);
-    v3norm(right, v3cross(right, F, up0));
-    v3cross(up, right, F);
-    v3set(negF, -F[0], -F[1], -F[2]);
+    if (Math.abs(F[1]) > 0.95) v3.set(up0, 1, 0, 0); else v3.set(up0, 0, 1, 0);
+    v3.normalize(right, v3.cross(right, F, up0));
+    v3.cross(up, right, F);
+    v3.set(negF, -F[0], -F[1], -F[2]);
     let tx = 0.1, ty = 0.1;
     for (let i = 0; i < np; i++) {
       v3sub(tmp, pts[i], O);
@@ -782,7 +769,11 @@ class Mirrors {
         const cam = f.camera, eAdapt = R.post.meteredE > 0 ? R.post.meteredE : R.exposure;
         const dayRatio = Math.min(1, DAY_EXPOSURE / Math.max(eAdapt, 1e-12));
         const nightDim = 0.62 + 0.38 * Math.min(1, Math.sqrt(dayRatio * 6));
-        const peak = cam.nits * dayRatio * nightDim;
+        // An auto-brightness panel, like the steering-wheel screen (cars.js ZONE.DISPLAY): it holds a steady level
+        // on screen, its white at SCREEN_WHITE of the display's. (At the panel's rated luminance, cam.nits, it showed
+        // at under a fifth of that by day: next to the sunlit view through the windscreen the picture was too dark
+        // to read the car behind in.)
+        const peak = Math.max(cam.nits * dayRatio, SCREEN_WHITE / Math.max(eAdapt, 1e-12)) * nightDim;
         d[o + 28] = peak; d[o + 29] = peak / (cam.contrast || 500);
         d[o + 30] = Math.min(1, cam.active[0] / (2 * f.hu)); d[o + 31] = Math.min(1, cam.active[1] / (2 * f.hv));
         if (!a.held) {
@@ -853,6 +844,16 @@ class Mirrors {
       const pAtmo = enc.beginRenderPass({ label: 'mirror-atmosphere', colorAttachments: att.atmoColors });
       pAtmo.setViewport(0, 0, w, h, 0, 1); pAtmo.setScissorRect(0, 0, w, h);
       pAtmo.setPipeline(R.lighting.atmoPipeline); pAtmo.setBindGroup(0, this.lightGroups[k].atmo); pAtmo.draw(3); pAtmo.end();
+      if (R._fx && !R._fx.idle) {
+        const mp = enc.beginRenderPass({
+          label: 'mirror-particles',
+          colorAttachments: [{ view: this.v.hdr[k], loadOp: 'load', storeOp: 'store' }],
+          depthStencilAttachment: { view: this.v.depth[k], depthReadOnly: true },
+        });
+        mp.setViewport(0, 0, w, h, 0, 1); mp.setScissorRect(0, 0, w, h);
+        R._fx.drawMirror(mp, R, mv.ubo, this.v.depth[k], k);
+        mp.end();
+      }
       if (a.f.kind === 2 && this.meterSlot === k) {
         const c = enc.beginComputePass({ label: 'mirror-meter' });
         c.setPipeline(this.meterPipe); c.setBindGroup(0, this.meterGroup); c.dispatchWorkgroups(1); c.end();

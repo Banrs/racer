@@ -969,50 +969,35 @@ fn histCR(uv: vec2f) -> vec4f {
   let tmax = vec2i(cu.dims.zw) - 1;
   let step = u32(cu.extra.x);
   let tp = min(vec2i(id.xy / step), tmax);
-  // Reprojection: a cloud from where it stands (its front, traced: km), the sky beyond it from infinity. Taken all as
-  // directions, a cloud a kilometre or two off slid across its history by its parallax whenever the camera moved (a
-  // car covers a metre or more per frame), and the clamp below then fought the stale history every frame: grain and
-  // crawl on every cloud seen from a moving car. (Schneider 2015 and Hillaire 2016 reproject the clouds with their
-  // depth for the same reason.)
-  let fr = textureLoad(traceDepth, tp, 0).r;
-  var pc = view.prevViewProjNJ * vec4f(dir, 0.0);
-  if (fr < 1000.0) { pc = view.prevViewProjNJ * vec4f(view.camPos.xyz + normalize(dir) * fr * 1000.0, 1.0); }
-  let puv = ndcToUv(pc.xy / pc.w);
-  let valid = pc.w > 0.0 && all(puv > vec2f(0.0)) && all(puv < vec2f(1.0)) && cu.frame.w < 0.5;
   let isNew = all(vec2f(id.xy % step) == cu.frame.xy);
   // The traced neighbourhood: every sample (the box the history is clamped to), the sky's samples alone, and the
-  // range of the shaft term.
+  // range of the shaft term (captures center cd/cur once without redundant textureLoads).
   var mn = vec4f(1e9); var mx = vec4f(-1e9);
   var smn = vec4f(1e9); var smx = vec4f(-1e9); var ssum = vec4f(0.0); var sw = 0.0;
   var vmn = 1.0; var vmx = 0.0;
   var m1 = vec4f(0.0); var m2 = vec4f(0.0); var s1 = vec4f(0.0); var s2 = vec4f(0.0); var sn = 0.0;
+  var cd = vec4f(0.0); var cur = vec4f(0.0);
   for (var j = -1; j <= 1; j++) { for (var i = -1; i <= 1; i++) {
     let q = clamp(tp + vec2i(i, j), vec2i(0), tmax);
     let c = textureLoad(traceColor, q, 0);
     let k = textureLoad(traceDepth, q, 0);
+    if (i == 0 && j == 0) { cur = c; cd = k; }
     mn = min(mn, c); mx = max(mx, c); m1 += c; m2 += c * c;
     vmn = min(vmn, k.g); vmx = max(vmx, k.g);
     if (k.b > 0.75) { let w = 1.0 / f32(1 + i * i + j * j); smn = min(smn, c); smx = max(smx, c); ssum += c * w; sw += w; s1 += c; s2 += c * c; sn += 1.0; }
   } }
-  // Silhouettes (Schneider 2017; Hillaire 2016): where a tree or a ridge below the layer hides the sky, the trace
-  // holds no cloud, and the sky pixels beside it would take that empty value from the bilinear upsample in the
-  // lighting pass, and from the history wherever the moving camera uncovers the sky: a rim of clear sky around every
-  // silhouette, bright and blue against a grey deck. So the sky is reconstructed from the sky alone: a hidden sample
-  // takes the mean of the sky samples around it, the sky's history is clamped to the sky's own range, and history
-  // that held no sky (b, written below) is dropped.
-  let cd = textureLoad(traceDepth, tp, 0);
-  var cur = textureLoad(traceColor, tp, 0);
+  // Reprojection: a cloud from where it stands (its front, traced: km), the sky beyond it from infinity.
+  let fr = cd.r;
+  var pc = view.prevViewProjNJ * vec4f(dir, 0.0);
+  if (fr < 1000.0) { pc = view.prevViewProjNJ * vec4f(view.camPos.xyz + normalize(dir) * fr * 1000.0, 1.0); }
+  let puv = ndcToUv(pc.xy / pc.w);
+  let valid = pc.w > 0.0 && all(puv > vec2f(0.0)) && all(puv < vec2f(1.0)) && cu.frame.w < 0.5;
+  // Silhouettes (Schneider 2017; Hillaire 2016): reconstruct occluded sky samples from sky neighbours only.
   let skyLike = cd.b > 0.75 || (cd.b < 0.25 && sw > 0.0);
   if (cd.b < 0.25 && sw > 0.0) { cur = ssum / sw; }
   if (skyLike) { mn = smn; mx = smx; }
   var oc: vec4f; var od: f32; var ov: f32; var on = 1.0;
   if (valid) {
-    // The box the history is held to: the neighbourhood's mean +- 1.25 standard deviations, inside its min-max
-    // (variance clipping, Salvi 2016). The min-max box of nine noisy samples is wide, and a history reprojected a
-    // little off (a cloud's front is not where all of its light comes from) passed through it: each frame left a faint
-    // copy of every lobe's edge behind the last, stacked bands across the lit lobes of a cloud passing over a moving
-    // car. The samples are now uncorrelated from pixel to pixel, so the deviation measures the march's noise, which the
-    // box must hold.
     var mu = m1 / 9.0; var sd = sqrt(max(m2 / 9.0 - mu * mu, vec4f(0.0)));
     if (skyLike && sn > 0.0) { mu = s1 / sn; sd = sqrt(max(s2 / sn - mu * mu, vec4f(0.0))); }
     let sigma = select(2.2, 1.25, isNew);
@@ -1020,9 +1005,9 @@ fn histCR(uv: vec2f) -> vec4f {
     let pad = (hi - lo) * 0.1 + vec4f(vec3f(0.01), 0.005) * vec4f(vec3f(max(hi.r + hi.g + hi.b, 1.0)), 1.0);
     let raw = histCR(puv);
     let hist = clamp(raw, lo - pad, hi + pad);
-    let hd = textureLoad(histDepth, clamp(vec2i(puv * dims), vec2i(0), vec2i(dims) - 1), 0).r;
-    let hv = textureSampleLevel(histDepth, lin, puv, 0.0).gb;
     let hN = textureLoad(histDepth, clamp(vec2i(puv * dims), vec2i(0), vec2i(dims) - 1), 0);
+    let hd = hN.r;
+    let hv = textureSampleLevel(histDepth, lin, puv, 0.0).gb;
     let hn = max(hN.a, 1.0);
     // A fresh sample is one draw of the march's jitter (its start along the ray and its point within the pixel):
     // the history must average many of them to be still, so it is weighted by a third of the quality's weight where
@@ -1224,13 +1209,14 @@ class Clouds {
     this.shadowView = this.shadowTex.createView();
 
     const noiseFns = NOISE_WGSL.split('@group(0)')[0];
-    const [gShape, gDetail, gWeather, pTrace, pResolve, pDome, pShadow] = await Promise.all([
+    const [gShape, gDetail, gWeather, pTrace, pResolve, pDome, pShadow, pTerr] = await Promise.all([
       computePassPipeline('cloud-gen-shape', NOISE_WGSL, 'genShape'), computePassPipeline('cloud-gen-detail', noiseFns + DETAIL_GEN, 'genDetail'),
       computePassPipeline('cloud-gen-weather', noiseFns + WEATHER_GEN, 'genWeather'),
       computePassPipeline('cloud-trace', TRACE_CS, 'trace'), computePassPipeline('cloud-resolve', RESOLVE_CS, 'resolve'),
       computePassPipeline('cloud-dome', DOME_CS, 'dome'), computePassPipeline('cloud-shadow', SHADOW_CS, 'shadowMap'),
+      fullscreenPipeline('cloud-terrain', TERR_FS, [{ format: 'rgba16float' }]),
     ]);
-    Object.assign(this, { pTrace, pResolve, pDome, pShadow });
+    Object.assign(this, { pTrace, pResolve, pDome, pShadow, pTerr });
     // bake the noise volumes once
     const enc = d.createCommandEncoder();
     const run = (p, g, x, y, z) => { const c = enc.beginComputePass(); c.setPipeline(p); c.setBindGroup(0, g); c.dispatchWorkgroups(x, y, z); c.end(); };
@@ -1244,7 +1230,6 @@ class Clouds {
     this.marchRes = [atmo.ubo, atmo.transTex.createView(), atmo.skyTex.createView(), atmo.irrView, this.shapeView, this.detailView, this.weatherView, noise.createView(), lin, rep];
     this.gDome = bindGroup(pDome, 0, [this.ubo, ...this.marchRes, this.domeB.createView(), this.domeView, this.terrView, this.shadowView]);
     this.gShadow = bindGroup(pShadow, 0, [this.ubo, atmo.ubo, this.shapeView, this.weatherView, rep, this.shadowWork.createView(), noise.createView(), this.terrView]);
-    this.pTerr = await fullscreenPipeline('cloud-terrain', TERR_FS, [{ format: 'rgba16float' }]);
     this.terrU = uniformBuffer('cloud-terrain-u', 32);
   }
 

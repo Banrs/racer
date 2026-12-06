@@ -1,117 +1,26 @@
-// Race manager: the 20-car field, starts, laps/sectors/positions, collisions and events.
+// Race manager: field setup, starts (standing, rolling, formation, Le Mans), laps/sectors/positions, collisions, events.
 //
-// ---------------------------------------------------------------------------------------- API
-// const race = new Race({
-//   track,            // optional Track (defaults to getTrack())
-//   laps: 3, carCount: 20,
-//   playerSlot: 15,   // 0-based grid slot of the car this machine drives (0 = pole); -1 = none (all AI, or a server)
-//   humanSlots: [...], // grid slots driven by people (default: [playerSlot]); the others are AI
-//   role: 'solo',     // 'solo' | 'host' | 'client' (network races; see NETWORK ROLES below)
-//   ghostHumans: false, // no contact between a human car and any other car
-//   difficulty: 0.6,  // 0..1 field pace (1 = AI at the car's limit)
-//   rubberBand: 0,    // 0..1 optional catch-up (AI ahead ease off, AI behind push)
-//   entries: [{ skill, aggression }, ...],   // optional, per grid slot, both 0..1
-//   assists: { abs: 0|1|2, tc: 0|1|2, sc: 0|1|2, steerHelp: bool, autoGears: bool, autoBoost: bool },   // human car
-//   formationDistance: 560,                  // metres before the line where the leader starts the rolling lap
-//   models: [...],    // optional CarModel metadata per grid slot, with class and dims
-//   start: 'standing', // 'standing' (grid and lights) | 'rolling' (run-up to the line) | 'formation' (a lap behind the
-//                      // pace first, then the class's own start: the grid for F1, rolling for the others) | 'lemans'
-//                      // (LE MANS START below; fields with an F1 car take the grid instead). Default: 'standing' for
-//                      // a field with an F1 car, else 'rolling'.
-//   skipFormationLap: true, // the older form of `start` (false = 'formation'), used when start is not given
-//   seed, simHz, car: { ...param overrides }, // optional overrides for simulations
-// });
-// race.step(dt, input)   // dt = real frame time; fixed 1/360 s substeps inside. input (human car):
-//                        //   { steer: -1..1 (+ = RIGHT), throttle: 0..1, brake: 0..1, handbrake: 0..1,
-//                        //     shiftUp: bool, shiftDown: bool (edge-detected here), boost: bool }
-// race.phase             // 'formation' -> 'grid' (standing start only) -> 'racing' -> 'finished'
-// race.timeToGreen       // seconds until the green flag (formation only)
-// race.startLights       // number of red lights lit, 0..5 (standing start)
-// race.time              // seconds since the green flag
-// race.alpha             // 0..1 blend between the last two fixed steps, for car.sampleRender(race.alpha, out)
-// race.cars[i]           // Car objects (index = grid slot); race.player / race.playerIndex
-// race.order             // car indices by position, leader first
-// race.events            // queue of plain objects (see below); read it each frame then call race.clearEvents()
-// race.start             // the start in use: 'standing' | 'rolling' | 'formation' | 'lemans'
-// race.respawnPlayer()   // put the human car back on the road (rolling, briefly ghosted)
-// race.skipFormation()   // fast-forward to the rolling green flag or to the standing grid
-// race.setAssists({...}) // change human assists on the fly
-// race.getClassification()  // [{ car, place, laps, time, gap, bestLap, finished, provisional }]
-// race.line              // RacingLine: .d/.k/.v arrays per sample (m = samples, ds = spacing), offsetAt(s), speedAt(s)
-// race.complete          // every car classified
-// race.humans            // the human cars (race.player is the one this machine drives, if any)
+// Roles ('solo' | 'host' | 'client'):
+//  - Remote cars (car.remote) are written externally; race.remoteMoved(car, t) stamps host timing.
+//  - 'host': runs AI + race control; human cars turn remote at green and return to AI via takeOver() on finish/leave.
+//  - 'client': simulates only race.player after giveControl(car); snapshots supply phase, clock, order, and timing.
 //
-// ---------------------------------------------------------------------------------------- network roles
-// Each human car is simulated by its driver's machine; the host runs the AI cars and race control.
-//  - A REMOTE car (car.remote) is never stepped: its state is written from outside, then race.remoteMoved(car, t)
-//    gives the race time the state is for, which the host's timing uses (so lap times do not depend on latency).
-//  - 'host': race control as in 'solo', with no player. Human cars turn remote at the green and go back to the AI
-//    (race.takeOver) when they finish or their driver leaves. Contact with a remote car moves the local car only.
-//  - 'client': follows a host. Only race.player is simulated here, and only while it is not remote; phase, time,
-//    order and timing are written from the host's snapshots. race.giveControl(car) hands the car to the driver.
-//
-// ---------------------------------------------------------------------------------------- Le Mans start
-// The cars stand in echelon along the right-hand edge (the pit wall), noses out toward the road; each driver stands on
-// a mark at the far edge, straight across from the car's left door. The lights count as for a standing start; when
-// they go out (the flag: race.time runs from there) the drivers run across, get in and drive off. Nothing is drawn
-// here: the game animates each driver from the car's timetable, which depends only on the seed and the track, so it
-// is the same on every machine of a network race.
-//   car.board = { s, d (the driver's mark, track coordinates), react, run, enter, fire (seconds for each stage: the
-//                 reaction to the flag, the sprint, opening the door and getting in, shutting it and firing the
-//                 engine), end (their sum) }
-//   race.boardStage(car) -> { stage: 'wait' | 'react' | 'run' | 'enter' | 'fire' | 'away', t: 0..1 through it }
-//   race.doorOpen(car)   -> 0 shut .. 1 open: the driver's door (the 'door' rig channel, see world/carslot.js)
-// A car does not move before race.time reaches its board.end. Then its driver (AI or human) has it; an AI driver
-// waits for a gap in the cars already going by before pulling out.
-//
-// ---------------------------------------------------------------------------------------- per-car state (read-only for the game)
-// pose        car.pos [x,y,z] CG world · car.quat [x,y,z,w] body->world · car.vel · car.angVel (world rad/s)
-//             car.fwd / car.up / car.right (unit world vectors) · car.accel (world m/s^2, incl. gravity)
-// motion      car.speed (m/s) · car.forwardSpeed (signed) · car.lateralSpeed (body, + right)
-// powertrain  car.rpm · car.gear (-1 R, 1..7) · car.shiftTimer (> 0 while the gear is changing)
-// controls    car.throttle · car.brake (0..1, as applied) · car.steer (-1..1 of full lock, + right) · car.steerAngle (rad)
-//             car.tcActive · car.absActive · car.scActive
-// hybrid      car.boostEnergy (0..1) · car.boostActive · car.boostLevel (0..1 ramped deployment)
-// wheels      car.wheels[i] (FL, FR, RL, RR): surface (SURF code) · slipRatio · slipAngle (rad) · slip (combined, 1 = peak)
-//             load (N) · onGround · omega (rad/s) · comp (suspension travel, m) · brakeGlow (0..1) · brakeTemp (deg C)
-//             px/py/pz (world centre, current step) · steer (rad)
-// feel        car.kerbRumble (0..1) · car.offTrack (wheels on grass/gravel) · car.airborne · car.draft (0..1 tow)
-//             car.dirtyAir (0..1 share of downforce lost in the wake of cars ahead; see wake() below)
-// track       car.s (m along the lap) · car.d (m left of the centreline)
-// race        car.lap (1-based current lap, 0 before the line) · car.lapsDone · car.place (1-based) · car.raceDist (m)
-//             car.lastLap · car.bestLap · car.lapTimes[] · car.lapStart (race time the current lap began)
-//             car.sector (0..2 current) · car.sectorTimes[3] (this lap) · car.lastSectors[3] · car.bestSectors[3]
-//             car.gapAhead · car.gapLeader (s) · car.finished · car.finishTime · car.finishPlace
-//             car.wrongWay · car.ghost (> 0 while collisions with other cars are off) · car.isPlayer (a human car) · car.aiActive
-//             car.remote (state written from the network; see NETWORK ROLES)
-//             car.topSpeed (m/s) · car.entry { skill, aggression }
-// render      car.sampleRender(alpha, out)  ->  out.pos / out.quat in the MODEL frame (origin: wheelbase midpoint on
-//             the ground, +X right, +Y up, -Z forward), out.wheels[i] { pos (world centre), steer, spin, comp }.
-//             makeRenderState() (from vehicle.js) builds a suitable `out`.
-//
-// ---------------------------------------------------------------------------------------- events (race.events)
-// { type: 'phase', phase }                                   race phase changed
-// { type: 'green' }                                          green flag
-// { type: 'jumpStart', car, penalty }                        seconds added to the car's classification
-// { type: 'collision', a, b, x, y, z, impulse }              car-to-car contact (indices a, b; impulse in N s)
-// { type: 'wallHit', car, x, y, z, impulse, speed, side }    barrier impact (speed = normal speed change, m/s)
-// { type: 'wallScrape', car, x, y, z, speed, side }          sliding along a barrier (rate-limited)
-// { type: 'bottom', car, x, y, z, load }                     underbody strike (sparks)
-// { type: 'shift', car, gear, up }                           gear change started
-// { type: 'backfire', car }                                  exhaust pop on lift-off
-// { type: 'sector', car, sector, time, best, overallBest }   sector completed (sector 0..2; flags = personal / overall best)
-// { type: 'lap', car, lap, time, best, overallBest }         lap completed
-// { type: 'overtake', by: 'player' | 'ai', car, other, place }   the human gained (car = human) or lost (other = human) a place
-// { type: 'finish', car, place, time }                       car took the chequered flag
-// { type: 'respawn', car }
+// Key inputs/outputs:
+//  - race.step(dt, input): fixed 1/360 s substeps; input { steer, throttle, brake, handbrake, shiftUp, shiftDown, boost, interact }.
+//  - race.phase: 'formation' -> 'grid' (standing/lemans) -> 'racing' -> 'finished'; race.startLights (0..5), race.time, race.alpha.
+//  - Per-car state: pose/vel/accel, rpm/gear (-1 R, 1..8), assists ({ abs, tc, sc, steerHelp: 0|1|2, autoGears, autoBoost }),
+//    boostEnergy/boostActive, wheels[4], s/d, lap/lapsDone/place/raceDist/sector/gaps/finished/disqualified/ghost/remote,
+//    Le Mans board/runner (race.boardStage(car), race.doorOpen(car)).
+//  - Events (race.events): phase, green, jumpStart ({ car, penalty, dsq? }), doorPrompt, collision, wallHit, wallScrape,
+//    bottom, shift, backfire, sector, lap, overtake, finish, respawn.
 import { clamp, lerp, smoothstep, wrapAngle, mulberry32 } from '../core/math.js';
 import { getTrack } from '../world/track/track.js';
 import { makeCarParams, classParams, SIM_HZ, RAD_TO_RPM } from './params.js';
 import { Car } from './vehicle.js';
-import { buildRacingLine } from './line.js';
+import { RacingLine } from './line.js';
 import { AIDriver } from './ai.js';
 import { AID_PRESETS, aidsPreset } from './aids.js';
-import { ARRIVAL, doorOpenAt, strideLength } from '../world/people/boarding.js';
+import { ARRIVAL, doorOpenAt, strideLength } from '../world/people/rigmath.js';
 
 // aids: the driving-aids preset ('off' | 'medium' | 'full' | 'custom', src/sim/aids.js); abs / tc / sc / steerHelp are its levels 0..2
 const DEFAULT_ASSISTS = { aids: 'full', abs: 2, tc: 2, sc: 2, steerHelp: 2, autoGears: true, autoBoost: true };   // autoBoost: hybrid deploys by itself (Shift still boosts by hand)
@@ -143,7 +52,8 @@ function wake(out, x, y, vLead, vFollow, W, Lc) {
   out.dirty = sv * near * WAKE.dirtyMax * Math.exp(-x / (WAKE.dirtyLen * Lc)) * Math.exp(-0.5 * (y * y) / (sd * sd));
   return out;
 }
-const AI_ASSISTS = { abs: 2, tc: 2, sc: 1, steerHelp: 0, autoGears: true };
+const AI_ASSISTS = Object.freeze({ abs: 2, tc: 2, sc: 1, steerHelp: 0, autoGears: true });
+const SAT_AXES = new Float64Array(8);
 const MARK = 25;       // metres between timing marks used for live gaps
 const ROW_GAP = 14;    // formation: metres between rows (room for a flat-out launch at the green)
 const GRID_LAT = 2.9;  // formation: metres either side of the centreline
@@ -213,7 +123,7 @@ class Race {
     this.h = 1 / (opts.simHz || SIM_HZ);
     this.aiDecim = 4;
     this.paceSpeed = opts.paceSpeed ?? 33;
-    this.formationDistance = opts.formationDistance ?? track.formationDistance ?? 560;
+    this.formationDistance = this._runUpDist = opts.formationDistance ?? track.formationDistance ?? 560;
     this.events = [];
     const models = Array.from({ length: n }, (_, k) => opts.models?.[k] ?? (typeof opts.car === 'object' && opts.car?.class ? opts.car : null));
     const classes = models.map(modelClass);
@@ -231,7 +141,7 @@ class Race {
     // a formation lap ahead of a rolling start: the field sets off just past the line and comes round to it
     if (start === 'formation' && !this.standingStart) this.formationDistance = Math.max(this.formationDistance, track.length - (Math.ceil(n / 2) - 1) * ROW_GAP - 30);
     this.startLights = 0;
-    this.startContacts = 0;         // includes overlaps too light to emit a collision event
+    this._greenDone = false;
     this.lines = new Map();
     // Weather: the tyres' friction on this track as a share of the dry (1 = dry, about 0.8 = wet tyres in the rain).
     // It scales the tyre itself, so the racing line, the rivals' limits and the driving aids all follow it.
@@ -269,7 +179,7 @@ class Race {
       if (!line) {
         const ownClass = cls === classes[ownSlot];
         const representative = ownClass && k !== ownSlot ? wet(makeCarParams(...settings, overrides, physicsDims(models[ownSlot]))) : cp;
-        line = (ownClass && opts.line) || buildRacingLine(track, representative);
+        line = (ownClass && opts.line) || new RacingLine(track, representative);
         this.lines.set(cls, line);
       }
       const car = new Car(track, cp, k, this.events);
@@ -281,7 +191,7 @@ class Race {
       car.slot = k;
       car._humanAssists = Object.assign({}, DEFAULT_ASSISTS);
       if (isPlayer && opts.assists) mergeAssists(car._humanAssists, opts.assists);
-      car.assists = isPlayer ? car._humanAssists : Object.assign({}, AI_ASSISTS);
+      car.assists = isPlayer ? car._humanAssists : AI_ASSISTS;
       const aiGrip = lim.grip * (cp.aiLimit.grip ?? 1);         // (the class's own cornering plan: params aiLimit)
       car.ai = new AIDriver(car, line, {
         skill: isPlayer ? 0.6 : skill, aggression, seed: this.seed + k * 7919, grip: aiGrip, brake: lim.brake,
@@ -448,8 +358,18 @@ class Race {
         state: 'wait', enterT: 0, fireT: 0,
         doorOpen: 0, doorReach: 0, nearDoor: false, doorPrompted: false, auto: false, autoBrake: 6, autoCruise: 2.4,
         dsq: false, dsqClock: 0,
-        entryX: doorX, entryZ: doorZ, entryYaw: doorFaceYaw,
       };
+    }
+  }
+
+  _stepLeMansDsq(c, r, h) {
+    r.dsqClock += h;
+    r.speed = Math.max(0, r.speed - 10 * h);
+    r.accel = 0; r.turnRate = 0;
+    if (c.isPlayer && !c.finished && r.dsqClock > 2.8) {
+      c.finished = true; c.finishTime = Infinity; c.finishPlace = Infinity;
+      this._updateOrder();
+      if (this.humans.every((q) => q.finished)) { this.startLights = 0; this._setPhase('finished'); }
     }
   }
 
@@ -465,16 +385,7 @@ class Race {
       }
       this._doorAnchor(c, r);      // (in case the car was nudged)
 
-      if (r.dsq) {
-        r.dsqClock += h;
-        r.speed = Math.max(0, r.speed - 10 * h);
-        r.accel = 0; r.turnRate = 0;
-        if (c.isPlayer && !c.finished && r.dsqClock > 2.8) {
-          c.finished = true; c.finishTime = Infinity;
-          this._setPhase('finished');
-        }
-        continue;
-      }
+      if (r.dsq) { this._stepLeMansDsq(c, r, h); continue; }
 
       const humanLive = c.isPlayer && !c.aiActive && !c.remote && src !== null;
       if (r.state === 'enter') {
@@ -559,7 +470,6 @@ class Race {
           if (r.nearDoor && this._interactHit) {
             this._interactHit = false;
             r.auto = true; r.nearDoor = false;
-            r.entryX = r.x; r.entryZ = r.z; r.entryYaw = r.yaw;
             // the even braking that stops the runner at the door (a jog's at least, a hard sprint stop at most), and
             // the pace walked up to it from a standstill
             r.autoBrake = clamp(r.speed * r.speed / (2 * Math.max(0.1, r.dDoor - 0.02)), 3.5, 10);
@@ -737,15 +647,10 @@ class Race {
         const fx = -Math.sin(r.yaw), fz = -Math.cos(r.yaw);
         r.x += fx * 0.35; r.z += fz * 0.35;
         pl.disqualified = true; pl.penalty = 9999;
+        this._updateOrder();
         this.events.push({ type: 'jumpStart', car: pl.index, dsq: true, penalty: 0 });
       }
-      if (r.dsq) {
-        r.dsqClock += h;
-        if (!pl.finished && r.dsqClock > 2.8) {
-          pl.finished = true; pl.finishTime = Infinity;
-          this._setPhase('finished');
-        }
-      }
+      if (r.dsq) this._stepLeMansDsq(pl, r, h);
     }
     if (pl && !this.lemans) {            // (Le Mans start: nobody is in the car yet)
       // Holding throttle primes the automatic clutch. Shift-up can release it early.
@@ -762,7 +667,11 @@ class Race {
         pl.step(h);
         pl.collideWalls(h);
         this._collideCars();
-        for (const c of this.cars) if (c !== pl) { c.vel[0] = c.vel[1] = c.vel[2] = 0; c.angVelB[0] = c.angVelB[1] = c.angVelB[2] = 0; }
+        for (const c of this.cars) if (c !== pl) {
+          c.vel[0] = c.vel[1] = c.vel[2] = 0; c.angVelB[0] = c.angVelB[1] = c.angVelB[2] = 0; c.angVel[0] = c.angVel[1] = c.angVel[2] = 0;
+          const loc = c._loc; this.track.locate(c.pos[0], c.pos[2], c.trackHint, loc);
+          c.trackHint = loc.i; c.s = c._sPrev = loc.s; c.d = loc.d;
+        }
       } else {
         const target = lerp(pl.p.idleRpm, pl.p.launchRpm, pl.throttle);
         pl.rpm += (target - pl.rpm) * Math.min(1, h * 9);
@@ -794,15 +703,15 @@ class Race {
       this._prevUp = up;
     }
     if (input && this.playerControl) {
+      const up = !!input.shiftUp, down = !!input.shiftDown;
       const onFoot = this.lemans && this.player.runner && (this.player.runner.state === 'wait' || this.player.runner.state === 'run');
       if (onFoot) {
-        if (input.interact || input.shiftUp) this._interactHit = true;
+        if (input.interact || (up && !this._prevUp)) this._interactHit = true;
       } else {
-        const up = !!input.shiftUp, down = !!input.shiftDown;
         if (up && !this._prevUp) this.player.requestShift(1);
         if (down && !this._prevDown) this.player.requestShift(-1);
-        this._prevUp = up; this._prevDown = down;
       }
+      this._prevUp = up; this._prevDown = down;
     }
     this._input = input || null;
     this.acc += dt;
@@ -813,7 +722,7 @@ class Race {
       this.acc -= h;
       if (++steps >= 48) { this.acc = 0; break; }
     }
-    this._interactHit = false;
+    if (steps > 0) this._interactHit = false;
     this.alpha = this.acc / h;
   }
 
@@ -828,7 +737,7 @@ class Race {
     }
     const evStart = this.events.length;
     // (a formation lap ahead of a rolling start: straight to its last stretch, the usual run-up to the line)
-    if (this.phase === 'formation' && this.start === 'formation') { this._placeRolling(560); for (const c of this.cars) c.ai.syncToCar(); }
+    if (this.phase === 'formation' && this.start === 'formation') { this._placeRolling(this._runUpDist); for (const c of this.cars) c.ai.syncToCar(); }
     let guard = 0;
     while (this.phase === 'formation' && guard++ < 200000) this._fixed(this.h);
     this.events.length = evStart;
@@ -837,9 +746,9 @@ class Race {
   }
 
   _fixed(h) {
-    if (this.standingStart && (this.phase === 'formation' || this.phase === 'grid')) {
+    if (this.standingStart && (this.phase === 'formation' || this.phase === 'grid' || (this.phase === 'finished' && !this._greenDone))) {
       if (this.phase === 'grid') this._gridStep(h);
-      else if (this.control) this._standingFormation(h);
+      else if (this.phase === 'formation' && this.control) this._standingFormation(h);
       this.clock += h;
       return;
     }
@@ -873,7 +782,7 @@ class Race {
       if (this.standingStart && c.aiActive && c.ai.reaction > 0) {
         if (this.time < c.ai.reaction) continue;
         c.ai.reaction = 0;
-        if (this.lemans) this._lemansDriver(c, h * this.aiDecim); else this._launchDriver(c, h * this.aiDecim);
+        if (this.lemans) this._startDriver(c, h * this.aiDecim, true); else this._startDriver(c, h * this.aiDecim, false);
       }
       c.step(h);
       c.collideWalls(h);
@@ -892,43 +801,27 @@ class Race {
       && this.cars[this.order[0]].raceDist < this.grid[0].s + this._launchDist;
   }
 
-  // Le Mans start, an AI driver from its place in the echelon: out of the slot on the diagonal it stands on, into the
-  // lane that clears the noses of the cars still standing, and onto the racing line once the echelon is behind. It
-  // does not pull out into a car already coming by, and follows whoever is ahead in the lane.
-  _lemansDriver(car, dt) {
-    const ai = car.ai, track = this.track, slot = this.grid[car.index], s = car.s, v = car.speed;
-    const past = car.raceDist - this.grid[0].s;                     // metres beyond the front of the echelon
-    if (past > 110) { car._away = true; ai.syncToCar(); ai.update(dt, this.cars); return; }
-    const lane = slot.d + LEMANS.lane, inSlot = car.raceDist - slot.s < 1.5;
-    ai.formD = lerp(lane, car.line.offsetAt(s), smoothstep(15, 110, past));
+  // Standing / Le Mans launch guidance: hold lane (or echelon exit lane) and leave room for cars ahead.
+  _startDriver(car, dt, lemans) {
+    const ai = car.ai, track = this.track, s = car.s, v = car.speed;
+    let slot = null, lane = 0, inSlot = false;
+    if (lemans) {
+      slot = this.grid[car.index];
+      const past = car.raceDist - this.grid[0].s;
+      if (past > 110) { car._away = true; ai.syncToCar(); ai.update(dt, this.cars); return; }
+      lane = slot.d + LEMANS.lane; inSlot = car.raceDist - slot.s < 1.5;
+      ai.formD = lerp(lane, car.line.offsetAt(s), smoothstep(15, 110, past));
+    }
     let target = 0.88 * car.line.speedAt(s + v * 0.6, ai.profile);
-    const lo = Math.min(car.d, ai.formD), hi = Math.max(car.d, ai.formD);
+    const lo = lemans ? Math.min(car.d, ai.formD) : ai.formD, hi = lemans ? Math.max(car.d, ai.formD) : ai.formD;
     for (const o of this.cars) {
       if (o === car) continue;
-      const moving = !o.board || (o.runner ? (!o.disqualified && o.runner.state === 'away') : this.time >= o.board.end) ? Math.max(0, o.forwardSpeed) : -1;      // (-1: still standing in its slot)
+      const moving = !lemans || !o.board || (o.runner ? (!o.disqualified && o.runner.state === 'away') : this.time >= o.board.end) ? Math.max(0, o.forwardSpeed) : -1;
       const ds = track.deltaS(s, o.s), reach = (car.p.width + o.p.width) * 0.5 + 0.45;
       if (inSlot && moving > 2 && ds < 6 && ds > -(12 + 1.4 * moving) && o.d > slot.d + 1.2 && o.d < lane + 3.2) { target = 0; break; }
       if (moving < 0 || ds <= 0 || ds > 90 || o.d < lo - reach || o.d > hi + reach) continue;
       const gap = ds - car.p.halfExtents[2] - o.p.halfExtents[2] - 2;
       target = Math.min(target, moving + Math.min(gap * 1.8, 9));
-    }
-    ai.formSpeed = Math.max(0, target);
-    ai.launching = true;
-    ai.update(dt, this.cars);
-    ai.launching = false;
-  }
-
-  _launchDriver(car, dt) {
-    // Hold the staggered lanes through the dense launch. Use the class speed profile
-    // and leave room for the next car in the lane to brake, including a human still on the grid.
-    const ai = car.ai, track = this.track, s = car.s, v = car.speed;
-    let target = 0.88 * car.line.speedAt(s + v * 0.6, ai.profile);
-    for (const ahead of this.cars) {
-      const ds = track.deltaS(s, ahead.s);
-      if (ds <= 0 || ds > 90 || Math.abs(ahead.d - ai.formD) > (car.p.width + ahead.p.width) * 0.5 + 0.45) continue;
-      const gap = ds - car.p.halfExtents[2] - ahead.p.halfExtents[2] - 2;
-      const aheadSpeed = Math.max(0, ahead.forwardSpeed);
-      target = Math.min(target, aheadSpeed + Math.min(gap * 1.8, 9));
     }
     ai.formSpeed = Math.max(0, target);
     ai.launching = true;
@@ -987,8 +880,8 @@ class Race {
       if (rb > 0 && pl && ai.mode === 'race') ai.pace = clamp(1 - rb * 0.03 * clamp((c.raceDist - pl.raceDist) / 400, -1, 1), 0.96, 1);   // never past the driver's own limit
       // opening corners: the pack is two-wide, so everyone leaves extra margin for the first half minute
       ai.caution = this.phase === 'racing' ? clamp(1 - (this.time - 12) / 22, 0, 1) : 0;
-      if (this.lemans && !c._away) this._lemansDriver(c, dt);
-      else if (launching) this._launchDriver(c, dt);
+      if (this.lemans && !c._away) this._startDriver(c, dt, true);
+      else if (launching) this._startDriver(c, dt, false);
       else ai.update(dt, cars);
       if (ai.wantsRespawn && this.phase !== 'formation') this.respawn(c);
     }
@@ -1033,6 +926,7 @@ class Race {
     const cars = this.cars, order = this.order;
     order.sort((a, b) => {
       const A = cars[a], B = cars[b];
+      if (A.disqualified !== B.disqualified) return A.disqualified ? 1 : -1;
       if (A.finished || B.finished) {
         if (A.finished && B.finished) return A.finishPlace - B.finishPlace;
         return A.finished ? -1 : 1;
@@ -1099,9 +993,10 @@ class Race {
     const bfx = B.fwd[0] / l, bfz = B.fwd[2] / l, brx = -bfz, brz = bfx;
     // separating axis test over the four face normals
     let minO = 1e9, nx = 0, nz = 0;
-    const axes = [afx, afz, arx, arz, bfx, bfz, brx, brz];
+    SAT_AXES[0] = afx; SAT_AXES[1] = afz; SAT_AXES[2] = arx; SAT_AXES[3] = arz;
+    SAT_AXES[4] = bfx; SAT_AXES[5] = bfz; SAT_AXES[6] = brx; SAT_AXES[7] = brz;
     for (let k = 0; k < 8; k += 2) {
-      const ax = axes[k], az = axes[k + 1];
+      const ax = SAT_AXES[k], az = SAT_AXES[k + 1];
       const ra = hz * Math.abs(afx * ax + afz * az) + hx * Math.abs(arx * ax + arz * az);
       const rb = bz * Math.abs(bfx * ax + bfz * az) + bx * Math.abs(brx * ax + brz * az);
       const dist = dx * ax + dz * az;
@@ -1109,7 +1004,6 @@ class Race {
       if (o <= 0) return;
       if (o < minO) { minO = o; const sgn = dist >= 0 ? 1 : -1; nx = sgn * ax; nz = sgn * az; }
     }
-    if (this._launching) this.startContacts++;
     // contact point: mean of the corners of each box that lie inside the other
     let cx = 0, cz = 0, cnt = 0;
     for (let k = 0; k < 4; k++) {
@@ -1175,7 +1069,7 @@ class Race {
           }
           this._green(h * frac);
         }
-        const t = Math.max(0, t0 + h * frac);
+        const t = Math.max(0, (car.remote ? t0 : this.time) + h * frac);
         car.crossings++;
         if (car.crossings > car._maxCross) {
           car._maxCross = car.crossings;
@@ -1185,7 +1079,7 @@ class Race {
       } else if (crossed === -1) car.crossings--;
       else if (ds > 0 && car.lap >= 1 && !car.finished) {
         if (car.sector === 0 && sPrev < S1 && sNow >= S1) this._sectorDone(car, 0, t0 + h * (S1 - sPrev) / ds);
-        else if (car.sector === 1 && sPrev < S2 && sNow >= S2) this._sectorDone(car, 1, t0 + h * (S2 - sPrev) / ds);
+        if (car.sector === 1 && sPrev < S2 && sNow >= S2) this._sectorDone(car, 1, t0 + h * (S2 - sPrev) / ds);
       }
       car.raceDist = (car.crossings - 1) * L + sNow;
       if (this.phase !== 'formation') {
@@ -1232,6 +1126,7 @@ class Race {
   }
 
   _green(dtIntoStep) {
+    this._greenDone = true;
     this.time = this.standingStart ? 0 : -dtIntoStep;
     this.timeToGreen = 0;
     this.startLights = 0;
@@ -1321,6 +1216,8 @@ class Race {
     car.reset(s, d, v);
     car._sPrev = car.s;
     car.ghost = 2.5;
+    car._away = true;
+    if (car.runner) { car.runner.state = 'away'; car.runner.doorOpen = 0; }
     car.respawns = (car.respawns || 0) + 1;      // (so a host sees a remote car's jump as a respawn)
     car.ai.syncToCar();
     car.ai.thrOut = 0; car.ai.brkOut = 0; car.ai.steerOut = 0;

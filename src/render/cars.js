@@ -1,17 +1,57 @@
 // Car renderer: the field is drawn as instanced draws (bodies, wheels) per CarModel and level of detail (models live in
 // the car slot, src/world/carslot.js), plus a soft contact-occlusion decal under each car.
 import { gpu, shader, renderPipeline, buffer, vertexBuffer, texture, mipCount, sampler, bindGroup, fullscreenPipeline, downsampleMips, WGSL_DOWN_COLOR } from '../gpu/device.js';
-import { V, WGSL_VIEW, WGSL_COMMON, WGSL_GBUFFER, WGSL_FRAME_BINDINGS, frameBindGroupLayout, gbufferTargets, transparentTargets, DEPTH_READ, DEPTH_MAIN, depthShadow, shadowPrimitive, VERTEX_LAYOUT, MODEL, GBUFFER_FORMATS, DEPTH_FORMAT, WGSL_WET } from './common.js';
-import { WGSL_CAR_LENSES } from './carlenses.js';
-import { MeshBuilder, uploadIndices } from './mesh.js';
+import { V, WGSL_VIEW, WGSL_COMMON, WGSL_GBUFFER, WGSL_FRAME_BINDINGS, frameBindGroupLayout, gbufferTargets, transparentTargets, DEPTH_READ, DEPTH_MAIN, depthShadow, shadowPrimitive, VERTEX_LAYOUT, MODEL, GBUFFER_FORMATS, DEPTH_FORMAT, WGSL_WET, MeshBuilder, uploadIndices } from './common.js';
 import { ZONE, AERO_CHANNELS, RIG_CHANNELS, driverHeadRig } from '../world/carslot.js';
 import { sphereInFrustum, clamp, saturate } from '../core/math.js';
 import { F1_2030 } from '../sim/params.js';
 import { buildCarBlas, CAR_BLAS_LIMIT } from './rtscene.js';
-import { carLod, buildCarLods, wheelCylinder } from './carlod.js';
-import { LodFades } from './lod.js';
+import { carLod, buildCarLods, wheelCylinder, LodFades } from './carlod.js';
 import { MIRROR_RGB, MIRROR_RUNS } from './mirrors.js';
 import { wiperPeriod, wiperProfileWgsl } from './windscreen.js';
+
+// Forward optical pass for exterior glazing canopies and polycarbonate lamp covers.
+const WGSL_CAR_LENSES = /* wgsl */`
+${WGSL_VIEW}
+${WGSL_COMMON}
+${WGSL_GBUFFER}
+@group(0) @binding(0) var<uniform> view: View;
+@group(0) @binding(1) var sky: texture_cube<f32>;
+@group(0) @binding(2) var opticalSampler: sampler;
+struct LensIn {
+  @location(0) pos: vec3f, @location(1) normal: vec4f,
+  @location(3) color: vec4f,
+  @location(4) m0: vec4f, @location(5) m1: vec4f, @location(6) m2: vec4f,
+  @location(7) p0: vec4f, @location(8) p1: vec4f, @location(9) p2: vec4f,
+}
+struct LensV {
+  @builtin(position) pos: vec4f, @location(0) world: vec3f, @location(1) n: vec3f,
+  @location(2) cur: vec4f, @location(3) prev: vec4f,
+  @location(4) @interpolate(flat) zone: u32,
+}
+@vertex fn vs(v: LensIn) -> LensV {
+  let p = vec4f(v.pos, 1.0);
+  let wp = vec3f(dot(v.m0, p), dot(v.m1, p), dot(v.m2, p));
+  let pp = vec3f(dot(v.p0, p), dot(v.p1, p), dot(v.p2, p));
+  let n = vec3f(dot(v.m0.xyz, v.normal.xyz), dot(v.m1.xyz, v.normal.xyz), dot(v.m2.xyz, v.normal.xyz));
+  return LensV(view.viewProj * vec4f(wp, 1), wp, n, view.viewProjNJ * vec4f(wp, 1), view.prevViewProjNJ * vec4f(pp, 1), u32(round(v.color.g * 255.0)));
+}
+struct LensOut { @location(0) color: vec4f, @location(1) velocity: vec4f, @location(2) mask: vec4f }
+@fragment fn fs(v: LensV) -> LensOut {
+  let eye = normalize(view.camPos.xyz - v.world);
+  let n = normalize(v.n);
+  let r = reflect(-eye, n);
+  let nv = clamp(dot(n, eye), 0.0, 1.0);
+  let isCanopy = v.zone == ${ZONE.GLASS}u;
+  let f0 = select(0.0387, 0.0426, isCanopy);
+  let f = f0 + (1.0 - f0) * pow(1.0 - nv, 5.0);
+  let env = textureSampleLevel(sky, opticalSampler, r, 0.35).rgb;
+  let sun = pow(max(0.0, dot(r, view.sunDir.xyz)), 1700.0) * view.sunDir.w;
+  let colour = (env + view.sunColor.rgb * (sun * 0.012)) * f;
+  let transmission = select(1.0, pow(0.81, 1.0 / max(nv, 0.25)), isCanopy);
+  let opacity = 1.0 - (1.0 - f) * transmission;
+  return LensOut(vec4f(hdr3(colour * view.preExp.x), opacity), vec4f(velocityFrom(v.cur, v.prev), 0.0, opacity), vec4f(0.0, sat(f * 1.4) * 0.55, 0.0, 0.0));
+}`;
 
 const IF = 48;                 // floats per instance: 3x4 world rows, 3x4 previous rows, two parameter vectors, aero channels, three rig vectors
 const DISPLAY_SIZE = [512, 304];
@@ -837,8 +877,9 @@ class Cars {
     this.wheelBuf = buffer('wheel-instances', this.wheels.byteLength, usage);
     // copies of the instances of cars fading out of a LOD, drawn with the outgoing mesh (prepare, draw)
     this.bodyFade = new Float32Array(this.body.length); this.wheelFade = new Float32Array(this.wheels.length);
-    this.bodyFadeBuf = buffer('car-instances-fade', this.body.byteLength, usage);
-    this.wheelFadeBuf = buffer('wheel-instances-fade', this.wheels.byteLength, usage);
+    const fadeUsage = GPUBufferUsage.VERTEX | GPUBufferUsage.COPY_DST;
+    this.bodyFadeBuf = buffer('car-instances-fade', this.body.byteLength, fadeUsage);
+    this.wheelFadeBuf = buffer('wheel-instances-fade', this.wheels.byteLength, fadeUsage);
     this.liveryBuf = buffer('car-liveries', this.liveries.byteLength, GPUBufferUsage.COPY_DST | GPUBufferUsage.STORAGE);
     const layout = d.createPipelineLayout({ bindGroupLayouts: [frameBindGroupLayout()] });
     const tex = (binding) => ({ binding, visibility: GPUShaderStage.FRAGMENT, texture: { sampleType: 'float', viewDimension: '2d' } });
@@ -919,7 +960,9 @@ class Cars {
       ]);
       const { min, max } = body[0];
       const radius = Math.max(3.2, Math.hypot(Math.max(-min[0], max[0]), Math.max(0.55 - min[1], max[1] - 0.55), Math.max(-min[2], max[2])));
-      const optics = [m.glazing, m.lampCovers].filter(p => p?.indices.length).map((p, i) => toMesh(p, tag + '-glass-' + i));
+      const optics = [];
+      if (m.glazing?.indices.length) optics.push({ ...toMesh(m.glazing, tag + '-glass-0'), canopy: true });
+      if (m.lampCovers?.indices.length) optics.push({ ...toMesh(m.lampCovers, tag + '-glass-1'), canopy: false });
       // Index-only cockpit glazing subset (reusing existing vertex buffer — zero car mesh geometry edits)
       // Strictly filter to exterior canopy/windscreen glazing, excluding interior wheel LCD / mirror cover glass!
       let cockpitGlass = null;
@@ -974,11 +1017,6 @@ class Cars {
   }
 
   setModel(i, idx) { this.modelIndex[i] = clamp(idx | 0, 0, this.models.length - 1); }
-  // Legacy game hook. Every model now stays in the reflection atlas, so switching the lead car needs no rebind.
-  setActiveBlas(idx) {
-    this.model = this.models[clamp(idx | 0, 0, this.models.length - 1)];
-    return false;
-  }
 
   // Linear RGB colours; an optional fourth component sets clearcoat strength (defaults to 1).
   setLiveryColors(i, colors4, tyreColor) {
@@ -1105,7 +1143,7 @@ class Cars {
   // up the car's own axis, the body's radius and room for the wheels and moving aero (renderer._dynamicFootprints)
   shadowSpheres(out) {
     const B = this.body;
-    for (let i = 0; i < this.count; i++) {
+    for (let i = 0; i < this.visible; i++) {
       const o = i * IF, r = (this.slots?.[this.modelIndex[i]]?.radius ?? 3.2) + 0.75;
       out.push(B[o + 3] + B[o + 1] * 0.55, B[o + 7] + B[o + 5] * 0.55, B[o + 11] + B[o + 9] * 0.55, r);
     }
@@ -1121,7 +1159,7 @@ class Cars {
     const focal = view.proj[5] * 0.5;
     const visualPx = focal * Math.max(renderer.outH, view.height), shadowScale = focal * view.height / 480;
     const cx = view.pos[0], cy = view.pos[1], cz = view.pos[2];
-    const dt = view.data[V.camFwd + 3], snapAll = renderer.resetHistory;
+    const dt = Number.isFinite(renderer.dt) ? renderer.dt : view.data[V.camFwd + 3], snapAll = renderer.resetHistory;
     this.fadeList.length = 0;
     for (let i = 0; i < this.visible; i++) {
       const o = i * IF, radius = B[o + 25];
@@ -1147,7 +1185,7 @@ class Cars {
   prepare(renderer, view, enc) {
     const q = gpu.device.queue;
     // Smooth continuous per-car wiper phase integration (respects dt=0 pause & snaps prev=cur on history reset)
-    const rain = renderer.rain || 0, rawDt = view.data[V.camFwd + 3];
+    const rain = renderer.rain || 0, rawDt = Number.isFinite(renderer.dt) ? renderer.dt : view.data[V.camFwd + 3];
     const dt = Number.isFinite(rawDt) ? Math.min(Math.max(rawDt, 0), 0.05) : 1 / 60;
     const omega = rain >= 0.02 ? (2 * Math.PI) / wiperPeriod(rain) : 0;
     const snap = !!renderer.resetHistory;
@@ -1240,7 +1278,6 @@ class Cars {
     if (!slot?.cockpitGlass || !c?.glass) return null;
     return { mesh: slot.cockpitGlass, bodyBuf: this.bodyBuf, instance: i, glass: c.glass, curve: c.curve };
   }
-  airShapeOf() { return null; }
 
   hasGlazing() {
     const runs = this.runs?.[0];
@@ -1261,7 +1298,7 @@ class Cars {
     }
     let bound = false;
     for (let r = 0; r < runs.length; r += 3) {
-      const optics = this.slots[Math.floor(runs[r] / 3)].optics;
+      const mi = Math.floor(runs[r] / 3), optics = this.slots[mi].optics;
       if (!optics.length) continue;
       if (!bound) {
         pass.setPipeline(this.lensPipeline);
@@ -1269,10 +1306,19 @@ class Cars {
         pass.setVertexBuffer(1, this.bodyBuf);
         bound = true;
       }
+      const start = runs[r + 1], count = runs[r + 2];
+      const cutInterior = this.interior >= start && this.interior < start + count && this.models[mi].interiorCut;
       for (const mesh of optics) {
         pass.setVertexBuffer(0, mesh.vb);
         pass.setIndexBuffer(mesh.ib, mesh.indexFormat);
-        pass.drawIndexed(mesh.indexCount, runs[r + 2], 0, 0, runs[r + 1]);
+        // Skip interior car's laminated canopy mesh so its inward-facing inner pane never obscures the cockpit camera.
+        if (mesh.canopy && cutInterior) {
+          const before = this.interior - start, after = start + count - this.interior - 1;
+          if (before > 0) pass.drawIndexed(mesh.indexCount, before, 0, 0, start);
+          if (after > 0) pass.drawIndexed(mesh.indexCount, after, 0, 0, this.interior + 1);
+        } else {
+          pass.drawIndexed(mesh.indexCount, count, 0, 0, start);
+        }
       }
     }
   }

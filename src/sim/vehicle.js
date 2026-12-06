@@ -2,12 +2,11 @@
 // spin solver, engine + hybrid motor in the gearbox + sequential gearbox + limited-slip diff, active aero, assists.
 // Pure JS, allocation-free per step. Body frame: +X right, +Y up, -Z forward, origin at the CG.
 // World: +Y up, X east, Z south. Wheel order: FL, FR, RL, RR. Steering angle is positive to the RIGHT.
-import { clamp, saturate, smoothstep, lerp, sign, quat, mulberry32 } from '../core/math.js';
+import { clamp, saturate, smoothstep, lerp, quat, mulberry32 } from '../core/math.js';
 import { SURF } from '../world/track/track.js';
 import { G, AIR_DENSITY, RAD_TO_RPM, engineTorque, motorAxleTorque, brakePressureAt, brakePedalDemand, gearForSpeed, aeroHoldTrim, aeroClA, aeroCdA, aeroDownforce } from './params.js';
-import { SURFACE, makeTire, tireForce, tireMu, surfaceSink } from './tire.js';
-import { applyAids, aidSteerLimit } from './aids.js';
-import { autoDeploy } from './energy.js';
+import { SURFACE, makeTire, tireForce, tireMu, driveRatio, surfaceSink } from './tire.js';
+import { applyAids } from './aids.js';
 
 const RPM = 1 / RAD_TO_RPM;      // rpm -> rad/s
 const KAPPA_MAX = 2.5, BETA_MAX = 3.0;
@@ -218,7 +217,29 @@ class Car {
     }
   }
 
-  steerLimit(u) { return aidSteerLimit(this, u); }
+  // Automatic hybrid deployment (0..1 of map power): spends where L / (m u^3) beats a charge-dependent threshold,
+  // capped to the rear tyres' traction margin beyond full-throttle engine drive.
+  _autoDeploy(scale = 1) {
+    const E = this.boostEnergy;
+    if (!(E > 0)) return 0;
+    let cap = this._tcCap;
+    if (!(cap > 0)) {
+      const W = this.wheels, mean = 0.5 * (Math.max(0, W[2].load) + Math.max(0, W[3].load));
+      cap = 0;
+      for (let i = 2; i < 4; i++) {
+        const w = W[i]; if (!(w.load > 0)) continue;
+        cap += tireMu(this.tire, w.load) * SURFACE[w.surface].mu * w.gripScale * this.gripScale * driveRatio(this.tire, mean) * w.load;
+      }
+    }
+    const motor = scale * this._driveDemand(0, 1);
+    const room = motor > 0 ? saturate((0.97 * cap - this._driveDemand(1, 0)) / motor) : 0;
+    const traction = Math.min(room, smoothstep(0.7, 0.9, this.tcF ?? 1));
+    if (!this.line || this.s === undefined) return traction;
+    const q = (1 - E) / E, threshold = this.p.deploy.value * q * q;
+    if (!(threshold > 0)) return traction;
+    const u = Math.max(this.forwardSpeed, 20);
+    return traction * smoothstep(0.75, 1.25, this.line.runAt(this.s) * 1e6 / (this.p.mass * u * u * u) / threshold);
+  }
 
   _latGrip(v) { const p = this.p, df = aeroDownforce(p, v); return tireMu(this.tire, (p.mass * G + df) / 4) * 0.96 * (G + df / p.mass); }
   // Grip multiplier of the surface under the car (mean over the wheels on the ground; 1 = asphalt), cornering ease included.
@@ -302,7 +323,7 @@ class Car {
     if (over > 0) Fsp += p.bumpStopK * over * (1 + over / 0.01);
     // digressive damper, linearised about the current velocity for an implicit step
     const knee = p.damperKnee, cl = w.damper, ch = w.damper * p.damperHigh;
-    const Fd = av <= knee ? cl * v : sign(v) * (cl * knee + ch * (av - knee));
+    const Fd = av <= knee ? cl * v : Math.sign(v) * (cl * knee + ch * (av - knee));
     const ce = av <= knee ? cl : ch;
     const ct = w.contact ? p.tyreDamp : 0;
     const Fnet = w.tyreF - Fsp - Fd - mu * gAx;
@@ -391,14 +412,13 @@ class Car {
     const f1 = p.carClass === 'f1', autoMode = A.autoBoost !== false;
     this.overtakeEligible = f1 && (!this.ai || this.ai.mode === 'race');
     const manual = (!f1 || this.overtakeEligible) && !!inp.boost;
-    const overtake = f1 && manual;
     const hasCharge = this.boostUnlimited || this.boostEnergy > 0;
     const deploy = this.gear > 0 && (manual || autoMode || p.autoBoostPower > 0) && thr > 0 && brk < 0.03 && !hb && hasCharge;
     const mapScale = !autoMode && p.autoBoostPower > 0 ? p.autoBoostPower / p.boostPower : 1;   // the map's share
     let demand = 0;
     if (deploy && !(f1 && p.partThrottleHarvest && thr < 0.9)) {      // F1 part throttle: harvesting, not deploying
       if (manual) demand = thr;
-      else if (thr >= 0.9) demand = thr * mapScale * (this.boostUnlimited ? 1 : autoDeploy(this, this.line, mapScale));
+      else if (thr >= 0.9) demand = thr * mapScale * (this.boostUnlimited ? 1 : this._autoDeploy(mapScale));
     }
     if (deploy) {
       this.boostLevel += (demand - this.boostLevel) * E.k12;
@@ -455,13 +475,9 @@ class Car {
     if (dt !== this._dt) this._setDt(dt);
     const p = this.p, track = this.track, T = this.tire, tt = p.tire, tf = this._tf;
     const pos = this.pos, vel = this.vel, q = this.quat, wb = this.angVelB, W = this.wheels;
-    const qx = q[0], qy = q[1], qz = q[2], qw = q[3];
-    const r00 = 1 - 2 * (qy * qy + qz * qz), r01 = 2 * (qx * qy - qw * qz), r02 = 2 * (qx * qz + qw * qy);
-    const r10 = 2 * (qx * qy + qw * qz), r11 = 1 - 2 * (qx * qx + qz * qz), r12 = 2 * (qy * qz - qw * qx);
-    const r20 = 2 * (qx * qz - qw * qy), r21 = 2 * (qy * qz + qw * qx), r22 = 1 - 2 * (qx * qx + qy * qy);
-    const wx = r00 * wb[0] + r01 * wb[1] + r02 * wb[2];
-    const wy = r10 * wb[0] + r11 * wb[1] + r12 * wb[2];
-    const wz = r20 * wb[0] + r21 * wb[1] + r22 * wb[2];
+    const R = this.right, U = this.up, F = this.fwd, wv = this.angVel;
+    const r00 = R[0], r10 = R[1], r20 = R[2], r01 = U[0], r11 = U[1], r21 = U[2], r02 = -F[0], r12 = -F[1], r22 = -F[2];
+    const wx = wv[0], wy = wv[1], wz = wv[2];
     const vx = vel[0], vy = vel[1], vz = vel[2];
     const vbx = r00 * vx + r10 * vy + r20 * vz;      // right
     const vbz = r02 * vx + r12 * vy + r22 * vz;      // back
@@ -674,7 +690,7 @@ class Car {
     // does. Eased in and out, faded away at low speed, backed off (like the engine braking above) when it starts
     // to drag the rear tyres towards their slip peak, and absent once the store is full.
     const liftWant = gear > 0 && this._thr < 0.02 && this._brk < 0.01 && !(this._hb > 0) && this.motorPower < 1000 && wRL.onGround && wRR.onGround ? 1 : 0;
-    this.liftRegen += (liftWant - this.liftRegen) * this._e.k12;
+    this.liftRegen = this._brk >= 0.01 ? 0 : this.liftRegen + (liftWant - this.liftRegen) * this._e.k12;
     let liftTorque = 0;
     if (p.liftRegen > 0 && this.liftRegen > 0.01 && u > p.liftRegenMinSpeed) {
       const budget = Math.min(p.regenPower * p.liftRegen, (1 - this.boostEnergy) * p.boostCapacity / (dt * p.regenEff));
@@ -797,7 +813,7 @@ class Car {
     if (u > 1) {
       const yawK = 1 / (1 + 8 * (vbx * vbx) / (u * u + 100));
       this._rideK = clamp(1 + A.rideSens * (cf + cr) * 0.5, 0.92, 1.1);          // downforce gain from the ride height
-      DF = qd * aeroClA(p, ae.trim, u) * this._rideK * (1 - (this.dirtyAir || 0)) * yawK;   // dirty air: share of downforce lost in the wake of cars ahead (race.js wake())
+      DF = qd * aeroClA(p, ae.trim) * this._rideK * (1 - (this.dirtyAir || 0)) * yawK;   // dirty air: share of downforce lost in the wake of cars ahead (race.js wake())
       const bal = clamp(A.balance + A.pitchSens * (cf - cr) + ae.airBrake * p.activeAero.airBrakeBalance, 0.3, 0.6);
       fby = -DF;
       tbx += DF * (p.b * (1 - bal) - p.a * bal);
@@ -855,6 +871,7 @@ class Car {
     wb[0] = ox + dt * (tx - oy * oz * (I[2] - I[1])) / I[0];
     wb[1] = oy + dt * (ty - oz * ox * (I[0] - I[2])) / I[1];
     wb[2] = oz + dt * (tz - ox * oy * (I[1] - I[0])) / I[2];
+    const qx = q[0], qy = q[1], qz = q[2], qw = q[3];
     const hx = 0.5 * dt * wb[0], hy = 0.5 * dt * wb[1], hz = 0.5 * dt * wb[2];
     let nqx = qx + qw * hx + qy * hz - qz * hy;
     let nqy = qy + qw * hy + qz * hx - qx * hz;
@@ -965,10 +982,9 @@ class Car {
     const slow = !this.startPhase && onTrack && this.speed < 20 / 3.6;
     let want = 0;
     if (this._wetSafetyLight() || slow) want = 1;
-    else if (gear > 0 && this.input.throttle > 0.95 && this.shiftTimer <= 0) {
+    else if (gear > 0 && this.input.throttle > 0.95 && this._brk < 0.02 && this.shiftTimer <= 0) {
       const permitted = this.overtake === 2 || this.assists.autoBoost !== false ? p.boostPower : p.autoBoostPower;
-      if (this.regenPower > 1000) want = 2;
-      else if (this.motorPower < 1000) want = 4;
+      if (this.motorPower < 1000) want = 4;
       else if (this.motorPower < permitted * 0.95) want = 3;
     }
     this._lampHeld += dt;

@@ -63,9 +63,7 @@ body { margin: 0; padding: 0; background: var(--night); color: var(--ink); font-
 [hidden] { display: none !important; }
 #stage { position: fixed; inset: 0; background: var(--night); }
 #gfx { display: block; width: 100%; height: 100%; }
-#ui { position: fixed; inset: 0; pointer-events: none;
-  padding-left: max(16px, env(safe-area-inset-left, 0px)); padding-right: max(16px, env(safe-area-inset-right, 0px));
-  padding-block: max(16px, env(safe-area-inset-top, 0px)) max(16px, env(safe-area-inset-bottom, 0px)); }
+#ui { position: fixed; inset: 0; pointer-events: none; }
 #diag { position: absolute; left: 16px; top: 16px; max-width: min(92%, 900px); max-height: 90%; overflow: auto; margin: 0;
   font: 12px/1.45 ui-monospace, Consolas, monospace; color: var(--ink); background: rgba(7, 10, 18, .82);
   padding: 12px 14px; border-radius: 6px; white-space: pre-wrap; pointer-events: auto; }

@@ -1,9 +1,8 @@
 // Skinned driver & helmet renderer: draws up to 20 racing drivers (MakeHuman CC0 FIA 8856-2018 suit/gloves/boots +
 // VTX F1 helmet) for the Le Mans start sprint, cockpit entry, and live driving in both LMH and F1 cockpits.
 import { gpu, shader, renderPipeline, buffer, vertexBuffer } from '../gpu/device.js';
-import { WGSL_VIEW, WGSL_COMMON, WGSL_GBUFFER, WGSL_FRAME_BINDINGS, frameBindGroupLayout, gbufferTargets, DEPTH_MAIN, depthShadow, shadowPrimitive, MODEL } from './common.js';
-import { uploadIndices } from './mesh.js';
-import { PZONE } from '../world/people/zones.js';
+import { WGSL_VIEW, WGSL_COMMON, WGSL_GBUFFER, WGSL_FRAME_BINDINGS, frameBindGroupLayout, gbufferTargets, DEPTH_MAIN, depthShadow, shadowPrimitive, MODEL, uploadIndices } from './common.js';
+import { PZONE } from '../world/people/assets.js';
 import { BONE_COUNT, BONE } from '../world/people/rig.js';
 import { sphereInFrustum, clamp } from '../core/math.js';
 
@@ -499,10 +498,14 @@ class People {
   }
 
   get dynamicShadow() { return true; }
-  // Bounding spheres (x, y, z, r, pushed onto out) of the drawn figures: about the hips, wide enough for a running
-  // stride and raised arms (renderer._dynamicFootprints)
-  shadowSpheres(out) {
-    for (let i = 0; i < this.visible; i++) out.push(this.roots[i * 3], this.roots[i * 3 + 1] + 0.85, this.roots[i * 3 + 2], 1.5);
+  // Bounding spheres (x, y, z, r) of visible drawn figures for near cached shadow cascades only (people skip v > 2).
+  shadowSpheres(out, cascade = 0) {
+    if (cascade >= 2) return;
+    for (let i = 0; i < this.visible; i++) {
+      const mo = i * META_FLOATS;
+      const bv = this.meta[mo + 13] > 0.5, hv = this.meta[mo + 14] > 0.5 && this.meta[mo + 12] < 0.5;
+      if (bv || hv) out.push(this.roots[i * 3], this.roots[i * 3 + 1] + 0.85, this.roots[i * 3 + 2], 1.5);
+    }
   }
 
   prepare(renderer, view) {
@@ -550,25 +553,6 @@ class People {
           if (L && rh[L - 2] + rh[L - 1] === i) rh[L - 1]++; else rh.push(i, 1);
         }
       }
-    }
-  }
-
-  // The figures another view sees (a mirror's, mirrors.js), culled as prepare culls the main view's, into the runs of
-  // view index v (past the main view and the cascades).
-  cullView(view, v) {
-    if (!this.runsBody) return;
-    const rb = this.runsBody[v] ??= [], rh = this.runsHelm[v] ??= [];
-    rb.length = 0; rh.length = 0;
-    const pl = view.planes, pc = view.planeCount, cx = view.pos[0], cy = view.pos[1], cz = view.pos[2];
-    for (let i = 0; i < this.visible; i++) {
-      const mo = i * META_FLOATS;
-      const bv = this.meta[mo + 13] > 0.5, hv = this.meta[mo + 14] > 0.5 && this.meta[mo + 12] < 0.5;
-      if (!bv && !hv) continue;
-      const rx = this.roots[i * 3], ry = this.roots[i * 3 + 1] + 0.85, rz = this.roots[i * 3 + 2];
-      const dist = Math.hypot(rx - cx, ry - cy, rz - cz);
-      if (dist > BODY_MAX_DIST || !sphereInFrustum(pl, pc, rx, ry, rz, 1.45)) continue;
-      if (bv) { const L = rb.length; if (L && rb[L - 2] + rb[L - 1] === i) rb[L - 1]++; else rb.push(i, 1); }
-      if (hv && dist <= HELMET_MAX_DIST) { const L = rh.length; if (L && rh[L - 2] + rh[L - 1] === i) rh[L - 1]++; else rh.push(i, 1); }
     }
   }
 

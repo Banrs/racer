@@ -37,6 +37,7 @@ class Socket extends EventEmitter {
   terminate() { this.sock.destroy(); }
 
   _frame(op, body) {
+    if (this.readyState !== OPEN || !this.sock.writable) return;
     const n = body.length, head = n < 126 ? Buffer.from([0x80 | op, n]) : n < 65536 ? Buffer.alloc(4) : Buffer.alloc(10);
     if (n >= 126) {
       head[0] = 0x80 | op;
@@ -52,7 +53,7 @@ class Socket extends EventEmitter {
       const fin = b[0] & 0x80, op = b[0] & 0x0f, masked = b[1] & 0x80;
       let n = b[1] & 0x7f, at = 2;
       if (n === 126) { if (b.length < 4) return; n = b.readUInt16BE(2); at = 4; } else if (n === 127) { if (b.length < 10) return; n = Number(b.readBigUInt64BE(2)); at = 10; }
-      if (!masked || n > this.maxPayload) { this.terminate(); return; }   // clients must mask
+      if (!masked || n > this.maxPayload || (op >= 8 && (!fin || n > 125))) { this.terminate(); return; }   // clients must mask; control frames unfragmented & <=125 B
       if (b.length < at + 4 + n) return;
       const mask = b.subarray(at, at + 4), body = Buffer.from(b.subarray(at + 4, at + 4 + n));
       for (let i = 0; i < n; i++) body[i] ^= mask[i & 3];
@@ -60,8 +61,10 @@ class Socket extends EventEmitter {
       if (op === 8) { this.close(); return; }
       if (op === 9) { this._frame(10, body); continue; }
       if (op === 10) continue;
-      if (op === 1 || op === 2) this.parts = { binary: op === 2, list: [body], size: n };
-      else if (op === 0 && this.parts) { this.parts.list.push(body); this.parts.size += n; }
+      if (op === 1 || op === 2) {
+        if (this.parts) { this.terminate(); return; }
+        this.parts = { binary: op === 2, list: [body], size: n };
+      } else if (op === 0 && this.parts) { this.parts.list.push(body); this.parts.size += n; }
       else { this.terminate(); return; }
       if (this.parts.size > this.maxPayload) { this.terminate(); return; }
       if (fin) { const p = this.parts; this.parts = null; this.emit('message', p.list.length === 1 ? p.list[0] : Buffer.concat(p.list), p.binary); }
@@ -79,15 +82,18 @@ class WebSocketServer extends EventEmitter {
     super();
     this.clients = new Set();
     this.server = server;
-    this.onUpgrade = (req, sock) => {
+    this.onUpgrade = (req, sock, head) => {
+      let pathname = null;
+      try { pathname = new URL(req.url, 'http://x').pathname; } catch { /* malformed URL */ }
       const key = req.headers['sec-websocket-key'];
-      if (new URL(req.url, 'http://x').pathname !== path || !key || req.headers.upgrade?.toLowerCase() !== 'websocket') { sock.destroy(); return; }
+      if (pathname !== path || !key || req.headers.upgrade?.toLowerCase() !== 'websocket') { sock.destroy(); return; }
       const accept = createHash('sha1').update(key + GUID).digest('base64');
       sock.write(`HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: ${accept}\r\n\r\n`);
       const ws = new Socket(sock, maxPayload);
       this.clients.add(ws);
       ws.on('close', () => this.clients.delete(ws));
       this.emit('connection', ws, req);
+      if (head?.length) ws._data(head);
     };
     server.on('upgrade', this.onUpgrade);
   }

@@ -27,4 +27,14 @@ function sunAt(t) {
 }
 const sunElevDeg = (t) => sunAt(t).el / DEG;
 
-export { sunAt, sunElevDeg, isClock, hoursOf };
+const TIME_OF_DAY = {
+  morning:   { label: 'Morning',     arc: [-17, -16.25],   intro: -16.9, light: 'Morning sun',             kicker: 'Morning race',     hint: 'in the morning' },
+  noon:      { label: 'Midday',      arc: [-11.5, -10.75], intro: -11.4, light: 'Midday sun',              kicker: 'Midday race',      hint: 'at midday' },
+  afternoon: { label: 'Afternoon',   arc: [-1, -0.55],     intro: -0.9,  light: 'Afternoon sun',           kicker: 'Afternoon race',   hint: 'in the afternoon' },
+  golden:    { label: 'Golden hour', arc: [-0.2, 0.3],     intro: -0.15, light: 'Golden hour',             kicker: 'Golden hour race', hint: 'at golden hour' },
+  dusk:      { label: 'Dusk',        arc: [0.05, 0.97],    intro: 0.12,  light: 'Golden hour → blue hour', kicker: 'Tonight’s race',   hint: 'into dusk' },
+  night:     { label: 'Night',       arc: [2.0, 2.1],      intro: 2.0,   light: 'Night, full moon',        kicker: 'Night race',       hint: 'at night' },
+};
+const TIME_OF_DAY_IDS = Object.keys(TIME_OF_DAY);
+
+export { sunAt, sunElevDeg, isClock, hoursOf, TIME_OF_DAY, TIME_OF_DAY_IDS };

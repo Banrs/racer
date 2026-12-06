@@ -9,7 +9,7 @@
 //     - Continuous floating-point drops (pos, prevPos, vel, radius, stretch, age) advected smoothly by gravity +
 //       analytic cowl-to-pillar windscreen airflow + turbulent gusts + car speed, with tile-accelerated coalescence
 //       and continuous-phase curved wiper sweep (synchronized 1:1 with cars.js wiper animation).
-//     - Persistent 512x512 rg16float rivulet & wiper-film map stamped smoothly along moving drop segments (zero cell
+//     - Persistent 512x512 rgba8unorm rivulet & wiper-film map stamped smoothly along moving drop segments (zero cell
 //       hopping, zero gaps, cleanly swept by the wiper blade).
 //  3. Photoreal Glass Shading (DRAW_FS): smooth SDF droplet caps + rivulet trail normals + multi-scale micro-beads,
 //     crisp Snell refraction of the post-AA scene (blended smoothly by curvature), real sky-cubemap Fresnel reflections,
@@ -17,13 +17,9 @@
 import { gpu, shader, computePipeline, fullscreenPipeline, renderPipeline, uniformBuffer, storageBuffer, texture, bindGroup, entryBindGroup, drawFullscreen, sampler } from '../gpu/device.js';
 import { WGSL_VIEW, WGSL_COMMON, WGSL_VIEW_RAY, WGSL_BRDF, VERTEX_LAYOUT, DEPTH_FORMAT } from './common.js';
 
-const RAIN_MAX = 15;          // mm/h at heaviest rain setting
-const D_DROP_MAX = 4;         // mm: largest raindrop diameter
 const WIPER_K = 0.9;
-const WIPER_PEAK = WIPER_K / Math.asin(WIPER_K);
 const wiperProfileWgsl = (x) => `(asin(${WIPER_K.toFixed(2)} * sin(${x})) / ${Math.asin(WIPER_K).toFixed(7)})`;
 const wiperPeriod = (rain) => 60 / (40 + 20 * Math.min(Math.max(rain, 0), 1));
-const wiperPeriodWgsl = (rain) => `(60.0 / (40.0 + 20.0 * clamp(${rain}, 0.0, 1.0)))`;
 
 // Windscreen continuous drop pool & acceleration grid
 const N_DROPS = 1536;
@@ -34,14 +30,6 @@ const TRAIL_W = 512, TRAIL_H = 512;
 const LENS_DROPS = 256;
 const LENS_TX = 32, LENS_TY = 18, LENS_MAX_TILE = 10;
 const LENS_TW = 256, LENS_TH = 144;
-const LENS_ROWS = 48, LENS_SPAN = 2.4; // legacy constant exports
-
-function rainFlux(rain, ny, nz, v) {
-  const R = rain * RAIN_MAX;
-  if (R < 0.05) return [0, 1];
-  const L = 4.1 * R ** -0.21, N = 8000 / L;
-  return [N * Math.max(0, 5 * ny - v * nz), 1 / L];
-}
 
 function sprayAhead(race, me, wet) {
   if (!race || !me || wet < 0.05) return 0;
@@ -57,19 +45,9 @@ function sprayAhead(race, me, wet) {
   return c;
 }
 
-const rainContent = (rain) => { const R = rain * RAIN_MAX; if (R < 0.05) return 0; const L = 4.1 * R ** -0.21; return Math.PI * 8000 / L ** 4 * 1e-9; };
-// No-op export retained for compatibility with any caller still importing carSolid.
-const carSolid = () => null;
-
-// Minimal shared water core snippet (kept for export compatibility)
-const WGSL_WATER_CORE = /* wgsl */`
-fn wcWiper(ph: f32) -> f32 { return ${wiperProfileWgsl('ph')}; }
-fn wcFresnel(c: f32) -> f32 { return 0.025 + 0.975 * pow(1.0 - clamp(c, 0.0, 1.0), 5.0); }
-`;
-
 // Shared drop & simulation uniform struct for both Windscreen and LensWater
 const WGSL_DROP_SIM_COMMON = /* wgsl */`
-${WGSL_WATER_CORE}
+fn wcFresnel(c: f32) -> f32 { return 0.025 + 0.975 * pow(1.0 - clamp(c, 0.0, 1.0), 5.0); }
 struct WDrop {
   p: vec4f,    // xy = current normalized UV [0..1], zw = previous normalized UV
   v: vec4f,    // xy = velocity (UV / s), z = radius (m; 0 = inactive), w = stretch factor (1..2.8)
@@ -207,16 +185,17 @@ const TILE_Y = ${tileY}u;
 const MAX_TILE = ${maxTile}u;
 ${WGSL_DROP_SIM_COMMON}
 @group(0) @binding(0) var<uniform> U: GlassSimU;
-@group(0) @binding(1) var<storage, read_write> drops: array<WDrop>;
-@group(0) @binding(2) var<storage, read_write> tileCount: array<atomic<u32>>;
-@group(0) @binding(3) var<storage, read_write> tileIdx: array<u32>;
-@group(0) @binding(4) var trailIn: texture_2d<f32>;
-@group(0) @binding(5) var trailOut: texture_storage_2d<rgba8unorm, write>;
+@group(0) @binding(1) var<storage, read> dropsIn: array<WDrop>;
+@group(0) @binding(2) var<storage, read_write> dropsOut: array<WDrop>;
+@group(0) @binding(3) var<storage, read_write> tileCount: array<atomic<u32>>;
+@group(0) @binding(4) var<storage, read_write> tileIdx: array<u32>;
+@group(0) @binding(5) var trailIn: texture_2d<f32>;
+@group(0) @binding(6) var trailOut: texture_storage_2d<rgba8unorm, write>;
 
 @compute @workgroup_size(64) fn simDrops(@builtin(global_invocation_id) gid: vec3u) {
   let i = gid.x;
   if (i >= N_DROPS) { return; }
-  var d = drops[i];
+  var d = dropsIn[i];
   let dt = U.sim.x;
   let speed = U.sim.y;
   let rain = U.sim.z;
@@ -248,7 +227,7 @@ ${WGSL_DROP_SIM_COMMON}
     } else {
       d.v = vec4f(0.0); d.p = vec4f(-2.0); d.m = vec4f(0.0);
     }
-    drops[i] = d;
+    dropsOut[i] = d;
     return;
   }
 
@@ -278,7 +257,7 @@ ${WGSL_DROP_SIM_COMMON}
       d.v = vec4f(0.0, 0.0, radM, 1.0);
       d.m = vec4f(0.0, wRnd(i, salt + 17u), 0.0, wRnd(i, salt + 18u) * TAU);
     }
-    drops[i] = d;
+    dropsOut[i] = d;
     return;
   }
 
@@ -305,11 +284,11 @@ ${WGSL_DROP_SIM_COMMON}
       // Cleanly wiped off the glass
       d.v = vec4f(0.0); d.p = vec4f(-2.0); d.m = vec4f(0.0);
     }
-    drops[i] = d;
+    dropsOut[i] = d;
     return;
   }
 
-  // Coalescence: check drops in current tile (from previous frame's tile grid)
+  // Coalescence: read-only scan of previous-frame dropsIn via previous frame's tile grid (zero read-write race)
   let tx = u32(clamp(i32(pos.x * f32(TILE_X)), 0, i32(TILE_X) - 1));
   let ty = u32(clamp(i32(pos.y * f32(TILE_Y)), 0, i32(TILE_Y) - 1));
   let tid = ty * TILE_X + tx;
@@ -319,7 +298,7 @@ ${WGSL_DROP_SIM_COMMON}
   for (var k = 0u; k < cnt; k++) {
     let j = tileIdx[tid * MAX_TILE + k];
     if (j == i || j >= N_DROPS) { continue; }
-    let o = drops[j];
+    let o = dropsIn[j];
     let ro = o.v.z;
     if (ro <= 1e-6) { continue; }
     let distM = length((pos - o.p.xy) * U.dims.xy);
@@ -335,7 +314,7 @@ ${WGSL_DROP_SIM_COMMON}
   }
   if (mergedIntoBigger) {
     d.v = vec4f(0.0); d.p = vec4f(-2.0); d.m = vec4f(0.0);
-    drops[i] = d;
+    dropsOut[i] = d;
     return;
   }
   let rCap = select(0.0052, 0.00078, mode > 0.5);
@@ -384,7 +363,7 @@ ${WGSL_DROP_SIM_COMMON}
   let margin = 0.06;
   if (r < select(0.00045, 0.00009, mode > 0.5) || pos.x < -margin || pos.x > 1.0 + margin || pos.y < -margin || pos.y > 1.0 + margin) {
     d.v = vec4f(0.0); d.p = vec4f(-2.0); d.m = vec4f(0.0);
-    drops[i] = d;
+    dropsOut[i] = d;
     return;
   }
 
@@ -392,7 +371,7 @@ ${WGSL_DROP_SIM_COMMON}
   d.p = vec4f(pos, prevPos);
   d.v = vec4f(vel, r, stretch);
   d.m = vec4f(age, seed, select(0.0, 1.0, spdM > 0.04), d.m.w);
-  drops[i] = d;
+  dropsOut[i] = d;
 }
 
 @compute @workgroup_size(64) fn clearTiles(@builtin(global_invocation_id) gid: vec3u) {
@@ -404,7 +383,7 @@ ${WGSL_DROP_SIM_COMMON}
 @compute @workgroup_size(64) fn binDrops(@builtin(global_invocation_id) gid: vec3u) {
   let i = gid.x;
   if (i >= N_DROPS) { return; }
-  let d = drops[i];
+  let d = dropsOut[i];
   let r = d.v.z;
   if (r <= 1e-6) { return; }
   let pad = vec2f(r * d.v.w * 1.45) / U.dims.xy;
@@ -445,7 +424,7 @@ ${WGSL_DROP_SIM_COMMON}
   let cnt = min(atomicLoad(&tileCount[tid]), MAX_TILE);
   for (var k = 0u; k < cnt; k++) {
     let j = tileIdx[tid * MAX_TILE + k];
-    let d = drops[j];
+    let d = dropsOut[j];
     let r = d.v.z;
     if (r <= 1e-6 || d.m.z < 0.5) { continue; }
     let sd = segDistM(uv, d.p.zw, d.p.xy, U.dims.xy);
@@ -676,37 +655,83 @@ fn microDrops(pM: vec2f, rainCov: f32, film: f32) -> vec3f {
 }
 `;
 
-// ---- 4. Windscreen Class ------------------------------------------------------------------------------------------
-class Windscreen {
+// ---- 4. Shared Ping-Pong Drop & Trail Simulation Base -------------------------------------------------------------
+class DropSimBase {
   constructor() {
-    this.frame = new Float32Array(28);
     this.u = new Float32Array(44);
-    this.metaU = new Float32Array(8);
     this.active = false;
     this.reset = true;
     this.key = '';
     this.seed = 0;
     this._time = 0;
     this._trailFlip = 0;
+    this._wetTimer = 0;
+    this._paused = false;
+  }
+
+  async _initSim(prefix, simCode, nDrops, tx, ty, maxTile, tw, th, extraPipes = []) {
+    const U = GPUTextureUsage;
+    const simMod = shader(prefix + '-sim', simCode);
+    const res = await Promise.all([
+      computePipeline({ label: prefix + '-sim-drops', layout: 'auto', compute: { module: simMod, entryPoint: 'simDrops' } }),
+      computePipeline({ label: prefix + '-clear-tiles', layout: 'auto', compute: { module: simMod, entryPoint: 'clearTiles' } }),
+      computePipeline({ label: prefix + '-bin-drops', layout: 'auto', compute: { module: simMod, entryPoint: 'binDrops' } }),
+      computePipeline({ label: prefix + '-trail', layout: 'auto', compute: { module: simMod, entryPoint: 'updateTrail' } }),
+      ...extraPipes,
+    ]);
+    [this.pSim, this.pClear, this.pBin, this.pTrail] = res;
+    this._simCfg = { prefix, nDrops, tx, ty, tw, th };
+    this.U = uniformBuffer(prefix + '-u', this.u.byteLength);
+    this.dropsBufs = [storageBuffer(prefix + '-drops-a', nDrops * 48), storageBuffer(prefix + '-drops-b', nDrops * 48)];
+    this.tileCount = storageBuffer(prefix + '-tile-cnt', tx * ty * 4);
+    this.tileIdx = storageBuffer(prefix + '-tile-idx', tx * ty * maxTile * 4);
+    this.trails = [
+      texture(prefix + '-trail-a', 'rgba8unorm', tw, th, { usage: U.STORAGE_BINDING | U.TEXTURE_BINDING }),
+      texture(prefix + '-trail-b', 'rgba8unorm', tw, th, { usage: U.STORAGE_BINDING | U.TEXTURE_BINDING }),
+    ];
+    this.trailViews = this.trails.map((t) => t.createView());
+    this.gSim = [0, 1].map((f) => entryBindGroup(this.pSim, simCode, 'simDrops', [this.U, this.dropsBufs[f], this.dropsBufs[1 - f], this.tileCount, this.tileIdx, this.trailViews[f]], prefix + '-sim'));
+    this.gClear = entryBindGroup(this.pClear, simCode, 'clearTiles', [this.U, this.dropsBufs[0], this.dropsBufs[1], this.tileCount, this.tileIdx], prefix + '-clear');
+    this.gBin = [0, 1].map((f) => entryBindGroup(this.pBin, simCode, 'binDrops', [this.U, this.dropsBufs[f], this.dropsBufs[1 - f], this.tileCount, this.tileIdx], prefix + '-bin'));
+    this.gTrail = [0, 1].map((f) => entryBindGroup(this.pTrail, simCode, 'updateTrail', [this.U, this.dropsBufs[f], this.dropsBufs[1 - f], this.tileCount, this.tileIdx, this.trailViews[f], this.trailViews[1 - f]], prefix + '-trail'));
+    return res.slice(4);
+  }
+
+  _stepSim(enc) {
+    if (this._paused && !this.reset) return;
+    const { prefix, nDrops, tx, ty, tw, th } = this._simCfg;
+    gpu.device.queue.writeBuffer(this.U, 0, this.u);
+    const f = this._trailFlip;
+    const c = enc.beginComputePass({ label: prefix + '-sim' });
+    c.setPipeline(this.pSim); c.setBindGroup(0, this.gSim[f]); c.dispatchWorkgroups(Math.ceil(nDrops / 64));
+    c.setPipeline(this.pClear); c.setBindGroup(0, this.gClear); c.dispatchWorkgroups(Math.ceil((tx * ty) / 64));
+    c.setPipeline(this.pBin); c.setBindGroup(0, this.gBin[f]); c.dispatchWorkgroups(Math.ceil(nDrops / 64));
+    c.setPipeline(this.pTrail); c.setBindGroup(0, this.gTrail[f]); c.dispatchWorkgroups(tw / 8, th / 8);
+    c.end();
+    this._trailFlip = 1 - f;
+    this.reset = false;
+  }
+}
+
+// ---- 5. Windscreen Class ------------------------------------------------------------------------------------------
+class Windscreen extends DropSimBase {
+  constructor() {
+    super();
+    this.frame = new Float32Array(28);
+    this.metaU = new Float32Array(8);
     this._glassDrawn = false;
     this._metaW = 0;
     this._metaH = 0;
-    this._wetTimer = 0;
   }
 
   async init() {
     const U = GPUTextureUsage;
-    const simMod = shader('glass-sim', WINDSCREEN_SIM_CS);
     const metaMod = shader('glass-meta', GLASS_META_WGSL);
     const inst = {
       arrayStride: 48 * 4, stepMode: 'instance',
       attributes: [4, 5, 6].map((loc, i) => ({ shaderLocation: loc, offset: i * 16, format: 'float32x4' })),
     };
-    [this.pSim, this.pClear, this.pBin, this.pTrail, this.pDraw, this.pMeta] = await Promise.all([
-      computePipeline({ label: 'glass-sim-drops', layout: 'auto', compute: { module: simMod, entryPoint: 'simDrops' } }),
-      computePipeline({ label: 'glass-clear-tiles', layout: 'auto', compute: { module: simMod, entryPoint: 'clearTiles' } }),
-      computePipeline({ label: 'glass-bin-drops', layout: 'auto', compute: { module: simMod, entryPoint: 'binDrops' } }),
-      computePipeline({ label: 'glass-trail', layout: 'auto', compute: { module: simMod, entryPoint: 'updateTrail' } }),
+    [this.pDraw, this.pMeta] = await this._initSim('glass', WINDSCREEN_SIM_CS, N_DROPS, TILE_X, TILE_Y, MAX_TILE, TRAIL_W, TRAIL_H, [
       fullscreenPipeline('glass-water', DRAW_FS, [{ format: 'rgba16float' }]),
       renderPipeline({
         label: 'glass-meta', layout: 'auto',
@@ -716,23 +741,9 @@ class Windscreen {
         depthStencil: { format: DEPTH_FORMAT, depthWriteEnabled: false, depthCompare: 'greater-equal' },
       }),
     ]);
-    this.U = uniformBuffer('glass-u', this.u.byteLength);
     this.metaUbo = uniformBuffer('glass-meta-u', this.metaU.byteLength);
-    this.drops = storageBuffer('glass-drops', N_DROPS * 48);
-    this.tileCount = storageBuffer('glass-tile-cnt', TILE_X * TILE_Y * 4);
-    this.tileIdx = storageBuffer('glass-tile-idx', TILE_X * TILE_Y * MAX_TILE * 4);
-    this.trails = [
-      texture('glass-trail-a', 'rgba8unorm', TRAIL_W, TRAIL_H, { usage: U.STORAGE_BINDING | U.TEXTURE_BINDING }),
-      texture('glass-trail-b', 'rgba8unorm', TRAIL_W, TRAIL_H, { usage: U.STORAGE_BINDING | U.TEXTURE_BINDING }),
-    ];
-    this.trailViews = this.trails.map((t) => t.createView());
     this._dummyMeta = texture('glass-meta-dummy', 'rgba16float', 1, 1, { usage: U.TEXTURE_BINDING | U.RENDER_ATTACHMENT });
     this._dummyMetaView = this._dummyMeta.createView();
-    // Pre-build ping-pong bind groups for simulation & trail passes (zero per-frame allocs)
-    this.gSim = [0, 1].map((f) => entryBindGroup(this.pSim, WINDSCREEN_SIM_CS, 'simDrops', [this.U, this.drops, this.tileCount, this.tileIdx, this.trailViews[f]], 'glass-sim'));
-    this.gClear = entryBindGroup(this.pClear, WINDSCREEN_SIM_CS, 'clearTiles', [this.U, this.drops, this.tileCount, this.tileIdx], 'glass-clear');
-    this.gBin = entryBindGroup(this.pBin, WINDSCREEN_SIM_CS, 'binDrops', [this.U, this.drops, this.tileCount, this.tileIdx], 'glass-bin');
-    this.gTrail = [0, 1].map((f) => entryBindGroup(this.pTrail, WINDSCREEN_SIM_CS, 'updateTrail', [this.U, this.drops, this.tileCount, this.tileIdx, this.trailViews[f], this.trailViews[1 - f]], 'glass-trail'));
   }
 
   get glassMetaView() {
@@ -792,15 +803,17 @@ class Windscreen {
     this._glassDrawn = true;
   }
 
-  set(frame, rain, speed, dt, key = '', time = 0, car = 0, _vox = null, spray = 0) {
+  set(frame, rain, speed, dt, key = '', time = 0, car = 0, spray = 0) {
     if (!frame) { this.active = false; return; }
-    dt = Math.min(Math.max(dt || 1 / 60, 1e-4), 0.05);
+    dt = dt === undefined ? 1 / 60 : Math.min(Math.max(dt, 0), 0.05);
+    this._paused = dt <= 0;
     const spNorm = Math.min(1, spray / 6e-7);
     if (rain > 0.01 || spNorm > 0.02) this._wetTimer = 18;
     else this._wetTimer = Math.max(0, this._wetTimer - dt);
     this.active = this._wetTimer > 0;
     if (!this.active) return;
     if (key !== this.key) { this.key = key; this.reset = true; }
+    if (this._paused && !this.reset) return;
     this._time += dt;
     const u = this.u;
     const xlo = frame[16], xhi = frame[17], L = Math.max(frame[18], 0.25);
@@ -838,68 +851,31 @@ class Windscreen {
     this._boundSky = this.sky;
     const lin = sampler('linear');
     this._drawGroups = this._sceneViews.map((sv) => [0, 1].map((f) => entryBindGroup(this.pDraw, DRAW_FS, 'fs_main', [
-      this._viewUbo, this.U, this.drops, this.tileCount, this.tileIdx, this.trailViews[f],
+      this._viewUbo, this.U, this.dropsBufs[f], this.tileCount, this.tileIdx, this.trailViews[f],
       metaView, sv, this._fineView, this._coarseView, lin, this.sky,
     ], 'glass-water')));
   }
 
   run(enc, srcIdx = 0) {
     if (!this.active || !this._glassDrawn || !this._viewUbo || !this.sky) return false;
-    const metaView = this.glassMetaView;
-    this._ensureDrawGroups(metaView);
-    gpu.device.queue.writeBuffer(this.U, 0, this.u);
-    const f = this._trailFlip;
-    const c = enc.beginComputePass({ label: 'glass-sim' });
-    c.setPipeline(this.pSim); c.setBindGroup(0, this.gSim[f]); c.dispatchWorkgroups(Math.ceil(N_DROPS / 64));
-    c.setPipeline(this.pClear); c.setBindGroup(0, this.gClear); c.dispatchWorkgroups(Math.ceil((TILE_X * TILE_Y) / 64));
-    c.setPipeline(this.pBin); c.setBindGroup(0, this.gBin); c.dispatchWorkgroups(Math.ceil(N_DROPS / 64));
-    c.setPipeline(this.pTrail); c.setBindGroup(0, this.gTrail[f]); c.dispatchWorkgroups(TRAIL_W / 8, TRAIL_H / 8);
-    c.end();
-    this._trailFlip = 1 - f;
-    this.reset = false;
+    this._ensureDrawGroups(this.glassMetaView);
+    this._stepSim(enc);
     const sIdx = Math.min(srcIdx, this._drawGroups.length - 1);
     drawFullscreen(enc, this.pDraw, [this.view], [this._drawGroups[sIdx][this._trailFlip]], 'glass-water', [0, 0, 0, 0]);
     return true;
   }
 }
 
-// ---- 5. Visor (SF-26) & Chase-Cam Lens Water (Continuous Drop + Trail Engine, Zero mapAsync!) ---------------------
-class LensWater {
+// ---- 6. Visor (SF-26) & Chase-Cam Lens Water (Continuous Drop + Trail Engine, Zero mapAsync!) ---------------------
+class LensWater extends DropSimBase {
   constructor() {
-    this.u = new Float32Array(44);
-    this.active = false;
-    this.reset = true;
-    this.key = '';
+    super();
     this.mode = '';
-    this.seed = 0;
-    this._time = 0;
-    this._trailFlip = 0;
-    this._wetTimer = 0;
     this.aspect = 16 / 9;
   }
 
   async init() {
-    const U = GPUTextureUsage;
-    const simMod = shader('lens-sim', LENS_SIM_CS);
-    [this.pSim, this.pClear, this.pBin, this.pTrail] = await Promise.all([
-      computePipeline({ label: 'lens-sim-drops', layout: 'auto', compute: { module: simMod, entryPoint: 'simDrops' } }),
-      computePipeline({ label: 'lens-clear-tiles', layout: 'auto', compute: { module: simMod, entryPoint: 'clearTiles' } }),
-      computePipeline({ label: 'lens-bin-drops', layout: 'auto', compute: { module: simMod, entryPoint: 'binDrops' } }),
-      computePipeline({ label: 'lens-trail', layout: 'auto', compute: { module: simMod, entryPoint: 'updateTrail' } }),
-    ]);
-    this.U = uniformBuffer('lens-u', this.u.byteLength);
-    this.drops = storageBuffer('lens-drops', LENS_DROPS * 48);
-    this.tileCount = storageBuffer('lens-tile-cnt', LENS_TX * LENS_TY * 4);
-    this.tileIdx = storageBuffer('lens-tile-idx', LENS_TX * LENS_TY * LENS_MAX_TILE * 4);
-    this.trails = [
-      texture('lens-trail-a', 'rgba8unorm', LENS_TW, LENS_TH, { usage: U.STORAGE_BINDING | U.TEXTURE_BINDING }),
-      texture('lens-trail-b', 'rgba8unorm', LENS_TW, LENS_TH, { usage: U.STORAGE_BINDING | U.TEXTURE_BINDING }),
-    ];
-    this.trailViews = this.trails.map((t) => t.createView());
-    this.gSim = [0, 1].map((f) => entryBindGroup(this.pSim, LENS_SIM_CS, 'simDrops', [this.U, this.drops, this.tileCount, this.tileIdx, this.trailViews[f]], 'lens-sim'));
-    this.gClear = entryBindGroup(this.pClear, LENS_SIM_CS, 'clearTiles', [this.U, this.drops, this.tileCount, this.tileIdx], 'lens-clear');
-    this.gBin = entryBindGroup(this.pBin, LENS_SIM_CS, 'binDrops', [this.U, this.drops, this.tileCount, this.tileIdx], 'lens-bin');
-    this.gTrail = [0, 1].map((f) => entryBindGroup(this.pTrail, LENS_SIM_CS, 'updateTrail', [this.U, this.drops, this.tileCount, this.tileIdx, this.trailViews[f], this.trailViews[1 - f]], 'lens-trail'));
+    await this._initSim('lens', LENS_SIM_CS, LENS_DROPS, LENS_TX, LENS_TY, LENS_MAX_TILE, LENS_TW, LENS_TH);
   }
 
   get trailIndex() { return this._trailFlip; }
@@ -908,12 +884,13 @@ class LensWater {
     if (key !== this.key || mode !== this.mode) {
       this.key = key; this.mode = mode; this.reset = true; this._wetTimer = 0;
     }
-    dt = Math.min(Math.max(dt || 1 / 60, 1e-4), 0.05);
+    dt = dt === undefined ? 1 / 60 : Math.min(Math.max(dt, 0), 0.05);
+    this._paused = dt <= 0;
     const spNorm = Math.min(1, (spray || 0) / 6e-7);
     if (rain > 0.01 || spNorm > 0.03) this._wetTimer = mode === 'visor' ? 14 : 9;
     else this._wetTimer = Math.max(0, this._wetTimer - dt);
     this.active = this._wetTimer > 0 && key !== 'glass';
-    if (!this.active) return;
+    if (!this.active || (this._paused && !this.reset)) return;
     this._time += dt;
     const visor = mode === 'visor';
     const H = visor ? 0.044 : 0.032;
@@ -934,18 +911,9 @@ class LensWater {
 
   run(enc) {
     if (!this.active || !this.pSim) return false;
-    gpu.device.queue.writeBuffer(this.U, 0, this.u);
-    const f = this._trailFlip;
-    const c = enc.beginComputePass({ label: 'lens-sim' });
-    c.setPipeline(this.pSim); c.setBindGroup(0, this.gSim[f]); c.dispatchWorkgroups(Math.ceil(LENS_DROPS / 64));
-    c.setPipeline(this.pClear); c.setBindGroup(0, this.gClear); c.dispatchWorkgroups(Math.ceil((LENS_TX * LENS_TY) / 64));
-    c.setPipeline(this.pBin); c.setBindGroup(0, this.gBin); c.dispatchWorkgroups(Math.ceil(LENS_DROPS / 64));
-    c.setPipeline(this.pTrail); c.setBindGroup(0, this.gTrail[f]); c.dispatchWorkgroups(LENS_TW / 8, LENS_TH / 8);
-    c.end();
-    this._trailFlip = 1 - f;
-    this.reset = false;
+    this._stepSim(enc);
     return true;
   }
 }
 
-export { Windscreen, LensWater, carSolid, sprayAhead, wiperPeriod, wiperPeriodWgsl, wiperProfileWgsl, rainContent, rainFlux, WGSL_GLASS, WGSL_WATER_CORE, LENS_ROWS, LENS_SPAN, LENS_TX, LENS_TY, LENS_MAX_TILE, LENS_TW, LENS_TH };
+export { Windscreen, LensWater, sprayAhead, wiperPeriod, wiperProfileWgsl, WGSL_GLASS, LENS_TX, LENS_TY, LENS_MAX_TILE, LENS_TW, LENS_TH };

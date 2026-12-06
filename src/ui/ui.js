@@ -1,78 +1,14 @@
-// Alpenglow UI layer: boot, error, title menu, settings, pre-race intro, in-race HUD, pause, results, touch pads.
-// All DOM is created inside the root passed to createUI (the shell's #ui); all CSS comes from styles.js.
-//
-// ------------------------------------------------------------------------------------------- API
-// const ui = createUI(document.getElementById('ui'), handlers)
-//   handlers (all optional):
-//     onStart(options)        "Start race" on the title menu. options = { difficulty, grid (1-based), playerSlot (0-based),
-//                             assists: { abs, tc, sc, steerHelp, autoGears, autoBoost }, settings: {...copy} }. The game then calls
-//                             ui.showIntro(...) and/or ui.showHud().
-//     onRestart()             "Restart race" (pause) / "Race again" (results). The game restarts and calls showIntro/showHud.
-//     onQuit()                "Quit to title" / "Back to title". The game calls ui.showTitle().
-//     onPause() / onResume()  fired AFTER the UI has switched screens itself (hud -> pause, pause -> hud).
-//     onSkipIntro()           Enter / Space / Esc / tap / nav('accept') on the intro card.
-//     onRespawn()             the "Reset to track" hint was tapped (keyboard R is the game's own binding).
-//     onSkipFormation()       "Skip to the start" was tapped on the rolling-start panel (touch screens).
-//     onSetting(key, value)   any setting changed (menu or ui.setSetting).
-//     onConnect({ address, name })  "Connect" on the Multiplayer page (address '' = the server this page came from)
-//     onLobbyStart() / onLeave()    the lobby's "Start race" (host) / "Leave"; onQuit() from the results of a network race
-//                                   means back to the lobby
-//   ui.setLoading(progress01, label)   boot screen; ui.showError(title, detail)
-//   ui.setTrack(track)                 once, before the first HUD frame (see contract below)
-//   ui.showTitle(info?)                info = { circuit, length (m), laps, cars, focus, keepMenu } (defaults from setTrack)
-//   ui.showIntro(info?)                info = { circuit, length (m), laps, cars, grid (1-based), weather, timeOfDay, kicker }; resets the HUD
-//   ui.showHud()                       in-race HUD (also the way back from intro)
-//   ui.showPause()                     pause menu over the dimmed HUD (no handler fired; use it for blur/visibility auto-pause)
-//   ui.showResults(results)
-//   ui.update(snap)                    every frame; ignored unless the HUD is the current screen
-//   ui.message(text, kind, seconds, icon)  banner; kind 'info' | 'good' | 'best' | 'warn' | 'flag'; icon 'up' | 'time' |
-//                                      'warn' | 'flag' | '' (by default the kind picks it)
-//   ui.nav(action)                     gamepad: 'up' | 'down' | 'left' | 'right' | 'accept' | 'back' | 'pause'
-//   ui.setSetting(key, value, persist?) programmatic change (e.g. the C key cycling the camera); fires onSetting
-//   ui.showLobby(view)                 the Multiplayer lobby: view = { lobby (server's lobby message) | null, me (id), isHost,
-//                                      status (text), connected }
-//   ui.online                          true while a network race is up: the pause and results menus change to suit
-//   ui.setNetStats(text | null)        a small read-out of the connection over the HUD (null hides it)
-//   ui.restrictSetting(key, allowed)   keep only these choices of a setting (camera views the car model offers)
-//   ui.onboard                         the steering wheel's screen (ui/onboard.js); ui.onboard.display is its image
-//   ui.settings / ui.screen / ui.touch { active, steer -1..1 (+ = right), throttle, brake, boost }
-// Keyboard owned by the UI (the game must not bind these): menus = arrows/WASD, Enter/Space, Esc/Backspace;
-// intro = Enter/Space/Esc; HUD = Esc/P (pause). Shown automatically from the snapshot: formation prompt and
-// countdown, GREEN FLAG flash, FINAL LAP, CHEQUERED FLAG, WRONG WAY, the reset hint, lap-time freeze.
-// Everything else (fastest lap, overtakes, track limits...) is the game's call via ui.message().
-//
-// ------------------------------------------------------------------------------------------- contracts
-// snap (ui.update): {
-//   phase: 'formation' | 'racing' | 'finished', timeToGreen (s), raceTime (s), evening 0..1 (as setEvening),
-//   speed (m/s), gear (-1 R, 0 N, 1..7), gears? (7), rpm, rpmMax, rpmShift, throttle 0..1, brake 0..1,
-//   boostEnergy 0..1, boostActive, tc (bool, intervening), abs (bool, intervening),
-//   lap (1-based, 0 before the line), laps, place (1-based), cars,
-//   lapTime (s, current lap), lastLap, bestLap (s or 0/null), delta (s vs personal best at this point, or null),
-//   sector (0..2), sectors: [{ time (s or 0), state: 'none' | 'slower' | 'pb' | 'best' } x3],
-//   gapAhead: { name, gap (s) } | null, gapBehind: { name, gap (s) } | null,
-//   standings: [{ place, code, name, team, color (css), gap (s to leader, or 'LAP'), isPlayer, lastLap }] leader first,
-//   minimap: { cars: Float32Array [x, z, ...] world metres ordered by place, playerIndex },
-//   wrongWay, offTrack,
-//   optional: view ('cockpit' | ...), wheelDisplay (bool), displayPx (apparent height of the wheel's screen, CSS px),
-//   isF1, haloHud { x, y, width } in viewport fractions, straightMode, overtake,
-//   topGear, regen (bool), aeroMode 'high' | 'low' | 'brake', aeroNames { high, low, brake }, energyName, energyState }
-// HUD layout: the driving read-outs sit bottom centre under the car (rev lamps; a band of brake, hybrid charge and
-// throttle; revs, gear, speed); the timing tower is top left (lap, race clock, standings), the lap
-// timing panel top right (sectors, position, lap clock, last and best lap, delta), the map bottom left (the whole
-// circuit or zoomed on the road ahead, one or the other: the Track map setting) and the car's systems bottom right (aero mode,
-// aids, pedal trace). In F1 T-cam the drive cluster sits under the projected halo. In the F1 cockpit the wheel
-// carries the drive info. Le Mans keeps the HUD readout when the wheel screen is too small.
-// track (ui.setTrack): { points: Float32Array [x, z, ...] closed centreline (world metres, +x east, +z south),
-//   sectorMarks: [point index...], name, length (m), corners: [{ name, index }] }
-// results (ui.showResults): { place, cars, laps, totalTime (s), bestLap (s), bestLapIsFastest, topSpeed (m/s),
-//   classification: [{ place, code, name, team, color, time (s), gap (s or string), bestLap (s), isPlayer }],
-//   fastestLap: { code, time } }
+// Alpenglow UI layer: boot, error, title/multiplayer menus, settings, intro, HUD, pause, results, touch pads.
+// createUI(root, handlers) -> { settings, screen, online, touch, onboard, setLoading, showError, setTrack,
+//   showTitle, showIntro, showHud, showPause, showResults, showLobby, update, message, nav, setSetting,
+//   restrictSetting, setNetStats }
 import { UI_CSS } from './styles.js';
 import { createOnboard } from './onboard.js';
-import { AID_KEYS, ASSIST_KEYS, assistsOf, circuitOf, lapsText, conditionsText, kickerText, introSunT, MENU_CARS, SETTINGS_SCHEMA, MINUS, DASH, NOLAP, AERO_NAMES, el, addStat, fmtLap, fmtRun, fmtClock, fmtGap, ordinal, validSetting, loadSettings, saveSettings } from './settings.js';
+import { AID_KEYS, ASSIST_KEYS, assistsOf, circuitOf, lapsText, conditionsText, kickerText, introSunT, MENU_CARS, SETTINGS_SCHEMA, MINUS, DASH, NOLAP, AERO_NAMES, gearText, el, addStat, fmtLap, fmtRun, fmtClock, fmtGap, ordinal, validSetting, loadSettings, saveSettings } from './settings.js';
 import { markHtml, DIAL_SVG, placeSun, buildLegend, drawTopo, createMenu } from './menu.js';
 import { createMinimap } from './minimap.js';
 import { clamp } from '../core/math.js';
+import { TIME_OF_DAY } from '../core/sun.js';
 import { CIRCUITS } from '../world/circuits/index.js';
 import { PROTOTYPE } from '../world/carslot.js';
 import { AID_PRESETS, aidsPreset } from '../sim/aids.js';
@@ -174,7 +110,7 @@ function createUI(root, handlers) {
     const row = el('div', 'tw-row'), pl = el('span', 'pl'), cb = el('span', 'cb'), cd = el('span', 'cd'), gp = el('span', 'gp');
     row.append(pl, cb, cd, gp);
     R.tower.append(row);
-    tower.push({ row, pl, cb, cd, gp, vOn: null, vPl: '', vCd: '', vGp: '', vC: '', vCls: '' });
+    tower.push({ row, pl, cb, cd, gp, vOn: null, vId: null, vPl: '', vCd: '', vGp: '', vC: '', vCls: '' });
   }
   // rev lamps: a row of dots, as along the top of a steering wheel
   const LAMPS = 15, lamps = [];
@@ -304,7 +240,8 @@ function createUI(root, handlers) {
   const textField = (label, key, placeholder) => () => {
     const row = el('label', 'ag-row ag-field'), input = el('input');
     input.value = stored(key); input.placeholder = placeholder; input.maxLength = 64; input.spellcheck = false;
-    input.addEventListener('input', () => store(key, input.value.trim()));
+    input.addEventListener('input', () => store(key, input.value));
+    input.addEventListener('change', () => store(key, input.value.trim()));
     row.append(el('span', 'lab', label), input);
     return row;
   };
@@ -344,7 +281,8 @@ function createUI(root, handlers) {
     } catch { /* nothing there */ }
     const changed = JSON.stringify(found) !== JSON.stringify(localServer);
     localServer = found;
-    if (changed && ui.screen === 'title' && !lobbyView.connected && (titleMenu.page === 'online' || titleMenu.page === 'host')) titleMenu.show(titleMenu.page, titleMenu.index);
+    const typing = document.activeElement?.tagName === 'INPUT' && R.titleMenu.contains(document.activeElement);
+    if (changed && !typing && ui.screen === 'title' && !lobbyView.connected && (titleMenu.page === 'online' || titleMenu.page === 'host')) titleMenu.show(titleMenu.page, titleMenu.index);
   }
   function watchLocal(on) {
     if (on === !!probing) return;
@@ -363,8 +301,9 @@ function createUI(root, handlers) {
     const p = decodeURIComponent(location.pathname);
     return /^\/[A-Za-z]:\//.test(p) ? p.slice(1).replace(/\//g, '\\') : p;
   };
-  const hostCommand = () => `node -e "const f=process.argv[1],h=require('fs').readFileSync(f,'utf8'),m='<script type=text/plain id=alpenglow-server>',a=h.lastIndexOf(m)+m.length;new Function('require','gameFile',h.slice(a,h.indexOf('<\/script>',a)))(require,f)" '${filePath()}'`;   // (<\/: this is inside the game's own script)
   const isWindows = /Windows/.test(navigator.userAgent);
+  const quotedPath = () => (isWindows ? filePath().replace(/'/g, "''") : filePath().replace(/'/g, "'\\''"));
+  const hostCommand = () => `node -e "const f=process.argv[1],h=require('fs').readFileSync(f,'utf8'),m='<script type=text/plain id=alpenglow-server>',a=h.lastIndexOf(m)+m.length;new Function('require','gameFile',h.slice(a,h.indexOf('<\/script>',a)))(require,f)" '${quotedPath()}'`;   // (<\/: this is inside the game's own script)
   function hostNode() {
     const box = el('div', 'ag-lobby');
     if (localServer) box.append(el('p', 'st' + (otherVersion(localServer) ? '' : ' ok'), localText()));
@@ -416,9 +355,9 @@ function createUI(root, handlers) {
     },
   };
   function connect() {
-    const address = stored(SERVER_KEY) || (served ? '' : localServer ? `127.0.0.1:${localServer.port}` : '');
+    const address = stored(SERVER_KEY).trim() || (served ? '' : localServer ? `127.0.0.1:${localServer.port}` : '');
     if (!address && !served) { ui.message('No race server on this computer: enter an address, or host a race', 'warn', 4); return; }
-    call('onConnect', { address, name: stored(NAME_KEY) || 'Driver' });
+    call('onConnect', { address, name: stored(NAME_KEY).trim() || 'Driver' });
   }
   const hostPage = { title: 'Host a race', get items() { return [
     { node: hostNode },
@@ -426,10 +365,17 @@ function createUI(root, handlers) {
     ...(localServer ? [{ label: 'Connect', run: () => { titleMenu.back(); connect(); }, hint: 'Join the server on this computer.' }] : []),
     back,
   ]; } };
+  const LOBBY_PAGES = ['online', 'circuits', 'conditions', 'grid', 'start'];
   ui.showLobby = (view) => {
+    const wasConnected = lobbyView.connected;
     lobbyView = view;
-    if (ui.screen !== 'title') return;
-    if (['online', 'conditions', 'grid', 'start'].includes(titleMenu.page)) titleMenu.show(titleMenu.page, Math.min(titleMenu.index, Math.max(0, titleMenu.rows.length - 1)));
+    if (ui.screen !== 'title' || !LOBBY_PAGES.includes(titleMenu.page)) return;
+    if (!view.connected && wasConnected && titleMenu.page !== 'online') {
+      while (titleMenu.stack.length && titleMenu.page !== 'online') titleMenu.back();
+      if (titleMenu.page === 'online') titleMenu.show('online', 0);
+      return;
+    }
+    titleMenu.show(titleMenu.page, Math.min(titleMenu.index, Math.max(0, titleMenu.rows.length - 1)));
   };
   const rivalsText = () => { const r = soloCars() - 1; return r === 0 ? 'Alone on track.' : r === 1 ? 'One rival.' : `${r} rivals.`; };
   const titlePages = Object.assign({
@@ -440,7 +386,7 @@ function createUI(root, handlers) {
       { label: 'Settings', page: 'settings', hint: 'Driving aids, camera & HUD, graphics, sound, controls and credits.' },
     ] },
     single: { title: 'Singleplayer', get items() { return [
-      { label: 'Start race', primary: true, run: start, hint: () => lapsText(circuitOf(settings.circuit).laps) + (settings.timeOfDay === 'dusk' ? ' into the dusk' : settings.timeOfDay === 'golden' ? ' at golden hour' : ' in the afternoon') + '. ' + rivalsText() + ' ' + NAVHINT },
+      { label: 'Start race', primary: true, run: start, hint: () => lapsText(circuitOf(settings.circuit).laps) + ' ' + (TIME_OF_DAY[settings.timeOfDay] || TIME_OF_DAY.afternoon).hint + '. ' + rivalsText() + ' ' + NAVHINT },
       ...raceRows(),
       back,
     ]; } },
@@ -621,19 +567,20 @@ function createUI(root, handlers) {
     // a place gained or lost marks the driver for a few seconds (an arrow in the row, the number in its colour)
     const tNow = S.t4, places = S.twPl || (S.twPl = {}), marks = S.twMk || (S.twMk = {});
     for (let i = 0; i < n; i++) {
-      const e = st[i], pl = e.place || i + 1, old = places[e.code];
-      if (racing && S.twInit && old && old !== pl) marks[e.code] = { cls: pl < old ? ' gain' : ' loss', until: tNow + 1800 };
-      places[e.code] = pl;
+      const e = st[i], id = e.id ?? e.code, pl = e.place || i + 1, old = places[id];
+      if (racing && S.twInit && old && old !== pl) marks[id] = { cls: pl < old ? ' gain' : ' loss', until: tNow + 1800 };
+      places[id] = pl;
     }
     // where each driver's row was, so the rows can slide to their new slot when the order changes
     let was = null, meRow = null;
-    if (racing && S.twInit && !reduce && tower[0].row.animate) { was = {}; for (let k = 0; k < TOWER_ROWS; k++) if (tower[k].vOn) was[tower[k].vCd] = k; }
+    if (racing && S.twInit && !reduce && tower[0].row.animate) { was = {}; for (let k = 0; k < TOWER_ROWS; k++) if (tower[k].vOn) was[tower[k].vId] = k; }
     for (let k = 0; k < TOWER_ROWS; k++) {
       const row = tower[k], idx = k === 0 ? 0 : start + k - 1, e = idx < n ? st[idx] : null;
-      const on = !!e;
+      const on = !!e, id = e ? (e.id ?? e.code) : null;
       if (row.vOn !== on) { row.vOn = on; row.row.style.visibility = on ? '' : 'hidden'; }
+      row.vId = id;
       if (e && e.isPlayer) meRow = row;
-      const mk = e ? marks[e.code] : null;
+      const mk = e ? marks[id] : null;
       const cls = !e ? 'tw-row' : 'tw-row' + (e.isPlayer ? ' me' : '') + (k === 0 && start > 1 ? ' sep' : '') + (mk && tNow < mk.until ? mk.cls : '');
       if (row.vCls !== cls) { row.vCls = cls; row.row.className = cls; }
       if (!e) continue;
@@ -653,7 +600,7 @@ function createUI(root, handlers) {
     if (was) {
       let rh = 0;
       for (let k = 0; k < TOWER_ROWS; k++) {
-        const row = tower[k], j = row.vOn ? was[row.vCd] : k;
+        const row = tower[k], j = row.vOn ? was[row.vId] : k;
         if (j === k) continue;
         if (j === undefined) { row.row.animate([{ opacity: 0 }, { opacity: 1 }], { duration: 320, easing: 'ease-out' }); continue; }
         if (!rh) rh = row.row.offsetHeight;
@@ -677,7 +624,7 @@ function createUI(root, handlers) {
     if (v !== S.speed) { S.speed = v; R.speed.textContent = v; }
     if (s.gear !== S.gear) {
       if (S.gear != null && !reduce) { const cl = R.gear.classList; cl.remove('pop'); void R.gear.offsetWidth; cl.add('pop'); }
-      S.gear = s.gear; R.gear.textContent = s.gear < 0 ? 'R' : s.gear === 0 ? 'N' : s.gear;
+      S.gear = s.gear; R.gear.textContent = gearText(s.gear);
     }
     if (S.mapSlow === false) drawAnyMap(s, now);
     const th = Math.round(clamp(s.throttle, 0, 1) * 40), bk = Math.round(clamp(s.brake, 0, 1) * 40);
@@ -922,14 +869,15 @@ function createUI(root, handlers) {
     addStat(R.rsStats, 'Top speed', String(Math.round((r.topSpeed || 0) * speedScale())), '', mph ? 'MPH' : 'KM/H');
     if (r.fastestLap) addStat(R.rsStats, 'Race fastest', fmtLap(r.fastestLap.time), '', r.fastestLap.code);
     R.rsRows.textContent = '';
-    const fl = r.fastestLap ? r.fastestLap.code : null;
+    const fl = r.fastestLap || null;
     let meRow = null;
     for (const e of r.classification || []) {
       const row = el('div', 'rs-row' + (e.isPlayer ? ' me' : ''));
       const cb = el('span', 'cb'); cb.style.setProperty('--c', e.color || '#8a8f9c');
       const lead = e.place === 1 || e.gap === 0 || e.gap == null;
+      const isFl = !!fl && (fl.car != null && e.car != null ? e.car === fl.car : e.code === fl.code);
       row.append(el('span', 'pl', String(e.place)), cb, el('span', 'cd', e.code), el('span', 'nm', e.name), el('span', 'tm', e.team || ''),
-        el('span', 'bl' + (fl && e.code === fl ? ' best' : ''), e.bestLap > 0 ? fmtLap(e.bestLap) : DASH), el('span', 'tt', lead ? fmtLap(e.time) : fmtGap(e.gap, 3)));
+        el('span', 'bl' + (isFl ? ' best' : ''), e.bestLap > 0 ? fmtLap(e.bestLap) : DASH), el('span', 'tt', lead ? fmtLap(e.time) : fmtGap(e.gap, 3)));
       R.rsRows.append(row);
       if (e.isPlayer) meRow = row;
     }

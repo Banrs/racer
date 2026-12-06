@@ -124,7 +124,7 @@ function installDevHooks(app, { canvas, frame, flowTick, feedAudio, handlers, sw
   // weather: a 'Weather' setting to race in; auto: the player's car is driven by the AI, so the camera travels at speed.
   app.devRace = (slot = 7, seconds = 9, weather, auto = false) => {
     if (weather) app.ui.settings.weather = weather;
-    handlers.onStart({ playerSlot: slot, difficulty: 0.62, grid: slot + 1, assists: {}, weather: app.ui.settings.weather });
+    handlers.onStart({ playerSlot: slot, difficulty: 0.62, assists: {}, weather: app.ui.settings.weather });
     handlers.onSkipIntro(); app.game.skipFormation(); app.paused = true;
     if (auto) app.game.race.player.aiActive = true;
     return app.sim(seconds);
@@ -162,33 +162,44 @@ function installDevHooks(app, { canvas, frame, flowTick, feedAudio, handlers, sw
   // on the grid the race pulls the evening back toward the start of its arc every frame.)
   app.dusk = (t) => { const g = app.game; g.evening = g.eveningTarget = t; if (g.sunArc) g.sunArc = [t, t]; app.setEvening(t); app.renderer.farfield.dirty = true; };
   // Circuit switch as the title menu does it (also persists the choice); resolves when the new world is up.
-  app.switchCircuit = async (id) => { app.ui.setSetting('circuit', id); if (app.flow !== 'title') await switchCircuit(id); else while (isSwitching() || app.switching) await new Promise((r) => setTimeout(r, 50)); return { id: app.world.id, ms: app.timings.switch, mem: { ...gpu.mem } }; };
+  app.switchCircuit = async (id) => {
+    app.ui.setSetting('circuit', id);
+    if (app.flow !== 'title') await switchCircuit(id);
+    else while (isSwitching() || app.switching) {
+      if (!isSwitching() && app.switching) throw new Error('circuit switch failed');
+      await new Promise((r) => setTimeout(r, 50));
+    }
+    return { id: app.world.id, ms: app.timings.switch, mem: { ...gpu.mem } };
+  };
   app.gpuMem = () => ({ ...gpu.mem });
   // HDR radiance (nits, before exposure) of the last rendered frame at screen points uv = [[u, v], ...] (0..1, top left).
   app.pixels = async (uvs) => {
     const r = app.renderer, tex = r.targets.hdr, d = gpu.device;
     const buf = d.createBuffer({ size: 256 * uvs.length, usage: GPUBufferUsage.COPY_DST | GPUBufferUsage.MAP_READ });
-    const enc = d.createCommandEncoder();
-    uvs.forEach(([u, v], i) => enc.copyTextureToBuffer(
-      { texture: tex, origin: [Math.min(r.width - 1, Math.floor(u * r.width)), Math.min(r.height - 1, Math.floor(v * r.height))] },
-      { buffer: buf, offset: 256 * i, bytesPerRow: 256 }, [1, 1]));
-    d.queue.submit([enc.finish()]);
-    await buf.mapAsync(GPUMapMode.READ);
-    const h = new Uint16Array(buf.getMappedRange().slice(0));
-    buf.unmap(); buf.destroy();
-    const f16 = (x) => { const e = (x >> 10) & 31, m = x & 1023, s = x >> 15 ? -1 : 1; return s * (e === 0 ? m / 1024 * 2 ** -14 : e === 31 ? Infinity : (1 + m / 1024) * 2 ** (e - 15)); };
-    // (the target holds radiance pre-exposed: back to nits)
-    return uvs.map((_, i) => [0, 1, 2].map((c) => Math.round(f16(h[i * 128 + c]) / (r.preExp || 1))));
+    try {
+      const enc = d.createCommandEncoder();
+      uvs.forEach(([u, v], i) => enc.copyTextureToBuffer(
+        { texture: tex, origin: [Math.max(0, Math.min(r.width - 1, Math.floor(u * r.width))), Math.max(0, Math.min(r.height - 1, Math.floor(v * r.height)))] },
+        { buffer: buf, offset: 256 * i, bytesPerRow: 256 }, [1, 1]));
+      d.queue.submit([enc.finish()]);
+      await buf.mapAsync(GPUMapMode.READ);
+      const h = new Uint16Array(buf.getMappedRange().slice(0));
+      buf.unmap();
+      const f16 = (x) => { const e = (x >> 10) & 31, m = x & 1023, s = x >> 15 ? -1 : 1; return s * (e === 0 ? m / 1024 * 2 ** -14 : e === 31 ? Infinity : (1 + m / 1024) * 2 ** (e - 15)); };
+      // (the target holds radiance pre-exposed: back to nits)
+      return uvs.map((_, i) => [0, 1, 2].map((c) => Math.round(f16(h[i * 128 + c]) / (r.preExp || 1))));
+    } finally { buf.destroy(); }
   };
   // Graphics benchmark: median GPU frame time (ms, native resolution, no upscaling) for every quality x size x view,
   // in a race paused 9 s after the start. views: sheet views (default: chase camera, pit straight, forest straight).
   // Returns { '<quality> <w>x<h>': { '<view>': { ms, top: [[pass, ms] x 6] } } } and restores the quality setting.
   app.bench = async ({ qualities = ['medium', 'high', 'ultra'], sizes = [[3840, 2160], [2560, 1440], [1920, 1080]], views, frames = 40 } = {}) => {
+    const wasPaused = app.paused;
     if (!app.game || !app.game.race || app.game.demo) app.devRace(7, 9, 'clear');
     views = views || { chase: { game: true }, pit: { s: 60, d: 0, h: 1.6, ahead: 60, d2: 0, h2: 4 }, forest: { s: 1500, d: 2, h: 1.5, ahead: 25, d2: 6, h2: 0.4 } };
     const set = (k, v) => { app.ui.settings[k] = v; handlers.onSetting(k, v); };
     const was = app.ui.settings.quality, out = {}, gamePaused = app.game.paused;
-    app.game.paused = true;
+    app.paused = true; app.game.paused = true;
     try {
       for (const q of qualities) {
         set('quality', q);
@@ -206,7 +217,7 @@ function installDevHooks(app, { canvas, frame, flowTick, feedAudio, handlers, sw
         }
       }
     } finally {
-      app.sizeOverride = null; app.freeCam = false; app.game.paused = gamePaused;
+      app.sizeOverride = null; app.freeCam = false; app.game.paused = gamePaused; app.paused = wasPaused;
       set('quality', was);
     }
     return out;

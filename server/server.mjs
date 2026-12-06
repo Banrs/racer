@@ -21,14 +21,19 @@ import { WebSocketServer } from './ws.mjs';
 
 function options(argv, o = {}) {
   o = { port: 8642, bind: '0.0.0.0', cert: null, key: null, quiet: false, gridSize: 20, ...o };
+  const intArg = (flag, val, lo, hi) => {
+    const n = Number(val);
+    if (val === undefined || !Number.isInteger(n) || n < lo || n > hi) throw new Error(`invalid ${flag}: ${val}`);
+    return n;
+  };
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i];
-    if (a === '--port') o.port = +argv[++i];
+    if (a === '--port') o.port = intArg('--port', argv[++i], 0, 65535);
     else if (a === '--tailscale') o.bind = '127.0.0.1';
     else if (a === '--cert') o.cert = argv[++i];
     else if (a === '--key') o.key = argv[++i];
     else if (a === '--quiet') o.quiet = true;
-    else if (a === '--grid-size') o.gridSize = +argv[++i];
+    else if (a === '--grid-size') o.gridSize = intArg('--grid-size', argv[++i], 0, 20);
     else throw new Error(`unknown option ${a}`);
   }
   return o;
@@ -67,16 +72,18 @@ function startServer(o) {
   if (tls && !(fs.existsSync(o.cert) && fs.existsSync(o.key))) throw new Error(`certificate files not found: ${o.cert}, ${o.key}`);
   const room = new Room({ log, defaults: { gridSize: o.gridSize ?? 20 }, name: os.hostname(), build: o.build });
   let port = 0;
-  const status = () => ({ app: 'alpenglow', protocol: PROTOCOL, build: o.build, name: room.name, port, join: room.joinAt, players: room.players.filter((p) => p.greeted).length, state: room.state });
+  const status = () => ({ app: 'alpenglow', protocol: PROTOCOL, build: o.build, name: room.name, port, players: room.players.filter((p) => p.greeted).length, state: room.state });
   const serve = (req, res) => {
-    const path = new URL(req.url, 'http://x').pathname;
+    let path = null;
+    try { path = new URL(req.url, 'http://x').pathname; } catch { /* malformed URL */ }
+    if (!path) { res.writeHead(400).end(); return; }
     const open = { 'access-control-allow-origin': '*', 'access-control-allow-private-network': 'true', 'cache-control': 'no-cache' };
     if (req.method === 'OPTIONS') { res.writeHead(204, open).end(); return; }
     if (req.method !== 'GET') { res.writeHead(405).end(); return; }
     if (path === '/status') { res.writeHead(200, { ...open, 'content-type': 'application/json' }).end(JSON.stringify(status())); return; }
     if (path !== '/' && path !== '/Alpenglow.html') { res.writeHead(404).end(); return; }
     fs.stat(o.game, (err, st) => {
-      if (err) { res.writeHead(500, { 'content-type': 'text/plain' }).end(`${o.game} is missing`); return; }
+      if (err) { res.writeHead(500, { 'content-type': 'text/plain' }).end('Alpenglow.html is missing'); return; }
       const tag = 'W/"' + st.size + '-' + st.mtimeMs + '"';
       const headers = { etag: tag, vary: 'Accept-Encoding', 'cache-control': 'no-cache' };
       const matches = (req.headers['if-none-match'] || '').split(',').map(value => value.trim().replace(/^W\//, ''));
@@ -116,7 +123,7 @@ function startServer(o) {
       log(`Alpenglow server running (port ${port}). Keep this window open; close it to stop the server.`);
       log(`  on this computer: open the game, Multiplayer, Connect (or ${scheme}://localhost:${port}/)`);
       for (const a of room.joinAt) log(`  other players on your network: Multiplayer, Server ${a}, Connect`);
-      resolve({ port, room, close: () => new Promise((r) => { for (const c of wss.clients) c.terminate(); wss.close(); server.close(r); }) });
+      resolve({ port, room, close: () => new Promise((r) => { room._end(); for (const c of wss.clients) c.terminate(); wss.close(); server.close(r); }) });
     });
   });
 }

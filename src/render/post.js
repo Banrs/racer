@@ -24,7 +24,7 @@ ${WGSL_VIEW_RAY}
 ${WGSL_TEMPORAL}
 struct ExpoState { e: f32, avg: f32, goal: f32, ev: f32 }
 @group(0) @binding(7) var<storage, read> expo: ExpoState;
-fn expoT() -> f32 { return select(view.sunColor.w, expo.e, expo.e > 0.0) / view.preExp.x; }
+fn expoT() -> f32 { return select(view.sunColor.w, expo.e, expo.e > 0.0 && view.misc2.z < 0.5) / view.preExp.x; }
 fn histTap(uv: vec2f) -> vec3f { return tm(baseOf(textureSampleLevel(histTex, lin, uv, 0.0).rgb * view.preExp.z)); }
 fn tm(c: vec3f) -> vec3f { let e = c * expoT(); return e / (1.0 + luma(e)); }
 fn itm(c: vec3f) -> vec3f {
@@ -236,9 +236,7 @@ fn linZ(p: vec2i) -> f32 {
   let lenX = max(length(vX), 0.5);
   let zX = linZ(pix);
   // Smooth 4x4 Bayer ordered offset (eliminates diagonal IGN hatching/stipple in strongly blurred asphalt)
-  let bx = u32(pix.x) & 3u; let by = u32(pix.y) & 3u;
-  let b4 = f32(((bx & 1u) << 3u) | (((bx ^ by) & 1u) << 2u) | ((bx & 2u)) | (((bx ^ by) & 2u) >> 1u)) * (1.0 / 16.0);
-  let j = (b4 - 0.5) * 0.35;
+  let j = (bayer4(in.pos.xy) - 0.5) * 0.35;
   var sum = c0 / lenX; var wsum = 1.0 / lenX;
   const PAIRS = 6;
   let ownDir = lenX > 1.0 && lenX < lenN * 0.7;
@@ -380,8 +378,8 @@ struct PostU {
   lo: vec4f,          // shadow tint rgb, w = grain
   hi: vec4f,          // highlight tint rgb, w = sharpen
   lens: vec4f,        // x = ghost reflectance, y = chromatic aberration, z = ghost threshold, w = 1 if FSR RCAS active
-  sun: vec4f,         // xy = sun uv, z = in frame, w = ghost blend
-  drops: vec4f,       // x = lens/visor water active, y = lens flow, z = windscreen water active, w = unused
+  sun: vec4f,         // xyz = unused, w = ghost blend
+  drops: vec4f,       // x = lens/visor water active, yzw = unused
 }`;
 
 // ---- Photorealistic Visor (SF-26) & Chase-Cam Lens Water (Half-Res, Analytical Bokeh, Zero Black Blobs!) -------
@@ -564,7 +562,7 @@ fn brightAt(uv: vec2f, coarseW: f32, e: f32) -> vec3f {
   return c * (max(l - pu.lens.z, 0.0) / max(l, 1e-6) * edge * vig);
 }
 @fragment fn fs_main(in: FsOut) -> @location(0) vec4f {
-  let e = max(expo.e, 1e-12) / view.preExp.x;
+  let e = select(view.sunColor.w, max(expo.e, 1e-12), expo.e > 0.0 && view.misc2.z < 0.5) / view.preExp.x;
   let radial = in.uv - 0.5;
   var acc = vec3f(0.0);
   for (var i = 0; i < 6; i++) {
@@ -681,10 +679,10 @@ function lottesInto(out, a, d, hdrMax, midIn, midOut) {
 const GRADE_KEYS = [
   { y: -0.11, comp: 0.0, wb: [0.93, 1.0, 1.10], lo: [0.94, 0.99, 1.08], hi: [1.04, 1.0, 0.95], sat: 0.95, rod: 0.6, contrast: 1.38 },
   { y: -0.05, comp: -0.4, wb: [0.97, 1.0, 1.04], lo: [0.95, 0.99, 1.07], hi: [1.05, 1.0, 0.94], sat: 1.0, rod: 0.35, contrast: 1.42 },
-  { y: 0.01, comp: -0.45, wb: [1.01, 1.0, 0.98], lo: [0.96, 0.99, 1.06], hi: [1.04, 1.0, 0.95], sat: 1.05, rod: 0.0, contrast: 1.45 },
-  { y: 0.10, comp: -0.25, wb: [1.03, 1.0, 0.96], lo: [0.99, 1.0, 1.01], hi: [1.03, 1.0, 0.96], sat: 1.05, rod: 0.0, contrast: 1.45 },
-  { y: 0.25, comp: -0.15, wb: [1.02, 1.0, 0.97], lo: [0.99, 1.0, 1.01], hi: [1.02, 1.0, 0.97], sat: 1.04, rod: 0.0, contrast: 1.42 },
-  { y: 0.50, comp: -0.1, wb: [1.025, 1.0, 0.965], lo: [0.995, 1.0, 1.005], hi: [1.02, 1.0, 0.975], sat: 1.02, rod: 0.0, contrast: 1.4 },
+  { y: 0.01, comp: -0.45, wb: [1.01, 1.0, 0.98], lo: [0.96, 0.99, 1.06], hi: [1.04, 1.0, 0.95], sat: 1.12, rod: 0.0, contrast: 1.55 },
+  { y: 0.10, comp: -0.25, wb: [1.03, 1.0, 0.96], lo: [0.99, 1.0, 1.01], hi: [1.03, 1.0, 0.96], sat: 1.12, rod: 0.0, contrast: 1.55 },
+  { y: 0.25, comp: -0.15, wb: [1.02, 1.0, 0.97], lo: [0.99, 1.0, 1.01], hi: [1.02, 1.0, 0.97], sat: 1.11, rod: 0.0, contrast: 1.52 },
+  { y: 0.50, comp: -0.1, wb: [1.025, 1.0, 0.965], lo: [0.995, 1.0, 1.005], hi: [1.02, 1.0, 0.975], sat: 1.09, rod: 0.0, contrast: 1.5 },
 ];
 function gradeInto(out, sunY) {
   const K = GRADE_KEYS;
@@ -760,7 +758,6 @@ class Post {
     this.mbUbo = uniformBuffer('mb-u', 16);
     this._mbData = new Float32Array(4);
     this._postU = new Float32Array(32);
-    this.sunUV = [0.5, 0.5, 0];
     this._expoU = new Float32Array(16);
     this._karisU = new Float32Array(1);
     this._grade = { comp: 0, wb: [1, 1, 1], lo: [1, 1, 1], hi: [1, 1, 1], sat: 1, rod: 0, contrast: 1.4 };
@@ -906,7 +903,7 @@ class Post {
     this._dropsSky = sky;
     const lin = sampler('linear'), lw = this.lensWater;
     this._gDrops = this.srcViews.map((sv) => [0, 1].map((f) => bindGroup(this.pDrops, 0, [
-      this._viewUbo, this.postU, lw.U, lw.drops, lw.tileCount, lw.tileIdx, lw.trailViews[f],
+      this._viewUbo, this.postU, lw.U, lw.dropsBufs[f], lw.tileCount, lw.tileIdx, lw.trailViews[f],
       sv, this.wAView, this.wCView, lin, sky,
     ], 'lens-drops')));
   }
@@ -977,15 +974,15 @@ class Post {
     const wb = P('wb', g.wb), lo = P('lo', g.lo), hi = P('hi', g.hi);
     const pu = this._postU, eu = this._expoU;
     pu.set(this._cv, 0);
-    pu[4] = peak; pu[5] = P('sat', g.sat); pu[6] = P('rod', g.rod); pu[7] = P('bloom', this.bloomMix ?? 0.045);
+    pu[4] = peak; pu[5] = P('sat', g.sat); pu[6] = P('rod', g.rod); pu[7] = P('bloom', this.bloomMix ?? 0.06);
     pu[8] = wb[0]; pu[9] = wb[1]; pu[10] = wb[2]; pu[11] = P('vignette', 0.175);
     pu[12] = lo[0]; pu[13] = lo[1]; pu[14] = lo[2]; pu[15] = P('grain', 0.014);
     pu[16] = hi[0]; pu[17] = hi[1]; pu[18] = hi[2]; pu[19] = P('sharpen', this.sharpen ?? 0.12);
     pu[20] = P('flare', this.lens ? 4e-4 : 0); pu[21] = P('ca', this.lens ? 0.7 * Math.max(1, (this.outH || 1440) / 1440) : 0);
     pu[22] = P('flareT', 2); pu[23] = this.aa === 'fsr' ? 1 : 0;
-    pu[24] = this.sunUV[0]; pu[25] = this.sunUV[1]; pu[26] = this.sunUV[2];
+    pu[24] = 0; pu[25] = 0; pu[26] = 0;
     pu[27] = reset ? 1 : 1 - Math.exp(-Math.min(dt, 0.25) / 0.02);
-    pu[28] = this.lens && this.lensWater.active ? 1 : 0; pu[29] = this.lensFlow || 0; pu[30] = this.glass.active ? 1 : 0; pu[31] = 0;
+    pu[28] = this.lens && this.lensWater.active ? 1 : 0; pu[29] = 0; pu[30] = 0; pu[31] = 0;
     q.writeBuffer(this.postU, 0, pu);
     eu[0] = -10; eu[1] = 28; eu[2] = P('pLo', 0.4); eu[3] = P('pHi', 0.93);
     eu[4] = P('rateUp', 1.4); eu[5] = P('rateDown', 2.8); eu[6] = Math.min(dt, 0.25); eu[7] = reset ? 1 : 0;
@@ -1022,13 +1019,13 @@ class Post {
       pass(this.pTileX, this.tileXView, this.gTileX[cur]);
       pass(this.pTileY, this.tileView, this.gTileY);
       pass(this.pNbr, this.nbrView, this.gNbr);
-      pass(this.pMotion, this.mbView, this.gMotion[src]);
+      pass(this.pMotion, this.mbView, this.gMotion[cur]);
       src = 2;
     }
 
     // Windscreen & Visor/Lens Water: simulate, render, and composite BEFORE bloom & CA so specular glints glow naturally!
-    const doLens = this._postU[28] > 0 && this.lensWater.active;
-    const doGlass = this._postU[30] > 0 && this.glass.active;
+    const doLens = this.lens && this.lensWater.active;
+    const doGlass = this.glass.active;
     if (doLens || doGlass) {
       pass(this.pWDown, this.wAView, this.gWDownA[src], null);
       pass(this.pWDown, this.wCView, this.gWDownC, null);

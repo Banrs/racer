@@ -46,7 +46,7 @@ async function initGPU(canvas) {
 // ---- allocation tracking -----------------------------------------------------------------------
 // Every buffer and texture is counted (gpu.mem: live objects and approximate bytes). While gpu.scope is an array,
 // new buffers and textures are also pushed into it, so a world can release everything it created in one go.
-const BPP = { r8unorm: 1, rg8unorm: 2, rgba8unorm: 4, 'rgba8unorm-srgb': 4, bgra8unorm: 4, r16float: 2, rg16float: 4, rgba16float: 8, r32float: 4, rg32float: 8, rgba32float: 16, depth32float: 4, depth24plus: 4, rg11b10ufloat: 4, r32uint: 4 };
+const BPP = { r8unorm: 1, rg8unorm: 2, rgba8unorm: 4, 'rgba8unorm-srgb': 4, rgba8snorm: 4, bgra8unorm: 4, r16uint: 2, rg16uint: 4, r16float: 2, rg16float: 4, rgba16float: 8, r32float: 4, rg32float: 8, rgba32float: 16, depth32float: 4, depth24plus: 4, rg11b10ufloat: 4, r32uint: 4 };
 gpu.mem = { buffers: 0, textures: 0, bytes: 0 };
 gpu.scope = null;
 function trackAllocations(device) {
@@ -71,7 +71,17 @@ function trackAllocations(device) {
 
 // ---- shaders -----------------------------------------------------------------------------------
 const moduleCache = new Map();
+const samplers = new Map();
+const fsPipelines = new Map();
+let _cacheDev = null;
+function ensureCache() {
+  if (_cacheDev !== gpu.device) {
+    moduleCache.clear(); samplers.clear(); fsPipelines.clear();
+    _cacheDev = gpu.device;
+  }
+}
 function shader(label, code) {
+  ensureCache();
   const hit = moduleCache.get(code);
   if (hit) return hit;
   const module = gpu.device.createShaderModule({ label, code });
@@ -121,12 +131,13 @@ const indexBuffer = (label, data) => buffer(label, data, GPUBufferUsage.INDEX | 
 const uniformBuffer = (label, size) => buffer(label, size, GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST);
 const storageBuffer = (label, sizeOrData) => buffer(label, sizeOrData, GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST | GPUBufferUsage.COPY_SRC);
 
-const samplers = new Map();
 function sampler(key) {
+  ensureCache();
   let s = samplers.get(key);
   if (s) return s;
   const d = gpu.device;
   switch (key) {
+    case 'nearest': s = d.createSampler({ magFilter: 'nearest', minFilter: 'nearest' }); break;
     case 'linear': s = d.createSampler({ magFilter: 'linear', minFilter: 'linear', mipmapFilter: 'linear' }); break;
     case 'linearURepeat': s = d.createSampler({ magFilter: 'linear', minFilter: 'linear', addressModeU: 'repeat', addressModeV: 'clamp-to-edge' }); break;
     case 'linearRepeat': s = d.createSampler({ magFilter: 'linear', minFilter: 'linear', mipmapFilter: 'linear', addressModeU: 'repeat', addressModeV: 'repeat', addressModeW: 'repeat' }); break;
@@ -154,8 +165,8 @@ struct FsOut { @builtin(position) pos: vec4f, @location(0) uv: vec2f }
 // targets: [{ format, blend? }], bindGroupLayouts inferred ('auto').
 // (memoised on source, entry point and targets: identical passes, and every world rebuilt on a circuit switch, reuse
 // the compiled pipeline)
-const fsPipelines = new Map();
 async function fullscreenPipeline(label, fragment, targets, entry = 'fs_main') {
+  ensureCache();
   const key = fragment + '\u0000' + entry + JSON.stringify(targets);
   let p = fsPipelines.get(key);
   if (!p) {

@@ -27,21 +27,26 @@ const ENTRANCE = [
 ];
 // Behind them the inner shoulder dies away towards the older, rounder section.
 const shoulder = (s, w, h) => h + .030 * (1 - sstep5(-.80, -.24, s)) * Math.max(0, Math.cos(clamp((w - .462) / .105, -1, 1) * Math.PI / 2)) ** 2;
-const floor = [
-  ...ENTRANCE.map(([s, p]) => [s, sectionCurve(Array.from({ length: 16 }, (_, i) => [s, p[2 * i] / 1000, p[2 * i + 1] / 1000]), true)]),
-  ...FLOOR_SECTIONS.filter(([s]) => s * scale > -.80).map(([s, p]) => [
-    s * scale, sectionCurve(Array.from({ length: 16 }, (_, i) => {
-      const w = p[3 * i + 1] * scale;
-      return [(s + p[3 * i]) * scale, w, shoulder(s * scale, w, p[3 * i + 2] * scale)];
-    }), true),
-  ]),
-];
-for (const [s, p] of DIFFUSER_SECTIONS) {
-  floor.push([s / 1000, sectionCurve(p.map(([dx, w, h]) => [(s + dx) / 1000, w / 1000, h / 1000]), true)]);
+let _floor = null;
+function floorData() {
+  if (_floor) return _floor;
+  const f = [
+    ...ENTRANCE.map(([s, p]) => [s, sectionCurve(Array.from({ length: 16 }, (_, i) => [s, p[2 * i] / 1000, p[2 * i + 1] / 1000]), true)]),
+    ...FLOOR_SECTIONS.map(([s, p]) => [
+      s * scale, sectionCurve(Array.from({ length: 16 }, (_, i) => {
+        const w = p[3 * i + 1] * scale;
+        return [(s + p[3 * i]) * scale, w, shoulder(s * scale, w, p[3 * i + 2] * scale)];
+      }), true),
+    ]),
+  ];
+  for (const [s, p] of DIFFUSER_SECTIONS) {
+    f.push([s / 1000, sectionCurve(p.map(([dx, w, h]) => [(s + dx) / 1000, w / 1000, h / 1000]), true)]);
+  }
+  return _floor = f;
 }
 
 function floorRail(lane) {
-  const knots = floor.map(([s, section]) => [s, section(lane)]);
+  const knots = floorData().map(([s, section]) => [s, section(lane)]);
   return [0, 1, 2].map(k => pchipPts(knots.map(([s, p]) => [s, p[k]])));
 }
 
@@ -55,7 +60,7 @@ function floorGauge(s, n) {
 function addFloor(mesh) {
   const startV = mesh.vertexCount, startI = mesh.i.length;
   const subdivisions = 5, nq = 15 * subdivisions + 1;
-  const stations = floor.map(([s]) => s);
+  const stations = floorData().map(([s]) => s);
   // Both sides of a bleed get their own boundary. Outside its span those two
   // boundaries coincide and the panel continues through at the same tangent.
   const courses = [{ s: stations[0] }];

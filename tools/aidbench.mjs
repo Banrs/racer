@@ -21,9 +21,11 @@ const HZ = 60, DT = 1 / HZ;
 const o = { cls: 'both', keys: false, circuit: DEFAULT_CIRCUIT };
 for (let i = 2; i < process.argv.length; i++) {
   const a = process.argv[i];
-  if (a === '--class') o.cls = process.argv[++i];
+  const next = () => { if (i + 1 >= process.argv.length) throw new Error(`missing value for ${a}`); return process.argv[++i]; };
+  if (a === '--class') o.cls = next();
   else if (a === '--keys') o.keys = true;
-  else if (a === '--circuit') o.circuit = process.argv[++i];
+  else if (a === '--circuit') o.circuit = next();
+  else throw new Error('unknown option ' + a);
 }
 await prepareCircuit(circuitById(o.circuit));
 const track = getTrack(o.circuit);
@@ -85,8 +87,8 @@ function rollon(cls, A, kmh) {
   let t = 0; const acc = {};
   for (; t < 1.5; t += DT) { const thr = car.speed * 3.6 < kmh ? 0.6 : 0.2; race.step(DT, { steer: 0, throttle: thr, brake: 0, keyboardSteer: o.keys }); race.clearEvents(); }
   for (let k = 0; k < 0.4 * HZ; k++) { race.step(DT, { steer: 0, throttle: 0, brake: 0, keyboardSteer: o.keys }); race.clearEvents(); }
-  const v0 = car.speed; let x = 0;
-  for (t = 0; t < 2; t += DT) { race.step(DT, { steer: 0, throttle: 1, brake: 0, keyboardSteer: o.keys }); race.clearEvents(); sample(car, acc); x += car.speed * DT; }
+  const v0 = car.speed;
+  for (t = 0; t < 2; t += DT) { race.step(DT, { steer: 0, throttle: 1, brake: 0, keyboardSteer: o.keys }); race.clearEvents(); sample(car, acc); }
   return { ...fin(acc), dv: (car.speed - v0) * 3.6, gear: car.gear };
 }
 
@@ -139,7 +141,20 @@ function brake(cls, A) {
   return { x, kF, kR };
 }
 
-const EXITS = [[2970, 30, 0.7], [4080, 95, 0.6]];   // (Arvenne: the hairpin, and the long right)
+function findCorners() {
+  if (o.circuit === 'arvenne') return [[2970, 30, 0.7], [4080, 95, 0.6]];   // (Arvenne: the hairpin, and the long right)
+  const picks = [];
+  for (const [sMin, rMax, frac] of [[200, 60, 0.7], [200, 150, 0.6]]) {
+    let bestS = -1, bestK = 0;
+    for (let s = sMin; s < track.length - 200; s += 20) {
+      const k = Math.abs(track.frame(s).k);
+      if (k > 1 / rMax && k > bestK && !picks.some(([ps]) => Math.abs(ps - s) < 400)) { bestK = k; bestS = s; }
+    }
+    if (bestS >= 0) picks.push([bestS, Math.round(1 / bestK), frac]);
+  }
+  return picks;
+}
+const EXITS = findCorners();
 const LEVELS = { off: { abs: 0, tc: 0, sc: 0, steerHelp: 0 }, medium: { abs: 1, tc: 1, sc: 1, steerHelp: 1 }, full: { abs: 2, tc: 2, sc: 2, steerHelp: 2 } };
 const classes = o.cls === 'both' ? ['lmh', 'f1'] : [o.cls];
 console.log(`straight at s=${S0.toFixed(0)} on ${o.circuit}, keys=${o.keys}`);

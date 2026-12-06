@@ -16,24 +16,28 @@ const LOBBY_KEYS = ['circuit', 'gridSize', 'weather', 'timeOfDay', 'field', 'sta
 function serverUrl(address) {
   const secure = location.protocol === 'https:';
   if (!address) return `${secure ? 'wss' : 'ws'}://${location.host}/net`;
-  return /^wss?:\/\//.test(address) ? address : `${secure ? 'wss' : 'ws'}://${address.replace(/\/.*$/, '')}/net`;
+  if (/^wss?:\/\//.test(address)) return address;
+  const m = /^https?:\/\/([^/]+)/.exec(address);
+  if (m) return `${address.startsWith('https') ? 'wss' : 'ws'}://${m[1]}/net`;
+  return `${secure ? 'wss' : 'ws'}://${address.replace(/\/.*$/, '')}/net`;
 }
 
 function createOnline(hooks) {
   const { ui } = hooks;
-  let net = null, lobby = null, status = '', racing = false;
+  let net = null, lobby = null, status = '', racing = false, raceToken = 0;
 
   const view = () => ({ lobby, me: net?.id ?? 0, isHost: !!net?.isHost, status, connected: !!net });
   const show = () => ui.showLobby(view());
   const say = (text) => { status = text; show(); };
 
   async function race(config) {
-    const me = config.humans.find((h) => h.id === net.id);
+    const client = net, token = ++raceToken;
+    const me = config.humans.find((h) => h.id === client.id);
     if (!me) return;                                    // (joined after the start: the next race)
     const s = config.settings;
     say('Building the circuit…');
     await hooks.switchCircuit(s.circuit);
-    if (!net) return;
+    if (net !== client || token !== raceToken) return;
     const st = ui.settings;
     hooks.startRace({
       car: config.humans[0].car || st.car, playerSlot: me.slot, difficulty: s.difficulty, field: s.field,
@@ -41,10 +45,10 @@ function createOnline(hooks) {
       assists: assistsOf(st),
       net: { role: 'client', seed: config.seed, humans: config.humans, heroSlot: config.humans[0].slot, ghostHumans: s.contact !== 'full', cars: config.cars ?? 20 },
     });
-    const game = hooks.game(), client = net;
+    const game = hooks.game();
     game.afterStep = () => { if (net === client && game.race === client.race) client.afterStep(); };
-    net.follow(game.race);
-    net.loaded(game.raceOptions);
+    client.follow(game.race);
+    client.loaded(game.raceOptions);
     racing = true;
     status = '';
   }
@@ -71,8 +75,8 @@ function createOnline(hooks) {
         },
         race: (config) => { race(config).catch((e) => say('The race could not start: ' + e.message)); },
         go: () => { ui.message('All drivers ready', 'info', 3); hooks.onGo?.(); },
-        handover: (to) => { if (to === 'host') ui.message(hooks.game().race.player?.finished ? 'The car cools down' : 'The car is in the server’s hands', 'info', 3); },
-        end: () => { racing = false; if (ui.screen !== 'results') online.backToLobby(); },
+        handover: (to) => { if (to === 'host') ui.message(hooks.game()?.race?.player?.finished ? 'The car cools down' : 'The car is in the server’s hands', 'info', 3); },
+        end: () => { raceToken++; racing = false; if (ui.screen !== 'results') online.backToLobby(); },
         error: (text) => {
           if (client !== net) return;
           if (client.closed) {                         // the connection is gone: back to the menu
@@ -86,6 +90,7 @@ function createOnline(hooks) {
     },
 
     leave() {
+      raceToken++;
       const n = net;
       net = null; lobby = null; racing = false; status = '';
       if (n) n.close();

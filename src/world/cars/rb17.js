@@ -1,16 +1,15 @@
 // Procedural Red Bull RB17, fitted to the silver final-design studio car on a 3.150 m model wheelbase.
 // Pure JavaScript NURBS / trimmed B-spline / analytical CAD generator — zero external binary meshes.
 import { CarMesh } from './rb17/cad.js';
-import { PKG, SUSP_PTS } from './rb17/package.js';
+import { PKG } from './rb17/package.js';
 import { buildFrontWheel, buildRearWheel, addWheelhouseAndBrakes } from './rb17/wheels.js';
 import { addSkins } from './rb17/body.js';
-import { addLiners } from './rb17/liners.js';
 import { addForebody } from './rb17/forebody.js';
 import { addLampCovers } from './rb17/lamps.js';
 import { addGreenhouse } from './rb17/greenhouse.js';
 import { addSuspension } from './rb17/suspension.js';
 import { addCockpit } from './rb17/cockpit.js';
-import { addSideCarbon } from './rb17/sideCarbon.js';
+import { addSideCarbon, addLiners } from './rb17/sideCarbon.js';
 import { addRear, RAIN_LENS } from './rb17/rear.js';
 import { REAR_WING_PIVOT } from './rb17/tailWing.js';
 
@@ -43,10 +42,10 @@ function buildArticulations(cockpitAnchors) {
   }
   // Per-corner upright heave/steer + wishbone linear shear slides
   const corners = [
-    { ch: 'compFL', side: -1, upPart: P.UPRIGHT_FL, suspPart: P.SUSP_FL, s: PKG.sFront, halfT: PKG.halfTrackF, h: PKG.tyreF.radius, steer: true, pts: SUSP_PTS.front },
-    { ch: 'compFR', side:  1, upPart: P.UPRIGHT_FR, suspPart: P.SUSP_FR, s: PKG.sFront, halfT: PKG.halfTrackF, h: PKG.tyreF.radius, steer: true, pts: SUSP_PTS.front },
-    { ch: 'compRL', side: -1, upPart: P.UPRIGHT_RL, suspPart: P.SUSP_RL, s: PKG.sRear,  halfT: PKG.halfTrackR, h: PKG.tyreR.radius, steer: false, pts: SUSP_PTS.rear },
-    { ch: 'compRR', side:  1, upPart: P.UPRIGHT_RR, suspPart: P.SUSP_RR, s: PKG.sRear,  halfT: PKG.halfTrackR, h: PKG.tyreR.radius, steer: false, pts: SUSP_PTS.rear },
+    { ch: 'compFL', side: -1, upPart: P.UPRIGHT_FL, suspPart: P.SUSP_FL, s: PKG.sFront, halfT: PKG.halfTrackF, h: PKG.tyreF.radius, steer: true },
+    { ch: 'compFR', side:  1, upPart: P.UPRIGHT_FR, suspPart: P.SUSP_FR, s: PKG.sFront, halfT: PKG.halfTrackF, h: PKG.tyreF.radius, steer: true },
+    { ch: 'compRL', side: -1, upPart: P.UPRIGHT_RL, suspPart: P.SUSP_RL, s: PKG.sRear,  halfT: PKG.halfTrackR, h: PKG.tyreR.radius, steer: false },
+    { ch: 'compRR', side:  1, upPart: P.UPRIGHT_RR, suspPart: P.SUSP_RR, s: PKG.sRear,  halfT: PKG.halfTrackR, h: PKG.tyreR.radius, steer: false },
   ];
   for (const c of corners) {
     arts.push({ part: c.upPart, channel: c.ch, offset: [0, 1, 0] });

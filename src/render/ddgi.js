@@ -90,8 +90,9 @@ fn ddCascadeBiased(c: i32, p: vec3f, n: vec3f, v: vec3f, biasM: f32) -> vec4f {
       let tri = wxz * max(mix(1.0 - fy, fy, f32(j)), 0.001);
       let tile = vec2i(lvl * ${N} + slot.x, slot.y);
       // (the weights above stay on the grid; where the probe stands, relocated, sets its direction and visibility)
-      let pp = vec3f(f32(col.x) * s, m.z + f32(lvl) * s, f32(col.y) * s) + ddMeta[ddIndex(c, slot.x, lvl, slot.y) * 2 + 1].xyz;
-      let irr = textureSampleLevel(ddIrr, lin, ddUV(tile, n, ${IRR}.0, irrDims), c, 0.0);
+      let pMeta = ddMeta[ddIndex(c, slot.x, lvl, slot.y) * 2 + 1];
+      let pp = vec3f(f32(col.x) * s, m.z + f32(lvl) * s, f32(col.y) * s) + pMeta.xyz;
+      let irr = textureSampleLevel(ddIrr, lin, ddUV(tile, n, ${IRR}.0, irrDims), c, 0.0).rgb / max(pMeta.w, 1e-12);
       // smooth backface test: a probe behind the surface counts little
       let toP = normalize(pp - p);
       var w = sq((dot(toP, n) + 1.0) * 0.5) + 0.2;
@@ -112,7 +113,7 @@ fn ddCascadeBiased(c: i32, p: vec3f, n: vec3f, v: vec3f, biasM: f32) -> vec4f {
       w *= tri;
       // (blended in square-root space, which keeps a dark probe from bleeding as far as a linear blend would:
       // the perceptual encoding of DDGI's irradiance)
-      sum += sqrt(max(irr.rgb, vec3f(0.0))) * w; wsum += w; cover += tri;
+      sum += sqrt(max(irr, vec3f(0.0))) * w; wsum += w; cover += tri;
     }
   }
   if (wsum <= 0.0) { return vec4f(0.0); }
@@ -160,7 +161,8 @@ fn ddgiBounceAt(p: vec3f, n: vec3f) -> vec4f {
     if (ky >= f32(${NY})) { continue; }
     let lvl = clamp(i32(round(ky)), 0, ${NY - 1});
     let tile = vec2i(lvl * ${N} + slot.x, slot.y);
-    let irr = textureSampleLevel(ddIrr, lin, ddUV(tile, n, ${IRR}.0, irrDims), c, 0.0).rgb;
+    let pPre = max(ddMeta[ddIndex(c, slot.x, lvl, slot.y) * 2 + 1].w, 1e-12);
+    let irr = textureSampleLevel(ddIrr, lin, ddUV(tile, n, ${IRR}.0, irrDims), c, 0.0).rgb / pPre;
     return vec4f(irr, 1.0);
   }
   return vec4f(0.0);
@@ -250,7 +252,7 @@ fn shade(p: vec3f, N: vec3f, alb: vec3f, emis: vec3f, rd: vec3f) -> vec3f {
   let L = view.sunDir.xyz;
   let ndl = dot(N, L);
   var sun = vec3f(0.0);
-  if (ndl > 0.0 && view.sunColor.r + view.sunColor.g + view.sunColor.b > 1.0) { sun = view.sunColor.rgb * (ndl * sunVis(p + N * 0.06)); }
+  if (ndl > 0.0 && hasSun(view.sunColor.rgb, view.pad.y)) { sun = view.sunColor.rgb * (ndl * sunVis(p + N * 0.06)); }
   let pr = ddgiIrradiance(p, N, -rd);
   let skyUp = textureSampleLevel(irrSky, lin, vec3f(0.0, 1.0, 0.0), 0.0).rgb;
   let open = textureSampleLevel(irrSky, lin, N, 0.0).rgb * 0.85 + vec3f(0.1) * (view.sunColor.rgb * max(L.y, 0.0) / PI + skyUp) * sat(0.5 - 0.5 * N.y);
@@ -300,7 +302,7 @@ fn traceProbe(ro: vec3f, rd: vec3f, reach: f32) -> vec4f {
   Lr = Lr * T + canopyRad * (1.0 - T);
   // one ray of 64 that meets a sunlit glint or a sign must not flash the whole probe
   Lr *= min(1.0, 8.0 / max(luma(Lr) * view.sunColor.w, 1e-6));
-  return vec4f(finite3(min(Lr, vec3f(6.0e4))), t);
+  return vec4f(finite3(max(Lr, vec3f(0.0))), t);
 }
 // The frame's rotation alone would give every probe of the band the same rays, and their errors would line up along
 // the band as stripes: each probe also turns its set by a rotation of its own (a uniform random rotation from three
@@ -358,7 +360,9 @@ var<workgroup> shDep: array<vec2f, ${(DEP - 2) * (DEP - 2)}>;
   let repl = (u32(ddU.upd.y) & (1u << u32(c))) != 0u;
   let fresh = repl || old.w < 0.5 || old.x != f32(col.x) || old.y != f32(col.y);
   let prior = fresh && !repl && c + 1 < i32(ddU.grid.z);
-  let off = select(ddMeta[ddIndex(c, x, y, z) * 2 + 1].xyz, vec3f(0.0), fresh);
+  let old1 = ddMeta[ddIndex(c, x, y, z) * 2 + 1];
+  let off = select(old1.xyz, vec3f(0.0), fresh);
+  let oldPre = max(old1.w, 1e-12);
   let pp = vec3f(cxz.x, base + f32(y) * s, cxz.y) + off;
   let n = select(old.w, 0.0, fresh);
   let priorBias = 0.25 * s;
@@ -385,14 +389,14 @@ var<workgroup> shDep: array<vec2f, ${(DEP - 2) * (DEP - 2)}>;
         acc += rays[r].rgb * w; wa += w;
       }
       let at = vec2i(tile * ${IRR}, z * ${IRR}) + t;
-      let prev = textureLoad(ddIrr, at, c, 0).rgb;
+      let prev = textureLoad(ddIrr, at, c, 0).rgb / oldPre;
       let cur = acc / max(wa, 1e-4);
       var h = select(hist, 0.0, fresh); var pv = prev;
       if (prior) {
         let pc = ddCascadeBiased(c + 1, pp, td, td, priorBias);
         if (pc.a > 0.5) { pv = pc.rgb; h = 0.75; }
       }
-      shIrr[(t.y - 1) * ${IRR - 2} + (t.x - 1)] = mix(cur, pv, h);
+      shIrr[(t.y - 1) * ${IRR - 2} + (t.x - 1)] = hdr3(max(mix(cur, pv, h), vec3f(0.0)) * view.preExp.x);
     }
     workgroupBarrier();
     let q = borderSrc(t, ${IRR});
@@ -440,7 +444,7 @@ var<workgroup> shDep: array<vec2f, ${(DEP - 2) * (DEP - 2)}>;
     }
     let mi = ((c * i32(ddU.upd.w) + i32(wg.y)) * ${N * NY} + tile) * 2;
     stMeta[mi] = vec4f(vec2f(col), base, min(pn + 1.0, 64.0));
-    stMeta[mi + 1] = vec4f(noff, 0.0);
+    stMeta[mi + 1] = vec4f(noff, max(view.preExp.x, 1e-12));
   }
 }`;
 

@@ -11,11 +11,10 @@
 //   isF1, straightMode, overtake, energyName
 import { clamp } from '../core/math.js';
 import { DISPLAY_SIZE } from '../render/cars.js';
+import { MINUS, DASH, gearText } from './settings.js';
 
-const MINUS = '−', DASH = '–';
 const AERO_SHORT = { high: 'HIGH DF', low: 'LOW DRAG', brake: 'AIR BRAKE' };
 
-const gearText = (g) => (g < 0 ? 'R' : g === 0 ? 'N' : String(g));
 const deltaText = (d) => (d < 0 ? MINUS : '+') + Math.abs(d).toFixed(2);
 // 1:42.3
 function runText(t) {

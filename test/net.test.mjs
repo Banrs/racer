@@ -7,8 +7,7 @@ import { getTrack } from '../src/world/track/track.js';
 import { Race } from '../src/sim/race.js';
 import { FIELDS, POS, Q0, VEL, ANG, makeRecord, readCar, writeCar, blendRecords } from '../src/net/carstate.js';
 import { encodeCarMsg, encodeSnapshot, encodeJSON, decode, timingOf, applyTiming, KIND } from '../src/net/protocol.js';
-import { Clock } from '../src/net/clock.js';
-import { StateBuffer } from '../src/net/interp.js';
+import { NetClient, Clock, StateBuffer } from '../src/net/client.js';
 
 await prepareCircuit(circuitById('arvenne'));
 const track = getTrack('arvenne');

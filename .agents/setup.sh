@@ -28,14 +28,8 @@ if [ "$(uname -s)" = "Linux" ] && [ "$(uname -m)" = "x86_64" ]; then
   ln -sfn "$BLENDER_DIR/blender" "$HOME/.local/bin/blender"
 fi
 
-# Install Python dependencies for RB17 modeling, analysis, Rhino export, and Playwright checks.
+# Install Python dependencies for RB17 topology checks and car/helmet asset import.
 python3 -m pip install --no-input --quiet \
   numpy \
-  rhino3dm \
   pillow \
-  scipy \
-  matplotlib \
-  playwright
-
-# Ensure Playwright Chromium is available for headless Alpenglow.html checks.
-python3 -m playwright install chromium
+  scipy

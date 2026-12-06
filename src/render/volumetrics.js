@@ -16,7 +16,7 @@ struct VolU {
   grid: vec4f,      // x, y, z froxel counts, w enabled
   depth: vec4f,     // x near (m), y far, z log(far / near), w history weight of the new frame
   medium: vec4f,    // x haze scale (x the height fog), y mist density (1/m), z mist height (m), w sun anisotropy
-  jitter: vec4f,    // xy cell jitter, z depth jitter (0..1), w reset
+  jitter: vec4f,    // xy unused, z depth jitter (0..1), w reset
   noise: vec4f,     // xyz noise drift (m), w noise strength
   valley: vec4f,    // morning valley fog: x extinction in the bank (1/m), y valley floor (world y), z bank depth (m)
 }`;
@@ -131,7 +131,7 @@ fn addLamp(l: Light, p: vec3f, rd: vec3f, scale: f32) -> vec3f {
   var shade = vec3f(0.0);
   let L = view.sunDir.xyz;
   let sunE = sunAtAlt(p.y);
-  if (luma(sunE) > 0.5) {
+  if (hasSun(sunE, view.pad.y)) {
     let c = dot(rd, L);
     // (droplets and the larger haze particles: a strong forward peak and a weaker broad lobe)
     let ph = 0.7 * hg(c, vu.medium.w) + 0.3 * hg(c, 0.2);
@@ -145,7 +145,7 @@ fn addLamp(l: Light, p: vec3f, rd: vec3f, scale: f32) -> vec3f {
     shade = skyRad(hd) * ((0.55 + 0.35 * toward) * (1.0 - vis) * (1.0 - cu.extra.z) * sigA);
   }
   let level = lightU.head2.y;
-  if (level > 0.0) {
+  if (level > 0.0 || lightU.head2.z > 0.5) {
     let dim = i32(lightU.head.w);
     let cc = vec2i(floor((p.xz - lightU.head.xy) / lightU.head.z));
     if (cc.x >= 0 && cc.y >= 0 && cc.x < dim && cc.y < dim) {
@@ -153,7 +153,9 @@ fn addLamp(l: Light, p: vec3f, rd: vec3f, scale: f32) -> vec3f {
       for (var k = 0u; k < 8u; k++) {
         let lid = (cell[k >> 1u] >> ((k & 1u) * 16u)) & 0xffffu;
         if (lid == 0xffffu) { break; }
-        Lst += addLamp(staticLights[lid], p, rd, level);
+        let lv = select(level, 1.0, staticLights[lid].pos.w < 0.0);
+        if (lv <= 0.0) { break; }
+        Lst += addLamp(staticLights[lid], p, rd, lv);
       }
     }
   }
@@ -342,7 +344,7 @@ class Volumetrics {
     u[0] = g[0]; u[1] = g[1]; u[2] = g[2]; u[3] = this.enabled ? 1 : 0;
     u[4] = this.near; u[5] = this.far; u[6] = Math.log(this.far / this.near); u[7] = 0.12;
     u[8] = this.haze + (this.hazeNight - this.haze) * night; u[9] = mist; u[10] = this.mistHeight; u[11] = this.anisotropy;
-    u[12] = (halton(i, 3) - 0.5) * 0.9; u[13] = (halton(i, 5) - 0.5) * 0.9; u[14] = halton(i, 2); u[15] = this.reset ? 1 : 0;
+    u[12] = 0; u[13] = 0; u[14] = halton(i, 2); u[15] = this.reset ? 1 : 0;
     u[16] = this.drift[0]; u[17] = this.drift[1]; u[18] = this.drift[2]; u[19] = this.noise;
     // (as it burns off, the bank thins and its top lifts a little)
     const vf = this.valleyFog;

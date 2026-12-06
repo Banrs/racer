@@ -30,23 +30,25 @@ const OUTLINE = [
   [-2.5497, 0.2171], [-2.5496, 0.2167],
 ];
 
-// ---- The skin -----------------------------------------------------------------------------------------------------
-const skinSeeds = (() => {
+// ---- The skin (lazy caches so module import does zero NURBS/Newton work) -----------------------------------------
+let _skinSeeds = null;
+function skinSeeds() {
+  if (_skinSeeds) return _skinSeeds;
   const surf = panelSurface('bonnet'), [u0, u1, v0, v1] = surf.domain, out = [];
   for (const u of linspace(u0, u1, 160)) for (const v of linspace(v0, v1, 90)) {
     const f = surf.frame(u, v);
     if (f.n[2] > 0.1 && f.p[0] < -1.9 && f.p[1] > 0.1) out.push([u, v, f.p[0], f.p[1]]);
   }
-  return out;
-})();
+  return _skinSeeds = out;
+}
 const frames = new Map();
 function skin(s, w) {
   const key = `${Math.round(s * 1e7)},${Math.round(w * 1e7)}`;
   let f = frames.get(key);
   if (f) return f;
-  const surf = panelSurface('bonnet'), [u0, u1, v0, v1] = surf.domain;
-  let best = skinSeeds[0], bd = Infinity;
-  for (const g of skinSeeds) {
+  const surf = panelSurface('bonnet'), [u0, u1, v0, v1] = surf.domain, seeds = skinSeeds();
+  let best = seeds[0], bd = Infinity;
+  for (const g of seeds) {
     const d = (g[2] - s) ** 2 + (g[3] - w) ** 2;
     if (d < bd) { bd = d; best = g; }
   }
@@ -92,20 +94,24 @@ function catmull(pts, closed, step) {
   if (!closed) out.push(pts[n - 1].slice(0, 2));
   return out;
 }
-const EDGE = catmull(OUTLINE, true, 0.0022);
-const EDGE3 = EDGE.map(([s, w]) => skin(s, w));
-// 1 on the brow side of the outline, 0 on the fender side, changing over round the head and the tip
-const BROW = EDGE.map(([s, w], i) => {
-  const a = EDGE[(i + EDGE.length - 4) % EDGE.length], b = EDGE[(i + 4) % EDGE.length];
-  return sstep5(-0.4, 0.4, (b[1] - a[1]) / Math.hypot(b[0] - a[0], b[1] - a[1]));
-});
+let _edgeData = null;
+function edgeData() {
+  if (_edgeData) return _edgeData;
+  const EDGE = catmull(OUTLINE, true, 0.0022);
+  const EDGE3 = EDGE.map(([s, w]) => skin(s, w));
+  const BROW = EDGE.map(([s, w], i) => {
+    const a = EDGE[(i + EDGE.length - 4) % EDGE.length], b = EDGE[(i + 4) % EDGE.length];
+    return sstep5(-0.4, 0.4, (b[1] - a[1]) / Math.hypot(b[0] - a[0], b[1] - a[1]));
+  });
+  return _edgeData = { EDGE, EDGE3, BROW };
+}
 function segmentDistance(p, a, b) {
   const ab = vSub(b, a), t = clamp(vDot(vSub(p, a), ab) / vDot(ab, ab), 0, 1);
   return vLen(vSub(p, vAdd(a, vScale(ab, t))));
 }
 // The outline moved inward along the skin by brow (brow side) and fender (fender side); negative moves it outward.
 function inset(brow, fender = brow) {
-  const n = EDGE.length, want = BROW.map(k => lerp(fender, brow, k)), out = [];
+  const { EDGE, EDGE3, BROW } = edgeData(), n = EDGE.length, want = BROW.map(k => lerp(fender, brow, k)), out = [];
   for (let i = 0; i < n; i++) {
     const { p, n: nrm } = EDGE3[i];
     const t = vNorm(vSub(EDGE3[(i + 2) % n].p, EDGE3[(i + n - 2) % n].p));
@@ -161,7 +167,7 @@ function toSides(s, w) {
   const key = `${Math.round(s * 1e6)},${Math.round(w * 1e6)}`;
   let d = sides.get(key);
   if (d) return d;
-  const p = skin(s, w).p, n = EDGE.length;
+  const { EDGE, EDGE3, BROW } = edgeData(), p = skin(s, w).p, n = EDGE.length;
   d = [0.06, 0.06];
   for (let i = 0; i < n; i++) {
     const a = EDGE3[i].p, k = BROW[i] > 0.5 ? 0 : 1;
@@ -176,17 +182,18 @@ const softMin = (a, b, r) => { const h = clamp(0.5 + 0.5 * (b - a) / r, 0, 1); r
 // The projectors stand on a floor that dives away toward the last one; the wall below them climbs to the daylight bar.
 // On the fender side a raised plate overhangs the floor along RIDGE, a straight edge (the bright line of 010).
 const ROW_A = [-2.0318, 0.9121], ROW_B = [-2.1771, 0.8584], ROW_L = Math.hypot(ROW_B[0] - ROW_A[0], ROW_B[1] - ROW_A[1]);
-const floorAlong = pchipPts([[-0.2, 0.0075], [0, 0.0088], [0.2, 0.0096], [0.4, 0.0112], [0.6, 0.0138], [0.8, 0.0164], [1, 0.0188], [1.11, 0.0190], [1.22, 0.0096], [1.5, 0.0078], [1.95, 0.0046]]);
+let _floorAlong = null, _ridge = null;
+const floorAlong = () => _floorAlong ??= pchipPts([[-0.2, 0.0075], [0, 0.0088], [0.2, 0.0096], [0.4, 0.0112], [0.6, 0.0138], [0.8, 0.0164], [1, 0.0188], [1.11, 0.0190], [1.22, 0.0096], [1.5, 0.0078], [1.95, 0.0046]]);
 const rowCoords = (s, w) => {
   const ds = s - ROW_A[0], dw = w - ROW_A[1], es = (ROW_B[0] - ROW_A[0]) / ROW_L, ew = (ROW_B[1] - ROW_A[1]) / ROW_L;
   return [(ds * es + dw * ew) / ROW_L, -ds * ew + dw * es]; // along, inboard
 };
 const floorDepth = (s, w) => {
   const [q, a] = rowCoords(s, w);
-  return floorAlong.eval(clamp(q, -0.2, 1.95)) + clamp(a, -0.02, 0.02) * 0.10;
+  return floorAlong().eval(clamp(q, -0.2, 1.95)) + clamp(a, -0.02, 0.02) * 0.10;
 };
 const basinDepth = (s, w) => softMin(floorDepth(s, w), LAND + 1.7 * Math.max(0, toSides(s, w)[0] - 0.0050), 0.0030);
-const RIDGE = catmull([[-1.9950, 0.9370], [-2.0180, 0.9303], [-2.0300, 0.9268], [-2.0458, 0.9224], [-2.0702, 0.9148], [-2.0997, 0.9045], [-2.1311, 0.8938],
+const ridgeLine = () => _ridge ??= catmull([[-1.9950, 0.9370], [-2.0180, 0.9303], [-2.0300, 0.9268], [-2.0458, 0.9224], [-2.0702, 0.9148], [-2.0997, 0.9045], [-2.1311, 0.8938],
   [-2.1606, 0.8842], [-2.1850, 0.8765], [-2.2050, 0.8668], [-2.2230, 0.8540], [-2.2430, 0.8410], [-2.2600, 0.8310]], false, 0.003);
 
 // ---- Projectors -----------------------------------------------------------------------------------------------------
@@ -224,15 +231,19 @@ function byAngle(poly) {
     return [0, 0];
   });
 }
-const MOUTH_RING = byAngle(catmull(MOUTH, true, 0.8));
-// The lit face: a square with rounded corners and barrelled sides, in half widths.
-const CORE_RING = byAngle(rounded([[-0.94, -0.98], [-0.5, -1], [0.5, -1], [0.94, -0.98], [1, -0.5], [1.02, 0], [1, 0.5], [0.94, 1.12], [0.5, 1.14], [-0.5, 1.14], [-0.94, 1.12], [-1, 0.5], [-1.02, 0], [-1, -0.5]], 2).map(([x, y]) => [x * 7.8, y * 7.8])).map(([x, y]) => [x / 7.8, y / 7.8]);
-const PROJECTORS = CORES.map((c, i) => {
-  const start = [lerp(ROW_A[0], ROW_B[0], i / 5), lerp(ROW_A[1], ROW_B[1], i / 5)];
-  const cut = i === 0 ? ([x, y]) => [x, Math.min(y, 8.4)] : (p) => p;
-  const ring = MOUTH_RING.map(cut).map(([x, y]) => onFloor(c[1] + x * 0.895e-3, c[2] + y * 0.895e-3, start));
-  return { c, ring };
-});
+let _proj = null;
+function projData() {
+  if (_proj) return _proj;
+  const mouthRing = byAngle(catmull(MOUTH, true, 0.8));
+  const coreRing = byAngle(rounded([[-0.94, -0.98], [-0.5, -1], [0.5, -1], [0.94, -0.98], [1, -0.5], [1.02, 0], [1, 0.5], [0.94, 1.12], [0.5, 1.14], [-0.5, 1.14], [-0.94, 1.12], [-1, 0.5], [-1.02, 0], [-1, -0.5]], 2).map(([x, y]) => [x * 7.8, y * 7.8])).map(([x, y]) => [x / 7.8, y / 7.8]);
+  const projectors = CORES.map((c, i) => {
+    const start = [lerp(ROW_A[0], ROW_B[0], i / 5), lerp(ROW_A[1], ROW_B[1], i / 5)];
+    const cut = i === 0 ? ([x, y]) => [x, Math.min(y, 8.4)] : (p) => p;
+    const ring = mouthRing.map(cut).map(([x, y]) => onFloor(c[1] + x * 0.895e-3, c[2] + y * 0.895e-3, start));
+    return { c, ring };
+  });
+  return _proj = { coreRing, projectors };
+}
 // Closed rows of vertices; normals are averaged along both directions and all turned to the side `toward` faces.
 function emitRows(mesh, rows, toward, zoneAt, ao) {
   const m = rows[0].length;
@@ -261,8 +272,8 @@ function emitProjector(mesh, { c, ring }) {
   // bezel: a fine bright frame standing on the floor
   emitRows(mesh, [rim.map(f => out(f.p, 0.0011)), raise.map(p => out(p, 0.0008)), raise.map(p => out(p, 0.0002)), rim.map(f => vAdd(f.p, vScale(f.n, -0.0004)))],
     () => rim[0].n, () => ZONE.CHROME, 0.95);
+  const { coreRing: CORE_RING } = projData();
   const core = (x, y, z = 0) => vAdd(vAdd(c, vAdd(vScale(CORE_T, x), vScale(CORE_B, y))), vScale(CORE_N, z));
-  const face = CORE_RING.map(([x, y]) => core(x, y));
   const lip = rim.map(f => vAdd(f.p, vScale(f.n, -0.0004)));
   // reflector: facets from the mouth down to a dark seat round the lens
   const seat = CORE_RING.map(([x, y]) => core(x * 1.075, y * 1.03, -0.0004));
@@ -304,7 +315,7 @@ function distanceTo(loop) {
 
 // Light guide: a slim lit rib along the lower half of the bar.
 function emitGuide(mesh, barSheet) {
-  const run = [];
+  const { EDGE, EDGE3, BROW } = edgeData(), run = [];
   for (let i = 0; i < EDGE.length; i += 3) {
     const [s, w] = EDGE[i];
     if (BROW[i] > 0.02 || w < 0.262 || w > 0.815) continue;
@@ -330,7 +341,7 @@ function emitGuide(mesh, barSheet) {
 
 // The outline (moved) cut in two along the ridge: basin side and plate side, both anticlockwise.
 function splitAtRidge(loop) {
-  const n = loop.length, hits = [];
+  const RIDGE = ridgeLine(), n = loop.length, hits = [];
   for (let i = 0; i < n; i++) for (let k = 0; k + 1 < RIDGE.length; k++) {
     const a = loop[i], b = loop[(i + 1) % n], c = RIDGE[k], d = RIDGE[k + 1];
     const r = [b[0] - a[0], b[1] - a[1]], q = [d[0] - c[0], d[1] - c[1]], det = r[0] * q[1] - r[1] * q[0];
@@ -355,6 +366,7 @@ function addHeadlamps(mesh) {
   const { plate, basin } = splitAtRidge(thin(inset(-0.005)));
   const chains = emitSheet(mesh, sheet(() => LAND), plate, [], { zone: ZONE.TRIM, ao: 0.8 });
   rollEdges(mesh, chains, [null, { r: 0.0007, depth: 0.018 }], { zone: ZONE.TRIM, segs: 3 });
+  const { projectors: PROJECTORS } = projData();
   emitSheet(mesh, sheet(basinDepth), basin, PROJECTORS.map(p => tagged(p.ring)), { zone: ZONE.TRIM, ao: 0.6, step: 0.0046 });
   for (const p of PROJECTORS) emitProjector(mesh, p);
 

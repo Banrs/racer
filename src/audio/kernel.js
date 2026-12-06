@@ -23,13 +23,12 @@ function paramLayout() {
     WALL_L: 41, WALL_R: 42,       // distance from the car to the barrier on each side (m)
     REFL_L: 43, REFL_R: 44,       // acoustic reflectivity of that barrier 0..1
     POSTS_L: 45, POSTS_R: 46,     // 1 where the barrier is armco on posts (a ticking reflection at speed)
-    STAND: 47,                    // signed distance to a grandstand facade (m, + right, - left, 0 none)
-    AIRBRAKE: 48, AERO_MOVE: 49,  // air-brake deployment 0..1, wing actuator speed 0..1
-    CYLINDERS: 50, TURBO_SPOOL: 51,
-    RIVALS: 52, RIVAL_STRIDE: 13, RIVAL_COUNT: 10,
+    AIRBRAKE: 47, AERO_MOVE: 48,  // air-brake deployment 0..1, wing actuator speed 0..1
+    CYLINDERS: 49, TURBO_SPOOL: 50,
+    RIVALS: 51, RIVAL_STRIDE: 13, RIVAL_COUNT: 10,
     R_GAIN: 0, R_RPM: 1, R_THROTTLE: 2, R_PAN: 3, R_DIST: 4, R_DDOT: 5, R_LOWPASS: 6, R_SEND: 7, R_WHOOSH: 8,
     R_REAR: 9, R_CUT: 10, R_CYLINDERS: 11, R_ID: 12,
-    COUNT: 182,
+    COUNT: 181,
     EV_UI: 1, EV_IMPACT: 2, EV_BACKFIRE: 3, EV_SHIFT: 4, EV_SCRAPE: 5,
   };
 }
@@ -57,7 +56,7 @@ function createKernel(sampleRate) {
   const RIV0 = L.RIVALS, RS = L.RIVAL_STRIDE, NR = L.RIVAL_COUNT, ROLL = L.ROLL;
   const P = new Float32Array(L.COUNT), S = new Float64Array(L.COUNT), K = new Float64Array(L.COUNT);
   P[L.RPM] = 3000; P[L.RPM_IDLE] = 3000; P[L.RPM_MAX] = 15000; P[L.LIVE] = 1; P[L.OPEN] = 1;
-  P[L.VOL_MASTER] = 1; P[L.VOL_ENGINE] = 1; P[L.VOL_EFFECTS] = 1; P[L.VOL_AMBIENCE] = 1;
+  P[L.VOL_MASTER] = 0.8; P[L.VOL_ENGINE] = 1; P[L.VOL_EFFECTS] = 1; P[L.VOL_AMBIENCE] = 1;
   P[L.SQPITCH_F] = 1; P[L.SQPITCH_R] = 1; P[L.WALL_L] = 60; P[L.WALL_R] = 60;
   K.fill(kc(0.04));
   K[L.RPM] = kc(0.010); K[L.THROTTLE] = kc(0.012); K[L.SPEED] = kc(0.06); K[L.INTERIOR] = K[L.NOSE] = kc(0.12);
@@ -65,7 +64,7 @@ function createKernel(sampleRate) {
   K[L.VOL_MASTER] = K[L.VOL_ENGINE] = K[L.VOL_EFFECTS] = K[L.VOL_AMBIENCE] = kc(0.08);
   K[L.LIVE] = kc(0.045); K[L.RUN] = kc(0.12); K[L.RPM_IDLE] = K[L.RPM_MAX] = 1;
   K[L.TURBO_SPOOL] = kc(0.035);
-  K[L.WALL_L] = K[L.WALL_R] = kc(0.05); K[L.REFL_L] = K[L.REFL_R] = K[L.POSTS_L] = K[L.POSTS_R] = kc(0.1); K[L.STAND] = kc(0.3);
+  K[L.WALL_L] = K[L.WALL_R] = kc(0.05); K[L.REFL_L] = K[L.REFL_R] = K[L.POSTS_L] = K[L.POSTS_R] = kc(0.1);
   const rId = new Float64Array(NR).fill(-1);
   for (let v = 0; v < NR; v++) {
     const o = RIV0 + v * RS;
@@ -89,9 +88,9 @@ function createKernel(sampleRate) {
   const CYL_ANG = new Float64Array([0, 0.0007, -0.0005, 0.0004, -0.0008, 0.0006, -0.0003, 0.0008, -0.0006, 0.0002]);
   const CYL_DEC = new Float64Array([1.0, 1.06, 0.95, 1.03, 0.97, 1.05, 0.96, 1.04, 0.98, 1.02]);
   const TIN = new Float64Array([13, 15, 17, 19, 21, 23]);
-  const GEARS = new Float64Array([5.577, 4.183, 3.264, 2.58, 2.015, 1.73]);    // gearbox ratios (matches sim/params.js)
+  const GEARS = new Float64Array([5.577, 4.183, 3.264, 2.58, 2.015, 1.70]);    // gearbox ratios (matches sim/params.js)
   const V8_TIN = new Float64Array([13, 15, 17, 19, 21, 23, 25, 27]);
-  const V8_GEARS = new Float64Array([4.48, 3.43, 2.72, 2.25, 1.93, 1.70, 1.51, 1.35]); // matches F1_2030
+  const V8_GEARS = new Float64Array([4.48, 3.43, 2.72, 2.25, 1.93, 1.70, 1.51, 1.30]); // matches F1_2030
   const v8ExhaustFilter = ks(4800);
   let v8Exhaust = 0;
   let order = ORDER, fireInterval = 0.1, turboPhase = 0, turboInc = 0, turboGain = 0;
@@ -127,7 +126,7 @@ function createKernel(sampleRate) {
   let shInc = 0, shPh = 0, outInc = 0, outPh = 0, fdInc = 0, fdPh = 0, trG = 0, trUn = 0, fdG = 0, trJit = 0, gbGr = 0.05;
   const gPh = new Float64Array(3), gInc = new Float64Array(3);
   let mguInc = 0, mguG = 0, mguPh = 0, pwmPh = 0, pwmInc = 0, mguRegen = 0;
-  let wasShifting = false, prevGear = 1, shiftDown = false, shiftEvDir = 0, shiftAge = 0;
+  let wasShifting = false, prevGear = 1, shiftDown = false, shiftEvDir = 0, shiftAge = 0, shiftCutT = 0;
   let clunkT = 1, thrSlow = 0, lifted = false, sinceLift = 9, lashT = 1, thrLast = 0;
   const kLift = kc(0.09), kEgt = kc(4), kBlip = kc(0.032), kBlipUp = kc(0.00063), kWob = kc(0.013), kRpmRate = kc(0.0041);
   const kBarkDec = Math.exp(-CB * isr / 0.0048), kThrLast = kc(0.00096);
@@ -270,18 +269,16 @@ function createKernel(sampleRate) {
   function backfire(strength) {
     const s = clamp(strength, 0, 1);
     bang = Math.max(bang, 0.45 + 0.55 * s);
+    bangN = Math.max(bangN, 1);
   }
 
-  // ------------------------------------------------------------------ space: barrier reflections, stands, valley, reverb
+  // ------------------------------------------------------------------ space: barrier reflections, valley, reverb
   const ERM = pow2(Math.ceil(sr * 0.42)) - 1, erBuf = new Float32Array(ERM + 1);
   let erW = 0, erGL = 0, erGR = 0, erGX = 0, erLpL = 0, erLpR = 0, erLpX = 0;
   let postPhL = 0, postPhR = 0, postInc = 0, postL = 0, postR = 0, erOn = false;
   const erD = new Float64Array([sr * 0.3, sr * 0.3, sr * 0.4]), erI = new Float64Array(3);
   const erF = new Float64Array(3), erT = new Float64Array(3).fill(1);   // per tap: fade now / target (a jump fades out, snaps, fades in)
   const erC = ks(4200), kErFade = 1 - Math.exp(-isr / 0.0026), erJump = sr * 0.005;
-  const SLM = pow2(Math.ceil(sr * 0.32)) - 1, slBuf = new Float32Array(SLM + 1);
-  let slW = 0, slD = Math.round(sr * 0.18), slGL = 0, slGR = 0, slLp = 0;
-  const cSlLp = ks(3290);
   const VAM = pow2(Math.ceil(sr * 0.72)) - 1, vaBuf = new Float32Array(VAM + 1), vaD1 = Math.round(sr * 0.43), vaD2 = Math.round(sr * 0.69);
   let vaW = 0, vaG = 0, vaLp = 0;
   const vaC = ks(900);
@@ -447,10 +444,6 @@ function createKernel(sampleRate) {
     erGL = gl; erGR = gr; erGX = gl * gr * 0.9;
     erOn = gl + gr > 1e-4;
     postInc = v / 2.0 * isr; postL = 0.45 * clamp(S[L.POSTS_L], 0, 1); postR = 0.45 * clamp(S[L.POSTS_R], 0, 1);
-    const st = S[L.STAND], sd = Math.abs(st) > 1 ? Math.max(8, Math.abs(st)) : 24;
-    slD = clamp(Math.round(2 * sd / C_AIR * sr), 16, SLM - 4);
-    const sg = 0.3 * crowd;
-    slGL = sg * (st < -1 ? 1 : st > 1 ? 0.45 : 0.7); slGR = sg * (st > 1 ? 1 : st < -1 ? 0.45 : 0.7);
     vaG = 0.12 * open * (1 - 0.6 * forest);
     const rt = clamp(0.35 + 0.55 * forest + 0.8 * crowd - 0.15 * open, 0.3, 1.6);
     for (i = 0; i < 4; i++) rvG[i] = Math.pow(10, -3 * RVLEN[i] * isr / rt);
@@ -492,7 +485,8 @@ function createKernel(sampleRate) {
     // shift direction detection: upshift uses full ignition-cut + re-ignition BRAP; downshift fires a crisp rev-match blip!
     const gears = v8 ? V8_GEARS : GEARS, teeth = v8 ? V8_TIN : TIN;
     const gear = clamp(Math.round(P[L.GEAR]), -1, gears.length);
-    const shifting = P[L.SHIFTING] > 0.5;
+    if (shiftCutT > 0) shiftCutT = Math.max(0, shiftCutT - dtc);
+    const shifting = P[L.SHIFTING] > 0.5 || shiftCutT > 0;
     if (shifting) {
       if (!wasShifting) {
         shiftAge = 0;
@@ -625,10 +619,11 @@ function createKernel(sampleRate) {
         rD[r] = Math.round(sr * (0.0029 + 0.0016 * hr())); rFc[r] = svf(700 + 520 * hr()); rCov[r] = 0.025 + 0.025 * hr();
         const cylinders = P[o + L.R_CYLINDERS] === 8 ? 8 : 10;
         rT[r] = hr(); rNx[r] = rT[r] + 0.1 * hr(); rEv[r] = (hr() * cylinders) | 0;
+        rDB[r].fill(0); rDl[r] = 0;
       }
-      for (i = 0; i < RS - 1; i++) S[o + i] += (P[o + i] - S[o + i]) * K[o + i];
+      for (i = 0; i < L.R_CYLINDERS; i++) S[o + i] += (P[o + i] - S[o + i]) * K[o + i];
       const g = S[o] * vE;
-      const target = clamp((P[o + L.R_DIST] + P[o + L.R_DDOT] * sinceParams * isr) / C_AIR * sr, 2, RDM - 8);
+      const target = clamp((P[o + L.R_DIST] + P[o + L.R_DDOT] * Math.min(sinceParams * isr, 0.2)) / C_AIR * sr, 2, RDM - 8);
       if (fresh || !rOn[r]) rDel[r] = target;
       rDInc[r] = clamp((target - rDel[r]) / CB, -0.45, 0.45);
       if (!rOn[r] && g > 2e-4) { rDB[r].fill(0); rDl[r] = 0; }      // a voice waking up must not replay stale air
@@ -1025,13 +1020,13 @@ function createKernel(sampleRate) {
     if (x < -0.855) { const u = (-x - 0.855) * 10; return -0.855 - 0.065 * u / (1 + u); }
     return x;
   };
-  // reverb (diffused 4-line FDN), grandstand slap-back, valley echo, master low cut, bus compressor, true-peak limiter
+  // reverb (diffused 4-line FDN), valley echo, master low cut, bus compressor, true-peak limiter
   function outputBlock(outL, outR, i0, m) {
-    let w = rvW, aw = apW, d0 = rvD0, d1 = rvD1, d2 = rvD2, d3 = rvD3, sw = slW, vw = vaW, vl = vaLp, sll = slLp;
+    let w = rvW, aw = apW, d0 = rvD0, d1 = rvD1, d2 = rvD2, d3 = rvD3, vw = vaW, vl = vaLp;
     let a1L = h1L, a1Lx = h1Lx, a2L = h2L, a2Lx = h2Lx, a1R = h1R, a1Rx = h1Rx, a2R = h2R, a2Rx = h2Rx;
     let ce = cpEnv, cg = cpG, lw = laW, le = lmEnv, lh = lmHold, lg = lmG, q1L = tp1L, q2L = tp2L, q3L = tp3L, q1R = tp1R, q2R = tp2R, q3R = tp3R;
     const L0 = RVLEN[0], L1 = RVLEN[1], L2 = RVLEN[2], L3 = RVLEN[3], g0 = rvG[0], g1_ = rvG[1], g2_ = rvG[2], g3_ = rvG[3];
-    const sgl = slGL, sgr = slGR, sdl = slD, vg = vaG, ms = master, dnn = dn, dmp = rvDamp, ro = rvOut;
+    const vg = vaG, ms = master, dnn = dn, dmp = rvDamp, ro = rvOut;
     const cgi = (cpGT - cg) / m;
     for (let i = 0; i < m; i++) {
       // diffusion: two allpasses, then the feedback network
@@ -1044,15 +1039,11 @@ function createKernel(sampleRate) {
       const hs = (d0 + d1 + d2 + d3) * 0.5;
       rv0[w] = x + (d0 - hs) * g0; rv1[w] = x + (d1 - hs) * g1_; rv2[w] = x + (d2 - hs) * g2_; rv3[w] = x + (d3 - hs) * g3_;
       w = (w + 1) & RVM;
-      // the stands: one strong slap, a weaker second bounce
-      const s1 = slBuf[(sw - sdl) & SLM];
-      sll += (s1 - sll) * cSlLp;
-      slBuf[sw] = mS[i] + mE[i] * 0.5 + sll * 0.25; sw = (sw + 1) & SLM;
       // the valley: a late, dull, diffuse return
       const v1 = vaBuf[(vw - vaD1) & VAM], v2 = vaBuf[(vw - vaD2) & VAM];
       vl += (v1 * 0.7 + v2 * 0.5 - vl) * vaC;
       vaBuf[vw] = mS[i] + mE[i] * 0.4; vw = (vw + 1) & VAM;
-      let xl = (mL[i] + (d0 + d2) * ro + sll * sgl + vl * vg) * ms, xr = (mR[i] + (d1 + d3) * ro + sll * sgr + vl * vg * 0.8) * ms;
+      let xl = (mL[i] + (d0 + d2) * ro + vl * vg) * ms, xr = (mR[i] + (d1 + d3) * ro + vl * vg * 0.8) * ms;
       // low cut: two one-pole high-passes (24 Hz)
       a1L = hpK * (a1L + xl - a1Lx); a1Lx = xl; a2L = hpK * (a2L + a1L - a2Lx); a2Lx = a1L;
       a1R = hpK * (a1R + xr - a1Rx); a1Rx = xr; a2R = hpK * (a2R + a1R - a2Rx); a2Rx = a1R;
@@ -1075,7 +1066,7 @@ function createKernel(sampleRate) {
       lw = (lw + 1) & LAM;
       outL[i0 + i] = softClip(l); outR[i0 + i] = softClip(r);
     }
-    rvW = w; apW = aw; rvD0 = d0; rvD1 = d1; rvD2 = d2; rvD3 = d3; slW = sw; vaW = vw; vaLp = vl; slLp = sll;
+    rvW = w; apW = aw; rvD0 = d0; rvD1 = d1; rvD2 = d2; rvD3 = d3; vaW = vw; vaLp = vl;
     h1L = a1L; h1Lx = a1Lx; h2L = a2L; h2Lx = a2Lx; h1R = a1R; h1Rx = a1Rx; h2R = a2R; h2Rx = a2Rx;
     cpEnv = ce; cpG = cg; laW = lw; lmEnv = le; lmHold = lh; lmG = lg; tp1L = q1L; tp2L = q2L; tp3L = q3L; tp1R = q1R; tp2R = q2R; tp3R = q3R;
     // compressor gain for the next block: 2.2:1 above -17 dBFS RMS, at most 7 dB of reduction
@@ -1111,7 +1102,7 @@ function createKernel(sampleRate) {
       if (code === L.EV_UI) ui(a | 0);
       else if (code === L.EV_IMPACT) impact(a, b | 0, c || 0);
       else if (code === L.EV_BACKFIRE) backfire(a);
-      else if (code === L.EV_SHIFT) { shiftEvDir = a > 0.5 ? 1 : -1; if (S[L.RUN] > 0.01) clunk(a > 0.5); }
+      else if (code === L.EV_SHIFT) { const up = a > 0.5; shiftEvDir = up ? 1 : -1; shiftCutT = up ? 0.024 : 0.036; if (S[L.RUN] > 0.01) clunk(up); }
       else if (code === L.EV_SCRAPE) scrape(a, c || 0);
     },
     process(outL, outR, n) {

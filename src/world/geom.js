@@ -1,5 +1,5 @@
 // Shared 3D geometry, vector math, and static-mesh builder helpers for trackside, grandstands, and vegetation.
-import { MeshBuilder } from '../render/mesh.js';
+import { MeshBuilder } from '../render/common.js';
 import { SM } from '../render/static.js';
 import { srgbHex } from '../core/math.js';
 
@@ -44,6 +44,7 @@ class GeomBuilder {
     const n = faceN(sub(b, a), sub(c, a), hint);
     const mb = this.mb, m = mat / 255;
     const ids = [a, b, c].map((p) => mb.vertex(p[0], p[1], p[2], n[0], n[1], n[2], p[0] + p[2], p[1], col[0], col[1], col[2], m));
+    if (this.occ) for (const i of ids) mb.i16[i * 16 + 9] = Math.round(this.occ * 32767);
     mb.tri(ids[0], ids[1], ids[2]);
   }
 

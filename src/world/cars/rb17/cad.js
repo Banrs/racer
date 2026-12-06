@@ -284,7 +284,6 @@ class CarMesh {
     this.zone = [];
     this.ao = [];
     this.part = [];
-    this.uv = [];
     this.i = [];
     this.curPart = 0;
   }
@@ -293,14 +292,14 @@ class CarMesh {
 
   // Add vertex in Car Frame [s, w, h] with unit normal [ns, nw, nh]
   // Converted to MODEL frame: x = w, y = h, z = s (det = +1)
-  v(p, n, zone, ao = 1, u = 0, v = 0, part = this.curPart) {
+  v(p, n, zone, ao = 1, _u = 0, _v = 0, part = this.curPart) {
     this.p.push(p[1], p[2], p[0]);
-    const nl = Math.hypot(n[0], n[1], n[2]) || 1;
-    this.n.push(n[1] / nl, n[2] / nl, n[0] / nl);
+    const nl = Math.hypot(n[0], n[1], n[2]);
+    if (nl > 1e-12) this.n.push(n[1] / nl, n[2] / nl, n[0] / nl);
+    else this.n.push(0, 1, 0);
     this.zone.push(zone);
     this.ao.push(ao);
     this.part.push(part);
-    this.uv.push(u, v);
     return this.zone.length - 1;
   }
 
@@ -323,7 +322,6 @@ class CarMesh {
       this.zone.push(this.zone[k]);
       this.ao.push(this.ao[k]);
       this.part.push(mirroredPart ?? this.part[k]);
-      this.uv.push(this.uv[k * 2], this.uv[k * 2 + 1]);
     }
     for (let t = iStart; t < iEnd; t += 3) {
       this.i.push(this.i[t] + offset, this.i[t + 2] + offset, this.i[t + 1] + offset);
@@ -403,13 +401,14 @@ class CarMesh {
 function emitSurface(mesh, surf, us, vs, opts = {}) {
   const {
     trim = null, flip = false, zone = 0, ao = 1, part = mesh.curPart, mirror = true,
-    doubleSided = false,
+    doubleSided = false, collectUv = false,
   } = opts;
   const nu = us.length, nv = vs.length;
   const vStart = mesh.vertexCount, iStart = mesh.i.length;
 
   const evalZone = typeof zone === 'function' ? zone : () => zone;
   const evalAo = typeof ao === 'function' ? ao : () => ao;
+  const uvs = collectUv ? [] : null;
 
   const frames = new Array(nu * nv);
   const fval = trim ? new Float64Array(nu * nv) : null;
@@ -418,6 +417,7 @@ function emitSurface(mesh, surf, us, vs, opts = {}) {
   const addUV = (u, v, fr = null) => {
     const f = fr || surf.frame(u, v);
     const n = flip ? [-f.n[0], -f.n[1], -f.n[2]] : f.n;
+    if (uvs) uvs.push(u, v);
     return mesh.v(f.p, n, evalZone(u, v, f.p, n), evalAo(u, v, f.p, n), u, v, part);
   };
 
@@ -545,7 +545,6 @@ function emitSurface(mesh, surf, us, vs, opts = {}) {
       mesh.zone.push(mesh.zone[k]);
       mesh.ao.push(mesh.ao[k] * 0.7);
       mesh.part.push(mesh.part[k]);
-      mesh.uv.push(mesh.uv[k * 2], mesh.uv[k * 2 + 1]);
     }
     for (let t = iStart; t < iMid; t += 3) {
       mesh.i.push(mesh.i[t] + off, mesh.i[t + 2] + off, mesh.i[t + 1] + off);
@@ -556,7 +555,7 @@ function emitSurface(mesh, surf, us, vs, opts = {}) {
 
   // Chain boundary segments into ordered polylines (closed or open)
   const loops = chainBoundarySegments(boundarySegs);
-  return { loops, vStart, iStart };
+  return uvs ? { loops, vStart, iStart, uvs } : { loops, vStart, iStart };
 }
 
 function chainBoundarySegments(segs) {
@@ -704,8 +703,9 @@ function emitRevolve(mesh, center, axis, profile, segments, opts = {}) {
     }
   }
   if (closedProfile && cur.length >= 1) {
-    cur.push(profile[0]);
-    segs.push(cur);
+    const last = cur[cur.length - 1];
+    if (Math.hypot(last.r - profile[0].r, last.a - profile[0].a) > 1e-9) cur.push(profile[0]);
+    if (cur.length >= 2) segs.push(cur);
   } else if (cur.length >= 2) {
     segs.push(cur);
   }
@@ -715,14 +715,20 @@ function emitRevolve(mesh, center, axis, profile, segments, opts = {}) {
 
   for (const seg of segs) {
     const L = seg.length;
-    // Compute smooth meridian normals (nr, na) for each vertex in seg
+    // Arc-length-weighted meridian normals (skips zero-length edges so duplicate points never emit [0,0,0])
     const nrs = new Float64Array(L), nas = new Float64Array(L);
     for (let k = 0; k < L; k++) {
-      const k0 = Math.max(0, k - 1), k1 = Math.min(L - 1, k + 1);
-      const dr = seg[k1].r - seg[k0].r, da = seg[k1].a - seg[k0].a;
-      const len = Math.hypot(dr, da) || 1;
-      // Rotate tangent (dr, da) by -90 deg -> (da, -dr)
-      nrs[k] = da / len; nas[k] = -dr / len;
+      let nr = 0, na = 0;
+      if (k > 0) {
+        const dr = seg[k].r - seg[k - 1].r, da = seg[k].a - seg[k - 1].a, l = Math.hypot(dr, da);
+        if (l > 1e-9) { nr += da / l; na += -dr / l; }
+      }
+      if (k < L - 1) {
+        const dr = seg[k + 1].r - seg[k].r, da = seg[k + 1].a - seg[k].a, l = Math.hypot(dr, da);
+        if (l > 1e-9) { nr += da / l; na += -dr / l; }
+      }
+      const len = Math.hypot(nr, na) || 1;
+      nrs[k] = nr / len; nas[k] = na / len;
     }
     const base = mesh.vertexCount;
     for (let s = 0; s < nPhi; s++) {
@@ -765,7 +771,7 @@ function emitRevolve(mesh, center, axis, profile, segments, opts = {}) {
 function emitSweep(mesh, spine, sectionFn, opts = {}) {
   const {
     nSect = 16, zone = 0, ao = 1, part = mesh.curPart, mirror = true,
-    capStart = true, capEnd = true, refUp = [0, 0, 1],
+    capStart = true, capEnd = true, refUp = [0, 0, 1], orient = true,
   } = opts;
   const n = spine.length;
   if (n < 2) return;
@@ -796,36 +802,30 @@ function emitSweep(mesh, spine, sectionFn, opts = {}) {
 
   // Evaluate 2D section points [u_N, u_B] at each spine station
   const rings = new Array(n);
-  const ringN = new Array(n);
   for (let i = 0; i < n; i++) {
-    const t = i / (n - 1);
-    const pts2 = new Array(nSect);
-    for (let k = 0; k < nSect; k++) pts2[k] = sectionFn(t, (k / nSect) * TAU);
-    const r3 = new Array(nSect), n3 = new Array(nSect);
+    const t = i / (n - 1), r3 = new Array(nSect);
     for (let k = 0; k < nSect; k++) {
-      const p2 = pts2[k];
+      const p2 = sectionFn(t, (k / nSect) * TAU);
       r3[k] = [
         spine[i][0] + Ns[i][0] * p2[0] + Bs[i][0] * p2[1],
         spine[i][1] + Ns[i][1] * p2[0] + Bs[i][1] * p2[1],
         spine[i][2] + Ns[i][2] * p2[0] + Bs[i][2] * p2[1],
       ];
-      const prev = pts2[(k - 1 + nSect) % nSect], next = pts2[(k + 1) % nSect];
-      const du = next[0] - prev[0], dv = next[1] - prev[1];
-      const nl = Math.hypot(du, dv) || 1;
-      const nu = dv / nl, nv = -du / nl;
-      n3[k] = vNorm([
-        Ns[i][0] * nu + Bs[i][0] * nv,
-        Ns[i][1] * nu + Bs[i][1] * nv,
-        Ns[i][2] * nu + Bs[i][2] * nv,
-      ]);
     }
-    rings[i] = r3; ringN[i] = n3;
+    rings[i] = r3;
   }
 
+  const evalAo = typeof ao === 'function' ? ao : () => ao;
   const base = mesh.vertexCount;
   for (let i = 0; i < n; i++) {
+    const i0 = Math.max(0, i - 1), i1 = Math.min(n - 1, i + 1), t = i / (n - 1);
     for (let k = 0; k < nSect; k++) {
-      mesh.v(rings[i][k], ringN[i][k], zone, ao, i / (n - 1), k / nSect, part);
+      const kPrev = (k - 1 + nSect) % nSect, kNext = (k + 1) % nSect;
+      const tSpine = vSub(rings[i1][k], rings[i0][k]);
+      const tTheta = vSub(rings[i][kNext], rings[i][kPrev]);
+      const cr = vCross(tTheta, tSpine);
+      const nrm = vLen(cr) > 1e-14 ? vNorm(cr) : vNorm(vSub(rings[i][k], spine[i]));
+      mesh.v(rings[i][k], nrm, zone, evalAo(t, k / nSect, rings[i][k], nrm), t, k / nSect, part);
     }
   }
   for (let i = 0; i < n - 1; i++) {
@@ -837,21 +837,19 @@ function emitSweep(mesh, spine, sectionFn, opts = {}) {
   // End caps with flat end normals
   if (capStart) {
     const n0 = vScale(Ts[0], -1);
-    const c = mesh.v(spine[0], n0, zone, ao * 0.85, 0, 0, part);
+    const c = mesh.v(spine[0], n0, zone, evalAo(0, 0, spine[0], n0) * 0.88, 0, 0, part);
     const b0 = mesh.vertexCount;
-    for (let k = 0; k < nSect; k++) mesh.v(rings[0][k], n0, zone, ao * 0.85, 0, 0, part);
+    for (let k = 0; k < nSect; k++) mesh.v(rings[0][k], n0, zone, evalAo(0, k / nSect, rings[0][k], n0) * 0.88, 0, 0, part);
     for (let k = 0; k < nSect; k++) mesh.tri(c, b0 + (k + 1) % nSect, b0 + k);
   }
   if (capEnd) {
     const n1 = Ts[n - 1];
-    const c = mesh.v(spine[n - 1], n1, zone, ao * 0.85, 0, 0, part);
+    const c = mesh.v(spine[n - 1], n1, zone, evalAo(1, 0, spine[n - 1], n1) * 0.88, 0, 0, part);
     const b1 = mesh.vertexCount;
-    for (let k = 0; k < nSect; k++) mesh.v(rings[n - 1][k], n1, zone, ao * 0.85, 0, 0, part);
+    for (let k = 0; k < nSect; k++) mesh.v(rings[n - 1][k], n1, zone, evalAo(1, k / nSect, rings[n - 1][k], n1) * 0.88, 0, 0, part);
     for (let k = 0; k < nSect; k++) mesh.tri(c, b1 + k, b1 + (k + 1) % nSect);
   }
-  // Verify outward normal orientation on first ring
-  const midRef = spine[n >> 1];
-  mesh.orientOutward(vStart, iStart, midRef);
+  if (orient) mesh.orientOutward(vStart, iStart, spine[n >> 1]);
   if (mirror) mesh.mirrorRange(vStart, iStart);
   return { vStart, iStart };
 }

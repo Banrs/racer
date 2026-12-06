@@ -172,7 +172,7 @@ fn ssaoAt(fragPos: vec2f, z: f32) -> vec4f {
 fn groundBounce(fragPos: vec2f, z: f32, N: vec3f) -> vec4f {
   let f = (fragPos - 0.5) * 0.5;
   let i0 = vec2i(floor(f)); let w = fract(f);
-  let dim = vec2i(textureDimensions(giTex)) - vec2i(1);
+  let dim = min(vec2i(textureDimensions(giTex)) - vec2i(1), (vec2i(view.size.xy) + 1) / 2 - 1);
   let full = vec2i(view.size.xy) - 1;
   let invZ = 1.0 / (max(z, 0.1) * 0.06);
   var sum = vec3f(0.0); var wsum = 0.0;
@@ -201,11 +201,11 @@ fn groundBounce(fragPos: vec2f, z: f32, N: vec3f) -> vec4f {
 }
 // Depth-aware bilateral upsample of half-res specVisTex (avoids 2x2 blocky specular edges on Medium/Low).
 fn specVisAt(fragPos: vec2f, z: f32) -> f32 {
-  let dim = vec2i(textureDimensions(specVisTex)) - vec2i(1);
+  let dim = min(vec2i(textureDimensions(specVisTex)) - vec2i(1), (vec2i(view.size.xy) + 1) / 2 - 1);
   if (dim.x <= 0 && dim.y <= 0) { return textureLoad(specVisTex, vec2i(0), 0).r; }
   let f = (fragPos - 0.5) * 0.5;
   let i0 = vec2i(floor(f)); let w = fract(f);
-  let giDim = vec2i(textureDimensions(giTex)) - vec2i(1);
+  let giDim = min(vec2i(textureDimensions(giTex)) - vec2i(1), (vec2i(view.size.xy) + 1) / 2 - 1);
   let invZ = 1.0 / (max(z, 0.1) * 0.06);
   var sum = 0.0; var wsum = 0.0;
   for (var j = 0; j < 2; j++) { for (var i = 0; i < 2; i++) {
@@ -327,12 +327,13 @@ fn ssrAt(fragPos: vec2f, z: f32, N: vec3f, rough: f32) -> vec4f {
   let ssrDim = vec2i(textureDimensions(ssrTex));
   let dim = ssrDim - vec2i(1);
   let rs = i32(round(view.size.x / f32(ssrDim.x)));
+  let invPre = 1.0 / max(view.preExp.x, 1e-12);
   if (rs <= 1) {
     var t = textureLoad(ssrTex, clamp(vec2i(fragPos), vec2i(0), dim), 0);
     let fl = step(1.5, t.a);
     t.a = max(t.a - 2.0 * fl, 0.0);
     gSsrDyn = fl;
-    return t;
+    return vec4f(t.rgb * invPre, t.a);
   }
   let f = (fragPos - 0.5) / f32(rs);
   let i0 = vec2i(floor(f)); let w = fract(f);
@@ -357,9 +358,10 @@ fn ssrAt(fragPos: vec2f, z: f32, N: vec3f, rough: f32) -> vec4f {
     sum += t * wt; wsum += wt; dsum += fl * wt;
     fbSum += t * wf; fbW += wf;
   } }
-  if (wsum > 1e-5) { gSsrDyn = dsum / wsum; return sum / wsum; }
+  if (wsum > 1e-5) { gSsrDyn = dsum / wsum; let out = sum / wsum; return vec4f(out.rgb * invPre, out.a); }
   gSsrDyn = 0.0;
-  return fbSum / max(fbW, 1e-6);
+  let fb = fbSum / max(fbW, 1e-6);
+  return vec4f(fb.rgb * invPre, fb.a);
 }
 // Lake reflections: verify shifted taps lie on lake pixels (world y < ff.lake) rather than matching sloping bed depth.
 fn lakeSsrAt(fragPos: vec2f) -> vec4f {
@@ -384,7 +386,8 @@ fn lakeSsrAt(fragPos: vec2f) -> vec4f {
     let bw = mix(1.0 - w.x, w.x, f32(i)) * mix(1.0 - w.y, w.y, f32(j));
     sum += t * bw; wsum += bw;
   } }
-  return sum / max(wsum, 1e-6);
+  let out = sum / max(wsum, 1e-6);
+  return vec4f(out.rgb / max(view.preExp.x, 1e-12), out.a);
 }
 ${wgslFog('irrCube', 'cu.extra.z', true)}
 // The sun's shadow of the cars as boxes (uses gCarMaskSun: cars at or above pixel height).
@@ -414,12 +417,16 @@ fn contactShadow(p: vec3f, L: vec3f, dist: f32, ndl: f32, noise: f32) -> f32 {
     if (c.w <= view.camRight.w) { break; }
     let uv = ndcToUv(c.xy / c.w);
     if (any(uv < vec2f(0.0)) || any(uv > vec2f(1.0))) { break; }
-    let d = textureLoad(gDepth, clamp(vec2i(uv * view.size.xy), vec2i(0), dims), 0);
+    let sq = clamp(vec2i(uv * view.size.xy), vec2i(0), dims);
+    let d = textureLoad(gDepth, sq, 0);
     if (d <= 0.0) { continue; }
     let dz = c.w - view.camRight.w / d;
     let lo = 0.02 + c.w * 0.003;
     let hi = 0.35 + t;
     if (dz > lo && dz < hi) {
+      // (grass blades cast no contact shadow: a blade a pixel wide in the depth buffer blacked out whole pixels of
+      // the soil seen between the blades, a different set of them every frame, which peppered every sunlit verge)
+      if (i32(textureLoad(gMaterial, sq, 0).r * 255.0 + 0.5) == ${MODEL.GRASS}) { continue; }
       let occ = smoothstep(lo, lo + 0.04, dz) * (1.0 - smoothstep(hi - 0.08, hi, dz));
       vis = min(vis, 1.0 - occ * fade);
       if (vis < 0.02) { return vis; }
@@ -556,7 +563,7 @@ fn water(bed: vec3f, ray: vec3f, tw: f32, depthW: f32, L: vec3f, noise: f32, fra
   // bed as lit above the water takes the same factor).
   let sunW = sunAtAlt(pw.y);
   var vis = 0.0;
-  if (luma(sunW) > 0.5) { vis = sunVisibility(pw, vec3f(0.0, 1.0, 0.0), L, noise) * cloudShadow(pw); }
+  if (hasSun(sunW, view.pad.y)) { vis = sunVisibility(pw, vec3f(0.0, 1.0, 0.0), L, noise) * cloudShadow(pw); }
   let dv = depthW * max(-ray.y, 0.0);                                       // depth of the bed under this point
   let cosT = sqrt(1.0 - (1.0 - ray.y * ray.y) / 1.77);                      // the view refracted into the water
   let cosS = sqrt(1.0 - (1.0 - L.y * L.y) / 1.77);                          // and the sun
@@ -642,13 +649,14 @@ fn shadeLit(in: FsOut) -> vec4f {
   let Vv = -ray;
 
   let dbg = i32(view.misc2.y);
-  if (dbg == 1) { return vec4f(albedo * 9000.0, 1.0); }
-  if (dbg == 2) { return vec4f((N * 0.5 + 0.5) * 9000.0, 1.0); }
-  if (dbg == 3) { return vec4f(vec3f(rough) * 9000.0, 1.0); }
-  if (dbg == 4) { return vec4f(vec3f(ao) * 0.5 / view.sunColor.w, 1.0); }
-  if (dbg == 13) { return vec4f(vec3f(carVis.x, aoS.w, carU.head.x / 20.0) * 0.5 / view.sunColor.w, 1.0); }
-  if (dbg == 14) { return vec4f((Nb * 0.5 + 0.5) * 0.5 / view.sunColor.w, 1.0); }
-  if (dbg == 7) { return vec4f(vec3f(terrainSun(p), 0.0) * 9000.0, 1.0); }
+  let dbgScale = 0.5 / max(view.sunColor.w, 1e-12) * view.preExp.x;
+  if (dbg == 1) { return vec4f(hdr3(albedo * dbgScale), 1.0); }
+  if (dbg == 2) { return vec4f(hdr3((N * 0.5 + 0.5) * dbgScale), 1.0); }
+  if (dbg == 3) { return vec4f(hdr3(vec3f(rough) * dbgScale), 1.0); }
+  if (dbg == 4) { return vec4f(hdr3(vec3f(ao) * dbgScale), 1.0); }
+  if (dbg == 13) { return vec4f(hdr3(vec3f(carVis.x, aoS.w, carU.head.x / 20.0) * dbgScale), 1.0); }
+  if (dbg == 14) { return vec4f(hdr3((Nb * 0.5 + 0.5) * dbgScale), 1.0); }
+  if (dbg == 7) { return vec4f(hdr3(vec3f(terrainSun(p), 0.0) * dbgScale), 1.0); }
 
   let bn = blueNoise2(pix, view.camUp.w);
   let noise = bn.x;
@@ -662,7 +670,8 @@ fn shadeLit(in: FsOut) -> vec4f {
   // the sun's colour is taken at the pixel's altitude: high ground still catches red light after the valley has lost it
   let sunE = sunAtAlt(p.y);
   var shadow = 0.0;
-  if (luma(sunE) > 0.5 && (ndl > 0.0 || foliage)) {
+  if (hasSun(sunE, view.pad.y) && (ndl > 0.0 || foliage)) {
+    gShadowLift = select(1.0, 0.0, model == ${MODEL.FOLIAGE});
     shadow = sunVisibility(p, N, L, noise);
     // (beyond the two fine cascades; nearer, the cascades and the contact march draw the car's true outline)
     // (a mirror's view looks back, where the cascades, fitted ahead of the main view, are coarse or absent: the
@@ -672,7 +681,7 @@ fn shadeLit(in: FsOut) -> vec4f {
     shadow *= cloudShadow(p);
   }
   if (shadow > 0.01 && ndl > 0.02 && model != ${MODEL.GRASS}) { shadow *= contactShadow(p + N * (0.012 + dist * 0.0005 + 0.015 * (1.0 - sat(ndl))), L, dist, ndl, bn.y); }
-  if (dbg == 6) { return vec4f(vec3f(shadow) * 9000.0, 1.0); }
+  if (dbg == 6) { return vec4f(hdr3(vec3f(shadow) * dbgScale), 1.0); }
 
   // ---- direct sun
   let hlv = L + Vv;
@@ -684,24 +693,35 @@ fn shadeLit(in: FsOut) -> vec4f {
   // ---- ambient
   // sky from the probe (upper hemisphere), plus light bounced off the ground below
   let gb = groundBounce(in.pos.xy, viewZ, N);
-  let rtgi = cu.extra.w > 0.5 && gb.a > 0.5;
   let probes = gb.a > 1.5;
+  let rtgi = cu.extra.w > 0.5 && gb.a > 0.5 && !probes;
   let fullGI = rtgi || probes;
   let bounce = select(gb.rgb, vec3f(0.0), fullGI);
-  if (dbg == 16) { return vec4f(gb.rgb, 1.0); }
+  if (dbg == 16) { return vec4f(hdr3(gb.rgb * view.preExp.x), 1.0); }
   let irr = textureSampleLevel(irrCube, lin, Nb, 0.0).rgb;
   let R = reflect(ray, N);
-  let Rr = normalize(mix(R, N, a * a));
+  // Where no ray was traced (a mirror's view, the lower tiers, a ray the tracer gave up on) the environment cube
+  // stands in. Its mips are filtered over the whole GGX lobe around the lookup direction, and for a surface that
+  // faces up and is seen at a grazing angle half of that lobe lies below the surface's own plane, where the cube
+  // holds the ground: a wet road came out olive toward the horizon, and in every mirror. No light arrives from
+  // below a surface, so the lookup is lifted until its lobe (about three alpha wide in the half vector, twice that
+  // in the reflected direction) clears the plane: a wet road then shows the sky, as it does under an overcast. The
+  // lobe is the coarser of the two mips the lookup blends (the cube's mips step a quarter in roughness).
+  let rUp = ceil(rough * ${(PROBE_MIPS - 1).toFixed(1)}) / ${(PROBE_MIPS - 1).toFixed(1)};
+  let lobe = min(0.05 + 5.0 * rUp * rUp, 0.8) * smoothstep(0.3, 0.8, N.y);
+  let Re = normalize(R + N * max(lobe - dot(R, N), 0.0));
+  let Rr = normalize(mix(Re, N, a * a));
   var env = textureSampleLevel(envCube, lin, Rr, rough * ${(PROBE_MIPS - 1).toFixed(1)}).rgb;
   let horizon = sat(1.0 + dot(R, N));
   let coated = model == ${MODEL.CLEARCOAT} && param > 0.3;
   let ssr = ssrAt(in.pos.xy, viewZ, N, select(rough, 0.045, coated));
   let ssrBase = select(ssr, vec4f(0.0), coated);
-  if (dbg == 11) { return vec4f(ssr.rgb + env * (1.0 - ssr.a) * 0.15, 1.0); }
-  if (dbg == 12) { return vec4f(vec3f(ssr.a, 0.0, 0.0) * 0.5 / view.sunColor.w, 1.0); }
+  if (dbg == 11) { return vec4f(hdr3((ssr.rgb + env * (1.0 - ssr.a) * 0.15) * view.preExp.x), 1.0); }
+  if (dbg == 12) { return vec4f(hdr3(vec3f(ssr.a, 0.0, 0.0) * dbgScale), 1.0); }
   let aoP = mix(1.0, aoS.w, select(0.95, 0.22, model == ${MODEL.GRASS})) * carVis.x;
   var envVis = select(1.0, sat(luma(gb.rgb) / max(luma(textureSampleLevel(irrCube, lin, N, 0.0).rgb), 1e-6)), fullGI);
   if (probes) { envVis = min(envVis, specVisAt(in.pos.xy, viewZ)); }
+  if (rtgi) { envVis *= carVis.x; }
   let aoSpec = select(select(ao, aoP, probes && !foliage), aoS.w, rtgi && !foliage);
   if (fullGI) { env = mix(env * envVis, gb.rgb, smoothstep(0.35, 0.75, rough)); }
   var envSpec = (env * specOcclusion(nv, aoSpec, rough) * horizon * horizon * (1.0 - ssrBase.a) + ssrBase.rgb) * envBRDF(f0, rough, nv);
@@ -716,7 +736,8 @@ fn shadeLit(in: FsOut) -> vec4f {
   // ray grid cannot resolve. Foliage keeps its baked occlusion, the depth of a needle in its crown, which the rays
   // do not see: trees are not in the traced scene.)
   let rtAO = mix(vec3f(1.0), select(aoMultiBounce(aoS.w, albedo), aoMB, foliage), 0.35);
-  if (rtgi) { ambient = diffC * gb.rgb * rtAO; }
+  // (the traced light of the standing world leaves the cars out, ssr.js gi(): their occlusion is the ellipsoids')
+  if (rtgi) { ambient = diffC * gb.rgb * rtAO * carVis.x; }
   // (probes 1.5 m apart and more cannot see the creases and contacts the screen-space pass finds within its metre or
   // so, nor the cars, which are not in their scene: those keep their full occlusion (a probe field resolves nothing
   // finer than its spacing, so DDGI is paired with ambient occlusion for that scale). The baked occlusion of the
@@ -735,14 +756,14 @@ fn shadeLit(in: FsOut) -> vec4f {
     // cascades put between it and the sun (about a fifth through a metre of spruce), so backlit crowns glow at their
     // edges and stay dark at the core, and nothing glows in the shadow of a stand or another tree's trunk
     var through = shadow;
-    if (luma(sunE) > 0.5 && view.sunDir.w > 0.5 && luma(trans) > 1e-4 && shadow < 0.98) {
+    if (hasSun(sunE, view.pad.y) && view.sunDir.w > 0.5 && luma(trans) > 1e-4 && shadow < 0.98) {
       let open = terrainSun(p).x * cloudShadow(p);
       through = max(shadow, open * exp(-sunThickness(p, noise) * 1.6));
     }
     transSun = trans / PI * sunE * through;
     let irrBack = textureSampleLevel(irrCube, lin, -N, 0.0).rgb;
     ambient = diffC * ((irr * 0.72 + irrBack * 0.28) * ao + bounce * mix(ao, 1.0, 0.5));
-    if (rtgi) { ambient = diffC * (gb.rgb * 0.72 * rtAO + irrBack * 0.28 * ao); }
+    if (rtgi) { ambient = diffC * (gb.rgb * 0.72 * rtAO * carVis.x + irrBack * 0.28 * ao); }
     if (probes) { ambient = diffC * (gb.rgb * 0.72 * aoMB + irrBack * 0.28 * ao); }
     // (most of a leaf's reflection lobe sees the leaves around it, not the sky; a narrower lobe, as the water film on
     // a wet leaf gives (common.js wetSurface), is occluded less, as in the cone model of specular occlusion)
@@ -751,7 +772,7 @@ fn shadeLit(in: FsOut) -> vec4f {
     // a crown in the sun is not black on its shaded side: needles pass the light on to one another. The share that
     // reaches a shaded needle falls with how deep it sits (the baked occlusion), and none of it exists where the
     // whole tree stands in the shadow of a mountain or under cloud.
-    if (model == ${MODEL.FOLIAGE} && luma(sunE) > 0.5) {
+    if (model == ${MODEL.FOLIAGE} && hasSun(sunE, view.pad.y)) {
       let open = terrainSun(p).x * cloudShadow(p);
       ambient += diffC / PI * vec3f(1.12, 1.06, 0.62) * sunE * (0.26 * mat.b * mat.b * open * (1.0 - shadow));
     }
@@ -763,7 +784,7 @@ fn shadeLit(in: FsOut) -> vec4f {
     let polish = sat(param) * (1.0 - metal);
     let spec2 = F2 * D_GGX(nh, ra) * V_Smith(nv, nl, ra) * nl;
     direct = direct * (1.0 - polish * F2) + vec3f(spec2 * polish);
-    let env2 = textureSampleLevel(envCube, lin, normalize(mix(R, N, ra)), 0.35 * ${(PROBE_MIPS - 1).toFixed(1)}).rgb * horizon * envVis;
+    let env2 = textureSampleLevel(envCube, lin, normalize(mix(normalize(R + N * max(0.8 * smoothstep(0.3, 0.8, N.y) - dot(R, N), 0.0)), N, ra)), 0.35 * ${(PROBE_MIPS - 1).toFixed(1)}).rgb * horizon * envVis;
     // Apply specOcclusion only to env2 (traced ssr carries its own occlusion).
     envSpec = mix(envSpec, (env2 * specOcclusion(nv, aoSpec, 0.35) * (1.0 - ssr.a) + ssr.rgb) * envBRDF(vec3f(0.045), 0.35, nv), polish * 0.6);
     dynRefl = mix(dynRefl, ssr.rgb * gSsrDyn * envBRDF(vec3f(0.045), 0.35, nv), polish * 0.6);
@@ -775,7 +796,7 @@ fn shadeLit(in: FsOut) -> vec4f {
     direct = direct * (1.0 - Fc) + vec3f(coat);
     let Fe = F_Schlick1(0.04, nv) * param;
     let ssrC = select(vec4f(0.0), ssr, coated);
-    let envC = textureSampleLevel(envCube, lin, R, 0.35).rgb * (envVis * specOcclusion(nv, aoSpec, 0.045) * horizon * (1.0 - ssrC.a)) + ssrC.rgb;
+    let envC = textureSampleLevel(envCube, lin, Re, 0.35).rgb * (envVis * specOcclusion(nv, aoSpec, 0.045) * horizon * (1.0 - ssrC.a)) + ssrC.rgb;
     envSpec = envSpec * (1.0 - Fe) + envC * Fe;
     dynRefl = dynRefl * (1.0 - Fe) + ssrC.rgb * gSsrDyn * Fe;
     ambient *= (1.0 - Fe);
@@ -854,9 +875,10 @@ fn shadeLit(in: FsOut) -> vec4f {
     if (view.pad.z < 0.5) { fvs = volumetricAt(stableUV(in.uv), 1e6); }
     return vec4f(hdr3((sky * fvs.a + fvs.rgb) * view.preExp.x), 1.0);
   }
-  // (the lighting pass wrote its light pre-exposed; its debug views are shown as they are, pre-exposed here)
+  // (lighting already pre-exposed its own debug views; only bypass atmosphere for lighting-owned debug IDs so FSR/TAA debug modes receive the real scene)
   let lit = textureLoad(litTex, pix, 0).rgb;
-  if (i32(view.misc2.y) != 0) { return vec4f(lit * view.preExp.x, 1.0); }
+  let dbg = i32(view.misc2.y);
+  if (dbg == 1 || dbg == 2 || dbg == 3 || dbg == 4 || dbg == 6 || dbg == 7 || dbg == 11 || dbg == 12 || dbg == 13 || dbg == 14 || dbg == 16) { return vec4f(lit, 1.0); }
   var color = lit / view.preExp.x;
   let dist = view.camRight.w / depth * length(rayU);
   let p = view.camPos.xyz + ray * dist;

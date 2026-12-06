@@ -150,10 +150,11 @@ class Renderer {
     this.taa = true;
     this.resetHistory = true;
     this.lodBias = 1; this.lodScale = 1;
-    this.shutter = 0.5; this.sharpen = 0.12; this.bloomMix = 0.045;
+    this.shutter = 0.5; this.sharpen = 0.12; this.bloomMix = 0.06;
     this._proj = m4.create();
-    this._rcSun = [0, 0, 0];
-    this._hasRcSun = false;
+    this._ddgiSun = [0, 0, 0];
+    this._hasDdgiSun = false;
+    this.dt = 1 / 60;
   }
 
   // textures: baked noise + material arrays; terrain: the result of generateTerrain(), or null to install a world
@@ -177,6 +178,10 @@ class Renderer {
     // texels), so the rain wets only what it can reach (common.js WGSL_WET). Lazily allocated on the first wet frame.
     const RT = GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.TEXTURE_BINDING;
     this.rainDummyView = texture('rain-occlusion-none', 'depth32float', 1, 1, { usage: RT }).createView();
+    // Clear dummy rain-occlusion depth to 1.0 (unoccluded -> -500 m) instead of uninitialized 0.0 (+1500 m roof).
+    const rEnc = gpu.device.createCommandEncoder();
+    rEnc.beginRenderPass({ label: 'rain-dummy-clear', colorAttachments: [], depthStencilAttachment: { view: this.rainDummyView, depthClearValue: 1, depthLoadOp: 'clear', depthStoreOp: 'store' } }).end();
+    gpu.device.queue.submit([rEnc.finish()]);
     this.rainTex = null;
     this.rainTexView = null;
     textures.rainOccView = this.rainDummyView;
@@ -230,30 +235,46 @@ class Renderer {
     // rays the screen cannot answer are traced through the world on High and Ultra (Medium: screen space only)
     this.ssr.world = t === 'high' || t === 'ultra';
     // Ultra traces a ray for every pixel, the other tiers one per 2 x 2 (a new size or enable toggle means new bindings)
-    if (this.ssr.setQuality(t !== 'low', t === 'ultra' ? 1 : 2)) rebind = true;
+    this.lightTier = t;
+    if (this._rayBudget()) rebind = true;
     this.ssr.iterations = { medium: 36, high: 56, ultra: 128 }[t] || 56;
     // sun shadows: cascade resolution, and how far the last cascade reaches (large structures keep their shadows
     // out to 750 m on High and Ultra); a new resolution makes everything that sampled the cascades rebind
     const res = { low: 1024, medium: 2048, high: 2048, ultra: 4096 }[t] || 2048;
     // (the third cascade is the last that can hold something a metre high: it reaches 220 m, where a barrier's
-    // shadow is a pixel or two)
-    this.shadows.splits = t === 'low' || t === 'medium' ? [0.1, 13, 46, 180, 520] : [0.1, 14, 52, 220, 750];
+    // shadow is a pixel or two). Ultra draws the first cascade in tighter: its texels are 4-5 mm instead of a
+    // centimetre, which is what the shadows on the followed car's own bodywork and in its cockpit are made of, and
+    // the two cascades that are rendered most often hold a third of the trees they did.
+    this.shadows.splits = t === 'low' || t === 'medium' ? [0.1, 13, 46, 180, 520] : t === 'ultra' ? [0.1, 8, 36, 170, 750] : [0.1, 14, 52, 220, 750];
     this.shadows.casterDistance = t === 'low' || t === 'medium' ? 700 : t === 'ultra' ? 1400 : 950;
-    if (this.shadows.setResolution(res)) this.lights.version++;
+    // PCSS taps [blocker search, filter] per cascade: finer texels put more of them under a penumbra, and the taps
+    // must keep up or the penumbra turns to grain (Ultra's near cascades; the far ones filter a texel or two)
+    this.shadows.taps = t === 'ultra' ? [[16, 24], [12, 18], [8, 14], [8, 14]] : t === 'high' ? [[12, 16], [8, 14], [8, 14], [8, 14]] : [[8, 14], [8, 14], [8, 14], [8, 14]];
+    // only the first cascade is rendered whole every frame: the second keeps its static casters for two frames
+    // (shadows.js), which halves the cost of the trees in it
+    if (this.shadows.setResolution(res, 1)) this.lights.version++;
     // diffuse light at half resolution, from the probe volume (Low, Medium, High) or traced (Ultra)
     if (this.gi.setEnabled(true)) rebind = true;
-    if (this.gi.setTraced?.(t === 'ultra')) rebind = true;
+    if (this.gi.setTraced(t === 'ultra')) rebind = true;
     // ambient occlusion: horizon slices x steps per pixel (the denoiser accumulates them over frames)
     [this.ssao.slices, this.ssao.steps] = { low: [2, 3], medium: [2, 4], high: [3, 5], ultra: [3, 5] }[t] || [3, 5];
     // Ultra traces the diffuse light itself (ssr.runGI): sky, occlusion and bounce in one
     this.rtgi = t === 'ultra';
     this.clouds.rtgi = this.rtgi;
-    this.ssr.giRays = 3;
-    // High and Medium: the same from the probe volume around the camera (ddgi.js), at a cost that does not grow with
-    // the resolution. Ultra runs it too, as the traced light's fallback where that light's history is short (gi.js)
-    if (this.ddgi.setTier(t)) rebind = true;
+    // Low/Medium/High read DDGI directly (gi.js); Ultra uses DDGI solely for ssr.js multi-bounce (skip on <20-tex GPUs where SSR doesn't bind DDGI).
+    if (this.ddgi.setTier(t === 'ultra' && !this.ssr.ddgiBounce ? null : t)) rebind = true;
     this.mirrors.setQuality(t);
     if (rebind && this.targets) this._bindLighting();
+  }
+
+  // How many rays the frame traces follows the render size up to about 1440p and stops there: beyond it (ultrawide,
+  // 4K) Ultra's reflections go back to one ray per 2 x 2 pixels, which at 4K is still a 1080p grid of rays, and the
+  // diffuse light takes two rays per traced pixel instead of three. Four times the pixels were costing four times
+  // the rays for detail the denoisers and the upscaler average away. Returns whether the bindings changed.
+  _rayBudget() {
+    const t = this.lightTier || 'high', big = this.width * this.height > 4.4e6;
+    this.ssr.giRays = big ? 2 : 3;
+    return this.ssr.setQuality(t !== 'low', t === 'ultra' && !big ? 1 : 2);
   }
 
   // Footprints in cascade i of everything drawn over the cached cascades each frame (the moving casters' bounding
@@ -264,13 +285,17 @@ class Renderer {
     for (const dr of this.drawables) {
       if (!dr.dynamicShadow) continue;
       if (!dr.shadowSpheres) return null;
-      dr.shadowSpheres(s);
+      dr.shadowSpheres(s, i);
     }
     return this.shadows.footprints(i, s);
   }
 
   add(drawable) { this.drawables.push(drawable); }
-  remove(drawable) { const i = this.drawables.indexOf(drawable); if (i >= 0) this.drawables.splice(i, 1); }
+  remove(drawable) {
+    const i = this.drawables.indexOf(drawable);
+    if (i >= 0) this.drawables.splice(i, 1);
+    if (drawable === this.carSource) this.carSource = null;
+  }
 
   // A new world: far-field services for its terrain, an empty light grid sized for it (add its lights, then
   // lights.build()), and fresh lighting bindings. The caller releases the old terrain's textures.
@@ -320,11 +345,19 @@ class Renderer {
     this.post.resize(outW, outH, this.main.ubo, this.hdrView, this.gViews[3], this.depthView, w, h, this.masksView);
     // (the reflections and Ultra's traced bounce take their radiance from last frame's lit surfaces, before fog and
     // transparents)
+    this._rayBudget();
     this.ssr.resize(w, h, this.main.ubo, this.depthView, this.gViews[1], this.gViews[2], this.gViews[3], this.litView, this.post.velHistViews);
     this.gi.resize(w, h, this.main.ubo, this.depthView, this.gViews[1], this.gViews[2], this.gViews[3], this.post.velHistViews);
     this._bindLighting();
     this.main.first = true;
     this.resetHistory = true;
+  }
+
+  _refreshFrameGroups() {
+    this.main.group = frameBindGroup(this.main.ubo, this.textures);
+    for (const sv of this.shadows.views) sv.group = frameBindGroup(sv.ubo, this.textures);
+    for (const mv of this.mirrors.views) mv.group = frameBindGroup(mv.ubo, this.textures);
+    this.mirrors.union.group = frameBindGroup(this.mirrors.union.ubo, this.textures);
   }
 
   // The built scene of the current world for ray-traced reflections: rt (RtScene, built) and the signage atlas.
@@ -337,10 +370,7 @@ class Renderer {
       this.rainTex = texture('rain-occlusion', 'depth32float', RAIN_RES, RAIN_RES, { usage: RT });
       this.rainTexView = this.rainTex.createView();
       this.textures.rainOccView = this.rainTexView;
-      this.main.group = frameBindGroup(this.main.ubo, this.textures);
-      for (const sv of this.shadows.views) sv.group = frameBindGroup(sv.ubo, this.textures);
-      for (const mv of this.mirrors.views) mv.group = frameBindGroup(mv.ubo, this.textures);
-      this.mirrors.union.group = frameBindGroup(this.mirrors.union.ubo, this.textures);
+      this._refreshFrameGroups();
     }
     const T = TERRAIN, size = T.nearSize, rv = this.rainView;
     const world = m4.fromBasis(m4.create(), [1, 0, 0], [0, 0, -1], [0, 1, 0], [T.nearOrigin[0] + size / 2, RAIN_TOP, T.nearOrigin[1] + size / 2]);
@@ -487,6 +517,7 @@ class Renderer {
     view.set(camWorld, this._proj, jx, jy, this.width, this.height, this.near);
     // level-of-detail scale: how large a metre looks on screen relative to 1080 lines at a 55 degree field of view
     this.lodScale = clamp((this.height / 1080) * Math.tan(27.5 * DEG) / Math.tan(this.fovY / 2) * this.lodBias, 0.45, 5);
+    this.dt = dt;
     const vd = view.data;
     vd[V.camPos + 3] = this.time; vd[V.camUp + 3] = this.frame; vd[V.camFwd + 3] = Math.max(dt, 1e-4);
     // the previous frame's motion vectors (velocity history) were measured over its own dt: frame times vary, and the
@@ -542,6 +573,7 @@ class Renderer {
     vd[V.misc2 + 1] = this.debugMode; vd[V.misc2 + 2] = this.resetHistory ? 1 : 0; vd[V.misc2 + 3] = this.renderScale;
     vd[V.misc + 2] = this.rain; vd[V.misc + 3] = this.wetness;
     if (this.wetness > 0 && !this.rainReady) this._renderRainOcclusion(enc);
+    if (this.wetness > 0.02 && this.tracks.ensureWater()) { this.textures.waterView = this.tracks.waterView; this._refreshFrameGroups(); }
     vd[V.rain] = TERRAIN.nearOrigin[0]; vd[V.rain + 1] = TERRAIN.nearOrigin[1]; vd[V.rain + 2] = 1 / TERRAIN.nearSize; vd[V.rain + 3] = this.rainReady ? 1 : 0;
     vd[V.pad] = this.shutter;
     // Pre-exposure (common.js hdr3): the HDR targets hold radiance times the metered exposure of a recent frame (read
@@ -625,9 +657,9 @@ class Renderer {
     }
     this.ssao.run(enc, this.resetHistory);
     // Flush DDGI probes when the sun jumps more than ~1 degree in a single frame.
-    const S0 = this._rcSun;
-    if (this._hasRcSun && S0[0] * this.sunDir[0] + S0[1] * this.sunDir[1] + S0[2] * this.sunDir[2] < 0.99985) this.ddgi.replaceAll();
-    S0[0] = this.sunDir[0]; S0[1] = this.sunDir[1]; S0[2] = this.sunDir[2]; this._hasRcSun = true;
+    const S0 = this._ddgiSun;
+    if (this._hasDdgiSun && S0[0] * this.sunDir[0] + S0[1] * this.sunDir[1] + S0[2] * this.sunDir[2] < 0.99985) this.ddgi.replaceAll();
+    S0[0] = this.sunDir[0]; S0[1] = this.sunDir[1]; S0[2] = this.sunDir[2]; this._hasDdgiSun = true;
     const latest = 1 - this.post.flip;
     this.ssr.run(enc, latest, this.resetHistory);
     const traced = this.rtgi && this.gi.raw && this.ssr.runGI(enc, latest, this.gi.raw);
@@ -656,18 +688,6 @@ class Renderer {
       pass.end();
     }
     this.post.bloomMix = this.bloomMix; this.post.sharpen = this.sharpen;
-    {
-      // the sun on screen (for the lens flare): its direction through the unjittered view-projection, fading out
-      // near the frame edges and when it is below the horizon
-      const M = view.viewProjNJ, S = this.sunDir;
-      const cx = M[0] * S[0] + M[4] * S[1] + M[8] * S[2], cy = M[1] * S[0] + M[5] * S[1] + M[9] * S[2], cw = M[3] * S[0] + M[7] * S[1] + M[11] * S[2];
-      const su = this.post.sunUV;
-      if (cw > 1e-4) {
-        su[0] = cx / cw * 0.5 + 0.5; su[1] = 0.5 - cy / cw * 0.5;
-        const edge = Math.min(su[0], 1 - su[0], su[1], 1 - su[1]);
-        su[2] = clamp((edge + 0.05) / 0.1, 0, 1) * clamp((S[1] + 0.02) / 0.04, 0, 1) * (sunUp ? 1 : 0);
-      } else su[2] = 0;
-    }
     this.post.update(this.exposure, this.sunSin, dt, this.resetHistory);
     if (this.post.aa === 'fsr') { this.post.fsr.fovY = this.fovY; this.post.fsr.update(this.near, this.fsrPhases || 8, this.resetHistory); }
     this.post.run(enc, gpu.context.getCurrentTexture().createView(), this.exposure, this.resetHistory);

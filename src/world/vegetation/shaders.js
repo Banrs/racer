@@ -97,16 +97,9 @@ fn lodInterval(id: u32) -> vec2f {
   if (du.lod == 1u) { return vec2f(select(full, 0.0, du.view >= 3u), cuts.y); }
   return vec2f(cuts.y, 1.0);
 }
-// Temporally-stable 4x4 ordered Bayer threshold for LOD cross-fades (zero animated temporal fizz).
-fn bayer4Veg(p: vec2f) -> f32 {
-  let q = vec2u(p) & vec2u(3u);
-  let x = q.x ^ q.y;
-  let b = ((x & 1u) << 3u) | ((q.y & 1u) << 2u) | (x & 2u) | ((q.y & 2u) >> 1u);
-  return (f32(b) + 0.5) / 16.0;
-}
-fn outsideLod(pixel: vec2f, frame: f32, interval: vec2f) -> bool {
+fn outsideLod(pixel: vec2f, interval: vec2f) -> bool {
   if (interval.x == 0.0 && interval.y == 1.0) { return false; }
-  let noise = bayer4Veg(pixel);
+  let noise = bayer4(pixel);
   return noise < interval.x || noise >= interval.y;
 }
 fn rotY(p: vec3f, c: f32, s: f32) -> vec3f { return vec3f(c * p.x + s * p.z, p.y, -s * p.x + c * p.z); }
@@ -194,8 +187,12 @@ struct ShadowOut {
 @vertex fn vs_shadow(v: VIn, @builtin(instance_index) ii: u32) -> ShadowOut {
   let id = vis[du.base + ii];
   let I = inst[id];
-  let wp = windPos(v, I, types[u32(I.b.y)].imp.z * I.b.x, view.camPos.w);
-  return ShadowOut(view.viewProj * vec4f(wp, 1.0), v.uv, codeOf(v), lodInterval(id));
+  let ty = types[u32(I.b.y)];
+  let code = codeOf(v);
+  // (the finest cascade takes trunks and undergrowth only: the crowns' leaf cards go to the next, render/shadows.js)
+  if (view.pad.w > 0.5 && code >= 8u && ty.misc.w < 0.5) { return ShadowOut(vec4f(0.0, 0.0, 2.0, 1.0), v.uv, code, vec2f(0.0, 1.0)); }
+  let wp = windPos(v, I, ty.imp.z * I.b.x, view.camPos.w);
+  return ShadowOut(view.viewProj * vec4f(wp, 1.0), v.uv, code, lodInterval(id));
 }
 
 // Bake: the full mesh of one type into one impostor frame (orthographic along -bk.d), no wind.
@@ -212,7 +209,7 @@ struct ShadowOut {
   return o;
 }
 
-struct VegS { albedo: vec3f, N: vec3f, alpha: f32, rough: f32, ao: f32, param: f32, model: f32, fuzz: f32 }
+struct VegS { albedo: vec3f, N: vec3f, alpha: f32, rough: f32, ao: f32, param: f32, model: f32 }
 struct VegGrad { px: vec3f, py: vec3f, ux: vec2f, uy: vec2f }
 fn vegGrad(in: VOut) -> VegGrad {
   return VegGrad(dpdx(in.world), dpdy(in.world), dpdx(in.uv), dpdy(in.uv));
@@ -251,7 +248,7 @@ fn vegSurface(in: VOut, toEye: vec3f, dist: f32, grad: VegGrad, front: bool) -> 
   var Ng = select(Nv, cp / cpl, cpl > 1e-10);
   if (dot(Ng, toEye) < 0.0) { Ng = -Ng; }
   var o: VegS;
-  o.alpha = 1.0; o.rough = 0.8; o.ao = 1.0; o.param = 0.0; o.model = ${MODEL.LIT}.0; o.fuzz = 0.0;
+  o.alpha = 1.0; o.rough = 0.8; o.ao = 1.0; o.param = 0.0; o.model = ${MODEL.LIT}.0;
   let code = in.code;
   // tangent frame from derivatives around the vertex normal (bark) or the card plane (foliage)
   let Nf = select(Nv, Ng, code >= ${8}u);
@@ -261,7 +258,7 @@ fn vegSurface(in: VOut, toEye: vec3f, dist: f32, grad: VegGrad, front: bool) -> 
   let Tn = Tt * im; let Bn = Bt * im;
   if (code >= ${8}u) {
     let layer = i32(code) - 8;
-    let sz = vec2f(512.0, 1024.0);
+    let sz = vec2f(textureDimensions(sprayA));
     let lvl = max(0.0, 0.5 * log2(max(dot(dux * sz, dux * sz), dot(duy * sz, duy * sz))));
     let ta = textureSampleGrad(sprayA, vsamp, in.uv, layer, dux, duy);
     let tn = textureSampleGrad(sprayN, vsamp, in.uv, layer, dux, duy);
@@ -334,7 +331,7 @@ fn vegSurface(in: VOut, toEye: vec3f, dist: f32, grad: VegGrad, front: bool) -> 
 
 @fragment fn fs_gbuffer(in: VOut, @builtin(front_facing) front: bool) -> GOut {
   let grad = vegGrad(in); // derivatives in uniform control flow before the LOD discard
-  if (outsideLod(in.pos.xy, view.camUp.w, in.fade)) { discard; }
+  if (outsideLod(in.pos.xy, in.fade)) { discard; }
   let toEye = view.camPos.xyz - in.world;
   let dist = length(toEye);
   let S = vegSurface(in, toEye / dist, dist, grad, front);
@@ -345,7 +342,7 @@ fn vegSurface(in: VOut, toEye: vec3f, dist: f32, grad: VegGrad, front: bool) -> 
 }
 
 @fragment fn fs_shadow(in: ShadowOut) {
-  if (outsideLod(in.pos.xy, 0.0, in.fade)) { discard; }
+  if (outsideLod(in.pos.xy, in.fade)) { discard; }
   if (in.code >= ${8}u) {
     let a = textureSampleLevel(sprayA, vsamp, in.uv, i32(in.code) - 8, 2.0).a;
     if (a * 1.35 < 0.5) { discard; }
@@ -512,7 +509,7 @@ fn impNormal(fr: f32, uv: vec2f, layer: i32, lvl: f32) -> vec4f {
 // Deterministic barycentric frame blend: 3-way on near/mid impostors (offset == true), 2-way top-weight on far
 // impostors (offset == false). Avoids stochastic frame-pick stipple and animated alpha-dither shimmer.
 fn impShade(in: IOut, offset: bool) -> GOutD {
-  if (outsideLod(in.pos.xy, view.camUp.w, in.fade)) { discard; }
+  if (outsideLod(in.pos.xy, in.fade)) { discard; }
   let layer = i32(in.rot.w); let lvl = in.rot.z;
   let boost = 1.0 + lvl * 0.3;
   var col: vec3f;
@@ -575,13 +572,14 @@ fn impShade(in: IOut, offset: bool) -> GOutD {
 // pushed back from the light by a texel and a half of the cascade (orthographic: viewProj[0][0] = 1 / half width).
 // (Shadow views draw the hull without its bulge: the baked depth is measured from the frame's plane through the centre.)
 @fragment fn fs_imp_shadow(in: IOut) -> @builtin(frag_depth) f32 {
-  if (outsideLod(in.pos.xy, 0.0, in.fade)) { discard; }
+  if (outsideLod(in.pos.xy, in.fade)) { discard; }
   let layer = i32(in.rot.w);
   // Fine cascades resolve branches. On coarser mips, dither fractional coverage to keep thin crown tips.
   let cover = impSample(in.fr.x, in.uv0, layer, in.rot.z).a * (1.15 + 0.125 * in.rot.z);
   if (cover < mix(0.5, clamp(ign(in.pos.yx, 3.0), 0.06, 0.94), sat(in.rot.z * 1.5))) { discard; }
   let z = impNormal(in.fr.x, in.uv0, layer, in.rot.z).z * 2.0 - 1.0;
-  let texel = 2.0 / (view.viewProj[0][0] * view.size.x);
+  let scaleX = length(vec3f(view.viewProj[0][0], view.viewProj[1][0], view.viewProj[2][0]));
+  let texel = 2.0 / (max(scaleX, 1e-6) * view.size.x);
   let ps = in.world + in.dz.xyz * (z * in.dz.w - 1.5 * texel);
   let c = view.viewProj * vec4f(ps, 1.0);
   return sat(c.z / c.w);

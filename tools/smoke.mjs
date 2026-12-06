@@ -10,7 +10,9 @@ import { chromium } from 'playwright';
 import { startServer } from '../server/server.mjs';
 import { startBot } from './bots.mjs';
 
-const out = path.resolve(process.argv.includes('--out') ? process.argv[process.argv.indexOf('--out') + 1] : 'smoke');
+const outIdx = process.argv.indexOf('--out');
+if (outIdx >= 0 && outIdx + 1 >= process.argv.length) throw new Error('missing value for --out');
+const out = path.resolve(outIdx >= 0 ? process.argv[outIdx + 1] : 'smoke');
 fs.mkdirSync(out, { recursive: true });
 const t0 = Date.now(), log = (...a) => console.log(`[${Math.round((Date.now() - t0) / 1000)}s]`, ...a);
 const MIN = 60000;
@@ -73,6 +75,7 @@ try {
   if (errors.length) console.error('page errors:\n' + errors.slice(0, 20).join('\n'));
   process.exitCode = 1;
 } finally {
+  await page.keyboard.up('ArrowUp').catch(() => {});
   bot?.stop();
   await browser.close();
   await server.close();

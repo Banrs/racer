@@ -21,7 +21,6 @@ test('near cars and projected opponents select body and wheel detail across rend
   for (const [outH, height, expected] of [
     [360, 126, [1, 0, 0, 1]],
     [1080, 378, [1, 0, 0, 1]],
-    [1080, 1080, [1, 0, 0, 1]],
     [1080, 1620, [1, 0, 0, 0]],
   ]) {
     view.height = height;

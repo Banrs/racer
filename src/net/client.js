@@ -15,11 +15,85 @@
 // stamped with the moment it is for. The order and places are worked out here every frame from the cars as drawn
 // (lap counts from the host), so the tower agrees with what is on screen.
 import { PROTOCOL, KIND, encodeJSON, encodeCarMsg, decode, applyTiming } from './protocol.js';
-import { POS, VEL, S, RESPAWNS, makeRecord, readCar, writeCar } from './carstate.js';
-import { Clock } from './clock.js';
-import { StateBuffer } from './interp.js';
+import { POS, Q0, VEL, ANG, S, RESPAWNS, makeRecord, readCar, writeCar, blendRecords } from './carstate.js';
 
+const CLOCK_KEEP = 16;
+const BUF_SIZE = 16, PREDICT = 250, MAX_ACCEL = 60;          // ms; m/s² (a racing car brakes at ~5 g)
 const SEND_HZ = 120, PING_MS = 1000, SMOOTH = 0.08, SNAP_M = 4;
+
+// Server clock as seen from a browser, from ping/pong pairs (NTP-style minimum-RTT sample).
+class Clock {
+  constructor(now = () => performance.now()) {
+    this.now = now; this.samples = []; this.offset = 0; this.rtt = 0; this.jitter = 0;
+  }
+  sample(sent, server, received = this.now()) {
+    const rtt = Math.max(0, received - sent);
+    this.samples.push({ rtt, offset: server - (sent + received) / 2 });
+    if (this.samples.length > CLOCK_KEEP) this.samples.shift();
+    let best = this.samples[0];
+    for (const s of this.samples) if (s.rtt < best.rtt) best = s;
+    this.offset = best.offset; this.rtt = best.rtt;
+    this.jitter = this.samples.reduce((a, s) => a + s.rtt - best.rtt, 0) / this.samples.length;
+  }
+  get synced() { return this.samples.length >= 3; }
+  serverNow() { return this.now() + this.offset; }
+}
+
+// Ring buffer of recent remote-car states: blends inside the kept span, extrapolates up to PREDICT ms past newest.
+class StateBuffer {
+  constructor() {
+    this.t = new Float64Array(BUF_SIZE);
+    this.recs = Array.from({ length: BUF_SIZE }, makeRecord);
+    this.n = 0; this.head = 0; this.version = 0;
+  }
+  get newest() { return this.n ? this.t[this.head] : -Infinity; }
+  clear() { this.n = 0; this.version++; }
+  push(t, rec) {
+    if (this.n && t <= this.newest) return;
+    this.head = (this.head + 1) % BUF_SIZE;
+    this.t[this.head] = t; this.recs[this.head].set(rec);
+    if (this.n < BUF_SIZE) this.n++;
+    this.version++;
+  }
+  sample(t, out) {
+    if (!this.n) return false;
+    let i = this.head;
+    if (t >= this.t[i]) { out.set(this.recs[i]); this._predict(out, Math.min(t - this.t[i], PREDICT) / 1000); return true; }
+    for (let k = 1; k < this.n; k++) {
+      const j = (this.head - k + BUF_SIZE) % BUF_SIZE;
+      if (this.t[j] <= t) return !!blendRecords(out, this.recs[j], this.recs[i], (t - this.t[j]) / (this.t[i] - this.t[j]));
+      i = j;
+    }
+    out.set(this.recs[i]);
+    return true;
+  }
+  _predict(out, dt) {
+    if (dt <= 0) return;
+    let ax = 0, ay = 0, az = 0;
+    if (this.n > 1) {
+      const p = (this.head - 1 + BUF_SIZE) % BUF_SIZE, span = (this.t[this.head] - this.t[p]) / 1000, prev = this.recs[p];
+      if (span > 0.004 && span < 0.15) {
+        ax = (out[VEL] - prev[VEL]) / span; ay = (out[VEL + 1] - prev[VEL + 1]) / span; az = (out[VEL + 2] - prev[VEL + 2]) / span;
+        const m = Math.hypot(ax, ay, az);
+        if (m > MAX_ACCEL) { const k = MAX_ACCEL / m; ax *= k; ay *= k; az *= k; }
+      }
+    }
+    const dt2 = 0.5 * dt * dt;
+    out[POS] += out[VEL] * dt + ax * dt2; out[VEL] += ax * dt;
+    out[POS + 1] += out[VEL + 1] * dt + ay * dt2; out[VEL + 1] += ay * dt;
+    out[POS + 2] += out[VEL + 2] * dt + az * dt2; out[VEL + 2] += az * dt;
+    out[S] += Math.hypot(out[VEL], out[VEL + 2]) * dt;
+    const bx = out[ANG], by = out[ANG + 1], bz = out[ANG + 2], steps = Math.ceil(dt / 0.01), h = dt / steps * 0.5;
+    let x = out[Q0], y = out[Q0 + 1], z = out[Q0 + 2], w = out[Q0 + 3];
+    for (let s = 0; s < steps; s++) {
+      const nx = x + h * (w * bx + y * bz - z * by), ny = y + h * (w * by + z * bx - x * bz);
+      const nz = z + h * (w * bz + x * by - y * bx), nw = w - h * (x * bx + y * by + z * bz);
+      const l = 1 / Math.hypot(nx, ny, nz, nw);
+      x = nx * l; y = ny * l; z = nz * l; w = nw * l;
+    }
+    out[Q0] = x; out[Q0 + 1] = y; out[Q0 + 2] = z; out[Q0 + 3] = w;
+  }
+}
 
 class NetClient {
   constructor(url, profile, handlers = {}, connect = (u) => new WebSocket(u)) {
@@ -29,13 +103,14 @@ class NetClient {
     this.race = null; this.buffers = null; this.snap = null;
     this.delay = 0;                                     // ms the newest states are behind the present (how far they are predicted)
     this.rec = makeRecord(); this.sendAcc = 0; this.pingAt = this.clock.now();
-    this.stats = { rtt: 0, jitter: 0, delay: 0, snapshotsPerSecond: 0, inKBps: 0, outKBps: 0, extrapolatedMs: 0 };
+    this._timers = [];
+    this.stats = { rtt: 0, jitter: 0, snapshotsPerSecond: 0, inKBps: 0, outKBps: 0, extrapolatedMs: 0 };
     this._count = { snaps: 0, inBytes: 0, outBytes: 0, t: this.clock.now() };
     const ws = this.ws = connect(url);
     ws.binaryType = 'arraybuffer';
     // (__BUILD: the page's version, written by tools/build.mjs; Node tools have none)
     // eslint-disable-next-line no-undef
-    ws.onopen = () => { this.send({ type: 'hello', protocol: PROTOCOL, build: typeof __BUILD === 'string' ? __BUILD : undefined, ...profile }); for (let i = 0; i < 4; i++) setTimeout(() => this._ping(), i * 150); };
+    ws.onopen = () => { this.send({ type: 'hello', protocol: PROTOCOL, build: typeof __BUILD === 'string' ? __BUILD : undefined, ...profile }); for (let i = 0; i < 4; i++) this._timers.push(setTimeout(() => this._ping(), i * 150)); };
     ws.onmessage = (e) => this._receive(e.data);
     // (a server that turns this player away says why first: that reason outlasts the close)
     ws.onclose = () => { this.closed = true; this.handlers.error?.(this.refused || 'The connection to the race server closed.'); };
@@ -51,7 +126,7 @@ class NetClient {
   skip() { this.send({ type: 'skip' }); }
   away(away) { this.send({ type: 'away', away }); }
   loaded(raceOptions) { this.send({ type: 'loaded', race: raceOptions }); }
-  close() { this.handlers = {}; this.ws.close(); }
+  close() { for (const t of this._timers) clearTimeout(t); this._timers.length = 0; this.handlers = {}; this.ws.close(); }
 
   // may choose the settings and start (the host player, or anyone while nobody plays on the host machine)
   get isHost() { return !!this.lobbyState?.players?.find((p) => p.id === this.id)?.control; }
@@ -210,9 +285,9 @@ class NetClient {
     if (s < 1) return;
     st.snapshotsPerSecond = Math.round(c.snaps / s);
     st.inKBps = +(c.inBytes / s / 1024).toFixed(1); st.outKBps = +(c.outBytes / s / 1024).toFixed(1);
-    st.rtt = +this.clock.rtt.toFixed(1); st.jitter = +this.clock.jitter.toFixed(1); st.delay = Math.round(this.delay);
+    st.rtt = +this.clock.rtt.toFixed(1); st.jitter = +this.clock.jitter.toFixed(1);
     c.snaps = c.inBytes = c.outBytes = 0; c.t = now;
   }
 }
 
-export { NetClient };
+export { NetClient, Clock, StateBuffer };

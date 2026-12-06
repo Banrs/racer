@@ -5,19 +5,18 @@
 // normal, depth) in the distance for trees, full and reduced mesh for the undergrowth, with dithered cross-fades.
 import { gpu, shader, renderPipeline, computePipeline, computePassPipeline, buffer, uniformBuffer, sampler, bindGroup } from '../../gpu/device.js';
 import { frameBindGroupLayout, gbufferTargets, DEPTH_MAIN, depthShadow, shadowPrimitive, VERTEX_LAYOUT, V } from '../../render/common.js';
-import { createFoliageTextures, buildMips, downsamplePipeline, createAlbedoNormalPair, createMsaaTargets, msaaResolvePass, FOLIAGE_TRANS } from './foliagetex.js';
+import { createFoliageTextures, buildMips, downsamplePipeline, createAlbedoNormalPair, createMsaaTargets, msaaResolvePass, FOLIAGE, FOLIAGE_TRANS } from './foliagetex.js';
 import { buildVegetation } from './treegen.js';
 import { VEG_WGSL, IMP_WGSL, CULL_WGSL, HIZ0_WGSL, HIZ_DOWN_WGSL, IMP, MAX_TYPES, VEG_VIEWS, TYPE_FLOATS } from './shaders.js';
-import { TERRAIN } from '../terrain/terraingen.js';
-import { blocked } from '../terrain/sites.js';
+import { TERRAIN, blocked } from '../terrain/terraingen.js';
 import { cross } from '../geom.js';
 import { mulberry32, hash2, smoothstep, clamp } from '../../core/math.js';
 
 const VIEWS = VEG_VIEWS;       // main view + four shadow cascades
 const DRAW_STRIDE = 256;
 const CULL_BYTES = 48 + 30 * 16 + 64 + 16 + 16;
-// per quality: full-mesh, reduced-mesh and undergrowth distance scales, undergrowth density
-const QUALITY = { low: [0.6, 0.8, 0.55, 0.35], medium: [0.72, 0.9, 0.75, 0.7], high: [1, 1, 1, 1], ultra: [1.4, 1.6, 1.4, 1], auto: [1, 1, 1, 1] };
+// per quality: full-mesh, reduced-mesh (= full-mesh so trees jump straight to impostors in main view) and undergrowth scales, undergrowth density
+const QUALITY = { low: [0.7, 0.7, 0.55, 0.35], medium: [0.8, 0.8, 0.75, 0.7], high: [1, 1, 1, 1], ultra: [1.5, 1.5, 1.4, 1], auto: [1, 1, 1, 1] };
 
 function vnoise(x, z) {
   const ix = Math.floor(x), iz = Math.floor(z), fx = x - ix, fz = z - iz;
@@ -218,7 +217,7 @@ class Trees {
       ty.tone = [bark[0], bark[1], bark[2], P.layer !== undefined ? FOLIAGE_TRANS[P.layer] : 0];       // bark colour, foliage translucency
       tdata.set(ty.tone, t * TYPE_FLOATS + 8);
       // misc.z: the foliage roughness vegSurface gives this type's leaves (shaders.js leafRough), for its impostor
-      const L = P.layer, rough = L === undefined ? 0.5 : L <= 3 ? 0.72 : L === 9 ? 0.62 : L === 11 ? 0.52 : 0.6;
+      const L = P.layer, rough = L === undefined ? 0.5 : L <= FOLIAGE.PINE ? 0.72 : L === FOLIAGE.DEAD ? 0.62 : L === FOLIAGE.CHESTNUT ? 0.52 : 0.6;
       tdata.set([typeBase[t], def.shadow, rough, small ? 1 : 0], t * TYPE_FLOATS + 12);
       tdata.set(b.prof || [1, 1, 1, 1, 1, 1], t * TYPE_FLOATS + 16);
     });
@@ -395,6 +394,7 @@ class Trees {
     };
     fill(0, view);
     const sv = renderer.shadows.views;
+    this.tallFrom = renderer.shadows.tallFrom || 0;
     for (let i = 0; i < 4; i++) fill(1 + i, sv[i]);
     f.set(pl, 12);
     // occlusion against last frame's depth, unless the camera cut or the target was just made
@@ -435,6 +435,8 @@ class Trees {
         pass.drawIndexedIndirect(this.argsBuf, slot * 20);
       }
     }
+    // (no impostors in a cascade that leaves the crowns to the next one: shadows.js tallFrom)
+    if (shadow && v - 1 < this.tallFrom) return;
     pass.setPipeline(shadow ? this.pipeIS : this.pipeIG);
     for (let t = 0; t < nT; t++) {
       if (this.types[t].layer < 0) continue;

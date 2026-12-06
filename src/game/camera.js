@@ -20,7 +20,7 @@
 //    (a few centimetres), turns a little into the corner, and smooths the body's quick pitch and roll.
 // Both hold their HORIZONTAL field of view on narrow (portrait) screens by opening the vertical one.
 import { m4, v3, quat, clamp, lerp, damp, wrapAngle, smoothstep, DEG } from '../core/math.js';
-import { ARRIVAL } from '../world/people/boarding.js';
+import { ARRIVAL } from '../world/people/rigmath.js';
 
 // Indices are stable (saved settings and the audio mix read them): new views are appended.
 const CAMERA_MODES = ['chase', 'bonnet', 'nose', 'tcam', 'cockpit', 'wing'];
@@ -95,14 +95,14 @@ function onboardRig(anchors, dims, carClass) {
 
 // The car's body as a box in its MODEL frame (m), for keeping the Le Mans start camera out of it.
 const ROOF = 1.32;
-const inCarBox = (m, pad) => Math.abs(m[0]) < 1.05 + pad && Math.abs(m[2]) < 2.6 + pad && m[1] < ROOF + pad && m[1] > -0.3;
+const inCarBox = (x, y, z, pad) => Math.abs(x) < 1.05 + pad && Math.abs(z) < 2.6 + pad && y < ROOF + pad && y > -0.3;
 // ... and its cabin (the driver's side window is at x = -1.0)
 const inCabin = (m) => Math.abs(m[0]) < 0.95 && m[2] > -0.95 && m[2] < 0.45 && m[1] > 0.2 && m[1] < 1.2;
-const lerp3 = (a, b, k) => [lerp(a[0], b[0], k), lerp(a[1], b[1], k), lerp(a[2], b[2], k)];
-const anglesOf = (x, y, z) => { const l = Math.hypot(x, y, z) || 1; return { yaw: Math.atan2(-x, -z), pitch: Math.asin(clamp(y / l, -1, 1)) }; };
+const lerp3 = (o, a, b, k) => { o[0] = lerp(a[0], b[0], k); o[1] = lerp(a[1], b[1], k); o[2] = lerp(a[2], b[2], k); return o; };
+function setAngles(o, x, y, z) { const l = Math.hypot(x, y, z) || 1; o.yaw = Math.atan2(-x, -z); o.pitch = Math.asin(clamp(y / l, -1, 1)); }
 // o = a view (p, yaw, pitch, fov, roll) between views a and b at k, placed at p
 function blendView(o, a, b, k, p) {
-  o.p = p;
+  if (o.p !== p) { o.p[0] = p[0]; o.p[1] = p[1]; o.p[2] = p[2]; }
   o.yaw = a.yaw + wrapAngle(b.yaw - a.yaw) * k; o.pitch = lerp(a.pitch, b.pitch, k);
   o.fov = lerp(a.fov, b.fov, k); o.roll = lerp(a.roll, b.roll, k);
   return o;
@@ -120,7 +120,6 @@ class CarCamera {
     this.lemansView = 'chase';      // during Le Mans sprint: ONLY 'chase' or 'eye' cam!
     this.panYaw = 0;                // mouse camera pan yaw (rad, + = left)
     this.panPitch = 0;              // mouse camera pan pitch (rad, + = up)
-    this._panIdle = 0;
     this.aspect = 16 / 9;           // viewport width / height, set by the host each frame
     this.lookBack = false;          // held: the rear-facing roll-hoop camera
     this.yaw = spring(); this.pitch = spring(); this.height = spring(); this.slip = spring();
@@ -131,6 +130,7 @@ class CarCamera {
     this.fresh = true;
     this.t = 0; this.tcamRumble = 0;
     this._f = v3.create(); this._u = v3.create(); this._r = v3.create();
+    this._lr = [0, 0, 0]; this._lu = [0, 0, 0]; this._lb = [0, 0, 0];
     this.orbit = 0;                 // > 0: orbit the car at this distance instead of following (title, results)
     this.orbitAngle = 0;
     this.ground = null;             // (x, z) => terrain height, keeps the camera above the land
@@ -158,23 +158,16 @@ class CarCamera {
   }
   toggleLeMansView() {
     this.lemansView = this.lemansView === 'eye' ? 'chase' : 'eye';
-    this.panYaw = 0; this.panPitch = 0; this._panIdle = 0;      // (glides across: see _lemans)
+    this.panYaw = 0; this.panPitch = 0;      // (glides across: see _lemans)
     return this.lemansView;
   }
-  pan(dx, dy, dt, autoCenter = false) {
+  pan(dx, dy) {
     if (dx || dy) {
       this.panYaw = wrapAngle(this.panYaw - dx * 0.0024);
       this.panPitch = clamp(this.panPitch - dy * 0.0022, -0.55, 0.72);
-      this._panIdle = 0;
-    } else if (autoCenter && dt > 0) {
-      this._panIdle += dt;
-      if (this._panIdle > 1.6) {
-        this.panYaw = damp(this.panYaw, 0, 3.5, dt);
-        this.panPitch = damp(this.panPitch, 0, 3.5, dt);
-      }
     }
   }
-  reset() { this.fresh = true; this.panYaw = 0; this.panPitch = 0; this._panIdle = 0; }
+  reset() { this.fresh = true; this.panYaw = 0; this.panPitch = 0; }
 
   _look(eye, fx, fy, fz, roll) {
     const l = Math.hypot(fx, fy, fz) || 1; fx /= l; fy /= l; fz /= l;
@@ -188,7 +181,11 @@ class CarCamera {
       ux = ux * c - rx * s; uy = uy * c - ry * s; uz = uz * c - rz * s;
       rx = nrx; ry = nry; rz = nrz;
     }
-    m4.fromBasis(this.world, [rx, ry, rz], [ux, uy, uz], [-fx, -fy, -fz], eye);
+    const lr = this._lr, lu = this._lu, lb = this._lb;
+    lr[0] = rx; lr[1] = ry; lr[2] = rz;
+    lu[0] = ux; lu[1] = uy; lu[2] = uz;
+    lb[0] = -fx; lb[1] = -fy; lb[2] = -fz;
+    m4.fromBasis(this.world, lr, lu, lb, eye);
   }
 
   // Vertical field of view (rad) for a view designed at 16:9 with `deg` vertical: narrower screens keep at least
@@ -424,15 +421,33 @@ class CarCamera {
   _lemans(dt, car, f, u, r) {
     const lm = car.lemans, st = lm.stage, t = lm.t || 0, R = this.rig;
     const dp = lm.driverPos, cp = car.pos, eye = this.eye;
-    const ep = lm.eyePos || [dp[0], dp[1] + 1.56, dp[2]];
-    const hf = lm.headFwd || f;
-    const hu = lm.headUp || UP;
+    const s = this._lm || (this._lm = {
+      ep: [0, 0, 0], pivOff: [0, 0, 0], pivPrev: [0, 0, 0], hasPrev: false,
+      chase: { p: [0, 0, 0], yaw: 0, pitch: 0, fov: 0, roll: 0 },
+      eyeV: { p: [0, 0, 0], yaw: 0, pitch: 0, fov: 0, roll: 0 },
+      doorV: { p: [0, 0, 0], yaw: 0, pitch: 0, fov: 58 * DEG, roll: 0 },
+      endV: { p: [0, 0, 0], yaw: 0, pitch: 0, fov: 0, roll: 0 },
+      v: { p: [0, 0, 0], yaw: 0, pitch: 0, fov: 0, roll: 0 },
+      cEye: [0, 0, 0], mp: [0, 0, 0], sm: [0, 0, 0], em: [0, 0, 0],
+      rtA: [0, 0, 0], rtB: [0, 0, 0], rtC: [0, 0, 0],
+    });
+    let ep = lm.eyePos;
+    if (!ep) { ep = s.ep; ep[0] = dp[0]; ep[1] = dp[1] + 1.56; ep[2] = dp[2]; }
+    const hf = lm.headFwd || f, hu = lm.headUp || UP;
     const snap = this.fresh || !this._lmActive;
     const onFoot = st === 'wait' || st === 'dsq' || st === 'react' || st === 'run';
-    const toWorld = (m, o = [0, 0, 0]) => { for (let k = 0; k < 3; k++) o[k] = cp[k] + r[k] * m[0] + u[k] * m[1] - f[k] * m[2]; return o; };
-    const toModel = (x, y, z) => {
+    const toW = (mx, my, mz, o) => {
+      o[0] = cp[0] + r[0] * mx + u[0] * my - f[0] * mz;
+      o[1] = cp[1] + r[1] * mx + u[1] * my - f[1] * mz;
+      o[2] = cp[2] + r[2] * mx + u[2] * my - f[2] * mz;
+      return o;
+    };
+    const toM = (x, y, z, o) => {
       x -= cp[0]; y -= cp[1]; z -= cp[2];
-      return [x * r[0] + y * r[1] + z * r[2], x * u[0] + y * u[1] + z * u[2], -(x * f[0] + y * f[1] + z * f[2])];
+      o[0] = x * r[0] + y * r[1] + z * r[2];
+      o[1] = x * u[0] + y * u[1] + z * u[2];
+      o[2] = -(x * f[0] + y * f[1] + z * f[2]);
+      return o;
     };
 
     // The driving camera this start hands over to: the cockpit from the Eye view (the player's own choice comes back if
@@ -447,23 +462,18 @@ class CarCamera {
 
     // ---- Chase: an orbit about the driver (the car's flank once climbing in), turned by the mouse directly
     const flankYaw = Math.atan2(-r[0], -r[2]);           // facing the left door from outside
-    // (it follows the driver's heading eased, so a quick turn to face the door is not a whip-pan; the mouse is direct)
     const baseT = onFoot && lm.yaw != null ? lm.yaw : flankYaw;
     this._lmBase = snap || this._lmBase == null ? baseT : this._lmBase + wrapAngle(baseT - this._lmBase) * (1 - Math.exp(-9 * dt));
     const baseYaw = this._lmBase;
     const wF = st === 'enter' ? smoothstep(0, 0.2, t) : st === 'fire' || st === 'away' ? 1 : 0;
-    // (on foot the driver's root is the ground under the pelvis; once boarding it is the car's origin, so from then on
-    // the orbit starts from the spot at the door the driver stands on, not the car's centre: no jump at the switch)
     const onCar = st === 'enter' || st === 'fire' || st === 'away';
     const gx = onCar ? cp[0] + r[0] * ARRIVAL.x - f[0] * ARRIVAL.z : dp[0], gy = onCar ? cp[1] : dp[1];
     const gz = onCar ? cp[2] + r[2] * ARRIVAL.x - f[2] * ARRIVAL.z : dp[2];
     let pvX = lerp(gx, cp[0] - r[0] * 0.55, wF), pvY = lerp(gy + 1.24, cp[1] + 0.92, wF), pvZ = lerp(gz, cp[2] - r[2] * 0.55, wF);
-    // a step in the followed point where the driver's footing changes (on foot -> at the car) is carried as an offset
-    // that fades out over a few tenths of a second: the view never jumps
-    const po = this._lmPivOff || (this._lmPivOff = [0, 0, 0]), pp = this._lmPivPrev;
-    if (snap || !pp) po.fill(0);
+    const po = s.pivOff, pp = s.pivPrev;
+    if (snap || !s.hasPrev) po.fill(0);
     else if (onCar !== this._lmOnCar) { po[0] += pp[0] - pvX; po[1] += pp[1] - pvY; po[2] += pp[2] - pvZ; }
-    this._lmPivPrev = [pvX, pvY, pvZ]; this._lmOnCar = onCar;
+    pp[0] = pvX; pp[1] = pvY; pp[2] = pvZ; s.hasPrev = true; this._lmOnCar = onCar;
     const pk = Math.exp(-dt / 0.12);
     po[0] *= pk; po[1] *= pk; po[2] *= pk;
     pvX += po[0]; pvY += po[1]; pvZ += po[2];
@@ -472,8 +482,8 @@ class CarCamera {
     const cpi = Math.cos(orbitPitch);
     const lookX = -Math.sin(orbitYaw) * cpi, lookY = -Math.sin(orbitPitch), lookZ = -Math.cos(orbitYaw) * cpi;
     // spring arm: pulled in (at once) to stay out of the car's body, let out again gently
-    const want = lerp(2.55, 2.85, wF);
-    const outside = (d) => !inCarBox(toModel(pvX - lookX * d, pvY - lookY * d, pvZ - lookZ * d), 0.03);
+    const want = lerp(2.55, 2.85, wF), mp = s.mp;
+    const outside = (d) => { toM(pvX - lookX * d, pvY - lookY * d, pvZ - lookZ * d, mp); return !inCarBox(mp[0], mp[1], mp[2], 0.03); };
     let arm = want;
     if (!outside(want)) {
       let lo = 0.3, hi = want;
@@ -481,7 +491,9 @@ class CarCamera {
       arm = lo;
     }
     this._lmArm = snap || arm < (this._lmArm ?? arm) ? arm : damp(this._lmArm, arm, 3, dt);
-    const chase = { p: [pvX - lookX * this._lmArm, pvY - lookY * this._lmArm, pvZ - lookZ * this._lmArm], yaw: orbitYaw, pitch: -orbitPitch, fov: 58 * DEG, roll: 0 };
+    const chase = s.chase;
+    chase.p[0] = pvX - lookX * this._lmArm; chase.p[1] = pvY - lookY * this._lmArm; chase.p[2] = pvZ - lookZ * this._lmArm;
+    chase.yaw = orbitYaw; chase.pitch = -orbitPitch; chase.fov = 58 * DEG; chase.roll = 0;
 
     // ---- Eye: in the driver's visor; the head's own heading smoothed (the stride's bob), the mouse added directly
     const hYaw = Math.atan2(-hf[0], -hf[2]), hPitch = Math.asin(clamp(hf[1], -0.98, 0.98));
@@ -490,42 +502,52 @@ class CarCamera {
     const headRightY = hf[2] * hu[0] - hf[0] * hu[2];
     const helmRoll = clamp(Math.atan2(headRightY, Math.max(0.25, hu[1])) * 0.30, -0.20, 0.20);
     const cockpitFov = this._fov(R.cockpitFov, 76);
-    const eyeV = { p: [ep[0], ep[1], ep[2]], yaw: this._lmHYaw + this.panYaw, pitch: clamp(this._lmHPitch + this.panPitch, -1.1, 1.1), fov: cockpitFov, roll: helmRoll };
+    const eyeV = s.eyeV;
+    eyeV.p[0] = ep[0]; eyeV.p[1] = ep[1]; eyeV.p[2] = ep[2];
+    eyeV.yaw = this._lmHYaw + this.panYaw; eyeV.pitch = clamp(this._lmHPitch + this.panPitch, -1.1, 1.1);
+    eyeV.fov = cockpitFov; eyeV.roll = helmRoll;
 
     // ---- The hand-over: Chase into a cockpit comes up to the open door while the driver climbs in ...
-    const cockpitEye = R.cockpit ? toWorld(R.cockpit) : null;
-    const door = cockpitEye ? toWorld([-1.22, 0.92, R.cockpit[2] + 0.15]) : null;
-    const doorView = door && { p: door, ...anglesOf(cockpitEye[0] - door[0], cockpitEye[1] - 0.08 - door[1], cockpitEye[2] - door[2]), fov: 58 * DEG, roll: 0 };
-    if (toCockpit && st === 'enter') blendView(chase, chase, doorView, smoothstep(0.55, 1, t), this._route(chase.p, door, smoothstep(0.55, 1, t), toModel, toWorld, 0));
+    const cockpitEye = R.cockpit ? toW(R.cockpit[0], R.cockpit[1], R.cockpit[2], s.cEye) : null;
+    const doorView = cockpitEye ? s.doorV : null;
+    if (doorView) {
+      toW(-1.22, 0.92, R.cockpit[2] + 0.15, doorView.p);
+      setAngles(doorView, cockpitEye[0] - doorView.p[0], cockpitEye[1] - 0.08 - doorView.p[1], cockpitEye[2] - doorView.p[2]);
+    }
+    if (toCockpit && st === 'enter') {
+      const a = smoothstep(0.55, 1, t);
+      blendView(chase, chase, doorView, a, this._route(chase.p, doorView.p, a, toM, toW, 0, s));
+    }
     // ... and on into the driver's eyes (Eye: from the visor to the cockpit camera) or over the car to the chosen view
     if (st === 'fire') {
       const fresh = this.fresh;
       this.fresh = true;
       this._drive(0, car, f, u, r, false);          // the driving camera's first frame (its springs settled on it)
       this.fresh = fresh;
-      const m = this.world, E = [eye[0], eye[1], eye[2]];
-      const end = { p: E, ...anglesOf(-m[8], -m[9], -m[10]), fov: this._fovFor(tgt, car.speed), roll: 0 };
-      // its roll about the level basis _look builds
-      const fl = Math.hypot(m[8], m[10]) || 1, rx = m[10] / fl, rz = -m[8] / fl;          // level right
-      const ux = rz * m[9], uy = rx * m[10] - rz * m[8], uz = -rx * m[9];              // level up (right x fwd)
+      const m = this.world, end = s.endV;
+      end.p[0] = eye[0]; end.p[1] = eye[1]; end.p[2] = eye[2];
+      setAngles(end, -m[8], -m[9], -m[10]);
+      end.fov = this._fovFor(tgt, car.speed);
+      const fl = Math.hypot(m[8], m[10]) || 1, rx = m[10] / fl, rz = -m[8] / fl;
+      const ux = rz * m[9], uy = rx * m[10] - rz * m[8], uz = -rx * m[9];
       end.roll = Math.atan2(m[0] * ux + m[1] * uy + m[2] * uz, m[0] * rx + m[2] * rz);
       if (toCockpit) {
-        const a = smoothstep(0, 0.7, t);           // through the doorway by t ~ 0.2, while the door is still open
-        blendView(chase, doorView, end, a, lerp3(door, E, a));
+        const a = smoothstep(0, 0.7, t);
+        blendView(chase, doorView, end, a, lerp3(s.rtA, doorView.p, end.p, a));
       } else {
         const a = smoothstep(0.1, 0.9, t);
-        // a camera mounted on the body (T-cam, bonnet, nose) is come at along the body from outside it, not down into it
-        const Em = toModel(E[0], E[1], E[2]);
-        const off = !inCarBox(Em, 0.02) ? null : tgt === TCAM ? [0, 0.45, 0.8] : tgt === BONNET ? [0, 0.5, -0.4] : [0, 0.2, -0.9];
+        const Em = toM(end.p[0], end.p[1], end.p[2], s.em);
+        const off = !inCarBox(Em[0], Em[1], Em[2], 0.02) ? null : tgt === TCAM ? [0, 0.45, 0.8] : tgt === BONNET ? [0, 0.5, -0.4] : [0, 0.2, -0.9];
         let P;
         if (off) {
-          const A = toWorld([Em[0] + off[0], Em[1] + off[1], Em[2] + off[2]]);
-          P = lerp3(lerp3(this._route(chase.p, A, a, toModel, toWorld, 0.3), A, a), lerp3(A, E, a), a);
-        } else P = this._route(chase.p, E, a, toModel, toWorld, 0.3);
+          const A = toW(Em[0] + off[0], Em[1] + off[1], Em[2] + off[2], s.rtB);
+          const R0 = this._route(chase.p, A, a, toM, toW, 0.3, s);
+          P = lerp3(s.rtC, lerp3(s.rtA, R0, A, a), lerp3(s.mp, A, end.p, a), a);
+        } else P = this._route(chase.p, end.p, a, toM, toW, 0.3, s);
         blendView(chase, chase, end, a, P);
       }
       const a = smoothstep(0.15, 0.85, t);
-      blendView(eyeV, eyeV, end, a, toCockpit ? lerp3(eyeV.p, E, a) : this._route(eyeV.p, E, a, toModel, toWorld, 0.3));
+      blendView(eyeV, eyeV, end, a, toCockpit ? lerp3(s.rtA, eyeV.p, end.p, a) : this._route(eyeV.p, end.p, a, toM, toW, 0.3, s));
       if (t > 0.45) { this.panYaw = damp(this.panYaw, 0, 5, dt); this.panPitch = damp(this.panPitch, 0, 5, dt); }
     }
 
@@ -533,8 +555,8 @@ class CarCamera {
     const viewT = this.lemansView === 'eye' ? 1 : 0;
     this._lmView = snap || this._lmView == null ? viewT : viewT > this._lmView ? Math.min(viewT, this._lmView + dt / 0.35) : Math.max(viewT, this._lmView - dt / 0.35);
     const wv = smoothstep(0, 1, this._lmView);
-    const v = { p: [0, 0, 0] };
-    blendView(v, chase, eyeV, wv, lerp3(chase.p, eyeV.p, wv));
+    const v = s.v;
+    blendView(v, chase, eyeV, wv, lerp3(v.p, chase.p, eyeV.p, wv));
     let tx = v.p[0], ty = v.p[1], tz = v.p[2];
     const cpv = Math.cos(v.pitch);
     let ax = tx - Math.sin(v.yaw) * cpv * 10, ay = ty + Math.sin(v.pitch) * 10, az = tz - Math.cos(v.yaw) * cpv * 10;
@@ -547,23 +569,20 @@ class CarCamera {
       if (e < 1) {
         const ovFov = 50 * DEG, half = Math.min(ovFov / 2, Math.atan(Math.tan(ovFov / 2) * (this.aspect || 16 / 9)));
         const H = M.radius * 1.12 / Math.tan(half), tilt = Math.tan(10 * DEG);
-        // the overview faces the way the driver does (no spin on the way down), tipped 10 degrees off vertical
         const hx = -Math.sin(orbitYaw), hz = -Math.cos(orbitYaw);
         const sx = M.cx - hx * H * tilt, sy = M.cy + H, sz = M.cz - hz * H * tilt;
-        // the remaining distance shrinks exponentially: fast from altitude, slowing as it reaches the driver
         const D = Math.hypot(sx - tx, sy - ty, sz - tz), lam = Math.log(1 + D / 0.8);
-        ovG = (Math.exp(lam * (1 - e)) - 1) / (Math.exp(lam) - 1);
+        ovG = D > 1e-3 ? (Math.exp(lam * (1 - e)) - 1) / (Math.exp(lam) - 1) : 0;
         tx = lerp(tx, sx, ovG); ty = lerp(ty, sy, ovG); tz = lerp(tz, sz, ovG);
         ax = lerp(ax, M.cx, ovG); ay = lerp(ay, M.cy, ovG); az = lerp(az, M.cz, ovG);
         fov = lerp(fov, ovFov, ovG); roll *= 1 - ovG;
       }
     }
 
-    const mp = toModel(tx, ty, tz);
+    toM(tx, ty, tz, mp);
     this.lmInCabin = inCabin(mp);
     if (this.ground && !this.lmInCabin && (wv < 0.5 || ovG > 0)) ty = Math.max(ty, this.ground(tx, tz) + 0.55);
     eye[0] = tx; eye[1] = ty; eye[2] = tz;
-    // how much the camera is in the driver's head (the visor, or the cockpit camera once seated): hide the head above 0.9
     let dHead = Math.hypot(tx - ep[0], ty - ep[1], tz - ep[2]);
     if (cockpitEye && (st === 'enter' || st === 'fire')) dHead = Math.min(dHead, Math.hypot(tx - cockpitEye[0], ty - cockpitEye[1], tz - cockpitEye[2]));
     this.lmEyeWeight = smoothstep(0.36, 0.18, dHead);
@@ -574,16 +593,16 @@ class CarCamera {
 
   // A path from world point S to E at a (0..1), lifted over the car's body wherever the straight line would pass
   // through it (and by at least minLift at the middle): a sine bump, so it leaves S and lands on E along the line.
-  _route(S, E, a, toModel, toWorld, minLift) {
-    const Sm = toModel(S[0], S[1], S[2]), Em = toModel(E[0], E[1], E[2]);
+  _route(S, E, a, toM, toW, minLift, s) {
+    const Sm = toM(S[0], S[1], S[2], s.sm), Em = toM(E[0], E[1], E[2], s.mp);
     let lift = minLift;
     for (let i = 1; i < 32; i++) {
-      const k = i / 32, p = [lerp(Sm[0], Em[0], k), lerp(Sm[1], Em[1], k), lerp(Sm[2], Em[2], k)];
-      if (inCarBox(p, 0.12)) lift = Math.max(lift, (ROOF + 0.12 - p[1]) / Math.sin(Math.PI * k));
+      const k = i / 32, px = lerp(Sm[0], Em[0], k), py = lerp(Sm[1], Em[1], k), pz = lerp(Sm[2], Em[2], k);
+      if (inCarBox(px, py, pz, 0.12)) lift = Math.max(lift, (ROOF + 0.12 - py) / Math.sin(Math.PI * k));
     }
     lift = Math.min(lift, 4);
     const y = lerp(Sm[1], Em[1], a) + lift * Math.sin(Math.PI * a);
-    return toWorld([lerp(Sm[0], Em[0], a), y, lerp(Sm[2], Em[2], a)]);
+    return toW(lerp(Sm[0], Em[0], a), y, lerp(Sm[2], Em[2], a), s.rtA);
   }
 
   // Screen position of a world point as this camera last drew it: out = [x, y] in 0..1 of the viewport (y down);

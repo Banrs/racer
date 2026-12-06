@@ -21,7 +21,7 @@ Open `Alpenglow.html` in a browser with WebGPU (current Chrome, Edge or Safari).
 
 ## Working on it
 
-The source is plain JavaScript modules in `src/`. `tools/build.mjs` bundles them into `Alpenglow.html`, which is committed, so rebuild after every change to `src/`. Everything runs on Node.js 22 or later with no packages to install.
+The source is plain JavaScript modules in `src/`. `tools/build.mjs` bundles them into `Alpenglow.html`, which is committed, so rebuild after every change to `src/`. Everything runs on Node.js 22 or later; the game and server have no package dependencies (the browser smoke test needs Playwright, below).
 
 ```sh
 npm run build    # src/ -> Alpenglow.html
@@ -30,7 +30,7 @@ npm test         # the test suite in test/
 npm run serve    # the race server, on http://localhost:8642
 ```
 
-CI runs `check` and `test` on every push and pull request. On localhost the page exposes developer hooks as `window.__ag` (see `src/devhooks.js`).
+CI runs `check` and `test` on pushes to `main` and on pull requests. On localhost the page exposes developer hooks as `window.__ag` (see `src/devhooks.js`).
 
 ### Where things are
 

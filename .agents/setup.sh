@@ -1,11 +1,8 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-# Ensure non-interactive shells source ~/.bashrc completely and include ~/.local/bin.
-touch "$HOME/.bashrc"
-sed -i '/case \$- in/,/esac/d' "$HOME/.bashrc" 2>/dev/null || true
-grep -qxF 'export PATH="$HOME/.local/bin:$PATH"' "$HOME/.bashrc" \
-  || echo 'export PATH="$HOME/.local/bin:$PATH"' >> "$HOME/.bashrc"
+# Blender is linked into ~/.local/bin. The script does not modify shell startup files: the calling
+# environment must already have ~/.local/bin on PATH.
 export PATH="$HOME/.local/bin:$PATH"
 
 # Install Blender 5.3.0 into ~/.local on Linux x86_64 (persists across VM restarts).

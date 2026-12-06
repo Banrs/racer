@@ -1,13 +1,16 @@
 // A network race end to end: the server, and two bot drivers (one on a laggy link) racing through it.
+import { createHash } from 'node:crypto';
+import net from 'node:net';
 import { readFile } from 'node:fs/promises';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { startServer } from '../server/server.mjs';
 import { startBot, autoHost } from '../tools/bots.mjs';
 import { Room } from '../server/room.mjs';
+import { safeResolve } from '../tools/devserver.mjs';
 import { PROTOCOL, encodeJSON, encodeSnapshot } from '../src/net/protocol.js';
 import { NetClient } from '../src/net/client.js';
-import { makeRecord, readCar } from '../src/net/carstate.js';
+import { POS, makeRecord, readCar } from '../src/net/carstate.js';
 import { createOnline } from '../src/game/online.js';
 import { circuitById } from '../src/world/circuits/index.js';
 import { prepareCircuit } from '../src/world/track/surveyedroad.js';
@@ -294,4 +297,80 @@ test('NetClient _handover on Le Mans start does not regress phase on stale snaps
   assert.equal(remoteCar.runner.doorOpen, 0);
 
   net.close();
+});
+
+test('devserver safeResolve blocks traversal, sibling-prefix bypass, and malformed encodings', () => {
+  assert.ok(safeResolve('/')?.endsWith('Alpenglow.html'));
+  assert.ok(safeResolve('/Alpenglow.html')?.endsWith('Alpenglow.html'));
+  assert.equal(safeResolve('/../outside'), null);
+  assert.equal(safeResolve('/../game2_other/secret'), null);
+  assert.equal(safeResolve('/%5c..%5coutside'), null);
+  assert.equal(safeResolve('/%E0%A4%A'), null);
+});
+
+test('Room accepts all 6 timeOfDay values and rejects non-finite CAR states', async () => {
+  const room = new Room({ log: () => {}, name: 'tod-test' });
+  const sock = () => ({ send() {}, close() {}, buffered: 0 });
+  const p1 = room.join(sock(), { local: true });
+  room.message(p1, { type: 'hello', protocol: PROTOCOL, name: 'Host' });
+  for (const tod of ['morning', 'noon', 'afternoon', 'golden', 'dusk', 'night']) {
+    room.message(p1, { type: 'settings', settings: { timeOfDay: tod } });
+    assert.equal(room.settings.timeOfDay, tod, `Room accepts timeOfDay=${tod}`);
+  }
+  await prepareCircuit(circuitById('arvenne'));
+  const track = getTrack('arvenne');
+  room.state = 'racing';
+  room.race = new Race({ track, carCount: 4, playerSlot: -1, role: 'host', models: Array(4).fill({ class: 'f1' }), skipFormationLap: true, humanSlots: [0] });
+  p1.slot = 0; p1.loaded = true;
+  const car = room.race.cars[0];
+  room.race.setRemote(car);
+  room.raw = room.race.cars.map(() => null);
+  const before = [...car.pos];
+  const bad = readCar(car, makeRecord());
+  bad[POS] = Number.NaN;
+  room.carState(p1, 1.0, bad);
+  assert.deepEqual([...car.pos], before, 'NaN CAR state does not corrupt car.pos');
+  bad[POS] = Number.POSITIVE_INFINITY;
+  room.carState(p1, 1.0, bad);
+  assert.deepEqual([...car.pos], before, 'Infinity CAR state does not corrupt car.pos');
+});
+
+test('WebSocket upgrade handles malformed URLs safely and processes pipelined head frames', async () => {
+  const server = await startServer({ port: 0, bind: '127.0.0.1', quiet: true });
+  try {
+    // 1. Malformed URL on upgrade must not crash the server
+    await new Promise((resolve) => {
+      const s = net.connect(server.port, '127.0.0.1', () => {
+        s.write('GET /net%ZZ HTTP/1.1\r\nHost: 127.0.0.1\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\nSec-WebSocket-Version: 13\r\n\r\n');
+      });
+      s.on('close', resolve);
+      s.on('error', resolve);
+    });
+
+    // 2. Pipelined binary hello frame in the same TCP packet as the Upgrade request
+    const payload = Buffer.from(encodeJSON({ type: 'hello', protocol: PROTOCOL, name: 'Pipelined' }));
+    const mask = Buffer.from([1, 2, 3, 4]);
+    const masked = Buffer.from(payload);
+    for (let i = 0; i < masked.length; i++) masked[i] ^= mask[i & 3];
+    const hdr = payload.length < 126
+      ? Buffer.from([0x82, 0x80 | payload.length])
+      : Buffer.from([0x82, 0xfe, payload.length >> 8, payload.length & 255]);
+    const key = Buffer.from('test-key-1234567').toString('base64');
+    const req = Buffer.from(
+      `GET /net HTTP/1.1\r\nHost: 127.0.0.1\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Key: ${key}\r\nSec-WebSocket-Version: 13\r\n\r\n`,
+    );
+    const gotWelcome = await new Promise((resolve, reject) => {
+      const timer = setTimeout(() => reject(new Error('timed out waiting for pipelined welcome')), 3000);
+      let buf = Buffer.alloc(0);
+      const s = net.connect(server.port, '127.0.0.1', () => s.write(Buffer.concat([req, hdr, mask, masked])));
+      s.on('data', (chunk) => {
+        buf = Buffer.concat([buf, chunk]);
+        if (buf.includes('welcome')) { clearTimeout(timer); s.destroy(); resolve(true); }
+      });
+      s.on('error', (e) => { clearTimeout(timer); reject(e); });
+    });
+    assert.equal(gotWelcome, true);
+  } finally {
+    await server.close();
+  }
 });

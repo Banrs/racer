@@ -10,7 +10,7 @@
 //                    and no embedded race server
 //   --check      build in memory and exit 1 if the file on disk differs semantically (ignoring raw deflate bytes)
 //
-// The race server rides along in the same file (unless --single-player): server/standalone.mjs and the server modules
+// The race server rides along in the same file (unless --single-player): server/server.mjs and the server modules
 // it imports, as an inert <script type=text/plain> block at the end. It does not repeat the game modules it shares
 // (the race simulation, tracks, net codec): it inflates just the shared blocks of the game's module registry.
 // The Multiplayer › Host a race page gives the one-line `node -e` command that reads the file and runs the block.
@@ -30,7 +30,7 @@ const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const SRC = path.join(ROOT, 'src');
 const ENTRY = 'main.js';
 const PLACEHOLDER = '<!-- @game -->';
-const SERVER_ENTRY = '../server/standalone.mjs';            // (registry ids are relative to src/)
+const SERVER_ENTRY = '../server/server.mjs';              // (registry ids are relative to src/)
 const SERVER_TAG = '<script type=text/plain id=alpenglow-server>';
 
 const IMPORT = /^import \{([^}]*)\} from '([^']+)';$/;
@@ -170,7 +170,7 @@ function serverModules(game) {
 // The race host reads the same dependency-closed simulation blocks as the browser.
 function serverBlock({ own, order }, version) {
   const code = `'use strict';
-// Alpenglow race server (server/standalone.mjs), run by the command on the Multiplayer › Host a race page.
+// Alpenglow race server (embedded from server/server.mjs), run by the command on Multiplayer › Host a race.
 const __BUILD = '${version}';
 const __m = Object.create(null);
 {
@@ -179,7 +179,13 @@ const __m = Object.create(null);
   const inflate = require('node:zlib').inflateRawSync;
   for (const match of blocks) new Function('__m', '"use strict";\\n' + inflate(Buffer.from(match[1], 'base64')).toString('utf8'))(__m);
 }
-` + order.map((id) => `/* ==== ${id.slice(3)} ==== */\n__m["${id}"] = (() => {\n${own.get(id).code}})();\n`).join('\n');
+` + order.map((id) => `/* ==== ${id.slice(3)} ==== */\n__m["${id}"] = (() => {\n${own.get(id).code}})();\n`).join('\n') + `
+const { startServer, options } = __m["../server/server.mjs"];
+startServer(options(process.argv.slice(2), { game: gameFile, build: __BUILD })).catch((e) => {
+  console.error(e.code === 'EADDRINUSE' ? 'A server is already running on this port (another window?).' : 'server: ' + e.message);
+  process.exit(1);
+});
+`;
   if (code.includes('</script')) throw new BuildError('the server code must not contain "</script"');
   return `${SERVER_TAG}\n${code}</script>\n`;
 }
@@ -246,8 +252,9 @@ function main(argv) {
   const opt = { out: path.join(ROOT, 'Alpenglow.html'), carassets: null, singlePlayer: false, check: false };
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i];
-    if (a === '--out') opt.out = path.resolve(argv[++i]);
-    else if (a === '--carassets') opt.carassets = argv[++i];
+    const next = () => { if (i + 1 >= argv.length) throw new BuildError(`missing value for ${a}`); return argv[++i]; };
+    if (a === '--out') opt.out = path.resolve(next());
+    else if (a === '--carassets') opt.carassets = next();
     else if (a === '--check') opt.check = true;
     else if (a === '--single-player') opt.singlePlayer = true;
     else throw new BuildError(`unknown option ${a}`);

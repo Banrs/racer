@@ -210,7 +210,7 @@ function steerWheelInfo(model) {
   const dal = Math.hypot(doorAxis[0], doorAxis[1], doorAxis[2]) || 1;
   doorAxis[0] /= dal; doorAxis[1] /= dal; doorAxis[2] /= dal;
   const info = {
-    pivot, axis, angle0, angle1, gripR, isF1,
+    pivot, axis, angle0, angle1, gripR, isF1, hasDoor: !!doorArt,
     doorPivot: doorArt?.pivot ? doorArt.pivot.slice() : [-0.3186, 0.9438, -0.4444],
     doorAxis,
     doorAngle: doorArt?.angle?.[1] ?? -1.3,
@@ -261,4 +261,19 @@ function sampleSprintProfile(t) {
   return { u: lerp(u[i], u[i + 1], a), du: lerp(v[i], v[i + 1], a) };
 }
 
-export { v3set, v3copy, v3add, v3sub, v3lerp, v3dot, v3len, v3dist, v3norm, v3cross, m3id, m3copy, m3mul, m3mulT, m3vec, m3euler, m3fromQuat, m3fromAxisAngle, m3fromCols, m3frame, quatFromM3, m3blend, sampleKeys, solveTwoBoneIK, steerWheelInfo, DOOR_EXT_HANDLE, DOOR_INT_HANDLE, doorPoint, sampleSprintProfile };
+// Le Mans start boarding timetable & stride, shared by sim/race.js, render/camera.js and people/rig.js.
+const ARRIVAL = { x: -1.24, z: 0.02 };
+const DOOR_PULL = [0.07, 0.19, 0.25];
+const DOOR_HANDED = 0.85;
+const DOOR_SHUT = [0.06, 0.48];
+function doorOpenAt(stage, t) {
+  if (stage === 'enter') {
+    if (t <= DOOR_PULL[1]) return DOOR_HANDED * smoothstep(DOOR_PULL[0], DOOR_PULL[1], t);
+    return DOOR_HANDED + (1 - DOOR_HANDED) * smoothstep(DOOR_PULL[1], DOOR_PULL[2], t);
+  }
+  if (stage === 'fire') return 1 - smoothstep(DOOR_SHUT[0], DOOR_SHUT[1], t);
+  return 0;
+}
+const strideLength = (v) => clamp(1.15 + 0.31 * v, 1.2, 3.4);
+
+export { v3set, v3copy, v3add, v3sub, v3dot, v3len, v3dist, v3norm, v3cross, m3id, m3copy, m3mul, m3mulT, m3vec, m3euler, m3fromQuat, m3fromAxisAngle, m3fromCols, m3frame, quatFromM3, m3blend, sampleKeys, solveTwoBoneIK, steerWheelInfo, DOOR_EXT_HANDLE, DOOR_INT_HANDLE, doorPoint, sampleSprintProfile, ARRIVAL, doorOpenAt, strideLength };

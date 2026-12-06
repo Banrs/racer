@@ -13,10 +13,17 @@ const VANE_EDGE = [[.0705, -.306, 1.006], [.074, -.2965, 1.014], [.082, -.2905, 
   [.196, -.299, .9895], [.258, -.337, .9655], [.305, -.3775, .945], [.357, -.432, .9225], [.4025, -.485, .9025],
   [.449, -.539, .884], [.505, -.607, .8665], [.5414, -.6524, .8562], [.5583, -.6735, .8523], [.5727, -.6905, .8507], [.5803, -.6995, .8500],
   [.5865, -.7050, .8497], [.592, -.7078, .8496], [.598, -.7085, .8497], [.605, -.7078, .8502], [.612, -.7050, .8512], [.618, -.7015, .8530]];
-const edgeS = column(VANE_EDGE, 1), edgeW = column(VANE_EDGE, 2);
-const LEAD_S = -1.045, leadW = pchipPts([[.07, .640], [.124, .6335], [.198, .6268], [.31, .6244], [.42, .6262], [.494, .6317], [.568, .6427], [.588, .6465], [.617, .657]]);
+const LEAD_S = -1.045;
+const rail = (pts) => [0, 1, 2].map((k) => pchipPts(pts.map((p, i) => [i / (pts.length - 1), p[k]])));
+let _vane = null;
+const vaneCurves = () => _vane ??= {
+  edgeS: column(VANE_EDGE, 1), edgeW: column(VANE_EDGE, 2),
+  leadW: pchipPts([[.07, .640], [.124, .6335], [.198, .6268], [.31, .6244], [.42, .6262], [.494, .6317], [.568, .6427], [.588, .6465], [.617, .657]]),
+  rimAt: rail(shelfRim), noseAt: rail(shelfNose),
+};
 // One plate, narrow and nearly upright, bowed outboard below the shelf so that its tail lies along the car.
 function vanePoint(u, h) {
+  const { edgeS, edgeW, leadW } = vaneCurves();
   const se = edgeS.eval(h), we = edgeW.eval(h), bow = .006 + .034 * sstep5(.53, .37, h);
   return [lerp(LEAD_S, se, u), lerp(leadW.eval(h), we, u) + bow * Math.sin(Math.PI * clamp(u, 0, 1) ** 1.15), h];
 }
@@ -26,10 +33,9 @@ const shelfRim = [[-.960, .9690, .2993], [-.952, .9655, .2991], [-.944, .9621, .
   [-.735, .8680, .3064], [-.690, .8560, .3078], [-.640, .8490, .3090]];
 const shelfNose = [[-1.06, .930, .2945], [-1.055, .926, .2945], [-1.05, .920, .2945], [-1.04, .910, .2945], [-1.02, .890, .2945], [-1.00, .870, .2955], [-.95, .835, .2980],
   [-.89, .805, .3015], [-.80, .800, .3050], [-.640, .8480, .3085]];
-const rail = (pts) => [0, 1, 2].map((k) => pchipPts(pts.map((p, i) => [i / (pts.length - 1), p[k]])));
-const rimAt = rail(shelfRim), noseAt = rail(shelfNose);
 
 function addVane(mesh) {
+  const { edgeS, rimAt, noseAt } = vaneCurves();
   const plate = analyticSurface(vanePoint, 4e-4, 4e-4);
   emitThickSurface(mesh, plate, linspace(0, 1, 60), linspace(.0705, .617, 110), .0042, { zone: ZONE.CARBON, flip: true, ao: .82 });
   const edge = linspace(.0705, .617, 130).map((h) => vanePoint(1, h));
@@ -76,11 +82,11 @@ function addMouthLip(mesh) {
 }
 
 // ---- fence ahead of the rear wheel ---------------------------------------------------------------------------------
-const fenceTop = pchipPts([[.726, .0415], [.744, .051], [.785, .090], [.827, .129], [.869, .175], [.910, .221], [.952, .267], [.985, .3025],
-  [1.006, .3225], [1.026, .3340], [1.050, .3405], [1.080, .3455], [1.130, .3520], [1.192, .3590]]);
-const fenceFoot = pchipPts([[.726, .0405], [.920, .0385], [.932, .052], [.946, .068], [.972, .098], [.996, .123], [1.016, .1355], [1.040, .1405],
-  [1.135, .1420], [1.160, .1385], [1.174, .122], [1.182, .090], [1.1865, .0385], [1.192, .0365]]);
 function addFence(mesh) {
+  const fenceTop = pchipPts([[.726, .0415], [.744, .051], [.785, .090], [.827, .129], [.869, .175], [.910, .221], [.952, .267], [.985, .3025],
+    [1.006, .3225], [1.026, .3340], [1.050, .3405], [1.080, .3455], [1.130, .3520], [1.192, .3590]]);
+  const fenceFoot = pchipPts([[.726, .0405], [.920, .0385], [.932, .052], [.946, .068], [.972, .098], [.996, .123], [1.016, .1355], [1.040, .1405],
+    [1.135, .1420], [1.160, .1385], [1.174, .122], [1.182, .090], [1.1865, .0385], [1.192, .0365]]);
   const plate = analyticSurface((s, t) => [s, lerp(1.0220, 1.0305, sstep5(0, 1, t)) + .0015 * Math.sin(Math.PI * t), lerp(fenceFoot.eval(s), fenceTop.eval(s), t)], 3e-4, 4e-4);
   const s = [...linspace(.7275, .92, 60), ...linspace(.9215, 1.04, 70), ...linspace(1.042, 1.155, 30), ...linspace(1.156, 1.192, 60)];
   emitThickSurface(mesh, plate, s, linspace(0, 1, 18), .0042, { zone: ZONE.CARBON, flip: true, ao: .84 });
@@ -105,7 +111,7 @@ function addStay(mesh) {
     emitThickSurface(mesh, lug, linspace(0, 1, 8), linspace(0, 1, 5), .0026, { zone: ZONE.METAL });
   }
   for (const s of [.235, .568]) {
-    const gusset = analyticSurface((x, t) => [s, lerp(.990, .962, x), lerp(.0475, .0675, x * t)], 1e-3, 1e-3);
+    const gusset = analyticSurface((x, t) => [s, lerp(.990, .962, x), lerp(.0475, .0675, Math.max(.02, x) * t)], 1e-3, 1e-3);
     emitThickSurface(mesh, gusset, linspace(0, 1, 8), linspace(0, 1, 5), .0028, { zone: ZONE.CARBON });
   }
   for (const [p, n] of [[[-.044, .7672, .151], [0, 1, .02]], [[.128, .8135, .1085], [-.05, .93, .36]], [[.292, .8200, .1045], [-.02, .92, .38]]]) {
@@ -115,6 +121,20 @@ function addStay(mesh) {
   }
 }
 
+// ---- unpainted roof behind the front-wheel mouth opening ---------------------------------------------------------------
+function addLiners(mesh) {
+  const roofLip = MOUTH_LIP.filter((p) => p[2] > 0.585 && p[0] < -0.652);
+  const lipAt = [0, 1, 2].map((k) => pchipPts(roofLip.map((p, i) => [i / (roofLip.length - 1), p[k] - p[k + 3] * .0086 + p[k + 6] * .0105])));
+  const innerW = pchipPts([[-1.02, .735], [-.96, .715], [-.86, .675], [-.76, .655], [-.65, .690]]);
+  const innerH = pchipPts([[-1.02, .584], [-.90, .587], [-.76, .592], [-.65, .600]]);
+  const roof = analyticSurface((u, v) => {
+    const t = clamp(u, 0, 1), q = clamp(v, 0, 1), a = lipAt.map((c) => c.eval(t)), s = lerp(a[0], a[0] - .02 * (1 - t), q);
+    const w = lerp(a[1], innerW.eval(a[0]), q), drop = sstep5(0, .75, q);
+    return [s, w, lerp(a[2], innerH.eval(a[0]), drop) - .010 * sstep5(.90, 1, q) ** 2];
+  }, 4e-4, 4e-4);
+  emitThickSurface(mesh, roof, linspace(0, 1, 60), linspace(0, 1, 26), .0022, { zone: ZONE.CARBON, ao: .62 });
+}
+
 function addSideCarbon(mesh) {
   addVane(mesh);
   addMouthLip(mesh);
@@ -122,4 +142,4 @@ function addSideCarbon(mesh) {
   addStay(mesh);
 }
 
-export { addSideCarbon };
+export { addSideCarbon, addLiners };

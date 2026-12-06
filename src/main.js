@@ -23,8 +23,7 @@ import { createSignAtlas } from './world/trackside/signs.js';
 import { installDevHooks } from './devhooks.js';
 import { getCarModel, setCarModels, prototypeCar } from './world/carslot.js';
 import { loadCarModels } from './world/carassets.js';
-import { loadDriverBody } from './world/people/driverasset.js';
-import { loadDriverHelmet } from './world/people/helmetasset.js';
+import { loadDriverBody, loadDriverHelmet } from './world/people/assets.js';
 import { DriverRig } from './world/people/rig.js';
 import { Game } from './game/game.js';
 import { Input } from './game/input.js';
@@ -95,15 +94,14 @@ function updateCamera() {
 // the TAA pass reconstructs display resolution from the jittered frames (temporal upscaling).
 const BUDGET = { low: 1.15e6, medium: 2.1e6, high: 3.7e6, ultra: 8.3e6 };
 const LOD_BIAS = { low: 0.75, medium: 0.9, high: 1, ultra: 1.6, auto: 1 };
-// Supersampling cap: FSR 3.1.6 is an upscaler/Native-AA filter (renderScale <= 1.0); TAAU allows supersampling on Ultra.
-const SS_MAX = 1.5, SS_PIXELS = 12e6;
+// Supersampling cap: FSR 3.1.6 is an upscaler/Native-AA filter (renderScale <= 1.0); TAAU allows supersampling on Auto->Ultra.
+const SS_MAX = 1.5, SS_PIXELS = 12e6, SCALE_MIN = 0.5;
 const scaleMax = (w, h) => {
   if (app.renderer?.post?.aa === 'fsr') return 1;
-  return app.quality === 'ultra' || (app.quality === 'auto' && app.autoTier === 'ultra') ? clamp(Math.sqrt(SS_PIXELS / (w * h)), 1, SS_MAX) : 1;
+  return app.quality === 'auto' && app.autoTier === 'ultra' ? clamp(Math.sqrt(SS_PIXELS / (w * h)), 1, SS_MAX) : 1;
 };
-const scaleMin = () => (app.quality === 'ultra' ? 0.8 : 0.5);
 // a fresh start for the measured GPU cost, with no scale change for `hold` seconds
-const restartScale = (hold) => { app.gpuAvg = 0; app.latAvg = 0; app.scaleClock = 0; app.scaleHold = hold; };
+const restartScale = (hold) => { app.gpuAvg = 0; app.latAvg = 0; app.scaleClock = 0; app.scaleHold = hold; app._profTimer = 0.5; app._profBurst = 0; };
 // Weather ('Weather' setting): water on the track (0 dry .. 1 soaked), rain falling (0..1), cloud cover (above 1.1
 // the layer has no gaps), a closed deck lit from within (overcast), the altitude of the layer's base and top (m: a rain
 // deck hangs low enough to take the summits), how much of the sun the cloud shadow takes, mist as a
@@ -115,21 +113,7 @@ const WEATHER = {
   drying: { wet: 0.55, rain: 0, cover: 0.72, cirrus: 0.8, genus: [0.65, 0.55, 0.5, 0.45], overcast: 0, shade: 0.86, mist: 1.4, expose: 1.1 },
   rain: { wet: 0.85, rain: 1, cover: 1.2, cirrus: 0, genus: [0, 0, 0, 0], overcast: 1, shade: 1, mist: 3.2, expose: 1.1 },
 };
-// Where each circuit's clouds sit, in metres above sea level, from the region's summer climate. zero: the height of
-// world y = 0 (the track's survey datum; Arvenne's lake, a fictional one, is put at 750 m like the large lakes of the
-// French and Swiss Alps). base, per weather (clear, drying, rain): the condensation level of fair-weather cumulus on a
-// summer afternoon, lower and damper after rain, and the base of the nimbostratus in rain. Over the Alps it is high,
-// 2.6-2.8 km, with cumulus building on the summits (~3.1 km here); over the humid Ardennes and Eifel about 1-1.2 km
-// above the track; over the plain of the Sarthe about 1.3 km. top: the convective layer's top (fair-weather cumulus
-// stops at the inversion, 3.5-4.5 km in northern Europe, higher over the Alps). mid: altocumulus and altostratus (WMO
-// mid level 2-7 km, mostly 3-5). high: cirrus, cirrocumulus and cirrostratus (6-12 km; the tropopause is ~11 km here).
-// The mix of genera, as multipliers of each weather's amounts (cover: added to the low layer's coverage; genus:
-// stratocumulus share, altocumulus, altostratus, cirrostratus; cirrus: cirrus and cirrocumulus):
-//   Alps: convection over the sunny slopes, so cumulus heaps rather than sheets; altocumulus (often lenticular in
-//     the lee of ridges) common, layered cloud less so.
-//   Sarthe: a continental-Atlantic plain in June: fair-weather cumulus, and cirrus ahead of Atlantic fronts.
-//   Ardennes and Eifel: humid uplands where moist westerlies spread into stratocumulus and altostratus decks; more
-//     cloud and less of it heaped.
+// Circuit cloud altitudes (m ASL) and genus multipliers per regional summer climate (base/top per weather: clear/drying/rain).
 const CLIMATE = {
   arvenne: { zero: 750, base: [2700, 2300, 1600], top: [5300, 4900, 4800], mid: 5000, high: 9800, cover: 0, genus: [0.55, 1.2, 0.7, 0.9], cirrus: 1 },
   sarthe: { zero: null, base: [1350, 1050, 650], top: [4000, 3700, 3800], mid: 4200, high: 9500, cover: -0.05, genus: [0.8, 0.8, 0.8, 1.2], cirrus: 1.25 },
@@ -160,6 +144,9 @@ function applyTier(tier, quality = app.quality) {
     app.renderer.lodBias = LOD_BIAS[quality === 'auto' ? tier : quality] || 1;
     app.renderer.setVolumetricQuality(tier);           // Low: cloud panorama only, no froxel light
     app.renderer.setLightQuality(tier);                // reflections, occlusion, bounce light, shadow detail
+    const post = app.renderer.post;
+    post.motionBlur = !!app.ui.settings.motionBlur && tier !== 'low';
+    post.lens = tier !== 'low';                        // flare ghosts and chromatic aberration
   }
   if (app.grass) { app.grass.density = tier === 'low' ? 0 : tier === 'medium' ? 0.6 : 1; app.grass.setQuality(tier); }
   if (app.trees) app.trees.setQuality(quality === 'auto' ? tier : quality);
@@ -180,9 +167,7 @@ function applyQuality() {
   const tier = !q || q === 'auto' ? (app.autoTier || 'high') : q;
   if (app.renderer) {
     const post = app.renderer.post;
-    post.motionBlur = !!s.motionBlur && q !== 'low';
     post.aa = s.antiAlias === 'taa' ? 'taa' : 'fsr';  // FSR 3.1 Native AA, or the legacy TAA (a switch resets the history)
-    post.lens = q !== 'low';                           // flare ghosts and chromatic aberration
     if (post.hdrWanted !== (s.hdr !== false)) {
       post.hdrWanted = s.hdr !== false;
       post.setOutput(post.hdrWanted);
@@ -213,10 +198,10 @@ function resize() {
     const fit = Math.sqrt(app.pixelBudget / (w * h));
     let scale;
     if (app.autoScale) {
-      if (!app.dynScale) app.dynScale = clamp(fit, scaleMin(), 1);
+      if (!app.dynScale) app.dynScale = clamp(fit, SCALE_MIN, 1);
       scale = app.dynScale;
     } else scale = Math.min(1, fit);
-    const floor = app.quality === 'low' ? 0.35 : Math.min(app.autoScale ? scaleMin() : 0.6, app.userScale);
+    const floor = app.quality === 'low' ? 0.35 : Math.min(app.autoScale ? SCALE_MIN : 0.6, app.userScale);
     r.renderScale = Math.round(clamp(scale * app.userScale, floor, scaleMax(w, h)) * 20) / 20;
   } else r.renderScale = 1;
   r.resize(w, h);
@@ -281,14 +266,14 @@ function adaptScale(dt) {
       const lat = Math.min(performance.now() - t0, 100) / 1000;
       // (a frame is late when it took over 1.5 refresh intervals, whatever the display's rate)
       app.latAvg = (app.latAvg || 0) + (Math.min(lat, dt > 1.5 / (app.refreshHz || 60) ? lat : GPU_BUDGET * 0.9) - (app.latAvg || 0)) * 0.1;
-    });
+    }, () => { app.gpuBusy = false; });
   }
-  if (sample > 0) app.gpuAvg = app.gpuAvg ? app.gpuAvg + (Math.min(sample, 0.05) - app.gpuAvg) * 0.1 : sample;
+  if (sample > 0) app.gpuAvg = app.gpuAvg ? app.gpuAvg + (Math.min(sample, 0.05) - app.gpuAvg) * 0.35 : sample;
   else if (app.latAvg) app.gpuAvg = app.latAvg;
   app.scaleHold -= step;
   const s = app.dynScale || 1, cost = app.gpuAvg, sMax = scaleMax(canvas.width, canvas.height);
   if (!cost) return;
-  if (cost > GPU_BUDGET && s > scaleMin()) app.scaleClock += step;
+  if (cost > GPU_BUDGET && s > SCALE_MIN) app.scaleClock += step;
   else if (s < sMax && app.scaleHold <= 0 && cost * ((s + 0.05) / s) ** 2 < GPU_HEADROOM) app.scaleClock -= step;
   else app.scaleClock *= Math.max(0, 1 - step * 2);
   // Auto moves across all four tiers (low..ultra): up after 6 s at full resolution with headroom, down after 3 s
@@ -314,7 +299,7 @@ function adaptScale(dt) {
   if (app.scaleClock > 1.5) {
     // (straight to the scale the measured cost asks for: every change restarts the temporal filters, and a staircase
     // of small steps showed as shadows and exposure settling again and again)
-    app.dynScale = Math.max(scaleMin(), Math.min(s - 0.05, Math.floor(s * Math.sqrt(GPU_BUDGET * 0.92 / cost) * 20) / 20));
+    app.dynScale = Math.max(SCALE_MIN, Math.min(s - 0.05, Math.floor(s * Math.sqrt(GPU_BUDGET * 0.92 / cost) * 20) / 20));
     restartScale(6);
   } else if (app.scaleClock < -4) {
     app.dynScale = Math.min(sMax, s + 0.05);
@@ -370,7 +355,7 @@ function feedAudio(dt) {
   e.crowd += (near - e.crowd) * Math.min(1, dt * 1.5);
   const f = app.sampler.forest(fc.pos[0], fc.pos[2]);
   e.forest += (f - e.forest) * Math.min(1, dt * 2);
-  e.open = 1 - e.forest * 0.7; e.evening = g.evening;
+  e.open = 1 - e.forest * 0.7; e.evening = g.evening; e.speedWind = fc.speed;
   // the barriers beside the car (they throw its own sound back), and where along the lap the listener is (occlusion)
   const ti = Math.floor(tr.wrapS(s) / tr.ds) % tr.n, tL = tr.barType[0][ti], tR = tr.barType[1][ti];
   e.wallL = tr.wall[0][ti] - fc.d; e.wallR = tr.wall[1][ti] + fc.d;
@@ -423,6 +408,7 @@ function toTitle(focus, keepDemo = false, keepMenu = false) {
 }
 function enterHud() {
   app.ui.showHud(); app.flow = 'race';
+  if (app.game) app.game.inputEnabled = true;
   if (app.game?.isLeMansBoarding()) {
     try { canvas.requestPointerLock?.()?.catch?.(() => {}); } catch { /* ignore */ }
   }
@@ -467,23 +453,23 @@ const handlers = {
   onLobbyStart() { app.online.start(); },
   onLeave() { app.online.leave(); toTitle(1); },
   onSetting(key, value) {
-    const g = app.game;
-    if (key === 'camera') { g.camera.mode = Math.max(0, CAMERA_MODES.indexOf(value)); g.camera.reset(); }
-    else if (key === 'haloInCockpit') g.haloInCockpit = value;
+    const g = app.game, canDemo = app.flow === 'title' && !app.switching && app.world && g;
+    if (key === 'camera' && g) { g.camera.mode = Math.max(0, CAMERA_MODES.indexOf(value)); g.camera.reset(); }
+    else if (key === 'haloInCockpit' && g) g.haloInCockpit = value;
     else if (QUALITY_KEYS.has(key)) applyQuality();
     else if (key === 'weather') {
       applyWeather();
-      if (app.flow === 'title' && app.game) startDemo();
+      if (canDemo) startDemo();
     }
-    else if (key === 'timeOfDay' && app.flow === 'title' && app.game) startDemo();
+    else if (key === 'timeOfDay' && canDemo) startDemo();
     else if (key.startsWith('vol')) applyVolumes();
     else if (ASSIST_SET.has(key)) {
       const assists = assistsOf(app.ui.settings);
       if (app.lastOptions) app.lastOptions.assists = assists;
-      if (g.race && g.player) g.race.setAssists(assists);
+      if (g?.race && g.player) g.race.setAssists(assists);
     }
     else if (key === 'circuit' && app.flow === 'title') switchCircuit(value).catch((e) => console.error(e));
-    else if (key === 'car' && app.flow === 'title' && app.game) startDemo(value);
+    else if (key === 'car' && canDemo) startDemo(value);
     if (STEER_KEYS.has(key)) app.input.shaper.level = steerLevel(app.ui.settings);   // key ramps per steering level
     if (app.online.active) { app.online.setting(key, value); if (key === 'car') app.online.profile(); }
     if (app.audio.ok) app.audio.ui('select');
@@ -622,7 +608,13 @@ function applyVolumes() {
 function flowTick(dt) {
   const g = app.game, ui = app.ui, inp = app.input, race = g.race, pl = race.player;
   const onHud = ui.screen === 'hud';
-  const mouseLockActive = onHud && !g.paused && !app.freeCam && g.isLeMansBoarding();
+  const lmBoarding = g.isLeMansBoarding();
+  if (app._wasLmBoarding && !lmBoarding && onHud) {
+    const camName = CAMERA_MODES[g.camera.mode];
+    if (camName && ui.settings.camera !== camName) ui.setSetting('camera', camName, false);
+  }
+  app._wasLmBoarding = lmBoarding;
+  const mouseLockActive = onHud && !g.paused && !app.freeCam && lmBoarding;
   inp.mouseCapture = mouseLockActive;
   const wantCursor = mouseLockActive ? 'none' : '';
   if (document.body.style.cursor !== wantCursor) {
@@ -722,19 +714,16 @@ function frame(dt) {
       // From the seat of a closed car the rain is on its windscreen (render/windscreen.js); from an open car's it is on
       // the helmet's visor, a lens of its own a few centimetres from the eye.
       const fi = app.cars.cabinCar ?? -1, glass = g.camera.view === 'cockpit' && app.cars.glassOf(fi, post.glass.frame);
-      // The spray of the cars ahead lands on the glass with the rain; the air over the windscreen is solved for the
-      // car's own shape (cars.airShapeOf); a camera riding on the car meets the air at its speed.
       const spray = post.glass.sprayAhead(g.race, pl, app.renderer.wetness), ride = pl && !(g.camera.orbit > 0) ? pl.speed : 0;
       post.glass.sky = app.renderer.atmo.cubeView;
-      post.lensFlow = clamp(ride / 50, 0, 1);
       post.lensWater.set(glass ? 0 : app.rainFx.amount, ride, dt, g.camera.view === 'cockpit' ? 'visor' : 'lens', glass ? 'glass' : g.camera.view, spray);
-      post.glass.set(glass ? post.glass.frame : null, app.rainFx.amount, pl ? pl.speed : 0, dt, glass ? app.cars.modelIndex[fi] + ':' + fi : '', app.renderer.time + dt, fi, null, spray);
+      post.glass.set(glass ? post.glass.frame : null, app.rainFx.amount, pl ? pl.speed : 0, dt, glass ? app.cars.modelIndex[fi] + ':' + fi : '', app.renderer.time + dt, fi, spray);
       app.renderer.render(g.camera.world, dt);
       return;
     }
   }
   // (the free camera and the capture sheets have no lens out in the rain)
-  app.renderer.post.lensFlow = 0; app.renderer.post.glass.set(null); app.renderer.post.lensWater.set(0);
+  app.renderer.post.glass.set(null); app.renderer.post.lensWater.set(0);
   updateCamera();
   app.renderer.fovY = (app.fovOverride || 55) * DEG;
   app.renderer.render(app.cam.world, dt);
@@ -749,6 +738,34 @@ const dtWin = [];
 // frame-latency cap of DXGI's SetMaximumFrameLatency and NVIDIA Reflex, which keep the render queue near empty).
 // Two keep the GPU fed while the CPU builds the next frame; one is the lowest latency, with a bubble each frame.
 app.maxInflight = 2;
+// When the GPU is still busy at a display tick, the next frame is not queued behind it there and then: it starts just
+// before the GPU comes free (predicted from how long the last frames took from submission to completion), or when it
+// does. Queued at the tick, a frame sat behind the one in flight for whatever that one still had to run: with frames
+// of 20 ms on a 60 Hz display that wait cycled between 0 and 17 ms, 8 ms on average, of controls sampled and then
+// left waiting. Started late, the controls are read a millisecond or two before the GPU takes the frame, and the GPU
+// is as busy as before (the frame rate is the same). At most one frame per display tick, as before.
+let pendingStart = false, startTimer = 0, lastSubmit = 0, lastDone = 0, busyAvg = 0;
+const canRun = () => app.ready && !app.paused && !app.switching;
+function startFrame(t) {
+  pendingStart = false;
+  if (startTimer) { clearTimeout(startTimer); startTimer = 0; }
+  const dt = last ? clamp((t - last) / 1000, 0, 0.1) : 1 / 60; last = t;
+  flowTick(dt);
+  frame(dt);
+  feedAudio(dt);
+  adaptScale(dt);
+  inflight++;
+  const sub = lastSubmit = performance.now();
+  const done = () => {
+    inflight--;
+    // (how long the GPU had the frame: from its submission, or from when the frame before it finished)
+    const now = performance.now(), busy = now - Math.max(sub, lastDone);
+    lastDone = now;
+    busyAvg = busyAvg ? busyAvg + (Math.min(busy, 100) - busyAvg) * 0.2 : busy;
+    if (pendingStart && inflight === 0 && canRun() && !document.hidden) startFrame(now);
+  };
+  gpu.device.queue.onSubmittedWorkDone().then(done, done);
+}
 function loop(t) {
   requestAnimationFrame(loop);
   const rdt = lastRaf ? clamp((t - lastRaf) / 1000, 0, 0.1) : 1 / 60; lastRaf = t;
@@ -762,16 +779,16 @@ function loop(t) {
       dtWin.length = 0;
     }
   }
-  if (!app.ready || app.paused || app.switching) { last = t; return; }
+  if (!canRun()) { last = t; pendingStart = false; return; }
+  if (inflight === 0) { startFrame(t); return; }
   if (inflight >= app.maxInflight) return;          // (the next frame's step spans the skipped interval)
-  const dt = last ? clamp((t - last) / 1000, 0, 0.1) : 1 / 60; last = t;
-  flowTick(dt);
-  frame(dt);
-  feedAudio(dt);
-  adaptScale(dt);
-  inflight++;
-  const done = () => { inflight--; };
-  gpu.device.queue.onSubmittedWorkDone().then(done, done);
+  // (a second tick with the frame still waiting: completion is slow to be reported here, so queue it as before)
+  if (pendingStart || !(busyAvg > 0)) { startFrame(t); return; }
+  pendingStart = true;
+  // 4 ms ahead of the predicted completion: the report of it trails the GPU by 2-3 ms, and the frame takes about one
+  // to build. (Already due: the completion itself starts it.)
+  const wait = lastSubmit + busyAvg - 4 - performance.now();
+  if (wait > 0.5 && !startTimer) startTimer = setTimeout(() => { startTimer = 0; if (pendingStart && inflight < app.maxInflight && canRun()) startFrame(performance.now()); }, wait);
 }
 
 async function initRenderer(mark) {

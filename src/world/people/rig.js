@@ -1,6 +1,6 @@
 // 22-bone skeletal rig for the racing drivers:
 //  - analytic 2-bone IK for hands and feet;
-//  - a procedural run cycle whose planted boot travels exactly with the road (see boarding.js strideLength), an upright
+//  - a procedural run cycle whose planted boot travels exactly with the road (see rigmath.js strideLength), an upright
 //    stance on the mark, and the turn to face the car at the door;
 //  - the Le Mans start boarding of the Ferrari 499P, keyframed against the car's own geometry: open the door from
 //    outside, turn to face forward, right leg over the sidepod into the cockpit while sitting onto its edge, left leg
@@ -12,8 +12,7 @@
 // Output skinning matrices are 22 x 12 floats (row-major 3x4 affine matrices mapping rest-pose vertex -> world space),
 // matching the instance matrix packing in render/cars.js.
 import { PI, TAU, DEG, clamp, lerp, smoothstep } from '../../core/math.js';
-import { v3set, v3copy, v3add, v3sub, v3len, v3dist, v3norm, v3cross, m3id, m3copy, m3mul, m3mulT, m3vec, m3euler, m3fromQuat, m3fromAxisAngle, m3fromCols, m3frame, m3blend, sampleKeys, solveTwoBoneIK, steerWheelInfo, DOOR_EXT_HANDLE, DOOR_INT_HANDLE, doorPoint, sampleSprintProfile } from './rigmath.js';
-import { ARRIVAL, strideLength } from './boarding.js';
+import { v3set, v3copy, v3add, v3sub, v3len, v3dist, v3norm, v3cross, m3id, m3copy, m3mul, m3mulT, m3vec, m3euler, m3fromQuat, m3fromAxisAngle, m3fromCols, m3frame, m3blend, sampleKeys, solveTwoBoneIK, steerWheelInfo, DOOR_EXT_HANDLE, DOOR_INT_HANDLE, doorPoint, sampleSprintProfile, ARRIVAL, strideLength } from './rigmath.js';
 
 const BONE_NAMES = [
   'hips', 'spine', 'chest', 'upperChest', 'neck', 'head',
@@ -46,28 +45,20 @@ const FOOT_COAST = 0.08;                          // (s) how long the runner's l
 const flat = (rows) => Float64Array.from(rows.flat());
 
 class DriverRig {
-  constructor(bodyMeta, helmetMeta) {
+  constructor(bodyMeta) {
     this.bones = bodyMeta.bones;
     this.anchors = bodyMeta.anchors;
-    this.height = bodyMeta.height || 1.77;
-    this.helmetRimY = helmetMeta?.anchors?.rimY ?? -0.121;
-    // Rest joint heads, parent indices, bone lengths, and rest directions
+    // Rest joint heads, parent indices, and local offsets
     this.parent = new Int8Array(BONE_COUNT);
     this.restHead = Array.from({ length: BONE_COUNT }, () => new Float64Array(3));
     this.restTail = Array.from({ length: BONE_COUNT }, () => new Float64Array(3));
     this.restOffset = Array.from({ length: BONE_COUNT }, () => new Float64Array(3));
-    this.restDir = Array.from({ length: BONE_COUNT }, () => new Float64Array(3));
-    this.restLen = new Float64Array(BONE_COUNT);
     for (let i = 0; i < BONE_COUNT; i++) {
       const b = this.bones[i];
       this.parent[i] = b.parent;
       v3set(this.restHead[i], b.head[0], b.head[1], b.head[2]);
       v3set(this.restTail[i], b.tail[0], b.tail[1], b.tail[2]);
       if (b.parent >= 0) v3sub(this.restOffset[i], this.restHead[i], this.restHead[b.parent]);
-      const d = new Float64Array(3);
-      v3sub(d, this.restTail[i], this.restHead[i]);
-      this.restLen[i] = v3len(d);
-      v3norm(this.restDir[i], d);
     }
     // Exact limb lengths in rest pose
     this.lenUpperArmL = v3dist(this.restHead[BONE.upperArmL], this.restHead[BONE.forearmL]);
@@ -161,8 +152,10 @@ class DriverRig {
     this._kp = new Float64Array(8);
     this._kh = new Float64Array(8);
     this._swing = new Float64Array(16);
-    this._seatHandRot = { L: new Float64Array(9), R: new Float64Array(9) };
-    this._seatHandPos = { L: new Float64Array(3), R: new Float64Array(3) };
+    this._seatHandRotL = new Float64Array(9);
+    this._seatHandPosL = new Float64Array(3);
+    this._wheelR = new Float64Array(9);
+    this._sV = Array.from({ length: 10 }, () => new Float64Array(3));
     this._boardCache = new Map();
   }
 
@@ -243,14 +236,15 @@ class DriverRig {
     // little finger (-thumbAxis).
     const gN = v3norm(this._tmpV, gripNormal);
     const tSign = s === 'L' ? 1 : -1;
-    const c2 = v3norm(this._tmpV2, [thumbAxis[0] * tSign, thumbAxis[1] * tSign, thumbAxis[2] * tSign]);
+    const c2 = v3set(this._tmpV2, thumbAxis[0] * tSign, thumbAxis[1] * tSign, thumbAxis[2] * tSign);
+    v3norm(c2, c2);
     const fA = v3norm(this._tmpV3, v3cross(this._tmpV3, c2, gN));
     v3norm(c2, v3cross(c2, gN, fA));
     m3fromCols(this._tmpR, gN, fA, c2);
     m3mulT(this._poseRot[hIdx], this._tmpR, this.handRestFrame[s]);
     // Back-solve the wrist so the palm centre lands on palmPos
     m3vec(this._tmpV, this._poseRot[hIdx], this.palmRelWrist[s]);
-    const wristTarget = [palmPos[0] - this._tmpV[0] * hs, palmPos[1] - this._tmpV[1] * hs, palmPos[2] - this._tmpV[2] * hs];
+    const wristTarget = v3set(this._tgt, palmPos[0] - this._tmpV[0] * hs, palmPos[1] - this._tmpV[1] * hs, palmPos[2] - this._tmpV[2] * hs);
     const L1 = (s === 'L' ? this.lenUpperArmL : this.lenUpperArmR) * hs;
     const L2 = (s === 'L' ? this.lenForearmL : this.lenForearmR) * hs;
     this._solveLimbIK(uIdx, fIdx, hIdx, wristTarget, elbowPole, L1, L2);
@@ -357,15 +351,16 @@ class DriverRig {
     const wheel = steerWheelInfo(car.model);
     const isF1 = wheel.isF1;
     const cockpit = car.model?.anchors?.cockpit || (isF1 ? [0, 0.845, -0.373] : [-0.143, 0.714, -0.365]);
-    const headPose = car.headPose || [0, 0, 0];
+    const headPose = car.headPose;
+    const hp0 = headPose ? headPose[0] : 0, hp1 = headPose ? headPose[1] : 0, hp2 = headPose ? headPose[2] : 0;
     const S = isF1 ? SEAT_F1 : SEAT_LMH;
 
     m3euler(this._localRot[BONE.hips], S.hips, 0, 0);
     m3euler(this._localRot[BONE.spine], S.spine, 0, 0);
     m3euler(this._localRot[BONE.chest], S.chest, 0, 0);
     m3euler(this._localRot[BONE.upperChest], S.upperChest, 0, 0);
-    m3euler(this._localRot[BONE.neck], S.neck + headPose[1] * 0.35, headPose[0] * 0.35 + headYaw * 0.4, headPose[2] * 0.35);
-    m3euler(this._localRot[BONE.head], S.head + headPose[1] * 0.65, headPose[0] * 0.65 + headYaw * 0.6, headPose[2] * 0.65);
+    m3euler(this._localRot[BONE.neck], S.neck + hp1 * 0.35, hp0 * 0.35 + headYaw * 0.4, hp2 * 0.35);
+    m3euler(this._localRot[BONE.head], S.head + hp1 * 0.65, hp0 * 0.65 + headYaw * 0.6, hp2 * 0.65);
     // Slight forward shoulder protraction for comfortable reach to the steering wheel
     m3euler(this._localRot[BONE.clavicleL], 4 * DEG, -10 * DEG, -4 * DEG);
     m3euler(this._localRot[BONE.clavicleR], 4 * DEG,  10 * DEG,  4 * DEG);
@@ -377,10 +372,11 @@ class DriverRig {
     const eyeRelHipsY = this._posePos[BONE.head][1] + this._tmpV[1] * hs;
     const eyeRelHipsZ = this._posePos[BONE.head][2] + this._tmpV[2] * hs;
 
-    // Target eye position in car MODEL space aligned with the raised driving cockpit cam (high sightline + roof clearance)
+    // Target eye position in car MODEL space (499P raised sightline vs tighter RB17/Prototype/F1 canopy clearance)
     const hOff = (hs - 1) * 0.20;
+    const eyeLift = isF1 ? 0.020 : (wheel.hasDoor ? 0.085 : 0.025);
     const eyeX = isF1 ? 0 : cockpit[0];
-    const eyeY = isF1 ? (cockpit[1] + 0.020 + hOff * 0.35) : (cockpit[1] + 0.085 + hOff * 0.35);
+    const eyeY = cockpit[1] + eyeLift + hOff * 0.35;
     const eyeZ = isF1 ? (cockpit[2] + 0.020) : (cockpit[2] - 0.010);
     const hipsX = eyeX - eyeRelHipsX;
     const hipsY = eyeY - eyeRelHipsY;
@@ -391,42 +387,49 @@ class DriverRig {
     const thr = clamp(car.throttle || 0, 0, 1);
     const brk = clamp(car.brake || 0, 0, 1);
     const Lthigh = this.lenThighL * ls, Lshin = this.lenShinL * ls;
-    const pedalY = isF1 ? hipsY + 0.14 : hipsY + 0.12;      // (LMH: heels on the footwell floor, ~0.2 m up)
+    const pedalY = isF1 ? hipsY + 0.14 : hipsY + 0.12;
     const pedalZ = isF1 ? hipsZ - 0.72 : hipsZ - 0.68;
-    const footX = isF1 ? eyeX : eyeX - 0.03;      // (LMH: the footwell's middle, left of the seat's)
-    const footHalf = isF1 ? 0.105 : 0.075;        // (LMH: knees together in a footwell ~30 cm wide)
-    const footTargetL = [footX - footHalf, pedalY + 0.02 - brk * 0.025, pedalZ - brk * 0.035];
-    const footTargetR = [footX + footHalf, pedalY + 0.01 - thr * 0.020, pedalZ - thr * 0.045];
+    const footX = isF1 ? eyeX : eyeX - 0.03;
+    const footHalf = isF1 ? 0.105 : 0.075;
+    const [v0, v1, v2, v3, v4, v5, v6, v7, v8, v9] = this._sV;
     const kx = isF1 ? 0.12 : -0.05;
-    this._solveLimbIK(BONE.thighL, BONE.shinL, BONE.footL, footTargetL, [-kx, 1.0, -0.18], Lthigh, Lshin);
-    this._solveLimbIK(BONE.thighR, BONE.shinR, BONE.footR, footTargetR, [ kx, 1.0, -0.18], Lthigh, Lshin);
+    v3set(v0, footX - footHalf, pedalY + 0.02 - brk * 0.025, pedalZ - brk * 0.035);
+    v3set(v1, -kx, 1.0, -0.18);
+    this._solveLimbIK(BONE.thighL, BONE.shinL, BONE.footL, v0, v1, Lthigh, Lshin);
+    v3set(v0, footX + footHalf, pedalY + 0.01 - thr * 0.020, pedalZ - thr * 0.045);
+    v3set(v1, kx, 1.0, -0.18);
+    this._solveLimbIK(BONE.thighR, BONE.shinR, BONE.footR, v0, v1, Lthigh, Lshin);
     // Feet upright against the pedal faces (dorsiflexed, flexing with brake/throttle)
     m3euler(this._poseRot[BONE.footL], (68 - brk * 14) * DEG, -4 * DEG, 0);
     m3euler(this._poseRot[BONE.footR], (66 - thr * 18) * DEG,  4 * DEG, 0);
     this._placeToes('L', 0);
     this._placeToes('R', 0);
 
-    // ---- Hands locked onto the rotating 9-and-3 steering wheel grips
+    // ---- Hands locked onto the rotating 9-and-3 steering wheel grips (zero allocation)
     const steerAng = lerp(wheel.angle0, wheel.angle1, car.wheelSteer || 0);
-    const rotW = m3fromAxisAngle(this._tmpR2, wheel.axis[0], wheel.axis[1], wheel.axis[2], steerAng);
-    // Wheel plane basis: wRight across, wUp up the rim, wheel.axis forward through the column
+    const rotW = m3fromAxisAngle(this._wheelR, wheel.axis[0], wheel.axis[1], wheel.axis[2], steerAng);
     const wAxis = wheel.axis;
-    const wRight = v3norm([0, 0, 0], v3cross([0, 0, 0], [0, 1, 0], [-wAxis[0], -wAxis[1], -wAxis[2]]));
-    const wUp = v3norm([0, 0, 0], v3cross([0, 0, 0], [-wAxis[0], -wAxis[1], -wAxis[2]], wRight));
+    v3set(v0, 0, 1, 0);
+    v3set(v1, -wAxis[0], -wAxis[1], -wAxis[2]);
+    const wRight = v3norm(v2, v3cross(v2, v0, v1));
+    const wUp = v3norm(v3, v3cross(v3, v1, wRight));
     const R = wheel.gripR + 0.011;
-    // Left grip = 9 o'clock (-wRight), right grip = 3 o'clock (+wRight), rotated with the wheel
-    const gripOffsetL = m3vec([0, 0, 0], rotW, [-wRight[0] * R, -wRight[1] * R, -wRight[2] * R]);
-    const gripOffsetR = m3vec([0, 0, 0], rotW, [ wRight[0] * R,  wRight[1] * R,  wRight[2] * R]);
-    const gripPosL = [wheel.pivot[0] + gripOffsetL[0], wheel.pivot[1] + gripOffsetL[1], wheel.pivot[2] + gripOffsetL[2] + 0.008];
-    const gripPosR = [wheel.pivot[0] + gripOffsetR[0], wheel.pivot[1] + gripOffsetR[1], wheel.pivot[2] + gripOffsetR[2] + 0.008];
-    // Thumbs up along the rim (turning with it); palms in toward the hub, a little forward along the column
-    const rimUp = m3vec([0, 0, 0], rotW, wUp);
-    const palmInL = v3norm([0, 0, 0], [-gripOffsetL[0] + wAxis[0] * 0.04, -gripOffsetL[1] + wAxis[1] * 0.04, -gripOffsetL[2] + wAxis[2] * 0.04]);
-    const palmInR = v3norm([0, 0, 0], [-gripOffsetR[0] + wAxis[0] * 0.04, -gripOffsetR[1] + wAxis[1] * 0.04, -gripOffsetR[2] + wAxis[2] * 0.04]);
-    // Elbows low and tucked in (the LMH cockpit is ~45 cm wide at the elbows), clear of the side walls
+    const rimUp = m3vec(v4, rotW, wUp);
     const ex = isF1 ? 0.55 : 0.30, ey = isF1 ? -0.78 : -0.90, ez = isF1 ? 0.28 : 0.30;
-    this._solveHandToGrip('L', gripPosL, palmInL, rimUp, [-ex, ey, ez], hs);
-    this._solveHandToGrip('R', gripPosR, palmInR, rimUp, [ ex, ey, ez], hs);
+    // Left grip = 9 o'clock (-wRight)
+    v3set(v5, -wRight[0] * R, -wRight[1] * R, -wRight[2] * R);
+    m3vec(v6, rotW, v5);
+    v3set(v7, wheel.pivot[0] + v6[0], wheel.pivot[1] + v6[1], wheel.pivot[2] + v6[2] + 0.008);
+    v3norm(v8, v3set(v8, -v6[0] + wAxis[0] * 0.04, -v6[1] + wAxis[1] * 0.04, -v6[2] + wAxis[2] * 0.04));
+    v3set(v9, -ex, ey, ez);
+    this._solveHandToGrip('L', v7, v8, rimUp, v9, hs);
+    // Right grip = 3 o'clock (+wRight)
+    v3set(v5, wRight[0] * R, wRight[1] * R, wRight[2] * R);
+    m3vec(v6, rotW, v5);
+    v3set(v7, wheel.pivot[0] + v6[0], wheel.pivot[1] + v6[1], wheel.pivot[2] + v6[2] + 0.008);
+    v3norm(v8, v3set(v8, -v6[0] + wAxis[0] * 0.04, -v6[1] + wAxis[1] * 0.04, -v6[2] + wAxis[2] * 0.04));
+    v3set(v9, ex, ey, ez);
+    this._solveHandToGrip('R', v7, v8, rimUp, v9, hs);
   }
 
   // ---------------------------------------------------------------- STANDING / RUNNING (in runner-local space)
@@ -746,6 +749,7 @@ class DriverRig {
       return [T[0], T[1], T[2]];
     };
     const HL = sampleKeys(C.handL, 4, t, this._kh);
+    if (!wheel.hasDoor) { HL[0] = 0; HL[1] = 0; }
     const ext = doorPoint(wheel, DOOR_EXT_HANDLE, doorOpen, [0, 0, 0]);
     const int = doorPoint(wheel, DOOR_INT_HANDLE, doorOpen, [0, 0, 0]);
     const holdsL = [ext, int, SUP_POD_L, SUP_SILL_L], iL = idle('L');
@@ -866,11 +870,11 @@ class DriverRig {
   _poseFire(profile, car, t, doorOpen) {
     const hs = profile?.heightScale ?? 1;
     const wheel = steerWheelInfo(car.model);
-    const wDoor = wheel.isF1 ? 0 : 1 - smoothstep(0.24, 0.50, t);      // (let go half way down: it drops shut and latches)
+    const wDoor = !wheel.hasDoor ? 0 : 1 - smoothstep(0.24, 0.50, t);      // (let go half way down: it drops shut and latches)
     this._poseSeated(profile, car, 0.45 * wDoor * (1 - smoothstep(0.20, 0.40, t)));
     if (wDoor < 0.001) return;
-    const seatPos = v3copy(this._seatHandPos.L, this._posePos[BONE.handL]);
-    const seatRot = m3copy(this._seatHandRot.L, this._poseRot[BONE.handL]);
+    const seatPos = v3copy(this._seatHandPosL, this._posePos[BONE.handL]);
+    const seatRot = m3copy(this._seatHandRotL, this._poseRot[BONE.handL]);
     const int = doorPoint(wheel, DOOR_INT_HANDLE, doorOpen, [0, 0, 0]);
     if (wDoor >= 0.999) {
       this._reachPalm('L', int, [-0.25, 1.0, 0.25], hs);

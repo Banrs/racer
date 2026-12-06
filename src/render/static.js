@@ -1,9 +1,8 @@
 // Static scenery: barriers, buildings, stands, signage. One shader; the material is chosen per vertex
 // (colour.a = material id, colour.rgb = tint, uv = material coordinates, mostly metres).
 import { gpu, shader, renderPipeline } from '../gpu/device.js';
-import { WGSL_WET, WGSL_VIEW, WGSL_COMMON, WGSL_GBUFFER, WGSL_FRAME_BINDINGS, WGSL_LAYERS, frameBindGroupLayout, gbufferTargets, DEPTH_MAIN, depthShadow, shadowPrimitive, VERTEX_LAYOUT, MODEL } from './common.js';
+import { WGSL_WET, WGSL_RAIN_RINGS, WGSL_PUDDLE_RINGS, WGSL_VIEW, WGSL_COMMON, WGSL_GBUFFER, WGSL_FRAME_BINDINGS, WGSL_LAYERS, frameBindGroupLayout, gbufferTargets, DEPTH_MAIN, depthShadow, shadowPrimitive, VERTEX_LAYOUT, MODEL } from './common.js';
 import { MAT } from './textures.js';
-import { WGSL_RAIN_RINGS, WGSL_PUDDLE_RINGS } from '../world/terrain/puddles.js';
 import { crowdAtlas, CROWD } from './crowdatlas.js';
 import { aabbInFrustum } from '../core/math.js';
 
@@ -183,12 +182,6 @@ fn dress(seat: f32, row: f32) -> Dress {
 @fragment fn fs_shadow() {}
 
 fn sideVec(N: vec3f) -> vec3f { return normalize(cross(vec3f(0.0, 1.0, 0.0), N) + vec3f(1e-5, 0.0, 0.0)); }
-fn bayer4(p: vec2f) -> f32 {
-  let q = vec2u(p) & vec2u(3u);
-  let x = q.x ^ q.y;
-  let b = ((x & 1u) << 3u) | ((q.y & 1u) << 2u) | (x & 2u) | ((q.y & 2u) >> 1u);
-  return (f32(b) + 0.5) / 16.0;
-}
 // Exact analytic box-filtered periodic pulse of duty cycle w (converges to exact average w above Nyquist -> zero moire)
 fn wirePulse(u: f32, w: f32, fw: f32) -> f32 {
   let e = max(fw, 1e-4);
@@ -232,8 +225,7 @@ fn standSeat(u: f32, tint: vec3f) -> vec3f {
   let gx = dpdx(uv); let gy = dpdy(uv);
   let wgx = dpdx(in.world.xz); let wgy = dpdy(in.world.xz);
   let fwu = abs(gx) + abs(gy);
-  let noise = ign(in.pos.xy, view.camUp.w);
-  let noise2 = bayer4(in.pos.xy);       // temporally-stable crowd LOD cross-fade (zero animated fizz)
+  let noise = bayer4(in.pos.xy);          // temporally-stable ordered dither for crowd alpha & LOD cross-fade (zero FSR fizz)
   var s = surfaceDefault();
   s.N = N;
   // The crowd and its seats are most of the pixels of a full stand and are drawn several layers deep: they are
@@ -260,7 +252,7 @@ fn standSeat(u: f32, tint: vec3f) -> vec3f {
       // the crowd's far level: one card per row, each seat a block of its spectator's colours (uv.x seat index,
       // uv.y metres above the tread). Fades in where the single figures fade out.
       if (dot(N, toEye) < 0.0) { N = -N; }
-      if (smoothstep(CROWD_FADE0, CROWD_FADE1, length(toEye)) <= noise2) { discard; }
+      if (smoothstep(CROWD_FADE0, CROWD_FADE1, length(toEye)) <= noise) { discard; }
       let seat = floor(uv.x);
       let row = floor(tint.r * 255.0 + 0.5);
       let P = personAt(seat, row, tint);
@@ -278,7 +270,7 @@ fn standSeat(u: f32, tint: vec3f) -> vec3f {
       // one spectator from the atlas (see crowdatlas.js), dressed by seat
       let ta = textureSampleGrad(crowdA, sampClamp, uv, gx, gy);
       let tb = textureSampleGrad(crowdB, sampClamp, uv, gx, gy);
-      if (ta.a < mix(0.3, 0.7, noise) || smoothstep(CROWD_FADE0, CROWD_FADE1, length(toEye)) > noise2) { discard; }
+      if (ta.a < mix(0.3, 0.7, noise) || smoothstep(CROWD_FADE0, CROWD_FADE1, length(toEye)) > noise) { discard; }
       let inv = 1.0 / max(ta.a, 0.04);
       let D = dress(in.aux.x, in.aux.y);
       let hgt = (1.0 - fract(uv.y * ${CROWD.ROWS}.0)) * 2.0;                 // metres up the cell

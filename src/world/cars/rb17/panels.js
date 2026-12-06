@@ -163,8 +163,8 @@ function keyhole(outer, holes) {
   const sorted = holes.map(h => ({ h, i: h.reduce((m, p, k) => (p[0] < h[m][0] ? k : m), 0) })).sort((a, b) => a.h[a.i][0] - b.h[b.i][0]);
   for (const { h, i } of sorted) {
     const p = h[i];
-    let best = -1, bd = Infinity;
-    const crosses = (q, skip) => {
+    let best = -1;
+    const crosses = (q) => {
       for (let k = 0; k < poly.length; k++) {
         const a = poly[k], b = poly[(k + 1) % poly.length];
         if (a === q || b === q) continue;
@@ -173,7 +173,7 @@ function keyhole(outer, holes) {
       return false;
     };
     const order = poly.map((q, k) => [((q[0] - p[0]) ** 2 + (q[1] - p[1]) ** 2), k]).sort((a, b) => a[0] - b[0]);
-    for (const [d, k] of order) { if (!crosses(poly[k])) { best = k; bd = d; break; } }
+    for (const [, k] of order) { if (!crosses(poly[k])) { best = k; break; } }
     if (best < 0) best = order[0][1];
     const ring = [...h.slice(i), ...h.slice(0, i)];
     poly = [...poly.slice(0, best + 1), ...ring, ring[0], ...poly.slice(best)];
@@ -256,9 +256,9 @@ function fadeOut(pts, closed, edge) {
 
 // Rolls the cut edges of a face. Styles: { r, turn (radians), depth, fade, ao, segs } — the edge rolls through `turn` at radius r,
 // then runs straight on for `depth`, in zone `inner`, lit as `ao` says.
-function rollEdges(mesh, chains, styles, { zone, innerZone = zone }) {
+function rollEdges(mesh, chains, styles, { zone, innerZone = zone, segs: optSegs = 0 }) {
   for (const { closed, pts } of chains) {
-    const n = pts.length, segs = pts.reduce((m, p) => Math.max(m, styles[p.tag]?.segs ?? 0), 5);
+    const n = pts.length, segs = optSegs || pts.reduce((m, p) => Math.max(m, styles[p.tag]?.segs ?? 0), 5);
     const at = (i) => pts[closed ? (i + n) % n : clamp(i, 0, n - 1)];
     const edge = (i) => styles[pts[i].tag] ?? null;
     const out = pts.map((p, i) => {

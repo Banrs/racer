@@ -6,7 +6,7 @@
 //            RT2 rgba8unorm       shading model/255, model parameter, ambient occlusion, emissive code
 //            RT3 rg16float        screen-space velocity (uv units, current - previous)
 //            depth32float, reversed Z with an infinite far plane (clear 0, compare greater)
-import { gpu, sampler, dataTexture } from '../gpu/device.js';
+import { gpu, sampler, dataTexture, vertexBuffer, indexBuffer } from '../gpu/device.js';
 
 const GBUFFER_FORMATS = ['rgba8unorm-srgb', 'rgba16float', 'rgba8unorm', 'rg16float'];
 const DEPTH_FORMAT = 'depth32float';
@@ -45,7 +45,8 @@ struct View {
   misc: vec4f,              // x = tan(fovX/2), y = tan(fovY/2), z = rain falling (0..1), w = water on the track (0 dry .. 1 soaked)
   misc2: vec4f,             // x = texture gradient scale (< 1 sharpens mips when upscaling), y = debug mode, z = history reset, w = render scale
   prevDt: vec4f,            // x = the previous frame's dt: motion vectors kept from it scale by camFwd.w / prevDt.x
-  pad: vec4f,               // x = shutter, y = 1 when the light (sunDir, sunColor) is the moon's, z = 1 in a mirror's
+  pad: vec4f,               // x = shutter, y = 1 when the light (sunDir, sunColor) is the moon's, w = 1 in a shadow cascade
+                            // that leaves tree crowns to the next one (shadows.js), z = 1 in a mirror's
                             // view (mirrors.js: no screen-space passes, froxels or traced clouds of its own)
   outSize: vec4f,           // display (post) resolution: w, h, 1/w, 1/h; the scene renders at size and TAA upsamples
   tracks: vec4f,            // wheel-track map (tracks.js): xy = world xz of its corner, z = 1 / span (m), w = 1 when it holds anything
@@ -73,6 +74,7 @@ fn sat(x: f32) -> f32 { return clamp(x, 0.0, 1.0); }
 fn sat3(x: vec3f) -> vec3f { return clamp(x, vec3f(0.0), vec3f(1.0)); }
 fn sq(x: f32) -> f32 { return x * x; }
 fn luma(c: vec3f) -> f32 { return dot(c, vec3f(0.2126, 0.7152, 0.0722)); }
+fn hasSun(e: vec3f, moon: f32) -> bool { return luma(e) > select(0.5, 1e-4, moon > 0.5); }
 fn remap(x: f32, a: f32, b: f32, c: f32, d: f32) -> f32 { let w = b - a; return c + (d - c) * sat((x - a) / select(w, 1e-6, abs(w) < 1e-6)); }
 
 // ---- hashes and noise (no textures) ----
@@ -88,13 +90,18 @@ fn ign(pix: vec2f, frame: f32) -> f32 {
   let p = pix + 5.588238 * (frame % 64.0);
   return fract(52.9829189 * fract(0.06711056 * p.x + 0.00583715 * p.y));
 }
-// Dithered LOD cross-fade (render/lod.js; Unity's LODDitheringTransition, UE's dithered LOD transition): share > 0,
-// this draw is the incoming LOD and keeps that share of the pixels; share < 0, it is the outgoing one and keeps exactly
-// the others (the same noise, complementary threshold: every pixel is covered by one LOD, never both or neither);
-// 0, no fade. The noise moves every frame so the temporal resolve averages the two LODs.
-fn lodFadeKeep(pix: vec2f, frame: f32, share: f32) -> bool {
+// Temporally-stable 4x4 ordered Bayer threshold in (0, 1) — prevents animated FSR/TAA fizz on dithered cutouts & LOD fades.
+fn bayer4(p: vec2f) -> f32 {
+  let q = vec2u(p) & vec2u(3u);
+  let x = q.x ^ q.y;
+  let b = ((x & 1u) << 3u) | ((q.y & 1u) << 2u) | (x & 2u) | ((q.y & 2u) >> 1u);
+  return (f32(b) + 0.5) / 16.0;
+}
+// Dithered LOD cross-fade (render/carlod.js): share > 0 keeps incoming pixels, share < 0 keeps complementary outgoing pixels,
+// 0 = no fade. Uses static bayer4 so FSR 3.1 resolves crisp transitions without animated speckle.
+fn lodFadeKeep(pix: vec2f, _frame: f32, share: f32) -> bool {
   if (share == 0.0) { return true; }
-  let n = ign(pix, frame);
+  let n = bayer4(pix);
   return select(n >= -share, (n < share), (share > 0.0));
 }
 // Two-dimensional spatiotemporal blue noise: per pixel an R2 additive recurrence over frames (Roberts 2018: low
@@ -228,9 +235,9 @@ fn waterShift(xz: vec2f) -> f32 {
 }
 `;
 
-let frameLayout = null;
+let frameLayout = null, frameLayoutDev = null;
 function frameBindGroupLayout() {
-  if (frameLayout) return frameLayout;
+  if (frameLayout && frameLayoutDev === gpu.device) return frameLayout;
   const VF = GPUShaderStage.VERTEX | GPUShaderStage.FRAGMENT;
   frameLayout = gpu.device.createBindGroupLayout({
     label: 'frame',
@@ -246,6 +253,7 @@ function frameBindGroupLayout() {
       { binding: 8, visibility: GPUShaderStage.FRAGMENT, texture: { sampleType: 'depth', viewDimension: '2d' } },
     ],
   });
+  frameLayoutDev = gpu.device;
   return frameLayout;
 }
 function frameBindGroup(viewBuffer, textures) {
@@ -332,6 +340,43 @@ fn wettenPooled(s0: Surface, p: vec3f, occluded: bool, h: f32, pool: f32, Ng: ve
   s.N = normalize(mix(s.N, Ng, max(groove * 0.5, sheet)));
   s.roughness = mix(mix(s.roughness, min(s.roughness, 0.1), groove), 0.02, sheet);
   return s;
+}`;
+
+// Standing water rain rings shared by ground shaders (road, terrain, venue paving).
+// Needs WGSL_VIEW, WGSL_COMMON (hash22) and, for puddleRings, WGSL_WET.
+const WGSL_RAIN_RINGS = /* wgsl */`
+fn rainRings(p: vec2f, px: f32) -> vec2f {
+  var n = vec2f(0.0);
+  let t = view.camPos.w;
+  for (var l = 0; l < 2; l++) {
+    let q = p / select(0.21, 0.34, l == 1) + vec2f(f32(l) * 17.3, f32(l) * 9.1);
+    let c = floor(q); let f = q - c;
+    let h = hash22(c + f32(l) * 31.0);
+    let life = t * (1.3 + h.x * 0.9) + h.y;
+    let ph = fract(life);
+    let ctr = 0.32 + 0.36 * hash22(c * 1.7 + floor(life) * 13.1);
+    let d = f - ctr; let r = length(d);
+    let x = (r - ph * 0.25) / 0.042;
+    let edge = smoothstep(0.32, 0.20, r);
+    n += d / max(r, 1e-4) * (sin(x * 3.0) * exp(-x * x) * (1.0 - ph) * (1.0 - ph) * edge);
+  }
+  return n * 0.42 * sat((0.01 - px) / 0.006);
+}
+fn rainRuffle(rough: f32, rain: f32, px: f32) -> f32 { return mix(rough, max(rough, 0.11), rain * sat((px - 0.004) / 0.006)); }
+`;
+
+const WGSL_PUDDLE_RINGS = /* wgsl */`
+fn puddleRings(s0: Surface, s: Surface, p: vec3f, h: f32, pool: f32, Ng: vec3f, px: f32) -> Surface {
+  var o = s;
+  if (view.misc.z <= 0.001) { return o; }
+  let lvl = wetAmount(s0, p, true) * pool * smoothstep(0.94, 0.985, Ng.y) * 1.15;
+  let sheet = smoothstep(h - 0.02, h + 0.06, lvl);
+  let rain = view.misc.z * sheet;
+  if (rain <= 0.01) { return o; }
+  let rr = rainRings(p.xz, px) * rain;
+  o.N = normalize(o.N + vec3f(rr.x, 0.0, rr.y));
+  o.roughness = rainRuffle(o.roughness, rain, px);
+  return o;
 }`;
 
 // Material-layer helpers shared by terrain and road shaders (need the frame bindings).
@@ -467,12 +512,6 @@ fn prevDepthVel(pix: vec2i, z: f32, vel: vec2f) -> f32 {
   let uvnj = uv - view.jitter.xy * vec2f(0.5, -0.5);
   let still = length((uvnj - pu - vel) * view.size.xy) < 1.5 + 0.1 * length(vel * view.size.xy);
   return select(z, pc.w, still);
-}
-fn prevDepth(q: vec2i, od: vec2i, z: f32, scale: i32) -> f32 {
-  let full = vec2i(view.size.xy);
-  let pix = min(q * scale, full - 1);
-  let vel = textureLoad(velTex, pix, 0).xy;
-  return prevDepthVel(pix, z, vel);
 }`;
 
 // Tileable 64x64 2-channel Void-and-Cluster blue noise (Ulichney 1993) + R2 temporal Cranley-Patterson rotation.
@@ -577,7 +616,65 @@ function blueNoiseView() {
   return _bnView;
 }
 
+// ---- CPU static mesh builder (matches VERTEX_LAYOUT: pos f32x3 | normal snorm16x4 | uv f32x2 | color unorm8x4) ----
+const snorm16 = (v) => Math.round(Math.max(-1, Math.min(1, v)) * 32767);
+const unorm8 = (v) => Math.round(Math.min(Math.max(v, 0), 1) * 255);
+class MeshBuilder {
+  constructor(vcap = 4096, icap = 8192) {
+    this.buf = new ArrayBuffer(vcap * VERTEX_STRIDE);
+    this.f32 = new Float32Array(this.buf); this.i16 = new Int16Array(this.buf); this.u8 = new Uint8Array(this.buf);
+    this.idx = new Uint32Array(icap);
+    this.vcount = 0; this.icount = 0;
+    this.min = [Infinity, Infinity, Infinity]; this.max = [-Infinity, -Infinity, -Infinity];
+  }
+  _growV() {
+    const nb = new ArrayBuffer(this.buf.byteLength * 2);
+    new Uint8Array(nb).set(this.u8);
+    this.buf = nb; this.f32 = new Float32Array(nb); this.i16 = new Int16Array(nb); this.u8 = new Uint8Array(nb);
+  }
+  vertex(x, y, z, nx, ny, nz, u = 0, v = 0, r = 1, g = 1, b = 1, a = 1) {
+    if ((this.vcount + 1) * VERTEX_STRIDE > this.buf.byteLength) this._growV();
+    const i = this.vcount, o = i * 8, n = i * 16, c = i * 32;
+    const f = this.f32, s = this.i16, u8 = this.u8;
+    f[o] = x; f[o + 1] = y; f[o + 2] = z;
+    s[n + 6] = snorm16(nx); s[n + 7] = snorm16(ny); s[n + 8] = snorm16(nz); s[n + 9] = 0;
+    f[o + 5] = u; f[o + 6] = v;
+    u8[c + 28] = unorm8(r); u8[c + 29] = unorm8(g); u8[c + 30] = unorm8(b); u8[c + 31] = unorm8(a);
+    const mn = this.min, mx = this.max;
+    if (x < mn[0]) mn[0] = x; if (y < mn[1]) mn[1] = y; if (z < mn[2]) mn[2] = z;
+    if (x > mx[0]) mx[0] = x; if (y > mx[1]) mx[1] = y; if (z > mx[2]) mx[2] = z;
+    return this.vcount++;
+  }
+  tri(a, b, c) {
+    if (this.icount + 3 > this.idx.length) { const n = new Uint32Array(this.idx.length * 2); n.set(this.idx); this.idx = n; }
+    this.idx[this.icount++] = a; this.idx[this.icount++] = b; this.idx[this.icount++] = c;
+  }
+  triN(a, b, c) {
+    const f = this.f32, s = this.i16;
+    const ax = f[a * 8], ay = f[a * 8 + 1], az = f[a * 8 + 2];
+    const ux = f[b * 8] - ax, uy = f[b * 8 + 1] - ay, uz = f[b * 8 + 2] - az;
+    const vx = f[c * 8] - ax, vy = f[c * 8 + 1] - ay, vz = f[c * 8 + 2] - az;
+    const gx = uy * vz - uz * vy, gy = uz * vx - ux * vz, gz = ux * vy - uy * vx;
+    if (gx * s[a * 16 + 6] + gy * s[a * 16 + 7] + gz * s[a * 16 + 8] >= 0) this.tri(a, b, c); else this.tri(a, c, b);
+  }
+  quadN(a, b, c, d) { this.triN(a, b, c); this.triN(a, c, d); }
+  get vertexData() { return new Uint8Array(this.buf, 0, this.vcount * VERTEX_STRIDE); }
+  get indexData() { return this.idx.subarray(0, this.icount); }
+  upload(label) {
+    return {
+      vb: vertexBuffer(label + '-vb', this.vertexData), ib: indexBuffer(label + '-ib', this.indexData),
+      indexCount: this.icount, vertexCount: this.vcount, min: this.min, max: this.max,
+    };
+  }
+}
+
+function uploadIndices(label, indices, vertexCount) {
+  const narrow = vertexCount <= 65536;
+  const data = narrow ? new Uint16Array(indices) : indices;
+  return { ib: indexBuffer(label, data), indexCount: indices.length, indexFormat: narrow ? 'uint16' : 'uint32' };
+}
+
 // ---- shared pass helpers ----
 function halton(i, b) { let f = 1, r = 0; while (i > 0) { f /= b; r += f * (i % b); i = Math.floor(i / b); } return r; }
 
-export { RAIN_TOP, RAIN_RANGE, WGSL_WET, GBUFFER_FORMATS, DEPTH_FORMAT, HDR_FORMAT, SHADOW_FORMAT, MODEL, VIEW_FLOATS, V, WGSL_VIEW, WGSL_COMMON, WGSL_GBUFFER, WGSL_FRAME_BINDINGS, frameBindGroupLayout, frameBindGroup, WGSL_LAYERS, VERTEX_LAYOUT, gbufferTargets, transparentTargets, DEPTH_MAIN, DEPTH_READ, depthShadow, shadowPrimitive, WGSL_BRDF, WGSL_VIEW_RAY, WGSL_TEMPORAL, WGSL_BLUE_NOISE, blueNoiseView, halton };
+export { RAIN_TOP, RAIN_RANGE, WGSL_WET, WGSL_RAIN_RINGS, WGSL_PUDDLE_RINGS, GBUFFER_FORMATS, DEPTH_FORMAT, HDR_FORMAT, SHADOW_FORMAT, MODEL, VIEW_FLOATS, V, WGSL_VIEW, WGSL_COMMON, WGSL_GBUFFER, WGSL_FRAME_BINDINGS, frameBindGroupLayout, frameBindGroup, WGSL_LAYERS, VERTEX_LAYOUT, gbufferTargets, transparentTargets, DEPTH_MAIN, DEPTH_READ, depthShadow, shadowPrimitive, WGSL_BRDF, WGSL_VIEW_RAY, WGSL_TEMPORAL, WGSL_BLUE_NOISE, blueNoiseView, MeshBuilder, uploadIndices, halton };

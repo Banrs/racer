@@ -71,9 +71,7 @@ function emitPlate(mesh, outline, heightAt, { thick = 0.0140, nose = 0.0110, zon
   const span = (k) => { const v = loop.map(p => p[k]), a = Math.min(...v) - 1e-4, b = Math.max(...v) + 1e-4; return linspace(a, b, Math.ceil((b - a) / step) + 1); };
   const us = span(0), vs = span(1), face = { outer: loop.map(([s, w]) => [s, w, 0]), holes: [] };
   const chains = emitFace(mesh, sheet(1), us, vs, face, { zone, aoAt: () => ao });
-  const vStart = mesh.vertexCount;
-  emitFace(mesh, sheet(-1), us, vs, face, { zone, aoAt: () => ao * 0.75 });
-  for (let k = vStart; k < mesh.vertexCount; k++) for (let x = 0; x < 3; x++) mesh.n[k * 3 + x] *= -1; // the underside faces down
+  emitFace(mesh, sheet(-1), us, vs, face, { zone, aoAt: () => ao * 0.75, flip: true });
   const SEG = 8;
   for (const { closed, pts } of chains) {
     const n = pts.length;
@@ -177,9 +175,7 @@ function onBothSides(mesh, right, left, build) {
   mesh.curPart = right;
   build(mesh);
   mesh.curPart = was;
-  const v1 = mesh.vertexCount;
-  mesh.mirrorRange(v0, i0);
-  for (let k = v1; k < mesh.vertexCount; k++) if (mesh.part[k] === right) mesh.part[k] = left;
+  mesh.mirrorRange(v0, i0, left);
 }
 
 function addSuspension(mesh) {

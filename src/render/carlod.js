@@ -1,10 +1,40 @@
-// Pure CPU LOD selection, decimation and tyre cylinder measurement for CarModel meshes.
+// Pure CPU LOD selection, cross-fade state, decimation and tyre cylinder measurement for CarModel meshes.
 import { ZONE } from '../world/carslot.js';
 
-import { selectLod } from './lod.js';
+// Coarsest LOD whose threshold the projected radius (px) has fallen below, with hysteresis against boundary toggling.
+function selectLod(px, thresholds, prev, hysteresis = 1.12) {
+  let l = 0;
+  while (l < thresholds.length) {
+    const t = thresholds[l] * (prev > l ? hysteresis : 1);
+    if (px >= t) break;
+    l++;
+  }
+  return l;
+}
+
+// Per-object time-based dithered cross-fade state (paired with static bayer4 lodFadeKeep in common.js).
+class LodFades {
+  constructor(n, initial, duration = 0.3) {
+    this.cur = new Uint8Array(n).fill(initial);
+    this.prev = new Uint8Array(n).fill(initial);
+    this.t = new Float32Array(n).fill(duration);
+    this.duration = duration;
+  }
+  reset(i, lod) { this.cur[i] = this.prev[i] = lod; this.t[i] = this.duration; }
+  update(i, target, dt) {
+    const D = this.duration;
+    if (target !== this.cur[i]) {
+      if (this.t[i] >= D) { this.prev[i] = this.cur[i]; this.cur[i] = target; this.t[i] = 0; }
+      else if (target === this.prev[i]) { this.prev[i] = this.cur[i]; this.cur[i] = target; this.t[i] = D - this.t[i]; }
+    }
+    if (this.t[i] < D) this.t[i] = Math.min(D, this.t[i] + dt);
+  }
+  fading(i) { return this.t[i] < this.duration && this.prev[i] !== this.cur[i]; }
+  share(i) { const x = Math.min(1, this.t[i] / this.duration); return x * x * (3 - 2 * x); }
+}
 
 // Projected radius (px at the output resolution) below which the medium (45k triangles) and the far (12k) mesh are
-// used: chosen by screen-space error (render/lod.js). Measured at 1080p by rendering one car at each LOD from 10 to
+// used: chosen by screen-space error. Measured at 1080p by rendering one car at each LOD from 10 to
 // 80 m: the medium mesh still differed from the full one in ~1350 pixels at 133 px (25 m) and
 // ~570 at 95 px; the far mesh, a coarse decimation whose holes and slivers sparkle, from the medium in ~900 at
 // 74 px and still ~280 at 30 px (110 m), so it waits until a car is a few dozen pixels long. Switching
@@ -218,4 +248,4 @@ function wheelCylinder(mesh, fallbackRadius) {
   return [Math.sqrt(radius2) || fallbackRadius || 0.35, halfWidth || 0.16];
 }
 
-export { carLod, buildCarLods, wheelCylinder };
+export { selectLod, LodFades, carLod, buildCarLods, wheelCylinder };

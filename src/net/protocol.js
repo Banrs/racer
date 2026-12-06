@@ -41,6 +41,7 @@ class Reader {
 }
 
 const text = new TextEncoder(), untext = new TextDecoder();
+const scratchWriter = new Writer(4096);
 
 function encodeJSON(msg) {
   const body = text.encode(JSON.stringify(msg)), out = new Uint8Array(body.length + 1);
@@ -49,15 +50,15 @@ function encodeJSON(msg) {
 }
 
 function encodeCarMsg(t, rec) {
-  const w = new Writer(256);
-  w.u8(KIND.CAR); w.f64(t); encodeCar(w, rec);
+  const w = scratchWriter;
+  w.n = 0; w.u8(KIND.CAR); w.f64(t); encodeCar(w, rec);
   return w.bytes();
 }
 
 // cars: [{ slot, age (ms), rec }]
 function encodeSnapshot(clock, race, cars) {
-  const w = new Writer(64 + cars.length * 160);
-  w.u8(KIND.SNAPSHOT); w.f64(clock); w.f64(race.time);
+  const w = scratchWriter;
+  w.n = 0; w.u8(KIND.SNAPSHOT); w.f64(clock); w.f64(race.time);
   w.u8(PHASES.indexOf(race.phase)); w.u8(race.startLights); w.f32(race.timeToGreen); w.u8(cars.length);
   for (const c of cars) { w.u8(c.slot); w.f32(c.age || 0); encodeCar(w, c.rec); }
   return w.bytes();

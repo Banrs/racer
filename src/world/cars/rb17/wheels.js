@@ -2,8 +2,7 @@
 // 6-piston monoblock calipers, wheel uprights, and spun carbon wheelhouse liners for Red Bull RB17.
 // Authoring Car Frame: [s, w, h] in metres (s = aft, w = right, h = up) -> MODEL [x = w, y = h, z = s].
 import { ZONE } from '../../carslot.js';
-import { makeCarParams } from '../../../sim/params.js';
-import { TAU, clamp, lerp, sstep, vAdd, vSub, vScale, vDot, vCross, vLen, vNorm, vLerp, analyticSurface, emitThickSurface, linspace, pchipPts, CarMesh } from './cad.js';
+import { TAU, clamp, lerp, sstep, vAdd, vSub, vScale, vDot, vCross, vNorm, vLerp, analyticSurface, emitSweep, emitThickSurface, linspace, pchipPts, CarMesh } from './cad.js';
 import { PKG, SUSP_PTS, frontArchRadius } from './package.js';
 import { wheelCover } from './body.js';
 
@@ -117,92 +116,10 @@ function revolveCapW(mesh, center, aCenter, rOuter, aOuter, segments, dir, zone,
   }
 }
 
-// Smooth closed-section lofted solid along a 3D spine with exact consistent outward normals & winding.
-// sectionFn(t, theta) -> [u_N, u_B] where increasing theta walks CCW around the cross-section in (N, B).
-function emitSolidSweep(mesh, spine, sectionFn, opts = {}) {
-  const {
-    nSect = 14, zone = ZONE.METAL, ao = 0.8, part = mesh.curPart,
-    capStart = true, capEnd = true, refUp = [0, 0, 1],
-  } = opts;
-  const n = spine.length;
-  if (n < 2) return;
-
-  // Bishop parallel-transport frame (T, N, B) with det([T, N, B]) = +1 (T x N = B)
-  const Ts = new Array(n), Ns = new Array(n), Bs = new Array(n);
-  for (let i = 0; i < n; i++) {
-    const p0 = spine[Math.max(0, i - 1)], p1 = spine[Math.min(n - 1, i + 1)];
-    Ts[i] = vNorm(vSub(p1, p0));
-  }
-  const up = Math.abs(vDot(Ts[0], refUp)) > 0.92 ? [1, 0, 0] : refUp;
-  Bs[0] = vNorm(vCross(Ts[0], up));
-  Ns[0] = vNorm(vCross(Bs[0], Ts[0]));
-  for (let i = 1; i < n; i++) {
-    const axis = vCross(Ts[i - 1], Ts[i]);
-    const sinA = vLen(axis);
-    if (sinA < 1e-8) {
-      Ns[i] = Ns[i - 1]; Bs[i] = Bs[i - 1];
-    } else {
-      const k = vScale(axis, 1 / sinA);
-      const ang = Math.atan2(sinA, vDot(Ts[i - 1], Ts[i]));
-      const c = Math.cos(ang), s = Math.sin(ang);
-      const rot = (v) => vAdd(vAdd(vScale(v, c), vScale(vCross(k, v), s)), vScale(k, vDot(k, v) * (1 - c)));
-      Ns[i] = vNorm(rot(Ns[i - 1]));
-      Bs[i] = vNorm(vCross(Ts[i], Ns[i]));
-    }
-  }
-
-  const pts = new Array(n);
-  for (let i = 0; i < n; i++) {
-    const t = i / (n - 1);
-    const ring = new Array(nSect);
-    for (let k = 0; k < nSect; k++) {
-      const [un, ub] = sectionFn(t, (k / nSect) * TAU);
-      ring[k] = [
-        spine[i][0] + Ns[i][0] * un + Bs[i][0] * ub,
-        spine[i][1] + Ns[i][1] * un + Bs[i][1] * ub,
-        spine[i][2] + Ns[i][2] * un + Bs[i][2] * ub,
-      ];
-    }
-    pts[i] = ring;
-  }
-
-  // Exact surface finite-difference normals: T_theta x T_spine points OUTWARD when (T, N, B) is right-handed
-  // and section walks CCW in (N, B)!
-  const evalAo = typeof ao === 'function' ? ao : () => ao;
-  const base = mesh.vertexCount;
-  for (let i = 0; i < n; i++) {
-    const i0 = Math.max(0, i - 1), i1 = Math.min(n - 1, i + 1);
-    for (let k = 0; k < nSect; k++) {
-      const kPrev = (k - 1 + nSect) % nSect, kNext = (k + 1) % nSect;
-      const tSpine = vSub(pts[i1][k], pts[i0][k]);
-      const tTheta = vSub(pts[i][kNext], pts[i][kPrev]);
-      const nrm = vNorm(vCross(tTheta, tSpine));
-      mesh.v(pts[i][k], nrm, zone, evalAo(i / (n - 1), k / nSect, pts[i][k], nrm), i / (n - 1), k / nSect, part);
-    }
-  }
-  // Quad winding matching tTheta x tSpine: (i, k) -> (i, k2) -> (i+1, k2) -> (i+1, k)
-  for (let i = 0; i < n - 1; i++) {
-    for (let k = 0; k < nSect; k++) {
-      const k2 = (k + 1) % nSect;
-      mesh.quad(base + i * nSect + k, base + i * nSect + k2, base + (i + 1) * nSect + k2, base + (i + 1) * nSect + k);
-    }
-  }
-
-  if (capStart) {
-    const n0 = vScale(Ts[0], -1);
-    const c = mesh.v(spine[0], n0, zone, evalAo(0, 0, spine[0], n0) * 0.9, 0, 0, part);
-    const b0 = mesh.vertexCount;
-    for (let k = 0; k < nSect; k++) mesh.v(pts[0][k], n0, zone, evalAo(0, k / nSect, pts[0][k], n0) * 0.9, 0, 0, part);
-    for (let k = 0; k < nSect; k++) mesh.tri(c, b0 + (k + 1) % nSect, b0 + k);
-  }
-  if (capEnd) {
-    const n1 = Ts[n - 1];
-    const c = mesh.v(spine[n - 1], n1, zone, evalAo(1, 0, spine[n - 1], n1) * 0.9, 1, 0, part);
-    const b1 = mesh.vertexCount;
-    for (let k = 0; k < nSect; k++) mesh.v(pts[n - 1][k], n1, zone, evalAo(1, k / nSect, pts[n - 1][k], n1) * 0.9, 1, 0, part);
-    for (let k = 0; k < nSect; k++) mesh.tri(c, b1 + k, b1 + (k + 1) % nSect);
-  }
-}
+// Shared Bishop sweep wrapper for wheel/caliper/upright solids (unmirrored, analytical outward normals).
+const emitSolidSweep = (mesh, spine, sectionFn, opts = {}) => emitSweep(mesh, spine, sectionFn, {
+  nSect: 14, zone: ZONE.METAL, ao: 0.8, mirror: false, orient: false, ...opts,
+});
 
 // Oriented rounded-chamfer rectangular block / structural rib in Car Frame [s, w, h].
 function emitBox(mesh, center, axisU, axisV, axisW, hu, hv, hw, zone, ao = 0.75, part = mesh.curPart) {
@@ -296,17 +213,20 @@ function buildTyreProfile(spec, isRear) {
 // The wheel is one carbon moulding: a flat rim ring, ten lands that fall to the hub, and ten deep windows between
 // them. Front lands run flush into the ring; the rear spider sits behind a 23 mm lip. Axial heights are measured from
 // the wheel's centre plane, radii from 003 (front) and 004/006 (rear).
-const FACE = {
-  front: {
-    dish: pchipPts([[.0760, .1095], [.0785, .1095], [.0815, .1115], [.0850, .1155], [.0885, .1200], [.0920, .1235], [.0970, .1262], [.1100, .1300], [.1500, .1405], [.1900, .1510], [.2180, .1580], [.2300, .1594], [.2400, .1594]]),
-    hubRing: .1175, outer: .2290, outerFillet: .0210, rim: .2297,
-  },
-  rear: {
-    dish: pchipPts([[.0760, .0995], [.0785, .0995], [.0815, .1025], [.0850, .1085], [.0885, .1145], [.0920, .1180], [.0960, .1195], [.1100, .1205], [.1500, .1240], [.1900, .1285], [.2080, .1318], [.2160, .1365], [.2220, .1440], [.2243, .1480], [.2300, .1580]]),
-    hubRing: .1040, outer: .2135, outerFillet: .0240, rim: .2243,
-  },
+let _face = null;
+const faceOf = (isRear) => {
+  _face ??= {
+    front: {
+      dish: pchipPts([[.0760, .1095], [.0785, .1095], [.0815, .1115], [.0850, .1155], [.0885, .1200], [.0920, .1235], [.0970, .1262], [.1100, .1300], [.1500, .1405], [.1900, .1510], [.2180, .1580], [.2300, .1594], [.2400, .1594]]),
+      hubRing: .1175, outer: .2290, outerFillet: .0210, rim: .2297,
+    },
+    rear: {
+      dish: pchipPts([[.0760, .0995], [.0785, .0995], [.0815, .1025], [.0850, .1085], [.0885, .1145], [.0920, .1180], [.0960, .1195], [.1100, .1205], [.1500, .1240], [.1900, .1285], [.2080, .1318], [.2160, .1365], [.2220, .1440], [.2243, .1480], [.2300, .1580]]),
+      hubRing: .1040, outer: .2135, outerFillet: .0240, rim: .2243,
+    },
+  };
+  return isRear ? _face.rear : _face.front;
 };
-const faceOf = isRear => isRear ? FACE.rear : FACE.front;
 const SPOKES = 10, HALF_PITCH = Math.PI / SPOKES;
 // Half a land's width grows from 7.8 mm at the hub to 9.8 mm at r = .19.
 const LAND = .0056, LAND_TAPER = Math.atan(.022), WINDOW_IN = .0875, WINDOW_IN_FILLET = .0125, HUB_EDGE = .0785, WINDOW_DEPTH = .046, EDGE_ROLL = .0024;
@@ -392,7 +312,7 @@ function emitSpider(mesh, isRear) {
   const cells = rows.map((row, i) => {
     // Into the window: the outline runs round the opening with the window on its left.
     const before = i ? plan(rows[i - 1]) : [-plan(rows[1])[0], plan(rows[1])[1]], after = i < n - 1 ? plan(rows[i + 1]) : [-plan(rows[n - 2])[0], plan(rows[n - 2])[1]];
-    const here = plan(row), dx = after[0] - before[0], dy = after[1] - before[1], l = Math.hypot(dx, dy), into = [-dy / l, dx / l];
+    const dx = after[0] - before[0], dy = after[1] - before[1], l = Math.hypot(dx, dy), into = [-dy / l, dx / l];
     const radial = [Math.sin(row.p), Math.cos(row.p)], slopeAt = r => (face.dish.eval(r + 1e-4) - face.dish.eval(r - 1e-4)) / 2e-4;
     const normalAt = (r, p) => { const k = slopeAt(r); return vNorm([-k * Math.sin(p), 1, -k * Math.cos(p)]); };
     const column = [];
@@ -461,7 +381,7 @@ function emitCentreLockHub(mesh, isRear, aDiscCenter) {
   const bowl = pchipPts([[.0535, seat + .0010], [.0580, seat + .0026], [.0630, seat + .0064], [.0670, seat + .0116], [.0692, top - .0026]]);
   for (let k = 0; k < 10; k++) {
     const r0 = .0545, r1 = .0686, corner = .0026, span = r => TAU / 20 - .0017 / r, loop = [];
-    const turnAt = (r, p, ar, ap) => linspace(0, 1, 4).forEach(t => { const a = (ar + t) * Math.PI / 2; loop.push([r + corner * Math.cos(a) * 1, p + corner * Math.sin(a) / r * 1, ap]); });
+    const turnAt = (r, p, ar) => linspace(0, 1, 4).forEach(t => { const a = (ar + t) * Math.PI / 2; loop.push([r + corner * Math.cos(a), p + corner * Math.sin(a) / r]); });
     turnAt(r1 - corner, span(r1) - corner / r1, 0); for (const t of [.33, .67]) loop.push([lerp(r1, r0, t), span(lerp(r1, r0, t))]);
     turnAt(r0 + corner, span(r0) - corner / r0, 1); for (const t of linspace(1, -1, 5).slice(1, -1)) loop.push([r0, t * (span(r0) - corner / r0)]);
     turnAt(r0 + corner, -span(r0) + corner / r0, 2); for (const t of [.33, .67]) loop.push([lerp(r0, r1, t), -span(lerp(r0, r1, t))]);
@@ -671,7 +591,7 @@ function emitWheelhouseLiner(mesh, opts) {
     sCenter, hCenter, rBaseFn, wIn, wOut, wTaperStart, taperDrop, innerRollDrop,
     tyre, bump, droop, lock = 0,
     thetaStart, thetaEnd, nTheta = 34, nW = 9, thickness = 0.004,
-    bulkheadTheta0 = null, bulkheadWIn = 0.53, roof = null, returnDepth = 0, mouthWidth = null,
+    bulkheadTheta0 = null, bulkheadWIn = 0.53, roof = null, returnDepth = 0,
   } = opts;
   const vStart = mesh.vertexCount;
   const iStart = mesh.i.length;
@@ -721,9 +641,8 @@ function emitWheelhouseLiner(mesh, opts) {
 
   for (let i = 0; i < nTheta; i++) {
     const th = ths[i], c = Math.cos(th), sn = Math.sin(th);
-    const innerLip = mouthWidth ? mouthWidth(sCenter + rBaseFn(th) * c, wIn) : wIn;
     for (let j = 0; j < nW; j++) {
-      const w = lerp(innerLip, wOut, j / (nW - 1));
+      const w = lerp(wIn, wOut, j / (nW - 1));
       const r = evalRadius(th, w);
       innerP[i * nW + j] = [sCenter + r * c, w, hCenter + r * sn];
     }
@@ -1006,7 +925,7 @@ function emitWheelUpright(mesh, opts) {
 function addWheelhouseAndBrakes(bodyMesh) {
   const prevPart = bodyMesh.curPart;
   bodyMesh.curPart = PKG.PART.BODY;
-  const { bumpF, bumpR, droop, steerLock } = makeCarParams();
+  const { bumpF, bumpR, droop, steerLock } = PKG.travel;
 
   // 1. Front Spun Carbon Wheelhouse Liner (mirrors automatically across w = 0)
   //    Follow the surveyed wheel opening and keep the inboard return

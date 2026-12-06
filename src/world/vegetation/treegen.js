@@ -19,7 +19,7 @@
 // volume; bark: surface), normal.w = material code * 512 / 32767, uv (card or bark), colour r = ambient occlusion,
 // g = flex (0 at the trunk .. 1 at a branch tip), b = branch phase, a = card random. Cards are wound so their front
 // face is the upper (adaxial) side of the leaves drawn on them (the shader shades the underside paler).
-import { MeshBuilder } from '../../render/mesh.js';
+import { MeshBuilder } from '../../render/common.js';
 import { mulberry32 } from '../../core/math.js';
 import { FOLIAGE, CARD_M } from './foliagetex.js';
 import { UP as Y, add, cross, nrm as norm } from '../geom.js';
@@ -96,8 +96,8 @@ function capFan(mb, cx, cy, cz, n, sides, ao, ringPt) {
 //    Physiology 15, 1995) and total to projected needle area (2.2-4.0: Sellin 2000): opaque card area ~0.8 x the
 //    projected needle area. With Beer's law through the crown (branch clumping 0.8) a crown seen from the side is
 //    52-60% opaque inside a stand and 64-72% at an edge. The cards are more clumped than needles (they overlap at
-//    the branches), so the edge trees carry a little more than the leaf area to reach that opacity (cover2 in the
-//    lane's scratchpad: interior spruce 56-59%, edge 64%; fir 50% and 54%; larch 34-35%).
+//    the branches), so the edge trees carry a little more than the leaf area to reach that opacity (measured side
+//    opacity: interior spruce 56-59%, edge 64%; fir 50% and 54%; larch 34-35%).
 //  - cb: live crown ratio. Inside the stand 0.70-0.74 here (Nikolova et al. 2021 measured 62-75% for subalpine
 //    spruce); trees along a long-standing edge are open-grown on that side and keep live branches nearly to the
 //    ground (0.9-0.93 here).

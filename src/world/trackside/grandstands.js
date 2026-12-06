@@ -15,11 +15,21 @@
 // Seats, seat pans and spectators are cut-out cards (static.js SEATBACK / SEATPAN / FIGURE), one seat per 0.5 m.
 // planGrandstands() is plain math (Node tests); buildGrandstands() makes the meshes.
 import { SM, CROWD_LOD } from '../../render/static.js';
-import { addPeople } from './crowd.js';
 import { trackCoords } from './footprints.js';
 import { SIGNS } from './signs.js';
 import { UP, DOWN, nrm, hash, lin, GeomBuilder } from '../geom.js';
 import { TEAMS } from '../../game/teams.js';
+
+// One spectator quad per seat near the camera (SM.PERSON); the vertex shader stands it up toward the viewer.
+function addPeople(mb, s0, s1, at, n, id) {
+  const m = SM.PERSON / 255;
+  for (let i = Math.ceil(s0 - 1e-4); i + 1 <= s1 + 1e-4; i++) {
+    const p = at(i + 0.5);
+    const v = (y, ny) => mb.vertex(p[0], p[1] + y, p[2], n[0], ny, n[2], i, 0, id[0], id[1], id[2], m);
+    const i0 = v(0, -0.5), i1 = v(0, 0.5), i2 = v(2, 1), i3 = v(2, -1);
+    mb.tri(i0, i1, i2); mb.tri(i0, i2, i3);
+  }
+}
 
 const BAY = 7.7;                    // structural / seating bay along the front: an aisle and 13 seats
 const AISLE = 1.2, SEATS = 13, GO = 0.8;
@@ -231,7 +241,7 @@ function buildStand(scene, lights, B, seed) {
       if (!K.scaffold) strip(S, k, k + 1, -0.02, hp - 0.25, -0.02, hp - 0.1, SM.LAMP, COL.coral, toT(k), [700, 0, 700, 0]);
       if (K.boards && hp > 1.9) {
         const t = Tk(k);
-        S.sign(W(k + 0.5, -0.05, hp - 1.12), [t[0] * B.sg, 0, t[2] * B.sg], BAY - 0.7, 1.5, SIGNS.brand((k >> 1) + seed), [1, 1, 1], SM.SIGN, toT(k));
+        S.sign(W(k + 0.5, -0.05, hp - 1.12), [t[0] * B.sg, 0, t[2] * B.sg], BAY - 0.7, 1.5, SIGNS.brand((k >> 1) + seed), [1, 1, 1], SM.LED, toT(k));
       }
       // vomitories in this bay: [bay mod 4, tier, first row, last row]
       const voms = K.vom.filter((v) => k % 4 === v[0]).map((v) => ({ ti: v[1], r0: v[2], r1: v[3], u0: k + 0.5 + fa / 2 - 1.1 / BAY, u1: k + 0.5 + fa / 2 + 1.1 / BAY }));

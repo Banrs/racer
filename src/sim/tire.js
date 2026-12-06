@@ -1,35 +1,9 @@
-// Combined-slip tyre model: a normalised "similarity" Pacejka curve with load sensitivity.
-// Slip inputs are the tyre's relaxed slip STATES (see vehicle.js), so the same model holds a
-// parked car still (bristle spring) and produces ordinary slip forces at speed.
-
-// ---------------------------------------------------------------------------------------------- off-track surfaces
-// Real-world baselines (REAL_*) for the surfaces a circuit actually has, then named simcade easing factors on top. Keep
-// them separate: the baseline is physics, the easing is a design choice.
-//   EASE         grip x EASE, rolling / plough resistance / EASE (both loose surfaces)
-//   CORNER_EASE  extra CORNERING (lateral) grip on the loose surfaces only, so a car on the grass can be steered back
-//                onto the road with the keys; traction and braking there keep the EASE-only figure
+// Combined-slip tyre model: normalised similarity Pacejka curve with load sensitivity.
+// Slip inputs are relaxed slip states (vehicle.js), holding a parked car still (bristle spring) and producing normal slip forces at speed.
 //
-// Resistance model per wheel (vehicle.js): F = load * surfaceDrag(v), opposing the contact-patch velocity (the plough
-// part also resists sideways motion). Load includes aero downforce (it presses the car in).
-//
-// Asphalt reference: racing slick, dry, peak mu ~1.9 (params.tire.mu); rolling resistance 0.010-0.015 for car tyres
-//   on asphalt/concrete (Engineering ToolBox, "Rolling resistance"; hpwizard.com tyre friction / rolling table).
-// Grass: circuit run-off grass is short, mown, dry and on a firm, drained base. Friction of a car tyre on dry grass is
-//   ~0.35-0.5 (Engineering ToolBox friction table: ~0.35 against 0.72 on dry asphalt; P. Cenek, "Frictional
-//   characteristics of roadside grass types", NZ: dry rye-grass 0.4-0.5). Baseline mu 0.45 (absolute). Rolling
-//   resistance on firm, short turf is low, ~0.03-0.05 (published tables for car tyres on firm grass / hard ground;
-//   J.Y. Wong, Theory of Ground Vehicles, ~0.05 for medium-hard soil): baseline 0.04, no ploughing on firm turf. That
-//   is why real cars cross dry grass at racing speed and lose little: little grip, but little drag too.
-//   (The previous baseline, 0.06 plus a plough term, was for softer ground.)
-// Gravel: the gravel traps here are SHALLOW beds of rounded stone on a firm base, not deep arrester beds. A tyre on
-//   loose gravel over a firm base has mu ~0.5-0.6. Resistance: rolling on loose gravel ~0.18 (Wong: 0.1-0.3 for loose
-//   sand) plus a dig-in term that is largest slow or sideways (the tyre sinks and ploughs) and fades as speed rises
-//   (the car skims over the top): 0.18 x exp(-v / 12 m/s). With the aero load and drag a coasting car slows at
-//   ~0.25-0.5 g (motorsport safety studies report ~0.4-1 g for DEEP beds). The ceiling is traction: a rear-driven car
-//   pulls away from rest on loose gravel with ~0.4 g (rear axle share x mu), so a bed resisting more than ~0.3 g when
-//   slow would beach it; these beds must let a car drive out.
-//   (A deep road arrester bed, about 0.70 x (1 - exp(-v / 20 m/s)) - Laker, TRRL; Arizona DOT AZ280 - is meant to
-//   trap a car, so it is not the model here.)
+// Off-track surfaces: real-world dry baselines (REAL_*) with simcade easing (EASE scales grip up & drag down;
+// CORNER_EASE adds lateral grip on loose surfaces so cars steer back on keys). Per-wheel drag: F = load * (rr + surfaceSink(v)).
+// Asphalt slick peak mu ~1.9, rr ~0.011; firm mown grass mu ~0.45, rr ~0.04; shallow gravel mu ~0.55, rr ~0.18 + skim plough 0.18*exp(-v/12).
 import { PI } from '../core/math.js';
 
 const REF_MU = 1.88;                      // slick on dry asphalt (params.tire.mu), the reference the multipliers use

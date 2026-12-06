@@ -45,7 +45,7 @@ const F1_2030 = {
   carClass: 'f1',
   vehicleMass: 608, driverMass: 82, fuelMass: 5, // operating fluids included: 690 kg with driver, short qualifying run
   inertia: [810, 920, 135], wheelInertia: 1.35,
-  length: 5.5, width: 1.9, height: 1.05, halfExtents: [0.95, 0.525, 2.75],
+  width: 1.9, halfExtents: [0.95, 0.525, 2.75],
   wheelbase: 3.40, trackF: 1.58, trackR: 1.52, wheelRadius: 0.349,
   frontWeight: 0.45, cgHeight: 0.275,
   // dampers: ~0.4-0.45 of critical in body heave on the 500 kN/m tyre (digressive above 0.09 m/s for kerbs)
@@ -72,7 +72,7 @@ const F1_2030 = {
     // is near the 2025 level, 4.8 m², after four years of development (simcade-optimistic), and cleaner, at L/D 4.0.
     // Below ~240 km/h it still carries less than the RB17's envelope; with no tyre-protection cap it keeps building
     // load above that, so it out-corners the RB17 in the fastest corners.
-    ClA: 4.8, CdA: 4.8 / 4.0, diffuserAssistClA: 0, balance: 0.445,
+    ClA: 4.8, CdA: 4.8 / 4.0, balance: 0.445,
     rideSens: 0, pitchSens: 1.2, dragHeight: 0.065,
   },
   activeAero: {
@@ -132,7 +132,7 @@ function makeCarParams(...settings) {
     vehicleMass: 875,                   // kg before driver and fuel (claimed: under 900 kg); 960 kg running
     driverMass: 75, fuelMass: 10,        // kg, solo short-run assumptions
     inertia: [1227, 1344, 352],         // kg m² about X (pitch), Y (yaw), Z (roll), estimated at solo running mass
-    length: 4.9, width: 2.0, height: 1.15,
+    width: 2.0,
     halfExtents: [1.0, 0.575, 2.45],    // collision box half sizes (x, y, z), centred on the model origin + [0, 0.575, 0]
     wheelbase: 3.10,
     frontWeight: 0.43,                  // static front axle load fraction (mid-engined, rear-drive)
@@ -144,8 +144,7 @@ function makeCarParams(...settings) {
     springF: 300e3, springR: 320e3,     // N/m (stiff: the aero load at 360 km/h is ~3x the car's weight)
     damperF: 23750, damperR: 25000,     // N s/m (low-speed): ~0.45 of critical in body heave on the tyres
     damperKnee: 0.09, damperHigh: 0.34, // digressive above the knee (m/s), high-speed ratio
-    arbF: 75e3, arbR: 55e3,             // anti-roll coupling in N per metre of differential travel (was 90/40: a little more
-                                        // rear roll stiffness keeps the front biting through Pouhon flat out)
+    arbF: 75e3, arbR: 55e3,             // anti-roll coupling in N per metre of differential travel
     // Estimated hydraulic settings. The actuator supports aero load and controls body motion relative to the road.
     activeSuspension: {
       aeroSupport: 0.65, heightGain: 90e3, maxHeave: 4200, // aero fraction, N/m and N per corner
@@ -183,15 +182,9 @@ function makeCarParams(...settings) {
       stillDampLong: 18000, stillDampLat: 11000, // standstill bristle damping (N s/m at ref load)
       stillSpeed: 4.0,                  // damping fades out by this contact speed (m/s)
     },
-    // ---- aero
+    // ---- aero: 2,000 kg downforce at 241 km/h (capped by hold trim); L/D 5.1 full attack, 16:1 marginal lift/drag over low-drag trim
     aero: {
-      // Effective maximum-attack map includes the low-speed diffuser assistance. The active surfaces
-      // progressively unload it from 150 km/h. The manufacturer's force and drag maps are unpublished.
-      // 2,000 kg at 241 km/h (the real car: ~1,700 kg at 150 mph), +18 % at every speed up to there (no extra low-speed
-      // diffuser load), where the hold trim caps it. Whole-car L/D 5.1 at full attack (F1 ~4). The downforce the active
-      // surfaces add over the low-drag trim costs drag at 16:1 (5.46 m² of lift for 0.34 m² of drag; Newey is reported to
-      // have quoted 16:1, read here as that marginal ratio: as a whole-car figure it would mean a Cd of ~0.23).
-      CdA: 1.44, ClA: 7.36, diffuserAssistClA: 0,
+      CdA: 1.44, ClA: 7.36,
       balance: 0.425,                   // estimated front share, calibrated for the solo running mass
       CsA: 3.0,                         // side-force area
       rideSens: 1.2,                    // downforce gain per metre of mean compression
@@ -200,17 +193,10 @@ function makeCarParams(...settings) {
       sideZ: 0.3, sideHeight: 0.05,     // centre of side force (behind / above the CG)
       draftDrag: 0.32,                  // slipstream: drag lost at full tow
     },
-    // ---- active aero (front wing flaps, rear wing, diffuser flaps), one controller per car; see Car._activeAero().
-    // trim: 0 = maximum attack (ClA / CdA above), 1 = fully trimmed (ClALow / CdALow). Balance is held through the trim.
+    // ---- active aero (front wing flaps, rear wing, diffuser flaps); trim 0 = max attack, 1 = low drag (Car._activeAero)
     activeAero: {
-      holdKg: 2000,                     // tyre load envelope in kg-equivalent, reached at ~241 km/h (real car: ~1,700 kg)
-                                        // (kneeSpeed / holdSpeed would ease onto it instead: see aeroHoldTrim)
-      trimStartSpeed: 150 / 3.6,        // onset of aero bleed described by Rob Gray
-      // Low-drag bodywork, an optimistic estimate of the real car: ~1.7 m² frontal area at Cd ~0.65 (a closed-wheel
-      // prototype that still carries ~1.9 m² of lift trimmed; an LMH in Le Mans trim is ~0.96 m², an F1 car with DRS
-      // ~1.1-1.2). Terminal speed ~365 km/h on the V10 alone (Red Bull: over 350 km/h); with the motor deploying it
-      // would be ~389, but the store cannot sustain that (power balance in driveForceAt)
-      ClALow: 1.9, CdALow: 1.10,
+      holdKg: 2000,                     // tyre load envelope in kg-equivalent, reached at ~241 km/h
+      ClALow: 1.9, CdALow: 1.10,        // low-drag trim (~365 km/h V10 alone, ~389 km/h with motor)
       lowDragSpeed: 200 / 3.6,          // low-drag trim on straights: above this speed, flat out, wheel straight
       lowDragTrim: 1.0,                 //   how far the straight-line trim goes
       // lateral g above which the wings stay at (or return to) the hold trim. Even fully trimmed the car holds over twice
@@ -231,11 +217,7 @@ function makeCarParams(...settings) {
     brakeTorqueF: 5300, brakeTorqueR: 3620,
     brakeLowPressure: 0.32, brakeFullSpeed: 300 / 3.6, // estimated pedal-force schedule for the simcade driver
     handbrakeTorque: 2600,
-    // AI braking: the share of the tyres' peak the best AI plans with (RacingLine profiles). Braking for traffic in a
-    // corner eases off from half lock (trafficLockTaper: the lock range it eases over), as the heavier car steps out
-    // braking with the wheel turned. grip: the AI's cornering plan over the shared skill scale (race.js aiLimits). The
-    // planted, heavier car holds more cleanly (2.5 % was still clean, 4 % starts sliding at Le Mans); it plans 2 %
-    // more. The F1 gains nothing consistent (Spa's Bus Stop limits it), so it keeps 1.
+    // AI braking/cornering limits for RacingLine profiles and traffic lock taper.
     aiLimit: { brake: 0.90, trafficLockTaper: 0.4, grip: 1.02 },
     // ---- powertrain
     cylinders: 10,
@@ -246,8 +228,7 @@ function makeCarParams(...settings) {
     engineBrake: [25, 0.0075],          // closed-throttle torque: a + b * rpm (N m)
     // Six forward gears. Sixth leaves room for tyre slip and a tow above the still-air maximum.
     gears: [5.577, 4.183, 3.264, 2.58, 2.015, 1.70],
-    reverseSpeed: 25 / 3.6,             // reverse: the throttle fades out as the car reaches this (m/s)
-    reverseGear: null,                  // mechanical reverse in the gearbox (ratio estimated: as short as first)
+    reverseSpeed: 25 / 3.6,             // reverse: throttle fades out as the car reaches this (m/s)
     finalDrive: 3.0,
     efficiency: 0.93,
     shiftUpTime: 0.05, shiftDownTime: 0.085, shiftCooldown: 0.09,
@@ -308,7 +289,7 @@ function makeCarParams(...settings) {
   p.staticLoadF = p.mass * G * p.frontWeight / 2;
   p.staticLoadR = p.mass * G * (1 - p.frontWeight) / 2;
   p.ratios = p.gears.map((g) => g * p.finalDrive);
-  p.reverseRatio = -(p.reverseGear ?? p.gears[0]) * p.finalDrive;    // < 0: the engine drives the car backwards
+  p.reverseRatio = -p.gears[0] * p.finalDrive;      // < 0: mechanical reverse (as short as first)
   return p;
 }
 
@@ -358,39 +339,19 @@ function driveForceAt(p, v, motorPower) {
   return best + (motorPower ? motorAxleTorque(p, v / radius, motorPower) * p.efficiency / radius : 0);
 }
 
-// Effective diffuser increment to lift area in m². Below bleed onset it augments the floor.
-// Above bleed onset the incremental floor force plateaus. The active diffuser unloads with trim.
-function diffuserAssistArea(p, v) {
-  const start2 = p.activeAero.trimStartSpeed ** 2;
-  return p.aero.diffuserAssistClA * start2 / Math.max(start2, v * v);
-}
-
-// Target cornering trim. The same tyre envelope applies during braking.
-// rideK: the downforce gain from the current ride height (1 = static).
-// With activeAero.kneeSpeed and holdSpeed the envelope is approached through a knee rather than a corner: the untrimmed
-// downforce up to kneeSpeed, then a cubic in speed that leaves it with the same slope and arrives at the envelope with
-// none at holdSpeed, so the grip's growth with speed eases off instead of stopping dead, and the trim never steps.
+// Target cornering trim that caps downforce at activeAero.holdKg (rideK = downforce gain from ride height).
 function aeroHoldTrim(p, v, rideK = 1.012) {
-  const A = p.aero, X = p.activeAero, qd = 0.5 * AIR_DENSITY * v * v;
+  const full = p.aero.ClA, X = p.activeAero, qd = 0.5 * AIR_DENSITY * v * v;
   if (X.holdKg == null || qd < 1) return 0;
-  const full = A.ClA + diffuserAssistArea(p, v);
-  const fullN = qd * rideK * full, capN = X.holdKg * G;
-  let target = capN;
-  if (X.kneeSpeed != null && v < X.holdSpeed) {
-    if (v <= X.kneeSpeed) return 0;
-    const v0 = X.kneeSpeed, h = X.holdSpeed - v0, t = (v - v0) / h;
-    const F0 = 0.5 * AIR_DENSITY * v0 * v0 * rideK * (A.ClA + diffuserAssistArea(p, v0)), m0 = 2 * F0 / v0;
-    target = (2 * t * t * t - 3 * t * t + 1) * F0 + (t * t * t - 2 * t * t + t) * h * m0 + (3 * t * t - 2 * t * t * t) * capN;
-  }
-  const need = Math.min(fullN, target) / (qd * rideK);
+  const need = X.holdKg * G / (qd * rideK);
   return need >= full ? 0 : saturate((full - need) / (full - X.ClALow));
 }
 // Lift and drag areas (m^2) at a trim 0..1.
-const aeroClA = (p, trim, v = Infinity) => p.activeAero.ClALow + (1 - trim) * (p.aero.ClA + diffuserAssistArea(p, v) - p.activeAero.ClALow);
-// Profile drag changes with actuator angle. The induced component falls with the square of the load.
+const aeroClA = (p, trim) => p.activeAero.ClALow + (1 - trim) * (p.aero.ClA - p.activeAero.ClALow);
+// Profile drag changes with actuator angle; induced drag falls with the square of load.
 const aeroCdA = (p, trim) => p.activeAero.CdALow + (p.aero.CdA - p.activeAero.CdALow) * (1 - trim) * (1 - 0.6 * trim);
 // Steady-state downforce (N) and drag (N) at speed v with the hold trim. Used by speed profiles and assists.
-function aeroDownforce(p, v) { return 0.5 * AIR_DENSITY * v * v * aeroClA(p, aeroHoldTrim(p, v, 1), v); }
+function aeroDownforce(p, v) { return 0.5 * AIR_DENSITY * v * v * aeroClA(p, aeroHoldTrim(p, v, 1)); }
 function aeroDrag(p, v) { return 0.5 * AIR_DENSITY * v * v * aeroCdA(p, aeroHoldTrim(p, v, 1)); }
 
 // Lowest gear (1-based) that keeps the engine below p.gearHoldRpm at a road speed.

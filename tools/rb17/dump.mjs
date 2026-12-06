@@ -11,7 +11,7 @@ import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..', '..');
-const SECTIONS = ['forebody', 'greenhouse', 'wheels', 'suspension', 'cockpit', 'sidepod', 'rear'];
+const SECTIONS = ['body', 'forebody', 'greenhouse', 'wheels', 'suspension', 'cockpit', 'sidepod', 'rear'];
 
 function args() {
   const a = process.argv.slice(2), out = { out: join(ROOT, 'tools', 'rb17', 'out', 'dump'), sections: null };

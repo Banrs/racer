@@ -87,7 +87,11 @@ function encodeCar(wr, rec) {
 function decodeCar(rd, rec) {
   for (let i = 0; i < FIELDS.length; i++) {
     const f = FIELDS[i];
-    rec[i] = f.type === 'f32' ? rd.f32() : rd[f.type]() * f.unit;
+    if (f.type === 'f32') {
+      const v = rd.f32();
+      if (!Number.isFinite(v)) throw new Error('non-finite f32');
+      rec[i] = v;
+    } else rec[i] = rd[f.type]() * f.unit;
   }
   return rec;
 }

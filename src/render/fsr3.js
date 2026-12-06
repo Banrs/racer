@@ -145,7 +145,7 @@ fn MinDisocclusionAccumulation() -> f32 { return fsr.minDisocclusionAccumulation
 // the exposure that shows the pre-exposed frame: the meter's (last frame's), or the incident-light guide before the
 // meter has run; AMD's fallback to 1 below 2^-15
 fn Exposure() -> f32 {
-  var e = select(view.sunColor.w, expo.e, expo.e > 0.0) / view.preExp.x;
+  var e = select(view.sunColor.w, expo.e, expo.e > 0.0 && view.misc2.z < 0.5) / view.preExp.x;
   if (e < 0.000030517578) { e = 1.0; }
   return e;
 }
@@ -164,14 +164,6 @@ fn LoadInputMotionVector(p: vec2i) -> vec2f {
   }
   return finite4(vec4f(mv, 0.0, 0.0), vec4f(0.0)).xy;
 }
-fn LoadReactiveMask(p: vec2i) -> f32 { return textureLoad(r_input_masks, p, 0).r * fsr.reactivenessScale; }
-// The transparency & composition mask: the transparents' own, and the share of a pixel's light that is a reflection of
-// something moving (the lighting pass weighs ssr.js's flag by it, lighting.js), whose light moves with what it shows
-// while the surface's vector streams the other way.
-fn SampleTransparencyAndCompositionMask(uv: vec2f) -> f32 {
-  return textureSampleLevel(r_input_masks, s_LinearClamp, uv, 0.0).g;
-}
-fn GetTransparencyAndCompositionMaskResourceDimensions() -> vec2i { return RenderSize(); }
 fn StoreReconstructedDepth(p: vec2i, fDepth: f32) {
   // InterlockedMax for inverted depth (a positive float orders as its bits)
   atomicMax(&rw_reconstructed_previous_nearest_depth[p.y * RenderSize().x + p.x], bitcast<u32>(fDepth));
@@ -210,8 +202,6 @@ const fReconstructedDepthBilinearWeightThreshold = FSR3UPSCALER_EPSILON * 10.0;
 fn ReconstructedDepthMvPxThreshold(fNearestDepthInMeters: f32) -> f32 { return mix(0.25, 0.75, sat(fNearestDepthInMeters / 100.0)); }
 const fUpsampleLanczosWeightScale = 1.0 / 16.0;
 const fAverageLanczosWeightPerFrame = 0.74 * fUpsampleLanczosWeightScale;
-const iShadingChangeMipStart = 0;
-const fShadingChangeSamplePow = 1.0;
 const fLockThreshold = 1.0;
 const fLockMax = 2.0;
 const REACTIVE = 0;
@@ -222,16 +212,6 @@ fn ShadingChangeRenderSize() -> vec2i { return vec2i(vec2f(RenderSize()) * 0.5);
 fn ShadingChangeMaxRenderSize() -> vec2i { return vec2i(vec2f(MaxRenderSize()) * 0.5); }
 fn Get4KVelocity(fMotionVector: vec2f) -> f32 { return length(fMotionVector * vec2f(3840.0, 2160.0)); }
 struct RectificationBox { boxCenter: vec3f, boxVec: vec3f, aabbMin: vec3f, aabbMax: vec3f, fBoxCenterWeight: f32 }
-fn RectificationBoxAddSample(bInitialSample: bool, box: ptr<function, RectificationBox>, colorSample: vec3f, fSampleWeight: f32) {
-  let weightedSample = colorSample * fSampleWeight;
-  if (bInitialSample) {
-    (*box).aabbMin = colorSample; (*box).aabbMax = colorSample;
-    (*box).boxCenter = weightedSample; (*box).boxVec = colorSample * weightedSample; (*box).fBoxCenterWeight = fSampleWeight;
-  } else {
-    (*box).aabbMin = min((*box).aabbMin, colorSample); (*box).aabbMax = max((*box).aabbMax, colorSample);
-    (*box).boxCenter += weightedSample; (*box).boxVec += colorSample * weightedSample; (*box).fBoxCenterWeight += fSampleWeight;
-  }
-}
 fn RectificationBoxComputeVarianceBoxData(box: ptr<function, RectificationBox>) {
   (*box).fBoxCenterWeight = select(1.0, (*box).fBoxCenterWeight, abs((*box).fBoxCenterWeight) > FSR3UPSCALER_FP32_MIN);
   (*box).boxCenter /= (*box).fBoxCenterWeight;
@@ -413,18 +393,21 @@ fn Reduce4(a: vec2f, b: vec2f, c: vec2f, d: vec2f) -> vec2f { return (a + b + c 
   let t = (g * 16 + l) * 2;
   let v0 = Reduce4(SpdLoadSourceImageShading(t), SpdLoadSourceImageShading(t + vec2i(0, 1)),
                    SpdLoadSourceImageShading(t + vec2i(1, 0)), SpdLoadSourceImageShading(t + vec2i(1, 1)));
-  textureStore(rw_spd_mip0, g * 16 + l, vec4f(v0, 0.0, 0.0));
+  let c0 = g * 16 + l;
+  if (all(c0 < vec2i(textureDimensions(rw_spd_mip0)))) { textureStore(rw_spd_mip0, c0, vec4f(v0, 0.0, 0.0)); }
   spd0[l.y][l.x] = v0;
   workgroupBarrier();
   if (all(l < vec2i(8))) {
     let v = Reduce4(spd0[l.y * 2][l.x * 2], spd0[l.y * 2][l.x * 2 + 1], spd0[l.y * 2 + 1][l.x * 2], spd0[l.y * 2 + 1][l.x * 2 + 1]);
-    textureStore(rw_spd_mip1, g * 8 + l, vec4f(v, 0.0, 0.0));
+    let c1 = g * 8 + l;
+    if (all(c1 < vec2i(textureDimensions(rw_spd_mip1)))) { textureStore(rw_spd_mip1, c1, vec4f(v, 0.0, 0.0)); }
     spd1[l.y][l.x] = v;
   }
   workgroupBarrier();
   if (all(l < vec2i(4))) {
     let v = Reduce4(spd1[l.y * 2][l.x * 2], spd1[l.y * 2][l.x * 2 + 1], spd1[l.y * 2 + 1][l.x * 2], spd1[l.y * 2 + 1][l.x * 2 + 1]);
-    textureStore(rw_spd_mip2, g * 4 + l, vec4f(v, 0.0, 0.0));
+    let c2 = g * 4 + l;
+    if (all(c2 < vec2i(textureDimensions(rw_spd_mip2)))) { textureStore(rw_spd_mip2, c2, vec4f(v, 0.0, 0.0)); }
   }
 }
 
@@ -904,7 +887,6 @@ fn max3(a: f32, b: f32, c: f32) -> f32 { return max(a, max(b, c)); }
 
 // ---- host side (ffx_fsr3upscaler.cpp): resources, constants and the dispatch sequence --------------------------------
 const MV_FORMAT = 'rg16float';
-const RT = () => GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.COPY_SRC;
 
 // ffxFsr3UpscalerGetJitterPhaseCount: 8 x (display / render)^2
 function jitterPhaseCount(renderWidth, displayWidth) { return Math.max(1, Math.floor(8 * (displayWidth / renderWidth) ** 2)); }
@@ -983,13 +965,12 @@ class Fsr3 {
   _bind() {
     const v = this.v, io = this.io;
     if (!v || !io) return;
-    const lin = sampler('linear');
-    this.point = this.point || gpu.device.createSampler({ label: 'fsr3-point-clamp' });
+    const lin = sampler('linear'), pt = sampler('nearest');
     // resources by binding (FSR_WGSL), for frame parity i (current = i, previous = 1 - i)
     const res = (i) => [io.viewUbo, this.ubo, io.expoBuf, lin, io.color, io.velocity, io.depth, io.masks, null, { buffer: this.recon },
       v.dmv, v.ddepth, v.far, v.luma[i], v.luma[1 - i], v.farMip1, v.spdView, v.spdMip[0], v.spdMip[1], v.spdMip[2],
       v.shading, v.accum[1 - i], v.rmasks, v.lumaHist[1 - i], v.instab, { buffer: this.newLocks }, v.hist[1 - i], v.excess[1 - i],
-      v.hist[i], v.excess[i], { buffer: this.recon }, this.point];
+      v.hist[i], v.excess[i], { buffer: this.recon }, pt];
     const g = (p, entry, i) => entryBindGroup(p, this.code, entry, res(i), entry);
     this.groups = [0, 1].map((i) => ({
       prepare: g(this.pPrepare, 'fs_prepare_inputs', i), lumaPyr: g(this.pLumaPyr, 'fs_luma_pyramid', i),
@@ -1007,8 +988,7 @@ class Fsr3 {
     u[0] = this.rw; u[1] = this.rh; u[2] = this.dw; u[3] = this.dh;
     // setupDeviceDepthToViewSpaceDepthParams, inverted + infinite: d = -1, c = 0 + FLT_EPSILON, e = near
     u[4] = -1.1920929e-7; u[5] = near;
-    const aspect = this.rw / this.rh, cot = 1 / Math.tan(0.5 * (this.fovY || 1));
-    u[6] = 1 / (cot / aspect); u[7] = 1 / cot;
+    u[6] = 0; u[7] = 0;
     u[8] = this.frameIndex; u[9] = phases;
     // FsrRcasCon: sharpness 0..1 is remapped to stops of reduction (-2 s + 2), then to a linear scale
     u[10] = 2 ** -(-2 * this.sharpness + 2);

@@ -1,7 +1,7 @@
 // Procedural texture baking: every surface texture in the game is synthesised here on the GPU at load.
 //   noise     1024^2 rgba8, tileable: r = perlin fbm, g = cellular F1, b = fine grain, a = ridged fbm
-//   matAlbedo 512^2 x MAT_COUNT rgba8unorm-srgb array: rgb albedo, a = height
-//   matNormal 512^2 x MAT_COUNT rgba8unorm array: rg = tangent normal xy, b = roughness, a = ao
+//   matAlbedo 1024^2 desktop / 512^2 mobile x MAT_COUNT rgba8unorm-srgb array: rgb albedo, a = height
+//   matNormal 1024^2 desktop / 512^2 mobile x MAT_COUNT rgba8unorm array: rg = tangent normal xy, b = roughness, a = ao
 import { gpu, texture, mipCount, fullscreenPipeline, bindGroup, drawFullscreen, sampler, uniformBuffer, WGSL_DOWN_COLOR, downsampleMips } from '../gpu/device.js';
 import { WGSL_COMMON } from './common.js';
 

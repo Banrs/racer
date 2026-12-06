@@ -106,7 +106,7 @@ class RacingLine {
     this.k = Float32Array.from(boxSmooth(kRaw, 2, 2));
 
     // ---- per-sample track data the profiles need
-    this.grade = new Float32Array(M); this.bank = new Float32Array(M); this.vcurv = new Float32Array(M);
+    this.grade = new Float32Array(M); this.slope = new Float32Array(M); this.vcurv = new Float32Array(M);
     const g = new Float64Array(M);
     const contact = {};
     for (let i = 0; i < M; i++) {
@@ -119,7 +119,7 @@ class RacingLine {
       }
       g[i] = grade;
       this.grade[i] = grade;
-      this.bank[i] = -slope * Math.sign(this.k[i] || 1);
+      this.slope[i] = slope;
     }
     const gs = boxSmooth(g, 4, 2);
     for (let i = 0; i < M; i++) this.vcurv[i] = (gs[(i + 3) % M] - gs[(i - 3 + M) % M]) / (6 * ds);   // d2y/ds2: + in a dip, - over a crest
@@ -166,23 +166,22 @@ class RacingLine {
   // Normal acceleration available to the tyres (m/s^2 per unit mass) at speed v on sample i.
   _normal(v, i, df = 1, trim = 0) {
     const gz = Math.max(2.5, G + v * v * this.vcurv[i]);
-    const load = trim > 0 ? 0.5 * AIR_DENSITY * v * v * aeroClA(this.p, trim, v) : aeroDownforce(this.p, v);
+    const load = trim > 0 ? 0.5 * AIR_DENSITY * v * v * aeroClA(this.p, trim) : aeroDownforce(this.p, v);
     return gz + load * df / this.p.mass;
   }
 
-  _latAccel(v, i, grip, trim = 0, curvature = this.k[i]) {
-    // On a banked road the cornering acceleration also presses the car into it: its share along the road normal
-    // (v^2 |k| sin(bank)) adds tyre load, as the share of gravity along the slope adds lateral force (below).
-    const an = Math.max(2.5, this._normal(v, i, 1, trim) + v * v * Math.abs(curvature) * this.bank[i]);
+  _latAccel(v, i, grip, trim = 0, curvature = this.k[i], dfScale = 1) {
+    // Bank angle signed against the queried curvature (not baked from the racing line) so off-line paths get true camber.
+    const bank = curvature ? -this.slope[i] * Math.sign(curvature) : 0;
+    const ak = Math.abs(curvature);
+    const an = Math.max(2.5, this._normal(v, i, dfScale, trim) + v * v * ak * bank);
     const p = this.p;
-    const q = 0.5 * AIR_DENSITY * v * v;
-    const df = q * aeroClA(p, trim, v);
+    const df = (trim > 0 ? 0.5 * AIR_DENSITY * v * v * aeroClA(p, trim) : aeroDownforce(p, v)) * dfScale;
     const normal = an * p.mass - df;
     const fzF = normal * p.frontWeight + df * p.aero.balance;
     const fzR = normal + df - fzF;
-    // In steady yaw equilibrium the front axle supplies b/L of the lateral force.
-    // Split the lateral roll moment by axle stiffness before evaluating each tyre.
-    const lateral = Math.max(0, v * v * Math.abs(curvature) - G * this.bank[i]);
+    // Steady yaw equilibrium: front axle supplies b/L of lateral force; split roll moment by axle stiffness.
+    const lateral = Math.max(0, v * v * ak - G * bank);
     const moment = p.mass * lateral * p.cgHeight;
     const transferF = Math.min(fzF / 2, moment * this.frontRollShare / p.trackF);
     const transferR = Math.min(fzR / 2, moment * (1 - this.frontRollShare) / p.trackR);
@@ -192,7 +191,7 @@ class RacingLine {
     };
     const front = capacity(fzF, transferF) / p.frontWeight;
     const rear = capacity(fzR, transferR) * p.tire.rearGrip / (1 - p.frontWeight);
-    return (Math.min(front, rear) / p.mass + G * this.bank[i]) * grip;   // grip: the share of the whole limit used
+    return (Math.min(front, rear) / p.mass + G * bank) * grip;
   }
 
   _solveCornerSpeed(k, i, grip) {
@@ -241,7 +240,7 @@ class RacingLine {
       const normal = this._normal(v, i, 1, trim) * m;
       const resistance = drag(v, trim, normal);
       const force = driveForceAt(p, v, motor);
-      const df = 0.5 * AIR_DENSITY * v * v * aeroClA(p, trim, v);
+      const df = trim > 0 ? 0.5 * AIR_DENSITY * v * v * aeroClA(p, trim) : aeroDownforce(p, v);
       const rearStatic = (normal - df) * (1 - p.frontWeight) + df * (1 - p.aero.balance);
       const ratio = p.ratios[gearForSpeed(p, v) - 1];
       const wheelInertiaAtRear = 2 * p.wheelInertia * (1 + (p.wheelRadiusR / p.wheelRadius) ** 2);
@@ -283,15 +282,20 @@ class RacingLine {
   }
 
   // ---- point estimates for the AI (same tyre / aero model as the profiles), at track distance s
-  // Grip-limited speed (m/s) on a path of curvature k (1/m, either sign) at s; grip as in makeProfile.
+  // Grip-limited speed (m/s) on a path of signed curvature k (1/m, + left) at s; grip as in makeProfile.
   cornerSpeed(k, s, grip = 1) {
     return this._solveCornerSpeed(k, this.index(s), grip);
   }
+  latAccelAt(v, s, dfScale = 1) {
+    const i = this.index(s);
+    return this._latAccel(v, i, 1, 0, this.k[i], dfScale);
+  }
   // Axles saturate separately. Braking transfers normal load forward, so unused rear hydraulic
   // capacity cannot compensate for front saturation. Iterate the load transfer with the resulting force.
-  _wheelBraking(normalAccel, longitudinalShare, speed, pedal, drag) {
+  _wheelBraking(normalAccel, longitudinalShare, speed, pedal, drag, dfScale = 1) {
     const p = this.p, total = normalAccel * p.mass;
-    const frontStatic = Math.min(total, G * p.mass) * p.frontWeight + Math.max(0, total - G * p.mass) * p.aero.balance;
+    const df = aeroDownforce(p, speed) * dfScale;
+    const frontStatic = (total - df) * p.frontWeight + df * p.aero.balance;
     const pressure = brakePressureAt(p, speed) * brakePedalDemand(saturate(pedal));
     const ratio = p.ratios[gearForSpeed(p, speed) - 1], rpm = speed * ratio / p.wheelRadiusR * RAD_TO_RPM;
     const engineBrake = rpm >= p.clutchLockRpm ? (p.engineBrake[0] + p.engineBrake[1] * rpm) * ratio * p.efficiency : 0;
@@ -325,10 +329,8 @@ class RacingLine {
     const i = this.index(s), m = this.p.mass;
     const an = this._normal(v, i, df);
     const drag = this._brakeDrag(v, util);
-    return this._wheelBraking(an, util, v, util, drag) + drag / m + G * this.grade[i];
+    return this._wheelBraking(an, util, v, util, drag, df) + drag / m + G * this.grade[i];
   }
 }
 
-function buildRacingLine(track, params) { return new RacingLine(track, params); }
-
-export { buildRacingLine };
+export { RacingLine };

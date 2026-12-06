@@ -5,6 +5,26 @@ import { Car, makeRenderState } from '../src/sim/vehicle.js';
 import { buildRB17Car } from '../src/world/cars/rb17.js';
 import { ZONE } from '../src/world/carslot.js';
 
+test('RB17 full build produces non-empty finite geometry with unit normals and valid articulations', () => {
+  const model = buildRB17Car();
+  for (const [name, mesh] of [
+    ['body', model.body], ['lampCovers', model.lampCovers], ['glazing', model.glazing],
+    ['wheel', model.wheel], ['wheelRear', model.wheelRear],
+  ]) {
+    assert.ok(mesh.indices.length > 0 && mesh.zones.length > 0, `${name} non-empty`);
+    assert.ok(mesh.positions.every(Number.isFinite), `${name} finite positions`);
+    assert.ok(mesh.normals.every(Number.isFinite), `${name} finite normals`);
+    for (let i = 0; i < mesh.zones.length; i++) {
+      const l = Math.hypot(mesh.normals[i * 3], mesh.normals[i * 3 + 1], mesh.normals[i * 3 + 2]);
+      assert.ok(Math.abs(l - 1) < 1e-3, `${name} vertex ${i} unit normal (${l})`);
+    }
+  }
+  assert.ok(model.articulations.length >= 10);
+  for (const a of model.articulations) {
+    assert.ok(Number.isInteger(a.part) && a.part > 0 && a.part <= 11, `valid part ${a.part}`);
+  }
+});
+
 test('RB17 rear safety light has its own lens and follows track conditions', () => {
   const model = buildRB17Car({ sections: ['rear'] });
   const { positions, zones, parts } = model.body;

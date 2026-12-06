@@ -4,7 +4,7 @@
 import { gpu, shader, renderPipeline, uniformBuffer, buffer, bindGroup, entryBindGroup, sampler, texture, computePassPipeline } from '../gpu/device.js';
 import { WGSL_VIEW, WGSL_COMMON, WGSL_BRDF, transparentTargets, DEPTH_READ, RAIN_TOP, RAIN_RANGE } from './common.js';
 import { WGSL_LIGHTS, LIGHTS_PER_CELL } from './lights.js';
-import { WGSL_AIR } from './airflow.js';
+import { WGSL_AIR, WGSL_CABIN } from './airflow.js';
 import { WGSL_DROP, WGSL_SPLASH, WGSL_IMPOSTOR, NQ } from './particles.js';
 
 const NEAR = 16384, FAR = 16384;        // buffer capacity per layer (Ultra max)
@@ -12,6 +12,7 @@ const R_NEAR = 7, R_FAR = 26;           // half size of each layer's box (m)
 const PUPIL = 0.008;
 const ONBOARD_FOCUS = 40;
 const RATE = 10;
+const GAIN = 200;                      // a streak's opacity over its photographic coverage (see fs)
 const TIER_DROPS = { low: [4096, 4096], medium: [8192, 8192], high: [12288, 12288], ultra: [16384, 16384] };
 
 const WGSL_RAIN_U = /* wgsl */`
@@ -179,24 +180,7 @@ struct VOut {
 }
 struct FOut { @location(0) color: vec4f, @location(1) vel: vec4f, @location(2) mask: vec4f }
 
-fn toCar(p: vec3f) -> vec3f {
-  return vec3f(dot(ru.cab[0].xyz, p) + ru.cab[0].w, dot(ru.cab[1].xyz, p) + ru.cab[1].w, dot(ru.cab[2].xyz, p) + ru.cab[2].w);
-}
-fn outsideCabin(a: vec3f, b: vec3f) -> vec2f {
-  if (ru.cabLo.w < 0.5) { return vec2f(0.0, 1.0); }
-  let la = toCar(a); let lb = toCar(b);
-  var s0 = 0.0; var s1 = 1.0;
-  for (var k = 0; k < 7; k++) {
-    var f0: f32; var f1: f32;
-    if (k < 3) { f0 = ru.cabLo[k] - la[k]; f1 = ru.cabLo[k] - lb[k]; }
-    else if (k < 6) { f0 = la[k - 3] - ru.cabHi[k - 3]; f1 = lb[k - 3] - ru.cabHi[k - 3]; }
-    else { f0 = dot(ru.cabCut.xyz, la) + ru.cabCut.w; f1 = dot(ru.cabCut.xyz, lb) + ru.cabCut.w; }
-    if (f0 > 0.0 && f1 > 0.0) { return vec2f(0.0, 1.0); }
-    if (f0 > 0.0) { s0 = max(s0, f0 / (f0 - f1)); } else if (f1 > 0.0) { s1 = min(s1, f0 / (f0 - f1)); }
-  }
-  if (s0 >= s1) { return vec2f(0.0, 1.0); }
-  return select(vec2f(s1, 1.0), vec2f(0.0, s0), s0 > 1.0 - s1);
-}
+${WGSL_CABIN('ru')}
 
 @vertex fn vs(@builtin(vertex_index) vi: u32, @builtin(instance_index) ii: u32) -> VOut {
   var o: VOut;
@@ -232,7 +216,7 @@ fn outsideCabin(a: vec3f, b: vec3f) -> vec2f {
   o.pos = view.viewProj * vec4f(wp, 1.0);
   o.wp = wp;
   let fade = smoothstep(0.55, 1.6, dist) * (1.0 - smoothstep(R * 0.72, R * 0.98, max(abs(rel.x), max(abs(rel.y), abs(rel.z))))) * select(1.0, 0.85, far);
-  if (fade * r * r / (rd * rd) < 1e-4) { o.pos = vec4f(2.0, 2.0, 2.0, 1.0); return o; }
+  if (fade * r * r / (rd * rd) < 4e-5) { o.pos = vec4f(2.0, 2.0, 2.0, 1.0); return o; }
   o.col = dr.c.rgb;
   o.c = vec4f(pc, fade);
   o.mv = vec4f(D, r);
@@ -253,8 +237,13 @@ fn outsideCabin(a: vec3f, b: vec3f) -> vec2f {
   let hit = sweptBody(view.camPos.xyz, ray, in.c.xyz, in.mv.xyz, in.rd.x, in.rd.y, in.rd.z, in.rd.w);
   if (hit.w <= 0.0) { discard; }
   let k = in.mv.w / in.rd.x;
-  // Boost thin high-speed streak visibility slightly so falling rain reads cleanly at 250 km/h
-  let a = sat(hit.w * k * k * in.c.w * 1.65);
+  // A streak's opacity is the share of the exposure the drop spends over the pixel (hit.w, about a hundredth: a
+  // drop of millimetres along a streak of half a metre) times the share of the streak's drawn width that is water
+  // (k * k). That is what a camera records, and why rain barely shows in a daylight photograph; it is also 16 thousand
+  // drops in the near box, about six per cubic metre, where rain of 10 mm/h carries a few hundred of a millimetre and
+  // more (Marshall & Palmer 1948). The eye, which follows no shutter, sees falling rain as streaks against anything
+  // darker than the sky: the gain stands for the drops left out and for that, capped so a streak stays translucent.
+  let a = min(sat(hit.w * k * k * in.c.w * ${GAIN.toFixed(1)}), 0.38);
   let L = mix(envL(vec3f(0.0, 1.0, 0.0)) * 0.85, waterLook(ray, hit.xyz), k * k) + in.col;
   o.color = vec4f(hdr3(L * (a * view.preExp.x)), a);
   o.vel = vec4f(0.0);
@@ -265,7 +254,6 @@ fn outsideCabin(a: vec3f, b: vec3f) -> vec2f {
 class Rain {
   constructor() {
     this.amount = 0;
-    this.wind = [0.9, 0, 0.6];
     this.camVel = [0, 0, 0];
     this.cabin = new Float32Array(24);
     this.u = new Float32Array(48);
@@ -336,7 +324,7 @@ class Rain {
   }
 
   simulate(pass, r, dt) {
-    if (!this.simGroup) return;
+    if (!this.simGroup || (dt <= 0 && !this.reset && this.simulated)) return;
     const total = this._upload(r, dt);
     if (total <= 0) return;
     pass.setPipeline(this.simPipe); pass.setBindGroup(0, this.simGroup);

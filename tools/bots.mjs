@@ -14,6 +14,7 @@ import { prepareCircuit } from '../src/world/track/surveyedroad.js';
 import { getTrack } from '../src/world/track/track.js';
 import { Race } from '../src/sim/race.js';
 import { WEATHER_GRIP } from '../src/sim/params.js';
+import { CAR_CATALOG } from '../src/world/carassets.js';
 
 // A WebSocket whose traffic each way is held back by latency ± jitter ms (never reordered).
 function laggy(latency, jitter) {
@@ -48,7 +49,18 @@ function startBot({ url, name, latency = 0, jitter = 0, host = null, log = () =>
       await prepareCircuit(def);
       const s = config.settings, slot = config.humans.find((h) => h.id === net.id)?.slot ?? -1;
       const n = config.cars ?? 20;
-      const opts = { laps: host?.laps ?? def.laps, models: Array(n).fill({ class: 'f1' }), start: s.startF1,
+      const byId = new Map(CAR_CATALOG.map((c) => [c.id, c]));
+      const humanClasses = config.humans.map((h) => byId.get(h.car)?.class || 'f1');
+      const primary = humanClasses[0] || 'f1';
+      const other = primary === 'f1' ? 'lmh' : 'f1';
+      const models = Array.from({ length: n }, (_, idx) => {
+        const hc = config.humans.find((h) => h.slot === idx)?.car;
+        if (hc && byId.has(hc)) return { id: hc, class: byId.get(hc).class };
+        const cls = s.field === 'mixed' && (idx & 1) ? other : primary;
+        return { class: cls };
+      });
+      const hasF1 = models.some((m) => m.class === 'f1');
+      const opts = { laps: host?.laps ?? def.laps, models, start: hasF1 ? s.startF1 : s.startLM,
         difficulty: s.difficulty, grip: WEATHER_GRIP[s.weather] ?? 1 };
       bot.race = new Race({ ...opts, track: getTrack(def.id), carCount: n, seed: config.seed, role: 'client', playerSlot: slot,
         humanSlots: config.humans.map((h) => h.slot), ghostHumans: s.contact !== 'full' });
@@ -81,14 +93,14 @@ function startBot({ url, name, latency = 0, jitter = 0, host = null, log = () =>
 function parse(argv) {
   const o = { url: 'ws://localhost:8642/net', bots: 3, latency: [0, 30, 80], jitter: 5, host: false, circuit: 'arvenne', laps: 1 };
   for (let i = 0; i < argv.length; i++) {
-    const a = argv[i], v = () => argv[++i];
+    const a = argv[i], v = () => { if (i + 1 >= argv.length) throw new Error(`missing value for ${a}`); return argv[++i]; };
     if (a === '--url') o.url = v();
-    else if (a === '--bots') o.bots = +v();
+    else if (a === '--bots') { o.bots = Number(v()); if (!Number.isInteger(o.bots) || o.bots < 1) throw new Error('invalid --bots'); }
     else if (a === '--latency') o.latency = v().split(',').map(Number);
-    else if (a === '--jitter') o.jitter = +v();
+    else if (a === '--jitter') { o.jitter = Number(v()); if (!Number.isFinite(o.jitter) || o.jitter < 0) throw new Error('invalid --jitter'); }
     else if (a === '--host') o.host = true;
     else if (a === '--circuit') o.circuit = v();
-    else if (a === '--laps') o.laps = +v();
+    else if (a === '--laps') { o.laps = Number(v()); if (!Number.isInteger(o.laps) || o.laps < 1) throw new Error('invalid --laps'); }
     else throw new Error('unknown option ' + a);
   }
   return o;
@@ -114,12 +126,14 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
   const bots = Array.from({ length: o.bots }, (_, i) => startBot({
     url: o.url, name: `Bot ${i + 1}`, latency: o.latency[i % o.latency.length], jitter: o.jitter, host, log,
   }));
-  setInterval(() => {
+  const statusTimer = setInterval(() => {
     for (const b of bots) {
       const r = b.race, c = r?.player, st = b.net.stats;
       if (c) log(`${b.name.padEnd(6)} ${r.phase.padEnd(9)} P${c.place} lap ${c.lap} ${(c.speed * 3.6).toFixed(0).padStart(3)} km/h · rtt ${st.rtt} ms, delay ${st.delay} ms, ${st.inKBps} KB/s in, ${st.outKBps} out`);
     }
   }, 5000);
+  statusTimer.unref();
+  process.on('SIGINT', () => { clearInterval(statusTimer); for (const b of bots) b.stop(); process.exit(0); });
 }
 
 export { startBot, autoHost };

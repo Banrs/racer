@@ -1,5 +1,6 @@
 // Settings schema, persistence, circuit/conditions copy, formatters and DOM helpers for the UI layer.
 import { clamp } from '../core/math.js';
+import { TIME_OF_DAY, TIME_OF_DAY_IDS } from '../core/sun.js';
 import { CIRCUITS, DEFAULT_CIRCUIT } from '../world/circuits/index.js';
 import { CAR_CATALOG } from '../world/carassets.js';
 import { PROTOTYPE } from '../world/carslot.js';
@@ -13,12 +14,10 @@ const assistsOf = (s) => Object.fromEntries(ASSIST_KEYS.map((k) => [k, s[k]]));
 const ONOFF = [[false, 'Off'], [true, 'On']];
 const circuitOf = (id) => CIRCUITS.find((c) => c.id === id) || CIRCUITS[0];
 const lapsText = (n) => n + (n === 1 ? ' lap' : ' laps');
-const conditionsText = (tod, weather) => {
-  const light = tod === 'morning' ? 'Morning sun' : tod === 'noon' ? 'Midday sun' : tod === 'afternoon' ? 'Afternoon sun' : tod === 'golden' ? 'Golden hour' : tod === 'night' ? 'Night, full moon' : 'Golden hour → blue hour';
-  return light + (weather === 'rain' ? ' · Rain' : weather === 'drying' ? ' · Drying track' : '');
-};
-const kickerText = (tod) => (tod === 'morning' ? 'Morning race' : tod === 'noon' ? 'Midday race' : tod === 'afternoon' ? 'Afternoon race' : tod === 'golden' ? 'Golden hour race' : tod === 'night' ? 'Night race' : 'Tonight’s race');
-const introSunT = (tod) => (tod === 'morning' ? -16.9 : tod === 'noon' ? -11.4 : tod === 'afternoon' ? -0.9 : tod === 'golden' ? -0.15 : tod === 'night' ? 2.0 : 0.12);
+const todOf = (tod) => TIME_OF_DAY[tod] || TIME_OF_DAY.dusk;
+const conditionsText = (tod, weather) => todOf(tod).light + (weather === 'rain' ? ' · Rain' : weather === 'drying' ? ' · Drying track' : '');
+const kickerText = (tod) => todOf(tod).kicker;
+const introSunT = (tod) => todOf(tod).intro;
 const CAR_GROUPS = [
   ['Formula 1', CAR_CATALOG.filter((c) => c.class === 'f1')],
   ['Le Mans', CAR_CATALOG.filter((c) => c.class !== 'f1' && c.class !== 'track')],
@@ -38,7 +37,7 @@ const SETTINGS_SCHEMA = {
   gridSize: { label: 'Grid size', def: 20, options: [[0, 'Drivers only'], [4, '4 cars'], [8, '8 cars'], [12, '12 cars'], [16, '16 cars'], [20, '20 cars']], hint: 'Drivers only: no AI rivals (alone on track in single player). Otherwise AI rivals fill the grid up to this many cars.' },
   difficulty: { label: 'AI difficulty', def: 0.62, options: [[0.45, 'Rookie'], [0.62, 'Pro'], [0.78, 'Ace'], [0.92, 'Legend']], hint: 'How hard the AI rivals push: Legend drives the car at its limit, Rookie about 12 % slower for beginners.' },
   weather: { label: 'Weather', def: 'clear', options: [['clear', 'Clear'], ['drying', 'Drying'], ['rain', 'Rain']], hint: 'Drying: a dry line on a damp track. Rain: standing water, spray and about a fifth less grip for everyone.' },
-  timeOfDay: { label: 'Time of day', def: 'afternoon', options: [['morning', 'Morning'], ['noon', 'Midday'], ['afternoon', 'Afternoon'], ['golden', 'Golden hour'], ['dusk', 'Dusk'], ['night', 'Night']], hint: 'Morning: the sun climbing over the great wall in the east, long shadows. Midday: the sun high in the south, short shadows. Afternoon: a high sun and crisp shadows. Golden hour: a low, warm sun through the trees. Dusk: from golden hour into sunset and the blue hour, under the floodlights. Night: under the floodlights and a full moon.' },
+  timeOfDay: { label: 'Time of day', def: 'afternoon', options: TIME_OF_DAY_IDS.map((id) => [id, TIME_OF_DAY[id].label]), hint: 'Morning: the sun climbing over the great wall in the east, long shadows. Midday: the sun high in the south, short shadows. Afternoon: a high sun and crisp shadows. Golden hour: a low, warm sun through the trees. Dusk: from golden hour into sunset and the blue hour, under the floodlights. Night: under the floodlights and a full moon.' },
   grid: { label: 'Grid position', def: 16, options: [[20, 'P20'], [16, 'P16'], [12, 'P12'], [8, 'P8'], [4, 'P4'], [1, 'Pole']], hint: 'Choose your starting position (on a smaller grid, at most last). Mixed fields keep your car within its class on the grid.' },
   aids: { label: 'Driving aids', def: 'full', options: [['off', 'Off'], ['medium', 'Medium'], ['full', 'Full'], ['custom', 'Custom']], hint: 'Full: the car goes where the keys ask (recommended on keyboard). Medium: the electronics of a real track car. Off: the raw car.' },
   abs: { label: 'ABS', def: 2, options: AID, hint: 'Stops the wheels locking under heavy braking.' },
@@ -68,6 +67,7 @@ const SETTINGS_SCHEMA = {
 
 const MINUS = '−', DASH = '–';
 const AERO_NAMES = { high: 'High DF', low: 'Low drag', brake: 'Air brake' };
+const gearText = (g) => (g < 0 ? 'R' : g === 0 ? 'N' : String(g));
 
 function el(tag, cls, text) {
   const n = document.createElement(tag);
@@ -132,4 +132,4 @@ function saveSettings(s) {
   try { window.localStorage.setItem(STORE_KEY, JSON.stringify(s)); } catch (e) { /* storage unavailable: settings last for the session */ }
 }
 
-export { AID_KEYS, ASSIST_KEYS, assistsOf, circuitOf, lapsText, conditionsText, kickerText, introSunT, MENU_CARS, SETTINGS_SCHEMA, MINUS, DASH, NOLAP, AERO_NAMES, el, addStat, fmtLap, fmtRun, fmtClock, fmtGap, ordinal, validSetting, loadSettings, saveSettings };
+export { AID_KEYS, ASSIST_KEYS, assistsOf, circuitOf, lapsText, conditionsText, kickerText, introSunT, MENU_CARS, SETTINGS_SCHEMA, MINUS, DASH, NOLAP, AERO_NAMES, gearText, el, addStat, fmtLap, fmtRun, fmtClock, fmtGap, ordinal, validSetting, loadSettings, saveSettings };

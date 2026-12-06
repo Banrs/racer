@@ -1,12 +1,10 @@
 // Driver assets (MakeHuman CC0 body + refined VTX helmet), per-driver anatomical profiles, and 22-bone IK/FK rig.
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { loadDriverBody } from '../src/world/people/driverasset.js';
-import { loadDriverHelmet } from '../src/world/people/helmetasset.js';
+import { PZONE, loadDriverBody, loadDriverHelmet } from '../src/world/people/assets.js';
 import { DRIVER_COUNT, PROFILES, driverProfile } from '../src/world/people/profiles.js';
 import { BONE_COUNT, BONE, solveTwoBoneIK, steerWheelInfo, DriverRig, makeDriverPose } from '../src/world/people/rig.js';
 import { People } from '../src/render/people.js';
-import { PZONE } from '../src/world/people/zones.js';
 import { CAR_FERRARI_499P } from '../src/world/cars/ferrari_499p.js';
 import { CAR_FERRARI_SF26 } from '../src/world/cars/ferrari_sf26.js';
 import { CarCamera } from '../src/game/camera.js';
@@ -159,12 +157,15 @@ test('Live WASD Le Mans start: jump-start triggers DSQ, sprint to door requires 
   await prepareCircuit(circuitById(DEFAULT_CIRCUIT));
   const track = getTrack(DEFAULT_CIRCUIT);
   const models = Array.from({ length: 4 }, () => CAR_FERRARI_499P);
-  // 1. Pressing W before lights out -> Jump-Start DSQ!
+  // 1. Pressing W before lights out -> Jump-Start DSQ, and DSQ car is ranked last (not P1)!
   const r1 = new Race({ track, carCount: 4, playerSlot: 0, start: 'lemans', models, seed: 42 });
   assert.equal(r1.phase, 'grid');
   r1.step(0.1, { throttle: 1, brake: 0, steer: 0 });
   assert.equal(r1.player.disqualified, true, 'pressing W on red lights triggers DSQ');
   assert.ok(r1.events.some((e) => e.type === 'jumpStart' && e.dsq === true), 'emits jumpStart DSQ event');
+  for (let i = 0; i < 240; i++) { r1.step(0.05, { throttle: 0, brake: 0, steer: 0 }); r1.clearEvents(); }
+  assert.equal(r1.player.place, 4, 'DSQ car is ranked last, never P1');
+  assert.equal(r1.order.at(-1), r1.playerIndex, 'DSQ car is at the back of race.order');
 
   // 2. Wait for lights out -> hold W to sprint up to the closed door -> door stays shut until E (interact) is pressed!
   const r2 = new Race({ track, carCount: 4, playerSlot: 0, start: 'lemans', models, seed: 42 });
@@ -186,8 +187,9 @@ test('Live WASD Le Mans start: jump-start triggers DSQ, sprint to door requires 
   assert.equal(r2.doorOpen(r2.player), 0, 'door stays closed until player interacts with E');
   assert.equal(r2.boardStage(r2.player).stage, 'run', 'driver does not auto-enter before pressing E');
 
-  // Press E (interact: true) to open the door, climb in, pull door shut, and launch!
-  r2.step(0.05, { throttle: 0, brake: 0, steer: 0, interact: true });
+  // Press E (interact: true) on a fast frame (dt < 1/360 s = 0 fixed steps), then step without interact held -> still opens!
+  r2.step(0.001, { throttle: 0, brake: 0, steer: 0, interact: true });
+  r2.step(0.005, { throttle: 0, brake: 0, steer: 0, interact: false });
   for (let i = 0; i < 200; i++) {
     r2.step(0.05, { throttle: 1, brake: 0, steer: 0 });
     const st = r2.boardStage(r2.player).stage;

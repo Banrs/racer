@@ -6,14 +6,12 @@
 //  - Underfloor diffuser upwash ramp behind the rear axle
 //  - Smooth ground-plane reflection so vortices spread laterally along the asphalt rather than piercing the road
 // Infinite spatial resolution, 0 3D textures, 0 GPU compute passes, and batched low-churn ground height updates.
-import { gpu, texture, uniformBuffer, sampler } from '../gpu/device.js';
+import { gpu, texture, uniformBuffer } from '../gpu/device.js';
 
 const GN = 64;                    // ground map cells per side
 const GH = 2;                     // ground map cell size (m) -> 128 x 128 m coverage around camera
 const MAX_CARS = 20;              // matches race grid size
 const CAR_F = 28;                 // floats per AirCar in uniform buffer
-// Kept as exports for compatibility with any caller referencing legacy grid constants.
-const AIR_N = [128, 24, 128], AIR_H = 0.5, FAR_N = [96, 12, 96], FAR_H = 2, MIST_SCALE = 64;
 
 const WGSL_AIR = /* wgsl */`
 const GN = ${GN};
@@ -28,10 +26,8 @@ const GH = ${GH}.0;
 // b: x = body half width (m)
 struct AirCar { p: vec4f, f: vec4f, u: vec4f, r: vec4f, v: vec4f, k: vec4f, b: vec4f }
 struct AirU {
-  org: vec4f,      // camera/focus center xyz (for bounds checks), w = 1 once valid
-  prev: vec4f,     // unused xyz, w = dt
   wind: vec4f,     // ambient air velocity (m/s), w = active car count
-  prm: vec4f,      // x = diffuser sin(angle), y = wake decay length (m), z = time, w = 0
+  prm: vec4f,      // x = diffuser sin(angle), y = wake decay length (m), zw = 0
   gorg: vec4f,     // ground map's first cell (global xz, GH m cells), z = 1 when populated
   cars: array<AirCar, ${MAX_CARS}>,
 }
@@ -129,17 +125,32 @@ fn carHit(p: vec3f, q: ptr<function, vec3f>) -> i32 {
   return -1;
 }`;
 
-// No-op stub kept so legacy imports don't break during parallel branch cleanup.
-const WGSL_MIST = /* wgsl */`
-struct MistU { near: vec4f, far: vec4f }
-fn mistAt(p: vec3f) -> vec4f { return vec4f(0.0); }`;
+// Shared closed-cabin clip helpers for particles.js (u = 'pu') and rain.js (u = 'ru').
+const WGSL_CABIN = (u) => /* wgsl */`
+fn toCar(p: vec3f) -> vec3f {
+  return vec3f(dot(${u}.cab[0].xyz, p) + ${u}.cab[0].w, dot(${u}.cab[1].xyz, p) + ${u}.cab[1].w, dot(${u}.cab[2].xyz, p) + ${u}.cab[2].w);
+}
+fn outsideCabin(a: vec3f, b: vec3f) -> vec2f {
+  if (${u}.cabLo.w < 0.5) { return vec2f(0.0, 1.0); }
+  let la = toCar(a); let lb = toCar(b);
+  var s0 = 0.0; var s1 = 1.0;
+  for (var k = 0; k < 7; k++) {
+    var f0: f32; var f1: f32;
+    if (k < 3) { f0 = ${u}.cabLo[k] - la[k]; f1 = ${u}.cabLo[k] - lb[k]; }
+    else if (k < 6) { f0 = la[k - 3] - ${u}.cabHi[k - 3]; f1 = lb[k - 3] - ${u}.cabHi[k - 3]; }
+    else { f0 = dot(${u}.cabCut.xyz, la) + ${u}.cabCut.w; f1 = dot(${u}.cabCut.xyz, lb) + ${u}.cabCut.w; }
+    if (f0 > 0.0 && f1 > 0.0) { return vec2f(0.0, 1.0); }
+    if (f0 > 0.0) { s0 = max(s0, f0 / (f0 - f1)); } else if (f1 > 0.0) { s1 = min(s1, f0 / (f0 - f1)); }
+  }
+  if (s0 >= s1) { return vec2f(0.0, 1.0); }
+  return select(vec2f(s1, 1.0), vec2f(0.0, s0), s0 > 1.0 - s1);
+}`;
 
 class AirFlow {
   constructor() {
-    this.data = new Float32Array(20 + MAX_CARS * CAR_F);
+    this.data = new Float32Array(12 + MAX_CARS * CAR_F);
     this.cars = new Float32Array(MAX_CARS * CAR_F);
     this.carCount = 0;
-    this.org = [0, 0, 0];          // retained for game.js inBox() compatibility (AIR_H grid units)
     this.gorg = null;
     this.wind = [0, 0, 0];
     this.valid = false;
@@ -147,8 +158,6 @@ class AirFlow {
     this.hint = -1;
     this._q = {};
     this._scratch = new Float32Array(GN * GN * 2);
-    this._rowBuf = new Float32Array(GN * 2);
-    this._time = 0;
   }
 
   async init() {
@@ -156,11 +165,7 @@ class AirFlow {
     this.ground = texture('air-ground', 'rg32float', GN, GN, { usage: U.TEXTURE_BINDING | U.COPY_DST });
     this.groundView = this.ground.createView();
     this.ubo = uniformBuffer('air-u', this.data.byteLength);
-    this.sampler = sampler('linearRepeat');
   }
-
-  // Compatibility no-op (no 3D fluid solver)
-  _groups() {}
 
   // Update toroidal ground-height map (only newly exposed strips, batched with zero per-frame allocations).
   _ground(track, cx, cz) {
@@ -209,23 +214,14 @@ class AirFlow {
 
   update(dt, cam, focus, wind, track) {
     const cx = focus ? focus[0] + cam[3] * 10 : cam[0] + cam[3] * 22;
-    const cy = focus ? Math.min(focus[1], cam[1]) - 3 : cam[1] - 6;
     const cz = focus ? focus[2] + cam[4] * 10 : cam[2] + cam[4] * 22;
-    // Keep this.org updated in legacy AIR_H units so game.js inBox() classifies near vs far cars identically.
-    this.org[0] = Math.floor(cx / AIR_H) - (AIR_N[0] >> 1);
-    this.org[1] = Math.floor(cy / AIR_H);
-    this.org[2] = Math.floor(cz / AIR_H) - (AIR_N[2] >> 1);
     if (track) this._ground(track, cx, cz);
-    const stepDt = Math.min(Math.max(dt, 1e-4), 1 / 20);
-    this._time += stepDt;
     const u = this.data;
-    u[0] = cx; u[1] = cy; u[2] = cz; u[3] = 1;
-    u[4] = 0; u[5] = 0; u[6] = 0; u[7] = stepDt;
-    u[8] = wind[0]; u[9] = wind[1]; u[10] = wind[2]; u[11] = this.carCount;
-    u[12] = Math.sin(17 * Math.PI / 180); u[13] = 28.0; u[14] = this._time; u[15] = 0;
-    u[16] = this.gorg ? this.gorg[0] : 0; u[17] = this.gorg ? this.gorg[1] : 0; u[18] = track ? 1 : 0; u[19] = 0;
-    if (this.carCount > 0) u.set(this.cars.subarray(0, this.carCount * CAR_F), 20);
-    gpu.device.queue.writeBuffer(this.ubo, 0, u, 0, 20 + this.carCount * CAR_F);
+    u[0] = wind[0]; u[1] = wind[1]; u[2] = wind[2]; u[3] = this.carCount;
+    u[4] = Math.sin(17 * Math.PI / 180); u[5] = 28.0; u[6] = 0; u[7] = 0;
+    u[8] = this.gorg ? this.gorg[0] : 0; u[9] = this.gorg ? this.gorg[1] : 0; u[10] = track ? 1 : 0; u[11] = 0;
+    if (this.carCount > 0) u.set(this.cars.subarray(0, this.carCount * CAR_F), 12);
+    gpu.device.queue.writeBuffer(this.ubo, 0, u, 0, 12 + this.carCount * CAR_F);
     this.wind[0] = wind[0]; this.wind[1] = wind[1]; this.wind[2] = wind[2];
     this.valid = true;
     this.reset = false;
@@ -251,9 +247,6 @@ class AirFlow {
     }
     this.carCount = n;
   }
-
-  // Zero GPU compute passes required — analytic wake evaluated directly in particle/rain shaders!
-  run() {}
 }
 
-export { AirFlow, WGSL_AIR, WGSL_MIST, AIR_N, AIR_H, FAR_N, FAR_H, MIST_SCALE, MAX_CARS, CAR_F };
+export { AirFlow, WGSL_AIR, WGSL_CABIN, MAX_CARS, CAR_F };

@@ -1,6 +1,6 @@
 // Focusable menu widget, controls legend, word-mark, evening sun dial, and contour-map backdrop.
 import { clamp } from '../core/math.js';
-import { sunElevDeg, isClock, hoursOf } from '../core/sun.js';
+import { sunElevDeg, isClock } from '../core/sun.js';
 import { SETTINGS_SCHEMA, DASH, el } from './settings.js';
 
 let uid = 0;
@@ -24,8 +24,6 @@ function placeSun(c, t) {
   c.setAttribute('cy', (4.5 + 26.25 * p).toFixed(1));
   if (el0 < -0.6) { c.setAttribute('fill', 'none'); c.setAttribute('stroke', '#9fd8ff'); c.setAttribute('stroke-width', '1.4'); }
   else { c.setAttribute('fill', el0 > 15 ? '#fff1c9' : el0 > 4 ? '#ffd98a' : '#ff8a5b'); c.removeAttribute('stroke'); }
-  if (isClock(t)) return hoursOf(t) < 10.5 ? 'Morning' : hoursOf(t) < 15 ? 'Midday' : 'Afternoon';
-  return el0 > 16 ? 'Afternoon' : el0 > 4 ? 'Golden hour' : el0 > -1 ? 'Sunset' : el0 > -12 ? 'Blue hour' : 'Night';
 }
 
 function buildLegend() {

@@ -1,6 +1,5 @@
 // The embedded car models (src/world/cars/*.js) and their decoder. tools/import_car.py writes a car file from an FBX.
-import { base64Bytes, inflateRaw } from '../core/binary.js';
-import { readMeshIndices } from './meshindices.js';
+import { base64Bytes, inflateRaw, readMeshIndices } from '../core/binary.js';
 import { ZONE } from './carslot.js';
 import { CAR_FERRARI_SF26 } from './cars/ferrari_sf26.js';
 import { CAR_FERRARI_499P } from './cars/ferrari_499p.js';

@@ -10,7 +10,6 @@ const clamp = (x, a, b) => (x < a ? a : x > b ? b : x);
 const saturate = (x) => (x < 0 ? 0 : x > 1 ? 1 : x);
 const lerp = (a, b, t) => a + (b - a) * t;
 const smoothstep = (a, b, x) => { const t = saturate((x - a) / (b - a)); return t * t * (3 - 2 * t); };
-const sign = (x) => (x > 0 ? 1 : x < 0 ? -1 : 0);
 const mod = (x, m) => ((x % m) + m) % m;
 const wrapAngle = (a) => { a = (a + PI) % TAU; if (a < 0) a += TAU; return a - PI; };
 // Frame-rate independent exponential approach: moves `a` toward `b` with time constant ~1/rate.
@@ -145,19 +144,18 @@ const m4 = {
 // ---------------------------------------------------------------- frustum (for CPU culling)
 // Extracts 5 planes (left, right, bottom, top, near) from a view-projection matrix; the far plane is at infinity.
 // Each plane is (nx, ny, nz, d) with the normal pointing inside.
+function _setPlane(out, i, a, b, c, d) {
+  const l = Math.hypot(a, b, c) || 1;
+  out[i] = a / l; out[i + 1] = b / l; out[i + 2] = c / l; out[i + 3] = d / l;
+}
 function frustumPlanes(out, vp) {
-  const rows = (r) => [vp[r], vp[4 + r], vp[8 + r], vp[12 + r]];
-  const r0 = rows(0), r1 = rows(1), r2 = rows(2), r3 = rows(3);
-  const set = (i, a, b, c, d) => {
-    const l = Math.hypot(a, b, c) || 1;
-    out[i * 4] = a / l; out[i * 4 + 1] = b / l; out[i * 4 + 2] = c / l; out[i * 4 + 3] = d / l;
-  };
-  set(0, r3[0] + r0[0], r3[1] + r0[1], r3[2] + r0[2], r3[3] + r0[3]);
-  set(1, r3[0] - r0[0], r3[1] - r0[1], r3[2] - r0[2], r3[3] - r0[3]);
-  set(2, r3[0] + r1[0], r3[1] + r1[1], r3[2] + r1[2], r3[3] + r1[3]);
-  set(3, r3[0] - r1[0], r3[1] - r1[1], r3[2] - r1[2], r3[3] - r1[3]);
+  const w0 = vp[3], w1 = vp[7], w2 = vp[11], w3 = vp[15];
+  _setPlane(out, 0, w0 + vp[0], w1 + vp[4], w2 + vp[8], w3 + vp[12]);
+  _setPlane(out, 4, w0 - vp[0], w1 - vp[4], w2 - vp[8], w3 - vp[12]);
+  _setPlane(out, 8, w0 + vp[1], w1 + vp[5], w2 + vp[9], w3 + vp[13]);
+  _setPlane(out, 12, w0 - vp[1], w1 - vp[5], w2 - vp[9], w3 - vp[13]);
   // reversed-Z near plane: clip.z <= clip.w
-  set(4, r3[0] - r2[0], r3[1] - r2[1], r3[2] - r2[2], r3[3] - r2[3]);
+  _setPlane(out, 16, w0 - vp[2], w1 - vp[6], w2 - vp[10], w3 - vp[14]);
   return out;
 }
 function sphereInFrustum(planes, count, x, y, z, r) {
@@ -192,4 +190,4 @@ function hash2(x, y) {
   return ((h ^ (h >>> 16)) >>> 0) / 4294967296;
 }
 
-export { PI, TAU, DEG, clamp, saturate, lerp, smoothstep, sign, mod, wrapAngle, damp, srgbHex, boxSmooth, v3, quat, m4, frustumPlanes, sphereInFrustum, aabbInFrustum, mulberry32, hash2 };
+export { PI, TAU, DEG, clamp, saturate, lerp, smoothstep, mod, wrapAngle, damp, srgbHex, boxSmooth, v3, quat, m4, frustumPlanes, sphereInFrustum, aabbInFrustum, mulberry32, hash2 };

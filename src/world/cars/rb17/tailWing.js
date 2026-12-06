@@ -142,10 +142,12 @@ function blade(mesh, rail, section, from, to, { shape, near = null, fine = 0.012
 // forward, with a round edge along the bottom of the slot and down its own front. Both are heights over one sheet, so the
 // plate is flush with the blade (003, 004, 006).
 const FOOT_TOP = 0.2002;
-const FOOT_EDGE = AFT.filter(r => r[2] <= 0.2211 && r[1] > 0.9).map(r => r.slice(0, 3));
 const footNose = h => [2.1243 + (h - FOOT_TOP) * 0.208, 0.9819 + (h - FOOT_TOP) * 0.0635];
 const footTail = h => [2.2637 + (h - FOOT_TOP) * 0.322, 1.0069 + (h - FOOT_TOP) * 0.037];
+let _footEdge = null;
+const footEdge = () => _footEdge ??= AFT.filter(r => r[2] <= 0.2211 && r[1] > 0.9).map(r => r.slice(0, 3));
 function footRing(section, le, te, scale, closing, bow) {
+  const FOOT_EDGE = footEdge();
   const nose = section.reduce((b, p, i) => (p[0] < section[b][0] ? i : b), 0);
   const side = pts => pchipPts(pts.map(([x, y]) => [x, y]).sort((a, b) => a[0] - b[0]).filter((q, i, all) => i === 0 || q[0] > all[i - 1][0] + 1e-5));
   const body = section.filter(([x]) => x < 0.97);
@@ -173,8 +175,8 @@ function footRing(section, le, te, scale, closing, bow) {
     // soft maximum of blade and plate
     const k = 0.0011, a = Math.abs(off), b = Math.abs(plate), m = Math.max(k - Math.abs(a - b), 0) / k;
     const thick = keep > 0 ? Math.max(a, b) + m * m * k / 4 * round : a;
-    const along = bow * Math.sin(Math.PI * clamp(x, 0, 1) ** 1.05), own = x >= 0.97 ? lerp(w, p[1], 0) : w;
-    return [p[0], own + (up ? 1 : -1) * (x >= 0.97 ? (up ? off : -off) : thick) * lerp(0.02, 1, closing), p[2] + along];
+    const along = bow * Math.sin(Math.PI * clamp(x, 0, 1) ** 1.05);
+    return [p[0], w + (up ? 1 : -1) * (x >= 0.97 ? (up ? off : -off) : thick) * lerp(0.02, 1, closing), p[2] + along];
   });
 }
 
@@ -195,8 +197,8 @@ function addFoils(mesh) {
   // The fixed foil runs into the plate of the foot and ends inside it.
   const foreShape = ({ le }) => ({ scale: lerp(1, 0.8, sstep5(0.84, 1.0, le[1])) * lerp(0.42, 1, sstep5(0.152, 0.172, le[2])) });
   const stop = w => {
-    let a = 0, b = end;
-    for (let k = 0; k < 40; k++) { const m = (a + b) / 2; if (aftRail.at(m).te[1] < w) a = m; else b = m; if (m > 1.2) b = m; }
+    let a = 0, b = Math.min(end, 1.2);
+    for (let k = 0; k < 40; k++) { const m = (a + b) / 2; if (aftRail.at(m).te[1] < w) a = m; else b = m; }
     return (a + b) / 2;
   };
   // The joint between the moving foil and its fixed ends is spanwise of the outer supports.
@@ -234,8 +236,8 @@ const BEAM_TOP = [[0.12, 0.0054], [0.22, 0.0046], [0.38, 0.0026], [0.55, -0.0008
 const BEAM_BELLY = [[0.986, -0.0300], [0.95, -0.0366], [0.88, -0.0405], [0.76, -0.0417], [0.60, -0.0398], [0.42, -0.0356],
   [0.22, -0.0303], [0.105, -0.0270]];
 const LEDGE_END = [[-0.0120, -0.0262], [-0.0100, -0.0254], [-0.0088, -0.0240], [-0.0078, -0.0220], [-0.0066, -0.0185]];
-const beamChord = pchipPts([[0.62, 0.136], [0.721, 0.142], [0.762, 0.1465], [0.826, 0.1524], [0.888, 0.1556], [0.955, 0.159], [1.0, 0.161]]);
 function addBeam(mesh) {
+  const beamChord = pchipPts([[0.62, 0.136], [0.721, 0.142], [0.762, 0.1465], [0.826, 0.1524], [0.888, 0.1556], [0.955, 0.159], [1.0, 0.161]]);
   const outline = [...BEAM_TOP, [1, -0.0240], ...BEAM_BELLY], d = [0];
   for (let i = 1; i < outline.length; i++) {
     d.push(d[i - 1] + Math.hypot((outline[i][0] - outline[i - 1][0]) * 0.15, outline[i][1] - outline[i - 1][1]));
@@ -359,20 +361,19 @@ function addInnerPylon(mesh) {
 // Outer support: a thin blade that springs from a leaf-shaped pad on the rear fender, carries the fixed foil and runs on over
 // it as a low fin to the moving one. Plan of the pad and the fin from 005, the heights from 004, the pad's tip and the
 // tail edge from 007 and 009.
-const LEAF_IN = pchipPts([[2.0642, .7932], [2.0645, .7900], [2.0650, .7882], [2.0660, .7855], [2.0680, .7820], [2.0706, .7787], [2.0750, .7750], [2.0808, .7721], [2.0953, .7702], [2.1099, .7716], [2.1274, .7766],
-  [2.1451, .7842], [2.1569, .7902], [2.1674, .7972], [2.1744, .8052], [2.1785, .8120], [2.1802, .8146]]);
-const LEAF_OUT = pchipPts([[2.0642, .7936], [2.0648, .7960], [2.0655, .7978], [2.0668, .8002], [2.0690, .8039], [2.0722, .8082], [2.0808, .8170], [2.0953, .8250], [2.1129, .8297], [2.1305, .8315],
-  [2.1450, .8304], [2.1540, .8283], [2.1650, .8248], [2.1730, .8205], [2.1780, .8168], [2.1802, .8146]]);
-const FIN_LINE = pchipPts([[2.0635, .7900], [2.0942, .7952], [2.1114, .7990], [2.1265, .8023], [2.1436, .8060], [2.1608, .8099], [2.1835, .8152], [2.2201, .8243],
-  [2.2619, .8345], [2.2940, .8432], [2.3290, .8520]]);
-const FIN_TOP = pchipPts([[2.0900, .6740], [2.0942, .6800], [2.1020, .6835], [2.1114, .6885], [2.1190, .6955], [2.1265, .7030], [2.1350, .7105], [2.1436, .7158], [2.1608, .7202],
-  [2.1835, .7216], [2.2201, .7225], [2.2619, .7230], [2.2940, .7246], [2.3290, .7284]]);
-// Tail edge of the blade by height; past the fixed foil the fin's lower edge by station.
-const BLADE_TAIL = pchipPts([[.6200, 2.1803], [.6260, 2.1808], [.6320, 2.1822], [.6423, 2.1850], [.6560, 2.1882], [.6662, 2.1925], [.6733, 2.2000], [.6800, 2.2090], [.6870, 2.2220]]);
-const FIN_UNDER = pchipPts([[2.2220, .6860], [2.2400, .6815], [2.2520, .6790], [2.2620, .6800], [2.2668, .6840], [2.2700, .6870], [2.2740, .6935], [2.2790, .7010], [2.2900, .7080], [2.3290, .7230]]);
-const FIN_AFT = pchipPts([[.6800, 2.2620], [.6840, 2.2668], [.6870, 2.2700], [.6935, 2.2740], [.7010, 2.2790], [.7080, 2.2900]]);
-const FOIL_BELLY = pchipPts([[2.1500, .7150], [2.1870, .7025], [2.1950, .6940], [2.2000, .6910], [2.2100, .6845], [2.2200, .6790], [2.2500, .6770], [2.2640, .6800], [2.3300, .6800]]); // at the blade
 function addOuterSupport(mesh) {
+  const LEAF_IN = pchipPts([[2.0642, .7932], [2.0645, .7900], [2.0650, .7882], [2.0660, .7855], [2.0680, .7820], [2.0706, .7787], [2.0750, .7750], [2.0808, .7721], [2.0953, .7702], [2.1099, .7716], [2.1274, .7766],
+    [2.1451, .7842], [2.1569, .7902], [2.1674, .7972], [2.1744, .8052], [2.1785, .8120], [2.1802, .8146]]);
+  const LEAF_OUT = pchipPts([[2.0642, .7936], [2.0648, .7960], [2.0655, .7978], [2.0668, .8002], [2.0690, .8039], [2.0722, .8082], [2.0808, .8170], [2.0953, .8250], [2.1129, .8297], [2.1305, .8315],
+    [2.1450, .8304], [2.1540, .8283], [2.1650, .8248], [2.1730, .8205], [2.1780, .8168], [2.1802, .8146]]);
+  const FIN_LINE = pchipPts([[2.0635, .7900], [2.0942, .7952], [2.1114, .7990], [2.1265, .8023], [2.1436, .8060], [2.1608, .8099], [2.1835, .8152], [2.2201, .8243],
+    [2.2619, .8345], [2.2940, .8432], [2.3290, .8520]]);
+  const FIN_TOP = pchipPts([[2.0900, .6740], [2.0942, .6800], [2.1020, .6835], [2.1114, .6885], [2.1190, .6955], [2.1265, .7030], [2.1350, .7105], [2.1436, .7158], [2.1608, .7202],
+    [2.1835, .7216], [2.2201, .7225], [2.2619, .7230], [2.2940, .7246], [2.3290, .7284]]);
+  const BLADE_TAIL = pchipPts([[.6200, 2.1803], [.6260, 2.1808], [.6320, 2.1822], [.6423, 2.1850], [.6560, 2.1882], [.6662, 2.1925], [.6733, 2.2000], [.6800, 2.2090], [.6870, 2.2220]]);
+  const FIN_UNDER = pchipPts([[2.2220, .6860], [2.2400, .6815], [2.2520, .6790], [2.2620, .6800], [2.2668, .6840], [2.2700, .6870], [2.2740, .6935], [2.2790, .7010], [2.2900, .7080], [2.3290, .7230]]);
+  const FIN_AFT = pchipPts([[.6800, 2.2620], [.6840, 2.2668], [.6870, 2.2700], [.6935, 2.2740], [.7010, 2.2790], [.7080, 2.2900]]);
+  const FOIL_BELLY = pchipPts([[2.1500, .7150], [2.1870, .7025], [2.1950, .6940], [2.2000, .6910], [2.2100, .6845], [2.2200, .6790], [2.2500, .6770], [2.2640, .6800], [2.3300, .6800]]);
   const skin = (s, w) => skinHeight(Math.min(s, 2.185), w);
   // Station where the crown is as high over the skin as the pad's hollow reaches at the nose.
   const soft0 = .0300;
@@ -421,7 +422,7 @@ function addOuterSupport(mesh) {
   const rings = rows.map(([x, lift]) => around.map(({ o, wall: top, p }) => {
     const s = lerp(o[0], top[0], x), w = lerp(o[1], top[1], x), base = skin(Math.min(s, 2.1830), w);
     if (lift !== null) return [s, w, base + lift];
-    const y = 1 - (1 - x ** p) ** (1 / p);
+    const y = 1 - Math.max(0, 1 - x ** p) ** (1 / p);
     return [s, w, lerp(base + lip, top[2], y)];
   }));
   emitWing(mesh, rings.map(r => ({ ring: r, te: r[0], le: r[as.length - 1] })), { zone: ZONE.CARBON, capStart: false, capEnd: false });
@@ -468,7 +469,7 @@ function addStay(mesh) {
     const z = Math.sign(j) * halfH * Math.sin(Math.abs(j) * Math.PI / 2), h = H + z, over = Math.max(0, Math.abs(z) - (halfH - corner));
     const s0 = front + corner - Math.sqrt(Math.max(0, corner * corner - over * over)), s1 = rimS(h);
     const edge = Math.sqrt(Math.max(0, 1 - Math.max(0, (Math.abs(z) - halfH + .0012) / .0012) ** 2)), path = [];
-    const face = onFlank(lerp(s0, s1, .5), h), aft = onFlank(s1 - .0006, h), n = face.n, inward = vScale(aft.n, -1);
+    const aft = onFlank(s1 - .0006, h), inward = vScale(aft.n, -1);
     const fs = [0, .012, .035, .1, .3, .6, 1];
     for (const f of fs) {
       const s = lerp(s0, s1 - .0012, f), q = onFlank(s, h), e = Math.min(1, f / .035);

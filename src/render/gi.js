@@ -4,8 +4,8 @@
 //   Low, Medium and High: read from the probe volume around the camera (ddgi.js), written straight to `final`.
 //   Ultra: traced by the reflection tracer (ssr.js runGI, into quarter-res `raw`), then denoised via true multi-pass
 //   SVGF (Schied et al., HPG 2017): symmetric tight quarter-to-half bilateral gather, normal/depth/velocity-aware
-//   temporal accumulation (zero-copy ping-pong), and a 3-pass 3x3 B3-spline à-trous filter (strides 1 -> 2 -> 4) with
-//   variance propagation.
+//   temporal accumulation (zero-copy ping-pong), and a 4- or 5-pass 3x3 B3-spline à-trous filter (strides 1 -> 2 -> 4
+//   -> 8 [-> 16]) with variance propagation. Every spatial weight stops at the surface's plane, not at view depth.
 // Output `view` (half resolution): rgb = pre-exposed irradiance / pi, a = view depth (negative for probe light,
 // positive for traced light, 0 where nothing was computed).
 import { gpu, texture, uniformBuffer, sampler, bindGroup, entryBindGroup, computePassPipeline, dispatch2D, clearTextures } from '../gpu/device.js';
@@ -16,6 +16,19 @@ const WGSL_GI_U = /* wgsl */`
 struct GiU {
   p0: vec4f,       // x = least temporal blend (1 = reset), y = history clamp (sigmas), z = blend at speed, w = max history frames
   p1: vec4f,       // x = 1 when velPrevTex is real previous-frame velocity
+}`;
+
+// Edge stop by distance from the centre texel's tangent plane, not by view depth: on the road ahead of a car the view
+// depth of neighbouring texels differs by several per cent a texel (the surface is seen at a grazing angle), so a
+// depth test narrowed every filter there to a horizontal line and left the noise standing; the points are all in one
+// plane. The tolerance grows with the distance between the two points, since the normal is a shading normal (bumped by
+// the asphalt's grain), and with range.
+const WGSL_GI_PLANE = /* wgsl */`
+// camera-relative position of full-resolution pixel pix at view depth z
+fn relPos(pix: vec2i, z: f32) -> vec3f { return viewRay((vec2f(pix) + 0.5) * view.size.zw) * z; }
+fn planeWeight(p0: vec3f, n0: vec3f, z0: f32, p: vec3f) -> f32 {
+  let d = p - p0;
+  return exp(-abs(dot(n0, d)) / (0.006 * max(z0, 0.1) + 0.06 * length(d)));
 }`;
 
 const DENOISE_CS = /* wgsl */`
@@ -35,6 +48,8 @@ ${WGSL_GI_U}
 @group(0) @binding(10) var prevNTex: texture_2d<u32>;     // last frame's packed octahedral normal (pack2x16snorm)
 @group(0) @binding(11) var nOut: texture_storage_2d<r32uint, write>;
 @group(0) @binding(12) var velPrevTex: texture_2d<f32>;   // last resolved frame's motion vectors
+${WGSL_VIEW_RAY}
+${WGSL_GI_PLANE}
 ${WGSL_TEMPORAL}
 // The texel of each 2 x 2 block of the half-resolution grid that the tracer took this frame (ssr.js giOffset).
 fn giOffset() -> vec2i {
@@ -96,6 +111,7 @@ fn historyAt(pix: vec2i, od: vec2i, z: f32, n0: vec3f, vel: vec2f, puv: vec2f) -
   let isTraced = evenX && evenY;
   let k0 = vec2i(floor(vec2f(rel) * 0.5));
   let x0 = select(0, -1, evenX); let y0 = select(0, -1, evenY);
+  let p0 = relPos(pix, z);
 
   var sum = vec3f(0.0); var wsum = 0.0;
   var m1 = vec3f(0.0); var m2 = vec3f(0.0); var l1 = 0.0; var l2 = 0.0; var sw = 0.0;
@@ -109,9 +125,10 @@ fn historyAt(pix: vec2i, od: vec2i, z: f32, n0: vec3f, vel: vec2f, puv: vec2f) -
     if (t.a <= 0.0) { continue; }
     let hp = k * 2 + off;
     let dq = vec2f(hp - q);
-    let nk = octDecode(textureLoad(gNormal, min(hp * 2, full), 0).xy);
+    let fp = min(hp * 2, full);
+    let nk = octDecode(textureLoad(gNormal, fp, 0).xy);
     let wn = pow(sat(dot(nk, n0)), 8.0);
-    let wz = exp(-abs(t.a - z) / (max(z, 0.1) * 0.04));
+    let wz = planeWeight(p0, n0, z, relPos(fp, t.a));
     let wt = wn * wz;
     let wd = exp(-0.35 * dot(dq, dq)) * wt;
     let lt = luma(t.rgb);
@@ -240,21 +257,24 @@ ${WGSL_DDGI_SAMPLE}
   textureStore(outTex, q0, vec4f(hdr3(max(E, vec3f(0.0)) * view.preExp.x), -zv));
 }`;
 
-// True multi-pass 3x3 B3-spline SVGF à-trous wavelet filter (strides 1 -> 2 -> 4, Schied et al. HPG 2017):
-//   - Pass 0 (step = 1): reads hist[cur] + depth/normal-masked 3x3 variance prefilter from mom[cur], writes (rgb, var) to atA.
-//   - Pass 1 (step = 2): reads atA (rgb, var) + hist[cur].a (z), propagates variance, writes (rgb, var) to atB.
-//   - Pass 2 (step = 4): reads atB (rgb, var) + hist[cur].a (z), writes final (rgb, +z) to atA (gi.view).
-// 3x3x3 = 27 taps total covering +-7 half-res texels (28x28 full-res px) with zero parity-sublattice checkerboard holes.
+// Multi-pass 3x3 B3-spline SVGF à-trous wavelet filter (strides 1 -> 2 -> 4 -> 8 [-> 16], Schied et al. HPG 2017):
+//   - Pass 0 (step = 1): reads hist[cur] + plane/normal-masked 3x3 variance prefilter from mom[cur], writes (rgb, var).
+//   - The passes between read (rgb, var) + hist[cur].a (z), propagate the variance and write (rgb, var).
+//   - The last pass writes (rgb, +z) to `final` (gi.view).
+// Four passes reach +-15 half-res texels, five +-31 (GI.resize picks by resolution: the footprint is a share of the
+// screen, so the same light is as smooth at 4K as at 1080p), with no holes: every stride doubles the last.
 const ATROUS_CS = /* wgsl */`
 ${WGSL_VIEW}
 ${WGSL_COMMON}
 @group(0) @binding(0) var<uniform> view: View;
-@group(0) @binding(1) var<uniform> atu: vec4f;           // x = stride (1, 2, 4), y = pass index (0, 1, 2)
+@group(0) @binding(1) var<uniform> atu: vec4f;           // x = stride (1, 2, 4, ...), y = pass index, z = 1 on the last pass
 @group(0) @binding(2) var src: texture_2d<f32>;          // pass 0: (rgb, z), pass 1/2: (rgb, variance)
 @group(0) @binding(3) var depthSrc: texture_2d<f32>;     // temporal output holding view depth z in .a
 @group(0) @binding(4) var gNormal: texture_2d<f32>;
 @group(0) @binding(5) var mom: texture_2d<f32>;          // pass 0: z = historyLen, a = variance (pre-exposed)
 @group(0) @binding(6) var outTex: texture_storage_2d<rgba16float, write>;
+${WGSL_VIEW_RAY}
+${WGSL_GI_PLANE}
 @compute @workgroup_size(8, 8) fn atrous(@builtin(global_invocation_id) id: vec3u) {
   let od = vec2i(textureDimensions(outTex));
   let q = vec2i(id.xy);
@@ -267,6 +287,7 @@ ${WGSL_COMMON}
   let step = i32(atu.x);
   let passIdx = i32(atu.y);
   let l0 = luma(c0.rgb);
+  let p0 = relPos(min(q * 2, full), z0);
 
   // Variance at center: on pass 0, depth- and normal-masked 3x3 Gaussian prefilter (ignoring sky / silhouette edges);
   // on passes 1 and 2, the propagated variance carried in src.a.
@@ -279,7 +300,7 @@ ${WGSL_COMMON}
       let mp = textureLoad(mom, p, 0);
       if (mp.z <= 0.0) { continue; }
       let zp = textureLoad(depthSrc, p, 0).a;
-      if (zp <= 0.0 || abs(zp - z0) > z0 * 0.05) { continue; }
+      if (zp <= 0.0 || planeWeight(p0, n0, z0, relPos(min(p * 2, full), zp)) < 0.2) { continue; }
       let np = octDecode(textureLoad(gNormal, min(p * 2, full), 0).xy);
       if (dot(np, n0) < 0.85) { continue; }
       let w = select(0.5, 1.0, x == 0) * select(0.5, 1.0, y == 0);
@@ -289,7 +310,6 @@ ${WGSL_COMMON}
   }
 
   let invSigL = 1.0 / (4.0 * sqrt(max(v0, 0.0)) + 0.0008 * (0.15 + l0));
-  let invSigZ = 1.0 / (max(z0, 0.1) * 0.03 * f32(step));
   // 3x3 B3-spline kernel [1/4, 1/2, 1/4]
   var sum = c0.rgb * 0.25;
   var wsum = 0.25;
@@ -304,7 +324,7 @@ ${WGSL_COMMON}
     let np = octDecode(textureLoad(gNormal, min(p * 2, full), 0).xy);
     let kw = select(0.25, 0.5, x == 0) * select(0.25, 0.5, y == 0);
     let wn = pow(sat(dot(np, n0)), 16.0);
-    let wz = exp(-abs(zp - z0) * invSigZ);
+    let wz = planeWeight(p0, n0, z0, relPos(min(p * 2, full), zp));
     let wl = exp(-abs(luma(t.rgb) - l0) * invSigL);
     let w = kw * wn * wz * wl;
     let vp = select(t.a, textureLoad(mom, p, 0).a, passIdx == 0);
@@ -312,7 +332,7 @@ ${WGSL_COMMON}
   } }
   let res = hdr3(max(sum / max(wsum, 1e-6), vec3f(0.0)));
   let vOut = min(vsum / max(wsum * wsum, 1e-12), 6.0e4);
-  textureStore(outTex, q, vec4f(res, select(vOut, z0, passIdx == 2)));
+  textureStore(outTex, q, vec4f(res, select(vOut, z0, atu.z > 0.5)));
 }`;
 
 class GI {
@@ -327,12 +347,14 @@ class GI {
       computePassPipeline('gi-probes', PROBE_CS, 'probes'),
     ]);
     this.ubo = uniformBuffer('gi', 32);
-    // Static uniform buffers for the 3 à-trous passes (strides 1, 2, 4) — uploaded once at init.
-    this.atUbos = [1, 2, 4].map((step, idx) => {
-      const b = uniformBuffer('gi-atrous-' + step, 16);
-      gpu.device.queue.writeBuffer(b, 0, new Float32Array([step, idx, 0, 0]));
+    // Static uniform buffers for the à-trous passes (strides 1, 2, 4, 8 and 16; a last-pass variant of the final two,
+    // as either may end the chain: resize()) — uploaded once at init.
+    const atUbo = (step, idx, last) => {
+      const b = uniformBuffer('gi-atrous-' + step + (last ? '-last' : ''), 16);
+      gpu.device.queue.writeBuffer(b, 0, new Float32Array([step, idx, last, 0]));
       return b;
-    });
+    };
+    this.atUbos = [1, 2, 4, 8, 16].map((step, idx) => [atUbo(step, idx, 0), atUbo(step, idx, 1)]);
     this._dummyView = texture('gi-dummy', 'rgba16float', 1, 1, { usage: GPUTextureUsage.TEXTURE_BINDING }).createView();
     this.view = this.specView = this._dummyView;
   }
@@ -405,12 +427,14 @@ class GI {
         depthView, normalView, this.mom[prev], this.mom[cur], this.prevN[prev], this.prevN[cur], vh,
       ], 'gi-denoise'));
     });
-    // gAtrous[cur][pass]: 3-pass B3-spline à-trous (1 -> 2 -> 4) from hist[cur] -> final -> atB -> final.
-    this.gAtrous = [0, 1].map((cur) => [
-      bindGroup(this.pAtrous, 0, [viewUbo, this.atUbos[0], this.hist[cur], this.hist[cur], normalView, this.mom[cur], this.final], 'gi-atrous-1'),
-      bindGroup(this.pAtrous, 0, [viewUbo, this.atUbos[1], this.final, this.hist[cur], normalView, this.mom[cur], this.atB], 'gi-atrous-2'),
-      bindGroup(this.pAtrous, 0, [viewUbo, this.atUbos[2], this.atB, this.hist[cur], normalView, this.mom[cur], this.final], 'gi-atrous-4'),
-    ]);
+    // gAtrous[cur][pass]: B3-spline à-trous from hist[cur], ping-ponging between `final` and atB so that the last
+    // pass lands in `final`. Five passes from 1440p up (a half-resolution grid of 700 rows or more), four below.
+    const passes = this.passes = this.hh >= 700 ? 5 : 4;
+    this.gAtrous = [0, 1].map((cur) => Array.from({ length: passes }, (_, i) => {
+      const dst = (passes - 1 - i) % 2 === 0 ? this.final : this.atB;
+      const src = i === 0 ? this.hist[cur] : dst === this.final ? this.atB : this.final;
+      return bindGroup(this.pAtrous, 0, [viewUbo, this.atUbos[i][i === passes - 1 ? 1 : 0], src, this.hist[cur], normalView, this.mom[cur], dst], 'gi-atrous-' + (1 << i));
+    }));
     this.bindProbes();
   }
   setWorld(irrSkyView) {
@@ -463,9 +487,7 @@ class GI {
     const li = this._hasVelHist ? (latest & 1) : 0;
     const c = enc.beginComputePass({ label: 'gi' });
     dispatch2D(c, this.pDenoise, this.gDenoise[cur][li], this.hw, this.hh);
-    dispatch2D(c, this.pAtrous, this.gAtrous[cur][0], this.hw, this.hh);
-    dispatch2D(c, this.pAtrous, this.gAtrous[cur][1], this.hw, this.hh);
-    dispatch2D(c, this.pAtrous, this.gAtrous[cur][2], this.hw, this.hh);
+    for (const g of this.gAtrous[cur]) dispatch2D(c, this.pAtrous, g, this.hw, this.hh);
     c.end();
   }
 }

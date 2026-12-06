@@ -150,9 +150,9 @@ const ZONE = {
   REARVIEW: 25,    // the screen of a rear-view camera (render/mirrors.js shows the camera's picture on it)
 };
 // The optics of a model's mirrors (CarModel.mirrorOptics, OPTIONAL; without it every ZONE.MIRROR face is flat):
-//   [{ box: [[x0,y0,z0], [x1,y1,z1]], radius: [Ru, Rv], camera }]  the entry whose MODEL-frame box holds a mirror
-//   face's centre gives that face its convexity (Ru across it, Rv up it, m; Infinity = flat), or, on a REARVIEW face,
-//   its camera: { pos: [x,y,z], hfov (deg), lcd: [w, h] (pixels), active: [w, h] (m), nits (peak cd/m2), contrast }.
+//   [{ box: [[x0,y0,z0], [x1,y1,z1]], radius: [Ru, Rv], turn, camera }]  the entry whose MODEL-frame box holds a mirror
+//   face's centre gives that face its convexity (Ru across it, Rv up it, m; Infinity = flat), optional yaw `turn` (deg),
+//   or, on a REARVIEW face, its camera: { pos: [x,y,z], hfov (deg), lcd: [w, h] (pixels), active: [w, h] (m), nits (peak cd/m2), contrast }.
 
 const TAU = Math.PI * 2;
 const sstep = (a, b, x) => { const t = Math.min(1, Math.max(0, (x - a) / (b - a))); return t * t * (3 - 2 * t); };
@@ -434,14 +434,14 @@ function buildStandInCar() {
   };
 }
 
-let current = null;
-function getCarModel() { return current || (current = buildStandInCar()); }
-// The stand-in as a selectable car (the only model with a cockpit, a steering-wheel display and shift lights so far).
+let current = null, standIn = null;
+function getCarModel() { return current || (current = standIn || (standIn = buildStandInCar())); }
+// The procedural stand-in as a selectable car.
 const PROTOTYPE = { id: 'prototype', name: 'Alpenglow Prototype', shortName: 'Prototype', primary: '#d8d2c4', accent: '#ff8a5b', pattern: 1 };
 function prototypeCar() {
-  const m = current || buildStandInCar();
-  for (const k in PROTOTYPE) if (k === 'id' || m[k] === undefined) m[k] = PROTOTYPE[k];
-  return m;
+  if (!standIn) standIn = buildStandInCar();
+  for (const k in PROTOTYPE) if (k === 'id' || standIn[k] === undefined) standIn[k] = PROTOTYPE[k];
+  return standIn;
 }
 function setCarModels(models) { if (models && models.length) current = models[0]; }
 

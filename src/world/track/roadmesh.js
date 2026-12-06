@@ -3,11 +3,9 @@
 // Materials are resolved per pixel from track coordinates (uv = s, d) and a small per-metre data texture,
 // so zone borders stay crisp at any distance.
 import { gpu, shader, renderPipeline, uniformBuffer, sampler, dataTexture, halfArray } from '../../gpu/device.js';
-import { WGSL_VIEW, WGSL_COMMON, WGSL_GBUFFER, WGSL_FRAME_BINDINGS, WGSL_LAYERS, frameBindGroupLayout, gbufferTargets, DEPTH_MAIN, VERTEX_LAYOUT, MODEL } from '../../render/common.js';
-import { MeshBuilder } from '../../render/mesh.js';
+import { WGSL_VIEW, WGSL_COMMON, WGSL_GBUFFER, WGSL_FRAME_BINDINGS, WGSL_LAYERS, WGSL_RAIN_RINGS, MeshBuilder, frameBindGroupLayout, gbufferTargets, DEPTH_MAIN, VERTEX_LAYOUT, MODEL } from '../../render/common.js';
 import { MAT } from '../../render/textures.js';
 import { RUT_MAX } from '../../render/tracks.js';
-import { WGSL_RAIN_RINGS } from '../terrain/puddles.js';
 import { SURF, KERB_W, GRAVEL_INSET, GRAVEL_OUTSET, SHELF, kerbProfile } from './track.js';
 import { aabbInFrustum, clamp, boxSmooth } from '../../core/math.js';
 import { START_GRID_SIZE, LEMANS, startGridSlot } from '../../sim/race.js';
@@ -319,7 +317,8 @@ fn rutH(t: vec4f) -> f32 {
     // ever being magnified into gravel
     let a1 = lay(${MAT.ASPHALT}, p.xz / 0.9, gx / 0.9, gy / 0.9);
     let rq = mat2x2f(0.8, 0.6, -0.6, 0.8);
-    let a2 = lay(${MAT.ASPHALT}, rq * p.xz / 1.13 + vec2f(0.37, 0.61), rq * gx / 1.13, rq * gy / 1.13);
+    var a2 = lay(${MAT.ASPHALT}, rq * p.xz / 1.13 + vec2f(0.37, 0.61), rq * gx / 1.13, rq * gy / 1.13);
+    a2.n = transpose(rq) * a2.n;
     let fine = nz2(p.xz / 2.7, gx / 2.7, gy / 2.7);
     var L = layMix(a1, a2, smoothstep(0.44, 0.56, nz2(p.xz / 5.3 + vec2f(0.21, 0.4), gx / 5.3, gy / 5.3).r));
     // one surface, resurfaced this season: no lane joints, saw cuts, cracks or patched sections, no stains. What a
@@ -330,7 +329,7 @@ fn rutH(t: vec4f) -> f32 {
     let lane = (d + 40.0) / 4.5;
     let lf = fract(lane); let li = floor(lane);
     let tone = mix(hash21(vec2f(li, 3.1)), hash21(vec2f(li + 1.0, 3.1)), smoothstep(0.85, 1.0, lf)) - 0.5;
-    var alb = L.c * (0.94 + 0.12 * mLong.r) * (0.96 + 0.08 * mMid.r) * (1.0 + 0.06 * tone);
+    var alb = L.c * (0.9 + 0.2 * mLong.r) * (0.94 + 0.12 * mMid.r) * (1.0 + 0.1 * tone);
     let age = smoothstep(0.55, 0.9, mLong.g) * 0.3;
     alb = mix(alb, (vec3f(luma(alb)) * 1.22 + vec3f(0.006, 0.005, 0.003)), age * 0.2);
     var rough = L.r + age * 0.03;
@@ -347,7 +346,7 @@ fn rutH(t: vec4f) -> f32 {
     let core = exp(-sq(lo / 1.05)); let skirt = exp(-sq(lo / 2.4));
     let load = 0.22 + 0.78 * t0.z;
     let rub = sat((core * 0.75 + skirt * 0.4) * load * (0.5 + 0.75 * streak.a + 0.3 * (streak2.r - 0.5)));
-    alb = mix(alb, vec3f(0.03, 0.03, 0.032), rub * 0.42); rough = mix(rough, 0.52, rub * 0.35); flatten = max(flatten, rub * 0.3);
+    alb = mix(alb, vec3f(0.03, 0.03, 0.032), rub * 0.56); rough = mix(rough, 0.5, rub * 0.4); flatten = max(flatten, rub * 0.3);
     polish = mix(polish, 0.4, rub);
     // braking and wheelspin streaks: pairs of thin dark lines
     let sk = nz2(vec2f(s / 170.0, d * 0.9), vec2f(dux.x / 170.0, dux.y * 0.9), vec2f(duy.x / 170.0, duy.y * 0.9));
@@ -403,7 +402,7 @@ fn rutH(t: vec4f) -> f32 {
           paint = max(paint, cov(distL, -0.06, 0.06, max(wS, wD)) * cov(vLen, 0.3, 5.4, max(wS, wD)));
         }
         // Dashed nose alignment guide line parallel to the pit wall
-        let bayRange = step(-0.5, (ru.lemansPole + 2.0 - sRel)) * step(sRel, ru.lemansPole + 2.0) * step(ru.lemansPole - ${START_GRID_SIZE.slots.toFixed(1)} * gap - 2.0, sRel);
+        let bayRange = step(sRel, ru.lemansPole + 2.0) * step(ru.lemansPole - ${START_GRID_SIZE.slots.toFixed(1)} * gap - 2.0, sRel);
         paint = max(paint, cov(dRight, 4.95, 5.09, wD) * bayRange * 0.85);
       }
     } else {
@@ -472,12 +471,11 @@ fn rutH(t: vec4f) -> f32 {
     col *= mix(1.0, 0.5, rub);
     // wet paint shines
     let wk = waterOn(in.uv, dux, duy, 0.05, 0.5);
-    // serrated profile: ribs across the direction of travel every 0.4 m, each a long ramp and a short drop. Their
-    // slope tilts the normal along the track, and they fade out before they are smaller than a pixel.
+    // serrated profile: ribs across the direction of travel every 0.6 m (matching the kerb mesh and physics teeth).
     su.albedo = col * mix(1.0, 0.8, wk.x);
-    let ribF = fract(s / 0.4);
-    let drop = cov(ribF, 0.84, 1.0, wS / 0.4);
-    let ribs = sat(1.6 - wS / 0.13) * smoothstep(0.02, 0.2, e);
+    let ribF = fract(s / 0.6);
+    let drop = cov(ribF, 0.84, 1.0, wS / 0.6);
+    let ribs = sat(1.6 - wS / 0.2) * smoothstep(0.02, 0.2, e);
     let ribAO = 1.0 - 0.2 * ribs * max(drop, smoothstep(0.25, 0.0, ribF));       // (kept faint: a strong regular pattern strobes at speed)
     su.roughness = mix(mix(0.44, 0.6, rub) + chip * 0.2, 0.13, wk.x * 0.9); su.ao = mix(c.ao, 1.0, 0.5) * ribAO;
     nDetail = c.n * 0.4 * (1.0 - wk.y * 0.6) - tS * (mix(0.07, -0.35, drop) * ribs);
@@ -506,6 +504,12 @@ fn rutH(t: vec4f) -> f32 {
     let mac = macroNoise(p.xz, gx, gy);
     let fine = nz2(p.xz / 2.7, gx / 2.7, gy / 2.7);
     var L = meadow(p.xz, gx, gy, dist, 0.0, 0.0, beyond, mac);
+    // a kept verge is mown in passes along the track, each laying the blades the other way: bands about 2.4 m wide,
+    // alternately a shade lighter and darker (the blades lean toward or away from the eye), out to where the mower
+    // stops. Their edges are filtered by the pixel's size, so far bands settle to the mean.
+    let mowW = max(px / 2.4, 0.04);
+    let mow = smoothstep(0.5 - mowW, 0.5 + mowW, abs(fract(e / 4.8) * 2.0 - 1.0)) - 0.5;
+    L.c *= 1.0 + 0.16 * mow * (1.0 - smoothstep(16.0, 28.0, e)) * (1.0 - sat(mowW * 2.0 - 0.2));
     // the turf is cut to the edge of the asphalt: only a narrow seam of soil shows under the overhanging blades
     // (plain soil: the stones of open ground, repeating along the whole lap, do not belong on a kept verge)
     var dirt = lay(${MAT.DIRT}, p.xz / 3.1, gx / 3.1, gy / 3.1);

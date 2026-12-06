@@ -17,7 +17,7 @@ const ZONE_NAME = Object.fromEntries(Object.entries(ZONE).map(([k, v]) => [v, k]
 const argv = process.argv.slice(2);
 const flag = (name) => argv.includes(name);
 const value = (name) => { const i = argv.indexOf(name); return i >= 0 ? argv[i + 1] : null; };
-const ALL = ['forebody', 'greenhouse', 'wheels', 'suspension', 'cockpit', 'sidepod', 'rear'];
+const ALL = ['body', 'forebody', 'greenhouse', 'wheels', 'suspension', 'cockpit', 'sidepod', 'rear'];
 const sections = value('--sections')?.split(',') ?? ALL;
 const verbose = flag('--verbose');
 
@@ -71,7 +71,7 @@ function paintMap(mesh, axis, sign) {
   return { map, key, ia, ib, axis, sign };
 }
 
-function pokes(mesh, skin, pm) {
+function pokes(mesh, pm) {
   const P = mesh.car, Z = mesh.zones, out = [];
   for (let i = 0; i < Z.length; i++) {
     if (Z[i] === ZONE.PAINT || Z[i] === ZONE.ACCENT) continue;
@@ -81,7 +81,7 @@ function pokes(mesh, skin, pm) {
     let ref = -Infinity, covered = true;
     for (let da = -1; da <= 1 && covered; da++) {
       for (let db = -1; db <= 1; db++) {
-        const h = skin.map.get(pm.key(ca + da, cb + db));
+        const h = pm.map.get(pm.key(ca + da, cb + db));
         if (h === undefined) { covered = false; break; }
         if (h > ref) ref = h;
       }
@@ -157,7 +157,7 @@ for (const name of sections) {
   try { car = buildRB17Car({ sections: [name] }); } catch (err) { console.log(`${name.padEnd(11)} FAILED: ${err.message}`); defects++; continue; }
   if (!car.body.indices.length) continue;
   const mesh = carFrame(car.body), b = basic(mesh);
-  const pk = skins.map(([, pm]) => pokes(mesh, pm, pm).filter((p) => !EXPECTED.some((e) => e.in(p))));
+  const pk = skins.map(([, pm]) => pokes(mesh, pm).filter((p) => !EXPECTED.some((e) => e.in(p))));
   bodyTris += b.tris;
   // From above is the check that counts: nothing but paint may show over the painted skin. From the sides and the
   // front the map also sees inner parts through the wheel openings and the intake, so those are listed, not counted.

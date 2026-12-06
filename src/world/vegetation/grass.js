@@ -7,8 +7,7 @@ import { aabbInFrustum, mulberry32, clamp, lerp, saturate } from '../../core/mat
 import { WGSL_WET, WGSL_VIEW, WGSL_COMMON, WGSL_GBUFFER, WGSL_FRAME_BINDINGS, frameBindGroupLayout, gbufferTargets, DEPTH_MAIN, MODEL } from '../../render/common.js';
 import { MAT, MAT_LOD_SHIFT } from '../../render/textures.js';
 import { SURF, KERB_W, GRAVEL_INSET, GRAVEL_OUTSET, SHELF } from '../track/track.js';
-import { TERRAIN } from '../terrain/terraingen.js';
-import { blocked } from '../terrain/sites.js';
+import { TERRAIN, blocked } from '../terrain/terraingen.js';
 
 const CHUNK = 16;            // metres of track per chunk
 const DENS_VERGE = 24;       // tufts per m^2 on the mown verge
@@ -48,7 +47,7 @@ fn windGust(ph: f32, z: f32, fb: f32) -> f32 {
 @vertex fn vs(in: VIn) -> VOut {
   var o: VOut;
   let blade = in.vi / 9u; let v = in.vi % 9u;
-  // two quads and a tip: rows at 0, 0.5 and 1 of the blade's height
+  // one quad and a tip (9 vertices / 3 tris): rows at 0, 0.5 and 1 of the blade's height
   let t = select(select(0.0, 0.5, v == 2u || (v >= 4u && v <= 7u)), 1.0, v == 8u);
   let sd = select(select(-1.0, 1.0, v == 1u || v == 3u || v == 4u || v == 7u), 0.0, v == 8u);
   let r = f32(in.prm & 255u) / 255.0;
@@ -192,7 +191,10 @@ class Grass {
           if (grass && start < 0) start = e;
           else if (!grass && start >= 0) {
             if (slot < 4) { out[slot] = start; out[slot + 1] = e; slot += 2; }
-            else out[3] = e;
+            else {
+              const s = (out[1] - out[0] <= out[3] - out[2]) ? 0 : 2;
+              if (e - start > out[s + 1] - out[s]) { out[s] = start; out[s + 1] = e; }
+            }
             start = -1;
           }
         }

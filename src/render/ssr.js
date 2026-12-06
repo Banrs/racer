@@ -189,10 +189,19 @@ ${WGSL_CAR_MATERIAL}
 ${WGSL_RT_COMMON}
 ${rtTraceWgsl('traceVenue', 'rtScene', 'rtScene', true)}
 ${rtTraceWgsl('traceCarBody', 'carBlas', 'carBlas', true)}
+${rtTraceWgsl('occCarBody', 'carBlas', 'carBlas', true, true)}
 // set by traceWorld when its ray ends on a car: something that moves under the reflecting surface
 var<private> worldDyn = false;
 // set by traceWorld: distance to what the ray met (1e9 when it escaped to the sky or the far land)
 var<private> worldT = 1e9;
+// set by traceWorld: the ray left the venue for the sky or the far land (what the sky irradiance probe holds)
+var<private> worldEnv = false;
+// set by the caller: traceWorld leaves the cars out (the diffuse rays of the standing world: see gi())
+var<private> worldNoCars = false;
+// set by the caller: the ray starts on a car, so traceWorld tries the cars before the ground. Most such rays end on
+// the same car within a metre, and whatever is found first shortens the search for the rest: with the land's height
+// field marched first, every ray from the cockpit's own panels paid for a full march before meeting the car.
+var<private> worldCarFirst = false;
 
 // GGX visible-normal sample around the +Z axis (Heitz 2018), returned in tangent space
 fn sampleVNDF(Ve: vec3f, a: f32, u: vec2f) -> vec3f {
@@ -276,7 +285,11 @@ fn traceCars(ro: vec3f, rd: vec3f, tMax: f32, isGI: bool) -> CarHit {
     let bt = transpose(bm);
     let lo = bt * (ro - o); let ld = bt * rd;
     let triBase = u32(ru.head.y);
-    let h = traceCarBody(lo, ld, best.t, u32(ci.c0.x), triBase);
+    // (a diffuse ray takes the first panel the ordered walk finds, not the nearest of them all: from a seat inside
+    // the cockpit nearly every ray ends on the car's own bodywork a hand's width away, and searching the rest of the
+    // car for something nearer still made those rays cost several times what they do from the chase camera)
+    var h: RtHit;
+    if (isGI) { h = occCarBody(lo, ld, best.t, u32(ci.c0.x), triBase); } else { h = traceCarBody(lo, ld, best.t, u32(ci.c0.x), triBase); }
     if (h.tri >= 0) {
       let tb = triBase + u32(h.tri) * 4u;
       let ln = normalize(cross(carBlas[tb + 1u].xyz, carBlas[tb + 2u].xyz));
@@ -355,7 +368,7 @@ fn shadeHit(p: vec3f, N: vec3f, alb: vec3f, emis: vec3f, f0: f32, rd: vec3f) -> 
   let L = view.sunDir.xyz;
   let ndl = max(dot(N, L), 0.0);
   var sun = vec3f(0.0);
-  if (ndl > 0.0 && view.sunColor.r + view.sunColor.g + view.sunColor.b > 1.0) { sun = view.sunColor.rgb * (ndl * sunTap(p + N * 0.06)); }
+  if (ndl > 0.0 && hasSun(view.sunColor.rgb, view.pad.y)) { sun = view.sunColor.rgb * (ndl * sunTap(p + N * 0.06)); }
   let skyUp = textureSampleLevel(irrSky, lin, vec3f(0.0, 1.0, 0.0), 0.0).rgb;
   var ind = vec4f(0.0);
 ${ddgiBounce ? '  if (ru.opt.w > 0.5) { ind = ddgiBounceAt(p, N); }' : ''}
@@ -377,19 +390,28 @@ ${ddgiBounce ? '  if (ru.opt.w > 0.5) { ind = ddgiBounceAt(p, N); }' : ''}
 fn traceWorld(ro: vec3f, rd: vec3f, isGI: bool) -> vec3f {
   var tMax = ru.opt.y;
   var kind = 0;
+  worldEnv = false;
   let parts = u32(ru.opt.x);
+  let cars = (parts & 2u) != 0u && !worldNoCars;
+  var ch = CarHit(tMax, -1, -1, 0, vec3f(0.0), vec3f(0.0, 1.0, 0.0));
+  if (cars && worldCarFirst) {
+    ch = traceCars(ro, rd, tMax, isGI);
+    if (ch.car >= 0) { tMax = ch.t; kind = 2; }
+  }
   var tg = -1.0;
   if ((parts & 1u) != 0u) { tg = traceGround(ro, rd, tMax); }
   if (tg > 0.0) { tMax = tg; kind = 1; }
-  var ch = CarHit(tMax, -1, -1, 0, vec3f(0.0), vec3f(0.0, 1.0, 0.0));
-  if ((parts & 2u) != 0u) { ch = traceCars(ro, rd, tMax, isGI); }
-  if (ch.car >= 0) { tMax = ch.t; kind = 2; }
+  if (cars && !worldCarFirst) {
+    ch = traceCars(ro, rd, tMax, isGI);
+    if (ch.car >= 0) { tMax = ch.t; kind = 2; }
+  }
   var vh = RtHit(tMax, -1, 0.0, 0.0);
   if ((parts & 4u) != 0u) { vh = traceVenue(ro, rd, tMax, 0u, u32(ru.ext.x)); }
   if (vh.tri >= 0) { tMax = vh.t; kind = 3; }
   if (kind == 0) {
     var tf = -1.0;
     worldT = 1e9;
+    worldEnv = true;
     if (rd.y < 0.5 && (parts & 8u) != 0u) { tf = traceFar(ro, rd, max(ru.opt.y, 30.0), 40); }
     if (tf <= 0.0) { return skyAt(rd); }
     let fp = ro + rd * tf;
@@ -534,6 +556,7 @@ fn reflectAt(t: vec2u, allowSkipRough: bool) -> bool {
     }
     var wc = vec3f(0.0); var wconf = 0.0;
     if (ru.head.w > 0.5 && conf < 0.98 && fadeR > 0.02) {
+      worldCarFirst = onCar(p);
       wc = traceWorld(p + N * (0.02 + zv * 0.002), R, false);
       wconf = 1.0 - conf;
     }
@@ -549,8 +572,11 @@ fn reflectAt(t: vec2u, allowSkipRough: bool) -> bool {
     }
     res = vec4f(c, totConf) * fadeR;
     if ((hitDyn || (worldDyn && wconf > 0.15)) && res.a > 0.02) { res.a += 2.0; }
+    textureStore(outTex, vec2i(t), vec4f(hdr3(max(res.rgb, vec3f(0.0)) * view.preExp.x), finite4(res, vec4f(0.0)).a));
+  } else {
+    // Non-reflective pixel (sky/foliage/matte): mark -2.0 when quad-sharing so resolve's fallback scan never copies black over rough silhouettes.
+    textureStore(outTex, vec2i(t), vec4f(0.0, 0.0, 0.0, select(0.0, -2.0, su.p2.x > 0.0)));
   }
-  textureStore(outTex, vec2i(t), min(finite4(res, vec4f(0.0)), vec4f(6.0e4)));
   return didRough;
 }
 
@@ -582,6 +608,19 @@ fn giOffset() -> vec2u {
   let k = u32(view.camUp.w) & 3u;
   return vec2u(select(0u, 1u, k == 1u || k == 2u), select(0u, 1u, k == 1u || k == 3u));
 }
+// Whether world point p lies on a car (within its bounding sphere and above the ground it stands on).
+fn onCar(p: vec3f) -> bool {
+  let n = i32(ru.head.x);
+  for (var i = 0; i < n; i++) {
+    let ci = carInst[i];
+    let up = vec3f(ci.m0.y, ci.m1.y, ci.m2.y);
+    let d = p - instOrigin(ci);
+    let h = dot(d, up);
+    let c = d - up * 0.55;
+    if (h > 0.035 && dot(c, c) < ci.c0.y * ci.c0.y) { return true; }
+  }
+  return false;
+}
 @compute @workgroup_size(8, 8) fn gi(@builtin(global_invocation_id) id: vec3u) {
   let od = textureDimensions(giOut);
   if (id.x >= od.x || id.y >= od.y) { return; }
@@ -599,6 +638,13 @@ fn giOffset() -> vec2u {
   let ro = p + N * (0.03 + zv * 0.002);
   let o = toScreen(ro);
   let S = vec3f(view.size.xy, 1.0);
+  // The standing world does not see the cars in its diffuse light. A car at speed covers a patch of road for a few
+  // frames only, so the light under and beside it never has a history to settle into: it stayed as raw as the rays
+  // (the road around the car one follows boiled, worst in shade where this light is all there is). The cars' share
+  // of that occlusion is taken instead from their ellipsoids in the lighting pass (lighting.js carOcclusion), which
+  // has no noise and moves with the car. The cars themselves still see everything, each other included.
+  worldNoCars = !onCar(p);
+  worldCarFirst = !worldNoCars;
   let n = max(i32(ru.opt.z), 1);
   let r01 = sampleNoise2(vec2i(id.xy), view.camUp.w);
   let r0 = r01.x; let r1 = r01.y;
@@ -606,10 +652,23 @@ fn giOffset() -> vec2u {
   let canopyRad = vec3f(0.05, 0.085, 0.032) * (up + view.sunColor.rgb * (max(view.sunDir.y, 0.0) * view.sunDir.w * 0.3 / PI));
   let expM = max(view.preExp.x * 8.0, 1e-12);
   var sum = vec3f(0.0);
+  // The sky as a control variate. Most of what a ray on open ground returns is the sky, and the sky is the noisiest
+  // thing it can return (a cloud is several times brighter than the blue beside it), yet its integral over the
+  // hemisphere is known exactly: the sky irradiance probe (atmosphere.js irrSky: sky, clouds and far land above the
+  // horizon). So the rays estimate only how the surroundings differ from it: with env the sky's radiance along each
+  // ray (whether or not the ray reached it) and open the share of the rays that did,
+  //   light = mean(L) + open * (irrSky(N) - mean(env)).
+  // Under an open sky that is the probe itself, with no noise at all; where every ray is stopped it is the plain
+  // estimate; in between the sky's variance falls with the share of sky. (Unbiased for any fixed weight; taking the
+  // weight from the same rays leaves an error of second order.)
+  var envSum = vec3f(0.0); var open = 0.0;
   for (var i = 0; i < n; i++) {
     let w = sampleCosHemisphere(onb, fract(r0 + f32(i) / f32(n)), fract(r1 + f32(i) * 0.7548777));
     var L = vec3f(0.0);
     var done = false;
+    var env = vec3f(0.0); var esc = 0.0;
+    // (the probe's irradiance leaves out the lower hemisphere: atmosphere.js IRRADIANCE_FS)
+    let above = smoothstep(-0.04, 0.02, w.y);
     let fz = dot(w, view.camFwd.xyz);
     var len = 120.0;
     if (fz < 0.0) { len = min(len, max((zv - view.camRight.w * 2.0) / -fz, 0.0)); }
@@ -626,20 +685,30 @@ fn giOffset() -> vec2u {
         let Nh = octDecode(textureLoad(gNormal, hp, 0).xy);
         let hvel = textureLoad(velTex, hp, 0).xy;
         let puv = q.xy - hvel;
-        if (dot(Nh, w) < 0.2 && su.p1.y < 0.5 && all(puv > vec2f(0.0)) && all(puv < vec2f(1.0)) && prevSame(puv, hvel)) {
-          L = prevLight(puv); done = true;
+        var take = dot(Nh, w) < 0.2 && su.p1.y < 0.5 && all(puv > vec2f(0.0)) && all(puv < vec2f(1.0)) && prevSame(puv, hvel);
+        if (take && worldNoCars) {
+          // (a car on screen in the ray's way: the world behind it answers instead)
+          let hz = view.camRight.w / max(textureLoad(hiz, hp, 0).r, 1e-7);
+          take = !onCar(view.camPos.xyz + viewRay((vec2f(hp) + 0.5) / view.size.xy) * hz);
         }
+        if (take) { L = prevLight(puv); done = true; }
       }
     }
     if (!done) {
       L = traceWorld(ro, w, true);
       let T = canopyPass(ro, w, worldT);
+      if (worldEnv) { env = L; esc = T; }
       L = L * T + canopyRad * (1.0 - T);
     }
+    if (esc <= 0.0 && above > 0.0) { env = skyAt(w); }
     L *= min(1.0, 4.0 / max(luma(L) * expM, 1e-6));
-    sum += L;
+    env *= above * min(1.0, 4.0 / max(luma(env) * expM, 1e-6));
+    sum += L; envSum += env; open += esc;
   }
-  textureStore(giOut, vec2i(id.xy), vec4f(hdr3(max(sum / f32(n), vec3f(0.0)) * view.preExp.x), zv));
+  let inv = 1.0 / f32(n);
+  let skyE = textureSampleLevel(irrSky, lin, N, 0.0).rgb;
+  let E = sum * inv + (open * inv) * (skyE - envSum * inv);
+  textureStore(giOut, vec2i(id.xy), vec4f(hdr3(max(E, vec3f(0.0)) * view.preExp.x), zv));
 }`;
 
 const TEMPORAL_CS = /* wgsl */`
@@ -663,7 +732,8 @@ fn rayRough(p: vec2i) -> f32 {
   if (i32(m.r * 255.0 + 0.5) == ${MODEL.CLEARCOAT} && m.g > 0.3) { return 0.045; }
   return textureLoad(gNormal, p, 0).z;
 }
-fn expScale() -> f32 { return max(view.preExp.x * 8.0, 1e-12); }
+// SSR textures store pre-exposed radiance (nits * view.preExp.x), so multiplying by 8.0 puts values in exposure units [0, 1).
+fn expScale() -> f32 { return 8.0; }
 // Normalized tone compression in exposure units [0, 1) — invariant from midnight to noon and safe from itmc blow-up.
 fn rayWeight(c: vec3f) -> f32 { return 1.0 / (1.0 + luma(max(c, vec3f(0.0))) * expScale()); }
 fn tmc(c: vec3f) -> vec3f { let ce = max(c, vec3f(0.0)) * expScale(); return ce / (1.0 + luma(ce)); }
@@ -722,6 +792,7 @@ fn sampleHist(puv: vec2f, od: vec2i, sc: i32) -> HistSSR {
     let o = vec2i(k & 1, k >> 1);
     let p = clamp(i0 + o, vec2i(0), od - 1);
     var h = textureLoad(hist, p, 0);
+    h = vec4f(hdr3(max(h.rgb, vec3f(0.0)) * view.preExp.z), h.a);
     let fl = step(1.5, h.a);
     h.a = max(h.a - 2.0 * fl, 0.0);
     let w = select(1.0 - fw.x, fw.x, o.x == 1) * select(1.0 - fw.y, fw.y, o.y == 1);
@@ -746,6 +817,7 @@ fn sampleHist(puv: vec2f, od: vec2i, sc: i32) -> HistSSR {
   let isLake = view.camPos.y > su.p2.z && rayU.y < -0.0005 && (view.camPos.y + rayU.y * z0 < su.p2.z - 0.03);
   let rough = select(rayRough(p0), 0.04, isLake);
   let ownRaw = textureLoad(cur, q, 0);
+  if (ownRaw.a < -1.5) { textureStore(outTex, q, vec4f(0.0)); return; }
   // All 4 pixels of a quad-shared rough block (including the traced pixel!) use stride-2 over neighboring traced quads;
   // otherwise the traced pixel saw 8 skipped -1.0 neighbors (nv=1, sig=0) and wiped its temporal history every 4th frame.
   let isShared = su.p2.x > 0.0 && rough >= su.p2.x;
@@ -835,11 +907,14 @@ fn sampleHist(puv: vec2f, od: vec2i, sc: i32) -> HistSSR {
     var h = hs.val;
     let hDyn = hs.dyn;
     let h0t = vec4f(tmc(h.rgb), h.a);
-    let cSig = mix(1.35, 1.15, smoothstep(0.08, 0.25, rough));
+    // (a wide lobe's rays differ by what they met, sky or tree line, not by error: clamping the history to 1.15
+    // sigma of nine such rays let each frame's noise through. A rough reflection has no sharp image for a wider
+    // band to smear.)
+    let cSig = mix(1.35, 2.4, smoothstep(0.08, 0.25, rough));
     let ht = clamp(h0t, mean - sig * cSig - vec4f(0.002), mean + sig * cSig + vec4f(0.002));
     h = vec4f(itmc(ht.rgb), sat(ht.a));
     let roughT = smoothstep(0.10, 0.30, rough);
-    var a = mix(mix(su.p1.x, 0.09, roughT), mix(0.45, 0.26, roughT), sat(rp.speed * dtScale60() / 40.0));
+    var a = mix(mix(su.p1.x, 0.09, roughT), mix(0.45, 0.15, roughT), sat(rp.speed * dtScale60() / 40.0));
     let v = textureLoad(velTex, p0, 0).xy;
     let ps = vec2i(textureDimensions(velPrevTex));
     let vp = textureLoad(velPrevTex, clamp(vec2i(rp.puv * vec2f(ps)), vec2i(0), ps - 1), 0).xy * prevDtScale();
@@ -858,14 +933,20 @@ fn sampleHist(puv: vec2f, od: vec2i, sc: i32) -> HistSSR {
     }
     outc = mix(h, start, a);
   }
-  outc = min(max(finite4(outc, vec4f(0.0)), vec4f(0.0)), vec4f(6.0e4));
-  outc.a = min(outc.a, 1.0) + 2.0 * dynSelf;
-  textureStore(outTex, q, outc);
+  let cleanOut = finite4(outc, vec4f(0.0));
+  textureStore(outTex, q, vec4f(hdr3(max(cleanOut.rgb, vec3f(0.0))), clamp(cleanOut.a, 0.0, 1.0) + 2.0 * dynSelf));
 }`;
 
-// Post-temporal rough-only cross-bilateral filter (zero extra VRAM: writes into dead ssr-trace as final view).
+// Post-temporal rough-only cross-bilateral filter, in three passes one, three and seven texels apart (zero extra
+// VRAM: they alternate between ssr-trace, dead after the resolve, and ssr-out, dead once copied to the history).
 // Early-outs immediately on sky, mirrors, clearcoat car bodies, smooth wet puddles, and lake water (rough < 0.09).
-const BLUR_CS = /* wgsl */`
+// The wide passes are what a wet road needs at speed: its lobe is wide (a film over the asphalt's grain, roughness
+// 0.15 to 0.4), a ray meets either the sky or a dark tree line, and the road's texels cross the screen too fast for
+// the temporal pass to gather more than a few frames; one pass of eight neighbours left the tree line's reflection
+// as a pepper of dots. Neighbours are weighed by their distance from the surface's own plane, not by view depth,
+// which on a road seen at a grazing angle differs by several per cent from one row to the next; the plane is the
+// shading normal's, which the asphalt's grain tilts from texel to texel, hence the wide tolerance.
+const blurCs = (stride) => /* wgsl */`
 ${WGSL_VIEW}
 ${WGSL_COMMON}
 ${WGSL_SSR_U}
@@ -877,8 +958,7 @@ ${WGSL_SSR_U}
 @group(0) @binding(5) var gMaterial: texture_2d<f32>;
 @group(0) @binding(6) var outTex: texture_storage_2d<rgba16float, write>;
 ${WGSL_VIEW_RAY}
-fn expScale() -> f32 { return max(view.preExp.x * 8.0, 1e-12); }
-fn rayWeight(c: vec3f) -> f32 { return 1.0 / (1.0 + luma(max(c, vec3f(0.0))) * expScale()); }
+fn rayWeight(c: vec3f) -> f32 { return 1.0 / (1.0 + luma(max(c, vec3f(0.0))) * 8.0); }
 @compute @workgroup_size(8, 8) fn blur(@builtin(global_invocation_id) id: vec3u) {
   let od = vec2i(textureDimensions(outTex));
   let q = vec2i(id.xy);
@@ -906,8 +986,8 @@ fn rayWeight(c: vec3f) -> f32 { return 1.0 / (1.0 + luma(max(c, vec3f(0.0))) * e
     return;
   }
   let n0 = octDecode(nr0.xy);
-  let blurK = smoothstep(0.09, 0.22, rough);
-  let invZ = 1.0 / (max(z0, 0.1) * 0.04);
+  let blurK = ${stride > 1 ? 'smoothstep(0.1, 0.2, rough)' : 'smoothstep(0.09, 0.22, rough)'};
+  let w0 = view.camPos.xyz + rayU * z0;
   let rw0 = rayWeight(c0.rgb);
   var sum = vec4f(c0.rgb, a0) * rw0;
   var wsum = rw0;
@@ -920,7 +1000,7 @@ fn rayWeight(c: vec3f) -> f32 { return 1.0 / (1.0 + luma(max(c, vec3f(0.0))) * e
     vec2i(-1, 0), vec2i(1, 0), vec2i(0, -1), vec2i(0, 1),
     vec2i(-1, -1), vec2i(1, 1), vec2i(-1, 1), vec2i(1, -1));
   for (var i = 0; i < 8; i++) {
-    let off = select(offsHalf[i], offsFull[i], sc <= 1);
+    let off = select(offsHalf[i], offsFull[i], sc <= 1)${stride > 1 ? ' * ' + stride : ''};
     let k = clamp(q + off, vec2i(0), od - 1);
     let ck = textureLoad(src, k, 0);
     let dynK = step(1.5, ck.a);
@@ -931,17 +1011,18 @@ fn rayWeight(c: vec3f) -> f32 { return 1.0 / (1.0 + luma(max(c, vec3f(0.0))) * e
     if (dk <= 0.0) { continue; }
     let zk = view.camRight.w / dk;
     let nrk = textureLoad(gNormal, pk, 0);
-    let wz = exp(-abs(zk - z0) * invZ);
-    let wn = pow(sat(dot(octDecode(nrk.xy), n0)), 12.0);
-    let wr = exp(-abs(nrk.z - rough) * 10.0);
+    let dw = view.camPos.xyz + viewRay((vec2f(pk) + 0.5) / view.size.xy) * zk - w0;
+    let wz = exp(-abs(dot(n0, dw)) / (0.015 * max(z0, 0.1) + 0.35 * length(dw)));
+    let wn = pow(sat(dot(octDecode(nrk.xy), n0)), ${stride > 1 ? '3.0' : '12.0'});
+    let wr = exp(-abs(nrk.z - rough) * ${stride > 1 ? '5.0' : '10.0'});
     let wd = select(1.0, 0.15, abs(dynK - dyn0) > 0.5);
     let kw = select(0.55, 0.80, i < 4) * blurK;
     let w = kw * wz * wn * wr * wd * rayWeight(ck.rgb);
     sum += vec4f(ck.rgb, ak) * w;
     wsum += w;
   }
-  let fin = min(max(finite4(sum / max(wsum, 1e-6), vec4f(c0.rgb, a0)), vec4f(0.0)), vec4f(6.0e4));
-  textureStore(outTex, q, vec4f(fin.rgb, min(fin.a, 1.0) + 2.0 * dyn0));
+  let fin = finite4(sum / max(wsum, 1e-6), vec4f(c0.rgb, a0));
+  textureStore(outTex, q, vec4f(hdr3(max(fin.rgb, vec3f(0.0))), clamp(fin.a, 0.0, 1.0) + 2.0 * dyn0));
 }`;
 
 
@@ -966,12 +1047,14 @@ class SSR {
     this.useBN = maxTex >= 19;
     this.ddgiBounce = maxTex >= 20;
     this.traceCode = traceCs(this.prevVel, this.volFog, this.useBN, this.ddgiBounce);
-    [this.pCopy, this.pDown, this.pTrace, this.pTemporal, this.pBlur, this.pGI] = await Promise.all([
+    [this.pCopy, this.pDown, this.pTrace, this.pTemporal, this.pBlur, this.pBlur3, this.pBlur7, this.pGI] = await Promise.all([
       computePassPipeline('hiz-copy', HIZ_COPY_CS, 'copy'),
       computePassPipeline('hiz-down', HIZ_CS, 'down'),
       computePassPipeline('ssr-trace', this.traceCode, 'trace'),
       computePassPipeline('ssr-temporal', TEMPORAL_CS, 'resolve'),
-      computePassPipeline('ssr-blur', BLUR_CS, 'blur'),
+      computePassPipeline('ssr-blur', blurCs(1), 'blur'),
+      computePassPipeline('ssr-blur-3', blurCs(3), 'blur'),
+      computePassPipeline('ssr-blur-7', blurCs(7), 'blur'),
       computePassPipeline('ssr-gi', this.traceCode, 'gi'),
     ]);
     this.ubo = uniformBuffer('ssr', 48);
@@ -983,7 +1066,7 @@ class SSR {
     for (const t of this.textures) t.destroy();
     this.textures = [];
     this.hiz = this.trace = this.out = this.hist = null;
-    this.gCopy = this.gDown = this.gTrace = this.gTemporal = this.gBlur = this.gGI = this._giRes = this._giTarget = null;
+    this.gCopy = this.gDown = this.gTrace = this.gTemporal = this.gBlur = this.gBlur3 = this.gBlur7 = this.gGI = this._giRes = this._giTarget = null;
     this.view = this._dummyView;
   }
   resize(w, h, viewUbo, depthView, normalView, materialView, velView, litView, velHistViews) {
@@ -1002,7 +1085,8 @@ class SSR {
     const mkTex = (label) => texture(label, 'rgba16float', this.hw, this.hh, { usage: su });
     this.trace = mkTex('ssr-trace'); this.out = mkTex('ssr-out'); this.hist = mkTex('ssr-hist');
     this.textures = [this.hiz, this.trace, this.out, this.hist];
-    // Post-temporal rough blur reuses ssr-trace (dead after ssr-resolve) as the final exposed view — zero extra VRAM.
+    // The post-temporal rough blur alternates between ssr-trace (dead after ssr-resolve) and ssr-out (dead once it is
+    // copied to the history) and ends in ssr-trace, the final exposed view: zero extra VRAM.
     this.view = this.trace.createView();
     const mipView = (m) => this.hiz.createView({ baseMipLevel: m, mipLevelCount: 1 });
     this.gCopy = bindGroup(this.pCopy, 0, [depthView, mipView(0)]);
@@ -1014,6 +1098,8 @@ class SSR {
     this.gGI = null; this._giTarget = null;
     this.gTemporal = velHistViews.map((vh) => bindGroup(this.pTemporal, 0, [viewUbo, this.ubo, this.trace, this.hist, velView, depthView, this.out, vh, normalView, materialView]));
     this.gBlur = bindGroup(this.pBlur, 0, [viewUbo, this.ubo, this.out, depthView, normalView, materialView, this.trace], 'ssr-blur');
+    this.gBlur3 = bindGroup(this.pBlur3, 0, [viewUbo, this.ubo, this.trace, depthView, normalView, materialView, this.out], 'ssr-blur-3');
+    this.gBlur7 = bindGroup(this.pBlur7, 0, [viewUbo, this.ubo, this.out, depthView, normalView, materialView, this.trace], 'ssr-blur-7');
   }
   setQuality(enabled, div) {
     enabled = !!enabled;
@@ -1097,6 +1183,12 @@ class SSR {
     enc.copyTextureToTexture({ texture: this.out }, { texture: this.hist }, [this.hw, this.hh]);
     c = enc.beginComputePass({ label: 'ssr-blur' });
     dispatch2D(c, this.pBlur, this.gBlur, this.hw, this.hh);
+    c.end();
+    c = enc.beginComputePass({ label: 'ssr-blur' });
+    dispatch2D(c, this.pBlur3, this.gBlur3, this.hw, this.hh);
+    c.end();
+    c = enc.beginComputePass({ label: 'ssr-blur' });
+    dispatch2D(c, this.pBlur7, this.gBlur7, this.hw, this.hh);
     c.end();
   }
   runGI(enc, latest, target) {

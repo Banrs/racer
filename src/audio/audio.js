@@ -1,44 +1,11 @@
-// Alpenglow procedural audio. Nothing is sampled: one AudioWorklet synthesises the car (naturally aspirated 15,000 rpm
-// V10, airbox, hybrid motor, gearbox), tyres, wind, rivals, impacts, valley ambience and interface tones.
-//
-// ---------------------------------------------------------------------------------------- API
-// const audio = new GameAudio();
-// await audio.init();                 // call from a user gesture. Never throws: audio.ok says whether sound is running
-// audio.update(dt, snap);             // once per rendered frame (see the snap contract below)
-// audio.setVolume({ master, engine, effects, ambience });   // 0..1 each, any subset, smoothed
-// audio.setPaused(bool);              // fades out and suspends the context / resumes and fades in
-// audio.ui(kind);                     // 'hover' | 'select' | 'back' | 'count' | 'go' | 'lap' | 'best' | 'final' | 'finish' | 'warn'
-// audio.impact(strength, kind, pan);  // kind 'wall' | 'car' | 'bottom'; strength 0..1; pan -1..1 (optional)
-// audio.scrape(strength, pan);        // sliding along a barrier (call at the sim's rate-limited cadence)
-// audio.shift(up);                    // gearbox clunk (optional: the kernel also derives it from player.shifting)
-// audio.backfire(strength);           // exhaust pop, strength 0..1 (default 0.6)
-// audio.event(ev, isPlayer);          // forwards a race.events entry: shift, backfire, bottom, wallHit, wallScrape,
-//                                     // collision, green, lap, finish (only call it for events that involve the human car,
-//                                     // or pass isPlayer = false to keep just the physical sounds at reduced level)
-//
-// ---------------------------------------------------------------------------------------- snap contract (plain data)
-// snap.listener = { pos: [x,y,z], vel: [x,y,z], fwd: [x,y,z], right: [x,y,z], interior: 0..1, nose: 0..1 }
-//      camera position / velocity / basis; interior 1 = bonnet or cockpit view (more gearbox, induction, wind; less exhaust)
-//      nose 1 (with interior 1) = nose camera: exhaust far behind, more road and wind
-// snap.player = null (no engine: menus) or {
-//   rpm, rpmIdle, rpmMax,             // car.rpm, params.idleRpm, params.limiterRpm
-//   carClass?, cylinders?, turboSpool?, // optional when wheels reference a live car
-//   throttle, brake,                  // 0..1 as applied (car.throttle, car.brake)
-//   gear,                             // car.gear (-1 R, 1..8; 0 = neutral)
-//   shifting,                         // car.shiftTimer > 0 (ignition cut)
-//   speed,                            // car.speed, m/s
-//   boost,                            // delivered motor power / rated motor power, 0..1
-//   regen,                            // delivered regen power / rated regen power, 0..1 (optional; falls back to brake/speed)
-//   tc, limiter,                      // car.tcActive, car.rpm >= params.redline with throttle applied
-//   kerb, draft,                      // car.kerbRumble, car.draft (0..1)
-//   wheels: [FL, FR, RL, RR] of { slip, slipRatio, slipAngle, load, surface, onGround }   // straight from car.wheels[i]
-//   airBrake, aeroMove                // car.aero.airBrake 0..1; wing actuator speed 0..1 (optional)
-// }
-// snap.rivals = [{ pos, vel, fwd?, rpm, throttle, speed, shifting?, s?, id? }]   // every other car; identity = id or
-//      array index (keep it stable); s = metres along the lap (with env.s / env.trackLen it gives cheap occlusion)
-// snap.env = { evening: 0..1, crowd: 0..1, forest: 0..1, open: 0..1, speedWind: m/s (optional, defaults to player speed),
-//      wallL, wallR: m from the car to the barrier each side · reflL, reflR: 0..1 barrier reflectivity · postsL, postsR:
-//      armco on posts · stand: signed m to a grandstand facade (+ right) · s, trackLen: listener's car along the lap }
+// Procedural Web Audio (AudioWorklet with ScriptProcessorNode fallback): synthesises both engines (V10 and turbo V8),
+// airbox, hybrid motor, gearbox, tyres, wind, rivals, impacts, valley ambience, and UI tones.
+// API: init(), update(dt, snap), setVolume({ master, engine, effects, ambience }), setPaused(bool), ui(kind),
+// impact(strength, kind, pan), scrape(strength, pan), shift(up), backfire(strength), event(ev, isPlayer), dispose().
+// snap: { listener: { pos, vel, fwd, right, interior, nose }, player: { rpm, rpmIdle, rpmMax, carClass?, cylinders?,
+//   turboSpool?, throttle, brake, gear, shifting, speed, boost, regen?, tc, limiter, kerb, draft, wheels, airBrake?, aeroMove? } | null,
+//   rivals: [{ pos, vel, fwd?, rpm, throttle, speed, shifting?, carClass?, cylinders?, s?, id? }],
+//   env: { evening, crowd, forest, open, speedWind?, wallL?, wallR?, reflL?, reflR?, postsL?, postsR?, s?, trackLen? } }
 import { clamp, saturate, smoothstep } from '../core/math.js';
 import { paramLayout, createKernel } from './kernel.js';
 
@@ -50,10 +17,21 @@ const ZERO3 = [0, 0, 0], FWD = [0, 0, -1], RIGHT = [1, 0, 0];
 const NO_LISTENER = { pos: ZERO3, vel: ZERO3, fwd: FWD, right: RIGHT, interior: 0 };
 const NO_ENV = { evening: 0, crowd: 0, forest: 0, open: 1 };
 
-// Mutable state for packParams: the parameter vector, user volumes and the rival-voice allocation.
+// Mutable state for packParams: parameter vector (seeded with kernel defaults), user volumes, and rival slots.
 function createAudioState() {
   const slots = Array.from({ length: L.RIVAL_COUNT }, () => ({ id: -1, gain: 0, hit: null }));
-  return { params: new Float32Array(L.COUNT), vol: { master: 0.8, engine: 1, effects: 1, ambience: 1 }, live: 1, slots, near: [] };
+  const params = new Float32Array(L.COUNT);
+  const vol = { master: 0.8, engine: 1, effects: 1, ambience: 1 };
+  params[L.VOL_MASTER] = vol.master; params[L.VOL_ENGINE] = vol.engine;
+  params[L.VOL_EFFECTS] = vol.effects; params[L.VOL_AMBIENCE] = vol.ambience;
+  params[L.LIVE] = 1; params[L.OPEN] = 1;
+  params[L.RPM] = params[L.RPM_IDLE] = 3000; params[L.RPM_MAX] = 15000;
+  params[L.SQPITCH_F] = params[L.SQPITCH_R] = 1; params[L.WALL_L] = params[L.WALL_R] = 60;
+  for (let s = 0; s < L.RIVAL_COUNT; s++) {
+    const o = L.RIVALS + s * L.RIVAL_STRIDE;
+    params[o + L.R_RPM] = 5000; params[o + L.R_LOWPASS] = 8000; params[o + L.R_DIST] = 50; params[o + L.R_ID] = -1;
+  }
+  return { params, vol, live: 1, slots, near: [] };
 }
 
 // Turns a frame snapshot into the kernel's parameter vector (st.params). Pure apart from st.
@@ -112,11 +90,10 @@ function packParams(st, snap, dt) {
   p[L.WIND] = env.speedWind == null ? speed : Math.abs(env.speedWind);
   p[L.NOSE] = saturate(lis.nose || 0);
   p[L.AIRBRAKE] = pl ? saturate(pl.airBrake || 0) : 0; p[L.AERO_MOVE] = pl ? saturate(pl.aeroMove || 0) : 0;
-  // space around the car: barrier distance and reflectivity per side, armco posts, a grandstand facade
+  // space around the car: barrier distance and reflectivity per side, armco posts
   p[L.WALL_L] = env.wallL == null ? 60 : clamp(env.wallL, 0.5, 60); p[L.WALL_R] = env.wallR == null ? 60 : clamp(env.wallR, 0.5, 60);
   p[L.REFL_L] = saturate(env.reflL || 0); p[L.REFL_R] = saturate(env.reflR || 0);
   p[L.POSTS_L] = env.postsL ? 1 : 0; p[L.POSTS_R] = env.postsR ? 1 : 0;
-  p[L.STAND] = clamp(env.stand || 0, -80, 80);
 
   // ---- rivals: the loudest few at the listener get a voice; voices fade out before they are handed to another car
   const rv = snap.rivals || [], near = st.near, slots = st.slots, NV = slots.length;
@@ -145,7 +122,7 @@ function packParams(st, snap, dt) {
     while (k > 0 && near[k - 1].score < score) { near[k] = near[k - 1]; k--; }
     near[k] = { r, d, id: r.id == null ? i : r.id, dx, dy, dz, occl, score, used: false };
   }
-  const kg = 1 - Math.exp(-Math.max(dt, 1e-3) / 0.08);
+  const kg = 1 - Math.exp(-clamp(dt, 1e-3, 0.05) / 0.08);
   for (let s = 0; s < NV; s++) {
     const slot = slots[s];
     let hit = null;
@@ -221,7 +198,7 @@ registerProcessor('alpenglow-audio', AlpenglowAudio);
 class GameAudio {
   constructor() {
     this.ok = false; this.error = null; this.ctx = null; this.node = null;
-    this._kernel = null; this._initPromise = null;
+    this._kernel = null; this._initPromise = null; this._gen = 0; this._dirty = false;
     this.paused = false;
     this.state = createAudioState();
     this._tick = 0; this._suspendTimer = 0; this._wakeBound = false; this._wake = () => this._resume();
@@ -239,6 +216,7 @@ class GameAudio {
   }
 
   async _doInit() {
+    const gen = this._gen;
     let ctx = null;
     try {
       const AC = globalThis.AudioContext || globalThis.webkitAudioContext;
@@ -264,6 +242,7 @@ class GameAudio {
             loaded = true;
           } catch (e2) { loaded = false; }
         }
+        if (gen !== this._gen) { try { ctx.close(); } catch (e) { /* ignore */ } return false; }
         if (loaded) {
           node = new AudioWorkletNode(ctx, 'alpenglow-audio', { numberOfInputs: 0, numberOfOutputs: 1, outputChannelCount: [2] });
           node.onprocessorerror = () => { this.dispose(); };
@@ -285,10 +264,11 @@ class GameAudio {
         node = sp;
       }
 
+      if (gen !== this._gen) { try { node?.disconnect(); ctx.close(); } catch (e) { /* ignore */ } return false; }
       if (!node) throw new Error('No Web Audio synthesis node is available');
       this.ctx = ctx; this.node = node; this._kernel = kernel; this.ok = true; this.error = null;
       this.state.params[L.LIVE] = this.paused ? 0 : 1;
-      this._post();
+      if (this.paused || this._dirty) this._post();
       if (this.paused) {
         try { const pr = ctx.suspend(); if (pr && pr.catch) pr.catch(() => {}); } catch (e) { /* ignore */ }
       } else this._resume();
@@ -339,6 +319,7 @@ class GameAudio {
     for (const k of ['master', 'engine', 'effects', 'ambience']) if (v && v[k] != null) vol[k] = clamp(+v[k] || 0, 0, 1);
     const p = this.state.params;
     p[L.VOL_MASTER] = vol.master; p[L.VOL_ENGINE] = vol.engine; p[L.VOL_EFFECTS] = vol.effects; p[L.VOL_AMBIENCE] = vol.ambience;
+    this._dirty = true;
     this._post();
   }
 
@@ -389,6 +370,7 @@ class GameAudio {
   }
 
   dispose() {
+    this._gen++;
     if (typeof document !== 'undefined') document.removeEventListener('visibilitychange', this._wake);
     this._unwakeGesture();
     clearTimeout(this._suspendTimer);
@@ -401,4 +383,4 @@ class GameAudio {
   }
 }
 
-export { GameAudio };
+export { GameAudio, createAudioState, packParams };

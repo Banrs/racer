@@ -17,7 +17,7 @@
 
 import { clamp, saturate, lerp, PI, mulberry32 } from '../core/math.js';
 import { G, aeroDownforce } from './params.js';
-import { crawlLock } from './aids.js';
+import { crawlLock, aidSteerLimit } from './aids.js';
 
 const MISTAKE_CFG = { deep: [0.7, 0.5], apex: [1.6, 0.9], exit: [1.6, 1.3] };
 
@@ -66,7 +66,8 @@ class AIDriver {
     this.committed = false; this.evading = false;     // pass state: committed alongside at turn-in / avoiding
     this.edge = 0; this.edgeOf = -1; this.weave = 0;                  // how much quicker than the car ahead this car has been (m/s, smoothed)
     this.defendMoved = false; this.defendWant = 0;
-    this.chaserOf = -1; this.chaserT = 0; this.chaserEdge = 0; this.concedeTo = -1; this._liftFor = false;
+    this.chaserOf = -1; this.chaserT = 0; this.chaserEdge = 0; this._chaserOver = 0;
+    this.concedeTo = -1; this._liftFor = false; this._liftT = 0; this._settle = 0; this._wide = false;
     this.err = null; this.errCool = 5;                // current small mistake, and time until the next may start
     this.stuckT = 0; this.wrongT = 0; this.wantsRespawn = false;
     this.steerOut = 0; this.thrOut = 0; this.brkOut = 0;
@@ -93,7 +94,7 @@ class AIDriver {
   }
 
   // Lateral target (m from the centreline) at track distance sq, inside lane and track limits.
-  _targetD(sq) {
+  _targetD(sq, laneClamp = true) {
     const line = this.line;
     let off = this.offset;
     // an offset toward an edge that the racing line itself runs out to just ahead (a corner exit) tapers off
@@ -106,23 +107,25 @@ class AIDriver {
       }
     }
     let dT = this._formation ? this.formD : line.offsetAt(sq) + off;
-    if (dT > this._laneMax) dT = this._laneMax;
-    if (dT < this._laneMin) dT = this._laneMin;
     let hi = line.maxAt(sq), lo = line.minAt(sq);
-    // squeezed against the edge by a car alongside: use the margin to the white line (and a wheel over) as well
-    if (this._laneMin > hi) hi += 0.7;
-    if (this._laneMax < lo) lo -= 0.7;
+    if (laneClamp) {
+      if (dT > this._laneMax) dT = this._laneMax;
+      if (dT < this._laneMin) dT = this._laneMin;
+      // squeezed against the edge by a car alongside: use the margin to the white line (and a wheel over) as well
+      if (this._laneMin > hi) hi += 0.7;
+      if (this._laneMax < lo) lo -= 0.7;
+    }
     return clamp(dT, lo, hi);
   }
 
   // Signed curvature (1/m, + = left) of the target path across three samples spaced by h starting at s0.
-  _pathTriplet(s0, h, out) {
+  _pathTriplet(s0, h, out, laneClamp = true) {
     const tr = this.track, fr = this._fr;
-    tr.frame(s0, fr); const d0 = this._targetD(s0);
+    tr.frame(s0, fr); const d0 = this._targetD(s0, laneClamp);
     const ax = fr.x + fr.lx * d0, az = fr.z + fr.lz * d0;
-    tr.frame(s0 + h, fr); const d1 = this._targetD(s0 + h);
+    tr.frame(s0 + h, fr); const d1 = this._targetD(s0 + h, laneClamp);
     const bx = fr.x + fr.lx * d1, bz = fr.z + fr.lz * d1;
-    tr.frame(s0 + 2 * h, fr); const d2 = this._targetD(s0 + 2 * h);
+    tr.frame(s0 + 2 * h, fr); const d2 = this._targetD(s0 + 2 * h, laneClamp);
     const cx = fr.x + fr.lx * d2, cz = fr.z + fr.lz * d2;
     const abx = bx - ax, abz = bz - az, bcx = cx - bx, bcz = cz - bz, acx = cx - ax, acz = cz - az;
     const lab = Math.hypot(abx, abz) || 1;
@@ -131,8 +134,8 @@ class AIDriver {
     return den > 1e-9 ? -2 * (abx * bcz - abz * bcx) / den : 0;
   }
 
-  // Curvature (1/m, unsigned) of the target path around track distance sq, from three points h metres apart.
-  _pathCurv(sq, h) { return Math.abs(this._pathTriplet(sq - h, h, null)); }
+  // Signed curvature (1/m, + = left) of the target path around track distance sq, from three points h metres apart.
+  _pathCurv(sq, h, laneClamp = true) { return this._pathTriplet(sq - h, h, null, laneClamp); }
 
   // Direction of the next real corner within `reach` metres (+1 left, -1 right, 0 none) and the distance to it.
   _nextCorner(s, reach) {
@@ -167,10 +170,11 @@ class AIDriver {
     const W = 2 * p.halfExtents[0], Lc = 2 * p.halfExtents[2];
     const fr = this._fr;
     tr.frame(s, fr);
-    const latUse = clamp(Math.abs(av * car.angVel[1]) / Math.max(1, line.brakeDecel(av, s, 1)), 0, 0.95);
+    const dfLoss = car.dirtyAir || 0;   // downforce lost in the wake (race.js wake())
+    const latCap = Math.max(1, line.latAccelAt(av, s, 1 - dfLoss));
+    const latUse = clamp(Math.abs(av * car.angVel[1]) / latCap, 0, 0.95);
     const longK = Math.sqrt(1 - latUse * latUse);
     // the deceleration this car can count on right now: a little under the limit, less in a tow, less while cornering
-    const dfLoss = car.dirtyAir || 0;   // downforce lost in the wake (race.js wake())
     const aMe = line.brakeDecel(av, s, 0.92 * this.brakeK, 1 - dfLoss) * longK;
     const sideGap = 0.45 + 0.005 * av + 0.35 * this.caution; // body-to-body room left to a car alongside (m)
     const keepFor = (o) => p.halfExtents[0] + o.p.halfExtents[0] + sideGap;
@@ -553,7 +557,7 @@ class AIDriver {
         for (let q = 1; q <= 8; q++) {
           const dist = 6 + horizon * (q / 8) * (q / 8);
           if (back) this.offset = off0 * saturate(1 - dist / (av * 0.8 + 10));
-          const kq = this._pathCurv(s + dist, clamp(av * 0.18, 9, 18));   // (over about a car's turning arc: a clamp kink is not a corner)
+          const kq = this._pathCurv(s + dist, clamp(av * 0.18, 9, 18), dist < 35);   // (only apply current side-by-side lane clamp near overlap)
           this.offset = off0;
           const vq = line.cornerSpeed(kq, s + dist, grip);
           if (vq >= vt) continue;
@@ -571,7 +575,7 @@ class AIDriver {
         const eOut = (kWs > 0 ? -1 : 1) * (d - this._targetD(s));
         if (eOut > 0.8) {
           const Lr = clamp(av * 1.1, 12, 50), kReq = kW + 2 * (eOut - 0.8) / (Lr * Lr);
-          const vr = line.cornerSpeed(kReq, s, this.gripK * 0.92);
+          const vr = line.cornerSpeed(kWs < 0 ? -kReq : kReq, s, this.gripK * 0.92);
           if (vr < vt) { vt = Math.max(vr, av - 6); this._wide = true; }
         }
       }
@@ -614,7 +618,7 @@ class AIDriver {
     let sc = p.steerLock;
     if (car.assists.steerHelp && av > 2) {
       const crawl = crawlLock(p, av), wgt = saturate((av - 3) / 7);
-      sc = Math.max(0.02, lerp(crawl, car.steerLimit(av), wgt));
+      sc = Math.max(0.02, lerp(crawl, aidSteerLimit(car, av), wgt));
     }
     const steer = clamp(-dL / sc, -1, 1);
     this.steerOut += (steer - this.steerOut) * Math.min(1, dt / 0.045);
@@ -637,15 +641,14 @@ class AIDriver {
       if (brk > lockBrk) brk = lockBrk;
       // trail-braking: keep some grip for the corner when the tyres are already working hard sideways
       if (traffic) {
-        const use = Math.abs(av * yaw) / Math.max(1, line.brakeDecel(av, s, 1));
+        const use = Math.abs(av * yaw) / latCap;
         if (use > 0.75) { const lim = Math.max(0.5, 1 - (use - 0.75) * 1.6); if (brk > lim) brk = lim; }
       }
     } else if (vt < 1) { thr = 0; brk = 0.5; }                 // told to stop: hold it, do not creep
     else {
       thr = clamp(0.4 + err * 0.5, 0, 1); brk = 0;
       // friction circle: ease the throttle while the tyres are busy cornering
-      const latMax = p.tire.mu * (G + aeroDownforce(p, av) * (1 - dfLoss) / p.mass);
-      const use = Math.abs(av * yaw) / latMax;
+      const use = Math.abs(av * yaw) / latCap;
       const lim = clamp(1 - (use - 0.5) * (1.7 - 0.5 * this.skill), 0.22, 1);
       if (thr > lim) thr = lim;
       if (car.offTrack >= 2 && thr > 0.6) thr = 0.6;
@@ -718,4 +721,4 @@ class AIDriver {
   }
 }
 
-export { hybridWanted, AIDriver };
+export { AIDriver };

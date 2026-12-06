@@ -14,11 +14,12 @@
 //   out  welcome { id } · pong { t, ts } · lobby { players [{ ..., bot, control }], host (player id, 0: none playing), server (host machine), join (addresses others connect to), settings, state }
 //        · race { config } · go
 //        handover { slot, to: 'you' | 'host', t, rec } · events { events } · timing · end · error { text } · SNAPSHOT (binary)
+import { TIME_OF_DAY_IDS } from '../src/core/sun.js';
 import { CIRCUITS, circuitById } from '../src/world/circuits/index.js';
 import { prepareCircuit } from '../src/world/track/surveyedroad.js';
 import { getTrack } from '../src/world/track/track.js';
 import { Race } from '../src/sim/race.js';
-import { makeRecord, readCar, writeCar } from '../src/net/carstate.js';
+import { POS, S, makeRecord, readCar, writeCar } from '../src/net/carstate.js';
 import { PROTOCOL, encodeJSON, encodeSnapshot, timingOf } from '../src/net/protocol.js';
 
 const CARS = 20;                // the most cars a race can have
@@ -29,7 +30,7 @@ const FAR_M = 500;              // along the lap: beyond this a car is sent at a
 const SETTINGS = {
   circuit: [CIRCUITS[0].id, CIRCUITS.map((c) => c.id)],
   weather: ['clear', ['clear', 'drying', 'rain']],
-  timeOfDay: ['afternoon', ['afternoon', 'golden', 'dusk']],
+  timeOfDay: ['afternoon', TIME_OF_DAY_IDS],
   field: ['same', ['same', 'mixed']],
   contact: ['ghost', ['ghost', 'full']],
   startF1: ['standing', ['standing', 'formation', 'rolling']],     // the start of a field with a Formula 1 car in it
@@ -39,8 +40,23 @@ const SETTINGS = {
   gridSize: [CARS, [0, CARS]],    // the field: the drivers, and AI rivals up to this many cars (0: the drivers only)
 };
 const DEFAULTS = Object.fromEntries(Object.entries(SETTINGS).map(([k, [d]]) => [k, d]));
-// the race options a client reports that the server races with (the rest are the server's own)
-const RACE_KEYS = ['laps', 'grip', 'models', 'start', 'difficulty'];
+const STARTS = ['rolling', 'lemans', 'standing', 'formation'];
+function cleanRaceOpts(opts, carCount) {
+  if (!opts || typeof opts !== 'object') return null;
+  const out = {};
+  if (typeof opts.laps === 'number' && Number.isFinite(opts.laps)) out.laps = Math.max(1, Math.min(50, Math.round(opts.laps)));
+  if (typeof opts.grip === 'number' && Number.isFinite(opts.grip) && opts.grip >= 0.1 && opts.grip <= 2) out.grip = opts.grip;
+  if (STARTS.includes(opts.start)) out.start = opts.start;
+  if (typeof opts.difficulty === 'number' && Number.isFinite(opts.difficulty) && opts.difficulty >= 0 && opts.difficulty <= 1) out.difficulty = opts.difficulty;
+  if (Array.isArray(opts.models) && opts.models.length === carCount && opts.models.every((m) => m && typeof m === 'object')) {
+    out.models = opts.models.map((m) => ({
+      id: typeof m.id === 'string' ? m.id.slice(0, 40) : undefined,
+      class: typeof m.class === 'string' ? m.class.slice(0, 16) : undefined,
+      dims: m.dims && typeof m.dims === 'object' ? m.dims : undefined,
+    }));
+  }
+  return out;
+}
 
 function cleanSettings(cur, s) {
   const out = { ...cur };
@@ -110,6 +126,11 @@ class Room {
           p.socket.close();
           return;
         }
+        if (this.players.filter((q) => q.greeted).length >= CARS) {
+          this._send(p, { type: 'error', text: 'The room is full.' });
+          p.socket.close();
+          return;
+        }
         p.greeted = true; p.name = cleanName(m.name); p.car = typeof m.car === 'string' ? m.car : null; p.bot = m.bot === true;
         this._send(p, { type: 'welcome', id: p.id });
         this.log(`${p.name} joined`);
@@ -132,7 +153,8 @@ class Room {
   // binary CAR: the state of the car p drives, for race time t
   carState(p, t, rec) {
     const car = this._carOf(p), race = this.race;
-    if (!car?.remote || !Number.isFinite(t)) return;
+    if (!car?.remote || !Number.isFinite(t) || !rec) return;
+    if (!Number.isFinite(rec[POS]) || !Number.isFinite(rec[POS + 1]) || !Number.isFinite(rec[POS + 2]) || !Number.isFinite(rec[S])) return;
     const respawns = car.respawns || 0;
     writeCar(car, rec);
     // (stamped no earlier than its last state, nor ahead of this race's clock by more than a little)
@@ -171,6 +193,7 @@ class Room {
     this.log(`race: ${this.settings.circuit}, ${players.length} driver(s), ${n} cars`);
     const def = circuitById(this.settings.circuit);
     this.trackP = prepareCircuit(def).then(() => getTrack(def.id));
+    this.trackP.catch(() => {});
     this.loadTimer = setTimeout(() => this._begin(), LOAD_TIMEOUT_MS);
     this._broadcast({ type: 'race', config: this.config });
     this._lobby();
@@ -178,7 +201,8 @@ class Room {
 
   _loaded(p, opts) {
     p.loaded = true;
-    if (opts && typeof opts === 'object' && (!this.raceOpts || p === this.host)) this.raceOpts = opts;
+    const clean = cleanRaceOpts(opts, this.config?.cars ?? 0);
+    if (clean && (!this.raceOpts || p === this.host)) this.raceOpts = clean;
     if (this.state === 'racing') { this._send(p, { type: 'go' }); this._handTo(p); }    // a late loader joins the race
     else this._maybeBegin();
   }
@@ -195,11 +219,12 @@ class Room {
     let track;
     try { track = await this.trackP; } catch (e) { this._abort('The circuit could not be built: ' + e.message); return; }
     if (this.state !== 'loading') return;
-    const own = Object.fromEntries(RACE_KEYS.filter((k) => k in this.raceOpts).map((k) => [k, this.raceOpts[k]]));
-    this.race = new Race({
-      ...own, track, carCount: this.config.cars, playerSlot: -1, role: 'host', seed: this.config.seed,
-      humanSlots: this.config.humans.map((h) => h.slot), ghostHumans: this.settings.contact !== 'full',
-    });
+    try {
+      this.race = new Race({
+        ...this.raceOpts, track, carCount: this.config.cars, playerSlot: -1, role: 'host', seed: this.config.seed,
+        humanSlots: this.config.humans.map((h) => h.slot), ghostHumans: this.settings.contact !== 'full',
+      });
+    } catch (e) { this._abort('The race could not be started: ' + e.message); return; }
     this.state = 'racing';
     this.rec = makeRecord();
     this.recs = this.race.cars.map(() => makeRecord());

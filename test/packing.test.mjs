@@ -28,19 +28,19 @@ function repack({ segments, blocks, assets }, level = 6) {
   return out;
 }
 
-test('7-bit packed text round-trips any bytes and never holds NUL, LF, CR or <', () => {
+test('packed text round-trips any bytes and is printable ASCII without <', () => {
   for (let length = 0; length < 300; length++) {
     for (const bytes of [Buffer.alloc(length), Buffer.alloc(length, 0x3c), Buffer.alloc(length, 13), Buffer.alloc(length, 10), Buffer.alloc(length, 255), randomBytes(length)]) {
       const text = bytesText(bytes);
-      assert.ok(!/[\0\n\r<]/.test(text), `length ${length}: forbidden character`);
-      assert.ok([...text].every((c) => c.charCodeAt(0) < 644), `length ${length}: character out of range`);
+      assert.ok(/^[!-~]*$/.test(text) && !text.includes('<'), `length ${length}: character outside the alphabet`);
+      assert.equal(text.length, Math.floor(length / 4) * 5 + (length % 4 && length % 4 + 1));
       assert.deepEqual(textBytes(text), new Uint8Array(bytes));
     }
   }
-  assert.throws(() => textBytes('ab\u0300'), /Invalid packed text/);
-  // the file's packed blocks are single lines: a line ending conversion cannot change them
+  for (const bad of ['ab\u0300cd', 'abc<d', 'a', 'abcdef', '~~~~~']) assert.throws(() => textBytes(bad), /Invalid packed text/, bad);
+  // the file's packed blocks are printable ASCII: no line ending conversion or text filter can change them
   const html = readFileSync(new URL('../Alpenglow.html', import.meta.url), 'utf8');
-  for (const m of html.matchAll(/<script type=text\/plain data-(?:ag|asset)=[^>]*>([^<]*)<\/script>/g)) assert.ok(!m[1].includes('\n'));
+  for (const m of html.matchAll(/<script type=text\/plain data-(?:ag|asset)=[^>]*>([^<]*)<\/script>/g)) assert.ok(/^[!-~]*$/.test(m[1]));
 });
 
 test('standalone bootstrap restores shared and client modules in order and hands out each asset once', async () => {
@@ -160,7 +160,7 @@ test('semantic --check passes across zlib compression levels and catches stale b
   // Corrupt payloads
   const corrupt = built.html.replace(
     /<script type=text\/plain data-ag=(shared|client)>[^<]+<\/script>/,
-    '<script type=text/plain data-ag=$1>not deflate at all</script>',
+    `<script type=text/plain data-ag=$1>${bytesText(Buffer.from([0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff]))}</script>`,
   );
   assert.throws(() => checkHtml(corrupt, built), /failed to inflate/);
   const badText = built.html.replace(

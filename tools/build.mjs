@@ -10,7 +10,7 @@
 //                    and no embedded race server
 //   --check      build in memory and exit 1 if the file on disk differs semantically (ignoring raw deflate bytes)
 //
-// Code and assets are carried as text, 7 bits to a character (textBytes in src/core/binary.js): each run of modules is
+// Code and assets are carried as printable text, base 85 (textBytes in src/core/binary.js): each run of modules is
 // deflated into a <script type=text/plain data-ag=client|shared> block, and each asset in src/assets/ that a module
 // names (as a quoted string, e.g. assetBytes('spa_heights.bin')) rides as it is in a <script type=text/plain
 // data-asset=name> block. Assets are compressed already (or not worth compressing), so they are not deflated again. In
@@ -27,7 +27,7 @@
 //  - a module exports with at most one `export { a, b };` line, which is the last line of the file.
 import fs from 'node:fs';
 import { deflateRawSync, inflateRawSync } from 'node:zlib';
-import { textBytes } from '../src/core/binary.js';
+import { B85, textBytes } from '../src/core/binary.js';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { createHash } from 'node:crypto';
@@ -49,23 +49,18 @@ class BuildError extends Error {}
 
 const names = (list) => list.split(',').map((s) => s.trim()).filter(Boolean);
 
-// The inverse of textBytes: bytes as text, 7 bits to a character (see src/core/binary.js).
-const ESCAPED = [0, 10, 13, 60];                          // NUL, LF, CR and '<'
+// The inverse of textBytes: bytes as base-85 text (see src/core/binary.js).
 function bytesText(bytes) {
-  const groups = Math.ceil(bytes.length * 8 / 7), group = new Uint8Array(groups);
-  let acc = 0, bits = 0, i = 0;
-  for (let g = 0; g < groups; g++) {
-    if (bits < 7) { acc = acc << 8 | (i < bytes.length ? bytes[i++] : 0); bits += 8; }
-    group[g] = acc >>> (bits -= 7) & 127;
-    acc &= (1 << bits) - 1;
-  }
-  const codes = new Uint16Array(groups);
-  let n = 0;
-  for (let g = 0; g < groups; g++) {
-    const w = ESCAPED.indexOf(group[g]);
-    codes[n++] = w < 0 ? group[g] : g + 1 < groups ? 128 + 128 * w + group[++g] : 640 + w;
-  }
-  return Buffer.from(codes.buffer, 0, n * 2).toString('utf16le');
+  const n = bytes.length, full = n >> 2, rest = n & 3, out = Buffer.alloc(full * 5 + (rest && rest + 1)), d = [0, 0, 0, 0, 0];
+  let o = 0;
+  const put = (v, count) => {
+    for (let k = 4; k >= 0; k--) { d[k] = v % 85; v = (v - d[k]) / 85; }
+    for (let k = 0; k < count; k++) out[o++] = B85.charCodeAt(d[k]);
+  };
+  let i = 0;
+  for (; i < full * 4; i += 4) put(((bytes[i] << 24) | (bytes[i + 1] << 16) | (bytes[i + 2] << 8) | bytes[i + 3]) >>> 0, 5);
+  if (rest) { let v = 0; for (let k = 0; k < 4; k++) v = v * 256 + (k < rest ? bytes[i + k] : 0); put(v, rest + 1); }
+  return out.toString('latin1');
 }
 
 // The page's src/core/assets.js: the bootstrap (or the race server) provides __ASSET.
@@ -155,6 +150,7 @@ function build({ carassets, singlePlayer, level = 9 } = {}) {
   const prologue = "(() => {\n'use strict';\n" + flags + 'const __ASSET = window.__agAsset;\ndelete window.__agAsset;\nconst __m = Object.create(null);';
   const bootstrap = `<script>
 (async () => {
+  const B85 = ${JSON.stringify(B85)};
   ${textBytes}
   // Each asset is read once (its reader keeps what it decodes), so its text is let go as soon as it is read.
   const assets = new Map();
@@ -230,6 +226,7 @@ const __BUILD = '${version}';
 const __m = Object.create(null);
 {
   const html = require('node:fs').readFileSync(gameFile, 'utf8');
+  const B85 = ${JSON.stringify(B85)};
   ${textBytes}
   const assets = new Map(Array.from(html.matchAll(/<script type=text[/]plain data-asset=([^\\s>]+)>([^<]*)<[/]script>/g), (m) => [m[1], m[2]]));
   const __ASSET = async (name) => {

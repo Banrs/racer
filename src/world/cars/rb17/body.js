@@ -28,9 +28,10 @@ const STYLES = [
   { r: 0.0027, depth: 0.005, turn: 2.5, fade: 0.048, segs: 7 }, // lips of the louvres in that field: long tails
 ];
 
-// The control nets are an asset: loadPanels() reads it before anything here asks for a panel.
+// The control nets are an asset: loadPanels() reads it (or takes its bytes, in the car worker) before anything here
+// asks for a panel.
 let netBytes = null, _panels = null;
-const loadPanels = async () => { netBytes ??= await inflateRaw(await assetBytes('rb17_panels.bin')); };
+const loadPanels = async (bytes) => { netBytes ??= await inflateRaw(bytes ?? await assetBytes('rb17_panels.bin')); };
 function panels() {
   if (!netBytes) throw new Error('RB17 panels used before loadPanels()');
   return _panels ??= Object.fromEntries(Object.entries(PANEL_DATA).map(([name, p]) => [name, decodePanel(p, netBytes)]));

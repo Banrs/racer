@@ -11,7 +11,7 @@ A WebGPU racing game in one offline file, [Alpenglow.html](Alpenglow.html). Open
 
 ## Working on it
 
-Plain ES modules in `src/` bundled by `tools/build.mjs` into committed `Alpenglow.html` (Node.js 22+, zero runtime dependencies; Playwright is only for `smoke.mjs`). Binary assets (car and driver meshes, LiDAR terrain, survey data, RB17 control nets) live in `src/assets/` and are read with `assetBytes(name)` (`src/core/assets.js`); the build embeds each one once as printable base-85 text and deflates only the code.
+Plain ES modules in `src/` bundled by `tools/build.mjs` into committed `Alpenglow.html` (Node.js 22+, zero runtime dependencies; Playwright is only for `smoke.mjs`). Binary assets (car and driver meshes, LiDAR terrain, survey data, RB17 control nets) live in `src/assets/` and are read with `assetBytes(name)` (`src/core/assets.js`); the build embeds each one once as printable base-85 text and deflates only the code. The procedural RB17 is built in a Web Worker at boot (`src/world/cars/rb17worker.js`), from the same packed code the page runs.
 
 ```sh
 npm run build    # src/ -> Alpenglow.html

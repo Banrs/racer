@@ -562,9 +562,11 @@ async function warmUp() {
   frame(1 / 60);
   await gpu.device.queue.onSubmittedWorkDone();
 }
-async function loadWorld(id, progress) {
+// (beforeInstall: at boot, the cars, which may still be building in their worker)
+async function loadWorld(id, progress, beforeInstall) {
   const w = await buildWorld(id, progress);
   try {
+    await beforeInstall?.();
     installWorld(w);
     await warmUp();
     return w;
@@ -855,7 +857,10 @@ async function boot() {
     ui.setLoading(0.03, 'Waking the GPU', circuitById(id).name);
     app.fx = new Particles();
     app.rainFx = new Rain();
-    await Promise.all([initRenderer(mark), initCars(), initDrivers(), app.fx.init(), app.rainFx.init()]);
+    // The cars are wanted only once the circuit is built: the RB17 builds in a worker meanwhile (world/cars/rb17worker.js).
+    const carsReady = initCars();
+    carsReady.catch(() => {});                       // (reported where it is awaited, below)
+    await Promise.all([initRenderer(mark), initDrivers(), app.fx.init(), app.rainFx.init()]);
     app.renderer.onGlassPrepass = (enc, r, view) => {
       const carIdx = !app.freeCam && app.cars.interior >= 0 ? app.cars.interior : -1;
       r.post.glass.renderGlassPrepass?.(enc, app.cars, view, carIdx, r.depthView);
@@ -870,11 +875,13 @@ async function boot() {
       app.fx.draw(pass, r);
     };
     app.renderer.onTransparent.hasWork = hasTransparentDraws;
-    app.renderer.add(app.cars);
-    app.renderer.add(app.people);
     app.input = new Input();
     app.audio = new GameAudio(); await mark('renderer', 0.25, 'Sculpting the land');
-    const w = await loadWorld(id, (p, label) => mark('world', 0.25 + p * 0.7, label));
+    const w = await loadWorld(id, (p, label) => mark('world', 0.25 + p * 0.7, label), async () => {
+      await carsReady;
+      app.renderer.add(app.cars);                    // (the world's drawables go in before the cars, see installWorld)
+      app.renderer.add(app.people);
+    });
     app.timings.world = w.buildMs;
     setRefresh(await hzP);
     await mark('ready', 1, 'Ready');

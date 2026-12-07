@@ -62,8 +62,9 @@ function buildArticulations(cockpitAnchors) {
 
 // opts.sections: subset of sections to build (default all). opts.keepCaches keeps the panel and skin lookup caches
 // for another build (tools that build section by section); by default they are dropped, since the app builds once.
+// opts.panels: the bytes of rb17_panels.bin, where they cannot be read as an asset (the car worker).
 async function buildRB17Car(opts = {}) {
-  await loadPanels();
+  await loadPanels(opts.panels);
   const sec = opts.sections ? new Set(opts.sections) : null;
   const want = (k) => !sec || sec.has('all') || sec.has(k);
 

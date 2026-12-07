@@ -41,15 +41,19 @@ test('packed text round-trips any bytes and is printable ASCII without <', () =>
   for (const m of html.matchAll(/<script type=text\/plain data-(?:ag|asset)=[^>]*>([^<]*)<\/script>/g)) assert.ok(/^[!-~]*$/.test(m[1]));
 });
 
-// The page's bootstrap script, run against a stub document whose packed nodes hold `code` and one asset.
+// The page's bootstrap script, run against a stub document whose packed nodes hold `code` and one asset. A code entry is
+// a client block's source, or { kind, code } for another kind, or { text } for raw packed text.
 let bootstrapPage;   // (one build serves every run)
 async function runBootstrap(code) {
   const html = bootstrapPage ??= build({ level: 1, singlePlayer: true }).html;
   const bootstrap = html.match(/<script>\n(\{\nconst fail[\s\S]*?)<\/script>/)[1];
   const removed = [], observed = [], listeners = new Set();
-  const node = (text, i, asset) => ({ textContent: text, dataset: { asset }, remove() { removed.push(i); } });
-  const codeNodes = code.map((c, i) => node(typeof c === 'string' ? bytesText(deflateRawSync(c)) : c.text, i));
-  const assetNodes = [node(bytesText(Buffer.from([0, 13, 60, 255, 1])), 'a', 'a.bin')];
+  const node = (text, i, dataset) => ({ textContent: text, dataset, remove() { removed.push(i); } });
+  const codeNodes = code.map((c, i) => {
+    const { kind = 'client', code: source = c, text } = typeof c === 'string' ? {} : c;
+    return node(text ?? bytesText(deflateRawSync(source)), i, { ag: kind });
+  });
+  const assetNodes = [node(bytesText(Buffer.from([0, 13, 60, 255, 1])), 'a', { asset: 'a.bin' })];
   const elements = { diag: { hidden: true, textContent: '' }, preload: { remove() { elements.preload = null; } } };
   // A browser runs an appended inline script at once and reports its errors to window's 'error' listeners.
   const window = { addEventListener(type, f) { listeners.add(f); }, removeEventListener(type, f) { listeners.delete(f); } };
@@ -68,7 +72,7 @@ async function runBootstrap(code) {
   };
   await runInNewContext(bootstrap, { window, document, Blob, DecompressionStream, Response });
   await new Promise((resolve) => setTimeout(resolve, 10));
-  return { observed: JSON.parse(JSON.stringify(observed)), removed, elements, listeners, buildHash: /const __BUILD = '([a-f0-9]+)';/.exec(html)[1] };   // (values from another realm)
+  return { observed: JSON.parse(JSON.stringify(observed)), removed, elements, listeners, window, buildHash: /const __BUILD = '([a-f0-9]+)';/.exec(html)[1] };   // (values from another realm)
 }
 
 test('standalone bootstrap restores shared and client modules in order and hands out each asset once', async () => {
@@ -78,6 +82,20 @@ test('standalone bootstrap restores shared and client modules in order and hands
   assert.deepEqual(removed, ['a', 0, 1]);
   assert.equal(elements.diag.hidden, true);
   assert.equal(listeners.size, 0);
+});
+
+test('standalone bootstrap hands the page the car worker\'s script, made of the car and core blocks', async () => {
+  const code = [{ kind: 'core', code: '__m.a = 1;' }, { kind: 'car', code: '__m.b = 2;' }, 'observe(__m.a + __m.b, typeof window.__agWorker, __WORKER);'];
+  const { observed, buildHash } = await runBootstrap(code);
+  const [[sum, left, script]] = observed;
+  assert.equal(sum, 3);
+  assert.equal(left, 'undefined', 'the page script takes the worker script off window');
+  assert.ok(script.startsWith(`'use strict';\nconst __BUILD = '${buildHash}';`), 'its own prologue');
+  assert.ok(script.includes('\n__m.a = 1;\n__m.b = 2;\n'), 'the core and car blocks in page order, and nothing else');
+  assert.ok(!script.includes('observe('));
+  assert.ok(script.endsWith('__m["world/cars/rb17worker.js"].serve();'), 'then the call to its entry');
+  const none = await runBootstrap(['observe(__WORKER);']);
+  assert.deepEqual(none.observed, [[null]], 'no car blocks, no worker script');
 });
 
 test('standalone bootstrap shows unpack failures and module errors in #diag', async () => {

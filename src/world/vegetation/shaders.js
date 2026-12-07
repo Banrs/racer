@@ -3,7 +3,7 @@
 // every plant into per-view, per-type, per-LOD lists for indirect draws.
 import { WGSL_VIEW, WGSL_COMMON, WGSL_GBUFFER, WGSL_FRAME_BINDINGS, WGSL_WET, WGSL_LAYERS, MODEL } from '../../render/common.js';
 import { MAT } from '../../render/textures.js';
-import { FOLIAGE } from './foliagetex.js';
+import { FOLIAGE, LEAF_ROUGH } from './foliagetex.js';
 
 const IMP = { F: 7, FW: 96, FH: 192, ROWS: 5 };  // frames per side, frame size in texels, rows of the impostor hull
 const MAX_TYPES = 16;
@@ -233,10 +233,10 @@ fn vegGrad(in: VOut) -> VegGrad {
 // part of the leaf, are folded into a wider lobe (as Toksvig folds a normal map's spread into roughness): at 0.48 whole
 // leaves lit up white against the sun like blossom.
 fn leafRough(layer: i32) -> f32 {
-  if (layer <= ${FOLIAGE.PINE}) { return 0.72; }
-  if (layer == ${FOLIAGE.DEAD}) { return 0.62; }
-  if (layer == ${FOLIAGE.CHESTNUT}) { return 0.52; }
-  return 0.6;
+  if (layer <= ${FOLIAGE.PINE}) { return ${LEAF_ROUGH[FOLIAGE.PINE]}; }
+  if (layer == ${FOLIAGE.DEAD}) { return ${LEAF_ROUGH[FOLIAGE.DEAD]}; }
+  if (layer == ${FOLIAGE.CHESTNUT}) { return ${LEAF_ROUGH[FOLIAGE.CHESTNUT]}; }
+  return ${LEAF_ROUGH[FOLIAGE.OAK]};
 }
 // toEye: unit vector from the surface toward the viewer
 fn vegSurface(in: VOut, toEye: vec3f, dist: f32, grad: VegGrad, front: bool) -> VegS {

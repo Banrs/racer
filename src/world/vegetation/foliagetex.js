@@ -14,6 +14,9 @@ const FOLIAGE_LAYERS = 12;
 // per layer: translucency of the material (thin broad leaves pass more light than needles; the leathery chestnut and
 // the waxy oak less than the thin beech and poplar leaf)
 const FOLIAGE_TRANS = [0.45, 0.4, 0.65, 0.45, 0.72, 0.8, 0.68, 0.85, 0.75, 0.15, 0.82, 0.64];
+// per layer: specular roughness of the leaves (shaders.js leafRough; trees.js gives it to the impostors). The shader
+// reads one value per group (the needles up to PINE, DEAD, CHESTNUT, the rest as OAK): keep each group equal.
+const LEAF_ROUGH = [0.72, 0.72, 0.72, 0.72, 0.6, 0.6, 0.6, 0.6, 0.6, 0.62, 0.6, 0.52];
 // The length in metres a card of each layer stands for at scale 1: the cluster drawn on it then keeps its leaves and
 // needles at their measured sizes (below, per species), and treegen.js sizes its cards from this.
 const CARD_M = [0.56, 0.56, 0.55, 0.8, 0.62, 0.5, 0.4, 0.85, 0.5, 0.9, 0.62, 0.85];
@@ -551,9 +554,9 @@ async function createFoliageTextures() {
     buildMips(enc, await downsamplePipeline(), albedo, normal, FOLIAGE_LAYERS, mips);
     d.queue.submit([enc.finish()]);
     for (const t of temp) t.destroy();
-    cachedFoliage = { albedo, normal, mips };
+    cachedFoliage = { albedo, normal };
     return cachedFoliage;
   } finally { gpu.scope = prevScope; }
 }
 
-export { FOLIAGE, FOLIAGE_TRANS, CARD_M, downsamplePipeline, buildMips, createAlbedoNormalPair, createMsaaTargets, msaaResolvePass, createFoliageTextures };
+export { FOLIAGE, FOLIAGE_TRANS, LEAF_ROUGH, CARD_M, downsamplePipeline, buildMips, createAlbedoNormalPair, createMsaaTargets, msaaResolvePass, createFoliageTextures };

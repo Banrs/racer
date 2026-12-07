@@ -86,10 +86,11 @@ function haloGuide(model) {
 }
 
 class Game {
-  // o: { track, cars (renderer Cars), model (CarModel), sampler (TerrainSampler), input (Input), setEvening(t) }
+  // o: { track, cars (renderer Cars), models (CarModel list, not empty), sampler (TerrainSampler), input (Input),
+  //   setEvening(t) }
   constructor(o) {
     Object.assign(this, o);
-    this.models = (o.models && o.models.length) ? o.models : [o.model];
+    this.models = o.models;
     this.model = this.models[0];
     this.carModels = new Array(20).fill(this.model);
     this.camera = new CarCamera(this.model.anchors, this.model.dims, modelClass(this.model));
@@ -765,14 +766,12 @@ class Game {
   _circuitMap() {
     const tr = this.track;
     if (this._map && this._mapTrack === tr) return this._map;
-    let x0 = Infinity, x1 = -Infinity, z0 = Infinity, z1 = -Infinity, y = 0;
+    const { minX, maxX, minZ, maxZ } = tr.bounds, cx = (minX + maxX) / 2, cz = (minZ + maxZ) / 2;
+    let y = 0, radius = 0;
     for (let i = 0; i < tr.n; i++) {
-      x0 = Math.min(x0, tr.px[i]); x1 = Math.max(x1, tr.px[i]); z0 = Math.min(z0, tr.pz[i]); z1 = Math.max(z1, tr.pz[i]);
       y += tr.py ? tr.py[i] : 0;
+      radius = Math.max(radius, Math.hypot(tr.px[i] - cx, tr.pz[i] - cz));
     }
-    const cx = (x0 + x1) / 2, cz = (z0 + z1) / 2;
-    let radius = 0;
-    for (let i = 0; i < tr.n; i++) radius = Math.max(radius, Math.hypot(tr.px[i] - cx, tr.pz[i] - cz));
     this._mapTrack = tr;
     return (this._map = { cx, cy: y / Math.max(1, tr.n), cz, radius });
   }

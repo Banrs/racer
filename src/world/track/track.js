@@ -53,6 +53,21 @@ const GRAVEL_INSET = 2.2;    // grass strip between track edge and a gravel bed 
 const GRAVEL_OUTSET = 1.4;   // grass strip between a gravel bed and its barrier (m)
 const SHELF = 3.0;           // the road's cross slope continues this far past the track edge (m)
 const kerbProfile = (e) => 0.03 * Math.min(1, e / 0.5) * (1 - Math.max(0, (e - (KERB_W - 0.3)) / 0.3));
+// The kerb's saw-teeth (m) at lap station s: 12 mm peaks at every multiple of 0.6 m (physics and the kerb mesh).
+const kerbTooth = (s) => 0.012 * Math.abs(((s / 0.6) % 1) - 0.5) * 2;
+// The stations of a kerb run's mesh rows from s0 to s1 (s1 may pass the lap length L): its ends and every point
+// between whose lap station is a multiple of 0.3 m, so the rows meet kerbTooth's peaks and troughs.
+function kerbStations(s0, s1, L) {
+  const out = [s0];
+  for (let base = 0; base < s1; base += L) {
+    for (let k = Math.max(0, Math.ceil((s0 - base) / 0.3)); base + k * 0.3 < Math.min(s1, base + L); k++) {
+      const s = base + k * 0.3;
+      if (s > out[out.length - 1] + 0.05 && s < s1 - 0.05) out.push(s);
+    }
+  }
+  out.push(s1);
+  return out;
+}
 
 const RUNOFF_CODE = { grass: SURF.GRASS, gravel: SURF.GRAVEL, asphalt: SURF.RUNOFF };
 const BARRIER_CODE = { armco: BARRIER.ARMCO, wall: BARRIER.WALL, wallFence: BARRIER.WALL_FENCE, tires: BARRIER.TIRES, pitwall: BARRIER.PITWALL };
@@ -124,11 +139,12 @@ class Track {
       return { xs, ys, th, kk };
     };
 
-    // ---- close the loop by solving two straight lengths
+    // ---- close the loop by solving two straight lengths (on the same walk as the one kept)
+    const SUB = 16;
     for (let iter = 0; iter < (lay.closeIterations ?? 4); iter++) {
       const { pieces, length } = integrate();
       const n = Math.round(length);
-      const w = walk(pieces, length, n, 8);
+      const w = walk(pieces, length, n, SUB);
       const ex = w.xs[n] - w.xs[0], ey = w.ys[n] - w.ys[0];
       if (Math.hypot(ex, ey) < 1e-7) break;
       const dirOf = (id) => { const g = segs[idIndex.get(id)]; const i = Math.min(n, Math.round(((g.s0 + g.s1) * 0.5 / length) * n)); return [Math.cos(w.th[i]), Math.sin(w.th[i])]; };
@@ -141,7 +157,7 @@ class Track {
     const { pieces, length } = integrate();
     const n = Math.round(length);
     const ds = length / n;
-    const w = walk(pieces, length, n, 16);
+    const w = walk(pieces, length, n, SUB);
     for (const g of segs) if (g.s !== undefined && g.s < 5) throw new Error(`segment ${g.id} collapsed to ${g.s} m`);
 
     this.length = length;
@@ -289,8 +305,6 @@ class Track {
 
     // ---- sectors and reference points
     this.sectors = [this.sOf(def.sectors[0]), this.sOf(def.sectors[1]), length];
-    this.speedTrapS = this.sOf(def.speedTrap);
-    this.laps = def.laps;
     this.formationDistance = def.formationDistance;
 
     // ---- coarse grid for global nearest-point lookups
@@ -494,8 +508,7 @@ class Track {
       type = this.zoneAt(a, side, e, u);
       if (type === SURF.KERB) {
         // low serrated kerb: rises 3 cm across its width, 12 mm saw-teeth every 0.6 m
-        const saw = Math.abs(((o.s / 0.6) % 1) - 0.5) * 2;
-        y += kerbProfile(e) + 0.012 * saw * (e < KERB_W - 0.2 ? 1 : 0);
+        y += kerbProfile(e) + (e < KERB_W - 0.2 ? kerbTooth(o.s) : 0);
       } else if (type === SURF.GRAVEL) {
         y -= 0.05;
       } else if (type === SURF.GRASS) {
@@ -524,4 +537,4 @@ function getTrack(id = DEFAULT_CIRCUIT) {
   return t;
 }
 
-export { SURF, BARRIER, KERB_W, GRAVEL_INSET, GRAVEL_OUTSET, SHELF, kerbProfile, getTrack };
+export { SURF, BARRIER, KERB_W, GRAVEL_INSET, GRAVEL_OUTSET, SHELF, kerbProfile, kerbTooth, kerbStations, getTrack };

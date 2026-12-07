@@ -21,7 +21,7 @@ import { RtScene } from './render/rtscene.js';
 import { buildTrackside } from './world/trackside/trackside.js';
 import { createSignAtlas } from './world/trackside/signs.js';
 import { installDevHooks } from './devhooks.js';
-import { getCarModel, setCarModels, prototypeCar } from './world/carslot.js';
+import { prototypeCar } from './world/carslot.js';
 import { loadCarModels } from './world/carassets.js';
 import { loadDriverBody, loadDriverHelmet } from './world/people/assets.js';
 import { DriverRig } from './world/people/rig.js';
@@ -488,7 +488,7 @@ async function buildWorld(id, progress) {
     await progress(0.05, def.env.kind === 'alpine' ? 'Sculpting the valley' : 'Sculpting the countryside');
     w.terrainTex = await generateTerrain(w.track);
     w.sampler = new TerrainSampler(w.terrainTex.cpu);
-    w.terrain = new Terrain(w.terrainTex, w.sampler, def.env);
+    w.terrain = new Terrain(w.terrainTex, def.env);
     await progress(0.4, 'Laying the circuit');
     w.road = new Road(w.track);
     // All three allocate into the current world. Finish them before releasing that scope on error.
@@ -534,7 +534,7 @@ function installWorld(w) {
   app.world = w;
   r.setScene(w.rt, w.scene.signTex);
   Object.assign(app, { track: w.track, sampler: w.sampler, terrain: w.terrain, terrainTex: w.terrainTex, road: w.road, scene: w.scene, trackside: w.trackside, trees: w.trees, grass: w.grass });
-  app.game = new Game({ track: w.track, cars: app.cars, people: app.people, driverRig: app.driverRig, model: app.carModel, models: app.carModels, sampler: w.sampler, input: app.input, setEvening: app.setEvening, setStartLights: w.setStartLights, lights: r.lights, renderer: r, fx: app.fx, dev: DEV });
+  app.game = new Game({ track: w.track, cars: app.cars, people: app.people, driverRig: app.driverRig, models: app.carModels, sampler: w.sampler, input: app.input, setEvening: app.setEvening, setStartLights: w.setStartLights, lights: r.lights, renderer: r, fx: app.fx, dev: DEV });
   // circuit outline for the minimap
   const tr = w.track, step = 6, np = Math.floor(tr.n / step), pts = new Float32Array(np * 2);
   for (let i = 0; i < np; i++) { pts[i * 2] = tr.px[i * step]; pts[i * 2 + 1] = tr.pz[i * step]; }
@@ -800,8 +800,6 @@ async function initRenderer(mark) {
 
 async function initCars() {
   app.carModels = [...await loadCarModels(), prototypeCar()];
-  setCarModels(app.carModels);
-  app.carModel = getCarModel();
   app.cars = new Cars(app.carModels, 20);
   await app.cars.init();
 }

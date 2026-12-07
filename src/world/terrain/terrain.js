@@ -420,8 +420,6 @@ ${country ? `  // ---- fields in June: pasture, standing and mown hay, wheat and
 class Terrain {
   // env: the circuit's environment
   constructor(tex, env) {
-    // (accept legacy 3-arg (tex, _sampler, env) during transition if called from main.js)
-    if (arguments.length >= 3) env = arguments[2];
     this.env = env;
     this.tex = tex;
     this.gridN = 48;

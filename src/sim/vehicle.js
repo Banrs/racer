@@ -1043,6 +1043,7 @@ class Car {
       out.lamp = Number(this._wetSafetyLight());
     }
     out.rpmN = this.rpm / this.p.redline;       // rig: shift lights
+    out.rpmShiftN = this.p.shiftUpRpm / this.p.redline;
     return out;
   }
 }
@@ -1054,7 +1055,7 @@ function makeRenderState() {
     wheels: [0, 1, 2, 3].map(() => ({ pos: new Float32Array(3), steer: 0, spin: 0, comp: 0 })),
     // active aero channels (normalised; see AERO CHANNELS in src/world/carslot.js)
     aero: { frontFlap: 1, rearWing: 1, airBrake: 0, lowDrag: 0, trim: 0, straightMode: 0 },
-    rpmN: 0, lamp: 0, lampPhase: 0, hazard: 0, mode: 0, overtake: 0,
+    rpmN: 0, rpmShiftN: 0, lamp: 0, lampPhase: 0, hazard: 0, mode: 0, overtake: 0,
   };
 }
 

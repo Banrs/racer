@@ -1,8 +1,8 @@
 // CAR SLOT — where the real car model plugs in.
 //
-// Each car is drawn from a CarModel picked from the catalog (setCarModels: the imported models of world/carassets.js,
-// when the build has them, then the prototype). Until the real model is ready, the simple stand-in built by
-// buildStandInCar() is the prototype.
+// Each car is drawn from a CarModel picked from the catalog (main.js initCars: the imported models of
+// world/carassets.js, when the build has them, then the prototype). Until the real model is ready, the simple stand-in
+// built by buildStandInCar() is the prototype.
 //
 // CarModel — lengths in metres, MODEL frame: origin at the midpoint of the wheelbase, on the ground at static ride
 // height; +X right, +Y up, -Z forward (the same frame the physics uses, see src/sim/params.js):
@@ -86,15 +86,17 @@ const AERO_CHANNELS = ['frontFlap', 'rearWing', 'airBrake', 'lowDrag'];
 // RIG CHANNELS — per-car values beside the aero channels, for parts that follow the driver, the engine and the
 // suspension (three vectors in each car's instance data, see render/cars.js):
 //   steer     road-wheel angle (rad, + right): a steering wheel turns by a ratio of it (angle: [0, ratio])
-//   rpm       rs.rpmN: engine speed / redline (shift lights); rs.rpmShiftN can set the shift point on this scale
+//   rpm       rs.rpmN: engine speed / redline (shift lights); Car.sampleRender sets the shift point rs.rpmShiftN
+//             (shiftUpRpm / redline) on this scale
 //   interior  1 on the car the cockpit camera sits in, else 0
 //   lamp      rs.lamp: 0 off, 1 steady, 2 rapid flash (~6 Hz), 3 single flash every second
 //   compFL, compFR, compRL, compRR   suspension compression from static (m, + = wheel up toward the body); used
 //             unscaled in metres (a slide's offset is per metre)
-//   mode      spare status value (rs.mode), hide: per-car switch (always 0 for now)
-//   x0        rs.x0: 0 mirror lights off, 1 amber flash (~2 Hz); accepts rs.hazard as a fallback
+//   mode      spare status value (rs.mode)
+//   wiper     windscreen wiper phase (rad), integrated by Cars.prepare; not for model rigs
+//   x0        rs.hazard: 0 mirror lights off, 1 amber flash (~2 Hz)
 //   door      rs.door: 0 shut .. 1 fully open (the driver's door in the Le Mans start, see race.doorOpen)
-const RIG_CHANNELS = ['steer', 'rpm', 'interior', 'lamp', 'compFL', 'compFR', 'compRL', 'compRR', 'mode', 'hide', 'x0', 'door'];
+const RIG_CHANNELS = ['steer', 'rpm', 'interior', 'lamp', 'compFL', 'compFR', 'compRL', 'compRR', 'mode', 'wiper', 'x0', 'door'];
 
 function partBounds(mesh, part) {
   if (!(part > 0) || !mesh?.parts) return null;
@@ -434,8 +436,7 @@ function buildStandInCar() {
   };
 }
 
-let current = null, standIn = null;
-function getCarModel() { return current || (current = standIn || (standIn = buildStandInCar())); }
+let standIn = null;
 // The procedural stand-in as a selectable car.
 const PROTOTYPE = { id: 'prototype', name: 'Alpenglow Prototype', shortName: 'Prototype', primary: '#d8d2c4', accent: '#ff8a5b', pattern: 1 };
 function prototypeCar() {
@@ -443,6 +444,5 @@ function prototypeCar() {
   for (const k in PROTOTYPE) if (k === 'id' || standIn[k] === undefined) standIn[k] = PROTOTYPE[k];
   return standIn;
 }
-function setCarModels(models) { if (models && models.length) current = models[0]; }
 
-export { AERO_CHANNELS, RIG_CHANNELS, partBounds, driverHeadRig, ZONE, getCarModel, PROTOTYPE, prototypeCar, setCarModels };
+export { AERO_CHANNELS, RIG_CHANNELS, partBounds, driverHeadRig, ZONE, PROTOTYPE, prototypeCar };

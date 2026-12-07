@@ -151,9 +151,7 @@ const SARTHE = {
     { start: 7810, end: 8340 }, { start: 8580, end: 8895 }, // Mulsanne to Indianapolis
     { start: 10215, end: 10540 }, // Arnage exit
   ],
-  overtakeDetection: 2600,
   sectors: [['hunaudieres_b', 0, 'start'], ['golf4', 0, 'end']],
-  speedTrap: ['deuxieme_chicane1', -120, 'start'],
   formationDistance: 560,
   startGrid: { start: 0, poleBar: -10.3, rowGap: 16, poleSide: 1, gantry: 3 },
 

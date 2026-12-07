@@ -12,12 +12,8 @@ const HELMET_FLOATS = 12;            // 3x4 row-major rigid world transform per 
 const BODY_MAX_DIST = 165;
 const HELMET_MAX_DIST = 145;
 
-const BODY_WGSL = /* wgsl */`
-${WGSL_VIEW}
-${WGSL_COMMON}
-${WGSL_GBUFFER}
-${WGSL_FRAME_BINDINGS}
-
+// The drivers' styles and switches (META_FLOATS each: setStyle, setPose), shared by the body and helmet shaders.
+const WGSL_DRIVER_META = /* wgsl */`
 struct DriverMeta {
   c0: vec4f,      // suit primary linear rgb, w = suit pattern id
   c1: vec4f,      // suit accent linear rgb, w = helmet pattern id
@@ -25,6 +21,15 @@ struct DriverMeta {
   flags: vec4f,   // x = hide head/collar in cockpit, y = body visible, z = helmet visible, w = seed
 }
 @group(1) @binding(0) var<storage, read> drivers: array<DriverMeta>;
+`;
+
+const BODY_WGSL = /* wgsl */`
+${WGSL_VIEW}
+${WGSL_COMMON}
+${WGSL_GBUFFER}
+${WGSL_FRAME_BINDINGS}
+
+${WGSL_DRIVER_META}
 @group(1) @binding(1) var<storage, read> curBones: array<vec4f>;
 @group(1) @binding(2) var<storage, read> prevBones: array<vec4f>;
 
@@ -185,13 +190,7 @@ ${WGSL_COMMON}
 ${WGSL_GBUFFER}
 ${WGSL_FRAME_BINDINGS}
 
-struct DriverMeta {
-  c0: vec4f,
-  c1: vec4f,
-  c2: vec4f,
-  flags: vec4f,
-}
-@group(1) @binding(0) var<storage, read> drivers: array<DriverMeta>;
+${WGSL_DRIVER_META}
 @group(1) @binding(3) var<storage, read> curHelmets: array<vec4f>;
 @group(1) @binding(4) var<storage, read> prevHelmets: array<vec4f>;
 

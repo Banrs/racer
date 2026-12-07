@@ -1,9 +1,12 @@
 // The circuits the game can race on. Each definition is one plain object:
-//   id, name, shortName, laps (default race length), credits (attribution lines shown with the circuit),
-//   layout { startHeadingDeg, closeWith, segments, elev, elevInterp, elevSmooth, elevPasses, datum },
-//   halfWidth, widths, zoneDefault, zones, sectors, speedTrap, formationDistance,
+//   id, name, shortName, blurb, laps (default race length), officialLength,
+//   credits (attribution lines shown with the circuit),
+//   layout { startHeadingDeg, closeWith, closeIterations, exactHeading, segments, elev, elevInterp, elevSmooth,
+//     elevPasses, bank, datum },
+//   halfWidth, widths, zoneDefault, zones, kerbs, sectors, formationDistance, straightModeZones, startGrid,
+//   surveyProfile, crossSectionsAsset, bandStep (surveyed circuits),
 //   env (terrain shape and texture extents, vegetation, lake, building sites), venue (trackside dressing), signs.
-// Positions along the lap are [segment id, offset m, 'start' | 'end'].
+// Positions along the lap are [segment id, offset m, 'start' | 'end'] or a station in metres.
 import { ARVENNE } from './arvenne.js';
 import { SARTHE } from './sarthe.js';
 import { SPA } from './spa.js';

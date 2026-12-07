@@ -6,7 +6,7 @@ import { gpu, shader, renderPipeline, uniformBuffer, sampler, dataTexture, halfA
 import { WGSL_VIEW, WGSL_COMMON, WGSL_GBUFFER, WGSL_FRAME_BINDINGS, WGSL_LAYERS, WGSL_RAIN_RINGS, MeshBuilder, frameBindGroupLayout, gbufferTargets, DEPTH_MAIN, VERTEX_LAYOUT, MODEL } from '../../render/common.js';
 import { MAT } from '../../render/textures.js';
 import { RUT_MAX } from '../../render/tracks.js';
-import { SURF, KERB_W, GRAVEL_INSET, GRAVEL_OUTSET, SHELF, kerbProfile } from './track.js';
+import { SURF, KERB_W, GRAVEL_INSET, GRAVEL_OUTSET, SHELF, kerbProfile, kerbTooth, kerbStations } from './track.js';
 import { aabbInFrustum, clamp, boxSmooth } from '../../core/math.js';
 import { START_GRID_SIZE, LEMANS, startGridSlot } from '../../sim/race.js';
 
@@ -146,7 +146,7 @@ function buildMeshes(track) {
     emitGrid(mb, base, n, NC);
   }
 
-  // ---- kerbs: serrated, 0.3 m rows
+  // ---- kerbs: serrated, rows every 0.3 m of lap station (on the physics' teeth: kerbStations)
   const prof = [0, 0.25, 0.5, 0.85, 1.2, KERB_W];
   for (let side = 0; side < 2; side++) {
     const sg = side === 0 ? 1 : -1, flags = track.kerb[side];
@@ -160,21 +160,20 @@ function buildMeshes(track) {
       if (flags[i] && (allKerb || !flags[(i + n - 1) % n])) {
         let len = 0;
         while (flags[(i + len) % n] && len < n) len++;
-        const s0 = i * ds, s1 = s0 + len * ds;
-        const rows = Math.max(2, Math.round((s1 - s0) / 0.3));
+        const s0 = i * ds, stations = kerbStations(s0, s0 + len * ds, track.length), rows = stations.length - 1;
         const b0 = mb.vcount;
         for (let r = 0; r <= rows; r++) {
-          const s = s0 + (s1 - s0) * r / rows;
+          const s = stations[r];
           track.frame(s, f);
           const ramp = Math.min(1, r / 3, (rows - r) / 3);
-          const tooth = (r & 1) ? 0 : 0.012;
+          const tooth = kerbTooth(track.wrapS(s));
           for (let c = 0; c < prof.length; c++) {
             const e = prof[c], d = f.edgeShift + sg * (f.hw + e);
             const h = (kerbProfile(e) + (e > 0.05 && e < KERB_W - 0.2 ? tooth : 0)) * ramp + 0.004;
             // normal from the cross profile slope
             const dh = (kerbProfile(e + 0.05) - kerbProfile(Math.max(e - 0.05, 0))) / 0.1 * ramp;
             const nm = normalAt(f, f.slope + dh * sg);
-            mb.vertex(f.x + f.lx * d, f.y + f.slope * d + h, f.z + f.lz * d, nm[0], nm[1], nm[2], s, d, KIND.KERB / 255, (r & 1) ? 0 : 1, 0, 1);
+            mb.vertex(f.x + f.lx * d, f.y + f.slope * d + h, f.z + f.lz * d, nm[0], nm[1], nm[2], s, d, KIND.KERB / 255, 0, 0, 1);
           }
         }
         const k0 = mb.icount;
@@ -236,14 +235,14 @@ struct VIn { @location(0) pos: vec3f, @location(1) normal: vec4f, @location(2) u
 struct VOut {
   @builtin(position) pos: vec4f,
   @location(0) world: vec3f, @location(1) normal: vec3f, @location(2) uv: vec2f,
-  @location(3) @interpolate(flat) kind: u32, @location(4) aux: vec3f,
+  @location(3) @interpolate(flat) kind: u32,
   @location(5) cur: vec4f, @location(6) prev: vec4f,
 }
 @vertex fn vs(v: VIn) -> VOut {
   var o: VOut;
   let wp = vec4f(v.pos, 1.0);
   o.world = v.pos; o.normal = v.normal.xyz; o.uv = v.uv;
-  o.kind = u32(v.color.r * 255.0 + 0.5); o.aux = v.color.gba;
+  o.kind = u32(v.color.r * 255.0 + 0.5);
   o.pos = view.viewProj * wp; o.cur = view.viewProjNJ * wp; o.prev = view.prevViewProjNJ * wp;
   return o;
 }
@@ -686,12 +685,9 @@ class Road {
 
   prepare(renderer, view) {
     const out = this.drawList; out.length = 0;
-    const pushRange = (start, count) => {
-      if (out.length && out[out.length - 2] + out[out.length - 1] === start) out[out.length - 1] += count;
-      else out.push(start, count);
-    };
     // Emit by sub-range slot (surface, verge0, verge1) so contiguous visible chunks merge cleanly into few draws.
-    const vis = [];
+    const vis = this._vis ??= [];
+    vis.length = 0;
     for (const c of this.chunks) {
       const b = c.box;
       if (aabbInFrustum(view.planes, view.planeCount, b[0], b[1], b[2], b[3], b[4], b[5])) vis.push(c.ranges);
@@ -699,7 +695,10 @@ class Road {
     for (let slot = 0; slot < 6; slot += 2) {
       for (let i = 0; i < vis.length; i++) {
         const r = vis[i];
-        if (slot < r.length) pushRange(r[slot], r[slot + 1]);
+        if (slot >= r.length) continue;
+        const start = r[slot], count = r[slot + 1], L = out.length;
+        if (L && out[L - 2] + out[L - 1] === start) out[L - 1] += count;
+        else out.push(start, count);
       }
     }
   }

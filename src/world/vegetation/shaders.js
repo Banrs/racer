@@ -86,10 +86,10 @@ struct DrawU { base: u32, lod: u32, view: u32, _pad: u32 }
 @group(1) @binding(9) var vsamp: sampler;
 // The first word per plant in vis holds the cutoffs used to emit its lists: x the full mesh's share of the pixels, y
 // the full and reduced meshes' together (the rest is the impostor's), z the full mesh's share in the second cascade.
-// Every view, the main one and the shadow cascades, draws a plant at the same LOD with the same dither (render/lod.js
-// research: UE's shadow depth passes follow the main view's LOD), except that the shadow maps take the reduced mesh
-// (the same layout thinned) in place of the full one where their texels are coarse: the two cached cascades, and the
-// second cascade for trees beyond the receivers it serves (CULL_WGSL).
+// Every view, the main one and the shadow cascades, draws a plant at the same LOD with the same dither (carlod.js
+// LodFades, common.js lodFadeKeep; research: UE's shadow depth passes follow the main view's LOD), except that the
+// shadow maps take the reduced mesh (the same layout thinned) in place of the full one where their texels are coarse:
+// the two cached cascades, and the second cascade for trees beyond the receivers it serves (CULL_WGSL).
 fn lodInterval(id: u32) -> vec2f {
   let cuts = unpack4x8unorm(vis[id]);
   let full = select(cuts.x, cuts.z, du.view == 2u);

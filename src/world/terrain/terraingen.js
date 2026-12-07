@@ -4,7 +4,7 @@
 // circuit surroundings, conformed to the track). Extents come from the circuit's env.terrain, e.g. for the alpine
 // circuit FAR 2048^2 over 24.576 km (12 m texels) and NEAR 2048^2 over 3.072 km (1.5 m texels).
 // World axes: X east, Z south, Y up; the lake surface (where there is one) is y = 0.
-import { gpu, texture, dataTexture, shader, renderPipeline, fullscreenPipeline, drawFullscreen, sampler, uniformBuffer, storageBuffer, bindGroup, readTexture, mipCount, FULLSCREEN_VS, WGSL_DOWN_COLOR, downsampleMips } from '../../gpu/device.js';
+import { gpu, texture, dataTexture, shader, renderPipeline, fullscreenPipeline, drawFullscreen, sampler, uniformBuffer, storageBuffer, bindGroup, readTexture, fromHalf, mipCount, FULLSCREEN_VS, WGSL_DOWN_COLOR, downsampleMips } from '../../gpu/device.js';
 import { clamp, lerp, saturate, smoothstep } from '../../core/math.js';
 import { WGSL_COMMON } from '../../render/common.js';
 import { surveyHeights } from '../track/surveyedroad.js';
@@ -917,13 +917,11 @@ async function generateTerrain(track) {
   const genMips = (enc, tex) => downsampleMips(enc, tex, pMip);
 
   // ---- erosion over the land model at reduced resolution, then the far map from the eroded land
-  const t0 = performance.now();
   const baseRes = EROSION[country ? 'country' : 'alpine'].res;
   const base = texture('ero-base', 'rg32float', baseRes, baseRes, { usage: RT });
   submit((enc) => drawFullscreen(enc, pBase, [base.createView()], [genGroup], 'land-base'));
   const eroMap = await erode(base, T.farSize, env.kind);
   base.destroy();
-  TERRAIN.erosionMs = Math.round(performance.now() - t0);
 
   // ---- bake: far, idw, track field
   submit((enc) => {
@@ -1006,16 +1004,10 @@ async function generateTerrain(track) {
   for (let i = 0; i < forestFar.length; i++) forestFar[i] = farNrm[i * 4 + 3];
   for (const b of [genBuf, lakeBuf, idwBuf, sampBuf, ...temps]) b.destroy();
   surveyBuf?.destroy();
-  return { heightFar, heightNear, nearInfo, normalFar, normalNear, forest, farMat, farPyr, surveyed: !!track.surveyRoad, cpu: { farH, nearH, infoRaw, forest: forestRaw, forestFar }, lake };
+  return { heightFar, heightNear, nearInfo, normalFar, normalNear, forest, farMat, farPyr, surveyed: !!track.surveyRoad, cpu: { farH, nearH, infoRaw, forest: forestRaw, forestFar } };
 }
 
 // ---- CPU-side sampling --------------------------------------------------------------------------
-function f16(h) {
-  const s = (h & 0x8000) ? -1 : 1, e = (h >> 10) & 0x1f, m = h & 0x3ff;
-  if (e === 0) return s * m * 2 ** -24;
-  if (e === 31) return m ? NaN : s * Infinity;
-  return s * (1 + m / 1024) * 2 ** (e - 15);
-}
 class TerrainSampler {
   constructor(cpu) {
     this.cpu = cpu;
@@ -1047,7 +1039,7 @@ class TerrainSampler {
     const px = Math.floor((x - T.nearOrigin[0]) * this.nearScale), py = Math.floor((z - T.nearOrigin[1]) * this.nearScale);
     if (px < 0 || py < 0 || px >= T.nearRes || py >= T.nearRes) return null;
     const i = (py * T.nearRes + px) * 4, r = this.cpu.infoRaw;
-    o.edge = f16(r[i]); o.beyond = f16(r[i + 1]); o.lift = f16(r[i + 2]); o.hard = f16(r[i + 3]);
+    o.edge = fromHalf(r[i]); o.beyond = fromHalf(r[i + 1]); o.lift = fromHalf(r[i + 2]); o.hard = fromHalf(r[i + 3]);
     return o;
   }
   // forest density 0..1: the near forest mask (planting, hedgerows included) inside the near map, else farForest()
@@ -1075,4 +1067,4 @@ class TerrainSampler {
   }
 }
 
-export { TERRAIN, configureTerrain, WGSL_FIELDS, WGSL_TEX_BIL, generateTerrain, TerrainSampler, SITES, setSites, addKeepOut, blocked };
+export { TERRAIN, configureTerrain, WGSL_FIELDS, WGSL_TEX_BIL, generateTerrain, TerrainSampler, addKeepOut, blocked };

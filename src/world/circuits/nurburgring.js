@@ -30,11 +30,10 @@ function nurburgring(layout, combined) {
       zone('L',nsOffset+3910,nsOffset+3990,'gravel',21,'tires'),
       zone('L',nsOffset+3990,nsOffset+4040,'gravel',13,'tires'),
     ],
-    sectors, speedTrap: combined ? 23400 : 19400, formationDistance: combined ? 470 : 250,
+    sectors, formationDistance: combined ? 470 : 250,
     straightModeZones: combined
       ? [{ start: 21965, end: 23630 }, { start: 25005, end: 140 }]
       : [{ start: 17950, end: 19615 }], // Döttinger Höhe, close before Antoniusbuche
-    overtakeDetection: combined ? 21880 : 17865,
     startGrid: combined
       ? { start: 0, poleBar: -10.3, rowGap: 16, poleSide: 1, gantry: 3 }
       : { start: 152.3, poleBar: 142, rowGap: 16, poleSide: -1, lateral: 1.85, gantry: 156 },

@@ -294,6 +294,13 @@ function toHalf(v) {
   if (exp >= 31) return sign | (exp === 143 && mant ? 0x7e00 : 0x7c00);
   return sign | ((exp << 10) + ((mant + 0x1000) >> 13));
 }
+// IEEE half-float bits -> number (the inverse of toHalf).
+function fromHalf(h) {
+  const s = (h & 0x8000) ? -1 : 1, e = (h >> 10) & 0x1f, m = h & 0x3ff;
+  if (e === 0) return s * m * 2 ** -24;
+  if (e === 31) return m ? NaN : s * Infinity;
+  return s * (1 + m / 1024) * 2 ** (e - 15);
+}
 function halfArray(src) {
   const out = new Uint16Array(src.length);
   for (let i = 0; i < src.length; i++) out[i] = toHalf(src[i]);
@@ -306,4 +313,4 @@ function dataTexture(label, format, width, height, data, bytesPerPixel) {
   return tex;
 }
 
-export { gpu, GpuUnsupportedError, initGPU, shader, renderPipeline, computePipeline, texture, mipCount, buffer, vertexBuffer, indexBuffer, uniformBuffer, storageBuffer, sampler, FULLSCREEN_VS, fullscreenPipeline, bindGroup, entryBindGroup, drawFullscreen, WGSL_DOWN_COLOR, downsampleMips, computePassPipeline, dispatch2D, clearTextures, readTexture, halfArray, dataTexture };
+export { gpu, GpuUnsupportedError, initGPU, shader, renderPipeline, computePipeline, texture, mipCount, buffer, vertexBuffer, indexBuffer, uniformBuffer, storageBuffer, sampler, FULLSCREEN_VS, fullscreenPipeline, bindGroup, entryBindGroup, drawFullscreen, WGSL_DOWN_COLOR, downsampleMips, computePassPipeline, dispatch2D, clearTextures, readTexture, fromHalf, halfArray, dataTexture };

@@ -1,15 +1,16 @@
 // Network messages between the race server and the browsers. Every WebSocket message is binary; its first byte
 // is the kind.
 //   JSON      control: lobby, race setup, events, timing (rare or small)       { type, ... }
-//   CAR       browser -> server, ~60 Hz: the state of the car it drives       { t (race time), rec }
-//   SNAPSHOT  server -> browsers, ~30 Hz: every car the receiver does not drive, and the race clock
-//             { clock (server ms), time (race s), phase, startLights, timeToGreen, cars: [{ slot, age, rec }] }
+//   CAR       browser -> server, once per frame up to 120 Hz: the state of the car it drives       { t (race time), rec }
+//   SNAPSHOT  server -> browsers, 60 Hz (10 Hz for cars over 500 m away): every car the receiver does not drive, and
+//             the race clock; plus each human car's state relayed on arrival (relay: a one-car snapshot)
+//             { clock (server ms), time (race s), phase, relay, startLights, timeToGreen, cars: [{ slot, age, rec }] }
 //             clock is the moment the race state is for; each car's own state is age ms older than that (a human
 //             car's state is its driver's, as stamped on their machine, so it is as old as it took to arrive)
 // Timing (laps, sectors, gaps, order) changes slowly and goes as JSON (timingOf / applyTiming).
 import { makeRecord, encodeCar, decodeCar } from './carstate.js';
 
-const PROTOCOL = 4;
+const PROTOCOL = 5;
 const KIND = { JSON: 0, CAR: 1, SNAPSHOT: 2 };
 const PHASES = ['formation', 'grid', 'racing', 'finished'];
 
@@ -55,11 +56,11 @@ function encodeCarMsg(t, rec) {
   return w.bytes();
 }
 
-// cars: [{ slot, age (ms), rec }]
-function encodeSnapshot(clock, race, cars) {
+// cars: [{ slot, age (ms), rec }] · relay: one human car's state passed on as it arrives (not a regular snapshot)
+function encodeSnapshot(clock, race, cars, relay = false) {
   const w = scratchWriter;
   w.n = 0; w.u8(KIND.SNAPSHOT); w.f64(clock); w.f64(race.time);
-  w.u8(PHASES.indexOf(race.phase)); w.u8(race.startLights); w.f32(race.timeToGreen); w.u8(cars.length);
+  w.u8(PHASES.indexOf(race.phase) | (relay ? 0x80 : 0)); w.u8(race.startLights); w.f32(race.timeToGreen); w.u8(cars.length);
   for (const c of cars) { w.u8(c.slot); w.f32(c.age || 0); encodeCar(w, c.rec); }
   return w.bytes();
 }
@@ -75,10 +76,10 @@ function decodeKind(bytes) {
   if (kind === KIND.JSON) return { kind, msg: JSON.parse(untext.decode(bytes.subarray(1))) };
   if (kind === KIND.CAR) return { kind, t: r.f64(), rec: decodeCar(r, makeRecord()) };
   if (kind === KIND.SNAPSHOT) {
-    const clock = r.f64(), time = r.f64(), phase = PHASES[r.u8()], startLights = r.u8(), timeToGreen = r.f32(), n = r.u8();
+    const clock = r.f64(), time = r.f64(), b = r.u8(), phase = PHASES[b & 0x7f], relay = !!(b & 0x80), startLights = r.u8(), timeToGreen = r.f32(), n = r.u8();
     const cars = [];
     for (let i = 0; i < n; i++) cars.push({ slot: r.u8(), age: r.f32(), rec: decodeCar(r, makeRecord()) });
-    return { kind, clock, time, phase, startLights, timeToGreen, cars };
+    return { kind, clock, time, phase, relay, startLights, timeToGreen, cars };
   }
   return null;
 }

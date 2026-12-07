@@ -38,7 +38,7 @@ function laggy(latency, jitter) {
 
 // One bot. Resolves its NetClient; bot.race is the client race while one runs.
 function startBot({ url, name, latency = 0, jitter = 0, host = null, log = () => {} }) {
-  const bot = { name, race: null, handovers: 0, finished: false };
+  const bot = { name, race: null, handovers: 0 };
   let timer = null;
   const stop = () => { clearInterval(timer); timer = null; bot.race = null; };
   const net = bot.net = new NetClient(url, { name, car: null, bot: true }, {
@@ -79,7 +79,7 @@ function startBot({ url, name, latency = 0, jitter = 0, host = null, log = () =>
       }, 1000 / 60);
     },
     handover: (to) => {
-      if (to !== 'you') { bot.finished = !!bot.race?.player?.finished; return; }
+      if (to !== 'you') return;
       bot.handovers++;
       bot.race.takeOver(bot.race.player);       // the bot's own AI drives it
     },
@@ -129,7 +129,7 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
   const statusTimer = setInterval(() => {
     for (const b of bots) {
       const r = b.race, c = r?.player, st = b.net.stats;
-      if (c) log(`${b.name.padEnd(6)} ${r.phase.padEnd(9)} P${c.place} lap ${c.lap} ${(c.speed * 3.6).toFixed(0).padStart(3)} km/h · rtt ${st.rtt} ms, delay ${st.delay} ms, ${st.inKBps} KB/s in, ${st.outKBps} out`);
+      if (c) log(`${b.name.padEnd(6)} ${r.phase.padEnd(9)} P${c.place} lap ${c.lap} ${(c.speed * 3.6).toFixed(0).padStart(3)} km/h · rtt ${st.rtt} ms, delay ${Math.round(st.extrapolatedMs)} ms, ${st.inKBps} KB/s in, ${st.outKBps} out`);
     }
   }, 5000);
   statusTimer.unref();

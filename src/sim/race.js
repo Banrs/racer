@@ -1244,4 +1244,4 @@ class Race {
   }
 }
 
-export { DEFAULT_ASSISTS, START_GRID_SIZE, LEMANS, startGridSlot, modelClass, Race };
+export { DEFAULT_ASSISTS, START_GRID_SIZE, STARTS, LEMANS, startGridSlot, modelClass, Race };

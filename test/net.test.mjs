@@ -49,6 +49,9 @@ test('snapshots carry the race clock and many cars', () => {
   assert.equal(s.phase, 'racing');
   assert.deepEqual(s.cars.map((c) => c.slot), [0, 1, 2, 3]);
   assert.deepEqual(s.cars.map((c) => c.age), [0, 4.5, 9, 13.5], 'each car carries the age of its own state');
+  assert.equal(s.relay, false);
+  const relay = decode(encodeSnapshot(1, live, cars.slice(0, 1), true));
+  assert.ok(relay.relay && relay.phase === 'racing', 'a relayed state is marked, and the phase survives the mark');
   assert.equal(decode(new Uint8Array([KIND.SNAPSHOT, 1, 2])), null, 'a truncated message is dropped');
 });
 
@@ -101,7 +104,25 @@ test('the clock finds the server time through jitter', () => {
     clock.sample(sent, server);
     local += 100;
   }
-  assert.ok(clock.synced);
+  assert.equal(clock.samples.length, 16);
   assert.ok(Math.abs(clock.serverNow() - (local + offset)) < 4, `offset error ${clock.serverNow() - local - offset}`);
   assert.ok(clock.rtt >= 4 && clock.rtt < 8);
+});
+
+test('a client that hears nothing mid-race for 5 s of frames reports the link lost; any message resets the count', () => {
+  const ws = { readyState: 1, send() {}, close() { this.readyState = 3; this.closes = (this.closes || 0) + 1; } };
+  const lost = [], c = new NetClient('ws://x', {}, { error: (t) => lost.push(t) }, () => ws);
+  for (let i = 0; i < 100; i++) c.update(0.1);
+  assert.deepEqual(lost, [], 'no race: no count');
+  c.follow(race({ role: 'client', playerSlot: 0 }));
+  c._receive(encodeSnapshot(0, live, []));
+  for (let i = 0; i < 45; i++) c.update(1);                    // a stalled page: each frame counts 0.1 s at most
+  c._receive(encodeJSON({ type: 'pong', t: 0, ts: 0 }));
+  for (let i = 0; i < 50; i++) c.update(0.1);
+  assert.deepEqual(lost, []);
+  c.update(0.1);
+  assert.deepEqual(lost, ['The race server stopped answering.']);
+  assert.equal(ws.closes, 1);
+  ws.onclose();
+  assert.equal(lost.length, 1, 'said once');
 });

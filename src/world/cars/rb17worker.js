@@ -1,9 +1,10 @@
-// The RB17 is built from code: about 4 s of CPU each time the game starts. Where the page carries that code
-// (core/worker.js: the built page) a worker builds it, and the main thread goes on with the renderer and the circuit
-// meanwhile. Anywhere else, or if the worker cannot run, it is built here. Either way the same code runs on the same
-// bytes, so the model is the same.
+// The RB17 is built from code: about 4 s of CPU each time the game starts, and 1 s more for its LODs. Where the page
+// carries that code (core/worker.js: the built page) a worker builds both, and the main thread goes on with the
+// renderer and the circuit meanwhile. Anywhere else, or if the worker cannot run, the model is built here (and its LODs
+// by Cars.init). Either way the same code runs on the same bytes, so the model is the same.
 import { assetBytes } from '../../core/assets.js';
 import { workerScript } from '../../core/worker.js';
+import { buildModelLods } from '../../render/carlod.js';
 import { buildRB17Car } from './rb17.js';
 
 async function buildRB17() {
@@ -38,11 +39,13 @@ function buildInWorker(script, panels) {
   });
 }
 
-// In the car worker: builds the RB17 from the bytes it is sent and sends the model back, its arrays moved, not copied.
+// In the car worker: builds the RB17 from the bytes it is sent, and its LODs (model.lods, render/carlod.js), and sends
+// them back in one message, so the LODs that are the body itself stay the same object; the arrays are moved, not copied.
 function serve() {
   self.onmessage = async ({ data }) => {
     try {
       const model = await buildRB17Car({ panels: data.panels });
+      model.lods = buildModelLods(model);
       self.postMessage({ model }, [...buffersOf(model)]);
     } catch (error) {
       self.postMessage({ error: String(error?.stack || error) });

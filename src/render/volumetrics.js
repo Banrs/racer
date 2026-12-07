@@ -4,12 +4,12 @@
 // (jittered in depth, so the history integrates the slice), then a second pass integrates the grid front to back.
 // The lighting pass reads the result with one trilinear tap: radiance added in rgb, transmittance in a.
 import { gpu, texture, uniformBuffer, sampler, bindGroup, computePassPipeline, dispatch2D } from '../gpu/device.js';
-import { WGSL_VIEW, WGSL_COMMON, WGSL_BRDF, WGSL_VIEW_RAY, halton } from './common.js';
+import { WGSL_VIEW, WGSL_COMMON, WGSL_VIEW_RAY, halton } from './common.js';
 import { WGSL_SHADOW_U, WGSL_SHADOW_TAP } from './shadows.js';
 import { WGSL_ATMO, WGSL_SUN_AT, WGSL_SKY_RAD } from './atmosphere.js';
 import { WGSL_FAR_U, WGSL_TERRAIN_SUN } from './farfield.js';
-import { WGSL_LIGHTS, LIGHTS_PER_CELL } from './lights.js';
-import { WGSL_CLOUD_U, WGSL_CLOUD_SHADOW } from './clouds.js';
+import { WGSL_LIGHTS_CORE } from './lights.js';
+import { WGSL_CLOUD_U, WGSL_CLOUD_SHADOW, WGSL_HAZE_SIGMA } from './clouds.js';
 
 const WGSL_VOL_U = /* wgsl */`
 struct VolU {
@@ -38,7 +38,6 @@ ${WGSL_COMMON}
 ${WGSL_ATMO}
 ${WGSL_VOL_U}
 ${WGSL_CLOUD_U}
-${WGSL_BRDF}
 ${WGSL_SHADOW_U}
 @group(0) @binding(0) var<uniform> view: View;
 @group(0) @binding(1) var<uniform> vu: VolU;
@@ -68,8 +67,9 @@ ${WGSL_FAR_U}
 ${WGSL_TERRAIN_SUN}
 ${WGSL_SUN_AT}
 ${WGSL_SKY_RAD}
-${WGSL_LIGHTS}
+${WGSL_LIGHTS_CORE}
 ${WGSL_CLOUD_SHADOW}
+${WGSL_HAZE_SIGMA}
 fn sliceZ(s: f32) -> f32 { return vu.depth.x * exp(s / vu.grid.z * vu.depth.z); }
 // one hardware-filtered tap per froxel; the depth jitter and the history do the rest of the filtering
 fn volSun(p: vec3f) -> f32 {
@@ -109,8 +109,7 @@ fn addLamp(l: Light, p: vec3f, rd: vec3f, scale: f32) -> vec3f {
   // On top of it: the excess of the haze over the clear day's where the floodlights' cones need it at night
   // (medium.x - 1), and mist pooling over the ground, which neither model has, in full.
   let ground = textureSampleLevel(farPyr, lin, (p.xz - ff.origin) / ff.size, 1.5).r;
-  let y0 = max(p.y - view.fog.z, -200.0);
-  let sigA = view.fog.x * (exp(-y0 / view.fog.y) + 1.5 * exp(-y0 / 1500.0));     // (applyFog's medium)
+  let sigA = hazeSigma(p.y);     // (applyFog's medium)
   var sig = sigA * max(vu.medium.x - 1.0, 0.0) + vu.medium.y * exp(-max(p.y - ground, 0.0) / vu.medium.z);
   let n = textureSampleLevel(noise3, rep, (p + vu.noise.xyz) / 70.0, 0.0);
   sig *= mix(1.0, sat(n.r * 1.7 - 0.25) * 1.6, vu.noise.w);
@@ -144,19 +143,14 @@ fn addLamp(l: Light, p: vec3f, rd: vec3f, scale: f32) -> vec3f {
     let toward = smoothstep(0.0, 1.0, c);
     shade = skyRad(hd) * ((0.55 + 0.35 * toward) * (1.0 - vis) * (1.0 - cu.extra.z) * sigA);
   }
-  let level = lightU.head2.y;
-  if (level > 0.0 || lightU.head2.z > 0.5) {
-    let dim = i32(lightU.head.w);
-    let cc = vec2i(floor((p.xz - lightU.head.xy) / lightU.head.z));
-    if (cc.x >= 0 && cc.y >= 0 && cc.x < dim && cc.y < dim) {
-      let cell = lightCells[(cc.y * dim + cc.x) * ${LIGHTS_PER_CELL / 8}];       // the strongest eight of the cell
-      for (var k = 0u; k < 8u; k++) {
-        let lid = (cell[k >> 1u] >> ((k & 1u) * 16u)) & 0xffffu;
-        if (lid == 0xffffu) { break; }
-        let lv = select(level, 1.0, staticLights[lid].pos.w < 0.0);
-        if (lv <= 0.0) { break; }
-        Lst += addLamp(staticLights[lid], p, rd, lv);
-      }
+  let cb = lampCell(p);
+  if (cb >= 0) {
+    for (var k = 0u; k < 8u; k++) {                    // the strongest eight of the cell
+      let lid = cellLamp(cb, k);                     // (id: the invocation's)
+      if (lid == 0xffffu) { break; }
+      let lv = staticLampLevel(lid);
+      if (lv <= 0.0) { break; }
+      Lst += addLamp(staticLights[lid], p, rd, lv);
     }
   }
   var Ldyn = vec3f(0.0);

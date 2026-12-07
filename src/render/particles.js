@@ -10,9 +10,9 @@
 //  - Pixel-exact closed-cockpit occlusion via curved glassMeta depth + cabin convex hull so zero spray or mist
 //    ever leaks inside a closed cockpit.
 import { gpu, shader, renderPipeline, uniformBuffer, buffer, sampler, texture, computePassPipeline, entryBindGroup, bindGroup } from '../gpu/device.js';
-import { WGSL_VIEW, WGSL_COMMON, WGSL_BRDF, HDR_FORMAT, transparentTargets, DEPTH_READ } from './common.js';
+import { WGSL_VIEW, WGSL_COMMON, HDR_FORMAT, transparentTargets, DEPTH_READ } from './common.js';
 import { WGSL_SHADOW_U } from './shadows.js';
-import { WGSL_LIGHTS, LIGHTS_PER_CELL } from './lights.js';
+import { WGSL_LIGHTS_CORE, LIGHTS_PER_CELL } from './lights.js';
 import { AirFlow, WGSL_AIR, WGSL_CABIN } from './airflow.js';
 
 const N = 65536;             // total GPU particles (parcels + volumetric spray/smoke/dust puffs)
@@ -118,22 +118,17 @@ fn lampAdd(sum: ptr<function, LampSum>, e: vec3f, c: f32) {
 }
 fn lampsAt(p: vec3f, toCam: vec3f, soft2: f32) -> LampSum {
   var sum: LampSum;
-  let level = lightU.head2.y;
-  if (level > 0.0 || lightU.head2.z > 0.5) {
-    let dim = i32(lightU.head.w);
-    let cc = vec2i(floor((p.xz - lightU.head.xy) / lightU.head.z));
-    if (cc.x >= 0 && cc.y >= 0 && cc.x < dim && cc.y < dim) {
-      let ci = u32(cc.y * dim + cc.x) * ${LIGHTS_PER_CELL / 8}u;
-      for (var k = 0u; k < ${LIGHTS_PER_CELL}u; k++) {
-        let id = (lightCells[ci + (k >> 3u)][(k >> 1u) & 3u] >> ((k & 1u) * 16u)) & 0xffffu;
-        if (id == 0xffffu) { break; }
-        let lv = select(level, 1.0, staticLights[id].pos.w < 0.0);
-        if (lv <= 0.0) { break; }
-        let l = staticLights[id];
-        let d3 = l.pos.xyz - p;
-        let e = lightIrradiance(l, d3, dot(d3, d3), soft2) * lv;
-        if (any(e > vec3f(0.0))) { lampAdd(&sum, e, dot(-normalize(d3), toCam)); }
-      }
+  let cb = lampCell(p);
+  if (cb >= 0) {
+    for (var k = 0u; k < ${LIGHTS_PER_CELL}u; k++) {
+      let id = cellLamp(cb, k);
+      if (id == 0xffffu) { break; }
+      let lv = staticLampLevel(id);
+      if (lv <= 0.0) { break; }
+      let l = staticLights[id];
+      let d3 = l.pos.xyz - p;
+      let e = lightIrradiance(l, d3, dot(d3, d3), soft2) * lv;
+      if (any(e > vec3f(0.0))) { lampAdd(&sum, e, dot(-normalize(d3), toCam)); }
     }
   }
   let n = i32(lightU.head2.x);
@@ -197,7 +192,6 @@ fn splash(p: vec3f, v: vec3f, d: f32, n: f32, nrm: vec3f, film: f32, seed: u32) 
 const CODE = /* wgsl */`
 ${WGSL_VIEW}
 ${WGSL_COMMON}
-${WGSL_BRDF}
 ${WGSL_SHADOW_U}
 ${WGSL_PU}
 struct Emit { p: vec4f, v: vec4f, a: vec4f, b: vec4f, c: vec4f, q: vec4f, h: vec4f }
@@ -219,7 +213,7 @@ struct D { p: vec4f, a: vec4f, c: vec4f, n: vec4f }
 @group(0) @binding(14) var<storage, read> staticLights: array<Light>;
 @group(0) @binding(15) var<storage, read> lightCells: array<vec4u>;
 @group(0) @binding(16) var<storage, read_write> queue: array<P>;
-${WGSL_LIGHTS}
+${WGSL_LIGHTS_CORE}
 ${WGSL_AIR}
 ${WGSL_DROP}
 ${WGSL_PLIGHT}

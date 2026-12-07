@@ -79,7 +79,12 @@ fn sunShadowW(p: vec3f, N: vec3f, L: vec3f, noise: f32) -> vec2f {
   for (var i = 0; i < ${CASCADES}; i++) {
     let s = shadowU.sphere[i];
     let d = distance(p, s.xyz);
-    if (d < s.w * 0.94) { ci = i; fade = smoothstep(s.w * 0.80, s.w * 0.94, d); break; }
+    if (d < s.w * 0.94) {
+      // (the first cascade's near end, where the camera stands near its sphere, does not blend toward the next one;
+      // fade stays 1 at 0.94 r, so this adds no seam)
+      let lo = select(0.80, mix(0.92, 0.80, smoothstep(0.3 * s.w, 0.55 * s.w, distance(p, view.camPos.xyz))), i == 0);
+      ci = i; fade = smoothstep(s.w * lo, s.w * 0.94, d); break;
+    }
   }
   if (ci < 0) { return vec2f(1.0, 0.0); }
   let angle = noise * TAU;
@@ -320,9 +325,11 @@ class Shadows {
         cachedNow = true;
       } else this.refresh[i] = true;
       // bounding sphere of the frustum slice (independent of camera rotation)
-      const k = tanX * tanX + tanY * tanY;
+      const k = tanX * tanX + tanY * tanY, sk = Math.sqrt(k);
       const c = Math.min(f, 0.5 * (f + n) * (1 + k));
-      const radius = Math.ceil(Math.hypot(f - c, f * Math.sqrt(k)) * 16) / 16;
+      // (the slice's near corners kept within 0.9 of the radius: the cascades are chosen at 0.94 of it, and the
+      // camera sits on the plain fit's surface)
+      const radius = Math.ceil(Math.max(Math.hypot(f - c, f * sk), Math.hypot(c - n, n * sk) / 0.9) * 16) / 16;
       const cx = main.pos[0] + fwd[0] * c, cy = main.pos[1] + fwd[1] * c, cz = main.pos[2] + fwd[2] * c;
       // snap the centre to whole texels in light space so the map does not shimmer as the camera moves (the grid's
       // origin: the world's, or the anchor's for the cascades rendered afresh every frame)

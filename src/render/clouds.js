@@ -14,6 +14,7 @@ import { gpu, texture, uniformBuffer, bindGroup, sampler, computePassPipeline, d
 import { WGSL_VIEW, WGSL_COMMON, WGSL_VIEW_RAY } from './common.js';
 import { WGSL_ATMO, WGSL_DOME_UV, WGSL_SUN_AT, WGSL_SKY_RAD } from './atmosphere.js';
 import { saturate } from '../core/math.js';
+import { isSpot, lampOuter, lampAim } from './lights.js';
 
 const DOME_SIZE = [512, 128];
 const WEATHER_TILE_M = 38000;
@@ -55,19 +56,26 @@ struct CloudU {
   lampF: vec4f,     // rgb the luminous flux the venue sends upward (lm), w 1 when its lamps are on
 }`;
 
+// The cloud-shadow map seen from height y over xz toward the sun L: x its transmittance, y its weight (fading out
+// toward the map's edge). Expects cu (CloudU), cloudShadowTex and lin (clamp sampler).
+const WGSL_CLOUD_MAP = /* wgsl */`
+fn cloudMap(xz: vec2f, y: f32, L: vec3f) -> vec2f {
+  let q = xz + L.xz / max(L.y, 0.035) * max(cu.layer.x - y, 0.0);   // (inside the deck: the map right above)
+  let uv = (q - cu.shadow.xy) / cu.shadow.z + 0.5;
+  let e = max(abs(uv.x - 0.5), abs(uv.y - 0.5));
+  return vec2f(textureSampleLevel(cloudShadowTex, lin, uv, 0.0).r, 1.0 - smoothstep(0.42, 0.5, e));
+}`;
+
 // Lighting-pass helpers. Expect: cu (CloudU), cloudShadowTex, lin (clamp sampler), view (View).
 const WGSL_CLOUD_SHADOW = /* wgsl */`
+${WGSL_CLOUD_MAP}
 fn cloudShadow(p: vec3f) -> f32 {
   let over = 1.0 - cu.extra.z;
   if (p.y >= cu.layer.y) { return 1.0; }                  // above the deck's top: nothing between it and the sun
   if (cu.shadow.w <= 0.0) { return over; }
-  let L = view.sunDir.xyz;
-  let q = p.xz + L.xz / max(L.y, 0.035) * max(cu.layer.x - p.y, 0.0);   // (inside the deck: the map right above)
-  let uv = (q - cu.shadow.xy) / cu.shadow.z + 0.5;
-  let s = textureSampleLevel(cloudShadowTex, lin, uv, 0.0).r;
-  let e = max(abs(uv.x - 0.5), abs(uv.y - 0.5));
+  let m = cloudMap(p.xz, p.y, view.sunDir.xyz);
   // (through a closed rain deck, cu.extra.z, nothing of the beam of the sun arrives anywhere below it)
-  return mix(1.0, s, cu.shadow.w * (1.0 - smoothstep(0.42, 0.5, e))) * over;
+  return mix(1.0, m.x, cu.shadow.w * m.y) * over;
 }
 // The share of the sky's light along a view ray that the shadow of a cloud can take away: the sun's single scattering
 // in the air below the layer. About a fifth of the air's light above the valley, but most of the haze's, which is
@@ -77,7 +85,18 @@ fn shaftShare(ray: vec3f, L: vec3f) -> f32 {
   return mix(0.18, 0.55, tw * tw) * (1.0 - 0.5 * max(ray.y, 0.0));
 }`;
 
-const NOISE_WGSL = /* wgsl */`
+// The haze of the aerial perspective (lighting.js applyFog): the height fog of view.fog (x its density at the base,
+// y its scale height, z the base) and a thinner layer above it, HAZE2_K times as dense at the base and HAZE2_H m deep.
+const HAZE2_K = 1.5, HAZE2_H = 1500;
+// Its extinction (1/m) at height y, for the shaders that sample it point by point. Expects view (View).
+const WGSL_HAZE_SIGMA = /* wgsl */`
+fn hazeSigma(y: f32) -> f32 {
+  let y0 = max(y - view.fog.z, -200.0);
+  return view.fog.x * (exp(-y0 / view.fog.y) + ${HAZE2_K} * exp(-y0 / ${HAZE2_H}.0));
+}`;
+
+// The noise library of the generators below.
+const NOISE_FNS = /* wgsl */`
 ${WGSL_COMMON}
 fn pcg3(v0: vec3u) -> vec3u {
   var v = v0 * 1664525u + 1013904223u;
@@ -118,7 +137,9 @@ fn perlinFbm(p: vec3f, per0: i32, oct: i32, seed: u32) -> f32 {
 }
 fn worleyFbm(p: vec3f, per: i32, seed: u32) -> f32 {
   return worley(p * f32(per), per, seed) * 0.625 + worley(p * f32(per * 2), per * 2, seed + 1u) * 0.25 + worley(p * f32(per * 4), per * 4, seed + 2u) * 0.125;
-}
+}`;
+
+const SHAPE_GEN = /* wgsl */`
 @group(0) @binding(0) var outShape: texture_storage_3d<rgba8unorm, write>;
 @compute @workgroup_size(4, 4, 4) fn genShape(@builtin(global_invocation_id) id: vec3u) {
   let p = (vec3f(id) + 0.5) / ${SHAPE_RES}.0;
@@ -204,7 +225,7 @@ fn field(uv0: vec2f, n: i32) -> f32 {
 }`;
 
 // ---- density ----------------------------------------------------------------------------------------------
-// Needs: cu, shapeTex, weatherTex, rep.
+// Needs: cu, shapeTex, weatherTex, noiseTex, terrTex, rep.
 const DENSITY_BASE = /* wgsl */`
 const RP = 6360000.0;
 // What weather() found at the point it last looked at, for baseDensity() and the lighting:
@@ -451,7 +472,8 @@ fn erode(b: f32, xz: vec2f, h: f32, hf: f32, dist: f32) -> f32 {
 }`;
 
 // ---- marching ----------------------------------------------------------------------------------------------
-// Needs: cu, au, transTex, skyTex, irrCube, noiseTex, lin, rep + density chunks.
+// Needs: cu, au, transTex, skyTex, irrCube, noiseTex, cloudShadowTex, terrTex, lin, rep + density chunks and
+// WGSL_CLOUD_MAP.
 const MARCH = /* wgsl */`
 // distance along a ray from altitude h0 (direction cosine mu) to the shell at altitude hs over a curved planet, or -1
 fn shellT(h0: f32, mu: f32, hs: f32) -> f32 {
@@ -578,25 +600,22 @@ fn highSheet(rd: vec3f, ambUp: vec3f, ambX: vec3f) -> vec4f {
   alpha *= exp(-t / 160000.0) * smoothstep(0.0, 0.05, rd.y);
   return vec4f(col * alpha, alpha);
 }
-// Illuminance (lux) at p from the floodlit venue below: its lamps light the ground and the ground reflects about a
-// fifth of that upward (with the few percent the floodlights spill above the horizontal), a Lambertian disc of the
-// lit area's radius. On the beam from the disc toward p: E = F h / (pi (d^2 + r^2)^(3/2)), F the flux sent up, h the
-// height above the disc, d the distance to its centre. This is what makes a cloud base or the haze over a lit
-// venue glow at night (Kocifaj 2007, Applied Optics 46; overcast skies amplify skyglow up to tenfold, Kyba et al. 2011).
 // The sun's share of the light on the land under xz: the clouds' shadow map at the ground there (the transmittance
 // toward the sun from the cloud base above it). The land a cloud's base sees is mostly the ground under the cloud,
 // which is in the cloud's own shadow (offset by the sun's slant): lit as if in full sun, its reflection lit the base
 // of every cumulus like a sunny meadow.
 fn gndSun(xz: vec2f) -> f32 {
   if (cu.shadow.w <= 0.0) { return 1.0; }
-  let L = au.sunDir.xyz;
   let gy = terrAt(xz).x;
   let gh = select(min(cu.cam.y, cu.layer.x - 1000.0), gy, gy > -1e3);
-  let q = xz + L.xz / max(L.y, 0.035) * max(cu.layer.x - gh, 0.0);
-  let uv = (q - cu.shadow.xy) / cu.shadow.z + 0.5;
-  let e = max(abs(uv.x - 0.5), abs(uv.y - 0.5));
-  return mix(1.0, textureSampleLevel(cloudShadowTex, lin, uv, 0.0).r, 1.0 - smoothstep(0.42, 0.5, e));
+  let m = cloudMap(xz, gh, au.sunDir.xyz);
+  return mix(1.0, m.x, m.y);
 }
+// Illuminance (lux) at p from the floodlit venue below: its lamps light the ground and the ground reflects about a
+// fifth of that upward (with the few percent the floodlights spill above the horizontal), a Lambertian disc of the
+// lit area's radius. On the beam from the disc toward p: E = F h / (pi (d^2 + r^2)^(3/2)), F the flux sent up, h the
+// height above the disc, d the distance to its centre. This is what makes a cloud base or the haze over a lit
+// venue glow at night (Kocifaj 2007, Applied Optics 46; overcast skies amplify skyglow up to tenfold, Kyba et al. 2011).
 fn lampE(p: vec3f) -> vec3f {
   let d = p - cu.lamp.xyz;
   let q = dot(d, d) + cu.lamp.w * cu.lamp.w;
@@ -843,6 +862,7 @@ ${SHEET_TAU}
 ${DENSITY_DETAIL}
 ${WGSL_VIEW_RAY}
 ${WGSL_CLOUD_SHADOW}
+${WGSL_HAZE_SIGMA}
 ${MARCH}
 // Crepuscular rays: how much of the haze along the view ray, up to the scene or the cloud base, stands in the sun
 // rather than in the shadow of a cloud (weighted by the haze's density, which falls off with height). The lighting
@@ -856,7 +876,7 @@ fn shaftVis(rd: vec3f, tEnd: f32, jit: f32) -> f32 {
     let f = (f32(i) + jit) / 20.0;
     let t = tEnd * f * f;
     let p = cu.cam.xyz + rd * t;
-    let w = exp(-max(p.y - view.fog.z, 0.0) / 1500.0) * (t - tp);
+    let w = exp(-max(p.y - view.fog.z, 0.0) / ${HAZE2_H}.0) * (t - tp);
     sv += cloudShadow(p) * w; sw += w; tp = t;
   }
   return sv / max(sw, 1e-6);
@@ -870,9 +890,7 @@ fn lampHaze(rd: vec3f, tEnd: f32, jit: f32) -> vec3f {
     let f = (f32(i) + jit) / 8.0;
     let t = tEnd * f * f;
     let p = cu.cam.xyz + rd * t;
-    let y0 = max(p.y - view.fog.z, -200.0);
-    let sig = view.fog.x * (exp(-y0 / view.fog.y) + 1.5 * exp(-y0 / 1500.0));
-    L += sig * hg(dot(normalize(cu.lamp.xyz - p), rd), au.p1.y) * lampE(p) * (t - tp);
+    L += hazeSigma(p.y) * hg(dot(normalize(cu.lamp.xyz - p), rd), au.p1.y) * lampE(p) * (t - tp);
     tp = t;
   }
   return L;
@@ -1056,6 +1074,7 @@ ${BINDS_MARCH(1)}
 ${DENSITY_BASE}
 ${SHEET_TAU}
 ${DENSITY_DETAIL}
+${WGSL_CLOUD_MAP}
 ${MARCH}
 @compute @workgroup_size(8, 8) fn dome(@builtin(global_invocation_id) gid: vec3u) {
   // one texel of each 2x2 block per frame (all of them on a refresh), so each is re-marched every fourth frame
@@ -1208,10 +1227,9 @@ class Clouds {
     this.domeView = this.domeA.createView();
     this.shadowView = this.shadowTex.createView();
 
-    const noiseFns = NOISE_WGSL.split('@group(0)')[0];
     const [gShape, gDetail, gWeather, pTrace, pResolve, pDome, pShadow, pTerr] = await Promise.all([
-      computePassPipeline('cloud-gen-shape', NOISE_WGSL, 'genShape'), computePassPipeline('cloud-gen-detail', noiseFns + DETAIL_GEN, 'genDetail'),
-      computePassPipeline('cloud-gen-weather', noiseFns + WEATHER_GEN, 'genWeather'),
+      computePassPipeline('cloud-gen-shape', NOISE_FNS + SHAPE_GEN, 'genShape'), computePassPipeline('cloud-gen-detail', NOISE_FNS + DETAIL_GEN, 'genDetail'),
+      computePassPipeline('cloud-gen-weather', NOISE_FNS + WEATHER_GEN, 'genWeather'),
       computePassPipeline('cloud-trace', TRACE_CS, 'trace'), computePassPipeline('cloud-resolve', RESOLVE_CS, 'resolve'),
       computePassPipeline('cloud-dome', DOME_CS, 'dome'), computePassPipeline('cloud-shadow', SHADOW_CS, 'shadowMap'),
       fullscreenPipeline('cloud-terrain', TERR_FS, [{ format: 'rgba16float' }]),
@@ -1361,9 +1379,9 @@ class Clouds {
     if (this._lampKey !== Ls.version + ':' + Ls.statics.length) {
       this._lampKey = Ls.version + ':' + Ls.statics.length;
       let F = 0; const c = [0, 0, 0], col = [0, 0, 0];
-      const flux = Ls.statics.map((L) => ((L.kind ?? 1) > 0 ? L.cd * 2 * Math.PI * (1 - Math.cos((L.outer ?? 60) * Math.PI / 180)) * 0.6 : L.cd * 4 * Math.PI));
+      const flux = Ls.statics.map((L) => (isSpot(L) ? L.cd * 2 * Math.PI * (1 - Math.cos(lampOuter(L) * Math.PI / 180)) * 0.6 : L.cd * 4 * Math.PI));
       // (where the light lands: a floodlight's aim point, or the ground below a bare lamp)
-      const at = Ls.statics.map((L) => L.at || [L.pos[0], L.pos[1] - 10, L.pos[2]]);
+      const at = Ls.statics.map(lampAim);
       Ls.statics.forEach((L, i) => { F += flux[i]; for (let k = 0; k < 3; k++) { c[k] += at[i][k] * flux[i]; col[k] += L.color[k] * flux[i]; } });
       for (let k = 0; k < 3; k++) { c[k] /= F; col[k] /= F; }
       let r2 = 0;
@@ -1400,4 +1418,4 @@ class Clouds {
   }
 }
 
-export { WGSL_CLOUD_U, WGSL_CLOUD_SHADOW, Clouds };
+export { WGSL_CLOUD_U, WGSL_CLOUD_SHADOW, HAZE2_K, HAZE2_H, WGSL_HAZE_SIGMA, Clouds };

@@ -1,5 +1,6 @@
 // Local lights for dusk: static floodlights binned into a ground grid, plus a short list of moving lights
-// (headlamps). Unshadowed; evaluated in the deferred lighting pass.
+// (headlamps). The deferred lighting pass shadows them (lighting.js lampShadow); the haze, rain, spray, reflections
+// and DDGI take them unshadowed.
 import { gpu, uniformBuffer, storageBuffer } from '../gpu/device.js';
 import { DEG } from '../core/math.js';
 import { TERRAIN } from '../world/terrain/terraingen.js';
@@ -8,8 +9,8 @@ const MAX_DYNAMIC = 32;
 const LIGHTS_PER_CELL = 32;    // static lights a cell of the ground grid can hold (the stadium straight needs ~25)
 const CELL = 16, PER_CELL = LIGHTS_PER_CELL;      // (PER_CELL: a multiple of 8; a cell is PER_CELL / 8 vec4u of 16-bit indices)
 
-// Needs D_GGX / V_Smith / F_Schlick (WGSL_BRDF). The including shader declares lightU (LightU),
-// staticLights (storage array<Light>) and lightCells (storage array<vec4u>: PER_CELL 16-bit indices per cell, eight to a vec4u, strongest first).
+// Needs PI and sat (WGSL_COMMON). The including shader declares lightU (LightU), staticLights (storage array<Light>)
+// and lightCells (storage array<vec4u>: PER_CELL 16-bit indices per cell, eight to a vec4u).
 const WGSL_LIGHTS_CORE = /* wgsl */`
 struct Light {
   pos: vec4f,     // xyz position, w range (m)
@@ -19,6 +20,22 @@ struct Light {
 }
 struct LightU { head: vec4f, head2: vec4f, dyn: array<Light, ${MAX_DYNAMIC}> }   // head: grid origin xz, cell size, cells per side; head2: dynamic count, static level,
                                                                                     // 1 when some static lamps burn all day
+// The light grid (Lights.build): a cell lists the lamps that reach it as 16-bit ids, two to a u32 (low half first),
+// the lamps that burn all day first, then the strongest first, and 0xffff after the last. Walk it as
+//   let cb = lampCell(p); if (cb >= 0) { for (var k = 0u; k < n; k++) { let id = cellLamp(cb, k);
+//     if (id == 0xffffu) { break; } let lv = staticLampLevel(id); if (lv <= 0.0) { break; } ... } }
+// (with the floodlights off, the rest of a list after its all-day lamps is dark).
+// The first vec4u of p's cell, or -1 outside the grid or while no static lamp burns.
+fn lampCell(p: vec3f) -> i32 {
+  if (lightU.head2.y <= 0.0 && lightU.head2.z <= 0.5) { return -1; }
+  let dim = i32(lightU.head.w);
+  let c = vec2i(floor((p.xz - lightU.head.xy) / lightU.head.z));
+  if (any(c < vec2i(0)) || any(c >= vec2i(dim))) { return -1; }
+  return (c.y * dim + c.x) * ${PER_CELL / 8};
+}
+fn cellLamp(cb: i32, k: u32) -> u32 { return (lightCells[u32(cb) + (k >> 3u)][(k >> 1u) & 3u] >> ((k & 1u) * 16u)) & 0xffffu; }
+// The lamp's level: the floodlights' dimmer, or 1 for a lamp that burns all day (a garage's work lights: a negative range marks them).
+fn staticLampLevel(id: u32) -> f32 { return select(lightU.head2.y, 1.0, staticLights[id].pos.w < 0.0); }
 fn lightIrradianceDir(l: Light, Ld: vec3f, d2: f32, r2: f32, minD2: f32) -> vec3f {
   var I = 1.0;
   if (l.color.w > 0.5) {
@@ -49,7 +66,7 @@ fn lightIrradiance(l: Light, d3: vec3f, d2: f32, minD2: f32) -> vec3f {
   if (d2 >= r2 || d2 < 1e-8) { return vec3f(0.0); }
   return lightIrradianceDir(l, d3 * inverseSqrt(d2), d2, r2, minD2);
 }
-// Fast diffuse-only evaluation for off-screen secondary bounces (ssr.js shadeHit, ddgi.js staticLamps): skips GGX BRDF.
+// Fast diffuse-only evaluation for off-screen secondary bounces (ssr.js shadeHit, ddgi.js shade): skips GGX BRDF.
 fn evalLightDiffuse(l: Light, p: vec3f, N: vec3f, diffC: vec3f) -> vec3f {
   let d3 = l.pos.xyz - p;
   let d2 = dot(d3, d3);
@@ -61,7 +78,12 @@ fn evalLightDiffuse(l: Light, p: vec3f, N: vec3f, diffC: vec3f) -> vec3f {
   if (nl <= 0.0) { return vec3f(0.0); }
   let E = lightIrradianceDir(l, Ld, d2, r2, 0.3);
   return diffC * (nl / PI) * E;
-}
+}`;
+// The lighting pass's lamps: the GGX BRDF, shadowed (lampShadow) where a lamp adds anything visible. Needs
+// D_GGX / V_Smith / F_Schlick (WGSL_BRDF), view and lampShadow besides WGSL_LIGHTS_CORE.
+const shadowedLamp = (l, s) =>
+  `let e = evalLight(${l}, p, N, Vv, diffC, f0, rough, nv, wrap)${s}; if (max(e.r, max(e.g, e.b)) * view.preExp.x > 0.0004) { sum += e * lampShadow(${l}, p); } else { sum += e; }`;
+const WGSL_LIGHTS_SHADOWED = /* wgsl */`
 fn evalLight(l: Light, p: vec3f, N: vec3f, Vv: vec3f, diffC: vec3f, f0: vec3f, rough: f32, nv: f32, wrap: f32) -> vec3f {
   let d3 = l.pos.xyz - p;
   let d2 = dot(d3, d3);
@@ -88,57 +110,44 @@ fn evalLight(l: Light, p: vec3f, N: vec3f, Vv: vec3f, diffC: vec3f, f0: vec3f, r
     spec = F_Schlick(f0, vh) * (D_GGX(nh, a) * V_Smith(nv, max(nl, 1e-3), a) * norm * norm * nl);
   }
   return (diffC / PI * diff + spec) * E;
-}`;
-const wgslLightsLoop = (shadowed = false) => {
-  const add = (l, s) => shadowed
-    ? `let e = evalLight(${l}, p, N, Vv, diffC, f0, rough, nv, wrap)${s}; if (max(e.r, max(e.g, e.b)) * view.preExp.x > 0.0004) { sum += e * lampShadow(${l}, p); } else { sum += e; }`
-    : `sum += evalLight(${l}, p, N, Vv, diffC, f0, rough, nv, wrap)${s};`;
-  return /* wgsl */`
-fn ${shadowed ? 'localLightsShadowed' : 'localLights'}(p: vec3f, N: vec3f, Vv: vec3f, diffC: vec3f, f0: vec3f, rough: f32, nv: f32, wrap: f32) -> vec3f {
+}
+fn localLightsShadowed(p: vec3f, N: vec3f, Vv: vec3f, diffC: vec3f, f0: vec3f, rough: f32, nv: f32, wrap: f32) -> vec3f {
   var sum = vec3f(0.0);
-  let level = lightU.head2.y;
-  if (level > 0.0 || lightU.head2.z > 0.5) {
-    let dim = i32(lightU.head.w);
-    let c = vec2i(floor((p.xz - lightU.head.xy) / lightU.head.z));
-    if (c.x >= 0 && c.y >= 0 && c.x < dim && c.y < dim) {
-      let ci = u32(c.y * dim + c.x) * ${PER_CELL / 8}u;
-      for (var k = 0u; k < ${PER_CELL}u; k++) {
-        let id = (lightCells[ci + (k >> 3u)][(k >> 1u) & 3u] >> ((k & 1u) * 16u)) & 0xffffu;
-        if (id == 0xffffu) { break; }
-        // lamps that burn all day (a garage's work lights: a negative range marks them) ignore the dimmer; they come
-        // first in a cell, so with the floodlights off the rest of the list is dark
-        let lv = select(level, 1.0, staticLights[id].pos.w < 0.0);
-        if (lv <= 0.0) { break; }
-        ${add('staticLights[id]', ' * lv')}
-      }
+  let cb = lampCell(p);
+  if (cb >= 0) {
+    for (var k = 0u; k < ${PER_CELL}u; k++) {
+      let id = cellLamp(cb, k);
+      if (id == 0xffffu) { break; }
+      let lv = staticLampLevel(id);
+      if (lv <= 0.0) { break; }
+      ${shadowedLamp('staticLights[id]', ' * lv')}
     }
   }
   let n = i32(lightU.head2.x);
   for (var i = 0; i < n; i++) {
-    ${add('lightU.dyn[i]', '')}
+    ${shadowedLamp('lightU.dyn[i]', '')}
   }
   return sum;
 }`;
-};
-const WGSL_LIGHTS = `${WGSL_LIGHTS_CORE}\n${wgslLightsLoop(false)}`;
+// Diffuse only, unshadowed. staticLightsDiffuse: the static lamps that burn now (ddgi.js takes these alone: the
+// headlamps move faster than its probes follow).
 const WGSL_LIGHTS_DIFFUSE = `${WGSL_LIGHTS_CORE}
-fn localLightsDiffuse(p: vec3f, N: vec3f, diffC: vec3f) -> vec3f {
+fn staticLightsDiffuse(p: vec3f, N: vec3f, diffC: vec3f) -> vec3f {
   var sum = vec3f(0.0);
-  let level = lightU.head2.y;
-  if (level > 0.0 || lightU.head2.z > 0.5) {
-    let dim = i32(lightU.head.w);
-    let c = vec2i(floor((p.xz - lightU.head.xy) / lightU.head.z));
-    if (c.x >= 0 && c.y >= 0 && c.x < dim && c.y < dim) {
-      let ci = u32(c.y * dim + c.x) * ${PER_CELL / 8}u;
-      for (var k = 0u; k < ${PER_CELL}u; k++) {
-        let id = (lightCells[ci + (k >> 3u)][(k >> 1u) & 3u] >> ((k & 1u) * 16u)) & 0xffffu;
-        if (id == 0xffffu) { break; }
-        let lv = select(level, 1.0, staticLights[id].pos.w < 0.0);
-        if (lv <= 0.0) { break; }
-        sum += evalLightDiffuse(staticLights[id], p, N, diffC) * lv;
-      }
+  let cb = lampCell(p);
+  if (cb >= 0) {
+    for (var k = 0u; k < ${PER_CELL}u; k++) {
+      let id = cellLamp(cb, k);
+      if (id == 0xffffu) { break; }
+      let lv = staticLampLevel(id);
+      if (lv <= 0.0) { break; }
+      sum += evalLightDiffuse(staticLights[id], p, N, diffC) * lv;
     }
   }
+  return sum;
+}
+fn localLightsDiffuse(p: vec3f, N: vec3f, diffC: vec3f) -> vec3f {
+  var sum = staticLightsDiffuse(p, N, diffC);
   let n = i32(lightU.head2.x);
   for (var i = 0; i < n; i++) {
     sum += evalLightDiffuse(lightU.dyn[i], p, N, diffC);
@@ -148,6 +157,14 @@ fn localLightsDiffuse(p: vec3f, N: vec3f, diffC: vec3f) -> vec3f {
 
 const cosd = (deg) => Math.cos(deg * DEG);
 
+// A lamp's defaults (addStatic's form), read the same way by the shaders' packing, the CPU estimates and the clouds.
+const OUTER_DEFAULT = 60;
+const isSpot = (L) => (L.kind ?? 1) > 0;
+const lampOuter = (L) => L.outer ?? OUTER_DEFAULT;
+const lampInner = (L) => L.inner ?? lampOuter(L) * 0.55;
+const lampAxis = (L) => L.dir || (L.at ? [L.at[0] - L.pos[0], L.at[1] - L.pos[1], L.at[2] - L.pos[2]] : [0, -1, 0]);   // (not unit)
+const lampAim = (L) => L.at || [L.pos[0], L.pos[1] - 10, L.pos[2]];     // where the light lands: the aim point, or the ground below
+
 // Scalar illuminance (lux) a list of lamps (addStatic's form) puts at p, unoccluded: the same falloff, cone and
 // range window the shaders use.
 function illuminance(lamps, p) {
@@ -156,10 +173,10 @@ function illuminance(lamps, p) {
     const dx = p[0] - L.pos[0], dy = p[1] - L.pos[1], dz = p[2] - L.pos[2], d2 = dx * dx + dy * dy + dz * dz, r2 = L.range * L.range;
     if (d2 > r2) continue;
     let I = 1;
-    if ((L.kind ?? 1) > 0) {
-      const d = L.dir || (L.at ? [L.at[0] - L.pos[0], L.at[1] - L.pos[1], L.at[2] - L.pos[2]] : [0, -1, 0]);
+    if (isSpot(L)) {
+      const d = lampAxis(L);
       const c = (dx * d[0] + dy * d[1] + dz * d[2]) / ((Math.hypot(d[0], d[1], d[2]) || 1) * (Math.sqrt(d2) || 1));
-      const outer = L.outer ?? 60, co = cosd(outer), ci = cosd(L.inner ?? outer * 0.55);
+      const co = cosd(lampOuter(L)), ci = cosd(lampInner(L));
       I = Math.min(1, Math.max(0, (c - co) / Math.max(ci - co, 1e-3))); I = I * I * (3 - 2 * I);
     }
     const win = Math.max(0, 1 - (d2 * d2) / (r2 * r2));
@@ -203,10 +220,8 @@ class Lights {
   addStatic(L) { this.statics.push(L); }
 
   static pack(out, o, L) {
-    let d = L.dir;
-    if (!d) d = L.at ? [L.at[0] - L.pos[0], L.at[1] - L.pos[1], L.at[2] - L.pos[2]] : [0, -1, 0];
-    const dl = Math.hypot(d[0], d[1], d[2]) || 1;
-    const kind = L.kind ?? 1, outer = L.outer ?? 60, inner = L.inner ?? outer * 0.55;
+    const d = lampAxis(L), dl = Math.hypot(d[0], d[1], d[2]) || 1;
+    const kind = L.kind ?? 1, outer = lampOuter(L), inner = lampInner(L);
     out[o] = L.pos[0]; out[o + 1] = L.pos[1]; out[o + 2] = L.pos[2]; out[o + 3] = L.always ? -L.range : L.range;
     out[o + 4] = L.color[0] * L.cd; out[o + 5] = L.color[1] * L.cd; out[o + 6] = L.color[2] * L.cd; out[o + 7] = kind;
     out[o + 8] = d[0] / dl; out[o + 9] = d[1] / dl; out[o + 10] = d[2] / dl; out[o + 11] = cosd(outer);
@@ -221,34 +236,38 @@ class Lights {
   build() {
     const n = this.statics.length, dim = this.dim, T = TERRAIN;
     const arr = new Float32Array(Math.max(n, 1) * 16);
-    const score = new Float32Array(dim * dim * PER_CELL), ids = new Uint16Array(dim * dim * PER_CELL).fill(0xffff);
+    // the lamps of each cell a lamp reaches (bins[binOf[cell]]), [id, score] in slot order (score: cd / d^2 at the cell,
+    // kept as float32); a full cell gives the weakest slot below the newcomer's score to it
+    const binOf = new Int32Array(dim * dim).fill(-1), bins = [], binCell = [];
     for (let i = 0; i < n; i++) {
       const L = this.statics[i];
       Lights.pack(arr, i * 16, L);
-      const dx = arr[i * 16 + 8], dy = arr[i * 16 + 9], dz = arr[i * 16 + 10], co = cosd(Math.min(180, (L.outer ?? 60) + 12));
-      const gy = L.at ? L.at[1] : L.pos[1] - 10;
+      const dx = arr[i * 16 + 8], dy = arr[i * 16 + 9], dz = arr[i * 16 + 10], co = cosd(Math.min(180, lampOuter(L) + 12));
+      const gy = lampAim(L)[1], spot = isSpot(L);
       const c0x = Math.max(0, Math.floor((L.pos[0] - L.range - T.nearOrigin[0]) / CELL)), c1x = Math.min(dim - 1, Math.floor((L.pos[0] + L.range - T.nearOrigin[0]) / CELL));
       const c0z = Math.max(0, Math.floor((L.pos[2] - L.range - T.nearOrigin[1]) / CELL)), c1z = Math.min(dim - 1, Math.floor((L.pos[2] + L.range - T.nearOrigin[1]) / CELL));
       for (let cz = c0z; cz <= c1z; cz++) for (let cx = c0x; cx <= c1x; cx++) {
         const px = T.nearOrigin[0] + (cx + 0.5) * CELL - L.pos[0], pz = T.nearOrigin[1] + (cz + 0.5) * CELL - L.pos[2], py = gy - L.pos[1];
         const d2 = px * px + py * py + pz * pz, dist = Math.sqrt(d2);
         if (dist > L.range + CELL * 0.72) continue;
-        if ((L.kind ?? 1) > 0 && dist > CELL * 1.5 && (px * dx + py * dy + pz * dz) / dist < co) continue;
-        const sc = L.cd / Math.max(d2, 1), base = (cz * dim + cx) * PER_CELL;
+        if (spot && dist > CELL * 1.5 && (px * dx + py * dy + pz * dz) / dist < co) continue;
+        const sc = L.cd / Math.max(d2, 1), c = cz * dim + cx;
+        if (binOf[c] < 0) { binOf[c] = bins.length; bins.push([]); binCell.push(c); }
+        const list = bins[binOf[c]];
+        if (list.length < PER_CELL) { list.push([i, Math.fround(sc)]); continue; }
         let slot = -1, low = sc;
-        for (let k = 0; k < PER_CELL; k++) { if (ids[base + k] === 0xffff) { slot = k; break; } if (score[base + k] < low) { low = score[base + k]; slot = k; } }
-        if (slot >= 0) { ids[base + slot] = i; score[base + slot] = sc; }
+        for (let k = 0; k < PER_CELL; k++) if (list[k][1] < low) { low = list[k][1]; slot = k; }
+        if (slot >= 0) list[slot] = [i, Math.fround(sc)];
       }
     }
-    const W = PER_CELL / 2, cells = new Uint32Array(dim * dim * W);
-    for (let c = 0; c < dim * dim; c++) {
+    const W = PER_CELL / 2, cells = new Uint32Array(dim * dim * W).fill(0xffffffff);
+    for (let b = 0; b < bins.length; b++) {
+      const c = binCell[b], list = bins[b];
       // lamps that burn all day first, then strongest first (the fog reads only the first eight); empty slots last:
       // the shaders stop at the first one
-      const list = [];
-      for (let k = 0; k < PER_CELL; k++) if (ids[c * PER_CELL + k] !== 0xffff) list.push(k);
-      const always = (k) => (this.statics[ids[c * PER_CELL + k]].always ? 1 : 0);
-      list.sort((a, b) => always(b) - always(a) || score[c * PER_CELL + b] - score[c * PER_CELL + a]);
-      for (let k = 0; k < PER_CELL; k++) { const id = k < list.length ? ids[c * PER_CELL + list[k]] : 0xffff; cells[c * W + (k >> 1)] |= id << ((k & 1) * 16); }
+      const always = (e) => (this.statics[e[0]].always ? 1 : 0);
+      list.sort((a, b) => always(b) - always(a) || b[1] - a[1]);
+      for (let k = 0; k < W; k++) cells[c * W + k] = (list[2 * k]?.[0] ?? 0xffff) | (list[2 * k + 1]?.[0] ?? 0xffff) << 16;
     }
     this.anyAlways = this.statics.some((L) => L.always);
     this.staticBuf.destroy();
@@ -275,4 +294,4 @@ class Lights {
   }
 }
 
-export { LIGHTS_PER_CELL, WGSL_LIGHTS_CORE, wgslLightsLoop, WGSL_LIGHTS, WGSL_LIGHTS_DIFFUSE, Lights, illuminance };
+export { LIGHTS_PER_CELL, WGSL_LIGHTS_CORE, WGSL_LIGHTS_SHADOWED, WGSL_LIGHTS_DIFFUSE, Lights, illuminance, isSpot, lampOuter, lampAim };

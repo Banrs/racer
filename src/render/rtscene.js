@@ -318,7 +318,8 @@ fn venueMaterial(bits: u32, uv: vec2f, lamps: bool) -> VenueMat {
   return VenueMat(alb, emis, f0);
 }`;
 
-// WGSL: nearest hit of a ray with one hierarchy. `nodes` / `tris` name the storage arrays (array<vec4f>).
+// WGSL: nearest hit of a ray with one hierarchy. rtTraceWgsl's `buf` names the storage array (array<vec4f>) that holds
+// the nodes from `root` on and the triangles from `triBase` on.
 const WGSL_RT_COMMON = /* wgsl */`
 struct RtHit { t: f32, tri: i32, u: f32, v: f32 }
 fn rtInv(rd: vec3f) -> vec3f { return 1.0 / select(rd, vec3f(1e-9), abs(rd) < vec3f(1e-9)); }
@@ -331,25 +332,25 @@ fn rtBox(ro: vec3f, inv: vec3f, bmin: vec3f, bmax: vec3f, tMax: f32) -> f32 {
 }`;
 // any = true: an occlusion test. It returns the first hit it meets (not the nearest), which answers "is anything in
 // the way" exactly while skipping the rest of the walk.
-const rtTraceWgsl = (name, nodes, tris, packed = false, any = false) => /* wgsl */`
-fn ${name}(ro: vec3f, rd: vec3f, tMax: f32${packed ? ', root: u32, triBase: u32' : ''}) -> RtHit {
+const rtTraceWgsl = (name, buf, any = false) => /* wgsl */`
+fn ${name}(ro: vec3f, rd: vec3f, tMax: f32, root: u32, triBase: u32) -> RtHit {
   var hit = RtHit(tMax, -1, 0.0, 0.0);
   let inv = rtInv(rd);
-  var node = ${packed ? 'root' : '0u'};
-  if (rtBox(ro, inv, ${nodes}[node * 2u].xyz, ${nodes}[node * 2u + 1u].xyz, tMax) >= 1e30) { return hit; }
+  var node = root;
+  if (rtBox(ro, inv, ${buf}[node * 2u].xyz, ${buf}[node * 2u + 1u].xyz, tMax) >= 1e30) { return hit; }
   var stack: array<u32, 32>;
   var stackD: array<f32, 32>;
   var sp = 0;
   for (var it = 0; it < 384; it++) {
-    let n0 = ${nodes}[node * 2u]; let n1 = ${nodes}[node * 2u + 1u];
+    let n0 = ${buf}[node * 2u]; let n1 = ${buf}[node * 2u + 1u];
     let cnt = bitcast<u32>(n1.w); let lf = bitcast<u32>(n0.w);
     if (cnt > 0u) {
       for (var i = 0u; i < cnt; i++) {
-        let b = ${packed ? 'triBase + ' : ''}(lf + i) * 4u;
-        let e1 = ${tris}[b + 1u].xyz; let e2 = ${tris}[b + 2u].xyz;
+        let b = triBase + (lf + i) * 4u;
+        let e1 = ${buf}[b + 1u].xyz; let e2 = ${buf}[b + 2u].xyz;
         let pv = cross(rd, e2); let det = dot(e1, pv);
         if (abs(det) < 1e-12) { continue; }
-        let idet = 1.0 / det; let tv = ro - ${tris}[b].xyz;
+        let idet = 1.0 / det; let tv = ro - ${buf}[b].xyz;
         let u = dot(tv, pv) * idet;
         if (u < 0.0 || u > 1.0) { continue; }
         let qv = cross(tv, e1); let v = dot(rd, qv) * idet;
@@ -364,8 +365,8 @@ fn ${name}(ro: vec3f, rd: vec3f, tMax: f32${packed ? ', root: u32, triBase: u32'
       }
       if (!found) { break; }
     } else {
-      let da = rtBox(ro, inv, ${nodes}[lf * 2u].xyz, ${nodes}[lf * 2u + 1u].xyz, hit.t);
-      let db = rtBox(ro, inv, ${nodes}[lf * 2u + 2u].xyz, ${nodes}[lf * 2u + 3u].xyz, hit.t);
+      let da = rtBox(ro, inv, ${buf}[lf * 2u].xyz, ${buf}[lf * 2u + 1u].xyz, hit.t);
+      let db = rtBox(ro, inv, ${buf}[lf * 2u + 2u].xyz, ${buf}[lf * 2u + 3u].xyz, hit.t);
       if (da >= 1e30 && db >= 1e30) {
         var found = false;
         while (sp > 0) {

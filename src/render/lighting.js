@@ -225,7 +225,7 @@ fn aoMultiBounce(v: f32, albedo: vec3f) -> vec3f {
 }
 // ---- cars as analytic occluders: an ellipsoid hugging each body darkens the ground beneath and around it
 // (screen-space occlusion cannot see under a car). Cosine-weighted sphere occlusion (Quilez) in ellipsoid space.
-struct CarU { head: vec4f, cars: array<vec4f, ${MAX_CAR_OCC * 4}> }   // head: count, half width, height, half length
+struct CarU { head: vec4f, cars: array<vec4f, ${MAX_CAR_OCC * 4}> }   // head: x = count
 fn sphereOcc(q: vec3f, n: vec3f) -> f32 {
   let l = length(q);
   if (l <= 1.0) { return 1.0; }

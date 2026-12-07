@@ -5,6 +5,7 @@ import { Atmosphere } from '../src/render/atmosphere.js';
 import { GI } from '../src/render/gi.js';
 import { SSR } from '../src/render/ssr.js';
 import { Lights } from '../src/render/lights.js';
+import { Post } from '../src/render/post.js';
 
 function installMockGpu(t) {
   const prev = {
@@ -13,9 +14,15 @@ function installMockGpu(t) {
     GPUBufferUsage: globalThis.GPUBufferUsage,
     GPUBuffer: globalThis.GPUBuffer,
     GPUTexture: globalThis.GPUTexture,
+    GPUMapMode: globalThis.GPUMapMode,
+    format: gpu.format,
+    features: gpu.features,
   };
   globalThis.GPUTextureUsage = { COPY_SRC: 1, COPY_DST: 2, TEXTURE_BINDING: 4, STORAGE_BINDING: 8, RENDER_ATTACHMENT: 16 };
-  globalThis.GPUBufferUsage = { COPY_SRC: 1, COPY_DST: 2, INDEX: 4, VERTEX: 8, UNIFORM: 16, STORAGE: 32 };
+  globalThis.GPUBufferUsage = { COPY_SRC: 1, COPY_DST: 2, INDEX: 4, VERTEX: 8, UNIFORM: 16, STORAGE: 32, MAP_READ: 64, QUERY_RESOLVE: 128 };
+  globalThis.GPUMapMode = { READ: 1 };
+  gpu.format = 'bgra8unorm';
+  gpu.features = new Set();
   class MockBuffer {
     constructor(desc) { this.label = desc.label; this.size = desc.size; this.destroyed = false; }
     getMappedRange() { return new ArrayBuffer(this.size); }
@@ -23,7 +30,7 @@ function installMockGpu(t) {
     destroy() { this.destroyed = true; }
   }
   class MockTexture {
-    constructor(desc) { this.label = desc.label; this.size = desc.size; this.destroyed = false; }
+    constructor(desc) { this.label = desc.label; this.size = desc.size; this.width = desc.size[0]; this.height = desc.size[1]; this.destroyed = false; }
     createView(opts) { return { texture: this, opts }; }
     destroy() { this.destroyed = true; }
   }
@@ -50,6 +57,9 @@ function installMockGpu(t) {
     globalThis.GPUBufferUsage = prev.GPUBufferUsage;
     globalThis.GPUBuffer = prev.GPUBuffer;
     globalThis.GPUTexture = prev.GPUTexture;
+    globalThis.GPUMapMode = prev.GPUMapMode;
+    gpu.format = prev.format;
+    gpu.features = prev.features;
   });
   return { createdTextures, createdBuffers };
 }
@@ -156,4 +166,41 @@ test('Lights.reset replaces a destroyed staticBuf with a live placeholder buffer
   lights.reset();
   assert.equal(lights.staticBuf.destroyed, false);
   assert.equal(lights.cellBuf.destroyed, false);
+});
+
+test('Post keeps the velocity history across an anti-aliasing switch and releases FSR on TAA', async (t) => {
+  installMockGpu(t);
+  const p = new Post();
+  await p.init();
+  const d = {};
+  p.resize(1920, 1080, d, d, d, d, 960, 540, d);
+  assert.equal(p.aa, 'fsr');
+  assert.equal(p.fsr.rw, 960);
+  assert.equal(p.fsr.dw, 1920);
+  const vel = p.velHistViews, velTex = [...p.velHist], fsrRes = [...p.fsr.textures], postTex = [...p.textures];
+
+  // FSR -> TAA at the same size: the velocity history (bound by ssr and gi) survives, the rest is reallocated
+  p.aa = 'taa';
+  p.resize(...p._resizeArgs);
+  assert.equal(p._aaAlloc, 'taa');
+  assert.equal(p.velHistViews, vel);
+  assert.ok(velTex.every((tex) => !tex.destroyed));
+  assert.ok(fsrRes.length && fsrRes.every((r) => r.destroyed), 'FSR textures and buffers are released');
+  assert.equal(p.fsr.rw, 0);
+  assert.ok(postTex.every((tex) => tex.destroyed), 'the old taa0, bloom and motion targets are destroyed');
+  assert.equal(p.hist.length, 2);
+  assert.ok(p.gTaa);
+
+  // TAA -> FSR: FSR has its sizes again before anything updates or runs it
+  p.aa = 'fsr';
+  p.resize(...p._resizeArgs);
+  assert.equal(p.velHistViews, vel);
+  assert.equal(p.fsr.rw, 960);
+  assert.equal(p.fsr.dw, 1920);
+  assert.equal(p.gTaa, null);
+
+  // a new display size replaces the velocity history
+  p.resize(1280, 720, d, d, d, d, 640, 360, d);
+  assert.notEqual(p.velHistViews, vel);
+  assert.ok(velTex.every((tex) => tex.destroyed));
 });

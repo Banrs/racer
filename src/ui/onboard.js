@@ -7,7 +7,7 @@
 //   opts: { unitK(): speed scale m/s -> shown unit, unitName(): 'km/h' | 'mph' }
 //   display: { size: [w, h], levels: [canvas x3] (mip 0..2), dirty: bool }   the wheel's screen, redrawn by update()
 // Snapshot fields used beyond the standard HUD contract (all optional, see Game.snapshot):
-//   view 'cockpit' | ..., topGear, regen, aeroMode 'high' | 'low' | 'brake', wheelDisplay (bool),
+//   view 'cockpit' | ..., shift (the shift light), regen, aeroMode 'high' | 'low' | 'brake', wheelDisplay (bool),
 //   isF1, straightMode, overtake, energyName
 import { clamp } from '../core/math.js';
 import { DISPLAY_SIZE } from '../render/cars.js';
@@ -41,8 +41,7 @@ function drawDisplay(ctx, s, v, unit) {
   };
   const racing = s.phase === 'racing';
   const rshift = s.rpmShift || (s.rpmMax || 15000) * 0.97;
-  const topGear = s.topGear ?? Infinity;
-  const shift = s.rpm >= rshift && s.gear > 0 && s.gear < topGear;
+  const shift = !!s.shift;
   const e = Math.round(clamp(s.boostEnergy || 0, 0, 1) * 100), enCol = s.boostActive ? INK : s.regen ? GREEN : e < 15 ? AMBER : ICE;
   const dl = s.delta, hasDelta = typeof dl === 'number' && isFinite(dl) && racing;
   if (s.isF1) {

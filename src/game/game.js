@@ -789,8 +789,9 @@ class Game {
     const model = this.carModels[i];
     this.camera.setModel(model.anchors, model.dims, modelClass(model));
   }
+  // (not while the driver runs to the car at a Le Mans start: on foot, they can always run back to it)
   respawn() {
-    if (!this.player) return;
+    if (!this.player || this.isLeMansBoarding()) return;
     const i = this.race.playerIndex;
     this.race.respawnPlayer(); this.cars.resetMotion(i); this.people?.resetMotion(i); this.camera.reset();
     if (this.heads[i]) this.heads[i] = new DriverHead();
@@ -850,7 +851,8 @@ class Game {
     // for the car panel and the steering wheel's screen: which view is up, and the energy and aero state
     const cam = this.camera, ae = pl.aero, A = this.carModels[race.playerIndex].anchors;
     s.view = cam.orbit > 0 ? '' : cam.view; s.rearView = !!cam.lookBack;
-    s.topGear = p.ratios.length;
+    s.shift = pl.rpm >= p.shiftUpRpm && pl.gear > 0 && pl.gear < p.ratios.length;      // the shift light
+    s.boarding = this.isLeMansBoarding();
     s.isF1 = modelClass(this.carModels[race.playerIndex]) === 'f1';
     s.energyName = s.isF1 ? 'ERS' : 'Hybrid';
     s.straightMode = !!ae.straightMode;
@@ -894,11 +896,11 @@ class Game {
     for (const r of cls) if (r.bestLap > 0 && (!fl || r.bestLap < fl.time)) fl = { code: E[r.car].code, time: r.bestLap, car: r.car };
     const mine = cls.find((r) => r.car === pi);
     return {
-      place: mine ? mine.place : pl.place, cars: cls.length, laps: race.laps, totalTime: mine ? mine.time : 0,
+      place: mine ? mine.place : pl.place, cars: cls.length, laps: race.laps, totalTime: mine ? mine.time : 0, dsq: !!mine?.dsq,
       bestLap: pl.bestLap, bestLapIsFastest: !!fl && fl.car === pi, topSpeed: pl.topSpeed,
       classification: cls.map((r) => {
         const e = E[r.car];
-        return { car: r.car, place: r.place, code: e.code, name: e.name, team: e.team.name, color: e.color, time: r.time, gap: r.gap, bestLap: r.bestLap, isPlayer: e.isPlayer, finished: r.finished, provisional: r.provisional };
+        return { car: r.car, place: r.place, code: e.code, name: e.name, team: e.team.name, color: e.color, time: r.time, gap: r.gap, bestLap: r.bestLap, isPlayer: e.isPlayer, finished: r.finished, provisional: r.provisional, dsq: r.dsq };
       }),
       fastestLap: fl ? { car: fl.car, code: fl.code, time: fl.time } : null,
     };

@@ -5,7 +5,7 @@ const disc = (c, x, y, r, fill) => { c.fillStyle = fill; c.beginPath(); c.arc(x,
 
 function createMinimap(canvas) {
   const T = { points: null, n: 0, name: 'Circuit du Val d’Arvenne', length: 5199, corners: [], sectorMarks: [], minX: 0, minZ: 0, maxX: 1, maxZ: 1 };
-  const map = { sc: 1, ox: 0, oz: 0, px: 0, layer: null, ctx: null, near: -1, ang: null, look: 300, tPrev: 0 };
+  const map = { sc: 1, ox: 0, oz: 0, px: 0, layer: null, ctx: null, fade: null, near: -1, ang: null, look: 300, tPrev: 0 };
 
   function mapLayout() {
     if (!map.ro && typeof ResizeObserver === 'function') { map.ro = new ResizeObserver(() => { map.css = canvas.clientWidth; }); map.ro.observe(canvas); }
@@ -15,6 +15,9 @@ function createMinimap(canvas) {
     if (px === map.px) return true;
     map.px = px; canvas.width = canvas.height = px;
     map.ctx = canvas.getContext('2d');
+    // the zoomed map's rim fade (drawZoom)
+    const fade = map.fade = map.ctx.createRadialGradient(px / 2, px * 0.5, px * 0.36, px / 2, px * 0.5, px * 0.49);
+    fade.addColorStop(0, 'rgba(0,0,0,1)'); fade.addColorStop(1, 'rgba(0,0,0,0)');
     const pad = px * 0.1, sc = Math.min((px - 2 * pad) / (T.maxX - T.minX), (px - 2 * pad) / (T.maxZ - T.minZ));
     map.sc = sc; map.ox = (px - (T.maxX - T.minX) * sc) / 2 - T.minX * sc; map.oz = (px - (T.maxZ - T.minZ) * sc) / 2 - T.minZ * sc;
     const layer = map.layer || (map.layer = document.createElement('canvas'));
@@ -125,9 +128,7 @@ function createMinimap(canvas) {
       disc(c, x, y, r, (st && st[i] && st[i].color) || '#c9cedb');
     }
     // fade the rim, so the road dissolves instead of being cut off
-    const fade = c.createRadialGradient(cx, px * 0.5, px * 0.36, cx, px * 0.5, px * 0.49);
-    fade.addColorStop(0, 'rgba(0,0,0,1)'); fade.addColorStop(1, 'rgba(0,0,0,0)');
-    c.globalCompositeOperation = 'destination-in'; c.fillStyle = fade; c.fillRect(0, 0, px, px);
+    c.globalCompositeOperation = 'destination-in'; c.fillStyle = map.fade; c.fillRect(0, 0, px, px);
     c.globalCompositeOperation = 'source-over';
     // the player: an arrowhead pointing up the road
     const a = px * 0.062;

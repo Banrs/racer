@@ -209,7 +209,7 @@ function createKernel(sampleRate) {
   const UI_TONES = [
     null,
     [[0, A5, 0.11, 0.08], [0.055, E6, 0.11, 0.1]],                                                                     // select
-    [[0, E6, 0.1, 0.08], [0.055, A5, 0.1, 0.1]],                                                                       // back
+    null,
     [[0, A5, 0.2, 0.11]],                                                                                              // count
     [[0, A5, 0.16, 0.42], [0, A6, 0.2, 0.5], [0.012, E6, 0.1, 0.4]],                                                   // go
     [[0, CS6, 0.12, 0.1], [0.08, E6, 0.12, 0.14]],                                                                     // lap
@@ -219,9 +219,7 @@ function createKernel(sampleRate) {
   ];
   function tone(delay, f, amp, decay) { shot(delay, f, 1, amp, 2, amp * 0.28, 0, 1000, 1, 0.004, decay, 0, 0.12, 2); }
   function ui(kind) {
-    if (kind === 0) shot(0, A6, 1, 0.045, 2, 0.01, 0, 1000, 1, 0.002, 0.03, 0, 0.05, 2);
-    else if (kind === 9) { shot(0, 311, 1, 0.16, 1.503, 0.1, 0, 1000, 1, 0.004, 0.09, 0, 0.05, 2); shot(0.13, 311, 1, 0.16, 1.503, 0.1, 0, 1000, 1, 0.004, 0.09, 0, 0.05, 2); }
-    else if (UI_TONES[kind]) for (const t of UI_TONES[kind]) tone(t[0], t[1], t[2], t[3]);
+    if (UI_TONES[kind]) for (const t of UI_TONES[kind]) tone(t[0], t[1], t[2], t[3]);
   }
   // impacts carry weight: a low body thump (chassis), the material's ring or crack, and debris noise
   function impact(strength, kind, pan) {
@@ -1096,7 +1094,7 @@ function createKernel(sampleRate) {
       sinceParams = 0;
       if (first) { first = false; S.set(P); }          // no fade from the built-in defaults on the first frame
     },
-    // one-shots: EV_UI (a = kind 0..9) · EV_IMPACT (a = strength, b = 0 wall | 1 car | 2 underbody, c = pan)
+    // one-shots: EV_UI (a = kind 1..8) · EV_IMPACT (a = strength, b = 0 wall | 1 car | 2 underbody, c = pan)
     // EV_BACKFIRE (a = strength) · EV_SHIFT (a = 1 up | 0 down) · EV_SCRAPE (a = strength, c = pan)
     event(code, a, b, c) {
       if (code === L.EV_UI) ui(a | 0);

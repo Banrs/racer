@@ -325,6 +325,9 @@ const UI_CSS = /* css */`
 }
 
 .hud-mid{position:absolute;left:0;right:0;top:calc(var(--pt) + var(--u)*1.4);display:flex;flex-direction:column;align-items:center;gap:calc(var(--u)*.6);pointer-events:none}
+/* the same banner over the menus (the title, intro, results), where the HUD is hidden */
+.ag-toast{position:absolute;left:0;right:0;top:calc(var(--pt) + var(--ub)*1.4);display:flex;justify-content:center;pointer-events:none;
+  --u:calc(var(--ub)*1.2);text-shadow:0 1px 2px rgba(0,0,0,.7)}
 .hud-msg{display:flex;align-items:center;gap:calc(var(--u)*1);max-width:calc(100% - var(--pl) - var(--pr));padding:calc(var(--u)*.5) calc(var(--u)*2.2);opacity:0;white-space:nowrap;
   background:linear-gradient(90deg,rgba(var(--n),0),rgba(var(--n),.7) 14%,rgba(var(--n),.7) 86%,rgba(var(--n),0));
   font-size:calc(var(--u)*1.05);font-stretch:114%;font-weight:700;letter-spacing:.26em;text-transform:uppercase}
@@ -431,7 +434,7 @@ const UI_CSS = /* css */`
 
 /* ---- small and short viewports */
 @media (max-width:720px),(max-height:480px){
-  .ag-hud{--u:var(--ub)}
+  .ag-hud,.ag-toast{--u:var(--ub)}
   .hud-tower{display:none}.hud-gaps{display:block}
   .tw-top{width:var(--twn)}.tw-band{gap:calc(var(--u)*.35);padding-right:calc(var(--u)*.7)}.tw-band.tw-ses{height:calc(var(--u)*1.95)}.tw-band .ses{font-size:calc(var(--u)*1.1)}.tw-band svg{width:calc(var(--u)*1.9);height:calc(var(--u)*.95)}.hud-lap{font-size:calc(var(--u)*1.16)}.tw-band .rt{font-size:var(--fs-s)}
 }

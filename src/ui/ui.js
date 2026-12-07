@@ -4,7 +4,7 @@
 //   restrictSetting, setNetStats }
 import { UI_CSS } from './styles.js';
 import { createOnboard } from './onboard.js';
-import { AID_KEYS, ASSIST_KEYS, assistsOf, circuitOf, lapsText, conditionsText, kickerText, introSunT, MENU_CARS, SETTINGS_SCHEMA, MINUS, DASH, NOLAP, AERO_NAMES, gearText, el, addStat, fmtLap, fmtRun, fmtClock, fmtGap, ordinal, validSetting, loadSettings, saveSettings } from './settings.js';
+import { AID_KEYS, ASSIST_KEYS, assistsOf, circuitOf, lapsText, carsText, conditionsText, kickerText, introSunT, MENU_CARS, SETTINGS_SCHEMA, MINUS, DASH, NOLAP, AERO_NAMES, gearText, el, addStat, fmtLap, fmtRun, fmtClock, fmtGap, ordinal, validSetting, loadSettings, saveSettings } from './settings.js';
 import { markHtml, DIAL_SVG, placeSun, buildLegend, drawTopo, createMenu } from './menu.js';
 import { createMinimap } from './minimap.js';
 import { clamp } from '../core/math.js';
@@ -66,7 +66,9 @@ function createUI(root, handlers) {
     st.id = 'ag-ui-css'; st.textContent = UI_CSS;
     document.head.appendChild(st);
   }
-  const settings = loadSettings();
+  // (saved: the player's own choices, as stored; settings: what is in force, which a lobby can change for the session)
+  const saved = loadSettings();
+  const settings = { ...saved };
   const ui = { settings, screen: '', online: false, touch: { active: false, steer: 0, throttle: 0, brake: 0, boost: false } };
 
   // ---------------------------------------------------------------- DOM
@@ -90,6 +92,7 @@ function createUI(root, handlers) {
     <div class="rs-head" data-r="rsHead"></div></div><div class="rs-stats" data-r="rsStats"></div>
     <div class="ag-menu" data-r="resultsMenu"></div></div><div class="rs-table"><div class="rs-row hd"><span class="pl">Pos</span><span></span><span>Car</span><span>Driver</span>
     <span class="tm">Team</span><span class="bl">Best lap</span><span class="tt">Time</span></div><div class="rs-scroll" data-r="rsRows"></div></div></div></section>
+    <div class="ag-toast"><div class="hud-msg" data-r="toast"><i data-r="toastIc"></i><span data-r="toastTxt"></span></div></div>
     <div class="ag-touch"><div class="tc-pad tc-steer" data-r="tSteer"><i data-r="tMark"></i></div><div class="tc-pad tc-brk" data-r="tBrk">BRAKE</div>
     <div class="tc-pad tc-gas" data-r="tGas">GAS</div><div class="tc-pad tc-bst" data-r="tBst">BOOST</div>
     <div class="tc-pad tc-pause" data-r="tPause" aria-label="Pause">II</div></div>`;
@@ -122,8 +125,6 @@ function createUI(root, handlers) {
   const onboard = ui.onboard = createOnboard({ unitK: speedScale, unitName: () => (settings.units === 'mph' ? 'mph' : 'km/h') });
   // ---------------------------------------------------------------- settings
   const restricted = {};
-  const preferred = { camera: settings.camera };
-  let titleCondEl = null;
   const optionsFor = (key) => restricted[key] || SETTINGS_SCHEMA[key].options;
   const stepOptionsFor = (key) => {
     const opts = optionsFor(key);
@@ -133,30 +134,30 @@ function createUI(root, handlers) {
   function applySetting(key) {
     if (key === 'units') { S.unitK = speedScale(); R.unit.textContent = settings.units === 'mph' ? 'mph' : 'km/h'; S.speed = -1; }
     else if (key === 'circuit') showCredits();
-    else if ((key === 'weather' || key === 'timeOfDay') && titleCondEl && ui.screen === 'title') titleCondEl.textContent = conditionsText(settings.timeOfDay, settings.weather);
+    else if ((key === 'gridSize' || key === 'weather' || key === 'timeOfDay') && ui.screen === 'title') titleTag();
   }
+  // the aids preset sets the four levels; changing one of them makes the preset follow (or 'custom')
+  function assign(to, key, value) {
+    to[key] = value;
+    if (key === 'aids' && AID_PRESETS[value]) Object.assign(to, AID_PRESETS[value]);
+    else if (AID_KEYS.includes(key)) to.aids = aidsPreset(to);
+  }
+  // Returns whether the setting in force changed. Only a persisted change is stored as the player's own.
   function setSetting(key, value, persist = true) {
-    if (!SETTINGS_SCHEMA[key]) return;
+    if (!SETTINGS_SCHEMA[key]) return false;
     value = validSetting(key, value);
     if (restricted[key] && !restricted[key].some((o) => o[0] === value)) value = restricted[key][0][0];
-    if (settings[key] === value) return;
-    settings[key] = value;
-    if (persist && key in preferred) preferred[key] = value;
-    // the aids preset sets the four levels; changing one of them makes the preset follow (or 'custom')
-    if (key === 'aids' && AID_PRESETS[value]) Object.assign(settings, AID_PRESETS[value]);
-    else if (AID_KEYS.includes(key)) settings.aids = aidsPreset(settings);
-    if (persist) {
-      const toSave = Object.assign({}, settings);
-      for (const pk in preferred) toSave[pk] = preferred[pk];
-      saveSettings(toSave);
-    }
+    if (persist && saved[key] !== value) { assign(saved, key, value); saveSettings(saved); }
+    if (settings[key] === value) return false;
+    assign(settings, key, value);
     applySetting(key);
     call('onSetting', key, value);
+    return true;
   }
   ui.setSetting = (key, value, persist = true) => {
-    setSetting(key, value, persist);
+    if (!setSetting(key, value, persist)) return;
     const m = activeMenu();
-    if (m && m.pages) m.show(m.page, m.index);
+    if (m?.pages) m.show(m.page, m.index);
   };
   // Leave out the choices of a setting that cannot work here (the camera views the car model has no eye point for).
   ui.restrictSetting = (key, allowed) => {
@@ -164,7 +165,7 @@ function createUI(root, handlers) {
     if (!sc || !sc.options) return;
     const opts = allowed.map((v) => sc.options.find((o) => o[0] === v)).filter(Boolean);
     restricted[key] = opts.length ? opts : sc.options;
-    const pref = key in preferred ? preferred[key] : settings[key];
+    const pref = saved[key];
     const target = restricted[key].some((o) => o[0] === pref) ? pref : restricted[key][0][0];
     if (settings[key] !== target) setSetting(key, target, false);
   };
@@ -258,7 +259,7 @@ function createUI(root, handlers) {
   // a room setting: in a lobby only the host changes it, everyone else sees it
   const canSet = () => !lobbyView.connected || (lobbyView.isHost && lobbyView.lobby?.state === 'lobby');
   const roomRow = (k, extra) => (canSet() ? Object.assign({ key: k }, extra) : { label: SETTINGS_SCHEMA[k].label, detail: () => optionText(k), hint: 'The host chooses.' });
-  const gridText = () => (settings.gridSize === 0 ? 'Drivers only' : settings.gridSize + ' cars') + ' · ' + optionText('grid');
+  const gridText = () => (settings.gridSize === 0 ? 'Drivers only' : carsText(settings.gridSize)) + ' · ' + optionText('grid');
   const raceRows = () => [
     // (a list to pick from, not a stepper: every circuit change loads a new world)
     canSet() ? { label: 'Circuit', page: 'circuits', detail: () => circuitOf(settings.circuit).shortName + ' · ' + lapsText(circuitOf(settings.circuit).laps),
@@ -455,11 +456,13 @@ function createUI(root, handlers) {
     t30: 0, t20: 0, t10: 0, t4: 0, t1: 0, hyb: -1, hybTxt: '', hybCls: '', aero: '', aeroM: '', driveLayout: '',
     tc: null, abs: null, warn: false, reset: false, stuck: 0, lastNow: 0,
     cars: '', lapTxt: '', lapsTxt: '', lapLab: '', ga: '', gb: '', last: NOLAP, best: NOLAP, raceTime: '', corner: '', form: '', formBig: null,
-    msgAnim: null, msgTimer: 0, greenAnim: null, startLights: -1, startOn: false, lastSnap: null,
+    msgHold: 0, msgQ: 0, greenAnim: null, startLights: -1, startOn: false, lastSnap: null,
   };
   const minimap = createMinimap(R.map);
   const drawAnyMap = (s, now) => minimap.draw(settings.hudMap, s, now);
   const setText = (node, key, str) => { if (S[key] !== str) { S[key] = str; node.textContent = str; } };
+  // a gap as the tower writes it, without its sign (the strip's arrows say ahead or behind)
+  const gapAbs = (g) => { const t = fmtGap(Math.abs(g), 3); return t.charAt(0) === '+' ? t.slice(1) : t; };
 
   function resetHud() {
     S.phase = ''; S.lap = -1; S.place = 0; S.twInit = false; S.twMe = 0; S.twPl = {}; S.twMk = {}; S.freezeUntil = 0; S.stuck = 0; S.t20 = S.t10 = S.t4 = S.t1 = 0;
@@ -470,13 +473,14 @@ function createUI(root, handlers) {
     for (const el0 of startLampEls) el0.classList.remove('lit');
     S.warn = false; S.reset = false;
     trThr.fill(0); trBrk.fill(0);
-    if (S.msgAnim) { S.msgAnim.cancel(); S.msgAnim = null; }
+    stopBanner(banners.hud);
+    clearTimeout(S.msgQ); S.msgHold = 0;
     if (S.greenAnim) { S.greenAnim.cancel(); S.greenAnim = null; }
-    clearTimeout(S.msgTimer); R.msg.style.opacity = '';
   }
 
   // ---------------------------------------------------------------- pedal trace
   // Throttle (line) and brake (filled) over the last five seconds, newest at the right.
+  const TRACE_BRK = '255,110,100', TRACE_THR = '98,230,160';
   const TRACE_N = 150, trThr = new Float32Array(TRACE_N), trBrk = new Float32Array(TRACE_N);
   const trace = { head: 0, ctx: null, w: 0, h: 0, cw: 0, ch: 0, ro: null };
   function drawTrace() {
@@ -487,19 +491,22 @@ function createUI(root, handlers) {
     const cw = trace.cw, ch = trace.ch;
     if (!cw || !ch) return;
     const dpr = Math.min(window.devicePixelRatio || 1, 3), w = Math.round(cw * dpr), h = Math.round(ch * dpr);
-    if (w !== trace.w || h !== trace.h) { trace.w = R.trace.width = w; trace.h = R.trace.height = h; trace.ctx = R.trace.getContext('2d'); }
-    const c = trace.ctx, N = TRACE_N, head = trace.head, line = Math.max(1, Math.round(dpr));
     const top = 5 * dpr, bot = h - 5 * dpr, y = (v) => bot - v * (bot - top), x = (k) => (k / (N - 1)) * w;
+    if (w !== trace.w || h !== trace.h) {
+      trace.w = R.trace.width = w; trace.h = R.trace.height = h; trace.ctx = R.trace.getContext('2d');
+      // each lane's fill fades down to nothing at the bottom
+      const fill = (rgb) => { const g = trace.ctx.createLinearGradient(0, top, 0, bot); g.addColorStop(0, 'rgba(' + rgb + ',.1)'); g.addColorStop(1, 'rgba(' + rgb + ',0)'); return g; };
+      trace.fillBrk = fill(TRACE_BRK); trace.fillThr = fill(TRACE_THR);
+    }
+    const c = trace.ctx, N = TRACE_N, head = trace.head, line = Math.max(1, Math.round(dpr));
     c.clearRect(0, 0, w, h);
     c.fillStyle = 'rgba(243,239,232,.07)';
     for (let g = 0; g <= 2; g++) c.fillRect(0, Math.round(y(g / 2)) - (g === 0 ? 0 : line), w, line);     // 0, 50, 100 %
-    const lane = (buf, rgb) => {
+    const lane = (buf, rgb, fill) => {
       c.beginPath(); c.moveTo(0, bot);
       for (let k = 0; k < N; k++) c.lineTo(x(k), y(buf[(head + k) % N]));
       c.lineTo(w, bot); c.closePath();
-      const g = c.createLinearGradient(0, top, 0, bot);
-      g.addColorStop(0, 'rgba(' + rgb + ',.1)'); g.addColorStop(1, 'rgba(' + rgb + ',0)');
-      c.fillStyle = g; c.fill();
+      c.fillStyle = fill; c.fill();
       c.beginPath();
       let pen = false;
       for (let k = 0; k < N; k++) {
@@ -509,8 +516,8 @@ function createUI(root, handlers) {
       }
       c.lineJoin = c.lineCap = 'round'; c.lineWidth = 1.6 * dpr; c.strokeStyle = 'rgb(' + rgb + ')'; c.stroke();
     };
-    lane(trBrk, '255,110,100');
-    lane(trThr, '98,230,160');
+    lane(trBrk, TRACE_BRK, trace.fillBrk);
+    lane(trThr, TRACE_THR, trace.fillThr);
   }
 
   // ---------------------------------------------------------------- minimap
@@ -527,21 +534,39 @@ function createUI(root, handlers) {
     flag: '<path d="M5.5 21V4M5.5 4.6c4.6-2.2 8 2.2 13 0v8.6c-5 2.2-8.4-2.2-13 0"/>',
   };
   const MSG_KIND_ICON = { good: 'up', best: 'time', warn: 'warn' };
+  // one banner slot in the HUD (also shown under the pause menu), and a toast over every other screen
+  const banner = (box, ic, txt) => ({ box, ic, txt, icon: '', anim: null, timer: 0, shown: null, until: 0 });
+  const banners = { hud: banner(R.msg, R.msgIc, R.msgTxt), toast: banner(R.toast, R.toastIc, R.toastTxt) };
+  function stopBanner(m) {
+    if (m.anim) { m.anim.cancel(); m.anim = null; }
+    clearTimeout(m.timer); m.box.style.opacity = ''; m.until = 0;
+  }
   ui.message = (text, kind, seconds, icon) => {
-    R.msg.dataset.kind = kind || 'info';
-    R.msgTxt.textContent = text;
+    const onHud = ui.screen === 'hud' || ui.screen === 'pause', m = onHud ? banners.hud : banners.toast;
+    // a flag banner (final lap, chequered flag) holds the HUD slot for a moment: what comes next waits for it
+    if (onHud) {
+      const now = performance.now();
+      if (kind !== 'flag' && S.msgHold > now) {
+        clearTimeout(S.msgQ);
+        S.msgQ = setTimeout(() => ui.message(text, kind, seconds, icon), S.msgHold - now);
+        return;
+      }
+      if (kind === 'flag') S.msgHold = now + 1500;
+    }
+    m.box.dataset.kind = kind || 'info';
+    m.txt.textContent = text;
     const ic = MSG_ICONS[icon === undefined ? MSG_KIND_ICON[kind] : icon] || '';
-    if (ic !== S.msgIc) { S.msgIc = ic; R.msgIc.innerHTML = ic ? '<svg viewBox="0 0 24 24" aria-hidden="true">' + ic + '</svg>' : ''; }
+    if (ic !== m.icon) { m.icon = ic; m.ic.innerHTML = ic ? '<svg viewBox="0 0 24 24" aria-hidden="true">' + ic + '</svg>' : ''; }
     const dur = Math.max(0.8, seconds || 3) * 1000;
-    if (S.msgAnim) S.msgAnim.cancel();
-    clearTimeout(S.msgTimer);
-    if (reduce || !R.msg.animate) {
-      R.msg.style.opacity = '1';
-      S.msgTimer = setTimeout(() => { R.msg.style.opacity = ''; }, dur);
+    stopBanner(m);
+    m.shown = [text, kind, icon]; m.until = performance.now() + dur;
+    if (reduce || !m.box.animate) {
+      m.box.style.opacity = '1';
+      m.timer = setTimeout(() => { m.box.style.opacity = ''; }, dur);
       return;
     }
     const a = Math.min(0.2, 260 / dur), b = 1 - Math.min(0.25, 380 / dur);
-    S.msgAnim = R.msg.animate([
+    m.anim = m.box.animate([
       { opacity: 0, transform: 'translateY(-40%) scaleX(.9)' }, { opacity: 1, transform: 'none', offset: a },
       { opacity: 1, transform: 'none', offset: b }, { opacity: 0, transform: 'translateY(25%)' },
     ], { duration: dur, easing: 'ease-out' });
@@ -563,11 +588,11 @@ function createUI(root, handlers) {
     let me = -1;
     for (let i = 0; i < n; i++) if (st[i].isPlayer) { me = i; break; }
     const rest = TOWER_ROWS - 1, start = clamp(me - 3, 1, Math.max(1, n - rest));
-    const meGap = me >= 0 ? st[me].gap : null, racing = s.phase === 'racing' || s.phase === 'finished';
+    const meGap = me >= 0 ? st[me].gap : 0, racing = s.phase === 'racing' || s.phase === 'finished';
     // a place gained or lost marks the driver for a few seconds (an arrow in the row, the number in its colour)
     const tNow = S.t4, places = S.twPl || (S.twPl = {}), marks = S.twMk || (S.twMk = {});
     for (let i = 0; i < n; i++) {
-      const e = st[i], id = e.id ?? e.code, pl = e.place || i + 1, old = places[id];
+      const e = st[i], id = e.id, pl = e.place, old = places[id];
       if (racing && S.twInit && old && old !== pl) marks[id] = { cls: pl < old ? ' gain' : ' loss', until: tNow + 1800 };
       places[id] = pl;
     }
@@ -576,7 +601,7 @@ function createUI(root, handlers) {
     if (racing && S.twInit && !reduce && tower[0].row.animate) { was = {}; for (let k = 0; k < TOWER_ROWS; k++) if (tower[k].vOn) was[tower[k].vId] = k; }
     for (let k = 0; k < TOWER_ROWS; k++) {
       const row = tower[k], idx = k === 0 ? 0 : start + k - 1, e = idx < n ? st[idx] : null;
-      const on = !!e, id = e ? (e.id ?? e.code) : null;
+      const on = !!e, id = e ? e.id : null;
       if (row.vOn !== on) { row.vOn = on; row.row.style.visibility = on ? '' : 'hidden'; }
       row.vId = id;
       if (e && e.isPlayer) meRow = row;
@@ -584,19 +609,14 @@ function createUI(root, handlers) {
       const cls = !e ? 'tw-row' : 'tw-row' + (e.isPlayer ? ' me' : '') + (k === 0 && start > 1 ? ' sep' : '') + (mk && tNow < mk.until ? mk.cls : '');
       if (row.vCls !== cls) { row.vCls = cls; row.row.className = cls; }
       if (!e) continue;
-      const pl = String(e.place || idx + 1);
+      const pl = String(e.place);
       if (row.vPl !== pl) { row.vPl = pl; row.pl.textContent = pl; }
       if (row.vCd !== e.code) { row.vCd = e.code; row.cd.textContent = e.code; }
       if (row.vC !== e.color) { row.vC = e.color; row.cb.style.setProperty('--c', e.color || '#8a8f9c'); }
-      let gp = '';
-      if (racing && !e.isPlayer) {
-        if (typeof e.gap === 'number' && typeof meGap === 'number') gp = fmtGap(e.gap - meGap, 3);
-        else if (typeof e.gap === 'number') gp = idx === 0 ? 'LEAD' : fmtGap(e.gap, 3);
-        else if (typeof e.gap === 'string') gp = fmtGap(e.gap, 3);
-      }
+      const gp = racing && !e.isPlayer ? fmtGap(e.gap - meGap, 3) : '';
       if (row.vGp !== gp) { row.vGp = gp; row.gp.textContent = gp; }
     }
-    const mp = me >= 0 ? st[me].place || me + 1 : 0;
+    const mp = me >= 0 ? st[me].place : 0;
     if (was) {
       let rh = 0;
       for (let k = 0; k < TOWER_ROWS; k++) {
@@ -618,7 +638,7 @@ function createUI(root, handlers) {
     const rmax = s.rpmMax || 15000, rshift = s.rpmShift || rmax * 0.97, from = rshift * 0.6;
     const lit = s.rpm > from ? Math.min(LAMPS, Math.floor((s.rpm - from) / (rshift - from) * LAMPS + 0.5)) : 0;
     if (lit !== S.lit) { S.lit = lit; for (let i = 0; i < LAMPS; i++) lamps[i].classList.toggle('on', i < lit); }
-    const sh = s.rpm >= rshift && s.gear > 0 && s.gear < (s.topGear || s.gears || 7);
+    const sh = !!s.shift;
     if (sh !== S.shift) { S.shift = sh; R.drive.classList.toggle('shift', sh); }
     const v = Math.round(s.speed * S.unitK);
     if (v !== S.speed) { S.speed = v; R.speed.textContent = v; }
@@ -706,8 +726,8 @@ function createUI(root, handlers) {
         S.delta = DASH; R.deltaTxt.textContent = DASH; S.deltaCls = ''; R.delta.className = 'tm-row tm-delta';
       }
       if (s.phase === 'formation') {
-        R.formTitle.textContent = s.standingStart || s.start === 'formation' ? 'Formation lap' : 'Rolling start';
-        R.formHint.textContent = s.standingStart ? 'Follow the field back to the grid' : 'Hold position until the line';
+        setText(R.formTitle, 'formT', s.standingStart || s.start === 'formation' ? 'Formation lap' : 'Rolling start');
+        setText(R.formHint, 'formH', s.standingStart ? 'Follow the field back to the grid' : 'Hold position until the line');
         const t = s.timeToGreen, big = !s.standingStart && t <= 10.5;
         if (big !== S.formBig) { S.formBig = big; R.formC.className = big ? 'c big' : 'c'; }
         setText(R.formC, 'form', s.standingStart ? '' : big ? String(Math.max(1, Math.ceil(t))) : 'Green in ' + fmtClock(Math.ceil(t)));
@@ -723,8 +743,8 @@ function createUI(root, handlers) {
       setText(R.lapLab, 'lapLab', formation ? 'Formation' : beforeStart ? 'Grid' : 'Lap');
       setText(R.lap, 'lapTxt', beforeStart ? '' : String(clamp(s.lap || 1, 1, s.laps || 1)));
       setText(R.laps, 'lapsTxt', beforeStart ? '' : '/' + (s.laps || 1));
-      setText(R.ga, 'ga', s.gapAhead && !beforeStart ? (s.gapAhead.code || s.gapAhead.name) + ' ' + Math.abs(s.gapAhead.gap).toFixed(3) : DASH);
-      setText(R.gb, 'gb', s.gapBehind && !beforeStart ? (s.gapBehind.code || s.gapBehind.name) + ' ' + Math.abs(s.gapBehind.gap).toFixed(3) : DASH);
+      setText(R.ga, 'ga', s.gapAhead && !beforeStart ? (s.gapAhead.code || s.gapAhead.name) + ' ' + gapAbs(s.gapAhead.gap) : DASH);
+      setText(R.gb, 'gb', s.gapBehind && !beforeStart ? (s.gapBehind.code || s.gapBehind.name) + ' ' + gapAbs(s.gapBehind.gap) : DASH);
       updateTower(s);
       const secsIn = s.sectors || [];
       for (let i = 0; i < 3; i++) {
@@ -744,7 +764,8 @@ function createUI(root, handlers) {
       const warn = !!s.wrongWay && s.phase === 'racing';
       if (warn !== S.warn) { S.warn = warn; R.warn.classList.toggle('on', warn); }
       // stranded: off the road, pointing the wrong way or stationary for a few seconds -> offer the reset
-      const bad = s.phase === 'racing' && (s.offTrack || s.wrongWay || s.speed < 3);
+      // (not while the driver runs to the car at a Le Mans start)
+      const bad = s.phase === 'racing' && !s.boarding && (s.offTrack || s.wrongWay || s.speed < 3);
       S.stuck = bad ? S.stuck + dt : 0;
       const reset = S.stuck > 3.5;
       if (reset !== S.reset) { S.reset = reset; R.reset.classList.toggle('on', reset); }
@@ -788,9 +809,13 @@ function createUI(root, handlers) {
   }
   function setScreen(name) {
     if (name !== 'hud') for (const reset of resetPads) reset();
+    // (a toast still up when the HUD comes in, such as 'All drivers ready' over the intro, carries on in its banner)
+    const toHud = name === 'hud' || name === 'pause', t = banners.toast, left = (t.until - performance.now()) / 1000;
+    if (toHud) stopBanner(t); else clearTimeout(S.msgQ);
     ui.screen = name;
     ag.dataset.screen = name;
     for (const k in secs) secs[k].classList.toggle('on', k === name || (k === 'hud' && name === 'pause'));
+    if (toHud && left > 0.3) ui.message(t.shown[0], t.shown[1], left, t.shown[2]);
     refreshTopo();
   }
   ui.setLoading = (p, label, sub) => {
@@ -813,14 +838,21 @@ function createUI(root, handlers) {
     R.credits.textContent = c.join(' · ');
     R.credits.hidden = !c.length;
   }
-  ui.showTitle = (info) => {
-    info = info || {};
-    const laps = info.laps || 3, cars = info.cars || 20;
-    titleCondEl = el('span', '', conditionsText(settings.timeOfDay, settings.weather));
+  // the tagline under the logo: the circuit, its length and laps, then the grid and conditions as they are set
+  let titleInfo = {};
+  function titleTag() {
+    const i = titleInfo;
     R.tag.textContent = '';
-    R.tag.append(el('b', '', info.circuit || minimap.track.name), el('br'), km(info.length || minimap.track.length) + ' · ' + laps + (laps === 1 ? ' lap · ' : ' laps · ') + cars + ' cars', el('br'), titleCondEl);
-    if (info.keepMenu && titleMenu.pages === titlePages) titleMenu.show(titleMenu.page, titleMenu.index);
-    else { titleMenu.open(titlePages, 'main'); if (info.focus) titleMenu.focus(info.focus); }
+    R.tag.append(el('b', '', i.circuit || minimap.track.name), el('br'), km(i.length || minimap.track.length) + ' · ' + lapsText(i.laps || 3) + ' · ' + carsText(soloCars()),
+      el('br'), conditionsText(settings.timeOfDay, settings.weather));
+  }
+  ui.showTitle = (info) => {
+    info = titleInfo = info || {};
+    titleTag();
+    // (lobby: back from a network race, on the lobby page it left, or else on the lobby one level down from main)
+    const keep = titleMenu.pages === titlePages && (info.keepMenu || (info.lobby && LOBBY_PAGES.includes(titleMenu.page)));
+    if (keep) titleMenu.show(titleMenu.page, titleMenu.index);
+    else { titleMenu.open(titlePages, 'main'); if (info.lobby) titleMenu.enter('online'); else if (info.focus) titleMenu.focus(info.focus); }
     showCredits();
     setScreen('title');
   };
@@ -833,7 +865,7 @@ function createUI(root, handlers) {
     R.inFacts.textContent = '';
     addStat(R.inFacts, 'Laps', String(laps));
     addStat(R.inFacts, 'Distance', (laps * len / 1000).toFixed(1) + ' km');
-    addStat(R.inFacts, 'Field', (info.cars || 20) + ' cars');
+    addStat(R.inFacts, 'Field', carsText(info.cars || 20));
     addStat(R.inFacts, 'You start', 'P' + grid, 'me');
     placeSun(introSun, introSunT(tod));
     R.inCond.textContent = conditionsText(tod, wx);
@@ -849,6 +881,7 @@ function createUI(root, handlers) {
   });
   ui.showHud = () => {
     S.t30 = S.t20 = S.t10 = S.t4 = S.t1 = 0; S.lastNow = 0;
+    R.formSkip.hidden = ui.online && !lobbyView.isHost;      // (in a network race only the host can skip)
     setScreen('hud');
   };
   ui.showPause = () => {
@@ -860,11 +893,11 @@ function createUI(root, handlers) {
   ui.showResults = (r) => {
     r = r || {};
     const place = r.place || 0, mph = settings.units === 'mph';
-    R.rsPlace.textContent = place || DASH;
+    R.rsPlace.textContent = (!r.dsq && place) || DASH;
     R.rsOf.textContent = 'of ' + (r.cars || 20);
-    R.rsHead.textContent = place === 1 ? 'Victory' : place > 1 && place <= 3 ? 'Podium finish' : ordinal(place || 0) + ' place';
+    R.rsHead.textContent = r.dsq ? 'Disqualified' : place === 1 ? 'Victory' : place > 1 && place <= 3 ? 'Podium finish' : ordinal(place || 0) + ' place';
     R.rsStats.textContent = '';
-    addStat(R.rsStats, 'Race time', fmtLap(r.totalTime));
+    addStat(R.rsStats, 'Race time', r.dsq ? 'DSQ' : fmtLap(r.totalTime));
     addStat(R.rsStats, r.bestLapIsFastest ? 'Fastest lap' : 'Best lap', fmtLap(r.bestLap), r.bestLapIsFastest ? 'best' : '');
     addStat(R.rsStats, 'Top speed', String(Math.round((r.topSpeed || 0) * speedScale())), '', mph ? 'MPH' : 'KM/H');
     if (r.fastestLap) addStat(R.rsStats, 'Race fastest', fmtLap(r.fastestLap.time), '', r.fastestLap.code);
@@ -877,7 +910,7 @@ function createUI(root, handlers) {
       const lead = e.place === 1 || e.gap === 0 || e.gap == null;
       const isFl = !!fl && (fl.car != null && e.car != null ? e.car === fl.car : e.code === fl.code);
       row.append(el('span', 'pl', String(e.place)), cb, el('span', 'cd', e.code), el('span', 'nm', e.name), el('span', 'tm', e.team || ''),
-        el('span', 'bl' + (isFl ? ' best' : ''), e.bestLap > 0 ? fmtLap(e.bestLap) : DASH), el('span', 'tt', lead ? fmtLap(e.time) : fmtGap(e.gap, 3)));
+        el('span', 'bl' + (isFl ? ' best' : ''), e.bestLap > 0 ? fmtLap(e.bestLap) : DASH), el('span', 'tt', e.dsq ? 'DSQ' : lead ? fmtLap(e.time) : fmtGap(e.gap, 3)));
       R.rsRows.append(row);
       if (e.isPlayer) meRow = row;
     }
@@ -900,8 +933,19 @@ function createUI(root, handlers) {
   };
   function onKey(e) {
     if (e.defaultPrevented || e.ctrlKey || e.metaKey || e.altKey) return;
-    if (e.target?.tagName === 'INPUT' && e.code !== 'Escape') return;      // typing a name or a server address
     const sc = ui.screen, k = e.code;
+    // typing a name or a server address: Enter leaves the field (and connects from it), Up/Down leave it for the
+    // menu, Escape only leaves it; other keys are the field's
+    if (e.target?.tagName === 'INPUT') {
+      if (k === 'Enter' || k === 'NumpadEnter') {
+        e.target.blur(); e.preventDefault();
+        if (sc === 'title' && titleMenu.page === 'online' && !lobbyView.connected) connect();
+        return;
+      }
+      if (k !== 'ArrowUp' && k !== 'ArrowDown' && k !== 'Escape') return;
+      e.target.blur();
+      if (k === 'Escape') { e.preventDefault(); return; }
+    }
     if (e.target?.closest?.('.ag-model-credits a') && (k === 'Enter' || k === 'NumpadEnter')) return;
     if (sc === 'title' || sc === 'pause' || sc === 'results') {
       const a = sc === 'pause' && k === 'KeyP' ? 'pause' : KEYNAV[k];

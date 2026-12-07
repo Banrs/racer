@@ -20,6 +20,7 @@ import { POS, Q0, VEL, ANG, S, RESPAWNS, makeRecord, readCar, writeCar, blendRec
 const CLOCK_KEEP = 16;
 const BUF_SIZE = 16, PREDICT = 250, MAX_ACCEL = 60;          // ms; m/s² (a racing car brakes at ~5 g)
 const SEND_HZ = 120, PING_MS = 1000, SMOOTH = 0.08, SNAP_M = 4;
+const SILENT_S = 5;                                           // s of frames without a word from the server mid-race: the link is gone
 
 // Server clock as seen from a browser, from ping/pong pairs (NTP-style minimum-RTT sample).
 class Clock {
@@ -35,7 +36,6 @@ class Clock {
     this.offset = best.offset; this.rtt = best.rtt;
     this.jitter = this.samples.reduce((a, s) => a + s.rtt - best.rtt, 0) / this.samples.length;
   }
-  get synced() { return this.samples.length >= 3; }
   serverNow() { return this.now() + this.offset; }
 }
 
@@ -101,11 +101,12 @@ class NetClient {
     this.clock = new Clock();
     this.id = 0; this.lobbyState = null;
     this.race = null; this.buffers = null; this.snap = null;
-    this.delay = 0;                                     // ms the newest states are behind the present (how far they are predicted)
-    this.rec = makeRecord(); this.sendAcc = 0; this.pingAt = this.clock.now();
+    this.rec = makeRecord(); this.sendAcc = 0; this.pingAt = this.clock.now(); this.silent = 0;
     this._timers = [];
-    this.stats = { rtt: 0, jitter: 0, snapshotsPerSecond: 0, inKBps: 0, outKBps: 0, extrapolatedMs: 0 };
-    this._count = { snaps: 0, inBytes: 0, outBytes: 0, t: this.clock.now() };
+    // extrapolatedMs: how far the newest states are behind the present (how far they are predicted) · relaysPerSecond:
+    // the human car states passed on as they arrive, besides the regular snapshots
+    this.stats = { rtt: 0, jitter: 0, snapshotsPerSecond: 0, relaysPerSecond: 0, inKBps: 0, outKBps: 0, extrapolatedMs: 0 };
+    this._count = { snaps: 0, relays: 0, inBytes: 0, outBytes: 0, t: this.clock.now() };
     const ws = this.ws = connect(url);
     ws.binaryType = 'arraybuffer';
     // (__BUILD: the page's version, written by tools/build.mjs; Node tools have none)
@@ -113,12 +114,13 @@ class NetClient {
     ws.onopen = () => { this.send({ type: 'hello', protocol: PROTOCOL, build: typeof __BUILD === 'string' ? __BUILD : undefined, ...profile }); for (let i = 0; i < 4; i++) this._timers.push(setTimeout(() => this._ping(), i * 150)); };
     ws.onmessage = (e) => this._receive(e.data);
     // (a server that turns this player away says why first: that reason outlasts the close)
-    ws.onclose = () => { this.closed = true; this.handlers.error?.(this.refused || 'The connection to the race server closed.'); };
+    ws.onclose = () => this._lost(this.refused || 'The connection to the race server closed.');
   }
 
   send(msg) { this._out(encodeJSON(msg)); }
   _out(bytes) { if (this.ws.readyState === 1) { this.ws.send(bytes); this._count.outBytes += bytes.length; } }
   _ping() { this.send({ type: 'ping', t: this.clock.now() }); }
+  _lost(text) { if (this.closed) return; this.closed = true; this.handlers.error?.(text); }
 
   profile(p) { this.send({ type: 'profile', ...p }); }
   settings(s) { this.send({ type: 'settings', settings: s }); }
@@ -144,7 +146,7 @@ class NetClient {
 
   _receive(data) {
     const bytes = new Uint8Array(data);
-    this._count.inBytes += bytes.length;
+    this._count.inBytes += bytes.length; this.silent = 0;
     const m = decode(bytes);
     if (!m) return;
     if (m.kind === KIND.SNAPSHOT) { this._snapshot(m); return; }
@@ -157,7 +159,8 @@ class NetClient {
       case 'race': this.race = null; h.race?.(msg.config); break;
       case 'go': h.go?.(); break;
       case 'end': this.race = null; h.end?.(); break;
-      case 'error': this.refused = msg.text; h.error?.(msg.text); break;
+      // (only a refusal is the reason a later close gives: other errors are of the moment)
+      case 'error': if (msg.code) this.refused = msg.text; h.error?.(msg.text); break;
       case 'timing':
         if (!this.race) break;
         applyTiming(this.race, msg);
@@ -171,7 +174,7 @@ class NetClient {
 
   _snapshot(s) {
     if (!this.race) return;
-    this._count.snaps++;
+    if (s.relay) this._count.relays++; else this._count.snaps++;
     this.snap = s;
     // each car at its own moment (a human car's state is older than the race state: it came from its driver first)
     for (const c of s.cars) this.buffers[c.slot]?.push(s.clock - c.age, c.rec);
@@ -215,6 +218,9 @@ class NetClient {
     this._updateStats(now);
     const race = this.race, s = this.snap;
     if (!race || !s) return;
+    // mid-race the server talks at least five times a second: silence means a link that died without closing (frames
+    // count, not the wall clock, so a stalled page does not count as silence)
+    if ((this.silent += Math.min(dt, 0.1)) > SILENT_S && !this.closed) { this._lost('The race server stopped answering.'); this.ws.close(); return; }
     // race state: the host's, run on to the present
     const since = Math.max(0, this.clock.serverNow() - s.clock) / 1000;
     race.time = this.raceTimeNow();
@@ -229,8 +235,8 @@ class NetClient {
     this._order();
     let reach = 0, k = 0;
     for (const car of race.cars) if (car.remote && this.buffers[car.index].n) { reach += at - this.buffers[car.index].newest; k++; }
-    this.delay += ((k ? reach / k : 0) - this.delay) * Math.min(1, dt * 4);
-    this.stats.extrapolatedMs = this.delay;
+    const st = this.stats;
+    st.extrapolatedMs += ((k ? reach / k : 0) - st.extrapolatedMs) * Math.min(1, dt * 4);
     this.sendAcc += dt;
   }
 
@@ -283,10 +289,10 @@ class NetClient {
   _updateStats(now) {
     const c = this._count, st = this.stats, s = (now - c.t) / 1000;
     if (s < 1) return;
-    st.snapshotsPerSecond = Math.round(c.snaps / s);
+    st.snapshotsPerSecond = Math.round(c.snaps / s); st.relaysPerSecond = Math.round(c.relays / s);
     st.inKBps = +(c.inBytes / s / 1024).toFixed(1); st.outKBps = +(c.outBytes / s / 1024).toFixed(1);
     st.rtt = +this.clock.rtt.toFixed(1); st.jitter = +this.clock.jitter.toFixed(1);
-    c.snaps = c.inBytes = c.outBytes = 0; c.t = now;
+    c.snaps = c.relays = c.inBytes = c.outBytes = 0; c.t = now;
   }
 }
 

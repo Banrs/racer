@@ -55,7 +55,7 @@ Logs go to `~/Library/Logs/Alpenglow/server.log`. Update with `git pull && serve
 2. In **Multiplayer**, enter a name and **Connect** (leave Server empty for the local/origin server).
 3. The host-machine player (or anyone in the lobby on a headless server) chooses settings; once **Start race** is pressed, each client builds the circuit.
 4. Players take the host's grid slot and the places ahead in join order. Contact defaults to **Ghost cars** (or **Full contact**).
-5. In-race: **Esc** opens the menu without pausing the race; leaving or switching away from the tab hands your car to server AI; **F8** toggles network stats (click to copy).
+5. In-race: **Esc** opens the menu without pausing the race, and while it is open the server AI drives your car, as when you leave or switch away from the tab; **F8** toggles network stats (click to copy).
 
 ## How it works
 
@@ -63,7 +63,7 @@ Each browser simulates only its own car (zero control latency); the server runs 
 
 - **[src/sim/race.js](../src/sim/race.js):** `solo`/`host`/`client` roles. Remote cars are written from snapshots; host timing uses sender-stamped race time; contact moves only locally owned cars.
 - **`src/net/`:** 128-byte car records ([carstate.js](../src/net/carstate.js)), binary WebSocket messages ([protocol.js](../src/net/protocol.js)), clock sync + extrapolated state buffer (up to 250 ms, 80 ms correction fade) + shared client ([client.js](../src/net/client.js)).
-- **`server/`:** [room.mjs](../server/room.mjs) steps at 120 Hz, sends 60 Hz snapshots (10 Hz beyond 500 m, skips if send buffer > 64 KB), forwards incoming human states immediately, sends 5 Hz timing and batched events, and manages AI handovers. [server.mjs](../server/server.mjs) serves `/`, `/status`, `/net`.
+- **`server/`:** [room.mjs](../server/room.mjs) steps at 120 Hz, sends 60 Hz snapshots (10 Hz beyond 500 m, skips if send buffer > 64 KB), forwards incoming human states immediately (marked as relays), sends 5 Hz timing and batched events to the drivers in the race, and manages AI handovers. Once every driver is home the race stays up 30 s, or 8 s once every car is classified, so the results show before the lobby returns. [server.mjs](../server/server.mjs) serves `/`, `/status`, `/net`; [ws.mjs](../server/ws.mjs) pings every client each 5 s and drops one silent for 20 s, so a dead link hands its car to the AI (and a browser that hears nothing for 5 s mid-race reports the link lost).
 - **[src/game/online.js](../src/game/online.js) & [game.js](../src/game/game.js):** manage lobby sync and deterministic seeded fields.
 
 ## Testing & known limits

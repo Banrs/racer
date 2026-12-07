@@ -1,13 +1,14 @@
 // Alpenglow race server: serves the game and runs its network races (server/room.mjs). Node only, no packages.
-// Started from the repository (server/main.mjs, `npm run serve`) or from the game file itself (server/standalone.mjs,
-// the command on the Multiplayer › Host a race page).
+// Started from the repository (server/main.mjs, `npm run serve`) or from the game file itself (the bootstrap
+// serverBlock in tools/build.mjs writes into it: the command on the Multiplayer › Host a race page).
 //
 //   startServer({ game, build, port = 8642, bind = '0.0.0.0', cert, key, quiet, gridSize }) -> { port, room, close() }
-//   game: the Alpenglow.html file to serve · build: its version (players with another one are turned away)
+//   game: the Alpenglow.html file to serve · build: the running game's version (players with another one are turned away)
+//   run(argv, defaults): options() and startServer() for a command line, which exits with the reason if it cannot start
 //
-//   GET /         the game
-//   GET /status   { app: 'alpenglow', protocol, build, name, port, join: ['address:port', ...], players, state } (CORS open:
-//                 a game page on this machine asks whether a server runs here)
+//   GET /         the game (HEAD too)
+//   GET /status   { app: 'alpenglow', protocol, build, name, port, players, state } (CORS open: a game page on this
+//                 machine asks whether a server runs here)
 //   /net          the race's WebSocket
 import fs from 'node:fs';
 import http from 'node:http';
@@ -36,6 +37,7 @@ function options(argv, o = {}) {
     else if (a === '--grid-size') o.gridSize = intArg('--grid-size', argv[++i], 0, 20);
     else throw new Error(`unknown option ${a}`);
   }
+  if (!o.cert !== !o.key) throw new Error('--cert and --key go together');
   return o;
 }
 
@@ -70,7 +72,17 @@ function startServer(o) {
   const log = o.quiet ? () => {} : (...a) => console.log(new Date().toISOString().slice(11, 19), ...a);
   const tls = o.cert && o.key;
   if (tls && !(fs.existsSync(o.cert) && fs.existsSync(o.key))) throw new Error(`certificate files not found: ${o.cert}, ${o.key}`);
-  const room = new Room({ log, defaults: { gridSize: o.gridSize ?? 20 }, name: os.hostname(), build: o.build });
+  // the version of the game file served now (cached by its time stamp): after a rebuild it is newer than the running one
+  let served = { mtime: -1, build: o.build };
+  const servedBuild = () => {
+    if (!o.game) return o.build;
+    try {
+      const st = fs.statSync(o.game);
+      if (st.mtimeMs !== served.mtime) served = { mtime: st.mtimeMs, build: /const __BUILD = '([0-9a-f]+)';/.exec(fs.readFileSync(o.game, 'utf8'))?.[1] ?? o.build };
+    } catch { /* keep the last */ }
+    return served.build;
+  };
+  const room = new Room({ log, defaults: { gridSize: o.gridSize ?? 20 }, name: os.hostname(), build: o.build, served: servedBuild });
   let port = 0;
   const status = () => ({ app: 'alpenglow', protocol: PROTOCOL, build: o.build, name: room.name, port, players: room.players.filter((p) => p.greeted).length, state: room.state });
   const serve = (req, res) => {
@@ -79,9 +91,9 @@ function startServer(o) {
     if (!path) { res.writeHead(400).end(); return; }
     const open = { 'access-control-allow-origin': '*', 'access-control-allow-private-network': 'true', 'cache-control': 'no-cache' };
     if (req.method === 'OPTIONS') { res.writeHead(204, open).end(); return; }
-    if (req.method !== 'GET') { res.writeHead(405).end(); return; }
+    if (req.method !== 'GET' && req.method !== 'HEAD') { res.writeHead(405, { allow: 'GET, HEAD, OPTIONS' }).end(); return; }
     if (path === '/status') { res.writeHead(200, { ...open, 'content-type': 'application/json' }).end(JSON.stringify(status())); return; }
-    if (path !== '/' && path !== '/Alpenglow.html') { res.writeHead(404).end(); return; }
+    if (!o.game || (path !== '/' && path !== '/Alpenglow.html')) { res.writeHead(404).end(); return; }
     fs.stat(o.game, (err, st) => {
       if (err) { res.writeHead(500, { 'content-type': 'text/plain' }).end('Alpenglow.html is missing'); return; }
       const tag = 'W/"' + st.size + '-' + st.mtimeMs + '"';
@@ -93,6 +105,7 @@ function startServer(o) {
       if (gzip) headers['content-encoding'] = 'gzip';
       else headers['content-length'] = st.size;
       res.writeHead(200, headers);
+      if (req.method === 'HEAD') { res.end(); return; }
       const source = fs.createReadStream(o.game);
       const streams = gzip ? [source, createGzip({ level: 1 }), res] : [source, res];
       pipeline(streams, err => { if (err && err.code !== 'ERR_STREAM_PREMATURE_CLOSE') log(err.message); });
@@ -102,14 +115,18 @@ function startServer(o) {
   const wss = new WebSocketServer({ server, path: '/net', maxPayload: 1 << 16 });
   wss.on('connection', (ws, req) => {
     const player = room.join({
-      send: (bytes) => { if (ws.readyState === ws.OPEN) ws.send(bytes); },
+      // (a peer that lets 1 MB pile up has stalled: dropped, rather than queue for it without end)
+      send: (bytes) => { if (ws.readyState !== ws.OPEN) return; if (ws.bufferedAmount > 1 << 20) ws.terminate(); else ws.send(bytes); },
       close: () => ws.close(),
       get buffered() { return ws.bufferedAmount; },
     }, { local: fromThisMachine(req) });
     ws.on('message', (data, binary) => {
       const m = binary ? decode(new Uint8Array(data.buffer, data.byteOffset, data.byteLength)) : null;
-      if (m?.kind === KIND.JSON) room.message(player, m.msg);
-      else if (m?.kind === KIND.CAR) room.carState(player, m.t, m.rec);
+      // (a message the room trips over drops its sender, not the room)
+      try {
+        if (m?.kind === KIND.JSON) room.message(player, m.msg);
+        else if (m?.kind === KIND.CAR) room.carState(player, m.t, m.rec);
+      } catch (e) { log('bad message from a player: ' + e.message); ws.terminate(); }
     });
     ws.on('close', () => room.leave(player));
     ws.on('error', () => ws.terminate());
@@ -128,4 +145,12 @@ function startServer(o) {
   });
 }
 
-export { startServer, options };
+// For a command line: start, or say why not and exit.
+async function run(argv, defaults) {
+  try { await startServer(options(argv, defaults)); } catch (e) {
+    console.error(e.code === 'EADDRINUSE' ? 'A server is already running on this port (another window?).' : 'server: ' + e.message);
+    process.exit(1);
+  }
+}
+
+export { startServer, options, run };

@@ -711,6 +711,7 @@ function frame(dt) {
     const extInp = polled ? (app._pollHud && app.ui.screen === 'hud' && !g.paused && g.race.player ? app.input.state : null) : undefined;
     app.online.update(dt);              // (a network race: the other cars and the race clock, before the step)
     g.update(dt, extInp);
+    if (g.paused) app.fx.update(0);   // (a paused race freezes its spray, sparks and rain, and the water on the glass)
     const ui = app.ui;
     // Project the halo from the camera and car pose used for this render, then upload the wheel display.
     if (ui.screen === 'hud') ui.update(g.snapshot());
@@ -726,8 +727,9 @@ function frame(dt) {
       const fi = app.cars.cabinCar ?? -1, glass = g.inCabin && app.cars.glassOf(fi, post.glass.frame);
       const spray = post.glass.sprayAhead(g.race, pl, app.renderer.wetness), ride = pl && !(g.camera.orbit > 0) ? pl.speed : 0;
       post.glass.sky = app.renderer.atmo.cubeView;
-      post.lensWater.set(glass ? 0 : app.rainFx.amount, ride, dt, g.inCabin ? 'visor' : 'lens', glass ? 'glass' : g.camera.view, spray);
-      post.glass.set(glass ? post.glass.frame : null, app.rainFx.amount, pl ? pl.speed : 0, dt, glass ? app.cars.modelIndex[fi] + ':' + fi : '', app.renderer.time + dt, fi, spray);
+      const fxDt = g.paused ? 0 : dt;                  // (a paused race freezes the water on the lens, visor and glass)
+      post.lensWater.set(glass ? 0 : app.rainFx.amount, ride, fxDt, g.inCabin ? 'visor' : 'lens', glass ? 'glass' : g.camera.view, spray);
+      post.glass.set(glass ? post.glass.frame : null, app.rainFx.amount, pl ? pl.speed : 0, fxDt, glass ? app.cars.modelIndex[fi] + ':' + fi : '', app.renderer.time + dt, fi, spray);
       app.renderer.render(g.camera.world, dt);
       return;
     }
@@ -858,11 +860,6 @@ async function boot() {
       r.post.glass.renderGlassPrepass?.(enc, app.cars, view, carIdx, r.depthView);
     };
     app.renderer.onBeforeTransparent = (enc, r) => {
-      const metaView = r.post.glass.glassMetaView;
-      app.rainFx.setCockpitGlass?.(metaView);
-      app.fx.setCockpitGlass?.(metaView);
-      app.rainFx.wind = app.fx.wind;
-      app.rainFx.camVel = app.fx.camVel;
       app.cars.cabinOf(app.cars.cabinCar ?? -1, app.rainFx.cabin);
       app.fx.compute(enc, r, app.rainFx);
     };

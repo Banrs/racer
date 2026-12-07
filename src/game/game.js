@@ -588,7 +588,6 @@ class Game {
     const wet = this.wet || 0;                          // water on the track (main.js sets it from the weather)
     const wk = clamp((wet - 0.2) / 0.65, 0, 1), film = 2.5e-3 * wk * wk;
     fx.film = film; fx.humidity = this.renderer?.rain > 0 ? 0.97 : 0.85;
-    if (this.rainFx) this.rainFx.film = film;
     fx.track = this.track;
     // Focus car for analytic wake / ground-map center: nearest to 8 m ahead of camera
     const ax = cx - cw[8] * 8, ay = cy - cw[9] * 8, az = cz - cw[10] * 8;

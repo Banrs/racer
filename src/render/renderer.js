@@ -68,7 +68,7 @@ class View {
 }
 
 // Developer GPU profiler: wraps a command encoder so every pass records begin/end timestamps.
-// results: { total, passes: [[label, ms], ...] } of the last resolved frame.
+// results: { span, passes: [[label, ms], ...] } of the last resolved frame.
 const PROF_MAX = 512;
 const member = (t, k) => { const v = t[k]; return typeof v === 'function' ? v.bind(t) : v; };
 class GpuProfiler {
@@ -119,9 +119,9 @@ class GpuProfiler {
     const labels = this.pending; this.pending = null; this.busy = true;
     this.read.mapAsync(GPUMapMode.READ).then(() => {
       const t = new BigUint64Array(this.read.getMappedRange().slice(0, labels.length * 16));
-      const passes = []; let total = 0;
-      for (let i = 0; i < labels.length; i++) { const ms = Number(t[i * 2 + 1] - t[i * 2]) / 1e6; if (ms >= 0 && ms < 1000) { passes.push([labels[i], ms]); total += ms; } }
-      this.read.unmap(); this.results = { total, passes, span: Number(t[labels.length * 2 - 1] - t[0]) / 1e6 }; this.busy = false;
+      const passes = [];
+      for (let i = 0; i < labels.length; i++) { const ms = Number(t[i * 2 + 1] - t[i * 2]) / 1e6; if (ms >= 0 && ms < 1000) passes.push([labels[i], ms]); }
+      this.read.unmap(); this.results = { span: Number(t[labels.length * 2 - 1] - t[0]) / 1e6, passes }; this.busy = false;
     }).catch(() => { this.busy = false; });
   }
 }
@@ -147,10 +147,9 @@ class Renderer {
     this.wind = [0.82, 0.57, 1.0, 0];
     this.fovY = 55 * DEG;
     this.near = 0.12;
-    this.taa = true;
     this.resetHistory = true;
     this.lodBias = 1; this.lodScale = 1;
-    this.shutter = 0.5; this.sharpen = 0.12; this.bloomMix = 0.06;
+    this.shutter = 0.5;
     this._proj = m4.create();
     this._ddgiSun = [0, 0, 0];
     this._hasDdgiSun = false;
@@ -215,7 +214,6 @@ class Renderer {
     this.vol.setQuality(q);
   }
 
-  // 'low' | 'medium' | 'high' | 'ultra' | 'auto' (= high): the light-transport features of this renderer
   // Night: the directional light becomes the full moon's (atmosphere.js: the moonlit sky is the daylit sky scattered
   // from that much dimmer source). Switched once twilight is over, so the sky does not jump.
   setMoonlit(on) {
@@ -223,6 +221,7 @@ class Renderer {
     this.moonlit = on; this.atmo.moon = on; this.resetHistory = true; this.ddgi.replaceAll();
   }
 
+  // 'low' | 'medium' | 'high' | 'ultra' | 'auto' (= high): the light-transport features of this renderer
   setLightQuality(q) {
     const t = q === 'auto' || !q ? 'high' : q;
     let rebind = false;
@@ -252,7 +251,7 @@ class Renderer {
     this.shadows.taps = t === 'ultra' ? [[16, 24], [12, 18], [8, 14], [8, 14]] : t === 'high' ? [[12, 16], [8, 14], [8, 14], [8, 14]] : [[8, 14], [8, 14], [8, 14], [8, 14]];
     // only the first cascade is rendered whole every frame: the second keeps its static casters for two frames
     // (shadows.js), which halves the cost of the trees in it
-    if (this.shadows.setResolution(res, 1)) this.lights.version++;
+    if (this.shadows.setResolution(res, 1)) rebind = true;
     // diffuse light at half resolution, from the probe volume (Low, Medium, High) or traced (Ultra)
     if (this.gi.setEnabled(true)) rebind = true;
     if (this.gi.setTraced(t === 'ultra')) rebind = true;
@@ -360,7 +359,6 @@ class Renderer {
     this.mirrors.union.group = frameBindGroup(this.mirrors.union.ubo, this.textures);
   }
 
-  // The built scene of the current world for ray-traced reflections: rt (RtScene, built) and the signage atlas.
   // The rain occlusion map: everything that casts static shadows, from straight above (lazily allocated when wet).
   _renderRainOcclusion(enc) {
     const casters = this.drawables.filter((d) => d.rainCaster);
@@ -384,6 +382,7 @@ class Renderer {
     this.rainReady = true;
   }
 
+  // The built scene of the current world for ray-traced reflections: rt (RtScene, built) and the signage atlas.
   setScene(rt, signTex) {
     this.rt = rt; this.signTex = signTex;
     if (this.targets) this._bindLighting();
@@ -468,8 +467,6 @@ class Renderer {
         out[k + 12] = b[o + 2]; out[k + 13] = b[o + 6]; out[k + 14] = b[o + 10]; out[k + 15] = 0;
         n++;
       }
-      const D = C.model.dims;
-      out[1] = D.width / 2; out[2] = D.height; out[3] = D.length / 2;
     }
     out[0] = n;
     gpu.device.queue.writeBuffer(this.carUbo, 0, out, 0, 4 + Math.max(n, 1) * 16);
@@ -481,30 +478,18 @@ class Renderer {
     this.frame++; this.time += dt;
     m4.perspective(this._proj, this.fovY, this.width / this.height, this.near);
     let jx = 0, jy = 0;
-    // a new anti-aliasing mode starts from no history; reallocate post targets before ssr/gi/fsr record commands
-    // so velHistViews (taavel0/1) are never destroyed mid-encoder and fsr.update sees valid dimensions immediately.
-    if (this.post.aa !== this._aa) {
-      this._aa = this.post.aa;
-      this.resetHistory = true;
-      if (this.targets && this.post._aaAlloc !== this.post.aa) {
-        const prevVel = this.post.velHistViews;
-        this.post.resize(this.outW, this.outH, this.main.ubo, this.hdrView, this.gViews[3], this.depthView, this.width, this.height, this.masksView);
-        if (this.post.velHistViews !== prevVel) {
-          this.ssr.resize(this.width, this.height, this.main.ubo, this.depthView, this.gViews[1], this.gViews[2], this.gViews[3], this.litView, this.post.velHistViews);
-          this.gi.resize(this.width, this.height, this.main.ubo, this.depthView, this.gViews[1], this.gViews[2], this.gViews[3], this.post.velHistViews);
-          this._bindLighting();
-        }
-      }
-    }
-    if (this.taa && this.post.aa === 'fsr') {
-      // FSR's jitter (fsr3.js): Halton(2, 3) over 8 x (display / render)^2 phases, the count stepping by one a frame
-      // toward a new target (snapped to it on a cut), in render pixels; the image shifts by +jitter (NDC y is up)
-      const target = jitterPhaseCount(this.width, this.outW);
-      if (this.resetHistory || !this.fsrPhases) this.fsrPhases = target;
-      else this.fsrPhases += Math.sign(target - this.fsrPhases);
+    // a new anti-aliasing mode starts from no history. Post's targets are reallocated for it here, before anything
+    // records commands or fsr.update reads its sizes; the velocity history that ssr and gi bind is kept (Post.resize
+    // keeps it while the display size is the same).
+    if (this.post.aa !== this._aa) { this._aa = this.post.aa; this.resetHistory = true; }
+    if (this.targets && this.post._aaAlloc !== this.post.aa) { this.post.resize(...this.post._resizeArgs); this.resetHistory = true; }
+    if (this.post.aa === 'fsr') {
+      // FSR's jitter (fsr3.js): Halton(2, 3) over 8 x (display / render)^2 phases, a count fixed per render size (a
+      // resize resets the history), in render pixels; the image shifts by +jitter (NDC y is up)
+      this.fsrPhases = jitterPhaseCount(this.width, this.outW);
       const [ox, oy] = jitterOffset(this.frame, this.fsrPhases);
       jx = 2 * ox / this.width; jy = -2 * oy / this.height;
-    } else if (this.taa) {
+    } else {
       // more jitter phases as the render scale drops, so every display pixel is visited by samples (TAAU)
       const s = Math.min(this.width / this.outW, 1), phases = Math.min(64, Math.max(16, Math.ceil(8 / (s * s))));
       const i = (this.frame % phases) + 1;
@@ -687,9 +672,8 @@ class Renderer {
       if (this.onTransparent && (this.onTransparent.hasWork?.() ?? true)) this.onTransparent(pass, this);
       pass.end();
     }
-    this.post.bloomMix = this.bloomMix; this.post.sharpen = this.sharpen;
     this.post.update(this.exposure, this.sunSin, dt, this.resetHistory);
-    if (this.post.aa === 'fsr') { this.post.fsr.fovY = this.fovY; this.post.fsr.update(this.near, this.fsrPhases || 8, this.resetHistory); }
+    if (this.post.aa === 'fsr') this.post.fsr.update(this.near, this.fsrPhases, this.resetHistory);
     this.post.run(enc, gpu.context.getCurrentTexture().createView(), this.exposure, this.resetHistory);
     d.queue.submit([enc.finish()]);
     this.post.collect();

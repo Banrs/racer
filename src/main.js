@@ -5,7 +5,7 @@ import { sunAt } from './core/sun.js';
 import { getTrack } from './world/track/track.js';
 import { prepareCircuit } from './world/track/surveyedroad.js';
 import { circuitById, CIRCUITS } from './world/circuits/index.js';
-import { bakeTextures } from './render/textures.js';
+import { bakeTextures, PHONE } from './render/textures.js';
 import { generateTerrain, TerrainSampler, configureTerrain } from './world/terrain/terraingen.js';
 import { Terrain } from './world/terrain/terrain.js';
 import { Road } from './world/track/roadmesh.js';
@@ -214,8 +214,7 @@ function resize() {
 // 85% of it (60 Hz: 14 ms, 120 Hz: 7 ms, 144 Hz: 5.9 ms; never asked to beat 165 Hz or allowed past 30 Hz).
 let GPU_BUDGET = 0.0125, GPU_HEADROOM = 0.0095;
 // phones and tablets (coarse primary pointer, multi-touch): Auto starts at Medium and stops at High
-const IS_PHONE = (navigator.maxTouchPoints || 0) > 1 && typeof matchMedia === 'function' && matchMedia('(pointer: coarse)').matches;
-app.autoTier = IS_PHONE ? 'medium' : 'high';
+app.autoTier = PHONE ? 'medium' : 'high';
 function setRefresh(hz) {
   app.refreshHz = hz;
   const period = 1 / clamp(hz, 30, 165);
@@ -285,7 +284,7 @@ function adaptScale(dt) {
       app.tierCooldown -= step;
       if (app.tierCooldown <= 0) app.tierMax = undefined;
     }
-    const top = Math.min(app.tierMax ?? 3, IS_PHONE ? 2 : 3);
+    const top = Math.min(app.tierMax ?? 3, PHONE ? 2 : 3);
     if (s >= 1 && app.scaleHold <= 0 && cost < GPU_HEADROOM * 0.75 && ti < top) app.tierClock = (app.tierClock || 0) + step;
     else if (s <= 0.6 && cost > GPU_BUDGET && ti > 0) app.tierClock = (app.tierClock || 0) - step;
     else app.tierClock = (app.tierClock || 0) * Math.max(0, 1 - step);
@@ -461,6 +460,7 @@ const handlers = {
   onConnect({ address, name }) { if (!app.audio.ok) app.audio.init().then(applyVolumes); app.online.connect(address, name); },
   onLobbyStart() { app.online.start(); },
   onLeave() { app.online.leave(); toTitle(1); },
+  hdrNote: () => app.renderer?.post?.hdrNote || '',   // why HDR output is not on, for the Graphics menu
   onSetting(key, value) {
     const g = app.game, canDemo = app.flow === 'title' && !app.switching && app.world && g;
     if (key === 'camera' && g) { g.camera.mode = Math.max(0, CAMERA_MODES.indexOf(value)); g.camera.reset(); }

@@ -216,7 +216,10 @@ function createUI(root, handlers) {
     ] },
     aids: { title: 'Driving aids', items: [{ key: 'aids' }, { key: 'abs' }, { key: 'tc' }, { key: 'sc' }, { key: 'steerHelp' }, { key: 'autoGears' }, { key: 'autoBoost' }, back] },
     view: { title: 'Camera & HUD', items: [{ key: 'camera' }, { key: 'haloInCockpit' }, { key: 'hudMap' }, { key: 'units' }, back] },
-    graphics: { title: 'Graphics', items: [{ key: 'quality' }, { key: 'renderScale' }, { key: 'antiAlias' }, { key: 'motionBlur' }, { key: 'hdr' }, { key: 'hdrPeak' }, { key: 'hdrPaper' }, { key: 'hdrSys' }, back] },
+    // (the HDR rows say why HDR output is not on when it was asked for: post.js hdrNote)
+    graphics: { title: 'Graphics', items: [{ key: 'quality' }, { key: 'renderScale' }, { key: 'antiAlias' }, { key: 'motionBlur' },
+      { key: 'hdr', hint: () => handlers.hdrNote?.() || SETTINGS_SCHEMA.hdr.hint },
+      ...['hdrPeak', 'hdrPaper', 'hdrSys'].map((key) => ({ key, hint: () => (handlers.hdrNote?.() ? 'Not in use: HDR output is not on. ' : '') + SETTINGS_SCHEMA[key].hint })), back] },
     sound: { title: 'Sound', items: [{ key: 'volMaster' }, { key: 'volEngine' }, { key: 'volEffects' }, back] },
     controls: { title: 'Controls', items: [{ node: buildLegend }, back] },
     credits: { title: 'Credits', items: [{ node: credits }, back] },

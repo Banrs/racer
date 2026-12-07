@@ -93,7 +93,7 @@ function updateCamera() {
 // Auto starts at full resolution where it fits and lets measured GPU time move the scale between 0.5 and 1. Below 1
 // the TAA pass reconstructs display resolution from the jittered frames (temporal upscaling).
 const BUDGET = { low: 1.15e6, medium: 2.1e6, high: 3.7e6, ultra: 8.3e6 };
-const LOD_BIAS = { low: 0.75, medium: 0.9, high: 1, ultra: 1.6, auto: 1 };
+const LOD_BIAS = { low: 0.75, medium: 0.9, high: 1, ultra: 1.6 };
 // Supersampling cap: FSR 3.1.6 is an upscaler/Native-AA filter (renderScale <= 1.0); TAAU allows supersampling on Auto->Ultra.
 const SS_MAX = 1.5, SS_PIXELS = 12e6, SCALE_MIN = 0.5;
 const scaleMax = (w, h) => {
@@ -122,7 +122,8 @@ const CLIMATE = {
 };
 const climateOf = (id) => CLIMATE[id] || (id === 'nordschleife' || id === 'nurburgring24h' ? CLIMATE.eifel : CLIMATE.arvenne);
 const CLEAR_HAZE = 0.000035;
-function applyWeather(weather = app.ui.settings.weather) {
+// (by default the running session's weather: a hotlap is always clear, whatever the setting)
+function applyWeather(weather = app.weather ?? app.ui.settings.weather) {
   const W = WEATHER[weather] || WEATHER.clear, r = app.renderer;
   if (!r) return;
   r.wetness = W.wet; r.rain = W.rain;
@@ -139,9 +140,9 @@ function applyWeather(weather = app.ui.settings.weather) {
   if (app.rainFx) app.rainFx.amount = W.rain;
   if (app.game) app.game.wet = W.wet;
 }
-function applyTier(tier, quality = app.quality) {
+function applyTier(tier) {
   if (app.renderer) {
-    app.renderer.lodBias = LOD_BIAS[quality === 'auto' ? tier : quality] || 1;
+    app.renderer.lodBias = LOD_BIAS[tier] || 1;
     app.renderer.setVolumetricQuality(tier);           // Low: cloud panorama only, no froxel light
     app.renderer.setLightQuality(tier);                // reflections, occlusion, bounce light, shadow detail
     const post = app.renderer.post;
@@ -149,7 +150,7 @@ function applyTier(tier, quality = app.quality) {
     post.lens = tier !== 'low';                        // flare ghosts and chromatic aberration
   }
   if (app.grass) { app.grass.density = tier === 'low' ? 0 : tier === 'medium' ? 0.6 : 1; app.grass.setQuality(tier); }
-  if (app.trees) app.trees.setQuality(quality === 'auto' ? tier : quality);
+  if (app.trees) app.trees.setQuality(tier);
   app.rainFx?.setQuality?.(tier);
   app.fx?.setQuality?.(tier);
 }
@@ -164,7 +165,7 @@ function applyQuality() {
   app.tierCooldown = 0;
   app.tierClock = 0;
   restartScale(2);
-  const tier = !q || q === 'auto' ? (app.autoTier || 'high') : q;
+  const tier = q === 'auto' ? (app.autoTier || 'high') : q;
   if (app.renderer) {
     const post = app.renderer.post;
     post.aa = s.antiAlias === 'taa' ? 'taa' : 'fsr';  // FSR 3.1 Native AA, or the legacy TAA (a switch resets the history)
@@ -179,7 +180,7 @@ function applyQuality() {
       app.hdrWatch.addEventListener?.('change', () => post.setOutput(post.hdrWanted));
     }
   }
-  applyTier(tier, q);
+  applyTier(tier);
   applyWeather();
 }
 // the canvas's CSS size, kept by a ResizeObserver (reading clientWidth every frame forced a layout after the HUD's writes)
@@ -291,7 +292,7 @@ function adaptScale(dt) {
     if (app.tierClock > 6 || app.tierClock < -3) {
       if (app.tierClock < 0) { app.tierMax = ti - 1; app.tierCooldown = 20; }
       app.autoTier = TIERS[ti + (app.tierClock > 0 ? 1 : -1)];
-      applyTier(app.autoTier, app.quality);
+      applyTier(app.autoTier);
       app.tierClock = 0; restartScale(4);
       return;
     }
@@ -324,8 +325,9 @@ function feedAudio(dt) {
   li.right[0] = w[0]; li.right[1] = w[1]; li.right[2] = w[2];
   li.fwd[0] = -w[8]; li.fwd[1] = -w[9]; li.fwd[2] = -w[10];
   li.vel[0] = fc.vel[0]; li.vel[1] = fc.vel[1]; li.vel[2] = fc.vel[2];
-  li.interior = cam.orbit > 0 || cam.mode === 0 ? 0 : (cam.lookBack || cam.view === 'tcam') ? 0.35 : 1;
-  li.nose = li.interior >= 0.9 && (cam.view === 'nose' || cam.view === 'wing') ? 1 : 0;
+  // (at a Le Mans start the camera is in the cabin only once the driver is: g.lmCam, cam.lmInCabin)
+  li.interior = cam.orbit > 0 ? 0 : g.lmCam ? (cam.lmInCabin ? 1 : 0) : cam.mode === 0 ? 0 : (cam.lookBack || cam.view === 'tcam') ? 0.35 : 1;
+  li.nose = li.interior >= 0.9 && !g.lmCam && (cam.view === 'nose' || cam.view === 'wing') ? 1 : 0;
   const hud = app.ui.screen === 'hud' || app.ui.screen === 'intro';
   if (pl && hud) {
     const p = pl.p, a = audioPlayer, ae = pl.aero;
@@ -339,7 +341,7 @@ function feedAudio(dt) {
       audioWing = wing;
     }
     audioSnap.player = a;
-  } else audioSnap.player = null;
+  } else { audioSnap.player = null; audioWing = -1; }
   const rv = audioSnap.rivals;
   rv.length = 0;
   for (let i = 0; i < race.cars.length; i++) {
@@ -375,6 +377,8 @@ const HOTLAP = (() => {
   return q.has('hotlap') ? { circuit: q.get('hotlap') || 'spa', car: q.get('car') } : null;
 })();
 
+// Audio plays again on a title, a race's start or its results, unless the tab is hidden or the GPU is lost (app.paused).
+function wakeAudio() { app.audio?.setPaused(document.hidden || !!app.paused); }
 function startRace(o) {
   const g = app.game, ui = app.ui, def = app.world.def;
   app.lastOptions = o;
@@ -387,7 +391,9 @@ function startRace(o) {
     start: o.start, startF1: o.startF1 ?? ui.settings.startF1, startLM: o.startLM ?? ui.settings.startLM, laps: o.hotlap ? 1 : def.laps, hotlap: o.hotlap,
     weather, grip: WEATHER_GRIP[weather] ?? 1, timeOfDay, ...o.net });
   ui.online = !!o.net;
+  app.weather = weather;
   applyWeather(weather);
+  wakeAudio();
   app.input.shaper.level = steerLevel(o.assists || {});
   ui.restrictSetting('camera', g.camera.views);
   g.camera.mode = Math.max(0, CAMERA_MODES.indexOf(ui.settings.camera));
@@ -406,6 +412,7 @@ function toTitle(focus, keepDemo = false, keepMenu = false, lobby = false) {
   app.ui.online = false;
   app.ui.showTitle({ circuit: def.name, length: def.officialLength ?? app.track.length, laps: def.laps, focus, keepMenu, lobby });
   app.flow = 'title';
+  wakeAudio();                                        // (out of a pause menu too: an online race can end behind it)
 }
 function enterHud() {
   app.ui.showHud(); app.flow = 'race';
@@ -423,6 +430,8 @@ function startDemo(car = app.ui.settings.car) {
   const { weather, timeOfDay } = app.ui.settings;
   // the backdrop shows the chosen conditions: the weather, and the middle of the chosen time of day's sun path
   app.game.start({ demo: true, car, weather, timeOfDay, grip: WEATHER_GRIP[weather] ?? 1 });
+  app.weather = weather;
+  applyWeather(weather);
   app.ui.restrictSetting('camera', app.game.camera.views);
 }
 // In a network race the room's AI drives this car while the driver cannot see the road: the tab hidden, or the
@@ -436,10 +445,9 @@ const handlers = {
     if (!app.audio.ok) app.audio.init().then(applyVolumes);
     startRace(o);
   },
-  onRestart() { app.audio.setPaused(false); startRace(app.lastOptions); },
+  onRestart() { startRace(app.lastOptions); },
   // a network race: from its results back to the lobby; from the pause menu, out of it altogether
   onQuit() {
-    app.audio.setPaused(false);
     if (!app.ui.online) toTitle();
     else if (app.flow === 'results') app.online.backToLobby();
     else { app.online.leave(); toTitle(); }
@@ -458,10 +466,7 @@ const handlers = {
     if (key === 'camera' && g) { g.camera.mode = Math.max(0, CAMERA_MODES.indexOf(value)); g.camera.reset(); }
     else if (key === 'haloInCockpit' && g) g.haloInCockpit = value;
     else if (QUALITY_KEYS.has(key)) applyQuality();
-    else if (key === 'weather') {
-      applyWeather();
-      if (canDemo) startDemo();
-    }
+    else if (key === 'weather' && canDemo) startDemo();          // (a race keeps the weather it started with)
     else if (key === 'timeOfDay' && canDemo) startDemo();
     else if (key.startsWith('vol')) applyVolumes();
     else if (ASSIST_SET.has(key)) {
@@ -628,7 +633,7 @@ function flowTick(dt) {
   g.inputEnabled = onHud;
   inp.touch = ui.touch;
   inp.poll(dt, pl ? pl.speed : 0);
-  app._polled = true;
+  app._polled = true; app._pollHud = onHud;           // (a poll taken on a menu never drives the car, see frame())
   // gamepad drives the menus through ui.nav; the keyboard is handled by the UI itself
   const pad = inp.pad;
   for (const k of ['up', 'down', 'left', 'right', 'accept', 'back']) if (pad[k] && !onHud) ui.nav(k);
@@ -679,7 +684,10 @@ function flowTick(dt) {
     }      // (a place gained needs no banner: the tower's rows and the place figure move)
   }
   if (app.game.lapSaved) { app.game.lapSaved = false; ui.message('Lap saved for analysis', 'info', 5); }
-  if (app.flow === 'race' && g.state === 'finished' && g.finishClock > 4.5) { ui.showResults(g.results()); app.flow = 'results'; }
+  if (app.flow === 'race' && g.state === 'finished' && g.finishClock > 4.5) {
+    ui.showResults(g.results()); app.flow = 'results';
+    wakeAudio();                                        // (an online race finishes behind the pause menu too)
+  }
 }
 
 // One rendered frame. With a game running the car camera drives the view unless a developer view (freeCam) is active.
@@ -699,7 +707,8 @@ function frame(dt) {
       }
     }
     g.camera.aspect = app.renderer.width / app.renderer.height;
-    const extInp = polled ? (app.ui.screen === 'hud' && !g.paused && g.race.player ? app.input.state : null) : undefined;
+    // (a pad press that closed a menu this frame, B to resume or A to skip the intro, is not also a shift or Overtake)
+    const extInp = polled ? (app._pollHud && app.ui.screen === 'hud' && !g.paused && g.race.player ? app.input.state : null) : undefined;
     app.online.update(dt);              // (a network race: the other cars and the race clock, before the step)
     g.update(dt, extInp);
     const ui = app.ui;
@@ -714,10 +723,10 @@ function frame(dt) {
       // camera rides on the car
       // From the seat of a closed car the rain is on its windscreen (render/windscreen.js); from an open car's it is on
       // the helmet's visor, a lens of its own a few centimetres from the eye.
-      const fi = app.cars.cabinCar ?? -1, glass = g.camera.view === 'cockpit' && app.cars.glassOf(fi, post.glass.frame);
+      const fi = app.cars.cabinCar ?? -1, glass = g.inCabin && app.cars.glassOf(fi, post.glass.frame);
       const spray = post.glass.sprayAhead(g.race, pl, app.renderer.wetness), ride = pl && !(g.camera.orbit > 0) ? pl.speed : 0;
       post.glass.sky = app.renderer.atmo.cubeView;
-      post.lensWater.set(glass ? 0 : app.rainFx.amount, ride, dt, g.camera.view === 'cockpit' ? 'visor' : 'lens', glass ? 'glass' : g.camera.view, spray);
+      post.lensWater.set(glass ? 0 : app.rainFx.amount, ride, dt, g.inCabin ? 'visor' : 'lens', glass ? 'glass' : g.camera.view, spray);
       post.glass.set(glass ? post.glass.frame : null, app.rainFx.amount, pl ? pl.speed : 0, dt, glass ? app.cars.modelIndex[fi] + ':' + fi : '', app.renderer.time + dt, fi, spray);
       app.renderer.render(g.camera.world, dt);
       return;
@@ -895,7 +904,8 @@ async function boot() {
       if (document.hidden && app.flow === 'race' && app.ui.screen === 'hud' && app.game.state !== 'finished') { app.ui.showPause(); handlers.onPause(); }
       netAway();                                   // a hidden tab stops driving: the room's AI holds the car
       // (title, intro and results keep the demo engines running otherwise; the pause menu stays silent when shown again)
-      if (app.audio && app.audio.ok) app.audio.setPaused(document.hidden || app.paused || app.ui.screen === 'pause');
+      // (before the audio starts too: a page opened in a background tab is paused at its title)
+      app.audio?.setPaused(document.hidden || app.paused || app.ui.screen === 'pause');
     });
     requestAnimationFrame(loop);
   } catch (e) {

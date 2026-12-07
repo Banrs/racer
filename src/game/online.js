@@ -80,7 +80,7 @@ function createOnline(hooks) {
         end: () => {
           raceToken++;
           const inRace = racing;
-          racing = false;
+          racing = false; status = '';                 // (an end while the circuit was still building)
           if (inRace && ui.screen !== 'results') online.backToLobby(); else show();
         },
         error: (text) => {

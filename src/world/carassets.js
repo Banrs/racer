@@ -1,5 +1,6 @@
 // The embedded car models (src/world/cars/*.js) and their decoder. tools/import_car.py writes a car file from an FBX.
-import { base64Bytes, inflateRaw, readMeshIndices } from '../core/binary.js';
+import { assetBytes } from '../core/assets.js';
+import { inflateRaw, readMeshIndices } from '../core/binary.js';
 import { ZONE } from './carslot.js';
 import { CAR_FERRARI_SF26 } from './cars/ferrari_sf26.js';
 import { CAR_FERRARI_499P } from './cars/ferrari_499p.js';
@@ -10,7 +11,7 @@ const embedded = [
   CAR_FERRARI_499P,
 ];
 
-const CAR_CATALOG = [...embedded.map(({ data, ...meta }) => meta), RB17_META];
+const CAR_CATALOG = [...embedded.map(({ asset, ...meta }) => meta), RB17_META];
 
 // The imported meshes carry their mirrors' reflective faces as chrome (ZONE.CHROME, as exported). The chrome triangles
 // inside these MODEL-frame boxes (each a flat, rearward-facing cluster of its own: 18 to 64 triangles) are those faces
@@ -123,8 +124,9 @@ function decodeGeometry(raw) {
   return result;
 }
 
-async function decodeCar({ data, ...meta }) {
-  const raw = base64Bytes(data);
+// A car asset: two uint32 lengths, the deflated geometry, the livery WebP and the detail WebP.
+async function decodeCar({ asset, ...meta }) {
+  const raw = await assetBytes(asset);
   const header = new DataView(raw.buffer, raw.byteOffset, raw.byteLength);
   const liveryStart = 8 + header.getUint32(0, true);
   const detailStart = liveryStart + header.getUint32(4, true);
@@ -141,7 +143,7 @@ async function decodeCar({ data, ...meta }) {
 
 let cached;
 async function loadCarModels() {
-  cached ??= Promise.all([...embedded.map(decodeCar), Promise.resolve().then(() => buildRB17Car())]).catch(error => {
+  cached ??= Promise.all([...embedded.map(decodeCar), buildRB17Car()]).catch(error => {
     cached = undefined;
     throw error;
   });

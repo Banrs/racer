@@ -1,28 +1,25 @@
 // Trimmed bicubic panels: the paint skins of the RB17. A panel is one stiff control net plus the loops that cut it; every
 // cut edge is rolled over and returned, so a shut line is a real gap between two formed edges.
-import { base64Bytes } from '../../../core/binary.js';
 import { NurbsSurface, clamp, vAdd, vCross, vDot, vLen, vNorm, vScale, vSub } from './cad.js';
 
-// The fit stores first differences along each row in units of 1e-5 m. In the frozen
-// asset, each difference is predicted by the same column of the preceding row.
-// Residuals are zigzagged signed integers encoded as unsigned LEB128.
-function decodeNet({ nu, nv, ku, kv, packed, c, offset: translation = [0, 0, 0] }) {
-  if (packed) {
-    const bytes = base64Bytes(packed), stride = 3 * nv;
-    c = new Int32Array(nu * stride);
-    let offset = 0;
-    for (let i = 0; i < c.length; i++) {
-      let value = 0, shift = 0, byte;
-      do {
-        if (offset === bytes.length || shift > 28) throw new Error('Invalid RB17 control net');
-        byte = bytes[offset++];
-        value |= (byte & 127) << shift;
-        shift += 7;
-      } while (byte & 128);
-      c[i] = ((value >>> 1) ^ -(value & 1)) + (i >= stride ? c[i - stride] : 0);
-    }
-    if (offset !== bytes.length) throw new Error('Unexpected bytes after RB17 control net');
+// The fit stores first differences along each row in units of 1e-5 m. In the frozen asset (rb17_panels.bin, the nets
+// one after another, deflated), each difference is predicted by the same column of the preceding row; the residuals
+// are zigzagged signed integers encoded as unsigned LEB128. A net names its bytes there as packed: [start, length].
+function decodeNet({ nu, nv, ku, kv, packed: [start, length], offset: translation = [0, 0, 0] }, netBytes) {
+  const bytes = netBytes.subarray(start, start + length), stride = 3 * nv, c = new Int32Array(nu * stride);
+  if (bytes.length !== length) throw new Error('RB17 control net outside the panel asset');
+  let offset = 0;
+  for (let i = 0; i < c.length; i++) {
+    let value = 0, shift = 0, byte;
+    do {
+      if (offset === bytes.length || shift > 28) throw new Error('Invalid RB17 control net');
+      byte = bytes[offset++];
+      value |= (byte & 127) << shift;
+      shift += 7;
+    } while (byte & 128);
+    c[i] = ((value >>> 1) ^ -(value & 1)) + (i >= stride ? c[i - stride] : 0);
   }
+  if (offset !== bytes.length) throw new Error('Unexpected bytes after RB17 control net');
   const grid = [];
   let k = 0;
   for (let i = 0; i < nu; i++) {
@@ -302,7 +299,7 @@ function rollEdges(mesh, chains, styles, { zone, innerZone = zone, segs: optSegs
 
 function emitPanel(mesh, panel, opts = {}) {
   const { zone = 0, innerZone = zone, styles = [], flip = !!panel.flip, mirror = true, aoAt = null, tess = {} } = opts;
-  const surface = panel.surface ??= decodeNet(panel.net);
+  const surface = panel.surface;
   const us = adaptiveLines(surface, 0, tess), vs = adaptiveLines(surface, 1, tess);
   const vStart = mesh.vertexCount, iStart = mesh.i.length;
   for (const face of panel.faces) {
@@ -320,6 +317,6 @@ function decodeLoop(data) {
   for (let i = 0; i < data.length; i += 3) { u += data[i]; v += data[i + 1]; out.push([u * 1e-6, v * 1e-6, data[i + 2]]); }
   return out;
 }
-const decodePanel = (d) => ({ net: d.net, flip: d.flip, surface: decodeNet(d.net), faces: d.faces.map(f => ({ outer: decodeLoop(f[0]), holes: f.slice(1).map(decodeLoop) })) });
+const decodePanel = (d, netBytes) => ({ flip: d.flip, surface: decodeNet(d.net, netBytes), faces: d.faces.map(f => ({ outer: decodeLoop(f[0]), holes: f.slice(1).map(decodeLoop) })) });
 
 export { decodePanel, emitPanel, emitFace, rollEdges };

@@ -17,11 +17,13 @@ if (!module || !names || !expression) {
 const dir = join(ROOT, 'src', 'world', 'cars', 'rb17');
 let text = readFileSync(join(dir, `${module}.js`), 'utf8');
 text = text.replace(/^export \{[^}]*\};\s*$/m, '');
-text += `\nexport { ${names} };\n`;
+// (body.js holds the panel nets, read from their asset before anything asks for a panel)
+text += `\nexport { ${names}${module === 'body' ? ', loadPanels' : ''} };\n`;
 const out = join(dir, `.debug-${module}.mjs`);
 try {
   writeFileSync(out, text);
   const m = await import(pathToFileURL(out).href + `?t=${Date.now()}`);
+  await (module === 'body' ? m : await import(pathToFileURL(join(dir, 'body.js')).href)).loadPanels();
   const fn = new Function(...Object.keys(m), `return (${expression});`);
   const value = fn(...Object.values(m));
   console.log(typeof value === 'string' ? value : JSON.stringify(value, (_k, v) => (typeof v === 'number' ? +v.toFixed(5) : v)));

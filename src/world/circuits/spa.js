@@ -1,6 +1,6 @@
 // The SPW air survey records both sides of the GP circuit, including lateral changes of material.
 // Approximate barrier hardware and venue dressing follow the existing procedural trackside system.
-import { SPA_GEOMETRY, SPA_TURNS, SPA_SECTIONS_Z, SPA_BAND_STEP } from './spa_layout.js';
+import { SPA_GEOMETRY, SPA_TURNS, SPA_SECTIONS, SPA_BAND_STEP } from './spa_layout.js';
 import { SPA_HEIGHTS } from './spa_terrain.js';
 import { SPA_PROFILE } from './spa_profile.js';
 
@@ -13,7 +13,7 @@ const SPA = {
     'Procedural road, kerbs and barriers. Cross-section measurements checked against Fenryr’s Spa-Francorchamps 2025 v1.1 GP reference. youtube.com/watch?v=qXlaGNqrE4Y',
     'Runoff interpreted from SPW Orthophotos 2026, 7 April, with the July FIA T5 update. Terrain from SPW MNT 2021–2022. Woodland from the ULiège / SPW forest mask.'],
   layout: { ...SPA_GEOMETRY, datum: 350, exactHeading: true, elevInterp: 'linear', elevSmooth: 0, elevPasses: 0 }, surveyProfile: SPA_PROFILE,
-  halfWidth: 6, widths: [], crossSectionsZ: SPA_SECTIONS_Z, bandStep: SPA_BAND_STEP,
+  halfWidth: 6, widths: [], crossSectionsAsset: SPA_SECTIONS, bandStep: SPA_BAND_STEP,
   zoneDefault: { runoff: 'grass', width: 6, barrier: 'armco' },
   zones: [
     zone('R',6950,315,'pitwall'), zone('L',6930,375,'wallFence'),

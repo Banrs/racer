@@ -142,7 +142,7 @@ function clusters(list) {
 }
 
 const t0 = Date.now();
-const full = carFrame(buildRB17Car({ sections }).body);
+const full = carFrame((await buildRB17Car({ sections })).body);
 const skins = [
   ['above', paintMap(full, 2, 1)],
   ['right', paintMap(full, 1, 1)],
@@ -154,7 +154,7 @@ let defects = 0, bodyTris = 0;
 console.log('section      tris    verts   degen  badN  flipped  pokes(above/right/left/front)');
 for (const name of sections) {
   let car;
-  try { car = buildRB17Car({ sections: [name] }); } catch (err) { console.log(`${name.padEnd(11)} FAILED: ${err.message}`); defects++; continue; }
+  try { car = await buildRB17Car({ sections: [name] }); } catch (err) { console.log(`${name.padEnd(11)} FAILED: ${err.message}`); defects++; continue; }
   if (!car.body.indices.length) continue;
   const mesh = carFrame(car.body), b = basic(mesh);
   const pk = skins.map(([, pm]) => pokes(mesh, pm).filter((p) => !EXPECTED.some((e) => e.in(p))));
@@ -176,7 +176,7 @@ for (const name of sections) {
   }
 }
 
-const car = buildRB17Car({ sections });
+const car = await buildRB17Car({ sections });
 const tri = (m) => m.indices.length / 3;
 const wheelTris = 2 * tri(car.wheel) + 2 * tri(car.wheelRear);
 for (const [name, mesh] of [['wheel front', car.wheel], ['wheel rear', car.wheelRear]]) {

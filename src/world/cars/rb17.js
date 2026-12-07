@@ -3,7 +3,7 @@
 import { CarMesh } from './rb17/cad.js';
 import { PKG } from './rb17/package.js';
 import { buildFrontWheel, buildRearWheel, addWheelhouseAndBrakes } from './rb17/wheels.js';
-import { addSkins } from './rb17/body.js';
+import { addSkins, loadPanels } from './rb17/body.js';
 import { addForebody } from './rb17/forebody.js';
 import { addLampCovers } from './rb17/lamps.js';
 import { addGreenhouse } from './rb17/greenhouse.js';
@@ -59,7 +59,8 @@ function buildArticulations(cockpitAnchors) {
   return arts;
 }
 
-function buildRB17Car(opts = {}) {
+async function buildRB17Car(opts = {}) {
+  await loadPanels();
   const sec = opts.sections ? new Set(opts.sections) : null;
   const want = (k) => !sec || sec.has('all') || sec.has(k);
 

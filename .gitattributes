@@ -1,0 +1,3 @@
+# The built page and the binary assets are data: no line ending conversion.
+Alpenglow.html -text
+src/assets/** binary

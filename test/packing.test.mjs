@@ -7,39 +7,89 @@ import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { runInNewContext } from 'node:vm';
 import { deflateRawSync } from 'node:zlib';
-import { BuildError, build, checkHtml, unpackHtml } from '../tools/build.mjs';
+import { randomBytes } from 'node:crypto';
+import { readdirSync } from 'node:fs';
+import { BuildError, build, bytesText, checkHtml, unpackHtml } from '../tools/build.mjs';
+import { textBytes } from '../src/core/binary.js';
+import { CIRCUITS } from '../src/world/circuits/index.js';
+import { prepareCircuit } from '../src/world/track/surveyedroad.js';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const BUILD_SCRIPT = path.join(ROOT, 'tools/build.mjs');
 
-function repack({ segments, blocks }, level = 6) {
+// Re-pack unpacked code blocks (and assets) as the build lays them out, at another zlib level.
+function repack({ segments, blocks, assets }, level = 6) {
+  const packed = [
+    ...blocks.map(({ kind, body }) => `<script type=text/plain data-ag=${kind}>${bytesText(deflateRawSync(Buffer.from(body), { level }))}</script>`),
+    ...assets.map(({ name, bytes }) => `<script type=text/plain data-asset=${name}>${bytesText(bytes)}</script>`),
+  ];
   let out = segments[0];
-  for (let i = 0; i < blocks.length; i++) {
-    const { kind, body } = blocks[i];
-    out += `<script type=text/plain data-ag=${kind}>${deflateRawSync(Buffer.from(body), { level }).toString('base64')}</script>`;
-    out += segments[i + 1];
-  }
+  for (let i = 0; i < packed.length; i++) out += packed[i] + segments[i + 1];
   return out;
 }
 
-test('standalone bootstrap restores shared and client modules in order', async () => {
+test('7-bit packed text round-trips any bytes and never holds NUL, LF, CR or <', () => {
+  for (let length = 0; length < 300; length++) {
+    for (const bytes of [Buffer.alloc(length), Buffer.alloc(length, 0x3c), Buffer.alloc(length, 13), Buffer.alloc(length, 10), Buffer.alloc(length, 255), randomBytes(length)]) {
+      const text = bytesText(bytes);
+      assert.ok(!/[\0\n\r<]/.test(text), `length ${length}: forbidden character`);
+      assert.ok([...text].every((c) => c.charCodeAt(0) < 644), `length ${length}: character out of range`);
+      assert.deepEqual(textBytes(text), new Uint8Array(bytes));
+    }
+  }
+  assert.throws(() => textBytes('ab\u0300'), /Invalid packed text/);
+  // the file's packed blocks are single lines: a line ending conversion cannot change them
+  const html = readFileSync(new URL('../Alpenglow.html', import.meta.url), 'utf8');
+  for (const m of html.matchAll(/<script type=text\/plain data-(?:ag|asset)=[^>]*>([^<]*)<\/script>/g)) assert.ok(!m[1].includes('\n'));
+});
+
+test('standalone bootstrap restores shared and client modules in order and hands out each asset once', async () => {
   const html = readFileSync(new URL('../Alpenglow.html', import.meta.url), 'utf8');
   const bootstrap = html.match(/<script>\n(\(async \(\) => \{[\s\S]*?)<\/script>/)[1];
   const removed = [];
-  const nodes = ['__m.first = "café";', 'observe(__m.first, __BUILD);'].map((code, i) => ({
-    textContent: deflateRawSync(code).toString('base64'),
-    remove() { removed.push(i); },
-  }));
+  const node = (text, i, asset) => ({ textContent: text, dataset: { asset }, remove() { removed.push(i); } });
+  const code = ['__m.first = "café";', 'observe(__m.first, __BUILD); observe(typeof window.__agAsset); __ASSET("a.bin").then((b) => observe(Array.from(b)));'];
+  const codeNodes = code.map((c, i) => node(bytesText(deflateRawSync(c)), i));
+  const assetNodes = [node(bytesText(Buffer.from([0, 13, 60, 255, 1])), 'a', 'a.bin')];
   const buildHash = /const __BUILD = '([a-f0-9]+)';/.exec(html)[1];
   const observed = [];
+  const window = {};
   const document = {
-    querySelectorAll() { return nodes; },
+    querySelectorAll(selector) { return selector === 'script[data-asset]' ? assetNodes : codeNodes; },
     createElement() { return { remove() {} }; },
-    body: { append(script) { runInNewContext(script.textContent, { observe: (...args) => observed.push(args) }); } },
+    body: { append(script) { runInNewContext(script.textContent, { window, observe: (...args) => observed.push(args) }); } },
   };
-  await runInNewContext(bootstrap, { document, Blob, DecompressionStream, Response, atob });
-  assert.deepEqual(observed, [['café', buildHash]]);
-  assert.deepEqual(removed, [0, 1]);
+  await runInNewContext(bootstrap, { window, document, Blob, DecompressionStream, Response });
+  await new Promise((resolve) => setTimeout(resolve, 10));
+  assert.deepEqual(JSON.parse(JSON.stringify(observed)), [["café", buildHash], ["undefined"], [[0, 13, 60, 255, 1]]]);   // (values from another realm)
+  assert.deepEqual(removed, ['a', 0, 1]);
+});
+
+test('every file in src/assets is embedded, and the embedded race server prepares circuits from the page', async () => {
+  const built = build();
+  assert.deepEqual(built.assets.map((a) => a.name), readdirSync(new URL('../src/assets/', import.meta.url)).sort());
+  // Run the server block as Multiplayer › Host a race does, up to (not including) starting the server.
+  const dir = mkdtempSync(path.join(tmpdir(), 'alpenglow-host-'));
+  try {
+    const file = path.join(dir, 'Alpenglow.html');
+    writeFileSync(file, built.html);
+    const marker = '<script type=text/plain id=alpenglow-server>';
+    const at = built.html.lastIndexOf(marker) + marker.length;
+    const code = built.html.slice(at, built.html.indexOf('</script>', at));
+    const registry = new Function('require', 'gameFile', code.slice(0, code.lastIndexOf('const { startServer, options }')) + 'return __m;');
+    const __m = registry((await import('node:module')).createRequire(import.meta.url), file);
+    for (const id of ['spa', 'nordschleife']) {
+      const fromPage = __m['world/circuits/index.js'].CIRCUITS.find((c) => c.id === id);
+      const fromSource = CIRCUITS.find((c) => c.id === id);
+      await __m['world/track/surveyedroad.js'].prepareCircuit(fromPage);
+      await prepareCircuit(fromSource);
+      assert.deepEqual(fromPage.env.heightfield.dataBytes, fromSource.env.heightfield.dataBytes, `${id} heights`);
+      assert.deepEqual(fromPage.surveyProfile?.sectionsBytes, fromSource.surveyProfile?.sectionsBytes, `${id} profile`);
+      assert.deepEqual(fromPage.crossSections, fromSource.crossSections, `${id} cross-sections`);
+    }
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
 });
 
 test('semantic --check passes across zlib compression levels and catches stale builds', (t) => {
@@ -49,11 +99,11 @@ test('semantic --check passes across zlib compression levels and catches stale b
 
   // Re-compressing with different zlib levels changes raw bytes but remains semantically identical
   const level1 = repack(unpacked, 1);
-  const level9 = repack(unpacked, 9);
+  const level6 = repack(unpacked, 6);
   assert.notEqual(level1, built.html, 'level 1 output should differ in raw compressed bytes');
-  assert.notEqual(level9, built.html, 'level 9 output should differ in raw compressed bytes');
+  assert.notEqual(level6, built.html, 'level 6 output should differ in raw compressed bytes');
   assert.doesNotThrow(() => checkHtml(level1, built));
-  assert.doesNotThrow(() => checkHtml(level9, built));
+  assert.doesNotThrow(() => checkHtml(level6, built));
 
   // Missing file
   assert.throws(() => checkHtml(null, built), BuildError);
@@ -61,6 +111,7 @@ test('semantic --check passes across zlib compression levels and catches stale b
   // Stale module body inside a packed block
   const staleBody = {
     segments: unpacked.segments,
+    assets: unpacked.assets,
     blocks: unpacked.blocks.map((b, i) => (i === 0 ? { ...b, body: b.body + '\n// stale' } : b)),
   };
   assert.throws(() => checkHtml(repack(staleBody), built), /contents differ/);
@@ -73,6 +124,7 @@ test('semantic --check passes across zlib compression levels and catches stale b
   const swapped = [parts[1], parts[0], ...parts.slice(2)].join('');
   const reordered = {
     segments: unpacked.segments,
+    assets: unpacked.assets,
     blocks: unpacked.blocks.map((b, i) => (i === multiIdx ? { ...b, body: swapped } : b)),
   };
   assert.throws(() => checkHtml(repack(reordered), built), /contents differ/);
@@ -80,6 +132,7 @@ test('semantic --check passes across zlib compression levels and catches stale b
   // Wrong block kind (shared vs client)
   const flippedKind = {
     segments: unpacked.segments,
+    assets: unpacked.assets,
     blocks: unpacked.blocks.map((b, i) => (i === 0 ? { ...b, kind: b.kind === 'shared' ? 'client' : 'shared' } : b)),
   };
   assert.throws(() => checkHtml(repack(flippedKind), built), /expected/);
@@ -87,6 +140,7 @@ test('semantic --check passes across zlib compression levels and catches stale b
   // Missing packed block
   const missingBlock = {
     segments: [unpacked.segments[0], ...unpacked.segments.slice(2)],
+    assets: unpacked.assets,
     blocks: unpacked.blocks.slice(1),
   };
   assert.throws(() => checkHtml(repack(missingBlock), built), /packed blocks/);
@@ -103,12 +157,23 @@ test('semantic --check passes across zlib compression levels and catches stale b
   const staleServer = built.html.replace('id=alpenglow-server>\n', 'id=alpenglow-server>\n// stale server\n');
   assert.throws(() => checkHtml(staleServer, built), /template, bootstrap, or server block differs/);
 
-  // Corrupt payload
+  // Corrupt payloads
   const corrupt = built.html.replace(
     /<script type=text\/plain data-ag=(shared|client)>[^<]+<\/script>/,
-    '<script type=text/plain data-ag=$1>not-valid-base64!!!</script>',
+    '<script type=text/plain data-ag=$1>not deflate at all</script>',
   );
-  assert.throws(() => checkHtml(corrupt, built), /valid base64/);
+  assert.throws(() => checkHtml(corrupt, built), /failed to inflate/);
+  const badText = built.html.replace(
+    /<script type=text\/plain data-ag=(shared|client)>[^<]+<\/script>/,
+    '<script type=text/plain data-ag=$1>\u0300</script>',
+  );
+  assert.throws(() => checkHtml(badText, built), /not valid packed text/);
+
+  // Stale, missing and extra assets
+  const staleAsset = { ...unpacked, assets: unpacked.assets.map((a, i) => (i === 0 ? { ...a, bytes: Buffer.concat([a.bytes, Buffer.from([1])]) } : a)) };
+  assert.throws(() => checkHtml(repack(staleAsset), built), /asset .* differs/);
+  const missingAsset = { ...unpacked, segments: [...unpacked.segments.slice(0, -2), unpacked.segments.at(-1)], assets: unpacked.assets.slice(0, -1) };
+  assert.throws(() => checkHtml(repack(missingAsset), built), /assets .*expected/);
 
   // End-to-end CLI --check with temp file (level 1 passes, stale fails with exit code 1)
   const dir = mkdtempSync(path.join(tmpdir(), 'alpenglow-pack-'));

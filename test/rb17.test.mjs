@@ -5,8 +5,8 @@ import { Car, makeRenderState } from '../src/sim/vehicle.js';
 import { buildRB17Car } from '../src/world/cars/rb17.js';
 import { ZONE } from '../src/world/carslot.js';
 
-test('RB17 full build produces non-empty finite geometry with unit normals and valid articulations', () => {
-  const model = buildRB17Car();
+test('RB17 full build produces non-empty finite geometry with unit normals and valid articulations', async () => {
+  const model = await buildRB17Car();
   for (const [name, mesh] of [
     ['body', model.body], ['lampCovers', model.lampCovers], ['glazing', model.glazing],
     ['wheel', model.wheel], ['wheelRear', model.wheelRear],
@@ -25,8 +25,8 @@ test('RB17 full build produces non-empty finite geometry with unit normals and v
   }
 });
 
-test('RB17 rear safety light has its own lens and follows track conditions', () => {
-  const model = buildRB17Car({ sections: ['rear'] });
+test('RB17 rear safety light has its own lens and follows track conditions', async () => {
+  const model = await buildRB17Car({ sections: ['rear'] });
   const { positions, zones, parts } = model.body;
   const stations = new Set();
   let nearestLens = Infinity, loopTop = -Infinity, lensBottom = Infinity;

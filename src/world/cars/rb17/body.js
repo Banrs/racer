@@ -17,7 +17,7 @@ const STYLES = [
   { r: 0.0036, depth: 0.022 }, // wheel arch
   { r: 0.0003, depth: 0.004 }, // open mouth: it runs out onto the bead (sideCarbon.js)
   { r: 0.0012, depth: 0.010 }, // lamp aperture
-  { r: 0.0060, depth: 0.030, turn: 2.1, segs: 8 }, // rolled leading edge of the rear fender
+  null, // 9: unused (no outline carries it)
   { r: 0.0020, depth: 0.012 }, // hem
   null,
   { r: 0.0034, depth: 0.007, turn: 2.6, fade: 0.032 }, // overhanging lip of a louvre
@@ -37,30 +37,37 @@ function panels() {
 }
 const panelSurface = (name) => panels()[name].surface;
 
-// Surface point of a panel over a plan position. The upper panels run straight along s in their first parameter.
+// Surface frame of a panel over a plan position: Newton on (s, w) from the nearest of a grid of seeds (nu x nv over
+// the domain, kept where keep(frame) holds). The upper panels run straight along s in their first parameter.
+// Seed lists are cached per panel and per grid array, so pass a constant grid and its own keep.
 const seeds = new Map();
-function seedGrid(name) {
-  if (!seeds.has(name)) {
-    const surf = panels()[name].surface, [u0, u1, v0, v1] = surf.domain, grid = [];
-    for (const u of linspace(u0, u1, 64)) for (const v of linspace(v0, v1, 28)) {
+const SKIN_GRID = [64, 28], UPWARD = (f) => f.n[2] > 0.12;
+function seedList(name, grid, keep) {
+  let byGrid = seeds.get(name);
+  if (!byGrid) seeds.set(name, byGrid = new Map());
+  let list = byGrid.get(grid);
+  if (!list) {
+    const surf = panels()[name].surface, [u0, u1, v0, v1] = surf.domain;
+    list = [];
+    for (const u of linspace(u0, u1, grid[0])) for (const v of linspace(v0, v1, grid[1])) {
       const f = surf.frame(u, v);
-      if (f.n[2] > 0.12) grid.push([u, v, f.p[0], f.p[1]]);
+      if (keep(f)) list.push([u, v, f.p[0], f.p[1]]);
     }
-    seeds.set(name, grid);
+    byGrid.set(grid, list);
   }
-  return seeds.get(name);
+  return list;
 }
-function over(name, s, w) {
+function projectOnPanel(name, s, w, grid = SKIN_GRID, keep = UPWARD, tol = 1e-7) {
   const surf = panels()[name].surface, [u0, u1, v0, v1] = surf.domain;
   let best = null, bd = Infinity;
-  for (const g of seedGrid(name)) {
+  for (const g of seedList(name, grid, keep)) {
     const d = (g[2] - s) ** 2 + (g[3] - w) ** 2;
     if (d < bd) { bd = d; best = g; }
   }
   let [u, v] = best, f = surf.frame(u, v);
   for (let k = 0; k < 8; k++) {
     const ds = s - f.p[0], dw = w - f.p[1];
-    if (Math.abs(ds) + Math.abs(dw) < 1e-7) break;
+    if (Math.abs(ds) + Math.abs(dw) < tol) break;
     const det = f.su[0] * f.sv[1] - f.su[1] * f.sv[0];
     if (Math.abs(det) < 1e-9) break;
     u = clamp(u + (ds * f.sv[1] - dw * f.sv[0]) / det, u0, u1);
@@ -69,8 +76,9 @@ function over(name, s, w) {
   }
   return f;
 }
+const over = (name, s, w) => projectOnPanel(name, s, w);
 
-// Lazy boundary splines (avoids boot-time spline construction when RB17 is not selected).
+// Lazy: no spline work at module import (tests, tools and the server import graph).
 let _limits = null;
 const limits = () => _limits ??= {
   bonnet: pchipPts([[-2.56, 0.20], [-2.50, 0.354], [-2.40, 0.585], [-2.30, 0.766], [-2.20, 0.870], [-2.10, 0.912],
@@ -113,8 +121,14 @@ function addSkins(mesh) {
   for (const [name, panel] of Object.entries(panels())) {
     // c_: the pod's skin carries on bare past its paint line; t_: dark hollows behind the louvres
     const zone = name.startsWith('c_') ? ZONE.CARBON : name.startsWith('t_') ? ZONE.TRIM : ZONE.PAINT;
-    emitPanel(mesh, panel, { zone, innerZone: zone, styles: STYLES, aoAt: zone === ZONE.TRIM ? () => 0.06 : null });
+    emitPanel(mesh, panel, { zone, styles: STYLES, aoAt: zone === ZONE.TRIM ? () => 0.06 : null });
   }
 }
 
-export { loadPanels, addSkins, panelSurface, panelHeight, topFrame, skinHeight, wheelCover };
+// Drops the decoded nets and lookup caches once the car is built (the app builds it once).
+function resetBodyCaches() {
+  netBytes = _panels = _limits = null;
+  seeds.clear();
+}
+
+export { loadPanels, addSkins, panelSurface, panelHeight, projectOnPanel, topFrame, skinHeight, wheelCover, resetBodyCaches };

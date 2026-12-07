@@ -6,12 +6,17 @@
 // Per section: triangle count, degenerate triangles, bad normals, triangles wound against their vertex normals,
 // and a clipping check: vertices of inner parts (carbon, glass, lamps, metal) that sit just outside the painted skin
 // when seen from above, from the side or from the front. --strict exits 1 on any defect.
+// CarMesh.build() drops zero-area triangles and winds each triangle to its vertex normals, so 'degen' and 'flipped'
+// only catch what happens after the build. Two columns see through that: 'opposed' counts vertices whose normal points
+// against the face of an incident triangle (folded geometry), 'zeroN' the normals CarMesh.v had to replace. Both are
+// listed, not counted as defects.
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..', '..');
 const { buildRB17Car } = await import(pathToFileURL(join(ROOT, 'src', 'world', 'cars', 'rb17.js')).href);
 const { ZONE } = await import(pathToFileURL(join(ROOT, 'src', 'world', 'carslot.js')).href);
+const { CarMesh } = await import(pathToFileURL(join(ROOT, 'src', 'world', 'cars', 'rb17', 'cad.js')).href);
 const ZONE_NAME = Object.fromEntries(Object.entries(ZONE).map(([k, v]) => [v, k]));
 
 const argv = process.argv.slice(2);
@@ -124,6 +129,19 @@ function basic(mesh) {
   return r;
 }
 
+// Vertices whose normal has a negative dot product with the face normal of an incident triangle.
+function opposed(mesh) {
+  const P = mesh.positions, N = mesh.normals, I = mesh.indices, bad = new Set();
+  for (let t = 0; t < I.length; t += 3) {
+    const a = I[t] * 3, b = I[t + 1] * 3, c = I[t + 2] * 3;
+    const ux = P[b] - P[a], uy = P[b + 1] - P[a + 1], uz = P[b + 2] - P[a + 2];
+    const vx = P[c] - P[a], vy = P[c + 1] - P[a + 1], vz = P[c + 2] - P[a + 2];
+    const nx = uy * vz - uz * vy, ny = uz * vx - ux * vz, nz = ux * vy - uy * vx;
+    for (const k of [a, b, c]) if (nx * N[k] + ny * N[k + 1] + nz * N[k + 2] < 0) bad.add(k / 3);
+  }
+  return [...bad];
+}
+
 function where(mesh, tri) {
   const P = mesh.positions, I = mesh.indices, a = I[tri * 3] * 3;
   return `s=${P[a + 2].toFixed(3)} w=${P[a].toFixed(3)} h=${P[a + 1].toFixed(3)} ${ZONE_NAME[mesh.zones[I[tri * 3]]]}`;
@@ -142,7 +160,8 @@ function clusters(list) {
 }
 
 const t0 = Date.now();
-const full = carFrame((await buildRB17Car({ sections })).body);
+const fullCar = await buildRB17Car({ sections, keepCaches: true });
+const full = carFrame(fullCar.body);
 const skins = [
   ['above', paintMap(full, 2, 1)],
   ['right', paintMap(full, 1, 1)],
@@ -151,23 +170,28 @@ const skins = [
 ];
 
 let defects = 0, bodyTris = 0;
-console.log('section      tris    verts   degen  badN  flipped  pokes(above/right/left/front)');
+const row = (name, b, extra) => `${name.padEnd(11)} ${String(b.tris).padStart(6)} ${String(b.verts).padStart(8)} ${String(b.degen.length).padStart(7)} ${String(b.badN.length).padStart(5)} ${String(b.flipped.length).padStart(8)} ${String(b.opposed.length).padStart(8)} ${String(b.zeroN).padStart(6)}  ${extra}`;
+console.log('section      tris    verts   degen  badN  flipped  opposed  zeroN  pokes(above/right/left/front)');
 for (const name of sections) {
   let car;
-  try { car = await buildRB17Car({ sections: [name] }); } catch (err) { console.log(`${name.padEnd(11)} FAILED: ${err.message}`); defects++; continue; }
+  const zero0 = CarMesh.badNormals;
+  try { car = await buildRB17Car({ sections: [name], keepCaches: true }); } catch (err) { console.log(`${name.padEnd(11)} FAILED: ${err.message}`); defects++; continue; }
   if (!car.body.indices.length) continue;
-  const mesh = carFrame(car.body), b = basic(mesh);
+  const mesh = carFrame(car.body), b = { ...basic(mesh), opposed: opposed(mesh), zeroN: CarMesh.badNormals - zero0 };
   const pk = skins.map(([, pm]) => pokes(mesh, pm).filter((p) => !EXPECTED.some((e) => e.in(p))));
   bodyTris += b.tris;
   // From above is the check that counts: nothing but paint may show over the painted skin. From the sides and the
   // front the map also sees inner parts through the wheel openings and the intake, so those are listed, not counted.
   defects += b.degen.length + b.badN.length + b.flipped.length + pk[0].length;
-  console.log(`${name.padEnd(11)} ${String(b.tris).padStart(6)} ${String(b.verts).padStart(8)} ${String(b.degen.length).padStart(7)} ${String(b.badN.length).padStart(5)} ${String(b.flipped.length).padStart(8)}  ${pk.map((l) => l.length).join(' / ')}`);
+  console.log(row(name, b, pk.map((l) => l.length).join(' / ')));
   if (verbose) {
     console.log(`    zones: ${Object.entries(b.zones).map(([k, v]) => `${k} ${v}`).join(', ')}`);
     for (const t of b.degen.slice(0, 12)) console.log(`    degenerate tri ${t}: ${where(mesh, t)}`);
     for (const t of b.flipped.slice(0, 12)) console.log(`    flipped tri ${t}: ${where(mesh, t)}`);
     for (const i of b.badN.slice(0, 12)) console.log(`    bad normal vertex ${i}: s=${mesh.car[i * 3].toFixed(3)} w=${mesh.car[i * 3 + 1].toFixed(3)} h=${mesh.car[i * 3 + 2].toFixed(3)}`);
+    for (const c of clusters(b.opposed.map((i) => ({ s: mesh.car[i * 3], w: mesh.car[i * 3 + 1], h: mesh.car[i * 3 + 2], d: 0, zone: mesh.zones[i] }))).slice(0, 10)) {
+      console.log(`    opposed ${String(c.n).padStart(4)} verts near s=${c.s.toFixed(2)} w=${c.w.toFixed(2)} h=${c.h.toFixed(2)} ${ZONE_NAME[c.zone]}`);
+    }
     pk.forEach((list, k) => {
       for (const c of clusters(list).slice(0, 10)) {
         console.log(`    poke ${skins[k][0].padEnd(5)} ${String(c.n).padStart(4)} verts, up to ${(c.d * 1000).toFixed(1)} mm, near s=${c.s.toFixed(2)} w=${c.w.toFixed(2)} h=${c.h.toFixed(2)} ${ZONE_NAME[c.zone]}`);
@@ -176,14 +200,13 @@ for (const name of sections) {
   }
 }
 
-const car = await buildRB17Car({ sections });
 const tri = (m) => m.indices.length / 3;
-const wheelTris = 2 * tri(car.wheel) + 2 * tri(car.wheelRear);
-for (const [name, mesh] of [['wheel front', car.wheel], ['wheel rear', car.wheelRear]]) {
+const wheelTris = 2 * tri(fullCar.wheel) + 2 * tri(fullCar.wheelRear);
+for (const [name, mesh] of [['wheel front', fullCar.wheel], ['wheel rear', fullCar.wheelRear]]) {
   if (!mesh.indices.length) continue;
-  const b = basic(mesh);
+  const b = { ...basic(mesh), opposed: opposed(mesh), zeroN: '-' };
   defects += b.degen.length + b.badN.length + b.flipped.length;
-  console.log(`${name.padEnd(11)} ${String(b.tris).padStart(6)} ${String(b.verts).padStart(8)} ${String(b.degen.length).padStart(7)} ${String(b.badN.length).padStart(5)} ${String(b.flipped.length).padStart(8)}  (x2)`);
+  console.log(row(name, b, '(x2)'));
 }
 console.log(`body ${bodyTris.toLocaleString('en')} + wheels ${wheelTris.toLocaleString('en')} = ${(bodyTris + wheelTris).toLocaleString('en')} triangles, ${defects} defects, ${Date.now() - t0} ms`);
 if (flag('--strict') && defects) process.exit(1);

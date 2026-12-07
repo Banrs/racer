@@ -3,14 +3,14 @@
 import { CarMesh } from './rb17/cad.js';
 import { PKG } from './rb17/package.js';
 import { buildFrontWheel, buildRearWheel, addWheelhouseAndBrakes } from './rb17/wheels.js';
-import { addSkins, loadPanels } from './rb17/body.js';
+import { addSkins, loadPanels, resetBodyCaches } from './rb17/body.js';
 import { addForebody } from './rb17/forebody.js';
-import { addLampCovers } from './rb17/lamps.js';
+import { addLampCovers, resetLampCaches } from './rb17/lamps.js';
 import { addGreenhouse } from './rb17/greenhouse.js';
 import { addSuspension } from './rb17/suspension.js';
 import { addCockpit } from './rb17/cockpit.js';
 import { addSideCarbon, addLiners } from './rb17/sideCarbon.js';
-import { addRear, RAIN_LENS } from './rb17/rear.js';
+import { addRear, RAIN_LENS, resetRearCaches } from './rb17/rear.js';
 import { REAR_WING_PIVOT } from './rb17/tailWing.js';
 
 const RB17_META = {
@@ -23,7 +23,8 @@ const RB17_META = {
   pattern: 5,
 };
 
-// Build Alpenglow suspension slide/steer articulations from SUSP_PTS hardpoints
+// Rig: front flap/rear flap hinges, steering wheel, upright heave/steer and suspension shear slides from the tub
+// (|w| 0.20) to the uprights (|w| 0.74)
 function buildArticulations(cockpitAnchors) {
   const P = PKG.PART;
   const toModel = (p, side = 1) => [p[1] * side, p[2], p[0]];
@@ -31,8 +32,8 @@ function buildArticulations(cockpitAnchors) {
     // Active rear wing trailing flap + airbrake (part 1)
     { part: P.REAR_FLAP, channel: 'rearWing', pivot: REAR_WING_PIVOT, axis: [1, 0, 0], angle: [0.16, 0] },
     { part: P.REAR_FLAP, channel: 'airBrake', pivot: REAR_WING_PIVOT, axis: [1, 0, 0], angle: [0, -0.52] },
-    // Active front wing upper gull flap (part 3)
-    { part: P.FRONT_FLAP, channel: 'frontFlap', pivot: [0, 0.145, -2.24], axis: [1, 0, 0], angle: [-0.14, 0] },
+    // Active front wing upper gull flap (part 3): modelled at maximum attack, it flattens (trailing edge down) when trimmed
+    { part: P.FRONT_FLAP, channel: 'frontFlap', pivot: [0, 0.145, -2.24], axis: [1, 0, 0], angle: [0.14, 0] },
   ];
   if (cockpitAnchors) {
     arts.push({
@@ -59,6 +60,8 @@ function buildArticulations(cockpitAnchors) {
   return arts;
 }
 
+// opts.sections: subset of sections to build (default all). opts.keepCaches keeps the panel and skin lookup caches
+// for another build (tools that build section by section); by default they are dropped, since the app builds once.
 async function buildRB17Car(opts = {}) {
   await loadPanels();
   const sec = opts.sections ? new Set(opts.sections) : null;
@@ -80,6 +83,7 @@ async function buildRB17Car(opts = {}) {
 
   const wheel = want('wheels') ? buildFrontWheel() : new CarMesh().build();
   const wheelRear = want('wheels') ? buildRearWheel() : new CarMesh().build();
+  if (!opts.keepCaches) { resetBodyCaches(); resetLampCaches(); resetRearCaches(); }
 
   const dims = {
     useForPhysics: true,

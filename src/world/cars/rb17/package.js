@@ -18,13 +18,11 @@ const PKG = {
   // 004, 006, 007), the bulge of the tyres to 1.068 (001) and 1.065 (005).
   trackF: 1.764,
   trackR: 1.744,
-  halfTrackF: 0.882,
-  halfTrackR: 0.872,
+  halfTrackF: 1.764 / 2,
+  halfTrackR: 1.744 / 2,
 
   tyreF: {
     radius: 0.355,        // 710 mm OD
-    loadedH: 0.352,       // static loaded axle height (3 mm contact deflection)
-    treadHalfW: 0.1575,   // 315 mm tread width
     sectionHalfW: 0.186,  // sidewall to sidewall
     rimBeadR: 0.2286,     // 18 inch = 457.2 mm bead seat
     rimFlangeR: 0.250,    // 500 mm external carbon rim flange OD
@@ -32,8 +30,6 @@ const PKG = {
   },
   tyreR: {
     radius: 0.365,        // 730 mm OD
-    loadedH: 0.362,       // static loaded axle height
-    treadHalfW: 0.170,    // 340 mm tread width
     sectionHalfW: 0.1925, // sidewall to sidewall
     rimBeadR: 0.2286,     // 18 inch bead seat
     rimFlangeR: 0.252,    // 504 mm external carbon rim flange OD
@@ -41,18 +37,16 @@ const PKG = {
   },
 
   // Wheelhouse arch openings (in Car Frame s, h)
-  archF: { s: -1.575, h: 0.355, r: 0.376, rollR: 0.004 },
-  archR: { s: 1.575, h: 0.364, r: 0.386, rollR: 0.004 },
+  archF: { s: -1.575, h: 0.355 }, // its radius is frontArchRadius(theta)
+  archR: { s: 1.575, h: 0.364, r: 0.386 },
 
   // Brake discs (carbon-carbon) & suspension travel envelope for wheelhouse liners
   brakeF: { outerR: 0.186, innerR: 0.114, thick: 0.034, wOffset: 0.046 },
   brakeR: { outerR: 0.174, innerR: 0.106, thick: 0.032, wOffset: 0.044 },
   travel: { bumpF: 0.032, bumpR: 0.040, droop: 0.07, steerLock: 18 * Math.PI / 180 },
 
-  // Overall envelope (metres)
-  sNoseTip: -2.5486,
-  sFrontWingLE: -2.595,
-  sTailEnd: 2.438,
+  // Overall package envelope (metres): length runs from s = -2.595 (front wing) to 2.438 (tail). dims takes these;
+  // the built body reaches a little further (s -2.630 to 2.500, |w| up to 1.050).
   length: 5.033,
   width: 2.040,
   height: 1.100,
@@ -71,7 +65,7 @@ const PKG = {
 // ---- Shared Master Boundary Curves (0.000 mm seam guarantee across independent section modules) ----
 const FOREBODY_AFT_S = -0.88;
 
-// 1. Carbon greenhouse / roof hoop / engine coaming outer boundary: s in [GH_S0, +2.190] -> { w, h }
+// Carbon greenhouse / roof hoop / engine coaming outer boundary: s in [GH_S0, +2.190] -> { w, h }
 //    Shared by forebody (bonnet cowl), sidepod (door beltline), rear (haunch engine-cover split), and greenhouse!
 //    Its front is the wiper housing (photo 005): a tongue of carbon with a half-round nose at s = -1.918,
 //    46 mm wide a side there and widening to 64 mm before it flares into the windscreen's base.
@@ -121,7 +115,7 @@ function greenhouseEdge(s) {
 function greenhouseSpineH(s) { return pkgSp().ghSpineH.eval(clamp(s, GH_S0, GH_S1)); }
 function frontArchRadius(theta) { return pkgSp().frontOpeningRadius.eval(clamp(theta * 180 / Math.PI, -4, 180)); }
 
-// 6. Suspension pickup hardpoints (right side, Car Frame [s, w, h], scaled to 3.150 m)
+// Suspension pickup hardpoints (right side, Car Frame [s, w, h], scaled to 3.150 m)
 const SUSP_PTS = {
   front: {
     // Visible axes of the upper wishbone and track rod from 005 and 001.

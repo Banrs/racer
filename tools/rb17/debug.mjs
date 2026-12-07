@@ -1,9 +1,9 @@
 #!/usr/bin/env node
-// Loads a forebody/sidepod/rear module with its private names exposed, for probing construction curves and trims.
+// Loads any src/world/cars/rb17/<module>.js with extra private names exported, for probing construction curves and trims.
 //
 //   node tools/rb17/debug.mjs forebody "name1, name2" 'expression using those names'
 //
-// Example: node tools/rb17/debug.mjs package "frontOpeningRadius" "frontOpeningRadius.eval(90)"
+// Example: node tools/rb17/debug.mjs package "pkgSp" "pkgSp().frontOpeningRadius.eval(90)"
 import { readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';

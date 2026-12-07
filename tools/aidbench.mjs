@@ -41,9 +41,9 @@ function straightAt() {
 const S0 = straightAt();
 
 function makeRace(cls, assists) {
-  const race = new Race({ track, carCount: 1, playerSlot: 0, skipFormationLap: true, models: [{ class: cls }], assists: { ...assists, autoGears: true, autoBoost: true } });
+  const race = new Race({ track, carCount: 1, playerSlot: 0, models: [{ class: cls }], assists: { ...assists, autoGears: true, autoBoost: true } });
   for (let i = 0; i < 40 * HZ && race.phase !== 'racing'; i++) { race.step(DT, { steer: 0, throttle: 0, brake: 0 }); race.clearEvents(); }
-  race.player.boostUnlimited = false; race.player.boostEnergy = 1;
+  race.player.boostEnergy = 1;
   return race;
 }
 

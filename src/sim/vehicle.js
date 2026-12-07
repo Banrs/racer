@@ -5,11 +5,13 @@
 import { clamp, saturate, smoothstep, lerp, quat, mulberry32 } from '../core/math.js';
 import { SURF } from '../world/track/track.js';
 import { G, AIR_DENSITY, RAD_TO_RPM, engineTorque, motorAxleTorque, brakePressureAt, brakePedalDemand, gearForSpeed, aeroHoldTrim, aeroClA, aeroCdA, aeroDownforce } from './params.js';
-import { SURFACE, makeTire, tireForce, tireMu, driveRatio, surfaceSink } from './tire.js';
+import { SURFACE, makeTire, tireForce, tireMu, driveLimit, surfaceSink } from './tire.js';
 import { applyAids } from './aids.js';
 
 const RPM = 1 / RAD_TO_RPM;      // rpm -> rad/s
 const KAPPA_MAX = 2.5, BETA_MAX = 3.0;
+// First-order move of x toward t (k per step) at most lim per step.
+const slew = (x, t, k, lim) => x + clamp((t - x) * k, -lim, lim);
 
 class Wheel {
   constructor(i, p) {
@@ -93,8 +95,6 @@ class Car {
     this.input = { steer: 0, keyboardSteer: false, throttle: 0, brake: 0, handbrake: 0, boost: null };
     this.assists = { abs: 2, tc: 2, sc: 1, steerHelp: 0, autoGears: true };
     this.allowReverse = false;
-    this.boostUnlimited = false;
-    this.gripScale = 1;
     this.boostEnergy = 1;
     // active aero actuators and their public, normalised state (see AERO CHANNELS at the top of src/world/carslot.js)
     this.aero = { trim: 0, frontFlap: 1, rearWing: 1, airBrake: 0, lowDrag: 0, straightMode: 0, downforce: 0 };
@@ -133,7 +133,7 @@ class Car {
     this._thr = 0; this._brk = 0; this._hb = 0; this._thrSlow = 0; this._popArmed = true; this._pops = 0; this._popT = 0; this._revT = 0;
     this.speed = Math.abs(speed); this.forwardSpeed = speed; this.lateralSpeed = 0;
     this.throttle = 0; this.brake = 0; this.steer = 0; this.steerAngle = 0; this._steerCmd = 0;
-    this.tcActive = false; this.absActive = false; this.scActive = false;
+    this.tcActive = false; this.absActive = false;
     this.kerbRumble = 0; this.offTrack = 0; this.airborne = false;
     this._bottomT = 0; this._scrapeT = 0;
   }
@@ -217,8 +217,12 @@ class Car {
     }
   }
 
-  // Automatic hybrid deployment (0..1 of map power): spends where L / (m u^3) beats a charge-dependent threshold,
-  // capped to the rear tyres' traction margin beyond full-throttle engine drive.
+  // Automatic hybrid deployment, the map shared by the AI and the human's Auto mode: the share of the map's power
+  // (scale x the motor's rating) to deploy now, 0..1. A joule spent at speed u raises it by dE / (m u), kept until the
+  // next braking point L m on: it saves dt ~ L dE / (m u^3). So the map spends where L / (m u^3) beats a threshold, and
+  // q = (1 - E) / E makes that threshold rise as the store empties: the charge settles where deployment matches
+  // harvest, with no reserve. Capped to what the rear tyres take beyond the engine's full-throttle drive (traction
+  // control's capacity estimate when it runs, else the tyres' straight-line peak).
   _autoDeploy(scale = 1) {
     const E = this.boostEnergy;
     if (!(E > 0)) return 0;
@@ -226,15 +230,12 @@ class Car {
     if (!(cap > 0)) {
       const W = this.wheels, mean = 0.5 * (Math.max(0, W[2].load) + Math.max(0, W[3].load));
       cap = 0;
-      for (let i = 2; i < 4; i++) {
-        const w = W[i]; if (!(w.load > 0)) continue;
-        cap += tireMu(this.tire, w.load) * SURFACE[w.surface].mu * w.gripScale * this.gripScale * driveRatio(this.tire, mean) * w.load;
-      }
+      for (let i = 2; i < 4; i++) if (W[i].load > 0) cap += driveLimit(this.tire, W[i], mean);
     }
     const motor = scale * this._driveDemand(0, 1);
     const room = motor > 0 ? saturate((0.97 * cap - this._driveDemand(1, 0)) / motor) : 0;
-    const traction = Math.min(room, smoothstep(0.7, 0.9, this.tcF ?? 1));
-    if (!this.line || this.s === undefined) return traction;
+    const traction = Math.min(room, smoothstep(0.7, 0.9, this.tcF));
+    if (!this.line) return traction;
     const q = (1 - E) / E, threshold = this.p.deploy.value * q * q;
     if (!(threshold > 0)) return traction;
     const u = Math.max(this.forwardSpeed, 20);
@@ -269,9 +270,8 @@ class Car {
     const hold = aeroHoldTrim(p, au, this._rideK);
     const trimT = Math.max(hold, ldT * X.lowDragTrim);
     const k = 1 - Math.exp(-dt / X.tau), lim = X.rate * dt;
-    const mv = (x, t) => x + clamp((t - x) * k, -lim, lim);
-    ae.trim = mv(ae.trim, trimT);
-    ae.airBrake = mv(ae.airBrake, abT);
+    ae.trim = slew(ae.trim, trimT, k, lim);
+    ae.airBrake = slew(ae.airBrake, abT, k, lim);
     ae.lowDrag = saturate((ae.trim - hold) / Math.max(1e-3, 1 - hold)) * (ldT || ae.lowDrag > 0.01 ? 1 : 0);
     ae.straightMode = ldT && X.lowDragTrim > 0 ? 1 : 0;
     ae.frontFlap = ae.rearWing = 1 - ae.trim;
@@ -373,6 +373,7 @@ class Car {
       if (A.autoGears) { const t = thr; thr = Math.min(brk, p.reverseThrottle); brk = t; }
       else thr = Math.min(thr, p.reverseThrottle);
     }
+    const pedalBrk = brk;                                            // (published: the hold below is the car's own)
     if (au < 0.5 && thr < 0.03) brk = Math.max(brk, 0.3);            // hold at rest
     const dir = this.gear < 0 ? -1 : 1;
 
@@ -404,7 +405,7 @@ class Car {
       if (req !== 0) this._startShift(req);
     }
 
-    // Deployment. The automatic map (energy.js) spends the store at full throttle where a joule buys the most lap time.
+    // Deployment. The automatic map (_autoDeploy) spends the store at full throttle where a joule buys the most lap time.
     // F1: its nominal 100 kW (autoBoostPower) always runs on the map. The 100 kW push-to-pass on top is the driver's:
     // Overtake (Shift, toggled) by hand on the Manual setting, or on Auto (always for the AI) the map uses it too, to
     // the full 200 kW; Overtake still forces it on anywhere and can empty the store.
@@ -412,13 +413,13 @@ class Car {
     const f1 = p.carClass === 'f1', autoMode = A.autoBoost !== false;
     this.overtakeEligible = f1 && (!this.ai || this.ai.mode === 'race');
     const manual = (!f1 || this.overtakeEligible) && !!inp.boost;
-    const hasCharge = this.boostUnlimited || this.boostEnergy > 0;
+    const hasCharge = this.boostEnergy > 0;
     const deploy = this.gear > 0 && (manual || autoMode || p.autoBoostPower > 0) && thr > 0 && brk < 0.03 && !hb && hasCharge;
     const mapScale = !autoMode && p.autoBoostPower > 0 ? p.autoBoostPower / p.boostPower : 1;   // the map's share
     let demand = 0;
     if (deploy && !(f1 && p.partThrottleHarvest && thr < 0.9)) {      // F1 part throttle: harvesting, not deploying
       if (manual) demand = thr;
-      else if (thr >= 0.9) demand = thr * mapScale * (this.boostUnlimited ? 1 : this._autoDeploy(mapScale));
+      else if (thr >= 0.9) demand = thr * mapScale * this._autoDeploy(mapScale);
     }
     if (deploy) {
       this.boostLevel += (demand - this.boostLevel) * E.k12;
@@ -439,7 +440,7 @@ class Car {
     }
 
     this._thr = thr; this._brk = brk; this._hb = hb;
-    this.throttle = thr; this.brake = brk;
+    this.throttle = thr; this.brake = pedalBrk;
   }
 
   // fwd / up / right, the world angular velocity, speed and the wheel centres, from the pose and body rates
@@ -582,7 +583,7 @@ class Car {
       let kappa = clamp(w.kappa * Ex + sx * Gx, -KAPPA_MAX, KAPPA_MAX);
       let beta = clamp(w.beta * Ey + sy * Gy, -BETA_MAX, BETA_MAX);
       w.kappa = kappa; w.beta = beta;
-      tireForce(T, kappa, beta, load, sp.mu * w.gripScale * this.gripScale, sp.slip, tf, w.front ? load : rearMean);
+      tireForce(T, kappa, beta, load, sp.mu * w.gripScale, sp.slip, tf, w.front ? load : rearMean);
       const ce = sp.cornerEase || 1;                       // extra cornering grip on loose surfaces (tire.js)
       let Fl = tf.fx, Fs = tf.fy * ce, cdw = 0;
       const cs = Math.sqrt(vl * vl + vs * vs);
@@ -676,7 +677,7 @@ class Car {
       // and a hybrid with part-throttle harvesting turns it into charge through the MGU-K (energy store permitting)
       this._iceSpare = locked && gear > 0 ? Math.max(0, (1 - thr) * full) * engW : 0;
     } else this._iceSpare = 0;
-    const powerBudget = this.boostUnlimited ? p.boostPower : Math.min(p.boostPower, Math.max(0, this.boostEnergy) * p.boostCapacity / dt);
+    const powerBudget = Math.min(p.boostPower, Math.max(0, this.boostEnergy) * p.boostCapacity / dt);
     const electric = this.boostLevel * this.tcF * this.scCut * motorAxleTorque(p, axle, powerBudget);
     const reverseDrive = gear < 0 && !shifting;
     const motorDrive = gear > 0 && this.pendingGear > 0 ? electric : 0;
@@ -685,7 +686,7 @@ class Car {
     if (p.carClass === 'f1') {
       this.overtake = !this.overtakeEligible ? 0 : this.input.boost && this.motorPower > 1000 && gear > 0 ? 2 : 1;
     }
-    if (!this.boostUnlimited) this.boostEnergy = Math.max(0, this.boostEnergy - this.motorPower * dt / p.boostCapacity);
+    this.boostEnergy = Math.max(0, this.boostEnergy - this.motorPower * dt / p.boostCapacity);
     // Lift-off regeneration: off both pedals the motor harvests against the rear axle, as a hybrid's coast map
     // does. Eased in and out, faded away at low speed, backed off (like the engine braking above) when it starts
     // to drag the rear tyres towards their slip peak, and absent once the store is full.
@@ -965,21 +966,26 @@ class Car {
     this.angVel[1] += dwy;
   }
 
+  // Any wheel on the track surface (inside its edges).
+  _onTrack() {
+    const W = this.wheels;
+    return W[0].surf.edge <= 0 || W[1].surf.edge <= 0 || W[2].surf.edge <= 0 || W[3].surf.edge <= 0;
+  }
+
   _wetSafetyLight() {
-    return this.p.tire.mu / this.p.dryTireMu * this.gripScale < 0.95;
+    return this.p.tire.mu / this.p.dryTireMu < 0.95;
   }
 
   // F1 rear safety lights (FIA C14.3 / B1.5.5). The main light and both endplate LEDs show
-  // one state. Steady: wet tyres/conditions, below 20 km/h on track, pit limiter. The energy patterns are about
-  // the car slowing unexpectedly at FULL THROTTLE, so they only run with the pedal flat: rapid flashing while the
-  // MGU-K recharges (superclipping), two flashes when it neither deploys nor recharges, one flash when it deploys
-  // less than currently permitted (the 100 kW nominal map, or 200 kW with Overtake). Off otherwise, including
-  // lifting and braking. A new energy state must persist for 0.3 s before the light changes (no flicker from the
-  // throttle/shift transients), and a flash pattern keeps running at least one full cycle.
+  // one state. Steady (lamp 1): wet tyres/conditions, below 20 km/h on track, pit limiter. The energy patterns are
+  // about the car slowing unexpectedly at FULL THROTTLE, so they only run with the pedal flat: two flashes (4) when the
+  // MGU-K is not deploying, one flash (3) when it deploys less than currently permitted (the 100 kW nominal map, or
+  // 200 kW with Overtake). Off (0) otherwise, including lifting and braking. A new energy state must persist for 0.3 s
+  // before the light changes (no flicker from the throttle/shift transients), and a flash pattern keeps running at
+  // least one full cycle.
   _rearLights(dt, gear) {
     const p = this.p;
-    const onTrack = this.wheels.some(wheel => wheel.surf.edge <= 0);
-    const slow = !this.startPhase && onTrack && this.speed < 20 / 3.6;
+    const slow = !this.startPhase && this._onTrack() && this.speed < 20 / 3.6;
     let want = 0;
     if (this._wetSafetyLight() || slow) want = 1;
     else if (gear > 0 && this.input.throttle > 0.95 && this._brk < 0.02 && this.shiftTimer <= 0) {
@@ -1033,8 +1039,7 @@ class Car {
     if (this.p.carClass === 'f1') {
       out.mode = ae.straightMode;
       out.overtake = this.overtake;
-      const onTrack = this.wheels.some(wheel => wheel.surf.edge <= 0);
-      const slow = onTrack && this.speed < 20 / 3.6;
+      const slow = this._onTrack() && this.speed < 20 / 3.6;
       const starting = !!this.startPhase || this.ai?.mode === 'formation';
       const spun = this.speed > 20 / 3.6 && (this.wrongWay || Math.abs(this.lateralSpeed) > Math.abs(this.forwardSpeed));
       out.hazard = Number(spun || (slow && !starting));

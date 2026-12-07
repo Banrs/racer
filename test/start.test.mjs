@@ -16,7 +16,7 @@ const sound = (race) => race.cars.every((c) => c.pos.every(Number.isFinite) && N
 test('the default start follows the class; an F1 field never takes a Le Mans start', () => {
   assert.equal(field('f1').start, 'standing');
   assert.equal(field('lmh').start, 'rolling');
-  assert.equal(field('f1', { skipFormationLap: false }).start, 'formation');
+  assert.equal(field('lmh', { start: 'bogus' }).start, 'rolling');
   assert.equal(field('f1', { start: 'lemans' }).start, 'standing');
   assert.equal(field('lmh', { start: 'lemans' }).start, 'lemans');
 });
@@ -82,4 +82,32 @@ test('lemans: each door opens as its driver arrives and is shut again before the
   assert.ok(late.every((d) => d === 0), 'every door is shut when the car is free to go');
   const rolling = field('lmh', { start: 'rolling' });
   assert.ok(rolling.cars.every((c) => rolling.doorOpen(c) === 0), 'no boarding outside a Le Mans start');
+});
+
+// A solo Le Mans start with the player in slot 0 (4 cars).
+const lemansSolo = () => new Race({ track, carCount: 4, playerSlot: 0, models: Array(4).fill({ class: 'lmh' }), start: 'lemans' });
+
+test('lemans: a respawn while the driver is on foot is refused', () => {
+  const race = lemansSolo(), pl = race.player;
+  for (let f = 0; f < 10 * 60 && race.phase !== 'racing'; f++) { race.step(1 / 60, null); race.clearEvents(); }
+  assert.equal(race.phase, 'racing');
+  const state = pl.runner.state, pos = [...pl.pos];
+  const done = race.respawnPlayer();
+  assert.equal(pl.runner.state, state);
+  assert.deepEqual([...pl.pos], pos, 'the car stays in its place');
+  assert.equal(done, false);
+});
+
+test('lemans: a jump start just before the lights go out ends the session with no green', () => {
+  const race = lemansSolo(), phases = [];
+  let green = false;
+  for (let f = 0; f < 12 * 60 && race.phase !== 'finished'; f++) {
+    const go = race.phase === 'grid' && race._gridElapsed > race._lightsOut - 1;
+    race.step(1 / 60, go ? { throttle: 1, steer: 0, brake: 0 } : null);
+    for (const e of race.events) { if (e.type === 'phase') phases.push(e.phase); if (e.type === 'green') green = true; }
+    race.clearEvents();
+  }
+  assert.ok(race.player.disqualified);
+  assert.deepEqual(phases, ['finished']);
+  assert.ok(!green);
 });

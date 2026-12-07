@@ -4,8 +4,8 @@ import { gpu, shader, renderPipeline, buffer, vertexBuffer, texture, mipCount, s
 import { V, WGSL_VIEW, WGSL_COMMON, WGSL_GBUFFER, WGSL_FRAME_BINDINGS, frameBindGroupLayout, gbufferTargets, transparentTargets, DEPTH_READ, DEPTH_MAIN, depthShadow, shadowPrimitive, VERTEX_LAYOUT, MODEL, GBUFFER_FORMATS, DEPTH_FORMAT, WGSL_WET, MeshBuilder, uploadIndices } from './common.js';
 import { ZONE, AERO_CHANNELS, RIG_CHANNELS, driverHeadRig } from '../world/carslot.js';
 import { sphereInFrustum, clamp, saturate } from '../core/math.js';
-import { buildCarBlas, CAR_BLAS_LIMIT } from './rtscene.js';
-import { carLod, buildCarLods, wheelCylinder, LodFades } from './carlod.js';
+import { buildCarBlas } from './rtscene.js';
+import { carLod, buildModelLods, wheelCylinder, LodFades } from './carlod.js';
 import { MIRROR_RGB, MIRROR_RUNS } from './mirrors.js';
 import { wiperPeriod, wiperProfileWgsl } from './windscreen.js';
 
@@ -921,7 +921,9 @@ class Cars {
       // Keep each model's CPU geometry work in its own event-loop task during loading.
       if (idx > 0) await new Promise((resolve) => setTimeout(resolve, 0));
       const tag = m.id || String(idx);
-      const bodyLods = buildCarLods(m.body, Math.min(45000, CAR_BLAS_LIMIT));
+      const lods = m.lods ?? buildModelLods(m);         // (the RB17's come built from its worker)
+      delete m.lods;
+      const bodyLods = lods.body;
       // a closed cockpit's windscreen wiper, swung in the rain: its vertices take a part of their own
       const cabin = this._cabins[idx] = m.interiorCut ? cabinFromGlass(m) : null;
       const wiper = cabin?.glass ? findWiper(m, cabin.glass) : null;
@@ -934,8 +936,8 @@ class Cars {
         for (let l = 2; l >= 0; l--) if (bodyLods[l] === m.body) bodyLods[l] = own;
       }
       const body = uploadCarLods(bodyLods, `car-body-${tag}`);
-      const front = uploadCarLods(buildCarLods(m.wheel, 6500, 2400), `car-front-${tag}`);
-      const rear = m.wheelRear ? uploadCarLods(buildCarLods(m.wheelRear, 6500, 2400), `car-rear-${tag}`) : front;
+      const front = uploadCarLods(lods.front, `car-front-${tag}`);
+      const rear = lods.rear ? uploadCarLods(lods.rear, `car-rear-${tag}`) : front;
       const liveryImg = m.textures?.livery, detailImg = m.textures?.detail;
       const [mask, detail] = await Promise.all([
         liveryImg?.width ? carTexture(`car-livery-${tag}`, maskFormat, liveryImg) : defaultMask,

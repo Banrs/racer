@@ -386,4 +386,4 @@ fn ${name}(ro: vec3f, rd: vec3f, tMax: f32, root: u32, triBase: u32) -> RtHit {
   return hit;
 }`;
 
-export { RtScene, CAR_BLAS_LIMIT, buildCarBlas, WGSL_RT_COMMON, WGSL_WORLD, rtTraceWgsl };
+export { RtScene, buildCarBlas, WGSL_RT_COMMON, WGSL_WORLD, rtTraceWgsl };

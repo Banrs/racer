@@ -4,7 +4,8 @@ import { inflateRaw, readMeshIndices, readDeltaPlanes16 } from '../core/binary.j
 import { ZONE } from './carslot.js';
 import { CAR_FERRARI_SF26 } from './cars/ferrari_sf26.js';
 import { CAR_FERRARI_499P } from './cars/ferrari_499p.js';
-import { RB17_META, buildRB17Car } from './cars/rb17.js';
+import { RB17_META } from './cars/rb17.js';
+import { buildRB17 } from './cars/rb17worker.js';
 
 const embedded = [
   CAR_FERRARI_SF26,
@@ -133,7 +134,7 @@ async function decodeCar(car) {
 
 let cached;
 async function loadCarModels() {
-  cached ??= Promise.all([...embedded.map(decodeCar), buildRB17Car()]).catch(error => {
+  cached ??= Promise.all([...embedded.map(decodeCar), buildRB17()]).catch(error => {
     cached = undefined;
     throw error;
   });

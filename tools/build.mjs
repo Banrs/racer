@@ -11,10 +11,15 @@
 //   --check      build in memory and exit 1 if the file on disk differs semantically (ignoring raw deflate bytes)
 //
 // Code and assets are carried as printable text, base 85 (textBytes in src/core/binary.js): each run of modules is
-// deflated into a <script type=text/plain data-ag=client|shared> block, and each asset in src/assets/ that a module
-// names (as a quoted string, e.g. assetBytes('spa_heights.bin')) rides as it is in a <script type=text/plain
-// data-asset=name> block. Assets are compressed already (or not worth compressing), so they are not deflated again. In
-// the page, src/core/assets.js is replaced by a module that reads those blocks (once each) instead of the files.
+// deflated into a <script type=text/plain data-ag=KIND> block, and each asset in src/assets/ that a module names (as a
+// quoted string, e.g. assetBytes('spa_heights.bin')) rides as it is in a <script type=text/plain data-asset=name>
+// block. Assets are compressed already (or not worth compressing), so they are not deflated again. In the page,
+// src/core/assets.js is replaced by a module that reads those blocks (once each) instead of the files.
+//
+// The page runs every block. A block's kind says who else reads it: shared, the race server; car, the car worker (the
+// RB17 is built in a Web Worker, see src/world/cars/rb17worker.js); core, both; client, nobody. Each reader's modules
+// are closed under imports, so it takes whole blocks and none is repeated. In the page, src/core/worker.js is replaced
+// by a module that hands out the car worker's script, which the bootstrap assembles from the car and core blocks.
 //
 // The race server rides along in the same file (unless --single-player): server/server.mjs and the server modules
 // it imports, as an inert <script type=text/plain> block at the end. It does not repeat the game modules it shares
@@ -36,11 +41,13 @@ import { createHash } from 'node:crypto';
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const SRC = path.join(ROOT, 'src');
 const ASSETS = path.join(SRC, 'assets');
-const ASSET_MODULE = 'core/assets.js';                    // (replaced in the page: see GENERATED_ASSET_MODULE)
+const ASSET_MODULE = 'core/assets.js';                    // (replaced in the page: see GENERATED)
 const ENTRY = 'main.js';
 const PLACEHOLDER = '<!-- @game -->';
 const SERVER_ENTRY = '../server/server.mjs';              // (registry ids are relative to src/)
 const SERVER_TAG = '<script type=text/plain id=alpenglow-server>';
+const WORKER_ENTRY = 'world/cars/rb17worker.js';           // the car worker's module: the worker calls its serve()
+const KINDS = ['client', 'shared', 'car', 'core'];
 
 const IMPORT = /^import \{([^}]*)\} from '([^']+)';$/;
 const IMPORT_DEFAULT = /^import (\w+) from '(node:[^']+)';$/;
@@ -64,8 +71,12 @@ function bytesText(bytes) {
   return out.toString('latin1');
 }
 
-// The page's src/core/assets.js: the bootstrap (or the race server) provides __ASSET.
-const GENERATED_ASSET_MODULE = { deps: [], code: 'const assetBytes = (name) => __ASSET(name);\nreturn { assetBytes };\n' };
+// The modules the page replaces. core/assets.js: the bootstrap (or the race server) provides __ASSET. core/worker.js:
+// the bootstrap provides __WORKER, the car worker's script, let go once handed out.
+const GENERATED = {
+  [ASSET_MODULE]: { deps: [], code: 'const assetBytes = (name) => __ASSET(name);\nreturn { assetBytes };\n' },
+  'core/worker.js': { deps: [], code: 'const workerScript = () => { const script = __WORKER; __WORKER = null; return script; };\nreturn { workerScript };\n' },
+};
 
 // The registry id of an import specifier, relative to src/ (server modules: ../server/x.mjs).
 function resolve(from, spec) {
@@ -120,7 +131,7 @@ function build({ carassets, singlePlayer, level = 9 } = {}) {
     }
     const file = id === 'world/carassets.js' && carassets ? path.resolve(carassets) : path.join(SRC, id);
     if (!fs.existsSync(file)) throw new BuildError(`${chain.at(-1) ?? 'entry'}: cannot find ${id}`);
-    const mod = id === ASSET_MODULE ? GENERATED_ASSET_MODULE : transform(id, fs.readFileSync(file, 'utf8'));
+    const mod = GENERATED[id] ?? transform(id, fs.readFileSync(file, 'utf8'));
     modules.set(id, mod);
     for (const dep of mod.deps) visit(dep, [...chain, id]);
     order.push(id);
@@ -132,24 +143,38 @@ function build({ carassets, singlePlayer, level = 9 } = {}) {
       'url(data:font/woff2;base64,' + fs.readFileSync(path.join(SRC, file)).toString('base64') + ')');
   if (template.split(PLACEHOLDER).length !== 2) throw new BuildError(`src/index.html must contain ${PLACEHOLDER.trim()} once`);
   const server = singlePlayer ? null : serverModules(modules);
+  const worker = modules.has(WORKER_ENTRY) ? importClosure(modules, WORKER_ENTRY) : null;
+  const kindOf = (id) => {
+    const forServer = !!server?.shared.has(id), forWorker = !!worker?.has(id);
+    return forServer && forWorker ? 'core' : forServer ? 'shared' : forWorker ? 'car' : 'client';
+  };
+  // The car worker's modules come first, core then car, each in one block. Both readers' sets are closed under imports
+  // (so their intersection is): moving them ahead keeps every module after the ones it imports.
+  const rank = { core: 0, car: 1, shared: 2, client: 2 };
+  const packOrder = [0, 1, 2].flatMap((r) => order.filter((id) => rank[kindOf(id)] === r));
   const assets = usedAssets(order.map((id) => modules.get(id).code).join('\n'));
   // the build's version: a hash of all the code (game and server) and assets. Network players must have the same one.
   const hash = createHash('sha256');
-  for (const id of order) hash.update(modules.get(id).code);
+  for (const id of packOrder) hash.update(modules.get(id).code);
   for (const id of server?.order || []) hash.update(server.own.get(id).code);
   for (const { name, bytes } of assets) hash.update(name).update(bytes);
   const version = hash.digest('hex').slice(0, 10);
   const flags = `const __BUILD = '${version}';\n` + (singlePlayer ? 'const __SINGLE_PLAYER = true;\n' : '');
   // Preserve execution order. A standalone host can read the shared blocks without unpacking renderer assets.
   const rawBlocks = [];
-  for (const id of order) {
-    const kind = server?.shared.has(id) ? 'shared' : 'client';
+  for (const id of packOrder) {
+    const kind = kindOf(id);
     if (rawBlocks.at(-1)?.kind !== kind) rawBlocks.push({ kind, entries: [] });
     rawBlocks.at(-1).entries.push(`/* ==== ${id} ==== */\n__m["${id}"] = (() => {\n${modules.get(id).code}})();\n`);
   }
   const blocks = rawBlocks.map(({ kind, entries }) => ({ kind, body: entries.join('\n') }));
   const packed = packedBlocks(blocks, assets, level).join('\n');
-  const prologue = "(() => {\n'use strict';\n" + flags + 'const __ASSET = window.__agAsset;\ndelete window.__agAsset;\nconst __m = Object.create(null);';
+  const prologue = "(() => {\n'use strict';\n" + flags + 'const __ASSET = window.__agAsset;\ndelete window.__agAsset;\n'
+    + 'let __WORKER = window.__agWorker;\ndelete window.__agWorker;\nconst __m = Object.create(null);';
+  // The car worker's script around its blocks: no assets (it is sent the bytes it needs), then its entry's serve().
+  const workerPrologue = "'use strict';\n" + flags
+    + "const __ASSET = async (name) => { throw new Error('the car worker has no asset ' + name); };\nlet __WORKER = null;\nconst __m = Object.create(null);";
+  const workerEpilogue = `__m[${JSON.stringify(WORKER_ENTRY)}].serve();`;
   const bootstrap = `<script>
 {
 const fail = (prefix, error) => {
@@ -174,11 +199,15 @@ const fail = (prefix, error) => {
     return textBytes(text);
   };
   const nodes = document.querySelectorAll('script[data-ag]');
+  const kinds = Array.from(nodes, node => node.dataset.ag);
   const parts = await Promise.all(Array.from(nodes, node => {
     const bytes = textBytes(node.textContent);
     node.remove();
     return new Response(new Blob([bytes]).stream().pipeThrough(new DecompressionStream('deflate-raw'))).text();
   }));
+  // the car worker's script (src/core/worker.js): the blocks it shares with the page, between its own prologue and epilogue
+  const workerParts = parts.filter((part, i) => kinds[i] === 'car' || kinds[i] === 'core');
+  window.__agWorker = workerParts.length ? [${JSON.stringify(workerPrologue)}, ...workerParts, ${JSON.stringify(workerEpilogue)}].join('\\n') : null;
   const script = document.createElement('script');
   script.textContent = [${JSON.stringify(prologue)}, ...parts, '})();'].join('\\n');
   // The script runs as it is appended: a parse error or a module's top-level throw goes to window, not here. This
@@ -213,6 +242,12 @@ function usedAssets(code) {
       if (!/^[\w.-]+$/.test(name)) throw new BuildError(`asset file name ${name} has characters other than letters, digits, '_', '.' and '-'`);
       return { name, bytes: fs.readFileSync(path.join(ASSETS, name)) };
     });
+}
+
+// A module and everything it imports, directly or not.
+function importClosure(game, id, found = new Set()) {
+  if (!found.has(id)) { found.add(id); for (const dep of game.get(id).deps) importClosure(game, dep, found); }
+  return found;
 }
 
 // The embedded race server's own modules (server/), and the game modules it shares, in dependency order.
@@ -256,7 +291,7 @@ const __m = Object.create(null);
     if (!assets.has(name)) throw new Error('the game file has no asset ' + name);
     return textBytes(assets.get(name));
   };
-  const blocks = html.matchAll(/<script type=text[/]plain data-ag=shared>([^<]+)<[/]script>/g);
+  const blocks = html.matchAll(/<script type=text[/]plain data-ag=(?:core|shared)>([^<]+)<[/]script>/g);
   const inflate = require('node:zlib').inflateRawSync;
   for (const match of blocks) new Function('__m', '__ASSET', '"use strict";\\n' + inflate(textBytes(match[1])).toString('utf8'))(__m, __ASSET);
 }
@@ -287,7 +322,7 @@ function unpackHtml(html) {
   const blocks = [];
   const assets = [];
   for (const [, type, kind, payload] of html.matchAll(PACKED_BLOCK)) {
-    if (type === 'ag' && kind !== 'shared' && kind !== 'client') {
+    if (type === 'ag' && !KINDS.includes(kind)) {
       throw new BuildError(`unexpected packed block kind "${kind}"`);
     }
     const what = type === 'ag' ? `packed block ${blocks.length} (${kind})` : `asset ${kind}`;

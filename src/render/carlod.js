@@ -235,6 +235,17 @@ function buildCarLods(mesh, mid = 45000, far = 12000) {
   return [mesh, medium, mesh.indices.length <= far * 3 * 1.33 ? mesh : simplifyCarMesh(medium, far)];
 }
 
+// The LODs Cars draws for a model (render/cars.js init): its body's, whose medium LOD is also the car's reflection BLAS
+// (at most rtscene.js CAR_BLAS_LIMIT triangles, which packCarBlas checks), and its wheels'. Pure CPU: the car worker
+// builds the RB17's (world/cars/rb17worker.js).
+function buildModelLods(m) {
+  return {
+    body: buildCarLods(m.body, 45000),
+    front: buildCarLods(m.wheel, 6500, 2400),
+    rear: m.wheelRear ? buildCarLods(m.wheelRear, 6500, 2400) : null,
+  };
+}
+
 function wheelCylinder(mesh, fallbackRadius) {
   const p = mesh.positions;
   let radius2 = 0, halfWidth = 0;
@@ -248,4 +259,4 @@ function wheelCylinder(mesh, fallbackRadius) {
   return [Math.sqrt(radius2) || fallbackRadius || 0.35, halfWidth || 0.16];
 }
 
-export { LodFades, carLod, buildCarLods, wheelCylinder };
+export { LodFades, carLod, buildCarLods, buildModelLods, wheelCylinder };

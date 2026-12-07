@@ -1,4 +1,6 @@
 // The painted skins of the RB17: stiff bicubic nets fitted to the studio photographs, cut along the measured shut lines and openings. See panels.js.
+import { assetBytes } from '../../../core/assets.js';
+import { inflateRaw } from '../../../core/binary.js';
 import { ZONE } from '../../carslot.js';
 import { clamp, linspace, pchipPts } from './cad.js';
 import { decodePanel, emitPanel } from './panels.js';
@@ -26,8 +28,13 @@ const STYLES = [
   { r: 0.0027, depth: 0.005, turn: 2.5, fade: 0.048, segs: 7 }, // lips of the louvres in that field: long tails
 ];
 
-let _panels = null;
-const panels = () => _panels ??= Object.fromEntries(Object.entries(PANEL_DATA).map(([name, p]) => [name, decodePanel(p)]));
+// The control nets are an asset: loadPanels() reads it before anything here asks for a panel.
+let netBytes = null, _panels = null;
+const loadPanels = async () => { netBytes ??= await inflateRaw(await assetBytes('rb17_panels.bin')); };
+function panels() {
+  if (!netBytes) throw new Error('RB17 panels used before loadPanels()');
+  return _panels ??= Object.fromEntries(Object.entries(PANEL_DATA).map(([name, p]) => [name, decodePanel(p, netBytes)]));
+}
 const panelSurface = (name) => panels()[name].surface;
 
 // Surface point of a panel over a plan position. The upper panels run straight along s in their first parameter.
@@ -110,4 +117,4 @@ function addSkins(mesh) {
   }
 }
 
-export { addSkins, panelSurface, panelHeight, topFrame, skinHeight, wheelCover };
+export { loadPanels, addSkins, panelSurface, panelHeight, topFrame, skinHeight, wheelCover };

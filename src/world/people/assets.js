@@ -1,5 +1,6 @@
 // Driver body and helmet assets: material zones, quantized mesh decoder, and cached loaders.
-import { base64Bytes, inflateRaw, readMeshIndices } from '../../core/binary.js';
+import { assetBytes } from '../../core/assets.js';
+import { inflateRaw, readMeshIndices } from '../../core/binary.js';
 import { DRIVER_BODY } from './driverbody.js';
 import { HELMET_DATA } from './helmetdata.js';
 
@@ -75,10 +76,10 @@ function decodeMesh(raw, skinned, recentIndices) {
   return { ...mesh, ...skin, buildDelta };
 }
 
-function meshLoader({ data, recentIndices = false, ...metadata }, skinned = false, post = null) {
+function meshLoader({ asset, recentIndices = false, ...metadata }, skinned = false, post = null) {
   let cached;
   async function load() {
-    const raw = await inflateRaw(base64Bytes(data));
+    const raw = await inflateRaw(await assetBytes(asset));
     const mesh = { ...metadata, ...decodeMesh(raw, skinned, recentIndices) };
     return post ? post(mesh) : mesh;
   }

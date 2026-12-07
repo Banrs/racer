@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { execFileSync } from 'node:child_process';
+import { execFile, execFileSync } from 'node:child_process';
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
@@ -7,9 +7,10 @@ import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { runInNewContext } from 'node:vm';
 import { deflateRawSync } from 'node:zlib';
+import { promisify } from 'node:util';
 import { randomBytes } from 'node:crypto';
 import { readdirSync } from 'node:fs';
-import { BuildError, build, bytesText, checkHtml, unpackHtml } from '../tools/build.mjs';
+import { BuildError, build, bytesText, checkHtml, packedBlocks, unpackHtml } from '../tools/build.mjs';
 import { textBytes } from '../src/core/binary.js';
 import { CIRCUITS } from '../src/world/circuits/index.js';
 import { prepareCircuit } from '../src/world/track/surveyedroad.js';
@@ -19,10 +20,7 @@ const BUILD_SCRIPT = path.join(ROOT, 'tools/build.mjs');
 
 // Re-pack unpacked code blocks (and assets) as the build lays them out, at another zlib level.
 function repack({ segments, blocks, assets }, level = 6) {
-  const packed = [
-    ...blocks.map(({ kind, body }) => `<script type=text/plain data-ag=${kind}>${bytesText(deflateRawSync(Buffer.from(body), { level }))}</script>`),
-    ...assets.map(({ name, bytes }) => `<script type=text/plain data-asset=${name}>${bytesText(bytes)}</script>`),
-  ];
+  const packed = packedBlocks(blocks, assets, level);
   let out = segments[0];
   for (let i = 0; i < packed.length; i++) out += packed[i] + segments[i + 1];
   return out;
@@ -43,26 +41,89 @@ test('packed text round-trips any bytes and is printable ASCII without <', () =>
   for (const m of html.matchAll(/<script type=text\/plain data-(?:ag|asset)=[^>]*>([^<]*)<\/script>/g)) assert.ok(/^[!-~]*$/.test(m[1]));
 });
 
-test('standalone bootstrap restores shared and client modules in order and hands out each asset once', async () => {
-  const html = readFileSync(new URL('../Alpenglow.html', import.meta.url), 'utf8');
-  const bootstrap = html.match(/<script>\n(\(async \(\) => \{[\s\S]*?)<\/script>/)[1];
-  const removed = [];
+// The page's bootstrap script, run against a stub document whose packed nodes hold `code` and one asset.
+let bootstrapPage;   // (one build serves every run)
+async function runBootstrap(code) {
+  const html = bootstrapPage ??= build({ level: 1, singlePlayer: true }).html;
+  const bootstrap = html.match(/<script>\n(\{\nconst fail[\s\S]*?)<\/script>/)[1];
+  const removed = [], observed = [], listeners = new Set();
   const node = (text, i, asset) => ({ textContent: text, dataset: { asset }, remove() { removed.push(i); } });
-  const code = ['__m.first = "café";', 'observe(__m.first, __BUILD); observe(typeof window.__agAsset); __ASSET("a.bin").then((b) => observe(Array.from(b)));'];
-  const codeNodes = code.map((c, i) => node(bytesText(deflateRawSync(c)), i));
+  const codeNodes = code.map((c, i) => node(typeof c === 'string' ? bytesText(deflateRawSync(c)) : c.text, i));
   const assetNodes = [node(bytesText(Buffer.from([0, 13, 60, 255, 1])), 'a', 'a.bin')];
-  const buildHash = /const __BUILD = '([a-f0-9]+)';/.exec(html)[1];
-  const observed = [];
-  const window = {};
+  const elements = { diag: { hidden: true, textContent: '' }, preload: { remove() { elements.preload = null; } } };
+  // A browser runs an appended inline script at once and reports its errors to window's 'error' listeners.
+  const window = { addEventListener(type, f) { listeners.add(f); }, removeEventListener(type, f) { listeners.delete(f); } };
   const document = {
     querySelectorAll(selector) { return selector === 'script[data-asset]' ? assetNodes : codeNodes; },
+    getElementById(id) { return elements[id]; },
     createElement() { return { remove() {} }; },
-    body: { append(script) { runInNewContext(script.textContent, { window, observe: (...args) => observed.push(args) }); } },
+    body: {
+      append(script) {
+        try { runInNewContext(script.textContent, { window, observe: (...args) => observed.push(args) }); } catch (e) {
+          for (const f of listeners) f({ message: 'Uncaught ' + e.message, error: e });
+        }
+      },
+    },
   };
   await runInNewContext(bootstrap, { window, document, Blob, DecompressionStream, Response });
   await new Promise((resolve) => setTimeout(resolve, 10));
-  assert.deepEqual(JSON.parse(JSON.stringify(observed)), [["café", buildHash], ["undefined"], [[0, 13, 60, 255, 1]]]);   // (values from another realm)
+  return { observed: JSON.parse(JSON.stringify(observed)), removed, elements, listeners, buildHash: /const __BUILD = '([a-f0-9]+)';/.exec(html)[1] };   // (values from another realm)
+}
+
+test('standalone bootstrap restores shared and client modules in order and hands out each asset once', async () => {
+  const code = ['__m.first = "café";', 'observe(__m.first, __BUILD); observe(typeof window.__agAsset); __ASSET("a.bin").then((b) => observe(Array.from(b)));'];
+  const { observed, removed, elements, listeners, buildHash } = await runBootstrap(code);
+  assert.deepEqual(observed, [["café", buildHash], ["undefined"], [[0, 13, 60, 255, 1]]]);
   assert.deepEqual(removed, ['a', 0, 1]);
+  assert.equal(elements.diag.hidden, true);
+  assert.equal(listeners.size, 0);
+});
+
+test('standalone bootstrap shows unpack failures and module errors in #diag', async () => {
+  const unpack = await runBootstrap([{ text: bytesText(Buffer.from([0xff, 0xff, 0xff, 0xff, 0xff])) }]);
+  assert.equal(unpack.elements.diag.hidden, false);
+  assert.match(unpack.elements.diag.textContent, /^Could not unpack Alpenglow\. /);
+  assert.equal(unpack.elements.preload, null);
+  for (const code of ['throw new Error("top level");', 'const = ;']) {
+    const start = await runBootstrap([code]);
+    assert.equal(start.elements.diag.hidden, false, code);
+    assert.match(start.elements.diag.textContent, /^Could not start Alpenglow\. Uncaught /, code);
+    assert.equal(start.elements.preload, null, code);
+    assert.equal(start.listeners.size, 0, code);
+  }
+});
+
+test('the build rejects module shapes it cannot transform', (t) => {
+  const dir = mkdtempSync(path.join(tmpdir(), 'alpenglow-shape-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const source = readFileSync(path.join(ROOT, 'src/world/carassets.js'), 'utf8');
+  const variant = (name, text) => { const file = path.join(dir, name); writeFileSync(file, text); return file; };
+  const exportLine = 'export { CAR_CATALOG, loadCarModels };';
+  assert.ok(source.trimEnd().endsWith(exportLine));
+  const cases = [
+    [source.replace(/^import /m, '  import '), /must start at column 0/],
+    [source.replace(exportLine, '  ' + exportLine), /must start at column 0/],
+    ["import CAT from './cars.js';\n" + source, /unsupported import form/],
+    [source.replace(exportLine, exportLine + '\nconst late = 1;'), /exports must be one/],
+    ["import { start } from '../main.js';\n" + source, /import cycle: main\.js -> .*world\/carassets\.js -> main\.js/],
+    [source.replace(exportLine, 'await 0;\n' + exportLine), /world\/carassets\.js: .*await/],
+  ];
+  for (const [i, [text, error]] of cases.entries()) {
+    assert.throws(() => build({ carassets: variant(`bad${i}.js`, text), singlePlayer: true, level: 1 }), (e) => e instanceof BuildError && error.test(e.message), String(error));
+  }
+  // An export alias becomes a property of the module's registry entry.
+  const aliased = source.replace('const CAR_CATALOG', 'const CATALOG').replaceAll(/\bCAR_CATALOG\b/g, 'CATALOG').replace('export { CATALOG,', 'export { CATALOG as CAR_CATALOG,');
+  const built = build({ carassets: variant('alias.js', aliased), singlePlayer: true, level: 1 });
+  const entry = built.blocks.map((b) => b.body).join('\n').split('/* ==== world/carassets.js ==== */')[1];
+  assert.match(entry, /return \{ CAR_CATALOG: CATALOG, loadCarModels \};/);
+});
+
+test('the headless race repeats exactly (a separate process each time)', async () => {
+  const run = () => promisify(execFile)(process.execPath, [path.join(ROOT, 'tools/headless.mjs'), '--seconds', '12', '--cars', '3']);
+  const [a, b] = (await Promise.all([run(), run()])).map(({ stdout }) => JSON.parse(stdout));
+  assert.equal(a.phase, 'racing');
+  assert.match(a.hash, /^[0-9a-f]{16}$/);
+  assert.equal(a.hash, b.hash);
 });
 
 test('every file in src/assets is embedded, and the embedded race server prepares circuits from the page', async () => {
@@ -76,8 +137,9 @@ test('every file in src/assets is embedded, and the embedded race server prepare
     const marker = '<script type=text/plain id=alpenglow-server>';
     const at = built.html.lastIndexOf(marker) + marker.length;
     const code = built.html.slice(at, built.html.indexOf('</script>', at));
-    const registry = new Function('require', 'gameFile', code.slice(0, code.lastIndexOf('const { startServer, options }')) + 'return __m;');
+    const registry = new Function('require', 'gameFile', code.slice(0, code.lastIndexOf('const { run }')) + 'return __m;');
     const __m = registry((await import('node:module')).createRequire(import.meta.url), file);
+    assert.equal(typeof __m['../server/server.mjs'].run, 'function');
     for (const id of ['spa', 'nordschleife']) {
       const fromPage = __m['world/circuits/index.js'].CIRCUITS.find((c) => c.id === id);
       const fromSource = CIRCUITS.find((c) => c.id === id);
@@ -151,7 +213,7 @@ test('semantic --check passes across zlib compression levels and catches stale b
 
   // Stale __BUILD hash
   const staleHash = built.html.replace(`const __BUILD = '${built.version}';`, "const __BUILD = '0000000000';");
-  assert.throws(() => checkHtml(staleHash, built), /__BUILD hash mismatch/);
+  assert.throws(() => checkHtml(staleHash, built), /template, bootstrap, or server block differs/);
 
   // Stale server block
   const staleServer = built.html.replace('id=alpenglow-server>\n', 'id=alpenglow-server>\n// stale server\n');

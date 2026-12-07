@@ -24,7 +24,8 @@
 // The build is a text transform, so modules keep to a shape it can rely on (anything else is an error):
 //  - imports are single lines at column 0: `import { a, b as c } from './x.js';` (named imports, relative paths;
 //    server modules may also import Node's own modules, `import x from 'node:x';` or named),
-//  - a module exports with at most one `export { a, b };` line, which is the last line of the file.
+//  - a module exports with at most one `export { a, b as c };` line, which is the last line of the file,
+//  - each module body must parse as a function body (no top-level await or import.meta).
 import fs from 'node:fs';
 import { deflateRawSync, inflateRawSync } from 'node:zlib';
 import { B85, textBytes } from '../src/core/binary.js';
@@ -82,6 +83,7 @@ function transform(id, text, node = false) {
   const deps = [];
   let exported = null;
   const out = lines.map((line, i) => {
+    if (/^\s+(import|export)[\s{]/.test(line)) throw new BuildError(`${id}:${i + 1}: imports and exports must start at column 0`);
     if (line.startsWith('import ')) {
       const d = node && IMPORT_DEFAULT.exec(line);
       if (d) return `const ${d[1]} = require('${d[2]}');`;
@@ -96,13 +98,16 @@ function transform(id, text, node = false) {
     if (line.startsWith('export ')) {
       const m = EXPORT.exec(line);
       if (!m || i !== lines.length - 1) throw new BuildError(`${id}:${i + 1}: exports must be one \`export { ... };\` line at the end`);
-      exported = names(m[1]);
+      exported = names(m[1]).map((n) => n.replace(/^(\S+) as (\S+)$/, '$2: $1'));
       return null;
     }
     return line;
   }).filter((line) => line !== null);
   out.push(exported && exported.length ? `return { ${exported.join(', ')} };` : 'return {};');
-  return { deps, code: out.join('\n') + '\n' };
+  const code = out.join('\n') + '\n';
+  // Whatever the line rules miss (top-level await, import.meta, ...) would stop the whole bundle from parsing.
+  try { new Function('"use strict";\n' + code); } catch (e) { throw new BuildError(`${id}: ${e.message}`); }
+  return { deps, code };
 }
 
 function build({ carassets, singlePlayer, level = 9 } = {}) {
@@ -143,12 +148,16 @@ function build({ carassets, singlePlayer, level = 9 } = {}) {
     rawBlocks.at(-1).entries.push(`/* ==== ${id} ==== */\n__m["${id}"] = (() => {\n${modules.get(id).code}})();\n`);
   }
   const blocks = rawBlocks.map(({ kind, entries }) => ({ kind, body: entries.join('\n') }));
-  const packed = [
-    ...blocks.map(({ kind, body }) => `<script type=text/plain data-ag=${kind}>${bytesText(deflateRawSync(Buffer.from(body), { level }))}</script>`),
-    ...assets.map(({ name, bytes }) => `<script type=text/plain data-asset=${name}>${bytesText(bytes)}</script>`),
-  ].join('\n');
+  const packed = packedBlocks(blocks, assets, level).join('\n');
   const prologue = "(() => {\n'use strict';\n" + flags + 'const __ASSET = window.__agAsset;\ndelete window.__agAsset;\nconst __m = Object.create(null);';
   const bootstrap = `<script>
+{
+const fail = (prefix, error) => {
+  const diagnostic = document.getElementById('diag');
+  diagnostic.hidden = false;
+  diagnostic.textContent = prefix + (error?.message || error);
+  document.getElementById('preload')?.remove();
+};
 (async () => {
   const B85 = ${JSON.stringify(B85)};
   ${textBytes}
@@ -172,17 +181,26 @@ function build({ carassets, singlePlayer, level = 9 } = {}) {
   }));
   const script = document.createElement('script');
   script.textContent = [${JSON.stringify(prologue)}, ...parts, '})();'].join('\\n');
+  // The script runs as it is appended: a parse error or a module's top-level throw goes to window, not here.
+  const failStart = (event) => fail('Could not start Alpenglow. ', event);
+  window.addEventListener('error', failStart);
   document.body.append(script);
+  window.removeEventListener('error', failStart);
   script.remove();
-})().catch(error => {
-  const diagnostic = document.getElementById('diag');
-  diagnostic.hidden = false;
-  diagnostic.textContent = 'Could not unpack Alpenglow. ' + error.message;
-});
+})().catch(error => fail('Could not unpack Alpenglow. ', error));
+}
 </script>`;
   const game = [packed, bootstrap, server && serverBlock(server, version)].filter(Boolean).join('\n');
   const html = template.replace(PLACEHOLDER, () => game);
   return { html, count: order.length, version, blocks, assets };
+}
+
+// The page's packed <script> tags: the code blocks deflated at this zlib level, then the assets as they are.
+function packedBlocks(blocks, assets, level = 9) {
+  return [
+    ...blocks.map(({ kind, body }) => `<script type=text/plain data-ag=${kind}>${bytesText(deflateRawSync(Buffer.from(body), { level }))}</script>`),
+    ...assets.map(({ name, bytes }) => `<script type=text/plain data-asset=${name}>${bytesText(bytes)}</script>`),
+  ];
 }
 
 // The files of src/assets/ that the bundled modules name, in name order.
@@ -200,21 +218,25 @@ function usedAssets(code) {
 function serverModules(game) {
   const own = new Map(), order = [], shared = new Set();
   const share = (id) => { if (shared.has(id)) return; shared.add(id); for (const d of game.get(id).deps) share(d); };
-  const visit = (id) => {
-    if (own.has(id) || shared.has(id)) return;
+  const visit = (id, chain) => {
+    if (own.has(id)) {
+      if (!order.includes(id)) throw new BuildError(`import cycle: ${[...chain, id].join(' -> ')}`);
+      return;
+    }
+    if (shared.has(id)) return;
     if (!id.startsWith('../')) {
       if (!game.has(id)) throw new BuildError(`the server needs ${id}, which the game does not include`);
       share(id);
       return;
     }
     const file = path.join(SRC, id);
-    if (!fs.existsSync(file)) throw new BuildError(`cannot find ${id}`);
+    if (!fs.existsSync(file)) throw new BuildError(`${chain.at(-1) ?? 'server'}: cannot find ${id}`);
     const mod = transform(id, fs.readFileSync(file, 'utf8'), true);
     own.set(id, mod);
-    for (const dep of mod.deps) visit(dep);
+    for (const dep of mod.deps) visit(dep, [...chain, id]);
     order.push(id);
   };
-  visit(SERVER_ENTRY);
+  visit(SERVER_ENTRY, []);
   return { own, order, shared };
 }
 
@@ -238,11 +260,8 @@ const __m = Object.create(null);
   for (const match of blocks) new Function('__m', '__ASSET', '"use strict";\\n' + inflate(textBytes(match[1])).toString('utf8'))(__m, __ASSET);
 }
 ` + order.map((id) => `/* ==== ${id.slice(3)} ==== */\n__m["${id}"] = (() => {\n${own.get(id).code}})();\n`).join('\n') + `
-const { startServer, options } = __m["../server/server.mjs"];
-startServer(options(process.argv.slice(2), { game: gameFile, build: __BUILD })).catch((e) => {
-  console.error(e.code === 'EADDRINUSE' ? 'A server is already running on this port (another window?).' : 'server: ' + e.message);
-  process.exit(1);
-});
+const { run } = __m["../server/server.mjs"];
+run(process.argv.slice(2), { game: gameFile, build: __BUILD });
 `;
   if (code.includes('</script')) throw new BuildError('the server code must not contain "</script"');
   return `${SERVER_TAG}\n${code}</script>\n`;
@@ -250,14 +269,23 @@ startServer(options(process.argv.slice(2), { game: gameFile, build: __BUILD })).
 
 const PACKED_BLOCK = /<script type=text\/plain data-(ag|asset)=([^\s>]+)>([^<]*)<\/script>/g;
 
-// Unpack an Alpenglow HTML bundle into its surrounding segments, inflated module blocks and assets.
-function unpackHtml(html) {
+// The text of an HTML bundle around its packed blocks (template, bootstrap and server block).
+function segmentsOf(html) {
   const segments = [];
-  const blocks = [];
-  const assets = [];
   let cursor = 0;
   for (const match of html.matchAll(PACKED_BLOCK)) {
-    const [full, type, kind, payload] = match;
+    segments.push(html.slice(cursor, match.index));
+    cursor = match.index + match[0].length;
+  }
+  segments.push(html.slice(cursor));
+  return segments;
+}
+
+// Unpack an Alpenglow HTML bundle into its surrounding segments, inflated module blocks and assets.
+function unpackHtml(html) {
+  const blocks = [];
+  const assets = [];
+  for (const [, type, kind, payload] of html.matchAll(PACKED_BLOCK)) {
     if (type === 'ag' && kind !== 'shared' && kind !== 'client') {
       throw new BuildError(`unexpected packed block kind "${kind}"`);
     }
@@ -279,18 +307,15 @@ function unpackHtml(html) {
       }
       blocks.push({ kind, body });
     }
-    segments.push(html.slice(cursor, match.index));
-    cursor = match.index + full.length;
   }
-  segments.push(html.slice(cursor));
-  return { segments, blocks, assets };
+  return { segments: segmentsOf(html), blocks, assets };
 }
 
 // Verify an HTML bundle semantically against a fresh build, ignoring differences in deflate compression bytes.
 function checkHtml(current, built, label = 'Alpenglow.html') {
   if (current === null) throw new BuildError(`${label} does not exist: run node tools/build.mjs`);
   const actual = unpackHtml(current);
-  const expected = unpackHtml(built.html);
+  const expected = segmentsOf(built.html);
   if (actual.blocks.length !== built.blocks.length) {
     throw new BuildError(`${label} is out of date (expected ${built.blocks.length} packed blocks, found ${actual.blocks.length}): run node tools/build.mjs`);
   }
@@ -312,13 +337,7 @@ function checkHtml(current, built, label = 'Alpenglow.html') {
       throw new BuildError(`${label} is out of date (asset ${built.assets[i].name} differs): run node tools/build.mjs`);
     }
   }
-  const buildHashes = (segs) => [...segs.join('').matchAll(/const __BUILD = '([a-f0-9]+)';/g)].map((m) => m[1]);
-  const actualBuilds = buildHashes(actual.segments);
-  const expectedBuilds = buildHashes(expected.segments);
-  if (actualBuilds.length !== expectedBuilds.length || actualBuilds.some((h) => h !== built.version)) {
-    throw new BuildError(`${label} is out of date (__BUILD hash mismatch, expected ${built.version}): run node tools/build.mjs`);
-  }
-  if (actual.segments.length !== expected.segments.length || actual.segments.some((seg, i) => seg !== expected.segments[i])) {
+  if (actual.segments.length !== expected.length || actual.segments.some((seg, i) => seg !== expected[i])) {
     throw new BuildError(`${label} is out of date (template, bootstrap, or server block differs): run node tools/build.mjs`);
   }
 }
@@ -358,4 +377,4 @@ if (isMain) {
   }
 }
 
-export { BuildError, build, bytesText, unpackHtml, checkHtml };
+export { BuildError, build, bytesText, packedBlocks, unpackHtml, checkHtml };

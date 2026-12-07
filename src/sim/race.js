@@ -310,7 +310,8 @@ class Race {
   }
 
   // How far the driver's door stands open in the Le Mans start: shut until the driver at the door pulls it up (early
-  // in 'enter'), open while climbing in, pulled shut from inside before the engine fires (see world/people/boarding.js).
+  // in 'enter'), open while climbing in, pulled shut from inside before the engine fires (see world/people/rigmath.js
+  // doorOpenAt and people/rig.js).
   doorOpen(car) {
     if (car.runner) return car.runner.doorOpen;
     if (!car.board) return 0;

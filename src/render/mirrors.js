@@ -320,9 +320,8 @@ function mirrorFaces(model) {
     const hu = (a1 - a0) / 2, hv = (b1 - b0) / 2;
     const zone = Z[I[list[0]]];
     const opt = (model.mirrorOptics || []).find((e) => e.box && C.every((x, k) => x >= e.box[0][k] && x <= e.box[1][k])) || {};
-    // curvature across and up the face: from a turn of its normal over its width, or a radius
-    const ku = opt.turn ? opt.turn[0] / (2 * hu) : opt.radius && isFinite(opt.radius[0]) ? 1 / opt.radius[0] : 0;
-    const kv = opt.turn ? opt.turn[1] / (2 * hv) : opt.radius && isFinite(opt.radius[1]) ? 1 / opt.radius[1] : 0;
+    // curvature across and up the face: from the turn of its normal over its width and height (none: flat)
+    const ku = opt.turn ? opt.turn[0] / (2 * hu) : 0, kv = opt.turn ? opt.turn[1] / (2 * hv) : 0;
     const camera = zone === ZONE.REARVIEW ? opt.camera || null : null;
     if (zone === ZONE.REARVIEW && !camera) continue;
     // (front: how far the mesh's glass stands out of its plane toward the viewer, the view's near plane lies past it)

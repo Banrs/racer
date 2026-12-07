@@ -12,6 +12,8 @@ import { TIME_OF_DAY } from '../core/sun.js';
 import { CIRCUITS } from '../world/circuits/index.js';
 import { PROTOTYPE } from '../world/carslot.js';
 import { AID_PRESETS, aidsPreset } from '../sim/aids.js';
+import { DRIVER_BODY } from '../world/people/driverbody.js';
+import { HELMET_DATA } from '../world/people/helmetdata.js';
 
 // a single-player build (tools/build.mjs --single-player) has no Multiplayer
 // eslint-disable-next-line no-undef
@@ -189,10 +191,7 @@ function createUI(root, handlers) {
   const back = { back: true, hint: '' };
   const credits = () => {
     const list = el('div', 'ag-model-credits');
-    const extraCredits = [
-      { name: 'MakeHuman Base Mesh, Rig & Morph Targets', author: 'MakeHuman Team', licence: 'CC0 1.0', source: 'https://github.com/makehumancommunity/makehuman' },
-      { name: 'F1 Helmet Austrian GP 2018 (modified)', author: 'VTX (@VTX_car)', licence: 'CC BY-NC-SA 4.0', source: 'https://sketchfab.com/3d-models/f1-helmet-austrian-gp-2018-4c655f55a60a4600a21a90f47edae638' },
-    ];
+    const extraCredits = [DRIVER_BODY, HELMET_DATA].map(({ name, author, licence, source }) => ({ name, author, licence, source }));
     for (const item of [...MENU_CARS, ...extraCredits]) {
       if (!item.author && !item.licence && !item.source) continue;
       const entry = el('div', 'credit-model'), label = el(item.source ? 'a' : 'strong', '', item.name);

@@ -1,12 +1,11 @@
-// Pure 3x3/vec3 math, analytic 2-bone IK, steering-wheel/door geometry, and sprint velocity profile for DriverRig.
-import { clamp, lerp, smoothstep } from '../../core/math.js';
+// Pure 3x3/vec3 math, analytic 2-bone IK, steering-wheel/door geometry and the Le Mans boarding timings for DriverRig.
+import { clamp, smoothstep } from '../../core/math.js';
 
 // ---------------------------------------------------------------- 3x3 & vector math (allocation-free helpers)
 const v3set = (o, x, y, z) => { o[0] = x; o[1] = y; o[2] = z; return o; };
 const v3copy = (o, a) => { o[0] = a[0]; o[1] = a[1]; o[2] = a[2]; return o; };
 const v3add = (o, a, b) => { o[0] = a[0] + b[0]; o[1] = a[1] + b[1]; o[2] = a[2] + b[2]; return o; };
 const v3sub = (o, a, b) => { o[0] = a[0] - b[0]; o[1] = a[1] - b[1]; o[2] = a[2] - b[2]; return o; };
-const v3lerp = (o, a, b, t) => { o[0] = a[0] + (b[0] - a[0]) * t; o[1] = a[1] + (b[1] - a[1]) * t; o[2] = a[2] + (b[2] - a[2]) * t; return o; };
 const v3dot = (a, b) => a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
 const v3len = (a) => Math.hypot(a[0], a[1], a[2]);
 const v3dist = (a, b) => Math.hypot(a[0] - b[0], a[1] - b[1], a[2] - b[2]);
@@ -236,32 +235,7 @@ function doorPoint(wheel, localPt, doorOpen, out = [0, 0, 0]) {
   return out;
 }
 
-// Smooth sprint velocity profile u(t) in [0,1] -> { u, du (normalized velocity) }
-// Realistic 10-14 m Le Mans sprint: explosive drive acceleration (0..0.28), top-speed stride (0.28..0.80), braking pull-up (0.80..1.00)
-const SPRINT_NORM = (() => {
-  // Trapezoidal smooth speed profile v(t), integrated numerically to normalize area = 1
-  const N = 256, v = new Float64Array(N + 1), u = new Float64Array(N + 1);
-  let sum = 0;
-  for (let i = 0; i <= N; i++) {
-    const t = i / N;
-    // Starts at 0.12 (coming out of react launch) -> rises swiftly to 1.0 -> decelerates smoothly to 0 at door
-    const rampUp = 0.12 + 0.88 * smoothstep(0.0, 0.28, t);
-    const rampDn = 1 - smoothstep(0.76, 1.0, t);
-    v[i] = rampUp * rampDn;
-    if (i > 0) sum += 0.5 * (v[i - 1] + v[i]) / N;
-    u[i] = sum;
-  }
-  for (let i = 0; i <= N; i++) { u[i] /= sum; v[i] /= sum; }
-  return { N, u, v };
-})();
-
-function sampleSprintProfile(t) {
-  const { N, u, v } = SPRINT_NORM;
-  const f = clamp(t, 0, 1) * N, i = Math.min(N - 1, Math.floor(f)), a = f - i;
-  return { u: lerp(u[i], u[i + 1], a), du: lerp(v[i], v[i + 1], a) };
-}
-
-// Le Mans start boarding timetable & stride, shared by sim/race.js, render/camera.js and people/rig.js.
+// Le Mans start boarding: the door's timing and the stride, shared by sim/race.js, game/camera.js and people/rig.js.
 const ARRIVAL = { x: -1.24, z: 0.02 };
 const DOOR_PULL = [0.07, 0.19, 0.25];
 const DOOR_HANDED = 0.85;
@@ -276,4 +250,4 @@ function doorOpenAt(stage, t) {
 }
 const strideLength = (v) => clamp(1.15 + 0.31 * v, 1.2, 3.4);
 
-export { v3set, v3copy, v3add, v3sub, v3dot, v3len, v3dist, v3norm, v3cross, m3id, m3copy, m3mul, m3mulT, m3vec, m3euler, m3fromQuat, m3fromAxisAngle, m3fromCols, m3frame, quatFromM3, m3blend, sampleKeys, solveTwoBoneIK, steerWheelInfo, DOOR_EXT_HANDLE, DOOR_INT_HANDLE, doorPoint, sampleSprintProfile, ARRIVAL, doorOpenAt, strideLength };
+export { v3set, v3copy, v3add, v3sub, v3len, v3dist, v3norm, v3cross, m3id, m3copy, m3mul, m3mulT, m3vec, m3euler, m3fromQuat, m3fromAxisAngle, m3fromCols, m3frame, m3blend, sampleKeys, solveTwoBoneIK, steerWheelInfo, DOOR_EXT_HANDLE, DOOR_INT_HANDLE, doorPoint, ARRIVAL, doorOpenAt, strideLength };

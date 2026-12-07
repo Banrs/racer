@@ -63,4 +63,17 @@ function readMeshIndices(raw, offset, indices, recent) {
   return offset;
 }
 
-export { B85, textBytes, inflateRaw, readMeshIndices };
+// A quantised mesh channel: n uint16 values as zigzag deltas from the previous one, low bytes then high bytes. Writes
+// out[i * stride + axis] = base + q * step and returns the offset after the two planes.
+function readDeltaPlanes16(raw, offset, n, out, stride, axis, base, step) {
+  const low = raw.subarray(offset, offset + n), high = raw.subarray(offset + n, offset + 2 * n);
+  let q = 0;
+  for (let i = 0; i < n; i++) {
+    const d = low[i] | (high[i] << 8);
+    q = (q + ((d >>> 1) ^ -(d & 1))) & 65535;
+    out[i * stride + axis] = base + q * step;
+  }
+  return offset + 2 * n;
+}
+
+export { B85, textBytes, inflateRaw, readMeshIndices, readDeltaPlanes16 };

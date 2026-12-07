@@ -157,14 +157,15 @@ class Game {
       const pick = pool[counters[cls]++ % pool.length];
       return team === 0 ? chosenIdx : pick;
     });
+    // a mixed field lines up F1 cars first, then Le Mans cars; the player starts within their own class
     if (mixed) {
       ids.sort((a, b) => Number(teamClass(b >> 1) === 'f1') - Number(teamClass(a >> 1) === 'f1'));
-      if (!demo && !opts.humans) slot = chosenClass === 'f1' ? clamp(slot, 0, 9) : clamp(slot, 10, 19);
+      const nF1 = ids.filter((id) => teamClass(id >> 1) === 'f1').length;
+      if (!demo && !opts.humans) slot = chosenClass === 'f1' ? clamp(slot, 0, nF1 - 1) : clamp(slot, nF1, n - 1);
     }
-    const heroSlot = demo ? (mixed && chosenClass === 'lmh' ? 10 : 0) : opts.heroSlot ?? slot;
+    const heroSlot = demo ? 0 : opts.heroSlot ?? slot;     // (the demo is never mixed)
     const k = ids.indexOf(0);
     [ids[k], ids[heroSlot]] = [ids[heroSlot], ids[k]];
-    this.model = chosenModel;
     this.entries = ids.map((id, gridSlot) => {
       const teamIdx = id >> 1;
       const team = TEAMS[teamIdx], d = id === 0 && demo ? DEMO_FIRST : DRIVERS[id];
@@ -187,6 +188,8 @@ class Game {
     this.heads = this.carModels.map(() => new DriverHead());
     this.overtakeRequested = false; this.overtakeOn = false;
     this.snap = null;
+    // scratch state of the last race: particle sources, spark lights, a network race's hook (online.js sets it again)
+    this._fxPrev = null; this._diffAcc = null; this._flashes = null; this.afterStep = null;
     this.flashback?.clear(); this._fbShown = 0; this._lapRec = null; this._lapRecT = -1;
     // the Start setting is kept per kind of field: a grid with an F1 car in it, or Le Mans cars only
     const start = opts.start ?? (this.carModels.some((m) => modelClass(m) === 'f1') ? opts.startF1 : opts.startLM);
@@ -373,7 +376,9 @@ class Game {
     const lmCam = plBoarding && !(cam.orbit > 0) && !cam.lookBack;
     const plInEye = lmCam && cam.lmEyeWeight > 0.9;
     const insideCabin = !plBoarding ? cam.view === 'cockpit' : lmCam && !!cam.lmInCabin;
-    this.cars.interior = pl && !(cam.orbit > 0) && !cam.lookBack && insideCabin ? race.playerIndex : -1;
+    // (main.js reads these for the cabin's sound and the rain on the windscreen or visor; looking back keeps them)
+    this.inCabin = !!pl && !(cam.orbit > 0) && insideCabin; this.lmCam = lmCam;
+    this.cars.interior = this.inCabin && !cam.lookBack ? race.playerIndex : -1;
     this.cars.hideHalo = !this.haloInCockpit;
     const poseDt = this.paused ? 0 : dt;
     this._driverClock += poseDt;
@@ -489,8 +494,9 @@ class Game {
     }
     this.evening = dt > 0 ? damp(this.evening, this.eveningTarget, 0.8, dt) : this.eveningTarget;
     if (this.setEvening) this.setEvening(this.evening);
-    // ---- delta trace (record first entry into each 20 m mark, not exit)
-    if (pl && this.state === 'racing' && pl.lap >= 1) {
+    // ---- delta trace (record first entry into each 20 m mark, not exit; a standing start's grid behind the line is
+    // in lap 1 already but not part of it)
+    if (pl && this.state === 'racing' && pl.lap >= 1 && pl.raceDist >= 0) {
       const lapT = race.time - pl.lapStart, m = Math.min(this.trace.length - 1, Math.floor(pl.s / MARK));
       if (lapT > 0 && (this.trace[m] === 0 || lapT < this.trace[m])) this.trace[m] = lapT;
     }
@@ -713,7 +719,7 @@ class Game {
     if (e.type === 'backfire') {
       const c = cars[e.car], rs = this.rs[e.car], f = c.fwd, u = c.up, r = c.right, v = c.vel;
       if (Math.hypot(rs.pos[0] - cw[12], rs.pos[2] - cw[14]) > 220) return;
-      const exAnchors = (this.carModels[e.car] || this.model).anchors.exhausts || [];
+      const exAnchors = this.carModels[e.car].anchors.exhausts || [];
       for (const a of exAnchors) {
         fx.flash(rs.pos[0] + r[0] * a[0] + u[0] * a[1] - f[0] * a[2], rs.pos[1] + r[1] * a[0] + u[1] * a[1] - f[1] * a[2], rs.pos[2] + r[2] * a[0] + u[2] * a[1] - f[2] * a[2], v[0], v[1], v[2], f[0], f[1], f[2]);
       }

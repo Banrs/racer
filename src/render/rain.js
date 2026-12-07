@@ -2,8 +2,8 @@
 // analytic multi-car wake & wind field (airflow.js), lit by sunlight + sky cubemap + floodlights/headlamps through a
 // raindrop Mie phase function, and strictly occluded by venue roofs (rainOcc) AND closed cockpits (glassMeta + cabin).
 import { gpu, shader, renderPipeline, uniformBuffer, buffer, bindGroup, entryBindGroup, sampler, texture, computePassPipeline } from '../gpu/device.js';
-import { WGSL_VIEW, WGSL_COMMON, WGSL_BRDF, transparentTargets, DEPTH_READ, RAIN_TOP, RAIN_RANGE } from './common.js';
-import { WGSL_LIGHTS, LIGHTS_PER_CELL } from './lights.js';
+import { WGSL_VIEW, WGSL_COMMON, transparentTargets, DEPTH_READ, RAIN_TOP, RAIN_RANGE } from './common.js';
+import { WGSL_LIGHTS_CORE, LIGHTS_PER_CELL } from './lights.js';
 import { WGSL_AIR, WGSL_CABIN } from './airflow.js';
 import { WGSL_DROP, WGSL_SPLASH, WGSL_IMPOSTOR, NQ } from './particles.js';
 
@@ -41,7 +41,6 @@ fn underRoof(p: vec3f) -> bool {
 const SIM = /* wgsl */`
 ${WGSL_VIEW}
 ${WGSL_COMMON}
-${WGSL_BRDF}
 ${WGSL_RAIN_U}
 @group(0) @binding(0) var<uniform> view: View;
 @group(0) @binding(1) var<uniform> ru: RainU;
@@ -54,7 +53,7 @@ ${WGSL_RAIN_U}
 @group(0) @binding(8) var<storage, read> lightCells: array<vec4u>;
 @group(0) @binding(9) var<storage, read_write> queue: array<P>;
 @group(0) @binding(10) var<storage, read_write> ctl: array<atomic<u32>, 8>;
-${WGSL_LIGHTS}
+${WGSL_LIGHTS_CORE}
 ${WGSL_AIR}
 ${WGSL_DROP}
 ${WGSL_SPLASH}
@@ -74,19 +73,14 @@ fn rainLight(p: vec3f, toCam: vec3f) -> vec3f {
   if (view.sunDir.w > 0.01) {
     sum += view.sunColor.rgb * (view.sunDir.w * 0.45 * dropPhase(dot(-view.sunDir.xyz, toCam)));
   }
-  let level = lightU.head2.y;
-  if (level > 0.0 || lightU.head2.z > 0.5) {
-    let dim = i32(lightU.head.w);
-    let c = vec2i(floor((p.xz - lightU.head.xy) / lightU.head.z));
-    if (c.x >= 0 && c.y >= 0 && c.x < dim && c.y < dim) {
-      let ci = u32(c.y * dim + c.x) * ${LIGHTS_PER_CELL / 8}u;
-      for (var k = 0u; k < ${LIGHTS_PER_CELL}u; k++) {
-        let id = (lightCells[ci + (k >> 3u)][(k >> 1u) & 3u] >> ((k & 1u) * 16u)) & 0xffffu;
-        if (id == 0xffffu) { break; }
-        let lv = select(level, 1.0, staticLights[id].pos.w < 0.0);
-        if (lv <= 0.0) { break; }
-        sum += lampOnDrop(staticLights[id], p, toCam) * lv;
-      }
+  let cb = lampCell(p);
+  if (cb >= 0) {
+    for (var k = 0u; k < ${LIGHTS_PER_CELL}u; k++) {
+      let id = cellLamp(cb, k);
+      if (id == 0xffffu) { break; }
+      let lv = staticLampLevel(id);
+      if (lv <= 0.0) { break; }
+      sum += lampOnDrop(staticLights[id], p, toCam) * lv;
     }
   }
   let n = i32(lightU.head2.x);

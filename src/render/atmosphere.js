@@ -463,17 +463,16 @@ class Atmosphere {
     this._probeDirty = true;
   }
 
-  // The probe faces composite this cloud panorama (see WGSL_DOME_UV).
+  // The probe faces composite this cloud panorama (see WGSL_DOME_UV). seedGroups: the same faces rendered into the
+  // irradiance seed's slots (update, needSeed).
   setCloudDome(view) {
     if (this._placeholderDome && view !== this._placeholderDomeView) {
       this._placeholderDome.destroy();
       this._placeholderDome = this._placeholderDomeView = null;
     }
-    this._domeView = view;
-    this.faceGroups = [];
-    for (let f = 0; f < 6; f++) {
-      this.faceGroups.push(bindGroup(this.pFace, 0, [this._faceSlot(f), this.skyView, this.transView, sampler('linear'), view, sampler('linearRepeat')]));
-    }
+    const face = (slot) => bindGroup(this.pFace, 0, [this._faceSlot(slot), this.skyView, this.transView, sampler('linear'), view, sampler('linearRepeat')]);
+    this.faceGroups = []; this.seedGroups = [];
+    for (let f = 0; f < 6; f++) { this.faceGroups.push(face(f)); this.seedGroups.push(face(6 * (PROBE_MIPS + 1) + f)); }
   }
 
   // CPU mirror of the medium, for the direct sun colour at the camera.
@@ -571,11 +570,7 @@ class Atmosphere {
     // Before the first cloud-dome bake (or after a large sky jump), seed irrCube from the clear sky so the dome
     // does not bake dark undersides against an all-zero or stale irradiance cube.
     if (needSeed) {
-      const lin = sampler('linear'), rep = sampler('linearRepeat');
-      for (let f = 0; f < 6; f++) {
-        const g = bindGroup(this.pFace, 0, [this._faceSlot(6 * (PROBE_MIPS + 1) + f), this.skyView, this.transView, lin, this._domeView, rep]);
-        pass(this.pFace, this.rawViews[f][0], [g, landG], 'probe-face');
-      }
+      for (let f = 0; f < 6; f++) pass(this.pFace, this.rawViews[f][0], [this.seedGroups[f], landG], 'probe-face');
       for (let f = 0; f < 6; f++) for (let m = 1; m <= 3; m++) pass(this.pDown, this.rawViews[f][m], [this.downGroups[f][m - 1]], 'probe-down');
       for (let f = 0; f < 6; f++) pass(this.pIrr, this.irrViews[f], [this.irrGroups[f]], 'probe-irr');
       this._irrSeeded = true;

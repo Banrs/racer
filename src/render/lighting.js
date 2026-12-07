@@ -5,10 +5,10 @@ import { fullscreenPipeline, sampler, entryBindGroup } from '../gpu/device.js';
 import { WGSL_VIEW, WGSL_COMMON, WGSL_BRDF, WGSL_VIEW_RAY, WGSL_BLUE_NOISE, blueNoiseView, HDR_FORMAT, MODEL } from './common.js';
 import { WGSL_SHADOWS } from './shadows.js';
 import { WGSL_ATMO, WGSL_DOME_UV, WGSL_SUN_AT, WGSL_SKY_RAD, PROBE_MIPS } from './atmosphere.js';
-import { WGSL_CLOUD_U, WGSL_CLOUD_SHADOW } from './clouds.js';
+import { WGSL_CLOUD_U, WGSL_CLOUD_SHADOW, HAZE2_K, HAZE2_H } from './clouds.js';
 import { WGSL_VOL_U, WGSL_VOL_APPLY } from './volumetrics.js';
 import { WGSL_FAR_U, WGSL_TERRAIN_SUN, wgslFarTrace } from './farfield.js';
-import { WGSL_LIGHTS_CORE, wgslLightsLoop } from './lights.js';
+import { WGSL_LIGHTS_CORE, WGSL_LIGHTS_SHADOWED } from './lights.js';
 
 const MAX_CAR_OCC = 20;
 
@@ -72,7 +72,7 @@ fn applyFog(c0: vec3f, y0w: f32, ray: vec3f, dist: f32, sunVis: f32) -> vec3f {
   if (y0w == view.camPos.y) { c = valleyFog(c0, y0w, ray, dist); }
   let y0 = y0w - view.fog.z;
   let dy = ray.y * dist;
-  let Tm = exp(-view.fog.x * (fogLayer(y0, dy, dist, view.fog.y) + 1.5 * fogLayer(y0, dy, dist, 1500.0)));
+  let Tm = exp(-view.fog.x * (fogLayer(y0, dy, dist, view.fog.y) + ${HAZE2_K} * fogLayer(y0, dy, dist, ${HAZE2_H}.0)));   // (clouds.js hazeSigma)
   let Tr = exp(-vec3f(5.8e-6, 13.5e-6, 33.1e-6) * (2.2 * fogLayer(y0, dy, dist, 8000.0)));
   let up = max(ray.y, 0.0) * 0.4;
   let hdir = normalize(vec3f(ray.x, up + 0.012, ray.z));
@@ -317,7 +317,7 @@ fn lampShadowMask(l: Light, p: vec3f, mask0: u32) -> f32 {
 fn lampShadow(l: Light, p: vec3f) -> f32 {
   return lampShadowMask(l, p, select(gCarMaskNear, gCarMaskMid, l.color.w > 1.5));
 }
-${wgslLightsLoop(true)}
+${WGSL_LIGHTS_SHADOWED}
 // Traced reflections (rgb premultiplied by confidence a):
 //   - rs == 1 (Ultra full-res): direct 1-tap lookup (already denoised by ssr-resolve; saves 6-32 loads/px!).
 //   - rs == 2 (Medium/High half-res): 2x2 depth-, normal- and roughness-aware bilateral upsample.

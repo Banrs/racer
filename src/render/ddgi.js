@@ -23,11 +23,11 @@
 // surface, and Chebyshev's inequality on the distance moments, which drops a probe that cannot see the point (the
 // far side of a garage wall or a stand's roof), so the light does not leak through thin walls.
 import { gpu, texture, uniformBuffer, storageBuffer, sampler, entryBindGroup, computePassPipeline } from '../gpu/device.js';
-import { WGSL_VIEW, WGSL_COMMON, WGSL_BRDF } from './common.js';
+import { WGSL_VIEW, WGSL_COMMON } from './common.js';
 import { WGSL_SHADOW_U, WGSL_SHADOW_TAP } from './shadows.js';
 import { WGSL_ATMO, WGSL_DOME_UV, WGSL_SKY_RAD } from './atmosphere.js';
 import { WGSL_FAR_U, WGSL_TERRAIN_SUN } from './farfield.js';
-import { WGSL_LIGHTS_CORE, LIGHTS_PER_CELL } from './lights.js';
+import { WGSL_LIGHTS_DIFFUSE } from './lights.js';
 import { WGSL_RT_COMMON, WGSL_WORLD, rtTraceWgsl } from './rtscene.js';
 
 const N = 32;                   // columns per side of a cascade
@@ -172,11 +172,10 @@ const UPDATE_CS = /* wgsl */`
 ${WGSL_VIEW}
 ${WGSL_COMMON}
 ${WGSL_ATMO}
-${WGSL_BRDF}
 ${WGSL_DDGI_U}
 ${WGSL_SHADOW_U}
 ${WGSL_FAR_U}
-${WGSL_LIGHTS_CORE}
+${WGSL_LIGHTS_DIFFUSE}
 @group(0) @binding(0) var<uniform> view: View;
 @group(0) @binding(1) var<uniform> ddU: DdgiU;
 @group(0) @binding(2) var ddIrr: texture_2d_array<f32>;
@@ -214,26 +213,6 @@ ${rtTraceWgsl('traceVenue', 'rtScene', 'rtScene', true)}
 ${rtTraceWgsl('occVenue', 'rtScene', 'rtScene', true, true)}
 ${WGSL_DDGI_SAMPLE}
 
-// The static lamps that burn now (the floodlights by their dimmer, the garages' work lights all day), as the lighting
-// pass's lamp loop takes them (lights.js); the headlamps stay out: they move faster than the probes follow.
-fn staticLamps(p: vec3f, N: vec3f, Vv: vec3f, alb: vec3f) -> vec3f {
-  var sum = vec3f(0.0);
-  let level = lightU.head2.y;
-  if (level <= 0.0 && lightU.head2.z < 0.5) { return sum; }
-  let dim = i32(lightU.head.w);
-  let c = vec2i(floor((p.xz - lightU.head.xy) / lightU.head.z));
-  if (c.x < 0 || c.y < 0 || c.x >= dim || c.y >= dim) { return sum; }
-  let ci = u32(c.y * dim + c.x) * ${LIGHTS_PER_CELL / 8}u;
-  let nv = max(dot(N, Vv), 0.05);
-  for (var k = 0u; k < ${LIGHTS_PER_CELL}u; k++) {
-    let id = (lightCells[ci + (k >> 3u)][(k >> 1u) & 3u] >> ((k & 1u) * 16u)) & 0xffffu;
-    if (id == 0xffffu) { break; }
-    let lv = select(level, 1.0, staticLights[id].pos.w < 0.0);
-    if (lv <= 0.0) { break; }
-    sum += evalLightDiffuse(staticLights[id], p, N, alb) * lv;
-  }
-  return sum;
-}
 // Sun reaching a point: the finest shadow cascade that holds it (trees and cars included), else a shadow ray through
 // the venue; the terrain horizon in both cases.
 fn sunVis(q: vec3f) -> f32 {
@@ -247,7 +226,9 @@ fn sunVis(q: vec3f) -> f32 {
   return select(ts.x, 0.0, h.tri >= 0);
 }
 // Radiance leaving a surface the rays met: the sun, the lamps and the probes' own light there (where the volume
-// does not answer yet, the sky over an open site and a tenth of the ground's light for what faces down).
+// does not answer yet, the sky over an open site and a tenth of the ground's light for what faces down). The lamps:
+// the static ones that burn now (lights.js staticLightsDiffuse); the headlamps stay out, they move faster than the
+// probes follow.
 fn shade(p: vec3f, N: vec3f, alb: vec3f, emis: vec3f, rd: vec3f) -> vec3f {
   let L = view.sunDir.xyz;
   let ndl = dot(N, L);
@@ -257,7 +238,7 @@ fn shade(p: vec3f, N: vec3f, alb: vec3f, emis: vec3f, rd: vec3f) -> vec3f {
   let skyUp = textureSampleLevel(irrSky, lin, vec3f(0.0, 1.0, 0.0), 0.0).rgb;
   let open = textureSampleLevel(irrSky, lin, N, 0.0).rgb * 0.85 + vec3f(0.1) * (view.sunColor.rgb * max(L.y, 0.0) / PI + skyUp) * sat(0.5 - 0.5 * N.y);
   let ind = pr.rgb + open * (1.0 - pr.a);
-  return alb * (sun / PI + ind) + emis + staticLamps(p, N, -rd, alb);
+  return alb * (sun / PI + ind) + emis + staticLightsDiffuse(p, N, alb);
 }
 // set by traceProbe: the distance to the venue triangle the ray met (1e9 when it met none)
 var<private> venueT = 1e9;

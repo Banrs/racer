@@ -98,8 +98,8 @@ test('the build rejects module shapes it cannot transform', (t) => {
   t.after(() => rmSync(dir, { recursive: true, force: true }));
   const source = readFileSync(path.join(ROOT, 'src/world/carassets.js'), 'utf8');
   const variant = (name, text) => { const file = path.join(dir, name); writeFileSync(file, text); return file; };
-  const exportLine = 'export { CAR_CATALOG, loadCarModels };';
-  assert.ok(source.trimEnd().endsWith(exportLine));
+  const exportLine = source.trimEnd().split('\n').pop();
+  assert.match(exportLine, /^export \{ [\w, ]+ \};$/);
   const cases = [
     [source.replace(/^import /m, '  import '), /must start at column 0/],
     [source.replace(exportLine, '  ' + exportLine), /must start at column 0/],
@@ -115,7 +115,7 @@ test('the build rejects module shapes it cannot transform', (t) => {
   const aliased = source.replace('const CAR_CATALOG', 'const CATALOG').replaceAll(/\bCAR_CATALOG\b/g, 'CATALOG').replace('export { CATALOG,', 'export { CATALOG as CAR_CATALOG,');
   const built = build({ carassets: variant('alias.js', aliased), singlePlayer: true, level: 1 });
   const entry = built.blocks.map((b) => b.body).join('\n').split('/* ==== world/carassets.js ==== */')[1];
-  assert.match(entry, /return \{ CAR_CATALOG: CATALOG, loadCarModels \};/);
+  assert.match(entry, /return \{ CAR_CATALOG: CATALOG, [\w, ]*loadCarModels \};/);
 });
 
 test('the headless race repeats exactly (a separate process each time)', async () => {

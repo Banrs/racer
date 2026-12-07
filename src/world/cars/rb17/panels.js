@@ -188,7 +188,7 @@ function emitFace(mesh, surface, us, vs, face, { zone, aoAt = null, flip = false
     let id = verts.get(key);
     if (id === undefined) {
       const f = surface.frame(p[0], p[1]), n = flip ? vScale(f.n, -1) : f.n;
-      id = mesh.v(f.p, n, zone, aoAt ? aoAt(f.p) : 1, p[0], p[1]);
+      id = mesh.v(f.p, n, zone, aoAt ? aoAt(f.p) : 1);
       verts.set(key, id);
       info[id] = { p: f.p, n, tag: p[2] };
     } else if (p[2] >= 0) info[id].tag = p[2];
@@ -298,16 +298,14 @@ function rollEdges(mesh, chains, styles, { zone, innerZone = zone, segs: optSegs
 }
 
 function emitPanel(mesh, panel, opts = {}) {
-  const { zone = 0, innerZone = zone, styles = [], flip = !!panel.flip, mirror = true, aoAt = null, tess = {} } = opts;
-  const surface = panel.surface;
-  const us = adaptiveLines(surface, 0, tess), vs = adaptiveLines(surface, 1, tess);
+  const { zone = 0, styles = [], aoAt = null } = opts, flip = !!panel.flip, surface = panel.surface;
+  const us = adaptiveLines(surface, 0), vs = adaptiveLines(surface, 1);
   const vStart = mesh.vertexCount, iStart = mesh.i.length;
   for (const face of panel.faces) {
     const chains = emitFace(mesh, surface, us, vs, face, { zone, aoAt, flip });
-    rollEdges(mesh, chains, styles, { zone, innerZone });
+    rollEdges(mesh, chains, styles, { zone });
   }
-  if (mirror) mesh.mirrorRange(vStart, iStart);
-  return { us, vs };
+  mesh.mirrorRange(vStart, iStart);
 }
 
 // Loop text: u, v in 1e-6 of the parameter, then the edge style; first differences.

@@ -5,12 +5,12 @@ import { TAU, clamp, lerp, sstep5, vLerp, vNorm, linspace, analyticSurface, emit
 import { PKG, greenhouseEdge } from './package.js';
 
 // Emit an oriented box in Car Frame [s, w, h] (hard edges for crisp interior mechanical parts)
-function addBox(mesh, s0, s1, w0, w1, h0, h1, zone, ao = 0.7, part = 0) {
+function addBox(mesh, s0, s1, w0, w1, h0, h1, zone, ao = 0.7) {
   const face = (pts, n) => {
-    const a = mesh.v(pts[0], n, zone, ao, 0, 0, part);
-    const b = mesh.v(pts[1], n, zone, ao, 0, 0, part);
-    const c = mesh.v(pts[2], n, zone, ao, 0, 0, part);
-    const d = mesh.v(pts[3], n, zone, ao, 0, 0, part);
+    const a = mesh.v(pts[0], n, zone, ao);
+    const b = mesh.v(pts[1], n, zone, ao);
+    const c = mesh.v(pts[2], n, zone, ao);
+    const d = mesh.v(pts[3], n, zone, ao);
     mesh.quad(a, b, c, d);
   };
   face([[s0, w0, h1], [s1, w0, h1], [s1, w1, h1], [s0, w1, h1]], [0, 0, 1]);
@@ -246,10 +246,10 @@ function addSteeringWheel(mesh) {
   // 3. Flush OLED live display quad (ZONE.DISPLAY -> live telemetry texture in Alpenglow!)
   const nFace = vNorm(dirCar(0, 0, 1));
   const dw = 0.046, dh = 0.042, dOff = 0.0105, dCenterH = 0.006;
-  const da = mesh.v(toCar(-dw, dCenterH - dh, dOff), nFace, ZONE.DISPLAY, 1, 0, 1, part);
-  const db = mesh.v(toCar( dw, dCenterH - dh, dOff), nFace, ZONE.DISPLAY, 1, 1, 1, part);
-  const dc = mesh.v(toCar( dw, dCenterH + dh, dOff), nFace, ZONE.DISPLAY, 1, 1, 0, part);
-  const dd = mesh.v(toCar(-dw, dCenterH + dh, dOff), nFace, ZONE.DISPLAY, 1, 0, 0, part);
+  const da = mesh.v(toCar(-dw, dCenterH - dh, dOff), nFace, ZONE.DISPLAY, 1, part);
+  const db = mesh.v(toCar( dw, dCenterH - dh, dOff), nFace, ZONE.DISPLAY, 1, part);
+  const dc = mesh.v(toCar( dw, dCenterH + dh, dOff), nFace, ZONE.DISPLAY, 1, part);
+  const dd = mesh.v(toCar(-dw, dCenterH + dh, dOff), nFace, ZONE.DISPLAY, 1, part);
   mesh.quad(da, db, dc, dd);
 
   // 4. Top-bridge arched shift light strip (ZONE.SHIFTLED -> live RPM LED bar in Alpenglow!)
@@ -260,10 +260,10 @@ function addSteeringWheel(mesh) {
     const x0 = lerp(ledW0, ledW1, t0), x1 = lerp(ledW0, ledW1, t1);
     const y0 = 0.077 + 0.004 * (1 - Math.pow(x0 / 0.056, 2));
     const y1 = 0.077 + 0.004 * (1 - Math.pow(x1 / 0.056, 2));
-    const la = mesh.v(toCar(x0, y0 - 0.003, dOff + 0.001), nFace, ZONE.SHIFTLED, 1, 0, 0, part);
-    const lb = mesh.v(toCar(x1, y1 - 0.003, dOff + 0.001), nFace, ZONE.SHIFTLED, 1, 0, 0, part);
-    const lc = mesh.v(toCar(x1, y1 + 0.003, dOff + 0.001), nFace, ZONE.SHIFTLED, 1, 0, 0, part);
-    const ld = mesh.v(toCar(x0, y0 + 0.003, dOff + 0.001), nFace, ZONE.SHIFTLED, 1, 0, 0, part);
+    const la = mesh.v(toCar(x0, y0 - 0.003, dOff + 0.001), nFace, ZONE.SHIFTLED, 1, part);
+    const lb = mesh.v(toCar(x1, y1 - 0.003, dOff + 0.001), nFace, ZONE.SHIFTLED, 1, part);
+    const lc = mesh.v(toCar(x1, y1 + 0.003, dOff + 0.001), nFace, ZONE.SHIFTLED, 1, part);
+    const ld = mesh.v(toCar(x0, y0 + 0.003, dOff + 0.001), nFace, ZONE.SHIFTLED, 1, part);
     mesh.quad(la, lb, lc, ld);
   }
 

@@ -2,7 +2,7 @@
 // moulded boots where they enter the tub. Measured in 005, 012, 002 and 001 (front) and in 005 and 013 (rear).
 // Each corner is authored on the right and mirrored, with its own rig part.
 import { ZONE } from '../../carslot.js';
-import { clamp, pchipPts, sstep5, lerp, vNorm, linspace, emitSweep, emitSurface, analyticSurface } from './cad.js';
+import { clamp, pchipPts, sstep5, lerp, vNorm, linspace, chaikin, spanLines, emitSweep, emitSurface, analyticSurface } from './cad.js';
 import { emitFace } from './panels.js';
 import { PKG } from './package.js';
 
@@ -68,8 +68,7 @@ function emitPlate(mesh, outline, heightAt, { thick = 0.0140, nose = 0.0110, zon
     frame: (s, w) => ({ p: [s, w, heightAt(s, w) + sign * half], n: vNorm([-(heightAt(s + e, w) - heightAt(s - e, w)) / (2 * e), -(heightAt(s, w + e) - heightAt(s, w - e)) / (2 * e), 1]) }),
   });
   const loop = insetLoop(outline, nose);
-  const span = (k) => { const v = loop.map(p => p[k]), a = Math.min(...v) - 1e-4, b = Math.max(...v) + 1e-4; return linspace(a, b, Math.ceil((b - a) / step) + 1); };
-  const us = span(0), vs = span(1), face = { outer: loop.map(([s, w]) => [s, w, 0]), holes: [] };
+  const us = spanLines(loop, 0, step), vs = spanLines(loop, 1, step), face = { outer: loop.map(([s, w]) => [s, w, 0]), holes: [] };
   const chains = emitFace(mesh, sheet(1), us, vs, face, { zone, aoAt: () => ao });
   emitFace(mesh, sheet(-1), us, vs, face, { zone, aoAt: () => ao * 0.75, flip: true });
   const SEG = 8;
@@ -88,11 +87,7 @@ function emitPlate(mesh, outline, heightAt, { thick = 0.0140, nose = 0.0110, zon
   }
 }
 // Rounds a hand-set outline without moving it far from its corners.
-function soften(loop, passes = 2) {
-  let p = loop;
-  for (let k = 0; k < passes; k++) p = p.flatMap((a, i) => { const b = p[(i + 1) % p.length]; return [0.25, 0.75].map(t => [lerp(a[0], b[0], t), lerp(a[1], b[1], t)]); });
-  return p;
-}
+const soften = (loop) => chaikin(loop, 2);
 // Least-squares plane through [s, w, h] points.
 function planeThrough(pts) {
   const A = [[0, 0, 0], [0, 0, 0], [0, 0, 0]], b = [0, 0, 0];

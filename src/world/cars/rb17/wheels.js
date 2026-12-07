@@ -2,97 +2,23 @@
 // 6-piston monoblock calipers, wheel uprights, and spun carbon wheelhouse liners for Red Bull RB17.
 // Authoring Car Frame: [s, w, h] in metres (s = aft, w = right, h = up) -> MODEL [x = w, y = h, z = s].
 import { ZONE } from '../../carslot.js';
-import { TAU, clamp, lerp, sstep, vAdd, vSub, vScale, vDot, vCross, vNorm, vLerp, analyticSurface, emitSweep, emitThickSurface, linspace, pchipPts, CarMesh } from './cad.js';
+import { TAU, clamp, lerp, sstep, vAdd, vSub, vScale, vDot, vCross, vNorm, vLerp, analyticSurface, emitRevolve, emitSweep, emitThickSurface, stitchRim, linspace, pchipPts, CarMesh } from './cad.js';
 import { PKG, SUSP_PTS, frontArchRadius } from './package.js';
 import { wheelCover } from './body.js';
 
 // ---- Self-consistent local CAD primitives (guaranteed dot(geoN, vertN) > 0 & outward normals) ------
 
-// Analytical surface of revolution around the w-axis (axle along w, radius r in (s, h) plane, axial offset a along w).
-// Walking CCW around a solid cross-section in (a, r) (+a right, +r up) yields exact outward vertex normals AND
-// matching CCW triangle winding (dot(geoN, vertN) === +1).
-// Profile stations: { r, a, zone?, ao?, sharp? }. Avoid r === 0 in quad strips (use revolveCapW for center caps).
-function revolveW(mesh, center, profile, segments, opts = {}) {
-  const {
-    zone = ZONE.ALLOY, ao = 1, part = mesh.curPart,
-    phiStart = 0, phiEnd = TAU, closedProfile = false, flip = false,
-  } = opts;
-  const fullCircle = Math.abs((phiEnd - phiStart) - TAU) < 1e-6;
-  const nPhi = fullCircle ? segments : segments + 1;
-  const m = profile.length;
-
-  // Split profile into smooth crease-bounded segments
-  const segs = [];
-  let cur = [];
-  for (let k = 0; k < m; k++) {
-    cur.push(profile[k]);
-    if (profile[k].sharp && cur.length >= 2) {
-      segs.push(cur);
-      cur = [profile[k]];
-    }
-  }
-  if (closedProfile && cur.length >= 1) {
-    cur.push(profile[0]);
-    segs.push(cur);
-  } else if (cur.length >= 2) {
-    segs.push(cur);
-  }
-
-  const sign = flip ? -1 : 1;
-  const evalZone = typeof zone === 'function' ? zone : () => zone;
-  const evalAo = typeof ao === 'function' ? ao : () => ao;
-
-  for (const seg of segs) {
-    const L = seg.length;
-    if (L < 2) continue;
-    // Arc-length-weighted smooth meridian normals: for (a, r) tangent (da, dr), outward normal is (nr = -da, na = +dr).
-    const nrs = new Float64Array(L);
-    const nas = new Float64Array(L);
-    for (let k = 0; k < L; k++) {
-      let nr = 0, na = 0;
-      if (k > 0) {
-        const dr = seg[k].r - seg[k - 1].r, da = seg[k].a - seg[k - 1].a;
-        const l = Math.hypot(dr, da);
-        if (l > 1e-9) { nr += -da / l; na += dr / l; }
-      }
-      if (k < L - 1) {
-        const dr = seg[k + 1].r - seg[k].r, da = seg[k + 1].a - seg[k].a;
-        const l = Math.hypot(dr, da);
-        if (l > 1e-9) { nr += -da / l; na += dr / l; }
-      }
-      const nl = Math.hypot(nr, na) || 1;
-      nrs[k] = (nr / nl) * sign;
-      nas[k] = (na / nl) * sign;
-    }
-
-    const base = mesh.vertexCount;
-    for (let s = 0; s < nPhi; s++) {
-      const phi = phiStart + (phiEnd - phiStart) * (s / segments);
-      const c = Math.cos(phi), sn = Math.sin(phi);
-      for (let k = 0; k < L; k++) {
-        const st = seg[k];
-        const p = [center[0] + st.r * c, center[1] + st.a, center[2] + st.r * sn];
-        const n = [nrs[k] * c, nas[k], nrs[k] * sn];
-        const z = st.zone !== undefined ? st.zone : evalZone(phi, st.r, st.a, p);
-        const av = st.ao !== undefined ? st.ao : evalAo(phi, st.r, st.a, p);
-        mesh.v(p, n, z, av, s / segments, k / (L - 1), part);
-      }
-    }
-    for (let s = 0; s < segments; s++) {
-      const sNext = fullCircle ? (s + 1) % segments : s + 1;
-      for (let k = 0; k < L - 1; k++) {
-        const a0 = base + s * L + k, a1 = a0 + 1;
-        const b0 = base + sNext * L + k, b1 = b0 + 1;
-        if (flip) mesh.quad(a0, a1, b1, b0); else mesh.quad(a0, b0, b1, a1);
-      }
-    }
-  }
-}
+// Surface of revolution around the w-axis (axle along w, radius r in (s, h) plane, axial offset a along w).
+// Walking CCW around a solid cross-section in (a, r) (+a right, +r up) yields outward normals, the opposite
+// of emitRevolve's convention, hence flip. Profile stations: { r, a, zone?, ao?, sharp? }.
+// Avoid r === 0 in quad strips (use revolveCapW for center caps).
+const revolveW = (mesh, center, profile, segments, { phiStart = 0, phiEnd = TAU, closedProfile = false, ...o } = {}) =>
+  emitRevolve(mesh, center, 'w', profile, segments, { zone: ZONE.ALLOY, ...o, closedProfile, uRange: [phiStart, phiEnd], flip: true });
 
 // Flat or gently domed circular cap around the w-axis from r = 0 to rOuter (zero degenerate triangles).
 // dir = +1 faces +w (outboard), dir = -1 faces -w (inboard).
 function revolveCapW(mesh, center, aCenter, rOuter, aOuter, segments, dir, zone, aoCenter, aoOuter, part = mesh.curPart) {
-  const cIdx = mesh.v([center[0], center[1] + aCenter, center[2]], [0, dir, 0], zone, aoCenter, 0.5, 0.5, part);
+  const cIdx = mesh.v([center[0], center[1] + aCenter, center[2]], [0, dir, 0], zone, aoCenter, part);
   const da = aOuter - aCenter;
   const dr = rOuter;
   const len = Math.hypot(dr, da) || 1;
@@ -106,7 +32,7 @@ function revolveCapW(mesh, center, aCenter, rOuter, aOuter, segments, dir, zone,
     mesh.v(
       [center[0] + rOuter * c, center[1] + aOuter, center[2] + rOuter * sn],
       [nr * c, na, nr * sn],
-      zone, aoOuter, 0.5 + 0.5 * c, 0.5 + 0.5 * sn, part,
+      zone, aoOuter, part,
     );
   }
   for (let s = 0; s < segments; s++) {
@@ -132,10 +58,10 @@ function emitBox(mesh, center, axisU, axisV, axisW, hu, hv, hw, zone, ao = 0.75,
     center[2] + U[2] * (su * hu) + V[2] * (sv * hv) + W[2] * (sw * hw),
   ];
   const face = (c0, c1, c2, c3, nrm, faceAo) => {
-    const a = mesh.v(c0, nrm, zone, faceAo, 0, 0, part);
-    const b = mesh.v(c1, nrm, zone, faceAo, 1, 0, part);
-    const c = mesh.v(c2, nrm, zone, faceAo, 1, 1, part);
-    const d = mesh.v(c3, nrm, zone, faceAo, 0, 1, part);
+    const a = mesh.v(c0, nrm, zone, faceAo, part);
+    const b = mesh.v(c1, nrm, zone, faceAo, part);
+    const c = mesh.v(c2, nrm, zone, faceAo, part);
+    const d = mesh.v(c3, nrm, zone, faceAo, part);
     mesh.quad(a, b, c, d);
   };
   face(pt(1, -1, -1), pt(1, 1, -1), pt(1, 1, 1), pt(1, -1, 1), U, ao);
@@ -327,8 +253,9 @@ function emitSpider(mesh, isRear) {
       column.push({ p: vAdd(c, vScale(dir, EDGE_ROLL)), n: dir, ao: lerp(.96, .88, t) });
     }
     const foot = column[column.length - 1].p, radiality = (into[0] * radial[0] + into[1] * radial[1]) ** 2, draft = lerp(.0070, .0105, radiality);
-    // The end at the hub opens out into a concave ramp.
-    const ramp = .016 * radiality * sstep(.125, .105, row.r);
+    // The end at the hub opens out into a concave ramp: a radial shift, the same for the whole row, so neighbouring
+    // columns round the hub-end fillet cannot cross.
+    const ramp = .016 * sstep(.125, .105, row.r);
     for (const t of [.35, .70, 1]) {
       const b = draft * t ** 1.7, slope = draft * 1.7 * t ** .7 / WINDOW_DEPTH;
       const k = ramp * t ** 2.2, kn = ramp * 2.2 * t ** 1.2 / WINDOW_DEPTH;
@@ -349,7 +276,7 @@ function emitSpider(mesh, isRear) {
     const mid = -Math.PI / 2 + k * 2 * HALF_PITCH, co = Math.cos(mid), sn = Math.sin(mid);
     // Window frame: second axis along the window's centreline, first across it.
     const place = ([x, a, y]) => [y * co - side * x * sn, a, y * sn + side * x * co];
-    const grid = cells.map(column => column.map(q => mesh.v(place(q.p), place(q.n), ZONE.CARBON, q.ao, 0, 0, mesh.curPart)));
+    const grid = cells.map(column => column.map(q => mesh.v(place(q.p), place(q.n), ZONE.CARBON, q.ao)));
     for (let i = 1; i < n; i++) for (let j = 1; j < grid[0].length; j++) {
       const [a, b, c, d] = [grid[i - 1][j - 1], grid[i][j - 1], grid[i][j], grid[i - 1][j]];
       if (side > 0) mesh.quad(a, b, c, d); else mesh.quad(a, d, c, b);
@@ -391,7 +318,7 @@ function emitCentreLockHub(mesh, isRear, aDiscCenter) {
       const a = flat[(i + n - 1) % n], b = flat[(i + 1) % n], l = Math.hypot(b[0] - a[0], b[1] - a[1]) || 1, slope = bowl.deriv(r);
       return [-.00028, .00028].map(o => {
         const q = r - (b[1] - a[1]) / l * o, w = phi + p + (b[0] - a[0]) / l * o / r, c = Math.cos(w), sn = Math.sin(w);
-        return mesh.v([q * c, bowl.eval(q) + .00045, q * sn], vNorm([-slope * c, 1, -slope * sn]), ZONE.TRIM, .2, 0, 0, mesh.curPart);
+        return mesh.v([q * c, bowl.eval(q) + .00045, q * sn], vNorm([-slope * c, 1, -slope * sn]), ZONE.TRIM, .2);
       });
     });
     for (let i = 0; i < n; i++) { const a = rows[i], b = rows[(i + 1) % n]; mesh.quad(a[0], a[1], b[1], b[0]); }
@@ -409,7 +336,7 @@ function emitCentreLockHub(mesh, isRear, aDiscCenter) {
   outline.push([rimR, pitch / 2]);
   for (let k = 0; k < NOTCHES; k++) for (const side of [1, -1]) {
     const phi = (k + .5) * pitch, turn = ([x, a, y]) => [y * Math.cos(phi) - side * x * Math.sin(phi), a, y * Math.sin(phi) + side * x * Math.cos(phi)];
-    const v = (q, n, ao, zone = ZONE.METAL) => mesh.v(turn(q), turn(n), zone, ao, 0, 0, mesh.curPart);
+    const v = (q, n, ao, zone = ZONE.METAL) => mesh.v(turn(q), turn(n), zone, ao);
     const flat = ([r, p]) => [r * Math.sin(p), r * Math.cos(p)];
     const strips = outline.map(([r, p], i) => {
       const a = i ? flat(outline[i - 1]) : [-flat(outline[1])[0], flat(outline[1])[1]], b = i < outline.length - 1 ? flat(outline[i + 1]) : [2 * flat(outline[i])[0] - flat(outline[i - 1])[0], flat(outline[i - 1])[1]];
@@ -439,16 +366,16 @@ function emitCentreLockHub(mesh, isRear, aDiscCenter) {
   ].map(q => ({ zone: ZONE.CARBON, ...q })), 48, { closedProfile: false });
   const TEETH = 36, edge = [];
   for (let k = 0; k < TEETH * 2; k++) { const p = k * Math.PI / TEETH, r = k % 2 ? .0277 : .0262; edge.push([r, p]); }
-  const disc = edge.map(([r, p]) => mesh.v([r * Math.cos(p), cap + .0002, r * Math.sin(p)], [0, 1, 0], ZONE.CARBON, 1, 0, 0, mesh.curPart));
-  const centre = mesh.v([0, cap + .0002, 0], [0, 1, 0], ZONE.CARBON, 1, 0, 0, mesh.curPart);
+  const disc = edge.map(([r, p]) => mesh.v([r * Math.cos(p), cap + .0002, r * Math.sin(p)], [0, 1, 0], ZONE.CARBON, 1));
+  const centre = mesh.v([0, cap + .0002, 0], [0, 1, 0], ZONE.CARBON, 1);
   for (let k = 0; k < edge.length; k++) {
     const k2 = (k + 1) % edge.length, [ra, pa] = edge[k], [rb, pb] = edge[k2], pos = (r, p, a) => [r * Math.cos(p), a, r * Math.sin(p)];
     mesh.tri(centre, disc[k2], disc[k]);
     const A = pos(ra, pa, cap + .0002), B = pos(rb, pb, cap + .0002), C = pos(rb, pb, cap - .003), D = pos(ra, pa, cap - .003);
     const nrm = vNorm([B[2] - A[2], 0, A[0] - B[0]]), outward = nrm[0] * A[0] + nrm[2] * A[2] > 0 ? nrm : vScale(nrm, -1);
-    const v = [A, B, C, D].map((p, i) => mesh.v(p, outward, ZONE.METAL, i < 2 ? .8 : .3, 0, 0, mesh.curPart));
+    const v = [A, B, C, D].map((p, i) => mesh.v(p, outward, ZONE.METAL, i < 2 ? .8 : .3));
     mesh.quad(v[0], v[1], v[2], v[3]);
-    const g = [D, C, pos(.0281, pb, cap - .003), pos(.0281, pa, cap - .003)].map(p => mesh.v(p, [0, 1, 0], ZONE.TRIM, .25, 0, 0, mesh.curPart));
+    const g = [D, C, pos(.0281, pb, cap - .003), pos(.0281, pa, cap - .003)].map(p => mesh.v(p, [0, 1, 0], ZONE.TRIM, .25));
     mesh.quad(g[0], g[1], g[2], g[3]);
   }
   // Spindle behind the hub, down to the brake bell.
@@ -667,8 +594,8 @@ function emitWheelhouseLiner(mesh, opts) {
       const aoIn = clamp(lerp(0.28, 0.44, wFrac) * crownDark, 0.26, 0.45);
       const aoOut = clamp(lerp(0.32, 0.28, wFrac), 0.26, 0.38);
 
-      innerIdx[k] = mesh.v(innerP[k], nIn, ZONE.CARBON, aoIn, i / (nTheta - 1), wFrac, PKG.PART.BODY);
-      outerIdx[k] = mesh.v(outerP[k], vScale(nIn, -1), ZONE.CARBON, aoOut, i / (nTheta - 1), wFrac, PKG.PART.BODY);
+      innerIdx[k] = mesh.v(innerP[k], nIn, ZONE.CARBON, aoIn, PKG.PART.BODY);
+      outerIdx[k] = mesh.v(outerP[k], vScale(nIn, -1), ZONE.CARBON, aoOut, PKG.PART.BODY);
     }
   }
 
@@ -683,22 +610,7 @@ function emitWheelhouseLiner(mesh, opts) {
   }
 
   // Join the two faces along all four perimeter edges.
-  const closeRim = (list, flipDir) => {
-    const L = list.length;
-    const base = mesh.vertexCount;
-    for (let t = 0; t < L; t++) {
-      const k = list[t];
-      const k0 = list[Math.max(0, t - 1)], k1 = list[Math.min(L - 1, t + 1)];
-      const tang = vNorm(vSub(innerP[k1], innerP[k0]));
-      const edgeN = vNorm(vCross(flipDir ? vScale(tang, -1) : tang, inN[k]));
-      mesh.v(innerP[k], edgeN, ZONE.CARBON, 0.34, 0, 0, PKG.PART.BODY);
-      mesh.v(outerP[k], edgeN, ZONE.CARBON, 0.30, 0, 0, PKG.PART.BODY);
-    }
-    for (let t = 0; t < L - 1; t++) {
-      const a = base + t * 2, b = a + 1, c = a + 3, d = a + 2;
-      if (flipDir) mesh.quad(a, d, c, b); else mesh.quad(a, b, c, d);
-    }
-  };
+  const closeRim = (list, rev) => stitchRim(mesh, list, innerP, outerP, inN, { zone: ZONE.CARBON, aoA: 0.34, aoB: 0.30, part: PKG.PART.BODY, rev });
   closeRim(Array.from({ length: nTheta }, (_, i) => i * nW), false);                // inboard suspension-bay lip
   closeRim(Array.from({ length: nTheta }, (_, i) => i * nW + (nW - 1)), true);     // outboard fender hem lip
   closeRim(Array.from({ length: nW }, (_, j) => j), true);                         // aft exit lip
@@ -815,10 +727,10 @@ function emitMonoblockCaliper(mesh, opts) {
   }
 
   // 2 radial mounting ears bolting the inboard caliper cheek straight onto the upright carrier
+  const rEar = rInner + 0.006;
   for (const frac of [0.22, 0.78]) {
     const th = lerp(thetaStart, thetaEnd, frac);
     const c = Math.cos(th), sn = Math.sin(th);
-    const rEar = rInner + 0.006;
     emitSolidSweep(
       mesh,
       [[sHub + rEar * c, wIn0 - 0.016, hHub + rEar * sn], [sHub + rEar * c, wIn0 + 0.006, hHub + rEar * sn]],
@@ -828,13 +740,14 @@ function emitMonoblockCaliper(mesh, opts) {
   }
 
   mesh.mirrorRange(vStart, iStart, partLeft);
+  return { rEar, wEar: wIn0 };
 }
 
 // Compact billet aluminum wheel upright / hub carrier bridging the brake caliper and suspension ball-joints.
 function emitWheelUpright(mesh, opts) {
   const {
     sHub, hHub, wDisc, halfThick, rDiscOut,
-    susp, isRear, calTheta0, calTheta1, partRight, partLeft,
+    susp, isRear, calTheta0, calTheta1, ears, partRight, partLeft,
   } = opts;
   const vStart = mesh.vertexCount;
   const iStart = mesh.i.length;
@@ -893,12 +806,11 @@ function emitWheelUpright(mesh, opts) {
   const steerPt = isRear ? susp.toeLinkOut : susp.trackRodOut;
   emitArm([sHub + (isRear ? 0.024 : -0.024), wCore - 0.006, hHub - 0.022], steerPt, 0.019, 0.012, true);
 
-  // 6. Twin forged radial caliper mounting legs linking bearing hub to the caliper mounting ears
-  const rEar = Math.max((isRear ? PKG.brakeR.innerR : PKG.brakeF.innerR) + 0.014, rDiscOut - 0.058);
-  const wCalIn = wDisc - halfThick - 0.0032 - 0.023 - 0.006;
+  // 6. Twin forged radial caliper mounting legs linking bearing hub to the caliper's mounting ears (`ears`, as
+  // emitMonoblockCaliper returns them)
   for (const frac of [0.22, 0.78]) {
     const th = lerp(calTheta0, calTheta1, frac);
-    const earPt = [sHub + rEar * Math.cos(th), wCalIn, hHub + rEar * Math.sin(th)];
+    const earPt = [sHub + ears.rEar * Math.cos(th), ears.wEar - 0.006, hHub + ears.rEar * Math.sin(th)];
     emitArm(hubCore, earPt, 0.021, 0.012, false);
   }
 
@@ -976,7 +888,7 @@ function addWheelhouseAndBrakes(bodyMesh) {
   const wDiscF = PKG.halfTrackF - PKG.brakeF.wOffset;
   const fCalT0 = -1.43; // -82 deg (low-aft)
   const fCalT1 = -0.24; // -14 deg (mid-aft)
-  emitMonoblockCaliper(bodyMesh, {
+  const earsF = emitMonoblockCaliper(bodyMesh, {
     sHub: PKG.sFront,
     hHub: PKG.tyreF.radius,
     wDisc: wDiscF,
@@ -998,6 +910,7 @@ function addWheelhouseAndBrakes(bodyMesh) {
     isRear: false,
     calTheta0: fCalT0,
     calTheta1: fCalT1,
+    ears: earsF,
     partRight: PKG.PART.UPRIGHT_FR,
     partLeft: PKG.PART.UPRIGHT_FL,
   });
@@ -1006,7 +919,7 @@ function addWheelhouseAndBrakes(bodyMesh) {
   const wDiscR = PKG.halfTrackR - PKG.brakeR.wOffset;
   const rCalT0 = 3.35;  // 192 deg (mid-forward)
   const rCalT1 = 4.54;  // 260 deg (low-forward)
-  emitMonoblockCaliper(bodyMesh, {
+  const earsR = emitMonoblockCaliper(bodyMesh, {
     sHub: PKG.sRear,
     hHub: PKG.tyreR.radius,
     wDisc: wDiscR,
@@ -1028,6 +941,7 @@ function addWheelhouseAndBrakes(bodyMesh) {
     isRear: true,
     calTheta0: rCalT0,
     calTheta1: rCalT1,
+    ears: earsR,
     partRight: PKG.PART.UPRIGHT_RR,
     partLeft: PKG.PART.UPRIGHT_RL,
   });

@@ -5,16 +5,12 @@
 // edge. Every element is a loft of closed rings (trailing edge, upper side, leading edge, lower side) about a camber
 // surface between a leading and a trailing edge curve.
 // Authoring Car Frame: [s, w, h] in metres (s = aft from axle midpoint, w = right, h = up).
-import { TAU, clamp, lerp, sstep5, vAdd, vSub, vScale, vDot, vCross, vLen, vNorm, vLerp, linspace, pchipPts, cubicPts } from './cad.js';
+import { TAU, clamp, lerp, sstep5, vAdd, vSub, vScale, vDot, vCross, vLen, vNorm, vLerp, linspace, pchipPts, cubicPts, curveThrough } from './cad.js';
 import { PKG } from './package.js';
 import { ZONE } from '../../carslot.js';
 
 // ---- Tools -----------------------------------------------------------------------------------------
 // Curve through points; the parameter is the index of the point.
-const curveOf = (rows, make = cubicPts) => {
-  const parts = [0, 1, 2].map(j => make(rows.map((r, i) => [i, r[j]])));
-  return t => parts.map(c => c.eval(t));
-};
 
 function emitGrid(mesh, grid, opts) {
   const { zone = ZONE.CARBON, ao = 1, part = PKG.PART.BODY, outward = null, mirror = true, onAxis = false, axisEdge = false } = opts;
@@ -30,8 +26,7 @@ function emitGrid(mesh, grid, opts) {
   const flip = outward && vDot(normals[im][jm] || [0, 0, 1], outward(grid[im][jm])) < 0;
   for (let i = 0; i < nu; i++) for (let j = 0; j < nv; j++) {
     const n = normals[i][j] || normals[i][Math.max(0, j - 1)] || normals[Math.max(0, i - 1)][j] || [0, 0, 1];
-    mesh.v(grid[i][j], flip ? vScale(n, -1) : n, zone, typeof ao === 'function' ? ao(grid[i][j], i / (nu - 1), j / (nv - 1)) : ao,
-      i / (nu - 1), j / (nv - 1), part);
+    mesh.v(grid[i][j], flip ? vScale(n, -1) : n, zone, typeof ao === 'function' ? ao(grid[i][j], i / (nu - 1), j / (nv - 1)) : ao, part);
   }
   for (let i = 0; i < nu - 1; i++) for (let j = 0; j < nv - 1; j++) {
     const a = vStart + i * nv + j, b = a + nv;
@@ -101,7 +96,7 @@ function emitLine(mesh, frames, width = .0011, lift = .00035, opts = {}) {
   emitGrid(mesh, grid, { zone: ZONE.TRIM, ao: .22, outward: () => mid, ...opts });
 }
 function emitPlanLine(mesh, rings, points, opts = {}) {
-  const t = curveOf(points.map(([s, w]) => [s, w, 0]), opts.straight ? pchipPts : cubicPts), count = opts.count || 40;
+  const t = curveThrough(points.map(([s, w]) => [s, w, 0]), opts.straight ? pchipPts : cubicPts), count = opts.count || 40;
   emitLine(mesh, linspace(0, points.length - 1, count).map(x => {
     const [s, w] = t(x), at = underPoint(rings, s, w);
     return onShell(rings, at[0], at[1]);
@@ -143,7 +138,6 @@ const MAIN = [
   [[-2.4360, .6950, .0444], [-2.3000, .6862, .0437], 0], [[-2.3900, .6900, .0435], [-2.3000, .6850, .0431], 0],
   [[-2.3400, .6865, .0430], [-2.3000, .6843, .0428], 0],
 ];
-const WALL_FOOT = 22;
 const sheet = (half, chord, nose, tail = .0011) => x => {
   const d = Math.min(1, x * chord / nose);
   return lerp(half, tail, sstep5(.55, 1, x)) * Math.sqrt(1 - (1 - d) ** 2);
@@ -151,7 +145,7 @@ const sheet = (half, chord, nose, tail = .0011) => x => {
 
 function denseRows(table, per) {
   // smooth in the section, monotone along the car
-  const edge = rows => { const run = curveOf(rows, pchipPts), section = curveOf(rows); return t => [run(t)[0], ...section(t).slice(1)]; };
+  const edge = rows => { const run = curveThrough(rows, pchipPts), section = curveThrough(rows); return t => [run(t)[0], ...section(t).slice(1)]; };
   const le = edge(table.map(r => r[0])), te = edge(table.map(r => r[1])), share = pchipPts(table.map((r, i) => [i, r[2]]));
   const ts = [0];
   for (let i = 1; i < table.length; i++) for (let j = 1; j <= per(i); j++) ts.push(i - 1 + j / per(i));
@@ -245,7 +239,7 @@ function fwData() {
   const mainFootPlan = wallPlan(mainRings, mainArch, 22, FLOOR_MID), flapFootPlan = wallPlan(flapRings, flapArch, 18, FLOOR_MID);
   const floorInner = s => lerp(mainFootPlan.eval(Math.min(s, -2.302)), flapFootPlan.eval(clamp(s, -2.300, -2.032)), sstep5(-2.302, -2.276, s)) - .0035;
   const plateMid = (() => {
-    const le = curveOf(PLATE.map(r => r[0])), te = curveOf(PLATE.map(r => [0, ...r[1]]));
+    const le = curveThrough(PLATE.map(r => r[0])), te = curveThrough(PLATE.map(r => [0, ...r[1]]));
     return (t, x) => {
       const a = le(t), b = te(t), s = lerp(a[0], PLATE_TE, x), flat = 1 - sstep5(2.2, 4.2, t);
       const w = lerp(a[1], b[1], x);
@@ -270,10 +264,10 @@ function fwData() {
   })();
   const plateTop = (s, w) => { const at = underPoint(plateRings, s, w); return onShell(plateRings, at[0], at[1]); };
   const plateW = pchipPts([[-2.345, 1.0022], [-2.30, 1.0062], [-2.25, 1.0100], [-2.20, 1.0140], [-2.15, 1.0180], [-2.10, 1.0218], [-2.03, 1.0302], [-1.95, 1.0380], [-1.90, 1.0420]]);
-  const endOutline = curveOf(END_OUTLINE_PTS);
+  const endOutline = curveThrough(END_OUTLINE_PTS);
   const endRings = (() => {
     const n = 22, xs = chordwise(n, 2.0), last = END_LE.length - 1;
-    const le = curveOf(END_LE.map(([s, h]) => [s, 0, h]), pchipPts), te = curveOf(END_TE.map(([s, h]) => [s, 0, h]), pchipPts);
+    const le = curveThrough(END_LE.map(([s, h]) => [s, 0, h]), pchipPts), te = curveThrough(END_TE.map(([s, h]) => [s, 0, h]), pchipPts);
     const blade = (t, x, side, floor = false) => {
       const a = le(t), b = te(t), s = lerp(a[0], b[0], x), chord = b[0] - a[0];
       const bow = .0030 * sstep5(last - 2.2, last, t) * (1 - (2 * x - 1) ** 4);

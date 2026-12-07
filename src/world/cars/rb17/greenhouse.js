@@ -3,7 +3,7 @@
 // and Door Handle Recesses for the Red Bull RB17 (3.150 m wheelbase).
 // Authoring Car Frame: [s, w, h] in metres (s = aft from axle midpoint, w = right, h = up).
 import { ZONE } from '../../carslot.js';
-import { TAU, clamp, lerp, sstep5, vAdd, vSub, vScale, vDot, vCross, vLen, vNorm, vLerp, linspace, pchipPts, cubicPts, CubicSpline1D, analyticSurface, sdfPolygon, emitSurface, emitSweep, emitTrimFlange } from './cad.js';
+import { TAU, clamp, lerp, sstep5, vAdd, vSub, vScale, vCross, vLen, vNorm, vLerp, linspace, pchipPts, cubicPts, CubicSpline1D, analyticSurface, sdfPolygon, emitSurface, emitSweep, emitTrimFlange } from './cad.js';
 import { GH_S0, GH_S1, greenhouseEdge, greenhouseSpineH } from './package.js';
 import { panelHeight, skinHeight, topFrame } from './body.js';
 import { addSpine, coverHeight, creaseEdge, dishDepth, sdfGill, sdfPipe } from './spine.js';
@@ -19,41 +19,46 @@ function gridRanges(segs) {
   return out;
 }
 
-// ---- Master C2 Analytical Canopy & Engine Coaming Surface (s in [GH_S0, +2.190], v in [0, 1]) -----
-// Meets greenhouseSpineH(s) at v = 0 (w = 0, exact symmetry tangent dh/dw = 0) and
-// greenhouseEdge(s) at v = 1 to 0.000 mm along the entire 4.092 m run.
+// Quads between consecutive rows of vertex ids (a strip laid along a path, rows across it).
+function stitchRows(mesh, rows, closed = false) {
+  const n = rows.length;
+  for (let i = 0; i + (closed ? 0 : 1) < n; i++) {
+    const a = rows[i], b = rows[(i + 1) % n];
+    for (let j = 0; j + 1 < a.length; j++) mesh.quad(a[j], b[j], b[j + 1], a[j + 1]);
+  }
+}
+
+// ---- Canopy & Engine Coaming Surface (s in [GH_S0, GH_S1], v in [0, 1]) ---------------------------
+// Meets greenhouseSpineH(s) at v = 0 (w = 0, exact symmetry tangent dh/dw = 0) and greenhouseEdge(s) at v = 1.
+// The PCHIP tables shape it ahead of the engine-cover blend (s < .34); aft of that it is spine.js coverHeight/creaseEdge.
+// Each table ends one knot past the blend, which still sets the end slope.
 let _ghSp = null;
 const ghSp = () => _ghSp ??= {
   c1: pchipPts([
     [GH_S0, 0.000], [-1.580, 0.005], [-1.395, 0.067], [-1.206, 0.095],
     [-0.971, 0.106], [-0.692, 0.127], [-0.514, 0.130], [-0.359, 0.123],
     [-0.178, 0.106], [-0.026, 0.091], [ 0.159, 0.072], [ 0.348, 0.045],
-    [ 0.524, 0.034], [ 0.913, 0.038], [ 1.242, 0.028], [ 1.575, 0.018],
-    [ 1.779, 0.007], [ 1.924, 0.000], [ 2.190, 0.000],
+    [ 0.524, 0.034],
   ]),
   c2: pchipPts([
     [GH_S0,  0.000], [-1.580,  0.000], [-1.395, -0.019], [-1.090, -0.023],
     [-0.692, -0.026], [-0.514, -0.028], [-0.178, -0.023], [ 0.159, -0.014],
-    [ 0.348, -0.010], [ 1.054, -0.009], [ 1.575, -0.006], [ 1.924,  0.000],
-    [ 2.190,  0.000],
+    [ 0.348, -0.010], [ 1.054, -0.009],
   ]),
   k0: pchipPts([
     [GH_S0, -0.30], [-1.395, -0.22], [-1.090,  0.26], [-0.841,  0.40],
     [-0.692,  0.40], [-0.514,  0.27], [-0.178,  0.03], [ 0.159,  0.06],
-    [ 0.348, -0.07], [ 0.524, -0.45], [ 0.913, -0.16], [ 1.384, -0.05],
-    [ 1.575, -0.31], [ 1.924, -0.50], [ 2.190, -0.50],
+    [ 0.348, -0.07], [ 0.524, -0.45],
   ]),
   k1: pchipPts([
     [GH_S0, -2.50], [-1.395, -4.23], [-1.090, -4.91], [-0.841, -5.23],
     [-0.692, -4.98], [-0.514, -4.17], [-0.178, -3.04], [ 0.159, -2.79],
-    [ 0.348, -1.87], [ 0.524, -0.94], [ 0.913, -1.72], [ 1.384, -3.15],
-    [ 1.575, -4.00], [ 1.924, -1.50], [ 2.190, -1.50],
+    [ 0.348, -1.87], [ 0.524, -0.94],
   ]),
   k2: pchipPts([
     [GH_S0, 3.50], [-1.395, 6.92], [-1.090, 6.82], [-0.841, 6.68],
     [-0.692, 6.13], [-0.514, 4.94], [-0.178, 3.10], [ 0.159, 2.65],
-    [ 0.348, 2.84], [ 0.524, 3.08], [ 0.913, 3.57], [ 1.384, 5.29],
-    [ 1.575, 6.80], [ 1.924, 3.50], [ 2.190, 3.50],
+    [ 0.348, 2.84], [ 0.524, 3.08],
   ]),
   screen: cubicPts([[0, -.0112], [.05, -.0103], [.15, -.0038],
     [.24, 0], [.33, 0], [.45, -.010], [.59, -.033], [.70, -.042],
@@ -95,8 +100,10 @@ function ghPoint(s, v) {
   return [sc, w, h + cowlHood(sc, w)];
 }
 
-// Analytical surface frame on master envelope with exact symmetry at v = 0 and pole-safe nose at s = -1.902.
+// Analytical surface frame on master envelope with exact symmetry at v = 0 and the pole at s = GH_S0.
+// point() skips the tangents for trim tests.
 const GH_SURF = {
+  point: (s, v) => ghPoint(clamp(s, GH_S0, GH_S1), clamp(v, 0, 1)),
   frame(s, v) {
     const sc = clamp(s, GH_S0, GH_S1);
     const vc = clamp(v, 0, 1);
@@ -107,7 +114,7 @@ const GH_SURF = {
     const invS = 1 / (s1 - s0);
     const su = [(pS1[0] - pS0[0]) * invS, (pS1[1] - pS0[1]) * invS, (pS1[2] - pS0[2]) * invS];
 
-    // Exact centreline symmetry normal (nw = 0) at v = 0 or forward tip pole s = -1.902
+    // Exact centreline symmetry normal (nw = 0) at v = 0 or at the forward pole s = GH_S0
     if (vc < 1e-4 || greenhouseEdge(sc).w < 1e-3) {
       const sv = [0, 1, 0];
       const n = vNorm([-su[2], 0, 1]);
@@ -123,7 +130,8 @@ const GH_SURF = {
   },
 };
 
-// Offset surface shifted by `off` metres along the analytical outward normal of GH_SURF
+// Offset surface shifted by `off` metres along the analytical outward normal of GH_SURF.
+// It has no point(): trims on it go through frame(), which applies the offset.
 function makeOffsetGhSurf(off) {
   return {
     frame(s, v) {
@@ -138,7 +146,7 @@ function makeOffsetGhSurf(off) {
   };
 }
 
-// Invert w(s, v) = wTarget on GH_SURF (fast 10-iter bisection; wn(v) is strictly monotone!)
+// Invert w(s, v) = wTarget on GH_SURF (bisection, 29 iterations; w is monotone in v)
 function ghEvalAtSW(s, wTarget) {
   const sc = clamp(s, GH_S0, GH_S1);
   const ge = greenhouseEdge(sc);
@@ -176,7 +184,7 @@ function through(points, step = .008) {
   return linspace(0, t.at(-1), Math.max(2, Math.ceil(t.at(-1) / step))).map(k => [x.eval(k), y.eval(k)]);
 }
 
-// 1. The door's shut line, up the screen pillar, over the roof and down to the sill.
+// The door's shut line, up the screen pillar, over the roof and down to the sill.
 const DOOR_PILLAR = [[-.7735, 1], [-.7725, .9820], [-.7700, .9439], [-.7590, .9033], [-.7465, .8632], [-.7330, .8240], [-.7150, .7805], [-.6970, .7383],
   [-.6820, .7008], [-.6665, .6579], [-.6520, .6233], [-.6395, .5929], [-.6305, .5689], [-.6190, .5397], [-.6050, .5031], [-.5950, .4699], [-.5875, .4446]];
 const DOOR_ROOF = [[-.5875, .4446], [-.5790, .4152], [-.5720, .3866], [-.5650, .3590], [-.5570, .3314], [-.5460, .2973], [-.5335, .2542], [-.5195, .2138],
@@ -227,6 +235,7 @@ function ghPolys() {
     troughLip, troughAft, trough: [...troughHalf, ...troughHalf.slice(1, -1).reverse().map(([s, w]) => [s, -w])],
     fuelCenter: GH_SURF.frame(FUEL_S, ghEvalAtSW(FUEL_S, FUEL_W).v),
     skinEdge: pchipPts([[-1.02, .4176], [-.96, .4412], [-.9, .4632], [-.85, .4808], [-.8, .4968], [-.75, .5098], [-.7, .5200], [-.65, .5294], [-.6, .5361], [-.52, .5423], [-.45, .5466]]),
+    // The cowl/apron joint, as s over w.
     cowlJoint: pchipPts([[.0640, -1.6060], [.0745, -1.5905], [.0840, -1.5760], [.1000, -1.5580], [.1160, -1.5425]]),
   };
 }
@@ -241,7 +250,7 @@ const sdfScoop = (s, v) => sdfPolygon(s, v * V_SCALE, ghPolys().scoop);
 const sdfTrough = (s, w) => (s > -1.70 && s < -1.55 ? sdfPolygon(s, w, ghPolys().trough) : .05);
 const sdfFuelHole3D = (p) => vLen(vSub(p, ghPolys().fuelCenter.p)) - FUEL_R_HOLE;
 
-// 6. Shut line between the cover's legs and the channel
+// Shut line between the cover's legs and the channel
 const sdfLegGap = (s, w) => Math.max(Math.abs(w - creaseEdge(s)) - .0005, 1.731 - s);
 
 const GLASS_SINK = .0003;       // the glazing sits this far below the canopy's master surface
@@ -256,7 +265,7 @@ function addLaminatedPane(mesh, solid, stations, widths, aperture) {
   const inner = makeOffsetGhSurf(-GLASS_SINK - .0042), edges = new Map();
   for (let i = 0; i < count; i++) {
     const u = uvs[2 * i], v = uvs[2 * i + 1], f = inner.frame(u, v);
-    mesh.v(f.p, vScale(f.n, -1), ZONE.GLASS, 1, u, v);
+    mesh.v(f.p, vScale(f.n, -1), ZONE.GLASS, 1);
   }
   function edge(a, b) {
     const key = (Math.min(a, b) - vStart) * count + Math.max(a, b) - vStart;
@@ -281,7 +290,7 @@ function addLaminatedPane(mesh, solid, stations, widths, aperture) {
 }
 
 // ---- Assembly 1: Master Teardrop Canopy, Carbon Roof Hoop, Glazing, Door Shutline & Features -------
-function addMasterCanopyAndCoaming(mesh, glazing = mesh) {
+function addMasterCanopyAndCoaming(mesh, glazing) {
   const sGridMain = gridRanges([
     [GH_S0, -1.870, 12],      // the wiper housing's half-round nose
     [-1.870, -1.66, 10],
@@ -372,7 +381,7 @@ function addMasterCanopyAndCoaming(mesh, glazing = mesh) {
       const side = vNorm(vCross(f.n, vNorm(vSub(after, before)))), base = vAdd(f.p, vScale(f.n, sdfScoop(s, v) < -.001 ? -.0195 : -.0066));
       rows.push([-.0065, 0, .0065].map((k, j) => mesh.v(vAdd(base, vScale(side, k)), f.n, ZONE.TRIM, j === 1 ? .14 : .22)));
     });
-    for (let i = 1; i < rows.length; i++) for (const j of [0, 1]) mesh.quad(rows[i - 1][j], rows[i][j], rows[i][j + 1], rows[i - 1][j + 1]);
+    stitchRows(mesh, rows);
     mesh.mirrorRange(vStart, iStart);
   }
 
@@ -473,7 +482,7 @@ function addShoulderCover(mesh) {
     const f = skin(...q), a = loop.at(i - 1), b = loop[(i + 1) % n], t = vNorm(vSub(skin(...b).p, skin(...a).p)), side = vNorm(vCross(f.n, t));
     return [-.0016, 0, .0016].map(k => mesh.v(vAdd(vAdd(f.p, vScale(f.n, .0017)), vScale(side, k)), f.n, ZONE.TRIM, .18));
   });
-  for (let i = 0; i < n; i++) for (const j of [0, 1]) mesh.quad(rows[i][j], rows[(i + 1) % n][j], rows[(i + 1) % n][j + 1], rows[i][j + 1]);
+  stitchRows(mesh, rows, true);
   // the cover itself, from its inner to its outer side
   const rail = (k) => { const c = [0, 1].map(x => pchipPts(linspace(0, 1, k.length).map((t, i) => [t, k[i][x]]))); return t => c.map(q => q.eval(t)); };
   const lo = rail([...inner].reverse()), hi = rail(outer), inside = (s, w) => sdfPolygon(s, w, loop);
@@ -528,7 +537,7 @@ function addDoorFurniture(mesh, finish, fineEdge, shutEdge, inDoor, outDoor, gro
     const side = vNorm(vCross(f.n, vSub(joint[Math.min(i + 1, joint.length - 1)].p, joint[Math.max(i - 1, 0)].p))), p = vAdd(f.p, vScale(f.n, .00015));
     return [-1, 1].map(k => mesh.v(vAdd(p, vScale(side, k * .0006)), f.n, ZONE.TRIM, .3));
   });
-  for (let i = 1; i < rows.length; i++) mesh.quad(rows[i - 1][0], rows[i][0], rows[i][1], rows[i - 1][1]);
+  stitchRows(mesh, rows);
   mesh.mirrorRange(vStart, iStart);
 }
 
@@ -716,7 +725,6 @@ const patch2 = fn => ({
 // ---- Assembly 5: Wiper housing details and the centre wiper (photos 002, 004, 005) -----------------
 // The carbon cowl ahead of the windscreen carries the bonnet latch and ends in a lip over a trough, out of which the single wiper stands.
 // It lies parked along the centre line of the screen, to its tip at s = -0.87.
-// the joint, as s over w
 function addCentreWiper(mesh) {
   const oval = (hw, hh) => (_t, phi) => [hw * Math.cos(phi), hh * Math.sin(phi)];
   const { troughLip: TROUGH_LIP, troughAft: TROUGH_AFT, cowlJoint } = ghPolys();
@@ -743,7 +751,7 @@ function addCentreWiper(mesh) {
       const side = vNorm(vCross(f.n, [B[0] - A[0], B[1] - A[1], 0]));
       return [-half, half].map(k => mesh.v(vAdd(f.p, vScale(side, k)), f.n, ZONE.TRIM, .2));
     });
-    for (let i = 0; i + (closed ? 0 : 1) < n; i++) { const a = rows[i], c = rows[(i + 1) % n]; mesh.quad(a[0], c[0], c[1], a[1]); }
+    stitchRows(mesh, rows, closed);
   };
   // The joint between the cowl and the apron under the glass runs out from the trough's corners.
   for (const sign of [1, -1]) ribbon(linspace(0, 1, 16).map(t => {
@@ -817,7 +825,7 @@ function addTailJoints(mesh) {
       const side = vNorm(vCross(f.n, vSub(path[Math.min(i + 1, path.length - 1)].p, path[Math.max(i - 1, 0)].p)));
       return [-1, 1].map(k => mesh.v(vAdd(f.p, vAdd(vScale(side, k * half), vScale(f.n, .00022))), f.n, ZONE.TRIM, .3));
     });
-    for (let i = 1; i < rows.length; i++) mesh.quad(rows[i - 1][0], rows[i][0], rows[i][1], rows[i - 1][1]);
+    stitchRows(mesh, rows);
     mesh.mirrorRange(vStart, iStart);
   };
   line([[1.300, .2050], [1.400, .1970], [1.498, .1895], [1.575, .1848], [1.660, .1788], [1.705, .1769], [1.750, .1746], [1.795, .1722], [1.846, .1692], [1.930, .1661], [1.990, .1641], [2.060, .1605], [2.140, .1553]], .012, .0007);
@@ -827,7 +835,7 @@ function addTailJoints(mesh) {
   }
 }
 
-function addGreenhouse(mesh, glazing = mesh) {
+function addGreenhouse(mesh, glazing) {
   addSillFill(mesh);
   addMasterCanopyAndCoaming(mesh, glazing);
   addSpine(mesh, (s, w) => ghEvalAtSW(s, w).h);

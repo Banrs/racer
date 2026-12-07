@@ -5,7 +5,7 @@ import { addTailWing, lightBar } from './tailWing.js';
 import { panelSurface } from './body.js';
 import { ghEvalAtSW } from './greenhouse.js';
 import { GH_S1, greenhouseEdge } from './package.js';
-import { analyticSurface, clamp, cubicPts, emitRevolve, emitSurface, emitSweep, emitThickSurface, emitWing, lerp, linspace, pchipPts, sstep5, vAdd, vCross, vDot, vLerp, vNorm, vScale, vSub } from './cad.js';
+import { analyticSurface, clamp, cubicPts, curveThrough, emitRevolve, emitSurface, emitSweep, emitThickSurface, emitWing, lerp, linspace, pchipPts, sstep5, vAdd, vCross, vDot, vLerp, vNorm, vScale, vSub } from './cad.js';
 
 // Rear-facing surface of the dark window under the centre carrier's rolled lip.
 const RAIN_LENS = { s: 2.4910, h: .4346 };
@@ -13,27 +13,28 @@ const RAIN_LENS = { s: 2.4910, h: .4346 };
 // The centre fixture is drawn in its own frame and placed where 006 and 009 triangulate its plate, lid and bolts
 // (within 2 mm). Forward of the plate its casing stretches back to the tunnel roof.
 const FIXTURE0 = 2.161, FIXTURE1 = 2.300, FIXTURE_AFT = .1300;
+// Works on MODEL [x = w, y = h, z = s] coordinates: k runs 0 to 1 along the stretch, and at k = 1 the plate leans and grows.
 function placeFixture(mesh, first, last = mesh.vertexCount, ds = 0, dh = 0) {
-  const gain = FIXTURE_AFT / (FIXTURE1 - FIXTURE0);
+  const place = (x, y, z) => {
+    const k = clamp((z - FIXTURE0) / (FIXTURE1 - FIXTURE0), 0, 1), lean = .195 * (y - .3633) * sstep5(.7, 1, k);
+    return [x * lerp(1, 1.043, k), lerp(y, .3488 + (y - .3633) * 1.02, k) + dh, z + FIXTURE_AFT * k - lean + ds];
+  };
+  const P = mesh.p, N = mesh.n, e = 1e-5;
   for (let i = first; i < last; i++) {
-    const s = mesh.p[i * 3 + 2], k = clamp((s - FIXTURE0) / (FIXTURE1 - FIXTURE0), 0, 1), lean = .195 * (mesh.p[i * 3 + 1] - .3633) * sstep5(.7, 1, k);
-    mesh.p[i * 3 + 2] = s + FIXTURE_AFT * k - lean + ds;
-    mesh.p[i * 3] *= lerp(1, 1.043, k);
-    mesh.p[i * 3 + 1] = lerp(mesh.p[i * 3 + 1], .3488 + (mesh.p[i * 3 + 1] - .3633) * 1.02, k) + dh;
-    if (k > 0 && k < 1) {
-      const n = [mesh.n[i * 3], mesh.n[i * 3 + 1], mesh.n[i * 3 + 2] / (1 + gain)], l = Math.hypot(...n) || 1;
-      for (let j = 0; j < 3; j++) mesh.n[i * 3 + j] = n[j] / l;
+    const x = P[i * 3], y = P[i * 3 + 1], z = P[i * 3 + 2];
+    // Normals go through the cofactor of the map's Jacobian (columns by central differences). Ahead of the stretch the
+    // map only translates and they stay as they are.
+    if (z + e > FIXTURE0) {
+      const J = [[e, 0, 0], [0, e, 0], [0, 0, e]].map(([a, b, c]) => vScale(vSub(place(x + a, y + b, z + c), place(x - a, y - b, z - c)), 1 / (2 * e)));
+      const n = vAdd(vAdd(vScale(vCross(J[1], J[2]), N[i * 3]), vScale(vCross(J[2], J[0]), N[i * 3 + 1])), vScale(vCross(J[0], J[1]), N[i * 3 + 2]));
+      const l = Math.hypot(n[0], n[1], n[2]) || 1;
+      for (let j = 0; j < 3; j++) N[i * 3 + j] = n[j] / l;
     }
+    [P[i * 3], P[i * 3 + 1], P[i * 3 + 2]] = place(x, y, z);
   }
 }
 
-function pathThrough(points) {
-  const t = [0];
-  for (let i = 1; i < points.length; i++) t.push(t[i - 1] + Math.hypot(...points[i].map((x, j) => x - points[i - 1][j])));
-  const last = t.at(-1);
-  const curves = points[0].map((_, j) => cubicPts(points.map((p, i) => [t[i] / last, p[j]])));
-  return u => curves.map(curve => curve.eval(clamp(u, 0, 1)));
-}
+const pathThrough = (points) => curveThrough(points, cubicPts, true);
 
 function addOutboardLamps(mesh) {
   // The lamp sits in the ledge of the beam under the wing: a dark carrier with a bright main strip, a slimmer strip
@@ -232,13 +233,21 @@ function addRearFixture(mesh) {
 }
 
 // Nearest point of the painted skins to a place near the tail, with the outward normal there.
+// Newton starts from the nearest of a seed grid over the aft fifth of each panel, sampled once per panel.
+const SKIN_SEEDS = new Map();
 function skinNear(target) {
   let hit = null, best = Infinity;
   for (const name of ['clam', 'fenderR']) {
     const surf = panelSurface(name), [u0, u1, v0, v1] = surf.domain;
+    let seeds = SKIN_SEEDS.get(name);
+    if (!seeds) {
+      seeds = [];
+      for (const a of linspace(lerp(u0, u1, 0.80), u1, 22)) for (const b of linspace(v0, v1, 46)) seeds.push([a, b, surf.frame(a, b).p]);
+      SKIN_SEEDS.set(name, seeds);
+    }
     let u = 0, v = 0, near = Infinity;
-    for (const a of linspace(lerp(u0, u1, 0.80), u1, 22)) for (const b of linspace(v0, v1, 46)) {
-      const p = surf.frame(a, b).p, d = Math.hypot(p[0] - target[0], p[1] - target[1], p[2] - target[2]);
+    for (const [a, b, p] of seeds) {
+      const d = Math.hypot(p[0] - target[0], p[1] - target[1], p[2] - target[2]);
       if (d < near) { near = d; u = a; v = b; }
     }
     let f = surf.frame(u, v);
@@ -405,4 +414,6 @@ function addRear(mesh) {
   addOutboardLamps(mesh);
 }
 
-export { addRear, RAIN_LENS };
+const resetRearCaches = () => SKIN_SEEDS.clear();
+
+export { addRear, RAIN_LENS, resetRearCaches };

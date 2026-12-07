@@ -1,11 +1,8 @@
 // Class-A procedural CAD / NURBS / trimmed B-spline surfacing kernel for Alpenglow cars.
 // Authoring Car Frame: [s, w, h] in metres (s = aft from wheelbase midpoint, w = right, h = up).
 // Emits directly into Alpenglow MODEL frame: [x = w, y = h, z = s] (det = +1, right-handed).
+import { TAU, clamp, lerp, smoothstep as sstep } from '../../../core/math.js';
 
-const TAU = Math.PI * 2;
-const clamp = (x, a, b) => (x < a ? a : x > b ? b : x);
-const lerp = (a, b, t) => a + (b - a) * t;
-const sstep = (a, b, x) => { const t = clamp((x - a) / (b - a), 0, 1); return t * t * (3 - 2 * t); };
 const sstep5 = (a, b, x) => { const t = clamp((x - a) / (b - a), 0, 1); return t * t * t * (10 + t * (-15 + 6 * t)); };
 
 // ---- 3D vector helpers (Car Frame [s, w, h]) -------------------------------------------------------
@@ -24,6 +21,16 @@ function linspace(a, b, n) {
   const inv = 1 / (n - 1);
   for (let i = 0; i < n; i++) out[i] = a + (b - a) * (i * inv);
   return out;
+}
+
+// Index of the knot interval of sorted xs that holds x (clamped to the end intervals).
+function segIndex(xs, x) {
+  const n = xs.length;
+  if (x <= xs[0]) return 0;
+  if (x >= xs[n - 1]) return n - 2;
+  let lo = 0, hi = n - 2;
+  while (lo < hi) { const mid = (lo + hi + 1) >> 1; if (xs[mid] <= x) lo = mid; else hi = mid - 1; }
+  return lo;
 }
 
 // ---- 1D C1 PCHIP & Natural Cubic Spline interpolators ----------------------------------------------
@@ -55,19 +62,11 @@ class Pchip1D {
     }
     this.h = h; this.m = m;
   }
-  _seg(x) {
-    const xs = this.xs, n = xs.length;
-    if (x <= xs[0]) return 0;
-    if (x >= xs[n - 1]) return n - 2;
-    let lo = 0, hi = n - 2;
-    while (lo < hi) { const mid = (lo + hi + 1) >> 1; if (xs[mid] <= x) lo = mid; else hi = mid - 1; }
-    return lo;
-  }
   eval(x) {
     const xs = this.xs, ys = this.ys;
     if (x <= xs[0]) return ys[0] + this.m[0] * (x - xs[0]);
     if (x >= xs[xs.length - 1]) return ys[ys.length - 1] + this.m[ys.length - 1] * (x - xs[xs.length - 1]);
-    const i = this._seg(x), hi = this.h[i], t = (x - xs[i]) / hi, t2 = t * t, t3 = t2 * t;
+    const i = segIndex(xs, x), hi = this.h[i], t = (x - xs[i]) / hi, t2 = t * t, t3 = t2 * t;
     return (2 * t3 - 3 * t2 + 1) * ys[i] + (t3 - 2 * t2 + t) * hi * this.m[i]
       + (-2 * t3 + 3 * t2) * ys[i + 1] + (t3 - t2) * hi * this.m[i + 1];
   }
@@ -75,7 +74,7 @@ class Pchip1D {
     const xs = this.xs, ys = this.ys;
     if (x <= xs[0]) return this.m[0];
     if (x >= xs[xs.length - 1]) return this.m[ys.length - 1];
-    const i = this._seg(x), hi = this.h[i], t = (x - xs[i]) / hi, t2 = t * t;
+    const i = segIndex(xs, x), hi = this.h[i], t = (x - xs[i]) / hi, t2 = t * t;
     return ((6 * t2 - 6 * t) * (ys[i] - ys[i + 1]) / hi) + (3 * t2 - 4 * t + 1) * this.m[i] + (3 * t2 - 2 * t) * this.m[i + 1];
   }
 }
@@ -102,26 +101,18 @@ class CubicSpline1D {
     for (let i = n - 2; i >= 0; i--) M[i] = (r[i] - c[i] * M[i + 1]) / b[i];
     this.h = h; this.M = M;
   }
-  _seg(x) {
-    const xs = this.xs, n = xs.length;
-    if (x <= xs[0]) return 0;
-    if (x >= xs[n - 1]) return n - 2;
-    let lo = 0, hi = n - 2;
-    while (lo < hi) { const mid = (lo + hi + 1) >> 1; if (xs[mid] <= x) lo = mid; else hi = mid - 1; }
-    return lo;
-  }
   eval(x) {
     const xs = this.xs, ys = this.ys, n = xs.length;
     if (x < xs[0]) return ys[0] + this.deriv(xs[0]) * (x - xs[0]);
     if (x > xs[n - 1]) return ys[n - 1] + this.deriv(xs[n - 1]) * (x - xs[n - 1]);
-    const i = this._seg(x), hi = this.h[i], dx0 = xs[i + 1] - x, dx1 = x - xs[i];
+    const i = segIndex(xs, x), hi = this.h[i], dx0 = xs[i + 1] - x, dx1 = x - xs[i];
     return (this.M[i] * dx0 * dx0 * dx0 + this.M[i + 1] * dx1 * dx1 * dx1) / (6 * hi)
       + (ys[i] / hi - this.M[i] * hi / 6) * dx0 + (ys[i + 1] / hi - this.M[i + 1] * hi / 6) * dx1;
   }
   deriv(x) {
     const xs = this.xs, ys = this.ys, n = xs.length;
     const xc = clamp(x, xs[0], xs[n - 1]);
-    const i = this._seg(xc), hi = this.h[i], dx0 = xs[i + 1] - xc, dx1 = xc - xs[i];
+    const i = segIndex(xs, xc), hi = this.h[i], dx0 = xs[i + 1] - xc, dx1 = xc - xs[i];
     return (-this.M[i] * dx0 * dx0 + this.M[i + 1] * dx1 * dx1) / (2 * hi)
       + (ys[i + 1] - ys[i]) / hi - (this.M[i + 1] - this.M[i]) * hi / 6;
   }
@@ -130,6 +121,32 @@ class CubicSpline1D {
 // Convenience: build a 1D spline from [[x, y], ...] pairs
 const pchipPts = (pts) => new Pchip1D(pts.map((p) => p[0]), pts.map((p) => p[1]));
 const cubicPts = (pts, d0 = null, d1 = null) => new CubicSpline1D(pts.map((p) => p[0]), pts.map((p) => p[1]), d0, d1);
+
+// A curve through points (of any dimension), one 1D spline per axis (make = cubicPts or pchipPts). Its parameter is the
+// point index, or with chord = true the chord length scaled to [0, 1] (and clamped there).
+function curveThrough(points, make = cubicPts, chord = false) {
+  let t = points.map((_, i) => i);
+  if (chord) {
+    t = [0];
+    for (let i = 1; i < points.length; i++) t.push(t[i - 1] + Math.hypot(...points[i].map((x, j) => x - points[i - 1][j])));
+    const last = t.at(-1);
+    t = t.map((x) => x / last);
+  }
+  const axes = points[0].map((_, j) => make(points.map((p, i) => [t[i], p[j]])));
+  return chord ? (u) => axes.map((c) => c.eval(clamp(u, 0, 1))) : (u) => axes.map((c) => c.eval(u));
+}
+
+// Corner-cutting (Chaikin) rounding of a closed 2D polygon: each pass replaces an edge by its quarter points.
+function chaikin(loop, passes) {
+  let p = loop;
+  for (let k = 0; k < passes; k++) p = p.flatMap((a, i) => { const b = p[(i + 1) % p.length]; return [0.25, 0.75].map((t) => [lerp(a[0], b[0], t), lerp(a[1], b[1], t)]); });
+  return p;
+}
+// Grid lines along coordinate k covering a loop, about `step` apart.
+function spanLines(loop, k, step) {
+  const v = loop.map((p) => p[k]), a = Math.min(...v) - 1e-4, b = Math.max(...v) + 1e-4;
+  return linspace(a, b, Math.ceil((b - a) / step) + 1);
+}
 
 // ---- Clamped B-Spline & Rational NURBS Surfaces ----------------------------------------------------
 function uniformKnots(nCtrl, degree = 3, t0 = 0, t1 = 1) {
@@ -234,6 +251,7 @@ class NurbsSurface {
 // Wrap any analytical function fn(u, v) -> [s, w, h] with exact central-diff tangents & analytical normal.
 function analyticSurface(fn, du = 1e-4, dv = 1e-4) {
   return {
+    point: fn,
     frame(u, v) {
       const p = fn(u, v);
       const pu1 = fn(u + du, v), pu0 = fn(u - du, v);
@@ -259,8 +277,7 @@ function analyticSurface(fn, du = 1e-4, dv = 1e-4) {
 }
 
 // Exact signed distance to an arbitrary closed 2D polygon poly = [[x0,y0], ...] (> 0 outside, < 0 inside).
-// Subtracting cornerR rounds outward corners slightly; expanding poly inward by r rounds inner corners.
-function sdfPolygon(x, y, poly, cornerR = 0) {
+function sdfPolygon(x, y, poly) {
   const n = poly.length;
   let d2 = Infinity, inside = false;
   for (let i = 0, j = n - 1; i < n; j = i++) {
@@ -273,7 +290,7 @@ function sdfPolygon(x, y, poly, cornerR = 0) {
     if (((yi > y) !== (yj > y)) && (x < (xj - xi) * (y - yi) / (yj - yi) + xi)) inside = !inside;
   }
   const d = Math.sqrt(d2);
-  return (inside ? -d : d) - cornerR;
+  return inside ? -d : d;
 }
 
 // ---- CarMesh: Direct emitter into Alpenglow MODEL frame (with exact analytical normals) ------------
@@ -287,16 +304,17 @@ class CarMesh {
     this.i = [];
     this.curPart = 0;
   }
+  // Vertices given a zero or NaN normal (v() falls back to +h), over all meshes; tools/rb17/audit.mjs reports it.
+  static badNormals = 0;
   get vertexCount() { return this.zone.length; }
-  get triCount() { return this.i.length / 3; }
 
   // Add vertex in Car Frame [s, w, h] with unit normal [ns, nw, nh]
   // Converted to MODEL frame: x = w, y = h, z = s (det = +1)
-  v(p, n, zone, ao = 1, _u = 0, _v = 0, part = this.curPart) {
+  v(p, n, zone, ao = 1, part = this.curPart) {
     this.p.push(p[1], p[2], p[0]);
     const nl = Math.hypot(n[0], n[1], n[2]);
     if (nl > 1e-12) this.n.push(n[1] / nl, n[2] / nl, n[0] / nl);
-    else this.n.push(0, 1, 0);
+    else { this.n.push(0, 1, 0); CarMesh.badNormals++; }
     this.zone.push(zone);
     this.ao.push(ao);
     this.part.push(part);
@@ -400,8 +418,7 @@ class CarMesh {
 // and exact analytical surface normals. Returns chained boundary loops in (u, v) for automatic flanges!
 function emitSurface(mesh, surf, us, vs, opts = {}) {
   const {
-    trim = null, flip = false, zone = 0, ao = 1, part = mesh.curPart, mirror = true,
-    doubleSided = false, collectUv = false,
+    trim = null, flip = false, zone = 0, ao = 1, part = mesh.curPart, mirror = true, collectUv = false,
   } = opts;
   const nu = us.length, nv = vs.length;
   const vStart = mesh.vertexCount, iStart = mesh.i.length;
@@ -409,6 +426,8 @@ function emitSurface(mesh, surf, us, vs, opts = {}) {
   const evalZone = typeof zone === 'function' ? zone : () => zone;
   const evalAo = typeof ao === 'function' ? ao : () => ao;
   const uvs = collectUv ? [] : null;
+  // Trim tests need positions only; a surface may expose point() to skip the tangent evaluations.
+  const pointOf = surf.point ?? ((u, v) => surf.frame(u, v).p);
 
   const frames = new Array(nu * nv);
   const fval = trim ? new Float64Array(nu * nv) : null;
@@ -418,7 +437,7 @@ function emitSurface(mesh, surf, us, vs, opts = {}) {
     const f = fr || surf.frame(u, v);
     const n = flip ? [-f.n[0], -f.n[1], -f.n[2]] : f.n;
     if (uvs) uvs.push(u, v);
-    return mesh.v(f.p, n, evalZone(u, v, f.p, n), evalAo(u, v, f.p, n), u, v, part);
+    return mesh.v(f.p, n, evalZone(u, v, f.p, n), evalAo(u, v, f.p, n), part);
   };
 
   for (let i = 0; i < nu; i++) {
@@ -458,7 +477,7 @@ function emitSurface(mesh, surf, us, vs, opts = {}) {
     for (let it = 0; it < 10; it++) {
       const tm = 0.5 * (t0 + t1);
       const um = ua + (ub - ua) * tm, vm = va + (vb - va) * tm;
-      const fm = trim(um, vm, surf.frame(um, vm).p);
+      const fm = trim(um, vm, pointOf(um, vm));
       if ((fm >= 0) === (f0 >= 0)) { t0 = tm; f0 = fm; } else { t1 = tm; }
     }
     const tm = 0.5 * (t0 + t1);
@@ -515,7 +534,7 @@ function emitSurface(mesh, surf, us, vs, opts = {}) {
         case 5: {
           const um = 0.5 * (us[i] + us[i + 1]), vm = 0.5 * (vs[j] + vs[j + 1]);
           const a = e0(), b = e1(), c = e2(), d = e3();
-          if (trim(um, vm, surf.frame(um, vm).p) >= 0) {
+          if (trim(um, vm, pointOf(um, vm)) >= 0) {
             emitPoly([c0(), a.idx, b.idx, c2(), c.idx, d.idx]); seg(a, b); seg(c, d);
           } else {
             emitPoly([c0(), a.idx, d.idx]); emitPoly([c2(), c.idx, b.idx]); seg(a, d); seg(c, b);
@@ -525,7 +544,7 @@ function emitSurface(mesh, surf, us, vs, opts = {}) {
         case 10: {
           const um = 0.5 * (us[i] + us[i + 1]), vm = 0.5 * (vs[j] + vs[j + 1]);
           const a = e0(), b = e1(), c = e2(), d = e3();
-          if (trim(um, vm, surf.frame(um, vm).p) >= 0) {
+          if (trim(um, vm, pointOf(um, vm)) >= 0) {
             emitPoly([c1(), b.idx, c.idx, c3(), d.idx, a.idx]); seg(b, c); seg(d, a);
           } else {
             emitPoly([c1(), b.idx, a.idx]); emitPoly([c3(), d.idx, c.idx]); seg(b, a); seg(d, c);
@@ -533,21 +552,6 @@ function emitSurface(mesh, surf, us, vs, opts = {}) {
           break;
         }
       }
-    }
-  }
-
-  if (doubleSided) {
-    const vMid = mesh.vertexCount, iMid = mesh.i.length;
-    const off = vMid - vStart;
-    for (let k = vStart; k < vMid; k++) {
-      mesh.p.push(mesh.p[k * 3], mesh.p[k * 3 + 1], mesh.p[k * 3 + 2]);
-      mesh.n.push(-mesh.n[k * 3], -mesh.n[k * 3 + 1], -mesh.n[k * 3 + 2]);
-      mesh.zone.push(mesh.zone[k]);
-      mesh.ao.push(mesh.ao[k] * 0.7);
-      mesh.part.push(mesh.part[k]);
-    }
-    for (let t = iStart; t < iMid; t += 3) {
-      mesh.i.push(mesh.i[t] + off, mesh.i[t + 2] + off, mesh.i[t + 1] + off);
     }
   }
 
@@ -596,7 +600,6 @@ function emitTrimFlange(mesh, surf, loop, opts = {}) {
   const {
     flip = false, rollR = 0.008, depth = 0.045, rollSegs = 4, depthSegs = 2,
     zone = 0, innerZone = null, aoStart = 1.0, aoEnd = 0.25, part = mesh.curPart, mirror = true,
-    inwardSign = 1,
   } = opts;
   const pts = loop.pts;
   const n = pts.length;
@@ -632,18 +635,20 @@ function emitTrimFlange(mesh, surf, loop, opts = {}) {
   const radiusAt = typeof rollR === 'function' ? rollR : () => rollR;
 
   // Evaluate surface frames & smoothed boundary tangents
-  const P = new Array(n), N = new Array(n), B = new Array(n);
+  const P = new Array(n), N = new Array(n), N0 = new Array(n), B = new Array(n);
   for (let i = 0; i < n; i++) {
     const fr = surf.frame(pts[i].u, pts[i].v);
     P[i] = fr.p;
+    N0[i] = fr.n;
     N[i] = flip ? [-fr.n[0], -fr.n[1], -fr.n[2]] : fr.n;
   }
   for (let i = 0; i < n; i++) {
     const iPrev = loop.closed ? (i - 1 + n) % n : Math.max(0, i - 1);
     const iNext = loop.closed ? (i + 1) % n : Math.min(n - 1, i + 1);
     const T = vNorm(vSub(P[iNext], P[iPrev]));
-    // Kept surface is to the left of T; N x T points to the left (kept), so T x N points into the hole!
-    B[i] = vScale(vNorm(vCross(T, N[i])), inwardSign);
+    // The kept surface lies left of T in (u, v), which is n x T for the unflipped normal n = su x sv,
+    // whichever side is shown: T x n points into the hole.
+    B[i] = vNorm(vCross(T, N0[i]));
   }
 
   const m = prof.length;
@@ -666,7 +671,7 @@ function emitTrimFlange(mesh, surf, loop, opts = {}) {
       ]);
       const z = (pr.inWall && innerZone !== null) ? innerZone : zone;
       const ao = lerp(aoStart, aoEnd, pr.t);
-      grid[i * m + k] = mesh.v(pos, nrm, z, ao, 0, 0, part);
+      grid[i * m + k] = mesh.v(pos, nrm, z, ao, part);
     }
   }
 
@@ -675,7 +680,7 @@ function emitTrimFlange(mesh, surf, loop, opts = {}) {
     const i2 = (i + 1) % n;
     for (let k = 0; k < m - 1; k++) {
       const a = grid[i * m + k], b = grid[i2 * m + k], c = grid[i2 * m + k + 1], d = grid[i * m + k + 1];
-      if (inwardSign > 0) mesh.quad(a, d, c, b); else mesh.quad(a, b, c, d);
+      mesh.quad(a, d, c, b);
     }
   }
   if (mirror) mesh.mirrorRange(vStart, iStart);
@@ -686,7 +691,8 @@ function emitTrimFlange(mesh, surf, loop, opts = {}) {
 // For wheels: center = [0, 0, 0], axis = 'w', so r = radius in (s, h) plane, a = axial offset along w!
 function emitRevolve(mesh, center, axis, profile, segments, opts = {}) {
   const { zone = 0, ao = 1, part = mesh.curPart, mirror = false, closedProfile = true,
-    uRange = [0, TAU], squishFn = null } = opts;
+    uRange = [0, TAU], squishFn = null, flip = false } = opts;
+  const sign = flip ? -1 : 1; // flip turns the meridian normals (and the winding) round
   const vStart = mesh.vertexCount, iStart = mesh.i.length;
   const m = profile.length;
   const evalZone = typeof zone === 'function' ? zone : () => zone;
@@ -721,11 +727,11 @@ function emitRevolve(mesh, center, axis, profile, segments, opts = {}) {
       let nr = 0, na = 0;
       if (k > 0) {
         const dr = seg[k].r - seg[k - 1].r, da = seg[k].a - seg[k - 1].a, l = Math.hypot(dr, da);
-        if (l > 1e-9) { nr += da / l; na += -dr / l; }
+        if (l > 1e-9) { nr += sign * da / l; na += -sign * dr / l; }
       }
       if (k < L - 1) {
         const dr = seg[k + 1].r - seg[k].r, da = seg[k + 1].a - seg[k].a, l = Math.hypot(dr, da);
-        if (l > 1e-9) { nr += da / l; na += -dr / l; }
+        if (l > 1e-9) { nr += sign * da / l; na += -sign * dr / l; }
       }
       const len = Math.hypot(nr, na) || 1;
       nrs[k] = nr / len; nas[k] = na / len;
@@ -751,7 +757,7 @@ function emitRevolve(mesh, center, axis, profile, segments, opts = {}) {
         if (squishFn) squishFn(p, n, phi, r, a);
         const z = seg[k].zone !== undefined ? seg[k].zone : evalZone(phi, r, a, p);
         const av = seg[k].ao !== undefined ? seg[k].ao : evalAo(phi, r, a, p);
-        mesh.v(p, n, z, av, s / segments, k / (L - 1), part);
+        mesh.v(p, n, z, av, part);
       }
     }
     for (let s = 0; s < segments; s++) {
@@ -759,7 +765,7 @@ function emitRevolve(mesh, center, axis, profile, segments, opts = {}) {
       for (let k = 0; k < L - 1; k++) {
         const a0 = base + s * L + k, a1 = a0 + 1;
         const b0 = base + sNext * L + k, b1 = b0 + 1;
-        if (axis === 'w') mesh.quad(a0, a1, b1, b0); else mesh.quad(a0, b0, b1, a1);
+        if ((axis === 'w') !== flip) mesh.quad(a0, a1, b1, b0); else mesh.quad(a0, b0, b1, a1);
       }
     }
   }
@@ -825,7 +831,7 @@ function emitSweep(mesh, spine, sectionFn, opts = {}) {
       const tTheta = vSub(rings[i][kNext], rings[i][kPrev]);
       const cr = vCross(tTheta, tSpine);
       const nrm = vLen(cr) > 1e-14 ? vNorm(cr) : vNorm(vSub(rings[i][k], spine[i]));
-      mesh.v(rings[i][k], nrm, zone, evalAo(t, k / nSect, rings[i][k], nrm), t, k / nSect, part);
+      mesh.v(rings[i][k], nrm, zone, evalAo(t, k / nSect, rings[i][k], nrm), part);
     }
   }
   for (let i = 0; i < n - 1; i++) {
@@ -837,16 +843,16 @@ function emitSweep(mesh, spine, sectionFn, opts = {}) {
   // End caps with flat end normals
   if (capStart) {
     const n0 = vScale(Ts[0], -1);
-    const c = mesh.v(spine[0], n0, zone, evalAo(0, 0, spine[0], n0) * 0.88, 0, 0, part);
+    const c = mesh.v(spine[0], n0, zone, evalAo(0, 0, spine[0], n0) * 0.88, part);
     const b0 = mesh.vertexCount;
-    for (let k = 0; k < nSect; k++) mesh.v(rings[0][k], n0, zone, evalAo(0, k / nSect, rings[0][k], n0) * 0.88, 0, 0, part);
+    for (let k = 0; k < nSect; k++) mesh.v(rings[0][k], n0, zone, evalAo(0, k / nSect, rings[0][k], n0) * 0.88, part);
     for (let k = 0; k < nSect; k++) mesh.tri(c, b0 + (k + 1) % nSect, b0 + k);
   }
   if (capEnd) {
     const n1 = Ts[n - 1];
-    const c = mesh.v(spine[n - 1], n1, zone, evalAo(1, 0, spine[n - 1], n1) * 0.88, 0, 0, part);
+    const c = mesh.v(spine[n - 1], n1, zone, evalAo(1, 0, spine[n - 1], n1) * 0.88, part);
     const b1 = mesh.vertexCount;
-    for (let k = 0; k < nSect; k++) mesh.v(rings[n - 1][k], n1, zone, evalAo(1, k / nSect, rings[n - 1][k], n1) * 0.88, 0, 0, part);
+    for (let k = 0; k < nSect; k++) mesh.v(rings[n - 1][k], n1, zone, evalAo(1, k / nSect, rings[n - 1][k], n1) * 0.88, part);
     for (let k = 0; k < nSect; k++) mesh.tri(c, b1 + k, b1 + (k + 1) % nSect);
   }
   if (orient) mesh.orientOutward(vStart, iStart, spine[n >> 1]);
@@ -880,7 +886,7 @@ function emitWing(mesh, stations, opts = {}) {
     // NACA 4-digit smooth thickness distribution with finite TE thickness
     const yt = 5 * t * (0.2969 * Math.sqrt(Math.max(x, 0)) - 0.1260 * x - 0.3516 * x * x + 0.2843 * x * x * x - 0.1015 * x * x * x * x) + 0.5 * teT * x;
     const yc = 4 * cam * x * (1 - x);
-    const y = yc + (upper ? yt : -yt) + (opts.sectionBend ? opts.sectionBend(st, x) : 0);
+    const y = yc + (upper ? yt : -yt);
     return [
       st.le[0] + ch[0] * x + up[0] * y,
       st.le[1] + ch[1] * x + up[1] * y,
@@ -914,7 +920,7 @@ function emitWing(mesh, stations, opts = {}) {
       const tc = vSub(ringPts[i][k1], ringPts[i][k0]);
       const n = vNorm(vCross(ts, tc));
       const av = typeof ao === 'function' ? ao(ringPts[i][k], n) : ao;
-      mesh.v(ringPts[i][k], n, zone, av, i / (ns - 1), k / (M - 1), part);
+      mesh.v(ringPts[i][k], n, zone, av, part);
     }
   }
   for (let i = 0; i < ns - 1; i++) {
@@ -926,8 +932,8 @@ function emitWing(mesh, stations, opts = {}) {
   const teStart = mesh.vertexCount;
   for (let i = 0; i < ns; i++) {
     const chDir = vNorm(vSub(stations[i].te, stations[i].le));
-    mesh.v(ringPts[i][0], chDir, zone, 0.7, 0, 0, part);
-    mesh.v(ringPts[i][M - 1], chDir, zone, 0.7, 0, 0, part);
+    mesh.v(ringPts[i][0], chDir, zone, 0.7, part);
+    mesh.v(ringPts[i][M - 1], chDir, zone, 0.7, part);
   }
   for (let i = 0; i < ns - 1; i++) {
     const a = teStart + i * 2, b = a + 1, c = a + 3, d = a + 2;
@@ -939,9 +945,9 @@ function emitWing(mesh, stations, opts = {}) {
     const cen = vLerp(stations[si].le, stations[si].te, 0.45);
     const spanT = vNorm(vSub(stations[Math.min(ns - 1, si + 1)].le, stations[Math.max(0, si - 1)].le));
     const nCap = vScale(spanT, sign);
-    const cIdx = mesh.v(cen, nCap, zone, 0.8, 0, 0, part);
+    const cIdx = mesh.v(cen, nCap, zone, 0.8, part);
     const bIdx = mesh.vertexCount;
-    for (let k = 0; k < M; k++) mesh.v(p[k], nCap, zone, 0.8, 0, 0, part);
+    for (let k = 0; k < M; k++) mesh.v(p[k], nCap, zone, 0.8, part);
     for (let k = 0; k < M - 1; k++) {
       if (sign < 0) mesh.tri(cIdx, bIdx + k, bIdx + k + 1); else mesh.tri(cIdx, bIdx + k + 1, bIdx + k);
     }
@@ -953,7 +959,24 @@ function emitWing(mesh, stations, opts = {}) {
   const midSt = stations[ns >> 1];
   mesh.orientOutward(vStart, iStart, vLerp(midSt.le, midSt.te, 0.5));
   if (mirror) mesh.mirrorRange(vStart, iStart);
-  return { vStart, iStart, endRing: ringPts.at(-1), previousRing: ringPts.at(-2) };
+  return { vStart, iStart };
+}
+
+// Side wall joining two offset faces along a run of grid indices: A and B hold the faces' points, N the normals of A.
+// zone is a number or a function of the grid index.
+function stitchRim(mesh, list, A, B, N, { zone, aoA, aoB, part = mesh.curPart, rev = false }) {
+  const L = list.length, base = mesh.vertexCount, zoneAt = typeof zone === 'function' ? zone : () => zone;
+  for (let t = 0; t < L; t++) {
+    const k = list[t], k0 = list[Math.max(0, t - 1)], k1 = list[Math.min(L - 1, t + 1)];
+    const tang = vNorm(vSub(A[k1], A[k0]));
+    const outN = vNorm(vCross(rev ? vScale(tang, -1) : tang, N[k])), z = zoneAt(k);
+    mesh.v(A[k], outN, z, aoA, part);
+    mesh.v(B[k], outN, z, aoB, part);
+  }
+  for (let t = 0; t < L - 1; t++) {
+    const a = base + t * 2, b = a + 1, c = a + 3, d = a + 2;
+    if (rev) mesh.quad(a, d, c, b); else mesh.quad(a, b, c, d);
+  }
 }
 
 // ---- Thickened Shell / Carbon Plate / Vane with Smooth Faces + Beveled Rim -------------------------
@@ -979,8 +1002,8 @@ function emitThickSurface(mesh, surf, us, vs, thickness, opts = {}) {
       botP[k] = vAdd(fr.p, vScale(n, -half));
       const z = typeof zone === 'function' ? zone(us[i], vs[j], fr.p, n) : zone;
       const av = typeof ao === 'function' ? ao(us[i], vs[j], fr.p, n) : ao;
-      topIdx[k] = mesh.v(topP[k], n, z, av, us[i], vs[j], part);
-      botIdx[k] = mesh.v(botP[k], vScale(n, -1), z, av * 0.8, us[i], vs[j], part);
+      topIdx[k] = mesh.v(topP[k], n, z, av, part);
+      botIdx[k] = mesh.v(botP[k], vScale(n, -1), z, av * 0.8, part);
     }
   }
   for (let i = 0; i < nu - 1; i++) {
@@ -995,22 +1018,7 @@ function emitThickSurface(mesh, surf, us, vs, thickness, opts = {}) {
       }
     }
   }
-  const stitchEdge = (indices, rev) => {
-    const L = indices.length, base = mesh.vertexCount;
-    for (let t = 0; t < L; t++) {
-      const k = indices[t];
-      const k0 = indices[Math.max(0, t - 1)], k1 = indices[Math.min(L - 1, t + 1)];
-      const tang = vNorm(vSub(topP[k1], topP[k0]));
-      const outN = vNorm(vCross(rev ? vScale(tang, -1) : tang, nArr[k]));
-      const z = mesh.zone[topIdx[k]];
-      mesh.v(topP[k], outN, z, 0.85, 0, 0, part);
-      mesh.v(botP[k], outN, z, 0.75, 0, 0, part);
-    }
-    for (let t = 0; t < L - 1; t++) {
-      const a = base + t * 2, b = a + 1, c = a + 3, d = a + 2;
-      if (rev) mesh.quad(a, d, c, b); else mesh.quad(a, b, c, d);
-    }
-  };
+  const stitchEdge = (indices, rev) => stitchRim(mesh, indices, topP, botP, nArr, { zone: (k) => mesh.zone[topIdx[k]], aoA: 0.85, aoB: 0.75, part, rev });
   if (capV0) stitchEdge(Array.from({ length: nu }, (_, i) => i * nv), flip);
   if (capV1) stitchEdge(Array.from({ length: nu }, (_, i) => i * nv + (nv - 1)), !flip);
   if (capU0) stitchEdge(Array.from({ length: nv }, (_, j) => j), !flip);
@@ -1020,4 +1028,4 @@ function emitThickSurface(mesh, surf, us, vs, thickness, opts = {}) {
   return { vStart, iStart };
 }
 
-export { TAU, clamp, lerp, sstep, sstep5, vAdd, vSub, vScale, vDot, vCross, vLen, vNorm, vLerp, linspace, CubicSpline1D, pchipPts, cubicPts, NurbsSurface, analyticSurface, sdfPolygon, CarMesh, emitSurface, emitTrimFlange, emitRevolve, emitSweep, emitWing, emitThickSurface };
+export { TAU, clamp, lerp, sstep, sstep5, vAdd, vSub, vScale, vDot, vCross, vLen, vNorm, vLerp, linspace, CubicSpline1D, pchipPts, cubicPts, curveThrough, chaikin, spanLines, NurbsSurface, analyticSurface, sdfPolygon, CarMesh, emitSurface, emitTrimFlange, emitRevolve, emitSweep, emitWing, emitThickSurface, stitchRim };

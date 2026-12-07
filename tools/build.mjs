@@ -181,8 +181,9 @@ const fail = (prefix, error) => {
   }));
   const script = document.createElement('script');
   script.textContent = [${JSON.stringify(prologue)}, ...parts, '})();'].join('\\n');
-  // The script runs as it is appended: a parse error or a module's top-level throw goes to window, not here.
-  const failStart = (event) => fail('Could not start Alpenglow. ', event);
+  // The script runs as it is appended: a parse error or a module's top-level throw goes to window, not here. This
+  // listener comes first, so it keeps main.js's own error listener from reporting the same start-up error again.
+  const failStart = (event) => { event.stopImmediatePropagation(); fail('Could not start Alpenglow. ', event); };
   window.addEventListener('error', failStart);
   document.body.append(script);
   window.removeEventListener('error', failStart);

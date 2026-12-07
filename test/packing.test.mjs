@@ -60,7 +60,8 @@ async function runBootstrap(code) {
     body: {
       append(script) {
         try { runInNewContext(script.textContent, { window, observe: (...args) => observed.push(args) }); } catch (e) {
-          for (const f of listeners) f({ message: 'Uncaught ' + e.message, error: e });
+          const event = { message: 'Uncaught ' + e.message, error: e, stopped: false, stopImmediatePropagation() { this.stopped = true; } };
+          for (const f of [...listeners]) { f(event); if (event.stopped) break; }
         }
       },
     },
@@ -91,6 +92,10 @@ test('standalone bootstrap shows unpack failures and module errors in #diag', as
     assert.equal(start.elements.preload, null, code);
     assert.equal(start.listeners.size, 0, code);
   }
+  // main.js reports errors with a window listener of its own: a start-up error still shows once
+  const own = await runBootstrap(['window.addEventListener("error", (e) => observe("main.js saw " + e.message)); throw new Error("after main");']);
+  assert.match(own.elements.diag.textContent, /^Could not start Alpenglow\. Uncaught Error: after main$|^Could not start Alpenglow\. Uncaught after main$/);
+  assert.deepEqual(own.observed, []);
 });
 
 test('the build rejects module shapes it cannot transform', (t) => {

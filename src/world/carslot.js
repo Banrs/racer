@@ -89,7 +89,7 @@ const AERO_CHANNELS = ['frontFlap', 'rearWing', 'airBrake', 'lowDrag'];
 //   rpm       rs.rpmN: engine speed / redline (shift lights); Car.sampleRender sets the shift point rs.rpmShiftN
 //             (shiftUpRpm / redline) on this scale
 //   interior  1 on the car the cockpit camera sits in, else 0
-//   lamp      rs.lamp: 0 off, 1 steady, 2 rapid flash (~6 Hz), 3 single flash every second
+//   lamp      rs.lamp: 0 off, 1 steady, 3 one flash every second, 4 two flashes every second
 //   compFL, compFR, compRL, compRR   suspension compression from static (m, + = wheel up toward the body); used
 //             unscaled in metres (a slide's offset is per metre)
 //   mode      spare status value (rs.mode)

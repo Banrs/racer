@@ -695,6 +695,7 @@ function frame(dt) {
   resize();
   const g = app.game;
   const polled = app._polled; app._polled = false;
+  app.renderer.simDt = dt;                            // game time this frame: 0 while a race is paused (cars.js wipers)
   if (g && g.race) {
     // the road lays its rubber along the race's racing line (built with the race; once per line)
     const line = g.race.line, t = g.race.track;
@@ -711,7 +712,7 @@ function frame(dt) {
     const extInp = polled ? (app._pollHud && app.ui.screen === 'hud' && !g.paused && g.race.player ? app.input.state : null) : undefined;
     app.online.update(dt);              // (a network race: the other cars and the race clock, before the step)
     g.update(dt, extInp);
-    if (g.paused) app.fx.update(0);   // (a paused race freezes its spray, sparks and rain, and the water on the glass)
+    if (g.paused) { app.fx.update(0); app.renderer.simDt = 0; }   // (a paused race freezes its spray, sparks, rain and wipers)
     const ui = app.ui;
     // Project the halo from the camera and car pose used for this render, then upload the wheel display.
     if (ui.screen === 'hud') ui.update(g.snapshot());
@@ -727,7 +728,7 @@ function frame(dt) {
       const fi = app.cars.cabinCar ?? -1, glass = g.inCabin && app.cars.glassOf(fi, post.glass.frame);
       const spray = post.glass.sprayAhead(g.race, pl, app.renderer.wetness), ride = pl && !(g.camera.orbit > 0) ? pl.speed : 0;
       post.glass.sky = app.renderer.atmo.cubeView;
-      const fxDt = g.paused ? 0 : dt;                  // (a paused race freezes the water on the lens, visor and glass)
+      const fxDt = app.renderer.simDt;                 // (and the water on the lens, visor and glass)
       post.lensWater.set(glass ? 0 : app.rainFx.amount, ride, fxDt, g.inCabin ? 'visor' : 'lens', glass ? 'glass' : g.camera.view, spray);
       post.glass.set(glass ? post.glass.frame : null, app.rainFx.amount, pl ? pl.speed : 0, fxDt, glass ? app.cars.modelIndex[fi] + ':' + fi : '', app.renderer.time + dt, fi, spray);
       app.renderer.render(g.camera.world, dt);

@@ -25,7 +25,7 @@ const TORQUE_CURVE = [
 ];
 
 // Car classes. Each class is a set of overrides on the base set below (the base IS the Le Mans/hypercar class).
-// classParams(cls) -> override list for makeCarParams(...).
+// classParams(cls) -> the class's overrides for makeCarParams(base, ...).
 //   lmh: the hybrid hypercar on its qualifying slick (Le Mans cars and the stand-in prototype)
 //   f1:  2030 Formula 1 car — values in F1_2030. Dimensions come from the 3D model (the 2026 SF-26); the rest follows
 //        the FIA's 2030 framework (Nov 2026: 2.1 l turbo V8 on sustainable fuel, limited hybrid, a lighter car) with
@@ -33,7 +33,7 @@ const TORQUE_CURVE = [
 //        push-to-pass), under 700 kg, near 2025 downforce; it laps Spa ~0.4 s quicker than the RB17 (~1:34), lighter
 //        but with less downforce below ~240 km/h.
 const F1_FLOW_KNEE_RPM = 10500;
-// Automatic deployment threshold (energy.js): the lap time (s/MJ) a spot must buy to get energy with the store half
+// Automatic deployment threshold (Car._autoDeploy): the lap time (s/MJ) a spot must buy to get energy with the store half
 // full. The charge settles where deployment matches harvesting whatever this is (the steady lap time barely changes);
 // 2 keeps both cars near half charge (F1 ~45-60 %, LMH ~40-55 % at Spa and Arvenne), with room for Overtake / boost
 // and for the next braking zone's harvest.
@@ -118,13 +118,8 @@ const F1_2030 = {
   coastFrictionCircle: true,          // engine braking and coast regen yield to the rear tyres' cornering load
   steerLock: 16 * DEG, crawlLock: 0.42, steerRate: 1,
 };
-const CAR_CLASSES = {
-  lmh: { name: 'Le Mans Hypercar', base: { carClass: 'lmh' } },
-  f1: { name: 'Formula 1', base: F1_2030 },
-};
-function classParams(cls) {
-  return [(CAR_CLASSES[cls] || CAR_CLASSES.lmh).base];
-}
+const CLASS_PARAMS = { lmh: { carClass: 'lmh' }, f1: F1_2030 };
+const classParams = (cls) => CLASS_PARAMS[cls] || CLASS_PARAMS.lmh;
 
 function makeCarParams(...settings) {
   const p = {
@@ -242,7 +237,7 @@ function makeCarParams(...settings) {
     boostPower: 151.4e3,                // W (~203 hp): 756 kW + 151 kW = 907 kW (~1,217 hp) combined
     motorTorque: 400, motorReduction: 8, // N m on the motor shaft, motor speed / rear axle speed
     boostCapacity: 4.0e6,               // J usable (= 27 s of full deployment; derived, not published)
-    // Automatic deployment (energy.js): spends a joule where it buys the most lap time, more freely the fuller the
+    // Automatic deployment (Car._autoDeploy): spends a joule where it buys the most lap time, more freely the fuller the
     // store (value: the s/MJ a spot must be worth with the store half full). No reserve; manual boost can empty it.
     deploy: { value: DEPLOY_VALUE },
     regenPower: 151.4e3, regenEff: 0.82,
@@ -326,7 +321,7 @@ function brakePedalDemand(pedal) {
 // Best full-throttle drive force at the rear wheels for a road speed (N), over all gears, plus the electric motor at
 // motorPower (W). Used by speed profiles.
 function driveForceAt(p, v, motorPower) {
-  const radius = p.wheelRadiusR ?? p.wheelRadius;
+  const radius = p.wheelRadiusR;
   let best = 0;
   for (let g = 0; g < p.ratios.length; g++) {
     let rpm = (v / radius) * p.ratios[g] * RAD_TO_RPM;
@@ -356,7 +351,7 @@ function aeroDrag(p, v) { return 0.5 * AIR_DENSITY * v * v * aeroCdA(p, aeroHold
 
 // Lowest gear (1-based) that keeps the engine below p.gearHoldRpm at a road speed.
 function gearForSpeed(p, v) {
-  const radius = p.wheelRadiusR ?? p.wheelRadius;
+  const radius = p.wheelRadiusR;
   for (let g = 0; g < p.ratios.length; g++) {
     const rpm = (v / radius) * p.ratios[g] * RAD_TO_RPM;
     if (rpm < p.gearHoldRpm) return g + 1;

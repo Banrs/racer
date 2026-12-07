@@ -19,7 +19,7 @@ const S0 = 20;     // start of the first straight (300 m)
 
 // steady lateral g with input st (+ right) at kmh, or null if the car spun or left the asphalt
 function run(cls, A, kmh, st, keys) {
-  const race = new Race({ track, carCount: 1, playerSlot: 0, skipFormationLap: true, models: [{ class: cls }], assists: { ...A, autoGears: true, autoBoost: false } });
+  const race = new Race({ track, carCount: 1, playerSlot: 0, models: [{ class: cls }], assists: { ...A, autoGears: true, autoBoost: false } });
   for (let i = 0; i < 40 * 60 && race.phase !== 'racing'; i++) { race.step(DT, { steer: 0, throttle: 0, brake: 0 }); race.clearEvents(); }
   const car = race.player, v = kmh / 3.6;
   car.reset(S0, st > 0 ? 40 : -40, v);

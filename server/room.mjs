@@ -6,7 +6,7 @@
 // Starting sends every player the race setup
 // ('race'); each builds the circuit and its race and answers 'loaded' with the race options it built (the host's are
 // the ones raced here). Then the server runs the race in the 'host' role: the AI field and race control here, each
-// human car on its driver's machine (see NETWORK ROLES in src/sim/race.js).
+// human car on its driver's machine (see Roles at the top of src/sim/race.js).
 //
 // Messages (JSON unless noted; see src/net/protocol.js):
 //   in   hello { protocol, build (the game's version), name, car, bot (a bot driver) } · ping { t } · profile { name, car } · settings { settings } · start (who controls)
@@ -171,7 +171,6 @@ class Room {
     const car = this._carOf(p), race = this.race;
     if (!car?.remote || !Number.isFinite(t) || !rec) return;
     if (!Number.isFinite(rec[POS]) || !Number.isFinite(rec[POS + 1]) || !Number.isFinite(rec[POS + 2]) || !Number.isFinite(rec[S])) return;
-    const respawns = car.respawns || 0;
     writeCar(car, rec);
     // (stamped no earlier than its last state, nor ahead of this race's clock by more than a little)
     t = Math.min(Math.max(t, car._tNow), race.time + 0.5);
@@ -181,7 +180,7 @@ class Room {
     // the last tick less the step not yet taken, as in _snapshot: the moment now would stamp the state late.
     const clock = this.last - race.acc * 1000, msg = encodeSnapshot(clock, race, [{ slot: car.index, age: (race.time - t) * 1000, rec }], true);
     for (const q of this.players) if (q !== p && q.loaded && q.socket.buffered <= 1 << 16) q.socket.send(msg);
-    race.remoteMoved(car, t, (car.respawns || 0) !== respawns);
+    race.remoteMoved(car, t);
     // with contact on, the AI meets the car where it is by now: its state is the link's latency old
     if (!race.ghostHumans) { const k = Math.min(Math.max(race.time - t, 0), 0.2); for (let i = 0; i < 3; i++) car.pos[i] += car.vel[i] * k; }
   }

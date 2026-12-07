@@ -11,7 +11,7 @@ import { NetClient, Clock, StateBuffer } from '../src/net/client.js';
 
 await prepareCircuit(circuitById('arvenne'));
 const track = getTrack('arvenne');
-const race = (opts) => new Race({ track, carCount: 4, playerSlot: -1, models: Array(4).fill({ class: 'f1' }), skipFormationLap: true, ...opts });
+const race = (opts) => new Race({ track, carCount: 4, playerSlot: -1, models: Array(4).fill({ class: 'f1' }), ...opts });
 // a field at racing speed, so every field of the state is busy
 const live = race();
 for (let i = 0; i < 60 * 14; i++) { live.step(1 / 60, null); live.clearEvents(); }

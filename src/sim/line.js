@@ -125,8 +125,9 @@ class RacingLine {
     for (let i = 0; i < M; i++) this.vcurv[i] = (gs[(i + 3) % M] - gs[(i - 3 + M) % M]) / (6 * ds);   // d2y/ds2: + in a dip, - over a crest
 
     this.tire = makeTire(p.tire);
+    this._vc = new Map();                        // corner speeds per grip (makeProfile)
     this.v = this.makeProfile();                 // reference profile (full skill)
-    this.run = this._runLengths(this.v);         // m to the next braking point (energy.js)
+    this.run = this._runLengths(this.v);         // m to the next braking point (Car._autoDeploy)
   }
 
   // Distance from each sample to the next braking point of a speed profile: the start of a fall of more than 3 m/s
@@ -228,8 +229,13 @@ class RacingLine {
     // (the automatic map may deploy the whole motor: the F1's push-to-pass too on Auto; below the plan where it holds
     // back)
     const motor = p.boostPower;
-    const vc = new Float32Array(M);
-    for (let i = 0; i < M; i++) vc[i] = this._solveCornerSpeed(k[i], i, grip);
+    // (the corner speeds depend on the grip only: shared by every profile at that grip, e.g. a car's late-braking one)
+    let vc = this._vc.get(grip);
+    if (!vc) {
+      vc = new Float32Array(M);
+      for (let i = 0; i < M; i++) vc[i] = this._solveCornerSpeed(k[i], i, grip);
+      this._vc.set(grip, vc);
+    }
     // (drag in a tow, rolling resistance on the tyres' load)
     const drag = (v, trim, normal) => {
       const force = trim > 0 ? 0.5 * AIR_DENSITY * v * v * aeroCdA(p, trim) : aeroDrag(p, v);

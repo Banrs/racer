@@ -10,7 +10,7 @@
 //  - defends with one move before the braking zone, never under braking, never against a much faster car,
 //  - has stable traits (aggression, patience, consistency, late-braking confidence) and makes occasional small,
 //    recoverable errors under pressure (runs deep, misses an apex, runs wide on exit),
-//  - deploys its hybrid energy by hand in a fight (the automatic map, energy.js, runs it in clear air),
+//  - deploys its hybrid energy by hand in a fight (the automatic map, Car._autoDeploy, runs it in clear air),
 //  - flags when it is stuck / reversed so the race can put it back on the road.
 // Distances, braking and grip all come from the car (RacingLine.brakeDecel / cornerSpeed and the collision box), so
 // the behaviour follows a retune of the car.
@@ -23,7 +23,7 @@ const MISTAKE_CFG = { deep: [0.7, 0.5], apex: [1.6, 0.9], exit: [1.6, 1.3] };
 
 // The AI's manual deployment (LMH: the boost button, F1: Overtake) in a fight: at full throttle, out of traction
 // trouble, with room to use it before the next braking zone, down to an empty store. In clear air the automatic
-// map (energy.js, inside Car) deploys instead.
+// map (Car._autoDeploy) deploys instead.
 function hybridWanted(car, line) {
   const av = car.forwardSpeed;
   if (car.gear <= 0 || car.throttle < 0.95 || car.brake > 0.03 || car.tcF < 0.8 || car.airborne) return false;
@@ -54,7 +54,7 @@ class AIDriver {
     this.react = 0.15 + 0.1 * (1 - this.skill) + 0.04 * r();        // perception delay for the car ahead (s)
     this.tGap = 0.15 + 0.15 * this.traits.patience;                 // following gap (bumper to bumper, s) when not attacking
     this.mode = 'race';            // 'race' | 'formation' | 'cooldown'
-    this.pace = 1;                 // multiplier on the speed profile (rubber band, cool-down lap)
+    this.pace = 1;                 // multiplier on the speed profile (cool-down lap)
     this.offset = 0;               // lateral offset from the racing line (m, + left)
     this.formD = 0;                // formation: lateral position (m from the centreline)
     this.formSpeed = 0;            // formation: target speed (m/s)
@@ -75,7 +75,7 @@ class AIDriver {
     this._laneMin = -1e9; this._laneMax = 1e9; this._formation = false;
     this._seen = new Map();        // perceived state of cars ahead: index -> { v, a, t }
     this._clock = 0;
-    this._late = null;             // attacking braking profile (built on first use)
+    this._late = null;             // attacking braking profile (lateProfile)
     this._fr = {}; this._fo = {}; this._tri = { d0: 0, hx: 0, hz: 0, lab: 1 };
     this._trailV = new Float32Array(64); this._trailS = new Float64Array(64).fill(-1e9);   // this car's speed over the last 256 m (4 m bins)
   }
@@ -91,6 +91,11 @@ class AIDriver {
     this.edge = 0; this.edgeOf = -1; this.weave = 0; this.stalkOf = -1; this._seen.clear();
     this.stuckT = 0; this.wrongT = 0; this.wantsRespawn = false;
     this.steerOut = car.input.steer || 0; this.thrOut = car.input.throttle || 0; this.brkOut = car.input.brake || 0;
+  }
+
+  // The speed profile of a late-braking push (built once: Race builds it with the field, so no AI tick pays for it).
+  lateProfile() {
+    return this._late ||= this.line.makeProfile({ grip: this.gripK, brake: this.brakeK * (1.03 + 0.09 * this.traits.lateBrake) });
   }
 
   // Lateral target (m from the centreline) at track distance sq, inside lane and track limits.
@@ -286,8 +291,9 @@ class AIDriver {
           // (crawling is judged against the speed where IT is: a car on the brakes for the chicane this car is about to
           // brake for too is not crawling, however fast this car is still going on the straight)
           const vThere = Math.min(vHere, line.speedAt(o.s, this.profile) * this.pace);
-          if (o === lead && ((bP > 0.45 * aMe && !brakingZone && line.speedAt(s + clamp(av * 1.6, 25, 220), this.profile) > av - 2) || vP < vThere * 0.6)) {
-            unexpected = true; crawl = crawl || vP < vThere * 0.6;
+          if (o === lead) {
+            crawl = vP < vThere * 0.6;
+            unexpected = crawl || (bP > 0.45 * aMe && !brakingZone && line.speedAt(s + clamp(av * 1.6, 25, 220), this.profile) > av - 2);
           }
         } else if (!alongside && ds <= 0) {
           const gT = -ds / Math.max(av, 10);
@@ -536,7 +542,7 @@ class AIDriver {
       if (this._mistakeT <= 0) { this._mistakeT = 5 + this._rand() * 6; this._mistakeTarget = 1 - this._rand() * 0.012 * (1.15 - this.skill); }
       this._mistake += (this._mistakeTarget - this._mistake) * Math.min(1, dt * 0.8);
       let prof = this.profile;
-      if (latePush) prof = this._late || (this._late = line.makeProfile({ grip: this.gripK, brake: this.brakeK * (1.03 + 0.09 * this.traits.lateBrake) }));
+      if (latePush) prof = this.lateProfile();
       vt = line.speedAt(s + av * 0.12, prof) * this.pace * this._mistake;
       if (this.err && this.err.type === 'deep' && this.err.on) vt *= 1.045;            // brakes a touch late
       // dirty air: following closely through a fast corner the car has less downforce, so less grip and less speed

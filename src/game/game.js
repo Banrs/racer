@@ -129,11 +129,12 @@ class Game {
     this._car = {};                   // camera subject scratch (cameraSubject in camera.js)
   }
 
-  // opts: { demo, playerSlot (0-based grid slot), difficulty 0..1, assists, laps }
+  // opts: { demo, car, field, playerSlot (0-based grid slot), difficulty 0..1, assists, laps, start / startF1 / startLM,
+  //   weather, timeOfDay, grip, hotlap }
   // Network races add: role 'client', seed, ghostHumans, humans [{ slot, name, car }] (every driver, this one
   // included), heroSlot (the host's slot) and cars (the field's size). The field then comes out the same on every machine.
   start(opts = {}) {
-    // hotlap: the player alone on the circuit (no field), as many laps as wanted
+    // hotlap: the player alone on the circuit for one flying lap (Restart runs it again)
     const demo = !!opts.demo, n = opts.hotlap && !demo ? 1 : clamp(Math.round(opts.cars ?? 20), 1, 20);
     let slot = demo ? -1 : clamp(opts.hotlap ? 0 : opts.playerSlot ?? 15, 0, n - 1);
     this.demo = demo;
@@ -195,7 +196,7 @@ class Game {
     const start = opts.start ?? (this.carModels.some((m) => modelClass(m) === 'f1') ? opts.startF1 : opts.startLM);
     this.race = new Race({
       track: this.track, laps: opts.laps ?? 3, carCount: n, playerSlot: slot, grip: opts.grip,
-      models: this.carModels, start, skipFormationLap: opts.skipFormationLap, flyingStart: opts.hotlap && !demo ? { distance: 1000 } : null,
+      models: this.carModels, start, flyingStart: opts.hotlap && !demo ? { distance: 1000 } : null,
       difficulty: opts.difficulty ?? 0.62, assists: { ...DEFAULT_ASSISTS, ...(opts.assists || {}) }, seed: opts.seed ?? 20261121,
       role: opts.role, humanSlots: opts.humans?.map((h) => h.slot), ghostHumans: opts.ghostHumans,
     });
@@ -248,7 +249,7 @@ class Game {
     this.sectorState = ['none', 'none', 'none']; this.sectorTime = [0, 0, 0]; this.sectorClear = 0;
     // the race runs one stretch of the sun's path (main.js setEvening), chosen by the Time of day setting
     this.sunArc = (TIME_OF_DAY[opts.timeOfDay] || TIME_OF_DAY.afternoon).arc;
-    this.evening = this.eveningTarget = demo ? (opts.evening ?? (this.sunArc[0] + this.sunArc[1]) / 2) : this.sunArc[0];
+    this.evening = this.eveningTarget = demo ? (this.sunArc[0] + this.sunArc[1]) / 2 : this.sunArc[0];
     if (this.setEvening) this.setEvening(this.evening);
     this.update(0);
   }
@@ -795,13 +796,8 @@ class Game {
     const model = this.carModels[i];
     this.camera.setModel(model.anchors, model.dims, modelClass(model));
   }
-  // (not while the driver runs to the car at a Le Mans start: on foot, they can always run back to it)
-  respawn() {
-    if (!this.player || this.isLeMansBoarding()) return;
-    const i = this.race.playerIndex;
-    this.race.respawnPlayer(); this.cars.resetMotion(i); this.people?.resetMotion(i); this.camera.reset();
-    if (this.heads[i]) this.heads[i] = new DriverHead();
-  }
+  // (the race's 'respawn' event resets the car's motion, the driver's head and the camera: _onEvent)
+  respawn() { this.race?.respawnPlayer(); }
   skipFormation() { if (this.race && this.race.phase === 'formation') { this.race.skipFormation(); for (let i = 0; i < this.race.cars.length; i++) { this.cars.resetMotion(i); this.people?.resetMotion(i); } this.camera.reset(); } }
 
   // World position of a MODEL-frame point on car i, as drawn this frame.

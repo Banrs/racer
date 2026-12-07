@@ -1,12 +1,13 @@
 // Driving aids (human & AI): presets (off / medium / full / custom) over four levels (steerHelp, tc, abs, sc: 0..2).
 //   OFF     raw car with hands rate limit (key shaping in src/game/input.js).
-//   MEDIUM  electronic ABS/TC/SC + grip-scaled lock limited to peak slip angle + slide catch (MEDIUM_CATCH).
+//   MEDIUM  electronic ABS/TC/SC + grip-scaled lock limited to peak slip angle + slide catch (MEDIUM_CATCH);
+//           ABS with the split-surface yaw limit (Medium and Full).
 //   FULL    yaw-rate command steering with sideslip envelope protection, friction-ellipse torque TC + launch control,
-//           trail-brake ABS + split-surface yaw limit, and firmer SC (idealised yaw torque off-track only).
+//           trail-brake ABS, and firmer SC (idealised yaw torque off-track only).
 // Every intervention acts through steering, brakes, or drive torque with first-order filtering and slew limits.
 // AI cars pass through here with AI_ASSISTS (race.js), skipping hands rate limiting and using steerTauAI.
 import { clamp, saturate, lerp } from '../core/math.js';
-import { SURFACE, tireMu, driveRatio, slipLoadScale } from './tire.js';
+import { SURFACE, tireMu, driveLimit, slipLoadScale } from './tire.js';
 
 const AID_PRESETS = {
   off: { abs: 0, tc: 0, sc: 0, steerHelp: 0 },
@@ -18,7 +19,7 @@ function aidsPreset(a) {
   for (const k in AID_PRESETS) { const p = AID_PRESETS[k]; if (p.abs === a.abs && p.tc === a.tc && p.sc === a.sc && p.steerHelp === steerLevel(a)) return k; }
   return 'custom';
 }
-const steerLevel = (A) => (A.steerHelp === true ? 2 : A.steerHelp === false ? 0 : (A.steerHelp | 0));
+const steerLevel = (A) => A.steerHelp | 0;
 
 // Tuning, per level (index 1 = Medium, 2 = Full).
 const AIDS = {
@@ -37,7 +38,7 @@ const AIDS = {
 // Lateral grip available now (m/s^2), filtered so a wheel touching the grass does not step the command.
 function availGrip(car, au, dt) {
   const a = car._latGrip(Math.max(au, 1)) * car._surfMu();
-  car._aAvail = car._aAvail > 0 ? car._aAvail + (a - car._aAvail) * (1 - Math.exp(-dt / 0.12)) : a;
+  car._aAvail = car._aAvail > 0 ? car._aAvail + (a - car._aAvail) * (car._e.aAvail ??= 1 - Math.exp(-dt / 0.12)) : a;
   return car._aAvail;
 }
 // Low-speed lock (spin recovery opens it up to a road car's lock at a crawl).
@@ -110,7 +111,7 @@ function runAbs(car, dt, au, st, brk, dir, Q, aidBrk, splitLimit) {
     if (w.absF < 0.88) absOn = true;
   }
   if (splitLimit && brk > 0.02) car._limitSplitBraking(brk);
-  car.absActive = absOn && brk > 0.02;
+  car.absActive = !!Q && absOn && brk > 0.02;      // (not the stability control's inside-brake release)
 }
 
 // Unified driving aids layer for one step (human and AI): steering, stability control, traction control, ABS.
@@ -185,10 +186,10 @@ function applyAids(car, dt, u, vbx, st, thr, brk, dir, shifting) {
       for (let i = 0; i < 2; i++) {
         const wheel = W[i], surface = SURFACE[wheel.surface];
         capacity += Math.max(0, wheel.load) * tireMu(car.tire, wheel.load) * surface.mu
-          * (surface.cornerEase || 1) * wheel.gripScale * car.gripScale;
+          * (surface.cornerEase || 1) * wheel.gripScale;
       }
       // (filtered over ~0.1 s: a kerb or a bump moving the load between the fronts must not shake the steering)
-      capacity = car._fcap = car._fcap > 0 ? car._fcap + (capacity - car._fcap) * (1 - Math.exp(-dt / 0.1)) : capacity;
+      capacity = car._fcap = car._fcap > 0 ? car._fcap + (capacity - car._fcap) * (E.fcap ??= 1 - Math.exp(-dt / 0.1)) : capacity;
       if (capacity > 0) {
         const sign = Math.sign(rRef);
         // (the force the requested turn needs, with only part of the yaw-rate feedback, kpF < kp: that is already in d,
@@ -213,7 +214,7 @@ function applyAids(car, dt, u, vbx, st, thr, brk, dir, shifting) {
   else car._steerCmd = target;
   target = clamp(car._steerCmd, -maxLock, maxLock);
   // (Full: a quicker wheel lag than the hands' steerTau; AI uses steerTauAI since ai.js has its own smoothing)
-  car.steerAngle += (target - car.steerAngle) * (sl === 2 ? 1 - Math.exp(-dt / AIDS.steer[2].tau) : hands ? E.steer : E.steerAI);
+  car.steerAngle += (target - car.steerAngle) * (sl === 2 ? (E.steerFull ??= 1 - Math.exp(-dt / AIDS.steer[2].tau)) : hands ? E.steer : E.steerAI);
   car.steer = clamp(car.steerAngle / p.steerLock, -1, 1);
   if (sl !== 2) rRef = -u * Math.tan(car.steerAngle) / L;
 
@@ -223,7 +224,7 @@ function applyAids(car, dt, u, vbx, st, thr, brk, dir, shifting) {
     const C = AIDS.sc[A.sc], rLim = aAvail / uu;
     // the reference: Full uses the steering command; otherwise the yaw rate the applied angle asks (lagged like the car)
     const sgn = wy >= 0 ? 1 : -1;
-    car._rRef += (clamp(rRef, -rLim, rLim) - car._rRef) * (1 - Math.exp(-dt / 0.15));
+    car._rRef += (clamp(rRef, -rLim, rLim) - car._rRef) * (E.rRef ??= 1 - Math.exp(-dt / 0.15));
     let ref = sl !== 2 ? car._rRef : rRef;
     if (sl === 2) {
       // Full: the car's yaw follows the command a little late, so while the driver unwinds or
@@ -258,7 +259,6 @@ function applyAids(car, dt, u, vbx, st, thr, brk, dir, shifting) {
     B[side + 2] = Math.min(F * 0.25 * p.wheelRadiusR, p.brakeTorqueR * 0.4);
   }
   car.scCut += clamp((cutT - car.scCut) * E.k30, -5 * dt, 2 * dt);
-  car.scActive = Math.abs(mz) > 400;
 
   // ---------------------------------------------------------------- traction control
   // launch control (keys, standing start in 1st): the throttle key's soft ramp is meant for feeding power in on the
@@ -273,10 +273,10 @@ function applyAids(car, dt, u, vbx, st, thr, brk, dir, shifting) {
   // force), filtered over ~12 ms so a single sample of a kerb does not step the limit.
   if (A.tc > 0) {
     let cap = 0;
-    const T = AIDS.tc[A.tc];
+    const T = AIDS.tc[A.tc], mean = 0.5 * (Math.max(0, W[2].load) + Math.max(0, W[3].load));
     for (let i = 2; i < 4; i++) {
       const w = W[i]; if (!(w.load > 0)) continue;
-      const lim = tireMu(car.tire, w.load) * SURFACE[w.surface].mu * w.gripScale * car.gripScale * driveRatio(car.tire, 0.5 * (Math.max(0, W[2].load) + Math.max(0, W[3].load))) * w.load;
+      const lim = driveLimit(car.tire, w, mean);
       if (T.ellipse) { const ce = SURFACE[w.surface].cornerEase || 1, fs = (w.Fs || 0) / ce; cap += Math.sqrt(Math.max(lim * lim * 0.04, lim * lim - fs * fs)); }
       else cap += lim;
     }

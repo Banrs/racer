@@ -5,11 +5,13 @@ import { circuitById } from '../src/world/circuits/index.js';
 import { prepareCircuit } from '../src/world/track/surveyedroad.js';
 import { getTrack } from '../src/world/track/track.js';
 import { Race } from '../src/sim/race.js';
+import { Room } from '../server/room.mjs';
+import { makeRecord, readCar } from '../src/net/carstate.js';
 
 await prepareCircuit(circuitById('arvenne'));
 const track = getTrack('arvenne');
 const CARS = 6, HUMANS = [1, 4];
-const field = (opts) => new Race({ track, carCount: CARS, models: Array(CARS).fill({ class: 'f1' }), skipFormationLap: true, ...opts });
+const field = (opts) => new Race({ track, carCount: CARS, models: Array(CARS).fill({ class: 'f1' }), ...opts });
 const run = (race, seconds, input = null) => { for (let i = 0; i < seconds * 60; i++) { race.step(1 / 60, input); race.clearEvents(); } };
 const at = (car) => [...car.pos];
 
@@ -79,4 +81,58 @@ test('every human home ends the session; one does not', () => {
   assert.equal(a.aiActive, true);
   race._finish(b, 101);
   assert.equal(race.phase, 'finished');
+});
+
+// Steps the race, gathering its events.
+const runEvents = (race, seconds, input = null) => {
+  const ev = [];
+  for (let i = 0; i < seconds * 60; i++) { race.step(1 / 60, input); ev.push(...race.events); race.clearEvents(); }
+  return ev;
+};
+
+test('respawn: a car put back across the line loses that crossing (no free lap)', () => {
+  const race = field({ playerSlot: -1 });
+  const c = race.cars[0];
+  run(race, 9);
+  for (let i = 0; i < 20 * 60 && !(c.crossings === 1 && c.s > 8); i++) { race.step(1 / 60, null); race.clearEvents(); }
+  assert.ok(c.crossings === 1 && c.s < 40, `just past the line (s = ${c.s.toFixed(1)})`);
+  // three cars parked 10 m behind it: the free spot is 28 m back, behind the line
+  const s0 = c.s, base = c.line.offsetAt(s0 - 10);
+  race.cars.slice(1, 4).forEach((o, k) => o.reset(s0 - 10, base + [0, 3, -3][k], 0));
+  const laps = c.lapsDone;
+  race.respawn(c);
+  assert.ok(c.s > track.length - 50, 'respawned behind the line');
+  const ev = runEvents(race, 1 / 60);
+  assert.ok(c.raceDist < 100, `raceDist ${c.raceDist.toFixed(0)}`);
+  ev.push(...runEvents(race, 10));
+  assert.equal(c.lapsDone, laps);
+  assert.ok(!ev.some((e) => e.type === 'lap' && e.car === c.index), 'no lap for crossing the line again');
+});
+
+test('host: a remote car respawned back across the line loses that crossing', () => {
+  const room = new Room({ log: () => {}, name: 'respawn-test' });
+  const p = room.join({ send() {}, close() {}, buffered: 0 }, { local: true });
+  const race = room.race = field({ role: 'host', playerSlot: -1, humanSlots: [0] });
+  room.state = 'racing'; room.raw = race.cars.map(() => null);
+  p.slot = 0; p.loaded = true;
+  run(race, 9);
+  const b = race.cars[0];
+  assert.ok(b.remote);
+  // (the driver's state: the host's copy of the car still has the respawn count it had)
+  const send = (ds, respawn = 0) => {
+    const n = b.respawns || 0;
+    b.respawns = n + respawn; b.reset(b.s + ds, b.d, 30);
+    const rec = readCar(b, makeRecord());
+    b.respawns = n;
+    room.carState(p, race.time, rec);
+    return runEvents(race, 0.1);
+  };
+  send(40);                                               // its driver takes it across the line from its grid box
+  assert.equal(b.crossings, 1);
+  send(-42, 1);                                           // and respawns back across it
+  assert.equal(b.crossings, 0);
+  assert.ok(b.raceDist < 0, `raceDist ${b.raceDist.toFixed(0)}`);
+  const ev = send(42);
+  assert.equal(b.crossings, 1);
+  assert.ok(!ev.some((e) => e.type === 'lap'), 'no lap for crossing the line again');
 });

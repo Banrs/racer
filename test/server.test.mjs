@@ -319,7 +319,7 @@ test('Room accepts all 6 timeOfDay values and rejects non-finite CAR states', as
   await prepareCircuit(circuitById('arvenne'));
   const track = getTrack('arvenne');
   room.state = 'racing';
-  room.race = new Race({ track, carCount: 4, playerSlot: -1, role: 'host', models: Array(4).fill({ class: 'f1' }), skipFormationLap: true, humanSlots: [0] });
+  room.race = new Race({ track, carCount: 4, playerSlot: -1, role: 'host', models: Array(4).fill({ class: 'f1' }), humanSlots: [0] });
   p1.slot = 0; p1.loaded = true;
   const car = room.race.cars[0];
   room.race.setRemote(car);
@@ -455,7 +455,7 @@ test('a relayed human state carries the same stamp as the next snapshot gives it
   const driver = room.join(recorder()), sock = recorder(), watcher = room.join(sock);
   room.message(driver, { type: 'hello', protocol: PROTOCOL, name: 'Driver' });
   room.message(watcher, { type: 'hello', protocol: PROTOCOL, name: 'Watcher' });
-  const race = room.race = new Race({ track: getTrack('arvenne'), carCount: 2, playerSlot: -1, role: 'host', models: Array(2).fill({ class: 'f1' }), skipFormationLap: true, humanSlots: [0, 1] });
+  const race = room.race = new Race({ track: getTrack('arvenne'), carCount: 2, playerSlot: -1, role: 'host', models: Array(2).fill({ class: 'f1' }), humanSlots: [0, 1] });
   for (let i = 0; i < 120; i++) { race.step(1 / 120, null); race.clearEvents(); }
   room.state = 'racing'; driver.slot = 0; driver.loaded = true; watcher.slot = 1; watcher.loaded = true;
   Object.assign(room, { raw: [null, null], recs: race.cars.map(() => makeRecord()), ages: new Float64Array(2), pending: [] });

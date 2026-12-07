@@ -74,6 +74,10 @@ const BARRIER_CODE = { armco: BARRIER.ARMCO, wall: BARRIER.WALL, wallFence: BARR
 
 // ------------------------------------------------------------------------------------------------
 
+// A small-integer key for grid cell (cx, cz). Cells 4096 apart alias, which only adds candidates: every candidate is
+// still scored by its true distance, so lookups stay exact.
+const cellKey = (cx, cz) => cx * 4096 + (cz & 4095);
+
 class Track {
   // def: a circuit definition
   constructor(def) {
@@ -309,9 +313,9 @@ class Track {
 
     // ---- coarse grid for global nearest-point lookups
     this._cell = 40;
-    this._grid = new Map();
+    this._grid = new Map();                            // cellKey(cx, cz) -> sample indices
     for (let i = 0; i < n; i += 2) {
-      const key = Math.floor(px[i] / this._cell) + ',' + Math.floor(pz[i] / this._cell);
+      const key = cellKey(Math.floor(px[i] / this._cell), Math.floor(pz[i] / this._cell));
       let a = this._grid.get(key);
       if (!a) this._grid.set(key, a = []);
       a.push(i);
@@ -357,6 +361,8 @@ class Track {
     for (let i = Math.ceil(a / ds); i <= Math.floor(b / ds); i++) fn(((i % n) + n) % n);
   }
   wrapS(s) { return mod(s, this.length); }
+  // Index of the sample nearest lap position s.
+  nearestIndex(s) { return Math.round(this.wrapS(s) / this.ds) % this.n; }
   // Zone starts are inclusive and ends exclusive. One interval can span the control line.
   straightModeAt(s, lowGrip = false) {
     const station = this.wrapS(s);
@@ -416,7 +422,7 @@ class Track {
     for (let ring = 0; ring <= 4; ring++) {
       for (let a = -ring; a <= ring; a++) for (let b = -ring; b <= ring; b++) {
         if (ring > 0 && Math.abs(a) < ring && Math.abs(b) < ring) continue;
-        const list = this._grid.get((cx + a) + ',' + (cz + b));
+        const list = this._grid.get(cellKey(cx + a, cz + b));
         if (list) for (const i of list) check(i);
       }
       if (best >= 0 && bd <= (ring * c) * (ring * c)) break;

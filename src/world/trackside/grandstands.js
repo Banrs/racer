@@ -73,7 +73,7 @@ const KINDS = {
 };
 function scaffoldKind(rows) {
   const top = 1.6 + rows * 0.4, back = 0.9 + rows * GO + 0.5;
-  return { tiers: [{ l0: 0.9, h0: 1.6, n: rows, rise: 0.4 }], back, facade: top + 1.1, roof: null, boards: true, scaffold: true, skirt: 6,
+  return { tiers: [{ l0: 0.9, h0: 1.6, n: rows, rise: 0.4 }], back, facade: top + 1.1, roof: null, scaffold: true, skirt: 6,
     screen: [[0, 2.7], [back - 0.5, top + 1.1], [back, top + 1.1]], depth: back + 0.3, vom: [], cores: 0 };
 }
 const FLOOR = 0.6;                          // floor above the track's height beside it
@@ -108,7 +108,7 @@ function planBuilding(track, P, b) {
       }
     }
   }
-  const wall = (s) => track.wall[b.side][Math.round(track.wrapS(s) / track.ds) % track.n];
+  const wall = (s) => track.wall[b.side][track.nearestIndex(s)];
   let d0, d1;
   if (b.dF != null) d0 = d1 = b.dF;
   else {
@@ -214,7 +214,7 @@ function buildStand(scene, lights, B, seed) {
   // roof profile at station k: points j = 0 (back, at the masts) .. 6 (leading edge); rake at both ends
   const NJ = 6;
   const roofAt = (k) => {
-    const dEnd = Math.min(k, nb - k) * BAY, rake = R ? Math.max(0, 1 - dEnd / (3 * BAY)) : 0, fe = feat(k);
+    const dEnd = Math.min(k, nb - k) * BAY, rake = Math.max(0, 1 - dEnd / (3 * BAY)), fe = feat(k);
     const lf = R.lf + rake * rake * 15, out = [];
     for (let j = 0; j <= NJ; j++) {
       const t = j / NJ, l = R.lb + (lf - R.lb) * t;
@@ -348,7 +348,7 @@ function buildStand(scene, lights, B, seed) {
       }
       // flags along the deck edge
       if (k % 2 === 1) {
-        const lf = K.depth - 1.2, c = lin(TEAMS[(seed + k) % TEAMS.length].primary);
+        const lf = K.depth - 1.2, c = lin(TEAMS[(((seed + k) % TEAMS.length) + TEAMS.length) % TEAMS.length].primary);
         S.beam(W(k + 0.5, lf, 0), W(k + 0.5, lf, 11), 0.1, 0.1, 0.1, SM.GALV, COL.galv);
         S.quad(P(k + 0.5, 0.1, lf, 10.9), P(k + 0.5, 2.9, lf + 0.3, 10.6), P(k + 0.5, 2.9, lf + 0.3, 8.9), P(k + 0.5, 0.1, lf, 9.1), SM.CLOTH, c, away(k));
       }

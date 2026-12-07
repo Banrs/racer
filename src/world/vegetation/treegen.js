@@ -22,10 +22,11 @@
 import { MeshBuilder } from '../../render/common.js';
 import { mulberry32 } from '../../core/math.js';
 import { FOLIAGE, CARD_M } from './foliagetex.js';
+import { IMP } from './shaders.js';
 import { UP as Y, add, cross, nrm as norm } from '../geom.js';
 
 const CODE = { BARK: 0, TWIG: 1, ROCK: 2, WOOD: 3, LEAF: 8 };
-const IMP_ROWS = 5;                 // rows of the impostor hull (shaders.js IMP.ROWS)
+const IMP_ROWS = IMP.ROWS;          // rows of the impostor hull
 const dot = (a, b) => a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
 
 class VegBuilder extends MeshBuilder {
@@ -227,7 +228,7 @@ class Grower {
       for (let r = 0; r <= rings; r++) {
         const t = r === 0 ? 0 : Math.pow(r / rings, 1.6), y = r === 0 ? -0.6 : t * top;
         const c = this.centre(Math.max(0, y));
-        const taper = opts.flat ? TR * (1 - 0.12 * y / top) : TR * Math.pow(Math.max(0.02, 1 - 0.96 * (y / top)), opts.taperPow || 1.0) + 0.012;
+        const taper = opts.flat ? TR * (1 - 0.12 * y / top) : TR * Math.max(0.02, 1 - 0.96 * (y / top)) + 0.012;
         for (let s = 0; s <= sides; s++) {
           const a = (s / sides) * Math.PI * 2, cs = Math.cos(a), sn = Math.sin(a);
           const fl = (P.flare || 0) * TR * Math.exp(-Math.max(0, y) / 0.55) * (1 + 0.35 * Math.cos(5 * a + ph));
@@ -691,8 +692,15 @@ function growRock(g) {
 const GROW = { conifer: growConifer, pine: growPine, broad: growBroad, shrub: growBroad, fern: growFern, log: growLog, stump: growStump, rock: growRock };
 
 // Builds both LODs of every type for an environment into one mesh. Returns { mb, types: [{ ranges: [lod0, lod1],
-// bounds: { rh, y0, y1 }, P, def }] } plus a unit quad (indices 0..3) for impostors at quadFirst.
+// bounds: { rh, y0, y1, prof }, P, def }] } plus a unit quad (indices 0..3) for impostors at quadFirst and the hull.
+// The result depends only on the environment, so the last one is kept (trimmed to size, about 11 MB) for the next
+// world; callers only read it.
+let cached = null;
 function buildVegetation(env) {
+  if (cached?.env !== env) cached = { env, veg: growVegetation(env) };
+  return cached.veg;
+}
+function growVegetation(env) {
   const defs = ENV_TYPES[env];
   const mb = new VegBuilder(400000, 1200000);
   // impostor quad first, so its vertex indices are 0..3
@@ -733,7 +741,11 @@ function buildVegetation(env) {
     const a = r * 3 + c;
     mb.tri(a, a + 1, a + 4); mb.tri(a, a + 4, a + 3);
   }
-  return { mb, types, quadFirst, hull: { first: hullFirst, count: mb.icount - hullFirst } };
+  // copy out of the builder's growth capacity
+  const out = new VegBuilder(mb.vcount, mb.icount);
+  out.u8.set(mb.vertexData); out.idx.set(mb.indexData);
+  out.vcount = mb.vcount; out.icount = mb.icount; out.min = mb.min; out.max = mb.max;
+  return { mb: out, types, quadFirst, hull: { first: hullFirst, count: mb.icount - hullFirst } };
 }
 
 export { buildVegetation };

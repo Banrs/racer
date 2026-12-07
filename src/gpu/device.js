@@ -3,7 +3,7 @@
 
 const gpu = {
   adapter: null, device: null, canvas: null, context: null, format: 'bgra8unorm',
-  features: new Set(), limits: null, errors: [], onError: null,
+  features: new Set(), limits: null, errors: [], onError: null, onLost: null,
 };
 
 class GpuUnsupportedError extends Error {}
@@ -34,7 +34,8 @@ async function initGPU(canvas) {
   };
   const device = await adapter.requestDevice({ requiredFeatures, requiredLimits });
   device.addEventListener('uncapturederror', (e) => report('gpu', e.error && e.error.message ? e.error.message : String(e.error)));
-  device.lost.then((info) => { if (info.reason !== 'destroyed') report('gpu', 'device lost: ' + info.message); });
+  // (a lost device is not recreated: gpu.onLost tells the player to reload)
+  device.lost.then((info) => { if (info.reason === 'destroyed') return; report('gpu', 'device lost: ' + info.message); gpu.onLost?.(info); });
   const context = canvas.getContext('webgpu');
   const format = navigator.gpu.getPreferredCanvasFormat();
   context.configure({ device, format, alphaMode: 'opaque' });

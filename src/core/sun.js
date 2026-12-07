@@ -37,4 +37,4 @@ const TIME_OF_DAY = {
 };
 const TIME_OF_DAY_IDS = Object.keys(TIME_OF_DAY);
 
-export { sunAt, sunElevDeg, isClock, hoursOf, TIME_OF_DAY, TIME_OF_DAY_IDS };
+export { sunAt, sunElevDeg, isClock, TIME_OF_DAY, TIME_OF_DAY_IDS };

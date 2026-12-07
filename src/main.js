@@ -398,12 +398,13 @@ function startRace(o) {
 }
 // keepDemo: the demo race warmUp() just started is kept (building a race costs up to a second on a phone)
 // keepMenu: the title menu stays on the page it was on (after a circuit chosen there has loaded)
-function toTitle(focus, keepDemo = false, keepMenu = false) {
+// lobby: the title menu opens on the network lobby (back from a network race)
+function toTitle(focus, keepDemo = false, keepMenu = false, lobby = false) {
   if (!app.world) return; // a circuit switch is under way; it shows the title when the new world is up
   const def = app.world.def;
   if (!keepDemo) startDemo();
   app.ui.online = false;
-  app.ui.showTitle({ circuit: def.name, length: def.officialLength ?? app.track.length, laps: def.laps, cars: Math.max(1, app.ui.settings.gridSize ?? 20), focus, keepMenu });
+  app.ui.showTitle({ circuit: def.name, length: def.officialLength ?? app.track.length, laps: def.laps, focus, keepMenu, lobby });
   app.flow = 'title';
 }
 function enterHud() {
@@ -820,7 +821,7 @@ async function boot() {
   const ui = app.ui = createUI(document.getElementById('ui'), handlers);
   app.handlers = handlers;
   app.online = createOnline({
-    ui, game: () => app.game, startRace: handlers.onStart, toTitle: () => toTitle(),
+    ui, game: () => app.game, startRace: handlers.onStart, toTitle: () => toTitle(undefined, false, false, true),
     onGo: () => { if (app.flow === 'intro') enterHud(); },
     switchCircuit: (id) => (app.world?.id === id && !switching ? Promise.resolve() : switchCircuit(id)),
   });
@@ -831,6 +832,10 @@ async function boot() {
   try {
     await initGPU(canvas);
     gpu.onError = DEV ? showError : null;
+    gpu.onLost = (info) => {
+      app.paused = true; app.audio?.setPaused(true);
+      ui.showError('The graphics device was lost', 'Reload the page to continue. ' + (info.message || ''));
+    };
     const mark = (k, p, label) => { app.timings[k] = Math.round(performance.now() - t0); ui.setLoading(p, label); return nextTick(); };
     // the circuit chosen last time (settings fall back to the default without storage)
     let id = HOTLAP ? HOTLAP.circuit : ui.settings.circuit;
@@ -890,7 +895,7 @@ async function boot() {
       if (document.hidden && app.flow === 'race' && app.ui.screen === 'hud' && app.game.state !== 'finished') { app.ui.showPause(); handlers.onPause(); }
       netAway();                                   // a hidden tab stops driving: the room's AI holds the car
       // (title, intro and results keep the demo engines running otherwise; the pause menu stays silent when shown again)
-      if (app.audio && app.audio.ok) app.audio.setPaused(document.hidden || app.ui.screen === 'pause');
+      if (app.audio && app.audio.ok) app.audio.setPaused(document.hidden || app.paused || app.ui.screen === 'pause');
     });
     requestAnimationFrame(loop);
   } catch (e) {

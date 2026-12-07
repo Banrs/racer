@@ -10,7 +10,7 @@
 //                    and no embedded race server
 //   --check      build in memory and exit 1 if the file on disk differs semantically (ignoring raw deflate bytes)
 //
-// Code and assets are carried as text, 7 bits to a character (textBytes in src/core/binary.js): each run of modules is
+// Code and assets are carried as printable text, base 85 (textBytes in src/core/binary.js): each run of modules is
 // deflated into a <script type=text/plain data-ag=client|shared> block, and each asset in src/assets/ that a module
 // names (as a quoted string, e.g. assetBytes('spa_heights.bin')) rides as it is in a <script type=text/plain
 // data-asset=name> block. Assets are compressed already (or not worth compressing), so they are not deflated again. In
@@ -24,10 +24,11 @@
 // The build is a text transform, so modules keep to a shape it can rely on (anything else is an error):
 //  - imports are single lines at column 0: `import { a, b as c } from './x.js';` (named imports, relative paths;
 //    server modules may also import Node's own modules, `import x from 'node:x';` or named),
-//  - a module exports with at most one `export { a, b };` line, which is the last line of the file.
+//  - a module exports with at most one `export { a, b as c };` line, which is the last line of the file,
+//  - each module body must parse as a function body (no top-level await or import.meta).
 import fs from 'node:fs';
 import { deflateRawSync, inflateRawSync } from 'node:zlib';
-import { textBytes } from '../src/core/binary.js';
+import { B85, textBytes } from '../src/core/binary.js';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { createHash } from 'node:crypto';
@@ -49,23 +50,18 @@ class BuildError extends Error {}
 
 const names = (list) => list.split(',').map((s) => s.trim()).filter(Boolean);
 
-// The inverse of textBytes: bytes as text, 7 bits to a character (see src/core/binary.js).
-const ESCAPED = [0, 10, 13, 60];                          // NUL, LF, CR and '<'
+// The inverse of textBytes: bytes as base-85 text (see src/core/binary.js).
 function bytesText(bytes) {
-  const groups = Math.ceil(bytes.length * 8 / 7), group = new Uint8Array(groups);
-  let acc = 0, bits = 0, i = 0;
-  for (let g = 0; g < groups; g++) {
-    if (bits < 7) { acc = acc << 8 | (i < bytes.length ? bytes[i++] : 0); bits += 8; }
-    group[g] = acc >>> (bits -= 7) & 127;
-    acc &= (1 << bits) - 1;
-  }
-  const codes = new Uint16Array(groups);
-  let n = 0;
-  for (let g = 0; g < groups; g++) {
-    const w = ESCAPED.indexOf(group[g]);
-    codes[n++] = w < 0 ? group[g] : g + 1 < groups ? 128 + 128 * w + group[++g] : 640 + w;
-  }
-  return Buffer.from(codes.buffer, 0, n * 2).toString('utf16le');
+  const n = bytes.length, full = n >> 2, rest = n & 3, out = Buffer.alloc(full * 5 + (rest && rest + 1)), d = [0, 0, 0, 0, 0];
+  let o = 0;
+  const put = (v, count) => {
+    for (let k = 4; k >= 0; k--) { d[k] = v % 85; v = (v - d[k]) / 85; }
+    for (let k = 0; k < count; k++) out[o++] = B85.charCodeAt(d[k]);
+  };
+  let i = 0;
+  for (; i < full * 4; i += 4) put(((bytes[i] << 24) | (bytes[i + 1] << 16) | (bytes[i + 2] << 8) | bytes[i + 3]) >>> 0, 5);
+  if (rest) { let v = 0; for (let k = 0; k < 4; k++) v = v * 256 + (k < rest ? bytes[i + k] : 0); put(v, rest + 1); }
+  return out.toString('latin1');
 }
 
 // The page's src/core/assets.js: the bootstrap (or the race server) provides __ASSET.
@@ -87,6 +83,7 @@ function transform(id, text, node = false) {
   const deps = [];
   let exported = null;
   const out = lines.map((line, i) => {
+    if (/^\s+(import|export)[\s{]/.test(line)) throw new BuildError(`${id}:${i + 1}: imports and exports must start at column 0`);
     if (line.startsWith('import ')) {
       const d = node && IMPORT_DEFAULT.exec(line);
       if (d) return `const ${d[1]} = require('${d[2]}');`;
@@ -101,13 +98,16 @@ function transform(id, text, node = false) {
     if (line.startsWith('export ')) {
       const m = EXPORT.exec(line);
       if (!m || i !== lines.length - 1) throw new BuildError(`${id}:${i + 1}: exports must be one \`export { ... };\` line at the end`);
-      exported = names(m[1]);
+      exported = names(m[1]).map((n) => n.replace(/^(\S+) as (\S+)$/, '$2: $1'));
       return null;
     }
     return line;
   }).filter((line) => line !== null);
   out.push(exported && exported.length ? `return { ${exported.join(', ')} };` : 'return {};');
-  return { deps, code: out.join('\n') + '\n' };
+  const code = out.join('\n') + '\n';
+  // Whatever the line rules miss (top-level await, import.meta, ...) would stop the whole bundle from parsing.
+  try { new Function('"use strict";\n' + code); } catch (e) { throw new BuildError(`${id}: ${e.message}`); }
+  return { deps, code };
 }
 
 function build({ carassets, singlePlayer, level = 9 } = {}) {
@@ -148,13 +148,18 @@ function build({ carassets, singlePlayer, level = 9 } = {}) {
     rawBlocks.at(-1).entries.push(`/* ==== ${id} ==== */\n__m["${id}"] = (() => {\n${modules.get(id).code}})();\n`);
   }
   const blocks = rawBlocks.map(({ kind, entries }) => ({ kind, body: entries.join('\n') }));
-  const packed = [
-    ...blocks.map(({ kind, body }) => `<script type=text/plain data-ag=${kind}>${bytesText(deflateRawSync(Buffer.from(body), { level }))}</script>`),
-    ...assets.map(({ name, bytes }) => `<script type=text/plain data-asset=${name}>${bytesText(bytes)}</script>`),
-  ].join('\n');
+  const packed = packedBlocks(blocks, assets, level).join('\n');
   const prologue = "(() => {\n'use strict';\n" + flags + 'const __ASSET = window.__agAsset;\ndelete window.__agAsset;\nconst __m = Object.create(null);';
   const bootstrap = `<script>
+{
+const fail = (prefix, error) => {
+  const diagnostic = document.getElementById('diag');
+  diagnostic.hidden = false;
+  diagnostic.textContent = prefix + (error?.message || error);
+  document.getElementById('preload')?.remove();
+};
 (async () => {
+  const B85 = ${JSON.stringify(B85)};
   ${textBytes}
   // Each asset is read once (its reader keeps what it decodes), so its text is let go as soon as it is read.
   const assets = new Map();
@@ -176,17 +181,26 @@ function build({ carassets, singlePlayer, level = 9 } = {}) {
   }));
   const script = document.createElement('script');
   script.textContent = [${JSON.stringify(prologue)}, ...parts, '})();'].join('\\n');
+  // The script runs as it is appended: a parse error or a module's top-level throw goes to window, not here.
+  const failStart = (event) => fail('Could not start Alpenglow. ', event);
+  window.addEventListener('error', failStart);
   document.body.append(script);
+  window.removeEventListener('error', failStart);
   script.remove();
-})().catch(error => {
-  const diagnostic = document.getElementById('diag');
-  diagnostic.hidden = false;
-  diagnostic.textContent = 'Could not unpack Alpenglow. ' + error.message;
-});
+})().catch(error => fail('Could not unpack Alpenglow. ', error));
+}
 </script>`;
   const game = [packed, bootstrap, server && serverBlock(server, version)].filter(Boolean).join('\n');
   const html = template.replace(PLACEHOLDER, () => game);
   return { html, count: order.length, version, blocks, assets };
+}
+
+// The page's packed <script> tags: the code blocks deflated at this zlib level, then the assets as they are.
+function packedBlocks(blocks, assets, level = 9) {
+  return [
+    ...blocks.map(({ kind, body }) => `<script type=text/plain data-ag=${kind}>${bytesText(deflateRawSync(Buffer.from(body), { level }))}</script>`),
+    ...assets.map(({ name, bytes }) => `<script type=text/plain data-asset=${name}>${bytesText(bytes)}</script>`),
+  ];
 }
 
 // The files of src/assets/ that the bundled modules name, in name order.
@@ -204,21 +218,25 @@ function usedAssets(code) {
 function serverModules(game) {
   const own = new Map(), order = [], shared = new Set();
   const share = (id) => { if (shared.has(id)) return; shared.add(id); for (const d of game.get(id).deps) share(d); };
-  const visit = (id) => {
-    if (own.has(id) || shared.has(id)) return;
+  const visit = (id, chain) => {
+    if (own.has(id)) {
+      if (!order.includes(id)) throw new BuildError(`import cycle: ${[...chain, id].join(' -> ')}`);
+      return;
+    }
+    if (shared.has(id)) return;
     if (!id.startsWith('../')) {
       if (!game.has(id)) throw new BuildError(`the server needs ${id}, which the game does not include`);
       share(id);
       return;
     }
     const file = path.join(SRC, id);
-    if (!fs.existsSync(file)) throw new BuildError(`cannot find ${id}`);
+    if (!fs.existsSync(file)) throw new BuildError(`${chain.at(-1) ?? 'server'}: cannot find ${id}`);
     const mod = transform(id, fs.readFileSync(file, 'utf8'), true);
     own.set(id, mod);
-    for (const dep of mod.deps) visit(dep);
+    for (const dep of mod.deps) visit(dep, [...chain, id]);
     order.push(id);
   };
-  visit(SERVER_ENTRY);
+  visit(SERVER_ENTRY, []);
   return { own, order, shared };
 }
 
@@ -230,6 +248,7 @@ const __BUILD = '${version}';
 const __m = Object.create(null);
 {
   const html = require('node:fs').readFileSync(gameFile, 'utf8');
+  const B85 = ${JSON.stringify(B85)};
   ${textBytes}
   const assets = new Map(Array.from(html.matchAll(/<script type=text[/]plain data-asset=([^\\s>]+)>([^<]*)<[/]script>/g), (m) => [m[1], m[2]]));
   const __ASSET = async (name) => {
@@ -241,11 +260,8 @@ const __m = Object.create(null);
   for (const match of blocks) new Function('__m', '__ASSET', '"use strict";\\n' + inflate(textBytes(match[1])).toString('utf8'))(__m, __ASSET);
 }
 ` + order.map((id) => `/* ==== ${id.slice(3)} ==== */\n__m["${id}"] = (() => {\n${own.get(id).code}})();\n`).join('\n') + `
-const { startServer, options } = __m["../server/server.mjs"];
-startServer(options(process.argv.slice(2), { game: gameFile, build: __BUILD })).catch((e) => {
-  console.error(e.code === 'EADDRINUSE' ? 'A server is already running on this port (another window?).' : 'server: ' + e.message);
-  process.exit(1);
-});
+const { run } = __m["../server/server.mjs"];
+run(process.argv.slice(2), { game: gameFile, build: __BUILD });
 `;
   if (code.includes('</script')) throw new BuildError('the server code must not contain "</script"');
   return `${SERVER_TAG}\n${code}</script>\n`;
@@ -253,14 +269,23 @@ startServer(options(process.argv.slice(2), { game: gameFile, build: __BUILD })).
 
 const PACKED_BLOCK = /<script type=text\/plain data-(ag|asset)=([^\s>]+)>([^<]*)<\/script>/g;
 
-// Unpack an Alpenglow HTML bundle into its surrounding segments, inflated module blocks and assets.
-function unpackHtml(html) {
+// The text of an HTML bundle around its packed blocks (template, bootstrap and server block).
+function segmentsOf(html) {
   const segments = [];
-  const blocks = [];
-  const assets = [];
   let cursor = 0;
   for (const match of html.matchAll(PACKED_BLOCK)) {
-    const [full, type, kind, payload] = match;
+    segments.push(html.slice(cursor, match.index));
+    cursor = match.index + match[0].length;
+  }
+  segments.push(html.slice(cursor));
+  return segments;
+}
+
+// Unpack an Alpenglow HTML bundle into its surrounding segments, inflated module blocks and assets.
+function unpackHtml(html) {
+  const blocks = [];
+  const assets = [];
+  for (const [, type, kind, payload] of html.matchAll(PACKED_BLOCK)) {
     if (type === 'ag' && kind !== 'shared' && kind !== 'client') {
       throw new BuildError(`unexpected packed block kind "${kind}"`);
     }
@@ -282,18 +307,15 @@ function unpackHtml(html) {
       }
       blocks.push({ kind, body });
     }
-    segments.push(html.slice(cursor, match.index));
-    cursor = match.index + full.length;
   }
-  segments.push(html.slice(cursor));
-  return { segments, blocks, assets };
+  return { segments: segmentsOf(html), blocks, assets };
 }
 
 // Verify an HTML bundle semantically against a fresh build, ignoring differences in deflate compression bytes.
 function checkHtml(current, built, label = 'Alpenglow.html') {
   if (current === null) throw new BuildError(`${label} does not exist: run node tools/build.mjs`);
   const actual = unpackHtml(current);
-  const expected = unpackHtml(built.html);
+  const expected = segmentsOf(built.html);
   if (actual.blocks.length !== built.blocks.length) {
     throw new BuildError(`${label} is out of date (expected ${built.blocks.length} packed blocks, found ${actual.blocks.length}): run node tools/build.mjs`);
   }
@@ -315,13 +337,7 @@ function checkHtml(current, built, label = 'Alpenglow.html') {
       throw new BuildError(`${label} is out of date (asset ${built.assets[i].name} differs): run node tools/build.mjs`);
     }
   }
-  const buildHashes = (segs) => [...segs.join('').matchAll(/const __BUILD = '([a-f0-9]+)';/g)].map((m) => m[1]);
-  const actualBuilds = buildHashes(actual.segments);
-  const expectedBuilds = buildHashes(expected.segments);
-  if (actualBuilds.length !== expectedBuilds.length || actualBuilds.some((h) => h !== built.version)) {
-    throw new BuildError(`${label} is out of date (__BUILD hash mismatch, expected ${built.version}): run node tools/build.mjs`);
-  }
-  if (actual.segments.length !== expected.segments.length || actual.segments.some((seg, i) => seg !== expected.segments[i])) {
+  if (actual.segments.length !== expected.length || actual.segments.some((seg, i) => seg !== expected[i])) {
     throw new BuildError(`${label} is out of date (template, bootstrap, or server block differs): run node tools/build.mjs`);
   }
 }
@@ -361,4 +377,4 @@ if (isMain) {
   }
 }
 
-export { BuildError, build, bytesText, unpackHtml, checkHtml };
+export { BuildError, build, bytesText, packedBlocks, unpackHtml, checkHtml };

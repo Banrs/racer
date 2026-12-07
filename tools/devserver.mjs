@@ -6,6 +6,7 @@
 import http from 'node:http';
 import fs from 'node:fs';
 import path from 'node:path';
+import { pipeline } from 'node:stream';
 import { fileURLToPath } from 'node:url';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
@@ -27,9 +28,15 @@ function safeResolve(urlPath) {
   return file;
 }
 
+// Only this machine's own names: a page on another site cannot reach the server through DNS rebinding.
+const LOCAL = new Set(['localhost', '127.0.0.1']);
+const localOrigin = (origin) => { try { return LOCAL.has(new URL(origin).hostname); } catch { return false; } };
+
 const server = http.createServer((req, res) => {
+  if (!LOCAL.has((req.headers.host || '').replace(/:\d+$/, ''))) { res.statusCode = 403; res.end('bad host'); return; }
   const url = new URL(req.url, 'http://localhost');
   if (req.method === 'POST' && url.pathname === '/__save') {
+    if (req.headers.origin && !localOrigin(req.headers.origin)) { res.statusCode = 403; res.end('bad origin'); return; }
     let name = (url.searchParams.get('name') || 'shot').replace(/[^\w.-]/g, '_').replace(/^\.+/, '');
     if (!name) name = 'shot';
     const file = path.join(shots, /\.\w+$/.test(name) ? name : name + '.png');
@@ -61,7 +68,7 @@ const server = http.createServer((req, res) => {
   if (!fs.existsSync(file) || fs.statSync(file).isDirectory()) { res.statusCode = 404; res.end('not found'); return; }
   res.setHeader('Content-Type', TYPES[path.extname(file)] || 'application/octet-stream');
   res.setHeader('Cache-Control', 'no-store');
-  fs.createReadStream(file).pipe(res);
+  pipeline(fs.createReadStream(file), res, () => {});
 });
 
 const isMain = process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url);
@@ -69,4 +76,4 @@ if (isMain) {
   server.listen(port, '127.0.0.1', () => console.log(`dev server on http://127.0.0.1:${server.address().port}/Alpenglow.html (captures -> shots/)`));
 }
 
-export { safeResolve, server };
+export { safeResolve };

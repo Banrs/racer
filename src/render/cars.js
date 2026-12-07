@@ -132,15 +132,13 @@ struct CarLivery {
   prevAero: vec4f, prevRig0: vec4f, prevRig1: vec4f, prevRig2: vec4f,
 }
 fn lampLevel(c1w: f32) -> f32 { return fract(c1w) * 2.0; }
-// FIA rear safety lights (main light + both endplate LEDs show the same pattern): 1 steady, 2 rapid flashing
-// (full-throttle recharge), 3 one flash per second (MGU-K below its permitted power), 4 two flashes per second
-// (MGU-K neither deploying nor recharging). The fraction of the state is this car's phase: each car's controller
+// FIA rear safety lights (main light + both endplate LEDs show the same pattern, set by vehicle.js _rearLights): 1 steady,
+// 3 one flash per second (MGU-K below its permitted power), 4 two flashes per second (MGU-K not deploying). The fraction of the state is this car's phase: each car's controller
 // starts its pattern on its own, so the field doesn't blink in unison.
 fn rainLed(state: f32, time: f32) -> f32 {
   let t = time + fract(state);
   switch i32(floor(state)) {
     case 1: { return 1.0; }
-    case 2: { return 1.0 - step(0.5, fract(t * 5.0)); }
     case 3: { return 1.0 - step(0.12, fract(t)); }
     case 4: { let c = fract(t); return 1.0 - step(0.10, c) + step(0.22, c) - step(0.32, c); }
     default: { return 0.0; }
@@ -1198,8 +1196,10 @@ class Cars {
 
   prepare(renderer, view, enc) {
     const q = gpu.device.queue;
-    // Smooth continuous per-car wiper phase integration (respects dt=0 pause & snaps prev=cur on history reset)
-    const rain = renderer.rain || 0, rawDt = Number.isFinite(renderer.dt) ? renderer.dt : view.data[V.camFwd + 3];
+    // Smooth continuous per-car wiper phase integration, on game time (frozen in a paused race, as the beads it wipes),
+    // snapping prev = cur on a history reset
+    const rain = renderer.rain || 0, gameDt = renderer.simDt ?? renderer.dt;
+    const rawDt = Number.isFinite(gameDt) ? gameDt : view.data[V.camFwd + 3];
     const dt = Number.isFinite(rawDt) ? Math.min(Math.max(rawDt, 0), 0.05) : 1 / 60;
     const omega = rain >= 0.02 ? (2 * Math.PI) / wiperPeriod(rain) : 0;
     const snap = !!renderer.resetHistory;

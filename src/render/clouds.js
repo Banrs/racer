@@ -87,12 +87,12 @@ fn shaftShare(ray: vec3f, L: vec3f) -> f32 {
 
 // The haze of the aerial perspective (lighting.js applyFog): the height fog of view.fog (x its density at the base,
 // y its scale height, z the base) and a thinner layer above it, HAZE2_K times as dense at the base and HAZE2_H m deep.
-const HAZE2_K = 1.5, HAZE2_H = 1500;
+const HAZE2_K = '1.5', HAZE2_H = '1500.0';                // (WGSL f32 literals)
 // Its extinction (1/m) at height y, for the shaders that sample it point by point. Expects view (View).
 const WGSL_HAZE_SIGMA = /* wgsl */`
 fn hazeSigma(y: f32) -> f32 {
   let y0 = max(y - view.fog.z, -200.0);
-  return view.fog.x * (exp(-y0 / view.fog.y) + ${HAZE2_K} * exp(-y0 / ${HAZE2_H}.0));
+  return view.fog.x * (exp(-y0 / view.fog.y) + ${HAZE2_K} * exp(-y0 / ${HAZE2_H}));
 }`;
 
 // The noise library of the generators below.
@@ -876,7 +876,7 @@ fn shaftVis(rd: vec3f, tEnd: f32, jit: f32) -> f32 {
     let f = (f32(i) + jit) / 20.0;
     let t = tEnd * f * f;
     let p = cu.cam.xyz + rd * t;
-    let w = exp(-max(p.y - view.fog.z, 0.0) / ${HAZE2_H}.0) * (t - tp);
+    let w = exp(-max(p.y - view.fog.z, 0.0) / ${HAZE2_H}) * (t - tp);
     sv += cloudShadow(p) * w; sw += w; tp = t;
   }
   return sv / max(sw, 1e-6);

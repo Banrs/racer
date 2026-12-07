@@ -465,7 +465,7 @@ const LENS_MAX_TILE = ${LENS_MAX_TILE}u;
   var slope = mix(trailSlope, dropSlope, dropAlpha);
   // Keep SF-26 lower cockpit steering wheel HUD clean & readable (gentle fade near bottom-center)
   let hudKeep = select(1.0, 1.0 - 0.75 * smoothstep(0.62, 0.92, in.uv.y) * (1.0 - smoothstep(0.18, 0.38, abs(in.uv.x - 0.5))), visor);
-  let alpha = sat(max(dropAlpha, trailMask)) * hudKeep;
+  let alpha = sat(max(dropAlpha, trailMask)) * hudKeep * U.env.z;   // (env.z fades the drops out with the wet timer)
   if (alpha <= 0.004) { return vec4f(0.0); }
 
   let viewDir = normalize(viewRayUV(in.uv, vec2f(0.0)));

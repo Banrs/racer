@@ -67,7 +67,7 @@ fn fogLayer(y0: f32, dy: f32, dist: f32, H: f32) -> f32 {
 fn applyFog(c: vec3f, y0w: f32, ray: vec3f, dist: f32, sunVis: f32) -> vec3f {
   let y0 = y0w - view.fog.z;
   let dy = ray.y * dist;
-  let Tm = exp(-view.fog.x * (fogLayer(y0, dy, dist, view.fog.y) + ${HAZE2_K} * fogLayer(y0, dy, dist, ${HAZE2_H}.0)));   // (clouds.js hazeSigma)
+  let Tm = exp(-view.fog.x * (fogLayer(y0, dy, dist, view.fog.y) + ${HAZE2_K} * fogLayer(y0, dy, dist, ${HAZE2_H})));   // (clouds.js hazeSigma)
   let Tr = exp(-vec3f(5.8e-6, 13.5e-6, 33.1e-6) * (2.2 * fogLayer(y0, dy, dist, 8000.0)));
   let up = max(ray.y, 0.0) * 0.4;
   let hdir = normalize(vec3f(ray.x, up + 0.012, ray.z));

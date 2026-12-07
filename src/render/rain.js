@@ -1,23 +1,23 @@
 // Falling rain: GPU-simulated raindrops in near (7 m) and far (26 m) moving boxes around the camera, advected by the
 // analytic multi-car wake & wind field (airflow.js), lit by sunlight + sky cubemap + floodlights/headlamps through a
 // raindrop Mie phase function, and strictly occluded by venue roofs (rainOcc) AND closed cockpits (glassMeta + cabin).
-import { gpu, shader, renderPipeline, uniformBuffer, buffer, bindGroup, entryBindGroup, sampler, texture, computePassPipeline } from '../gpu/device.js';
+import { gpu, shader, renderPipeline, uniformBuffer, buffer, bindGroup, entryBindGroup, sampler, computePassPipeline } from '../gpu/device.js';
 import { WGSL_VIEW, WGSL_COMMON, transparentTargets, DEPTH_READ, RAIN_TOP, RAIN_RANGE } from './common.js';
 import { WGSL_LIGHTS_CORE, LIGHTS_PER_CELL } from './lights.js';
 import { WGSL_AIR, WGSL_CABIN } from './airflow.js';
 import { WGSL_DROP, WGSL_SPLASH, WGSL_IMPOSTOR, NQ } from './particles.js';
 
-const NEAR = 16384, FAR = 16384;        // buffer capacity per layer (Ultra max)
+const CAP = 16384;                      // buffer capacity per layer (Ultra max); the far layer starts at CAP
 const R_NEAR = 7, R_FAR = 26;           // half size of each layer's box (m)
 const PUPIL = 0.008;
 const ONBOARD_FOCUS = 40;
 const RATE = 10;
 const GAIN = 200;                      // a streak's opacity over its photographic coverage (see fs)
-const TIER_DROPS = { low: [4096, 4096], medium: [8192, 8192], high: [12288, 12288], ultra: [16384, 16384] };
+const TIER_DROPS = { low: 4096, medium: 8192, high: 12288, ultra: 16384 };   // active drops per layer
 
 const WGSL_RAIN_U = /* wgsl */`
 struct RainU {
-  fall: vec4f,     // x Marshall-Palmer slope (1/mm), y road water film (m), z reset, w intensity 0..1
+  fall: vec4f,     // x Marshall-Palmer slope (1/mm), y road water film (m), z reset, w unused
   cam: vec4f,      // xyz camera velocity (m/s), w focus distance (m)
   cab: array<vec4f, 3>,  // camera's car world-to-car rows
   cabLo: vec4f,    // cabin box low corner, w = 1 if closed cabin
@@ -97,7 +97,7 @@ fn fresh(i: u32, k: u32) -> u32 { return i * 0x9E3779B9u + u32(ru.sim.y) * 0x85E
   let idx = gid.x;
   if (idx >= nearN + farN) { return; }
   let near = idx < nearN;
-  let i = select(${NEAR}u + (idx - nearN), idx, near);
+  let i = select(${CAP}u + (idx - nearN), idx, near);
   let R = select(${R_FAR.toFixed(1)}, ${R_NEAR.toFixed(1)}, near);
   let dt = ru.sim.x;
   let cam = view.camPos.xyz;
@@ -116,8 +116,9 @@ fn fresh(i: u32, k: u32) -> u32 { return i * 0x9E3779B9u + u32(ru.sim.y) * 0x85E
   }
   var rel = p - cam;
   var wrapped = false;
-  if (abs(rel.x) > R) { rel.x -= 2.0 * R * sign(rel.x); rel.z = (rf(fresh(i, 5u)) * 2.0 - 1.0) * R; wrapped = true; }
-  if (abs(rel.z) > R) { rel.z -= 2.0 * R * sign(rel.z); rel.x = (rf(fresh(i, 6u)) * 2.0 - 1.0) * R; wrapped = true; }
+  // (wrapped by whole box widths, so a drop left far behind by a camera cut comes back in one frame)
+  if (abs(rel.x) > R) { rel.x -= 2.0 * R * round(rel.x / (2.0 * R)); rel.z = (rf(fresh(i, 5u)) * 2.0 - 1.0) * R; wrapped = true; }
+  if (abs(rel.z) > R) { rel.z -= 2.0 * R * round(rel.z / (2.0 * R)); rel.x = (rf(fresh(i, 6u)) * 2.0 - 1.0) * R; wrapped = true; }
   if (rel.y > R) { rel.y -= 2.0 * R; wrapped = true; }
   if (wrapped) {
     rel.y = select(rel.y, (rf(fresh(i, 7u)) * 2.0 - 1.0) * R, abs(rel.x) <= R && abs(rel.z) <= R);
@@ -180,7 +181,7 @@ ${WGSL_CABIN('ru')}
   var o: VOut;
   let id = vi % 6u;
   let c = vec2f(select(-1.0, 1.0, id == 1u || id == 2u || id == 4u), select(-1.0, 1.0, id == 2u || id == 4u || id == 5u));
-  let far = ii >= ${NEAR}u;
+  let far = ii >= ${CAP}u;
   let R = select(${R_NEAR.toFixed(1)}, ${R_FAR.toFixed(1)}, far);
   let dr = drops[ii];
   let pc = dr.p.xyz;
@@ -248,27 +249,14 @@ ${WGSL_CABIN('ru')}
 class Rain {
   constructor() {
     this.amount = 0;
-    this.camVel = [0, 0, 0];
     this.cabin = new Float32Array(24);
     this.u = new Float32Array(48);
     this.frame = 0;
     this.reset = true;
-    this.film = 0;
-    this._nearCap = 12288;
-    this._farCap = 12288;
-    this._glassView = null;
+    this._cap = TIER_DROPS.high;
   }
 
-  setQuality(q) {
-    const t = q === 'auto' || !q ? 'high' : q;
-    const pair = TIER_DROPS[t] || TIER_DROPS.high;
-    this._nearCap = pair[0];
-    this._farCap = pair[1];
-  }
-
-  setCockpitGlass(view) {
-    this._glassView = view || this._dummyGlassView;
-  }
+  setQuality(q) { this._cap = TIER_DROPS[q] ?? TIER_DROPS.high; }
 
   async init() {
     const module = shader('rain', DRAW);
@@ -283,10 +271,7 @@ class Rain {
       depthStencil: DEPTH_READ,
     }), computePassPipeline('rain-sim', SIM, 'sim')]);
     this.ubo = uniformBuffer('rain-u', this.u.byteLength);
-    this.drops = buffer('rain-drops', (NEAR + FAR) * 48, GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST);
-    this._dummyGlass = texture('rain-glass-dummy', 'rgba16float', 1, 1, { usage: GPUTextureUsage.TEXTURE_BINDING });
-    this._dummyGlassView = this._dummyGlass.createView();
-    this._glassView = this._dummyGlassView;
+    this.drops = buffer('rain-drops', 2 * CAP * 48, GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST);
   }
 
   _focus(r) {
@@ -305,21 +290,21 @@ class Rain {
     ], 'rain-sim');
   }
 
-  _upload(r, dt) {
-    const u = this.u, cv = this.camVel;
-    const nearN = Math.ceil(this._nearCap * this.amount);
-    const farN = Math.ceil(this._farCap * this.amount);
-    u[0] = 4.1 * Math.pow(Math.max(RATE * this.amount, 0.1), -0.21); u[1] = this.film; u[2] = this.reset ? 1 : 0; u[3] = this.amount;
+  // (the road water film and the camera's velocity come from the particle system that runs this sim, fx)
+  _upload(r, dt, fx) {
+    const u = this.u, cv = fx.camVel, n = Math.ceil(this._cap * this.amount);
+    u[0] = 4.1 * Math.pow(Math.max(RATE * this.amount, 0.1), -0.21); u[1] = fx.film; u[2] = this.reset ? 1 : 0;
     u[4] = cv[0]; u[5] = cv[1]; u[6] = cv[2]; u[7] = this._focus(r);
     u.set(this.cabin, 8);
-    u[32] = dt; u[33] = ++this.frame; u[34] = nearN; u[35] = farN;
+    u[32] = dt; u[33] = ++this.frame; u[34] = n; u[35] = n;
     gpu.device.queue.writeBuffer(this.ubo, 0, u);
-    return nearN + farN;
+    return 2 * n;
   }
 
-  simulate(pass, r, dt) {
+  simulate(pass, r, dt, fx) {
+    if (r.resetHistory) this.reset = true;              // (a camera cut: seed the boxes around the new view at once)
     if (!this.simGroup || (dt <= 0 && !this.reset && this.simulated)) return;
-    const total = this._upload(r, dt);
+    const total = this._upload(r, dt, fx);
     if (total <= 0) return;
     pass.setPipeline(this.simPipe); pass.setBindGroup(0, this.simGroup);
     pass.dispatchWorkgroups(Math.ceil(total / 64));
@@ -330,15 +315,16 @@ class Rain {
   draw(pass, r) {
     if (this.amount <= 0.01) { this.reset = true; return; }
     if (!this.simulated) return;
-    const glass = this._glassView || this._dummyGlassView;
+    const glass = r.post.glass.glassMetaView;
     const sky = r.atmo.cubeView;
     if (this.group0 !== r.textures.rainOccView || this.group1 !== sky || this.group2 !== glass || !this.group) {
       this.group = bindGroup(this.pipeline, 0, [r.main.ubo, this.ubo, { buffer: this.drops }, r.textures.rainOccView, sky, sampler('linear'), glass], 'rain');
       this.group0 = r.textures.rainOccView; this.group1 = sky; this.group2 = glass;
     }
     pass.setPipeline(this.pipeline); pass.setBindGroup(0, this.group);
-    pass.draw(6, Math.ceil(this._nearCap * this.amount), 0, 0);
-    pass.draw(6, Math.ceil(this._farCap * this.amount), 0, NEAR);
+    const n = Math.ceil(this._cap * this.amount);
+    pass.draw(6, n, 0, 0);
+    pass.draw(6, n, 0, CAP);
   }
 }
 

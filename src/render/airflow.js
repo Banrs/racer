@@ -152,9 +152,7 @@ class AirFlow {
     this.cars = new Float32Array(MAX_CARS * CAR_F);
     this.carCount = 0;
     this.gorg = null;
-    this.wind = [0, 0, 0];
-    this.valid = false;
-    this.reset = true;
+    this._track = null;
     this.hint = -1;
     this._q = {};
     this._scratch = new Float32Array(GN * GN * 2);
@@ -168,7 +166,9 @@ class AirFlow {
   }
 
   // Update toroidal ground-height map (only newly exposed strips, batched with zero per-frame allocations).
+  // Another circuit invalidates the whole map.
   _ground(track, cx, cz) {
+    if (track !== this._track) { this._track = track; this.gorg = null; this.hint = -1; }
     const gx = Math.floor(cx / GH) - (GN >> 1), gz = Math.floor(cz / GH) - (GN >> 1);
     const old = this.gorg;
     if (old && gx === old[0] && gz === old[1]) return;
@@ -212,7 +212,7 @@ class AirFlow {
     else { this.gorg[0] = gx; this.gorg[1] = gz; }
   }
 
-  update(dt, cam, focus, wind, track) {
+  update(cam, focus, wind, track) {
     const cx = focus ? focus[0] + cam[3] * 10 : cam[0] + cam[3] * 22;
     const cz = focus ? focus[2] + cam[4] * 10 : cam[2] + cam[4] * 22;
     if (track) this._ground(track, cx, cz);
@@ -222,9 +222,6 @@ class AirFlow {
     u[8] = this.gorg ? this.gorg[0] : 0; u[9] = this.gorg ? this.gorg[1] : 0; u[10] = track ? 1 : 0; u[11] = 0;
     if (this.carCount > 0) u.set(this.cars.subarray(0, this.carCount * CAR_F), 12);
     gpu.device.queue.writeBuffer(this.ubo, 0, u, 0, 12 + this.carCount * CAR_F);
-    this.wind[0] = wind[0]; this.wind[1] = wind[1]; this.wind[2] = wind[2];
-    this.valid = true;
-    this.reset = false;
   }
 
   setCars(list) {
@@ -249,4 +246,4 @@ class AirFlow {
   }
 }
 
-export { AirFlow, WGSL_AIR, WGSL_CABIN, MAX_CARS, CAR_F };
+export { AirFlow, WGSL_AIR, WGSL_CABIN };

@@ -17,8 +17,10 @@
 import { gpu, shader, computePipeline, fullscreenPipeline, renderPipeline, uniformBuffer, storageBuffer, texture, bindGroup, entryBindGroup, drawFullscreen, sampler } from '../gpu/device.js';
 import { WGSL_VIEW, WGSL_COMMON, WGSL_VIEW_RAY, WGSL_BRDF, VERTEX_LAYOUT, DEPTH_FORMAT } from './common.js';
 
-const WIPER_K = 0.9;
-const wiperProfileWgsl = (x) => `(asin(${WIPER_K.toFixed(2)} * sin(${x})) / ${Math.asin(WIPER_K).toFixed(7)})`;
+// The wiper's sweep profile, in WGSL for the blade cars.js draws and in JS for the area this clears (they must match).
+const WIPER_K = 0.9, ASIN_K = Math.asin(WIPER_K);
+const wiperProfileWgsl = (x) => `(asin(${WIPER_K.toFixed(2)} * sin(${x})) / ${ASIN_K.toFixed(7)})`;
+const wiperProfile = (x) => Math.asin(WIPER_K * Math.sin(x)) / ASIN_K;
 const wiperPeriod = (rain) => 60 / (40 + 20 * Math.min(Math.max(rain, 0), 1));
 
 // Windscreen continuous drop pool & acceleration grid
@@ -45,8 +47,8 @@ function sprayAhead(race, me, wet) {
   return c;
 }
 
-// Shared drop & simulation uniform struct for both Windscreen and LensWater
-const WGSL_DROP_SIM_COMMON = /* wgsl */`
+// Shared drop & simulation uniform struct for both Windscreen and LensWater (and post.js's lens drops)
+const WGSL_GLASS = /* wgsl */`
 fn wcFresnel(c: f32) -> f32 { return 0.025 + 0.975 * pow(1.0 - clamp(c, 0.0, 1.0), 5.0); }
 struct WDrop {
   p: vec4f,    // xy = current normalized UV [0..1], zw = previous normalized UV
@@ -54,16 +56,16 @@ struct WDrop {
   m: vec4f,    // x = age (s), y = random seed [0..1], z = state (0 normal, 1 wiper-pushed), w = wobble phase
 }
 struct GlassSimU {
-  dims: vec4f,    // x = width (m), y = height (m), z = tileX, w = tileY
+  dims: vec4f,    // x = width (m), y = height (m), zw unused
   sim: vec4f,     // x = dt (s), y = speed (m/s), z = rain (0..1), w = spray (0..1)
-  env: vec4f,     // x = frame seed, y = gravity down glass (m/s^2), z = wetness/evap scale, w = mode (0 windscreen, 1 visor, 2 chase lens)
+  env: vec4f,     // x = frame seed, y = gravity down glass (m/s^2), z = fade (0..1) as the wet timer runs out, w = mode (0 windscreen, 1 visor, 2 chase lens)
   wiper: vec4f,   // x = pivot u_norm, y = pivot v_norm, z = armLen (m), w = wiper active (0/1)
-  wipe: vec4f,    // x = prevAngle (rad), y = curAngle (rad), z = bladeStartFrac, w = parkAngle (rad)
+  wipe: vec4f,    // x = prevAngle (rad), y = curAngle (rad), z = bladeStartFrac, w unused
   frame0: vec4f,  // r0 (world-to-car row 0)
   frame1: vec4f,  // r1
   frame2: vec4f,  // r2
-  glass: vec4f,   // x = baseY, y = baseZ, z = sy, w = sz
-  ext: vec4f,     // x = xlo, y = xhi, z = L, w = reset (1 = clear all)
+  glass: vec4f,   // xy unused, z = sy, w = sz
+  ext: vec4f,     // xyz unused, w = reset (1 = clear all)
   gust: vec4f,    // xy = gust/yaw flow offset, z = aspect (for lens/visor), w = time (s)
 }
 fn wPcg(v: u32) -> u32 { let s = v * 747796405u + 2891336453u; let w = ((s >> ((s >> 28u) + 4u)) ^ s) * 277803737u; return (w >> 22u) ^ w; }
@@ -123,9 +125,6 @@ fn wiperSwept(uv: vec2f) -> f32 {
 }
 `;
 
-// Kept as legacy name export for post.js/lens compatibility
-const WGSL_GLASS = WGSL_DROP_SIM_COMMON;
-
 // ---- 1. Curved-Glass Prepass Shader (renders existing car glazing index subset into glassMeta) --------------------
 const GLASS_META_WGSL = /* wgsl */`
 ${WGSL_VIEW}
@@ -183,7 +182,7 @@ const N_DROPS = ${nDrops}u;
 const TILE_X = ${tileX}u;
 const TILE_Y = ${tileY}u;
 const MAX_TILE = ${maxTile}u;
-${WGSL_DROP_SIM_COMMON}
+${WGSL_GLASS}
 @group(0) @binding(0) var<uniform> U: GlassSimU;
 @group(0) @binding(1) var<storage, read> dropsIn: array<WDrop>;
 @group(0) @binding(2) var<storage, read_write> dropsOut: array<WDrop>;
@@ -322,7 +321,6 @@ ${WGSL_DROP_SIM_COMMON}
 
   // Physical forces: gravity down glass + analytic aerodynamic drag in turbulent boundary layer
   let airM = paneAirflow(pos, speed, mode, U.gust.xy, U.gust.w);
-  let airSpd = length(airM);
   // Larger drops protrude further into the fast outer boundary layer (u ~ r^0.25)
   let blFactor = clamp(pow(r * select(420.0, 1600.0, mode > 0.5), 0.35), 0.18, 1.0);
   let uEff = airM * blFactor;
@@ -452,7 +450,7 @@ const DRAW_FS = /* wgsl */`
 ${WGSL_VIEW}
 ${WGSL_COMMON}
 ${WGSL_BRDF}
-${WGSL_DROP_SIM_COMMON}
+${WGSL_GLASS}
 ${WGSL_VIEW_RAY}
 const TILE_X = ${TILE_X}u;
 const TILE_Y = ${TILE_Y}u;
@@ -580,7 +578,9 @@ fn microDrops(pM: vec2f, rainCov: f32, film: f32) -> vec3f {
 
   // Whisper-subtle transient wiper micro-film refraction right behind the blade (zero yellow/grey haze!)
   let filmMask = smoothstep(0.15, 0.9, wiperFilm) * (1.0 - waterMask) * 0.05;
-  let totalAlpha = sat(max(waterMask, filmMask)) * edgeAA;
+  // (env.z fades the water out with the wet timer; the film's share of the colour is taken before the fade)
+  let cover = sat(max(waterMask, filmMask)) * edgeAA;
+  let totalAlpha = cover * U.env.z;
   if (totalAlpha <= 0.004) { return vec4f(0.0); }
 
   // Build world-space view ray and INWARD-FACING glass normal (critical: must face viewer so Fresnel isn't 1.0!)
@@ -648,7 +648,7 @@ fn microDrops(pM: vec2f, rainCov: f32, film: f32) -> vec3f {
   // Whisper-subtle transient wiper film uses purely refracted fine scene (no yellow/green tint!)
   if (filmMask > 0.005) {
     let fCol = textureSampleLevel(fineTex, lin, in.uv, 0.0).rgb;
-    col = mix(col, fCol, filmMask / max(totalAlpha, 1e-4));
+    col = mix(col, fCol, filmMask / max(cover, 1e-4));
   }
 
   return vec4f(hdr3(col * totalAlpha), totalAlpha);
@@ -750,6 +750,9 @@ class Windscreen extends DropSimBase {
     return this._glassDrawn && this._glassMetaView ? this._glassMetaView : this._dummyMetaView;
   }
 
+  // A 1x1 stand-in for glassMeta, for views without a cockpit glass (the rear-view mirrors: particles.js)
+  get dummyMetaView() { return this._dummyMetaView; }
+
   resize(w, h, viewUbo, depthView, fineView, coarseView, sceneViews = null) {
     // Draw windscreen drops at full display resolution (1080p/1440p) or half-area on 4K for razor-sharp edges
     this.ds = h > 1600 ? 2 : 1;
@@ -809,7 +812,7 @@ class Windscreen extends DropSimBase {
     this._paused = dt <= 0;
     const spNorm = Math.min(1, spray / 6e-7);
     if (rain > 0.01 || spNorm > 0.02) this._wetTimer = 18;
-    else this._wetTimer = Math.max(0, this._wetTimer - dt);
+    else if ((this._wetTimer = Math.max(0, this._wetTimer - dt)) <= 0) this.reset = true;   // (the next wet spell starts afresh)
     this.active = this._wetTimer > 0;
     if (!this.active) return;
     if (key !== this.key) { this.key = key; this.reset = true; }
@@ -828,18 +831,18 @@ class Windscreen extends DropSimBase {
       let p0 = frame[27];
       if (p0 <= 0) p0 = ((car * 0.618) % 1) * TAU + 1e-4;
       const p1 = (p0 + omega * dt) % TAU;
-      const prof = (x) => Math.asin(WIPER_K * Math.sin(x)) / Math.asin(WIPER_K);
-      prevAng = frame[24] + frame[23] * prof(p0);
-      curAng = frame[24] + frame[23] * prof(p1);
+      prevAng = frame[24] + frame[23] * wiperProfile(p0);
+      curAng = frame[24] + frame[23] * wiperProfile(p1);
     }
-    u[0] = spanU; u[1] = L; u[2] = TILE_X; u[3] = TILE_Y;
+    u[0] = spanU; u[1] = L;
     u[4] = dt; u[5] = speed; u[6] = rain; u[7] = spNorm;
-    u[8] = this.seed = (this.seed + 1) % 65536; u[9] = 9.81 * sy; u[10] = 1; u[11] = 0; // mode 0 = windscreen
+    // (the beads fade out over the wet timer's last 3 s instead of vanishing at once)
+    u[8] = this.seed = (this.seed + 1) % 65536; u[9] = 9.81 * sy; u[10] = Math.min(1, this._wetTimer / 3); u[11] = 0; // mode 0 = windscreen
     u[12] = (frame[20] - xlo) / spanU; u[13] = frame[21] / L; u[14] = frame[22]; u[15] = on ? 1 : 0;
-    u[16] = prevAng; u[17] = curAng; u[18] = 0.22; u[19] = frame[24];
+    u[16] = prevAng; u[17] = curAng; u[18] = 0.22;
     u.set(frame.subarray(0, 12), 20);
-    u[32] = frame[12]; u[33] = frame[13]; u[34] = sy; u[35] = sz;
-    u[36] = xlo; u[37] = xhi; u[38] = L; u[39] = this.reset ? 1 : 0;
+    u[34] = sy; u[35] = sz;
+    u[39] = this.reset ? 1 : 0;
     u[40] = 0; u[41] = 0; u[42] = spanU / L; u[43] = this._time;
   }
 
@@ -888,7 +891,7 @@ class LensWater extends DropSimBase {
     this._paused = dt <= 0;
     const spNorm = Math.min(1, (spray || 0) / 6e-7);
     if (rain > 0.01 || spNorm > 0.03) this._wetTimer = mode === 'visor' ? 14 : 9;
-    else this._wetTimer = Math.max(0, this._wetTimer - dt);
+    else if ((this._wetTimer = Math.max(0, this._wetTimer - dt)) <= 0) this.reset = true;
     this.active = this._wetTimer > 0 && key !== 'glass';
     if (!this.active || (this._paused && !this.reset)) return;
     this._time += dt;
@@ -896,11 +899,11 @@ class LensWater extends DropSimBase {
     const H = visor ? 0.044 : 0.032;
     const W = H * Math.max(this.aspect || 1.778, 1.0);
     const u = this.u;
-    u[0] = W; u[1] = H; u[2] = LENS_TX; u[3] = LENS_TY;
+    u[0] = W; u[1] = H;
     u[4] = dt; u[5] = speed; u[6] = rain; u[7] = spNorm;
-    u[8] = this.seed = (this.seed + 1) % 65536; u[9] = 9.81; u[10] = 1; u[11] = visor ? 1 : 2;
+    u[8] = this.seed = (this.seed + 1) % 65536; u[9] = 9.81; u[10] = Math.min(1, this._wetTimer / 3); u[11] = visor ? 1 : 2;
     u[12] = 0; u[13] = 0; u[14] = 0; u[15] = 0;
-    u[16] = 0; u[17] = 0; u[18] = 0; u[19] = 0;
+    u[16] = 0; u[17] = 0; u[18] = 0;
     u[39] = this.reset ? 1 : 0;
     // Gentle turbulence gust across visor/lens
     const tu = 0.08 + 0.25 * spNorm, e = Math.exp(-dt / 0.14), q = tu * Math.sqrt(1 - e * e);
@@ -916,4 +919,4 @@ class LensWater extends DropSimBase {
   }
 }
 
-export { Windscreen, LensWater, sprayAhead, wiperPeriod, wiperProfileWgsl, WGSL_GLASS, LENS_TX, LENS_TY, LENS_MAX_TILE, LENS_TW, LENS_TH };
+export { Windscreen, LensWater, wiperPeriod, wiperProfileWgsl, WGSL_GLASS, LENS_TX, LENS_TY, LENS_MAX_TILE, LENS_TW, LENS_TH };

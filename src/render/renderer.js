@@ -648,7 +648,7 @@ class Renderer {
     const latest = 1 - this.post.flip;
     this.ssr.run(enc, latest, this.resetHistory);
     const traced = this.rtgi && this.gi.raw && this.ssr.runGI(enc, latest, this.gi.raw);
-    // High and Medium: this frame's band of probes, then the probe light at every pixel (gi.run)
+    // Low, Medium and High: this frame's band of probes, then the probe light at every pixel (gi.run)
     if (this.ddgiReset) { this.ddgi.reset(enc); this.ddgiReset = false; }
     this.ddgi.update(enc, view.pos);
     this.gi.run(enc, this.resetHistory, traced, latest);

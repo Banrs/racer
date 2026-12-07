@@ -1,15 +1,15 @@
-// Diffuse light from a probe volume around the camera (High and Medium): sky, its occlusion by the venue and the
-// light bounced off the venue and the ground, as Dynamic Diffuse Global Illumination builds it (Majercik, Guertin,
-// Nowrouzezahrai & McGuire, "Dynamic Diffuse Global Illumination with Ray-Traced Irradiance Fields", JCGT 2019; and
-// the clipmap of "Scaling Probe-Based Real-Time Dynamic Global Illumination for Production", Majercik, Marrs, Spjut &
-// McGuire, JCGT 2021).
+// Diffuse light from a probe volume around the camera (Low, Medium and High; Ultra keeps it as the multi-bounce cache
+// for ssr.js shadeHit): sky, its occlusion by the venue and the light bounced off the venue and the ground, as Dynamic
+// Diffuse Global Illumination builds it (Majercik, Guertin, Nowrouzezahrai & McGuire, "Dynamic Diffuse Global
+// Illumination with Ray-Traced Irradiance Fields", JCGT 2019; and the clipmap of "Scaling Probe-Based Real-Time Dynamic
+// Global Illumination for Production", Majercik, Marrs, Spjut & McGuire, JCGT 2021).
 //
-// Probes stand on a grid of columns that follows the camera: three nested cascades on High, two on Medium, each 32 x 32
-// columns of 8 probes, 1.5, 4.5 and 13.5 m apart (the finest reaches 24 m around the camera, the coarsest 216 m). A
-// column's probes follow the land: the lowest stands half a metre above the ground (or the lake), the rest one spacing
-// above each other, so no probe is buried in the hillside and the few levels are spent where the venue stands. The
-// grid scrolls with the camera in whole columns; a column that wraps around to the leading edge is new and is not
-// used until it has been traced (Majercik et al. 2021, infinite scrolling).
+// Probes stand on a grid of columns that follows the camera: three nested cascades on High and Ultra, two on Medium,
+// one on Low, each 32 x 32 columns of 8 probes, 1.5, 4.5 and 13.5 m apart (the finest reaches 24 m around the camera,
+// the coarsest 216 m). A column's probes follow the land: the lowest stands half a metre above the ground (or the
+// lake), the rest one spacing above each other, so no probe is buried in the hillside and the few levels are spent
+// where the venue stands. The grid scrolls with the camera in whole columns; a column that wraps around to the leading
+// edge is new and is not used until it has been traced (Majercik et al. 2021, infinite scrolling).
 // Each probe keeps, in octahedral maps, the irradiance / pi it receives from every direction (6 x 6 texels) and the
 // mean and mean square of the distance to the nearest surface in every direction (10 x 10). Each frame a band of the
 // grid (an eighth on Medium, a quarter on High) shoots 64 rays per probe through the venue's bounding-volume hierarchy and
@@ -48,17 +48,21 @@ struct DdgiU {
   cas: array<vec4f, ${MAX_CASCADES}>,      // per cascade: xy = world column index of its first column (x, z), z = spacing (m), w = first atlas row traced
 }`;
 
+// A probe's index in ddMeta (cascade c, column x, z, level y), and the atlas uv of direction d in the map of the probe
+// whose tile is tile (maps of size texels, border included). Shared by WGSL_DDGI_SAMPLE and WGSL_DDGI_FAST.
+const WGSL_DDGI_ADDR = /* wgsl */`
+fn ddIndex(c: i32, x: i32, y: i32, z: i32) -> i32 { return ((c * ${N} + z) * ${NY} + y) * ${N} + x; }
+fn ddUV(tile: vec2i, d: vec3f, size: f32, dims: vec2f) -> vec2f {
+  let o = octEncode(normalize(d)) * 0.5 + 0.5;
+  return (vec2f(tile) * size + 1.0 + o * (size - 2.0)) / dims;
+}`;
+
 // The probe volume's irradiance at a surface. The including shader declares ddU (DdgiU), ddIrr and ddDep
 // (texture_2d_array<f32>: one layer per cascade), ddMeta (storage array<vec4f>: two per probe, first its column's world
 // index (xy), the column's base height (z) and w = the updates it has had, 0 before the first; then the probe's
 // relocation offset from its grid point (xyz, m)) and the linear clamp sampler lin.
 const WGSL_DDGI_SAMPLE = /* wgsl */`
-fn ddIndex(c: i32, x: i32, y: i32, z: i32) -> i32 { return ((c * ${N} + z) * ${NY} + y) * ${N} + x; }
-// atlas uv of direction d in the map of the probe whose tile is tile (maps of size texels, border included)
-fn ddUV(tile: vec2i, d: vec3f, size: f32, dims: vec2f) -> vec2f {
-  let o = octEncode(normalize(d)) * 0.5 + 0.5;
-  return (vec2f(tile) * size + 1.0 + o * (size - 2.0)) / dims;
-}
+${WGSL_DDGI_ADDR}
 // One cascade: rgb = irradiance / pi (the probes' normalised blend), a = how much of the point the cascade answers
 // (the trilinear share of probes that have been traced, faded out over the last two columns and above the top level).
 fn ddCascadeBiased(c: i32, p: vec3f, n: vec3f, v: vec3f, biasM: f32) -> vec4f {
@@ -137,11 +141,7 @@ fn ddgiIrradiance(p: vec3f, n: vec3f, v: vec3f) -> vec4f {
 // Fast 1-probe DDGI lookup for off-screen secondary bounces (ssr.js shadeHit): selects the single finest cascade
 // containing p and takes 1 nearest-probe ddIrr fetch (no ddDep Chebyshev fetches — ~40x faster than full ddgiIrradiance).
 const WGSL_DDGI_FAST = /* wgsl */`
-fn ddIndex(c: i32, x: i32, y: i32, z: i32) -> i32 { return ((c * ${N} + z) * ${NY} + y) * ${N} + x; }
-fn ddUV(tile: vec2i, d: vec3f, size: f32, dims: vec2f) -> vec2f {
-  let o = octEncode(normalize(d)) * 0.5 + 0.5;
-  return (vec2f(tile) * size + 1.0 + o * (size - 2.0)) / dims;
-}
+${WGSL_DDGI_ADDR}
 fn ddgiBounceAt(p: vec3f, n: vec3f) -> vec4f {
   let nc = i32(ddU.grid.z);
   let irrDims = vec2f(textureDimensions(ddIrr));
@@ -209,8 +209,8 @@ ${WGSL_SKY_RAD}
 ${WGSL_TERRAIN_SUN}
 ${WGSL_RT_COMMON}
 ${WGSL_WORLD}
-${rtTraceWgsl('traceVenue', 'rtScene', 'rtScene', true)}
-${rtTraceWgsl('occVenue', 'rtScene', 'rtScene', true, true)}
+${rtTraceWgsl('traceVenue', 'rtScene')}
+${rtTraceWgsl('occVenue', 'rtScene', true)}
 ${WGSL_DDGI_SAMPLE}
 
 // Sun reaching a point: the finest shadow cascade that holds it (trees and cars included), else a shadow ray through
@@ -312,10 +312,6 @@ fn borderSrc(t: vec2i, size: i32) -> vec2i {
   if (by) { return vec2i(size - 1 - t.x, select(I, 1, t.y == 0)); }
   if (bx) { return vec2i(select(I, 1, t.x == 0), size - 1 - t.y); }
   return t;
-}
-fn texelDir(t: vec2i, size: i32) -> vec3f {
-  let q = borderSrc(t, size);
-  return octDecode((vec2f(q - 1) + 0.5) / f32(size - 2) * 2.0 - 1.0);
 }
 
 var<workgroup> rays: array<vec4f, ${RAYS}>;

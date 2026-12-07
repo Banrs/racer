@@ -550,7 +550,7 @@ function installWorld(w) {
 }
 function disposeWorld(w) {
   if (!w) return;
-  for (const d of w.drawables) app.renderer.remove(d);
+  for (const d of w.drawables ?? []) app.renderer.remove(d);          // (none if it was never installed)
   for (const o of w.gpu) o.destroy();
   w.gpu.length = 0;
   if (app.world === w) app.world = null;
@@ -562,7 +562,8 @@ async function warmUp() {
   frame(1 / 60);
   await gpu.device.queue.onSubmittedWorkDone();
 }
-// (beforeInstall: at boot, the cars, which may still be building in their worker)
+// (beforeInstall: at boot, the cars, whose models may still be building in their worker. It runs once buildWorld has
+// closed the world's allocation scope, so what it allocates is not released with the world.)
 async function loadWorld(id, progress, beforeInstall) {
   const w = await buildWorld(id, progress);
   try {
@@ -813,8 +814,9 @@ async function initRenderer(mark) {
   await app.renderer.init(app.textures, null);
 }
 
-async function initCars() {
-  app.carModels = [...await loadCarModels(), prototypeCar()];
+// (models: loadCarModels(), started early at boot; see the hook passed to loadWorld there)
+async function initCars(models) {
+  app.carModels = [...models, prototypeCar()];
   app.cars = new Cars(app.carModels, 20);
   await app.cars.init();
 }
@@ -857,9 +859,10 @@ async function boot() {
     ui.setLoading(0.03, 'Waking the GPU', circuitById(id).name);
     app.fx = new Particles();
     app.rainFx = new Rain();
-    // The cars are wanted only once the circuit is built: the RB17 builds in a worker meanwhile (world/cars/rb17worker.js).
-    const carsReady = initCars();
-    carsReady.catch(() => {});                       // (reported where it is awaited, below)
+    // The car models are wanted only once the circuit is built: the RB17 builds in a worker meanwhile
+    // (world/cars/rb17worker.js). Their GPU objects are made after the circuit, outside its allocation scope (gpu.scope).
+    const modelsReady = loadCarModels();
+    modelsReady.catch(() => {});                     // (reported where it is awaited, below)
     await Promise.all([initRenderer(mark), initDrivers(), app.fx.init(), app.rainFx.init()]);
     app.renderer.onGlassPrepass = (enc, r, view) => {
       const carIdx = !app.freeCam && app.cars.interior >= 0 ? app.cars.interior : -1;
@@ -878,7 +881,8 @@ async function boot() {
     app.input = new Input();
     app.audio = new GameAudio(); await mark('renderer', 0.25, 'Sculpting the land');
     const w = await loadWorld(id, (p, label) => mark('world', 0.25 + p * 0.7, label), async () => {
-      await carsReady;
+      await mark('cars', 0.8, 'Rolling out the cars');
+      await initCars(await modelsReady);
       app.renderer.add(app.cars);                    // (the world's drawables go in before the cars, see installWorld)
       app.renderer.add(app.people);
     });

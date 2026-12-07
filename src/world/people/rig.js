@@ -10,9 +10,9 @@
 // Conventions: right-handed metres, +X right, +Y up, -Z forward. Rotations (m3euler) are (pitch, yaw, roll): pitch > 0
 // leans back, yaw > 0 turns left, roll > 0 leans left. Facing direction for a yaw is (-sin yaw, -cos yaw).
 // Output skinning matrices are 22 x 12 floats (row-major 3x4 affine matrices mapping rest-pose vertex -> world space),
-// matching the instance matrix packing in render/cars.js.
+// matching the instance matrix packing in render/people.js.
 import { PI, TAU, DEG, clamp, lerp, smoothstep } from '../../core/math.js';
-import { v3set, v3copy, v3add, v3sub, v3len, v3dist, v3norm, v3cross, m3id, m3copy, m3mul, m3mulT, m3vec, m3euler, m3fromQuat, m3fromAxisAngle, m3fromCols, m3frame, m3blend, sampleKeys, solveTwoBoneIK, steerWheelInfo, DOOR_EXT_HANDLE, DOOR_INT_HANDLE, doorPoint, sampleSprintProfile, ARRIVAL, strideLength } from './rigmath.js';
+import { v3set, v3copy, v3add, v3sub, v3len, v3dist, v3norm, v3cross, m3id, m3copy, m3mul, m3mulT, m3vec, m3euler, m3fromQuat, m3fromAxisAngle, m3fromCols, m3frame, m3blend, sampleKeys, solveTwoBoneIK, steerWheelInfo, DOOR_EXT_HANDLE, DOOR_INT_HANDLE, doorPoint, ARRIVAL, strideLength } from './rigmath.js';
 
 const BONE_NAMES = [
   'hips', 'spine', 'chest', 'upperChest', 'neck', 'head',
@@ -435,7 +435,7 @@ class DriverRig {
   // ---------------------------------------------------------------- STANDING / RUNNING (in runner-local space)
   // Runner-local frame: origin on the ground under the pelvis, facing -Z (the way it runs), +X right, +Y up.
   //   speed (m/s), phase (gait cycle, 1 = a full left + right stride, advanced by distance / strideLength(speed)),
-  //   accel (m/s^2: driving lean), turnRate (rad/s: lean into the turn), ready (0..1 set to go), breath (-1..1),
+  //   accel (m/s^2: driving lean), turnRate (rad/s: lean into the turn), breath (-1..1),
   //   headYaw / headPitch (gaze), lean (extra trunk lean, rad), reach (0..1) + reachTarget (runner-local [x, y, z]):
   //   the left hand reaching for the door.
   _poseRunner(profile, p) {
@@ -447,7 +447,7 @@ class DriverRig {
     const hip0 = this.restHead[BONE.hips][1] * ls;
     const carry = profile?.armCarry ?? 0;
     const v = Math.max(0, p.speed || 0), accel = p.accel || 0, turnRate = p.turnRate || 0;
-    const ready = p.ready || 0, breath = p.breath || 0, reach = p.reach || 0;
+    const breath = p.breath || 0, reach = p.reach || 0;
     const run = smoothstep(0.2, 1.5, v);              // standing .. running gait
     const k = smoothstep(2.5, 7.0, v);                 // jog .. flat out
     const L = strideLength(v), duty = lerp(0.40, 0.27, k), Ls = duty * L;
@@ -455,19 +455,19 @@ class DriverRig {
     const mid = Math.cos(ang - PI * duty);             // +1 at the left boot's mid-stance, -1 at the right's
     // Overlapping action: the thorax turns a beat after the pelvis, the arms after the thorax, the head settles last
     const lag = 0.04 * TAU;
-    // Standing at ease: contrapposto, the weight on one leg (each driver his own side), squared up to reach for the door
-    // or get set, gone once running
+    // Standing at ease: contrapposto, the weight on one leg (each driver his own side), squared up to reach for the door,
+    // gone once running
     const ws = (profile?.stanceSeed ?? 0.25) < 0.5 ? 1 : -1;     // the weight leg: +1 right, -1 left
-    const at = (1 - ready) * (1 - reach), cp = at * (1 - run);
+    const at = 1 - reach, cp = at * (1 - run);
     const tilt = ws * 4 * DEG * cp;                               // (the free side of the pelvis dropped)
 
     // Pelvis: lower while running, lowest at each mid-stance and highest in flight, swaying out over each planted boot;
     // standing, shifted out over the weight leg
     const bounce = -lerp(0.012, 0.032, k) * run * Math.cos(TAU * (2 * ph - duty));
     const hipsX = (0.022 * ws * cp - 0.012 * lerp(1, 0.5, k) * run * mid) * hs;
-    let hipsY = hip0 - 0.006 - lerp(0.03, 0.06, k) * run - 0.05 * ready + bounce;
+    let hipsY = hip0 - 0.006 - lerp(0.03, 0.06, k) * run + bounce;
     // Trunk: a little lean at a steady speed, a lot while driving hard off the mark, back when pulling up
-    const lean = clamp(0.03 + (0.016 * v + 0.05 * clamp(accel, -6, 8)) * run + 0.16 * ready + (p.lean || 0), -0.2, 0.62);
+    const lean = clamp(0.03 + (0.016 * v + 0.05 * clamp(accel, -6, 8)) * run + (p.lean || 0), -0.2, 0.62);
     // (none while squaring up to the door: that turn is the body's, not the path's)
     const bank = clamp(Math.atan(v * turnRate / 9.81) * 0.8, -0.35, 0.35) * run * (1 - reach);
     // Pelvis turns with the leg swinging through and the thorax counter-rotates with the arms; the swing side's hip dips
@@ -514,11 +514,10 @@ class DriverRig {
         z = this._kf[0]; lift = this._kf[1] * ls; pitch = this._kf[2];
         bow = Math.sin(PI * sw);
       }
-      // standing (ready: left ahead, right back on its toes)
+      // standing (the free boot a touch back)
       const standX = lerp(0.08, wLeg ? 0.068 : 0.085, at);
-      const standZ = lerp(wLeg ? 0 : -0.05 * (1 - reach), s === 'L' ? -0.10 : 0.14, ready) * hs;
-      const standPitch = s === 'R' ? -0.35 * ready : 0;
-      const fp = lerp(standPitch, pitch, run);
+      const standZ = (wLeg ? 0 : -0.05 * (1 - reach)) * hs;
+      const fp = pitch * run;
       // the lowest point of the boot (ball with the heel up, heel with the toes up) stays on or above the road
       const floor = a * Math.cos(fp) + Math.max(Math.sin(-fp) * 0.145, Math.sin(fp) * 0.068, 0) * ls + 0.002;
       const T = this._tgt;
@@ -553,10 +552,8 @@ class DriverRig {
 
     // ---- Arms: swing from the shoulder against the legs (left hand forward as the right leg comes through, a beat
     // behind the thorax), elbows at about a right angle, hands loosely closed and swinging in toward (not across) the
-    // midline. Standing: hanging relaxed beside the thighs, elbows a little bent, palms in; getting set: already into
-    // the first stride's swing.
+    // midline. Standing: hanging relaxed beside the thighs, elbows a little bent, palms in.
     const Rc = this._poseRot[BONE.upperChest];
-    const swingW = Math.max(run, 0.8 * ready);
     const evalArm = (s, swing, rch) => {
       const sgn = s === 'L' ? -1 : 1;
       const f = 0.5 + 0.5 * swing;
@@ -566,7 +563,7 @@ class DriverRig {
       // (the weight side's hand hangs a little wider, round the hip pushed out over that leg)
       const sx = sgn * (0.035 + (sgn === ws ? 0.02 : 0) * cp), sy = -0.515, sz = -0.045;
       const off = this._tmpV2;
-      off[0] = lerp(sx, ox, swingW) * hs; off[1] = lerp(sy, oy, swingW) * hs; off[2] = lerp(sz, oz, swingW) * hs;
+      off[0] = lerp(sx, ox, run) * hs; off[1] = lerp(sy, oy, run) * hs; off[2] = lerp(sz, oz, run) * hs;
       const sh = this._posePos[BONE['upperArm' + s]];
       const T = m3vec(this._tgt2, Rc, off);
       T[0] += sh[0]; T[1] += sh[1]; T[2] += sh[2];
@@ -896,7 +893,7 @@ class DriverRig {
   // ---------------------------------------------------------------- MAIN PUBLIC POSE ENTRYPOINT
   // Writes 22 x 12 skinning matrices + 12 helmet floats + eye/gaze vectors into `out` in WORLD space.
   pose(out, state) {
-    const { profile, mode = 'drive', t = 0, time = 0, board, runner, doorOpen = 0, mark, groundY, car } = state;
+    const { profile, mode = 'drive', t = 0, time = 0, runner, doorOpen = 0, mark, groundY, car } = state;
     m3fromQuat(this._carR, car.quat);
     const carPos = car.pos;
 
@@ -921,7 +918,7 @@ class DriverRig {
       return out;
     }
 
-    // 3. On foot: the live runner (human WASD or AI) or, without one, the timetable ('wait' | 'react' | 'run' | 'dsq')
+    // 3. On foot: the live runner (human WASD or AI: 'wait' | 'run' | 'dsq'), or without one, standing on the mark
     const seed = profile?.stanceSeed ?? 0.25;
     const breath = Math.sin(time * (2.1 + seed * 0.6) + seed * TAU);
     const sway = 0.06 * Math.sin(time * 0.37 + seed * 9.1);
@@ -934,58 +931,21 @@ class DriverRig {
       return [wx * cy + wz * sy, wy, -wx * sy + wz * cy];
     };
 
-    if (runner) {
-      const px = runner.x, pz = runner.z, yaw = runner.yaw;
-      const py = groundY ? groundY(px, pz) : (mark ? mark[1] : carPos[1]);
-      if (mode === 'dsq' || runner.dsq) {
-        // jump start: stood up off the mark, head down
-        this._poseRunner(profile, { speed: 0, breath, headPitch: -0.35, lean: 0.04 });
-      } else {
-        const reach = runner.doorReach || 0;
-        this._poseRunner(profile, {
-          speed: runner.speed || 0, phase: runner.phase || 0, accel: runner.accel || 0, turnRate: runner.turnRate || 0,
-          breath, headYaw: (runner.speed || 0) < 0.05 ? sway : 0,
-          reach, reachTarget: reach > 0.001 ? reachTargetLocal(px, py, pz, yaw) : null,
-        });
-      }
-      v3set(this._rootPos, px, py, pz);
-      m3euler(this._rootRot, 0, yaw, 0);
-      this._emitWorld(out, this._rootPos, this._rootRot);
-      this._keepFootPose(out, carPos, time);
-      return out;
-    }
-
-    // Without a live runner (tests, replays): from the mark straight to the door on the timetable
-    const doorLocal = [ARRIVAL.x, 0, ARRIVAL.z];
-    m3vec(this._tmpV, this._carR, doorLocal);
-    const doorX = carPos[0] + this._tmpV[0], doorZ = carPos[2] + this._tmpV[2];
-    const startX = mark ? mark[0] : doorX - 10, startZ = mark ? mark[2] : doorZ;
-    const dx = doorX - startX, dz = doorZ - startZ;
-    const totalDist = Math.hypot(dx, dz) || 1;
-    const runYaw = Math.atan2(-dx / totalDist, -dz / totalDist);
-    const doorFaceYaw = Math.atan2(-this._carR[0], -this._carR[6]);
-    let px = startX, pz = startZ, yaw = runYaw;
-    if (mode === 'wait' || mode === 'dsq') {
-      this._poseRunner(profile, { speed: 0, breath, headYaw: sway, headPitch: mode === 'dsq' ? -0.35 : 0 });
-    } else if (mode === 'react') {
-      this._poseRunner(profile, { speed: 0, ready: smoothstep(0, 1, clamp(t, 0, 1)), breath: 0 });
+    const px = runner ? runner.x : (mark ?? carPos)[0], pz = runner ? runner.z : (mark ?? carPos)[2], yaw = runner ? runner.yaw : 0;
+    const py = groundY ? groundY(px, pz) : (mark ? mark[1] : carPos[1]);
+    if (!runner) {
+      this._poseRunner(profile, { speed: 0, breath, headYaw: sway });
+    } else if (mode === 'dsq' || runner.dsq) {
+      // jump start: stood up off the mark, head down
+      this._poseRunner(profile, { speed: 0, breath, headPitch: -0.35, lean: 0.04 });
     } else {
-      const sp = sampleSprintProfile(t);
-      const runDur = Math.max(0.5, board?.run || 2.5);
-      const dist = sp.u * totalDist, speed = (sp.du * totalDist) / runDur;
-      px = startX + (dx / totalDist) * dist;
-      pz = startZ + (dz / totalDist) * dist;
-      const turnK = smoothstep(0.76, 1.0, t);
-      const dYaw = ((doorFaceYaw - runYaw + PI) % TAU + TAU) % TAU - PI;
-      yaw = runYaw + dYaw * turnK;
-      const reach = smoothstep(0.80, 0.99, t);
-      const pyNow = groundY ? groundY(px, pz) : (mark ? mark[1] : carPos[1]);
+      const reach = runner.doorReach || 0;
       this._poseRunner(profile, {
-        speed, phase: dist / strideLength(Math.max(1, totalDist / runDur)), accel: 0,
-        reach, reachTarget: reach > 0.001 ? reachTargetLocal(px, pyNow, pz, yaw) : null,
+        speed: runner.speed || 0, phase: runner.phase || 0, accel: runner.accel || 0, turnRate: runner.turnRate || 0,
+        breath, headYaw: (runner.speed || 0) < 0.05 ? sway : 0,
+        reach, reachTarget: reach > 0.001 ? reachTargetLocal(px, py, pz, yaw) : null,
       });
     }
-    const py = groundY ? groundY(px, pz) : (mark ? mark[1] : carPos[1]);
     v3set(this._rootPos, px, py, pz);
     m3euler(this._rootRot, 0, yaw, 0);
     this._emitWorld(out, this._rootPos, this._rootRot);
@@ -1006,4 +966,4 @@ function makeDriverPose() {
   };
 }
 
-export { BONE_COUNT, BONE, solveTwoBoneIK, steerWheelInfo, DriverRig, makeDriverPose };
+export { BONE_COUNT, BONE, DriverRig, makeDriverPose };

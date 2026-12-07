@@ -307,7 +307,6 @@ const SCALE = STATURE / (maxY - minY);
 // Rotate 180 deg about Y (faces -Z, left at -X, right at +X), scale to metres
 const P = V.map(p => [-p[0] * SCALE, p[1] * SCALE, -p[2] * SCALE]);
 const PB = D_BUILD.map(p => [-p[0] * SCALE, p[1] * SCALE, -p[2] * SCALE]);
-const skinFloor = minY * SCALE;
 console.log(`scale ${SCALE.toFixed(5)} m/unit, barefoot stature ${((maxY - minY) * SCALE).toFixed(4)} m`);
 
 const J = (name) => mean(skel.joints[name].map(i => P[i]));
@@ -896,41 +895,60 @@ let crotch;
     });
   }
 
-  // Pre-push cleft elimination: MakeHuman's helper-tights has a deep inward gluteal cleft pocket whose left/right walls
-  // face each other (+X / -X). Flatten that pocket onto the convex seat BEFORE computing normals or outward ease!
-  {
+  // Gluteal cleft bridge: across each of 28 slices of the seat the cloth spans the two cheeks (the mean of their rearmost
+  // points); anything sunk below that line between them is pulled up onto it, then the rear midline is relaxed.
+  const bridgeCleft = (c, { drop, band, zSlack, xIn, fall0, xMax, fade, midSlack, midX, iters, alpha }) => {
     const hipY = BH('upperleg01.L')[1];
-    let cPre = null;
-    for (const p of suit.pos) if (Math.abs(p[0]) < 0.006 && p[1] > kneeY + 0.1 && p[1] < NECK0[1] - 0.3 && (!cPre || p[1] < cPre[1])) cPre = p.slice();
-    const y0 = cPre[1] - 0.06, y1 = hipY + 0.14, NS = 28;
+    const y0 = c[1] - drop, y1 = hipY + 0.14, NS = 28;
     const zBridge = new Float64Array(NS);
     for (let k = 0; k < NS; k++) {
       const y = lerp1(y0, y1, k / (NS - 1));
       let zL = -Infinity, zR = -Infinity;
       for (const p of suit.pos) {
-        if (Math.abs(p[1] - y) > 0.015 || p[2] < cPre[2] - 0.01) continue;
-        if (p[0] < -0.025 && p[0] > -0.14) zL = Math.max(zL, p[2]);
-        if (p[0] > 0.025 && p[0] < 0.14) zR = Math.max(zR, p[2]);
+        if (Math.abs(p[1] - y) > band || p[2] < c[2] - zSlack) continue;
+        if (p[0] < -xIn && p[0] > -0.14) zL = Math.max(zL, p[2]);
+        if (p[0] > xIn && p[0] < 0.14) zR = Math.max(zR, p[2]);
       }
       zBridge[k] = Number.isFinite(zL) && Number.isFinite(zR) ? 0.5 * (zL + zR) : -Infinity;
     }
     suit.pos = suit.pos.map((p, i) => {
-      if (edge[i] || p[2] < cPre[2] - 0.015 || p[1] < y0 || p[1] > y1 || Math.abs(p[0]) > 0.09) return p;
+      if (edge[i] || p[2] < c[2] - 0.015 || p[1] < y0 || p[1] > y1 || Math.abs(p[0]) > xMax) return p;
       const f = clamp((p[1] - y0) / (y1 - y0) * (NS - 1), 0, NS - 1.001), k = Math.floor(f), t = f - k;
       const zb = zBridge[k] * (1 - t) + zBridge[k + 1] * t;
       if (!Number.isFinite(zb) || p[2] >= zb) return p;
-      const w = (1 - smoothstep(0.025, 0.09, Math.abs(p[0]))) * smoothstep(y0, y0 + 0.04, p[1]) * (1 - smoothstep(y1 - 0.04, y1, p[1]));
+      const w = (1 - smoothstep(fall0, xMax, Math.abs(p[0]))) * smoothstep(y0, y0 + fade, p[1]) * (1 - smoothstep(y1 - fade, y1, p[1]));
       return [p[0], p[1], lerp1(p[2], zb, w)];
     });
-    const rearMid = suit.pos.map((p, i) => !edge[i] && p[2] > cPre[2] - 0.01 && p[1] > y0 && p[1] < y1 && Math.abs(p[0]) < 0.085);
-    for (let it = 0; it < 14; it++) {
+    // (relax z across the rear seat midline so no sharp ridge or crease remains)
+    const rearMid = suit.pos.map((p, i) => !edge[i] && p[2] > c[2] - midSlack && p[1] > y0 && p[1] < y1 && Math.abs(p[0]) < midX);
+    for (let it = 0; it < iters; it++) {
       const nz = suit.pos.map((p, i) => {
         if (!rearMid[i] || !nb[i].length) return p[2];
         let s = 0; for (const j of nb[i]) s += suit.pos[j][2];
-        return Math.max(p[2], lerp1(p[2], s / nb[i].length, 0.6));
+        return Math.max(p[2], lerp1(p[2], s / nb[i].length, alpha));
       });
       for (let i = 0; i < suit.pos.length; i++) suit.pos[i] = [suit.pos[i][0], suit.pos[i][1], nz[i]];
     }
+  };
+  // Outward hollow bridging: each selected vertex lying below its neighbours' mean moves out along its normal by
+  // `factor` of the gap.
+  const bridgeHollows = (selected, factor, iters) => {
+    for (let it = 0; it < iters; it++) {
+      const nn = vertexNormals(suit.pos, suit.faces);
+      suit.pos = suit.pos.map((p, i) => {
+        if (!selected(i)) return p;
+        const out = dot(sub(mean(nb[i].map(j => suit.pos[j])), p), nn[i]);
+        return out > 0 ? add(p, mul(nn[i], out * factor)) : p;
+      });
+    }
+  };
+
+  // Pre-push cleft elimination: MakeHuman's helper-tights has a deep inward gluteal cleft pocket whose left/right walls
+  // face each other (+X / -X). Flatten that pocket onto the convex seat BEFORE computing normals or outward ease!
+  {
+    let cPre = null;
+    for (const p of suit.pos) if (Math.abs(p[0]) < 0.006 && p[1] > kneeY + 0.1 && p[1] < NECK0[1] - 0.3 && (!cPre || p[1] < cPre[1])) cPre = p.slice();
+    bridgeCleft(cPre, { drop: 0.06, band: 0.015, zSlack: 0.01, xIn: 0.025, fall0: 0.025, xMax: 0.09, fade: 0.04, midSlack: 0.01, midX: 0.085, iters: 14, alpha: 0.6 });
   }
 
   // Ease over the MakeHuman male athletic skin
@@ -1040,62 +1058,16 @@ let crotch;
   });
 
   // Explicit horizontal gluteal cleft bridge: replaces any inward vertical crack across the seat with a smooth cloth bridge
-  {
-    const hipY = BH('upperleg01.L')[1];
-    const y0 = crotch[1] - 0.08, y1 = hipY + 0.14, NS = 28;
-    const zBridge = new Float64Array(NS);
-    for (let k = 0; k < NS; k++) {
-      const y = lerp1(y0, y1, k / (NS - 1));
-      let zL = -Infinity, zR = -Infinity;
-      for (const p of suit.pos) {
-        if (Math.abs(p[1] - y) > 0.014 || p[2] < crotch[2] - 0.02) continue;
-        if (p[0] < -0.022 && p[0] > -0.14) zL = Math.max(zL, p[2]);
-        if (p[0] > 0.022 && p[0] < 0.14) zR = Math.max(zR, p[2]);
-      }
-      zBridge[k] = Number.isFinite(zL) && Number.isFinite(zR) ? 0.5 * (zL + zR) : -Infinity;
-    }
-    suit.pos = suit.pos.map((p, i) => {
-      if (edge[i] || p[2] < crotch[2] - 0.015 || p[1] < y0 || p[1] > y1 || Math.abs(p[0]) > 0.095) return p;
-      const f = clamp((p[1] - y0) / (y1 - y0) * (NS - 1), 0, NS - 1.001), k = Math.floor(f), t = f - k;
-      const zb = zBridge[k] * (1 - t) + zBridge[k + 1] * t;
-      if (!Number.isFinite(zb) || p[2] >= zb) return p;
-      const w = (1 - smoothstep(0.03, 0.095, Math.abs(p[0]))) * smoothstep(y0, y0 + 0.035, p[1]) * (1 - smoothstep(y1 - 0.035, y1, p[1]));
-      return [p[0], p[1], lerp1(p[2], zb, w)];
-    });
-    // Also relax z across the rear seat midline so no sharp ridge/crease remains
-    const rearMid = suit.pos.map((p, i) => !edge[i] && p[2] > crotch[2] && p[1] > y0 && p[1] < y1 && Math.abs(p[0]) < 0.08);
-    for (let it = 0; it < 16; it++) {
-      const nz = suit.pos.map((p, i) => {
-        if (!rearMid[i] || !nb[i].length) return p[2];
-        let s = 0; for (const j of nb[i]) s += suit.pos[j][2];
-        return Math.max(p[2], lerp1(p[2], s / nb[i].length, 0.65));
-      });
-      for (let i = 0; i < suit.pos.length; i++) suit.pos[i] = [suit.pos[i][0], suit.pos[i][1], nz[i]];
-    }
-  }
+  bridgeCleft(crotch, { drop: 0.08, band: 0.014, zSlack: 0.02, xIn: 0.022, fall0: 0.03, xMax: 0.095, fade: 0.035, midSlack: 0, midX: 0.08, iters: 16, alpha: 0.65 });
 
   // Volume-preserving Taubin smooth + outward hollow bridging
   taubin(suit.pos, nb, edge, 8);
-  for (let it = 0; it < 20; it++) {
-    const nn = vertexNormals(suit.pos, suit.faces);
-    suit.pos = suit.pos.map((p, i) => {
-      if (edge[i]) return p;
-      const out = dot(sub(mean(nb[i].map(j => suit.pos[j])), p), nn[i]);
-      return out > 0 ? add(p, mul(nn[i], out * 0.45)) : p;
-    });
-  }
+  bridgeHollows((i) => !edge[i], 0.45, 20);
   // Extra smooth pass over the seat & groin so the Nomex fabric hangs cleanly
   {
     const hipY = BH('upperleg01.L')[1];
     const seat = suit.pos.map((p, i) => !edge[i] && p[1] > crotch[1] - 0.10 && p[1] < hipY + 0.14 && Math.abs(p[0]) < 0.12);
-    for (let it = 0; it < 24; it++) {
-      const nn = vertexNormals(suit.pos, suit.faces);
-      suit.pos = suit.pos.map((p, i) => {
-        if (!seat[i]) return p;
-        const out = dot(sub(mean(nb[i].map(j => suit.pos[j])), p), nn[i]);
-        return out > 0 ? add(p, mul(nn[i], out * 0.5)) : p;
-      });
-    }
+    bridgeHollows((i) => seat[i], 0.5, 24);
     taubin(suit.pos, nb, edge, 3);
   }
   // Subtle natural trouser break just above the boot
@@ -1146,7 +1118,6 @@ for (const { L, c } of limbLoops) {
   rim('suitCuff', ZONE.SUIT, suit, L, cuffRings(suit, L, out, ankle ? 0.0032 : 0.0025, 0.008));
 }
 
-let collarTop;
 {
   const L = neckLoop.L, n0 = BH('neck01'), axis = norm(sub(BH('head'), n0)), K = 4, HGT = 0.036, TOP = 0.041;
   const base = L.map(i => { const b = suit.pos[i], c = add(n0, mul(axis, dot(sub(b, n0), axis))); return { b, c, r: norm(sub(b, c)), R0: len(sub(b, c)) }; });
@@ -1165,7 +1136,6 @@ let collarTop;
   const gwTop = topRing.map(i => suit.gw[i]);
   const edgeRings = [ringAt(0.038, rhoTop.map(r => r + 0.010), gwTop), ringAt(TOP, rhoTop.map(r => r + 0.0084), gwTop), ringAt(TOP + 0.0003, rhoTop.map(r => r + 0.006), gwTop)];
   const edgePart = rim('collarEdge', ZONE.TRIM, suit, topRing, edgeRings);
-  collarTop = mean(edgeRings[1].map(r => r.p));
   const last = edgePart.pos.length - L.length, inner = newPart('suitCollarInner', ZONE.SUIT);
   const copy = L.map((_, i) => addVert(inner, edgePart.pos[last + i], edgePart.gw[last + i]));
   const down = [];
@@ -1299,7 +1269,7 @@ for (const s of ['L', 'R']) {
 let chinY = Infinity;
 for (const i of bodyVerts) if (Math.abs(P[i][0]) < 0.003 && P[i][2] < BT('jaw')[2] && P[i][1] < BH('head')[1] && P[i][1] > BH('neck01')[1]) chinY = Math.min(chinY, P[i][1]);
 let neckBottom = Infinity; for (const i of neckLoop.L) neckBottom = Math.min(neckBottom, suit.pos[i][1]);
-let balaclava, neckTop;
+let balaclava;
 {
   const nearNeck = (p) => { const t = clamp((p[1] - NECK0[1]) / (BH('head')[1] - NECK0[1]), 0, 1), c = lerp(NECK0, BH('head'), t); return Math.hypot(p[0] - c[0], p[2] - c[2]) < 0.095; };
   const ok = (i) => P[i][1] <= chinY + 0.008 && P[i][1] >= neckBottom - 0.015 && nearNeck(P[i]);
@@ -1336,7 +1306,6 @@ let balaclava, neckTop;
   taubin(balaclava.pos, bNb, bEdge, 6);
   const n = vertexNormals(balaclava.pos, balaclava.faces);
   balaclava.pos = balaclava.pos.map((p, i) => add(p, mul(n[i], 0.0012)));
-  neckTop = mean(top.L.map(i => balaclava.pos[i]));
   // Extend the knitted Nomex balaclava 5.5 cm upward into the helmet lining (weighted toward head bone)
   // so there is NEVER an open gap or faceted neck edge between the collar and the helmet rim!
   {
@@ -1376,12 +1345,6 @@ for (const s of ['L', 'R']) {
   const hits = grid.segment(p0, add(p0, mul(N, 0.08)));
   palm[s] = { at: hits.length ? add(p0, mul(N, hits[0].t * 0.08)) : p0, n: N };
 }
-let chest;
-{
-  const s1 = BH('spine01'), n1 = BH('neck01'), y = s1[1] + 0.4 * (n1[1] - s1[1]), from = [0, y, s1[2]];
-  const hits = suitGrid.segment(from, add(from, [0, 0, -0.3]));
-  chest = hits.length ? add(from, [0, 0, -0.3 * hits[0].t]) : from;
-}
 const toeTip = {};
 for (const s of ['L', 'R']) { let best = null; for (const p of footInfo[s].upper.pos) if (!best || p[2] < best[2]) best = p; toeTip[s] = best; }
 const toeBase = (s) => mean([1, 2, 3, 4, 5].map(k => BH(`toe${k}-1.${s}`)));
@@ -1411,21 +1374,14 @@ const moved = (p) => add(p, SHIFT);
 for (const part of parts) part.pos = part.pos.map(moved);
 const r5 = (v) => Math.round(v * 1e5) / 1e5;
 const v5 = (p) => p.map(r5);
+// (the ones people/rig.js reads)
 const anchors = {
   headCentre: v5(moved(lerp(hb.lo, hb.hi, 0.5))),
-  headSize: v5([hb.hi[0] - hb.lo[0], hb.hi[1] - chinY, hb.hi[2] - hb.lo[2]]),
   eye: v5(moved(eye)),
-  neckTop: v5(moved(neckTop)),
   palmL: v5(moved(palm.L.at)), palmR: v5(moved(palm.R.at)),
   gripL: v5(palm.L.n), gripR: v5(palm.R.n),
-  soleL: v5([footInfo.L.soleCentre[0] + SHIFT[0], 0, footInfo.L.soleCentre[2] + SHIFT[2]]),
-  soleR: v5([footInfo.R.soleCentre[0] + SHIFT[0], 0, footInfo.R.soleCentre[2] + SHIFT[2]]),
-  chest: v5(moved(chest)),
-  collar: v5(moved(collarTop)),
-  crown: v5(moved(crown)),
 };
 const bones = BONES.map(([name, h, t], i) => ({ name, parent: PARENTS[i], head: v5(moved(h)), tail: v5(moved(t)) }));
-const soleOffset = r5(skinFloor + SHIFT[1]);
 
 // ================================================================= assemble
 const positions = [], normals = [], buildDelta = [], joints = [], weights = [], zones = [], fold = [], indices = [];
@@ -1526,7 +1482,7 @@ function encode() {
     iv.push(code);
   }
   bytes.push(Buffer.from(iv));
-  // Optional trailing block: MakeHuman CC0 build morph deltas (3 planes of int8 delta-coded, scaled by MORPH_MAX / 127)
+  // Trailing block: MakeHuman CC0 build morph deltas (3 planes of int8 delta-coded, scaled by MORPH_MAX / 127)
   f32(MORPH_MAX);
   for (let k = 0; k < 3; k++) {
     const b = Buffer.alloc(n); let prevQ = 0;
@@ -1540,23 +1496,22 @@ function encode() {
 }
 const data = encode();
 const meta = {
-  source: 'MakeHuman hm08 base mesh, default rig, weights and male athletic CC0 morph targets (github.com/makehumancommunity/makehuman); FIA 8856-2018 suit, gloves and boots modelled by tools/import_driver.mjs',
-  licence: 'CC0 1.0',
+  name: 'MakeHuman Base Mesh, Rig & Morph Targets',
+  source: 'https://github.com/makehumancommunity/makehuman',
   author: 'MakeHuman Team',
-  height: STATURE,
-  soleOffset,
+  licence: 'CC0 1.0',
+  changes: 'MakeHuman hm08 base mesh, default rig, weights and male athletic CC0 morph targets; FIA 8856-2018 suit, gloves and boots modelled by tools/import_driver.mjs',
 };
 const lines = [
   '// Generated by tools/import_driver.mjs from MakeHuman CC0 base mesh, rig, weights & targets (MakeHuman Team). Do not edit.',
   '// Average WEC/F1 racing driver body in rest pose: metres, +Y up, facing -Z, +X = figure\'s right, feet on y = 0.',
-  '// height: barefoot stature; soleOffset: height of the bare sole above ground inside the boots. Decoded by people/assets.js.',
+  `// ${STATURE} m barefoot stature. Decoded by people/assets.js; name, author, licence and source feed the credits (ui/ui.js).`,
   'const DRIVER_BODY = {',
   ...Object.entries(meta).map(([k, v]) => `  ${k}: ${JSON.stringify(v)},`),
   '  bones: [',
   ...bones.map(b => `    ${JSON.stringify(b).replace(/"(\w+)":/g, '$1: ')},`),
   '  ],',
   `  anchors: ${JSON.stringify(anchors).replace(/"(\w+)":/g, '$1: ')},`,
-  `  counts: ${JSON.stringify({ vertices: nVerts, triangles: nTris, perZone }).replace(/"(\w+)":/g, '$1: ')},`,
   '  recentIndices: true,',
   `  asset: '${basename(assetFile)}',`,
   '};',

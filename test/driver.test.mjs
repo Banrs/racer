@@ -3,7 +3,8 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { PZONE, loadDriverBody, loadDriverHelmet } from '../src/world/people/assets.js';
 import { DRIVER_COUNT, PROFILES, driverProfile } from '../src/world/people/profiles.js';
-import { BONE_COUNT, BONE, solveTwoBoneIK, steerWheelInfo, DriverRig, makeDriverPose } from '../src/world/people/rig.js';
+import { BONE_COUNT, BONE, DriverRig, makeDriverPose } from '../src/world/people/rig.js';
+import { solveTwoBoneIK, steerWheelInfo } from '../src/world/people/rigmath.js';
 import { People } from '../src/render/people.js';
 import { CAR_FERRARI_499P } from '../src/world/cars/ferrari_499p.js';
 import { CAR_FERRARI_SF26 } from '../src/world/cars/ferrari_sf26.js';
@@ -14,7 +15,7 @@ import { prepareCircuit } from '../src/world/track/surveyedroad.js';
 import { getTrack } from '../src/world/track/track.js';
 
 const [body, helmet] = await Promise.all([loadDriverBody(), loadDriverHelmet()]);
-const rig = new DriverRig(body, helmet);
+const rig = new DriverRig(body);
 
 function skinPoint(pose, p, joints, weights) {
   const M = pose.bones;
@@ -103,22 +104,39 @@ test('Analytic 2-bone IK preserves exact segment lengths and reaches target alon
   assert.ok(dCT < 1e-5, `end effector hits reachable target (${dCT})`);
 });
 
-test('Le Mans start choreography produces finite matrices and grounded soles across wait, react, run, enter, fire, away', () => {
+test('Le Mans start choreography produces finite matrices and grounded soles across wait, run, enter, fire, away', async () => {
   const pose = makeDriverPose();
+  const check = (label, soles, build) => {
+    assert.ok(pose.bones.every(Number.isFinite), `${label}: finite bone matrices`);
+    assert.ok(pose.helmet.every(Number.isFinite), `${label}: finite helmet matrix`);
+    if (!soles) return;
+    const sy = minSoleY(pose, build);
+    assert.ok(sy >= -0.006 && sy <= 0.12, `${label}: boot sole grounded without sinking (minY=${sy.toFixed(4)}m)`);
+  };
+  // On foot: the live runners of an AI-only Le Mans start, from the mark to the door (the ground at y = 0)
+  await prepareCircuit(circuitById(DEFAULT_CIRCUIT));
+  const race = new Race({ track: getTrack(DEFAULT_CIRCUIT), carCount: 4, playerSlot: -1, start: 'lemans', models: Array(4).fill(CAR_FERRARI_499P), seed: 7 });
+  const dCar = { model: CAR_FERRARI_499P, wheelSteer: 0, throttle: 0, brake: 0 };
+  const seen = new Set();
+  for (let f = 0; f < 13 * 30; f++) {
+    race.step(1 / 30, { throttle: 0, brake: 0, steer: 0 });
+    race.clearEvents();
+    race.cars.forEach((c, i) => {
+      const st = race.boardStage(c), pr = driverProfile(i);
+      if (st.stage !== 'wait' && st.stage !== 'run' && (f % 10 || st.stage === 'away')) return;
+      dCar.pos = [c.pos[0], 0, c.pos[2]]; dCar.quat = c.quat;
+      rig.pose(pose, { profile: pr, mode: st.stage, t: st.t, time: f / 30, runner: c.runner, doorOpen: race.doorOpen(c), groundY: () => 0, car: dCar });
+      seen.add(st.stage);
+      check(`car ${i} ${st.stage} t=${st.t.toFixed(2)}`, st.stage === 'wait' || st.stage === 'run', pr.build);
+    });
+  }
+  assert.ok(seen.has('wait') && seen.has('run') && seen.has('enter'), `the start reaches the door (${[...seen]})`);
+  // In the car: climbing in, pulling the door shut, driving away
   const pr = driverProfile(0);
   const car = { pos: [0.94, 0, 0.34], quat: [0, 0, 0, 1], model: CAR_FERRARI_499P, wheelSteer: 0, throttle: 0, brake: 0 };
-  const stages = [
-    ['wait', 0], ['react', 0.5], ['run', 0.1], ['run', 0.36], ['run', 0.65], ['run', 0.95],
-    ['enter', 0.2], ['enter', 0.5], ['enter', 0.85], ['fire', 0.3], ['fire', 0.9], ['away', 1],
-  ];
-  for (const [mode, t] of stages) {
-    rig.pose(pose, { profile: pr, mode, t, time: 1.5, board: { run: 2.3 }, doorOpen: mode === 'enter' ? 1 : 0.4, mark: [0, 0, 12], car });
-    assert.ok(pose.bones.every(Number.isFinite), `${mode} t=${t}: finite bone matrices`);
-    assert.ok(pose.helmet.every(Number.isFinite), `${mode} t=${t}: finite helmet matrix`);
-    if (mode === 'wait' || mode === 'react' || mode === 'run') {
-      const sy = minSoleY(pose, pr.build);
-      assert.ok(sy >= -0.006 && sy <= 0.12, `${mode} t=${t}: boot sole grounded without sinking (minY=${sy.toFixed(4)}m)`);
-    }
+  for (const [mode, t] of [['enter', 0.2], ['enter', 0.5], ['enter', 0.85], ['fire', 0.3], ['fire', 0.9], ['away', 1]]) {
+    rig.pose(pose, { profile: pr, mode, t, time: 1.5, doorOpen: mode === 'enter' ? 1 : 0.4, car });
+    check(`${mode} t=${t}`, false);
   }
 });
 

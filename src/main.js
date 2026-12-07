@@ -817,7 +817,7 @@ async function initCars() {
 async function initDrivers() {
   const [body, helmet] = await Promise.all([loadDriverBody(), loadDriverHelmet()]);
   app.people = new People(body, helmet, 20);
-  app.driverRig = new DriverRig(body, helmet);
+  app.driverRig = new DriverRig(body);
   await app.people.init();
 }
 

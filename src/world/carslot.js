@@ -152,9 +152,9 @@ const ZONE = {
   REARVIEW: 25,    // the screen of a rear-view camera (render/mirrors.js shows the camera's picture on it)
 };
 // The optics of a model's mirrors (CarModel.mirrorOptics, OPTIONAL; without it every ZONE.MIRROR face is flat):
-//   [{ box: [[x0,y0,z0], [x1,y1,z1]], radius: [Ru, Rv], turn, camera }]  the entry whose MODEL-frame box holds a mirror
-//   face's centre gives that face its convexity (Ru across it, Rv up it, m; Infinity = flat), optional yaw `turn` (deg),
-//   or, on a REARVIEW face, its camera: { pos: [x,y,z], hfov (deg), lcd: [w, h] (pixels), active: [w, h] (m), nits (peak cd/m2), contrast }.
+//   [{ box: [[x0,y0,z0], [x1,y1,z1]], turn: [across, up], camera }]  the entry whose MODEL-frame box holds a mirror
+//   face's centre gives that face its convexity: `turn`, the radians its normal turns across its width and up its
+//   height (omitted = flat), or, on a REARVIEW face, its camera: { pos: [x,y,z], hfov (deg), lcd: [w, h] (pixels), active: [w, h] (m), nits (peak cd/m2), contrast }.
 
 const TAU = Math.PI * 2;
 const sstep = (a, b, x) => { const t = Math.min(1, Math.max(0, (x - a) / (b - a))); return t * t * (3 - 2 * t); };

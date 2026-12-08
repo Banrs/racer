@@ -27,7 +27,7 @@ const SPLASH_DROPS = 16384, R_SPLASH = 8, SHIFT_SPLASH = 0.6;
 const ONBOARD_FOCUS = 40;
 // The field: its cell (m), the period of its hash (cells, a power of two: 2 km, far past anything seen), the furthest
 // drop drawn (m), the size classes' edges (mm), and the most cells in view at once
-const CELL = 2, PERIOD = 1024, D_MAX = 40, MAX_CELLS = 65536;
+const CELL = 2, PERIOD = 1024, D_MAX = 40, MAX_CELLS = 131072;
 const BINS = [0.5, 0.7, 1.0, 1.4, 2.0, 3.0, 6.0];
 const NCLS = BINS.length - 1;
 // Drops drawn at most per tier (48 bytes each). d_full is set each frame to spend about three quarters of it: at
@@ -322,9 +322,12 @@ var<workgroup> part: array<u32, 256>;
   if (lid > 0u) { run = part[lid - 1u]; }
   for (var i = a; i < b; i++) { cellPre[i] = run; run += cellN[i]; }
   if (lid == 255u) {
-    let total = min(part[255], 65535u * 64u);
+    // (in rows of up to 65535 workgroups: past four million candidates a single row would run out)
+    let total = part[255];
     atomicStore(&fdraw[5], total);
-    fdisp[0] = (total + 63u) / 64u; fdisp[1] = 1u; fdisp[2] = 1u;
+    let groups = (total + 63u) / 64u;
+    let gx = min(groups, 65535u);
+    fdisp[0] = gx; fdisp[1] = select(0u, (groups + gx - 1u) / max(gx, 1u), gx > 0u); fdisp[2] = 1u;
   }
 }
 
@@ -367,10 +370,11 @@ fn makeDrop(t: u32, out: ptr<function, Drop>) -> bool {
 
 var<workgroup> wgN: atomic<u32>;
 var<workgroup> wgBase: u32;
-@compute @workgroup_size(64) fn emitDrops(@builtin(global_invocation_id) gid: vec3u, @builtin(local_invocation_index) lid: u32) {
+@compute @workgroup_size(64) fn emitDrops(@builtin(workgroup_id) wg: vec3u, @builtin(num_workgroups) nw: vec3u, @builtin(local_invocation_index) lid: u32) {
+  let t = (wg.y * nw.x + wg.x) * 64u + lid;
   var dr: Drop;
   var keep = false;
-  if (gid.x < atomicLoad(&fdraw[5])) { keep = makeDrop(gid.x, &dr); }
+  if (t < atomicLoad(&fdraw[5])) { keep = makeDrop(t, &dr); }
   var slot = 0u;
   if (keep) { slot = atomicAdd(&wgN, 1u); }
   workgroupBarrier();
@@ -467,10 +471,14 @@ fn streak(vi: u32, ii: u32, post: bool) -> VOut {
   o.c = vec4f(pc, r);
   o.mv = vec4f(D, sg);
   o.k = vec4f(g, (keep.x - 0.5) * 2.0 * EXT, (keep.y - 0.5) * 2.0 * EXT, 0.0);
-  // A falling drop rings at its lowest mode (Rayleigh: w^2 = 8 sigma / (rho r^3), 120 Hz for 2 mm across), and its
-  // glints come and go along the streak (Garg & Nayar 2006): the larger drops' streaks bead
+  // A falling drop rings at its lowest mode (Rayleigh: w^2 = 8 sigma / (rho r^3), 120 Hz for 2 mm across), and the
+  // light it sends the camera swings with its shape along the streak (Garg & Nayar 2006). Under a millimetre across a
+  // drop is all but round and its ringing dies within a few cycles (in r^2 / 5 nu); over two the eddies it sheds keep
+  // its axis ratio swinging by a few per cent (Beard & Kubesh 1991), each drop by its own amount. (Drawn alike, the
+  // beads of the hundred streaks over each pixel at speed would add up to a ripple across the sky.)
   let w = sqrt(8.0 * 0.0728 / (1000.0 * r * r * r));
-  o.osc = vec4f(0.35 * smoothstep(0.35e-3, 1.0e-3, r), w * ru.sim.w, dr.c.w, 0.0);
+  let ring = fract(dr.c.w * 651.9);
+  o.osc = vec4f(0.1 * smoothstep(0.5e-3, 1.25e-3, r) * ring * ring, w * ru.sim.w, dr.c.w, 0.0);
   return o;
 }
 @vertex fn vs(@builtin(vertex_index) vi: u32, @builtin(instance_index) ii: u32) -> VOut { return streak(vi, ii, false); }
@@ -756,7 +764,8 @@ class Rain {
     queueMicrotask(() => gpu.device.queue.onSubmittedWorkDone().then(() => b.buf.mapAsync(GPUMapMode.READ)).then(() => {
       const n = new Uint32Array(b.buf.getMappedRange(0, 16))[2];
       b.buf.unmap();
-      if (planned > 1000) this.fill += (Math.min(1, Math.max(0.15, n / planned)) - this.fill) * 0.5;
+      // (gently: the count comes back two or three frames late, and a quicker loop swings d_full to and fro)
+      if (planned > 1000) this.fill += (Math.min(1, Math.max(0.2, n / planned)) - this.fill) * 0.2;
       b.free = true;
     }).catch(() => { b.free = true; }));
   }

@@ -115,7 +115,7 @@ class Game {
     };
     this._hlScratch = { pos: [0, 0, 0], dir: [0, 0, 0], color: [0.9, 0.95, 1.0], cd: 0, range: 0, kind: 2, spreadH: 0, spreadV: 0.11, radius: 0.35 };
     this._hmScratch = [0, 0, 0];
-    this._wallDust = [0, 0, 0, 5e-3 * 57, 0];
+    this._wallDust = [0, 0, 0, 0.6, 0];           // (m^2 of light gravel and concrete dust off a hard hit)
     this._lmStage = {};
     this.race = null; this.entries = []; this.demo = true;
     this.state = 'idle';              // 'demo' | 'formation' | 'grid' | 'racing' | 'finished'
@@ -599,7 +599,12 @@ class Game {
     // at 250 km/h on the deepest film (2.5 mm), 60 m^2/s off the whole car with its floor. Spread through the plume
     // 20 m behind it, about 3 m by 3 m, that is an extinction of 0.1 per metre: a car in standing water at that speed
     // is lost to sight (a contrast of 2 per cent, 3.9 / 0.1) some 40 m into its spray, which is what drivers describe
-    const F_FINE = 0.001, F_COARSE = 0.0064, D_FINE = 40e-6, D_COARSE = 250e-6, U_REF = 70, FLOOR = 0.6, DUST_REF = 115;
+    const F_FINE = 0.001, F_COARSE = 0.0064, D_FINE = 40e-6, D_COARSE = 250e-6, U_REF = 70, FLOOR = 0.6;
+    // A tyre's tread band: K a joule of sliding, and how fast it cools (s); its flash in the contact patch, K per W
+    // per root second there (see below). The smoke (m^2 of extinction cross-section a joule past its smoke point)
+    // and the dust (a joule spent in the ground: gravel's fines; the soil under torn turf), and a stone or a clod or
+    // cutting thrown for every E_ joules
+    const K_BAND = 2.5e-4, TAU_BAND = 3, K_FLASH = 0.031, K_SMOKE = 1.2e-4, K_DUST_GRAVEL = 1.5e-4, K_DUST_SOIL = 5e-5, E_STONE = 150, E_TURF = 120;
     const cars = this.race.cars, cw = this.camera.world, cx = cw[12], cy = cw[13], cz = cw[14], acc = this._fxAcc;
     const wet = this.wet || 0;                          // water on the track (main.js sets it from the weather)
     const wk = clamp((wet - 0.2) / 0.65, 0, 1), film = 2.5e-3 * wk * wk;
@@ -631,6 +636,7 @@ class Game {
     const dists = this._fxDist?.length === cars.length ? this._fxDist : (this._fxDist = new Float32Array(cars.length));
     const order = this._fxOrder?.length === cars.length ? this._fxOrder : (this._fxOrder = Array.from(cars, (_, i) => i));
     const inAir = this._fxInAir?.length === cars.length ? this._fxInAir : (this._fxInAir = new Uint8Array(cars.length));
+    const tread = this._tread?.length === cars.length * 4 ? this._tread : (this._tread = new Float32Array(cars.length * 4));
     for (let i = 0; i < cars.length; i++) { const p = cars[i].pos; dists[i] = Math.hypot(p[0] - cx, p[1] - cy, p[2] - cz); }
     order.sort((a, b) => dists[a] - dists[b]);
     for (let k = 0; k < order.length; k++) inAir[order[k]] = k < 20 && dists[order[k]] < 150 ? 1 : 0;
@@ -686,40 +692,69 @@ class Game {
             fx.media(w.cx, w.cy, w.cz, v[0], v[1], v[2], f, u, r, tw / 2 + 0.08, 2 * w.radius, 1.2, mbuf, 2 + Math.ceil(10 * lod), 1);
           } else qW += qf + 0.2 * qc;
         }
+        // ---- the tyre sliding: the power it spends in its contact patch, F v_slip, which heats its tread
+        const vl = Math.abs(w.vl), wr = w.vl * (1 + w.slipRatio);         // (wr: the tread's speed round the wheel, w R)
+        const vSlip = Math.min(Math.hypot(Math.abs(w.slipRatio) * Math.max(vl, 1), Math.tan(Math.abs(w.slipAngle)) * vl), 60);
+        const Pslip = Math.hypot(w.Fa, w.Fs) * vSlip;
+        // Short of the peak of grip most of the patch still holds and the heat goes into the whole tread as it turns
+        // (at the limit through a corner a tyre runs at a hundred degrees, not three); past it the patch slides
+        const Pslide = Pslip * smoothstep(0.9, 1.6, w.slip);
+        // The rubber's surface where it slides (K over the air): the tread band's own heat, gathered over seconds,
+        // and the flash over it in the patch, from the heat flux there (half the power into the rubber, over 0.03 m^2)
+        // over the time each bit of tread spends in the patch (0.15 m at the tread's speed; a locked one stays):
+        // 2 q sqrt(t / pi) / e for rubber's effusivity e of 600. A lock at 190 km/h flashes it 500 degrees within
+        // milliseconds, a drift 100-150, a tyre at the limit through a corner a few. Rubber smokes from 200-250 C,
+        // as its oils and then the rubber itself pyrolyse.
+        const ti = i * 4 + k;
+        tread[ti] = (tread[ti] + K_BAND * Pslide * dt) / (1 + dt / TAU_BAND);
+        const Tsurf = tread[ti] + K_FLASH * Pslide * Math.sqrt(Math.min(0.15 / Math.max(Math.abs(wr), 0.1), 0.1));
         let kk = 0;
-        if (!loose && w.slip > 1.3) {
-          const vs = Math.min(Math.max(Math.abs(w.slipRatio), Math.abs(Math.tan(w.slipAngle))), 3) * Math.max(sp, 3);
-          kk = clamp((w.slip - 1.3) * 0.7, 0, 1) * clamp(vs / 7, 0, 1) * clamp(w.load / 3200, 0.3, 1.4);
-          if (kk > 0.04) {
-            const dry = 1 - clamp(wet * 1.25, 0, 0.97);
-            const gs = 15 * kk * dry * dt;
-            const lv = 0.5 * tw * film * vs * kk;              // the film squeezed out (m^3/s)
+        if (!loose) {
+          // The smoke: about 1 / 8000 m^2 of extinction cross-section a joule of sliding past the rubber's smoke point
+          // (some 5 g/s of aerosol off a hard lock at 190 km/h, a white trail as thick as the tyre, thinning as the
+          // wake spreads it; at the limit through a corner, none). Water on the road takes the heat instead.
+          const dry = 1 - clamp(wet * 1.25, 0, 0.97);
+          const qs = K_SMOKE * Pslide * smoothstep(180, 320, Tsurf) * dry * dt;
+          if (qs > 2e-4) {
             if (near) {
-              let a = acc[i * 4 + k] + 70 * kk * lod * dt;
-              const n = Math.floor(a); acc[i * 4 + k] = a - n;
-              if (dry > 0.03) {
-                mbuf[0] = 0; mbuf[1] = 0; mbuf[2] = gs * 4.4; mbuf[3] = 0; mbuf[4] = 0;
-                fx.media(w.cx, w.cy, w.cz, v[0], v[1], v[2], f, u, r, tw / 2 + 0.05, 0.3, 0.4, mbuf, 2 + Math.ceil(6 * lod));
-              }
-              if (film > 0) {
+              mbuf[0] = 0; mbuf[1] = 0; mbuf[2] = qs; mbuf[3] = 0; mbuf[4] = 0;
+              fx.media(w.cx, w.cy, w.cz, v[0], v[1], v[2], f, u, r, tw / 2, 0.12, 0.3, mbuf, 2 + Math.ceil(6 * lod));
+            } else qS += qs;
+          }
+          if (film > 0 && w.slip > 1.3) {
+            const vs = Math.min(Math.max(Math.abs(w.slipRatio), Math.abs(Math.tan(w.slipAngle))), 3) * Math.max(sp, 3);
+            kk = clamp((w.slip - 1.3) * 0.7, 0, 1) * clamp(vs / 7, 0, 1) * clamp(w.load / 3200, 0.3, 1.4);
+            if (kk > 0.04) {
+              const lv = 0.5 * tw * film * vs * kk;              // the film squeezed out (m^3/s)
+              if (near) {
+                let a = acc[ti] + 70 * kk * lod * dt;
+                const n = Math.floor(a); acc[ti] = a - n;
                 if (n) fx.lockWater(w.cx, w.cy, w.cz, v[0], v[1], v[2], f, u, r, lv * dt, n * 2);
                 mbuf[0] = 3 * lv * F_FINE / D_FINE * dt; mbuf[1] = 3 * lv * F_COARSE / D_COARSE * dt; mbuf[2] = 0; mbuf[3] = 0; mbuf[4] = 0;
                 fx.media(w.cx, w.cy, w.cz, v[0], v[1], v[2], f, u, r, tw / 2 + 0.1, 0.3, 0.4, mbuf, 2 + Math.ceil(4 * lod));
-              }
-            } else { qS += gs * 4.4; qW += 3 * lv * F_FINE / D_FINE * dt; }
+              } else qW += 3 * lv * F_FINE / D_FINE * dt;
+            }
           }
         }
-        // ---- off the track: dust, stones, turf and cuttings
-        if (loose && sp > 4) {
-          const ke = (sp / 83) ** 2, dry = 1 - 0.85 * wk;
-          const qd = DUST_REF * ke * (sf === 3 ? 0.6 : 1) * dry * dt;
+        // ---- off the track: dust, stones, turf and cuttings, as much as the power the tyre spends in the ground. In
+        // gravel that is the plough, (0.2-0.4) of the load at speed, some 60 kW a wheel at 150 km/h: stones and their
+        // dust. Turf a tyre rolling over only flattens; sliding or spinning, it tears it up, clods and cuttings and the
+        // soil under them. Wet, the dust stays down.
+        if (loose && sp > 1) {
+          const gravel = sf === 3, Proll = Math.abs(w.Fres * vl), dry = 1 - 0.85 * wk;
+          const Pg = gravel ? Proll + Pslip : 0.2 * Proll + Pslip;
+          const qd = (gravel ? K_DUST_GRAVEL : K_DUST_SOIL) * Pg * dry * dt;
           if (near) {
-            mbuf[0] = 0; mbuf[1] = 0; mbuf[2] = 0; mbuf[3] = sf === 3 ? qd : 0; mbuf[4] = sf === 3 ? 0 : qd;
-            fx.media(w.cx, w.cy, w.cz, v[0], v[1], v[2], f, u, r, tw / 2 + 0.15, 0.6, 1.0, mbuf, 2 + Math.ceil(12 * lod));
-            let a = acc[i * 4 + k] + (sf === 3 ? 6 : 5) * sp * clamp((sp - 3) / 10, 0.15, 1) * lod * dt;
-            const n = Math.floor(a); acc[i * 4 + k] = a - n;
-            if (n) fx.bits(w.cx, w.cy, w.cz, v[0], v[1], v[2], f, u, r, sf, n);
-          } else if (sf === 3) qL += qd; else qD += qd;
+            if (qd > 2e-4) {
+              mbuf[0] = 0; mbuf[1] = 0; mbuf[2] = 0; mbuf[3] = gravel ? qd : 0; mbuf[4] = gravel ? 0 : qd;
+              fx.media(w.cx, w.cy, w.cz, v[0], v[1], v[2], f, u, r, tw / 2 + 0.1, 0.25, 0.5, mbuf, 2 + Math.ceil(8 * lod));
+            }
+            // (a parcel for every E_ joules, near the camera, each of as many stones or clods as the ground gives up for
+            // that: thousands of stones a second off a tyre in gravel at speed)
+            let a = acc[ti] + Pg / (gravel ? E_STONE : E_TURF) * lod * dt;
+            const n = Math.floor(a); acc[ti] = a - n;
+            if (n) fx.bits(w.cx, w.cy, w.cz, v[0], v[1], v[2], f, u, r, sf, n, w.radius, wr, tw, (gravel ? E_STONE / 4 : E_TURF / 20) / lod);
+          } else if (gravel) qL += qd; else qD += qd;
         }
       }
       // ---- water from the floor, thrown out of the diffuser.

@@ -112,8 +112,10 @@ fn sunVis(p: vec3f) -> f32 {
   return base;
 }
 fn phWater(c: f32) -> f32 { return mix((hg(c, 0.82) + 0.55 * hg(c, 0.38)) / 1.55, hg(c, -0.18), 0.16); }
-fn phSmoke(c: f32) -> f32 { return (hg(c, 0.55) + 0.5 * hg(c, 0.25)) / 1.5; }
-fn phDust(c: f32) -> f32 { return (hg(c, 0.68) + 0.5 * hg(c, 0.32)) / 1.5; }
+// (smoke and dust: their grains' single scattering, about 0.6 forward, and as much again scattered on through the
+// dense core of a fresh plume, which has lost its direction: a thick trail of smoke is white from either side)
+fn phSmoke(c: f32) -> f32 { return mix((hg(c, 0.55) + 0.5 * hg(c, 0.25)) / 1.5, 0.0796, 0.4); }
+fn phDust(c: f32) -> f32 { return mix((hg(c, 0.68) + 0.5 * hg(c, 0.32)) / 1.5, 0.0796, 0.4); }
 struct LampSum { w: vec3f, s: vec3f, d: vec3f, e: vec3f }
 fn lampAdd(sum: ptr<function, LampSum>, e: vec3f, c: f32) {
   (*sum).w += e * phWater(c); (*sum).s += e * phSmoke(c); (*sum).d += e * phDust(c); (*sum).e += e;
@@ -290,22 +292,35 @@ fn rnd3(i: u32, k: u32) -> vec3f { return vec3f(rnd(i, k), rnd(i, k + 1u), rnd(i
       q.a = vec4f(1.0, 2.8, vol / (0.5236 * d * d * d), q.a.w);
     }
     case 6u: {
-      // Gravel stones / grass cuttings / turf clods
-      let surf = e.b.w;
-      let vel = e.v.xyz * (0.25 + 0.3 * r.x) + rt * (r.y - 0.5) * 5.0 + up * (1.5 + 4.5 * r.z) + f * (rnd(s, 5u) - 0.5) * 2.0;
-      q.p = vec4f(e.p.xyz + up * 0.05, 0.0);
+      // Gravel stones / grass cuttings / turf clods off a tyre (game.js throws as many as the power it spends in the
+      // ground). Most the tread picks up at the back of its contact patch and lets go a little way round, at its own
+      // velocity there, the car's plus the tread's turning (wr = w R) along the tangent: behind a wheel that rolls,
+      // low and slow (the tread is still on the ground), in a high fan behind one that spins; a locked one drags them.
+      // The rest it ploughs out ahead and to its sides.
+      let surf = e.b.w; let wr = e.a.w; let R = max(e.c.w, 0.2); let tw = max(e.h.x, 0.2);
+      var vel: vec3f;
+      if (r.x < 0.75) {
+        // (radians past the bottom of the wheel: a slick lets go of loose stones within a few degrees, of sticky soil
+        // further round)
+        let ph = min(-select(0.15, 0.08, surf > 2.5) * log(max(r.y, 1e-3)), 1.3);
+        q.p = vec4f(e.p.xyz + up * R + R * (-f * sin(ph) - up * cos(ph)) + rt * (r.z - 0.5) * tw + up * 0.02, 0.0);
+        vel = e.v.xyz + wr * (0.8 + 0.3 * rnd(s, 5u)) * (-f * cos(ph) + up * sin(ph)) + rt * (rnd(s, 7u) - 0.5) * (0.6 + 0.12 * abs(wr));
+      } else {
+        let side = select(-1.0, 1.0, r.y < 0.5);
+        q.p = vec4f(e.p.xyz + f * (0.25 * R) + rt * side * (0.5 * tw) + up * 0.03, 0.0);
+        vel = e.v.xyz * (0.45 + 0.4 * r.z) + (rt * side * (0.08 + 0.2 * rnd(s, 5u)) + up * (0.03 + 0.12 * rnd(s, 7u))) * U;
+      }
       q.v = vec4f(vel, 0.0);
       if (surf > 2.5) {
         q.p.w = 0.004 + 0.012 * rnd(s, 6u) * rnd(s, 8u);
-        q.a = vec4f(4.0, 4.0 + 2.5 * rnd(s, 7u), 0.0, q.a.w);
+        q.a = vec4f(4.0, 4.0 + 2.5 * rnd(s, 7u), max(e.h.y, 1.0), q.a.w);
       } else if (rnd(s, 6u) < 0.65) {
         q.p.w = 0.01 + 0.025 * rnd(s, 8u);
-        q.v = vec4f(vel * 0.7, 0.0);
         q.b = vec4f(normalize(rnd3(s, 20u) - 0.5), 0.0);
         q.a = vec4f(5.0, 4.0 + 2.5 * rnd(s, 7u), (rnd(s, 23u) - 0.5) * 60.0, q.a.w);
       } else {
         q.p.w = 0.015 + 0.035 * rnd(s, 8u) * rnd(s, 8u);
-        q.a = vec4f(6.0, 3.5 + 2.0 * rnd(s, 7u), 0.0, q.a.w);
+        q.a = vec4f(6.0, 3.5 + 2.0 * rnd(s, 7u), max(0.3 * e.h.y, 1.0), q.a.w);
       }
     }
     case 7u: {
@@ -352,7 +367,8 @@ fn rnd3(i: u32, k: u32) -> vec3f { return vec3f(rnd(i, k), rnd(i, k + 1u), rnd(i
       // over each other, each of them thin: one that would start with an optical depth over 0.45 is drawn as
       // wide as brings it down to that (its water is what it was, so the sheet is as dense to look through), where
       // a few small ones at 40 per cent each showed as separate lumps
-      if (water) { rad0 = max(rad0, sqrt(e.c.w / (0.865 * 0.45))); }
+      // (smoke and dust likewise, up to an optical depth of about one: a hard lock's trail is white as it leaves the tyre)
+      rad0 = max(rad0, sqrt(e.c.w / (0.865 * select(1.2, 0.45, water))));
       let life = e.h.y * (0.72 + 0.56 * rnd(s, 6u));
       var initV: vec3f;
       if (water) {
@@ -429,7 +445,8 @@ fn pushDraw(p: vec3f, w: f32, vel: vec3f, kind: f32, col: vec3f, op: f32, n: vec
       q.b = vec4f(vec3f(gauss2(seed), gauss2(seed + 3u).x) * sg, clamp(0.35 / sg, 0.04, 0.9));
     }
     let wallDamp = sat((p.y - gr.x) / 0.8);
-    let buoy = select(0.0, 1.35 * (1.0 - frac), kind == 12u);
+    // (smoke leaves the tyre a few hundred degrees hot and mixes with the air within a second: it rises a little)
+    let buoy = select(0.0, 0.5 * exp(-q.v.w / 0.8), kind == 12u);
     // (over the road the wake's eddies are flattened: its gusts along the ground run about a third stronger than
     // those up and down, as in any flow beside a wall, so a plume spreads wider than it does tall)
     let targetU = ua + q.b.xyz * vec3f(1.35, wallDamp, 1.35) + vec3f(0.0, buoy, 0.0);
@@ -449,7 +466,11 @@ fn pushDraw(p: vec3f, w: f32, vel: vec3f, kind: f32, col: vec3f, op: f32, n: vec
     // air. Without it the plume was a scatter of small discs through a cone three metres wide, where the real one
     // is a single even fog
     if (kind <= 11u) { grow = max(grow, 0.5 * (0.18 * length(ua - wind) + 0.4) * 0.35 / max(q.p.w, 0.2)); }
-    let rad = min(q.p.w + dt * grow, maxRad);
+    // Smoke and dust are spread by the same turbulence alone (and the air's own, slow mixing), so a puff's width goes
+    // as the root of its age: a lock's trail is a metre across a second behind the car, where the wake still stirs
+    // it, and spreads far more slowly once the wake has died
+    else { grow = 0.08 + 0.5 * (0.18 * length(ua - wind) + 0.4) * 0.35 / max(q.p.w, 0.15); }
+    let rad = min(q.p.w + dt * grow, select(maxRad, 3.0, kind >= 12u));
     // Keep puffs skimming cleanly above the road surface (never sinking underneath asphalt)
     let floorY = gr.x + rad * 0.25;
     if (p.y < floorY) {
@@ -459,6 +480,8 @@ fn pushDraw(p: vec3f, w: f32, vel: vec3f, kind: f32, col: vec3f, op: f32, n: vec
     // The roostertail's 250 um drops fall at about a metre a second: near the road the sheet loses them to it, over
     // the time they take to fall through it (the mist's 40 um drops, at 5 cm/s, hang)
     if (kind == 11u && p.y - gr.x < 1.5 * rad) { q.a.z *= exp(-dt * 0.5 / max(rad, 0.15)); }
+    // Dust settles: its fines, 20 to 60 um, fall at a decimetre or two a second, out of a cloud a metre or two tall
+    if (kind >= 13u) { q.a.z *= exp(-dt * 0.2 / max(p.y - gr.x + rad, 0.3)); }
     q.p = vec4f(p, rad);
     q.v = vec4f(v, q.v.w);
     parts[i] = q;
@@ -473,8 +496,11 @@ fn pushDraw(p: vec3f, w: f32, vel: vec3f, kind: f32, col: vec3f, op: f32, n: vec
     // the puff was 0.18 s old before it showed, and at racing speed the car that raised it, and the chase camera
     // six metres behind, had left it nine metres back: a car on the grass at 170 km/h trailed nothing one could see)
     let env = smoothstep(0.0, 0.05 / max(q.a.y, 0.05), frac) * (1.0 - smoothstep(0.24, 1.0, frac));
-    var op = clamp(q.a.z * env / (1.0 + frac * 3.8), 0.0, 0.38);
-    if (kind <= 11u) {
+    var op = 0.0;
+    if (kind >= 12u) {
+      // Smoke and dust carry a cross-section, q.a.z, as the spray does (below), and thin as they spread
+      op = min((1.0 - exp(-q.a.z / (0.865 * rad * rad))) * smoothstep(0.0, 0.015 / max(q.a.y, 0.05), frac) * (1.0 - smoothstep(0.7, 1.0, frac)), 0.6);
+    } else {
       // A puff of spray carries a cross-section of water, q.a.z (m^2: 3 V / d for a volume V of drops d across, which
       // put out twice their own shadow), and is as opaque as that cross-section over its own disc makes it. The
       // disc as it is drawn, (1 - r^2)^2.15 under the billow and cut at the rim, covers 0.865 rad^2 at full
@@ -583,7 +609,7 @@ fn pushDraw(p: vec3f, w: f32, vel: vec3f, kind: f32, col: vec3f, op: f32, n: vec
       if (dist < 110.0) {
         let alb = select(vec3f(0.42, 0.39, 0.34), vec3f(0.16, 0.12, 0.08), kind == 6u);
         let col = litSolid(p, alb, tc, 0.5);
-        pushDraw(p, d, v, select(4.0, 6.0, kind == 6u), col, sat(q.a.y - q.v.w), vec4f(0.0));
+        pushDraw(p, d, v, select(4.0, 6.0, kind == 6u), col, sat(q.a.y - q.v.w), vec4f(0.0, 0.0, 0.0, max(q.a.z, 1.0)));
       }
     }
     case 5u: {
@@ -913,7 +939,10 @@ fn shadeFx(in: VOut) -> FOut {
   } else {
     L = in.col.rgb * (0.65 + 0.55 * sat(dot(hit.xyz, view.sunDir.xyz) * 0.5 + 0.5) * k);
   }
-  let a = sat(cover * in.col.a);
+  // (a stone or clod stands for the m of its parcel, rd.z, that fly with it: under a pixel they cover m times its
+  // share of it, gravel thrown up reading as the grey spray it is; nearer they are drawn as the one stone)
+  var a = sat(cover * in.col.a);
+  if (kind > 3.5) { a = sat(min(cover * in.rd.z, hit.w) * in.col.a); }
   o.color = vec4f(hdr3(L * (a * view.preExp.x)), a);
   o.mask = vec4f(sat(a * 2.0), 0.0, 0.0, 0.0);
   return o;
@@ -947,16 +976,15 @@ struct P { p: vec4f, v: vec4f, a: vec4f, b: vec4f }
 @group(0) @binding(4) var outTex: texture_storage_3d<rgba16float, write>;
 const FIX = 1048576.0;   // (extinction, 1/m, in 20-bit fixed point)
 
-// The extinction cross-section (m^2) a puff carries now. Water: its drops' (step); smoke and dust carry a peak
-// opacity over their disc (as their sprites are drawn), taken back to the cross-section that gives it.
+// The extinction cross-section (m^2) a puff carries now (step): its water drops', its smoke's or its dust's
 fn crossSection(q: P, kind: u32) -> f32 {
   let frac = sat(q.v.w / q.a.y);
-  let fadeIn = smoothstep(0.0, 0.05 / max(q.a.y, 0.05), frac);
+  let fadeIn = smoothstep(0.0, select(0.015, 0.05, kind <= 11u) / max(q.a.y, 0.05), frac);
   // (the mist's drops settle out and are scavenged by the rain, the roostertail's fall: the cross-section a puff carries
-  // goes from early in its life, not all at once at its end)
+  // goes from early in its life, not all at once at its end. Smoke's is all there till the air has spread it thin,
+  // and dust's goes as it settles, in step)
   if (kind <= 11u) { return q.a.z * fadeIn * (1.0 - smoothstep(0.12, 1.0, frac)); }
-  let op = clamp(q.a.z * fadeIn * (1.0 - smoothstep(0.24, 1.0, frac)) / (1.0 + frac * 3.8), 0.0, 0.38);
-  return -log(1.0 - op) * 0.865 * q.p.w * q.p.w;
+  return q.a.z * fadeIn * (1.0 - smoothstep(0.7, 1.0, frac));
 }
 
 @compute @workgroup_size(64) fn splat(@builtin(global_invocation_id) gid: vec3u) {
@@ -1262,28 +1290,27 @@ class Particles {
       const op = qCoarse / n;
       this._e(11, n, x, y, z, vx, vy, vz, f[0], f[1], f[2], hw + 0.04, u[0], u[1], u[2], ht * 0.78, r[0], r[1], r[2], op, 0.22, 0.58, back * 0.75, mode);
     }
-    // Tyre smoke
+    // Tyre smoke, gravel dust and soil dust: like the water, each puff carries its share of the cross-section (m^2)
+    // the source put out this frame, and is as opaque as that over its disc. Smoke starts as wide as the tread and
+    // hangs until the air has spread it thin; dust starts wider, from the ground the tyre throws up, and settles.
     if (qSmoke > 1e-4) {
       const n = Math.max(1, Math.round(count * 0.55 * sc));
-      const op = Math.min(0.45, 0.11 + qSmoke * 2.2);
-      this._e(12, n, x, y, z, vx, vy, vz, f[0], f[1], f[2], hw + 0.08, u[0], u[1], u[2], ht + 0.15, r[0], r[1], r[2], op, 0.34, 2.2, back);
+      this._e(12, n, x, y, z, vx, vy, vz, f[0], f[1], f[2], hw, u[0], u[1], u[2], ht, r[0], r[1], r[2], qSmoke / n, 0.14, 5.0, back);
     }
-    // Light gravel dust
     if (qDustL > 1e-4) {
       const n = Math.max(1, Math.round(count * 0.5 * sc));
-      const op = Math.min(0.42, 0.10 + qDustL * 0.52);
-      this._e(13, n, x, y, z, vx, vy, vz, f[0], f[1], f[2], hw + 0.16, u[0], u[1], u[2], ht + 0.18, r[0], r[1], r[2], op, 0.42, 2.2, back);
+      this._e(13, n, x, y, z, vx, vy, vz, f[0], f[1], f[2], hw, u[0], u[1], u[2], ht, r[0], r[1], r[2], qDustL / n, 0.25, 4.0, back);
     }
-    // Dark soil dust
     if (qDustD > 1e-4) {
       const n = Math.max(1, Math.round(count * 0.5 * sc));
-      const op = Math.min(0.40, 0.10 + qDustD * 0.52);
-      this._e(14, n, x, y, z, vx, vy, vz, f[0], f[1], f[2], hw + 0.16, u[0], u[1], u[2], ht + 0.18, r[0], r[1], r[2], op, 0.42, 2.2, back);
+      this._e(14, n, x, y, z, vx, vy, vz, f[0], f[1], f[2], hw, u[0], u[1], u[2], ht, r[0], r[1], r[2], qDustD / n, 0.25, 3.5, back);
     }
   }
-  bits(x, y, z, vx, vy, vz, f, u, r, surface, count) {
+  // Stones, clods and cuttings off a tyre at (x, y, z): its radius R, the tread's speed round it wr (m/s, w R) and
+  // its width tw
+  bits(x, y, z, vx, vy, vz, f, u, r, surface, count, R = 0.33, wr = 0, tw = 0.35, m = 1) {
     const n = Math.max(0, Math.round(count * this._tierScale));
-    if (n) this._e(6, n, x, y, z, vx, vy, vz, f[0], f[1], f[2], 0, u[0], u[1], u[2], surface, r[0], r[1], r[2], 0);
+    if (n) this._e(6, n, x, y, z, vx, vy, vz, f[0], f[1], f[2], wr, u[0], u[1], u[2], surface, r[0], r[1], r[2], R, tw, m * count / n);
   }
   sparks(x, y, z, vx, vy, vz, n, spread, up) {
     this._e(7, n, x, y, z, vx, vy, vz, spread, up, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0);
@@ -1299,7 +1326,7 @@ class Particles {
     const kind = qS > qW && qS >= qL && qS >= qD ? 12 : qL > qW && qL >= qD ? 13 : qD > qW ? 14 : 10;
     const n = Math.max(1, Math.round(2 * this._tierScale));
     const vx = (x1 - x0) * 15, vy = (y1 - y0) * 15, vz = (z1 - z0) * 15;
-    const op = kind === 10 ? tot / n : Math.min(0.14, 0.03 + tot * 0.25);
+    const op = tot / n;                                     // (m^2 of cross-section a puff, as near)
     this._e(kind, n, x1, y1 - 0.8, z1, vx, vy, vz, f[0], f[1], f[2], sl * 0.55, u[0], u[1], u[2], sy * 0.6, r[0], r[1], r[2], op, 0.95, kind === 10 ? 1.6 : 1.8, 1.2);
   }
 

@@ -1,6 +1,6 @@
 # Handoff: real-density rain, cloud ripple, ground and tyre particles (2026-12-09)
 
-## Done (committed locally on main, not pushed)
+## Done
 
 **The rain is now at real drop density near the camera** (`src/render/rain.js`, rewritten).
 - **Generated every frame, only in view.** Drops are no longer simulated in boxes around the camera; they come from a stateless field each frame.
@@ -26,38 +26,28 @@
 - **Cost** at 1080p on High: field 0.13 ms plus post draw 0.79 ms, standing on the grid.
 - **Verified:** standing on the grid (fine slanted streaks over the car, road and stands) and chase and T-cam at 270-280 km/h (no hyperdrive). 107/107 tests pass.
 
-## Not yet verified (do before pushing)
-- **Night**, under floodlights and headlamps. `rainLight` moved into the field pass and the pupil now opens at night.
-- **Closed cockpit** with glass (Le Mans car) and the **legacy TAA** path (`Rain.draw`).
-- Rain at **50 mm/h** (storm), and on **Ultra**: `fill` feedback and cap overflow.
+## Verified since
+- **Night** (floodlights, rain-light glow in the spray), **closed cockpit** (RB17: no drops inside the canopy), **legacy TAA**, **storm at 50 mm/h** and **Ultra** (4.3M candidates a frame, 75 per cent of the cap, no validation errors).
 
-## Open: "cloud ripple" (user: "cloud ripple sucks")
-- **The artifact:** diagonal fine stripes over the sky only, cut off sharply by mountains and trees. They build up over a few dozen frames of fast camera motion (T-cam and chase at 200+ km/h). There are none in paused captures, and the rain is not involved (A/B with rain off).
-- **Suspect:** the screen-cloud temporal resolve, `src/render/clouds.js`, the `resolve` entry around line 982.
-  - Medium quality traces a quarter of the pixels each frame (`QUALITY.medium` trace step 2, `BAYER2`). Non-new pixels keep reprojected history at `w = 0`, resampled with Catmull-Rom (`histCR`) and clamped each frame.
-  - The stripe period is about one trace pixel.
-  - Under slow sky motion (under 2 px a frame) `panBoost` does not shorten the history (`maxN` up to 64), so the error accumulates.
-- **Next experiments:**
-  1. Force trace step 1, i.e. `QUALITY[mode][3] = 1`, and see whether the stripes go. Check which cloud mode the session is on first (`renderer.clouds.mode`).
-  2. Bilinear instead of `histCR` for history.
-  3. Give non-new pixels a small weight toward the bilinearly upsampled trace when the camera moves.
-- **Repro:** `devRace(7, 1, 'rain', true)`, then set `game.race.player.aiActive = true` (the start procedure clears it), `sim(12)`, `game.camera.mode = 3` (T-cam). Tick 60 frames, then `film(...)` and crop the sky.
+## Fixed: "cloud ripple" (it was the rain, not the clouds)
+- **Cause:** the streak beading. Every drop of 0.7 mm and up was modulated 35 per cent along its streak by its lowest shape mode, at one depth for all. At speed about a hundred streaks overlap each sky pixel, and their beads, at nearly the same spacing in the image, summed into a regular grating (an FFT peak at 11-14 px, 57 times the mean). It showed when `d_full` grew (more near streaks), which is why it tracked the fill feedback.
+- **Fix (`rain.js` streak):** beading now only past 1 mm across (smaller drops are round and damp within a few cycles), up to 10 per cent, at a random amount per drop (Beard & Kubesh: a few per cent of axis ratio).
+- **Also:** the fill feedback is gentler (gain 0.2, floor 0.2), which ends the 0.21-0.42 swings. Emission is now a 2D indirect dispatch (rows of 65535 workgroups), so Ultra no longer truncates cells at 4.19M candidates. `MAX_CELLS` is 131072.
 
-## Not started: ground and tyre particles (user: "grass, sand, lockup etc look fake and artificially induced")
-Emitters are in `src/game/game.js` around lines 660-745; the particle kinds are in `src/render/particles.js`. Reading the code turned up these likely causes:
-- **Opacity floors.**
-  - Tyre smoke: `op = min(0.45, 0.11 + qSmoke*2.2)` in `media()`.
-  - Dust: `0.10 + q*0.52`.
-  - Every puff is at least 10-11 per cent opaque, however little rubber or soil there is.
-  - The far source does the same: `0.03 + tot*0.25`.
-- **Puff counts per frame, not per second:** `2 + ceil(k*lod)` puffs every frame. So the density depends on frame rate.
-- **Random debris velocities:** stones, cuttings and clods (`emit` case 6) leave in a random cone: `e.v*(0.25..0.55) + rt*±2.5 + up*(1.5..6)`.
-  - Their speed is not tied to the tyre's tangential velocity or its slip.
-  - Their rate is `(5|6)*sp` per second whether the tyre is rolling or sliding. A rolling tyre on grass throws little; a sliding or spinning one digs.
-- **Lockup smoke switches on as a step:** `slip > 1.3` gates it, and the frictional power `mu*Fz*v_slip` does not set it.
-- **Hot-smoke buoyancy:** 1.35 m/s, which may be too much.
-- **Volume resolution:** puffs render into the froxel volume (`fx-splat`), half the volumetric grid's resolution. They may read blobby at close range.
-- **Start** by capturing a car on grass, in gravel, and locking up (dry) to see what looks wrong before changing any physics.
+## Done: ground and tyre particles (`game.js _effects`, `particles.js`)
+- **Smoke:**
+  - It comes from the sliding power `|F| v_slip`, past the peak of grip, through a tread surface temperature.
+  - That temperature is a slow band heat plus a contact-patch flash: `2 q sqrt(t/pi)/e`, where t is the time each bit of tread spends in the patch.
+  - So a lock smokes within milliseconds, a drift builds, and a tyre at the limit through a corner never smokes.
+  - It is 1.2e-4 m^2 of cross-section per joule, and none when wet.
+- **Ground:**
+  - Debris and dust come from the power the tyre spends in the ground. In gravel that is the plough plus the slip; on turf it is the slip plus a fifth of the rolling loss, since rolling only flattens grass.
+  - Each stone or clod parcel stands for many (`E_STONE/4`). Under a pixel it covers that many times a single stone's share.
+- **Throw:** debris leaves along the tread tangent at `v + wR` from a few degrees past the bottom of the wheel, and a quarter is ploughed aside.
+- **Puffs:**
+  - Smoke and dust carry physical cross-sections like the spray. The opacity floors are gone, and so is the old fog, which gained material as it grew.
+  - They spread by the wake's turbulence, and dust settles.
+  - Their phase is blended 40 per cent isotropic to stand for multiple scattering.
 
 ## Housekeeping
 - **Standing authorisation:** the user allows commit and push of rain and weather work to GitHub main once it is judged photoreal and physically correct. The remote is named `github`, not `origin`.

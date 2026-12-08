@@ -103,8 +103,9 @@ fn addLamp(l: Light, p: vec3f, rd: vec3f, scale: f32) -> vec3f {
 // lobe, about the 1 / 18 per steradian of extinction that lidars measure off water clouds, which is what makes a
 // headlamp's beam stand white in the spray ahead; smoke and dust as their sprites have it (particles.js)
 fn phSprayW(c: f32) -> f32 { return 0.8 * hg(c, 0.8) + 0.2 * hg(c, -0.2); }
-fn phSprayS(c: f32) -> f32 { return (hg(c, 0.55) + 0.5 * hg(c, 0.25)) / 1.5; }
-fn phSprayD(c: f32) -> f32 { return (hg(c, 0.68) + 0.5 * hg(c, 0.32)) / 1.5; }
+// (with as much again scattered on through a plume's dense core, which has lost its direction: particles.js phSmoke)
+fn phSprayS(c: f32) -> f32 { return mix((hg(c, 0.55) + 0.5 * hg(c, 0.25)) / 1.5, 0.0796, 0.4); }
+fn phSprayD(c: f32) -> f32 { return mix((hg(c, 0.68) + 0.5 * hg(c, 0.32)) / 1.5, 0.0796, 0.4); }
 fn sprayScatter(m: vec4f, c: f32) -> vec3f {
   return vec3f(0.99) * (m.x * phSprayW(c)) + vec3f(0.86, 0.87, 0.89) * (m.y * phSprayS(c))
        + (vec3f(0.64, 0.57, 0.45) * m.z + vec3f(0.38, 0.32, 0.22) * m.w) * phSprayD(c);

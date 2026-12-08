@@ -10,12 +10,21 @@ import { WGSL_LIGHTS_CORE, LIGHTS_PER_CELL } from './lights.js';
 import { WGSL_AIR, WGSL_CABIN } from './airflow.js';
 import { WGSL_DROP, WGSL_SPLASH, NQ } from './particles.js';
 
-const CAP_NEAR = 24576, CAP_FAR = 40960;   // buffer capacity of each layer (Ultra's); the far layer starts at CAP_NEAR
+const CAP_NEAR = 524288, CAP_FAR = 262144; // buffer capacity of each layer (Ultra's); the far layer starts at CAP_NEAR
 const R_NEAR = 8, R_FAR = 24;           // half size of each layer's box (m)
+// how far ahead of the camera each box's centre rides, in shares of its half size: the drops behind the camera are
+// never seen, so the boxes sit mostly in front of it
+const SHIFT_NEAR = 0.6, SHIFT_FAR = 0.5;
 const PUPIL = 0.008;
 const ONBOARD_FOCUS = 40;
-// active drops per layer [near, far]: the far box is 27 times the near one's volume, so it holds more, sparser
-const TIER_DROPS = { low: [6144, 8192], medium: [12288, 16384], high: [16384, 28672], ultra: [24576, 40960] };
+// Active drops per layer [near, far]. Rain of 20 mm/h holds about a thousand drops of half a millimetre and more in
+// every cubic metre: the near box draws a twentieth to a tenth of them (64 to 128 per cubic metre on High and
+// Ultra), each standing for the rest (gain, _upload). The more there are, the finer the grain of the streaks: at
+// a few per pixel's worth of view they read as the fine sheen of rain, at a tenth as a scatter of separate lines.
+// (Simulating and drawing the 400 thousand of High costs about 0.3 ms at 1080p on a desktop GPU.)
+const TIER_DROPS = { low: [32768, 32768], medium: [131072, 65536], high: [262144, 131072], ultra: [524288, 262144] };
+// the near layer's drops whose landing splashes (particles.js splash): the splashes of this many, whatever the tier
+const SPLASH_DROPS = 16384;
 // The eye's integration time for a moving point (s: the smear a moving dot leaves, about 40 ms, Burr 1980), and the
 // window over it (a Gaussian of this standard deviation, in shares of the streak): the streak fades in and out.
 const T_EYE = 1 / 40, TAU = 0.25;
@@ -27,7 +36,7 @@ const dropsPerM3 = (rate) => { const L = 4.1 * Math.pow(Math.max(rate, 0.1), -0.
 
 const WGSL_RAIN_U = /* wgsl */`
 struct RainU {
-  fall: vec4f,     // x Marshall-Palmer slope (1/mm), y road water film (m), z reset, w unused
+  fall: vec4f,     // x Marshall-Palmer slope (1/mm), y road water film (m), z reset, w the share of landings that splash
   cam: vec4f,      // xyz camera velocity (m/s), w focus distance (m)
   cab: array<vec4f, 3>,  // camera's car world-to-car rows
   cabLo: vec4f,    // cabin box low corner, w = 1 if closed cabin
@@ -46,6 +55,12 @@ fn underRoof(p: vec3f) -> bool {
   let dim = vec2i(textureDimensions(rainOcc));
   let top = ${RAIN_TOP}.0 - textureLoad(rainOcc, clamp(vec2i(uv * vec2f(dim)), vec2i(0), dim - 1), 0) * ${RAIN_RANGE}.0;
   return p.y < top - 0.3;
+}
+// the centre of a layer's box: the camera, moved ahead along its heading (level) by k of the half size R
+fn boxAt(R: f32, k: f32) -> vec3f {
+  let h = view.camFwd.xz;
+  let l = length(h);
+  return view.camPos.xyz + select(vec3f(0.0), vec3f(h.x, 0.0, h.y) * (R * k / max(l, 1e-3)), l > 1e-3);
 }`;
 
 // ---- simulation ------------------------------------------------------------------------------------------------
@@ -112,12 +127,13 @@ fn fresh(i: u32, k: u32) -> u32 { return i * 0x9E3779B9u + u32(ru.sim.y) * 0x85E
   let R = select(${R_FAR.toFixed(1)}, ${R_NEAR.toFixed(1)}, near);
   let dt = ru.sim.x;
   let cam = view.camPos.xyz;
+  let C = boxAt(R, select(${SHIFT_FAR.toFixed(2)}, ${SHIFT_NEAR.toFixed(2)}, near));
   var dr = drops[i];
   var p = dr.p.xyz; var v = dr.v.xyz; var d = dr.p.w;
   var born = false;
   if (ru.fall.z > 0.5 || d <= 0.0) {
     d = mpDiameter(fresh(i, 1u));
-    p = cam + (vec3f(rf(fresh(i, 2u)), rf(fresh(i, 3u)), rf(fresh(i, 4u))) * 2.0 - 1.0) * R;
+    p = C + (vec3f(rf(fresh(i, 2u)), rf(fresh(i, 3u)), rf(fresh(i, 4u))) * 2.0 - 1.0) * R;
     v = airAt(p) - vec3f(0.0, gunnKinzer(d * 1000.0), 0.0);
     born = true;
   } else {
@@ -125,7 +141,7 @@ fn fresh(i: u32, k: u32) -> u32 { return i * 0x9E3779B9u + u32(ru.sim.y) * 0x85E
     v = dragStep(v, ua, dragTau(d, RHO_W, length(v - ua), dropShape(d)), dt, GRAV);
     p += v * dt;
   }
-  var rel = p - cam;
+  var rel = p - C;
   var wrapped = false;
   // (wrapped by whole box widths, so a drop left far behind by a camera cut comes back in one frame)
   if (abs(rel.x) > R) { rel.x -= 2.0 * R * round(rel.x / (2.0 * R)); rel.z = (rf(fresh(i, 5u)) * 2.0 - 1.0) * R; wrapped = true; }
@@ -134,7 +150,7 @@ fn fresh(i: u32, k: u32) -> u32 { return i * 0x9E3779B9u + u32(ru.sim.y) * 0x85E
   if (wrapped) {
     rel.y = select(rel.y, (rf(fresh(i, 7u)) * 2.0 - 1.0) * R, abs(rel.x) <= R && abs(rel.z) <= R);
     d = mpDiameter(fresh(i, 8u));
-    p = cam + rel;
+    p = C + rel;
     v = airAt(p) - vec3f(0.0, gunnKinzer(d * 1000.0), 0.0);
     born = true;
   }
@@ -143,7 +159,7 @@ fn fresh(i: u32, k: u32) -> u32 { return i * 0x9E3779B9u + u32(ru.sim.y) * 0x85E
   let car = carHit(p, &lq);
   let landed = p.y < gr.x || car >= 0 || underRoof(p);
   if (landed || rel.y < -R) {
-    if (landed && !born && dr.v.w < 0.5 && near) {
+    if (landed && !born && dr.v.w < 0.5 && near && rf(fresh(i, 14u)) < ru.fall.w) {
       if (car >= 0) {
         let c = airU.cars[car];
         splash(p, v - c.v.xyz, d, 1.0, c.u.xyz, 2e-4, fresh(i, 9u));
@@ -152,11 +168,11 @@ fn fresh(i: u32, k: u32) -> u32 { return i * 0x9E3779B9u + u32(ru.sim.y) * 0x85E
       }
     }
     d = mpDiameter(fresh(i, 10u));
-    p = cam + vec3f((rf(fresh(i, 11u)) * 2.0 - 1.0) * R, R * (1.0 - 0.05 * rf(fresh(i, 13u))), (rf(fresh(i, 12u)) * 2.0 - 1.0) * R);
+    p = C + vec3f((rf(fresh(i, 11u)) * 2.0 - 1.0) * R, R * (1.0 - 0.05 * rf(fresh(i, 13u))), (rf(fresh(i, 12u)) * 2.0 - 1.0) * R);
     v = airAt(p) - vec3f(0.0, gunnKinzer(d * 1000.0), 0.0);
     born = true;
   }
-  if (born && (p.y < groundAt(p.xz).x || underRoof(p))) { p.y = cam.y + R; }
+  if (born && (p.y < groundAt(p.xz).x || underRoof(p))) { p.y = C.y + R; }
   let toCam = normalize(cam - p);
   drops[i] = Drop(vec4f(p, d), vec4f(v, select(0.0, 1.0, born)), vec4f(rainLight(p, toCam), 1.0));
 }`;
@@ -231,9 +247,12 @@ fn across(x: vec3f, d: vec3f) -> f32 { return length(x - d * dot(x, d)); }
   let dAcross = across(D, toCam);
   let peak = 0.5 * r * r / (sg * sg) / sqrt(1.0 + dAcross * dAcross * WIN * WIN / (sg * sg));
   // (the far box holds the near one: its drops take over where the near box's fade out, across its outer shell)
-  let m = max(abs(rel.x), max(abs(rel.y), abs(rel.z)));
+  let bn = abs(pc - boxAt(${R_NEAR.toFixed(1)}, ${SHIFT_NEAR.toFixed(2)}));
+  let mn = max(bn.x, max(bn.y, bn.z));
+  let bf = abs(pc - boxAt(${R_FAR.toFixed(1)}, ${SHIFT_FAR.toFixed(2)}));
+  let m = select(mn, max(bf.x, max(bf.y, bf.z)), far);
   var fade = smoothstep(0.5, 1.4, dist) * (1.0 - smoothstep(R * 0.72, R * 0.98, m));
-  if (far) { fade *= smoothstep(${R_NEAR.toFixed(1)} * 0.72, ${R_NEAR.toFixed(1)} * 0.98, m); }
+  if (far) { fade *= smoothstep(${R_NEAR.toFixed(1)} * 0.72, ${R_NEAR.toFixed(1)} * 0.98, mn); }
   let g = select(ru.gain.x, ru.gain.y, far) * fade;
   if (peak * g < 2e-3) { o.pos = vec4f(2.0, 2.0, 2.0, 1.0); return o; }
   let pm = a0 + axis * (span * 0.5 * (keep.x + keep.y));
@@ -291,7 +310,11 @@ fn across(x: vec3f, d: vec3f) -> f32 { return length(x - d * dot(x, d)); }
   let L = 0.85 * (0.6 * envL(vec3f(0.0, 1.0, 0.0)) + 0.4 * envL(ray)) + in.col;
   o.color = vec4f(hdr3(L * (a * view.preExp.x)), a);
   o.vel = vec4f(0.0);
-  o.mask = vec4f(sat(a * 2.0), 0.0, 0.0, 0.0);
+  // The streak already holds the eye's 40 ms of the drop's flight: the temporal resolve must not average it again
+  // over its history (a tenth of a second and more, which leaves of rain's fine grain only its mean). It has no motion
+  // vectors of its own, so it is reactive, and transparent content, in proportion to its contrast, not its cover:
+  // a streak covering a hundredth of a pixel against dark trees is plainly seen.
+  o.mask = vec4f(sat(a * 25.0), sat(a * 25.0), 0.0, 0.0);
   return o;
 }`;
 
@@ -343,7 +366,7 @@ class Rain {
   // (the road water film and the camera's velocity come from the particle system that runs this sim, fx)
   _upload(r, dt, fx) {
     const u = this.u, cv = fx.camVel, [cn, cf] = this._cap, nn = Math.ceil(cn * this.amount), nf = Math.ceil(cf * this.amount);
-    u[0] = 4.1 * Math.pow(Math.max(this.rate, 0.1), -0.21); u[1] = fx.film; u[2] = this.reset ? 1 : 0;
+    u[0] = 4.1 * Math.pow(Math.max(this.rate, 0.1), -0.21); u[1] = fx.film; u[2] = this.reset ? 1 : 0; u[3] = Math.min(1, SPLASH_DROPS / cn);
     u[4] = cv[0]; u[5] = cv[1]; u[6] = cv[2]; u[7] = this._focus(r);
     u.set(this.cabin, 8);
     u[32] = dt; u[33] = ++this.frame; u[34] = nn; u[35] = nf;

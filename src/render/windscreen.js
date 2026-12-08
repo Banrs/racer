@@ -29,7 +29,7 @@ const TILE_X = 48, TILE_Y = 36, MAX_TILE = 12;
 const TRAIL_W = 512, TRAIL_H = 512;
 
 // Visor / chase-cam lens continuous drop pool & acceleration grid
-const LENS_DROPS = 256;
+const LENS_DROPS = 512;
 const LENS_TX = 32, LENS_TY = 18, LENS_MAX_TILE = 10;
 const LENS_TW = 256, LENS_TH = 144;
 
@@ -99,13 +99,15 @@ fn paneAirflow(uv: vec2f, speed: f32, mode: f32, gust: vec2f, time: f32) -> vec2
     let turb = (vec2f(wNoise(uv * 5.0 + vec2f(time * 1.4, -time * 2.3)), wNoise(uv * 5.0 + vec2f(-time * 1.8, time * 1.1))) - 0.5) * (0.14 * speed);
     return vec2f(vx, vy) + gust * speed + turb;
   }
-  // Helmet visor or camera lens: radial shedding from stagnation center
+  // Helmet visor or camera lens: radial shedding from stagnation center. A camera's window is the face of its pod,
+  // turned into the wind: the air over it is the stagnation flow, nothing at its middle and well under the car's speed
+  // at its rim (about half, as over the face of a blunt body); a helmet sits in the cockpit's wake, at about two thirds.
   let stag = select(vec2f(0.5, 0.5), vec2f(0.5, 0.38), mode < 1.5);
   let d = (uv - stag) * vec2f(max(U.gust.z, 1.0), 1.0);
   let dist = length(d) + 1e-4;
   let radial = d / dist;
-  let k = select(0.75, 0.95, mode < 1.5) * smoothstep(0.03, 0.65, dist);
-  return radial * (speed * k) + gust * (speed * 0.35);
+  let k = select(0.5, 0.65, mode < 1.5) * smoothstep(0.03, 0.65, dist);
+  return radial * (speed * k) + gust * (speed * 0.2);
 }
 // Segment distance from point p to segment a..b (in normalized UV, aspect-scaled to metres)
 fn segDistM(p: vec2f, a: vec2f, b: vec2f, span: vec2f) -> vec2f {
@@ -230,7 +232,7 @@ ${WGSL_GLASS}
       // On SF-26 visor (mode 1), keep lower steering-wheel HUD area cleaner; on chase lens (mode 2), favor outer margins
       if (mode > 1.5) {
         let ang = wRnd(i, salt + 4u) * TAU;
-        let rad = mix(0.28, 0.62, sqrt(wRnd(i, salt + 5u)));
+        let rad = mix(0.12, 0.64, sqrt(wRnd(i, salt + 5u)));
         u = 0.5 + cos(ang) * rad; v = 0.5 + sin(ang) * rad;
       } else if (mode > 0.5) {
         v = mix(0.28, 0.98, pow(v, 0.78));
@@ -255,13 +257,14 @@ ${WGSL_GLASS}
     let intensity = rain * 0.85 + spray * 1.15;
     // Speed sweeps more drops onto the windscreen/visor
     let speedBoost = 1.0 + clamp(speed / 45.0, 0.0, 1.6);
-    let spawnRate = intensity * speedBoost * select(0.6, select(0.75, 0.36, mode > 1.5), mode > 0.5);
+    // (a camera's window faces the rain it drives into: at speed it sweeps up drops across its whole face)
+    let spawnRate = intensity * speedBoost * select(0.6, select(0.75, 0.8, mode > 1.5), mode > 0.5);
     if (wRnd(i, salt + 11u) < spawnRate * dt) {
       var u = wRnd(i, salt + 12u);
       var v = wRnd(i, salt + 13u);
       if (mode > 1.5) {
         let ang = wRnd(i, salt + 14u) * TAU;
-        let rad = mix(0.28, 0.64, sqrt(wRnd(i, salt + 15u)));
+        let rad = mix(0.12, 0.66, sqrt(wRnd(i, salt + 15u)));
         u = 0.5 + cos(ang) * rad; v = 0.5 + sin(ang) * rad;
       } else if (mode > 0.5) {
         v = mix(0.28, 0.98, pow(v, 0.78));
@@ -356,7 +359,8 @@ ${WGSL_GLASS}
     // It runs at the speed where the rest of the force is spent in the viscous wedge at its rim:
     // (a - a_hold) m = k mu r v, with m = rho 2/3 pi r^3 and k about 100: 1 mm bead at 300 km/h of air, 3.5 m/s
     let excess = fMag - pinAccel;
-    let runSpd = min(excess * 20940.0 * r * r, select(6.0, 2.5, mode > 0.5));
+    // (on a lens or a visor a few centimetres across, a drop that runs is gone in a few hundredths of a second)
+    let runSpd = min(excess * 20940.0 * r * r, select(6.0, 0.6, mode > 0.5));
     var dir = accelM / max(fMag, 1e-6);
     // Organic meandering wobble along surface micro-roughness + bias toward pre-wetted rivulet paths
     let wob = (wNoise(pos * 18.0 + vec2f(seed * 31.0, age * 0.4)) - 0.5) * 0.55;
@@ -437,10 +441,12 @@ ${WGSL_GLASS}
   // Rivulets dry smoothly in ~0.75-1.35 s
   var riv = prev.r * exp(-dt / mix(0.75, 1.35, clamp(U.sim.z + U.sim.w, 0.0, 1.0)));
   // The haze: the mist of the spray ahead lands on the glass as fast as the car sweeps it up (a veil within a second
-  // or two in a car's plume), and the rain at speed adds its shattered drops; in dry air it evaporates in tens of seconds
-  let dep = (U.sim.w * 2.2 + U.sim.z * 0.35 * clamp(U.sim.y / 40.0, 0.0, 2.0)) * dt;
-  var haze = prev.g + (0.8 - prev.g) * (1.0 - exp(-dep));
-  if (U.sim.z + U.sim.w < 0.02) { haze *= exp(-dt / 20.0); }
+  // or two in a car's plume), and the rain at speed adds its shattered drops. It goes again as fast as the air over
+  // the glass dries it (droplets of tens of microns, in a wind of tens of metres a second: seconds, Ranz & Marshall)
+  // and the larger drops landing on it gather it up: out of the plume it clears in a few seconds, not at the blade
+  let dep = (U.sim.w * 2.2 + U.sim.z * 0.15 * clamp(U.sim.y / 40.0, 0.0, 2.0)) * dt;
+  var haze = prev.g + (0.55 - prev.g) * (1.0 - exp(-dep));
+  haze *= exp(-dt * (0.12 + 0.25 * clamp(U.sim.y / 40.0, 0.0, 2.0) + 0.15 * U.sim.z));
   let fill = (U.sim.z * 0.85 + U.sim.w * 1.15) * (1.0 + clamp(U.sim.y / 30.0, 0.0, 2.0)) * 0.32;
   var acc = prev.b + (1.0 - prev.b) * (1.0 - exp(-dt * fill));
   var edge = prev.a * exp(-dt * (0.4 + U.sim.y / 60.0));
@@ -666,7 +672,7 @@ fn bladeBow(uv: vec2f) -> vec3f {
 
   // The haze where nothing larger stands: a veil of droplets too fine to see one by one (the blade leaves the glass
   // clean behind it: a good blade leaves no film to speak of, and no streaks)
-  let hazeMask = haze * 0.5 * (1.0 - waterMask);
+  let hazeMask = haze * 0.4 * (1.0 - waterMask);
   // (env.z fades the water out with the wet timer; the haze's share of the colour is taken before the fade)
   let cover = sat(waterMask + hazeMask) * edgeAA;
   let totalAlpha = cover * U.env.z;

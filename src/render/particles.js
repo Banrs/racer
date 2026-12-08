@@ -255,11 +255,15 @@ fn rnd3(i: u32, k: u32) -> vec3f { return vec3f(rnd(i, k), rnd(i, k + 1u), rnd(i
         share = 0.40 / 0.30;
         let side = select(-1.0, 1.0, r.y < 0.5);
         q.p = vec4f(e.p.xyz + f * (0.12 + 0.15 * r.z) + rt * side * (0.5 * w + 0.03) + up * 0.03, 0.0);
-        q.v = vec4f(e.v.xyz * (0.25 + 0.3 * rnd(s, 5u)) + normalize(rt * side * 0.8 + up * 0.35) * U * (0.12 + 0.2 * rnd(s, 6u)), 0.0);
+        q.v = vec4f(e.v.xyz * (0.25 + 0.3 * rnd(s, 5u)) + normalize(rt * side * 0.9 + up * 0.2) * U * (0.12 + 0.2 * rnd(s, 6u)), 0.0);
       } else {
         d = clamp(lognorm(s + 11u, 0.9e-3, 0.5), 0.25e-3, 3.8e-3);
         share = 0.60 / 0.70;
-        let ph = radians(18.0 + 36.0 * r.y);
+        // Water carried in the tread is thrown out of the grooves by the wheel's own spin, a U^2 / R of a thousand g
+        // and more: it clears a groove of depth g in sqrt(2 g R) / U, by when the tread has turned sqrt(2 g / R)
+        // past the contact patch at any speed: 8.5 degrees for a 4 mm groove on a 0.36 m tyre. It leaves along the
+        // tangent there, so most of it goes out low and flat behind the tyre and little is carried further round
+        let ph = min(-sqrt(0.008 / R) * log(max(r.y, 1e-3)), 1.3);
         q.p = vec4f(hub + R * (-f * sin(ph) - up * cos(ph)) + rt * (r.z - 0.5) * w, 0.0);
         q.v = vec4f(e.v.xyz + U * (-f * cos(ph) + up * sin(ph)) + rt * (rnd(s, 5u) - 0.5) * 0.1 * U, 0.0);
       }
@@ -272,7 +276,7 @@ fn rnd3(i: u32, k: u32) -> vec3f { return vec3f(rnd(i, k), rnd(i, k + 1u), rnd(i
       let d = clamp(lognorm(s + 11u, 0.45e-3, 0.55), 0.18e-3, 2.2e-3);
       let fr = 0.3 + 0.22 * r.x;
       q.p = vec4f(e.p.xyz + rt * (2.0 * r.y - 1.0) * hw + up * (0.14 * r.z), d);
-      q.v = vec4f(e.v.xyz * fr + up * (0.31 * fr * U * (0.8 + 0.4 * rnd(s, 5u))) + rt * (rnd(s, 6u) - 0.5) * 2.2, 0.0);
+      q.v = vec4f(e.v.xyz * fr + up * ((1.0 - fr) * U * tan(0.297 * (0.25 + 0.75 * r.z))) + rt * (rnd(s, 6u) - 0.5) * 2.2, 0.0);
       q.a = vec4f(1.0, 3.2, vol / (0.5236 * d * d * d), q.a.w);
     }
     case 3u: {
@@ -322,25 +326,59 @@ fn rnd3(i: u32, k: u32) -> vec3f { return vec3f(rnd(i, k), rnd(i, k + 1u), rnd(i
     case 10u, 11u, 12u, 13u, 14u: {
       // Volumetric spray mist (10), coarse tyre roostertail (11), tyre smoke (12), gravel dust (13), soil dust (14)
       // e.a.w = half-width, e.b.w = height, e.c.w = optical density weight, e.h.x = base radius, e.h.y = life, e.h.z = back
-      let hw = e.a.w; let ht = e.b.w; let back = e.h.z;
+      // e.h.w = how the water leaves: 0 a still box, 1 off a tyre's tread, 2 out of the diffuser
+      let hw = e.a.w; let ht = e.b.w; let back = e.h.z; let mode = e.h.w;
+      let water = ek == 10u || ek == 11u;
       let sweep = pu.sim.x * rnd(s, 4u);
-      var pt = e.p.xyz - e.v.xyz * sweep + rt * ((2.0 * r.x - 1.0) * hw) + up * (0.08 + ht * r.y) - f * (back * r.z);
+      var hy = 0.08 + ht * r.y;
+      var ph = 0.0;
+      if (water && mode > 0.5 && mode < 1.5) {
+        // Off the tread the spray is a flat fan along the tyre's tangents (see kind 1): at a distance behind the
+        // contact patch it stands as high as its tangent has climbed, not as high as the tyre
+        ph = min(-0.15 * log(max(r.y, 1e-3)), 1.2);
+        hy = min(0.04 + back * r.z * tan(ph), ht);
+      }
+      // (the sheets a tyre throws out to its sides break into mist too: its spray starts a quarter of a metre
+      // wider than the tread on either side)
+      let hwS = hw + select(0.0, 0.25, water && mode > 0.5 && mode < 1.5);
+      var pt = e.p.xyz - e.v.xyz * sweep + rt * ((2.0 * r.x - 1.0) * hwS) + up * hy - f * (back * r.z);
       // Push out behind bodywork if spawned inside closed wheel arches
       var lq: vec3f;
       let hit = carHit(pt, &lq);
       if (hit >= 0) { pt -= airU.cars[hit].f.xyz * (airU.cars[hit].r.w - lq.z + 0.25); }
-      let rad0 = e.h.x * (0.75 + 0.55 * rnd(s, 5u));
+      var rad0 = e.h.x * (0.75 + 0.55 * rnd(s, 5u));
+      // The puffs stand for a continuous sheet of spray, and a handful a frame only read as one where several lie
+      // over each other, each of them thin: one that would start with an optical depth over 0.45 is drawn as
+      // wide as brings it down to that (its water is what it was, so the sheet is as dense to look through), where
+      // a few small ones at 40 per cent each showed as separate lumps
+      if (water) { rad0 = max(rad0, sqrt(e.c.w / (0.865 * 0.45))); }
       let life = e.h.y * (0.72 + 0.56 * rnd(s, 6u));
-      let liftV = select(select(0.32, 0.16, ek == 10u), 0.42, ek == 11u);
-      let backFrac = select(select(0.38, 0.28, ek == 10u), 0.52, ek == 11u);
-      let initV = e.v.xyz * backFrac + up * (U * liftV * (0.45 + 0.7 * rnd(s, 7u)) + select(0.0, 0.9, ek == 12u))
-                + rt * ((rnd(s, 8u) - 0.5) * max(U * 0.12, 1.5));
+      var initV: vec3f;
+      if (water) {
+        // A puff of spray starts with what threw it and no more, and from there the air has it (step): the drops'
+        // own drag stops the coarse ones within a metre and the mist within centimetres, and it is the diffuser's
+        // upwash and the wing's vortex pair that lift the plume behind the car
+        if (hit >= 0 || mode < 0.5) {
+          initV = e.v.xyz * 0.5;                                     // shed inside an arch, or squeezed from a locked tyre
+        } else if (mode < 1.5) {
+          let drop = e.v.xyz + U * (-f * cos(ph) + up * sin(ph));     // the tread's own velocity where the water left it
+          initV = select(mix(e.v.xyz * 0.4, drop, 0.3), drop, ek == 11u);
+        } else {
+          // the floor's air leaves at about 0.7 U past the car, flat at the road and at the ramp's 17 degrees under it
+          let fr = 0.3 + 0.2 * rnd(s, 7u);
+          initV = e.v.xyz * fr + up * ((1.0 - fr) * U * tan(0.297 * r.y));
+        }
+        initV += rt * ((rnd(s, 8u) - 0.5) * 0.1 * U);
+      } else {
+        initV = e.v.xyz * 0.38 + up * (U * 0.32 * (0.45 + 0.7 * rnd(s, 7u)) + select(0.0, 0.9, ek == 12u))
+              + rt * ((rnd(s, 8u) - 0.5) * max(U * 0.12, 1.5));
+      }
       q.p = vec4f(pt, rad0);
       q.v = vec4f(initV, 0.0);
       // q.a: x = kind, y = life, z = peak opacity, w = random spin/texture seed
       q.a = vec4f(f32(ek), life, e.c.w, q.a.w);
       // q.b: xyz = eddy velocity, w = eddy timer (and initial spin rate in sign/frac)
-      q.b = vec4f(vec3f(gauss2(s + 19u), gauss2(s + 23u).x) * (0.8 + 0.04 * U), 0.15 + 0.25 * rnd(s, 10u));
+      q.b = vec4f(vec3f(gauss2(s + 19u), gauss2(s + 23u).x) * (0.4 + 0.03 * U), 0.03 + 0.05 * rnd(s, 10u));
     }
     default: { return; }
   }
@@ -382,22 +420,35 @@ fn pushDraw(p: vec3f, w: f32, vel: vec3f, kind: f32, col: vec3f, op: f32, n: vec
     // Turbulent eddy dispersion driven by local wake velocity excess
     q.b.w -= dt;
     if (q.b.w <= 0.0) {
+      // the wake's turbulence: 18 per cent of its velocity excess, in eddies 0.35 m across that live one turnover
+      // (a diffusivity of sigma * 0.35 m, which spreads a plume about as fast as the wake itself widens), over the
+      // still air's 0.4 m/s
       let wakeMag = length(ua - wind);
-      let sg = 0.35 * wakeMag + 0.65;
-      q.b = vec4f(vec3f(gauss2(seed), gauss2(seed + 3u).x) * sg, clamp(0.45 / sg, 0.06, 0.7));
+      let sg = 0.18 * wakeMag + 0.4;
+      q.b = vec4f(vec3f(gauss2(seed), gauss2(seed + 3u).x) * sg, clamp(0.35 / sg, 0.04, 0.9));
     }
     let wallDamp = sat((p.y - gr.x) / 0.8);
-    let targetU = ua + q.b.xyz * vec3f(1.0, wallDamp, 1.0);
-    // Coarse roostertail (11) has more inertia & settles faster; fine mist (10) & smoke (12) follow the vortices closely
-    let relax = select(select(3.6, 5.5, kind == 10u || kind == 12u), 2.2, kind == 11u);
-    let settle = select(select(-0.18, -0.05, kind == 10u), -1.15, kind == 11u);
     let buoy = select(0.0, 1.35 * (1.0 - frac), kind == 12u);
-    v = mix(v, targetU + vec3f(0.0, settle + buoy, 0.0), 1.0 - exp(-dt * relax));
+    // (over the road the wake's eddies are flattened: its gusts along the ground run about a third stronger than
+    // those up and down, as in any flow beside a wall, so a plume spreads wider than it does tall)
+    let targetU = ua + q.b.xyz * vec3f(1.35, wallDamp, 1.35) + vec3f(0.0, buoy, 0.0);
+    // A puff is air carrying its drops or grains, and moves as they do in that air: under their own drag and
+    // weight. 40 um mist answers in 5 ms and falls at 5 cm/s, so it goes wherever the wake goes; a 250 um drop of
+    // the roostertail carries about a metre at 250 km/h before the air has it, and falls at 1 m/s; smoke is the air
+    var dP = 40.0e-6; var rhoP = RHO_W;
+    if (kind == 11u) { dP = 250.0e-6; } else if (kind == 12u) { dP = 2.0e-6; } else if (kind >= 13u) { dP = 50.0e-6; rhoP = 2650.0; }
+    v = dragStep(v, targetU, dragTau(dP, rhoP, length(v - targetU), 1.0), dt, GRAV);
     p += v * dt;
     // Grow puff radius over lifetime, capped physically so plumes never turn into giant milky screen walls
     let growRate = select(select(0.68, 0.82, kind == 10u), 0.48, kind == 11u);
-    let maxRad = select(select(2.2, 1.85, kind == 10u), 1.15, kind == 11u);
-    let rad = min(q.p.w + dt * growRate * (1.0 + 0.025 * length(ua - wind)) / (1.0 + q.p.w * 0.65), maxRad);
+    let maxRad = select(select(2.2, 2.4, kind == 10u), 1.5, kind == 11u);
+    var grow = growRate * (1.0 + 0.025 * length(ua - wind)) / (1.0 + q.p.w * 0.65);
+    // The turbulence that carries the puffs of spray apart (the eddies above) spreads each of them too, at about
+    // half its diffusivity over the puff's own radius: metres a second in the near wake, next to nothing in still
+    // air. Without it the plume was a scatter of small discs through a cone three metres wide, where the real one
+    // is a single even fog
+    if (kind <= 11u) { grow = max(grow, 0.5 * (0.18 * length(ua - wind) + 0.4) * 0.35 / max(q.p.w, 0.2)); }
+    let rad = min(q.p.w + dt * grow, maxRad);
     // Keep puffs skimming cleanly above the road surface (never sinking underneath asphalt)
     let floorY = gr.x + rad * 0.25;
     if (p.y < floorY) {
@@ -412,8 +463,20 @@ fn pushDraw(p: vec3f, w: f32, vel: vec3f, kind: f32, col: vec3f, op: f32, n: vec
     let behind = dot(-tc, view.camFwd.xyz) < -0.15;
     if (dist > 240.0 || (behind && (pu.n.w < 0.5 || dist > 120.0))) { return; }
     // Smooth fade-in and inverse-area optical dilution as the puff expands (prevents milky wall washout!)
-    let env = smoothstep(0.0, 0.08, frac) * (1.0 - smoothstep(0.24, 1.0, frac));
-    let op = clamp(q.a.z * env / (1.0 + frac * 3.8), 0.0, 0.38);
+    // (it fades in over a twentieth of a second, not over a share of its life: at 8 per cent of a dust puff's 2.2 s
+    // the puff was 0.18 s old before it showed, and at racing speed the car that raised it, and the chase camera
+    // six metres behind, had left it nine metres back: a car on the grass at 170 km/h trailed nothing one could see)
+    let env = smoothstep(0.0, 0.05 / max(q.a.y, 0.05), frac) * (1.0 - smoothstep(0.24, 1.0, frac));
+    var op = clamp(q.a.z * env / (1.0 + frac * 3.8), 0.0, 0.38);
+    if (kind <= 11u) {
+      // A puff of spray carries a cross-section of water, q.a.z (m^2: 3 V / d for a volume V of drops d across, which
+      // put out twice their own shadow), and is as opaque as that cross-section over its own disc makes it. The
+      // disc as it is drawn, (1 - r^2)^2.15 under the billow and cut at the rim, covers 0.865 rad^2 at full
+      // strength, so the core's optical depth is q.a.z / (0.865 rad^2): dense where the puff is young and small,
+      // behind the tyre and the diffuser, and thinning as the square of its width, with the same water in the
+      // line of sight whatever the puffs have grown to
+      op = min((1.0 - exp(-q.a.z / (0.865 * rad * rad))) * env, 0.38);
+    }
     if (op < 0.004) { return; }
 
     // Species-specific Mie scattering: Sun (shadowed) + Sky/Ground ambient + Floodlights + Red Rain/Brake Lights
@@ -451,6 +514,15 @@ fn pushDraw(p: vec3f, w: f32, vel: vec3f, kind: f32, col: vec3f, op: f32, n: vec
     case 1u: {
       var d = q.p.w; var n = q.a.z;
       let ur = length(v - uf);
+      // A drop the air tears at with a Weber number over 12 does not survive: it bags and bursts into ones that do,
+      // in about 5 (d / u) sqrt(rho_w / rho_a) (Pilch and Erdman). So nothing leaves a tyre at 70 m/s as a 2 mm drop
+      // and flies off over the catch fence: it is a quarter-millimetre mist within a few hand-widths
+      let dWe = 12.0 * SIG_W / (RHO_A * max(ur * ur, 1.0));
+      if (d > dWe) {
+        let dn = mix(d, dWe, 1.0 - exp(-dt * ur / (5.0 * d * 28.9)));
+        n *= d * d * d / (dn * dn * dn);
+        d = dn;
+      }
       let tau = dragTau(d, RHO_W, ur, dropShape(d));
       v = dragStep(v, uf, tau, dt, GRAV);
       let ur2 = length(v - uf);
@@ -695,6 +767,7 @@ ${WGSL_CABIN('pu')}
         rtAxis = normalize(cross(upAxis, toCam));
         ry = rad * (1.0 + min(vl * 0.025, 0.85));
         rx = rad * 0.85;
+        puffA *= rad * rad / (rx * ry);
       }
     } else {
       // Gentle per-puff rotation so no two billows look alike
@@ -749,14 +822,15 @@ ${WGSL_CABIN('pu')}
 }
 
 // Sculpted 2-octave procedural billow density for turbulent spray/smoke/dust puffs
-fn puffDensity(uv: vec2f, seed: f32, frac: f32) -> f32 {
+fn puffDensity(uv: vec2f, seed: f32, frac: f32, water: bool) -> f32 {
   let r2 = dot(uv, uv);
   if (r2 >= 1.0) { return 0.0; }
   let base = pow(1.0 - r2, 2.15);
   let p = uv * 3.0 + vec2f(seed * 23.7, seed * 41.3 - frac * 1.6);
   let n1 = vnoise2(p);
   let n2 = vnoise2(p * 2.25 + vec2f(7.3, -4.1));
-  let billow = mix(0.42, 1.32, n1 * 0.62 + n2 * 0.38);
+  // (smoke and dust billow, in lumps from 0.42 to 1.32 of the mean; mist is finer and far more even, 0.7 to 1.04)
+  let billow = mix(select(0.42, 0.7, water), select(1.32, 1.04, water), n1 * 0.62 + n2 * 0.38);
   return sat(base * billow);
 }
 
@@ -781,7 +855,7 @@ fn shadeFx(in: VOut) -> FOut {
     // (the rim of a puff, under a fiftieth of its core, is cut before the noise and the depth read are paid for)
     let r2 = dot(in.uv, in.uv);
     if (r2 >= 0.84 || in.col.a * pow(1.0 - r2, 2.15) * 1.32 <= 0.004) { discard; }
-    let dens = puffDensity(in.uv, in.mv.x, in.mv.y);
+    let dens = puffDensity(in.uv, in.mv.x, in.mv.y, kind < 11.5);
     if (dens <= 0.005) { discard; }
     let rad = in.mv.w;
     // Soft depth intersection against scene geometry so puffs never slice sharply through asphalt or cars
@@ -939,7 +1013,7 @@ class Particles {
     this.idle = true;
   }
 
-  _e(kind, count, x, y, z, vx, vy, vz, a0, a1, a2, a3, b0, b1, b2, b3, c0, c1, c2, c3, h0 = 0, h1 = 0, h2 = 0) {
+  _e(kind, count, x, y, z, vx, vy, vz, a0, a1, a2, a3, b0, b1, b2, b3, c0, c1, c2, c3, h0 = 0, h1 = 0, h2 = 0, h3 = 0) {
     if (count <= 0 || this.ne >= MAXE - 1) return;
     const o = this.ne * EMF, e = this.em;
     e[o] = x; e[o + 1] = y; e[o + 2] = z; e[o + 3] = kind;
@@ -947,7 +1021,7 @@ class Particles {
     e[o + 8] = a0; e[o + 9] = a1; e[o + 10] = a2; e[o + 11] = a3;
     e[o + 12] = b0; e[o + 13] = b1; e[o + 14] = b2; e[o + 15] = b3;
     e[o + 16] = c0; e[o + 17] = c1; e[o + 18] = c2; e[o + 19] = c3;
-    e[o + 20] = h0; e[o + 21] = h1; e[o + 22] = h2; e[o + 23] = 0;
+    e[o + 20] = h0; e[o + 21] = h1; e[o + 22] = h2; e[o + 23] = h3;
     this.ne++; this.spawn += count;
     this.live = Math.max(this.live, MAX_LIFE + 0.5);
   }
@@ -965,21 +1039,22 @@ class Particles {
     if (n) this._e(3, n, x, y, z, vx, vy, vz, f[0], f[1], f[2], 0, u[0], u[1], u[2], 0, r[0], r[1], r[2], vol / n);
   }
   // Volumetric spray mist, roostertails, tyre smoke, gravel/soil dust (compatible with game.js signature!)
-  media(x, y, z, vx, vy, vz, f, u, r, hw, ht, back, q, count) {
+  // mode: how water leaves the source (0 a still box, 1 off a tyre's tread, 2 out of the diffuser)
+  media(x, y, z, vx, vy, vz, f, u, r, hw, ht, back, q, count, mode = 0) {
     if (count <= 0) return;
     const sc = this._tierScale;
     const qFine = q[0] || 0, qCoarse = q[1] || 0, qSmoke = q[2] || 0, qDustL = q[3] || 0, qDustD = q[4] || 0;
     // Fine mist plume (wispy rising wake plume — avoids milky whiteout while keeping atmosphere & rain-light glow)
     if (qFine > 1e-4) {
       const n = Math.max(1, Math.round(count * 0.40 * sc));
-      const op = Math.min(0.20, 0.035 + qFine * 1.15);
-      this._e(10, n, x, y, z, vx, vy, vz, f[0], f[1], f[2], hw + 0.10, u[0], u[1], u[2], ht + 0.10, r[0], r[1], r[2], op, 0.34, 1.35, back);
+      const op = qFine / n;                                 // the cross-section each puff carries (m^2)
+      this._e(10, n, x, y, z, vx, vy, vz, f[0], f[1], f[2], hw + 0.10, u[0], u[1], u[2], ht + 0.10, r[0], r[1], r[2], op, 0.34, 1.35, back, mode);
     }
     // Coarse roaring tyre spray roostertail (sculpted, velocity-stretched, hugs road & rear wheel wake)
     if (qCoarse > 1e-4) {
       const n = Math.max(1, Math.round(count * 0.42 * sc));
-      const op = Math.min(0.32, 0.06 + qCoarse * 1.35);
-      this._e(11, n, x, y, z, vx, vy, vz, f[0], f[1], f[2], hw + 0.04, u[0], u[1], u[2], ht * 0.78, r[0], r[1], r[2], op, 0.22, 0.58, back * 0.75);
+      const op = qCoarse / n;
+      this._e(11, n, x, y, z, vx, vy, vz, f[0], f[1], f[2], hw + 0.04, u[0], u[1], u[2], ht * 0.78, r[0], r[1], r[2], op, 0.22, 0.58, back * 0.75, mode);
     }
     // Tyre smoke
     if (qSmoke > 1e-4) {
@@ -1018,7 +1093,7 @@ class Particles {
     const kind = qS > qW && qS >= qL && qS >= qD ? 12 : qL > qW && qL >= qD ? 13 : qD > qW ? 14 : 10;
     const n = Math.max(1, Math.round(2 * this._tierScale));
     const vx = (x1 - x0) * 15, vy = (y1 - y0) * 15, vz = (z1 - z0) * 15;
-    const op = Math.min(0.14, 0.03 + tot * 0.25);
+    const op = kind === 10 ? tot / n : Math.min(0.14, 0.03 + tot * 0.25);
     this._e(kind, n, x1, y1 - 0.8, z1, vx, vy, vz, 0, 0, 1, sl * 0.55, 0, 1, 0, sy * 0.6, 1, 0, 0, op, 0.95, 1.8, 1.2);
   }
 

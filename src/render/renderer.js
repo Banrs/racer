@@ -508,6 +508,7 @@ class Renderer {
     // the previous frame's motion vectors (velocity history) were measured over its own dt: frame times vary, and the
     // temporal passes compare them with this frame's after rescaling (or a whole wet road reads as disoccluded)
     vd[V.prevDt] = this._prevDt || Math.max(dt, 1e-4); this._prevDt = Math.max(dt, 1e-4);
+    vd[V.prevDt + 1] = this.flag || 0;      // the marshal posts' light panels (static.js SM.LAMP): 0 green, 1 yellow
 
     let enc = d.createCommandEncoder();
     this._prof = null;

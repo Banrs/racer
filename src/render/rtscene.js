@@ -332,7 +332,11 @@ fn rtBox(ro: vec3f, inv: vec3f, bmin: vec3f, bmax: vec3f, tMax: f32) -> f32 {
 }`;
 // any = true: an occlusion test. It returns the first hit it meets (not the nearest), which answers "is anything in
 // the way" exactly while skipping the rest of the walk.
-const rtTraceWgsl = (name, buf, any = false) => /* wgsl */`
+// exitWithin (m): back faces nearer than this are passed through. A ray that starts on a car's drawn surface is
+// traced against the car's reduced mesh, which lies a centimetre or two off the drawn one: where it lies outside,
+// the ray starts inside it and its first hit is the inside of the very panel it left, at once. Which pixels do
+// depends on the sub-pixel jitter, so the paint's reflection changed pattern from frame to frame.
+const rtTraceWgsl = (name, buf, any = false, exitWithin = 0) => /* wgsl */`
 fn ${name}(ro: vec3f, rd: vec3f, tMax: f32, root: u32, triBase: u32) -> RtHit {
   var hit = RtHit(tMax, -1, 0.0, 0.0);
   let inv = rtInv(rd);
@@ -356,7 +360,7 @@ fn ${name}(ro: vec3f, rd: vec3f, tMax: f32, root: u32, triBase: u32) -> RtHit {
         let qv = cross(tv, e1); let v = dot(rd, qv) * idet;
         if (v < 0.0 || u + v > 1.0) { continue; }
         let t = dot(e2, qv) * idet;
-        if (t > 1e-4 && t < hit.t) { hit = RtHit(t, i32(lf + i), u, v);${any ? ' return hit;' : ''} }
+        if (t > 1e-4 && t < hit.t${exitWithin > 0 ? ` && (det > 0.0 || t > ${exitWithin.toFixed(3)})` : ''}) { hit = RtHit(t, i32(lf + i), u, v);${any ? ' return hit;' : ''} }
       }
       var found = false;
       while (sp > 0) {

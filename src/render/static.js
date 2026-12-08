@@ -366,6 +366,14 @@ fn standSeat(u: f32, tint: vec3f) -> vec3f {
   } else if (m == ${SM.LAMP}) {
     s.albedo = tint; s.roughness = 0.4;
     s.emissive = uv.x * mix(dusk, 1.0, step(0.5, uv.y));
+    if (uv.y > 1.5) {
+      // a marshal post's light panel (uv.y = 2): green on a clear track, flashing yellow at about 3 Hz while a car
+      // is stopped on the circuit (view.prevDt.y: game.js), at a third of its daylight output after dark, as the
+      // panels' own light sensors set them
+      let yellow = view.prevDt.y > 0.5;
+      s.albedo = select(vec3f(0.03, 1.0, 0.16), vec3f(1.0, 0.62, 0.02), yellow);
+      s.emissive = uv.x * mix(1.0, 0.3, dusk) * select(1.0, step(0.5, fract(view.camPos.w * 3.0)), yellow);
+    }
   } else if (m == ${SM.SIGN}) {
     let signC = textureSampleGrad(signTex, sampAniso, uv, gx, gy);
     s.albedo = signC.rgb * tint; s.roughness = 0.35;
@@ -497,7 +505,8 @@ fn standSeat(u: f32, tint: vec3f) -> vec3f {
     let round = smoothstep(0.14, 0.02, jx) * res;                          // the rounded edge of a module turns from the light
     let strap = sat(smoothstep(0.04 + fwu.y, 0.022, abs(uv.y - 0.3)) + smoothstep(0.04 + fwu.y, 0.022, abs(uv.y - 0.72))) * smoothstep(0.2, 0.05, fwu.y);
     var c = tint * (0.96 + 0.06 * nz.r);
-    c *= (1.0 - 0.75 * joint) * (1.0 - 0.3 * strap) * (1.0 - 0.12 * round);
+    // (the straps: black webbing in its channel)
+    c = mix(c, vec3f(0.02, 0.02, 0.022), 0.85 * strap) * (1.0 - 0.75 * joint) * (1.0 - 0.12 * round);
     s.albedo = c; s.roughness = 0.4 + 0.1 * nz3.b;
     s.ao = (1.0 - 0.5 * joint) * (1.0 - 0.25 * strap);
   } else if (m == ${SM.RAIL}) {

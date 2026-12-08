@@ -10,6 +10,7 @@ import { WGSL_ATMO, WGSL_SUN_AT, WGSL_SKY_RAD } from './atmosphere.js';
 import { WGSL_FAR_U, WGSL_TERRAIN_SUN } from './farfield.js';
 import { WGSL_LIGHTS_CORE } from './lights.js';
 import { WGSL_CLOUD_U, WGSL_CLOUD_SHADOW, WGSL_HAZE_SIGMA } from './clouds.js';
+import { REAR_LAMPS } from './particles.js';
 
 const WGSL_VOL_U = /* wgsl */`
 struct VolU {
@@ -30,6 +31,14 @@ fn volumetricAt(uv: vec2f, z: f32) -> vec4f {
   let v = textureSampleLevel(volTex, lin, vec3f(uv, w), 0.0);
   // fade in over the first slice (the grid starts at the near distance)
   return mix(vec4f(0.0, 0.0, 0.0, 1.0), v, sat(s * vu.grid.z));
+}`;
+
+// The spray, smoke and dust the particles splat into their grid (particles.js, SPLAT_CS): what lights them beyond the
+// haze's own lights, the rear lamps of the nearest cars (the red rain lights glowing in the plume behind each car)
+const WGSL_SPRAY_U = /* wgsl */`
+struct SprayU {
+  info: vec4f,     // x rear lamps, y 1 when the grid holds this frame's puffs
+  lamp: array<vec4f, ${REAR_LAMPS * 3}>,   // per lamp: position, colour (cd), axis
 }`;
 
 const INJECT_CS = /* wgsl */`
@@ -61,6 +70,10 @@ ${WGSL_SHADOW_U}
 @group(0) @binding(19) var transTex: texture_2d<f32>;
 @group(0) @binding(20) var irrCube: texture_cube<f32>;
 @group(0) @binding(21) var skyTex: texture_2d<f32>;
+${WGSL_SPRAY_U}
+@group(0) @binding(22) var sprayTex: texture_3d<f32>;
+@group(0) @binding(23) var sprayOut: texture_storage_3d<rgba16float, write>;
+@group(0) @binding(24) var<uniform> su: SprayU;
 ${WGSL_VIEW_RAY}
 ${WGSL_SHADOW_TAP}
 ${WGSL_FAR_U}
@@ -84,6 +97,62 @@ fn addLamp(l: Light, p: vec3f, rd: vec3f, scale: f32) -> vec3f {
   let e = lightIrradiance(l, d3, dot(d3, d3), 1.0);
   if (all(e <= vec3f(0.0))) { return vec3f(0.0); }
   return e * (scale * lampPhase(normalize(d3), rd));
+}
+// ---- the spray, smoke and dust: extinction per species in m (rgba: water, tyre smoke, light dust, dark soil dust).
+// Water drops scatter forward (the mist's 40 um and the roostertail's 250 um: g about 0.85) with a broad backward
+// lobe, about the 1 / 18 per steradian of extinction that lidars measure off water clouds, which is what makes a
+// headlamp's beam stand white in the spray ahead; smoke and dust as their sprites have it (particles.js)
+fn phSprayW(c: f32) -> f32 { return 0.8 * hg(c, 0.8) + 0.2 * hg(c, -0.2); }
+fn phSprayS(c: f32) -> f32 { return (hg(c, 0.55) + 0.5 * hg(c, 0.25)) / 1.5; }
+fn phSprayD(c: f32) -> f32 { return (hg(c, 0.68) + 0.5 * hg(c, 0.32)) / 1.5; }
+fn sprayScatter(m: vec4f, c: f32) -> vec3f {
+  return vec3f(0.99) * (m.x * phSprayW(c)) + vec3f(0.86, 0.87, 0.89) * (m.y * phSprayS(c))
+       + (vec3f(0.64, 0.57, 0.45) * m.z + vec3f(0.38, 0.32, 0.22) * m.w) * phSprayD(c);
+}
+// In-scattered light (per metre) and extinction of the puffs at p, seen along rd
+fn sprayLight(p: vec3f, rd: vec3f, m: vec4f) -> vec4f {
+  var L = vec3f(0.0);
+  let sunE = sunAtAlt(p.y);
+  if (hasSun(sunE, view.pad.y)) {
+    let vis = volSun(p) * cloudShadow(p);
+    if (vis > 0.0) { L += sunE * vis * sprayScatter(m, dot(rd, view.sunDir.xyz)); }
+  }
+  // The sky and the road, scattered evenly over the sphere: the probe holds E / pi of each open hemisphere, and a
+  // puff at road level sees some 60 per cent of that sky past the barriers, trees and cars, and below it wet asphalt,
+  // far darker than the land the probe's lower half holds. (Lit by the probe as it was, the spray under an overcast
+  // stood at three times the sky around it.)
+  let up = textureSampleLevel(irrCube, lin, vec3f(0.0, 1.0, 0.0), 0.0).rgb;
+  let amb = 0.5 * (0.6 * up + min(textureSampleLevel(irrCube, lin, vec3f(0.0, -1.0, 0.0), 0.0).rgb, 0.12 * up));
+  L += amb * (vec3f(0.99) * m.x + vec3f(0.86, 0.87, 0.89) * m.y + vec3f(0.64, 0.57, 0.45) * m.z + vec3f(0.38, 0.32, 0.22) * m.w);
+  let cb = lampCell(p);
+  if (cb >= 0) {
+    for (var k = 0u; k < 8u; k++) {
+      let lid = cellLamp(cb, k);
+      if (lid == 0xffffu) { break; }
+      let lv = staticLampLevel(lid);
+      if (lv <= 0.0) { break; }
+      let d3 = staticLights[lid].pos.xyz - p;
+      let e = lightIrradiance(staticLights[lid], d3, dot(d3, d3), 0.3) * lv;
+      if (any(e > vec3f(0.0))) { L += e * sprayScatter(m, dot(normalize(d3), rd)); }
+    }
+  }
+  let nd = i32(lightU.head2.x);
+  for (var i = 0; i < nd; i++) {
+    let d3 = lightU.dyn[i].pos.xyz - p;
+    let e = lightIrradiance(lightU.dyn[i], d3, dot(d3, d3), 0.3);
+    if (any(e > vec3f(0.0))) { L += e * sprayScatter(m, dot(normalize(d3), rd)); }
+  }
+  let nr = i32(su.info.x);
+  for (var i = 0; i < nr; i++) {
+    let d3 = su.lamp[i * 3].xyz - p;
+    let d2 = dot(d3, d3);
+    if (d2 > 256.0) { continue; }
+    let Ld = d3 * inverseSqrt(max(d2, 1e-6));
+    let ax = sat(dot(-Ld, su.lamp[i * 3 + 2].xyz));
+    let win = 1.0 - d2 * d2 / 65536.0;
+    L += su.lamp[i * 3 + 1].rgb * (ax * ax * win * win / max(d2, 0.3)) * sprayScatter(m, dot(Ld, rd));
+  }
+  return vec4f(L, m.x + m.y + m.z + m.w);
 }
 @compute @workgroup_size(4, 4, 4) fn inject(@builtin(global_invocation_id) id: vec3u) {
   let g = vu.grid.xyz;
@@ -193,6 +262,14 @@ fn addLamp(l: Light, p: vec3f, rd: vec3f, scale: f32) -> vec3f {
     }
   }
   textureStore(outTex, id, min(finite4(cur, vec4f(0.0)), vec4f(6.0e4)));
+  // The puffs, at the froxel's centre and from this frame alone: they move with the cars, and a history reprojected
+  // as if they stood still trailed each plume by a car's length
+  var spr = vec4f(0.0);
+  if (su.info.y > 0.5) {
+    let m = textureSampleLevel(sprayTex, lin, vec3f((vec2f(id.xy) + 0.5) / g.xy, (f32(id.z) + 0.5) / g.z), 0.0);
+    if (m.x + m.y + m.z + m.w > 1e-5) { spr = sprayLight(pc, normalize(pc - view.camPos.xyz), m); }
+  }
+  textureStore(sprayOut, id, min(finite4(spr, vec4f(0.0)), vec4f(6.0e4)));
 }`;
 
 const INTEGRATE_CS = /* wgsl */`
@@ -203,6 +280,7 @@ ${WGSL_VOL_U}
 @group(0) @binding(1) var<uniform> vu: VolU;
 @group(0) @binding(2) var scatTex: texture_3d<f32>;
 @group(0) @binding(3) var outTex: texture_storage_3d<rgba16float, write>;
+@group(0) @binding(4) var sprayScat: texture_3d<f32>;
 ${WGSL_VIEW_RAY}
 @compute @workgroup_size(8, 8) fn integrate(@builtin(global_invocation_id) id: vec3u) {
   let g = vu.grid.xyz;
@@ -213,7 +291,7 @@ ${WGSL_VIEW_RAY}
   let nz = i32(g.z);
   for (var z = 0; z < nz; z++) {
     let z1 = vu.depth.x * exp(f32(z + 1) / g.z * vu.depth.z);
-    let s = textureLoad(scatTex, vec3i(vec2i(id.xy), z), 0);
+    let s = textureLoad(scatTex, vec3i(vec2i(id.xy), z), 0) + textureLoad(sprayScat, vec3i(vec2i(id.xy), z), 0);
     let ds = (z1 - z0) * rayLen;
     let tr = exp(-s.a * ds);
     // (in clear air, where the grid holds only the shade of the haze and no medium of its own, the step's source
@@ -267,6 +345,7 @@ class Volumetrics {
   async init() {
     this.ubo = uniformBuffer('volumetrics', this.data.byteLength);
     this._dummyView = texture('vol-dummy', 'rgba16float', 1, 1, { layers: 1, dimension: '3d', usage: GPUTextureUsage.TEXTURE_BINDING }).createView({ dimension: '3d' });
+    this._sprayDummyU = uniformBuffer('vol-spray-dummy', 16 + REAR_LAMPS * 48);
     [this.pInject, this.pIntegrate] = await Promise.all([
       computePassPipeline('vol-inject', INJECT_CS, 'inject'),
       computePassPipeline('vol-integrate', INTEGRATE_CS, 'integrate'),
@@ -285,8 +364,8 @@ class Volumetrics {
 
   _alloc() {
     if (this.scat) {
-      for (const t of [this.scat, this.hist, this.integ]) t.destroy();
-      this.scat = this.hist = this.integ = null;
+      for (const t of [this.scat, this.hist, this.integ, this.sprayScat]) t.destroy();
+      this.scat = this.hist = this.integ = this.sprayScat = null;
       this.scatterViews = this.groups = null;
     }
     if (!this.enabled) {
@@ -305,8 +384,16 @@ class Volumetrics {
     this.writeIndex = 0;
     this.integ = mk('vol-integrated', U.STORAGE_BINDING | U.TEXTURE_BINDING);
     this.integView = this.integ.createView({ dimension: '3d' });
+    this.sprayScat = mk('vol-spray', U.STORAGE_BINDING | U.TEXTURE_BINDING);
+    this.sprayScatView = this.sprayScat.createView({ dimension: '3d' });
     this.reset = true;
     this.version++;
+    if (this.res) this.bind(this.res);
+  }
+
+  // The particles' grid of spray, smoke and dust (particles.js volume): { view, ubo }, null for none
+  setSpray(sp) {
+    this.spray = sp;
     if (this.res) this.bind(this.res);
   }
 
@@ -322,8 +409,9 @@ class Volumetrics {
         Ff.ubo, Ff.horizonView, Ff.pyrView, lin, Li.ubo, Li.staticBuf, Li.cellBuf,
         C.detailView, sampler('linearRepeat'), views[1 - i], out,
         C.ubo, C.shadowView, A.ubo, A.transTex, A.irrView, A.skyTex,
+        this.spray?.view || this._dummyView, this.sprayScatView, this.spray?.ubo || this._sprayDummyU,
       ]),
-      integrate: bindGroup(this.pIntegrate, 0, [res.viewUbo, this.ubo, out, this.integView]),
+      integrate: bindGroup(this.pIntegrate, 0, [res.viewUbo, this.ubo, out, this.integView, this.sprayScatView]),
     }));
   }
 

@@ -16,7 +16,8 @@ const circuitOf = (id) => CIRCUITS.find((c) => c.id === id) || CIRCUITS[0];
 const lapsText = (n) => n + (n === 1 ? ' lap' : ' laps');
 const carsText = (n) => n + (n === 1 ? ' car' : ' cars');
 const todOf = (tod) => TIME_OF_DAY[tod] || TIME_OF_DAY.dusk;
-const conditionsText = (tod, weather) => todOf(tod).light + (weather === 'rain' ? ' · Rain' : weather === 'drying' ? ' · Drying track' : '');
+const WEATHER_TEXT = { rain: ' · Rain', drying: ' · Drying track', storm: ' · Thunderstorm', changeable: ' · Changeable' };
+const conditionsText = (tod, weather) => todOf(tod).light + (WEATHER_TEXT[weather] || '');
 const kickerText = (tod) => todOf(tod).kicker;
 const introSunT = (tod) => todOf(tod).intro;
 const CAR_GROUPS = [
@@ -37,7 +38,7 @@ const SETTINGS_SCHEMA = {
   startLM: { label: 'Start', def: 'rolling', options: [['rolling', 'Rolling start'], ['lemans', 'Le Mans start'], ['standing', 'Standing start'], ['formation', 'Formation lap']], hint: 'Rolling start: a run-up to the line at pace. Le Mans start: cars in echelon along the pit wall as drivers sprint across and climb in. Standing start: the race begins on the grid. Formation lap: a whole lap behind the pace first.' },
   gridSize: { label: 'Grid size', def: 20, options: [[0, 'Drivers only'], [4, '4 cars'], [8, '8 cars'], [12, '12 cars'], [16, '16 cars'], [20, '20 cars']], hint: 'Drivers only: no AI rivals (alone on track in single player). Otherwise AI rivals fill the grid up to this many cars.' },
   difficulty: { label: 'AI difficulty', def: 0.62, options: [[0.45, 'Rookie'], [0.62, 'Pro'], [0.78, 'Ace'], [0.92, 'Legend']], hint: 'How hard the AI rivals push: Legend drives the car at its limit, Rookie about 12 % slower for beginners.' },
-  weather: { label: 'Weather', def: 'clear', options: [['clear', 'Clear'], ['drying', 'Drying'], ['rain', 'Rain']], hint: 'Drying: a dry line on a damp track. Rain: standing water, spray and about a fifth less grip for everyone.' },
+  weather: { label: 'Weather', def: 'clear', options: [['clear', 'Clear'], ['drying', 'Drying'], ['rain', 'Rain'], ['storm', 'Storm'], ['changeable', 'Changeable']], hint: 'Drying: a dry line on a damp track. Rain: standing water, spray and about a fifth less grip for everyone. Storm: a downpour with thunder and lightning, and a little less grip again. Changeable: showers come and go during the race; the track wets, then dries from the racing line out, and the grip follows.' },
   timeOfDay: { label: 'Time of day', def: 'afternoon', options: TIME_OF_DAY_IDS.map((id) => [id, TIME_OF_DAY[id].label]), hint: 'Morning: the sun climbing over the great wall in the east, long shadows. Midday: the sun high in the south, short shadows. Afternoon: a high sun and crisp shadows. Golden hour: a low, warm sun through the trees. Dusk: from golden hour into sunset and the blue hour, under the floodlights. Night: under the floodlights and a full moon.' },
   grid: { label: 'Grid position', def: 16, options: [[20, 'P20'], [16, 'P16'], [12, 'P12'], [8, 'P8'], [4, 'P4'], [1, 'Pole']], hint: 'Choose your starting position (on a smaller grid, at most last). Mixed fields keep your car within its class on the grid.' },
   aids: { label: 'Driving aids', def: 'full', options: [['off', 'Off'], ['medium', 'Medium'], ['full', 'Full'], ['custom', 'Custom']], hint: 'Full: the car goes where the keys ask (recommended on keyboard). Medium: the electronics of a real track car. Off: the raw car.' },
@@ -53,6 +54,7 @@ const SETTINGS_SCHEMA = {
   renderScale: { label: 'Resolution scale', def: 1, options: [[0.5, '50%'], [0.67, '67%'], [0.75, '75%'], [0.85, '85%'], [1, '100%']], hint: 'Below 100% the image is rebuilt at full resolution from several frames (temporal upscaling).' },
   antiAlias: { label: 'Anti-aliasing', def: 'fsr', options: [['fsr', 'FSR 3.1 Native AA'], ['taa', 'TAA (legacy)']], hint: 'FSR 3.1 Native AA: AMD FidelityFX Super Resolution 3.1 at full resolution, with its own sharpening (it also rebuilds the image below 100% resolution). TAA (legacy): the earlier temporal anti-aliasing.' },
   motionBlur: { label: 'Motion blur', def: true, options: ONOFF, hint: '' },
+  boardLights: { label: 'LED boards', def: true, options: ONOFF, hint: 'The trackside and grandstand advertising boards lit, dimmed to the daylight as real ones are. Off: unlit printed boards.' },
   hdr: { label: 'HDR output', def: true, options: ONOFF, hint: 'Used only when the display and browser support high dynamic range.' },
   // (HDR output only; a browser that reports the display's headroom overrides these: post.js hdrPeak)
   hdrPeak: { label: 'HDR peak brightness', def: 1000, options: [[400, '400 nits'], [600, '600 nits'], [800, '800 nits'], [1000, '1000 nits'], [1500, '1500 nits'], [2000, '2000 nits']], hint: 'HDR output only: the brightest your display can show (its DisplayHDR rating or measured peak). Highlights roll off toward it.' },

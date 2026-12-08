@@ -12,7 +12,7 @@ const TYRE_COLORS = {
 };
 
 function tyreColor(slot, isPlayer, weather) {
-  if (weather === 'rain') return TYRE_COLORS.intermediate;
+  if (weather === 'rain' || weather === 'storm') return TYRE_COLORS.intermediate;
   if (isPlayer || slot < 5) return TYRE_COLORS.soft;
   return slot % 2 === 0 ? TYRE_COLORS.medium : TYRE_COLORS.hard;
 }

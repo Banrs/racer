@@ -17,8 +17,12 @@
 // neighbourhood and blends, which turns the stochastic rays into a stable, roughness-blurred image.
 // Output: rgb = reflected radiance x confidence, a = confidence. With world tracing the confidence is the roughness
 // fade alone; without it (lower tiers) the lighting pass falls back to the environment cube where the screen missed.
-import { gpu, texture, uniformBuffer, storageBuffer, sampler, bindGroup, entryBindGroup, computePassPipeline, dispatch2D, clearTextures } from '../gpu/device.js';
-import { WGSL_VIEW, WGSL_COMMON, WGSL_BRDF, WGSL_VIEW_RAY, WGSL_TEMPORAL, WGSL_BLUE_NOISE, blueNoiseView, MODEL } from './common.js';
+// A new render size (Auto's resolution steps) is not a cut: last frame's lit surfaces are resampled into the new
+// target (carryLit), so the rays still find what the screen showed. Without them every ray that met a tree, a person
+// or the grass (none of which the world trace knows) went on to the sky, and the forest vanished from a wet road for
+// a frame at each step, along with the trees' change of detail that the new size brings.
+import { gpu, texture, uniformBuffer, storageBuffer, sampler, bindGroup, entryBindGroup, computePassPipeline, fullscreenPipeline, dispatch2D, clearTextures } from '../gpu/device.js';
+import { WGSL_VIEW, WGSL_COMMON, WGSL_BRDF, WGSL_VIEW_RAY, WGSL_TEMPORAL, WGSL_BLUE_NOISE, blueNoiseView, MODEL, HDR_FORMAT } from './common.js';
 import { WGSL_SHADOW_U, WGSL_SHADOW_TAP } from './shadows.js';
 import { WGSL_ATMO, WGSL_DOME_UV, WGSL_SKY_RAD } from './atmosphere.js';
 import { WGSL_FARFIELD } from './farfield.js';
@@ -62,9 +66,11 @@ const HIZ_COPY_CS = /* wgsl */`
 const WGSL_SSR_U = /* wgsl */`
 struct SsrU {
   p0: vec4f,     // x = max roughness traced, y = roughness where the fade starts, z = max iterations, w = thickness (m)
-  p1: vec4f,     // x = temporal blend, y = reset, z = top Hi-Z level, w = scene pixels per reflection pixel (1 or 2)
+  p1: vec4f,     // x = temporal blend, y = 1: no history (the temporal pass starts again), z = top Hi-Z level,
+                 // w = scene pixels per reflection pixel (1 or 2)
   p2: vec4f,     // x = roughness from which a 2 x 2 quad shares one ray (0: every pixel its own), y = this frame's
                  // pixel of the quad that traces it (0..3), z = lake water level (m), w = 1: no froxel light in reflections
+  p3: vec4f,     // x = 1: last frame's lit surfaces are lost (a camera cut): the rays take nothing from the screen
 }`;
 
 // prevVel: test prevColor against its own motion vectors (one more sampled texture than WebGPU's base limit of 16)
@@ -353,7 +359,7 @@ fn prevLight(puv: vec2f) -> vec3f {
 }
 // A world point as the screen already shows it: last frame's light there, if the point is the visible surface there.
 fn seen(hp: vec3f) -> vec4f {
-  if (su.p1.y >= 0.5) { return vec4f(0.0); }
+  if (su.p3.x >= 0.5) { return vec4f(0.0); }
   let c = view.viewProj * vec4f(hp, 1.0);
   if (c.w <= view.camRight.w * 1.5) { return vec4f(0.0); }
   let uv = ndcToUv(c.xy / c.w);
@@ -550,7 +556,7 @@ fn reflectAt(t: vec2u, allowSkipRough: bool) -> bool {
         conf *= smoothstep(0.0, 0.06, edge);
         let hvel = textureLoad(velTex, hp, 0).xy;
         let puv = q.xy - hvel;
-        if (su.p1.y < 0.5 && all(puv > vec2f(0.0)) && all(puv < vec2f(1.0)) && conf > 0.0 && prevSame(puv, hvel)) {
+        if (su.p3.x < 0.5 && all(puv > vec2f(0.0)) && all(puv < vec2f(1.0)) && conf > 0.0 && prevSame(puv, hvel)) {
           let zh = view.camRight.w / max(textureLoad(hiz, hp, 0).r, 1e-7);
           let hw = view.camPos.xyz + viewRay((vec2f(hp) + 0.5) / view.size.xy) * zh;
           scDist = distance(hw, p);
@@ -680,7 +686,7 @@ fn onCar(p: vec3f) -> bool {
         let Nh = octDecode(textureLoad(gNormal, hp, 0).xy);
         let hvel = textureLoad(velTex, hp, 0).xy;
         let puv = q.xy - hvel;
-        var take = dot(Nh, w) < 0.2 && su.p1.y < 0.5 && all(puv > vec2f(0.0)) && all(puv < vec2f(1.0)) && prevSame(puv, hvel);
+        var take = dot(Nh, w) < 0.2 && su.p3.x < 0.5 && all(puv > vec2f(0.0)) && all(puv < vec2f(1.0)) && prevSame(puv, hvel);
         if (take && worldNoCars) {
           // (a car on screen in the ray's way: the world behind it answers instead)
           let hz = view.camRight.w / max(textureLoad(hiz, hp, 0).r, 1e-7);
@@ -1073,6 +1079,12 @@ fn rayWeight(c: vec3f) -> f32 { return 1.0 / (1.0 + luma(max(c, vec3f(0.0))) * 8
   textureStore(outTex, q, vec4f(hdr3(max(fin.rgb, vec3f(0.0))), clamp(fin.a, 0.0, 1.0) + 2.0 * dyn0));
 }`;
 
+// Last frame's lit surfaces, from the lit target of the old render size into the new one (carryLit).
+const CARRY_FS = /* wgsl */`
+@group(0) @binding(0) var src: texture_2d<f32>;
+@group(0) @binding(1) var lin: sampler;
+@fragment fn fs_main(in: FsOut) -> @location(0) vec4f { return textureSampleLevel(src, lin, in.uv, 0.0); }`;
+
 
 class SSR {
   constructor() {
@@ -1085,8 +1097,10 @@ class SSR {
     this.shareRough = 0;        // full resolution: roughness from which a 2 x 2 quad shares one ray per frame (0: off)
     this.phase = 0;             // which texel of each quad traces the shared ray this frame
     this.froxelFog = true;      // the froxel light between a reflector and what it shows (where the device allows it)
-    this._uboData = new Float32Array(12);
+    this._uboData = new Float32Array(16);
     this._rtData = new Float32Array(12);
+    this._carry = null;         // the old lit target to resample into the new one at the next run (carryLit)
+    this._carried = null;       // the one the last run read, released at the next (that frame has been submitted)
   }
   async init() {
     const maxTex = gpu.device.limits.maxSampledTexturesPerShaderStage;
@@ -1095,7 +1109,7 @@ class SSR {
     this.useBN = maxTex >= 19;
     this.ddgiBounce = maxTex >= 20;
     this.traceCode = traceCs(this.prevVel, this.volFog, this.useBN, this.ddgiBounce);
-    [this.pCopy, this.pDown, this.pTrace, this.pTemporal, this.pBlur, this.pBlur3, this.pBlur7, this.pGI] = await Promise.all([
+    [this.pCopy, this.pDown, this.pTrace, this.pTemporal, this.pBlur, this.pBlur3, this.pBlur7, this.pGI, this.pCarry] = await Promise.all([
       computePassPipeline('hiz-copy', HIZ_COPY_CS, 'copy'),
       computePassPipeline('hiz-down', HIZ_CS, 'down'),
       computePassPipeline('ssr-trace', this.traceCode, 'trace'),
@@ -1104,8 +1118,9 @@ class SSR {
       computePassPipeline('ssr-blur-3', blurCs(3), 'blur'),
       computePassPipeline('ssr-blur-7', blurCs(7), 'blur'),
       computePassPipeline('ssr-gi', this.traceCode, 'gi'),
+      fullscreenPipeline('lit-carry', CARRY_FS, [{ format: HDR_FORMAT }]),
     ]);
-    this.ubo = uniformBuffer('ssr', 48);
+    this.ubo = uniformBuffer('ssr', 64);
     this.rtUbo = uniformBuffer('ssr-rt', 48);
     this._dummyView = texture('ssr-dummy', 'rgba16float', 1, 1, { usage: GPUTextureUsage.TEXTURE_BINDING }).createView();
     this.view = this._dummyView;
@@ -1148,6 +1163,13 @@ class SSR {
     this.gBlur = bindGroup(this.pBlur, 0, [viewUbo, this.ubo, this.out, depthView, normalView, materialView, this.trace], 'ssr-blur');
     this.gBlur3 = bindGroup(this.pBlur3, 0, [viewUbo, this.ubo, this.trace, depthView, normalView, materialView, this.out], 'ssr-blur-3');
     this.gBlur7 = bindGroup(this.pBlur7, 0, [viewUbo, this.ubo, this.out, depthView, normalView, materialView, this.trace], 'ssr-blur-7');
+  }
+  // A new render size at the same display size (renderer.resize, after resize here): tex, the old lit target, holds
+  // last frame's lit surfaces, which the next run resamples into the new one before the rays read it. Taken over: it is
+  // destroyed once used. (A second resize before that frame: the pending one is the one rendered into, tex is not.)
+  carryLit(tex) {
+    if (this._carry || !this.enabled || !this.pCarry) { tex.destroy(); return; }
+    this._carry = { tex, group: bindGroup(this.pCarry, 0, [tex, sampler('linear')], 'lit-carry') };
   }
   setQuality(enabled, div) {
     enabled = !!enabled;
@@ -1192,7 +1214,18 @@ class SSR {
       this.gDDGIGI = bindGroup(this.pGI, 2, ddList, 'ssr-gi-ddgi');
     }
   }
-  run(enc, latest, reset) {
+  // reset: the temporal pass starts again; cut: last frame's view is not this one's (a camera cut), so the rays take
+  // nothing from the screen. A reset that is no cut keeps the screen only where last frame's lit surfaces were carried
+  // into a new target (carryLit): otherwise that target is new and empty.
+  run(enc, latest, reset, cut = reset) {
+    if (this._carried) { this._carried.destroy(); this._carried = null; }
+    const carried = !!this._carry;
+    if (carried) {
+      const { tex, group } = this._carry;
+      this._carry = null; this._carried = tex;
+      const p = enc.beginRenderPass({ label: 'lit-carry', colorAttachments: [{ view: this._size[7], loadOp: 'clear', clearValue: [0, 0, 0, 1], storeOp: 'store' }] });
+      p.setPipeline(this.pCarry); p.setBindGroup(0, group); p.draw(3); p.end();
+    }
     if (!this.enabled || !this.out) return;
     const d = gpu.device, C = this.cars;
     const share = this.div === 1 ? this.shareRough * Math.sqrt(Math.min(1, 1080 / this.h)) : 0;
@@ -1202,6 +1235,7 @@ class SSR {
     u[0] = this.maxRough; u[1] = this.maxRough * 0.72; u[2] = iters; u[3] = 0.25;
     u[4] = 0.14; u[5] = reset || this.fresh ? 1 : 0; u[6] = this.levels - 1; u[7] = this.div;
     u[8] = share; u[9] = [0, 3, 1, 2][this.phase]; u[10] = this._lakeY ?? -1e6; u[11] = this.froxelFog ? 0 : 1;
+    u[12] = cut || (reset && !carried) ? 1 : 0; u[13] = 0; u[14] = 0; u[15] = 0;
     d.queue.writeBuffer(this.ubo, 0, u);
     const ru = this._rtData;
     ru[0] = C?.visible ?? 0; ru[1] = C?.blas?.triBase ?? 0; ru[2] = C?.count ?? 0; ru[3] = this.world ? 1 : 0;

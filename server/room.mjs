@@ -20,6 +20,7 @@ import { CIRCUITS, circuitById } from '../src/world/circuits/index.js';
 import { prepareCircuit } from '../src/world/track/surveyedroad.js';
 import { getTrack } from '../src/world/track/track.js';
 import { Race, STARTS } from '../src/sim/race.js';
+import { WEATHER_KINDS } from '../src/sim/weather.js';
 import { POS, S, makeRecord, readCar, writeCar } from '../src/net/carstate.js';
 import { PROTOCOL, encodeJSON, encodeSnapshot, timingOf } from '../src/net/protocol.js';
 
@@ -31,7 +32,7 @@ const FAR_M = 500;              // along the lap: beyond this a car is sent at a
 // The settings the host chooses: [default, choices | [min, max]]
 const SETTINGS = {
   circuit: [CIRCUITS[0].id, CIRCUITS.map((c) => c.id)],
-  weather: ['clear', ['clear', 'drying', 'rain']],
+  weather: ['clear', WEATHER_KINDS],
   timeOfDay: ['afternoon', TIME_OF_DAY_IDS],
   field: ['same', ['same', 'mixed']],
   contact: ['ghost', ['ghost', 'full']],
@@ -47,6 +48,7 @@ function cleanRaceOpts(opts, carCount) {
   const out = {};
   if (typeof opts.laps === 'number' && Number.isFinite(opts.laps)) out.laps = Math.max(1, Math.min(50, Math.round(opts.laps)));
   if (typeof opts.grip === 'number' && Number.isFinite(opts.grip) && opts.grip >= 0.1 && opts.grip <= 2) out.grip = opts.grip;
+  if (WEATHER_KINDS.includes(opts.weather)) out.weather = opts.weather;
   if (STARTS.includes(opts.start)) out.start = opts.start;
   if (typeof opts.difficulty === 'number' && Number.isFinite(opts.difficulty) && opts.difficulty >= 0 && opts.difficulty <= 1) out.difficulty = opts.difficulty;
   if (Array.isArray(opts.models) && opts.models.length === carCount && opts.models.every((m) => m && typeof m === 'object')) {

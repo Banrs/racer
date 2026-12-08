@@ -60,12 +60,15 @@ struct GlassSimU {
   sim: vec4f,     // x = dt (s), y = speed (m/s), z = rain (0..1), w = spray (0..1)
   env: vec4f,     // x = frame seed, y = gravity down glass (m/s^2), z = fade (0..1) as the wet timer runs out, w = mode (0 windscreen, 1 visor, 2 chase lens)
   wiper: vec4f,   // x = pivot u_norm, y = pivot v_norm, z = armLen (m), w = wiper active (0/1)
-  wipe: vec4f,    // x = prevAngle (rad), y = curAngle (rad), z = bladeStartFrac, w unused
+  wipe: vec4f,    // x = prevAngle (rad), y = curAngle (rad), z = bladeStartFrac, w = the water the blade is driving
+                  // ahead of it (0 at a turn .. 1 across the whole sweep, times how wet the glass is)
   frame0: vec4f,  // r0 (world-to-car row 0)
   frame1: vec4f,  // r1
   frame2: vec4f,  // r2
-  glass: vec4f,   // xy unused, z = sy, w = sz
-  ext: vec4f,     // xyz unused, w = reset (1 = clear all)
+  glass: vec4f,   // x = the angle the blade turned round at (rad), y = which way it had been going (+-1), z = sy, w = sz
+  ext: vec4f,     // xy = the car's acceleration as felt on the pane (m/s^2 along u, v: braking throws the drops down
+                  // a raked windscreen, a corner across it), z = the water the blade left where it turned round this
+                  // frame (0 none), w = reset (1 = clear all)
   gust: vec4f,    // xy = gust/yaw flow offset, z = aspect (for lens/visor), w = time (s)
 }
 fn wPcg(v: u32) -> u32 { let s = v * 747796405u + 2891336453u; let w = ((s >> ((s >> 28u) + 4u)) ^ s) * 277803737u; return (w >> 22u) ^ w; }
@@ -111,6 +114,22 @@ fn segDistM(p: vec2f, a: vec2f, b: vec2f, span: vec2f) -> vec2f {
   let h = select(clamp(dot(pa, ba) / max(l2, 1e-10), 0.0, 1.0), 0.0, l2 < 1e-10);
   return vec2f(length(pa - ba * h), h);
 }
+// The forces on a bead standing on the glass, per unit of its mass (m/s^2): a spherical cap of radius r at about 90
+// degrees, as on the water-repellent coating of a race car's screen.
+// - What holds it: the contact angle's hysteresis along its rim (Furmidge 1962), F = sigma 2r (cos tr - cos ta), with
+//   cos tr - cos ta about 0.3: 3 sigma 0.3 / (pi rho r^2) = 2.06e-5 / r^2. A bead of 2 mm radius just holds on a
+//   raked screen at rest; larger ones run down it.
+// - The air over the glass, at the bead's height in the boundary layer: its drag, as u|u| / r, calibrated to the
+//   speed at which sessile drops shed in a wind tunnel (Milne & Amirfazli 2009: about 25 m/s of the air over the glass
+//   for a millimetre bead). So the larger beads go first: 2 mm at 64 km/h of air, 1 mm at 90, 0.5 mm at 127, 0.2 mm at
+//   200 and 0.1 mm at 285; at racing speed only the finest stay (the haze, updateTrail).
+// - Gravity down the pane and the car's own acceleration (env.y, ext.xy).
+const PIN_K = 2.06e-5;
+const AIR_K = 3.3e-5;
+fn beadHold(r: f32) -> f32 { return PIN_K / max(r * r, 1e-10); }
+fn beadAir(u: vec2f, r: f32) -> vec2f { return AIR_K * u * length(u) / max(r, 1e-5); }
+// How far ahead of the blade (m) the water it drives reaches, for the water it has gathered (0..1)
+fn bowWidth(load: f32) -> f32 { return 0.004 + 0.012 * load; }
 // Whether point uv (m relative to pivot) was swept by the wiper blade moving from a0 to a1 (rad from +v toward +u)
 fn wiperSwept(uv: vec2f) -> f32 {
   if (U.wiper.w < 0.5) { return 0.0; }
@@ -236,7 +255,7 @@ ${WGSL_GLASS}
     let intensity = rain * 0.85 + spray * 1.15;
     // Speed sweeps more drops onto the windscreen/visor
     let speedBoost = 1.0 + clamp(speed / 45.0, 0.0, 1.6);
-    let spawnRate = intensity * speedBoost * select(1.35, select(0.75, 0.36, mode > 1.5), mode > 0.5);
+    let spawnRate = intensity * speedBoost * select(0.6, select(0.75, 0.36, mode > 1.5), mode > 0.5);
     if (wRnd(i, salt + 11u) < spawnRate * dt) {
       var u = wRnd(i, salt + 12u);
       var v = wRnd(i, salt + 13u);
@@ -248,8 +267,10 @@ ${WGSL_GLASS}
         v = mix(0.28, 0.98, pow(v, 0.78));
       }
       let h = wRnd(i, salt + 16u);
-      let rMin = select(0.0012, 0.00016, mode > 0.5);
-      let rMax = select(0.0042, 0.00058, mode > 0.5);
+      // (a drop lands on the windscreen as a small bead and grows as more land on it and it merges: so glass the blade
+      // has just cleared fills with specks first, and the large beads stand where it has not been for a while)
+      let rMin = select(0.0005, 0.00016, mode > 0.5);
+      let rMax = select(0.0017, 0.00058, mode > 0.5);
       // Heavy rain & spray produce more varied drop sizes
       let radM = mix(rMin, rMax, pow(h, 1.7)) * mix(0.75, 1.12, clamp(intensity, 0.0, 1.0));
       d.p = vec4f(u, v, u, v);
@@ -274,7 +295,7 @@ ${WGSL_GLASS}
     let rho = max(length(rel), 1e-4);
     let nextPhi = U.wipe.y + sw * 0.025;
     let pushed = U.wiper.xy + vec2f(sin(nextPhi) * rho, cos(nextPhi) * rho) / U.dims.xy;
-    if (wRnd(i, salt + 21u) < 0.22 && r > 0.0016 && pushed.x > 0.02 && pushed.x < 0.98 && pushed.y > 0.02 && pushed.y < 0.98) {
+    if (wRnd(i, salt + 21u) < 0.08 && r > 0.0016 && pushed.x > 0.02 && pushed.x < 0.98 && pushed.y > 0.02 && pushed.y < 0.98) {
       let tang = vec2f(cos(nextPhi), -sin(nextPhi)) * (sw * rho * abs(U.wipe.y - U.wipe.x) / max(dt, 1e-3));
       d.p = vec4f(pushed, prevPos);
       d.v = vec4f(tang / U.dims.xy, min(r * 1.08, 0.0055), 1.35);
@@ -317,28 +338,25 @@ ${WGSL_GLASS}
     return;
   }
   let rCap = select(0.0052, 0.00078, mode > 0.5);
-  r = min(pow(vol, 1.0 / 3.0), rCap);
+  // (the rain landing on a bead adds to it: a windscreen's grow about a millimetre in a few seconds of heavy rain)
+  let gain = select(0.00035, 0.0, mode > 0.5) * clamp(rain * 0.85 + spray * 1.15, 0.0, 1.5) * dt;
+  r = min(pow(vol, 1.0 / 3.0) + gain, rCap);
 
-  // Physical forces: gravity down glass + analytic aerodynamic drag in turbulent boundary layer
+  // The forces on the bead (beadHold, beadAir): the air over the glass, gravity and the car's acceleration against
+  // what its rim holds, less where a drop has just run and left the glass wet (it recedes over water, not glass)
   let airM = paneAirflow(pos, speed, mode, U.gust.xy, U.gust.w);
-  // Larger drops protrude further into the fast outer boundary layer (u ~ r^0.25)
-  let blFactor = clamp(pow(r * select(420.0, 1600.0, mode > 0.5), 0.35), 0.18, 1.0);
-  let uEff = airM * blFactor;
-  let dragAccel = 0.042 * uEff * length(uEff) / max(r, 0.00018); // a_drag ~ (rho_a/rho_w) * u^2 / r
-  var accelM = vec2f(0.0, -U.env.y) + dragAccel;
-
-  // Contact-angle pinning (Furmidge hysteresis: smaller drops stay pinned longer; wet trails reduce pinning!)
+  var accelM = vec2f(U.ext.x, U.ext.y - U.env.y) + beadAir(airM, r);
   let tDim = vec2i(textureDimensions(trailIn));
   let trailSample = textureLoad(trailIn, clamp(vec2i(pos * vec2f(tDim)), vec2i(0), tDim - 1), 0).r;
-  let pinScale = select(0.011, 0.00085, mode > 0.5) * (1.0 - 0.55 * trailSample);
-  let pinAccel = pinScale / max(r * r, 1e-8); // a_pin ~ gamma / (rho_w * r^2)
+  let pinAccel = beadHold(r) * (1.0 - 0.55 * trailSample);
   let fMag = length(accelM);
 
   var targetVelM = vec2f(0.0);
-  if (fMag > pinAccel * 0.85) {
-    let excess = max(fMag - pinAccel * 0.72, 0.0);
-    // Contact-line viscous dissipation caps smooth run velocity
-    let runSpd = clamp(excess * r * select(14.0, 32.0, mode > 0.5), 0.0, select(2.4, 0.55, mode > 0.5));
+  if (fMag > pinAccel) {
+    // It runs at the speed where the rest of the force is spent in the viscous wedge at its rim:
+    // (a - a_hold) m = k mu r v, with m = rho 2/3 pi r^3 and k about 100: 1 mm bead at 300 km/h of air, 3.5 m/s
+    let excess = fMag - pinAccel;
+    let runSpd = min(excess * 20940.0 * r * r, select(6.0, 2.5, mode > 0.5));
     var dir = accelM / max(fMag, 1e-6);
     // Organic meandering wobble along surface micro-roughness + bias toward pre-wetted rivulet paths
     let wob = (wNoise(pos * 18.0 + vec2f(seed * 31.0, age * 0.4)) - 0.5) * 0.55;
@@ -400,20 +418,32 @@ ${WGSL_GLASS}
   }
 }
 
-// Persistent rivulet trail + smooth wiper micro-film pass (zero atomics, anti-aliased capsules)
+// The pane's water map, every texel: r rivulet trails, g the haze (droplets under a tenth of a millimetre: the spray's
+// mist, and at speed the raindrops that shatter on the glass; too small to see one by one or to run off, beadAir, they
+// veil and soften the view until the blade takes them), b how far the beads have built up since the blade last passed
+// (0 just wiped .. 1 covered: the rain lands at its rate, and at speed the glass sweeps up more of it), a the water the
+// blade drove ahead of it and left in a band where it turned round. The lens and the visor read r only.
 @compute @workgroup_size(8, 8) fn updateTrail(@builtin(global_invocation_id) gid: vec3u) {
   let dim = textureDimensions(trailOut);
   if (gid.x >= dim.x || gid.y >= dim.y) { return; }
+  let wetNow = clamp(U.sim.z * 0.85 + U.sim.w * 1.15, 0.0, 1.0);
   if (U.ext.w > 0.5) {
-    textureStore(trailOut, vec2i(gid.xy), vec4f(0.0));
+    textureStore(trailOut, vec2i(gid.xy), vec4f(0.0, 0.2 * U.sim.w, 0.35 * wetNow, 0.0));
     return;
   }
   let uv = (vec2f(gid.xy) + 0.5) / vec2f(dim);
-  let prev = textureLoad(trailIn, vec2i(gid.xy), 0).rg;
+  let prev = textureLoad(trailIn, vec2i(gid.xy), 0);
   let dt = U.sim.x;
-  // Rivulets dry smoothly in ~0.75-1.35 s; wiper micro-film clears in ~0.16 s (no persistent cloudy smears)
+  // Rivulets dry smoothly in ~0.75-1.35 s
   var riv = prev.r * exp(-dt / mix(0.75, 1.35, clamp(U.sim.z + U.sim.w, 0.0, 1.0)));
-  var film = prev.g * exp(-dt / 0.16);
+  // The haze: the mist of the spray ahead lands on the glass as fast as the car sweeps it up (a veil within a second
+  // or two in a car's plume), and the rain at speed adds its shattered drops; in dry air it evaporates in tens of seconds
+  let dep = (U.sim.w * 2.2 + U.sim.z * 0.35 * clamp(U.sim.y / 40.0, 0.0, 2.0)) * dt;
+  var haze = prev.g + (0.8 - prev.g) * (1.0 - exp(-dep));
+  if (U.sim.z + U.sim.w < 0.02) { haze *= exp(-dt / 20.0); }
+  let fill = (U.sim.z * 0.85 + U.sim.w * 1.15) * (1.0 + clamp(U.sim.y / 30.0, 0.0, 2.0)) * 0.32;
+  var acc = prev.b + (1.0 - prev.b) * (1.0 - exp(-dt * fill));
+  var edge = prev.a * exp(-dt * (0.4 + U.sim.y / 60.0));
 
   // Stamp moving drops in this tile as fine, delicate continuous rivulet threads
   let tx = u32(clamp(i32(uv.x * f32(TILE_X)), 0, i32(TILE_X) - 1));
@@ -431,14 +461,29 @@ ${WGSL_GLASS}
     riv = max(riv, stamp * 0.62);
   }
 
-  // Exact continuous wiper sweep: cleanly clears rivulets and leaves a subtle fast-clearing micro-film
-  if (wiperSwept(uv) != 0.0) {
-    riv = 0.0;
-    film = max(film, 0.65);
+  // The blade's sweep this frame: the glass behind it is clear but for its film; the band it left at a turn goes only
+  // when the blade itself passes over it again (not the sweep's margin)
+  let sw = wiperSwept(uv);
+  if (sw != 0.0) {
+    riv = 0.0; acc = 0.0; haze = 0.0;
+    let rel = (uv - U.wiper.xy) * U.dims.xy;
+    let phi = atan2(rel.x, rel.y);
+    if (phi > min(U.wipe.x, U.wipe.y) && phi < max(U.wipe.x, U.wipe.y)) { edge = 0.0; }
+  }
+  // the blade turned round this frame: the water it drove ahead of it stays there, in a band along the blade
+  if (U.ext.z > 0.0) {
+    let rel = (uv - U.wiper.xy) * U.dims.xy;
+    let rho = length(rel);
+    if (rho > U.wipe.z * U.wiper.z && rho < U.wiper.z * 1.02) {
+      let ahead = (atan2(rel.x, rel.y) - U.glass.x) * U.glass.y * rho;
+      let w = bowWidth(U.ext.z);
+      if (ahead > -0.0012 && ahead < w) { edge = max(edge, U.ext.z * (1.0 - smoothstep(0.0, w, ahead)) * 0.95); }
+    }
   }
   if (riv < 0.004) { riv = 0.0; }
-  if (film < 0.004) { film = 0.0; }
-  textureStore(trailOut, vec2i(gid.xy), vec4f(riv, film, 0.0, 0.0));
+  if (haze < 0.004) { haze = 0.0; }
+  if (edge < 0.004) { edge = 0.0; }
+  textureStore(trailOut, vec2i(gid.xy), vec4f(riv, haze, acc, edge));
 }
 `;
 
@@ -471,22 +516,56 @@ const MAX_TILE = ${MAX_TILE}u;
 
 fn toWorld(d: vec3f) -> vec3f { return U.frame0.xyz * d.x + U.frame1.xyz * d.y + U.frame2.xyz * d.z; }
 
-// Procedural fine static micro-droplet spray layer (0.5-1.1 mm) wiped clean inside recently swept wiper arc
-fn microDrops(pM: vec2f, rainCov: f32, film: f32) -> vec3f {
-  let cov = rainCov * (1.0 - smoothstep(0.05, 0.35, film));
-  if (cov <= 0.01) { return vec3f(0.0); }
-  let cell = 0.011;
+// Fine drops sitting on the glass, a layer of cells each holding at most one: a cell's drop lands once the build-up
+// since the blade last passed (acc) reaches its own share, so after a wipe they come back one by one, the small ones
+// first and faster. Two sizes: about 1 mm and about 2-3 mm.
+// air: the air over the glass here (m/s), acc: gravity and the car's acceleration (m/s^2): a bead stands only while
+// its rim holds it against them (beadHold, beadAir), so as the car gathers speed the largest go first and at racing
+// speed none of these do (only the haze stays). The ones that run are the simulated drops' business (simDrops).
+fn microLayer(pM: vec2f, cell: f32, cov: f32, rMin: f32, rMax: f32, salt: f32, air: vec2f, acc: vec2f) -> vec3f {
   let q = pM / cell; let b = floor(q); let f = fract(q);
-  let h = hash22(b + vec2f(3.1, 7.7));
-  if (h.x > cov * 0.55) { return vec3f(0.0); }
-  let ctr = vec2f(0.25) + 0.5 * hash22(b + vec2f(17.3, 5.9));
-  let r = mix(0.14, 0.28, h.y * h.y);
+  let h = hash22(b + vec2f(3.1, 7.7) + salt);
+  if (h.x >= cov) { return vec3f(0.0); }
+  let r = mix(rMin, rMax, h.y * h.y);
+  let rm = r * cell;
+  let stand = smoothstep(1.15, 0.85, length(beadAir(air, rm) + acc) / beadHold(rm));
+  if (stand <= 0.0) { return vec3f(0.0); }
+  let ctr = vec2f(0.25) + 0.5 * hash22(b + vec2f(17.3, 5.9) + salt);
   let d = f - ctr;
   let dl = length(d);
   if (dl >= r) { return vec3f(0.0); }
-  let x = dl / r;
-  let mask = smoothstep(1.0, 0.68, x);
+  let mask = smoothstep(1.0, 0.68, dl / r) * stand;
   return vec3f(d / max(r, 1e-4) * mask, mask);
+}
+fn microDrops(pM: vec2f, rainCov: f32, acc: f32, air: vec2f, g: vec2f) -> vec3f {
+  if (rainCov * acc <= 0.004) { return vec3f(0.0); }
+  // (half a millimetre to a millimetre, and 1.8 to 3.9 mm)
+  let fine = microLayer(pM, 0.003, rainCov * 0.55 * sqrt(acc), 0.16, 0.3, 0.0, air, g);
+  let mid = microLayer(pM, 0.006, rainCov * 0.6 * acc, 0.16, 0.3, 23.0, air, g);
+  let big = microLayer(pM, 0.013, rainCov * 0.5 * acc * acc, 0.14, 0.3, 41.0, air, g);
+  var m = select(fine, mid, mid.z > fine.z);
+  return select(m, big, big.z > m.z);
+}
+// The water the blade drives ahead of it: a ridge along its leading edge, tallest against the rubber and thinning
+// ahead, as wide as the water it has gathered, broken into beads along the blade. xy slope (glass u, v), z cover.
+fn bladeBow(uv: vec2f) -> vec3f {
+  if (U.wiper.w < 0.5 || U.wipe.w <= 0.02 || U.wipe.y == U.wipe.x) { return vec3f(0.0); }
+  let rel = (uv - U.wiper.xy) * U.dims.xy;
+  let rho = length(rel);
+  if (rho < U.wipe.z * U.wiper.z || rho > U.wiper.z) { return vec3f(0.0); }
+  let phi = atan2(rel.x, rel.y);
+  let dir = sign(U.wipe.y - U.wipe.x);
+  let ahead = (phi - U.wipe.y) * dir * rho;
+  let w = bowWidth(U.wipe.w);
+  if (ahead < -0.0006 || ahead > w) { return vec3f(0.0); }
+  let x = clamp(ahead / w, 0.0, 1.0);
+  let beads = 0.7 + 0.3 * sin(rho * 1400.0 + floor(rho * 160.0) * 2.1);
+  let cover = smoothstep(1.0, 0.45, x / beads) * smoothstep(-0.0006, 0.0, ahead);
+  // the ridge's slope across the blade, along the way the blade moves ((cos, -sin) of the blade's angle): steep
+  // against the rubber, a long shallow slope ahead (a wedge, not a line)
+  let t = vec2f(cos(phi), -sin(phi)) * dir;
+  let sl = mix(1.3, 0.35, smoothstep(0.0, 0.5, x));
+  return vec3f(t * sl * cover, cover * min(0.35 + U.wipe.w * 1.2, 1.0));
 }
 
 @fragment fn fs_main(in: FsOut) -> @location(0) vec4f {
@@ -553,33 +632,43 @@ fn microDrops(pM: vec2f, rainCov: f32, film: f32) -> vec3f {
     }
   }
 
-  // 2. Delicate translucent rivulet trail gradient from persistent 512x512 trail map
+  // 2. Rivulet trails and the band of water the blade left where it turned, from the pane's water map
   let tStep = vec2f(1.0 / ${TRAIL_W}.0, 1.0 / ${TRAIL_H}.0);
-  let trC = textureSampleLevel(trailTex, lin, uvC, 0.0).rg;
-  let trR = textureSampleLevel(trailTex, lin, uvC + vec2f(tStep.x, 0.0), 0.0).r;
-  let trL = textureSampleLevel(trailTex, lin, uvC - vec2f(tStep.x, 0.0), 0.0).r;
-  let trU = textureSampleLevel(trailTex, lin, uvC + vec2f(0.0, tStep.y), 0.0).r;
-  let trD = textureSampleLevel(trailTex, lin, uvC - vec2f(0.0, tStep.y), 0.0).r;
-  let trailSlope = vec2f(trL - trR, trD - trU) * 1.45;
+  let trC = textureSampleLevel(trailTex, lin, uvC, 0.0);
+  let trR = textureSampleLevel(trailTex, lin, uvC + vec2f(tStep.x, 0.0), 0.0);
+  let trL = textureSampleLevel(trailTex, lin, uvC - vec2f(tStep.x, 0.0), 0.0);
+  let trU = textureSampleLevel(trailTex, lin, uvC + vec2f(0.0, tStep.y), 0.0);
+  let trD = textureSampleLevel(trailTex, lin, uvC - vec2f(0.0, tStep.y), 0.0);
+  let trailSlope = vec2f(trL.r - trR.r, trD.r - trU.r) * 1.45;
   let trailMask = smoothstep(0.08, 0.42, trC.r) * 0.34;
-  let wiperFilm = trC.g;
+  let haze = trC.g;
+  // (the band breaks into a line of beads: pinned water does not lie in an even sheet)
+  let bandBeads = 0.55 + 0.45 * hash22(floor(pM / 0.004)).x;
+  let bandMask = smoothstep(0.12, 0.45, trC.a * bandBeads);
+  let bandSlope = vec2f(trL.a - trR.a, trD.a - trU.a) * 3.0;
 
-  // 3. Crisp tiny micro-spray beads outside freshly wiped areas
+  // 3. Fine drops built up since the blade last passed (none on glass it has just wiped)
   let rainCov = clamp(U.sim.z * 0.75 + U.sim.w * 0.65, 0.0, 1.0);
-  let micro = microDrops(pM, rainCov, wiperFilm);
+  let micro = microDrops(pM, rainCov, select(1.0, trC.b, U.wiper.w > 0.5), paneAirflow(uvC, U.sim.y, U.env.w, U.gust.xy, U.gust.w), vec2f(U.ext.x, U.ext.y - U.env.y));
+  let bow = bladeBow(uvC);
 
   // Combine slopes & coverage: clear glass between drops stays 100% transparent (alpha = 0)!
   var slope = trailSlope * trailMask + micro.xy * (1.0 - trailMask) * 0.65;
   var waterMask = max(trailMask, micro.z * 0.62);
+  slope = mix(slope, bandSlope + micro.xy * 0.3, bandMask);
+  waterMask = max(waterMask, bandMask * 0.85);
+  slope = mix(slope, bow.xy, bow.z);
+  waterMask = max(waterMask, bow.z);
   if (dropAlpha > 0.01) {
     slope = mix(slope, dropSlope, dropAlpha);
     waterMask = max(waterMask, dropAlpha);
   }
 
-  // Whisper-subtle transient wiper micro-film refraction right behind the blade (zero yellow/grey haze!)
-  let filmMask = smoothstep(0.15, 0.9, wiperFilm) * (1.0 - waterMask) * 0.05;
-  // (env.z fades the water out with the wet timer; the film's share of the colour is taken before the fade)
-  let cover = sat(max(waterMask, filmMask)) * edgeAA;
+  // The haze where nothing larger stands: a veil of droplets too fine to see one by one (the blade leaves the glass
+  // clean behind it: a good blade leaves no film to speak of, and no streaks)
+  let hazeMask = haze * 0.5 * (1.0 - waterMask);
+  // (env.z fades the water out with the wet timer; the haze's share of the colour is taken before the fade)
+  let cover = sat(waterMask + hazeMask) * edgeAA;
   let totalAlpha = cover * U.env.z;
   if (totalAlpha <= 0.004) { return vec4f(0.0); }
 
@@ -599,7 +688,9 @@ fn microDrops(pM: vec2f, rainCov: f32, film: f32) -> vec3f {
   let F = min(wcFresnel(ndv), 0.38);
 
   // 4. Crisp Snell refraction of the post-AA scene (exterior-guarded: never leak black interior A-pillars/mirror pods!)
-  let refrScale = mix(0.007, 0.030, dropAlpha) * mix(0.55, 1.12, clamp(dropSize * 260.0, 0.0, 1.0));
+  // (the blade's ridge and the band it leaves are thick water, and bend the view as a large drop does)
+  let thick = max(dropAlpha, max(bow.z, bandMask) * 0.8);
+  let refrScale = mix(0.007, 0.030, thick) * mix(0.55, 1.12, clamp(max(dropSize, bow.z * 0.004) * 260.0, 0.0, 1.0));
   let uvShift = vec2f(-slope.x, slope.y) * refrScale;
   let rawRefrUV = clamp(in.uv + uvShift, vec2f(0.002), vec2f(0.998));
   // If refracted UV jumps onto an interior cabin pixel (A-pillar, roof liner, camera pod), stay on exterior glass!
@@ -610,7 +701,7 @@ fn microDrops(pM: vec2f, rainCov: f32, film: f32) -> vec3f {
   let refrR = clamp(in.uv + safeShift * 1.04, vec2f(0.002), vec2f(0.998));
   let refrB = clamp(in.uv + safeShift * 0.96, vec2f(0.002), vec2f(0.998));
 
-  let defocus = sat(dropAlpha * 0.20 + filmMask * 0.35);
+  let defocus = sat(dropAlpha * 0.20);
   let sharpCol = vec3f(
     textureSampleLevel(sceneTex, lin, refrR, 0.0).r,
     textureSampleLevel(sceneTex, lin, refrUV, 0.0).g,
@@ -642,13 +733,13 @@ fn microDrops(pM: vec2f, rainCov: f32, film: f32) -> vec3f {
   // Local bright-light catchlight (floodlights, oncoming headlights, red rain-lights glowing in drop crescents at night!)
   let glowUV = clamp(in.uv + vec2f(-slope.x, slope.y) * 0.085, vec2f(0.01), vec2f(0.99));
   let localLight = textureSampleLevel(coarseTex, lin, glowUV, 0.0).rgb;
-  let crest = smoothstep(0.32, 1.15, sLen) * dropAlpha;
+  let crest = smoothstep(0.32, 1.15, sLen) * thick;
   col += localLight * (crest * (0.32 + 0.45 * F));
 
-  // Whisper-subtle transient wiper film uses purely refracted fine scene (no yellow/green tint!)
-  if (filmMask > 0.005) {
-    let fCol = textureSampleLevel(fineTex, lin, in.uv, 0.0).rgb;
-    col = mix(col, fCol, filmMask / max(cover, 1e-4));
+  // The haze: the scene softened, greyed by the sky's light the droplets scatter, and the lamps beyond it haloed
+  if (hazeMask > 0.005) {
+    let hCol = textureSampleLevel(fineTex, lin, in.uv, 0.0).rgb * 0.8 + skyRefl * 0.12 + textureSampleLevel(coarseTex, lin, in.uv, 0.0).rgb * 0.35;
+    col = mix(col, hCol, hazeMask / max(cover / max(edgeAA, 1e-4), 1e-4));
   }
 
   return vec4f(hdr3(col * totalAlpha), totalAlpha);
@@ -806,7 +897,8 @@ class Windscreen extends DropSimBase {
     this._glassDrawn = true;
   }
 
-  set(frame, rain, speed, dt, key = '', time = 0, car = 0, spray = 0) {
+  // accel: the car's acceleration (world, m/s^2: Car.accel), which the drops feel as a force the other way
+  set(frame, rain, speed, dt, key = '', time = 0, car = 0, spray = 0, accel = null) {
     if (!frame) { this.active = false; return; }
     dt = dt === undefined ? 1 / 60 : Math.min(Math.max(dt, 0), 0.05);
     this._paused = dt <= 0;
@@ -824,24 +916,47 @@ class Windscreen extends DropSimBase {
     const sy = frame[14], sz = frame[15];
     // Continuous wiper phase synchronized 1:1 with cars.js prepare() (frame[27] holds previous frame's phase)
     const on = rain >= 0.02 && frame[25] > 0.5;
-    let prevAng = frame[24], curAng = frame[24];
+    let prevAng = frame[24], curAng = frame[24], bow = 0, dep = 0, depAng = 0, depDir = 0;
+    if (this.reset) this._wdir = 0;
     if (on) {
       const omega = (2 * Math.PI) / wiperPeriod(rain);
       const TAU = Math.PI * 2;
       let p0 = frame[27];
       if (p0 <= 0) p0 = ((car * 0.618) % 1) * TAU + 1e-4;
       const p1 = (p0 + omega * dt) % TAU;
-      prevAng = frame[24] + frame[23] * wiperProfile(p0);
-      curAng = frame[24] + frame[23] * wiperProfile(p1);
-    }
+      const q0 = wiperProfile(p0), q1 = wiperProfile(p1), amp = frame[23];
+      prevAng = frame[24] + amp * q0;
+      curAng = frame[24] + amp * q1;
+      // The water the blade drives ahead of it grows across a stroke (what it has gathered, as wet as the glass is);
+      // where it turns round, it leaves it there in a band (updateTrail) and starts back with none.
+      const dq = Math.sign(q1 - q0), wet = Math.min(1, (rain + spNorm) * 1.2);
+      if (dq) {
+        if (this._wdir && dq !== this._wdir) { dep = Math.max(this._bow || 0, 0.25 * wet); depAng = frame[24] + amp * this._wdir; depDir = Math.sign(amp) * this._wdir; }
+        this._wdir = dq;
+        bow = (q1 * dq + 1) / 2 * wet;
+      }
+      this._bow = bow;
+    } else this._wdir = 0;
     u[0] = spanU; u[1] = L;
     u[4] = dt; u[5] = speed; u[6] = rain; u[7] = spNorm;
     // (the beads fade out over the wet timer's last 3 s instead of vanishing at once)
     u[8] = this.seed = (this.seed + 1) % 65536; u[9] = 9.81 * sy; u[10] = Math.min(1, this._wetTimer / 3); u[11] = 0; // mode 0 = windscreen
     u[12] = (frame[20] - xlo) / spanU; u[13] = frame[21] / L; u[14] = frame[22]; u[15] = on ? 1 : 0;
-    u[16] = prevAng; u[17] = curAng; u[18] = 0.22;
+    u[16] = prevAng; u[17] = curAng; u[18] = 0.22; u[19] = bow;
     u.set(frame.subarray(0, 12), 20);
-    u[34] = sy; u[35] = sz;
+    u[32] = depAng; u[33] = depDir; u[34] = sy; u[35] = sz; u[38] = dep;
+    // (smoothed over a sixth of a second: the drops answer the car's weight transfer, not every kerb's jolt)
+    const ia = this._inertia || (this._inertia = [0, 0]);
+    let au = 0, av = 0;
+    if (accel) {
+      const cx = frame[0] * accel[0] + frame[1] * accel[1] + frame[2] * accel[2];
+      const cy = frame[4] * accel[0] + frame[5] * accel[1] + frame[6] * accel[2];
+      const cz = frame[8] * accel[0] + frame[9] * accel[1] + frame[10] * accel[2];
+      au = -cx; av = -(cy * sy + cz * sz);
+    }
+    const k = this.reset ? 1 : 1 - Math.exp(-dt / 0.16);
+    ia[0] += (Math.max(-40, Math.min(40, au)) - ia[0]) * k; ia[1] += (Math.max(-40, Math.min(40, av)) - ia[1]) * k;
+    u[36] = ia[0]; u[37] = ia[1];
     u[39] = this.reset ? 1 : 0;
     u[40] = 0; u[41] = 0; u[42] = spanU / L; u[43] = this._time;
   }

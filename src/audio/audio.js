@@ -2,10 +2,11 @@
 // airbox, hybrid motor, gearbox, tyres, wind, rivals, impacts, valley ambience, and UI tones.
 // API: init(), update(dt, snap), setVolume({ master, engine, effects, ambience }), setPaused(bool), ui(kind),
 // impact(strength, kind, pan), scrape(strength, pan), shift(up), backfire(strength), event(ev, isPlayer), dispose().
-// snap: { listener: { pos, vel, fwd, right, interior, nose }, player: { rpm, rpmIdle, rpmMax, carClass?, cylinders?,
+// snap: { listener: { pos, vel, fwd, right, interior, nose, roof? }, player: { rpm, rpmIdle, rpmMax, carClass?, cylinders?,
 //   turboSpool?, throttle, brake, gear, shifting, speed, boost, regen?, tc, limiter, kerb, draft, wheels, airBrake?, aeroMove? } | null,
 //   rivals: [{ pos, vel, fwd?, rpm, throttle, speed, shifting?, carClass?, cylinders?, s?, id? }],
-//   env: { evening, crowd, forest, open, speedWind?, wallL?, wallR?, reflL?, reflR?, postsL?, postsR?, s?, trackLen? } }
+//   env: { evening, crowd, forest, open, speedWind?, wallL?, wallR?, reflL?, reflR?, postsL?, postsR?, s?, trackLen?,
+//   rain? (share of 10 mm/h), wet? (water on the track 0..1) } }
 import { clamp, saturate, smoothstep } from '../core/math.js';
 import { paramLayout, createKernel } from './kernel.js';
 
@@ -88,6 +89,7 @@ function packParams(st, snap, dt) {
     p[L.KERB] = p[L.DRAFT] = p[L.SHIFTING] = p[L.TC] = p[L.LIMITER] = 0;
   }
   p[L.WIND] = env.speedWind == null ? speed : Math.abs(env.speedWind);
+  p[L.RAIN] = clamp(env.rain || 0, 0, 4); p[L.WET] = saturate(env.wet || 0); p[L.ROOF] = lis.roof ? 1 : 0;
   p[L.NOSE] = saturate(lis.nose || 0);
   p[L.AIRBRAKE] = pl ? saturate(pl.airBrake || 0) : 0; p[L.AERO_MOVE] = pl ? saturate(pl.aeroMove || 0) : 0;
   // space around the car: barrier distance and reflectivity per side, armco posts
@@ -349,6 +351,12 @@ class GameAudio {
   scrape(strength, pan) { this._send(L.EV_SCRAPE, clamp(+strength || 0, 0, 1), 0, clamp(+pan || 0, -1, 1)); }
   shift(up) { this._send(L.EV_SHIFT, up ? 1 : 0, 0, 0); }
   backfire(strength) { this._send(L.EV_BACKFIRE, strength == null ? 0.6 : clamp(+strength, 0, 1), 0, 0); }
+  // a lightning strike dist metres off at bearing az (rad, from +x toward +z), heard from a camera (world matrix w):
+  // the kernel holds it for the sound's time of flight
+  thunder(dist, az, w, ground) {
+    const dx = Math.cos(az), dz = Math.sin(az), pan = clamp(dx * w[0] + dz * w[2], -1, 1);
+    this._send(L.EV_THUNDER, Math.max(+dist || 0, 0), pan, ground ? 1 : 0);
+  }
 
   // Forwards one entry of race.events. isPlayer: the event concerns the human car (default true).
   event(ev, isPlayer) {

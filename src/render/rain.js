@@ -11,7 +11,6 @@ const CAP = 16384;                      // buffer capacity per layer (Ultra max)
 const R_NEAR = 7, R_FAR = 26;           // half size of each layer's box (m)
 const PUPIL = 0.008;
 const ONBOARD_FOCUS = 40;
-const RATE = 10;
 const GAIN = 200;                      // a streak's opacity over its photographic coverage (see fs)
 const TIER_DROPS = { low: 4096, medium: 8192, high: 12288, ultra: 16384 };   // active drops per layer
 
@@ -248,7 +247,8 @@ ${WGSL_CABIN('ru')}
 
 class Rain {
   constructor() {
-    this.amount = 0;
+    this.amount = 0;              // the share of the boxes' drops in play (0..1)
+    this.rate = 10;               // rainfall (mm/h): the drops' sizes (Marshall-Palmer)
     this.cabin = new Float32Array(24);
     this.u = new Float32Array(48);
     this.frame = 0;
@@ -293,7 +293,7 @@ class Rain {
   // (the road water film and the camera's velocity come from the particle system that runs this sim, fx)
   _upload(r, dt, fx) {
     const u = this.u, cv = fx.camVel, n = Math.ceil(this._cap * this.amount);
-    u[0] = 4.1 * Math.pow(Math.max(RATE * this.amount, 0.1), -0.21); u[1] = fx.film; u[2] = this.reset ? 1 : 0;
+    u[0] = 4.1 * Math.pow(Math.max(this.rate, 0.1), -0.21); u[1] = fx.film; u[2] = this.reset ? 1 : 0;
     u[4] = cv[0]; u[5] = cv[1]; u[6] = cv[2]; u[7] = this._focus(r);
     u.set(this.cabin, 8);
     u[32] = dt; u[33] = ++this.frame; u[34] = n; u[35] = n;

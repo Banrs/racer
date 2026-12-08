@@ -8,8 +8,8 @@
 // Infinite spatial resolution, 0 3D textures, 0 GPU compute passes, and batched low-churn ground height updates.
 import { gpu, texture, uniformBuffer } from '../gpu/device.js';
 
-const GN = 64;                    // ground map cells per side
-const GH = 2;                     // ground map cell size (m) -> 128 x 128 m coverage around camera
+const GN = 128;                   // ground map cells per side
+const GH = 2;                     // ground map cell size (m) -> 256 x 256 m coverage around camera
 const MAX_CARS = 20;              // matches race grid size
 const CAR_F = 28;                 // floats per AirCar in uniform buffer
 
@@ -86,10 +86,11 @@ fn airAt(p: vec3f) -> vec3f {
     let vRg = lambOseen2D(vec2f(lx - halfSpan, ly + wy), gam * 0.7, rc2 + 0.12);
     let crossV = clamp(vL + vR + vLg + vRg, vec2f(-22.0), vec2f(22.0));
     // (the pair draws air in along the road toward the centre line, and with its mirror image under the road that
-    // inwash is at its strongest on the surface itself; there it is in fact spent in the ground's boundary layer
-    // and the slow wakes of the tyres, so what the tyres throw up trails behind each of them, as wide as the car,
-    // and is only gathered into the middle once it has risen toward the vortices)
-    u += c.r.xyz * (crossV.x * smoothstep(0.0, 0.6 * wy, ly)) + c.u.xyz * crossV.y;
+    // inwash is at its strongest on the surface itself. Part of it is spent in the ground's boundary layer and the
+    // slow wakes of the tyres, but the rest gathers what the rear tyres throw up in behind the diffuser, where the
+    // upwash between the vortices lifts it: the plume behind a car in the wet is fullest on its centre line, a
+    // column rising behind the wing, not two trails with clear road between them)
+    u += c.r.xyz * (crossV.x * mix(0.5, 1.0, smoothstep(0.0, 0.6 * wy, ly))) + c.u.xyz * crossV.y;
 
     // 3. Diffuser upwash jet behind the rear floor
     if (s < 14.0) {
@@ -217,8 +218,9 @@ class AirFlow {
   }
 
   update(cam, focus, wind, track) {
-    const cx = focus ? focus[0] + cam[3] * 10 : cam[0] + cam[3] * 22;
-    const cz = focus ? focus[2] + cam[4] * 10 : cam[2] + cam[4] * 22;
+    // (the ground under every car whose spray is simulated, from 90 m behind the camera to 170 m ahead: off the map
+    // the drops never splash and the puffs have no road to skim)
+    const cx = cam[0] + cam[3] * 40, cz = cam[2] + cam[4] * 40;
     if (track) this._ground(track, cx, cz);
     const u = this.data;
     u[0] = wind[0]; u[1] = wind[1]; u[2] = wind[2]; u[3] = this.carCount;
@@ -250,4 +252,4 @@ class AirFlow {
   }
 }
 
-export { AirFlow, WGSL_AIR, WGSL_CABIN };
+export { AirFlow, WGSL_AIR, WGSL_CABIN, GN as GROUND_CELLS };

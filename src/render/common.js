@@ -18,13 +18,13 @@ const SHADOW_FORMAT = 'depth32float';
 const MODEL = { LIT: 0, FOLIAGE: 1, CLEARCOAT: 2, GRASS: 3, ROAD: 4 };
 
 // View uniform: mat4s then vec4s only, so the JS side writes plain float offsets.
-const VIEW_FLOATS = 120;
+const VIEW_FLOATS = 124;
 // The rain occlusion map (renderer.js): the venue's top surfaces seen from straight above, as depth below RAIN_TOP over RAIN_RANGE (m).
 const RAIN_TOP = 1500, RAIN_RANGE = 2000;
 const V = {
   viewProj: 0, viewProjNJ: 16, prevViewProjNJ: 32,
   camPos: 48, camRight: 52, camUp: 56, camFwd: 60, size: 64, jitter: 68,
-  sunDir: 72, sunColor: 76, fog: 80, wind: 84, misc: 88, misc2: 92, prevDt: 96, pad: 100, outSize: 104, tracks: 108, rain: 112, preExp: 116,
+  sunDir: 72, sunColor: 76, fog: 80, wind: 84, misc: 88, misc2: 92, prevDt: 96, pad: 100, outSize: 104, tracks: 108, rain: 112, preExp: 116, venue: 120,
 };
 
 const WGSL_VIEW = /* wgsl */`
@@ -45,7 +45,8 @@ struct View {
   misc: vec4f,              // x = tan(fovX/2), y = tan(fovY/2), z = rain falling (0..1), w = water on the track (0 dry .. 1 soaked)
   misc2: vec4f,             // x = texture gradient scale (< 1 sharpens mips when upscaling), y = debug mode, z = history reset, w = render scale
   prevDt: vec4f,            // x = the previous frame's dt: motion vectors kept from it scale by camFwd.w / prevDt.x;
-                            // y = the flag the marshal posts' light panels show (0 green, 1 yellow)
+                            // y = the flag the marshal posts' light panels show (0 green, 1 yellow); z = lightning:
+                            // the illuminance its lit cloud puts on the ground (lux), w = its bearing (rad, +x to +z)
   pad: vec4f,               // x = shutter, y = 1 when the light (sunDir, sunColor) is the moon's, w = 1 in a shadow cascade
                             // that leaves tree crowns to the next one (shadows.js), z = 1 in a mirror's
                             // view (mirrors.js: no screen-space passes, froxels or traced clouds of its own)
@@ -53,6 +54,7 @@ struct View {
   tracks: vec4f,            // wheel-track map (tracks.js): xy = world xz of its corner, z = 1 / span (m), w = 1 when it holds anything
   rain: vec4f,              // rain occlusion map: xy = world xz of its corner, z = 1 / size (m), w = 1 when rendered
   preExp: vec4f,            // pre-exposure of the HDR targets (hdr3): x = this frame's, y = last frame's, z = x / y, w = 1 / y
+  venue: vec4f,             // x = the LED boards' luminance at full white (nits; 0 when switched off: printed panels), yzw unused
 }`;
 
 const WGSL_COMMON = /* wgsl */`

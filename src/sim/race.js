@@ -19,6 +19,7 @@ import { makeCarParams, classParams, SIM_HZ, RAD_TO_RPM } from './params.js';
 import { Car } from './vehicle.js';
 import { RacingLine } from './line.js';
 import { AIDriver } from './ai.js';
+import { Weather } from './weather.js';
 import { AID_PRESETS, aidsPreset } from './aids.js';
 import { ARRIVAL, doorOpenAt, strideLength } from '../world/people/rigmath.js';
 
@@ -142,8 +143,13 @@ class Race {
     this._greenDone = false;
     this.lines = new Map();
     // Weather: the tyres' friction on this track as a share of the dry (1 = dry, about 0.8 = wet tyres in the rain).
-    // It scales the tyre itself, so the racing line, the rivals' limits and the driving aids all follow it.
-    const grip = this.grip = opts.grip ?? 1;
+    // It scales the tyre itself, so the racing line, the rivals' limits and the driving aids all follow it. Weather
+    // that moves (sim/weather.js: showers that come and go) moves it during the race: the field is built at the
+    // driest grip the race will see, and _weatherGrip() scales every tyre and blends each rival's plan toward the
+    // one built at the wettest (_wetPlans).
+    const weather = this.weather = new Weather(opts.weather, this.seed);
+    this.liveGrip = weather.dynamic && weather.gripHi - weather.gripLo > 0.01;
+    const grip = this.grip = this.liveGrip ? weather.gripHi : opts.grip ?? weather.gripAt(0);
     const wet = (p) => { p.tire.mu *= grip; return p; };
     const rnd = mulberry32(this.seed);
     this._lightsOut = 5 + 0.2 + 2.8 * mulberry32(this.seed ^ 0x574a8f25)();
@@ -202,6 +208,8 @@ class Race {
     this.player = this.playerIndex >= 0 ? this.cars[this.playerIndex] : null;
     this.humans = this.cars.filter((c) => c.isPlayer);
     this.line = this.cars[ownSlot].line;
+    this._gripNow = grip; this._blendK = 1;
+    if (this.liveGrip) this._wetPlans();
 
     if (this.lemans) this.grid = this._echelon(rnd);
     else if (this.standingStart) {
@@ -742,6 +750,7 @@ class Race {
     const pl = this.player;
     if (pl && !pl.aiActive && !pl.remote) this._applyInput(pl, this._input);
     const sp = this.phase === 'formation' || this.phase === 'grid' || (this.standingStart && this.time < 2.5);
+    if (this.liveGrip) this._weatherGrip();
     if (this.lemans) this._stepLeMansRunners(h);
     for (let i = 0; i < n; i++) {
       const c = cars[i];
@@ -766,6 +775,48 @@ class Race {
     if (this.control) this._timing(h);          // (a client's timing and race clock come from the host)
     this.tick++;
     if (this.control && this.phase !== 'formation') this.time += h;
+  }
+
+  // ------------------------------------------------------------------------------------ weather that moves
+  // Every tyre in the race (and each class's racing line, whose representative may be a car of its own) at a share g
+  // of its dry friction. A line's corner speeds are cached per AI grip: they hold for one tyre only.
+  _setGrip(g) {
+    for (const c of this.cars) { c.p.tire.mu = c.p.dryTireMu * g; c.tire.mu = c.p.tire.mu; }
+    for (const line of this.lines.values()) { line.p.tire.mu = line.p.dryTireMu * g; line.tire.mu = line.p.tire.mu; line._vc.clear(); }
+  }
+
+  // Each rival's speed plans (its usual one and its late-braking one) at the wettest grip of the race, beside the
+  // ones the field was built with at the driest. In between, a corner's speed squared and a braking zone's go with the
+  // friction, so the plan in use is the blend of the two in v^2 (_weatherGrip); the straights, power-limited, agree.
+  _wetPlans() {
+    const W = this.weather;
+    this._setGrip(W.gripLo);
+    for (const c of this.cars) {
+      const ai = c.ai;
+      ai.planHi = ai.profile; ai.planLo = c.line.makeProfile({ grip: ai.gripK, brake: ai.brakeK });
+      ai.plan = new Float32Array(ai.planHi.length); ai.plan.set(ai.planHi); ai.profile = ai.plan;
+      if (ai._late) {
+        ai.lateHi = ai._late; ai.lateLo = c.line.makeProfile({ grip: ai.gripK, brake: ai.lateBrakeK });
+        ai.latePlan = new Float32Array(ai.lateHi.length); ai.latePlan.set(ai.lateHi); ai._late = ai.latePlan;
+      }
+    }
+    this._setGrip(W.gripHi);
+  }
+
+  _weatherGrip() {
+    const W = this.weather, g = W.gripAt(this.time);
+    if (Math.abs(g - this._gripNow) < 1e-4) return;
+    this._gripNow = g;
+    this._setGrip(g);
+    const k = clamp((g - W.gripLo) / (W.gripHi - W.gripLo), 0, 1);
+    if (Math.abs(k - this._blendK) < 0.01 && k > 0 && k < 1) return;
+    this._blendK = k;
+    const mix = (out, hi, lo) => { for (let i = 0; i < out.length; i++) out[i] = Math.sqrt(lo[i] * lo[i] + k * (hi[i] * hi[i] - lo[i] * lo[i])); };
+    for (const c of this.cars) {
+      const ai = c.ai;
+      if (ai.plan) mix(ai.plan, ai.planHi, ai.planLo);
+      if (ai.latePlan) mix(ai.latePlan, ai.lateHi, ai.lateLo);
+    }
   }
 
   // ------------------------------------------------------------------------------------ AI / pack bookkeeping

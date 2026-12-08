@@ -11,7 +11,7 @@ A WebGPU racing game in one offline file, [Alpenglow.html](Alpenglow.html). Open
 
 ## Working on it
 
-Plain ES modules in `src/` bundled by `tools/build.mjs` into committed `Alpenglow.html` (Node.js 22+, zero runtime dependencies; Playwright is only for `smoke.mjs`):
+Plain ES modules in `src/` bundled by `tools/build.mjs` into committed `Alpenglow.html` (Node.js 22+, zero runtime dependencies; Playwright is only for `smoke.mjs`). Binary assets (car and driver meshes, LiDAR terrain, survey data, RB17 control nets) live in `src/assets/` and are read with `assetBytes(name)` (`src/core/assets.js`); the build embeds each one once as printable base-85 text and deflates only the code. The procedural RB17 and its LODs are built in a Web Worker at boot (`src/world/cars/rb17worker.js`), from the same packed code the page runs.
 
 ```sh
 npm run build    # src/ -> Alpenglow.html
@@ -27,7 +27,7 @@ CI runs `check` and `test` on pushes to `main` and pull requests. On localhost, 
 | Folder | Contents |
 | --- | --- |
 | `src/sim/`, `src/core/`, `src/audio/` | Physics, tyres, aids, hybrid, AI, race control, math/binary/sun, procedural WebAudio |
-| `src/world/` | Circuits, track/terrain, trackside, cars, Le Mans drivers |
+| `src/world/`, `src/assets/` | Circuits, track/terrain, trackside, cars, Le Mans drivers; their binary assets |
 | `src/render/`, `src/gpu/` | WebGPU renderer and device helpers |
 | `src/game/`, `src/ui/` | Flow, cameras, input, menus, HUD |
 | `src/net/`, `server/` | Multiplayer client, Node race server, macOS LaunchAgent (`server/macos/install.sh`) |

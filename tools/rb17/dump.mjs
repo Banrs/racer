@@ -70,7 +70,7 @@ let wheels = null, rearWingRig;
 for (const name of SECTIONS) {
   if (!known.has(name)) continue;
   let car;
-  try { car = buildRB17Car({ sections: [name] }); } catch (err) { console.error(`section ${name}: ${err.message}`); process.exit(1); }
+  try { car = await buildRB17Car({ sections: [name], keepCaches: true }); } catch (err) { console.error(`section ${name}: ${err.message}`); process.exit(1); }
   push(name, 'body', car.body);
   if (name === 'forebody' && car.lampCovers) push('lamp_covers', 'optics', car.lampCovers);
   if (name === 'greenhouse' && car.glazing) push('canopy_glazing', 'glazing', car.glazing);

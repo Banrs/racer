@@ -2,7 +2,7 @@
 // Runs a race with no browser, straight from src/: a timing/repeatability check or AI lap-time bench.
 //
 //   node tools/headless.mjs [circuit] [--seconds 60] [--hz 60] [--cars 20] [--class f1|lmh]
-//   node tools/headless.mjs --lap [circuit ...] [--class f1|lmh|both] [--laps 3] [--flying 400] [--difficulty 1]
+//   node tools/headless.mjs --lap [circuit ...] [--class f1|lmh|both] [--laps 2] [--flying 400] [--difficulty 1]
 //
 // Prints one JSON line in race mode (build/sim times, real-time factor, pose hash), or per-class AI lap times
 // in --lap mode (replacing tools/ailap.mjs).
@@ -14,7 +14,7 @@ import { getTrack } from '../src/world/track/track.js';
 import { Race } from '../src/sim/race.js';
 
 function parse(argv) {
-  const o = { circuits: [], seconds: 60, hz: 60, cars: 20, cls: null, lap: false, laps: 3, flying: 400, difficulty: 1 };
+  const o = { circuits: [], seconds: 60, hz: 60, cars: 20, cls: null, lap: false, laps: 2, flying: 400, difficulty: 1 };
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i];
     const next = () => { if (i + 1 >= argv.length) throw new Error(`missing value for ${a}`); return argv[++i]; };
@@ -46,9 +46,10 @@ async function runLap(o) {
     await prepareCircuit(circuitById(id));
     const track = getTrack(id);
     for (const cls of classes) {
-      const race = new Race({ track, carCount: 1, playerSlot: -1, difficulty: o.difficulty, laps: o.laps, models: [{ class: cls }], flyingStart: { distance: o.flying } });
+      // One race lap more than timed: the car never reaches the flag (and its cooldown) inside the timed laps.
+      const race = new Race({ track, carCount: 1, playerSlot: -1, difficulty: o.difficulty, laps: o.laps + 1, models: [{ class: cls }], flyingStart: { distance: o.flying } });
       const car = race.cars[0];
-      for (let i = 0; i < o.hz * 600 && car.lapTimes.length < 2; i++) { race.step(1 / o.hz, null); race.clearEvents(); }
+      for (let i = 0; i < o.hz * 600 * o.laps && car.lapTimes.length < o.laps; i++) { race.step(1 / o.hz, null); race.clearEvents(); }
       console.log(id.padEnd(10), cls.padEnd(4), car.lapTimes.map((t) => t.toFixed(3)).join('  '));
     }
   }
@@ -67,7 +68,7 @@ async function main() {
   t0 = performance.now();
   // The human car (slot 0) holds full throttle on the grid and gets no input after the green, so the hash covers the
   // human input path as well as the AI field.
-  const race = new Race({ track, carCount: o.cars, playerSlot: 0, skipFormationLap: true, models: Array(o.cars).fill({ class: cls }) });
+  const race = new Race({ track, carCount: o.cars, playerSlot: 0, models: Array(o.cars).fill({ class: cls }) });
   const raceMs = ms(t0);
   const launch = { steer: 0, throttle: 1, brake: 0, handbrake: 0, boost: false };
   t0 = performance.now();

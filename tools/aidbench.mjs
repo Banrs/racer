@@ -5,12 +5,11 @@
 //
 // Scenarios on a flat, straight piece of the circuit (and a constant-radius exit for the corner case):
 //   launch   from rest, full throttle (keys: launch control)            -> 0-100 / 0-200 km/h, wheelspin
-//   rollon   at 70 / 120 km/h in the gear the box picks, lift 0.4 s then full throttle (turbo spool + motor ramp)
+//   rollon   at 70 / 120 / 180 km/h in the gear reset() picks (gearForSpeed), lift 0.4 s then full throttle (turbo spool + motor ramp)
 //   exit     steady cornering at ~55 % of the grip, then full throttle with the key held -> rear slip, yaw excess
-//   brake    300 -> 100 km/h at full pedal                              -> distance, peak front/rear slip ratio
+//   brake    300 -> 100 km/h at full pedal                              -> distance, peak front/rear slip ratio / its peak
 // Columns: spin = time with a rear slip ratio over 1.25 x its peak (s); kMax = peak rear slip ratio / its peak;
 // cut = mean TC drive factor while on the throttle; aMax rear slip angle / its peak.
-import { pathToFileURL } from 'node:url';
 import { circuitById, DEFAULT_CIRCUIT } from '../src/world/circuits/index.js';
 import { prepareCircuit } from '../src/world/track/surveyedroad.js';
 import { getTrack } from '../src/world/track/track.js';
@@ -42,20 +41,23 @@ function straightAt() {
 const S0 = straightAt();
 
 function makeRace(cls, assists) {
-  const race = new Race({ track, carCount: 1, playerSlot: 0, skipFormationLap: true, models: [{ class: cls }], assists: { ...assists, autoGears: true, autoBoost: true } });
+  const race = new Race({ track, carCount: 1, playerSlot: 0, models: [{ class: cls }], assists: { ...assists, autoGears: true, autoBoost: true } });
   for (let i = 0; i < 40 * HZ && race.phase !== 'racing'; i++) { race.step(DT, { steer: 0, throttle: 0, brake: 0 }); race.clearEvents(); }
-  race.player.boostUnlimited = false; race.player.boostEnergy = 1;
+  race.player.boostEnergy = 1;
   return race;
 }
 
+// A wheel's peaks scale with its surface and load, as the aids' targets do (aids.js).
+const peakScale = (car, w) => (w.slipScale || 1) * slipLoadScale(car.tire, w.load);
+
 function sample(car, acc) {
-  const p = car.p, W = car.wheels, T = car.tire;
+  const p = car.p, W = car.wheels;
   let kr = 0, ar = 0;
   for (let i = 2; i < 4; i++) {
     const w = W[i]; if (!w.onGround) continue;
-    const kPk = p.tire.peakSlipRatio * (w.slipScale || 1) * slipLoadScale(T, w.load);
-    const aPk = p.tire.peakSlipAngle * (w.slipScale || 1) * slipLoadScale(T, w.load);
-    kr = Math.max(kr, (w.slipRatio || 0) / kPk); ar = Math.max(ar, Math.abs(w.slipAngle || 0) / aPk);
+    const sc = peakScale(car, w);
+    kr = Math.max(kr, (w.slipRatio || 0) / (p.tire.peakSlipRatio * sc));
+    ar = Math.max(ar, Math.abs(w.slipAngle || 0) / (p.tire.peakSlipAngle * sc));
   }
   acc.kMax = Math.max(acc.kMax || 0, kr); acc.aMax = Math.max(acc.aMax || 0, ar);
   if (kr > 1.25) acc.spin = (acc.spin || 0) + DT;
@@ -82,7 +84,6 @@ function launch(cls, A) {
 function rollon(cls, A, kmh) {
   const race = makeRace(cls, A), car = race.player;
   car.reset(S0, 0, kmh / 3.6);
-  car.gear = car._autoGearFor?.(kmh / 3.6) ?? car.gear;
   // settle at speed (cruise throttle), lift, then full
   let t = 0; const acc = {};
   for (; t < 1.5; t += DT) { const thr = car.speed * 3.6 < kmh ? 0.6 : 0.2; race.step(DT, { steer: 0, throttle: thr, brake: 0, keyboardSteer: o.keys }); race.clearEvents(); }
@@ -134,9 +135,11 @@ function brake(cls, A) {
   for (let t = 0; t < 8 && car.speed > 100 / 3.6; t += DT) {
     race.step(DT, { steer: 0, throttle: 0, brake: 1, keyboardSteer: o.keys }); race.clearEvents();
     x += car.speed * DT;
-    const W = car.wheels;
-    kF = Math.max(kF, -Math.min(W[0].slipRatio, W[1].slipRatio) / car.p.tire.peakSlipRatio);
-    kR = Math.max(kR, -Math.min(W[2].slipRatio, W[3].slipRatio) / car.p.tire.peakSlipRatio);
+    car.wheels.forEach((w, i) => {
+      if (!w.onGround) return;
+      const k = -(w.slipRatio || 0) / (car.p.tire.peakSlipRatio * peakScale(car, w));
+      if (i < 2) kF = Math.max(kF, k); else kR = Math.max(kR, k);
+    });
   }
   return { x, kF, kR };
 }

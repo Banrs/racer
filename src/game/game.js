@@ -86,10 +86,11 @@ function haloGuide(model) {
 }
 
 class Game {
-  // o: { track, cars (renderer Cars), model (CarModel), sampler (TerrainSampler), input (Input), setEvening(t) }
+  // o: { track, cars (renderer Cars), models (CarModel list, not empty), sampler (TerrainSampler), input (Input),
+  //   setEvening(t) }
   constructor(o) {
     Object.assign(this, o);
-    this.models = (o.models && o.models.length) ? o.models : [o.model];
+    this.models = o.models;
     this.model = this.models[0];
     this.carModels = new Array(20).fill(this.model);
     this.camera = new CarCamera(this.model.anchors, this.model.dims, modelClass(this.model));
@@ -128,11 +129,12 @@ class Game {
     this._car = {};                   // camera subject scratch (cameraSubject in camera.js)
   }
 
-  // opts: { demo, playerSlot (0-based grid slot), difficulty 0..1, assists, laps }
+  // opts: { demo, car, field, playerSlot (0-based grid slot), difficulty 0..1, assists, laps, start / startF1 / startLM,
+  //   weather, timeOfDay, grip, hotlap }
   // Network races add: role 'client', seed, ghostHumans, humans [{ slot, name, car }] (every driver, this one
   // included), heroSlot (the host's slot) and cars (the field's size). The field then comes out the same on every machine.
   start(opts = {}) {
-    // hotlap: the player alone on the circuit (no field), as many laps as wanted
+    // hotlap: the player alone on the circuit for one flying lap (Restart runs it again)
     const demo = !!opts.demo, n = opts.hotlap && !demo ? 1 : clamp(Math.round(opts.cars ?? 20), 1, 20);
     let slot = demo ? -1 : clamp(opts.hotlap ? 0 : opts.playerSlot ?? 15, 0, n - 1);
     this.demo = demo;
@@ -156,14 +158,15 @@ class Game {
       const pick = pool[counters[cls]++ % pool.length];
       return team === 0 ? chosenIdx : pick;
     });
+    // a mixed field lines up F1 cars first, then Le Mans cars; the player starts within their own class
     if (mixed) {
       ids.sort((a, b) => Number(teamClass(b >> 1) === 'f1') - Number(teamClass(a >> 1) === 'f1'));
-      if (!demo && !opts.humans) slot = chosenClass === 'f1' ? clamp(slot, 0, 9) : clamp(slot, 10, 19);
+      const nF1 = ids.filter((id) => teamClass(id >> 1) === 'f1').length;
+      if (!demo && !opts.humans) slot = chosenClass === 'f1' ? clamp(slot, 0, nF1 - 1) : clamp(slot, nF1, n - 1);
     }
-    const heroSlot = demo ? (mixed && chosenClass === 'lmh' ? 10 : 0) : opts.heroSlot ?? slot;
+    const heroSlot = demo ? 0 : opts.heroSlot ?? slot;     // (the demo is never mixed)
     const k = ids.indexOf(0);
     [ids[k], ids[heroSlot]] = [ids[heroSlot], ids[k]];
-    this.model = chosenModel;
     this.entries = ids.map((id, gridSlot) => {
       const teamIdx = id >> 1;
       const team = TEAMS[teamIdx], d = id === 0 && demo ? DEMO_FIRST : DRIVERS[id];
@@ -186,12 +189,14 @@ class Game {
     this.heads = this.carModels.map(() => new DriverHead());
     this.overtakeRequested = false; this.overtakeOn = false;
     this.snap = null;
+    // scratch state of the last race: particle sources, spark lights, a network race's hook (online.js sets it again)
+    this._fxPrev = null; this._diffAcc = null; this._flashes = null; this.afterStep = null;
     this.flashback?.clear(); this._fbShown = 0; this._lapRec = null; this._lapRecT = -1;
     // the Start setting is kept per kind of field: a grid with an F1 car in it, or Le Mans cars only
     const start = opts.start ?? (this.carModels.some((m) => modelClass(m) === 'f1') ? opts.startF1 : opts.startLM);
     this.race = new Race({
       track: this.track, laps: opts.laps ?? 3, carCount: n, playerSlot: slot, grip: opts.grip,
-      models: this.carModels, start, skipFormationLap: opts.skipFormationLap, flyingStart: opts.hotlap && !demo ? { distance: 1000 } : null,
+      models: this.carModels, start, flyingStart: opts.hotlap && !demo ? { distance: 1000 } : null,
       difficulty: opts.difficulty ?? 0.62, assists: { ...DEFAULT_ASSISTS, ...(opts.assists || {}) }, seed: opts.seed ?? 20261121,
       role: opts.role, humanSlots: opts.humans?.map((h) => h.slot), ghostHumans: opts.ghostHumans,
     });
@@ -244,7 +249,7 @@ class Game {
     this.sectorState = ['none', 'none', 'none']; this.sectorTime = [0, 0, 0]; this.sectorClear = 0;
     // the race runs one stretch of the sun's path (main.js setEvening), chosen by the Time of day setting
     this.sunArc = (TIME_OF_DAY[opts.timeOfDay] || TIME_OF_DAY.afternoon).arc;
-    this.evening = this.eveningTarget = demo ? (opts.evening ?? (this.sunArc[0] + this.sunArc[1]) / 2) : this.sunArc[0];
+    this.evening = this.eveningTarget = demo ? (this.sunArc[0] + this.sunArc[1]) / 2 : this.sunArc[0];
     if (this.setEvening) this.setEvening(this.evening);
     this.update(0);
   }
@@ -372,7 +377,9 @@ class Game {
     const lmCam = plBoarding && !(cam.orbit > 0) && !cam.lookBack;
     const plInEye = lmCam && cam.lmEyeWeight > 0.9;
     const insideCabin = !plBoarding ? cam.view === 'cockpit' : lmCam && !!cam.lmInCabin;
-    this.cars.interior = pl && !(cam.orbit > 0) && !cam.lookBack && insideCabin ? race.playerIndex : -1;
+    // (main.js reads these for the cabin's sound and the rain on the windscreen or visor; looking back keeps them)
+    this.inCabin = !!pl && !(cam.orbit > 0) && insideCabin; this.lmCam = lmCam;
+    this.cars.interior = this.inCabin && !cam.lookBack ? race.playerIndex : -1;
     this.cars.hideHalo = !this.haloInCockpit;
     const poseDt = this.paused ? 0 : dt;
     this._driverClock += poseDt;
@@ -488,8 +495,9 @@ class Game {
     }
     this.evening = dt > 0 ? damp(this.evening, this.eveningTarget, 0.8, dt) : this.eveningTarget;
     if (this.setEvening) this.setEvening(this.evening);
-    // ---- delta trace (record first entry into each 20 m mark, not exit)
-    if (pl && this.state === 'racing' && pl.lap >= 1) {
+    // ---- delta trace (record first entry into each 20 m mark, not exit; a standing start's grid behind the line is
+    // in lap 1 already but not part of it)
+    if (pl && this.state === 'racing' && pl.lap >= 1 && pl.raceDist >= 0) {
       const lapT = race.time - pl.lapStart, m = Math.min(this.trace.length - 1, Math.floor(pl.s / MARK));
       if (lapT > 0 && (this.trace[m] === 0 || lapT < this.trace[m])) this.trace[m] = lapT;
     }
@@ -580,7 +588,6 @@ class Game {
     const wet = this.wet || 0;                          // water on the track (main.js sets it from the weather)
     const wk = clamp((wet - 0.2) / 0.65, 0, 1), film = 2.5e-3 * wk * wk;
     fx.film = film; fx.humidity = this.renderer?.rain > 0 ? 0.97 : 0.85;
-    if (this.rainFx) this.rainFx.film = film;
     fx.track = this.track;
     // Focus car for analytic wake / ground-map center: nearest to 8 m ahead of camera
     const ax = cx - cw[8] * 8, ay = cy - cw[9] * 8, az = cz - cw[10] * 8;
@@ -712,7 +719,7 @@ class Game {
     if (e.type === 'backfire') {
       const c = cars[e.car], rs = this.rs[e.car], f = c.fwd, u = c.up, r = c.right, v = c.vel;
       if (Math.hypot(rs.pos[0] - cw[12], rs.pos[2] - cw[14]) > 220) return;
-      const exAnchors = (this.carModels[e.car] || this.model).anchors.exhausts || [];
+      const exAnchors = this.carModels[e.car].anchors.exhausts || [];
       for (const a of exAnchors) {
         fx.flash(rs.pos[0] + r[0] * a[0] + u[0] * a[1] - f[0] * a[2], rs.pos[1] + r[1] * a[0] + u[1] * a[1] - f[1] * a[2], rs.pos[2] + r[2] * a[0] + u[2] * a[1] - f[2] * a[2], v[0], v[1], v[2], f[0], f[1], f[2]);
       }
@@ -765,14 +772,12 @@ class Game {
   _circuitMap() {
     const tr = this.track;
     if (this._map && this._mapTrack === tr) return this._map;
-    let x0 = Infinity, x1 = -Infinity, z0 = Infinity, z1 = -Infinity, y = 0;
+    const { minX, maxX, minZ, maxZ } = tr.bounds, cx = (minX + maxX) / 2, cz = (minZ + maxZ) / 2;
+    let y = 0, radius = 0;
     for (let i = 0; i < tr.n; i++) {
-      x0 = Math.min(x0, tr.px[i]); x1 = Math.max(x1, tr.px[i]); z0 = Math.min(z0, tr.pz[i]); z1 = Math.max(z1, tr.pz[i]);
       y += tr.py ? tr.py[i] : 0;
+      radius = Math.max(radius, Math.hypot(tr.px[i] - cx, tr.pz[i] - cz));
     }
-    const cx = (x0 + x1) / 2, cz = (z0 + z1) / 2;
-    let radius = 0;
-    for (let i = 0; i < tr.n; i++) radius = Math.max(radius, Math.hypot(tr.px[i] - cx, tr.pz[i] - cz));
     this._mapTrack = tr;
     return (this._map = { cx, cy: y / Math.max(1, tr.n), cz, radius });
   }
@@ -790,12 +795,8 @@ class Game {
     const model = this.carModels[i];
     this.camera.setModel(model.anchors, model.dims, modelClass(model));
   }
-  respawn() {
-    if (!this.player) return;
-    const i = this.race.playerIndex;
-    this.race.respawnPlayer(); this.cars.resetMotion(i); this.people?.resetMotion(i); this.camera.reset();
-    if (this.heads[i]) this.heads[i] = new DriverHead();
-  }
+  // (the race's 'respawn' event resets the car's motion, the driver's head and the camera: _onEvent)
+  respawn() { this.race?.respawnPlayer(); }
   skipFormation() { if (this.race && this.race.phase === 'formation') { this.race.skipFormation(); for (let i = 0; i < this.race.cars.length; i++) { this.cars.resetMotion(i); this.people?.resetMotion(i); } this.camera.reset(); } }
 
   // World position of a MODEL-frame point on car i, as drawn this frame.
@@ -851,7 +852,8 @@ class Game {
     // for the car panel and the steering wheel's screen: which view is up, and the energy and aero state
     const cam = this.camera, ae = pl.aero, A = this.carModels[race.playerIndex].anchors;
     s.view = cam.orbit > 0 ? '' : cam.view; s.rearView = !!cam.lookBack;
-    s.topGear = p.ratios.length;
+    s.shift = pl.rpm >= p.shiftUpRpm && pl.gear > 0 && pl.gear < p.ratios.length;      // the shift light
+    s.boarding = this.isLeMansBoarding();
     s.isF1 = modelClass(this.carModels[race.playerIndex]) === 'f1';
     s.energyName = s.isF1 ? 'ERS' : 'Hybrid';
     s.straightMode = !!ae.straightMode;
@@ -895,11 +897,11 @@ class Game {
     for (const r of cls) if (r.bestLap > 0 && (!fl || r.bestLap < fl.time)) fl = { code: E[r.car].code, time: r.bestLap, car: r.car };
     const mine = cls.find((r) => r.car === pi);
     return {
-      place: mine ? mine.place : pl.place, cars: cls.length, laps: race.laps, totalTime: mine ? mine.time : 0,
+      place: mine ? mine.place : pl.place, cars: cls.length, laps: race.laps, totalTime: mine ? mine.time : 0, dsq: !!mine?.dsq,
       bestLap: pl.bestLap, bestLapIsFastest: !!fl && fl.car === pi, topSpeed: pl.topSpeed,
       classification: cls.map((r) => {
         const e = E[r.car];
-        return { car: r.car, place: r.place, code: e.code, name: e.name, team: e.team.name, color: e.color, time: r.time, gap: r.gap, bestLap: r.bestLap, isPlayer: e.isPlayer, finished: r.finished, provisional: r.provisional };
+        return { car: r.car, place: r.place, code: e.code, name: e.name, team: e.team.name, color: e.color, time: r.time, gap: r.gap, bestLap: r.bestLap, isPlayer: e.isPlayer, finished: r.finished, provisional: r.provisional, dsq: r.dsq };
       }),
       fastestLap: fl ? { car: fl.car, code: fl.code, time: fl.time } : null,
     };

@@ -1,19 +1,19 @@
 // Rear-view mirrors and the rear-view camera's screen of the car the camera follows, with real reflections.
 //
 // What a mirror shows is the scene itself, rendered each frame from the mirror's own viewpoint through the same deferred
-// pipeline as the main view (renderer.js): the same G-buffer of every drawable, the same lighting pass (sun, cascades,
-// the probe volume's diffuse light, lamps and headlamps, rain on the surfaces, sky, clouds and fog), so a car behind
-// is lit, shadowed and wet in the mirror as it is when it passes. A mirror's view is the planar-reflection camera of
-// real-time rendering: the eye reflected in the mirror's plane, looking through the mirror (Akenine-Moller et al.,
-// "Real-Time Rendering", 4th ed., 2018, on planar reflections). Its frustum is the off-axis one through the mirror's outline
-// with its near plane in the mirror's plane, the "generalized perspective projection" of a viewer through a fixed
-// window (Kooima, 2008): the projection plane is the glass itself, so nothing behind the glass (the housing, the car)
-// is drawn and the picture maps onto the glass texel for texel. This is what Lengyel's oblique near plane does for a
-// view kept on the eye's axis (Lengyel, "Oblique View Frustum Depth Projection and Clipping", JGT 10(2), 2005); a
-// frustum turned to face the plane makes the near plane the clip plane by construction, and keeps reversed-Z depth
-// exact. Racing simulators render their mirrors as views of their own too, and offer the trade as settings (Assetto
-// Corsa Competizione: the rear-view mirrors' resolution, their visibility distance and a frame-rate limit), here
-// made by the glass's size on screen and by the effects cut below.
+// pipeline as the main view (renderer.js): the same G-buffer of every drawable but grass and the skinned drivers
+// (skipMirror), the same lighting pass (sun, cascades, the probe volume's diffuse light, lamps and headlamps, rain on
+// the surfaces, sky, clouds and fog), so a car behind is lit, shadowed and wet in the mirror as it is when it passes.
+// A mirror's view is the planar-reflection camera of real-time rendering: the eye reflected in the mirror's plane,
+// looking through the mirror (Akenine-Moller et al., "Real-Time Rendering", 4th ed., 2018, on planar reflections).
+// Its frustum is the off-axis one through the mirror's outline with its near plane in the mirror's plane, the
+// "generalized perspective projection" of a viewer through a fixed window (Kooima, 2008): the projection plane is the
+// glass itself, so nothing behind the glass (the housing, the car) is drawn and the picture maps onto the glass texel
+// for texel. This is what Lengyel's oblique near plane does for a view kept on the eye's axis (Lengyel, "Oblique View
+// Frustum Depth Projection and Clipping", JGT 10(2), 2005); a frustum turned to face the plane makes the near plane
+// the clip plane by construction, and keeps reversed-Z depth exact. Racing simulators render their mirrors as views of
+// their own too, and offer the trade as settings (Assetto Corsa Competizione: the rear-view mirrors' resolution, their
+// visibility distance and a frame-rate limit), here made by the glass's size on screen and by the effects cut below.
 //
 // A convex mirror has no single virtual eye: each point of the glass reflects about its own normal. Its view is taken
 // from the paraxial image of the eye in it (the mirror equation, 1/s_o + 1/s_i = 2/R, with R < 0 for a convex face:
@@ -35,9 +35,8 @@ import { gpu, texture, uniformBuffer, storageBuffer, shader, renderPipeline, com
 import { v3, m4, sphereInFrustum, clamp } from '../core/math.js';
 import { V, WGSL_VIEW, WGSL_COMMON, GBUFFER_FORMATS, DEPTH_FORMAT, HDR_FORMAT, frameBindGroup, transparentTargets, halton } from './common.js';
 import { ZONE } from '../world/carslot.js';
-import { carLod } from './carlod.js';
 
-// cars.runs / people runs index of the first mirror view (0 is the main view, 1 to 4 the shadow cascades)
+// cars.runs index of the first mirror view (0 is the main view, 1 to 4 the shadow cascades)
 const MIRROR_RUNS = 5;
 const SLOTS = 3;
 
@@ -66,14 +65,13 @@ const MIRROR_RGB = AL_UNDER_GLASS.map((rho) => {
 });
 
 // What sets a view's size: at least this many display pixels across and up the glass on screen, or it is left to the
-// cheap reflection of the G-buffer (cars.js ZONE.MIRROR); and the largest picture a view renders.
+// cheap reflection of the G-buffer (cars.js ZONE.MIRROR).
 const MIN_PX = [24, 8];
 // The main view's metered exposure on a sunlit afternoon (measured: Sarthe, dusk(-1), the meter at the ceiling of its
 // band, 1.18e-4): the light in which the rear-view screen runs at its full luminance.
 const DAY_EXPOSURE = 1.18e-4;
 // The rear-view screen's white as a share of the display's white (its picture rolls off below that: COMPOSITE).
 const SCREEN_WHITE = 0.85;
-const MAX_TEX = [1024, 320];
 const ROUND = 64;
 const IDLE_FREE_FRAMES = 120;
 const QUALITY = {
@@ -322,9 +320,8 @@ function mirrorFaces(model) {
     const hu = (a1 - a0) / 2, hv = (b1 - b0) / 2;
     const zone = Z[I[list[0]]];
     const opt = (model.mirrorOptics || []).find((e) => e.box && C.every((x, k) => x >= e.box[0][k] && x <= e.box[1][k])) || {};
-    // curvature across and up the face: from a turn of its normal over its width, or a radius
-    const ku = opt.turn ? opt.turn[0] / (2 * hu) : opt.radius && isFinite(opt.radius[0]) ? 1 / opt.radius[0] : 0;
-    const kv = opt.turn ? opt.turn[1] / (2 * hv) : opt.radius && isFinite(opt.radius[1]) ? 1 / opt.radius[1] : 0;
+    // curvature across and up the face: from the turn of its normal over its width and height (none: flat)
+    const ku = opt.turn ? opt.turn[0] / (2 * hu) : 0, kv = opt.turn ? opt.turn[1] / (2 * hv) : 0;
     const camera = zone === ZONE.REARVIEW ? opt.camera || null : null;
     if (zone === ZONE.REARVIEW && !camera) continue;
     // (front: how far the mesh's glass stands out of its plane toward the viewer, the view's near plane lies past it)
@@ -442,7 +439,7 @@ class Mirrors {
     faces.forEach((f, k) => {
       for (const t of f.tris) for (let j = 0; j < 3; j++) { const q = I[t + j] * 3; idx.push(verts.length / 4); verts.push(P[q], P[q + 1], P[q + 2], k); }
     });
-    m = { vb: vertexBuffer('mirror-glass', new Float32Array(verts)), ib: indexBuffer('mirror-glass-ib', new Uint32Array(idx.length % 2 ? [...idx, 0] : idx)), count: idx.length };
+    m = { vb: vertexBuffer('mirror-glass', new Float32Array(verts)), ib: indexBuffer('mirror-glass-ib', new Uint32Array(idx)), count: idx.length };
     this.meshCache.set(model, m);
     return m;
   }
@@ -755,13 +752,13 @@ class Mirrors {
     const W = this.size[0], H = this.size[1], T2 = T_GLASS * T_GLASS;
     for (let i = 0; i < this.active.length; i++) {
       const a = this.active[i], o = a.k * 64, f = a.f, mv = a.mv;
-      const C = a.C, U = a.U, Vv = a.V, N = a.N, O = a.O || mv.pos;
+      const C = a.C, U = a.U, Vv = a.V, N = a.N, O = a.O;
       d[o] = C[0]; d[o + 1] = C[1]; d[o + 2] = C[2]; d[o + 3] = f.kind;
       d[o + 4] = U[0]; d[o + 5] = U[1]; d[o + 6] = U[2]; d[o + 7] = f.hu;
       d[o + 8] = Vv[0]; d[o + 9] = Vv[1]; d[o + 10] = Vv[2]; d[o + 11] = f.hv;
       d[o + 12] = N[0]; d[o + 13] = N[1]; d[o + 14] = N[2]; d[o + 15] = f.ku;
       d[o + 16] = O[0]; d[o + 17] = O[1]; d[o + 18] = O[2]; d[o + 19] = f.kv;
-      d[o + 20] = a.w / W; d[o + 21] = a.h / H; d[o + 22] = a.near || mv.near; d[o + 23] = a.held ? 1 : 0;
+      d[o + 20] = a.w / W; d[o + 21] = a.h / H; d[o + 22] = a.near; d[o + 23] = a.held ? 1 : 0;
       d[o + 24] = AL_UNDER_GLASS[0]; d[o + 25] = AL_UNDER_GLASS[1]; d[o + 26] = AL_UNDER_GLASS[2]; d[o + 27] = T2;
       if (f.camera) {
         // The panel dims as the light falls (night anti-glare dimming), and the rear camera's exposure ceiling is
@@ -804,20 +801,18 @@ class Mirrors {
     const list = this._renderList; list.length = 0;
     for (let i = 0; i < this.active.length; i++) if (!this.active[i].held) list.push(this.active[i]);
     if (!list.length) return;
-    const cars = R._cars();
     // The drawables that keep one list per frame cull for the union of the views, at the views' level of detail: the
     // renderer as they see it (a stand-in over it) has the views' pixels per radian, not the main view's, and no
     // history (no occlusion test against the main view's depth: the trees take it while the history is reset).
     let pxRad = 1;
     for (let i = 0; i < list.length; i++) { const a = list[i]; pxRad = Math.max(pxRad, a.h * a.mv.projNJ[5] / 2); }
     const ratio = pxRad / ((R.height / 2) / Math.tan(R.fovY / 2));
-    const Rm = Object.create(R);
+    const Rm = this._Rm && Object.getPrototypeOf(this._Rm) === R ? this._Rm : (this._Rm = Object.create(R));
     Rm.resetHistory = true; Rm.lodScale = R.lodScale * ratio; Rm.height = R.height * ratio;
     if (R._prof) R._prof.prefix = 'mirror/';
     for (const dr of R.drawables) {
       if (dr.skipMirror) continue;
-      if (dr === cars) for (let i = 0; i < list.length; i++) { const a = list[i]; this._cullCars(cars, a.mv, MIRROR_RUNS + a.k, a.h * a.mv.projNJ[5] / 2, Math.hypot(a.w, a.h) / 2); }
-      else if (dr.cullView) for (let i = 0; i < list.length; i++) dr.cullView(list[i].mv, MIRROR_RUNS + list[i].k);
+      if (dr.cullView) for (let i = 0; i < list.length; i++) { const a = list[i]; dr.cullView(a.mv, MIRROR_RUNS + a.k, a.h * a.mv.projNJ[5] / 2, Math.hypot(a.w, a.h) / 2); }
       else if (dr.select && dr.r0 !== undefined) dr.select(this.union.planes, this.union.planeCount, this.union.pos);
       else if (dr.prepare) dr.prepare(Rm, this.union, enc);
     }
@@ -829,7 +824,7 @@ class Mirrors {
       gp.setBindGroup(0, mv.group);
       for (const dr of R.drawables) {
         if (dr.skipMirror) continue;
-        dr.draw(gp, 'gbuffer', dr === cars || dr.cullView ? MIRROR_RUNS + k : 0, mv);
+        dr.draw(gp, 'gbuffer', dr.cullView ? MIRROR_RUNS + k : 0, mv);
       }
       gp.end();
       if (this.giGroups[k]) {
@@ -861,27 +856,6 @@ class Mirrors {
     }
   }
 
-  // The cars in a view (pxRad: its pixels per radian; pxMax: its half diagonal in pixels), each at the level of detail
-  // of its size there (carlod.js, by size alone: the main view's near range, which keeps a car within 16 m at full
-  // detail at any resolution, does not apply to a picture a few hundred pixels across), no larger than the picture
-  // itself (the car the mirror is on fills part of it: its full mesh, 0.2 to 1.6 million triangles, cost the
-  // RB17's mirror 0.2 ms at 1080p for nothing a 46-pixel-high picture can show). The main view's level is the
-  // hysteresis' last one.
-  _cullCars(C, view, v, pxRad, pxMax) {
-    const runs = C.runs[v] ??= [];
-    runs.length = 0;
-    const B = C.body, IF = B.length / C.count, P = view.pos;
-    for (let i = 0; i < C.visible; i++) {
-      const o = i * IF;
-      if (!sphereInFrustum(view.planes, view.planeCount, B[o + 3], B[o + 7] + 0.55, B[o + 11], B[o + 25])) continue;
-      const dist = Math.hypot(B[o + 3] - P[0], B[o + 7] - P[1], B[o + 11] - P[2]);
-      const level = C.forceLod >= 0 ? C.forceLod : carLod(Infinity, Math.min(pxRad * B[o + 25] / Math.max(dist, 0.01), pxMax), C.lod[i * 2]);
-      const key = C.modelIndex[i] * 3 + level, L = runs.length;
-      if (L && runs[L - 3] === key && runs[L - 2] + runs[L - 1] === i) runs[L - 1]++;
-      else runs.push(key, i, 1);
-    }
-  }
-
   // The glass of the followed car with what its views saw (renderer.js, the forward transparent pass).
   composite(pass, R) {
     if (!this.count) return;
@@ -896,4 +870,4 @@ class Mirrors {
   }
 }
 
-export { MIRROR_RGB, MIRROR_RUNS, Mirrors, mirrorFaces };
+export { MIRROR_RGB, MIRROR_RUNS, Mirrors };

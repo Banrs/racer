@@ -9,10 +9,10 @@
 //  - Works on ALL quality tiers (including Low!) and in rear-view mirrors.
 //  - Pixel-exact closed-cockpit occlusion via curved glassMeta depth + cabin convex hull so zero spray or mist
 //    ever leaks inside a closed cockpit.
-import { gpu, shader, renderPipeline, uniformBuffer, buffer, sampler, texture, computePassPipeline, entryBindGroup, bindGroup } from '../gpu/device.js';
-import { WGSL_VIEW, WGSL_COMMON, WGSL_BRDF, HDR_FORMAT, transparentTargets, DEPTH_READ } from './common.js';
+import { gpu, shader, renderPipeline, uniformBuffer, buffer, sampler, computePassPipeline, entryBindGroup, bindGroup } from '../gpu/device.js';
+import { WGSL_VIEW, WGSL_COMMON, HDR_FORMAT, transparentTargets, DEPTH_READ } from './common.js';
 import { WGSL_SHADOW_U } from './shadows.js';
-import { WGSL_LIGHTS, LIGHTS_PER_CELL } from './lights.js';
+import { WGSL_LIGHTS_CORE, LIGHTS_PER_CELL } from './lights.js';
 import { AirFlow, WGSL_AIR, WGSL_CABIN } from './airflow.js';
 
 const N = 65536;             // total GPU particles (parcels + volumetric spray/smoke/dust puffs)
@@ -20,10 +20,11 @@ const NQ = 8192;             // GPU splash ring slots (last NQ slots)
 const NCPU = N - NQ;         // CPU-emitted particle ring
 const MAXD = 32768;          // max drawn particles per frame
 const MAXE = 1024;           // emitters per frame
-const EMF = 28;              // floats per emitter
+const EMF = 24;              // floats per emitter
 const REAR_LAMPS = 24;       // rear lamps of nearest cars (rain light + tail lamps)
 const LAMP_RANGE = 16;       // (m)
 const PLANCK_N = 48, PLANCK_T0 = 600, PLANCK_DT = 60;
+const MAX_LIFE = 6.5;        // longest particle life (s): stones and grass cuttings (emit, kinds 4 and 5)
 
 // Particle kinds (q.a.x):
 //   1 = coarse water drop, 4 = gravel stone, 5 = grass cutting, 6 = turf clod, 7 = titanium spark, 8 = exhaust flame
@@ -35,12 +36,12 @@ const WGSL_PU = /* wgsl */`
 struct PU {
   sim: vec4f,      // x dt, y frame, z CPU ring head, w particles to emit this frame
   sun: vec4f,      // x sun visibility from far terrain, y road water film (m), z relative humidity, w emitter count
-  cam: vec4f,      // xyz camera velocity (m/s), w shutter (s)
+  cam: vec4f,      // xyz camera velocity (m/s), w unused
   cab: array<vec4f, 3>, // world-to-car transform for camera's closed cabin
   cabLo: vec4f,    // cabin low corner, w = 1 if closed cabin
   cabHi: vec4f,    // cabin high corner
   cabCut: vec4f,   // windscreen plane (outward normal, d)
-  n: vec4f,        // x rear lamps count, y quality scale (0.45..1.0), z time (s), w 1 when rear-view mirrors are active
+  n: vec4f,        // x rear lamps count, yz unused, w 1 when rear-view mirrors are active
   planck: array<vec4f, ${PLANCK_N}>,
   lamp: array<vec4f, ${REAR_LAMPS * 3}>,
 }`;
@@ -118,22 +119,17 @@ fn lampAdd(sum: ptr<function, LampSum>, e: vec3f, c: f32) {
 }
 fn lampsAt(p: vec3f, toCam: vec3f, soft2: f32) -> LampSum {
   var sum: LampSum;
-  let level = lightU.head2.y;
-  if (level > 0.0 || lightU.head2.z > 0.5) {
-    let dim = i32(lightU.head.w);
-    let cc = vec2i(floor((p.xz - lightU.head.xy) / lightU.head.z));
-    if (cc.x >= 0 && cc.y >= 0 && cc.x < dim && cc.y < dim) {
-      let ci = u32(cc.y * dim + cc.x) * ${LIGHTS_PER_CELL / 8}u;
-      for (var k = 0u; k < ${LIGHTS_PER_CELL}u; k++) {
-        let id = (lightCells[ci + (k >> 3u)][(k >> 1u) & 3u] >> ((k & 1u) * 16u)) & 0xffffu;
-        if (id == 0xffffu) { break; }
-        let lv = select(level, 1.0, staticLights[id].pos.w < 0.0);
-        if (lv <= 0.0) { break; }
-        let l = staticLights[id];
-        let d3 = l.pos.xyz - p;
-        let e = lightIrradiance(l, d3, dot(d3, d3), soft2) * lv;
-        if (any(e > vec3f(0.0))) { lampAdd(&sum, e, dot(-normalize(d3), toCam)); }
-      }
+  let cb = lampCell(p);
+  if (cb >= 0) {
+    for (var k = 0u; k < ${LIGHTS_PER_CELL}u; k++) {
+      let id = cellLamp(cb, k);
+      if (id == 0xffffu) { break; }
+      let lv = staticLampLevel(id);
+      if (lv <= 0.0) { break; }
+      let l = staticLights[id];
+      let d3 = l.pos.xyz - p;
+      let e = lightIrradiance(l, d3, dot(d3, d3), soft2) * lv;
+      if (any(e > vec3f(0.0))) { lampAdd(&sum, e, dot(-normalize(d3), toCam)); }
     }
   }
   let n = i32(lightU.head2.x);
@@ -197,10 +193,9 @@ fn splash(p: vec3f, v: vec3f, d: f32, n: f32, nrm: vec3f, film: f32, seed: u32) 
 const CODE = /* wgsl */`
 ${WGSL_VIEW}
 ${WGSL_COMMON}
-${WGSL_BRDF}
 ${WGSL_SHADOW_U}
 ${WGSL_PU}
-struct Emit { p: vec4f, v: vec4f, a: vec4f, b: vec4f, c: vec4f, q: vec4f, h: vec4f }
+struct Emit { p: vec4f, v: vec4f, a: vec4f, b: vec4f, c: vec4f, h: vec4f }
 struct D { p: vec4f, a: vec4f, c: vec4f, n: vec4f }
 @group(0) @binding(0) var<uniform> view: View;
 @group(0) @binding(1) var<uniform> pu: PU;
@@ -219,7 +214,7 @@ struct D { p: vec4f, a: vec4f, c: vec4f, n: vec4f }
 @group(0) @binding(14) var<storage, read> staticLights: array<Light>;
 @group(0) @binding(15) var<storage, read> lightCells: array<vec4u>;
 @group(0) @binding(16) var<storage, read_write> queue: array<P>;
-${WGSL_LIGHTS}
+${WGSL_LIGHTS_CORE}
 ${WGSL_AIR}
 ${WGSL_DROP}
 ${WGSL_PLIGHT}
@@ -891,25 +886,16 @@ class Particles {
     this.live = 0;
     this.air = new AirFlow();
     this.frame = 0;
-    this.time = 0;
     this._needClear = false;
     this._tierScale = 0.92;
     this._nearIdx = new Int32Array(32);
     this._nearDist = new Float32Array(32);
-    this._glassView = null;
     this.idle = true;
     this._hasDt = false;
     this._mGroups = [];
   }
 
-  setQuality(q) {
-    const t = q === 'auto' || !q ? 'high' : q;
-    this._tierScale = TIER_SCALE[t] ?? 0.92;
-  }
-
-  setCockpitGlass(view) {
-    this._glassView = view || this._dummyGlassView;
-  }
+  setQuality(q) { this._tierScale = TIER_SCALE[q] ?? TIER_SCALE.high; }
 
   async init() {
     await this.air.init();
@@ -944,9 +930,6 @@ class Particles {
     gpu.device.queue.writeBuffer(this.ctl, 0, new Uint32Array([6, 0, 0, 0, 0, 0, 0, 0]));
     this.drawList = buffer('fx-draw', MAXD * 64, GPUBufferUsage.STORAGE);
     this.ubo = uniformBuffer('fx-u', this.u.byteLength);
-    this._dummyGlass = texture('fx-glass-dummy', 'rgba16float', 1, 1, { usage: GPUTextureUsage.TEXTURE_BINDING });
-    this._dummyGlassView = this._dummyGlass.createView();
-    this._glassView = this._dummyGlassView;
   }
 
   clear() {
@@ -954,7 +937,6 @@ class Particles {
     this._needClear = true;
     this.live = 0;
     this.idle = true;
-    this.air.reset = true;
   }
 
   _e(kind, count, x, y, z, vx, vy, vz, a0, a1, a2, a3, b0, b1, b2, b3, c0, c1, c2, c3, h0 = 0, h1 = 0, h2 = 0) {
@@ -965,9 +947,9 @@ class Particles {
     e[o + 8] = a0; e[o + 9] = a1; e[o + 10] = a2; e[o + 11] = a3;
     e[o + 12] = b0; e[o + 13] = b1; e[o + 14] = b2; e[o + 15] = b3;
     e[o + 16] = c0; e[o + 17] = c1; e[o + 18] = c2; e[o + 19] = c3;
-    e[o + 24] = h0; e[o + 25] = h1; e[o + 26] = h2; e[o + 27] = 0;
+    e[o + 20] = h0; e[o + 21] = h1; e[o + 22] = h2; e[o + 23] = 0;
     this.ne++; this.spawn += count;
-    this.live = Math.max(this.live, 6);
+    this.live = Math.max(this.live, MAX_LIFE + 0.5);
   }
 
   tyreWater(x, y, z, vx, vy, vz, f, u, r, R, w, vol, count) {
@@ -1043,8 +1025,6 @@ class Particles {
   setCars(list) { this.air.setCars(list); }
 
   update(dt) {
-    this.time += dt;
-    this.live = Math.max(0, this.live - dt);
     this.dt = dt;
     this._hasDt = true;
   }
@@ -1110,6 +1090,8 @@ class Particles {
     const rawDt = this._hasDt ? this.dt : (Number.isFinite(r.dt) ? r.dt : 1 / 60);
     this._hasDt = false;
     const dt = rawDt > 0 ? Math.min(rawDt, 1 / 20) : 0;
+    // (the activity window runs on the particles' own clock, so it never closes on particles still alive)
+    this.live = Math.max(0, this.live - dt);
     const w = r.main.world;
     if (w) {
       this.cam[0] = w[12]; this.cam[1] = w[13]; this.cam[2] = w[14];
@@ -1130,21 +1112,21 @@ class Particles {
       enc.clearBuffer(this.parts);
       this._needClear = false;
     }
-    this.air.update(dt, this.cam, this.focus, this.wind, this.track);
+    this.air.update(this.cam, this.focus, this.wind, this.track);
     const u = this.u;
     u[0] = dt; u[1] = this.frame; u[2] = this.head; u[3] = this.spawn;
     u[4] = r.camLit; u[5] = this.film; u[6] = this.humidity; u[7] = this.ne;
-    u[8] = this.camVel[0]; u[9] = this.camVel[1]; u[10] = this.camVel[2]; u[11] = r.shutter ?? 0.5;
+    u[8] = this.camVel[0]; u[9] = this.camVel[1]; u[10] = this.camVel[2];
     if (rain?.cabin) u.set(rain.cabin, U_CAB);
     else u[U_CAB + 15] = 0;
-    u[U_N] = this._rearLamps(r); u[U_N + 1] = this._tierScale; u[U_N + 2] = this.time; u[U_N + 3] = r.mirrors?.count ? 1 : 0;
+    u[U_N] = this._rearLamps(r); u[U_N + 3] = r.mirrors?.count ? 1 : 0;
     if (this.ne) dev.queue.writeBuffer(this.emitBuf, 0, this.em, 0, this.ne * EMF);
     dev.queue.writeBuffer(this.ubo, 0, u);
 
     const c = enc.beginComputePass({ label: 'fx-sim' });
     const go = (n, x) => { c.setPipeline(this.p[n]); c.setBindGroup(0, this.groups[n]); c.dispatchWorkgroups(x); };
     go('ctlReset', 1);
-    if (raining) rain.simulate(c, r, dt);
+    if (raining) rain.simulate(c, r, dt, this);
     if (this.spawn) go('emit', Math.ceil(this.spawn / 64));
     go('step', N / 64);
     go('flush', NQ / 64);
@@ -1156,7 +1138,7 @@ class Particles {
 
   draw(pass, r) {
     if (this.idle) return;
-    const sky = r.atmo.cubeView, depth = r.depthView, glass = this._glassView || this._dummyGlassView;
+    const sky = r.atmo.cubeView, depth = r.depthView, glass = r.post.glass.glassMetaView;
     if (!this._drawGroup || this._dSky !== sky || this._dDepth !== depth || this._dGlass !== glass || this._dUbo !== r.main.ubo) {
       this._drawGroup = bindGroup(this.drawPipe, 0, [r.main.ubo, this.ubo, { buffer: this.drawList }, sky, sampler('linear'), depth, glass], 'fx-draw');
       this._dSky = sky; this._dDepth = depth; this._dGlass = glass; this._dUbo = r.main.ubo;
@@ -1173,7 +1155,7 @@ class Particles {
     if (!e || e.sky !== sky || e.depth !== depthView || e.ubo !== viewUbo) {
       e = this._mGroups[slot] = {
         sky, depth: depthView, ubo: viewUbo,
-        group: bindGroup(this.mirrorPipe, 0, [viewUbo, this.ubo, { buffer: this.drawList }, sky, sampler('linear'), depthView, this._dummyGlassView], 'fx-draw-mirror'),
+        group: bindGroup(this.mirrorPipe, 0, [viewUbo, this.ubo, { buffer: this.drawList }, sky, sampler('linear'), depthView, r.post.glass.dummyMetaView], 'fx-draw-mirror'),
       };
     }
     pass.setPipeline(this.mirrorPipe);
@@ -1182,4 +1164,4 @@ class Particles {
   }
 }
 
-export { Particles, rainLed, WGSL_DROP, WGSL_PLIGHT, WGSL_PU, WGSL_SPLASH, WGSL_IMPOSTOR, NQ, NCPU };
+export { Particles, rainLed, WGSL_DROP, WGSL_SPLASH, WGSL_IMPOSTOR, NQ };

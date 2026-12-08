@@ -1,14 +1,13 @@
 // A network race end to end: the server, and two bot drivers (one on a laggy link) racing through it.
-import { createHash } from 'node:crypto';
 import net from 'node:net';
 import { readFile } from 'node:fs/promises';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { startServer } from '../server/server.mjs';
+import { startServer, options } from '../server/server.mjs';
 import { startBot, autoHost } from '../tools/bots.mjs';
 import { Room } from '../server/room.mjs';
 import { safeResolve } from '../tools/devserver.mjs';
-import { PROTOCOL, encodeJSON, encodeSnapshot } from '../src/net/protocol.js';
+import { PROTOCOL, KIND, decode, encodeJSON, encodeSnapshot } from '../src/net/protocol.js';
 import { NetClient } from '../src/net/client.js';
 import { POS, makeRecord, readCar } from '../src/net/carstate.js';
 import { createOnline } from '../src/game/online.js';
@@ -320,7 +319,7 @@ test('Room accepts all 6 timeOfDay values and rejects non-finite CAR states', as
   await prepareCircuit(circuitById('arvenne'));
   const track = getTrack('arvenne');
   room.state = 'racing';
-  room.race = new Race({ track, carCount: 4, playerSlot: -1, role: 'host', models: Array(4).fill({ class: 'f1' }), skipFormationLap: true, humanSlots: [0] });
+  room.race = new Race({ track, carCount: 4, playerSlot: -1, role: 'host', models: Array(4).fill({ class: 'f1' }), humanSlots: [0] });
   p1.slot = 0; p1.loaded = true;
   const car = room.race.cars[0];
   room.race.setRemote(car);
@@ -373,4 +372,165 @@ test('WebSocket upgrade handles malformed URLs safely and processes pipelined he
   } finally {
     await server.close();
   }
+});
+
+// a socket for Room unit tests that keeps what it is sent, decoded
+const recorder = () => { const got = []; return { got, send(b) { got.push(decode(b)); }, close() { this.closed = true; }, buffered: 0 }; };
+const said = (sock, type) => sock.got.filter((m) => m.kind === KIND.JSON && m.msg.type === type).map((m) => m.msg);
+
+test('hostile hello and profile messages neither crash the room nor bloat the lobby', () => {
+  const room = new Room({ log: () => {}, name: 'hostile', build: 'abc' });
+  const evil = { toString: 1 };
+  const p = room.join(recorder());
+  assert.doesNotThrow(() => room.message(p, { type: 'hello', protocol: PROTOCOL, name: evil, car: 'x'.repeat(5000) }));
+  assert.equal(p.name, 'Driver');
+  assert.equal(p.car.length, 40, 'a car id is cut down like a model id');
+  assert.doesNotThrow(() => room.message(p, { type: 'profile', name: evil, car: evil }));
+  assert.equal(p.name, 'Driver');
+  for (const m of [{ build: evil }, { build: 'def', protocol: evil }, { protocol: evil }]) {
+    const sock = recorder(), q = room.join(sock);
+    assert.doesNotThrow(() => room.message(q, { type: 'hello', protocol: PROTOCOL, ...m }));
+    assert.equal(said(sock, 'error')[0]?.code, 'version', 'turned away as another version');
+  }
+});
+
+test('a rebuilt game file is told apart from another copy', () => {
+  const room = new Room({ log: () => {}, build: 'aaa', served: () => 'bbb' });
+  const stale = recorder(), other = recorder();
+  room.message(room.join(stale), { type: 'hello', protocol: PROTOCOL, build: 'bbb' });
+  room.message(room.join(other), { type: 'hello', protocol: PROTOCOL, build: 'ccc' });
+  assert.match(said(stale, 'error')[0].text, /restart the server/);
+  assert.match(said(other, 'error')[0].text, /host’s copy/);
+});
+
+test('a late joiner gets no error, and a car changed mid-race counts for the next one', () => {
+  const room = new Room({ log: () => {} });
+  const host = room.join(recorder(), { local: true });
+  room.message(host, { type: 'hello', protocol: PROTOCOL, name: 'Host' });
+  room.state = 'racing';
+  const sock = recorder(), late = room.join(sock);
+  room.message(late, { type: 'hello', protocol: PROTOCOL, name: 'Late', car: 'f1' });
+  assert.deepEqual(said(sock, 'error'), []);
+  room.message(late, { type: 'profile', car: 'ferrari_499p' });
+  assert.equal(said(sock, 'lobby').at(-1).players.find((q) => q.id === late.id).car, 'ferrari_499p');
+});
+
+// A room in its race, with a stand-in race whose state the test sets, for the end of a race.
+function finishing() {
+  const room = new Room({ log: () => {} });
+  const sock = recorder(), p = room.join(sock), watcher = recorder(), w = room.join(watcher);
+  room.message(p, { type: 'hello', protocol: PROTOCOL, name: 'Last' });
+  room.message(w, { type: 'hello', protocol: PROTOCOL, name: 'Spectator' });
+  const car = { index: 0, isPlayer: true, finished: false, finishPlace: 0 };
+  const race = room.race = {
+    cars: [car], events: [], phase: 'racing', complete: false, acc: 0, time: 10,
+    step() {}, clearEvents() { this.events = []; },
+  };
+  room.state = 'racing'; p.slot = 0; p.loaded = true;
+  Object.assign(room, { pending: [], finishedAt: 0, last: performance.now(), nextSnap: Infinity, nextTiming: Infinity, raw: [null] });
+  return { room, race, car, sock, watcher };
+}
+
+test('the last car home: timing before the handover, and the results show before the race ends', () => {
+  const { room, race, car, sock, watcher } = finishing();
+  // the driver crosses the line last: every car is classified in the same step
+  Object.assign(car, { finished: true, finishPlace: 1 });
+  Object.assign(race, { phase: 'finished', complete: true, events: [{ type: 'finish', car: 0 }] });
+  room._tick();
+  const kinds = sock.got.map((m) => m.msg?.type).filter((t) => t === 'timing' || t === 'handover');
+  assert.deepEqual(kinds, ['timing', 'handover'], 'the driver learns they finished before the car goes');
+  assert.equal(said(sock, 'timing')[0].cars[0].finished, true);
+  assert.deepEqual(said(watcher, 'timing'), [], 'timing goes only to the drivers in the race');
+  assert.equal(room.state, 'racing', 'not over at once: the results need time to show');
+  room.finishedAt -= 7000; room._tick();
+  assert.equal(room.state, 'racing');
+  room.finishedAt -= 1100; room._tick();
+  assert.equal(room.state, 'lobby', 'over once the results have had their time');
+  assert.equal(said(sock, 'end').length, 1);
+});
+
+test('a relayed human state carries the same stamp as the next snapshot gives it', async () => {
+  await prepareCircuit(circuitById('arvenne'));
+  const room = new Room({ log: () => {} });
+  const driver = room.join(recorder()), sock = recorder(), watcher = room.join(sock);
+  room.message(driver, { type: 'hello', protocol: PROTOCOL, name: 'Driver' });
+  room.message(watcher, { type: 'hello', protocol: PROTOCOL, name: 'Watcher' });
+  const race = room.race = new Race({ track: getTrack('arvenne'), carCount: 2, playerSlot: -1, role: 'host', models: Array(2).fill({ class: 'f1' }), humanSlots: [0, 1] });
+  for (let i = 0; i < 120; i++) { race.step(1 / 120, null); race.clearEvents(); }
+  room.state = 'racing'; driver.slot = 0; driver.loaded = true; watcher.slot = 1; watcher.loaded = true;
+  Object.assign(room, { raw: [null, null], recs: race.cars.map(() => makeRecord()), ages: new Float64Array(2), pending: [] });
+  race.setRemote(race.cars[0]);
+  race.acc = 0.004; room.last = performance.now() - 6;            // the last tick a while ago, part of a step left over
+  room.carState(driver, race.time - 0.03, readCar(race.cars[0], makeRecord()));
+  room._snapshot(room.last);
+  const [relay, snap] = sock.got.filter((m) => m.kind === KIND.SNAPSHOT);
+  assert.ok(relay.relay && !snap.relay);
+  const stamp = (s) => s.clock - s.cars.find((c) => c.slot === 0).age;
+  assert.ok(Math.abs(stamp(relay) - stamp(snap)) < 1e-3, `relay ${stamp(relay)}, snapshot ${stamp(snap)}`);
+});
+
+test('the WebSocket server reads fragments around a ping and 16-bit lengths, and drops unmasked or oversize frames', async () => {
+  const server = await startServer({ port: 0, bind: '127.0.0.1', quiet: true });
+  const frame = (op, fin, body, masked = true) => {
+    const mask = Buffer.from([9, 8, 7, 6]), m = Buffer.from(body);
+    if (masked) for (let i = 0; i < m.length; i++) m[i] ^= mask[i & 3];
+    const n = body.length, b0 = (fin ? 0x80 : 0) | op, mb = masked ? 0x80 : 0;
+    const h = n < 126 ? Buffer.from([b0, mb | n]) : Buffer.from([b0, mb | 126, n >> 8, n & 255]);
+    return Buffer.concat(masked ? [h, mask, m] : [h, m]);
+  };
+  // a raw connection: the frames it reads back ([op, body]; the server's are unmasked) and whether the server closed it
+  const connect = async () => {
+    const s = net.connect(server.port, '127.0.0.1'), c = { s, closed: false, rx: Buffer.alloc(0) };
+    s.on('data', (d) => { c.rx = Buffer.concat([c.rx, d]); });
+    s.on('close', () => { c.closed = true; });
+    s.on('error', () => {});
+    s.write('GET /net HTTP/1.1\r\nHost: x\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\nSec-WebSocket-Version: 13\r\n\r\n');
+    await until('the handshake', () => c.rx.includes('\r\n\r\n'), 3000);
+    c.frames = () => {
+      const out = [];
+      for (let p = c.rx.indexOf('\r\n\r\n') + 4; p + 2 <= c.rx.length;) {
+        let n = c.rx[p + 1] & 127, at = p + 2;
+        if (n === 126) { n = c.rx.readUInt16BE(p + 2); at = p + 4; }
+        out.push([c.rx[p] & 15, c.rx.subarray(at, at + n)]); p = at + n;
+      }
+      return out;
+    };
+    return c;
+  };
+  try {
+    // a hello in three fragments with a ping between, the middle one with a 16-bit length, dribbled 7 bytes at a time
+    const hello = Buffer.from(encodeJSON({ type: 'hello', protocol: PROTOCOL, name: 'N'.repeat(300) }));
+    const c = await connect();
+    const all = Buffer.concat([frame(2, 0, hello.subarray(0, 20)), frame(9, 1, Buffer.from('hi')), frame(0, 0, hello.subarray(20, 220)), frame(0, 1, hello.subarray(220))]);
+    for (let i = 0; i < all.length; i += 7) c.s.write(all.subarray(i, i + 7));
+    await until('the welcome', () => c.frames().some(([op, b]) => op === 2 && b.includes('welcome')), 3000);
+    assert.ok(c.frames().some(([op, b]) => op === 10 && b.toString() === 'hi'), 'the ping is answered');
+    assert.equal(server.room.players.find((p) => p.greeted)?.name.length, 18, 'the whole hello arrived');
+    c.s.destroy();
+    // a client frame without a mask, and one over the 64 KB limit: the connection is dropped
+    const bare = await connect();
+    bare.s.write(frame(2, 1, Buffer.from(encodeJSON({ type: 'ping', t: 1 })), false));
+    await until('the unmasked frame to drop the connection', () => bare.closed, 3000);
+    const big = await connect();
+    big.s.write(Buffer.from([0x82, 0x80 | 127, 0, 0, 0, 0, 0, 1, 0, 1]));
+    await until('the oversize frame to drop the connection', () => big.closed, 3000);
+  } finally {
+    await server.close();
+  }
+});
+
+test('the server answers HEAD, refuses other methods with Allow, and serves no page without a game file', async () => {
+  const server = await startServer({ port: 0, bind: '127.0.0.1', quiet: true });
+  const url = `http://127.0.0.1:${server.port}`;
+  try {
+    assert.equal((await fetch(url + '/status', { method: 'HEAD' })).status, 200);
+    const post = await fetch(url + '/status', { method: 'POST' });
+    assert.equal(post.status, 405);
+    assert.match(post.headers.get('allow'), /HEAD/);
+    assert.equal((await fetch(url + '/')).status, 404, 'no game file: no page (and no crash)');
+    assert.equal((await fetch(url + '/status')).status, 200, 'still up');
+  } finally {
+    await server.close();
+  }
+  assert.throws(() => options(['--cert', 'c.pem']), /go together/);
 });

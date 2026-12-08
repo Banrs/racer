@@ -6,25 +6,27 @@
 // Starting sends every player the race setup
 // ('race'); each builds the circuit and its race and answers 'loaded' with the race options it built (the host's are
 // the ones raced here). Then the server runs the race in the 'host' role: the AI field and race control here, each
-// human car on its driver's machine (see NETWORK ROLES in src/sim/race.js).
+// human car on its driver's machine (see Roles at the top of src/sim/race.js).
 //
 // Messages (JSON unless noted; see src/net/protocol.js):
 //   in   hello { protocol, build (the game's version), name, car, bot (a bot driver) } · ping { t } · profile { name, car } · settings { settings } · start (who controls)
 //        loaded { race } · away { away } (tab hidden / shown) · skip (host: skip the formation lap) · CAR (binary)
 //   out  welcome { id } · pong { t, ts } · lobby { players [{ ..., bot, control }], host (player id, 0: none playing), server (host machine), join (addresses others connect to), settings, state }
 //        · race { config } · go
-//        handover { slot, to: 'you' | 'host', t, rec } · events { events } · timing · end · error { text } · SNAPSHOT (binary)
+//        handover { slot, to: 'you' | 'host', t, rec } · events { events } · timing · end
+//        · error { code? ('version', 'full': turned away), text } · SNAPSHOT (binary)
 import { TIME_OF_DAY_IDS } from '../src/core/sun.js';
 import { CIRCUITS, circuitById } from '../src/world/circuits/index.js';
 import { prepareCircuit } from '../src/world/track/surveyedroad.js';
 import { getTrack } from '../src/world/track/track.js';
-import { Race } from '../src/sim/race.js';
+import { Race, STARTS } from '../src/sim/race.js';
 import { POS, S, makeRecord, readCar, writeCar } from '../src/net/carstate.js';
 import { PROTOCOL, encodeJSON, encodeSnapshot, timingOf } from '../src/net/protocol.js';
 
 const CARS = 20;                // the most cars a race can have
 const TICK_MS = 1000 / 120, SNAPSHOT_MS = 1000 / 60, TIMING_MS = 200;
 const LOAD_TIMEOUT_MS = 120000, FINISHED_LINGER_MS = 30000;
+const COMPLETE_LINGER_MS = 8000;  // every car classified: long enough for the last finisher's results (4.5 s on) to show
 const FAR_M = 500;              // along the lap: beyond this a car is sent at a sixth of the snapshot rate (10 Hz)
 // The settings the host chooses: [default, choices | [min, max]]
 const SETTINGS = {
@@ -40,7 +42,6 @@ const SETTINGS = {
   gridSize: [CARS, [0, CARS]],    // the field: the drivers, and AI rivals up to this many cars (0: the drivers only)
 };
 const DEFAULTS = Object.fromEntries(Object.entries(SETTINGS).map(([k, [d]]) => [k, d]));
-const STARTS = ['rolling', 'lemans', 'standing', 'formation'];
 function cleanRaceOpts(opts, carCount) {
   if (!opts || typeof opts !== 'object') return null;
   const out = {};
@@ -52,9 +53,17 @@ function cleanRaceOpts(opts, carCount) {
     out.models = opts.models.map((m) => ({
       id: typeof m.id === 'string' ? m.id.slice(0, 40) : undefined,
       class: typeof m.class === 'string' ? m.class.slice(0, 16) : undefined,
-      dims: m.dims && typeof m.dims === 'object' ? m.dims : undefined,
+      dims: m.dims && typeof m.dims === 'object' ? cleanDims(m.dims) : undefined,
     }));
   }
+  return out;
+}
+
+// a car model's dimensions: only what the race's physics reads (see physicsDims in src/sim/race.js), in sane ranges
+const DIMS = ['wheelbase', 'trackF', 'trackR', 'wheelRadius', 'wheelRadiusR'];
+function cleanDims(d) {
+  const out = { useForPhysics: d.useForPhysics === true };
+  for (const k of DIMS) if (typeof d[k] === 'number' && d[k] >= 0.2 && d[k] <= 6) out[k] = d[k];
   return out;
 }
 
@@ -68,16 +77,19 @@ function cleanSettings(cur, s) {
   }
   return out;
 }
-const cleanName = (n) => String(n ?? '').replace(/[^\p{L}\p{N} ._'-]/gu, '').trim().slice(0, 18) || 'Driver';
+// (untrusted JSON: only a string is converted, as an object such as { toString: 1 } throws when it is)
+const cleanCar = (c) => (typeof c === 'string' ? c.slice(0, 40) : null);
+const cleanName = (n) => (typeof n === 'string' ? n : '').replace(/[^\p{L}\p{N} ._'-]/gu, '').trim().slice(0, 18) || 'Driver';
 
 class Room {
   // name: the host machine's, for the lobby · defaults: settings to start the lobby with (a server's --grid-size, say)
   // build: the game's version; a player whose copy says another is turned away (tools and tests send none)
-  constructor({ log = console.log, defaults = {}, name = '', build } = {}) {
-    this.build = build;
+  // served(): the version of the game file the server hands out, which a rebuild can make newer than the running one
+  constructor({ log = console.log, defaults = {}, name = '', build, served } = {}) {
+    this.build = build; this.served = served;
     this.log = log;
     this.name = String(name).slice(0, 40);
-    this.players = [];           // in joining order; the first one through hello is the host
+    this.players = [];           // in joining order (the host player: see `host`)
     this.nextId = 1;
     this.settings = cleanSettings(DEFAULTS, defaults);
     this.state = 'lobby';        // 'lobby' | 'loading' | 'racing'
@@ -121,26 +133,30 @@ class Room {
       case 'hello':
         const other = m.protocol !== PROTOCOL || (this.build && m.build && m.build !== this.build);
         if (other) {
-          this.log(`turned away a copy of another version (${m.build || 'protocol ' + m.protocol}; this server: ${this.build || 'protocol ' + PROTOCOL})`);
-          this._send(p, { type: 'error', code: 'version', text: 'Your copy of the game is a different version from the host’s. Everyone needs the same Alpenglow.html: get the host’s copy.' });
+          // (only typeof-checked values go into the text: the message is untrusted)
+          const theirs = typeof m.build === 'string' && m.build ? m.build.slice(0, 40) : 'protocol ' + (Number.isFinite(m.protocol) ? m.protocol : '?');
+          const stale = typeof m.build === 'string' && !!m.build && m.build === this.served?.();
+          this.log(`turned away a copy of another version (${theirs}; this server: ${this.build || 'protocol ' + PROTOCOL})${stale ? ': the server is older than the game file it serves, restart it' : ''}`);
+          this._send(p, { type: 'error', code: 'version', text: stale
+            ? 'The race server is older than the game file it serves (the game was rebuilt or updated since it started): the host needs to restart the server.'
+            : 'Your copy of the game is a different version from the host’s. Everyone needs the same Alpenglow.html: get the host’s copy.' });
           p.socket.close();
           return;
         }
         if (this.players.filter((q) => q.greeted).length >= CARS) {
-          this._send(p, { type: 'error', text: 'The room is full.' });
+          this._send(p, { type: 'error', code: 'full', text: 'The room is full.' });
           p.socket.close();
           return;
         }
-        p.greeted = true; p.name = cleanName(m.name); p.car = typeof m.car === 'string' ? m.car : null; p.bot = m.bot === true;
+        p.greeted = true; p.name = cleanName(m.name); p.car = cleanCar(m.car); p.bot = m.bot === true;
         this._send(p, { type: 'welcome', id: p.id });
         this.log(`${p.name} joined`);
-        if (this.state !== 'lobby') this._send(p, { type: 'error', text: 'A race is under way: you will join the next one.' });
         this._lobby();
         return;
       case 'ping': this._send(p, { type: 'pong', t: m.t, ts: performance.now() }); return;
-      case 'profile':
-        if (this.state !== 'lobby') return;
-        p.name = cleanName(m.name ?? p.name); if (typeof m.car === 'string') p.car = m.car;
+      case 'profile':                // (in any state: it takes effect at the next start)
+        if (typeof m.name === 'string') p.name = cleanName(m.name);
+        if (typeof m.car === 'string') p.car = cleanCar(m.car);
         this._lobby(); return;
       case 'settings': if (host && this.state === 'lobby') { this.settings = cleanSettings(this.settings, m.settings); this._lobby(); } return;
       case 'start': if (host && this.state === 'lobby') this._start(); return;
@@ -155,16 +171,16 @@ class Room {
     const car = this._carOf(p), race = this.race;
     if (!car?.remote || !Number.isFinite(t) || !rec) return;
     if (!Number.isFinite(rec[POS]) || !Number.isFinite(rec[POS + 1]) || !Number.isFinite(rec[POS + 2]) || !Number.isFinite(rec[S])) return;
-    const respawns = car.respawns || 0;
     writeCar(car, rec);
     // (stamped no earlier than its last state, nor ahead of this race's clock by more than a little)
     t = Math.min(Math.max(t, car._tNow), race.time + 0.5);
     // the state as its driver sent it, for the snapshots: with its own stamp, so the others place it at its moment
     this.raw[car.index] = { rec, t };
-    // and on to the others at once, not at the next snapshot (up to a snapshot interval sooner)
-    const clock = performance.now() - race.acc * 1000, msg = encodeSnapshot(clock, race, [{ slot: car.index, age: (race.time - t) * 1000, rec }]);
+    // and on to the others at once, not at the next snapshot (up to a snapshot interval sooner). The race state is for
+    // the last tick less the step not yet taken, as in _snapshot: the moment now would stamp the state late.
+    const clock = this.last - race.acc * 1000, msg = encodeSnapshot(clock, race, [{ slot: car.index, age: (race.time - t) * 1000, rec }], true);
     for (const q of this.players) if (q !== p && q.loaded && q.socket.buffered <= 1 << 16) q.socket.send(msg);
-    race.remoteMoved(car, t, (car.respawns || 0) !== respawns);
+    race.remoteMoved(car, t);
     // with contact on, the AI meets the car where it is by now: its state is the link's latency old
     if (!race.ghostHumans) { const k = Math.min(Math.max(race.time - t, 0), 0.2); for (let i = 0; i < 3; i++) car.pos[i] += car.vel[i] * k; }
   }
@@ -172,6 +188,8 @@ class Room {
   // ---------------------------------------------------------------------------------- lobby
   _send(p, msg) { p.socket.send(encodeJSON(msg)); }
   _broadcast(msg) { const b = encodeJSON(msg); for (const p of this.players) if (p.greeted) p.socket.send(b); }
+  // to the players in the race (timing and events: the others have no race to apply them to)
+  _racers(msg) { const b = encodeJSON(msg); for (const p of this.players) if (p.loaded) p.socket.send(b); }
   _lobby() {
     this._broadcast({
       type: 'lobby', state: this.state, settings: this.settings, host: this.host?.id ?? 0, server: this.name, join: this.joinAt || [],
@@ -275,6 +293,7 @@ class Room {
     race.step((now - this.last) / 1000, null);
     this.last = now;
     let urgent = false;
+    const home = [];                                    // human cars that finished this tick
     for (const e of race.events) {
       this.pending.push(e);
       if (e.type === 'green') {
@@ -286,21 +305,23 @@ class Room {
       } else if (e.type === 'phase') {
         urgent = true;
       } else if (e.type === 'finish' && race.cars[e.car].isPlayer) {
-        const p = this._ownerOf(e.car);
-        if (p) this._send(p, { type: 'handover', slot: e.car, to: 'host' });
+        home.push(e.car);
       }
     }
     race.clearEvents();
     if (urgent || now >= this.nextSnap) { this.nextSnap = now + SNAPSHOT_MS; this._snapshot(now); }
-    if (now >= this.nextTiming) { this.nextTiming = now + TIMING_MS; this._broadcast(timingOf(race)); }
-    // over: every car classified, or the humans home a while, or nobody left racing
-    if (race.phase === 'finished' && !this.finishedAt) this.finishedAt = now;
-    if (race.complete || (this.finishedAt && now - this.finishedAt > FINISHED_LINGER_MS) || !this.players.some((p) => p.slot >= 0)) this._end();
+    // the timing goes first when a driver is home: their machine learns they finished before the handover
+    if (home.length || now >= this.nextTiming) { this.nextTiming = now + TIMING_MS; this._racers(timingOf(race)); }
+    for (const slot of home) { const p = this._ownerOf(slot); if (p) this._send(p, { type: 'handover', slot, to: 'host' }); }
+    // over: every car classified, or the humans home a while (each long enough for the results), or nobody left racing
+    if (race.phase === 'finished' && !this.finishedAt) this.finishedAt = now;      // (race.complete sets 'finished' too)
+    const linger = race.complete ? COMPLETE_LINGER_MS : FINISHED_LINGER_MS;
+    if ((this.finishedAt && now - this.finishedAt > linger) || !this.players.some((p) => p.slot >= 0)) this._end();
   }
 
   _snapshot(now) {
     const race = this.race;
-    if (this.pending.length) { this._broadcast({ type: 'events', events: this.pending }); this.pending = []; }
+    if (this.pending.length) { this._racers({ type: 'events', events: this.pending }); this.pending = []; }
     // every state with its own moment: the race state is for now less the step not yet taken (race.acc); a human
     // car's is its driver's, stamped on their machine (the server never re-stamps it, which would make it judder)
     const clock = now - race.acc * 1000, ages = this.ages;

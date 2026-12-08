@@ -1,9 +1,10 @@
 // Driver body and helmet assets: material zones, quantized mesh decoder, and cached loaders.
-import { base64Bytes, inflateRaw, readMeshIndices } from '../../core/binary.js';
+import { assetBytes } from '../../core/assets.js';
+import { inflateRaw, readMeshIndices, readDeltaPlanes16 } from '../../core/binary.js';
 import { DRIVER_BODY } from './driverbody.js';
 import { HELMET_DATA } from './helmetdata.js';
 
-// Material zones of the driver figure (body carries 0..4, helmet carries 5..9; shaded in render/people.js).
+// Material zones of the driver figure (body carries 0..4 and 7, helmet 5..9; shaded in render/people.js).
 const PZONE = {
   SUIT: 0,        // fireproof overall: woven aramid, team colours
   GLOVE: 1,       // gauntlet glove: suede palm, printed back
@@ -12,7 +13,7 @@ const PZONE = {
   BALACLAVA: 4,   // knitted fireproof hood over the neck
   SHELL: 5,       // helmet shell: painted, lacquered
   VISOR: 6,       // helmet visor: dark tinted, mirror-like
-  TRIM: 7,        // rubber gaskets and edge beading, visor pivots
+  TRIM: 7,        // rubber and accent trim: helmet gaskets, visor pivots; suit belt, epaulettes, collar, zip, boot strap
   PAD: 8,         // helmet lining and neck roll: dark fabric
   VENT: 9,        // recessed vent openings: near black
 };
@@ -24,16 +25,8 @@ function decodeMesh(raw, skinned, recentIndices) {
   const extent = [0, 1, 2].map((k) => view.getFloat32(20 + k * 4, true));
   let offset = 32;
   const bytes = (count) => { const value = raw.subarray(offset, offset + count); offset += count; return value; };
-  const unzig = (value) => (value >>> 1) ^ -(value & 1);
   const positions = new Float32Array(n * 3);
-  for (let axis = 0; axis < 3; axis++) {
-    const low = bytes(n), high = bytes(n);
-    let q = 0;
-    for (let i = 0; i < n; i++) {
-      q = (q + unzig(low[i] | (high[i] << 8))) & 65535;
-      positions[i * 3 + axis] = min[axis] + q / 65535 * extent[axis];
-    }
-  }
+  for (let axis = 0; axis < 3; axis++) offset = readDeltaPlanes16(raw, offset, n, positions, 3, axis, min[axis], extent[axis] / 65535);
   const normals = new Float32Array(n * 3);
   const nu = bytes(n), nv = bytes(n);
   for (let i = 0; i < n; i++) {
@@ -57,12 +50,11 @@ function decodeMesh(raw, skinned, recentIndices) {
   const indices = new Uint32Array(m);
   offset = readMeshIndices(raw, offset, indices, recentIndices);
   const mesh = { positions, normals, zones, indices };
-  if (!skin) return mesh;
-  const buildDelta = new Float32Array(n * 3);
-  if (offset + 4 + n * 3 <= raw.length) {
-    const morphMax = view.getFloat32(offset, true);
+  if (skin) {
+    // the build morph: int8 deltas from the previous vertex, scaled by its largest offset
+    const buildDelta = mesh.buildDelta = new Float32Array(n * 3);
+    const scale = view.getFloat32(offset, true) / 127;
     offset += 4;
-    const scale = morphMax / 127;
     for (let axis = 0; axis < 3; axis++) {
       const plane = bytes(n);
       let q = 0;
@@ -71,14 +63,16 @@ function decodeMesh(raw, skinned, recentIndices) {
         buildDelta[i * 3 + axis] = q * scale;
       }
     }
+    Object.assign(mesh, skin);
   }
-  return { ...mesh, ...skin, buildDelta };
+  if (offset !== raw.length) throw new Error('Unexpected bytes after driver mesh');
+  return mesh;
 }
 
-function meshLoader({ data, recentIndices = false, ...metadata }, skinned = false, post = null) {
+function meshLoader({ asset, recentIndices = false, ...metadata }, skinned = false, post = null) {
   let cached;
   async function load() {
-    const raw = await inflateRaw(base64Bytes(data));
+    const raw = await inflateRaw(await assetBytes(asset));
     const mesh = { ...metadata, ...decodeMesh(raw, skinned, recentIndices) };
     return post ? post(mesh) : mesh;
   }

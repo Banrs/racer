@@ -1,7 +1,7 @@
 // Post chain: temporal anti-aliasing (FSR 3.1 / legacy TAA), motion blur, pre-bloom curved-glass & visor/lens
 // water compositing, bloom, fast bloom-chain lens ghosts, metered exposure, and AgX/Lottes display transform.
 import { gpu, texture, fullscreenPipeline, bindGroup, drawFullscreen, sampler, shader, computePipeline, uniformBuffer, storageBuffer } from '../gpu/device.js';
-import { WGSL_VIEW, WGSL_COMMON, WGSL_VIEW_RAY, WGSL_TEMPORAL, WGSL_BRDF, HDR_FORMAT } from './common.js';
+import { WGSL_VIEW, WGSL_COMMON, WGSL_VIEW_RAY, WGSL_TEMPORAL, WGSL_EXPO_STATE, WGSL_SHOWN_EXPO, WGSL_BRDF, HDR_FORMAT } from './common.js';
 import { saturate } from '../core/math.js';
 import { Windscreen, LensWater, WGSL_GLASS, LENS_TX, LENS_TY, LENS_MAX_TILE, LENS_TW, LENS_TH } from './windscreen.js';
 import { Fsr3 } from './fsr3.js';
@@ -22,19 +22,17 @@ ${WGSL_COMMON}
 @group(0) @binding(5) var lin: sampler;
 ${WGSL_VIEW_RAY}
 ${WGSL_TEMPORAL}
-struct ExpoState { e: f32, avg: f32, goal: f32, ev: f32 }
+${WGSL_EXPO_STATE}
 @group(0) @binding(7) var<storage, read> expo: ExpoState;
-fn expoT() -> f32 { return select(view.sunColor.w, expo.e, expo.e > 0.0 && view.misc2.z < 0.5) / view.preExp.x; }
+${WGSL_SHOWN_EXPO}
 fn histTap(uv: vec2f) -> vec3f { return tm(baseOf(textureSampleLevel(histTex, lin, uv, 0.0).rgb * view.preExp.z)); }
-fn tm(c: vec3f) -> vec3f { let e = c * expoT(); return e / (1.0 + luma(e)); }
+fn tm(c: vec3f) -> vec3f { let e = c * shownExposure(); return e / (1.0 + luma(e)); }
 fn itm(c: vec3f) -> vec3f {
   let e = max(c, vec3f(0.0));
-  return e / max(1.0 - min(luma(e), 0.995), 5e-3) / expoT();
+  return e / max(1.0 - min(luma(e), 0.995), 5e-3) / shownExposure();
 }
 const TAA_KNEE = 199.0;
-fn baseOf(c: vec3f) -> vec3f { return c * min(1.0, TAA_KNEE / max(luma(c) * expoT(), 1e-9)); }
-fn toY(c: vec3f) -> vec3f { return vec3f(0.25 * c.r + 0.5 * c.g + 0.25 * c.b, 0.5 * c.r - 0.5 * c.b, -0.25 * c.r + 0.5 * c.g - 0.25 * c.b); }
-fn fromY(c: vec3f) -> vec3f { return vec3f(c.x + c.y - c.z, c.x + c.z, c.x - c.y - c.z); }
+fn baseOf(c: vec3f) -> vec3f { return c * min(1.0, TAA_KNEE / max(luma(c) * shownExposure(), 1e-9)); }
 fn histCatmull(uv: vec2f, size: vec2f) -> vec3f {
   let sp = uv * size; let p1 = floor(sp - 0.5) + 0.5; let f = sp - p1;
   let w0 = f * (-0.5 + f * (1.0 - 0.5 * f)); let w1 = 1.0 + f * f * (-2.5 + 1.5 * f);
@@ -72,7 +70,7 @@ struct TaaOut { @location(0) color: vec4f, @location(1) vel: vec4f }
     let q = clamp(qq, vec2i(0), maxP);
     let cl = hdr3(textureLoad(curTex, q, 0).rgb);
     let cb = baseOf(cl);
-    let c = toY(tm(cb));
+    let c = RGBToYCoCg(tm(cb));
     m1 += c; m2 += c * c; nmin = min(nmin, c); nmax = max(nmax, c);
     let d = vec2f(qq) + 0.5 - jpx - rp;
     let w = exp(-2.29 * dot(d, d) * kc * kc);
@@ -97,7 +95,7 @@ struct TaaOut { @location(0) color: vec4f, @location(1) vel: vec4f }
   let speedN = speed * dtScale60();
   let edge = sat((length((vhi - vlo) * osize) - 1.5) / 6.0);
   let hs = finite4(textureSampleLevel(histTex, lin, prevUV, 0.0), vec4f(0.0));
-  var hist = toY(histCatmull(prevUV, osize));
+  var hist = RGBToYCoCg(histCatmull(prevUV, osize));
   let pp = clamp(vec2i(prevUV * osize), vec2i(0), vec2i(osize) - 1);
   let vp = textureLoad(velPrev, pp, 0).xy * prevDtScale();
   let dvel = length((vp - vel) * osize);
@@ -120,7 +118,7 @@ struct TaaOut { @location(0) color: vec4f, @location(1) vel: vec4f }
   if (prevUV.x < 0.0 || prevUV.x > 1.0 || prevUV.y < 0.0 || prevUV.y > 1.0 || view.misc2.z > 0.5) { H = 0.0; }
   let wc = max(wmax, 0.03);
   let alpha = wc / (H + wc);
-  let outc = fromY(mix(hist, cur, alpha));
+  let outc = YCoCgToRGB(mix(hist, cur, alpha));
   let hl = hs.rgb * view.preExp.z;
   let xp = hl - baseOf(hl);
   let xh = min(xp, max(2.0 * xmax, 0.75 * xp));
@@ -135,8 +133,10 @@ struct TaaOut { @location(0) color: vec4f, @location(1) vel: vec4f }
 }`;
 
 // ---- motion blur: per-pixel reconstruction filter ---------------------------------------------------------------
+const WGSL_MBU = /* wgsl */`
+struct MbU { k: f32, cap: f32, ssrOn: f32, pad1: f32 }`;
 const WGSL_MB = /* wgsl */`
-struct MbU { k: f32, cap: f32, ssrOn: f32, pad1: f32 }
+${WGSL_MBU}
 fn mbScale() -> f32 { return view.pad.x * 0.5 * (1.0 / 60.0) / max(view.camFwd.w, 1.0 / 400.0); }
 fn capLen(v: vec2f, cap: f32) -> vec2f { let l = length(v); return select(v, v * (cap / l), l > cap); }`;
 
@@ -162,7 +162,7 @@ ${WGSL_MB}
   return vec4f(capLen(best, mb.cap), 0.0, 1.0);
 }`;
 const MB_TILE_Y = /* wgsl */`
-struct MbU { k: f32, cap: f32, ssrOn: f32, pad1: f32 }
+${WGSL_MBU}
 @group(0) @binding(0) var<uniform> mb: MbU;
 @group(0) @binding(1) var src: texture_2d<f32>;
 @fragment fn fs_main(in: FsOut) -> @location(0) vec4f {
@@ -267,7 +267,7 @@ fn linZ(p: vec2i) -> f32 {
   return vec4f(mix(c0, sum / wsum, sat(lenN - 0.5)), 1.0);
 }`;
 
-// ---- bloom passes (fixed KARIS_KNEE to suppress single-pixel specular fireflies!) -------------------------------
+// ---- bloom passes (the first downsample damps single-pixel specular fireflies: KARIS_KNEE) ----------------------
 const WGSL_BLOOM_IO = /* wgsl */`
 struct P { texel: vec2f, first: f32, pad: f32 }
 @group(0) @binding(0) var<uniform> prm: P;
@@ -317,7 +317,7 @@ struct ExpoU {
   key: vec4f,
   clampG: vec4f,
 }
-struct ExpoState { e: f32, avg: f32, goal: f32, ev: f32 }`;
+${WGSL_EXPO_STATE}`;
 const EXPO_CS = /* wgsl */`
 ${WGSL_EXPO_U}
 @group(0) @binding(0) var<uniform> eu: ExpoU;
@@ -382,7 +382,7 @@ struct PostU {
   drops: vec4f,       // x = lens/visor water active, yzw = unused
 }`;
 
-// ---- Photorealistic Visor (SF-26) & Chase-Cam Lens Water (Half-Res, Analytical Bokeh, Zero Black Blobs!) -------
+// ---- visor (SF-26) and chase-cam lens water: reduced-resolution drops with analytical bokeh ---------------------
 const DROPS_FS = /* wgsl */`
 ${WGSL_VIEW}
 ${WGSL_COMMON}
@@ -410,7 +410,7 @@ const LENS_MAX_TILE = ${LENS_MAX_TILE}u;
 @fragment fn fs_main(in: FsOut) -> @location(0) vec4f {
   if (pu.drops.x <= 0.0) { return vec4f(0.0); }
   let visor = U.env.w < 1.5;
-  // Screen UV (y flipped so v=0 is bottom, v=1 is top — matches gravity & airflow!)
+  // screen uv with y flipped (v = 0 at the bottom), the way gravity and the airflow run
   let uvG = vec2f(in.uv.x, 1.0 - in.uv.y);
   let tx = u32(clamp(i32(uvG.x * f32(LENS_TX)), 0, i32(LENS_TX) - 1));
   let ty = u32(clamp(i32(uvG.y * f32(LENS_TY)), 0, i32(LENS_TY) - 1));
@@ -465,7 +465,7 @@ const LENS_MAX_TILE = ${LENS_MAX_TILE}u;
   var slope = mix(trailSlope, dropSlope, dropAlpha);
   // Keep SF-26 lower cockpit steering wheel HUD clean & readable (gentle fade near bottom-center)
   let hudKeep = select(1.0, 1.0 - 0.75 * smoothstep(0.62, 0.92, in.uv.y) * (1.0 - smoothstep(0.18, 0.38, abs(in.uv.x - 0.5))), visor);
-  let alpha = sat(max(dropAlpha, trailMask)) * hudKeep;
+  let alpha = sat(max(dropAlpha, trailMask)) * hudKeep * U.env.z;   // (env.z fades the drops out with the wet timer)
   if (alpha <= 0.004) { return vec4f(0.0); }
 
   let viewDir = normalize(viewRayUV(in.uv, vec2f(0.0)));
@@ -473,7 +473,7 @@ const LENS_MAX_TILE = ${LENS_MAX_TILE}u;
   let ndv = sat(dot(nWater, -viewDir));
   let F = min(wcFresnel(ndv), 0.32);
 
-  // Clean crisp Snell refraction (zero murky dark soap-bubble look!)
+  // Snell refraction of the scene behind the drop
   let refrScale = select(0.032, 0.024, visor) * mix(0.65, 1.25, clamp(dropSize * 1800.0, 0.0, 1.0));
   let refrUV = clamp(in.uv + vec2f(-slope.x, slope.y) * refrScale, vec2f(0.004), vec2f(0.996));
   let sharpCol = textureSampleLevel(sceneTex, lin, refrUV, 0.0).rgb;
@@ -532,7 +532,7 @@ const WATER_DOWN_FS = /* wgsl */`
   return vec4f(acc / f32(n * n), 1.0);
 }`;
 
-// ---- Fast Bloom-Chain Lens Ghosts (~18 taps instead of ~300 taps/px!) -------------------------------------------
+// ---- lens ghosts, read from two coarse bloom levels (18 taps a pixel) -------------------------------------------
 const GHOST_FS = /* wgsl */`
 ${WGSL_VIEW}
 ${WGSL_COMMON}
@@ -544,6 +544,7 @@ ${POST_U}
 @group(0) @binding(3) var srcCoarse: texture_2d<f32>;
 @group(0) @binding(4) var lin: sampler;
 @group(0) @binding(5) var<storage, read> expo: ExpoState;
+${WGSL_SHOWN_EXPO}
 
 // scale through centre, coarse mip mix (0 = fine 67p, 1 = coarse 34p), relative weight
 const GS = array<vec3f, 6>(vec3f(0.58, 0.0, 1.0), vec3f(0.22, 0.0, 0.65), vec3f(-0.22, 0.15, 0.8),
@@ -562,7 +563,7 @@ fn brightAt(uv: vec2f, coarseW: f32, e: f32) -> vec3f {
   return c * (max(l - pu.lens.z, 0.0) / max(l, 1e-6) * edge * vig);
 }
 @fragment fn fs_main(in: FsOut) -> @location(0) vec4f {
-  let e = select(view.sunColor.w, max(expo.e, 1e-12), expo.e > 0.0 && view.misc2.z < 0.5) / view.preExp.x;
+  let e = shownExposure();
   let radial = in.uv - 0.5;
   var acc = vec3f(0.0);
   for (var i = 0; i < 6; i++) {
@@ -570,7 +571,7 @@ fn brightAt(uv: vec2f, coarseW: f32, e: f32) -> vec3f {
     let cw = GS[i].y;
     let p0 = 0.5 + radial / s;
     let disp = radial * (0.012 / max(abs(s), 0.2));
-    // Subtle chromatic dispersion across 3 taps per ghost (18 taps total — 15x faster than 300-tap gather!)
+    // chromatic dispersion: 3 taps per ghost, one per channel
     let r = brightAt(p0 + disp, cw, e).r;
     let g = brightAt(p0, cw, e).g;
     let b = brightAt(p0 - disp, cw, e).b;
@@ -579,7 +580,7 @@ fn brightAt(uv: vec2f, coarseW: f32, e: f32) -> vec3f {
   return vec4f(acc * (pu.lens.x * 0.45), pu.sun.w);
 }`;
 
-// ---- display transform (clean — water already composited pre-bloom & pre-CA!) -----------------------------------
+// ---- display transform (the lens water is composited before bloom and chromatic aberration) ---------------------
 const FINAL_FS = (hdr) => /* wgsl */`
 ${WGSL_VIEW}
 ${WGSL_COMMON}
@@ -651,7 +652,7 @@ fn displayTransformHDR(c0: vec3f) -> vec3f {
     let lsharp = clamp((lc + (ln + ls + lw + le) * k) / (1.0 + 4.0 * k), lmin, lmax);
     c *= (lsharp * lsharp) / max(lc * lc, 1e-9);
   }
-  // Bloom (includes bloomed specular glints from windscreen & visor water!)
+  // bloom (it holds the glints of the windscreen and visor water too)
   c = mix(c, textureSampleLevel(bloom, lin, uv, 0.0).rgb, pu.look.w);
   if (pu.lens.x > 0.0) { c += textureSampleLevel(ghostTex, lin, uv, 0.0).rgb; }
   let L = luma(c);
@@ -750,9 +751,10 @@ class Post {
     this.meteredE = 0; this.preExp = 1;
     this.postU = uniformBuffer('post-u', 128);
     this.gAvg = d.createBindGroup({ layout: this.pAvg.getBindGroupLayout(0), entries: [{ binding: 0, resource: { buffer: this.expoU } }, { binding: 2, resource: { buffer: this.binBuf } }, { binding: 3, resource: { buffer: this.expoBuf } }] });
-    this.hdrOut = false; this.peak = 1;
+    this.hdrOut = false; this.hdrNote = ''; this.peak = 1;
     this.pFinalSDR = this.pFinal;
     this.tweak = {};
+    this.sharpen = 0.12; this.bloomMix = 0.06;   // (tweak.sharpen / tweak.bloom override them)
     this.prmBufs = [];
     for (let i = 0; i < BLOOM_LEVELS * 2 - 1; i++) this.prmBufs.push(uniformBuffer('bloom-prm', 16));
     this.mbUbo = uniformBuffer('mb-u', 16);
@@ -781,7 +783,7 @@ class Post {
     const mk = (label, ww, hh, format = HDR_FORMAT) => { const t = texture(label, format, ww, hh); this.textures.push(t); return t; };
     const mkv = (label, ww, hh) => mk(label, ww, hh, VEL_FORMAT);
 
-    // Lazy AA allocation: FSR keeps its own internal history, so allocate only 1 resolved output target (saves ~66 MB @ 4K!)
+    // FSR keeps its own history, so it needs one resolved output target; the legacy TAA ping-pongs two
     if (this.aa === 'fsr') {
       const t0 = mk('taa0', w, h);
       const v0 = t0.createView();
@@ -792,8 +794,8 @@ class Post {
       this.hist = [mk('taa0', w, h), mk('taa1', w, h)];
       this.histViews = this.hist.map((t) => t.createView());
     }
-    // Preserve velHist (taavel0/taavel1) when display dimensions are unchanged (e.g. AA-only toggle)
-    // so ssr.js / gi.js bind groups never reference destroyed velocity textures mid-frame!
+    // the velocity history (taavel0/1) is kept while the display size is the same (an anti-aliasing switch), so the
+    // bind groups of ssr.js and gi.js never point at destroyed textures
     if (!this.velHist || this._velW !== w || this._velH !== h) {
       if (this.velHist) for (const t of this.velHist) t.destroy();
       this.velHist = [texture('taavel0', VEL_FORMAT, w, h), texture('taavel1', VEL_FORMAT, w, h)];
@@ -817,7 +819,7 @@ class Post {
       const t = mk('bloom' + i, bw, bh); this.bloom.push(t); this.bloomViews.push(t.createView());
     }
 
-    // Half-resolution visor/lens drops (540p-720p, crisp analytical bokeh — replaces old 270p 3-pass black blur!)
+    // visor and lens drops at a half (a third above 1600 lines) of the display size, with analytical bokeh
     const lds = h > 1600 ? 3 : 2;
     this.drops = mk('lens-drops', Math.ceil(w / lds), Math.ceil(h / lds), 'rgba16float');
     this.dropsView = this.drops.createView();
@@ -832,7 +834,7 @@ class Post {
     this.gWDownA = this.srcViews.map((v) => bindGroup(this.pWDown, 0, [v, lin, this.wdU[0]]));
     this.gWDownC = bindGroup(this.pWDown, 0, [this.wAView, lin, this.wdU[1]]);
 
-    // Windscreen resize receives srcViews so drops refract crisp full-res post-AA scene + fineTex!
+    // the windscreen gets srcViews, so its drops refract the full-resolution anti-aliased scene
     this.glass.resize(w, h, viewUbo, depthView, this.wAView, this.wCView, this.srcViews);
     this._gDrops = null;
     this._dropsSky = null;
@@ -841,7 +843,7 @@ class Post {
     this._gCopyCompGlass = this.histViews.map((v) => bindGroup(this.pWaterCopyComp, 0, [v, this.glass.view, lin], 'water-copy-glass'));
     this._gCopyCompDrops = this.histViews.map((v) => bindGroup(this.pWaterCopyComp, 0, [v, this.dropsView, lin], 'water-copy-drops'));
 
-    // Fast bloom-chain ghosts: read bloom level ~67p & ~34p (18 taps total instead of 300!)
+    // lens ghosts: read the bloom levels nearest 67 and 34 lines
     const gl = level(135);
     this.ghosts = mk('lens-ghosts', this.bloom[gl].width, this.bloom[gl].height); this.ghostsView = this.ghosts.createView();
     this.gGhost = bindGroup(this.pGhost, 0, [viewUbo, this.postU, this.bloomViews[level(67)], this.bloomViews[level(34)], lin, this.expoBuf]);
@@ -881,7 +883,6 @@ class Post {
     this._bindFinal();
   }
 
-  // Note: does NOT call this.fsr.setReflections (dead binding removed in fsr3.js per #7).
   setReflections(view) {
     this._reflView = view;
     if (!this._mbArgs) return;
@@ -922,7 +923,9 @@ class Post {
 
   async setOutput(on) {
     const ticket = this._outTicket = (this._outTicket || 0) + 1;
-    let hdr = !!on && !this.hdrSupport();
+    const why = on ? this.hdrSupport() : '';
+    let hdr = !!on && !why;
+    this.hdrNote = why;   // the menu reads it at once; it is final once the output is configured below
     if (hdr && !this.pFinalHDR) {
       try { this.pFinalHDR = await fullscreenPipeline('final-hdr', FINAL_FS(true), [{ format: 'rgba16float' }]); }
       catch (e) { hdr = false; this.hdrBroken = 'Not available: the HDR pipeline failed to build on this GPU.'; }
@@ -934,6 +937,8 @@ class Post {
     }
     if (!hdr) ctx.configure({ device: gpu.device, format: gpu.format, alphaMode: 'opaque' });
     this.hdrOut = hdr;
+    // why HDR output was asked for and is not on (the Graphics menu shows it)
+    this.hdrNote = !on || hdr ? '' : why || this.hdrBroken || 'Not available: this browser cannot show an extended-range canvas.';
     this.pFinal = hdr ? this.pFinalHDR : this.pFinalSDR;
     if (hdr) this._probeHeadroom();
     this.peak = hdr ? this.hdrPeak() : 1;
@@ -974,10 +979,10 @@ class Post {
     const wb = P('wb', g.wb), lo = P('lo', g.lo), hi = P('hi', g.hi);
     const pu = this._postU, eu = this._expoU;
     pu.set(this._cv, 0);
-    pu[4] = peak; pu[5] = P('sat', g.sat); pu[6] = P('rod', g.rod); pu[7] = P('bloom', this.bloomMix ?? 0.06);
+    pu[4] = peak; pu[5] = P('sat', g.sat); pu[6] = P('rod', g.rod); pu[7] = P('bloom', this.bloomMix);
     pu[8] = wb[0]; pu[9] = wb[1]; pu[10] = wb[2]; pu[11] = P('vignette', 0.175);
     pu[12] = lo[0]; pu[13] = lo[1]; pu[14] = lo[2]; pu[15] = P('grain', 0.014);
-    pu[16] = hi[0]; pu[17] = hi[1]; pu[18] = hi[2]; pu[19] = P('sharpen', this.sharpen ?? 0.12);
+    pu[16] = hi[0]; pu[17] = hi[1]; pu[18] = hi[2]; pu[19] = P('sharpen', this.sharpen);
     pu[20] = P('flare', this.lens ? 4e-4 : 0); pu[21] = P('ca', this.lens ? 0.7 * Math.max(1, (this.outH || 1440) / 1440) : 0);
     pu[22] = P('flareT', 2); pu[23] = this.aa === 'fsr' ? 1 : 0;
     pu[24] = 0; pu[25] = 0; pu[26] = 0;
@@ -1004,8 +1009,6 @@ class Post {
   }
 
   run(enc, target, exposure, reset = false) {
-    // Re-allocate cleanly if AA mode toggled dynamically between 'fsr' and 'taa'
-    if (this._aaAlloc !== this.aa && this._resizeArgs) this.resize(...this._resizeArgs);
     const cur = this.flip; this.flip = 1 - this.flip;
     const pass = (pipe, view, group, clear = CLEAR_BLACK) => drawFullscreen(enc, pipe, [view], [group], pipe.label, clear);
     this._karisU[0] = exposure / this.preExp;
@@ -1023,7 +1026,8 @@ class Post {
       src = 2;
     }
 
-    // Windscreen & Visor/Lens Water: simulate, render, and composite BEFORE bloom & CA so specular glints glow naturally!
+    // windscreen and visor/lens water: simulated, drawn and composited before bloom and chromatic aberration, so
+    // their glints bloom
     const doLens = this.lens && this.lensWater.active;
     const doGlass = this.glass.active;
     if (doLens || doGlass) {

@@ -5,10 +5,10 @@ import { fullscreenPipeline, sampler, entryBindGroup } from '../gpu/device.js';
 import { WGSL_VIEW, WGSL_COMMON, WGSL_BRDF, WGSL_VIEW_RAY, WGSL_BLUE_NOISE, blueNoiseView, HDR_FORMAT, MODEL } from './common.js';
 import { WGSL_SHADOWS } from './shadows.js';
 import { WGSL_ATMO, WGSL_DOME_UV, WGSL_SUN_AT, WGSL_SKY_RAD, PROBE_MIPS } from './atmosphere.js';
-import { WGSL_CLOUD_U, WGSL_CLOUD_SHADOW } from './clouds.js';
+import { WGSL_CLOUD_U, WGSL_CLOUD_SHADOW, HAZE2_K, HAZE2_H } from './clouds.js';
 import { WGSL_VOL_U, WGSL_VOL_APPLY } from './volumetrics.js';
 import { WGSL_FAR_U, WGSL_TERRAIN_SUN, wgslFarTrace } from './farfield.js';
-import { WGSL_LIGHTS_CORE, wgslLightsLoop } from './lights.js';
+import { WGSL_LIGHTS_CORE, WGSL_LIGHTS_SHADOWED } from './lights.js';
 
 const MAX_CAR_OCC = 20;
 
@@ -53,9 +53,8 @@ fn valleyFog(c: vec3f, y0w: f32, ray: vec3f, dist: f32) -> vec3f {
   let T = exp(-tau);
   return c * T + S * (1.0 - T);
 }`;
-// Shared aerial perspective (used by lighting.js and ssr.js; expects view, skyRad, lin, irrVar). valley: the far part of
-// the morning valley fog too (expects vu, au, sunAtAlt, terrainSun and cloudShadow as well).
-const wgslFog = (irrVar, deckExpr, valley = false) => /* wgsl */`
+// Shared aerial perspective (used by lighting.js and ssr.js; expects view, skyRad, lin, irrVar).
+const wgslFog = (irrVar, deckExpr) => /* wgsl */`
 fn fogLayer(y0: f32, dy: f32, dist: f32, H: f32) -> f32 {
   let k = dy / H;
   var integ = exp(-max(y0, -200.0) / H);
@@ -65,14 +64,10 @@ fn fogLayer(y0: f32, dy: f32, dist: f32, H: f32) -> f32 {
 // sunVis: the share of the haze along the ray that stands in sunlight rather than in cloud shadow (crepuscular rays,
 // clouds.js shaftVis); it takes down the sun's part of the in-scattered light: most of the haze's toward the sun,
 // where forward scattering of the sunlight dominates, less of the air's.
-fn applyFog(c0: vec3f, y0w: f32, ray: vec3f, dist: f32, sunVis: f32) -> vec3f {
-  // (the valley's fog bank lies at the end of the ray, under the haze; only on the view's own rays, from the camera,
-  // which the froxel grid it continues covers)
-  var c = c0;
-  if (y0w == view.camPos.y) { c = valleyFog(c0, y0w, ray, dist); }
+fn applyFog(c: vec3f, y0w: f32, ray: vec3f, dist: f32, sunVis: f32) -> vec3f {
   let y0 = y0w - view.fog.z;
   let dy = ray.y * dist;
-  let Tm = exp(-view.fog.x * (fogLayer(y0, dy, dist, view.fog.y) + 1.5 * fogLayer(y0, dy, dist, 1500.0)));
+  let Tm = exp(-view.fog.x * (fogLayer(y0, dy, dist, view.fog.y) + ${HAZE2_K} * fogLayer(y0, dy, dist, ${HAZE2_H})));   // (clouds.js hazeSigma)
   let Tr = exp(-vec3f(5.8e-6, 13.5e-6, 33.1e-6) * (2.2 * fogLayer(y0, dy, dist, 8000.0)));
   let up = max(ray.y, 0.0) * 0.4;
   let hdir = normalize(vec3f(ray.x, up + 0.012, ray.z));
@@ -89,8 +84,7 @@ fn applyFog(c0: vec3f, y0w: f32, ray: vec3f, dist: f32, sunVis: f32) -> vec3f {
   let toward = smoothstep(0.0, 1.0, dot(ray, view.sunDir.xyz));
   let vM = mix(1.0, sunVis, 0.55 + 0.35 * toward); let vR = mix(1.0, sunVis, 0.4);
   return c * Tm * Tr + mistC * ((1.0 - Tm) * vM) + airC * (vec3f(1.0) - Tr) * (Tm * vR);
-}
-${valley ? WGSL_FOG_VALLEY(irrVar) : 'fn valleyFog(c: vec3f, y0w: f32, ray: vec3f, dist: f32) -> vec3f { return c; }'}`;
+}`;
 
 const LIGHT_FS = /* wgsl */`
 ${WGSL_VIEW}
@@ -134,7 +128,8 @@ ${WGSL_VOL_U}
 @group(0) @binding(32) var<uniform> carU: CarU;
 @group(0) @binding(33) var giTex: texture_2d<f32>;
 @group(0) @binding(34) var litTex: texture_2d<f32>;      // the atmosphere pass's input: lit surfaces before the lake and fog
-@group(0) @binding(35) var specVisTex: texture_2d<f32>;  // High and Medium: sky visibility along the mirror direction (gi.js)
+// (specVisTex: 1 on High, whose reflection rays go on into the world)
+@group(0) @binding(35) var specVisTex: texture_2d<f32>;  // Low and Medium: sky visibility along the mirror direction (gi.js)
 @group(0) @binding(36) var blueNoiseTex: texture_2d<f32>; // 64x64 tileable blue noise (fs_main only, keeps <= 16 textures)
 ${WGSL_BLUE_NOISE}
 ${WGSL_VIEW_RAY}
@@ -225,7 +220,7 @@ fn aoMultiBounce(v: f32, albedo: vec3f) -> vec3f {
 }
 // ---- cars as analytic occluders: an ellipsoid hugging each body darkens the ground beneath and around it
 // (screen-space occlusion cannot see under a car). Cosine-weighted sphere occlusion (Quilez) in ellipsoid space.
-struct CarU { head: vec4f, cars: array<vec4f, ${MAX_CAR_OCC * 4}> }   // head: count, half width, height, half length
+struct CarU { head: vec4f, cars: array<vec4f, ${MAX_CAR_OCC * 4}> }   // head: x = count
 fn sphereOcc(q: vec3f, n: vec3f) -> f32 {
   let l = length(q);
   if (l <= 1.0) { return 1.0; }
@@ -317,7 +312,7 @@ fn lampShadowMask(l: Light, p: vec3f, mask0: u32) -> f32 {
 fn lampShadow(l: Light, p: vec3f) -> f32 {
   return lampShadowMask(l, p, select(gCarMaskNear, gCarMaskMid, l.color.w > 1.5));
 }
-${wgslLightsLoop(true)}
+${WGSL_LIGHTS_SHADOWED}
 // Traced reflections (rgb premultiplied by confidence a):
 //   - rs == 1 (Ultra full-res): direct 1-tap lookup (already denoised by ssr-resolve; saves 6-32 loads/px!).
 //   - rs == 2 (Medium/High half-res): 2x2 depth-, normal- and roughness-aware bilateral upsample.
@@ -325,6 +320,7 @@ var<private> gSsrDyn: f32 = 0.0;
 fn ssrAt(fragPos: vec2f, z: f32, N: vec3f, rough: f32) -> vec4f {
   if (view.pad.z > 0.5) { gSsrDyn = 0.0; return vec4f(0.0); }
   let ssrDim = vec2i(textureDimensions(ssrTex));
+  if (ssrDim.x <= 1) { gSsrDyn = 0.0; return vec4f(0.0); }          // (the 1x1 dummy: SSR off)
   let dim = ssrDim - vec2i(1);
   let rs = i32(round(view.size.x / f32(ssrDim.x)));
   let invPre = 1.0 / max(view.preExp.x, 1e-12);
@@ -367,6 +363,7 @@ fn ssrAt(fragPos: vec2f, z: f32, N: vec3f, rough: f32) -> vec4f {
 fn lakeSsrAt(fragPos: vec2f) -> vec4f {
   if (view.pad.z > 0.5) { return vec4f(0.0); }
   let ssrDim = vec2i(textureDimensions(ssrTex));
+  if (ssrDim.x <= 1) { return vec4f(0.0); }                          // (the 1x1 dummy: SSR off)
   let dim = ssrDim - vec2i(1);
   let rs = i32(round(view.size.x / f32(ssrDim.x)));
   let f = (fragPos - 0.5) / f32(rs);
@@ -389,7 +386,8 @@ fn lakeSsrAt(fragPos: vec2f) -> vec4f {
   let out = sum / max(wsum, 1e-6);
   return vec4f(out.rgb / max(view.preExp.x, 1e-12), out.a);
 }
-${wgslFog('irrCube', 'cu.extra.z', true)}
+${wgslFog('irrCube', 'cu.extra.z')}
+${WGSL_FOG_VALLEY('irrCube')}
 // The sun's shadow of the cars as boxes (uses gCarMaskSun: cars at or above pixel height).
 fn carSunShadow(p: vec3f, L: vec3f) -> f32 {
   var sun: Light;
@@ -535,9 +533,8 @@ fn lakeReflection(pw: vec3f, R: vec3f, L: vec3f, up: vec3f) -> vec3f {
   }
   return refl;
 }
-// bed: lit lake floor seen at this pixel; tw: distance to the surface; depthW: path below it
-// frag, zb: this pixel and the view depth of the bed under it (where the traced reflection of the surface is kept)
-fn water(bed: vec3f, ray: vec3f, tw: f32, depthW: f32, L: vec3f, noise: f32, frag: vec2f, zb: f32) -> vec3f {
+// bed: lit lake floor seen at this pixel; tw: distance to the surface; depthW: path below it; frag: this pixel
+fn water(bed: vec3f, ray: vec3f, tw: f32, depthW: f32, L: vec3f, noise: f32, frag: vec2f) -> vec3f {
   let pw = view.camPos.xyz + ray * tw;
   let across = tw * view.misc.y * 2.0 / view.size.y;                        // metres across a pixel
   let foot = across / sqrt(max(-ray.y, 0.02));                              // geometric mean of its footprint on the water
@@ -887,9 +884,11 @@ fn shadeLit(in: FsOut) -> vec4f {
   var fogDist = dist;
   if (p.y < ff.lake - 0.03 && ray.y < -0.0005 && view.camPos.y > ff.lake) {
     let tw = (view.camPos.y - ff.lake) / -ray.y;
-    if (tw < dist) { color = water(color, ray, tw, dist - tw, L, noise, in.pos.xy, view.camRight.w / depth); fogDist = tw; }
+    if (tw < dist) { color = water(color, ray, tw, dist - tw, L, noise, in.pos.xy); fogDist = tw; }
   }
-  color = applyFog(color, view.camPos.y, ray, fogDist, shaftAt(in.uv));
+  // (the valley's fog bank lies at the end of the ray, under the haze; only on the view's own rays, from the camera,
+  // which the froxel grid it continues covers)
+  color = applyFog(valleyFog(color, view.camPos.y, ray, fogDist), view.camPos.y, ray, fogDist, shaftAt(in.uv));
   // high ground seen through or behind the cloud layer
   if (cu.march.w > 0.5 && view.pad.z < 0.5 && ray.y > 0.0 && p.y > cu.layer.x - 400.0) {
     let suv = stableUV(in.uv);

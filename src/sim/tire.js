@@ -4,9 +4,11 @@
 // Off-track surfaces: real-world dry baselines (REAL_*) with simcade easing (EASE scales grip up & drag down;
 // CORNER_EASE adds lateral grip on loose surfaces so cars steer back on keys). Per-wheel drag: F = load * (rr + surfaceSink(v)).
 // Asphalt slick peak mu ~1.9, rr ~0.011; firm mown grass mu ~0.45, rr ~0.04; shallow gravel mu ~0.55, rr ~0.18 + skim plough 0.18*exp(-v/12).
+// The multipliers are relative to that real slick (REF_MU), not to the game's tyres (params tire.mu 2.32): grass gives
+// ~0.30 and gravel ~0.37 of the tyre's asphalt mu.
 import { PI } from '../core/math.js';
 
-const REF_MU = 1.88;                      // slick on dry asphalt (params.tire.mu), the reference the multipliers use
+const REF_MU = 1.88;                      // real-world slick on dry asphalt, the reference the multipliers use
 const REAL_GRASS = { mu: 0.45, rr: 0.04, sink: 0, sinkV: 1, skim: false };
 const REAL_GRAVEL = { mu: 0.55, rr: 0.18, sink: 0.18, sinkV: 12, skim: true };
 // THE simcade easing factors (global constants).
@@ -40,8 +42,8 @@ function makeTire(t) {
   const C = t.shapeC, B = Math.tan(PI / (2 * C));   // peak of sin(C atan(B x)) sits at x = 1
   return {
     C, B, CB: C * B,
-    mu: t.mu, muLongRatio: t.muLongRatio, muDriveRatio: t.muDriveRatio ?? t.muLongRatio, driveLoad: t.driveLoad ?? [0, 1], refLoad: t.refLoad,
-    loadExp: t.loadExp ?? 0.12, slipLoadExp: t.slipLoadExp ?? 0,
+    mu: t.mu, muLongRatio: t.muLongRatio, muDriveRatio: t.muDriveRatio, driveLoad: t.driveLoad, refLoad: t.refLoad,
+    loadExp: t.loadExp, slipLoadExp: t.slipLoadExp,
     kPeak: t.peakSlipRatio, bPeak: Math.tan(t.peakSlipAngle),
   };
 }
@@ -63,6 +65,10 @@ function driveRatio(T, Fz) {
   const [a, b] = T.driveLoad;
   return T.muDriveRatio + (T.muLongRatio - T.muDriveRatio) * Math.min(1, Math.max(0, (Fz - a) / (b - a)));
 }
+
+// Drive force a driven wheel w can transmit now (N): its longitudinal peak on its surface, at the axle's mean load
+// per tyre (Car._autoDeploy and traction control).
+const driveLimit = (T, w, mean) => tireMu(T, w.load) * SURFACE[w.surface].mu * w.gripScale * driveRatio(T, mean) * w.load;
 
 // Peak-slip scale at a vertical load: the carcass and the longer patch of a loaded tyre reach their peak at larger
 // slip (cornering stiffness grows less than load).
@@ -102,4 +108,4 @@ function tireForce(T, kappa, beta, Fz, muScale, slipScale, o, Fd = Fz) {
   return o;
 }
 
-export { SURFACE, surfaceSink, makeTire, tireMu, driveRatio, slipLoadScale, tireForce };
+export { SURFACE, surfaceSink, makeTire, tireMu, driveRatio, driveLimit, slipLoadScale, tireForce };

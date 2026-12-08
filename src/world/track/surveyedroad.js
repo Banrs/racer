@@ -1,10 +1,11 @@
 import { clamp, lerp } from '../../core/math.js';
-import { base64Bytes, inflateRaw } from '../../core/binary.js';
+import { assetBytes } from '../../core/assets.js';
+import { inflateRaw } from '../../core/binary.js';
 
 const PROFILE_COLUMNS = 39;
 
-async function decodeSurvey(text, stride, deltaColumns) {
-  const raw = await inflateRaw(base64Bytes(text));
+async function decodeSurvey(asset, stride, deltaColumns) {
+  const raw = await inflateRaw(await assetBytes(asset));
   if (stride === 1) return raw;
   const n = raw.length / stride, out = new Uint8Array(raw.length);
   for (let lane = 0; lane < stride; lane++) {
@@ -22,33 +23,26 @@ async function decodeSurvey(text, stride, deltaColumns) {
   return out;
 }
 
-// Both Nürburgring layouts share their heightfield. Share concurrent reads too,
-// but keep different payloads and encodings independent.
+// Both Nürburgring layouts share their heightfield: one decode (concurrent reads too) per asset.
 const surveyCache = new Map();
-function inflate(text, stride = 1, deltaColumns = 0) {
-  const format = `${stride}/${deltaColumns}`;
-  let cache = surveyCache.get(format);
-  if (!cache) surveyCache.set(format, cache = new Map());
-  if (!cache.has(text)) {
-    const decoded = decodeSurvey(text, stride, deltaColumns).catch(error => { cache.delete(text); throw error; });
-    cache.set(text, decoded);
+function inflate(asset, stride = 1, deltaColumns = 0) {
+  if (!surveyCache.has(asset)) {
+    surveyCache.set(asset, decodeSurvey(asset, stride, deltaColumns).catch(error => { surveyCache.delete(asset); throw error; }));
   }
-  return cache.get(text);
+  return surveyCache.get(asset);
 }
 
+// Decode a circuit's survey assets (heightfield, forest mask, surveyed profile, cross-sections) into its definition.
 async function prepareCircuit(def) {
   const h = def.env?.heightfield;
   if (h) {
-    if (h.dataZ && !h.dataBytes) h.dataBytes = await inflate(h.dataZ, h.encoding === 'float32' ? 4 : 2);
-    if (h.forestZ && !h.forestBytes) h.forestBytes = await inflate(h.forestZ, 1);
+    if (h.asset && !h.dataBytes) h.dataBytes = await inflate(h.asset, h.encoding === 'float32' ? 4 : 2);
+    if (h.forestAsset && !h.forestBytes) h.forestBytes = await inflate(h.forestAsset, 1);
   }
   const sp = def.surveyProfile;
-  if (sp && !sp.sectionsBytes) {
-    if (sp.sectionsDeltaZ) sp.sectionsBytes = await inflate(sp.sectionsDeltaZ, 4, PROFILE_COLUMNS);
-    else if (sp.sectionsZ) sp.sectionsBytes = await inflate(sp.sectionsZ, 4);
-  }
-  if (def.crossSectionsZ && !def.crossSections) {
-    def.crossSections = JSON.parse(new TextDecoder().decode(await inflate(def.crossSectionsZ, 1)));
+  if (sp && !sp.sectionsBytes) sp.sectionsBytes = await inflate(sp.asset, 4, PROFILE_COLUMNS);
+  if (def.crossSectionsAsset && !def.crossSections) {
+    def.crossSections = JSON.parse(new TextDecoder().decode(await inflate(def.crossSectionsAsset, 1)));
   }
 }
 

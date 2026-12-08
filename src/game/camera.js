@@ -211,7 +211,7 @@ class CarCamera {
     const f = quat.rotate(this._f, car.quat, FWD), u = quat.rotate(this._u, car.quat, UP), r = quat.rotate(this._r, car.quat, RIGHT);
     const p = car.pos;
     const rear = this.lookBack && !(this.orbit > 0);
-    const fovT = this._fovFor(this._mode, car.speed);
+    const fovT = this._fovFor(this.orbit > 0 ? CHASE : this._mode, car.speed);     // (the title's orbit: the chase lens)
     if (rear !== this._rear) { this._rear = rear; this.fresh = true; }
     this.fovY = this.fresh ? fovT : damp(this.fovY, fovT, 3, dt);
     const eye = this.eye;

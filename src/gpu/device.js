@@ -3,7 +3,7 @@
 
 const gpu = {
   adapter: null, device: null, canvas: null, context: null, format: 'bgra8unorm',
-  features: new Set(), limits: null, errors: [], onError: null,
+  features: new Set(), limits: null, errors: [], onError: null, onLost: null,
 };
 
 class GpuUnsupportedError extends Error {}
@@ -34,7 +34,8 @@ async function initGPU(canvas) {
   };
   const device = await adapter.requestDevice({ requiredFeatures, requiredLimits });
   device.addEventListener('uncapturederror', (e) => report('gpu', e.error && e.error.message ? e.error.message : String(e.error)));
-  device.lost.then((info) => { if (info.reason !== 'destroyed') report('gpu', 'device lost: ' + info.message); });
+  // (a lost device is not recreated: gpu.onLost tells the player to reload)
+  device.lost.then((info) => { if (info.reason === 'destroyed') return; report('gpu', 'device lost: ' + info.message); gpu.onLost?.(info); });
   const context = canvas.getContext('webgpu');
   const format = navigator.gpu.getPreferredCanvasFormat();
   context.configure({ device, format, alphaMode: 'opaque' });
@@ -294,6 +295,13 @@ function toHalf(v) {
   if (exp >= 31) return sign | (exp === 143 && mant ? 0x7e00 : 0x7c00);
   return sign | ((exp << 10) + ((mant + 0x1000) >> 13));
 }
+// IEEE half-float bits -> number (the inverse of toHalf).
+function fromHalf(h) {
+  const s = (h & 0x8000) ? -1 : 1, e = (h >> 10) & 0x1f, m = h & 0x3ff;
+  if (e === 0) return s * m * 2 ** -24;
+  if (e === 31) return m ? NaN : s * Infinity;
+  return s * (1 + m / 1024) * 2 ** (e - 15);
+}
 function halfArray(src) {
   const out = new Uint16Array(src.length);
   for (let i = 0; i < src.length; i++) out[i] = toHalf(src[i]);
@@ -306,4 +314,4 @@ function dataTexture(label, format, width, height, data, bytesPerPixel) {
   return tex;
 }
 
-export { gpu, GpuUnsupportedError, initGPU, shader, renderPipeline, computePipeline, texture, mipCount, buffer, vertexBuffer, indexBuffer, uniformBuffer, storageBuffer, sampler, FULLSCREEN_VS, fullscreenPipeline, bindGroup, entryBindGroup, drawFullscreen, WGSL_DOWN_COLOR, downsampleMips, computePassPipeline, dispatch2D, clearTextures, readTexture, halfArray, dataTexture };
+export { gpu, GpuUnsupportedError, initGPU, shader, renderPipeline, computePipeline, texture, mipCount, buffer, vertexBuffer, indexBuffer, uniformBuffer, storageBuffer, sampler, FULLSCREEN_VS, fullscreenPipeline, bindGroup, entryBindGroup, drawFullscreen, WGSL_DOWN_COLOR, downsampleMips, computePassPipeline, dispatch2D, clearTextures, readTexture, fromHalf, halfArray, dataTexture };

@@ -28,6 +28,7 @@ import { WGSL_VOL_U } from './volumetrics.js';
 import { WGSL_CAR_MATERIAL } from './cars.js';
 import { WGSL_RT_COMMON, WGSL_WORLD, rtTraceWgsl } from './rtscene.js';
 import { WGSL_DDGI_U, WGSL_DDGI_FAST } from './ddgi.js';
+import { WGSL_GI_OFFSET } from './gi.js';
 import { ZONE } from '../world/carslot.js';
 
 const HIZ_LEVELS = 9;
@@ -187,9 +188,9 @@ ${WGSL_FARFIELD}
 ${WGSL_LIGHTS_DIFFUSE}
 ${WGSL_CAR_MATERIAL}
 ${WGSL_RT_COMMON}
-${rtTraceWgsl('traceVenue', 'rtScene', 'rtScene', true)}
-${rtTraceWgsl('traceCarBody', 'carBlas', 'carBlas', true)}
-${rtTraceWgsl('occCarBody', 'carBlas', 'carBlas', true, true)}
+${rtTraceWgsl('traceVenue', 'rtScene')}
+${rtTraceWgsl('traceCarBody', 'carBlas')}
+${rtTraceWgsl('occCarBody', 'carBlas', true)}
 // set by traceWorld when its ray ends on a car: something that moves under the reflecting surface
 var<private> worldDyn = false;
 // set by traceWorld: distance to what the ray met (1e9 when it escaped to the sky or the far land)
@@ -220,6 +221,18 @@ fn sampleVNDF(Ve: vec3f, a: f32, u: vec2f) -> vec3f {
 fn toScreen(p: vec3f) -> vec3f {
   let c = view.viewProj * vec4f(p, 1.0);
   return vec3f(ndcToUv(c.xy / c.w), c.z / c.w);
+}
+// The screen-space extent of a ray from p (view depth zv; o: where its trace starts on screen) along dir, at most maxLen
+// long: kept in front of the camera and clipped to the screen.
+fn screenSegment(o: vec3f, p: vec3f, dir: vec3f, zv: f32, maxLen: f32) -> vec3f {
+  let fz = dot(dir, view.camFwd.xyz);
+  var len = maxLen;
+  if (fz < 0.0) { len = min(len, max((zv - view.camRight.w * 2.0) / -fz, 0.0)); }
+  let dv = toScreen(p + dir * len) - o;
+  var tMax = 1.0;
+  if (dv.x > 1e-6) { tMax = min(tMax, (1.0 - o.x) / dv.x); } else if (dv.x < -1e-6) { tMax = min(tMax, -o.x / dv.x); }
+  if (dv.y > 1e-6) { tMax = min(tMax, (1.0 - o.y) / dv.y); } else if (dv.y < -1e-6) { tMax = min(tMax, -o.y / dv.y); }
+  return dv * (max(tMax, 0.0) * 0.999);
 }
 // o, dv: segment start and extent with xy in full-resolution pixels; cs: cell size (pixels) of the level
 fn cellExit(o: vec3f, dv: vec3f, cell: vec2f, cs: f32) -> f32 {
@@ -523,16 +536,8 @@ fn reflectAt(t: vec2u, allowSkipRough: bool) -> bool {
     }
     let fadeR = 1.0 - smoothstep(su.p0.y + 0.28 * grazing, maxR, rough);
     var scCol = vec3f(0.0); var conf = 0.0; var hitDyn = false; var scDist = 0.0;
-    let fz = dot(R, view.camFwd.xyz);
-    var len = 300.0;
-    if (fz < 0.0) { len = min(len, max((zv - view.camRight.w * 2.0) / -fz, 0.0)); }
     let o = toScreen(p + N * (0.015 + zv * 0.002));
-    let e = toScreen(p + R * len);
-    var dv = e - o;
-    var tMax = 1.0;
-    if (dv.x > 1e-6) { tMax = min(tMax, (1.0 - o.x) / dv.x); } else if (dv.x < -1e-6) { tMax = min(tMax, -o.x / dv.x); }
-    if (dv.y > 1e-6) { tMax = min(tMax, (1.0 - o.y) / dv.y); } else if (dv.y < -1e-6) { tMax = min(tMax, -o.y / dv.y); }
-    dv *= max(tMax, 0.0) * 0.999;
+    let dv = screenSegment(o, p, R, zv, 300.0);
     let S = vec3f(view.size.xy, 1.0);
     if (length(dv.xy * view.size.xy) > 1.0) {
       let h = traceHiZ(o * S, dv * S, i32(su.p0.z), i32(su.p1.z));
@@ -604,10 +609,7 @@ fn reflectAt(t: vec2u, allowSkipRough: bool) -> bool {
 // ---------------- ray-traced diffuse light (Ultra) ----------------
 // One texel per 2 x 2 block of the half-resolution grid per frame (quarter resolution), cycling over 4 frames.
 // Writes pre-exposed radiance (times view.preExp.x) so night GI stays well above FP16 subnormals.
-fn giOffset() -> vec2u {
-  let k = u32(view.camUp.w) & 3u;
-  return vec2u(select(0u, 1u, k == 1u || k == 2u), select(0u, 1u, k == 1u || k == 3u));
-}
+${WGSL_GI_OFFSET}
 // Whether world point p lies on a car (within its bounding sphere and above the ground it stands on).
 fn onCar(p: vec3f) -> bool {
   let n = i32(ru.head.x);
@@ -624,7 +626,7 @@ fn onCar(p: vec3f) -> bool {
 @compute @workgroup_size(8, 8) fn gi(@builtin(global_invocation_id) id: vec3u) {
   let od = textureDimensions(giOut);
   if (id.x >= od.x || id.y >= od.y) { return; }
-  let hq = id.xy * 2u + giOffset();
+  let hq = id.xy * 2u + vec2u(giOffset());
   let full = vec2i(view.size.xy);
   let pix = min(vec2i(hq) * 2, full - 1);
   let depth = textureLoad(hiz, pix, 0).r;
@@ -669,14 +671,7 @@ fn onCar(p: vec3f) -> bool {
     var env = vec3f(0.0); var esc = 0.0;
     // (the probe's irradiance leaves out the lower hemisphere: atmosphere.js IRRADIANCE_FS)
     let above = smoothstep(-0.04, 0.02, w.y);
-    let fz = dot(w, view.camFwd.xyz);
-    var len = 120.0;
-    if (fz < 0.0) { len = min(len, max((zv - view.camRight.w * 2.0) / -fz, 0.0)); }
-    var dv = toScreen(ro + w * len) - o;
-    var tMax = 1.0;
-    if (dv.x > 1e-6) { tMax = min(tMax, (1.0 - o.x) / dv.x); } else if (dv.x < -1e-6) { tMax = min(tMax, -o.x / dv.x); }
-    if (dv.y > 1e-6) { tMax = min(tMax, (1.0 - o.y) / dv.y); } else if (dv.y < -1e-6) { tMax = min(tMax, -o.y / dv.y); }
-    dv *= max(tMax, 0.0) * 0.999;
+    let dv = screenSegment(o, ro, w, zv, 120.0);
     if (length(dv.xy * view.size.xy) > 1.0) {
       let h = traceHiZ(o * S, dv * S, min(i32(su.p0.z) / 2, 24), i32(su.p1.z));
       if (h.y > 0.5) {
@@ -1109,7 +1104,6 @@ class SSR {
     if (changed && this._size) this.resize(...this._size);
     return changed;
   }
-  setDivisor(div) { return this.setQuality(this.enabled, div); }
   _ddgiDummy() {
     if (!this._ddDummy) {
       const prevScope = gpu.scope;

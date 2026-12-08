@@ -6,7 +6,8 @@ import { panelHeight, panelSurface, skinHeight } from './body.js';
 import { ghEvalAtSW } from './greenhouse.js';
 import { CubicSpline1D, clamp, cubicPts, emitSweep, emitWing, lerp, linspace, pchipPts, sstep5, vAdd, vCross, vLerp, vNorm, vScale, vSub } from './cad.js';
 
-// Hinge line of the moving foil, inside its rounded nose. Model axes: x = w, y = h, z = s.
+// Axis the moving foil turns about. Model axes: x = w, y = h, z = s. It lies about 21 mm under the foil's belly and
+// 15 mm from the hinge pin drawn on the inner pylon (addInnerPylon's `pin`), not inside the nose.
 const REAR_WING_PIVOT = [0, 0.7105, 2.3300];
 const FLAP_END = 0.7795;
 
@@ -523,8 +524,10 @@ function addOutletStruts(mesh) {
     const low = panelHeight('fenderR', s, w), high = panelHeight('clam', s, w) - 0.0032;
     // the deck's skin has no underside of its own here: stop just below it
     const cs = Math.cos(yaw), sn = Math.sin(yaw);
+    // The foot and head fillets take 6 mm each; on a short post they shrink so the stations stay in order.
+    const fit = Math.min(1, (high - low) / 0.016);
     const stations = [[-0.004, 1.5], [0, 1.28], [0.0025, 1.08], [0.006, 1], [0.5, 1], [-0.006, 1], [-0.0025, 1.08], [0, 1.20]].map(([d, k], i) => {
-      const h = i < 4 ? low + d : i === 4 ? (low + high) / 2 : high + d;
+      const h = i < 4 ? low + d * fit : i === 4 ? (low + high) / 2 : high + d * fit;
       const ring = linspace(0, 2 * Math.PI, 25).map(a => {
         const x = Math.cos(a) * chord / 2 * k, y = Math.sin(a) * thick / 2 * k;
         return [s + x * cs - y * sn, w + x * sn + y * cs, h];

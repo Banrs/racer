@@ -10,7 +10,7 @@ import { clamp, saturate, smoothstep } from '../core/math.js';
 import { paramLayout, createKernel } from './kernel.js';
 
 const L = paramLayout();
-const UI_KINDS = { hover: 0, select: 1, back: 2, count: 3, go: 4, lap: 5, best: 6, final: 7, finish: 8, warn: 9 };
+const UI_KINDS = { select: 1, count: 3, go: 4, lap: 5, best: 6, final: 7, finish: 8 };
 const IMPACT_KINDS = { wall: 0, car: 1, bottom: 2 };
 const SOUND_SPEED = 340, HEAR_RANGE = 280;
 const ZERO3 = [0, 0, 0], FWD = [0, 0, -1], RIGHT = [1, 0, 0];

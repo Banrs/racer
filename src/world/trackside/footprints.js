@@ -55,7 +55,7 @@ function prepareFootprint(track, pts, margin = 6) {
     let need = -Infinity;
     for (const [u, dd] of densify(poly, 2)) {
       const p = [ox + tx * u + ax * dd, oz + tz * u + az * dd], q = trackCoords(track, p[0], p[1]);
-      const k = Math.round(track.wrapS(q.s) / track.ds) % track.n, ps = q.d >= 0 ? 0 : 1;
+      const k = track.nearestIndex(q.s), ps = q.d >= 0 ? 0 : 1;
       const short = (ps === side ? track.wall[side][k] + margin - Math.abs(q.d) : track.wall[side][k] + margin + Math.abs(q.d));
       if (short > 0) need = Math.max(need, dd + short + 0.2);
     }

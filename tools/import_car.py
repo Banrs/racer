@@ -1,8 +1,10 @@
-# Imports a full-detail car from an FBX into Alpenglow's embedded car format (src/world/cars/<id>.js, read by
-# decodeCar() in src/world/carassets.js): three meshes (body, front wheel, rear wheel), a livery mask and a detail atlas.
+# Imports a full-detail car from an FBX into Alpenglow's embedded car format (src/world/cars/<id>.js and the asset it
+# names, src/assets/<id>.bin, read by decodeCar() in src/world/carassets.js): three meshes (body, front wheel, rear
+# wheel), a livery mask and a detail atlas.
 #
 #   python tools/import_car.py <car.fbx> <textures dir> <existing car .js> <out .js>
 #          [--livery mask.png] [--blender blender.exe] [--work dir] [--wheelbase metres] [--preview sheet.png] [--list]
+#          [--assets dir]   (where the asset goes: src/assets by default; its name is the existing car's)
 #
 # Needs Python 3 with numpy, scipy and Pillow, and Blender 4 or newer (it reads the FBX: tools/import_fbx.py).
 # The existing car file gives the metadata (names, credits, cameras, the livery colours).
@@ -22,7 +24,7 @@
 #  - Parts (rig()): 1 the flap of the rear wing, 2 the steering wheel, 3 the left door (the smooth panel of the shell
 #    around the left side window, with that window and what is fixed to it), 6 / 7 its gas strut (door_rig()),
 #    11 / 15 / 19 / 24 the uprights with their brake calipers and ducts.
-import sys, os, re, json, zlib, base64, struct, io, subprocess, argparse
+import sys, os, re, json, zlib, struct, io, subprocess, argparse
 import numpy as np
 from scipy.spatial import cKDTree
 from scipy.optimize import least_squares
@@ -100,9 +102,9 @@ def car_frame(sc, wheelbase):
 # ------------------------------------------------------------------------------------------------- the existing car
 def read_base(path):
     text = open(path, encoding="utf-8").read()
-    m = re.search(r"\n  data: ([\"'])", text); end = text.index(m.group(1), m.end())
+    asset = re.search(r"\n  asset: [\"']([\w.-]+)[\"']", text).group(1)
     field = lambda key: json.loads(re.search(r"\n  " + key + r": (.*),\n", text).group(1))
-    return {"text": text, "data": (m.end(), end), "dims": field("dims"), "anchors": field("anchors"), "articulations": field("articulations"), "colors": field("livery")["colors"]}
+    return {"text": text, "asset": asset, "dims": field("dims"), "anchors": field("anchors"), "articulations": field("articulations"), "colors": field("livery")["colors"]}
 
 # ------------------------------------------------------------------------------------------------------------ helpers
 def sample_points(P3, per_m2, rng):
@@ -372,6 +374,7 @@ def main():
     ap = argparse.ArgumentParser(); ap.add_argument("fbx"); ap.add_argument("textures"); ap.add_argument("base"); ap.add_argument("out")
     ap.add_argument("--blender", default=os.environ.get("BLENDER", "blender")); ap.add_argument("--work"); ap.add_argument("--wheelbase", type=float); ap.add_argument("--livery")
     ap.add_argument("--preview"); ap.add_argument("--list", action="store_true"); ap.add_argument("--open", type=float, default=0, help="preview with the door this far open (0..1)")
+    ap.add_argument("--assets", default=os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "src", "assets"))
     args = ap.parse_args()
     work = args.work or os.path.dirname(os.path.abspath(args.out)); os.makedirs(work, exist_ok=True)
     base = read_base(args.base); sc = load_scene(args.fbx, work, args.blender)
@@ -462,11 +465,12 @@ def main():
     comp = zlib.compressobj(9, zlib.DEFLATED, -15); packed = comp.compress(geo) + comp.flush()
     livery = webp(mask, lossless=True, exact=True, quality=100, method=6); detail = webp(atlas, quality=90, method=6)
     blob = struct.pack("<2I", len(packed), len(livery)) + packed + livery + detail
-    text = base["text"]; i, j = base["data"]; text = text[:i] + base64.b64encode(blob).decode() + text[j:]
+    asset = os.path.join(args.assets, base["asset"]); open(asset, "wb").write(blob)
+    text = base["text"]
     def put(text, key, value):
         m = re.search(r"\n  " + key + r": (.*),\n", text); return text[:m.start(1)] + json.dumps(value, separators=(",", ":")) + text[m.end(1):]
     text = put(put(put(put(text, "dims", dims), "anchors", A), "articulations", arts), "livery", {"colors": base["colors"]})
     open(args.out, "w", encoding="utf-8", newline="\n").write(text)
-    log(f"wrote {args.out}: geometry {len(packed) / 1e6:.2f} MB, livery mask {len(livery) / 1e3:.0f} kB, detail atlas {len(detail) / 1e3:.0f} kB, file {len(text) / 1e6:.2f} MB")
+    log(f"wrote {args.out} and {asset}: geometry {len(packed) / 1e6:.2f} MB, livery mask {len(livery) / 1e3:.0f} kB, detail atlas {len(detail) / 1e3:.0f} kB, asset {len(blob) / 1e6:.2f} MB")
 
 if __name__ == "__main__": main()

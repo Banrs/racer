@@ -2,9 +2,9 @@
 // crown, the louvres, the outlet gills beside it and the rounded-square tailpipe.
 // The cover is lofted on a few straight rails measured in 004, 005, 008 and 013. Car frame [s, w, h], metres.
 import { ZONE } from '../../carslot.js';
-import { clamp, lerp, sstep, sstep5, vAdd, vSub, vScale, vDot, vCross, vLen, vNorm, vLerp, linspace, pchipPts, cubicPts, analyticSurface, emitSurface, emitTrimFlange } from './cad.js';
+import { clamp, lerp, sstep, sstep5, vAdd, vSub, vScale, vDot, vCross, vLen, vNorm, vLerp, linspace, pchipPts, cubicPts, curveThrough, analyticSurface, emitSurface, emitTrimFlange } from './cad.js';
 
-// ---- Lazy rails (avoids boot-time spline/bisection work when RB17 is not selected) ----------------------
+// ---- Lazy rails: no spline work at module import (tests, tools and the server import graph) -----------
 let _sp = null;
 function sp() {
   if (_sp) return _sp;
@@ -32,10 +32,7 @@ function sp() {
   _sp = { crownLine, creaseW, creaseH, flare, footRise, fullness, creaseSlope, edgeSlope, channelFloor, channelPower, gillIn, gillOuter, mouthS };
   const collarPts = [[1.5785, 0, .7857], [1.5788, .0150, .7846], [1.5793, .0312, .7812], [1.5832, .0508, .7745], [1.5942, .0708, .7638], [1.6128, .0880, .7448],
     [1.6380, .0967, .7305], [1.6691, .1035, .7135], [1.7093, .1072, .6978], [1.737, .1082, .6892]];
-  const d = [0];
-  for (let i = 1; i < collarPts.length; i++) d.push(d[i - 1] + vLen(vSub(collarPts[i], collarPts[i - 1])));
-  const [cs, cw, ch] = [0, 1, 2].map(k => pchipPts(collarPts.map((p, i) => [d[i] / d.at(-1), p[k]])));
-  const collarAt = q => [cs.eval(q), cw.eval(q), ch.eval(q)];
+  const collarAt = curveThrough(collarPts, pchipPts, true);
   const collarRows = linspace(0, 1, 121).map(t => {
     let lo = 0, hi = 1;
     for (let i = 0; i < 40; i++) {
@@ -185,7 +182,7 @@ function addLouvres(mesh) {
   }
 }
 
-function addDuct(mesh) {
+function addDuct(mesh, roof) {
   const us = [...linspace(0, .05, 9), ...linspace(.05, .27, 60).slice(1), ...linspace(.27, .94, 34).slice(1), ...linspace(.94, 1, 14).slice(1)];
   const vs = [...linspace(0, ARCH * .55, 18), ...linspace(ARCH * .55, ARCH, 15).slice(1), ...linspace(ARCH, 1, 11).slice(1)];
   emitSurface(mesh, DUCT, us, vs, { trim: (u, v, p) => (v < ARCH ? louvreTrim(p[0], p[1]) : 1), zone: ZONE.CARBON,
@@ -197,12 +194,12 @@ function addDuct(mesh) {
   });
   rolledEdge(mesh, rows, { r: .0018, depth: .010, under: .004 });
   addLouvres(mesh);
-  addIntake(mesh, vs);
+  addIntake(mesh, vs, roof);
 }
 
 // ---- Intake -----------------------------------------------------------------------------------------
 const MOUTH = { h: 1.0200, rise: .0410, breadth: .1092, turn: 2.18 };
-function addIntake(mesh, rows, roofHeight = intakeRoof) {
+function addIntake(mesh, rows, roofHeight) {
   const foot = ductPoint(0, 1), curves = new Map();
   function contour(angle) {
     if (curves.has(angle)) return curves.get(angle);
@@ -235,7 +232,6 @@ function addIntake(mesh, rows, roofHeight = intakeRoof) {
   for (let i = 1; i < rim.length; i++) mesh.tri(centre, rim[i - 1], rim[i]);
   mesh.mirrorRange(first, indices);
 }
-let intakeRoof = () => 0;
 
 // ---- Fin --------------------------------------------------------------------------------------------
 const finTop = pchipPts([[.146, 1.0738], [.183, 1.0770], [.36, 1.0855], [.5365, 1.0923], [.713, 1.0990], [.89, 1.1038], [1.00, 1.1044], [1.067, 1.1040],
@@ -315,9 +311,8 @@ function addJointBacking(mesh) {
 }
 
 function addSpine(mesh, roof) {
-  intakeRoof = roof;
   addGills(mesh, roof);
-  addDuct(mesh);
+  addDuct(mesh, roof);
   addFin(mesh);
   addSeat(mesh);
   addJointBacking(mesh);

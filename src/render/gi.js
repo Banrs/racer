@@ -12,6 +12,14 @@ import { gpu, texture, uniformBuffer, sampler, bindGroup, entryBindGroup, comput
 import { WGSL_VIEW, WGSL_COMMON, WGSL_VIEW_RAY, WGSL_TEMPORAL } from './common.js';
 import { WGSL_DDGI_U, WGSL_DDGI_SAMPLE } from './ddgi.js';
 
+// The texel of each 2 x 2 block of the half-resolution grid that the ray-traced GI takes this frame, cycling over 4
+// frames: the tracer (ssr.js gi) and the denoiser here must agree on it.
+const WGSL_GI_OFFSET = /* wgsl */`
+fn giOffset() -> vec2i {
+  let k = u32(view.camUp.w) & 3u;
+  return vec2i(select(0, 1, k == 1u || k == 2u), select(0, 1, k == 1u || k == 3u));
+}`;
+
 const WGSL_GI_U = /* wgsl */`
 struct GiU {
   p0: vec4f,       // x = least temporal blend (1 = reset), y = history clamp (sigmas), z = blend at speed, w = max history frames
@@ -51,11 +59,7 @@ ${WGSL_GI_U}
 ${WGSL_VIEW_RAY}
 ${WGSL_GI_PLANE}
 ${WGSL_TEMPORAL}
-// The texel of each 2 x 2 block of the half-resolution grid that the tracer took this frame (ssr.js giOffset).
-fn giOffset() -> vec2i {
-  let k = u32(view.camUp.w) & 3u;
-  return vec2i(select(0, 1, k == 1u || k == 2u), select(0, 1, k == 1u || k == 3u));
-}
+${WGSL_GI_OFFSET}
 // Normal- and depth-aware bilinear history reprojection (SVGF section 4.1).
 struct HistTap { c: vec3f, m: vec3f, w: f32 }
 fn historyAt(pix: vec2i, od: vec2i, z: f32, n0: vec3f, vel: vec2f, puv: vec2f) -> HistTap {
@@ -238,6 +242,7 @@ ${WGSL_DDGI_SAMPLE}
   let N = octDecode(nr.xy);
   let pr = ddgiIrradiance(p, N, -normalize(rayU));
   var vis = 1.0;
+  // (not on High, three cascades: its reflection rays go on into the world where the screen misses)
   if (nr.z < 0.6 && ddU.grid.z < 2.5) {
     let R = reflect(normalize(rayU), N);
     let prR = ddgiIrradiance(p, R, -normalize(rayU));
@@ -492,4 +497,4 @@ class GI {
   }
 }
 
-export { GI };
+export { WGSL_GI_OFFSET, GI };

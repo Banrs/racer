@@ -47,7 +47,7 @@
 // energy of a floodlight head or the sun's disc smaller than a pixel down with every jitter step that misses it, and
 // that energy is what the bloom and the lens ghosts spread.
 import { gpu, texture, sampler, shader, computePipeline, fullscreenPipeline, entryBindGroup, drawFullscreen, uniformBuffer, FULLSCREEN_VS } from '../gpu/device.js';
-import { WGSL_VIEW, WGSL_COMMON, WGSL_VIEW_RAY, halton } from './common.js';
+import { WGSL_VIEW, WGSL_COMMON, WGSL_VIEW_RAY, WGSL_EXPO_STATE, WGSL_SHOWN_EXPO, halton } from './common.js';
 
 // The upsampling taps of the accumulate pass (ComputeUpsampledColorAndWeight), unrolled in AMD's order (row, column of
 // the flipped 3x3), each weighed as it is read. full: AMD's arithmetic, with the first sample's tone map, the factor for
@@ -87,7 +87,7 @@ struct FsrU {
   frameIndex: f32, jitterSequenceLength: f32, rcasSharpness: f32, reactivenessScale: f32,
   shadingChangeScale: f32, accumulationAddedPerFrame: f32, minDisocclusionAccumulation: f32, velocityFactor: f32,
 }
-struct ExpoState { e: f32, avg: f32, goal: f32, ev: f32 }
+${WGSL_EXPO_STATE}
 @group(0) @binding(0) var<uniform> view: View;
 @group(0) @binding(1) var<uniform> fsr: FsrU;
 @group(0) @binding(2) var<storage, read> expo: ExpoState;
@@ -144,8 +144,9 @@ fn AccumulationAddedPerFrame() -> f32 { return fsr.accumulationAddedPerFrame; }
 fn MinDisocclusionAccumulation() -> f32 { return fsr.minDisocclusionAccumulation; }
 // the exposure that shows the pre-exposed frame: the meter's (last frame's), or the incident-light guide before the
 // meter has run; AMD's fallback to 1 below 2^-15
+${WGSL_SHOWN_EXPO}
 fn Exposure() -> f32 {
-  var e = select(view.sunColor.w, expo.e, expo.e > 0.0 && view.misc2.z < 0.5) / view.preExp.x;
+  var e = shownExposure();
   if (e < 0.000030517578) { e = 1.0; }
   return e;
 }
@@ -220,8 +221,6 @@ fn RectificationBoxComputeVarianceBoxData(box: ptr<function, RectificationBox>) 
 }
 fn MinDividedByMax3(v0: f32, v1: f32, fOnZeroReturnValue: f32) -> f32 { let m = max(v0, v1); return select(fOnZeroReturnValue, min(v0, v1) / m, m != 0.0); }
 fn MinDividedByMax(v0: f32, v1: f32) -> f32 { let m = max(v0, v1); return select(0.0, min(v0, v1) / m, m != 0.0); }
-fn YCoCgToRGB(c: vec3f) -> vec3f { return vec3f(c.x + c.y - c.z, c.x + c.z, c.x - c.y - c.z); }
-fn RGBToYCoCg(c: vec3f) -> vec3f { return vec3f(0.25 * c.r + 0.5 * c.g + 0.25 * c.b, 0.5 * c.r - 0.5 * c.b, -0.25 * c.r + 0.5 * c.g - 0.25 * c.b); }
 fn RGBToLuma(c: vec3f) -> f32 { return dot(c, vec3f(0.2126, 0.7152, 0.0722)); }
 fn Tonemap(c: vec3f) -> vec3f { return c / (max(max(0.0, c.r), max(c.g, c.b)) + 1.0); }
 fn InverseTonemap(c: vec3f) -> vec3f { return c / max(FSR3UPSCALER_TONEMAP_EPSILON, 1.0 - max(c.r, max(c.g, c.b))); }

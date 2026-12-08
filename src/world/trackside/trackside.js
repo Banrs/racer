@@ -13,9 +13,9 @@ import { illuminance } from '../../render/lights.js';
 
 const COL = {
   one: [1, 1, 1], concrete: [0.95, 0.94, 0.92], pale: [0.72, 0.72, 0.7], white: [0.74, 0.74, 0.72], night: lin('#101a30'), coral: lin('#ff6a45'),
-  ice: lin('#bfe3f2'), dark: [0.02, 0.02, 0.024], grey: [0.2, 0.2, 0.21], steel: [0.36, 0.37, 0.39], roof: [0.05, 0.06, 0.08],
+  dark: [0.02, 0.02, 0.024], grey: [0.2, 0.2, 0.21], steel: [0.36, 0.37, 0.39], roof: [0.05, 0.06, 0.08],
   post: [0.04, 0.042, 0.046], pier: [0.74, 0.745, 0.75], door: [0.115, 0.12, 0.13],
-  warm: [0.3, 0.26, 0.2], lamp: [1.0, 0.96, 0.9], wood: [0.9, 0.78, 0.62], stone: [0.55, 0.54, 0.52], tarmac: [0.85, 0.85, 0.87],
+  lamp: [1.0, 0.96, 0.9], wood: [0.9, 0.78, 0.62], stone: [0.55, 0.54, 0.52], tarmac: [0.85, 0.85, 0.87],
 };
 
 // ---- barriers ---------------------------------------------------------------------------------------------------
@@ -43,18 +43,52 @@ function station(track, i, side) {
   const p = track.toWorld(s, sg * track.wall[side][k]);
   return { x: p[0], y: p[1], z: p[2], tx: track.tx[k], tz: track.tz[k], lx: -sg * track.lx[k], lz: -sg * track.lz[k], s: i, type: track.barType[side][k], side };
 }
+// How far a point stands inside the barrier the cars meet (the nearest projection, as track.surface()), m.
+function insideBarrier(track, x, z, o = {}) {
+  track.locate(x, z, -1, o);
+  const w = track.wall[o.d >= 0 ? 0 : 1], b = (o.i + 1) % track.n;
+  return w[o.i] + (w[b] - w[o.i]) * o.u - Math.abs(o.d);
+}
+// Whether a barrier drawn at point (x, z), facing the track along (lx, lz), would stand in the run-off: its face or its
+// back (1 m behind; posts and tyres reach 0.92) more than 0.3 m inside the barrier the cars meet.
+const inRunoff = (track, x, z, lx, lz, o) => insideBarrier(track, x, z, o) > 0.3 || insideBarrier(track, x - lx, z - lz, o) > 0.3;
+// Where the barrier is wider than the corner is tight, the line `wall` metres off each station folds back on itself
+// (a swallowtail) and its points there stand in the run-off, inside the barrier the cars meet. Marks those stations.
+function foldedStations(track, side) {
+  const o = {};
+  return Uint8Array.from({ length: track.n }, (_, k) => { const S = station(track, k, side); return inRunoff(track, S.x, S.z, S.lx, S.lz, o); });
+}
+// A segment end from A toward B that stops where the line enters the fold (A clear, B folded).
+function clipToFold(track, A, B) {
+  let t0 = 0, t1 = 1;
+  for (let it = 0; it < 12; it++) {
+    const t = (t0 + t1) / 2;
+    if (inRunoff(track, A.x + (B.x - A.x) * t, A.z + (B.z - A.z) * t, A.lx, A.lz, {})) t1 = t; else t0 = t;
+  }
+  const m = (a, b) => a + (b - a) * t0;
+  return { ...A, x: m(A.x, B.x), y: m(A.y, B.y), z: m(A.z, B.z), s: m(A.s, B.s) };
+}
 
 function buildBarriers(track, scene) {
-  const n = track.n, CHUNK = 104, STEP = 2;
+  const n = track.n, CHUNK = 104, STEP = 2, folded = [foldedStations(track, 0), foldedStations(track, 1)];
   for (let c0 = 0; c0 < n; c0 += CHUNK) {
     const solid = new GeomBuilder(), mesh = new GeomBuilder(), boards = new GeomBuilder();
     const end = Math.min(c0 + CHUNK, n);
     for (let side = 0; side < 2; side++) {
+      const fold = (i) => folded[side][((i % n) + n) % n];
+      // a tyre-wall board from station i to i + 6
+      const board = (i) => {
+        for (let j = i; j <= i + 6; j++) if (fold(j)) return false;
+        const a = station(track, i, side), c = station(track, i + 6, side), o = {};
+        return a.type === BARRIER.TIRES && c.type === BARRIER.TIRES && ![a, c].some((S) => inRunoff(track, S.x - S.lx * 1.6, S.z - S.lz * 1.6, S.lx, S.lz, o));
+      };
       let A = station(track, c0, side);
       for (let i = Math.min(c0 + STEP, end); ; i = Math.min(i + STEP, end)) {
         const B = station(track, i, side);
-        const type = A.type;
-        for (const pr of PROFILES[type]) {
+        const type = A.type, mid = i - A.s > 1 && fold(A.s + 1), fa = fold(A.s) || mid, fb = fold(i) || mid;
+        // the drawn segment, cut where it enters a fold
+        const P = fa ? (fb ? null : clipToFold(track, B, A)) : A, Q = fb ? (fa ? null : clipToFold(track, A, B)) : B;
+        if (P) for (const pr of PROFILES[type]) {
           const mb = (pr.mesh ? mesh : solid).mb, m = pr.mat / 255;
           let col = pr.col;
           if (!col) col = Math.floor(A.s / 6) % 2 ? COL.night : COL.white;        // belt blocks on tyre walls
@@ -63,13 +97,13 @@ function buildBarriers(track, scene) {
             const [q0, h0] = pr.pts[j], [q1, h1] = pr.pts[j + 1];
             const len = Math.hypot(q1 - q0, h1 - h0), nq = (h1 - h0) / len, nh = -(q1 - q0) / len;
             const e = (S, q, h, vv) => mb.vertex(S.x + S.lx * q, S.y + h, S.z + S.lz * q, S.lx * nq, nh, S.lz * nq, S.s, vv, col[0], col[1], col[2], m);
-            const i0 = e(A, q0, h0, v), i1 = e(B, q0, h0, v), i2 = e(B, q1, h1, v + len), i3 = e(A, q1, h1, v + len);
+            const i0 = e(P, q0, h0, v), i1 = e(Q, q0, h0, v), i2 = e(Q, q1, h1, v + len), i3 = e(P, q1, h1, v + len);
             mb.tri(i0, i1, i2); mb.tri(i0, i2, i3);
             v += len;
           }
         }
         // posts
-        if (A.s % 4 === 0) {
+        if (A.s % 4 === 0 && !fa) {
           if (type === BARRIER.ARMCO) {
             // an I-section post behind the rails with a spacer block at each rail
             solid.box(A, -0.05, 0.05, -0.2, -0.19, -0.3, 0.92, SM.GALV, COL.pale, 'bt');
@@ -88,25 +122,23 @@ function buildBarriers(track, scene) {
           }
         }
         // sponsor boards behind the tyre walls, three of a kind in a row
-        if (type === BARRIER.TIRES && A.s % 6 === 0 && i + 4 <= n) {
+        if (A.s % 6 === 0 && i + 4 <= n && board(A.s)) {
           const C = station(track, A.s + 6, side);
-          if (C.type === BARRIER.TIRES) {
-            const rect = SIGNS.brand(Math.floor(A.s / 18) + side * 5);
-            const p0 = side === 0 ? A : C, p1 = side === 0 ? C : A, d0 = side === 0 ? 0.03 : -0.03;        // u runs along the viewer's right; inset both ends toward center
-            boards.quad(pt(p0, d0, -1.3, 2.37), pt(p1, -d0, -1.3, 2.37), pt(p1, -d0, -1.3, 1.18), pt(p0, d0, -1.3, 1.18), SM.LED, COL.one, [A.lx, 0, A.lz], rect);
-            boards.quad(pt(p0, 0, -1.34, 2.4), pt(p1, 0, -1.34, 2.4), pt(p1, 0, -1.34, 1.15), pt(p0, 0, -1.34, 1.15), SM.PAINT, COL.grey, [-A.lx, 0, -A.lz]);
-            // aluminium frame top and bottom, a post at each end with a stay to the ground behind
-            for (const h of [1.15, 2.37]) {
-              boards.quad(pt(A, 0, -1.28, h), pt(C, 0, -1.28, h), pt(C, 0, -1.28, h + 0.03), pt(A, 0, -1.28, h + 0.03), SM.GALV, COL.pale, [A.lx, 0, A.lz]);
-              boards.quad(pt(A, 0, -1.28, h + (h > 2 ? 0.03 : 0)), pt(C, 0, -1.28, h + (h > 2 ? 0.03 : 0)), pt(C, 0, -1.34, h + (h > 2 ? 0.03 : 0)), pt(A, 0, -1.34, h + (h > 2 ? 0.03 : 0)), SM.GALV, COL.pale, h > 2 ? UP : DOWN);
-            }
-            const addPost = (S) => {
-              boards.box(S, -0.04, 0.04, -1.42, -1.27, -0.4, 2.42, SM.GALV, COL.pale);
-              boards.quad(pt(S, -0.03, -1.42, 2.1), pt(S, 0.03, -1.42, 2.1), pt(S, 0.03, -2.6, -0.3), pt(S, -0.03, -2.6, -0.3), SM.GALV, COL.pale, [-S.lx, 0.5, -S.lz]);
-            };
-            addPost(A);
-            if (A.s + 12 > n || station(track, A.s + 12, side).type !== BARRIER.TIRES) addPost(C);
+          const rect = SIGNS.brand(Math.floor(A.s / 18) + side * 5);
+          const p0 = side === 0 ? A : C, p1 = side === 0 ? C : A, d0 = side === 0 ? 0.03 : -0.03;        // u runs along the viewer's right; inset both ends toward center
+          boards.quad(pt(p0, d0, -1.3, 2.37), pt(p1, -d0, -1.3, 2.37), pt(p1, -d0, -1.3, 1.18), pt(p0, d0, -1.3, 1.18), SM.LED, COL.one, [A.lx, 0, A.lz], rect);
+          boards.quad(pt(p0, 0, -1.34, 2.4), pt(p1, 0, -1.34, 2.4), pt(p1, 0, -1.34, 1.15), pt(p0, 0, -1.34, 1.15), SM.PAINT, COL.grey, [-A.lx, 0, -A.lz]);
+          // aluminium frame top and bottom, a post at each end with a stay to the ground behind
+          for (const h of [1.15, 2.37]) {
+            boards.quad(pt(A, 0, -1.28, h), pt(C, 0, -1.28, h), pt(C, 0, -1.28, h + 0.03), pt(A, 0, -1.28, h + 0.03), SM.GALV, COL.pale, [A.lx, 0, A.lz]);
+            boards.quad(pt(A, 0, -1.28, h + (h > 2 ? 0.03 : 0)), pt(C, 0, -1.28, h + (h > 2 ? 0.03 : 0)), pt(C, 0, -1.34, h + (h > 2 ? 0.03 : 0)), pt(A, 0, -1.34, h + (h > 2 ? 0.03 : 0)), SM.GALV, COL.pale, h > 2 ? UP : DOWN);
           }
+          const addPost = (S) => {
+            boards.box(S, -0.04, 0.04, -1.42, -1.27, -0.4, 2.42, SM.GALV, COL.pale);
+            boards.quad(pt(S, -0.03, -1.42, 2.1), pt(S, 0.03, -1.42, 2.1), pt(S, 0.03, -2.6, -0.3), pt(S, -0.03, -2.6, -0.3), SM.GALV, COL.pale, [-S.lx, 0.5, -S.lz]);
+          };
+          addPost(A);
+          if (A.s + 12 > n || !board(A.s + 6)) addPost(C);
         }
         A = B;
         if (i === end) break;
@@ -125,13 +157,38 @@ function frameAt(track, s, mirror = false) {
 }
 // Frame moved sideways / along so structures can be laid out from their own origin.
 const shift = (F, a, l, h = 0) => ({ ...F, x: F.x + F.tx * a + F.lx * l, y: F.y + h, z: F.z + F.tz * a + F.lz * l });
+// On the inside of a tight corner a point offset along its own station's normal can project onto a neighbouring
+// station whose barrier is further out, and so stand in the run-off. Pushes F along +l until every footprint sample
+// [a, l, clear] is at least `clear` metres behind the barrier the cars meet. Returns the frame, the outward shift and
+// whether it got clear.
+function clearBarrier(track, F, pts) {
+  const o = {};
+  let shifted = 0;
+  for (let pass = 0; pass < 8; pass++) {
+    let intrusion = -Infinity;
+    for (const [a, l, clear] of pts) intrusion = Math.max(intrusion, insideBarrier(track, F.x + a * F.tx + l * F.lx, F.z + a * F.tz + l * F.lz, o) + clear);
+    if (intrusion < 0.005) return { F, shift: shifted, ok: true };
+    F = shift(F, 0, intrusion + 0.05, 0);
+    shifted += intrusion + 0.05;
+  }
+  return { F, shift: shifted, ok: false };
+}
 // Frame at track position s shifted `gap` metres behind the barrier on `side` (0 left, 1 right), seated on local ground.
-function wallFrame(track, s, side, gap) {
-  const k = Math.round(track.wrapS(s) * track.n / track.length) % track.n;
-  const wall = track.wall[side][k], d = (side === 0 ? 1 : -1) * (wall + gap);
-  const F = shift(frameAt(track, s, side === 1), 0, wall + gap, 0);
-  F.y = track.toWorld(s, d)[1];
-  return { F, k, wall };
+// Each footprint sample [a, l] (default: a mast's base) stays at least 0.3 m behind the barrier. Where that takes more
+// than `gap` of extra shift (the inside of a tight corner), the positions `along` the track are tried in turn.
+// Returns { F, reach (distance from the centreline) }, or null if none clears.
+const MAST_FOOT = [[-0.5, -0.5], [0.5, -0.5], [-0.5, 0.5], [0.5, 0.5]], ALONG = [0, 10, -10, 20, -20, 30, -30];
+function wallFrame(track, s, side, gap, foot = MAST_FOOT, along = ALONG) {
+  const pts = foot.map(([a, l]) => [a, l, 0.3]);
+  for (const ds of along) {
+    const wall = track.wall[side][track.nearestIndex(s + ds)];
+    const c = clearBarrier(track, shift(frameAt(track, s + ds, side === 1), 0, wall + gap, 0), pts);
+    if (!c.ok || c.shift > gap) continue;
+    const reach = wall + gap + c.shift;
+    c.F.y = track.toWorld(s + ds, (side === 0 ? 1 : -1) * reach)[1];
+    return { F: c.F, reach };
+  }
+  return null;
 }
 
 // With venue.followGrade the start/finish frame takes the straight's grade between a0 and a1 (see pt()).
@@ -283,7 +340,7 @@ function pitWing(B, F, a0, a1, lights) {
 function startGantry(track, scene) {
   if (track.def.startGrid?.gantry == null) return [];
   const gs = track.def.startGrid.gantry, F = frameAt(track, gs), B = new GeomBuilder(), H0 = 7.45, H1 = 9.0, c = COL.night;
-  const gk = Math.round(track.wrapS(gs) / track.ds) % track.n;
+  const gk = track.nearestIndex(gs);
   const lL = Math.max(12.4, track.wall[0][gk] + 1.1), lR = -Math.max(10.9, track.wall[1][gk] + 1.1);
   const L0 = lR - 0.5, L1 = lL + 0.5;
   for (const l of [lL, lR]) {
@@ -322,7 +379,7 @@ function startGantry(track, scene) {
 
 function bridge(track, scene, s, rect) {
   const F = frameAt(track, s), B = new GeomBuilder(), FM = new GeomBuilder();
-  const k = track.n ? Math.round(track.wrapS(s) * track.n / track.length) % track.n : 0;
+  const k = track.nearestIndex(s);
   const wl = track.wall[0][k] + 1.6, wr = track.wall[1][k] + 1.6;
   for (const l of [wl + 1.2, -(wr + 1.2)]) { B.box(F, -2.2, 2.2, l - 1.2, l + 1.2, -4, 7.7, SM.CONCRETE, COL.concrete); addKeepOut(F.x + F.lx * l, F.z + F.lz * l, 9); }
   B.box(F, -1.9, 1.9, -(wr + 1.4), wl + 1.4, 6.3, 7.5, SM.CLAD, COL.night, '');
@@ -339,23 +396,15 @@ function bridge(track, scene, s, rect) {
 
 // Open stand on scaffolding beyond the barrier: `gap` metres behind the barrier line.
 function cornerStand(track, scene, s, side, gap, length, rows) {
-  let { F, k } = wallFrame(track, s, side, gap);
+  const wall = track.wall[side][track.nearestIndex(s)];
+  let F = shift(frameAt(track, s, side === 1), 0, wall + gap, 0);
+  F.y = track.toWorld(s, (side === 0 ? 1 : -1) * (wall + gap))[1];
   if (track.surveyRoad) {
     // A long, straight stand can clear the wall at its centre and cross the runoff at its ends.
-    const contact = {}, count = Math.ceil(length/2);
-    for (let pass=0; pass<8; pass++) {
-      let intrusion = 0;
-      for (let i=0; i<=count; i++) {
-        const a = length*(i/count-.5);
-        for (const lateral of [0,rows*.82+.5]) {
-          const x=F.x+a*F.tx+lateral*F.lx, z=F.z+a*F.tz+lateral*F.lz;
-          track.surface(x,z,k,contact);
-          intrusion = Math.max(intrusion,contact.wallDist+gap);
-        }
-      }
-      if (intrusion < .005) break;
-      F = shift(F,0,intrusion+.05,0);
-    }
+    const pts = [], count = Math.ceil(length / 2);
+    for (let i = 0; i <= count; i++) for (const l of [0, rows * 0.82 + 0.5]) pts.push([length * (i / count - 0.5), l, gap]);
+    F = clearBarrier(track, F, pts).F;
+    const contact = {};
     const ground = a => {
       track.surveyRoad.land(F.x+a*F.tx,F.z+a*F.tz,contact);
       return contact.y;
@@ -364,7 +413,7 @@ function cornerStand(track, scene, s, side, gap, length, rows) {
     F.y=(from+to)/2; F.gy=(to-from)/length;
   }
   const depth = rows * 0.82;
-  buildStand(scene, [], straightStand(F, -length / 2, length / 2, 0, scaffoldKind(rows), 'stand', side === 0 ? 1 : -1), (s | 0) % 97);
+  buildStand(scene, [], straightStand(F, -length / 2, length / 2, 0, scaffoldKind(rows), 'stand', side === 0 ? 1 : -1), (((s | 0) % 97) + 97) % 97);
   if (modernVenue(track) && rows >= 10) standCanopy(scene, F, length, rows);
   addKeepOut(F.x + F.lx * depth * 0.5, F.z + F.lz * depth * 0.5, length * 0.5 + 8);
 }
@@ -449,8 +498,10 @@ function footprintBuilding(track, scene, b) {
 }
 
 // Floodlight mast `gap` metres behind the barrier, aimed across the track.
-function mast(track, scene, lights, s, side, gap, height = 24, cd = 260000) {
-  const { F, wall } = wallFrame(track, s, side, gap), B = new GeomBuilder();
+// W: the mast's wallFrame, when the caller has it already.
+function mast(track, scene, lights, s, side, gap, height = 24, cd = 260000, W = wallFrame(track, s, side, gap)) {
+  if (!W) return;
+  const { F, reach } = W, B = new GeomBuilder();
   B.pole(F, 0, 0, -5, 3, 0.34, 0.32, SM.GALV, COL.pale);
   B.pole(F, 0, 0, 3, height - 0.2, 0.32, 0.16, SM.GALV, COL.pale);
   B.box(F, -0.42, 0.42, -0.42, 0.42, -0.2, 0.12, SM.CONCRETE, COL.concrete);
@@ -466,12 +517,12 @@ function mast(track, scene, lights, s, side, gap, height = 24, cd = 260000) {
   }
   for (const a of [-1.2, 1.2]) B.beam(pt(F, a, -0.24, height - 2.25), pt(F, a, -0.24, height - 0.85), 0.05, 0.05, 0.05, SM.GALV, COL.pale);
   addKeepOut(F.x, F.z, 5);
-  lights.push(mastLamp(F, wall, gap, height, cd));
+  lights.push(mastLamp(F, reach, height, cd));
   scene.add(B.mb, true, 'mast');
 }
-// The light of a mast's floods, aimed at the far edge of the road.
-function mastLamp(F, wall, gap, height, cd) {
-  return { pos: pt(F, 0, -1.2, height - 1), at: pt(F, 0, -(wall + gap), 0), color: [1.0, 0.96, 0.9], cd, range: 95, outer: 52 };
+// The light of a mast's floods, aimed at the centreline (the mast stands `reach` metres from it).
+function mastLamp(F, reach, height, cd) {
+  return { pos: pt(F, 0, -1.2, height - 1), at: pt(F, 0, -reach, 0), color: [1.0, 0.96, 0.9], cd, range: 95, outer: 52 };
 }
 
 // The ends of the floodlit straight. Under its floods the road is lit to some 3000 lux; past the last of them the
@@ -489,16 +540,21 @@ function gradeLitEnds(track, scene, lights, side) {
     for (let k = 1; k <= 3; k++) {
       const sm = s + dir * (k * 45 - 25), want = level / 3 ** k, have = road(sm);
       if (have >= want * 0.8) continue;
-      const { F, wall } = wallFrame(track, sm, side, 4.5);
-      const unit = illuminance([mastLamp(F, wall, 4.5, 24, 1)], track.toWorld(track.wrapS(sm), 0));
-      if (unit > 0) mast(track, scene, lights, sm, side, 4.5, 24, Math.min((want - have) / unit, 700000));
+      // not moved along the track: there it could stand beside the next step's mast (the next step makes up for it)
+      const W = wallFrame(track, sm, side, 4.5, MAST_FOOT, [0]);
+      if (!W) continue;
+      const unit = illuminance([mastLamp(W.F, W.reach, 24, 1)], track.toWorld(track.wrapS(sm), 0));
+      if (unit > 0) mast(track, scene, lights, sm, side, 4.5, 24, Math.min((want - have) / unit, 700000), W);
     }
   }
 }
 
 function marshalPost(track, B, FM, s, side) {
-  const { F } = wallFrame(track, s, side, 1.6);
-  if (modernVenue(track)) {
+  const modern = modernVenue(track);
+  const W = wallFrame(track, s, side, 1.6, modern ? [[-1.95, -0.18], [-1.55, -0.75], [1.55, -0.75], [-1.55, 2.45], [1.55, 2.45]] : [[-1.2, -0.1], [1.2, -0.1], [-1.2, 2.3], [1.2, 2.3]]);
+  if (!W) return;
+  const { F } = W;
+  if (modern) {
     // A marshal post of the 2030s: a dark composite shelter on a plinth, glazed toward the track, under a thin white
     // roof with a light line along its lip, and beside it the light panel that has replaced the waved flag (the FIA's
     // homologated panels: an LED matrix about 0.8 m square on a mast, shown to oncoming cars), green while the
@@ -528,7 +584,10 @@ function marshalPost(track, B, FM, s, side) {
 
 function distanceBoards(track, B, s0, side) {
   [200, 100, 50].forEach((dist, i) => {
-    const { F } = wallFrame(track, s0 - dist, side, 0.9);
+    // not moved along the track: a board moved 10 m would show the wrong distance
+    const W = wallFrame(track, s0 - dist, side, 0.9, [[0, -0.55], [0, 0.55]], [0]);
+    if (!W) return;
+    const { F } = W;
     B.box(F, -0.04, 0.04, -0.04, 0.04, -0.6, 1.3, SM.PAINT, COL.grey, 'b');
     B.sign(pt(F, -0.06, 0, 1.85), side === 0 ? [-F.lx, 0, -F.lz] : [F.lx, 0, F.lz], 1.1, 1.1, SIGNS.distance(i), COL.one, SM.BOARD);
     B.quad(pt(F, 0.02, -0.55, 1.3), pt(F, 0.02, 0.55, 1.3), pt(F, 0.02, 0.55, 2.4), pt(F, 0.02, -0.55, 2.4), SM.PAINT, COL.grey, [F.tx, 0, F.tz]);

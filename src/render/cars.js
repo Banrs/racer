@@ -4,9 +4,8 @@ import { gpu, shader, renderPipeline, buffer, vertexBuffer, texture, mipCount, s
 import { V, WGSL_VIEW, WGSL_COMMON, WGSL_GBUFFER, WGSL_FRAME_BINDINGS, frameBindGroupLayout, gbufferTargets, transparentTargets, DEPTH_READ, DEPTH_MAIN, depthShadow, shadowPrimitive, VERTEX_LAYOUT, MODEL, GBUFFER_FORMATS, DEPTH_FORMAT, WGSL_WET, MeshBuilder, uploadIndices } from './common.js';
 import { ZONE, AERO_CHANNELS, RIG_CHANNELS, driverHeadRig } from '../world/carslot.js';
 import { sphereInFrustum, clamp, saturate } from '../core/math.js';
-import { F1_2030 } from '../sim/params.js';
-import { buildCarBlas, CAR_BLAS_LIMIT } from './rtscene.js';
-import { carLod, buildCarLods, wheelCylinder, LodFades } from './carlod.js';
+import { buildCarBlas } from './rtscene.js';
+import { carLod, buildModelLods, wheelCylinder, LodFades } from './carlod.js';
 import { MIRROR_RGB, MIRROR_RUNS } from './mirrors.js';
 import { wiperPeriod, wiperProfileWgsl } from './windscreen.js';
 
@@ -71,7 +70,7 @@ function articulationWgsl(model, head) {
   let body = '';
   for (const a of arts) {
     // the channel's value: an aero channel (ch) or a rig channel (r0, r1, r2: RIG_CHANNELS in fours)
-    const ai = AERO_CHANNELS.indexOf(a.channel), ri = RIG_CHANNELS.indexOf(a.channel);
+    const ai = AERO_CHANNELS.indexOf(a.channel), ri = a.channel === 'wiper' ? -1 : RIG_CHANNELS.indexOf(a.channel);
     const val = ai >= 0 ? `ch[${ai}]` : ri >= 0 ? `r${ri >> 2}[${ri & 3}]` : '';
     if (!val) continue;
     if (a.offset) {
@@ -133,15 +132,13 @@ struct CarLivery {
   prevAero: vec4f, prevRig0: vec4f, prevRig1: vec4f, prevRig2: vec4f,
 }
 fn lampLevel(c1w: f32) -> f32 { return fract(c1w) * 2.0; }
-// FIA rear safety lights (main light + both endplate LEDs show the same pattern): 1 steady, 2 rapid flashing
-// (full-throttle recharge), 3 one flash per second (MGU-K below its permitted power), 4 two flashes per second
-// (MGU-K neither deploying nor recharging). The fraction of the state is this car's phase: each car's controller
+// FIA rear safety lights (main light + both endplate LEDs show the same pattern, set by vehicle.js _rearLights): 1 steady,
+// 3 one flash per second (MGU-K below its permitted power), 4 two flashes per second (MGU-K not deploying). The fraction of the state is this car's phase: each car's controller
 // starts its pattern on its own, so the field doesn't blink in unison.
 fn rainLed(state: f32, time: f32) -> f32 {
   let t = time + fract(state);
   switch i32(floor(state)) {
     case 1: { return 1.0; }
-    case 2: { return 1.0 - step(0.5, fract(t * 5.0)); }
     case 3: { return 1.0 - step(0.12, fract(t)); }
     case 4: { let c = fract(t); return 1.0 - step(0.10, c) + step(0.22, c) - step(0.32, c); }
     default: { return 0.0; }
@@ -441,7 +438,8 @@ ${displayWgsl(model)}
   let lfw = fwidth(lp);                                 // (for the rain's beads, taken before any branch)
   let interior = in.rig.z > 0.5;
   if (interior && in.flags.y > 0.5) { discard; }
-  // a car changing LOD: the two meshes share the pixels by complementary dither for a moment (lod.js)
+  // a car changing LOD: the two meshes share the pixels by complementary dither for a moment
+  // (carlod.js LodFades, common.js lodFadeKeep)
   if (!lodFadeKeep(in.pos.xy, view.camUp.w, in.flags.w)) { discard; }
 ${model.interiorCut ? `  if (interior && zone == ${ZONE.GLASS}) { discard; }      // seen from the driver's seat: no canopy in the way
 ` : ''}  s.N = normalize(in.normal);
@@ -834,6 +832,13 @@ async function carTexture(label, format, image, fallback) {
   return tex.createView();
 }
 
+// Add car i to a view's runs ([key, first car, count]: consecutive cars with the same model and LOD).
+function pushRun(runs, key, i) {
+  const L = runs.length;
+  if (L && runs[L - 3] === key && runs[L - 2] + runs[L - 1] === i) runs[L - 1]++;
+  else runs.push(key, i, 1);
+}
+
 class Cars {
   // models: one CarModel or a list of them (each car picks one with setModel; all share the instance buffers)
   constructor(models, count) {
@@ -842,7 +847,8 @@ class Cars {
     this.modelIndex = new Uint8Array(count);
     this.lod = new Uint8Array(count * 2).fill(2);
     this.forceLod = -1;            // (developer: every car drawn at this LOD; -1 = selected by projected size)
-    // body LOD per car with its cross-fade (render/lod.js); snap: settle at the selected LOD without a fade
+    // body LOD per car with its cross-fade (carlod.js LodFades, common.js lodFadeKeep); snap: settle at the selected
+    // LOD without a fade
     this.fades = new LodFades(count, 2, 0.3);
     this.lodSnap = new Uint8Array(count).fill(1);
     this.fadeList = [];            // [model * 3 + outgoing LOD, car] for the outgoing half of each cross-fade
@@ -862,8 +868,7 @@ class Cars {
     this.interior = -1;            // index of the car the cockpit camera sits in (-1: none); set by the game each frame
     this.hideHalo = false;
     this._wiperPhase = new Float32Array(count);
-    this._wiperPrev = new Float32Array(count);
-    this._wiperInit = new Uint8Array(count);
+    this._cabins = [];             // per model: its closed cabin (cabinFromGlass, filled in init) or null
     for (let i = 0; i < count; i++) {
       this.liveries.set(DEFAULT_TYRE, i * CAR_DATA_FLOATS + 16);
       this.setLivery(i, [0.5, 0.5, 0.5], [0.05, 0.05, 0.05], 0);
@@ -916,9 +921,11 @@ class Cars {
       // Keep each model's CPU geometry work in its own event-loop task during loading.
       if (idx > 0) await new Promise((resolve) => setTimeout(resolve, 0));
       const tag = m.id || String(idx);
-      const bodyLods = buildCarLods(m.body, Math.min(45000, CAR_BLAS_LIMIT));
+      const lods = m.lods ?? buildModelLods(m);         // (the RB17's come built from its worker)
+      delete m.lods;
+      const bodyLods = lods.body;
       // a closed cockpit's windscreen wiper, swung in the rain: its vertices take a part of their own
-      const cabin = m.interiorCut ? ((this._cabins ??= [])[idx] ??= cabinFromGlass(m)) : null;
+      const cabin = this._cabins[idx] = m.interiorCut ? cabinFromGlass(m) : null;
       const wiper = cabin?.glass ? findWiper(m, cabin.glass) : null;
       if (cabin) cabin.wiper = wiper;
       if (wiper) {
@@ -929,8 +936,8 @@ class Cars {
         for (let l = 2; l >= 0; l--) if (bodyLods[l] === m.body) bodyLods[l] = own;
       }
       const body = uploadCarLods(bodyLods, `car-body-${tag}`);
-      const front = uploadCarLods(buildCarLods(m.wheel, 6500, 2400), `car-front-${tag}`);
-      const rear = m.wheelRear ? uploadCarLods(buildCarLods(m.wheelRear, 6500, 2400), `car-rear-${tag}`) : front;
+      const front = uploadCarLods(lods.front, `car-front-${tag}`);
+      const rear = lods.rear ? uploadCarLods(lods.rear, `car-rear-${tag}`) : front;
       const liveryImg = m.textures?.livery, detailImg = m.textures?.detail;
       const [mask, detail] = await Promise.all([
         liveryImg?.width ? carTexture(`car-livery-${tag}`, maskFormat, liveryImg) : defaultMask,
@@ -1058,7 +1065,7 @@ class Cars {
   }
 
   // Forget the previous pose (after a teleport) so motion vectors do not streak.
-  resetMotion(i) { this.fresh[i] = 1; this.lod[i * 2] = 2; this.lodSnap[i] = 1; }
+  resetMotion(i) { this.fresh[i] = 1; this.lodSnap[i] = 1; }
 
   // rs: render state from Car.sampleRender(); brake 0..1 (tail lamps), lights 0..1 (headlamps), glow[4] brake discs 0..1
   set(i, rs, brake, lights, glow) {
@@ -1077,26 +1084,24 @@ class Cars {
     b[o + 25] = this.slots?.[mi].radius ?? 3.2;
     b[o + 27] = brake;
     b[o + 28] = (dims.width || 2) * 0.5;
-    const defaultShift = this.models[mi].class === 'f1' ? F1_2030.shiftUpRpm / F1_2030.redline : 0.982;
-    b[o + 29] = rs.rpmShiftN > 0 ? rs.rpmShiftN : defaultShift;
+    b[o + 29] = rs.rpmShiftN > 0 ? rs.rpmShiftN : 0.98;      // (the fallback: bare render states in tests)
     b[o + 30] = (dims.length || 5) * 0.5;
     // last frame's articulation channels (32-47) kept for the rigged parts' motion vectors (CarLivery.prevAero..prevRig2):
     // copied before this frame's are written, or after them when the pose was reset
-    const lv = this.liveries, pa = i * CAR_DATA_FLOATS + PREV_ART_OFFSET;
-    const keepArt = () => { for (let k = 0; k < 16; k++) if (lv[pa + k] !== b[o + 32 + k]) { lv[pa + k] = b[o + 32 + k]; this.liveryDirty = true; } };
-    if (!fresh) keepArt();
+    if (!fresh) this._keepArt(i);
     // active aero channels for the rigged parts (AERO_CHANNELS order); the stand-in's rear wing uses rearWing / airBrake
     const ae = rs.aero;
     if (ae) { b[o + 32] = ae.frontFlap; b[o + 33] = ae.rearWing; b[o + 34] = ae.airBrake; b[o + 35] = ae.lowDrag; }
-    // rig channels (RIG_CHANNELS order): steer, rpm, interior, lamp; suspension compressions; mode ([45] hide: left 0)
+    // rig channels (RIG_CHANNELS order): steer, rpm, interior, lamp; suspension compressions; mode; [45] the wiper
+    // phase (written in prepare)
     b[o + 36] = rs.wheels[0].steer; b[o + 37] = rs.rpmN || 0; b[o + 38] = i === this.interior ? 1 : 0; b[o + 39] = rs.lamp ? rs.lamp + (rs.lampPhase || 0) * 0.999 : 0;
     const halo = i === this.interior && this.hideHalo ? 1 : 0, haloOffset = i * CAR_DATA_FLOATS + HEAD_OFFSET + 3;
     if (this.liveries[haloOffset] !== halo) { this.liveries[haloOffset] = halo; this.liveryDirty = true; }
     for (let k = 0; k < 4; k++) b[o + 40 + k] = rs.wheels[k].comp || 0;
     b[o + 44] = rs.mode || 0;
-    b[o + 46] = rs.x0 ?? rs.hazard ?? 0;
+    b[o + 46] = rs.hazard || 0;
     b[o + 47] = rs.door || 0;
-    if (fresh) keepArt();
+    if (fresh) this._keepArt(i);
     b[o + 31] = Math.floor(b[o + 31]) + clamp(lights, 0, 0.99) * 0.5;
     const wb = this.wheels, shape = this.wheelShapes[mi];
     for (let k = 0; k < 4; k++) {
@@ -1138,6 +1143,12 @@ class Cars {
     this.fresh[i] = 0;
   }
 
+  // Keep car i's articulation channels (instance floats 32-47) as last frame's in its livery data.
+  _keepArt(i) {
+    const lv = this.liveries, b = this.body, pa = i * CAR_DATA_FLOATS + PREV_ART_OFFSET, o = i * IF;
+    for (let k = 0; k < 16; k++) if (lv[pa + k] !== b[o + 32 + k]) { lv[pa + k] = b[o + 32 + k]; this.liveryDirty = true; }
+  }
+
   get dynamicShadow() { return true; }       // drawn every frame over the cached far shadow cascades
   // Bounding spheres (x, y, z, r, pushed onto out) of every car as the shadow passes draw it: about the point 0.55 m
   // up the car's own axis, the body's radius and room for the wheels and moving aero (renderer._dynamicFootprints)
@@ -1149,10 +1160,10 @@ class Cars {
     }
   }
 
-  // Body LOD per car by projected size (carlod.js), changed by a 0.3 s dithered cross-fade (lod.js): the incoming mesh
-  // is drawn from the instance buffers with its share in c0.z (instance float 26), the outgoing one from copies of the
-  // instances with the complementary share. Shadows keep their own distance rule: the two near LODs cast the same
-  // shadow to within a texel, and the far cascades always use LOD 2.
+  // Body LOD per car by projected size (carlod.js), changed by a 0.3 s dithered cross-fade (LodFades, common.js
+  // lodFadeKeep): the incoming mesh is drawn from the instance buffers with its share in c0.z (instance float 26), the
+  // outgoing one from copies of the instances with the complementary share. Shadows keep their own distance rule: the
+  // two near LODs cast the same shadow to within a texel, and the far cascades always use LOD 2.
   _selectLods(renderer, view) {
     const lod = this.lod, camera = view.world, F = this.fades, B = this.body, WB = this.wheels, n = this.count;
     // Bodies and wheels share a projected radius, at the output resolution (the upscaler restores its detail).
@@ -1174,33 +1185,35 @@ class Cars {
       const fading = F.fading(i), share = fading ? Math.max(F.share(i), 0.004) : 0;
       B[o + 26] = share * 0.4;
       const w0 = (i * 2) * IF, w1 = ((n + i) * 2) * IF;
-      for (const wo of [w0, w0 + IF, w1, w1 + IF]) WB[wo + 26] = 2 + share * 0.4;
+      WB[w0 + 26] = WB[w0 + IF + 26] = WB[w1 + 26] = WB[w1 + IF + 26] = 2 + share * 0.4;
       if (!fading) continue;
       this.fadeList.push(this.modelIndex[i] * 3 + F.prev[i], i);
       this.bodyFade.set(B.subarray(o, o + IF), o); this.bodyFade[o + 26] = -share * 0.4;
-      for (const wo of [w0, w0 + IF, w1, w1 + IF]) { this.wheelFade.set(WB.subarray(wo, wo + IF), wo); this.wheelFade[wo + 26] = 2 - share * 0.4; }
+      for (let k = 0; k < 4; k++) {
+        const wo = (k & 2 ? w1 : w0) + (k & 1) * IF;
+        this.wheelFade.set(WB.subarray(wo, wo + IF), wo); this.wheelFade[wo + 26] = 2 - share * 0.4;
+      }
     }
   }
 
   prepare(renderer, view, enc) {
     const q = gpu.device.queue;
-    // Smooth continuous per-car wiper phase integration (respects dt=0 pause & snaps prev=cur on history reset)
-    const rain = renderer.rain || 0, rawDt = Number.isFinite(renderer.dt) ? renderer.dt : view.data[V.camFwd + 3];
+    // Smooth continuous per-car wiper phase integration, on game time (frozen in a paused race, as the beads it wipes),
+    // snapping prev = cur on a history reset
+    const rain = renderer.rain || 0, gameDt = renderer.simDt ?? renderer.dt;
+    const rawDt = Number.isFinite(gameDt) ? gameDt : view.data[V.camFwd + 3];
     const dt = Number.isFinite(rawDt) ? Math.min(Math.max(rawDt, 0), 0.05) : 1 / 60;
     const omega = rain >= 0.02 ? (2 * Math.PI) / wiperPeriod(rain) : 0;
     const snap = !!renderer.resetHistory;
     const B = this.body, lv = this.liveries, TAU = Math.PI * 2;
     for (let i = 0; i < this.visible; i++) {
-      let prev = this._wiperPhase[i];
-      let cur = prev;
+      // (the phase stays > 0 while the wipers run: 0 means they start from a seeded phase)
+      let prev = this._wiperPhase[i], cur = 0;
       if (omega > 0) {
-        if (!this._wiperInit[i]) { cur = ((i * 0.618) % 1) * TAU + 1e-4; prev = cur; this._wiperInit[i] = 1; }
+        if (!(prev > 0)) { cur = ((i * 0.618) % 1) * TAU + 1e-4; prev = cur; }
         else { cur = prev + omega * dt; if (cur >= TAU) cur -= TAU; if (cur <= 0) cur = 1e-4; }
         if (snap) prev = cur;
-      } else {
-        cur = 0; prev = 0; this._wiperInit[i] = 0;
-      }
-      this._wiperPrev[i] = prev;
+      } else prev = 0;
       this._wiperPhase[i] = cur;
       const o = i * IF, pa = i * CAR_DATA_FLOATS + PREV_ART_OFFSET + 13;
       if (lv[pa] !== prev) { lv[pa] = prev; this.liveryDirty = true; }
@@ -1226,11 +1239,27 @@ class Cars {
       for (let i = 0; i < this.visible; i++) {
         const o = i * IF;
         if (!sphereInFrustum(frustum.planes, frustum.planeCount, this.body[o + 3], this.body[o + 7] + 0.55, this.body[o + 11], this.body[o + 25])) continue;
-        const level = farShadow ? 2 : lod[i * 2 + sh];
-        const key = this.modelIndex[i] * 3 + level, L = runs.length;
-        if (L && runs[L - 3] === key && runs[L - 2] + runs[L - 1] === i) runs[L - 1]++;
-        else runs.push(key, i, 1);
+        pushRun(runs, this.modelIndex[i] * 3 + (farShadow ? 2 : lod[i * 2 + sh]), i);
       }
+    }
+  }
+
+  // The cars in a mirror's view v (pxRad: its pixels per radian; pxMax: its half diagonal in pixels), each at the level
+  // of detail of its size there (carlod.js, by size alone: the main view's near range, which keeps a car within 16 m at
+  // full detail at any resolution, does not apply to a picture a few hundred pixels across), no larger than the picture
+  // itself (the car the mirror is on fills part of it: its full mesh, 0.2 to 1.6 million triangles, cost the
+  // RB17's mirror 0.2 ms at 1080p for nothing a 46-pixel-high picture can show). The main view's level is the
+  // hysteresis' last one.
+  cullView(view, v, pxRad, pxMax) {
+    const runs = this.runs[v] ??= [];
+    runs.length = 0;
+    const B = this.body, P = view.pos;
+    for (let i = 0; i < this.visible; i++) {
+      const o = i * IF;
+      if (!sphereInFrustum(view.planes, view.planeCount, B[o + 3], B[o + 7] + 0.55, B[o + 11], B[o + 25])) continue;
+      const dist = Math.hypot(B[o + 3] - P[0], B[o + 7] - P[1], B[o + 11] - P[2]);
+      const level = this.forceLod >= 0 ? this.forceLod : carLod(Infinity, Math.min(pxRad * B[o + 25] / Math.max(dist, 0.01), pxMax), this.lod[i * 2]);
+      pushRun(runs, this.modelIndex[i] * 3 + level, i);
     }
   }
 
@@ -1242,8 +1271,7 @@ class Cars {
   cabinOf(i, out) {
     out[15] = 0;
     if (i < 0 || i >= this.count) return false;
-    const mi = this.modelIndex[i], m = this.models[mi];
-    const c = (this._cabins || (this._cabins = []))[mi] ?? (this._cabins[mi] = m.interiorCut ? cabinFromGlass(m) : null);
+    const c = this._cabins[this.modelIndex[i]];
     if (!c) return false;
     const b = this.body, o = i * IF;
     for (let a = 0; a < 3; a++) {
@@ -1259,14 +1287,15 @@ class Cars {
   // rows as in cabinOf, out[12..13] the foot of the glass on the centre line (y, z), out[14..15] the direction up it
   // (y, z), out[16..18] its u (x) range and its length up the slope, out[19] = 1; its wiper: out[20..21] the pivot
   // (glass u, v), out[22] the arm's length, out[23] the swing's amplitude, out[24] where it parks (rad from up the
-  // glass toward +u), out[25] = 1 when there is one. False for an open cockpit.
+  // glass toward +u), out[25] = 1 when there is one, out[27] its phase as prepare last left it (out[26] unused, 0).
+  // False for an open cockpit.
   glassOf(i, out) {
     if (!this.cabinOf(i, out) || !this._cabins[this.modelIndex[i]].glass) return false;
     const c = this._cabins[this.modelIndex[i]], w = c.wiper;
     out.set(c.glass, 12);
     if (w) {
       out[20] = w.u; out[21] = w.v; out[22] = w.len; out[23] = w.amp; out[24] = w.park; out[25] = 1;
-      out[26] = this._wiperPrev[i]; out[27] = this._wiperPhase[i];
+      out[26] = 0; out[27] = this._wiperPhase[i];
     } else {
       out[25] = 0; out[26] = 0; out[27] = 0;
     }
@@ -1274,7 +1303,7 @@ class Cars {
   }
   cockpitGlassOf(i) {
     if (i < 0 || i >= this.count || !this.slots) return null;
-    const mi = this.modelIndex[i], slot = this.slots[mi], c = this._cabins?.[mi];
+    const mi = this.modelIndex[i], slot = this.slots[mi], c = this._cabins[mi];
     if (!slot?.cockpitGlass || !c?.glass) return null;
     return { mesh: slot.cockpitGlass, bodyBuf: this.bodyBuf, instance: i, glass: c.glass, curve: c.curve };
   }
@@ -1370,7 +1399,9 @@ class Cars {
       const fl = this.fadeList;
       for (let f = 0; f < fl.length; f += 2) {
         const mi = Math.floor(fl[f] / 3), slot = this.slots[mi], lm = slot.lods[fl[f] % 3], i = fl[f + 1];
-        if (!runs.some((x, r) => r % 3 === 1 && i >= x && i < x + runs[r + 1])) continue;      // culled this frame
+        let drawn = false;
+        for (let r = 1; r < runs.length && !drawn; r += 3) drawn = i >= runs[r] && i < runs[r] + runs[r + 1];
+        if (!drawn) continue;      // culled this frame
         pass.setPipeline(slot.pipeG);
         pass.setBindGroup(1, slot.materialGroup);
         for (let part = 0; part < 3; part++) {

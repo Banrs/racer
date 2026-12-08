@@ -1,6 +1,8 @@
 // A minimal WebSocket server (RFC 6455) on Node's own modules, so the race server needs nothing but Node: the
 // handshake on an HTTP server's 'upgrade', and unfragmented-or-fragmented binary/text messages, ping and close. No
-// extensions (the browser offers permessage-deflate; it is simply not accepted).
+// extensions (the browser offers permessage-deflate; it is simply not accepted). Every PING_MS the server pings each
+// client (browsers answer by themselves, even in a hidden tab) and drops one it has not heard from in DEAD_MS: a link
+// that dies without closing would otherwise hold its player for as long as TCP takes to give up.
 //
 //   const wss = new WebSocketServer({ server, path: '/net', maxPayload })
 //   wss.on('connection', (ws, req) => { ws.send(bytes); ws.on('message', (data, binary) => ...); ws.on('close', ...) })
@@ -10,11 +12,13 @@ import { createHash } from 'node:crypto';
 
 const GUID = '258EAFA5-E914-47DA-95CA-C5AB0DC85B11';
 const OPEN = 1, CLOSED = 3;
+const PING_MS = 5000, DEAD_MS = 20000;
 
 class Socket extends EventEmitter {
   constructor(sock, maxPayload) {
     super();
     this.sock = sock; this.maxPayload = maxPayload; this.readyState = OPEN; this.buf = Buffer.alloc(0); this.parts = null;
+    this.heardAt = Date.now();
     sock.setNoDelay(true);
     sock.on('data', (d) => this._data(d));
     sock.on('close', () => this._closed());
@@ -46,6 +50,7 @@ class Socket extends EventEmitter {
     this.sock.write(Buffer.concat([head, body]));
   }
   _data(d) {
+    this.heardAt = Date.now();
     this.buf = this.buf.length ? Buffer.concat([this.buf, d]) : d;
     for (;;) {
       const b = this.buf;
@@ -96,8 +101,12 @@ class WebSocketServer extends EventEmitter {
       if (head?.length) ws._data(head);
     };
     server.on('upgrade', this.onUpgrade);
+    this.pinger = setInterval(() => {
+      for (const ws of this.clients) if (Date.now() - ws.heardAt > DEAD_MS) ws.terminate(); else ws._frame(9, Buffer.alloc(0));
+    }, PING_MS);
+    this.pinger.unref();
   }
-  close() { this.server.off('upgrade', this.onUpgrade); }
+  close() { clearInterval(this.pinger); this.server.off('upgrade', this.onUpgrade); }
 }
 
 export { WebSocketServer };

@@ -14,6 +14,7 @@ const assistsOf = (s) => Object.fromEntries(ASSIST_KEYS.map((k) => [k, s[k]]));
 const ONOFF = [[false, 'Off'], [true, 'On']];
 const circuitOf = (id) => CIRCUITS.find((c) => c.id === id) || CIRCUITS[0];
 const lapsText = (n) => n + (n === 1 ? ' lap' : ' laps');
+const carsText = (n) => n + (n === 1 ? ' car' : ' cars');
 const todOf = (tod) => TIME_OF_DAY[tod] || TIME_OF_DAY.dusk;
 const conditionsText = (tod, weather) => todOf(tod).light + (weather === 'rain' ? ' · Rain' : weather === 'drying' ? ' · Drying track' : '');
 const kickerText = (tod) => todOf(tod).kicker;
@@ -93,11 +94,10 @@ function fmtClock(t) {
   const s = Math.floor(t);
   return ((s / 60) | 0) + ':' + two(s % 60);
 }
-// +12.482 / −0.8 / +1:02.4 / "+1 LAP"
+// +12.482 / −0.8 / +1:02.4
 function fmtGap(g, digits) {
-  if (typeof g === 'string') return g === 'LAP' ? '+1 LAP' : g;
   if (typeof g !== 'number' || !isFinite(g)) return DASH;
-  const a = Math.abs(g), sign = g < 0 ? MINUS : '+';
+  const a = +Math.abs(g).toFixed(digits), sign = g < 0 ? MINUS : '+';      // (rounded first: 59.9996 is +1:00.0)
   if (a >= 60) return sign + ((a / 60) | 0) + ':' + two(Math.floor(a % 60)) + '.' + Math.floor((a * 10) % 10);
   return sign + a.toFixed(digits);
 }
@@ -132,4 +132,4 @@ function saveSettings(s) {
   try { window.localStorage.setItem(STORE_KEY, JSON.stringify(s)); } catch (e) { /* storage unavailable: settings last for the session */ }
 }
 
-export { AID_KEYS, ASSIST_KEYS, assistsOf, circuitOf, lapsText, conditionsText, kickerText, introSunT, MENU_CARS, SETTINGS_SCHEMA, MINUS, DASH, NOLAP, AERO_NAMES, gearText, el, addStat, fmtLap, fmtRun, fmtClock, fmtGap, ordinal, validSetting, loadSettings, saveSettings };
+export { AID_KEYS, ASSIST_KEYS, assistsOf, circuitOf, lapsText, carsText, conditionsText, kickerText, introSunT, MENU_CARS, SETTINGS_SCHEMA, MINUS, DASH, NOLAP, AERO_NAMES, gearText, el, addStat, fmtLap, fmtRun, fmtClock, fmtGap, ordinal, validSetting, loadSettings, saveSettings };

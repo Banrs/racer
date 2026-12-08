@@ -74,6 +74,9 @@ fn sat(x: f32) -> f32 { return clamp(x, 0.0, 1.0); }
 fn sat3(x: vec3f) -> vec3f { return clamp(x, vec3f(0.0), vec3f(1.0)); }
 fn sq(x: f32) -> f32 { return x * x; }
 fn luma(c: vec3f) -> f32 { return dot(c, vec3f(0.2126, 0.7152, 0.0722)); }
+// YCoCg, the space the temporal passes blend and clip history in
+fn RGBToYCoCg(c: vec3f) -> vec3f { return vec3f(0.25 * c.r + 0.5 * c.g + 0.25 * c.b, 0.5 * c.r - 0.5 * c.b, -0.25 * c.r + 0.5 * c.g - 0.25 * c.b); }
+fn YCoCgToRGB(c: vec3f) -> vec3f { return vec3f(c.x + c.y - c.z, c.x + c.z, c.x - c.y - c.z); }
 fn hasSun(e: vec3f, moon: f32) -> bool { return luma(e) > select(0.5, 1e-4, moon > 0.5); }
 fn remap(x: f32, a: f32, b: f32, c: f32, d: f32) -> f32 { let w = b - a; return c + (d - c) * sat((x - a) / select(w, 1e-6, abs(w) < 1e-6)); }
 
@@ -514,6 +517,14 @@ fn prevDepthVel(pix: vec2i, z: f32, vel: vec2f) -> f32 {
   return select(z, pc.w, still);
 }`;
 
+// The metered exposure state (post.js EXPO_CS writes it), and the exposure that shows the pre-exposed image: the
+// meter's (last frame's), or the incident-light guide before the meter has run or on a cut. WGSL_SHOWN_EXPO expects
+// `view: View` and `expo: ExpoState`.
+const WGSL_EXPO_STATE = /* wgsl */`
+struct ExpoState { e: f32, avg: f32, goal: f32, ev: f32 }`;
+const WGSL_SHOWN_EXPO = /* wgsl */`
+fn shownExposure() -> f32 { return select(view.sunColor.w, expo.e, expo.e > 0.0 && view.misc2.z < 0.5) / view.preExp.x; }`;
+
 // Tileable 64x64 2-channel Void-and-Cluster blue noise (Ulichney 1993) + R2 temporal Cranley-Patterson rotation.
 const WGSL_BLUE_NOISE = /* wgsl */`
 fn blueNoise2(pix: vec2i, frame: f32) -> vec2f {
@@ -677,4 +688,4 @@ function uploadIndices(label, indices, vertexCount) {
 // ---- shared pass helpers ----
 function halton(i, b) { let f = 1, r = 0; while (i > 0) { f /= b; r += f * (i % b); i = Math.floor(i / b); } return r; }
 
-export { RAIN_TOP, RAIN_RANGE, WGSL_WET, WGSL_RAIN_RINGS, WGSL_PUDDLE_RINGS, GBUFFER_FORMATS, DEPTH_FORMAT, HDR_FORMAT, SHADOW_FORMAT, MODEL, VIEW_FLOATS, V, WGSL_VIEW, WGSL_COMMON, WGSL_GBUFFER, WGSL_FRAME_BINDINGS, frameBindGroupLayout, frameBindGroup, WGSL_LAYERS, VERTEX_LAYOUT, gbufferTargets, transparentTargets, DEPTH_MAIN, DEPTH_READ, depthShadow, shadowPrimitive, WGSL_BRDF, WGSL_VIEW_RAY, WGSL_TEMPORAL, WGSL_BLUE_NOISE, blueNoiseView, MeshBuilder, uploadIndices, halton };
+export { RAIN_TOP, RAIN_RANGE, WGSL_WET, WGSL_RAIN_RINGS, WGSL_PUDDLE_RINGS, GBUFFER_FORMATS, DEPTH_FORMAT, HDR_FORMAT, SHADOW_FORMAT, MODEL, VIEW_FLOATS, V, WGSL_VIEW, WGSL_COMMON, WGSL_GBUFFER, WGSL_FRAME_BINDINGS, frameBindGroupLayout, frameBindGroup, WGSL_LAYERS, VERTEX_LAYOUT, gbufferTargets, transparentTargets, DEPTH_MAIN, DEPTH_READ, depthShadow, shadowPrimitive, WGSL_BRDF, WGSL_VIEW_RAY, WGSL_TEMPORAL, WGSL_EXPO_STATE, WGSL_SHOWN_EXPO, WGSL_BLUE_NOISE, blueNoiseView, MeshBuilder, uploadIndices, halton };

@@ -1,5 +1,5 @@
 // Developer, capture, and GPU profiling hooks attached to `app` (`window.__ag`).
-import { gpu } from './gpu/device.js';
+import { gpu, fromHalf } from './gpu/device.js';
 import { v3 } from './core/math.js';
 
 function installDevHooks(app, { canvas, frame, flowTick, feedAudio, handlers, switchCircuit, isSwitching, nextTick }) {
@@ -185,9 +185,8 @@ function installDevHooks(app, { canvas, frame, flowTick, feedAudio, handlers, sw
       await buf.mapAsync(GPUMapMode.READ);
       const h = new Uint16Array(buf.getMappedRange().slice(0));
       buf.unmap();
-      const f16 = (x) => { const e = (x >> 10) & 31, m = x & 1023, s = x >> 15 ? -1 : 1; return s * (e === 0 ? m / 1024 * 2 ** -14 : e === 31 ? Infinity : (1 + m / 1024) * 2 ** (e - 15)); };
       // (the target holds radiance pre-exposed: back to nits)
-      return uvs.map((_, i) => [0, 1, 2].map((c) => Math.round(f16(h[i * 128 + c]) / (r.preExp || 1))));
+      return uvs.map((_, i) => [0, 1, 2].map((c) => Math.round(fromHalf(h[i * 128 + c]) / (r.preExp || 1))));
     } finally { buf.destroy(); }
   };
   // Graphics benchmark: median GPU frame time (ms, native resolution, no upscaling) for every quality x size x view,

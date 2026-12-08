@@ -1,16 +1,18 @@
 // The embedded car models (src/world/cars/*.js) and their decoder. tools/import_car.py writes a car file from an FBX.
-import { base64Bytes, inflateRaw, readMeshIndices } from '../core/binary.js';
+import { assetBytes } from '../core/assets.js';
+import { inflateRaw, readMeshIndices, readDeltaPlanes16 } from '../core/binary.js';
 import { ZONE } from './carslot.js';
 import { CAR_FERRARI_SF26 } from './cars/ferrari_sf26.js';
 import { CAR_FERRARI_499P } from './cars/ferrari_499p.js';
-import { RB17_META, buildRB17Car } from './cars/rb17.js';
+import { RB17_META } from './cars/rb17.js';
+import { buildRB17 } from './cars/rb17worker.js';
 
 const embedded = [
   CAR_FERRARI_SF26,
   CAR_FERRARI_499P,
 ];
 
-const CAR_CATALOG = [...embedded.map(({ data, ...meta }) => meta), RB17_META];
+const CAR_CATALOG = [...embedded.map(({ asset, ...meta }) => meta), RB17_META];
 
 // The imported meshes carry their mirrors' reflective faces as chrome (ZONE.CHROME, as exported). The chrome triangles
 // inside these MODEL-frame boxes (each a flat, rearward-facing cluster of its own: 18 to 64 triangles) are those faces
@@ -60,7 +62,7 @@ function markMirrorGlass(model) {
       break;
     }
   }
-  model.mirrorOptics = spec.map(({ box, turn, radius, camera }) => ({ box, turn, radius, camera }));
+  model.mirrorOptics = spec.map(({ zone, ...optics }) => optics);
   return model;
 }
 
@@ -78,14 +80,7 @@ function decodeGeometry(raw) {
     const positions = new Float32Array(vertices * 3);
     const normals = new Float32Array(vertices * 3);
     const uvs = (flags & 2) ? new Float32Array(vertices * 2) : undefined;
-    for (let axis = 0; axis < 3; axis++) {
-      const low = bytes(vertices), high = bytes(vertices);
-      let q = 0;
-      for (let i = 0; i < vertices; i++) {
-        q = (q + unzig(low[i] | (high[i] << 8))) & 65535;
-        positions[i * 3 + axis] = min[axis] + q * scale[axis];
-      }
-    }
+    for (let axis = 0; axis < 3; axis++) offset = readDeltaPlanes16(raw, offset, vertices, positions, 3, axis, min[axis], scale[axis]);
     const nx = bytes(vertices), ny = bytes(vertices);
     let octX = 0, octY = 0;
     for (let i = 0; i < vertices; i++) {
@@ -101,16 +96,7 @@ function decodeGeometry(raw) {
       normals[i * 3 + 1] = y * inv;
       normals[i * 3 + 2] = z * inv;
     }
-    if (uvs) {
-      for (let axis = 0; axis < 2; axis++) {
-        const low = bytes(vertices), high = bytes(vertices);
-        let q = 0;
-        for (let i = 0; i < vertices; i++) {
-          q = (q + unzig(low[i] | (high[i] << 8))) & 65535;
-          uvs[i * 2 + axis] = q / 65535;
-        }
-      }
-    }
+    if (uvs) for (let axis = 0; axis < 2; axis++) offset = readDeltaPlanes16(raw, offset, vertices, uvs, 2, axis, 0, 1 / 65535);
     const zones = bytes(vertices);
     const ao = new Float32Array(vertices).fill(1);
     const parts = (flags & 1) ? bytes(vertices) : undefined;
@@ -123,28 +109,35 @@ function decodeGeometry(raw) {
   return result;
 }
 
-async function decodeCar({ data, ...meta }) {
-  const raw = base64Bytes(data);
-  const header = new DataView(raw.buffer, raw.byteOffset, raw.byteLength);
-  const liveryStart = 8 + header.getUint32(0, true);
-  const detailStart = liveryStart + header.getUint32(4, true);
+// A car asset: two uint32 lengths, the deflated geometry, the livery WebP and the detail WebP. Returns where the two
+// pictures start.
+function carSections(raw) {
+  const header = new DataView(raw.buffer, raw.byteOffset, raw.byteLength), livery = 8 + header.getUint32(0, true);
+  return [livery, livery + header.getUint32(4, true)];
+}
+// The model without its textures (Node has no image decoder: the tests decode the cars with this).
+async function decodeCarGeometry({ asset, ...meta }, raw) {
+  raw ??= await assetBytes(asset);
+  return markMirrorGlass({ ...meta, ...decodeGeometry(await inflateRaw(raw.subarray(8, carSections(raw)[0]))) });
+}
+async function decodeCar(car) {
+  const raw = await assetBytes(car.asset), [liveryStart, detailStart] = carSections(raw);
   const webp = (start, end) => new Blob([raw.subarray(start, end)], { type: 'image/webp' });
-  const [geometry, livery, detail] = await Promise.all([
-    inflateRaw(raw.subarray(8, liveryStart)),
-    createImageBitmap(webp(liveryStart, detailStart), {
-      colorSpaceConversion: 'none', premultiplyAlpha: 'none',
-    }),
+  const [model, livery, detail] = await Promise.all([
+    decodeCarGeometry(car, raw),
+    createImageBitmap(webp(liveryStart, detailStart), { colorSpaceConversion: 'none', premultiplyAlpha: 'none' }),
     createImageBitmap(webp(detailStart)),
   ]);
-  return markMirrorGlass({ ...meta, ...decodeGeometry(geometry), textures: { livery, detail } });
+  model.textures = { livery, detail };
+  return model;
 }
 
 let cached;
 async function loadCarModels() {
-  cached ??= Promise.all([...embedded.map(decodeCar), Promise.resolve().then(() => buildRB17Car())]).catch(error => {
+  cached ??= Promise.all([...embedded.map(decodeCar), buildRB17()]).catch(error => {
     cached = undefined;
     throw error;
   });
   return cached;
 }
-export { CAR_CATALOG, loadCarModels };
+export { CAR_CATALOG, decodeCarGeometry, loadCarModels };

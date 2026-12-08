@@ -3,7 +3,7 @@
 // 'client' Race (src/sim/race.js), which NetClient (src/net/client.js) keeps in step with the server.
 //
 //   const online = createOnline(hooks)
-//     hooks: { ui, game(), switchCircuit(id) (resolves once the world is up), startRace(options), toTitle() }
+//     hooks: { ui, game(), switchCircuit(id) (resolves once the world is up), startRace(options), toTitle() (opens the lobby) }
 //   online.connect(url, name) · online.leave() · online.backToLobby() · online.start() · online.skip()
 //   online.setting(key, value)   a lobby setting changed in the menu (sent if this player hosts)
 //   online.update(dt)            every frame, before the game steps · online.away(hidden) · online.active
@@ -76,7 +76,13 @@ function createOnline(hooks) {
         race: (config) => { race(config).catch((e) => say('The race could not start: ' + e.message)); },
         go: () => { ui.message('All drivers ready', 'info', 3); hooks.onGo?.(); },
         handover: (to) => { if (to === 'host') ui.message(hooks.game()?.race?.player?.finished ? 'The car cools down' : 'The car is in the server’s hands', 'info', 3); },
-        end: () => { raceToken++; racing = false; if (ui.screen !== 'results') online.backToLobby(); },
+        // (a driver still in the race goes back to the lobby; one on the results, or already back, stays where they are)
+        end: () => {
+          raceToken++;
+          const inRace = racing;
+          racing = false; status = '';                 // (an end while the circuit was still building)
+          if (inRace && ui.screen !== 'results') online.backToLobby(); else show();
+        },
         error: (text) => {
           if (client !== net) return;
           if (client.closed) {                         // the connection is gone: back to the menu

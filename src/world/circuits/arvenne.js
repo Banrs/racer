@@ -36,7 +36,7 @@ const ARVENNE = {
       { id: 'kinkR', r: 400, a: -12, ease: 40, name: 'Courbe du Rivage' },
       { id: 'lacApproach', s: 150 },
       { id: 'lac', r: 30, a: -95, ease: 14, name: 'Virage du Lac' },
-      { id: 'shore1', s: 280 },
+      { id: 'shore1', s: 64.31 },                                          // (solved: closeWith)
       { id: 'promL', r: 120, a: 50, ease: 34, name: 'Le Promontoire' },
       { id: 'promLink', s: 40 },
       { id: 'promR', r: 110, a: -68, ease: 32 },
@@ -44,7 +44,7 @@ const ARVENNE = {
       { id: 'alpage', r: 300, a: 58, ease: 60, name: "Courbe de l'Alpage" },
       { id: 'shore2', s: 140 },
       { id: 'belvedere', r: 95, a: -108, ease: 34, name: 'Le Belvédère' },
-      { id: 'descent', s: 160 },
+      { id: 'descent', s: 246.01 },                                        // (solved: closeWith)
       { id: 'sweepL', r: 160, a: 30, ease: 36, name: 'Courbe des Prés' },
       { id: 'link2', s: 30 },
       { id: 'telepherique', r: 100, a: -60, ease: 32, name: 'Virage du Téléphérique' },
@@ -123,14 +123,12 @@ const ARVENNE = {
   ],
 
   sectors: [['forest1', 0, 'start'], ['lac', 0, 'end']],
-  speedTrap: ['kinkR', 60, 'end'],
   formationDistance: 560,
   straightModeZones: [
     { start: 5040, end: 395 }, // final chicane exit to Tribunes, across the line
     { start: 1620, end: 1910 }, // first Épicéas straight
     { start: 2270, end: 2600 }, // second Épicéas straight
   ],
-  overtakeDetection: 4980,
   startGrid: { start: 0, poleBar: -10.3, rowGap: 16, poleSide: 1, gantry: 3 },
 
   // ---- world

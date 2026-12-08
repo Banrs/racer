@@ -16,7 +16,7 @@ export function skidpad(R, straight = 300) {
       },
       halfWidth: 24, widths: [],
       zoneDefault: { runoff: 'asphalt', width: 30, barrier: 'tires' }, zones: [],
-      sectors: [['c1', 0, 'start'], ['b', 0, 'start']], speedTrap: ['a', 100, 'start'], formationDistance: 300,
+      sectors: [['c1', 0, 'start'], ['b', 0, 'start']], formationDistance: 300,
       startGrid: { start: 0, poleBar: -10, rowGap: 16, poleSide: 1, gantry: 3 },
       env: { kind: 'alpine' },
     });

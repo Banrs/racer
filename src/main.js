@@ -106,14 +106,14 @@ const scaleMax = (w, h) => {
 const restartScale = (hold) => { app.gpuAvg = 0; app.latAvg = 0; app.scaleClock = 0; app.scaleHold = hold; app._profTimer = 0.5; app._profBurst = 0; };
 // Weather ('Weather' setting): water on the track (0 dry .. 1 soaked), rain falling (0..1), cloud cover (above 1.1
 // the layer has no gaps), a closed deck lit from within (overcast), the altitude of the layer's base and top (m: a rain
-// deck hangs low enough to take the summits), how much of the sun the cloud shadow takes, mist as a
-// multiple of the clear-day haze, and how much the camera opens up under the cloud. genus: the other cloud genera
+// deck hangs low enough to take the summits), how much of the sun the cloud shadow takes, and how much the camera
+// opens up under the cloud (the haze follows the rain itself: applySky). genus: the other cloud genera
 // (stratocumulus share of the low layer, altocumulus, altostratus, cirrostratus; see clouds.js). (The tyres' grip in
 // each is WEATHER_GRIP, in sim/params.js.)
 const WEATHER = {
-  clear: { wet: 0, rain: 0, cover: 0.55, cirrus: 0.55, genus: [0.35, 0.5, 0.15, 0.2], overcast: 0, shade: 0.82, mist: 1, expose: 1 },
-  drying: { wet: 0.55, rain: 0, cover: 0.72, cirrus: 0.8, genus: [0.65, 0.55, 0.5, 0.45], overcast: 0, shade: 0.86, mist: 1.4, expose: 1.1 },
-  rain: { wet: 0.85, rain: 1, cover: 1.2, cirrus: 0, genus: [0, 0, 0, 0], overcast: 1, shade: 1, mist: 3.2, expose: 1.1 },
+  clear: { wet: 0, rain: 0, cover: 0.55, cirrus: 0.55, genus: [0.35, 0.5, 0.15, 0.2], overcast: 0, shade: 0.82, expose: 1 },
+  drying: { wet: 0.55, rain: 0, cover: 0.72, cirrus: 0.8, genus: [0.65, 0.55, 0.5, 0.45], overcast: 0, shade: 0.86, expose: 1.1 },
+  rain: { wet: 0.85, rain: 1, cover: 1.2, cirrus: 0, genus: [0, 0, 0, 0], overcast: 1, shade: 1, expose: 1.1 },
 };
 // Circuit cloud altitudes (m ASL) and genus multipliers per regional summer climate (base/top per weather: clear/drying/rain).
 const CLIMATE = {
@@ -151,8 +151,18 @@ function applySky(st, kind) {
   r.clouds.genus = wxGenus;
   r.clouds.base = mix(C.base[i], C.base[i + 1]) - zero; r.clouds.top = mix(C.top[i], C.top[i + 1]) - zero;
   r.clouds.mid = C.mid - zero; r.clouds.high = C.high - zero;
-  // (a downpour thickens the air well past the steady rain's: visibility falls toward a kilometre at 30 mm/h)
-  r.fog[0] = CLEAR_HAZE * mix(A.mist, B.mist) * (1 + 0.04 * Math.max(st.rate - 10, 0));
+  // The haze: the clear day's, a little more under a grey deck and over a wet track's evaporation, and the falling
+  // rain's own. Raindrops are millimetres across, so they take twice their cross-section out of a beam, half of it
+  // diffracted within a fraction of a degree, which still reaches the eye: what dims and greys the view is the
+  // other half, pi N0 / (2 L^3) over the Marshall-Palmer spectrum (N0 8e6 per m^4, L = 4100 R^-0.21 per m): 1.8e-4
+  // per metre at 1 mm/h, 7.9e-4 at 10 and 1.25e-3 at 21, visibilities of 16, 3.8 and 2.4 km (Atlas 1953 measured
+  // about 2 km in 20 mm/h). It is the rain's, so it goes when a shower ends, under a sky that stays closed for
+  // minutes. (fog.x is the extinction at the base of a height fog whose two layers sum to 2.5 times it there.)
+  const L = 4100 * Math.pow(Math.max(st.rate, 0.1), -0.21);
+  const rainExt = st.rate > 0.05 ? Math.PI * 8e6 / (2 * L * L * L) : 0;
+  const clearAir = CLEAR_HAZE * (1 + 0.4 * clamp(st.cloud, 0, 1) + 0.3 * st.water);
+  r.fog[0] = clearAir + rainExt / 2.5;
+  r.vol.clearShare = clearAir / r.fog[0];
   r.vol.setWeather(st.rate > 0.3 ? 'rain' : st.water > 0.25 || kind === 'drying' ? 'drying' : 'clear');
   r.exposureBias = mix(A.expose, B.expose);
   if (app.rainFx) { app.rainFx.amount = Math.pow(st.rain, 0.7); app.rainFx.rate = st.rate; }

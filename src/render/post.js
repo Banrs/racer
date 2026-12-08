@@ -438,7 +438,7 @@ const LENS_MAX_TILE = ${LENS_MAX_TILE}u;
     let ang = atan2(across, aScaled);
     let wob = 1.0 + 0.05 * sin(3.0 * ang + d.m.w);
     // Analytical edge softening: crisp fine beads on SF-26 visor; subtle soft bokeh on chase lens
-    let softness = select(0.36, 0.14, visor);
+    let softness = select(0.28, 0.14, visor);
     let dl = length(vec2f(aScaled, across)) / max(r * wob * (1.0 + softness * 0.25), 1e-5);
     if (dl >= 1.0) { continue; }
     let aMask = smoothstep(1.0, 1.0 - mix(0.18, 0.52, softness), dl);
@@ -447,7 +447,7 @@ const LENS_MAX_TILE = ${LENS_MAX_TILE}u;
       bestH = h * aMask;
       let sl = (dir * (aScaled / max(r, 1e-5)) + perp * (across / max(r, 1e-5))) / max(sqrt(max(1.0 - dl * dl * 0.78, 0.14)), 0.32);
       dropSlope = clamp(sl, vec2f(-1.45), vec2f(1.45));
-      dropAlpha = max(dropAlpha, aMask * select(0.58, 0.84, visor));
+      dropAlpha = max(dropAlpha, aMask * select(0.68, 0.84, visor));
       dropSize = r;
     }
   }

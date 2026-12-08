@@ -314,6 +314,9 @@ class Volumetrics {
     // visible cones without greying out the sky
     this.haze = 1.0;
     this.hazeNight = 6.0;
+    // the clear air's share of the haze (main.js applySky): the rest is the falling rain's, which the night does not
+    // thicken, and which the lamps light once (applyFog lights it with the sky only)
+    this.clearShare = 1;
     this.mistDay = 0.0001; this.mistNight = 0.0002; this.mistHeight = 28;   // (a clear night: a veil, not a fog bank)
     this.anisotropy = 0.85;
     this.noise = 0.6;
@@ -425,7 +428,8 @@ class Volumetrics {
     const mist = this.mistDay + (this.mistNight - this.mistDay) * night;
     u[0] = g[0]; u[1] = g[1]; u[2] = g[2]; u[3] = this.enabled ? 1 : 0;
     u[4] = this.near; u[5] = this.far; u[6] = Math.log(this.far / this.near); u[7] = 0.12;
-    u[8] = this.haze + (this.hazeNight - this.haze) * night; u[9] = mist; u[10] = this.mistHeight; u[11] = this.anisotropy;
+    const M = this.haze + (this.hazeNight - this.haze) * night, cs = this.clearShare;
+    u[8] = 1 + (M - 1) * cs + night * (1 - cs); u[9] = mist; u[10] = this.mistHeight; u[11] = this.anisotropy;
     u[12] = 0; u[13] = 0; u[14] = halton(i, 2); u[15] = this.reset ? 1 : 0;
     u[16] = this.drift[0]; u[17] = this.drift[1]; u[18] = this.drift[2]; u[19] = this.noise;
     // (as it burns off, the bank thins and its top lifts a little)

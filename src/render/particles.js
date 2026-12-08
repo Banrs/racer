@@ -442,7 +442,7 @@ fn pushDraw(p: vec3f, w: f32, vel: vec3f, kind: f32, col: vec3f, op: f32, n: vec
     p += v * dt;
     // Grow puff radius over lifetime, capped physically so plumes never turn into giant milky screen walls
     let growRate = select(select(0.68, 0.82, kind == 10u), 0.48, kind == 11u);
-    let maxRad = select(select(2.2, 3.2, kind == 10u), 1.5, kind == 11u);
+    let maxRad = select(select(2.2, 4.0, kind == 10u), 1.5, kind == 11u);
     var grow = growRate * (1.0 + 0.025 * length(ua - wind)) / (1.0 + q.p.w * 0.65);
     // The turbulence that carries the puffs of spray apart (the eddies above) spreads each of them too, at about
     // half its diffusivity over the puff's own radius: metres a second in the near wake, next to nothing in still
@@ -952,7 +952,9 @@ const FIX = 1048576.0;   // (extinction, 1/m, in 20-bit fixed point)
 fn crossSection(q: P, kind: u32) -> f32 {
   let frac = sat(q.v.w / q.a.y);
   let fadeIn = smoothstep(0.0, 0.05 / max(q.a.y, 0.05), frac);
-  if (kind <= 11u) { return q.a.z * fadeIn * (1.0 - smoothstep(0.7, 1.0, frac)); }
+  // (the mist's drops settle out and are scavenged by the rain, the roostertail's fall: the cross-section a puff carries
+  // goes from early in its life, not all at once at its end)
+  if (kind <= 11u) { return q.a.z * fadeIn * (1.0 - smoothstep(0.12, 1.0, frac)); }
   let op = clamp(q.a.z * fadeIn * (1.0 - smoothstep(0.24, 1.0, frac)) / (1.0 + frac * 3.8), 0.0, 0.38);
   return -log(1.0 - op) * 0.865 * q.p.w * q.p.w;
 }
@@ -1249,9 +1251,10 @@ class Particles {
     if (qFine > 1e-4) {
       const n = Math.max(1, Math.round(count * 0.40 * sc));
       const op = qFine / n;                                 // the cross-section each puff carries (m^2)
-      // (40 um mist settles at 5 cm/s and barely evaporates in rain: it hangs over the track for seconds, thinning
-      // as the wake's turbulence spreads it, and the car behind drives into what the one ahead threw up)
-      this._e(10, n, x, y, z, vx, vy, vz, f[0], f[1], f[2], hw + 0.10, u[0], u[1], u[2], ht + 0.10, r[0], r[1], r[2], op, 0.34, 3.4, back, mode);
+      // (40 um mist settles at 5 cm/s and barely evaporates in rain: it hangs over the track for a second or two,
+      // thinning as the wake's turbulence spreads it and the rain sweeps it down, and the car behind drives into what
+      // the one ahead threw up; at 3.4 s, a field of twenty left a fog over the whole track, a wall 150 m ahead)
+      this._e(10, n, x, y, z, vx, vy, vz, f[0], f[1], f[2], hw + 0.10, u[0], u[1], u[2], ht + 0.10, r[0], r[1], r[2], op, 0.34, 1.6, back, mode);
     }
     // Coarse roaring tyre spray roostertail (sculpted, velocity-stretched, hugs road & rear wheel wake)
     if (qCoarse > 1e-4) {
@@ -1297,7 +1300,7 @@ class Particles {
     const n = Math.max(1, Math.round(2 * this._tierScale));
     const vx = (x1 - x0) * 15, vy = (y1 - y0) * 15, vz = (z1 - z0) * 15;
     const op = kind === 10 ? tot / n : Math.min(0.14, 0.03 + tot * 0.25);
-    this._e(kind, n, x1, y1 - 0.8, z1, vx, vy, vz, f[0], f[1], f[2], sl * 0.55, u[0], u[1], u[2], sy * 0.6, r[0], r[1], r[2], op, 0.95, kind === 10 ? 3.4 : 1.8, 1.2);
+    this._e(kind, n, x1, y1 - 0.8, z1, vx, vy, vz, f[0], f[1], f[2], sl * 0.55, u[0], u[1], u[2], sy * 0.6, r[0], r[1], r[2], op, 0.95, kind === 10 ? 1.6 : 1.8, 1.2);
   }
 
   setCars(list) { this.air.setCars(list); }

@@ -311,7 +311,7 @@ fn venueMaterial(bits: u32, uv: vec2f, lamps: bool) -> VenueMat {
   else if (m == ${SM.LAMP}) { if (lamps) { emis = tint * uv.x * mix(dusk, 1.0, step(0.5, uv.y)); } else { alb = vec3f(0.3); } }
   else if (m == ${SM.SIGN}) { alb = textureSampleLevel(signTex, lin, uv, 2.0).rgb * tint; emis = alb * dusk * 150.0; }
   else if (m == ${SM.BOARD}) { alb = textureSampleLevel(signTex, lin, uv, 2.0).rgb * tint * 0.95; }
-  else if (m == ${SM.LED}) { let lc = textureSampleLevel(signTex, lin, uv, 2.0).rgb * tint; alb = lc * 0.12; emis = lc * mix(4500.0, 900.0, dusk); }
+  else if (m == ${SM.LED}) { let lc = textureSampleLevel(signTex, lin, uv, 2.0).rgb * tint; alb = lc * select(0.85, 0.12, view.venue.x > 0.0); emis = lc * view.venue.x; }
   else if (m == ${SM.ASPHALT}) { alb = vec3f(0.07) * tint; }
   else if (m == ${SM.CURTAIN}) { alb = vec3f(0.08); f0 = 0.04; emis = vec3f(0.09, 0.07, 0.05) * mix(30.0, 370.0, dusk); }
   else if (m == ${SM.SOFFIT}) { alb = tint * 0.9; emis = vec3f(mix(8.4, 0.6, dusk)); }

@@ -137,6 +137,7 @@ class Renderer {
     this.debugMode = 0;
     this.wetness = 0;           // water on the track: 0 dry, about 0.55 damp with a dry line, 0.85 wet through
     this.rain = 0;              // rain falling now, 0..1 (drops ring the standing water; the streaks are drawn by rain.js)
+    this.flash = [0, 0];        // lightning (lightning.js): illuminance the lit cloud deck puts on the ground (lux), its bearing
     this.exposure = 1 / 9000;
     this.preExp = 0;            // what the HDR targets are scaled by (render(): pre-exposure, common.js hdr3)
     this.exposureBias = 1.0;
@@ -164,6 +165,7 @@ class Renderer {
     this.lights = new Lights();
     this.lightsVersion = -1;
     this.camLit = 1;
+    this.boardLights = true;          // the LED advertising boards lit (settings: boardLights)
     this.ssao = new SSAO();
     this.ssr = new SSR();
     this.gi = new GI();
@@ -320,9 +322,12 @@ class Renderer {
     outW = Math.max(8, outW | 0); outH = Math.max(8, outH | 0);
     const w = Math.max(8, Math.round(outW * this.renderScale)), h = Math.max(8, Math.round(outH * this.renderScale));
     if (w === this.width && h === this.height && outW === this.outW && outH === this.outH) return;
+    // A new render scale at the same display size (Auto's resolution steps, main.js) is no camera cut: the camera's
+    // motion holds across it, and last frame's lit surfaces go on to the reflections, resampled (ssr.js carryLit).
+    const oldLit = this.targets && outW === this.outW && outH === this.outH ? this.targets.lit : null;
     this.outW = outW; this.outH = outH;
     this.width = w; this.height = h;
-    if (this.targets) for (const t of Object.values(this.targets)) t.destroy();
+    if (this.targets) for (const t of Object.values(this.targets)) if (t !== oldLit) t.destroy();
     const g = GBUFFER_FORMATS.map((f, i) => texture('g' + i, f, w, h));
     const T = this.targets = { g0: g[0], g1: g[1], g2: g[2], g3: g[3], depth: texture('depth', DEPTH_FORMAT, w, h), hdr: texture('hdr', HDR_FORMAT, w, h), lit: texture('lit', HDR_FORMAT, w, h) };
     this.gViews = g.map((t) => t.createView());
@@ -346,9 +351,10 @@ class Renderer {
     // transparents)
     this._rayBudget();
     this.ssr.resize(w, h, this.main.ubo, this.depthView, this.gViews[1], this.gViews[2], this.gViews[3], this.litView, this.post.velHistViews);
+    if (oldLit) this.ssr.carryLit(oldLit);
     this.gi.resize(w, h, this.main.ubo, this.depthView, this.gViews[1], this.gViews[2], this.gViews[3], this.post.velHistViews);
     this._bindLighting();
-    this.main.first = true;
+    if (!oldLit) this.main.first = true;
     this.resetHistory = true;
   }
 
@@ -498,7 +504,8 @@ class Renderer {
     // camera cut (teleport, camera change, new subject): no reprojection across it, no blur streaks from it
     const W = view.world, mv = Math.hypot(camWorld[12] - W[12], camWorld[13] - W[13], camWorld[14] - W[14]);
     const turn = camWorld[8] * W[8] + camWorld[9] * W[9] + camWorld[10] * W[10];
-    if (!view.first && (mv > Math.max(12, 160 * dt) || turn < 0.82)) { view.first = true; this.resetHistory = true; }
+    const cut = view.first || mv > Math.max(12, 160 * dt) || turn < 0.82;
+    if (cut && !view.first) { view.first = true; this.resetHistory = true; }
     view.set(camWorld, this._proj, jx, jy, this.width, this.height, this.near);
     // level-of-detail scale: how large a metre looks on screen relative to 1080 lines at a 55 degree field of view
     this.lodScale = clamp((this.height / 1080) * Math.tan(27.5 * DEG) / Math.tan(this.fovY / 2) * this.lodBias, 0.45, 5);
@@ -509,6 +516,7 @@ class Renderer {
     // temporal passes compare them with this frame's after rescaling (or a whole wet road reads as disoccluded)
     vd[V.prevDt] = this._prevDt || Math.max(dt, 1e-4); this._prevDt = Math.max(dt, 1e-4);
     vd[V.prevDt + 1] = this.flag || 0;      // the marshal posts' light panels (static.js SM.LAMP): 0 green, 1 yellow
+    vd[V.prevDt + 2] = this.flash[0]; vd[V.prevDt + 3] = this.flash[1];
 
     let enc = d.createCommandEncoder();
     this._prof = null;
@@ -551,6 +559,11 @@ class Renderer {
     vd.set(this.sunDir, V.sunDir); vd[V.sunDir + 3] = sunUp ? 1 : 0;
     vd[V.sunColor] = sunC[0] * (1 - over); vd[V.sunColor + 1] = sunC[1] * (1 - over); vd[V.sunColor + 2] = sunC[2] * (1 - over); vd[V.sunColor + 3] = this.exposure;
     vd.set(this.fog, V.fog); vd[V.fog + 3] = sy; vd[V.pad + 1] = this.moonlit ? 1 : 0;
+    // The LED boards' light at full white. Their sensors drive outdoor LED to match the day: about 2500 nits in sun
+    // (it was 4500 whatever the light, so the boards outshone an overcast sky and glared through rain and dusk), half
+    // that under a closed overcast, and down to 350 once the sun is low; none when switched off (static.js).
+    const dk = saturate((0.11 - sy) / 0.095), dusk = dk * dk * (3 - 2 * dk);
+    vd[V.venue] = this.boardLights ? (2500 - 2150 * dusk) * (1 - 0.5 * over * (1 - dusk)) : 0;
     this.wind[3] = this.time * 0.21;
     vd.set(this.wind, V.wind);
     vd[V.outSize] = this.outW; vd[V.outSize + 1] = this.outH; vd[V.outSize + 2] = 1 / this.outW; vd[V.outSize + 3] = 1 / this.outH;
@@ -647,13 +660,15 @@ class Renderer {
     if (this._hasDdgiSun && S0[0] * this.sunDir[0] + S0[1] * this.sunDir[1] + S0[2] * this.sunDir[2] < 0.99985) this.ddgi.replaceAll();
     S0[0] = this.sunDir[0]; S0[1] = this.sunDir[1]; S0[2] = this.sunDir[2]; this._hasDdgiSun = true;
     const latest = 1 - this.post.flip;
-    this.ssr.run(enc, latest, this.resetHistory);
+    this.ssr.run(enc, latest, this.resetHistory, cut);
     const traced = this.rtgi && this.gi.raw && this.ssr.runGI(enc, latest, this.gi.raw);
     // Low, Medium and High: this frame's band of probes, then the probe light at every pixel (gi.run)
     if (this.ddgiReset) { this.ddgi.reset(enc); this.ddgiReset = false; }
     this.ddgi.update(enc, view.pos);
     this.gi.run(enc, this.resetHistory, traced, latest);
     this.clouds.run(enc);
+    // (the particles splat their spray, smoke and dust into the grid the volumetric light lights: particles.js volume)
+    if (this.onBeforeVolume) this.onBeforeVolume(enc, this);
     this.vol.run(enc);
     // (the lighting pass also starts FSR's masks: the composition share of moving reflections, lighting.js)
     drawFullscreen(enc, this.lighting.pipeline, [this.litView, this.masksView], [this.lightGroup.lit], 'lighting', [0, 0, 0, 1]);

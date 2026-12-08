@@ -477,9 +477,9 @@ fn standSeat(u: f32, tint: vec3f) -> vec3f {
     s.albedo = c; s.roughness = 0.3 + 0.2 * nzw.b;
   } else if (m == ${SM.LED}) {
     // LED display (perimeter boards and fascia ribbons of a circuit refurbished for the 2030s): the artwork is
-    // light, not paint, behind a matt black louvred face. About 4500 nits at full white as outdoor perimeter LED is
-    // driven by day (dimmed to a fifth at dusk by its light sensor), so it keeps its colour in shade and reads a
-    // little below sunlit paint at noon.
+    // light, not paint, behind a matt black louvred face, driven by the boards' light sensors (view.venue.x:
+    // renderer.js). Switched off in the settings, the boards show their artwork as printed panels, lit only by the
+    // scene.
     // Close up the 10 mm grid of diodes shows; once a pixel covers several, it is their average.
     let signC = textureSampleGrad(signTex, sampAniso, uv, gx, gy).rgb * tint;
     let q = vec2f(dot(in.world, sideVec(N)), in.world.y) / 0.01;
@@ -490,8 +490,10 @@ fn standSeat(u: f32, tint: vec3f) -> vec3f {
     // (the albedo carries the colour of the light; black artwork pixels stay dark matt louvres with zero emission)
     let art = max(signC, vec3f(0.0));
     let lit = smoothstep(0.004, 0.018, max(art.r, max(art.g, art.b)));
-    s.albedo = max(art * 0.12, vec3f(0.004)); s.roughness = 0.62;
-    s.emissive = mix(4500.0, 900.0, dusk) / 0.12 * (fill / 0.52) * lit;
+    if (view.venue.x > 0.0) {
+      s.albedo = max(art * 0.12, vec3f(0.004)); s.roughness = 0.62;
+      s.emissive = view.venue.x / 0.12 * (fill / 0.52) * lit;
+    } else { s.albedo = max(art * 0.85, vec3f(0.02)); s.roughness = 0.5; }
     s.N = N;
   } else if (m == ${SM.BELT}) {
     let nz = noiseGrad(uv, gx, gy, vec2f(37.0));

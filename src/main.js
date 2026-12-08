@@ -33,6 +33,8 @@ import { createUI, fmtLap, AID_KEYS, ASSIST_KEYS, assistsOf } from './ui/ui.js';
 import { GameAudio } from './audio/audio.js';
 import { steerLevel } from './sim/aids.js';
 import { WEATHER_GRIP } from './sim/params.js';
+import { Weather } from './sim/weather.js';
+import { Lightning } from './render/lightning.js';
 
 const canvas = document.getElementById('gfx');
 const diag = document.getElementById('diag');
@@ -122,23 +124,55 @@ const CLIMATE = {
 };
 const climateOf = (id) => CLIMATE[id] || (id === 'nordschleife' || id === 'nurburgring24h' ? CLIMATE.eifel : CLIMATE.arvenne);
 const CLEAR_HAZE = 0.000035;
-// (by default the running session's weather: a hotlap is always clear, whatever the setting)
+const SKIES = [WEATHER.clear, WEATHER.drying, WEATHER.rain];       // a weather state's cloud 0, 0.5 and 1 (sim/weather.js)
+const wxNow = {}, wxGenus = [0, 0, 0, 0], wxStrikes = [];
+// The session's weather (by default: a hotlap is always clear, whatever the setting). Weather that moves (storm,
+// changeable) is the race's own timeline (sim/weather.js), which weatherFrame() follows from then on.
 function applyWeather(weather = app.weather ?? app.ui.settings.weather) {
-  const W = WEATHER[weather] || WEATHER.clear, r = app.renderer;
+  const race = app.game?.race;
+  app.wx = race && race.weather.kind === weather ? race.weather : new Weather(weather);
+  app.wxT = null;
+  app.lightning?.clear();
+  applySky(app.wx.sample(race ? race.time : 0, wxNow), weather);
+}
+// The sky, the air and the track for a weather state: the presets above at cloud 0, 0.5 and 1 and blends between (the
+// still settings land on their own preset exactly), the rain's rate and the water on the track as they are.
+function applySky(st, kind) {
+  const r = app.renderer;
   if (!r) return;
-  r.wetness = W.wet; r.rain = W.rain;
-  r.clouds.overcast = W.overcast; r.clouds.shadowStrength = W.shade;
+  const k = clamp(st.cloud, 0, 1) * 2, i = Math.min(Math.floor(k), 1), f = k - i, A = SKIES[i], B = SKIES[i + 1];
+  const mix = (a, b) => a + (b - a) * f;
+  r.wetness = st.water; r.rain = st.rain;
+  r.clouds.overcast = mix(A.overcast, B.overcast); r.clouds.shadowStrength = mix(A.shade, B.shade);
   // cloud heights for this circuit, as world y
-  const C = climateOf(app.world ? app.world.def.id : 'arvenne'), k = weather === 'rain' ? 2 : weather === 'drying' ? 1 : 0;
-  const zero = C.zero ?? (app.track ? app.track.datum : 0);
-  r.clouds.coverage = W.cover + C.cover; r.clouds.cirrus = Math.min(W.cirrus * C.cirrus, 1);
-  r.clouds.genus = W.genus.map((g, i) => Math.min(g * C.genus[i], 1));
-  r.clouds.base = C.base[k] - zero; r.clouds.top = C.top[k] - zero; r.clouds.mid = C.mid - zero; r.clouds.high = C.high - zero;
-  r.fog[0] = CLEAR_HAZE * W.mist;
-  r.vol.setWeather(weather);
-  r.exposureBias = W.expose;
-  if (app.rainFx) app.rainFx.amount = W.rain;
-  if (app.game) app.game.wet = W.wet;
+  const C = climateOf(app.world ? app.world.def.id : 'arvenne'), zero = C.zero ?? (app.track ? app.track.datum : 0);
+  r.clouds.coverage = mix(A.cover, B.cover) + C.cover; r.clouds.cirrus = Math.min(mix(A.cirrus, B.cirrus) * C.cirrus, 1);
+  for (let j = 0; j < 4; j++) wxGenus[j] = Math.min(mix(A.genus[j], B.genus[j]) * C.genus[j], 1);
+  r.clouds.genus = wxGenus;
+  r.clouds.base = mix(C.base[i], C.base[i + 1]) - zero; r.clouds.top = mix(C.top[i], C.top[i + 1]) - zero;
+  r.clouds.mid = C.mid - zero; r.clouds.high = C.high - zero;
+  // (a downpour thickens the air well past the steady rain's: visibility falls toward a kilometre at 30 mm/h)
+  r.fog[0] = CLEAR_HAZE * mix(A.mist, B.mist) * (1 + 0.04 * Math.max(st.rate - 10, 0));
+  r.vol.setWeather(st.rate > 0.3 ? 'rain' : st.water > 0.25 || kind === 'drying' ? 'drying' : 'clear');
+  r.exposureBias = mix(A.expose, B.expose);
+  if (app.rainFx) { app.rainFx.amount = Math.pow(st.rain, 0.7); app.rainFx.rate = st.rate; }
+  if (app.game) app.game.wet = st.water;
+}
+// Weather that moves, once a frame: the race's clock sets the sky, and the lightning that struck since the last frame
+// flashes (and, a distance's worth of seconds later, thunders). A clock wound back (a flashback) strikes nothing.
+function weatherFrame(race) {
+  const wx = app.wx;
+  if (!wx || !wx.dynamic || !race || race.weather !== wx) return;
+  const t = race.time;
+  applySky(wx.sample(t, wxNow), wx.kind);
+  if (app.wxT !== null && t > app.wxT && t - app.wxT < 1) {
+    const cam = app.game.camera.world;
+    for (const s of wx.strikesBetween(app.wxT, t, wxStrikes)) {
+      app.lightning.strike(s, [cam[12], cam[13], cam[14]], app.renderer.clouds.base);
+      app.audio?.thunder(s.dist, s.az, cam, s.ground);
+    }
+  }
+  app.wxT = t;
 }
 function applyTier(tier) {
   if (app.renderer) {
@@ -147,6 +181,7 @@ function applyTier(tier) {
     app.renderer.setLightQuality(tier);                // reflections, occlusion, bounce light, shadow detail
     const post = app.renderer.post;
     post.motionBlur = !!app.ui.settings.motionBlur && tier !== 'low';
+    app.renderer.boardLights = app.ui.settings.boardLights !== false;
     post.lens = tier !== 'low';                        // flare ghosts and chromatic aberration
   }
   if (app.grass) { app.grass.density = tier === 'low' ? 0 : tier === 'medium' ? 0.6 : 1; app.grass.setQuality(tier); }
@@ -362,11 +397,13 @@ function feedAudio(dt) {
   e.wallL = tr.wall[0][ti] - fc.d; e.wallR = tr.wall[1][ti] + fc.d;
   e.reflL = AUDIO_REFL[tL] ?? 0.5; e.reflR = AUDIO_REFL[tR] ?? 0.5; e.postsL = tL === 0; e.postsR = tR === 0;
   e.s = s; e.trackLen = L;
+  e.rain = wxNow.rate ? wxNow.rate / 10 : 0; e.wet = app.renderer.wetness;
+  li.roof = li.interior > 0.5 && app.behindGlass;
   au.update(dt, audioSnap);
 }
 
 // ---- game flow ----------------------------------------------------------------------------------------------------
-const QUALITY_KEYS = new Set(['quality', 'renderScale', 'antiAlias', 'motionBlur', 'hdr']);
+const QUALITY_KEYS = new Set(['quality', 'renderScale', 'antiAlias', 'motionBlur', 'boardLights', 'hdr']);
 const STEER_KEYS = new Set(AID_KEYS);
 const ASSIST_SET = new Set(ASSIST_KEYS);
 
@@ -699,6 +736,7 @@ function frame(dt) {
   const g = app.game;
   const polled = app._polled; app._polled = false;
   app.renderer.simDt = dt;                            // game time this frame: 0 while a race is paused (cars.js wipers)
+  app.lightning.update(dt, app.renderer, wxNow.rate || 0);   // (the flashes of strikes before this frame's)
   if (g && g.race) {
     // the road lays its rubber along the race's racing line (built with the race; once per line)
     const line = g.race.line, t = g.race.track;
@@ -715,6 +753,7 @@ function frame(dt) {
     const extInp = polled ? (app._pollHud && app.ui.screen === 'hud' && !g.paused && g.race.player ? app.input.state : null) : undefined;
     app.online.update(dt);              // (a network race: the other cars and the race clock, before the step)
     g.update(dt, extInp);
+    weatherFrame(g.race);
     if (g.paused) { app.fx.update(0); app.renderer.simDt = 0; }   // (a paused race freezes its spray, sparks, rain and wipers)
     const ui = app.ui;
     // Project the halo from the camera and car pose used for this render, then upload the wheel display.
@@ -729,17 +768,18 @@ function frame(dt) {
       // From the seat of a closed car the rain is on its windscreen (render/windscreen.js); from an open car's it is on
       // the helmet's visor, a lens of its own a few centimetres from the eye.
       const fi = app.cars.cabinCar ?? -1, glass = g.inCabin && app.cars.glassOf(fi, post.glass.frame);
+      app.behindGlass = !!glass;                       // (and the rain drums on its glass and roof: feedAudio)
       const spray = post.glass.sprayAhead(g.race, pl, app.renderer.wetness), ride = pl && !(g.camera.orbit > 0) ? pl.speed : 0;
       post.glass.sky = app.renderer.atmo.cubeView;
       const fxDt = app.renderer.simDt;                 // (and the water on the lens, visor and glass)
       post.lensWater.set(glass ? 0 : app.rainFx.amount, ride, fxDt, g.inCabin ? 'visor' : 'lens', glass ? 'glass' : g.camera.view, spray);
-      post.glass.set(glass ? post.glass.frame : null, app.rainFx.amount, pl ? pl.speed : 0, fxDt, glass ? app.cars.modelIndex[fi] + ':' + fi : '', app.renderer.time + dt, fi, spray);
+      post.glass.set(glass ? post.glass.frame : null, app.rainFx.amount, pl ? pl.speed : 0, fxDt, glass ? app.cars.modelIndex[fi] + ':' + fi : '', app.renderer.time + dt, fi, spray, g.race.cars[fi]?.accel);
       app.renderer.render(g.camera.world, dt);
       return;
     }
   }
   // (the free camera and the capture sheets have no lens out in the rain)
-  app.renderer.post.glass.set(null); app.renderer.post.lensWater.set(0);
+  app.renderer.post.glass.set(null); app.renderer.post.lensWater.set(0); app.behindGlass = false;
   updateCamera();
   app.renderer.fovY = (app.fovOverride || 55) * DEG;
   app.renderer.render(app.cam.world, dt);
@@ -833,7 +873,7 @@ async function initDrivers() {
 }
 
 function hasTransparentDraws() {
-  return app.rainFx.amount > 0 || app.fx.live || app.cars.hasGlazing();
+  return app.rainFx.amount > 0 || app.fx.live || app.cars.hasGlazing() || app.lightning.hasWork;
 }
 
 async function boot() {
@@ -863,15 +903,17 @@ async function boot() {
     ui.setLoading(0.03, 'Waking the GPU', circuitById(id).name);
     app.fx = new Particles();
     app.rainFx = new Rain();
+    app.lightning = new Lightning();
     // The car models are wanted only once the circuit is built: the RB17 builds in a worker meanwhile
     // (world/cars/rb17worker.js). Their GPU objects are made after the circuit, outside its allocation scope (gpu.scope).
     const modelsReady = loadCarModels();
     modelsReady.catch(() => {});                     // (reported where it is awaited, below)
-    await Promise.all([initRenderer(mark), initDrivers(), app.fx.init(), app.rainFx.init()]);
+    await Promise.all([initRenderer(mark), initDrivers(), app.fx.init(), app.rainFx.init(), app.lightning.init()]);
     app.renderer.onGlassPrepass = (enc, r, view) => {
       const carIdx = !app.freeCam && app.cars.interior >= 0 ? app.cars.interior : -1;
       r.post.glass.renderGlassPrepass?.(enc, app.cars, view, carIdx, r.depthView);
     };
+    app.renderer.onBeforeVolume = (enc, r) => app.fx.volume(enc, r);
     app.renderer.onBeforeTransparent = (enc, r) => {
       app.cars.cabinOf(app.cars.cabinCar ?? -1, app.rainFx.cabin);
       app.fx.compute(enc, r, app.rainFx);
@@ -879,6 +921,7 @@ async function boot() {
     app.renderer.onTransparent = (pass, r) => {
       app.cars.drawGlazing(pass, r);
       app.rainFx.draw(pass, r);
+      app.lightning.draw(pass, r);
       app.fx.draw(pass, r);
     };
     app.renderer.onTransparent.hasWork = hasTransparentDraws;

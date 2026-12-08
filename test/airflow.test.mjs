@@ -1,11 +1,11 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { gpu } from '../src/gpu/device.js';
-import { AirFlow } from '../src/render/airflow.js';
+import { AirFlow, GROUND_CELLS } from '../src/render/airflow.js';
 
-// The ground map (airflow.js _ground) is a 64 x 64 torus of 2 m cells around the camera. A mock device copies its
+// The ground map (airflow.js _ground) is a torus of 2 m cells around the camera (GROUND_CELLS a side). A mock device copies its
 // writeTexture calls into a CPU texture; a synthetic track encodes its own id and each cell's coordinates.
-const GN = 64, GH = 2;
+const GN = GROUND_CELLS, GH = 2;
 
 function mockGround(t) {
   const prev = gpu.device, tex = new Float32Array(GN * GN * 2);

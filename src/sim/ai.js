@@ -95,8 +95,9 @@ class AIDriver {
 
   // The speed profile of a late-braking push (built once: Race builds it with the field, so no AI tick pays for it).
   lateProfile() {
-    return this._late ||= this.line.makeProfile({ grip: this.gripK, brake: this.brakeK * (1.03 + 0.09 * this.traits.lateBrake) });
+    return this._late ||= this.line.makeProfile({ grip: this.gripK, brake: this.lateBrakeK });
   }
+  get lateBrakeK() { return this.brakeK * (1.03 + 0.09 * this.traits.lateBrake); }
 
   // Lateral target (m from the centreline) at track distance sq, inside lane and track limits.
   _targetD(sq, laneClamp = true) {

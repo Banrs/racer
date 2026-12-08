@@ -28,8 +28,11 @@ function paramLayout() {
     RIVALS: 51, RIVAL_STRIDE: 13, RIVAL_COUNT: 10,
     R_GAIN: 0, R_RPM: 1, R_THROTTLE: 2, R_PAN: 3, R_DIST: 4, R_DDOT: 5, R_LOWPASS: 6, R_SEND: 7, R_WHOOSH: 8,
     R_REAR: 9, R_CUT: 10, R_CYLINDERS: 11, R_ID: 12,
-    COUNT: 181,
-    EV_UI: 1, EV_IMPACT: 2, EV_BACKFIRE: 3, EV_SHIFT: 4, EV_SCRAPE: 5,
+    RAIN: 181,                    // rain falling, as a share of 10 mm/h (a storm's downpour: 2 to 3)
+    WET: 182,                     // water on the track 0..1
+    ROOF: 183,                    // 1 when the in-car view is behind a closed cockpit's glass, 0 an open cockpit
+    COUNT: 184,
+    EV_UI: 1, EV_IMPACT: 2, EV_BACKFIRE: 3, EV_SHIFT: 4, EV_SCRAPE: 5, EV_THUNDER: 6,
   };
 }
 
@@ -65,6 +68,7 @@ function createKernel(sampleRate) {
   K[L.LIVE] = kc(0.045); K[L.RUN] = kc(0.12); K[L.RPM_IDLE] = K[L.RPM_MAX] = 1;
   K[L.TURBO_SPOOL] = kc(0.035);
   K[L.WALL_L] = K[L.WALL_R] = kc(0.05); K[L.REFL_L] = K[L.REFL_R] = K[L.POSTS_L] = K[L.POSTS_R] = kc(0.1);
+  K[L.RAIN] = K[L.WET] = kc(0.6); K[L.ROOF] = kc(0.12);
   const rId = new Float64Array(NR).fill(-1);
   for (let v = 0; v < NR; v++) {
     const o = RIV0 + v * RS;
@@ -152,6 +156,47 @@ function createKernel(sampleRate) {
   const buC = ks(105);
   let brG = 0, brC = 0.2, brLo = 0, brBd = 0, abG = 0, abLo = 0, abBd = 0, acG = 0, acPh = 0, acInc = 0;
   const abC = svf(320);
+
+  // ------------------------------------------------------------------ rain and thunder
+  // The rain around the listener: a hiss of drops on the ground and the trees (a band of noise), and drops striking
+  // what is close (the car's glass and roof from the cabin, the helmet, the camera's housing): a Poisson train of
+  // impulses, each ringing one of a few resonances of what it hit (a glass or carbon panel's lower modes in a cabin,
+  // small hard surfaces' high ones outside), panned left or right. The cabin hears the rain's hiss through its shell.
+  // Wet tyres hiss as the tread throws the water out, and the spray drums on the floor and in the wheel arches.
+  let rnOn = false, rhC = 0.3, rhQ = 1, rhG = 0, rhLoL = 0, rhBdL = 0, rhLoR = 0, rhBdR = 0, rtP = 0, rtG = 0;
+  const rtC = new Float64Array(3), rtQ = new Float64Array(3), rtLo = new Float64Array(6), rtBd = new Float64Array(6);
+  const RAIN_CAB = [480, 1150, 2500], RAIN_OUT = [2100, 4100, 6900];      // Hz: what the drops ring
+  let wtG = 0, wtC = 0.3, wtLo = 0, wtBd = 0, wtLG = 0, wtLp = 0, wtLp2 = 0;
+  const wtLC = ks(320);
+  // Thunder (EV_THUNDER): the sound of a strike d metres off arrives d / 340 s after its flash. The channel is a few
+  // kilometres of tortuous path, each stretch of it at its own distance, so what arrives is not a bang but a roll as
+  // long as the spread of those distances, in swells (the channel's kinks toward the listener); the air takes the high
+  // frequencies over distance, so a far strike is a low rumble and a near one opens with a ripping crack. A few voices.
+  const TV = 4, TB = 6;
+  const tvWait = new Float64Array(TV), tvT = new Float64Array(TV), tvOn = new Uint8Array(TV), tvC = new Float64Array(TV), tvG = new Float64Array(TV);
+  const tvGL = new Float64Array(TV), tvGR = new Float64Array(TV), tvLp1 = new Float64Array(TV), tvLp2 = new Float64Array(TV), tvLp3 = new Float64Array(TV);
+  const tvEnv = new Float64Array(TV), tvCr = new Float64Array(TV), tvCrD = new Float64Array(TV), tvHp = new Float64Array(TV), tvDur = new Float64Array(TV);
+  const tbT = new Float64Array(TV * TB), tbA = new Float64Array(TV * TB), tbD = new Float64Array(TV * TB);
+  let tvN = 0;
+  function thunder(dist, pan, ground) {
+    let k = 0;
+    for (let i = 0; i < TV; i++) { if (!tvOn[i]) { k = i; break; } if (tvG[i] < tvG[k]) k = i; }
+    if (!tvOn[k]) tvN++;
+    const d = clamp(dist, 200, 20000);
+    tvOn[k] = 1; tvWait[k] = d / C_AIR; tvT[k] = 0; tvEnv[k] = 0; tvLp1[k] = tvLp2[k] = tvLp3[k] = tvHp[k] = 0;
+    tvG[k] = Math.min(0.5, 380 / d) * (ground ? 1 : 0.6);
+    tvC[k] = ks(70 + 1900 * Math.exp(-d / 1400));
+    const dur = tvDur[k] = 1.6 + d / 1600 + 1.5 * rnd();
+    for (let b = 0; b < TB; b++) {
+      const o = k * TB + b;
+      tbT[o] = b === 0 ? 0 : dur * (0.08 + 0.7 * rnd() * rnd());
+      tbA[o] = b === 0 ? 1 : 0.25 + 0.75 * rnd();
+      tbD[o] = 0.25 + dur * (0.15 + 0.25 * rnd());
+    }
+    tvCr[k] = ground && d < 2500 ? 0.9 * Math.exp(-d / 800) : 0; tvCrD[k] = Math.exp(-1 / (0.09 * sr));
+    const a = panAng(pan * 0.85);
+    tvGL[k] = Math.cos(a) * 1.2; tvGR[k] = Math.sin(a) * 1.2;
+  }
 
   // ------------------------------------------------------------------ ambience
   let amC = 0.1, amG = 0, amLoL = 0, amBdL = 0, amLoR = 0, amBdR = 0, gustPh = 0;
@@ -394,6 +439,21 @@ function createKernel(sampleRate) {
     if ((buT -= dtc) <= 0) { buT = 0.133 + 0.24 * rnd(); buModT = rnd(); }
     buMod += (buModT - buMod) * kBuMod;
     buG = vFx * 3.2 * dr * Math.min(1, v / 50) * (0.3 + 0.7 * buMod);
+
+    // ---- rain, wet tyres
+    const rain = clamp(S[L.RAIN], 0, 4), wet = clamp(S[L.WET], 0, 1), cab = interior * clamp(S[L.ROOF], 0, 1), helm = interior - cab;
+    rnOn = rain > 0.01 || wet * v > 0.3;
+    rhG = vAmb * 0.05 * Math.sqrt(rain) * (chase + 0.45 * helm + 0.22 * cab);
+    rhC = svf(3600 - 2500 * cab); rhQ = 1.1;
+    // drops striking near: from a cabin, on the windscreen and the roof (more of them at speed: the glass sweeps the
+    // air's drops up), elsewhere the lens housing or the helmet
+    rtP = Math.min(0.45, rain * (cab * 700 * (1 + v / 22) + helm * 500 * (1 + v / 30) + chase * 900) * isr);
+    rtG = vFx * (0.1 * cab + 0.035 * helm + 0.022 * chase) / Math.sqrt(1 + rtP * sr / 1500);
+    const fr = cab > 0.5 ? RAIN_CAB : RAIN_OUT, qq = cab > 0.5 ? 0.16 : 0.32;
+    for (i = 0; i < 3; i++) { rtC[i] = svf(fr[i] * (0.97 + 0.06 * rnd())); rtQ[i] = qq; }
+    const wv = Math.pow(Math.min(1.3, v / 70), 1.5) * wet;
+    wtG = vFx * 0.4 * wv * tyreW; wtC = svf(1500 + 28 * Math.min(v, 90)); wtLG = vFx * 0.9 * wv * (0.4 + 0.6 * interior);
+    roG *= 1 - 0.45 * wet; roGL *= 1 - 0.45 * wet;
 
     // ---- ambience: conifer wind, grandstand murmur, distant PA, evening birds and crickets
     const ev = S[L.EVENING], crowd = S[L.CROWD];
@@ -1013,6 +1073,71 @@ function createKernel(sampleRate) {
     erW = w; erD[0] = dL; erD[1] = dR; erD[2] = dX; erLpL = lL; erLpR = lR; erLpX = lX; postPhL = pL; postPhR = pR;
   }
 
+  function rainBlock(m) {
+    let sd = seed, hlL = rhLoL, hbL = rhBdL, hlR = rhLoR, hbR = rhBdR, wlo = wtLo, wbd = wtBd, wl1 = wtLp, wl2 = wtLp2;
+    const hc = rhC, hq = rhQ, hg = rhG, tp = rtP, tg = rtG, wc = wtC, wg = wtG, wlg = wtLG, wlc = wtLC;
+    const c0 = rtC[0], c1 = rtC[1], c2 = rtC[2], q0 = rtQ[0], q1 = rtQ[1], q2 = rtQ[2];
+    let l0 = rtLo[0], l1 = rtLo[1], l2 = rtLo[2], l3 = rtLo[3], l4 = rtLo[4], l5 = rtLo[5];
+    let b0 = rtBd[0], b1 = rtBd[1], b2 = rtBd[2], b3 = rtBd[3], b4 = rtBd[4], b5 = rtBd[5];
+    for (let i = 0; i < m; i++) {
+      sd = (Math.imul(sd, 1664525) + 1013904223) | 0; const n1 = sd * NZ;
+      sd = (Math.imul(sd, 1664525) + 1013904223) | 0; const n2 = sd * NZ;
+      sd = (Math.imul(sd, 1664525) + 1013904223) | 0; const u = (sd >>> 0) * U01;
+      hlL += hc * hbL; hbL += hc * (n1 - hlL - hq * hbL);
+      hlR += hc * hbR; hbR += hc * (n2 - hlR - hq * hbR);
+      // a drop strikes: its size (most small, a few large) into one resonance on one side
+      let x0 = 0, x1 = 0, x2 = 0, x3 = 0, x4 = 0, x5 = 0;
+      if (u < tp) {
+        sd = (Math.imul(sd, 1664525) + 1013904223) | 0; const u2 = (sd >>> 0) * U01;
+        // (an impulse a / c into a band rings at about a)
+        const a = (u2 < 0.08 ? 3 : 1) * (0.3 + u / tp) * tg, band = ((u2 * 6) | 0) % 3;
+        if (u2 * 37 % 1 < 0.5) { if (band === 0) x0 = a / c0; else if (band === 1) x1 = a / c1; else x2 = a / c2; }
+        else if (band === 0) x3 = a / c0; else if (band === 1) x4 = a / c1; else x5 = a / c2;
+      }
+      l0 += c0 * b0; b0 += c0 * (x0 - l0 - q0 * b0); l1 += c1 * b1; b1 += c1 * (x1 - l1 - q1 * b1); l2 += c2 * b2; b2 += c2 * (x2 - l2 - q2 * b2);
+      l3 += c0 * b3; b3 += c0 * (x3 - l3 - q0 * b3); l4 += c1 * b4; b4 += c1 * (x4 - l4 - q1 * b4); l5 += c2 * b5; b5 += c2 * (x5 - l5 - q2 * b5);
+      const tL = b0 + b1 + b2, tR = b3 + b4 + b5;
+      // wet tyres: the tread's hiss, and the spray drumming low in the arches and on the floor
+      wlo += wc * wbd; wbd += wc * ((n1 + n2) * 0.7 - wlo - 1.2 * wbd);
+      wl1 += (n2 - wl1) * wlc; wl2 += (wl1 - wl2) * wlc;
+      const w = wbd * wg + wl2 * wlg * 3;
+      const sl = hbL * hg + tL + w, sr = hbR * hg + tR + w;
+      mL[i] += sl; mR[i] += sr; mS[i] += (hbL + hbR) * hg * 0.3 + w * 0.15;
+    }
+    seed = sd; rhLoL = hlL; rhBdL = hbL; rhLoR = hlR; rhBdR = hbR; wtLo = wlo; wtBd = wbd; wtLp = wl1; wtLp2 = wl2;
+    rtLo[0] = l0; rtLo[1] = l1; rtLo[2] = l2; rtLo[3] = l3; rtLo[4] = l4; rtLo[5] = l5;
+    rtBd[0] = b0; rtBd[1] = b1; rtBd[2] = b2; rtBd[3] = b3; rtBd[4] = b4; rtBd[5] = b5;
+  }
+
+  // one thunder voice: low-passed noise under the swells' envelope (worked out per block), and a near strike's crack
+  function thunderBlock(k, m) {
+    let i = 0;
+    if (tvWait[k] > 0) { tvWait[k] -= m * isr; if (tvWait[k] > 0) return; i = Math.min(m - 1, Math.max(0, (-tvWait[k] * sr) | 0)); }
+    const t = tvT[k], o = k * TB;
+    let target = 0;
+    for (let b = 0; b < TB; b++) {
+      const x = t - tbT[o + b];
+      if (x > 0) target += tbA[o + b] * (1 - Math.exp(-x / 0.06)) * Math.exp(-x / tbD[o + b]);
+    }
+    target = Math.min(target, 1.4);
+    const cab = S[L.INTERIOR] * clamp(S[L.ROOF], 0, 1);
+    const g = tvG[k] * S[L.VOL_AMBIENCE] * (1 - 0.45 * cab), c = tvC[k] * (1 - 0.5 * cab), gL = tvGL[k] * g, gR = tvGR[k] * g;
+    let sd = seed, e = tvEnv[k], p1 = tvLp1[k], p2 = tvLp2[k], p3 = tvLp3[k], cr = tvCr[k], hp = tvHp[k];
+    const de = (target - e) / (m - i), crd = tvCrD[k], norm = 2.2 / Math.sqrt(c);
+    for (; i < m; i++) {
+      sd = (Math.imul(sd, 1664525) + 1013904223) | 0; const n = sd * NZ;
+      p1 += (n - p1) * c; p2 += (p1 - p2) * c; p3 += (p2 - p3) * c * 0.5;
+      e += de;
+      hp += (n - hp) * 0.25;
+      let s = (p2 * 0.7 + p3 * 1.6) * e * norm;
+      if (cr > 1e-4) { s += (n - hp) * cr * (1 - 0.6 * cab); cr *= crd; }
+      mL[i] += s * gL; mR[i] += s * gR; mS[i] += s * g * 0.5;
+    }
+    seed = sd; tvEnv[k] = e; tvLp1[k] = p1; tvLp2[k] = p2; tvLp3[k] = p3; tvCr[k] = cr; tvHp[k] = hp;
+    tvT[k] = t + m * isr;
+    if (tvT[k] > tvDur[k] + 3 && e < 1e-3) { tvOn[k] = 0; tvN--; }
+  }
+
   const softClip = (x) => {
     if (x > 0.855) { const u = (x - 0.855) * 10; return 0.855 + 0.065 * u / (1 + u); }
     if (x < -0.855) { const u = (-x - 0.855) * 10; return -0.855 - 0.065 * u / (1 + u); }
@@ -1080,6 +1205,8 @@ function createKernel(sampleRate) {
     if (gvG > 1e-4) gravelBlock(m);
     if (slipOn) slipBlock(m);
     if (crG > 1e-5) crowdBlock(m);
+    if (rnOn) rainBlock(m);
+    if (tvN > 0) for (let k = 0; k < TV; k++) if (tvOn[k]) thunderBlock(k, m);
     for (let r = 0; r < NR; r++) if (rOn[r]) rivalBlock(r, m);
     rDW = (rDW + m) & RDM;
     if (osN > 0) for (let k = 0; k < NS; k++) if (osAct[k]) shotBlock(k, m);
@@ -1096,12 +1223,14 @@ function createKernel(sampleRate) {
     },
     // one-shots: EV_UI (a = kind 1..8) · EV_IMPACT (a = strength, b = 0 wall | 1 car | 2 underbody, c = pan)
     // EV_BACKFIRE (a = strength) · EV_SHIFT (a = 1 up | 0 down) · EV_SCRAPE (a = strength, c = pan)
+    // EV_THUNDER (a = distance m, b = pan, c = 1 a strike to ground): heard a / 340 s later
     event(code, a, b, c) {
       if (code === L.EV_UI) ui(a | 0);
       else if (code === L.EV_IMPACT) impact(a, b | 0, c || 0);
       else if (code === L.EV_BACKFIRE) backfire(a);
       else if (code === L.EV_SHIFT) { const up = a > 0.5; shiftEvDir = up ? 1 : -1; shiftCutT = up ? 0.024 : 0.036; if (S[L.RUN] > 0.01) clunk(up); }
       else if (code === L.EV_SCRAPE) scrape(a, c || 0);
+      else if (code === L.EV_THUNDER) thunder(a, b || 0, c > 0.5);
     },
     process(outL, outR, n) {
       let i0 = 0;

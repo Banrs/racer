@@ -195,14 +195,14 @@ class Game {
     // the Start setting is kept per kind of field: a grid with an F1 car in it, or Le Mans cars only
     const start = opts.start ?? (this.carModels.some((m) => modelClass(m) === 'f1') ? opts.startF1 : opts.startLM);
     this.race = new Race({
-      track: this.track, laps: opts.laps ?? 3, carCount: n, playerSlot: slot, grip: opts.grip,
+      track: this.track, laps: opts.laps ?? 3, carCount: n, playerSlot: slot, grip: opts.grip, weather: opts.weather,
       models: this.carModels, start, flyingStart: opts.hotlap && !demo ? { distance: 1000 } : null,
       difficulty: opts.difficulty ?? 0.62, assists: { ...DEFAULT_ASSISTS, ...(opts.assists || {}) }, seed: opts.seed ?? 20261121,
       role: opts.role, humanSlots: opts.humans?.map((h) => h.slot), ghostHumans: opts.ghostHumans,
     });
     // what a race server needs to run the same race (server/room.mjs): the car models as physics metadata only
     const r = this.race;
-    this.raceOptions = { laps: r.laps, grip: r.grip, start: r.start, difficulty: r.difficulty,
+    this.raceOptions = { laps: r.laps, grip: r.grip, weather: r.weather.kind, start: r.start, difficulty: r.difficulty,
       models: this.carModels.map((m) => ({ id: m.id, class: m.class, dims: m.dims })) };
     this.entries.forEach((e, i) => {
       const mdl = this.carModels[i];
@@ -618,7 +618,6 @@ class Game {
       fo[0] = c.pos[0]; fo[1] = c.pos[1] - 0.3; fo[2] = c.pos[2]; fo[3] = c.fwd[0] / h; fo[4] = c.fwd[2] / h;
       fx.focus = fo;
     } else fx.focus = null;
-    const bx = focus >= 0 ? fx.focus[0] : cx, bz = focus >= 0 ? fx.focus[2] : cz;
     const airCars = this._airCars || (this._airCars = []);
     const airPool = this._airCarPool || (this._airCarPool = Array.from({ length: 24 }, () => ({ a: [0, 0, 0], f: null, u: null, r: null, v: null, width: 0, height: 0, rear: 0, front: 0, span: 0, wingH: 0, body: 0, df: 0, cd: 0 })));
     const mbuf = this._mediaBuf || (this._mediaBuf = [0, 0, 0, 0, 0]);
@@ -626,16 +625,25 @@ class Game {
     airCars.length = 0;
     const prev = this._fxPrev?.length === cars.length * 3 ? this._fxPrev : (this._fxPrev = Float32Array.from(cars.flatMap((c) => [c.pos[0], c.pos[1], c.pos[2]])));
     const diffAcc = this._diffAcc?.length === cars.length ? this._diffAcc : (this._diffAcc = new Float32Array(cars.length));
+    // Every car within 160 m of the camera throws its spray, smoke and dust in full (fewer puffs further off), and the
+    // nearest 20 within 150 m carry the wake that lifts and spreads it (airflow.js holds 20). (Only the cars within
+    // 28 m of the one the camera followed did, and the car 40 m ahead trailed a token haze from its centre.)
+    const dists = this._fxDist?.length === cars.length ? this._fxDist : (this._fxDist = new Float32Array(cars.length));
+    const order = this._fxOrder?.length === cars.length ? this._fxOrder : (this._fxOrder = Array.from(cars, (_, i) => i));
+    const inAir = this._fxInAir?.length === cars.length ? this._fxInAir : (this._fxInAir = new Uint8Array(cars.length));
+    for (let i = 0; i < cars.length; i++) { const p = cars[i].pos; dists[i] = Math.hypot(p[0] - cx, p[1] - cy, p[2] - cz); }
+    order.sort((a, b) => dists[a] - dists[b]);
+    for (let k = 0; k < order.length; k++) inAir[order[k]] = k < 20 && dists[order[k]] < 150 ? 1 : 0;
     for (let i = 0; i < cars.length; i++) {
-      const c = cars[i], p = c.pos, dist = Math.hypot(p[0] - cx, p[1] - cy, p[2] - cz);
+      const c = cars[i], p = c.pos, dist = dists[i];
       const px = prev[i * 3], py = prev[i * 3 + 1], pz = prev[i * 3 + 2];
       prev[i * 3] = p[0]; prev[i * 3 + 1] = p[1]; prev[i * 3 + 2] = p[2];
       if (dist > 300) continue;
-      const near = Math.abs(p[0] - bx) < 28 && Math.abs(p[2] - bz) < 28, lod = dist < 40 ? 1 : dist < 90 ? 0.5 : 0.25, v = c.vel, sp = c.speed;
+      const near = dist < 160, lod = dist < 40 ? 1 : dist < 90 ? 0.5 : 0.25, v = c.vel, sp = c.speed;
       const f = c.fwd, u = c.up, r = c.right, dm = this.carModels[i]?.dims || {}, P = c.p;
       const w2 = c.wheels[2], w3 = c.wheels[3];
       // the car in the air: its frame at the rear axle, size and aero (airflow.js)
-      if (near && airCars.length < 24) {
+      if (inAir[i] && airCars.length < 24) {
         const wb = dm.wheelbase || 3.4, len = dm.length || wb + 2, width = dm.width || 1.95, ht = Math.min(dm.height || 1, 1.1);
         const open = P.carClass === 'f1';
         const ac = airPool[airCars.length];
@@ -670,7 +678,8 @@ class Game {
           const Vd = tw * filmW * sp;
           const qf = 3 * Vd * F_FINE * at / D_FINE * dt, qc = 3 * Vd * F_COARSE * at / D_COARSE * dt;
           if (near) {
-            let s = this._spray[i * 4 + k] + (k < 2 ? 50 : 70) * lod * clamp(sp / 40, 0.2, 1) * dt;
+            // (a parcel every 20 cm of the car's travel at speed, so the drops' sheet in the volume is continuous)
+            let s = this._spray[i * 4 + k] + (k < 2 ? 150 : 210) * lod * clamp(sp / 40, 0.2, 1) * dt;
             const n = Math.floor(s); this._spray[i * 4 + k] = s - n;
             if (n) fx.tyreWater(w.cx, w.cy, w.cz, v[0], v[1], v[2], f, u, r, w.radius, tw, 0.3 * Vd * dt, n);
             mbuf[0] = qf; mbuf[1] = qc; mbuf[2] = 0; mbuf[3] = 0; mbuf[4] = 0;
@@ -730,9 +739,9 @@ class Game {
           fx.media(mx, my - lift, mz, v[0], v[1], v[2], f, u, r, half, lift + 0.25, 0.6, mbuf, 2 + Math.ceil(10 * lod), 2);
         } else qW += qf + 0.2 * qc;
       }
-      if (!near && dist < 140 && qW + qS + qL + qD > 0) {
+      if (!near && qW + qS + qL + qD > 0) {
         fbuf[0] = qW; fbuf[1] = qS; fbuf[2] = qL; fbuf[3] = qD;
-        fx.farSource(px, py + 1.5, pz, p[0], p[1] + 1.5, p[2], 2.5, 1.2, fbuf);
+        fx.farSource(px, py + 1.5, pz, p[0], p[1] + 1.5, p[2], 2.5, 1.2, fbuf, f, u, r);
       }
     }
     fx.setCars(airCars);

@@ -803,6 +803,15 @@ fn shadeLit(in: FsOut) -> vec4f {
     ambient *= (1.0 - Fe);
   }
   var color = direct * sunE * shadow + transSun + ambient + envSpec;
+  // lightning: the cloud deck lit from within for some hundredths of a second, a dome brightest toward the strike,
+  // occluded as the sky's own light is (lightning.js); on a wet road its reflection is the flash you see
+  if (view.prevDt.z > 0.0) {
+    let fd = flashDir();
+    let Ef = FLASH_TINT * (view.prevDt.z / PI);
+    let fVis = select(1.0, envVis, fullGI);
+    color += diffC * Ef * (0.55 + 0.45 * N.y + 0.5 * sat(dot(N, fd))) * select(aoMB, vec3f(fVis), fullGI);
+    color += Ef * flashLobe(R, fd) * envBRDF(f0, rough, nv) * (specOcclusion(nv, aoSpec, rough) * horizon * horizon * fVis * (1.0 - 0.6 * ssrBase.a));
+  }
   let isLeaf = model == ${MODEL.FOLIAGE};
   let isBark = model == ${MODEL.LIT} && param > 0.5;
   let crownLamp = select(1.0, mat.b * mat.b, isLeaf || isBark);
@@ -825,6 +834,28 @@ fn shadeLit(in: FsOut) -> vec4f {
   gDynShare = sat(luma(dynRefl) / max(luma(color), 1e-6));
 
   return vec4f(hdr3(color * view.preExp.x), 1.0);
+}
+// Lightning (View.prevDt.zw, lightning.js): toward the strike, a little above the horizon where the cloud base lies;
+// the radiance of the lit cloud dome in a direction (its irradiance on level ground about prevDt.z)
+const FLASH_TINT = vec3f(0.86, 0.92, 1.0);
+fn flashDir() -> vec3f { let a = view.prevDt.w; return normalize(vec3f(cos(a) * 0.9, 0.42, sin(a) * 0.9)); }
+fn flashLobe(d: vec3f, fd: vec3f) -> f32 { return smoothstep(-0.05, 0.2, d.y) * (0.6 + 1.6 * pow(sat(dot(d, fd)), 4.0)); }
+// the sky in a flash: the cloud's underside lit in lumps, brightest about the strike; through gaps (clear) less of it
+fn flashSky(ray: vec3f, clear: f32) -> vec3f {
+  let E = view.prevDt.z;
+  if (E <= 0.0 || ray.y < -0.06) { return vec3f(0.0); }
+  let fd = flashDir();
+  let q = ray.xz / max(ray.y + 0.08, 0.06);
+  let lumps = 0.5 + vnoise2(q * 1.7 + vec2f(view.prevDt.w * 7.0, 3.0)) * 0.7 + vnoise2(q * 5.3) * 0.3;
+  let glow = 0.35 + 3.2 * pow(sat(dot(ray, fd)), 5.0) * lumps;
+  return FLASH_TINT * (E / PI) * glow * (1.0 - 0.75 * clear) * smoothstep(-0.06, 0.12, ray.y);
+}
+// and the rain-laden air between the eye and a surface d metres off, which scatters it
+fn flashAir(ray: vec3f, d: f32) -> vec3f {
+  let E = view.prevDt.z;
+  if (E <= 0.0) { return vec3f(0.0); }
+  let k = (0.15 + view.misc.z) / 2500.0;
+  return FLASH_TINT * (E / PI) * (0.35 + 0.5 * flashLobe(ray, flashDir())) * (1.0 - exp(-d * k));
 }
 // Atmosphere pass (after lighting): the sky with its clouds, the lake surface over whatever lies under it, aerial
 // perspective, high ground behind the cloud layer and the froxel light, over the lit surfaces in litTex. (A separate
@@ -872,6 +903,7 @@ fn shadeLit(in: FsOut) -> vec4f {
       }
     }
     // (the froxel grid is the main view's: none in a mirror's)
+    sky += flashSky(ray, clear);
     var fvs = vec4f(0.0, 0.0, 0.0, 1.0);
     if (view.pad.z < 0.5) { fvs = volumetricAt(stableUV(in.uv), 1e6); }
     return vec4f(hdr3((sky * fvs.a + fvs.rgb) * view.preExp.x), 1.0);
@@ -893,6 +925,7 @@ fn shadeLit(in: FsOut) -> vec4f {
   // (the valley's fog bank lies at the end of the ray, under the haze; only on the view's own rays, from the camera,
   // which the froxel grid it continues covers)
   color = applyFog(valleyFog(color, view.camPos.y, ray, fogDist), view.camPos.y, ray, fogDist, shaftAt(in.uv));
+  color += flashAir(ray, fogDist);
   // high ground seen through or behind the cloud layer
   if (cu.march.w > 0.5 && view.pad.z < 0.5 && ray.y > 0.0 && p.y > cu.layer.x - 400.0) {
     let suv = stableUV(in.uv);

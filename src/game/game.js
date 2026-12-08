@@ -483,6 +483,17 @@ class Game {
     // at speed the near shadow cascade's texels travel with the followed car, so its own shadows hold still on it
     // (render/shadows.js anchor); below 8 m/s they stay with the world, whose shadows would otherwise be seen to shift
     if (this.renderer && this.renderer.shadows) this.renderer.shadows.anchor = Math.hypot(fc.vel[0], fc.vel[1], fc.vel[2]) > 8 ? frs.pos : null;
+    // the marshal posts' light panels (trackside.js): yellow while a car that is still racing stands on the circuit
+    // (spun, stuck or crashed: under 6 m/s after it has been up to speed), green otherwise
+    if (this.renderer) {
+      let stopped = false;
+      const R = this.race;
+      if (R && R.phase === 'racing') for (const c of R.cars) {
+        if (c.speed > 20) c.away = true;
+        if (c.away && !c.finished && c.speed < 6) stopped = true;
+      }
+      this.renderer.flag = stopped ? 1 : 0;
+    }
     // ---- the sun moves along the chosen arc as the race goes on (dusk: golden hour on lap 1, sunset on lap 2,
     // blue hour on lap 3)
     if (!this.demo && pl) {
@@ -583,7 +594,12 @@ class Game {
   _effects(dt) {
     const fx = this.fx;
     if (!fx || dt <= 0) return;
-    const F_FINE = 0.00025, F_COARSE = 0.0016, D_FINE = 40e-6, D_COARSE = 250e-6, U_REF = 70, FLOOR = 0.6, DUST_REF = 115;
+    // The share of the water in a tyre's path that leaves as spray that hangs, at U_REF (it grows with speed): 0.1 per
+    // cent as 40 um mist and 0.64 per cent as 250 um drops, which is 5.1 and 5.1 m^2/s of cross-section off a rear tyre
+    // at 250 km/h on the deepest film (2.5 mm), 60 m^2/s off the whole car with its floor. Spread through the plume
+    // 20 m behind it, about 3 m by 3 m, that is an extinction of 0.1 per metre: a car in standing water at that speed
+    // is lost to sight (a contrast of 2 per cent, 3.9 / 0.1) some 40 m into its spray, which is what drivers describe
+    const F_FINE = 0.001, F_COARSE = 0.0064, D_FINE = 40e-6, D_COARSE = 250e-6, U_REF = 70, FLOOR = 0.6, DUST_REF = 115;
     const cars = this.race.cars, cw = this.camera.world, cx = cw[12], cy = cw[13], cz = cw[14], acc = this._fxAcc;
     const wet = this.wet || 0;                          // water on the track (main.js sets it from the weather)
     const wk = clamp((wet - 0.2) / 0.65, 0, 1), film = 2.5e-3 * wk * wk;
@@ -627,7 +643,9 @@ class Game {
         ac.f = f; ac.u = u; ac.r = r; ac.v = v;
         ac.width = width; ac.height = ht; ac.rear = Math.max(0.4, (len - wb) * 0.45); ac.front = wb + (len - wb) * 0.55;
         ac.span = open ? Math.min(1.23, width) : width * 0.9; ac.wingH = ht * 0.85;
-        ac.body = open ? Math.min(0.8, width / 2) : width / 2;
+        // (an open-wheeler's body ends inside its wheels: taken as wide as the car, the box swallowed the front tyres
+        // and their spray, which was moved to the tail with what closed wheel arches catch)
+        ac.body = open ? Math.min(0.58, width / 2) : width / 2;
         ac.df = aeroDownforce(P, sp); ac.cd = sp > 1 ? aeroDrag(P, sp) / (0.6 * sp * sp) : 0;
         airCars.push(ac);
       }
@@ -640,14 +658,23 @@ class Game {
         const sf = w.surface, loose = sf === 2 || sf === 3, tw = (k < 2 ? P.tire?.treadF : P.tire?.treadR) || (k < 2 ? 0.3 : 0.38);
         // ---- water off the tyre
         if (film > 0 && !loose && sp > 5) {
-          const Vd = tw * film * sp;
+          // The front tyres meet the water as it lies. A rear tyre running in a front's track meets what that tyre
+          // left 40 ms earlier, some 40 per cent of the film, over the width the two share; through a corner the
+          // rears run inside the fronts (by wb^2 / 2R) and find fresh water again
+          let filmW = film;
+          if (k >= 2) {
+            const tf = P.tire?.treadF || 0.3, wbk = dm.wheelbase || 3.4;
+            const off = wbk * wbk * Math.abs(c.angVelB ? c.angVelB[1] : 0) / (2 * Math.max(sp, 5));
+            filmW = film * (1 - 0.6 * Math.min(1, tf / tw) * clamp(1 - off / tf, 0, 1));
+          }
+          const Vd = tw * filmW * sp;
           const qf = 3 * Vd * F_FINE * at / D_FINE * dt, qc = 3 * Vd * F_COARSE * at / D_COARSE * dt;
           if (near) {
             let s = this._spray[i * 4 + k] + (k < 2 ? 50 : 70) * lod * clamp(sp / 40, 0.2, 1) * dt;
             const n = Math.floor(s); this._spray[i * 4 + k] = s - n;
             if (n) fx.tyreWater(w.cx, w.cy, w.cz, v[0], v[1], v[2], f, u, r, w.radius, tw, 0.3 * Vd * dt, n);
             mbuf[0] = qf; mbuf[1] = qc; mbuf[2] = 0; mbuf[3] = 0; mbuf[4] = 0;
-            fx.media(w.cx, w.cy, w.cz, v[0], v[1], v[2], f, u, r, tw / 2 + 0.08, 2 * w.radius, 0.7, mbuf, 2 + Math.ceil(10 * lod));
+            fx.media(w.cx, w.cy, w.cz, v[0], v[1], v[2], f, u, r, tw / 2 + 0.08, 2 * w.radius, 1.2, mbuf, 2 + Math.ceil(10 * lod), 1);
           } else qW += qf + 0.2 * qc;
         }
         let kk = 0;
@@ -700,7 +727,7 @@ class Game {
           const n = Math.floor(s); diffAcc[i] = s - n;
           if (n) fx.floorWater(mx, my, mz, v[0], v[1], v[2], f, u, r, half, Vd * dt, n);
           mbuf[0] = qf; mbuf[1] = qc; mbuf[2] = 0; mbuf[3] = 0; mbuf[4] = 0;
-          fx.media(mx, my - lift, mz, v[0], v[1], v[2], f, u, r, half, lift + 0.25, 0.6, mbuf, 2 + Math.ceil(10 * lod));
+          fx.media(mx, my - lift, mz, v[0], v[1], v[2], f, u, r, half, lift + 0.25, 0.6, mbuf, 2 + Math.ceil(10 * lod), 2);
         } else qW += qf + 0.2 * qc;
       }
       if (!near && dist < 140 && qW + qS + qL + qD > 0) {

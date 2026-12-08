@@ -15,6 +15,7 @@ const COL = {
   one: [1, 1, 1], concrete: [0.95, 0.94, 0.92], pale: [0.72, 0.72, 0.7], white: [0.74, 0.74, 0.72], night: lin('#101a30'), coral: lin('#ff6a45'),
   dark: [0.02, 0.02, 0.024], grey: [0.2, 0.2, 0.21], steel: [0.36, 0.37, 0.39], roof: [0.05, 0.06, 0.08],
   post: [0.04, 0.042, 0.046], pier: [0.74, 0.745, 0.75], door: [0.115, 0.12, 0.13],
+  tecRed: [0.5, 0.022, 0.018], tecGrey: [0.36, 0.37, 0.39],
   lamp: [1.0, 0.96, 0.9], wood: [0.9, 0.78, 0.62], stone: [0.55, 0.54, 0.52], tarmac: [0.85, 0.85, 0.87],
 };
 
@@ -70,7 +71,7 @@ function clipToFold(track, A, B) {
 }
 
 function buildBarriers(track, scene) {
-  const n = track.n, CHUNK = 104, STEP = 2, folded = [foldedStations(track, 0), foldedStations(track, 1)];
+  const n = track.n, CHUNK = 104, STEP = 2, folded = [foldedStations(track, 0), foldedStations(track, 1)], modern = modernVenue(track);
   for (let c0 = 0; c0 < n; c0 += CHUNK) {
     const solid = new GeomBuilder(), mesh = new GeomBuilder(), boards = new GeomBuilder();
     const end = Math.min(c0 + CHUNK, n);
@@ -91,7 +92,9 @@ function buildBarriers(track, scene) {
         if (P) for (const pr of PROFILES[type]) {
           const mb = (pr.mesh ? mesh : solid).mb, m = pr.mat / 255;
           let col = pr.col;
-          if (!col) col = Math.floor(A.s / 6) % 2 ? COL.night : COL.white;        // belt blocks on tyre walls
+          // energy-absorbing blocks: at the venues of the 2030s the red and grey of the homologated polyethylene
+          // barriers (Tecpro: red absorbing blocks backed by grey reinforced ones), in runs of four modules
+          if (!col) col = modern ? (Math.floor(A.s / 6) % 2 ? COL.tecGrey : COL.tecRed) : Math.floor(A.s / 6) % 2 ? COL.night : COL.white;
           let v = 0;
           for (let j = 0; j + 1 < pr.pts.length; j++) {
             const [q0, h0] = pr.pts[j], [q1, h1] = pr.pts[j + 1];
@@ -361,8 +364,11 @@ function startGantry(track, scene) {
   // sign boxes on both faces
   B.box(F, -0.62, -0.5, -8.4, 9.4, 7.6, 8.9, SM.PAINT, COL.dark, '');
   B.box(F, 0.5, 0.62, -8.4, 9.4, 7.6, 8.9, SM.PAINT, COL.dark, '');
-  B.sign(pt(F, -0.63, 0.5, 8.25), [-F.lx, 0, -F.lz], 17.6, 1.1, SIGNS.circuit);
-  B.sign(pt(F, 0.63, 0.5, 8.25), [F.lx, 0, F.lz], 17.6, 1.1, SIGNS.wordmark);
+  // (at the venues of the 2030s the gantry's faces are LED displays, and a light line runs under the beam)
+  const gantryMat = modernVenue(track) ? SM.LED : SM.SIGN;
+  B.sign(pt(F, -0.63, 0.5, 8.25), [-F.lx, 0, -F.lz], 17.6, 1.1, SIGNS.circuit, COL.one, gantryMat);
+  B.sign(pt(F, 0.63, 0.5, 8.25), [F.lx, 0, F.lz], 17.6, 1.1, SIGNS.wordmark, COL.one, gantryMat);
+  if (modernVenue(track)) B.quad(pt(F, -0.12, L0 + 0.6, H0 - 0.1), pt(F, 0.12, L0 + 0.6, H0 - 0.1), pt(F, 0.12, L1 - 0.6, H0 - 0.1), pt(F, -0.12, L1 - 0.6, H0 - 0.1), SM.LAMP, [0.75, 0.9, 1.0], DOWN, [4200, 0, 4200, 0]);
   // five-lamp start panel hanging below the beam, facing the grid
   for (const l of [-2.0, 2.0]) B.box(F, -0.71, -0.65, l - 0.04, l + 0.04, 7.2, 7.5, SM.PAINT, c, '');
   B.box(F, -0.78, -0.6, -2.3, 2.3, 6.2, 7.3, SM.PAINT, COL.dark, '');
@@ -571,7 +577,7 @@ function marshalPost(track, B, FM, s, side) {
     B.pole(F, ap, 0.3, -0.6, 2.75, 0.07, 0.06, SM.GALV, COL.pale);
     B.box(F, ap - 0.07, ap + 0.07, -0.18, 0.78, 2.7, 3.66, SM.PAINT, COL.dark, '');
     for (const [da, n] of [[-0.075, [-F.tx, 0, -F.tz]], [0.075, [F.tx, 0, F.tz]]]) {
-      B.quad(pt(F, ap + da, -0.12, 2.76), pt(F, ap + da, 0.72, 2.76), pt(F, ap + da, 0.72, 3.6), pt(F, ap + da, -0.12, 3.6), SM.LAMP, [0.03, 1.0, 0.16], n, [7000, 1, 7000, 1]);
+      B.quad(pt(F, ap + da, -0.12, 2.76), pt(F, ap + da, 0.72, 2.76), pt(F, ap + da, 0.72, 3.6), pt(F, ap + da, -0.12, 3.6), SM.LAMP, [0.03, 1.0, 0.16], n, [7000, 2, 7000, 2]);
     }
     return;
   }

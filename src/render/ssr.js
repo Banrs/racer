@@ -189,8 +189,8 @@ ${WGSL_LIGHTS_DIFFUSE}
 ${WGSL_CAR_MATERIAL}
 ${WGSL_RT_COMMON}
 ${rtTraceWgsl('traceVenue', 'rtScene')}
-${rtTraceWgsl('traceCarBody', 'carBlas')}
-${rtTraceWgsl('occCarBody', 'carBlas', true)}
+${rtTraceWgsl('traceCarBody', 'carBlas', false, 0.3)}
+${rtTraceWgsl('occCarBody', 'carBlas', true, 0.3)}
 // set by traceWorld when its ray ends on a car: something that moves under the reflecting surface
 var<private> worldDyn = false;
 // set by traceWorld: distance to what the ray met (1e9 when it escaped to the sky or the far land)
@@ -897,28 +897,81 @@ fn sampleHist(puv: vec2f, od: vec2i, sc: i32) -> HistSSR {
   }
   var outc = curc;
   let rp = reprojectPixel(q, od, sc);
-  if (su.p1.y < 0.5 && rp.valid) {
-    let hs = sampleHist(rp.puv, od, sc);
-    var h = hs.val;
-    let hDyn = hs.dyn;
-    let h0t = vec4f(tmc(h.rgb), h.a);
+  // Where the reflection was a frame ago is not where the surface was. A wet road at speed streams down the screen
+  // at hundreds of pixels a frame while what it mirrors, the sky, the tree line, the wall, the car the camera
+  // follows, hardly moves on it: the history fetched at the tarmac's old place was some other part of the picture,
+  // the clamp threw it out, and half of every frame was one raw ray per pixel, a grain that boiled from frame to
+  // frame. So there is a second place to look: where the same view direction was last frame, which is where the
+  // image of anything far off, or of anything that travels with the camera, was. Whichever of the two histories
+  // agrees better with this frame's rays is the one that is kept.
+  let uv0 = (vec2f(p0) + 0.5) * view.size.zw;
+  let ndc0 = uvToNdc(uv0) - view.jitter.xy;
+  let dir0 = view.camRight.xyz * ndc0.x * view.misc.x + view.camUp.xyz * ndc0.y * view.misc.y + view.camFwd.xyz;
+  let pcI = view.prevViewProjNJ * vec4f(view.camPos.xyz + dir0 * 4.0e4, 1.0);
+  var puvI = uv0;
+  var validI = pcI.w > 0.0 && rough < 0.5;
+  if (validI) {
+    puvI = ndcToUv(pcI.xy / pcI.w) + view.jitter.xy * vec2f(0.5, -0.5);
+    let fI = histCoord(puvI, sc);
+    validI = all(puvI > vec2f(0.0)) && all(puvI < vec2f(1.0)) && all(fI >= vec2f(-0.5)) && all(fI < vec2f(od) - 0.5);
+  }
+  if (su.p1.y < 0.5 && (rp.valid || validI)) {
     // (a wide lobe's rays differ by what they met, sky or tree line, not by error: clamping the history to 1.15
     // sigma of nine such rays let each frame's noise through. A rough reflection has no sharp image for a wider
     // band to smear.)
     let cSig = mix(1.35, 2.4, smoothstep(0.08, 0.25, rough));
-    let ht = clamp(h0t, mean - sig * cSig - vec4f(0.002), mean + sig * cSig + vec4f(0.002));
-    h = vec4f(itmc(ht.rgb), sat(ht.a));
+    let lo = mean - sig * cSig - vec4f(0.002); let hi = mean + sig * cSig + vec4f(0.002);
+    var hs: HistSSR; var h0t: vec4f; var ht: vec4f; var errS = 1e9;
+    if (rp.valid) {
+      hs = sampleHist(rp.puv, od, sc);
+      h0t = vec4f(tmc(hs.val.rgb), hs.val.a);
+      ht = clamp(h0t, lo, hi);
+      errS = length(h0t.rgb - ht.rgb);
+    }
+    var still = false;
+    if (validI) {
+      let hsI = sampleHist(puvI, od, sc);
+      let hI = vec4f(tmc(hsI.val.rgb), hsI.val.a);
+      let hIc = clamp(hI, lo, hi);
+      // (unless it is plainly the worse of the two: where both fit, as in the speckle of a fence mirrored in the
+      // road, choosing by a hair between them took the surface's history half the time and kept that speckle alive)
+      if (length(hI.rgb - hIc.rgb) <= errS + 0.03) { still = true; hs = hsI; h0t = hI; ht = hIc; }
+    }
+    var h = vec4f(itmc(ht.rgb), sat(ht.a));
+    let hDyn = hs.dyn;
     let roughT = smoothstep(0.10, 0.30, rough);
-    var a = mix(mix(su.p1.x, 0.09, roughT), mix(0.45, 0.15, roughT), sat(rp.speed * dtScale60() / 40.0));
-    let v = textureLoad(velTex, p0, 0).xy;
-    let ps = vec2i(textureDimensions(velPrevTex));
-    let vp = textureLoad(velPrevTex, clamp(vec2i(rp.puv * vec2f(ps)), vec2i(0), ps - 1), 0).xy * prevDtScale();
-    let dv = length((vp - v) * view.size.xy);
-    let occ = sat((dv - 2.0) / 2.0) * sat((dv / max(max(length(v * view.size.xy), length(vp * view.size.xy)), 1.0) - 0.45) / 0.25);
+    let spS = sat(rp.speed * dtScale60() / 40.0);
+    var a = mix(mix(su.p1.x, 0.09, roughT), mix(0.45, 0.15, roughT), spS);
+    var occ = 0.0;
+    var rej = max(dynSelf, hDyn);
+    if (still) {
+      // (the image has moved by the camera's turning alone; under it the surface, whose roughness and tilt shape
+      // the lobe, has been changed for another, so a seventh of the new frame is still let in at speed)
+      let spI = sat(length((uv0 - puvI) * view.size.xy) * dtScale60() / 40.0);
+      a = max(mix(mix(su.p1.x, 0.09, roughT), mix(0.45, 0.15, roughT), spI), mix(0.16, 0.1, roughT) * spS);
+      // a car mirrored here a frame ago and a car mirrored here now: the one the camera follows, and its image is
+      // history like any other (it was dropped each frame, and its reflection redrawn from single rays)
+      rej = max(0.45 * abs(dynSelf - hDyn), 0.15 * min(dynSelf, hDyn));
+    } else {
+      let v = textureLoad(velTex, p0, 0).xy;
+      let ps = vec2i(textureDimensions(velPrevTex));
+      let vp = textureLoad(velPrevTex, clamp(vec2i(rp.puv * vec2f(ps)), vec2i(0), ps - 1), 0).xy * prevDtScale();
+      let dv = length((vp - v) * view.size.xy);
+      occ = sat((dv - 2.0) / 2.0) * sat((dv / max(max(length(v * view.size.xy), length(vp * view.size.xy)), 1.0) - 0.45) / 0.25);
+      rej = max(rej, occ);
+    }
     let lJump = smoothstep(0.05, 0.22, length(h0t.rgb - ht.rgb));
-    let rej = max(max(dynSelf, hDyn), occ);
-    let aDyn = select(0.85, 0.96, hDyn > 0.5 && dynSelf < 0.5);
-    a = max(max(a, rej * aDyn), lJump * 0.72);
+    var aDyn = select(0.85, 0.96, hDyn > 0.5 && dynSelf < 0.5);
+    // A car's lacquer in the chase view: the panel stands still on screen while everything it reflects streams past,
+    // so every ray it shoots is "moving" against it and its history was dropped whole, each frame showing one raw
+    // ray per pixel: a tree line passing over the paint flashed frame by frame. Half the history is kept there, an
+    // exposure of about two frames: the reflection smears along its travel as it would through a shutter, and the
+    // clamp to this frame's neighbourhood above still keeps it from trailing.
+    let m0 = textureLoad(gMaterial, p0, 0);
+    let coat0 = i32(m0.r * 255.0 + 0.5) == ${MODEL.CLEARCOAT} && m0.g > 0.3;
+    var jumpK = select(0.72, 0.4, still);
+    if (coat0) { aDyn = 0.5; jumpK = min(jumpK, 0.5); }
+    a = max(max(a, rej * aDyn), lJump * jumpK);
     let fresh = max(occ, hDyn * (1.0 - dynSelf));
     let meanLin = vec4f(itmc(mean.rgb), sat(mean.a));
     var start = mix(curc, meanLin, 0.6 * rej * (1.0 - wideK));
@@ -1009,7 +1062,7 @@ fn rayWeight(c: vec3f) -> f32 { return 1.0 / (1.0 + luma(max(c, vec3f(0.0))) * 8
     let dw = view.camPos.xyz + viewRay((vec2f(pk) + 0.5) / view.size.xy) * zk - w0;
     let wz = exp(-abs(dot(n0, dw)) / (0.015 * max(z0, 0.1) + 0.35 * length(dw)));
     let wn = pow(sat(dot(octDecode(nrk.xy), n0)), ${stride > 1 ? '3.0' : '12.0'});
-    let wr = exp(-abs(nrk.z - rough) * ${stride > 1 ? '5.0' : '10.0'});
+    let wr = exp(-abs(nrk.z - rough) * ${stride > 1 ? '2.0' : '10.0'});
     let wd = select(1.0, 0.15, abs(dynK - dyn0) > 0.5);
     let kw = select(0.55, 0.80, i < 4) * blurK;
     let w = kw * wz * wn * wr * wd * rayWeight(ck.rgb);

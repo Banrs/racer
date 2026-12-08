@@ -44,7 +44,8 @@ struct View {
   wind: vec4f,              // xy = direction (xz plane), z = strength, w = gust phase
   misc: vec4f,              // x = tan(fovX/2), y = tan(fovY/2), z = rain falling (0..1), w = water on the track (0 dry .. 1 soaked)
   misc2: vec4f,             // x = texture gradient scale (< 1 sharpens mips when upscaling), y = debug mode, z = history reset, w = render scale
-  prevDt: vec4f,            // x = the previous frame's dt: motion vectors kept from it scale by camFwd.w / prevDt.x
+  prevDt: vec4f,            // x = the previous frame's dt: motion vectors kept from it scale by camFwd.w / prevDt.x;
+                            // y = the flag the marshal posts' light panels show (0 green, 1 yellow)
   pad: vec4f,               // x = shutter, y = 1 when the light (sunDir, sunColor) is the moon's, w = 1 in a shadow cascade
                             // that leaves tree crowns to the next one (shadows.js), z = 1 in a mirror's
                             // view (mirrors.js: no screen-space passes, froxels or traced clouds of its own)

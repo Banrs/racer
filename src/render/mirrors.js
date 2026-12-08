@@ -211,7 +211,11 @@ struct COut { @location(0) color: vec4f, @location(1) velocity: vec4f, @location
         let z = F.rect.z / dz;
         let t = (z - dot(in.wp - F.o.xyz, F.n.xyz)) / max(dot(R, F.n.xyz), 0.05);
         let q = pictureUV(F.vp, vec4f(in.wp + R * max(t, 0.0), 1.0));
-        if (q.z > 0.0) { uv = q.xy; }
+        // (taken only where the picture there shows the same surface: beside the edge of something near, the car's
+        // own wing against the road behind it, the step landed on the other surface and drew it out in a smear)
+        let px2 = vec2i(clamp(q.xy * F.rect.xy, vec2f(0.0), F.rect.xy - 1e-4) * dims);
+        let dz2 = textureLoad(mDepth, px2, i32(in.face), 0);
+        if (q.z > 0.0 && dz2 > 0.0 && abs(F.rect.z / dz2 - z) < 0.25 * z) { uv = q.xy; }
       }
     }
   }

@@ -804,7 +804,11 @@ function loop(t) {
   // 4 ms ahead of the predicted completion: the report of it trails the GPU by 2-3 ms, and the frame takes about one
   // to build. (Already due: the completion itself starts it.)
   const wait = lastSubmit + busyAvg - 4 - performance.now();
-  if (wait > 0.5 && !startTimer) startTimer = setTimeout(() => { startTimer = 0; if (pendingStart && inflight < app.maxInflight && canRun()) startFrame(performance.now()); }, wait);
+  // (Its predicted completion already past: the GPU is free and only the report is still on its way. Waiting for the
+  // report there held every frame back by those 2-3 ms when a frame takes about one display tick, as at 1440p:
+  // 17.5 ms from submission to completion against 15.2 ms without the wait.)
+  if (wait <= 0.5) { startFrame(t); return; }
+  if (!startTimer) startTimer = setTimeout(() => { startTimer = 0; if (pendingStart && inflight < app.maxInflight && canRun()) startFrame(performance.now()); }, wait);
 }
 
 async function initRenderer(mark) {

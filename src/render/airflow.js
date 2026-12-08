@@ -85,7 +85,11 @@ fn airAt(p: vec3f) -> vec3f {
     let vLg = lambOseen2D(vec2f(lx + halfSpan, ly + wy), -gam * 0.7, rc2 + 0.12);
     let vRg = lambOseen2D(vec2f(lx - halfSpan, ly + wy), gam * 0.7, rc2 + 0.12);
     let crossV = clamp(vL + vR + vLg + vRg, vec2f(-22.0), vec2f(22.0));
-    u += c.r.xyz * crossV.x + c.u.xyz * crossV.y;
+    // (the pair draws air in along the road toward the centre line, and with its mirror image under the road that
+    // inwash is at its strongest on the surface itself; there it is in fact spent in the ground's boundary layer
+    // and the slow wakes of the tyres, so what the tyres throw up trails behind each of them, as wide as the car,
+    // and is only gathered into the middle once it has risen toward the vortices)
+    u += c.r.xyz * (crossV.x * smoothstep(0.0, 0.6 * wy, ly)) + c.u.xyz * crossV.y;
 
     // 3. Diffuser upwash jet behind the rear floor
     if (s < 14.0) {

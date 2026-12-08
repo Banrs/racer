@@ -759,9 +759,13 @@ fn shadeLit(in: FsOut) -> vec4f {
     }
     transSun = trans / PI * sunE * through;
     let irrBack = textureSampleLevel(irrCube, lin, -N, 0.0).rgb;
-    ambient = diffC * ((irr * 0.72 + irrBack * 0.28) * ao + bounce * mix(ao, 1.0, 0.5));
-    if (rtgi) { ambient = diffC * (gb.rgb * 0.72 * rtAO * carVis.x + irrBack * 0.28 * ao); }
-    if (probes) { ambient = diffC * (gb.rgb * 0.72 * aoMB + irrBack * 0.28 * ao); }
+    // (a leaf passes on nearly as much light as it reflects, about a tenth each way in the green, more in the near
+    // infrared: Gates et al., "Spectral properties of plants", Appl. Opt. 4, 1965. Sky light on its far face counts
+    // for half of what falls on the near one. With the far face at 0.28 and the two summing to one, the shaded side
+    // of a crown stood near black beside the sunlit side, where in the open it is a third to a quarter as bright.)
+    ambient = diffC * ((irr * 0.85 + irrBack * 0.5) * ao + bounce * mix(ao, 1.0, 0.5));
+    if (rtgi) { ambient = diffC * (gb.rgb * 0.85 * rtAO * carVis.x + irrBack * 0.5 * ao); }
+    if (probes) { ambient = diffC * (gb.rgb * 0.85 * aoMB + irrBack * 0.5 * ao); }
     // (most of a leaf's reflection lobe sees the leaves around it, not the sky; a narrower lobe, as the water film on
     // a wet leaf gives (common.js wetSurface), is occluded less, as in the cone model of specular occlusion)
     envSpec *= mix(0.65, 0.4, smoothstep(0.2, 0.4, rough));
@@ -771,7 +775,7 @@ fn shadeLit(in: FsOut) -> vec4f {
     // whole tree stands in the shadow of a mountain or under cloud.
     if (model == ${MODEL.FOLIAGE} && hasSun(sunE, view.pad.y)) {
       let open = terrainSun(p).x * cloudShadow(p);
-      ambient += diffC / PI * vec3f(1.12, 1.06, 0.62) * sunE * (0.26 * mat.b * mat.b * open * (1.0 - shadow));
+      ambient += diffC / PI * vec3f(1.12, 1.06, 0.62) * sunE * (0.4 * mat.b * mat.b * open * (1.0 - shadow));
     }
   } else if (model == ${MODEL.ROAD}) {
     let dxN = dpdx(N); let dyN = dpdy(N);

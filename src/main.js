@@ -927,6 +927,7 @@ async function boot() {
     app.renderer.onBeforeTransparent = (enc, r) => {
       app.cars.cabinOf(app.cars.cabinCar ?? -1, app.rainFx.cabin);
       app.fx.compute(enc, r, app.rainFx);
+      app.rainFx.field(enc, r, app.fx);
     };
     app.renderer.onTransparent = (pass, r) => {
       app.cars.drawGlazing(pass, r);
@@ -935,6 +936,7 @@ async function boot() {
       app.fx.draw(pass, r);
     };
     app.renderer.onTransparent.hasWork = hasTransparentDraws;
+    app.renderer.post.onAfterAA = (enc, target) => app.rainFx.drawPost(enc, target, app.renderer);
     app.input = new Input();
     app.audio = new GameAudio(); await mark('renderer', 0.25, 'Sculpting the land');
     const w = await loadWorld(id, (p, label) => mark('world', 0.25 + p * 0.7, label), async () => {

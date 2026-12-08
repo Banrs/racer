@@ -749,6 +749,7 @@ class Post {
     this._rb = [0, 1, 2].map(() => d.createBuffer({ label: 'expo-read', size: 16, usage: GPUBufferUsage.MAP_READ | GPUBufferUsage.COPY_DST }));
     this._rbFree = [true, true, true]; this._rbPending = -1;
     this.meteredE = 0; this.preExp = 1;
+    this.onAfterAA = null;        // (enc, target): draws over the anti-aliased image (main.js: the rain)
     this.postU = uniformBuffer('post-u', 128);
     this.gAvg = d.createBindGroup({ layout: this.pAvg.getBindGroupLayout(0), entries: [{ binding: 0, resource: { buffer: this.expoU } }, { binding: 2, resource: { buffer: this.binBuf } }, { binding: 3, resource: { buffer: this.expoBuf } }] });
     this.hdrOut = false; this.hdrNote = ''; this.peak = 1;
@@ -1025,6 +1026,9 @@ class Post {
       pass(this.pMotion, this.mbView, this.gMotion[cur]);
       src = 2;
     }
+
+    // falling rain, over the upscaled image (rain.js drawPost: a history would average its streaks away)
+    if (this.aa === 'fsr' && this.onAfterAA) this.onAfterAA(enc, this.srcViews[src]);
 
     // windscreen and visor/lens water: simulated, drawn and composited before bloom and chromatic aberration, so
     // their glints bloom

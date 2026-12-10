@@ -1,0 +1,101 @@
+{
+ "about": "Circuit de la Sarthe: structures over the track (footbridges and gantries), cloud worker phase 2. s = LAP station (m from the finish line, travel order) of the crossing's centre line. Measured from the raw LiDAR HD points (IGN, January 2024) with tools/survey/sarthe_barriers_work/structures.py: heights are above the road surface (surface.npz), clear = 5th percentile of the structure's returns over the carriageway (on a lattice portal the bottom chord, seen through the lattice), h = 95th percentile (top), span = across distance between the first post/abutment returns either side (only where both sides are clean). Each entry is cross-checked on the July 2022 and July 2025 orthos (strips_lap.npz). The lattice portals stand in the January 2024 LiDAR (out of season) and in both July flights: treated as permanent. Not listed: the Tertre Rouge deck (lap ~2085-2102, LiDAR class 17) carries the track itself, nothing crosses over it.",
+ "bridges": [
+  {
+   "s": 187.8,
+   "kind": "gantry",
+   "start": true,
+   "name": "Start/finish light gantry",
+   "clear": 5.1,
+   "h": 6.7,
+   "span": 20.0,
+   "evidence": "LiDAR: beam over the whole carriageway, 2.4 m deep along, underside 5.1-5.2 m across the road, top 6.7 m; posts at L +11.2 / R -8.8 m from the centre line. 2025 ortho: its shadow at s ~188. Only gantry near the line."
+  },
+  {
+   "s": 1043.5,
+   "kind": "footbridge",
+   "style": "tyre",
+   "name": "Passerelle Dunlop",
+   "clear": 5.0,
+   "h": 12.4,
+   "span": 16.6,
+   "evidence": "LiDAR: tyre arch over the road, top 12.2-12.4 m (class 6), walkway deck returns beside the tyre at 5.5-6.0 m (deck top; its underside is not seen from above, clear = deck top minus ~0.6 m, an estimate); abutment returns at L +9.8 / R -6.8 m. 2025 and 2022 orthos: the DUNLOP tyre bridge, same place."
+  },
+  {
+   "s": 1783.1,
+   "kind": "gantry",
+   "name": "Esses lattice gantry",
+   "clear": 4.7,
+   "h": 6.8,
+   "evidence": "Decided from photos + LiDAR: a lattice girder across the track in 2025 and 2022 (lattice pattern clear in 2022), with its post/structure beyond the left edge; LiDAR (class 1/5) 1.8 m deep along, underside 4.4 m (left) to 5.0 m (right) above the road (p5 4.55), top 6.8 m. Not a footbridge (no deck, no stairs)."
+  },
+  {
+   "s": 7269.6,
+   "kind": "gantry",
+   "name": "D338 box gantry (Mulsanne straight)",
+   "h": 8.6,
+   "span": 22.6,
+   "evidence": "LiDAR: a flat white box top at 8.56-8.66 m over the whole carriageway (class 6), 2.9 m deep along. 2025 and 2022 orthos: the same white box with lettering spanning the D338, about R +9 to L +5 m beyond the white lines (span ~22.6 m from the photos). Its underside is not seen by the near-nadir LiDAR, so no clear given (box top 8.6 m; the 2025 shadow is only ~0.7 m wider than the box, so the box is shallow, roughly 1 m: clearance probably ~7 m, not measured)."
+  },
+  {
+   "s": 8527.0,
+   "kind": "gantry",
+   "name": "Lattice portal (Mulsanne-Indianapolis)",
+   "clear": 5.3,
+   "h": 7.6,
+   "evidence": "LiDAR: lattice truss, bottom chord 5.3-5.7 m across the road (p5 5.34), top 7.2-7.6 m, 2.1 m deep along. 2025 and 2022 orthos: white lattice portal across the road at the same station."
+  },
+  {
+   "s": 9091.8,
+   "kind": "gantry",
+   "name": "Lattice portal (before Indianapolis)",
+   "clear": 5.1,
+   "h": 7.5,
+   "span": 30.6,
+   "evidence": "LiDAR: truss top 7.0-7.5 m over the carriageway, a few bottom-chord returns at 5.0-5.5 m, 3.7 m deep along; posts at L +12.8 / R -17.8 m. 2025 and 2022 orthos: white lattice portal (lattice pattern visible) at the same station."
+  },
+  {
+   "s": 9969.8,
+   "kind": "gantry",
+   "name": "Lattice portal (D140, Indianapolis)",
+   "clear": 5.0,
+   "h": 7.0,
+   "evidence": "LiDAR: bottom chord 5.0-5.1 m across the road, top 6.9-7.0 m, 1.9 m deep along. Phase-1 ortho review: lattice structure ~9965 in both July flights."
+  },
+  {
+   "s": 10382.1,
+   "kind": "gantry",
+   "name": "Lattice portal (Arnage)",
+   "clear": 5.1,
+   "h": 7.0,
+   "span": 23.0,
+   "evidence": "LiDAR: bottom chord 5.1 m across the road, top 6.9-7.0 m, 2.4 m deep along; posts at L +12.2 / R -10.8 m. Phase-1 ortho review: lattice structure ~10380 in both July flights."
+  },
+  {
+   "s": 11849.2,
+   "kind": "gantry",
+   "name": "Lattice portal (Porsche curves)",
+   "clear": 4.6,
+   "h": 6.6,
+   "evidence": "LiDAR (mostly class 5, misclassified): bottom chord 4.5-4.7 m across the road, top 6.4-6.6 m, 2.0 m deep along. 2025 and 2022 orthos: lattice portal across the track at the same station."
+  },
+  {
+   "s": 12767.9,
+   "kind": "gantry",
+   "name": "Panel gantry (Corvette/Maison Blanche)",
+   "clear": 5.7,
+   "h": 6.8,
+   "evidence": "LiDAR: underside 5.6-6.5 m across the road (p5 5.7), top 6.7-6.8 m, 4.1 m deep along, set oblique to the track. 2025 and 2022 orthos: a white panel gantry with round lamps, oblique across the track, same place."
+  },
+  {
+   "s": 13001.9,
+   "kind": "footbridge",
+   "style": "modern",
+   "name": "Passerelle Porsche",
+   "clear": 4.4,
+   "h": 8.1,
+   "span": 19.0,
+   "evidence": "LiDAR: roof 7.8-8.1 m over the whole carriageway (class 6), 5.9 m deep along, walkway floor returns through the glazing at 4.5-5.0 m (clear = floor minus ~0.3 m, an estimate); supports at L +9.2 / R -9.8 m. 2025 ortho: glazed walkway with roof lights, oblique across the track; absent from the July 2022 flight (built 2023), present in the January 2024 LiDAR."
+  }
+ ]
+}

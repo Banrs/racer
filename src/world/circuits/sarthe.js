@@ -1,12 +1,15 @@
 // Circuit de la Sarthe: a long, fast circuit (13.6 km, clockwise), largely on closed public roads through pine
-// woods and fields, with two chicanes on the Hunaudières straight. The layout and elevation come from a survey
-// (see sarthe_layout.js); everything here is authored dressing. Corner names are
-// the traditional place names (brand-named corners renamed); buildings, boards and advertising
-// are invented. Plain data only; see src/world/circuits/index.js for the format.
-import { SARTHE_LAYOUT } from './sarthe_layout.js';
+// woods and fields, with two chicanes on the Hunaudières straight. The road, kerbs, run-off and barriers come from the
+// survey (sarthe_survey.js, tools/survey/sarthe_export.py; on the public roads the race edge is the painted rive line
+// and the paved shoulder beyond it is run-off); the ground from IGN LiDAR HD (sarthe_terrain.js). Corner names are
+// the traditional place names (brand-named corners renamed); buildings, boards and advertising are invented. Plain data
+// only; see src/world/circuits/index.js for the format.
+import { SARTHE_SURVEY_GEOMETRY, SARTHE_SURVEY_SECTIONS, SARTHE_SURVEY_BAND_STEP, SARTHE_SURVEY_KERBS, SARTHE_SURVEY_ZONES } from './sarthe_survey.js';
+import { SARTHE_HEIGHTS } from './sarthe_terrain.js';
 import { SARTHE_STRUCTURES } from './sarthe_structures.js';
+import { SARTHE_OVERHEAD } from './sarthe_overhead.js';
 
-const L = SARTHE_LAYOUT, ST = SARTHE_STRUCTURES;
+const ST = SARTHE_STRUCTURES;
 // Grandstands (src/world/trackside/grandstands.js) where the mapped stands are: one main grandstand along the whole pit
 // straight into the first curve, opposite the pits, with a deeper roof section over the line carrying the main
 // screen; the pit-side and corner stands as separate, smaller buildings in the same language. s: lap positions of the
@@ -15,8 +18,8 @@ const L = SARTHE_LAYOUT, ST = SARTHE_STRUCTURES;
 const GRANDSTANDS = {
   stands: ST.stands, margin: 6,
   buildings: [
-    { name: 'Main grandstand', kind: 'main', side: 0, s: [-56, 632], dF: 27, feature: [-22, 24] },
-    { name: 'Tribune 23', kind: 'medium', side: 0, s: [-296, -222], fit: 'const' },
+    { name: 'Main grandstand', kind: 'main', side: 0, s: [-56, 634], dF: 27, feature: [-22, 24] },
+    { name: 'Tribune 23', kind: 'medium', side: 0, s: [-296, -222] },             // follows the mapped stand, whose far corner meets the barrier; ends within the remap's ~2 m
     { name: 'Pit-side stand', kind: 'medium', side: 1, from: ['Tribune'], fit: 'const' },
     { name: 'Tribune 9', kind: 'corner', side: 0, from: ['Tribune 9'] },
     { name: 'Tribune 8', kind: 'terrace', side: 0, from: ['Tribune 8 (Panorama)'], fit: 'const' },
@@ -25,7 +28,7 @@ const GRANDSTANDS = {
     { name: 'Tribune 1', kind: 'terrace', side: 0, from: ['Tribune 1 (Tertre Rouge)'], fit: 'const' },
   ],
 };
-const shoulder = (side, from, to) => ({ side, from, to, runoff: 'grass', width: 3.5, barrier: 'armco' });
+const zone = (side, from, to, barrier, step) => ({ side, from, to, barrier, step: step === 'step', runoff: 'grass', width: 6 });
 
 const SARTHE = {
   id: 'sarthe',
@@ -33,127 +36,32 @@ const SARTHE = {
   shortName: 'La Sarthe',
   blurb: '13.6 km of closed country roads through pine woods and fields, two chicanes on the Hunaudières straight.',
   laps: 1,
+  officialLength: 13626,
   credits: [
-    'Track layout derived from OpenStreetMap data © OpenStreetMap contributors, available under the Open Database Licence (ODbL 1.0): openstreetmap.org/copyright',
-    'Elevation: IGN – RGE ALTI®, 2026 (Licence Ouverte / Etalab 2.0)',
+    'Track edges, kerbs, run-off and barriers surveyed from IGN BD ORTHO® orthophotos 2025, 2022 and 2019; kerbs checked against race onboard footage and race-week photos.',
+    'Road surface, terrain and woodland from IGN LiDAR HD (January 2024 survey). IGN data: Licence Ouverte / Etalab 2.0.',
+    'Search guide and structure footprints © OpenStreetMap contributors, ODbL 1.0 · openstreetmap.org/copyright',
   ],
 
-  layout: {
-    startHeadingDeg: L.startHeadingDeg, closeWith: L.closeWith, segments: L.segments, elev: L.elev,
-    // survey profile: linear between points, then a 30 m box filter run three times so crests stay under ~0.4 g
-    elevInterp: 'linear', elevSmooth: 30, elevPasses: 3, closeIterations: 10,
-    datum: 40,                                   // world y = surveyed height - 40 m
-  },
-
-  halfWidth: 6.0,
-  widths: [
-    [['raccordement2', 25, 'end'], ['pit_straight', 0, 'end'], 6.5],                    // pit straight
-    [['hunaudieres_a', 0, 'start'], ['premiere_chicane1', -40, 'start'], 5.75],               // the long straight: public road
-    [['premiere_chicane3', 40, 'end'], ['deuxieme_chicane1', -40, 'start'], 5.75],
-    [['deuxieme_chicane3', 40, 'end'], ['mulsanne', -40, 'start'], 5.75],
-    [['golf1', 30, 'start'], ['indy_entry', -30, 'start'], 5.75],
-    [['arnage_straight', 40, 'start'], ['courbes_link', 0, 'end'], 5.75],
-  ],
-
-  // Unlisted stretches: grass verge and a steel barrier close to the road.
-  zoneDefault: { runoff: 'grass', width: 4.6, barrier: 'armco' },
-  zones: [
-    // Pit straight: pit wall on the right (pit lane beyond), spectator wall and debris fence on the left.
-    { side: 'R', from: ['raccordement2', 30, 'end'], to: ['pit_straight', -10, 'end'], runoff: 'asphalt', width: 2.6, barrier: 'pitwall' },
-    { side: 'L', from: ['raccordement2', 22, 'end'], to: ['pit_straight', 0, 'end'], runoff: 'grass', width: 4.2, barrier: 'wallFence' },
-    // Courbe de la Passerelle (fast right, uphill): painted run-off outside.
-    { side: 'L', from: ['pit_straight', 0, 'end'], to: ['passerelle_approach', 0, 'start'], runoff: 'asphalt', width: 13, barrier: 'tires' },
-    { side: 'R', from: ['pit_straight', -10, 'end'], to: ['passerelle_approach', 20, 'start'], runoff: 'grass', width: 6, barrier: 'armco' },
-    // Chicane de la Passerelle (left, right).
-    { side: 'L', from: ['passerelle_approach', 0, 'start'], to: ['passerelle_chicane1', 6, 'start'], runoff: 'grass', width: 6, barrier: 'armco' },
-    { side: 'R', from: ['passerelle_approach', 20, 'start'], to: ['passerelle_chicane_link', 0, 'end'], runoff: 'gravel', width: 22, barrier: 'tires' },
-    { side: 'L', from: ['passerelle_chicane1', 6, 'start'], to: ['passerelle_bridge1', 40, 'start'], runoff: 'gravel', width: 17, barrier: 'tires' },
-    { side: 'R', from: ['passerelle_chicane_link', 0, 'end'], to: ['passerelle_bridge1', 30, 'start'], runoff: 'grass', width: 6, barrier: 'armco' },
-    // Under the footbridge, then La Chapelle (downhill right).
-    { side: 'R', from: ['passerelle_bend', -10, 'start'], to: ['passerelle_bridge2', 0, 'end'], runoff: 'grass', width: 8, barrier: 'armco' },
-    { side: 'L', from: ['la_chapelle', 10, 'start'], to: ['esses_link1', 10, 'end'], runoff: 'gravel', width: 18, barrier: 'tires' },
-    // Esses de la Forêt (left, right, right).
-    { side: 'R', from: ['esses_link1', -30, 'end'], to: ['esses1', 25, 'end'], runoff: 'gravel', width: 18, barrier: 'tires' },
-    { side: 'L', from: ['esses1', 0, 'end'], to: ['esses2', 30, 'end'], runoff: 'gravel', width: 18, barrier: 'tires' },
-    { side: 'L', from: ['esses3', 0, 'start'], to: ['esses3', 20, 'end'], runoff: 'grass', width: 8, barrier: 'armco' },
-    // Tertre Rouge (right, then the long double apex onto the straight).
-    { side: 'L', from: ['tertre_rouge_link1', -20, 'end'], to: ['tertre_rouge1', 30, 'end'], runoff: 'gravel', width: 24, barrier: 'tires' },
-    { side: 'L', from: ['tertre_rouge1', 30, 'end'], to: ['tertre_rouge4', 0, 'end'], runoff: 'asphalt', width: 9, barrier: 'armco' },
-    // Ligne Droite des Hunaudières: a narrow grass verge and guardrails on the public road.
-    shoulder('L', ['tertre_rouge4', 0, 'end'], ['hunaudieres_b', -150, 'end']),
-    shoulder('R', ['tertre_rouge4', 0, 'end'], ['hunaudieres_b', -60, 'end']),
-    // Première Chicane (right, left, right): escape road straight on.
-    { side: 'L', from: ['hunaudieres_b', -150, 'end'], to: ['premiere_chicane1', 0, 'end'], runoff: 'asphalt', width: 26, barrier: 'tires' },
-    { side: 'R', from: ['hunaudieres_b', -60, 'end'], to: ['premiere_chicane1', 0, 'end'], runoff: 'grass', width: 6, barrier: 'armco' },
-    { side: 'R', from: ['premiere_chicane1', 0, 'end'], to: ['premiere_chicane_link', 0, 'end'], runoff: 'gravel', width: 18, barrier: 'tires' },
-    { side: 'L', from: ['premiere_chicane1', 0, 'end'], to: ['premiere_chicane2', -10, 'end'], runoff: 'grass', width: 8, barrier: 'armco' },
-    { side: 'L', from: ['premiere_chicane2', -10, 'end'], to: ['premiere_chicane3', 30, 'end'], runoff: 'gravel', width: 15, barrier: 'tires' },
-    { side: 'R', from: ['premiere_chicane_link', 0, 'end'], to: ['premiere_chicane3', 30, 'end'], runoff: 'grass', width: 6, barrier: 'armco' },
-    shoulder('L', ['premiere_chicane3', 30, 'end'], ['hunaudieres_c3', -60, 'end']),
-    shoulder('R', ['premiere_chicane3', 30, 'end'], ['hunaudieres_c3', -150, 'end']),
-    // Deuxième Chicane (left, right, left).
-    { side: 'R', from: ['hunaudieres_c3', -150, 'end'], to: ['deuxieme_chicane1', 0, 'end'], runoff: 'asphalt', width: 26, barrier: 'tires' },
-    { side: 'L', from: ['hunaudieres_c3', -60, 'end'], to: ['deuxieme_chicane1', 0, 'end'], runoff: 'grass', width: 6, barrier: 'armco' },
-    { side: 'L', from: ['deuxieme_chicane1', 0, 'end'], to: ['deuxieme_chicane_link2', 0, 'end'], runoff: 'gravel', width: 18, barrier: 'tires' },
-    { side: 'R', from: ['deuxieme_chicane1', 0, 'end'], to: ['deuxieme_chicane2', -10, 'end'], runoff: 'grass', width: 7, barrier: 'armco' },
-    { side: 'R', from: ['deuxieme_chicane2', -10, 'end'], to: ['deuxieme_chicane3', 30, 'end'], runoff: 'gravel', width: 15, barrier: 'tires' },
-    { side: 'L', from: ['deuxieme_chicane_link2', 0, 'end'], to: ['deuxieme_chicane3', 30, 'end'], runoff: 'grass', width: 6, barrier: 'armco' },
-    shoulder('L', ['deuxieme_chicane3', 30, 'end'], ['mulsanne_kink2', 0, 'start']),
-    shoulder('R', ['deuxieme_chicane3', 30, 'end'], ['mulsanne', -40, 'start']),
-    { side: 'L', from: ['mulsanne_kink2', 0, 'start'], to: ['mulsanne_link', 0, 'start'], runoff: 'grass', width: 8, barrier: 'armco' },
-    // Virage de Mulsanne (hard braking, right).
-    { side: 'L', from: ['mulsanne_link', 0, 'start'], to: ['mulsanne', 25, 'end'], runoff: 'gravel', width: 30, barrier: 'tires' },
-    { side: 'R', from: ['mulsanne', -40, 'start'], to: ['mulsanne', 15, 'end'], runoff: 'grass', width: 6, barrier: 'armco' },
-    // Route du Golf: the wooded public road.
-    shoulder('L', ['mulsanne', 25, 'end'], ['indy_entry', 0, 'start']),
-    shoulder('R', ['mulsanne', 15, 'end'], ['indy_entry', 0, 'end']),
-    // Courbe du Golf into Indianapolis (left, downhill).
-    { side: 'L', from: ['indy_entry', 0, 'start'], to: ['indianapolis', 5, 'start'], runoff: 'grass', width: 10, barrier: 'armco' },
-    { side: 'R', from: ['indy_entry', 0, 'end'], to: ['indianapolis', 20, 'end'], runoff: 'gravel', width: 22, barrier: 'tires' },
-    { side: 'L', from: ['indianapolis', 5, 'start'], to: ['indianapolis', 10, 'end'], runoff: 'grass', width: 6, barrier: 'armco' },
-    // Arnage (slowest corner, right).
-    { side: 'L', from: ['indy_arnage', 60, 'start'], to: ['arnage', 25, 'end'], runoff: 'gravel', width: 26, barrier: 'tires' },
-    { side: 'R', from: ['indy_arnage', 120, 'start'], to: ['arnage', 15, 'end'], runoff: 'grass', width: 6, barrier: 'armco' },
-    // Courbe du Buisson: the road between the fields.
-    shoulder('L', ['arnage', 25, 'end'], ['courbes_link', 0, 'end']),
-    shoulder('R', ['arnage', 15, 'end'], ['courbes_link', 0, 'end']),
-    // Entrée des Courbes, Virage du Pont, Virage du Karting: fast, barriers close.
-    { side: 'L', from: ['courbes1', 0, 'start'], to: ['courbes2', 10, 'end'], runoff: 'asphalt', width: 5, barrier: 'wallFence' },
-    { side: 'R', from: ['courbes1', 0, 'start'], to: ['courbes2', 10, 'end'], runoff: 'grass', width: 4.4, barrier: 'armco' },
-    { side: 'R', from: ['pont_link1', 0, 'start'], to: ['pont2', 10, 'end'], runoff: 'asphalt', width: 6.5, barrier: 'wallFence' },
-    { side: 'L', from: ['pont_link1', 0, 'start'], to: ['pont2', 10, 'end'], runoff: 'grass', width: 5, barrier: 'armco' },
-    { side: 'L', from: ['karting_link', 0, 'start'], to: ['karting2', 15, 'end'], runoff: 'gravel', width: 17, barrier: 'tires' },
-    { side: 'R', from: ['karting_link', 0, 'start'], to: ['karting2', 15, 'end'], runoff: 'grass', width: 5, barrier: 'armco' },
-    { side: 'R', from: ['karting_left_link1', 0, 'start'], to: ['karting_left', 15, 'end'], runoff: 'asphalt', width: 8, barrier: 'wallFence' },
-    { side: 'L', from: ['karting_left_link1', 0, 'start'], to: ['karting_left', 15, 'end'], runoff: 'grass', width: 5, barrier: 'armco' },
-    // Maison Blanche and the straight to the last chicanes.
-    { side: 'L', from: ['maison_blanche1', 0, 'start'], to: ['mb_straight', 0, 'end'], runoff: 'asphalt', width: 5, barrier: 'wallFence' },
-    { side: 'R', from: ['maison_blanche1', 0, 'start'], to: ['mb_straight', -20, 'end'], runoff: 'asphalt', width: 5, barrier: 'wallFence' },
-    // Chicane du Raccordement (left, right) and the Raccordement (left, tight right) onto the pit straight.
-    { side: 'R', from: ['mb_straight', -20, 'end'], to: ['raccord_chicane1', 0, 'end'], runoff: 'gravel', width: 20, barrier: 'tires' },
-    { side: 'L', from: ['mb_straight', 0, 'end'], to: ['raccord_chicane1', 0, 'end'], runoff: 'grass', width: 6, barrier: 'armco' },
-    { side: 'L', from: ['raccord_chicane1', 0, 'end'], to: ['raccord_chicane_link', 0, 'end'], runoff: 'gravel', width: 15, barrier: 'tires' },
-    { side: 'R', from: ['raccord_chicane1', 0, 'end'], to: ['raccord_chicane_link', 0, 'end'], runoff: 'grass', width: 6, barrier: 'armco' },
-    { side: 'R', from: ['raccord_chicane_link', 0, 'end'], to: ['raccordement1', 0, 'end'], runoff: 'gravel', width: 15, barrier: 'tires' },
-    { side: 'L', from: ['raccord_chicane_link', 0, 'end'], to: ['raccordement1', 0, 'end'], runoff: 'grass', width: 6, barrier: 'armco' },
-    { side: 'L', from: ['raccordement1', 0, 'end'], to: ['raccordement2', 22, 'end'], runoff: 'gravel', width: 16, barrier: 'tires' },
-    { side: 'R', from: ['raccordement1', 0, 'end'], to: ['raccordement2', 30, 'end'], runoff: 'grass', width: 5, barrier: 'armco' },
-  ],
-
-  // continuous kerbs on both sides through the two chicanes on the long straight
-  kerbs: [
-    { side: 'L', from: ['premiere_chicane1', -10, 'start'], to: ['premiere_chicane3', -30, 'end'] }, { side: 'R', from: ['premiere_chicane1', -10, 'start'], to: ['premiere_chicane3', -30, 'end'] },
-    { side: 'L', from: ['deuxieme_chicane1', -10, 'start'], to: ['deuxieme_chicane3', -30, 'end'] }, { side: 'R', from: ['deuxieme_chicane1', -10, 'start'], to: ['deuxieme_chicane3', -30, 'end'] },
-  ],
+  layout: { ...SARTHE_SURVEY_GEOMETRY, datum: 40 },          // world y = surveyed height - 40 m
+  surveyProfile: { asset: 'sarthe_profile.bin' },
+  halfWidth: 6.0, widths: [], crossSectionsAsset: SARTHE_SURVEY_SECTIONS, bandStep: SARTHE_SURVEY_BAND_STEP,
+  // Le Mans (ACO) kerbs are yellow and blue
+  kerbScheme: 'yellowBlue', kerbSchemes: SARTHE_SURVEY_KERBS,
+  zoneDefault: { runoff: 'grass', width: 6, barrier: 'armco' },
+  // first trackside barrier per side and its kind, from the hand-annotated anchors (tools/survey/sarthe_export.py)
+  zones: SARTHE_SURVEY_ZONES.map(([side, from, to, barrier, step]) => zone(side, from, to, barrier, step)),
 
   straightModeZones: [
-    { start: 2730, end: 3840 }, { start: 4330, end: 5810 }, { start: 6570, end: 7455 }, // Hunaudières
-    { start: 7810, end: 8340 }, { start: 8580, end: 8895 }, // Mulsanne to Indianapolis
-    { start: 10215, end: 10540 }, // Arnage exit
+    // the previous layout's zones, moved onto the surveyed lap (tools/survey/remap_circuit.py)
+    { start: 2732.1, end: 3842.1 }, { start: 4333.1, end: 5813.2 }, { start: 6574.2, end: 7459.2 }, // Hunaudières
+    { start: 7819.2, end: 8349.2 }, { start: 8589.2, end: 8904.2 }, // Mulsanne to Indianapolis
+    { start: 10226.3, end: 10551.3 }, // Arnage exit
   ],
   sectors: [['hunaudieres_b', 0, 'start'], ['golf4', 0, 'end']],
   formationDistance: 560,
-  startGrid: { start: 0, poleBar: -10.3, rowGap: 16, poleSide: 1, gantry: 3 },
+  // the start gantry where the LiDAR shows it (sarthe_overhead.js)
+  startGrid: { start: 0, poleBar: -10.3, rowGap: 16, poleSide: 1, gantry: SARTHE_OVERHEAD.start ?? 3 },
 
   // ---- world
   env: {
@@ -162,7 +70,8 @@ const SARTHE = {
     // aligned to the leaf grid): the whole 2.7 x 5.4 km loop plus the 7 % blend margin; the road mesh carries the
     // corridor out to 3 m behind the barriers, so the near map only has to meet it there. Forest mask 2048^2 (3.4 m)
     // so hedgerows survive.
-    terrain: { center: [1350, 1360], farSize: 24576, farRes: 2048, nearSize: 6912, nearRes: 2592, forestRes: 2048, leafSize: 48, levels: 10 },
+    heightfield: { ...SARTHE_HEIGHTS, offset: [0.023, -0.001] },   // the lap's control-line point in the survey frame
+    terrain: { center: [1354, 1359], farSize: 24576, farRes: 2048, nearSize: 6912, nearRes: 2592, forestRes: 2048, leafSize: 48, levels: 10 },
     lake: null,
     // the coarser near map meets the corridor mesh further out: the mesh reaches 5 m behind the barrier and dips
     // 0.35 m at its edge into the terrain, which ducks under it only up to 2.4 m and stays flat to 7 m
@@ -183,7 +92,7 @@ const SARTHE = {
     // building sites: the paddock laid out in the start/finish frame (a along the track, l across, + = left), then
     // level platforms shaped like each surveyed grandstand and building, and mounds raised under the spectator banks
     sites: [
-      { name: 'paddock', track: true, a0: -150, a1: 236, l0: -86, l1: -9, blend: 16 },
+      { name: 'paddock', track: true, a0: -150, a1: 300, l0: -86, l1: -9, blend: 16 },
       { name: 'grandstands', grandstands: GRANDSTANDS, blend: 6 },
       ...ST.buildings.map((g) => ({ name: g.name, footprint: g.pts, blend: 5 })),
       ...ST.banks.map((g) => ({ name: g.name, bank: g, raise: 2.6, blend: 9 })),
@@ -192,11 +101,20 @@ const SARTHE = {
 
   // ---- venue (see src/world/trackside/trackside.js)
   venue: {
-    pits: { a0: -110, a1: 170, lane: [-150, 236] },
+    // pit lane surveyed (anchors/sarthe_pitlane.json): garage block (LiDAR facade at e 15.0 from the right white line, centre-line
+    // offset 7.3 + 15.0) from lap 13615 (-9) to 285; the lane runs from the pit wall's start (13511, -113) to its end (393).
+    // Lane lines (lap stations; e from the right white line, 2025 orthophoto): white, one along the pit-wall side (5.4), the pair
+    // between the fast and working lanes (8.9, 10.0) and the outer line (13.9)
+    pits: { a0: -9, a1: 285, lane: [-113, 393], front: 22.3, marks: [
+      { from: -64, to: 360, e: 5.4, w: 0.15, col: 'white' }, { from: -64, to: 360, e: 8.9, w: 0.15, col: 'white' },
+      { from: -64, to: 360, e: 10.0, w: 0.15, col: 'white' }, { from: -30, to: 285, e: 13.9, w: 0.15, col: 'white' }] },
     pitWing: true,                       // the pit building under a wing roof like the grandstand's (trackside.js)
     followGrade: true,
-    // the surveyed footbridges (the first one carries the game's wordmark)
-    bridges: ST.bridges.map((b, i) => [{ at: b.at }, i === 0 ? 'wordmark' : 'circuit']),
+    // the surveyed footbridges (the first one carries the game's wordmark); the Passerelle after the Dunlop chicane
+    // (OSM w256129642) is the Dunlop bridge, a tyre-shaped arch
+    bridges: SARTHE_OVERHEAD.bridges.map((b, i) => [b.s, i === 0 ? 'wordmark' : 'circuit', b.kind]),
+    // the surveyed overhead portals (gantries over the public roads and the circuit), on posts behind the barriers
+    gantries: SARTHE_OVERHEAD.gantries.map((g) => [g.s, g.clear]),
     // grandstands (see GRANDSTANDS above); the long straight and the roads to the slow corners have none. Buildings
     // stand on their surveyed footprints.
     grandstands: GRANDSTANDS,

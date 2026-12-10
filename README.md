@@ -34,7 +34,7 @@ CI runs `check` and `test` on pushes to `main` and pull requests. On localhost, 
 | `test/`, `tools/`, `docs/` | `node --test` suite, build/benches/importers, [Multiplayer](docs/MULTIPLAYER.md) & [RB17](docs/RB17.md) guides |
 
 Each tool documents its flags at the top of the file:
-- **Build & dev:** `build.mjs`; `devserver.mjs` (local server + `/__save` -> `shots/`); `smoke.mjs` (Playwright browser race).
+- **Build & dev:** `build.mjs`; `devserver.mjs` (local server + `/__save` -> `shots/`); `smoke.mjs` (Playwright browser race); `screens.mjs` (trackside sheets of the surveyed circuits, software WebGPU).
 - **Sim benches (no browser):** `headless.mjs` (timed hash + `--lap` AI times); `aidbench.mjs` & `gripbench.mjs` (using `skidpad.mjs`).
 - **Multiplayer:** `bots.mjs` (AI clients); `netlag.mjs` (remote lag/stutter bench).
 - **Asset importers & RB17:** `import_car.py`, `import_fbx.py`, `import_driver.mjs`, `import_helmet.py`, `pack_spa_profile.mjs`; `tools/rb17/` ([docs/RB17.md](docs/RB17.md)).

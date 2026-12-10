@@ -1,0 +1,71 @@
+{
+ "about": "Nürburgring 24h layout (GP part + Nordschleife; 24h station 0 = the chequered band): structures over the track, s = LAP station (m from the control line, travel order) of the crossing centre. Measured from the raw 2025 LiDAR returns re-fetched for this (tools/survey/nurburgring_barriers_work/cut_objects.py, structures.py): heights above the fitted road surface (surface.npz centre lane, which carries the deck interpolation): clear = 5th percentile of the returns over the carriageway (the lowest edge the scanner sees: a beam fascia or truss bottom chord; for decks it can overstate the soffit by the fascia depth), h = 95th percentile. Every surface-model gap of phase 2 with something 5-10 m ABOVE the road is listed; the decks the track itself crosses (track over a road) are not structures over the track and are not listed. Evidence for the names: anchors/nurburgring_raceday.json (Q2/Q3), OSM, HANDOFF_nurburgring.md.",
+ "bridges": [
+  {
+   "s": 50.6,
+   "kind": "footbridge",
+   "style": "modern",
+   "name": "BMW-Brücke (covered footbridge over the GP pit straight)",
+   "clear": 7.6,
+   "h": 11.6,
+   "evidence": "LiDAR: covered bridge over the whole straight (-8.1..+8.1 m), 3.5 m along (48.9-52.3), lowest returns 7.6 m (p2; p5 8.3), roof top 11.6 m; phase-2 surface gap 25170-25171 of the old numbering (= 50 here). Race-day Q3: OSM w34444288, BMW M POWER banner 2024."
+  },
+  {
+   "s": 260.2,
+   "kind": "gantry",
+   "start": true,
+   "name": "GP start-light gantry",
+   "clear": 5.5,
+   "h": 7.4,
+   "evidence": "LiDAR: a 1.2 m deep structure (259.6-260.8) from beyond the right edge to +2.5 m left of the centre line (cantilever), underside 5.5 m, top 7.4 m, 22 m after the thin start line at the front of the grid (238.2). Race-day Q3: start-light gantry near S/F, position not measured before. Orchestrator: the 24h start/finish gantry."
+  },
+  {
+   "s": 978.3,
+   "kind": "gantry",
+   "name": "Lattice advertising gantry after the Variante (RAVENOL)",
+   "clear": 5.8,
+   "h": 7.9,
+   "evidence": "LiDAR: 2.4 m deep along (977.2-979.5), full width, bottom 5.8 m, top 7.9 m, 15 m after the B 258 deck. Race-day Q3: lattice RAVENOL gantry after T1/Variante (station unknown before)."
+  },
+  {
+   "s": 2088.6,
+   "kind": "gantry",
+   "name": "Gantry (Müllenbach section)",
+   "clear": 4.9,
+   "h": 6.9,
+   "evidence": "LiDAR only: 1.6 m along (2087.9-2089.4), full width, underside 4.9 m, top 6.9 m. Not in the race-day notes."
+  },
+  {
+   "s": 2757.2,
+   "kind": "gantry",
+   "name": "Gantry before the deck at 2770",
+   "clear": 5.7,
+   "h": 7.9,
+   "evidence": "LiDAR only: 2.3 m along (2755.9-2758.2), full width, underside 5.7 m, top 7.9 m, just before the track-over-road deck 2770-2816. Kind (lattice gantry vs footbridge) not confirmed on photos."
+  },
+  {
+   "s": 8312.2,
+   "kind": "road",
+   "name": "Aremberg forestry-track bridge (before the Fuchsröhre)",
+   "clear": 5.9,
+   "h": 7.9,
+   "evidence": "Same structure as Nordschleife 4051.2 (shared part): LiDAR deck over the full width, 8309-8316, lowest 5.9 m, top 7.9 m; surface gap 8073-8076 old numbering."
+  },
+  {
+   "s": 22333.0,
+   "kind": "gantry",
+   "name": "Gantry at the start of the Döttinger Höhe",
+   "clear": 5.2,
+   "h": 7.3,
+   "evidence": "Same structure as Nordschleife 18073.7 (shared part), LiDAR only (22331-22334, full width)."
+  },
+  {
+   "s": 24062.7,
+   "kind": "road",
+   "name": "Antoniusbuche forestry-track bridge (\"Bilstein bridge\")",
+   "clear": 7.2,
+   "h": 9.5,
+   "evidence": "Same structure as Nordschleife 19803.5 (shared part): LiDAR deck 24059-24066, lowest 7.2 m, top 9.5 m; surface gap 23824-23828 old numbering."
+  }
+ ]
+}

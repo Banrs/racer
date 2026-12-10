@@ -1,0 +1,5 @@
+// Structures over the track, from tools/survey/anchors/sarthe_structures.json (overhead_export.py):
+// lap stations of the surveyed footbridges and overhead portals; evidence in the anchors file.
+const SARTHE_OVERHEAD = {"bridges": [{"s": 1043.5, "name": "Passerelle Dunlop", "kind": "tyre"}, {"s": 13001.9, "name": "Passerelle Porsche", "kind": "modern"}], "gantries": [{"s": 1783.1, "name": "Esses lattice gantry", "clear": 4.7}, {"s": 7269.6, "name": "D338 box gantry (Mulsanne straight)", "clear": null}, {"s": 8527.0, "name": "Lattice portal (Mulsanne-Indianapolis)", "clear": 5.3}, {"s": 9091.8, "name": "Lattice portal (before Indianapolis)", "clear": 5.1}, {"s": 9969.8, "name": "Lattice portal (D140, Indianapolis)", "clear": 5.0}, {"s": 10382.1, "name": "Lattice portal (Arnage)", "clear": 5.1}, {"s": 11849.2, "name": "Lattice portal (Porsche curves)", "clear": 4.6}, {"s": 12767.9, "name": "Panel gantry (Corvette/Maison Blanche)", "clear": 5.7}], "start": 187.8};
+
+export { SARTHE_OVERHEAD };

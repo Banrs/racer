@@ -178,7 +178,8 @@ const ARVENNE = {
   venue: {
     grandstand: { a0: -46, a1: 262 },
     pits: { a0: -130, a1: 230, lane: [-186, 286] },
-    bridges: [[['forest1', 70, 'start'], 'wordmark'], [['descent', 90, 'start'], 'circuit']],
+    // footbridges only where a real circuit has one: this circuit is fictional, so none
+    bridges: [],
     // corner stands: [position, side (0 left, 1 right), gap behind the barrier, length, rows]
     stands: [
       [['tribunes', 40, 'start'], 0, 5, 70, 12], [['esseR', 30, 'start'], 0, 5, 50, 9], [['bascule', 35, 'start'], 0, 5, 54, 9],

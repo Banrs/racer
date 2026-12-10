@@ -29,6 +29,7 @@ import numpy as np
 from scipy.ndimage import median_filter
 
 import export_survey as X
+from common import write_anchor
 
 HERE = Path(__file__).parent
 # anchors folder; SURVEY_ANCHORS overrides it (dry runs with stand-in anchors only; default off)
@@ -57,8 +58,9 @@ def _decode(runs, ncell, fill):
     out = np.full(ncell, fill, np.int16)
     start = 0
     for j in range(0, len(runs), 2):
-        out[start:min(runs[j], ncell)] = runs[j + 1]
-        start = runs[j]
+        end = X.cell_end(runs[j])
+        out[start:min(end, ncell)] = runs[j + 1]
+        start = end
     return out
 
 
@@ -162,7 +164,7 @@ def seed(sides='LR', circuit='spa'):
     zones.sort(key=lambda z: (z['side'], z['s0']))
     doc = {'about': __doc__.split('\n\n')[0].replace('\n', ' ') + ' See runoff_inventory.py for the format.',
            'zones': zones}
-    P.write_text(json.dumps(doc, indent=1, ensure_ascii=False) + '\n', encoding='utf-8', newline='\n')
+    write_anchor(P, doc)
     print('zones', {s: sum(1 for z in zones if z['side'] == s) for s in 'LR'})
 
 
@@ -190,7 +192,8 @@ def check(doc=None, circuit='spa', n=None):
 
 def sections_from_inventory(rows=None, kerb=None, circuit='spa'):
     """The sections rows (as track.js reads them) with the run-off bands from the inventory; run widths from rows
-    (default: the committed asset)."""
+    (default: the committed asset). A cell takes the band its centre is in; each band end is written where the
+    boundary is, to 0.01 cell (export_survey.with_fractions), so the game draws it there rather than on a cell edge."""
     rows = [list(r) for r in (rows or _sections(circuit))]
     n = len(rows)
     kerb = _kerb_out(n, circuit) if kerb is None else kerb
@@ -206,14 +209,20 @@ def sections_from_inventory(rows=None, kerb=None, circuit='spa'):
             paint = np.zeros(ncell, np.int16)
             inner = kerb[ii, k]
             surf[cells < inner] = X.SURF_RUNOFF                  # under the kerb (the kerb mesh covers it)
+            seq = [(inner, X.SURF_RUNOFF, 0)]                    # (outer end m, surface, paint) of each band
             for b in z['bands']:
                 out = run if b['out'] == 'wall' else float(np.interp(i, [p[0] for p in b['out']], [p[1] for p in b['out']]))
                 m = (cells >= inner) & (cells < out)
                 surf[m] = SURF[b['surface']]
                 paint[m] = PAINT[b['paint']] if b['surface'] == 'paved' else 0
+                if out > inner:
+                    seq.append((out, SURF[b['surface']], PAINT[b['paint']] if b['surface'] == 'paved' else 0))
                 inner = max(inner, out)
-            rows[ii][2 + k] = X.bands_rle(surf, STEP, ncell)
-            rows[ii][4 + k] = X.bands_rle(paint, STEP, ncell)
+            # the exact boundaries between bands of different surface / paint (in cells)
+            seq = [q for q in seq if q[0] > 0]
+            edges = [[(a[0] / STEP, a[1 + c], b[1 + c]) for a, b in zip(seq, seq[1:]) if a[1 + c] != b[1 + c]] for c in (0, 1)]
+            rows[ii][2 + k] = X.with_fractions(X.bands_rle(surf, STEP, ncell), edges[0])
+            rows[ii][4 + k] = X.with_fractions(X.bands_rle(paint, STEP, ncell), edges[1])
     return rows
 
 

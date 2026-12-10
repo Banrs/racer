@@ -9,6 +9,7 @@ import time
 import urllib.request
 
 from common import DATA
+from spw import _read    # through the network gate when SURVEY_NETGATE is set
 
 API = 'https://www.openstreetmap.org/api/0.6/way/{}/full.json'
 UA = {'User-Agent': 'circuit-survey/1.0'}
@@ -19,8 +20,7 @@ def fetch(ids):
     for w in ids:
         for attempt in range(4):
             try:
-                with urllib.request.urlopen(urllib.request.Request(API.format(w), headers=UA), timeout=60) as r:
-                    d = json.load(r)
+                d = json.loads(_read(API.format(w), timeout=60))
                 break
             except Exception:
                 time.sleep(2 * (attempt + 1))

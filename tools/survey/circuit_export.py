@@ -36,8 +36,10 @@ ASSETS = REPO / 'src' / 'assets'
 CIRCUITS = REPO / 'src' / 'world' / 'circuits'
 KERB_PAD_S = 6.0           # m along the track beyond a kerb's ends where kerb colour is the kerb's (see export)
 KERB_PAD_E = 0.5           # m beyond a kerb's outer edge likewise
+# 'none': no barrier within the strip (the run width stays the anchors' e, e.g. 70 m); the game draws nothing there
 GAME_BARRIER = {'armco': 'armco', 'wall': 'wall', 'wallFence': 'wallFence', 'tires': 'tires', 'pitwall': 'pitwall',
-                'fence': 'wallFence', 'none': 'armco'}
+                'fence': 'wallFence', 'none': 'none'}
+STEP_BREAK = 1.5           # m: two runs whose ends meet further apart than this step (the game draws no barrier between)
 
 
 def unwrap(sl, n):
@@ -45,14 +47,15 @@ def unwrap(sl, n):
     return np.r_[sl[0], sl[0] + np.cumsum(((np.diff(sl) + n / 2) % n) - n / 2)]
 
 
-def barriers_from_json(B, lapd, n):
+def barrier_runs(B, lapd, n):
     """Barrier polylines in planform stations (s, e) -> lap stations. The lap re-samples the planform from the
     control line with the same spacing, so a planform station s is lap station s - s0_index (mod n); e is measured
-    from the same white lines."""
+    from the same white lines. Returns per lap station and side: e (NaN where no run reaches), game type, and the
+    index of the run in B[side] (-1 where none reaches)."""
     s0 = lapd['s0_index']
-    run = np.full((n, 2), np.nan); types = np.full((n, 2), 'armco', dtype=object)
+    run = np.full((n, 2), np.nan); types = np.full((n, 2), 'armco', dtype=object); rid = np.full((n, 2), -1)
     for k, side in enumerate('LR'):
-        for r in B.get(side, []):
+        for j, r in enumerate(B.get(side, [])):
             p = np.asarray(r['pts'], float)
             sl = unwrap((p[:, 0] - s0) % n, n)
             st = np.arange(np.ceil(sl.min()), np.floor(sl.max()) + 1)
@@ -60,11 +63,18 @@ def barriers_from_json(B, lapd, n):
             ii = st.astype(int) % n
             # where two runs share a station (their joint), the nearer one is the barrier the cars meet
             near = np.isnan(run[ii, k]) | (e < run[ii, k])
-            run[ii[near], k] = e[near]; types[ii[near], k] = GAME_BARRIER[r['type']]
+            run[ii[near], k] = e[near]; types[ii[near], k] = GAME_BARRIER[r['type']]; rid[ii[near], k] = j
         # catch-fenced stretches (the anchors' fence ranges): a wall there carries the fence
         for f0, f1 in B.get('fence', {}).get(side, []):
             st = np.arange(np.ceil(f0 - s0), np.floor(f1 - s0) + 1).astype(int) % n
             types[st[types[st, k] == 'wall'], k] = 'wallFence'
+    return run, types, rid
+
+
+def barriers_from_json(B, lapd, n):
+    """(run width per lap station and side, game barrier type) from the anchors (barrier_runs), gaps of a station
+    or two between runs filled along the lap; (None, None) if more than 1 % of a side is not covered."""
+    run, types, _ = barrier_runs(B, lapd, n)
     for k in range(2):
         bad = np.isnan(run[:, k])
         if bad.mean() > 0.01:
@@ -76,14 +86,16 @@ def barriers_from_json(B, lapd, n):
 
 
 def load_barriers(name, lapd):
-    """(run width per lap station and side, game barrier type) from anchors/<name>_barriers.json, or (None, None)."""
+    """(run width per lap station and side, game barrier type, the anchors) from anchors/<name>_barriers.json, or
+    (None, None, None)."""
     path = ANCHORS / f'{name}_barriers.json'
     if not path.exists():
-        return None, None
-    run, types = barriers_from_json(json.load(open(path, encoding='utf-8')), lapd, len(lapd['centre']))
+        return None, None, None
+    B = json.load(open(path, encoding='utf-8'))
+    run, types = barriers_from_json(B, lapd, len(lapd['centre']))
     if run is None:
         print(f'barriers: anchors/{name}_barriers.json does not yet cover the lap on both sides')
-    return run, types
+    return run, types, B
 
 
 def load_kerbs(name):
@@ -206,22 +218,60 @@ def segs_from_old(lapd, path, report=True):
     return out
 
 
-def barrier_zones(btype, ds):
-    """Runs of equal barrier type per side: [(side, from, to, type)]."""
+def joint_step(A, B, a, b, s0, n):
+    """How far (m, across the track) run B starts from where run A ends: A's last vertex to B's first where they meet
+    (within 1.5 m along the lap), else the two lines at the boundary between lap stations a and b (b follows a)."""
+    ae, bs = A['pts'][-1], B['pts'][0]
+    if abs(((bs[0] - ae[0] + n / 2) % n) - n / 2) <= 1.5:
+        return abs(bs[1] - ae[1])
+    x = a + (((b - a) % n) / 2)
+
+    def at(r):
+        p = np.asarray(r['pts'], float)
+        sl = unwrap((p[:, 0] - s0) % n, n)
+        c = sl[0] + (x - sl[0]) % n                 # x on or after the run's start; before it if that is nearer
+        return np.interp(c - n if c - sl[-1] > sl[0] + n - c else c, sl, p[:, 1])
+    return abs(at(B) - at(A))
+
+
+def barrier_zones(btype, ds, B=None, rid=None, s0=None):
+    """Runs of equal barrier type per side: [(side, from, to, type)], or (side, from, to, type, 'step') for a run that
+    starts with a step: the game ends the barrier before it rather than draw one across the run-off between the two.
+    Zone ends fall midway between stations (ds: the game's station spacing, track.js), so that the game puts every
+    station in exactly one zone, as here. With the anchors B (rid, s0: barrier_runs' run index per station, the
+    planform station of lap station 0): stations between two runs that meet with a step of more than STEP_BREAK m, or
+    next to a 'none' run, have no barrier ('none'), and nor do the anchors' gaps (openings: marshals' gates, junction
+    mouths) from the station nearest their start to the one nearest their end."""
     n = len(btype)
     zones = []
+    edge = lambda i: round(min(max(i - 0.5, 0), n - 0.5) * ds, 1)
     for k, side in enumerate('LR'):
         t = btype[:, k].copy()
-        # a station or two left between two runs (the anchors' rounding) takes the type before it
-        for i in range(1, n - 1):
-            if t[i] != t[i - 1] and t[i] != t[i + 1] and t[i - 1] == t[(i + 2) % n]:
+        # a station or two left between two runs (the anchors' rounding) takes the type before it (round the lap)
+        for i in range(n):
+            if t[i] != t[i - 1] and t[i] != t[(i + 1) % n]:
                 t[i] = t[i - 1]
-            elif t[i] != t[i - 1] and t[i] != t[i + 1]:
-                t[i] = t[i - 1]
+        step = np.zeros(n, bool)
+        if B is not None:
+            runs, r = B.get(side, []), rid[:, k]
+            cov = np.flatnonzero(r >= 0)
+            for a, b in zip(cov, np.roll(cov, -1)):
+                if r[a] == r[b]:
+                    continue
+                between = np.arange(a + 1, b if b > a else b + n) % n
+                if 'none' in (runs[r[a]]['type'], runs[r[b]]['type']):
+                    t[between] = 'none'
+                elif joint_step(runs[r[a]], runs[r[b]], a, b, s0, n) > STEP_BREAK:
+                    t[between] = 'none'; step[b] = True
+            for g0, g1 in B.get('gaps', {}).get(side, []):
+                i0, i1 = int(round(g0 - s0)), int(round(g1 - s0))
+                if i1 <= i0:            # across the planform origin
+                    i1 += n
+                t[np.arange(i0 + 1, i1) % n] = 'none'
         start = 0
         for i in range(1, n + 1):
-            if i == n or t[i] != t[start]:
-                zones.append((side, round(start * ds, 1), round(i * ds, 1), t[start]))
+            if i == n or t[i] != t[start] or step[i]:
+                zones.append((side, edge(start), edge(i), t[start]) + (('step',) if step[start] else ()))
                 start = i
     return zones
 
@@ -241,11 +291,12 @@ def export(cfg):
     e = Xs['e']; ds_row = float(Xs['s'][1] - Xs['s'][0])
     rows = (np.round(np.arange(n) / ds_row).astype(int)) % len(Xs['s'])
 
-    run, btype = load_barriers(name, lapd)
+    run, btype, B = load_barriers(name, lapd)
     if run is None:
         if not cfg.get('barriers'):
             raise SystemExit(f'{name}: anchors/{name}_barriers.json is missing or does not cover the lap')
         run, btype = cfg['barriers'](lapd, Xs)
+        B = None                # (provisional: no runs, steps or gaps)
     kerbs = load_kerbs(name)
     inv_path = INV.path(name)
     if not cfg['classifier']:
@@ -318,7 +369,10 @@ def export(cfg):
             sections[i][k] = round(float(run[i, k]), 3)
         for kk in kj:
             kerb_runs.append(dict(side=side, from_=round(kk['shape'][0][0], 1), to=round(kk['shape'][-1][0], 1), scheme=kk['scheme']))
-    zones = barrier_zones(btype, lapd['ds'])
+    # zone ends at the game's station spacing (the closed float32 centreline it reads, as track.js measures it)
+    xy = (c - lapd['C0']).astype(np.float32)
+    ds_game = np.linalg.norm(np.diff(np.r_[xy, xy[:1]].astype(float), axis=0), axis=1).mean()
+    zones = barrier_zones(btype, ds_game, B, barrier_runs(B, lapd, n)[2], lapd['s0_index']) if B else barrier_zones(btype, ds_game)
     corners = cfg['corners'](lapd)
     # the hand-made run-off inventory replaces the classifier's bands wherever it has zones; the run widths stay the
     # barrier lines'
@@ -330,7 +384,6 @@ def export(cfg):
         print('run-off: bands from the inventory')
     # kerb cross-sections, smooth run-off and barrier heights, run-off maps without classifier islands
     profile, sections = FS.finish(profile, sections, kerbs, lapd['ds'], step, lane=lanes)
-    xy = (c - lapd['C0']).astype(np.float32)
     (ASSETS / f'{name}_centerline.bin').write_bytes(X.pack_rows(xy))
     (ASSETS / f'{name}_profile.bin').write_bytes(X.pack_rows(profile))
     (ASSETS / f'{name}_sections.bin').write_bytes(X.pack_json(sections))

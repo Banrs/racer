@@ -21,9 +21,13 @@
    "id": "Eau Rouge left",
    "side": "L",
    "scheme": "redYellow",
-   "shape": [[1036.0, 0.32, 0.32], [1047.0, 0.32, 1.93], [1080.0, 0.32, 1.93]],
-   "width": 1.61,
-   "bodies": [{"s": [1048, 1078], "inner": 0.318, "outer": 1.926, "energy": 2.719, "colour": 1.926, "gap": true}]
+   "shape": [[1036.0, 0.08, 0.08], [1047.0, 0.08, 1.93], [1080.0, 0.08, 1.93]],
+   "width": 1.85,
+   "bodies": [{"s": [1048, 1078], "inner": 0.08, "outer": 1.926, "energy": 2.719, "colour": 1.926, "gap": true}],
+   "verified": false,
+   "note": "Inner edge aligned to the white line (was 0.32 m): the photos show no asphalt between the line and the kerb, the old edge was the paint's blur; outer edge as surveyed. The entry taper starts from zero width on the line at 1036 (was at 0.32), as on the other tapered kerbs. Not verified on the ground.",
+   "shape_ok": false,
+   "shape_note": "In 2024 the kerb runs on past 1080 to about 1090 and widens to about 3 m; the anchors stop at 1080 at 1.93 m."
   },
   {
    "id": "Raidillon right",
@@ -42,7 +46,8 @@
    "bodies": [
     {"s": [1122, 1222], "inner": 0.626, "outer": 2.293, "energy": 2.213, "colour": 2.373, "gap": true},
     {"s": [1232, 1316], "inner": 0.08, "outer": 1.901, "energy": null, "colour": 1.901, "gap": false}
-   ]
+   ],
+   "setback": "first body (1122-1222) set back 0.63 m: a lighter band between the white line and the kerb in 2024 and 2025p (low confidence at 0.25 m/px)"
   },
   {
    "id": "Raidillon exit",
@@ -91,12 +96,18 @@
    "id": "Malmedy apex",
    "side": "R",
    "scheme": "redYellow",
-   "shape": [[2533.0, 0.38, 1.55], [2585.0, 0.38, 1.55], [2595.0, 1.13, 2.3], [2635.0, 1.13, 2.3]],
-   "width": 1.17,
+   "shape": [[2533.0, 0.08, 1.55], [2585.0, 0.08, 1.55], [2595.0, 1.13, 2.3], [2635.0, 1.13, 2.3]],
+   "width": 1.47,
+   "widths": [1.47, 1.17],
    "bodies": [
-    {"s": [2537, 2585], "inner": 0.38, "outer": 1.55, "energy": 1.636, "colour": 1.464, "gap": true},
+    {"s": [2537, 2585], "inner": 0.08, "outer": 1.55, "energy": 1.636, "colour": 1.464, "gap": true},
     {"s": [2595, 2625], "inner": 1.129, "outer": 2.326, "energy": 2.327, "colour": 2.325, "gap": true}
-   ]
+   ],
+   "verified": false,
+   "note": "Inner edge aligned to the white line (was 0.38 m over 2533-2585): the photos show no asphalt between the line and the kerb, the old edge was the paint's blur; outer edge as surveyed. Not verified on the ground.",
+   "setback": "second body (2595-2625) set back 1.13 m: asphalt and the old line between, 2024 and 2025p",
+   "shape_ok": false,
+   "shape_note": "The step out at 2585-2595 and the square end at 2635 do not match 2025p, where the kerb is straight and tapers out."
   },
   {
    "id": "Malmedy exit",
@@ -290,7 +301,8 @@
     {"s": [5306, 5545], "inner": 0.08, "outer": 1.442, "energy": 1.473, "colour": 1.412, "gap": false},
     {"s": [5552, 5624], "inner": 0.583, "outer": 1.887, "energy": 1.881, "colour": 1.893, "gap": true},
     {"s": [5632, 5695], "inner": 0.08, "outer": 1.518, "energy": 1.446, "colour": 1.59, "gap": false}
-   ]
+   ],
+   "setback": "middle body (5552-5624) set back 0.58 m: a grey band between the line and the kerb in 2024 and 2025p (low confidence)"
   },
   {
    "id": "Blanchimont left",
@@ -336,9 +348,11 @@
    "id": "Bus Stop exit",
    "side": "R",
    "scheme": "redYellow",
-   "shape": [[6822.0, 0.31, 1.05], [6910.0, 0.31, 1.05]],
-   "width": 0.74,
-   "bodies": [{"s": [6826, 6907], "inner": 0.309, "outer": 1.048, "energy": 1.168, "colour": 0.928, "gap": true}]
+   "shape": [[6822.0, 0.08, 1.05], [6910.0, 0.08, 1.05]],
+   "width": 0.97,
+   "bodies": [{"s": [6826, 6907], "inner": 0.08, "outer": 1.048, "energy": 1.168, "colour": 0.928, "gap": true}],
+   "verified": false,
+   "note": "Inner edge aligned to the white line (was 0.31 m): the photos show no asphalt between the line and the kerb, the old edge was the paint's blur; outer edge as surveyed. Not verified on the ground."
   }
  ]
 }

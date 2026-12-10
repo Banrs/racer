@@ -11,6 +11,7 @@
 import json
 import sys
 import time
+import os
 import urllib.parse
 import urllib.request
 from concurrent.futures import ThreadPoolExecutor
@@ -30,6 +31,19 @@ SERVICES = {
 UA = {'User-Agent': 'circuit-survey/1.0'}
 
 
+def _read(url, data=None, timeout=300):
+    """Body of url (POST when data is given): through the network gate (netgate.py, in process) when SURVEY_NETGATE is
+    set, else urllib. A gate refusal exits (SystemExit): stop, do not retry."""
+    gate = os.environ.get('SURVEY_NETGATE')
+    if not gate:
+        return urllib.request.urlopen(urllib.request.Request(url, data, UA), timeout=timeout).read()
+    import importlib.util
+    spec = importlib.util.spec_from_file_location('netgate', gate)
+    ng = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(ng)
+    return ng.fetch(url, headers=UA, data=data, timeout=timeout)
+
+
 def identify(service, pts, retries=5):
     """Raster values at points (EPSG:3812). Returns float32 array (NaN where no data)."""
     url = f'{REST}/{service}/MapServer/identify'
@@ -41,7 +55,7 @@ def identify(service, pts, retries=5):
         mapExtent=f'{x0},{y0},{x1},{y1}', imageDisplay='1000,1000,96', returnGeometry='true', f='json')).encode()
     for attempt in range(retries):
         try:
-            r = json.load(urllib.request.urlopen(urllib.request.Request(url, data, UA), timeout=180))
+            r = json.loads(_read(url, data, timeout=180))
             out = np.full(len(pts), np.nan, np.float32)
             res = r['results']
             # Results come back in request order, one per point; check positions to be sure.
@@ -141,7 +155,7 @@ def wms_tile(layer, bbox, px, path):
                                     FORMAT='image/png'))
     for attempt in range(5):
         try:
-            data = urllib.request.urlopen(urllib.request.Request(WMS.format(layer=layer) + '?' + q, None, UA), timeout=300).read()
+            data = _read(WMS.format(layer=layer) + '?' + q, timeout=300)
             if not data.startswith(b'\x89PNG'):
                 raise RuntimeError(data[:200])
             Path(path).parent.mkdir(parents=True, exist_ok=True)

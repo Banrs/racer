@@ -1,4 +1,8 @@
-import json
+import os
+import sys
+
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), '..'))
+from common import write_anchor
 YB = 'yellowBlue'
 S = '2025+2022 strips'
 S3 = '2025+2022+2019 strips'
@@ -159,8 +163,7 @@ about = ('Le Mans (Circuit de la Sarthe, 24h layout) kerbs, logged by hand: read
  'set by eye from the March 2025 street images; all others flat default. Painted run-off, hatching and walls are not kerbs '
  'and are left to the run-off inventory.')
 doc = dict(about=about, kerbs=K)
-with open('/home/user/racer/tools/survey/anchors/sarthe_kerbs_inventory.json', 'w', encoding='utf-8', newline='\n') as fh:
-    json.dump(doc, fh, indent=1, ensure_ascii=False)
+write_anchor('/home/user/racer/tools/survey/anchors/sarthe_kerbs_inventory.json', doc)
 from collections import Counter
 print(len(K), Counter(x['side'] for x in K))
 for side in 'LR':

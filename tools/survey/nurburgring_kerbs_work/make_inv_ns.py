@@ -10,6 +10,10 @@ its entry indices), and for every kerb the 2023 photo and the catalogue disagree
 (dm:x9q6aew) were viewed again here.
 """
 import json
+import sys
+
+sys.path.insert(0, '.')
+from common import write_anchor
 
 EV = json.load(open('anchors/nurburgring_kerb_evidence.json', encoding='utf-8'))['kerbs']
 SRC = 'DOP 2023 strips by eye (4 px/m sheets, 12 px/m end tiles)'
@@ -176,6 +180,5 @@ ABOUT = ('Nordschleife (game layout nordschleife) kerbs, logged by hand: read by
          '15385-15474, Stefan-Bellof-S 1-2 L 16018-16099); bridge-deck stripes at Galgenkopf 4 / Doettinger Hoehe 17862-17921 '
          'both sides (24h-2024 onboard and June 2023 Mapillary show no kerb there; probably painted parapets).')
 
-json.dump(dict(about=ABOUT, kerbs=K), open('anchors/nordschleife_kerbs_inventory.json', 'w', encoding='utf-8', newline='\n'),
-          indent=1, ensure_ascii=False)
+write_anchor('anchors/nordschleife_kerbs_inventory.json', dict(about=ABOUT, kerbs=K))
 print(len(K), 'kerbs', sum(x['side'] == 'L' for x in K), 'L', sum(x['side'] == 'R' for x in K), 'R')

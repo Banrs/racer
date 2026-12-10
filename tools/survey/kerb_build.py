@@ -28,7 +28,7 @@ import sys
 import numpy as np
 from scipy.ndimage import uniform_filter1d
 
-from common import DATA, strip_flights
+from common import DATA, strip_flights, write_anchor
 import kerbs as K
 
 LINE_EDGE = 0.08            # the white line's outer edge beyond its centre (m)
@@ -173,8 +173,7 @@ def build(circuit):
                         width=round(width, 2), **({'profile': k['profile']} if 'profile' in k else {}), bodies=[dict(s=[a, b], **{q: (round(m[q], 3) if isinstance(m[q], float) else m[q]) for q in m}) for a, b, m in B]))
         print('%-26s %s %6.1f-%6.1f  width %.2f  %s' % (k['id'], k['side'], s0, s1, width, '  '.join('[%d-%d] %.2f..%.2f%s%s' % (a, b, m['inner'], m['outer'], '*' if m['gap'] else '', ' eye' if m.get('eye') else '') for a, b, m in B)))
     doc = dict(about=inv['about'] + ' Measured by kerb_build.py.', kerbs=out)
-    with open(f'anchors/{circuit}_kerbs.json', 'w', encoding='utf-8', newline='\n') as fh:
-        json.dump(doc, fh, indent=1, ensure_ascii=False)
+    write_anchor(f'anchors/{circuit}_kerbs.json', doc)
 
 
 if __name__ == '__main__':

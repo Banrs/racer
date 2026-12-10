@@ -36,6 +36,16 @@ const PROFILES = {
     { mat: SM.BELT, col: null, pts: [[0, 1.02], [-0.92, 1.02]] },
     { mat: SM.BELT, col: null, pts: [[-0.92, 1.02], [-0.92, 0]] },
   ],
+  [BARRIER.NONE]: [],
+};
+// Where a run ends at an opening or a step, the solid kinds' end: their outline (closed by the ground).
+// End caps: a fan about `centre` (the wall outline is concave on its track face, so a fan from its first point would
+// stick out of the face), or about the first point where the outline is convex.
+const wallCap = (pr) => ({ ...pr, centre: [-0.3, 0.5] });
+const CAPS = {
+  [BARRIER.WALL]: wallCap(PROFILES[BARRIER.WALL][0]), [BARRIER.WALL_FENCE]: wallCap(PROFILES[BARRIER.WALL_FENCE][0]),
+  [BARRIER.PITWALL]: wallCap(PROFILES[BARRIER.PITWALL][0]),
+  [BARRIER.TIRES]: { mat: SM.BELT, col: null, pts: [[0, 0], [0, 1.02], [-0.92, 1.02], [-0.92, 0]] },
 };
 
 function station(track, i, side) {
@@ -76,31 +86,39 @@ function clipToFold(track, A, B) {
   return { ...A, x: m(A.x, B.x), y: m(A.y, B.y), z: m(A.z, B.z), s: m(A.s, B.s) };
 }
 
+// Whether the barrier is drawn from station k to k + 1 on `side`, per k: not where either end has none (BARRIER.NONE:
+// open ground, an opening such as a marshals' gate) nor across a step (track.barStep: one run ends, the next starts
+// further in or out), so no barrier cuts across the run-off between the two.
+function barrierLinks(track, side) {
+  const n = track.n, T = track.barType[side], step = track.barStep[side];
+  return Uint8Array.from({ length: n }, (_, k) => T[k] !== BARRIER.NONE && T[(k + 1) % n] !== BARRIER.NONE && !step[(k + 1) % n]);
+}
+
 function buildBarriers(track, scene) {
   const n = track.n, CHUNK = 104, STEP = 2, folded = [foldedStations(track, 0), foldedStations(track, 1)], modern = modernVenue(track);
+  const links = [barrierLinks(track, 0), barrierLinks(track, 1)];
   for (let c0 = 0; c0 < n; c0 += CHUNK) {
     const solid = new GeomBuilder(), mesh = new GeomBuilder(), boards = new GeomBuilder();
     const end = Math.min(c0 + CHUNK, n);
     for (let side = 0; side < 2; side++) {
-      const fold = (i) => folded[side][((i % n) + n) % n];
+      const fold = (i) => folded[side][((i % n) + n) % n], drawn = (i) => links[side][((i % n) + n) % n];
       // a tyre-wall board from station i to i + 6
       const board = (i) => {
-        for (let j = i; j <= i + 6; j++) if (fold(j)) return false;
+        for (let j = i; j <= i + 6; j++) if (fold(j) || (j < i + 6 && !drawn(j))) return false;
         const a = station(track, i, side), c = station(track, i + 6, side), o = {};
         return a.type === BARRIER.TIRES && c.type === BARRIER.TIRES && ![a, c].some((S) => inRunoff(track, S.x - S.lx * 1.6, S.z - S.lz * 1.6, S.lx, S.lz, o));
       };
-      let A = station(track, c0, side);
-      for (let i = Math.min(c0 + STEP, end); ; i = Math.min(i + STEP, end)) {
-        const B = station(track, i, side);
-        const type = A.type, mid = i - A.s > 1 && fold(A.s + 1), fa = fold(A.s) || mid, fb = fold(i) || mid;
-        // the drawn segment, cut where it enters a fold
-        const P = fa ? (fb ? null : clipToFold(track, B, A)) : A, Q = fb ? (fa ? null : clipToFold(track, A, B)) : B;
-        if (P) for (const pr of PROFILES[type]) {
-          const mb = (pr.mesh ? mesh : solid).mb, m = pr.mat / 255;
-          let col = pr.col;
-          // energy-absorbing blocks: at the venues of the 2030s the red and grey of the homologated polyethylene
-          // barriers (Tecpro: red absorbing blocks backed by grey reinforced ones), in runs of four modules
-          if (!col) col = modern ? (Math.floor(A.s / 6) % 2 ? COL.tecGrey : COL.tecRed) : Math.floor(A.s / 6) % 2 ? COL.night : COL.white;
+      // energy-absorbing blocks: at the venues of the 2030s the red and grey of the homologated polyethylene
+      // barriers (Tecpro: red absorbing blocks backed by grey reinforced ones), in runs of four modules
+      const blocks = (s) => modern ? (Math.floor(s / 6) % 2 ? COL.tecGrey : COL.tecRed) : Math.floor(s / 6) % 2 ? COL.night : COL.white;
+      // the barrier from station S to station T (one or two on), cut where it enters a fold; where its run starts
+      // (capS) or ends (capT) at an opening or a step, a solid barrier is closed by its end
+      const piece = (S, T, capS, capT) => {
+        const mid = T.s - S.s > 1 && fold(S.s + 1), fa = fold(S.s) || mid, fb = fold(T.s) || mid;
+        const P = fa ? (fb ? null : clipToFold(track, T, S)) : S, Q = fb ? (fa ? null : clipToFold(track, S, T)) : T;
+        if (!P) return;
+        for (const pr of PROFILES[S.type]) {
+          const mb = (pr.mesh ? mesh : solid).mb, m = pr.mat / 255, col = pr.col || blocks(S.s);
           let v = 0;
           for (let j = 0; j + 1 < pr.pts.length; j++) {
             const [q0, h0] = pr.pts[j], [q1, h1] = pr.pts[j + 1];
@@ -111,9 +129,39 @@ function buildBarriers(track, scene) {
             v += len;
           }
         }
+        const cap = CAPS[S.type];
+        if (!cap) return;
+        for (const [E, dir] of [[capS && P === S && P, -1], [capT && Q === T && Q, 1]]) {
+          if (!E) continue;
+          const mb = solid.mb, m = cap.mat / 255, col = cap.col || blocks(S.s);
+          const vx = ([q, h]) => mb.vertex(E.x + E.lx * q, E.y + h, E.z + E.lz * q, dir * E.tx, 0, dir * E.tz, E.s, h, col[0], col[1], col[2], m);
+          const ids = cap.pts.map(vx);
+          if (cap.centre) {
+            const c = vx(cap.centre);
+            for (let j = 0; j < ids.length; j++) mb.tri(c, ids[j], ids[(j + 1) % ids.length]);
+          } else for (let j = 1; j + 1 < ids.length; j++) mb.tri(ids[0], ids[j], ids[j + 1]);
+        }
+      };
+      let A = station(track, c0, side);
+      for (let i = Math.min(c0 + STEP, end); ; i = Math.min(i + STEP, end)) {
+        const B = station(track, i, side);
+        const type = A.type, mid = i - A.s > 1 && fold(A.s + 1), fa = fold(A.s) || mid;
+        let whole = true;
+        for (let j = A.s; j < i; j++) if (!drawn(j)) whole = false;
+        if (whole) piece(A, B, !drawn(A.s - 1), !drawn(i));
+        else {
+          // only the drawn stretches: nothing over an opening, nothing across a step between two runs
+          for (let j = A.s; j < i; j++) {
+            if (!drawn(j)) continue;
+            let k = j + 1;
+            while (k < i && drawn(k)) k++;
+            piece(station(track, j, side), k === i ? B : station(track, k, side), !drawn(j - 1), !drawn(k));
+            j = k;
+          }
+        }
         // posts (none at a run's end where the barrier steps out: the foot plate would stand in the step)
         const W = track.wall[side], k = ((A.s % n) + n) % n, stepped = Math.abs(W[(k + 1) % n] - W[k]) > 1 || Math.abs(W[(k + n - 1) % n] - W[k]) > 1;
-        if (A.s % 4 === 0 && !fa && !stepped) {
+        if (A.s % 4 === 0 && !fa && !stepped && (drawn(A.s) || drawn(A.s - 1))) {
           if (type === BARRIER.ARMCO) {
             // an I-section post behind the rails with a spacer block at each rail
             solid.box(A, -0.05, 0.05, -0.2, -0.19, -0.3, 0.92, SM.GALV, COL.pale, 'bt');
@@ -1018,4 +1066,4 @@ function buildTrackside(track, sampler, scene) {
   return { lights, startLamps };
 }
 
-export { buildTrackside, bridge, planBridge, FB };
+export { buildTrackside, buildBarriers, barrierLinks, bridge, planBridge, FB };

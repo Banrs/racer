@@ -13,7 +13,10 @@ import { NORDSCHLEIFE_OVERHEAD } from './nordschleife_overhead.js';
 import { N24_OVERHEAD } from './nurburgring24h_overhead.js';
 import { NORDSCHLEIFE_REMAP, N24_REMAP } from './nurburgring_remap.js';
 
-const zone = (side, from, to, barrier) => ({ side, from, to, barrier, runoff: 'grass', width: 6 });
+const zone = (side, from, to, barrier, step) => ({ side, from, to, barrier, step: step === 'step', runoff: 'grass', width: 6 });
+// Nordschleife grid behind the start gantry at signed lap station g (Le Mans spacing: line 3 m before the gantry, pole
+// bar 10.3 m behind the line); cars right of centre first, 1.85 m out (the T13 road is ~8 m wide there)
+const nsGrid = (g) => ({ start: g - 3, poleBar: g - 13.3, rowGap: 16, poleSide: -1, lateral: 1.85, gantry: g });
 
 function nurburgring(S, combined) {
   const { R, O } = S;
@@ -48,16 +51,18 @@ function nurburgring(S, combined) {
     kerbScheme: 'redWhite', kerbSchemes: S.kerbs,
     zoneDefault: { runoff: 'grass', width: 6, barrier: 'armco' },
     // first trackside barrier per side and its kind, from the hand-annotated anchors (nurburgring_export.py)
-    zones: S.zones.map(([side, from, to, barrier]) => zone(side, from, to, barrier)),
+    zones: S.zones.map(([side, from, to, barrier, step]) => zone(side, from, to, barrier, step)),
 
     sectors: R.sectors, formationDistance: combined ? 470 : 250,
     // Döttinger Höhe (and, 24h, the GP pit straight), the previous layout's zones remapped
     straightModeZones: R.straightModeZones,
-    // Nordschleife: the previous grid on the T13 straight (no painted grid line there). 24h: start = the thin line at
-    // the front of the GP grid; the start gantry where the survey puts it
+    // 24h: start = the thin line at the front of the GP grid; the start gantry where the survey puts it.
+    // Nordschleife (no painted grid there): the grid stands behind the real T13 start gantry (39.5 m before station 0),
+    // laid out as at Le Mans: start line 3 m before the gantry, pole bar 10.3 m behind the line. With 20 slots 8 m
+    // apart the back rows stand in the Hohenrain chicane (owner's choice, 2026-12-10).
     startGrid: combined
       ? { ...R.startGrid, rowGap: 16, poleSide: 1, gantry: O.start ?? R.startGrid.gantry }
-      : { ...R.startGrid, rowGap: 16, poleSide: -1, lateral: 1.85, gantry: O.start ?? R.startGrid.gantry },
+      : nsGrid(O.start - R.length),
 
     env: {
       kind: 'country', lake: null,

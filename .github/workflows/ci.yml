@@ -4,6 +4,10 @@ on:
     branches: [main]
   pull_request:
   workflow_dispatch:
+    inputs:
+      browser:
+        description: 'Browser job: smoke (network race) or screens (trackside sheets of the surveyed circuits)'
+        default: smoke
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
@@ -23,7 +27,7 @@ jobs:
 
   # Opt-in only: GitHub's CPU-only runners execute WebGPU on SwiftShader, which takes tens of minutes.
   browser:
-    if: github.event_name == 'workflow_dispatch'
+    if: github.event_name == 'workflow_dispatch' && inputs.browser != 'screens'
     runs-on: ubuntu-latest
     timeout-minutes: 45
     steps:
@@ -38,3 +42,21 @@ jobs:
       - uses: actions/upload-artifact@v4
         if: always()
         with: { name: smoke-screenshots, path: smoke, retention-days: 14 }
+
+  # Opt-in (dispatch with browser = screens): trackside contact sheets of the surveyed circuits (tools/screens.mjs).
+  screens:
+    if: github.event_name == 'workflow_dispatch' && inputs.browser == 'screens'
+    runs-on: ubuntu-latest
+    timeout-minutes: 150
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: { node-version: 22, cache: npm }
+      - run: npm ci
+      - run: npm run check
+      - run: npx playwright install --with-deps chromium
+      - name: Trackside sheets
+        run: node tools/screens.mjs
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with: { name: trackside-sheets, path: shots, retention-days: 14 }

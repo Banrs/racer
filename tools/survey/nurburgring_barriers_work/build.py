@@ -9,11 +9,13 @@ the Nordschleife's runs mapped by geometry onto the 24h lap over the shared part
 white lines are the same to p95 22 mm), plus runs/nurburgring24h_<side><n>.py over the GP part and the T13 links.
 The JSON is written in PLANFORM stations (s_plan = (s_lap + s0_index) mod n), as the exporter reads it.
 """
-import glob, json, os, re, sys
+import glob, os, re, sys
 import numpy as np
 from scipy.spatial import cKDTree
 
 HERE = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, os.path.join(HERE, '..'))
+from common import write_anchor
 TYPES = {'armco', 'wall', 'tires', 'pitwall', 'none'}
 SD = os.environ.get('SURVEY_DATA', '')
 LAYOUT = sys.argv[1]
@@ -139,5 +141,5 @@ for side in 'LR':
         fl += [[round(pa, 2), round(pb, 2)]] if pb > pa else [[round(pa, 2), N - 0.01], [0.0, round(pb, 2)]]
     res['fence'][side] = fl
 OUT = os.path.join(HERE, '..', 'anchors', f'{LAYOUT}_barriers.json')
-json.dump(res, open(OUT, 'w', newline='\n'), indent=1)
+write_anchor(OUT, res)
 print('wrote', os.path.normpath(OUT))

@@ -134,8 +134,9 @@ def _rle_decode(runs, ncell, fill):
     out = np.full(ncell, fill, np.int16)
     start = 0
     for j in range(0, len(runs), 2):
-        out[start:min(runs[j], ncell)] = runs[j + 1]
-        start = runs[j]
+        end = X.cell_end(runs[j])
+        out[start:min(end, ncell)] = runs[j + 1]
+        start = end
     return out
 
 
@@ -197,9 +198,10 @@ def clean_sections(rows, step, ds, report=None):
         paint = np.where(paved, paint, 0)
         if report is not None:
             report.append(('LR'[k], float((surf != surf0)[valid].mean()), float((paint != paint0)[valid].mean())))
+        # a boundary the clean-up left where it was keeps its exact position (a fraction of a cell, if it had one)
         for i in range(n):
-            out[i][2 + k] = X.bands_rle(surf[i], step, ncell[i])
-            out[i][4 + k] = X.bands_rle(paint[i], step, ncell[i])
+            out[i][2 + k] = X.with_fractions(X.bands_rle(surf[i], step, ncell[i]), X.run_edges(rows[i][2 + k]))
+            out[i][4 + k] = X.with_fractions(X.bands_rle(paint[i], step, ncell[i]), X.run_edges(rows[i][4 + k]))
     return out
 
 

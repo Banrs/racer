@@ -25,7 +25,7 @@ from pathlib import Path
 import numpy as np
 from PIL import Image, ImageDraw
 
-from common import DATA
+from common import DATA, write_anchor
 
 HERE = Path(__file__).parent
 CIRCUIT = 'sarthe'
@@ -619,7 +619,7 @@ def build(only=None):
                      'for the format. Public roads (D338, D140, D139): the race edge is the painted rive line; the '
                      'paved shoulder outside it is paved run-off (paint null), then the verge to the armco.'),
            'zones': zones}
-    INV.write_text(json.dumps(doc, indent=1, ensure_ascii=False) + '\n', encoding='utf-8', newline='\n')
+    write_anchor(INV, doc)
     print('\n'.join(log))
 
 

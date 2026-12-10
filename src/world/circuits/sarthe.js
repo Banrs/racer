@@ -28,7 +28,7 @@ const GRANDSTANDS = {
     { name: 'Tribune 1', kind: 'terrace', side: 0, from: ['Tribune 1 (Tertre Rouge)'], fit: 'const' },
   ],
 };
-const zone = (side, from, to, barrier) => ({ side, from, to, barrier, runoff: 'grass', width: 6 });
+const zone = (side, from, to, barrier, step) => ({ side, from, to, barrier, step: step === 'step', runoff: 'grass', width: 6 });
 
 const SARTHE = {
   id: 'sarthe',
@@ -50,7 +50,7 @@ const SARTHE = {
   kerbScheme: 'yellowBlue', kerbSchemes: SARTHE_SURVEY_KERBS,
   zoneDefault: { runoff: 'grass', width: 6, barrier: 'armco' },
   // first trackside barrier per side and its kind, from the hand-annotated anchors (tools/survey/sarthe_export.py)
-  zones: SARTHE_SURVEY_ZONES.map(([side, from, to, barrier]) => zone(side, from, to, barrier)),
+  zones: SARTHE_SURVEY_ZONES.map(([side, from, to, barrier, step]) => zone(side, from, to, barrier, step)),
 
   straightModeZones: [
     // the previous layout's zones, moved onto the surveyed lap (tools/survey/remap_circuit.py)

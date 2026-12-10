@@ -16,7 +16,7 @@ import sys
 import numpy as np
 
 sys.path.insert(0, '.')
-from common import DATA
+from common import DATA, write_anchor
 
 MAP_TOL = 0.3
 EV = json.load(open('anchors/nurburgring_kerb_evidence.json', encoding='utf-8'))['kerbs']
@@ -158,7 +158,6 @@ ABOUT = ('Nuerburgring 24h layout (game layout nurburgring24h) kerbs. Lap statio
          'red/white piece ~4019-4024; catalogue: yellow element, type unknown), the Variante left diagonal-striped element '
          '(catalogue #113: not on the race edge within 3 m in the 2023 photo), the Sprintstrecke 10 left green-painted '
          'shape (catalogue #126 kerb not seen in 2023), the Muellenbach link right (catalogue #117, junction lines only).')
-json.dump(dict(about=ABOUT, kerbs=K), open('anchors/nurburgring24h_kerbs_inventory.json', 'w', encoding='utf-8', newline='\n'),
-          indent=1, ensure_ascii=False)
+write_anchor('anchors/nurburgring24h_kerbs_inventory.json', dict(about=ABOUT, kerbs=K))
 print(len(K), 'kerbs:', sum('shape' in x for x in K), 'mapped from NS,', sum('shape' not in x for x in K), 'GP part;',
       sum(x['side'] == 'L' for x in K), 'L', sum(x['side'] == 'R' for x in K), 'R')

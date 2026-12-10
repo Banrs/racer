@@ -4,7 +4,9 @@
 //   layout { startHeadingDeg, closeWith, closeIterations, exactHeading, segments, elev, elevInterp, elevSmooth,
 //     elevPasses, bank, datum } or, surveyed, layout { centerlineAsset (map x, y per station from the control line),
 //     corners [{ id, name, s0, s1, a, r, minor }], datum },
-//   halfWidth, widths, zoneDefault, zones, kerbs, kerbScheme ('redWhite' | 'redYellow' | 'yellowBlue'), kerbSchemes
+//   halfWidth, widths, zoneDefault, zones ([{ side, from, to, runoff, width, barrier ('armco' | 'wall' | 'wallFence' |
+//     'tires' | 'pitwall' | 'none': no barrier drawn), step (the barrier steps at `from`: the run before ends there) }]),
+//   kerbs, kerbScheme ('redWhite' | 'redYellow' | 'yellowBlue'), kerbSchemes
 //   ([{ side, from, to, scheme }]), sectors, formationDistance, straightModeZones, startGrid,
 //   surveyProfile, crossSectionsAsset, bandStep (surveyed circuits),
 //   env (terrain shape and texture extents, vegetation, lake, building sites), venue (trackside dressing: pits,

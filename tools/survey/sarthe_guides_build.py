@@ -6,11 +6,12 @@ The junction-mouth bridges and the flight exclusions were first placed at centre
 planform_run2.npz, a frozen copy that no longer exists); those L93 points are frozen below (MOUTHS, CH), so the
 builder needs no planform file. For a new item at a station s of the current planform, use ept() / cpt()
 (they read SURVEY_DATA/sarthe/planform.npz)."""
-import json
 import sys
 from pathlib import Path
 
 import numpy as np
+
+from common import write_anchor
 
 HERE = Path(__file__).resolve().parent
 OUT = HERE / 'anchors' / 'sarthe_guides.json'
@@ -217,6 +218,5 @@ for t, a, b in (("L", [492427.46, 6761501.21], [492402.58, 6761592.83]),
                              "name": f"Indianapolis approach {t}: D140 rive line repainted outward after the 2022 flight "
                                      "(2025 and the Jan 2024 LiDAR agree)", "from": a, "to": b})
 
-with open(OUT, 'w', encoding='ascii', newline='\n') as f:
-    json.dump(G, f, indent=1)
+write_anchor(OUT, G)
 print('written', OUT, len(G['guides']), 'guides')

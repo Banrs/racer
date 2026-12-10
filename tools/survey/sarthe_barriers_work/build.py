@@ -6,10 +6,12 @@ stations (s = m from the finish line in travel order, as strips_lap.npz and stri
 by draft.py from spec_<side>.py, later files (hand) are applied in numeric order. The checks run in lap stations; the
 JSON is written in PLANFORM stations as the contract asks: s_plan = (s_lap + s0_index) mod n
 (circuit_export.barriers_from_json converts back with s_lap = (s_plan - s0_index) mod n and unwraps each run)."""
-import glob, json, os, re
+import glob, os, re, sys
 import numpy as np
 
 HERE = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, os.path.join(HERE, '..'))
+from common import write_anchor
 OUT = os.path.join(HERE, '..', 'anchors', 'sarthe_barriers.json')
 TYPES = {'armco', 'wall', 'tires', 'pitwall', 'none'}
 SD = os.path.join(os.environ.get('SURVEY_DATA', ''), 'sarthe')
@@ -70,5 +72,5 @@ for side in 'LR':
     res['fence'][side] = [[to_plan(max(a, 0.1)), to_plan(b)] for a, b in res_lap['fence'][side]]
     for a, b in res_lap['fence'][side]:
         assert b > a and b <= N, ('fence range', side, a, b)
-json.dump(res, open(OUT, 'w', newline='\n'), indent=1)
+write_anchor(OUT, res)
 print('wrote', os.path.normpath(OUT))

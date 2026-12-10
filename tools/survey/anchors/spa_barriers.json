@@ -1,6 +1,6 @@
 {
  "note": "Spa-Francorchamps first trackside barrier per side, hand-annotated from 0.25 m orthophotos (2024 sharpest, 2026 newest) and 2021-22 LiDAR heights on the straightened strips. PARTIAL: see tools/survey/HANDOFF_spa_barriers.md for the covered s ranges.",
- "units": "s = lap station (m), e = m beyond the white-line centre of that side",
+ "units": "s = PLANFORM station (m; lap station = (s - s0_index) mod n, s0_index 6625.80, n 6996), e = m beyond the white-line centre of that side",
  "L": [
   {
    "type": "tires",

@@ -9,31 +9,53 @@ import { clamp, lerp, mod, DEG, boxSmooth } from '../../core/math.js';
 import { circuitById, DEFAULT_CIRCUIT } from '../circuits/index.js';
 import { surveyedRoad } from './surveyedroad.js';
 
-// Distances (m) from every cell of a (rows x cols) grid to the nearest cell centre whose mask is set, exact up to maxD
-// (larger ones are maxD): the distance along each row first, then the nearest over the rows within maxD (rows wrap:
-// the grid runs round the lap). dx, dy: cell spacing across and along the track. row, out: scratch and result.
-function boundedDistance(mask, rows, cols, dx, dy, maxD, row, out) {
+// Distances (m) from every cell centre of a (rows x cols) grid of labels to the nearest outline between labels, exact
+// up to maxD (larger ones are maxD; rows wrap: the grid runs round the lap). An outline across a row, between cells
+// x - 1 and x, lies at x + off[x] / 100 cells (off: the exact boundary the data carry, sub-cell; 0 on the cell edge,
+// the integer-cell format); one between rows (a band that starts or ends along the track) midway between them at the
+// cell's centre. The distance along each row first, then the nearest over the rows (and half-rows) within maxD.
+// dx, dy: cell spacing across and along the track. row, half: scratch; out: result.
+function outlineDistance(cls, off, rows, cols, dx, dy, maxD, row, half, out) {
   const far = maxD + dx;
   for (let r = 0, base = 0; r < rows; r++, base += cols) {
+    const nb = ((r + 1) % rows) * cols;
     let last = -1e9;
-    for (let x = 0; x < cols; x++) { if (mask[base + x]) last = x; row[base + x] = Math.min(far, (x - last) * dx); }
+    for (let x = 0; x < cols; x++) {
+      if (x > 0 && cls[base + x] !== cls[base + x - 1]) last = x + off[base + x] / 100;
+      row[base + x] = Math.min(far, (x + 0.5 - last) * dx);
+    }
     let next = 1e9;
     for (let x = cols - 1; x >= 0; x--) {
-      if (mask[base + x]) next = x;
-      const d = (next - x) * dx;
+      const d = (next - x - 0.5) * dx;
       if (d < row[base + x]) row[base + x] = d;
+      if (x > 0 && cls[base + x] !== cls[base + x - 1]) next = x + off[base + x] / 100;
+    }
+    // between this row and the next
+    let lastV = -1e9;
+    for (let x = 0; x < cols; x++) { if (cls[base + x] !== cls[nb + x]) lastV = x; half[base + x] = Math.min(far, (x - lastV) * dx); }
+    let nextV = 1e9;
+    for (let x = cols - 1; x >= 0; x--) {
+      if (cls[base + x] !== cls[nb + x]) nextV = x;
+      const d = (nextV - x) * dx;
+      if (d < half[base + x]) half[base + x] = d;
     }
   }
-  const reach = Math.ceil(maxD / dy);
+  const reach = Math.ceil(maxD / dy) + 1;
   for (let r = 0; r < rows; r++) {
     const base = r * cols;
     for (let x = 0; x < cols; x++) {
       let best = row[base + x] * row[base + x];
       for (let k = 1; k <= reach; k++) {
+        const dh = (k - 0.5) * dy;
+        if (dh * dh >= best) break;
+        // half-rows r + k - 1/2 and r - k + 1/2, then rows r + k and r - k
+        let a = half[((r + k - 1) % rows) * cols + x], b = half[((r - k + rows) % rows) * cols + x];
+        let m = a < b ? a : b;
+        if (dh * dh + m * m < best) best = dh * dh + m * m;
         const dd = (k * dy) * (k * dy);
-        if (dd >= best) break;
-        const a = row[((r + k) % rows) * cols + x], b = row[((r - k + rows) % rows) * cols + x];
-        const m = (a < b ? a : b);
+        if (dd >= best) continue;
+        a = row[((r + k) % rows) * cols + x]; b = row[((r - k + rows) % rows) * cols + x];
+        m = a < b ? a : b;
         if (dd + m * m < best) best = dd + m * m;
       }
       out[base + x] = Math.min(maxD, Math.sqrt(best));
@@ -57,39 +79,27 @@ function smoothAlong(f, rows, cols, tmp) {
 
 // One side's cells of a (2*row + side)*span + cell grid, as a contiguous (rows x span) grid.
 function sideGrid(grid, span, side) {
-  const rows = grid.length / (2 * span), out = new Uint8Array(rows * span);
+  const rows = grid.length / (2 * span), out = new grid.constructor(rows * span);
   for (let r = 0; r < rows; r++) out.set(grid.subarray((2 * r + side) * span, (2 * r + side + 1) * span), r * span);
-  return out;
-}
-
-// Cells of a (rows x cols) grid with a neighbour across or along the track (rows wrap) of another class: the cells
-// either side of every outline.
-function outlineCells(cls, rows, cols, out) {
-  for (let r = 0; r < rows; r++) {
-    const b = r * cols, up = ((r + 1) % rows) * cols, down = ((r + rows - 1) % rows) * cols;
-    for (let x = 0; x < cols; x++) {
-      const c = cls[b + x];
-      out[b + x] = (x > 0 && cls[b + x - 1] !== c) || (x + 1 < cols && cls[b + x + 1] !== c) || cls[up + x] !== c || cls[down + x] !== c ? 1 : 0;
-    }
-  }
   return out;
 }
 
 // Signed distance (m, positive inside) to the gravel and paved boundaries of each side's surveyed (station x cell)
 // grid, in both directions: zone ends along the track follow the measured outline rather than being cut square
-// between stations. A cell's distance is that to the nearest outline cell plus half a cell (the outline runs between
-// the cells either side of it). Stored as 128 + 32/m, within +-4 m. Both the wheels and the shader interpolate the
-// same values. labels: (2*row + side)*span + cell; rowStep: metres between rows.
-function runoffDistances(labels, span, step, gravel, paved, rowStep = 1) {
+// between stations, and an outline across a row sits where the data put it, to a hundredth of a cell (offs:
+// outlineDistance), so a boundary that drifts slowly across the cells is a straight line, not a staircase. Stored as
+// 128 + 32/m, within +-4 m. Both the wheels and the shader interpolate the same values. labels, offs:
+// (2*row + side)*span + cell; rowStep: metres between rows.
+function runoffDistances(labels, offs, span, step, gravel, paved, rowStep = 1) {
   const rows = labels.length / (2 * span), size = rows * span, distances = new Uint8Array(labels.length * 2), MAX = 127 / 32;
-  const inside = new Uint8Array(size), edge = new Uint8Array(size), row = new Float32Array(size);
+  const inside = new Uint8Array(size), row = new Float32Array(size), half = new Float32Array(size);
   const d = new Float32Array(size), sd = new Float32Array(size), tmp = new Float32Array(size);
   for (let side = 0; side < 2; side++) {
-    const lab = sideGrid(labels, span, side);
+    const lab = sideGrid(labels, span, side), off = sideGrid(offs, span, side);
     for (const [channel, material] of [[0, gravel], [1, paved]]) {
       for (let k = 0; k < size; k++) inside[k] = lab[k] === material ? 1 : 0;
-      boundedDistance(outlineCells(inside, rows, span, edge), rows, span, step, rowStep, MAX, row, d);
-      for (let k = 0; k < size; k++) sd[k] = (inside[k] ? 1 : -1) * (d[k] + step / 2);
+      outlineDistance(inside, off, rows, span, step, rowStep, MAX, row, half, d);
+      for (let k = 0; k < size; k++) sd[k] = inside[k] ? d[k] : -d[k];
       smoothAlong(sd, rows, span, tmp);
       for (let r = 0; r < rows; r++) {
         const p = (2 * r + side) * span;
@@ -101,23 +111,55 @@ function runoffDistances(labels, span, step, gravel, paved, rowStep = 1) {
 }
 
 // Paint labels as (label, distance in 1/32 m to the outline of its patch, within 2 m) pairs, for the shader's
-// bilinear rebuild of each colour's outline (roadmesh.js): paint edges are as smooth as the surface's.
-function paintDistances(paint, span, step, rowStep = 1) {
+// bilinear rebuild of each colour's outline (roadmesh.js): paint edges are as smooth as the surface's, and sit where
+// the data put them (offs, as runoffDistances).
+function paintDistances(paint, offs, span, step, rowStep = 1) {
   const rows = paint.length / (2 * span), size = rows * span, out = new Uint8Array(paint.length * 2), MAX = 2;
-  const edge = new Uint8Array(size), row = new Float32Array(size), d = new Float32Array(size);
+  const row = new Float32Array(size), half = new Float32Array(size), d = new Float32Array(size);
   for (let side = 0; side < 2; side++) {
     const lab = sideGrid(paint, span, side);
-    boundedDistance(outlineCells(lab, rows, span, edge), rows, span, step, rowStep, MAX, row, d);
+    outlineDistance(lab, sideGrid(offs, span, side), rows, span, step, rowStep, MAX, row, half, d);
     for (let r = 0; r < rows; r++) {
       const p = (2 * r + side) * span;
       for (let x = 0; x < span; x++) {
         const k = r * span + x;
         out[2 * (p + x)] = lab[k];
-        out[2 * (p + x) + 1] = Math.round(Math.min(d[k] + step / 2, MAX) * 32);
+        out[2 * (p + x) + 1] = Math.round(Math.min(d[k], MAX) * 32);
       }
     }
   }
   return out;
+}
+
+// The run-off map of the surveyed cross-sections (rows [left width, right width, left bands, right bands, left paint,
+// right paint]): beyond each white line each side stores consecutive surface bands as [end, SURF code] pairs, and
+// optionally the paint on paved run-off the same way (PAINT codes: 0 none, 1 white, 2 red, 3 yellow, 4 green,
+// 5 blue, 6 light blue). An end is in cells of `step` m from the white line: an integer (a cell edge), or a fraction
+// (to 0.01 cell) where the boundary lies between two cell centres; a cell takes the band its centre lies in, so an
+// end x covers the cells below ceil(x - 1/2) (an integer end, the older format, the cells below it).
+function runoffMap(rows, step, rowStep) {
+  const span = Math.ceil(Math.max(...rows.map(r => Math.max(r[0], r[1]))) / step);
+  const cellEnd = (x) => Number.isInteger(x) ? x : Math.ceil(x - 0.5);
+  const decode = (col, fill) => {
+    const lab = new Uint8Array(rows.length * 2 * span).fill(fill), off = new Int8Array(rows.length * 2 * span);
+    for (let j = 0; j < rows.length; j++) {
+      for (let side = 0; side < 2; side++) {
+        const runs = rows[j][col + side], base = (2 * j + side) * span;
+        let start = 0;
+        for (let k = 0; k < runs.length; k += 2) {
+          const end = Math.min(cellEnd(runs[k]), span);
+          lab.fill(runs[k + 1], base + start, base + end);
+          if (end > 0 && end < span) off[base + end] = Math.round((runs[k] - end) * 100);
+          start = end;
+        }
+      }
+    }
+    return [lab, off];
+  };
+  const [data, offs] = decode(2, SURF.GRASS);
+  const map = { span, step, count: rows.length, distances: runoffDistances(data, offs, span, step, SURF.GRAVEL, SURF.RUNOFF, rowStep), paint: null };
+  if (rows[0].length >= 6) map.paint = paintDistances(...decode(4, 0), span, step, rowStep);
+  return map;
 }
 
 function runoffMaterial(map, station, side, e, grass, gravel, paved) {
@@ -135,7 +177,9 @@ function runoffMaterial(map, station, side, e, grass, gravel, paved) {
 }
 
 const SURF = { ASPHALT: 0, KERB: 1, GRASS: 2, GRAVEL: 3, RUNOFF: 4 };
-const BARRIER = { ARMCO: 0, WALL: 1, WALL_FENCE: 2, TIRES: 3, PITWALL: 4 };
+// NONE: no barrier (open ground, an opening in the barrier): nothing is drawn there and the cars pass (vehicle.js
+// collideWalls); its wall value is only the run-off extent.
+const BARRIER = { ARMCO: 0, WALL: 1, WALL_FENCE: 2, TIRES: 3, PITWALL: 4, NONE: 5 };
 const KERB_W = 1.5;          // kerb width (m)
 const GRAVEL_INSET = 2.2;    // grass strip between track edge and a gravel bed (m)
 const GRAVEL_OUTSET = 1.4;   // grass strip between a gravel bed and its barrier (m)
@@ -160,7 +204,7 @@ function kerbStations(s0, s1, L) {
 const RUNOFF_CODE = { grass: SURF.GRASS, gravel: SURF.GRAVEL, asphalt: SURF.RUNOFF };
 // Kerb paint: red blocks alternating with white or with yellow.
 const KERB_SCHEME = { redWhite: 0, redYellow: 1, yellowBlue: 2 };   // yellowBlue: Le Mans (ACO) kerbs
-const BARRIER_CODE = { armco: BARRIER.ARMCO, wall: BARRIER.WALL, wallFence: BARRIER.WALL_FENCE, tires: BARRIER.TIRES, pitwall: BARRIER.PITWALL };
+const BARRIER_CODE = { armco: BARRIER.ARMCO, wall: BARRIER.WALL, wallFence: BARRIER.WALL_FENCE, tires: BARRIER.TIRES, pitwall: BARRIER.PITWALL, none: BARRIER.NONE };
 
 // ------------------------------------------------------------------------------------------------
 
@@ -349,6 +393,8 @@ class Track {
     const zd = def.zoneDefault;
     this.runType = mk(Uint8Array, RUNOFF_CODE[zd.runoff]);
     this.barType = mk(Uint8Array, BARRIER_CODE[zd.barrier]);
+    // 1 where the barrier steps (a zone with `step`): the run before ends at the station before, a new one starts here
+    this.barStep = mk(Uint8Array, 0);
     const hasSections = !!def.crossSections;
     const hwRaw = hasSections ? null : new Float64Array(n).fill(def.halfWidth);
     const runWRaw = hasSections ? null : mk(Float64Array, zd.width);
@@ -360,6 +406,7 @@ class Track {
         this.runType[side][i] = RUNOFF_CODE[z.runoff];
         this.barType[side][i] = BARRIER_CODE[z.barrier];
       });
+      if (z.step) this.barStep[side][mod(Math.ceil(this.sOf(z.from) / ds), n)] = 1;
     }
     if (hasSections) {
       this.hw = new Float32Array(n);
@@ -465,37 +512,10 @@ class Track {
     if (!g) throw new Error('unknown segment ' + ref[0]);
     return (ref[2] === 'end' ? g.s1 : g.s0) + (ref[1] || 0);
   }
-  // Uniformly spaced survey stations, rows [left width, right width, left bands, right bands, left paint, right paint].
-  // Beyond each white line each side stores consecutive surface bands as [exclusive cell end, SURF code] pairs, and
-  // optionally the paint on paved run-off the same way (PAINT codes: 0 none, 1 white, 2 red, 3 yellow, 4 green,
-  // 5 blue, 6 light blue).
+  // Uniformly spaced survey stations, rows [left width, right width, left bands, right bands, left paint, right paint]
+  // (runoffMap).
   _applyCrossSections(rows) {
-    const step = this.def.bandStep || 1;
-    const span = Math.ceil(Math.max(...rows.map(r => Math.max(r[0], r[1])))/step);
-    const data = new Uint8Array(rows.length * 2 * span).fill(SURF.GRASS);
-    for (let j = 0; j < rows.length; j++) {
-      for (let side = 0; side < 2; side++) {
-        const bands = rows[j][2 + side], base = (2 * j + side) * span;
-        let start = 0;
-        for (let k = 0; k < bands.length; k += 2) {
-          data.fill(bands[k + 1], base + start, base + bands[k]); start = bands[k];
-        }
-      }
-    }
-    let paint = null;
-    if (rows[0].length >= 6) {
-      paint = new Uint8Array(rows.length * 2 * span);
-      for (let j = 0; j < rows.length; j++) {
-        for (let side = 0; side < 2; side++) {
-          const runs = rows[j][4 + side], base = (2 * j + side) * span;
-          let start = 0;
-          for (let k = 0; k < runs.length; k += 2) { paint.fill(runs[k + 1], base + start, base + Math.min(runs[k], span)); start = runs[k]; }
-        }
-      }
-    }
-    const rowStep = this.length / rows.length;
-    this.runoffMap = { span, step, count: rows.length, distances: runoffDistances(data,span,step,SURF.GRAVEL,SURF.RUNOFF,rowStep),
-      paint: paint && paintDistances(paint, span, step, rowStep) };
+    this.runoffMap = runoffMap(rows, this.def.bandStep || 1, this.length / rows.length);
     for (let i = 0; i < this.n; i++) {
       const t = i * rows.length / this.n, j = Math.floor(t), a = rows[j], b = rows[(j + 1) % rows.length];
       for (let side = 0; side < 2; side++) this.runW[side][i] = lerp(a[side], b[side], t - j);
@@ -651,7 +671,9 @@ class Track {
     let y = yc + slope * (flat ? (d > 0 ? lim : -lim) : d), type = SURF.ASPHALT;
     if (this.surveyRoad) {
       o.wallDist = lerp(this.wall[side][a], this.wall[side][b], u) - ad;
-      const ground = this.surveyedGround(x, z, o.wallDist);
+      // the ground drawn there: the surveyed road mesh (road, run-off, the shelf behind a barrier) where it reaches,
+      // else the terrain (a car can be out through an opening in the barrier)
+      const ground = this.surveyedGround(x, z, 0);
       const inv = 1 / Math.hypot(ground.dx, 1, ground.dz);
       o.y = ground.y; o.nx = -ground.dx * inv; o.ny = inv; o.nz = -ground.dz * inv;
       o.type = ground.material === SURF.KERB ? SURF.KERB
@@ -692,4 +714,4 @@ function getTrack(id = DEFAULT_CIRCUIT) {
   return t;
 }
 
-export { SURF, BARRIER, KERB_W, GRAVEL_INSET, GRAVEL_OUTSET, SHELF, kerbProfile, kerbTooth, kerbStations, getTrack };
+export { SURF, BARRIER, KERB_W, GRAVEL_INSET, GRAVEL_OUTSET, SHELF, kerbProfile, kerbTooth, kerbStations, getTrack, runoffMap };

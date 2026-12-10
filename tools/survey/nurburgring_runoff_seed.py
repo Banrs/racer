@@ -28,7 +28,7 @@ import numpy as np
 from PIL import Image, ImageDraw
 from scipy.ndimage import median_filter, uniform_filter1d
 
-from common import DATA
+from common import DATA, write_anchor
 
 HERE = Path(__file__).parent
 CACHE = Path(os.environ.get('RUNOFF_CACHE', '/tmp/runoff_cache'))
@@ -257,7 +257,7 @@ def build(layout):
     zones.sort(key=lambda z: (z['side'], z['s0']))
     doc = {'about': H.ABOUT[layout], 'zones': zones}
     RI.check(doc, layout, n=S.n)
-    inv_path(layout).write_text(json.dumps(doc, indent=1, ensure_ascii=False) + '\n', encoding='utf-8', newline='\n')
+    write_anchor(inv_path(layout), doc)
     print('written', inv_path(layout), {s: sum(1 for z in zones if z['side'] == s) for s in 'LR'})
 
 

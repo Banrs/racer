@@ -28,8 +28,9 @@ def decode(runs, ncell, fill):
     out = np.full(ncell, fill, np.int16)
     start = 0
     for j in range(0, len(runs), 2):
-        out[start:min(runs[j], ncell)] = runs[j + 1]
-        start = runs[j]
+        end = X.cell_end(runs[j])
+        out[start:min(end, ncell)] = runs[j + 1]
+        start = end
     return out
 
 

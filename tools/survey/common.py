@@ -158,3 +158,44 @@ def save_json(path, obj):
     Path(path).parent.mkdir(parents=True, exist_ok=True)
     with open(path, 'w', encoding='utf-8') as f:
         json.dump(obj, f, ensure_ascii=False, separators=(',', ':'))
+
+
+def dumps_compact(obj, width=118, _ind=0):
+    """JSON text for the anchors files: anything whose one-line form fits in `width` on one line; else objects one key
+    per line (indent 1), a list of numbers/strings on one line, and a list of such lists (point lists) packed several
+    to a line. Loads back to exactly the same data."""
+    def scalar(v):
+        return not isinstance(v, (dict, list))
+
+    def flat(v):
+        return isinstance(v, list) and all(scalar(x) for x in v)
+    pad = ' ' * (_ind + 1)
+    if scalar(obj):
+        return json.dumps(obj, ensure_ascii=False)
+    if flat(obj):
+        return '[' + ', '.join(json.dumps(x, ensure_ascii=False) for x in obj) + ']'
+    one = json.dumps(obj, ensure_ascii=False, separators=(', ', ': '))
+    if len(one) + len(pad) + 4 <= width:          # short objects and lists on one line
+        return one
+    if isinstance(obj, list):
+        if obj and all(flat(x) for x in obj):
+            items, lines, cur = [dumps_compact(x) for x in obj], [], ''
+            for it in items:
+                if cur and len(pad) + len(cur) + 2 + len(it) > width:
+                    lines.append(cur + ',')
+                    cur = it
+                else:
+                    cur = cur + ', ' + it if cur else it
+            lines.append(cur)
+            return '[\n' + '\n'.join(pad + ln for ln in lines) + '\n' + ' ' * _ind + ']'
+        return '[\n' + ',\n'.join(pad + dumps_compact(x, width, _ind + 1) for x in obj) + '\n' + ' ' * _ind + ']'
+    if not obj:
+        return '{}'
+    return '{\n' + ',\n'.join(pad + json.dumps(k, ensure_ascii=False) + ': ' + dumps_compact(v, width, _ind + 1)
+                              for k, v in obj.items()) + '\n' + ' ' * _ind + '}'
+
+
+def write_anchor(path, obj):
+    """Write an anchors JSON file in the compact layout (dumps_compact), UTF-8, LF, trailing newline."""
+    Path(path).parent.mkdir(parents=True, exist_ok=True)
+    Path(path).write_bytes((dumps_compact(obj) + '\n').encode('utf-8'))

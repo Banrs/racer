@@ -44,7 +44,8 @@ def state(h, upd=None):
         return s.get(h, {}) if h else s
 
 
-def fetch(url, binary=True, headers=None):
+def fetch(url, binary=True, headers=None, data=None, timeout=120):
+    """Body of url (GET, or POST when data bytes are given), under the per-host lock, gap and breaker."""
     h = host_of(url)
     if any(h == r or h.endswith('.' + r) for r in REFUSED):
         sys.exit(f'REFUSED host {h}: not to be used in this session (see netgate.py)')
@@ -57,8 +58,8 @@ def fetch(url, binary=True, headers=None):
             if gap > 0:
                 time.sleep(gap)
             try:
-                req = urllib.request.Request(url, headers={'User-Agent': UA, **(headers or {})})
-                r = urllib.request.urlopen(req, timeout=120)
+                req = urllib.request.Request(url, data, headers={'User-Agent': UA, **(headers or {})})
+                r = urllib.request.urlopen(req, timeout=timeout)
                 body = r.read()
                 state(h, {'last': time.time(), 'fails': 0})
                 return body

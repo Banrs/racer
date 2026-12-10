@@ -20,12 +20,11 @@ the output does not depend on later runs.
 Stations are planform stations of the phase-1 planform of the layout. NS spans are written for the Nordschleife only:
 the 24h layout takes the NS edges on the shared part (held guides), so it inherits them.
 """
-import json
-import re
 from pathlib import Path
 
 import numpy as np
 
+from common import write_anchor
 from nurburgring_sources import ND, frame, EPSG
 
 HERE = Path(__file__).parent
@@ -161,9 +160,7 @@ def main():
            'note': 'Built by tools/survey/nurburgring_smooth_build.py (edge smoothness pass); merged into '
                    'anchors/nurburgring_guides.json by nurburgring_guides_build.py.',
            'guides': guides, 'zones': zones}
-    txt = re.sub(r'\[\s+(-?[\d.]+),\s+(-?[\d.]+)\s+\]', r'[\1, \2]', json.dumps(doc, ensure_ascii=False, indent=1))
-    with open(OUT, 'w', encoding='utf-8', newline='') as fh:
-        fh.write(txt + '\n')
+    write_anchor(OUT, doc)
     print(f'{len(guides)} guides, {len(zones)} zones -> {OUT}')
 
 

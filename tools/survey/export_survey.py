@@ -10,11 +10,14 @@ Assets (all little-endian, deflate-raw; decoded by src/world/track/surveyedroad.
                        shelf's outer offset where a pit lane lies beyond the barrier, else 0: the shelf is wall + 3).
                        (A driver measures the 39-column form without the kerb triple; finish_survey.widen adds it.)
                        Heights are metres above the circuit datum.
-  <id>_sections.bin    JSON rows [left run width, right run width, left bands, right bands] (track.js
-                       _applyCrossSections): run width = white line to barrier; bands = [exclusive cell end, SURF] pairs
-                       in cells of `step` m from the white-line centre.
+  <id>_sections.bin    JSON rows [left run width, right run width, left bands, right bands, left paint, right paint]
+                       (track.js runoffMap): run width = white line to barrier; bands = [end, SURF] pairs (paint:
+                       [end, PAINT]) in cells of `step` m from the white-line centre. A cell takes the band its centre
+                       is in; an end is the cell edge (integer) or, where the exact boundary is known (the run-off
+                       inventory), that boundary to 0.01 cell (cell_end, with_fractions): the game draws it there.
 """
 import json
+import math
 import zlib
 
 import numpy as np
@@ -90,6 +93,37 @@ class Terrain:
         for i, r in enumerate(rows):
             out[i] = np.interp(e[i], self.e, self.T[r])
         return out
+
+
+def cell_end(x):
+    """The cell a band's end in sections.bin stops before: ends are in cells, an integer (a cell edge) or a fraction (to
+    0.01 cell: the boundary between two cell centres, track.js runoffMap); a cell takes the band its centre is in."""
+    return int(x) if float(x).is_integer() else int(math.ceil(x - 0.5))
+
+
+def exact_end(x, c):
+    """An exact boundary x (in cells) as the end of a run that stops before cell c: x to 0.01 cell where that lies
+    between the centres of cells c - 1 and c, else the cell edge c."""
+    v = round(float(x), 2)
+    return v if cell_end(v) == c and not v.is_integer() else int(c)
+
+
+def run_edges(runs):
+    """The exact boundaries of [end, code, ...] runs: (position in cells, code before, code after) per fractional end."""
+    return [(runs[j], runs[j + 1], runs[j + 3]) for j in range(0, len(runs) - 2, 2) if not float(runs[j]).is_integer()]
+
+
+def with_fractions(runs, edges):
+    """[end, code, ...] runs (integer cell ends) with each end replaced by the exact boundary it stands for: the one
+    of `edges` (boundary positions in cells between the codes either side) that falls between the two cells' centres.
+    An end with no such boundary, or two of them (a band thinner than a cell between), stays on the cell edge."""
+    out = list(runs)
+    for j in range(0, len(runs) - 2, 2):
+        c, a, b = runs[j], runs[j + 1], runs[j + 3]
+        x = [p for p, pa, pb in edges if pa == a and pb == b and cell_end(round(float(p), 2)) == c]
+        if len(x) == 1:
+            out[j] = exact_end(x[0], c)
+    return out
 
 
 def bands_rle(labels, step, run_cells):

@@ -1,8 +1,10 @@
 """build.py: assemble runs/L*.py and runs/R*.py into ../anchors/spa_barriers.json and run the consistency checks.
 Each runs/<side><n>.py defines RUNS = [(type, [(s, e), ...]), ...], GAPS = [(s0, s1)], FENCE = [(s0, s1)].
 Files are applied in numeric order; a file may reassign RUNS[-1] to override its last run (L7.py does)."""
-import glob, json, os, re
+import glob, os, re, sys
 HERE = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, os.path.join(HERE, '..'))
+from common import write_anchor
 OUT = os.path.join(HERE, '..', 'anchors', 'spa_barriers.json')
 TYPES = {'armco', 'wall', 'wallFence', 'tires', 'pitwall', 'fence', 'none'}
 LAP = 6996
@@ -36,5 +38,5 @@ for side in 'LR':
         print(f'{side}: {len(res[side])} runs, s {res[side][0]["pts"][0][0]} .. {prev}' + ('' if prev >= LAP - 1 else '  (INCOMPLETE)'))
     else:
         print(f'{side}: no runs (INCOMPLETE)')
-json.dump(res, open(OUT, 'w', newline='\n'), indent=1)
+write_anchor(OUT, res)
 print('wrote', os.path.normpath(OUT))

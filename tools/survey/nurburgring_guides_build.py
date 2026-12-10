@@ -16,13 +16,12 @@ and their hold zones override the modes set before.
 Rough-line stations are those of the smoothed OSM laps (nurburgring_planform.osm_ref), which depend only on OSM.
 """
 import json
-import re
 import sys
 from pathlib import Path
 
 import numpy as np
 
-from common import tangents_closed
+from common import tangents_closed, write_anchor
 from nurburgring_sources import frame, EPSG
 from nurburgring_planform import osm_ref
 from nurburgring_trace import trace, densify
@@ -190,9 +189,7 @@ def merge_smooth(guides, zones):
 
 
 def write(doc):
-    txt = re.sub(r'\[\s+(-?[\d.]+),\s+(-?[\d.]+)\s+\]', r'[\1, \2]', json.dumps(doc, ensure_ascii=False, indent=1))
-    with open(OUT, 'w', encoding='utf-8', newline='') as f:
-        f.write(txt + '\n')
+    write_anchor(OUT, doc)
     print(f'{len(doc["guides"])} guides, {len(doc["zones"])} zones -> {OUT}')
 
 

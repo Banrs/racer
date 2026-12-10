@@ -4,7 +4,7 @@ import { SPA_GEOMETRY, SPA_TURNS, SPA_SECTIONS, SPA_BAND_STEP, SPA_KERBS, SPA_ZO
 import { SPA_HEIGHTS } from './spa_terrain.js';
 import { SPA_PROFILE } from './spa_profile.js';
 
-const zone = (side, from, to, barrier) => ({ side, from, to, barrier, runoff: 'grass', width: 6 });
+const zone = (side, from, to, barrier, step) => ({ side, from, to, barrier, step: step === 'step', runoff: 'grass', width: 6 });
 const SPA = {
   id: 'spa', name: 'Circuit de Spa-Francorchamps', shortName: 'Spa-Francorchamps',
   blurb: 'The 7.004 km Ardennes circuit. Climb through Eau Rouge and Raidillon, then descend through Bruxelles and Pouhon.',
@@ -16,7 +16,7 @@ const SPA = {
   halfWidth: 6, widths: [], crossSectionsAsset: SPA_SECTIONS, bandStep: SPA_BAND_STEP, kerbSchemes: SPA_KERBS,
   zoneDefault: { runoff: 'grass', width: 6, barrier: 'armco' },
   // first trackside barrier per side and its kind, from the hand-annotated anchors (tools/survey/spa_export.py)
-  zones: SPA_ZONES.map(([side, from, to, barrier]) => zone(side, from, to, barrier)),
+  zones: SPA_ZONES.map(([side, from, to, barrier, step]) => zone(side, from, to, barrier, step)),
   // FIA distances of 2,254 and 5,074 m along the 3D centreline, converted to horizontal game stations.
   sectors: [2250.50,5067.17], formationDistance: 410,
   // FIA Belgian GP 2026, document 7 v4. Markings projected onto the game's horizontal centreline.

@@ -16,6 +16,10 @@ function report(kind, message) {
   if (gpu.onError) gpu.onError(text);
 }
 
+// Largest 2D texture side this game asks for (and relies on: textures derived from a lap's length are paged or folded
+// to fit, roadmesh.js).
+const MAX_TEXTURE_2D = 8192;
+
 async function initGPU(canvas) {
   if (!navigator.gpu) throw new GpuUnsupportedError('This browser does not expose WebGPU.');
   const adapter = await navigator.gpu.requestAdapter({ powerPreference: 'high-performance' });
@@ -24,7 +28,7 @@ async function initGPU(canvas) {
   const requiredFeatures = wanted.filter((f) => adapter.features.has(f));
   const L = adapter.limits;
   const requiredLimits = {
-    maxTextureDimension2D: Math.min(L.maxTextureDimension2D, 8192),
+    maxTextureDimension2D: Math.min(L.maxTextureDimension2D, MAX_TEXTURE_2D),
     maxColorAttachmentBytesPerSample: Math.min(L.maxColorAttachmentBytesPerSample, 64),
     maxStorageBufferBindingSize: Math.min(L.maxStorageBufferBindingSize, 1 << 30),
     maxBufferSize: Math.min(L.maxBufferSize, 1 << 30),
@@ -314,4 +318,4 @@ function dataTexture(label, format, width, height, data, bytesPerPixel) {
   return tex;
 }
 
-export { gpu, GpuUnsupportedError, initGPU, shader, renderPipeline, computePipeline, texture, mipCount, buffer, vertexBuffer, indexBuffer, uniformBuffer, storageBuffer, sampler, FULLSCREEN_VS, fullscreenPipeline, bindGroup, entryBindGroup, drawFullscreen, WGSL_DOWN_COLOR, downsampleMips, computePassPipeline, dispatch2D, clearTextures, readTexture, fromHalf, halfArray, dataTexture };
+export { gpu, GpuUnsupportedError, MAX_TEXTURE_2D, initGPU, shader, renderPipeline, computePipeline, texture, mipCount, buffer, vertexBuffer, indexBuffer, uniformBuffer, storageBuffer, sampler, FULLSCREEN_VS, fullscreenPipeline, bindGroup, entryBindGroup, drawFullscreen, WGSL_DOWN_COLOR, downsampleMips, computePassPipeline, dispatch2D, clearTextures, readTexture, fromHalf, halfArray, dataTexture };

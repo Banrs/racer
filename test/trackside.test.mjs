@@ -4,11 +4,14 @@ import { CIRCUITS } from '../src/world/circuits/index.js';
 import { prepareCircuit } from '../src/world/track/surveyedroad.js';
 import { getTrack } from '../src/world/track/track.js';
 import { configureTerrain } from '../src/world/terrain/terraingen.js';
-import { buildTrackside } from '../src/world/trackside/trackside.js';
+import { buildTrackside, bridge, planBridge, FB } from '../src/world/trackside/trackside.js';
+import { trackCoords } from '../src/world/trackside/footprints.js';
 import { buildStand, straightStand, scaffoldKind } from '../src/world/trackside/grandstands.js';
 
 // Chunks of objects that stand behind the barrier: none of them may reach into the run-off, where cars drive through.
-const BEHIND = new Set(['mast', 'misc', 'misc-fence', 'grandstand', 'canopy', 'building']);
+const BEHIND = new Set(['mast', 'misc', 'misc-fence', 'grandstand', 'building', 'bridge-pier']);
+// What spans the track: clear of the ground between the barriers by FIA Appendix O's 4.5 m (art. 10).
+const OVER = new Set(['bridge', 'bridge-glass']);
 // The barrier and its boards keep to the barrier the cars meet. The 0.45 m allows the posts where the barrier steps
 // out (between two stations); the fence leaning over the track is above 3 m. Every 7th barrier vertex, for time.
 const LINE = { barrier: 7, boards: 1 };
@@ -27,7 +30,10 @@ test('trackside geometry is finite and stays behind the barrier on every circuit
       for (let i = 0; i < mb.vcount; i++) {
         const x = f[i * 8], y = f[i * 8 + 1], z = f[i * 8 + 2];
         if (!Number.isFinite(x + y + z)) { bad.push(`${label}: vertex ${i} is not finite`); continue; }
-        if (behind) {
+        if (OVER.has(label)) {
+          track.surface(x, z, -1, o);
+          if (o.wallDist > 0 && y - o.y < 4.5) bad.push(`${label}: vertex at s ${o.s.toFixed(0)} is ${(y - o.y).toFixed(2)} m over the ground between the barriers`);
+        } else if (behind) {
           track.surface(x, z, -1, o);
           if (y - o.y < 6 && o.wallDist > 0.05) bad.push(`${label}: vertex at s ${o.s.toFixed(0)} stands ${o.wallDist.toFixed(2)} m inside the barrier`);
         } else if (line && i % line === 0) {
@@ -44,4 +50,57 @@ test('a corner stand with a negative seed builds', () => {
   const F = { x: 0, y: 0, z: 0, tx: 1, tz: 0, lx: 0, lz: -1 };
   const scene = { add() {} };
   assert.doesNotThrow(() => buildStand(scene, [], straightStand(F, -25, 25, 0, scaffoldKind(10), 'stand', 1), -30));
+});
+
+test('footbridges: clearance, supports behind the barriers, spans and stairs that work', async () => {
+  for (const def of CIRCUITS) {
+    if (!def.venue.bridges.length) continue;
+    await prepareCircuit(def);
+    const track = getTrack(def.id), o = {};
+    for (const [ref] of def.venue.bridges) {
+      const s = Array.isArray(ref.at) ? trackCoords(track, ...ref.at).s : track.sOf(ref);
+      for (const kind of ['modern', 'classic', 'tyre']) {
+        const P = planBridge(track, s, kind), at = `${def.id} ${kind} bridge at ${s.toFixed(0)}`;
+        // the soffit 5 m over the highest ground between the barriers (4.5 m is the FIA's least)
+        assert.ok(P.H0 - P.top >= 4.5, `${at}: ${(P.H0 - P.top).toFixed(2)} m clear`);
+        // a truss at least a fifteenth as deep as its clear span
+        assert.ok(P.span / P.depth <= 15, `${at}: span/depth ${(P.span / P.depth).toFixed(1)}`);
+        for (const S of P.sides) {
+          if (S.pier === null) continue;
+          // the footing (its near edge FB.foot from the centre) out of the run-off and a metre behind a tyre wall's back
+          for (const a of [-FB.A, 0, FB.A]) {
+            const p = [P.F.x + P.F.tx * a + P.F.lx * S.sg * (S.pier - FB.foot), P.F.z + P.F.tz * a + P.F.lz * S.sg * (S.pier - FB.foot)];
+            track.surface(p[0], p[1], -1, o);
+            assert.ok(o.wallDist <= -1.9, `${at}: footing ${(-o.wallDist).toFixed(2)} m behind the barrier`);
+          }
+        }
+      }
+    }
+  }
+  // stairs: 0.17 m risers at most; 12 a flight
+  assert.ok(FB.riser <= 0.17 && FB.flight <= 12);
+});
+
+test('every kind of footbridge, built at every real site, clears the track and keeps its supports behind the barriers', async () => {
+  const rect = [0, 0, 1, 1];
+  for (const def of CIRCUITS) {
+    if (!def.venue.bridges.length) continue;
+    await prepareCircuit(def);
+    const track = getTrack(def.id), o = {};
+    for (const [ref] of def.venue.bridges) {
+      const s = Array.isArray(ref.at) ? trackCoords(track, ...ref.at).s : track.sOf(ref);
+      for (const kind of ['modern', 'classic', 'tyre']) {
+        const chunks = [], bad = [];
+        bridge(track, { add(mb, shadow, label) { chunks.push({ mb, label }); } }, s, rect, kind);
+        assert.ok(chunks.some((c) => c.label === 'bridge-pier' && c.mb.vcount > 0), `${def.id} ${kind} ${s.toFixed(0)}: supports built`);
+        for (const { mb, label } of chunks) for (let i = 0; i < mb.vcount; i++) {
+          const f = mb.f32, x = f[i * 8], y = f[i * 8 + 1], z = f[i * 8 + 2];
+          if (!Number.isFinite(x + y + z)) { bad.push(`${label}: not finite`); continue; }
+          track.surface(x, z, -1, o);
+          if (label === 'bridge-pier' ? o.wallDist > 0.05 && y - o.y < 6 : o.wallDist > 0 && y - o.y < 4.5) bad.push(`${label} at ${(y - o.y).toFixed(2)} m, ${o.wallDist.toFixed(2)} m inside`);
+        }
+        assert.deepEqual(bad.slice(0, 3), [], `${def.id} ${kind} bridge at ${s.toFixed(0)}: ${bad.length} bad vertices`);
+      }
+    }
+  }
 });

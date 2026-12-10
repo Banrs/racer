@@ -1,0 +1,3881 @@
+{
+ "about": "Spa run-off inventory: anchors/spa_runoff_inventory.json, the run-off beside the track as zones of bands with smooth boundaries, edited by hand (HANDOFF.md 4a). spa_export.py builds the run-off bands from it when it exists, instead of from the photo classifier. See runoff_inventory.py for the format.",
+ "zones": [
+  {
+   "id": "L0",
+   "side": "L",
+   "s0": 0.0,
+   "s1": 155.0,
+   "bands": [
+    {
+     "surface": "paved",
+     "paint": null,
+     "out": [[0.0, 0.67], [7.0, 0.65], [74.5, 0.76], [113.5, 0.72], [134.0, 0.64], [145.5, 0.3], [154.0, 0.28]]
+    },
+    {"surface": "grass", "paint": null, "out": "wall"}
+   ],
+   "checked": "seed: classifier, not checked"
+  },
+  {
+   "id": "L155",
+   "side": "L",
+   "s0": 155.0,
+   "s1": 387.0,
+   "bands": [
+    {
+     "surface": "paved",
+     "paint": null,
+     "out": [
+      [155.0, 0.28], [174.0, 0.22], [206.0, 0.22], [236.5, 0.29], [261.5, 0.42], [289.0, 0.66], [322.0, 0.37],
+      [378.0, 0.25], [382.0, 0.25], [384.0, 0.53], [384.5, 0.67], [386.0, 1.47]
+     ]
+    },
+    {"surface": "grass", "paint": null, "out": "wall"}
+   ],
+   "checked": "seed: classifier, not checked"
+  },
+  {
+   "id": "L387",
+   "side": "L",
+   "s0": 387.0,
+   "s1": 418.0,
+   "bands": [{"surface": "paved", "paint": null, "out": "wall"}],
+   "checked": "seed: classifier, not checked"
+  },
+  {
+   "id": "L418",
+   "side": "L",
+   "s0": 418.0,
+   "s1": 486.0,
+   "bands": [
+    {"surface": "paved", "paint": null, "out": [[418.0, 1.84], [468.0, 1.74], [484.5, 1.76], [485.0, 1.75]]},
+    {
+     "surface": "gravel",
+     "paint": null,
+     "out": [
+      [418.0, 19.4], [437.0, 19.38], [461.0, 19.58], [465.0, 19.56], [471.5, 19.41], [476.5, 19.35], [485.0, 19.31]
+     ]
+    },
+    {"surface": "paved", "paint": null, "out": "wall"}
+   ],
+   "checked": "seed: classifier, not checked"
+  },
+  {
+   "id": "L486",
+   "side": "L",
+   "s0": 486.0,
+   "s1": 519.0,
+   "bands": [
+    {
+     "surface": "paved",
+     "paint": null,
+     "out": [[486.0, 1.51], [487.0, 1.75], [487.5, 1.76], [495.0, 1.74], [516.0, 1.83], [518.0, 1.87]]
+    },
+    {
+     "surface": "gravel",
+     "paint": null,
+     "out": [[486.0, 19.31], [505.5, 19.22], [508.0, 19.19], [509.5, 19.11], [518.0, 18.35]]
+    },
+    {"surface": "paved", "paint": null, "out": "wall"}
+   ],
+   "checked": "seed: classifier, not checked"
+  },
+  {
+   "id": "L519",
+   "side": "L",
+   "s0": 519.0,
+   "s1": 553.0,
+   "bands": [
+    {"surface": "paved", "paint": null, "out": [[519.0, 1.92], [524.0, 2.15], [552.0, 2.35]]},
+    {
+     "surface": "gravel",
+     "paint": null,
+     "out": [[519.0, 17.97], [535.0, 15.62], [538.0, 15.27], [540.0, 15.11], [542.5, 15.01], [552.0, 14.92]]
+    },
+    {"surface": "paved", "paint": null, "out": "wall"}
+   ],
+   "checked": "seed: classifier, not checked"
+  },
+  {
+   "id": "L553",
+   "side": "L",
+   "s0": 553.0,
+   "s1": 603.0,
+   "bands": [
+    {"surface": "paved", "paint": "white", "out": [[553.0, 0.55], [602.0, 0.39]]},
+    {
+     "surface": "gravel",
+     "paint": null,
+     "out": [[553.0, 11.98], [554.0, 11.61], [555.5, 11.24], [576.5, 6.34], [577.0, 6.28], [578.5, 6.25], [602.0, 6.25]]
+    },
+    {
+     "surface": "paved",
+     "paint": null,
+     "out": [[553.0, 19.52], [566.0, 16.34], [576.0, 14.43], [577.0, 14.27], [602.0, 14.25]]
+    },
+    {"surface": "grass", "paint": null, "out": "wall"}
+   ],
+   "checked": "seed: classifier, not checked"
+  },
+  {
+   "id": "L603",
+   "side": "L",
+   "s0": 603.0,
+   "s1": 634.0,
+   "bands": [
+    {"surface": "paved", "paint": "white", "out": [[603.0, 0.39], [633.0, 0.29]]},
+    {
+     "surface": "paved",
+     "paint": null,
+     "out": [
+      [603.0, 9.56], [605.0, 9.36], [606.0, 9.21], [607.0, 8.96], [607.5, 8.8], [608.5, 8.39], [609.5, 8.12],
+      [611.0, 7.94], [633.0, 7.64]
+     ]
+    },
+    {"surface": "grass", "paint": null, "out": "wall"}
+   ],
+   "checked": "seed: classifier, not checked"
+  },
+  {
+   "id": "L634",
+   "side": "L",
+   "s0": 634.0,
+   "s1": 644.0,
+   "bands": [
+    {"surface": "paved", "paint": "white", "out": [[634.0, 0.29], [637.5, 0.28], [643.0, 0.28]]},
+    {"surface": "grass", "paint": null, "out": [[634.0, 2.42], [643.0, 2.07]]},
+    {"surface": "paved", "paint": null, "out": [[634.0, 5.26], [643.0, 4.54]]},
+    {"surface": "grass", "paint": null, "out": [[634.0, 22.69], [643.0, 22.57]]},
+    {"surface": "paved", "paint": null, "out": [[634.0, 23.9], [643.0, 23.69]]},
+    {"surface": "grass", "paint": null, "out": [[634.0, 24.59], [643.0, 24.67]]},
+    {"surface": "paved", "paint": null, "out": "wall"}
+   ],
+   "checked": "seed: classifier, not checked"
+  },
+  {
+   "id": "L644",
+   "side": "L",
+   "s0": 644.0,
+   "s1": 679.0,
+   "bands": [
+    {"surface": "paved", "paint": "white", "out": [[644.0, 0.28], [678.0, 0.26]]},
+    {"surface": "grass", "paint": null, "out": [[644.0, 2.03], [648.0, 1.88], [678.0, 1.31]]},
+    {
+     "surface": "paved",
+     "paint": null,
+     "out": [[644.0, 4.46], [646.5, 4.26], [649.5, 4.07], [662.0, 3.67], [678.0, 3.34]]
+    },
+    {"surface": "grass", "paint": null, "out": [[644.0, 22.56], [678.0, 22.1]]},
+    {"surface": "paved", "paint": null, "out": "wall"}
+   ],
+   "checked": "seed: classifier, not checked"
+  },
+  {
+   "id": "L679",
+   "side": "L",
+   "s0": 679.0,
+   "s1": 711.0,
+   "bands": [
+    {"surface": "paved", "paint": "white", "out": [[679.0, 0.26], [710.0, 0.24]]},
+    {"surface": "paved", "paint": null, "out": [[679.0, 2.91], [691.5, 2.7], [710.0, 2.54]]},
+    {"surface": "grass", "paint": null, "out": [[679.0, 21.77], [698.5, 20.11], [700.5, 20.04], [710.0, 19.9]]},
+    {"surface": "paved", "paint": null, "out": "wall"}
+   ],
+   "checked": "seed: classifier, not checked"
+  },
+  {
+   "id": "L711",
+   "side": "L",
+   "s0": 711.0,
+   "s1": 728.0,
+   "bands": [
+    {"surface": "paved", "paint": "white", "out": [[711.0, 0.24], [727.0, 0.24]]},
+    {
+     "surface": "paved",
+     "paint": null,
+     "out": [[711.0, 2.53], [719.5, 2.46], [721.0, 2.37], [722.0, 2.16], [723.0, 2.05], [727.0, 1.85]]
+    },
+    {"surface": "grass", "paint": null, "out": [[711.0, 19.04], [721.0, 18.11], [723.0, 18.06], [727.0, 18.06]]},
+    {"surface": "paved", "paint": null, "out": "wall"}
+   ],
+   "checked": "seed: classifier, not checked"
+  },
+  {
+   "id": "L728",
+   "side": "L",
+   "s0": 728.0,
+   "s1": 766.0,
+   "bands": [
+    {
+     "surface": "grass",
+     "paint": null,
+     "out": [[728.0, 17.07], [748.0, 15.44], [752.5, 15.14], [757.0, 14.92], [764.0, 14.71], [765.0, 14.69]]
+    },
+    {
+     "surface": "paved",
+     "paint": null,
+     "out": [
+      [728.0, 18.06], [728.5, 18.07], [734.5, 17.75], [738.5, 17.42], [745.0, 16.65], [747.5, 16.5], [765.0, 15.8]
+     ]
+    },
+    {
+     "surface": "grass",
+     "paint": null,
+     "out": [
+      [728.0, 18.65], [742.5, 18.22], [744.5, 18.27], [745.0, 18.21], [745.5, 18.01], [746.5, 17.49], [747.0, 17.29],
+      [747.5, 17.22], [765.0, 16.87]
+     ]
+    },
+    {"surface": "paved", "paint": null, "out": "wall"}
+   ],
+   "checked": "seed: classifier, not checked"
+  },
+  {
+   "id": "L766",
+   "side": "L",
+   "s0": 766.0,
+   "s1": 809.0,
+   "bands": [
+    {"surface": "grass", "paint": null, "out": [[766.0, 14.67], [808.0, 13.87]]},
+    {"surface": "paved", "paint": null, "out": [[766.0, 15.76], [774.0, 15.49], [796.5, 14.94], [808.0, 14.6]]},
+    {"surface": "grass", "paint": null, "out": "wall"}
+   ],
+   "checked": "seed: classifier, not checked"
+  },
+  {
+   "id": "L809",
+   "side": "L",
+   "s0": 809.0,
+   "s1": 842.0,
+   "bands": [{"surface": "grass", "paint": null, "out": "wall"}],
+   "checked": "seed: classifier, not checked"
+  },
+  {
+   "id": "L842",
+   "side": "L",
+   "s0": 842.0,
+   "s1": 873.0,
+   "bands": [
+    {"surface": "paved", "paint": "white", "out": [[842.0, 0.25], [872.0, 0.25]]},
+    {"surface": "grass", "paint": null, "out": "wall"}
+   ],
+   "checked": "seed: classifier, not checked"
+  },
+  {
+   "id": "L873",
+   "side": "L",
+   "s0": 873.0,
+   "s1": 925.0,
+   "bands": [{"surface": "grass", "paint": null, "out": "wall"}],
+   "checked": "seed: classifier, not checked"
+  },
+  {
+   "id": "L925",
+   "side": "L",
+   "s0": 925.0,
+   "s1": 941.0,
+   "bands": [
+    {"surface": "paved", "paint": "white", "out": [[925.0, 0.25], [940.0, 0.25]]},
+    {"surface": "paved", "paint": null, "out": [[925.0, 1.11], [940.0, 1.61]]},
+    {"surface": "grass", "paint": null, "out": "wall"}
+   ],
+   "checked": "seed: classifier, not checked"
+  },
+  {
+   "id": "L941",
+   "side": "L",
+   "s0": 941.0,
+   "s1": 952.0,
+   "bands": [
+    {"surface": "paved", "paint": "white", "out": [[941.0, 0.25], [951.0, 0.25]]},
+    {"surface": "paved", "paint": null, "out": "wall"}
+   ],
+   "checked": "seed: classifier, not checked"
+  },
+  {
+   "id": "L952",
+   "side": "L",
+   "s0": 952.0,
+   "s1": 1016.0,
+   "bands": [{"surface": "paved", "paint": null, "out": "wall"}],
+   "checked": "seed: classifier, not checked"
+  },
+  {
+   "id": "L1016",
+   "side": "L",
+   "s0": 1016.0,
+   "s1": 1036.0,
+   "bands": [
+    {"surface": "paved", "paint": "white", "out": [[1016.0, 0.25], [1035.0, 0.25]]},
+    {
+     "surface": "paved",
+     "paint": null,
+     "out": [
+      [1016.0, 4.59], [1024.5, 4.48], [1027.5, 4.15], [1028.0, 3.99], [1029.0, 2.76], [1029.5, 2.47], [1030.0, 2.26],
+      [1032.5, 1.97], [1033.0, 1.95], [1035.0, 1.94]
+     ]
+    },
+    {"surface": "grass", "paint": null, "out": "wall"}
+   ],
+   "checked": "seed: classifier, not checked"
+  },
+  {
+   "id": "L1036",
+   "side": "L",
+   "s0": 1036.0,
+   "s1": 1129.0,
+   "bands": [
+    {
+     "surface": "paved",
+     "paint": null,
+     "out": [[1036.0, 1.93], [1039.0, 1.92], [1044.0, 2.12], [1049.0, 2.17], [1128.0, 2.3]]
+    },
+    {"surface": "grass", "paint": null, "out": "wall"}
+   ],
+   "checked": "seed: classifier, not checked"
+  },
+  {
+   "id": "L1129",
+   "side": "L",
+   "s0": 1129.0,
+   "s1": 1181.0,
+   "bands": [
+    {
+     "surface": "paved",
+     "paint": null,
+     "out": [
+      [1129.0, 4.65], [1141.0, 3.82], [1144.5, 3.37], [1145.5, 3.16], [1147.0, 2.76], [1147.5, 2.75], [1180.0, 2.75]
+     ]
+    },
+    {
+     "surface": "paved",
+     "paint": "red",
+     "out": [
+      [1129.0, 7.05], [1145.0, 6.42], [1148.0, 6.27], [1149.5, 6.14], [1152.0, 5.8], [1153.5, 5.53], [1157.5, 4.65],
+      [1160.0, 4.01], [1162.5, 4.02], [1163.0, 3.98], [1164.0, 3.52], [1165.0, 3.27], [1165.5, 3.22], [1180.0, 3.26]
+     ]
+    },
+    {
+     "surface": "paved",
+     "paint": null,
+     "out": [
+      [1129.0, 8.37], [1137.0, 8.81], [1139.5, 8.9], [1143.5, 8.9], [1148.0, 8.81], [1153.0, 8.5], [1154.0, 8.22],
+      [1157.5, 7.58], [1162.5, 6.71], [1165.0, 6.36], [1166.5, 6.27], [1169.0, 6.22], [1180.0, 6.2]
+     ]
+    },
+    {
+     "surface": "paved",
+     "paint": "red",
+     "out": [
+      [1129.0, 12.94], [1135.0, 13.05], [1138.0, 13.29], [1139.5, 13.36], [1144.0, 13.39], [1148.0, 13.3],
+      [1150.0, 13.2], [1151.5, 13.05], [1160.5, 11.69], [1163.0, 11.38], [1165.0, 11.19], [1167.0, 11.06],
+      [1169.5, 10.98], [1180.0, 10.88]
+     ]
+    },
+    {
+     "surface": "paved",
+     "paint": "yellow",
+     "out": [
+      [1129.0, 13.49], [1138.0, 15.09], [1143.5, 16.0], [1147.0, 16.43], [1150.0, 16.64], [1152.5, 16.67],
+      [1155.5, 16.55], [1164.0, 15.71], [1166.0, 15.56], [1170.5, 15.47], [1180.0, 15.44]
+     ]
+    },
+    {
+     "surface": "paved",
+     "paint": null,
+     "out": [
+      [1129.0, 15.53], [1134.0, 16.11], [1143.0, 17.02], [1146.0, 17.29], [1148.5, 17.42], [1153.0, 17.49],
+      [1158.5, 17.48], [1180.0, 17.18]
+     ]
+    },
+    {
+     "surface": "paved",
+     "paint": "yellow",
+     "out": [
+      [1129.0, 20.02], [1133.5, 20.59], [1138.0, 21.05], [1141.5, 21.24], [1145.0, 21.26], [1147.0, 21.22],
+      [1149.5, 21.1], [1166.0, 19.89], [1170.5, 19.75], [1180.0, 19.57]
+     ]
+    },
+    {"surface": "paved", "paint": null, "out": "wall"}
+   ],
+   "checked": "seed: classifier, not checked"
+  },
+  {
+   "id": "L1181",
+   "side": "L",
+   "s0": 1181.0,
+   "s1": 1229.0,
+   "bands": [
+    {"surface": "paved", "paint": null, "out": [[1181.0, 2.75], [1228.0, 2.75]]},
+    {
+     "surface": "paved",
+     "paint": "yellow",
+     "out": [
+      [1181.0, 12.99], [1194.0, 12.1], [1195.0, 11.98], [1196.0, 11.64], [1204.0, 8.36], [1205.0, 8.03],
+      [1205.5, 7.97], [1228.0, 7.51]
+     ]
+    },
+    {
+     "surface": "paved",
+     "paint": null,
+     "out": [
+      [1181.0, 18.48], [1188.0, 17.78], [1190.0, 17.63], [1191.5, 17.59], [1199.0, 17.62], [1200.5, 17.56],
+      [1206.5, 16.96], [1209.5, 16.55], [1210.0, 16.54], [1211.0, 16.77], [1218.5, 19.08], [1220.0, 19.46],
+      [1221.0, 19.51], [1228.0, 19.51]
+     ]
+    },
+    {
+     "surface": "gravel",
+     "paint": null,
+     "out": [
+      [1181.0, 23.02], [1191.5, 24.01], [1194.0, 24.2], [1196.5, 24.31], [1199.0, 24.36], [1201.5, 24.34],
+      [1206.5, 24.2], [1209.5, 24.01], [1210.0, 24.05], [1210.5, 24.25], [1211.0, 24.51], [1219.0, 28.99],
+      [1219.5, 29.26], [1220.0, 29.44], [1220.5, 29.45], [1221.0, 29.36], [1223.0, 28.94], [1228.0, 28.0]
+     ]
+    },
+    {"surface": "paved", "paint": null, "out": "wall"}
+   ],
+   "checked": "2024 strip (runoff_chars 10 m): Raidillon outside, painted asphalt then the gravel trap (grey-blue stone reads as B) to the barrier"
+  },
+  {
+   "id": "L1229",
+   "side": "L",
+   "s0": 1229.0,
+   "s1": 1293.0,
+   "bands": [
+    {
+     "surface": "paved",
+     "paint": null,
+     "out": [
+      [1229.0, 19.44], [1229.5, 19.38], [1231.0, 18.93], [1235.0, 17.89], [1244.5, 15.64], [1247.5, 15.03],
+      [1250.5, 14.59], [1253.0, 14.34], [1257.0, 14.08], [1279.0, 12.93], [1292.0, 12.13]
+     ]
+    },
+    {
+     "surface": "grass",
+     "paint": null,
+     "out": [
+      [1229.0, 21.48], [1236.0, 22.49], [1239.0, 22.97], [1250.5, 25.17], [1255.0, 25.98], [1257.5, 26.34],
+      [1260.0, 26.57], [1263.0, 26.68], [1268.0, 26.59], [1292.0, 25.68]
+     ]
+    },
+    {
+     "surface": "paved",
+     "paint": null,
+     "out": [
+      [1229.0, 21.5], [1263.0, 21.5], [1264.5, 21.47], [1265.0, 21.52], [1265.5, 22.09], [1269.5, 27.15],
+      [1270.0, 27.73], [1270.5, 27.85], [1271.5, 27.86], [1273.0, 28.0], [1292.0, 29.06]
+     ]
+    },
+    {"surface": "gravel", "paint": null, "out": "wall"}
+   ],
+   "checked": "2024 strip (runoff_chars 10 m): asphalt narrowing, grass, a service strip, the gravel trap to the barrier"
+  },
+  {
+   "id": "L1293",
+   "side": "L",
+   "s0": 1293.0,
+   "s1": 1360.0,
+   "bands": [
+    {
+     "surface": "paved",
+     "paint": null,
+     "out": [
+      [1293.0, 11.27], [1306.5, 8.85], [1322.0, 5.76], [1327.0, 4.84], [1331.0, 4.17], [1336.5, 3.37], [1345.5, 2.26],
+      [1351.5, 1.6], [1356.5, 1.17], [1358.5, 1.08], [1359.0, 1.07]
+     ]
+    },
+    {
+     "surface": "paved",
+     "paint": "green",
+     "out": [
+      [1293.0, 23.73], [1322.5, 18.54], [1327.0, 17.78], [1334.5, 16.61], [1347.5, 14.67], [1356.5, 13.38],
+      [1359.0, 13.07]
+     ]
+    },
+    {"surface": "paved", "paint": null, "out": "wall"}
+   ],
+   "checked": "seed: classifier, not checked"
+  },
+  {
+   "id": "L1360",
+   "side": "L",
+   "s0": 1360.0,
+   "s1": 1375.0,
+   "bands": [
+    {"surface": "paved", "paint": "white", "out": [[1360.0, 0.32], [1374.0, 0.3]]},
+    {"surface": "paved", "paint": null, "out": [[1360.0, 1.04], [1362.5, 0.99], [1374.0, 0.92]]},
+    {"surface": "paved", "paint": "green", "out": [[1360.0, 12.95], [1368.5, 11.88], [1374.0, 11.3]]},
+    {"surface": "paved", "paint": null, "out": "wall"}
+   ],
+   "checked": "seed: classifier, not checked"
+  },
+  {
+   "id": "L1375",
+   "side": "L",
+   "s0": 1375.0,
+   "s1": 1424.0,
+   "bands": [
+    {"surface": "paved", "paint": "white", "out": [[1375.0, 0.3], [1423.0, 0.24]]},
+    {"surface": "paved", "paint": null, "out": [[1375.0, 0.92], [1423.0, 0.98]]},
+    {
+     "surface": "paved",
+     "paint": "green",
+     "out": [[1375.0, 10.94], [1398.0, 8.54], [1404.0, 7.99], [1409.5, 7.56], [1417.5, 7.09], [1423.0, 6.86]]
+    },
+    {"surface": "paved", "paint": null, "out": "wall"}
+   ],
+   "checked": "seed: classifier, not checked"
+  },
+  {
+   "id": "L1424",
+   "side": "L",
+   "s0": 1424.0,
+   "s1": 1437.0,
+   "bands": [
+    {"surface": "paved", "paint": "white", "out": [[1424.0, 0.24], [1436.0, 0.22]]},
+    {"surface": "paved", "paint": null, "out": [[1424.0, 0.98], [1436.0, 1.0]]},
+    {"surface": "paved", "paint": "green", "out": [[1424.0, 6.82], [1436.0, 6.31]]},
+    {"surface": "paved", "paint": null, "out": "wall"}
+   ],
+   "checked": "seed: classifier, not checked"
+  },
+  {
+   "id": "L1437",
+   "side": "L",
+   "s0": 1437.0,
+   "s1": 1449.0,
+   "bands": [
+    {"surface": "paved", "paint": null, "out": [[1437.0, 1.0], [1448.0, 1.01]]},
+    {
+     "surface": "paved",
+     "paint": "green",
+     "out": [
+      [1437.0, 6.27], [1439.0, 6.19], [1441.5, 6.3], [1442.0, 6.24], [1443.0, 5.51], [1444.0, 5.23], [1445.5, 4.48],
+      [1446.0, 4.29], [1446.5, 4.22], [1448.0, 4.24]
+     ]
+    },
+    {"surface": "paved", "paint": null, "out": "wall"}
+   ],
+   "checked": "seed: classifier, not checked"
+  },
+  {
+   "id": "L1449",
+   "side": "L",
+   "s0": 1449.0,
+   "s1": 1473.0,
+   "bands": [
+    {"surface": "paved", "paint": null, "out": [[1449.0, 0.32], [1472.0, 0.22]]},
+    {"surface": "grass", "paint": null, "out": "wall"}
+   ],
+   "checked": "seed: classifier, not checked"
+  },
+  {
+   "id": "L1473",
+   "side": "L",
+   "s0": 1473.0,
+   "s1": 1655.0,
+   "bands": [{"surface": "grass", "paint": null, "out": "wall"}],
+   "checked": "seed: classifier, not checked"
+  },
+  {
+   "id": "L1655",
+   "side": "L",
+   "s0": 1655.0,
+   "s1": 1860.0,
+   "bands": [
+    {"surface": "paved", "paint": null, "out": [[1655.0, 0.25], [1859.0, 0.25]]},
+    {"surface": "grass", "paint": null, "out": "wall"}
+   ],
+   "checked": "seed: classifier, not checked"
+  },
+  {
+   "id": "L1860",
+   "side": "L",
+   "s0": 1860.0,
+   "s1": 2061.0,
+   "bands": [
+    {"surface": "paved", "paint": null, "out": [[1860.0, 0.25], [2060.0, 0.25]]},
+    {"surface": "grass", "paint": null, "out": "wall"}
+   ],
+   "checked": "seed: classifier, not checked"
+  },
+  {
+   "id": "L2061",
+   "side": "L",
+   "s0": 2061.0,
+   "s1": 2107.0,
+   "bands": [
+    {"surface": "paved", "paint": null, "out": [[2061.0, 0.25], [2106.0, 0.25]]},
+    {"surface": "grass", "paint": null, "out": "wall"}
+   ],
+   "checked": "seed: classifier, not checked"
+  },
+  {
+   "id": "L2107",
+   "side": "L",
+   "s0": 2107.0,
+   "s1": 2145.0,
+   "bands": [{"surface": "grass", "paint": null, "out": "wall"}],
+   "checked": "seed: classifier, not checked"
+  },
+  {
+   "id": "L2145",
+   "side": "L",
+   "s0": 2145.0,
+   "s1": 2290.0,
+   "bands": [
+    {
+     "surface": "paved",
+     "paint": null,
+     "out": [
+      [2145.0, 0.25], [2177.5, 0.27], [2199.0, 0.33], [2220.0, 0.93], [2229.5, 0.94], [2236.0, 1.03], [2263.5, 1.58],
+      [2269.0, 2.02], [2270.0, 2.2], [2271.5, 2.38], [2272.0, 2.56], [2272.5, 2.92], [2274.0, 4.22], [2274.5, 4.52],
+      [2275.0, 4.74], [2275.5, 4.89], [2276.0, 5.0], [2277.0, 5.01], [2277.5, 5.11], [2282.0, 5.42], [2283.0, 5.53],
+      [2284.0, 5.72], [2287.0, 6.43], [2289.0, 6.97]
+     ]
+    },
+    {"surface": "grass", "paint": null, "out": "wall"}
+   ],
+   "checked": "seed: classifier, not checked"
+  },
+  {
+   "id": "L2290",
+   "side": "L",
+   "s0": 2290.0,
+   "s1": 2377.0,
+   "bands": [{"surface": "paved", "paint": null, "out": "wall"}],
+   "checked": "seed: classifier, not checked"
+  },
+  {
+   "id": "L2377",
+   "side": "L",
+   "s0": 2377.0,
+   "s1": 2391.0,
+   "bands": [
+    {"surface": "paved", "paint": null, "out": [[2377.0, 3.73], [2390.0, 2.54]]},
+    {"surface": "grass", "paint": null, "out": "wall"}
+   ],
+   "checked": "seed: classifier, not checked"
+  },
+  {
+   "id": "L2391",
+   "side": "L",
+   "s0": 2391.0,
+   "s1": 2410.0,
+   "bands": [
+    {
+     "surface": "paved",
+     "paint": "green",
+     "out": [[2391.0, 1.65], [2397.0, 1.61], [2403.5, 1.73], [2407.0, 1.99], [2409.0, 2.24], [2410.0, 2.41]]
+    },
+    {"surface": "paved", "paint": null, "out": [[2391.0, 4.12], [2410.0, 3.63]]},
+    {"surface": "grass", "paint": null, "out": [[2391.0, 8.24], [2410.0, 7.74]]},
+    {"surface": "paved", "paint": null, "out": "wall"}
+   ],
+   "checked": "photo strips 2024 and 2026 (runoff_chars.py); 2026 state",
+   "notes": "Les Combes exit: green band at the white line, asphalt, a grass island, a strip of asphalt at the barrier"
+  },
+  {
+   "id": "L2410",
+   "side": "L",
+   "s0": 2410.0,
+   "s1": 2449.0,
+   "bands": [
+    {
+     "surface": "paved",
+     "paint": null,
+     "out": [
+      [2410.0, 0.22], [2414.5, 1.37], [2418.0, 2.36], [2419.5, 2.87], [2421.0, 3.52], [2423.5, 4.88], [2426.5, 6.69],
+      [2431.0, 9.62], [2432.0, 10.3], [2433.0, 11.11], [2435.5, 13.3], [2436.0, 13.79], [2437.0, 15.04],
+      [2443.5, 23.57], [2444.0, 24.28], [2444.5, 25.07], [2449.0, 32.54]
+     ]
+    },
+    {
+     "surface": "paved",
+     "paint": "green",
+     "out": [
+      [2410.0, 2.41], [2410.5, 2.49], [2412.5, 2.9], [2414.5, 3.38], [2417.0, 4.09], [2419.0, 4.74], [2420.0, 5.14],
+      [2421.5, 5.81], [2424.0, 7.04], [2426.0, 8.08], [2426.5, 8.41], [2428.0, 9.26], [2430.0, 11.03], [2433.5, 13.9],
+      [2435.5, 15.35], [2436.0, 15.8], [2436.5, 16.4], [2437.0, 17.08], [2439.0, 19.87], [2443.0, 25.34],
+      [2444.0, 26.78], [2449.0, 35.02]
+     ]
+    },
+    {"surface": "grass", "paint": null, "out": "wall"}
+   ],
+   "checked": "photo strips 2024 and 2026 (runoff_chars.py); 2026 state",
+   "notes": "Les Combes: the asphalt run-off widens outward, edged by a 2 m green band, grass to the barrier"
+  },
+  {
+   "id": "L2449",
+   "side": "L",
+   "s0": 2449.0,
+   "s1": 2464.0,
+   "bands": [{"surface": "paved", "paint": null, "out": "wall"}],
+   "checked": "seed: classifier, not checked"
+  },
+  {
+   "id": "L2464",
+   "side": "L",
+   "s0": 2464.0,
+   "s1": 2475.0,
+   "bands": [
+    {
+     "surface": "paved",
+     "paint": null,
+     "out": [[2464.0, 43.78], [2465.0, 44.08], [2472.0, 45.83], [2474.0, 45.92]]
+    },
+    {"surface": "grass", "paint": null, "out": "wall"}
+   ],
+   "checked": "seed: classifier, not checked"
+  },
+  {
+   "id": "L2475",
+   "side": "L",
+   "s0": 2475.0,
+   "s1": 2540.0,
+   "bands": [{"surface": "paved", "paint": null, "out": "wall"}],
+   "checked": "seed: classifier, not checked"
+  },
+  {
+   "id": "L2540",
+   "side": "L",
+   "s0": 2540.0,
+   "s1": 2558.0,
+   "bands": [
+    {
+     "surface": "paved",
+     "paint": null,
+     "out": [
+      [2540.0, 40.76], [2540.5, 40.68], [2541.0, 40.49], [2541.5, 39.9], [2542.0, 39.24], [2547.5, 30.09],
+      [2548.0, 29.2], [2549.0, 27.27], [2552.0, 22.99], [2553.0, 21.02], [2557.0, 14.49]
+     ]
+    },
+    {"surface": "grass", "paint": null, "out": "wall"}
+   ],
+   "checked": "seed: classifier, not checked"
+  },
+  {
+   "id": "L2558",
+   "side": "L",
+   "s0": 2558.0,
+   "s1": 2644.0,
+   "bands": [
+    {
+     "surface": "paved",
+     "paint": null,
+     "out": [
+      [2558.0, 12.52], [2560.0, 9.48], [2561.0, 7.51], [2562.0, 6.24], [2563.0, 4.52], [2564.0, 3.27], [2565.5, 1.89],
+      [2566.0, 1.51], [2566.5, 1.46], [2567.0, 1.49], [2568.0, 1.28], [2568.5, 1.25], [2643.0, 1.25]
+     ]
+    },
+    {
+     "surface": "grass",
+     "paint": null,
+     "out": [
+      [2558.0, 53.25], [2561.0, 52.75], [2562.0, 52.29], [2566.0, 50.71], [2571.5, 48.47], [2585.0, 43.5],
+      [2586.0, 43.3], [2587.5, 43.14], [2588.5, 42.92], [2589.0, 42.69], [2589.5, 42.27], [2590.5, 41.25],
+      [2591.0, 40.8], [2591.5, 40.48], [2593.0, 39.69], [2594.5, 38.75], [2596.0, 38.14], [2599.5, 36.95],
+      [2600.0, 36.72], [2600.5, 36.4], [2603.5, 34.17], [2604.0, 33.74], [2605.0, 32.27], [2605.5, 31.74],
+      [2607.0, 30.31], [2608.0, 29.47], [2609.0, 28.42], [2609.5, 27.84], [2610.0, 27.23], [2610.5, 26.56],
+      [2612.5, 23.73], [2613.0, 22.99], [2614.0, 20.77], [2614.5, 20.1], [2615.0, 19.49], [2615.5, 18.66],
+      [2617.5, 15.08], [2618.0, 14.26], [2618.5, 13.74], [2619.0, 13.28], [2620.0, 12.2], [2620.5, 11.5],
+      [2621.5, 9.99], [2622.0, 9.29], [2622.5, 8.71], [2625.0, 6.26], [2625.5, 5.85], [2626.0, 5.55], [2626.5, 5.45],
+      [2627.0, 5.44], [2629.0, 5.5], [2643.0, 5.5]
+     ]
+    },
+    {"surface": "paved", "paint": null, "out": "wall"}
+   ],
+   "checked": "seed: classifier, not checked"
+  },
+  {
+   "id": "L2644",
+   "side": "L",
+   "s0": 2644.0,
+   "s1": 2663.0,
+   "bands": [
+    {"surface": "paved", "paint": "yellow", "out": [[2644.0, 0.25], [2662.0, 0.25]]},
+    {
+     "surface": "gravel",
+     "paint": null,
+     "out": [
+      [2644.0, 3.71], [2650.0, 3.58], [2651.5, 3.61], [2653.0, 3.73], [2654.5, 3.94], [2656.0, 4.25], [2660.0, 5.17],
+      [2662.0, 5.73]
+     ]
+    },
+    {"surface": "paved", "paint": null, "out": "wall"}
+   ],
+   "checked": "seed: classifier, not checked"
+  },
+  {
+   "id": "L2663",
+   "side": "L",
+   "s0": 2663.0,
+   "s1": 2699.0,
+   "bands": [
+    {"surface": "paved", "paint": "yellow", "out": [[2663.0, 0.25], [2698.0, 0.25]]},
+    {"surface": "gravel", "paint": null, "out": "wall"}
+   ],
+   "checked": "seed: classifier, not checked"
+  },
+  {
+   "id": "L2699",
+   "side": "L",
+   "s0": 2699.0,
+   "s1": 2736.0,
+   "bands": [
+    {"surface": "paved", "paint": null, "out": [[2699.0, 1.63], [2735.0, 1.63]]},
+    {
+     "surface": "gravel",
+     "paint": null,
+     "out": [
+      [2699.0, 23.38], [2710.0, 22.95], [2714.5, 22.64], [2717.0, 22.39], [2720.0, 22.0], [2724.5, 21.27],
+      [2726.5, 20.87], [2727.0, 20.72], [2728.0, 20.04], [2735.0, 17.99]
+     ]
+    },
+    {"surface": "paved", "paint": null, "out": "wall"}
+   ],
+   "checked": "seed: classifier, not checked"
+  },
+  {
+   "id": "L2736",
+   "side": "L",
+   "s0": 2736.0,
+   "s1": 2771.0,
+   "bands": [
+    {"surface": "paved", "paint": null, "out": [[2736.0, 1.25], [2770.0, 1.25]]},
+    {"surface": "paved", "paint": "yellow", "out": [[2736.0, 1.63], [2753.0, 1.63], [2770.0, 1.6]]},
+    {
+     "surface": "gravel",
+     "paint": null,
+     "out": [
+      [2736.0, 17.7], [2738.5, 16.87], [2762.5, 7.87], [2764.0, 7.47], [2765.0, 7.3], [2766.0, 7.25], [2770.0, 7.24]
+     ]
+    },
+    {"surface": "paved", "paint": null, "out": "wall"}
+   ],
+   "checked": "seed: classifier, not checked"
+  },
+  {
+   "id": "L2771",
+   "side": "L",
+   "s0": 2771.0,
+   "s1": 2786.0,
+   "bands": [
+    {"surface": "paved", "paint": null, "out": [[2771.0, 1.6], [2785.0, 1.57]]},
+    {
+     "surface": "gravel",
+     "paint": null,
+     "out": [[2771.0, 6.08], [2777.0, 5.5], [2778.0, 4.95], [2782.0, 4.31], [2783.5, 4.14], [2785.0, 4.08]]
+    },
+    {"surface": "paved", "paint": null, "out": "wall"}
+   ],
+   "checked": "seed: classifier, not checked"
+  },
+  {
+   "id": "L2786",
+   "side": "L",
+   "s0": 2786.0,
+   "s1": 2806.0,
+   "bands": [
+    {"surface": "paved", "paint": null, "out": [[2786.0, 1.57], [2805.0, 1.53]]},
+    {"surface": "gravel", "paint": null, "out": [[2786.0, 4.05], [2788.0, 3.98], [2805.0, 3.62]]},
+    {"surface": "paved", "paint": null, "out": [[2786.0, 5.29], [2805.0, 4.88]]},
+    {"surface": "paved", "paint": "yellow", "out": "wall"}
+   ],
+   "checked": "seed: classifier, not checked"
+  },
+  {
+   "id": "L2806",
+   "side": "L",
+   "s0": 2806.0,
+   "s1": 2908.0,
+   "bands": [
+    {
+     "surface": "paved",
+     "paint": null,
+     "out": [
+      [2806.0, 4.25], [2807.0, 3.0], [2809.0, 2.49], [2810.0, 1.51], [2810.5, 1.33], [2811.0, 1.24], [2812.5, 1.12],
+      [2816.0, 0.66], [2819.0, 0.42], [2821.0, 0.35], [2823.0, 0.33], [2829.5, 0.43], [2864.0, 0.34], [2888.0, 0.34],
+      [2892.5, 0.38], [2901.5, 0.6], [2907.0, 0.65]
+     ]
+    },
+    {"surface": "grass", "paint": null, "out": "wall"}
+   ],
+   "checked": "seed: classifier, not checked"
+  },
+  {
+   "id": "L2908",
+   "side": "L",
+   "s0": 2908.0,
+   "s1": 2993.0,
+   "bands": [
+    {"surface": "paved", "paint": null, "out": [[2908.0, 0.66], [2909.0, 0.67], [2941.0, 0.76], [2992.0, 0.79]]},
+    {"surface": "grass", "paint": null, "out": "wall"}
+   ],
+   "checked": "2026-09-15 Mapillary 360 photos (sequence G9rSe5ijQDBhvHVxKkI7Yg, levelled views) at lap 2879-3000: grass from the verge to the armco up to ~2993 (the 2024 strip's dark cells here are grass in shade, not asphalt); asphalt from there"
+  },
+  {
+   "id": "L2993",
+   "side": "L",
+   "s0": 2993.0,
+   "s1": 3008.0,
+   "bands": [{"surface": "paved", "paint": null, "out": "wall"}],
+   "checked": "2024 strip (runoff_chars): agrees; 2026-09-15 Mapillary 360 photos (sequence G9rSe5ijQDBhvHVxKkI7Yg, levelled views): asphalt from ~2993"
+  },
+  {
+   "id": "L3008",
+   "side": "L",
+   "s0": 3008.0,
+   "s1": 3030.0,
+   "bands": [
+    {"surface": "paved", "paint": null, "out": [[3008.0, 0.54], [3029.0, 0.51]]},
+    {
+     "surface": "paved",
+     "paint": "green",
+     "out": [[3008.0, 6.76], [3008.5, 7.0], [3009.0, 7.17], [3011.0, 7.21], [3028.5, 7.11], [3029.0, 7.11]]
+    },
+    {"surface": "paved", "paint": null, "out": "wall"}
+   ],
+   "checked": "2024 strip (runoff_chars): agrees"
+  },
+  {
+   "id": "L3030",
+   "side": "L",
+   "s0": 3030.0,
+   "s1": 3098.0,
+   "bands": [
+    {"surface": "paved", "paint": "white", "out": [[3030.0, 0.51], [3077.5, 0.44], [3097.0, 0.38]]},
+    {"surface": "paved", "paint": "green", "out": [[3030.0, 7.11], [3097.0, 7.23]]},
+    {
+     "surface": "paved",
+     "paint": null,
+     "out": [
+      [3030.0, 17.47], [3034.0, 16.75], [3040.0, 15.76], [3041.5, 15.59], [3043.5, 15.5], [3053.0, 15.43],
+      [3097.0, 15.5]
+     ]
+    },
+    {"surface": "gravel", "paint": null, "out": "wall"}
+   ],
+   "checked": "2024 strip (runoff_chars): agrees"
+  },
+  {
+   "id": "L3098",
+   "side": "L",
+   "s0": 3098.0,
+   "s1": 3118.0,
+   "bands": [
+    {"surface": "paved", "paint": null, "out": [[3098.0, 0.37], [3117.0, 0.31]]},
+    {"surface": "paved", "paint": "green", "out": [[3098.0, 7.24], [3117.0, 7.27]]},
+    {"surface": "paved", "paint": null, "out": [[3098.0, 10.62], [3110.0, 10.81], [3117.0, 11.02]]},
+    {"surface": "gravel", "paint": null, "out": [[3098.0, 21.35], [3116.0, 21.1], [3117.0, 21.06]]},
+    {"surface": "paved", "paint": null, "out": "wall"}
+   ],
+   "checked": "seed: classifier, not checked"
+  },
+  {
+   "id": "L3118",
+   "side": "L",
+   "s0": 3118.0,
+   "s1": 3155.0,
+   "bands": [
+    {
+     "surface": "paved",
+     "paint": null,
+     "out": [
+      [3118.0, 0.31], [3118.5, 0.31], [3119.5, 0.27], [3120.5, 0.36], [3128.0, 1.5], [3128.5, 1.51], [3154.0, 1.5]
+     ]
+    },
+    {
+     "surface": "paved",
+     "paint": "green",
+     "out": [
+      [3118.0, 7.27], [3121.0, 7.28], [3122.0, 7.23], [3123.0, 6.98], [3123.5, 6.77], [3125.0, 6.0], [3129.0, 4.45],
+      [3130.5, 3.9], [3131.5, 3.59], [3133.0, 3.27], [3154.0, 3.25]
+     ]
+    },
+    {
+     "surface": "paved",
+     "paint": null,
+     "out": [
+      [3118.0, 11.07], [3121.0, 11.26], [3132.0, 12.26], [3134.5, 12.4], [3137.5, 12.48], [3145.0, 12.52],
+      [3153.0, 12.42], [3154.0, 12.37]
+     ]
+    },
+    {
+     "surface": "gravel",
+     "paint": null,
+     "out": [
+      [3118.0, 21.02], [3122.0, 20.86], [3127.5, 20.85], [3128.0, 21.0], [3129.0, 21.01], [3130.0, 21.26],
+      [3130.5, 21.48], [3131.0, 21.76], [3133.0, 23.24], [3133.5, 23.29], [3135.5, 23.25], [3154.0, 23.25]
+     ]
+    },
+    {"surface": "paved", "paint": null, "out": "wall"}
+   ],
+   "checked": "seed: classifier, not checked"
+  },
+  {
+   "id": "L3155",
+   "side": "L",
+   "s0": 3155.0,
+   "s1": 3172.0,
+   "bands": [
+    {"surface": "paved", "paint": null, "out": [[3155.0, 12.3], [3160.0, 11.9], [3164.5, 11.8], [3171.0, 11.87]]},
+    {"surface": "gravel", "paint": null, "out": [[3155.0, 21.35], [3171.0, 21.17]]},
+    {"surface": "paved", "paint": null, "out": "wall"}
+   ],
+   "checked": "seed: classifier, not checked"
+  },
+  {
+   "id": "L3172",
+   "side": "L",
+   "s0": 3172.0,
+   "s1": 3193.0,
+   "bands": [
+    {"surface": "paved", "paint": null, "out": [[3172.0, 11.47], [3192.0, 11.59]]},
+    {"surface": "paved", "paint": "yellow", "out": [[3172.0, 11.88], [3192.0, 12.09]]},
+    {"surface": "gravel", "paint": null, "out": [[3172.0, 21.16], [3192.0, 20.92]]},
+    {"surface": "paved", "paint": null, "out": "wall"}
+   ],
+   "checked": "seed: classifier, not checked"
+  },
+  {
+   "id": "L3193",
+   "side": "L",
+   "s0": 3193.0,
+   "s1": 3205.0,
+   "bands": [
+    {"surface": "paved", "paint": null, "out": [[3193.0, 11.59], [3204.0, 11.66]]},
+    {"surface": "gravel", "paint": null, "out": [[3193.0, 20.91], [3204.0, 20.78]]},
+    {"surface": "paved", "paint": null, "out": "wall"}
+   ],
+   "checked": "seed: classifier, not checked"
+  },
+  {
+   "id": "L3205",
+   "side": "L",
+   "s0": 3205.0,
+   "s1": 3220.0,
+   "bands": [
+    {"surface": "paved", "paint": null, "out": [[3205.0, 0.89], [3219.0, 0.27]]},
+    {"surface": "grass", "paint": null, "out": "wall"}
+   ],
+   "checked": "seed: classifier, not checked"
+  },
+  {
+   "id": "L3220",
+   "side": "L",
+   "s0": 3220.0,
+   "s1": 3396.0,
+   "bands": [
+    {
+     "surface": "paved",
+     "paint": null,
+     "out": [
+      [3220.0, 0.54], [3247.0, 0.89], [3248.5, 0.99], [3250.0, 1.2], [3251.0, 1.25], [3251.5, 1.37], [3252.0, 1.56],
+      [3253.0, 2.24], [3254.0, 2.29], [3254.5, 2.37], [3255.0, 2.52], [3256.0, 3.24], [3262.5, 5.81], [3264.0, 6.26],
+      [3265.0, 7.49], [3265.5, 7.91], [3267.0, 8.98], [3267.5, 9.13], [3269.0, 9.28], [3270.0, 10.98], [3270.5, 11.16],
+      [3272.0, 11.27], [3273.0, 12.73], [3274.5, 13.2], [3278.5, 14.83], [3279.0, 14.98], [3279.5, 15.03],
+      [3383.0, 16.63], [3391.0, 16.7], [3395.0, 16.67]
+     ]
+    },
+    {
+     "surface": "paved",
+     "paint": "yellow",
+     "out": [
+      [3220.0, 2.25], [3247.0, 2.24], [3248.0, 2.3], [3249.0, 2.46], [3255.0, 4.0], [3257.0, 4.89], [3262.5, 7.45],
+      [3264.5, 8.46], [3267.0, 9.95], [3272.0, 13.13], [3274.0, 14.5], [3279.5, 17.05], [3280.0, 17.22],
+      [3280.5, 17.28], [3395.0, 17.19]
+     ]
+    },
+    {"surface": "grass", "paint": null, "out": "wall"}
+   ],
+   "checked": "seed: classifier, not checked"
+  },
+  {
+   "id": "L3396",
+   "side": "L",
+   "s0": 3396.0,
+   "s1": 3434.0,
+   "bands": [
+    {
+     "surface": "paved",
+     "paint": null,
+     "out": [[3396.0, 16.08], [3425.5, 11.64], [3428.0, 11.33], [3433.0, 10.79]]
+    },
+    {
+     "surface": "paved",
+     "paint": "yellow",
+     "out": [[3396.0, 16.59], [3397.0, 16.52], [3399.5, 16.19], [3421.5, 12.86], [3433.0, 11.23]]
+    },
+    {"surface": "grass", "paint": null, "out": "wall"}
+   ],
+   "checked": "seed: classifier, not checked"
+  },
+  {
+   "id": "L3434",
+   "side": "L",
+   "s0": 3434.0,
+   "s1": 3452.0,
+   "bands": [
+    {"surface": "paved", "paint": null, "out": [[3434.0, 10.22], [3448.0, 8.3], [3451.0, 8.0]]},
+    {"surface": "paved", "paint": "yellow", "out": [[3434.0, 10.68], [3439.0, 10.15], [3451.0, 8.34]]},
+    {"surface": "grass", "paint": null, "out": "wall"}
+   ],
+   "checked": "seed: classifier, not checked"
+  },
+  {
+   "id": "L3452",
+   "side": "L",
+   "s0": 3452.0,
+   "s1": 3474.0,
+   "bands": [
+    {"surface": "paved", "paint": null, "out": [[3452.0, 7.5], [3472.0, 4.94], [3473.0, 4.83]]},
+    {"surface": "paved", "paint": "yellow", "out": [[3452.0, 7.89], [3454.0, 7.69], [3473.0, 5.34]]},
+    {"surface": "grass", "paint": null, "out": "wall"}
+   ],
+   "checked": "seed: classifier, not checked"
+  },
+  {
+   "id": "L3474",
+   "side": "L",
+   "s0": 3474.0,
+   "s1": 3490.0,
+   "bands": [
+    {"surface": "paved", "paint": "white", "out": [[3474.0, 0.25], [3489.0, 0.25]]},
+    {
+     "surface": "paved",
+     "paint": null,
+     "out": [[3474.0, 4.71], [3478.0, 4.24], [3483.5, 3.67], [3485.0, 3.6], [3489.0, 3.57]]
+    },
+    {"surface": "paved", "paint": "yellow", "out": [[3474.0, 5.24], [3482.5, 4.39], [3489.0, 4.1]]},
+    {"surface": "grass", "paint": null, "out": "wall"}
+   ],
+   "checked": "seed: classifier, not checked"
+  },
+  {
+   "id": "L3490",
+   "side": "L",
+   "s0": 3490.0,
+   "s1": 3517.0,
+   "bands": [
+    {"surface": "paved", "paint": null, "out": [[3490.0, 2.97], [3504.5, 1.93], [3516.0, 1.18]]},
+    {"surface": "paved", "paint": "yellow", "out": [[3490.0, 3.56], [3493.0, 3.41], [3516.0, 1.93]]},
+    {"surface": "grass", "paint": null, "out": "wall"}
+   ],
+   "checked": "seed: classifier, not checked"
+  },
+  {
+   "id": "L3517",
+   "side": "L",
+   "s0": 3517.0,
+   "s1": 3538.0,
+   "bands": [
+    {"surface": "paved", "paint": null, "out": [[3517.0, 1.13], [3522.0, 0.89], [3528.0, 0.74], [3537.0, 0.62]]},
+    {
+     "surface": "paved",
+     "paint": "yellow",
+     "out": [[3517.0, 1.87], [3520.5, 1.65], [3528.0, 1.35], [3537.0, 1.07]]
+    },
+    {"surface": "grass", "paint": null, "out": "wall"}
+   ],
+   "checked": "seed: classifier, not checked"
+  },
+  {
+   "id": "L3538",
+   "side": "L",
+   "s0": 3538.0,
+   "s1": 3635.0,
+   "bands": [
+    {"surface": "paved", "paint": null, "out": [[3538.0, 0.61], [3541.0, 0.57], [3553.0, 0.5], [3634.0, 0.41]]},
+    {"surface": "grass", "paint": null, "out": "wall"}
+   ],
+   "checked": "seed: classifier, not checked"
+  },
+  {
+   "id": "L3635",
+   "side": "L",
+   "s0": 3635.0,
+   "s1": 3650.0,
+   "bands": [{"surface": "grass", "paint": null, "out": "wall"}],
+   "checked": "seed: classifier, not checked"
+  },
+  {
+   "id": "L3650",
+   "side": "L",
+   "s0": 3650.0,
+   "s1": 3768.0,
+   "bands": [
+    {
+     "surface": "paved",
+     "paint": null,
+     "out": [[3650.0, 0.21], [3752.0, 0.39], [3763.0, 0.57], [3764.5, 0.65], [3767.0, 0.86]]
+    },
+    {"surface": "grass", "paint": null, "out": "wall"}
+   ],
+   "checked": "seed: classifier, not checked"
+  },
+  {
+   "id": "L3768",
+   "side": "L",
+   "s0": 3768.0,
+   "s1": 3823.0,
+   "bands": [
+    {
+     "surface": "paved",
+     "paint": null,
+     "out": [
+      [3768.0, 0.94], [3770.5, 1.15], [3779.0, 1.46], [3781.0, 1.43], [3786.5, 1.18], [3789.0, 1.13], [3796.0, 1.19],
+      [3797.0, 1.24], [3799.0, 1.25], [3800.0, 1.0], [3822.0, 0.99]
+     ]
+    },
+    {"surface": "grass", "paint": null, "out": "wall"}
+   ],
+   "checked": "seed: classifier, not checked"
+  },
+  {
+   "id": "L3823",
+   "side": "L",
+   "s0": 3823.0,
+   "s1": 3852.0,
+   "bands": [
+    {
+     "surface": "paved",
+     "paint": null,
+     "out": [[3823.0, 0.98], [3824.0, 1.06], [3827.0, 1.7], [3828.0, 1.78], [3851.0, 1.01]]
+    },
+    {"surface": "grass", "paint": null, "out": "wall"}
+   ],
+   "checked": "seed: classifier, not checked"
+  },
+  {
+   "id": "L3852",
+   "side": "L",
+   "s0": 3852.0,
+   "s1": 3881.0,
+   "bands": [{"surface": "grass", "paint": null, "out": "wall"}],
+   "checked": "seed: classifier, not checked"
+  },
+  {
+   "id": "L3881",
+   "side": "L",
+   "s0": 3881.0,
+   "s1": 3971.0,
+   "bands": [
+    {
+     "surface": "paved",
+     "paint": null,
+     "out": [
+      [3881.0, 1.12], [3886.0, 0.84], [3887.0, 0.61], [3887.5, 0.58], [3898.0, 0.36], [3904.0, 0.29], [3936.0, 0.27],
+      [3970.0, 0.37]
+     ]
+    },
+    {"surface": "grass", "paint": null, "out": "wall"}
+   ],
+   "checked": "seed: classifier, not checked"
+  },
+  {
+   "id": "L3971",
+   "side": "L",
+   "s0": 3971.0,
+   "s1": 3995.0,
+   "bands": [
+    {"surface": "paved", "paint": null, "out": [[3971.0, 0.37], [3994.0, 0.44]]},
+    {"surface": "grass", "paint": null, "out": [[3971.0, 1.15], [3994.0, 1.11]]},
+    {"surface": "paved", "paint": "green", "out": [[3971.0, 1.95], [3994.0, 1.72]]},
+    {"surface": "grass", "paint": null, "out": "wall"}
+   ],
+   "checked": "seed: classifier, not checked"
+  },
+  {
+   "id": "L3995",
+   "side": "L",
+   "s0": 3995.0,
+   "s1": 4159.0,
+   "bands": [
+    {
+     "surface": "paved",
+     "paint": null,
+     "out": [
+      [3995.0, 1.71], [3997.5, 1.68], [4044.5, 1.67], [4059.5, 1.37], [4071.5, 1.3], [4103.0, 1.31], [4135.0, 1.5],
+      [4142.0, 1.49], [4146.0, 1.37], [4153.0, 0.55], [4156.0, 0.25], [4158.0, 0.25]
+     ]
+    },
+    {"surface": "grass", "paint": null, "out": "wall"}
+   ],
+   "checked": "seed: classifier, not checked"
+  },
+  {
+   "id": "L4159",
+   "side": "L",
+   "s0": 4159.0,
+   "s1": 4190.0,
+   "bands": [{"surface": "grass", "paint": null, "out": "wall"}],
+   "checked": "seed: classifier, not checked"
+  },
+  {
+   "id": "L4190",
+   "side": "L",
+   "s0": 4190.0,
+   "s1": 4361.0,
+   "bands": [
+    {
+     "surface": "paved",
+     "paint": null,
+     "out": [[4190.0, 0.35], [4247.0, 0.36], [4299.5, 0.49], [4336.0, 0.69], [4360.0, 0.99]]
+    },
+    {"surface": "grass", "paint": null, "out": "wall"}
+   ],
+   "checked": "seed: classifier, not checked"
+  },
+  {
+   "id": "L4361",
+   "side": "L",
+   "s0": 4361.0,
+   "s1": 4386.0,
+   "bands": [
+    {
+     "surface": "paved",
+     "paint": null,
+     "out": [
+      [4361.0, 1.0], [4362.0, 1.25], [4363.0, 1.15], [4364.0, 1.31], [4370.0, 2.75], [4371.5, 3.02], [4379.0, 3.67],
+      [4380.0, 3.8], [4381.0, 4.0], [4385.0, 4.98]
+     ]
+    },
+    {"surface": "grass", "paint": null, "out": [[4361.0, 6.0], [4362.0, 6.0], [4385.0, 5.68]]},
+    {"surface": "paved", "paint": null, "out": "wall"}
+   ],
+   "checked": "seed: classifier, not checked"
+  },
+  {
+   "id": "L4386",
+   "side": "L",
+   "s0": 4386.0,
+   "s1": 4397.0,
+   "bands": [{"surface": "paved", "paint": null, "out": "wall"}],
+   "checked": "seed: classifier, not checked"
+  },
+  {
+   "id": "L4397",
+   "side": "L",
+   "s0": 4397.0,
+   "s1": 4418.0,
+   "bands": [
+    {
+     "surface": "paved",
+     "paint": null,
+     "out": [[4397.0, 6.43], [4415.0, 5.95], [4415.5, 5.96], [4416.0, 6.06], [4416.5, 6.35], [4417.0, 6.72]]
+    },
+    {"surface": "grass", "paint": null, "out": "wall"}
+   ],
+   "checked": "seed: classifier, not checked"
+  },
+  {
+   "id": "L4418",
+   "side": "L",
+   "s0": 4418.0,
+   "s1": 4433.0,
+   "bands": [{"surface": "paved", "paint": null, "out": "wall"}],
+   "checked": "seed: classifier, not checked"
+  },
+  {
+   "id": "L4433",
+   "side": "L",
+   "s0": 4433.0,
+   "s1": 4449.0,
+   "bands": [
+    {
+     "surface": "paved",
+     "paint": null,
+     "out": [[4433.0, 6.47], [4437.5, 5.89], [4441.0, 5.61], [4443.5, 5.54], [4448.0, 5.62]]
+    },
+    {"surface": "grass", "paint": null, "out": "wall"}
+   ],
+   "checked": "seed: classifier, not checked"
+  },
+  {
+   "id": "L4449",
+   "side": "L",
+   "s0": 4449.0,
+   "s1": 4480.0,
+   "bands": [{"surface": "paved", "paint": null, "out": "wall"}],
+   "checked": "seed: classifier, not checked"
+  },
+  {
+   "id": "L4480",
+   "side": "L",
+   "s0": 4480.0,
+   "s1": 4492.0,
+   "bands": [
+    {"surface": "gravel", "paint": null, "out": [[4480.0, 4.5], [4491.0, 8.0]]},
+    {"surface": "paved", "paint": null, "out": "wall"}
+   ],
+   "checked": "2024 strip: Fagnes gravel trap begins, asphalt behind it"
+  },
+  {
+   "id": "L4533",
+   "side": "L",
+   "s0": 4492.0,
+   "s1": 4603.0,
+   "bands": [{"surface": "gravel", "paint": null, "out": "wall"}],
+   "checked": "2024 strip (runoff_chars 5 m): Fagnes gravel trap from the kerb to the barrier, 4492-4600"
+  },
+  {
+   "id": "L4603",
+   "side": "L",
+   "s0": 4603.0,
+   "s1": 4624.0,
+   "bands": [
+    {"surface": "gravel", "paint": null, "out": [[4603.0, 2.5], [4623.0, 0.5]]},
+    {"surface": "paved", "paint": null, "out": [[4603.0, 6.0], [4623.0, 4.5]]},
+    {"surface": "grass", "paint": null, "out": "wall"}
+   ],
+   "checked": "2024 strip: gravel tail, asphalt strip, grass"
+  },
+  {
+   "id": "L4624",
+   "side": "L",
+   "s0": 4624.0,
+   "s1": 4640.0,
+   "bands": [
+    {
+     "surface": "paved",
+     "paint": null,
+     "out": [
+      [4624.0, 1.25], [4629.0, 1.26], [4629.5, 1.35], [4630.0, 1.51], [4631.0, 2.48], [4631.5, 2.53], [4639.0, 2.5]
+     ]
+    },
+    {"surface": "grass", "paint": null, "out": "wall"}
+   ],
+   "checked": "seed: classifier, not checked"
+  },
+  {
+   "id": "L4640",
+   "side": "L",
+   "s0": 4640.0,
+   "s1": 4663.0,
+   "bands": [
+    {
+     "surface": "paved",
+     "paint": null,
+     "out": [
+      [4640.0, 0.77], [4640.5, 0.79], [4641.0, 0.82], [4641.5, 0.85], [4642.0, 0.87], [4642.5, 0.9], [4643.0, 0.93],
+      [4643.5, 0.96], [4644.0, 0.98], [4644.5, 1.01], [4645.0, 1.04], [4645.5, 1.13], [4646.0, 1.23], [4646.5, 1.22],
+      [4647.0, 1.26], [4647.5, 1.62], [4648.0, 1.99], [4648.5, 2.12], [4649.0, 2.2], [4649.5, 2.26], [4650.0, 2.34],
+      [4650.5, 2.42], [4651.0, 2.5], [4651.5, 2.54], [4652.0, 2.55], [4652.5, 2.55], [4653.0, 2.56], [4653.5, 2.56],
+      [4654.0, 2.57], [4654.5, 2.57], [4655.0, 2.58], [4655.5, 2.58], [4656.0, 2.59], [4656.5, 2.59], [4657.0, 2.59],
+      [4657.5, 2.6], [4658.0, 2.6], [4658.5, 2.61], [4659.0, 2.61], [4659.5, 2.62], [4660.0, 2.62], [4660.5, 2.63],
+      [4661.0, 2.63], [4661.5, 2.63], [4662.0, 2.64]
+     ]
+    },
+    {"surface": "grass", "paint": null, "out": "wall"}
+   ],
+   "checked": "seed: classifier, not checked"
+  },
+  {
+   "id": "L4663",
+   "side": "L",
+   "s0": 4663.0,
+   "s1": 4691.0,
+   "bands": [
+    {"surface": "grass", "paint": null, "out": [[4663.0, 0.93], [4690.0, 0.91]]},
+    {
+     "surface": "paved",
+     "paint": null,
+     "out": [
+      [4663.0, 2.65], [4663.5, 2.65], [4664.0, 2.66], [4664.5, 2.66], [4665.0, 2.66], [4665.5, 2.67], [4666.0, 2.67],
+      [4666.5, 2.68], [4667.0, 2.68], [4667.5, 2.68], [4668.0, 2.68], [4668.5, 2.69], [4669.0, 2.69], [4669.5, 2.69],
+      [4670.0, 2.69], [4670.5, 2.69], [4671.0, 2.69], [4671.5, 2.68], [4672.0, 2.68], [4672.5, 2.68], [4673.0, 2.67],
+      [4673.5, 2.67], [4674.0, 2.66], [4674.5, 2.66], [4675.0, 2.65], [4675.5, 2.64], [4676.0, 2.63], [4676.5, 2.63],
+      [4677.0, 2.62], [4677.5, 2.6], [4678.0, 2.59], [4678.5, 2.58], [4679.0, 2.57], [4679.5, 2.56], [4680.0, 2.54],
+      [4680.5, 2.53], [4681.0, 2.51], [4681.5, 2.5], [4682.0, 2.48], [4682.5, 2.46], [4683.0, 2.45], [4683.5, 2.43],
+      [4684.0, 2.41], [4684.5, 2.39], [4685.0, 2.37], [4685.5, 2.35], [4686.0, 2.33], [4686.5, 2.31], [4687.0, 2.29],
+      [4687.5, 2.27], [4688.0, 2.25], [4688.5, 2.23], [4689.0, 2.21], [4689.5, 2.19], [4690.0, 2.16]
+     ]
+    },
+    {"surface": "grass", "paint": null, "out": "wall"}
+   ],
+   "checked": "seed: classifier, not checked"
+  },
+  {
+   "id": "L4691",
+   "side": "L",
+   "s0": 4691.0,
+   "s1": 4753.0,
+   "bands": [
+    {
+     "surface": "paved",
+     "paint": null,
+     "out": [
+      [4691.0, 2.12], [4691.5, 2.1], [4692.0, 2.08], [4692.5, 2.06], [4693.0, 2.04], [4693.5, 2.01], [4694.0, 1.99],
+      [4694.5, 1.97], [4695.0, 1.95], [4695.5, 1.93], [4696.0, 1.91], [4696.5, 1.89], [4697.0, 1.87], [4697.5, 1.85],
+      [4698.0, 1.82], [4698.5, 1.8], [4699.0, 1.78], [4699.5, 1.76], [4700.0, 1.75], [4700.5, 1.73], [4701.0, 1.71],
+      [4701.5, 1.69], [4702.0, 1.68], [4702.5, 1.67], [4703.0, 1.66], [4703.5, 1.65], [4704.0, 1.64], [4704.5, 1.64],
+      [4705.0, 1.64], [4705.5, 1.65], [4706.0, 1.67], [4706.5, 1.68], [4707.0, 1.7], [4707.5, 1.72], [4708.0, 1.73],
+      [4708.5, 1.75], [4709.0, 1.77], [4709.5, 1.79], [4710.0, 1.8], [4710.5, 1.82], [4711.0, 1.83], [4711.5, 1.84],
+      [4712.0, 1.85], [4712.5, 1.85], [4713.0, 1.86], [4713.5, 1.86], [4714.0, 1.86], [4714.5, 1.85], [4715.0, 1.85],
+      [4715.5, 1.84], [4716.0, 1.83], [4716.5, 1.82], [4717.0, 1.81], [4717.5, 1.79], [4718.0, 1.78], [4718.5, 1.77],
+      [4719.0, 1.75], [4719.5, 1.74], [4720.0, 1.72], [4720.5, 1.71], [4721.0, 1.69], [4721.5, 1.66], [4722.0, 1.63],
+      [4722.5, 1.6], [4723.0, 1.57], [4723.5, 1.54], [4724.0, 1.5], [4724.5, 1.46], [4725.0, 1.42], [4725.5, 1.37],
+      [4726.0, 1.33], [4726.5, 1.29], [4727.0, 1.24], [4727.5, 1.2], [4728.0, 1.16], [4728.5, 1.11], [4729.0, 1.07],
+      [4729.5, 1.02], [4730.0, 0.98], [4730.5, 0.94], [4731.0, 0.89], [4731.5, 0.85], [4732.0, 0.81], [4732.5, 0.76],
+      [4733.0, 0.72], [4733.5, 0.68], [4734.0, 0.64], [4734.5, 0.6], [4735.0, 0.56], [4735.5, 0.53], [4736.0, 0.5],
+      [4736.5, 0.47], [4737.0, 0.44], [4737.5, 0.42], [4738.0, 0.39], [4738.5, 0.38], [4739.0, 0.36], [4739.5, 0.35],
+      [4740.0, 0.33], [4740.5, 0.32], [4741.0, 0.31], [4741.5, 0.3], [4742.0, 0.29], [4742.5, 0.29], [4743.0, 0.28],
+      [4743.5, 0.27], [4744.0, 0.26], [4744.5, 0.25], [4745.0, 0.24], [4745.5, 0.24], [4746.0, 0.23], [4746.5, 0.22],
+      [4747.0, 0.21], [4747.5, 0.22], [4748.0, 0.24], [4748.5, 0.25], [4749.0, 0.25], [4749.5, 0.25], [4750.0, 0.25],
+      [4750.5, 0.25], [4751.0, 0.25], [4751.5, 0.25], [4752.0, 0.25]
+     ]
+    },
+    {"surface": "grass", "paint": null, "out": "wall"}
+   ],
+   "checked": "seed: classifier, not checked"
+  },
+  {
+   "id": "L4753",
+   "side": "L",
+   "s0": 4753.0,
+   "s1": 4854.0,
+   "bands": [
+    {
+     "surface": "paved",
+     "paint": null,
+     "out": [
+      [4753.0, 0.25], [4753.5, 0.25], [4754.0, 0.25], [4754.5, 0.25], [4755.0, 0.25], [4755.5, 0.25], [4756.0, 0.25],
+      [4756.5, 0.25], [4757.0, 0.25], [4757.5, 0.25], [4758.0, 0.25], [4758.5, 0.25], [4759.0, 0.25], [4759.5, 0.25],
+      [4760.0, 0.24], [4760.5, 0.24], [4761.0, 0.24], [4761.5, 0.24], [4762.0, 0.24], [4762.5, 0.25], [4763.0, 0.25],
+      [4763.5, 0.25], [4764.0, 0.25], [4764.5, 0.25], [4765.0, 0.25], [4765.5, 0.26], [4766.0, 0.26], [4766.5, 0.26],
+      [4767.0, 0.26], [4767.5, 0.26], [4768.0, 0.27], [4768.5, 0.27], [4769.0, 0.27], [4769.5, 0.27], [4770.0, 0.27],
+      [4770.5, 0.27], [4771.0, 0.28], [4771.5, 0.28], [4772.0, 0.28], [4772.5, 0.28], [4773.0, 0.28], [4773.5, 0.29],
+      [4774.0, 0.29], [4774.5, 0.29], [4775.0, 0.29], [4775.5, 0.29], [4776.0, 0.3], [4776.5, 0.3], [4777.0, 0.3],
+      [4777.5, 0.3], [4778.0, 0.31], [4778.5, 0.31], [4779.0, 0.31], [4779.5, 0.32], [4780.0, 0.32], [4780.5, 0.32],
+      [4781.0, 0.33], [4781.5, 0.34], [4782.0, 0.35], [4782.5, 0.36], [4783.0, 0.38], [4783.5, 0.39], [4784.0, 0.41],
+      [4784.5, 0.43], [4785.0, 0.44], [4785.5, 0.46], [4786.0, 0.48], [4786.5, 0.5], [4787.0, 0.52], [4787.5, 0.53],
+      [4788.0, 0.55], [4788.5, 0.56], [4789.0, 0.57], [4789.5, 0.58], [4790.0, 0.59], [4790.5, 0.59], [4791.0, 0.59],
+      [4791.5, 0.59], [4792.0, 0.59], [4792.5, 0.58], [4793.0, 0.57], [4793.5, 0.56], [4794.0, 0.55], [4794.5, 0.53],
+      [4795.0, 0.52], [4795.5, 0.5], [4796.0, 0.48], [4796.5, 0.46], [4797.0, 0.45], [4797.5, 0.43], [4798.0, 0.41],
+      [4798.5, 0.39], [4799.0, 0.38], [4799.5, 0.37], [4800.0, 0.36], [4800.5, 0.35], [4801.0, 0.34], [4801.5, 0.33],
+      [4802.0, 0.33], [4802.5, 0.32], [4803.0, 0.32], [4803.5, 0.31], [4804.0, 0.31], [4804.5, 0.3], [4805.0, 0.3],
+      [4805.5, 0.3], [4806.0, 0.29], [4806.5, 0.29], [4807.0, 0.29], [4807.5, 0.28], [4808.0, 0.28], [4808.5, 0.28],
+      [4809.0, 0.27], [4809.5, 0.27], [4810.0, 0.27], [4810.5, 0.27], [4811.0, 0.26], [4811.5, 0.26], [4812.0, 0.26],
+      [4812.5, 0.26], [4813.0, 0.26], [4813.5, 0.25], [4814.0, 0.25], [4814.5, 0.25], [4815.0, 0.25], [4815.5, 0.25],
+      [4816.0, 0.25], [4816.5, 0.25], [4817.0, 0.24], [4817.5, 0.24], [4818.0, 0.24], [4818.5, 0.24], [4819.0, 0.24],
+      [4819.5, 0.24], [4820.0, 0.24], [4820.5, 0.24], [4821.0, 0.24], [4821.5, 0.23], [4822.0, 0.23], [4822.5, 0.23],
+      [4823.0, 0.23], [4823.5, 0.23], [4824.0, 0.23], [4824.5, 0.23], [4825.0, 0.23], [4825.5, 0.23], [4826.0, 0.23],
+      [4826.5, 0.23], [4827.0, 0.23], [4827.5, 0.22], [4828.0, 0.22], [4828.5, 0.22], [4829.0, 0.22], [4829.5, 0.22],
+      [4830.0, 0.22], [4830.5, 0.22], [4831.0, 0.22], [4831.5, 0.22], [4832.0, 0.22], [4832.5, 0.22], [4833.0, 0.22],
+      [4833.5, 0.23], [4834.0, 0.23], [4834.5, 0.23], [4835.0, 0.23], [4835.5, 0.23], [4836.0, 0.23], [4836.5, 0.23],
+      [4837.0, 0.24], [4837.5, 0.24], [4838.0, 0.24], [4838.5, 0.25], [4839.0, 0.25], [4839.5, 0.26], [4840.0, 0.26],
+      [4840.5, 0.27], [4841.0, 0.28], [4841.5, 0.29], [4842.0, 0.3], [4842.5, 0.32], [4843.0, 0.35], [4843.5, 0.38],
+      [4844.0, 0.43], [4844.5, 0.48], [4845.0, 0.53], [4845.5, 0.58], [4846.0, 0.63], [4846.5, 0.68], [4847.0, 0.74],
+      [4847.5, 0.79], [4848.0, 0.84], [4848.5, 0.9], [4849.0, 0.97], [4849.5, 1.25], [4850.0, 1.5], [4850.5, 1.5],
+      [4851.0, 1.5], [4851.5, 1.5], [4852.0, 1.5], [4852.5, 1.5], [4853.0, 1.5]
+     ]
+    },
+    {"surface": "grass", "paint": null, "out": "wall"}
+   ],
+   "checked": "seed: classifier, not checked"
+  },
+  {
+   "id": "L4854",
+   "side": "L",
+   "s0": 4854.0,
+   "s1": 4867.0,
+   "bands": [{"surface": "paved", "paint": null, "out": "wall"}],
+   "checked": "seed: classifier, not checked"
+  },
+  {
+   "id": "L4867",
+   "side": "L",
+   "s0": 4867.0,
+   "s1": 4909.0,
+   "bands": [
+    {
+     "surface": "paved",
+     "paint": null,
+     "out": [
+      [4867.0, 3.95], [4869.0, 3.26], [4870.0, 3.05], [4870.5, 3.01], [4871.5, 3.01], [4881.5, 3.55], [4883.0, 3.5],
+      [4883.5, 3.37], [4884.0, 3.19], [4885.0, 3.03], [4887.5, 2.7], [4889.5, 2.54], [4908.0, 2.44]
+     ]
+    },
+    {"surface": "grass", "paint": null, "out": "wall"}
+   ],
+   "checked": "seed: classifier, not checked"
+  },
+  {
+   "id": "L4909",
+   "side": "L",
+   "s0": 4909.0,
+   "s1": 4941.0,
+   "bands": [
+    {
+     "surface": "paved",
+     "paint": null,
+     "out": [
+      [4909.0, 1.92], [4925.0, 2.02], [4927.5, 2.61], [4928.0, 2.81], [4929.0, 3.45], [4929.5, 3.64], [4930.0, 3.74],
+      [4930.5, 3.77], [4932.5, 3.69], [4940.0, 3.67]
+     ]
+    },
+    {"surface": "grass", "paint": null, "out": "wall"}
+   ],
+   "checked": "seed: classifier, not checked"
+  },
+  {
+   "id": "L4941",
+   "side": "L",
+   "s0": 4941.0,
+   "s1": 5355.0,
+   "bands": [
+    {
+     "surface": "paved",
+     "paint": null,
+     "out": [
+      [4941.0, 2.99], [5035.5, 3.05], [5050.5, 3.02], [5062.5, 2.92], [5071.5, 2.79], [5080.0, 2.6], [5086.0, 2.39],
+      [5089.0, 2.19], [5091.0, 2.11], [5136.0, 0.99], [5138.5, 0.86], [5140.0, 0.65], [5143.0, 0.63], [5150.5, 0.97],
+      [5165.5, 1.9], [5265.5, 8.61], [5336.5, 13.29], [5339.0, 13.21], [5339.5, 13.0], [5340.0, 12.71],
+      [5341.0, 12.01], [5342.0, 11.97], [5343.0, 11.52], [5344.0, 11.46], [5354.0, 11.25]
+     ]
+    },
+    {
+     "surface": "paved",
+     "paint": "yellow",
+     "out": [
+      [4941.0, 3.66], [4981.0, 3.52], [5030.0, 3.45], [5056.5, 3.47], [5064.5, 3.6], [5083.0, 4.72], [5088.0, 4.89],
+      [5093.5, 4.96], [5099.0, 4.91], [5106.5, 4.72], [5128.0, 4.04], [5136.5, 3.67], [5139.0, 3.62], [5141.0, 3.64],
+      [5148.0, 3.9], [5160.0, 4.52], [5252.0, 9.55], [5336.5, 14.08], [5338.5, 14.07], [5339.0, 14.02],
+      [5339.5, 13.69], [5340.5, 12.87], [5341.0, 12.51], [5341.5, 12.46], [5343.0, 12.46], [5354.0, 11.63]
+     ]
+    },
+    {
+     "surface": "paved",
+     "paint": null,
+     "out": [
+      [4941.0, 7.52], [5042.0, 7.44], [5057.5, 7.47], [5062.5, 7.53], [5065.5, 7.65], [5084.0, 9.04], [5086.5, 9.16],
+      [5091.0, 9.29], [5096.0, 9.37], [5101.0, 9.38], [5123.0, 9.15], [5130.5, 9.13], [5132.0, 9.2], [5139.0, 9.76],
+      [5142.5, 9.99], [5148.5, 10.26], [5158.5, 10.63], [5341.0, 16.51], [5344.0, 16.69], [5354.0, 17.69]
+     ]
+    },
+    {
+     "surface": "grass",
+     "paint": null,
+     "out": [
+      [4941.0, 8.25], [5066.5, 8.23], [5067.0, 8.28], [5068.0, 8.57], [5081.0, 13.34], [5082.0, 13.61], [5082.5, 13.7],
+      [5083.5, 13.77], [5088.0, 13.71], [5089.0, 13.56], [5090.0, 13.46], [5091.0, 13.05], [5091.5, 13.0],
+      [5107.0, 12.65], [5125.5, 12.16], [5133.0, 11.87], [5139.5, 11.46], [5145.5, 11.51], [5157.0, 11.79],
+      [5173.5, 12.29], [5354.0, 18.22]
+     ]
+    },
+    {
+     "surface": "paved",
+     "paint": null,
+     "out": [
+      [4941.0, 9.47], [5014.0, 9.52], [5066.0, 9.72], [5067.0, 9.8], [5067.5, 9.91], [5084.5, 15.08], [5085.0, 15.2],
+      [5085.5, 15.25], [5089.0, 15.52], [5090.5, 15.54], [5091.0, 15.45], [5091.5, 15.2], [5093.5, 13.8],
+      [5094.0, 13.55], [5094.5, 13.46], [5134.0, 13.25], [5134.5, 13.34], [5135.0, 13.52], [5136.0, 14.98],
+      [5136.5, 15.16], [5138.0, 15.52], [5139.0, 15.69], [5140.0, 15.77], [5342.5, 19.24], [5343.5, 19.29],
+      [5344.0, 19.38], [5346.0, 20.02], [5347.0, 20.24], [5350.5, 20.28], [5351.0, 20.23], [5352.0, 19.02],
+      [5352.5, 18.97], [5353.5, 18.99], [5354.0, 18.94]
+     ]
+    },
+    {
+     "surface": "grass",
+     "paint": null,
+     "out": [
+      [4941.0, 17.74], [5045.0, 17.8], [5079.5, 17.73], [5087.0, 17.64], [5091.5, 17.53], [5130.0, 16.16],
+      [5131.0, 16.24], [5133.0, 16.52], [5134.0, 17.48], [5134.5, 17.52], [5135.5, 17.48], [5136.0, 17.51],
+      [5139.5, 18.4], [5141.0, 18.51], [5250.5, 19.33], [5324.5, 19.81], [5334.5, 19.92], [5338.0, 20.02],
+      [5341.0, 20.23], [5342.0, 20.36], [5343.5, 20.66], [5347.5, 21.59], [5350.0, 22.24], [5354.0, 22.25]
+     ]
+    },
+    {"surface": "paved", "paint": null, "out": "wall"}
+   ],
+   "checked": "seed: classifier, not checked"
+  },
+  {
+   "id": "L5355",
+   "side": "L",
+   "s0": 5355.0,
+   "s1": 5440.0,
+   "bands": [
+    {
+     "surface": "paved",
+     "paint": null,
+     "out": [
+      [5355.0, 18.83], [5355.5, 18.78], [5359.5, 18.99], [5361.0, 18.98], [5362.0, 18.77], [5363.0, 18.74],
+      [5364.0, 18.02], [5365.0, 17.77], [5368.0, 17.72], [5370.0, 17.5], [5371.0, 16.98], [5378.0, 15.68],
+      [5380.0, 15.38], [5387.0, 14.87], [5388.0, 14.82], [5389.0, 14.83], [5395.5, 13.33], [5397.0, 13.06],
+      [5415.5, 14.09], [5418.0, 14.2], [5420.5, 14.24], [5423.0, 14.17], [5425.5, 14.0], [5434.0, 12.99],
+      [5436.5, 12.81], [5439.0, 12.75]
+     ]
+    },
+    {
+     "surface": "grass",
+     "paint": null,
+     "out": [
+      [5355.0, 21.55], [5358.5, 21.89], [5362.5, 22.36], [5364.0, 22.45], [5375.0, 22.73], [5392.5, 22.91],
+      [5404.5, 22.97], [5429.0, 22.96], [5439.0, 22.91]
+     ]
+    },
+    {"surface": "paved", "paint": null, "out": "wall"}
+   ],
+   "checked": "seed: classifier, not checked"
+  },
+  {
+   "id": "L5440",
+   "side": "L",
+   "s0": 5440.0,
+   "s1": 5514.0,
+   "bands": [
+    {
+     "surface": "paved",
+     "paint": null,
+     "out": [
+      [5440.0, 12.73], [5444.0, 12.71], [5459.0, 12.73], [5461.5, 12.78], [5462.0, 12.73], [5463.0, 11.77],
+      [5464.0, 11.65], [5466.5, 11.56], [5479.5, 11.82], [5486.0, 12.15], [5496.5, 12.12], [5513.0, 12.3]
+     ]
+    },
+    {"surface": "grass", "paint": null, "out": [[5440.0, 22.9], [5476.5, 22.72], [5513.0, 22.93]]},
+    {"surface": "paved", "paint": null, "out": "wall"}
+   ],
+   "checked": "seed: classifier, not checked"
+  },
+  {
+   "id": "L5514",
+   "side": "L",
+   "s0": 5514.0,
+   "s1": 5536.0,
+   "bands": [
+    {"surface": "paved", "paint": null, "out": [[5514.0, 12.31], [5517.5, 12.34], [5535.0, 12.27]]},
+    {"surface": "grass", "paint": null, "out": [[5514.0, 22.93], [5535.0, 23.05]]},
+    {"surface": "paved", "paint": null, "out": "wall"}
+   ],
+   "checked": "seed: classifier, not checked"
+  },
+  {
+   "id": "L5536",
+   "side": "L",
+   "s0": 5536.0,
+   "s1": 5558.0,
+   "bands": [
+    {"surface": "paved", "paint": null, "out": [[5536.0, 12.26], [5557.0, 12.17]]},
+    {"surface": "grass", "paint": null, "out": "wall"}
+   ],
+   "checked": "seed: classifier, not checked"
+  },
+  {
+   "id": "L5558",
+   "side": "L",
+   "s0": 5558.0,
+   "s1": 5611.0,
+   "bands": [
+    {"surface": "paved", "paint": null, "out": [[5558.0, 12.17], [5610.0, 11.94]]},
+    {"surface": "grass", "paint": null, "out": [[5558.0, 22.87], [5608.5, 22.7], [5610.0, 22.62]]},
+    {"surface": "paved", "paint": null, "out": "wall"}
+   ],
+   "checked": "seed: classifier, not checked"
+  },
+  {
+   "id": "L5611",
+   "side": "L",
+   "s0": 5611.0,
+   "s1": 5665.0,
+   "bands": [
+    {"surface": "paved", "paint": null, "out": [[5611.0, 11.94], [5664.0, 11.71]]},
+    {
+     "surface": "grass",
+     "paint": null,
+     "out": [[5611.0, 22.58], [5616.0, 22.33], [5648.5, 22.14], [5659.5, 21.86], [5664.0, 21.65]]
+    },
+    {"surface": "paved", "paint": null, "out": "wall"}
+   ],
+   "checked": "seed: classifier, not checked"
+  },
+  {
+   "id": "L5665",
+   "side": "L",
+   "s0": 5665.0,
+   "s1": 5694.0,
+   "bands": [
+    {
+     "surface": "paved",
+     "paint": null,
+     "out": [[5665.0, 11.09], [5678.0, 10.88], [5679.5, 10.8], [5685.0, 10.31], [5693.0, 9.86]]
+    },
+    {
+     "surface": "grass",
+     "paint": null,
+     "out": [
+      [5665.0, 20.79], [5672.0, 20.78], [5678.0, 20.7], [5681.0, 20.52], [5684.5, 20.15], [5687.0, 19.78],
+      [5689.5, 19.32], [5693.0, 18.57]
+     ]
+    },
+    {"surface": "paved", "paint": null, "out": "wall"}
+   ],
+   "checked": "seed: classifier, not checked"
+  },
+  {
+   "id": "L5694",
+   "side": "L",
+   "s0": 5694.0,
+   "s1": 5738.0,
+   "bands": [
+    {
+     "surface": "paved",
+     "paint": null,
+     "out": [
+      [5694.0, 9.81], [5696.0, 9.7], [5698.5, 9.78], [5699.0, 9.73], [5700.0, 8.77], [5700.5, 8.72], [5702.0, 8.75],
+      [5703.0, 8.71], [5726.0, 6.21], [5727.0, 6.25], [5728.0, 5.97], [5728.5, 5.88], [5734.5, 4.9], [5737.0, 4.67]
+     ]
+    },
+    {
+     "surface": "grass",
+     "paint": null,
+     "out": [
+      [5694.0, 18.35], [5704.5, 16.08], [5716.5, 13.66], [5722.0, 12.61], [5726.5, 11.84], [5735.5, 10.6],
+      [5736.5, 10.47], [5737.0, 10.49]
+     ]
+    },
+    {
+     "surface": "paved",
+     "paint": null,
+     "out": [[5694.0, 19.03], [5723.0, 13.01], [5726.0, 12.49], [5737.0, 10.79]]
+    },
+    {"surface": "paved", "paint": "yellow", "out": "wall"}
+   ],
+   "checked": "seed: classifier, not checked"
+  },
+  {
+   "id": "L5738",
+   "side": "L",
+   "s0": 5738.0,
+   "s1": 5763.0,
+   "bands": [
+    {
+     "surface": "paved",
+     "paint": null,
+     "out": [[5738.0, 4.57], [5747.0, 3.73], [5749.0, 3.5], [5751.0, 3.0], [5762.0, 3.0]]
+    },
+    {
+     "surface": "grass",
+     "paint": null,
+     "out": [[5738.0, 9.5], [5748.0, 7.99], [5751.0, 7.61], [5754.0, 7.5], [5762.0, 7.42]]
+    },
+    {
+     "surface": "paved",
+     "paint": null,
+     "out": [[5738.0, 10.47], [5739.0, 10.03], [5748.5, 8.38], [5749.5, 8.26], [5750.5, 8.22], [5762.0, 8.26]]
+    },
+    {"surface": "paved", "paint": "red", "out": "wall"}
+   ],
+   "checked": "seed: classifier, not checked"
+  },
+  {
+   "id": "L5763",
+   "side": "L",
+   "s0": 5763.0,
+   "s1": 5795.0,
+   "bands": [
+    {"surface": "paved", "paint": null, "out": [[5763.0, 0.24], [5794.0, 0.26]]},
+    {"surface": "grass", "paint": null, "out": "wall"}
+   ],
+   "checked": "seed: classifier, not checked"
+  },
+  {
+   "id": "L5795",
+   "side": "L",
+   "s0": 5795.0,
+   "s1": 5997.0,
+   "bands": [
+    {"surface": "paved", "paint": null, "out": [[5795.0, 0.26], [5904.5, 0.31], [5996.0, 0.28]]},
+    {"surface": "grass", "paint": null, "out": "wall"}
+   ],
+   "checked": "seed: classifier, not checked"
+  },
+  {
+   "id": "L5997",
+   "side": "L",
+   "s0": 5997.0,
+   "s1": 6252.0,
+   "bands": [
+    {
+     "surface": "paved",
+     "paint": null,
+     "out": [
+      [5997.0, 0.28], [6089.0, 0.24], [6129.5, 0.3], [6168.5, 0.47], [6169.5, 0.51], [6171.0, 0.73], [6172.0, 0.77],
+      [6173.0, 1.98], [6173.5, 2.11], [6176.0, 2.48], [6176.5, 2.44], [6188.0, 2.64], [6199.0, 3.08], [6206.5, 3.12],
+      [6222.5, 3.05], [6224.0, 2.94], [6225.0, 2.77], [6225.5, 2.8], [6226.0, 2.72], [6227.0, 0.78], [6227.5, 0.7],
+      [6228.0, 0.73], [6229.0, 0.54], [6230.5, 0.45], [6248.0, 0.24], [6251.0, 0.25]
+     ]
+    },
+    {"surface": "grass", "paint": null, "out": "wall"}
+   ],
+   "checked": "seed: classifier, not checked"
+  },
+  {
+   "id": "L6252",
+   "side": "L",
+   "s0": 6252.0,
+   "s1": 6280.0,
+   "bands": [{"surface": "grass", "paint": null, "out": "wall"}],
+   "checked": "seed: classifier, not checked"
+  },
+  {
+   "id": "L6280",
+   "side": "L",
+   "s0": 6280.0,
+   "s1": 6310.0,
+   "bands": [
+    {"surface": "paved", "paint": null, "out": [[6280.0, 0.25], [6309.0, 0.25]]},
+    {"surface": "grass", "paint": null, "out": "wall"}
+   ],
+   "checked": "seed: classifier, not checked"
+  },
+  {
+   "id": "L6310",
+   "side": "L",
+   "s0": 6310.0,
+   "s1": 6345.0,
+   "bands": [{"surface": "grass", "paint": null, "out": "wall"}],
+   "checked": "seed: classifier, not checked"
+  },
+  {
+   "id": "L6345",
+   "side": "L",
+   "s0": 6345.0,
+   "s1": 6386.0,
+   "bands": [
+    {"surface": "paved", "paint": null, "out": [[6345.0, 0.25], [6385.0, 0.25]]},
+    {"surface": "grass", "paint": null, "out": "wall"}
+   ],
+   "checked": "seed: classifier, not checked"
+  },
+  {
+   "id": "L6386",
+   "side": "L",
+   "s0": 6386.0,
+   "s1": 6549.0,
+   "bands": [
+    {"surface": "paved", "paint": null, "out": [[6386.0, 0.25], [6548.0, 0.25]]},
+    {"surface": "grass", "paint": null, "out": "wall"}
+   ],
+   "checked": "seed: classifier, not checked"
+  },
+  {
+   "id": "L6549",
+   "side": "L",
+   "s0": 6549.0,
+   "s1": 6561.0,
+   "bands": [{"surface": "grass", "paint": null, "out": "wall"}],
+   "checked": "seed: classifier, not checked"
+  },
+  {
+   "id": "L6561",
+   "side": "L",
+   "s0": 6561.0,
+   "s1": 6711.0,
+   "bands": [
+    {
+     "surface": "paved",
+     "paint": null,
+     "out": [
+      [6561.0, 0.26], [6624.5, 0.32], [6652.0, 0.3], [6653.0, 0.25], [6656.0, 0.89], [6657.0, 1.23], [6657.5, 1.26],
+      [6710.0, 1.25]
+     ]
+    },
+    {"surface": "grass", "paint": null, "out": "wall"}
+   ],
+   "checked": "seed: classifier, not checked"
+  },
+  {
+   "id": "L6711",
+   "side": "L",
+   "s0": 6711.0,
+   "s1": 6747.0,
+   "bands": [
+    {"surface": "paved", "paint": null, "out": [[6711.0, 1.91], [6746.0, 1.9]]},
+    {"surface": "paved", "paint": "red", "out": [[6711.0, 4.83], [6715.0, 5.32], [6717.0, 5.37], [6746.0, 5.57]]},
+    {"surface": "paved", "paint": "yellow", "out": [[6711.0, 8.59], [6746.0, 8.82]]},
+    {"surface": "paved", "paint": "white", "out": [[6711.0, 9.09], [6746.0, 9.32]]},
+    {"surface": "paved", "paint": null, "out": [[6711.0, 10.9], [6746.0, 11.4]]},
+    {"surface": "paved", "paint": "white", "out": [[6711.0, 11.58], [6722.5, 11.9], [6746.0, 12.17]]},
+    {"surface": "paved", "paint": null, "out": "wall"}
+   ],
+   "checked": "2024 strip (runoff_chars): agrees"
+  },
+  {
+   "id": "L6747",
+   "side": "L",
+   "s0": 6747.0,
+   "s1": 6763.0,
+   "bands": [
+    {"surface": "paved", "paint": null, "out": [[6747.0, 1.9], [6751.5, 1.9], [6756.5, 1.93], [6762.0, 2.05]]},
+    {
+     "surface": "paved",
+     "paint": "red",
+     "out": [
+      [6747.0, 12.78], [6749.0, 13.28], [6750.5, 13.25], [6751.5, 13.3], [6752.0, 13.24], [6753.0, 12.26],
+      [6753.5, 12.03], [6754.0, 11.73], [6754.5, 10.91], [6755.0, 10.01], [6755.5, 9.45], [6756.0, 9.0], [6758.5, 7.1],
+      [6759.0, 6.78], [6760.0, 6.47], [6761.0, 6.02], [6762.0, 5.97]
+     ]
+    },
+    {
+     "surface": "paved",
+     "paint": "yellow",
+     "out": [
+      [6747.0, 18.25], [6748.0, 19.49], [6752.5, 19.53], [6753.0, 19.48], [6753.5, 18.91], [6754.0, 18.26],
+      [6755.0, 17.49], [6755.5, 16.71], [6756.5, 15.04], [6757.0, 14.27], [6757.5, 13.93], [6759.5, 12.77],
+      [6760.0, 12.52], [6760.5, 12.37], [6761.0, 12.29], [6762.0, 12.24]
+     ]
+    },
+    {"surface": "paved", "paint": null, "out": "wall"}
+   ],
+   "checked": "2024 strip (runoff_chars): agrees"
+  },
+  {
+   "id": "L6763",
+   "side": "L",
+   "s0": 6763.0,
+   "s1": 6800.0,
+   "bands": [
+    {
+     "surface": "paved",
+     "paint": null,
+     "out": [
+      [6763.0, 2.07], [6765.0, 2.11], [6778.0, 2.08], [6780.0, 2.14], [6784.0, 2.4], [6785.0, 2.62], [6785.5, 2.63],
+      [6799.0, 2.64]
+     ]
+    },
+    {
+     "surface": "paved",
+     "paint": "red",
+     "out": [
+      [6763.0, 5.77], [6764.0, 5.57], [6766.5, 5.24], [6775.5, 4.28], [6782.0, 3.71], [6786.0, 3.54], [6799.0, 3.42]
+     ]
+    },
+    {
+     "surface": "paved",
+     "paint": "yellow",
+     "out": [
+      [6763.0, 11.04], [6764.0, 10.46], [6765.0, 9.79], [6765.5, 9.61], [6766.0, 9.51], [6768.0, 9.47], [6781.0, 8.24],
+      [6782.0, 7.76], [6799.0, 7.75]
+     ]
+    },
+    {"surface": "paved", "paint": null, "out": "wall"}
+   ],
+   "checked": "2024 strip (runoff_chars): agrees"
+  },
+  {
+   "id": "L6800",
+   "side": "L",
+   "s0": 6800.0,
+   "s1": 6812.0,
+   "bands": [
+    {"surface": "paved", "paint": null, "out": [[6800.0, 2.0], [6811.0, 2.0]]},
+    {"surface": "paved", "paint": "green", "out": [[6800.0, 2.64], [6811.0, 2.65]]},
+    {"surface": "paved", "paint": null, "out": "wall"}
+   ],
+   "checked": "seed: classifier, not checked"
+  },
+  {
+   "id": "L6812",
+   "side": "L",
+   "s0": 6812.0,
+   "s1": 6940.0,
+   "bands": [{"surface": "paved", "paint": null, "out": "wall"}],
+   "checked": "seed: classifier, not checked"
+  },
+  {
+   "id": "L6940",
+   "side": "L",
+   "s0": 6940.0,
+   "s1": 6955.0,
+   "bands": [{"surface": "paved", "paint": null, "out": "wall"}],
+   "checked": "seed: classifier, not checked"
+  },
+  {
+   "id": "L6955",
+   "side": "L",
+   "s0": 6955.0,
+   "s1": 6996.0,
+   "bands": [
+    {"surface": "paved", "paint": null, "out": [[6955.0, 0.81], [6995.0, 0.67]]},
+    {"surface": "grass", "paint": null, "out": "wall"}
+   ],
+   "checked": "seed: classifier, not checked"
+  },
+  {
+   "id": "R0",
+   "side": "R",
+   "s0": 0.0,
+   "s1": 1.0,
+   "bands": [
+    {"surface": "grass", "paint": null, "out": [[0.0, 2.66]]},
+    {"surface": "paved", "paint": null, "out": "wall"}
+   ],
+   "checked": "seed: classifier, not checked"
+  },
+  {
+   "id": "R1",
+   "side": "R",
+   "s0": 1.0,
+   "s1": 132.0,
+   "bands": [{"surface": "grass", "paint": null, "out": "wall"}],
+   "checked": "seed: classifier, not checked"
+  },
+  {
+   "id": "R132",
+   "side": "R",
+   "s0": 132.0,
+   "s1": 148.0,
+   "bands": [
+    {"surface": "paved", "paint": "white", "out": [[132.0, 0.43], [145.0, 0.24], [147.0, 0.25]]},
+    {"surface": "grass", "paint": null, "out": "wall"}
+   ],
+   "checked": "seed: classifier, not checked"
+  },
+  {
+   "id": "R148",
+   "side": "R",
+   "s0": 148.0,
+   "s1": 192.0,
+   "bands": [{"surface": "grass", "paint": null, "out": "wall"}],
+   "checked": "seed: classifier, not checked"
+  },
+  {
+   "id": "R192",
+   "side": "R",
+   "s0": 192.0,
+   "s1": 203.0,
+   "bands": [
+    {"surface": "paved", "paint": null, "out": [[192.0, 0.25], [202.0, 0.25]]},
+    {"surface": "grass", "paint": null, "out": "wall"}
+   ],
+   "checked": "seed: classifier, not checked"
+  },
+  {
+   "id": "R203",
+   "side": "R",
+   "s0": 203.0,
+   "s1": 218.0,
+   "bands": [
+    {"surface": "paved", "paint": "white", "out": [[203.0, 0.25], [217.0, 0.25]]},
+    {"surface": "grass", "paint": null, "out": "wall"}
+   ],
+   "checked": "seed: classifier, not checked"
+  },
+  {
+   "id": "R218",
+   "side": "R",
+   "s0": 218.0,
+   "s1": 325.0,
+   "bands": [{"surface": "grass", "paint": null, "out": "wall"}],
+   "checked": "seed: classifier, not checked"
+  },
+  {
+   "id": "R325",
+   "side": "R",
+   "s0": 325.0,
+   "s1": 421.0,
+   "bands": [
+    {
+     "surface": "paved",
+     "paint": null,
+     "out": [[325.0, 0.44], [359.5, 0.27], [362.5, 0.32], [365.0, 0.45], [366.0, 0.75], [367.0, 1.0], [420.0, 1.0]]
+    },
+    {"surface": "grass", "paint": null, "out": "wall"}
+   ],
+   "checked": "seed: classifier, not checked"
+  },
+  {
+   "id": "R421",
+   "side": "R",
+   "s0": 421.0,
+   "s1": 443.0,
+   "bands": [{"surface": "paved", "paint": null, "out": "wall"}],
+   "checked": "2024 strip: paved verge to the pit-exit wall"
+  },
+  {
+   "id": "R443",
+   "side": "R",
+   "s0": 443.0,
+   "s1": 457.0,
+   "bands": [
+    {"surface": "grass", "paint": null, "out": [[443.0, 0.75], [456.0, 0.75]]},
+    {
+     "surface": "paved",
+     "paint": "green",
+     "out": [
+      [443.0, 1.25], [448.5, 1.22], [449.0, 1.29], [449.5, 1.67], [451.0, 3.02], [452.0, 7.24], [454.0, 4.72],
+      [455.0, 3.01], [456.0, 2.0]
+     ]
+    },
+    {"surface": "paved", "paint": null, "out": "wall"}
+   ],
+   "checked": "2024 strip (runoff_chars 2 m): green-painted nose of the pit-exit merge, asphalt beyond"
+  },
+  {
+   "id": "R461",
+   "side": "R",
+   "s0": 457.0,
+   "s1": 474.0,
+   "bands": [{"surface": "paved", "paint": null, "out": "wall"}],
+   "checked": "seed: classifier, not checked"
+  },
+  {
+   "id": "R474",
+   "side": "R",
+   "s0": 474.0,
+   "s1": 506.0,
+   "bands": [{"surface": "paved", "paint": null, "out": "wall"}],
+   "checked": "seed: classifier, not checked"
+  },
+  {
+   "id": "R506",
+   "side": "R",
+   "s0": 506.0,
+   "s1": 686.0,
+   "bands": [{"surface": "paved", "paint": null, "out": "wall"}],
+   "checked": "seed: classifier, not checked"
+  },
+  {
+   "id": "R686",
+   "side": "R",
+   "s0": 686.0,
+   "s1": 698.0,
+   "bands": [{"surface": "paved", "paint": "yellow", "out": "wall"}],
+   "checked": "seed: classifier, not checked"
+  },
+  {
+   "id": "R698",
+   "side": "R",
+   "s0": 698.0,
+   "s1": 1065.0,
+   "bands": [{"surface": "paved", "paint": null, "out": "wall"}],
+   "checked": "seed: classifier, not checked"
+  },
+  {
+   "id": "R1065",
+   "side": "R",
+   "s0": 1065.0,
+   "s1": 1078.0,
+   "bands": [{"surface": "paved", "paint": null, "out": "wall"}],
+   "checked": "seed: classifier, not checked"
+  },
+  {
+   "id": "R1078",
+   "side": "R",
+   "s0": 1078.0,
+   "s1": 1117.0,
+   "bands": [
+    {
+     "surface": "paved",
+     "paint": null,
+     "out": [
+      [1078.0, 2.72], [1079.0, 2.35], [1079.5, 2.24], [1081.0, 1.97], [1083.5, 1.6], [1089.0, 0.89], [1091.0, 0.71],
+      [1093.0, 0.6], [1096.0, 0.55], [1099.5, 0.62], [1116.0, 1.2]
+     ]
+    },
+    {
+     "surface": "grass",
+     "paint": null,
+     "out": [[1078.0, 4.02], [1090.0, 7.34], [1097.0, 8.85], [1110.0, 11.87], [1116.0, 13.35]]
+    },
+    {"surface": "paved", "paint": null, "out": [[1078.0, 8.96], [1110.0, 16.47]]},
+    {"surface": "grass", "paint": null, "out": "wall"}
+   ],
+   "checked": "2024 strip (runoff_chars): the two-lane service road beside Raidillon-Kemmel, grass beyond it to the open boundary"
+  },
+  {
+   "id": "R1117",
+   "side": "R",
+   "s0": 1117.0,
+   "s1": 1195.0,
+   "bands": [
+    {
+     "surface": "grass",
+     "paint": null,
+     "out": [
+      [1117.0, 13.59], [1120.5, 14.45], [1121.0, 14.75], [1121.5, 14.88], [1122.0, 14.99], [1123.5, 15.11],
+      [1126.0, 15.27], [1127.0, 15.25], [1128.0, 15.78], [1133.0, 16.03], [1136.5, 16.15], [1142.5, 16.27],
+      [1146.0, 16.26], [1149.0, 16.13], [1152.0, 15.87], [1154.5, 15.56], [1162.0, 14.48], [1164.0, 14.31],
+      [1167.0, 14.23], [1171.0, 14.2], [1194.0, 14.23]
+     ]
+    },
+    {
+     "surface": "paved",
+     "paint": null,
+     "out": [
+      [1120.0, 18.77], [1139.0, 22.84], [1140.0, 22.99], [1141.5, 23.0], [1144.5, 22.89], [1150.5, 22.56],
+      [1153.5, 22.27], [1157.5, 21.8], [1159.5, 21.5], [1162.0, 21.02], [1169.5, 19.29], [1182.0, 16.15],
+      [1195.0, 12.98]
+     ]
+    },
+    {"surface": "grass", "paint": null, "out": "wall"}
+   ],
+   "checked": "2024 strip (runoff_chars): the two-lane service road beside Raidillon-Kemmel, grass beyond it to the open boundary"
+  },
+  {
+   "id": "R1195",
+   "side": "R",
+   "s0": 1195.0,
+   "s1": 1451.0,
+   "bands": [
+    {
+     "surface": "grass",
+     "paint": null,
+     "out": [
+      [1195.0, 6.99], [1197.0, 6.66], [1204.5, 6.28], [1207.0, 6.04], [1209.0, 5.69], [1215.0, 4.36], [1216.5, 4.11],
+      [1218.5, 3.87], [1221.5, 3.58], [1224.0, 3.41], [1229.0, 3.26], [1243.0, 3.19], [1321.0, 3.25], [1450.0, 3.25]
+     ]
+    },
+    {
+     "surface": "paved",
+     "paint": null,
+     "out": [
+      [1195.0, 11.77], [1198.5, 10.94], [1200.5, 10.38], [1202.0, 10.01], [1203.0, 9.97], [1206.5, 9.55],
+      [1207.5, 9.47], [1219.5, 8.9], [1225.5, 8.39], [1228.0, 8.29], [1248.5, 8.21], [1450.0, 8.25]
+     ]
+    },
+    {"surface": "grass", "paint": null, "out": "wall"}
+   ],
+   "checked": "seed: classifier, not checked"
+  },
+  {
+   "id": "R1451",
+   "side": "R",
+   "s0": 1451.0,
+   "s1": 1483.0,
+   "bands": [
+    {
+     "surface": "paved",
+     "paint": "yellow",
+     "out": [
+      [1451.0, 5.51], [1453.0, 5.54], [1454.0, 5.45], [1455.5, 4.88], [1456.0, 4.77], [1456.5, 4.73], [1482.0, 4.76]
+     ]
+    },
+    {"surface": "paved", "paint": null, "out": [[1451.0, 6.19], [1458.0, 5.71], [1460.0, 5.63], [1482.0, 5.33]]},
+    {
+     "surface": "paved",
+     "paint": "red",
+     "out": [
+      [1451.0, 11.82], [1454.0, 11.77], [1455.0, 11.71], [1456.0, 11.56], [1459.5, 10.87], [1461.0, 10.74],
+      [1482.0, 10.75]
+     ]
+    },
+    {
+     "surface": "paved",
+     "paint": null,
+     "out": [
+      [1451.0, 18.23], [1452.0, 17.94], [1453.5, 17.71], [1459.0, 16.95], [1461.0, 16.79], [1465.0, 16.72],
+      [1482.0, 16.7]
+     ]
+    },
+    {"surface": "paved", "paint": "yellow", "out": "wall"}
+   ],
+   "checked": "seed: classifier, not checked"
+  },
+  {
+   "id": "R1483",
+   "side": "R",
+   "s0": 1483.0,
+   "s1": 1498.0,
+   "bands": [
+    {"surface": "paved", "paint": "white", "out": [[1483.0, 0.25], [1497.0, 0.25]]},
+    {"surface": "paved", "paint": "yellow", "out": [[1483.0, 2.51], [1497.0, 0.85]]},
+    {"surface": "paved", "paint": "red", "out": [[1483.0, 6.01], [1493.0, 4.06], [1494.5, 3.97], [1497.0, 3.97]]},
+    {
+     "surface": "paved",
+     "paint": null,
+     "out": [[1483.0, 12.74], [1490.0, 10.98], [1491.0, 10.8], [1492.0, 10.73], [1497.0, 10.74]]
+    },
+    {"surface": "paved", "paint": "red", "out": "wall"}
+   ],
+   "checked": "seed: classifier, not checked"
+  },
+  {
+   "id": "R1498",
+   "side": "R",
+   "s0": 1498.0,
+   "s1": 1525.0,
+   "bands": [
+    {
+     "surface": "paved",
+     "paint": "red",
+     "out": [[1498.0, 2.96], [1509.0, 0.7], [1510.0, 0.56], [1511.0, 0.5], [1524.0, 0.48]]
+    },
+    {"surface": "paved", "paint": null, "out": "wall"}
+   ],
+   "checked": "seed: classifier, not checked"
+  },
+  {
+   "id": "R1525",
+   "side": "R",
+   "s0": 1525.0,
+   "s1": 1555.0,
+   "bands": [{"surface": "paved", "paint": null, "out": "wall"}],
+   "checked": "seed: classifier, not checked"
+  },
+  {
+   "id": "R1555",
+   "side": "R",
+   "s0": 1555.0,
+   "s1": 1568.0,
+   "bands": [{"surface": "paved", "paint": null, "out": "wall"}],
+   "checked": "seed: classifier, not checked"
+  },
+  {
+   "id": "R1568",
+   "side": "R",
+   "s0": 1568.0,
+   "s1": 1663.0,
+   "bands": [
+    {
+     "surface": "paved",
+     "paint": null,
+     "out": [
+      [1568.0, 1.46], [1571.0, 1.25], [1574.0, 1.12], [1589.5, 0.82], [1638.0, 0.59], [1657.0, 0.43], [1662.0, 0.4]
+     ]
+    },
+    {"surface": "grass", "paint": null, "out": "wall"}
+   ],
+   "checked": "2024 strip (40 m) and the 2026-09-15 360 photos: a grass verge to the armco (and catch fence), about 6.5 m"
+  },
+  {
+   "id": "R1663",
+   "side": "R",
+   "s0": 1663.0,
+   "s1": 1834.0,
+   "bands": [
+    {
+     "surface": "paved",
+     "paint": null,
+     "out": [
+      [1663.0, 0.4], [1676.5, 0.33], [1716.0, 0.3], [1827.5, 0.55], [1828.5, 0.58], [1830.5, 0.89], [1831.0, 1.02],
+      [1832.0, 2.23], [1832.5, 2.4], [1833.0, 2.5]
+     ]
+    },
+    {"surface": "grass", "paint": null, "out": "wall"}
+   ],
+   "checked": "2024 strip (40 m) and the 2026-09-15 360 photos: a grass verge to the armco (and catch fence), about 6.5 m"
+  },
+  {
+   "id": "R1834",
+   "side": "R",
+   "s0": 1834.0,
+   "s1": 1866.0,
+   "bands": [{"surface": "paved", "paint": null, "out": "wall"}],
+   "checked": "seed: classifier, not checked"
+  },
+  {
+   "id": "R1866",
+   "side": "R",
+   "s0": 1866.0,
+   "s1": 2296.0,
+   "bands": [
+    {
+     "surface": "paved",
+     "paint": null,
+     "out": [
+      [1866.0, 5.75], [1867.0, 4.74], [1867.5, 3.17], [1868.0, 1.5], [1869.0, 1.01], [1870.5, 0.92], [1871.5, 0.72],
+      [1902.5, 0.45], [1918.0, 0.37], [1983.0, 0.38], [2100.5, 0.26], [2185.0, 0.24], [2234.0, 0.3], [2290.5, 0.51],
+      [2291.5, 0.58], [2294.0, 1.02], [2295.0, 5.0]
+     ]
+    },
+    {"surface": "grass", "paint": null, "out": "wall"}
+   ],
+   "checked": "2024 strip (40 m) and the 2026-09-15 360 photos: a grass verge to the armco (and catch fence), about 6.5 m"
+  },
+  {
+   "id": "R2296",
+   "side": "R",
+   "s0": 2296.0,
+   "s1": 2372.0,
+   "bands": [{"surface": "paved", "paint": null, "out": "wall"}],
+   "checked": "seed: classifier, not checked"
+  },
+  {
+   "id": "R2372",
+   "side": "R",
+   "s0": 2372.0,
+   "s1": 2429.0,
+   "bands": [
+    {"surface": "paved", "paint": null, "out": [[2372.0, 1.11], [2381.0, 1.63], [2397.0, 1.75], [2428.0, 1.82]]},
+    {
+     "surface": "gravel",
+     "paint": null,
+     "out": [
+      [2372.0, 5.5], [2378.0, 5.49], [2379.0, 4.82], [2379.5, 4.79], [2381.5, 4.81], [2396.5, 5.57], [2402.0, 5.75],
+      [2408.0, 5.68], [2419.5, 5.38], [2427.5, 5.29], [2428.0, 5.29]
+     ]
+    },
+    {"surface": "paved", "paint": "yellow", "out": "wall"}
+   ],
+   "checked": "seed: classifier, not checked"
+  },
+  {
+   "id": "R2429",
+   "side": "R",
+   "s0": 2429.0,
+   "s1": 2479.0,
+   "bands": [
+    {"surface": "paved", "paint": null, "out": [[2429.0, 1.83], [2434.5, 1.84], [2452.0, 1.62], [2478.0, 1.58]]},
+    {"surface": "gravel", "paint": null, "out": [[2429.0, 5.29], [2442.5, 5.3], [2478.0, 5.46]]},
+    {"surface": "paved", "paint": "yellow", "out": "wall"}
+   ],
+   "checked": "seed: classifier, not checked"
+  },
+  {
+   "id": "R2479",
+   "side": "R",
+   "s0": 2479.0,
+   "s1": 2535.0,
+   "bands": [
+    {"surface": "paved", "paint": null, "out": [[2479.0, 0.4], [2534.0, 0.52]]},
+    {"surface": "gravel", "paint": null, "out": "wall"}
+   ],
+   "checked": "2026-09-15 360 photos: gravel from the kerb to the barrier (agrees)"
+  },
+  {
+   "id": "R2535",
+   "side": "R",
+   "s0": 2535.0,
+   "s1": 2556.0,
+   "bands": [{"surface": "gravel", "paint": null, "out": "wall"}],
+   "checked": "2024 strip and the 2026-09-15 360 photos (Commons, Mapillary G9rSe5ijQDBhvHVxKkI7Yg): the 2022 gravel trap runs from the kerb to the Tecpro blocks; the yellow/red the classifier saw is the blocks' tops"
+  },
+  {
+   "id": "R2556",
+   "side": "R",
+   "s0": 2556.0,
+   "s1": 2568.0,
+   "bands": [{"surface": "gravel", "paint": null, "out": "wall"}],
+   "checked": "2024 strip and the 2026-09-15 360 photos (Commons, Mapillary G9rSe5ijQDBhvHVxKkI7Yg): the 2022 gravel trap runs from the kerb to the Tecpro blocks; the yellow/red the classifier saw is the blocks' tops"
+  },
+  {
+   "id": "R2568",
+   "side": "R",
+   "s0": 2568.0,
+   "s1": 2613.0,
+   "bands": [{"surface": "gravel", "paint": null, "out": "wall"}],
+   "checked": "2024 strip and the 2026-09-15 360 photos (Commons, Mapillary G9rSe5ijQDBhvHVxKkI7Yg): the 2022 gravel trap runs from the kerb to the Tecpro blocks; the yellow/red the classifier saw is the blocks' tops"
+  },
+  {
+   "id": "R2613",
+   "side": "R",
+   "s0": 2613.0,
+   "s1": 2651.0,
+   "bands": [{"surface": "gravel", "paint": null, "out": "wall"}],
+   "checked": "2024 strip and the 2026-09-15 360 photos (Commons, Mapillary G9rSe5ijQDBhvHVxKkI7Yg): the 2022 gravel trap runs from the kerb to the Tecpro blocks; the yellow/red the classifier saw is the blocks' tops"
+  },
+  {
+   "id": "R2651",
+   "side": "R",
+   "s0": 2651.0,
+   "s1": 2677.0,
+   "bands": [{"surface": "gravel", "paint": null, "out": "wall"}],
+   "checked": "2024 strip and the 2026-09-15 360 photos (Commons, Mapillary G9rSe5ijQDBhvHVxKkI7Yg): the 2022 gravel trap runs from the kerb to the Tecpro blocks; the yellow/red the classifier saw is the blocks' tops"
+  },
+  {
+   "id": "R2677",
+   "side": "R",
+   "s0": 2677.0,
+   "s1": 2700.0,
+   "bands": [{"surface": "gravel", "paint": null, "out": "wall"}],
+   "checked": "2024 strip and the 2026-09-15 360 photos (Commons, Mapillary G9rSe5ijQDBhvHVxKkI7Yg): the 2022 gravel trap runs from the kerb to the Tecpro blocks; the yellow/red the classifier saw is the blocks' tops"
+  },
+  {
+   "id": "R2700",
+   "side": "R",
+   "s0": 2700.0,
+   "s1": 2735.0,
+   "bands": [{"surface": "paved", "paint": null, "out": "wall"}],
+   "checked": "seed: classifier, not checked"
+  },
+  {
+   "id": "R2735",
+   "side": "R",
+   "s0": 2735.0,
+   "s1": 2783.0,
+   "bands": [
+    {"surface": "paved", "paint": null, "out": [[2735.0, 2.8], [2746.0, 3.2], [2751.0, 3.33], [2782.0, 3.58]]},
+    {"surface": "grass", "paint": null, "out": [[2735.0, 3.8], [2782.0, 4.08]]},
+    {"surface": "paved", "paint": null, "out": "wall"}
+   ],
+   "checked": "seed: classifier, not checked"
+  },
+  {
+   "id": "R2783",
+   "side": "R",
+   "s0": 2783.0,
+   "s1": 2803.0,
+   "bands": [{"surface": "paved", "paint": null, "out": "wall"}],
+   "checked": "seed: classifier, not checked"
+  },
+  {
+   "id": "R2803",
+   "side": "R",
+   "s0": 2803.0,
+   "s1": 2815.0,
+   "bands": [
+    {"surface": "paved", "paint": null, "out": [[2803.0, 4.43], [2814.0, 4.69]]},
+    {"surface": "paved", "paint": "yellow", "out": "wall"}
+   ],
+   "checked": "seed: classifier, not checked"
+  },
+  {
+   "id": "R2815",
+   "side": "R",
+   "s0": 2815.0,
+   "s1": 2864.0,
+   "bands": [{"surface": "paved", "paint": null, "out": "wall"}],
+   "checked": "seed: classifier, not checked"
+  },
+  {
+   "id": "R2864",
+   "side": "R",
+   "s0": 2864.0,
+   "s1": 3158.0,
+   "bands": [
+    {
+     "surface": "paved",
+     "paint": null,
+     "out": [
+      [2864.0, 0.25], [2929.0, 0.21], [2957.5, 0.23], [2961.0, 0.31], [2963.0, 0.46], [2966.0, 0.79], [2967.0, 0.96],
+      [2968.0, 1.25], [2969.5, 1.19], [2981.5, 1.15], [2987.0, 1.15], [2988.0, 1.25], [2993.0, 1.25], [2994.0, 1.0],
+      [3012.5, 1.01], [3017.0, 1.14], [3023.5, 1.65], [3031.0, 1.74], [3036.5, 1.72], [3039.5, 1.65], [3041.0, 1.56],
+      [3046.0, 1.09], [3052.5, 0.97], [3068.5, 0.96], [3081.5, 1.04], [3085.0, 1.16], [3090.5, 1.61], [3096.0, 1.67],
+      [3098.0, 1.6], [3116.5, 1.39], [3121.5, 1.12], [3123.5, 1.06], [3157.0, 0.88]
+     ]
+    },
+    {"surface": "grass", "paint": null, "out": "wall"}
+   ],
+   "checked": "2024 strip (runoff_chars): agrees"
+  },
+  {
+   "id": "R3158",
+   "side": "R",
+   "s0": 3158.0,
+   "s1": 3175.0,
+   "bands": [
+    {
+     "surface": "paved",
+     "paint": null,
+     "out": [
+      [3158.0, 5.03], [3159.0, 4.59], [3161.0, 3.62], [3162.0, 3.02], [3163.5, 1.84], [3164.0, 1.52], [3166.0, 0.97],
+      [3167.0, 0.8], [3168.5, 0.71], [3174.0, 0.69]
+     ]
+    },
+    {"surface": "grass", "paint": null, "out": [[3158.0, 5.91], [3164.5, 6.13], [3174.0, 6.22]]},
+    {"surface": "paved", "paint": null, "out": "wall"}
+   ],
+   "checked": "seed: classifier, not checked"
+  },
+  {
+   "id": "R3175",
+   "side": "R",
+   "s0": 3175.0,
+   "s1": 3196.0,
+   "bands": [
+    {"surface": "paved", "paint": null, "out": [[3175.0, 0.68], [3195.0, 0.58]]},
+    {"surface": "grass", "paint": null, "out": [[3175.0, 6.22], [3195.0, 6.26]]},
+    {"surface": "paved", "paint": null, "out": "wall"}
+   ],
+   "checked": "seed: classifier, not checked"
+  },
+  {
+   "id": "R3196",
+   "side": "R",
+   "s0": 3196.0,
+   "s1": 3254.0,
+   "bands": [
+    {"surface": "grass", "paint": null, "out": [[3196.0, 6.26], [3203.5, 6.28], [3253.0, 6.29]]},
+    {"surface": "paved", "paint": null, "out": "wall"}
+   ],
+   "checked": "seed: classifier, not checked"
+  },
+  {
+   "id": "R3254",
+   "side": "R",
+   "s0": 3254.0,
+   "s1": 3282.0,
+   "bands": [{"surface": "grass", "paint": null, "out": "wall"}],
+   "checked": "seed: classifier, not checked"
+  },
+  {
+   "id": "R3282",
+   "side": "R",
+   "s0": 3282.0,
+   "s1": 3339.0,
+   "bands": [
+    {"surface": "paved", "paint": "yellow", "out": [[3282.0, 0.25], [3338.0, 0.25]]},
+    {"surface": "paved", "paint": null, "out": "wall"}
+   ],
+   "checked": "seed: classifier, not checked"
+  },
+  {
+   "id": "R3339",
+   "side": "R",
+   "s0": 3339.0,
+   "s1": 3357.0,
+   "bands": [
+    {"surface": "paved", "paint": null, "out": [[3339.0, 2.14], [3355.0, 1.88], [3356.0, 1.83]]},
+    {"surface": "grass", "paint": null, "out": "wall"}
+   ],
+   "checked": "seed: classifier, not checked"
+  },
+  {
+   "id": "R3357",
+   "side": "R",
+   "s0": 3357.0,
+   "s1": 3415.0,
+   "bands": [
+    {
+     "surface": "paved",
+     "paint": null,
+     "out": [
+      [3357.0, 1.77], [3361.5, 1.41], [3363.5, 1.32], [3371.0, 1.23], [3374.0, 1.25], [3375.0, 1.28], [3376.0, 1.48],
+      [3377.0, 1.51], [3378.0, 2.24], [3379.0, 2.27], [3380.0, 2.46], [3394.0, 2.8], [3395.0, 2.71], [3396.0, 2.29],
+      [3397.0, 2.22], [3398.0, 1.77], [3398.5, 1.71], [3414.0, 1.57]
+     ]
+    },
+    {
+     "surface": "grass",
+     "paint": null,
+     "out": [
+      [3357.0, 7.46], [3358.0, 7.3], [3359.5, 7.15], [3366.0, 6.66], [3384.5, 5.67], [3392.5, 5.39], [3402.5, 5.2],
+      [3403.5, 5.26], [3404.0, 5.22], [3405.0, 4.77], [3407.5, 4.5], [3409.0, 4.39], [3409.5, 4.33], [3410.0, 4.2],
+      [3410.5, 3.92], [3412.0, 2.95], [3414.0, 1.95]
+     ]
+    },
+    {"surface": "paved", "paint": null, "out": "wall"}
+   ],
+   "checked": "seed: classifier, not checked"
+  },
+  {
+   "id": "R3415",
+   "side": "R",
+   "s0": 3415.0,
+   "s1": 3452.0,
+   "bands": [{"surface": "paved", "paint": null, "out": "wall"}],
+   "checked": "seed: classifier, not checked"
+  },
+  {
+   "id": "R3452",
+   "side": "R",
+   "s0": 3452.0,
+   "s1": 3675.0,
+   "bands": [
+    {
+     "surface": "paved",
+     "paint": null,
+     "out": [
+      [3452.0, 0.82], [3502.5, 0.67], [3602.0, 0.68], [3613.0, 0.62], [3629.5, 0.38], [3634.5, 0.36], [3641.0, 0.45],
+      [3662.5, 1.1], [3674.0, 1.36]
+     ]
+    },
+    {"surface": "grass", "paint": null, "out": "wall"}
+   ],
+   "checked": "seed: classifier, not checked"
+  },
+  {
+   "id": "R3675",
+   "side": "R",
+   "s0": 3675.0,
+   "s1": 3739.0,
+   "bands": [
+    {
+     "surface": "paved",
+     "paint": null,
+     "out": [[3675.0, 1.39], [3676.5, 1.42], [3699.0, 1.73], [3714.0, 1.83], [3738.0, 1.69]]
+    },
+    {"surface": "grass", "paint": null, "out": "wall"}
+   ],
+   "checked": "seed: classifier, not checked"
+  },
+  {
+   "id": "R3739",
+   "side": "R",
+   "s0": 3739.0,
+   "s1": 3801.0,
+   "bands": [
+    {
+     "surface": "paved",
+     "paint": null,
+     "out": [
+      [3739.0, 1.68], [3743.0, 1.66], [3771.5, 1.7], [3772.5, 1.77], [3774.0, 1.54], [3775.0, 1.49], [3776.0, 0.76],
+      [3776.5, 0.63], [3779.0, 0.28], [3800.0, 0.37]
+     ]
+    },
+    {"surface": "grass", "paint": null, "out": "wall"}
+   ],
+   "checked": "seed: classifier, not checked"
+  },
+  {
+   "id": "R3801",
+   "side": "R",
+   "s0": 3801.0,
+   "s1": 4378.0,
+   "bands": [
+    {"surface": "paved", "paint": null, "out": [[3801.0, 0.38], [3818.0, 0.45], [3863.5, 0.51], [4377.0, 0.5]]},
+    {
+     "surface": "paved",
+     "paint": "green",
+     "out": [[3801.0, 1.5], [4249.0, 1.51], [4250.0, 1.46], [4251.0, 1.31], [4255.0, 0.5], [4377.0, 0.5]]
+    },
+    {
+     "surface": "paved",
+     "paint": null,
+     "out": [
+      [3801.0, 8.97], [3807.5, 7.6], [3810.0, 7.14], [3812.0, 6.95], [3816.5, 6.65], [3818.5, 6.54], [3820.0, 6.53],
+      [3820.5, 6.62], [3821.5, 6.93], [3832.5, 9.6], [3840.0, 11.35], [3844.5, 12.24], [3851.0, 13.43],
+      [3859.0, 14.88], [3860.0, 15.0], [3861.0, 15.02], [3892.5, 13.82], [3900.0, 13.65], [3905.5, 13.79],
+      [3921.5, 14.44], [3929.0, 14.69], [3959.5, 15.36], [3967.0, 15.69], [3974.5, 16.18], [3981.5, 16.77],
+      [4000.0, 18.57], [4010.5, 19.5], [4016.5, 19.92], [4022.0, 20.12], [4027.5, 20.14], [4033.0, 20.0],
+      [4038.5, 19.71], [4043.5, 19.3], [4047.5, 18.88], [4056.0, 17.88], [4078.5, 15.02], [4084.5, 14.3],
+      [4092.0, 13.51], [4099.0, 12.93], [4105.5, 12.58], [4117.0, 12.23], [4127.5, 12.06], [4139.5, 12.0],
+      [4213.5, 12.17], [4233.0, 12.28], [4242.0, 12.44], [4254.0, 12.93], [4278.0, 14.06], [4304.0, 15.5],
+      [4316.0, 16.11], [4366.0, 18.32], [4369.0, 18.53], [4370.5, 18.72], [4377.0, 19.97]
+     ]
+    },
+    {"surface": "gravel", "paint": null, "out": "wall"}
+   ],
+   "checked": "2026-09-15 Mapillary 360 photos (sequence G9rSe5ijQDBhvHVxKkI7Yg, levelled views) at lap 3839-4141 and the 2026 strip (runoff_chars, every 10-20 m): Pouhon's outer run-off is asphalt, then the 2022 gravel (the light band in the strip, as Les Combes' gravel reads) out to the barrier; was classifier grass. Green strip beyond the white line from the strip."
+  },
+  {
+   "id": "R4378",
+   "side": "R",
+   "s0": 4378.0,
+   "s1": 4435.0,
+   "bands": [{"surface": "paved", "paint": null, "out": "wall"}],
+   "checked": "seed: classifier, not checked"
+  },
+  {
+   "id": "R4435",
+   "side": "R",
+   "s0": 4435.0,
+   "s1": 4446.0,
+   "bands": [{"surface": "paved", "paint": null, "out": "wall"}],
+   "checked": "seed: classifier, not checked"
+  },
+  {
+   "id": "R4446",
+   "side": "R",
+   "s0": 4446.0,
+   "s1": 4456.0,
+   "bands": [
+    {
+     "surface": "paved",
+     "paint": null,
+     "out": [
+      [4446.0, 5.79], [4447.0, 4.73], [4448.5, 2.85], [4449.0, 2.27], [4449.5, 2.22], [4452.0, 2.24], [4455.0, 2.4]
+     ]
+    },
+    {"surface": "grass", "paint": null, "out": [[4446.0, 7.6], [4455.0, 7.81]]},
+    {"surface": "paved", "paint": null, "out": "wall"}
+   ],
+   "checked": "seed: classifier, not checked"
+  },
+  {
+   "id": "R4456",
+   "side": "R",
+   "s0": 4456.0,
+   "s1": 4528.0,
+   "bands": [
+    {
+     "surface": "paved",
+     "paint": null,
+     "out": [
+      [4456.0, 2.45], [4456.5, 2.48], [4458.0, 2.49], [4459.0, 2.26], [4460.0, 2.22], [4461.0, 2.02], [4462.0, 1.74],
+      [4463.0, 1.27], [4463.5, 1.24], [4488.5, 1.77], [4489.5, 1.87], [4490.0, 1.96], [4491.0, 2.27], [4492.0, 3.48],
+      [4492.5, 3.53], [4497.0, 3.49], [4498.0, 2.77], [4499.0, 2.52], [4499.5, 2.48], [4510.5, 3.04], [4511.0, 3.0],
+      [4513.5, 2.61], [4514.0, 2.48], [4515.0, 1.27], [4516.0, 1.23], [4517.0, 1.04], [4517.5, 1.0], [4527.0, 1.02]
+     ]
+    },
+    {"surface": "grass", "paint": null, "out": "wall"}
+   ],
+   "checked": "seed: classifier, not checked"
+  },
+  {
+   "id": "R4528",
+   "side": "R",
+   "s0": 4528.0,
+   "s1": 4544.0,
+   "bands": [
+    {"surface": "paved", "paint": null, "out": [[4528.0, 1.04], [4530.5, 1.08], [4536.5, 1.59], [4543.0, 2.07]]},
+    {"surface": "grass", "paint": null, "out": "wall"}
+   ],
+   "checked": "seed: classifier, not checked"
+  },
+  {
+   "id": "R4544",
+   "side": "R",
+   "s0": 4544.0,
+   "s1": 4566.0,
+   "bands": [
+    {"surface": "grass", "paint": null, "out": [[4544.0, 1.25], [4565.0, 1.25]]},
+    {
+     "surface": "paved",
+     "paint": null,
+     "out": [[4544.0, 2.14], [4548.0, 2.44], [4551.5, 2.61], [4554.5, 2.65], [4564.0, 2.57], [4565.0, 2.53]]
+    },
+    {"surface": "grass", "paint": null, "out": "wall"}
+   ],
+   "checked": "seed: classifier, not checked"
+  },
+  {
+   "id": "R4566",
+   "side": "R",
+   "s0": 4566.0,
+   "s1": 4577.0,
+   "bands": [
+    {
+     "surface": "paved",
+     "paint": null,
+     "out": [
+      [4566.0, 2.48], [4567.0, 2.27], [4568.0, 2.23], [4568.5, 2.01], [4569.0, 1.71], [4570.0, 1.01], [4570.5, 0.96],
+      [4576.0, 1.0]
+     ]
+    },
+    {"surface": "grass", "paint": null, "out": "wall"}
+   ],
+   "checked": "seed: classifier, not checked"
+  },
+  {
+   "id": "R4577",
+   "side": "R",
+   "s0": 4577.0,
+   "s1": 4596.0,
+   "bands": [{"surface": "grass", "paint": null, "out": "wall"}],
+   "checked": "seed: classifier, not checked"
+  },
+  {
+   "id": "R4596",
+   "side": "R",
+   "s0": 4596.0,
+   "s1": 4620.0,
+   "bands": [
+    {"surface": "paved", "paint": "yellow", "out": [[4596.0, 0.25], [4619.0, 0.25]]},
+    {"surface": "gravel", "paint": null, "out": "wall"}
+   ],
+   "checked": "seed: classifier, not checked"
+  },
+  {
+   "id": "R4620",
+   "side": "R",
+   "s0": 4620.0,
+   "s1": 4708.0,
+   "bands": [
+    {"surface": "paved", "paint": "yellow", "out": [[4620.0, 0.25], [4689.0, 0.23], [4707.0, 0.27]]},
+    {"surface": "gravel", "paint": null, "out": "wall"}
+   ],
+   "checked": "seed: classifier, not checked"
+  },
+  {
+   "id": "R4708",
+   "side": "R",
+   "s0": 4708.0,
+   "s1": 4723.0,
+   "bands": [
+    {
+     "surface": "paved",
+     "paint": null,
+     "out": [[4708.0, 0.28], [4713.0, 0.29], [4715.0, 0.33], [4718.0, 0.5], [4721.0, 1.25], [4722.0, 1.25]]
+    },
+    {
+     "surface": "gravel",
+     "paint": null,
+     "out": [[4708.0, 12.72], [4711.5, 11.91], [4713.5, 11.5], [4720.0, 10.6], [4722.0, 10.37]]
+    },
+    {
+     "surface": "paved",
+     "paint": "yellow",
+     "out": [
+      [4708.0, 14.74], [4708.5, 14.07], [4709.0, 13.51], [4709.5, 13.32], [4711.0, 13.01], [4713.0, 12.48],
+      [4717.5, 11.39], [4719.0, 11.16], [4722.0, 10.9]
+     ]
+    },
+    {"surface": "paved", "paint": "red", "out": "wall"}
+   ],
+   "checked": "seed: classifier, not checked"
+  },
+  {
+   "id": "R4723",
+   "side": "R",
+   "s0": 4723.0,
+   "s1": 4758.0,
+   "bands": [
+    {
+     "surface": "paved",
+     "paint": null,
+     "out": [[4723.0, 1.37], [4742.0, 1.58], [4744.5, 1.68], [4751.0, 2.07], [4753.0, 2.14], [4757.0, 2.09]]
+    },
+    {
+     "surface": "gravel",
+     "paint": null,
+     "out": [
+      [4723.0, 10.26], [4725.0, 10.09], [4732.5, 9.55], [4736.0, 9.36], [4739.0, 9.31], [4750.5, 9.51], [4755.0, 9.46],
+      [4757.0, 9.36]
+     ]
+    },
+    {"surface": "paved", "paint": "yellow", "out": "wall"}
+   ],
+   "checked": "seed: classifier, not checked"
+  },
+  {
+   "id": "R4758",
+   "side": "R",
+   "s0": 4758.0,
+   "s1": 4802.0,
+   "bands": [
+    {"surface": "paved", "paint": null, "out": [[4758.0, 2.08], [4771.0, 1.91], [4801.0, 1.66]]},
+    {
+     "surface": "gravel",
+     "paint": null,
+     "out": [[4758.0, 9.3], [4762.0, 8.98], [4775.5, 7.61], [4779.5, 7.33], [4784.5, 7.22], [4801.0, 7.18]]
+    },
+    {"surface": "paved", "paint": "yellow", "out": "wall"}
+   ],
+   "checked": "seed: classifier, not checked"
+  },
+  {
+   "id": "R4802",
+   "side": "R",
+   "s0": 4802.0,
+   "s1": 4830.0,
+   "bands": [
+    {
+     "surface": "paved",
+     "paint": null,
+     "out": [
+      [4802.0, 10.5], [4807.0, 9.24], [4808.0, 8.76], [4809.0, 8.7], [4810.0, 8.53], [4812.0, 8.38], [4813.5, 8.32],
+      [4829.0, 8.12]
+     ]
+    },
+    {"surface": "paved", "paint": "yellow", "out": "wall"}
+   ],
+   "checked": "seed: classifier, not checked"
+  },
+  {
+   "id": "R4830",
+   "side": "R",
+   "s0": 4830.0,
+   "s1": 4858.0,
+   "bands": [{"surface": "paved", "paint": null, "out": "wall"}],
+   "checked": "seed: classifier, not checked"
+  },
+  {
+   "id": "R4858",
+   "side": "R",
+   "s0": 4858.0,
+   "s1": 4873.0,
+   "bands": [{"surface": "grass", "paint": null, "out": "wall"}],
+   "checked": "seed: classifier, not checked"
+  },
+  {
+   "id": "R4873",
+   "side": "R",
+   "s0": 4873.0,
+   "s1": 4905.0,
+   "bands": [
+    {"surface": "paved", "paint": null, "out": [[4873.0, 0.23], [4904.0, 0.3]]},
+    {"surface": "grass", "paint": null, "out": "wall"}
+   ],
+   "checked": "seed: classifier, not checked"
+  },
+  {
+   "id": "R4905",
+   "side": "R",
+   "s0": 4905.0,
+   "s1": 4996.0,
+   "bands": [{"surface": "grass", "paint": null, "out": "wall"}],
+   "checked": "seed: classifier, not checked"
+  },
+  {
+   "id": "R4996",
+   "side": "R",
+   "s0": 4996.0,
+   "s1": 5123.0,
+   "bands": [
+    {
+     "surface": "paved",
+     "paint": null,
+     "out": [
+      [4996.0, 1.0], [5002.0, 1.0], [5003.0, 0.75], [5004.0, 0.45], [5006.5, 0.32], [5008.5, 0.29], [5040.5, 0.24],
+      [5078.5, 0.26], [5079.0, 0.28], [5080.0, 0.47], [5080.5, 0.44], [5081.0, 0.54], [5082.0, 2.96], [5082.5, 3.24],
+      [5083.5, 3.56], [5085.0, 4.12], [5091.0, 6.41], [5092.0, 6.73], [5093.0, 6.78], [5095.5, 6.79], [5096.0, 6.74],
+      [5097.0, 6.03], [5097.5, 5.86], [5099.5, 5.39], [5100.5, 5.26], [5101.5, 5.22], [5108.5, 5.27], [5109.0, 5.24],
+      [5110.0, 4.51], [5110.5, 4.28], [5111.0, 4.11], [5111.5, 4.06], [5114.5, 4.05], [5115.0, 4.13], [5115.5, 4.37],
+      [5116.5, 4.96], [5117.0, 5.2], [5117.5, 5.28], [5122.0, 5.24]
+     ]
+    },
+    {"surface": "grass", "paint": null, "out": "wall"}
+   ],
+   "checked": "seed: classifier, not checked"
+  },
+  {
+   "id": "R5123",
+   "side": "R",
+   "s0": 5123.0,
+   "s1": 5197.0,
+   "bands": [
+    {
+     "surface": "paved",
+     "paint": null,
+     "out": [
+      [5123.0, 3.33], [5132.5, 3.25], [5134.0, 3.2], [5135.0, 3.02], [5136.0, 2.98], [5137.0, 2.01], [5137.5, 1.85],
+      [5138.0, 1.76], [5138.5, 1.75], [5196.0, 1.75]
+     ]
+    },
+    {"surface": "grass", "paint": null, "out": "wall"}
+   ],
+   "checked": "seed: classifier, not checked"
+  },
+  {
+   "id": "R5197",
+   "side": "R",
+   "s0": 5197.0,
+   "s1": 5235.0,
+   "bands": [
+    {"surface": "paved", "paint": null, "out": [[5197.0, 1.75], [5234.0, 1.75]]},
+    {"surface": "grass", "paint": null, "out": [[5197.0, 5.35], [5232.5, 5.19], [5234.0, 5.16]]},
+    {"surface": "paved", "paint": "white", "out": [[5197.0, 5.7], [5234.0, 5.93]]},
+    {"surface": "grass", "paint": null, "out": "wall"}
+   ],
+   "checked": "seed: classifier, not checked"
+  },
+  {
+   "id": "R5235",
+   "side": "R",
+   "s0": 5235.0,
+   "s1": 5320.0,
+   "bands": [
+    {
+     "surface": "paved",
+     "paint": null,
+     "out": [
+      [5235.0, 1.75], [5269.0, 1.75], [5270.0, 2.0], [5270.5, 2.01], [5276.5, 2.01], [5277.0, 2.0], [5278.0, 1.75],
+      [5319.0, 1.75]
+     ]
+    },
+    {
+     "surface": "grass",
+     "paint": null,
+     "out": [
+      [5235.0, 5.13], [5236.0, 4.9], [5243.0, 4.71], [5246.0, 4.76], [5247.0, 5.49], [5250.0, 5.54], [5260.5, 5.43],
+      [5262.0, 5.37], [5263.0, 5.08], [5265.0, 5.03], [5319.0, 4.96]
+     ]
+    },
+    {"surface": "paved", "paint": "white", "out": [[5235.0, 5.94], [5264.0, 6.12], [5319.0, 6.35]]},
+    {"surface": "grass", "paint": null, "out": "wall"}
+   ],
+   "checked": "seed: classifier, not checked"
+  },
+  {
+   "id": "R5320",
+   "side": "R",
+   "s0": 5320.0,
+   "s1": 5375.0,
+   "bands": [{"surface": "paved", "paint": null, "out": "wall"}],
+   "checked": "seed: classifier, not checked"
+  },
+  {
+   "id": "R5375",
+   "side": "R",
+   "s0": 5375.0,
+   "s1": 5395.0,
+   "bands": [
+    {
+     "surface": "paved",
+     "paint": null,
+     "out": [[5375.0, 2.22], [5378.0, 1.03], [5379.0, 0.77], [5379.5, 0.74], [5394.0, 0.67]]
+    },
+    {"surface": "grass", "paint": null, "out": [[5375.0, 4.65], [5394.0, 4.44]]},
+    {"surface": "paved", "paint": "white", "out": [[5375.0, 5.72], [5394.0, 5.37]]},
+    {"surface": "grass", "paint": null, "out": "wall"}
+   ],
+   "checked": "seed: classifier, not checked"
+  },
+  {
+   "id": "R5395",
+   "side": "R",
+   "s0": 5395.0,
+   "s1": 5412.0,
+   "bands": [
+    {"surface": "paved", "paint": null, "out": [[5395.0, 0.67], [5411.0, 0.59]]},
+    {
+     "surface": "grass",
+     "paint": null,
+     "out": [[5395.0, 4.43], [5395.5, 4.42], [5397.0, 4.37], [5398.0, 4.11], [5399.5, 4.07], [5411.0, 4.17]]
+    },
+    {"surface": "paved", "paint": "white", "out": [[5395.0, 5.35], [5404.5, 5.18], [5411.0, 5.1]]},
+    {"surface": "grass", "paint": null, "out": "wall"}
+   ],
+   "checked": "seed: classifier, not checked"
+  },
+  {
+   "id": "R5412",
+   "side": "R",
+   "s0": 5412.0,
+   "s1": 5496.0,
+   "bands": [
+    {"surface": "paved", "paint": null, "out": [[5412.0, 0.58], [5470.0, 0.29], [5495.0, 0.25]]},
+    {"surface": "grass", "paint": null, "out": [[5412.0, 3.68], [5456.5, 3.56], [5495.0, 3.5]]},
+    {"surface": "paved", "paint": null, "out": [[5412.0, 5.08], [5448.5, 5.01], [5495.0, 5.1]]},
+    {"surface": "grass", "paint": null, "out": "wall"}
+   ],
+   "checked": "seed: classifier, not checked"
+  },
+  {
+   "id": "R5496",
+   "side": "R",
+   "s0": 5496.0,
+   "s1": 5509.0,
+   "bands": [
+    {"surface": "paved", "paint": null, "out": [[5496.0, 0.25], [5503.0, 0.24], [5508.0, 0.23]]},
+    {"surface": "grass", "paint": null, "out": [[5496.0, 3.5], [5508.0, 3.48]]},
+    {"surface": "paved", "paint": null, "out": "wall"}
+   ],
+   "checked": "seed: classifier, not checked"
+  },
+  {
+   "id": "R5509",
+   "side": "R",
+   "s0": 5509.0,
+   "s1": 5521.0,
+   "bands": [
+    {"surface": "paved", "paint": null, "out": [[5509.0, 0.23], [5520.0, 0.23]]},
+    {"surface": "grass", "paint": null, "out": [[5509.0, 3.48], [5520.0, 3.46]]},
+    {"surface": "paved", "paint": null, "out": "wall"}
+   ],
+   "checked": "seed: classifier, not checked"
+  },
+  {
+   "id": "R5521",
+   "side": "R",
+   "s0": 5521.0,
+   "s1": 5559.0,
+   "bands": [
+    {"surface": "paved", "paint": null, "out": [[5521.0, 0.23], [5558.0, 0.23]]},
+    {"surface": "grass", "paint": null, "out": [[5521.0, 3.46], [5536.5, 3.44], [5558.0, 3.33]]},
+    {"surface": "paved", "paint": null, "out": [[5521.0, 5.11], [5558.0, 4.95]]},
+    {"surface": "grass", "paint": null, "out": "wall"}
+   ],
+   "checked": "seed: classifier, not checked"
+  },
+  {
+   "id": "R5559",
+   "side": "R",
+   "s0": 5559.0,
+   "s1": 5600.0,
+   "bands": [
+    {"surface": "grass", "paint": null, "out": [[5559.0, 3.32], [5599.0, 3.12]]},
+    {"surface": "paved", "paint": null, "out": "wall"}
+   ],
+   "checked": "seed: classifier, not checked"
+  },
+  {
+   "id": "R5600",
+   "side": "R",
+   "s0": 5600.0,
+   "s1": 5612.0,
+   "bands": [
+    {"surface": "paved", "paint": null, "out": [[5600.0, 0.25], [5611.0, 0.25]]},
+    {"surface": "grass", "paint": null, "out": "wall"}
+   ],
+   "checked": "seed: classifier, not checked"
+  },
+  {
+   "id": "R5612",
+   "side": "R",
+   "s0": 5612.0,
+   "s1": 5637.0,
+   "bands": [
+    {"surface": "paved", "paint": null, "out": [[5612.0, 0.25], [5636.0, 0.25]]},
+    {"surface": "grass", "paint": null, "out": [[5612.0, 2.65], [5636.0, 2.6]]},
+    {"surface": "paved", "paint": null, "out": "wall"}
+   ],
+   "checked": "seed: classifier, not checked"
+  },
+  {
+   "id": "R5637",
+   "side": "R",
+   "s0": 5637.0,
+   "s1": 5658.0,
+   "bands": [
+    {"surface": "grass", "paint": null, "out": [[5637.0, 2.6], [5657.0, 2.56]]},
+    {"surface": "paved", "paint": null, "out": "wall"}
+   ],
+   "checked": "seed: classifier, not checked"
+  },
+  {
+   "id": "R5658",
+   "side": "R",
+   "s0": 5658.0,
+   "s1": 5695.0,
+   "bands": [
+    {"surface": "paved", "paint": null, "out": [[5658.0, 0.25], [5694.0, 0.25]]},
+    {"surface": "grass", "paint": null, "out": [[5658.0, 2.56], [5694.0, 2.49]]},
+    {"surface": "paved", "paint": null, "out": "wall"}
+   ],
+   "checked": "seed: classifier, not checked"
+  },
+  {
+   "id": "R5695",
+   "side": "R",
+   "s0": 5695.0,
+   "s1": 5732.0,
+   "bands": [
+    {"surface": "paved", "paint": null, "out": [[5695.0, 0.25], [5731.0, 0.25]]},
+    {"surface": "grass", "paint": null, "out": [[5695.0, 2.49], [5720.0, 2.44], [5731.0, 2.41]]},
+    {"surface": "paved", "paint": null, "out": "wall"}
+   ],
+   "checked": "seed: classifier, not checked"
+  },
+  {
+   "id": "R5732",
+   "side": "R",
+   "s0": 5732.0,
+   "s1": 5746.0,
+   "bands": [
+    {"surface": "paved", "paint": null, "out": [[5732.0, 0.25], [5745.0, 0.25]]},
+    {"surface": "grass", "paint": null, "out": [[5732.0, 2.41], [5745.0, 2.37]]},
+    {"surface": "paved", "paint": null, "out": "wall"}
+   ],
+   "checked": "seed: classifier, not checked"
+  },
+  {
+   "id": "R5746",
+   "side": "R",
+   "s0": 5746.0,
+   "s1": 5768.0,
+   "bands": [
+    {"surface": "grass", "paint": null, "out": [[5746.0, 2.37], [5767.0, 2.3]]},
+    {"surface": "paved", "paint": null, "out": "wall"}
+   ],
+   "checked": "seed: classifier, not checked"
+  },
+  {
+   "id": "R5768",
+   "side": "R",
+   "s0": 5768.0,
+   "s1": 5778.0,
+   "bands": [
+    {"surface": "paved", "paint": null, "out": [[5768.0, 0.25], [5770.0, 0.24], [5777.0, 0.37]]},
+    {"surface": "grass", "paint": null, "out": "wall"}
+   ],
+   "checked": "seed: classifier, not checked"
+  },
+  {
+   "id": "R5778",
+   "side": "R",
+   "s0": 5778.0,
+   "s1": 5789.0,
+   "bands": [
+    {"surface": "paved", "paint": null, "out": [[5778.0, 0.39], [5788.0, 0.57]]},
+    {"surface": "grass", "paint": null, "out": [[5778.0, 2.57], [5788.0, 2.3]]},
+    {"surface": "paved", "paint": null, "out": "wall"}
+   ],
+   "checked": "seed: classifier, not checked"
+  },
+  {
+   "id": "R5789",
+   "side": "R",
+   "s0": 5789.0,
+   "s1": 5839.0,
+   "bands": [{"surface": "paved", "paint": null, "out": "wall"}],
+   "checked": "seed: classifier, not checked"
+  },
+  {
+   "id": "R5839",
+   "side": "R",
+   "s0": 5839.0,
+   "s1": 5860.0,
+   "bands": [
+    {"surface": "paved", "paint": null, "out": [[5839.0, 0.25], [5859.0, 0.25]]},
+    {"surface": "paved", "paint": "green", "out": [[5839.0, 0.75], [5859.0, 0.75]]},
+    {
+     "surface": "paved",
+     "paint": null,
+     "out": [[5839.0, 13.77], [5846.5, 14.94], [5848.5, 15.17], [5851.0, 15.26], [5859.0, 15.35]]
+    },
+    {"surface": "grass", "paint": null, "out": "wall"}
+   ],
+   "checked": "seed: classifier, not checked"
+  },
+  {
+   "id": "R5860",
+   "side": "R",
+   "s0": 5860.0,
+   "s1": 5874.0,
+   "bands": [
+    {"surface": "paved", "paint": null, "out": [[5860.0, 0.25], [5873.0, 0.25]]},
+    {"surface": "paved", "paint": "green", "out": [[5860.0, 0.75], [5873.0, 0.75]]},
+    {"surface": "paved", "paint": null, "out": [[5860.0, 10.56], [5873.0, 10.19]]},
+    {
+     "surface": "gravel",
+     "paint": null,
+     "out": [[5860.0, 12.34], [5862.0, 12.49], [5863.0, 12.5], [5864.0, 13.04], [5872.0, 14.84], [5873.0, 14.88]]
+    },
+    {
+     "surface": "grass",
+     "paint": null,
+     "out": [[5860.0, 13.71], [5864.5, 15.13], [5866.0, 15.45], [5867.0, 15.52], [5873.0, 15.51]]
+    },
+    {
+     "surface": "paved",
+     "paint": null,
+     "out": [
+      [5860.0, 18.78], [5866.0, 19.84], [5868.0, 20.02], [5868.5, 20.12], [5869.0, 20.27], [5870.0, 20.99],
+      [5873.0, 21.0]
+     ]
+    },
+    {"surface": "grass", "paint": null, "out": [[5860.0, 21.2], [5873.0, 22.13]]},
+    {"surface": "paved", "paint": null, "out": "wall"}
+   ],
+   "checked": "seed: classifier, not checked"
+  },
+  {
+   "id": "R5874",
+   "side": "R",
+   "s0": 5874.0,
+   "s1": 6056.0,
+   "bands": [
+    {"surface": "paved", "paint": null, "out": [[5874.0, 0.25], [6055.0, 0.25]]},
+    {"surface": "paved", "paint": "green", "out": [[5874.0, 0.75], [6008.0, 0.75], [6055.0, 0.73]]},
+    {
+     "surface": "paved",
+     "paint": null,
+     "out": [
+      [5874.0, 9.45], [5917.5, 9.37], [5938.5, 9.44], [5939.0, 9.44], [5940.0, 10.0], [5940.5, 10.0], [5973.5, 9.23],
+      [6002.5, 8.68], [6027.0, 8.34], [6055.0, 8.05]
+     ]
+    },
+    {
+     "surface": "gravel",
+     "paint": null,
+     "out": [
+      [5874.0, 17.55], [5898.0, 17.36], [5904.0, 17.41], [5922.0, 17.91], [5930.5, 18.01], [5931.0, 17.95],
+      [5932.5, 17.91], [5933.0, 17.93], [5934.0, 18.48], [5941.0, 18.54], [5942.0, 18.47], [5942.5, 18.29],
+      [5944.5, 17.41], [5945.5, 17.1], [5946.5, 16.95], [5948.0, 16.9], [5963.0, 18.23], [5966.0, 18.36],
+      [5971.0, 18.39], [5976.5, 18.32], [5983.5, 18.12], [6014.5, 17.0], [6020.5, 16.83], [6032.5, 16.69],
+      [6055.0, 16.6]
+     ]
+    },
+    {
+     "surface": "paved",
+     "paint": "yellow",
+     "out": [
+      [5874.0, 18.26], [5891.5, 18.23], [5892.0, 18.29], [5892.5, 18.47], [5894.0, 19.23], [5896.5, 19.39],
+      [5901.0, 19.45], [5904.0, 19.42], [5905.0, 19.08], [5906.0, 19.05], [5915.0, 19.31], [5918.0, 19.35],
+      [5941.5, 19.02], [5942.0, 18.98], [5942.5, 18.85], [5944.0, 18.4], [5946.0, 18.28], [5959.5, 19.14],
+      [5962.0, 19.23], [5965.0, 19.26], [5966.5, 19.14], [5970.5, 18.96], [6018.5, 17.4], [6027.5, 17.28],
+      [6055.0, 17.16]
+     ]
+    },
+    {"surface": "paved", "paint": null, "out": "wall"}
+   ],
+   "checked": "seed: classifier, not checked"
+  },
+  {
+   "id": "R6056",
+   "side": "R",
+   "s0": 6056.0,
+   "s1": 6072.0,
+   "bands": [
+    {"surface": "paved", "paint": null, "out": [[6056.0, 0.25], [6071.0, 0.25]]},
+    {"surface": "paved", "paint": "green", "out": [[6056.0, 0.72], [6071.0, 0.72]]},
+    {"surface": "paved", "paint": null, "out": [[6056.0, 8.04], [6071.0, 7.89]]},
+    {
+     "surface": "gravel",
+     "paint": null,
+     "out": [[6056.0, 16.6], [6057.0, 16.6], [6063.0, 16.64], [6071.0, 16.79]]
+    },
+    {"surface": "paved", "paint": null, "out": "wall"}
+   ],
+   "checked": "seed: classifier, not checked"
+  },
+  {
+   "id": "R6072",
+   "side": "R",
+   "s0": 6072.0,
+   "s1": 6109.0,
+   "bands": [
+    {"surface": "paved", "paint": "green", "out": [[6072.0, 0.72], [6108.0, 0.7]]},
+    {"surface": "paved", "paint": null, "out": [[6072.0, 8.39], [6108.0, 8.36]]},
+    {
+     "surface": "gravel",
+     "paint": null,
+     "out": [[6072.0, 16.81], [6075.0, 16.87], [6095.5, 17.15], [6108.0, 17.26]]
+    },
+    {"surface": "paved", "paint": null, "out": "wall"}
+   ],
+   "checked": "seed: classifier, not checked"
+  },
+  {
+   "id": "R6109",
+   "side": "R",
+   "s0": 6109.0,
+   "s1": 6161.0,
+   "bands": [
+    {"surface": "paved", "paint": "green", "out": [[6109.0, 0.7], [6160.0, 0.71]]},
+    {"surface": "paved", "paint": null, "out": [[6109.0, 8.36], [6127.5, 8.35], [6160.0, 8.62]]},
+    {
+     "surface": "gravel",
+     "paint": null,
+     "out": [[6109.0, 17.27], [6125.5, 17.41], [6142.0, 17.67], [6160.0, 17.66]]
+    },
+    {"surface": "paved", "paint": null, "out": "wall"}
+   ],
+   "checked": "seed: classifier, not checked"
+  },
+  {
+   "id": "R6161",
+   "side": "R",
+   "s0": 6161.0,
+   "s1": 6200.0,
+   "bands": [
+    {"surface": "paved", "paint": null, "out": [[6161.0, 0.25], [6199.0, 0.25]]},
+    {"surface": "paved", "paint": "green", "out": [[6161.0, 0.71], [6199.0, 0.73]]},
+    {"surface": "paved", "paint": null, "out": [[6161.0, 8.63], [6164.5, 8.66], [6188.5, 8.75], [6199.0, 8.71]]},
+    {
+     "surface": "gravel",
+     "paint": null,
+     "out": [
+      [6161.0, 17.67], [6163.5, 17.76], [6166.0, 17.94], [6168.5, 18.21], [6171.5, 18.64], [6174.0, 19.08],
+      [6177.5, 19.78], [6189.0, 22.23], [6199.0, 22.25]
+     ]
+    },
+    {
+     "surface": "paved",
+     "paint": "yellow",
+     "out": [
+      [6161.0, 18.13], [6171.5, 19.32], [6174.5, 19.75], [6178.5, 20.52], [6187.0, 22.28], [6189.0, 22.75],
+      [6199.0, 22.75]
+     ]
+    },
+    {"surface": "paved", "paint": null, "out": "wall"}
+   ],
+   "checked": "seed: classifier, not checked"
+  },
+  {
+   "id": "R6200",
+   "side": "R",
+   "s0": 6200.0,
+   "s1": 6252.0,
+   "bands": [
+    {"surface": "paved", "paint": null, "out": [[6200.0, 0.25], [6251.0, 0.25]]},
+    {
+     "surface": "paved",
+     "paint": "green",
+     "out": [[6200.0, 0.73], [6243.5, 0.74], [6244.0, 0.77], [6244.5, 0.87], [6251.0, 2.28]]
+    },
+    {
+     "surface": "paved",
+     "paint": null,
+     "out": [
+      [6200.0, 8.7], [6204.0, 8.69], [6208.5, 8.62], [6215.5, 8.43], [6218.0, 8.41], [6219.5, 8.48], [6221.0, 8.65],
+      [6233.0, 10.8], [6238.0, 11.56], [6238.5, 11.5], [6240.5, 11.55], [6241.0, 11.49], [6244.0, 9.01],
+      [6244.5, 8.92], [6246.0, 8.86], [6247.0, 8.76], [6251.0, 8.63]
+     ]
+    },
+    {
+     "surface": "gravel",
+     "paint": null,
+     "out": [
+      [6200.0, 24.55], [6205.0, 25.18], [6209.0, 25.62], [6229.5, 27.7], [6237.0, 28.42], [6239.0, 28.56],
+      [6241.5, 28.67], [6251.0, 28.85]
+     ]
+    },
+    {"surface": "paved", "paint": null, "out": "wall"}
+   ],
+   "checked": "seed: classifier, not checked"
+  },
+  {
+   "id": "R6252",
+   "side": "R",
+   "s0": 6252.0,
+   "s1": 6307.0,
+   "bands": [
+    {"surface": "paved", "paint": null, "out": [[6252.0, 8.63], [6292.5, 8.6], [6306.0, 8.33]]},
+    {"surface": "gravel", "paint": null, "out": "wall"}
+   ],
+   "checked": "seed: classifier, not checked"
+  },
+  {
+   "id": "R6307",
+   "side": "R",
+   "s0": 6307.0,
+   "s1": 6362.0,
+   "bands": [
+    {"surface": "paved", "paint": null, "out": [[6307.0, 8.31], [6329.0, 7.87], [6361.0, 7.66]]},
+    {"surface": "gravel", "paint": null, "out": "wall"}
+   ],
+   "checked": "seed: classifier, not checked"
+  },
+  {
+   "id": "R6362",
+   "side": "R",
+   "s0": 6362.0,
+   "s1": 6431.0,
+   "bands": [
+    {"surface": "paved", "paint": "green", "out": [[6362.0, 2.25], [6430.0, 2.25]]},
+    {
+     "surface": "paved",
+     "paint": null,
+     "out": [[6362.0, 7.65], [6367.5, 7.62], [6391.0, 7.58], [6416.5, 7.61], [6430.0, 7.67]]
+    },
+    {
+     "surface": "gravel",
+     "paint": null,
+     "out": [
+      [6362.0, 22.26], [6371.5, 20.91], [6381.0, 19.69], [6384.5, 19.34], [6387.5, 19.19], [6392.0, 19.09],
+      [6397.5, 19.05], [6430.0, 19.1]
+     ]
+    },
+    {"surface": "paved", "paint": "yellow", "out": "wall"}
+   ],
+   "checked": "seed: classifier, not checked"
+  },
+  {
+   "id": "R6431",
+   "side": "R",
+   "s0": 6431.0,
+   "s1": 6464.0,
+   "bands": [
+    {"surface": "paved", "paint": "green", "out": [[6431.0, 2.25], [6463.0, 2.25]]},
+    {"surface": "paved", "paint": null, "out": [[6431.0, 7.67], [6447.0, 7.74], [6463.0, 7.88]]},
+    {"surface": "gravel", "paint": null, "out": [[6431.0, 19.11], [6463.0, 19.16]]},
+    {"surface": "paved", "paint": "yellow", "out": "wall"}
+   ],
+   "checked": "seed: classifier, not checked"
+  },
+  {
+   "id": "R6464",
+   "side": "R",
+   "s0": 6464.0,
+   "s1": 6474.0,
+   "bands": [{"surface": "paved", "paint": null, "out": "wall"}],
+   "checked": "seed: classifier, not checked"
+  },
+  {
+   "id": "R6474",
+   "side": "R",
+   "s0": 6474.0,
+   "s1": 6487.0,
+   "bands": [
+    {
+     "surface": "paved",
+     "paint": null,
+     "out": [
+      [6474.0, 13.5], [6474.5, 12.2], [6475.0, 11.01], [6476.0, 10.22], [6477.0, 9.03], [6478.0, 7.71], [6479.5, 5.29],
+      [6480.0, 4.55], [6480.5, 3.99], [6481.0, 3.51], [6482.0, 2.98], [6483.0, 2.26], [6483.5, 2.0], [6484.0, 1.78],
+      [6484.5, 1.63], [6485.0, 1.54], [6486.0, 1.49]
+     ]
+    },
+    {"surface": "grass", "paint": null, "out": "wall"}
+   ],
+   "checked": "seed: classifier, not checked"
+  },
+  {
+   "id": "R6487",
+   "side": "R",
+   "s0": 6487.0,
+   "s1": 6511.0,
+   "bands": [{"surface": "grass", "paint": null, "out": "wall"}],
+   "checked": "seed: classifier, not checked"
+  },
+  {
+   "id": "R6511",
+   "side": "R",
+   "s0": 6511.0,
+   "s1": 6659.0,
+   "bands": [{"surface": "grass", "paint": null, "out": "wall"}],
+   "checked": "seed: classifier, not checked"
+  },
+  {
+   "id": "R6659",
+   "side": "R",
+   "s0": 6659.0,
+   "s1": 6693.0,
+   "bands": [
+    {"surface": "paved", "paint": null, "out": [[6659.0, 0.2], [6690.5, 0.52], [6691.0, 0.53], [6692.0, 0.73]]},
+    {"surface": "grass", "paint": null, "out": "wall"}
+   ],
+   "checked": "seed: classifier, not checked"
+  },
+  {
+   "id": "R6693",
+   "side": "R",
+   "s0": 6693.0,
+   "s1": 6734.0,
+   "bands": [
+    {"surface": "paved", "paint": null, "out": [[6693.0, 0.23], [6733.0, 0.29]]},
+    {
+     "surface": "paved",
+     "paint": "green",
+     "out": [
+      [6693.0, 0.76], [6694.0, 1.74], [6694.5, 1.92], [6697.0, 2.5], [6703.0, 3.66], [6708.5, 4.8], [6729.5, 9.35],
+      [6731.0, 9.63], [6732.0, 9.75], [6733.0, 9.81]
+     ]
+    },
+    {"surface": "grass", "paint": null, "out": "wall"}
+   ],
+   "checked": "2024 strip (runoff_chars): agrees"
+  },
+  {
+   "id": "R6734",
+   "side": "R",
+   "s0": 6734.0,
+   "s1": 6762.0,
+   "bands": [
+    {"surface": "paved", "paint": null, "out": [[6734.0, 1.63], [6761.0, 1.54]]},
+    {
+     "surface": "paved",
+     "paint": "green",
+     "out": [
+      [6734.0, 9.87], [6735.0, 9.94], [6737.5, 10.01], [6743.0, 10.0], [6748.0, 9.91], [6751.5, 9.72], [6761.0, 8.65]
+     ]
+    },
+    {"surface": "grass", "paint": null, "out": "wall"}
+   ],
+   "checked": "2024 strip (runoff_chars): agrees"
+  },
+  {
+   "id": "R6762",
+   "side": "R",
+   "s0": 6762.0,
+   "s1": 6795.0,
+   "bands": [
+    {"surface": "paved", "paint": null, "out": [[6762.0, 1.01], [6794.0, 0.97]]},
+    {"surface": "grass", "paint": null, "out": "wall"}
+   ],
+   "checked": "2024 strip: a 1 m paved verge then grass (not 6 m of asphalt); ends at 6795 (2026-09-15 Mapillary 360 photos (sequence G9rSe5ijQDBhvHVxKkI7Yg, levelled views) and the 2024/2026 strips: the pit-entry gore starts there)"
+  },
+  {
+   "id": "R6795",
+   "side": "R",
+   "s0": 6795.0,
+   "s1": 6816.0,
+   "bands": [
+    {
+     "surface": "paved",
+     "paint": "green",
+     "out": [
+      [6795.0, 1.03], [6796.0, 1.37], [6799.5, 2.77], [6800.0, 3.02], [6800.5, 3.36], [6804.0, 6.17], [6805.0, 7.02],
+      [6806.0, 8.08], [6808.5, 10.85], [6809.5, 12.0], [6810.0, 12.49], [6810.5, 12.55], [6811.5, 12.5],
+      [6815.0, 12.5]
+     ]
+    },
+    {
+     "surface": "paved",
+     "paint": null,
+     "out": [
+      [6795.0, 1.0], [6799.0, 7.24], [6799.5, 8.01], [6800.0, 8.7], [6800.5, 9.25], [6801.0, 9.73], [6803.0, 11.53],
+      [6807.0, 15.22], [6809.5, 17.59], [6810.0, 17.99], [6810.5, 18.05], [6812.0, 18.0], [6815.0, 18.0]
+     ]
+    },
+    {"surface": "grass", "paint": null, "out": "wall"}
+   ],
+   "checked": "2026-09-15 Mapillary 360 photos (sequence G9rSe5ijQDBhvHVxKkI7Yg, levelled views) at lap 6800-6820 and the 2024/2026 strips (runoff_chars): the green-painted gore where the pit entry leaves the track, asphalt beyond it; grass only beyond the pit road at ~6800"
+  },
+  {
+   "id": "R6816",
+   "side": "R",
+   "s0": 6816.0,
+   "s1": 6850.0,
+   "bands": [
+    {"surface": "paved", "paint": null, "out": [[6816.0, 1.0], [6849.0, 1.0]]},
+    {"surface": "paved", "paint": "green", "out": [[6816.0, 2.0], [6849.0, 2.0]]},
+    {"surface": "paved", "paint": null, "out": "wall"}
+   ],
+   "checked": "2026-09-15 Mapillary 360 photos (sequence G9rSe5ijQDBhvHVxKkI7Yg, levelled views) at lap 6820-6840 and the 2026 strip: asphalt (the pit-entry road) to the red/yellow Tecpro wall, green strip beyond the white line; was grass"
+  },
+  {
+   "id": "R6850",
+   "side": "R",
+   "s0": 6850.0,
+   "s1": 6920.0,
+   "bands": [
+    {
+     "surface": "paved",
+     "paint": null,
+     "out": [
+      [6850.0, 4.61], [6860.0, 3.59], [6868.5, 2.81], [6874.0, 2.41], [6879.5, 2.14], [6884.0, 2.01], [6889.0, 1.96],
+      [6919.0, 1.97]
+     ]
+    },
+    {
+     "surface": "paved",
+     "paint": "white",
+     "out": [
+      [6850.0, 5.29], [6869.5, 3.54], [6875.5, 3.1], [6880.0, 2.87], [6887.0, 2.77], [6916.0, 2.69], [6919.0, 2.59]
+     ]
+    },
+    {"surface": "paved", "paint": null, "out": [[6850.0, 5.63], [6877.5, 5.16], [6919.0, 4.79]]},
+    {
+     "surface": "paved",
+     "paint": "white",
+     "out": [[6850.0, 6.42], [6864.5, 6.08], [6880.0, 5.62], [6919.0, 5.39]]
+    },
+    {"surface": "paved", "paint": null, "out": [[6850.0, 6.92], [6919.0, 6.36]]},
+    {
+     "surface": "paved",
+     "paint": "yellow",
+     "out": [[6850.0, 9.93], [6876.0, 8.67], [6880.5, 8.56], [6889.0, 8.5], [6919.0, 8.44]]
+    },
+    {
+     "surface": "paved",
+     "paint": "red",
+     "out": [[6850.0, 10.81], [6872.5, 9.8], [6879.0, 9.59], [6888.5, 9.49], [6919.0, 9.4]]
+    },
+    {
+     "surface": "paved",
+     "paint": "white",
+     "out": [[6850.0, 11.7], [6873.0, 10.87], [6882.5, 10.59], [6892.5, 10.51], [6919.0, 10.4]]
+    },
+    {"surface": "paved", "paint": "red", "out": "wall"}
+   ],
+   "checked": "seed: classifier, not checked"
+  },
+  {
+   "id": "R6920",
+   "side": "R",
+   "s0": 6920.0,
+   "s1": 6996.0,
+   "bands": [
+    {
+     "surface": "paved",
+     "paint": null,
+     "out": [[6920.0, 2.55], [6932.0, 1.89], [6936.0, 1.77], [6955.5, 1.72], [6995.0, 1.72]]
+    },
+    {
+     "surface": "paved",
+     "paint": "white",
+     "out": [[6920.0, 3.48], [6931.0, 2.91], [6937.5, 2.78], [6955.0, 2.71], [6995.0, 2.66]]
+    },
+    {
+     "surface": "paved",
+     "paint": null,
+     "out": [[6920.0, 4.01], [6931.5, 3.41], [6936.0, 3.31], [6954.0, 3.22], [6995.0, 3.14]]
+    },
+    {
+     "surface": "paved",
+     "paint": "yellow",
+     "out": [[6920.0, 5.92], [6933.5, 5.17], [6938.5, 5.04], [6957.5, 4.95], [6995.0, 4.87]]
+    },
+    {
+     "surface": "paved",
+     "paint": "red",
+     "out": [[6920.0, 6.93], [6933.5, 6.17], [6939.0, 6.03], [6957.0, 5.95], [6995.0, 5.88]]
+    },
+    {
+     "surface": "paved",
+     "paint": "white",
+     "out": [[6920.0, 8.43], [6922.5, 8.43], [6930.5, 8.14], [6935.5, 8.09], [6995.0, 7.89]]
+    },
+    {"surface": "paved", "paint": "red", "out": "wall"}
+   ],
+   "checked": "seed: classifier, not checked"
+  }
+ ]
+}

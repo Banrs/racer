@@ -1,0 +1,11 @@
+{
+ "note": "Le Mans pit lane, right side: outer edge of the lane (garage line / outer wall) as e = m beyond the right white-line centre, at planform stations s (lap station = s - 13623.9 mod 13624; the lane runs from the pit-wall start at lap 13511 through 0 to the pit-wall end at lap 393.1). Read from LiDAR object heights (garage block: a sheer facade edge at e 15.0 from lap 45 to 285 with the roof rim at 15.5, h 21 m; the lower sawtooth building front at e 19-20.7, h 2.6-3.7, 290-355; the pit-entry island kerb around the white building 13517-13534 and a 15.5-15.7 m fence/kerb 13549-13576; the exit wall at e 12.1 from 393) and the 2025 / 2022 / 2019 flights (the 2025 and 2019 roof rims are displaced +4.2 / -3.2 m by parallax about the LiDAR 15.5, so the facade base is 15.0; painted outer line at 13.9-14.0 on the 2025 flight; lane lines at 5.4, 8.9, 10.0). Race-week check: the OSM pit-lane centreline (relation version 2026-08-12) runs at e 7.0-7.7 from the pit-entry join at lap 13511 to the pit-exit split at 363, between the 5.4 wall line and the 13.9 outer line. Read loosely: the entry road before 13540 (entry island kerb and white building; the road itself starts at 13476 but the barrier file has no wall before 13511, so the lane starts there), 13590-13618 and 0-40 (parked-car forecourt, buildings at 17-21 beyond the 14.5-15 line), the sawtooth front 290-355 (+-0.7 m), and the taper 357-364 where the building ends and the open service strip leads to the exit wall. The exit road itself (e 3-14, 393-835) lies inside the barrier and is not a pit-lane strip; the lane ends at 392, just short of the pit-wall end at 393.1.",
+ "R": {
+  "outer": [
+   [13510.9, 27.0], [13516.9, 26.0], [13519.9, 21.0], [13523.9, 16.5], [13533.9, 13.8], [13541.9, 14.0],
+   [13548.9, 15.5], [13575.9, 15.7], [13589.9, 14.5], [13611.9, 14.5], [13617.9, 15.0], [13623.9, 15.0], [283.9, 15.0],
+   [291.9, 19.0], [299.9, 19.7], [319.9, 20.7], [334.9, 20.0], [349.9, 19.5], [356.9, 19.3], [363.9, 12.5],
+   [390.9, 12.1], [391.9, 12.1]
+  ]
+ }
+}

@@ -1,0 +1,4010 @@
+{
+ "about": "Per-corner KERB EVIDENCE catalogue for the Nuerburgring (Nordschleife clockwise from T13, and the GP part of the 24h layout). A checklist and independent cross-check for the hand-logging survey, NOT measurements: positions are descriptive (game seg id + entry/apex/exit + side relative to travel); station ranges in notes are rough onboard-timing locators (+-30..50 m). layout \"nordschleife\" uses nordschleife.json seg ids and applies to both game layouts on the shared section (sabine_schmitz_kurve to hohenrain4); nurburgring24h.json splits/numbers some of those corners differently (e.g. kallenhard, spiegelkurve, wehrseifen), so each NS kerb note names the matching 24h seg (24h station ~ NS station + ~4016). layout \"gp\" uses nurburgring24h.json seg ids for the GP-circuit part of the 24h layout (Variante 24h + Muellenbachschleife; the NLS-only T2/Mercedes-Arena/Sprint short-cut are excluded). Confidence: high = seen clearly in >=2 independent sources (at least one 2024-2025 where possible); medium = one clear source, or two with one weak; low = single weak/ambiguous view or sources disagree. Default style \"painted kerb\" = red/white striped concrete kerb at the track edge; raised/flat profile is not resolvable from this footage unless stated. Frames: contact sheets / re-encoded Mapillary images under /home/user/survey-data/nurburgring/review/kerb_evidence. Built 2026-12 from Dailymotion onboards (2023-2025) and Mapillary (June 2023, June 2026); no Wikimedia/YouTube/OSM API.",
+ "sources": [
+  {
+   "id": "dm:x9q6aew",
+   "what": "Dailymotion onboard: Porsche 911 Turbo S (992 II) full Nordschleife lap (Touristenfahrten-style, 1080p); primary 2025 pass for every NS corner, 1 s contact sheets + detail crops",
+   "date": "2025 (uploaded 2025-09-08)",
+   "url": "https://www.dailymotion.com/video/x9q6aew"
+  },
+  {
+   "id": "dm:x9rgzlw",
+   "what": "Dailymotion onboard: Max Verstappen, Ferrari 296 GT3 (Emil Frey), NLS race/qualifying lap, NLS layout (GP with Mercedes-Arena + Sprint short-cut, no Muellenbach loop) + Nordschleife, 720p60; used for GP T1/T11/T12/NGK/link and NS cross-checks",
+   "date": "2025, probably NLS September 2025 (uploaded 2025-10-01)",
+   "url": "https://www.dailymotion.com/video/x9rgzlw"
+  },
+  {
+   "id": "dm:x8zd91y",
+   "what": "Dailymotion onboard: 24h Nuerburgring 2024 qualifying 2, BMW M4 GT3 (Harper), full 24h layout lap at dusk, 720p; GP part incl. Variante + Muellenbach loop, NS cross-checks",
+   "date": "2024-05-30 (24h qualifying)",
+   "url": "https://www.dailymotion.com/video/x8zd91y"
+  },
+  {
+   "id": "dm:x8l2n1z",
+   "what": "Dailymotion onboard: 24h Nuerburgring 2023 qualifying 3, Porsche 911 GT3 R #911 (Estre), daylight; only the first 112 s (GP part of the 24h layout) downloaded",
+   "date": "2023-05-19 (24h qualifying)",
+   "url": "https://www.dailymotion.com/video/x8l2n1z"
+  },
+  {
+   "id": "repo:HANDOFF_nurburgring.md",
+   "what": "Earlier survey handoff notes (street-level 2018/2019 cross-sections of Karussell and Mini-Karussell, Breidscheid kerb claim, stale zones / resurfacing dates)",
+   "date": "repo",
+   "url": null
+  },
+  {
+   "id": "mly:3ZMWYczl0XhK",
+   "what": "Mapillary sequence 3ZMWYczl0XhK (slow forward-facing on-track capture, non-car (likely an open-track cycling event)); individual images re-encoded into the review folder as <date>_<image id>.jpg",
+   "date": "2023-06-24",
+   "url": "https://www.mapillary.com/app/?pKey=573244365006954"
+  },
+  {
+   "id": "mly:6w5zk9VB7nlQ",
+   "what": "Mapillary sequence 6w5zk9VB7nlQ (slow forward-facing on-track capture, non-car (likely an open-track cycling event)); individual images re-encoded into the review folder as <date>_<image id>.jpg",
+   "date": "2023-06-24",
+   "url": "https://www.mapillary.com/app/?pKey=527018369517479"
+  },
+  {
+   "id": "mly:Hbrf1SzUhGsM",
+   "what": "Mapillary sequence Hbrf1SzUhGsM (slow forward-facing on-track capture, non-car (likely an open-track cycling event)); individual images re-encoded into the review folder as <date>_<image id>.jpg",
+   "date": "2023-06-24",
+   "url": "https://www.mapillary.com/app/?pKey=9501788746560051"
+  },
+  {
+   "id": "mly:WcdMlKFPAuYZ",
+   "what": "Mapillary sequence WcdMlKFPAuYZ (slow forward-facing on-track capture, non-car (likely an open-track cycling event)); individual images re-encoded into the review folder as <date>_<image id>.jpg",
+   "date": "2023-06-24",
+   "url": "https://www.mapillary.com/app/?pKey=3694612770789529"
+  },
+  {
+   "id": "mly:eR7Xq3r5ixLB",
+   "what": "Mapillary sequence eR7Xq3r5ixLB (slow forward-facing on-track capture, non-car (likely an open-track cycling event)); individual images re-encoded into the review folder as <date>_<image id>.jpg",
+   "date": "2023-06-24",
+   "url": "https://www.mapillary.com/app/?pKey=1396804841162439"
+  },
+  {
+   "id": "mly:iGjSbY4nkuNo",
+   "what": "Mapillary sequence iGjSbY4nkuNo (slow forward-facing on-track capture, non-car (likely an open-track cycling event)); individual images re-encoded into the review folder as <date>_<image id>.jpg",
+   "date": "2023-06-24",
+   "url": "https://www.mapillary.com/app/?pKey=279687721245155"
+  },
+  {
+   "id": "mly:jp1WfQNBFE5G",
+   "what": "Mapillary sequence jp1WfQNBFE5G (slow forward-facing on-track capture, non-car (likely an open-track cycling event)); individual images re-encoded into the review folder as <date>_<image id>.jpg",
+   "date": "2023-06-24",
+   "url": "https://www.mapillary.com/app/?pKey=954430662560260"
+  },
+  {
+   "id": "mly:nmlcOXMjxRqY",
+   "what": "Mapillary sequence nmlcOXMjxRqY (slow forward-facing on-track capture, non-car (likely an open-track cycling event)); individual images re-encoded into the review folder as <date>_<image id>.jpg",
+   "date": "2023-06-24",
+   "url": "https://www.mapillary.com/app/?pKey=1220061362027909"
+  },
+  {
+   "id": "mly:pRXY54mjFb0T",
+   "what": "Mapillary sequence pRXY54mjFb0T (slow forward-facing on-track capture, non-car (likely an open-track cycling event)); individual images re-encoded into the review folder as <date>_<image id>.jpg",
+   "date": "2023-06-24",
+   "url": "https://www.mapillary.com/app/?pKey=1442128073232337"
+  },
+  {
+   "id": "mly:sKYaqoPxdmTc",
+   "what": "Mapillary sequence sKYaqoPxdmTc (slow forward-facing on-track capture, non-car (likely an open-track cycling event)); individual images re-encoded into the review folder as <date>_<image id>.jpg",
+   "date": "2023-06-24",
+   "url": "https://www.mapillary.com/app/?pKey=166279392985029"
+  },
+  {
+   "id": "mly:uTbFxRalXmdK",
+   "what": "Mapillary sequence uTbFxRalXmdK (slow forward-facing on-track capture, non-car (likely an open-track cycling event)); individual images re-encoded into the review folder as <date>_<image id>.jpg",
+   "date": "2023-06-24",
+   "url": "https://www.mapillary.com/app/?pKey=646560590715567"
+  },
+  {
+   "id": "mly:vUV3udMgyf7D",
+   "what": "Mapillary sequence vUV3udMgyf7D (slow forward-facing on-track capture, non-car (likely an open-track cycling event)); individual images re-encoded into the review folder as <date>_<image id>.jpg",
+   "date": "2023-06-24",
+   "url": "https://www.mapillary.com/app/?pKey=1985870335081265"
+  },
+  {
+   "id": "mly:x7E2c80vYTiK",
+   "what": "Mapillary sequence x7E2c80vYTiK (slow forward-facing on-track capture, non-car (likely an open-track cycling event)); individual images re-encoded into the review folder as <date>_<image id>.jpg",
+   "date": "2023-06-24",
+   "url": "https://www.mapillary.com/app/?pKey=264369559529603"
+  },
+  {
+   "id": "mly:5fhJNu6rZbSR",
+   "what": "Mapillary sequence 5fhJNu6rZbSR (car, Touristenfahrten); individual images re-encoded into the review folder as <date>_<image id>.jpg",
+   "date": "2026-06-29",
+   "url": "https://www.mapillary.com/app/?pKey=1044620568250496"
+  },
+  {
+   "id": "mly:LIMwQna6zr1f",
+   "what": "Mapillary sequence LIMwQna6zr1f (car, Touristenfahrten); individual images re-encoded into the review folder as <date>_<image id>.jpg",
+   "date": "2026-06-29",
+   "url": "https://www.mapillary.com/app/?pKey=1556368089334668"
+  },
+  {
+   "id": "mly:X4RilpxU6BWc",
+   "what": "Mapillary sequence X4RilpxU6BWc (car, Touristenfahrten); individual images re-encoded into the review folder as <date>_<image id>.jpg",
+   "date": "2026-06-29",
+   "url": "https://www.mapillary.com/app/?pKey=1252949226791962"
+  },
+  {
+   "id": "mly:a7f3wXdM59Cy",
+   "what": "Mapillary sequence a7f3wXdM59Cy (car, Touristenfahrten); individual images re-encoded into the review folder as <date>_<image id>.jpg",
+   "date": "2026-06-29",
+   "url": "https://www.mapillary.com/app/?pKey=1705100014048112"
+  }
+ ],
+ "kerbs": [
+  {
+   "layout": "nordschleife",
+   "seg": "t132",
+   "corner": "T13 start straight (after T13 / BMW M wall)",
+   "side": "L",
+   "where": "left track edge along the foot of the BMW M painted wall on the straight after T13 (straight-section kerb, not an apex)",
+   "style": "flat painted kerb at the track edge",
+   "colours": "red/white",
+   "len_m_est": 50,
+   "confidence": "high",
+   "seen_in": [
+    {
+     "src": "dm:x9q6aew",
+     "t": 14.5,
+     "frame": "/home/user/survey-data/nurburgring/review/kerb_evidence/porsche2025/por_t012-029.jpg"
+    },
+    {
+     "src": "dm:x9q6aew",
+     "t": 14.0,
+     "frame": "/home/user/survey-data/nurburgring/review/kerb_evidence/porsche2025/detail_d1.jpg"
+    },
+    {
+     "src": "mly:WcdMlKFPAuYZ",
+     "t": null,
+     "frame": "/home/user/survey-data/nurburgring/review/kerb_evidence/mapillary/2023-06-24_3694612770789529.jpg"
+    },
+    {
+     "src": "dm:x9rgzlw",
+     "t": 84.5,
+     "frame": "/home/user/survey-data/nurburgring/review/kerb_evidence/nls2025/ver_anchors.jpg"
+    }
+   ],
+   "notes": "Also on the 24h layout (24h seg t13, after anbindung_zur_nordschleife). Wall behind is painted (blue/red BMW M), not a kerb. | rough locator only: NS station ~50-100 m (onboard timing, +-40 m), not a measurement | 24h layout: around t13 / the merge of anbindung_zur_nordschleife (station mapping ambiguous here)"
+  },
+  {
+   "layout": "nordschleife",
+   "seg": "t132",
+   "corner": "Sabine-Schmitz-Kurve approach (T13 right kink)",
+   "side": "R",
+   "where": "outside (right) on the approach to Sabine-Schmitz-Kurve, on the ground at the foot of the guardrail",
+   "style": "painted kerb at guardrail foot",
+   "colours": "red/white",
+   "len_m_est": 40,
+   "confidence": "high",
+   "seen_in": [
+    {
+     "src": "dm:x9q6aew",
+     "t": 16.6,
+     "frame": "/home/user/survey-data/nurburgring/review/kerb_evidence/porsche2025/detail_d1.jpg"
+    },
+    {
+     "src": "mly:WcdMlKFPAuYZ",
+     "t": null,
+     "frame": "/home/user/survey-data/nurburgring/review/kerb_evidence/mapillary/2023-06-24_3469119316673012.jpg"
+    }
+   ],
+   "notes": "rough locator only: NS station ~165-205 m (onboard timing, +-40 m), not a measurement | 24h layout: around t13 / the merge of anbindung_zur_nordschleife (station mapping ambiguous here)"
+  },
+  {
+   "layout": "nordschleife",
+   "seg": "sabine_schmitz_kurve",
+   "corner": "Sabine-Schmitz-Kurve",
+   "side": "L",
+   "where": "inside (left), long: from turn-in through apex to exit",
+   "style": "painted kerb (stripes); raised vs flat profile not resolvable from footage; a light/white flat strip lies on its inner (off-track) side in the 2023 image",
+   "colours": "red/white",
+   "len_m_est": 105,
+   "confidence": "high",
+   "seen_in": [
+    {
+     "src": "dm:x9q6aew",
+     "t": 19.9,
+     "frame": "/home/user/survey-data/nurburgring/review/kerb_evidence/porsche2025/por_t012-029.jpg"
+    },
+    {
+     "src": "mly:WcdMlKFPAuYZ",
+     "t": null,
+     "frame": "/home/user/survey-data/nurburgring/review/kerb_evidence/mapillary/2023-06-24_1263976040893971.jpg"
+    },
+    {
+     "src": "mly:WcdMlKFPAuYZ",
+     "t": null,
+     "frame": "/home/user/survey-data/nurburgring/review/kerb_evidence/mapillary/2023-06-24_590420839835254.jpg"
+    },
+    {
+     "src": "dm:x9rgzlw",
+     "t": 86.2,
+     "frame": "/home/user/survey-data/nurburgring/review/kerb_evidence/nls2025/ver_anchors.jpg"
+    }
+   ],
+   "notes": "rough locator only: NS station ~180-285 m (onboard timing, +-40 m), not a measurement | 24h layout: seg ~sabine_schmitz_kurve (matched by NS seg station + ~4016)"
+  },
+  {
+   "layout": "nordschleife",
+   "seg": "sabine_schmitz_kurve",
+   "corner": "Sabine-Schmitz-Kurve",
+   "side": "R",
+   "where": "outside (right) at the exit",
+   "style": "painted kerb with a dark-grey ribbed/grooved rumble strip (~1.5 m wide) beyond it",
+   "colours": "red/white kerb; dark-grey ribbed strip",
+   "len_m_est": 35,
+   "confidence": "high",
+   "seen_in": [
+    {
+     "src": "dm:x9q6aew",
+     "t": 21.0,
+     "frame": "/home/user/survey-data/nurburgring/review/kerb_evidence/porsche2025/detail_d1.jpg"
+    },
+    {
+     "src": "mly:WcdMlKFPAuYZ",
+     "t": null,
+     "frame": "/home/user/survey-data/nurburgring/review/kerb_evidence/mapillary/2023-06-24_1010450076797788.jpg"
+    },
+    {
+     "src": "mly:LIMwQna6zr1f",
+     "t": null,
+     "frame": "/home/user/survey-data/nurburgring/review/kerb_evidence/mapillary/2026-06-29_1556368089334668.jpg"
+    }
+   ],
+   "notes": "rough locator only: NS station ~270-305 m (onboard timing, +-40 m), not a measurement | 24h layout: seg ~sabine_schmitz_kurve (matched by NS seg station + ~4016)"
+  },
+  {
+   "layout": "nordschleife",
+   "seg": "hatzenbogen1",
+   "corner": "Hatzenbogen (1st right)",
+   "side": "R",
+   "where": "inside (right) around the apex",
+   "style": "painted kerb (stripes); raised vs flat profile not resolvable from footage",
+   "colours": "red/white",
+   "len_m_est": 50,
+   "confidence": "high",
+   "seen_in": [
+    {
+     "src": "dm:x9q6aew",
+     "t": 24.6,
+     "frame": "/home/user/survey-data/nurburgring/review/kerb_evidence/porsche2025/por_t012-029.jpg"
+    },
+    {
+     "src": "mly:WcdMlKFPAuYZ",
+     "t": null,
+     "frame": "/home/user/survey-data/nurburgring/review/kerb_evidence/mapillary/2023-06-24_1665790490515389.jpg"
+    },
+    {
+     "src": "mly:LIMwQna6zr1f",
+     "t": null,
+     "frame": "/home/user/survey-data/nurburgring/review/kerb_evidence/mapillary/2026-06-29_1032858376358848.jpg"
+    }
+   ],
+   "notes": "rough locator only: NS station ~400-450 m (onboard timing, +-40 m), not a measurement | 24h layout: seg ~hatzenbogen1 (matched by NS seg station + ~4016)"
+  },
+  {
+   "layout": "nordschleife",
+   "seg": "hatzenbogen2",
+   "corner": "Hatzenbogen (2nd right)",
+   "side": "R",
+   "where": "inside (right) at the apex",
+   "style": "painted kerb (stripes); raised vs flat profile not resolvable from footage",
+   "colours": "red/white",
+   "len_m_est": 40,
+   "confidence": "low",
+   "seen_in": [
+    {
+     "src": "dm:x9q6aew",
+     "t": 28.3,
+     "frame": "/home/user/survey-data/nurburgring/review/kerb_evidence/porsche2025/por_t012-029.jpg"
+    },
+    {
+     "src": "dm:x8zd91y",
+     "t": 118.6,
+     "frame": "/home/user/survey-data/nurburgring/review/kerb_evidence/n24_2024/n24_ns_crosscheck.jpg"
+    },
+    {
+     "src": "dm:x9rgzlw",
+     "t": 96.9,
+     "frame": "/home/user/survey-data/nurburgring/review/kerb_evidence/nls2025/ver_ns_crosscheck_x1.jpg"
+    }
+   ],
+   "notes": "Porsche overview only. 24h-2024 and NLS-2025 cross-checks showed kerbs on the LEFT here and nothing clear on the right; side unresolved. | rough locator only: NS station ~585-625 m (onboard timing, +-40 m), not a measurement | 24h layout: seg ~hatzenbogen2 (matched by NS seg station + ~4016)"
+  },
+  {
+   "layout": "nordschleife",
+   "seg": "hatzenbach2",
+   "corner": "Hatzenbach 2 (left)",
+   "side": "L",
+   "where": "inside (left) from turn-in to apex",
+   "style": "painted kerb (stripes); raised vs flat profile not resolvable from footage",
+   "colours": "red/white",
+   "len_m_est": 50,
+   "confidence": "high",
+   "seen_in": [
+    {
+     "src": "dm:x9q6aew",
+     "t": 34.8,
+     "frame": "/home/user/survey-data/nurburgring/review/kerb_evidence/porsche2025/por_t030-047.jpg"
+    },
+    {
+     "src": "mly:WcdMlKFPAuYZ",
+     "t": null,
+     "frame": "/home/user/survey-data/nurburgring/review/kerb_evidence/mapillary/2023-06-24_227073726825905.jpg"
+    },
+    {
+     "src": "mly:LIMwQna6zr1f",
+     "t": null,
+     "frame": "/home/user/survey-data/nurburgring/review/kerb_evidence/mapillary/2026-06-29_1042524925432494.jpg"
+    }
+   ],
+   "notes": "rough locator only: NS station ~915-965 m (onboard timing, +-40 m), not a measurement | 24h layout: seg ~hatzenbach2 (matched by NS seg station + ~4016)"
+  },
+  {
+   "layout": "nordschleife",
+   "seg": "hatzenbach3",
+   "corner": "Hatzenbach 3 (right)",
+   "side": "R",
+   "where": "inside (right) at the apex, short",
+   "style": "painted kerb with a dark-grey ribbed strip behind it",
+   "colours": "red/white kerb; dark-grey ribbed strip",
+   "len_m_est": 30,
+   "confidence": "medium",
+   "seen_in": [
+    {
+     "src": "dm:x9q6aew",
+     "t": 37.0,
+     "frame": "/home/user/survey-data/nurburgring/review/kerb_evidence/porsche2025/detail_d1.jpg"
+    },
+    {
+     "src": "mly:WcdMlKFPAuYZ",
+     "t": null,
+     "frame": "/home/user/survey-data/nurburgring/review/kerb_evidence/mapillary/2023-06-24_255089627141237.jpg"
+    }
+   ],
+   "notes": "Clear in 2023 Mapillary; only a reddish patch in the 2025 onboard. Outside (left) is a red/white painted concrete WALL, not a kerb. | rough locator only: NS station ~1005-1035 m (onboard timing, +-40 m), not a measurement | 24h layout: seg ~hatzenbach3 (matched by NS seg station + ~4016)"
+  },
+  {
+   "layout": "nordschleife",
+   "seg": "hatzenbach5",
+   "corner": "Hatzenbach 5 (left)",
+   "side": "L",
+   "where": "inside (left) from turn-in to apex (may be in pieces)",
+   "style": "painted kerb (stripes); raised vs flat profile not resolvable from footage",
+   "colours": "red/white",
+   "len_m_est": 75,
+   "confidence": "medium",
+   "seen_in": [
+    {
+     "src": "dm:x9q6aew",
+     "t": 40.5,
+     "frame": "/home/user/survey-data/nurburgring/review/kerb_evidence/porsche2025/detail_d1.jpg"
+    },
+    {
+     "src": "dm:x9q6aew",
+     "t": 42.0,
+     "frame": "/home/user/survey-data/nurburgring/review/kerb_evidence/porsche2025/por_t030-047.jpg"
+    }
+   ],
+   "notes": "Single source (2025 onboard, two views); 2023 Mapillary too far/dark. | rough locator only: NS station ~1145-1220 m (onboard timing, +-40 m), not a measurement | 24h layout: seg ~hatzenbach5 (matched by NS seg station + ~4016)"
+  },
+  {
+   "layout": "nordschleife",
+   "seg": "hatzenbach6",
+   "corner": "Hatzenbach 6 (right)",
+   "side": "R",
+   "where": "inside (right) at turn-in, on the short straight hatzenbach_str3 before the right-hander",
+   "style": "painted kerb with a dark ribbed raised element (rumble strip) beyond it",
+   "colours": "red/white kerb; dark-grey ribbed strip",
+   "len_m_est": 25,
+   "confidence": "high",
+   "seen_in": [
+    {
+     "src": "dm:x9q6aew",
+     "t": 43.0,
+     "frame": "/home/user/survey-data/nurburgring/review/kerb_evidence/porsche2025/detail_d1.jpg"
+    },
+    {
+     "src": "mly:WcdMlKFPAuYZ",
+     "t": null,
+     "frame": "/home/user/survey-data/nurburgring/review/kerb_evidence/mapillary/2023-06-24_1426640117895910.jpg"
+    },
+    {
+     "src": "dm:x9rgzlw",
+     "t": 111.9,
+     "frame": "/home/user/survey-data/nurburgring/review/kerb_evidence/nls2025/ver_ns_crosscheck_x1.jpg"
+    }
+   ],
+   "notes": "rough locator only: NS station ~1225-1250 m (onboard timing, +-40 m), not a measurement | 24h layout: seg ~hatzenbach6 (matched by NS seg station + ~4016)"
+  },
+  {
+   "layout": "nordschleife",
+   "seg": "hatzenbach6",
+   "corner": "Hatzenbach 6 (right)",
+   "side": "L",
+   "where": "outside (left) on the asphalt edge from mid-corner to exit",
+   "style": "painted kerb (stripes); raised vs flat profile not resolvable from footage",
+   "colours": "red/white",
+   "len_m_est": 30,
+   "confidence": "medium",
+   "seen_in": [
+    {
+     "src": "dm:x9q6aew",
+     "t": 44.0,
+     "frame": "/home/user/survey-data/nurburgring/review/kerb_evidence/porsche2025/por_t030-047.jpg"
+    },
+    {
+     "src": "mly:WcdMlKFPAuYZ",
+     "t": null,
+     "frame": "/home/user/survey-data/nurburgring/review/kerb_evidence/mapillary/2023-06-24_2226383007572317.jpg"
+    }
+   ],
+   "notes": "In the 2025 onboard the long red/white band further on is a painted barrier on the outside of Hatzenbach 7, not a kerb. | rough locator only: NS station ~1270-1300 m (onboard timing, +-40 m), not a measurement | 24h layout: seg ~hatzenbach6 (matched by NS seg station + ~4016)"
+  },
+  {
+   "layout": "nordschleife",
+   "seg": "hatzenbach7",
+   "corner": "Hatzenbach 7 (left)",
+   "side": "L",
+   "where": "inside (left) at the apex",
+   "style": "painted kerb (stripes); raised vs flat profile not resolvable from footage",
+   "colours": "red/white",
+   "len_m_est": 35,
+   "confidence": "high",
+   "seen_in": [
+    {
+     "src": "dm:x9q6aew",
+     "t": 44.5,
+     "frame": "/home/user/survey-data/nurburgring/review/kerb_evidence/porsche2025/detail_d3.jpg"
+    },
+    {
+     "src": "mly:WcdMlKFPAuYZ",
+     "t": null,
+     "frame": "/home/user/survey-data/nurburgring/review/kerb_evidence/mapillary/2023-06-24_283987354044558.jpg"
+    }
+   ],
+   "notes": "Part of it may be white with printed logos in the 2023 image (advertising kerb?) - check. Outside (right) = red/white painted blocks (vertical wall). | rough locator only: NS station ~1305-1340 m (onboard timing, +-40 m), not a measurement | 24h layout: seg ~hatzenbach7 (matched by NS seg station + ~4016)"
+  },
+  {
+   "layout": "nordschleife",
+   "seg": "hocheichen1",
+   "corner": "Hocheichen 1 (right)",
+   "side": "R",
+   "where": "inside (right) from turn-in to apex",
+   "style": "painted kerb (stripes); raised vs flat profile not resolvable from footage",
+   "colours": "red/white",
+   "len_m_est": 50,
+   "confidence": "high",
+   "seen_in": [
+    {
+     "src": "dm:x9q6aew",
+     "t": 50.6,
+     "frame": "/home/user/survey-data/nurburgring/review/kerb_evidence/porsche2025/por_t048-065.jpg"
+    },
+    {
+     "src": "mly:LIMwQna6zr1f",
+     "t": null,
+     "frame": "/home/user/survey-data/nurburgring/review/kerb_evidence/mapillary/2026-06-29_957005284058995.jpg"
+    }
+   ],
+   "notes": "rough locator only: NS station ~1465-1515 m (onboard timing, +-40 m), not a measurement | 24h layout: seg ~hocheichen1 (matched by NS seg station + ~4016)"
+  },
+  {
+   "layout": "nordschleife",
+   "seg": "hocheichen2",
+   "corner": "Hocheichen 2 (left)",
+   "side": "L",
+   "where": "inside (left) from turn-in through apex",
+   "style": "painted kerb (stripes); raised vs flat profile not resolvable from footage",
+   "colours": "red/white",
+   "len_m_est": 75,
+   "confidence": "high",
+   "seen_in": [
+    {
+     "src": "dm:x9q6aew",
+     "t": 53.1,
+     "frame": "/home/user/survey-data/nurburgring/review/kerb_evidence/porsche2025/por_t048-065.jpg"
+    },
+    {
+     "src": "mly:WcdMlKFPAuYZ",
+     "t": null,
+     "frame": "/home/user/survey-data/nurburgring/review/kerb_evidence/mapillary/2023-06-24_2073499679700330.jpg"
+    },
+    {
+     "src": "mly:LIMwQna6zr1f",
+     "t": null,
+     "frame": "/home/user/survey-data/nurburgring/review/kerb_evidence/mapillary/2026-06-29_4418776191668072.jpg"
+    }
+   ],
+   "notes": "rough locator only: NS station ~1540-1615 m (onboard timing, +-40 m), not a measurement | 24h layout: seg ~hocheichen2 (matched by NS seg station + ~4016)"
+  },
+  {
+   "layout": "nordschleife",
+   "seg": "hocheichen2",
+   "corner": "Hocheichen 2 (left)",
+   "side": "R",
+   "where": "outside (right) at the exit",
+   "style": "painted kerb (2025 overview) or only a grey block-paved apron",
+   "colours": "red/white",
+   "len_m_est": 40,
+   "confidence": "low",
+   "seen_in": [
+    {
+     "src": "dm:x9q6aew",
+     "t": 54.6,
+     "frame": "/home/user/survey-data/nurburgring/review/kerb_evidence/porsche2025/por_t048-065.jpg"
+    },
+    {
+     "src": "mly:WcdMlKFPAuYZ",
+     "t": null,
+     "frame": "/home/user/survey-data/nurburgring/review/kerb_evidence/mapillary/2023-06-24_2073499679700330.jpg"
+    },
+    {
+     "src": "dm:x9rgzlw",
+     "t": 119.2,
+     "frame": "/home/user/survey-data/nurburgring/review/kerb_evidence/nls2025/ver_ns_crosscheck_x1.jpg"
+    }
+   ],
+   "notes": "Only the 2025 Porsche overview shows red/white; 2023 Mapillary shows a grey BLOCK-PAVED apron beyond the white line with no kerb, NLS-2025 shows no kerb. Probably apron only. | rough locator only: NS station ~1625-1665 m (onboard timing, +-40 m), not a measurement | 24h layout: seg ~hocheichen2 (matched by NS seg station + ~4016)"
+  },
+  {
+   "layout": "nordschleife",
+   "seg": "flugplatz2",
+   "corner": "Flugplatz (right)",
+   "side": "R",
+   "where": "inside (right) at turn-in of the Flugplatz right-hander, short",
+   "style": "painted kerb (stripes); raised vs flat profile not resolvable from footage",
+   "colours": "red/white",
+   "len_m_est": 40,
+   "confidence": "high",
+   "seen_in": [
+    {
+     "src": "dm:x9q6aew",
+     "t": 65.5,
+     "frame": "/home/user/survey-data/nurburgring/review/kerb_evidence/porsche2025/detail_d1.jpg"
+    },
+    {
+     "src": "mly:pRXY54mjFb0T",
+     "t": null,
+     "frame": "/home/user/survey-data/nurburgring/review/kerb_evidence/mapillary/2023-06-24_1442128073232337.jpg"
+    },
+    {
+     "src": "mly:pRXY54mjFb0T",
+     "t": null,
+     "frame": "/home/user/survey-data/nurburgring/review/kerb_evidence/mapillary/2023-06-24_241807641924713.jpg"
+    },
+    {
+     "src": "mly:LIMwQna6zr1f",
+     "t": null,
+     "frame": "/home/user/survey-data/nurburgring/review/kerb_evidence/mapillary/2026-06-29_4344254005818783.jpg"
+    }
+   ],
+   "notes": "Outside (left) is a red/white painted concrete WALL (vertical), not a kerb. | rough locator only: NS station ~2290-2330 m (onboard timing, +-40 m), not a measurement | 24h layout: seg ~flugplatz2 (matched by NS seg station + ~4016)"
+  },
+  {
+   "layout": "nordschleife",
+   "seg": "flugplatz5",
+   "corner": "Flugplatz 4/5 (right kink)",
+   "side": "R",
+   "where": "right edge before/at the turn-in of flugplatz5 (inside)",
+   "style": "painted kerb (stripes); raised vs flat profile not resolvable from footage",
+   "colours": "red/white",
+   "len_m_est": 50,
+   "confidence": "medium",
+   "seen_in": [
+    {
+     "src": "mly:pRXY54mjFb0T",
+     "t": null,
+     "frame": "/home/user/survey-data/nurburgring/review/kerb_evidence/mapillary/2023-06-24_655244499347863.jpg"
+    },
+    {
+     "src": "mly:LIMwQna6zr1f",
+     "t": null,
+     "frame": "/home/user/survey-data/nurburgring/review/kerb_evidence/mapillary/2026-06-29_826917343708236.jpg"
+    },
+    {
+     "src": "dm:x9q6aew",
+     "t": 68.0,
+     "frame": "/home/user/survey-data/nurburgring/review/kerb_evidence/porsche2025/detail_d1.jpg"
+    }
+   ],
+   "notes": "Seen 2023 (s~2415-2450) and 2026 (short, s~2400-2420); the 2025 onboard at ~s2440 shows only a narrow grey concrete edge strip - extent uncertain. | rough locator only: NS station ~2400-2450 m (onboard timing, +-40 m), not a measurement | 24h layout: seg ~flugplatz4 (matched by NS seg station + ~4016)"
+  },
+  {
+   "layout": "nordschleife",
+   "seg": "flugplatz6",
+   "corner": "Flugplatz 6 (left kink)",
+   "side": "L",
+   "where": "inside (left) of the kink",
+   "style": "painted kerb (stripes); raised vs flat profile not resolvable from footage",
+   "colours": "red/white",
+   "len_m_est": 40,
+   "confidence": "high",
+   "seen_in": [
+    {
+     "src": "dm:x9q6aew",
+     "t": 70.6,
+     "frame": "/home/user/survey-data/nurburgring/review/kerb_evidence/porsche2025/por_t066-083.jpg"
+    },
+    {
+     "src": "mly:pRXY54mjFb0T",
+     "t": null,
+     "frame": "/home/user/survey-data/nurburgring/review/kerb_evidence/mapillary/2023-06-24_1309937466610345.jpg"
+    }
+   ],
+   "notes": "rough locator only: NS station ~2565-2605 m (onboard timing, +-40 m), not a measurement | 24h layout: seg ~flugplatz5 (matched by NS seg station + ~4016)"
+  },
+  {
+   "layout": "nordschleife",
+   "seg": "flugplatz9",
+   "corner": "Flugplatz 8/9 (left kink)",
+   "side": "L",
+   "where": "inside (left) of the kink",
+   "style": "painted kerb (stripes); raised vs flat profile not resolvable from footage",
+   "colours": "red/white",
+   "len_m_est": 50,
+   "confidence": "high",
+   "seen_in": [
+    {
+     "src": "dm:x9q6aew",
+     "t": 73.5,
+     "frame": "/home/user/survey-data/nurburgring/review/kerb_evidence/porsche2025/por_t066-083.jpg"
+    },
+    {
+     "src": "mly:pRXY54mjFb0T",
+     "t": null,
+     "frame": "/home/user/survey-data/nurburgring/review/kerb_evidence/mapillary/2023-06-24_222555230649234.jpg"
+    }
+   ],
+   "notes": "rough locator only: NS station ~2745-2795 m (onboard timing, +-40 m), not a measurement | 24h layout: seg ~flugplatz8 (matched by NS seg station + ~4016)"
+  },
+  {
+   "layout": "nordschleife",
+   "seg": "flugplatz11",
+   "corner": "Flugplatz 11 (left kink)",
+   "side": "L",
+   "where": "inside (left) of the kink",
+   "style": "painted kerb (stripes); raised vs flat profile not resolvable from footage",
+   "colours": "red/white",
+   "len_m_est": 45,
+   "confidence": "high",
+   "seen_in": [
+    {
+     "src": "dm:x9q6aew",
+     "t": 74.3,
+     "frame": "/home/user/survey-data/nurburgring/review/kerb_evidence/porsche2025/por_t066-083.jpg"
+    },
+    {
+     "src": "mly:pRXY54mjFb0T",
+     "t": null,
+     "frame": "/home/user/survey-data/nurburgring/review/kerb_evidence/mapillary/2023-06-24_945406976537366.jpg"
+    }
+   ],
+   "notes": "rough locator only: NS station ~2805-2850 m (onboard timing, +-40 m), not a measurement | 24h layout: seg ~flugplatz10 (matched by NS seg station + ~4016)"
+  },
+  {
+   "layout": "nordschleife",
+   "seg": "flugplatz15",
+   "corner": "Flugplatz 14/15 (left kink)",
+   "side": "L",
+   "where": "inside (left) of the kink",
+   "style": "painted kerb (stripes); raised vs flat profile not resolvable from footage",
+   "colours": "red/white",
+   "len_m_est": 40,
+   "confidence": "high",
+   "seen_in": [
+    {
+     "src": "dm:x9q6aew",
+     "t": 76.3,
+     "frame": "/home/user/survey-data/nurburgring/review/kerb_evidence/porsche2025/por_t066-083.jpg"
+    },
+    {
+     "src": "mly:pRXY54mjFb0T",
+     "t": null,
+     "frame": "/home/user/survey-data/nurburgring/review/kerb_evidence/mapillary/2023-06-24_277227368181002.jpg"
+    }
+   ],
+   "notes": "rough locator only: NS station ~2955-2995 m (onboard timing, +-40 m), not a measurement | 24h layout: seg ~flugplatz14 (matched by NS seg station + ~4016)"
+  },
+  {
+   "layout": "nordschleife",
+   "seg": "schwedenkreuz2",
+   "corner": "Schwedenkreuz approach (left kink 2)",
+   "side": "L",
+   "where": "inside (left) of the kink",
+   "style": "painted kerb (stripes); raised vs flat profile not resolvable from footage",
+   "colours": "red/white",
+   "len_m_est": 40,
+   "confidence": "high",
+   "seen_in": [
+    {
+     "src": "dm:x9q6aew",
+     "t": 77.2,
+     "frame": "/home/user/survey-data/nurburgring/review/kerb_evidence/porsche2025/por_t066-083.jpg"
+    },
+    {
+     "src": "mly:pRXY54mjFb0T",
+     "t": null,
+     "frame": "/home/user/survey-data/nurburgring/review/kerb_evidence/mapillary/2023-06-24_250254127647162.jpg"
+    }
+   ],
+   "notes": "rough locator only: NS station ~3025-3065 m (onboard timing, +-40 m), not a measurement | 24h layout: seg ~schwedenkreuz1 (matched by NS seg station + ~4016)"
+  },
+  {
+   "layout": "nordschleife",
+   "seg": "schwedenkreuz4",
+   "corner": "Schwedenkreuz approach (left kink 4)",
+   "side": "L",
+   "where": "inside (left) of the kink",
+   "style": "painted kerb (stripes); raised vs flat profile not resolvable from footage",
+   "colours": "red/white",
+   "len_m_est": 40,
+   "confidence": "high",
+   "seen_in": [
+    {
+     "src": "dm:x9q6aew",
+     "t": 78.2,
+     "frame": "/home/user/survey-data/nurburgring/review/kerb_evidence/porsche2025/por_t066-083.jpg"
+    },
+    {
+     "src": "mly:pRXY54mjFb0T",
+     "t": null,
+     "frame": "/home/user/survey-data/nurburgring/review/kerb_evidence/mapillary/2023-06-24_1276138239961727.jpg"
+    }
+   ],
+   "notes": "rough locator only: NS station ~3105-3145 m (onboard timing, +-40 m), not a measurement | 24h layout: seg ~schwedenkreuz3 (matched by NS seg station + ~4016)"
+  },
+  {
+   "layout": "nordschleife",
+   "seg": "schwedenkreuz10",
+   "corner": "Schwedenkreuz (left)",
+   "side": "L",
+   "where": "inside (left) from turn-in through apex (possibly in pieces)",
+   "style": "painted kerb (stripes); raised vs flat profile not resolvable from footage",
+   "colours": "red/white",
+   "len_m_est": 130,
+   "confidence": "high",
+   "seen_in": [
+    {
+     "src": "dm:x9q6aew",
+     "t": 85.2,
+     "frame": "/home/user/survey-data/nurburgring/review/kerb_evidence/porsche2025/por_t084-101.jpg"
+    },
+    {
+     "src": "dm:x9rgzlw",
+     "t": 146.1,
+     "frame": "/home/user/survey-data/nurburgring/review/kerb_evidence/nls2025/ver_ns_crosscheck_x1.jpg"
+    }
+   ],
+   "notes": "Not visible in the 2023 Mapillary images (taken too far right). Outside (right) = red/white painted guardrail, not a kerb. | rough locator only: NS station ~3545-3675 m (onboard timing, +-40 m), not a measurement | 24h layout: seg ~schwedenkreuz9 (matched by NS seg station + ~4016)"
+  },
+  {
+   "layout": "nordschleife",
+   "seg": "aremberg",
+   "corner": "Aremberg (right)",
+   "side": "R",
+   "where": "inside (right) from turn-in through the apex",
+   "style": "painted kerb with a rounded/raised profile (2023 close-up)",
+   "colours": "red/white",
+   "len_m_est": 125,
+   "confidence": "high",
+   "seen_in": [
+    {
+     "src": "dm:x9q6aew",
+     "t": 91.8,
+     "frame": "/home/user/survey-data/nurburgring/review/kerb_evidence/porsche2025/por_t084-101.jpg"
+    },
+    {
+     "src": "mly:pRXY54mjFb0T",
+     "t": null,
+     "frame": "/home/user/survey-data/nurburgring/review/kerb_evidence/mapillary/2023-06-24_978902956898248.jpg"
+    },
+    {
+     "src": "mly:pRXY54mjFb0T",
+     "t": null,
+     "frame": "/home/user/survey-data/nurburgring/review/kerb_evidence/mapillary/2023-06-24_991258655512507.jpg"
+    },
+    {
+     "src": "mly:LIMwQna6zr1f",
+     "t": null,
+     "frame": "/home/user/survey-data/nurburgring/review/kerb_evidence/mapillary/2026-06-29_1010787704873728.jpg"
+    }
+   ],
+   "notes": "rough locator only: NS station ~3825-3950 m (onboard timing, +-40 m), not a measurement | 24h layout: seg ~aremberg (matched by NS seg station + ~4016)"
+  },
+  {
+   "layout": "nordschleife",
+   "seg": "aremberg",
+   "corner": "Aremberg (right)",
+   "side": "L",
+   "where": "outside (left) at the exit, up to the footbridge (Yokohama bridge)",
+   "style": "painted kerb (stripes); raised vs flat profile not resolvable from footage; wide beige gravel / paved run-off outside at the apex",
+   "colours": "red/white kerb; beige run-off",
+   "len_m_est": 60,
+   "confidence": "high",
+   "seen_in": [
+    {
+     "src": "dm:x9q6aew",
+     "t": 94.1,
+     "frame": "/home/user/survey-data/nurburgring/review/kerb_evidence/porsche2025/por_t084-101.jpg"
+    },
+    {
+     "src": "mly:pRXY54mjFb0T",
+     "t": null,
+     "frame": "/home/user/survey-data/nurburgring/review/kerb_evidence/mapillary/2023-06-24_7221853994510041.jpg"
+    },
+    {
+     "src": "mly:LIMwQna6zr1f",
+     "t": null,
+     "frame": "/home/user/survey-data/nurburgring/review/kerb_evidence/mapillary/2026-06-29_1010787704873728.jpg"
+    }
+   ],
+   "notes": "rough locator only: NS station ~3940-3998 m (onboard timing, +-40 m), not a measurement | 24h layout: seg ~aremberg (matched by NS seg station + ~4016)"
+  },
+  {
+   "layout": "nordschleife",
+   "seg": "fuchsroehre4",
+   "corner": "Fuchsroehre right kink (3/4)",
+   "side": "R",
+   "where": "inside (right) of the right kink at the end of fuchsroehre2 / fuchsroehre3-4",
+   "style": "painted kerb (stripes); raised vs flat profile not resolvable from footage",
+   "colours": "red/white",
+   "len_m_est": 55,
+   "confidence": "medium",
+   "seen_in": [
+    {
+     "src": "dm:x9q6aew",
+     "t": 100.0,
+     "frame": "/home/user/survey-data/nurburgring/review/kerb_evidence/porsche2025/por_t084-101.jpg"
+    },
+    {
+     "src": "mly:pRXY54mjFb0T",
+     "t": null,
+     "frame": "/home/user/survey-data/nurburgring/review/kerb_evidence/mapillary/2023-06-24_243476298433684.jpg"
+    }
+   ],
+   "notes": "rough locator only: NS station ~4290-4345 m (onboard timing, +-40 m), not a measurement | 24h layout: seg ~fuchsroehre4 (matched by NS seg station + ~4016)"
+  },
+  {
+   "layout": "nordschleife",
+   "seg": "fuchsroehre4",
+   "corner": "Fuchsroehre right kink (3/4)",
+   "side": "L",
+   "where": "outside (left) of the same right kink",
+   "style": "painted kerb (stripes); raised vs flat profile not resolvable from footage",
+   "colours": "red/white",
+   "len_m_est": 40,
+   "confidence": "high",
+   "seen_in": [
+    {
+     "src": "dm:x9q6aew",
+     "t": 101.0,
+     "frame": "/home/user/survey-data/nurburgring/review/kerb_evidence/porsche2025/detail_d2.jpg"
+    },
+    {
+     "src": "mly:pRXY54mjFb0T",
+     "t": null,
+     "frame": "/home/user/survey-data/nurburgring/review/kerb_evidence/mapillary/2023-06-24_253439354048460.jpg"
+    }
+   ],
+   "notes": "The 2025 overview first suggested right; detail crop and 2023 Mapillary both show it on the LEFT. | rough locator only: NS station ~4340-4380 m (onboard timing, +-40 m), not a measurement | 24h layout: seg ~fuchsroehre4 (matched by NS seg station + ~4016)"
+  },
+  {
+   "layout": "nordschleife",
+   "seg": "fuchsroehre7",
+   "corner": "Fuchsroehre left (7)",
+   "side": "L",
+   "where": "inside (left) at the apex",
+   "style": "painted kerb (stripes); raised vs flat profile not resolvable from footage",
+   "colours": "red/white",
+   "len_m_est": 50,
+   "confidence": "high",
+   "seen_in": [
+    {
+     "src": "dm:x9q6aew",
+     "t": 106.3,
+     "frame": "/home/user/survey-data/nurburgring/review/kerb_evidence/porsche2025/por_t102-119.jpg"
+    },
+    {
+     "src": "mly:pRXY54mjFb0T",
+     "t": null,
+     "frame": "/home/user/survey-data/nurburgring/review/kerb_evidence/mapillary/2023-06-24_579985827642242.jpg"
+    }
+   ],
+   "notes": "rough locator only: NS station ~4720-4770 m (onboard timing, +-40 m), not a measurement | 24h layout: seg ~fuchsroehre7 (matched by NS seg station + ~4016)"
+  },
+  {
+   "layout": "nordschleife",
+   "seg": "fuchsroehre7",
+   "corner": "Fuchsroehre left (7)",
+   "side": "R",
+   "where": "outside (right) at the exit, possibly in pieces up to fuchsroehre8",
+   "style": "painted kerb (stripes); raised vs flat profile not resolvable from footage",
+   "colours": "red/white",
+   "len_m_est": 115,
+   "confidence": "high",
+   "seen_in": [
+    {
+     "src": "dm:x9q6aew",
+     "t": 107.5,
+     "frame": "/home/user/survey-data/nurburgring/review/kerb_evidence/porsche2025/por_t102-119.jpg"
+    },
+    {
+     "src": "mly:pRXY54mjFb0T",
+     "t": null,
+     "frame": "/home/user/survey-data/nurburgring/review/kerb_evidence/mapillary/2023-06-24_675293004366821.jpg"
+    },
+    {
+     "src": "mly:pRXY54mjFb0T",
+     "t": null,
+     "frame": "/home/user/survey-data/nurburgring/review/kerb_evidence/mapillary/2023-06-24_227869336748170.jpg"
+    }
+   ],
+   "notes": "rough locator only: NS station ~4825-4940 m (onboard timing, +-40 m), not a measurement | 24h layout: seg ~fuchsroehre7 (matched by NS seg station + ~4016)"
+  },
+  {
+   "layout": "nordschleife",
+   "seg": "adenauer_forst2",
+   "corner": "Adenauer Forst (first right)",
+   "side": "R",
+   "where": "inside (right) at turn-in/apex",
+   "style": "painted kerb with a grey ribbed strip behind it",
+   "colours": "red/white kerb; grey ribbed strip",
+   "len_m_est": 35,
+   "confidence": "high",
+   "seen_in": [
+    {
+     "src": "dm:x9q6aew",
+     "t": 112.9,
+     "frame": "/home/user/survey-data/nurburgring/review/kerb_evidence/porsche2025/por_t102-119.jpg"
+    },
+    {
+     "src": "mly:pRXY54mjFb0T",
+     "t": null,
+     "frame": "/home/user/survey-data/nurburgring/review/kerb_evidence/mapillary/2023-06-24_810760537103594.jpg"
+    }
+   ],
+   "notes": "rough locator only: NS station ~5055-5090 m (onboard timing, +-40 m), not a measurement | 24h layout: seg ~adenauer_forst2 (matched by NS seg station + ~4016)"
+  },
+  {
+   "layout": "nordschleife",
+   "seg": "adenauer_forst3",
+   "corner": "Adenauer Forst (first right, 2nd apex)",
+   "side": "R",
+   "where": "inside (right) through the second part of the right",
+   "style": "painted kerb (stripes); raised vs flat profile not resolvable from footage",
+   "colours": "red/white",
+   "len_m_est": 80,
+   "confidence": "high",
+   "seen_in": [
+    {
+     "src": "dm:x9q6aew",
+     "t": 115.0,
+     "frame": "/home/user/survey-data/nurburgring/review/kerb_evidence/porsche2025/por_t102-119.jpg"
+    },
+    {
+     "src": "mly:pRXY54mjFb0T",
+     "t": null,
+     "frame": "/home/user/survey-data/nurburgring/review/kerb_evidence/mapillary/2023-06-24_640633621454293.jpg"
+    }
+   ],
+   "notes": "rough locator only: NS station ~5085-5165 m (onboard timing, +-40 m), not a measurement | 24h layout: seg ~adenauer_forst3 (matched by NS seg station + ~4016)"
+  },
+  {
+   "layout": "nordschleife",
+   "seg": "adenauer_forst5",
+   "corner": "Adenauer Forst (left)",
+   "side": "L",
+   "where": "inside (left) from turn-in to apex",
+   "style": "painted kerb (stripes); raised vs flat profile not resolvable from footage",
+   "colours": "red/white",
+   "len_m_est": 60,
+   "confidence": "high",
+   "seen_in": [
+    {
+     "src": "dm:x9q6aew",
+     "t": 117.0,
+     "frame": "/home/user/survey-data/nurburgring/review/kerb_evidence/porsche2025/por_t102-119.jpg"
+    },
+    {
+     "src": "mly:pRXY54mjFb0T",
+     "t": null,
+     "frame": "/home/user/survey-data/nurburgring/review/kerb_evidence/mapillary/2023-06-24_830617591814296.jpg"
+    }
+   ],
+   "notes": "rough locator only: NS station ~5175-5235 m (onboard timing, +-40 m), not a measurement | 24h layout: seg ~adenauer_forst5 (matched by NS seg station + ~4016)"
+  },
+  {
+   "layout": "nordschleife",
+   "seg": "adenauer_forst5",
+   "corner": "Adenauer Forst (left)",
+   "side": "R",
+   "where": "outside (right) through the left-hander",
+   "style": "painted kerb (stripes); raised vs flat profile not resolvable from footage",
+   "colours": "red/white",
+   "len_m_est": 85,
+   "confidence": "high",
+   "seen_in": [
+    {
+     "src": "dm:x9q6aew",
+     "t": 116.0,
+     "frame": "/home/user/survey-data/nurburgring/review/kerb_evidence/porsche2025/por_t102-119.jpg"
+    },
+    {
+     "src": "mly:pRXY54mjFb0T",
+     "t": null,
+     "frame": "/home/user/survey-data/nurburgring/review/kerb_evidence/mapillary/2023-06-24_830617591814296.jpg"
+    },
+    {
+     "src": "mly:pRXY54mjFb0T",
+     "t": null,
+     "frame": "/home/user/survey-data/nurburgring/review/kerb_evidence/mapillary/2023-06-24_171052689279981.jpg"
+    }
+   ],
+   "notes": "rough locator only: NS station ~5170-5255 m (onboard timing, +-40 m), not a measurement | 24h layout: seg ~adenauer_forst5 (matched by NS seg station + ~4016)"
+  },
+  {
+   "layout": "nordschleife",
+   "seg": "adenauer_forst8",
+   "corner": "Adenauer Forst (last right)",
+   "side": "R",
+   "where": "inside (right) at turn-in/apex",
+   "style": "large painted kerb with a grey ribbed strip and a grey block-paved apron behind it",
+   "colours": "red/white kerb; grey ribbed strip; grey block paving",
+   "len_m_est": 55,
+   "confidence": "high",
+   "seen_in": [
+    {
+     "src": "dm:x9q6aew",
+     "t": 120.0,
+     "frame": "/home/user/survey-data/nurburgring/review/kerb_evidence/porsche2025/por_t120-137.jpg"
+    },
+    {
+     "src": "mly:pRXY54mjFb0T",
+     "t": null,
+     "frame": "/home/user/survey-data/nurburgring/review/kerb_evidence/mapillary/2023-06-24_1054411932144455.jpg"
+    },
+    {
+     "src": "mly:pRXY54mjFb0T",
+     "t": null,
+     "frame": "/home/user/survey-data/nurburgring/review/kerb_evidence/mapillary/2023-06-24_220081690935957.jpg"
+    }
+   ],
+   "notes": "rough locator only: NS station ~5245-5300 m (onboard timing, +-40 m), not a measurement | 24h layout: seg ~adenauer_forst7 (matched by NS seg station + ~4016)"
+  },
+  {
+   "layout": "nordschleife",
+   "seg": "adenauer_forst8",
+   "corner": "Adenauer Forst (last right)",
+   "side": "L",
+   "where": "outside (left) at the exit",
+   "style": "painted kerb (stripes); raised vs flat profile not resolvable from footage",
+   "colours": "red/white",
+   "len_m_est": 40,
+   "confidence": "medium",
+   "seen_in": [
+    {
+     "src": "dm:x9q6aew",
+     "t": 120.0,
+     "frame": "/home/user/survey-data/nurburgring/review/kerb_evidence/porsche2025/por_t120-137.jpg"
+    },
+    {
+     "src": "mly:pRXY54mjFb0T",
+     "t": null,
+     "frame": "/home/user/survey-data/nurburgring/review/kerb_evidence/mapillary/2023-06-24_220081690935957.jpg"
+    }
+   ],
+   "notes": "Both views far away. | rough locator only: NS station ~5295-5335 m (onboard timing, +-40 m), not a measurement | 24h layout: seg ~adenauer_forst7 (matched by NS seg station + ~4016)"
+  },
+  {
+   "layout": "nordschleife",
+   "seg": "metzgesfeld5",
+   "corner": "Metzgesfeld (left)",
+   "side": "L",
+   "where": "inside (left) of metzgesfeld4/5",
+   "style": "painted kerb (stripes); raised vs flat profile not resolvable from footage",
+   "colours": "red/white",
+   "len_m_est": 70,
+   "confidence": "high",
+   "seen_in": [
+    {
+     "src": "dm:x9q6aew",
+     "t": 133.8,
+     "frame": "/home/user/survey-data/nurburgring/review/kerb_evidence/porsche2025/por_t120-137.jpg"
+    },
+    {
+     "src": "mly:pRXY54mjFb0T",
+     "t": null,
+     "frame": "/home/user/survey-data/nurburgring/review/kerb_evidence/mapillary/2023-06-24_222114874089253.jpg"
+    }
+   ],
+   "notes": "Outside (right) = red/white painted wall from ~metzgesfeld3 on, not a kerb. | rough locator only: NS station ~5955-6025 m (onboard timing, +-40 m), not a measurement | 24h layout: seg ~metzgesfeld4 (matched by NS seg station + ~4016)"
+  },
+  {
+   "layout": "nordschleife",
+   "seg": "kallenhard1",
+   "corner": "Kallenhard (left)",
+   "side": "L",
+   "where": "inside (left) from metzgesfeld7 turn-in to apex",
+   "style": "painted kerb (stripes); raised vs flat profile not resolvable from footage",
+   "colours": "red/white",
+   "len_m_est": 70,
+   "confidence": "high",
+   "seen_in": [
+    {
+     "src": "dm:x9q6aew",
+     "t": 138.2,
+     "frame": "/home/user/survey-data/nurburgring/review/kerb_evidence/porsche2025/por_t138-155.jpg"
+    },
+    {
+     "src": "mly:pRXY54mjFb0T",
+     "t": null,
+     "frame": "/home/user/survey-data/nurburgring/review/kerb_evidence/mapillary/2023-06-24_1560507034358045.jpg"
+    },
+    {
+     "src": "mly:a7f3wXdM59Cy",
+     "t": null,
+     "frame": "/home/user/survey-data/nurburgring/review/kerb_evidence/mapillary/2026-06-29_1705100014048112.jpg"
+    }
+   ],
+   "notes": "rough locator only: NS station ~6145-6215 m (onboard timing, +-40 m), not a measurement | 24h layout: seg ~kallenhard1 (matched by NS seg station + ~4016)"
+  },
+  {
+   "layout": "nordschleife",
+   "seg": "kallenhard2",
+   "corner": "Kallenhard (left, exit)",
+   "side": "R",
+   "where": "outside (right) at the exit of the left",
+   "style": "painted kerb with a grey block-paved apron behind it",
+   "colours": "red/white kerb; grey block paving",
+   "len_m_est": 40,
+   "confidence": "high",
+   "seen_in": [
+    {
+     "src": "dm:x9q6aew",
+     "t": 141.2,
+     "frame": "/home/user/survey-data/nurburgring/review/kerb_evidence/porsche2025/por_t138-155.jpg"
+    },
+    {
+     "src": "mly:pRXY54mjFb0T",
+     "t": null,
+     "frame": "/home/user/survey-data/nurburgring/review/kerb_evidence/mapillary/2023-06-24_245027984938648.jpg"
+    }
+   ],
+   "notes": "rough locator only: NS station ~6260-6300 m (onboard timing, +-40 m), not a measurement | 24h layout: seg ~kallenhard1 (matched by NS seg station + ~4016)"
+  },
+  {
+   "layout": "nordschleife",
+   "seg": "kallenhard5",
+   "corner": "Kallenhard (right)",
+   "side": "R",
+   "where": "inside (right), long: from the end of kallenhard4 through kallenhard5 apex",
+   "style": "painted kerb (stripes); raised vs flat profile not resolvable from footage; light strip behind at the start (2026)",
+   "colours": "red/white",
+   "len_m_est": 155,
+   "confidence": "high",
+   "seen_in": [
+    {
+     "src": "dm:x9q6aew",
+     "t": 146.5,
+     "frame": "/home/user/survey-data/nurburgring/review/kerb_evidence/porsche2025/por_t138-155.jpg"
+    },
+    {
+     "src": "mly:pRXY54mjFb0T",
+     "t": null,
+     "frame": "/home/user/survey-data/nurburgring/review/kerb_evidence/mapillary/2023-06-24_219268377702490.jpg"
+    },
+    {
+     "src": "mly:a7f3wXdM59Cy",
+     "t": null,
+     "frame": "/home/user/survey-data/nurburgring/review/kerb_evidence/mapillary/2026-06-29_3767246076757882.jpg"
+    },
+    {
+     "src": "mly:a7f3wXdM59Cy",
+     "t": null,
+     "frame": "/home/user/survey-data/nurburgring/review/kerb_evidence/mapillary/2026-06-29_1409923364523247.jpg"
+    }
+   ],
+   "notes": "Outside (left) = red/white painted guardrail, not a kerb. | rough locator only: NS station ~6400-6555 m (onboard timing, +-40 m), not a measurement | 24h layout: seg ~kallenhard4 (matched by NS seg station + ~4016)"
+  },
+  {
+   "layout": "nordschleife",
+   "seg": "kallenhard6",
+   "corner": "Kallenhard (right, 2nd apex)",
+   "side": "R",
+   "where": "inside (right) at the second apex; may be continuous with the kallenhard5 kerb",
+   "style": "painted kerb (stripes); raised vs flat profile not resolvable from footage",
+   "colours": "red/white",
+   "len_m_est": 45,
+   "confidence": "high",
+   "seen_in": [
+    {
+     "src": "dm:x9q6aew",
+     "t": 149.4,
+     "frame": "/home/user/survey-data/nurburgring/review/kerb_evidence/porsche2025/por_t138-155.jpg"
+    },
+    {
+     "src": "mly:pRXY54mjFb0T",
+     "t": null,
+     "frame": "/home/user/survey-data/nurburgring/review/kerb_evidence/mapillary/2023-06-24_571690811824965.jpg"
+    }
+   ],
+   "notes": "rough locator only: NS station ~6550-6595 m (onboard timing, +-40 m), not a measurement | 24h layout: seg ~kallenhard4 (matched by NS seg station + ~4016)"
+  },
+  {
+   "layout": "nordschleife",
+   "seg": "kallenhard10",
+   "corner": "Kallenhard 10 (left kink before Spiegelkurve)",
+   "side": "L",
+   "where": "inside (left)",
+   "style": "painted kerb (stripes); raised vs flat profile not resolvable from footage",
+   "colours": "red/white",
+   "len_m_est": 40,
+   "confidence": "high",
+   "seen_in": [
+    {
+     "src": "dm:x9q6aew",
+     "t": 153.4,
+     "frame": "/home/user/survey-data/nurburgring/review/kerb_evidence/porsche2025/por_t138-155.jpg"
+    },
+    {
+     "src": "mly:pRXY54mjFb0T",
+     "t": null,
+     "frame": "/home/user/survey-data/nurburgring/review/kerb_evidence/mapillary/2023-06-24_866837195014205.jpg"
+    }
+   ],
+   "notes": "rough locator only: NS station ~6735-6775 m (onboard timing, +-40 m), not a measurement | 24h layout: seg ~kallenhard6 (matched by NS seg station + ~4016)"
+  },
+  {
+   "layout": "nordschleife",
+   "seg": "spiegelkurve1",
+   "corner": "Spiegelkurve (left)",
+   "side": "L",
+   "where": "inside (left) at the apex",
+   "style": "large painted kerb",
+   "colours": "red/white",
+   "len_m_est": 40,
+   "confidence": "high",
+   "seen_in": [
+    {
+     "src": "dm:x9q6aew",
+     "t": 154.5,
+     "frame": "/home/user/survey-data/nurburgring/review/kerb_evidence/porsche2025/por_t138-155.jpg"
+    },
+    {
+     "src": "mly:pRXY54mjFb0T",
+     "t": null,
+     "frame": "/home/user/survey-data/nurburgring/review/kerb_evidence/mapillary/2023-06-24_801520488101246.jpg"
+    }
+   ],
+   "notes": "rough locator only: NS station ~6785-6825 m (onboard timing, +-40 m), not a measurement | 24h layout: seg ~spiegelkurve1 (matched by NS seg station + ~4016)"
+  },
+  {
+   "layout": "nordschleife",
+   "seg": "spiegelkurve3",
+   "corner": "Spiegelkurve (left->right)",
+   "side": "R",
+   "where": "right edge between the exit of spiegelkurve2 and the turn-in of spiegelkurve3 (outside of 2 / inside of 3)",
+   "style": "painted kerb with a light-grey grooved strip behind it",
+   "colours": "red/white kerb; light-grey grooved strip",
+   "len_m_est": 35,
+   "confidence": "high",
+   "seen_in": [
+    {
+     "src": "dm:x9q6aew",
+     "t": 155.4,
+     "frame": "/home/user/survey-data/nurburgring/review/kerb_evidence/porsche2025/por_t138-155.jpg"
+    },
+    {
+     "src": "mly:pRXY54mjFb0T",
+     "t": null,
+     "frame": "/home/user/survey-data/nurburgring/review/kerb_evidence/mapillary/2023-06-24_968432427637108.jpg"
+    }
+   ],
+   "notes": "rough locator only: NS station ~6835-6870 m (onboard timing, +-40 m), not a measurement | 24h layout: seg ~spiegelkurve2 (matched by NS seg station + ~4016)"
+  },
+  {
+   "layout": "nordschleife",
+   "seg": "dreifach_rechts2",
+   "corner": "Dreifach-Rechts (1st/2nd right)",
+   "side": "R",
+   "where": "inside (right) through dreifach_rechts1-2",
+   "style": "painted kerb (stripes); raised vs flat profile not resolvable from footage",
+   "colours": "red/white",
+   "len_m_est": 90,
+   "confidence": "high",
+   "seen_in": [
+    {
+     "src": "dm:x9q6aew",
+     "t": 158.8,
+     "frame": "/home/user/survey-data/nurburgring/review/kerb_evidence/porsche2025/por_t156-173.jpg"
+    },
+    {
+     "src": "mly:pRXY54mjFb0T",
+     "t": null,
+     "frame": "/home/user/survey-data/nurburgring/review/kerb_evidence/mapillary/2023-06-24_1357507468532754.jpg"
+    }
+   ],
+   "notes": "rough locator only: NS station ~6955-7045 m (onboard timing, +-40 m), not a measurement | 24h layout: seg ~dreifach_rechts3 (matched by NS seg station + ~4016)"
+  },
+  {
+   "layout": "nordschleife",
+   "seg": "dreifach_rechts3",
+   "corner": "Dreifach-Rechts (3rd right)",
+   "side": "R",
+   "where": "inside (right) at the apex",
+   "style": "painted kerb (stripes); raised vs flat profile not resolvable from footage",
+   "colours": "red/white",
+   "len_m_est": 40,
+   "confidence": "high",
+   "seen_in": [
+    {
+     "src": "dm:x9q6aew",
+     "t": 161.4,
+     "frame": "/home/user/survey-data/nurburgring/review/kerb_evidence/porsche2025/por_t156-173.jpg"
+    },
+    {
+     "src": "dm:x9rgzlw",
+     "t": 214.6,
+     "frame": "/home/user/survey-data/nurburgring/review/kerb_evidence/nls2025/ver_ns_crosscheck_x1.jpg"
+    }
+   ],
+   "notes": "rough locator only: NS station ~7095-7135 m (onboard timing, +-40 m), not a measurement | 24h layout: seg ~dreifach_rechts4 (matched by NS seg station + ~4016)"
+  },
+  {
+   "layout": "nordschleife",
+   "seg": "wehrseifen2",
+   "corner": "Wehrseifen (right before the left hairpin)",
+   "side": "R",
+   "where": "inside (right) on the approach / turn-in of wehrseifen2",
+   "style": "painted kerb with a light-grey ribbed strip behind it",
+   "colours": "red/white kerb; light-grey ribbed strip",
+   "len_m_est": 60,
+   "confidence": "high",
+   "seen_in": [
+    {
+     "src": "dm:x9q6aew",
+     "t": 166.2,
+     "frame": "/home/user/survey-data/nurburgring/review/kerb_evidence/porsche2025/por_t156-173.jpg"
+    },
+    {
+     "src": "mly:sKYaqoPxdmTc",
+     "t": null,
+     "frame": "/home/user/survey-data/nurburgring/review/kerb_evidence/mapillary/2023-06-24_166279392985029.jpg"
+    }
+   ],
+   "notes": "Outside (left) = red/white painted wall (vertical). | rough locator only: NS station ~7305-7365 m (onboard timing, +-40 m), not a measurement | 24h layout: seg ~wehrseifen1 (matched by NS seg station + ~4016)"
+  },
+  {
+   "layout": "nordschleife",
+   "seg": "wehrseifen3",
+   "corner": "Wehrseifen (left)",
+   "side": "L",
+   "where": "inside (left) of the left-hander, entry to apex",
+   "style": "painted kerb (stripes); raised vs flat profile not resolvable from footage",
+   "colours": "red/white",
+   "len_m_est": 75,
+   "confidence": "high",
+   "seen_in": [
+    {
+     "src": "dm:x9q6aew",
+     "t": 169.7,
+     "frame": "/home/user/survey-data/nurburgring/review/kerb_evidence/porsche2025/por_t156-173.jpg"
+    },
+    {
+     "src": "mly:sKYaqoPxdmTc",
+     "t": null,
+     "frame": "/home/user/survey-data/nurburgring/review/kerb_evidence/mapillary/2023-06-24_166279392985029.jpg"
+    },
+    {
+     "src": "dm:x9rgzlw",
+     "t": 220.4,
+     "frame": "/home/user/survey-data/nurburgring/review/kerb_evidence/nls2025/ver_ns_crosscheck_x1.jpg"
+    }
+   ],
+   "notes": "rough locator only: NS station ~7380-7455 m (onboard timing, +-40 m), not a measurement | 24h layout: seg ~wehrseifen2 (matched by NS seg station + ~4016)"
+  },
+  {
+   "layout": "nordschleife",
+   "seg": "wehrseifen5",
+   "corner": "Wehrseifen exit (right)",
+   "side": "R",
+   "where": "right edge at the exit of the left (outside) = inside of wehrseifen5",
+   "style": "painted kerb (stripes); raised vs flat profile not resolvable from footage",
+   "colours": "red/white",
+   "len_m_est": 60,
+   "confidence": "medium",
+   "seen_in": [
+    {
+     "src": "dm:x9q6aew",
+     "t": 172.0,
+     "frame": "/home/user/survey-data/nurburgring/review/kerb_evidence/porsche2025/por_t156-173.jpg"
+    },
+    {
+     "src": "mly:sKYaqoPxdmTc",
+     "t": null,
+     "frame": "/home/user/survey-data/nurburgring/review/kerb_evidence/mapillary/2023-06-24_776438630643745.jpg"
+    }
+   ],
+   "notes": "2023 view weak/far. | rough locator only: NS station ~7455-7515 m (onboard timing, +-40 m), not a measurement | 24h layout: seg ~wehrseifen3 (matched by NS seg station + ~4016)"
+  },
+  {
+   "layout": "nordschleife",
+   "seg": "breidscheid1",
+   "corner": "Breidscheid approach (right)",
+   "side": "R",
+   "where": "inside (right) of the right before Breidscheid",
+   "style": "painted kerb with a grey strip behind it; painted text on track nearby",
+   "colours": "red/white kerb; grey strip",
+   "len_m_est": 80,
+   "confidence": "high",
+   "seen_in": [
+    {
+     "src": "dm:x9q6aew",
+     "t": 178.0,
+     "frame": "/home/user/survey-data/nurburgring/review/kerb_evidence/porsche2025/por_t174-191.jpg"
+    },
+    {
+     "src": "mly:sKYaqoPxdmTc",
+     "t": null,
+     "frame": "/home/user/survey-data/nurburgring/review/kerb_evidence/mapillary/2023-06-24_6259342424142574.jpg"
+    }
+   ],
+   "notes": "rough locator only: NS station ~7745-7825 m (onboard timing, +-40 m), not a measurement | 24h layout: seg ~breidscheid1 (matched by NS seg station + ~4016)"
+  },
+  {
+   "layout": "nordschleife",
+   "seg": "breidscheid2",
+   "corner": "Breidscheid (approach, before the bridge)",
+   "side": "L",
+   "where": "left edge on breidscheid_str2 below the graffiti wall, continuing towards the inside of the Breidscheid left-hander",
+   "style": "painted kerb (stripes); raised vs flat profile not resolvable from footage",
+   "colours": "red/white",
+   "len_m_est": 65,
+   "confidence": "high",
+   "seen_in": [
+    {
+     "src": "dm:x9q6aew",
+     "t": 180.4,
+     "frame": "/home/user/survey-data/nurburgring/review/kerb_evidence/porsche2025/detail_d2.jpg"
+    },
+    {
+     "src": "mly:sKYaqoPxdmTc",
+     "t": null,
+     "frame": "/home/user/survey-data/nurburgring/review/kerb_evidence/mapillary/2023-06-24_219430594344726.jpg"
+    },
+    {
+     "src": "mly:sKYaqoPxdmTc",
+     "t": null,
+     "frame": "/home/user/survey-data/nurburgring/review/kerb_evidence/mapillary/2023-06-24_1313373929593652.jpg"
+    }
+   ],
+   "notes": "HANDOFF_nurburgring.md says \"kerb R 7870-7900\"; both the 2025 detail crop and 2023 Mapillary show it on the LEFT and no right kerb before ~7930. Treat the handoff side as wrong unless footage says otherwise. | rough locator only: NS station ~7860-7925 m (onboard timing, +-40 m), not a measurement | 24h layout: seg ~breidscheid2 (matched by NS seg station + ~4016)"
+  },
+  {
+   "layout": "nordschleife",
+   "seg": "breidscheid2",
+   "corner": "Breidscheid (left)",
+   "side": "L",
+   "where": "inside (left) from turn-in through apex to exit",
+   "style": "painted kerb (stripes); raised vs flat profile not resolvable from footage",
+   "colours": "red/white",
+   "len_m_est": 110,
+   "confidence": "high",
+   "seen_in": [
+    {
+     "src": "dm:x9q6aew",
+     "t": 183.0,
+     "frame": "/home/user/survey-data/nurburgring/review/kerb_evidence/porsche2025/por_t174-191.jpg"
+    },
+    {
+     "src": "mly:sKYaqoPxdmTc",
+     "t": null,
+     "frame": "/home/user/survey-data/nurburgring/review/kerb_evidence/mapillary/2023-06-24_1286944791945092.jpg"
+    }
+   ],
+   "notes": "rough locator only: NS station ~7925-8035 m (onboard timing, +-40 m), not a measurement | 24h layout: seg ~breidscheid2 (matched by NS seg station + ~4016)"
+  },
+  {
+   "layout": "nordschleife",
+   "seg": "breidscheid2",
+   "corner": "Breidscheid (left)",
+   "side": "R",
+   "where": "outside (right) at the foot of the NANKANG banner wall",
+   "style": "painted kerb with a pale concrete apron behind it",
+   "colours": "red/white kerb; pale concrete apron",
+   "len_m_est": 55,
+   "confidence": "high",
+   "seen_in": [
+    {
+     "src": "dm:x9q6aew",
+     "t": 182.5,
+     "frame": "/home/user/survey-data/nurburgring/review/kerb_evidence/porsche2025/por_t174-191.jpg"
+    },
+    {
+     "src": "mly:sKYaqoPxdmTc",
+     "t": null,
+     "frame": "/home/user/survey-data/nurburgring/review/kerb_evidence/mapillary/2023-06-24_1286944791945092.jpg"
+    }
+   ],
+   "notes": "rough locator only: NS station ~7945-8000 m (onboard timing, +-40 m), not a measurement | 24h layout: seg ~breidscheid2 (matched by NS seg station + ~4016)"
+  },
+  {
+   "layout": "nordschleife",
+   "seg": "breidscheid5",
+   "corner": "Breidscheid exit (left kink)",
+   "side": "L",
+   "where": "inside (left) of the kink",
+   "style": "painted kerb (stripes); raised vs flat profile not resolvable from footage",
+   "colours": "red/white",
+   "len_m_est": 30,
+   "confidence": "high",
+   "seen_in": [
+    {
+     "src": "dm:x9q6aew",
+     "t": 185.2,
+     "frame": "/home/user/survey-data/nurburgring/review/kerb_evidence/porsche2025/por_t174-191.jpg"
+    },
+    {
+     "src": "mly:sKYaqoPxdmTc",
+     "t": null,
+     "frame": "/home/user/survey-data/nurburgring/review/kerb_evidence/mapillary/2023-06-24_629744062467829.jpg"
+    }
+   ],
+   "notes": "rough locator only: NS station ~8040-8070 m (onboard timing, +-40 m), not a measurement | 24h layout: seg ~breidscheid5 (matched by NS seg station + ~4016)"
+  },
+  {
+   "layout": "nordschleife",
+   "seg": "exmuehle1",
+   "corner": "Ex-Muehle (right)",
+   "side": "R",
+   "where": "inside (right) from turn-in to exit (maybe in pieces)",
+   "style": "painted kerb (stripes); raised vs flat profile not resolvable from footage",
+   "colours": "red/white",
+   "len_m_est": 130,
+   "confidence": "high",
+   "seen_in": [
+    {
+     "src": "dm:x9q6aew",
+     "t": 188.1,
+     "frame": "/home/user/survey-data/nurburgring/review/kerb_evidence/porsche2025/por_t174-191.jpg"
+    },
+    {
+     "src": "dm:x9rgzlw",
+     "t": 239.4,
+     "frame": "/home/user/survey-data/nurburgring/review/kerb_evidence/nls2025/ver_ns_crosscheck_x1.jpg"
+    }
+   ],
+   "notes": "Outside (left) = graffiti wall. | rough locator only: NS station ~8085-8215 m (onboard timing, +-40 m), not a measurement | 24h layout: seg ~exmuehle1 (matched by NS seg station + ~4016)"
+  },
+  {
+   "layout": "nordschleife",
+   "seg": "lauda_links1",
+   "corner": "Lauda-Links (left)",
+   "side": "L",
+   "where": "inside (left) at the entry only",
+   "style": "painted kerb (stripes); raised vs flat profile not resolvable from footage",
+   "colours": "red/white",
+   "len_m_est": 50,
+   "confidence": "high",
+   "seen_in": [
+    {
+     "src": "dm:x9q6aew",
+     "t": 197.4,
+     "frame": "/home/user/survey-data/nurburgring/review/kerb_evidence/porsche2025/por_t192-209.jpg"
+    },
+    {
+     "src": "mly:sKYaqoPxdmTc",
+     "t": null,
+     "frame": "/home/user/survey-data/nurburgring/review/kerb_evidence/mapillary/2023-06-24_596245859287032.jpg"
+    }
+   ],
+   "notes": "rough locator only: NS station ~8620-8670 m (onboard timing, +-40 m), not a measurement | 24h layout: seg ~lauda_links1 (matched by NS seg station + ~4016)"
+  },
+  {
+   "layout": "nordschleife",
+   "seg": "bergwerk1",
+   "corner": "Bergwerk (right)",
+   "side": "R",
+   "where": "inside (right), long: from entry through apex (bergwerk1-3)",
+   "style": "large painted kerb (stripes); raised vs flat profile not resolvable from footage",
+   "colours": "red/white",
+   "len_m_est": 160,
+   "confidence": "high",
+   "seen_in": [
+    {
+     "src": "dm:x9q6aew",
+     "t": 203.0,
+     "frame": "/home/user/survey-data/nurburgring/review/kerb_evidence/porsche2025/por_t192-209.jpg"
+    },
+    {
+     "src": "mly:sKYaqoPxdmTc",
+     "t": null,
+     "frame": "/home/user/survey-data/nurburgring/review/kerb_evidence/mapillary/2023-06-24_829416505207182.jpg"
+    },
+    {
+     "src": "mly:sKYaqoPxdmTc",
+     "t": null,
+     "frame": "/home/user/survey-data/nurburgring/review/kerb_evidence/mapillary/2023-06-24_292230636569983.jpg"
+    }
+   ],
+   "notes": "rough locator only: NS station ~8865-9025 m (onboard timing, +-40 m), not a measurement | 24h layout: seg ~bergwerk1 (matched by NS seg station + ~4016)"
+  },
+  {
+   "layout": "nordschleife",
+   "seg": "bergwerk2",
+   "corner": "Bergwerk (right)",
+   "side": "L",
+   "where": "outside (left) at the exit",
+   "style": "painted kerb (stripes); raised vs flat profile not resolvable from footage",
+   "colours": "red/white",
+   "len_m_est": 55,
+   "confidence": "medium",
+   "seen_in": [
+    {
+     "src": "dm:x9q6aew",
+     "t": 205.0,
+     "frame": "/home/user/survey-data/nurburgring/review/kerb_evidence/porsche2025/detail_d2.jpg"
+    },
+    {
+     "src": "mly:sKYaqoPxdmTc",
+     "t": null,
+     "frame": "/home/user/survey-data/nurburgring/review/kerb_evidence/mapillary/2023-06-24_292230636569983.jpg"
+    }
+   ],
+   "notes": "2023 view weak/far. | rough locator only: NS station ~8970-9025 m (onboard timing, +-40 m), not a measurement | 24h layout: seg ~bergwerk2 (matched by NS seg station + ~4016)"
+  },
+  {
+   "layout": "nordschleife",
+   "seg": "kesselchen5",
+   "corner": "Kesselchen (left kink)",
+   "side": "L",
+   "where": "inside (left) of the kink",
+   "style": "painted kerb (stripes); raised vs flat profile not resolvable from footage",
+   "colours": "red/white",
+   "len_m_est": 45,
+   "confidence": "high",
+   "seen_in": [
+    {
+     "src": "dm:x9q6aew",
+     "t": 231.3,
+     "frame": "/home/user/survey-data/nurburgring/review/kerb_evidence/porsche2025/por_t228-245.jpg"
+    },
+    {
+     "src": "mly:jp1WfQNBFE5G",
+     "t": null,
+     "frame": "/home/user/survey-data/nurburgring/review/kerb_evidence/mapillary/2023-06-24_954430662560260.jpg"
+    }
+   ],
+   "notes": "rough locator only: NS station ~10650-10695 m (onboard timing, +-40 m), not a measurement | 24h layout: seg ~kesselchen5 (matched by NS seg station + ~4016)"
+  },
+  {
+   "layout": "nordschleife",
+   "seg": "mutkurve1",
+   "corner": "Mutkurve (left)",
+   "side": "L",
+   "where": "inside (left) at turn-in/apex",
+   "style": "painted kerb (stripes); raised vs flat profile not resolvable from footage",
+   "colours": "red/white",
+   "len_m_est": 70,
+   "confidence": "high",
+   "seen_in": [
+    {
+     "src": "dm:x9q6aew",
+     "t": 234.0,
+     "frame": "/home/user/survey-data/nurburgring/review/kerb_evidence/porsche2025/por_t228-245.jpg"
+    },
+    {
+     "src": "mly:jp1WfQNBFE5G",
+     "t": null,
+     "frame": "/home/user/survey-data/nurburgring/review/kerb_evidence/mapillary/2023-06-24_802119834872623.jpg"
+    }
+   ],
+   "notes": "rough locator only: NS station ~10795-10865 m (onboard timing, +-40 m), not a measurement | 24h layout: seg ~mutkurve1 (matched by NS seg station + ~4016)"
+  },
+  {
+   "layout": "nordschleife",
+   "seg": "klostertal3",
+   "corner": "Klostertal (right)",
+   "side": "R",
+   "where": "inside (right) at the apex",
+   "style": "painted kerb (stripes); raised vs flat profile not resolvable from footage",
+   "colours": "red/white",
+   "len_m_est": 60,
+   "confidence": "high",
+   "seen_in": [
+    {
+     "src": "dm:x9q6aew",
+     "t": 242.1,
+     "frame": "/home/user/survey-data/nurburgring/review/kerb_evidence/porsche2025/por_t228-245.jpg"
+    },
+    {
+     "src": "mly:jp1WfQNBFE5G",
+     "t": null,
+     "frame": "/home/user/survey-data/nurburgring/review/kerb_evidence/mapillary/2023-06-24_664314158844703.jpg"
+    }
+   ],
+   "notes": "rough locator only: NS station ~11245-11305 m (onboard timing, +-40 m), not a measurement | 24h layout: seg ~klostertal3 (matched by NS seg station + ~4016)"
+  },
+  {
+   "layout": "nordschleife",
+   "seg": "steilstrecke2",
+   "corner": "Klostertal exit / Steilstrecke approach (left)",
+   "side": "L",
+   "where": "inside (left) of the left kink",
+   "style": "painted kerb (stripes); raised vs flat profile not resolvable from footage",
+   "colours": "red/white",
+   "len_m_est": 75,
+   "confidence": "high",
+   "seen_in": [
+    {
+     "src": "dm:x9q6aew",
+     "t": 247.0,
+     "frame": "/home/user/survey-data/nurburgring/review/kerb_evidence/porsche2025/por_t246-263.jpg"
+    },
+    {
+     "src": "mly:jp1WfQNBFE5G",
+     "t": null,
+     "frame": "/home/user/survey-data/nurburgring/review/kerb_evidence/mapillary/2023-06-24_605111415066306.jpg"
+    }
+   ],
+   "notes": "rough locator only: NS station ~11490-11565 m (onboard timing, +-40 m), not a measurement | 24h layout: seg ~steilstrecke2 (matched by NS seg station + ~4016)"
+  },
+  {
+   "layout": "nordschleife",
+   "seg": "steilstrecke3",
+   "corner": "Steilstrecke right-hander (3-6)",
+   "side": "R",
+   "where": "inside (right) from turn-in through steilstrecke3-5 to apex",
+   "style": "painted kerb (stripes); raised vs flat profile not resolvable from footage",
+   "colours": "red/white",
+   "len_m_est": 140,
+   "confidence": "high",
+   "seen_in": [
+    {
+     "src": "dm:x9q6aew",
+     "t": 251.2,
+     "frame": "/home/user/survey-data/nurburgring/review/kerb_evidence/porsche2025/por_t246-263.jpg"
+    },
+    {
+     "src": "dm:x9rgzlw",
+     "t": 297.9,
+     "frame": "/home/user/survey-data/nurburgring/review/kerb_evidence/nls2025/ver_ns_crosscheck_x1.jpg"
+    }
+   ],
+   "notes": "Outside (left) has a red/white PAINTED WALL with graffiti \"PRO STEILSTRECKE\" (vertical), not a kerb. 2023-05 Mapillary images here are off-track. | rough locator only: NS station ~11565-11705 m (onboard timing, +-40 m), not a measurement | 24h layout: seg ~steilstrecke3 (matched by NS seg station + ~4016)"
+  },
+  {
+   "layout": "nordschleife",
+   "seg": "steilstrecke5",
+   "corner": "Steilstrecke right-hander (3-6)",
+   "side": "L",
+   "where": "outside (left) at the exit",
+   "style": "long painted kerb (stripes); raised vs flat profile not resolvable from footage",
+   "colours": "red/white",
+   "len_m_est": 70,
+   "confidence": "high",
+   "seen_in": [
+    {
+     "src": "dm:x9q6aew",
+     "t": 252.2,
+     "frame": "/home/user/survey-data/nurburgring/review/kerb_evidence/porsche2025/por_t246-263.jpg"
+    },
+    {
+     "src": "dm:x9rgzlw",
+     "t": 300.4,
+     "frame": "/home/user/survey-data/nurburgring/review/kerb_evidence/nls2025/ver_ns_crosscheck_x1.jpg"
+    }
+   ],
+   "notes": "rough locator only: NS station ~11635-11705 m (onboard timing, +-40 m), not a measurement | 24h layout: seg ~steilstrecke5 (matched by NS seg station + ~4016)"
+  },
+  {
+   "layout": "nordschleife",
+   "seg": "steilstrecke9",
+   "corner": "Steilstrecke climb (left, 8/9)",
+   "side": "L",
+   "where": "left edge, inside of the left kink (in pieces)",
+   "style": "painted kerb (stripes); raised vs flat profile not resolvable from footage",
+   "colours": "red/white",
+   "len_m_est": 140,
+   "confidence": "high",
+   "seen_in": [
+    {
+     "src": "dm:x9q6aew",
+     "t": 255.4,
+     "frame": "/home/user/survey-data/nurburgring/review/kerb_evidence/porsche2025/por_t246-263.jpg"
+    },
+    {
+     "src": "mly:jp1WfQNBFE5G",
+     "t": null,
+     "frame": "/home/user/survey-data/nurburgring/review/kerb_evidence/mapillary/2023-06-24_2027508434262711.jpg"
+    },
+    {
+     "src": "dm:x9rgzlw",
+     "t": 304.9,
+     "frame": "/home/user/survey-data/nurburgring/review/kerb_evidence/nls2025/ver_ns_crosscheck_x1.jpg"
+    }
+   ],
+   "notes": "rough locator only: NS station ~11735-11875 m (onboard timing, +-40 m), not a measurement | 24h layout: seg ~steilstrecke9 (matched by NS seg station + ~4016)"
+  },
+  {
+   "layout": "nordschleife",
+   "seg": "steilstrecke9",
+   "corner": "Steilstrecke climb (left, 8/9)",
+   "side": "R",
+   "where": "outside (right) at the exit of the kink",
+   "style": "painted kerb (stripes); raised vs flat profile not resolvable from footage",
+   "colours": "red/white",
+   "len_m_est": 40,
+   "confidence": "medium",
+   "seen_in": [
+    {
+     "src": "dm:x9q6aew",
+     "t": 256.8,
+     "frame": "/home/user/survey-data/nurburgring/review/kerb_evidence/porsche2025/por_t246-263.jpg"
+    },
+    {
+     "src": "dm:x9rgzlw",
+     "t": 305.9,
+     "frame": "/home/user/survey-data/nurburgring/review/kerb_evidence/nls2025/ver_ns_crosscheck_x1.jpg"
+    }
+   ],
+   "notes": "2023 Mapillary (s~11790) shows no right kerb near; both 2025 onboards show one. | rough locator only: NS station ~11855-11895 m (onboard timing, +-40 m), not a measurement | 24h layout: seg ~steilstrecke9 (matched by NS seg station + ~4016)"
+  },
+  {
+   "layout": "nordschleife",
+   "seg": "karussell",
+   "corner": "Karussell (left)",
+   "side": "L",
+   "where": "inside (left) of the whole hairpin: the banked concrete bowl, no painted kerb",
+   "style": "concrete banked apron (bowl): from outside in - track asphalt, light concrete slabs ~3.5-4 m wide, dark asphalt strip ~1-1.5 m, white line, gutter, edging stone, grass (earlier cross-section)",
+   "colours": "grey concrete slabs, dark asphalt strip, white line; no red/white",
+   "len_m_est": null,
+   "confidence": "high",
+   "seen_in": [
+    {
+     "src": "dm:x9q6aew",
+     "t": 261.0,
+     "frame": "/home/user/survey-data/nurburgring/review/kerb_evidence/porsche2025/por_t246-263.jpg"
+    },
+    {
+     "src": "dm:x9rgzlw",
+     "t": 308.5,
+     "frame": "/home/user/survey-data/nurburgring/review/kerb_evidence/nls2025/ver_ns_crosscheck_x2.jpg"
+    },
+    {"src": "repo:HANDOFF_nurburgring.md", "t": null, "frame": null}
+   ],
+   "notes": "NOT a red/white kerb. Cross-section from HANDOFF (2018/2019 imagery) matched by 2025 onboards. Mapillary 2023 has gaps here. | rough locator only: NS station ~11990-12110 m (onboard timing, +-40 m), not a measurement | 24h layout: seg ~karussell (matched by NS seg station + ~4016)"
+  },
+  {
+   "layout": "nordschleife",
+   "seg": "hohe_acht1",
+   "corner": "Karussell exit / Hohe Acht 1 (right)",
+   "side": "R",
+   "where": "right edge from the Karussell exit along the inside of hohe_acht1",
+   "style": "painted kerb (stripes); raised vs flat profile not resolvable from footage; right after the Karussell exit concrete edging + grass pavers come first (2023)",
+   "colours": "red/white",
+   "len_m_est": 115,
+   "confidence": "high",
+   "seen_in": [
+    {
+     "src": "dm:x9q6aew",
+     "t": 265.5,
+     "frame": "/home/user/survey-data/nurburgring/review/kerb_evidence/porsche2025/por_t264-281.jpg"
+    },
+    {
+     "src": "mly:iGjSbY4nkuNo",
+     "t": null,
+     "frame": "/home/user/survey-data/nurburgring/review/kerb_evidence/mapillary/2023-06-24_279687721245155.jpg"
+    },
+    {
+     "src": "mly:a7f3wXdM59Cy",
+     "t": null,
+     "frame": "/home/user/survey-data/nurburgring/review/kerb_evidence/mapillary/2026-06-29_998369396163747.jpg"
+    }
+   ],
+   "notes": "rough locator only: NS station ~12130-12245 m (onboard timing, +-40 m), not a measurement | 24h layout: seg ~hohe_acht1 (matched by NS seg station + ~4016)"
+  },
+  {
+   "layout": "nordschleife",
+   "seg": "hohe_acht3",
+   "corner": "Hohe Acht 3 (right)",
+   "side": "R",
+   "where": "inside (right) at turn-in",
+   "style": "painted kerb (stripes); raised vs flat profile not resolvable from footage",
+   "colours": "red/white",
+   "len_m_est": 35,
+   "confidence": "high",
+   "seen_in": [
+    {
+     "src": "dm:x9q6aew",
+     "t": 271.4,
+     "frame": "/home/user/survey-data/nurburgring/review/kerb_evidence/porsche2025/por_t264-281.jpg"
+    },
+    {
+     "src": "dm:x9rgzlw",
+     "t": 319.1,
+     "frame": "/home/user/survey-data/nurburgring/review/kerb_evidence/nls2025/ver_ns_crosscheck_x2.jpg"
+    }
+   ],
+   "notes": "rough locator only: NS station ~12425-12460 m (onboard timing, +-40 m), not a measurement | 24h layout: seg ~hohe_acht3 (matched by NS seg station + ~4016)"
+  },
+  {
+   "layout": "nordschleife",
+   "seg": "hohe_acht4",
+   "corner": "Hohe Acht 4 (left)",
+   "side": "L",
+   "where": "inside (left) at turn-in",
+   "style": "painted kerb (stripes); raised vs flat profile not resolvable from footage",
+   "colours": "red/white",
+   "len_m_est": 40,
+   "confidence": "high",
+   "seen_in": [
+    {
+     "src": "dm:x9q6aew",
+     "t": 273.4,
+     "frame": "/home/user/survey-data/nurburgring/review/kerb_evidence/porsche2025/por_t264-281.jpg"
+    },
+    {
+     "src": "mly:jp1WfQNBFE5G",
+     "t": null,
+     "frame": "/home/user/survey-data/nurburgring/review/kerb_evidence/mapillary/2023-06-24_1232278987432128.jpg"
+    }
+   ],
+   "notes": "rough locator only: NS station ~12530-12570 m (onboard timing, +-40 m), not a measurement | 24h layout: seg ~hohe_acht4 (matched by NS seg station + ~4016)"
+  },
+  {
+   "layout": "nordschleife",
+   "seg": "hohe_acht5",
+   "corner": "Hohe Acht 5 (left)",
+   "side": "R",
+   "where": "outside (right) of the left-hander",
+   "style": "flat painted kerb (stripes); raised vs flat profile not resolvable from footage",
+   "colours": "red/white",
+   "len_m_est": 45,
+   "confidence": "high",
+   "seen_in": [
+    {
+     "src": "dm:x9q6aew",
+     "t": 276.0,
+     "frame": "/home/user/survey-data/nurburgring/review/kerb_evidence/porsche2025/detail_d2.jpg"
+    },
+    {
+     "src": "dm:x9rgzlw",
+     "t": 324.4,
+     "frame": "/home/user/survey-data/nurburgring/review/kerb_evidence/nls2025/ver_ns_crosscheck_x2.jpg"
+    },
+    {
+     "src": "mly:jp1WfQNBFE5G",
+     "t": null,
+     "frame": "/home/user/survey-data/nurburgring/review/kerb_evidence/mapillary/2023-06-24_649717843693193.jpg"
+    }
+   ],
+   "notes": "Seen in both 2025 onboards; June 2023 Mapillary shows only a pale green strip beyond the white line - possibly added after 2023, or not visible. | rough locator only: NS station ~12695-12740 m (onboard timing, +-40 m), not a measurement | 24h layout: seg ~hohe_acht5 (matched by NS seg station + ~4016)"
+  },
+  {
+   "layout": "nordschleife",
+   "seg": "hohe_acht6",
+   "corner": "Hohe Acht 6 (left)",
+   "side": "L",
+   "where": "inside (left) at the apex",
+   "style": "painted kerb (stripes); raised vs flat profile not resolvable from footage",
+   "colours": "red/white",
+   "len_m_est": 30,
+   "confidence": "high",
+   "seen_in": [
+    {
+     "src": "dm:x9q6aew",
+     "t": 278.4,
+     "frame": "/home/user/survey-data/nurburgring/review/kerb_evidence/porsche2025/por_t264-281.jpg"
+    },
+    {
+     "src": "mly:jp1WfQNBFE5G",
+     "t": null,
+     "frame": "/home/user/survey-data/nurburgring/review/kerb_evidence/mapillary/2023-06-24_937080764188449.jpg"
+    }
+   ],
+   "notes": "rough locator only: NS station ~12775-12805 m (onboard timing, +-40 m), not a measurement | 24h layout: seg ~hohe_acht7 (matched by NS seg station + ~4016)"
+  },
+  {
+   "layout": "nordschleife",
+   "seg": "hohe_acht7",
+   "corner": "Hohe Acht 6/7 (left->right)",
+   "side": "R",
+   "where": "right edge between hohe_acht6 exit and hohe_acht7 (outside of 6 / inside of 7)",
+   "style": "painted kerb (stripes); raised vs flat profile not resolvable from footage",
+   "colours": "red/white",
+   "len_m_est": 55,
+   "confidence": "low",
+   "seen_in": [
+    {
+     "src": "dm:x9q6aew",
+     "t": 279.5,
+     "frame": "/home/user/survey-data/nurburgring/review/kerb_evidence/porsche2025/por_t264-281.jpg"
+    },
+    {
+     "src": "mly:uTbFxRalXmdK",
+     "t": null,
+     "frame": "/home/user/survey-data/nurburgring/review/kerb_evidence/mapillary/2023-06-24_646560590715567.jpg"
+    }
+   ],
+   "notes": "2023 image shows red/white painted guardrail patches on the right, not clearly a kerb. | rough locator only: NS station ~12830-12885 m (onboard timing, +-40 m), not a measurement | 24h layout: seg ~hohe_acht8 (matched by NS seg station + ~4016)"
+  },
+  {
+   "layout": "nordschleife",
+   "seg": "hohe_acht7",
+   "corner": "Hohe Acht 7 (right)",
+   "side": "L",
+   "where": "outside (left) of the right-hander",
+   "style": "painted kerb (stripes); raised vs flat profile not resolvable from footage",
+   "colours": "red/white",
+   "len_m_est": 35,
+   "confidence": "high",
+   "seen_in": [
+    {
+     "src": "dm:x9q6aew",
+     "t": 282.3,
+     "frame": "/home/user/survey-data/nurburgring/review/kerb_evidence/porsche2025/por_t282-299.jpg"
+    },
+    {
+     "src": "mly:uTbFxRalXmdK",
+     "t": null,
+     "frame": "/home/user/survey-data/nurburgring/review/kerb_evidence/mapillary/2023-06-24_815455960012154.jpg"
+    },
+    {
+     "src": "mly:a7f3wXdM59Cy",
+     "t": null,
+     "frame": "/home/user/survey-data/nurburgring/review/kerb_evidence/mapillary/2026-06-29_1057087900090830.jpg"
+    }
+   ],
+   "notes": "May be continuous with the kerb before hohe_acht8 (next entry). | rough locator only: NS station ~12930-12965 m (onboard timing, +-40 m), not a measurement | 24h layout: seg ~hohe_acht8 (matched by NS seg station + ~4016)"
+  },
+  {
+   "layout": "nordschleife",
+   "seg": "hohe_acht8",
+   "corner": "Hohe Acht 8 (right) approach",
+   "side": "L",
+   "where": "left edge before the turn-in of hohe_acht8 (outside)",
+   "style": "long painted kerb (stripes); raised vs flat profile not resolvable from footage",
+   "colours": "red/white",
+   "len_m_est": 35,
+   "confidence": "high",
+   "seen_in": [
+    {
+     "src": "mly:uTbFxRalXmdK",
+     "t": null,
+     "frame": "/home/user/survey-data/nurburgring/review/kerb_evidence/mapillary/2023-06-24_277872331403957.jpg"
+    },
+    {
+     "src": "mly:a7f3wXdM59Cy",
+     "t": null,
+     "frame": "/home/user/survey-data/nurburgring/review/kerb_evidence/mapillary/2026-06-29_841249662198095.jpg"
+    }
+   ],
+   "notes": "Seen 2023 + 2026; in the 2025 onboard it may merge with the hohe_acht7 left kerb. | rough locator only: NS station ~12975-13010 m (onboard timing, +-40 m), not a measurement | 24h layout: seg ~hohe_acht9 (matched by NS seg station + ~4016)"
+  },
+  {
+   "layout": "nordschleife",
+   "seg": "hohe_acht8",
+   "corner": "Hohe Acht 8 (right)",
+   "side": "R",
+   "where": "inside (right) from turn-in through apex",
+   "style": "large painted kerb (stripes); raised vs flat profile not resolvable from footage",
+   "colours": "red/white",
+   "len_m_est": 90,
+   "confidence": "high",
+   "seen_in": [
+    {
+     "src": "dm:x9q6aew",
+     "t": 285.2,
+     "frame": "/home/user/survey-data/nurburgring/review/kerb_evidence/porsche2025/por_t282-299.jpg"
+    },
+    {
+     "src": "mly:uTbFxRalXmdK",
+     "t": null,
+     "frame": "/home/user/survey-data/nurburgring/review/kerb_evidence/mapillary/2023-06-24_292023039858523.jpg"
+    }
+   ],
+   "notes": "rough locator only: NS station ~13000-13090 m (onboard timing, +-40 m), not a measurement | 24h layout: seg ~hohe_acht9 (matched by NS seg station + ~4016)"
+  },
+  {
+   "layout": "nordschleife",
+   "seg": "hohe_acht8",
+   "corner": "Hohe Acht 8 (right)",
+   "side": "L",
+   "where": "outside (left) at the exit",
+   "style": "painted kerb (stripes); raised vs flat profile not resolvable from footage",
+   "colours": "red/white",
+   "len_m_est": 70,
+   "confidence": "low",
+   "seen_in": [
+    {
+     "src": "dm:x9q6aew",
+     "t": 286.5,
+     "frame": "/home/user/survey-data/nurburgring/review/kerb_evidence/porsche2025/por_t282-299.jpg"
+    }
+   ],
+   "notes": "Porsche only; 2023 image at s~13063 shows no left kerb near. | rough locator only: NS station ~13075-13145 m (onboard timing, +-40 m), not a measurement | 24h layout: seg ~hohe_acht9 (matched by NS seg station + ~4016)"
+  },
+  {
+   "layout": "nordschleife",
+   "seg": "hedwigshoehe",
+   "corner": "Hedwigshoehe (right)",
+   "side": "R",
+   "where": "inside (right) from turn-in to apex",
+   "style": "painted kerb (stripes); raised vs flat profile not resolvable from footage",
+   "colours": "red/white",
+   "len_m_est": 65,
+   "confidence": "high",
+   "seen_in": [
+    {
+     "src": "dm:x9q6aew",
+     "t": 292.0,
+     "frame": "/home/user/survey-data/nurburgring/review/kerb_evidence/porsche2025/por_t282-299.jpg"
+    },
+    {
+     "src": "mly:uTbFxRalXmdK",
+     "t": null,
+     "frame": "/home/user/survey-data/nurburgring/review/kerb_evidence/mapillary/2023-06-24_1306259116667468.jpg"
+    }
+   ],
+   "notes": "rough locator only: NS station ~13315-13380 m (onboard timing, +-40 m), not a measurement | 24h layout: seg ~hedwigshoehe (matched by NS seg station + ~4016)"
+  },
+  {
+   "layout": "nordschleife",
+   "seg": "wippermann1",
+   "corner": "Wippermann (left)",
+   "side": "L",
+   "where": "inside (left) at turn-in",
+   "style": "painted kerb (stripes); raised vs flat profile not resolvable from footage; white block at its start (2023)",
+   "colours": "red/white",
+   "len_m_est": 45,
+   "confidence": "high",
+   "seen_in": [
+    {
+     "src": "dm:x9q6aew",
+     "t": 294.7,
+     "frame": "/home/user/survey-data/nurburgring/review/kerb_evidence/porsche2025/por_t282-299.jpg"
+    },
+    {
+     "src": "mly:uTbFxRalXmdK",
+     "t": null,
+     "frame": "/home/user/survey-data/nurburgring/review/kerb_evidence/mapillary/2023-06-24_1733341610428758.jpg"
+    }
+   ],
+   "notes": "Outside of wippermann2 has a red/white painted wall (vertical). | rough locator only: NS station ~13440-13485 m (onboard timing, +-40 m), not a measurement | 24h layout: seg ~wippermann1 (matched by NS seg station + ~4016)"
+  },
+  {
+   "layout": "nordschleife",
+   "seg": "wippermann2",
+   "corner": "Wippermann (right)",
+   "side": "R",
+   "where": "inside (right) at the apex",
+   "style": "painted kerb (stripes); raised vs flat profile not resolvable from footage with a grey/white strip behind it",
+   "colours": "red/white",
+   "len_m_est": 50,
+   "confidence": "medium",
+   "seen_in": [
+    {
+     "src": "mly:uTbFxRalXmdK",
+     "t": null,
+     "frame": "/home/user/survey-data/nurburgring/review/kerb_evidence/mapillary/2023-06-24_559400223018730.jpg"
+    },
+    {
+     "src": "dm:x8zd91y",
+     "t": 368.0,
+     "frame": "/home/user/survey-data/nurburgring/review/kerb_evidence/n24_2024/n24_ns_crosscheck.jpg"
+    },
+    {
+     "src": "dm:x9q6aew",
+     "t": 298.0,
+     "frame": "/home/user/survey-data/nurburgring/review/kerb_evidence/porsche2025/detail_d2.jpg"
+    }
+   ],
+   "notes": "2023 Mapillary and 24h-2024 show it; 2025 Porsche detail did not see it. | rough locator only: NS station ~13550-13600 m (onboard timing, +-40 m), not a measurement | 24h layout: seg ~wippermann2 (matched by NS seg station + ~4016)"
+  },
+  {
+   "layout": "nordschleife",
+   "seg": "wippermann2",
+   "corner": "Wippermann (right)",
+   "side": "L",
+   "where": "outside (left) at the exit",
+   "style": "painted kerb (stripes); raised vs flat profile not resolvable from footage",
+   "colours": "red/white",
+   "len_m_est": 85,
+   "confidence": "high",
+   "seen_in": [
+    {
+     "src": "dm:x9q6aew",
+     "t": 298.0,
+     "frame": "/home/user/survey-data/nurburgring/review/kerb_evidence/porsche2025/detail_d2.jpg"
+    },
+    {
+     "src": "dm:x8zd91y",
+     "t": 368.4,
+     "frame": "/home/user/survey-data/nurburgring/review/kerb_evidence/n24_2024/n24_ns_crosscheck.jpg"
+    }
+   ],
+   "notes": "rough locator only: NS station ~13600-13685 m (onboard timing, +-40 m), not a measurement | 24h layout: seg ~wippermann2 (matched by NS seg station + ~4016)"
+  },
+  {
+   "layout": "nordschleife",
+   "seg": "eschbach1",
+   "corner": "Eschbach (right)",
+   "side": "R",
+   "where": "inside (right) from turn-in to apex",
+   "style": "painted kerb (stripes); raised vs flat profile not resolvable from footage",
+   "colours": "red/white",
+   "len_m_est": 110,
+   "confidence": "high",
+   "seen_in": [
+    {
+     "src": "dm:x9q6aew",
+     "t": 302.8,
+     "frame": "/home/user/survey-data/nurburgring/review/kerb_evidence/porsche2025/por_t300-317.jpg"
+    },
+    {
+     "src": "dm:x9rgzlw",
+     "t": 345.6,
+     "frame": "/home/user/survey-data/nurburgring/review/kerb_evidence/nls2025/ver_ns_crosscheck_x2.jpg"
+    }
+   ],
+   "notes": "rough locator only: NS station ~13745-13855 m (onboard timing, +-40 m), not a measurement | 24h layout: seg ~eschbach1 (matched by NS seg station + ~4016)"
+  },
+  {
+   "layout": "nordschleife",
+   "seg": "eschbach3",
+   "corner": "Eschbach (left, 2/3)",
+   "side": "L",
+   "where": "inside (left) from turn-in to apex",
+   "style": "painted kerb (stripes); raised vs flat profile not resolvable from footage",
+   "colours": "red/white",
+   "len_m_est": 110,
+   "confidence": "high",
+   "seen_in": [
+    {
+     "src": "dm:x9q6aew",
+     "t": 308.6,
+     "frame": "/home/user/survey-data/nurburgring/review/kerb_evidence/porsche2025/por_t300-317.jpg"
+    },
+    {
+     "src": "mly:a7f3wXdM59Cy",
+     "t": null,
+     "frame": "/home/user/survey-data/nurburgring/review/kerb_evidence/mapillary/2026-06-29_1521456336426188.jpg"
+    }
+   ],
+   "notes": "rough locator only: NS station ~13970-14080 m (onboard timing, +-40 m), not a measurement | 24h layout: seg ~eschbach3 (matched by NS seg station + ~4016)"
+  },
+  {
+   "layout": "nordschleife",
+   "seg": "bruennchen1",
+   "corner": "Bruennchen entry (right)",
+   "side": "R",
+   "where": "inside (right) at the entry",
+   "style": "painted kerb (stripes); raised vs flat profile not resolvable from footage; white block at its start (2023)",
+   "colours": "red/white",
+   "len_m_est": 55,
+   "confidence": "high",
+   "seen_in": [
+    {
+     "src": "dm:x9q6aew",
+     "t": 313.1,
+     "frame": "/home/user/survey-data/nurburgring/review/kerb_evidence/porsche2025/por_t300-317.jpg"
+    },
+    {
+     "src": "mly:uTbFxRalXmdK",
+     "t": null,
+     "frame": "/home/user/survey-data/nurburgring/review/kerb_evidence/mapillary/2023-06-24_2220106684866596.jpg"
+    }
+   ],
+   "notes": "rough locator only: NS station ~14160-14215 m (onboard timing, +-40 m), not a measurement | 24h layout: seg ~bruennchen1 (matched by NS seg station + ~4016)"
+  },
+  {
+   "layout": "nordschleife",
+   "seg": "bruennchen3",
+   "corner": "Bruennchen (right, 2/3)",
+   "side": "L",
+   "where": "outside (left) of the right-hander, spectator side",
+   "style": "painted edge kerb with a grey block-paved apron behind it",
+   "colours": "red/white kerb; grey block paving",
+   "len_m_est": 80,
+   "confidence": "high",
+   "seen_in": [
+    {
+     "src": "dm:x9q6aew",
+     "t": 315.0,
+     "frame": "/home/user/survey-data/nurburgring/review/kerb_evidence/porsche2025/detail_d2.jpg"
+    },
+    {
+     "src": "mly:uTbFxRalXmdK",
+     "t": null,
+     "frame": "/home/user/survey-data/nurburgring/review/kerb_evidence/mapillary/2023-06-24_205252698723114.jpg"
+    },
+    {
+     "src": "mly:uTbFxRalXmdK",
+     "t": null,
+     "frame": "/home/user/survey-data/nurburgring/review/kerb_evidence/mapillary/2023-06-24_161533196837140.jpg"
+    }
+   ],
+   "notes": "rough locator only: NS station ~14255-14335 m (onboard timing, +-40 m), not a measurement | 24h layout: seg ~bruennchen3 (matched by NS seg station + ~4016)"
+  },
+  {
+   "layout": "nordschleife",
+   "seg": "bruennchen4",
+   "corner": "Bruennchen (second right, 4)",
+   "side": "R",
+   "where": "inside (right) from turn-in to apex",
+   "style": "painted kerb (stripes); raised vs flat profile not resolvable from footage",
+   "colours": "red/white",
+   "len_m_est": 90,
+   "confidence": "medium",
+   "seen_in": [
+    {
+     "src": "dm:x9q6aew",
+     "t": 319.7,
+     "frame": "/home/user/survey-data/nurburgring/review/kerb_evidence/porsche2025/por_t318-335.jpg"
+    },
+    {
+     "src": "mly:uTbFxRalXmdK",
+     "t": null,
+     "frame": "/home/user/survey-data/nurburgring/review/kerb_evidence/mapillary/2023-06-24_812467206783642.jpg"
+    }
+   ],
+   "notes": "2023 view far. | rough locator only: NS station ~14385-14475 m (onboard timing, +-40 m), not a measurement | 24h layout: seg ~bruennchen4 (matched by NS seg station + ~4016)"
+  },
+  {
+   "layout": "nordschleife",
+   "seg": "bruennchen4",
+   "corner": "Bruennchen (second right, 4)",
+   "side": "L",
+   "where": "outside (left) at the exit",
+   "style": "painted kerb (stripes); raised vs flat profile not resolvable from footage; grey gravel/paved run-off beyond",
+   "colours": "red/white",
+   "len_m_est": 45,
+   "confidence": "medium",
+   "seen_in": [
+    {
+     "src": "dm:x9q6aew",
+     "t": 322.4,
+     "frame": "/home/user/survey-data/nurburgring/review/kerb_evidence/porsche2025/por_t318-335.jpg"
+    },
+    {
+     "src": "dm:x9rgzlw",
+     "t": 366.5,
+     "frame": "/home/user/survey-data/nurburgring/review/kerb_evidence/nls2025/ver_ns_crosscheck_x2.jpg"
+    }
+   ],
+   "notes": "NLS-2025 view weak. | rough locator only: NS station ~14510-14555 m (onboard timing, +-40 m), not a measurement | 24h layout: seg ~bruennchen4 (matched by NS seg station + ~4016)"
+  },
+  {
+   "layout": "nordschleife",
+   "seg": "eiskurve1",
+   "corner": "Eiskurve (left)",
+   "side": "L",
+   "where": "inside (left) from turn-in to apex (widest at the apex)",
+   "style": "painted kerb (stripes); raised vs flat profile not resolvable from footage",
+   "colours": "red/white",
+   "len_m_est": 120,
+   "confidence": "high",
+   "seen_in": [
+    {
+     "src": "dm:x9q6aew",
+     "t": 327.2,
+     "frame": "/home/user/survey-data/nurburgring/review/kerb_evidence/porsche2025/por_t318-335.jpg"
+    },
+    {
+     "src": "mly:uTbFxRalXmdK",
+     "t": null,
+     "frame": "/home/user/survey-data/nurburgring/review/kerb_evidence/mapillary/2023-06-24_280947224428450.jpg"
+    },
+    {
+     "src": "mly:X4RilpxU6BWc",
+     "t": null,
+     "frame": "/home/user/survey-data/nurburgring/review/kerb_evidence/mapillary/2026-06-29_1252949226791962.jpg"
+    }
+   ],
+   "notes": "Present before (2023) and after (2025, 2026) the 2024/25 Eiskurve-Pflanzgarten resurfacing. | rough locator only: NS station ~14645-14765 m (onboard timing, +-40 m), not a measurement | 24h layout: seg ~eiskurve1 (matched by NS seg station + ~4016)"
+  },
+  {
+   "layout": "nordschleife",
+   "seg": "pflanzgarten2",
+   "corner": "Pflanzgarten 1/2 (left)",
+   "side": "L",
+   "where": "inside (left)",
+   "style": "painted kerb (stripes); raised vs flat profile not resolvable from footage",
+   "colours": "red/white",
+   "len_m_est": 30,
+   "confidence": "high",
+   "seen_in": [
+    {
+     "src": "dm:x9q6aew",
+     "t": 334.2,
+     "frame": "/home/user/survey-data/nurburgring/review/kerb_evidence/porsche2025/por_t318-335.jpg"
+    },
+    {
+     "src": "dm:x8zd91y",
+     "t": 402.3,
+     "frame": "/home/user/survey-data/nurburgring/review/kerb_evidence/n24_2024/n24_ns_crosscheck.jpg"
+    }
+   ],
+   "notes": "rough locator only: NS station ~15005-15035 m (onboard timing, +-40 m), not a measurement | 24h layout: seg ~pflanzgarten2 (matched by NS seg station + ~4016)"
+  },
+  {
+   "layout": "nordschleife",
+   "seg": "pflanzgarten3",
+   "corner": "Pflanzgarten 3 (left)",
+   "side": "R",
+   "where": "right edge at the exit of pflanzgarten3 (outside) = inside at turn-in of pflanzgarten4",
+   "style": "painted kerb (stripes); raised vs flat profile not resolvable from footage",
+   "colours": "red/white",
+   "len_m_est": 40,
+   "confidence": "high",
+   "seen_in": [
+    {
+     "src": "dm:x9q6aew",
+     "t": 335.0,
+     "frame": "/home/user/survey-data/nurburgring/review/kerb_evidence/porsche2025/detail_d2.jpg"
+    },
+    {
+     "src": "dm:x8zd91y",
+     "t": 404.0,
+     "frame": "/home/user/survey-data/nurburgring/review/kerb_evidence/n24_2024/n24_ns_crosscheck.jpg"
+    }
+   ],
+   "notes": "rough locator only: NS station ~15065-15105 m (onboard timing, +-40 m), not a measurement | 24h layout: seg ~pflanzgarten3 (matched by NS seg station + ~4016)"
+  },
+  {
+   "layout": "nordschleife",
+   "seg": "pflanzgarten5",
+   "corner": "Pflanzgarten 4/5",
+   "side": "L",
+   "where": "left edge at the end of pflanzgarten4 / turn-in of pflanzgarten5 (inside)",
+   "style": "painted kerb (stripes); raised vs flat profile not resolvable from footage",
+   "colours": "red/white",
+   "len_m_est": 35,
+   "confidence": "high",
+   "seen_in": [
+    {
+     "src": "dm:x9q6aew",
+     "t": 337.4,
+     "frame": "/home/user/survey-data/nurburgring/review/kerb_evidence/porsche2025/por_t336-353.jpg"
+    },
+    {
+     "src": "mly:uTbFxRalXmdK",
+     "t": null,
+     "frame": "/home/user/survey-data/nurburgring/review/kerb_evidence/mapillary/2023-06-24_1292254741672255.jpg"
+    }
+   ],
+   "notes": "rough locator only: NS station ~15180-15215 m (onboard timing, +-40 m), not a measurement | 24h layout: seg ~pflanzgarten5 (matched by NS seg station + ~4016)"
+  },
+  {
+   "layout": "nordschleife",
+   "seg": "pflanzgarten6",
+   "corner": "Pflanzgarten 6 (right)",
+   "side": "R",
+   "where": "inside (right) at turn-in/apex",
+   "style": "painted kerb (stripes); raised vs flat profile not resolvable from footage",
+   "colours": "red/white",
+   "len_m_est": 65,
+   "confidence": "high",
+   "seen_in": [
+    {
+     "src": "dm:x9q6aew",
+     "t": 339.0,
+     "frame": "/home/user/survey-data/nurburgring/review/kerb_evidence/porsche2025/por_t336-353.jpg"
+    },
+    {
+     "src": "dm:x9rgzlw",
+     "t": 379.7,
+     "frame": "/home/user/survey-data/nurburgring/review/kerb_evidence/nls2025/ver_ns_crosscheck_x2.jpg"
+    },
+    {
+     "src": "mly:uTbFxRalXmdK",
+     "t": null,
+     "frame": "/home/user/survey-data/nurburgring/review/kerb_evidence/mapillary/2023-06-24_1631705003995393.jpg"
+    }
+   ],
+   "notes": "Outside (left) = red/white painted wall (vertical). Station offset: kerb appears ~30-80 m before the game segment start. | rough locator only: NS station ~15235-15300 m (onboard timing, +-40 m), not a measurement | 24h layout: seg ~pflanzgarten6 (matched by NS seg station + ~4016)"
+  },
+  {
+   "layout": "nordschleife",
+   "seg": "pflanzgarten5",
+   "corner": "Pflanzgarten 5/6",
+   "side": "L",
+   "where": "left edge before pflanzgarten6 (outside of the right)",
+   "style": "painted kerb (stripes); raised vs flat profile not resolvable from footage",
+   "colours": "red/white",
+   "len_m_est": 25,
+   "confidence": "low",
+   "seen_in": [
+    {
+     "src": "mly:uTbFxRalXmdK",
+     "t": null,
+     "frame": "/home/user/survey-data/nurburgring/review/kerb_evidence/mapillary/2023-06-24_647720230246257.jpg"
+    }
+   ],
+   "notes": "2023 Mapillary only. | rough locator only: NS station ~15235-15260 m (onboard timing, +-40 m), not a measurement | 24h layout: seg ~pflanzgarten5 (matched by NS seg station + ~4016)"
+  },
+  {
+   "layout": "nordschleife",
+   "seg": "sprunghuegel",
+   "corner": "Sprunghuegel (left)",
+   "side": "L",
+   "where": "inside (left) up to the crest",
+   "style": "painted kerb (stripes); raised vs flat profile not resolvable from footage; painted text on track",
+   "colours": "red/white",
+   "len_m_est": 90,
+   "confidence": "high",
+   "seen_in": [
+    {
+     "src": "dm:x9q6aew",
+     "t": 348.9,
+     "frame": "/home/user/survey-data/nurburgring/review/kerb_evidence/porsche2025/por_t336-353.jpg"
+    },
+    {
+     "src": "mly:uTbFxRalXmdK",
+     "t": null,
+     "frame": "/home/user/survey-data/nurburgring/review/kerb_evidence/mapillary/2023-06-24_724391159696191.jpg"
+    }
+   ],
+   "notes": "rough locator only: NS station ~15695-15785 m (onboard timing, +-40 m), not a measurement | 24h layout: seg ~sprunghuegel (matched by NS seg station + ~4016)"
+  },
+  {
+   "layout": "nordschleife",
+   "seg": "stefan_bellof_s1",
+   "corner": "Stefan-Bellof-S (right)",
+   "side": "R",
+   "where": "inside (right) from turn-in to apex",
+   "style": "painted kerb (stripes); raised vs flat profile not resolvable from footage",
+   "colours": "red/white",
+   "len_m_est": 80,
+   "confidence": "high",
+   "seen_in": [
+    {
+     "src": "dm:x9q6aew",
+     "t": 351.8,
+     "frame": "/home/user/survey-data/nurburgring/review/kerb_evidence/porsche2025/por_t336-353.jpg"
+    },
+    {
+     "src": "dm:x8zd91y",
+     "t": 418.0,
+     "frame": "/home/user/survey-data/nurburgring/review/kerb_evidence/n24_2024/n24_ns_crosscheck.jpg"
+    }
+   ],
+   "notes": "rough locator only: NS station ~15865-15945 m (onboard timing, +-40 m), not a measurement | 24h layout: seg ~stefan_bellof_s1 (matched by NS seg station + ~4016)"
+  },
+  {
+   "layout": "nordschleife",
+   "seg": "stefan_bellof_s2",
+   "corner": "Stefan-Bellof-S (left flick)",
+   "side": "R",
+   "where": "right edge at the left flick (outside)",
+   "style": "painted kerb (stripes); raised vs flat profile not resolvable from footage",
+   "colours": "red/white",
+   "len_m_est": 40,
+   "confidence": "medium",
+   "seen_in": [
+    {
+     "src": "mly:uTbFxRalXmdK",
+     "t": null,
+     "frame": "/home/user/survey-data/nurburgring/review/kerb_evidence/mapillary/2023-06-24_1041604863441758.jpg"
+    },
+    {
+     "src": "dm:x9rgzlw",
+     "t": 397.7,
+     "frame": "/home/user/survey-data/nurburgring/review/kerb_evidence/nls2025/ver_ns_crosscheck_x2.jpg"
+    },
+    {
+     "src": "dm:x9q6aew",
+     "t": 355.0,
+     "frame": "/home/user/survey-data/nurburgring/review/kerb_evidence/porsche2025/detail_d3.jpg"
+    }
+   ],
+   "notes": "Clear in June 2023; NLS-2025 shows a kerb; the 2025 Porsche detail shows only a pale grey concrete strip -> possibly changed. | rough locator only: NS station ~16080-16120 m (onboard timing, +-40 m), not a measurement | 24h layout: seg ~stefan_bellof_s2 (matched by NS seg station + ~4016)"
+  },
+  {
+   "layout": "nordschleife",
+   "seg": "stefan_bellof_s3",
+   "corner": "Stefan-Bellof-S (right)",
+   "side": "R",
+   "where": "inside (right) at the apex, short",
+   "style": "painted kerb (stripes); raised vs flat profile not resolvable from footage; graffiti painted on it",
+   "colours": "red/white",
+   "len_m_est": 20,
+   "confidence": "medium",
+   "seen_in": [
+    {
+     "src": "mly:uTbFxRalXmdK",
+     "t": null,
+     "frame": "/home/user/survey-data/nurburgring/review/kerb_evidence/mapillary/2023-06-24_218413891061289.jpg"
+    }
+   ],
+   "notes": "2023 Mapillary only (2025 onboard in sun glare). | rough locator only: NS station ~16150-16170 m (onboard timing, +-40 m), not a measurement | 24h layout: seg ~stefan_bellof_s3 (matched by NS seg station + ~4016)"
+  },
+  {
+   "layout": "nordschleife",
+   "seg": "schwalbenschwanz2",
+   "corner": "Schwalbenschwanz (right)",
+   "side": "R",
+   "where": "inside (right)",
+   "style": "painted kerb (stripes); raised vs flat profile not resolvable from footage",
+   "colours": "red/white",
+   "len_m_est": 60,
+   "confidence": "medium",
+   "seen_in": [
+    {
+     "src": "dm:x9q6aew",
+     "t": 362.0,
+     "frame": "/home/user/survey-data/nurburgring/review/kerb_evidence/porsche2025/por_t354-371.jpg"
+    },
+    {
+     "src": "mly:uTbFxRalXmdK",
+     "t": null,
+     "frame": "/home/user/survey-data/nurburgring/review/kerb_evidence/mapillary/2023-06-24_278142341415512.jpg"
+    }
+   ],
+   "notes": "2023 view weak; Porsche in sun glare. | rough locator only: NS station ~16465-16525 m (onboard timing, +-40 m), not a measurement | 24h layout: seg ~schwalbenschwanz2 (matched by NS seg station + ~4016)"
+  },
+  {
+   "layout": "nordschleife",
+   "seg": "schwalbenschwanz7",
+   "corner": "Schwalbenschwanz (left)",
+   "side": "L",
+   "where": "inside (left) through schwalbenschwanz7-9",
+   "style": "painted kerb (stripes); raised vs flat profile not resolvable from footage",
+   "colours": "red/white",
+   "len_m_est": 80,
+   "confidence": "high",
+   "seen_in": [
+    {
+     "src": "dm:x9q6aew",
+     "t": 367.3,
+     "frame": "/home/user/survey-data/nurburgring/review/kerb_evidence/porsche2025/por_t354-371.jpg"
+    },
+    {
+     "src": "mly:uTbFxRalXmdK",
+     "t": null,
+     "frame": "/home/user/survey-data/nurburgring/review/kerb_evidence/mapillary/2023-06-24_262485676460839.jpg"
+    }
+   ],
+   "notes": "rough locator only: NS station ~16660-16740 m (onboard timing, +-40 m), not a measurement | 24h layout: seg ~schwalbenschwanz7 (matched by NS seg station + ~4016)"
+  },
+  {
+   "layout": "nordschleife",
+   "seg": "schwalbenschwanz9",
+   "corner": "Schwalbenschwanz (left)",
+   "side": "R",
+   "where": "outside (right) at the exit",
+   "style": "painted kerb (stripes); raised vs flat profile not resolvable from footage",
+   "colours": "red/white",
+   "len_m_est": 70,
+   "confidence": "medium",
+   "seen_in": [
+    {
+     "src": "dm:x9q6aew",
+     "t": 369.9,
+     "frame": "/home/user/survey-data/nurburgring/review/kerb_evidence/porsche2025/por_t354-371.jpg"
+    },
+    {
+     "src": "mly:uTbFxRalXmdK",
+     "t": null,
+     "frame": "/home/user/survey-data/nurburgring/review/kerb_evidence/mapillary/2023-06-24_963956954859278.jpg"
+    }
+   ],
+   "notes": "2023 view weak. | rough locator only: NS station ~16775-16845 m (onboard timing, +-40 m), not a measurement | 24h layout: seg ~schwalbenschwanz9 (matched by NS seg station + ~4016)"
+  },
+  {
+   "layout": "nordschleife",
+   "seg": "mini_karussell1",
+   "corner": "Kleines Karussell / Mini-Karussell (left)",
+   "side": "L",
+   "where": "inside (left) at the edge of the concrete banking, entry to apex",
+   "style": "painted kerb, then white line, dark asphalt strip and concrete banking inside it",
+   "colours": "red/white kerb; grey concrete banking",
+   "len_m_est": 100,
+   "confidence": "high",
+   "seen_in": [
+    {
+     "src": "dm:x9q6aew",
+     "t": 373.0,
+     "frame": "/home/user/survey-data/nurburgring/review/kerb_evidence/porsche2025/por_t372-389.jpg"
+    },
+    {
+     "src": "mly:5fhJNu6rZbSR",
+     "t": null,
+     "frame": "/home/user/survey-data/nurburgring/review/kerb_evidence/mapillary/2026-06-29_1044620568250496.jpg"
+    },
+    {"src": "repo:HANDOFF_nurburgring.md", "t": null, "frame": null}
+   ],
+   "notes": "Onboard stations put it ~50-80 m before the game segment start (timing error); the concrete banking is the inside of mini_karussell1. | rough locator only: NS station ~16865-16965 m (onboard timing, +-40 m), not a measurement | 24h layout: seg ~mini_karussell1 (matched by NS seg station + ~4016)"
+  },
+  {
+   "layout": "nordschleife",
+   "seg": "mini_karussell2",
+   "corner": "Mini-Karussell exit (left)",
+   "side": "L",
+   "where": "inside (left), long, possibly in pieces",
+   "style": "painted kerb (stripes); raised vs flat profile not resolvable from footage",
+   "colours": "red/white",
+   "len_m_est": 220,
+   "confidence": "high",
+   "seen_in": [
+    {
+     "src": "dm:x9q6aew",
+     "t": 378.4,
+     "frame": "/home/user/survey-data/nurburgring/review/kerb_evidence/porsche2025/por_t372-389.jpg"
+    },
+    {
+     "src": "mly:vUV3udMgyf7D",
+     "t": null,
+     "frame": "/home/user/survey-data/nurburgring/review/kerb_evidence/mapillary/2023-06-24_1985870335081265.jpg"
+    }
+   ],
+   "notes": "rough locator only: NS station ~17025-17245 m (onboard timing, +-40 m), not a measurement | 24h layout: seg ~mini_karussell2 (matched by NS seg station + ~4016)"
+  },
+  {
+   "layout": "nordschleife",
+   "seg": "galgenkopf1",
+   "corner": "Galgenkopf (first right)",
+   "side": "R",
+   "where": "inside (right) at the apex",
+   "style": "painted kerb (stripes); raised vs flat profile not resolvable from footage",
+   "colours": "red/white",
+   "len_m_est": 120,
+   "confidence": "high",
+   "seen_in": [
+    {
+     "src": "dm:x9q6aew",
+     "t": 382.7,
+     "frame": "/home/user/survey-data/nurburgring/review/kerb_evidence/porsche2025/por_t372-389.jpg"
+    },
+    {
+     "src": "dm:x9rgzlw",
+     "t": 420.5,
+     "frame": "/home/user/survey-data/nurburgring/review/kerb_evidence/nls2025/ver_ns_crosscheck_x2.jpg"
+    },
+    {
+     "src": "mly:vUV3udMgyf7D",
+     "t": null,
+     "frame": "/home/user/survey-data/nurburgring/review/kerb_evidence/mapillary/2023-06-24_811405677115615.jpg"
+    }
+   ],
+   "notes": "Both 2025 onboards show it; 2023 Mapillary shows no right kerb at s~17280-17330, so it may only cover the apex part. | rough locator only: NS station ~17265-17385 m (onboard timing, +-40 m), not a measurement | 24h layout: seg ~galgenkopf1 (matched by NS seg station + ~4016)"
+  },
+  {
+   "layout": "nordschleife",
+   "seg": "galgenkopf3",
+   "corner": "Galgenkopf (long right)",
+   "side": "R",
+   "where": "inside (right) at the apex",
+   "style": "painted kerb (stripes); raised vs flat profile not resolvable from footage",
+   "colours": "red/white",
+   "len_m_est": 90,
+   "confidence": "medium",
+   "seen_in": [
+    {
+     "src": "dm:x9q6aew",
+     "t": 388.0,
+     "frame": "/home/user/survey-data/nurburgring/review/kerb_evidence/porsche2025/por_t372-389.jpg"
+    },
+    {
+     "src": "mly:vUV3udMgyf7D",
+     "t": null,
+     "frame": "/home/user/survey-data/nurburgring/review/kerb_evidence/mapillary/2023-06-24_220140977577036.jpg"
+    },
+    {
+     "src": "dm:x9rgzlw",
+     "t": 424.4,
+     "frame": "/home/user/survey-data/nurburgring/review/kerb_evidence/nls2025/ver_ns_crosscheck_x2.jpg"
+    }
+   ],
+   "notes": "2023 and NLS-2025 views weak. | rough locator only: NS station ~17525-17615 m (onboard timing, +-40 m), not a measurement | 24h layout: seg ~galgenkopf3 (matched by NS seg station + ~4016)"
+  },
+  {
+   "layout": "nordschleife",
+   "seg": "antoniusbuche",
+   "corner": "Antoniusbuche (left)",
+   "side": "L",
+   "where": "inside (left) under/after the bridge",
+   "style": "painted kerb (stripes); raised vs flat profile not resolvable from footage",
+   "colours": "red/white",
+   "len_m_est": 125,
+   "confidence": "high",
+   "seen_in": [
+    {
+     "src": "dm:x9q6aew",
+     "t": 417.7,
+     "frame": "/home/user/survey-data/nurburgring/review/kerb_evidence/porsche2025/por_t408-425.jpg"
+    },
+    {
+     "src": "mly:vUV3udMgyf7D",
+     "t": null,
+     "frame": "/home/user/survey-data/nurburgring/review/kerb_evidence/mapillary/2023-06-24_1182585459102171.jpg"
+    },
+    {
+     "src": "mly:LIMwQna6zr1f",
+     "t": null,
+     "frame": "/home/user/survey-data/nurburgring/review/kerb_evidence/mapillary/2026-06-29_1319836087017437.jpg"
+    }
+   ],
+   "notes": "rough locator only: NS station ~19800-19925 m (onboard timing, +-40 m), not a measurement | 24h layout: seg ~antoniusbuche (matched by NS seg station + ~4016)"
+  },
+  {
+   "layout": "nordschleife",
+   "seg": "tiergarten",
+   "corner": "Tiergarten (left)",
+   "side": "L",
+   "where": "inside (left)",
+   "style": "painted kerb (stripes); raised vs flat profile not resolvable from footage",
+   "colours": "red/white",
+   "len_m_est": 100,
+   "confidence": "high",
+   "seen_in": [
+    {
+     "src": "dm:x9q6aew",
+     "t": 421.7,
+     "frame": "/home/user/survey-data/nurburgring/review/kerb_evidence/porsche2025/por_t408-425.jpg"
+    },
+    {
+     "src": "mly:vUV3udMgyf7D",
+     "t": null,
+     "frame": "/home/user/survey-data/nurburgring/review/kerb_evidence/mapillary/2023-06-24_744767224325561.jpg"
+    }
+   ],
+   "notes": "rough locator only: NS station ~20155-20255 m (onboard timing, +-40 m), not a measurement | 24h layout: seg ~tiergarten (matched by NS seg station + ~4016)"
+  },
+  {
+   "layout": "nordschleife",
+   "seg": "hohenrain1",
+   "corner": "Hohenrain (right)",
+   "side": "R",
+   "where": "inside (right) at turn-in",
+   "style": "painted kerb (stripes); raised vs flat profile not resolvable from footage",
+   "colours": "red/white",
+   "len_m_est": 30,
+   "confidence": "high",
+   "seen_in": [
+    {
+     "src": "dm:x9q6aew",
+     "t": 423.3,
+     "frame": "/home/user/survey-data/nurburgring/review/kerb_evidence/porsche2025/por_t408-425.jpg"
+    },
+    {
+     "src": "mly:3ZMWYczl0XhK",
+     "t": null,
+     "frame": "/home/user/survey-data/nurburgring/review/kerb_evidence/mapillary/2023-06-24_573244365006954.jpg"
+    },
+    {
+     "src": "dm:x8zd91y",
+     "t": 486.0,
+     "frame": "/home/user/survey-data/nurburgring/review/kerb_evidence/n24_2024/n24_t486-503.jpg"
+    }
+   ],
+   "notes": "rough locator only: NS station ~20295-20325 m (onboard timing, +-40 m), not a measurement | 24h layout: seg ~hohenrain1 (matched by NS seg station + ~4016)"
+  },
+  {
+   "layout": "nordschleife",
+   "seg": "hohenrain3",
+   "corner": "Hohenrain chicane (right)",
+   "side": "R",
+   "where": "inside (right) at the apex",
+   "style": "painted kerb (stripes); raised vs flat profile not resolvable from footage with a light strip behind it",
+   "colours": "red/white",
+   "len_m_est": 35,
+   "confidence": "high",
+   "seen_in": [
+    {
+     "src": "mly:3ZMWYczl0XhK",
+     "t": null,
+     "frame": "/home/user/survey-data/nurburgring/review/kerb_evidence/mapillary/2023-06-24_656307729690324.jpg"
+    },
+    {
+     "src": "mly:LIMwQna6zr1f",
+     "t": null,
+     "frame": "/home/user/survey-data/nurburgring/review/kerb_evidence/mapillary/2026-06-29_1249111001611529.jpg"
+    },
+    {
+     "src": "dm:x8zd91y",
+     "t": 490.5,
+     "frame": "/home/user/survey-data/nurburgring/review/kerb_evidence/n24_2024/n24_t486-503.jpg"
+    }
+   ],
+   "notes": "Not seen in the 2025 Porsche onboard. | rough locator only: NS station ~20595-20630 m (onboard timing, +-40 m), not a measurement | 24h layout: seg ~hohenrain3 (matched by NS seg station + ~4016)"
+  },
+  {
+   "layout": "nordschleife",
+   "seg": "hohenrain4",
+   "corner": "Hohenrain chicane (left)",
+   "side": "L",
+   "where": "inside (left) at the apex",
+   "style": "painted kerb (stripes); raised vs flat profile not resolvable from footage (faded in 2025)",
+   "colours": "red/white",
+   "len_m_est": 65,
+   "confidence": "high",
+   "seen_in": [
+    {
+     "src": "dm:x9q6aew",
+     "t": 430.7,
+     "frame": "/home/user/survey-data/nurburgring/review/kerb_evidence/porsche2025/detail_d3.jpg"
+    },
+    {
+     "src": "mly:3ZMWYczl0XhK",
+     "t": null,
+     "frame": "/home/user/survey-data/nurburgring/review/kerb_evidence/mapillary/2023-06-24_1018611929059132.jpg"
+    },
+    {
+     "src": "mly:LIMwQna6zr1f",
+     "t": null,
+     "frame": "/home/user/survey-data/nurburgring/review/kerb_evidence/mapillary/2026-06-29_1759861798505778.jpg"
+    },
+    {
+     "src": "dm:x8zd91y",
+     "t": 492.5,
+     "frame": "/home/user/survey-data/nurburgring/review/kerb_evidence/n24_2024/n24_t486-503.jpg"
+    }
+   ],
+   "notes": "On the 24h layout the route leaves here via hohenrain5/6 to the GP circuit. | rough locator only: NS station ~20650-20715 m (onboard timing, +-40 m), not a measurement | 24h layout: seg ~hohenrain4 (matched by NS seg station + ~4016)"
+  },
+  {
+   "layout": "gp",
+   "seg": "nuerburgring_sprintstrecke16",
+   "corner": "GP start/finish straight entry (from the NS link)",
+   "side": "L",
+   "where": "left edge at the start of the GP straight where the link from the Nordschleife joins",
+   "style": "flat painted kerb (stripes); raised vs flat profile not resolvable from footage",
+   "colours": "red/white",
+   "len_m_est": 60,
+   "confidence": "medium",
+   "seen_in": [
+    {
+     "src": "dm:x8zd91y",
+     "t": 498.5,
+     "frame": "/home/user/survey-data/nurburgring/review/kerb_evidence/n24_2024/n24_t486-503.jpg"
+    },
+    {"src": "dm:x8zd91y", "t": 1.0, "frame": null}
+   ],
+   "notes": "Same 24h-2024 video on two laps (one source). Painted wall follows on the left. | rough locator only: 24h-layout station ~24900-24960 m (onboard timing, +-40 m), not a measurement"
+  },
+  {
+   "layout": "gp",
+   "seg": "anbindung_zum_gp_kurs",
+   "corner": "Link from Hohenrain to the GP circuit",
+   "side": "L",
+   "where": "left edge from hohenrain5/6 into anbindung_zum_gp_kurs",
+   "style": "painted kerb (stripes); raised vs flat profile not resolvable from footage",
+   "colours": "red/white",
+   "len_m_est": 80,
+   "confidence": "medium",
+   "seen_in": [
+    {
+     "src": "dm:x8zd91y",
+     "t": 494.5,
+     "frame": "/home/user/survey-data/nurburgring/review/kerb_evidence/n24_2024/n24_t486-503.jpg"
+    }
+   ],
+   "notes": "Then a red/white painted wall (vertical) on the left. | rough locator only: 24h-layout station ~24720-24800 m (onboard timing, +-40 m), not a measurement"
+  },
+  {
+   "layout": "gp",
+   "seg": "nuerburgring_sprintstrecke2",
+   "corner": "T1 (Haug-Haken / Yokohama-S, right hairpin)",
+   "side": "L",
+   "where": "outside (left) at turn-in, then the outside of the hairpin",
+   "style": "flat painted kerb at turn-in, followed outside by GREEN-painted asphalt run-off and light paved run-off",
+   "colours": "red/white kerb; green-painted asphalt",
+   "len_m_est": 70,
+   "confidence": "high",
+   "seen_in": [
+    {
+     "src": "dm:x8zd91y",
+     "t": 13.5,
+     "frame": "/home/user/survey-data/nurburgring/review/kerb_evidence/n24_2024/n24_t012-029.jpg"
+    },
+    {
+     "src": "dm:x8l2n1z",
+     "t": 30.0,
+     "frame": "/home/user/survey-data/nurburgring/review/kerb_evidence/e23_2023/e23_from_t026.jpg"
+    },
+    {
+     "src": "dm:x9rgzlw",
+     "t": 10.5,
+     "frame": "/home/user/survey-data/nurburgring/review/kerb_evidence/nls2025/ver_from_t009.jpg"
+    },
+    {
+     "src": "mly:x7E2c80vYTiK",
+     "t": null,
+     "frame": "/home/user/survey-data/nurburgring/review/kerb_evidence/mapillary/2023-06-24_264369559529603.jpg"
+    }
+   ],
+   "notes": "rough locator only: 24h-layout station ~330-400 m (onboard timing, +-40 m), not a measurement"
+  },
+  {
+   "layout": "gp",
+   "seg": "nuerburgring_sprintstrecke2",
+   "corner": "T1 (Haug-Haken / Yokohama-S, right hairpin)",
+   "side": "R",
+   "where": "inside (right) at the apex",
+   "style": "painted kerb (stripes); raised vs flat profile not resolvable from footage; a red/white striped marker post stands just inside the apex",
+   "colours": "red/white",
+   "len_m_est": 30,
+   "confidence": "medium",
+   "seen_in": [
+    {
+     "src": "dm:x8l2n1z",
+     "t": 32.0,
+     "frame": "/home/user/survey-data/nurburgring/review/kerb_evidence/gp_detail/gp_ngk_t1_variante_detail.jpg"
+    },
+    {
+     "src": "mly:x7E2c80vYTiK",
+     "t": null,
+     "frame": "/home/user/survey-data/nurburgring/review/kerb_evidence/mapillary/2023-06-24_220300347596574.jpg"
+    }
+   ],
+   "notes": "Clear only in the 2023 24h onboard; other onboards do not show the apex clearly. | rough locator only: 24h-layout station ~385-415 m (onboard timing, +-40 m), not a measurement"
+  },
+  {
+   "layout": "gp",
+   "seg": "variante_24h_rennen1",
+   "corner": "Variante 24h (left, bypasses the Mercedes-Arena)",
+   "side": "L",
+   "where": "inside (left) at the apex of the Variante",
+   "style": "large red/white element with DIAGONAL (chevron) stripes on green-painted asphalt; looks tall/blocky in both onboards - may be a raised kerb or a painted block/bollard rather than a flat kerb (check)",
+   "colours": "red/white diagonal stripes; green paint",
+   "len_m_est": 60,
+   "confidence": "high",
+   "seen_in": [
+    {
+     "src": "dm:x8zd91y",
+     "t": 18.0,
+     "frame": "/home/user/survey-data/nurburgring/review/kerb_evidence/gp_detail/gp_ngk_t1_variante_detail.jpg"
+    },
+    {
+     "src": "dm:x8l2n1z",
+     "t": 35.0,
+     "frame": "/home/user/survey-data/nurburgring/review/kerb_evidence/gp_detail/gp_ngk_t1_variante_detail.jpg"
+    },
+    {
+     "src": "dm:x8zd91y",
+     "t": 18.0,
+     "frame": "/home/user/survey-data/nurburgring/review/kerb_evidence/n24_2024/n24_t012-029.jpg"
+    },
+    {
+     "src": "dm:x8l2n1z",
+     "t": 35.0,
+     "frame": "/home/user/survey-data/nurburgring/review/kerb_evidence/e23_2023/e23_from_t026.jpg"
+    }
+   ],
+   "notes": "Wide paved area follows (24h-2024 t19-21, 2023 t36-37). | rough locator only: 24h-layout station ~440-500 m (onboard timing, +-40 m), not a measurement"
+  },
+  {
+   "layout": "gp",
+   "seg": "variante_24h_rennen3",
+   "corner": "Variante 24h exit",
+   "side": "R",
+   "where": "outside (right) at the exit",
+   "style": "painted kerb (stripes); raised vs flat profile not resolvable from footage",
+   "colours": "red/white",
+   "len_m_est": 60,
+   "confidence": "high",
+   "seen_in": [
+    {
+     "src": "dm:x8zd91y",
+     "t": 22.5,
+     "frame": "/home/user/survey-data/nurburgring/review/kerb_evidence/n24_2024/n24_t012-029.jpg"
+    },
+    {
+     "src": "dm:x8l2n1z",
+     "t": 38.0,
+     "frame": "/home/user/survey-data/nurburgring/review/kerb_evidence/e23_2023/e23_from_t026.jpg"
+    }
+   ],
+   "notes": "rough locator only: 24h-layout station ~500-560 m (onboard timing, +-40 m), not a measurement"
+  },
+  {
+   "layout": "gp",
+   "seg": "nuerburgring_sprintstrecke3",
+   "corner": "Kink after the Variante (RAVENOL gantry)",
+   "side": "R",
+   "where": "right edge at the kink",
+   "style": "painted kerb (stripes); raised vs flat profile not resolvable from footage with a white strip behind it",
+   "colours": "red/white",
+   "len_m_est": 35,
+   "confidence": "high",
+   "seen_in": [
+    {
+     "src": "dm:x8zd91y",
+     "t": 24.0,
+     "frame": "/home/user/survey-data/nurburgring/review/kerb_evidence/n24_2024/n24_t012-029.jpg"
+    },
+    {
+     "src": "dm:x8l2n1z",
+     "t": 39.0,
+     "frame": "/home/user/survey-data/nurburgring/review/kerb_evidence/e23_2023/e23_from_t026.jpg"
+    },
+    {
+     "src": "mly:6w5zk9VB7nlQ",
+     "t": null,
+     "frame": "/home/user/survey-data/nurburgring/review/kerb_evidence/mapillary/2023-06-24_527018369517479.jpg"
+    }
+   ],
+   "notes": "rough locator only: 24h-layout station ~545-580 m (onboard timing, +-40 m), not a measurement"
+  },
+  {
+   "layout": "gp",
+   "seg": "anbindung_zur_muellenbachschleife",
+   "corner": "Valvoline-Kurve / link to Muellenbachschleife (left)",
+   "side": "L",
+   "where": "inside (left) from entry through apex to exit",
+   "style": "painted kerb (stripes); raised vs flat profile not resolvable from footage",
+   "colours": "red/white",
+   "len_m_est": 100,
+   "confidence": "high",
+   "seen_in": [
+    {
+     "src": "dm:x8zd91y",
+     "t": 31.0,
+     "frame": "/home/user/survey-data/nurburgring/review/kerb_evidence/n24_2024/n24_t030-047.jpg"
+    },
+    {
+     "src": "dm:x8l2n1z",
+     "t": 47.0,
+     "frame": "/home/user/survey-data/nurburgring/review/kerb_evidence/e23_2023/e23_from_t026.jpg"
+    }
+   ],
+   "notes": "2023 Mapillary image at s~866 shows nothing near (too early). | rough locator only: 24h-layout station ~880-980 m (onboard timing, +-40 m), not a measurement"
+  },
+  {
+   "layout": "gp",
+   "seg": "anbindung_zur_muellenbachschleife",
+   "corner": "Valvoline-Kurve / link to Muellenbachschleife (left)",
+   "side": "R",
+   "where": "outside (right) at the exit",
+   "style": "painted kerb (stripes); raised vs flat profile not resolvable from footage",
+   "colours": "red/white",
+   "len_m_est": 30,
+   "confidence": "medium",
+   "seen_in": [
+    {
+     "src": "dm:x8zd91y",
+     "t": 33.0,
+     "frame": "/home/user/survey-data/nurburgring/review/kerb_evidence/n24_2024/n24_t030-047.jpg"
+    }
+   ],
+   "notes": "rough locator only: 24h-layout station ~960-990 m (onboard timing, +-40 m), not a measurement"
+  },
+  {
+   "layout": "gp",
+   "seg": "ford_kurve1",
+   "corner": "Ford-Kurve (right)",
+   "side": "R",
+   "where": "inside (right) from turn-in to apex",
+   "style": "painted kerb (stripes); raised vs flat profile not resolvable from footage",
+   "colours": "red/white",
+   "len_m_est": 85,
+   "confidence": "high",
+   "seen_in": [
+    {
+     "src": "dm:x8zd91y",
+     "t": 35.0,
+     "frame": "/home/user/survey-data/nurburgring/review/kerb_evidence/n24_2024/n24_t030-047.jpg"
+    },
+    {
+     "src": "dm:x8l2n1z",
+     "t": 50.5,
+     "frame": "/home/user/survey-data/nurburgring/review/kerb_evidence/e23_2023/e23_from_t026.jpg"
+    },
+    {
+     "src": "mly:x7E2c80vYTiK",
+     "t": null,
+     "frame": "/home/user/survey-data/nurburgring/review/kerb_evidence/mapillary/2023-06-24_785106943318894.jpg"
+    }
+   ],
+   "notes": "rough locator only: 24h-layout station ~1046-1130 m (onboard timing, +-40 m), not a measurement"
+  },
+  {
+   "layout": "gp",
+   "seg": "ford_kurve1",
+   "corner": "Ford-Kurve (right)",
+   "side": "L",
+   "where": "outside (left) mid-corner to exit: track-edge kerb, beige gravel trap beyond, and an outer red/white kerb at the gravel edge; at the exit a GREEN-painted strip between kerb and gravel",
+   "style": "painted kerb (stripes); raised vs flat profile not resolvable from footage",
+   "colours": "red/white kerbs; green paint; beige gravel",
+   "len_m_est": 90,
+   "confidence": "high",
+   "seen_in": [
+    {
+     "src": "dm:x8zd91y",
+     "t": 36.0,
+     "frame": "/home/user/survey-data/nurburgring/review/kerb_evidence/n24_2024/n24_t030-047.jpg"
+    },
+    {
+     "src": "dm:x8zd91y",
+     "t": 38.0,
+     "frame": "/home/user/survey-data/nurburgring/review/kerb_evidence/n24_2024/n24_t030-047.jpg"
+    },
+    {
+     "src": "dm:x8l2n1z",
+     "t": 51.0,
+     "frame": "/home/user/survey-data/nurburgring/review/kerb_evidence/e23_2023/e23_from_t026.jpg"
+    },
+    {
+     "src": "dm:x8l2n1z",
+     "t": 54.0,
+     "frame": "/home/user/survey-data/nurburgring/review/kerb_evidence/e23_2023/e23_from_t053.jpg"
+    },
+    {
+     "src": "mly:x7E2c80vYTiK",
+     "t": null,
+     "frame": "/home/user/survey-data/nurburgring/review/kerb_evidence/mapillary/2023-06-24_785106943318894.jpg"
+    }
+   ],
+   "notes": "rough locator only: 24h-layout station ~1080-1170 m (onboard timing, +-40 m), not a measurement"
+  },
+  {
+   "layout": "gp",
+   "seg": "goodyear_kehre",
+   "corner": "Goodyear-Kehre (ex Dunlop-Kehre, right hairpin)",
+   "side": "R",
+   "where": "inside (right) around the apex",
+   "style": "thick painted kerb, looks raised; beige area beyond on the inside",
+   "colours": "red/white",
+   "len_m_est": 120,
+   "confidence": "high",
+   "seen_in": [
+    {
+     "src": "dm:x8zd91y",
+     "t": 49.5,
+     "frame": "/home/user/survey-data/nurburgring/review/kerb_evidence/n24_2024/n24_t048-065.jpg"
+    },
+    {
+     "src": "dm:x8l2n1z",
+     "t": 64.0,
+     "frame": "/home/user/survey-data/nurburgring/review/kerb_evidence/e23_2023/e23_from_t053.jpg"
+    }
+   ],
+   "notes": "rough locator only: 24h-layout station ~1640-1760 m (onboard timing, +-40 m), not a measurement"
+  },
+  {
+   "layout": "gp",
+   "seg": "goodyear_kehre",
+   "corner": "Goodyear-Kehre (ex Dunlop-Kehre, right hairpin)",
+   "side": "L",
+   "where": "outside (left) along the outer edge and at the exit",
+   "style": "painted kerb with GREEN-painted run-off strip, beige gravel beyond, outer red/white barrier/kerb",
+   "colours": "red/white kerb; green paint; beige gravel",
+   "len_m_est": 120,
+   "confidence": "high",
+   "seen_in": [
+    {
+     "src": "dm:x8zd91y",
+     "t": 51.0,
+     "frame": "/home/user/survey-data/nurburgring/review/kerb_evidence/n24_2024/n24_t048-065.jpg"
+    },
+    {
+     "src": "dm:x8zd91y",
+     "t": 52.5,
+     "frame": "/home/user/survey-data/nurburgring/review/kerb_evidence/n24_2024/n24_t048-065.jpg"
+    },
+    {
+     "src": "dm:x8l2n1z",
+     "t": 64.0,
+     "frame": "/home/user/survey-data/nurburgring/review/kerb_evidence/e23_2023/e23_from_t053.jpg"
+    },
+    {
+     "src": "dm:x8l2n1z",
+     "t": 68.0,
+     "frame": "/home/user/survey-data/nurburgring/review/kerb_evidence/e23_2023/e23_from_t053.jpg"
+    }
+   ],
+   "notes": "rough locator only: 24h-layout station ~1680-1800 m (onboard timing, +-40 m), not a measurement"
+  },
+  {
+   "layout": "gp",
+   "seg": "michael_schumacher_s1",
+   "corner": "Michael-Schumacher-S (left)",
+   "side": "R",
+   "where": "right edge at the start of S1 (outside)",
+   "style": "painted kerb (stripes); raised vs flat profile not resolvable from footage with a white strip",
+   "colours": "red/white",
+   "len_m_est": 40,
+   "confidence": "low",
+   "seen_in": [
+    {
+     "src": "mly:nmlcOXMjxRqY",
+     "t": null,
+     "frame": "/home/user/survey-data/nurburgring/review/kerb_evidence/mapillary/2023-06-24_1220061362027909.jpg"
+    }
+   ],
+   "notes": "Single 2023 Mapillary image; position relative to S1 uncertain. | rough locator only: 24h-layout station ~2020-2060 m (onboard timing, +-40 m), not a measurement"
+  },
+  {
+   "layout": "gp",
+   "seg": "michael_schumacher_s2",
+   "corner": "Michael-Schumacher-S (right)",
+   "side": "R",
+   "where": "inside (right) at the apex",
+   "style": "painted kerb (stripes); raised vs flat profile not resolvable from footage",
+   "colours": "red/white",
+   "len_m_est": 65,
+   "confidence": "high",
+   "seen_in": [
+    {
+     "src": "dm:x8zd91y",
+     "t": 57.0,
+     "frame": "/home/user/survey-data/nurburgring/review/kerb_evidence/n24_2024/n24_t048-065.jpg"
+    },
+    {
+     "src": "dm:x8l2n1z",
+     "t": 73.5,
+     "frame": "/home/user/survey-data/nurburgring/review/kerb_evidence/e23_2023/e23_from_t053.jpg"
+    }
+   ],
+   "notes": "rough locator only: 24h-layout station ~2175-2240 m (onboard timing, +-40 m), not a measurement"
+  },
+  {
+   "layout": "gp",
+   "seg": "michael_schumacher_s2",
+   "corner": "Michael-Schumacher-S (right)",
+   "side": "L",
+   "where": "outside (left) at the exit",
+   "style": "painted kerb, then GREEN-painted strip and gravel beyond",
+   "colours": "red/white kerb; green paint; beige gravel",
+   "len_m_est": 80,
+   "confidence": "high",
+   "seen_in": [
+    {
+     "src": "dm:x8zd91y",
+     "t": 59.5,
+     "frame": "/home/user/survey-data/nurburgring/review/kerb_evidence/n24_2024/n24_t048-065.jpg"
+    },
+    {
+     "src": "dm:x8l2n1z",
+     "t": 76.0,
+     "frame": "/home/user/survey-data/nurburgring/review/kerb_evidence/e23_2023/e23_from_t053.jpg"
+    },
+    {
+     "src": "mly:6w5zk9VB7nlQ",
+     "t": null,
+     "frame": "/home/user/survey-data/nurburgring/review/kerb_evidence/mapillary/2023-06-24_642776887894399.jpg"
+    }
+   ],
+   "notes": "rough locator only: 24h-layout station ~2200-2280 m (onboard timing, +-40 m), not a measurement"
+  },
+  {
+   "layout": "gp",
+   "seg": "nuerburgring_sprintstrecke8",
+   "corner": "Rejoin with the Sprint short-cut (before T10)",
+   "side": "L",
+   "where": "left edge where the Sprint short-cut joins (junction mouth)",
+   "style": "painted kerb (stripes); raised vs flat profile not resolvable from footage with green paint",
+   "colours": "red/white kerb; green paint",
+   "len_m_est": 90,
+   "confidence": "high",
+   "seen_in": [
+    {
+     "src": "dm:x8zd91y",
+     "t": 63.5,
+     "frame": "/home/user/survey-data/nurburgring/review/kerb_evidence/n24_2024/n24_t048-065.jpg"
+    },
+    {
+     "src": "dm:x8l2n1z",
+     "t": 79.0,
+     "frame": "/home/user/survey-data/nurburgring/review/kerb_evidence/e23_2023/e23_from_t053.jpg"
+    },
+    {
+     "src": "dm:x8l2n1z",
+     "t": 81.0,
+     "frame": "/home/user/survey-data/nurburgring/review/kerb_evidence/e23_2023/e23_from_t080.jpg"
+    }
+   ],
+   "notes": "2023 onboard t78 also shows a right kerb near here (unchecked). | rough locator only: 24h-layout station ~2420-2510 m (onboard timing, +-40 m), not a measurement"
+  },
+  {
+   "layout": "gp",
+   "seg": "nuerburgring_sprintstrecke10",
+   "corner": "T10 (Kumho-Kurve, left)",
+   "side": "L",
+   "where": "inside (left) at the apex",
+   "style": "painted kerb (stripes); raised vs flat profile not resolvable from footage; GREEN paint on the inside of it",
+   "colours": "red/white kerb; green paint",
+   "len_m_est": 70,
+   "confidence": "high",
+   "seen_in": [
+    {
+     "src": "dm:x8zd91y",
+     "t": 69.0,
+     "frame": "/home/user/survey-data/nurburgring/review/kerb_evidence/n24_2024/n24_t066-083.jpg"
+    },
+    {
+     "src": "dm:x8l2n1z",
+     "t": 85.0,
+     "frame": "/home/user/survey-data/nurburgring/review/kerb_evidence/e23_2023/e23_from_t080.jpg"
+    }
+   ],
+   "notes": "rough locator only: 24h-layout station ~2620-2690 m (onboard timing, +-40 m), not a measurement"
+  },
+  {
+   "layout": "gp",
+   "seg": "nuerburgring_sprintstrecke10",
+   "corner": "T10 (Kumho-Kurve, left)",
+   "side": "R",
+   "where": "outside (right) at the exit",
+   "style": "painted kerb (stripes); raised vs flat profile not resolvable from footage with GREEN-painted run-off",
+   "colours": "red/white kerb; green paint",
+   "len_m_est": 50,
+   "confidence": "high",
+   "seen_in": [
+    {
+     "src": "dm:x8zd91y",
+     "t": 71.0,
+     "frame": "/home/user/survey-data/nurburgring/review/kerb_evidence/n24_2024/n24_t066-083.jpg"
+    },
+    {
+     "src": "dm:x8l2n1z",
+     "t": 88.0,
+     "frame": "/home/user/survey-data/nurburgring/review/kerb_evidence/e23_2023/e23_from_t080.jpg"
+    }
+   ],
+   "notes": "rough locator only: 24h-layout station ~2670-2720 m (onboard timing, +-40 m), not a measurement"
+  },
+  {
+   "layout": "gp",
+   "seg": "nuerburgring_sprintstrecke11",
+   "corner": "T11 (Bit-Kurve, right)",
+   "side": "R",
+   "where": "inside (right) from entry to apex",
+   "style": "thick-striped kerb with a raised-looking profile",
+   "colours": "red/white",
+   "len_m_est": 100,
+   "confidence": "high",
+   "seen_in": [
+    {
+     "src": "dm:x8zd91y",
+     "t": 74.0,
+     "frame": "/home/user/survey-data/nurburgring/review/kerb_evidence/n24_2024/n24_t066-083.jpg"
+    },
+    {
+     "src": "dm:x8l2n1z",
+     "t": 90.5,
+     "frame": "/home/user/survey-data/nurburgring/review/kerb_evidence/e23_2023/e23_from_t080.jpg"
+    },
+    {
+     "src": "dm:x9rgzlw",
+     "t": 54.0,
+     "frame": "/home/user/survey-data/nurburgring/review/kerb_evidence/nls2025/ver_from_t051.jpg"
+    },
+    {
+     "src": "mly:Hbrf1SzUhGsM",
+     "t": null,
+     "frame": "/home/user/survey-data/nurburgring/review/kerb_evidence/mapillary/2023-06-24_9501788746560051.jpg"
+    }
+   ],
+   "notes": "rough locator only: 24h-layout station ~2800-2900 m (onboard timing, +-40 m), not a measurement"
+  },
+  {
+   "layout": "gp",
+   "seg": "nuerburgring_sprintstrecke11",
+   "corner": "T11 (Bit-Kurve, right)",
+   "side": "L",
+   "where": "outside (left): mid-corner an outer red/white kerb at the far edge of beige gravel; at the exit a track-edge kerb with GREEN-painted strip and gravel beyond",
+   "style": "painted kerb (stripes); raised vs flat profile not resolvable from footage",
+   "colours": "red/white kerbs; green paint; beige gravel",
+   "len_m_est": 100,
+   "confidence": "high",
+   "seen_in": [
+    {
+     "src": "dm:x8zd91y",
+     "t": 77.5,
+     "frame": "/home/user/survey-data/nurburgring/review/kerb_evidence/n24_2024/n24_t066-083.jpg"
+    },
+    {
+     "src": "dm:x8l2n1z",
+     "t": 93.5,
+     "frame": "/home/user/survey-data/nurburgring/review/kerb_evidence/e23_2023/e23_from_t080.jpg"
+    },
+    {
+     "src": "dm:x9rgzlw",
+     "t": 57.0,
+     "frame": "/home/user/survey-data/nurburgring/review/kerb_evidence/nls2025/ver_from_t051.jpg"
+    }
+   ],
+   "notes": "rough locator only: 24h-layout station ~2850-2950 m (onboard timing, +-40 m), not a measurement"
+  },
+  {
+   "layout": "gp",
+   "seg": "nuerburgring_sprintstrecke13",
+   "corner": "T12 (Advan-Bogen, right)",
+   "side": "R",
+   "where": "inside (right) at the apex",
+   "style": "painted kerb (stripes); raised vs flat profile not resolvable from footage",
+   "colours": "red/white",
+   "len_m_est": 80,
+   "confidence": "high",
+   "seen_in": [
+    {
+     "src": "dm:x8zd91y",
+     "t": 84.0,
+     "frame": "/home/user/survey-data/nurburgring/review/kerb_evidence/n24_2024/n24_t084-101.jpg"
+    },
+    {
+     "src": "dm:x8l2n1z",
+     "t": 99.0,
+     "frame": "/home/user/survey-data/nurburgring/review/kerb_evidence/e23_2023/e23_from_t080.jpg"
+    },
+    {
+     "src": "dm:x9rgzlw",
+     "t": 63.5,
+     "frame": "/home/user/survey-data/nurburgring/review/kerb_evidence/nls2025/ver_from_t051.jpg"
+    }
+   ],
+   "notes": "rough locator only: 24h-layout station ~3250-3330 m (onboard timing, +-40 m), not a measurement"
+  },
+  {
+   "layout": "gp",
+   "seg": "ngk_schikane1",
+   "corner": "NGK-Schikane (left)",
+   "side": "L",
+   "where": "inside (left) of the first (left) part",
+   "style": "painted kerb on GREEN-painted asphalt; a YELLOW element (kerb section or bollard/sausage) is visible in 2025",
+   "colours": "red/white; green paint; yellow element",
+   "len_m_est": 40,
+   "confidence": "high",
+   "seen_in": [
+    {
+     "src": "dm:x8zd91y",
+     "t": 92.0,
+     "frame": "/home/user/survey-data/nurburgring/review/kerb_evidence/gp_detail/gp_ngk_t1_variante_detail.jpg"
+    },
+    {
+     "src": "dm:x9rgzlw",
+     "t": 71.5,
+     "frame": "/home/user/survey-data/nurburgring/review/kerb_evidence/gp_detail/gp_ngk_t1_variante_detail.jpg"
+    },
+    {
+     "src": "dm:x8zd91y",
+     "t": 92.0,
+     "frame": "/home/user/survey-data/nurburgring/review/kerb_evidence/n24_2024/n24_t084-101.jpg"
+    },
+    {
+     "src": "mly:eR7Xq3r5ixLB",
+     "t": null,
+     "frame": "/home/user/survey-data/nurburgring/review/kerb_evidence/mapillary/2023-06-24_1396804841162439.jpg"
+    }
+   ],
+   "notes": "Yellow element seen only in NLS-2025 (not clear in 24h-2024 dusk) - check type and whether it is 2025-only. | rough locator only: 24h-layout station ~3763-3804 m (onboard timing, +-40 m), not a measurement"
+  },
+  {
+   "layout": "gp",
+   "seg": "ngk_schikane2",
+   "corner": "NGK-Schikane (right)",
+   "side": "R",
+   "where": "inside (right) of the second (right) part",
+   "style": "painted kerb with a light-grey raised concrete wedge/apron behind it and a beige paved/gravel area beyond",
+   "colours": "red/white kerb; light-grey concrete; beige area",
+   "len_m_est": 55,
+   "confidence": "high",
+   "seen_in": [
+    {
+     "src": "dm:x8zd91y",
+     "t": 93.0,
+     "frame": "/home/user/survey-data/nurburgring/review/kerb_evidence/gp_detail/gp_ngk_t1_variante_detail.jpg"
+    },
+    {
+     "src": "dm:x9rgzlw",
+     "t": 72.6,
+     "frame": "/home/user/survey-data/nurburgring/review/kerb_evidence/gp_detail/gp_ngk_t1_variante_detail.jpg"
+    },
+    {
+     "src": "dm:x9rgzlw",
+     "t": 73.0,
+     "frame": "/home/user/survey-data/nurburgring/review/kerb_evidence/gp_detail/gp_ngk_t1_variante_detail.jpg"
+    },
+    {
+     "src": "mly:eR7Xq3r5ixLB",
+     "t": null,
+     "frame": "/home/user/survey-data/nurburgring/review/kerb_evidence/mapillary/2023-06-24_1396804841162439.jpg"
+    }
+   ],
+   "notes": "NLS-2025 t73.5 also shows a right kerb at the chicane exit. | rough locator only: 24h-layout station ~3804-3860 m (onboard timing, +-40 m), not a measurement"
+  },
+  {
+   "layout": "gp",
+   "seg": "ngk_schikane2",
+   "corner": "NGK-Schikane exit",
+   "side": "L",
+   "where": "outside (left) at the chicane exit",
+   "style": "painted kerb (stripes); raised vs flat profile not resolvable from footage",
+   "colours": "red/white",
+   "len_m_est": 60,
+   "confidence": "high",
+   "seen_in": [
+    {
+     "src": "dm:x8zd91y",
+     "t": 95.5,
+     "frame": "/home/user/survey-data/nurburgring/review/kerb_evidence/n24_2024/n24_t084-101.jpg"
+    },
+    {
+     "src": "dm:x9rgzlw",
+     "t": 74.5,
+     "frame": "/home/user/survey-data/nurburgring/review/kerb_evidence/nls2025/ver_ngk_t070-080.jpg"
+    }
+   ],
+   "notes": "rough locator only: 24h-layout station ~3840-3900 m (onboard timing, +-40 m), not a measurement"
+  },
+  {
+   "layout": "gp",
+   "seg": "anbindung_zur_nordschleife",
+   "corner": "Link GP -> Nordschleife (long left)",
+   "side": "L",
+   "where": "inside (left), continuous along the long left",
+   "style": "painted kerb (stripes); raised vs flat profile not resolvable from footage",
+   "colours": "red/white",
+   "len_m_est": 115,
+   "confidence": "high",
+   "seen_in": [
+    {
+     "src": "dm:x8zd91y",
+     "t": 99.0,
+     "frame": "/home/user/survey-data/nurburgring/review/kerb_evidence/n24_2024/n24_t084-101.jpg"
+    },
+    {
+     "src": "dm:x9rgzlw",
+     "t": 78.0,
+     "frame": "/home/user/survey-data/nurburgring/review/kerb_evidence/nls2025/ver_ngk_t070-080.jpg"
+    },
+    {
+     "src": "mly:Hbrf1SzUhGsM",
+     "t": null,
+     "frame": "/home/user/survey-data/nurburgring/review/kerb_evidence/mapillary/2023-06-24_1461764591226475.jpg"
+    }
+   ],
+   "notes": "rough locator only: 24h-layout station ~4015-4130 m (onboard timing, +-40 m), not a measurement"
+  },
+  {
+   "layout": "gp",
+   "seg": "anbindung_zur_nordschleife",
+   "corner": "Link GP -> Nordschleife (long left)",
+   "side": "R",
+   "where": "right edge at the start of the link near the junction (outside)",
+   "style": "painted kerb (stripes); raised vs flat profile not resolvable from footage with a white strip",
+   "colours": "red/white",
+   "len_m_est": 40,
+   "confidence": "low",
+   "seen_in": [
+    {
+     "src": "mly:Hbrf1SzUhGsM",
+     "t": null,
+     "frame": "/home/user/survey-data/nurburgring/review/kerb_evidence/mapillary/2023-06-24_1461764591226475.jpg"
+    }
+   ],
+   "notes": "Further along the outside there is a vertical red/white wall and then the BMW M painted wall - no kerb seen there (24h-2024, NLS-2025). | rough locator only: 24h-layout station ~3990-4030 m (onboard timing, +-40 m), not a measurement"
+  }
+ ],
+ "no_kerb": [
+  {
+   "layout": "nordschleife",
+   "seg": "hatzenbach1",
+   "side": "both",
+   "notes": "No kerbs (2025 onboard): white lines, guardrail on the left."
+  },
+  {
+   "layout": "nordschleife",
+   "seg": "hatzenbach3",
+   "side": "L",
+   "notes": "Outside is a red/white painted concrete WALL (vertical), not a kerb (2025 onboard, 2023 Mapillary)."
+  },
+  {
+   "layout": "nordschleife",
+   "seg": "hatzenbach3",
+   "side": "R",
+   "notes": "Exit (s~1065-1090): grey block-paved apron beyond the white line, no red/white kerb (2025 detail); 2023 Mapillary shows nothing."
+  },
+  {
+   "layout": "nordschleife",
+   "seg": "hatzenbach4",
+   "side": "R",
+   "notes": "No kerb (2025 onboard); the kerb first read as here is the left kerb at the hatzenbach5 entry."
+  },
+  {
+   "layout": "nordschleife",
+   "seg": "hocheichen3",
+   "side": "both",
+   "notes": "No kerbs: white lines, grass, guardrail (2025 onboard, 2023 + 2026 Mapillary)."
+  },
+  {
+   "layout": "nordschleife",
+   "seg": "hocheichen4",
+   "side": "both",
+   "notes": "No kerbs (2025 onboard, 2023 + 2026 Mapillary)."
+  },
+  {
+   "layout": "nordschleife",
+   "seg": "quiddelbacher_hoehe",
+   "side": "both",
+   "notes": "No kerbs: concrete gutter + guardrail on the right (2025 onboard, 2023 + 2026 Mapillary)."
+  },
+  {
+   "layout": "nordschleife",
+   "seg": "flugplatz2",
+   "side": "L",
+   "notes": "Outside is a red/white painted concrete WALL, not a kerb."
+  },
+  {
+   "layout": "nordschleife",
+   "seg": "flugplatz5",
+   "side": "R",
+   "notes": "At the exit only a narrow grey concrete edge strip/gutter (2025 detail)."
+  },
+  {
+   "layout": "nordschleife",
+   "seg": "schwedenkreuz5",
+   "side": "both",
+   "notes": "schwedenkreuz5-9: no kerbs (2025 onboard)."
+  },
+  {
+   "layout": "nordschleife",
+   "seg": "schwedenkreuz9",
+   "side": "both",
+   "notes": "schwedenkreuz5-9: no kerbs (2025 onboard)."
+  },
+  {
+   "layout": "nordschleife",
+   "seg": "schwedenkreuz10",
+   "side": "R",
+   "notes": "Red/white PAINTED GUARDRAIL (vertical), not a kerb (2023 Mapillary, 2025 onboard)."
+  },
+  {"layout": "nordschleife", "seg": "schwedenkreuz11", "side": "both", "notes": "No kerbs (2025 onboard)."},
+  {
+   "layout": "nordschleife",
+   "seg": "fuchsroehre1",
+   "side": "both",
+   "notes": "No kerbs after the Aremberg bridge (2025 onboard)."
+  },
+  {"layout": "nordschleife", "seg": "fuchsroehre5", "side": "both", "notes": "No kerbs (2025 onboard)."},
+  {"layout": "nordschleife", "seg": "fuchsroehre6", "side": "both", "notes": "No kerbs (2025 onboard)."},
+  {"layout": "nordschleife", "seg": "fuchsroehre9", "side": "both", "notes": "No kerbs seen (2025 onboard)."},
+  {
+   "layout": "nordschleife",
+   "seg": "adenauer_forst10",
+   "side": "L",
+   "notes": "2023 Mapillary shows none; the 2025 overview hinted at a small left kerb at s~5345-5365 - check."
+  },
+  {
+   "layout": "nordschleife",
+   "seg": "adenauer_forst11",
+   "side": "both",
+   "notes": "adenauer_forst11-13: no kerbs (2025 onboard)."
+  },
+  {"layout": "nordschleife", "seg": "adenauer_forst13", "side": "both", "notes": "No kerbs (2025 onboard)."},
+  {
+   "layout": "nordschleife",
+   "seg": "metzgesfeld1",
+   "side": "both",
+   "notes": "metzgesfeld1-3: no kerbs (2025 onboard)."
+  },
+  {
+   "layout": "nordschleife",
+   "seg": "metzgesfeld3",
+   "side": "R",
+   "notes": "Red/white PAINTED WALL (vertical) from here on, not a kerb."
+  },
+  {
+   "layout": "nordschleife",
+   "seg": "kallenhard3",
+   "side": "L",
+   "notes": "Red/white PAINTED GUARDRAIL only, no ground kerb (2023 + 2026 Mapillary, 2025 onboard)."
+  },
+  {
+   "layout": "nordschleife",
+   "seg": "kallenhard4",
+   "side": "L",
+   "notes": "Red/white PAINTED GUARDRAIL only, no ground kerb (2023 + 2026 Mapillary)."
+  },
+  {
+   "layout": "nordschleife",
+   "seg": "kallenhard7",
+   "side": "both",
+   "notes": "kallenhard7-9: no kerbs (2025 onboard)."
+  },
+  {"layout": "nordschleife", "seg": "spiegelkurve4", "side": "both", "notes": "No kerbs (2025 onboard)."},
+  {
+   "layout": "nordschleife",
+   "seg": "dreifach_rechts4",
+   "side": "both",
+   "notes": "dreifach_rechts4/5: no kerbs (2025 onboard)."
+  },
+  {
+   "layout": "nordschleife",
+   "seg": "wehrseifen2",
+   "side": "L",
+   "notes": "Red/white PAINTED WALL (vertical), not a kerb."
+  },
+  {
+   "layout": "nordschleife",
+   "seg": "wehrseifen7",
+   "side": "both",
+   "notes": "wehrseifen6/7: no kerbs (2025 onboard)."
+  },
+  {
+   "layout": "nordschleife",
+   "seg": "breidscheid2",
+   "side": "R",
+   "notes": "No right kerb on breidscheid_str2 before ~s7930 (2023 Mapillary); the handoff \"kerb R 7870-7900\" is the LEFT kerb."
+  },
+  {
+   "layout": "nordschleife",
+   "seg": "exmuehle3",
+   "side": "both",
+   "notes": "exmuehle3-7: no kerbs; graffiti on the road (2025 onboard)."
+  },
+  {
+   "layout": "nordschleife",
+   "seg": "lauda_links3",
+   "side": "both",
+   "notes": "Lauda-Links after the entry kerb: no kerbs (2025 onboard)."
+  },
+  {
+   "layout": "nordschleife",
+   "seg": "bergwerk5",
+   "side": "both",
+   "notes": "bergwerk4-6: no kerbs (2025 onboard)."
+  },
+  {
+   "layout": "nordschleife",
+   "seg": "senkenlinks11",
+   "side": "L",
+   "notes": "Kesselchen climb (senkenlinks1-11): no kerbs; a possible small left kerb at senkenlinks11 was rejected in the 2025 detail crop, 2023 Mapillary unclear."
+  },
+  {
+   "layout": "nordschleife",
+   "seg": "kesselchen4",
+   "side": "both",
+   "notes": "kesselchen1-4: no kerbs (2025 onboard)."
+  },
+  {
+   "layout": "nordschleife",
+   "seg": "mutkurve4",
+   "side": "both",
+   "notes": "mutkurve2-6: no kerbs (2025 onboard)."
+  },
+  {
+   "layout": "nordschleife",
+   "seg": "klostertal4",
+   "side": "both",
+   "notes": "Klostertal exit straight: no kerbs (2025 onboard)."
+  },
+  {
+   "layout": "nordschleife",
+   "seg": "steilstrecke12",
+   "side": "R",
+   "notes": "steilstrecke10-12: no kerb, only white painted road markings (2025 detail)."
+  },
+  {
+   "layout": "nordschleife",
+   "seg": "karussell",
+   "side": "R",
+   "notes": "Outside of the Karussell: plain edge, no kerb (2025 onboards)."
+  },
+  {"layout": "nordschleife", "seg": "hohe_acht2", "side": "both", "notes": "No kerbs (2025 onboard)."},
+  {
+   "layout": "nordschleife",
+   "seg": "hohe_acht9",
+   "side": "both",
+   "notes": "hohe_acht9/10: no kerbs (2025 onboard)."
+  },
+  {"layout": "nordschleife", "seg": "eschbach4", "side": "both", "notes": "No kerbs (2025 onboard)."},
+  {
+   "layout": "nordschleife",
+   "seg": "eiskurve2",
+   "side": "R",
+   "notes": "No kerb (2025 detail rejected an apparent small right kerb)."
+  },
+  {
+   "layout": "nordschleife",
+   "seg": "pflanzgarten7",
+   "side": "R",
+   "notes": "NO kerb in 2025 (Porsche + NLS-2025 onboards, new asphalt) but a red/white kerb along the right edge at s~15395-15430 in June 2023 Mapillary (two images) -> removed in the 2024/25 Eiskurve-Pflanzgarten resurfacing (inferred). Use the 2025 state."
+  },
+  {
+   "layout": "nordschleife",
+   "seg": "pflanzgarten8",
+   "side": "both",
+   "notes": "pflanzgarten8/9: no kerbs (2025 onboard)."
+  },
+  {
+   "layout": "nordschleife",
+   "seg": "sprunghuegel_str2",
+   "side": "both",
+   "notes": "No kerbs after the crest (2025 onboard)."
+  },
+  {
+   "layout": "nordschleife",
+   "seg": "stefan_bellof_s3",
+   "side": "L",
+   "notes": "Grey striped strip first suspected; 2025 detail shows nothing (rejected)."
+  },
+  {
+   "layout": "nordschleife",
+   "seg": "schwalbenschwanz3",
+   "side": "both",
+   "notes": "schwalbenschwanz3-5: none seen (2025 onboard in sun glare; low confidence)."
+  },
+  {"layout": "nordschleife", "seg": "galgenkopf2", "side": "both", "notes": "No kerbs (2025 onboard)."},
+  {
+   "layout": "nordschleife",
+   "seg": "galgenkopf4",
+   "side": "L",
+   "notes": "Low: 2025 Porsche overview hinted at a short left kerb s~17795-17815, 24h-2024 and 2023 Mapillary show none."
+  },
+  {
+   "layout": "nordschleife",
+   "seg": "doettinger_hoehe_str1",
+   "side": "both",
+   "notes": "Doettinger Hoehe straight: no kerbs (2025 onboard)."
+  },
+  {
+   "layout": "nordschleife",
+   "seg": "antoniusbuche_str",
+   "side": "both",
+   "notes": "No kerbs before Antoniusbuche (2025 onboard)."
+  },
+  {
+   "layout": "nordschleife",
+   "seg": "hohenrain2",
+   "side": "both",
+   "notes": "No ground kerbs; red/white PAINTED WALLS (vertical) on both sides (2025 onboard, 24h-2024)."
+  },
+  {
+   "layout": "nordschleife",
+   "seg": "t133",
+   "side": "R",
+   "notes": "Red/white painted wall at T13, no kerb (2025 onboard, NLS-2025)."
+  },
+  {
+   "layout": "gp",
+   "seg": "nuerburgring_sprintstrecke_str13",
+   "side": "both",
+   "notes": "Pit straight after the start: no kerbs (24h-2024)."
+  },
+  {
+   "layout": "gp",
+   "seg": "nuerburgring_sprintstrecke5",
+   "side": "both",
+   "notes": "sprintstrecke3-7 straight / B258 bridge: no kerbs after the kink (24h-2024, 24h-2023)."
+  },
+  {
+   "layout": "gp",
+   "seg": "ford_kurve3",
+   "side": "both",
+   "notes": "ford_kurve2-4: no kerbs, white line + grass (24h-2024, 24h-2023)."
+  },
+  {
+   "layout": "gp",
+   "seg": "michael_schumacher_s1",
+   "side": "L",
+   "notes": "Inside of S1: white line only, no kerb (24h-2024 dusk, 24h-2023)."
+  },
+  {
+   "layout": "gp",
+   "seg": "anbindung_zur_sprintstrecke_str",
+   "side": "both",
+   "notes": "Low: nothing noted between the Schumacher-S2 exit kerb and the junction kerbs before T10 (24h-2024 t61-63 sheet); not checked frame by frame."
+  },
+  {
+   "layout": "gp",
+   "seg": "nuerburgring_sprintstrecke_str8",
+   "side": "both",
+   "notes": "Straight between T11 and T12: no kerbs (24h-2024)."
+  },
+  {
+   "layout": "gp",
+   "seg": "nuerburgring_sprintstrecke_str10",
+   "side": "both",
+   "notes": "Straight from T12 to the NGK-Schikane: no kerbs (24h-2024, 24h-2023)."
+  }
+ ],
+ "open": ["Breidscheid: HANDOFF says \"kerb R 7870-7900\"; 2025 onboard detail and 2023 Mapillary both show the kerb on the LEFT (bridge approach, under the graffiti wall). Confirm in onboard footage before logging.", "Pflanzgarten 7 right kerb: present June 2023, not visible in either 2025 onboard -> assumed removed in the 2024/25 resurfacing. A 2024/25 still would settle it.", "Stefan-Bellof-S2 right kerb: clear 2023, NLS-2025 shows a kerb, 2025 Porsche shows a pale concrete strip - present in 2025 or not?", "Hohe Acht 5 right (outside) flat kerb: both 2025 onboards show it, June 2023 Mapillary does not - new or simply not visible?", "Hatzenbogen 2: Porsche suggests a right (inside) kerb; 24h-2024 and NLS-2025 show left kerbs - side unresolved.", "Hocheichen 2 exit right: block-paved apron (2023) vs red/white in the 2025 overview.", "Hohe Acht 6/7 right and Hohe Acht 8 left exit: single-source.", "Adenauer Forst 2/3 left (2025 overview, s~5100-5140) vs 2023 Mapillary showing the kerb on the right only; Adenauer Forst 10 left.", "Galgenkopf 1 and 3 extents (2023 shows no kerb before the Galgenkopf 1 apex).", "NGK-Schikane: type of the yellow element at the left part (2025) and the raised grey concrete wedge at the right part; T1 apex marker post; Variante 24h diagonal-striped element - flat kerb or raised block?", "Raised vs flat profile, saw-tooth vs plain, and kerb widths are not resolvable from the footage used; every style entry defaults to \"painted kerb, profile unresolved\" unless stated.", "Station ranges are onboard-timing locators (+-30..50 m; up to ~80 m at Mini-Karussell/Pflanzgarten 6); use the game seg + description, not the numbers.", "GP part: only two 24h onboards (2023 daylight, 2024 dusk) + NLS-2025 for T1/T11/T12/NGK/link + June 2023 Mapillary; no 2025 view of the Mullenbach loop (Valvoline, Ford, Goodyear, Schumacher-S), which NLS does not use.", "Not used: Panoramax (no on-track coverage per handoff), race-day photo sites; no 2024/2025 street-level imagery on the circuit except Mapillary June 2026 (car, partial).", "Painted red/white vertical walls/guardrails (Hatzenbach 3 L, Hatzenbach 7 R, Flugplatz L, Schwedenkreuz R, Metzgesfeld R, Kallenhard L, Wehrseifen L, Steilstrecke L, Wippermann, Pflanzgarten 6 L, Hohenrain, T13) are NOT kerbs; do not log them as such."]
+}

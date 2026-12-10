@@ -2,7 +2,7 @@
 // between the track edge and the barriers (plus a 3 m shelf behind them that meets the terrain).
 // Materials are resolved per pixel from track coordinates (uv = s, d) and a small per-metre data texture,
 // so zone borders stay crisp at any distance.
-import { gpu, shader, renderPipeline, uniformBuffer, sampler, dataTexture, halfArray } from '../../gpu/device.js';
+import { gpu, shader, renderPipeline, uniformBuffer, sampler, dataTexture, halfArray, MAX_TEXTURE_2D } from '../../gpu/device.js';
 import { WGSL_VIEW, WGSL_COMMON, WGSL_GBUFFER, WGSL_FRAME_BINDINGS, WGSL_LAYERS, WGSL_RAIN_RINGS, MeshBuilder, frameBindGroupLayout, gbufferTargets, DEPTH_MAIN, VERTEX_LAYOUT, MODEL } from '../../render/common.js';
 import { MAT } from '../../render/textures.js';
 import { RUT_MAX } from '../../render/tracks.js';
@@ -35,7 +35,7 @@ function buildTrackData(track) {
     const rubber = Math.min(1, Math.abs(ks[i]) * 75 + brake[i] * 0.85 + 0.12);
     d.set([track.hw[i], lineD[i], rubber, track.edgeShift[i]], i * 4);
     d.set([track.wall[0][i], track.wall[1][i], gravel[0][i], gravel[1][i]], (n + i) * 4);
-    d.set([runoff[0][i], runoff[1][i], brake[i], 0], (2 * n + i) * 4);
+    d.set([runoff[0][i], runoff[1][i], brake[i], track.kerbScheme[0][i] + 4 * track.kerbScheme[1][i]], (2 * n + i) * 4);
   }
   return d;
 }
@@ -202,6 +202,37 @@ function foldData(data, n) {
   }
   return out;
 }
+// The surveyed run-off map (track.js runoffMap: one row of 2 sides x span cells per survey station, rows wrapping
+// round the lap) has more rows than a texture may be tall on the long laps, so its upload copy is laid out in K pages
+// of H rows side by side: texel (page p, row j) holds map row (p*H + j) mod count. Each page carries one row more than
+// it owns, the first row of the next page (of the lap, for the last), so the hardware's bilinear filter between a
+// row and the next never leaves the page and the lap's seam needs no special case. A short lap is one page.
+function runoffPages(count, span, max = MAX_TEXTURE_2D) {
+  const K = Math.ceil(count / (max - 1)), H = Math.ceil(count / K);
+  const pages = { K, H, count, span, width: K * 2 * span, height: H + 1 };
+  if (pages.width > max) throw new Error(`run-off map too large for a texture (${count} rows x ${span} cells)`);
+  return pages;
+}
+// data: (2*row + side)*span + cell texels of 2 bytes (the CPU's own copy, left untouched)
+function pageRunoff(data, pages) {
+  const { K, H, count, span, width, height } = pages, rowBytes = 4 * span, out = new Uint8Array(width * height * 2);
+  for (let p = 0; p < K; p++) for (let j = 0; j < height; j++) {
+    const r = (p * H + j) % count;
+    out.set(data.subarray(r * rowBytes, (r + 1) * rowBytes), (j * width + p * 2 * span) * 2);
+  }
+  return out;
+}
+// Sizes of the per-circuit textures the road requests (both within MAX_TEXTURE_2D).
+function roadTextureSizes(track) {
+  const n = track.n, map = track.runoffMap;
+  const runoff = map && runoffPages(map.count, map.span);
+  return {
+    trackData: n > MAX_TEXTURE_2D ? [FOLD_W, DATA_ROWS * foldRows(n)] : [n, DATA_ROWS],
+    runoff: runoff && [runoff.width, runoff.height],
+    paint: runoff && map.paint && [runoff.width, runoff.height],
+  };
+}
+
 const TDATA_FOLDED = (n) => /* wgsl */`
 fn tload(i: u32, row: f32) -> vec4f {
   return textureLoad(trackData, vec2i(i32(i % ${FOLD_W}u), i32(row) * ${foldRows(n)} + i32(i / ${FOLD_W}u)), 0);
@@ -218,7 +249,7 @@ fn tdata(s: f32, row: f32) -> vec4f {
 }`;
 
 const GRAVEL_EDGING = 0.2;     // width of the concrete edging round a gravel bed (m), inside the bed's outline
-const ROAD_WGSL = (n, mapped, pitLane) => /* wgsl */`
+const ROAD_WGSL = (n, mapped, pages, pitLane) => /* wgsl */`
 ${WGSL_VIEW}
 ${WGSL_COMMON}
 ${WGSL_GBUFFER}
@@ -226,10 +257,11 @@ ${WGSL_FRAME_BINDINGS}
 ${WGSL_LAYERS}
 struct RoadU { length: f32, poleBar: f32, slotGap: f32, poleLat: f32, gridStart: f32, lemans: f32, lemansPole: f32, pad0: f32 }
 ${mapped ? '@group(1) @binding(3) var runoffMap: texture_2d<f32>;' : ''}
+${mapped?.paint ? '@group(1) @binding(4) var paintMap: texture_2d<f32>;' : ''}
 @group(1) @binding(0) var<uniform> ru: RoadU;
 @group(1) @binding(1) var trackData: texture_2d<f32>;
 @group(1) @binding(2) var dataSamp: sampler;
-${n > 8192 ? TDATA_FOLDED(n) : TDATA}
+${n > MAX_TEXTURE_2D ? TDATA_FOLDED(n) : TDATA}
 
 struct VIn { @location(0) pos: vec3f, @location(1) normal: vec4f, @location(2) uv: vec2f, @location(3) color: vec4f }
 struct VOut {
@@ -459,7 +491,12 @@ fn rutH(t: vec4f) -> f32 {
     // ---------------- kerb ----------------
     let c = lay(${MAT.CONCRETE}, p.xz / 1.9, gx / 1.9, gy / 1.9);
     let par = step(0.5, fract(floor(s / 2.0) * 0.5));
-    var col = mix(vec3f(0.50, 0.028, 0.026), ${mapped ? 'vec3f(0.95, 0.64, 0.055)' : 'vec3f(0.70, 0.70, 0.67)'}, par);
+    // paint scheme of this side (track data row 2, w: left + 4 * right): 0 red and white, 1 red and yellow,
+    // 2 blue and yellow (Le Mans)
+    let schemes = u32(round(t2.w));
+    let scheme = select(schemes >> 2u, schemes, left) & 3u;
+    let kerbA = select(vec3f(0.50, 0.028, 0.026), vec3f(0.02, 0.10, 0.40), scheme == 2u);
+    var col = mix(kerbA, select(vec3f(0.70, 0.70, 0.67), vec3f(0.95, 0.64, 0.055), scheme >= 1u), par);
     let fine = nz2(p.xz / 1.3, gx / 1.3, gy / 1.3);
     let chip = smoothstep(0.62, 0.8, fine.g * 0.55 + c.h * 0.3 + fine.b * 0.25);
     col = mix(col, c.c, chip * 0.22);                      // a well kept circuit: the paint is nearly whole
@@ -484,18 +521,16 @@ fn rutH(t: vec4f) -> f32 {
     let gravelK = select(t1.w, t1.z, left);
     let runoffK = select(t2.y, t2.x, left);
     let run = wall - hw;                                    // edge-to-barrier distance
-    ${mapped ? `let dims = textureDimensions(runoffMap);
-    let span = dims.x / 2u;
-    let station = fract(s / ru.length) * f32(dims.y);
-    let row = u32(floor(station));
-    let cell = clamp(e/${mapped.step.toFixed(3)}, .5, f32(span)-.5) + f32(select(span, 0u, left));
-    let uv = vec2f(cell,station+.5) / vec2f(dims);
-    var cover = textureSampleLevel(runoffMap, dataSamp, uv, 0.0).rg;
-    if (row+1u == dims.y) {
-      let a = textureSampleLevel(runoffMap,dataSamp,vec2f(uv.x,1.0),0.0).rg;
-      let b = textureSampleLevel(runoffMap,dataSamp,vec2f(uv.x,0.0),0.0).rg;
-      cover = mix(a,b,fract(station));
-    }
+    ${mapped ? `// the map's row at this station, in its page (runoffPages): page p holds rows p*H .. p*H + H, side by side
+    let dims = textureDimensions(runoffMap);
+    let span = ${pages.span}u;
+    let station = fract(s / ru.length) * ${pages.count}.0;
+    let page = min(u32(station), ${pages.count - 1}u) / ${pages.H}u;
+    let rowIn = station - f32(page * ${pages.H}u);                        // rows into the page, 0 .. H
+    let side0 = page * ${2 * pages.span}u + select(span, 0u, left);         // first texel of this side's cells
+    let cell = clamp(e/${mapped.step.toFixed(3)}, .5, f32(span)-.5) + f32(side0);
+    let uv = vec2f(cell,rowIn+.5) / vec2f(dims);
+    let cover = textureSampleLevel(runoffMap, dataSamp, uv, 0.0).rg;
     let edgeDistance = (cover*255.0 - 128.0)/32.0;
     let aa = max(.02, .5*px);
     let masks = smoothstep(vec2f(-aa),vec2f(aa),edgeDistance);` : ''}
@@ -545,7 +580,40 @@ fn rutH(t: vec4f) -> f32 {
     if (rMask > 0.001) {
       var asp = lay(${MAT.ASPHALT}, p.xz / 0.97, gx / 0.97, gy / 0.97);
       asp.c *= 1.12;
-      ${mapped ? '' : `// signature paint: coral limit band at the edge, then diagonal glacier-blue chevrons
+      ${mapped ? (mapped.paint ? `// surveyed paint on the run-off: each colour's outline rebuilt from the four cells around the point
+      // (track.js paintDistances: label, distance to its patch's outline), so paint edges are smooth curves, not cells
+      let pfx = cell - 0.5; let px0 = floor(pfx); let pu = pfx - px0;
+      let plo = f32(side0); let phi = plo + f32(span) - 1.0;
+      let pxa = u32(clamp(px0, plo, phi)); let pxb = u32(clamp(px0 + 1.0, plo, phi));
+      let pya = min(u32(rowIn), ${pages.H - 1}u); let pyb = pya + 1u; let pv = rowIn - f32(pya);
+      var ptex = array<vec2f, 4>(textureLoad(paintMap, vec2u(pxa, pya), 0).rg, textureLoad(paintMap, vec2u(pxb, pya), 0).rg,
+                                textureLoad(paintMap, vec2u(pxa, pyb), 0).rg, textureLoad(paintMap, vec2u(pxb, pyb), 0).rg);
+      var pw = array<f32, 4>((1.0 - pu) * (1.0 - pv), pu * (1.0 - pv), (1.0 - pu) * pv, pu * pv);
+      var pSum = vec3f(0.0); var pCov = 0.0;
+      for (var ia = 0u; ia < 4u; ia++) {
+        let la = u32(round(ptex[ia].x * 255.0));
+        var seen = la == 0u;
+        for (var ib = 0u; ib < ia; ib++) { seen = seen || u32(round(ptex[ib].x * 255.0)) == la; }
+        if (seen) { continue; }
+        var sdp = 0.0;
+        for (var ib = 0u; ib < 4u; ib++) {
+          let db = ptex[ib].y * 255.0 / 32.0;
+          sdp += pw[ib] * select(-db, db, u32(round(ptex[ib].x * 255.0)) == la);
+        }
+        let cvg = smoothstep(-aa, aa, sdp);
+        var pcol = vec3f(0.80, 0.80, 0.78);
+        if (la == 2u) { pcol = vec3f(0.55, 0.05, 0.04); } else if (la == 3u) { pcol = vec3f(0.85, 0.62, 0.05); }
+        else if (la == 4u) { pcol = vec3f(0.08, 0.40, 0.29); } else if (la == 5u) { pcol = vec3f(0.06, 0.18, 0.50); }
+        else if (la == 6u) { pcol = vec3f(0.16, 0.42, 0.70); }                                  // light blue (Le Mans)
+        pSum += cvg * pcol; pCov += cvg;
+      }
+      if (pCov > 0.001) {
+        let pcol = pSum / pCov;
+        let pk = 0.92 * min(pCov, 1.0) * (1.0 - smoothstep(0.55, 0.95, asp.h * (0.6 + 0.8 * fine.g)) * 0.35);
+        asp.c = mix(asp.c, pcol * (0.9 + 0.2 * fine.b), pk);
+        asp.r = mix(asp.r, 0.5, pk * 0.8);
+        asp.n *= 1.0 - pk * 0.4;
+      }` : '') : `// signature paint: coral limit band at the edge, then diagonal glacier-blue chevrons
       let diag = (s + e * 1.35) / 15.0;
       let stripe = cov(fract(diag) - 0.5, -0.27, 0.27, (wS + wD * 1.35) / 15.0);
       var pc = mix(vec3f(0.56, 0.60, 0.63), vec3f(0.018, 0.085, 0.20), stripe);
@@ -592,10 +660,7 @@ fn rutH(t: vec4f) -> f32 {
 class Road {
   constructor(track) { this.track = track; }
 
-  _texShape() {
-    const n = this.track.n;
-    return this.folded ? [FOLD_W, DATA_ROWS * foldRows(n)] : [n, DATA_ROWS];
-  }
+  _texShape() { return roadTextureSizes(this.track).trackData; }
   _data() {
     const data = halfArray(buildTrackData(this.track));
     return this.folded ? foldData(data, this.track.n) : data;
@@ -603,9 +668,10 @@ class Road {
 
   async init() {
     const d = gpu.device, track = this.track;
-    const map = track.runoffMap;
-    const surfaceTex = map && dataTexture('runoff-survey', 'rg8unorm', 2 * map.span, map.count, map.distances, 2);
-    this.folded = track.n > 8192;
+    const map = track.runoffMap, pages = map && runoffPages(map.count, map.span);
+    const surfaceTex = map && dataTexture('runoff-survey', 'rg8unorm', pages.width, pages.height, pageRunoff(map.distances, pages), 2);
+    const paintTex = map?.paint && dataTexture('runoff-paint', 'rg8unorm', pages.width, pages.height, pageRunoff(map.paint, pages), 2);
+    this.folded = track.n > MAX_TEXTURE_2D;
     const [tw, th] = this._texShape();
     this.dataTex = dataTexture('trackData', 'rgba16float', tw, th, this._data(), 8);
     const grid = track.def.startGrid;
@@ -625,6 +691,7 @@ class Road {
         { binding: 1, visibility: GPUShaderStage.FRAGMENT, texture: {} },
         { binding: 2, visibility: GPUShaderStage.FRAGMENT, sampler: {} },
         ...(map ? [{ binding: 3, visibility: GPUShaderStage.FRAGMENT, texture: {} }] : []),
+        ...(paintTex ? [{ binding: 4, visibility: GPUShaderStage.FRAGMENT, texture: {} }] : []),
       ],
     });
     this.group = d.createBindGroup({
@@ -634,9 +701,10 @@ class Road {
         { binding: 1, resource: this.dataTex.createView() },
         { binding: 2, resource: sampler('linearURepeat') },
         ...(map ? [{ binding: 3, resource: surfaceTex.createView() }] : []),
+        ...(paintTex ? [{ binding: 4, resource: paintTex.createView() }] : []),
       ],
     });
-    const module = shader('road', ROAD_WGSL(track.n, map, track.surveyRoad && track.def.venue.pits?.lane));
+    const module = shader('road', ROAD_WGSL(track.n, map, pages, track.surveyRoad && track.def.venue.pits?.lane));
     this.pipe = await renderPipeline({
       label: 'road-gbuffer',
       layout: d.createPipelineLayout({ bindGroupLayouts: [frameBindGroupLayout(), this.layout] }),
@@ -714,4 +782,4 @@ class Road {
   }
 }
 
-export { Road };
+export { Road, runoffPages, pageRunoff, roadTextureSizes };

@@ -1,0 +1,38 @@
+{
+ "about": "Nürburgring Nordschleife: structures over the track, s = LAP station (m from the control line, travel order) of the crossing centre. Measured from the raw 2025 LiDAR returns re-fetched for this (tools/survey/nurburgring_barriers_work/cut_objects.py, structures.py): heights above the fitted road surface (surface.npz centre lane, which carries the deck interpolation): clear = 5th percentile of the returns over the carriageway (the lowest edge the scanner sees: a beam fascia or truss bottom chord; for decks it can overstate the soffit by the fascia depth), h = 95th percentile. Every surface-model gap of phase 2 with something 5-10 m ABOVE the road is listed; the decks the track itself crosses (track over a road) are not structures over the track and are not listed. Evidence for the names: anchors/nurburgring_raceday.json (Q2/Q3), OSM, HANDOFF_nurburgring.md.",
+ "bridges": [
+  {
+   "s": 4051.2,
+   "kind": "road",
+   "name": "Aremberg forestry-track bridge (before the Fuchsröhre)",
+   "clear": 5.9,
+   "h": 7.9,
+   "evidence": "LiDAR: deck over the full width (returns -4.4..+4.5 m about the centre line), 6.5 m along (4048-4055), lowest returns 5.9 m, top 7.9 m; phase-2 surface gap 4050-4053 with DOM1 6-10 m above the road. Race-day Q2: concrete beam bridge of a forestry track (OSM w41795617), YOKOHAMA banners in 2025."
+  },
+  {
+   "s": 18073.7,
+   "kind": "gantry",
+   "name": "Gantry at the start of the Döttinger Höhe",
+   "clear": 5.1,
+   "h": 7.2,
+   "evidence": "LiDAR only: a 2.4 m deep (along) structure over the whole carriageway (-6.3..+6.3 m), underside 5.1 m, top 7.2 m, 170 m after the L 92 deck. Not in the race-day notes; type (sign/timing gantry) not confirmed on photos."
+  },
+  {
+   "s": 19803.5,
+   "kind": "road",
+   "name": "Antoniusbuche forestry-track bridge (\"Bilstein bridge\")",
+   "clear": 7.2,
+   "h": 9.5,
+   "evidence": "LiDAR: deck over the full width, 6.5 m along (19800-19807), lowest returns 7.2 m, top 9.5 m; phase-2 surface gap 19802-19806. Race-day Q2: beam bridge on piers of a forestry track (OSM w29898554), banner."
+  },
+  {
+   "s": 20745.9,
+   "kind": "gantry",
+   "start": true,
+   "name": "T13 truss gantry (start)",
+   "clear": 5.3,
+   "h": 7.4,
+   "evidence": "LiDAR: a steel truss 3.5 m along (20744.5-20747.7) over the full width, bottom chord 5.3 m, top 7.4 m, just after the L 93 deck (20716-20741), 40.9 m before NS station 0. Race-day Q2: steel truss gantry over the track and side lanes after the L 93 underpass (Mapillary 2023/2026, 2025 onboard). Orchestrator: the start gantry of the Nordschleife."
+  }
+ ]
+}

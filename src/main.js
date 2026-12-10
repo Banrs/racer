@@ -359,7 +359,7 @@ const audioSnap = {
 };
 const audioPlayer = { rpm: 0, rpmIdle: 3000, rpmMax: 15000, carClass: 'lmh', cylinders: 10, turboSpool: 0, throttle: 0, brake: 0, gear: 1, shifting: false, speed: 0, boost: 0, regen: 0, tc: false, limiter: false, kerb: 0, draft: 0, wheels: null, airBrake: 0, aeroMove: 0 };
 const audioRivalPool = Array.from({ length: 20 }, () => ({ pos: null, vel: null, fwd: null, rpm: 0, throttle: 0, speed: 0, shifting: false, carClass: 'lmh', cylinders: 10, s: 0, id: 0 }));
-const AUDIO_REFL = [0.55, 0.9, 0.75, 0.3, 0.95];      // barrier reflectivity by track BARRIER code: armco, wall, wall+fence, tyres, pit wall
+const AUDIO_REFL = [0.55, 0.9, 0.75, 0.3, 0.95, 0];   // barrier reflectivity by track BARRIER code: armco, wall, wall+fence, tyres, pit wall, none
 let audioWing = -1;
 function feedAudio(dt) {
   const g = app.game, race = g.race, au = app.audio;

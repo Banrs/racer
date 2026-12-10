@@ -2,7 +2,9 @@ import { clamp, lerp } from '../../core/math.js';
 import { assetBytes } from '../../core/assets.js';
 import { inflateRaw } from '../../core/binary.js';
 
-const PROFILE_COLUMNS = 39;
+const PROFILE_COLUMNS = 45, PROFILE_SIDE = 22;
+// The kerb's outer face: the step down to the ground beyond is this wide (m) where the run-off allows.
+const KERB_FOOT = 0.08;
 
 async function decodeSurvey(asset, stride, deltaColumns) {
   const raw = await inflateRaw(await assetBytes(asset));
@@ -32,12 +34,18 @@ function inflate(asset, stride = 1, deltaColumns = 0) {
   return surveyCache.get(asset);
 }
 
-// Decode a circuit's survey assets (heightfield, forest mask, surveyed profile, cross-sections) into its definition.
+// Decode a circuit's survey assets (heightfield, forest mask, surveyed centreline and profile, cross-sections) into its
+// definition.
 async function prepareCircuit(def) {
   const h = def.env?.heightfield;
   if (h) {
     if (h.asset && !h.dataBytes) h.dataBytes = await inflate(h.asset, h.encoding === 'float32' ? 4 : 2);
     if (h.forestAsset && !h.forestBytes) h.forestBytes = await inflate(h.forestAsset, 1);
+  }
+  const lay = def.layout;
+  if (lay?.centerlineAsset && !lay.centerline) {
+    const bytes = await inflate(lay.centerlineAsset, 4, 2);
+    lay.centerline = new Float32Array(bytes.buffer, bytes.byteOffset, bytes.byteLength / 4);
   }
   const sp = def.surveyProfile;
   if (sp && !sp.sectionsBytes) sp.sectionsBytes = await inflate(sp.asset, 4, PROFILE_COLUMNS);
@@ -169,7 +177,7 @@ function joinRunoff(road, lapLength) {
   for (let i=0;i<count;i++) {
     const k=4*i, station=Math.floor(faces[3*i]/columns), col=faces[3*i]%columns;
     // The road and kerb cannot reach the inward turn radius. Check the outer runoff and shelf symmetrically.
-    if (Math.min(col,columns-2-col)>5) continue;
+    if (Math.min(col,columns-2-col)>6) continue;
     let subject;
     for (let z=Math.floor(limits[k+2]/2);z<=Math.floor(limits[k+3]/2);z++)
       for (let x=Math.floor(limits[k]/2);x<=Math.floor(limits[k+1]/2);x++)
@@ -211,16 +219,21 @@ function joinRunoff(road, lapLength) {
   road.indexFaces();
 }
 
-// Centre height and two half-sections per station. Each half records the stripe, kerb start and width,
-// barrier offset, road crown, kerb rise, and runoff heights. All topology is generated here.
+// Centre height and two half-sections per station (tools/survey/export_survey.py, finish_survey.py). Each half records
+// the stripe, kerb start and width, barrier offset, road crown, the kerb's cross-section (height, ramp width, drop at
+// its outer edge) and the run-off heights. All topology is generated here.
+// Points per side, outward: crown x7, kerb inner edge (flush with the road), ramp top, outer top, foot of the outer
+// face, run-off near / mid / far, barrier base, shelf. The kerb lies on the road plane carried across it. The shelf
+// runs 3 m behind the barrier, or where a side's `lane` offset is set (a pit lane beyond the barrier) out to that
+// offset: there it is paved and the terrain is kept below it like the run-off.
 class SurveyRoad extends TriangleSurface {
   constructor(profile, track) {
     const sec = profile.sectionsBytes;
     const rows = new Float32Array(sec.buffer, sec.byteOffset, sec.byteLength / 4);
-    const n = track.n, columns = 31, mid = 15;
+    const n = track.n, columns = 33, mid = 16;
     if (rows.length !== n * PROFILE_COLUMNS) throw new Error('Spa cross-section count does not match lap stations');
     const xyz = new Float32Array(n * columns * 3), offsets = new Float32Array(n * columns);
-    const edges = new Float32Array(n * 2), kerbReach = new Float32Array(n * 2), faces = [], kinds = [];
+    const edges = new Float32Array(n * 2), kerbReach = new Float32Array(n * 2), laneOut = new Float32Array(n * 2), faces = [], kinds = [];
     for (let i = 0; i < n; i++) {
       const base = i * PROFILE_COLUMNS;
       const point = (col, d, y) => {
@@ -232,16 +245,19 @@ class SurveyRoad extends TriangleSurface {
       };
       point(mid, 0, rows[base]);
       for (let side = 0; side < 2; side++) {
-        const sign = 1-2*side, k = base+1+19*side;
+        const sign = 1-2*side, k = base+1+PROFILE_SIDE*side;
         const [stripe,start,width,wall] = rows.subarray(k,k+4);
         const crown = rows.subarray(k+4,k+11);
-        const [roadY,rise,outerY,nearY,midY,farY,wallY,shelfY] = rows.subarray(k+11,k+19);
+        const [roadY,kerbH,kerbRamp,kerbDrop,outerY,nearY,midY,farY,wallY,shelfY,lane] = rows.subarray(k+11,k+22);
+        laneOut[2*i+side] = lane > wall ? lane : 0;
         edges[2*i+side] = stripe;
         kerbReach[2*i+side] = width > 0 && start <= stripe+.5 ? Math.max(0,start+width-stripe) : 0;
-        const end = start+width, run = wall-end;
+        const end = start+width, foot = width > 0 ? Math.min(KERB_FOOT, (wall-end)*.2) : 0, run = wall-end-foot;
+        const plane = d => width > 0 ? roadY+(outerY-roadY)*(d-start)/width : roadY;
         for (let j=0;j<crown.length;j++) point(mid+sign*(j+1),sign*start*(j+1)/8,crown[j]);
-        const distances = [start, start+width*.5, end, end+run*.25, end+run*.5, end+run*.75, wall, wall+3];
-        const heights = [roadY, (roadY+outerY)*.5+rise, outerY, nearY, midY, farY, wallY, shelfY];
+        const ramp = start+kerbRamp, out = end+foot;
+        const distances = [start, ramp, end, out, out+run*.25, out+run*.5, out+run*.75, wall, lane > wall ? lane : wall+3];
+        const heights = [roadY, plane(ramp)+kerbH, outerY+kerbH, outerY+kerbH-kerbDrop, nearY, midY, farY, wallY, shelfY];
         for (let j = 0; j < distances.length; j++) point(mid+sign*(j+8), sign*distances[j], heights[j]);
       }
     }
@@ -250,7 +266,9 @@ class SurveyRoad extends TriangleSurface {
       for (let j=0; j<columns-1; j++) {
         const a=i*columns+j, b=next*columns+j;
         const band=Math.min(Math.abs(j-mid),Math.abs(j+1-mid));
-        const kind=band===8 || band===9 ? 1 : band===14 ? 2 : 0;
+        // (a pit lane's shelf, paved, is run-off: kind 0)
+        const lane=j<mid ? laneOut[2*i+1] && laneOut[2*next+1] : laneOut[2*i] && laneOut[2*next];
+        const kind=band>=8 && band<=10 ? 1 : band===15 && !lane ? 2 : 0;
         if (offsets[a]!==offsets[a+1]) { faces.push(a,b,a+1); kinds.push(kind); }
         if (offsets[b]!==offsets[b+1]) { faces.push(b,b+1,a+1); kinds.push(kind); }
       }
@@ -262,6 +280,7 @@ class SurveyRoad extends TriangleSurface {
     joinRunoff(this,track.length);
     this.edges = edges;
     this.kerbReach = kerbReach;
+    this.laneOut = laneOut;
     this.landscape = track.def.env.heightfield;
     this.heights = surveyHeights(this.landscape);
     this.datum = track.datum;

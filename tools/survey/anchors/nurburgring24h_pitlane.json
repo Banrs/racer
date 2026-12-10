@@ -1,0 +1,10 @@
+{
+ "note": "Nürburgring GP pit lane (24h layout), right side: outer edge of the lane (garage line / outer border) as e = m beyond the right white-line centre, at PLANFORM stations s of planform_24h (lap station = s - 25119.4663 mod 25358; lap 0 = the chequered control band). Read on the 2025 LiDAR (the ground returns stop at the garage roof edge: e 18.2-20.0 from lap 25345 through 0 to 290; the pit wall + fence face at e 0.8-1.5, nurburgring24h_barriers.json) and the 2023 DOP / 2025 reflectance strips (lane lines at e ~4.0, 7.5, 9.1/10.1 and 17.0). The lane leaves the track behind the grass island at lap ~25232 (pit entry; outer border 20.5 -> 15 m, read loosely: paved area without a clear edge at 25290-25345) and ends at the pit exit, where the pit wall stops (lap 323) and the exit lane's outer wall (e 10.5-14) runs on to the exit opening (gap 323.5-341.5); the exit road beyond is the T1 run-off (phase-1 blend line), not a lane strip.",
+ "R": {
+  "outer": [
+   [24993.47, 20.5], [25011.47, 16.8], [25031.47, 15.5], [25051.47, 15.0], [25106.47, 18.8], [25119.47, 18.8],
+   [25139.47, 19.5], [25169.47, 20.0], [25219.47, 19.9], [25269.47, 19.6], [25319.47, 19.2], [11.47, 18.8],
+   [51.47, 18.2], [61.47, 14.0], [84.47, 12.5], [101.47, 12.0]
+  ]
+ }
+}

@@ -1,0 +1,2054 @@
+{
+ "about": "Nuerburgring 24h layout (game layout nurburgring24h) kerbs. Lap stations from the chequered start/finish band. The Nordschleife part carries the Nordschleife kerbs IDENTICAL (shape, width, bodies copied from anchors/nordschleife_kerbs.json; every vertex moved by geometry onto the 24h white line of its side, nurburgring_kerbs_work/make_inv_24h.py; `mapped_from`); their notes are the NS ones. The GP part was read by eye on the 24h 2023 DOP strips like the Nordschleife and checked against the catalogue GP entries (2023/2024 24h onboards, NLS 2025, Mapillary 2023). All red/white. Not logged: kerbs on junction mouths that curve away from the race edge (GP-link and Sprint short-cut junctions), the painted NGK-Schikane left island (green/white, a short red/white piece ~4019-4024; catalogue: yellow element, type unknown), the Variante left diagonal-striped element (catalogue #113: not on the race edge within 3 m in the 2023 photo), the Sprintstrecke 10 left green-painted shape (catalogue #126 kerb not seen in 2023), the Muellenbach link right (catalogue #117, junction lines only). Measured by kerb_build.py.",
+ "kerbs": [
+  {
+   "id": "GP T1 outside",
+   "side": "L",
+   "scheme": "redWhite",
+   "shape": [[499.0, 0.08, 0.96], [618.0, 0.08, 0.96]],
+   "width": 0.88,
+   "bodies": [{"s": [500.0, 617.0], "inner": 0.08, "outer": 0.961, "energy": 0.951, "colour": 0.972, "gap": false}]
+  },
+  {
+   "id": "GP T1 apex",
+   "side": "R",
+   "scheme": "redWhite",
+   "shape": [[618.5, 0.08, 1.36], [657.0, 0.08, 1.36]],
+   "width": 1.28,
+   "bodies": [{"s": [619.5, 656.0], "inner": 0.08, "outer": 1.36, "energy": 1.187, "colour": 1.532, "gap": false}]
+  },
+  {
+   "id": "Variante 24h right",
+   "side": "R",
+   "scheme": "redWhite",
+   "shape": [[776.0, 0.08, 0.08], [786.0, 0.08, 1.0], [846.5, 0.08, 1.0]],
+   "width": 0.92,
+   "bodies": [{"s": [787.0, 845.5], "inner": 0.08, "outer": 1.001, "energy": 1.077, "colour": 0.926, "gap": false}]
+  },
+  {
+   "id": "Muellenbach link left",
+   "side": "L",
+   "scheme": "redWhite",
+   "shape": [[1126.5, 0.08, 0.92], [1266.5, 0.08, 0.92]],
+   "width": 0.84,
+   "bodies": [{"s": [1127.5, 1265.5], "inner": 0.08, "outer": 0.922, "energy": 0.982, "colour": 0.862, "gap": false}]
+  },
+  {
+   "id": "Ford-Kurve right",
+   "side": "R",
+   "scheme": "redWhite",
+   "shape": [[1267.0, 0.08, 1.05], [1398.0, 0.08, 1.05]],
+   "width": 0.97,
+   "bodies": [{"s": [1268.0, 1397.0], "inner": 0.08, "outer": 1.046, "energy": 1.145, "colour": 0.948, "gap": false}]
+  },
+  {
+   "id": "Ford-Kurve left",
+   "side": "L",
+   "scheme": "redWhite",
+   "shape": [[1356.0, 0.08, 0.82], [1481.0, 0.08, 0.82]],
+   "width": 0.74,
+   "bodies": [{"s": [1357.0, 1480.0], "inner": 0.08, "outer": 0.824, "energy": 0.905, "colour": 0.744, "gap": false}]
+  },
+  {
+   "id": "Goodyear-Kehre right",
+   "side": "R",
+   "scheme": "redWhite",
+   "shape": [[1846.5, 0.08, 1.07], [2026.0, 0.08, 1.07]],
+   "width": 0.99,
+   "bodies": [{"s": [1847.5, 2025.0], "inner": 0.08, "outer": 1.07, "energy": 1.07, "colour": 4.0, "gap": false}]
+  },
+  {
+   "id": "Goodyear-Kehre left",
+   "side": "L",
+   "scheme": "redWhite",
+   "shape": [[1999.0, 0.08, 0.81], [2094.0, 0.08, 0.81]],
+   "width": 0.73,
+   "bodies": [{"s": [2000.0, 2093.0], "inner": 0.08, "outer": 0.81, "energy": 0.951, "colour": 0.668, "gap": false}]
+  },
+  {
+   "id": "Michael-Schumacher-S 1 right",
+   "side": "R",
+   "scheme": "redWhite",
+   "shape": [[2233.0, 0.08, 1.21], [2305.5, 0.08, 1.21]],
+   "width": 1.13,
+   "bodies": [{"s": [2234.0, 2304.5], "inner": 0.08, "outer": 1.21, "energy": null, "colour": 1.21, "gap": false}]
+  },
+  {
+   "id": "Michael-Schumacher-S 2 left",
+   "side": "L",
+   "scheme": "redWhite",
+   "shape": [[2289.0, 0.08, 0.87], [2397.0, 0.08, 0.87], [2397.0, 0.08, 0.87], [2505.0, 0.08, 0.87]],
+   "width": 0.79,
+   "bodies": [
+    {"s": [2290.0, 2397.0], "inner": 0.08, "outer": 0.868, "energy": 0.916, "colour": 0.819, "gap": false},
+    {"s": [2397.0, 2504.0], "inner": 0.08, "outer": 0.898, "energy": 0.924, "colour": 0.872, "gap": false}
+   ]
+  },
+  {
+   "id": "Michael-Schumacher-S 2 right",
+   "side": "R",
+   "scheme": "redWhite",
+   "shape": [[2445.0, 0.08, 0.93], [2520.0, 0.08, 0.93]],
+   "width": 0.85,
+   "bodies": [{"s": [2446.0, 2519.0], "inner": 0.08, "outer": 0.932, "energy": 0.958, "colour": 0.907, "gap": false}]
+  },
+  {
+   "id": "Sprintstrecke 8 left",
+   "side": "L",
+   "scheme": "redWhite",
+   "shape": [[2662.0, 0.08, 0.98], [2747.0, 0.08, 0.98]],
+   "width": 0.9,
+   "bodies": [{"s": [2663.0, 2746.0], "inner": 0.08, "outer": 0.981, "energy": 0.99, "colour": 0.972, "gap": false}]
+  },
+  {
+   "id": "Sprintstrecke 10 right",
+   "side": "R",
+   "scheme": "redWhite",
+   "shape": [[2905.0, 0.08, 0.86], [3006.0, 0.08, 0.86]],
+   "width": 0.78,
+   "bodies": [{"s": [2906.0, 3005.0], "inner": 0.08, "outer": 0.856, "energy": 0.976, "colour": 0.735, "gap": false}]
+  },
+  {
+   "id": "Sprintstrecke 11 right",
+   "side": "R",
+   "scheme": "redWhite",
+   "shape": [[3048.0, 0.08, 0.94], [3181.5, 0.08, 0.94]],
+   "width": 0.86,
+   "bodies": [{"s": [3049.0, 3180.5], "inner": 0.08, "outer": 0.938, "energy": 0.947, "colour": 0.928, "gap": false}]
+  },
+  {
+   "id": "Sprintstrecke 11 left",
+   "side": "L",
+   "scheme": "redWhite",
+   "shape": [[3111.0, 0.08, 1.05], [3171.0, 0.08, 1.05]],
+   "width": 0.97,
+   "bodies": [{"s": [3112.0, 3170.0], "inner": 0.08, "outer": 1.051, "energy": 0.898, "colour": 1.205, "gap": false}]
+  },
+  {
+   "id": "Sprintstrecke 13 right",
+   "side": "R",
+   "scheme": "redWhite",
+   "shape": [[3500.0, 0.08, 0.92], [3596.0, 0.08, 0.92]],
+   "width": 0.84,
+   "bodies": [{"s": [3501.0, 3595.0], "inner": 0.08, "outer": 0.922, "energy": 0.936, "colour": 0.907, "gap": false}]
+  },
+  {
+   "id": "NGK-Schikane right",
+   "side": "R",
+   "scheme": "redWhite",
+   "shape": [[4043.5, 0.08, 1.05], [4166.5, 0.08, 1.05]],
+   "width": 0.97,
+   "bodies": [
+    {
+     "s": [4044.5, 4165.5],
+     "inner": 0.08,
+     "outer": 1.05,
+     "energy": 1.494,
+     "colour": 1.455,
+     "gap": false,
+     "eye": true
+    }
+   ]
+  },
+  {
+   "id": "GP link left",
+   "side": "L",
+   "scheme": "redWhite",
+   "shape": [[4096.0, 0.08, 0.08], [4108.0, 0.08, 0.94], [4238.6, 0.08, 0.94], [4238.6, 0.08, 0.94], [4369.2, 0.08, 0.94]],
+   "width": 0.86,
+   "bodies": [
+    {"s": [4109.0, 4238.6], "inner": 0.08, "outer": 0.937, "energy": 0.937, "colour": 2.594, "gap": false},
+    {"s": [4238.6, 4368.2], "inner": 0.08, "outer": 0.959, "energy": 0.959, "colour": 2.571, "gap": false}
+   ]
+  },
+  {
+   "id": "T13 straight left",
+   "side": "L",
+   "scheme": "redWhite",
+   "shape": [[4369.34, 0.08, 0.65], [4369.34, 0.08, 0.65], [4426.51, 0.08, 0.65]],
+   "width": 0.57,
+   "bodies": [
+    {
+     "s": [4370.4, 4425.51],
+     "inner": 0.08,
+     "outer": 0.654,
+     "energy": 0.719,
+     "colour": 0.588,
+     "gap": false,
+     "eye": false
+    }
+   ],
+   "mapped_from": "nordschleife T13 straight left 108.0-165.0 (max line distance 0.111 m)"
+  },
+  {
+   "id": "Sabine-Schmitz-Kurve inside",
+   "side": "L",
+   "scheme": "redWhite",
+   "shape": [[4444.01, 0.08, 0.94], [4582.44, 0.08, 0.94]],
+   "width": 0.86,
+   "bodies": [
+    {
+     "s": [4445.01, 4581.44],
+     "inner": 0.08,
+     "outer": 0.944,
+     "energy": 0.972,
+     "colour": 0.916,
+     "gap": false,
+     "eye": false
+    }
+   ],
+   "mapped_from": "nordschleife Sabine-Schmitz-Kurve inside 182.5-321.0 (max line distance 0.001 m)"
+  },
+  {
+   "id": "Sabine-Schmitz-Kurve exit",
+   "side": "R",
+   "scheme": "redWhite",
+   "shape": [[4529.93, 0.08, 1.16], [4590.44, 0.08, 1.16]],
+   "width": 1.08,
+   "bodies": [
+    {
+     "s": [4530.93, 4589.44],
+     "inner": 0.08,
+     "outer": 1.161,
+     "energy": 0.97,
+     "colour": 1.352,
+     "gap": false,
+     "eye": false
+    }
+   ],
+   "mapped_from": "nordschleife Sabine-Schmitz-Kurve exit 268.5-329.0 (max line distance 0.001 m)"
+  },
+  {
+   "id": "Hatzenbogen 1 right",
+   "side": "R",
+   "scheme": "redWhite",
+   "shape": [[4652.44, 0.08, 1.1], [4711.94, 0.08, 1.1]],
+   "width": 1.02,
+   "bodies": [
+    {
+     "s": [4653.44, 4710.94],
+     "inner": 0.08,
+     "outer": 1.105,
+     "energy": 1.056,
+     "colour": 1.154,
+     "gap": false,
+     "eye": false
+    }
+   ],
+   "mapped_from": "nordschleife Hatzenbogen 1 right 391.0-450.5 (max line distance 0.000 m)"
+  },
+  {
+   "id": "Hatzenbogen 2 right",
+   "side": "R",
+   "scheme": "redWhite",
+   "shape": [[4850.93, 0.08, 0.98], [4924.92, 0.08, 0.98]],
+   "width": 0.9,
+   "bodies": [
+    {
+     "s": [4851.93, 4923.92],
+     "inner": 0.08,
+     "outer": 0.985,
+     "energy": 0.985,
+     "colour": 1.607,
+     "gap": false,
+     "eye": false
+    }
+   ],
+   "mapped_from": "nordschleife Hatzenbogen 2 right 589.5-663.5 (max line distance 0.001 m)"
+  },
+  {
+   "id": "Hatzenbach 2 left",
+   "side": "L",
+   "scheme": "redWhite",
+   "shape": [[5201.42, 0.08, 0.86], [5264.41, 0.08, 0.86]],
+   "width": 0.78,
+   "bodies": [
+    {
+     "s": [5202.42, 5263.41],
+     "inner": 0.08,
+     "outer": 0.856,
+     "energy": 0.886,
+     "colour": 0.826,
+     "gap": false,
+     "eye": false
+    }
+   ],
+   "mapped_from": "nordschleife Hatzenbach 2 left 940.0-1003.0 (max line distance 0.001 m)"
+  },
+  {
+   "id": "Hatzenbach 3 right",
+   "side": "R",
+   "scheme": "redWhite",
+   "shape": [[5253.41, 0.08, 1.0], [5318.88, 0.08, 1.0]],
+   "width": 0.92,
+   "bodies": [
+    {
+     "s": [5254.41, 5317.88],
+     "inner": 0.08,
+     "outer": 1.0,
+     "energy": 3.738,
+     "colour": 1.705,
+     "gap": false,
+     "eye": true
+    }
+   ],
+   "mapped_from": "nordschleife Hatzenbach 3 right 992.0-1057.5 (max line distance 0.001 m)"
+  },
+  {
+   "id": "Hatzenbach 5 left",
+   "side": "L",
+   "scheme": "redWhite",
+   "shape": [[5428.89, 0.08, 0.8], [5476.36, 0.08, 0.8]],
+   "width": 0.72,
+   "bodies": [
+    {
+     "s": [5429.88, 5475.36],
+     "inner": 0.08,
+     "outer": 0.803,
+     "energy": 0.885,
+     "colour": 0.721,
+     "gap": false,
+     "eye": false
+    }
+   ],
+   "mapped_from": "nordschleife Hatzenbach 5 left 1167.5-1215.0 (max line distance 0.001 m)"
+  },
+  {
+   "id": "Hatzenbach 6 right",
+   "side": "R",
+   "scheme": "redWhite",
+   "shape": [[5505.87, 0.08, 0.94], [5560.35, 0.08, 0.94]],
+   "width": 0.86,
+   "bodies": [
+    {
+     "s": [5506.87, 5559.35],
+     "inner": 0.08,
+     "outer": 0.943,
+     "energy": 0.943,
+     "colour": 2.041,
+     "gap": false,
+     "eye": false
+    }
+   ],
+   "mapped_from": "nordschleife Hatzenbach 6 right 1244.5-1299.0 (max line distance 0.001 m)"
+  },
+  {
+   "id": "Hatzenbach 6-7 left",
+   "side": "L",
+   "scheme": "redWhite",
+   "shape": [[5563.86, 0.08, 0.93], [5632.32, 0.08, 0.93]],
+   "width": 0.85,
+   "bodies": [
+    {
+     "s": [5564.86, 5631.32],
+     "inner": 0.08,
+     "outer": 0.925,
+     "energy": 0.96,
+     "colour": 0.891,
+     "gap": false,
+     "eye": false
+    }
+   ],
+   "mapped_from": "nordschleife Hatzenbach 6-7 left 1302.5-1371.0 (max line distance 0.000 m)"
+  },
+  {
+   "id": "Hocheichen 1 right",
+   "side": "R",
+   "scheme": "redWhite",
+   "shape": [[5756.83, 0.08, 0.74], [5819.29, 0.08, 0.74]],
+   "width": 0.66,
+   "bodies": [
+    {
+     "s": [5757.83, 5818.29],
+     "inner": 0.08,
+     "outer": 0.741,
+     "energy": 0.741,
+     "colour": 1.45,
+     "gap": false,
+     "eye": false
+    }
+   ],
+   "mapped_from": "nordschleife Hocheichen 1 right 1495.5-1558.0 (max line distance 0.003 m)"
+  },
+  {
+   "id": "Hocheichen 2 left",
+   "side": "L",
+   "scheme": "redWhite",
+   "shape": [[5834.29, 0.08, 0.94], [5943.28, 0.08, 0.94]],
+   "width": 0.86,
+   "bodies": [
+    {
+     "s": [5835.29, 5942.28],
+     "inner": 0.08,
+     "outer": 0.936,
+     "energy": 0.936,
+     "colour": 2.621,
+     "gap": false,
+     "eye": false
+    }
+   ],
+   "mapped_from": "nordschleife Hocheichen 2 left 1573.0-1682.0 (max line distance 0.000 m)"
+  },
+  {
+   "id": "Hocheichen 2 exit right",
+   "side": "R",
+   "scheme": "redWhite",
+   "shape": [[5933.78, 0.08, 1.07], [5968.78, 0.08, 1.07]],
+   "width": 0.99,
+   "bodies": [
+    {
+     "s": [5934.78, 5967.78],
+     "inner": 0.08,
+     "outer": 1.072,
+     "energy": 0.931,
+     "colour": 1.212,
+     "gap": false,
+     "eye": false
+    }
+   ],
+   "mapped_from": "nordschleife Hocheichen 2 exit right 1672.5-1707.5 (max line distance 0.000 m)"
+  },
+  {
+   "id": "Flugplatz 2 right",
+   "side": "R",
+   "scheme": "redWhite",
+   "shape": [[6587.77, 0.08, 0.95], [6643.76, 0.08, 0.95]],
+   "width": 0.87,
+   "bodies": [
+    {
+     "s": [6588.77, 6642.76],
+     "inner": 0.08,
+     "outer": 0.948,
+     "energy": 0.923,
+     "colour": 0.973,
+     "gap": false,
+     "eye": false
+    }
+   ],
+   "mapped_from": "nordschleife Flugplatz 2 right 2326.5-2382.5 (max line distance 0.001 m)"
+  },
+  {
+   "id": "Flugplatz 5 right",
+   "side": "R",
+   "scheme": "redWhite",
+   "shape": [[6705.27, 0.08, 1.02], [6743.76, 0.08, 1.02]],
+   "width": 0.94,
+   "bodies": [
+    {
+     "s": [6706.27, 6742.77],
+     "inner": 0.08,
+     "outer": 1.02,
+     "energy": 0.912,
+     "colour": 1.128,
+     "gap": false,
+     "eye": false
+    }
+   ],
+   "mapped_from": "nordschleife Flugplatz 5 right 2444.0-2482.5 (max line distance 0.000 m)"
+  },
+  {
+   "id": "Flugplatz 6 left",
+   "side": "L",
+   "scheme": "redWhite",
+   "shape": [[6866.26, 0.08, 0.95], [6917.76, 0.08, 0.95]],
+   "width": 0.87,
+   "bodies": [
+    {
+     "s": [6867.26, 6916.76],
+     "inner": 0.08,
+     "outer": 0.952,
+     "energy": 0.967,
+     "colour": 0.937,
+     "gap": false,
+     "eye": false
+    }
+   ],
+   "mapped_from": "nordschleife Flugplatz 6 left 2605.0-2656.5 (max line distance 0.000 m)"
+  },
+  {
+   "id": "Flugplatz 9-11 left",
+   "side": "L",
+   "scheme": "redWhite",
+   "shape": [[7037.76, 0.08, 0.91], [7165.26, 0.08, 0.91]],
+   "width": 0.83,
+   "bodies": [
+    {
+     "s": [7038.76, 7164.26],
+     "inner": 0.08,
+     "outer": 0.905,
+     "energy": 0.939,
+     "colour": 0.871,
+     "gap": false,
+     "eye": false
+    }
+   ],
+   "mapped_from": "nordschleife Flugplatz 9-11 left 2776.5-2904.0 (max line distance 0.000 m)"
+  },
+  {
+   "id": "Flugplatz 15 to Schwedenkreuz 4 left",
+   "side": "L",
+   "scheme": "redWhite",
+   "shape": [[7261.76, 0.08, 1.04], [7362.76, 0.08, 1.04], [7362.76, 0.08, 1.04], [7463.76, 0.08, 1.04]],
+   "width": 0.96,
+   "bodies": [
+    {
+     "s": [7262.76, 7362.76],
+     "inner": 0.08,
+     "outer": 1.038,
+     "energy": 0.994,
+     "colour": 1.082,
+     "gap": false,
+     "eye": false
+    },
+    {
+     "s": [7362.76, 7462.76],
+     "inner": 0.08,
+     "outer": 1.06,
+     "energy": 1.052,
+     "colour": 1.069,
+     "gap": false,
+     "eye": false
+    }
+   ],
+   "mapped_from": "nordschleife Flugplatz 15 to Schwedenkreuz 4 left 3000.5-3202.5 (max line distance 0.000 m)"
+  },
+  {
+   "id": "Schwedenkreuz 10 left",
+   "side": "L",
+   "scheme": "redWhite",
+   "shape": [[7810.76, 0.08, 0.72], [7909.46, 0.08, 0.72], [7909.46, 0.08, 0.72], [8008.25, 0.08, 0.72]],
+   "width": 0.64,
+   "bodies": [
+    {
+     "s": [7811.76, 7909.46],
+     "inner": 0.08,
+     "outer": 0.75,
+     "energy": null,
+     "colour": 2.663,
+     "gap": false,
+     "eye": true
+    },
+    {
+     "s": [7909.46, 8007.25],
+     "inner": 0.08,
+     "outer": 0.719,
+     "energy": 0.719,
+     "colour": 3.881,
+     "gap": false,
+     "eye": false
+    }
+   ],
+   "mapped_from": "nordschleife Schwedenkreuz 10 left 3549.5-3747.0 (max line distance 0.000 m)"
+  },
+  {
+   "id": "Aremberg right",
+   "side": "R",
+   "scheme": "redWhite",
+   "shape": [[8106.76, 0.08, 0.81], [8287.21, 0.08, 0.81]],
+   "width": 0.73,
+   "bodies": [
+    {
+     "s": [8107.76, 8286.21],
+     "inner": 0.08,
+     "outer": 0.814,
+     "energy": 0.889,
+     "colour": 0.739,
+     "gap": false,
+     "eye": false
+    }
+   ],
+   "mapped_from": "nordschleife Aremberg right 3845.5-4026.0 (max line distance 0.000 m)"
+  },
+  {
+   "id": "Aremberg left",
+   "side": "L",
+   "scheme": "redWhite",
+   "shape": [[8241.72, 0.08, 0.95], [8305.71, 0.08, 0.95]],
+   "width": 0.87,
+   "bodies": [
+    {
+     "s": [8242.72, 8304.71],
+     "inner": 0.08,
+     "outer": 0.946,
+     "energy": 0.946,
+     "colour": 4.0,
+     "gap": false,
+     "eye": false
+    }
+   ],
+   "mapped_from": "nordschleife Aremberg left 3980.5-4044.5 (max line distance 0.002 m)"
+  },
+  {
+   "id": "Fuchsroehre 4 right",
+   "side": "R",
+   "scheme": "redWhite",
+   "shape": [[8566.21, 0.08, 0.67], [8606.71, 0.08, 0.67]],
+   "width": 0.59,
+   "bodies": [
+    {
+     "s": [8567.21, 8605.71],
+     "inner": 0.08,
+     "outer": 0.665,
+     "energy": 0.667,
+     "colour": 0.663,
+     "gap": false,
+     "eye": false
+    }
+   ],
+   "mapped_from": "nordschleife Fuchsroehre 4 right 4305.0-4345.5 (max line distance 0.000 m)"
+  },
+  {
+   "id": "Fuchsroehre 5 left",
+   "side": "L",
+   "scheme": "redWhite",
+   "shape": [[8658.21, 0.08, 0.63], [8711.7, 0.08, 0.63]],
+   "width": 0.55,
+   "bodies": [
+    {
+     "s": [8659.21, 8710.7],
+     "inner": 0.08,
+     "outer": 0.632,
+     "energy": 1.902,
+     "colour": 0.632,
+     "gap": false,
+     "eye": false
+    }
+   ],
+   "mapped_from": "nordschleife Fuchsroehre 5 left 4397.0-4450.5 (max line distance 0.001 m)"
+  },
+  {
+   "id": "Fuchsroehre 7 left",
+   "side": "L",
+   "scheme": "redWhite",
+   "shape": [[9010.21, 0.08, 0.74], [9081.2, 0.08, 0.74]],
+   "width": 0.66,
+   "bodies": [
+    {
+     "s": [9011.2, 9080.2],
+     "inner": 0.08,
+     "outer": 0.744,
+     "energy": 0.695,
+     "colour": 0.793,
+     "gap": false,
+     "eye": false
+    }
+   ],
+   "mapped_from": "nordschleife Fuchsroehre 7 left 4749.0-4820.0 (max line distance 0.001 m)"
+  },
+  {
+   "id": "Fuchsroehre 7 right",
+   "side": "R",
+   "scheme": "redWhite",
+   "shape": [[9095.2, 0.08, 1.15], [9200.2, 0.08, 1.15]],
+   "width": 1.07,
+   "bodies": [
+    {
+     "s": [9096.2, 9199.2],
+     "inner": 0.08,
+     "outer": 1.148,
+     "energy": 1.168,
+     "colour": 1.128,
+     "gap": false,
+     "eye": false
+    }
+   ],
+   "mapped_from": "nordschleife Fuchsroehre 7 right 4834.0-4939.0 (max line distance 0.000 m)"
+  },
+  {
+   "id": "Adenauer Forst 2-3 right",
+   "side": "R",
+   "scheme": "redWhite",
+   "shape": [[9333.19, 0.08, 0.9], [9407.18, 0.08, 0.9]],
+   "width": 0.82,
+   "bodies": [
+    {
+     "s": [9334.19, 9406.18],
+     "inner": 0.08,
+     "outer": 0.896,
+     "energy": 0.917,
+     "colour": 0.875,
+     "gap": false,
+     "eye": false
+    }
+   ],
+   "mapped_from": "nordschleife Adenauer Forst 2-3 right 5072.0-5146.0 (max line distance 0.002 m)"
+  },
+  {
+   "id": "Adenauer Forst 5 left",
+   "side": "L",
+   "scheme": "redWhite",
+   "shape": [[9390.18, 0.08, 0.97], [9553.61, 0.08, 0.97]],
+   "width": 0.89,
+   "bodies": [
+    {
+     "s": [9391.18, 9552.61],
+     "inner": 0.08,
+     "outer": 0.973,
+     "energy": 0.965,
+     "colour": 0.98,
+     "gap": false,
+     "eye": false
+    }
+   ],
+   "mapped_from": "nordschleife Adenauer Forst 5 left 5129.0-5292.5 (max line distance 0.002 m)"
+  },
+  {
+   "id": "Adenauer Forst 5-8 right",
+   "side": "R",
+   "scheme": "redWhite",
+   "shape": [[9463.17, 0.08, 0.98], [9620.57, 0.08, 0.98]],
+   "width": 0.9,
+   "bodies": [
+    {
+     "s": [9464.17, 9619.57],
+     "inner": 0.08,
+     "outer": 0.977,
+     "energy": 0.892,
+     "colour": 1.062,
+     "gap": false,
+     "eye": false
+    }
+   ],
+   "mapped_from": "nordschleife Adenauer Forst 5-8 right 5202.0-5359.5 (max line distance 0.001 m)"
+  },
+  {
+   "id": "Adenauer Forst 8-10 left",
+   "side": "L",
+   "scheme": "redWhite",
+   "shape": [[9597.6, 0.08, 1.05], [9678.58, 0.08, 1.05]],
+   "width": 0.97,
+   "bodies": [
+    {
+     "s": [9598.59, 9677.58],
+     "inner": 0.08,
+     "outer": 1.048,
+     "energy": 0.914,
+     "colour": 1.182,
+     "gap": false,
+     "eye": false
+    }
+   ],
+   "mapped_from": "nordschleife Adenauer Forst 8-10 left 5336.5-5417.5 (max line distance 0.002 m)"
+  },
+  {
+   "id": "Metzgesfeld 5 left",
+   "side": "L",
+   "scheme": "redWhite",
+   "shape": [[10222.08, 0.08, 1.01], [10329.07, 0.08, 1.01]],
+   "width": 0.93,
+   "bodies": [
+    {
+     "s": [10223.08, 10328.07],
+     "inner": 0.08,
+     "outer": 1.013,
+     "energy": 0.988,
+     "colour": 1.038,
+     "gap": false,
+     "eye": false
+    }
+   ],
+   "mapped_from": "nordschleife Metzgesfeld 5 left 5961.0-6068.0 (max line distance 0.001 m)"
+  },
+  {
+   "id": "Kallenhard 1 left",
+   "side": "L",
+   "scheme": "redWhite",
+   "shape": [[10448.07, 0.08, 0.89], [10537.03, 0.08, 0.89]],
+   "width": 0.81,
+   "bodies": [
+    {
+     "s": [10449.07, 10536.03],
+     "inner": 0.08,
+     "outer": 0.893,
+     "energy": 0.923,
+     "colour": 0.862,
+     "gap": false,
+     "eye": false
+    }
+   ],
+   "mapped_from": "nordschleife Kallenhard 1 left 6187.0-6276.0 (max line distance 0.000 m)"
+  },
+  {
+   "id": "Kallenhard 2 right",
+   "side": "R",
+   "scheme": "redWhite",
+   "shape": [[10538.04, 0.08, 0.9], [10618.03, 0.08, 0.9]],
+   "width": 0.82,
+   "bodies": [
+    {
+     "s": [10539.04, 10617.03],
+     "inner": 0.08,
+     "outer": 0.9,
+     "energy": null,
+     "colour": 4.0,
+     "gap": false,
+     "eye": true
+    }
+   ],
+   "mapped_from": "nordschleife Kallenhard 2 right 6277.0-6357.0 (max line distance 0.000 m)"
+  },
+  {
+   "id": "Kallenhard 5-6 right",
+   "side": "R",
+   "scheme": "redWhite",
+   "shape": [[10722.03, 0.08, 0.85], [10855.97, 0.08, 0.85]],
+   "width": 0.77,
+   "bodies": [
+    {
+     "s": [10723.03, 10854.97],
+     "inner": 0.08,
+     "outer": 0.849,
+     "energy": 0.876,
+     "colour": 0.822,
+     "gap": false,
+     "eye": false
+    }
+   ],
+   "mapped_from": "nordschleife Kallenhard 5-6 right 6461.0-6595.0 (max line distance 0.000 m)"
+  },
+  {
+   "id": "Kallenhard 10 / Spiegelkurve 1 left",
+   "side": "L",
+   "scheme": "redWhite",
+   "shape": [[11027.97, 0.08, 0.95], [11121.45, 0.08, 0.95]],
+   "width": 0.87,
+   "bodies": [
+    {
+     "s": [11028.97, 11120.45],
+     "inner": 0.08,
+     "outer": 0.947,
+     "energy": 0.964,
+     "colour": 0.93,
+     "gap": false,
+     "eye": false
+    }
+   ],
+   "mapped_from": "nordschleife Kallenhard 10 / Spiegelkurve 1 left 6767.0-6860.5 (max line distance 0.000 m)"
+  },
+  {
+   "id": "Spiegelkurve 3 right",
+   "side": "R",
+   "scheme": "redWhite",
+   "shape": [[11117.46, 0.08, 1.09], [11163.95, 0.08, 1.09]],
+   "width": 1.01,
+   "bodies": [
+    {
+     "s": [11118.46, 11162.95],
+     "inner": 0.08,
+     "outer": 1.091,
+     "energy": 1.232,
+     "colour": 0.95,
+     "gap": false,
+     "eye": false
+    }
+   ],
+   "mapped_from": "nordschleife Spiegelkurve 3 right 6856.5-6903.0 (max line distance 0.000 m)"
+  },
+  {
+   "id": "Dreifach-Rechts 2-3 right",
+   "side": "R",
+   "scheme": "redWhite",
+   "shape": [[11227.45, 0.08, 0.68], [11332.95, 0.08, 0.68], [11332.95, 0.08, 0.68], [11438.43, 0.08, 0.68]],
+   "width": 0.6,
+   "bodies": [
+    {
+     "s": [11228.45, 11332.95],
+     "inner": 0.08,
+     "outer": 0.679,
+     "energy": 0.687,
+     "colour": 0.672,
+     "gap": false,
+     "eye": false
+    },
+    {
+     "s": [11332.95, 11437.43],
+     "inner": 0.08,
+     "outer": 0.92,
+     "energy": 1.459,
+     "colour": 0.92,
+     "gap": false,
+     "eye": false
+    }
+   ],
+   "mapped_from": "nordschleife Dreifach-Rechts 2-3 right 6966.5-7177.5 (max line distance 0.001 m)"
+  },
+  {
+   "id": "Wehrseifen 2 right",
+   "side": "R",
+   "scheme": "redWhite",
+   "shape": [[11613.94, 0.08, 0.92], [11686.91, 0.08, 0.92]],
+   "width": 0.84,
+   "bodies": [
+    {
+     "s": [11614.94, 11685.91],
+     "inner": 0.08,
+     "outer": 0.921,
+     "energy": 0.954,
+     "colour": 0.888,
+     "gap": false,
+     "eye": false
+    }
+   ],
+   "mapped_from": "nordschleife Wehrseifen 2 right 7353.0-7426.0 (max line distance 0.001 m)"
+  },
+  {
+   "id": "Wehrseifen 3 left",
+   "side": "L",
+   "scheme": "redWhite",
+   "shape": [[11673.42, 0.08, 0.99], [11763.33, 0.08, 0.99]],
+   "width": 0.91,
+   "bodies": [
+    {
+     "s": [11674.42, 11762.33],
+     "inner": 0.08,
+     "outer": 0.992,
+     "energy": 0.997,
+     "colour": 0.987,
+     "gap": false,
+     "eye": false
+    }
+   ],
+   "mapped_from": "nordschleife Wehrseifen 3 left 7412.5-7502.5 (max line distance 0.000 m)"
+  },
+  {
+   "id": "Wehrseifen 5 right",
+   "side": "R",
+   "scheme": "redWhite",
+   "shape": [[11742.84, 0.08, 0.95], [11850.81, 0.08, 0.95]],
+   "width": 0.87,
+   "bodies": [
+    {
+     "s": [11743.85, 11849.81],
+     "inner": 0.08,
+     "outer": 0.951,
+     "energy": 0.951,
+     "colour": 1.611,
+     "gap": false,
+     "eye": false
+    }
+   ],
+   "mapped_from": "nordschleife Wehrseifen 5 right 7482.0-7590.0 (max line distance 0.000 m)"
+  },
+  {
+   "id": "Breidscheid 1 right",
+   "side": "R",
+   "scheme": "redWhite",
+   "shape": [[12024.31, 0.08, 0.92], [12133.31, 0.08, 0.92]],
+   "width": 0.84,
+   "bodies": [
+    {
+     "s": [12025.31, 12132.31],
+     "inner": 0.08,
+     "outer": 0.923,
+     "energy": 0.918,
+     "colour": 0.929,
+     "gap": false,
+     "eye": false
+    }
+   ],
+   "mapped_from": "nordschleife Breidscheid 1 right 7763.5-7872.5 (max line distance 0.000 m)"
+  },
+  {
+   "id": "Breidscheid bridge left",
+   "side": "L",
+   "scheme": "redWhite",
+   "shape": [[12170.81, 0.08, 1.02], [12281.98, 0.08, 1.02], [12281.98, 0.08, 1.02], [12393.27, 0.08, 1.02]],
+   "width": 0.94,
+   "bodies": [
+    {
+     "s": [12171.81, 12281.98],
+     "inner": 0.08,
+     "outer": 0.981,
+     "energy": 0.981,
+     "colour": 0.98,
+     "gap": false,
+     "eye": false
+    },
+    {
+     "s": [12281.98, 12392.27],
+     "inner": 0.08,
+     "outer": 1.022,
+     "energy": 0.983,
+     "colour": 1.061,
+     "gap": false,
+     "eye": false
+    }
+   ],
+   "mapped_from": "nordschleife Breidscheid bridge left 7910.0-8132.5 (max line distance 0.000 m)"
+  },
+  {
+   "id": "Breidscheid 2 right",
+   "side": "R",
+   "scheme": "redWhite",
+   "shape": [[12239.29, 0.08, 0.95], [12306.28, 0.08, 0.95]],
+   "width": 0.87,
+   "bodies": [
+    {
+     "s": [12240.29, 12305.28],
+     "inner": 0.08,
+     "outer": 0.945,
+     "energy": 0.966,
+     "colour": 0.924,
+     "gap": false,
+     "eye": false
+    }
+   ],
+   "mapped_from": "nordschleife Breidscheid 2 right 7978.5-8045.5 (max line distance 0.001 m)"
+  },
+  {
+   "id": "Ex-Muehle right",
+   "side": "R",
+   "scheme": "redWhite",
+   "shape": [[12407.78, 0.08, 0.95], [12517.74, 0.08, 0.95]],
+   "width": 0.87,
+   "bodies": [
+    {
+     "s": [12408.78, 12516.74],
+     "inner": 0.08,
+     "outer": 0.952,
+     "energy": 0.991,
+     "colour": 0.913,
+     "gap": false,
+     "eye": false
+    }
+   ],
+   "mapped_from": "nordschleife Ex-Muehle right 8147.0-8257.0 (max line distance 0.001 m)"
+  },
+  {
+   "id": "Lauda-Links left",
+   "side": "L",
+   "scheme": "redWhite",
+   "shape": [[12929.74, 0.08, 0.8], [13001.74, 0.08, 0.8]],
+   "width": 0.72,
+   "bodies": [
+    {
+     "s": [12930.74, 13000.74],
+     "inner": 0.08,
+     "outer": 0.8,
+     "energy": null,
+     "colour": null,
+     "gap": false,
+     "eye": true
+    }
+   ],
+   "mapped_from": "nordschleife Lauda-Links left 8669.0-8741.0 (max line distance 0.000 m)"
+  },
+  {
+   "id": "Bergwerk right",
+   "side": "R",
+   "scheme": "redWhite",
+   "shape": [[13151.23, 0.08, 0.91], [13316.7, 0.08, 0.91]],
+   "width": 0.83,
+   "bodies": [
+    {
+     "s": [13152.23, 13315.7],
+     "inner": 0.08,
+     "outer": 0.907,
+     "energy": 0.906,
+     "colour": 0.909,
+     "gap": false,
+     "eye": false
+    }
+   ],
+   "mapped_from": "nordschleife Bergwerk right 8890.5-9056.0 (max line distance 0.000 m)"
+  },
+  {
+   "id": "Bergwerk 2 left",
+   "side": "L",
+   "scheme": "redWhite",
+   "shape": [[13275.71, 0.08, 1.43], [13337.2, 0.08, 1.43]],
+   "width": 1.35,
+   "bodies": [
+    {
+     "s": [13276.71, 13336.19],
+     "inner": 0.08,
+     "outer": 1.428,
+     "energy": null,
+     "colour": 1.428,
+     "gap": false,
+     "eye": false
+    }
+   ],
+   "mapped_from": "nordschleife Bergwerk 2 left 9015.0-9076.5 (max line distance 0.002 m)"
+  },
+  {
+   "id": "Kesselchen 5 left",
+   "side": "L",
+   "scheme": "redWhite",
+   "shape": [[14931.18, 0.08, 0.85], [14999.68, 0.08, 0.85]],
+   "width": 0.77,
+   "bodies": [
+    {
+     "s": [14932.18, 14998.68],
+     "inner": 0.08,
+     "outer": 0.853,
+     "energy": 0.865,
+     "colour": 0.841,
+     "gap": false,
+     "eye": false
+    }
+   ],
+   "mapped_from": "nordschleife Kesselchen 5 left 10670.5-10739.0 (max line distance 0.001 m)"
+  },
+  {
+   "id": "Mutkurve left",
+   "side": "L",
+   "scheme": "redWhite",
+   "shape": [[15109.68, 0.08, 0.93], [15157.17, 0.08, 0.93]],
+   "width": 0.85,
+   "bodies": [
+    {
+     "s": [15110.68, 15156.17],
+     "inner": 0.08,
+     "outer": 0.933,
+     "energy": 0.897,
+     "colour": 0.969,
+     "gap": false,
+     "eye": false
+    }
+   ],
+   "mapped_from": "nordschleife Mutkurve left 10849.0-10896.5 (max line distance 0.001 m)"
+  },
+  {
+   "id": "Klostertal right",
+   "side": "R",
+   "scheme": "redWhite",
+   "shape": [[15538.17, 0.08, 0.91], [15603.16, 0.08, 0.91]],
+   "width": 0.83,
+   "bodies": [
+    {
+     "s": [15539.17, 15602.16],
+     "inner": 0.08,
+     "outer": 0.906,
+     "energy": 0.937,
+     "colour": 0.875,
+     "gap": false,
+     "eye": false
+    }
+   ],
+   "mapped_from": "nordschleife Klostertal right 11277.5-11342.5 (max line distance 0.001 m)"
+  },
+  {
+   "id": "Steilstrecke 2 left",
+   "side": "L",
+   "scheme": "redWhite",
+   "shape": [[15766.16, 0.08, 0.97], [15894.64, 0.08, 0.97]],
+   "width": 0.89,
+   "bodies": [
+    {
+     "s": [15767.16, 15893.64],
+     "inner": 0.08,
+     "outer": 0.967,
+     "energy": 0.924,
+     "colour": 1.01,
+     "gap": false,
+     "eye": false
+    }
+   ],
+   "mapped_from": "nordschleife Steilstrecke 2 left 11505.5-11634.0 (max line distance 0.003 m)"
+  },
+  {
+   "id": "Steilstrecke 3 right",
+   "side": "R",
+   "scheme": "redWhite",
+   "shape": [[15847.16, 0.08, 1.02], [16006.09, 0.08, 1.02]],
+   "width": 0.94,
+   "bodies": [
+    {
+     "s": [15848.16, 16005.09],
+     "inner": 0.08,
+     "outer": 1.024,
+     "energy": 0.98,
+     "colour": 1.067,
+     "gap": false,
+     "eye": false
+    }
+   ],
+   "mapped_from": "nordschleife Steilstrecke 3 right 11586.5-11745.5 (max line distance 0.000 m)"
+  },
+  {
+   "id": "Steilstrecke 5-9 left",
+   "side": "L",
+   "scheme": "redWhite",
+   "shape": [
+    [15931.61, 0.08, 1.0], [16040.79, 0.08, 1.0], [16040.79, 0.08, 1.0], [16148.89, 0.08, 1.0], [16148.89, 0.08, 1.0],
+    [16258.09, 0.08, 1.0]
+   ],
+   "width": 0.92,
+   "bodies": [
+    {
+     "s": [15932.61, 16040.79],
+     "inner": 0.08,
+     "outer": 1.065,
+     "energy": 0.967,
+     "colour": 1.164,
+     "gap": false,
+     "eye": false
+    },
+    {
+     "s": [16040.79, 16148.89],
+     "inner": 0.08,
+     "outer": 0.873,
+     "energy": 0.918,
+     "colour": 0.827,
+     "gap": false,
+     "eye": false
+    },
+    {
+     "s": [16148.89, 16257.09],
+     "inner": 0.08,
+     "outer": 1.0,
+     "energy": 1.735,
+     "colour": 2.109,
+     "gap": false,
+     "eye": true
+    }
+   ],
+   "mapped_from": "nordschleife Steilstrecke 5-9 left 11671.0-11997.5 (max line distance 0.002 m)"
+  },
+  {
+   "id": "Steilstrecke 9 / Karussell entry right",
+   "side": "R",
+   "scheme": "redWhite",
+   "shape": [[16154.09, 0.08, 1.02], [16256.59, 0.08, 1.02]],
+   "width": 0.94,
+   "bodies": [
+    {
+     "s": [16155.09, 16255.59],
+     "inner": 0.08,
+     "outer": 1.017,
+     "energy": 1.038,
+     "colour": 0.996,
+     "gap": false,
+     "eye": false
+    }
+   ],
+   "mapped_from": "nordschleife Steilstrecke 9 / Karussell entry right 11893.5-11996.0 (max line distance 0.000 m)"
+  },
+  {
+   "id": "Hohe Acht 1 right",
+   "side": "R",
+   "scheme": "redWhite",
+   "shape": [[16416.47, 0.08, 0.87], [16574.94, 0.08, 0.87]],
+   "width": 0.79,
+   "bodies": [
+    {
+     "s": [16417.47, 16573.94],
+     "inner": 0.08,
+     "outer": 0.875,
+     "energy": 0.909,
+     "colour": 0.84,
+     "gap": false,
+     "eye": false
+    }
+   ],
+   "mapped_from": "nordschleife Hohe Acht 1 right 12156.0-12314.5 (max line distance 0.003 m)"
+  },
+  {
+   "id": "Hohe Acht 3 right",
+   "side": "R",
+   "scheme": "redWhite",
+   "shape": [[16718.94, 0.08, 0.75], [16767.44, 0.08, 0.75]],
+   "width": 0.67,
+   "bodies": [
+    {
+     "s": [16719.94, 16766.44],
+     "inner": 0.08,
+     "outer": 0.75,
+     "energy": null,
+     "colour": 0.375,
+     "gap": false,
+     "eye": true
+    }
+   ],
+   "mapped_from": "nordschleife Hohe Acht 3 right 12458.5-12507.0 (max line distance 0.000 m)"
+  },
+  {
+   "id": "Hohe Acht 4 left",
+   "side": "L",
+   "scheme": "redWhite",
+   "shape": [[16818.45, 0.08, 0.83], [16872.93, 0.08, 0.83]],
+   "width": 0.75,
+   "bodies": [
+    {
+     "s": [16819.45, 16871.93],
+     "inner": 0.08,
+     "outer": 0.826,
+     "energy": 0.982,
+     "colour": 0.67,
+     "gap": false,
+     "eye": false
+    }
+   ],
+   "mapped_from": "nordschleife Hohe Acht 4 left 12558.0-12612.5 (max line distance 0.000 m)"
+  },
+  {
+   "id": "Hohe Acht 5 right",
+   "side": "R",
+   "scheme": "redWhite",
+   "shape": [[17012.44, 0.08, 0.91], [17052.43, 0.08, 0.91]],
+   "width": 0.83,
+   "bodies": [
+    {
+     "s": [17013.44, 17051.43],
+     "inner": 0.08,
+     "outer": 0.907,
+     "energy": 0.881,
+     "colour": 0.933,
+     "gap": false,
+     "eye": false
+    }
+   ],
+   "mapped_from": "nordschleife Hohe Acht 5 right 12752.0-12792.0 (max line distance 0.000 m)"
+  },
+  {
+   "id": "Hohe Acht 6 left",
+   "side": "L",
+   "scheme": "redWhite",
+   "shape": [[17069.44, 0.08, 0.96], [17121.92, 0.08, 0.96]],
+   "width": 0.88,
+   "bodies": [
+    {
+     "s": [17070.44, 17120.92],
+     "inner": 0.08,
+     "outer": 0.957,
+     "energy": 0.96,
+     "colour": 0.954,
+     "gap": false,
+     "eye": false
+    }
+   ],
+   "mapped_from": "nordschleife Hohe Acht 6 left 12809.0-12861.5 (max line distance 0.001 m)"
+  },
+  {
+   "id": "Hohe Acht 7 right",
+   "side": "R",
+   "scheme": "redWhite",
+   "shape": [[17131.92, 0.08, 0.97], [17214.4, 0.08, 0.97]],
+   "width": 0.89,
+   "bodies": [
+    {
+     "s": [17132.92, 17213.4],
+     "inner": 0.08,
+     "outer": 0.968,
+     "energy": 0.97,
+     "colour": 0.966,
+     "gap": false,
+     "eye": false
+    }
+   ],
+   "mapped_from": "nordschleife Hohe Acht 7 right 12871.5-12954.0 (max line distance 0.000 m)"
+  },
+  {
+   "id": "Hohe Acht 7-8 left",
+   "side": "L",
+   "scheme": "redWhite",
+   "shape": [[17210.41, 0.08, 1.04], [17304.9, 0.08, 1.04]],
+   "width": 0.96,
+   "bodies": [
+    {
+     "s": [17211.41, 17303.9],
+     "inner": 0.08,
+     "outer": 1.042,
+     "energy": 0.914,
+     "colour": 1.169,
+     "gap": false,
+     "eye": false
+    }
+   ],
+   "mapped_from": "nordschleife Hohe Acht 7-8 left 12950.0-13044.5 (max line distance 0.001 m)"
+  },
+  {
+   "id": "Hohe Acht 8 right",
+   "side": "R",
+   "scheme": "redWhite",
+   "shape": [[17309.4, 0.08, 0.93], [17402.88, 0.08, 0.93]],
+   "width": 0.85,
+   "bodies": [
+    {
+     "s": [17310.39, 17401.88],
+     "inner": 0.08,
+     "outer": 0.931,
+     "energy": 0.958,
+     "colour": 0.903,
+     "gap": false,
+     "eye": false
+    }
+   ],
+   "mapped_from": "nordschleife Hohe Acht 8 right 13049.0-13142.5 (max line distance 0.001 m)"
+  },
+  {
+   "id": "Hohe Acht 8 exit left",
+   "side": "L",
+   "scheme": "redWhite",
+   "shape": [[17392.88, 0.08, 0.94], [17477.88, 0.08, 0.94]],
+   "width": 0.86,
+   "bodies": [
+    {
+     "s": [17393.88, 17476.88],
+     "inner": 0.08,
+     "outer": 0.943,
+     "energy": 0.93,
+     "colour": 0.955,
+     "gap": false,
+     "eye": false
+    }
+   ],
+   "mapped_from": "nordschleife Hohe Acht 8 exit left 13132.5-13217.5 (max line distance 0.002 m)"
+  },
+  {
+   "id": "Hedwigshoehe right",
+   "side": "R",
+   "scheme": "redWhite",
+   "shape": [[17616.38, 0.08, 0.93], [17719.37, 0.08, 0.93]],
+   "width": 0.85,
+   "bodies": [
+    {
+     "s": [17617.38, 17718.37],
+     "inner": 0.08,
+     "outer": 0.925,
+     "energy": 0.927,
+     "colour": 0.924,
+     "gap": false,
+     "eye": false
+    }
+   ],
+   "mapped_from": "nordschleife Hedwigshoehe right 13356.0-13459.0 (max line distance 0.002 m)"
+  },
+  {
+   "id": "Wippermann 1 left",
+   "side": "L",
+   "scheme": "redWhite",
+   "shape": [[17735.87, 0.08, 1.08], [17840.85, 0.08, 1.08]],
+   "width": 1.0,
+   "bodies": [
+    {
+     "s": [17736.87, 17839.85],
+     "inner": 0.08,
+     "outer": 1.083,
+     "energy": 0.929,
+     "colour": 1.238,
+     "gap": false,
+     "eye": false
+    }
+   ],
+   "mapped_from": "nordschleife Wippermann 1 left 13475.5-13580.5 (max line distance 0.000 m)"
+  },
+  {
+   "id": "Wippermann 2 right",
+   "side": "R",
+   "scheme": "redWhite",
+   "shape": [[17846.86, 0.08, 0.92], [17905.85, 0.08, 0.92]],
+   "width": 0.84,
+   "bodies": [
+    {
+     "s": [17847.86, 17904.85],
+     "inner": 0.08,
+     "outer": 0.921,
+     "energy": 0.921,
+     "colour": 2.473,
+     "gap": false,
+     "eye": false
+    }
+   ],
+   "mapped_from": "nordschleife Wippermann 2 right 13586.5-13645.5 (max line distance 0.001 m)"
+  },
+  {
+   "id": "Wippermann 2 left",
+   "side": "L",
+   "scheme": "redWhite",
+   "shape": [[17906.34, 0.08, 0.89], [18056.84, 0.08, 0.89]],
+   "width": 0.81,
+   "bodies": [
+    {
+     "s": [17907.34, 18055.84],
+     "inner": 0.08,
+     "outer": 0.894,
+     "energy": 0.882,
+     "colour": 0.905,
+     "gap": false,
+     "eye": false
+    }
+   ],
+   "mapped_from": "nordschleife Wippermann 2 left 13646.0-13796.5 (max line distance 0.001 m)"
+  },
+  {
+   "id": "Eschbach 1 right",
+   "side": "R",
+   "scheme": "redWhite",
+   "shape": [[18052.84, 0.08, 0.94], [18150.32, 0.08, 0.94]],
+   "width": 0.86,
+   "bodies": [
+    {
+     "s": [18053.84, 18149.32],
+     "inner": 0.08,
+     "outer": 0.945,
+     "energy": 0.938,
+     "colour": 0.951,
+     "gap": false,
+     "eye": false
+    }
+   ],
+   "mapped_from": "nordschleife Eschbach 1 right 13792.5-13890.0 (max line distance 0.001 m)"
+  },
+  {
+   "id": "Eschbach 3 left",
+   "side": "L",
+   "scheme": "redWhite",
+   "shape": [[18287.83, 0.08, 0.93], [18414.31, 0.08, 0.93]],
+   "width": 0.85,
+   "bodies": [
+    {
+     "s": [18288.83, 18413.31],
+     "inner": 0.08,
+     "outer": 0.929,
+     "energy": 0.93,
+     "colour": 0.929,
+     "gap": false,
+     "eye": false
+    }
+   ],
+   "mapped_from": "nordschleife Eschbach 3 left 14027.5-14154.0 (max line distance 0.001 m)"
+  },
+  {
+   "id": "Bruennchen 1 right",
+   "side": "R",
+   "scheme": "redWhite",
+   "shape": [[18470.3, 0.08, 0.96], [18561.27, 0.08, 0.96]],
+   "width": 0.88,
+   "bodies": [
+    {
+     "s": [18471.3, 18560.27],
+     "inner": 0.08,
+     "outer": 0.961,
+     "energy": 0.979,
+     "colour": 0.943,
+     "gap": false,
+     "eye": false
+    }
+   ],
+   "mapped_from": "nordschleife Bruennchen 1 right 14210.0-14301.0 (max line distance 0.000 m)"
+  },
+  {
+   "id": "Bruennchen 3 left",
+   "side": "L",
+   "scheme": "redWhite",
+   "shape": [[18555.78, 0.08, 1.05], [18674.77, 0.08, 1.05]],
+   "width": 0.97,
+   "bodies": [
+    {
+     "s": [18556.78, 18673.77],
+     "inner": 0.08,
+     "outer": 1.046,
+     "energy": 1.046,
+     "colour": 4.0,
+     "gap": false,
+     "eye": false
+    }
+   ],
+   "mapped_from": "nordschleife Bruennchen 3 left 14295.5-14414.5 (max line distance 0.001 m)"
+  },
+  {
+   "id": "Bruennchen 4 right",
+   "side": "R",
+   "scheme": "redWhite",
+   "shape": [[18674.77, 0.08, 1.01], [18791.74, 0.08, 1.01]],
+   "width": 0.93,
+   "bodies": [
+    {
+     "s": [18675.77, 18790.74],
+     "inner": 0.08,
+     "outer": 1.011,
+     "energy": 1.039,
+     "colour": 0.983,
+     "gap": false,
+     "eye": false
+    }
+   ],
+   "mapped_from": "nordschleife Bruennchen 4 right 14414.5-14531.5 (max line distance 0.003 m)"
+  },
+  {
+   "id": "Bruennchen 4 left",
+   "side": "L",
+   "scheme": "redWhite",
+   "shape": [[18758.25, 0.08, 0.95], [18866.24, 0.08, 0.95]],
+   "width": 0.87,
+   "bodies": [
+    {
+     "s": [18759.25, 18865.24],
+     "inner": 0.08,
+     "outer": 0.95,
+     "energy": null,
+     "colour": 4.0,
+     "gap": false,
+     "eye": true
+    }
+   ],
+   "mapped_from": "nordschleife Bruennchen 4 left 14498.0-14606.0 (max line distance 0.000 m)"
+  },
+  {
+   "id": "Eiskurve left",
+   "side": "L",
+   "scheme": "redWhite",
+   "shape": [[18969.24, 0.08, 0.68], [19055.2, 0.08, 0.68]],
+   "width": 0.6,
+   "bodies": [
+    {
+     "s": [18970.24, 19054.2],
+     "inner": 0.08,
+     "outer": 0.681,
+     "energy": 0.735,
+     "colour": 0.627,
+     "gap": false,
+     "eye": false
+    }
+   ],
+   "mapped_from": "nordschleife Eiskurve left 14709.0-14795.0 (max line distance 0.000 m)"
+  },
+  {
+   "id": "Pflanzgarten 2 left",
+   "side": "L",
+   "scheme": "redWhite",
+   "shape": [[19320.2, 0.08, 0.85], [19369.19, 0.08, 0.85]],
+   "width": 0.77,
+   "bodies": [
+    {
+     "s": [19321.2, 19368.19],
+     "inner": 0.08,
+     "outer": 0.85,
+     "energy": 0.712,
+     "colour": 0.375,
+     "gap": false,
+     "eye": true
+    }
+   ],
+   "mapped_from": "nordschleife Pflanzgarten 2 left 15060.0-15109.0 (max line distance 0.000 m)"
+  },
+  {
+   "id": "Pflanzgarten 3 right",
+   "side": "R",
+   "scheme": "redWhite",
+   "shape": [[19406.19, 0.08, 1.36], [19455.19, 0.08, 1.36]],
+   "width": 1.28,
+   "bodies": [
+    {
+     "s": [19407.19, 19454.19],
+     "inner": 0.08,
+     "outer": 1.358,
+     "energy": 1.388,
+     "colour": 1.327,
+     "gap": false,
+     "eye": false
+    }
+   ],
+   "mapped_from": "nordschleife Pflanzgarten 3 right 15146.0-15195.0 (max line distance 0.000 m)"
+  },
+  {
+   "id": "Pflanzgarten 5 left",
+   "side": "L",
+   "scheme": "redWhite",
+   "shape": [[19477.69, 0.08, 0.78], [19567.19, 0.08, 0.78]],
+   "width": 0.7,
+   "bodies": [
+    {
+     "s": [19478.69, 19566.19],
+     "inner": 0.08,
+     "outer": 0.779,
+     "energy": 0.872,
+     "colour": 0.686,
+     "gap": false,
+     "eye": false
+    }
+   ],
+   "mapped_from": "nordschleife Pflanzgarten 5 left 15217.5-15307.0 (max line distance 0.001 m)"
+  },
+  {
+   "id": "Pflanzgarten 6 right",
+   "side": "R",
+   "scheme": "redWhite",
+   "shape": [[19575.19, 0.08, 1.39], [19645.18, 0.08, 1.39]],
+   "width": 1.31,
+   "bodies": [
+    {
+     "s": [19576.19, 19644.18],
+     "inner": 0.08,
+     "outer": 1.386,
+     "energy": 1.371,
+     "colour": 1.4,
+     "gap": false,
+     "eye": false
+    }
+   ],
+   "mapped_from": "nordschleife Pflanzgarten 6 right 15315.0-15385.0 (max line distance 0.000 m)"
+  },
+  {
+   "id": "Sprunghuegel left",
+   "side": "L",
+   "scheme": "redWhite",
+   "shape": [
+    [19773.67, 0.08, 0.83], [19897.87, 0.08, 0.83], [19897.87, 0.08, 0.83], [20020.97, 0.08, 0.83],
+    [20020.97, 0.08, 0.83], [20145.16, 0.08, 0.83]
+   ],
+   "width": 0.75,
+   "bodies": [
+    {
+     "s": [19774.67, 19897.87],
+     "inner": 0.08,
+     "outer": 0.8,
+     "energy": 0.912,
+     "colour": 0.689,
+     "gap": false,
+     "eye": false
+    },
+    {
+     "s": [19897.87, 20020.97],
+     "inner": 0.08,
+     "outer": 0.868,
+     "energy": 2.679,
+     "colour": 0.868,
+     "gap": false,
+     "eye": false
+    },
+    {
+     "s": [20020.97, 20144.16],
+     "inner": 0.08,
+     "outer": 0.831,
+     "energy": 0.915,
+     "colour": 0.747,
+     "gap": false,
+     "eye": false
+    }
+   ],
+   "mapped_from": "nordschleife Sprunghuegel left 15513.5-15885.0 (max line distance 0.000 m)"
+  },
+  {
+   "id": "Stefan-Bellof-S 1 right",
+   "side": "R",
+   "scheme": "redWhite",
+   "shape": [[20184.16, 0.08, 0.96], [20285.66, 0.08, 0.96]],
+   "width": 0.88,
+   "bodies": [
+    {
+     "s": [20185.16, 20284.66],
+     "inner": 0.08,
+     "outer": 0.96,
+     "energy": 0.94,
+     "colour": 0.98,
+     "gap": false,
+     "eye": false
+    }
+   ],
+   "mapped_from": "nordschleife Stefan-Bellof-S 1 right 15924.0-16025.5 (max line distance 0.000 m)"
+  },
+  {
+   "id": "Stefan-Bellof-S 3 right",
+   "side": "R",
+   "scheme": "redWhite",
+   "shape": [[20380.66, 0.08, 1.08], [20461.15, 0.08, 1.08]],
+   "width": 1.0,
+   "bodies": [
+    {
+     "s": [20381.66, 20460.15],
+     "inner": 0.08,
+     "outer": 1.085,
+     "energy": 1.046,
+     "colour": 1.124,
+     "gap": false,
+     "eye": false
+    }
+   ],
+   "mapped_from": "nordschleife Stefan-Bellof-S 3 right 16120.5-16201.0 (max line distance 0.001 m)"
+  },
+  {
+   "id": "Schwalbenschwanz 2 right",
+   "side": "R",
+   "scheme": "redWhite",
+   "shape": [[20781.15, 0.08, 0.93], [20861.64, 0.08, 0.93]],
+   "width": 0.85,
+   "bodies": [
+    {
+     "s": [20782.15, 20860.64],
+     "inner": 0.08,
+     "outer": 0.934,
+     "energy": 0.911,
+     "colour": 0.957,
+     "gap": false,
+     "eye": false
+    }
+   ],
+   "mapped_from": "nordschleife Schwalbenschwanz 2 right 16521.0-16601.5 (max line distance 0.000 m)"
+  },
+  {
+   "id": "Schwalbenschwanz 7 left",
+   "side": "L",
+   "scheme": "redWhite",
+   "shape": [[20962.64, 0.08, 0.93], [21081.12, 0.08, 0.93]],
+   "width": 0.85,
+   "bodies": [
+    {
+     "s": [20963.64, 21080.12],
+     "inner": 0.08,
+     "outer": 0.929,
+     "energy": 0.944,
+     "colour": 0.913,
+     "gap": false,
+     "eye": false
+    }
+   ],
+   "mapped_from": "nordschleife Schwalbenschwanz 7 left 16702.5-16821.0 (max line distance 0.001 m)"
+  },
+  {
+   "id": "Schwalbenschwanz 9 right",
+   "side": "R",
+   "scheme": "redWhite",
+   "shape": [[21035.12, 0.08, 0.92], [21207.61, 0.08, 0.92]],
+   "width": 0.84,
+   "bodies": [
+    {
+     "s": [21036.13, 21206.61],
+     "inner": 0.08,
+     "outer": 0.919,
+     "energy": 0.902,
+     "colour": 0.936,
+     "gap": false,
+     "eye": false
+    }
+   ],
+   "mapped_from": "nordschleife Schwalbenschwanz 9 right 16775.0-16947.5 (max line distance 0.000 m)"
+  },
+  {
+   "id": "Mini-Karussell entry left",
+   "side": "L",
+   "scheme": "redWhite",
+   "shape": [[21190.12, 0.08, 0.93], [21222.12, 0.08, 0.93]],
+   "width": 0.85,
+   "bodies": [
+    {
+     "s": [21191.12, 21221.12],
+     "inner": 0.08,
+     "outer": 0.934,
+     "energy": 0.959,
+     "colour": 0.908,
+     "gap": false,
+     "eye": false
+    }
+   ],
+   "mapped_from": "nordschleife Mini-Karussell entry left 16930.0-16962.0 (max line distance 0.001 m)"
+  },
+  {
+   "id": "Mini-Karussell exit left",
+   "side": "L",
+   "scheme": "redWhite",
+   "shape": [
+    [21266.08, 0.08, 0.84], [21372.58, 0.08, 0.84], [21372.58, 0.08, 0.84], [21478.07, 0.08, 0.84],
+    [21478.07, 0.08, 0.84], [21584.57, 0.08, 0.84]
+   ],
+   "width": 0.76,
+   "bodies": [
+    {
+     "s": [21267.08, 21372.58],
+     "inner": 0.08,
+     "outer": 0.844,
+     "energy": 0.944,
+     "colour": 0.745,
+     "gap": false,
+     "eye": false
+    },
+    {
+     "s": [21372.58, 21478.07],
+     "inner": 0.08,
+     "outer": 0.834,
+     "energy": 0.884,
+     "colour": 0.783,
+     "gap": false,
+     "eye": false
+    },
+    {
+     "s": [21478.07, 21583.57],
+     "inner": 0.08,
+     "outer": 0.893,
+     "energy": 0.873,
+     "colour": 0.912,
+     "gap": false,
+     "eye": false
+    }
+   ],
+   "mapped_from": "nordschleife Mini-Karussell exit left 17006.0-17324.5 (max line distance 0.002 m)"
+  },
+  {
+   "id": "Galgenkopf 1 right",
+   "side": "R",
+   "scheme": "redWhite",
+   "shape": [[21594.08, 0.08, 0.92], [21711.06, 0.08, 0.92]],
+   "width": 0.84,
+   "bodies": [
+    {
+     "s": [21595.08, 21710.06],
+     "inner": 0.08,
+     "outer": 0.918,
+     "energy": 0.911,
+     "colour": 0.925,
+     "gap": false,
+     "eye": false
+    }
+   ],
+   "mapped_from": "nordschleife Galgenkopf 1 right 17334.0-17451.0 (max line distance 0.000 m)"
+  },
+  {
+   "id": "Galgenkopf 3 right",
+   "side": "R",
+   "scheme": "redWhite",
+   "shape": [[21838.55, 0.08, 0.96], [21969.55, 0.08, 0.96]],
+   "width": 0.88,
+   "bodies": [
+    {
+     "s": [21839.55, 21968.55],
+     "inner": 0.08,
+     "outer": 0.964,
+     "energy": 0.923,
+     "colour": 1.006,
+     "gap": false,
+     "eye": false
+    }
+   ],
+   "mapped_from": "nordschleife Galgenkopf 3 right 17578.5-17709.5 (max line distance 0.001 m)"
+  },
+  {
+   "id": "Antoniusbuche left",
+   "side": "L",
+   "scheme": "redWhite",
+   "shape": [[24068.55, 0.08, 0.93], [24244.04, 0.08, 0.93]],
+   "width": 0.85,
+   "bodies": [
+    {
+     "s": [24069.55, 24243.04],
+     "inner": 0.08,
+     "outer": 0.931,
+     "energy": 0.911,
+     "colour": 0.951,
+     "gap": false,
+     "eye": false
+    }
+   ],
+   "mapped_from": "nordschleife Antoniusbuche left 19808.5-19984.0 (max line distance 0.000 m)"
+  },
+  {
+   "id": "Tiergarten left",
+   "side": "L",
+   "scheme": "redWhite",
+   "shape": [[24460.54, 0.08, 0.91], [24556.04, 0.08, 0.91]],
+   "width": 0.83,
+   "bodies": [
+    {
+     "s": [24461.54, 24555.04],
+     "inner": 0.08,
+     "outer": 0.907,
+     "energy": 0.909,
+     "colour": 0.906,
+     "gap": false,
+     "eye": false
+    }
+   ],
+   "mapped_from": "nordschleife Tiergarten left 20200.5-20296.0 (max line distance 0.000 m)"
+  },
+  {
+   "id": "Hohenrain 1 right",
+   "side": "R",
+   "scheme": "redWhite",
+   "shape": [[24587.55, 0.08, 1.16], [24666.04, 0.08, 1.16]],
+   "width": 1.08,
+   "bodies": [
+    {
+     "s": [24588.55, 24665.04],
+     "inner": 0.08,
+     "outer": 1.165,
+     "energy": 0.975,
+     "colour": 1.354,
+     "gap": false,
+     "eye": false
+    }
+   ],
+   "mapped_from": "nordschleife Hohenrain 1 right 20327.5-20406.0 (max line distance 0.000 m)"
+  },
+  {
+   "id": "Hohenrain 3 right",
+   "side": "R",
+   "scheme": "redWhite",
+   "shape": [[24805.54, 0.08, 0.97], [24891.99, 0.08, 0.97], [24899.99, 0.08, 0.08]],
+   "width": 0.89,
+   "bodies": [
+    {
+     "s": [24806.54, 24890.99],
+     "inner": 0.08,
+     "outer": 0.969,
+     "energy": 0.956,
+     "colour": 0.982,
+     "gap": false,
+     "eye": false
+    }
+   ],
+   "mapped_from": "nordschleife Hohenrain 3 right 20545.5-20640.0 (max line distance 0.002 m)"
+  },
+  {
+   "id": "Hohenrain 4 left",
+   "side": "L",
+   "scheme": "redWhite",
+   "shape": [[24853.51, 0.08, 0.97], [24979.89, 0.08, 0.97]],
+   "width": 0.89,
+   "bodies": [
+    {
+     "s": [24854.51, 25001.02],
+     "inner": 0.08,
+     "outer": 0.967,
+     "energy": 0.921,
+     "colour": 1.013,
+     "gap": false,
+     "eye": false
+    }
+   ],
+   "mapped_from": "nordschleife Hohenrain 4 left 20593.5-20720.0 (max line distance 0.183 m)"
+  },
+  {
+   "id": "Hohenrain 4 left, 24h end",
+   "side": "L",
+   "scheme": "redWhite",
+   "shape": [[24980.0, 0.08, 0.9], [25002.5, 0.08, 0.9]],
+   "width": 0.82,
+   "bodies": [{"s": [24981.0, 25001.5], "inner": 0.08, "outer": 0.897, "energy": 0.897, "colour": 1.837, "gap": false}]
+  },
+  {
+   "id": "Sprintstrecke 16 left",
+   "side": "L",
+   "scheme": "redWhite",
+   "shape": [[25123.0, 0.08, 1.38], [25221.0, 0.08, 1.38]],
+   "width": 1.3,
+   "bodies": [{"s": [25124.0, 25220.0], "inner": 0.08, "outer": 1.38, "energy": 1.38, "colour": 4.0, "gap": false}]
+  },
+  {
+   "id": "S/F approach right 1",
+   "side": "R",
+   "scheme": "redWhite",
+   "shape": [[25140.0, 0.08, 1.13], [25237.0, 0.08, 1.13]],
+   "width": 1.05,
+   "bodies": [{"s": [25141.0, 25236.0], "inner": 0.08, "outer": 1.128, "energy": 1.128, "colour": 1.589, "gap": false}]
+  },
+  {
+   "id": "S/F approach right 2",
+   "side": "R",
+   "scheme": "redWhite",
+   "shape": [[25260.0, 0.08, 1.0], [25311.0, 0.08, 1.0]],
+   "width": 0.92,
+   "bodies": [
+    {
+     "s": [25261.0, 25310.0],
+     "inner": 0.08,
+     "outer": 1.0,
+     "energy": null,
+     "colour": 0.391,
+     "gap": false,
+     "eye": true
+    }
+   ]
+  }
+ ]
+}

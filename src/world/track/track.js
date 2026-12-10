@@ -9,27 +9,157 @@ import { clamp, lerp, mod, DEG, boxSmooth } from '../../core/math.js';
 import { circuitById, DEFAULT_CIRCUIT } from '../circuits/index.js';
 import { surveyedRoad } from './surveyedroad.js';
 
-// Signed lateral distance to the gravel and paved boundaries in each surveyed cross section.
-// Both the wheels and the shader interpolate between the same measured transitions.
-function runoffDistances(labels, span, step, gravel, paved) {
-  const distances = new Uint8Array(labels.length * 2), stride = Math.round(32 * step);
-  for (let base = 0; base < labels.length; base += span) {
-    for (const [channel, material] of [[0, gravel], [1, paved]]) {
-      let last = -Infinity, next = Infinity;
-      for (let x = 0; x < span; x++) {
-        const p = base + x, inside = labels[p] === material;
-        if (x && inside !== (labels[p - 1] === material)) last = x - 0.5;
-        distances[2 * p + channel] = Math.min(127, (x - last) * stride);
+// Distances (m) from every cell centre of a (rows x cols) grid of labels to the nearest outline between labels, exact
+// up to maxD (larger ones are maxD; rows wrap: the grid runs round the lap). An outline across a row, between cells
+// x - 1 and x, lies at x + off[x] / 100 cells (off: the exact boundary the data carry, sub-cell; 0 on the cell edge,
+// the integer-cell format); one between rows (a band that starts or ends along the track) midway between them at the
+// cell's centre. The distance along each row first, then the nearest over the rows (and half-rows) within maxD.
+// dx, dy: cell spacing across and along the track. row, half: scratch; out: result.
+function outlineDistance(cls, off, rows, cols, dx, dy, maxD, row, half, out) {
+  const far = maxD + dx;
+  for (let r = 0, base = 0; r < rows; r++, base += cols) {
+    const nb = ((r + 1) % rows) * cols;
+    let last = -1e9;
+    for (let x = 0; x < cols; x++) {
+      if (x > 0 && cls[base + x] !== cls[base + x - 1]) last = x + off[base + x] / 100;
+      row[base + x] = Math.min(far, (x + 0.5 - last) * dx);
+    }
+    let next = 1e9;
+    for (let x = cols - 1; x >= 0; x--) {
+      const d = (next - x - 0.5) * dx;
+      if (d < row[base + x]) row[base + x] = d;
+      if (x > 0 && cls[base + x] !== cls[base + x - 1]) next = x + off[base + x] / 100;
+    }
+    // between this row and the next
+    let lastV = -1e9;
+    for (let x = 0; x < cols; x++) { if (cls[base + x] !== cls[nb + x]) lastV = x; half[base + x] = Math.min(far, (x - lastV) * dx); }
+    let nextV = 1e9;
+    for (let x = cols - 1; x >= 0; x--) {
+      if (cls[base + x] !== cls[nb + x]) nextV = x;
+      const d = (nextV - x) * dx;
+      if (d < half[base + x]) half[base + x] = d;
+    }
+  }
+  const reach = Math.ceil(maxD / dy) + 1;
+  for (let r = 0; r < rows; r++) {
+    const base = r * cols;
+    for (let x = 0; x < cols; x++) {
+      let best = row[base + x] * row[base + x];
+      for (let k = 1; k <= reach; k++) {
+        const dh = (k - 0.5) * dy;
+        if (dh * dh >= best) break;
+        // half-rows r + k - 1/2 and r - k + 1/2, then rows r + k and r - k
+        let a = half[((r + k - 1) % rows) * cols + x], b = half[((r - k + rows) % rows) * cols + x];
+        let m = a < b ? a : b;
+        if (dh * dh + m * m < best) best = dh * dh + m * m;
+        const dd = (k * dy) * (k * dy);
+        if (dd >= best) continue;
+        a = row[((r + k) % rows) * cols + x]; b = row[((r - k + rows) % rows) * cols + x];
+        m = a < b ? a : b;
+        if (dd + m * m < best) best = dd + m * m;
       }
-      for (let x = span - 1; x >= 0; x--) {
-        const p = base + x, inside = labels[p] === material;
-        if (x + 1 < span && inside !== (labels[p + 1] === material)) next = x + 0.5;
-        const near = Math.round(Math.min(distances[2 * p + channel], (next - x) * stride));
-        distances[2 * p + channel] = 128 + (inside ? near : -near);
+      out[base + x] = Math.min(maxD, Math.sqrt(best));
+    }
+  }
+  return out;
+}
+
+// [1 2 1] smoothing along the rows' direction (wrapping), twice: rounds the stair steps an oblique boundary makes
+// on the grid without moving a straight one.
+function smoothAlong(f, rows, cols, tmp) {
+  for (let pass = 0; pass < 2; pass++) {
+    for (let r = 0; r < rows; r++) {
+      const a = ((r + rows - 1) % rows) * cols, b = r * cols, c = ((r + 1) % rows) * cols;
+      for (let x = 0; x < cols; x++) tmp[b + x] = 0.25 * (f[a + x] + 2 * f[b + x] + f[c + x]);
+    }
+    f.set(tmp);
+  }
+  return f;
+}
+
+// One side's cells of a (2*row + side)*span + cell grid, as a contiguous (rows x span) grid.
+function sideGrid(grid, span, side) {
+  const rows = grid.length / (2 * span), out = new grid.constructor(rows * span);
+  for (let r = 0; r < rows; r++) out.set(grid.subarray((2 * r + side) * span, (2 * r + side + 1) * span), r * span);
+  return out;
+}
+
+// Signed distance (m, positive inside) to the gravel and paved boundaries of each side's surveyed (station x cell)
+// grid, in both directions: zone ends along the track follow the measured outline rather than being cut square
+// between stations, and an outline across a row sits where the data put it, to a hundredth of a cell (offs:
+// outlineDistance), so a boundary that drifts slowly across the cells is a straight line, not a staircase. Stored as
+// 128 + 32/m, within +-4 m. Both the wheels and the shader interpolate the same values. labels, offs:
+// (2*row + side)*span + cell; rowStep: metres between rows.
+function runoffDistances(labels, offs, span, step, gravel, paved, rowStep = 1) {
+  const rows = labels.length / (2 * span), size = rows * span, distances = new Uint8Array(labels.length * 2), MAX = 127 / 32;
+  const inside = new Uint8Array(size), row = new Float32Array(size), half = new Float32Array(size);
+  const d = new Float32Array(size), sd = new Float32Array(size), tmp = new Float32Array(size);
+  for (let side = 0; side < 2; side++) {
+    const lab = sideGrid(labels, span, side), off = sideGrid(offs, span, side);
+    for (const [channel, material] of [[0, gravel], [1, paved]]) {
+      for (let k = 0; k < size; k++) inside[k] = lab[k] === material ? 1 : 0;
+      outlineDistance(inside, off, rows, span, step, rowStep, MAX, row, half, d);
+      for (let k = 0; k < size; k++) sd[k] = inside[k] ? d[k] : -d[k];
+      smoothAlong(sd, rows, span, tmp);
+      for (let r = 0; r < rows; r++) {
+        const p = (2 * r + side) * span;
+        for (let x = 0; x < span; x++) distances[2 * (p + x) + channel] = 128 + Math.round(clamp(sd[r * span + x], -MAX, MAX) * 32);
       }
     }
   }
   return distances;
+}
+
+// Paint labels as (label, distance in 1/32 m to the outline of its patch, within 2 m) pairs, for the shader's
+// bilinear rebuild of each colour's outline (roadmesh.js): paint edges are as smooth as the surface's, and sit where
+// the data put them (offs, as runoffDistances).
+function paintDistances(paint, offs, span, step, rowStep = 1) {
+  const rows = paint.length / (2 * span), size = rows * span, out = new Uint8Array(paint.length * 2), MAX = 2;
+  const row = new Float32Array(size), half = new Float32Array(size), d = new Float32Array(size);
+  for (let side = 0; side < 2; side++) {
+    const lab = sideGrid(paint, span, side);
+    outlineDistance(lab, sideGrid(offs, span, side), rows, span, step, rowStep, MAX, row, half, d);
+    for (let r = 0; r < rows; r++) {
+      const p = (2 * r + side) * span;
+      for (let x = 0; x < span; x++) {
+        const k = r * span + x;
+        out[2 * (p + x)] = lab[k];
+        out[2 * (p + x) + 1] = Math.round(Math.min(d[k], MAX) * 32);
+      }
+    }
+  }
+  return out;
+}
+
+// The run-off map of the surveyed cross-sections (rows [left width, right width, left bands, right bands, left paint,
+// right paint]): beyond each white line each side stores consecutive surface bands as [end, SURF code] pairs, and
+// optionally the paint on paved run-off the same way (PAINT codes: 0 none, 1 white, 2 red, 3 yellow, 4 green,
+// 5 blue, 6 light blue). An end is in cells of `step` m from the white line: an integer (a cell edge), or a fraction
+// (to 0.01 cell) where the boundary lies between two cell centres; a cell takes the band its centre lies in, so an
+// end x covers the cells below ceil(x - 1/2) (an integer end, the older format, the cells below it).
+function runoffMap(rows, step, rowStep) {
+  const span = Math.ceil(Math.max(...rows.map(r => Math.max(r[0], r[1]))) / step);
+  const cellEnd = (x) => Number.isInteger(x) ? x : Math.ceil(x - 0.5);
+  const decode = (col, fill) => {
+    const lab = new Uint8Array(rows.length * 2 * span).fill(fill), off = new Int8Array(rows.length * 2 * span);
+    for (let j = 0; j < rows.length; j++) {
+      for (let side = 0; side < 2; side++) {
+        const runs = rows[j][col + side], base = (2 * j + side) * span;
+        let start = 0;
+        for (let k = 0; k < runs.length; k += 2) {
+          const end = Math.min(cellEnd(runs[k]), span);
+          lab.fill(runs[k + 1], base + start, base + end);
+          if (end > 0 && end < span) off[base + end] = Math.round((runs[k] - end) * 100);
+          start = end;
+        }
+      }
+    }
+    return [lab, off];
+  };
+  const [data, offs] = decode(2, SURF.GRASS);
+  const map = { span, step, count: rows.length, distances: runoffDistances(data, offs, span, step, SURF.GRAVEL, SURF.RUNOFF, rowStep), paint: null };
+  if (rows[0].length >= 6) map.paint = paintDistances(...decode(4, 0), span, step, rowStep);
+  return map;
 }
 
 function runoffMaterial(map, station, side, e, grass, gravel, paved) {
@@ -47,7 +177,9 @@ function runoffMaterial(map, station, side, e, grass, gravel, paved) {
 }
 
 const SURF = { ASPHALT: 0, KERB: 1, GRASS: 2, GRAVEL: 3, RUNOFF: 4 };
-const BARRIER = { ARMCO: 0, WALL: 1, WALL_FENCE: 2, TIRES: 3, PITWALL: 4 };
+// NONE: no barrier (open ground, an opening in the barrier): nothing is drawn there and the cars pass (vehicle.js
+// collideWalls); its wall value is only the run-off extent.
+const BARRIER = { ARMCO: 0, WALL: 1, WALL_FENCE: 2, TIRES: 3, PITWALL: 4, NONE: 5 };
 const KERB_W = 1.5;          // kerb width (m)
 const GRAVEL_INSET = 2.2;    // grass strip between track edge and a gravel bed (m)
 const GRAVEL_OUTSET = 1.4;   // grass strip between a gravel bed and its barrier (m)
@@ -70,9 +202,114 @@ function kerbStations(s0, s1, L) {
 }
 
 const RUNOFF_CODE = { grass: SURF.GRASS, gravel: SURF.GRAVEL, asphalt: SURF.RUNOFF };
-const BARRIER_CODE = { armco: BARRIER.ARMCO, wall: BARRIER.WALL, wallFence: BARRIER.WALL_FENCE, tires: BARRIER.TIRES, pitwall: BARRIER.PITWALL };
+// Kerb paint: red blocks alternating with white or with yellow.
+const KERB_SCHEME = { redWhite: 0, redYellow: 1, yellowBlue: 2 };   // yellowBlue: Le Mans (ACO) kerbs
+const BARRIER_CODE = { armco: BARRIER.ARMCO, wall: BARRIER.WALL, wallFence: BARRIER.WALL_FENCE, tires: BARRIER.TIRES, pitwall: BARRIER.PITWALL, none: BARRIER.NONE };
 
 // ------------------------------------------------------------------------------------------------
+
+// A layout of curvature pieces (straights and arcs with linear-curvature easements), walked from the control line
+// and closed by solving two straight lengths. Returns the centreline samples and the segments as lap intervals.
+function segmentLayout(lay) {
+  const CLOSE_WITH = lay.closeWith, START_HEADING = lay.startHeadingDeg * DEG;
+  // ---- curvature pieces
+  const segs = lay.segments.map((s) => ({ ...s }));
+  const idIndex = new Map(segs.map((s, i) => [s.id, i]));
+  const totalTurn = segs.reduce((t, s) => t + (s.a || 0), 0);
+  if (Math.abs(totalTurn + 360) > 1e-9) throw new Error(`track turn angles sum to ${totalTurn}, expected -360`);
+
+  const integrate = () => {
+    const pieces = [];
+    let s0 = 0;
+    for (let i = 0; i < segs.length; i++) {
+      const g = segs[i];
+      g.s0 = s0;
+      if (g.s !== undefined) { pieces.push({ s0, len: g.s, k0: 0, k1: 0 }); s0 += g.s; } else {
+        const A = Math.abs(g.a) * DEG, k = Math.sign(g.a) / g.r, Le = g.ease, hold = A * g.r - Le;
+        if (hold < 0) throw new Error(`segment ${g.id}: ease too long`);
+        pieces.push({ s0, len: Le, k0: 0, k1: k }); s0 += Le;
+        pieces.push({ s0, len: hold, k0: k, k1: k }); s0 += hold;
+        pieces.push({ s0, len: Le, k0: k, k1: 0 }); s0 += Le;
+      }
+      g.s1 = s0;
+    }
+    return { pieces, length: s0 };
+  };
+  const walk = (pieces, length, n, sub) => {
+    const h = length / (n * sub);
+    const xs = new Float64Array(n + 1), ys = new Float64Array(n + 1), th = new Float64Array(n + 1), kk = new Float64Array(n + 1);
+    let x = 0, y = 0, heading = START_HEADING, stepHeading = START_HEADING, pi = 0;
+    // Integrate the linear curvature from the start of its piece. Many short
+    // easements on a long survey otherwise accumulate a spurious heading error.
+    const pieceAt = (s) => {
+      while (pi < pieces.length - 1 && s >= pieces[pi].s0 + pieces[pi].len) {
+        const p = pieces[pi++];
+        heading += (p.k0 + p.k1) * 0.5 * p.len;
+      }
+      return pieces[pi];
+    };
+    const curvature = (p, s) => p.len ? lerp(p.k0, p.k1, clamp((s - p.s0) / p.len, 0, 1)) : p.k1;
+    for (let i = 0; i <= n; i++) {
+      const s = i * sub * h, p = pieceAt(s);
+      xs[i] = x; ys[i] = y; kk[i] = curvature(p, s);
+      th[i] = lay.exactHeading ? heading + 0.5 * (p.k0 + kk[i]) * (s - p.s0) : stepHeading;
+      if (i === n) break;
+      for (let j = 0; j < sub; j++) {
+        const sm = (i * sub + j + 0.5) * h, pm = pieceAt(sm);
+        const km = curvature(pm, sm);
+        const tm = lay.exactHeading ? heading + (pm.k0 + km) * 0.5 * (sm - pm.s0) : stepHeading + km * h * 0.5;
+        x += Math.cos(tm) * h; y += Math.sin(tm) * h;
+        stepHeading += km * h;
+      }
+    }
+    return { xs, ys, th, kk };
+  };
+
+  // ---- close the loop by solving two straight lengths (on the same walk as the one kept)
+  const SUB = 16;
+  for (let iter = 0; iter < (lay.closeIterations ?? 4); iter++) {
+    const { pieces, length } = integrate();
+    const n = Math.round(length);
+    const w = walk(pieces, length, n, SUB);
+    const ex = w.xs[n] - w.xs[0], ey = w.ys[n] - w.ys[0];
+    if (Math.hypot(ex, ey) < 1e-7) break;
+    const dirOf = (id) => { const g = segs[idIndex.get(id)]; const i = Math.min(n, Math.round(((g.s0 + g.s1) * 0.5 / length) * n)); return [Math.cos(w.th[i]), Math.sin(w.th[i])]; };
+    const [ax, ay] = dirOf(CLOSE_WITH[0]), [bx, by] = dirOf(CLOSE_WITH[1]);
+    const det = ax * by - ay * bx;
+    const da = (-ex * by + ey * bx) / det, db = (-ax * ey + ay * ex) / det;
+    segs[idIndex.get(CLOSE_WITH[0])].s += da;
+    segs[idIndex.get(CLOSE_WITH[1])].s += db;
+  }
+  const { pieces, length } = integrate();
+  const n = Math.round(length);
+  const ds = length / n;
+  const w = walk(pieces, length, n, SUB);
+  for (const g of segs) if (g.s !== undefined && g.s < 5) throw new Error(`segment ${g.id} collapsed to ${g.s} m`);
+  return { segs, idIndex, length, n, ds, w };
+}
+
+// A surveyed layout: the centreline as uniformly spaced map points (x east, y north, metres; station 0 = control
+// line, travel in index order), with corners named as lap intervals { id, name, s0, s1, a (turn, degrees, + left),
+// r (tightest radius), minor }. Positions are measured, not integrated, so the lap closes exactly.
+function denseLayout(lay) {
+  const P = lay.centerline, n = P.length / 2;
+  if (!Number.isInteger(n) || n < 100) throw new Error('surveyed centreline needs x, y pairs');
+  let length = 0;
+  for (let i = 0; i < n; i++) { const j = (i + 1) % n; length += Math.hypot(P[2 * j] - P[2 * i], P[2 * j + 1] - P[2 * i + 1]); }
+  const ds = length / n;
+  const xs = new Float64Array(n + 1), ys = new Float64Array(n + 1), th = new Float64Array(n + 1), kk = new Float64Array(n + 1);
+  for (let i = 0; i <= n; i++) {
+    const a = (i + n - 1) % n, b = i % n, c = (i + 1) % n;
+    xs[i] = P[2 * b]; ys[i] = P[2 * b + 1];
+    const dx = (P[2 * c] - P[2 * a]) / 2, dy = (P[2 * c + 1] - P[2 * a + 1]) / 2;
+    const ddx = P[2 * c] - 2 * P[2 * b] + P[2 * a], ddy = P[2 * c + 1] - 2 * P[2 * b + 1] + P[2 * a + 1];
+    th[i] = Math.atan2(dy, dx);
+    kk[i] = (dx * ddy - dy * ddx) / Math.pow(dx * dx + dy * dy, 1.5);
+  }
+  const segs = (lay.corners || []).map((g) => ({ ...g }));
+  const idIndex = new Map(segs.map((s, i) => [s.id, i]));
+  return { segs, idIndex, length, n, ds, w: { xs, ys, th, kk } };
+}
 
 // A small-integer key for grid cell (cx, cz). Cells 4096 apart alias, which only adds candidates: every candidate is
 // still scored by its true distance, so lookups stay exact.
@@ -89,80 +326,7 @@ class Track {
 
   _build() {
     const def = this.def, lay = def.layout;
-    const CLOSE_WITH = lay.closeWith, START_HEADING = lay.startHeadingDeg * DEG;
-    // ---- curvature pieces
-    const segs = lay.segments.map((s) => ({ ...s }));
-    const idIndex = new Map(segs.map((s, i) => [s.id, i]));
-    const totalTurn = segs.reduce((t, s) => t + (s.a || 0), 0);
-    if (Math.abs(totalTurn + 360) > 1e-9) throw new Error(`track turn angles sum to ${totalTurn}, expected -360`);
-
-    const integrate = () => {
-      const pieces = [];
-      let s0 = 0;
-      for (let i = 0; i < segs.length; i++) {
-        const g = segs[i];
-        g.s0 = s0;
-        if (g.s !== undefined) { pieces.push({ s0, len: g.s, k0: 0, k1: 0 }); s0 += g.s; } else {
-          const A = Math.abs(g.a) * DEG, k = Math.sign(g.a) / g.r, Le = g.ease, hold = A * g.r - Le;
-          if (hold < 0) throw new Error(`segment ${g.id}: ease too long`);
-          pieces.push({ s0, len: Le, k0: 0, k1: k }); s0 += Le;
-          pieces.push({ s0, len: hold, k0: k, k1: k }); s0 += hold;
-          pieces.push({ s0, len: Le, k0: k, k1: 0 }); s0 += Le;
-        }
-        g.s1 = s0;
-      }
-      return { pieces, length: s0 };
-    };
-    const walk = (pieces, length, n, sub) => {
-      const h = length / (n * sub);
-      const xs = new Float64Array(n + 1), ys = new Float64Array(n + 1), th = new Float64Array(n + 1), kk = new Float64Array(n + 1);
-      let x = 0, y = 0, heading = START_HEADING, stepHeading = START_HEADING, pi = 0;
-      // Integrate the linear curvature from the start of its piece. Many short
-      // easements on a long survey otherwise accumulate a spurious heading error.
-      const pieceAt = (s) => {
-        while (pi < pieces.length - 1 && s >= pieces[pi].s0 + pieces[pi].len) {
-          const p = pieces[pi++];
-          heading += (p.k0 + p.k1) * 0.5 * p.len;
-        }
-        return pieces[pi];
-      };
-      const curvature = (p, s) => p.len ? lerp(p.k0, p.k1, clamp((s - p.s0) / p.len, 0, 1)) : p.k1;
-      for (let i = 0; i <= n; i++) {
-        const s = i * sub * h, p = pieceAt(s);
-        xs[i] = x; ys[i] = y; kk[i] = curvature(p, s);
-        th[i] = lay.exactHeading ? heading + 0.5 * (p.k0 + kk[i]) * (s - p.s0) : stepHeading;
-        if (i === n) break;
-        for (let j = 0; j < sub; j++) {
-          const sm = (i * sub + j + 0.5) * h, pm = pieceAt(sm);
-          const km = curvature(pm, sm);
-          const tm = lay.exactHeading ? heading + (pm.k0 + km) * 0.5 * (sm - pm.s0) : stepHeading + km * h * 0.5;
-          x += Math.cos(tm) * h; y += Math.sin(tm) * h;
-          stepHeading += km * h;
-        }
-      }
-      return { xs, ys, th, kk };
-    };
-
-    // ---- close the loop by solving two straight lengths (on the same walk as the one kept)
-    const SUB = 16;
-    for (let iter = 0; iter < (lay.closeIterations ?? 4); iter++) {
-      const { pieces, length } = integrate();
-      const n = Math.round(length);
-      const w = walk(pieces, length, n, SUB);
-      const ex = w.xs[n] - w.xs[0], ey = w.ys[n] - w.ys[0];
-      if (Math.hypot(ex, ey) < 1e-7) break;
-      const dirOf = (id) => { const g = segs[idIndex.get(id)]; const i = Math.min(n, Math.round(((g.s0 + g.s1) * 0.5 / length) * n)); return [Math.cos(w.th[i]), Math.sin(w.th[i])]; };
-      const [ax, ay] = dirOf(CLOSE_WITH[0]), [bx, by] = dirOf(CLOSE_WITH[1]);
-      const det = ax * by - ay * bx;
-      const da = (-ex * by + ey * bx) / det, db = (-ax * ey + ay * ex) / det;
-      segs[idIndex.get(CLOSE_WITH[0])].s += da;
-      segs[idIndex.get(CLOSE_WITH[1])].s += db;
-    }
-    const { pieces, length } = integrate();
-    const n = Math.round(length);
-    const ds = length / n;
-    const w = walk(pieces, length, n, SUB);
-    for (const g of segs) if (g.s !== undefined && g.s < 5) throw new Error(`segment ${g.id} collapsed to ${g.s} m`);
+    const { segs, idIndex, length, n, ds, w } = lay.centerline ? denseLayout(lay) : segmentLayout(lay);
 
     this.length = length;
     this.n = n;
@@ -229,6 +393,8 @@ class Track {
     const zd = def.zoneDefault;
     this.runType = mk(Uint8Array, RUNOFF_CODE[zd.runoff]);
     this.barType = mk(Uint8Array, BARRIER_CODE[zd.barrier]);
+    // 1 where the barrier steps (a zone with `step`): the run before ends at the station before, a new one starts here
+    this.barStep = mk(Uint8Array, 0);
     const hasSections = !!def.crossSections;
     const hwRaw = hasSections ? null : new Float64Array(n).fill(def.halfWidth);
     const runWRaw = hasSections ? null : mk(Float64Array, zd.width);
@@ -240,6 +406,7 @@ class Track {
         this.runType[side][i] = RUNOFF_CODE[z.runoff];
         this.barType[side][i] = BARRIER_CODE[z.barrier];
       });
+      if (z.step) this.barStep[side][mod(Math.ceil(this.sOf(z.from) / ds), n)] = 1;
     }
     if (hasSections) {
       this.hw = new Float32Array(n);
@@ -306,6 +473,19 @@ class Track {
     if (!this.surveyRoad) {
       for (let side = 0; side < 2; side++) for (let i = 0; i < n; i++) if (this.runW[side][i] < KERB_W + 1.2) this.kerb[side][i] = 0;
     }
+    // Kerb paint per side and station (KERB_SCHEME): the circuit's default, then measured runs { side, from, to,
+    // scheme }. Stations between runs take the scheme of the run before, so the shader's interpolated value only ever
+    // changes inside a gap.
+    this.kerbScheme = mk(Uint8Array, KERB_SCHEME[def.kerbScheme ?? (this.surveyRoad ? 'redYellow' : 'redWhite')]);
+    for (const k of def.kerbSchemes || []) {
+      const side = k.side === 'L' ? 0 : 1, code = KERB_SCHEME[k.scheme];
+      this._eachIndex(k.from, k.to, (i) => { this.kerbScheme[side][i] = code; });
+      for (let m = 1; m < n; m++) {
+        const i = (Math.floor(this.wrapS(k.to) / ds) + m) % n;
+        if (this.kerb[side][i]) break;
+        this.kerbScheme[side][i] = code;
+      }
+    }
 
     // ---- sectors and reference points
     this.sectors = [this.sOf(def.sectors[0]), this.sOf(def.sectors[1]), length];
@@ -332,22 +512,10 @@ class Track {
     if (!g) throw new Error('unknown segment ' + ref[0]);
     return (ref[2] === 'end' ? g.s1 : g.s0) + (ref[1] || 0);
   }
-  // Uniformly spaced survey stations, rows [left width, right width, left bands, right bands]. Beyond each white
-  // line each side stores consecutive surface bands as [exclusive cell end, SURF code] pairs.
+  // Uniformly spaced survey stations, rows [left width, right width, left bands, right bands, left paint, right paint]
+  // (runoffMap).
   _applyCrossSections(rows) {
-    const step = this.def.bandStep || 1;
-    const span = Math.ceil(Math.max(...rows.map(r => Math.max(r[0], r[1])))/step);
-    const data = new Uint8Array(rows.length * 2 * span).fill(SURF.GRASS);
-    for (let j = 0; j < rows.length; j++) {
-      for (let side = 0; side < 2; side++) {
-        const bands = rows[j][2 + side], base = (2 * j + side) * span;
-        let start = 0;
-        for (let k = 0; k < bands.length; k += 2) {
-          data.fill(bands[k + 1], base + start, base + bands[k]); start = bands[k];
-        }
-      }
-    }
-    this.runoffMap = { span, step, count: rows.length, distances: runoffDistances(data,span,step,SURF.GRAVEL,SURF.RUNOFF) };
+    this.runoffMap = runoffMap(rows, this.def.bandStep || 1, this.length / rows.length);
     for (let i = 0; i < this.n; i++) {
       const t = i * rows.length / this.n, j = Math.floor(t), a = rows[j], b = rows[(j + 1) % rows.length];
       for (let side = 0; side < 2; side++) this.runW[side][i] = lerp(a[side], b[side], t - j);
@@ -469,7 +637,8 @@ class Track {
 
   // Surface classification at lateral distance `e` (>= 0) beyond the track edge on a side (0 left, 1 right).
   zoneAt(i, side, e, u = 0, allowKerb = true) {
-    if (allowKerb && this.kerb[side][i] && e < KERB_W) return SURF.KERB;
+    // (a surveyed kerb is as wide as measured)
+    if (allowKerb && this.kerb[side][i] && e < (this.surveyRoad ? this.surveyRoad.kerbReach[2 * i + side] : KERB_W)) return SURF.KERB;
     if (this.runoffMap) {
       const map = this.runoffMap;
       const width = lerp(this.runW[side][i],this.runW[side][(i+1)%this.n],u);
@@ -502,7 +671,9 @@ class Track {
     let y = yc + slope * (flat ? (d > 0 ? lim : -lim) : d), type = SURF.ASPHALT;
     if (this.surveyRoad) {
       o.wallDist = lerp(this.wall[side][a], this.wall[side][b], u) - ad;
-      const ground = this.surveyedGround(x, z, o.wallDist);
+      // the ground drawn there: the surveyed road mesh (road, run-off, the shelf behind a barrier) where it reaches,
+      // else the terrain (a car can be out through an opening in the barrier)
+      const ground = this.surveyedGround(x, z, 0);
       const inv = 1 / Math.hypot(ground.dx, 1, ground.dz);
       o.y = ground.y; o.nx = -ground.dx * inv; o.ny = inv; o.nz = -ground.dz * inv;
       o.type = ground.material === SURF.KERB ? SURF.KERB
@@ -543,4 +714,4 @@ function getTrack(id = DEFAULT_CIRCUIT) {
   return t;
 }
 
-export { SURF, BARRIER, KERB_W, GRAVEL_INSET, GRAVEL_OUTSET, SHELF, kerbProfile, kerbTooth, kerbStations, getTrack };
+export { SURF, BARRIER, KERB_W, GRAVEL_INSET, GRAVEL_OUTSET, SHELF, kerbProfile, kerbTooth, kerbStations, getTrack, runoffMap };

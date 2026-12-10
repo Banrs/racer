@@ -1,0 +1,478 @@
+{
+ "note": "Race-day / street-level evidence for the Circuit de la Sarthe, gathered 2026-12-09 in a cloud session (no orthophotos or LiDAR available there). s_osm = metres along the OSM lap (relation 2126739) from the control line, as in tools/survey/sarthe_sources.osm_lap; offsets: + = left of travel. Onboard times are video times. Copyrighted images were only viewed; nothing from them is in the repo. Answers and phase-2 consequences are in HANDOFF_sarthe.md, section \"Race-day evidence (cloud session)\".",
+ "findings": [
+  {
+   "q": "Q1",
+   "place": "D338 Hunaudieres, cross-section at s 2500, 3300, 5200, 6800, 7100 (lat/lon at s 3300)",
+   "lat": 47.951346,
+   "lon": 0.230233,
+   "s_osm": 3300,
+   "finding": "Same cross-section at every sampled station, in 2017-07, 2025-03 and 2026-04: two lanes with a dashed centre line; dashed white rive (edge) lines (continuous on the left near Tertre Rouge, s ~2500); outside each rive line a paved shoulder, by eye about 1-3.5 m wide and wider on the right at several stations (in places a red/brown surfaced strip); then a grass verge of about 0.5-1.5 m; then a PERMANENT 2-3-rail armco on both sides (present out of race season in all three epochs), with FIA catch-fence posts behind it in places (s ~2500, 6480). So the barriers stand at or just beyond the outer edge of the full paved width, not at the painted lines. The 2026-04 panoramas (after the July 2025 resurfacing) show new dark asphalt between and just around the rive lines and the old lighter asphalt on the shoulders (s 5207, 6797), which matches the ~8.75 m resurfacing width noted in the handoff.",
+   "evidence": [
+    {
+     "source": "Panoramax forward cam s 3303",
+     "url": "https://api.panoramax.xyz/api/collections/2ff5713a-bb31-4188-8f9c-95ce712c2936/items/5a0de0cf-d2f3-48e3-aa8f-e5392813777b",
+     "date": "2025-03-26"
+    },
+    {
+     "source": "Panoramax right cam s 3302",
+     "url": "https://api.panoramax.xyz/api/collections/5c5621df-0f70-43ca-8d5d-87fe1cc9c925/items/d5d7dc42-9f3d-4225-9ede-a3c5fc0bad03",
+     "date": "2025-03-26"
+    },
+    {
+     "source": "Panoramax left cam s 3304",
+     "url": "https://api.panoramax.xyz/api/collections/f084b644-ba94-46e2-9f2b-d876067d412b/items/36b32c56-d844-4e43-be26-3f03ab957c72",
+     "date": "2025-03-26"
+    },
+    {
+     "source": "Panoramax 360 pano s 3298",
+     "url": "https://api.panoramax.xyz/api/collections/d849b0da-ef33-411a-89bf-316364e830cc/items/2f03beaa-fe59-44fc-b496-0b1fc663099f",
+     "date": "2026-04-06"
+    },
+    {
+     "source": "Panoramax forward cam s 2503",
+     "url": "https://api.panoramax.xyz/api/collections/2ff5713a-bb31-4188-8f9c-95ce712c2936/items/a230505d-0d19-42c3-9a80-9afdb322583c",
+     "date": "2025-03-26"
+    },
+    {
+     "source": "Panoramax forward cam s 5206",
+     "url": "https://api.panoramax.xyz/api/collections/2ff5713a-bb31-4188-8f9c-95ce712c2936/items/acac4831-4cb3-4720-8454-ecd7ec78a8aa",
+     "date": "2025-03-26"
+    },
+    {
+     "source": "Panoramax 360 pano s 5207",
+     "url": "https://api.panoramax.xyz/api/collections/d849b0da-ef33-411a-89bf-316364e830cc/items/72d6b0ba-290b-4c23-970f-d68561a95df6",
+     "date": "2026-04-06"
+    },
+    {
+     "source": "Panoramax forward cam s 6804",
+     "url": "https://api.panoramax.xyz/api/collections/2ff5713a-bb31-4188-8f9c-95ce712c2936/items/779eb37e-2921-4ba0-a26d-32ad49e60a7f",
+     "date": "2025-03-26"
+    },
+    {
+     "source": "Panoramax 360 pano s 6797",
+     "url": "https://api.panoramax.xyz/api/collections/d849b0da-ef33-411a-89bf-316364e830cc/items/0bc78bb8-bb80-4777-973e-d2fb8370c888",
+     "date": "2026-04-06"
+    },
+    {
+     "source": "Mapillary image s 3300 (opposite direction)",
+     "url": "https://www.mapillary.com/app/?pKey=294573532284458",
+     "date": "2017-07-13"
+    }
+   ],
+   "confidence": "high"
+  },
+  {
+   "q": "Q1",
+   "place": "D338 s 3823-5320, OSM barrier lines",
+   "lat": 47.941343,
+   "lon": 0.235042,
+   "s_osm": 4500,
+   "finding": "Independent cross-check: OSM maps barrier=wall ways along the D338 at about +7.5 to +10 m (left) and -8.3 to -10.2 m (right) from the OSM lap centreline, e.g. w849477564/849477563 (L, s 3823-4061), w849477561 (R, s 4275-4533), w849477560/849477558 (L, s 4440-4736), w849477557 (R, s 4821-4925) and w849477554 (L, s 5143-5320). That puts the barrier-to-barrier width at ~16-19 m, i.e. the barriers bound the full paved width. The lines have gaps at side roads, e.g. the D92 crossroads at s ~4530-4590. The OSM centreline is only good to ~1-2 m, so this is a guide only.",
+   "evidence": [
+    {
+     "source": "OpenStreetMap way 849477561 (barrier=wall, right side)",
+     "url": "https://www.openstreetmap.org/way/849477561",
+     "date": "2026-12-09 (API read)"
+    },
+    {
+     "source": "OpenStreetMap way 849477560 (barrier=wall, left side)",
+     "url": "https://www.openstreetmap.org/way/849477560",
+     "date": "2026-12-09 (API read)"
+    },
+    {
+     "source": "OpenStreetMap way 25245505 (D 92 crossroads)",
+     "url": "https://www.openstreetmap.org/way/25245505",
+     "date": "2026-12-09 (API read)"
+    }
+   ],
+   "confidence": "medium"
+  },
+  {
+   "q": "Q1",
+   "place": "D140 Route du Golf at s 9200-9400",
+   "lat": 47.918803,
+   "lon": 0.22423,
+   "s_osm": 9300,
+   "finding": "Same pattern: dashed rive lines; left shoulder narrow (~0.5-1 m paved), right shoulder ~2-3 m reddish paved; grass verge; permanent armco both sides.",
+   "evidence": [
+    {
+     "source": "Panoramax forward cam s 9292",
+     "url": "https://api.panoramax.xyz/api/collections/2ff5713a-bb31-4188-8f9c-95ce712c2936/items/63a2c28a-b8b1-46e2-96c8-6e04e11a4b8a",
+     "date": "2025-03-26"
+    },
+    {
+     "source": "Panoramax rear cam s 9402",
+     "url": "https://api.panoramax.xyz/api/collections/28195133-9f63-4b30-8e5d-e700b23b9cf3/items/9f996fed-3032-4c6a-a959-f8c8fe396553",
+     "date": "2025-03-26"
+    }
+   ],
+   "confidence": "medium"
+  },
+  {
+   "q": "Q1",
+   "place": "D139 Arnage to Porsche curves at s 10900",
+   "lat": 47.927802,
+   "lon": 0.212776,
+   "s_osm": 10900,
+   "finding": "Same pattern (Jan 2016): dashed rive line, ~2.5 m red/brown surfaced shoulder plus a grey strip, grass, permanent 3-rail armco; narrower shoulder on the other side. Single epoch (no Panoramax coverage on the D139).",
+   "evidence": [
+    {
+     "source": "Mapillary image s 10901 (opposite direction)",
+     "url": "https://www.mapillary.com/app/?pKey=452483532521496",
+     "date": "2016-01-07"
+    }
+   ],
+   "confidence": "medium"
+  },
+  {
+   "q": "Q1",
+   "place": "Track-limit rule (whole circuit)",
+   "lat": null,
+   "lon": null,
+   "s_osm": null,
+   "finding": "Official principle from the FIA race director (Eduardo Freitas, 2025): cars must stay \"between the two white lines\". On the public roads those are the rive lines. No document found that defines a different limit for the Hunaudieres/D140/D139 (the 2025/2026 briefing notes could not be read, see failures).",
+   "evidence": [
+    {
+     "source": "24h-lemans.com (ACO): Eduardo Freitas explains the 24 Hours of Le Mans track limits",
+     "url": "https://www.24h-lemans.com/en/news/eduardo-freitas-explains-the-24-hours-of-le-mans-track-limits-59741",
+     "date": "2025"
+    }
+   ],
+   "confidence": "medium"
+  },
+  {
+   "q": "Q1",
+   "place": "D338 just after Tertre Rouge, s ~2350-2700 (race use of the shoulder)",
+   "lat": 47.95811,
+   "lon": 0.226652,
+   "s_osm": 2500,
+   "finding": "In the 2025 last-lap onboard (end-of-race Ferrari formation, not racing), the #83 car ahead runs with its left wheels outside the dashed left rive line, up to roughly 1 m from the left armco (t=0:44-0:46). So the shoulders are drivable asphalt inside the barriers. No racing overtake on a shoulder was seen: the 2026 onboard is blinded by windscreen glare on the straights, and the 2025 one switches to the driver camera for most of the Hunaudieres. How often cars use the shoulders in racing therefore remains unknown.",
+   "evidence": [
+    {
+     "source": "Dailymotion onboard, Ferrari #51, 2025 race last lap (roof camera, 480p), video t=0:42-0:46",
+     "url": "https://www.dailymotion.com/video/x9letie",
+     "date": "2025-06-15"
+    },
+    {
+     "source": "Dailymotion onboard, Toyota #7, 2026 race fastest lap (roof camera, 480p), video t=0:38-1:44 (unusable, glare)",
+     "url": "https://www.dailymotion.com/video/xafj4ji",
+     "date": "2026-06-14"
+    }
+   ],
+   "confidence": "low"
+  },
+  {
+   "q": "Q2",
+   "place": "Tertre Rouge exit, mouth of the D338 from Le Mans (left, s ~2100-2235)",
+   "lat": 47.960586,
+   "lon": 0.224221,
+   "s_osm": 2170,
+   "finding": "Out of race season (2025-03-26) the D338 from Le Mans runs parallel to the circuit exit 21-26 m to its left. It is separated from the circuit by white hoarding panels (s ~2075-2130), with green/white plastic water-filled barriers at the merge (s ~2130) and a concrete island with a red/white chevron at s ~2165; armco on the circuit right from s ~2200. Race week (2025 onboard): a continuous dark, screen-covered barrier runs along the circuit LEFT edge from the Tertre Rouge exit to about s 2200, where it ends at a red/white element and the lanes merge; no gap was visible. So the closure appears to follow the circuit left edge, flush with the race edge, as guide A assumes. The exact line and barrier type (concrete or armco behind screens) cannot be resolved at 480p. Public traffic is stopped further back, at the Tertre Rouge roundabout (ACO closure list).",
+   "evidence": [
+    {
+     "source": "Panoramax 2025-03-26 forward/right cams s 2045-2257 (prior download, contact sheet tr_sheet.jpg)",
+     "url": "https://api.panoramax.xyz/api/collections/28195133-9f63-4b30-8e5d-e700b23b9cf3",
+     "date": "2025-03-26"
+    },
+    {
+     "source": "Dailymotion onboard, Ferrari #51, 2025 race last lap (roof camera, 480p), video t=0:38.0-0:41.7",
+     "url": "https://www.dailymotion.com/video/x9letie",
+     "date": "2025-06-15"
+    },
+    {
+     "source": "24h-lemans.com (ACO): getting to and around the circuit (road closure list)",
+     "url": "https://www.24h-lemans.com/en/news/24-hours-of-le-mans-getting-to-and-around-the-circuit-55383",
+     "date": "2021-08-16"
+    }
+   ],
+   "confidence": "low"
+  },
+  {
+   "q": "Q2",
+   "place": "D338 side road on the left at s ~6440-6510 (handoff bridge L 6438-6512)",
+   "lat": 47.924728,
+   "lon": 0.242985,
+   "s_osm": 6475,
+   "finding": "In March 2025 this mouth is already closed by an ORANGE removable armco section standing in the gap of the permanent armco, in line with it, with a no-entry sign and a yellow/black end marker. So the barrier line runs straight across the mouth at the armco line. It is set back from the race edge (rive line) by the shoulder plus verge, roughly 3-4 m, and is not flush with the paint. The ACO 2025 resurfacing note says the in-road plates that removable race barriers are bolted to were renewed at a roundabout on this stretch, which confirms that side roads are closed by socketed removable barriers. Whether every D338/D140 mouth is closed the same way was not checked.",
+   "evidence": [
+    {
+     "source": "Panoramax forward cam s 6436",
+     "url": "https://api.panoramax.xyz/api/collections/2ff5713a-bb31-4188-8f9c-95ce712c2936/items/8c112466-568d-4d90-8beb-d49afd3b9831",
+     "date": "2025-03-26"
+    },
+    {
+     "source": "Panoramax left cam s 6470",
+     "url": "https://api.panoramax.xyz/api/collections/f084b644-ba94-46e2-9f2b-d876067d412b/items/8b011ca9-66d2-4e6f-b231-3f355462470a",
+     "date": "2025-03-26"
+    },
+    {
+     "source": "Panoramax 360 pano s 6479",
+     "url": "https://api.panoramax.xyz/api/collections/d849b0da-ef33-411a-89bf-316364e830cc/items/f4da4f85-0a25-4f68-9c49-5fa872808eba",
+     "date": "2026-04-06"
+    },
+    {
+     "source": "24h-lemans.com (ACO): Mulsanne Straight resurfaced (barrier plates renewed)",
+     "url": "https://www.24h-lemans.com/en/news/mulsanne-straight-resurfaced-from-daytona-chicane-to-mulsanne-corner-59875",
+     "date": "2025-07-21"
+    }
+   ],
+   "confidence": "medium"
+  },
+  {
+   "q": "Q2",
+   "place": "D92 crossroads on the Hunaudieres (both sides, s ~4530-4590)",
+   "lat": 47.940916,
+   "lon": 0.235252,
+   "s_osm": 4550,
+   "finding": "The D92 crosses the D338 here (OSM w25245505/w124247979), and the ACO closure list includes \"D 92 at the crossroads with the Mulsanne Straight\". The OSM barrier lines have gaps at this mouth (L s 4529-4592, R s 4533-4557). How the race-week barrier closes it was not observed; by analogy with s 6470 it is a removable section in line with the armco. Unknown.",
+   "evidence": [
+    {
+     "source": "OpenStreetMap way 25245505 (D 92)",
+     "url": "https://www.openstreetmap.org/way/25245505",
+     "date": "2026-12-09 (API read)"
+    },
+    {
+     "source": "24h-lemans.com (ACO): getting to and around the circuit",
+     "url": "https://www.24h-lemans.com/en/news/24-hours-of-le-mans-getting-to-and-around-the-circuit-55383",
+     "date": "2021-08-16"
+    }
+   ],
+   "confidence": "low"
+  },
+  {
+   "q": "Q2",
+   "place": "Mulsanne corner, D338 continuation to the Mulsanne roundabout (s ~7560-7800)",
+   "lat": 47.914196,
+   "lon": 0.243675,
+   "s_osm": 7650,
+   "finding": "The public closure is \"D 338 between the Tertre Rouge roundabout and the roundabout at Mulsanne Corner\", so the straight-on stub to the roundabout lies inside the closed area as an escape road. Both onboards show a wide sand/gravel run-off outside the corner, with armco and a spectator bank beyond (2026 t=1:54.5-1:57.5, 2025 t=1:57.5-2:01). The barrier line across the D338 continuation was out of frame; where it stands and its type are UNKNOWN.",
+   "evidence": [
+    {
+     "source": "Dailymotion onboard, Toyota #7, 2026 race fastest lap (roof camera, 480p), video t=1:54.5-1:57.5",
+     "url": "https://www.dailymotion.com/video/xafj4ji",
+     "date": "2026-06-14"
+    },
+    {
+     "source": "Dailymotion onboard, Ferrari #51, 2025 race last lap (roof camera, 480p), video t=1:57.5-2:01",
+     "url": "https://www.dailymotion.com/video/x9letie",
+     "date": "2025-06-15"
+    },
+    {
+     "source": "24h-lemans.com (ACO): getting to and around the circuit",
+     "url": "https://www.24h-lemans.com/en/news/24-hours-of-le-mans-getting-to-and-around-the-circuit-55383",
+     "date": "2021-08-16"
+    }
+   ],
+   "confidence": "low"
+  },
+  {
+   "q": "Q2",
+   "place": "Arnage corner (s ~10140-10185)",
+   "lat": 47.921465,
+   "lon": 0.215601,
+   "s_osm": 10160,
+   "finding": "There has been no public junction mouth on the racing surface since 2016. The former D140/D139 crossroads was replaced by a roundabout \"set off to the side of the track\" (ACO, 13 May 2016; the aerial photo shows the triangle between corner and roundabout as sand run-off). Race week: sand/gravel run-off on the outside, then armco with chevron boards (2026 t=2:30.5-2:33.5, 2025 t=2:34.5-2:37.5). The planform smooth arc at 10140-10185 is consistent.",
+   "evidence": [
+    {
+     "source": "24h-lemans.com (ACO): aerial view of the work done at Arnage (photo)",
+     "url": "https://www.24h-lemans.com/en/news/24-hours-of-le-mans-aerial-view-of-the-work-done-at-arnage-24785",
+     "date": "2016-05-13"
+    },
+    {
+     "source": "Dailymotion onboard, Toyota #7, 2026 race fastest lap (roof camera, 480p), video t=2:30.5-2:33.5",
+     "url": "https://www.dailymotion.com/video/xafj4ji",
+     "date": "2026-06-14"
+    },
+    {
+     "source": "Dailymotion onboard, Ferrari #51, 2025 race last lap (roof camera, 480p), video t=2:34.5-2:37.5",
+     "url": "https://www.dailymotion.com/video/x9letie",
+     "date": "2025-06-15"
+    }
+   ],
+   "confidence": "medium"
+  },
+  {
+   "q": "Q2",
+   "place": "Maison Blanche to Ford, loop-road mouth (left, s ~13177-13210, L93 N 6764337-6764368)",
+   "lat": 47.946395,
+   "lon": 0.209004,
+   "s_osm": 13190,
+   "finding": "Race week 2026: after the Passerelle Porsche the circuit left side is a continuous low wall covered by advertising panels (MMA) running past the mouth into the Ford chicane, with no gap visible. The mouth is closed by a barrier in line with the left wall. Its offset from the white line (flush or set back by the kerb/strip) cannot be resolved at 480p. Single source (the 2025 onboard was not checked at this spot).",
+   "evidence": [
+    {
+     "source": "Dailymotion onboard, Toyota #7, 2026 race fastest lap (roof camera, 480p), video t=3:14.5-3:16.2",
+     "url": "https://www.dailymotion.com/video/xafj4ji",
+     "date": "2026-06-14"
+    }
+   ],
+   "confidence": "low"
+  },
+  {
+   "q": "Q3",
+   "place": "Passerelle Goodyear (ex Passerelle Dunlop), the tyre-arch footbridge after the Dunlop chicane",
+   "lat": 47.95781,
+   "lon": 0.212446,
+   "s_osm": 1042,
+   "finding": "Confirmed. It is the game's w256129642 \"Passerelle\" (s 1040). OSM now tags it name=\"Passerelle Goodyear\", old_name=\"Passerelle Dunlop\", surface=metal, layer 1. It crosses the lap at s 1041-1044, from +20.9 m to -14.7 m (diagonal). The cars pass under the arch about 1-2 s after the Dunlop chicane: DUNLOP-branded in the 2025 onboard (t=0:18), GOODYEAR-branded in 2026 (t=0:19.5-0:20).",
+   "evidence": [
+    {
+     "source": "OpenStreetMap way 256129642 (footway bridge, edited 2026-02-11)",
+     "url": "https://www.openstreetmap.org/way/256129642",
+     "date": "2026-12-09 (API read)"
+    },
+    {
+     "source": "Dailymotion onboard, Toyota #7, 2026 race fastest lap (roof camera, 480p), video t=0:18-0:20",
+     "url": "https://www.dailymotion.com/video/xafj4ji",
+     "date": "2026-06-14"
+    },
+    {
+     "source": "Dailymotion onboard, Ferrari #51, 2025 race last lap (roof camera, 480p), video t=0:18",
+     "url": "https://www.dailymotion.com/video/x9letie",
+     "date": "2025-06-15"
+    }
+   ],
+   "confidence": "high"
+  },
+  {
+   "q": "Q3",
+   "place": "Passerelle Porsche (game: \"Passerelle des Courbes\"), covered footbridge before the pit entry",
+   "lat": 47.944777,
+   "lon": 0.209684,
+   "s_osm": 13003,
+   "finding": "Confirmed. It is the game's w1163314207 (s 12991). OSM now names it \"Passerelle Porsche\" (footway, surface=wood, layer 1), with steps at both ends (w1163314208/09). It spans from -28.8 m (s 12997) to +25.9 m (s 13009). In the 2026 onboard it is the long grey enclosed span the car passes under at t=3:14.5, just before the pit-entry wall.",
+   "evidence": [
+    {
+     "source": "OpenStreetMap way 1163314207 (footway bridge)",
+     "url": "https://www.openstreetmap.org/way/1163314207",
+     "date": "2026-12-09 (API read)"
+    },
+    {
+     "source": "Dailymotion onboard, Toyota #7, 2026 race fastest lap (roof camera, 480p), video t=3:12-3:14.5",
+     "url": "https://www.dailymotion.com/video/xafj4ji",
+     "date": "2026-06-14"
+    }
+   ],
+   "confidence": "high"
+  },
+  {
+   "q": "Q3",
+   "place": "Permanent banner gantry over the D338 before Mulsanne (s ~7190-7270)",
+   "lat": 47.917954,
+   "lon": 0.243637,
+   "s_osm": 7230,
+   "finding": "NOT in OSM (OSM map read of s ~7200-7450 shows only the raceway). It is a single-span truss gantry carrying a banner across the whole road between the two armco lines. It is present out of season (2025-03-26, 2026-04-06) and in race week (2025 onboard t=1:45-1:50, white banner; 2026 onboard t=1:48), so it is permanent. It is an advertising/sign gantry, not a footbridge. Station from viewing angles in three images: s ~7190-7270 (±50 m).",
+   "evidence": [
+    {
+     "source": "Panoramax forward cam s 7097",
+     "url": "https://api.panoramax.xyz/api/collections/2ff5713a-bb31-4188-8f9c-95ce712c2936/items/4563e62f-b22c-4469-9d04-bfe649f6ae6c",
+     "date": "2025-03-26"
+    },
+    {
+     "source": "Panoramax 360 pano s 7189",
+     "url": "https://api.panoramax.xyz/api/collections/d849b0da-ef33-411a-89bf-316364e830cc/items/1e48c76b-5293-40df-b8e6-9ede699dde80",
+     "date": "2026-04-06"
+    },
+    {
+     "source": "Panoramax forward cam s 7361 (nothing ahead)",
+     "url": "https://api.panoramax.xyz/api/collections/2ff5713a-bb31-4188-8f9c-95ce712c2936/items/a092cb66-7abd-4f2c-804b-441c7f9ce77d",
+     "date": "2025-03-26"
+    },
+    {
+     "source": "Dailymotion onboard, Ferrari #51, 2025 race last lap (roof camera, 480p), video t=1:45.5-1:49.5",
+     "url": "https://www.dailymotion.com/video/x9letie",
+     "date": "2025-06-15"
+    },
+    {
+     "source": "Dailymotion onboard, Toyota #7, 2026 race fastest lap (roof camera, 480p), video t=1:48",
+     "url": "https://www.dailymotion.com/video/xafj4ji",
+     "date": "2026-06-14"
+    }
+   ],
+   "confidence": "medium"
+  },
+  {
+   "q": "Q3",
+   "place": "Green ROLEX gantry over the pit straight (s ~150-300)",
+   "lat": 47.951853,
+   "lon": 0.207641,
+   "s_osm": 220,
+   "finding": "NOT in OSM. OSM on the pit straight has only \"Podium\" (man_made=bridge, s 10-15, 9-25 m right of the centreline, beside the track) and \"Passerelle annexe\" (off track, +66-78 m). Both onboards show a green ROLEX-branded truss structure spanning the track a few seconds after the line (2026 t=0:03-0:05; 2025 end of lap t=3:36.5-3:38). It is probably the start-light gantry near the 2018 start line (s ~143). Footbridge or gantry not determined; station uncertain to ~100 m.",
+   "evidence": [
+    {
+     "source": "Dailymotion onboard, Toyota #7, 2026 race fastest lap (roof camera, 480p), video t=0:00-0:05",
+     "url": "https://www.dailymotion.com/video/xafj4ji",
+     "date": "2026-06-14"
+    },
+    {
+     "source": "Dailymotion onboard, Ferrari #51, 2025 race last lap (roof camera, 480p), video t=0:03-0:05 and 3:36.5-3:38",
+     "url": "https://www.dailymotion.com/video/x9letie",
+     "date": "2025-06-15"
+    },
+    {
+     "source": "OpenStreetMap way 777192899 (Podium bridge, off the racing surface)",
+     "url": "https://www.openstreetmap.org/way/777192899",
+     "date": "2026-12-09 (API read)"
+    }
+   ],
+   "confidence": "low"
+  },
+  {
+   "q": "Q3",
+   "place": "Race-week banner portals (same places in 2025 and 2026, sponsor banners change)",
+   "lat": null,
+   "lon": null,
+   "s_osm": null,
+   "finding": "Lightweight truss portals spanning the track, NOT in OSM. Positions are approximate, estimated from onboard timing between corners: (a) Esses to Tertre Rouge, s ~1850-1950: CADILLAC 2025 (t=0:32.5), CROWDSTRIKE 2026 (t=0:32-0:33.4); (b) D140, s ~8700-8900: green portal, 2026 (t=2:08); (c) D140, s ~9200-9400: TOYOTA GAZOO Racing 2025 (t=2:18), TOYOTA RACING 2026 (t=2:14-2:15); (d) Indianapolis to Arnage link, s ~9950-10050: GOODYEAR 2025 (t=2:30-2:31.5) and 2026 (t=2:27-2:28); (e) D139 just after Arnage, s ~10300-10400: PORSCHE 2025 (t=2:40.5-2:42) and 2026 (t=2:37-2:38); (f) before the Passerelle Porsche, s ~12800-12950: MMA portal, 2026 (t=3:10.5-3:11.5). The March 2025 views along the D140 (forward from s 9200, back from s 9402) show no portal over ~s 9000-9700, so (c) is probably race-week only or sits outside that window. Permanence of (a), (b), (d), (e) and (f) is unknown.",
+   "evidence": [
+    {
+     "source": "Dailymotion onboard, Toyota #7, 2026 race fastest lap (roof camera, 480p), video t=0:32-0:33.4, 2:08, 2:14-2:15, 2:27-2:28, 2:37-2:38, 3:10.5-3:11.5",
+     "url": "https://www.dailymotion.com/video/xafj4ji",
+     "date": "2026-06-14"
+    },
+    {
+     "source": "Dailymotion onboard, Ferrari #51, 2025 race last lap (roof camera, 480p), video t=0:32.5, 2:18, 2:30-2:31.5, 2:40.5-2:42",
+     "url": "https://www.dailymotion.com/video/x9letie",
+     "date": "2025-06-15"
+    },
+    {
+     "source": "Panoramax forward cam s 9200",
+     "url": "https://api.panoramax.xyz/api/collections/2ff5713a-bb31-4188-8f9c-95ce712c2936/items/3f77f986-a6d4-4925-a1de-9ec4a8a72459",
+     "date": "2025-03-26"
+    },
+    {
+     "source": "Panoramax rear cam s 9402",
+     "url": "https://api.panoramax.xyz/api/collections/28195133-9f63-4b30-8e5d-e700b23b9cf3/items/9f996fed-3032-4c6a-a959-f8c8fe396553",
+     "date": "2025-03-26"
+    }
+   ],
+   "confidence": "low"
+  },
+  {
+   "q": "Q3",
+   "place": "Tertre Rouge exit, s 2084-2102: track ON a bridge (under-bridge), no footbridge over it",
+   "lat": 47.961062,
+   "lon": 0.223474,
+   "s_osm": 2093,
+   "finding": "OSM maps the circuit (w624045670, bridge=yes, layer 1; deck area w624045668), the parallel D338 branch (w624045675) and a cycleway (w624045672) on bridges over the Chemin aux Boeufs underpass (w93952030, tunnel, maxheight 3.9 m). The underpass crosses diagonally, from -18 m at s 2085 to +32 m at s 2102. The March 2025 Panoramax views from the D338 at s 2090-2130 show nothing overhead. The \"diagonal white/black object at 2090-2130\" that the handoff calls a footbridge is therefore most likely this bridge deck (joints or parapets) and not a structure above the track. The nearest overhead structure is the race-week portal (a) about 150-250 m before it. Check on the ortho.",
+   "evidence": [
+    {
+     "source": "OpenStreetMap way 624045670 (raceway on bridge)",
+     "url": "https://www.openstreetmap.org/way/624045670",
+     "date": "2026-12-09 (API read)"
+    },
+    {
+     "source": "OpenStreetMap way 93952030 (Chemin aux Boeufs underpass)",
+     "url": "https://www.openstreetmap.org/way/93952030",
+     "date": "2026-12-09 (API read)"
+    },
+    {
+     "source": "Panoramax 2025-03-26 right cam s 2090/2129 (prior download, tr_sheet.jpg)",
+     "url": "https://api.panoramax.xyz/api/collections/5c5621df-0f70-43ca-8d5d-87fe1cc9c925",
+     "date": "2025-03-26"
+    }
+   ],
+   "confidence": "medium"
+  }
+ ]
+}

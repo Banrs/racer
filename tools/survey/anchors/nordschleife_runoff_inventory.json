@@ -1,0 +1,1551 @@
+{
+ "about": "Nordschleife run-off beside the track as zones of bands (runoff_inventory.py format). Built by nurburgring_runoff_seed.py build nordschleife from nurburgring_runoff_hand.py: classifier draft (LiDAR 2025 reflectance + DOP 2023 colour + DOM1 object height), every zone read by eye.",
+ "zones": [
+  {
+   "id": "L0",
+   "side": "L",
+   "s0": 0.0,
+   "s1": 53.0,
+   "bands": [{"surface": "grass", "paint": null, "out": "wall"}],
+   "notes": "T13 straight: grass verge (the barrier stands well out).",
+   "checked": "eye: DOP 2023 RGB + LiDAR 2025 reflectance (1 km review sheet rv_0_1000.png); DOM1 2025 object height (barrier)"
+  },
+  {
+   "id": "L53",
+   "side": "L",
+   "s0": 53.0,
+   "s1": 92.0,
+   "bands": [{"surface": "paved", "paint": null, "out": "wall"}],
+   "notes": "Junction mouth: the link road from the GP circuit (24h route) joins here; asphalt across to the barrier line.",
+   "checked": "eye: DOP 2023 RGB + LiDAR 2025 reflectance (1 km review sheet rv_0_1000.png); DOM1 2025 object height (barrier)"
+  },
+  {
+   "id": "L92",
+   "side": "L",
+   "s0": 92.0,
+   "s1": 140.0,
+   "bands": [
+    {
+     "surface": "paved",
+     "paint": null,
+     "out": [
+      [92.0, 6.0], [93.5, 5.92], [97.5, 4.12], [100.5, 3.08], [103.0, 1.88], [103.5, 1.71], [104.5, 1.62],
+      [108.0, 1.62], [110.0, 1.83], [113.0, 3.62], [137.0, 3.62], [137.5, 3.96], [138.0, 4.54], [138.5, 5.79],
+      [139.0, 6.0], [139.5, 6.0]
+     ]
+    },
+    {"surface": "grass", "paint": null, "out": "wall"}
+   ],
+   "notes": "Kerbs and asphalt apron where the link merges (LiDAR asphalt 2-4 m), then grass to the armco.",
+   "checked": "eye: DOP 2023 RGB + LiDAR 2025 reflectance (1 km review sheet rv_0_1000.png); DOM1 2025 object height (barrier)"
+  },
+  {
+   "id": "L140",
+   "side": "L",
+   "s0": 140.0,
+   "s1": 157.0,
+   "bands": [
+    {"surface": "paved", "paint": null, "out": [[140.0, 3.0], [147.0, 3.0], [150.0, 2.5], [156.5, 2.12]]},
+    {"surface": "grass", "paint": null, "out": "wall"}
+   ],
+   "checked": "eye: DOP 2023 RGB + LiDAR 2025 reflectance (1 km review sheet rv_0_1000.png); DOM1 2025 object height (barrier) ; band widths: classifier draft, smoothed",
+   "notes": "Paved strip or apron beyond the line (LiDAR asphalt, DOP grey), then grass to the barrier."
+  },
+  {
+   "id": "L157",
+   "side": "L",
+   "s0": 157.0,
+   "s1": 665.0,
+   "bands": [{"surface": "grass", "paint": null, "out": "wall"}],
+   "checked": "eye: DOP 2023 RGB + LiDAR 2025 reflectance (1 km review sheet rv_0_1000.png); DOM1 2025 object height (barrier) ; band widths: classifier draft, smoothed",
+   "notes": "Grass verge to the barrier."
+  },
+  {
+   "id": "L665",
+   "side": "L",
+   "s0": 665.0,
+   "s1": 710.0,
+   "bands": [
+    {
+     "surface": "paved",
+     "paint": null,
+     "out": [[665.0, 1.38], [670.0, 1.38], [673.0, 1.62], [692.0, 1.62], [695.0, 1.38], [708.0, 1.38], [709.5, 1.25]]
+    },
+    {"surface": "grass", "paint": null, "out": "wall"}
+   ],
+   "checked": "eye: DOP 2023 RGB + LiDAR 2025 reflectance (1 km review sheet rv_0_1000.png); DOM1 2025 object height (barrier) ; band widths: classifier draft, smoothed",
+   "notes": "Paved strip or apron beyond the line (LiDAR asphalt, DOP grey), then grass to the barrier."
+  },
+  {
+   "id": "L710",
+   "side": "L",
+   "s0": 710.0,
+   "s1": 1570.0,
+   "bands": [{"surface": "grass", "paint": null, "out": "wall"}],
+   "checked": "eye: DOP 2023 RGB + LiDAR 2025 reflectance (1 km review sheet rv_0_1000.png + rv_1000_2000.png); DOM1 2025 object height (barrier) ; band widths: classifier draft, smoothed",
+   "notes": "Grass verge to the barrier."
+  },
+  {
+   "id": "L1570",
+   "side": "L",
+   "s0": 1570.0,
+   "s1": 1612.0,
+   "bands": [
+    {
+     "surface": "paved",
+     "paint": null,
+     "out": [
+      [1570.0, 1.42], [1573.0, 2.0], [1574.5, 2.12], [1577.0, 2.12], [1580.0, 2.38], [1589.5, 2.38], [1592.5, 2.12],
+      [1608.0, 2.12], [1609.5, 1.92], [1611.5, 1.33]
+     ]
+    },
+    {"surface": "grass", "paint": null, "out": "wall"}
+   ],
+   "checked": "eye: DOP 2023 RGB + LiDAR 2025 reflectance (1 km review sheet rv_1000_2000.png); DOM1 2025 object height (barrier) ; band widths: classifier draft, smoothed",
+   "notes": "Paved strip or apron beyond the line (LiDAR asphalt, DOP grey), then grass to the barrier."
+  },
+  {
+   "id": "L1612",
+   "side": "L",
+   "s0": 1612.0,
+   "s1": 2382.0,
+   "bands": [{"surface": "grass", "paint": null, "out": "wall"}],
+   "checked": "eye: DOP 2023 RGB + LiDAR 2025 reflectance (1 km review sheet rv_1000_2000.png + rv_2000_3000.png); DOM1 2025 object height (barrier) ; band widths: classifier draft, smoothed",
+   "notes": "Grass verge to the barrier."
+  },
+  {
+   "id": "L2382",
+   "side": "L",
+   "s0": 2382.0,
+   "s1": 2456.0,
+   "bands": [
+    {
+     "surface": "paved",
+     "paint": null,
+     "out": [
+      [2382.0, 1.21], [2384.0, 1.38], [2389.0, 1.38], [2395.0, 2.12], [2399.0, 2.12], [2402.0, 2.38], [2412.0, 2.38],
+      [2415.0, 2.62], [2432.0, 2.62], [2436.0, 2.33], [2439.0, 1.62], [2442.5, 1.12], [2451.0, 1.12], [2455.5, 1.38]
+     ]
+    },
+    {"surface": "grass", "paint": null, "out": "wall"}
+   ],
+   "checked": "eye: DOP 2023 RGB + LiDAR 2025 reflectance (1 km review sheet rv_2000_3000.png); DOM1 2025 object height (barrier) ; band widths: classifier draft, smoothed",
+   "notes": "Paved strip or apron beyond the line (LiDAR asphalt, DOP grey), then grass to the barrier."
+  },
+  {
+   "id": "L2456",
+   "side": "L",
+   "s0": 2456.0,
+   "s1": 3620.0,
+   "bands": [{"surface": "grass", "paint": null, "out": "wall"}],
+   "checked": "eye: DOP 2023 RGB + LiDAR 2025 reflectance (1 km review sheet rv_2000_3000.png + rv_3000_4000.png); DOM1 2025 object height (barrier) ; band widths: classifier draft, smoothed",
+   "notes": "Grass verge to the barrier."
+  },
+  {
+   "id": "L3620",
+   "side": "L",
+   "s0": 3620.0,
+   "s1": 3648.0,
+   "bands": [
+    {
+     "surface": "paved",
+     "paint": null,
+     "out": [
+      [3620.0, 1.21], [3622.0, 1.38], [3625.5, 1.38], [3631.0, 1.88], [3634.0, 1.88], [3637.0, 2.12], [3647.5, 2.12]
+     ]
+    },
+    {"surface": "grass", "paint": null, "out": "wall"}
+   ],
+   "checked": "eye: DOP 2023 RGB + LiDAR 2025 reflectance (1 km review sheet rv_3000_4000.png); DOM1 2025 object height (barrier) ; band widths: classifier draft, smoothed",
+   "notes": "Paved strip or apron beyond the line (LiDAR asphalt, DOP grey), then grass to the barrier."
+  },
+  {
+   "id": "L3648",
+   "side": "L",
+   "s0": 3648.0,
+   "s1": 3678.0,
+   "bands": [
+    {
+     "surface": "paved",
+     "paint": null,
+     "out": [[3648.0, 1.88], [3651.5, 1.38], [3672.0, 1.38], [3676.0, 1.79], [3677.5, 2.12]]
+    },
+    {
+     "surface": "gravel",
+     "paint": null,
+     "out": [
+      [3648.0, 3.38], [3650.5, 3.38], [3653.5, 3.12], [3659.0, 3.12], [3662.0, 3.83], [3666.0, 4.38], [3670.0, 4.62],
+      [3677.5, 4.5]
+     ]
+    },
+    {"surface": "grass", "paint": null, "out": "wall"}
+   ],
+   "checked": "eye: DOP 2023 RGB + LiDAR 2025 reflectance (1 km review sheet rv_3000_4000.png); DOM1 2025 object height (barrier) ; band widths: classifier draft, smoothed",
+   "notes": "Gravel (DOP beige/pale stone, LiDAR bright, flat), then grass to the barrier."
+  },
+  {
+   "id": "L3678",
+   "side": "L",
+   "s0": 3678.0,
+   "s1": 3719.0,
+   "bands": [
+    {
+     "surface": "paved",
+     "paint": null,
+     "out": [
+      [3678.0, 2.75], [3680.5, 3.12], [3683.0, 3.12], [3686.0, 2.88], [3690.0, 2.88], [3695.0, 3.62], [3699.5, 3.62],
+      [3700.5, 3.5], [3703.0, 2.5], [3704.0, 2.25], [3708.0, 2.12], [3711.0, 2.38], [3716.5, 2.38], [3718.5, 1.88]
+     ]
+    },
+    {"surface": "grass", "paint": null, "out": "wall"}
+   ],
+   "checked": "eye: DOP 2023 RGB + LiDAR 2025 reflectance (1 km review sheet rv_3000_4000.png); DOM1 2025 object height (barrier) ; band widths: classifier draft, smoothed",
+   "notes": "Paved strip or apron beyond the line (LiDAR asphalt, DOP grey), then grass to the barrier."
+  },
+  {
+   "id": "L3719",
+   "side": "L",
+   "s0": 3719.0,
+   "s1": 3876.0,
+   "bands": [{"surface": "grass", "paint": null, "out": "wall"}],
+   "checked": "eye: DOP 2023 RGB + LiDAR 2025 reflectance (1 km review sheet rv_3000_4000.png); DOM1 2025 object height (barrier) ; band widths: classifier draft, smoothed",
+   "notes": "Grass verge to the barrier."
+  },
+  {
+   "id": "L3876",
+   "side": "L",
+   "s0": 3876.0,
+   "s1": 3984.0,
+   "bands": [
+    {
+     "surface": "gravel",
+     "paint": null,
+     "out": [
+      [3876.0, 5.62], [3877.0, 5.62], [3880.0, 6.88], [3882.0, 7.12], [3886.0, 8.52], [3889.5, 9.04], [3892.0, 9.75],
+      [3893.5, 9.96], [3896.5, 10.88], [3899.5, 10.88], [3903.5, 11.38], [3913.0, 11.38], [3916.0, 11.12],
+      [3928.5, 11.12], [3930.0, 10.71], [3931.5, 10.04], [3934.0, 9.5], [3945.5, 9.04], [3951.5, 7.96], [3955.0, 7.88],
+      [3959.0, 8.38], [3961.5, 8.38], [3965.0, 7.88], [3968.5, 7.88], [3971.5, 7.62], [3980.5, 7.62], [3982.0, 7.42],
+      [3983.5, 6.54]
+     ]
+    },
+    {"surface": "grass", "paint": null, "out": "wall"}
+   ],
+   "checked": "eye: DOP 2023 RGB + LiDAR 2025 reflectance (1 km review sheet rv_3000_4000.png); DOM1 2025 object height (barrier) ; band widths: classifier draft, smoothed",
+   "notes": "Gravel (DOP beige/pale stone, LiDAR bright, flat), then grass to the barrier."
+  },
+  {
+   "id": "L3984",
+   "side": "L",
+   "s0": 3984.0,
+   "s1": 4055.0,
+   "bands": [{"surface": "paved", "paint": null, "out": "wall"}],
+   "checked": "eye: DOP 2023 RGB + LiDAR 2025 reflectance (1 km review sheet rv_3000_4000.png + rv_4000_5000.png); DOM1 2025 object height (barrier) ; resurfaced zone: LiDAR reflectance decides (DOP 2023 out of date) ; band widths: classifier draft, smoothed",
+   "notes": "Paved to the barrier (junction mouth, apron or lay-by; LiDAR asphalt / DOP grey)."
+  },
+  {
+   "id": "L4055",
+   "side": "L",
+   "s0": 4055.0,
+   "s1": 4904.0,
+   "bands": [{"surface": "grass", "paint": null, "out": "wall"}],
+   "checked": "eye: DOP 2023 RGB + LiDAR 2025 reflectance (1 km review sheet rv_4000_5000.png); DOM1 2025 object height (barrier) ; resurfaced zone: LiDAR reflectance decides (DOP 2023 out of date) ; band widths: classifier draft, smoothed",
+   "notes": "Grass verge to the barrier."
+  },
+  {
+   "id": "L4904",
+   "side": "L",
+   "s0": 4904.0,
+   "s1": 5038.0,
+   "bands": [
+    {
+     "surface": "paved",
+     "paint": null,
+     "out": [
+      [4904.0, 1.46], [4905.0, 1.58], [4908.0, 4.12], [4910.5, 4.12], [4912.0, 4.0], [4915.0, 3.33], [4919.0, 2.83],
+      [4921.5, 2.62], [4925.5, 2.62], [4928.5, 2.12], [4931.5, 1.88], [4937.5, 1.88], [4940.5, 2.58], [4946.0, 2.62],
+      [4947.5, 2.5], [4950.5, 1.62], [4953.5, 1.62], [4956.5, 1.88], [4963.5, 1.88], [4966.5, 1.62], [4975.5, 1.62],
+      [4982.0, 2.12], [4991.0, 2.12], [4994.0, 1.88], [4997.0, 1.88], [5002.0, 1.38], [5013.5, 1.38], [5017.0, 0.88],
+      [5022.5, 0.88], [5025.5, 1.12], [5037.5, 1.12]
+     ]
+    },
+    {"surface": "grass", "paint": null, "out": "wall"}
+   ],
+   "checked": "eye: DOP 2023 RGB + LiDAR 2025 reflectance (1 km review sheet rv_4000_5000.png + rv_5000_6000.png); DOM1 2025 object height (barrier) ; resurfaced zone: LiDAR reflectance decides (DOP 2023 out of date) ; band widths: classifier draft, smoothed",
+   "notes": "Paved strip or apron beyond the line (LiDAR asphalt, DOP grey), then grass to the barrier."
+  },
+  {
+   "id": "L5038",
+   "side": "L",
+   "s0": 5038.0,
+   "s1": 5138.0,
+   "bands": [
+    {
+     "surface": "paved",
+     "paint": null,
+     "out": [
+      [5038.0, 1.21], [5040.0, 1.38], [5055.0, 1.38], [5058.0, 1.12], [5062.0, 1.12], [5068.5, 1.62], [5073.0, 1.62],
+      [5079.5, 1.12], [5089.5, 1.12], [5093.0, 0.62], [5111.5, 0.62], [5114.5, 1.5], [5121.0, 1.71], [5122.0, 2.12],
+      [5122.5, 2.62], [5124.0, 6.17], [5125.5, 8.88], [5128.5, 8.88], [5130.5, 8.46], [5132.5, 4.62], [5133.5, 2.21],
+      [5134.0, 1.67], [5135.5, 0.67], [5137.5, 0.62]
+     ]
+    },
+    {"surface": "grass", "paint": null, "out": "wall"}
+   ],
+   "checked": "eye: DOP 2023 RGB + LiDAR 2025 reflectance (1 km review sheet rv_5000_6000.png); DOM1 2025 object height (barrier) ; resurfaced zone: LiDAR reflectance decides (DOP 2023 out of date) ; band widths: classifier draft, smoothed",
+   "notes": "Paved strip or apron beyond the line (LiDAR asphalt, DOP grey), then grass to the barrier."
+  },
+  {
+   "id": "L5138",
+   "side": "L",
+   "s0": 5138.0,
+   "s1": 5295.0,
+   "bands": [{"surface": "grass", "paint": null, "out": "wall"}],
+   "checked": "eye: DOP 2023 RGB + LiDAR 2025 reflectance (1 km review sheet rv_5000_6000.png); DOM1 2025 object height (barrier) ; resurfaced zone: LiDAR reflectance decides (DOP 2023 out of date) ; band widths: classifier draft, smoothed",
+   "notes": "Grass verge to the barrier."
+  },
+  {
+   "id": "L5295",
+   "side": "L",
+   "s0": 5295.0,
+   "s1": 5341.0,
+   "bands": [
+    {
+     "surface": "gravel",
+     "paint": null,
+     "out": [
+      [5295.0, 2.88], [5298.0, 3.62], [5300.0, 3.88], [5312.5, 3.88], [5315.5, 3.46], [5320.0, 3.12], [5322.0, 1.96],
+      [5323.0, 0.92], [5325.0, 0.0], [5338.0, 0.0], [5340.5, 0.65]
+     ]
+    },
+    {"surface": "grass", "paint": null, "out": "wall"}
+   ],
+   "checked": "eye: DOP 2023 RGB + LiDAR 2025 reflectance (1 km review sheet rv_5000_6000.png); DOM1 2025 object height (barrier) ; band widths: classifier draft, smoothed",
+   "notes": "Gravel (DOP beige/pale stone, LiDAR bright, flat), then grass to the barrier."
+  },
+  {
+   "id": "L5341",
+   "side": "L",
+   "s0": 5341.0,
+   "s1": 5414.0,
+   "bands": [
+    {
+     "surface": "paved",
+     "paint": null,
+     "out": [
+      [5341.0, 1.38], [5345.5, 1.38], [5348.5, 1.62], [5365.0, 1.62], [5369.0, 2.08], [5377.0, 2.62], [5380.0, 2.58],
+      [5383.0, 1.88], [5393.0, 1.88], [5396.0, 1.62], [5407.5, 1.62], [5410.5, 1.38], [5413.5, 1.38]
+     ]
+    },
+    {"surface": "grass", "paint": null, "out": "wall"}
+   ],
+   "checked": "eye: DOP 2023 RGB + LiDAR 2025 reflectance (1 km review sheet rv_5000_6000.png); DOM1 2025 object height (barrier) ; band widths: classifier draft, smoothed",
+   "notes": "Paved strip or apron beyond the line (LiDAR asphalt, DOP grey), then grass to the barrier."
+  },
+  {
+   "id": "L5414",
+   "side": "L",
+   "s0": 5414.0,
+   "s1": 6574.0,
+   "bands": [{"surface": "grass", "paint": null, "out": "wall"}],
+   "checked": "eye: DOP 2023 RGB + LiDAR 2025 reflectance (1 km review sheet rv_5000_6000.png + rv_6000_7000.png); DOM1 2025 object height (barrier) ; band widths: classifier draft, smoothed",
+   "notes": "Grass verge to the barrier."
+  },
+  {
+   "id": "L6574",
+   "side": "L",
+   "s0": 6574.0,
+   "s1": 6627.0,
+   "bands": [{"surface": "paved", "paint": null, "out": "wall"}],
+   "checked": "eye: DOP 2023 RGB + LiDAR 2025 reflectance (1 km review sheet rv_6000_7000.png); DOM1 2025 object height (barrier) ; band widths: classifier draft, smoothed",
+   "notes": "Paved to the barrier (junction mouth, apron or lay-by; LiDAR asphalt / DOP grey)."
+  },
+  {
+   "id": "L6627",
+   "side": "L",
+   "s0": 6627.0,
+   "s1": 11588.0,
+   "bands": [{"surface": "grass", "paint": null, "out": "wall"}],
+   "checked": "eye: DOP 2023 RGB + LiDAR 2025 reflectance (1 km review sheet rv_6000_7000.png + rv_11000_12000.png); DOM1 2025 object height (barrier) ; resurfaced zone: LiDAR reflectance decides (DOP 2023 out of date) ; band widths: classifier draft, smoothed",
+   "notes": "Grass verge to the barrier."
+  },
+  {
+   "id": "L11588",
+   "side": "L",
+   "s0": 11588.0,
+   "s1": 11637.0,
+   "bands": [
+    {
+     "surface": "paved",
+     "paint": null,
+     "out": [
+      [11588.0, 1.38], [11598.5, 1.46], [11601.0, 2.0], [11604.0, 3.19], [11606.0, 3.69], [11611.0, 3.75],
+      [11614.5, 4.31], [11617.5, 7.88], [11620.0, 7.88], [11621.5, 7.54], [11625.5, 4.96], [11628.0, 3.71],
+      [11631.5, 2.42], [11635.0, 1.58], [11636.5, 1.42]
+     ]
+    },
+    {"surface": "grass", "paint": null, "out": "wall"}
+   ],
+   "checked": "eye: DOP 2023 RGB + LiDAR 2025 reflectance (1 km review sheet rv_11000_12000.png); DOM1 2025 object height (barrier) ; band widths: classifier draft, smoothed",
+   "notes": "Paved strip or apron beyond the line (LiDAR asphalt, DOP grey), then grass to the barrier."
+  },
+  {
+   "id": "L11637",
+   "side": "L",
+   "s0": 11637.0,
+   "s1": 11960.0,
+   "bands": [{"surface": "grass", "paint": null, "out": "wall"}],
+   "checked": "eye: DOP 2023 RGB + LiDAR 2025 reflectance (1 km review sheet rv_11000_12000.png); DOM1 2025 object height (barrier) ; band widths: classifier draft, smoothed",
+   "notes": "Grass verge to the barrier."
+  },
+  {
+   "id": "L11960",
+   "side": "L",
+   "s0": 11960.0,
+   "s1": 12190.0,
+   "bands": [
+    {"surface": "paved", "paint": null, "out": [[11960.0, 0.45], [12189.5, 0.45]]},
+    {"surface": "grass", "paint": null, "out": "wall"}
+   ],
+   "notes": "Karussell, inside: the concrete gutter beyond the line, then grass (no barrier near).",
+   "checked": "eye: DOP 2023 RGB + LiDAR 2025 reflectance (1 km review sheet rv_11000_12000.png + rv_12000_13000.png); DOM1 2025 object height (barrier) ; raceday Q1 (Karussell inside L: white line, narrow concrete gutter ~0.3 m, edging stone, grass)"
+  },
+  {
+   "id": "L12190",
+   "side": "L",
+   "s0": 12190.0,
+   "s1": 12936.0,
+   "bands": [{"surface": "grass", "paint": null, "out": "wall"}],
+   "checked": "eye: DOP 2023 RGB + LiDAR 2025 reflectance (1 km review sheet rv_12000_13000.png); DOM1 2025 object height (barrier) ; band widths: classifier draft, smoothed",
+   "notes": "Grass verge to the barrier."
+  },
+  {
+   "id": "L12936",
+   "side": "L",
+   "s0": 12936.0,
+   "s1": 12973.0,
+   "bands": [
+    {
+     "surface": "paved",
+     "paint": null,
+     "out": [[12936.0, 1.21], [12947.5, 1.88], [12969.5, 1.88], [12972.5, 1.62]]
+    },
+    {"surface": "grass", "paint": null, "out": "wall"}
+   ],
+   "checked": "eye: DOP 2023 RGB + LiDAR 2025 reflectance (1 km review sheet rv_12000_13000.png); DOM1 2025 object height (barrier) ; band widths: classifier draft, smoothed",
+   "notes": "Paved strip or apron beyond the line (LiDAR asphalt, DOP grey), then grass to the barrier."
+  },
+  {
+   "id": "L12973",
+   "side": "L",
+   "s0": 12973.0,
+   "s1": 13025.0,
+   "bands": [{"surface": "grass", "paint": null, "out": "wall"}],
+   "checked": "eye: DOP 2023 RGB + LiDAR 2025 reflectance (1 km review sheet rv_12000_13000.png + rv_13000_14000.png); DOM1 2025 object height (barrier) ; band widths: classifier draft, smoothed",
+   "notes": "Grass verge to the barrier."
+  },
+  {
+   "id": "L13025",
+   "side": "L",
+   "s0": 13025.0,
+   "s1": 13079.0,
+   "bands": [
+    {
+     "surface": "paved",
+     "paint": null,
+     "out": [
+      [13025.0, 1.62], [13029.0, 1.88], [13040.0, 1.88], [13043.0, 2.12], [13044.5, 2.71], [13047.5, 7.4],
+      [13048.0, 7.62], [13051.0, 7.62], [13054.5, 6.77], [13057.5, 6.25], [13065.5, 3.96], [13069.0, 3.25],
+      [13072.0, 2.96], [13075.0, 1.92], [13078.5, 1.42]
+     ]
+    },
+    {"surface": "grass", "paint": null, "out": "wall"}
+   ],
+   "checked": "eye: DOP 2023 RGB + LiDAR 2025 reflectance (1 km review sheet rv_13000_14000.png); DOM1 2025 object height (barrier) ; band widths: classifier draft, smoothed",
+   "notes": "Paved strip or apron beyond the line (LiDAR asphalt, DOP grey), then grass to the barrier."
+  },
+  {
+   "id": "L13079",
+   "side": "L",
+   "s0": 13079.0,
+   "s1": 13676.0,
+   "bands": [{"surface": "grass", "paint": null, "out": "wall"}],
+   "checked": "eye: DOP 2023 RGB + LiDAR 2025 reflectance (1 km review sheet rv_13000_14000.png); DOM1 2025 object height (barrier) ; band widths: classifier draft, smoothed",
+   "notes": "Grass verge to the barrier."
+  },
+  {
+   "id": "L13676",
+   "side": "L",
+   "s0": 13676.0,
+   "s1": 13712.0,
+   "bands": [
+    {
+     "surface": "paved",
+     "paint": null,
+     "out": [
+      [13676.0, 1.46], [13679.0, 1.88], [13683.0, 1.88], [13686.0, 2.12], [13707.0, 2.12], [13709.0, 1.83],
+      [13711.5, 1.17]
+     ]
+    },
+    {"surface": "grass", "paint": null, "out": "wall"}
+   ],
+   "checked": "eye: DOP 2023 RGB + LiDAR 2025 reflectance (1 km review sheet rv_13000_14000.png); DOM1 2025 object height (barrier) ; band widths: classifier draft, smoothed",
+   "notes": "Paved strip or apron beyond the line (LiDAR asphalt, DOP grey), then grass to the barrier."
+  },
+  {
+   "id": "L13712",
+   "side": "L",
+   "s0": 13712.0,
+   "s1": 13892.0,
+   "bands": [{"surface": "grass", "paint": null, "out": "wall"}],
+   "checked": "eye: DOP 2023 RGB + LiDAR 2025 reflectance (1 km review sheet rv_13000_14000.png); DOM1 2025 object height (barrier) ; band widths: classifier draft, smoothed",
+   "notes": "Grass verge to the barrier."
+  },
+  {
+   "id": "L13892",
+   "side": "L",
+   "s0": 13892.0,
+   "s1": 13955.0,
+   "bands": [
+    {
+     "surface": "paved",
+     "paint": null,
+     "out": [
+      [13892.0, 1.42], [13896.0, 1.75], [13900.0, 2.33], [13903.5, 2.38], [13907.0, 3.38], [13915.5, 3.38],
+      [13919.5, 2.88], [13928.5, 2.88], [13942.5, 1.62], [13954.5, 1.38]
+     ]
+    },
+    {"surface": "grass", "paint": null, "out": "wall"}
+   ],
+   "checked": "eye: DOP 2023 RGB + LiDAR 2025 reflectance (1 km review sheet rv_13000_14000.png); DOM1 2025 object height (barrier) ; band widths: classifier draft, smoothed",
+   "notes": "Paved strip or apron beyond the line (LiDAR asphalt, DOP grey), then grass to the barrier."
+  },
+  {
+   "id": "L13955",
+   "side": "L",
+   "s0": 13955.0,
+   "s1": 14286.0,
+   "bands": [{"surface": "grass", "paint": null, "out": "wall"}],
+   "checked": "eye: DOP 2023 RGB + LiDAR 2025 reflectance (1 km review sheet rv_13000_14000.png + rv_14000_15000.png); DOM1 2025 object height (barrier) ; band widths: classifier draft, smoothed",
+   "notes": "Grass verge to the barrier."
+  },
+  {
+   "id": "L14286",
+   "side": "L",
+   "s0": 14286.0,
+   "s1": 14410.0,
+   "bands": [
+    {
+     "surface": "paved",
+     "paint": null,
+     "out": [
+      [14286.0, 1.21], [14288.0, 1.5], [14292.0, 1.62], [14295.5, 2.04], [14297.5, 2.42], [14301.5, 3.67],
+      [14304.0, 4.21], [14306.0, 4.38], [14313.0, 4.38], [14316.0, 4.62], [14322.0, 4.62], [14325.0, 4.38],
+      [14339.5, 4.38], [14346.0, 3.0], [14353.5, 2.62], [14358.5, 2.62], [14361.5, 2.38], [14364.0, 2.38],
+      [14368.5, 1.88], [14376.5, 1.88], [14379.5, 2.12], [14382.0, 2.12], [14385.0, 1.88], [14394.0, 1.88],
+      [14397.0, 1.62], [14407.0, 1.62], [14409.5, 1.29]
+     ]
+    },
+    {"surface": "grass", "paint": null, "out": "wall"}
+   ],
+   "checked": "eye: DOP 2023 RGB + LiDAR 2025 reflectance (1 km review sheet rv_14000_15000.png); DOM1 2025 object height (barrier) ; band widths: classifier draft, smoothed",
+   "notes": "Paved strip or apron beyond the line (LiDAR asphalt, DOP grey), then grass to the barrier."
+  },
+  {
+   "id": "L14410",
+   "side": "L",
+   "s0": 14410.0,
+   "s1": 14497.0,
+   "bands": [{"surface": "grass", "paint": null, "out": "wall"}],
+   "checked": "eye: DOP 2023 RGB + LiDAR 2025 reflectance (1 km review sheet rv_14000_15000.png); DOM1 2025 object height (barrier) ; band widths: classifier draft, smoothed",
+   "notes": "Grass verge to the barrier."
+  },
+  {
+   "id": "L14497",
+   "side": "L",
+   "s0": 14497.0,
+   "s1": 14575.0,
+   "bands": [
+    {
+     "surface": "paved",
+     "paint": null,
+     "out": [
+      [14497.0, 1.38], [14511.0, 3.17], [14513.5, 3.38], [14520.5, 3.38], [14522.5, 3.58], [14524.0, 3.92],
+      [14527.0, 6.88], [14529.5, 6.88], [14533.0, 5.88], [14541.0, 5.83], [14543.0, 5.46], [14546.0, 3.88],
+      [14550.0, 3.62], [14553.0, 3.62], [14556.0, 3.88], [14564.0, 3.88], [14567.0, 3.62], [14574.5, 3.62]
+     ]
+    },
+    {"surface": "grass", "paint": null, "out": "wall"}
+   ],
+   "checked": "eye: DOP 2023 RGB + LiDAR 2025 reflectance (1 km review sheet rv_14000_15000.png); DOM1 2025 object height (barrier) ; resurfaced zone: LiDAR reflectance decides (DOP 2023 out of date) ; band widths: classifier draft, smoothed",
+   "notes": "Paved strip or apron beyond the line (LiDAR asphalt, DOP grey), then grass to the barrier."
+  },
+  {
+   "id": "L14575",
+   "side": "L",
+   "s0": 14575.0,
+   "s1": 14697.0,
+   "bands": [{"surface": "paved", "paint": null, "out": "wall"}],
+   "checked": "eye: DOP 2023 RGB + LiDAR 2025 reflectance (1 km review sheet rv_14000_15000.png); DOM1 2025 object height (barrier) ; resurfaced zone: LiDAR reflectance decides (DOP 2023 out of date) ; band widths: classifier draft, smoothed",
+   "notes": "Paved to the barrier (junction mouth, apron or lay-by; LiDAR asphalt / DOP grey)."
+  },
+  {
+   "id": "L14697",
+   "side": "L",
+   "s0": 14697.0,
+   "s1": 16227.0,
+   "bands": [{"surface": "grass", "paint": null, "out": "wall"}],
+   "checked": "eye: DOP 2023 RGB + LiDAR 2025 reflectance (1 km review sheet rv_14000_15000.png + rv_16000_17000.png); DOM1 2025 object height (barrier) ; resurfaced zone: LiDAR reflectance decides (DOP 2023 out of date) ; band widths: classifier draft, smoothed",
+   "notes": "Grass verge to the barrier."
+  },
+  {
+   "id": "L16227",
+   "side": "L",
+   "s0": 16227.0,
+   "s1": 16300.0,
+   "bands": [
+    {
+     "surface": "paved",
+     "paint": null,
+     "out": [
+      [16227.0, 1.38], [16231.0, 1.88], [16238.0, 1.88], [16241.5, 1.38], [16244.0, 1.38], [16247.0, 1.62],
+      [16252.0, 1.62], [16255.0, 1.88], [16267.5, 1.88], [16270.5, 2.12], [16274.5, 2.12], [16277.5, 1.88],
+      [16285.0, 1.88], [16292.0, 1.38], [16299.5, 1.25]
+     ]
+    },
+    {"surface": "grass", "paint": null, "out": "wall"}
+   ],
+   "checked": "eye: DOP 2023 RGB + LiDAR 2025 reflectance (1 km review sheet rv_16000_17000.png); DOM1 2025 object height (barrier) ; band widths: classifier draft, smoothed",
+   "notes": "Paved strip or apron beyond the line (LiDAR asphalt, DOP grey), then grass to the barrier."
+  },
+  {
+   "id": "L16300",
+   "side": "L",
+   "s0": 16300.0,
+   "s1": 16620.0,
+   "bands": [{"surface": "grass", "paint": null, "out": "wall"}],
+   "checked": "eye: DOP 2023 RGB + LiDAR 2025 reflectance (1 km review sheet rv_16000_17000.png); DOM1 2025 object height (barrier) ; band widths: classifier draft, smoothed",
+   "notes": "Grass verge to the barrier."
+  },
+  {
+   "id": "L16620",
+   "side": "L",
+   "s0": 16620.0,
+   "s1": 16648.0,
+   "bands": [
+    {
+     "surface": "paved",
+     "paint": null,
+     "out": [[16620.0, 1.54], [16623.5, 1.12], [16628.0, 1.12], [16640.0, 2.12], [16646.0, 2.12], [16647.5, 1.06]]
+    },
+    {"surface": "grass", "paint": null, "out": "wall"}
+   ],
+   "checked": "eye: DOP 2023 RGB + LiDAR 2025 reflectance (1 km review sheet rv_16000_17000.png); DOM1 2025 object height (barrier) ; band widths: classifier draft, smoothed",
+   "notes": "Paved strip or apron beyond the line (LiDAR asphalt, DOP grey), then grass to the barrier."
+  },
+  {
+   "id": "L16648",
+   "side": "L",
+   "s0": 16648.0,
+   "s1": 16960.0,
+   "bands": [{"surface": "grass", "paint": null, "out": "wall"}],
+   "checked": "eye: DOP 2023 RGB + LiDAR 2025 reflectance (1 km review sheet rv_16000_17000.png); DOM1 2025 object height (barrier) ; band widths: classifier draft, smoothed",
+   "notes": "Grass verge to the barrier."
+  },
+  {
+   "id": "L16960",
+   "side": "L",
+   "s0": 16960.0,
+   "s1": 17050.0,
+   "bands": [{"surface": "grass", "paint": null, "out": "wall"}],
+   "notes": "Mini-Karussell, inside: the red/white kerb (kerb inventory) then grass.",
+   "checked": "eye: DOP 2023 RGB + LiDAR 2025 reflectance (1 km review sheet rv_16000_17000.png + rv_17000_18000.png); DOM1 2025 object height (barrier) ; raceday Q1 (Mini-Karussell inside L: kerb, then grass)"
+  },
+  {
+   "id": "L17050",
+   "side": "L",
+   "s0": 17050.0,
+   "s1": 19780.0,
+   "bands": [{"surface": "grass", "paint": null, "out": "wall"}],
+   "checked": "eye: DOP 2023 RGB + LiDAR 2025 reflectance (1 km review sheet rv_17000_18000.png + rv_19000_20000.png); DOM1 2025 object height (barrier) ; band widths: classifier draft, smoothed",
+   "notes": "Grass verge to the barrier."
+  },
+  {
+   "id": "L19780",
+   "side": "L",
+   "s0": 19780.0,
+   "s1": 19911.0,
+   "bands": [
+    {
+     "surface": "paved",
+     "paint": null,
+     "out": [
+      [19780.0, 1.71], [19784.0, 2.12], [19787.0, 2.12], [19790.0, 2.38], [19798.0, 2.38], [19801.0, 0.25],
+      [19806.5, 0.25], [19809.5, 1.25], [19817.0, 1.38], [19821.5, 1.88], [19825.0, 1.88], [19828.0, 1.62],
+      [19833.5, 1.62], [19836.5, 1.88], [19860.0, 1.88], [19863.0, 1.62], [19871.5, 1.62], [19874.5, 1.38],
+      [19894.5, 1.38], [19897.5, 1.62], [19904.0, 1.62], [19907.0, 1.38], [19910.5, 1.38]
+     ]
+    },
+    {"surface": "grass", "paint": null, "out": "wall"}
+   ],
+   "checked": "eye: DOP 2023 RGB + LiDAR 2025 reflectance (1 km review sheet rv_19000_20000.png); DOM1 2025 object height (barrier) ; band widths: classifier draft, smoothed",
+   "notes": "Paved strip or apron beyond the line (LiDAR asphalt, DOP grey), then grass to the barrier."
+  },
+  {
+   "id": "L19911",
+   "side": "L",
+   "s0": 19911.0,
+   "s1": 20505.0,
+   "bands": [{"surface": "grass", "paint": null, "out": "wall"}],
+   "checked": "eye: DOP 2023 RGB + LiDAR 2025 reflectance (1 km review sheet rv_19000_20000.png + rv_20000_21000.png); DOM1 2025 object height (barrier) ; band widths: classifier draft, smoothed",
+   "notes": "Grass verge to the barrier."
+  },
+  {
+   "id": "L20505",
+   "side": "L",
+   "s0": 20505.0,
+   "s1": 20670.0,
+   "bands": [
+    {
+     "surface": "paved",
+     "paint": null,
+     "out": [
+      [20505.0, 1.54], [20508.0, 11.12], [20510.5, 11.12], [20511.5, 10.62], [20513.5, 8.71], [20514.5, 8.0],
+      [20515.5, 7.54], [20517.5, 6.96], [20532.5, 4.17], [20539.5, 3.04], [20545.0, 2.71], [20549.0, 2.0],
+      [20552.5, 1.88], [20558.5, 1.38], [20594.5, 1.38], [20597.5, 2.33], [20600.0, 2.62], [20603.5, 2.58],
+      [20606.5, 1.5], [20611.5, 1.38], [20613.5, 1.62], [20616.5, 2.38], [20625.0, 2.62], [20628.0, 2.88],
+      [20635.0, 2.88], [20638.0, 1.92], [20640.0, 1.5], [20647.0, 1.38], [20649.5, 1.58], [20652.5, 3.08],
+      [20654.5, 3.38], [20659.0, 3.38], [20663.5, 2.96], [20665.0, 2.75], [20668.0, 1.62], [20669.5, 1.5]
+     ]
+    },
+    {"surface": "grass", "paint": null, "out": "wall"}
+   ],
+   "checked": "eye: DOP 2023 RGB + LiDAR 2025 reflectance (1 km review sheet rv_20000_21000.png); DOM1 2025 object height (barrier) ; band widths: classifier draft, smoothed",
+   "notes": "Paved strip or apron beyond the line (LiDAR asphalt, DOP grey), then grass to the barrier."
+  },
+  {
+   "id": "L20670",
+   "side": "L",
+   "s0": 20670.0,
+   "s1": 20748.0,
+   "bands": [{"surface": "grass", "paint": null, "out": "wall"}],
+   "checked": "eye: DOP 2023 RGB + LiDAR 2025 reflectance (1 km review sheet rv_20000_21000.png); DOM1 2025 object height (barrier) ; band widths: classifier draft, smoothed",
+   "notes": "Grass verge to the barrier."
+  },
+  {
+   "id": "L20748",
+   "side": "L",
+   "s0": 20748.0,
+   "s1": 20786.0,
+   "bands": [{"surface": "paved", "paint": null, "out": "wall"}],
+   "checked": "eye: DOP 2023 RGB + LiDAR 2025 reflectance (1 km review sheet rv_20000_21000.png); DOM1 2025 object height (barrier) ; band widths: classifier draft, smoothed",
+   "notes": "Paved to the barrier (junction mouth, apron or lay-by; LiDAR asphalt / DOP grey)."
+  },
+  {
+   "id": "R0",
+   "side": "R",
+   "s0": 0.0,
+   "s1": 194.0,
+   "bands": [{"surface": "grass", "paint": null, "out": "wall"}],
+   "checked": "eye: DOP 2023 RGB + LiDAR 2025 reflectance (1 km review sheet rv_0_1000.png); DOM1 2025 object height (barrier) ; band widths: classifier draft, smoothed",
+   "notes": "Grass verge to the barrier."
+  },
+  {
+   "id": "R194",
+   "side": "R",
+   "s0": 194.0,
+   "s1": 336.0,
+   "bands": [
+    {
+     "surface": "paved",
+     "paint": null,
+     "out": [
+      [194.0, 2.04], [197.0, 2.88], [198.0, 3.0], [213.0, 3.0], [218.0, 3.5], [222.0, 3.58], [225.5, 4.46],
+      [229.0, 5.83], [233.0, 6.25], [238.0, 6.5], [243.0, 6.5], [244.0, 6.42], [247.0, 5.42], [249.0, 5.33],
+      [250.0, 5.0], [250.5, 4.79], [252.0, 3.38], [253.5, 2.29], [255.0, 2.12], [264.0, 2.12], [267.5, 2.62],
+      [273.5, 2.62], [276.5, 2.38], [281.0, 2.38], [284.0, 2.12], [287.0, 2.12], [296.0, 2.62], [302.0, 2.62],
+      [306.5, 3.12], [310.5, 3.12], [318.5, 2.12], [321.0, 2.12], [324.0, 1.88], [330.5, 1.88], [335.5, 1.46]
+     ]
+    },
+    {"surface": "grass", "paint": null, "out": "wall"}
+   ],
+   "checked": "eye: DOP 2023 RGB + LiDAR 2025 reflectance (1 km review sheet rv_0_1000.png); DOM1 2025 object height (barrier) ; band widths: classifier draft, smoothed",
+   "notes": "Paved strip or apron beyond the line (LiDAR asphalt, DOP grey), then grass to the barrier."
+  },
+  {
+   "id": "R336",
+   "side": "R",
+   "s0": 336.0,
+   "s1": 1025.0,
+   "bands": [{"surface": "grass", "paint": null, "out": "wall"}],
+   "checked": "eye: DOP 2023 RGB + LiDAR 2025 reflectance (1 km review sheet rv_0_1000.png + rv_1000_2000.png); DOM1 2025 object height (barrier) ; band widths: classifier draft, smoothed",
+   "notes": "Grass verge to the barrier."
+  },
+  {
+   "id": "R1025",
+   "side": "R",
+   "s0": 1025.0,
+   "s1": 1060.0,
+   "bands": [
+    {
+     "surface": "paved",
+     "paint": null,
+     "out": [[1025.0, 1.62], [1037.0, 1.62], [1040.0, 1.38], [1058.0, 1.38], [1059.5, 1.25]]
+    },
+    {"surface": "grass", "paint": null, "out": "wall"}
+   ],
+   "checked": "eye: DOP 2023 RGB + LiDAR 2025 reflectance (1 km review sheet rv_1000_2000.png); DOM1 2025 object height (barrier) ; band widths: classifier draft, smoothed",
+   "notes": "Paved strip or apron beyond the line (LiDAR asphalt, DOP grey), then grass to the barrier."
+  },
+  {
+   "id": "R1060",
+   "side": "R",
+   "s0": 1060.0,
+   "s1": 1114.0,
+   "bands": [{"surface": "grass", "paint": null, "out": "wall"}],
+   "checked": "eye: DOP 2023 RGB + LiDAR 2025 reflectance (1 km review sheet rv_1000_2000.png); DOM1 2025 object height (barrier) ; band widths: classifier draft, smoothed",
+   "notes": "Grass verge to the barrier."
+  },
+  {
+   "id": "R1114",
+   "side": "R",
+   "s0": 1114.0,
+   "s1": 1148.0,
+   "bands": [
+    {
+     "surface": "paved",
+     "paint": null,
+     "out": [
+      [1114.0, 1.38], [1118.0, 1.38], [1121.0, 1.62], [1128.0, 1.62], [1131.0, 1.38], [1133.5, 1.38], [1136.5, 1.62],
+      [1146.0, 1.62], [1147.5, 1.38]
+     ]
+    },
+    {"surface": "grass", "paint": null, "out": "wall"}
+   ],
+   "checked": "eye: DOP 2023 RGB + LiDAR 2025 reflectance (1 km review sheet rv_1000_2000.png); DOM1 2025 object height (barrier) ; band widths: classifier draft, smoothed",
+   "notes": "Paved strip or apron beyond the line (LiDAR asphalt, DOP grey), then grass to the barrier."
+  },
+  {
+   "id": "R1148",
+   "side": "R",
+   "s0": 1148.0,
+   "s1": 1260.0,
+   "bands": [{"surface": "grass", "paint": null, "out": "wall"}],
+   "checked": "eye: DOP 2023 RGB + LiDAR 2025 reflectance (1 km review sheet rv_1000_2000.png); DOM1 2025 object height (barrier) ; band widths: classifier draft, smoothed",
+   "notes": "Grass verge to the barrier."
+  },
+  {
+   "id": "R1260",
+   "side": "R",
+   "s0": 1260.0,
+   "s1": 1302.0,
+   "bands": [
+    {
+     "surface": "paved",
+     "paint": null,
+     "out": [
+      [1260.0, 1.25], [1262.5, 1.75], [1264.0, 1.88], [1268.5, 1.88], [1271.5, 2.12], [1276.5, 1.88], [1286.0, 1.88],
+      [1290.0, 1.33], [1293.5, 0.0], [1300.0, 0.0], [1301.5, 0.31]
+     ]
+    },
+    {"surface": "grass", "paint": null, "out": "wall"}
+   ],
+   "checked": "eye: DOP 2023 RGB + LiDAR 2025 reflectance (1 km review sheet rv_1000_2000.png); DOM1 2025 object height (barrier) ; band widths: classifier draft, smoothed",
+   "notes": "Paved strip or apron beyond the line (LiDAR asphalt, DOP grey), then grass to the barrier."
+  },
+  {
+   "id": "R1302",
+   "side": "R",
+   "s0": 1302.0,
+   "s1": 1360.0,
+   "bands": [{"surface": "grass", "paint": null, "out": "wall"}],
+   "checked": "eye: DOP 2023 RGB + LiDAR 2025 reflectance (1 km review sheet rv_1000_2000.png); DOM1 2025 object height (barrier) ; band widths: classifier draft, smoothed",
+   "notes": "Grass verge to the barrier."
+  },
+  {
+   "id": "R1360",
+   "side": "R",
+   "s0": 1360.0,
+   "s1": 1418.0,
+   "bands": [
+    {
+     "surface": "paved",
+     "paint": null,
+     "out": [
+      [1360.0, 1.38], [1361.0, 1.38], [1364.0, 1.92], [1366.5, 2.12], [1372.0, 2.12], [1375.0, 2.38], [1377.5, 2.38],
+      [1380.5, 2.12], [1400.5, 2.12], [1408.0, 1.38], [1415.0, 1.38], [1417.5, 1.17]
+     ]
+    },
+    {"surface": "grass", "paint": null, "out": "wall"}
+   ],
+   "checked": "eye: DOP 2023 RGB + LiDAR 2025 reflectance (1 km review sheet rv_1000_2000.png); DOM1 2025 object height (barrier) ; band widths: classifier draft, smoothed",
+   "notes": "Paved strip or apron beyond the line (LiDAR asphalt, DOP grey), then grass to the barrier."
+  },
+  {
+   "id": "R1418",
+   "side": "R",
+   "s0": 1418.0,
+   "s1": 1516.0,
+   "bands": [{"surface": "grass", "paint": null, "out": "wall"}],
+   "checked": "eye: DOP 2023 RGB + LiDAR 2025 reflectance (1 km review sheet rv_1000_2000.png); DOM1 2025 object height (barrier) ; band widths: classifier draft, smoothed",
+   "notes": "Grass verge to the barrier."
+  },
+  {
+   "id": "R1516",
+   "side": "R",
+   "s0": 1516.0,
+   "s1": 1550.0,
+   "bands": [
+    {"surface": "paved", "paint": null, "out": [[1516.0, 1.38], [1549.5, 1.38]]},
+    {"surface": "grass", "paint": null, "out": "wall"}
+   ],
+   "checked": "eye: DOP 2023 RGB + LiDAR 2025 reflectance (1 km review sheet rv_1000_2000.png); DOM1 2025 object height (barrier) ; band widths: classifier draft, smoothed",
+   "notes": "Paved strip or apron beyond the line (LiDAR asphalt, DOP grey), then grass to the barrier."
+  },
+  {
+   "id": "R1550",
+   "side": "R",
+   "s0": 1550.0,
+   "s1": 2040.0,
+   "bands": [{"surface": "grass", "paint": null, "out": "wall"}],
+   "checked": "eye: DOP 2023 RGB + LiDAR 2025 reflectance (1 km review sheet rv_1000_2000.png + rv_2000_3000.png); DOM1 2025 object height (barrier) ; band widths: classifier draft, smoothed",
+   "notes": "Grass verge to the barrier."
+  },
+  {
+   "id": "R2040",
+   "side": "R",
+   "s0": 2040.0,
+   "s1": 2064.0,
+   "bands": [{"surface": "paved", "paint": null, "out": "wall"}],
+   "checked": "eye: DOP 2023 RGB + LiDAR 2025 reflectance (1 km review sheet rv_2000_3000.png); DOM1 2025 object height (barrier) ; band widths: classifier draft, smoothed",
+   "notes": "Paved to the barrier (junction mouth, apron or lay-by; LiDAR asphalt / DOP grey)."
+  },
+  {
+   "id": "R2064",
+   "side": "R",
+   "s0": 2064.0,
+   "s1": 2823.0,
+   "bands": [{"surface": "grass", "paint": null, "out": "wall"}],
+   "checked": "eye: DOP 2023 RGB + LiDAR 2025 reflectance (1 km review sheet rv_2000_3000.png); DOM1 2025 object height (barrier) ; band widths: classifier draft, smoothed",
+   "notes": "Grass verge to the barrier."
+  },
+  {
+   "id": "R2823",
+   "side": "R",
+   "s0": 2823.0,
+   "s1": 2866.0,
+   "bands": [{"surface": "paved", "paint": null, "out": "wall"}],
+   "checked": "eye: DOP 2023 RGB + LiDAR 2025 reflectance (1 km review sheet rv_2000_3000.png); DOM1 2025 object height (barrier) ; band widths: classifier draft, smoothed",
+   "notes": "Paved to the barrier (junction mouth, apron or lay-by; LiDAR asphalt / DOP grey)."
+  },
+  {
+   "id": "R2866",
+   "side": "R",
+   "s0": 2866.0,
+   "s1": 3480.0,
+   "bands": [{"surface": "grass", "paint": null, "out": "wall"}],
+   "checked": "eye: DOP 2023 RGB + LiDAR 2025 reflectance (1 km review sheet rv_2000_3000.png + rv_3000_4000.png); DOM1 2025 object height (barrier) ; band widths: classifier draft, smoothed",
+   "notes": "Grass verge to the barrier."
+  },
+  {
+   "id": "R3480",
+   "side": "R",
+   "s0": 3480.0,
+   "s1": 3508.0,
+   "bands": [
+    {"surface": "paved", "paint": null, "out": [[3480.0, 1.38], [3506.0, 1.38], [3507.5, 1.25]]},
+    {"surface": "grass", "paint": null, "out": "wall"}
+   ],
+   "checked": "eye: DOP 2023 RGB + LiDAR 2025 reflectance (1 km review sheet rv_3000_4000.png); DOM1 2025 object height (barrier) ; band widths: classifier draft, smoothed",
+   "notes": "Paved strip or apron beyond the line (LiDAR asphalt, DOP grey), then grass to the barrier."
+  },
+  {
+   "id": "R3508",
+   "side": "R",
+   "s0": 3508.0,
+   "s1": 3636.0,
+   "bands": [{"surface": "grass", "paint": null, "out": "wall"}],
+   "checked": "eye: DOP 2023 RGB + LiDAR 2025 reflectance (1 km review sheet rv_3000_4000.png); DOM1 2025 object height (barrier) ; band widths: classifier draft, smoothed",
+   "notes": "Grass verge to the barrier."
+  },
+  {
+   "id": "R3636",
+   "side": "R",
+   "s0": 3636.0,
+   "s1": 3668.0,
+   "bands": [
+    {
+     "surface": "paved",
+     "paint": null,
+     "out": [
+      [3636.0, 1.5], [3638.5, 2.04], [3648.0, 2.54], [3651.0, 4.88], [3654.5, 4.88], [3656.0, 4.67], [3661.5, 3.08],
+      [3666.0, 2.79], [3667.5, 2.04]
+     ]
+    },
+    {"surface": "grass", "paint": null, "out": "wall"}
+   ],
+   "checked": "eye: DOP 2023 RGB + LiDAR 2025 reflectance (1 km review sheet rv_3000_4000.png); DOM1 2025 object height (barrier) ; band widths: classifier draft, smoothed",
+   "notes": "Paved strip or apron beyond the line (LiDAR asphalt, DOP grey), then grass to the barrier."
+  },
+  {
+   "id": "R3668",
+   "side": "R",
+   "s0": 3668.0,
+   "s1": 3786.0,
+   "bands": [{"surface": "grass", "paint": null, "out": "wall"}],
+   "checked": "eye: DOP 2023 RGB + LiDAR 2025 reflectance (1 km review sheet rv_3000_4000.png); DOM1 2025 object height (barrier) ; band widths: classifier draft, smoothed",
+   "notes": "Grass verge to the barrier."
+  },
+  {
+   "id": "R3786",
+   "side": "R",
+   "s0": 3786.0,
+   "s1": 3847.0,
+   "bands": [
+    {
+     "surface": "paved",
+     "paint": null,
+     "out": [
+      [3786.0, 1.38], [3793.5, 1.38], [3798.0, 1.79], [3802.5, 2.46], [3804.5, 2.62], [3808.0, 2.62], [3811.5, 2.21],
+      [3815.0, 1.29], [3817.0, 1.12], [3825.0, 1.12], [3827.0, 1.29], [3828.5, 1.67], [3831.5, 3.38], [3834.5, 6.88],
+      [3838.5, 6.79], [3840.0, 6.42], [3842.0, 4.75], [3843.5, 2.92], [3845.0, 1.71], [3846.5, 1.42]
+     ]
+    },
+    {"surface": "grass", "paint": null, "out": "wall"}
+   ],
+   "checked": "eye: DOP 2023 RGB + LiDAR 2025 reflectance (1 km review sheet rv_3000_4000.png); DOM1 2025 object height (barrier) ; band widths: classifier draft, smoothed",
+   "notes": "Paved strip or apron beyond the line (LiDAR asphalt, DOP grey), then grass to the barrier."
+  },
+  {
+   "id": "R3847",
+   "side": "R",
+   "s0": 3847.0,
+   "s1": 4878.0,
+   "bands": [{"surface": "grass", "paint": null, "out": "wall"}],
+   "checked": "eye: DOP 2023 RGB + LiDAR 2025 reflectance (1 km review sheet rv_3000_4000.png + rv_4000_5000.png); DOM1 2025 object height (barrier) ; resurfaced zone: LiDAR reflectance decides (DOP 2023 out of date) ; band widths: classifier draft, smoothed",
+   "notes": "Grass verge to the barrier."
+  },
+  {
+   "id": "R4878",
+   "side": "R",
+   "s0": 4878.0,
+   "s1": 4912.0,
+   "bands": [{"surface": "paved", "paint": null, "out": "wall"}],
+   "checked": "eye: DOP 2023 RGB + LiDAR 2025 reflectance (1 km review sheet rv_4000_5000.png); DOM1 2025 object height (barrier) ; resurfaced zone: LiDAR reflectance decides (DOP 2023 out of date) ; band widths: classifier draft, smoothed",
+   "notes": "Paved to the barrier (junction mouth, apron or lay-by; LiDAR asphalt / DOP grey)."
+  },
+  {
+   "id": "R4912",
+   "side": "R",
+   "s0": 4912.0,
+   "s1": 5265.0,
+   "bands": [{"surface": "grass", "paint": null, "out": "wall"}],
+   "checked": "eye: DOP 2023 RGB + LiDAR 2025 reflectance (1 km review sheet rv_4000_5000.png + rv_5000_6000.png); DOM1 2025 object height (barrier) ; resurfaced zone: LiDAR reflectance decides (DOP 2023 out of date) ; band widths: classifier draft, smoothed",
+   "notes": "Grass verge to the barrier."
+  },
+  {
+   "id": "R5265",
+   "side": "R",
+   "s0": 5265.0,
+   "s1": 5360.0,
+   "bands": [
+    {
+     "surface": "paved",
+     "paint": null,
+     "out": [
+      [5265.0, 1.38], [5267.0, 1.58], [5272.0, 2.54], [5275.5, 4.17], [5279.0, 5.21], [5280.5, 5.38], [5283.5, 5.38],
+      [5286.5, 4.88], [5289.0, 4.88], [5293.5, 4.5], [5295.0, 4.08], [5297.0, 3.17], [5298.0, 2.92], [5301.0, 2.88],
+      [5304.0, 2.62], [5307.0, 2.12], [5311.5, 1.88], [5342.0, 1.88], [5350.5, 1.38], [5359.5, 1.38]
+     ]
+    },
+    {"surface": "grass", "paint": null, "out": "wall"}
+   ],
+   "checked": "eye: DOP 2023 RGB + LiDAR 2025 reflectance (1 km review sheet rv_5000_6000.png); DOM1 2025 object height (barrier) ; band widths: classifier draft, smoothed",
+   "notes": "Paved strip or apron beyond the line (LiDAR asphalt, DOP grey), then grass to the barrier."
+  },
+  {
+   "id": "R5360",
+   "side": "R",
+   "s0": 5360.0,
+   "s1": 6076.0,
+   "bands": [{"surface": "grass", "paint": null, "out": "wall"}],
+   "checked": "eye: DOP 2023 RGB + LiDAR 2025 reflectance (1 km review sheet rv_5000_6000.png + rv_6000_7000.png); DOM1 2025 object height (barrier) ; band widths: classifier draft, smoothed",
+   "notes": "Grass verge to the barrier."
+  },
+  {
+   "id": "R6076",
+   "side": "R",
+   "s0": 6076.0,
+   "s1": 6140.0,
+   "bands": [
+    {
+     "surface": "paved",
+     "paint": null,
+     "out": [
+      [6076.0, 1.62], [6081.5, 2.12], [6090.0, 1.88], [6096.0, 1.38], [6103.0, 1.38], [6106.0, 1.62], [6109.5, 1.62],
+      [6110.5, 1.92], [6112.5, 4.08], [6113.5, 4.88], [6117.0, 4.88], [6118.0, 4.21], [6120.0, 1.88], [6121.0, 1.38],
+      [6128.0, 1.38], [6131.0, 3.38], [6133.5, 3.38], [6135.0, 3.08], [6137.5, 1.83], [6139.5, 1.29]
+     ]
+    },
+    {"surface": "grass", "paint": null, "out": "wall"}
+   ],
+   "checked": "eye: DOP 2023 RGB + LiDAR 2025 reflectance (1 km review sheet rv_6000_7000.png); DOM1 2025 object height (barrier) ; band widths: classifier draft, smoothed",
+   "notes": "Paved strip or apron beyond the line (LiDAR asphalt, DOP grey), then grass to the barrier."
+  },
+  {
+   "id": "R6140",
+   "side": "R",
+   "s0": 6140.0,
+   "s1": 6174.0,
+   "bands": [{"surface": "grass", "paint": null, "out": "wall"}],
+   "checked": "eye: DOP 2023 RGB + LiDAR 2025 reflectance (1 km review sheet rv_6000_7000.png); DOM1 2025 object height (barrier) ; band widths: classifier draft, smoothed",
+   "notes": "Grass verge to the barrier."
+  },
+  {
+   "id": "R6174",
+   "side": "R",
+   "s0": 6174.0,
+   "s1": 6200.0,
+   "bands": [
+    {
+     "surface": "paved",
+     "paint": null,
+     "out": [
+      [6174.0, 1.21], [6178.0, 1.62], [6188.0, 1.62], [6191.5, 1.33], [6194.5, 0.79], [6196.5, 0.62], [6199.5, 0.62]
+     ]
+    },
+    {"surface": "grass", "paint": null, "out": "wall"}
+   ],
+   "checked": "eye: DOP 2023 RGB + LiDAR 2025 reflectance (1 km review sheet rv_6000_7000.png); DOM1 2025 object height (barrier) ; band widths: classifier draft, smoothed",
+   "notes": "Paved strip or apron beyond the line (LiDAR asphalt, DOP grey), then grass to the barrier."
+  },
+  {
+   "id": "R6200",
+   "side": "R",
+   "s0": 6200.0,
+   "s1": 6300.0,
+   "bands": [{"surface": "grass", "paint": null, "out": "wall"}],
+   "notes": "Kallenhard exit: grass verge to the red/white wall; the pale DOP patch is dry verge, not gravel (LiDAR reflectance grass-bright, raceday: no paved area).",
+   "checked": "eye: DOP 2023 RGB + LiDAR 2025 reflectance (1 km review sheet rv_6000_7000.png); DOM1 2025 object height (barrier) ; raceday Q1 (Kallenhard exit R: white line, grass verge 3-4 m, red/white concrete wall)"
+  },
+  {
+   "id": "R6300",
+   "side": "R",
+   "s0": 6300.0,
+   "s1": 7460.0,
+   "bands": [{"surface": "grass", "paint": null, "out": "wall"}],
+   "checked": "eye: DOP 2023 RGB + LiDAR 2025 reflectance (1 km review sheet rv_6000_7000.png + rv_7000_8000.png); DOM1 2025 object height (barrier) ; band widths: classifier draft, smoothed",
+   "notes": "Grass verge to the barrier."
+  },
+  {
+   "id": "R7460",
+   "side": "R",
+   "s0": 7460.0,
+   "s1": 7530.0,
+   "bands": [{"surface": "grass", "paint": null, "out": "wall"}],
+   "notes": "Wehrseifen: grass verge to the underpass parapet.",
+   "checked": "eye: DOP 2023 RGB + LiDAR 2025 reflectance (1 km review sheet rv_7000_8000.png); DOM1 2025 object height (barrier) ; raceday Q1 (Wehrseifen R: white line, grass verge, red/white parapet of the underpass)"
+  },
+  {
+   "id": "R7530",
+   "side": "R",
+   "s0": 7530.0,
+   "s1": 7893.0,
+   "bands": [{"surface": "grass", "paint": null, "out": "wall"}],
+   "checked": "eye: DOP 2023 RGB + LiDAR 2025 reflectance (1 km review sheet rv_7000_8000.png); DOM1 2025 object height (barrier) ; band widths: classifier draft, smoothed",
+   "notes": "Grass verge to the barrier."
+  },
+  {
+   "id": "R7893",
+   "side": "R",
+   "s0": 7893.0,
+   "s1": 7924.0,
+   "bands": [
+    {
+     "surface": "paved",
+     "paint": null,
+     "out": [
+      [7893.0, 1.29], [7895.0, 1.12], [7906.0, 1.12], [7911.0, 1.88], [7917.0, 1.88], [7922.0, 1.5], [7923.5, 1.25]
+     ]
+    },
+    {"surface": "grass", "paint": null, "out": "wall"}
+   ],
+   "checked": "eye: DOP 2023 RGB + LiDAR 2025 reflectance (1 km review sheet rv_7000_8000.png); DOM1 2025 object height (barrier) ; band widths: classifier draft, smoothed",
+   "notes": "Paved strip or apron beyond the line (LiDAR asphalt, DOP grey), then grass to the barrier."
+  },
+  {
+   "id": "R7924",
+   "side": "R",
+   "s0": 7924.0,
+   "s1": 7975.0,
+   "bands": [{"surface": "grass", "paint": null, "out": "wall"}],
+   "checked": "eye: DOP 2023 RGB + LiDAR 2025 reflectance (1 km review sheet rv_7000_8000.png); DOM1 2025 object height (barrier) ; band widths: classifier draft, smoothed",
+   "notes": "Grass verge to the barrier."
+  },
+  {
+   "id": "R7975",
+   "side": "R",
+   "s0": 7975.0,
+   "s1": 8003.0,
+   "bands": [{"surface": "paved", "paint": null, "out": "wall"}],
+   "notes": "Breidscheid, before the bridge: paved apron to the barrier (LiDAR asphalt 7984-8000; the pale part reads bright, kept paved from the street-level evidence).",
+   "checked": "eye: DOP 2023 RGB + LiDAR 2025 reflectance (1 km review sheet rv_7000_8000.png + rv_8000_9000.png); DOM1 2025 object height (barrier) ; raceday Q1 (Breidscheid R from ~7925 OSM: kerb, light-grey paved apron, barrier)"
+  },
+  {
+   "id": "R8003",
+   "side": "R",
+   "s0": 8003.0,
+   "s1": 8082.0,
+   "bands": [{"surface": "grass", "paint": null, "out": "wall"}],
+   "checked": "eye: DOP 2023 RGB + LiDAR 2025 reflectance (1 km review sheet rv_8000_9000.png); DOM1 2025 object height (barrier) ; band widths: classifier draft, smoothed",
+   "notes": "Grass verge to the barrier."
+  },
+  {
+   "id": "R8082",
+   "side": "R",
+   "s0": 8082.0,
+   "s1": 8120.0,
+   "bands": [{"surface": "paved", "paint": null, "out": "wall"}],
+   "checked": "eye: DOP 2023 RGB + LiDAR 2025 reflectance (1 km review sheet rv_8000_9000.png); DOM1 2025 object height (barrier) ; band widths: classifier draft, smoothed",
+   "notes": "Paved to the barrier (junction mouth, apron or lay-by; LiDAR asphalt / DOP grey)."
+  },
+  {
+   "id": "R8120",
+   "side": "R",
+   "s0": 8120.0,
+   "s1": 12616.0,
+   "bands": [{"surface": "grass", "paint": null, "out": "wall"}],
+   "checked": "eye: DOP 2023 RGB + LiDAR 2025 reflectance (1 km review sheet rv_8000_9000.png + rv_12000_13000.png); DOM1 2025 object height (barrier) ; resurfaced zone: LiDAR reflectance decides (DOP 2023 out of date) ; band widths: classifier draft, smoothed",
+   "notes": "Grass verge to the barrier."
+  },
+  {
+   "id": "R12616",
+   "side": "R",
+   "s0": 12616.0,
+   "s1": 12646.0,
+   "bands": [
+    {
+     "surface": "paved",
+     "paint": null,
+     "out": [[12616.0, 0.0], [12619.0, 0.0], [12622.0, 1.33], [12622.5, 1.38], [12645.5, 1.38]]
+    },
+    {"surface": "grass", "paint": null, "out": "wall"}
+   ],
+   "checked": "eye: DOP 2023 RGB + LiDAR 2025 reflectance (1 km review sheet rv_12000_13000.png); DOM1 2025 object height (barrier) ; band widths: classifier draft, smoothed",
+   "notes": "Paved strip or apron beyond the line (LiDAR asphalt, DOP grey), then grass to the barrier."
+  },
+  {
+   "id": "R12646",
+   "side": "R",
+   "s0": 12646.0,
+   "s1": 13246.0,
+   "bands": [{"surface": "grass", "paint": null, "out": "wall"}],
+   "checked": "eye: DOP 2023 RGB + LiDAR 2025 reflectance (1 km review sheet rv_12000_13000.png + rv_13000_14000.png); DOM1 2025 object height (barrier) ; band widths: classifier draft, smoothed",
+   "notes": "Grass verge to the barrier."
+  },
+  {
+   "id": "R13246",
+   "side": "R",
+   "s0": 13246.0,
+   "s1": 13275.0,
+   "bands": [{"surface": "paved", "paint": null, "out": "wall"}],
+   "checked": "eye: DOP 2023 RGB + LiDAR 2025 reflectance (1 km review sheet rv_13000_14000.png); DOM1 2025 object height (barrier) ; band widths: classifier draft, smoothed",
+   "notes": "Paved to the barrier (junction mouth, apron or lay-by; LiDAR asphalt / DOP grey)."
+  },
+  {
+   "id": "R13275",
+   "side": "R",
+   "s0": 13275.0,
+   "s1": 13608.0,
+   "bands": [{"surface": "grass", "paint": null, "out": "wall"}],
+   "checked": "eye: DOP 2023 RGB + LiDAR 2025 reflectance (1 km review sheet rv_13000_14000.png); DOM1 2025 object height (barrier) ; band widths: classifier draft, smoothed",
+   "notes": "Grass verge to the barrier."
+  },
+  {
+   "id": "R13608",
+   "side": "R",
+   "s0": 13608.0,
+   "s1": 13646.0,
+   "bands": [
+    {
+     "surface": "paved",
+     "paint": null,
+     "out": [
+      [13608.0, 1.21], [13612.5, 1.62], [13616.5, 1.62], [13619.0, 1.83], [13624.5, 2.62], [13629.5, 2.62],
+      [13632.5, 2.38], [13635.5, 2.38], [13637.0, 2.21], [13640.0, 1.5], [13645.5, 1.25]
+     ]
+    },
+    {"surface": "grass", "paint": null, "out": "wall"}
+   ],
+   "checked": "eye: DOP 2023 RGB + LiDAR 2025 reflectance (1 km review sheet rv_13000_14000.png); DOM1 2025 object height (barrier) ; band widths: classifier draft, smoothed",
+   "notes": "Paved strip or apron beyond the line (LiDAR asphalt, DOP grey), then grass to the barrier."
+  },
+  {
+   "id": "R13646",
+   "side": "R",
+   "s0": 13646.0,
+   "s1": 14534.0,
+   "bands": [{"surface": "grass", "paint": null, "out": "wall"}],
+   "checked": "eye: DOP 2023 RGB + LiDAR 2025 reflectance (1 km review sheet rv_13000_14000.png + rv_14000_15000.png); DOM1 2025 object height (barrier) ; resurfaced zone: LiDAR reflectance decides (DOP 2023 out of date) ; band widths: classifier draft, smoothed",
+   "notes": "Grass verge to the barrier."
+  },
+  {
+   "id": "R14534",
+   "side": "R",
+   "s0": 14534.0,
+   "s1": 14565.0,
+   "bands": [
+    {
+     "surface": "paved",
+     "paint": null,
+     "out": [
+      [14534.0, 1.71], [14536.0, 3.38], [14539.0, 3.38], [14541.0, 3.12], [14545.0, 2.29], [14549.0, 2.04],
+      [14552.0, 1.62], [14562.0, 1.62], [14564.5, 1.42]
+     ]
+    },
+    {"surface": "grass", "paint": null, "out": "wall"}
+   ],
+   "checked": "eye: DOP 2023 RGB + LiDAR 2025 reflectance (1 km review sheet rv_14000_15000.png); DOM1 2025 object height (barrier) ; resurfaced zone: LiDAR reflectance decides (DOP 2023 out of date) ; band widths: classifier draft, smoothed",
+   "notes": "Paved strip or apron beyond the line (LiDAR asphalt, DOP grey), then grass to the barrier."
+  },
+  {
+   "id": "R14565",
+   "side": "R",
+   "s0": 14565.0,
+   "s1": 14786.0,
+   "bands": [{"surface": "grass", "paint": null, "out": "wall"}],
+   "checked": "eye: DOP 2023 RGB + LiDAR 2025 reflectance (1 km review sheet rv_14000_15000.png); DOM1 2025 object height (barrier) ; resurfaced zone: LiDAR reflectance decides (DOP 2023 out of date) ; band widths: classifier draft, smoothed",
+   "notes": "Grass verge to the barrier."
+  },
+  {
+   "id": "R14786",
+   "side": "R",
+   "s0": 14786.0,
+   "s1": 14857.0,
+   "bands": [
+    {
+     "surface": "paved",
+     "paint": null,
+     "out": [
+      [14786.0, 1.21], [14793.5, 1.46], [14797.0, 2.29], [14801.0, 2.62], [14806.0, 2.62], [14809.0, 2.38],
+      [14815.5, 2.38], [14818.5, 2.62], [14821.5, 2.62], [14824.5, 2.38], [14840.0, 2.38], [14843.0, 2.12],
+      [14849.5, 2.12], [14852.5, 1.88], [14856.5, 1.88]
+     ]
+    },
+    {"surface": "grass", "paint": null, "out": "wall"}
+   ],
+   "checked": "eye: DOP 2023 RGB + LiDAR 2025 reflectance (1 km review sheet rv_14000_15000.png); DOM1 2025 object height (barrier) ; resurfaced zone: LiDAR reflectance decides (DOP 2023 out of date) ; band widths: classifier draft, smoothed",
+   "notes": "Paved strip or apron beyond the line (LiDAR asphalt, DOP grey), then grass to the barrier."
+  },
+  {
+   "id": "R14857",
+   "side": "R",
+   "s0": 14857.0,
+   "s1": 16764.0,
+   "bands": [{"surface": "grass", "paint": null, "out": "wall"}],
+   "checked": "eye: DOP 2023 RGB + LiDAR 2025 reflectance (1 km review sheet rv_14000_15000.png + rv_16000_17000.png); DOM1 2025 object height (barrier) ; resurfaced zone: LiDAR reflectance decides (DOP 2023 out of date) ; band widths: classifier draft, smoothed",
+   "notes": "Grass verge to the barrier."
+  },
+  {
+   "id": "R16764",
+   "side": "R",
+   "s0": 16764.0,
+   "s1": 16830.0,
+   "bands": [
+    {
+     "surface": "paved",
+     "paint": null,
+     "out": [
+      [16764.0, 1.62], [16766.0, 2.58], [16767.5, 2.88], [16772.0, 2.88], [16776.0, 2.38], [16778.5, 2.38],
+      [16781.5, 6.12], [16786.0, 6.12], [16790.0, 5.5], [16798.5, 5.5], [16801.5, 3.96], [16806.0, 3.38],
+      [16810.0, 3.38], [16813.0, 3.62], [16821.0, 3.62], [16827.5, 3.12], [16829.5, 3.12]
+     ]
+    },
+    {"surface": "grass", "paint": null, "out": "wall"}
+   ],
+   "checked": "eye: DOP 2023 RGB + LiDAR 2025 reflectance (1 km review sheet rv_16000_17000.png); DOM1 2025 object height (barrier) ; band widths: classifier draft, smoothed",
+   "notes": "Paved strip or apron beyond the line (LiDAR asphalt, DOP grey), then grass to the barrier."
+  },
+  {
+   "id": "R16830",
+   "side": "R",
+   "s0": 16830.0,
+   "s1": 16870.0,
+   "bands": [
+    {
+     "surface": "paved",
+     "paint": null,
+     "out": [
+      [16830.0, 2.88], [16841.5, 1.88], [16845.0, 1.88], [16848.0, 1.62], [16855.5, 1.62], [16858.5, 1.38],
+      [16868.0, 1.38], [16869.5, 1.25]
+     ]
+    },
+    {"surface": "grass", "paint": null, "out": "wall"}
+   ],
+   "checked": "eye: DOP 2023 RGB + LiDAR 2025 reflectance (1 km review sheet rv_16000_17000.png); DOM1 2025 object height (barrier) ; band widths: classifier draft, smoothed",
+   "notes": "Paved strip or apron beyond the line (LiDAR asphalt, DOP grey), then grass to the barrier."
+  },
+  {
+   "id": "R16870",
+   "side": "R",
+   "s0": 16870.0,
+   "s1": 17905.0,
+   "bands": [{"surface": "grass", "paint": null, "out": "wall"}],
+   "checked": "eye: DOP 2023 RGB + LiDAR 2025 reflectance (1 km review sheet rv_16000_17000.png + rv_17000_18000.png); DOM1 2025 object height (barrier) ; band widths: classifier draft, smoothed",
+   "notes": "Grass verge to the barrier."
+  },
+  {
+   "id": "R17905",
+   "side": "R",
+   "s0": 17905.0,
+   "s1": 17961.0,
+   "bands": [{"surface": "grass", "paint": null, "out": "wall"}],
+   "notes": "After the L 9 bridge: grass verge (the draft took the parapet end for paving).",
+   "checked": "eye: DOP 2023 RGB + LiDAR 2025 reflectance (1 km review sheet rv_17000_18000.png); DOM1 2025 object height (barrier)"
+  },
+  {
+   "id": "R17961",
+   "side": "R",
+   "s0": 17961.0,
+   "s1": 19154.0,
+   "bands": [{"surface": "grass", "paint": null, "out": "wall"}],
+   "checked": "eye: DOP 2023 RGB + LiDAR 2025 reflectance (1 km review sheet rv_17000_18000.png + rv_19000_20000.png); DOM1 2025 object height (barrier) ; band widths: classifier draft, smoothed",
+   "notes": "Grass verge to the barrier."
+  },
+  {
+   "id": "R19154",
+   "side": "R",
+   "s0": 19154.0,
+   "s1": 19185.0,
+   "bands": [{"surface": "paved", "paint": null, "out": "wall"}],
+   "checked": "eye: DOP 2023 RGB + LiDAR 2025 reflectance (1 km review sheet rv_19000_20000.png); DOM1 2025 object height (barrier) ; band widths: classifier draft, smoothed",
+   "notes": "Paved to the barrier (junction mouth, apron or lay-by; LiDAR asphalt / DOP grey)."
+  },
+  {
+   "id": "R19185",
+   "side": "R",
+   "s0": 19185.0,
+   "s1": 19355.0,
+   "bands": [{"surface": "grass", "paint": null, "out": "wall"}],
+   "checked": "eye: DOP 2023 RGB + LiDAR 2025 reflectance (1 km review sheet rv_19000_20000.png); DOM1 2025 object height (barrier) ; band widths: classifier draft, smoothed",
+   "notes": "Grass verge to the barrier."
+  },
+  {
+   "id": "R19355",
+   "side": "R",
+   "s0": 19355.0,
+   "s1": 19500.0,
+   "bands": [
+    {
+     "surface": "paved",
+     "paint": null,
+     "out": [
+      [19355.0, 6.0], [19368.0, 6.0], [19373.5, 4.12], [19375.5, 3.71], [19388.0, 3.62], [19391.0, 3.38],
+      [19413.0, 3.38], [19416.0, 3.62], [19421.0, 3.62], [19424.0, 3.38], [19427.0, 3.38], [19428.5, 3.5],
+      [19431.5, 3.38], [19449.5, 3.38], [19451.0, 3.54], [19453.0, 4.0], [19453.5, 5.54], [19454.0, 6.0],
+      [19466.5, 6.0], [19467.0, 5.75], [19468.0, 4.5], [19471.0, 3.38], [19480.5, 3.38], [19485.0, 2.88],
+      [19491.0, 2.88], [19493.5, 2.5], [19499.5, 2.5]
+     ]
+    },
+    {"surface": "grass", "paint": null, "out": "wall"}
+   ],
+   "notes": "Lay-by at Antoniusbuche: the paved lane outside the dashed line (LiDAR asphalt ~3.5-4 m), then grass to the barrier.",
+   "checked": "eye: DOP 2023 RGB + LiDAR 2025 reflectance (1 km review sheet rv_19000_20000.png); DOM1 2025 object height (barrier) ; raceday Q1 (Antoniusbuche lay-by R: dashed line, lay-by lane outside it)"
+  },
+  {
+   "id": "R19500",
+   "side": "R",
+   "s0": 19500.0,
+   "s1": 19818.0,
+   "bands": [{"surface": "grass", "paint": null, "out": "wall"}],
+   "checked": "eye: DOP 2023 RGB + LiDAR 2025 reflectance (1 km review sheet rv_19000_20000.png); DOM1 2025 object height (barrier) ; band widths: classifier draft, smoothed",
+   "notes": "Grass verge to the barrier."
+  },
+  {
+   "id": "R19818",
+   "side": "R",
+   "s0": 19818.0,
+   "s1": 19860.0,
+   "bands": [
+    {
+     "surface": "paved",
+     "paint": null,
+     "out": [
+      [19818.0, 1.46], [19822.0, 2.58], [19829.5, 2.62], [19832.5, 2.88], [19848.5, 2.88], [19853.5, 2.38],
+      [19856.5, 2.33], [19859.5, 1.96]
+     ]
+    },
+    {"surface": "grass", "paint": null, "out": "wall"}
+   ],
+   "checked": "eye: DOP 2023 RGB + LiDAR 2025 reflectance (1 km review sheet rv_19000_20000.png); DOM1 2025 object height (barrier) ; band widths: classifier draft, smoothed",
+   "notes": "Paved strip or apron beyond the line (LiDAR asphalt, DOP grey), then grass to the barrier."
+  },
+  {
+   "id": "R19860",
+   "side": "R",
+   "s0": 19860.0,
+   "s1": 19946.0,
+   "bands": [{"surface": "grass", "paint": null, "out": "wall"}],
+   "checked": "eye: DOP 2023 RGB + LiDAR 2025 reflectance (1 km review sheet rv_19000_20000.png); DOM1 2025 object height (barrier) ; band widths: classifier draft, smoothed",
+   "notes": "Grass verge to the barrier."
+  },
+  {
+   "id": "R19946",
+   "side": "R",
+   "s0": 19946.0,
+   "s1": 20016.0,
+   "bands": [
+    {
+     "surface": "paved",
+     "paint": null,
+     "out": [
+      [19946.0, 1.67], [19956.0, 2.38], [19965.0, 2.38], [19971.0, 1.88], [19975.5, 1.88], [19978.5, 1.62],
+      [19982.5, 1.62], [19987.0, 1.38], [19995.5, 0.62], [19999.0, 0.62], [20002.0, 1.88], [20006.0, 1.88],
+      [20009.0, 1.38], [20013.0, 1.38], [20015.5, 1.58]
+     ]
+    },
+    {"surface": "grass", "paint": null, "out": "wall"}
+   ],
+   "checked": "eye: DOP 2023 RGB + LiDAR 2025 reflectance (1 km review sheet rv_19000_20000.png + rv_20000_21000.png); DOM1 2025 object height (barrier) ; band widths: classifier draft, smoothed",
+   "notes": "Paved strip or apron beyond the line (LiDAR asphalt, DOP grey), then grass to the barrier."
+  },
+  {
+   "id": "R20016",
+   "side": "R",
+   "s0": 20016.0,
+   "s1": 20578.0,
+   "bands": [{"surface": "grass", "paint": null, "out": "wall"}],
+   "checked": "eye: DOP 2023 RGB + LiDAR 2025 reflectance (1 km review sheet rv_20000_21000.png); DOM1 2025 object height (barrier) ; band widths: classifier draft, smoothed",
+   "notes": "Grass verge to the barrier."
+  },
+  {
+   "id": "R20578",
+   "side": "R",
+   "s0": 20578.0,
+   "s1": 20656.0,
+   "bands": [
+    {
+     "surface": "paved",
+     "paint": null,
+     "out": [
+      [20578.0, 1.38], [20592.0, 2.12], [20601.5, 2.12], [20604.5, 1.88], [20610.0, 1.88], [20616.0, 1.38],
+      [20620.0, 1.38], [20623.0, 1.12], [20626.0, 1.12], [20630.0, 1.38], [20632.5, 1.71], [20635.5, 5.38],
+      [20638.0, 5.38], [20639.0, 5.21], [20643.0, 3.83], [20644.0, 3.62], [20648.5, 3.62], [20651.5, 3.98],
+      [20655.5, 4.0]
+     ]
+    },
+    {"surface": "grass", "paint": null, "out": "wall"}
+   ],
+   "checked": "eye: DOP 2023 RGB + LiDAR 2025 reflectance (1 km review sheet rv_20000_21000.png); DOM1 2025 object height (barrier) ; band widths: classifier draft, smoothed",
+   "notes": "Paved strip or apron beyond the line (LiDAR asphalt, DOP grey), then grass to the barrier."
+  },
+  {
+   "id": "R20656",
+   "side": "R",
+   "s0": 20656.0,
+   "s1": 20786.0,
+   "bands": [{"surface": "grass", "paint": null, "out": "wall"}],
+   "checked": "eye: DOP 2023 RGB + LiDAR 2025 reflectance (1 km review sheet rv_20000_21000.png); DOM1 2025 object height (barrier) ; band widths: classifier draft, smoothed",
+   "notes": "Grass verge to the barrier."
+  }
+ ]
+}

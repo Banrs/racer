@@ -41,24 +41,24 @@ const COL = {
 };
 
 // Sections. tiers: rows of going GO from l0, the first tread one rise above h0; front: l of an upper tier's fascia
-// (soffit: its underside). roof: masts' line lb, leading edge lf, underside heights bot0 (back) / bot1 (front),
-// thickness th0 / th1, upturn up, truss depth, mast foot distance behind lb, rafter depth raf. screen: the glass end
-// screen's top line. depth: back of the deck behind the stand.
+// (soffit: its underside). roof (see roofPlan): leading edge lf, underside heights bot0 (back) / bot1 (front), least
+// depth th0 at the back, th1 at the leading edge, upturn up. screen: the glass end screen's top line. depth: back of
+// the deck behind the stand. ribbon: an LED ribbon on the roof's leading edge.
 const KINDS = {
   main: {
     tiers: [{ l0: 2.0, h0: 0, n: 16, rise: 0.4 }, { l0: 11.2, h0: 15.0, n: 24, rise: 0.5, front: 10.0, soffit: 13.6 }],
     hosp: { l: 15.2, h0: 6.4, h1: 13.6 }, back: 31.6, facade: 29.6,
-    roof: { lb: 34.0, lf: -2.5, bot0: 30.2, bot1: 30.9, th0: 2.8, th1: 0.4, up: 0.9, truss: 2.6, mast: 9, raf: 1.9 },
+    roof: { lf: -2.5, bot0: 30.2, bot1: 30.9, th0: 2.8, th1: 0.4, up: 0.9 },
     screen: [[0, 1.1], [10, 5.6], [10, 16.3], [31.6, 28.6]], depth: 44, vom: [[1, 0, 6, 10], [3, 1, 8, 13]], cores: 12,
   },
   medium: {
     tiers: [{ l0: 2.0, h0: 0, n: 28, rise: 0.46 }], back: 25.6, facade: 16.2,
-    roof: { lb: 27.6, lf: -1.5, bot0: 16.9, bot1: 17.6, th0: 2.0, th1: 0.3, up: 0.5, truss: 2.0, mast: 7, raf: 1.3 },
+    roof: { lf: -1.5, bot0: 16.9, bot1: 17.6, th0: 2.0, th1: 0.3, up: 0.5 },
     screen: [[0, 1.1], [24.4, 14.2], [25.6, 14.3]], depth: 34, vom: [[1, 0, 10, 15]], cores: 8,
   },
   corner: {
     tiers: [{ l0: 2.0, h0: 0, n: 20, rise: 0.44 }], back: 19.2, facade: 10.2,
-    roof: { lb: 20.6, lf: 1.0, bot0: 12.4, bot1: 13.0, th0: 1.4, th1: 0.25, up: 0.3, truss: 1.4, mast: 5, raf: 0.9 },
+    roof: { lf: 1.0, bot0: 12.4, bot1: 13.0, th0: 1.4, th1: 0.25, up: 0.3 },
     screen: [[0, 1.1], [18.0, 10.1], [19.2, 10.2]], depth: 26, vom: [[1, 0, 7, 11]], cores: 0,
   },
   terrace: {
@@ -67,10 +67,27 @@ const KINDS = {
   },
   tribune: {
     tiers: [{ l0: 1.5, h0: 2.2, n: 24, rise: 0.44 }], back: 21.9, facade: 14.6, boards: true,
-    roof: { lb: 22.4, lf: -2.6, bot0: 15.4, bot1: 16.3, th0: 1.7, th1: 0.3, up: 0.5, truss: 1.6, mast: 0.5, raf: 1.2 },
+    roof: { lf: -2.6, bot0: 15.4, bot1: 16.3, th0: 1.7, th1: 0.3, up: 0.5 },
     screen: [[0, 3.3], [20.7, 13.9], [21.9, 14.0]], depth: 22.9, vom: [[1, 0, 8, 13]], cores: 0,
   },
+  // the pit grandstand of the 2030s venues (trackside.js pitStand): one steep tier on the roof of the pit building,
+  // its front cantilevered `raised.over` metres out over the pit lane (a soffit with downlights under it, an LED
+  // ribbon on its fascia) and its roof cantilevered on to the line of the pit wall, as at Shanghai, Jeddah and Madrid.
+  // (Its floods are the pit straight's own, on the roof's leading edge: floods: false.)
+  pit: {
+    tiers: [{ l0: 1.2, h0: 0, n: 14, rise: 0.5 }], back: 14.2, facade: 8.6, skirt: 0.3, raised: { over: 9.2 }, floods: false, ribbon: true,
+    roof: { lf: -6.2, bot0: 10.4, bot1: 11.4, th0: 1.2, th1: 0.6, up: 0.7 },
+    screen: [[0, 1.1], [13.2, 8.2], [14.2, 8.3]], depth: 26, vom: [[1, 0, 6, 10]], cores: 0,
+  },
 };
+// A permanent stand of the 2030s venues in place of a scaffold one (trackside.js cornerStand): `rows` rows on a podium
+// carrying LED boards toward the track, under a knife-edge roof on slim columns, a covered concourse behind.
+function permanentKind(rows) {
+  const rise = 0.45, top = 2.0 + rows * rise, back = 1.4 + rows * GO + 1.0;
+  return { tiers: [{ l0: 1.4, h0: 2.0, n: rows, rise }], back, facade: top + 1.0, boards: true, skirt: 3, ribbon: true,
+    roof: { lf: -1.8, bot0: top + 3.4, bot1: top + 4.4, th0: 1.0, th1: 0.5, up: 0.5 },
+    screen: [[0, 3.1], [back - 1.2, top + 1.2], [back, top + 1.3]], depth: back + 5, vom: rows >= 12 ? [[1, 0, 4, 8]] : [], cores: 0 };
+}
 function scaffoldKind(rows) {
   const top = 1.6 + rows * 0.4, back = 0.9 + rows * GO + 0.5;
   return { tiers: [{ l0: 0.9, h0: 1.6, n: rows, rise: 0.4 }], back, facade: top + 1.1, roof: null, scaffold: true, skirt: 6,
@@ -185,6 +202,28 @@ function gsOutline(B, k0, k1, l0, l1) {
 // ---- geometry -----------------------------------------------------------------------------------------------------
 const newG = () => new GeomBuilder(8192, 16384);
 
+// Roofs as the stands of the 2020s are roofed: no masts, backstays or spine trusses over the skyline, but one
+// knife-edge plane whose cantilever trusses (one every second bay) are inside its depth. It is deepest over its main
+// column line, just behind the stand's back wall (lc), where it is a ninth as deep as its cantilever (steel
+// cantilever roofs run 1/8 to 1/12), tapers to a thin leading edge, and runs back over the deck behind the stand to
+// tie-down columns at the deck's edge (lb), the back span that balances it.
+const NJ = 8;
+function roofPlan(K) {
+  const R = K.roof, lb = K.depth - 0.3, lc = K.back + 0.6;
+  return { lb, lc, thC: Math.max(R.th0, (lc - R.lf) / 9), tc: (lb - lc) / (lb - R.lf) };
+}
+// Underside height and depth of the roof at fraction t from its back (0) to its leading edge (1), above the floor.
+function roofSection(K, RP, t) {
+  const R = K.roof;
+  const th = t <= RP.tc ? RP.thC * (0.72 + 0.28 * t / RP.tc) : R.th1 + (RP.thC - R.th1) * Math.pow((1 - t) / (1 - RP.tc), 1.15);
+  return { bot: R.bot0 + (R.bot1 - R.bot0) * t + R.up * t * t, th };
+}
+// Where the floodlight housings under the leading edge hang (in a full-width bay): l back from the front, h above the floor.
+function floodMount(K) {
+  const RP = roofPlan(K), t = 1 - 0.4 / NJ;
+  return { l: RP.lb + (K.roof.lf - RP.lb) * t, h: roofSection(K, RP, t).bot - 0.1 };
+}
+
 // Everything for one building. Chunks of 8 bays (solid with shadows; seat and spectator cards without).
 function buildStand(scene, lights, B, seed) {
   const K = B.K, R = K.roof, nb = B.nb, hp = K.tiers[0].h0, DEEP = FLOOR + (K.skirt || 1.5);
@@ -211,20 +250,23 @@ function buildStand(scene, lights, B, seed) {
     return Math.max(0, Math.min(1, (s - fa) / BAY + 1, (fb - s) / BAY + 1));
   };
   const featBay = (k) => feat(k) > 0.99 && feat(k + 1) > 0.99;
-  // roof profile at station k: points j = 0 (back, at the masts) .. 6 (leading edge); rake at both ends
-  const NJ = 6;
+  // roof profile at station k: points j = 0 (back, over the deck's edge) .. NJ (leading edge); rake at both ends
+  const RP = R ? roofPlan(K) : null;
   const roofAt = (k) => {
     const dEnd = Math.min(k, nb - k) * BAY, rake = Math.max(0, 1 - dEnd / (3 * BAY)), fe = feat(k);
     const lf = R.lf + rake * rake * 15, out = [];
     for (let j = 0; j <= NJ; j++) {
-      const t = j / NJ, l = R.lb + (lf - R.lb) * t;
-      const bot = R.bot0 + (R.bot1 - R.bot0) * t + R.up * t * t - fe * 1.6 * t;
-      const th = R.th0 + (R.th1 - R.th0) * Math.pow(t, 0.8) + fe * 1.6 * t;
-      out.push({ l, bot, top: bot + th, t });
+      const t = j / NJ, l = RP.lb + (lf - RP.lb) * t, p = roofSection(K, RP, t);
+      out.push({ l, bot: p.bot - fe * 1.6 * t, top: p.bot + p.th, t });
     }
     return out;
   };
-  const topBack = R ? R.bot0 + R.th0 : 0;
+  // the roof's underside at station k, l metres back from the front
+  const botAt = (k, l) => {
+    const A = roofAt(k);
+    for (let j = 0; j < NJ; j++) if (l <= A[j].l && l >= A[j + 1].l) return A[j].bot + (A[j + 1].bot - A[j].bot) * (A[j].l - l) / (A[j].l - A[j + 1].l);
+    return l > A[0].l ? A[0].bot : A[NJ].bot;
+  };
   const lastRow = (ti) => rows.filter((w) => w.ti === ti).pop();
   for (let c0 = 0; c0 < nb; c0 += 8) {
     const c1 = Math.min(nb, c0 + 8), S = newG(), G = newG(), C = newG(), F = newG(), Pn = newG();
@@ -232,7 +274,15 @@ function buildStand(scene, lights, B, seed) {
       const fa = AISLE / BAY, uvA = k * BAY, uvB = (k + 1) * BAY;
       // base, front walkway, parapet with a glass balustrade
       // (on a podium of height hp, which carries sponsor boards toward the track)
-      strip(S, k, k + 1, 0, -DEEP, 0, hp + 0.5, SM.CONCRETE, hp ? (K.scaffold ? COL.dark : COL.concrete) : COL.stone, toT(k), [uvA, hp + 0.5 + DEEP, uvB, 0]);
+      if (K.raised) {
+        // a stand on a building: a white fascia over the edge of the overhang carrying an LED ribbon, a soffit under
+        // the overhang with a line of downlights near its edge
+        strip(S, k, k + 1, 0, -DEEP, 0, hp + 0.5, SM.PAINT, COL.white, toT(k));
+        const t = Tk(k);
+        S.sign(W(k + 0.5, -0.04, (hp + 0.5 - DEEP) / 2), [t[0] * B.sg, 0, t[2] * B.sg], BAY - 0.5, (DEEP + hp + 0.5) - 0.3, SIGNS.brand((k >> 1) + seed), [1, 1, 1], SM.LED, toT(k));
+        strip(S, k, k + 1, 0, -DEEP, K.raised.over, -DEEP, SM.PAINT, [0.8, 0.8, 0.79], DOWN);
+        strip(S, k, k + 1, 0.6, -DEEP - 0.01, 0.9, -DEEP - 0.01, SM.LAMP, COL.lamp, DOWN, [2400, 0, 2400, 0]);
+      } else strip(S, k, k + 1, 0, -DEEP, 0, hp + 0.5, SM.CONCRETE, hp ? (K.scaffold ? COL.dark : COL.concrete) : COL.stone, toT(k), [uvA, hp + 0.5 + DEEP, uvB, 0]);
       strip(S, k, k + 1, 0, hp + 0.5, 0.25, hp + 0.5, SM.CONCRETE, COL.concrete, UP);
       strip(S, k, k + 1, 0.25, hp + 0.5, 0.25, hp, SM.CONCRETE, COL.concrete, away(k));
       strip(S, k, k + 1, 0.25, hp, K.tiers[0].l0, hp, SM.CONCRETE, COL.tread, UP);
@@ -330,7 +380,7 @@ function buildStand(scene, lights, B, seed) {
       // back: walkway, inner face (offset by wall thickness from outer face to avoid z-fighting), glazed facade with fins, deck behind
       const top = rows[rows.length - 1].h, tl = rows[rows.length - 1].l + GO;
       if (K.hosp) strip(S, k, k + 1, tl, top, K.back - 0.15, top, SM.CONCRETE, COL.tread, UP);
-      const innerTop = R ? R.bot0 - 0.2 : K.facade;
+      const innerTop = R ? botAt(k, K.back) - 0.05 : K.facade;
       strip(S, k, k + 1, K.back - 0.15, top, K.back - 0.15, innerTop, SM.CONCRETE, COL.concrete, toT(k));
       if (R) {
         strip(S, k, k + 1, K.back, 0, K.back, K.facade, SM.CURTAIN, [hash(seed + k * 1.3 + 4), 0.36, 0], away(k), [uvA, 0, uvB, K.facade]);
@@ -360,32 +410,31 @@ function buildStand(scene, lights, B, seed) {
           S.quad(W(k, a0.l, a0.top), W(k + 1, b0.l, b0.top), W(k + 1, b1.l, b1.top), W(k, a1.l, a1.top), SM.ROOF, COL.roof, UP);
           S.quad(W(k, a0.l, a0.bot), W(k + 1, b0.l, b0.bot), W(k + 1, b1.l, b1.bot), W(k, a1.l, a1.bot), SM.SOFFIT, COL.soffit, DOWN, [uvA, a0.l, uvB, a1.l]);
         }
-        for (let j = 1; j < NJ; j++) S.beam(W(k, A[j].l, A[j].bot - 0.1), W(k + 1, Bp[j].l, Bp[j].bot - 0.1), 0.1, 0.2, 0.2, SM.PAINT, COL.galv);
         const ea = A[NJ], eb = Bp[NJ];
-        S.quad(W(k, ea.l, ea.bot - 0.35), W(k + 1, eb.l, eb.bot - 0.35), W(k + 1, eb.l, eb.top), W(k, ea.l, ea.top), SM.PAINT, COL.white, toT(k));
-        S.quad(W(k, ea.l + 0.05, ea.bot - 0.36), W(k + 1, eb.l + 0.05, eb.bot - 0.36), W(k + 1, eb.l + 0.5, eb.bot - 0.3), W(k, ea.l + 0.5, ea.bot - 0.3), SM.LAMP, COL.lamp, DOWN, [2600, 0, 2600, 0]);
+        S.quad(W(k, ea.l, ea.bot - 0.05), W(k + 1, eb.l, eb.bot - 0.05), W(k + 1, eb.l, eb.top), W(k, ea.l, ea.top), SM.PAINT, COL.white, toT(k));
+        S.quad(W(k, ea.l + 0.05, ea.bot - 0.06), W(k + 1, eb.l + 0.05, eb.bot - 0.06), W(k + 1, eb.l + 0.5, eb.bot - 0.02), W(k, ea.l + 0.5, ea.bot - 0.02), SM.LAMP, COL.lamp, DOWN, [2600, 0, 2600, 0]);
+        if (K.ribbon && Math.abs(ea.l - eb.l) < 0.5) {
+          // an LED ribbon along the leading edge: the circuit's name and the game's wordmark in turn
+          const t = Tk(k), h = Math.min(ea.top - ea.bot - 0.12, (BAY - 0.3) / 16);
+          S.sign(W(k + 0.5, ea.l - 0.03, (ea.bot + ea.top) / 2), [t[0] * B.sg, 0, t[2] * B.sg], h * 16, h, k % 2 ? SIGNS.circuit : SIGNS.wordmark, [1, 1, 1], SM.LED, toT(k));
+        }
         S.quad(W(k, A[0].l, A[0].bot), W(k + 1, Bp[0].l, Bp[0].bot), W(k + 1, Bp[0].l, Bp[0].top), W(k, A[0].l, A[0].top), SM.PAINT, COL.fascia, away(k));
         // floodlight housings under the leading edge, aimed at the track
         {
           const j = NJ - 1, a = A[j], l = a.l + (A[NJ].l - a.l) * 0.6, hh = a.bot + (A[NJ].bot - a.bot) * 0.6 - 0.1;
           box(S, k + 0.5, -0.8, 0.8, l - 0.4, l + 0.4, hh - 0.6, hh, SM.PAINT, COL.dark, '');
           S.quad(P(k + 0.5, -0.7, l - 0.42, hh - 0.55), P(k + 0.5, 0.7, l - 0.42, hh - 0.55), P(k + 0.5, 0.7, l - 0.42, hh - 0.1), P(k + 0.5, -0.7, l - 0.42, hh - 0.1), SM.LAMP, COL.lamp, toT(k), [60000, 0, 60000, 0]);
-          if (k % 4 === 2) lights.push({ pos: W(k + 0.5, l - 0.6, hh - 0.6), at: W(k + 0.5, -B.st[k].dF * 0.85, -FLOOR), color: [1.0, 0.95, 0.88], cd: 650000, range: 90, outer: 56 });
+          if (k % 4 === 2 && K.floods !== false) lights.push({ pos: W(k + 0.5, l - 0.6, hh - 0.6), at: W(k + 0.5, -B.st[k].dF * 0.85, -FLOOR), color: [1.0, 0.95, 0.88], cd: 650000, range: 90, outer: 56 });
         }
         // bowl lights under the roof onto the seats
         if (k % 4 === 0) {
-          const up = K.hosp ? K.tiers[1] : t0, lt = (up.l0 + lastRow(K.hosp ? 1 : 0).l) / 2, rr = roofAt(k + 0.5);
-          const tt = (R.lb - lt) / (R.lb - rr[NJ].l), hb = R.bot0 + (R.bot1 - R.bot0) * tt - 0.6;
+          const up = K.hosp ? K.tiers[1] : t0, lt = (up.l0 + lastRow(K.hosp ? 1 : 0).l) / 2, hb = botAt(k + 0.5, lt) - 0.6;
           lights.push({ pos: W(k + 0.5, lt - 2, hb), at: W(k + 0.5, lt, up.h0 + (lastRow(K.hosp ? 1 : 0).h - up.h0) / 2), color: [1.0, 0.9, 0.78], cd: 24000, range: 28, outer: 72 });
           if (K.hosp) lights.push({ pos: W(k + 0.5, K.tiers[1].front + 1.5, K.tiers[1].soffit - 0.3), at: W(k + 0.5, 7, 3), color: [1.0, 0.9, 0.78], cd: 9000, range: 18, outer: 70 });
         }
-        // structure every second station: raking mast, backstay, truss, rafter under the soffit
-        if (k % 2 === 0) structure(S, k, A);
-        // spine truss chords along the back
-        const hT = topBack + R.truss;
-        S.beam(W(k, R.lb, hT), W(k + 1, R.lb, hT), 0.5, 0.5, 0.5, SM.PAINT, COL.white);
-        S.beam(W(k, R.lb, hT), W(k + 0.5, R.lb, topBack), 0.22, 0.22, 0.22, SM.PAINT, COL.white);
-        S.beam(W(k + 0.5, R.lb, topBack), W(k + 1, R.lb, hT), 0.22, 0.22, 0.22, SM.PAINT, COL.white);
+        // slim columns every second station: the main line just behind the stand's back wall, and the tie-down
+        // columns at the back of the deck (the cantilever trusses are inside the roof's depth)
+        if (k % 2 === 0) columns(S, k);
       }
       if (K.masts && k % 3 === 1) {
         // light masts behind an open terrace
@@ -402,16 +451,8 @@ function buildStand(scene, lights, B, seed) {
     scene.add(F.mb, false, 'grandstand-crowd', { far: CROWD_LOD.far });
     scene.add(Pn.mb, false, 'grandstand-people', { near: CROWD_LOD.near });
   }
-  function structure(S, k, A) {
-    const hT = topBack + R.truss, foot = W(k, R.lb + R.mast, 0), head = W(k, R.lb, hT);
-    S.beam(foot, head, 0.8, 0.8, 0.6, SM.PAINT, COL.white);
-    S.beam(head, W(k, R.lb + R.mast + 3.5, 0), 0.18, 0.18, 0.18, SM.PAINT, COL.steel);
-    S.beam(W(k, R.lb, topBack), head, 0.3, 0.3, 0.3, SM.PAINT, COL.white);
-    // tapered rafter hung under the soffit, deep at the back, slim at the leading edge
-    for (let j = 0; j < NJ; j++) {
-      const a = A[j], b = A[j + 1], da = R.raf * (1 - a.t) + 0.12, db = R.raf * (1 - b.t) + 0.12;
-      S.beam(W(k, a.l, a.bot - da / 2), W(k, b.l, b.bot - db / 2), 0.32, da, db, SM.PAINT, COL.white);
-    }
+  function columns(S, k) {
+    for (const [l, r] of [[RP.lc, 0.26], [RP.lb - 0.5, 0.17]]) S.beam(W(k, l, -0.2), W(k, l, botAt(k, l) + 0.05), r * 2, r * 2, r * 2, SM.PAINT, COL.white);
   }
   // ends: glass end screens over the section (non-shadow, clipped above solid podium/hospitality walls), base, roof end caps, last mast, main screen
   const E = newG(), EG = newG();
@@ -440,7 +481,7 @@ function buildStand(scene, lights, B, seed) {
     if (R) {
       const A = roofAt(k);
       for (let j = 0; j < NJ; j++) E.quad(W(k, A[j].l, A[j].bot), W(k, A[j + 1].l, A[j + 1].bot), W(k, A[j + 1].l, A[j + 1].top), W(k, A[j].l, A[j].top), SM.PAINT, COL.white, hint);
-      if (k === nb) structure(E, k, A);
+      if (k === nb) columns(E, k);
     }
   }
   if (B.feature && R) {
@@ -468,4 +509,4 @@ function buildGrandstands(track, scene, lights, P) {
   return plan;
 }
 
-export { KINDS, scaffoldKind, planGrandstands, straightStand, gsWorld, gsOutline, buildStand, buildGrandstands };
+export { KINDS, scaffoldKind, permanentKind, planGrandstands, straightStand, gsWorld, gsOutline, buildStand, buildGrandstands, floodMount };

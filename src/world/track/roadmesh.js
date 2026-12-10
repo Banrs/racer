@@ -35,7 +35,7 @@ function buildTrackData(track) {
     const rubber = Math.min(1, Math.abs(ks[i]) * 75 + brake[i] * 0.85 + 0.12);
     d.set([track.hw[i], lineD[i], rubber, track.edgeShift[i]], i * 4);
     d.set([track.wall[0][i], track.wall[1][i], gravel[0][i], gravel[1][i]], (n + i) * 4);
-    d.set([runoff[0][i], runoff[1][i], brake[i], 0], (2 * n + i) * 4);
+    d.set([runoff[0][i], runoff[1][i], brake[i], track.kerbScheme[0][i] + 4 * track.kerbScheme[1][i]], (2 * n + i) * 4);
   }
   return d;
 }
@@ -226,6 +226,7 @@ ${WGSL_FRAME_BINDINGS}
 ${WGSL_LAYERS}
 struct RoadU { length: f32, poleBar: f32, slotGap: f32, poleLat: f32, gridStart: f32, lemans: f32, lemansPole: f32, pad0: f32 }
 ${mapped ? '@group(1) @binding(3) var runoffMap: texture_2d<f32>;' : ''}
+${mapped?.paint ? '@group(1) @binding(4) var paintMap: texture_2d<f32>;' : ''}
 @group(1) @binding(0) var<uniform> ru: RoadU;
 @group(1) @binding(1) var trackData: texture_2d<f32>;
 @group(1) @binding(2) var dataSamp: sampler;
@@ -459,7 +460,12 @@ fn rutH(t: vec4f) -> f32 {
     // ---------------- kerb ----------------
     let c = lay(${MAT.CONCRETE}, p.xz / 1.9, gx / 1.9, gy / 1.9);
     let par = step(0.5, fract(floor(s / 2.0) * 0.5));
-    var col = mix(vec3f(0.50, 0.028, 0.026), ${mapped ? 'vec3f(0.95, 0.64, 0.055)' : 'vec3f(0.70, 0.70, 0.67)'}, par);
+    // paint scheme of this side (track data row 2, w: left + 4 * right): 0 red and white, 1 red and yellow,
+    // 2 blue and yellow (Le Mans)
+    let schemes = u32(round(t2.w));
+    let scheme = select(schemes >> 2u, schemes, left) & 3u;
+    let kerbA = select(vec3f(0.50, 0.028, 0.026), vec3f(0.02, 0.10, 0.40), scheme == 2u);
+    var col = mix(kerbA, select(vec3f(0.70, 0.70, 0.67), vec3f(0.95, 0.64, 0.055), scheme >= 1u), par);
     let fine = nz2(p.xz / 1.3, gx / 1.3, gy / 1.3);
     let chip = smoothstep(0.62, 0.8, fine.g * 0.55 + c.h * 0.3 + fine.b * 0.25);
     col = mix(col, c.c, chip * 0.22);                      // a well kept circuit: the paint is nearly whole
@@ -545,7 +551,40 @@ fn rutH(t: vec4f) -> f32 {
     if (rMask > 0.001) {
       var asp = lay(${MAT.ASPHALT}, p.xz / 0.97, gx / 0.97, gy / 0.97);
       asp.c *= 1.12;
-      ${mapped ? '' : `// signature paint: coral limit band at the edge, then diagonal glacier-blue chevrons
+      ${mapped ? (mapped.paint ? `// surveyed paint on the run-off: each colour's outline rebuilt from the four cells around the point
+      // (track.js paintDistances: label, distance to its patch's outline), so paint edges are smooth curves, not cells
+      let pfx = cell - 0.5; let px0 = floor(pfx); let pu = pfx - px0;
+      let plo = f32(select(span, 0u, left)); let phi = plo + f32(span) - 1.0;
+      let pxa = u32(clamp(px0, plo, phi)); let pxb = u32(clamp(px0 + 1.0, plo, phi));
+      let pya = u32(floor(station)) % dims.y; let pyb = (pya + 1u) % dims.y; let pv = fract(station);
+      var ptex = array<vec2f, 4>(textureLoad(paintMap, vec2u(pxa, pya), 0).rg, textureLoad(paintMap, vec2u(pxb, pya), 0).rg,
+                                textureLoad(paintMap, vec2u(pxa, pyb), 0).rg, textureLoad(paintMap, vec2u(pxb, pyb), 0).rg);
+      var pw = array<f32, 4>((1.0 - pu) * (1.0 - pv), pu * (1.0 - pv), (1.0 - pu) * pv, pu * pv);
+      var pSum = vec3f(0.0); var pCov = 0.0;
+      for (var ia = 0u; ia < 4u; ia++) {
+        let la = u32(round(ptex[ia].x * 255.0));
+        var seen = la == 0u;
+        for (var ib = 0u; ib < ia; ib++) { seen = seen || u32(round(ptex[ib].x * 255.0)) == la; }
+        if (seen) { continue; }
+        var sdp = 0.0;
+        for (var ib = 0u; ib < 4u; ib++) {
+          let db = ptex[ib].y * 255.0 / 32.0;
+          sdp += pw[ib] * select(-db, db, u32(round(ptex[ib].x * 255.0)) == la);
+        }
+        let cvg = smoothstep(-aa, aa, sdp);
+        var pcol = vec3f(0.80, 0.80, 0.78);
+        if (la == 2u) { pcol = vec3f(0.55, 0.05, 0.04); } else if (la == 3u) { pcol = vec3f(0.85, 0.62, 0.05); }
+        else if (la == 4u) { pcol = vec3f(0.08, 0.40, 0.29); } else if (la == 5u) { pcol = vec3f(0.06, 0.18, 0.50); }
+        else if (la == 6u) { pcol = vec3f(0.16, 0.42, 0.70); }                                  // light blue (Le Mans)
+        pSum += cvg * pcol; pCov += cvg;
+      }
+      if (pCov > 0.001) {
+        let pcol = pSum / pCov;
+        let pk = 0.92 * min(pCov, 1.0) * (1.0 - smoothstep(0.55, 0.95, asp.h * (0.6 + 0.8 * fine.g)) * 0.35);
+        asp.c = mix(asp.c, pcol * (0.9 + 0.2 * fine.b), pk);
+        asp.r = mix(asp.r, 0.5, pk * 0.8);
+        asp.n *= 1.0 - pk * 0.4;
+      }` : '') : `// signature paint: coral limit band at the edge, then diagonal glacier-blue chevrons
       let diag = (s + e * 1.35) / 15.0;
       let stripe = cov(fract(diag) - 0.5, -0.27, 0.27, (wS + wD * 1.35) / 15.0);
       var pc = mix(vec3f(0.56, 0.60, 0.63), vec3f(0.018, 0.085, 0.20), stripe);
@@ -605,6 +644,7 @@ class Road {
     const d = gpu.device, track = this.track;
     const map = track.runoffMap;
     const surfaceTex = map && dataTexture('runoff-survey', 'rg8unorm', 2 * map.span, map.count, map.distances, 2);
+    const paintTex = map?.paint && dataTexture('runoff-paint', 'rg8unorm', 2 * map.span, map.count, map.paint, 2);
     this.folded = track.n > 8192;
     const [tw, th] = this._texShape();
     this.dataTex = dataTexture('trackData', 'rgba16float', tw, th, this._data(), 8);
@@ -625,6 +665,7 @@ class Road {
         { binding: 1, visibility: GPUShaderStage.FRAGMENT, texture: {} },
         { binding: 2, visibility: GPUShaderStage.FRAGMENT, sampler: {} },
         ...(map ? [{ binding: 3, visibility: GPUShaderStage.FRAGMENT, texture: {} }] : []),
+        ...(paintTex ? [{ binding: 4, visibility: GPUShaderStage.FRAGMENT, texture: {} }] : []),
       ],
     });
     this.group = d.createBindGroup({
@@ -634,6 +675,7 @@ class Road {
         { binding: 1, resource: this.dataTex.createView() },
         { binding: 2, resource: sampler('linearURepeat') },
         ...(map ? [{ binding: 3, resource: surfaceTex.createView() }] : []),
+        ...(paintTex ? [{ binding: 4, resource: paintTex.createView() }] : []),
       ],
     });
     const module = shader('road', ROAD_WGSL(track.n, map, track.surveyRoad && track.def.venue.pits?.lane));

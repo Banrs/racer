@@ -1,0 +1,2100 @@
+{
+ "about": "Per-corner KERB EVIDENCE catalogue for the Circuit de la Sarthe (24h layout), built 2026-12-09 from race onboards (2023 NASCAR Garage 56, 2024 Ferrari #51, 2025 Ferrari #83, 2026 Toyota #7; Dailymotion, 720p), ACO race-week photos (2025) and Panoramax off-season street images (March 2025). Checklist and independent cross-check for the hand-logged kerb survey on the ortho strips; NOTHING is measured here: seg = segment id of /home/user/survey-data/oldlayouts/sarthe.json (current game lap, s from the finish line, clockwise); side L/R relative to the direction of travel; where/len_m_est are descriptive estimates from onboard timing and views. Confidence: high = seen consistently in at least two independent sources (different onboards/years, or onboard + photo/street image); medium = two sources but extent/position or nature uncertain, or one clear source plus a weak one; low = single source or ambiguous. race_only: false = also visible off-season or on circuit-only tarmac; true = race-week only; null = unknown. Colour scheme everywhere: yellow/blue (Le Mans) kerbs, no red/white; beyond kerbs the circuit uses green-painted strips (Dunlop, Ford exit, Arnage), light-blue painted run-off (Dunlop chicane, Tertre Rouge, Indianapolis, Porsche Curves, Maison Blanche, pit entry) and yellow bands (Tertre Rouge). Frames: contact sheets in /home/user/survey-data/sarthe/review/kerb_evidence/ (copyrighted footage/photos viewed for reference only; nothing goes into the game). Source ids: dm = Dailymotion video, aco = 24h-lemans.com article, pmx = Panoramax image id prefix.",
+ "sources": [
+  {
+   "id": "dm:x9letie",
+   "what": "Onboard, 2025 24h race, Ferrari 499P #83 (Kubica), last lap (end-of-race formation, near racing speed), roll-hoop camera, 720p (hls-720). Track view 0-48 s (line to Hunaudieres) and 101-218 s (Mulsanne kink to line); driver camera 50-100 s (Hunaudieres chicanes not covered). Timeline: Dunlop curve 8-12, chicane 15-18, Goodyear/Dunlop bridge 20, Esses 22-31, Tertre Rouge 34-38, Mulsanne 116-122, Indianapolis 144-150, Arnage 155-159, Porsche Curves 172-189, Maison Blanche 190-195, Ford 201-211.",
+   "date": "2025-06-15",
+   "url": "https://www.dailymotion.com/video/x9letie"
+  },
+  {
+   "id": "dm:xafj4ji",
+   "what": "Onboard, 2026 24h race, Toyota #7 (Kobayashi) fastest lap 3:25.155, cockpit camera, 720p. Glare/reflections make 43-112 s (Hunaudieres, both chicanes) hard to read. Timeline: Dunlop curve 9-12, chicane 14-18, bridge 20, Esses 22-30, Tertre Rouge 33-37, Daytona chicane 60-66, Michelin chicane 86-92, Mulsanne 113-118, Indianapolis 141-149, Arnage 150-155, Porsche Curves 171-183, Maison Blanche 183-187, Ford 195-205.",
+   "date": "2026-06-14",
+   "url": "https://www.dailymotion.com/video/xafj4ji"
+  },
+  {
+   "id": "dm:x90fnhk",
+   "what": "Onboard, 2024 24h race, Ferrari #51 following Porsche #6 (late-race battle), damp/overcast, 720p. Partial lap: Esses exit 0, Tertre Rouge 6-11, Daytona chicane 33-40, Michelin chicane 60-67, Mulsanne 87-94, Indianapolis 115-123, Arnage 124-131, Porsche Curves entry 146-153 (then a cut to the Hunaudieres).",
+   "date": "2024-06-16",
+   "url": "https://www.dailymotion.com/video/x90fnhk"
+  },
+  {
+   "id": "dm:x8lqncl",
+   "what": "Onboard compilation, 2023 24h race, NASCAR Garage 56 Camaro, windscreen camera, 720p. One continuous daylight lap 39-272 s (Dunlop curve 44-49, chicane 51-57, Esses 58-72, Tertre Rouge 73-78, Daytona chicane 104-111, Michelin chicane 136-142, Mulsanne 160-169, Indianapolis 194-201, Arnage 204-211, Porsche Curves 229-245, Maison Blanche 246-252, Ford 257-268); dusk/night after 273 s (not used). Centre pillar hides the middle of the view.",
+   "date": "2023-06-13",
+   "url": "https://www.dailymotion.com/video/x8lqncl"
+  },
+  {
+   "id": "dm:x9l9q90",
+   "what": "2025 Hyperpole LMGT3 Drudi onboard (480p, interior camera). Checked; windscreen too small at 480p, not cited.",
+   "date": "2025-06-12",
+   "url": "https://www.dailymotion.com/video/x9l9q90"
+  },
+  {
+   "id": "aco:59741",
+   "what": "ACO/24h-lemans.com article \"Eduardo Freitas explains the 24 Hours of Le Mans track limits\" with 3 race-week photos (ACO). Text: Dunlop chicane right-hander cutting handled by GPS geofencing; at the end of the last (Ford) chicane on the left the white line was moved behind the kerb (repainted after Test Day 2025); Tertre Rouge and Karting use deterrents (gravel strips) instead of moving the line. Photos: Ford exit kerb with green strip and gravel (MMA boards), a kerb with a gravel strip right behind it (Goodyear boards, place not identified), multicolour painted apex area (MMA boards, Ford).",
+   "date": "2025-06-12",
+   "url": "https://www.24h-lemans.com/en/news/eduardo-freitas-explains-the-24-hours-of-le-mans-track-limits-59741"
+  },
+  {
+   "id": "aco:60679",
+   "what": "ACO/24h-lemans.com article \"Explore the 24 Hours of Le Mans circuit, turn by turn\": one race photo per corner (credited ACO photographers; upload ids from June 2025, i.e. most likely race week 2025). Names the chicanes Daytona (1st, right-left-right) and Michelin (2nd, left-right-left), Karting Esses (right then left), Ford chicanes (left-right, short straight, left-right) and Motul Turn.",
+   "date": "2026-06-07",
+   "url": "https://www.24h-lemans.com/en/news/explore-the-24-hours-of-le-mans-circuit-turn-by-turn-60679"
+  },
+  {
+   "id": "aco:59875",
+   "what": "ACO/24h-lemans.com article: D338 resurfaced 21 Jul - 1 Aug 2025 from the Daytona chicane to the Mulsanne roundabout (34,800 m2 milled, thin race asphalt overlay, new road markings in circuit paint, barrier plates renewed). No kerb work mentioned.",
+   "date": "2025-07-21",
+   "url": "https://www.24h-lemans.com/en/news/mulsanne-straight-resurfaced-from-daytona-chicane-to-mulsanne-corner-59875"
+  },
+  {
+   "id": "pmx:7880cc19",
+   "what": "Panoramax street image (off-season): forward view on the D338 at lap s ~4031, where the circuit leaves the public road to the right into the Daytona chicane",
+   "date": "2025-03-26",
+   "url": "https://panoramax.openstreetmap.fr/derivates/78/80/cc/19/cada-46ec-8dcd-2c62970972a5/sd.jpg"
+  },
+  {
+   "id": "pmx:40ad7f13",
+   "what": "Panoramax street image (off-season): forward view on the D338 at lap s ~4041 (Daytona chicane split)",
+   "date": "2025-03-26",
+   "url": "https://panoramax.openstreetmap.fr/derivates/40/ad/7f/13/a5a9-4fd1-8b03-2a0e447a0064/sd.jpg"
+  },
+  {
+   "id": "pmx:aab3694c",
+   "what": "Panoramax street image (off-season): forward view on the D338 at lap s ~6006 (Michelin chicane split; chicane loop on the left behind concrete blocks and a sand trap)",
+   "date": "2025-03-26",
+   "url": "https://panoramax.openstreetmap.fr/derivates/aa/b3/69/4c/c493-405c-bec4-6fb5360e5324/sd.jpg"
+  },
+  {
+   "id": "pmx:10faf6ca",
+   "what": "Panoramax street image (off-season): front-left view at the Mulsanne junction (lap s ~7734, camera ~5 m left of the race line, roundabout side): green-painted island with bollards edged by yellow/blue kerb blocks",
+   "date": "2025-03-26",
+   "url": "https://panoramax.openstreetmap.fr/derivates/10/fa/f6/ca/5519-4362-9e62-6e83eccb515c/sd.jpg"
+  },
+  {
+   "id": "pmx:f1fc3ee1",
+   "what": "Panoramax street image (off-season): front-left view at the Mulsanne junction (lap s ~7730, camera ~9 m left of the race line): same green island with bollards and yellow/blue kerb blocks",
+   "date": "2025-03-26",
+   "url": "https://panoramax.openstreetmap.fr/derivates/f1/fc/3e/e1/f2dc-4643-879b-054dbb651bcd/sd.jpg"
+  },
+  {
+   "id": "pmx:374ec577",
+   "what": "Panoramax street image (off-season): rear-right view from just past the Mulsanne corner (lap s ~7740, camera ~4 m right of the race line), looking back at the inside of the corner: raised rounded yellow/blue kerb, tyre stacks behind, sand escape area in the background",
+   "date": "2025-03-26",
+   "url": "https://panoramax.openstreetmap.fr/derivates/37/4e/c5/77/e3bd-449a-8b38-fbeea8600991/sd.jpg"
+  },
+  {
+   "id": "pmx:3d7d3a09",
+   "what": "Panoramax street image (off-season): forward view on the D140 at lap s ~9682 (after the Indianapolis right kink)",
+   "date": "2025-03-26",
+   "url": "https://panoramax.openstreetmap.fr/derivates/3d/7d/3a/09/9820-493d-aadf-4cf342d0e329/sd.jpg"
+  },
+  {
+   "id": "pmx:0f709c4b",
+   "what": "Panoramax street image (off-season): forward view on the D140 at lap s ~9775 (approach to Indianapolis)",
+   "date": "2025-03-26",
+   "url": "https://panoramax.openstreetmap.fr/derivates/0f/70/9c/4b/20aa-4743-a973-ee17e250b2e5/sd.jpg"
+  },
+  {
+   "id": "pmx:f5677926",
+   "what": "Panoramax street image (off-season): forward view at lap s ~9803 (Indianapolis turn-in)",
+   "date": "2025-03-26",
+   "url": "https://panoramax.openstreetmap.fr/derivates/f5/67/79/26/d201-4fa2-bc68-5f75d9a72a7d/sd.jpg"
+  },
+  {
+   "id": "pmx:0197f5de",
+   "what": "Panoramax street image (off-season): forward view at lap s ~9831 (Indianapolis apex)",
+   "date": "2025-03-26",
+   "url": "https://panoramax.openstreetmap.fr/derivates/01/97/f5/de/1ebc-44d1-bd2a-ae7e6283ea54/sd.jpg"
+  },
+  {
+   "id": "pmx:084768fd",
+   "what": "Panoramax street image (off-season): forward view at lap s ~9842 (Indianapolis exit)",
+   "date": "2025-03-26",
+   "url": "https://panoramax.openstreetmap.fr/derivates/08/47/68/fd/d049-4dc4-89dc-bd0a97797c59/sd.jpg"
+  },
+  {
+   "id": "pmx:19371f31",
+   "what": "Panoramax street image (off-season): left-side view at lap s ~9847 (Indianapolis inside kerb)",
+   "date": "2025-03-26",
+   "url": "https://panoramax.openstreetmap.fr/derivates/19/37/1f/31/e0da-4611-bf59-bcca2cac59d2/sd.jpg"
+  }
+ ],
+ "kerbs": [
+  {
+   "seg": "raccordement_exit",
+   "corner": "Raccordement exit (Motul Turn) onto the pit straight",
+   "side": "L",
+   "where": "exit outside, from the end of raccordement2 along the left onto pit_straight_end_bend; ends roughly where the pit-straight wall starts",
+   "style": "flat or low painted kerb (profile not resolvable at 720p); green-painted asphalt strip outside it, then gravel",
+   "colours": "yellow/blue alternating stripes (thin white separators on some), Le Mans scheme; no red/white anywhere",
+   "len_m_est": 100,
+   "race_only": false,
+   "confidence": "high",
+   "seen_in": [
+    {
+     "src": "dm:x9letie",
+     "t": 210.25,
+     "frame": "/home/user/survey-data/sarthe/review/kerb_evidence/15_ford_b.jpg"
+    },
+    {
+     "src": "dm:x9letie",
+     "t": 211.75,
+     "frame": "/home/user/survey-data/sarthe/review/kerb_evidence/15_ford_b.jpg"
+    },
+    {
+     "src": "dm:x9letie",
+     "t": 1.0,
+     "frame": "/home/user/survey-data/sarthe/review/kerb_evidence/19_pit_straight.jpg"
+    },
+    {
+     "src": "dm:xafj4ji",
+     "t": 205.0,
+     "frame": "/home/user/survey-data/sarthe/review/kerb_evidence/15_ford_b.jpg"
+    },
+    {
+     "src": "dm:xafj4ji",
+     "t": 205.75,
+     "frame": "/home/user/survey-data/sarthe/review/kerb_evidence/15_ford_b.jpg"
+    },
+    {
+     "src": "dm:xafj4ji",
+     "t": 1.0,
+     "frame": "/home/user/survey-data/sarthe/review/kerb_evidence/19_pit_straight.jpg"
+    },
+    {
+     "src": "dm:x8lqncl",
+     "t": 267.5,
+     "frame": "/home/user/survey-data/sarthe/review/kerb_evidence/16_ford_n23.jpg"
+    },
+    {
+     "src": "dm:x8lqncl",
+     "t": 268.5,
+     "frame": "/home/user/survey-data/sarthe/review/kerb_evidence/16_ford_n23.jpg"
+    },
+    {
+     "src": "aco:59741",
+     "t": null,
+     "frame": "/home/user/survey-data/sarthe/review/kerb_evidence/30b_aco_2025-06_track_limits_zoom.jpg"
+    }
+   ],
+   "notes": "Dated change 2025 (aco:59741): at \"the end of the last chicane on the left\" the white track-limit line was moved behind (outside) this kerb, repainted after Test Day 2025; the ACO photo shows the white line at the kerb's outer edge, between kerb and green strip. 2023 (N23) has the same kerb + green strip. The 2025 ortho (9 Jul 2025) should show the new line position."
+  },
+  {
+   "seg": "passerelle_curve1",
+   "corner": "Courbe Dunlop (game: Courbe de la Passerelle)",
+   "side": "L",
+   "where": "outside of the right-hander, from about curve1 (after the pit-exit merge on the right) through curve2 to the exit of curve3; may be several pieces",
+   "style": "flat or low painted kerb (profile not resolvable at 720p); green-painted strip outside, then sand gravel trap and yellow/blue tyre wall",
+   "colours": "yellow/blue alternating stripes (thin white separators on some), Le Mans scheme; no red/white anywhere",
+   "len_m_est": 250,
+   "race_only": false,
+   "confidence": "high",
+   "seen_in": [
+    {
+     "src": "dm:x9letie",
+     "t": 8.5,
+     "frame": "/home/user/survey-data/sarthe/review/kerb_evidence/01_dunlop_curve.jpg"
+    },
+    {
+     "src": "dm:x9letie",
+     "t": 9.5,
+     "frame": "/home/user/survey-data/sarthe/review/kerb_evidence/01b_dunlop_curve_kerb_colours_zoom.jpg"
+    },
+    {
+     "src": "dm:x9letie",
+     "t": 10.5,
+     "frame": "/home/user/survey-data/sarthe/review/kerb_evidence/01_dunlop_curve.jpg"
+    },
+    {
+     "src": "dm:xafj4ji",
+     "t": 9.0,
+     "frame": "/home/user/survey-data/sarthe/review/kerb_evidence/01_dunlop_curve.jpg"
+    },
+    {
+     "src": "dm:xafj4ji",
+     "t": 10.0,
+     "frame": "/home/user/survey-data/sarthe/review/kerb_evidence/01b_dunlop_curve_kerb_colours_zoom.jpg"
+    },
+    {
+     "src": "dm:xafj4ji",
+     "t": 11.0,
+     "frame": "/home/user/survey-data/sarthe/review/kerb_evidence/01_dunlop_curve.jpg"
+    },
+    {
+     "src": "dm:x8lqncl",
+     "t": 45.0,
+     "frame": "/home/user/survey-data/sarthe/review/kerb_evidence/01_dunlop_curve.jpg"
+    },
+    {
+     "src": "dm:x8lqncl",
+     "t": 46.5,
+     "frame": "/home/user/survey-data/sarthe/review/kerb_evidence/01_dunlop_curve.jpg"
+    },
+    {
+     "src": "aco:60679",
+     "t": null,
+     "frame": "/home/user/survey-data/sarthe/review/kerb_evidence/31a_aco_corner_photos_dunlop_to_michelin.jpg"
+    }
+   ],
+   "notes": "Extends over passerelle_curve1-3 (left). The green strip is clear in 2025/2026; in 2023 (N23, overexposed) the green is not resolvable. ACO 2025 Dunlop-curve photo shows the far-side kerb with the green strip."
+  },
+  {
+   "seg": "passerelle_curve3",
+   "corner": "Courbe Dunlop (game: Courbe de la Passerelle)",
+   "side": "R",
+   "where": "apex inside of the tightest part (curve3), continuing along the right edge towards the chicane",
+   "style": "flat or low painted kerb (profile not resolvable at 720p); grass/sand behind",
+   "colours": "yellow/blue alternating stripes (thin white separators on some), Le Mans scheme; no red/white anywhere",
+   "len_m_est": 120,
+   "race_only": false,
+   "confidence": "high",
+   "seen_in": [
+    {
+     "src": "dm:x9letie",
+     "t": 11.5,
+     "frame": "/home/user/survey-data/sarthe/review/kerb_evidence/01_dunlop_curve.jpg"
+    },
+    {
+     "src": "dm:x9letie",
+     "t": 12.5,
+     "frame": "/home/user/survey-data/sarthe/review/kerb_evidence/01b_dunlop_curve_kerb_colours_zoom.jpg"
+    },
+    {
+     "src": "dm:xafj4ji",
+     "t": 12.0,
+     "frame": "/home/user/survey-data/sarthe/review/kerb_evidence/01_dunlop_curve.jpg"
+    },
+    {
+     "src": "dm:xafj4ji",
+     "t": 13.0,
+     "frame": "/home/user/survey-data/sarthe/review/kerb_evidence/01_dunlop_curve.jpg"
+    },
+    {
+     "src": "dm:x8lqncl",
+     "t": 48.0,
+     "frame": "/home/user/survey-data/sarthe/review/kerb_evidence/01_dunlop_curve.jpg"
+    },
+    {
+     "src": "dm:x8lqncl",
+     "t": 49.5,
+     "frame": "/home/user/survey-data/sarthe/review/kerb_evidence/01_dunlop_curve.jpg"
+    },
+    {
+     "src": "aco:60679",
+     "t": null,
+     "frame": "/home/user/survey-data/sarthe/review/kerb_evidence/31a_aco_corner_photos_dunlop_to_michelin.jpg"
+    }
+   ],
+   "notes": "ACO 2025 Dunlop-curve photo: near-side kerb (yellow/blue with white edge line). Whether it is continuous with the next entry is not resolved."
+  },
+  {
+   "seg": "passerelle_approach",
+   "corner": "Dunlop chicane approach",
+   "side": "R",
+   "where": "right edge of the braking zone up to the turn-in of chicane1 (entry outside of the left-hander)",
+   "style": "flat or low painted kerb (profile not resolvable at 720p)",
+   "colours": "yellow/blue alternating stripes (thin white separators on some), Le Mans scheme; no red/white anywhere",
+   "len_m_est": 80,
+   "race_only": false,
+   "confidence": "medium",
+   "seen_in": [
+    {
+     "src": "dm:x9letie",
+     "t": 13.0,
+     "frame": "/home/user/survey-data/sarthe/review/kerb_evidence/01_dunlop_curve.jpg"
+    },
+    {
+     "src": "dm:x9letie",
+     "t": 14.0,
+     "frame": "/home/user/survey-data/sarthe/review/kerb_evidence/02_dunlop_chicane.jpg"
+    },
+    {
+     "src": "dm:xafj4ji",
+     "t": 13.0,
+     "frame": "/home/user/survey-data/sarthe/review/kerb_evidence/01_dunlop_curve.jpg"
+    },
+    {
+     "src": "dm:xafj4ji",
+     "t": 14.0,
+     "frame": "/home/user/survey-data/sarthe/review/kerb_evidence/02_dunlop_chicane.jpg"
+    },
+    {
+     "src": "dm:x8lqncl",
+     "t": 51.0,
+     "frame": "/home/user/survey-data/sarthe/review/kerb_evidence/01_dunlop_curve.jpg"
+    }
+   ],
+   "notes": "Possibly the same kerb as the curve3 apex kerb (continuous along the right)."
+  },
+  {
+   "seg": "passerelle_chicane1",
+   "corner": "Chicane Dunlop (game: Chicane de la Passerelle), left part",
+   "side": "L",
+   "where": "apex inside of the left-hander",
+   "style": "flat or low painted kerb (profile not resolvable at 720p); sand/gravel inside the corner",
+   "colours": "yellow/blue alternating stripes (thin white separators on some), Le Mans scheme; no red/white anywhere",
+   "len_m_est": 30,
+   "race_only": false,
+   "confidence": "high",
+   "seen_in": [
+    {
+     "src": "dm:x9letie",
+     "t": 15.0,
+     "frame": "/home/user/survey-data/sarthe/review/kerb_evidence/02_dunlop_chicane.jpg"
+    },
+    {
+     "src": "dm:x9letie",
+     "t": 15.5,
+     "frame": "/home/user/survey-data/sarthe/review/kerb_evidence/02_dunlop_chicane.jpg"
+    },
+    {
+     "src": "dm:xafj4ji",
+     "t": 15.5,
+     "frame": "/home/user/survey-data/sarthe/review/kerb_evidence/02_dunlop_chicane.jpg"
+    },
+    {
+     "src": "dm:x8lqncl",
+     "t": 53.0,
+     "frame": "/home/user/survey-data/sarthe/review/kerb_evidence/02_dunlop_chicane.jpg"
+    }
+   ],
+   "notes": ""
+  },
+  {
+   "seg": "passerelle_chicane1",
+   "corner": "Chicane Dunlop, left part",
+   "side": "R",
+   "where": "outside of the left-hander and alongside the link (run-off, not a kerb)",
+   "style": "painted run-off: large light-blue painted asphalt area with a darker blue border line",
+   "colours": "light blue / blue",
+   "len_m_est": 50,
+   "race_only": false,
+   "confidence": "high",
+   "seen_in": [
+    {
+     "src": "dm:x9letie",
+     "t": 15.5,
+     "frame": "/home/user/survey-data/sarthe/review/kerb_evidence/02_dunlop_chicane.jpg"
+    },
+    {
+     "src": "dm:x9letie",
+     "t": 16.0,
+     "frame": "/home/user/survey-data/sarthe/review/kerb_evidence/02_dunlop_chicane.jpg"
+    },
+    {
+     "src": "dm:xafj4ji",
+     "t": 16.0,
+     "frame": "/home/user/survey-data/sarthe/review/kerb_evidence/02_dunlop_chicane.jpg"
+    },
+    {
+     "src": "dm:xafj4ji",
+     "t": 16.5,
+     "frame": "/home/user/survey-data/sarthe/review/kerb_evidence/02_dunlop_chicane.jpg"
+    },
+    {
+     "src": "dm:x8lqncl",
+     "t": 53.5,
+     "frame": "/home/user/survey-data/sarthe/review/kerb_evidence/02_dunlop_chicane.jpg"
+    },
+    {
+     "src": "dm:x8lqncl",
+     "t": 54.0,
+     "frame": "/home/user/survey-data/sarthe/review/kerb_evidence/02_dunlop_chicane.jpg"
+    }
+   ],
+   "notes": "Escape/run-off area for cars missing the chicane."
+  },
+  {
+   "seg": "passerelle_chicane_link",
+   "corner": "Chicane Dunlop, between the parts",
+   "side": "L",
+   "where": "left edge between the two parts (end of the chicane1 inside kerb / entry outside of chicane2)",
+   "style": "flat or low painted kerb (profile not resolvable at 720p)",
+   "colours": "yellow/blue alternating stripes (thin white separators on some), Le Mans scheme; no red/white anywhere",
+   "len_m_est": 20,
+   "race_only": false,
+   "confidence": "medium",
+   "seen_in": [
+    {
+     "src": "dm:x9letie",
+     "t": 16.0,
+     "frame": "/home/user/survey-data/sarthe/review/kerb_evidence/02_dunlop_chicane.jpg"
+    },
+    {
+     "src": "dm:xafj4ji",
+     "t": 16.0,
+     "frame": "/home/user/survey-data/sarthe/review/kerb_evidence/02_dunlop_chicane.jpg"
+    }
+   ],
+   "notes": "Short; may be the tail of the chicane1 apex kerb."
+  },
+  {
+   "seg": "passerelle_chicane2",
+   "corner": "Chicane Dunlop, right part",
+   "side": "R",
+   "where": "apex inside of the right-hander",
+   "style": "flat or low painted kerb (profile not resolvable at 720p); green-painted area behind it, light-blue area further out",
+   "colours": "yellow/blue alternating stripes (thin white separators on some), Le Mans scheme; no red/white anywhere",
+   "len_m_est": 35,
+   "race_only": false,
+   "confidence": "high",
+   "seen_in": [
+    {
+     "src": "dm:x9letie",
+     "t": 16.5,
+     "frame": "/home/user/survey-data/sarthe/review/kerb_evidence/02_dunlop_chicane.jpg"
+    },
+    {
+     "src": "dm:x9letie",
+     "t": 17.0,
+     "frame": "/home/user/survey-data/sarthe/review/kerb_evidence/02_dunlop_chicane.jpg"
+    },
+    {
+     "src": "dm:x9letie",
+     "t": 17.5,
+     "frame": "/home/user/survey-data/sarthe/review/kerb_evidence/02_dunlop_chicane.jpg"
+    },
+    {
+     "src": "dm:xafj4ji",
+     "t": 16.5,
+     "frame": "/home/user/survey-data/sarthe/review/kerb_evidence/02_dunlop_chicane.jpg"
+    },
+    {
+     "src": "dm:xafj4ji",
+     "t": 17.0,
+     "frame": "/home/user/survey-data/sarthe/review/kerb_evidence/02_dunlop_chicane.jpg"
+    },
+    {
+     "src": "dm:xafj4ji",
+     "t": 17.5,
+     "frame": "/home/user/survey-data/sarthe/review/kerb_evidence/02_dunlop_chicane.jpg"
+    },
+    {
+     "src": "dm:x8lqncl",
+     "t": 54.0,
+     "frame": "/home/user/survey-data/sarthe/review/kerb_evidence/02_dunlop_chicane.jpg"
+    },
+    {
+     "src": "dm:x8lqncl",
+     "t": 54.5,
+     "frame": "/home/user/survey-data/sarthe/review/kerb_evidence/02_dunlop_chicane.jpg"
+    },
+    {
+     "src": "aco:60679",
+     "t": null,
+     "frame": "/home/user/survey-data/sarthe/review/kerb_evidence/31a_aco_corner_photos_dunlop_to_michelin.jpg"
+    }
+   ],
+   "notes": "aco:59741 (2025): drivers cut this right-hander (no tyre warmers); handled by GPS geofencing, no physical change reported. ACO 2025 photo shows gravel thrown onto the track and a blue-painted area here."
+  },
+  {
+   "seg": "passerelle_chicane2",
+   "corner": "Chicane Dunlop exit to the Dunlop/Goodyear bridge",
+   "side": "L",
+   "where": "exit outside of the right-hander, continuing along the left past the footbridge (passerelle_bridge1)",
+   "style": "flat or low painted kerb (profile not resolvable at 720p); green-painted strip outside, then sand",
+   "colours": "yellow/blue alternating stripes (thin white separators on some), Le Mans scheme; no red/white anywhere",
+   "len_m_est": 150,
+   "race_only": false,
+   "confidence": "high",
+   "seen_in": [
+    {
+     "src": "dm:x9letie",
+     "t": 18.5,
+     "frame": "/home/user/survey-data/sarthe/review/kerb_evidence/02_dunlop_chicane.jpg"
+    },
+    {
+     "src": "dm:x9letie",
+     "t": 19.5,
+     "frame": "/home/user/survey-data/sarthe/review/kerb_evidence/02_dunlop_chicane.jpg"
+    },
+    {
+     "src": "dm:x9letie",
+     "t": 21.0,
+     "frame": "/home/user/survey-data/sarthe/review/kerb_evidence/03_chapelle_esses.jpg"
+    },
+    {
+     "src": "dm:xafj4ji",
+     "t": 18.5,
+     "frame": "/home/user/survey-data/sarthe/review/kerb_evidence/02_dunlop_chicane.jpg"
+    },
+    {
+     "src": "dm:xafj4ji",
+     "t": 19.5,
+     "frame": "/home/user/survey-data/sarthe/review/kerb_evidence/02_dunlop_chicane.jpg"
+    },
+    {
+     "src": "dm:xafj4ji",
+     "t": 21.0,
+     "frame": "/home/user/survey-data/sarthe/review/kerb_evidence/03_chapelle_esses.jpg"
+    },
+    {
+     "src": "dm:x8lqncl",
+     "t": 57.5,
+     "frame": "/home/user/survey-data/sarthe/review/kerb_evidence/02_dunlop_chicane.jpg"
+    },
+    {
+     "src": "dm:x8lqncl",
+     "t": 58.5,
+     "frame": "/home/user/survey-data/sarthe/review/kerb_evidence/03_chapelle_esses.jpg"
+    }
+   ],
+   "notes": "The footbridge reads DUNLOP in 2023/2025 and GOODYEAR in 2026 (not a kerb change)."
+  },
+  {
+   "seg": "passerelle_bend",
+   "corner": "La Passerelle bend to La Chapelle turn-in",
+   "side": "L",
+   "where": "left edge through the slight left bend after the bridge, up to the turn-in of La Chapelle (entry outside of the right-hander)",
+   "style": "flat or low painted kerb (profile not resolvable at 720p); green-painted strip outside",
+   "colours": "yellow/blue alternating stripes (thin white separators on some), Le Mans scheme; no red/white anywhere",
+   "len_m_est": 100,
+   "race_only": false,
+   "confidence": "medium",
+   "seen_in": [
+    {
+     "src": "dm:x9letie",
+     "t": 22.0,
+     "frame": "/home/user/survey-data/sarthe/review/kerb_evidence/03_chapelle_esses.jpg"
+    },
+    {
+     "src": "dm:xafj4ji",
+     "t": 22.0,
+     "frame": "/home/user/survey-data/sarthe/review/kerb_evidence/03_chapelle_esses.jpg"
+    },
+    {
+     "src": "dm:x8lqncl",
+     "t": 60.0,
+     "frame": "/home/user/survey-data/sarthe/review/kerb_evidence/03_chapelle_esses.jpg"
+    }
+   ],
+   "notes": "May be continuous with the Dunlop-chicane exit kerb; ends not resolved."
+  },
+  {
+   "seg": "la_chapelle",
+   "corner": "La Chapelle",
+   "side": "R",
+   "where": "apex inside of the right-hander",
+   "style": "flat or low painted kerb (profile not resolvable at 720p); green-painted patch behind",
+   "colours": "yellow/blue alternating stripes (thin white separators on some), Le Mans scheme; no red/white anywhere",
+   "len_m_est": 60,
+   "race_only": false,
+   "confidence": "medium",
+   "seen_in": [
+    {
+     "src": "dm:x9letie",
+     "t": 24.0,
+     "frame": "/home/user/survey-data/sarthe/review/kerb_evidence/03_chapelle_esses.jpg"
+    },
+    {
+     "src": "dm:xafj4ji",
+     "t": 24.0,
+     "frame": "/home/user/survey-data/sarthe/review/kerb_evidence/03_chapelle_esses.jpg"
+    }
+   ],
+   "notes": "N23 2023 (61.5-63 s) is overexposed here."
+  },
+  {
+   "seg": "esses1",
+   "corner": "Esses de la Foret, left-hander",
+   "side": "L",
+   "where": "apex inside, long curving kerb from mid-corner to the exit",
+   "style": "flat or low painted kerb (profile not resolvable at 720p); grass behind",
+   "colours": "yellow/blue alternating stripes (thin white separators on some), Le Mans scheme; no red/white anywhere",
+   "len_m_est": 80,
+   "race_only": false,
+   "confidence": "high",
+   "seen_in": [
+    {
+     "src": "dm:x9letie",
+     "t": 28.5,
+     "frame": "/home/user/survey-data/sarthe/review/kerb_evidence/04_esses_detail.jpg"
+    },
+    {
+     "src": "dm:x9letie",
+     "t": 29.5,
+     "frame": "/home/user/survey-data/sarthe/review/kerb_evidence/04_esses_detail.jpg"
+    },
+    {
+     "src": "dm:xafj4ji",
+     "t": 28.5,
+     "frame": "/home/user/survey-data/sarthe/review/kerb_evidence/04_esses_detail.jpg"
+    },
+    {
+     "src": "dm:x8lqncl",
+     "t": 66.5,
+     "frame": "/home/user/survey-data/sarthe/review/kerb_evidence/04_esses_detail.jpg"
+    },
+    {
+     "src": "dm:x8lqncl",
+     "t": 67.5,
+     "frame": "/home/user/survey-data/sarthe/review/kerb_evidence/04_esses_detail.jpg"
+    },
+    {
+     "src": "aco:60679",
+     "t": null,
+     "frame": "/home/user/survey-data/sarthe/review/kerb_evidence/31a_aco_corner_photos_dunlop_to_michelin.jpg"
+    }
+   ],
+   "notes": "ACO 2025 Forest-Esses photo: kerb in the foreground, sand traps around."
+  },
+  {
+   "seg": "esses2",
+   "corner": "Esses de la Foret, right-hander",
+   "side": "R",
+   "where": "apex inside",
+   "style": "flat or low painted kerb (profile not resolvable at 720p); sand behind",
+   "colours": "yellow/blue alternating stripes (thin white separators on some), Le Mans scheme; no red/white anywhere",
+   "len_m_est": 40,
+   "race_only": false,
+   "confidence": "medium",
+   "seen_in": [
+    {
+     "src": "dm:x9letie",
+     "t": 30.5,
+     "frame": "/home/user/survey-data/sarthe/review/kerb_evidence/04_esses_detail.jpg"
+    },
+    {
+     "src": "dm:x9letie",
+     "t": 31.0,
+     "frame": "/home/user/survey-data/sarthe/review/kerb_evidence/04_esses_detail.jpg"
+    },
+    {
+     "src": "dm:x8lqncl",
+     "t": 68.5,
+     "frame": "/home/user/survey-data/sarthe/review/kerb_evidence/04_esses_detail.jpg"
+    },
+    {
+     "src": "dm:x8lqncl",
+     "t": 69.5,
+     "frame": "/home/user/survey-data/sarthe/review/kerb_evidence/04_esses_detail.jpg"
+    }
+   ],
+   "notes": "T26 2026 view is blocked by the left pillar here."
+  },
+  {
+   "seg": "tertre_rouge_link1",
+   "corner": "Tertre Rouge entry",
+   "side": "L",
+   "where": "entry outside, along the left edge to the turn-in",
+   "style": "flat or low painted kerb (profile not resolvable at 720p)",
+   "colours": "yellow/blue alternating stripes (thin white separators on some), Le Mans scheme; no red/white anywhere",
+   "len_m_est": 60,
+   "race_only": false,
+   "confidence": "high",
+   "seen_in": [
+    {
+     "src": "dm:x9letie",
+     "t": 34.0,
+     "frame": "/home/user/survey-data/sarthe/review/kerb_evidence/05_tertre_rouge.jpg"
+    },
+    {
+     "src": "dm:x9letie",
+     "t": 35.0,
+     "frame": "/home/user/survey-data/sarthe/review/kerb_evidence/05_tertre_rouge.jpg"
+    },
+    {
+     "src": "dm:xafj4ji",
+     "t": 34.0,
+     "frame": "/home/user/survey-data/sarthe/review/kerb_evidence/05_tertre_rouge.jpg"
+    },
+    {
+     "src": "dm:x8lqncl",
+     "t": 73.5,
+     "frame": "/home/user/survey-data/sarthe/review/kerb_evidence/05_tertre_rouge.jpg"
+    },
+    {
+     "src": "dm:x8lqncl",
+     "t": 74.5,
+     "frame": "/home/user/survey-data/sarthe/review/kerb_evidence/05_tertre_rouge.jpg"
+    }
+   ],
+   "notes": ""
+  },
+  {
+   "seg": "tertre_rouge1",
+   "corner": "Tertre Rouge",
+   "side": "R",
+   "where": "apex inside",
+   "style": "flat or low painted kerb (profile not resolvable at 720p); behind it a light-blue painted area bounded by a wide curved yellow painted band, then old asphalt",
+   "colours": "yellow/blue alternating stripes (thin white separators on some), Le Mans scheme; no red/white anywhere; paint behind: light blue and yellow",
+   "len_m_est": 50,
+   "race_only": false,
+   "confidence": "high",
+   "seen_in": [
+    {
+     "src": "dm:x9letie",
+     "t": 35.5,
+     "frame": "/home/user/survey-data/sarthe/review/kerb_evidence/05_tertre_rouge.jpg"
+    },
+    {
+     "src": "dm:x9letie",
+     "t": 36.0,
+     "frame": "/home/user/survey-data/sarthe/review/kerb_evidence/05b_tertre_rouge_zoom_K25.jpg"
+    },
+    {
+     "src": "dm:xafj4ji",
+     "t": 35.0,
+     "frame": "/home/user/survey-data/sarthe/review/kerb_evidence/05_tertre_rouge.jpg"
+    },
+    {
+     "src": "dm:xafj4ji",
+     "t": 35.5,
+     "frame": "/home/user/survey-data/sarthe/review/kerb_evidence/05_tertre_rouge.jpg"
+    },
+    {
+     "src": "dm:x8lqncl",
+     "t": 75.5,
+     "frame": "/home/user/survey-data/sarthe/review/kerb_evidence/05c_tertre_rouge_zoom_N23.jpg"
+    }
+   ],
+   "notes": "Same layout in 2023 and 2025-2026."
+  },
+  {
+   "seg": "tertre_rouge2",
+   "corner": "Tertre Rouge exit",
+   "side": "L",
+   "where": "exit outside, long, from the exit of tertre_rouge1 along tertre_rouge2 into tertre_rouge3",
+   "style": "flat or low painted kerb (profile not resolvable at 720p); then a wide light-blue painted run-off strip, then a wide yellow band at its outer edge, then grass/armco",
+   "colours": "yellow/blue alternating stripes (thin white separators on some), Le Mans scheme; no red/white anywhere; strip light blue, outer band yellow",
+   "len_m_est": 150,
+   "race_only": false,
+   "confidence": "high",
+   "seen_in": [
+    {
+     "src": "dm:x9letie",
+     "t": 36.5,
+     "frame": "/home/user/survey-data/sarthe/review/kerb_evidence/05_tertre_rouge.jpg"
+    },
+    {
+     "src": "dm:x9letie",
+     "t": 37.0,
+     "frame": "/home/user/survey-data/sarthe/review/kerb_evidence/05b_tertre_rouge_zoom_K25.jpg"
+    },
+    {
+     "src": "dm:x9letie",
+     "t": 38.0,
+     "frame": "/home/user/survey-data/sarthe/review/kerb_evidence/05_tertre_rouge.jpg"
+    },
+    {
+     "src": "dm:xafj4ji",
+     "t": 36.0,
+     "frame": "/home/user/survey-data/sarthe/review/kerb_evidence/05_tertre_rouge.jpg"
+    },
+    {
+     "src": "dm:xafj4ji",
+     "t": 37.0,
+     "frame": "/home/user/survey-data/sarthe/review/kerb_evidence/05_tertre_rouge.jpg"
+    },
+    {
+     "src": "dm:x8lqncl",
+     "t": 76.5,
+     "frame": "/home/user/survey-data/sarthe/review/kerb_evidence/05_tertre_rouge.jpg"
+    },
+    {
+     "src": "dm:x8lqncl",
+     "t": 77.5,
+     "frame": "/home/user/survey-data/sarthe/review/kerb_evidence/05c_tertre_rouge_zoom_N23.jpg"
+    },
+    {"src": "dm:x90fnhk", "t": 8.0, "frame": null},
+    {
+     "src": "aco:60679",
+     "t": null,
+     "frame": "/home/user/survey-data/sarthe/review/kerb_evidence/31a_aco_corner_photos_dunlop_to_michelin.jpg"
+    }
+   ],
+   "notes": "aco:59741 (2025): at Tertre Rouge the line stays and a deterrent is used (\"gravel strips\"); whether the yellow band is paint or a gravel strip is not resolved (it looks like flat paint in 2023 and 2025 onboards and the ACO 2025 photo)."
+  },
+  {
+   "seg": "premiere_chicane1",
+   "corner": "Daytona chicane (game: Premiere Chicane), first right-hander",
+   "side": "R",
+   "where": "apex inside of the right-hander, where the circuit leaves the D338 to the right",
+   "style": "flat or low painted kerb (profile not resolvable at 720p)",
+   "colours": "yellow/blue alternating stripes (thin white separators on some), Le Mans scheme; no red/white anywhere",
+   "len_m_est": 40,
+   "race_only": false,
+   "confidence": "high",
+   "seen_in": [
+    {
+     "src": "dm:xafj4ji",
+     "t": 62.0,
+     "frame": "/home/user/survey-data/sarthe/review/kerb_evidence/06_chicane1.jpg"
+    },
+    {
+     "src": "dm:x8lqncl",
+     "t": 106.0,
+     "frame": "/home/user/survey-data/sarthe/review/kerb_evidence/06b_daytona_chicane_N23_dense.jpg"
+    },
+    {
+     "src": "pmx:7880cc19",
+     "t": null,
+     "frame": "/home/user/survey-data/sarthe/review/kerb_evidence/20_pmx_chicane1_2025-03.jpg"
+    },
+    {
+     "src": "pmx:40ad7f13",
+     "t": null,
+     "frame": "/home/user/survey-data/sarthe/review/kerb_evidence/20_pmx_chicane1_2025-03.jpg"
+    }
+   ],
+   "notes": "Permanent: visible from the public D338 in March 2025 (the chicane is a circuit-only loop on the right of the D338, the public road goes straight on). Sponsor name 2025-2026: Daytona chicane (aco:60679)."
+  },
+  {
+   "seg": "premiere_chicane1",
+   "corner": "Daytona chicane, first right-hander",
+   "side": "L",
+   "where": "entry outside, along the left edge of the circuit branch through the right-hander",
+   "style": "flat or low painted kerb (profile not resolvable at 720p)",
+   "colours": "yellow/blue alternating stripes (thin white separators on some), Le Mans scheme; no red/white anywhere",
+   "len_m_est": 50,
+   "race_only": false,
+   "confidence": "medium",
+   "seen_in": [
+    {
+     "src": "dm:x8lqncl",
+     "t": 105.5,
+     "frame": "/home/user/survey-data/sarthe/review/kerb_evidence/06b_daytona_chicane_N23_dense.jpg"
+    },
+    {
+     "src": "dm:x8lqncl",
+     "t": 106.5,
+     "frame": "/home/user/survey-data/sarthe/review/kerb_evidence/06b_daytona_chicane_N23_dense.jpg"
+    },
+    {
+     "src": "dm:x90fnhk",
+     "t": 35.5,
+     "frame": "/home/user/survey-data/sarthe/review/kerb_evidence/06_chicane1.jpg"
+    }
+   ],
+   "notes": "Clearest in the 2023 NASCAR view; 2024 view partly hidden by the car ahead."
+  },
+  {
+   "seg": "premiere_chicane2",
+   "corner": "Daytona chicane, left-hander",
+   "side": "L",
+   "where": "apex inside of the left-hander",
+   "style": "flat or low painted kerb (profile not resolvable at 720p); green post(s)/bollard(s) standing on the grass/sand just behind the kerb",
+   "colours": "yellow/blue alternating stripes (thin white separators on some), Le Mans scheme; no red/white anywhere",
+   "len_m_est": 30,
+   "race_only": false,
+   "confidence": "high",
+   "seen_in": [
+    {
+     "src": "dm:x8lqncl",
+     "t": 107.0,
+     "frame": "/home/user/survey-data/sarthe/review/kerb_evidence/06b_daytona_chicane_N23_dense.jpg"
+    },
+    {
+     "src": "dm:x8lqncl",
+     "t": 108.0,
+     "frame": "/home/user/survey-data/sarthe/review/kerb_evidence/06b_daytona_chicane_N23_dense.jpg"
+    },
+    {
+     "src": "dm:xafj4ji",
+     "t": 63.0,
+     "frame": "/home/user/survey-data/sarthe/review/kerb_evidence/06_chicane1.jpg"
+    },
+    {
+     "src": "dm:x90fnhk",
+     "t": 36.5,
+     "frame": "/home/user/survey-data/sarthe/review/kerb_evidence/06_chicane1.jpg"
+    },
+    {
+     "src": "aco:60679",
+     "t": null,
+     "frame": "/home/user/survey-data/sarthe/review/kerb_evidence/31a_aco_corner_photos_dunlop_to_michelin.jpg"
+    }
+   ],
+   "notes": "Chevron boards on the outside (right)."
+  },
+  {
+   "seg": "premiere_chicane3",
+   "corner": "Daytona chicane, last right-hander",
+   "side": "R",
+   "where": "apex inside, near the armco",
+   "style": "flat or low painted kerb (profile not resolvable at 720p)",
+   "colours": "yellow/blue alternating stripes (thin white separators on some), Le Mans scheme; no red/white anywhere",
+   "len_m_est": 40,
+   "race_only": false,
+   "confidence": "medium",
+   "seen_in": [
+    {
+     "src": "dm:x8lqncl",
+     "t": 111.0,
+     "frame": "/home/user/survey-data/sarthe/review/kerb_evidence/06b_daytona_chicane_N23_dense.jpg"
+    },
+    {
+     "src": "dm:x90fnhk",
+     "t": 39.5,
+     "frame": "/home/user/survey-data/sarthe/review/kerb_evidence/06_chicane1.jpg"
+    },
+    {
+     "src": "dm:xafj4ji",
+     "t": 66.0,
+     "frame": "/home/user/survey-data/sarthe/review/kerb_evidence/06_chicane1.jpg"
+    }
+   ],
+   "notes": "Painted yellow/white marks on the road surface at N23 110 s (not a kerb)."
+  },
+  {
+   "seg": "deuxieme_chicane1",
+   "corner": "Michelin chicane (game: Deuxieme Chicane), first left-hander",
+   "side": "L",
+   "where": "apex inside of the left-hander",
+   "style": "flat or low painted kerb (profile not resolvable at 720p)",
+   "colours": "yellow/blue alternating stripes (thin white separators on some), Le Mans scheme; no red/white anywhere",
+   "len_m_est": 40,
+   "race_only": false,
+   "confidence": "medium",
+   "seen_in": [
+    {
+     "src": "dm:x8lqncl",
+     "t": 136.0,
+     "frame": "/home/user/survey-data/sarthe/review/kerb_evidence/07_chicane2.jpg"
+    },
+    {
+     "src": "dm:x8lqncl",
+     "t": 137.0,
+     "frame": "/home/user/survey-data/sarthe/review/kerb_evidence/07_chicane2.jpg"
+    },
+    {
+     "src": "pmx:aab3694c",
+     "t": null,
+     "frame": "/home/user/survey-data/sarthe/review/kerb_evidence/21_pmx_chicane2_2025-03.jpg"
+    },
+    {
+     "src": "aco:60679",
+     "t": null,
+     "frame": "/home/user/survey-data/sarthe/review/kerb_evidence/31a_aco_corner_photos_dunlop_to_michelin.jpg"
+    }
+   ],
+   "notes": "Permanent: a yellow/blue kerb is visible from the public D338 in March 2025 next to the \"24h\" concrete blocks; the chicane is a circuit-only loop on the left of the D338, separated from it by concrete blocks and a sand trap. Sponsor name 2025-2026: Michelin chicane."
+  },
+  {
+   "seg": "deuxieme_chicane2",
+   "corner": "Michelin chicane, right-hander",
+   "side": "R",
+   "where": "apex inside of the right-hander",
+   "style": "flat or low painted kerb (profile not resolvable at 720p); green posts/bollards standing just behind the kerb",
+   "colours": "yellow/blue alternating stripes (thin white separators on some), Le Mans scheme; no red/white anywhere",
+   "len_m_est": 50,
+   "race_only": false,
+   "confidence": "high",
+   "seen_in": [
+    {
+     "src": "dm:x8lqncl",
+     "t": 138.0,
+     "frame": "/home/user/survey-data/sarthe/review/kerb_evidence/07_chicane2.jpg"
+    },
+    {
+     "src": "dm:x8lqncl",
+     "t": 139.0,
+     "frame": "/home/user/survey-data/sarthe/review/kerb_evidence/07_chicane2.jpg"
+    },
+    {
+     "src": "dm:x90fnhk",
+     "t": 64.0,
+     "frame": "/home/user/survey-data/sarthe/review/kerb_evidence/07_chicane2.jpg"
+    },
+    {
+     "src": "dm:x90fnhk",
+     "t": 65.0,
+     "frame": "/home/user/survey-data/sarthe/review/kerb_evidence/07_chicane2.jpg"
+    },
+    {
+     "src": "dm:xafj4ji",
+     "t": 90.0,
+     "frame": "/home/user/survey-data/sarthe/review/kerb_evidence/07_chicane2.jpg"
+    },
+    {
+     "src": "dm:xafj4ji",
+     "t": 91.0,
+     "frame": "/home/user/survey-data/sarthe/review/kerb_evidence/07_chicane2.jpg"
+    }
+   ],
+   "notes": ""
+  },
+  {
+   "seg": "deuxieme_chicane3",
+   "corner": "Michelin chicane, last left-hander",
+   "side": "L",
+   "where": "apex inside of the left-hander",
+   "style": "flat or low painted kerb (profile not resolvable at 720p); sand behind",
+   "colours": "yellow/blue alternating stripes (thin white separators on some), Le Mans scheme; no red/white anywhere",
+   "len_m_est": 50,
+   "race_only": false,
+   "confidence": "medium",
+   "seen_in": [
+    {
+     "src": "dm:x8lqncl",
+     "t": 141.0,
+     "frame": "/home/user/survey-data/sarthe/review/kerb_evidence/07_chicane2.jpg"
+    },
+    {
+     "src": "dm:x8lqncl",
+     "t": 142.0,
+     "frame": "/home/user/survey-data/sarthe/review/kerb_evidence/07_chicane2.jpg"
+    },
+    {
+     "src": "dm:x90fnhk",
+     "t": 66.0,
+     "frame": "/home/user/survey-data/sarthe/review/kerb_evidence/07_chicane2.jpg"
+    }
+   ],
+   "notes": "T26 2026 is glare-blinded here."
+  },
+  {
+   "seg": "mulsanne",
+   "corner": "Virage de Mulsanne",
+   "side": "R",
+   "where": "apex inside of the right-hander, curving round from the end of the D338 onto the D140",
+   "style": "probably a RAISED kerb of large rounded blocks (March 2025 street view); race onboards show posts/bollards standing behind it",
+   "colours": "yellow/blue blocks; white edge line on the track side",
+   "len_m_est": 50,
+   "race_only": false,
+   "confidence": "medium",
+   "seen_in": [
+    {
+     "src": "dm:x9letie",
+     "t": 118.0,
+     "frame": "/home/user/survey-data/sarthe/review/kerb_evidence/08_mulsanne.jpg"
+    },
+    {
+     "src": "dm:x8lqncl",
+     "t": 164.0,
+     "frame": "/home/user/survey-data/sarthe/review/kerb_evidence/08_mulsanne.jpg"
+    },
+    {
+     "src": "dm:x8lqncl",
+     "t": 165.0,
+     "frame": "/home/user/survey-data/sarthe/review/kerb_evidence/08_mulsanne.jpg"
+    },
+    {
+     "src": "dm:x90fnhk",
+     "t": 90.0,
+     "frame": "/home/user/survey-data/sarthe/review/kerb_evidence/08_mulsanne.jpg"
+    },
+    {
+     "src": "pmx:374ec577",
+     "t": null,
+     "frame": "/home/user/survey-data/sarthe/review/kerb_evidence/22b_pmx_mulsanne_kerb_zoom.jpg"
+    }
+   ],
+   "notes": "Kerb + posts agree in 2023/2024/2025 onboards. The March 2025 rear view from just past the corner (pmx:374ec577) shows a raised rounded yellow/blue kerb on the inside, so permanent. Nearby, left of the race line on the roundabout side, the street views also show a green-painted island with bollards edged by yellow/blue kerb blocks (pmx:10faf6ca, pmx:f1fc3ee1); how that island relates to the race-day line is not resolved."
+  },
+  {
+   "seg": "mulsanne",
+   "corner": "Virage de Mulsanne exit",
+   "side": "L",
+   "where": "exit outside, from the exit of the corner along the left onto golf1",
+   "style": "flat or low painted kerb (profile not resolvable at 720p); sand escape area beyond",
+   "colours": "yellow/blue alternating stripes (thin white separators on some), Le Mans scheme; no red/white anywhere",
+   "len_m_est": 60,
+   "race_only": false,
+   "confidence": "high",
+   "seen_in": [
+    {
+     "src": "dm:x9letie",
+     "t": 121.0,
+     "frame": "/home/user/survey-data/sarthe/review/kerb_evidence/08_mulsanne.jpg"
+    },
+    {
+     "src": "dm:x9letie",
+     "t": 122.5,
+     "frame": "/home/user/survey-data/sarthe/review/kerb_evidence/08_mulsanne.jpg"
+    },
+    {
+     "src": "dm:x8lqncl",
+     "t": 167.0,
+     "frame": "/home/user/survey-data/sarthe/review/kerb_evidence/08_mulsanne.jpg"
+    },
+    {
+     "src": "dm:x8lqncl",
+     "t": 168.5,
+     "frame": "/home/user/survey-data/sarthe/review/kerb_evidence/08_mulsanne.jpg"
+    },
+    {
+     "src": "dm:x90fnhk",
+     "t": 93.0,
+     "frame": "/home/user/survey-data/sarthe/review/kerb_evidence/08_mulsanne.jpg"
+    },
+    {
+     "src": "dm:xafj4ji",
+     "t": 118.0,
+     "frame": "/home/user/survey-data/sarthe/review/kerb_evidence/08_mulsanne.jpg"
+    }
+   ],
+   "notes": "The straight-on D338 stub/escape area is sand in race configuration; no kerb on the entry outside."
+  },
+  {
+   "seg": "golf2",
+   "corner": "Route du Golf (D140), under a race-week banner portal (s ~8700-8900)",
+   "side": "R",
+   "where": "short stretch on the paved shoulder just past the portal",
+   "style": "painted stripe on the shoulder (not a kerb)",
+   "colours": "yellow-green / teal / white",
+   "len_m_est": 20,
+   "race_only": true,
+   "confidence": "low",
+   "seen_in": [
+    {
+     "src": "dm:xafj4ji",
+     "t": 128.5,
+     "frame": "/home/user/survey-data/sarthe/review/kerb_evidence/18b_T26_golf_painted_strip_zoom.jpg"
+    },
+    {
+     "src": "dm:xafj4ji",
+     "t": 129.25,
+     "frame": "/home/user/survey-data/sarthe/review/kerb_evidence/18b_T26_golf_painted_strip_zoom.jpg"
+    }
+   ],
+   "notes": "Seen only in the 2026 onboard, beneath a green ROLEX portal; probably race-week sponsor paint. Station only approximate (onboard timing)."
+  },
+  {
+   "seg": "indy_entry",
+   "corner": "Courbe du Golf / Indianapolis kink (right)",
+   "side": "R",
+   "where": "apex inside of the fast right kink",
+   "style": "flat or low painted kerb (profile not resolvable at 720p)",
+   "colours": "yellow/blue alternating stripes (thin white separators on some), Le Mans scheme; no red/white anywhere",
+   "len_m_est": 60,
+   "race_only": false,
+   "confidence": "medium",
+   "seen_in": [
+    {
+     "src": "dm:xafj4ji",
+     "t": 142.0,
+     "frame": "/home/user/survey-data/sarthe/review/kerb_evidence/09_indianapolis.jpg"
+    },
+    {
+     "src": "dm:xafj4ji",
+     "t": 143.0,
+     "frame": "/home/user/survey-data/sarthe/review/kerb_evidence/09_indianapolis.jpg"
+    },
+    {
+     "src": "dm:x90fnhk",
+     "t": 117.0,
+     "frame": "/home/user/survey-data/sarthe/review/kerb_evidence/09_indianapolis.jpg"
+    },
+    {
+     "src": "dm:x9letie",
+     "t": 144.5,
+     "frame": "/home/user/survey-data/sarthe/review/kerb_evidence/09_indianapolis.jpg"
+    }
+   ],
+   "notes": "Clear in 2026 and 2024; 2025 view smeared."
+  },
+  {
+   "seg": "indianapolis_link",
+   "corner": "Indianapolis approach",
+   "side": "L",
+   "where": "outside (left) from the exit of the right kink along the braking zone (not a kerb)",
+   "style": "painted run-off: wide light-blue strip with a darker blue inner stripe and a yellow outer edge line, then sand",
+   "colours": "light blue / blue / yellow",
+   "len_m_est": 200,
+   "race_only": false,
+   "confidence": "high",
+   "seen_in": [
+    {
+     "src": "dm:x9letie",
+     "t": 146.5,
+     "frame": "/home/user/survey-data/sarthe/review/kerb_evidence/09_indianapolis.jpg"
+    },
+    {
+     "src": "dm:x8lqncl",
+     "t": 197.5,
+     "frame": "/home/user/survey-data/sarthe/review/kerb_evidence/09_indianapolis.jpg"
+    },
+    {
+     "src": "dm:x90fnhk",
+     "t": 119.0,
+     "frame": "/home/user/survey-data/sarthe/review/kerb_evidence/09_indianapolis.jpg"
+    },
+    {
+     "src": "dm:xafj4ji",
+     "t": 145.0,
+     "frame": "/home/user/survey-data/sarthe/review/kerb_evidence/09_indianapolis.jpg"
+    },
+    {
+     "src": "pmx:3d7d3a09",
+     "t": null,
+     "frame": "/home/user/survey-data/sarthe/review/kerb_evidence/23_pmx_indianapolis_2025-03.jpg"
+    },
+    {
+     "src": "pmx:0f709c4b",
+     "t": null,
+     "frame": "/home/user/survey-data/sarthe/review/kerb_evidence/23_pmx_indianapolis_2025-03.jpg"
+    }
+   ],
+   "notes": "Permanent (present March 2025). Right side of the approach: red/brown paved shoulder, grass, armco, no kerb."
+  },
+  {
+   "seg": "indianapolis",
+   "corner": "Virage d'Indianapolis",
+   "side": "L",
+   "where": "apex inside of the left-hander, long (most of the corner)",
+   "style": "RAISED kerb: ribbed/stepped concrete blocks (saw-tooth profile), wide",
+   "colours": "yellow/blue blocks",
+   "len_m_est": 100,
+   "race_only": false,
+   "confidence": "high",
+   "seen_in": [
+    {
+     "src": "dm:x9letie",
+     "t": 148.5,
+     "frame": "/home/user/survey-data/sarthe/review/kerb_evidence/09_indianapolis.jpg"
+    },
+    {
+     "src": "dm:x8lqncl",
+     "t": 198.5,
+     "frame": "/home/user/survey-data/sarthe/review/kerb_evidence/09_indianapolis.jpg"
+    },
+    {
+     "src": "dm:x8lqncl",
+     "t": 199.5,
+     "frame": "/home/user/survey-data/sarthe/review/kerb_evidence/09_indianapolis.jpg"
+    },
+    {
+     "src": "dm:x90fnhk",
+     "t": 121.0,
+     "frame": "/home/user/survey-data/sarthe/review/kerb_evidence/09_indianapolis.jpg"
+    },
+    {
+     "src": "dm:xafj4ji",
+     "t": 146.0,
+     "frame": "/home/user/survey-data/sarthe/review/kerb_evidence/09_indianapolis.jpg"
+    },
+    {
+     "src": "pmx:f5677926",
+     "t": null,
+     "frame": "/home/user/survey-data/sarthe/review/kerb_evidence/23_pmx_indianapolis_2025-03.jpg"
+    },
+    {
+     "src": "pmx:0197f5de",
+     "t": null,
+     "frame": "/home/user/survey-data/sarthe/review/kerb_evidence/23_pmx_indianapolis_2025-03.jpg"
+    },
+    {
+     "src": "pmx:19371f31",
+     "t": null,
+     "frame": "/home/user/survey-data/sarthe/review/kerb_evidence/23c_pmx_indianapolis_apex_kerb_zoom.jpg"
+    },
+    {
+     "src": "aco:60679",
+     "t": null,
+     "frame": "/home/user/survey-data/sarthe/review/kerb_evidence/31b_aco_corner_photos_mulsanne_to_ford.jpg"
+    }
+   ],
+   "notes": "Permanent (March 2025 street view shows the raised ribbed kerb, grass and armco behind). The ACO 2025 photo shows the same stepped kerb under cars. The only kerb on the lap whose raised profile is clearly established."
+  },
+  {
+   "seg": "indianapolis",
+   "corner": "Virage d'Indianapolis",
+   "side": "R",
+   "where": "outside of the left-hander (not a kerb)",
+   "style": "painted run-off: large light-blue painted asphalt area, chevron boards beyond",
+   "colours": "light blue",
+   "len_m_est": 80,
+   "race_only": false,
+   "confidence": "medium",
+   "seen_in": [
+    {
+     "src": "pmx:0197f5de",
+     "t": null,
+     "frame": "/home/user/survey-data/sarthe/review/kerb_evidence/23_pmx_indianapolis_2025-03.jpg"
+    },
+    {
+     "src": "pmx:084768fd",
+     "t": null,
+     "frame": "/home/user/survey-data/sarthe/review/kerb_evidence/23b_pmx_indy_exit_2025-03.jpg"
+    },
+    {
+     "src": "dm:x9letie",
+     "t": 147.5,
+     "frame": "/home/user/survey-data/sarthe/review/kerb_evidence/09_indianapolis.jpg"
+    }
+   ],
+   "notes": ""
+  },
+  {
+   "seg": "indy_arnage",
+   "corner": "Indianapolis exit",
+   "side": "R",
+   "where": "exit outside, along the right after the corner (under the GOODYEAR portal)",
+   "style": "flat or low painted kerb (profile not resolvable at 720p)",
+   "colours": "yellow/blue alternating stripes (thin white separators on some), Le Mans scheme; no red/white anywhere",
+   "len_m_est": 60,
+   "race_only": null,
+   "confidence": "medium",
+   "seen_in": [
+    {
+     "src": "dm:x8lqncl",
+     "t": 200.5,
+     "frame": "/home/user/survey-data/sarthe/review/kerb_evidence/09_indianapolis.jpg"
+    },
+    {
+     "src": "dm:x8lqncl",
+     "t": 201.5,
+     "frame": "/home/user/survey-data/sarthe/review/kerb_evidence/09_indianapolis.jpg"
+    },
+    {
+     "src": "dm:xafj4ji",
+     "t": 147.0,
+     "frame": "/home/user/survey-data/sarthe/review/kerb_evidence/09_indianapolis.jpg"
+    },
+    {
+     "src": "dm:xafj4ji",
+     "t": 148.0,
+     "frame": "/home/user/survey-data/sarthe/review/kerb_evidence/09_indianapolis.jpg"
+    },
+    {
+     "src": "dm:x90fnhk",
+     "t": 122.0,
+     "frame": "/home/user/survey-data/sarthe/review/kerb_evidence/09_indianapolis.jpg"
+    }
+   ],
+   "notes": "Seen in 2023 and 2026 onboards. Not visible in the March 2025 forward view at s ~9842 (blue paint only); either it starts further on or it is race-week only (race_only unknown)."
+  },
+  {
+   "seg": "arnage",
+   "corner": "Virage d'Arnage",
+   "side": "R",
+   "where": "apex inside of the hairpin-like right-hander",
+   "style": "flat or low painted kerb (profile not resolvable at 720p)",
+   "colours": "yellow/blue alternating stripes (thin white separators on some), Le Mans scheme; no red/white anywhere",
+   "len_m_est": 30,
+   "race_only": null,
+   "confidence": "medium",
+   "seen_in": [
+    {
+     "src": "dm:x9letie",
+     "t": 156.5,
+     "frame": "/home/user/survey-data/sarthe/review/kerb_evidence/10_arnage.jpg"
+    },
+    {
+     "src": "dm:x8lqncl",
+     "t": 207.0,
+     "frame": "/home/user/survey-data/sarthe/review/kerb_evidence/10_arnage.jpg"
+    },
+    {
+     "src": "dm:x8lqncl",
+     "t": 208.0,
+     "frame": "/home/user/survey-data/sarthe/review/kerb_evidence/10_arnage.jpg"
+    },
+    {
+     "src": "dm:xafj4ji",
+     "t": 152.0,
+     "frame": "/home/user/survey-data/sarthe/review/kerb_evidence/10_arnage.jpg"
+    },
+    {
+     "src": "dm:x90fnhk",
+     "t": 127.5,
+     "frame": "/home/user/survey-data/sarthe/review/kerb_evidence/10_arnage.jpg"
+    }
+   ],
+   "notes": "race_only unknown (no off-season view)."
+  },
+  {
+   "seg": "arnage",
+   "corner": "Virage d'Arnage exit",
+   "side": "L",
+   "where": "exit outside, from mid-corner along the left into arnage_straight",
+   "style": "flat or low painted kerb (profile not resolvable at 720p); dark-green painted strip beyond (ACO photo), then sand; chevron boards",
+   "colours": "yellow/blue alternating stripes (thin white separators on some), Le Mans scheme; no red/white anywhere",
+   "len_m_est": 70,
+   "race_only": null,
+   "confidence": "high",
+   "seen_in": [
+    {
+     "src": "dm:x9letie",
+     "t": 157.5,
+     "frame": "/home/user/survey-data/sarthe/review/kerb_evidence/10_arnage.jpg"
+    },
+    {
+     "src": "dm:x9letie",
+     "t": 158.5,
+     "frame": "/home/user/survey-data/sarthe/review/kerb_evidence/10_arnage.jpg"
+    },
+    {
+     "src": "dm:x8lqncl",
+     "t": 209.0,
+     "frame": "/home/user/survey-data/sarthe/review/kerb_evidence/10_arnage.jpg"
+    },
+    {
+     "src": "dm:x8lqncl",
+     "t": 210.0,
+     "frame": "/home/user/survey-data/sarthe/review/kerb_evidence/10_arnage.jpg"
+    },
+    {
+     "src": "dm:xafj4ji",
+     "t": 154.0,
+     "frame": "/home/user/survey-data/sarthe/review/kerb_evidence/10_arnage.jpg"
+    },
+    {
+     "src": "dm:xafj4ji",
+     "t": 155.0,
+     "frame": "/home/user/survey-data/sarthe/review/kerb_evidence/10_arnage.jpg"
+    },
+    {
+     "src": "dm:x90fnhk",
+     "t": 129.5,
+     "frame": "/home/user/survey-data/sarthe/review/kerb_evidence/10_arnage.jpg"
+    },
+    {
+     "src": "dm:x90fnhk",
+     "t": 130.5,
+     "frame": "/home/user/survey-data/sarthe/review/kerb_evidence/10_arnage.jpg"
+    },
+    {
+     "src": "aco:60679",
+     "t": null,
+     "frame": "/home/user/survey-data/sarthe/review/kerb_evidence/31b_aco_corner_photos_mulsanne_to_ford.jpg"
+    }
+   ],
+   "notes": "race_only unknown: the March 2025 street views from the roundabout (about 40 m away) are blocked by fences and an embankment."
+  },
+  {
+   "seg": "courbes1",
+   "corner": "Entree des Courbes (Porsche Curves, first right)",
+   "side": "R",
+   "where": "apex inside, over courbes1-courbes2",
+   "style": "flat or low painted kerb (profile not resolvable at 720p); grass behind",
+   "colours": "yellow/blue alternating stripes (thin white separators on some), Le Mans scheme; no red/white anywhere",
+   "len_m_est": 80,
+   "race_only": false,
+   "confidence": "high",
+   "seen_in": [
+    {
+     "src": "dm:x8lqncl",
+     "t": 231.0,
+     "frame": "/home/user/survey-data/sarthe/review/kerb_evidence/11_porsche_a.jpg"
+    },
+    {
+     "src": "dm:x8lqncl",
+     "t": 232.0,
+     "frame": "/home/user/survey-data/sarthe/review/kerb_evidence/11_porsche_a.jpg"
+    },
+    {
+     "src": "dm:xafj4ji",
+     "t": 174.0,
+     "frame": "/home/user/survey-data/sarthe/review/kerb_evidence/11_porsche_a.jpg"
+    },
+    {
+     "src": "dm:xafj4ji",
+     "t": 175.0,
+     "frame": "/home/user/survey-data/sarthe/review/kerb_evidence/11_porsche_a.jpg"
+    },
+    {
+     "src": "dm:x90fnhk",
+     "t": 150.0,
+     "frame": "/home/user/survey-data/sarthe/review/kerb_evidence/11_porsche_a.jpg"
+    },
+    {
+     "src": "dm:x9letie",
+     "t": 177.0,
+     "frame": "/home/user/survey-data/sarthe/review/kerb_evidence/11_porsche_a.jpg"
+    }
+   ],
+   "notes": "Circuit-only section; race_only false assumed."
+  },
+  {
+   "seg": "courbes2",
+   "corner": "Entree des Courbes exit",
+   "side": "L",
+   "where": "exit outside, along pont_link1",
+   "style": "painted run-off: light-blue strip at the track edge (a kerb in front of it not resolved)",
+   "colours": "light blue",
+   "len_m_est": 100,
+   "race_only": false,
+   "confidence": "high",
+   "seen_in": [
+    {
+     "src": "dm:x8lqncl",
+     "t": 233.0,
+     "frame": "/home/user/survey-data/sarthe/review/kerb_evidence/11_porsche_a.jpg"
+    },
+    {
+     "src": "dm:xafj4ji",
+     "t": 176.0,
+     "frame": "/home/user/survey-data/sarthe/review/kerb_evidence/11_porsche_a.jpg"
+    },
+    {
+     "src": "dm:x9letie",
+     "t": 179.0,
+     "frame": "/home/user/survey-data/sarthe/review/kerb_evidence/11_porsche_a.jpg"
+    },
+    {
+     "src": "dm:x90fnhk",
+     "t": 152.0,
+     "frame": "/home/user/survey-data/sarthe/review/kerb_evidence/11_porsche_a.jpg"
+    }
+   ],
+   "notes": ""
+  },
+  {
+   "seg": "pont1",
+   "corner": "Virage du Pont (left)",
+   "side": "L",
+   "where": "apex inside, over pont1-pont2",
+   "style": "flat or low painted kerb (profile not resolvable at 720p); sand/grass behind",
+   "colours": "yellow/blue alternating stripes (thin white separators on some), Le Mans scheme; no red/white anywhere",
+   "len_m_est": 80,
+   "race_only": false,
+   "confidence": "high",
+   "seen_in": [
+    {
+     "src": "dm:x9letie",
+     "t": 181.0,
+     "frame": "/home/user/survey-data/sarthe/review/kerb_evidence/12_porsche_b.jpg"
+    },
+    {
+     "src": "dm:x8lqncl",
+     "t": 238.0,
+     "frame": "/home/user/survey-data/sarthe/review/kerb_evidence/12_porsche_b.jpg"
+    },
+    {
+     "src": "dm:x8lqncl",
+     "t": 239.0,
+     "frame": "/home/user/survey-data/sarthe/review/kerb_evidence/12_porsche_b.jpg"
+    },
+    {
+     "src": "dm:xafj4ji",
+     "t": 180.0,
+     "frame": "/home/user/survey-data/sarthe/review/kerb_evidence/12_porsche_b.jpg"
+    },
+    {
+     "src": "dm:xafj4ji",
+     "t": 180.5,
+     "frame": "/home/user/survey-data/sarthe/review/kerb_evidence/12_porsche_b.jpg"
+    }
+   ],
+   "notes": ""
+  },
+  {
+   "seg": "pont2",
+   "corner": "Virage du Pont (left), outside",
+   "side": "R",
+   "where": "outside of the left-hander (not a kerb)",
+   "style": "blue-painted run-off/concrete wall face with Michelin boards",
+   "colours": "blue",
+   "len_m_est": 120,
+   "race_only": false,
+   "confidence": "medium",
+   "seen_in": [
+    {
+     "src": "dm:x9letie",
+     "t": 182.0,
+     "frame": "/home/user/survey-data/sarthe/review/kerb_evidence/12_porsche_b.jpg"
+    },
+    {
+     "src": "dm:x9letie",
+     "t": 183.0,
+     "frame": "/home/user/survey-data/sarthe/review/kerb_evidence/12_porsche_b.jpg"
+    },
+    {
+     "src": "dm:x8lqncl",
+     "t": 236.0,
+     "frame": "/home/user/survey-data/sarthe/review/kerb_evidence/11_porsche_a.jpg"
+    },
+    {
+     "src": "dm:x8lqncl",
+     "t": 237.0,
+     "frame": "/home/user/survey-data/sarthe/review/kerb_evidence/11_porsche_a.jpg"
+    },
+    {
+     "src": "dm:xafj4ji",
+     "t": 179.5,
+     "frame": "/home/user/survey-data/sarthe/review/kerb_evidence/12_porsche_b.jpg"
+    }
+   ],
+   "notes": "Whether the blue is painted asphalt or a painted wall is not resolved."
+  },
+  {
+   "seg": "karting1",
+   "corner": "Virage du Karting (right)",
+   "side": "R",
+   "where": "apex inside, over karting1-karting2",
+   "style": "flat or low painted kerb (profile not resolvable at 720p); grass behind",
+   "colours": "yellow/blue alternating stripes (thin white separators on some), Le Mans scheme; no red/white anywhere",
+   "len_m_est": 80,
+   "race_only": false,
+   "confidence": "medium",
+   "seen_in": [
+    {
+     "src": "dm:x8lqncl",
+     "t": 242.0,
+     "frame": "/home/user/survey-data/sarthe/review/kerb_evidence/12_porsche_b.jpg"
+    },
+    {
+     "src": "dm:x8lqncl",
+     "t": 243.0,
+     "frame": "/home/user/survey-data/sarthe/review/kerb_evidence/12_porsche_b.jpg"
+    },
+    {
+     "src": "dm:xafj4ji",
+     "t": 182.0,
+     "frame": "/home/user/survey-data/sarthe/review/kerb_evidence/12_porsche_b.jpg"
+    },
+    {
+     "src": "dm:xafj4ji",
+     "t": 183.0,
+     "frame": "/home/user/survey-data/sarthe/review/kerb_evidence/12_porsche_b.jpg"
+    }
+   ],
+   "notes": "K25 2025 view blocked by a GT car."
+  },
+  {
+   "seg": "karting2",
+   "corner": "Virage du Karting exit",
+   "side": "L",
+   "where": "exit outside, along karting_left_link1 into karting_left",
+   "style": "painted run-off: light-blue strip at the track edge",
+   "colours": "light blue",
+   "len_m_est": 120,
+   "race_only": false,
+   "confidence": "high",
+   "seen_in": [
+    {
+     "src": "dm:x9letie",
+     "t": 187.0,
+     "frame": "/home/user/survey-data/sarthe/review/kerb_evidence/12_porsche_b.jpg"
+    },
+    {
+     "src": "dm:x9letie",
+     "t": 188.0,
+     "frame": "/home/user/survey-data/sarthe/review/kerb_evidence/12_porsche_b.jpg"
+    },
+    {
+     "src": "dm:x9letie",
+     "t": 189.0,
+     "frame": "/home/user/survey-data/sarthe/review/kerb_evidence/12_porsche_b.jpg"
+    },
+    {
+     "src": "dm:x8lqncl",
+     "t": 241.0,
+     "frame": "/home/user/survey-data/sarthe/review/kerb_evidence/12_porsche_b.jpg"
+    },
+    {
+     "src": "dm:x8lqncl",
+     "t": 243.0,
+     "frame": "/home/user/survey-data/sarthe/review/kerb_evidence/12_porsche_b.jpg"
+    },
+    {
+     "src": "dm:xafj4ji",
+     "t": 182.5,
+     "frame": "/home/user/survey-data/sarthe/review/kerb_evidence/12_porsche_b.jpg"
+    },
+    {
+     "src": "dm:xafj4ji",
+     "t": 183.5,
+     "frame": "/home/user/survey-data/sarthe/review/kerb_evidence/12_porsche_b.jpg"
+    }
+   ],
+   "notes": "aco:59741 (2025): Karting uses a deterrent (\"gravel strips\"); the gravel strip was not identified in the onboards."
+  },
+  {
+   "seg": "maison_blanche1",
+   "corner": "Maison Blanche (right)",
+   "side": "R",
+   "where": "apex inside",
+   "style": "flat or low painted kerb (profile not resolvable at 720p); grass behind",
+   "colours": "yellow/blue alternating stripes (thin white separators on some), Le Mans scheme; no red/white anywhere",
+   "len_m_est": 50,
+   "race_only": false,
+   "confidence": "high",
+   "seen_in": [
+    {
+     "src": "dm:x9letie",
+     "t": 190.0,
+     "frame": "/home/user/survey-data/sarthe/review/kerb_evidence/13_maison_blanche.jpg"
+    },
+    {
+     "src": "dm:xafj4ji",
+     "t": 184.0,
+     "frame": "/home/user/survey-data/sarthe/review/kerb_evidence/13_maison_blanche.jpg"
+    },
+    {
+     "src": "dm:xafj4ji",
+     "t": 184.5,
+     "frame": "/home/user/survey-data/sarthe/review/kerb_evidence/13_maison_blanche.jpg"
+    },
+    {
+     "src": "dm:x8lqncl",
+     "t": 246.5,
+     "frame": "/home/user/survey-data/sarthe/review/kerb_evidence/13_maison_blanche.jpg"
+    },
+    {
+     "src": "dm:x8lqncl",
+     "t": 247.5,
+     "frame": "/home/user/survey-data/sarthe/review/kerb_evidence/13_maison_blanche.jpg"
+    },
+    {
+     "src": "aco:60679",
+     "t": null,
+     "frame": "/home/user/survey-data/sarthe/review/kerb_evidence/31b_aco_corner_photos_mulsanne_to_ford.jpg"
+    }
+   ],
+   "notes": "ACO calls this area part of the \"Karting Esses\"; iGarden Robotics boards in 2025."
+  },
+  {
+   "seg": "maison_blanche1",
+   "corner": "Maison Blanche (right), outside",
+   "side": "L",
+   "where": "outside (not a kerb)",
+   "style": "painted run-off: light-blue strip",
+   "colours": "light blue",
+   "len_m_est": 60,
+   "race_only": false,
+   "confidence": "low",
+   "seen_in": [
+    {
+     "src": "dm:xafj4ji",
+     "t": 184.0,
+     "frame": "/home/user/survey-data/sarthe/review/kerb_evidence/13_maison_blanche.jpg"
+    },
+    {
+     "src": "dm:xafj4ji",
+     "t": 184.5,
+     "frame": "/home/user/survey-data/sarthe/review/kerb_evidence/13_maison_blanche.jpg"
+    }
+   ],
+   "notes": "Single onboard."
+  },
+  {
+   "seg": "maison_blanche2",
+   "corner": "Maison Blanche (left) exit",
+   "side": "R",
+   "where": "exit outside / right edge after the left flick",
+   "style": "painted hatching (diagonal stripes) beside the track, with a kerb-like striped edge",
+   "colours": "yellow / white / blue",
+   "len_m_est": 60,
+   "race_only": false,
+   "confidence": "low",
+   "seen_in": [
+    {
+     "src": "dm:x9letie",
+     "t": 192.0,
+     "frame": "/home/user/survey-data/sarthe/review/kerb_evidence/13_maison_blanche.jpg"
+    },
+    {
+     "src": "dm:x9letie",
+     "t": 194.0,
+     "frame": "/home/user/survey-data/sarthe/review/kerb_evidence/13_maison_blanche.jpg"
+    },
+    {
+     "src": "dm:x8lqncl",
+     "t": 248.5,
+     "frame": "/home/user/survey-data/sarthe/review/kerb_evidence/13_maison_blanche.jpg"
+    },
+    {
+     "src": "dm:x8lqncl",
+     "t": 251.5,
+     "frame": "/home/user/survey-data/sarthe/review/kerb_evidence/13_maison_blanche.jpg"
+    }
+   ],
+   "notes": "Nature unclear (run-off hatching vs a kerb); position along the segment uncertain."
+  },
+  {
+   "seg": "mb_straight",
+   "corner": "Pit entry split before the Ford chicanes",
+   "side": "R",
+   "where": "right edge from the pit-entry gore to the turn-in of the first Ford chicane",
+   "style": "light-blue painted gore with a yellow border, then a kerb along the right edge into the chicane (entry outside of the left-hander)",
+   "colours": "yellow/blue alternating stripes (thin white separators on some), Le Mans scheme; no red/white anywhere; gore light blue with yellow border",
+   "len_m_est": 60,
+   "race_only": false,
+   "confidence": "high",
+   "seen_in": [
+    {
+     "src": "dm:x9letie",
+     "t": 199.0,
+     "frame": "/home/user/survey-data/sarthe/review/kerb_evidence/14_ford_a.jpg"
+    },
+    {
+     "src": "dm:x9letie",
+     "t": 200.0,
+     "frame": "/home/user/survey-data/sarthe/review/kerb_evidence/14_ford_a.jpg"
+    },
+    {
+     "src": "dm:x9letie",
+     "t": 202.75,
+     "frame": "/home/user/survey-data/sarthe/review/kerb_evidence/15_ford_b.jpg"
+    },
+    {
+     "src": "dm:x9letie",
+     "t": 203.5,
+     "frame": "/home/user/survey-data/sarthe/review/kerb_evidence/15_ford_b.jpg"
+    },
+    {
+     "src": "dm:xafj4ji",
+     "t": 193.0,
+     "frame": "/home/user/survey-data/sarthe/review/kerb_evidence/14_ford_a.jpg"
+    },
+    {
+     "src": "dm:xafj4ji",
+     "t": 197.5,
+     "frame": "/home/user/survey-data/sarthe/review/kerb_evidence/15_ford_b.jpg"
+    },
+    {
+     "src": "dm:x8lqncl",
+     "t": 255.0,
+     "frame": "/home/user/survey-data/sarthe/review/kerb_evidence/14_ford_a.jpg"
+    },
+    {
+     "src": "dm:x8lqncl",
+     "t": 259.5,
+     "frame": "/home/user/survey-data/sarthe/review/kerb_evidence/16_ford_n23.jpg"
+    },
+    {
+     "src": "aco:60679",
+     "t": null,
+     "frame": "/home/user/survey-data/sarthe/review/kerb_evidence/31b_aco_corner_photos_mulsanne_to_ford.jpg"
+    }
+   ],
+   "notes": "Matches the phase-1 handoff note \"yellow wedge and the blue/white kerb\" at the pit entry. \"40\" (m) distance board at the kerb (K25 203.5, ACO 2025 Ford photo)."
+  },
+  {
+   "seg": "raccord_chicane1",
+   "corner": "Ford chicane 1 (game: Chicane du Raccordement), left",
+   "side": "L",
+   "where": "apex inside of the left-hander",
+   "style": "flat or low painted kerb (profile not resolvable at 720p); sand inside",
+   "colours": "yellow/blue alternating stripes (thin white separators on some), Le Mans scheme; no red/white anywhere",
+   "len_m_est": 30,
+   "race_only": false,
+   "confidence": "medium",
+   "seen_in": [
+    {
+     "src": "dm:x8lqncl",
+     "t": 260.5,
+     "frame": "/home/user/survey-data/sarthe/review/kerb_evidence/16_ford_n23.jpg"
+    },
+    {
+     "src": "dm:x8lqncl",
+     "t": 261.5,
+     "frame": "/home/user/survey-data/sarthe/review/kerb_evidence/16_ford_n23.jpg"
+    },
+    {
+     "src": "dm:x9letie",
+     "t": 204.25,
+     "frame": "/home/user/survey-data/sarthe/review/kerb_evidence/15_ford_b.jpg"
+    },
+    {
+     "src": "dm:xafj4ji",
+     "t": 198.25,
+     "frame": "/home/user/survey-data/sarthe/review/kerb_evidence/15_ford_b.jpg"
+    }
+   ],
+   "notes": ""
+  },
+  {
+   "seg": "raccord_chicane2",
+   "corner": "Ford chicane 1, right",
+   "side": "R",
+   "where": "apex inside of the right-hander",
+   "style": "flat or low painted kerb (profile not resolvable at 720p); yellow-painted area behind",
+   "colours": "yellow/blue alternating stripes (thin white separators on some), Le Mans scheme; no red/white anywhere; area yellow",
+   "len_m_est": 40,
+   "race_only": false,
+   "confidence": "medium",
+   "seen_in": [
+    {
+     "src": "dm:x9letie",
+     "t": 205.75,
+     "frame": "/home/user/survey-data/sarthe/review/kerb_evidence/15_ford_b.jpg"
+    },
+    {
+     "src": "dm:xafj4ji",
+     "t": 199.75,
+     "frame": "/home/user/survey-data/sarthe/review/kerb_evidence/15_ford_b.jpg"
+    },
+    {
+     "src": "dm:x8lqncl",
+     "t": 262.5,
+     "frame": "/home/user/survey-data/sarthe/review/kerb_evidence/16_ford_n23.jpg"
+    }
+   ],
+   "notes": "Exact apex position vs raccord_chicane_link not resolved."
+  },
+  {
+   "seg": "raccord_chicane_link",
+   "corner": "Between the Ford chicanes",
+   "side": "R",
+   "where": "right side before the turn-in of Ford 2 (outside of the left-hander)",
+   "style": "painted run-off hatching (diagonal stripes)",
+   "colours": "yellow / white",
+   "len_m_est": 40,
+   "race_only": false,
+   "confidence": "medium",
+   "seen_in": [
+    {
+     "src": "dm:x9letie",
+     "t": 207.25,
+     "frame": "/home/user/survey-data/sarthe/review/kerb_evidence/15_ford_b.jpg"
+    },
+    {
+     "src": "dm:xafj4ji",
+     "t": 201.25,
+     "frame": "/home/user/survey-data/sarthe/review/kerb_evidence/15_ford_b.jpg"
+    },
+    {
+     "src": "dm:x8lqncl",
+     "t": 263.5,
+     "frame": "/home/user/survey-data/sarthe/review/kerb_evidence/16_ford_n23.jpg"
+    }
+   ],
+   "notes": ""
+  },
+  {
+   "seg": "raccordement1",
+   "corner": "Ford chicane 2 (game: Raccordement), left",
+   "side": "L",
+   "where": "apex inside of the left-hander",
+   "style": "flat or low painted kerb (profile not resolvable at 720p); green-painted strip behind",
+   "colours": "yellow/blue alternating stripes (thin white separators on some), Le Mans scheme; no red/white anywhere",
+   "len_m_est": 40,
+   "race_only": false,
+   "confidence": "high",
+   "seen_in": [
+    {
+     "src": "dm:x9letie",
+     "t": 208.0,
+     "frame": "/home/user/survey-data/sarthe/review/kerb_evidence/15_ford_b.jpg"
+    },
+    {
+     "src": "dm:x9letie",
+     "t": 208.75,
+     "frame": "/home/user/survey-data/sarthe/review/kerb_evidence/15_ford_b.jpg"
+    },
+    {
+     "src": "dm:xafj4ji",
+     "t": 202.0,
+     "frame": "/home/user/survey-data/sarthe/review/kerb_evidence/15_ford_b.jpg"
+    },
+    {
+     "src": "dm:xafj4ji",
+     "t": 202.75,
+     "frame": "/home/user/survey-data/sarthe/review/kerb_evidence/15_ford_b.jpg"
+    },
+    {
+     "src": "dm:x8lqncl",
+     "t": 265.5,
+     "frame": "/home/user/survey-data/sarthe/review/kerb_evidence/16_ford_n23.jpg"
+    }
+   ],
+   "notes": ""
+  },
+  {
+   "seg": "raccordement2",
+   "corner": "Ford chicane 2, right (last corner; ACO: Motul Turn follows)",
+   "side": "R",
+   "where": "apex inside of the right-hander",
+   "style": "kerb plus a large multicolour painted area inside the apex",
+   "colours": "yellow/blue alternating stripes (thin white separators on some), Le Mans scheme; no red/white anywhere; painted area yellow, blue, green (red patches in 2025 onboard)",
+   "len_m_est": 40,
+   "race_only": false,
+   "confidence": "high",
+   "seen_in": [
+    {
+     "src": "dm:x9letie",
+     "t": 209.5,
+     "frame": "/home/user/survey-data/sarthe/review/kerb_evidence/15_ford_b.jpg"
+    },
+    {
+     "src": "dm:xafj4ji",
+     "t": 203.5,
+     "frame": "/home/user/survey-data/sarthe/review/kerb_evidence/15_ford_b.jpg"
+    },
+    {
+     "src": "dm:x8lqncl",
+     "t": 264.5,
+     "frame": "/home/user/survey-data/sarthe/review/kerb_evidence/16_ford_n23.jpg"
+    },
+    {
+     "src": "dm:x8lqncl",
+     "t": 265.5,
+     "frame": "/home/user/survey-data/sarthe/review/kerb_evidence/16_ford_n23.jpg"
+    },
+    {
+     "src": "aco:59741",
+     "t": null,
+     "frame": "/home/user/survey-data/sarthe/review/kerb_evidence/30_aco_2025-06_track_limits_photos.jpg"
+    }
+   ],
+   "notes": "Present in 2023, 2025 and 2026. ACO 2025 photo shows a GT3 car running over the multicolour painted area (MMA boards)."
+  }
+ ],
+ "no_kerb": [
+  {
+   "seg": "pit_straight",
+   "side": "L",
+   "notes": "Wall with sand/grass strip; no kerb (K25 3-6 s, T26 3-7 s, N23 39-43 s). Kerbs resume at the Dunlop curve."
+  },
+  {
+   "seg": "pit_straight",
+   "side": "R",
+   "notes": "Pit wall, then the pit-exit lane merging on the right towards the Dunlop curve; no kerb seen (painted pit-exit line only)."
+  },
+  {
+   "seg": "esses3",
+   "side": "L",
+   "notes": "Armco/advertising boards close to the edge, white line only (K25 31.5-33 s, N23 70.5-72.5 s). medium"
+  },
+  {"seg": "esses3", "side": "R", "notes": "No kerb seen (K25 31.5-33 s). medium"},
+  {
+   "seg": "tertre_rouge4",
+   "side": "L",
+   "notes": "After the Tertre Rouge exit strip: armco/boards, white line (K25 39.5-41 s, T26 40-41.5 s, N23 79-82 s)."
+  },
+  {
+   "seg": "hunaudieres_a",
+   "side": "L",
+   "notes": "Straight incl. Courbe Antares (antares1/2) and hunaudieres_b: no kerbs; dashed rive lines, paved shoulders, armco (K25 40-48 s, N23 82-103 s, F24 13-33 s)."
+  },
+  {"seg": "hunaudieres_a", "side": "R", "notes": "Same as L."},
+  {
+   "seg": "hunaudieres_c_bend1",
+   "side": "L",
+   "notes": "D92 kinks (hunaudieres_c_bend1/2) and hunaudieres_c1/c3: no kerbs (N23 112-134 s, F24 40-57 s)."
+  },
+  {"seg": "hunaudieres_c_bend1", "side": "R", "notes": "Same as L."},
+  {
+   "seg": "mulsanne_kink",
+   "side": "L",
+   "notes": "Courbe des Hunaudieres (right kink after the Michelin chicane): no kerbs; armco both sides (N23 143-150 s, F24 68-76 s, K25 101-104 s)."
+  },
+  {"seg": "mulsanne_kink", "side": "R", "notes": "Same as L."},
+  {
+   "seg": "mulsanne_kink2",
+   "side": "L",
+   "notes": "Kink de Mulsanne: no kerbs, armco, dashed rive lines and red/brown shoulders, banner gantry before it (K25 106-114 s, N23 151-159 s, F24 76-86 s, T26 101-109 s; ACO 2025 Mulsanne photo of the approach)."
+  },
+  {"seg": "mulsanne_kink2", "side": "R", "notes": "Same as L."},
+  {
+   "seg": "mulsanne",
+   "side": "L",
+   "notes": "Entry outside: no kerb; the straight-on D338 stub is a sand escape area in race configuration."
+  },
+  {
+   "seg": "golf1",
+   "side": "L",
+   "notes": "Route du Golf D140 (golf1-golf4, golf_bend1-3): no kerbs; dashed rive lines, red/brown shoulders, armco (K25 123-141 s, N23 170-193 s, T26 120-140 s, F24 94-113 s). Exception: race-week painted stripe on the R shoulder in 2026 (see kerbs)."
+  },
+  {"seg": "golf1", "side": "R", "notes": "Same as L."},
+  {
+   "seg": "arnage_straight",
+   "side": "L",
+   "notes": "Arnage straight, Courbe du Buisson, Ligne droite du Buisson and courbes_link: no kerbs; red/brown shoulder, armco (K25 160-171 s, N23 211-229 s, T26 156-170 s, F24 132-146 s)."
+  },
+  {"seg": "arnage_straight", "side": "R", "notes": "Same as L."},
+  {
+   "seg": "mb_straight",
+   "side": "L",
+   "notes": "Low wall with advertising panels (MMA) past the Passerelle Porsche; no kerb seen before the Ford chicane (K25 196-200 s)."
+  }
+ ],
+ "open": ["Dunlop curve outside (L) kerb: exact start (relative to the pit-exit merge) and end, and whether it is one piece or several; same for the R kerb from the curve3 apex to the chicane entry.", "Esses: outside kerbs at the exit of esses1 (R) and esses2 (L) not resolved in any onboard; La Chapelle apex kerb only medium.", "Daytona chicane entry outside (L) kerb is clear only in the 2023 NASCAR onboard.", "Mulsanne: the inside (R) apex kerb is probably the raised rounded kerb in pmx:374ec577; the green-painted island with bollards and yellow/blue kerb blocks seen left of the race line (pmx:10faf6ca, pmx:f1fc3ee1) was not placed relative to the race-day line. Check both on the ortho.", "Indianapolis exit outside (R) kerb: seen in 2023 and 2026 onboards but not in the March 2025 forward view at s ~9842; race-only or further along?", "Arnage: no off-season view (fenced); race_only unknown for both kerbs.", "Kerb profiles: only the Indianapolis apex (raised, ribbed/stepped) and probably the Mulsanne apex (raised, rounded blocks) are established; all others are listed as flat/low painted because 720p onboards cannot resolve height. No sausage kerbs, bumps or rumble strips were seen anywhere in 2023-2026.", "Tertre Rouge (and Karting): the ACO race director (2025) says gravel strips are used as deterrents there; whether the wide yellow bands at Tertre Rouge are paint or gravel strips, and where the Karting strip is, was not established.", "Ford exit (L): 2025 change, white line moved behind the kerb (after Test Day 2025). Check on the 9 Jul 2025 ortho; 2022/2019 orthos should show the line on the track side of the kerb.", "Maison Blanche: the hatched/striped area on the right after the left flick (maison_blanche2) and the light-blue strip on the left of maison_blanche1 are low confidence.", "Ford 2 apex multicolour paint: exact colours (yellow/blue/green, red patches in 2025) and extent.", "Hunaudieres chicane names: 2025-2026 ACO calls them Daytona (1st) and Michelin (2nd); the game names Premiere/Deuxieme Chicane map to them.", "Stations are only descriptive (segment + position words); onboard times t are video seconds, not lap stations."]
+}

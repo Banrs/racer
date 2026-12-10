@@ -2,10 +2,13 @@
 //   id, name, shortName, blurb, laps (default race length), officialLength,
 //   credits (attribution lines shown with the circuit),
 //   layout { startHeadingDeg, closeWith, closeIterations, exactHeading, segments, elev, elevInterp, elevSmooth,
-//     elevPasses, bank, datum },
-//   halfWidth, widths, zoneDefault, zones, kerbs, sectors, formationDistance, straightModeZones, startGrid,
+//     elevPasses, bank, datum } or, surveyed, layout { centerlineAsset (map x, y per station from the control line),
+//     corners [{ id, name, s0, s1, a, r, minor }], datum },
+//   halfWidth, widths, zoneDefault, zones, kerbs, kerbScheme ('redWhite' | 'redYellow' | 'yellowBlue'), kerbSchemes
+//   ([{ side, from, to, scheme }]), sectors, formationDistance, straightModeZones, startGrid,
 //   surveyProfile, crossSectionsAsset, bandStep (surveyed circuits),
-//   env (terrain shape and texture extents, vegetation, lake, building sites), venue (trackside dressing), signs.
+//   env (terrain shape and texture extents, vegetation, lake, building sites), venue (trackside dressing: pits,
+//   bridges [position, sign, kind], gantries [position, clearance] for surveyed overhead portals, ...), signs.
 // Positions along the lap are [segment id, offset m, 'start' | 'end'] or a station in metres.
 import { ARVENNE } from './arvenne.js';
 import { SARTHE } from './sarthe.js';

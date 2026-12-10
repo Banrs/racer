@@ -1,0 +1,344 @@
+{
+ "about": "Spa kerbs, read by eye from kerb_sheet.py strips (SPW ortho Sept 2024, checked against 2025 spring) with presence, colours and entry tapers checked in the 2026 Belgian GP pole-lap onboard (and 2024 qualifying). Lap stations (m from the control line). Each kerb: s0..s1 its ends; tin/tout the lengths of its entry/exit tapers (width growing from 0 at the white-line side); bodies: the full-width stretches its edges are measured over (kerb_measure.py); a kerb has one width (steps: true only where the strips show two widths joined). Measured by kerb_build.py.",
+ "kerbs": [
+  {
+   "id": "La Source apex",
+   "side": "R",
+   "scheme": "redYellow",
+   "shape": [[366.0, 0.08, 0.94], [386.0, 0.08, 0.94]],
+   "width": 0.86,
+   "bodies": [{"s": [369, 384], "inner": 0.08, "outer": 0.936, "energy": null, "colour": 0.936, "gap": false}]
+  },
+  {
+   "id": "La Source exit",
+   "side": "L",
+   "scheme": "redYellow",
+   "shape": [[386.0, 0.08, 1.49], [548.0, 0.08, 1.49]],
+   "width": 1.41,
+   "bodies": [{"s": [392, 540], "inner": 0.08, "outer": 1.493, "energy": 1.361, "colour": 1.624, "gap": false}]
+  },
+  {
+   "id": "Eau Rouge left",
+   "side": "L",
+   "scheme": "redYellow",
+   "shape": [[1036.0, 0.32, 0.32], [1047.0, 0.32, 1.93], [1080.0, 0.32, 1.93]],
+   "width": 1.61,
+   "bodies": [{"s": [1048, 1078], "inner": 0.318, "outer": 1.926, "energy": 2.719, "colour": 1.926, "gap": true}]
+  },
+  {
+   "id": "Raidillon right",
+   "side": "R",
+   "scheme": "redYellow",
+   "shape": [[1086.0, 0.08, 0.08], [1118.0, 0.08, 1.29], [1227.0, 0.08, 1.29]],
+   "width": 1.21,
+   "bodies": [{"s": [1120, 1224], "inner": 0.08, "outer": 1.29, "energy": 1.198, "colour": 1.381, "gap": false}]
+  },
+  {
+   "id": "Raidillon left",
+   "side": "L",
+   "scheme": "redYellow",
+   "shape": [[1118.0, 0.63, 2.29], [1222.0, 0.63, 2.29], [1232.0, 0.08, 1.75], [1318.0, 0.08, 1.75]],
+   "width": 1.67,
+   "bodies": [
+    {"s": [1122, 1222], "inner": 0.626, "outer": 2.293, "energy": 2.213, "colour": 2.373, "gap": true},
+    {"s": [1232, 1316], "inner": 0.08, "outer": 1.901, "energy": null, "colour": 1.901, "gap": false}
+   ]
+  },
+  {
+   "id": "Raidillon exit",
+   "side": "R",
+   "scheme": "redYellow",
+   "shape": [[1324.0, 0.08, 1.19], [1420.0, 0.08, 1.19]],
+   "width": 1.11,
+   "bodies": [{"s": [1330, 1415], "inner": 0.08, "outer": 1.195, "energy": 1.197, "colour": 1.192, "gap": false}]
+  },
+  {
+   "id": "Les Combes entry",
+   "side": "L",
+   "scheme": "redYellow",
+   "shape": [[2293.0, 0.08, 0.08], [2299.0, 0.08, 1.55], [2388.0, 0.08, 1.55]],
+   "width": 1.47,
+   "bodies": [{"s": [2300, 2385], "inner": 0.08, "outer": 1.55, "energy": 1.468, "colour": 1.632, "gap": false}]
+  },
+  {
+   "id": "Les Combes T5",
+   "side": "R",
+   "scheme": "redYellow",
+   "shape": [[2378.0, 0.08, 1.0], [2398.0, 0.08, 1.0], [2415.0, 0.08, 1.0], [2463.0, 0.08, 1.0]],
+   "width": 0.92,
+   "bodies": [
+    {"s": [2380, 2398], "inner": 0.08, "outer": 1.38, "energy": 1.188, "colour": 1.573, "gap": false},
+    {"s": [2415, 2460], "inner": 0.08, "outer": 0.999, "energy": 1.091, "colour": 0.908, "gap": false}
+   ]
+  },
+  {
+   "id": "Les Combes T6 apex",
+   "side": "L",
+   "scheme": "redYellow",
+   "shape": [[2458.0, 0.08, 0.94], [2545.0, 0.08, 0.94]],
+   "width": 0.86,
+   "bodies": [{"s": [2462, 2541], "inner": 0.08, "outer": 0.942, "energy": 0.944, "colour": 0.941, "gap": false}]
+  },
+  {
+   "id": "Les Combes T6 exit",
+   "side": "L",
+   "scheme": "redYellow",
+   "shape": [[2566.0, 0.08, 1.19], [2630.0, 0.08, 1.19]],
+   "width": 1.11,
+   "bodies": [{"s": [2570, 2626], "inner": 0.08, "outer": 1.186, "energy": 1.132, "colour": 1.24, "gap": false}]
+  },
+  {
+   "id": "Malmedy apex",
+   "side": "R",
+   "scheme": "redYellow",
+   "shape": [[2533.0, 0.38, 1.55], [2585.0, 0.38, 1.55], [2595.0, 1.13, 2.3], [2635.0, 1.13, 2.3]],
+   "width": 1.17,
+   "bodies": [
+    {"s": [2537, 2585], "inner": 0.38, "outer": 1.55, "energy": 1.636, "colour": 1.464, "gap": true},
+    {"s": [2595, 2625], "inner": 1.129, "outer": 2.326, "energy": 2.327, "colour": 2.325, "gap": true}
+   ]
+  },
+  {
+   "id": "Malmedy exit",
+   "side": "R",
+   "scheme": "redYellow",
+   "shape": [[2662.0, 0.08, 1.04], [2706.0, 0.08, 1.04]],
+   "width": 0.96,
+   "bodies": [{"s": [2672, 2704], "inner": 0.08, "outer": 1.037, "energy": 0.964, "colour": 1.11, "gap": false}]
+  },
+  {
+   "id": "Malmedy exit left",
+   "side": "L",
+   "scheme": "redYellow",
+   "shape": [[2693.0, 0.08, 0.81], [2805.0, 0.08, 0.81]],
+   "width": 0.73,
+   "bodies": [{"s": [2697, 2800], "inner": 0.08, "outer": 0.806, "energy": 0.919, "colour": 0.692, "gap": false}]
+  },
+  {
+   "id": "Rivage entry",
+   "side": "L",
+   "scheme": "redYellow",
+   "shape": [[2927.0, 0.08, 1.66], [2992.0, 0.08, 1.66], [2996.0, 0.08, 0.08]],
+   "width": 1.58,
+   "bodies": [{"s": [2930, 2991], "inner": 0.08, "outer": 1.663, "energy": 1.498, "colour": 1.829, "gap": false}]
+  },
+  {
+   "id": "Rivage apex",
+   "side": "R",
+   "scheme": "redYellow",
+   "shape": [[2970.0, 0.08, 0.9], [3150.0, 0.08, 0.9]],
+   "width": 0.82,
+   "bodies": [{"s": [2975, 3145], "inner": 0.08, "outer": 0.896, "energy": 0.929, "colour": 0.864, "gap": false}]
+  },
+  {
+   "id": "Rivage exit",
+   "side": "L",
+   "scheme": "redYellow",
+   "shape": [[3122.0, 0.08, 0.08], [3127.0, 0.08, 1.17], [3205.0, 0.08, 1.17]],
+   "width": 1.09,
+   "bodies": [{"s": [3128, 3202], "inner": 0.08, "outer": 1.174, "energy": 1.214, "colour": 1.134, "gap": false}]
+  },
+  {
+   "id": "Bruxelles apex",
+   "side": "R",
+   "scheme": "redYellow",
+   "shape": [[3196.0, 0.08, 1.75], [3276.0, 0.08, 1.75]],
+   "width": 1.67,
+   "bodies": [{"s": [3222, 3274], "inner": 0.08, "outer": 1.751, "energy": 1.747, "colour": 1.756, "gap": false}]
+  },
+  {
+   "id": "Bruxelles exit",
+   "side": "L",
+   "scheme": "redYellow",
+   "shape": [[3283.0, 0.08, 1.16], [3330.0, 0.08, 1.16]],
+   "width": 1.08,
+   "bodies": [{"s": [3290, 3326], "inner": 0.08, "outer": 1.157, "energy": 1.175, "colour": 1.139, "gap": false}]
+  },
+  {
+   "id": "Bruxelles exit right",
+   "side": "R",
+   "scheme": "redYellow",
+   "shape": [[3333.0, 0.08, 1.0], [3432.0, 0.08, 1.0]],
+   "width": 0.92,
+   "bodies": [{"s": [3337, 3428], "inner": 0.08, "outer": 0.999, "energy": 0.95, "colour": 1.049, "gap": false}]
+  },
+  {
+   "id": "Pouhon entry",
+   "side": "R",
+   "scheme": "redYellow",
+   "shape": [[3677.0, 0.08, 1.39], [3776.0, 0.08, 1.39]],
+   "width": 1.31,
+   "bodies": [{"s": [3683, 3770], "inner": 0.08, "outer": 1.395, "energy": 1.38, "colour": 1.41, "gap": false}]
+  },
+  {
+   "id": "Pouhon apex 1",
+   "side": "L",
+   "scheme": "redYellow",
+   "shape": [[3766.0, 0.08, 0.87], [3886.0, 0.08, 0.87]],
+   "width": 0.79,
+   "bodies": [{"s": [3770, 3882], "inner": 0.08, "outer": 0.868, "energy": 0.88, "colour": 0.856, "gap": false}]
+  },
+  {
+   "id": "Pouhon middle",
+   "side": "R",
+   "scheme": "redYellow",
+   "shape": [[3888.0, 0.08, 1.38], [4040.0, 0.08, 1.38], [4048.0, 0.08, 0.08]],
+   "width": 1.3,
+   "bodies": [{"s": [3892, 4038], "inner": 0.08, "outer": 1.382, "energy": 1.41, "colour": 1.354, "gap": false}]
+  },
+  {
+   "id": "Pouhon apex 2",
+   "side": "L",
+   "scheme": "redYellow",
+   "shape": [[3996.0, 0.08, 0.72], [4150.0, 0.08, 0.72]],
+   "width": 0.64,
+   "bodies": [{"s": [4000, 4146], "inner": 0.08, "outer": 0.723, "energy": 0.697, "colour": 0.748, "gap": false}]
+  },
+  {
+   "id": "Pouhon exit",
+   "side": "R",
+   "scheme": "redYellow",
+   "shape": [[4133.0, 0.08, 0.08], [4138.0, 0.08, 1.38], [4237.0, 0.08, 1.38], [4244.0, 0.08, 0.08]],
+   "width": 1.3,
+   "bodies": [{"s": [4140, 4235], "inner": 0.08, "outer": 1.38, "energy": 1.4, "colour": 1.359, "gap": false}]
+  },
+  {
+   "id": "Fagnes",
+   "side": "L",
+   "scheme": "redYellow",
+   "shape": [[4396.0, 0.08, 1.61], [4578.0, 0.08, 1.61], [4602.0, 0.08, 0.82], [4636.0, 0.08, 0.82]],
+   "width": 1.53,
+   "bodies": [
+    {"s": [4400, 4578], "inner": 0.08, "outer": 1.608, "energy": 1.585, "colour": 1.63, "gap": false},
+    {"s": [4602, 4634], "inner": 0.08, "outer": 0.823, "energy": 0.7, "colour": 0.946, "gap": false}
+   ]
+  },
+  {
+   "id": "Fagnes right",
+   "side": "R",
+   "scheme": "redYellow",
+   "shape": [[4446.0, 0.08, 0.79], [4590.0, 0.08, 0.79]],
+   "width": 0.71,
+   "bodies": [{"s": [4450, 4586], "inner": 0.08, "outer": 0.792, "energy": 0.698, "colour": 0.885, "gap": false}]
+  },
+  {
+   "id": "Campus entry",
+   "side": "L",
+   "scheme": "redYellow",
+   "shape": [[4693.0, 0.08, 0.66], [4728.0, 0.08, 0.66]],
+   "width": 0.58,
+   "bodies": [{"s": [4697, 4725], "inner": 0.08, "outer": 0.657, "energy": 0.687, "colour": 0.627, "gap": false}]
+  },
+  {
+   "id": "Campus apex",
+   "side": "R",
+   "scheme": "redYellow",
+   "shape": [[4720.0, 0.08, 0.92], [4792.0, 0.08, 0.92]],
+   "width": 0.84,
+   "bodies": [{"s": [4724, 4789], "inner": 0.08, "outer": 0.923, "energy": 0.986, "colour": 0.86, "gap": false}]
+  },
+  {
+   "id": "Stavelot entry",
+   "side": "L",
+   "scheme": "redYellow",
+   "shape": [[4876.0, 0.08, 1.3], [4914.0, 0.08, 1.3]],
+   "width": 1.22,
+   "bodies": [{"s": [4879, 4911], "inner": 0.08, "outer": 1.302, "energy": 1.22, "colour": 1.385, "gap": false}]
+  },
+  {
+   "id": "Stavelot apex",
+   "side": "R",
+   "scheme": "redYellow",
+   "shape": [[4905.0, 0.08, 0.78], [5003.0, 0.08, 0.78]],
+   "width": 0.7,
+   "bodies": [{"s": [4908, 5000], "inner": 0.08, "outer": 0.781, "energy": 0.689, "colour": 0.874, "gap": false}]
+  },
+  {
+   "id": "Stavelot exit",
+   "side": "L",
+   "scheme": "redYellow",
+   "shape": [[4990.0, 0.08, 0.82], [5118.0, 0.08, 0.82]],
+   "width": 0.74,
+   "bodies": [{"s": [4994, 5114], "inner": 0.08, "outer": 0.818, "energy": 0.955, "colour": 0.68, "gap": false}]
+  },
+  {
+   "id": "Paul Frere apex",
+   "side": "R",
+   "scheme": "redYellow",
+   "shape": [[5106.0, 0.08, 1.66], [5303.0, 0.08, 1.66]],
+   "width": 1.58,
+   "bodies": [{"s": [5110, 5300], "inner": 0.08, "outer": 1.658, "energy": 1.624, "colour": 1.693, "gap": false}]
+  },
+  {
+   "id": "Paul Frere exit",
+   "side": "L",
+   "scheme": "redYellow",
+   "shape": [[5224.0, 0.08, 0.98], [5302.0, 0.08, 0.98]],
+   "width": 0.9,
+   "bodies": [{"s": [5228, 5298], "inner": 0.08, "outer": 0.978, "energy": 1.068, "colour": 0.889, "gap": false}]
+  },
+  {
+   "id": "Paul Frere to Blanchimont",
+   "side": "L",
+   "scheme": "redYellow",
+   "shape": [
+    [5302.0, 0.08, 1.44], [5545.0, 0.08, 1.44], [5552.0, 0.58, 1.94], [5624.0, 0.58, 1.94], [5632.0, 0.08, 1.44],
+    [5698.0, 0.08, 1.44]
+   ],
+   "width": 1.36,
+   "bodies": [
+    {"s": [5306, 5545], "inner": 0.08, "outer": 1.442, "energy": 1.473, "colour": 1.412, "gap": false},
+    {"s": [5552, 5624], "inner": 0.583, "outer": 1.887, "energy": 1.881, "colour": 1.893, "gap": true},
+    {"s": [5632, 5695], "inner": 0.08, "outer": 1.518, "energy": 1.446, "colour": 1.59, "gap": false}
+   ]
+  },
+  {
+   "id": "Blanchimont left",
+   "side": "L",
+   "scheme": "redYellow",
+   "shape": [[6175.0, 0.08, 0.78], [6226.0, 0.08, 0.78]],
+   "width": 0.7,
+   "bodies": [{"s": [6178, 6223], "inner": 0.08, "outer": 0.778, "energy": 0.689, "colour": 0.867, "gap": false}]
+  },
+  {
+   "id": "Blanchimont",
+   "side": "R",
+   "scheme": "redYellow",
+   "shape": [[6255.0, 0.08, 0.08], [6262.0, 0.08, 1.51], [6331.0, 0.08, 1.51], [6337.0, 0.08, 0.08]],
+   "width": 1.43,
+   "bodies": [{"s": [6263, 6330], "inner": 0.08, "outer": 1.514, "energy": 1.642, "colour": 1.387, "gap": false}]
+  },
+  {
+   "id": "Blanchimont exit",
+   "side": "R",
+   "scheme": "redYellow",
+   "shape": [[6456.0, 0.08, 1.27], [6506.0, 0.08, 1.27]],
+   "width": 1.19,
+   "bodies": [{"s": [6460, 6504], "inner": 0.08, "outer": 1.272, "energy": 1.163, "colour": 1.38, "gap": false}]
+  },
+  {
+   "id": "Bus Stop entry",
+   "side": "L",
+   "scheme": "redYellow",
+   "shape": [[6656.0, 0.08, 1.24], [6828.0, 0.08, 1.24]],
+   "width": 1.16,
+   "bodies": [{"s": [6660, 6825], "inner": 0.08, "outer": 1.239, "energy": 1.149, "colour": 1.328, "gap": false}]
+  },
+  {
+   "id": "Bus Stop apex",
+   "side": "R",
+   "scheme": "redYellow",
+   "shape": [[6733.0, 0.08, 1.3], [6762.0, 0.08, 1.3]],
+   "width": 1.22,
+   "bodies": [{"s": [6736, 6760], "inner": 0.08, "outer": 1.304, "energy": 1.232, "colour": 1.377, "gap": false}]
+  },
+  {
+   "id": "Bus Stop exit",
+   "side": "R",
+   "scheme": "redYellow",
+   "shape": [[6822.0, 0.31, 1.05], [6910.0, 0.31, 1.05]],
+   "width": 0.74,
+   "bodies": [{"s": [6826, 6907], "inner": 0.309, "outer": 1.048, "energy": 1.168, "colour": 0.928, "gap": true}]
+  }
+ ]
+}

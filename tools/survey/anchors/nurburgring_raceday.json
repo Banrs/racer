@@ -1,0 +1,845 @@
+{
+ "note": "Street-level and race-day evidence for the Nuerburgring planform (phase 1), gathered 2026-12-09 in a cloud session without SURVEY_DATA. Nothing here was measured on the DOP/LiDAR: positions are feature descriptions (which painted line, kerb or gutter is the edge), to be turned into guides on the 2023 DOP + 2025 LiDAR. s_osm = station in metres along the OSM Nordschleife lap (nurburgring_sources.osm_lap(frame(), \"nordschleife\"), station 0 = NS_START at T13, length 20785.7 m) unless the place says \"24h lap station\", then along the OSM 24h lap from the GP S/F node (25356.9 m). The handoff stations (planform_lidaronly centre) agree with s_osm to ~10 m (Breidscheid native point 7915 -> 7917; Mini-Karussell 16960 -> 16953). lat/lon (WGS84) are on the OSM centreline at that station, not on the edge; null = unknown. Onboard stations come from the on-screen speed integrated over time and pinned to the two bridges over the track (+-30 m between anchors). Images were viewed for reference only; nothing from them is in the repo or the game.",
+ "findings": [
+  {
+   "q": "Q1",
+   "place": "Karussell (Caracciola-Karussell) concrete bowl, inside = LEFT edge, NS ~11950-12110",
+   "lat": 50.371765,
+   "lon": 6.985601,
+   "s_osm": 12030,
+   "finding": "Cross-section inside -> out, seen at entry (s~11951, 11972), mid-bowl (s~12018, 12048) and exit (s~12091): grass | raised concrete edging stone (~0.15 m high) | narrow concrete gutter (~0.3 m) | WHITE EDGE LINE (worn in places) | DARK ASPHALT STRIP ~1.0-1.5 m wide | light concrete bowl slabs ~3.5-4 m | main asphalt. The race edge is the white line on the inner side of the dark asphalt strip, i.e. at the track-side edge of the narrow gutter. It is NOT the inner edge of the concrete: the dark band inside the concrete is drivable asphalt (bikes and cars ride it), not the gutter. Before the bowl (s~11951) a block-paved apron lies outside the white line (also not track). The 2025 onboard (mid-bowl) still shows the line hugging the grass with a dark band and then the concrete. Position: the line lies one strip width (~1.0-1.5 m, estimated from the images, unmeasured) further towards the grass than the concrete's inner edge; take the position itself from the LiDAR/DOP (line ridge, or the gutter/edging-stone step just outside it), not from imagery.",
+   "evidence": [
+    {
+     "source": "Mapillary street-level image",
+     "url": "https://www.mapillary.com/app/?pKey=5467657766641569",
+     "date": "2018-04-22"
+    },
+    {
+     "source": "Mapillary street-level image",
+     "url": "https://www.mapillary.com/app/?pKey=843717026490762",
+     "date": "2018-04-22"
+    },
+    {
+     "source": "Mapillary street-level image",
+     "url": "https://www.mapillary.com/app/?pKey=500880771037097",
+     "date": "2018-04-22"
+    },
+    {
+     "source": "Mapillary street-level image",
+     "url": "https://www.mapillary.com/app/?pKey=816241552351039",
+     "date": "2019-04-07"
+    },
+    {
+     "source": "Mapillary street-level image",
+     "url": "https://www.mapillary.com/app/?pKey=190195886175364",
+     "date": "2019-04-07"
+    },
+    {
+     "source": "Mapillary street-level image",
+     "url": "https://www.mapillary.com/app/?pKey=513267563026590",
+     "date": "2019-04-07"
+    },
+    {
+     "source": "Porsche 911 Turbo S 2025 Nordschleife record-lap onboard (Dailymotion), frame t=260.5 s, speed-integrated station ~12005",
+     "url": "https://www.dailymotion.com/video/x9q6aew",
+     "date": "2025-09"
+    },
+    {
+     "source": "Porsche 911 Turbo S 2025 Nordschleife record-lap onboard (Dailymotion), frame t=262.2 s, speed-integrated station ~12045",
+     "url": "https://www.dailymotion.com/video/x9q6aew",
+     "date": "2025-09"
+    }
+   ],
+   "confidence": "high"
+  },
+  {
+   "q": "Q1",
+   "place": "Mini-Karussell concrete banking, inside = LEFT edge, NS ~16930-16992",
+   "lat": 50.357574,
+   "lon": 6.981201,
+   "s_osm": 16960,
+   "finding": "Inside -> out: grass | red/white kerb | WHITE EDGE LINE (directly against the kerb, 2023) | DARK ASPHALT STRIP ~1.5-2 m | light concrete banking slabs | main asphalt. Same build as the Karussell, with a red/white kerb instead of the gutter/edging stone. The race edge is the white line at the kerb's track side; the dark band between the concrete and the kerb is track, not a gutter. The kerb is beyond the edge (driveable kerb, phase-2 kerb log). The edge belongs at that line, beyond both the concrete and the dark strip, not across the concrete.",
+   "evidence": [
+    {
+     "source": "Mapillary street-level image",
+     "url": "https://www.mapillary.com/app/?pKey=1011533571737700",
+     "date": "2026-06-29"
+    },
+    {
+     "source": "Mapillary street-level image",
+     "url": "https://www.mapillary.com/app/?pKey=1491600035610932",
+     "date": "2026-06-29"
+    },
+    {
+     "source": "Mapillary street-level image",
+     "url": "https://www.mapillary.com/app/?pKey=664205972394585",
+     "date": "2023-06-24"
+    },
+    {
+     "source": "Mapillary street-level image",
+     "url": "https://www.mapillary.com/app/?pKey=785362176407468",
+     "date": "2023-06-24"
+    },
+    {
+     "source": "Mapillary street-level image",
+     "url": "https://www.mapillary.com/app/?pKey=791416714814863",
+     "date": "2019-04-07"
+    },
+    {
+     "source": "Mapillary street-level image",
+     "url": "https://www.mapillary.com/app/?pKey=306485534267561",
+     "date": "2019-04-07"
+    },
+    {
+     "source": "Porsche 911 Turbo S 2025 Nordschleife record-lap onboard (Dailymotion), frame t=373.4 s, speed-integrated station ~16925",
+     "url": "https://www.dailymotion.com/video/x9q6aew",
+     "date": "2025-09"
+    }
+   ],
+   "confidence": "high"
+  },
+  {
+   "q": "Q1",
+   "place": "Lighter older-asphalt strip inside the edge line: NS 13290-13340 (Hedwigshoehe/Wippermann), LEFT",
+   "lat": 50.376189,
+   "lon": 6.998959,
+   "s_osm": 13315,
+   "finding": "Street-level images show a continuous white edge line with grass (or a red/white kerb at 13490-13600 and 15180-15225) directly outside it and no line or step between the darker asphalt and any paler band inside it. The race edge is the WHITE LINE; a lighter strip inside it is running surface (older asphalt left when a narrower new layer was laid). At 1024 px the ~1 m strip itself cannot be resolved, so the strip width/brightness must come from the LiDAR/DOP; imagery only confirms that the line, not the dark-asphalt boundary, bounds the track.",
+   "evidence": [
+    {
+     "source": "Mapillary street-level image",
+     "url": "https://www.mapillary.com/app/?pKey=1190194864990226",
+     "date": "2023-06-24"
+    },
+    {
+     "source": "Mapillary street-level image",
+     "url": "https://www.mapillary.com/app/?pKey=1559618048884259",
+     "date": "2026-06-29"
+    }
+   ],
+   "confidence": "medium"
+  },
+  {
+   "q": "Q1",
+   "place": "Lighter older-asphalt strip inside the edge line: NS 13490-13600 (Wippermann), LEFT",
+   "lat": 50.375076,
+   "lon": 7.001496,
+   "s_osm": 13545,
+   "finding": "Street-level images show a continuous white edge line with grass (or a red/white kerb at 13490-13600 and 15180-15225) directly outside it and no line or step between the darker asphalt and any paler band inside it. The race edge is the WHITE LINE; a lighter strip inside it is running surface (older asphalt left when a narrower new layer was laid). At 1024 px the ~1 m strip itself cannot be resolved, so the strip width/brightness must come from the LiDAR/DOP; imagery only confirms that the line, not the dark-asphalt boundary, bounds the track.",
+   "evidence": [
+    {
+     "source": "Mapillary street-level image",
+     "url": "https://www.mapillary.com/app/?pKey=923225322109427",
+     "date": "2023-06-24"
+    },
+    {
+     "source": "Mapillary street-level image",
+     "url": "https://www.mapillary.com/app/?pKey=966885074119559",
+     "date": "2019-04-07"
+    }
+   ],
+   "confidence": "medium"
+  },
+  {
+   "q": "Q1",
+   "place": "Lighter older-asphalt strip inside the edge line: NS 13720-13810 (Eschbach), LEFT",
+   "lat": 50.373736,
+   "lon": 7.003625,
+   "s_osm": 13765,
+   "finding": "Street-level images show a continuous white edge line with grass (or a red/white kerb at 13490-13600 and 15180-15225) directly outside it and no line or step between the darker asphalt and any paler band inside it. The race edge is the WHITE LINE; a lighter strip inside it is running surface (older asphalt left when a narrower new layer was laid). At 1024 px the ~1 m strip itself cannot be resolved, so the strip width/brightness must come from the LiDAR/DOP; imagery only confirms that the line, not the dark-asphalt boundary, bounds the track.",
+   "evidence": [
+    {
+     "source": "Mapillary street-level image",
+     "url": "https://www.mapillary.com/app/?pKey=136572698460453",
+     "date": "2019-04-07"
+    },
+    {
+     "source": "Mapillary street-level image",
+     "url": "https://www.mapillary.com/app/?pKey=2932896033625571",
+     "date": "2018-04-22"
+    }
+   ],
+   "confidence": "medium"
+  },
+  {
+   "q": "Q1",
+   "place": "Lighter older-asphalt strip inside the edge line: NS 14395-14445 (Bruennchen), LEFT",
+   "lat": 50.368954,
+   "lon": 7.005426,
+   "s_osm": 14420,
+   "finding": "Street-level images show a continuous white edge line with grass (or a red/white kerb at 13490-13600 and 15180-15225) directly outside it and no line or step between the darker asphalt and any paler band inside it. The race edge is the WHITE LINE; a lighter strip inside it is running surface (older asphalt left when a narrower new layer was laid). At 1024 px the ~1 m strip itself cannot be resolved, so the strip width/brightness must come from the LiDAR/DOP; imagery only confirms that the line, not the dark-asphalt boundary, bounds the track.",
+   "evidence": [
+    {
+     "source": "Mapillary street-level image",
+     "url": "https://www.mapillary.com/app/?pKey=4565073043815911",
+     "date": "2026-06-29"
+    },
+    {
+     "source": "Mapillary street-level image",
+     "url": "https://www.mapillary.com/app/?pKey=997304897954238",
+     "date": "2023-06-24"
+    }
+   ],
+   "confidence": "medium"
+  },
+  {
+   "q": "Q1",
+   "place": "Lighter older-asphalt strip inside the edge line: NS 15180-15225 (Pflanzgarten), LEFT",
+   "lat": 50.364655,
+   "lon": 6.999593,
+   "s_osm": 15200,
+   "finding": "Street-level images show a continuous white edge line with grass (or a red/white kerb at 13490-13600 and 15180-15225) directly outside it and no line or step between the darker asphalt and any paler band inside it. The race edge is the WHITE LINE; a lighter strip inside it is running surface (older asphalt left when a narrower new layer was laid). At 1024 px the ~1 m strip itself cannot be resolved, so the strip width/brightness must come from the LiDAR/DOP; imagery only confirms that the line, not the dark-asphalt boundary, bounds the track.",
+   "evidence": [
+    {
+     "source": "Mapillary street-level image",
+     "url": "https://www.mapillary.com/app/?pKey=1252015962106885",
+     "date": "2023-06-24"
+    }
+   ],
+   "confidence": "medium"
+  },
+  {
+   "q": "Q1",
+   "place": "Lighter older-asphalt strip inside the edge line: NS 17440-17560 (Galgenkopf), LEFT",
+   "lat": 50.354527,
+   "lon": 6.986334,
+   "s_osm": 17500,
+   "finding": "Street-level images show a continuous white edge line with grass (or a red/white kerb at 13490-13600 and 15180-15225) directly outside it and no line or step between the darker asphalt and any paler band inside it. The race edge is the WHITE LINE; a lighter strip inside it is running surface (older asphalt left when a narrower new layer was laid). At 1024 px the ~1 m strip itself cannot be resolved, so the strip width/brightness must come from the LiDAR/DOP; imagery only confirms that the line, not the dark-asphalt boundary, bounds the track.",
+   "evidence": [
+    {
+     "source": "Mapillary street-level image",
+     "url": "https://www.mapillary.com/app/?pKey=813018449993740",
+     "date": "2023-06-24"
+    },
+    {
+     "source": "Mapillary street-level image",
+     "url": "https://www.mapillary.com/app/?pKey=220140977577036",
+     "date": "2023-06-24"
+    },
+    {
+     "source": "Mapillary street-level image",
+     "url": "https://www.mapillary.com/app/?pKey=849253014651503",
+     "date": "2026-06-29"
+    }
+   ],
+   "confidence": "medium"
+  },
+  {
+   "q": "Q1",
+   "place": "Kallenhard exit, RIGHT edge, NS 6165-6205",
+   "lat": 50.373249,
+   "lon": 6.936915,
+   "s_osm": 6185,
+   "finding": "Right side: white edge line, then a grass verge ~3-4 m, then a red/white painted concrete wall. No paved area beyond the line. The race edge is the white line (the fit is 1.2-1.8 m inside it on the lighter strip, as the handoff says).",
+   "evidence": [
+    {
+     "source": "Mapillary street-level image",
+     "url": "https://www.mapillary.com/app/?pKey=1761590078164256",
+     "date": "2026-06-29"
+    },
+    {
+     "source": "Mapillary street-level image",
+     "url": "https://www.mapillary.com/app/?pKey=531284295741517",
+     "date": "2023-06-24"
+    }
+   ],
+   "confidence": "high"
+  },
+  {
+   "q": "Q1",
+   "place": "Breidscheid right-hand kink before the Breidscheid bridge, RIGHT edge, NS 7880-7945",
+   "lat": 50.37658,
+   "lon": 6.949554,
+   "s_osm": 7912,
+   "finding": "At ~7870-7900 a red/white kerb runs along the right (inside of the kink) directly against the asphalt (2025 onboard); from ~7925 to the bridge the right edge is a white line with a red/white kerb outside it, then a paved light-grey apron, then the Nankang-bannered concrete wall (2023 image, 2025 onboard). Earlier (s~7894) the right side is white line + grass + guardrail (2019). Race edge = the kerb's track-side (inner) edge where the kerb is directly on the asphalt, the white line where one is painted inside the kerb; the paler paved apron behind the kerb (the \"gradual brightening\") is not track. Supports the handoff's planned snap guide on the kerb's inner edge.",
+   "evidence": [
+    {
+     "source": "Mapillary street-level image",
+     "url": "https://www.mapillary.com/app/?pKey=1313373929593652",
+     "date": "2023-06-24"
+    },
+    {
+     "source": "Mapillary street-level image",
+     "url": "https://www.mapillary.com/app/?pKey=850658426542492",
+     "date": "2023-06-24"
+    },
+    {
+     "source": "Mapillary street-level image",
+     "url": "https://www.mapillary.com/app/?pKey=942378899883498",
+     "date": "2019-04-07"
+    },
+    {
+     "source": "Mapillary street-level image",
+     "url": "https://www.mapillary.com/app/?pKey=325881612430657",
+     "date": "2019-04-07"
+    },
+    {
+     "source": "Porsche 911 Turbo S 2025 Nordschleife record-lap onboard (Dailymotion), frame t=180.8 s, speed-integrated station ~7900",
+     "url": "https://www.dailymotion.com/video/x9q6aew",
+     "date": "2025-09"
+    },
+    {
+     "source": "Porsche 911 Turbo S 2025 Nordschleife record-lap onboard (Dailymotion), frame t=181.7 s, speed-integrated station ~7930",
+     "url": "https://www.dailymotion.com/video/x9q6aew",
+     "date": "2025-09"
+    },
+    {
+     "source": "Porsche 911 Turbo S 2025 Nordschleife record-lap onboard (Dailymotion), frame t=182.5 s, speed-integrated station ~7955",
+     "url": "https://www.dailymotion.com/video/x9q6aew",
+     "date": "2025-09"
+    }
+   ],
+   "confidence": "medium"
+  },
+  {
+   "q": "Q1",
+   "place": "Wehrseifen, RIGHT edge bulge, NS 7375-7450",
+   "lat": 50.376113,
+   "lon": 6.942987,
+   "s_osm": 7412,
+   "finding": "The outside (right) of the Wehrseifen left-hander has a white edge line; behind it is a grass verge and then the red/white painted concrete parapet of the forestry-track underpass that passes UNDER the circuit here (OSM way 41454323, tunnel, crossing at NS s~7408). Near the parapet a paler paved widening lies behind/around the line (2023 s~7392, 2019 s~7419). Race edge = the white line. Imagery confirms the paved widening at the underpass but cannot measure whether the line itself bulges by 1.5 m: take the bulge from the LiDAR/DOP line, and do not let the edge follow the paving out to the parapet.",
+   "evidence": [
+    {
+     "source": "Mapillary street-level image",
+     "url": "https://www.mapillary.com/app/?pKey=659117912921794",
+     "date": "2023-06-24"
+    },
+    {
+     "source": "Mapillary street-level image",
+     "url": "https://www.mapillary.com/app/?pKey=1196593307684900",
+     "date": "2023-06-24"
+    },
+    {
+     "source": "Mapillary street-level image",
+     "url": "https://www.mapillary.com/app/?pKey=198507282110658",
+     "date": "2019-04-07"
+    },
+    {
+     "source": "Mapillary street-level image",
+     "url": "https://www.mapillary.com/app/?pKey=496293948182634",
+     "date": "2019-04-07"
+    },
+    {
+     "source": "Porsche 911 Turbo S 2025 Nordschleife record-lap onboard (Dailymotion), frame t=167.4 s, speed-integrated station ~7380",
+     "url": "https://www.dailymotion.com/video/x9q6aew",
+     "date": "2025-09"
+    },
+    {
+     "source": "OpenStreetMap way 41454323 (track, tunnel=yes, layer=-1), API map call",
+     "url": "https://www.openstreetmap.org/way/41454323",
+     "date": "2026-12-09 (fetched)"
+    }
+   ],
+   "confidence": "medium"
+  },
+  {
+   "q": "Q1",
+   "place": "Doettinger Hoehe access-road mouth, RIGHT edge, NS 19060-19125",
+   "lat": 50.346735,
+   "lon": 6.967937,
+   "s_osm": 19092,
+   "finding": "The right guardrail has an overlapped gap (access opening) here and the painted right edge line continues straight past it (2026 image). Race edge = the continuous edge line: bridge the mouth with a spline from the edge before to the edge after (hold), as planned.",
+   "evidence": [
+    {
+     "source": "Mapillary street-level image",
+     "url": "https://www.mapillary.com/app/?pKey=3070418219830027",
+     "date": "2026-06-29"
+    },
+    {
+     "source": "Mapillary street-level image",
+     "url": "https://www.mapillary.com/app/?pKey=222355590737725",
+     "date": "2023-06-24"
+    },
+    {
+     "source": "Porsche 911 Turbo S 2025 Nordschleife record-lap onboard (Dailymotion), frame t=408.8 s, speed-integrated station ~19085",
+     "url": "https://www.dailymotion.com/video/x9q6aew",
+     "date": "2025-09"
+    }
+   ],
+   "confidence": "medium"
+  },
+  {
+   "q": "Q1",
+   "place": "Lay-by at Antoniusbuche, RIGHT edge, NS 19340-19450",
+   "lat": 50.345284,
+   "lon": 6.964334,
+   "s_osm": 19395,
+   "finding": "A DASHED white line separates the running lane from the lay-by on the right (2025 onboard s~19310-19390); during a 2023 cycling event cones stood along that line. Race edge = the dashed line, as the handoff decided; the lay-by's outer edge is not track.",
+   "evidence": [
+    {
+     "source": "Porsche 911 Turbo S 2025 Nordschleife record-lap onboard (Dailymotion), frame t=412.4 s, speed-integrated station ~19390",
+     "url": "https://www.dailymotion.com/video/x9q6aew",
+     "date": "2025-09"
+    },
+    {
+     "source": "Mapillary street-level image",
+     "url": "https://www.mapillary.com/app/?pKey=977092760086008",
+     "date": "2023-06-24"
+    },
+    {
+     "source": "Mapillary street-level image",
+     "url": "https://www.mapillary.com/app/?pKey=1414559559117708",
+     "date": "2023-06-24"
+    }
+   ],
+   "confidence": "medium"
+  },
+  {
+   "q": "Q1",
+   "place": "Hohenrain paved service area, LEFT edge, NS 20455-20505",
+   "lat": 50.33859,
+   "lon": 6.953591,
+   "s_osm": 20480,
+   "finding": "On the left the guardrail ends (orange end piece) with a gap to a paved marshal/service area (portable toilet, fence) behind it; the track's left edge continues along the guardrail line past the gap. Race edge = the edge line before/after the gap: spline-bridge (hold) across the mouth. Also seen (2026, s~20475): a solid white line running diagonally across the lane towards the Hohenrain chicane / T13 exit; what it separates (Touristenfahrten exit lane or chicane marking) is not resolved - check it on the DOP before writing a guide here.",
+   "evidence": [
+    {
+     "source": "Mapillary street-level image",
+     "url": "https://www.mapillary.com/app/?pKey=1715067349536795",
+     "date": "2026-06-29"
+    },
+    {
+     "source": "Mapillary street-level image",
+     "url": "https://www.mapillary.com/app/?pKey=998876959577320",
+     "date": "2026-06-29"
+    },
+    {
+     "source": "Mapillary street-level image",
+     "url": "https://www.mapillary.com/app/?pKey=587644900149734",
+     "date": "2023-06-24"
+    },
+    {
+     "source": "Mapillary street-level image",
+     "url": "https://www.mapillary.com/app/?pKey=660663702581341",
+     "date": "2023-06-24"
+    },
+    {
+     "source": "Porsche 911 Turbo S 2025 Nordschleife record-lap onboard (Dailymotion), frame t=425.1 s, speed-integrated station ~20420",
+     "url": "https://www.dailymotion.com/video/x9q6aew",
+     "date": "2025-09"
+    }
+   ],
+   "confidence": "low"
+  },
+  {
+   "q": "Q2",
+   "place": "Aremberg / Fuchsroehre entry: bridge OVER the track (forestry-track bridge, concrete beam, single span)",
+   "lat": 50.358581,
+   "lon": 6.921287,
+   "s_osm": 3998,
+   "finding": "Real bridge over the Nordschleife at the end of the Aremberg right-hander, just before the drop into the Fuchsroehre. OSM: track w41795617 (highway=track, bridge=yes, layer=1) crossing the circuit at NS s~3998, outline man_made=bridge w682962264 (s 3995-4002, ~7 m deck). 2025 onboard: concrete deck with YOKOHAMA banners on concrete abutments (graffiti on the left abutment), passed under at t~94.8 s. Corner guide text: \"the long right-hander after Schwedenkreuz that finishes under the bridge\". Matches the LiDAR gap 3995-4000.",
+   "evidence": [
+    {
+     "source": "OpenStreetMap way 41795617 (highway=track bridge=yes layer=1), API map call",
+     "url": "https://www.openstreetmap.org/way/41795617",
+     "date": "2026-12-09 (fetched)"
+    },
+    {
+     "source": "OpenStreetMap way 682962264 (man_made=bridge), API map call",
+     "url": "https://www.openstreetmap.org/way/682962264",
+     "date": "2026-12-09 (fetched)"
+    },
+    {
+     "source": "Porsche 911 Turbo S 2025 Nordschleife record-lap onboard (Dailymotion), frame t=94.8 s, speed-integrated station ~3998",
+     "url": "https://www.dailymotion.com/video/x9q6aew",
+     "date": "2025-09"
+    },
+    {
+     "source": "oversteer48 \"Nurburgring Corner Names, Numbers and circuit map\" (corner guide text)",
+     "url": "https://oversteer48.com/?p=11223",
+     "date": "accessed 2026-12-09"
+    }
+   ],
+   "confidence": "high"
+  },
+  {
+   "q": "Q2",
+   "place": "Antoniusbuche on the Doettinger Hoehe: bridge OVER the track (forestry-track bridge, beam; called the \"Bilstein bridge\")",
+   "lat": 50.343573,
+   "lon": 6.960091,
+   "s_osm": 19752,
+   "finding": "Real bridge over the Nordschleife on the Doettinger Hoehe straight. OSM: track w29898554 (highway=track, bridge=yes, layer=1) crossing at NS s~19752, outline man_made=bridge w683289897 (bridge:structure=beam, s 19750-19756). 2025 onboard: concrete beam bridge on piers with an advertising banner, passed under at t~416.5 s. Corner guide: \"the very fast left hander under the Bilstein Bridge (Antonius' bridge)\". Matches the LiDAR gap 19745-19755.",
+   "evidence": [
+    {
+     "source": "OpenStreetMap way 29898554 (highway=track bridge=yes layer=1), API map call",
+     "url": "https://www.openstreetmap.org/way/29898554",
+     "date": "2026-12-09 (fetched)"
+    },
+    {
+     "source": "OpenStreetMap way 683289897 (man_made=bridge, beam), API map call",
+     "url": "https://www.openstreetmap.org/way/683289897",
+     "date": "2026-12-09 (fetched)"
+    },
+    {
+     "source": "Porsche 911 Turbo S 2025 Nordschleife record-lap onboard (Dailymotion), frame t=416.5 s, speed-integrated station ~19752",
+     "url": "https://www.dailymotion.com/video/x9q6aew",
+     "date": "2025-09"
+    },
+    {
+     "source": "oversteer48 \"Nurburgring Corner Names, Numbers and circuit map\" (corner guide text)",
+     "url": "https://oversteer48.com/?p=11223",
+     "date": "accessed 2026-12-09"
+    }
+   ],
+   "confidence": "high"
+  },
+  {
+   "q": "Q2",
+   "place": "T13 / Hohenrain end: steel truss GANTRY over the track (all lanes)",
+   "lat": 50.337716,
+   "lon": 6.95105,
+   "s_osm": 20707,
+   "finding": "A lattice (truss) gantry spans the track and the adjacent lanes just after the L 93 underpass, before the T13 straight. Seen in 2023 and 2026 street-level images (gantry ahead from s 20658-20688) and in the 2025 onboard (approached at t~8.5 s and t~433 s, passed ~1.5-2 s before the lap timing line). Not mapped in OSM. Station from two estimates: ~20700-20715 (+-15 m). Not one of the LiDAR bridge gaps (a thin truss leaves little shadow); the NS 0-60 LiDAR gap has no bridge or gantry in OSM or the imagery - cause unknown.",
+   "evidence": [
+    {
+     "source": "Mapillary street-level image",
+     "url": "https://www.mapillary.com/app/?pKey=1777220073722548",
+     "date": "2026-06-29"
+    },
+    {
+     "source": "Mapillary street-level image",
+     "url": "https://www.mapillary.com/app/?pKey=1476841323127664",
+     "date": "2023-06-24"
+    },
+    {
+     "source": "Mapillary street-level image",
+     "url": "https://www.mapillary.com/app/?pKey=674918767773657",
+     "date": "2023-06-24"
+    },
+    {
+     "source": "Porsche 911 Turbo S 2025 Nordschleife record-lap onboard (Dailymotion), frame t=9.8 s, speed-integrated station ~20705",
+     "url": "https://www.dailymotion.com/video/x9q6aew",
+     "date": "2025-09"
+    }
+   ],
+   "confidence": "high"
+  },
+  {
+   "q": "Q2",
+   "place": "Quiddelbacher Hoehe: the TRACK crosses OVER the B 257 (not a bridge over the track)",
+   "lat": 50.342717,
+   "lon": 6.929924,
+   "s_osm": 1872,
+   "finding": "Track-on-bridge, NOT a bridge over the Nordschleife: the LiDAR gap here is the bridge deck (not ground class), not a shadow. OSM: raceway w41395681 bridge=yes layer=1, s 1840-1904; corner guide: \"the right hander over the bridge after leaving Hoheichen\"; 2025 onboard shows no structure overhead at s~1807-1862; road below = B 257 (w828126276). For the game: a deck with parapets/guardrails and a road passing underneath, no overhead structure. The handoff table lists 1845-1890, 7950-7975 and 17818-17855 as \"bridges over the track\"; that is wrong for these three.",
+   "evidence": [
+    {
+     "source": "OpenStreetMap way 682771276 (man_made=bridge outline), API map call",
+     "url": "https://www.openstreetmap.org/way/682771276",
+     "date": "2026-12-09 (fetched)"
+    },
+    {
+     "source": "OpenStreetMap way 41395681 (raceway segment bridge=yes layer=1; road below has no layer tag), API map call",
+     "url": "https://www.openstreetmap.org/way/41395681",
+     "date": "2026-12-09 (fetched)"
+    },
+    {
+     "source": "oversteer48 \"Nurburgring Corner Names, Numbers and circuit map\" (corner guide text)",
+     "url": "https://oversteer48.com/?p=11223",
+     "date": "accessed 2026-12-09"
+    },
+    {
+     "source": "Porsche 911 Turbo S 2025 Nordschleife record-lap onboard (Dailymotion), frame t=57.8 s, speed-integrated station ~1862",
+     "url": "https://www.dailymotion.com/video/x9q6aew",
+     "date": "2025-09"
+    }
+   ],
+   "confidence": "high"
+  },
+  {
+   "q": "Q2",
+   "place": "Breidscheid: the TRACK crosses OVER the B 257 Trierer Strasse (Breidscheid bridge)",
+   "lat": 50.376935,
+   "lon": 6.950045,
+   "s_osm": 7966,
+   "finding": "Track-on-bridge, NOT a bridge over the Nordschleife: the LiDAR gap here is the bridge deck (not ground class), not a shadow. OSM: raceway w41395647 bridge=yes layer=1, s 7957-7974; corner guide: \"the left hander of the bridge itself\"; 2025 onboard: no structure overhead; road below = B 257 (w828129905). For the game: a deck with parapets/guardrails and a road passing underneath, no overhead structure. The handoff table lists 1845-1890, 7950-7975 and 17818-17855 as \"bridges over the track\"; that is wrong for these three.",
+   "evidence": [
+    {
+     "source": "OpenStreetMap way 683006910 (man_made=bridge outline), API map call",
+     "url": "https://www.openstreetmap.org/way/683006910",
+     "date": "2026-12-09 (fetched)"
+    },
+    {
+     "source": "OpenStreetMap way 41395647 (raceway segment bridge=yes layer=1; road below has no layer tag), API map call",
+     "url": "https://www.openstreetmap.org/way/41395647",
+     "date": "2026-12-09 (fetched)"
+    },
+    {
+     "source": "oversteer48 \"Nurburgring Corner Names, Numbers and circuit map\" (corner guide text)",
+     "url": "https://oversteer48.com/?p=11223",
+     "date": "accessed 2026-12-09"
+    }
+   ],
+   "confidence": "high"
+  },
+  {
+   "q": "Q2",
+   "place": "Galgenkopf / start of Doettinger Hoehe: the TRACK crosses OVER the L 92",
+   "lat": 50.352611,
+   "lon": 6.983005,
+   "s_osm": 17836,
+   "finding": "Track-on-bridge, NOT a bridge over the Nordschleife: the LiDAR gap here is the bridge deck (not ground class), not a shadow. OSM: raceway w41395652 bridge=yes layer=1, width 12, s 17822-17850; 2025 onboard: no structure overhead at s~17776-17831; road below = L 92 (w1050475919). For the game: a deck with parapets/guardrails and a road passing underneath, no overhead structure. The handoff table lists 1845-1890, 7950-7975 and 17818-17855 as \"bridges over the track\"; that is wrong for these three.",
+   "evidence": [
+    {
+     "source": "OpenStreetMap way 683232902 (man_made=bridge outline), API map call",
+     "url": "https://www.openstreetmap.org/way/683232902",
+     "date": "2026-12-09 (fetched)"
+    },
+    {
+     "source": "OpenStreetMap way 41395652 (raceway segment bridge=yes layer=1; road below has no layer tag), API map call",
+     "url": "https://www.openstreetmap.org/way/41395652",
+     "date": "2026-12-09 (fetched)"
+    },
+    {
+     "source": "Porsche 911 Turbo S 2025 Nordschleife record-lap onboard (Dailymotion), frame t=391.4 s, speed-integrated station ~17831",
+     "url": "https://www.dailymotion.com/video/x9q6aew",
+     "date": "2025-09"
+    }
+   ],
+   "confidence": "high"
+  },
+  {
+   "q": "Q2",
+   "place": "Hohenrain -> T13: the TRACK crosses OVER the L 93 Hauptstrasse",
+   "lat": 50.337808,
+   "lon": 6.951402,
+   "s_osm": 20679,
+   "finding": "Track-on-bridge, NOT a bridge over the Nordschleife: the LiDAR gap here is the bridge deck (not ground class), not a shadow. OSM: raceway w41395668 bridge=yes layer=1, s 20669-20690; the T13 truss gantry stands just after it; road below = L 93 (w41455756). For the game: a deck with parapets/guardrails and a road passing underneath, no overhead structure. The handoff table lists 1845-1890, 7950-7975 and 17818-17855 as \"bridges over the track\"; that is wrong for these three.",
+   "evidence": [
+    {
+     "source": "OpenStreetMap way 683348715 (man_made=bridge outline), API map call",
+     "url": "https://www.openstreetmap.org/way/683348715",
+     "date": "2026-12-09 (fetched)"
+    },
+    {
+     "source": "OpenStreetMap way 41395668 (raceway segment bridge=yes layer=1; road below has no layer tag), API map call",
+     "url": "https://www.openstreetmap.org/way/41395668",
+     "date": "2026-12-09 (fetched)"
+    }
+   ],
+   "confidence": "high"
+  },
+  {
+   "q": "Q2",
+   "place": "T13 straight: the TRACK crosses OVER the K 73",
+   "lat": 50.33888,
+   "lon": 6.949002,
+   "s_osm": 118,
+   "finding": "Track-on-bridge, NOT a bridge over the Nordschleife: the LiDAR gap here is the bridge deck (not ground class), not a shadow. OSM: raceway w41395673 bridge=yes layer=1, s 101-135; road below = K 73 (w421642912). For the game: a deck with parapets/guardrails and a road passing underneath, no overhead structure. The handoff table lists 1845-1890, 7950-7975 and 17818-17855 as \"bridges over the track\"; that is wrong for these three.",
+   "evidence": [
+    {
+     "source": "OpenStreetMap way 682771277 (man_made=bridge outline), API map call",
+     "url": "https://www.openstreetmap.org/way/682771277",
+     "date": "2026-12-09 (fetched)"
+    },
+    {
+     "source": "OpenStreetMap way 41395673 (raceway segment bridge=yes layer=1; road below has no layer tag), API map call",
+     "url": "https://www.openstreetmap.org/way/41395673",
+     "date": "2026-12-09 (fetched)"
+    }
+   ],
+   "confidence": "high"
+  },
+  {
+   "q": "Q2",
+   "place": "Underpasses (roads/paths UNDER the Nordschleife, nothing overhead)",
+   "lat": null,
+   "lon": null,
+   "s_osm": null,
+   "finding": "OSM tunnels under the circuit at NS s~6969 (footway), 7408 (forestry track, Wehrseifen parapet), 8404 (path, Exmuehle), 9996 (track, Kesselchen), 14356 (path, Bruennchen spectator underpass), 16603 (path, Schwalbenschwanz), 18740 (K 20 road tunnel, Doettinger Hoehe). Listed so they are not mistaken for bridges; only their parapets/portals may be visible from the track (Wehrseifen confirmed in imagery).",
+   "evidence": [
+    {
+     "source": "OpenStreetMap API map calls along the lap (ways tunnel=yes layer=-1 crossing the OSM lap)",
+     "url": "https://www.openstreetmap.org/way/41454323",
+     "date": "2026-12-09 (fetched)"
+    }
+   ],
+   "confidence": "medium"
+  },
+  {
+   "q": "Q3",
+   "place": "24h GP: BMW-Bruecke, covered footbridge OVER the GP pit straight (24h lap station)",
+   "lat": 50.335234,
+   "lon": 6.947205,
+   "s_osm": 25164,
+   "finding": "Covered footbridge over the start/finish straight ~190 m before the GP S/F node (24h s~25164, 24h stations from GP S/F); carries a \"BMW M POWER\" banner in the 2024 race-week onboard (t~4 s and t~501 s). OSM w34444288 (man_made=bridge, bridge=covered, layer=1, name BMW-Bruecke). Also on the straight: a start-light gantry near the S/F line (onboard t~8 s; position not measured).",
+   "evidence": [
+    {
+     "source": "OpenStreetMap way 34444288 (man_made=bridge, bridge=covered, name BMW-Bruecke), API map call",
+     "url": "https://www.openstreetmap.org/way/34444288",
+     "date": "2026-12-09 (fetched)"
+    },
+    {
+     "source": "24H Nuerburgring 2024 Q2 onboard (Dailymotion), frame t=501 s: BMW M POWER bridge ahead on the GP straight",
+     "url": "https://www.dailymotion.com/video/x8zd91y",
+     "date": "2024-05-30"
+    },
+    {
+     "source": "24H Nuerburgring 2024 Q2 onboard (Dailymotion), frame t=4 s: same bridge at the start of the clip",
+     "url": "https://www.dailymotion.com/video/x8zd91y",
+     "date": "2024-05-30"
+    }
+   ],
+   "confidence": "high"
+  },
+  {
+   "q": "Q3",
+   "place": "24h GP: lattice advertising gantry (\"RAVENOL\") over the track after T1 / Variante (position unknown)",
+   "lat": null,
+   "lon": null,
+   "s_osm": null,
+   "finding": "A lattice gantry with RAVENOL banners spans the track some seconds after the Variante 24h (onboard t~26 s, roughly 24h s 600-1000). Not in OSM; its station is unknown (no speed trace in this clip). Find it on the DOP before placing it.",
+   "evidence": [
+    {
+     "source": "24H Nuerburgring 2024 Q2 onboard (Dailymotion), frame t=26 s: gantry with RAVENOL banners ahead",
+     "url": "https://www.dailymotion.com/video/x8zd91y",
+     "date": "2024-05-30"
+    }
+   ],
+   "confidence": "low"
+  },
+  {
+   "q": "Q3",
+   "place": "24h GP: Variante 24h-Rennen (bypass of the Mercedes-Arena), leaves the GP inside T1 and rejoins (24h lap stations)",
+   "lat": 50.331845,
+   "lon": 6.940963,
+   "s_osm": 413,
+   "finding": "The 24h route leaves the GP at OSM node 290934238 (24h s~413, inside the T1 hairpin) and rejoins at node 368405665 (s~558, 50.331599, 6.939872): a 145 m cut across the Arena. OSM way 31010602 carries \"FIXME: Verbindung zur Strecke geschaetzt\" (connection to the track estimated), so OSM is not a usable guide at either junction. The 2024 race-week onboard (t~16-24 s) crosses a very wide paved area after T1 and then turns left over a red/white kerb with a white line: the edges here are painted lines inside a large paved run-off, so a LiDAR step finds the paving boundary, not the race edge. The 24h LiDAR-only right-edge gaps at 414-437 and 486-542 coincide with these junction mouths and the T1 hairpin fix (349-505) overlaps them. Needs guides from the DOP/LiDAR lines; Arena mouths are spline-bridged. Street-level images of the 2023 cycling event show riders using the Arena, i.e. the Arena surface is continuous and open outside race days.",
+   "evidence": [
+    {
+     "source": "OpenStreetMap way 31010602 (Variante 24h-Rennen, FIXME tag), API map call",
+     "url": "https://www.openstreetmap.org/way/31010602",
+     "date": "2026-12-09 (fetched)"
+    },
+    {
+     "source": "24H Nuerburgring 2024 Q2 onboard (Dailymotion), frame t=18 s: wide paved area after T1",
+     "url": "https://www.dailymotion.com/video/x8zd91y",
+     "date": "2024-05-30"
+    },
+    {
+     "source": "24H Nuerburgring 2024 Q2 onboard (Dailymotion), frame t=24 s: left-hander with red/white kerb after the Variante",
+     "url": "https://www.dailymotion.com/video/x8zd91y",
+     "date": "2024-05-30"
+    },
+    {
+     "source": "Mapillary street-level image",
+     "url": "https://www.mapillary.com/app/?pKey=228192823426412",
+     "date": "2023-06-24"
+    },
+    {
+     "source": "Mapillary street-level image",
+     "url": "https://www.mapillary.com/app/?pKey=966163824624173",
+     "date": "2023-06-24"
+    }
+   ],
+   "confidence": "medium"
+  },
+  {
+   "q": "Q3",
+   "place": "24h GP: track OVER the B 258 after the Variante (24h lap station)",
+   "lat": 50.330347,
+   "lon": 6.939494,
+   "s_osm": 700,
+   "finding": "OSM man_made=bridge w790945811 (beam, 24h s 679-722) with the B 258 (w82512873), an unclassified road and a footway beneath: a track-on-bridge section on the GP part (LiDAR deck gap expected; nothing overhead).",
+   "evidence": [
+    {
+     "source": "OpenStreetMap way 790945811 (man_made=bridge, beam), API map call",
+     "url": "https://www.openstreetmap.org/way/790945811",
+     "date": "2026-12-09 (fetched)"
+    },
+    {
+     "source": "OpenStreetMap way 82512873 (B 258 below), API map call",
+     "url": "https://www.openstreetmap.org/way/82512873",
+     "date": "2026-12-09 (fetched)"
+    }
+   ],
+   "confidence": "medium"
+  },
+  {
+   "q": "Q3",
+   "place": "24h GP: Muellenbachschleife is part of the 24h layout; many junction mouths there (24h lap stations ~800-2450)",
+   "lat": 50.326404,
+   "lon": 6.93831,
+   "s_osm": 1300,
+   "finding": "Length check: 25.378 - 20.832 = 4.546 km of GP + links, which needs the Muellenbach loop (GP 5.148 km minus the Arena); the repo route (Ford-Kurve -> Muellenbach -> Goodyear-Kehre -> Schumacher-S) agrees and its OSM length is 25356.9 m. Junctions on this part that the planform must bridge: the Sprintstrecke short-cut w1149161209 (joins at 24h s~804 and ~2447), the old Muellenbachschleife w32894541 (s~961 and ~2308), rallycross ways (s~1261-2167), the NGK bypass w1149161211 (s~3749-3873). The 2024 onboard (t~30-98 s) shows paved run-off (asphalt and green-painted asphalt) behind the white lines and red/white kerbs at almost every GP corner: on the GP the race edge must come from the white lines, never from the paving boundary.",
+   "evidence": [
+    {
+     "source": "OpenStreetMap way 1149161209 (Sprintstrecke short-cut), API map call",
+     "url": "https://www.openstreetmap.org/way/1149161209",
+     "date": "2026-12-09 (fetched)"
+    },
+    {
+     "source": "OpenStreetMap way 32894541 (Muellenbachschleife), API map call",
+     "url": "https://www.openstreetmap.org/way/32894541",
+     "date": "2026-12-09 (fetched)"
+    },
+    {
+     "source": "24H Nuerburgring 2024 Q2 onboard (Dailymotion), frame t=38 s: green-painted run-off at a GP corner",
+     "url": "https://www.dailymotion.com/video/x8zd91y",
+     "date": "2024-05-30"
+    },
+    {
+     "source": "24H Nuerburgring 2024 Q2 onboard (Dailymotion), frame t=78 s: kerb + green run-off",
+     "url": "https://www.dailymotion.com/video/x8zd91y",
+     "date": "2024-05-30"
+    },
+    {
+     "source": "Red Bull / BMW M race guides: 25.378 km = 20.832 km Nordschleife + most of the 5.148 km GP",
+     "url": "https://www.redbull.com/de-de/24h-nuerburgring-alle-infos-guide",
+     "date": "accessed 2026-12-09"
+    }
+   ],
+   "confidence": "medium"
+  },
+  {
+   "q": "Q3",
+   "place": "24h links at T13: Anbindung zur Nordschleife and Anbindung zum GP Kurs (24h lap stations)",
+   "lat": 50.338414,
+   "lon": 6.949617,
+   "s_osm": 4121,
+   "finding": "GP -> NS: the route leaves the Sprintstrecke at node 290934599 (24h s~4023, 50.337706 6.949194) and joins the T13 way at 65385942 (24h s~4121 = NS s~50); the 2024 onboard (t~98-106 s) shows the NGK chicane, then a link lined with yellow/advertising walls. NS -> GP: leaves the T13 way at 65385912 (24h s~24765 = NS s~20694, right at the L 93 bridge and the T13 truss gantry) and joins the GP straight at 290934250 (24h s~24906); onboard t~489-498 s: red/white chicane kerbs and walls, then the GP grandstands. The \"Boxengasse an T13\" pit-lane ways (w31009257, w199642470, with their own bridges w32894824/w199642469) run beside both links. The 24h LiDAR-only right-edge gaps 4018-4033, 4096-4112 and 24832-24853 coincide with these junctions.",
+   "evidence": [
+    {
+     "source": "24H Nuerburgring 2024 Q2 onboard (Dailymotion), frame t=102 s: link GP -> Nordschleife",
+     "url": "https://www.dailymotion.com/video/x8zd91y",
+     "date": "2024-05-30"
+    },
+    {
+     "source": "24H Nuerburgring 2024 Q2 onboard (Dailymotion), frame t=492 s: chicane on the link back to the GP",
+     "url": "https://www.dailymotion.com/video/x8zd91y",
+     "date": "2024-05-30"
+    },
+    {
+     "source": "OpenStreetMap way 26543901 (Anbindung zur Nordschleife), API map call",
+     "url": "https://www.openstreetmap.org/way/26543901",
+     "date": "2026-12-09 (fetched)"
+    },
+    {
+     "source": "OpenStreetMap way 27852583 (Anbindung zum GP Kurs), API map call",
+     "url": "https://www.openstreetmap.org/way/27852583",
+     "date": "2026-12-09 (fetched)"
+    },
+    {
+     "source": "OpenStreetMap way 31009257 (Boxengasse an T13), API map call",
+     "url": "https://www.openstreetmap.org/way/31009257",
+     "date": "2026-12-09 (fetched)"
+    }
+   ],
+   "confidence": "medium"
+  },
+  {
+   "q": "Q3",
+   "place": "24h GP: second \"Start-Ziel\" node ~244 m before the GP S/F node (24h lap station)",
+   "lat": 50.33556,
+   "lon": 6.947709,
+   "s_osm": 25113,
+   "finding": "OSM has node 370477491 \"Start-Ziel\" at 24h s~25113 besides the raceway=start-finish node 3099078401 used as ORIGIN. Which line the 24h race times from was not established here: unknown. Relevant to ORIGIN refinement only if the 24h layout is meant to start at its own line.",
+   "evidence": [
+    {
+     "source": "OpenStreetMap node 370477491 (name=Start-Ziel)",
+     "url": "https://www.openstreetmap.org/node/370477491",
+     "date": "2026-12-09 (fetched)"
+    }
+   ],
+   "confidence": "low"
+  }
+ ]
+}

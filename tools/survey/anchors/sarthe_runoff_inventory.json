@@ -1,0 +1,2996 @@
+{
+ "about": "Le Mans (Circuit de la Sarthe, 24h layout) run-off inventory: the run-off beside the track as zones of bands with smooth boundaries, read by eye on the 2025 and 2022 lap strips, NDVI and LiDAR (tools/survey/sarthe_runoff_seed.py, hand table sarthe_runoff_hand.py). See runoff_inventory.py for the format. Public roads (D338, D140, D139): the race edge is the painted rive line; the paved shoulder outside it is paved run-off (paint null), then the verge to the armco.",
+ "zones": [
+  {
+   "id": "L0",
+   "side": "L",
+   "s0": 0.0,
+   "s1": 300.0,
+   "bands": [{"surface": "paved", "paint": null, "out": "wall"}],
+   "checked": "2025+2022 strips by eye; LiDAR object height",
+   "notes": "Pit straight, grandstand side: light concrete-coloured asphalt from the white line to the wall at ~4.3 m."
+  },
+  {
+   "id": "L300",
+   "side": "L",
+   "s0": 300.0,
+   "s1": 352.0,
+   "bands": [{"surface": "paved", "paint": null, "out": "wall"}],
+   "checked": "2025+2022 strips by eye; LiDAR object height",
+   "notes": "Start of the Dunlop curve: the wall turns away (4.5 -> 8 m); asphalt from the kerb to the wall."
+  },
+  {
+   "id": "L352",
+   "side": "L",
+   "s0": 352.0,
+   "s1": 390.0,
+   "bands": [
+    {"surface": "paved", "paint": null, "out": [[352.0, 3.12], [389.5, 3.12]]},
+    {"surface": "gravel", "paint": null, "out": "wall"}
+   ],
+   "checked": "2025+2022 strips by eye; LiDAR object height",
+   "notes": "2025: dark asphalt strip beyond the kerb (2022: green paint), then the Dunlop gravel trap."
+  },
+  {
+   "id": "L390",
+   "side": "L",
+   "s0": 390.0,
+   "s1": 722.0,
+   "bands": [
+    {
+     "surface": "paved",
+     "paint": "green",
+     "out": [
+      [390.0, 3.12], [405.5, 3.13], [410.5, 3.29], [415.5, 3.13], [451.5, 3.12], [457.0, 2.89], [465.5, 2.88],
+      [473.0, 3.12], [497.0, 3.13], [503.0, 3.37], [510.5, 3.13], [556.0, 3.13], [565.0, 3.37], [609.5, 3.37],
+      [625.0, 2.91], [630.0, 3.12], [643.5, 3.12], [651.5, 2.88], [656.5, 3.11], [671.0, 3.13], [676.5, 3.36],
+      [682.0, 3.13], [698.0, 3.11], [703.5, 2.88], [717.5, 2.88], [721.5, 3.07]
+     ]
+    },
+    {"surface": "gravel", "paint": null, "out": "wall"}
+   ],
+   "checked": "2025+2022 strips by eye; LiDAR object height",
+   "notes": "Dunlop curve: green strip beyond the long white/blue kerb, then the gravel trap to the tyre wall (30-70 m out). Both flights."
+  },
+  {
+   "id": "L722",
+   "side": "L",
+   "s0": 722.0,
+   "s1": 908.0,
+   "bands": [
+    {
+     "surface": "paved",
+     "paint": null,
+     "out": [
+      [722.0, 2.88], [759.0, 2.88], [768.0, 3.12], [776.0, 3.11], [782.0, 2.88], [789.0, 3.12], [795.0, 3.12],
+      [799.5, 2.96], [804.0, 3.12], [824.5, 3.12], [830.5, 2.89], [834.5, 2.88], [858.0, 2.88], [864.5, 3.12],
+      [887.0, 3.12], [894.5, 2.88], [907.5, 3.32]
+     ]
+    },
+    {"surface": "gravel", "paint": null, "out": "wall"}
+   ],
+   "checked": "2025+2022 strips by eye; LiDAR object height",
+   "notes": "2025: the green strip is resurfaced dark (2022: green), then the gravel trap."
+  },
+  {
+   "id": "L908",
+   "side": "L",
+   "s0": 908.0,
+   "s1": 1012.0,
+   "bands": [
+    {"surface": "paved", "paint": "green", "out": [[908.0, 3.37], [935.0, 3.37], [942.0, 3.13], [1011.5, 3.12]]},
+    {
+     "surface": "paved",
+     "paint": null,
+     "out": [
+      [908.0, 5.56], [910.0, 5.34], [911.5, 5.69], [913.0, 6.65], [916.5, 9.84], [918.0, 10.59], [919.5, 10.83],
+      [927.5, 11.12], [932.0, 11.11], [938.0, 10.88], [989.5, 10.88], [993.5, 10.89], [998.5, 11.12], [1011.5, 11.12]
+     ]
+    },
+    {"surface": "gravel", "paint": null, "out": "wall"}
+   ],
+   "checked": "2025+2022 strips by eye; LiDAR object height",
+   "notes": "Dunlop chicane entry, outside: green strip, a dark asphalt run-off (~10.9 m), the gravel trap."
+  },
+  {
+   "id": "L1012",
+   "side": "L",
+   "s0": 1012.0,
+   "s1": 1076.0,
+   "bands": [
+    {
+     "surface": "paved",
+     "paint": "green",
+     "out": [
+      [1012.0, 3.12], [1040.5, 3.14], [1045.5, 3.58], [1048.0, 3.62], [1050.0, 3.56], [1054.0, 3.16], [1060.5, 3.11],
+      [1065.0, 2.92], [1075.5, 3.34]
+     ]
+    },
+    {"surface": "paved", "paint": null, "out": "wall"}
+   ],
+   "checked": "2025+2022 strips by eye; LiDAR object height",
+   "notes": "Dunlop chicane exit: green strip then asphalt (junction with the Bugatti circuit) to the barrier; the Passerelle Goodyear at 1041-1047."
+  },
+  {
+   "id": "L1076",
+   "side": "L",
+   "s0": 1076.0,
+   "s1": 1095.0,
+   "bands": [
+    {
+     "surface": "paved",
+     "paint": null,
+     "out": [
+      [1076.0, 13.26], [1082.5, 12.33], [1083.5, 11.97], [1084.5, 11.05], [1085.0, 10.31], [1087.0, 6.4],
+      [1088.5, 4.28], [1089.5, 3.45], [1090.5, 2.92], [1092.0, 2.43], [1094.5, 1.87]
+     ]
+    },
+    {"surface": "grass", "paint": null, "out": "wall"}
+   ],
+   "checked": "2025+2022 strips by eye; LiDAR object height",
+   "notes": "End of the Bugatti junction asphalt (diagonal), then dry grass. At 1076-1084 the junction asphalt (to 13 m) runs on behind the tyre wall (10.3-11.5 m, barrier inventory)."
+  },
+  {
+   "id": "L1095",
+   "side": "L",
+   "s0": 1095.0,
+   "s1": 1228.0,
+   "bands": [{"surface": "grass", "paint": null, "out": "wall"}],
+   "checked": "2025+2022 strips by eye; LiDAR object height; NDVI",
+   "notes": "Dry grass (NDVI -0.05, July in both flights) from the white/blue kerb to the barrier at 12-15 m."
+  },
+  {
+   "id": "L1228",
+   "side": "L",
+   "s0": 1228.0,
+   "s1": 1246.0,
+   "bands": [
+    {"surface": "grass", "paint": null, "out": [[1228.0, 22.0], [1238.0, 14.0], [1245.5, 5.0]]},
+    {"surface": "gravel", "paint": null, "out": "wall"}
+   ],
+   "checked": "2025+2022 strips by eye; LiDAR object height",
+   "notes": "Grass giving way diagonally to the gravel trap (drawn by hand)."
+  },
+  {
+   "id": "L1246",
+   "side": "L",
+   "s0": 1246.0,
+   "s1": 1403.0,
+   "bands": [
+    {
+     "surface": "paved",
+     "paint": null,
+     "out": [
+      [1246.0, 5.13], [1252.0, 5.37], [1263.5, 5.37], [1270.5, 5.13], [1282.5, 5.11], [1288.5, 4.88], [1392.5, 4.88],
+      [1398.5, 5.08], [1402.5, 4.91]
+     ]
+    },
+    {"surface": "gravel", "paint": null, "out": "wall"}
+   ],
+   "checked": "2025+2022 strips by eye; LiDAR object height; NDVI",
+   "notes": "Asphalt strip (~4.8 m), then the gravel trap to the tyre wall 30-45 m out. The gravel ends square at ~1403."
+  },
+  {
+   "id": "L1403",
+   "side": "L",
+   "s0": 1403.0,
+   "s1": 1640.0,
+   "bands": [{"surface": "grass", "paint": null, "out": "wall"}],
+   "checked": "2025+2022 strips by eye; LiDAR object height; NDVI",
+   "notes": "Dry grass from the edge (NDVI -0.03..-0.06, not asphalt) to the barrier (beyond 30 m; 5-10 m from 1560 where the Bugatti circuit runs behind it)."
+  },
+  {
+   "id": "L1640",
+   "side": "L",
+   "s0": 1640.0,
+   "s1": 1912.0,
+   "bands": [{"surface": "grass", "paint": null, "out": "wall"}],
+   "checked": "2025+2022 strips by eye; LiDAR object height; NDVI",
+   "notes": "Esses to Tertre Rouge, left: dry grass (NDVI -0.06..-0.09) from the kerb to the armco at ~4.5 m (LiDAR 1.1 m); a service road runs behind it."
+  },
+  {
+   "id": "L1912",
+   "side": "L",
+   "s0": 1912.0,
+   "s1": 1918.0,
+   "bands": [
+    {"surface": "paved", "paint": "lightBlue", "out": [[1912.0, 4.35], [1915.0, 4.72], [1917.5, 4.86]]},
+    {"surface": "paved", "paint": null, "out": [[1912.0, 15.0], [1917.5, 15.0]]},
+    {"surface": "gravel", "paint": null, "out": "wall"}
+   ],
+   "checked": "2025+2022 strips by eye; LiDAR object height",
+   "notes": "Tertre Rouge outside: start of the light-blue band. The asphalt edge (15 m, drawn) lies behind the end of the armco coming in diagonally (11-12.5 m, barrier inventory)."
+  },
+  {
+   "id": "L1918",
+   "side": "L",
+   "s0": 1918.0,
+   "s1": 2040.0,
+   "bands": [
+    {
+     "surface": "paved",
+     "paint": "lightBlue",
+     "out": [
+      [1918.0, 4.88], [1925.5, 4.86], [1930.5, 4.64], [1938.0, 4.87], [1949.5, 4.63], [1981.5, 4.62], [1987.5, 4.39],
+      [1993.5, 4.62], [2033.5, 4.62], [2036.5, 4.49], [2039.5, 3.96]
+     ]
+    },
+    {
+     "surface": "paved",
+     "paint": null,
+     "out": [[1918.0, 7.38], [1932.5, 7.37], [1938.5, 7.13], [1944.0, 7.33], [1949.5, 7.13], [2039.5, 7.12]]
+    },
+    {
+     "surface": "paved",
+     "paint": "yellow",
+     "out": [
+      [1918.0, 8.87], [1921.0, 10.35], [1922.0, 10.54], [1923.5, 10.62], [1939.0, 10.62], [1945.5, 10.38],
+      [1967.0, 10.38], [1971.5, 10.5], [1976.5, 10.38], [2039.5, 10.38]
+     ]
+    },
+    {
+     "surface": "paved",
+     "paint": null,
+     "out": [
+      [1918.0, 17.62], [1921.5, 17.58], [1923.0, 17.4], [1924.5, 16.79], [1926.5, 15.4], [1927.5, 14.92],
+      [1928.5, 14.7], [1930.0, 14.63], [1946.5, 15.12], [1957.0, 15.12], [1961.5, 14.92], [1965.5, 15.04],
+      [1970.5, 14.88], [2011.5, 14.88], [2019.0, 15.11], [2025.0, 15.14], [2027.0, 15.36], [2028.0, 15.73],
+      [2030.5, 17.01], [2032.0, 17.35], [2035.5, 17.49], [2039.5, 17.18]
+     ]
+    },
+    {"surface": "gravel", "paint": null, "out": "wall"}
+   ],
+   "checked": "2025+2022 strips by eye; LiDAR object height",
+   "notes": "Tertre Rouge outside: white/blue kerb, light-blue band (dark blue outer edge), asphalt, yellow band, asphalt, then gravel to the barrier of the D338 from Le Mans. Both flights."
+  },
+  {
+   "id": "L2040",
+   "side": "L",
+   "s0": 2040.0,
+   "s1": 2240.0,
+   "bands": [{"surface": "paved", "paint": null, "out": "wall"}],
+   "checked": "2025+2022 strips by eye; LiDAR object height; raceday Q2 (Tertre Rouge mouth)",
+   "notes": "Tertre Rouge exit / mouth of the public D338 from Le Mans (guide A bridge 2132-2237). Race week: a continuous screened barrier along the circuit left edge to ~2200 (2025 onboard), so only the asphalt up to that barrier is run-off; the D338 branch beyond it (21-26 m out) is not. The out-of-season closure fence on the track surface (2090-2130) and the bridge deck over the Chemin aux Boeufs (2085-2102) are not modelled."
+  },
+  {
+   "id": "L2240",
+   "side": "L",
+   "s0": 2240.0,
+   "s1": 2390.0,
+   "bands": [{"surface": "paved", "paint": null, "out": "wall"}],
+   "checked": "2025+2022 strips by eye (canopy); barrier inventory armco line 0.8-1.2 m (rail line + LiDAR rail returns)",
+   "notes": "Public road under a row of trees: the canopy hides the shoulder in both flights (LiDAR top surface is the canopy). The armco stands only 0.8-1.2 m beyond the rive line (barrier inventory), as in the next zone (L2390: asphalt edge 1.4-1.6 m measured, armco 1.3-1.7 m), so the paved shoulder runs to the armco with no verge."
+  },
+  {
+   "id": "L2390",
+   "side": "L",
+   "s0": 2390.0,
+   "s1": 2865.0,
+   "bands": [
+    {
+     "surface": "paved",
+     "paint": null,
+     "out": [
+      [2390.0, 1.36], [2511.0, 2.96], [2562.0, 3.31], [2593.5, 3.23], [2653.0, 2.51], [2704.5, 2.2], [2783.5, 2.13],
+      [2864.5, 2.23]
+     ]
+    },
+    {"surface": "grass", "paint": null, "out": "wall"}
+   ],
+   "checked": "2025+2022 strips by eye; 2025 NDVI step; raceday Q1 (public-road cross-section)",
+   "notes": "Public road: paved shoulder outside the rive line (paved run-off, owner decision), measured on the 2025 NDVI step (asphalt -0.2, dry verge ~0), then the verge to the armco."
+  },
+  {
+   "id": "L2865",
+   "side": "L",
+   "s0": 2865.0,
+   "s1": 2888.0,
+   "bands": [{"surface": "paved", "paint": null, "out": "wall"}],
+   "checked": "2025+2022 strips by eye; raceday Q2 (mouths closed in race configuration)",
+   "notes": "Junction mouth, closed in race configuration (raceday Q2): its asphalt is run-off up to the removable barrier set in line with the armco; the side road beyond is not modelled. Side road."
+  },
+  {
+   "id": "L2888",
+   "side": "L",
+   "s0": 2888.0,
+   "s1": 3700.0,
+   "bands": [
+    {
+     "surface": "paved",
+     "paint": null,
+     "out": [
+      [2888.0, 2.25], [3015.5, 2.63], [3111.0, 3.16], [3196.5, 2.9], [3358.5, 2.75], [3426.0, 2.79], [3494.0, 3.08],
+      [3513.5, 2.93], [3551.0, 2.3], [3568.0, 2.23], [3581.0, 2.37], [3594.5, 2.69], [3667.0, 5.09], [3699.5, 5.7]
+     ]
+    },
+    {"surface": "grass", "paint": null, "out": "wall"}
+   ],
+   "checked": "2025+2022 strips by eye; 2025 NDVI step; raceday Q1 (public-road cross-section)",
+   "notes": "Public road: paved shoulder outside the rive line (paved run-off, owner decision), measured on the 2025 NDVI step (asphalt -0.2, dry verge ~0), then the verge to the armco. 3530-3690: 4-lane section, the rive line 1.2 m further out and the shoulder narrower; houses beside the road at 3540-3700."
+  },
+  {
+   "id": "L3700",
+   "side": "L",
+   "s0": 3700.0,
+   "s1": 3835.0,
+   "bands": [{"surface": "paved", "paint": null, "out": "wall"}],
+   "checked": "2025+2022 strips by eye; raceday Q2 (mouths closed in race configuration)",
+   "notes": "Junction mouth, closed in race configuration (raceday Q2): its asphalt is run-off up to the removable barrier set in line with the armco; the side road beyond is not modelled. Paved forecourt of the buildings beside the road (restaurant), to the fence."
+  },
+  {
+   "id": "L3835",
+   "side": "L",
+   "s0": 3835.0,
+   "s1": 3888.0,
+   "bands": [{"surface": "paved", "paint": null, "out": "wall"}],
+   "checked": "2025+2022 strips by eye; raceday Q2 (mouths closed in race configuration)",
+   "notes": "Junction mouth, closed in race configuration (raceday Q2): its asphalt is run-off up to the removable barrier set in line with the armco; the side road beyond is not modelled. Crossing road (planform bridge 3835-3888)."
+  },
+  {
+   "id": "L3888",
+   "side": "L",
+   "s0": 3888.0,
+   "s1": 4026.0,
+   "bands": [
+    {"surface": "paved", "paint": null, "out": [[3888.0, 2.5], [4025.5, 2.62]]},
+    {"surface": "grass", "paint": null, "out": "wall"}
+   ],
+   "checked": "2025+2022 strips by eye; 2025 NDVI step; raceday Q1 (public-road cross-section)",
+   "notes": "Public road: paved shoulder outside the rive line (paved run-off, owner decision), measured on the 2025 NDVI step (asphalt -0.2, dry verge ~0), then the verge to the armco."
+  },
+  {
+   "id": "L4026",
+   "side": "L",
+   "s0": 4026.0,
+   "s1": 4075.0,
+   "bands": [{"surface": "paved", "paint": null, "out": "wall"}],
+   "checked": "2025+2022 strips by eye; raceday Q2 (mouths closed in race configuration)",
+   "notes": "Junction mouth, closed in race configuration (raceday Q2): its asphalt is run-off up to the removable barrier set in line with the armco; the side road beyond is not modelled. The public D338 bypass of the Daytona chicane leaves here (planform bridge 4026-4070)."
+  },
+  {
+   "id": "L4075",
+   "side": "L",
+   "s0": 4075.0,
+   "s1": 4200.0,
+   "bands": [
+    {
+     "surface": "paved",
+     "paint": null,
+     "out": [
+      [4075.0, 10.77], [4081.0, 10.63], [4087.5, 10.87], [4104.5, 10.87], [4112.5, 10.41], [4118.0, 10.34],
+      [4130.0, 9.88], [4141.5, 9.89], [4147.0, 10.31], [4152.5, 9.88], [4184.5, 9.88], [4193.5, 10.17],
+      [4197.0, 10.54], [4199.5, 10.62]
+     ]
+    },
+    {
+     "surface": "gravel",
+     "paint": null,
+     "out": [
+      [4075.0, 18.0], [4080.0, 27.0], [4085.0, 35.4], [4090.0, 38.3], [4145.0, 37.9], [4150.0, 37.4], [4155.0, 36.6],
+      [4160.0, 34.5], [4170.0, 27.6], [4175.0, 24.4], [4180.0, 21.6], [4185.0, 18.4], [4190.0, 15.9], [4195.0, 12.4],
+      [4199.0, 10.71], [4199.5, 10.62]
+     ]
+    },
+    {"surface": "paved", "paint": null, "out": "wall"}
+   ],
+   "checked": "2025+2022 strips by eye; LiDAR object height (gravel edge from the char map)",
+   "notes": "Daytona chicane, left: asphalt run-off (~10.5 m, white markings), the gravel trap, then the bypass road (closed in race configuration) diagonally beyond it."
+  },
+  {
+   "id": "L4200",
+   "side": "L",
+   "s0": 4200.0,
+   "s1": 4270.0,
+   "bands": [{"surface": "paved", "paint": null, "out": "wall"}],
+   "checked": "2025+2022 strips by eye; raceday Q2 (mouths closed in race configuration)",
+   "notes": "Junction mouth, closed in race configuration (raceday Q2): its asphalt is run-off up to the removable barrier set in line with the armco; the side road beyond is not modelled. The bypass rejoins at the chicane exit (planform bridge 4216-4270; a trailer parked in 2025)."
+  },
+  {
+   "id": "L4270",
+   "side": "L",
+   "s0": 4270.0,
+   "s1": 4333.0,
+   "bands": [
+    {"surface": "paved", "paint": null, "out": [[4270.0, 4.47], [4313.5, 5.53], [4332.5, 5.87]]},
+    {"surface": "grass", "paint": null, "out": "wall"}
+   ],
+   "checked": "2025+2022 strips by eye; 2025 NDVI step; raceday Q1 (public-road cross-section)",
+   "notes": "Public road: paved shoulder outside the rive line (paved run-off, owner decision), measured on the 2025 NDVI step (asphalt -0.2, dry verge ~0), then the verge to the armco."
+  },
+  {
+   "id": "L4333",
+   "side": "L",
+   "s0": 4333.0,
+   "s1": 4418.0,
+   "bands": [{"surface": "paved", "paint": null, "out": "wall"}],
+   "checked": "2025+2022 strips by eye; raceday Q2 (mouths closed in race configuration)",
+   "notes": "Junction mouth, closed in race configuration (raceday Q2): its asphalt is run-off up to the removable barrier set in line with the armco; the side road beyond is not modelled. Merge after the Daytona chicane (planform bridge 4333-4418), hatched."
+  },
+  {
+   "id": "L4418",
+   "side": "L",
+   "s0": 4418.0,
+   "s1": 4525.0,
+   "bands": [
+    {
+     "surface": "paved",
+     "paint": null,
+     "out": [[4418.0, 5.47], [4451.5, 4.23], [4470.0, 3.83], [4489.5, 3.85], [4524.5, 4.37]]
+    },
+    {"surface": "grass", "paint": null, "out": "wall"}
+   ],
+   "checked": "2025+2022 strips by eye; 2025 NDVI step; raceday Q1 (public-road cross-section)",
+   "notes": "Public road: paved shoulder outside the rive line (paved run-off, owner decision), measured on the 2025 NDVI step (asphalt -0.2, dry verge ~0), then the verge to the armco."
+  },
+  {
+   "id": "L4525",
+   "side": "L",
+   "s0": 4525.0,
+   "s1": 4592.0,
+   "bands": [{"surface": "paved", "paint": null, "out": "wall"}],
+   "checked": "2025+2022 strips by eye; raceday Q2 (mouths closed in race configuration)",
+   "notes": "Junction mouth, closed in race configuration (raceday Q2): its asphalt is run-off up to the removable barrier set in line with the armco; the side road beyond is not modelled. D92 crossroads (in the ACO closure list)."
+  },
+  {
+   "id": "L4592",
+   "side": "L",
+   "s0": 4592.0,
+   "s1": 4746.0,
+   "bands": [
+    {
+     "surface": "paved",
+     "paint": null,
+     "out": [
+      [4592.0, 3.58], [4645.0, 2.83], [4690.0, 2.8], [4704.0, 2.99], [4716.5, 3.34], [4728.5, 3.87], [4745.5, 4.82]
+     ]
+    },
+    {"surface": "grass", "paint": null, "out": "wall"}
+   ],
+   "checked": "2025+2022 strips by eye; 2025 NDVI step; raceday Q1 (public-road cross-section)",
+   "notes": "Public road: paved shoulder outside the rive line (paved run-off, owner decision), measured on the 2025 NDVI step (asphalt -0.2, dry verge ~0), then the verge to the armco."
+  },
+  {
+   "id": "L4746",
+   "side": "L",
+   "s0": 4746.0,
+   "s1": 4818.0,
+   "bands": [{"surface": "paved", "paint": null, "out": "wall"}],
+   "checked": "2025+2022 strips by eye; raceday Q2 (mouths closed in race configuration)",
+   "notes": "Junction mouth, closed in race configuration (raceday Q2): its asphalt is run-off up to the removable barrier set in line with the armco; the side road beyond is not modelled. Side road (planform bridge 4746-4818)."
+  },
+  {
+   "id": "L4818",
+   "side": "L",
+   "s0": 4818.0,
+   "s1": 5410.0,
+   "bands": [
+    {
+     "surface": "paved",
+     "paint": null,
+     "out": [
+      [4818.0, 2.95], [4864.0, 3.06], [4998.5, 2.87], [5094.0, 3.19], [5211.0, 3.24], [5329.0, 3.65], [5409.5, 4.54]
+     ]
+    },
+    {"surface": "grass", "paint": null, "out": "wall"}
+   ],
+   "checked": "2025+2022 strips by eye; 2025 NDVI step; raceday Q1 (public-road cross-section)",
+   "notes": "Public road: paved shoulder outside the rive line (paved run-off, owner decision), measured on the 2025 NDVI step (asphalt -0.2, dry verge ~0), then the verge to the armco."
+  },
+  {
+   "id": "L5410",
+   "side": "L",
+   "s0": 5410.0,
+   "s1": 5432.0,
+   "bands": [{"surface": "paved", "paint": null, "out": "wall"}],
+   "checked": "2025+2022 strips by eye; raceday Q2 (mouths closed in race configuration)",
+   "notes": "Junction mouth, closed in race configuration (raceday Q2): its asphalt is run-off up to the removable barrier set in line with the armco; the side road beyond is not modelled. Side road / access."
+  },
+  {
+   "id": "L5432",
+   "side": "L",
+   "s0": 5432.0,
+   "s1": 6000.0,
+   "bands": [
+    {
+     "surface": "paved",
+     "paint": null,
+     "out": [
+      [5432.0, 3.86], [5469.5, 3.28], [5500.0, 3.09], [5597.5, 3.34], [5680.5, 3.17], [5771.0, 3.38], [5865.5, 2.99],
+      [5911.5, 2.95], [5932.0, 3.09], [5949.0, 3.41], [5999.5, 5.3]
+     ]
+    },
+    {"surface": "grass", "paint": null, "out": "wall"}
+   ],
+   "checked": "2025+2022 strips by eye; 2025 NDVI step; raceday Q1 (public-road cross-section)",
+   "notes": "Public road: paved shoulder outside the rive line (paved run-off, owner decision), measured on the 2025 NDVI step (asphalt -0.2, dry verge ~0), then the verge to the armco."
+  },
+  {
+   "id": "L6000",
+   "side": "L",
+   "s0": 6000.0,
+   "s1": 6145.0,
+   "bands": [
+    {
+     "surface": "paved",
+     "paint": null,
+     "out": [
+      [6000.0, 7.91], [6004.5, 9.34], [6006.0, 9.46], [6010.0, 9.39], [6011.5, 9.28], [6013.0, 8.99], [6018.0, 7.03],
+      [6023.0, 6.32], [6024.5, 6.37], [6027.5, 6.99], [6029.0, 7.04], [6033.0, 6.48], [6038.5, 6.17], [6052.5, 6.05],
+      [6058.5, 5.22], [6062.0, 5.04], [6063.5, 5.2], [6065.0, 5.55], [6068.5, 6.75], [6070.5, 7.67], [6074.0, 10.09],
+      [6075.0, 10.46], [6076.0, 10.58], [6082.0, 10.61], [6097.5, 10.13], [6105.0, 10.37], [6109.0, 10.34],
+      [6113.5, 10.13], [6120.5, 10.13], [6128.5, 10.37], [6144.5, 10.38]
+     ]
+    },
+    {"surface": "gravel", "paint": null, "out": "wall"}
+   ],
+   "checked": "2025+2022 strips by eye; LiDAR object height",
+   "notes": "Michelin chicane entry, left: asphalt run-off (~5-7.5 m), gravel trap to the tyre wall (15-30 m)."
+  },
+  {
+   "id": "L6145",
+   "side": "L",
+   "s0": 6145.0,
+   "s1": 6250.0,
+   "bands": [
+    {
+     "surface": "paved",
+     "paint": null,
+     "out": [
+      [6145.0, 10.02], [6149.5, 9.93], [6152.0, 10.1], [6154.5, 10.66], [6158.0, 11.95], [6159.5, 12.38],
+      [6161.5, 12.67], [6163.5, 12.67], [6165.5, 12.39], [6167.0, 11.97], [6169.0, 11.15], [6173.0, 9.11],
+      [6175.5, 8.03], [6179.0, 6.85], [6182.0, 6.21], [6184.5, 5.97], [6187.5, 5.92], [6196.0, 6.32], [6201.0, 6.36],
+      [6211.5, 5.99], [6213.5, 6.13], [6215.5, 6.43], [6220.5, 7.77], [6222.5, 8.14], [6224.5, 8.12], [6228.0, 7.61],
+      [6229.5, 7.73], [6230.5, 8.07], [6231.5, 8.62], [6235.5, 11.53], [6237.0, 12.22], [6238.5, 12.62],
+      [6240.5, 12.84], [6243.0, 12.91], [6249.5, 12.58]
+     ]
+    },
+    {"surface": "gravel", "paint": null, "out": "wall"}
+   ],
+   "checked": "2025+2022 strips by eye; LiDAR object height; 2022 edge (2025: sand spread over the asphalt)",
+   "notes": "Michelin chicane, left: asphalt run-off (~10 m), gravel trap to the barrier. In 2025 sand from the trap lies over the outer part of the asphalt in patches; the edge is taken from 2022, where it is clean."
+  },
+  {
+   "id": "L6250",
+   "side": "L",
+   "s0": 6250.0,
+   "s1": 6296.0,
+   "bands": [{"surface": "paved", "paint": null, "out": "wall"}],
+   "checked": "2025+2022 strips by eye; raceday Q2 (mouths closed in race configuration)",
+   "notes": "Junction mouth, closed in race configuration (raceday Q2): its asphalt is run-off up to the removable barrier set in line with the armco; the side road beyond is not modelled. Michelin chicane exit: junction on the left (planform: road section from 6280)."
+  },
+  {
+   "id": "L6296",
+   "side": "L",
+   "s0": 6296.0,
+   "s1": 6437.0,
+   "bands": [
+    {
+     "surface": "paved",
+     "paint": null,
+     "out": [[6296.0, 4.65], [6335.0, 4.2], [6358.5, 4.14], [6376.5, 4.29], [6415.5, 4.95], [6436.5, 5.17]]
+    },
+    {"surface": "grass", "paint": null, "out": "wall"}
+   ],
+   "checked": "2025+2022 strips by eye; 2025 NDVI step; raceday Q1 (public-road cross-section)",
+   "notes": "Public road: paved shoulder outside the rive line (paved run-off, owner decision), measured on the 2025 NDVI step (asphalt -0.2, dry verge ~0), then the verge to the armco."
+  },
+  {
+   "id": "L6437",
+   "side": "L",
+   "s0": 6437.0,
+   "s1": 6512.0,
+   "bands": [{"surface": "paved", "paint": null, "out": "wall"}],
+   "checked": "2025+2022 strips by eye; raceday Q2 (mouths closed in race configuration)",
+   "notes": "Junction mouth, closed in race configuration (raceday Q2): its asphalt is run-off up to the removable barrier set in line with the armco; the side road beyond is not modelled. Side road (planform bridge 6438-6512): in March 2025 already closed by an orange removable armco section in line with the permanent armco (raceday Q2), so set back ~3-4 m from the rive line."
+  },
+  {
+   "id": "L6512",
+   "side": "L",
+   "s0": 6512.0,
+   "s1": 7590.0,
+   "bands": [
+    {
+     "surface": "paved",
+     "paint": null,
+     "out": [
+      [6512.0, 3.0], [6577.0, 3.05], [6684.5, 3.45], [6858.0, 3.22], [6952.0, 3.35], [7048.0, 3.16], [7134.0, 3.26],
+      [7224.5, 3.63], [7320.0, 3.5], [7517.5, 3.95], [7544.0, 4.16], [7589.5, 4.79]
+     ]
+    },
+    {"surface": "grass", "paint": null, "out": "wall"}
+   ],
+   "checked": "2025+2022 strips by eye; 2025 NDVI step; raceday Q1 (public-road cross-section)",
+   "notes": "Public road: paved shoulder outside the rive line (paved run-off, owner decision), measured on the 2025 NDVI step (asphalt -0.2, dry verge ~0), then the verge to the armco."
+  },
+  {
+   "id": "L7590",
+   "side": "L",
+   "s0": 7590.0,
+   "s1": 7650.0,
+   "bands": [{"surface": "paved", "paint": null, "out": "wall"}],
+   "checked": "2025+2022 strips by eye; LiDAR object height; raceday Q2 (Mulsanne)",
+   "notes": "Mulsanne: the straight-on D338 stub to the Mulsanne roundabout is an escape road inside the closed area (raceday Q2): asphalt (the far carriageway beyond the hatched median) out to the armco on the stub's outer road edge (barrier inventory: e 5 at 7590, 8.6 at 7600, 25 at 7650; ortho rail line + Jan 2024 LiDAR rail returns under the pines). The old e=5 line ran through this asphalt and is gone."
+  },
+  {
+   "id": "L7650",
+   "side": "L",
+   "s0": 7650.0,
+   "s1": 7722.0,
+   "bands": [
+    {
+     "surface": "paved",
+     "paint": null,
+     "out": [[7650.0, 4.31], [7667.0, 2.95], [7683.0, 1.91], [7717.0, 1.88], [7719.0, 1.94], [7721.5, 2.22]]
+    },
+    {
+     "surface": "gravel",
+     "paint": null,
+     "out": [
+      [7650.0, 6.23], [7651.5, 6.62], [7654.5, 8.17], [7656.5, 8.95], [7668.5, 11.91], [7680.5, 14.19],
+      [7689.0, 15.43], [7692.0, 15.61], [7695.5, 15.4], [7703.0, 14.22], [7709.5, 13.41], [7711.0, 13.08],
+      [7713.0, 12.32], [7715.5, 10.95], [7721.5, 6.58]
+     ]
+    },
+    {"surface": "paved", "paint": null, "out": "wall"}
+   ],
+   "checked": "2025+2022 strips by eye; LiDAR object height; 2022 top-down crop; raceday Q2 (Mulsanne); barrier inventory",
+   "notes": "Mulsanne escape road: a gravel island (teardrop, 2-15.6 m) in the D338 stub between the circuit carriageway and the one to the Mulsanne roundabout, asphalt around it (2022 top-down crop, 2025 strips). The first barrier is the armco along the stub's outer road edge (barrier inventory: e 25 at 7650, 36.5 at 7687, 44 at 7701, ~51 at 7706, then the far-side line at ~50); the bands run to it. LiDAR (Jan 2024) has rail returns on that line to ~7664 and none on the open verge 7664-7706 (kept there as a race-week barrier, unconfirmed; race-week onboards: sand run-off straight ahead and on the left, armco across its far side)."
+  },
+  {
+   "id": "L7722",
+   "side": "L",
+   "s0": 7722.0,
+   "s1": 7736.0,
+   "bands": [{"surface": "paved", "paint": null, "out": "wall"}],
+   "checked": "2025+2022 strips by eye; LiDAR object height",
+   "notes": "Mulsanne: junction asphalt."
+  },
+  {
+   "id": "L7736",
+   "side": "L",
+   "s0": 7736.0,
+   "s1": 7747.0,
+   "bands": [
+    {
+     "surface": "paved",
+     "paint": null,
+     "out": [[7736.0, 10.0], [7739.0, 5.6], [7741.0, 3.1], [7743.0, 1.9], [7746.5, 1.0]]
+    },
+    {
+     "surface": "paved",
+     "paint": "green",
+     "out": [[7736.0, 10.5], [7737.0, 12.1], [7739.0, 13.1], [7741.0, 11.9], [7743.0, 7.6], [7746.5, 1.2]]
+    },
+    {"surface": "paved", "paint": null, "out": "wall"}
+   ],
+   "checked": "2025+2022 strips by eye; LiDAR object height (char map)",
+   "notes": "Mulsanne: a green-painted triangle in the junction asphalt (both flights)."
+  },
+  {
+   "id": "L7747",
+   "side": "L",
+   "s0": 7747.0,
+   "s1": 7812.0,
+   "bands": [
+    {
+     "surface": "paved",
+     "paint": null,
+     "out": [
+      [7747.0, 36.0], [7750.0, 34.4], [7755.0, 17.6], [7760.0, 8.1], [7765.0, 3.9], [7770.0, 3.1], [7775.0, 2.0],
+      [7785.0, 1.5], [7811.5, 1.0]
+     ]
+    },
+    {
+     "surface": "gravel",
+     "paint": null,
+     "out": [
+      [7747.0, 40.0], [7755.0, 47.4], [7760.0, 49.4], [7765.0, 48.4], [7770.0, 45.6], [7775.0, 40.9], [7785.0, 32.4],
+      [7790.0, 28.4], [7795.0, 25.4], [7800.0, 20.6], [7805.0, 16.4], [7811.5, 12.0]
+     ]
+    },
+    {"surface": "paved", "paint": null, "out": "wall"}
+   ],
+   "checked": "2025+2022 strips by eye; LiDAR object height (char map; LiDAR barrier line)",
+   "notes": "Mulsanne outside: the gravel trap (light, neutral gravel in 2025), junction asphalt below its diagonal lower edge, the road south (planform bridge 7739-7797, closed in race configuration) beyond it."
+  },
+  {
+   "id": "L7812",
+   "side": "L",
+   "s0": 7812.0,
+   "s1": 7848.0,
+   "bands": [{"surface": "paved", "paint": null, "out": "wall"}],
+   "checked": "2025+2022 strips by eye; LiDAR object height",
+   "notes": "Mulsanne exit: asphalt to the barrier at ~5 m."
+  },
+  {
+   "id": "L7848",
+   "side": "L",
+   "s0": 7848.0,
+   "s1": 7882.0,
+   "bands": [{"surface": "paved", "paint": null, "out": "wall"}],
+   "checked": "2025+2022 strips by eye; raceday Q2 (mouths closed in race configuration)",
+   "notes": "Junction mouth, closed in race configuration (raceday Q2): its asphalt is run-off up to the removable barrier set in line with the armco; the side road beyond is not modelled. Junction at the Mulsanne exit (D140)."
+  },
+  {
+   "id": "L7882",
+   "side": "L",
+   "s0": 7882.0,
+   "s1": 7945.0,
+   "bands": [
+    {"surface": "paved", "paint": null, "out": [[7882.0, 2.53], [7944.5, 2.28]]},
+    {"surface": "grass", "paint": null, "out": "wall"}
+   ],
+   "checked": "2025+2022 strips by eye; 2025 NDVI step; raceday Q1 (public-road cross-section)",
+   "notes": "Public road: paved shoulder outside the rive line (paved run-off, owner decision), measured on the 2025 NDVI step (asphalt -0.2, dry verge ~0), then the verge to the armco. D140 start: the armco runs at ~5 m and closes in towards the edge."
+  },
+  {
+   "id": "L7945",
+   "side": "L",
+   "s0": 7945.0,
+   "s1": 8218.0,
+   "bands": [{"surface": "paved", "paint": null, "out": "wall"}],
+   "checked": "2025+2022 strips by eye; LiDAR object height; raceday Q1",
+   "notes": "D140 after Mulsanne: the armco stands right at the rive line (~0.3-0.5 m, LiDAR and its shadow in both flights), so there is no run-off; a dry sandy area with catch-fence posts lies behind it."
+  },
+  {
+   "id": "L8218",
+   "side": "L",
+   "s0": 8218.0,
+   "s1": 8880.0,
+   "bands": [
+    {
+     "surface": "paved",
+     "paint": null,
+     "out": [[8218.0, 3.03], [8268.5, 2.85], [8359.5, 2.83], [8458.0, 3.04], [8657.0, 3.12], [8879.5, 2.9]]
+    },
+    {"surface": "grass", "paint": null, "out": "wall"}
+   ],
+   "checked": "2025+2022 strips by eye; 2025 NDVI step; raceday Q1 (public-road cross-section); LiDAR HD 2024 ground intensity step (agrees, +-0.4 m)",
+   "notes": "Public road: paved shoulder outside the rive line (paved run-off, owner decision), measured on the 2025 NDVI step (asphalt -0.2, dry verge ~0), then the verge to the armco. D140 (Route du Golf), pine forest: paved shoulder ~2.1-3.1 m beyond the rive line (bluish asphalt, both flights; ends in a straight edge in the LiDAR intensity), then a sandy, needle-covered verge under the pines to the armco. Unpaved forest tracks leave at ~8545, 9145 and 9365 (closed by the armco; not modelled as mouths)."
+  },
+  {
+   "id": "L8880",
+   "side": "L",
+   "s0": 8880.0,
+   "s1": 9040.0,
+   "bands": [
+    {
+     "surface": "paved",
+     "paint": null,
+     "out": [[8880.0, 2.9], [8911.5, 2.56], [8940.0, 2.45], [9000.0, 2.55], [9039.5, 2.76]]
+    },
+    {"surface": "grass", "paint": null, "out": "wall"}
+   ],
+   "checked": "2025+2022 strips by eye; 2025 NDVI step; raceday Q1 (public-road cross-section); LiDAR HD 2024 ground intensity step (dense canopy; fixed)",
+   "notes": "Public road: paved shoulder outside the rive line (paved run-off, owner decision), measured on the 2025 NDVI step (asphalt -0.2, dry verge ~0), then the verge to the armco. D140 (Route du Golf), pine forest: paved shoulder ~2.1-3.1 m beyond the rive line (bluish asphalt, both flights; ends in a straight edge in the LiDAR intensity), then a sandy, needle-covered verge under the pines to the armco. Unpaved forest tracks leave at ~8545, 9145 and 9365 (closed by the armco; not modelled as mouths). Dense canopy: edge from the LiDAR ground intensity step (2025 shadowed, NDVI step overshoots onto the sand strip)."
+  },
+  {
+   "id": "L9040",
+   "side": "L",
+   "s0": 9040.0,
+   "s1": 9170.0,
+   "bands": [
+    {"surface": "paved", "paint": null, "out": [[9040.0, 2.75], [9169.5, 3.11]]},
+    {"surface": "grass", "paint": null, "out": "wall"}
+   ],
+   "checked": "2025+2022 strips by eye; 2025 NDVI step; raceday Q1 (public-road cross-section); LiDAR HD 2024 ground intensity step (agrees, +-0.3 m)",
+   "notes": "Public road: paved shoulder outside the rive line (paved run-off, owner decision), measured on the 2025 NDVI step (asphalt -0.2, dry verge ~0), then the verge to the armco. D140 (Route du Golf), pine forest: paved shoulder ~2.1-3.1 m beyond the rive line (bluish asphalt, both flights; ends in a straight edge in the LiDAR intensity), then a sandy, needle-covered verge under the pines to the armco. Unpaved forest tracks leave at ~8545, 9145 and 9365 (closed by the armco; not modelled as mouths)."
+  },
+  {
+   "id": "L9170",
+   "side": "L",
+   "s0": 9170.0,
+   "s1": 9350.0,
+   "bands": [
+    {
+     "surface": "paved",
+     "paint": null,
+     "out": [
+      [9170.0, 3.02], [9185.0, 2.55], [9200.0, 2.45], [9240.0, 2.25], [9260.0, 2.4], [9280.0, 2.35], [9320.0, 2.1],
+      [9335.0, 2.4], [9349.5, 2.88]
+     ]
+    },
+    {"surface": "grass", "paint": null, "out": "wall"}
+   ],
+   "checked": "2025+2022 strips by eye; 2025 NDVI step; raceday Q1 (public-road cross-section); LiDAR HD 2024 ground intensity step (dense canopy; fixed); 2022 canopy gaps at 9265-9305",
+   "notes": "Public road: paved shoulder outside the rive line (paved run-off, owner decision), measured on the 2025 NDVI step (asphalt -0.2, dry verge ~0), then the verge to the armco. D140 (Route du Golf), pine forest: paved shoulder ~2.1-3.1 m beyond the rive line (bluish asphalt, both flights; ends in a straight edge in the LiDAR intensity), then a sandy, needle-covered verge under the pines to the armco. Unpaved forest tracks leave at ~8545, 9145 and 9365 (closed by the armco; not modelled as mouths). Dense canopy: edge from the LiDAR ground intensity step (2025 shadowed, NDVI step overshoots onto the sand strip). Raceday Q1 (0.5-1 m, one forward camera at 9200-9400) is not supported: the asphalt-like ground (intensity ~175, flat, same as the right shoulder) is >= 2.0 m wide at every station, narrowest (~2.1 m) at 9300-9330."
+  },
+  {
+   "id": "L9350",
+   "side": "L",
+   "s0": 9350.0,
+   "s1": 9600.0,
+   "bands": [
+    {"surface": "paved", "paint": null, "out": [[9350.0, 2.88], [9494.5, 2.74], [9599.5, 2.87]]},
+    {"surface": "grass", "paint": null, "out": "wall"}
+   ],
+   "checked": "2025+2022 strips by eye; 2025 NDVI step; raceday Q1 (public-road cross-section); LiDAR HD 2024 ground intensity step (resolved 9350-9440 and 9560-9600, +-0.3 m)",
+   "notes": "Public road: paved shoulder outside the rive line (paved run-off, owner decision), measured on the 2025 NDVI step (asphalt -0.2, dry verge ~0), then the verge to the armco. D140 (Route du Golf), pine forest: paved shoulder ~2.1-3.1 m beyond the rive line (bluish asphalt, both flights; ends in a straight edge in the LiDAR intensity), then a sandy, needle-covered verge under the pines to the armco. Unpaved forest tracks leave at ~8545, 9145 and 9365 (closed by the armco; not modelled as mouths). 9440-9560 is under dense pine canopy with a weak LiDAR intensity step (verge ~230-330 against shoulder ~200-270, no consistent edge): unresolved, the photo value stays."
+  },
+  {
+   "id": "L9600",
+   "side": "L",
+   "s0": 9600.0,
+   "s1": 9657.0,
+   "bands": [
+    {
+     "surface": "paved",
+     "paint": null,
+     "out": [[9600.0, 2.78], [9611.5, 2.63], [9637.5, 2.64], [9649.5, 2.83], [9656.5, 2.72]]
+    },
+    {"surface": "grass", "paint": null, "out": "wall"}
+   ],
+   "checked": "2025+2022 strips by eye; LiDAR object height; NDVI",
+   "notes": "Indianapolis approach, outside: asphalt to ~2.7 m, then a dry verge (NDVI -0.06..-0.1) to the armco and catch fence, which swing out from ~5 m to ~10 m."
+  },
+  {
+   "id": "L9657",
+   "side": "L",
+   "s0": 9657.0,
+   "s1": 9663.0,
+   "bands": [
+    {"surface": "paved", "paint": null, "out": [[9657.0, 1.9], [9662.5, 1.9]]},
+    {"surface": "paved", "paint": "lightBlue", "out": [[9657.0, 5.4], [9662.5, 5.4]]},
+    {"surface": "paved", "paint": "blue", "out": [[9657.0, 6.0], [9660.0, 7.9], [9662.5, 8.4]]},
+    {"surface": "gravel", "paint": null, "out": "wall"}
+   ],
+   "checked": "2025+2022 strips by eye; LiDAR object height (char runs)",
+   "notes": "Indianapolis: start of the painted run-off (straight edge across, both flights)."
+  },
+  {
+   "id": "L9663",
+   "side": "L",
+   "s0": 9663.0,
+   "s1": 9819.0,
+   "bands": [
+    {"surface": "paved", "paint": null, "out": [[9663.0, 1.88], [9818.5, 1.88]]},
+    {
+     "surface": "paved",
+     "paint": "lightBlue",
+     "out": [
+      [9663.0, 5.62], [9704.0, 5.62], [9711.5, 5.38], [9731.0, 5.38], [9737.0, 5.62], [9745.0, 5.38], [9752.5, 5.39],
+      [9759.0, 5.62], [9814.5, 5.62], [9818.5, 5.48]
+     ]
+    },
+    {
+     "surface": "paved",
+     "paint": "blue",
+     "out": [
+      [9663.0, 8.62], [9685.0, 8.62], [9690.5, 8.39], [9694.5, 8.38], [9764.5, 8.38], [9771.5, 8.62], [9812.5, 8.62],
+      [9818.5, 8.41]
+     ]
+    },
+    {
+     "surface": "paved",
+     "paint": "yellow",
+     "out": [
+      [9663.0, 11.48], [9666.5, 11.62], [9687.5, 11.62], [9695.5, 11.38], [9765.5, 11.38], [9773.0, 11.62],
+      [9810.0, 11.62], [9818.5, 11.38]
+     ]
+    },
+    {"surface": "gravel", "paint": null, "out": "wall"}
+   ],
+   "checked": "2025+2022 strips by eye; LiDAR object height (char runs of both flights)",
+   "notes": "Indianapolis, outside of the right kink: light-blue painted run-off (~1.75-5.4 m), a mid-blue band (to ~8.4 m), a pale-yellow band (~8.6-11.5 m), then the gravel trap to the barrier. 2022 has the same light-blue and yellow bands, but the outer part of the blue band (~6.2-8.4 m) is plain asphalt there (the mid-blue was painted after 2022); the light/mid blue split is taken from 2025."
+  },
+  {
+   "id": "L9819",
+   "side": "L",
+   "s0": 9819.0,
+   "s1": 9825.0,
+   "bands": [
+    {"surface": "paved", "paint": null, "out": [[9819.0, 1.7], [9824.5, 1.7]]},
+    {"surface": "paved", "paint": "lightBlue", "out": [[9819.0, 5.4], [9822.5, 4.6], [9824.5, 1.7]]},
+    {"surface": "paved", "paint": "blue", "out": [[9819.0, 8.3], [9821.0, 7.7], [9822.5, 4.6], [9824.5, 1.7]]},
+    {"surface": "paved", "paint": null, "out": "wall"}
+   ],
+   "checked": "2025+2022 strips by eye; LiDAR object height (char runs)",
+   "notes": "Indianapolis: the painted run-off ends on a diagonal at the service road crossing (asphalt)."
+  },
+  {
+   "id": "L9825",
+   "side": "L",
+   "s0": 9825.0,
+   "s1": 9967.0,
+   "bands": [
+    {
+     "surface": "paved",
+     "paint": null,
+     "out": [
+      [9825.0, 2.63], [9831.0, 2.68], [9839.5, 2.97], [9849.0, 2.96], [9859.5, 3.23], [9888.5, 2.96], [9899.5, 3.11],
+      [9915.0, 3.12], [9932.0, 2.88], [9966.5, 2.88]
+     ]
+    },
+    {"surface": "grass", "paint": null, "out": "wall"}
+   ],
+   "checked": "2025+2022 strips by eye; LiDAR object height; NDVI",
+   "notes": "Indianapolis left-hander, inside: asphalt to ~2.8 m, then dry grass (NDVI ~0) to the armco at ~5-7 m."
+  },
+  {
+   "id": "L9967",
+   "side": "L",
+   "s0": 9967.0,
+   "s1": 10020.0,
+   "bands": [{"surface": "paved", "paint": null, "out": "wall"}],
+   "checked": "2025+2022 strips by eye; raceday Q2 (mouths closed in race configuration)",
+   "notes": "Junction mouth, closed in race configuration (raceday Q2): its asphalt is run-off up to the removable barrier set in line with the armco; the side road beyond is not modelled. Crossing of the D140 side road between Indianapolis and Arnage (planform bridge 9967-10020); stop lines across the mouth in both flights."
+  },
+  {
+   "id": "L10020",
+   "side": "L",
+   "s0": 10020.0,
+   "s1": 10135.0,
+   "bands": [
+    {
+     "surface": "paved",
+     "paint": null,
+     "out": [[10020.0, 2.5], [10026.5, 2.66], [10082.0, 2.65], [10093.5, 2.82], [10120.0, 2.63], [10134.5, 2.86]]
+    },
+    {"surface": "grass", "paint": null, "out": "wall"}
+   ],
+   "checked": "2025+2022 strips by eye; LiDAR object height; NDVI; 2022 top-down crop",
+   "notes": "Link road to Arnage (circuit-only road): asphalt to ~2.75 m, then a dry verge to the armco at ~5 m."
+  },
+  {
+   "id": "L10135",
+   "side": "L",
+   "s0": 10135.0,
+   "s1": 10172.0,
+   "bands": [{"surface": "paved", "paint": null, "out": "wall"}],
+   "checked": "2025+2022 strips by eye; LiDAR object height; 2022 top-down crop; raceday Q2 (Arnage)",
+   "notes": "Arnage, outside: the asphalt of the old crossroads and the straight-on escape road towards the roundabout (no public mouth since 2016, raceday Q2), run-off up to the race barrier."
+  },
+  {
+   "id": "L10172",
+   "side": "L",
+   "s0": 10172.0,
+   "s1": 10210.0,
+   "bands": [
+    {
+     "surface": "paved",
+     "paint": null,
+     "out": [
+      [10172.0, 10.3], [10184.0, 9.73], [10197.0, 9.43], [10200.0, 9.69], [10204.0, 10.74], [10205.5, 10.9],
+      [10206.5, 10.76], [10207.5, 10.38], [10209.5, 9.09]
+     ]
+    },
+    {"surface": "gravel", "paint": null, "out": "wall"}
+   ],
+   "checked": "2025+2022 strips by eye; LiDAR object height; 2022 top-down crop; raceday Q2 (Arnage: sand run-off)",
+   "notes": "Arnage exit, outside: asphalt (old junction) to the sand trap, the sand to the armco."
+  },
+  {
+   "id": "L10210",
+   "side": "L",
+   "s0": 10210.0,
+   "s1": 10672.0,
+   "bands": [
+    {
+     "surface": "paved",
+     "paint": null,
+     "out": [[10210.0, 2.06], [10255.5, 2.43], [10318.5, 2.6], [10588.0, 2.5], [10671.5, 2.76]]
+    },
+    {"surface": "grass", "paint": null, "out": "wall"}
+   ],
+   "checked": "2025+2022 strips by eye; 2025 NDVI step; raceday Q1 (public-road cross-section)",
+   "notes": "Public road: paved shoulder outside the rive line (paved run-off, owner decision), measured on the 2025 NDVI step (asphalt -0.2, dry verge ~0), then the verge to the armco. D139, left: asphalt to ~2.5 m (2025 NDVI step and both flights; raceday Q1 at 10900: ~2.5 m shoulder), then grass to the armco at ~4-5 m."
+  },
+  {
+   "id": "L10672",
+   "side": "L",
+   "s0": 10672.0,
+   "s1": 10692.0,
+   "bands": [{"surface": "paved", "paint": null, "out": "wall"}],
+   "checked": "2025+2022 strips by eye; raceday Q2 (mouths closed in race configuration); 2022 top-down crop",
+   "notes": "Junction mouth, closed in race configuration (raceday Q2): its asphalt is run-off up to the removable barrier set in line with the armco; the side road beyond is not modelled. Side road to the south-west."
+  },
+  {
+   "id": "L10692",
+   "side": "L",
+   "s0": 10692.0,
+   "s1": 10805.0,
+   "bands": [
+    {"surface": "paved", "paint": null, "out": [[10692.0, 2.41], [10804.5, 2.72]]},
+    {"surface": "grass", "paint": null, "out": "wall"}
+   ],
+   "checked": "2025+2022 strips by eye; 2025 NDVI step; raceday Q1 (public-road cross-section)",
+   "notes": "Public road: paved shoulder outside the rive line (paved run-off, owner decision), measured on the 2025 NDVI step (asphalt -0.2, dry verge ~0), then the verge to the armco."
+  },
+  {
+   "id": "L10805",
+   "side": "L",
+   "s0": 10805.0,
+   "s1": 10815.0,
+   "bands": [{"surface": "paved", "paint": null, "out": "wall"}],
+   "checked": "2025+2022 strips by eye; raceday Q2 (mouths closed in race configuration); 2022 top-down crop",
+   "notes": "Junction mouth, closed in race configuration (raceday Q2): its asphalt is run-off up to the removable barrier set in line with the armco; the side road beyond is not modelled. Narrow lane to the fields (gap in the armco)."
+  },
+  {
+   "id": "L10815",
+   "side": "L",
+   "s0": 10815.0,
+   "s1": 11102.0,
+   "bands": [
+    {"surface": "paved", "paint": null, "out": [[10815.0, 2.84], [10949.5, 2.63], [11101.5, 2.74]]},
+    {"surface": "grass", "paint": null, "out": "wall"}
+   ],
+   "checked": "2025+2022 strips by eye; 2025 NDVI step; raceday Q1 (public-road cross-section)",
+   "notes": "Public road: paved shoulder outside the rive line (paved run-off, owner decision), measured on the 2025 NDVI step (asphalt -0.2, dry verge ~0), then the verge to the armco."
+  },
+  {
+   "id": "L11102",
+   "side": "L",
+   "s0": 11102.0,
+   "s1": 11120.0,
+   "bands": [{"surface": "paved", "paint": null, "out": "wall"}],
+   "checked": "2025+2022 strips by eye; raceday Q2 (mouths closed in race configuration); 2022 top-down crop",
+   "notes": "Junction mouth, closed in race configuration (raceday Q2): its asphalt is run-off up to the removable barrier set in line with the armco; the side road beyond is not modelled. Side road to the west (planform mouth candidate 11105-11113)."
+  },
+  {
+   "id": "L11120",
+   "side": "L",
+   "s0": 11120.0,
+   "s1": 11468.0,
+   "bands": [
+    {
+     "surface": "paved",
+     "paint": null,
+     "out": [[11120.0, 2.82], [11201.0, 2.63], [11410.5, 2.6], [11467.5, 2.24]]
+    },
+    {"surface": "grass", "paint": null, "out": "wall"}
+   ],
+   "checked": "2025+2022 strips by eye; 2025 NDVI step; raceday Q1 (public-road cross-section)",
+   "notes": "Public road: paved shoulder outside the rive line (paved run-off, owner decision), measured on the 2025 NDVI step (asphalt -0.2, dry verge ~0), then the verge to the armco."
+  },
+  {
+   "id": "L11468",
+   "side": "L",
+   "s0": 11468.0,
+   "s1": 11518.0,
+   "bands": [{"surface": "paved", "paint": null, "out": "wall"}],
+   "checked": "2025+2022 strips by eye; LiDAR object height; 2022 top-down crop",
+   "notes": "Virage du Raccordement: the D139 continues straight on to the left (public road, closed in race configuration); its asphalt is run-off up to the race-day barrier, whose line is not known."
+  },
+  {
+   "id": "L11518",
+   "side": "L",
+   "s0": 11518.0,
+   "s1": 11548.0,
+   "bands": [
+    {
+     "surface": "paved",
+     "paint": "lightBlue",
+     "out": [[11518.0, 1.62], [11526.5, 1.61], [11532.0, 1.38], [11547.5, 1.38]]
+    },
+    {"surface": "paved", "paint": null, "out": "wall"}
+   ],
+   "checked": "2025+2022 strips by eye; LiDAR object height; 2022 top-down crop",
+   "notes": "Porsche curves entry: light-blue strip (~1.6 m), then the gore asphalt of the D139 fork."
+  },
+  {
+   "id": "L11548",
+   "side": "L",
+   "s0": 11548.0,
+   "s1": 11690.0,
+   "bands": [
+    {
+     "surface": "paved",
+     "paint": "lightBlue",
+     "out": [
+      [11548.0, 1.38], [11653.5, 1.38], [11659.5, 1.58], [11665.0, 1.38], [11672.0, 1.62], [11679.5, 1.61],
+      [11684.0, 1.39], [11689.5, 1.38]
+     ]
+    },
+    {
+     "surface": "paved",
+     "paint": null,
+     "out": [
+      [11548.0, 18.07], [11549.5, 17.43], [11553.5, 15.23], [11556.0, 14.05], [11563.0, 11.28], [11569.5, 9.04],
+      [11576.0, 7.18], [11582.0, 5.86], [11585.5, 5.31], [11592.5, 4.55], [11597.0, 4.2], [11606.5, 3.88],
+      [11616.0, 4.11], [11626.5, 4.12], [11634.5, 3.89], [11645.5, 3.85], [11652.0, 3.63], [11689.5, 3.63]
+     ]
+    },
+    {"surface": "gravel", "paint": null, "out": "wall"}
+   ],
+   "checked": "2025+2022 strips by eye; LiDAR object height (gravel edge: char runs of both flights, then the luminance step)",
+   "notes": "Porsche curves, first right-hander, outside: light-blue strip (~1.6 m, both flights), asphalt run-off narrowing from ~19 m to ~3.9 m, then the large gravel trap to the tyre wall."
+  },
+  {
+   "id": "L11690",
+   "side": "L",
+   "s0": 11690.0,
+   "s1": 11752.0,
+   "bands": [
+    {
+     "surface": "grass",
+     "paint": null,
+     "out": [
+      [11690.0, 3.63], [11693.5, 3.67], [11700.0, 3.99], [11708.5, 4.54], [11719.5, 5.52], [11727.5, 5.84],
+      [11734.0, 5.8], [11743.5, 5.17], [11751.5, 5.37]
+     ]
+    },
+    {"surface": "gravel", "paint": null, "out": "wall"}
+   ],
+   "checked": "2025+2022 strips by eye; LiDAR object height; NDVI (-0.03)",
+   "notes": "End of the light-blue strip: a dry grass strip (brown in both flights, NDVI -0.03) to the tip of the gravel trap."
+  },
+  {
+   "id": "L11752",
+   "side": "L",
+   "s0": 11752.0,
+   "s1": 11825.0,
+   "bands": [
+    {
+     "surface": "grass",
+     "paint": null,
+     "out": [
+      [11752.0, 6.13], [11787.0, 6.13], [11796.5, 6.35], [11804.5, 6.37], [11810.0, 6.31], [11817.5, 5.94],
+      [11824.5, 6.07]
+     ]
+    },
+    {"surface": "paved", "paint": null, "out": "wall"}
+   ],
+   "checked": "2025+2022 strips by eye; LiDAR object height; NDVI; 2022 top-down crop",
+   "notes": "Porsche curves: kerb, dry grass to ~5.9 m, then the service road asphalt (closed) to the barrier at ~9.5 m."
+  },
+  {
+   "id": "L11825",
+   "side": "L",
+   "s0": 11825.0,
+   "s1": 11960.0,
+   "bands": [{"surface": "grass", "paint": null, "out": "wall"}],
+   "checked": "2025+2022 strips by eye; LiDAR object height; NDVI (-0.06)",
+   "notes": "Porsche curves towards the road bridge (~11900-11915): dry grass from the kerb to the armco at ~4.5 m; a footbridge/gantry over the track at ~11850."
+  },
+  {
+   "id": "L11960",
+   "side": "L",
+   "s0": 11960.0,
+   "s1": 12064.0,
+   "bands": [{"surface": "grass", "paint": null, "out": "wall"}],
+   "checked": "2025+2022 strips by eye; LiDAR object height; NDVI (-0.07); LiDAR HD 2024 intensity (not asphalt)",
+   "notes": "Porsche curves, inside of the left-hander: dry, brownish verge from the kerb to the armco at ~5 m."
+  },
+  {
+   "id": "L12064",
+   "side": "L",
+   "s0": 12064.0,
+   "s1": 12118.0,
+   "bands": [{"surface": "paved", "paint": null, "out": "wall"}],
+   "checked": "2025+2022 strips by eye; LiDAR object height; LiDAR HD 2024 intensity (asphalt)",
+   "notes": "Asphalt from the kerb to the armco at ~4.5-5 m."
+  },
+  {
+   "id": "L12118",
+   "side": "L",
+   "s0": 12118.0,
+   "s1": 12130.0,
+   "bands": [
+    {
+     "surface": "paved",
+     "paint": "lightBlue",
+     "out": [[12118.0, 0.3], [12121.0, 2.6], [12124.0, 3.35], [12129.5, 3.35]]
+    },
+    {
+     "surface": "paved",
+     "paint": "blue",
+     "out": [[12118.0, 0.3], [12121.0, 2.6], [12124.0, 4.4], [12129.5, 4.4]]
+    },
+    {"surface": "paved", "paint": null, "out": "wall"}
+   ],
+   "checked": "2025+2022 strips by eye; LiDAR object height (char runs of both flights)",
+   "notes": "Start of the painted run-off (straight edge across)."
+  },
+  {
+   "id": "L12130",
+   "side": "L",
+   "s0": 12130.0,
+   "s1": 12198.0,
+   "bands": [
+    {
+     "surface": "paved",
+     "paint": "lightBlue",
+     "out": [
+      [12130.0, 3.63], [12164.5, 3.62], [12170.5, 3.39], [12175.5, 3.61], [12181.0, 3.62], [12189.5, 3.38],
+      [12197.5, 3.62]
+     ]
+    },
+    {"surface": "paved", "paint": "blue", "out": [[12130.0, 4.41], [12135.5, 4.62], [12197.5, 4.62]]},
+    {"surface": "gravel", "paint": null, "out": "wall"}
+   ],
+   "checked": "2025+2022 strips by eye; LiDAR object height (char runs of both flights); LiDAR HD 2024 intensity",
+   "notes": "Porsche curves, right-hander, outside: light-blue painted run-off (~0.3-3.35 m), a ~1 m darker blue band, then the gravel trap. Same in both flights."
+  },
+  {
+   "id": "L12198",
+   "side": "L",
+   "s0": 12198.0,
+   "s1": 12218.0,
+   "bands": [
+    {
+     "surface": "paved",
+     "paint": "lightBlue",
+     "out": [[12198.0, 3.63], [12207.5, 3.62], [12212.5, 3.39], [12217.5, 3.37]]
+    },
+    {"surface": "paved", "paint": "blue", "out": [[12198.0, 4.12], [12205.0, 4.14], [12217.5, 4.61]]},
+    {"surface": "paved", "paint": null, "out": [[12198.0, 5.4], [12205.0, 6.2], [12217.5, 6.4]]},
+    {
+     "surface": "paved",
+     "paint": "yellow",
+     "out": [[12198.0, 5.4], [12210.0, 7.6], [12215.0, 8.9], [12217.5, 9.1]]
+    },
+    {"surface": "gravel", "paint": null, "out": "wall"}
+   ],
+   "checked": "2025+2022 strips by eye; LiDAR object height (char runs of both flights)",
+   "notes": "The gravel trap ends on a diagonal; a pale-yellow band starts beyond the asphalt."
+  },
+  {
+   "id": "L12218",
+   "side": "L",
+   "s0": 12218.0,
+   "s1": 12262.0,
+   "bands": [
+    {"surface": "paved", "paint": "lightBlue", "out": [[12218.0, 3.37], [12261.5, 3.37]]},
+    {"surface": "paved", "paint": "blue", "out": [[12218.0, 4.12], [12257.5, 4.13], [12261.5, 4.27]]},
+    {
+     "surface": "paved",
+     "paint": null,
+     "out": [[12218.0, 6.38], [12257.0, 6.38], [12259.0, 6.48], [12261.5, 6.77]]
+    },
+    {
+     "surface": "paved",
+     "paint": "yellow",
+     "out": [
+      [12218.0, 9.1], [12222.0, 9.2], [12225.0, 9.4], [12250.0, 9.4], [12252.0, 8.6], [12258.0, 7.6], [12260.5, 6.77],
+      [12261.5, 6.77]
+     ]
+    },
+    {"surface": "paved", "paint": null, "out": "wall"}
+   ],
+   "checked": "2025+2022 strips by eye; LiDAR object height (char runs of both flights)",
+   "notes": "Light blue, darker blue, asphalt, a pale-yellow band (~6.45-9.4 m), then the service road asphalt (closed in race configuration) to the barrier."
+  },
+  {
+   "id": "L12262",
+   "side": "L",
+   "s0": 12262.0,
+   "s1": 12283.0,
+   "bands": [
+    {
+     "surface": "paved",
+     "paint": "lightBlue",
+     "out": [[12262.0, 3.35], [12278.0, 3.35], [12280.0, 2.6], [12282.5, 0.3]]
+    },
+    {
+     "surface": "paved",
+     "paint": "blue",
+     "out": [[12262.0, 4.1], [12278.0, 4.1], [12280.0, 2.6], [12282.5, 0.3]]
+    },
+    {"surface": "paved", "paint": null, "out": "wall"}
+   ],
+   "checked": "2025+2022 strips by eye; LiDAR object height (char runs of both flights)",
+   "notes": "End of the painted run-off; asphalt beyond."
+  },
+  {
+   "id": "L12283",
+   "side": "L",
+   "s0": 12283.0,
+   "s1": 12343.0,
+   "bands": [
+    {
+     "surface": "paved",
+     "paint": null,
+     "out": [
+      [12283.0, 21.17], [12285.5, 20.66], [12294.0, 18.34], [12305.5, 15.56], [12316.0, 12.7], [12324.5, 10.59],
+      [12327.0, 10.24], [12337.5, 9.52], [12339.5, 9.5], [12342.5, 9.74]
+     ]
+    },
+    {"surface": "gravel", "paint": null, "out": "wall"}
+   ],
+   "checked": "2025+2022 strips by eye; LiDAR object height (char runs of both flights, then the luminance step)",
+   "notes": "Asphalt run-off (~21 m narrowing to ~9 m), then a brownish gravel trap."
+  },
+  {
+   "id": "L12343",
+   "side": "L",
+   "s0": 12343.0,
+   "s1": 12618.0,
+   "bands": [{"surface": "paved", "paint": null, "out": "wall"}],
+   "checked": "2025+2022 strips by eye; LiDAR object height; 2022 top-down crop; LiDAR HD 2024 intensity (asphalt)",
+   "notes": "Wide asphalt run-off to the barrier (service road junction), then asphalt to the armco at ~6.5 m (Corvette approach, inside)."
+  },
+  {
+   "id": "L12618",
+   "side": "L",
+   "s0": 12618.0,
+   "s1": 12770.0,
+   "bands": [{"surface": "grass", "paint": null, "out": "wall"}],
+   "checked": "2025+2022 strips by eye; LiDAR object height; NDVI (-0.03); LiDAR HD 2024 intensity (not asphalt)",
+   "notes": "Corvette, inside: dry grass from the kerb to the armco at ~6 m."
+  },
+  {
+   "id": "L12770",
+   "side": "L",
+   "s0": 12770.0,
+   "s1": 12812.0,
+   "bands": [{"surface": "paved", "paint": null, "out": "wall"}],
+   "checked": "2025+2022 strips by eye; LiDAR object height; LiDAR HD 2024 intensity (asphalt to 20 m)",
+   "notes": "An asphalt access area beside the track (closed), to the barrier."
+  },
+  {
+   "id": "L12812",
+   "side": "L",
+   "s0": 12812.0,
+   "s1": 13168.0,
+   "bands": [{"surface": "grass", "paint": null, "out": "wall"}],
+   "checked": "2025+2022 strips by eye; LiDAR object height; NDVI (-0.04); LiDAR HD 2024 intensity (not asphalt)",
+   "notes": "Maison Blanche to the Ford loop road, left: dry grass from the kerb to the wall at ~6-6.5 m; the Passerelle Porsche crosses at ~12997-13009."
+  },
+  {
+   "id": "L13168",
+   "side": "L",
+   "s0": 13168.0,
+   "s1": 13215.0,
+   "bands": [{"surface": "paved", "paint": null, "out": "wall"}],
+   "checked": "2025+2022 strips by eye; raceday Q2 (mouths closed in race configuration); 2022 top-down crop; LiDAR HD 2024 intensity",
+   "notes": "Junction mouth, closed in race configuration (raceday Q2): its asphalt is run-off up to the removable barrier set in line with the armco; the side road beyond is not modelled. Ford loop road (planform bridge C, 13178-13209): race week 2026 shows the left wall continuing past the mouth (raceday Q2), so the closure is in line with the wall; the asphalt up to it is run-off. Small paint marks (blue, yellow) on the mouth asphalt are not modelled."
+  },
+  {
+   "id": "L13215",
+   "side": "L",
+   "s0": 13215.0,
+   "s1": 13224.0,
+   "bands": [{"surface": "paved", "paint": null, "out": "wall"}],
+   "checked": "2025+2022 strips by eye; LiDAR object height",
+   "notes": "Ford chicane entry: asphalt."
+  },
+  {
+   "id": "L13224",
+   "side": "L",
+   "s0": 13224.0,
+   "s1": 13285.0,
+   "bands": [
+    {"surface": "paved", "paint": null, "out": [[13224.0, 2.38], [13284.5, 2.38]]},
+    {"surface": "gravel", "paint": null, "out": "wall"}
+   ],
+   "checked": "2025+2022 strips by eye; LiDAR object height; LiDAR HD 2024 intensity",
+   "notes": "First Ford chicane, outside: asphalt to ~2.6 m, then the gravel trap."
+  },
+  {
+   "id": "L13285",
+   "side": "L",
+   "s0": 13285.0,
+   "s1": 13320.0,
+   "bands": [{"surface": "paved", "paint": null, "out": "wall"}],
+   "checked": "2025+2022 strips by eye; LiDAR object height; LiDAR HD 2024 intensity",
+   "notes": "Asphalt run-off."
+  },
+  {
+   "id": "L13320",
+   "side": "L",
+   "s0": 13320.0,
+   "s1": 13362.0,
+   "bands": [
+    {"surface": "paved", "paint": null, "out": [[13320.0, 5.13], [13339.5, 5.26], [13361.5, 5.13]]},
+    {"surface": "grass", "paint": null, "out": "wall"}
+   ],
+   "checked": "2025+2022 strips by eye; LiDAR object height; NDVI",
+   "notes": "Second Ford chicane approach: asphalt to ~5.3 m, then dry grass."
+  },
+  {
+   "id": "L13362",
+   "side": "L",
+   "s0": 13362.0,
+   "s1": 13398.0,
+   "bands": [
+    {"surface": "paved", "paint": null, "out": [[13362.0, 5.13], [13397.5, 5.13]]},
+    {"surface": "gravel", "paint": null, "out": "wall"}
+   ],
+   "checked": "2025+2022 strips by eye; LiDAR object height (char runs of both flights); NDVI (-0.12)",
+   "notes": "Asphalt to ~5.2 m, then the gravel trap."
+  },
+  {
+   "id": "L13398",
+   "side": "L",
+   "s0": 13398.0,
+   "s1": 13433.0,
+   "bands": [
+    {"surface": "paved", "paint": null, "out": [[13398.0, 0.8], [13432.5, 0.8]]},
+    {
+     "surface": "paved",
+     "paint": "green",
+     "out": [
+      [13398.0, 3.0], [13400.0, 3.3], [13405.0, 4.8], [13410.0, 5.0], [13415.0, 4.6], [13420.0, 3.8], [13422.0, 3.64],
+      [13425.0, 3.4], [13432.5, 3.2]
+     ]
+    },
+    {
+     "surface": "paved",
+     "paint": null,
+     "out": [[13398.0, 5.2], [13405.0, 5.6], [13415.0, 5.6], [13420.0, 4.4], [13425.0, 3.9], [13432.5, 5.0]]
+    },
+    {"surface": "gravel", "paint": null, "out": "wall"}
+   ],
+   "checked": "2025+2022 strips by eye; LiDAR object height (char runs of both flights)",
+   "notes": "A green-painted patch (~1-5 m) beside the kerb, asphalt, then the gravel trap."
+  },
+  {
+   "id": "L13433",
+   "side": "L",
+   "s0": 13433.0,
+   "s1": 13444.0,
+   "bands": [{"surface": "paved", "paint": null, "out": "wall"}],
+   "checked": "2025+2022 strips by eye; LiDAR object height; LiDAR HD 2024 intensity",
+   "notes": "Asphalt crossing between the two gravel areas."
+  },
+  {
+   "id": "L13444",
+   "side": "L",
+   "s0": 13444.0,
+   "s1": 13552.0,
+   "bands": [
+    {
+     "surface": "paved",
+     "paint": null,
+     "out": [[13444.0, 1.41], [13448.0, 1.59], [13456.0, 1.38], [13551.5, 1.38]]
+    },
+    {
+     "surface": "paved",
+     "paint": "green",
+     "out": [
+      [13444.0, 2.52], [13447.5, 2.41], [13462.0, 2.87], [13468.5, 2.64], [13476.5, 2.62], [13481.0, 2.46],
+      [13485.5, 2.62], [13518.5, 2.63], [13524.5, 2.87], [13551.5, 2.88]
+     ]
+    },
+    {"surface": "gravel", "paint": null, "out": "wall"}
+   ],
+   "checked": "2025+2022 strips by eye; LiDAR object height (char runs of both flights); NDVI (-0.11)",
+   "notes": "Last Ford chicane exit, outside: a green-painted strip (~1.35-2.6 m) along the edge, then the gravel trap to the wall."
+  },
+  {
+   "id": "L13552",
+   "side": "L",
+   "s0": 13552.0,
+   "s1": 13570.0,
+   "bands": [
+    {"surface": "paved", "paint": null, "out": [[13552.0, 0.6], [13569.5, 0.6]]},
+    {
+     "surface": "paved",
+     "paint": "green",
+     "out": [[13552.0, 2.9], [13555.0, 3.5], [13565.0, 3.4], [13569.5, 0.6]]
+    },
+    {"surface": "paved", "paint": null, "out": "wall"}
+   ],
+   "checked": "2025+2022 strips by eye; LiDAR object height (char runs of both flights)",
+   "notes": "End of the green strip; asphalt to the wall."
+  },
+  {
+   "id": "L13570",
+   "side": "L",
+   "s0": 13570.0,
+   "s1": 13624.0,
+   "bands": [{"surface": "paved", "paint": null, "out": "wall"}],
+   "checked": "2025+2022 strips by eye; LiDAR object height; LiDAR HD 2024 intensity",
+   "notes": "Pit straight start, grandstand side: asphalt to the wall."
+  },
+  {
+   "id": "R0",
+   "side": "R",
+   "s0": 0.0,
+   "s1": 390.0,
+   "bands": [{"surface": "paved", "paint": null, "out": "wall"}],
+   "checked": "2025+2022 strips by eye; LiDAR object height",
+   "notes": "Pit straight, pit side: asphalt from the white line to the pit wall (~1 m)."
+  },
+  {
+   "id": "R390",
+   "side": "R",
+   "s0": 390.0,
+   "s1": 466.0,
+   "bands": [{"surface": "paved", "paint": null, "out": "wall"}],
+   "checked": "2025+2022 strips by eye; LiDAR object height",
+   "notes": "Pit exit lane alongside (hatched chevrons, lane lines) up to its wall (13-17 m)."
+  },
+  {
+   "id": "R466",
+   "side": "R",
+   "s0": 466.0,
+   "s1": 568.0,
+   "bands": [
+    {
+     "surface": "paved",
+     "paint": null,
+     "out": [
+      [466.0, 9.34], [468.0, 9.11], [471.5, 8.28], [474.5, 8.02], [478.5, 7.47], [489.0, 7.05], [515.5, 5.18],
+      [518.5, 5.3], [523.5, 6.01], [534.0, 6.37], [558.5, 6.35], [560.0, 6.26], [564.0, 5.7], [567.5, 5.63]
+     ]
+    },
+    {
+     "surface": "gravel",
+     "paint": null,
+     "out": [
+      [466.0, 9.38], [468.5, 9.47], [490.0, 11.33], [494.5, 11.59], [500.5, 11.64], [505.0, 11.86], [555.0, 11.87],
+      [560.0, 11.66], [564.0, 11.7], [567.5, 11.43]
+     ]
+    },
+    {"surface": "paved", "paint": null, "out": "wall"}
+   ],
+   "checked": "2025+2022 strips by eye; LiDAR object height",
+   "notes": "Gravel island between the pit exit lane and the outer lane (tip at ~466); 2025 a white/blue kerb and asphalt on its inner side (2022: green strip at 520-560). The separation ends at 565-572."
+  },
+  {
+   "id": "R568",
+   "side": "R",
+   "s0": 568.0,
+   "s1": 804.0,
+   "bands": [
+    {
+     "surface": "paved",
+     "paint": null,
+     "out": [
+      [568.0, 2.78], [571.5, 3.29], [576.5, 2.91], [583.0, 2.88], [596.0, 3.37], [605.0, 3.13], [648.0, 3.13],
+      [654.0, 3.36], [659.5, 3.25], [664.0, 3.37], [671.0, 3.13], [690.0, 3.13], [696.0, 3.36], [701.5, 3.37],
+      [705.5, 3.36], [711.5, 3.13], [719.0, 3.34], [725.0, 3.13], [803.5, 3.12]
+     ]
+    },
+    {
+     "surface": "gravel",
+     "paint": null,
+     "out": [
+      [568.0, 8.63], [570.5, 9.36], [571.5, 9.49], [575.0, 9.44], [579.0, 9.62], [585.5, 9.61], [591.0, 9.38],
+      [596.5, 9.61], [603.5, 9.62], [610.0, 9.14], [615.5, 9.37], [633.0, 9.37], [641.5, 9.13], [648.0, 9.37],
+      [659.0, 9.37], [663.5, 9.24], [667.5, 9.59], [671.5, 9.62], [675.5, 9.61], [681.0, 9.38], [689.0, 9.62],
+      [694.5, 9.38], [705.0, 9.36], [710.0, 9.13], [736.5, 9.12], [742.5, 8.88], [766.0, 8.87], [771.5, 8.66],
+      [777.0, 8.87], [783.0, 8.63], [803.5, 8.62]
+     ]
+    },
+    {"surface": "paved", "paint": null, "out": "wall"}
+   ],
+   "checked": "2025+2022 strips by eye; LiDAR object height",
+   "notes": "Dunlop curve, inside: 2025 a dark asphalt strip beyond the white/blue kerb (2022: green paint), a gravel strip to the white line at ~8.8 m, then the asphalt lane inside the wall (~14 m)."
+  },
+  {
+   "id": "R804",
+   "side": "R",
+   "s0": 804.0,
+   "s1": 833.0,
+   "bands": [{"surface": "paved", "paint": null, "out": "wall"}],
+   "checked": "2025+2022 strips by eye; LiDAR object height",
+   "notes": "Asphalt from the kerb to the wall; the wall turns away at ~830."
+  },
+  {
+   "id": "R833",
+   "side": "R",
+   "s0": 833.0,
+   "s1": 845.0,
+   "bands": [
+    {"surface": "paved", "paint": null, "out": [[833.0, 7.04], [835.5, 6.21], [837.0, 5.96], [844.5, 6.12]]},
+    {
+     "surface": "paved",
+     "paint": "lightBlue",
+     "out": [[833.0, 8.51], [834.5, 8.83], [837.5, 9.83], [839.0, 10.15], [841.0, 10.29], [844.5, 10.14]]
+    },
+    {"surface": "paved", "paint": null, "out": "wall"}
+   ],
+   "checked": "2025+2022 strips by eye; LiDAR object height",
+   "notes": "Dunlop chicane entry, outside: the light-blue band begins (2025 layout)."
+  },
+  {
+   "id": "R845",
+   "side": "R",
+   "s0": 845.0,
+   "s1": 870.0,
+   "bands": [
+    {
+     "surface": "paved",
+     "paint": null,
+     "out": [[845.0, 5.88], [849.5, 4.68], [851.5, 4.44], [853.5, 4.41], [857.5, 4.72], [864.0, 5.77], [869.5, 6.32]]
+    },
+    {
+     "surface": "paved",
+     "paint": "lightBlue",
+     "out": [[845.0, 9.74], [846.5, 9.42], [850.5, 8.21], [853.0, 7.97], [858.0, 8.5], [869.5, 10.04]]
+    },
+    {
+     "surface": "paved",
+     "paint": null,
+     "out": [[845.0, 13.44], [850.0, 11.9], [853.0, 11.65], [855.5, 11.82], [867.0, 13.42], [869.5, 13.61]]
+    },
+    {
+     "surface": "paved",
+     "paint": "yellow",
+     "out": [[845.0, 16.74], [846.5, 16.42], [850.5, 15.21], [853.0, 14.96], [857.5, 15.41], [869.5, 17.04]]
+    },
+    {"surface": "gravel", "paint": null, "out": "wall"}
+   ],
+   "checked": "2025+2022 strips by eye; LiDAR object height",
+   "notes": "Dunlop chicane, outside (2025 layout, reprofiled since 2022: in 2022 the light-blue band ran straight at 4-7 m and the yellow band at 10-13 m): asphalt, a curved light-blue band, asphalt, a pale yellow band, the gravel trap to the tyre wall."
+  },
+  {
+   "id": "R870",
+   "side": "R",
+   "s0": 870.0,
+   "s1": 926.0,
+   "bands": [
+    {
+     "surface": "paved",
+     "paint": "green",
+     "out": [
+      [870.0, 2.95], [872.0, 3.28], [873.5, 3.36], [901.5, 3.37], [903.5, 3.22], [906.5, 2.38], [908.5, 2.18],
+      [910.0, 2.38], [912.5, 3.12], [914.0, 3.33], [921.0, 3.37], [925.5, 3.16]
+     ]
+    },
+    {
+     "surface": "paved",
+     "paint": null,
+     "out": [
+      [870.0, 6.63], [873.5, 6.74], [879.0, 7.96], [890.5, 9.29], [898.5, 9.37], [905.5, 9.07], [908.5, 8.65],
+      [915.0, 7.05], [918.5, 6.34], [919.5, 5.95], [920.5, 5.37], [923.0, 3.45], [923.5, 3.27], [925.5, 3.16]
+     ]
+    },
+    {
+     "surface": "paved",
+     "paint": "lightBlue",
+     "out": [
+      [870.0, 10.45], [874.5, 10.86], [880.5, 11.8], [889.0, 12.83], [893.5, 13.11], [901.0, 13.09], [908.5, 12.71],
+      [918.0, 11.14], [920.0, 10.63], [924.0, 8.91], [925.5, 8.42]
+     ]
+    },
+    {
+     "surface": "paved",
+     "paint": null,
+     "out": [
+      [870.0, 13.96], [885.5, 16.08], [890.0, 16.54], [907.0, 16.59], [912.5, 16.0], [916.0, 15.78], [918.0, 15.45],
+      [920.0, 14.74], [923.5, 12.81], [925.5, 12.09]
+     ]
+    },
+    {
+     "surface": "paved",
+     "paint": "yellow",
+     "out": [
+      [870.0, 17.25], [876.5, 17.99], [878.5, 18.11], [890.0, 18.13], [897.5, 18.37], [908.0, 18.07], [917.5, 17.4],
+      [919.5, 16.73], [923.5, 14.89], [925.5, 14.3]
+     ]
+    },
+    {"surface": "gravel", "paint": null, "out": "wall"}
+   ],
+   "checked": "2025+2022 strips by eye; LiDAR object height",
+   "notes": "Dunlop chicane, outside (2025 layout): a green strip beyond the kerb, asphalt, the light-blue band, asphalt, the yellow band, gravel."
+  },
+  {
+   "id": "R926",
+   "side": "R",
+   "s0": 926.0,
+   "s1": 975.0,
+   "bands": [
+    {
+     "surface": "paved",
+     "paint": "lightBlue",
+     "out": [[926.0, 7.51], [932.0, 6.73], [938.0, 5.73], [942.5, 5.24], [945.5, 4.73], [954.5, 3.52], [974.5, 0.96]]
+    },
+    {
+     "surface": "paved",
+     "paint": null,
+     "out": [[926.0, 11.26], [933.0, 10.06], [948.5, 7.91], [970.5, 5.09], [974.5, 4.68]]
+    },
+    {
+     "surface": "paved",
+     "paint": "yellow",
+     "out": [[926.0, 13.57], [936.0, 12.75], [941.0, 12.21], [974.5, 8.0]]
+    },
+    {"surface": "gravel", "paint": null, "out": "wall"}
+   ],
+   "checked": "2025+2022 strips by eye; LiDAR object height",
+   "notes": "Dunlop chicane middle, outside (2025): the light-blue band from the edge, asphalt, yellow, gravel."
+  },
+  {
+   "id": "R975",
+   "side": "R",
+   "s0": 975.0,
+   "s1": 1008.0,
+   "bands": [
+    {"surface": "paved", "paint": null, "out": [[975.0, 4.36], [978.5, 4.09], [1007.5, 0.46]]},
+    {
+     "surface": "paved",
+     "paint": "yellow",
+     "out": [[975.0, 7.82], [994.0, 5.44], [998.5, 4.61], [1003.5, 3.17], [1005.0, 2.95], [1007.5, 2.88]]
+    },
+    {"surface": "gravel", "paint": null, "out": "wall"}
+   ],
+   "checked": "2025+2022 strips by eye; LiDAR object height",
+   "notes": "Dunlop chicane exit, outside: asphalt narrowing, the yellow band, gravel."
+  },
+  {
+   "id": "R1008",
+   "side": "R",
+   "s0": 1008.0,
+   "s1": 1035.0,
+   "bands": [
+    {
+     "surface": "paved",
+     "paint": "yellow",
+     "out": [[1008.0, 2.88], [1012.5, 2.84], [1015.0, 2.67], [1020.5, 2.09], [1030.5, 0.79], [1034.5, 0.43]]
+    },
+    {"surface": "gravel", "paint": null, "out": "wall"}
+   ],
+   "checked": "2025+2022 strips by eye; LiDAR object height",
+   "notes": "Dunlop chicane exit, outside: the yellow band from the edge, then gravel."
+  },
+  {
+   "id": "R1035",
+   "side": "R",
+   "s0": 1035.0,
+   "s1": 1095.0,
+   "bands": [{"surface": "paved", "paint": null, "out": "wall"}],
+   "checked": "2025+2022 strips by eye; LiDAR object height",
+   "notes": "Passerelle Goodyear (1041-1047) and the Bugatti circuit junction: asphalt to the barrier."
+  },
+  {
+   "id": "R1095",
+   "side": "R",
+   "s0": 1095.0,
+   "s1": 1245.0,
+   "bands": [
+    {
+     "surface": "grass",
+     "paint": null,
+     "out": [
+      [1095.0, 3.17], [1100.0, 3.58], [1105.0, 3.38], [1115.0, 3.38], [1123.5, 3.62], [1137.5, 3.62], [1142.5, 3.41],
+      [1148.5, 3.62], [1208.0, 3.63], [1212.5, 3.75], [1216.5, 3.65], [1225.0, 4.1], [1230.0, 3.89], [1235.5, 3.9],
+      [1239.5, 4.26], [1241.0, 4.16], [1244.5, 3.44]
+     ]
+    },
+    {"surface": "gravel", "paint": null, "out": "wall"}
+   ],
+   "checked": "2025+2022 strips by eye; LiDAR object height; NDVI",
+   "notes": "A dry grass strip (NDVI -0.06) then the gravel trap to the tyre wall (curving out beyond 30 m)."
+  },
+  {
+   "id": "R1245",
+   "side": "R",
+   "s0": 1245.0,
+   "s1": 1311.0,
+   "bands": [
+    {
+     "surface": "paved",
+     "paint": null,
+     "out": [
+      [1245.0, 0.42], [1246.5, 0.87], [1248.0, 1.08], [1253.0, 0.92], [1259.0, 1.25], [1265.5, 2.22], [1269.5, 2.66],
+      [1271.5, 3.15], [1275.5, 4.81], [1279.5, 6.18], [1286.0, 9.28], [1288.5, 10.78], [1295.0, 16.14], [1302.0, 20.6],
+      [1304.0, 22.24], [1308.5, 26.47], [1309.5, 27.17], [1310.5, 27.6]
+     ]
+    },
+    {"surface": "grass", "paint": null, "out": "wall"}
+   ],
+   "checked": "2025+2022 strips by eye; LiDAR object height; NDVI",
+   "notes": "The Bugatti circuit road joins the right edge: asphalt out to its edge line, then dry grass (NDVI -0.04)."
+  },
+  {
+   "id": "R1311",
+   "side": "R",
+   "s0": 1311.0,
+   "s1": 1335.0,
+   "bands": [
+    {"surface": "paved", "paint": null, "out": [[1311.0, 2.0], [1334.5, 2.0]]},
+    {
+     "surface": "gravel",
+     "paint": null,
+     "out": [[1311.0, 2.0], [1316.0, 9.5], [1320.0, 12.3], [1324.0, 16.0], [1334.5, 24.5]]
+    },
+    {"surface": "paved", "paint": null, "out": [[1311.0, 28.5], [1320.0, 33.0], [1334.5, 40.0]]},
+    {"surface": "grass", "paint": null, "out": "wall"}
+   ],
+   "checked": "2025+2022 strips by eye; LiDAR object height (char map, drawn by hand)",
+   "notes": "The Bugatti road runs off diagonally: a 2 m asphalt edge strip, a gravel wedge, the road, dry grass beyond."
+  },
+  {
+   "id": "R1335",
+   "side": "R",
+   "s0": 1335.0,
+   "s1": 1402.0,
+   "bands": [
+    {
+     "surface": "grass",
+     "paint": null,
+     "out": [
+      [1335.0, 3.88], [1364.0, 3.87], [1369.5, 3.66], [1374.0, 3.86], [1378.0, 3.87], [1383.5, 3.64], [1390.5, 3.63],
+      [1393.5, 3.73], [1401.5, 4.34]
+     ]
+    },
+    {"surface": "gravel", "paint": null, "out": "wall"}
+   ],
+   "checked": "2025+2022 strips by eye; LiDAR object height; NDVI",
+   "notes": "Dry grass strip, gravel trap."
+  },
+  {
+   "id": "R1402",
+   "side": "R",
+   "s0": 1402.0,
+   "s1": 1450.0,
+   "bands": [
+    {
+     "surface": "grass",
+     "paint": null,
+     "out": [
+      [1402.0, 5.61], [1404.0, 5.48], [1407.0, 5.0], [1409.5, 4.88], [1421.5, 4.91], [1431.5, 5.8], [1433.0, 5.72],
+      [1436.0, 5.27], [1440.0, 5.35], [1443.5, 5.21], [1447.0, 5.31], [1449.5, 5.2]
+     ]
+    },
+    {"surface": "gravel", "paint": null, "out": "wall"}
+   ],
+   "checked": "2025+2022 strips by eye; LiDAR object height; NDVI",
+   "notes": "Dry grass strip, gravel; the Bugatti circuit runs 15-30 m out behind its barrier."
+  },
+  {
+   "id": "R1450",
+   "side": "R",
+   "s0": 1450.0,
+   "s1": 1645.0,
+   "bands": [
+    {
+     "surface": "paved",
+     "paint": null,
+     "out": [
+      [1450.0, 5.12], [1456.5, 5.11], [1462.0, 4.88], [1478.5, 4.88], [1483.5, 5.08], [1488.0, 4.88], [1498.0, 4.88],
+      [1504.5, 5.12], [1527.5, 5.13], [1533.5, 5.37], [1550.5, 5.37], [1557.5, 5.13], [1589.0, 5.12], [1595.5, 4.88],
+      [1605.5, 4.88], [1610.5, 5.11], [1618.0, 5.12], [1628.5, 4.67], [1640.0, 5.09], [1644.5, 5.12]
+     ]
+    },
+    {"surface": "gravel", "paint": null, "out": "wall"}
+   ],
+   "checked": "2025+2022 strips by eye; LiDAR object height; NDVI",
+   "notes": "Asphalt strip (NDVI -0.2) to ~5 m, then gravel."
+  },
+  {
+   "id": "R1645",
+   "side": "R",
+   "s0": 1645.0,
+   "s1": 1840.0,
+   "bands": [{"surface": "grass", "paint": null, "out": "wall"}],
+   "checked": "2025+2022 strips by eye; LiDAR object height; NDVI",
+   "notes": "Esses, right: dry grass (NDVI -0.02..-0.05) from the kerb to the armco at ~5 m; service road behind it."
+  },
+  {
+   "id": "R1840",
+   "side": "R",
+   "s0": 1840.0,
+   "s1": 1868.0,
+   "bands": [
+    {
+     "surface": "paved",
+     "paint": "lightBlue",
+     "out": [[1840.0, 4.62], [1852.0, 4.13], [1856.0, 4.16], [1860.5, 4.37], [1867.5, 4.38]]
+    },
+    {"surface": "paved", "paint": null, "out": "wall"}
+   ],
+   "checked": "2025+2022 strips by eye; LiDAR object height",
+   "notes": "Tertre Rouge inside: light-blue band, then asphalt out to the armco (10-15 m)."
+  },
+  {
+   "id": "R1868",
+   "side": "R",
+   "s0": 1868.0,
+   "s1": 1965.0,
+   "bands": [
+    {
+     "surface": "paved",
+     "paint": "lightBlue",
+     "out": [
+      [1868.0, 4.38], [1879.0, 4.37], [1884.0, 4.14], [1888.0, 4.12], [1914.0, 4.13], [1921.0, 4.37], [1964.5, 4.38]
+     ]
+    },
+    {
+     "surface": "paved",
+     "paint": null,
+     "out": [[1868.0, 6.88], [1923.0, 6.88], [1929.0, 7.1], [1935.0, 6.88], [1964.5, 6.88]]
+    },
+    {
+     "surface": "paved",
+     "paint": "yellow",
+     "out": [
+      [1868.0, 11.44], [1871.5, 12.29], [1873.5, 12.45], [1877.0, 11.99], [1881.0, 11.69], [1884.5, 10.41],
+      [1886.5, 10.15], [1894.5, 10.37], [1902.0, 10.13], [1924.0, 10.13], [1931.0, 10.37], [1937.5, 10.13],
+      [1954.0, 10.13], [1955.5, 10.19], [1956.5, 10.37], [1960.0, 11.97], [1961.5, 12.33], [1964.5, 12.77]
+     ]
+    },
+    {"surface": "paved", "paint": null, "out": "wall"}
+   ],
+   "checked": "2025+2022 strips by eye; LiDAR object height",
+   "notes": "Tertre Rouge inside: light-blue band, asphalt, yellow band, asphalt to the armco (curving out to ~22 m)."
+  },
+  {
+   "id": "R1965",
+   "side": "R",
+   "s0": 1965.0,
+   "s1": 2000.0,
+   "bands": [
+    {
+     "surface": "paved",
+     "paint": "lightBlue",
+     "out": [[1965.0, 4.38], [1983.5, 4.29], [1988.5, 3.69], [1997.5, 2.16], [1999.5, 1.94]]
+    },
+    {"surface": "paved", "paint": null, "out": "wall"}
+   ],
+   "checked": "2025+2022 strips by eye; LiDAR object height",
+   "notes": "Tertre Rouge exit inside: light-blue band ending, asphalt to the armco."
+  },
+  {
+   "id": "R2000",
+   "side": "R",
+   "s0": 2000.0,
+   "s1": 2050.0,
+   "bands": [{"surface": "paved", "paint": null, "out": "wall"}],
+   "checked": "2025+2022 strips by eye; LiDAR object height",
+   "notes": "Asphalt to the armco (~5-8 m)."
+  },
+  {
+   "id": "R2050",
+   "side": "R",
+   "s0": 2050.0,
+   "s1": 2135.0,
+   "bands": [
+    {
+     "surface": "paved",
+     "paint": null,
+     "out": [
+      [2050.0, 4.12], [2054.5, 4.19], [2059.5, 4.82], [2064.5, 4.88], [2099.5, 4.87], [2107.5, 4.56], [2112.0, 4.14],
+      [2134.5, 4.12]
+     ]
+    },
+    {"surface": "grass", "paint": null, "out": "wall"}
+   ],
+   "checked": "2025+2022 strips by eye; LiDAR object height",
+   "notes": "Tertre Rouge exit, right: asphalt to the armco at ~4.6 m; a road runs behind it."
+  },
+  {
+   "id": "R2135",
+   "side": "R",
+   "s0": 2135.0,
+   "s1": 2152.0,
+   "bands": [{"surface": "paved", "paint": null, "out": "wall"}],
+   "checked": "2025+2022 strips by eye; raceday Q2 (mouths closed in race configuration)",
+   "notes": "Junction mouth, closed in race configuration (raceday Q2): its asphalt is run-off up to the removable barrier set in line with the armco; the side road beyond is not modelled. Road from the Tertre Rouge roundabout."
+  },
+  {
+   "id": "R2152",
+   "side": "R",
+   "s0": 2152.0,
+   "s1": 2245.0,
+   "bands": [
+    {
+     "surface": "paved",
+     "paint": null,
+     "out": [
+      [2152.0, 3.67], [2154.5, 3.79], [2157.5, 3.75], [2162.0, 4.55], [2167.0, 4.62], [2178.5, 4.32], [2195.0, 3.38],
+      [2244.5, 3.37]
+     ]
+    },
+    {"surface": "grass", "paint": null, "out": "wall"}
+   ],
+   "checked": "2025+2022 strips by eye; LiDAR object height",
+   "notes": "Merge onto the D338: asphalt to the armco at 3.5-4.5 m; a dirt strip and grass behind it. At 2160-2185 the asphalt (4.5 m) runs ~0.7 m behind the rail line (barrier inventory 3.6-3.8 m)."
+  },
+  {
+   "id": "R2245",
+   "side": "R",
+   "s0": 2245.0,
+   "s1": 2700.0,
+   "bands": [
+    {
+     "surface": "paved",
+     "paint": null,
+     "out": [[2245.0, 3.27], [2406.0, 3.73], [2545.0, 3.69], [2637.0, 3.11], [2665.0, 3.19], [2699.5, 3.5]]
+    },
+    {"surface": "grass", "paint": null, "out": "wall"}
+   ],
+   "checked": "2025+2022 strips by eye; 2025 NDVI step; raceday Q1 (public-road cross-section)",
+   "notes": "Public road: paved shoulder outside the rive line (paved run-off, owner decision), measured on the 2025 NDVI step (asphalt -0.2, dry verge ~0), then the verge to the armco."
+  },
+  {
+   "id": "R2700",
+   "side": "R",
+   "s0": 2700.0,
+   "s1": 2756.0,
+   "bands": [{"surface": "paved", "paint": null, "out": "wall"}],
+   "checked": "2025+2022 strips by eye; raceday Q2 (mouths closed in race configuration)",
+   "notes": "Junction mouth, closed in race configuration (raceday Q2): its asphalt is run-off up to the removable barrier set in line with the armco; the side road beyond is not modelled. Exit slip road diverging to the right."
+  },
+  {
+   "id": "R2756",
+   "side": "R",
+   "s0": 2756.0,
+   "s1": 2868.0,
+   "bands": [
+    {"surface": "paved", "paint": null, "out": [[2756.0, 2.83], [2822.0, 3.49], [2867.5, 3.78]]},
+    {"surface": "grass", "paint": null, "out": "wall"}
+   ],
+   "checked": "2025+2022 strips by eye; 2025 NDVI step; raceday Q1 (public-road cross-section)",
+   "notes": "Public road: paved shoulder outside the rive line (paved run-off, owner decision), measured on the 2025 NDVI step (asphalt -0.2, dry verge ~0), then the verge to the armco."
+  },
+  {
+   "id": "R2868",
+   "side": "R",
+   "s0": 2868.0,
+   "s1": 2888.0,
+   "bands": [{"surface": "paved", "paint": null, "out": "wall"}],
+   "checked": "2025+2022 strips by eye; raceday Q2 (mouths closed in race configuration)",
+   "notes": "Junction mouth, closed in race configuration (raceday Q2): its asphalt is run-off up to the removable barrier set in line with the armco; the side road beyond is not modelled. Side road."
+  },
+  {
+   "id": "R2888",
+   "side": "R",
+   "s0": 2888.0,
+   "s1": 3013.0,
+   "bands": [
+    {"surface": "paved", "paint": null, "out": [[2888.0, 3.53], [2963.5, 3.93], [2981.5, 4.24], [3012.5, 5.03]]},
+    {"surface": "grass", "paint": null, "out": "wall"}
+   ],
+   "checked": "2025+2022 strips by eye; 2025 NDVI step; raceday Q1 (public-road cross-section)",
+   "notes": "Public road: paved shoulder outside the rive line (paved run-off, owner decision), measured on the 2025 NDVI step (asphalt -0.2, dry verge ~0), then the verge to the armco. From ~2960 the asphalt widens into the gore of the slip road (4.9 m at 3010); the armco rail line stays at 3.5-3.6 m (barrier inventory), so the widening lies behind it."
+  },
+  {
+   "id": "R3013",
+   "side": "R",
+   "s0": 3013.0,
+   "s1": 3062.0,
+   "bands": [{"surface": "paved", "paint": null, "out": "wall"}],
+   "checked": "2025+2022 strips by eye; raceday Q2 (mouths closed in race configuration)",
+   "notes": "Junction mouth, closed in race configuration (raceday Q2): its asphalt is run-off up to the removable barrier set in line with the armco; the side road beyond is not modelled. Entry slip road merging from the right."
+  },
+  {
+   "id": "R3062",
+   "side": "R",
+   "s0": 3062.0,
+   "s1": 3343.0,
+   "bands": [
+    {
+     "surface": "paved",
+     "paint": null,
+     "out": [[3062.0, 5.36], [3113.5, 4.41], [3148.5, 4.1], [3269.5, 4.02], [3342.5, 4.11]]
+    },
+    {"surface": "grass", "paint": null, "out": "wall"}
+   ],
+   "checked": "2025+2022 strips by eye; 2025 NDVI step; raceday Q1 (public-road cross-section)",
+   "notes": "Public road: paved shoulder outside the rive line (paved run-off, owner decision), measured on the 2025 NDVI step (asphalt -0.2, dry verge ~0), then the verge to the armco. 3062-3110: the merge taper of the slip road (5.4 -> 4.3 m) lies behind the armco (rail line 3.7-3.9 m, barrier inventory). Further on the measured asphalt edge is 0.3-0.4 m beyond the rail line: the asphalt runs under the rail."
+  },
+  {
+   "id": "R3343",
+   "side": "R",
+   "s0": 3343.0,
+   "s1": 3353.0,
+   "bands": [{"surface": "paved", "paint": null, "out": "wall"}],
+   "checked": "2025+2022 strips by eye; raceday Q2 (mouths closed in race configuration)",
+   "notes": "Junction mouth, closed in race configuration (raceday Q2): its asphalt is run-off up to the removable barrier set in line with the armco; the side road beyond is not modelled. Field access."
+  },
+  {
+   "id": "R3353",
+   "side": "R",
+   "s0": 3353.0,
+   "s1": 3650.0,
+   "bands": [
+    {
+     "surface": "paved",
+     "paint": null,
+     "out": [[3353.0, 3.86], [3401.0, 3.26], [3434.5, 3.12], [3525.5, 3.8], [3649.5, 4.12]]
+    },
+    {"surface": "grass", "paint": null, "out": "wall"}
+   ],
+   "checked": "2025+2022 strips by eye; 2025 NDVI step; raceday Q1 (public-road cross-section)",
+   "notes": "Public road: paved shoulder outside the rive line (paved run-off, owner decision), measured on the 2025 NDVI step (asphalt -0.2, dry verge ~0), then the verge to the armco."
+  },
+  {
+   "id": "R3650",
+   "side": "R",
+   "s0": 3650.0,
+   "s1": 3700.0,
+   "bands": [
+    {"surface": "paved", "paint": null, "out": [[3650.0, 4.01], [3699.5, 4.09]]},
+    {"surface": "grass", "paint": null, "out": "wall"}
+   ],
+   "checked": "2025+2022 strips by eye; 2025 NDVI step; raceday Q1 (public-road cross-section)",
+   "notes": "Public road: paved shoulder outside the rive line (paved run-off, owner decision), measured on the 2025 NDVI step (asphalt -0.2, dry verge ~0), then the verge to the armco. Under tree canopy in both flights: the edge carried over from both sides."
+  },
+  {
+   "id": "R3700",
+   "side": "R",
+   "s0": 3700.0,
+   "s1": 3760.0,
+   "bands": [{"surface": "paved", "paint": null, "out": "wall"}],
+   "checked": "2025+2022 strips by eye; raceday Q2 (mouths closed in race configuration)",
+   "notes": "Junction mouth, closed in race configuration (raceday Q2): its asphalt is run-off up to the removable barrier set in line with the armco; the side road beyond is not modelled. Driveways to the houses / restaurant beside the road (asphalt behind the shoulder)."
+  },
+  {
+   "id": "R3760",
+   "side": "R",
+   "s0": 3760.0,
+   "s1": 3838.0,
+   "bands": [
+    {"surface": "paved", "paint": null, "out": [[3760.0, 2.87], [3837.5, 2.6]]},
+    {"surface": "grass", "paint": null, "out": "wall"}
+   ],
+   "checked": "2025+2022 strips by eye; 2025 NDVI step; raceday Q1 (public-road cross-section)",
+   "notes": "Public road: paved shoulder outside the rive line (paved run-off, owner decision), measured on the 2025 NDVI step (asphalt -0.2, dry verge ~0), then the verge to the armco."
+  },
+  {
+   "id": "R3838",
+   "side": "R",
+   "s0": 3838.0,
+   "s1": 3892.0,
+   "bands": [{"surface": "paved", "paint": null, "out": "wall"}],
+   "checked": "2025+2022 strips by eye; raceday Q2 (mouths closed in race configuration)",
+   "notes": "Junction mouth, closed in race configuration (raceday Q2): its asphalt is run-off up to the removable barrier set in line with the armco; the side road beyond is not modelled. Crossing road (planform bridge 3838-3892)."
+  },
+  {
+   "id": "R3892",
+   "side": "R",
+   "s0": 3892.0,
+   "s1": 4060.0,
+   "bands": [
+    {"surface": "paved", "paint": null, "out": [[3892.0, 3.22], [4059.5, 4.35]]},
+    {"surface": "grass", "paint": null, "out": "wall"}
+   ],
+   "checked": "2025+2022 strips by eye; 2025 NDVI step; raceday Q1 (public-road cross-section)",
+   "notes": "Public road: paved shoulder outside the rive line (paved run-off, owner decision), measured on the 2025 NDVI step (asphalt -0.2, dry verge ~0), then the verge to the armco."
+  },
+  {
+   "id": "R4060",
+   "side": "R",
+   "s0": 4060.0,
+   "s1": 4185.0,
+   "bands": [
+    {
+     "surface": "paved",
+     "paint": null,
+     "out": [
+      [4060.0, 10.12], [4063.5, 10.59], [4069.5, 10.47], [4081.0, 11.12], [4087.5, 11.03], [4093.0, 10.02],
+      [4096.5, 9.88], [4104.5, 9.88], [4108.5, 10.04], [4113.0, 9.9], [4117.0, 10.09], [4121.0, 10.12],
+      [4144.5, 10.12], [4150.0, 9.89], [4157.5, 9.88], [4159.5, 10.0], [4162.5, 10.67], [4164.0, 10.82],
+      [4170.5, 10.38], [4172.0, 10.42], [4176.0, 10.85], [4182.0, 10.71], [4184.5, 10.8]
+     ]
+    },
+    {"surface": "gravel", "paint": null, "out": "wall"}
+   ],
+   "checked": "2025+2022 strips by eye; LiDAR object height",
+   "notes": "Daytona chicane entry, right: a wide asphalt run-off (~10.4 m), then the gravel trap to the barrier. At 4060-4078 the barrier (end of the wall at ~5 m, then the armco swinging out; barrier inventory) is still inside the run-off edge: the asphalt there lies behind it."
+  },
+  {
+   "id": "R4185",
+   "side": "R",
+   "s0": 4185.0,
+   "s1": 4245.0,
+   "bands": [{"surface": "paved", "paint": null, "out": "wall"}],
+   "checked": "2025+2022 strips by eye; LiDAR object height",
+   "notes": "Daytona chicane, right: asphalt out to the armco at ~10 m."
+  },
+  {
+   "id": "R4245",
+   "side": "R",
+   "s0": 4245.0,
+   "s1": 4333.0,
+   "bands": [
+    {
+     "surface": "paved",
+     "paint": null,
+     "out": [[4245.0, 4.64], [4269.5, 3.43], [4286.0, 2.86], [4305.0, 2.54], [4332.5, 2.4]]
+    },
+    {"surface": "grass", "paint": null, "out": "wall"}
+   ],
+   "checked": "2025+2022 strips by eye; 2025 NDVI step; raceday Q1 (public-road cross-section)",
+   "notes": "Public road: paved shoulder outside the rive line (paved run-off, owner decision), measured on the 2025 NDVI step (asphalt -0.2, dry verge ~0), then the verge to the armco."
+  },
+  {
+   "id": "R4333",
+   "side": "R",
+   "s0": 4333.0,
+   "s1": 4408.0,
+   "bands": [{"surface": "paved", "paint": null, "out": "wall"}],
+   "checked": "2025+2022 strips by eye; raceday Q2 (mouths closed in race configuration)",
+   "notes": "Junction mouth, closed in race configuration (raceday Q2): its asphalt is run-off up to the removable barrier set in line with the armco; the side road beyond is not modelled. Merge after the Daytona chicane (planform bridge 4333-4408)."
+  },
+  {
+   "id": "R4408",
+   "side": "R",
+   "s0": 4408.0,
+   "s1": 4500.0,
+   "bands": [
+    {
+     "surface": "paved",
+     "paint": null,
+     "out": [[4408.0, 3.45], [4439.5, 3.44], [4459.5, 3.61], [4476.5, 4.03], [4499.5, 4.92]]
+    },
+    {"surface": "grass", "paint": null, "out": "wall"}
+   ],
+   "checked": "2025+2022 strips by eye; 2025 NDVI step; raceday Q1 (public-road cross-section)",
+   "notes": "Public road: paved shoulder outside the rive line (paved run-off, owner decision), measured on the 2025 NDVI step (asphalt -0.2, dry verge ~0), then the verge to the armco."
+  },
+  {
+   "id": "R4500",
+   "side": "R",
+   "s0": 4500.0,
+   "s1": 4590.0,
+   "bands": [{"surface": "paved", "paint": null, "out": "wall"}],
+   "checked": "2025+2022 strips by eye; raceday Q2 (mouths closed in race configuration)",
+   "notes": "Junction mouth, closed in race configuration (raceday Q2): its asphalt is run-off up to the removable barrier set in line with the armco; the side road beyond is not modelled. D92 crossroads (in the ACO closure list) and accesses beside it."
+  },
+  {
+   "id": "R4590",
+   "side": "R",
+   "s0": 4590.0,
+   "s1": 4750.0,
+   "bands": [
+    {"surface": "paved", "paint": null, "out": [[4590.0, 3.2], [4634.5, 3.16], [4749.5, 3.37]]},
+    {"surface": "grass", "paint": null, "out": "wall"}
+   ],
+   "checked": "2025+2022 strips by eye; 2025 NDVI step; raceday Q1 (public-road cross-section)",
+   "notes": "Public road: paved shoulder outside the rive line (paved run-off, owner decision), measured on the 2025 NDVI step (asphalt -0.2, dry verge ~0), then the verge to the armco."
+  },
+  {
+   "id": "R4750",
+   "side": "R",
+   "s0": 4750.0,
+   "s1": 4815.0,
+   "bands": [{"surface": "paved", "paint": null, "out": "wall"}],
+   "checked": "2025+2022 strips by eye; raceday Q2 (mouths closed in race configuration)",
+   "notes": "Junction mouth, closed in race configuration (raceday Q2): its asphalt is run-off up to the removable barrier set in line with the armco; the side road beyond is not modelled. Side road (planform bridge 4750-4815)."
+  },
+  {
+   "id": "R4815",
+   "side": "R",
+   "s0": 4815.0,
+   "s1": 5040.0,
+   "bands": [
+    {"surface": "paved", "paint": null, "out": [[4815.0, 3.03], [4886.0, 3.52], [5039.5, 3.39]]},
+    {"surface": "grass", "paint": null, "out": "wall"}
+   ],
+   "checked": "2025+2022 strips by eye; 2025 NDVI step; raceday Q1 (public-road cross-section)",
+   "notes": "Public road: paved shoulder outside the rive line (paved run-off, owner decision), measured on the 2025 NDVI step (asphalt -0.2, dry verge ~0), then the verge to the armco."
+  },
+  {
+   "id": "R5040",
+   "side": "R",
+   "s0": 5040.0,
+   "s1": 5056.0,
+   "bands": [{"surface": "paved", "paint": null, "out": "wall"}],
+   "checked": "2025+2022 strips by eye; raceday Q2 (mouths closed in race configuration)",
+   "notes": "Junction mouth, closed in race configuration (raceday Q2): its asphalt is run-off up to the removable barrier set in line with the armco; the side road beyond is not modelled. Access."
+  },
+  {
+   "id": "R5056",
+   "side": "R",
+   "s0": 5056.0,
+   "s1": 6005.0,
+   "bands": [
+    {
+     "surface": "paved",
+     "paint": null,
+     "out": [
+      [5056.0, 3.61], [5097.5, 3.4], [5145.5, 3.35], [5326.5, 3.39], [5415.0, 3.55], [5535.0, 3.51], [5658.0, 3.67],
+      [5875.5, 3.17], [5918.5, 3.4], [6004.5, 4.43]
+     ]
+    },
+    {"surface": "grass", "paint": null, "out": "wall"}
+   ],
+   "checked": "2025+2022 strips by eye; 2025 NDVI step; raceday Q1 (public-road cross-section)",
+   "notes": "Public road: paved shoulder outside the rive line (paved run-off, owner decision), measured on the 2025 NDVI step (asphalt -0.2, dry verge ~0), then the verge to the armco."
+  },
+  {
+   "id": "R6005",
+   "side": "R",
+   "s0": 6005.0,
+   "s1": 6045.0,
+   "bands": [{"surface": "paved", "paint": null, "out": "wall"}],
+   "checked": "2025+2022 strips by eye; raceday Q2 (mouths closed in race configuration)",
+   "notes": "Junction mouth, closed in race configuration (raceday Q2): its asphalt is run-off up to the removable barrier set in line with the armco; the side road beyond is not modelled. The public D338 bypass of the Michelin chicane leaves here."
+  },
+  {
+   "id": "R6045",
+   "side": "R",
+   "s0": 6045.0,
+   "s1": 6175.0,
+   "bands": [
+    {
+     "surface": "paved",
+     "paint": null,
+     "out": [
+      [6045.0, 9.7], [6048.0, 9.86], [6053.5, 9.91], [6064.5, 10.37], [6078.5, 10.37], [6084.5, 10.13],
+      [6096.5, 10.13], [6100.5, 10.16], [6105.0, 10.37], [6124.0, 10.37], [6132.0, 10.13], [6157.0, 10.12],
+      [6167.0, 9.66], [6174.5, 9.62]
+     ]
+    },
+    {
+     "surface": "gravel",
+     "paint": null,
+     "out": [
+      [6045.0, 10.2], [6048.0, 20.0], [6052.0, 30.0], [6055.0, 36.0], [6140.0, 36.0], [6145.0, 33.0], [6155.0, 26.0],
+      [6165.0, 18.0], [6174.5, 10.2]
+     ]
+    },
+    {"surface": "paved", "paint": null, "out": "wall"}
+   ],
+   "checked": "2025+2022 strips by eye; LiDAR object height (gravel edge drawn from the photo and LiDAR)",
+   "notes": "Michelin chicane, right: asphalt run-off (~10 m), the gravel trap, the bypass road (closed in race configuration) beyond it."
+  },
+  {
+   "id": "R6175",
+   "side": "R",
+   "s0": 6175.0,
+   "s1": 6250.0,
+   "bands": [{"surface": "paved", "paint": null, "out": "wall"}],
+   "checked": "2025+2022 strips by eye; raceday Q2 (mouths closed in race configuration)",
+   "notes": "Junction mouth, closed in race configuration (raceday Q2): its asphalt is run-off up to the removable barrier set in line with the armco; the side road beyond is not modelled. The bypass rejoins at the chicane exit (planform bridge 6200-6250)."
+  },
+  {
+   "id": "R6250",
+   "side": "R",
+   "s0": 6250.0,
+   "s1": 6630.0,
+   "bands": [
+    {
+     "surface": "paved",
+     "paint": null,
+     "out": [
+      [6250.0, 5.58], [6278.0, 5.41], [6341.5, 4.77], [6422.5, 4.43], [6510.5, 3.14], [6589.0, 2.73], [6629.5, 2.37]
+     ]
+    },
+    {"surface": "grass", "paint": null, "out": "wall"}
+   ],
+   "checked": "2025+2022 strips by eye; 2025 NDVI step; raceday Q1 (public-road cross-section)",
+   "notes": "Public road: paved shoulder outside the rive line (paved run-off, owner decision), measured on the 2025 NDVI step (asphalt -0.2, dry verge ~0), then the verge to the armco."
+  },
+  {
+   "id": "R6630",
+   "side": "R",
+   "s0": 6630.0,
+   "s1": 6652.0,
+   "bands": [{"surface": "paved", "paint": null, "out": "wall"}],
+   "checked": "2025+2022 strips by eye; raceday Q2 (mouths closed in race configuration)",
+   "notes": "Junction mouth, closed in race configuration (raceday Q2): its asphalt is run-off up to the removable barrier set in line with the armco; the side road beyond is not modelled. Side road."
+  },
+  {
+   "id": "R6652",
+   "side": "R",
+   "s0": 6652.0,
+   "s1": 7600.0,
+   "bands": [
+    {
+     "surface": "paved",
+     "paint": null,
+     "out": [
+      [6652.0, 4.07], [6853.5, 3.7], [6882.5, 3.8], [6930.5, 4.26], [6954.5, 4.31], [7036.0, 3.61], [7158.0, 3.57],
+      [7245.0, 2.87], [7323.5, 3.41], [7430.0, 3.41], [7489.0, 3.58], [7569.0, 4.25], [7599.5, 4.36]
+     ]
+    },
+    {"surface": "grass", "paint": null, "out": "wall"}
+   ],
+   "checked": "2025+2022 strips by eye; 2025 NDVI step; raceday Q1 (public-road cross-section)",
+   "notes": "Public road: paved shoulder outside the rive line (paved run-off, owner decision), measured on the 2025 NDVI step (asphalt -0.2, dry verge ~0), then the verge to the armco."
+  },
+  {
+   "id": "R7600",
+   "side": "R",
+   "s0": 7600.0,
+   "s1": 7900.0,
+   "bands": [{"surface": "paved", "paint": null, "out": "wall"}],
+   "checked": "2025+2022 strips by eye; LiDAR object height",
+   "notes": "Mulsanne corner inside and the D140 start: asphalt run-off to the barrier (~9.5 m, then ~5 m along the paddock/parking area). 2022 shows a dark structure at 7690-7750 (5-10 m) that is gone in 2025."
+  },
+  {
+   "id": "R7900",
+   "side": "R",
+   "s0": 7900.0,
+   "s1": 9600.0,
+   "bands": [
+    {
+     "surface": "paved",
+     "paint": null,
+     "out": [
+      [7900.0, 3.18], [8019.5, 2.34], [8065.5, 2.37], [8096.5, 2.88], [8111.0, 3.37], [8146.5, 4.85], [8158.0, 5.13],
+      [8168.5, 5.22], [8179.0, 5.12], [8190.0, 4.83], [8228.0, 3.12], [8246.5, 2.55], [8269.5, 2.27], [8316.5, 2.12],
+      [8386.0, 2.06], [8472.0, 2.25], [8643.0, 2.14], [8763.0, 2.45], [9034.0, 2.77], [9139.5, 3.11], [9298.5, 2.35],
+      [9376.5, 1.39], [9413.5, 1.22], [9471.5, 1.46], [9561.0, 2.24], [9599.5, 2.3]
+     ]
+    },
+    {"surface": "grass", "paint": null, "out": "wall"}
+   ],
+   "checked": "2025+2022 strips by eye; 2025 NDVI step; raceday Q1 (public-road cross-section)",
+   "notes": "Public road: paved shoulder outside the rive line (paved run-off, owner decision), measured on the 2025 NDVI step (asphalt -0.2, dry verge ~0), then the verge to the armco. D140 (Route du Golf), right: a reddish-grey paved shoulder ~2.2-2.7 m wide in both flights (raceday Q1: ~2-3 m reddish paved), then a sandy, pinkish verge (NDVI -0.07) to the armco (4-5 m, set back to ~11 m at 8900-9250). At 8090-8240 a widened lane (dashed line diverging to ~3 m) takes the asphalt to ~5.4 m. A pale forest track crosses at ~9140-9155 (closed by race-day barriers; kept as verge)."
+  },
+  {
+   "id": "R9600",
+   "side": "R",
+   "s0": 9600.0,
+   "s1": 9768.0,
+   "bands": [
+    {
+     "surface": "paved",
+     "paint": null,
+     "out": [[9600.0, 2.29], [9611.0, 2.13], [9707.5, 2.13], [9739.0, 2.37], [9767.5, 2.34]]
+    },
+    {"surface": "grass", "paint": null, "out": "wall"}
+   ],
+   "checked": "2025+2022 strips by eye; LiDAR object height; NDVI",
+   "notes": "Indianapolis, inside of the right kink: kerb, a narrow asphalt strip to ~2.1 m, then a wide mown grass area (dry, NDVI -0.06, mowing stripes in 2022) to the tree line; tree canopy over it at 9715-9765."
+  },
+  {
+   "id": "R9768",
+   "side": "R",
+   "s0": 9768.0,
+   "s1": 9835.0,
+   "bands": [{"surface": "paved", "paint": null, "out": "wall"}],
+   "checked": "2025+2022 strips by eye; LiDAR object height",
+   "notes": "Indianapolis: armco at ~2-3 m from the edge, a service area with cabins behind it."
+  },
+  {
+   "id": "R9835",
+   "side": "R",
+   "s0": 9835.0,
+   "s1": 9860.0,
+   "bands": [
+    {"surface": "paved", "paint": null, "out": [[9835.0, 0.88], [9841.0, 1.12], [9859.5, 1.12]]},
+    {
+     "surface": "paved",
+     "paint": "blue",
+     "out": [[9835.0, 7.19], [9839.5, 7.6], [9847.0, 7.38], [9855.0, 7.61], [9859.5, 7.4]]
+    },
+    {"surface": "paved", "paint": null, "out": "wall"}
+   ],
+   "checked": "2025+2022 strips by eye; LiDAR object height (2025 only for the paint; 2022 asphalt)",
+   "notes": "Indianapolis left-hander entry, outside: a mid-blue painted area (~1-7.3 m) on the asphalt mouth of the service road; new since 2022 (plain asphalt then). The tyre wall begins at ~9850, 25 m out."
+  },
+  {
+   "id": "R9860",
+   "side": "R",
+   "s0": 9860.0,
+   "s1": 9928.0,
+   "bands": [
+    {
+     "surface": "paved",
+     "paint": null,
+     "out": [
+      [9860.0, 1.38], [9877.0, 1.38], [9882.0, 1.61], [9886.0, 1.62], [9904.0, 1.62], [9910.0, 1.38], [9927.5, 1.38]
+     ]
+    },
+    {"surface": "gravel", "paint": null, "out": "wall"}
+   ],
+   "checked": "2025+2022 strips by eye; LiDAR object height; NDVI (-0.13)",
+   "notes": "Indianapolis left-hander, outside: kerb, then the gravel trap to the tyre wall (25 m -> 9.5 m)."
+  },
+  {
+   "id": "R9928",
+   "side": "R",
+   "s0": 9928.0,
+   "s1": 9967.0,
+   "bands": [{"surface": "paved", "paint": null, "out": "wall"}],
+   "checked": "2025+2022 strips by eye; LiDAR object height",
+   "notes": "Indianapolis exit: asphalt to the armco at ~7 m."
+  },
+  {
+   "id": "R9967",
+   "side": "R",
+   "s0": 9967.0,
+   "s1": 10020.0,
+   "bands": [{"surface": "paved", "paint": null, "out": "wall"}],
+   "checked": "2025+2022 strips by eye; raceday Q2 (mouths closed in race configuration)",
+   "notes": "Junction mouth, closed in race configuration (raceday Q2): its asphalt is run-off up to the removable barrier set in line with the armco; the side road beyond is not modelled. Crossing of the D140 side road between Indianapolis and Arnage (planform bridge 9967-10020)."
+  },
+  {
+   "id": "R10020",
+   "side": "R",
+   "s0": 10020.0,
+   "s1": 10150.0,
+   "bands": [
+    {
+     "surface": "paved",
+     "paint": null,
+     "out": [[10020.0, 2.62], [10040.5, 2.38], [10052.5, 2.39], [10070.0, 2.62], [10137.0, 2.62], [10149.5, 2.41]]
+    },
+    {"surface": "grass", "paint": null, "out": "wall"}
+   ],
+   "checked": "2025+2022 strips by eye; LiDAR object height; NDVI; 2022 top-down crop",
+   "notes": "Link road to Arnage: asphalt to ~2.75 m, then dry grass (NDVI ~0) to the armco at ~10 m."
+  },
+  {
+   "id": "R10150",
+   "side": "R",
+   "s0": 10150.0,
+   "s1": 10183.0,
+   "bands": [
+    {"surface": "paved", "paint": null, "out": [[10150.0, 2.38], [10160.0, 2.4], [10182.5, 2.79]]},
+    {"surface": "grass", "paint": null, "out": "wall"}
+   ],
+   "checked": "2025+2022 strips by eye; LiDAR object height; 2022 top-down crop",
+   "notes": "Arnage, inside: kerb and asphalt to ~2.5-3 m, then a grass triangle."
+  },
+  {
+   "id": "R10183",
+   "side": "R",
+   "s0": 10183.0,
+   "s1": 10213.0,
+   "bands": [{"surface": "paved", "paint": null, "out": "wall"}],
+   "checked": "2025+2022 strips by eye; LiDAR object height; 2022 top-down crop; raceday Q2",
+   "notes": "Junction mouth, closed in race configuration (raceday Q2): its asphalt is run-off up to the removable barrier set in line with the armco; the side road beyond is not modelled. Arnage exit, inside: the service road and parking (cabins) meet the track; closed in race configuration."
+  },
+  {
+   "id": "R10213",
+   "side": "R",
+   "s0": 10213.0,
+   "s1": 11340.0,
+   "bands": [
+    {
+     "surface": "paved",
+     "paint": null,
+     "out": [
+      [10213.0, 2.21], [10267.5, 2.53], [10612.5, 2.39], [10731.5, 2.74], [10864.0, 2.5], [11027.0, 2.4],
+      [11339.5, 2.5]
+     ]
+    },
+    {"surface": "grass", "paint": null, "out": "wall"}
+   ],
+   "checked": "2025+2022 strips by eye; 2025 NDVI step; raceday Q1 (public-road cross-section)",
+   "notes": "Public road: paved shoulder outside the rive line (paved run-off, owner decision), measured on the 2025 NDVI step (asphalt -0.2, dry verge ~0), then the verge to the armco. D139, right: asphalt to ~2.3 m (2025 NDVI step, both flights), then grass to the armco at ~4.5 m. Narrow driveways and forest tracks (e.g. ~10695, ~11085) are left as verge."
+  },
+  {
+   "id": "R11340",
+   "side": "R",
+   "s0": 11340.0,
+   "s1": 11480.0,
+   "bands": [
+    {
+     "surface": "paved",
+     "paint": null,
+     "out": [
+      [11340.0, 2.87], [11348.5, 3.02], [11366.5, 2.82], [11388.0, 2.99], [11432.5, 3.01], [11462.0, 2.54],
+      [11469.0, 2.68], [11479.5, 3.25]
+     ]
+    },
+    {"surface": "grass", "paint": null, "out": "wall"}
+   ],
+   "checked": "2025+2022 strips by eye; 2025 NDVI step; raceday Q1 (public-road cross-section)",
+   "notes": "Public road: paved shoulder outside the rive line (paved run-off, owner decision), measured on the 2025 NDVI step (asphalt -0.2, dry verge ~0), then the verge to the armco. The asphalt widens towards the Virage du Raccordement (~4 m), then grass to the armco, which swings out."
+  },
+  {
+   "id": "R11480",
+   "side": "R",
+   "s0": 11480.0,
+   "s1": 11532.0,
+   "bands": [
+    {
+     "surface": "paved",
+     "paint": null,
+     "out": [[11480.0, 0.88], [11495.0, 0.86], [11507.0, 0.63], [11525.0, 0.63], [11531.5, 0.77]]
+    },
+    {"surface": "grass", "paint": null, "out": "wall"}
+   ],
+   "checked": "2025+2022 strips by eye; LiDAR object height; NDVI",
+   "notes": "Virage du Raccordement, inside: a narrow asphalt edge, then dry grass to the armco."
+  },
+  {
+   "id": "R11532",
+   "side": "R",
+   "s0": 11532.0,
+   "s1": 11700.0,
+   "bands": [{"surface": "grass", "paint": null, "out": "wall"}],
+   "checked": "2025+2022 strips by eye; LiDAR object height; NDVI (-0.03); 2022 top-down crop",
+   "notes": "Porsche curves, inside of the first right-hander: kerb, then a wide dry grass area (PORSCHE lettering) to the armco."
+  },
+  {
+   "id": "R11700",
+   "side": "R",
+   "s0": 11700.0,
+   "s1": 11790.0,
+   "bands": [{"surface": "paved", "paint": null, "out": "wall"}],
+   "checked": "2025+2022 strips by eye; LiDAR object height; LiDAR (barrier closing in)",
+   "notes": "Asphalt from the edge to the barrier, which closes in from ~10 m to ~3.5 m."
+  },
+  {
+   "id": "R11790",
+   "side": "R",
+   "s0": 11790.0,
+   "s1": 11960.0,
+   "bands": [{"surface": "paved", "paint": null, "out": "wall"}],
+   "checked": "2025+2022 strips by eye; LiDAR object height; 2022 top-down crop",
+   "notes": "Porsche curves: the armco ~1.5-2 m from the edge, kerb and asphalt up to it."
+  },
+  {
+   "id": "R11960",
+   "side": "R",
+   "s0": 11960.0,
+   "s1": 11998.0,
+   "bands": [{"surface": "paved", "paint": null, "out": "wall"}],
+   "checked": "2025+2022 strips by eye; LiDAR object height; LiDAR (tyre wall)",
+   "notes": "Porsche curves, left-hander entry, outside: asphalt to the curved tyre wall (~5 -> 13 m)."
+  },
+  {
+   "id": "R11998",
+   "side": "R",
+   "s0": 11998.0,
+   "s1": 12145.0,
+   "bands": [
+    {
+     "surface": "paved",
+     "paint": null,
+     "out": [
+      [11998.0, 4.38], [12022.0, 4.36], [12037.0, 3.91], [12050.5, 3.88], [12075.5, 4.31], [12084.0, 4.14],
+      [12095.0, 4.34], [12105.0, 4.13], [12129.5, 4.14], [12144.5, 4.61]
+     ]
+    },
+    {"surface": "gravel", "paint": null, "out": "wall"}
+   ],
+   "checked": "2025+2022 strips by eye; LiDAR HD 2024 intensity (gravel-like, ~500-580, from ~4 m); 2022 edge",
+   "notes": "Porsche curves, left-hander, outside: asphalt to ~4.1 m, then the gravel trap to the tyre wall. In 2022 the gravel is light beige; in 2025 the same area is mid grey (lum ~115, NDVI -0.10, i.e. not asphalt-like), and the Jan 2024 LiDAR intensity matches gravel: kept as gravel (re-graveled with a darker stone?)."
+  },
+  {
+   "id": "R12145",
+   "side": "R",
+   "s0": 12145.0,
+   "s1": 12425.0,
+   "bands": [{"surface": "grass", "paint": null, "out": "wall"}],
+   "checked": "2025+2022 strips by eye; LiDAR object height; NDVI (-0.05)",
+   "notes": "Porsche curves, inside of the right-hander and the following straight: kerb, then dry grass to the armco at ~7-9 m (service area behind it)."
+  },
+  {
+   "id": "R12425",
+   "side": "R",
+   "s0": 12425.0,
+   "s1": 12437.0,
+   "bands": [{"surface": "paved", "paint": null, "out": "wall"}],
+   "checked": "2025+2022 strips by eye; LiDAR object height",
+   "notes": "Corvette approach: asphalt."
+  },
+  {
+   "id": "R12437",
+   "side": "R",
+   "s0": 12437.0,
+   "s1": 12592.0,
+   "bands": [
+    {
+     "surface": "paved",
+     "paint": null,
+     "out": [
+      [12437.0, 8.88], [12442.5, 8.85], [12450.5, 8.63], [12480.5, 8.63], [12487.0, 8.76], [12493.5, 8.63],
+      [12591.5, 8.62]
+     ]
+    },
+    {"surface": "gravel", "paint": null, "out": "wall"}
+   ],
+   "checked": "2025+2022 strips by eye; LiDAR object height (char runs of both flights)",
+   "notes": "Corvette, outside: asphalt run-off (~9 m; painted white and yellow hatching on it at ~12460-12530, not modelled), then the large gravel trap."
+  },
+  {
+   "id": "R12592",
+   "side": "R",
+   "s0": 12592.0,
+   "s1": 12653.0,
+   "bands": [
+    {
+     "surface": "paved",
+     "paint": null,
+     "out": [[12592.0, 5.3], [12602.0, 4.88], [12615.0, 5.18], [12634.5, 6.78], [12644.5, 7.76], [12652.5, 8.12]]
+    },
+    {"surface": "gravel", "paint": null, "out": "wall"}
+   ],
+   "checked": "2025+2022 strips by eye; LiDAR object height (char runs of both flights)",
+   "notes": "Corvette exit: the asphalt narrows to ~5 m, then widens again to the end of the gravel trap."
+  },
+  {
+   "id": "R12653",
+   "side": "R",
+   "s0": 12653.0,
+   "s1": 12664.0,
+   "bands": [
+    {"surface": "paved", "paint": null, "out": [[12653.0, 8.43], [12659.0, 8.81], [12663.5, 8.87]]},
+    {"surface": "grass", "paint": null, "out": "wall"}
+   ],
+   "checked": "2025+2022 strips by eye; LiDAR object height; LiDAR HD 2024 intensity",
+   "notes": "Asphalt to ~8.6 m, then grass."
+  },
+  {
+   "id": "R12664",
+   "side": "R",
+   "s0": 12664.0,
+   "s1": 12714.0,
+   "bands": [
+    {
+     "surface": "grass",
+     "paint": null,
+     "out": [
+      [12664.0, 3.4], [12670.0, 3.6], [12680.0, 3.7], [12685.0, 4.0], [12690.0, 4.6], [12695.0, 6.4], [12700.0, 7.6],
+      [12705.0, 9.4], [12710.0, 11.4], [12713.5, 14.5]
+     ]
+    },
+    {
+     "surface": "paved",
+     "paint": null,
+     "out": [[12664.0, 8.6], [12680.0, 9.3], [12690.0, 10.5], [12700.0, 13.5], [12710.0, 17.5], [12713.5, 19.5]]
+    },
+    {"surface": "grass", "paint": null, "out": "wall"}
+   ],
+   "checked": "2025+2022 strips by eye; LiDAR object height; LiDAR HD 2024 intensity (edges drawn from it and the photos)",
+   "notes": "Kerb, dry grass, then a curving service road (no barrier between it and the track), grass beyond."
+  },
+  {
+   "id": "R12714",
+   "side": "R",
+   "s0": 12714.0,
+   "s1": 12755.0,
+   "bands": [
+    {
+     "surface": "grass",
+     "paint": null,
+     "out": [[12714.0, 15.0], [12720.0, 16.5], [12730.0, 12.6], [12745.0, 9.6], [12750.0, 8.5], [12754.5, 1.0]]
+    },
+    {"surface": "paved", "paint": null, "out": "wall"}
+   ],
+   "checked": "2025+2022 strips by eye; LiDAR object height; LiDAR HD 2024 intensity",
+   "notes": "A dry grass wedge between the track and a wide service asphalt."
+  },
+  {
+   "id": "R12755",
+   "side": "R",
+   "s0": 12755.0,
+   "s1": 12778.0,
+   "bands": [{"surface": "paved", "paint": null, "out": "wall"}],
+   "checked": "2025+2022 strips by eye; LiDAR object height; LiDAR HD 2024 intensity",
+   "notes": "Asphalt to the barrier at ~10 m."
+  },
+  {
+   "id": "R12778",
+   "side": "R",
+   "s0": 12778.0,
+   "s1": 12810.0,
+   "bands": [
+    {
+     "surface": "paved",
+     "paint": "lightBlue",
+     "out": [[12778.0, 3.12], [12787.5, 3.14], [12795.0, 3.58], [12800.0, 3.38], [12809.5, 3.37]]
+    },
+    {
+     "surface": "paved",
+     "paint": "blue",
+     "out": [
+      [12778.0, 4.39], [12782.5, 4.61], [12787.0, 4.62], [12789.0, 4.56], [12793.5, 4.14], [12801.0, 4.35],
+      [12805.5, 4.14], [12809.5, 4.12]
+     ]
+    },
+    {"surface": "paved", "paint": null, "out": "wall"}
+   ],
+   "checked": "2025+2022 strips by eye; LiDAR object height (char runs of both flights)",
+   "notes": "Maison Blanche, outside: light-blue painted run-off (~3.3 m), a ~1 m darker blue band, asphalt."
+  },
+  {
+   "id": "R12810",
+   "side": "R",
+   "s0": 12810.0,
+   "s1": 12822.0,
+   "bands": [
+    {"surface": "paved", "paint": "lightBlue", "out": [[12810.0, 3.38], [12817.5, 3.61], [12821.5, 3.43]]},
+    {"surface": "paved", "paint": "blue", "out": [[12810.0, 4.12], [12821.5, 4.12]]},
+    {"surface": "paved", "paint": null, "out": [[12810.0, 6.4], [12821.5, 6.4]]},
+    {"surface": "paved", "paint": "yellow", "out": [[12810.0, 6.4], [12815.0, 8.9], [12821.5, 9.3]]},
+    {"surface": "paved", "paint": null, "out": "wall"}
+   ],
+   "checked": "2025+2022 strips by eye; LiDAR object height (char runs of both flights)",
+   "notes": "The pale-yellow band starts (diagonal)."
+  },
+  {
+   "id": "R12822",
+   "side": "R",
+   "s0": 12822.0,
+   "s1": 12942.0,
+   "bands": [
+    {"surface": "paved", "paint": "lightBlue", "out": [[12822.0, 3.37], [12941.5, 3.37]]},
+    {"surface": "paved", "paint": "blue", "out": [[12822.0, 4.12], [12941.5, 4.12]]},
+    {"surface": "paved", "paint": null, "out": [[12822.0, 6.38], [12941.5, 6.38]]},
+    {
+     "surface": "paved",
+     "paint": "yellow",
+     "out": [[12822.0, 9.38], [12902.0, 9.38], [12909.0, 9.62], [12941.5, 9.62]]
+    },
+    {
+     "surface": "gravel",
+     "paint": null,
+     "out": [
+      [12822.0, 10.4], [12825.0, 12.0], [12830.0, 14.5], [12835.0, 16.1], [12840.0, 17.9], [12845.0, 19.2],
+      [12850.0, 20.8], [12860.0, 23.1], [12865.0, 24.1], [12870.0, 24.9], [12875.0, 25.1], [12885.0, 25.1],
+      [12890.0, 25.0], [12900.0, 24.3], [12905.0, 23.4], [12915.0, 21.1], [12920.0, 19.5], [12925.0, 17.8],
+      [12935.0, 14.1], [12941.5, 11.0]
+     ]
+    },
+    {"surface": "paved", "paint": null, "out": "wall"}
+   ],
+   "checked": "2025+2022 strips by eye; LiDAR object height (char runs of both flights)",
+   "notes": "Maison Blanche, outside: light blue, darker blue, asphalt, pale-yellow band (~6.4-9.3 m), then a lens-shaped gravel trap (to ~25 m) with asphalt beyond. Identical in both flights."
+  },
+  {
+   "id": "R12942",
+   "side": "R",
+   "s0": 12942.0,
+   "s1": 12973.0,
+   "bands": [
+    {"surface": "paved", "paint": "lightBlue", "out": [[12942.0, 3.37], [12972.5, 3.37]]},
+    {"surface": "paved", "paint": "blue", "out": [[12942.0, 4.12], [12972.5, 4.12]]},
+    {"surface": "paved", "paint": null, "out": [[12942.0, 6.38], [12972.5, 6.38]]},
+    {
+     "surface": "paved",
+     "paint": "yellow",
+     "out": [[12942.0, 9.2], [12950.0, 8.9], [12960.0, 7.9], [12965.0, 7.6], [12970.0, 7.1], [12972.5, 6.5]]
+    },
+    {"surface": "paved", "paint": null, "out": "wall"}
+   ],
+   "checked": "2025+2022 strips by eye; LiDAR object height (char runs of both flights)",
+   "notes": "The yellow band ends (diagonal)."
+  },
+  {
+   "id": "R12973",
+   "side": "R",
+   "s0": 12973.0,
+   "s1": 13000.0,
+   "bands": [{"surface": "paved", "paint": null, "out": "wall"}],
+   "checked": "2025+2022 strips by eye; LiDAR object height; LiDAR HD 2024 intensity",
+   "notes": "Asphalt, towards the Passerelle Porsche."
+  },
+  {
+   "id": "R13000",
+   "side": "R",
+   "s0": 13000.0,
+   "s1": 13090.0,
+   "bands": [{"surface": "grass", "paint": null, "out": "wall"}],
+   "checked": "2025+2022 strips by eye; LiDAR object height; NDVI (-0.05); LiDAR HD 2024 intensity",
+   "notes": "Pit entry side: dry grass from the kerb to the pit wall at ~4.5-5 m (pit lane beyond)."
+  },
+  {
+   "id": "R13090",
+   "side": "R",
+   "s0": 13090.0,
+   "s1": 13212.0,
+   "bands": [
+    {
+     "surface": "paved",
+     "paint": null,
+     "out": [
+      [13090.0, 0.66], [13099.5, 1.1], [13128.0, 3.05], [13133.5, 3.61], [13140.5, 4.82], [13144.0, 5.23],
+      [13162.0, 6.22], [13177.5, 7.37], [13185.0, 8.11], [13211.5, 8.84]
+     ]
+    },
+    {"surface": "grass", "paint": null, "out": "wall"}
+   ],
+   "checked": "2025+2022 strips by eye; LiDAR object height; NDVI; LiDAR HD 2024 intensity (asphalt wedge)",
+   "notes": "The pit-entry asphalt widens from the edge (0.6 -> 8.6 m), dry grass to the pit wall beyond it."
+  },
+  {
+   "id": "R13212",
+   "side": "R",
+   "s0": 13212.0,
+   "s1": 13252.0,
+   "bands": [{"surface": "paved", "paint": null, "out": "wall"}],
+   "checked": "2025+2022 strips by eye; LiDAR object height; NDVI",
+   "notes": "Ford chicane entry, right: asphalt (pit entry side) to the barrier."
+  },
+  {
+   "id": "R13252",
+   "side": "R",
+   "s0": 13252.0,
+   "s1": 13284.0,
+   "bands": [
+    {
+     "surface": "paved",
+     "paint": null,
+     "out": [[13252.0, 4.76], [13257.0, 4.65], [13267.5, 4.67], [13276.0, 4.82], [13283.5, 4.64]]
+    },
+    {"surface": "grass", "paint": null, "out": "wall"}
+   ],
+   "checked": "2025+2022 strips by eye; LiDAR object height; NDVI",
+   "notes": "Asphalt to ~4.6 m, then dry grass."
+  },
+  {
+   "id": "R13284",
+   "side": "R",
+   "s0": 13284.0,
+   "s1": 13324.0,
+   "bands": [{"surface": "paved", "paint": null, "out": "wall"}],
+   "checked": "2025+2022 strips by eye; LiDAR object height; NDVI; LiDAR HD 2024 intensity",
+   "notes": "Asphalt run-off."
+  },
+  {
+   "id": "R13324",
+   "side": "R",
+   "s0": 13324.0,
+   "s1": 13380.0,
+   "bands": [
+    {
+     "surface": "paved",
+     "paint": null,
+     "out": [[13324.0, 4.43], [13342.0, 4.86], [13353.0, 4.78], [13379.5, 4.88]]
+    },
+    {"surface": "grass", "paint": null, "out": "wall"}
+   ],
+   "checked": "2025+2022 strips by eye; LiDAR object height; NDVI",
+   "notes": "Asphalt to ~4.7 m (yellow hatching on it, not modelled), dry grass to ~10.5 m, an internal road beyond."
+  },
+  {
+   "id": "R13380",
+   "side": "R",
+   "s0": 13380.0,
+   "s1": 13416.0,
+   "bands": [{"surface": "paved", "paint": null, "out": "wall"}],
+   "checked": "2025+2022 strips by eye; LiDAR object height; NDVI",
+   "notes": "Asphalt run-off."
+  },
+  {
+   "id": "R13416",
+   "side": "R",
+   "s0": 13416.0,
+   "s1": 13472.0,
+   "bands": [
+    {
+     "surface": "paved",
+     "paint": null,
+     "out": [
+      [13416.0, 1.14], [13421.5, 1.37], [13427.5, 1.36], [13431.5, 1.16], [13436.0, 1.13], [13443.5, 1.35],
+      [13448.5, 1.17], [13455.5, 1.37], [13463.0, 1.13], [13471.5, 1.12]
+     ]
+    },
+    {
+     "surface": "paved",
+     "paint": "green",
+     "out": [[13416.0, 2.62], [13447.5, 2.62], [13454.0, 2.38], [13459.5, 2.61], [13467.0, 2.62], [13471.5, 2.45]]
+    },
+    {"surface": "paved", "paint": "lightBlue", "out": [[13416.0, 5.62], [13471.5, 5.62]]},
+    {
+     "surface": "paved",
+     "paint": "blue",
+     "out": [
+      [13416.0, 6.88], [13421.5, 6.86], [13426.5, 6.63], [13433.0, 6.79], [13440.5, 6.62], [13447.0, 6.64],
+      [13452.5, 6.87], [13460.0, 6.87], [13464.5, 6.69], [13471.5, 6.87]
+     ]
+    },
+    {"surface": "paved", "paint": null, "out": [[13416.0, 8.38], [13471.5, 8.38]]},
+    {
+     "surface": "paved",
+     "paint": "yellow",
+     "out": [
+      [13416.0, 11.38], [13423.5, 11.62], [13429.0, 11.39], [13433.0, 11.39], [13439.0, 11.84], [13443.0, 11.67],
+      [13447.0, 11.79], [13459.0, 11.38], [13471.5, 11.38]
+     ]
+    },
+    {"surface": "paved", "paint": null, "out": "wall"}
+   ],
+   "checked": "2025+2022 strips by eye; LiDAR object height (char runs of both flights)",
+   "notes": "Last Ford chicane, outside: kerb, a dark green strip (~1.25-2.3 m), light blue (to ~5.7 m), a darker blue band (to ~6.6 m), asphalt, a pale-yellow band (~8.35-11.6 m), then asphalt with the LE MANS lettering. Same in both flights."
+  },
+  {
+   "id": "R13472",
+   "side": "R",
+   "s0": 13472.0,
+   "s1": 13494.0,
+   "bands": [{"surface": "paved", "paint": null, "out": "wall"}],
+   "checked": "2025+2022 strips by eye; LiDAR object height; NDVI",
+   "notes": "Asphalt."
+  },
+  {
+   "id": "R13494",
+   "side": "R",
+   "s0": 13494.0,
+   "s1": 13518.0,
+   "bands": [
+    {
+     "surface": "paved",
+     "paint": null,
+     "out": [[13494.0, 1.76], [13497.5, 2.19], [13500.0, 2.27], [13513.0, 1.23], [13517.5, 1.13]]
+    },
+    {"surface": "grass", "paint": null, "out": "wall"}
+   ],
+   "checked": "2025+2022 strips by eye; LiDAR object height; NDVI (-0.06)",
+   "notes": "A dry grass triangle between the track and the pit exit."
+  },
+  {
+   "id": "R13518",
+   "side": "R",
+   "s0": 13518.0,
+   "s1": 13624.0,
+   "bands": [{"surface": "paved", "paint": null, "out": "wall"}],
+   "checked": "2025+2022 strips by eye; LiDAR object height; NDVI; LiDAR HD 2024 intensity",
+   "notes": "Pit straight start, pit side: asphalt (pit exit lane area) to the pit wall."
+  }
+ ]
+}

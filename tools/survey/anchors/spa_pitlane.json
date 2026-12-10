@@ -1,0 +1,9 @@
+{
+ "note": "Spa pit lane, right side: outer edge of the lane (garage line / outer wall) as e = m beyond the right white-line centre, at planform stations s (control line 6625.8). Read from LiDAR objects (pit-entry tyre wall 13.5-15 m with the entry road's outer wall at 21-23 m, Bus Stop 6440-6560; pit wall 2.5-4.2 m; garage roofs from 13-15.5 m, their doors at ~16.5 m on the 2024 photo; exit fence 13.75-16 m at 40-50) and the photos. The exit past 50 m is read loosely: it merges at the end of the right wall (R1 GAPS 73-88).",
+ "R": {
+  "outer": [
+   [6436, 22.0], [6460, 21.0], [6540, 22.5], [6560, 19.0], [6580, 16.0], [6600, 16.5], [6890, 16.5], [6930, 14.0],
+   [6996, 12.0], [30, 12.0], [50, 14.0], [60, 11.0], [70, 4.0], [73, 2.0]
+  ]
+ }
+}

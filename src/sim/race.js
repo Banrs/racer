@@ -559,7 +559,7 @@ class Race {
     car.gapAhead = 0; car.gapLeader = 0; car.wrongWay = false; car.ghost = 0; car.topSpeed = 0;
     car._sPrev = 0; car._wrongT = 0; car._flipT = 0; car._markIdx = -1; car._markStart = 0;
     car.outside = false; car.outLeft = 0; car._outT = 0; car._outDist = 0; car._outS = 0;
-    car.penalty = 0;
+    car.penalty = 0; car._sGood = 0;
     car._marks = new Float32Array(Math.ceil((this.laps * this.track.length + 400) / MARK) + 4);
     car.bcx = 0; car.bcz = 0;
   }
@@ -762,7 +762,12 @@ class Race {
       return;
     }
     const cars = this.cars, n = cars.length;
-    for (let i = 0; i < n; i++) if (!cars[i].remote) cars[i].savePrev();
+    for (let i = 0; i < n; i++) {
+      const c = cars[i];
+      if (c.remote) continue;
+      if (!this._sound(c)) this.respawn(c);
+      c.savePrev();
+    }
     if (this.tick % this.aiDecim === 0) this._aiTick(h * this.aiDecim);
     const pl = this.player;
     if (pl && !pl.aiActive && !pl.remote) this._applyInput(pl, this._input);
@@ -786,12 +791,22 @@ class Race {
       }
       c.step(h);
       c.collideWalls(h);
+      if (!this._sound(c)) this.respawn(c);      // (before any other car can read it)
       if (c.ghost > 0) c.ghost -= h;
     }
     this._collideCars();
     if (this.control) this._timing(h);          // (a client's timing and race clock come from the host)
     this.tick++;
     if (this.control && this.phase !== 'formation') this.time += h;
+  }
+
+  // True while every number of the car's rigid-body state is one (and notes the station: car._sGood). A car whose
+  // integration blew up is put back at the last station it was sound at (respawn).
+  _sound(c) {
+    const p = c.pos, v = c.vel, q = c.quat, w = c.angVelB;
+    if (!Number.isFinite(p[0] + p[1] + p[2] + v[0] + v[1] + v[2] + q[0] + q[1] + q[2] + q[3] + w[0] + w[1] + w[2] + c.s + c.d)) return false;
+    c._sGood = c.s;
+    return true;
   }
 
   // ------------------------------------------------------------------------------------ weather that moves
@@ -899,7 +914,8 @@ class Race {
         const noseToTail = a.p.halfExtents[2] + b.p.halfExtents[2];
         const Lc = 2 * b.p.halfExtents[2], Wc = 2 * b.p.halfExtents[0];
         const ds = tr.deltaS(a.s, b.s);
-        if (ds <= noseToTail || ds > WAKE.reach * Lc + noseToTail) continue;
+        // (a car whose state is not a number leaves no wake)
+        if (!(ds > noseToTail) || ds > WAKE.reach * Lc + noseToTail || !Number.isFinite(b.d + b.speed)) continue;
         wake(wk, ds - noseToTail, b.d - a.d, b.speed, a.speed, Wc, Lc);
         keepT *= 1 - wk.tow; keepD *= 1 - wk.dirty;
       }
@@ -1019,13 +1035,15 @@ class Race {
     for (let i = 0; i < n; i++) {
       const c = cars[i], zc = c.p.cgLocal[2];
       c.bcx = c.pos[0] + c.fwd[0] * zc; c.bcz = c.pos[2] + c.fwd[2] * zc;
+      // (a car whose state is not a number touches nothing: another machine's, this one's are put back before this)
+      c._solid = Number.isFinite(c.bcx + c.bcz + c.pos[1] + c.vel[0] + c.vel[2] + c.angVel[1]);
     }
     for (let i = 0; i < n; i++) {
       const A = cars[i];
-      if (A.ghost > 0) continue;
+      if (A.ghost > 0 || !A._solid) continue;
       for (let j = i + 1; j < n; j++) {
         const B = cars[j];
-        if (B.ghost > 0) continue;
+        if (B.ghost > 0 || !B._solid) continue;
         // a remote car is moved by its own machine; this one resolves the contact for its own car only
         if ((A.remote && B.remote) || (this.ghostHumans && (A.isPlayer || B.isPlayer))) continue;
         const dx = B.bcx - A.bcx, dz = B.bcz - A.bcz;
@@ -1287,7 +1305,8 @@ class Race {
   // not to the stretch of track nearest to where it is now.
   respawn(car, limits = false) {
     const tr = this.track, line = car.line, cars = this.cars;
-    let s = car.outside ? car._outS : car.s === car.s ? car.s : 0;
+    // (a car whose state is not a number: back to the last station it was sound at)
+    let s = car.outside ? car._outS : this._sound(car) ? car.s : car._sGood;
     car.outside = false; car.outLeft = 0;
     let d = 0;
     for (let attempt = 0; attempt < 9; attempt++) {

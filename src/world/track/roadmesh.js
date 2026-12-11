@@ -241,11 +241,18 @@ fn tdata(s: f32, row: f32) -> vec4f {
   let f = fract(s / ru.length) * ${n}.0;
   let i0 = u32(floor(f)) % ${n}u; let i1 = (i0 + 1u) % ${n}u;
   return mix(tload(i0, row), tload(i1, row), fract(f));
+}
+fn tnear(s: f32, row: f32) -> vec4f {
+  return tload(u32(round(fract(s / ru.length) * ${n}.0)) % ${n}u, row);
 }`;
 const TDATA = /* wgsl */`
 fn tdata(s: f32, row: f32) -> vec4f {
   let n = f32(textureDimensions(trackData).x);
   return textureSampleLevel(trackData, dataSamp, vec2f(s / ru.length + 0.5 / n, (row + 0.5) / ${DATA_ROWS}.0), 0.0);
+}
+fn tnear(s: f32, row: f32) -> vec4f {
+  let n = textureDimensions(trackData).x;
+  return textureLoad(trackData, vec2i(i32(u32(round(fract(s / ru.length) * f32(n))) % n), i32(row)), 0);
 }`;
 
 const GRAVEL_EDGING = 0.2;     // width of the concrete edging round a gravel bed (m), inside the bed's outline
@@ -492,8 +499,9 @@ fn rutH(t: vec4f) -> f32 {
     let c = lay(${MAT.CONCRETE}, p.xz / 1.9, gx / 1.9, gy / 1.9);
     let par = step(0.5, fract(floor(s / 2.0) * 0.5));
     // paint scheme of this side (track data row 2, w: left + 4 * right): 0 red and white, 1 red and yellow,
-    // 2 blue and yellow (Le Mans)
-    let schemes = u32(round(t2.w));
+    // 2 blue and yellow (Le Mans). Two codes share the channel, so it is read at the nearest station, never blended:
+    // halfway between a station at 1 + 4 * 1 and one at 1 + 4 * 2 the filtered value is 7, which is neither's left
+    let schemes = u32(round(tnear(s, 2.0).w));
     let scheme = select(schemes >> 2u, schemes, left) & 3u;
     let kerbA = select(vec3f(0.50, 0.028, 0.026), vec3f(0.02, 0.10, 0.40), scheme == 2u);
     var col = mix(kerbA, select(vec3f(0.70, 0.70, 0.67), vec3f(0.95, 0.64, 0.055), scheme >= 1u), par);
@@ -782,4 +790,4 @@ class Road {
   }
 }
 
-export { Road, runoffPages, pageRunoff, roadTextureSizes };
+export { Road, runoffPages, pageRunoff, roadTextureSizes, buildTrackData, foldData, ROAD_WGSL };

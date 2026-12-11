@@ -55,7 +55,6 @@ const saveSeason = (s) => saveJSON(SEASON_KEY, s);
 const clearSeason = () => saveJSON(SEASON_KEY, null);
 
 const seasonOver = (s) => s.rounds.length >= CALENDAR.length;
-const playerPlace = (round) => round.order.indexOf(0) + 1;
 
 // The next round to race: its place in the calendar, the race's seed, the rivals in the order of their pace on the
 // day (driver ids, quickest first: what qualifying works their laps out from) and the grid (driver ids, pole first)
@@ -65,11 +64,8 @@ function nextRound(s) {
   const index = s.rounds.length;
   if (index >= CALENDAR.length) return null;
   const n = s.cars, pace = mulberry32(s.seed), form = mulberry32((s.seed ^ Math.imul(index + 1, 0x9e3779b1)) >>> 0);
-  const score = [];
-  for (let id = 0; id < n; id++) { const p = pace(); score[id] = p + 0.3 * (form() - 0.5); }
-  const rivals = [];
-  for (let id = 1; id < n; id++) rivals.push(id);
-  rivals.sort((a, b) => score[b] - score[a]);
+  const score = Array.from({ length: n }, () => pace() + 0.3 * (form() - 0.5));
+  const rivals = score.map((_, id) => id).slice(1).sort((a, b) => score[b] - score[a]);
   const qualified = s.grid?.index === index && wholeField(s.grid.order, n);
   const order = qualified ? s.grid.order.slice() : [...rivals, 0];
   return { index, ...CALENDAR[index], seed: (s.seed + Math.imul(index + 1, 7919)) >>> 0, rivals, order, playerSlot: order.indexOf(0), qualified };
@@ -111,15 +107,15 @@ function recordRound(s, classification) {
   const round = { order: rows.map((r) => r.id), dsq, fl };
   s.rounds.push(round);
   delete s.grid;
-  return { index, name: CALENDAR[index].name, place: playerPlace(round), points: roundPoints(round).get(0) || 0, fastest: fl === 0, over: seasonOver(s) };
+  return { index, name: CALENDAR[index].name, place: round.order.indexOf(0) + 1, points: roundPoints(round).get(0) || 0, fastest: fl === 0, over: seasonOver(s) };
 }
 
-// The tables after the rounds raced so far: drivers [{ id, code, name, team (index), points, wins, results (places,
-// one per round; 0: disqualified), place }] and teams [{ team, name, color, points, place }], leaders first. Ties go
+// The tables after the rounds raced so far: drivers [{ id, name, team (index), points, wins, results (places,
+// one per round; 0: disqualified), place }] and teams [{ team, name, points, place }], leaders first. Ties go
 // to the driver with more wins, then more seconds, and so on down the places (countback).
 function standings(s) {
   const n = s.cars, drivers = [];
-  for (let id = 0; id < n; id++) drivers.push({ id, code: DRIVERS[id][0], name: DRIVERS[id][1], team: id >> 1, points: 0, wins: 0, results: [], isPlayer: id === 0 });
+  for (let id = 0; id < n; id++) drivers.push({ id, name: DRIVERS[id][1], team: id >> 1, points: 0, wins: 0, results: [], isPlayer: id === 0 });
   for (const round of s.rounds) {
     const pts = roundPoints(round);
     let place = 0;
@@ -137,7 +133,7 @@ function standings(s) {
     return a.id - b.id;
   });
   drivers.forEach((d, i) => { d.place = i + 1; });
-  const teams = TEAMS.slice(0, (n + 1) >> 1).map((t, team) => ({ team, name: t.name, color: t.primary, points: 0 }));
+  const teams = TEAMS.slice(0, (n + 1) >> 1).map((t, team) => ({ team, name: t.name, points: 0 }));
   for (const d of drivers) teams[d.team].points += d.points;
   teams.sort((a, b) => b.points - a.points || a.team - b.team);
   teams.forEach((t, i) => { t.place = i + 1; });

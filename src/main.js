@@ -703,7 +703,7 @@ function finishSession(r) {
 const wxAhead = {};
 function engineerView(g) {
   const s = g.snap, race = g.race, wx = race.weather, fl = race.bestLapCar;
-  return { phase: s.phase, time: race.time, lap: s.lap, laps: s.laps, place: s.place, cars: s.cars, lastLap: s.lastLap, bestLap: s.bestLap, gapAhead: s.gapAhead, gapBehind: s.gapBehind,
+  return { phase: s.phase, time: race.time, lap: s.lap, laps: s.laps, place: s.place, lastLap: s.lastLap, gapAhead: s.gapAhead, gapBehind: s.gapBehind,
     timeLeft: s.timeLeft, flagged: s.flagged, rain: wx.dynamic ? (t) => wx.sample(t, wxAhead).rate : null,
     tyres: s.tyres, water: s.tyres ? wx.sample(race.time, wxAhead).water : 0,
     fastest: fl >= 0 ? { code: g.entries[fl].code, time: race.bestLap, mine: fl === race.playerIndex } : null };

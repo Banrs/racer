@@ -67,7 +67,7 @@ function consistency(lapTimes) {
 
 // One finished session, summed up. r: { mode ('race' | 'season' | 'trial'), circuit, car, place, cars, grid (the
 // place started from), laps (completed), lapTimes, bestLap, fastest (the race's fastest lap was this driver's),
-// putBacks (resets to the track, the track limits' included), penalty (s), dsq, contacts, overtakes, distance (m),
+// putBacks (resets to the track, the track limits' included), penalty (s), dsq, distance (m),
 // time (s), difficulty 0..1, medal (a time trial's: index into MEDALS, or -1), medals (its medal times), pole (the
 // race was started from a pole the driver qualified for) }.
 // A race pays for the place (more against a full grid and a harder field), the distance, a clean drive (no put-back,
@@ -87,9 +87,8 @@ function raceReport(r) {
   if (r.dsq) xp.distance = 0;
   xp.total = xp.place + xp.distance + xp.clean + xp.fastest + xp.pole;
   return { mode: r.mode || 'race', circuit: r.circuit, car: r.car, place, cars, grid: r.grid || place, gained: trial ? 0 : (r.grid || place) - place,
-    laps: r.laps | 0, bestLap: num(r.bestLap), fastest: !!r.fastest && !trial, clean, dsq: !!r.dsq, contacts: r.contacts | 0, overtakes: r.overtakes | 0,
-    putBacks: r.putBacks | 0, consistency: consistency(r.lapTimes), distance: num(r.distance), time: num(r.time), medal: trial ? r.medal ?? -1 : -1,
-    medals: trial && r.medals ? r.medals : null, counted: r.counted !== false, pole: xp.pole > 0, xp };
+    laps: r.laps | 0, bestLap: num(r.bestLap), clean, dsq: !!r.dsq, consistency: consistency(r.lapTimes), distance: num(r.distance), time: num(r.time),
+    medal: trial ? r.medal ?? -1 : -1, medals: trial && r.medals ? r.medals : null, counted: r.counted !== false, pole: xp.pole > 0, xp };
 }
 
 // Folds a report into the card (in place). Returns what changed: { xp (earned, a new medal's included), grade

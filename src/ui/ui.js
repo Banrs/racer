@@ -466,7 +466,7 @@ function createUI(root, handlers) {
     const season = shown?.season;
     // (qualifying: on to the race from the place the lap earned, or the lap again)
     if (shown?.qualifying) return [
-      { label: 'Start the race', primary: true, run: () => career.raceRound(), hint: 'You start P' + shown.qualifying.place + ' of ' + shown.qualifying.cars + '.' },
+      { label: 'Start the race', primary: true, run: career.raceRound, hint: 'You start P' + shown.qualifying.place + ' of ' + shown.qualifying.cars + '.' },
       { label: 'Qualify again', run: () => call('onRestart'), hint: 'The new lap replaces this one, quicker or not.' },
       { label: 'Back to title', run: () => call('onQuit') },
     ];
@@ -799,7 +799,7 @@ function createUI(root, handlers) {
       if (!!s.abs !== S.abs) { S.abs = !!s.abs; R.abs.classList.toggle('on', S.abs); }
       // the tyres (a race on tyres that wear): the compound, and for each tyre a bar of the tread left, in blue while
       // it is below its temperature window and amber above it; outlined in red once the tread is nearly gone
-      const ty = s.tyres || null;
+      const ty = s.tyres;
       if (!!ty !== S.tyOn) { S.tyOn = !!ty; R.tyres.hidden = !ty; }
       if (ty) {
         if (ty.code !== S.tyC) { S.tyC = ty.code; R.tyC.textContent = ty.code; R.tyC.dataset.t = ty.code; R.tyName.textContent = ty.name; }
@@ -893,7 +893,7 @@ function createUI(root, handlers) {
   function titleTag() {
     const i = titleInfo;
     R.tag.textContent = '';
-    R.tag.append(el('b', '', i.circuit || minimap.track.name), el('br'), km(i.length || minimap.track.length) + ' · ' + (lastLight() ? lengthText(settings.circuit, settings.raceLength) : lapsText(lobbyView.connected ? i.laps || 3 : lengthNow().laps)) + ' · ' + carsText(soloCars()),
+    R.tag.append(el('b', '', i.circuit || minimap.track.name), el('br'), km(i.length || minimap.track.length) + ' · ' + (lobbyView.connected ? lapsText(i.laps || 3) : lengthNowText()) + ' · ' + carsText(soloCars()),
       el('br'), conditionsText(settings.timeOfDay, settings.weather));
   }
   ui.showTitle = (info) => {

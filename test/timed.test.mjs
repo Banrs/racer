@@ -98,7 +98,7 @@ test('a season round through the game: the grid as given, the time left on the H
   assert.equal(r.drive.grid, 3);
   assert.deepEqual([r.drive.laps, r.drive.lapTimes.length, r.laps], [2, 2, 2]);
   assert.ok(Math.abs(r.drive.distance - 2 * track.length) < 400 && r.drive.time > 90, JSON.stringify(r.drive));
-  assert.ok(r.drive.putBacks === 0 && r.drive.penalty === 0 && r.drive.contacts >= 0 && r.drive.overtakes >= 0);
+  assert.ok(r.drive.putBacks === 0 && r.drive.penalty === 0);
   // a grid of another size is not this race's: the seed deals it
   g.start({ car: 'ferrari_499p', cars: 4, playerSlot: 2, order: [1, 0], laps: 1, seed: 7 });
   assert.deepEqual(g.entries.map((e) => e.id).sort(), [0, 1, 2, 3]);

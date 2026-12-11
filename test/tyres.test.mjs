@@ -10,8 +10,7 @@ import { Race } from '../src/sim/race.js';
 import { COMPOUNDS, COMPOUND_IDS, START_TEMP, TYRE_FLOOR, tyreGrip, tyreHeat, tyreState, wearScale, pickCompound } from '../src/sim/compound.js';
 import { Engineer } from '../src/game/engineer.js';
 
-const store = new Map();
-globalThis.window ??= { innerHeight: 900, localStorage: { getItem: (k) => store.get(k) ?? null, setItem: (k, v) => store.set(k, String(v)) } };
+globalThis.window ??= { innerHeight: 900 };          // (snapshot() reads the window's height)
 const { Game } = await import('../src/game/game.js');
 const { SETTINGS_SCHEMA } = await import('../src/ui/settings.js');
 
@@ -73,10 +72,10 @@ test('the compound for a race follows its length, the pace and the sky', () => {
   assert.equal(pick(1, 0.62, 0.4), 'inter');
   assert.equal(pick(1, 0.62, 0.9), 'wet');
   assert.equal(pickCompound({ raceSeconds: std, stdSeconds: std, difficulty: 0.62, water: (t) => (t < 0.15 * std ? 0 : 0.5) }), 'inter');
-  // rivals do not all agree where two compounds are close: the noise decides
+  // a rival's own noise in the reckoning never takes it outside the two compounds that are close
   const seen = new Set();
   for (let i = 0; i < 12; i++) seen.add(pickCompound({ raceSeconds: 1.33 * std, stdSeconds: std, difficulty: 0.62, noise: () => (((i * 7919) % 13) / 13 - 0.5) * 0.02 * (i % 2 ? 1 : -1) }));
-  assert.ok(seen.size >= 1 && [...seen].every((id) => id === 'medium' || id === 'hard'), [...seen].join());
+  assert.ok([...seen].every((id) => id === 'medium' || id === 'hard'), [...seen].join());
   // a set that would be finished before the flag is passed over for the next harder one
   assert.equal(pick(1, 0.78), 'medium');
   assert.equal(pick(0.67, 0.78), 'soft');
@@ -132,7 +131,8 @@ test('a field races on its sets: they warm up, wear and slow the cars that wear 
 });
 
 test('in the rain the field is on Wets, and they run in their window', () => {
-  const race = new Race({ track, carCount: 3, models: Array(3).fill({ class: 'lmh' }), role: 'host', playerSlot: -1, laps: 1, difficulty: 0.62, weather: 'rain', seed: 5, tyres: { compound: 'auto' } });
+  const field = (weather) => new Race({ track, carCount: 3, models: Array(3).fill({ class: 'lmh' }), role: 'host', playerSlot: -1, laps: 1, difficulty: 0.62, weather: weather, seed: 5, tyres: { compound: 'auto' } });
+  const race = field('rain');
   assert.deepEqual(race.cars.map((c) => c.tyres.compound.id), ['wet', 'wet', 'wet']);
   for (let i = 0; i < 60 * 400 && !race.complete; i++) { race.step(1 / 60, null); race.clearEvents(); }
   assert.ok(race.complete);
@@ -142,8 +142,7 @@ test('in the rain the field is on Wets, and they run in their window', () => {
     assert.ok(c.tyres.k > 0.93, 'grip: ' + c.tyres.k);
   }
   // the same field asked to race in the dry on a damp-weather forecast picks slicks
-  const dry = new Race({ track, carCount: 3, models: Array(3).fill({ class: 'lmh' }), role: 'host', playerSlot: -1, laps: 1, difficulty: 0.62, weather: 'clear', seed: 5, tyres: { compound: 'auto' } });
-  assert.ok(dry.cars.every((c) => c.tyres.compound.wet === soft.wet));
+  assert.ok(field('clear').cars.every((c) => c.tyres.compound.wet === soft.wet));
 });
 
 const model = (id, cls) => ({ id, class: cls, anchors: {}, dims: { wheelbase: 3.4, height: 1.05, width: 1.9, length: 5.2 }, body: null });

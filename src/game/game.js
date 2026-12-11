@@ -180,6 +180,7 @@ class Game {
     const heroSlot = demo ? 0 : opts.heroSlot ?? slot;     // (the demo is never mixed)
     const k = ids.indexOf(0);
     [ids[k], ids[heroSlot]] = [ids[heroSlot], ids[k]];
+    const solo = !demo && !opts.humans && (opts.role ?? 'solo') === 'solo';      // (a race against the AI on this machine: rivals with a style, tyres that wear)
     this.entries = ids.map((id, gridSlot) => {
       const teamIdx = id >> 1;
       const team = TEAMS[teamIdx], d = id === 0 && demo ? DEMO_FIRST : DRIVERS[id];
@@ -196,8 +197,7 @@ class Game {
         accent: factory && mdl.accent ? mdl.accent : team.accent,
         pattern: factory && mdl.pattern != null ? mdl.pattern : team.patterns[id & 1],
         modelIdx, isPlayer, factory,
-        // (a rival's style of racing: a race against the AI on this machine)
-        rival: !demo && !isPlayer && !opts.humans && (opts.role ?? 'solo') === 'solo' ? rivalOf(id) : null,
+        rival: solo && !isPlayer ? rivalOf(id) : null,
       };
     });
     this.carModels = this.entries.map((e) => models[e.modelIdx]);
@@ -215,7 +215,7 @@ class Game {
       difficulty: opts.difficulty ?? 0.62, assists: { ...DEFAULT_ASSISTS, ...(opts.assists || {}) }, seed: opts.seed ?? 20261121,
       role: opts.role, humanSlots: opts.humans?.map((h) => h.slot), ghostHumans: opts.ghostHumans,
       drivers: this.entries.map((e) => e.rival),
-      tyres: !demo && !opts.hotlap && !opts.humans && (opts.role ?? 'solo') === 'solo' && opts.tyres && opts.tyres !== 'off' ? { compound: opts.tyres } : null,
+      tyres: solo && !opts.hotlap && opts.tyres && opts.tyres !== 'off' ? { compound: opts.tyres } : null,
     });
     // what a race server needs to run the same race (server/room.mjs): the car models as physics metadata only
     const r = this.race;
@@ -270,7 +270,6 @@ class Game {
     this.medals = opts.hotlap && !demo ? medalTimes(this.race.player) : null;
     // qualifying: the rivals' laps, pole first (the same every time the session is run: the seed is the round's)
     this.quali = opts.hotlap && !demo && opts.qualify?.rivals?.length ? rivalLaps(this.race.player, opts.qualify.rivals, opts.difficulty ?? 0.62, opts.seed ?? 0) : null;
-    this.tally = { contacts: 0, overtakes: 0 }; this._contactT = -9;
     this.sectorState = ['none', 'none', 'none']; this.sectorTime = [0, 0, 0]; this.sectorClear = 0;
     // the race runs one stretch of the sun's path (main.js setEvening), chosen by the Time of day setting
     this.sunArc = (TIME_OF_DAY[opts.timeOfDay] || TIME_OF_DAY.afternoon).arc;
@@ -868,8 +867,7 @@ class Game {
       }
       this.trace.fill(0);
       this.sectorClear = 6;
-    } else if (e.type === 'overtake' && e.by === 'player') this.tally.overtakes++;
-    else if (e.type === 'collision' && (e.a === pi || e.b === pi) && race.time - this._contactT > 1) { this._contactT = race.time; this.tally.contacts++; }
+    }
   }
 
   // The circuit's extent for the Le Mans start's overview: the centre of its centreline's bounds and the radius about
@@ -1041,8 +1039,8 @@ class Game {
       // the grid as driver ids, pole first
       qualifying: quali ? { place: quali.place, cars: quali.cars, lap: quali.lap, gap: quali.gap, pole: quali.rows[0].time, poleCode: quali.rows[0].code, grid: quali.grid } : null,
       // the player's race in numbers, for the driver's card (game/profile.js raceReport)
-      drive: { grid: pi + 1, laps: pl.lapsDone, lapTimes: pl.lapTimes.slice(), putBacks: pl.respawns || 0, penalty: pl.penalty || 0, contacts: this.tally.contacts,
-        overtakes: this.tally.overtakes, distance: Math.max(0, pl.raceDist), time: Math.max(0, race.time),
+      drive: { grid: pi + 1, laps: pl.lapsDone, lapTimes: pl.lapTimes.slice(), putBacks: pl.respawns || 0, penalty: pl.penalty || 0,
+        distance: Math.max(0, pl.raceDist), time: Math.max(0, race.time),
         // (the set the player ran, and the tread left on its most worn tyre)
         tyres: pl.tyres ? { name: pl.tyres.compound.name, code: pl.tyres.compound.code, tread: 1 - Math.max(...pl.tyres.wear) } : null },
       // a time trial: the medal times and the one this lap earned, the best lap on record and whether this beat it

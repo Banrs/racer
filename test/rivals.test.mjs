@@ -13,8 +13,7 @@ import { MEDAL_PACE, soloLap, medalTimes } from '../src/game/trial.js';
 import { rivalLaps, classify, lapTargets } from '../src/game/qualifying.js';
 import { Engineer } from '../src/game/engineer.js';
 
-const store = new Map();
-globalThis.window ??= { innerHeight: 900, localStorage: { getItem: (k) => store.get(k) ?? null, setItem: (k, v) => store.set(k, String(v)) } };
+globalThis.window ??= { innerHeight: 900 };          // (snapshot() reads the window's height)
 const { Game } = await import('../src/game/game.js');
 
 await prepareCircuit(circuitById('arvenne'));
@@ -30,7 +29,8 @@ test('every rival has a style of their own, the same from race to race', () => {
     const r = rivalOf(id);
     assert.equal(r.id, id);
     styles.add(r.style);
-    for (const text of [r.style, r.about, r.ahead, r.behind]) assert.ok(typeof text === 'string' && text.length > 5 && !/\.$/.test(r.ahead + r.behind), text);
+    for (const text of [r.style, r.about, r.ahead, r.behind]) assert.ok(typeof text === 'string' && text.length > 5, text);
+    assert.ok(!r.ahead.endsWith('.') && !r.behind.endsWith('.'), r.ahead + ' / ' + r.behind);
     for (const k of ['aggression', 'patience', 'consistency', 'lateBrake']) assert.ok(r[k] >= 0 && r[k] <= 1, k + ' ' + r[k]);
     for (const k of ['wet', 'tyres', 'quali']) assert.ok(r[k] >= -1 && r[k] <= 1, k + ' ' + r[k]);
     assert.ok(Object.isFrozen(r));

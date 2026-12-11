@@ -312,13 +312,12 @@ function career() {
   const c = createCareer({ settings, back, setSetting: (k, v) => { settings[k] = v; log.set.push([k, v]); }, call: (name, o) => { assert.equal(name, 'onStart'); log.start.push(o); },
     menu: { page: 'season', show: () => { log.shown++; }, back: () => { log.back++; } } });
   const row = (page, label) => c.pages[page].items.find((it) => it.label === label);
-  const text = (it) => (typeof it === 'function' ? it() : it);
-  return { c, settings, log, back, row, text };
+  return { c, settings, log, back, row };
 }
 
 test('the season page: sets a season up, then races its rounds on their own circuits and grids', () => {
   clearSeason();
-  const { c, settings, log, back, row, text } = career();
+  const { c, log, back, row } = career();
   assert.deepEqual(c.mainRows.map((r) => [r.label, r.page]), [['Season', 'season'], ['Time trial', 'trial'], ['Driver', 'driver']]);
   assert.equal(c.mainRows[0].detail(), 'The Long Day');
   assert.deepEqual(c.pages.season.items.filter((it) => !it.node).map((it) => it.label || it.key || 'back'), ['Start season', 'car', 'difficulty', 'gridSize', 'Rivals', 'back']);
@@ -352,7 +351,7 @@ test('the season page: sets a season up, then races its rounds on their own circ
   saveSeason(s);
   assert.equal(c.mainRows[0].detail(), 'Round 2 of 6');
   const go = row('season', 'Race round 2');
-  assert.match(text(go.hint), /^High Sun: Circuit de Spa-Francorchamps · 2 laps · Midday sun · Changeable\. With no lap set you start last, P12 of 12 in the /);
+  assert.match(go.hint, /^High Sun: Circuit de Spa-Francorchamps · 2 laps · Midday sun · Changeable\. With no lap set you start last, P12 of 12 in the /);
   assert.equal(row('season', 'Standings').detail(), 'P2 · 18 pts');
   go.run();
   assert.deepEqual(log.set, [['circuit', 'spa']]);

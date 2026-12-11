@@ -876,15 +876,15 @@ class Race {
   }
 
   // ------------------------------------------------------------------------------------ tyres that wear
-  // One set per car for the race: a human's as asked (o.compound: a compound's id, or 'auto'), a rival's by its own
-  // reckoning of the race's length, its pace and the forecast (pickCompound), a little differently from car to car.
   // A driver's way with a wet track (opts.drivers wet, -1..1) into the pace they hold against their speed plan: a
-  // rain master gives nothing away as the water rises, a fair-weather driver backs off by up to WET_SKILL[1].
+  // rain master finds up to WET_SKILL[0] as the water rises, a fair-weather driver backs off by up to WET_SKILL[1].
   _wetSkill() {
     const water = this.weather.sample(this.time, this._wx).water;
     for (const c of this.cars) if (c.driver) c.ai.wetPace = 1 + (c.driver.wet > 0 ? WET_SKILL[0] : WET_SKILL[1]) * c.driver.wet * water;
   }
 
+  // One set per car for the race: a human's as asked (o.compound: a compound's id, or 'auto'), a rival's by its own
+  // reckoning of the race's length, its pace and the forecast (pickCompound), a little differently from car to car.
   _fitTyres(o) {
     const W = this.weather, wx = this._wx, std = this.track.def?.laps ?? 3, noise = mulberry32((this.seed ^ 0x7e57a11) >>> 0);
     const water = (t) => W.sample(t, wx).water;
@@ -901,7 +901,7 @@ class Race {
   _tyreTick(dt) {
     const water = this.weather.sample(this.time, this._wx).water;
     for (const c of this.cars) {
-      if (c.remote || !c.tyres || (c.board && c.runner.state !== 'away')) continue;     // (a Le Mans car still waiting for its driver)
+      if (c.remote || (c.board && c.runner.state !== 'away')) continue;     // (a Le Mans car still waiting for its driver)
       updateTyres(c, dt, water);
     }
   }

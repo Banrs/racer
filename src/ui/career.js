@@ -1,8 +1,8 @@
 // The career side of the menus: the season (The Long Day: game/season.js) with its qualifying (game/qualifying.js) and
 // its rivals (game/rivals.js), the time trial with its medals (game/trial.js) and the driver's card
 // (game/profile.js), and what a finished session adds to the results screen.
-// The rules live in those modules; this file only reads them and draws. A page's rows come first and its card or
-// table after them, so the page opens on its top and the rest scrolls (ui/menu.js move).
+// The rules live in those modules; this file only reads them and draws. A page's rows come before its table or long card
+// (a line of introduction may open it), so the page opens on its top and the rest scrolls (ui/menu.js move).
 import { TIME_OF_DAY } from '../core/sun.js';
 import { CALENDAR, loadSeason, saveSeason, clearSeason, newSeason, seasonOver, nextRound, standings, roundPoints } from '../game/season.js';
 import { GRADES, MEDALS, loadProfile, bestOf, gradeOf } from '../game/profile.js';
@@ -14,6 +14,7 @@ const roundLength = (r) => (r.duration ? minutesText(r.duration) : lapsText(circ
 const roundLine = (r) => circuitOf(r.circuit).name + ' · ' + roundLength(r) + ' · ' + conditionsText(r.timeOfDay, r.weather);
 const carName = (id) => MENU_CARS.find((c) => c.id === id)?.name || 'Your car';
 const km = (m) => (m >= 100000 ? Math.round(m / 1000) : (m / 1000).toFixed(1)) + ' km';
+const count = (n, word) => n + ' ' + word + (n === 1 ? '' : 's');
 const card = (...kids) => { const n = el('div', 'ag-card'); n.append(...kids); return n; };
 // one table row: a place or mark, a name, a figure
 const line = (a, b, c, cls) => { const n = el('div', 'tb' + (cls ? ' ' + cls : '')); n.append(el('span', '', a), el('span', '', b), el('span', '', c)); return n; };
@@ -67,21 +68,21 @@ function createCareer({ settings, setSetting, call, menu, back }) {
     for (const t of st.teams) n.append(line(String(t.place), t.name, t.points + ' pts', t.team === 0 ? 'me' : ''));
     return n;
   }
+  const rivalsRow = { label: 'Rivals', page: 'rivals', hint: 'The drivers you race, and how each of them drives.' };
   const seasonPage = { title: 'The Long Day', get items() {
     const s = loadSeason();
     if (!s) {
       return [
         { node: () => card(el('p', '', 'A season raced through one day’s light: six rounds on five circuits, from the morning sun over Val d’Arvenne to the 24-hour circuit under a full moon. One flying lap before each round sets your place on the grid. Points for the first ten, one more for the fastest lap.')) },
         { label: 'Start season', primary: true, run: begin, hint: 'Round 1 opens with qualifying: ' + roundLine(CALENDAR[0]) + '. Your car and the rivals’ pace are set for the whole season.' },
-        { key: 'car' }, { key: 'difficulty' }, { key: 'gridSize', hint: 'How many cars race the season (at least 8).' },
-        { label: 'Rivals', page: 'rivals', hint: 'The drivers you race, and how each of them drives.' },
+        { key: 'car' }, { key: 'difficulty' }, { key: 'gridSize', hint: 'How many cars race the season (at least 8).' }, rivalsRow,
         back, { node: () => calendar(null) },
       ];
     }
     const d = me(s), stand = () => 'P' + d.place + ' · ' + d.points + ' pts';
     if (seasonOver(s)) {
       return [
-        { node: () => card(el('p', '', (d.place === 1 ? 'Champion of the Long Day' : 'The Long Day is run: ' + ordinal(d.place) + ' in the championship') + ', ' + d.points + ' points, ' + d.wins + (d.wins === 1 ? ' win' : ' wins') + ' in the ' + carName(s.car) + '.')) },
+        { node: () => card(el('p', '', (d.place === 1 ? 'Champion of the Long Day' : 'The Long Day is run: ' + ordinal(d.place) + ' in the championship') + ', ' + d.points + ' points, ' + count(d.wins, 'win') + ' in the ' + carName(s.car) + '.')) },
         { label: 'Standings', page: 'standings', detail: stand, hint: 'The final drivers’ and teams’ tables.' },
         { label: 'New season', run: () => { clearSeason(); menu.show(menu.page, 0); }, hint: 'Put this season away and set up the next.' },
         back, { node: () => calendar(s) },
@@ -93,9 +94,8 @@ function createCareer({ settings, setSetting, call, menu, back }) {
     const race = { label: 'Race round ' + n, primary: r.qualified, run: raceRound,
       hint: r.name + ': ' + roundLine(r) + '. ' + (r.qualified ? 'You qualified P' + (r.playerSlot + 1) + ' of ' + s.cars : 'With no lap set you start last, P' + s.cars + ' of ' + s.cars) + ' in the ' + carName(s.car) + '.' };
     return [
-      ...(r.qualified ? [race, quali] : [quali, race]),
-      { label: 'Rivals', page: 'rivals', hint: 'The drivers you race, and how each of them drives.' },
-      { label: 'Standings', page: 'standings', detail: stand, hint: 'The drivers’ and teams’ tables after ' + lapsText(s.rounds.length).replace('lap', 'round') + '.' },
+      ...(r.qualified ? [race, quali] : [quali, race]), rivalsRow,
+      { label: 'Standings', page: 'standings', detail: stand, hint: 'The drivers’ and teams’ tables after ' + count(s.rounds.length, 'round') + '.' },
       { label: 'Abandon season', page: 'seasonEnd', hint: 'Give this season up to start another.' },
       back, { node: () => calendar(s) },
     ];
@@ -138,7 +138,7 @@ function createCareer({ settings, setSetting, call, menu, back }) {
     n.append(grid);
     if (p.seasons.length) {
       n.append(el('h3', '', 'Seasons'));
-      for (const s of p.seasons.slice(-5).reverse()) n.append(line('P' + s.place, carName(s.car), s.points + ' pts · ' + s.wins + (s.wins === 1 ? ' win' : ' wins'), s.place === 1 ? 'me' : ''));
+      for (const s of p.seasons.slice(-5).reverse()) n.append(line('P' + s.place, carName(s.car), s.points + ' pts · ' + count(s.wins, 'win'), s.place === 1 ? 'me' : ''));
     }
     const bests = Object.entries(p.bests).map(([key, b]) => [key.split('|'), b]).filter(([[c]]) => circuitOf(c).id === c);
     if (bests.length) {
@@ -186,7 +186,7 @@ function createCareer({ settings, setSetting, call, menu, back }) {
       lines.push('Round ' + (s.index + 1) + ' of ' + CALENDAR.length + ', ' + s.name + (s.over ? (s.standing === 1 ? ': champion of the Long Day' : ': the season is run') : ''));
     }
     if (rep && c) {
-      if (!t && rep.cars > 1 && !rep.dsq) lines.push(rep.gained > 0 ? 'Up ' + rep.gained + (rep.gained === 1 ? ' place' : ' places') + ' from P' + rep.grid : rep.gained < 0 ? 'Started P' + rep.grid : 'Held P' + rep.grid);
+      if (!t && rep.cars > 1 && !rep.dsq) lines.push(rep.gained > 0 ? 'Up ' + count(rep.gained, 'place') + ' from P' + rep.grid : rep.gained < 0 ? 'Started P' + rep.grid : 'Held P' + rep.grid);
       if (rep.pole) lines.push('From pole');
       if (rep.clean && !t) lines.push('Clean race');
       if (rep.consistency != null) lines.push('Laps within ' + rep.consistency.toFixed(2) + ' s');

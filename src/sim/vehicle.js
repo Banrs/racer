@@ -23,6 +23,9 @@ const END_DEPTH = 1.0;
 const BANK_STEP = 0.4, BANK_PROBE = 0.6, BANK_TOUCH = 0.05, BANK_SPAN = 0.5, BANK_PUSH = 0.5, BANK_ITER = 10;
 // How far (stations) a corner's link is searched toward the car's centre for a break in the barrier.
 const RUN_REACH = 12;
+// A car held between two faces that push it opposite ways is moved out of the deeper one by no more than it drove in
+// that step, plus WALL_EASE (m/s): it is eased out, not thrown from one face into the other.
+const WALL_EASE = 2;
 // The barrier end nearest a corner on the link a -> a + 1 (at a + u), toward the car's centre station c (-1: either
 // way), within a few stations: the signed distance in stations from the corner to that end (its sign: the direction,
 // along the stations, from the barrier to the gap), or 0 when no end is near. `link` is track.barLink[side]: an end
@@ -936,18 +939,22 @@ class Car {
     const banks = !!tr.surveyRoad && U[1] > 0.5;
     // cheap reject: the whole car is clear of both walls (between them, or well out beyond one)
     const reachD = Math.hypot(hx, hz + Math.abs(p.cgLocal[2]));
-    let walls = true;
+    let walls = true, road = Infinity;
     if (i0 >= 0) {
       // the nearest and farthest wall over the stations the car spans (a barrier may start beside it)
-      let wl = Infinity, wr = Infinity, xl = 0, xr = 0, road = Infinity;
+      let wl = Infinity, wr = Infinity, xl = 0, xr = 0;
       for (let k = -Math.ceil(reachD / tr.ds) - 1, K = -k; k <= K; k++) {
         const j = (i0 + k + n) % n, l = tr.wall[0][j], r = tr.wall[1][j], w = tr.hw[j] - Math.abs(tr.edgeShift[j]);
         if (l < wl) wl = l; if (r < wr) wr = r; if (l > xl) xl = l; if (r > xr) xr = r; if (w < road) road = w;
       }
       if (this.d + reachD < wl - 0.6 && -this.d + reachD < wr - 0.6) walls = false;
       else if (this.d - reachD > xl + 0.6 || -this.d - reachD > xr + 0.6) walls = false;
-      if (!walls && !(banks && Math.abs(this.d) + reachD > road)) return false;
     }
+    // the drawn barriers of any part of the lap within the car's reach (a run-off wide enough to reach across to them)
+    const near = tr.barriersNear(pos[0], pos[2]);
+    const last = this._wallPush || (this._wallPush = [0, 0]), lastX = last[0], lastZ = last[1];
+    last[0] = last[1] = 0;
+    if (i0 >= 0 && !walls && !near && !(banks && Math.abs(this.d) + reachD > road)) return false;
     // A barrier stands only where one is drawn (track.barLink): a link with none is an opening, or the gap at a step
     // between two runs, and the car passes it. A barrier is met from the side the car's centre is on, so a car that
     // went out through an opening meets the back of the next barrier rather than being put back through it. (The
@@ -964,13 +971,15 @@ class Car {
     const zc = p.cgLocal[2];     // body origin is the CG; the box is centred on the model origin
     // the plane the car rides on (through the point under the CG, normal to the body's up axis): a point on it
     const iu = banks ? 1 / U[1] : 0, Ox = pos[0] - U[0] * p.cgHeight, Oy = pos[1] - U[1] * p.cgHeight, Oz = pos[2] - U[2] * p.cgHeight;
-    let hit = false, maxPen = 0, pnx = 0, pnz = 0, riseC = NaN;
+    let hit = false, maxPen = 0, pnx = 0, pnz = 0, pvn = 0, riseC = NaN, faces = 0;
+    const fnx = this._faceX || (this._faceX = new Float64Array(8)), fnz = this._faceZ || (this._faceZ = new Float64Array(8));
     // One corner's contact with a face of inward normal (nx, nz) at depth pen: an impulse at CG height, scraping.
     const contact = (rx, rz, Px, Pz, nx, nz, pen, soft, side) => {
-      if (pen > maxPen) { maxPen = pen; pnx = nx; pnz = nz; }
       const wy = this.angVel[1];
       const vpx = vel[0] + wy * rz, vpz = vel[2] - wy * rx;
       const vn = vpx * nx + vpz * nz;
+      if (pen > maxPen) { maxPen = pen; pnx = nx; pnz = nz; pvn = vn; }
+      if (faces < 8) { fnx[faces] = nx; fnz[faces++] = nz; }
       const tx = -nz, tz = nx;
       const vt = vpx * tx + vpz * tz;
       hit = true;
@@ -1018,6 +1027,21 @@ class Car {
           }
         }
       }
+      // a barrier of another part of the lap: the corner is through it when the line from the car's centre to the
+      // corner crosses it, and is put back on the centre's side (the centre cannot cross: the corners lead)
+      if (near) for (let q = 0; q < near.length; q++) {
+        const fs = near[q] >= n ? 1 : 0, fi = near[q] - fs * n, fj = fi + 1 === n ? 0 : fi + 1, gap = Math.abs(fi - a);
+        if (gap <= RUN_REACH || n - gap <= RUN_REACH) continue;       // this corner's own run: below
+        const sg = fs ? -1 : 1, W = tr.wall[fs];
+        const ax = tr.px[fi] + tr.lx[fi] * sg * W[fi], az = tr.pz[fi] + tr.lz[fi] * sg * W[fi];
+        const ex = tr.px[fj] + tr.lx[fj] * sg * W[fj] - ax, ez = tr.pz[fj] + tr.lz[fj] * sg * W[fj] - az;
+        const den = rx * ez - rz * ex;
+        if (Math.abs(den) < 1e-9) continue;
+        const t = ((ax - pos[0]) * ez - (az - pos[2]) * ex) / den, w = ((ax - pos[0]) * rz - (az - pos[2]) * rx) / den;
+        if (t <= 0 || t >= 1 || w < 0 || w > 1) continue;
+        const el = 1 / Math.hypot(ex, ez), depth = ((Px - ax) * ez - (Pz - az) * ex) * el, flip = depth > 0 ? -1 : 1;
+        contact(rx, rz, Px, Pz, flip * ez * el, -flip * ex * el, Math.abs(depth), tr.barType[fs][fi] === 3, fs);
+      }
       if (!walls || !L[side][a]) continue;     // no barrier on this link: an opening, or the gap at a step
       const over = Math.abs(loc.d) - (wall[a] + (wall[b] - wall[a]) * uu);
       // the car is beyond this barrier (its back face) when its centre is: beyond the line where the barrier runs
@@ -1051,7 +1075,12 @@ class Car {
       contact(rx, rz, Px, Pz, nx, nz, pen, tr.barType[side][a] === 3, side);       // (3: a tyre wall, softer)
     }
     if (hit) {
-      pos[0] += pnx * maxPen; pos[2] += pnz * maxPen;
+      // held between two faces (another contact this step, or the last step's push, opposes the deepest): eased out
+      let held = lastX * pnx + lastZ * pnz < -0.2;
+      for (let k = 0; k < faces && !held; k++) held = fnx[k] * pnx + fnz[k] * pnz < -0.2;
+      const push = held ? Math.min(maxPen, (Math.max(0, -pvn) + WALL_EASE) * dt) : maxPen;
+      pos[0] += pnx * push; pos[2] += pnz * push;
+      last[0] = pnx; last[1] = pnz;
     }
     return hit;
   }

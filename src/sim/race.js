@@ -58,7 +58,8 @@ const AI_ASSISTS = Object.freeze({ abs: 2, tc: 2, sc: 1, steerHelp: 0, autoGears
 const SAT_AXES = new Float64Array(8);
 const MARK = 25;       // metres between timing marks used for live gaps
 const ROW_GAP = 14;    // formation: metres between rows (room for a flat-out launch at the green)
-const GRID_LAT = 2.9;  // formation: metres either side of the centreline
+const GRID_LAT = 2.9;  // formation: metres either side of the centreline, where the road has the room (Race._lane)
+const LANE_MARGIN = 0.3;   // a start lane keeps the car's body this far inside the white line (m)
 const LAUNCH_DISTANCE = 300;
 
 const START_GRID_SIZE = { slots: 20, width: 3, bracket: 0.55, stroke: 0.12 };
@@ -70,10 +71,12 @@ const LEMANS = { angle: 0.61, gap: 7.4, wallClear: 0.45, mark: 0.9, lane: 4.1 };
 const HULL = { x: 1.20, z: 2.74 };
 const STARTS = ['standing', 'rolling', 'formation', 'lemans'];
 // Track limits. A car is out of the circuit once its centre is LIMIT_OUT (m) beyond the barrier line (through an
-// opening onto the open ground) and back once within LIMIT_IN of it. Out for more than LIMIT_TIME (s) it is put
-// back where it left; it may rejoin elsewhere only if that gains it no more than LIMIT_SLACK (m) over the distance
-// it drove out there.
-const LIMIT_OUT = 2, LIMIT_IN = 1, LIMIT_TIME = 10, LIMIT_SLACK = 20;
+// opening onto the open ground) and back once within LIMIT_IN of it. Where a barrier is drawn at its station the
+// line is the barrier: the car is out once its centre is LIMIT_WALL_OUT beyond it (it went out through an opening and
+// is behind the barrier; the centre of a car in front of one stays a half width inside) and back once LIMIT_WALL_IN
+// inside it. Out for more than LIMIT_TIME (s) it is put back where it left; it may rejoin elsewhere only if that
+// gains it no more than LIMIT_SLACK (m) over the distance it drove out there.
+const LIMIT_OUT = 2, LIMIT_IN = 1, LIMIT_WALL_OUT = 0.5, LIMIT_WALL_IN = -0.5, LIMIT_TIME = 10, LIMIT_SLACK = 20;
 
 // Signed lap coordinate of the white front bar and the lateral centre of a marked grid box.
 function startGridSlot(track, slot) {
@@ -528,6 +531,12 @@ class Race {
     }
   }
 
+  // A start lane's offset held on the asphalt at station s: the car's body stays LANE_MARGIN inside the white lines.
+  _lane(car, d, s = car.s) {
+    const f = this.track.frame(s, this._fr || (this._fr = {})), room = car.p.halfExtents[0] + LANE_MARGIN;
+    return clamp(d, Math.min(0, room - f.hw + f.edgeShift), Math.max(0, f.hw + f.edgeShift - room));
+  }
+
   // The field two by two at the formation pace, its leader `distance` metres before the line.
   _placeRolling(distance) {
     const track = this.track, L = track.length, s0 = L - distance;
@@ -535,7 +544,7 @@ class Race {
       const car = this.cars[k];
       const row = k >> 1, left = (k & 1) === 0;
       const s = track.wrapS(s0 - row * ROW_GAP);
-      car.ai.formD = left ? GRID_LAT : -GRID_LAT;
+      car.ai.formD = this._lane(car, left ? GRID_LAT : -GRID_LAT, s);
       car.reset(s, car.ai.formD, this.paceAt(s));
       if (car.aiActive) car.assists = AI_ASSISTS;
       car._sPrev = car.s;
@@ -855,8 +864,8 @@ class Race {
       const past = car.raceDist - this.grid[0].s;
       if (past > 110) { car._away = true; ai.syncToCar(); ai.update(dt, this.cars); return; }
       lane = slot.d + LEMANS.lane; inSlot = car.raceDist - slot.s < 1.5;
-      ai.formD = lerp(lane, car.line.offsetAt(s), smoothstep(15, 110, past));
-    }
+      ai.formD = lerp(this._lane(car, lane), car.line.offsetAt(s), smoothstep(15, 110, past));
+    } else ai.formD = this._lane(car, this.grid[car.index].d);
     let target = 0.88 * car.line.speedAt(s + v * 0.6, ai.profile);
     const lo = lemans ? Math.min(car.d, ai.formD) : ai.formD, hi = lemans ? Math.max(car.d, ai.formD) : ai.formD;
     for (const o of this.cars) {
@@ -907,6 +916,7 @@ class Race {
       for (let k = 0; k < n; k++) {
         const c = cars[k], ai = c.ai;
         const pace = this.paceAt(c.s);
+        ai.formD = this._lane(c, (k & 1) === 0 ? GRID_LAT : -GRID_LAT);
         if (k === 0) { ai.formSpeed = pace; continue; }
         const err = tr.deltaS(c.s, tr.wrapS(lead.s - (k >> 1) * ROW_GAP));       // + = behind its slot
         ai.formSpeed = clamp(pace + 0.8 * err, 0, pace + 7);
@@ -1105,15 +1115,17 @@ class Race {
       if (c.runner && c.runner.state !== 'away') continue;      // (parked for a Le Mans start)
       let d = c.d;
       if (c.remote) { tr.frame(c.s, fr); d = (c.pos[0] - fr.x) * fr.lx + (c.pos[2] - fr.z) * fr.lz; }   // (its d is sent clamped)
-      const i = Math.floor(tr.wrapS(c.s) / tr.ds) % n, side = d >= 0 ? 0 : 1;
-      const over = Math.abs(d) - ((lane && lane[2 * i + side]) || tr.wall[side][i]);
+      const at = tr.wrapS(c.s) / tr.ds, i = Math.floor(at) % n, side = d >= 0 ? 0 : 1;
+      // a barrier drawn at the car's station (beside the pits the line is the lane's far edge, beyond the pit wall)
+      const drawn = !(lane && lane[2 * i + side]) && tr.barLink[side][i] === 1;
+      const over = Math.abs(d) - (drawn ? lerp(tr.wall[side][i], tr.wall[side][(i + 1) % n], at - Math.floor(at)) : (lane && lane[2 * i + side]) || tr.wall[side][i]);
       if (!c.outside) {
-        if (over > LIMIT_OUT) { c.outside = true; c.outLeft = LIMIT_TIME; c._outT = 0; c._outDist = 0; c._outS = c.s; }
+        if (over > (drawn ? LIMIT_WALL_OUT : LIMIT_OUT)) { c.outside = true; c.outLeft = LIMIT_TIME; c._outT = 0; c._outDist = 0; c._outS = c.s; }
         continue;
       }
       c._outT += dt; c._outDist += c.speed * dt;
       c.outLeft = Math.max(0, LIMIT_TIME - c._outT);
-      const back = over < LIMIT_IN, fair = back && tr.deltaS(c._outS, c.s) <= c._outDist + LIMIT_SLACK;
+      const back = over < (drawn ? LIMIT_WALL_IN : LIMIT_IN), fair = back && tr.deltaS(c._outS, c.s) <= c._outDist + LIMIT_SLACK;
       if (fair || (c.remote && back && c._outT > LIMIT_TIME + 2)) { c.outside = false; c.outLeft = 0; }
       else if (!c.remote && (back || c._outT > LIMIT_TIME)) this.respawn(c, true);
     }

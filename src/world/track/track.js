@@ -184,6 +184,10 @@ const KERB_W = 1.5;          // kerb width (m)
 const GRAVEL_INSET = 2.2;    // grass strip between track edge and a gravel bed (m)
 const GRAVEL_OUTSET = 1.4;   // grass strip between a gravel bed and its barrier (m)
 const SHELF = 3.0;           // the road's cross slope continues this far past the track edge (m)
+// A barrier standing in the corridor of a part of the lap more than FOLD_FAR stations on is in no fold (barFolded).
+const FOLD_FAR = 40;
+// Drawn barrier links are filed by cells of BAR_CELL (m), under every cell within BAR_REACH (m) of them (barriersNear).
+const BAR_CELL = 8, BAR_REACH = 4;
 const kerbProfile = (e) => 0.03 * Math.min(1, e / 0.5) * (1 - Math.max(0, (e - (KERB_W - 0.3)) / 0.3));
 // The kerb's saw-teeth (m) at lap station s: 12 mm peaks at every multiple of 0.6 m (physics and the kerb mesh).
 const kerbTooth = (s) => 0.012 * Math.abs(((s / 0.6) % 1) - 0.5) * 2;
@@ -375,7 +379,7 @@ class Track {
       this.surveyRoad = surveyedRoad(def.surveyProfile, this);
       const point = {};
       for (let i=0; i<n; i++) {
-        this.surveyRoad.sample(px[i],pz[i],point);
+        this.surveyRoad.road(px[i],pz[i],point,i*this.surveyRoad.columns+(this.surveyRoad.columns>>1));
         this.py[i] = point.y;
         this.grade[i] = point.dx*tx[i] + point.dz*tz[i];
         this.slope[i] = point.dx*lx[i] + point.dz*lz[i];
@@ -407,6 +411,10 @@ class Track {
         this.barType[side][i] = BARRIER_CODE[z.barrier];
       });
       if (z.step) this.barStep[side][mod(Math.ceil(this.sOf(z.from) / ds), n)] = 1;
+    }
+    // a deck's barrier is its parapet (surveyedroad.js holdDecks): a wall
+    if (this.surveyRoad) {
+      for (let i = 0; i < n; i++) for (let side = 0; side < 2; side++) if (this.surveyRoad.deck[2 * i + side] && this.barType[side][i] !== BARRIER.NONE) this.barType[side][i] = BARRIER.WALL;
     }
     // 1 where a barrier stands from station k to k + 1: not where either end has none (BARRIER.NONE: open ground, an
     // opening such as a marshals' gate) nor across a step, where one run ends and the next starts further in or out
@@ -606,6 +614,76 @@ class Track {
     // Local step refinement covers skipped odd/4-strided samples.
     for (let k = -2; k <= 2; k++) if (k) check((best + k + n) % n);
     return best;
+  }
+
+  // How far a point stands inside the barrier line the cars meet there (the nearest projection, as surface()), m.
+  // `from`: the barrier the point belongs to (side * n + station). Where that barrier's own line runs regularly (it
+  // is nearer the road than the bend's centre) and the point is in the corridor of a part of the lap more than
+  // FOLD_FAR stations on, on a side that is open there (the run width of an opening is nominal: it may reach across a
+  // barrier and the road beyond), the point is inside no barrier: -Infinity.
+  insideBarrier(x, z, o = {}, from = -1) {
+    this.locate(x, z, -1, o);
+    const n = this.n, side = o.d >= 0 ? 0 : 1, w = this.wall[side], b = (o.i + 1) % n;
+    if (from >= 0 && !this.barLink[side][o.i]) {
+      const own = from >= n ? 1 : 0, k = from - own * n, gap = Math.abs(o.i - k);
+      let regular = Math.min(gap, n - gap) > FOLD_FAR;
+      for (let m = -6; m <= 6 && regular; m++) {
+        const j = (k + m + n) % n;
+        regular = 1 - (own ? -1 : 1) * this.curv[j] * this.wall[own][j] > 0.25;
+      }
+      if (regular) return -Infinity;
+    }
+    return w[o.i] + (w[b] - w[o.i]) * o.u - Math.abs(o.d);
+  }
+
+  // Whether a barrier (`from`, as above) at point (x, z), facing the track along (lx, lz), would stand in the run-off:
+  // its face or its back (1 m behind; posts and tyres reach 0.92) more than 0.3 m inside the barrier the cars meet.
+  inRunoff(x, z, lx, lz, o, from) {
+    return this.insideBarrier(x, z, o, from) > 0.3 || this.insideBarrier(x - lx, z - lz, o, from) > 0.3;
+  }
+
+  // Where the barrier is wider than the corner is tight, the line `wall` metres off each station folds back on itself
+  // (a swallowtail) and its points there stand in the run-off, inside the barrier the cars meet: 1 at those stations.
+  // No barrier is drawn there (trackside.js), and none of another part of the lap is met there (barriersNear).
+  barFolded(side) {
+    const folds = this._barFolds || (this._barFolds = []);
+    if (!folds[side]) {
+      const o = {}, sg = side === 0 ? 1 : -1, W = this.wall[side];
+      // the point and 0.3 m either side along the track: at the fold's edge the nearest projection flips within centimetres
+      folds[side] = Uint8Array.from({ length: this.n }, (_, k) => {
+        const x = this.px[k] + this.lx[k] * sg * W[k], z = this.pz[k] + this.lz[k] * sg * W[k];
+        return [-0.3, 0, 0.3].some((a) => this.inRunoff(x + this.tx[k] * a, z + this.tz[k] * a, -sg * this.lx[k], -sg * this.lz[k], o, side * this.n + k));
+      });
+    }
+    return folds[side];
+  }
+
+  // The drawn barrier links that pass within BAR_REACH of the cell of (x, z): codes side * n + first station (the
+  // link runs from that station's barrier point to the next's), or undefined where there are none. A car meets the
+  // barriers of its own stations by their offsets (vehicle.js collideWalls); these are for the barriers of any other
+  // part of the lap that stand within its reach.
+  barriersNear(x, z) {
+    let grid = this._barGrid;
+    if (!grid) {
+      grid = this._barGrid = new Map();
+      const n = this.n;
+      for (let side = 0; side < 2; side++) {
+        const sg = side === 0 ? 1 : -1, W = this.wall[side], fold = this.barFolded(side);
+        for (let i = 0; i < n; i++) {
+          const j = i + 1 === n ? 0 : i + 1;
+          if (!this.barLink[side][i] || fold[i] || fold[j]) continue;
+          const ax = this.px[i] + this.lx[i] * sg * W[i], az = this.pz[i] + this.lz[i] * sg * W[i];
+          const bx = this.px[j] + this.lx[j] * sg * W[j], bz = this.pz[j] + this.lz[j] * sg * W[j];
+          const x0 = Math.floor((Math.min(ax, bx) - BAR_REACH) / BAR_CELL), x1 = Math.floor((Math.max(ax, bx) + BAR_REACH) / BAR_CELL);
+          const z0 = Math.floor((Math.min(az, bz) - BAR_REACH) / BAR_CELL), z1 = Math.floor((Math.max(az, bz) + BAR_REACH) / BAR_CELL);
+          for (let cz = z0; cz <= z1; cz++) for (let cx = x0; cx <= x1; cx++) {
+            const key = cz * 65536 + cx, list = grid.get(key);
+            if (list) list.push(side * n + i); else grid.set(key, [side * n + i]);
+          }
+        }
+      }
+    }
+    return grid.get(Math.floor(z / BAR_CELL) * 65536 + Math.floor(x / BAR_CELL));
   }
 
   // Projects a world point onto the centreline. `hint` is a previous sample index for this object

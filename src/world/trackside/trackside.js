@@ -60,25 +60,12 @@ function insideBarrier(track, x, z, o = {}) {
   const w = track.wall[o.d >= 0 ? 0 : 1], b = (o.i + 1) % track.n;
   return w[o.i] + (w[b] - w[o.i]) * o.u - Math.abs(o.d);
 }
-// Whether a barrier drawn at point (x, z), facing the track along (lx, lz), would stand in the run-off: its face or its
-// back (1 m behind; posts and tyres reach 0.92) more than 0.3 m inside the barrier the cars meet.
-const inRunoff = (track, x, z, lx, lz, o) => insideBarrier(track, x, z, o) > 0.3 || insideBarrier(track, x - lx, z - lz, o) > 0.3;
-// Where the barrier is wider than the corner is tight, the line `wall` metres off each station folds back on itself
-// (a swallowtail) and its points there stand in the run-off, inside the barrier the cars meet. Marks those stations.
-function foldedStations(track, side) {
-  const o = {};
-  // the point and 0.3 m either side along the track: at the fold's edge the nearest projection flips within centimetres
-  return Uint8Array.from({ length: track.n }, (_, k) => {
-    const S = station(track, k, side);
-    return [-0.3, 0, 0.3].some((a) => inRunoff(track, S.x + S.tx * a, S.z + S.tz * a, S.lx, S.lz, o));
-  });
-}
 // A segment end from A toward B that stops where the line enters the fold (A clear, B folded).
 function clipToFold(track, A, B) {
   let t0 = 0, t1 = 1;
   for (let it = 0; it < 12; it++) {
     const t = (t0 + t1) / 2;
-    if (inRunoff(track, A.x + (B.x - A.x) * t, A.z + (B.z - A.z) * t, A.lx, A.lz, {})) t1 = t; else t0 = t;
+    if (track.inRunoff(A.x + (B.x - A.x) * t, A.z + (B.z - A.z) * t, A.lx, A.lz, {}, A.side * track.n + A.s)) t1 = t; else t0 = t;
   }
   // the nearest projection jumps between the fold's branches at its edge: stop half a metre short of it
   t0 = Math.max(0, t0 - 0.5 / Math.max(Math.hypot(B.x - A.x, B.z - A.z), 1e-6));
@@ -93,7 +80,7 @@ function barrierLinks(track, side) {
 }
 
 function buildBarriers(track, scene) {
-  const n = track.n, CHUNK = 104, STEP = 2, folded = [foldedStations(track, 0), foldedStations(track, 1)], modern = modernVenue(track);
+  const n = track.n, CHUNK = 104, STEP = 2, folded = [track.barFolded(0), track.barFolded(1)], modern = modernVenue(track);
   const links = [barrierLinks(track, 0), barrierLinks(track, 1)];
   for (let c0 = 0; c0 < n; c0 += CHUNK) {
     const solid = new GeomBuilder(), mesh = new GeomBuilder(), boards = new GeomBuilder();
@@ -104,7 +91,7 @@ function buildBarriers(track, scene) {
       const board = (i) => {
         for (let j = i; j <= i + 6; j++) if (fold(j) || (j < i + 6 && !drawn(j))) return false;
         const a = station(track, i, side), c = station(track, i + 6, side), o = {};
-        return a.type === BARRIER.TIRES && c.type === BARRIER.TIRES && ![a, c].some((S) => inRunoff(track, S.x - S.lx * 1.6, S.z - S.lz * 1.6, S.lx, S.lz, o));
+        return a.type === BARRIER.TIRES && c.type === BARRIER.TIRES && ![a, c].some((S) => track.inRunoff(S.x - S.lx * 1.6, S.z - S.lz * 1.6, S.lx, S.lz, o, S.side * track.n + S.s));
       };
       // energy-absorbing blocks: at the venues of the 2030s the red and grey of the homologated polyethylene
       // barriers (Tecpro: red absorbing blocks backed by grey reinforced ones), in runs of four modules

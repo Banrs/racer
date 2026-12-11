@@ -7,6 +7,7 @@ import { circuitById } from '../src/world/circuits/index.js';
 import { prepareCircuit } from '../src/world/track/surveyedroad.js';
 import { getTrack } from '../src/world/track/track.js';
 import { Race } from '../src/sim/race.js';
+import { Volumetrics } from '../src/render/volumetrics.js';
 
 test('the still kinds keep the grip the Weather setting always had', () => {
   for (const kind of ['clear', 'drying', 'rain', 'storm']) assert.ok(Math.abs(new Weather(kind, 7).gripAt(0) - WEATHER_GRIP[kind]) < 0.01, kind);
@@ -47,7 +48,9 @@ test('a changeable race scales every tyre with the water and blends the rivals\'
   const race = new Race({ track, carCount: 4, models: Array(4).fill({ class: 'f1' }), weather: 'changeable', seed, playerSlot: -1 });
   assert.ok(race.liveGrip);
   const ai = race.cars[1].ai;
-  assert.ok(ai.planLo && ai.planHi && ai.profile === ai.plan);
+  assert.ok(race.planning && !ai.planLo, 'the wet plans are built after the race is made');
+  assert.equal(race.prepare(), false);
+  assert.ok(!race.planning && ai.planLo && ai.planHi && ai.profile === ai.plan);
   // the wet plan is no faster anywhere, and slower through the corners
   let slower = 0;
   for (let i = 0; i < ai.planLo.length; i++) { assert.ok(ai.planLo[i] <= ai.planHi[i] + 1e-3); if (ai.planLo[i] < ai.planHi[i] * 0.97) slower++; }
@@ -63,4 +66,52 @@ test('a changeable race scales every tyre with the water and blends the rivals\'
   race.time = tDry; race._weatherGrip();
   assert.ok(Math.abs(car.tire.mu / car.p.dryTireMu - W.gripAt(tDry)) < 1e-6);
   if (W.gripAt(tDry) > 0.999) assert.ok(!car._wetSafetyLight());
+});
+
+test('the wet plans can be built a slice at a time, and a race that never asks builds them at its first step', () => {
+  let seed = 1, W;
+  while (!((W = new Weather('changeable', seed)).gripHi - W.gripLo > 0.1)) seed++;
+  const make = () => new Race({ track, carCount: 4, models: Array(4).fill({ class: 'f1' }), weather: 'changeable', seed, playerSlot: -1 });
+  const plans = (race) => race.cars.map((c) => [c.ai.planLo, c.ai.lateLo, c.ai.profile, c.ai._late]);
+  const whole = make(), sliced = make(), never = make();
+  const dry = whole.cars.map((c) => c.tire.mu);
+  whole.prepare();
+  // one slice per call (0 ms: each call builds one plan and stops)
+  let calls = 0;
+  while (sliced.prepare(0)) {
+    calls++;
+    assert.ok(sliced.planning);
+    assert.ok(calls < 100);
+  }
+  assert.ok(calls >= 4, `several slices (${calls})`);
+  assert.ok(!sliced.planning);
+  assert.deepEqual(plans(sliced), plans(whole), 'the same plans either way');
+  assert.deepEqual(sliced.cars.map((c) => c.tire.mu), dry, 'the tyres are back at the grip the race starts with');
+  assert.deepEqual(whole.cars.map((c) => c.tire.mu), dry);
+  // no prepare(): the first step builds them all before anything moves
+  assert.ok(never.planning);
+  never.step(1 / 60, null);
+  assert.ok(!never.planning);
+  assert.deepEqual(never.cars.map((c) => [c.ai.planLo, c.ai.lateLo]), whole.cars.map((c) => [c.ai.planLo, c.ai.lateLo]));
+  // and a race whose weather holds still has none to build
+  assert.ok(!new Race({ track, carCount: 2, models: Array(2).fill({ class: 'f1' }), weather: 'rain', seed, playerSlot: -1 }).planning);
+});
+
+test('the morning valley fog fades with the rain rather than switching off at a shower', () => {
+  const vol = new Volumetrics();
+  vol.setClock(5 - 24);                       // 05:00: the fog at its fullest
+  assert.equal(vol.valleyFog, 1);
+  // through a shower setting in and easing off (mm/h): the fog never jumps
+  let prev = 1, least = 1;
+  for (let i = 0; i <= 400; i++) {
+    const rate = 4 * Math.sin(Math.PI * i / 400) ** 2;
+    vol.setWeather(rate);
+    assert.ok(Math.abs(vol.valleyFog - prev) < 0.05, `at ${rate.toFixed(2)} mm/h the fog moves ${Math.abs(vol.valleyFog - prev).toFixed(2)} in one step`);
+    prev = vol.valleyFog; least = Math.min(least, prev);
+  }
+  assert.equal(least, 0, 'proper rain leaves none');
+  assert.equal(prev, 1, 'and it is back when the rain has gone');
+  vol.setWeather(0.3); assert.ok(vol.valleyFog > 0.5 && vol.valleyFog < 1, 'a light shower thins it');
+  vol.setWeather(10); assert.equal(vol.valleyFog, 0, 'the Rain setting: none, as before');
+  vol.setWeather(0); vol.setClock(0); assert.equal(vol.valleyFog, 0, 'and none in the evening, whatever the weather');
 });

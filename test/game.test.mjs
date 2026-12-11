@@ -5,10 +5,11 @@ import assert from 'node:assert/strict';
 import { circuitById } from '../src/world/circuits/index.js';
 import { prepareCircuit } from '../src/world/track/surveyedroad.js';
 import { getTrack } from '../src/world/track/track.js';
+import { readFileSync } from 'node:fs';
 import { encodeJSON } from '../src/net/protocol.js';
 
 globalThis.window ??= { innerHeight: 900 };          // (snapshot() reads the window's height)
-const { Game } = await import('../src/game/game.js');
+const { Game, raceSeed } = await import('../src/game/game.js');
 const { createOnline } = await import('../src/game/online.js');
 
 await prepareCircuit(circuitById('arvenne'));
@@ -30,6 +31,37 @@ test('mixed fields of small grids start, the player within their own class', () 
     assert.match(grid, /^f+l+$/, `${car} ${n} cars: F1 cars first, then Le Mans cars`);
     assert.equal(grid[pl.index], car === 'rb17' ? 'f' : 'l', `${car} ${n} cars, slot ${slot}: the player's class (${grid}, at ${pl.index})`);
   }
+});
+
+test('a race started from the menu draws its own seed, so no two share a weather timeline', () => {
+  const seeds = new Set();
+  for (let i = 0; i < 50; i++) { const s = raceSeed(); assert.ok(Number.isInteger(s) && s > 0 && s <= 0x7fffffff); seeds.add(s); }
+  assert.ok(seeds.size > 45, 'a new seed each time');
+  // the seed reaches the race's weather: two seeds, two timelines; the same seed, the same one
+  const g = game(), timeline = (seed) => { g.start({ car: 'rb17', cars: 2, playerSlot: 1, laps: 1, weather: 'changeable', seed }); return [...g.race.weather.rate]; };
+  const [a, b] = [...seeds];
+  assert.notDeepEqual(timeline(a), timeline(b));
+  assert.deepEqual(timeline(a), timeline(a));
+  // main.js needs a browser, so read it: startRace passes a new seed, and an online race's (o.net) replaces it
+  const main = readFileSync(new URL('../src/main.js', import.meta.url), 'utf8');
+  assert.match(main, /g\.start\(\{[^}]*seed: raceSeed\(\), \.\.\.o\.net \}\)/);
+});
+
+test('a race whose weather moves plans its rivals\' wet pace over the first frames, held until it has', () => {
+  const g = game();
+  g.start({ car: 'ferrari_499p', cars: 6, playerSlot: 5, laps: 1, weather: 'changeable', seed: 3 });
+  const race = g.race;
+  assert.ok(race.liveGrip && race.planning, 'made without the wet plans');
+  let frames = 0;
+  while (race.planning) {
+    g.update(1 / 60, null);
+    if (race.planning) assert.equal(race.tick, 0, 'nothing moves while plans are left to build');
+    assert.ok(++frames < 200);
+  }
+  assert.ok(frames > 1, `over several frames (${frames})`);
+  assert.ok(race.cars.every((c) => c.ai.planLo && c.ai.plan));
+  g.update(1 / 60, null);
+  assert.ok(race.tick > 0, 'then the race runs');
 });
 
 test('after a standing start the delta to the best lap stays continuous through lap 2', () => {

@@ -306,6 +306,9 @@ ${WGSL_VIEW_RAY}
 
 const GRIDS = { medium: [96, 54, 48], high: [160, 90, 64], ultra: [160, 90, 96] };
 
+// Rain rates (mm/h) between which the valley fog thins to nothing (Volumetrics.setWeather).
+const FOG_RAIN = [0.05, 1];
+
 class Volumetrics {
   constructor() {
     this.quality = 'high';
@@ -324,7 +327,7 @@ class Volumetrics {
     // morning valley fog (see INJECT_CS): how developed it is (0..1, from setClock / setWeather), the altitude of the
     // valley floor it fills (world y: the lake's surface), its extinction (1/m: visibility 3 / 6e-3 = 500 m) and depth
     this.valleyFog = 0; this.valleyFloor = 0; this.valleyDensity = 6e-3; this.valleyDepth = 45;
-    this._clock = 0; this._weather = 'clear';
+    this._clock = 0; this._rain = 0;
     this.frame = 0;
     this.data = new Float32Array(24);
     this.drift = [0, 0, 0];
@@ -336,14 +339,16 @@ class Volumetrics {
   // The race's time (the evening scale of main.js setEvening; below -2 the clock, solar hours - 24) and the weather
   // set how far the valley fog has developed. Radiation fog forms in the small hours under a clear sky, is densest
   // around sunrise and burns off as the sun warms the ground, thinning from about 07:30 and gone by about 10:00
-  // (Whiteman 2000); rain mixes the air and leaves none, while the clear, still night after rain ('drying', wet
-  // ground) is the classic case.
+  // (Whiteman 2000); rain mixes the air and leaves none, while the clear, still night after rain (wet ground) is
+  // the classic case. The rain takes it by its rate (mm/h): a drizzle (under FOG_RAIN[0]) leaves the fog, and it
+  // thins from there to nothing at FOG_RAIN[1], so a shower that sets in or eases off fades it rather than
+  // switching it.
   setClock(t) { this._clock = t; this._valley(); }
-  setWeather(w) { this._weather = w; this._valley(); }
+  setWeather(rate) { this._rain = rate > 0 ? rate : 0; this._valley(); }
   _valley() {
     const h = this._clock < -2 ? this._clock + 24 : -1;
     const s = (a, b, x) => { const k = Math.min(Math.max((x - a) / (b - a), 0), 1); return k * k * (3 - 2 * k); };
-    this.valleyFog = this._weather === 'rain' || h < 0 ? 0 : s(2, 5, h) * (1 - s(7.5, 10, h));
+    this.valleyFog = h < 0 ? 0 : s(2, 5, h) * (1 - s(7.5, 10, h)) * (1 - s(FOG_RAIN[0], FOG_RAIN[1], this._rain));
   }
 
   async init() {

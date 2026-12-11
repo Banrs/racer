@@ -24,7 +24,8 @@ function serverUrl(address) {
 
 function createOnline(hooks) {
   const { ui } = hooks;
-  let net = null, lobby = null, status = '', racing = false, raceToken = 0;
+  // applying: the room's settings are going into the menu · failed: why the server is stopping the race (until its 'end')
+  let net = null, lobby = null, status = '', racing = false, raceToken = 0, applying = false, failed = '';
 
   const view = () => ({ lobby, me: net?.id ?? 0, isHost: !!net?.isHost, status, connected: !!net });
   const show = () => ui.showLobby(view());
@@ -48,6 +49,8 @@ function createOnline(hooks) {
     const game = hooks.game();
     game.afterStep = () => { if (net === client && game.race === client.race) client.afterStep(); };
     client.follow(game.race);
+    // (a tab hidden since before the race was built: no change of visibility will say so, and it cannot drive)
+    if (typeof document !== 'undefined' && document.hidden) client.away(true);
     client.loaded(game.raceOptions);
     racing = true;
     status = '';
@@ -59,13 +62,23 @@ function createOnline(hooks) {
 
     connect(address, name) {
       online.leave();
+      // (the browser refuses an address that is none, a space or a port that is no port in it, as the socket is made)
+      let ws;
+      try { ws = new WebSocket(serverUrl(address)); } catch (e) {
+        say(e.name === 'SyntaxError' ? `“${address}” is not a server address: one looks like 192.168.1.20:8642.` : 'Could not connect: ' + e.message);
+        return;
+      }
       status = 'Connecting…';
-      const client = net = new NetClient(serverUrl(address), { name, car: ui.settings.car }, {
+      const client = net = new NetClient(ws.url, { name, car: ui.settings.car }, {
         lobby: (l) => {
           lobby = l;
           // everyone sees (and builds) the room's settings. The host player's menu goes to the room as it stands when
-          // they join, so what they see is what the room races with; anyone else's menu follows the room.
-          if (!client.isHostPlayer) { for (const k of LOBBY_KEYS) if (k in l.settings) ui.setSetting(k, l.settings[k], false); }
+          // they join, so what they see is what the room races with; anyone else's menu follows the room (and says
+          // nothing back: see setting).
+          if (!client.isHostPlayer) {
+            applying = true;
+            try { for (const k of LOBBY_KEYS) if (k in l.settings) ui.setSetting(k, l.settings[k], false); } finally { applying = false; }
+          }
           else if (!client.sentSettings && l.state === 'lobby') {
             client.sentSettings = true;
             client.settings(Object.fromEntries(LOBBY_KEYS.map((k) => [k, ui.settings[k]])));
@@ -80,7 +93,7 @@ function createOnline(hooks) {
         end: () => {
           raceToken++;
           const inRace = racing;
-          racing = false; status = '';                 // (an end while the circuit was still building)
+          racing = false; status = failed; failed = '';    // (an end while the circuit was still building; the server's reason for one stays up)
           if (inRace && ui.screen !== 'results') online.backToLobby(); else show();
         },
         error: (text) => {
@@ -88,17 +101,17 @@ function createOnline(hooks) {
           if (client.closed) {                         // the connection is gone: back to the menu
             net = null; lobby = null;
             if (racing) { racing = false; hooks.toTitle(); ui.message(text, 'warn', 6); }
-          }
+          } else failed = text;                        // the server stopped the race: its 'end' follows
           say(text);
         },
-      });
+      }, () => ws);
       show();
     },
 
     leave() {
       raceToken++;
       const n = net;
-      net = null; lobby = null; racing = false; status = '';
+      net = null; lobby = null; racing = false; status = failed = '';
       if (n) n.close();
       show();
     },
@@ -107,8 +120,10 @@ function createOnline(hooks) {
     backToLobby() { racing = false; hooks.toTitle(); show(); },
 
     start() { if (net?.isHost) net.start(); },
-    skip() { if (net?.isHost) net.skip(); },
-    setting(key, value) { if (net?.isHost && LOBBY_KEYS.includes(key) && lobby?.state === 'lobby') net.settings({ [key]: value }); },
+    skip() { if (net?.isHost && net.race?.phase === 'formation') net.skip(); },
+    // (a setting the room itself just put in the menu is no change of this player's: sent back, two of them would
+    // chase each other round the room for good)
+    setting(key, value) { if (!applying && net?.isHost && LOBBY_KEYS.includes(key) && lobby?.state === 'lobby') net.settings({ [key]: value }); },
     profile() { if (net) net.profile({ car: ui.settings.car }); },
     away(hidden) { if (net && racing) net.away(hidden); },
     update(dt) { net?.update(dt); },

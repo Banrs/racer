@@ -200,7 +200,7 @@ class AIDriver {
         const o = cars[i];
         if (o === car) continue;
         const ds = tr.deltaS(s, o.s);      // + = ahead
-        if (o.ghost > 0 || ds > look || ds < -90) continue;
+        if (o.ghost > 0 || !(ds <= look) || ds < -90) continue;
         const wPair = p.halfExtents[0] + o.p.halfExtents[0], lPair = p.halfExtents[2] + o.p.halfExtents[2], keepO = wPair + sideGap;
         const dd = o.d - d, add = Math.abs(dd);
         const vl = o.forwardSpeed > 0 ? o.forwardSpeed : 0;

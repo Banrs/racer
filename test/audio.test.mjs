@@ -35,3 +35,16 @@ test('audio kernel gear ratios match sim/params.js for LMH and F1', () => {
   assert.deepEqual(readArr('GEARS'), makeCarParams().gears);
   assert.deepEqual(readArr('V8_GEARS'), F1_2030.gears);
 });
+
+test('a tab shown again leaves the audio paused while a circuit is being built', () => {
+  // main.js needs a browser, so read it: what its visibilitychange handler passes to setPaused, tried on a few states
+  const main = readFileSync(new URL('../src/main.js', import.meta.url), 'utf8');
+  const handler = main.slice(main.indexOf("document.addEventListener('visibilitychange'"));
+  const paused = new Function('document', 'app', 'return !!(' + /app\.audio\?\.setPaused\(([^;\n]+)\);/.exec(handler)[1] + ');');
+  const when = (hidden, o) => paused({ hidden }, { paused: false, switching: false, ui: { screen: 'title' }, ...o });
+  assert.equal(when(false, {}), false, 'the title, in view: the audio plays');
+  assert.equal(when(true, {}), true);
+  assert.equal(when(false, { switching: true }), true, 'back on the tab in the middle of a circuit switch');
+  assert.equal(when(false, { ui: { screen: 'pause' } }), true);
+  assert.equal(when(false, { paused: true }), true);
+});

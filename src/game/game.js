@@ -25,6 +25,11 @@ const linearRGB = (rgb) => rgb.map((s) => s <= 0.04045 ? s / 12.92 : ((s + 0.055
 const NO_TYRE_COLOR = [0, 0, 0];
 const G = 9.81;
 
+// The Start setting a race follows, kept per kind of field: 'startF1' for a grid with a Formula 1 car in it, 'startLM'
+// for Le Mans cars only. classes: the drivers' car classes ('f1' or not); mixed: a field of both kinds was asked for,
+// which from three cars up (its second team) has both whoever drives. The Grid menu asks this too (ui.js startKey).
+const startSetting = (classes, mixed, cars) => (classes.includes('f1') || (mixed && cars >= 3) ? 'startF1' : 'startLM');
+
 // F1 active aero is two homologated states: corner mode, and straight mode in the FIA zones
 const F1_AERO_NAMES = { high: 'Corner mode', low: 'Straight mode', brake: 'Corner mode' };
 
@@ -197,8 +202,8 @@ class Game {
     // scratch state of the last race: particle sources, spark lights, a network race's hook (online.js sets it again)
     this._fxPrev = null; this._diffAcc = null; this._flashes = null; this.afterStep = null;
     this.flashback?.clear(); this._fbShown = 0; this._lapRec = null; this._lapRecT = -1;
-    // the Start setting is kept per kind of field: a grid with an F1 car in it, or Le Mans cars only
-    const start = opts.start ?? (this.carModels.some((m) => modelClass(m) === 'f1') ? opts.startF1 : opts.startLM);
+    const drivers = [chosenClass, ...(opts.humans || []).map((h) => modelClass(models.find((m) => m.id === h.car)))];
+    const start = opts.start ?? opts[startSetting(drivers, mixed, n)];
     this.race = new Race({
       track: this.track, laps: opts.laps ?? 3, carCount: n, playerSlot: slot, grip: opts.grip, weather: opts.weather,
       models: this.carModels, start, flyingStart: opts.hotlap && !demo ? { distance: 1000 } : null,
@@ -261,9 +266,19 @@ class Game {
 
   get player() { return this.race ? this.race.player : null; }
 
+  // The fastest lap kept for a circuit and car class: this session's, else the stored one (null: none for the pair).
+  _keptLap(track, carClass) {
+    const fits = (lap) => !!lap && lap.track === track && lap.carClass === carClass && lap.standard?.duration > 0;
+    if (fits(this.bestLapTrace)) return this.bestLapTrace;
+    let stored = null;
+    try { stored = JSON.parse(localStorage.getItem('alpenglow.bestLap')); } catch { /* storage unavailable */ }
+    return fits(stored) ? stored : null;
+  }
+
   // Player lap telemetry ({ standard: { duration, length, samples } }). The last completed lap is kept in
-  // this.lastLapTrace / 'alpenglow.lastLap', the fastest in this.bestLapTrace / 'alpenglow.bestLap' (localStorage);
-  // window.__ag.game.saveLap() downloads the fastest as JSON.
+  // this.lastLapTrace / 'alpenglow.lastLap', the fastest in this.bestLapTrace / 'alpenglow.bestLap' (localStorage):
+  // a lap takes that place when it beats the one kept for its circuit and car class, or when none is kept for them
+  // (a slower lap, after a Restart or a reload too, leaves it). window.__ag.game.saveLap() downloads the fastest as JSON.
   _recordLap(car, race) {
     if (!this.opts.hotlap || car.lap < 1) { this._lapRec = null; this._lapRecT = -1; return; }
     if (!this._lapRec || this._lapRecLap !== car.lapsDone) {
@@ -271,7 +286,9 @@ class Game {
         const lap = { standard: { duration: car.lastLap, length: race.track.length, samples: this._lapRec }, flashbacks: this.flashback?.used ?? 0,
           track: race.track.id, carClass: car.p.carClass, recorded: new Date().toISOString() };
         this.lastLapTrace = lap;
-        if (car.lastLap <= car.bestLap + 1e-6) {
+        const kept = this._keptLap(lap.track, lap.carClass);
+        if (kept && kept.standard.duration <= car.lastLap) this.bestLapTrace = kept;
+        else {
           this.bestLapTrace = lap;
           try { localStorage.setItem('alpenglow.bestLap', JSON.stringify(lap)); } catch { /* storage unavailable */ }
           // hotlap on a dev server with /__save: post the fastest lap as hotlap-best.json
@@ -312,6 +329,16 @@ class Game {
     return a.download;
   }
 
+  // The start waits for the driver: while the controls are off (the intro), a grid's lights and a standing start's
+  // formation lap do not run, and a hotlap's flying run-up stays, at speed, where it begins. Only the start: past the
+  // green the race runs on with the controls off (behind the results).
+  _startHeld() {
+    const race = this.race;
+    if (this.inputEnabled !== false || this.demo) return false;
+    if (this.opts.hotlap) return race.tick === 0;
+    return race.standingStart && race.control && (race.phase === 'formation' || race.phase === 'grid');
+  }
+
   update(dt, extInp) {
     const race = this.race;
     if (!race) return;
@@ -320,8 +347,7 @@ class Game {
     // A race whose weather moves still has its rivals' wet plans to build (Race.prepare): a few milliseconds of them
     // each frame, the race held until the last, so the page draws through what was a pause of seconds at the start.
     if (race.planning) race.prepare(PLAN_MS);
-    // (a hotlap's flying run-up waits, at speed, until the driver has the controls)
-    if (!this.paused && dt > 0 && !race.planning && (!race.standingStart || this.demo || !race.control || this.inputEnabled !== false) && !(this.opts.hotlap && this.inputEnabled === false)) {
+    if (!this.paused && dt > 0 && !race.planning && !this._startHeld()) {
       const inp = extInp !== undefined ? extInp : (pl && this.input && this.inputEnabled !== false ? this.input.poll(dt, pl.speed) : null);
       this.camera.lookBack = !!(inp && inp.lookBack);          // held: the rear-facing onboard
       const onFoot = !!(pl && race.lemans && !this.demo && pl.runner && pl.runner.state !== 'away');
@@ -968,23 +994,31 @@ class Game {
     return s;
   }
 
+  // The classification as the results screen shows it. A car still running (provisional) has no result: its projected
+  // finish is left out (time 0, no gap; the driver's own totalTime 0) and lapsDone says how far it is; gaps are to the
+  // fastest car home. final: nothing here will change (everyone is home or flagged off, or no green was given).
   results() {
     const race = this.race, E = this.entries, pl = race.player;
     const cls = race.getClassification();
-    let fl = null;
+    let fl = null, won = Infinity;
     const pi = race.playerIndex;
-    for (const r of cls) if (r.bestLap > 0 && (!fl || r.bestLap < fl.time)) fl = { code: E[r.car].code, time: r.bestLap, car: r.car };
+    for (const r of cls) {
+      if (r.bestLap > 0 && (!fl || r.bestLap < fl.time)) fl = { code: E[r.car].code, time: r.bestLap, car: r.car };
+      if (r.finished && r.time < won) won = r.time;
+    }
     const mine = cls.find((r) => r.car === pi);
     return {
-      place: mine ? mine.place : pl.place, cars: cls.length, laps: race.laps, totalTime: mine ? mine.time : 0, dsq: !!mine?.dsq,
+      place: mine ? mine.place : pl.place, cars: cls.length, laps: race.laps, totalTime: mine && !mine.provisional ? mine.time : 0, dsq: !!mine?.dsq,
+      provisional: !!mine?.provisional, lapsDone: pl.lapsDone, final: !!race.complete || (race.phase === 'finished' && race.leaderFinishTime < 0),
       bestLap: pl.bestLap, bestLapIsFastest: !!fl && fl.car === pi, topSpeed: pl.topSpeed,
       classification: cls.map((r) => {
         const e = E[r.car];
-        return { car: r.car, place: r.place, code: e.code, name: e.name, team: e.team.name, color: e.color, time: r.time, gap: r.gap, bestLap: r.bestLap, isPlayer: e.isPlayer, finished: r.finished, provisional: r.provisional, dsq: r.dsq };
+        return { car: r.car, place: r.place, code: e.code, name: e.name, team: e.team.name, color: e.color, time: r.provisional ? 0 : r.time, gap: r.finished ? r.time - won : r.dsq ? Infinity : null,
+          bestLap: r.bestLap, isPlayer: e.isPlayer, finished: r.finished, provisional: r.provisional, dsq: r.dsq, lapsDone: race.cars[r.car].lapsDone };
       }),
       fastestLap: fl ? { car: fl.car, code: fl.code, time: fl.time } : null,
     };
   }
 }
 
-export { Game, raceSeed };
+export { Game, raceSeed, startSetting };

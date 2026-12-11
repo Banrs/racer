@@ -29,7 +29,7 @@ import { Game, raceSeed } from './game/game.js';
 import { Input } from './game/input.js';
 import { CAMERA_MODES } from './game/camera.js';
 import { createOnline } from './game/online.js';
-import { createUI, fmtLap, AID_KEYS, ASSIST_KEYS, assistsOf } from './ui/ui.js';
+import { createUI, fmtLap, jumpStartText, AID_KEYS, ASSIST_KEYS, assistsOf } from './ui/ui.js';
 import { GameAudio } from './audio/audio.js';
 import { steerLevel } from './sim/aids.js';
 import { WEATHER_GRIP } from './sim/params.js';
@@ -725,7 +725,7 @@ function flowTick(dt) {
       else if (mine || myCol || nearCol || isGreen) app.audio.event(e, mine || isGreen || myCol);
     }
     if (!pl) continue;
-    if (e.type === 'jumpStart' && mine) ui.message(e.dsq ? 'Jump start — DISQUALIFIED' : 'Jump start  +' + e.penalty + ' s', 'warn', e.dsq ? 9 : 6);
+    if (e.type === 'jumpStart' && mine) ui.message(jumpStartText(e, pl), 'warn', e.dsq ? 9 : 6);
     if (e.type === 'doorPrompt' && mine) ui.message('Press E to open door', 'info', 4);
     if (e.type === 'respawn' && mine && e.limits) ui.message('Put back where you left the circuit', 'warn', 4);
     if (e.type === 'flashback' && mine) ui.message('Flashback ' + e.count + '  (hold F)', 'info', 2);
@@ -736,8 +736,13 @@ function flowTick(dt) {
   }
   if (app.game.lapSaved) { app.game.lapSaved = false; ui.message('Lap saved for analysis', 'info', 5); }
   if (app.flow === 'race' && g.state === 'finished' && g.finishClock > 4.5) {
-    ui.showResults(g.results()); app.flow = 'results';
+    const r = g.results();
+    ui.showResults(r); app.flow = 'results'; app.resultsFinal = r.final; app.resultsClock = 0;
     wakeAudio();                                        // (an online race finishes behind the pause menu too)
+  } else if (app.flow === 'results' && !app.resultsFinal && (app.resultsClock += dt) >= 0.5) {
+    // cars are still coming home: the results follow the classification until it is final
+    const r = g.results();
+    ui.updateResults(r); app.resultsFinal = r.final; app.resultsClock = 0;
   }
 }
 
@@ -974,7 +979,8 @@ async function boot() {
       netAway();                                   // a hidden tab stops driving: the room's AI holds the car
       // (title, intro and results keep the demo engines running otherwise; the pause menu stays silent when shown again)
       // (before the audio starts too: a page opened in a background tab is paused at its title)
-      app.audio?.setPaused(document.hidden || app.paused || app.ui.screen === 'pause');
+      // (a circuit being built keeps its silence: switchCircuit starts the audio again when the new world is up)
+      app.audio?.setPaused(document.hidden || app.paused || app.switching || app.ui.screen === 'pause');
     });
     requestAnimationFrame(loop);
   } catch (e) {

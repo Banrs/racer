@@ -10,6 +10,10 @@ import { applyAids } from './aids.js';
 
 const RPM = 1 / RAD_TO_RPM;      // rpm -> rad/s
 const KAPPA_MAX = 2.5, BETA_MAX = 3.0;
+// Bounds no driving reaches (a kerb strike loads a tyre to ~45 kN, a spin turns the body at ~2.5 rad/s, a tumbling
+// car at ~12): they keep a car that lands on its side or roof, a wheel deep in the ground, from being flung to
+// rates and speeds that overflow.
+const TYRE_FORCE_MAX = 150e3, BODY_RATE_MAX = 25;
 // First-order move of x toward t (k per step) at most lim per step.
 const slew = (x, t, k, lim) => x + clamp((t - x) * k, -lim, lim);
 
@@ -196,16 +200,35 @@ class Car {
     this.angVel[0] = this.angVel[1] = this.angVel[2] = 0;
     for (const w of this.wheels) {
       w.omega = speed / w.radius; w.vl = speed; w.kappa = 0; w.beta = 0; w.comp = 0; w.compVel = 0; w.defl = w.tyreStatic; w.tyreF = w.staticLoad;
-      w.contact = false; w.absF = 1; w.absI = 1; w.hint = sf.i; w.load = w.staticLoad; w.onGround = true; w.slip = 0; w.slipRatio = 0; w.slipAngle = 0;
+      w.contact = false; w.absF = 1; w.absI = 1; w.hint = sf.i; w.load = w.rawLoad = w.staticLoad; w.onGround = true; w.slip = 0; w.slipRatio = 0; w.slipAngle = 0;
       w.steer = 0; w.slipScale = 1; w.Fa = 0; w.Bw = 0; w.Fs = 0; w.lim = 0; w.Fres = 0; w.FresLat = 0;
       w.surface = sf.type;
+      w.nx = nx; w.ny = ny; w.nz = nz; w.fx = fx; w.fy = fy; w.fz = fz; w.lx = -rx; w.ly = -ry; w.lz = -rz;
+      Object.assign(w.surf, sf);
+      // (the wheel's turn, the heat in its brake and the energy store carry over a reset; one that is not a number does not)
+      if (!Number.isFinite(w.spin)) w.spin = 0;
+      if (!Number.isFinite(w.brakeTemp)) w.brakeTemp = 430;
+      if (!Number.isFinite(w.brakeFlash)) w.brakeFlash = 0;
+      w.brakeGlow = saturate((w.brakeTemp + w.brakeFlash - 560) / 330);
     }
+    if (!(this.boostEnergy >= 0 && this.boostEnergy <= 1)) this.boostEnergy = 1;
+    const inp = this.input;
+    if (!Number.isFinite(inp.steer)) inp.steer = 0;
+    if (!Number.isFinite(inp.throttle)) inp.throttle = 0;
+    if (!Number.isFinite(inp.brake)) inp.brake = 0;
+    if (!Number.isFinite(inp.handbrake)) inp.handbrake = 0;
     this._resetDynamics(speed);
     this.s = tr.wrapS(s); this.d = d; this.trackHint = sf.i;
+    const loc = this._loc, bank = this._bank, tf = this._tf;
+    loc.s = sf.s; loc.d = sf.d; loc.i = sf.i; loc.u = sf.u;
+    Object.assign(this._esf, sf);
+    bank.nx = bank.nz = bank.depth = 0;
+    tf.fx = tf.fy = tf.dfx = tf.rho = tf.lim = 0;
     this.fwd[0] = fx; this.fwd[1] = fy; this.fwd[2] = fz;
     this.up[0] = nx; this.up[1] = ny; this.up[2] = nz;
     this.right[0] = rx; this.right[1] = ry; this.right[2] = rz;
     this._updateWheelCentres();
+    for (const w of this.wheels) { w.cx = w.px - nx * w.radius; w.cy = w.py - ny * w.radius; w.cz = w.pz - nz * w.radius; }
     this.savePrev();
   }
 
@@ -570,7 +593,7 @@ class Car {
       const dRate = w.contact ? clamp((defl - w.defl) / dt, -8, 8) : 0;
       w.defl = defl;
       w.contact = defl > 0;
-      w.tyreF = w.contact ? Math.max(0, p.tyreRate * defl + p.tyreDamp * dRate) : 0;
+      w.tyreF = w.contact ? Math.min(TYRE_FORCE_MAX, Math.max(0, p.tyreRate * defl + p.tyreDamp * dRate)) : 0;
       const tc = w.contact ? t : Ls - w.comp + Rw;
       w.cx = Mx + dnx * tc; w.cy = My + dny * tc; w.cz = Mz + dnz * tc;
       w.nx = nx; w.ny = ny; w.nz = nz;
@@ -904,9 +927,9 @@ class Car {
     const I = p.inertia;
     const tx = r00 * Tx + r10 * Ty + r20 * Tz + tbx, ty = r01 * Tx + r11 * Ty + r21 * Tz + tby + this._aidMz, tz = r02 * Tx + r12 * Ty + r22 * Tz + tbz;
     const ox = wb[0], oy = wb[1], oz = wb[2];
-    wb[0] = ox + dt * (tx - oy * oz * (I[2] - I[1])) / I[0];
-    wb[1] = oy + dt * (ty - oz * ox * (I[0] - I[2])) / I[1];
-    wb[2] = oz + dt * (tz - ox * oy * (I[1] - I[0])) / I[2];
+    wb[0] = clamp(ox + dt * (tx - oy * oz * (I[2] - I[1])) / I[0], -BODY_RATE_MAX, BODY_RATE_MAX);
+    wb[1] = clamp(oy + dt * (ty - oz * ox * (I[0] - I[2])) / I[1], -BODY_RATE_MAX, BODY_RATE_MAX);
+    wb[2] = clamp(oz + dt * (tz - ox * oy * (I[1] - I[0])) / I[2], -BODY_RATE_MAX, BODY_RATE_MAX);
     const qx = q[0], qy = q[1], qz = q[2], qw = q[3];
     const hx = 0.5 * dt * wb[0], hy = 0.5 * dt * wb[1], hz = 0.5 * dt * wb[2];
     let nqx = qx + qw * hx + qy * hz - qz * hy;

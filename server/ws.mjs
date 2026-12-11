@@ -1,8 +1,9 @@
 // A minimal WebSocket server (RFC 6455) on Node's own modules, so the race server needs nothing but Node: the
-// handshake on an HTTP server's 'upgrade', and unfragmented-or-fragmented binary/text messages, ping and close. No
-// extensions (the browser offers permessage-deflate; it is simply not accepted). Every PING_MS the server pings each
-// client (browsers answer by themselves, even in a hidden tab) and drops one it has not heard from in DEAD_MS: a link
-// that dies without closing would otherwise hold its player for as long as TCP takes to give up.
+// handshake on an HTTP server's 'upgrade', and unfragmented-or-fragmented binary/text messages (of maxPayload bytes
+// and MAX_FRAMES frames at most: a peer that sends more is dropped), ping and close. No extensions (the browser
+// offers permessage-deflate; it is simply not accepted). Every PING_MS the server pings each client (browsers answer
+// by themselves, even in a hidden tab) and drops one it has not heard from in DEAD_MS: a link that dies without
+// closing would otherwise hold its player for as long as TCP takes to give up.
 //
 //   const wss = new WebSocketServer({ server, path: '/net', maxPayload })
 //   wss.on('connection', (ws, req) => { ws.send(bytes); ws.on('message', (data, binary) => ...); ws.on('close', ...) })
@@ -13,6 +14,7 @@ import { createHash } from 'node:crypto';
 const GUID = '258EAFA5-E914-47DA-95CA-C5AB0DC85B11';
 const OPEN = 1, CLOSED = 3;
 const PING_MS = 5000, DEAD_MS = 20000;
+const MAX_FRAMES = 64;          // the frames one message may come in (each is kept until the last: empty ones would pile up without end)
 
 class Socket extends EventEmitter {
   constructor(sock, maxPayload) {
@@ -71,7 +73,7 @@ class Socket extends EventEmitter {
         this.parts = { binary: op === 2, list: [body], size: n };
       } else if (op === 0 && this.parts) { this.parts.list.push(body); this.parts.size += n; }
       else { this.terminate(); return; }
-      if (this.parts.size > this.maxPayload) { this.terminate(); return; }
+      if (this.parts.size > this.maxPayload || this.parts.list.length > MAX_FRAMES) { this.terminate(); return; }
       if (fin) { const p = this.parts; this.parts = null; this.emit('message', p.list.length === 1 ? p.list[0] : Buffer.concat(p.list), p.binary); }
     }
   }

@@ -267,7 +267,6 @@ const UI_CSS = /* css */`
 .car-aids i.on{color:var(--amber)}
 .car-aids i.on::before{background:var(--amber);box-shadow:0 0 .7em rgba(255,190,90,.85)}
 .car-ty{height:calc(var(--u)*1.7);padding-bottom:calc(var(--u)*.25)}
-.car-ty[hidden]{display:none}
 .ty-name{display:flex;align-items:center;gap:.6em;min-width:0;color:rgba(243,239,232,.88)}
 .ty-name b{flex:none;display:grid;place-items:center;width:1.55em;height:1.55em;border-radius:50%;border:.16em solid var(--tc,#f3efe8);font-size:.9em;font-weight:800;line-height:1;color:var(--tc,#f3efe8)}
 [data-t="S"]{--tc:#ff5a5f}[data-t="M"]{--tc:#ffd23a}[data-t="H"]{--tc:#f3f5fc}[data-t="I"]{--tc:#3fd070}[data-t="W"]{--tc:#4d9dff}

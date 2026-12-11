@@ -4,7 +4,7 @@
 // set by), then what a single lap alone is worth to them (their style: game/rivals.js quali) and the form of the
 // session (drawn from its seed, so a lap run again meets the same times). The grid is the laps, quickest first; a
 // driver with no lap starts last.
-import { mulberry32 } from '../core/math.js';
+import { lerp, mulberry32 } from '../core/math.js';
 import { soloLap } from './trial.js';
 import { rivalOf } from './rivals.js';
 import { DRIVERS } from './teams.js';
@@ -18,18 +18,15 @@ function rivalLaps(car, rivals, difficulty, seed = 0) {
   const n = rivals.length, hi = soloLap(car, 1, difficulty), lo = soloLap(car, 0, difficulty), rnd = mulberry32((seed ^ 0x51a7c0de) >>> 0);
   return rivals.map((id, k) => {
     const skill = n > 1 ? 1 - k / (n - 1) : 1, form = (rnd() + rnd() + rnd() - 1.5) * 2 * FORM;
-    return { id, time: (lo + (hi - lo) * skill) * (1 - ONE_LAP * (rivalOf(id)?.quali ?? 0)) * (1 + form) };
+    return { id, time: lerp(lo, hi, skill) * (1 - ONE_LAP * (rivalOf(id)?.quali ?? 0)) * (1 + form) };
   }).sort((a, b) => a.time - b.time);
 }
 
 // The session's result: the rivals' laps with the player's (driver 0; no lap: 0, and last). Returns { place (the
 // player's), rows [{ id, place, time (0: none), gap (s to pole) }] pole first, grid (driver ids, pole first) }.
 function classify(laps, lap) {
-  const rows = laps.map((r) => ({ id: r.id, place: 0, time: r.time, gap: 0 }));
-  rows.push({ id: 0, place: 0, time: lap > 0 ? lap : 0, gap: 0 });
-  rows.sort((a, b) => (a.time || Infinity) - (b.time || Infinity));
-  const pole = rows[0].time;
-  rows.forEach((r, i) => { r.place = i + 1; r.gap = r.time ? r.time - pole : 0; });
+  const rows = [...laps, { id: 0, time: lap > 0 ? lap : 0 }].sort((a, b) => (a.time || Infinity) - (b.time || Infinity))
+    .map((r, i, all) => ({ id: r.id, place: i + 1, time: r.time, gap: r.time ? r.time - all[0].time : 0 }));
   return { place: rows.findIndex((r) => r.id === 0) + 1, rows, grid: rows.map((r) => r.id) };
 }
 

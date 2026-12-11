@@ -8,14 +8,14 @@ function teamLivery(primary, accent) {
 
 const TYRE_COLORS = {
   soft: srgbHex('#fa202a'), medium: srgbHex('#ffcf24'),
-  hard: srgbHex('#f3f5fc'), intermediate: srgbHex('#24c254'), inter: srgbHex('#24c254'), wet: srgbHex('#2a7df0'),
+  hard: srgbHex('#f3f5fc'), inter: srgbHex('#24c254'), wet: srgbHex('#2a7df0'),
 };
 
 // The sidewall marking of a car's tyres: its compound's (sim/compound.js ids) in a race with tyres that wear;
 // otherwise a field that looks the part.
 function tyreColor(slot, isPlayer, weather, compound) {
   if (TYRE_COLORS[compound]) return TYRE_COLORS[compound];
-  if (weather === 'rain' || weather === 'storm') return TYRE_COLORS.intermediate;
+  if (weather === 'rain' || weather === 'storm') return TYRE_COLORS.inter;
   if (isPlayer || slot < 5) return TYRE_COLORS.soft;
   return slot % 2 === 0 ? TYRE_COLORS.medium : TYRE_COLORS.hard;
 }

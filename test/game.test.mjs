@@ -44,7 +44,7 @@ test('a race started from the menu draws its own seed, so no two share a weather
   assert.deepEqual(timeline(a), timeline(a));
   // main.js needs a browser, so read it: startRace passes a new seed, and an online race's (o.net) replaces it
   const main = readFileSync(new URL('../src/main.js', import.meta.url), 'utf8');
-  assert.match(main, /g\.start\(\{[^}]*seed: raceSeed\(\), \.\.\.o\.net \}\)/);
+  assert.match(main, /g\.start\(\{[^}]*seed: o\.seed \?\? raceSeed\(\), \.\.\.o\.net \}\)/);
 });
 
 test('a race whose weather moves plans its rivals\' wet pace over the first frames, held until it has', () => {

@@ -7,6 +7,7 @@ import { CarCamera, cameraSubject } from './camera.js';
 import { clamp, damp, mulberry32, srgbHex, smoothstep, DEG } from '../core/math.js';
 import { TIME_OF_DAY } from '../core/sun.js';
 import { TEAMS, DRIVERS, teamLivery, tyreColor } from './teams.js';
+import { medalTimes, medalFor } from './trial.js';
 import { partBounds } from '../world/carslot.js';
 import { driverProfile } from '../world/people/profiles.js';
 import { makeDriverPose } from '../world/people/rig.js';
@@ -140,7 +141,9 @@ class Game {
   }
 
   // opts: { demo, car, field, playerSlot (0-based grid slot), difficulty 0..1, assists, laps, start / startF1 / startLM,
-  //   weather, timeOfDay, grip, hotlap }
+  //   weather, timeOfDay, grip, hotlap, duration (s: a timed race, sim/race.js), order (the grid as driver ids, pole
+  //   first, with the player's 0 in playerSlot: a season's; otherwise the seed shuffles it), best ({ lap, marks }: a
+  //   time trial's stored best lap and its trace, so the delta runs from the first lap) }
   // Network races add: role 'client', seed, ghostHumans, humans [{ slot, name, car }] (every driver, this one
   // included), heroSlot (the host's slot) and cars (the field's size). The field then comes out the same on every machine.
   start(opts = {}) {
@@ -150,8 +153,8 @@ class Game {
     this.demo = demo;
     this.opts = opts;
     const rnd = mulberry32(opts.seed ?? 4217);
-    const ids = [...Array(n).keys()];
-    for (let i = n - 1; i > 0; i--) { const j = Math.floor(rnd() * (i + 1)); [ids[i], ids[j]] = [ids[j], ids[i]]; }
+    const given = !demo && opts.order?.length === n, ids = given ? opts.order.slice() : [...Array(n).keys()];
+    if (!given) for (let i = n - 1; i > 0; i--) { const j = Math.floor(rnd() * (i + 1)); [ids[i], ids[j]] = [ids[j], ids[i]]; }
     const models = this.models;
     const chosenIdx = Math.max(0, models.findIndex((m) => m.id === opts.car));
     const chosenModel = models[chosenIdx];
@@ -205,7 +208,7 @@ class Game {
     const drivers = [chosenClass, ...(opts.humans || []).map((h) => modelClass(models.find((m) => m.id === h.car)))];
     const start = opts.start ?? opts[startSetting(drivers, mixed, n)];
     this.race = new Race({
-      track: this.track, laps: opts.laps ?? 3, carCount: n, playerSlot: slot, grip: opts.grip, weather: opts.weather,
+      track: this.track, laps: opts.laps ?? 3, duration: demo ? 0 : opts.duration, carCount: n, playerSlot: slot, grip: opts.grip, weather: opts.weather,
       models: this.carModels, start, flyingStart: opts.hotlap && !demo ? { distance: 1000 } : null,
       difficulty: opts.difficulty ?? 0.62, assists: { ...DEFAULT_ASSISTS, ...(opts.assists || {}) }, seed: opts.seed ?? 20261121,
       role: opts.role, humanSlots: opts.humans?.map((h) => h.slot), ghostHumans: opts.ghostHumans,
@@ -256,6 +259,12 @@ class Game {
     this._setCameraModel(this.follow);
     const marks = Math.ceil(this.track.length / MARK) + 1;
     this.trace = new Float32Array(marks); this.bestTrace = new Float32Array(marks); this.hasBest = false;
+    // a time trial: the medal times for this car, and the stored best lap to beat (newBest: this session beat it)
+    const best = opts.hotlap && !demo && opts.best?.marks?.length === marks ? opts.best : null;
+    this.bestLap = best ? best.lap : 0; this.newBest = false;
+    if (best) { this.bestTrace.set(best.marks); this.hasBest = true; }
+    this.medals = opts.hotlap && !demo ? medalTimes(this.race.player) : null;
+    this.tally = { contacts: 0, overtakes: 0 }; this._contactT = -9; this._drive = null;
     this.sectorState = ['none', 'none', 'none']; this.sectorTime = [0, 0, 0]; this.sectorClear = 0;
     // the race runs one stretch of the sun's path (main.js setEvening), chosen by the Time of day setting
     this.sunArc = (TIME_OF_DAY[opts.timeOfDay] || TIME_OF_DAY.afternoon).arc;
@@ -534,7 +543,8 @@ class Game {
       const [a0, a1] = this.sunArc, span = a1 - a0;
       if (this.state === 'formation' || this.state === 'grid') this.eveningTarget = a0;
       else {
-        const prog = clamp(pl.raceDist / (race.laps * this.track.length), 0, 1);
+        // (a timed race runs the arc by its clock: the light is gone when the time is)
+        const prog = clamp(race.duration ? race.time / race.duration : pl.raceDist / (race.laps * this.track.length), 0, 1);
         this.eveningTarget = Math.max(this.eveningTarget, a0 + span * (0.02 + 0.98 * prog) + span * Math.min(this.finishClock * 0.0043, 0.033));
       }
     }
@@ -866,10 +876,16 @@ class Game {
       this.sectorTime[e.sector] = e.time;
       if (e.sector === 0) { this.sectorState[1] = 'none'; this.sectorState[2] = 'none'; this.sectorTime[1] = 0; this.sectorTime[2] = 0; this.sectorClear = 0; }
     } else if (e.type === 'lap' && e.car === pi) {
-      if (e.best) { this.bestTrace.set(this.trace); this.hasBest = true; }
+      // (a time trial's stored best stands until a lap beats it, and not a lap that was rewound: flashback.js)
+      if (e.best && !(this.bestLap > 0 && e.time >= this.bestLap) && !(this.opts.hotlap && this.flashback?.used > 0)) {
+        this.bestTrace.set(this.trace); this.hasBest = true;
+        if (this.opts.hotlap) { this.bestLap = e.time; this.newBest = true; }
+      }
       this.trace.fill(0);
       this.sectorClear = 6;
-    }
+    } else if (e.type === 'finish' && e.car === pi) this._drive = this._driveNow();
+    else if (e.type === 'overtake' && e.by === 'player') this.tally.overtakes++;
+    else if (e.type === 'collision' && (e.a === pi || e.b === pi) && race.time - this._contactT > 1) { this._contactT = race.time; this.tally.contacts++; }
   }
 
   // The circuit's extent for the Le Mans start's overview: the centre of its centreline's bounds and the radius about
@@ -975,6 +991,8 @@ class Game {
       s.displayPx = Math.hypot(D.up[0], D.up[1], D.up[2]) / (Math.hypot(w[0] - e[0], w[1] - e[1], w[2] - e[2]) * Math.tan(cam.fovY / 2)) * window.innerHeight;
     }
     s.lap = clamp(pl.lap, 1, race.laps); s.laps = race.laps; s.place = place; s.cars = order.length;
+    // a timed race: the time left (0: the lap the leader is on is the last), with no lap count until the flag
+    s.timeLeft = !race.duration ? -1 : race.phase === 'formation' || race.phase === 'grid' ? race.duration : Math.max(0, race.duration - race.time); s.flagged = race.flagged;
     s.lapTime = lapT; s.lastLap = pl.lastLap; s.bestLap = pl.bestLap; s.delta = delta;
     s.sector = pl.sector;
     for (let i = 0; i < 3; i++) { s.sectors[i].time = this.sectorTime[i]; s.sectors[i].state = this.sectorState[i]; }
@@ -994,9 +1012,18 @@ class Game {
     return s;
   }
 
+  // The player's race in numbers, now (results drive).
+  _driveNow() {
+    const race = this.race, pl = race.player;
+    return { grid: race.playerIndex + 1, laps: pl.lapsDone, lapTimes: pl.lapTimes.slice(), putBacks: pl.respawns || 0, penalty: pl.penalty || 0, contacts: this.tally.contacts,
+      overtakes: this.tally.overtakes, distance: Math.max(0, pl.raceDist), time: Math.max(0, race.time) };
+  }
+
   // The classification as the results screen shows it. A car still running (provisional) has no result: its projected
   // finish is left out (time 0, no gap; the driver's own totalTime 0) and lapsDone says how far it is; gaps are to the
-  // fastest car home. final: nothing here will change (everyone is home or flagged off, or no green was given).
+  // fastest car home (in a timed race, of those on the winner's laps: a car that took the flag laps down has lapsDown).
+  // final: nothing here will change (everyone is home or flagged off, or no green was given); flagged: a timed race's
+  // flag has fallen, so a car still running is on its last lap.
   results() {
     const race = this.race, E = this.entries, pl = race.player;
     const cls = race.getClassification();
@@ -1004,19 +1031,25 @@ class Game {
     const pi = race.playerIndex;
     for (const r of cls) {
       if (r.bestLap > 0 && (!fl || r.bestLap < fl.time)) fl = { code: E[r.car].code, time: r.bestLap, car: r.car };
-      if (r.finished && r.time < won) won = r.time;
+      if (r.finished && !(r.lapsDown > 0) && r.time < won) won = r.time;
     }
     const mine = cls.find((r) => r.car === pi);
     return {
       place: mine ? mine.place : pl.place, cars: cls.length, laps: race.laps, totalTime: mine && !mine.provisional ? mine.time : 0, dsq: !!mine?.dsq,
-      provisional: !!mine?.provisional, lapsDone: pl.lapsDone, final: !!race.complete || (race.phase === 'finished' && race.leaderFinishTime < 0),
+      provisional: !!mine?.provisional, lapsDone: pl.lapsDone, final: !!race.complete || (race.phase === 'finished' && race.leaderFinishTime < 0), flagged: race.flagged,
       bestLap: pl.bestLap, bestLapIsFastest: !!fl && fl.car === pi, topSpeed: pl.topSpeed,
       classification: cls.map((r) => {
         const e = E[r.car];
-        return { car: r.car, place: r.place, code: e.code, name: e.name, team: e.team.name, color: e.color, time: r.provisional ? 0 : r.time, gap: r.finished ? r.time - won : r.dsq ? Infinity : null,
-          bestLap: r.bestLap, isPlayer: e.isPlayer, finished: r.finished, provisional: r.provisional, dsq: r.dsq, lapsDone: race.cars[r.car].lapsDone };
+        return { car: r.car, id: e.id, place: r.place, code: e.code, name: e.name, team: e.team.name, color: e.color, time: r.provisional ? 0 : r.time, gap: r.finished ? r.time - won : r.dsq ? Infinity : null,
+          lapsDown: r.lapsDown, bestLap: r.bestLap, isPlayer: e.isPlayer, finished: r.finished, provisional: r.provisional, dsq: r.dsq, lapsDone: race.cars[r.car].lapsDone };
       }),
       fastestLap: fl ? { car: fl.car, code: fl.code, time: fl.time } : null,
+      // the player's race in numbers, for the driver's card (game/profile.js raceReport): as it stood when they took the
+      // flag (the results stay up while the others come home, and the car drives on)
+      drive: this._drive || this._driveNow(),
+      // a time trial: the medal times and the one this lap earned, the best lap on record and whether this beat it
+      // (a lap with a flashback in it earns none and does not go on record)
+      trial: this.medals ? { medals: this.medals, medal: this.flashback?.used > 0 ? -1 : medalFor(pl.bestLap, this.medals), best: this.bestLap, newBest: this.newBest, flashbacks: this.flashback?.used ?? 0 } : null,
     };
   }
 }

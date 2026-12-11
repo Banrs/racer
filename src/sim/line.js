@@ -160,6 +160,13 @@ class RacingLine {
   offsetAt(s) { return this._lerp(this.d, s); }
   curvatureAt(s) { return this._lerp(this.k, s); }
   speedAt(s, profile) { return this._lerp(profile || this.v, s); }
+  // The time (s) a lap takes at the speeds of a profile: a plan holds the limit everywhere, so a driver's own lap is a
+  // few per cent longer (game/trial.js MEDAL_PACE).
+  lapTime(profile = this.v) {
+    let t = 0;
+    for (let i = 0, M = profile.length; i < M; i++) t += this.dl[i] / (0.5 * (profile[i] + profile[(i + 1) % M]));
+    return t;
+  }
   runAt(s) { return this._lerp(this.run, s); }
   minAt(s) { return this._lerp(this.dMin, s); }
   maxAt(s) { return this._lerp(this.dMax, s); }

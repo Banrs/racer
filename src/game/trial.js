@@ -11,18 +11,11 @@ import { aiLimits } from '../sim/race.js';
 const MEDAL_PACE = [[0.45, 1.060], [0.62, 1.087], [0.78, 1.103], [0.92, 1.117]];
 const TRACE_KEY = 'alpenglow.trace.';
 
-// The time (s) a lap takes at the speeds of a plan (a RacingLine profile: m/s per station).
-function planLapTime(line, v) {
-  let t = 0;
-  for (let i = 0, M = v.length; i < M; i++) t += line.dl[i] / (0.5 * (v[i] + v[(i + 1) % M]));
-  return t;
-}
-
 // The medal times (s) for a car (sim Car: its racing line and parameters), slowest first.
 function medalTimes(car) {
   return MEDAL_PACE.map(([difficulty, k]) => {
     const lim = aiLimits(1, difficulty);
-    return k * planLapTime(car.line, car.line.makeProfile({ grip: lim.grip * (car.p.aiLimit.grip ?? 1), brake: lim.brake }));
+    return k * car.line.lapTime(car.line.makeProfile({ grip: lim.grip * (car.p.aiLimit.grip ?? 1), brake: lim.brake }));
   });
 }
 // The best medal a lap earns: its index into the times, -1 for none.

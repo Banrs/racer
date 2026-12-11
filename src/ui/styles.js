@@ -266,6 +266,18 @@ const UI_CSS = /* css */`
 .car-aids i::before{content:"";flex:none;width:calc(var(--u)*.5);height:calc(var(--u)*.5);border-radius:50%;background:rgba(243,239,232,.2);box-shadow:inset 0 0 0 1px rgba(var(--n),.45),0 1px 2px rgba(0,0,0,.45)}
 .car-aids i.on{color:var(--amber)}
 .car-aids i.on::before{background:var(--amber);box-shadow:0 0 .7em rgba(255,190,90,.85)}
+.car-ty{height:calc(var(--u)*1.7);padding-bottom:calc(var(--u)*.25)}
+.car-ty[hidden]{display:none}
+.ty-name{display:flex;align-items:center;gap:.6em;min-width:0;color:rgba(243,239,232,.88)}
+.ty-name b{flex:none;display:grid;place-items:center;width:1.55em;height:1.55em;border-radius:50%;border:.16em solid var(--tc,#f3efe8);font-size:.9em;font-weight:800;line-height:1;color:var(--tc,#f3efe8)}
+[data-t="S"]{--tc:#ff5a5f}[data-t="M"]{--tc:#ffd23a}[data-t="H"]{--tc:#f3f5fc}[data-t="I"]{--tc:#3fd070}[data-t="W"]{--tc:#4d9dff}
+.tw-row .cd[data-t]::after,.rs-row .nm[data-t]::after{content:attr(data-t);margin-left:.6em;font-size:.72em;font-weight:800;letter-spacing:0;color:var(--tc)}
+.ty-set{flex:none;display:grid;grid-template-columns:repeat(2,calc(var(--u)*.5));grid-auto-rows:calc(var(--u)*.6);gap:calc(var(--u)*.14) calc(var(--u)*.7)}
+.ty-set i{position:relative;overflow:hidden;border-radius:calc(var(--u)*.12);background:rgba(243,239,232,.16);box-shadow:inset 0 0 0 1px rgba(var(--n),.45)}
+.ty-set i::before{content:"";position:absolute;left:0;right:0;bottom:0;height:var(--t,100%);background:var(--green);transition:height .4s linear,background-color .4s linear}
+.ty-set i.cold::before{background:var(--ice,#9fd8ff)}
+.ty-set i.hot::before{background:var(--amber)}
+.ty-set i.low{box-shadow:inset 0 0 0 1px var(--red)}
 .hud-car canvas{display:block;box-sizing:border-box;width:calc(100% - var(--u)*1.2);height:calc(var(--u)*2.9);margin:0 calc(var(--u)*.6) calc(var(--u)*.6);border:1px solid rgba(243,239,232,.3);border-radius:calc(var(--u)*.22);background:rgba(var(--n),.28)}
 
 /* drive cluster, bottom centre, packaged the way the genre does it and floating on the road under the car (no
@@ -394,6 +406,7 @@ const UI_CSS = /* css */`
 .rs-note{margin:0;font-size:var(--fs-s);line-height:1.5;color:var(--ink-dim)}
 .rs-stats b{font-size:calc(var(--u)*1.5);font-stretch:80%;font-weight:700;line-height:1;white-space:nowrap}
 .rs-stats b.best{color:var(--purple)}
+.rs-stats b.worn{color:var(--amber)}
 .rs-stats b small{font-size:.55em;font-weight:600;letter-spacing:.1em;color:var(--ink-dim);margin-left:.3em}
 .rs-table{align-self:stretch;min-height:0;display:flex;flex-direction:column;justify-content:center;pointer-events:auto}
 .rs-scroll{min-height:0;overflow-y:auto;overscroll-behavior:contain;scrollbar-width:thin;scrollbar-color:rgba(243,239,232,.25) transparent}

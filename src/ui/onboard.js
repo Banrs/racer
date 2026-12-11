@@ -11,7 +11,7 @@
 //   isF1, straightMode, overtake, energyName
 import { clamp } from '../core/math.js';
 import { DISPLAY_SIZE } from '../render/cars.js';
-import { MINUS, DASH, gearText } from './settings.js';
+import { MINUS, DASH, gearText, fmtClock } from './settings.js';
 
 const AERO_SHORT = { high: 'HIGH DF', low: 'LOW DRAG', brake: 'AIR BRAKE' };
 
@@ -77,8 +77,10 @@ function drawDisplay(ctx, s, v, unit) {
   ctx.fillRect(18, 52, W - 36, 2); ctx.fillRect(18, H - 60, W - 36, 2);
   // top row: position, lap, energy
   cap('P', 22, 38, 'left'); font(800, 34); ctx.fillStyle = INK; ctx.textAlign = 'left'; ctx.fillText(String(s.place || DASH), 40, 40);
-  cap('LAP', 118, 38, 'left'); font(800, 34); ctx.fillStyle = INK; ctx.textAlign = 'left';
-  ctx.fillText(s.phase === 'formation' || s.phase === 'grid' ? DASH : (s.lap || 1) + '/' + (s.laps || 1), 172, 40);
+  // (a timed race counts down its time: 0:00 from when it is up)
+  const timed = s.timeLeft >= 0;
+  cap(timed ? 'TIME' : 'LAP', 118, 38, 'left'); font(800, 34); ctx.fillStyle = INK; ctx.textAlign = 'left';
+  ctx.fillText(s.phase === 'formation' || s.phase === 'grid' ? DASH : timed ? fmtClock(Math.ceil(s.timeLeft)) : (s.lap || 1) + '/' + (s.laps || 1), timed ? 186 : 172, 40);
   const charge = e + '%', energyName = String(s.energyName || 'Hybrid').toUpperCase();
   font(800, 34); ctx.fillStyle = enCol; ctx.textAlign = 'right'; ctx.fillText(charge, W - 22, 40);
   cap(energyName, W - 22 - ctx.measureText(charge).width - 14, 38, 'right');

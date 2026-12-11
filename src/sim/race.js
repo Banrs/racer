@@ -13,7 +13,8 @@
 //    outside (out of the circuit, beyond the barrier line) and outLeft (seconds before it is put back),
 //    Le Mans board/runner (race.boardStage(car), race.doorOpen(car)).
 //  - Events (race.events): phase, green, jumpStart ({ car, penalty, dsq? }), doorPrompt, collision, wallHit, wallScrape,
-//    bottom, shift, backfire, sector, lap, overtake, finish, respawn ({ car, limits: put back by the track limits }).
+//    bottom, shift, backfire, sector, lap, overtake, finish, respawn ({ car, limits: put back by the track limits }),
+//    and in a timed race timeUp (the time is up: the lap the leader is on is the last) and flag ({ car, laps }).
 import { clamp, lerp, smoothstep, wrapAngle, mulberry32 } from '../core/math.js';
 import { getTrack } from '../world/track/track.js';
 import { makeCarParams, classParams, SIM_HZ, RAD_TO_RPM } from './params.js';
@@ -115,7 +116,12 @@ function aiLimits(skill, difficulty) {
 class Race {
   constructor(opts = {}) {
     const track = this.track = opts.track || getTrack();
-    this.laps = opts.laps ?? 3;
+    // duration (s): a timed race. When the time is up, the lap the leader is on is the last: the leader takes the flag
+    // at the line (this.flagged) and everyone else the next time they reach it, a lap or more down or not. Until
+    // then this.laps is only a bound no car can reach in the time; the flag sets it to the leader's laps.
+    this.duration = opts.duration > 0 ? opts.duration : 0;
+    this.flagged = false;
+    this.laps = this.duration ? Math.ceil(this.duration * 95 / track.length) + 1 : opts.laps ?? 3;
     const n = this.carCount = opts.carCount ?? 20;
     this.playerIndex = opts.playerSlot === undefined ? Math.min(15, n - 1) : opts.playerSlot;
     if (this.playerIndex >= n) this.playerIndex = n - 1;
@@ -956,6 +962,7 @@ class Race {
       this._prevPlace = place;
     }
     if (!this.control) return;
+    if (this.duration && !this._timeUp && this.time >= this.duration) { this._timeUp = true; this.events.push({ type: 'timeUp' }); }
     // live gaps (10 Hz)
     this._gapT -= dt;
     if (this._gapT <= 0) { this._gapT = 0.1; this._updateGaps(); }
@@ -974,6 +981,8 @@ class Race {
       const A = cars[a], B = cars[b];
       if (A.disqualified !== B.disqualified) return A.disqualified ? 1 : -1;
       if (A.finished || B.finished) {
+        // (a timed race: a car that took the flag a lap down is behind one still on the leader's lap)
+        if (this.duration) { const d = this._flagLaps(B) - this._flagLaps(A); if (d) return d; }
         if (A.finished && B.finished) return A.finishPlace - B.finishPlace;
         return A.finished ? -1 : 1;
       }
@@ -981,6 +990,9 @@ class Race {
     });
     for (let i = 0; i < order.length; i++) cars[order[i]].place = i + 1;
   }
+
+  // the laps a car has when it takes the flag: a car still running finishes the lap it is on
+  _flagLaps(c) { return c.finished ? c.lapsDone : Math.min(c.lapsDone + 1, this.laps); }
 
   _timeAtDist(car, dist) {
     const f = dist / MARK, i = Math.floor(f);
@@ -1200,7 +1212,12 @@ class Race {
     car.lapStart = t; car.sector = 0;
     car.sectorTimes[0] = car.sectorTimes[1] = car.sectorTimes[2] = 0;
     this.events.push({ type: 'lap', car: car.index, lap: car.lapsDone, time: lt, best, overallBest: overall });
-    if (car.lapsDone >= this.laps) this._finish(car, t); else car.lap = car.lapsDone + 1;
+    // a timed race's flag: the first car to reach the line, once the time is up, with more laps than anyone else
+    if (this.duration && !this.flagged && t >= this.duration && this.cars.every((o) => o === car || o.disqualified || o.lapsDone < car.lapsDone)) {
+      this.flagged = true; this.laps = car.lapsDone;
+      this.events.push({ type: 'flag', car: car.index, laps: this.laps });
+    }
+    if (car.lapsDone >= this.laps || this.flagged) this._finish(car, t); else car.lap = car.lapsDone + 1;
   }
 
   _green(dtIntoStep) {
@@ -1241,7 +1258,7 @@ class Race {
 
   _finish(car, t) {
     car.finished = true; car.finishTime = t; car.finishPlace = ++this.finishCount;
-    car.lap = this.laps;
+    car.lap = Math.max(1, car.lapsDone);
     if (this.leaderFinishTime < 0) this.leaderFinishTime = t;
     this.events.push({ type: 'finish', car: car.index, place: car.finishPlace, time: t });
     car.ai.mode = 'cooldown'; car.ai.pace = 0.72;
@@ -1308,23 +1325,30 @@ class Race {
   }
 
   // ------------------------------------------------------------------------------------ results
-  // Finished cars carry real times; cars still running get a projected finish (provisional: true).
+  // Finished cars carry real times; cars still running get a projected finish (provisional: true). A timed race
+  // ranks by the laps each car has at the flag first (lapsDown: how many fewer than the winner), then by time: a car
+  // still running is taken to finish the lap it is on.
   getClassification() {
-    const cars = this.cars, L = this.track.length, total = this.laps * L;
+    const cars = this.cars, L = this.track.length, timed = !!this.duration;
     const rows = [];
     for (const c of cars) {
       let time = c.finishTime, provisional = false;
       if (!c.finished) {
         provisional = true;
         const avg = c.raceDist > 200 && this.time > 5 ? c.raceDist / this.time : 55;
+        const total = timed ? Math.max(1, Math.ceil(c.raceDist / L)) * L : this.laps * L;
         time = this.time + Math.max(0, total - c.raceDist) / Math.max(20, avg);
       }
-      rows.push({ car: c.index, laps: c.finished && !c.disqualified ? this.laps : c.lapsDone, time: c.disqualified ? Infinity : time + c.penalty, bestLap: c.bestLap, finished: c.finished && !c.disqualified, provisional, dsq: !!c.disqualified, place: 0, gap: 0 });
+      const flagLaps = timed ? this._flagLaps(c) : this.laps;
+      rows.push({ car: c.index, laps: c.finished && !c.disqualified ? flagLaps : c.lapsDone, flagLaps, time: c.disqualified ? Infinity : time + c.penalty, bestLap: c.bestLap, finished: c.finished && !c.disqualified, provisional, dsq: !!c.disqualified, place: 0, gap: 0, lapsDown: 0 });
     }
-    rows.sort((a, b) => (a.dsq !== b.dsq ? (a.dsq ? 1 : -1) : a.finished !== b.finished ? (a.finished ? -1 : 1) : a.time - b.time));
-    for (let i = 0; i < rows.length; i++) { rows[i].place = i + 1; rows[i].gap = rows[i].dsq ? Infinity : rows[i].time - rows[0].time; }
+    rows.sort((a, b) => (a.dsq !== b.dsq ? (a.dsq ? 1 : -1) : timed && a.flagLaps !== b.flagLaps ? b.flagLaps - a.flagLaps : !timed && a.finished !== b.finished ? (a.finished ? -1 : 1) : a.time - b.time));
+    for (let i = 0; i < rows.length; i++) {
+      const r = rows[i];
+      r.place = i + 1; r.gap = r.dsq ? Infinity : r.time - rows[0].time; r.lapsDown = r.dsq ? 0 : rows[0].flagLaps - r.flagLaps;
+    }
     return rows;
   }
 }
 
-export { DEFAULT_ASSISTS, START_GRID_SIZE, STARTS, LEMANS, startGridSlot, modelClass, Race };
+export { DEFAULT_ASSISTS, START_GRID_SIZE, STARTS, LEMANS, startGridSlot, modelClass, aiLimits, Race };

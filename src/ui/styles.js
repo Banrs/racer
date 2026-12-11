@@ -98,6 +98,22 @@ const UI_CSS = /* css */`
 .ag-lobby ol li{margin-bottom:.35em}
 .ag-lobby ol b{color:var(--ink);font-weight:600}
 .ag-lobby .cmd{display:block;margin:.4em 0 .2em;padding:.55em .7em;border:1px solid var(--hair);border-radius:3px;background:rgba(7,10,18,.6);font:11px/1.45 ui-monospace,Consolas,monospace;color:var(--ink);word-break:break-all;user-select:all;pointer-events:auto}
+/* a card of text, a table or a progress bar under a menu's rows (ui/career.js) */
+.ag-card{flex:none;padding:calc(var(--u)*.3) calc(var(--u)*.9) calc(var(--u)*.7);color:var(--ink-dim);line-height:1.45}
+.ag-card p{margin:0 0 calc(var(--u)*.5)}
+.ag-card b{color:var(--ink);font-weight:650}
+.ag-card h3{margin:calc(var(--u)*.7) 0 calc(var(--u)*.2);font-size:var(--fs-xs);font-weight:600;letter-spacing:.16em;text-transform:uppercase;color:var(--glow-hot)}
+.ag-card .tb{display:grid;grid-template-columns:1.6em minmax(0,1fr) auto;column-gap:.7em;padding:.28em 0;border-bottom:1px solid var(--hair);font-stretch:88%}
+.ag-card .tb span:first-child{text-align:right;font-weight:700}
+.ag-card .tb span:nth-child(2){overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.ag-card .tb span:last-child{font-weight:600}
+.ag-card .tb.me{color:var(--glow-hot)}
+.ag-card .tb.dim{opacity:.6}
+.ag-card .bar{height:3px;margin:0 0 calc(var(--u)*.7);background:var(--hair);overflow:hidden}
+.ag-card .bar i{display:block;height:100%;background:var(--glow-hot)}
+.ag-card .gr{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:calc(var(--u)*.6) calc(var(--u)*.8)}
+.ag-card .gr div{display:flex;flex-direction:column;gap:.2em;min-width:0}
+.ag-card .gr b{font-size:calc(var(--u)*1.15);font-stretch:80%;font-weight:700;line-height:1;white-space:nowrap}
 .hud-net{position:absolute;right:16px;top:50%;margin:0;padding:.6em .8em;border-radius:4px;background:rgba(7,10,18,.72);font:11px/1.5 ui-monospace,Consolas,monospace;color:var(--ink);pointer-events:auto;cursor:copy}
 .ag-row.focus .sl i{background:var(--glow-hot)}
 .ag-row.back{color:var(--ink-dim);font-size:max(13px,calc(var(--u)*.95))}
@@ -374,6 +390,8 @@ const UI_CSS = /* css */`
 .rs-head{margin-top:calc(var(--u)*1.1);font-stretch:120%;font-weight:750;font-size:calc(var(--u)*1.35);letter-spacing:.3em;text-transform:uppercase}
 .rs-stats{display:grid;grid-template-columns:1fr 1fr;gap:calc(var(--u)*.9) calc(var(--u)*1.4);padding:calc(var(--u)*1) 0;border-block:1px solid var(--hair)}
 .rs-stats div{display:flex;flex-direction:column;gap:.25em;min-width:0}
+.rs-stats b.me{color:var(--glow-hot)}
+.rs-note{margin:0;font-size:var(--fs-s);line-height:1.5;color:var(--ink-dim)}
 .rs-stats b{font-size:calc(var(--u)*1.5);font-stretch:80%;font-weight:700;line-height:1;white-space:nowrap}
 .rs-stats b.best{color:var(--purple)}
 .rs-stats b small{font-size:.55em;font-weight:600;letter-spacing:.1em;color:var(--ink-dim);margin-left:.3em}

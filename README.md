@@ -7,6 +7,10 @@ A WebGPU racing game in one offline file, [Alpenglow.html](Alpenglow.html). Open
 - **Circuits:** Val d'Arvenne, Sarthe, Spa-Francorchamps, and the Nürburgring (Nordschleife and 24h).
 - **Cars:** Formula 1, Le Mans Hypercar (LMH), the Red Bull RB17 track car, and the Alpenglow Prototype.
 - **Starts:** standing, rolling, formation lap, or (for LMH fields) Le Mans start (greyed out for F1 and mixed fields).
+- **Season, "The Long Day":** six rounds that follow one day from first light to a full moon, against the same rivals, with points, a drivers' and a teams' table, and a grid set by where you finished the round before (`src/game/season.js`).
+- **Time trial:** one car and a flying lap, four medals set by the rivals' own pace in that car (Bronze to Alpenglow), and your best lap kept with its trace so the delta runs from the first metre (`src/game/trial.js`).
+- **Race length:** sprint, standard or long, or **Last light**: ten minutes into the dusk, where the leader's lap after the time is up is the last (`src/sim/race.js` `duration`).
+- **Driver's card:** starts, wins, clean races, best laps per circuit and car, and a licence that climbs from Valley to Alpenglow (`src/game/profile.js`). A race engineer calls the weather coming, the gaps and each lap on the radio (`src/game/engineer.js`).
 - **Driving model:** realistic starting aids, torque-based traction control, automatic hybrid deploy (F1: 100 kW continuous from 5.5 MJ plus push-to-pass), and one AI model across both classes.
 
 ## Working on it

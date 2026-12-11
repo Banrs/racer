@@ -220,6 +220,10 @@ function createMenu(host, hintEl, api) {
     const n = m.rows.length;
     let i = m.index;
     for (let k = 0; k < n; k++) { i = (i + dir + n) % n; if (m.rows[i].node.offsetParent !== null) break; }
+    // past the first or last row: what lies beyond it (a card or a table under the rows) scrolls into view half a
+    // page at a time before the focus wraps round
+    const room = dir < 0 ? host.scrollTop : host.scrollHeight - host.clientHeight - host.scrollTop;
+    if ((i - m.index) * dir <= 0 && room > host.clientHeight * 0.25) { host.scrollTop += dir * Math.min(room, host.clientHeight * 0.5); return; }
     m.focus(i);
   };
   m.accept = () => {

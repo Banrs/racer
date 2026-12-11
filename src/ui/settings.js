@@ -1,10 +1,12 @@
 // Settings schema, persistence, circuit/conditions copy, formatters and DOM helpers for the UI layer.
 import { clamp } from '../core/math.js';
+import { loadJSON, saveJSON } from '../core/store.js';
 import { TIME_OF_DAY, TIME_OF_DAY_IDS } from '../core/sun.js';
 import { CIRCUITS, DEFAULT_CIRCUIT } from '../world/circuits/index.js';
 import { CAR_CATALOG } from '../world/carassets.js';
 import { PROTOTYPE } from '../world/carslot.js';
 import { AID_PRESETS, aidsPreset } from '../sim/aids.js';
+import { LAST_LIGHT } from '../game/season.js';
 
 const STORE_KEY = 'alpenglow.settings.v1';
 const AID = [[0, 'Off'], [1, 'Medium'], [2, 'Full']];
@@ -14,6 +16,13 @@ const assistsOf = (s) => Object.fromEntries(ASSIST_KEYS.map((k) => [k, s[k]]));
 const ONOFF = [[false, 'Off'], [true, 'On']];
 const circuitOf = (id) => CIRCUITS.find((c) => c.id === id) || CIRCUITS[0];
 const lapsText = (n) => n + (n === 1 ? ' lap' : ' laps');
+// The Race length setting on a circuit: { laps } or, for Last light, { duration (s), timeOfDay } (a timed race through
+// the dusk, whatever the Time of day setting says), and how the menus write it.
+const LENGTH_LAPS = { sprint: 0.5, standard: 1, long: 2 };
+const raceLength = (circuit, length) => (length === 'lastlight' ? { duration: LAST_LIGHT, timeOfDay: 'dusk' }
+  : { laps: Math.max(1, Math.round(circuitOf(circuit).laps * (LENGTH_LAPS[length] || 1))) });
+const minutesText = (s) => Math.round(s / 60) + ' minutes';
+const lengthText = (circuit, length) => { const l = raceLength(circuit, length); return l.duration ? minutesText(l.duration) + ' into the dusk' : lapsText(l.laps); };
 const carsText = (n) => n + (n === 1 ? ' car' : ' cars');
 const todOf = (tod) => TIME_OF_DAY[tod] || TIME_OF_DAY.dusk;
 const WEATHER_TEXT = { rain: ' · Rain', drying: ' · Drying track', storm: ' · Thunderstorm', changeable: ' · Changeable' };
@@ -37,6 +46,7 @@ const SETTINGS_SCHEMA = {
   startF1: { label: 'Start', def: 'standing', options: [['standing', 'Standing start'], ['formation', 'Formation lap'], ['rolling', 'Rolling start']], hint: 'Standing start: the race begins on the grid. Formation lap: follow the field around a lap first, then the grid. Rolling start: a run-up to the line at pace.' },
   startLM: { label: 'Start', def: 'rolling', options: [['rolling', 'Rolling start'], ['lemans', 'Le Mans start'], ['standing', 'Standing start'], ['formation', 'Formation lap']], hint: 'Rolling start: a run-up to the line at pace. Le Mans start: cars in echelon along the pit wall as drivers sprint across and climb in. Standing start: the race begins on the grid. Formation lap: a whole lap behind the pace first.' },
   gridSize: { label: 'Grid size', def: 20, options: [[0, 'Drivers only'], [4, '4 cars'], [8, '8 cars'], [12, '12 cars'], [16, '16 cars'], [20, '20 cars']], hint: 'Drivers only: no AI rivals (alone on track in single player). Otherwise AI rivals fill the grid up to this many cars.' },
+  raceLength: { label: 'Race length', def: 'standard', options: [['sprint', 'Sprint'], ['standard', 'Standard'], ['long', 'Long'], ['lastlight', 'Last light']], hint: 'Sprint: half the circuit’s usual laps. Long: twice as many. Last light: a timed race from golden hour into the dusk; when the time is up, the lap the leader is on is the last.' },
   difficulty: { label: 'AI difficulty', def: 0.62, options: [[0.45, 'Rookie'], [0.62, 'Pro'], [0.78, 'Ace'], [0.92, 'Legend']], hint: 'How hard the AI rivals push: Legend drives the car at its limit, Rookie about 12 % slower for beginners.' },
   weather: { label: 'Weather', def: 'clear', options: [['clear', 'Clear'], ['drying', 'Drying'], ['rain', 'Rain'], ['storm', 'Storm'], ['changeable', 'Changeable']], hint: 'Drying: a dry line on a damp track. Rain: standing water, spray and about a fifth less grip for everyone. Storm: a downpour with thunder and lightning, and a little less grip again. Changeable: showers come and go during the race; the track wets, then dries from the racing line out, and the grip follows.' },
   timeOfDay: { label: 'Time of day', def: 'afternoon', options: TIME_OF_DAY_IDS.map((id) => [id, TIME_OF_DAY[id].label]), hint: 'Morning: the sun climbing over the great wall in the east, long shadows. Midday: the sun high in the south, short shadows. Afternoon: a high sun and crisp shadows. Golden hour: a low, warm sun through the trees. Dusk: from golden hour into sunset and the blue hour, under the floodlights. Night: under the floodlights and a full moon.' },
@@ -65,6 +75,7 @@ const SETTINGS_SCHEMA = {
   volEngine: { label: 'Engine volume', def: 0.9, range: [0, 1, 0.1], hint: '' },
   volEffects: { label: 'Effects volume', def: 0.8, range: [0, 1, 0.1], hint: '' },
   contact: { label: 'Contact', def: 'ghost', options: [['ghost', 'Ghost cars'], ['full', 'Full contact']], hint: 'Network races. Ghost cars: drivers pass through each other and the rivals. Full contact: everyone collides.' },
+  engineer: { label: 'Race engineer', def: true, options: ONOFF, hint: 'Radio lines from the pit wall during a race: your lap and the gaps at the line, a rival within reach, rain on the way, the light left.' },
   hudMap: { label: 'Track map', def: 'zoom', options: [['zoom', 'Zoomed'], ['full', 'Circuit']], hint: 'Zoomed follows the car with the road ahead pointing up, so the next corners can be read early; it draws back as the speed rises. Circuit shows the whole lap.' },
 };
 
@@ -118,9 +129,7 @@ function validSetting(key, v) {
   return sc.options.some((o) => o[0] === v) ? v : sc.def;
 }
 function loadSettings() {
-  let saved = null;
-  try { saved = JSON.parse(window.localStorage.getItem(STORE_KEY) || 'null'); } catch (e) { saved = null; }
-  const out = {};
+  const saved = loadJSON(STORE_KEY), out = {};
   if (saved && typeof saved === 'object' && saved.circuit === 'sauvenay') saved.circuit = 'sarthe'; // circuit id before the rename
   // (the start was one on/off setting that only Formula 1 fields followed)
   if (saved && typeof saved === 'object' && saved.skipFormationLap === false && !('startF1' in saved)) saved.startF1 = 'formation';
@@ -130,8 +139,6 @@ function loadSettings() {
   if (AID_PRESETS[out.aids]) Object.assign(out, AID_PRESETS[out.aids]); else out.aids = aidsPreset(out);
   return out;
 }
-function saveSettings(s) {
-  try { window.localStorage.setItem(STORE_KEY, JSON.stringify(s)); } catch (e) { /* storage unavailable: settings last for the session */ }
-}
+const saveSettings = (s) => { saveJSON(STORE_KEY, s); };      // (storage unavailable: settings last for the session)
 
-export { AID_KEYS, ASSIST_KEYS, assistsOf, circuitOf, lapsText, carsText, conditionsText, kickerText, introSunT, MENU_CARS, SETTINGS_SCHEMA, MINUS, DASH, NOLAP, AERO_NAMES, gearText, el, addStat, fmtLap, fmtRun, fmtClock, fmtGap, ordinal, validSetting, loadSettings, saveSettings };
+export { AID_KEYS, ASSIST_KEYS, assistsOf, circuitOf, lapsText, raceLength, minutesText, lengthText, carsText, conditionsText, kickerText, introSunT, MENU_CARS, SETTINGS_SCHEMA, MINUS, DASH, NOLAP, AERO_NAMES, gearText, el, addStat, fmtLap, fmtRun, fmtClock, fmtGap, ordinal, validSetting, loadSettings, saveSettings };

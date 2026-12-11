@@ -1,12 +1,15 @@
 // Alpenglow UI layer: boot, error, title/multiplayer menus, settings, intro, HUD, pause, results, touch pads.
+// (The season, time trial and driver pages of the title menu are ui/career.js.)
 // createUI(root, handlers) -> { settings, screen, online, touch, onboard, setLoading, showError, setTrack,
 //   showTitle, showIntro, showHud, showPause, showResults, showLobby, update, message, nav, setSetting,
 //   restrictSetting, setNetStats }
 import { UI_CSS } from './styles.js';
 import { createOnboard } from './onboard.js';
-import { AID_KEYS, ASSIST_KEYS, assistsOf, circuitOf, lapsText, carsText, conditionsText, kickerText, introSunT, MENU_CARS, SETTINGS_SCHEMA, MINUS, DASH, NOLAP, AERO_NAMES, gearText, el, addStat, fmtLap, fmtRun, fmtClock, fmtGap, ordinal, validSetting, loadSettings, saveSettings } from './settings.js';
+import { AID_KEYS, ASSIST_KEYS, assistsOf, circuitOf, lapsText, raceLength, lengthText, carsText, conditionsText, kickerText, introSunT, MENU_CARS, SETTINGS_SCHEMA, MINUS, DASH, NOLAP, AERO_NAMES, gearText, el, addStat, fmtLap, fmtRun, fmtClock, fmtGap, ordinal, validSetting, loadSettings, saveSettings } from './settings.js';
 import { markHtml, DIAL_SVG, placeSun, buildLegend, drawTopo, createMenu } from './menu.js';
 import { createMinimap } from './minimap.js';
+import { createCareer } from './career.js';
+import { MEDALS } from '../game/profile.js';
 import { clamp } from '../core/math.js';
 import { TIME_OF_DAY } from '../core/sun.js';
 import { CIRCUITS } from '../world/circuits/index.js';
@@ -91,7 +94,7 @@ function createUI(root, handlers) {
     <div class="tl-side"><div class="ag-menu" data-r="pauseMenu"></div><p class="ag-hint" data-r="pauseHint"></p></div></div></section>
     <section class="ag-sec ag-results" role="dialog" aria-label="Race results"><div class="rs-wrap"><div class="rs-side"><div class="rs-top">
     <div class="rs-place"><span class="p">P</span><b class="n" data-r="rsPlace"></b><span class="of" data-r="rsOf"></span></div>
-    <div class="rs-head" data-r="rsHead"></div></div><div class="rs-stats" data-r="rsStats"></div>
+    <div class="rs-head" data-r="rsHead"></div></div><div class="rs-stats" data-r="rsStats"></div><p class="rs-note" data-r="rsNote" hidden></p>
     <div class="ag-menu" data-r="resultsMenu"></div></div><div class="rs-table"><div class="rs-row hd"><span class="pl">Pos</span><span></span><span>Car</span><span>Driver</span>
     <span class="tm">Team</span><span class="bl">Best lap</span><span class="tt">Time</span></div><div class="rs-scroll" data-r="rsRows"></div></div></div></section>
     <div class="ag-toast"><div class="hud-msg" data-r="toast"><i data-r="toastIc"></i><span data-r="toastTxt"></span></div></div>
@@ -136,7 +139,7 @@ function createUI(root, handlers) {
   function applySetting(key) {
     if (key === 'units') { S.unitK = speedScale(); R.unit.textContent = settings.units === 'mph' ? 'mph' : 'km/h'; S.speed = -1; }
     else if (key === 'circuit') showCredits();
-    else if ((key === 'gridSize' || key === 'weather' || key === 'timeOfDay') && ui.screen === 'title') titleTag();
+    else if ((key === 'gridSize' || key === 'weather' || key === 'timeOfDay' || key === 'raceLength') && ui.screen === 'title') titleTag();
   }
   // the aids preset sets the four levels; changing one of them makes the preset follow (or 'custom')
   function assign(to, key, value) {
@@ -179,7 +182,7 @@ function createUI(root, handlers) {
       setSetting(k, v);
       const m = activeMenu();
       if (AID_KEYS.includes(k) && m && m.pages && m.page === 'aids') m.show(m.page, m.index);
-      if (k === 'car' && m && m.pages && (m.page === 'single' || m.page === 'online')) m.show(m.page, m.index);
+      if ((k === 'car' || k === 'raceLength') && m && m.pages && (m.page === 'single' || m.page === 'online' || m.page === 'trial')) m.show(m.page, m.index);
       if (k === 'field' && m && m.pages && m.page === 'grid') m.show(m.page, m.index);      // (the Start row follows the kind of field)
     },
   };
@@ -206,7 +209,7 @@ function createUI(root, handlers) {
   const subPages = {
     settings: { title: 'Settings', items: [
       { label: 'Driving aids', page: 'aids', detail: () => optionText('aids') + ' aids · ' + optionText('autoGears') + ' gears', hint: 'ABS, traction and stability control, steering help, gearbox and energy deploy.' },
-      { label: 'Camera & HUD', page: 'view', detail: () => optionText('camera') + ' camera · ' + optionText('units'), hint: 'Camera view, halo, track map and speed units.' },
+      { label: 'Camera & HUD', page: 'view', detail: () => optionText('camera') + ' camera · ' + optionText('units'), hint: 'Camera view, halo, track map, race engineer and speed units.' },
       { label: 'Graphics', page: 'graphics', detail: () => optionText('quality') + ' quality · ' + optionText('renderScale') + ' resolution', hint: 'Quality, resolution scale, anti-aliasing, motion blur and HDR.' },
       { label: 'Sound', page: 'sound', detail: () => 'Master ' + pct('volMaster'), hint: 'Master, engine and effects volume.' },
       { label: 'Controls', page: 'controls', hint: 'Keyboard and gamepad layout.' },
@@ -214,7 +217,7 @@ function createUI(root, handlers) {
       back,
     ] },
     aids: { title: 'Driving aids', items: [{ key: 'aids' }, { key: 'abs' }, { key: 'tc' }, { key: 'sc' }, { key: 'steerHelp' }, { key: 'autoGears' }, { key: 'autoBoost' }, back] },
-    view: { title: 'Camera & HUD', items: [{ key: 'camera' }, { key: 'haloInCockpit' }, { key: 'hudMap' }, { key: 'units' }, back] },
+    view: { title: 'Camera & HUD', items: [{ key: 'camera' }, { key: 'haloInCockpit' }, { key: 'hudMap' }, { key: 'engineer' }, { key: 'units' }, back] },
     // (the HDR rows say why HDR output is not on when it was asked for: post.js hdrNote)
     graphics: { title: 'Graphics', items: [{ key: 'quality' }, { key: 'renderScale' }, { key: 'antiAlias' }, { key: 'motionBlur' }, { key: 'boardLights' },
       { key: 'hdr', hint: () => handlers.hdrNote?.() || SETTINGS_SCHEMA.hdr.hint },
@@ -225,10 +228,12 @@ function createUI(root, handlers) {
   };
   // the cars in a single-player race: you, and AI rivals up to the grid size
   const soloCars = () => Math.max(1, settings.gridSize);
+  // the race's length as the menus set it: its laps, or a timed race into the dusk (which brings its own time of day)
+  const lengthNow = () => raceLength(settings.circuit, settings.raceLength);
   function start() {
     const n = soloCars(), grid = Math.min(settings.grid, n);
     call('onStart', {
-      car: settings.car, difficulty: settings.difficulty, grid, playerSlot: grid - 1, cars: n, weather: settings.weather, timeOfDay: settings.timeOfDay,
+      car: settings.car, difficulty: settings.difficulty, grid, playerSlot: grid - 1, cars: n, weather: settings.weather, timeOfDay: settings.timeOfDay, ...lengthNow(),
       field: settings.field, startF1: settings.startF1, startLM: settings.startLM,
       assists: assistsOf(settings),
       settings: Object.assign({}, settings),
@@ -262,12 +267,16 @@ function createUI(root, handlers) {
   const canSet = () => !lobbyView.connected || (lobbyView.isHost && lobbyView.lobby?.state === 'lobby');
   const roomRow = (k, extra) => (canSet() ? Object.assign({ key: k }, extra) : { label: SETTINGS_SCHEMA[k].label, detail: () => optionText(k), hint: 'The host chooses.' });
   const gridText = () => (settings.gridSize === 0 ? 'Drivers only' : carsText(settings.gridSize)) + ' · ' + optionText('grid');
+  // (a network race runs the circuit's own laps: the Race length setting is the single-player race's)
+  const lastLight = () => !lobbyView.connected && !!lengthNow().duration;
+  const lengthNowText = () => (lobbyView.connected ? lapsText(circuitOf(settings.circuit).laps) : lengthText(settings.circuit, settings.raceLength));
   const raceRows = () => [
     // (a list to pick from, not a stepper: every circuit change loads a new world)
-    canSet() ? { label: 'Circuit', page: 'circuits', detail: () => circuitOf(settings.circuit).shortName + ' · ' + lapsText(circuitOf(settings.circuit).laps),
+    canSet() ? { label: 'Circuit', page: 'circuits', detail: () => circuitOf(settings.circuit).shortName + ' · ' + lengthNowText(),
       hint: () => circuitOf(settings.circuit).blurb || '' } : roomRow('circuit'),
+    ...(lobbyView.connected ? [] : [{ key: 'raceLength', hint: () => 'Here: ' + lengthNowText() + '. ' + SETTINGS_SCHEMA.raceLength.hint }]),
     { key: 'car', hint: () => classText() + '. ' + SETTINGS_SCHEMA.car.hint },
-    { label: 'Conditions', page: 'conditions', detail: () => optionText('timeOfDay') + ' · ' + optionText('weather'), hint: 'Weather and time of day.' },
+    { label: 'Conditions', page: 'conditions', detail: () => (lastLight() ? TIME_OF_DAY.dusk.label : optionText('timeOfDay')) + ' · ' + optionText('weather'), hint: 'Weather and time of day.' },
     { label: 'Grid', page: 'grid', detail: gridText, hint: 'Grid size, your starting place, the rivals and the start.' },
   ];
   // ---- a race server on this computer: looked for (GET /status) while the Multiplayer pages are open, so the page can
@@ -381,15 +390,17 @@ function createUI(root, handlers) {
     titleMenu.show(titleMenu.page, Math.min(titleMenu.index, Math.max(0, titleMenu.rows.length - 1)));
   };
   const rivalsText = () => { const r = soloCars() - 1; return r === 0 ? 'Alone on track.' : r === 1 ? 'One rival.' : `${r} rivals.`; };
+  const career = createCareer({ settings, setSetting, call, menu: titleMenu, back });
   const titlePages = Object.assign({
-    // the title menu: three ways in; the rest is one level down
+    // the title menu: the ways in; the rest is one level down
     main: { items: [
-      { label: 'Singleplayer', primary: true, page: 'single', hint: () => circuitOf(settings.circuit).name + ': ' + lapsText(circuitOf(settings.circuit).laps).toLowerCase() + '. ' + rivalsText() + ' ' + NAVHINT },
+      { label: 'Singleplayer', primary: true, page: 'single', hint: () => circuitOf(settings.circuit).name + ': ' + lengthNowText().toLowerCase() + '. ' + rivalsText() + ' ' + NAVHINT },
+      ...career.mainRows,
       ...(SINGLE_PLAYER ? [] : [{ label: 'Multiplayer', page: 'online', hint: 'Race friends on your network or your own server.' }]),
       { label: 'Settings', page: 'settings', hint: 'Driving aids, camera & HUD, graphics, sound, controls and credits.' },
     ] },
     single: { title: 'Singleplayer', get items() { return [
-      { label: 'Start race', primary: true, run: start, hint: () => lapsText(circuitOf(settings.circuit).laps) + ' ' + (TIME_OF_DAY[settings.timeOfDay] || TIME_OF_DAY.afternoon).hint + '. ' + rivalsText() + ' ' + NAVHINT },
+      { label: 'Start race', primary: true, run: start, hint: () => lengthNowText() + (lastLight() ? '' : ' ' + (TIME_OF_DAY[settings.timeOfDay] || TIME_OF_DAY.afternoon).hint) + '. ' + rivalsText() + ' ' + NAVHINT },
       ...raceRows(),
       back,
     ]; } },
@@ -400,7 +411,8 @@ function createUI(root, handlers) {
       } })),
       back,
     ]; } },
-    conditions: { title: 'Conditions', get items() { return [roomRow('weather'), roomRow('timeOfDay'), back]; } },
+    conditions: { title: 'Conditions', get items() { return [roomRow('weather'),
+      lastLight() ? { label: SETTINGS_SCHEMA.timeOfDay.label, detail: () => TIME_OF_DAY.dusk.label, hint: 'A Last light race runs from golden hour into the dusk (Race length).' } : roomRow('timeOfDay'), back]; } },
     grid: { title: 'Grid', get items() {
       const sk = startKey();
       const startRow = canSet()
@@ -432,7 +444,7 @@ function createUI(root, handlers) {
     } },
     online: onlinePage,
     host: hostPage,
-  }, subPages);
+  }, career.pages, subPages);
   function resume() { ui.showHud(); call('onResume'); }
   function pause() { if (ui.screen !== 'hud') return; ui.showPause(); call('onPause'); }
   const pausePages = Object.assign({
@@ -444,9 +456,14 @@ function createUI(root, handlers) {
       { label: ui.online ? 'Leave race' : 'Quit to title', run: () => call('onQuit'), hint: ui.online ? 'Disconnect: the server’s AI drives your car home.' : '' },
     ]; } },
   }, subPages);
+  let shown = null;            // the results on screen (ui.showResults)
   const resultsPages = { main: { get items() {
-    return ui.online ? [{ label: 'Back to lobby', primary: true, run: () => call('onQuit') }] : [
-      { label: 'Race again', primary: true, run: () => call('onRestart') },
+    if (ui.online) return [{ label: 'Back to lobby', primary: true, run: () => call('onQuit') }];
+    // (a season's round is raced once: on from it to the season's page, for the next round or the final tables)
+    const season = shown?.season;
+    return [
+      season ? { label: season.over ? 'Season review' : 'Next round', primary: true, run: () => { call('onQuit'); titleMenu.enter('season'); } }
+        : { label: shown?.trial ? 'Another lap' : 'Race again', primary: true, run: () => call('onRestart') },
       { label: 'Back to title', run: () => call('onQuit') },
     ];
   } } };
@@ -465,6 +482,8 @@ function createUI(root, handlers) {
   const setText = (node, key, str) => { if (S[key] !== str) { S[key] = str; node.textContent = str; } };
   // a gap as the tower writes it, without its sign (the strip's arrows say ahead or behind)
   const gapAbs = (g) => { const t = fmtGap(Math.abs(g), 3); return t.charAt(0) === '+' ? t.slice(1) : t; };
+  // a timed race once its time is up: the leader's lap is the last, and so is everyone's who has the flag out
+  const timeUpText = (s) => (s.flagged || s.place === 1 ? 'Final lap' : 'Time up');
 
   function resetHud() {
     S.phase = ''; S.lap = -1; S.place = 0; S.twInit = false; S.twMe = 0; S.twPl = {}; S.twMk = {}; S.freezeUntil = 0; S.stuck = 0; S.t20 = S.t10 = S.t4 = S.t1 = 0;
@@ -534,6 +553,7 @@ function createUI(root, handlers) {
     time: '<circle cx="12" cy="14" r="7.2"/><path d="M12 14v-4M9.6 3h4.8M12 3v3.8"/>',
     warn: '<path d="M12 4l9 15.5H3zM12 10v4.5M12 17.3v.1"/>',
     flag: '<path d="M5.5 21V4M5.5 4.6c4.6-2.2 8 2.2 13 0v8.6c-5 2.2-8.4-2.2-13 0"/>',
+    radio: '<path d="M4.5 14.5v-2.2a7.5 7.5 0 0 1 15 0v2.2M4.5 14h2.6v5.2H6a1.5 1.5 0 0 1-1.5-1.5zM19.5 14h-2.6v5.2H18a1.5 1.5 0 0 0 1.5-1.5z"/>',
   };
   const MSG_KIND_ICON = { good: 'up', best: 'time', warn: 'warn' };
   // one banner slot in the HUD (also shown under the pause menu), and a toast over every other screen
@@ -679,7 +699,7 @@ function createUI(root, handlers) {
         const pb = !(s.bestLap > 0) || s.lastLap <= s.bestLap + 1e-4;
         R.clock.classList.toggle('pb', pb);
         setText(R.clock, 'clock', fmtLap(s.lastLap));
-        if (s.lap === s.laps && s.laps > 1 && s.phase === 'racing') ui.message('Final lap', 'flag', 3.5);
+        if (s.lap === s.laps && s.laps > 1 && s.phase === 'racing' && !(s.timeLeft >= 0)) ui.message('Final lap', 'flag', 3.5);   // (a timed race: main.js)
       }
       S.lap = s.lap; S.t4 = 0;
     }
@@ -742,9 +762,11 @@ function createUI(root, handlers) {
       setText(R.cars, 'cars', '/' + (s.cars || 20));
       const formation = s.phase === 'formation';
       const beforeStart = formation || s.phase === 'grid';
-      setText(R.lapLab, 'lapLab', formation ? 'Formation' : beforeStart ? 'Grid' : 'Lap');
-      setText(R.lap, 'lapTxt', beforeStart ? '' : String(clamp(s.lap || 1, 1, s.laps || 1)));
-      setText(R.laps, 'lapsTxt', beforeStart ? '' : '/' + (s.laps || 1));
+      // (a timed race counts its time down, not its laps: when it is up, the lap the leader is on is the last)
+      const timed = s.timeLeft >= 0 && !beforeStart, left = timed && s.timeLeft > 0;
+      setText(R.lapLab, 'lapLab', formation ? 'Formation' : beforeStart ? 'Grid' : left ? 'Light left' : timed ? timeUpText(s) : 'Lap');
+      setText(R.lap, 'lapTxt', beforeStart || (timed && !left) ? '' : left ? fmtClock(Math.ceil(s.timeLeft)) : String(clamp(s.lap || 1, 1, s.laps || 1)));
+      setText(R.laps, 'lapsTxt', beforeStart || timed ? '' : '/' + (s.laps || 1));
       setText(R.ga, 'ga', s.gapAhead && !beforeStart ? (s.gapAhead.code || s.gapAhead.name) + ' ' + gapAbs(s.gapAhead.gap) : DASH);
       setText(R.gb, 'gb', s.gapBehind && !beforeStart ? (s.gapBehind.code || s.gapBehind.name) + ' ' + gapAbs(s.gapBehind.gap) : DASH);
       updateTower(s);
@@ -847,7 +869,7 @@ function createUI(root, handlers) {
   function titleTag() {
     const i = titleInfo;
     R.tag.textContent = '';
-    R.tag.append(el('b', '', i.circuit || minimap.track.name), el('br'), km(i.length || minimap.track.length) + ' · ' + lapsText(i.laps || 3) + ' · ' + carsText(soloCars()),
+    R.tag.append(el('b', '', i.circuit || minimap.track.name), el('br'), km(i.length || minimap.track.length) + ' · ' + (lastLight() ? lengthText(settings.circuit, settings.raceLength) : lapsText(lobbyView.connected ? i.laps || 3 : lengthNow().laps)) + ' · ' + carsText(soloCars()),
       el('br'), conditionsText(settings.timeOfDay, settings.weather));
   }
   ui.showTitle = (info) => {
@@ -867,10 +889,14 @@ function createUI(root, handlers) {
     R.inKick.textContent = info.kicker || kickerText(tod);
     R.inName.textContent = info.circuit || minimap.track.name;
     R.inFacts.textContent = '';
-    addStat(R.inFacts, 'Laps', String(laps));
-    addStat(R.inFacts, 'Distance', (laps * len / 1000).toFixed(1) + ' km');
-    addStat(R.inFacts, 'Field', carsText(info.cars || 20));
-    addStat(R.inFacts, 'You start', 'P' + grid, 'me');
+    // a time trial: the medal times, the next one to earn marked; a race: its length, the field and the grid slot
+    if (info.medals) info.medals.forEach((t, i) => addStat(R.inFacts, MEDALS[i][0], fmtLap(t), i === (info.medal ?? -1) + 1 ? 'me' : ''));
+    else {
+      if (info.duration) { addStat(R.inFacts, 'Race time', fmtClock(info.duration)); addStat(R.inFacts, 'Finish', 'Last light'); }
+      else { addStat(R.inFacts, 'Laps', String(laps)); addStat(R.inFacts, 'Distance', (laps * len / 1000).toFixed(1) + ' km'); }
+      addStat(R.inFacts, 'Field', carsText(info.cars || 20));
+      addStat(R.inFacts, 'You start', 'P' + grid, 'me');
+    }
     placeSun(introSun, introSunT(tod));
     R.inCond.textContent = conditionsText(tod, wx);
     resetHud();
@@ -890,21 +916,27 @@ function createUI(root, handlers) {
   };
   ui.showPause = () => {
     const s = S.lastSnap;
-    R.psSub.textContent = s && s.phase !== 'formation' ? 'Lap ' + clamp(s.lap || 1, 1, s.laps || 1) + '/' + (s.laps || 1) + ' · P' + (s.place || DASH) : minimap.track.name;
+    const lap = !s ? '' : s.timeLeft > 0 ? fmtClock(Math.ceil(s.timeLeft)) + ' left' : s.timeLeft === 0 ? timeUpText(s) : 'Lap ' + clamp(s.lap || 1, 1, s.laps || 1) + '/' + (s.laps || 1);
+    R.psSub.textContent = s && s.phase !== 'formation' ? lap + ' · P' + (s.place || DASH) : minimap.track.name;
     pauseMenu.open(pausePages, 'main');
     setScreen('pause');
   };
   ui.showResults = (r) => {
-    r = r || {};
+    r = shown = r || {};
     const place = r.place || 0, mph = settings.units === 'mph';
+    R.rsPlace.parentNode.hidden = !!r.trial;            // (a time trial has a medal, not a place)
     R.rsPlace.textContent = (!r.dsq && place) || DASH;
     R.rsOf.textContent = 'of ' + (r.cars || 20);
-    R.rsHead.textContent = r.dsq ? 'Disqualified' : place === 1 ? 'Victory' : place > 1 && place <= 3 ? 'Podium finish' : ordinal(place || 0) + ' place';
     R.rsStats.textContent = '';
-    addStat(R.rsStats, 'Race time', r.dsq ? 'DSQ' : fmtLap(r.totalTime));
-    addStat(R.rsStats, r.bestLapIsFastest ? 'Fastest lap' : 'Best lap', fmtLap(r.bestLap), r.bestLapIsFastest ? 'best' : '');
-    addStat(R.rsStats, 'Top speed', String(Math.round((r.topSpeed || 0) * speedScale())), '', mph ? 'MPH' : 'KM/H');
-    if (r.fastestLap) addStat(R.rsStats, 'Race fastest', fmtLap(r.fastestLap.time), '', r.fastestLap.code);
+    if (!r.trial) {
+      addStat(R.rsStats, 'Race time', r.dsq ? 'DSQ' : fmtLap(r.totalTime));
+      addStat(R.rsStats, r.bestLapIsFastest ? 'Fastest lap' : 'Best lap', fmtLap(r.bestLap), r.bestLapIsFastest ? 'best' : '');
+    }
+    // (the career's part: a time trial's medal and targets, a season round's points, what the driver's card gained)
+    const head = career.results(r, R.rsStats, R.rsNote);
+    R.rsHead.textContent = head || (r.dsq ? 'Disqualified' : place === 1 ? 'Victory' : place > 1 && place <= 3 ? 'Podium finish' : ordinal(place || 0) + ' place');
+    if (!r.season) addStat(R.rsStats, 'Top speed', String(Math.round((r.topSpeed || 0) * speedScale())), '', mph ? 'MPH' : 'KM/H');
+    if (r.fastestLap && !r.season && !r.trial) addStat(R.rsStats, 'Race fastest', fmtLap(r.fastestLap.time), '', r.fastestLap.code);
     R.rsRows.textContent = '';
     const fl = r.fastestLap || null;
     let meRow = null;
@@ -914,7 +946,7 @@ function createUI(root, handlers) {
       const lead = e.place === 1 || e.gap === 0 || e.gap == null;
       const isFl = !!fl && (fl.car != null && e.car != null ? e.car === fl.car : e.code === fl.code);
       row.append(el('span', 'pl', String(e.place)), cb, el('span', 'cd', e.code), el('span', 'nm', e.name), el('span', 'tm', e.team || ''),
-        el('span', 'bl' + (isFl ? ' best' : ''), e.bestLap > 0 ? fmtLap(e.bestLap) : DASH), el('span', 'tt', e.dsq ? 'DSQ' : lead ? fmtLap(e.time) : fmtGap(e.gap, 3)));
+        el('span', 'bl' + (isFl ? ' best' : ''), e.bestLap > 0 ? fmtLap(e.bestLap) : DASH), el('span', 'tt', e.dsq ? 'DSQ' : lead ? fmtLap(e.time) : e.lapsDown > 0 ? '+' + lapsText(e.lapsDown) : fmtGap(e.gap, 3)));
       R.rsRows.append(row);
       if (e.isPlayer) meRow = row;
     }

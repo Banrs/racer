@@ -21,13 +21,12 @@ const nsGrid = (g) => ({ start: g - 3, poleBar: g - 13.3, rowGap: 16, poleSide: 
 function nurburgring(S, combined) {
   const { R, O } = S;
   const name = combined ? 'Nürburgring 24h' : 'Nürburgring Nordschleife';
-  // the GP pit lane (24h only): the previous layout's garages and lane, remapped (a pit-lane survey will refine them)
-  // Surveyed (anchors/nurburgring24h_pitlane.json, 2025 LiDAR + 2023 DOP): garage fronts (no ground returns under the
-  // roof edge) e 18.2-20.0 beyond the right white line from lap ~-13 to 295, i.e. 26.3 m from the centreline at the
-  // line; lane lines (lap stations of the chequered-band lap; e from the right white line): one along the pit-wall side,
-  // the pair between the fast and working lanes, the garage-side line. a0/a1/lane still come from the remap of the old
-  // layout; the survey says garages a0 -13 .. a1 295 and lane [-126, 341] (pit-entry split at lap 25232 = -126, exit
-  // opening ends at 341): set them in nurburgring_module_remap.py when the remap is re-run on this lap.
+  // the GP pit lane (24h only), surveyed (anchors/nurburgring24h_pitlane.json, 2025 LiDAR + 2023 DOP): garage fronts
+  // (no ground returns under the roof edge) e 18.2-20.0 beyond the right white line from lap ~-13 to 295, i.e. 26.3 m
+  // from the centreline at the line; lane lines (lap stations of the chequered-band lap; e from the right white line):
+  // one along the pit-wall side, the pair between the fast and working lanes, the garage-side line. R.pits carries the
+  // surveyed stretch too (nurburgring_module_remap.py writes it into N24_REMAP): garages a0 -13 .. a1 295 and lane
+  // [-126, 341] (pit-entry split at lap 25232 = -126, exit opening ends at 341).
   const pits = R.pits ? { ...R.pits, ...(combined ? { front: 26.3, marks: [
     { from: -60, to: 323, e: 4.0, w: 0.15, col: 'white' }, { from: -13, to: 295, e: 7.5, w: 0.15, col: 'white' },
     { from: -13, to: 295, e: 9.1, w: 0.15, col: 'white' }, { from: -13, to: 295, e: 10.1, w: 0.15, col: 'white' },

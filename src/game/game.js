@@ -16,6 +16,11 @@ import { aeroDownforce, aeroDrag } from '../sim/params.js';
 const DEMO_FIRST = ['WHI', 'R. Whitlock'];
 
 const MARK = 20;      // metres between delta-trace marks
+const PLAN_MS = 6;    // a frame's share of building a race's wet plans (Race.prepare)
+// A seed for a race started on this machine: a new one each time, so that no two races share their weather (its
+// showers and lightning), their field or their wait at the lights. (An online race's comes from the server; a race
+// started without one, as the demo and the tools do, keeps the fixed seed it always had.)
+const raceSeed = () => 1 + Math.floor(Math.random() * 0x7ffffffe);
 const linearRGB = (rgb) => rgb.map((s) => s <= 0.04045 ? s / 12.92 : ((s + 0.055) / 1.055) ** 2.4);
 const NO_TYRE_COLOR = [0, 0, 0];
 const G = 9.81;
@@ -312,8 +317,11 @@ class Game {
     if (!race) return;
     const ev = this.events; ev.length = 0;
     const pl = race.player;
+    // A race whose weather moves still has its rivals' wet plans to build (Race.prepare): a few milliseconds of them
+    // each frame, the race held until the last, so the page draws through what was a pause of seconds at the start.
+    if (race.planning) race.prepare(PLAN_MS);
     // (a hotlap's flying run-up waits, at speed, until the driver has the controls)
-    if (!this.paused && dt > 0 && (!race.standingStart || this.demo || !race.control || this.inputEnabled !== false) && !(this.opts.hotlap && this.inputEnabled === false)) {
+    if (!this.paused && dt > 0 && !race.planning && (!race.standingStart || this.demo || !race.control || this.inputEnabled !== false) && !(this.opts.hotlap && this.inputEnabled === false)) {
       const inp = extInp !== undefined ? extInp : (pl && this.input && this.inputEnabled !== false ? this.input.poll(dt, pl.speed) : null);
       this.camera.lookBack = !!(inp && inp.lookBack);          // held: the rear-facing onboard
       const onFoot = !!(pl && race.lemans && !this.demo && pl.runner && pl.runner.state !== 'away');
@@ -956,7 +964,7 @@ class Game {
       s.minimap.cars[i * 2] = c.pos[0]; s.minimap.cars[i * 2 + 1] = c.pos[2];
     }
     s.minimap.playerIndex = place - 1;
-    s.wrongWay = pl.wrongWay; s.offTrack = pl.offTrack; s.raceTime = race.time; s.evening = this.evening;
+    s.wrongWay = pl.wrongWay; s.offTrack = pl.offTrack; s.outside = pl.outside; s.outLeft = pl.outLeft; s.raceTime = race.time; s.evening = this.evening;
     return s;
   }
 
@@ -979,4 +987,4 @@ class Game {
   }
 }
 
-export { Game };
+export { Game, raceSeed };

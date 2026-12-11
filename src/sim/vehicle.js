@@ -16,29 +16,32 @@ const slew = (x, t, k, lim) => x + clamp((t - x) * k, -lim, lim);
 // A barrier corner deeper than this past its line (m) did not go through the barrier (the corners are stopped at
 // it): it came round an end, from an opening.
 const END_DEPTH = 1.0;
-// A rise in the ground of more than BANK_STEP (m) within BANK_PROBE (m) of a body corner is a bank's face.
-const BANK_STEP = 0.4, BANK_PROBE = 0.6;
-// The barrier end nearest a corner at station a + u, toward the car's centre station c (-1: either way), within a
-// few stations: the signed distance in stations from the corner to that end (its sign: the direction, along the
-// stations, from the barrier to the opening), or 0 when no opening is near.
-function barrierEnd(T, a, u, n, c) {
-  const NONE = 5, MAXK = 6;
+// A bank's face: where the ground rises more than BANK_STEP (m) within BANK_PROBE (m). A body corner is in one when
+// the ground at it stands more than BANK_TOUCH (m) above the plane the car rides on (the body's underside), and
+// well above the ground under the car's centre. BANK_SPAN: the distance (m) between the lines the face is found
+// on; BANK_PUSH: the most a corner is moved back out of a bank in one step (m); BANK_ITER: bisection steps per line.
+const BANK_STEP = 0.4, BANK_PROBE = 0.6, BANK_TOUCH = 0.05, BANK_SPAN = 0.5, BANK_PUSH = 0.5, BANK_ITER = 10;
+// How far (stations) a corner's link is searched toward the car's centre for a break in the barrier.
+const RUN_REACH = 12;
+// The barrier end nearest a corner on the link a -> a + 1 (at a + u), toward the car's centre station c (-1: either
+// way), within a few stations: the signed distance in stations from the corner to that end (its sign: the direction,
+// along the stations, from the barrier to the gap), or 0 when no end is near. `link` is track.barLink[side]: an end
+// is where the next link has no barrier (an opening, or the gap at a step between two runs).
+function barrierEnd(link, a, u, n, c) {
+  const MAXK = 6;
   let best = 0;
   for (const dir of [1, -1]) {
     if (c >= 0) {
       const ahead = ((c - a) % n + n) % n;
       if ((dir > 0) !== (ahead <= n / 2)) continue;
     }
-    // the last barrier station toward dir: its next station has no barrier
-    let k = dir > 0 ? (a + 1) % n : a;
-    for (let j = 0; j < MAXK && T[k] !== NONE; j++) {
-      const nk = (k + dir + n) % n;
-      if (T[nk] === NONE) {
-        const dist = dir > 0 ? (j + 1 - u) : (u + j);   // stations from the corner to the end station k
-        if (!best || dist < Math.abs(best)) best = dir * Math.max(dist, 1e-3);
-        break;
-      }
-      k = nk;
+    for (let j = 0; j < MAXK; j++) {
+      // the j-th link beyond the corner's toward dir: where it has no barrier, the run ends at its near station
+      const k = dir > 0 ? (a + 1 + j) % n : ((a - 1 - j) % n + n) % n;
+      if (link[k]) continue;
+      const dist = dir > 0 ? (j + 1 - u) : (u + j);   // stations from the corner to that end
+      if (!best || dist < Math.abs(best)) best = dir * Math.max(dist, 1e-3);
+      break;
     }
   }
   return best;
@@ -135,7 +138,7 @@ class Car {
     this._dt = 0; this._e = null;
     this._tf = { fx: 0, fy: 0, dfx: 0, rho: 0, lim: 0 };
     this._loc = { s: 0, d: 0, i: 0, u: 0 };
-    this._bankA = {}; this._bankB = {};
+    this._bank = { nx: 0, nz: 0, depth: 0 };
     this._psurf = { s: 0, d: 0, i: 0, u: 0, y: 0, nx: 0, ny: 1, nz: 0, type: 0, edge: 0, side: 0, wallDist: 0 };
     this._esf = { s: 0, d: 0, i: 0, u: 0, y: 0, nx: 0, ny: 1, nz: 0, type: 0, edge: 0, side: 0, wallDist: 0 };   // tyre envelope samples
     this._frame = {};
@@ -921,29 +924,35 @@ class Car {
     this.trackHint = loc.i; this.s = loc.s; this.d = loc.d;
   }
 
-  // Barrier collision: the four body corners against the continuous wall lines. Yaw-plane impulses at CG
-  // height, so a hit bleeds speed and turns the car but never launches it. Returns true on contact.
+  // Barrier collision: the four body corners against the barriers as drawn (track.barLink) and, on a surveyed
+  // circuit, against the faces of banks in the ground. Yaw-plane impulses at CG height, so a hit bleeds speed and
+  // turns the car but never launches it. Returns true on contact.
   collideWalls(dt) {
     const tr = this.track, p = this.p, pos = this.pos, vel = this.vel;
     const hx = p.halfExtents[0], hz = p.halfExtents[2];
     const i0 = this.trackHint, n = tr.n;
+    const U = this.up;
+    // banks stand in surveyed ground only, off the paved road (the original circuit's ground has no steps)
+    const banks = !!tr.surveyRoad && U[1] > 0.5;
     // cheap reject: the whole car is clear of both walls (between them, or well out beyond one)
     const reachD = Math.hypot(hx, hz + Math.abs(p.cgLocal[2]));
+    let walls = true;
     if (i0 >= 0) {
       // the nearest and farthest wall over the stations the car spans (a barrier may start beside it)
-      let wl = Infinity, wr = Infinity, xl = 0, xr = 0;
+      let wl = Infinity, wr = Infinity, xl = 0, xr = 0, road = Infinity;
       for (let k = -Math.ceil(reachD / tr.ds) - 1, K = -k; k <= K; k++) {
-        const j = (i0 + k + n) % n, l = tr.wall[0][j], r = tr.wall[1][j];
-        if (l < wl) wl = l; if (r < wr) wr = r; if (l > xl) xl = l; if (r > xr) xr = r;
+        const j = (i0 + k + n) % n, l = tr.wall[0][j], r = tr.wall[1][j], w = tr.hw[j] - Math.abs(tr.edgeShift[j]);
+        if (l < wl) wl = l; if (r < wr) wr = r; if (l > xl) xl = l; if (r > xr) xr = r; if (w < road) road = w;
       }
-      if (this.d + reachD < wl - 0.6 && -this.d + reachD < wr - 0.6) return false;
-      if (this.d - reachD > xl + 0.6 || -this.d - reachD > xr + 0.6) return false;
+      if (this.d + reachD < wl - 0.6 && -this.d + reachD < wr - 0.6) walls = false;
+      else if (this.d - reachD > xl + 0.6 || -this.d - reachD > xr + 0.6) walls = false;
+      if (!walls && !(banks && Math.abs(this.d) + reachD > road)) return false;
     }
-    // A barrier stands only where one is drawn: no barrier (BARRIER.NONE) at either end of a station link is an
-    // opening, and the car passes it. A barrier is met from the side the car's centre is on, so a car that went out
-    // through an opening meets the back of the next barrier rather than being put back through it. (The centre
-    // cannot cross a drawn barrier: the corners lead and are stopped.)
-    const T = tr.barType, NONE = 5;
+    // A barrier stands only where one is drawn (track.barLink): a link with none is an opening, or the gap at a step
+    // between two runs, and the car passes it. A barrier is met from the side the car's centre is on, so a car that
+    // went out through an opening meets the back of the next barrier rather than being put back through it. (The
+    // centre cannot cross a drawn barrier: the corners lead and are stopped.)
+    const L = tr.barLink;
     let cSide = -1, cOut = false;
     if (i0 >= 0) {
       const a = i0, b = a + 1 === n ? 0 : a + 1, side = this.d >= 0 ? 0 : 1;
@@ -953,7 +962,9 @@ class Car {
     const loc = this._loc;
     const m = p.mass, Iy = p.inertia[1];
     const zc = p.cgLocal[2];     // body origin is the CG; the box is centred on the model origin
-    let hit = false, maxPen = 0, pnx = 0, pnz = 0;
+    // the plane the car rides on (through the point under the CG, normal to the body's up axis): a point on it
+    const iu = banks ? 1 / U[1] : 0, Ox = pos[0] - U[0] * p.cgHeight, Oy = pos[1] - U[1] * p.cgHeight, Oz = pos[2] - U[2] * p.cgHeight;
+    let hit = false, maxPen = 0, pnx = 0, pnz = 0, riseC = NaN;
     // One corner's contact with a face of inward normal (nx, nz) at depth pen: an impulse at CG height, scraping.
     const contact = (rx, rz, Px, Pz, nx, nz, pen, soft, side) => {
       if (pen > maxPen) { maxPen = pen; pnx = nx; pnz = nz; }
@@ -995,28 +1006,45 @@ class Car {
       const a = loc.i, b = a + 1 === n ? 0 : a + 1, uu = loc.u;
       const side = loc.d >= 0 ? 0 : 1;
       const wall = tr.wall[side];
-      // a bank: the ground under the corner stands well above the ground just inboard of it (where the road and
-      // run-off mesh ends against higher terrain, beside an opening): its face stops the car like a wall
-      {
-        const cx = pos[0] - Px, cz = pos[2] - Pz, cl = Math.hypot(cx, cz) || 1, ux = cx / cl, uz = cz / cl;
-        const yc = tr.surface(Px, Pz, a, this._bankA).y, yi = tr.surface(Px + ux * BANK_PROBE, Pz + uz * BANK_PROBE, a, this._bankB).y;
-        if (yc - yi > BANK_STEP) contact(rx, rz, Px, Pz, ux, uz, 0.05, false, side);
+      // a bank: the ground at the corner stands well above the plane the car rides on (where the road and run-off
+      // mesh ends against higher terrain beside an opening, a bridge's side): its face stops the car like a wall
+      if (banks && Math.abs(loc.d) > tr.hw[a] + (side ? -1 : 1) * tr.edgeShift[a]) {
+        const rise = tr.surveyedGround(Px, Pz, 0).y - Oy + ((Px - Ox) * U[0] + (Pz - Oz) * U[2]) * iu;
+        if (rise > BANK_TOUCH) {
+          // (the ground under the centre, against the same plane: below it while the car is off the ground)
+          if (riseC !== riseC) riseC = tr.surveyedGround(pos[0], pos[2], 0).y - Oy + ((pos[0] - Ox) * U[0] + (pos[2] - Oz) * U[2]) * iu;
+          if (rise - riseC > BANK_STEP / 2 && this._bankFace(Px, Pz, (rise + riseC) / 2, this._bank)) {
+            contact(rx, rz, Px, Pz, this._bank.nx, this._bank.nz, Math.min(this._bank.depth, BANK_PUSH), false, side);
+          }
+        }
       }
-      if (T[side][a] === NONE || T[side][b] === NONE) continue;     // an opening
+      if (!walls || !L[side][a]) continue;     // no barrier on this link: an opening, or the gap at a step
       const over = Math.abs(loc.d) - (wall[a] + (wall[b] - wall[a]) * uu);
-      const out = side === cSide && cOut;        // the car is beyond this barrier: its back face
+      // the car is beyond this barrier (its back face) when its centre is: beyond the line where the barrier runs
+      // unbroken from this link to the centre's, else (a step or an opening between: another run) beyond the end
+      // of this corner's run that faces the centre
+      let out = false;
+      if (side === cSide) {
+        out = cOut;
+        const ahead = ((i0 - a) % n + n) % n <= n / 2;
+        for (let k = a, j = 0; k !== i0 && j < RUN_REACH; j++) {
+          k = ahead ? (k + 1 === n ? 0 : k + 1) : (k === 0 ? n - 1 : k - 1);
+          if (!L[side][k]) { out = Math.abs(this.d) > wall[ahead ? k : (k + 1 === n ? 0 : k + 1)]; break; }
+        }
+      }
       let pen = out ? -over : over, nx, nz;
       if (pen <= 0) continue;
-      const end = pen > END_DEPTH ? barrierEnd(T[side], a, uu, n, this.d >= 0 === (side === 0) ? i0 : -1) : 0;
+      const end = pen > END_DEPTH ? barrierEnd(L[side], a, uu, n, this.d >= 0 === (side === 0) ? i0 : -1) : 0;
       if (end) {
-        // the corner came round the barrier's end from the opening (laterally it is deep in): the end face, along
-        // the track toward the opening
+        // the corner came round the barrier's end from the gap (laterally it is deep in): the end face, along
+        // the track toward the gap
         pen = Math.abs(end) * tr.ds;
         nx = Math.sign(end) * tr.tx[a]; nz = Math.sign(end) * tr.tz[a];
       } else {
         if (out && pen > END_DEPTH) continue;    // not at an end: a stray locate
-        // wall normal toward the car's side (inward: back onto the circuit; outward for a car beyond it)
-        const ws = tr.wallSlope[side][a], sgn = side === 0 ? -1 : 1, flip = out ? -1 : 1;
+        // wall normal toward the car's side (inward: back onto the circuit; outward for a car beyond it), from
+        // this link's own direction (track.wallSlope spans the neighbouring links, so at a step it is the step's)
+        const ws = (wall[b] - wall[a]) / tr.ds, sgn = side === 0 ? -1 : 1, flip = out ? -1 : 1;
         nx = flip * (sgn * tr.lx[a] + ws * tr.tx[a]); nz = flip * (sgn * tr.lz[a] + ws * tr.tz[a]);
         const nl = 1 / Math.hypot(nx, nz); nx *= nl; nz *= nl;
       }
@@ -1026,6 +1054,55 @@ class Car {
       pos[0] += pnx * maxPen; pos[2] += pnz * maxPen;
     }
     return hit;
+  }
+
+  // The face of the bank a body corner (Px, Pz) is in, found on the ground itself. The face is the line where the
+  // ground comes down to `level` (a height above the plane the car rides on, midway between the ground at the
+  // corner and under the centre), located on the line from the corner to the car's centre and on the parallel lines
+  // BANK_SPAN to either side of it, so the normal is the face's own: a car brushing along a bank scrapes it as it
+  // would a wall. Writes the unit normal (toward the car) and the corner's depth past the face into `out`. False
+  // when the ground only slopes there (it rises less than BANK_STEP within BANK_PROBE).
+  _bankFace(Px, Pz, level, out) {
+    const tr = this.track, pos = this.pos, U = this.up, h = this.p.cgHeight, iu = 1 / U[1];
+    const Ox = pos[0] - U[0] * h, Oy = pos[1] - U[1] * h, Oz = pos[2] - U[2] * h;
+    const ground = (x, z) => tr.surveyedGround(x, z, 0).y;
+    const high = (x, z) => ground(x, z) - Oy + ((x - Ox) * U[0] + (z - Oz) * U[2]) * iu > level;
+    let ux = pos[0] - Px, uz = pos[2] - Pz;
+    const len = Math.hypot(ux, uz);
+    if (len < 1e-6) return false;
+    ux /= len; uz /= len;
+    // the distance from (x, z) toward the centre at which the ground is down to that level (-1: nowhere)
+    const foot = (x, z) => {
+      if (high(x + ux * len, z + uz * len)) return -1;
+      let lo = 0, hi = len;
+      for (let k = 0; k < BANK_ITER; k++) {
+        const mid = (lo + hi) / 2;
+        if (high(x + ux * mid, z + uz * mid)) lo = mid; else hi = mid;
+      }
+      return (lo + hi) / 2;
+    };
+    const t0 = foot(Px, Pz);
+    if (t0 < 0) return false;
+    const qx = Px + ux * t0, qz = Pz + uz * t0, e = BANK_PROBE / 2;       // a point of the face
+    if (ground(qx - ux * e, qz - uz * e) - ground(qx + ux * e, qz + uz * e) <= BANK_STEP) return false;
+    const sx = -uz, sz = ux;
+    let ax = qx, az = qz, bx = qx, bz = qz, found = false;
+    for (let sg = 1; sg >= -1; sg -= 2) {
+      const x = Px + sg * BANK_SPAN * sx, z = Pz + sg * BANK_SPAN * sz;
+      if (!high(x, z)) continue;                      // the high ground does not reach this far to that side
+      const t = foot(x, z);
+      if (t < 0) continue;
+      if (sg > 0) { ax = x + ux * t; az = z + uz * t; } else { bx = x + ux * t; bz = z + uz * t; }
+      found = true;
+    }
+    let nx = ux, nz = uz;                             // (a spur narrower than that: toward the centre)
+    if (found) {
+      const tx = ax - bx, tz = az - bz, tl = 1 / Math.hypot(tx, tz);
+      nx = -tz * tl; nz = tx * tl;
+      if (nx * ux + nz * uz < 0) { nx = -nx; nz = -nz; }
+    }
+    out.nx = nx; out.nz = nz; out.depth = t0 * (ux * nx + uz * nz);
+    return true;
   }
 
   // Adds a yaw-rate change about the world vertical (rad/s).

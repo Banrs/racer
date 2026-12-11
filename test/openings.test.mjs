@@ -6,7 +6,9 @@ import { getTrack, BARRIER } from '../src/world/track/track.js';
 import { Race } from '../src/sim/race.js';
 
 // The cars meet a barrier only where one stands (src/sim/vehicle.js collideWalls): an opening (BARRIER.NONE) lets
-// them through, a car beyond a barrier meets its back face, and a barrier's start is a face along the track.
+// them through, a car beyond a barrier meets its back face, a barrier's start is a face along the track, and where
+// the barrier steps (one run ends, the next starts further in or out) the gap between the two runs is open. A bank
+// in the ground (where the road and run-off mesh ends against higher terrain) stops a car at its own face.
 await prepareCircuit(circuitById('spa'));
 const track = getTrack('spa'), n = track.n, DT = 1 / 60;
 const race = new Race({ track, carCount: 1, playerSlot: 0, models: [{ class: 'lmh' }] });
@@ -97,7 +99,7 @@ test('a bank where the run-off ends against higher ground stops the car rather t
       break;
     }
   }
-  if (!at) return;                     // (no bank at this opening)
+  assert.ok(at, 'a bank at this opening');
   const [k, e] = at;
   car.reset(k * track.ds, sg * (e - 6), 10, OUT);
   car.aiActive = false;
@@ -110,4 +112,98 @@ test('a bank where the run-off ends against higher ground stops the car rather t
   }
   assert.ok(hits > 0, 'it met the bank');
   assert.ok(vy < 3, `not launched (vertical speed up to ${vy.toFixed(1)} m/s)`);
+});
+
+// A long, even bank: the shelf behind a barrier (3 m wide) ending against ground more than 0.4 m higher, over 32
+// stations of a straight with the barrier at a steady distance. [side, first station], or null.
+function evenBank() {
+  const o = {};
+  for (const sd of [0, 1]) {
+    const Wd = track.wall[sd], sgn = sd === 0 ? 1 : -1;
+    const y = (i, e) => track.surface(track.px[i] + track.lx[i] * sgn * e, track.pz[i] + track.lz[i] * sgn * e, i, o).y;
+    let run = 0;
+    for (let i = 1; i < n - 1; i++) {
+      const bank = y(i, Wd[i] + 3.3) - y(i, Wd[i] + 2.7) > 0.4 && Math.abs(y(i, Wd[i] + 2.7) - y(i, Wd[i] + 0.5)) < 0.5;
+      run = bank && track.barLink[sd][i] && Math.abs(Wd[i + 1] - Wd[i]) < 0.1 && Math.abs(track.curv[i]) < 0.004 ? run + 1 : 0;
+      if (run === 32) return [sd, i - 31];
+    }
+  }
+  return null;
+}
+
+test('a car brushing along a bank scrapes it like a wall: no head-on stop, no spin', () => {
+  const found = evenBank();
+  assert.ok(found, 'a long even bank to test');
+  const [sd, k] = found, sgn = sd === 0 ? 1 : -1, edge = track.wall[sd][k] + 3, yaw = 3 * Math.PI / 180;
+  // on the shelf, 3 degrees toward the bank at 40 m/s, the leading corner 0.3 m short of it
+  const p = car.p, lead = p.halfExtents[0] * Math.cos(yaw) + (p.halfExtents[2] - p.cgLocal[2]) * Math.sin(yaw);
+  car.reset((k + 2) * track.ds, sgn * (edge - lead - 0.3), 40, sgn * yaw);
+  car.aiActive = false;
+  let hits = 0, drop = 0, spin = 0, vy = 0, reach = 0;
+  for (let t = 0; t < 0.6; t += DT) {
+    car.throttle = 0; car.brake = 0; car.steer = 0;
+    car.step(DT);
+    const before = Math.hypot(car.vel[0], car.vel[2]);
+    if (car.collideWalls(DT)) hits++;
+    drop = Math.max(drop, before - Math.hypot(car.vel[0], car.vel[2]));
+    spin = Math.max(spin, Math.abs(car.angVel[1]));
+    vy = Math.max(vy, car.vel[1]);
+    reach = Math.max(reach, sgn * car.d);
+  }
+  assert.ok(hits > 0, 'it touched the bank');
+  assert.ok(drop < 2, `no contact takes more than a scrape (${drop.toFixed(1)} m/s in one step)`);
+  assert.ok(car.speed > 30, `still moving after 0.6 s (${car.speed.toFixed(1)} m/s)`);
+  assert.ok(spin < 2, `not spun (yaw rate up to ${spin.toFixed(1)} rad/s)`);
+  assert.ok(vy < 1, `not launched (vertical speed up to ${vy.toFixed(1)} m/s)`);
+  assert.ok(reach < edge - 0.7, `kept off the bank (${reach.toFixed(2)} m, its face at ${edge.toFixed(2)})`);
+});
+
+// A barrier step: the run before ends at the station before, the next starts here, more than 3 m further in or
+// out. The widest on a straight with both runs level for 6 stations: [side, station], or null.
+function widestStep() {
+  let best = null, jump = 3;
+  for (const sd of [0, 1]) {
+    const Wd = track.wall[sd], L = track.barLink[sd];
+    for (let i = 20; i < n - 20; i++) {
+      if (!track.barStep[sd][i] || Math.abs(Wd[i] - Wd[i - 1]) <= jump) continue;
+      let level = true;
+      for (let j = 0; j < 6 && level; j++) {
+        level = L[i + j] && L[i - 2 - j] && Math.abs(Wd[i + j] - Wd[i]) < 1 && Math.abs(Wd[i - 1 - j] - Wd[i - 1]) < 1
+          && Math.abs(track.curv[i + j]) < 0.01 && Math.abs(track.curv[i - 1 - j]) < 0.01;
+      }
+      if (level) { best = [sd, i]; jump = Math.abs(Wd[i] - Wd[i - 1]); }
+    }
+  }
+  return best;
+}
+
+test('no barrier stands across a step: the gap between the two runs is open, as drawn', () => {
+  const found = widestStep();
+  assert.ok(found, 'a barrier step to test');
+  const [sd, i] = found, Wd = track.wall[sd], sgn = sd === 0 ? 1 : -1;
+  assert.equal(track.barLink[sd][i - 1], 0, 'nothing is drawn across the step');
+  // between the two runs: beyond the nearer, inside the farther, 1.8 m from the nearer one's line
+  const near = Math.min(Wd[i - 1], Wd[i]), far = Math.max(Wd[i - 1], Wd[i]), d = near + 1.8;
+  // with the stations the car goes from behind the nearer run to inside the farther one (or the reverse), and back
+  for (const [from, yaw, dir] of [[i - 7, 0, 1], [i + 6, Math.PI, -1]]) {
+    const hits = drive(from, sgn * d, yaw, 15, 1.3);
+    assert.equal(hits, 0, `${dir > 0 ? 'with' : 'against'} the stations: nothing in the gap`);
+    assert.ok(dir * (car.s / track.ds - i) > 3, `through the gap (station ${(car.s / track.ds).toFixed(1)}, step at ${i})`);
+    assert.ok(sgn * car.d > near && sgn * car.d < far, `between the two lines (${(sgn * car.d).toFixed(1)} m)`);
+  }
+});
+
+test('the two runs at a step still stand: each stops a car from its own side', () => {
+  const [sd, i] = widestStep(), Wd = track.wall[sd], sgn = sd === 0 ? 1 : -1;
+  // which run is nearer the track, and a station 4 along each from the step
+  const nearFirst = Wd[i - 1] < Wd[i], kn = nearFirst ? i - 5 : i + 4, kf = nearFirst ? i + 4 : i - 5;
+  // from the track side into the nearer run: stopped at it
+  drive(kn, sgn * (Wd[kn] - 3), OUT, 8, 1.5);
+  assert.ok(sgn * car.d < Wd[kn], `kept inside the nearer run (${(sgn * car.d).toFixed(2)} m vs ${Wd[kn].toFixed(2)})`);
+  // from between the lines out into the farther run: stopped at it
+  drive(kf, sgn * (Wd[kf] - 3), OUT, 8, 1.5);
+  assert.ok(sgn * car.d < Wd[kf], `kept inside the farther run (${(sgn * car.d).toFixed(2)} m vs ${Wd[kf].toFixed(2)})`);
+  // from behind the nearer run toward the track: its back face
+  drive(kn, sgn * (Wd[kn] + 3), -OUT, 8, 1.5);
+  assert.ok(sgn * car.d > Wd[kn], `kept behind the nearer run (${(sgn * car.d).toFixed(2)} m vs ${Wd[kn].toFixed(2)})`);
 });

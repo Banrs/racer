@@ -86,12 +86,10 @@ function clipToFold(track, A, B) {
   return { ...A, x: m(A.x, B.x), y: m(A.y, B.y), z: m(A.z, B.z), s: m(A.s, B.s) };
 }
 
-// Whether the barrier is drawn from station k to k + 1 on `side`, per k: not where either end has none (BARRIER.NONE:
-// open ground, an opening such as a marshals' gate) nor across a step (track.barStep: one run ends, the next starts
-// further in or out), so no barrier cuts across the run-off between the two.
+// Whether the barrier is drawn from station k to k + 1 on `side`, per k (track.barLink: not at an opening, nor across
+// a step between two runs). The cars collide with the same links (src/sim/vehicle.js collideWalls).
 function barrierLinks(track, side) {
-  const n = track.n, T = track.barType[side], step = track.barStep[side];
-  return Uint8Array.from({ length: n }, (_, k) => T[k] !== BARRIER.NONE && T[(k + 1) % n] !== BARRIER.NONE && !step[(k + 1) % n]);
+  return track.barLink[side];
 }
 
 function buildBarriers(track, scene) {

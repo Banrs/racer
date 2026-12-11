@@ -763,7 +763,9 @@ function createUI(root, handlers) {
       setText(R.aeroTxt, 'aero', (s.aeroNames || AERO_NAMES)[am] || am);
       if (!!s.tc !== S.tc) { S.tc = !!s.tc; R.tc.classList.toggle('on', S.tc); }
       if (!!s.abs !== S.abs) { S.abs = !!s.abs; R.abs.classList.toggle('on', S.abs); }
-      const warn = !!s.wrongWay && s.phase === 'racing';
+      // out of the circuit (beyond the barriers): the seconds left to rejoin before the car is put back
+      const out = !!s.outside && s.phase === 'racing', warn = out || (!!s.wrongWay && s.phase === 'racing');
+      if (warn) setText(R.warn, 'warnTxt', out ? 'Rejoin the circuit · ' + Math.ceil(s.outLeft || 0) : 'Wrong way');
       if (warn !== S.warn) { S.warn = warn; R.warn.classList.toggle('on', warn); }
       // stranded: off the road, pointing the wrong way or stationary for a few seconds -> offer the reset
       // (not while the driver runs to the car at a Le Mans start)

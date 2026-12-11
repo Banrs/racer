@@ -25,7 +25,7 @@ import { prototypeCar } from './world/carslot.js';
 import { loadCarModels } from './world/carassets.js';
 import { loadDriverBody, loadDriverHelmet } from './world/people/assets.js';
 import { DriverRig } from './world/people/rig.js';
-import { Game } from './game/game.js';
+import { Game, raceSeed } from './game/game.js';
 import { Input } from './game/input.js';
 import { CAMERA_MODES } from './game/camera.js';
 import { createOnline } from './game/online.js';
@@ -133,11 +133,11 @@ function applyWeather(weather = app.weather ?? app.ui.settings.weather) {
   app.wx = race && race.weather.kind === weather ? race.weather : new Weather(weather);
   app.wxT = null;
   app.lightning?.clear();
-  applySky(app.wx.sample(race ? race.time : 0, wxNow), weather);
+  applySky(app.wx.sample(race ? race.time : 0, wxNow));
 }
 // The sky, the air and the track for a weather state: the presets above at cloud 0, 0.5 and 1 and blends between (the
 // still settings land on their own preset exactly), the rain's rate and the water on the track as they are.
-function applySky(st, kind) {
+function applySky(st) {
   const r = app.renderer;
   if (!r) return;
   const k = clamp(st.cloud, 0, 1) * 2, i = Math.min(Math.floor(k), 1), f = k - i, A = SKIES[i], B = SKIES[i + 1];
@@ -163,7 +163,7 @@ function applySky(st, kind) {
   const clearAir = CLEAR_HAZE * (1 + 0.4 * clamp(st.cloud, 0, 1) + 0.3 * st.water);
   r.fog[0] = clearAir + rainExt / 2.5;
   r.vol.clearShare = clearAir / r.fog[0];
-  r.vol.setWeather(st.rate > 0.3 ? 'rain' : st.water > 0.25 || kind === 'drying' ? 'drying' : 'clear');
+  r.vol.setWeather(st.rate);              // (the valley fog thins with the rain's rate)
   r.exposureBias = mix(A.expose, B.expose);
   if (app.rainFx) { app.rainFx.amount = Math.pow(st.rain, 0.7); app.rainFx.rate = st.rate; }
   if (app.game) app.game.wet = st.water;
@@ -174,7 +174,7 @@ function weatherFrame(race) {
   const wx = app.wx;
   if (!wx || !wx.dynamic || !race || race.weather !== wx) return;
   const t = race.time;
-  applySky(wx.sample(t, wxNow), wx.kind);
+  applySky(wx.sample(t, wxNow));
   if (app.wxT !== null && t > app.wxT && t - app.wxT < 1) {
     const cam = app.game.camera.world;
     for (const s of wx.strikesBetween(app.wxT, t, wxStrikes)) {
@@ -435,7 +435,7 @@ function startRace(o) {
   g.start({ car: o.car || ui.settings.car, playerSlot: o.playerSlot, cars: o.cars, difficulty: o.difficulty, assists: o.assists,
     field: o.field ?? ui.settings.field,
     start: o.start, startF1: o.startF1 ?? ui.settings.startF1, startLM: o.startLM ?? ui.settings.startLM, laps: o.hotlap ? 1 : def.laps, hotlap: o.hotlap,
-    weather, grip: WEATHER_GRIP[weather] ?? 1, timeOfDay, ...o.net });
+    weather, grip: WEATHER_GRIP[weather] ?? 1, timeOfDay, seed: raceSeed(), ...o.net });     // (an online race: the server's seed)
   ui.online = !!o.net;
   app.weather = weather;
   applyWeather(weather);
@@ -727,6 +727,7 @@ function flowTick(dt) {
     if (!pl) continue;
     if (e.type === 'jumpStart' && mine) ui.message(e.dsq ? 'Jump start — DISQUALIFIED' : 'Jump start  +' + e.penalty + ' s', 'warn', e.dsq ? 9 : 6);
     if (e.type === 'doorPrompt' && mine) ui.message('Press E to open door', 'info', 4);
+    if (e.type === 'respawn' && mine && e.limits) ui.message('Put back where you left the circuit', 'warn', 4);
     if (e.type === 'flashback' && mine) ui.message('Flashback ' + e.count + '  (hold F)', 'info', 2);
     if (e.type === 'lap' && mine && e.lap <= race.laps) {
       if (e.overallBest) ui.message('Fastest lap  ' + fmtLap(e.time), 'best', 4);

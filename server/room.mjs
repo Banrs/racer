@@ -244,6 +244,7 @@ class Room {
         ...this.raceOpts, track, carCount: this.config.cars, playerSlot: -1, role: 'host', seed: this.config.seed,
         humanSlots: this.config.humans.map((h) => h.slot), ghostHumans: this.settings.contact !== 'full',
       });
+      this.race.prepare();        // (weather that moves: the field's wet plans, before the clock starts)
     } catch (e) { this._abort('The race could not be started: ' + e.message); return; }
     this.state = 'racing';
     this.rec = makeRecord();

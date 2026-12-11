@@ -468,6 +468,12 @@ function createUI(root, handlers) {
   let shown = null;            // the results on screen (ui.showResults)
   const resultsPages = { main: { get items() {
     if (ui.online) return [{ label: 'Back to lobby', primary: true, run: () => call('onQuit') }];
+    // (qualifying: on to the race from the place the lap earned, or the lap again)
+    if (shown?.qualifying) return [
+      { label: 'Start the race', primary: true, run: () => career.raceRound(), hint: 'You start P' + shown.qualifying.place + ' of ' + shown.qualifying.cars + '.' },
+      { label: 'Qualify again', run: () => call('onRestart'), hint: 'The new lap replaces this one, quicker or not.' },
+      { label: 'Back to title', run: () => call('onQuit') },
+    ];
     // (a season's round is raced once: on from it to the season's page, for the next round or the final tables; round:
     // the season's round this was, known before what it paid is entered)
     const round = shown?.round;
@@ -914,8 +920,10 @@ function createUI(root, handlers) {
     R.inKick.textContent = info.kicker || kickerText(tod);
     R.inName.textContent = info.circuit || minimap.track.name;
     R.inFacts.textContent = '';
-    // a time trial: the medal times, the next one to earn marked; a race: its length, the field and the grid slot
-    if (info.medals) info.medals.forEach((t, i) => addStat(R.inFacts, MEDALS[i][0], fmtLap(t), i === (info.medal ?? -1) + 1 ? 'me' : ''));
+    // qualifying: the laps to beat; a time trial: the medal times, the next one to earn marked; a race: its length,
+    // the field and the grid slot
+    if (info.quali) info.quali.forEach((q, i) => addStat(R.inFacts, q.label, fmtLap(q.time), i ? '' : 'me', q.code));
+    else if (info.medals) info.medals.forEach((t, i) => addStat(R.inFacts, MEDALS[i][0], fmtLap(t), i === (info.medal ?? -1) + 1 ? 'me' : ''));
     else {
       if (info.duration) { addStat(R.inFacts, 'Race time', fmtClock(info.duration)); addStat(R.inFacts, 'Finish', 'Last light'); }
       else { addStat(R.inFacts, 'Laps', String(laps)); addStat(R.inFacts, 'Distance', (laps * len / 1000).toFixed(1) + ' km'); }

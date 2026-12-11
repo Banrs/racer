@@ -56,6 +56,7 @@ class AIDriver {
     this.mode = 'race';            // 'race' | 'formation' | 'cooldown'
     this.pace = 1;                 // multiplier on the speed profile (cool-down lap)
     this.tyrePace = 1;             // and another, for tyres with less grip than any plan covers (setTyres)
+    this.wetPace = 1;              // and the driver's own way with a wet track (race.js opts.drivers)
     this.blendK = 1;               // where the plan in use stands between the race's slowest (0) and quickest (1): race.js
     this.offset = 0;               // lateral offset from the racing line (m, + left)
     this.formD = 0;                // formation: lateral position (m from the centreline)
@@ -191,7 +192,7 @@ class AIDriver {
     const aMe = line.brakeDecel(av, s, 0.92 * this.brakeK, 1 - dfLoss) * longK;
     const sideGap = 0.45 + 0.005 * av + 0.35 * this.caution; // body-to-body room left to a car alongside (m)
     const keepFor = (o) => p.halfExtents[0] + o.p.halfExtents[0] + sideGap;
-    const pace = this.pace * this.tyrePace;
+    const pace = this.pace * this.tyrePace * this.wetPace;
     const vHere = line.speedAt(s + av * 0.12, this.profile) * pace;
     const kHere = line.curvatureAt(s);
     const cornerNow = Math.abs(kHere) > 0.004;

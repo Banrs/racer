@@ -103,6 +103,26 @@ test('a session over before anyone took the flag (a Le Mans start\'s jump start)
   assert.deepEqual(kept.order.slice(0, 3).map((id) => roundPoints(kept).get(id)), POINTS.slice(0, 3), 'the rivals score as they stood');
 });
 
+test('qualifying is final at its flag: the grid it earned goes to the round at once', () => {
+  store.clear();
+  const s = newSeason({ car: 'redbull_rb17', cars: 8, seed: 6 });
+  saveSeason(s);
+  const nr = nextRound(s), g = new Game({ track, cars, models, sampler: { height: () => 0 }, input: null, setEvening: null });
+  const opts = { season: { index: nr.index, name: nr.name, rounds: CALENDAR.length }, hotlap: true, qualify: { rivals: nr.rivals }, car: s.car, difficulty: s.difficulty, seed: nr.seed, weather: 'clear' };
+  g.start({ ...opts, laps: 1 });
+  const race = g.race, pl = race.player;
+  pl.bestLap = g.quali[2].time - 0.01; pl.lapsDone = 1;
+  race._finish(pl, 80);
+  race.step(1 / 60, null);
+  const rec = new SessionRecord({ game: g, opts, circuit: 'arvenne', car: s.car, difficulty: s.difficulty });
+  const r = rec.results();
+  assert.deepEqual([r.final, !!r.pending, r.qualifying.place, r.round.index], [true, false, 3, 0]);
+  const kept = loadSeason();
+  assert.deepEqual([kept.rounds.length, kept.grid.index, kept.grid.order.indexOf(0)], [0, 0, 2]);
+  assert.deepEqual([nextRound(kept).qualified, nextRound(kept).playerSlot], [true, 2]);
+  assert.equal(loadProfile().trials, 1);
+});
+
 test('a network race is never entered, and its results follow the race to the end', () => {
   const { race, me, others, rec, home } = round(5);
   rec.ctx.opts = { net: { role: 'client' } };

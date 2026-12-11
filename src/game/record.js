@@ -6,18 +6,21 @@
 // the results before that. The session then ends where it stands, each car still running classified where its
 // projected finish puts it (sim/race.js getClassification). Until it is entered the results say so (pending).
 import { loadProfile, saveProfile, raceReport, applyReport } from './profile.js';
-import { loadSeason, saveSeason, recordRound, standings, seasonSummary } from './season.js';
+import { loadSeason, saveSeason, recordRound, setGrid, standings, seasonSummary } from './season.js';
 import { saveTrace } from './trial.js';
 
 // Enters a session and adds what it earned to its results (r: game.results()): r.season (the round's summary and the
-// player's championship place: standing), r.report and r.card (profile.js). A network race is not entered.
+// player's championship place: standing), r.report and r.card (profile.js); a qualifying session's grid goes to the
+// round it is for. A network race is not entered.
 // ctx: { game, opts (the race as main.js startRace took it), circuit (its id), car, difficulty }
 function enterSession(r, ctx) {
   const o = ctx.opts, g = ctx.game;
   if (o.net) return r;
-  const profile = loadProfile(), season = o.season && loadSeason();
+  const profile = loadProfile(), season = o.season && loadSeason(), waiting = season && season.rounds.length === o.season.index;
+  // (qualifying: the grid the lap earned is the round's; a lap run again replaces it)
+  if (waiting && r.qualifying) { if (setGrid(season, r.qualifying.grid)) saveSeason(season); }
   // (the round is entered once: the season must still be waiting for it)
-  if (season && season.rounds.length === o.season.index) {
+  else if (waiting) {
     // (a car still running when the session closed after the flag did not finish: not classified, so no points; a
     // session over before anyone took the flag, a Le Mans start's disqualification, leaves the field where it stands)
     const closed = !!r.final && r.classification.some((e) => e.finished);
@@ -27,7 +30,8 @@ function enterSession(r, ctx) {
     if (round.over) profile.seasons.push(seasonSummary(season));
   }
   r.report = raceReport({ mode: r.trial ? 'trial' : o.season ? 'season' : 'race', circuit: ctx.circuit, car: ctx.car, place: r.place, cars: r.cars, bestLap: r.bestLap,
-    fastest: r.bestLapIsFastest, dsq: r.dsq, difficulty: ctx.difficulty, medal: r.trial?.medal, medals: r.trial?.medals, counted: !(r.trial?.flashbacks > 0), ...r.drive });
+    fastest: r.bestLapIsFastest, dsq: r.dsq, difficulty: ctx.difficulty, medal: r.trial?.medal, medals: r.trial?.medals, counted: !(r.trial?.flashbacks > 0), ...r.drive,
+    pole: !!o.season?.qualified && r.drive.grid === 1 });
   r.card = applyReport(profile, r.report);
   saveProfile(profile);
   if (r.trial?.newBest) saveTrace(ctx.circuit, ctx.car, g.bestLap, g.bestTrace);

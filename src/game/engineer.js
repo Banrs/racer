@@ -6,8 +6,8 @@
 // rival within reach ahead, one within striking distance behind), and at the line each lap where the driver stands.
 //
 // update(dt, view) takes plain data and returns the line to show (or null), so it can be tested without a race:
-//   view: { phase, time (race clock, s), lap, laps, place, cars, lastLap, bestLap, gapAhead ({ code, gap } | null),
-//     gapBehind, timeLeft (s; -1: not a timed race), flagged, rain(t) (mm/h at race time t; absent: no forecast),
+//   view: { phase, time (race clock, s), lap, laps, place, cars, lastLap, bestLap, gapAhead ({ code, gap, tip (a
+//     word about that rival, game/rivals.js; optional) } | null), gapBehind, timeLeft (s; -1: not a timed race), flagged, rain(t) (mm/h at race time t; absent: no forecast),
 //     fastest ({ code, time, mine } | null: the race's fastest lap as it stands),
 //     tyres ({ id, name, tread[4], state[4], dirt }: game.js snapshot; absent: tyres do not wear), water (0..1: the
 //     water on the track now, sim/weather.js) }
@@ -97,9 +97,9 @@ class Engineer {
     if (v.tyres) this._tyres(dt, v.tyres, v.water || 0);
     // ---- the fight: once per rival, when the gap first closes
     const a = v.gapAhead, b = v.gapBehind;
-    if (a && a.gap < 1 && a.gap > 0 && this.ahead !== a.code) { this.ahead = a.code; this._say(`${a.code} is ${tenth(a.gap)} ahead. Use the tow`, 'good'); }
+    if (a && a.gap < 1 && a.gap > 0 && this.ahead !== a.code) { this.ahead = a.code; this._say(`${a.code} is ${tenth(a.gap)} ahead. ${a.tip || 'Use the tow'}`, 'good'); }
     else if (a && a.gap > 2.5 && this.ahead === a.code) this.ahead = '';
-    if (b && b.gap < 0.6 && b.gap > 0 && this.behind !== b.code) { this.behind = b.code; this._say(`${b.code} is right behind, ${tenth(b.gap)}. Cover the inside`, 'warn'); }
+    if (b && b.gap < 0.6 && b.gap > 0 && this.behind !== b.code) { this.behind = b.code; this._say(`${b.code} is right behind, ${tenth(b.gap)}. ${b.tip || 'Cover the inside'}`, 'warn'); }
     else if (b && b.gap > 2 && this.behind === b.code) this.behind = '';
     // ---- at the line: where the driver stands (from the second lap on; the last lap has its own banner)
     if (v.lap !== this.lap) {

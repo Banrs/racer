@@ -12,8 +12,9 @@
 //    boostEnergy/boostActive, wheels[4], s/d, lap/lapsDone/place/raceDist/sector/gaps/finished/disqualified/ghost/remote,
 //    outside (out of the circuit, beyond the barrier line) and outLeft (seconds before it is put back),
 //    Le Mans board/runner (race.boardStage(car), race.doorOpen(car)).
-//  - Events (race.events): phase, green, jumpStart ({ car, penalty, dsq? }), doorPrompt, collision, wallHit, wallScrape,
-//    bottom, shift, backfire, sector, lap, overtake, finish, respawn ({ car, limits: put back by the track limits }).
+//  - Events (race.events): phase, green, jumpStart ({ car, penalty: seconds added to its time in all, dsq? }), doorPrompt,
+//    collision, wallHit, wallScrape, bottom, shift, backfire, sector, lap, overtake, finish,
+//    respawn ({ car, limits: put back by the track limits }).
 import { clamp, lerp, smoothstep, wrapAngle, mulberry32 } from '../core/math.js';
 import { getTrack } from '../world/track/track.js';
 import { makeCarParams, classParams, SIM_HZ, RAD_TO_RPM } from './params.js';
@@ -74,6 +75,9 @@ const STARTS = ['standing', 'rolling', 'formation', 'lemans'];
 // back where it left; it may rejoin elsewhere only if that gains it no more than LIMIT_SLACK (m) over the distance
 // it drove out there.
 const LIMIT_OUT = 2, LIMIT_IN = 1, LIMIT_TIME = 10, LIMIT_SLACK = 20;
+const JUMP_PENALTY = 5;      // seconds a jump start costs beyond the head start it took
+// The session stays open after the winner for END_WINDOW seconds, or END_LAPS of the winner's best lap if that is longer.
+const END_WINDOW = 120, END_LAPS = 1.6;
 
 // Signed lap coordinate of the white front bar and the lateral centre of a marked grid box.
 function startGridSlot(track, slot) {
@@ -165,7 +169,7 @@ class Race {
     this.time = 0; this.tick = 0; this.acc = 0; this.alpha = 0;
     this.timeToGreen = 0;
     this.complete = false;
-    this.finishCount = 0; this.leaderFinishTime = -1;
+    this.finishCount = 0; this.leaderFinishTime = -1; this.endWindow = END_WINDOW;
     this.bestLap = 0; this.bestLapCar = -1; this.bestSectors = [0, 0, 0];
     this._input = null; this._prevUp = false; this._prevDown = false;
     this._gapT = 0; this._prevPlace = 0; this._overtakeT = 0;
@@ -669,8 +673,12 @@ class Race {
         pl.rpm += (target - pl.rpm) * Math.min(1, h * 9);
         pl.engW = pl.rpm / RAD_TO_RPM;
       }
+      // A jump start costs JUMP_PENALTY on top of its head start: the time from the car's last moment at rest to the
+      // green (to the millisecond), so leaving early never pays.
+      const toGreen = this.control ? this._lightsOut - this._gridElapsed : this.timeToGreen;
+      if (pl.speed < 0.05) this._restToGreen = toGreen;
       if (!pl.penalty && Math.hypot(pl.pos[0] - pl._gridX, pl.pos[2] - pl._gridZ) > 0.08) {
-        pl.penalty = 5;
+        pl.penalty = JUMP_PENALTY + Math.round(Math.max(0, this._restToGreen ?? toGreen) * 1000) / 1000;
         this.events.push({ type: 'jumpStart', car: pl.index, penalty: pl.penalty });
       }
     }
@@ -961,7 +969,7 @@ class Race {
     if (this._gapT <= 0) { this._gapT = 0.1; this._updateGaps(); }
     // everyone home?
     if (!this.complete && this.finishCount > 0) {
-      if (this.finishCount === n || (this.leaderFinishTime >= 0 && this.time > this.leaderFinishTime + 120)) {
+      if (this.finishCount === n || (this.leaderFinishTime >= 0 && this.time > this.leaderFinishTime + this.endWindow)) {
         this.complete = true;
         if (this.phase !== 'finished') this._setPhase('finished');
       }
@@ -1242,7 +1250,7 @@ class Race {
   _finish(car, t) {
     car.finished = true; car.finishTime = t; car.finishPlace = ++this.finishCount;
     car.lap = this.laps;
-    if (this.leaderFinishTime < 0) this.leaderFinishTime = t;
+    if (this.leaderFinishTime < 0) { this.leaderFinishTime = t; this.endWindow = Math.max(END_WINDOW, END_LAPS * car.bestLap); }
     this.events.push({ type: 'finish', car: car.index, place: car.finishPlace, time: t });
     car.ai.mode = 'cooldown'; car.ai.pace = 0.72;
     if (car.isPlayer) {
@@ -1308,10 +1316,13 @@ class Race {
   }
 
   // ------------------------------------------------------------------------------------ results
-  // Finished cars carry real times; cars still running get a projected finish (provisional: true).
+  // Finished cars carry real times; cars still running get a projected finish (provisional: true), never earlier than
+  // now. Every time includes the car's penalty. The order is by the laps a car is classified with, then by time: while
+  // the session is open a running car is taken to go the full distance, so it stands ahead of a finished car whose
+  // penalty puts it behind; once the session is over (race.complete) it has the laps it did. Disqualified cars are last.
   getClassification() {
     const cars = this.cars, L = this.track.length, total = this.laps * L;
-    const rows = [];
+    const rows = [], full = new Map();
     for (const c of cars) {
       let time = c.finishTime, provisional = false;
       if (!c.finished) {
@@ -1319,9 +1330,11 @@ class Race {
         const avg = c.raceDist > 200 && this.time > 5 ? c.raceDist / this.time : 55;
         time = this.time + Math.max(0, total - c.raceDist) / Math.max(20, avg);
       }
-      rows.push({ car: c.index, laps: c.finished && !c.disqualified ? this.laps : c.lapsDone, time: c.disqualified ? Infinity : time + c.penalty, bestLap: c.bestLap, finished: c.finished && !c.disqualified, provisional, dsq: !!c.disqualified, place: 0, gap: 0 });
+      const row = { car: c.index, laps: c.finished && !c.disqualified ? this.laps : c.lapsDone, time: c.disqualified ? Infinity : time + c.penalty, bestLap: c.bestLap, finished: c.finished && !c.disqualified, provisional, dsq: !!c.disqualified, place: 0, gap: 0 };
+      full.set(row, row.finished || !this.complete ? this.laps : c.lapsDone);
+      rows.push(row);
     }
-    rows.sort((a, b) => (a.dsq !== b.dsq ? (a.dsq ? 1 : -1) : a.finished !== b.finished ? (a.finished ? -1 : 1) : a.time - b.time));
+    rows.sort((a, b) => (a.dsq !== b.dsq ? (a.dsq ? 1 : -1) : full.get(b) - full.get(a) || a.time - b.time));
     for (let i = 0; i < rows.length; i++) { rows[i].place = i + 1; rows[i].gap = rows[i].dsq ? Infinity : rows[i].time - rows[0].time; }
     return rows;
   }

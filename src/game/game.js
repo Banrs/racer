@@ -13,6 +13,7 @@ import { driverProfile } from '../world/people/profiles.js';
 import { makeDriverPose } from '../world/people/rig.js';
 import { rainLed } from '../render/particles.js';
 import { aeroDownforce, aeroDrag } from '../sim/params.js';
+import { tyreState } from '../sim/compound.js';
 
 const DEMO_FIRST = ['WHI', 'R. Whitlock'];
 
@@ -136,7 +137,8 @@ class Game {
   }
 
   // opts: { demo, car, field, playerSlot (0-based grid slot), difficulty 0..1, assists, laps, start / startF1 / startLM,
-  //   weather, timeOfDay, grip, hotlap, duration (s: a timed race, sim/race.js), order (the grid as driver ids, pole
+  //   weather, timeOfDay, grip, hotlap, duration (s: a timed race, sim/race.js), tyres ('auto' or a compound's id: a
+  //   race on tyres that wear, sim/compound.js; not in a time trial, the demo or a network race), order (the grid as driver ids, pole
   //   first, with the player's 0 in playerSlot: a season's; otherwise the seed shuffles it), best ({ lap, marks }: a
   //   time trial's stored best lap and its trace, so the delta runs from the first lap) }
   // Network races add: role 'client', seed, ghostHumans, humans [{ slot, name, car }] (every driver, this one
@@ -207,6 +209,7 @@ class Game {
       models: this.carModels, start, flyingStart: opts.hotlap && !demo ? { distance: 1000 } : null,
       difficulty: opts.difficulty ?? 0.62, assists: { ...DEFAULT_ASSISTS, ...(opts.assists || {}) }, seed: opts.seed ?? 20261121,
       role: opts.role, humanSlots: opts.humans?.map((h) => h.slot), ghostHumans: opts.ghostHumans,
+      tyres: !demo && !opts.hotlap && !opts.humans && (opts.role ?? 'solo') === 'solo' && opts.tyres && opts.tyres !== 'off' ? { compound: opts.tyres } : null,
     });
     // what a race server needs to run the same race (server/room.mjs): the car models as physics metadata only
     const r = this.race;
@@ -218,7 +221,7 @@ class Game {
       this.cars.setLivery(i, srgbHex(e.color), srgbHex(e.accent), e.pattern);
       if (this.cars.setLiveryColors && (mdl.textures?.livery || modelClass(mdl) === 'f1')) {
         const colors = e.factory && mdl.livery?.colors ? mdl.livery.colors.map(linearRGB) : teamLivery(e.color, e.accent);
-        this.cars.setLiveryColors(i, colors, modelClass(mdl) === 'f1' ? tyreColor(i, e.isPlayer, opts.weather) : NO_TYRE_COLOR);
+        this.cars.setLiveryColors(i, colors, modelClass(mdl) === 'f1' ? tyreColor(i, e.isPlayer, opts.weather, r.cars[i].tyres?.compound.id) : NO_TYRE_COLOR);
       }
       this.cars.resetMotion(i);
       if (this.people) {
@@ -978,10 +981,20 @@ class Game {
       const row = s.standings[i] || (s.standings[i] = {});
       row.id = ci; row.place = i + 1; row.code = e.code; row.name = e.name; row.team = e.team.name; row.color = e.color;
       row.gap = i === 0 ? 0 : c.gapLeader; row.isPlayer = e.isPlayer; row.lastLap = c.lastLap; row.finished = c.finished;
+      row.tyre = c.tyres ? c.tyres.compound.code : '';
       s.minimap.cars[i * 2] = c.pos[0]; s.minimap.cars[i * 2 + 1] = c.pos[2];
     }
     s.minimap.playerIndex = place - 1;
     s.wrongWay = pl.wrongWay; s.offTrack = pl.offTrack; s.outside = pl.outside; s.outLeft = pl.outLeft; s.raceTime = race.time; s.evening = this.evening;
+    // the player's tyres, front left, front right, rear left, rear right: the tread left (0..1), whether each is below
+    // (-1), in (0) or above (1) its compound's temperature window, and the dirt on the dirtiest
+    const ty = pl.tyres;
+    if (ty) {
+      const t = s._tyres || (s._tyres = { id: '', code: '', name: '', tread: [1, 1, 1, 1], state: [0, 0, 0, 0], dirt: 0 });
+      t.id = ty.compound.id; t.code = ty.compound.code; t.name = ty.compound.name; t.dirt = Math.max(ty.dirt[0], ty.dirt[1], ty.dirt[2], ty.dirt[3]);
+      for (let i = 0; i < 4; i++) { t.tread[i] = 1 - ty.wear[i]; t.state[i] = tyreState(ty.compound, ty.temp[i]); }
+      s.tyres = t;
+    } else s.tyres = null;
     return s;
   }
 
@@ -997,12 +1010,15 @@ class Game {
       bestLap: pl.bestLap, bestLapIsFastest: !!fl && fl.car === pi, topSpeed: pl.topSpeed,
       classification: cls.map((r) => {
         const e = E[r.car];
-        return { car: r.car, id: e.id, place: r.place, code: e.code, name: e.name, team: e.team.name, color: e.color, time: r.time, gap: r.gap, lapsDown: r.lapsDown, bestLap: r.bestLap, isPlayer: e.isPlayer, finished: r.finished, provisional: r.provisional, dsq: r.dsq };
+        return { car: r.car, id: e.id, place: r.place, code: e.code, name: e.name, team: e.team.name, color: e.color, time: r.time, gap: r.gap, lapsDown: r.lapsDown, bestLap: r.bestLap, isPlayer: e.isPlayer, finished: r.finished, provisional: r.provisional, dsq: r.dsq,
+          tyre: race.cars[r.car].tyres?.compound.code || '' };
       }),
       fastestLap: fl ? { car: fl.car, code: fl.code, time: fl.time } : null,
       // the player's race in numbers, for the driver's card (game/profile.js raceReport)
       drive: { grid: pi + 1, laps: pl.lapsDone, lapTimes: pl.lapTimes.slice(), putBacks: pl.respawns || 0, penalty: pl.penalty || 0, contacts: this.tally.contacts,
-        overtakes: this.tally.overtakes, distance: Math.max(0, pl.raceDist), time: Math.max(0, race.time) },
+        overtakes: this.tally.overtakes, distance: Math.max(0, pl.raceDist), time: Math.max(0, race.time),
+        // (the set the player ran, and the tread left on its most worn tyre)
+        tyres: pl.tyres ? { name: pl.tyres.compound.name, code: pl.tyres.compound.code, tread: 1 - Math.max(...pl.tyres.wear) } : null },
       // a time trial: the medal times and the one this lap earned, the best lap on record and whether this beat it
       // (a lap with a flashback in it earns none and does not go on record)
       trial: this.medals ? { medals: this.medals, medal: this.flashback?.used > 0 ? -1 : medalFor(pl.bestLap, this.medals), best: this.bestLap, newBest: this.newBest, flashbacks: this.flashback?.used ?? 0 } : null,

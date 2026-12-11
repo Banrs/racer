@@ -242,9 +242,10 @@ class Car {
 
   _limitSplitBraking(brk) {
     // Only limit yaw from different surfaces. In a normal corner the loaded outside wheel can brake harder.
+    // (The state of the tyres themselves, sim/compound.js, is no split: an axle's two wear and warm much alike.)
     for (let i = 0; i < 4; i += 2) {
       const l = this.wheels[i], r = this.wheels[i + 1];
-      if (SURFACE[l.surface].mu * l.gripScale === SURFACE[r.surface].mu * r.gripScale) continue;
+      if (SURFACE[l.surface].mu === SURFACE[r.surface].mu) continue;
       const k = l.front ? this.p.absSplit : 1;
       const tl = this._brakeTorque(l, brk) * l.absF, tr = this._brakeTorque(r, brk) * r.absF;
       if (tl > k * tr + 1) l.absF *= k * tr / tl;

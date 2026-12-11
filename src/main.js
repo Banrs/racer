@@ -444,6 +444,7 @@ function startRace(o) {
     field: o.field ?? ui.settings.field,
     start: o.start, startF1: o.startF1 ?? ui.settings.startF1, startLM: o.startLM ?? ui.settings.startLM, laps, duration: o.duration, hotlap: o.hotlap,
     order: o.order, best: o.hotlap ? loadTrace(def.id, car) : null,            // (a time trial runs against the best lap on record)
+    tyres: o.net || o.hotlap ? null : o.tyres ?? ui.settings.tyres,            // (tyres that wear: a race against rivals on this machine)
     weather, grip: WEATHER_GRIP[weather] ?? 1, timeOfDay, seed: o.seed ?? raceSeed(), ...o.net });     // (an online race: the server's seed)
   app.engineer.reset(); app.engineerT = 0;
   ui.online = !!o.net;
@@ -455,6 +456,7 @@ function startRace(o) {
   g.camera.mode = Math.max(0, CAMERA_MODES.indexOf(ui.settings.camera));
   g.camera.reset();
   ui.showIntro({ grid: g.race.playerIndex + 1, circuit: def.name, length: def.officialLength ?? app.track.length, laps, duration: g.race.duration, cars: g.race.cars.length, weather, timeOfDay,
+    tyres: g.race.player?.tyres?.compound.name,
     kicker: o.net ? 'Online race' : o.season ? `Round ${o.season.index + 1} of ${o.season.rounds} · ${o.season.name}` : o.hotlap ? 'Time trial' : undefined,
     medals: g.medals, medal: g.medals ? bestOf(loadProfile(), def.id, car)?.medal : undefined });
   app.flow = 'intro'; app.introClock = 0; app.countLast = 99; app.lastStartLights = 0;
@@ -691,12 +693,13 @@ function finishSession(r) {
   return r;
 }
 // What the pit wall sees, for the race engineer (game/engineer.js): the HUD's last snapshot, the rain to come when the
-// weather moves, and the race's fastest lap.
+// weather moves, the water on the track now (a race on tyres that wear), and the race's fastest lap.
 const wxAhead = {};
 function engineerView(g) {
   const s = g.snap, race = g.race, wx = race.weather, fl = race.bestLapCar;
   return { phase: s.phase, time: race.time, lap: s.lap, laps: s.laps, place: s.place, cars: s.cars, lastLap: s.lastLap, bestLap: s.bestLap, gapAhead: s.gapAhead, gapBehind: s.gapBehind,
     timeLeft: s.timeLeft, flagged: s.flagged, rain: wx.dynamic ? (t) => wx.sample(t, wxAhead).rate : null,
+    tyres: s.tyres, water: s.tyres ? wx.sample(race.time, wxAhead).water : 0,
     fastest: fl >= 0 ? { code: g.entries[fl].code, time: race.bestLap, mine: fl === race.playerIndex } : null };
 }
 function applyVolumes() {

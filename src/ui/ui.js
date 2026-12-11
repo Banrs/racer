@@ -34,6 +34,7 @@ const HUD_HTML = `<div class="hud-pos">
   <div class="tm-row tm-delta" data-r="delta"><span class="ag-cap">Delta</span><b data-r="deltaTxt">${DASH}</b></div></div></div>
   <div class="hud-map"><div class="hud-corner" data-r="corner"></div><canvas data-r="map"></canvas></div>
   <div class="hud-car"><div class="car-row"><span class="car-aero" data-r="aero" data-m="high"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M2.5 20h13M8.5 20v-5.2M3 15.8l9-2.4"/><path class="fl" d="M13 12.6h8.2"/></svg><b data-r="aeroTxt"></b></span><span class="car-aids"><i data-r="tc">TC</i><i data-r="abs">ABS</i></span></div>
+  <div class="car-row car-ty" data-r="tyres" hidden><span class="ty-name"><b data-r="tyC"></b><span data-r="tyName"></span></span><span class="ty-set" aria-hidden="true"><i data-r="ty0"></i><i data-r="ty1"></i><i data-r="ty2"></i><i data-r="ty3"></i></span></div>
   <canvas data-r="trace" aria-hidden="true"></canvas></div>
   <div class="hud-drive" data-r="drive"><div class="rev" data-r="rev"></div>
   <div class="dr-band"><span class="dbar br"><i data-r="brk"></i></span>
@@ -118,8 +119,10 @@ function createUI(root, handlers) {
     const row = el('div', 'tw-row'), pl = el('span', 'pl'), cb = el('span', 'cb'), cd = el('span', 'cd'), gp = el('span', 'gp');
     row.append(pl, cb, cd, gp);
     R.tower.append(row);
-    tower.push({ row, pl, cb, cd, gp, vOn: null, vId: null, vPl: '', vCd: '', vGp: '', vC: '', vCls: '' });
+    tower.push({ row, pl, cb, cd, gp, vOn: null, vId: null, vPl: '', vCd: '', vGp: '', vC: '', vCls: '', vT: '' });
   }
+  // the car panel's tyres: front left, front right, rear left, rear right
+  const tyreEls = [R.ty0, R.ty1, R.ty2, R.ty3].map((n) => ({ n, vP: -1, vCls: null }));
   // rev lamps: a row of dots, as along the top of a steering wheel
   const LAMPS = 15, lamps = [];
   for (let i = 0; i < LAMPS; i++) { const d = el('i'); R.rev.append(d); lamps.push(d); }
@@ -274,7 +277,7 @@ function createUI(root, handlers) {
     // (a list to pick from, not a stepper: every circuit change loads a new world)
     canSet() ? { label: 'Circuit', page: 'circuits', detail: () => circuitOf(settings.circuit).shortName + ' · ' + lengthNowText(),
       hint: () => circuitOf(settings.circuit).blurb || '' } : roomRow('circuit'),
-    ...(lobbyView.connected ? [] : [{ key: 'raceLength', hint: () => 'Here: ' + lengthNowText() + '. ' + SETTINGS_SCHEMA.raceLength.hint }]),
+    ...(lobbyView.connected ? [] : [{ key: 'raceLength', hint: () => 'Here: ' + lengthNowText() + '. ' + SETTINGS_SCHEMA.raceLength.hint }, { key: 'tyres' }]),
     { key: 'car', hint: () => classText() + '. ' + SETTINGS_SCHEMA.car.hint },
     { label: 'Conditions', page: 'conditions', detail: () => (lastLight() ? TIME_OF_DAY.dusk.label : optionText('timeOfDay')) + ' · ' + optionText('weather'), hint: 'Weather and time of day.' },
     { label: 'Grid', page: 'grid', detail: gridText, hint: 'Grid size, your starting place, the rivals and the start.' },
@@ -487,7 +490,7 @@ function createUI(root, handlers) {
 
   function resetHud() {
     S.phase = ''; S.lap = -1; S.place = 0; S.twInit = false; S.twMe = 0; S.twPl = {}; S.twMk = {}; S.freezeUntil = 0; S.stuck = 0; S.t20 = S.t10 = S.t4 = S.t1 = 0;
-    S.gear = null; S.lit = -1; S.startLights = -1; S.startOn = false; minimap.reset();
+    S.gear = null; S.lit = -1; S.startLights = -1; S.startOn = false; S.tyOn = null; S.tyC = ''; minimap.reset();
     R.clock.classList.remove('pb');
     R.warn.classList.remove('on'); R.reset.classList.remove('on'); R.form.classList.remove('on');
     R.startLights.classList.remove('on');
@@ -635,6 +638,9 @@ function createUI(root, handlers) {
       if (row.vPl !== pl) { row.vPl = pl; row.pl.textContent = pl; }
       if (row.vCd !== e.code) { row.vCd = e.code; row.cd.textContent = e.code; }
       if (row.vC !== e.color) { row.vC = e.color; row.cb.style.setProperty('--c', e.color || '#8a8f9c'); }
+      // (a race on tyres that wear: the compound each driver is on, as a letter in its colour)
+      const tyre = e.tyre || '';
+      if (row.vT !== tyre) { row.vT = tyre; if (tyre) row.cd.dataset.t = tyre; else delete row.cd.dataset.t; }
       const gp = racing && !e.isPlayer ? fmtGap(e.gap - meGap, 3) : '';
       if (row.vGp !== gp) { row.vGp = gp; row.gp.textContent = gp; }
     }
@@ -785,6 +791,18 @@ function createUI(root, handlers) {
       setText(R.aeroTxt, 'aero', (s.aeroNames || AERO_NAMES)[am] || am);
       if (!!s.tc !== S.tc) { S.tc = !!s.tc; R.tc.classList.toggle('on', S.tc); }
       if (!!s.abs !== S.abs) { S.abs = !!s.abs; R.abs.classList.toggle('on', S.abs); }
+      // the tyres (a race on tyres that wear): the compound, and for each tyre a bar of the tread left, in blue while
+      // it is below its temperature window and amber above it; outlined in red once the tread is nearly gone
+      const ty = s.tyres || null;
+      if (!!ty !== S.tyOn) { S.tyOn = !!ty; R.tyres.hidden = !ty; }
+      if (ty) {
+        if (ty.code !== S.tyC) { S.tyC = ty.code; R.tyC.textContent = ty.code; R.tyC.dataset.t = ty.code; R.tyName.textContent = ty.name; }
+        for (let i = 0; i < 4; i++) {
+          const c = tyreEls[i], pct = Math.round(clamp(ty.tread[i], 0, 1) * 20) * 5, cls = (ty.state[i] < 0 ? 'cold' : ty.state[i] > 0 ? 'hot' : '') + (ty.tread[i] < 0.3 ? ' low' : '');
+          if (c.vP !== pct) { c.vP = pct; c.n.style.setProperty('--t', pct + '%'); }
+          if (c.vCls !== cls) { c.vCls = cls; c.n.className = cls; }
+        }
+      }
       // out of the circuit (beyond the barriers): the seconds left to rejoin before the car is put back
       const out = !!s.outside && s.phase === 'racing', warn = out || (!!s.wrongWay && s.phase === 'racing');
       if (warn) setText(R.warn, 'warnTxt', out ? 'Rejoin the circuit · ' + Math.ceil(s.outLeft || 0) : 'Wrong way');
@@ -898,7 +916,7 @@ function createUI(root, handlers) {
       addStat(R.inFacts, 'You start', 'P' + grid, 'me');
     }
     placeSun(introSun, introSunT(tod));
-    R.inCond.textContent = conditionsText(tod, wx);
+    R.inCond.textContent = conditionsText(tod, wx) + (info.tyres ? ' · ' + info.tyres + ' tyres' : '');
     resetHud();
     setScreen('intro');
   };
@@ -937,6 +955,9 @@ function createUI(root, handlers) {
     R.rsHead.textContent = head || (r.dsq ? 'Disqualified' : place === 1 ? 'Victory' : place > 1 && place <= 3 ? 'Podium finish' : ordinal(place || 0) + ' place');
     if (!r.season) addStat(R.rsStats, 'Top speed', String(Math.round((r.topSpeed || 0) * speedScale())), '', mph ? 'MPH' : 'KM/H');
     if (r.fastestLap && !r.season && !r.trial) addStat(R.rsStats, 'Race fastest', fmtLap(r.fastestLap.time), '', r.fastestLap.code);
+    // (a race on tyres that wear: the set the driver ran, and the tread left on its most worn tyre)
+    const set = r.drive?.tyres;
+    if (set) addStat(R.rsStats, 'Tyres', set.name, set.tread < 0.3 ? 'worn' : '', Math.round(clamp(set.tread, 0, 1) * 100) + '% LEFT');
     R.rsRows.textContent = '';
     const fl = r.fastestLap || null;
     let meRow = null;
@@ -945,7 +966,9 @@ function createUI(root, handlers) {
       const cb = el('span', 'cb'); cb.style.setProperty('--c', e.color || '#8a8f9c');
       const lead = e.place === 1 || e.gap === 0 || e.gap == null;
       const isFl = !!fl && (fl.car != null && e.car != null ? e.car === fl.car : e.code === fl.code);
-      row.append(el('span', 'pl', String(e.place)), cb, el('span', 'cd', e.code), el('span', 'nm', e.name), el('span', 'tm', e.team || ''),
+      const nm = el('span', 'nm', e.name);
+      if (e.tyre) nm.dataset.t = e.tyre;
+      row.append(el('span', 'pl', String(e.place)), cb, el('span', 'cd', e.code), nm, el('span', 'tm', e.team || ''),
         el('span', 'bl' + (isFl ? ' best' : ''), e.bestLap > 0 ? fmtLap(e.bestLap) : DASH), el('span', 'tt', e.dsq ? 'DSQ' : lead ? fmtLap(e.time) : e.lapsDown > 0 ? '+' + lapsText(e.lapsDown) : fmtGap(e.gap, 3)));
       R.rsRows.append(row);
       if (e.isPlayer) meRow = row;

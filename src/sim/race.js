@@ -15,6 +15,9 @@
 //  - Events (race.events): phase, green, jumpStart ({ car, penalty, dsq? }), doorPrompt, collision, wallHit, wallScrape,
 //    bottom, shift, backfire, sector, lap, overtake, finish, respawn ({ car, limits: put back by the track limits }),
 //    and in a timed race timeUp (the time is up: the lap the leader is on is the last) and flag ({ car, laps }).
+//  - opts.tyres ({ compound: 'auto' | a compound's id, for the human cars }): every car runs the race on one set of
+//    tyres that warms, wears and suits the weather or does not (sim/compound.js; car.tyres). Without it every tyre is
+//    the same and stays as new.
 import { clamp, lerp, smoothstep, wrapAngle, mulberry32 } from '../core/math.js';
 import { getTrack } from '../world/track/track.js';
 import { makeCarParams, classParams, SIM_HZ, RAD_TO_RPM } from './params.js';
@@ -22,6 +25,7 @@ import { Car } from './vehicle.js';
 import { RacingLine } from './line.js';
 import { AIDriver } from './ai.js';
 import { Weather } from './weather.js';
+import { COMPOUND_IDS, TYRE_FLOOR, pickCompound, fitTyres, updateTyres } from './compound.js';
 import { AID_PRESETS, aidsPreset } from './aids.js';
 import { ARRIVAL, doorOpenAt, strideLength } from '../world/people/rigmath.js';
 
@@ -220,9 +224,15 @@ class Race {
     this.player = this.playerIndex >= 0 ? this.cars[this.playerIndex] : null;
     this.humans = this.cars.filter((c) => c.isPlayer);
     this.line = this.cars[ownSlot].line;
-    this._gripNow = grip; this._blendK = 1;
-    // (weather that moves: each rival's plans at the wettest grip are still to build, see prepare())
-    this.planning = this.liveGrip; this._wetNext = 0; this._wetTyres = false;
+    this._gripNow = grip;
+    // Tyres that wear (sim/compound.js): a car's grip is then the weather's share times its own tyres'.
+    this.tyres = !!opts.tyres;
+    // the least grip the rivals' plans are built for: the wettest the race will see, on the worst tyres they cover
+    this._planLo = (this.liveGrip ? weather.gripLo : grip) * (this.tyres ? TYRE_FLOOR : 1);
+    // (grip that moves: each rival's plans at that least grip are still to build, see prepare())
+    this.planning = this.liveGrip || this.tyres; this._wetNext = 0; this._wetTyres = false;
+    this._wx = {};
+    if (this.tyres) this._fitTyres(opts.tyres);
 
     if (this.lemans) this.grid = this._echelon(rnd);
     else if (this.standingStart) {
@@ -765,7 +775,7 @@ class Race {
     const pl = this.player;
     if (pl && !pl.aiActive && !pl.remote) this._applyInput(pl, this._input);
     const sp = this.phase === 'formation' || this.phase === 'grid' || (this.standingStart && this.time < 2.5);
-    if (this.liveGrip) this._weatherGrip();
+    if (this.liveGrip || this.tyres) this._weatherGrip();
     if (this.lemans) this._stepLeMansRunners(h);
     for (let i = 0; i < n; i++) {
       const c = cars[i];
@@ -787,6 +797,7 @@ class Race {
       if (c.ghost > 0) c.ghost -= h;
     }
     this._collideCars();
+    if (this.tyres && this.tick % this.aiDecim === 0 && this.phase !== 'formation') this._tyreTick(h * this.aiDecim);
     if (this.control) this._timing(h);          // (a client's timing and race clock come from the host)
     this.tick++;
     if (this.control && this.phase !== 'formation') this.time += h;
@@ -800,9 +811,10 @@ class Race {
     for (const line of this.lines.values()) { line.p.tire.mu = line.p.dryTireMu * g; line.tire.mu = line.p.tire.mu; line._vc.clear(); }
   }
 
-  // Each rival's speed plans (its usual one and its late-braking one) at the wettest grip of the race, beside the
-  // ones the field was built with at the driest. In between, a corner's speed squared and a braking zone's go with the
-  // friction, so the plan in use is the blend of the two in v^2 (_weatherGrip); the straights, power-limited, agree.
+  // Each rival's speed plans (its usual one and its late-braking one) at the least grip of the race (the wettest
+  // track, and with tyres that wear, the worst set the plans cover: _planLo), beside the ones the field was built
+  // with at the most. In between, a corner's speed squared and a braking zone's go with the friction, so the plan in
+  // use is the blend of the two in v^2 (_weatherGrip); the straights, power-limited, agree.
   //
   // A full field's take a few seconds to build, so the race is made without them (race.planning) and prepare(ms)
   // builds as many as fit in ms milliseconds: a game calls it once a frame, before it steps the race, and the page
@@ -811,9 +823,9 @@ class Race {
   prepare(ms = Infinity) {
     if (!this.planning) return false;
     const cars = this.cars, last = cars.length * 2, t0 = performance.now();
-    // (the tyres stay at the wettest grip between calls: the lines keep their corner speeds at it, which a car's
+    // (the tyres stay at that least grip between calls: the lines keep their corner speeds at it, which a car's
     // two plans share; nothing drives until the last plan is built)
-    if (!this._wetTyres) { this._wetTyres = true; this._setGrip(this.weather.gripLo); }
+    if (!this._wetTyres) { this._wetTyres = true; this._setGrip(this._planLo); }
     while (this._wetNext < last) {
       const ai = cars[this._wetNext >> 1].ai, line = cars[this._wetNext >> 1].line;
       if (this._wetNext++ % 2 === 0) {
@@ -829,20 +841,49 @@ class Race {
     return this.planning;
   }
 
+  // The grip of the moment into every tyre (the weather's) and into each rival's plan: the weather's share times the
+  // car's own tyres' (car.tyres.k), as a place between the least and the most the plans were built for.
   _weatherGrip() {
     if (this.planning) this.prepare();
-    const W = this.weather, g = W.gripAt(this.time);
-    if (Math.abs(g - this._gripNow) < 1e-4) return;
-    this._gripNow = g;
-    this._setGrip(g);
-    const k = clamp((g - W.gripLo) / (W.gripHi - W.gripLo), 0, 1);
-    if (Math.abs(k - this._blendK) < 0.01 && k > 0 && k < 1) return;
-    this._blendK = k;
-    const mix = (out, hi, lo) => { for (let i = 0; i < out.length; i++) out[i] = Math.sqrt(lo[i] * lo[i] + k * (hi[i] * hi[i] - lo[i] * lo[i])); };
+    if (this.liveGrip) {
+      const g = this.weather.gripAt(this.time);
+      if (Math.abs(g - this._gripNow) >= 1e-4) { this._gripNow = g; this._setGrip(g); }
+    }
+    const g = this._gripNow, lo = this._planLo, span = this.grip - lo;
     for (const c of this.cars) {
-      const ai = c.ai;
-      if (ai.plan) mix(ai.plan, ai.planHi, ai.planLo);
+      const ai = c.ai, ty = c.tyres;
+      if (!ai.plan) continue;
+      const e = ty ? g * ty.k : g, k = clamp((e - lo) / span, 0, 1);
+      // (tyres with less grip than the slowest plan covers, as slicks have in the rain: the whole plan slows)
+      if (ty) ai.setTyres(ty.k, e < lo ? Math.sqrt(e / lo) : 1);
+      if (k === ai.blendK || (Math.abs(k - ai.blendK) < 0.01 && k > 0 && k < 1)) continue;
+      ai.blendK = k;
+      const mix = (out, hi, low) => { for (let i = 0; i < out.length; i++) out[i] = Math.sqrt(low[i] * low[i] + k * (hi[i] * hi[i] - low[i] * low[i])); };
+      mix(ai.plan, ai.planHi, ai.planLo);
       if (ai.latePlan) mix(ai.latePlan, ai.lateHi, ai.lateLo);
+    }
+  }
+
+  // ------------------------------------------------------------------------------------ tyres that wear
+  // One set per car for the race: a human's as asked (o.compound: a compound's id, or 'auto'), a rival's by its own
+  // reckoning of the race's length, its pace and the forecast (pickCompound), a little differently from car to car.
+  _fitTyres(o) {
+    const W = this.weather, wx = this._wx, std = this.track.def?.laps ?? 3, noise = mulberry32((this.seed ^ 0x7e57a11) >>> 0);
+    const water = (t) => W.sample(t, wx).water;
+    for (const c of this.cars) {
+      // (a driver's lap over the lap its plan adds up to: game/trial.js MEDAL_PACE)
+      const lapSeconds = 1.09 * c.line.lapTime(c.ai.profile), stdSeconds = std * lapSeconds, raceSeconds = this.duration || this.laps * lapSeconds;
+      const id = c.isPlayer && COMPOUND_IDS.includes(o.compound) ? o.compound
+        : pickCompound({ raceSeconds, stdSeconds, difficulty: this.difficulty, water, noise: c.isPlayer ? null : () => (noise() - 0.5) * 0.008 });
+      fitTyres(c, id, { stdSeconds, raceSeconds, lapSeconds, length: this.track.length });
+    }
+  }
+
+  _tyreTick(dt) {
+    const water = this.weather.sample(this.time, this._wx).water;
+    for (const c of this.cars) {
+      if (c.remote || !c.tyres || (c.board && c.runner.state !== 'away')) continue;     // (a Le Mans car still waiting for its driver)
+      updateTyres(c, dt, water);
     }
   }
 

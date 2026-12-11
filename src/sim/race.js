@@ -75,6 +75,7 @@ const STARTS = ['standing', 'rolling', 'formation', 'lemans'];
 // back where it left; it may rejoin elsewhere only if that gains it no more than LIMIT_SLACK (m) over the distance
 // it drove out there.
 const LIMIT_OUT = 2, LIMIT_IN = 1, LIMIT_TIME = 10, LIMIT_SLACK = 20;
+const STALL_TIME = 0.8;    // standing start: a car still at rest this long after the green has stalled (s)
 const JUMP_PENALTY = 5;      // seconds a jump start costs beyond the head start it took
 // The session stays open after the winner for END_WINDOW seconds, or END_LAPS of the winner's best lap if that is longer.
 const END_WINDOW = 120, END_LAPS = 1.6;
@@ -792,7 +793,8 @@ class Race {
       c.step(h);
       c.collideWalls(h);
       if (!this._sound(c)) this.respawn(c);      // (before any other car can read it)
-      if (c.ghost > 0) c.ghost -= h;
+      // (put back on the road: solid again after a moment, but not while inside another car)
+      if (c.ghost > 0 && (c.ghost -= h) <= 0 && this._inside(c)) c.ghost = 0.25;
     }
     this._collideCars();
     if (this.control) this._timing(h);          // (a client's timing and race clock come from the host)
@@ -888,6 +890,9 @@ class Race {
       const ds = track.deltaS(s, o.s), reach = (car.p.width + o.p.width) * 0.5 + 0.45;
       if (inSlot && moving > 2 && ds < 6 && ds > -(12 + 1.4 * moving) && o.d > slot.d + 1.2 && o.d < lane + 3.2) { target = 0; break; }
       if (moving < 0 || ds <= 0 || ds > 90 || o.d < lo - reach || o.d > hi + reach) continue;
+      // standing start: the car ahead in this lane has not got away. No closing up behind it in the lane: out of the
+      // launch and round it, as round any car stopped on the road.
+      if (!lemans && o.speed < 1 && this.time > STALL_TIME) { car._away = true; ai.syncToCar(); ai.update(dt, this.cars); return; }
       const gap = ds - car.p.halfExtents[2] - o.p.halfExtents[2] - 2;
       target = Math.min(target, moving + Math.min(gap * 1.8, 9));
     }
@@ -947,7 +952,7 @@ class Race {
       // opening corners: the pack is two-wide, so everyone leaves extra margin for the first half minute
       ai.caution = this.phase === 'racing' ? clamp(1 - (this.time - 12) / 22, 0, 1) : 0;
       if (this.lemans && !c._away) this._startDriver(c, dt, true);
-      else if (launching) this._startDriver(c, dt, false);
+      else if (launching && !c._away) this._startDriver(c, dt, false);
       else ai.update(dt, cars);
       if (ai.wantsRespawn && this.phase !== 'formation') this.respawn(c);
     }
@@ -1054,6 +1059,25 @@ class Race {
         this._boxContact(A, B, dx, dz);
       }
     }
+  }
+
+  // True while car c's box overlaps in plan that of another car it can touch (the separating axis test, no response).
+  _inside(c) {
+    const hx = c.p.halfExtents[0], hz = c.p.halfExtents[2], zc = c.p.cgLocal[2];
+    let l = Math.hypot(c.fwd[0], c.fwd[2]) || 1;
+    const fx = c.fwd[0] / l, fz = c.fwd[2] / l, cx = c.pos[0] + c.fwd[0] * zc, cz = c.pos[2] + c.fwd[2] * zc;
+    for (const o of this.cars) {
+      if (o === c || o.ghost > 0 || (c.remote && o.remote) || (this.ghostHumans && (c.isPlayer || o.isPlayer))) continue;
+      const dy = o.pos[1] - c.pos[1], oc = o.p.cgLocal[2];
+      const dx = o.pos[0] + o.fwd[0] * oc - cx, dz = o.pos[2] + o.fwd[2] * oc - cz;
+      if (!(dx * dx + dz * dz < 64) || dy > 1.4 || dy < -1.4) continue;
+      l = Math.hypot(o.fwd[0], o.fwd[2]) || 1;
+      const gx = o.fwd[0] / l, gz = o.fwd[2] / l, ox = o.p.halfExtents[0], oz = o.p.halfExtents[2];
+      const cf = Math.abs(fx * gx + fz * gz), cr = Math.abs(fx * gz - fz * gx);      // |cos|, |sin| of the angle between them
+      if (Math.abs(dx * fx + dz * fz) < hz + oz * cf + ox * cr && Math.abs(dz * fx - dx * fz) < hx + ox * cf + oz * cr
+        && Math.abs(dx * gx + dz * gz) < oz + hz * cf + hx * cr && Math.abs(dz * gx - dx * gz) < ox + hx * cf + hz * cr) return true;
+    }
+    return false;
   }
 
   _boxContact(A, B, dx, dz) {

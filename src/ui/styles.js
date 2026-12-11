@@ -392,6 +392,7 @@ const UI_CSS = /* css */`
 .rs-row .bl.best{color:var(--purple)}
 .rs-row.me{background:linear-gradient(90deg,rgba(255,138,91,.3),rgba(255,138,91,.08));box-shadow:inset 2px 0 0 var(--glow)}
 .rs-row.me .cd,.rs-row.me .nm{color:var(--glow-hot)}
+.rs-row.prov .pl,.rs-row.prov .tt{color:var(--ink-dim)}
 @media (max-width:760px),(max-aspect-ratio:1/1){
   .rs-wrap{grid-template-columns:minmax(0,1fr);grid-template-rows:auto minmax(0,1fr);gap:calc(var(--u)*1.4);align-items:stretch}
   .rs-table{justify-content:flex-start}

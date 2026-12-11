@@ -1,12 +1,13 @@
 // Alpenglow UI layer: boot, error, title/multiplayer menus, settings, intro, HUD, pause, results, touch pads.
 // createUI(root, handlers) -> { settings, screen, online, touch, onboard, setLoading, showError, setTrack,
 //   showTitle, showIntro, showHud, showPause, showResults, showLobby, update, message, nav, setSetting,
-//   restrictSetting, setNetStats }
+//   restrictSetting, setNetStats, updateResults }
 import { UI_CSS } from './styles.js';
 import { createOnboard } from './onboard.js';
-import { AID_KEYS, ASSIST_KEYS, assistsOf, circuitOf, lapsText, carsText, conditionsText, kickerText, introSunT, MENU_CARS, SETTINGS_SCHEMA, MINUS, DASH, NOLAP, AERO_NAMES, gearText, el, addStat, fmtLap, fmtRun, fmtClock, fmtGap, ordinal, validSetting, loadSettings, saveSettings } from './settings.js';
-import { markHtml, DIAL_SVG, placeSun, buildLegend, drawTopo, createMenu } from './menu.js';
+import { AID_KEYS, ASSIST_KEYS, assistsOf, circuitOf, lapsText, carsText, conditionsText, kickerText, introSunT, MENU_CARS, SETTINGS_SCHEMA, MINUS, DASH, NOLAP, AERO_NAMES, gearText, el, addStat, fmtLap, fmtRun, fmtClock, fmtGap, resultsView, jumpStartText, validSetting, loadSettings, saveSettings } from './settings.js';
+import { markHtml, DIAL_SVG, placeSun, buildLegend, drawTopo, navGuard, createMenu } from './menu.js';
 import { createMinimap } from './minimap.js';
+import { startSetting } from '../game/game.js';
 import { clamp } from '../core/math.js';
 import { TIME_OF_DAY } from '../core/sun.js';
 import { CIRCUITS } from '../world/circuits/index.js';
@@ -180,7 +181,7 @@ function createUI(root, handlers) {
       const m = activeMenu();
       if (AID_KEYS.includes(k) && m && m.pages && m.page === 'aids') m.show(m.page, m.index);
       if (k === 'car' && m && m.pages && (m.page === 'single' || m.page === 'online')) m.show(m.page, m.index);
-      if (k === 'field' && m && m.pages && m.page === 'grid') m.show(m.page, m.index);      // (the Start row follows the kind of field)
+      if ((k === 'field' || k === 'gridSize') && m && m.pages && m.page === 'grid') m.show(m.page, m.index);      // (the Start row follows the kind of field)
     },
   };
 
@@ -188,6 +189,7 @@ function createUI(root, handlers) {
   const titleMenu = createMenu(R.titleMenu, R.titleHint, api);
   const pauseMenu = createMenu(R.pauseMenu, R.pauseHint, api);
   const resultsMenu = createMenu(R.resultsMenu, null, api);
+  resultsMenu.guard = navGuard();                    // (the results come up mid-drive, with keys and buttons still down)
   const back = { back: true, hint: '' };
   const credits = () => {
     const list = el('div', 'ag-model-credits');
@@ -250,8 +252,12 @@ function createUI(root, handlers) {
   };
   const optionText = (k) => (SETTINGS_SCHEMA[k].options.find((o) => o[0] === settings[k]) || [0, String(settings[k])])[1];
   const carOf = () => MENU_CARS.find((c) => c.id === settings.car);
-  const lobbyHasF1 = () => !!(lobbyView.connected && lobbyView.lobby?.players?.some((p) => p.car && MENU_CARS.find((c) => c.id === p.car)?.class === 'f1'));
-  const startKey = () => (carOf()?.class === 'f1' || settings.field === 'mixed' || lobbyHasF1() ? 'startF1' : 'startLM');
+  // the Start setting the race will follow (game.js startSetting): by the drivers' cars (in a lobby everyone's) and
+  // the field, which in a lobby is as large as the room makes it (server/room.mjs _start)
+  const lobbyPlayers = () => (lobbyView.connected && lobbyView.lobby?.players) || [];
+  const raceCars = () => (lobbyView.connected ? Math.min(20, Math.max(settings.gridSize, lobbyPlayers().length, 1)) : soloCars());
+  const startKey = () => startSetting([settings.car, ...lobbyPlayers().map((p) => p.car)].map((id) => MENU_CARS.find((c) => c.id === id)?.class),
+    settings.field === 'mixed' && MENU_CARS.some((c) => c.class === 'f1'), raceCars());
   const classText = () => {
     const c = carOf();
     if (!c) return '';
@@ -894,30 +900,42 @@ function createUI(root, handlers) {
     pauseMenu.open(pausePages, 'main');
     setScreen('pause');
   };
-  ui.showResults = (r) => {
-    r = r || {};
-    const place = r.place || 0, mph = settings.units === 'mph';
-    R.rsPlace.textContent = (!r.dsq && place) || DASH;
-    R.rsOf.textContent = 'of ' + (r.cars || 20);
-    R.rsHead.textContent = r.dsq ? 'Disqualified' : place === 1 ? 'Victory' : place > 1 && place <= 3 ? 'Podium finish' : ordinal(place || 0) + ' place';
-    R.rsStats.textContent = '';
-    addStat(R.rsStats, 'Race time', r.dsq ? 'DSQ' : fmtLap(r.totalTime));
-    addStat(R.rsStats, r.bestLapIsFastest ? 'Fastest lap' : 'Best lap', fmtLap(r.bestLap), r.bestLapIsFastest ? 'best' : '');
-    addStat(R.rsStats, 'Top speed', String(Math.round((r.topSpeed || 0) * speedScale())), '', mph ? 'MPH' : 'KM/H');
-    if (r.fastestLap) addStat(R.rsStats, 'Race fastest', fmtLap(r.fastestLap.time), '', r.fastestLap.code);
-    R.rsRows.textContent = '';
-    const fl = r.fastestLap || null;
+  // results: the page shows resultsView (settings.js), writing only what differs from what it shows already, so a
+  // refresh while cars are still coming home leaves the menu, its focus and the table's scroll as they are
+  const rsRows = [];
+  function fillResults(r) {
+    const v = resultsView(r, speedScale(), settings.units === 'mph' ? 'MPH' : 'KM/H'), stats = JSON.stringify(v.stats);
+    setText(R.rsPlace, 'rsPlace', v.place); setText(R.rsOf, 'rsOf', v.of); setText(R.rsHead, 'rsHead', v.head);
+    if (S.rsStats !== stats) { S.rsStats = stats; R.rsStats.textContent = ''; for (const st of v.stats) addStat(R.rsStats, st[0], st[1], st[2], st[3]); }
     let meRow = null;
-    for (const e of r.classification || []) {
-      const row = el('div', 'rs-row' + (e.isPlayer ? ' me' : ''));
-      const cb = el('span', 'cb'); cb.style.setProperty('--c', e.color || '#8a8f9c');
-      const lead = e.place === 1 || e.gap === 0 || e.gap == null;
-      const isFl = !!fl && (fl.car != null && e.car != null ? e.car === fl.car : e.code === fl.code);
-      row.append(el('span', 'pl', String(e.place)), cb, el('span', 'cd', e.code), el('span', 'nm', e.name), el('span', 'tm', e.team || ''),
-        el('span', 'bl' + (isFl ? ' best' : ''), e.bestLap > 0 ? fmtLap(e.bestLap) : DASH), el('span', 'tt', e.dsq ? 'DSQ' : lead ? fmtLap(e.time) : fmtGap(e.gap, 3)));
-      R.rsRows.append(row);
-      if (e.isPlayer) meRow = row;
+    for (let i = 0; i < v.rows.length; i++) {
+      const e = v.rows[i];
+      let row = rsRows[i];
+      if (!row) {
+        row = rsRows[i] = { row: el('div'), pl: el('span', 'pl'), cb: el('span', 'cb'), cd: el('span', 'cd'), nm: el('span', 'nm'), tm: el('span', 'tm'), bl: el('span'), tt: el('span', 'tt'), v: {} };
+        row.row.append(row.pl, row.cb, row.cd, row.nm, row.tm, row.bl, row.tt);
+        R.rsRows.append(row.row);
+      }
+      const was = row.v;
+      if (was.cls !== e.cls) row.row.className = e.cls;
+      if (was.pos !== e.pos) row.pl.textContent = e.pos;
+      if (was.color !== e.color) row.cb.style.setProperty('--c', e.color);
+      if (was.code !== e.code) row.cd.textContent = e.code;
+      if (was.name !== e.name) row.nm.textContent = e.name;
+      if (was.team !== e.team) row.tm.textContent = e.team;
+      if (was.bestCls !== e.bestCls) row.bl.className = e.bestCls;
+      if (was.best !== e.best) row.bl.textContent = e.best;
+      if (was.time !== e.time) row.tt.textContent = e.time;
+      row.v = e;
+      if (e.me) meRow = row.row;
     }
+    while (rsRows.length > v.rows.length) rsRows.pop().row.remove();
+    return meRow;
+  }
+  ui.showResults = (r) => {
+    const meRow = fillResults(r);
+    R.rsRows.scrollTop = 0;
+    resultsMenu.guard.arm(performance.now());
     resultsMenu.open(resultsPages, 'main');
     setScreen('results');
     if (meRow) {
@@ -925,15 +943,18 @@ function createUI(root, handlers) {
       if (a.bottom > b.bottom) R.rsRows.scrollTop += a.bottom - b.bottom + a.height * 2;
     }
   };
+  // the classification moved on behind the results (cars coming home): the page follows it
+  ui.updateResults = (r) => { if (ui.screen === 'results') fillResults(r); };
 
   // ---------------------------------------------------------------- input
   function skipIntro() { call('onSkipIntro'); }
-  ui.nav = (a) => {
+  // key, repeat: the keydown behind it (none from a gamepad)
+  ui.nav = (a, key, repeat) => {
     const sc = ui.screen;
     if (a === 'pause') { if (sc === 'hud') pause(); else if (sc === 'pause') resume(); return; }
     if (sc === 'intro') { if (a === 'accept' || a === 'back') skipIntro(); return; }
     const m = sc === 'title' ? titleMenu : sc === 'pause' ? pauseMenu : sc === 'results' ? resultsMenu : null;
-    if (m) m.nav(a);
+    if (m) m.nav(a, key, repeat);
   };
   function onKey(e) {
     if (e.defaultPrevented || e.ctrlKey || e.metaKey || e.altKey) return;
@@ -954,7 +975,7 @@ function createUI(root, handlers) {
     if (sc === 'title' || sc === 'pause' || sc === 'results') {
       const a = sc === 'pause' && k === 'KeyP' ? 'pause' : KEYNAV[k];
       if (!a) return;
-      if (!(e.repeat && (a === 'accept' || a === 'back' || a === 'pause'))) ui.nav(a);
+      if (!(e.repeat && (a === 'accept' || a === 'back' || a === 'pause'))) ui.nav(a, k, e.repeat);
     } else if (sc === 'intro') {
       if (k !== 'Enter' && k !== 'NumpadEnter' && k !== 'Space' && k !== 'Escape') return;
       if (!e.repeat) skipIntro();
@@ -1012,4 +1033,4 @@ function createUI(root, handlers) {
   return ui;
 }
 
-export { AID_KEYS, ASSIST_KEYS, assistsOf, fmtLap, createUI };
+export { AID_KEYS, ASSIST_KEYS, assistsOf, fmtLap, jumpStartText, createUI };

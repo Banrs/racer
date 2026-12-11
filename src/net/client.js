@@ -12,8 +12,9 @@
 // carries its own moment (a human car's is its driver's own stamp), carried on by its motion (interp.js). When a newer
 // state corrects the prediction, the difference fades out over SMOOTH s instead of jumping. The car this machine
 // drives is simulated here from the host's handover on; after each step its state goes to the server (up to SEND_HZ),
-// stamped with the moment it is for. The order and places are worked out here every frame from the cars as drawn
-// (lap counts from the host), so the tower agrees with what is on screen.
+// stamped with the moment it is for. A car the server took back unasked (it had heard nothing of it for a while, or
+// put it back on the track) is asked for again at the next frame. The order and places are worked out here every
+// frame from the cars as drawn (lap counts from the host), so the tower agrees with what is on screen.
 import { PROTOCOL, KIND, encodeJSON, encodeCarMsg, decode, applyTiming } from './protocol.js';
 import { POS, Q0, VEL, ANG, S, RESPAWNS, makeRecord, readCar, writeCar, blendRecords } from './carstate.js';
 
@@ -102,6 +103,7 @@ class NetClient {
     this.id = 0; this.lobbyState = null;
     this.race = null; this.buffers = null; this.snap = null;
     this.rec = makeRecord(); this.sendAcc = 0; this.pingAt = this.clock.now(); this.silent = 0;
+    this.isAway = false; this.reclaim = false;          // told the server the driver is away · to ask for the car again
     this._timers = [];
     // extrapolatedMs: how far the newest states are behind the present (how far they are predicted) · relaysPerSecond:
     // the human car states passed on as they arrive, besides the regular snapshots
@@ -126,7 +128,7 @@ class NetClient {
   settings(s) { this.send({ type: 'settings', settings: s }); }
   start() { this.send({ type: 'start' }); }
   skip() { this.send({ type: 'skip' }); }
-  away(away) { this.send({ type: 'away', away }); }
+  away(away) { this.isAway = away; this.send({ type: 'away', away }); }
   loaded(raceOptions) { this.send({ type: 'loaded', race: raceOptions }); }
   close() { for (const t of this._timers) clearTimeout(t); this._timers.length = 0; this.handlers = {}; this.ws.close(); }
 
@@ -156,7 +158,7 @@ class NetClient {
       case 'welcome': this.id = msg.id; break;
       case 'pong': this.clock.sample(msg.t, msg.ts); break;
       case 'lobby': this.lobbyState = msg; h.lobby?.(msg); break;
-      case 'race': this.race = null; h.race?.(msg.config); break;
+      case 'race': this.race = null; this.isAway = this.reclaim = false; h.race?.(msg.config); break;
       case 'go': h.go?.(); break;
       case 'end': this.race = null; h.end?.(); break;
       // (only a refusal is the reason a later close gives: other errors are of the moment)
@@ -189,6 +191,7 @@ class NetClient {
   _handover(msg) {
     const race = this.race, car = race.cars[msg.slot];
     if (!car || car !== race.player) return;
+    this.reclaim = msg.to === 'host' && !this.isAway && !car.finished;
     if (msg.to === 'host') { race.setRemote(car); this.buffers[car.index].clear(); this.handlers.handover?.(msg.to); return; }
     // The host's state is msg.t old by now: the car's own AI drives it on to the present, then the driver has it.
     writeCar(car, Float64Array.from(msg.rec));
@@ -221,6 +224,8 @@ class NetClient {
     // mid-race the server talks at least five times a second: silence means a link that died without closing (frames
     // count, not the wall clock, so a stalled page does not count as silence)
     if ((this.silent += Math.min(dt, 0.1)) > SILENT_S && !this.closed) { this._lost('The race server stopped answering.'); this.ws.close(); return; }
+    // (a frame is drawn, so the driver is here: 'not away' is how the car is asked for)
+    if (this.reclaim) this.away(this.reclaim = false);
     // race state: the host's, run on to the present
     const since = Math.max(0, this.clock.serverNow() - s.clock) / 1000;
     race.time = this.raceTimeNow();

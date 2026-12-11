@@ -10,7 +10,8 @@
 //
 // Messages (JSON unless noted; see src/net/protocol.js):
 //   in   hello { protocol, build (the game's version), name, car, bot (a bot driver) } · ping { t } · profile { name, car } · settings { settings } · start (who controls)
-//        loaded { race } · away { away } (tab hidden / shown) · skip (host: skip the formation lap) · CAR (binary)
+//        loaded { race } · away { away } (tab hidden / shown; false also asks for a car the room took back) · skip (host: skip the formation lap)
+//        · CAR (binary)
 //   out  welcome { id } · pong { t, ts } · lobby { players [{ ..., bot, control }], host (player id, 0: none playing), server (host machine), join (addresses others connect to), settings, state }
 //        · race { config } · go
 //        handover { slot, to: 'you' | 'host', t, rec } · events { events } · timing · end
@@ -21,7 +22,7 @@ import { prepareCircuit } from '../src/world/track/surveyedroad.js';
 import { getTrack } from '../src/world/track/track.js';
 import { Race, STARTS } from '../src/sim/race.js';
 import { WEATHER_KINDS } from '../src/sim/weather.js';
-import { POS, S, makeRecord, readCar, writeCar } from '../src/net/carstate.js';
+import { POS, VEL, S, RESPAWNS, makeRecord, readCar, writeCar, validRecord } from '../src/net/carstate.js';
 import { PROTOCOL, encodeJSON, encodeSnapshot, timingOf } from '../src/net/protocol.js';
 
 const CARS = 20;                // the most cars a race can have
@@ -29,6 +30,14 @@ const TICK_MS = 1000 / 120, SNAPSHOT_MS = 1000 / 60, TIMING_MS = 200;
 const LOAD_TIMEOUT_MS = 120000, FINISHED_LINGER_MS = 30000;
 const COMPLETE_LINGER_MS = 8000;  // every car classified: long enough for the last finisher's results (4.5 s on) to show
 const FAR_M = 500;              // along the lap: beyond this a car is sent at a sixth of the snapshot rate (10 Hz)
+// What a driver's machine is trusted with: its own car's motion, within what a car can do.
+const SILENT_S = 2;             // race seconds without a state from a driver who has their car: the room's AI takes it back
+const STAMP_AGE_S = 1;          // a state is timed as no older than this (a sane link delivers well inside it)
+const MAX_SPEED = 130;          // m/s, beyond any car here (the quickest reaches about 111 in a tow): the most a state may show or imply
+const REACH_M = MAX_SPEED / 2;  // how far a car may get ahead of that speed (the first state after a handover, a clock set anew)
+const S_MATCH_M = 1;            // a state's lap position is the one its position gives, this closely
+const PUT_BACK_M = 5, PUT_BACK_S = 1;   // a car put back on the track: how far on round the lap it may land, and how often it may jump
+const LOC = { s: 0, d: 0, i: 0, u: 0 };
 // The settings the host chooses: [default, choices | [min, max]]
 const SETTINGS = {
   circuit: [CIRCUITS[0].id, CIRCUITS.map((c) => c.id)],
@@ -81,7 +90,14 @@ function cleanSettings(cur, s) {
 }
 // (untrusted JSON: only a string is converted, as an object such as { toString: 1 } throws when it is)
 const cleanCar = (c) => (typeof c === 'string' ? c.slice(0, 40) : null);
-const cleanName = (n) => (typeof n === 'string' ? n : '').replace(/[^\p{L}\p{N} ._'-]/gu, '').trim().slice(0, 18) || 'Driver';
+// A name as every lobby and timing tower shows it: letters, their marks and digits of any script and a few plain
+// signs, 18 characters at most. Nothing that steers the text around it gets through, a mark needs a letter to sit on
+// (none leads the name), and no letter carries a pile of them.
+function cleanName(n) {
+  if (typeof n !== 'string') return 'Driver';
+  const s = n.normalize('NFC').replace(/[^\p{L}\p{N}\p{Mn}\p{Mc} ._'-]/gu, '').replace(/^[\p{M} ]+/u, '').replace(/(\p{M}{4})\p{M}+/gu, '$1');
+  return Array.from(s).slice(0, 18).join('').trim() || 'Driver';
+}
 
 class Room {
   // name: the host machine's, for the lobby · defaults: settings to start the lobby with (a server's --grid-size, say)
@@ -110,7 +126,9 @@ class Room {
 
   // socket: { send(bytes), close(), buffered } · local: the connection comes from the host machine itself
   join(socket, { local = false } = {}) {
-    const p = { id: this.nextId++, socket, local, name: 'Driver', car: null, slot: -1, loaded: false, away: false, greeted: false };
+    // driving: told the car is theirs · quiet: race seconds since their last state of it · stamp: that state's own ·
+    // reach: metres the car may still move (see _plausible) · putBackAt: race time of its last jump back onto the track
+    const p = { id: this.nextId++, socket, local, name: 'Driver', car: null, slot: -1, loaded: false, away: false, greeted: false, driving: false, quiet: 0, stamp: -Infinity, reach: REACH_M, putBackAt: -Infinity };
     this.players.push(p);
     return p;
   }
@@ -164,18 +182,22 @@ class Room {
       case 'start': if (host && this.state === 'lobby') this._start(); return;
       case 'loaded': if (this.state !== 'lobby' && p.slot >= 0 && !p.loaded) this._loaded(p, m.race); return;
       case 'away': this._away(p, !!m.away); return;
-      case 'skip': if (host && this.race) this.race.skipFormation(); return;
+      case 'skip': if (host && this.race?.phase === 'formation') this.race.skipFormation(); return;
     }
   }
 
-  // binary CAR: the state of the car p drives, for race time t
+  // binary CAR: the state of the car p drives, for race time t. One that cannot be the car's next state is dropped
+  // (and a driver whose states are all dropped is a silent one: see _advance).
   carState(p, t, rec) {
     const car = this._carOf(p), race = this.race;
     if (!car?.remote || !Number.isFinite(t) || !rec) return;
-    if (!Number.isFinite(rec[POS]) || !Number.isFinite(rec[POS + 1]) || !Number.isFinite(rec[POS + 2]) || !Number.isFinite(rec[S])) return;
+    // (stamped no further ahead of this race's clock than a little, and not from before the state the car has)
+    t = Math.min(t, race.time + 0.5);
+    if (t < p.stamp || !this._plausible(p, car, MAX_SPEED * (t - p.stamp), rec)) return;
+    p.stamp = t; p.quiet = 0;
+    // (timed no earlier than its last state, nor than a sane link's delay ago: an older moment would bring its laps forward)
+    t = Math.max(t, car._tNow, race.time - STAMP_AGE_S);
     writeCar(car, rec);
-    // (stamped no earlier than its last state, nor ahead of this race's clock by more than a little)
-    t = Math.min(Math.max(t, car._tNow), race.time + 0.5);
     // the state as its driver sent it, for the snapshots: with its own stamp, so the others place it at its moment
     this.raw[car.index] = { rec, t };
     // and on to the others at once, not at the next snapshot (up to a snapshot interval sooner). The race state is for
@@ -185,6 +207,36 @@ class Room {
     race.remoteMoved(car, t);
     // with contact on, the AI meets the car where it is by now: its state is the link's latency old
     if (!race.ghostHumans) { const k = Math.min(Math.max(race.time - t, 0), 0.2); for (let i = 0; i < 3; i++) car.pos[i] += car.vel[i] * k; }
+  }
+
+  // Whether a driver's state can be their car's next one: every value one the simulation can hold (validRecord), the
+  // lap position the one the position gives, and the car no faster than a car is. span is how far a car at that speed
+  // gets in the time since the last state, by their stamps: the distance between the two counts against it, with
+  // REACH_M to spare (p.reach: what is left of that). A car put back on the track (its respawn count moved) may jump
+  // further, though not on round the lap.
+  _plausible(p, car, span, rec) {
+    if (!validRecord(rec, car)) return false;
+    const race = this.race, tr = race.track, s = rec[S], x = rec[POS], y = rec[POS + 1], z = rec[POS + 2];
+    if (!(s >= 0 && s <= tr.length) || Math.hypot(rec[VEL], rec[VEL + 1], rec[VEL + 2]) > MAX_SPEED) return false;
+    // (where two stretches of track pass each other the driver's machine may hold to the other one: as good, if the
+    // car is as near it)
+    tr.locate(x, z, car.trackHint, LOC);
+    if (Math.abs(tr.deltaS(LOC.s, s)) > S_MATCH_M) {
+      const near = Math.abs(LOC.d);
+      tr.locate(x, z, Math.floor(s / tr.ds) % tr.n, LOC);
+      if (Math.abs(tr.deltaS(LOC.s, s)) > S_MATCH_M || Math.abs(LOC.d) > near + 1) return false;
+    }
+    // (from the last state as its driver sent it: with contact on, the car itself has been moved on from there)
+    const from = this.raw[car.index]?.rec, reach = Math.min(p.reach + span, REACH_M);
+    const far = from ? Math.hypot(x - from[POS], y - from[POS + 1], z - from[POS + 2]) : Math.hypot(x - car.pos[0], y - car.pos[1], z - car.pos[2]);
+    if (far <= reach) p.reach = reach - far;
+    else {
+      const left = car.outside ? car._outS : car.s;
+      if (rec[RESPAWNS] === (car.respawns || 0) || race.time - p.putBackAt < PUT_BACK_S || tr.deltaS(left, s) > span + PUT_BACK_M) return false;
+      p.putBackAt = race.time;
+    }
+    car.trackHint = LOC.i;
+    return true;
   }
 
   // ---------------------------------------------------------------------------------- lobby
@@ -203,7 +255,7 @@ class Room {
     const players = this.players.filter((p) => p.greeted);
     // humans take the host's grid position and the places in front of it, in joining order (wrapping round the grid)
     const n = Math.min(CARS, Math.max(this.settings.gridSize, players.length, 1)), first = Math.min(this.settings.grid, n) - 1;
-    players.forEach((p, k) => { p.slot = (first - k + n * 2) % n; p.loaded = false; p.away = false; });
+    players.forEach((p, k) => { p.slot = (first - k + n * 2) % n; p.loaded = false; p.away = false; p.driving = false; });
     this.config = {
       seed: (Math.random() * 2 ** 31) | 0, settings: this.settings, cars: n,
       humans: players.map((p) => ({ id: p.id, name: p.name, car: p.car, slot: p.slot })),
@@ -265,7 +317,7 @@ class Room {
   _end() {
     clearInterval(this.timer); clearTimeout(this.loadTimer);
     this.timer = null; this.race = null; this.state = 'lobby';
-    for (const p of this.players) { p.slot = -1; p.loaded = false; }
+    for (const p of this.players) { p.slot = -1; p.loaded = false; p.driving = false; }
     this._broadcast({ type: 'end' });
     this._lobby();
   }
@@ -274,26 +326,43 @@ class Room {
   _carOf(p) { return this.race && p.slot >= 0 ? this.race.cars[p.slot] : null; }
   _ownerOf(slot) { return this.players.find((p) => p.slot === slot) || null; }
 
-  // The driver takes their car (at the green, or back from away). The state is the car's now, for them to run on.
+  // The driver takes their car (at the green, back from away, or back from the room's AI when they ask). The state is
+  // the car's now, for them to run on.
   _handTo(p) {
     const car = this._carOf(p), race = this.race;
     if (!car || p.away || !p.loaded || car.finished || race.phase !== 'racing') return;
     race.setRemote(car);
     this.raw[car.index] = null;
+    p.driving = true; p.quiet = 0; p.stamp = p.putBackAt = -Infinity; p.reach = REACH_M;
     this._send(p, { type: 'handover', slot: p.slot, to: 'you', t: race.time, rec: Array.from(readCar(car, this.rec)) });
+  }
+
+  // The room's AI takes the car from its driver, who is told.
+  _take(p, car) {
+    this.race.takeOver(car);
+    p.driving = false;
+    this._send(p, { type: 'handover', slot: p.slot, to: 'host' });
   }
 
   _away(p, away) {
     p.away = away;
     const car = this._carOf(p);
     if (!car) return;
-    if (away && car.remote) { this.race.takeOver(car); this._send(p, { type: 'handover', slot: p.slot, to: 'host' }); }
+    if (away && car.remote) this._take(p, car);
     else if (!away && !car.remote) this._handTo(p);
   }
 
+  // (an error in a race ends that race, its players told why: the server and its lobby stay up)
   _tick() {
-    const race = this.race, now = performance.now();
-    race.step((now - this.last) / 1000, null);
+    try { this._advance(); } catch (e) {
+      this.log('the race stopped on an error: ' + (e?.stack || e));
+      this._abort('The race was stopped by an error on the server' + (e?.message ? ` (${e.message}).` : '.'));
+    }
+  }
+
+  _advance() {
+    const race = this.race, now = performance.now(), dt = (now - this.last) / 1000;
+    race.step(dt, null);
     this.last = now;
     let urgent = false;
     const home = [];                                    // human cars that finished this tick
@@ -312,10 +381,18 @@ class Room {
       }
     }
     race.clearEvents();
+    // A driver who has their car and sends no state of it (a page that stopped, a link that hangs, states that cannot
+    // be the car's): the AI takes it back. Race time counts, a step at most a tick, so a stall here is no silence there.
+    for (const p of this.players) {
+      const car = this._carOf(p);
+      if (car?.remote && (p.quiet += Math.min(dt, 0.1)) > SILENT_S) this._take(p, car);
+    }
     if (urgent || now >= this.nextSnap) { this.nextSnap = now + SNAPSHOT_MS; this._snapshot(now); }
     // the timing goes first when a driver is home: their machine learns they finished before the handover
     if (home.length || now >= this.nextTiming) { this.nextTiming = now + TIMING_MS; this._racers(timingOf(race)); }
-    for (const slot of home) { const p = this._ownerOf(slot); if (p) this._send(p, { type: 'handover', slot, to: 'host' }); }
+    for (const slot of home) { const p = this._ownerOf(slot); if (p) { p.driving = false; this._send(p, { type: 'handover', slot, to: 'host' }); } }
+    // a car the race took from its driver (out of the circuit for longer than their machine had to put it back): they are told
+    for (const p of this.players) if (p.driving && !this._carOf(p)?.remote) { p.driving = false; this._send(p, { type: 'handover', slot: p.slot, to: 'host' }); }
     // over: every car classified, or the humans home a while (each long enough for the results), or nobody left racing
     if (race.phase === 'finished' && !this.finishedAt) this.finishedAt = now;      // (race.complete sets 'finished' too)
     const linger = race.complete ? COMPLETE_LINGER_MS : FINISHED_LINGER_MS;

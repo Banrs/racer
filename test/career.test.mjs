@@ -31,7 +31,7 @@ test('storage: reads what the browser holds, writes through, and survives what d
 
 useStore();
 const { GRADES, MEDALS, newProfile, sanitizeProfile, loadProfile, saveProfile, bestOf, gradeOf, consistency, raceReport, applyReport } = await import('../src/game/profile.js');
-const { POINTS, LAST_LIGHT, CALENDAR, newSeason, sanitizeSeason, loadSeason, saveSeason, clearSeason, seasonOver, nextRound, roundPoints, recordRound, standings, seasonSummary } = await import('../src/game/season.js');
+const { POINTS, LAST_LIGHT, CALENDAR, newSeason, sanitizeSeason, loadSeason, saveSeason, clearSeason, seasonOver, nextRound, setGrid, roundPoints, recordRound, standings, seasonSummary } = await import('../src/game/season.js');
 const { Engineer } = await import('../src/game/engineer.js');
 const { SETTINGS_SCHEMA, raceLength, lengthText, fmtLap } = await import('../src/ui/settings.js');
 const { TIME_OF_DAY } = await import('../src/core/sun.js');
@@ -44,7 +44,13 @@ test('a race report pays for the place, the distance, a clean drive and the fast
   const rep = raceReport(RACE);
   assert.equal(rep.gained, 8);
   assert.equal(rep.clean, true);
-  assert.deepEqual(rep.xp, { place: 99, distance: 28, clean: 25, fastest: 15, medal: 0, total: 167 });
+  assert.deepEqual(rep.xp, { place: 99, distance: 28, clean: 25, fastest: 15, pole: 0, medal: 0, total: 167 });
+  // a race started from a pole the driver qualified for pays for it, and the card counts it
+  const pole = raceReport({ ...RACE, grid: 1, pole: true }), card = newProfile();
+  assert.deepEqual([pole.pole, pole.xp.pole, pole.xp.total - rep.xp.total], [true, 20, 20]);
+  assert.equal(applyReport(card, pole).xp, pole.xp.total);
+  assert.deepEqual([card.poles, sanitizeProfile(JSON.parse(JSON.stringify(card))).poles, sanitizeProfile({}).poles], [1, 1, 0]);
+  assert.equal(raceReport({ ...RACE, mode: 'trial', pole: true }).pole, false);
   assert.ok(Math.abs(rep.consistency - 0.2) < 1e-9, 'the flying laps\' spread, the lap from the start left out');
   // a harder, fuller field pays more for the same place; a put-back or a penalty is not a clean race
   assert.ok(raceReport({ ...RACE, difficulty: 0.92 }).xp.place > rep.xp.place);
@@ -130,24 +136,36 @@ test('the calendar: six rounds on circuits the game has, each later in the day t
   assert.deepEqual(CALENDAR.filter((r) => r.duration).map((r) => [r.name, r.duration, r.timeOfDay]), [['Last Light', LAST_LIGHT, 'dusk']]);
 });
 
-test('a season\'s grid: the same rivals in an order of their own, the player where they finished the round before', () => {
+test('a season\'s grid: the rivals in the order of their pace on the day, the player where they qualified, or last', () => {
   const s = newSeason({ car: 'redbull_rb17', cars: 12, seed: 99 });
   assert.equal(newSeason({ car: 'redbull_rb17', cars: 4 }).cars, 8);
   assert.equal(newSeason({ car: 'redbull_rb17', cars: 99 }).cars, 20);
   const r = nextRound(s);
-  assert.deepEqual([r.index, r.name, r.circuit, r.playerSlot], [0, 'First Light', 'arvenne', 5]);
-  assert.deepEqual([...r.order].sort((a, b) => a - b), [...Array(12).keys()]);
-  assert.equal(r.order[r.playerSlot], 0);
+  // no lap set: the player starts last, behind the rivals in their order
+  assert.deepEqual([r.index, r.name, r.circuit, r.playerSlot, r.qualified], [0, 'First Light', 'arvenne', 11, false]);
+  assert.deepEqual([...r.rivals].sort((a, b) => a - b), [...Array(11).keys()].map((i) => i + 1));
+  assert.deepEqual(r.order, [...r.rivals, 0]);
   assert.deepEqual(nextRound(newSeason({ car: 'redbull_rb17', cars: 12, seed: 99 })), r, 'the same season, the same grid');
   assert.notDeepEqual(nextRound(newSeason({ car: 'redbull_rb17', cars: 12, seed: 100 })).order, r.order);
-  // the player wins from the fifth row: pole next time, and the rivals keep most of their order
-  const won = [0, ...r.order.filter((id) => id !== 0)];
+  // a qualified grid is the round's: a whole field for the round to come, kept with the season, gone once it is raced
+  const grid = [r.rivals[0], r.rivals[1], 0, ...r.rivals.slice(2)];
+  assert.equal(setGrid(s, grid.slice(1)), false, 'not a whole field');
+  assert.equal(setGrid(s, [0, 0, ...grid.slice(2)]), false, 'a driver twice');
+  assert.equal(s.grid, undefined);
+  assert.equal(setGrid(s, grid), true);
+  const q = nextRound(s);
+  assert.deepEqual([q.order, q.playerSlot, q.qualified, q.rivals], [grid, 2, true, r.rivals]);
+  assert.deepEqual(sanitizeSeason(JSON.parse(JSON.stringify(s))).grid, { index: 0, order: grid });
+  assert.equal(sanitizeSeason({ ...s, grid: { index: 1, order: grid } }).grid, undefined, 'a grid for another round is dropped');
+  assert.equal(sanitizeSeason({ ...s, grid: { index: 0, order: grid.slice(1) } }).grid, undefined);
+  // the player wins from the second row; the next round has no grid until it is qualified for
+  const won = [0, ...r.rivals];
   assert.deepEqual(recordRound(s, finish(won)), { index: 0, name: 'First Light', place: 1, points: POINTS[0] + 1, fastest: true, over: false });
+  assert.equal(s.grid, undefined);
   const r2 = nextRound(s);
-  assert.deepEqual([r2.index, r2.circuit, r2.playerSlot, r2.order[0]], [1, 'spa', 0, 0]);
+  assert.deepEqual([r2.index, r2.circuit, r2.playerSlot, r2.qualified], [1, 'spa', 11, false]);
   assert.notEqual(r2.seed, r.seed);
-  const rank = (order) => order.filter((id) => id !== 0);
-  const moved = rank(r2.order).reduce((a, id, i) => a + Math.abs(rank(r.order).indexOf(id) - i), 0) / 11;
+  const moved = r2.rivals.reduce((a, id, i) => a + Math.abs(r.rivals.indexOf(id) - i), 0) / 11;
   assert.ok(moved > 0 && moved < 3, 'a little of the day\'s form, not a new order: ' + moved);
 });
 
@@ -303,27 +321,49 @@ test('the season page: sets a season up, then races its rounds on their own circ
   const { c, settings, log, back, row, text } = career();
   assert.deepEqual(c.mainRows.map((r) => [r.label, r.page]), [['Season', 'season'], ['Time trial', 'trial'], ['Driver', 'driver']]);
   assert.equal(c.mainRows[0].detail(), 'The Long Day');
-  assert.deepEqual(c.pages.season.items.filter((it) => !it.node).map((it) => it.label || it.key || 'back'), ['Start season', 'car', 'difficulty', 'gridSize', 'back']);
-  assert.match(row('season', 'Start season').hint, /^Round 1: Circuit du Val d.Arvenne · 3 laps · Morning sun\./);
+  assert.deepEqual(c.pages.season.items.filter((it) => !it.node).map((it) => it.label || it.key || 'back'), ['Start season', 'car', 'difficulty', 'gridSize', 'Rivals', 'back']);
+  assert.match(row('season', 'Start season').hint, /^Round 1 opens with qualifying: Circuit du Val d.Arvenne · 3 laps · Morning sun\./);
+  // a season opens with round one's qualifying: one flying lap alone, in the dry, in the round's light
   row('season', 'Start season').run();
-  const s = loadSeason();
+  const s = loadSeason(), r = nextRound(s);
   assert.deepEqual([s.car, s.difficulty, s.cars, s.rounds.length], ['redbull_rb17', 0.78, 12, 0]);
-  const o = log.start[0];
+  const ql = log.start[0];
   assert.deepEqual(log.set, [], 'already on the first round\'s circuit');
-  assert.deepEqual(o.season, { index: 0, name: 'First Light', rounds: 6 });
-  assert.deepEqual([o.car, o.difficulty, o.cars, o.playerSlot, o.grid, o.weather, o.timeOfDay, o.duration, o.field], ['redbull_rb17', 0.78, 12, 5, 6, 'clear', 'morning', undefined, 'same']);
+  assert.deepEqual([ql.season, ql.hotlap, ql.qualify, ql.car, ql.difficulty, ql.seed, ql.weather, ql.timeOfDay], [{ index: 0, name: 'First Light', rounds: 6 }, true, { rivals: r.rivals }, 'redbull_rb17', 0.78, r.seed, 'clear', 'morning']);
+  assert.deepEqual(ql.assists, { aids: 'full', abs: 2, tc: 2, sc: 2, steerHelp: 2, autoGears: true, autoBoost: true });
+  // until a lap is set the page leads with qualifying, and racing means starting last
+  assert.deepEqual(c.pages.season.items.filter((it) => !it.node).map((it) => it.label || 'back'), ['Qualify for round 1', 'Race round 1', 'Rivals', 'Standings', 'Abandon season', 'back']);
+  assert.equal(row('season', 'Qualify for round 1').primary, true);
+  assert.match(row('season', 'Qualify for round 1').hint, /^One flying lap alone at Circuit du Val d.Arvenne, in the dry, against the rivals. laps\. It sets your place on the grid\. No rewinds\.$/);
+  assert.match(row('season', 'Race round 1').hint, /With no lap set you start last, P12 of 12 in the /);
+  // qualified third: the page leads with the race, from that grid
+  setGrid(s, [r.rivals[0], r.rivals[1], 0, ...r.rivals.slice(2)]);
+  saveSeason(s);
+  assert.deepEqual(c.pages.season.items.slice(0, 2).map((it) => [it.label, it.primary]), [['Race round 1', true], ['Qualify again', false]]);
+  assert.match(row('season', 'Race round 1').hint, /^First Light: .* You qualified P3 of 12 in the /);
+  row('season', 'Race round 1').run();
+  const o = log.start[1];
+  assert.deepEqual(o.season, { index: 0, name: 'First Light', rounds: 6, qualified: true });
+  assert.deepEqual([o.car, o.difficulty, o.cars, o.playerSlot, o.grid, o.weather, o.timeOfDay, o.duration, o.field, o.hotlap], ['redbull_rb17', 0.78, 12, 2, 3, 'clear', 'morning', undefined, 'same', undefined]);
   assert.deepEqual([o.order, o.seed], [nextRound(s).order, nextRound(s).seed]);
-  assert.deepEqual(o.assists, { aids: 'full', abs: 2, tc: 2, sc: 2, steerHelp: 2, autoGears: true, autoBoost: true });
-  // round one is raced: second place. The page offers round two, which is at Spa
+  assert.equal(c.raceRound, row('season', 'Race round 1').run, 'the results screen starts the race the same way');
+  // round one is raced: second place. The page offers round two, which is at Spa, with no lap set for it yet
   recordRound(s, finish([o.order[0], 0, ...o.order.filter((id, i) => i > 0 && id !== 0)]));
   saveSeason(s);
   assert.equal(c.mainRows[0].detail(), 'Round 2 of 6');
   const go = row('season', 'Race round 2');
-  assert.match(text(go.hint), /^High Sun: Circuit de Spa-Francorchamps · 2 laps · Midday sun · Changeable\. You start P2 of 12 in the /);
+  assert.match(text(go.hint), /^High Sun: Circuit de Spa-Francorchamps · 2 laps · Midday sun · Changeable\. With no lap set you start last, P12 of 12 in the /);
   assert.equal(row('season', 'Standings').detail(), 'P2 · 18 pts');
   go.run();
   assert.deepEqual(log.set, [['circuit', 'spa']]);
-  assert.deepEqual([log.start[1].season.index, log.start[1].weather, log.start[1].playerSlot], [1, 'changeable', 1]);
+  assert.deepEqual([log.start[2].season.index, log.start[2].season.qualified, log.start[2].weather, log.start[2].playerSlot], [1, false, 'changeable', 11]);
+  row('season', 'Qualify for round 2').run();
+  assert.deepEqual([log.start[3].hotlap, log.start[3].weather, log.start[3].timeOfDay, log.start[3].qualify.rivals.length], [true, 'clear', 'noon', 11], 'qualifying is run in the dry whatever the race brings');
+  // the rivals page: a line and a word for each driver of the field
+  const rv = c.pages.rivals.items[1].node();
+  assert.equal(c.pages.rivals.items[0], back);
+  assert.equal(all(rv, 'tb').length, 11);
+  assert.match(all(rv, 'tb')[0].textContent, /^8.+ · Alpenglow Works(Late braker)$/);
   // its calendar and tables draw: a line per round, per driver and per team
   const cal = c.pages.season.items.find((it) => it.node).node();
   assert.deepEqual(all(cal, 'tb').map((l) => l.textContent), ["1First Light · Val d'ArvenneP2 · 18 pts", '2High Sun · Spa-FrancorchampsNext', '3Long Shadows · NordschleifeAfternoon', '4Golden Hour · La SartheGolden hour', "5Last Light · Val d'ArvenneDusk", '6Full Moon · Nürburgring 24hNight']);
@@ -371,7 +411,7 @@ test('the time trial and driver pages: the record, the medals and the card', () 
   assert.equal(c.mainRows[2].detail(), 'Valley licence');
   const card = c.pages.driver.items[1].node().textContent;
   assert.match(card, /^Licence: Valley · 237 XP · 163 to Treeline/);
-  assert.match(card, /Starts1Wins0Podiums1Clean races1Laps4Distance19\.2 kmTime trials1/);
+  assert.match(card, /Starts1Wins0Podiums1Poles0Clean races1Laps4Distance19\.2 kmOn track/);
   assert.match(card, /SeasonsP1Red Bull RB17131 pts · 3 wins/);
   assert.match(card, /Best lapsSVal d.Arvenne · Red Bull RB171:06\.400/);
 });
@@ -402,4 +442,25 @@ test('the results screen: a round\'s points, what the card gained, a trial\'s me
   assert.equal(c.results(trial(-1, { flashbacks: 2, newBest: false }), stats, note), 'Time trial');
   assert.match(stats.textContent, /Bronze1:12\.100$/);
   assert.equal(note.textContent, 'Rewound lap: not on record');
+  // qualifying: the place on the grid for a heading, the lap against pole, and what the lap earned the card
+  const quali = (place, lap, more) => ({ ...trial(1, { newBest: false }), classification: [{ code: 'KES', time: 66.1 }, { code: 'VAL', time: 66.9 }], card: { xp: 9, newMedal: false },
+    report: raceReport({ mode: 'trial', circuit: 'arvenne', car: 'redbull_rb17', cars: 12, place, laps: 1, bestLap: lap, distance: 4600, time: 70 }),
+    qualifying: { place, cars: 12, lap, gap: lap ? lap - 66.1 : 0, pole: 66.1, poleCode: 'KES', grid: [], ...more } });
+  stats = node('div');
+  assert.equal(c.results(quali(3, 66.4), stats, note), '3rd on the grid');
+  assert.equal(stats.textContent, 'Lap1:06.400Pole1:06.100KESGridP3');
+  assert.equal(note.textContent, 'You start P3 of 12 · +9 XP');
+  assert.equal(c.results(quali(2, 66.4), node('div'), note), 'Front row');
+  stats = node('div');
+  const onPole = quali(1, 65.9, { pole: 65.9, poleCode: 'YOU' });
+  onPole.classification = [{ code: 'YOU', time: 65.9 }, { code: 'KES', time: 66.1 }];
+  assert.equal(c.results(onPole, stats, note), 'Pole position');
+  assert.equal(stats.textContent, 'Lap1:05.900Margin0.200KESGridP1');
+  stats = node('div');
+  assert.equal(c.results(quali(12, 0), stats, note), 'No time set');
+  assert.equal(stats.textContent, 'LapNo timePole1:06.100KESGridP12');
+  assert.match(note.textContent, /^No lap set: you start last/);
+  // a race from a pole that was qualified for says so
+  c.results({ report: raceReport({ ...RACE, grid: 1, place: 1, pole: true }), card }, node('div'), note);
+  assert.match(note.textContent, /^Held P1 · From pole · Clean race/);
 });

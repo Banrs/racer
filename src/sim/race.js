@@ -18,6 +18,9 @@
 //  - opts.tyres ({ compound: 'auto' | a compound's id, for the human cars }): every car runs the race on one set of
 //    tyres that warms, wears and suits the weather or does not (sim/compound.js; car.tyres). Without it every tyre is
 //    the same and stays as new.
+//  - opts.drivers (per grid slot, null for none: { aggression, patience, consistency, lateBrake (0..1), wet, tyres
+//    (-1..1) }, game/rivals.js): the rival at that slot races to a style of their own in place of traits drawn from
+//    the seed (car.driver): how they attack and defend, how they go in the rain, how long their tyres last.
 import { clamp, lerp, smoothstep, wrapAngle, mulberry32 } from '../core/math.js';
 import { getTrack } from '../world/track/track.js';
 import { makeCarParams, classParams, SIM_HZ, RAD_TO_RPM } from './params.js';
@@ -62,6 +65,8 @@ function wake(out, x, y, vLead, vFollow, W, Lc) {
 const AI_ASSISTS = Object.freeze({ abs: 2, tc: 2, sc: 1, steerHelp: 0, autoGears: true });
 const SAT_AXES = new Float64Array(8);
 const MARK = 25;       // metres between timing marks used for live gaps
+const WET_SKILL = [0.006, 0.014];   // pace a driver at home in the rain finds on a track wet through, and one who is not gives away
+const TYRE_CARE = 0.15;             // how much longer a set lasts under the gentlest driver, and how much shorter under the hardest
 const ROW_GAP = 14;    // formation: metres between rows (room for a flat-out launch at the green)
 const GRID_LAT = 2.9;  // formation: metres either side of the centreline
 const LAUNCH_DISTANCE = 300;
@@ -187,6 +192,8 @@ class Race {
       const isPlayer = humanSlots.has(k);
       const skill = clamp(1 - k / Math.max(1, n - 1) + (rnd() - 0.5) * 0.1, 0, 1);
       const aggression = 0.35 + rnd() * 0.55;
+      // (the rival at this slot as a driver with a style of their own: opts.drivers)
+      const who = (!isPlayer && opts.drivers?.[k]) || null;
       const lim = aiLimits(isPlayer ? 0.6 : skill, this.difficulty);
       const cls = classes[k], dims = physicsDims(models[k]), base = classParams(cls);
       const cp = wet(makeCarParams(base, dims));
@@ -209,9 +216,12 @@ class Race {
       car.assists = isPlayer ? car._humanAssists : AI_ASSISTS;
       const aiGrip = lim.grip * (cp.aiLimit.grip ?? 1);         // (the class's own cornering plan: params aiLimit)
       car.ai = new AIDriver(car, line, {
-        skill: isPlayer ? 0.6 : skill, aggression, seed: this.seed + k * 7919, grip: aiGrip, brake: lim.brake,
+        skill: isPlayer ? 0.6 : skill, aggression: who?.aggression ?? aggression, seed: this.seed + k * 7919, grip: aiGrip, brake: lim.brake,
+        // (a style's consistency is half the driver's own, half what the day's pace gives them)
+        traits: who ? { patience: who.patience, lateBrake: who.lateBrake, consistency: clamp(0.5 * who.consistency + 0.5 * (0.3 + 0.55 * skill), 0, 1) } : undefined,
         profile: line.makeProfile({ grip: aiGrip, brake: lim.brake }),
       });
+      car.driver = who;
       if (!isPlayer && this.control) car.ai.lateProfile();
       car.aiActive = true;
       car.remote = !this.control;     // a client simulates no car until the host hands it one
@@ -233,6 +243,7 @@ class Race {
     this.planning = this.liveGrip || this.tyres; this._wetNext = 0; this._wetTyres = false;
     this._wx = {};
     if (this.tyres) this._fitTyres(opts.tyres);
+    this._wetSkill();
 
     if (this.lemans) this.grid = this._echelon(rnd);
     else if (this.standingStart) {
@@ -847,7 +858,7 @@ class Race {
     if (this.planning) this.prepare();
     if (this.liveGrip) {
       const g = this.weather.gripAt(this.time);
-      if (Math.abs(g - this._gripNow) >= 1e-4) { this._gripNow = g; this._setGrip(g); }
+      if (Math.abs(g - this._gripNow) >= 1e-4) { this._gripNow = g; this._setGrip(g); this._wetSkill(); }
     }
     const g = this._gripNow, lo = this._planLo, span = this.grip - lo;
     for (const c of this.cars) {
@@ -867,6 +878,13 @@ class Race {
   // ------------------------------------------------------------------------------------ tyres that wear
   // One set per car for the race: a human's as asked (o.compound: a compound's id, or 'auto'), a rival's by its own
   // reckoning of the race's length, its pace and the forecast (pickCompound), a little differently from car to car.
+  // A driver's way with a wet track (opts.drivers wet, -1..1) into the pace they hold against their speed plan: a
+  // rain master gives nothing away as the water rises, a fair-weather driver backs off by up to WET_SKILL[1].
+  _wetSkill() {
+    const water = this.weather.sample(this.time, this._wx).water;
+    for (const c of this.cars) if (c.driver) c.ai.wetPace = 1 + (c.driver.wet > 0 ? WET_SKILL[0] : WET_SKILL[1]) * c.driver.wet * water;
+  }
+
   _fitTyres(o) {
     const W = this.weather, wx = this._wx, std = this.track.def?.laps ?? 3, noise = mulberry32((this.seed ^ 0x7e57a11) >>> 0);
     const water = (t) => W.sample(t, wx).water;
@@ -876,6 +894,7 @@ class Race {
       const id = c.isPlayer && COMPOUND_IDS.includes(o.compound) ? o.compound
         : pickCompound({ raceSeconds, stdSeconds, difficulty: this.difficulty, water, noise: c.isPlayer ? null : () => (noise() - 0.5) * 0.008 });
       fitTyres(c, id, { stdSeconds, raceSeconds, lapSeconds, length: this.track.length });
+      if (c.driver) c.tyres.lifeS *= 1 + TYRE_CARE * c.driver.tyres;      // (how a set lasts under this driver)
     }
   }
 

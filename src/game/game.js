@@ -8,6 +8,8 @@ import { clamp, damp, mulberry32, srgbHex, smoothstep, DEG } from '../core/math.
 import { TIME_OF_DAY } from '../core/sun.js';
 import { TEAMS, DRIVERS, teamLivery, tyreColor } from './teams.js';
 import { medalTimes, medalFor } from './trial.js';
+import { rivalLaps, classify } from './qualifying.js';
+import { rivalOf } from './rivals.js';
 import { partBounds } from '../world/carslot.js';
 import { driverProfile } from '../world/people/profiles.js';
 import { makeDriverPose } from '../world/people/rig.js';
@@ -140,7 +142,8 @@ class Game {
   //   weather, timeOfDay, grip, hotlap, duration (s: a timed race, sim/race.js), tyres ('auto' or a compound's id: a
   //   race on tyres that wear, sim/compound.js; not in a time trial, the demo or a network race), order (the grid as driver ids, pole
   //   first, with the player's 0 in playerSlot: a season's; otherwise the seed shuffles it), best ({ lap, marks }: a
-  //   time trial's stored best lap and its trace, so the delta runs from the first lap) }
+  //   time trial's stored best lap and its trace, so the delta runs from the first lap), qualify ({ rivals: driver
+  //   ids, the quickest on the day first }: with hotlap, the lap is a qualifying lap against theirs: game/qualifying.js) }
   // Network races add: role 'client', seed, ghostHumans, humans [{ slot, name, car }] (every driver, this one
   // included), heroSlot (the host's slot) and cars (the field's size). The field then comes out the same on every machine.
   start(opts = {}) {
@@ -193,6 +196,8 @@ class Game {
         accent: factory && mdl.accent ? mdl.accent : team.accent,
         pattern: factory && mdl.pattern != null ? mdl.pattern : team.patterns[id & 1],
         modelIdx, isPlayer, factory,
+        // (a rival's style of racing: a race against the AI on this machine)
+        rival: !demo && !isPlayer && !opts.humans && (opts.role ?? 'solo') === 'solo' ? rivalOf(id) : null,
       };
     });
     this.carModels = this.entries.map((e) => models[e.modelIdx]);
@@ -209,6 +214,7 @@ class Game {
       models: this.carModels, start, flyingStart: opts.hotlap && !demo ? { distance: 1000 } : null,
       difficulty: opts.difficulty ?? 0.62, assists: { ...DEFAULT_ASSISTS, ...(opts.assists || {}) }, seed: opts.seed ?? 20261121,
       role: opts.role, humanSlots: opts.humans?.map((h) => h.slot), ghostHumans: opts.ghostHumans,
+      drivers: this.entries.map((e) => e.rival),
       tyres: !demo && !opts.hotlap && !opts.humans && (opts.role ?? 'solo') === 'solo' && opts.tyres && opts.tyres !== 'off' ? { compound: opts.tyres } : null,
     });
     // what a race server needs to run the same race (server/room.mjs): the car models as physics metadata only
@@ -262,6 +268,8 @@ class Game {
     this.bestLap = best ? best.lap : 0; this.newBest = false;
     if (best) { this.bestTrace.set(best.marks); this.hasBest = true; }
     this.medals = opts.hotlap && !demo ? medalTimes(this.race.player) : null;
+    // qualifying: the rivals' laps, pole first (the same every time the session is run: the seed is the round's)
+    this.quali = opts.hotlap && !demo && opts.qualify?.rivals?.length ? rivalLaps(this.race.player, opts.qualify.rivals, opts.difficulty ?? 0.62, opts.seed ?? 0) : null;
     this.tally = { contacts: 0, overtakes: 0 }; this._contactT = -9;
     this.sectorState = ['none', 'none', 'none']; this.sectorTime = [0, 0, 0]; this.sectorClear = 0;
     // the race runs one stretch of the sun's path (main.js setEvening), chosen by the Time of day setting
@@ -358,8 +366,8 @@ class Game {
         inp.boost = this.overtakeOn;
       }
       this.overtakeRequested = !!inp?.boost && !pl?.aiActive;
-      // hotlap flashback: held, the run steps back through the last ~15 s instead of advancing
-      const fb = this.opts.hotlap && pl && !pl.finished ? (this.flashback ??= new Flashback()) : null;
+      // hotlap flashback: held, the run steps back through the last ~15 s instead of advancing (not in qualifying)
+      const fb = this.opts.hotlap && !this.quali && pl && !pl.finished ? (this.flashback ??= new Flashback()) : null;
       if (fb && inp?.rewind && fb.rewind(pl, race, dt, this)) {
         if (this._lapRec) {
           const t = race.time - pl.lapStart;
@@ -972,10 +980,11 @@ class Game {
     s.lapTime = lapT; s.lastLap = pl.lastLap; s.bestLap = pl.bestLap; s.delta = delta;
     s.sector = pl.sector;
     for (let i = 0; i < 3; i++) { s.sectors[i].time = this.sectorTime[i]; s.sectors[i].state = this.sectorState[i]; }
-    const ga = s._gapAhead || (s._gapAhead = { name: '', code: '', gap: 0 });
-    const gb = s._gapBehind || (s._gapBehind = { name: '', code: '', gap: 0 });
-    if (ahead >= 0) { ga.name = E[ahead].name; ga.code = E[ahead].code; ga.gap = pl.gapAhead; s.gapAhead = ga; } else s.gapAhead = null;
-    if (behind >= 0) { gb.name = E[behind].name; gb.code = E[behind].code; gb.gap = race.cars[behind].gapAhead; s.gapBehind = gb; } else s.gapBehind = null;
+    // (tip: the engineer's word about that rival, game/rivals.js)
+    const ga = s._gapAhead || (s._gapAhead = { name: '', code: '', gap: 0, tip: '' });
+    const gb = s._gapBehind || (s._gapBehind = { name: '', code: '', gap: 0, tip: '' });
+    if (ahead >= 0) { ga.name = E[ahead].name; ga.code = E[ahead].code; ga.gap = pl.gapAhead; ga.tip = E[ahead].rival?.ahead || ''; s.gapAhead = ga; } else s.gapAhead = null;
+    if (behind >= 0) { gb.name = E[behind].name; gb.code = E[behind].code; gb.gap = race.cars[behind].gapAhead; gb.tip = E[behind].rival?.behind || ''; s.gapBehind = gb; } else s.gapBehind = null;
     for (let i = 0; i < order.length; i++) {
       const ci = order[i], c = race.cars[ci], e = E[ci];
       const row = s.standings[i] || (s.standings[i] = {});
@@ -998,22 +1007,39 @@ class Game {
     return s;
   }
 
+  // A qualifying session's result as a race's is laid out: the player's place on the grid, the laps as the
+  // classification (time: the lap, gap: to pole, noTime: none set) and pole as the fastest lap.
+  _qualifying() {
+    const E = this.entries, pi = this.race.playerIndex, me = E[pi], q = classify(this.quali, this.race.player.bestLap);
+    const rows = q.rows.map((r) => {
+      const mine = r.id === 0, team = mine ? me.team : TEAMS[r.id >> 1], d = DRIVERS[r.id];
+      return { car: mine ? pi : null, id: r.id, place: r.place, code: mine ? me.code : d[0].slice(0, 3), name: mine ? me.name : d[1], team: team.name, color: mine || team === me.team ? me.color : team.primary,
+        time: r.time, gap: r.gap, lapsDown: 0, bestLap: r.time, isPlayer: mine, finished: r.time > 0, provisional: false, dsq: false, tyre: '', noTime: !r.time };
+    });
+    return { place: q.place, cars: rows.length, lap: rows[q.place - 1].time, gap: rows[q.place - 1].gap, grid: q.grid, rows };
+  }
+
   results() {
     const race = this.race, E = this.entries, pl = race.player;
+    const quali = this.quali ? this._qualifying() : null;
     const cls = race.getClassification();
     let fl = null;
     const pi = race.playerIndex;
     for (const r of cls) if (r.bestLap > 0 && (!fl || r.bestLap < fl.time)) fl = { code: E[r.car].code, time: r.bestLap, car: r.car };
+    if (quali) { const pole = quali.rows[0]; fl = pole.time > 0 ? { code: pole.code, time: pole.time, car: pole.car } : null; }
     const mine = cls.find((r) => r.car === pi);
     return {
-      place: mine ? mine.place : pl.place, cars: cls.length, laps: race.laps, totalTime: mine ? mine.time : 0, dsq: !!mine?.dsq,
-      bestLap: pl.bestLap, bestLapIsFastest: !!fl && fl.car === pi, topSpeed: pl.topSpeed,
-      classification: cls.map((r) => {
+      place: quali ? quali.place : mine ? mine.place : pl.place, cars: quali ? quali.cars : cls.length, laps: race.laps, totalTime: mine ? mine.time : 0, dsq: !!mine?.dsq,
+      bestLap: pl.bestLap, bestLapIsFastest: quali ? quali.place === 1 && quali.lap > 0 : !!fl && fl.car === pi, topSpeed: pl.topSpeed,
+      classification: quali ? quali.rows : cls.map((r) => {
         const e = E[r.car];
         return { car: r.car, id: e.id, place: r.place, code: e.code, name: e.name, team: e.team.name, color: e.color, time: r.time, gap: r.gap, lapsDown: r.lapsDown, bestLap: r.bestLap, isPlayer: e.isPlayer, finished: r.finished, provisional: r.provisional, dsq: r.dsq,
           tyre: race.cars[r.car].tyres?.compound.code || '' };
       }),
       fastestLap: fl ? { car: fl.car, code: fl.code, time: fl.time } : null,
+      // a qualifying session: the place on the grid the lap earned, the lap and its gap to pole (0: none set), and
+      // the grid as driver ids, pole first
+      qualifying: quali ? { place: quali.place, cars: quali.cars, lap: quali.lap, gap: quali.gap, pole: quali.rows[0].time, poleCode: quali.rows[0].code, grid: quali.grid } : null,
       // the player's race in numbers, for the driver's card (game/profile.js raceReport)
       drive: { grid: pi + 1, laps: pl.lapsDone, lapTimes: pl.lapTimes.slice(), putBacks: pl.respawns || 0, penalty: pl.penalty || 0, contacts: this.tally.contacts,
         overtakes: this.tally.overtakes, distance: Math.max(0, pl.raceDist), time: Math.max(0, race.time),

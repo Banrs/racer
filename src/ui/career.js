@@ -1,10 +1,13 @@
-// The career side of the menus: the season (The Long Day: game/season.js), the time trial with its medals
-// (game/trial.js) and the driver's card (game/profile.js), and what a finished session adds to the results screen.
+// The career side of the menus: the season (The Long Day: game/season.js) with its qualifying (game/qualifying.js) and
+// its rivals (game/rivals.js), the time trial with its medals (game/trial.js) and the driver's card
+// (game/profile.js), and what a finished session adds to the results screen.
 // The rules live in those modules; this file only reads them and draws. A page's rows come first and its card or
 // table after them, so the page opens on its top and the rest scrolls (ui/menu.js move).
 import { TIME_OF_DAY } from '../core/sun.js';
 import { CALENDAR, loadSeason, saveSeason, clearSeason, newSeason, seasonOver, nextRound, standings, roundPoints } from '../game/season.js';
 import { GRADES, MEDALS, loadProfile, bestOf, gradeOf } from '../game/profile.js';
+import { TEAMS, DRIVERS } from '../game/teams.js';
+import { rivalOf } from '../game/rivals.js';
 import { assistsOf, circuitOf, conditionsText, lapsText, minutesText, MENU_CARS, el, addStat, fmtLap, fmtClock, ordinal } from './settings.js';
 
 const roundLength = (r) => (r.duration ? minutesText(r.duration) : lapsText(circuitOf(r.circuit).laps));
@@ -25,12 +28,28 @@ function createCareer({ settings, setSetting, call, menu, back }) {
     const s = loadSeason(), r = s && nextRound(s);
     if (!r) return;
     if (r.circuit !== settings.circuit) setSetting('circuit', r.circuit);       // (its world loads; the race starts when it is up)
-    launch({ season: { index: r.index, name: r.name, rounds: CALENDAR.length }, car: s.car, difficulty: s.difficulty, cars: s.cars, playerSlot: r.playerSlot, grid: r.playerSlot + 1,
+    launch({ season: { index: r.index, name: r.name, rounds: CALENDAR.length, qualified: r.qualified }, car: s.car, difficulty: s.difficulty, cars: s.cars, playerSlot: r.playerSlot, grid: r.playerSlot + 1,
       order: r.order, seed: r.seed, weather: r.weather, timeOfDay: r.timeOfDay, duration: r.duration, field: 'same' });
+  }
+  // the round's qualifying: one flying lap alone, in the dry, in the round's light
+  function qualify() {
+    const s = loadSeason(), r = s && nextRound(s);
+    if (!r) return;
+    if (r.circuit !== settings.circuit) setSetting('circuit', r.circuit);
+    launch({ season: { index: r.index, name: r.name, rounds: CALENDAR.length }, hotlap: true, qualify: { rivals: r.rivals }, car: s.car, difficulty: s.difficulty, seed: r.seed, weather: 'clear', timeOfDay: r.timeOfDay });
   }
   function begin() {
     saveSeason(newSeason({ car: settings.car, difficulty: settings.difficulty, cars: settings.gridSize }));
-    raceRound();
+    qualify();
+  }
+  // the field's drivers and how each of them races
+  function rivals(n) {
+    const c = card(el('p', '', 'Every rival has a way of racing that stays theirs all season. Your engineer has a word about each when they are near.'));
+    for (let id = 1; id < n; id++) {
+      const r = rivalOf(id);
+      c.append(line(String(TEAMS[id >> 1].numbers[id & 1]), DRIVERS[id][1] + ' · ' + TEAMS[id >> 1].name, r.style), el('p', '', r.about));
+    }
+    return c;
   }
   function calendar(s) {
     const n = card(), done = s ? s.rounds.length : 0;
@@ -52,9 +71,10 @@ function createCareer({ settings, setSetting, call, menu, back }) {
     const s = loadSeason();
     if (!s) {
       return [
-        { node: () => card(el('p', '', 'A season raced through one day’s light: six rounds on five circuits, from the morning sun over Val d’Arvenne to the 24-hour circuit under a full moon. Points for the first ten, one more for the fastest lap. You start each round where you finished the last.')) },
-        { label: 'Start season', primary: true, run: begin, hint: 'Round 1: ' + roundLine(CALENDAR[0]) + '. Your car and the rivals’ pace are set for the whole season.' },
+        { node: () => card(el('p', '', 'A season raced through one day’s light: six rounds on five circuits, from the morning sun over Val d’Arvenne to the 24-hour circuit under a full moon. One flying lap before each round sets your place on the grid. Points for the first ten, one more for the fastest lap.')) },
+        { label: 'Start season', primary: true, run: begin, hint: 'Round 1 opens with qualifying: ' + roundLine(CALENDAR[0]) + '. Your car and the rivals’ pace are set for the whole season.' },
         { key: 'car' }, { key: 'difficulty' }, { key: 'gridSize', hint: 'How many cars race the season (at least 8).' },
+        { label: 'Rivals', page: 'rivals', hint: 'The drivers you race, and how each of them drives.' },
         back, { node: () => calendar(null) },
       ];
     }
@@ -67,14 +87,20 @@ function createCareer({ settings, setSetting, call, menu, back }) {
         back, { node: () => calendar(s) },
       ];
     }
-    const r = nextRound(s);
+    const r = nextRound(s), n = r.index + 1;
+    const quali = { label: r.qualified ? 'Qualify again' : 'Qualify for round ' + n, primary: !r.qualified, run: qualify,
+      hint: (r.qualified ? 'Run the lap again: the new one replaces the lap you have, quicker or not.' : 'One flying lap alone at ' + circuitOf(r.circuit).name + ', in the dry, against the rivals’ laps. It sets your place on the grid.') + ' No rewinds.' };
+    const race = { label: 'Race round ' + n, primary: r.qualified, run: raceRound,
+      hint: r.name + ': ' + roundLine(r) + '. ' + (r.qualified ? 'You qualified P' + (r.playerSlot + 1) + ' of ' + s.cars : 'With no lap set you start last, P' + s.cars + ' of ' + s.cars) + ' in the ' + carName(s.car) + '.' };
     return [
-      { label: 'Race round ' + (r.index + 1), primary: true, run: raceRound, hint: r.name + ': ' + roundLine(r) + '. You start P' + (r.playerSlot + 1) + ' of ' + s.cars + ' in the ' + carName(s.car) + '.' },
+      ...(r.qualified ? [race, quali] : [quali, race]),
+      { label: 'Rivals', page: 'rivals', hint: 'The drivers you race, and how each of them drives.' },
       { label: 'Standings', page: 'standings', detail: stand, hint: 'The drivers’ and teams’ tables after ' + lapsText(s.rounds.length).replace('lap', 'round') + '.' },
       { label: 'Abandon season', page: 'seasonEnd', hint: 'Give this season up to start another.' },
       back, { node: () => calendar(s) },
     ];
   } };
+  const rivalsPage = { title: 'Rivals', get items() { const s = loadSeason(); return [back, { node: () => rivals(s ? s.cars : Math.max(8, settings.gridSize)) }]; } };
   const standingsPage = { title: 'Standings', get items() { const s = loadSeason(); return [back, ...(s ? [{ node: () => table(s) }] : [])]; } };
   const seasonEndPage = { title: 'Abandon season', items: [
     { node: () => card(el('p', '', 'The season’s results are lost. Your driver’s card keeps what you earned.')) },
@@ -108,7 +134,7 @@ function createCareer({ settings, setSetting, call, menu, back }) {
     n.append(el('p', '', 'Licence: '), bar);
     n.firstChild.append(el('b', '', g.name), ' · ' + Math.round(p.xp) + ' XP' + (g.next ? ' · ' + Math.round(g.toNext) + ' to ' + g.next : ''));
     const grid = el('div', 'gr');
-    for (const [k, v] of [['Starts', p.starts], ['Wins', p.wins], ['Podiums', p.podiums], ['Clean races', p.clean], ['Laps', p.laps], ['Distance', km(p.distance)], ['Time trials', p.trials], ['On track', fmtClock(p.time)]]) addStat(grid, k, String(v));
+    for (const [k, v] of [['Starts', p.starts], ['Wins', p.wins], ['Podiums', p.podiums], ['Poles', p.poles], ['Clean races', p.clean], ['Laps', p.laps], ['Distance', km(p.distance)], ['On track', fmtClock(p.time)]]) addStat(grid, k, String(v));
     n.append(grid);
     if (p.seasons.length) {
       n.append(el('h3', '', 'Seasons'));
@@ -136,8 +162,18 @@ function createCareer({ settings, setSetting, call, menu, back }) {
   // its figures to the stats, writes the note under them, and returns the heading to show in place of the place's
   // own ('' for none).
   function results(r, stats, note) {
-    const lines = [], rep = r.report, c = r.card, t = r.trial, s = r.season;
-    if (t) {
+    const lines = [], rep = r.report, c = r.card, t = r.trial, s = r.season, q = r.qualifying;
+    if (q) {
+      // qualifying: the lap, pole (or, from pole, the margin over second) and the place on the grid
+      const second = r.classification?.[1];
+      addStat(stats, 'Lap', q.lap > 0 ? fmtLap(q.lap) : 'No time', q.place === 1 && q.lap > 0 ? 'best' : '');
+      if (q.place === 1 && second?.time > 0) addStat(stats, 'Margin', (second.time - q.lap).toFixed(3), '', second.code);
+      else if (q.pole > 0) addStat(stats, 'Pole', fmtLap(q.pole), '', q.poleCode);
+      addStat(stats, 'Grid', 'P' + q.place, 'me');
+      lines.push(q.lap > 0 ? 'You start P' + q.place + ' of ' + q.cars : 'No lap set: you start last');
+      if (t && t.newBest) lines.push('New best lap');
+      if (t && t.medal >= 0 && c?.newMedal) lines.push(MEDALS[t.medal][0] + ' medal');
+    } else if (t) {
       const next = t.medals[t.medal + 1];
       addStat(stats, 'Lap', fmtLap(r.bestLap), t.newBest ? 'best' : '');
       addStat(stats, 'Your best', fmtLap(t.best));
@@ -151,6 +187,7 @@ function createCareer({ settings, setSetting, call, menu, back }) {
     }
     if (rep && c) {
       if (!t && rep.cars > 1 && !rep.dsq) lines.push(rep.gained > 0 ? 'Up ' + rep.gained + (rep.gained === 1 ? ' place' : ' places') + ' from P' + rep.grid : rep.gained < 0 ? 'Started P' + rep.grid : 'Held P' + rep.grid);
+      if (rep.pole) lines.push('From pole');
       if (rep.clean && !t) lines.push('Clean race');
       if (rep.consistency != null) lines.push('Laps within ' + rep.consistency.toFixed(2) + ' s');
       if (c.newBest && !t) lines.push('Best race lap here in this car');
@@ -158,10 +195,11 @@ function createCareer({ settings, setSetting, call, menu, back }) {
     }
     note.textContent = lines.join(' · ');
     note.hidden = !lines.length;
+    if (q) return !(q.lap > 0) ? 'No time set' : q.place === 1 ? 'Pole position' : q.place === 2 ? 'Front row' : ordinal(q.place) + ' on the grid';
     return !t ? '' : t.medal >= 0 ? MEDALS[t.medal][0] + ' medal' : 'Time trial';
   }
 
-  return { pages: { season: seasonPage, standings: standingsPage, seasonEnd: seasonEndPage, trial: trialPage, driver: driverPage }, mainRows, results };
+  return { pages: { season: seasonPage, rivals: rivalsPage, standings: standingsPage, seasonEnd: seasonEndPage, trial: trialPage, driver: driverPage }, mainRows, results, raceRound };
 }
 
 export { createCareer };

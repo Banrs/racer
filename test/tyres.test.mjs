@@ -76,7 +76,10 @@ test('the compound for a race follows its length, the pace and the sky', () => {
   // rivals do not all agree where two compounds are close: the noise decides
   const seen = new Set();
   for (let i = 0; i < 12; i++) seen.add(pickCompound({ raceSeconds: 1.33 * std, stdSeconds: std, difficulty: 0.62, noise: () => (((i * 7919) % 13) / 13 - 0.5) * 0.02 * (i % 2 ? 1 : -1) }));
-  assert.ok(seen.size >= 1 && [...seen].every((id) => id === 'soft' || id === 'medium'), [...seen].join());
+  assert.ok(seen.size >= 1 && [...seen].every((id) => id === 'medium' || id === 'hard'), [...seen].join());
+  // a set that would be finished before the flag is passed over for the next harder one
+  assert.equal(pick(1, 0.78), 'medium');
+  assert.equal(pick(0.67, 0.78), 'soft');
 });
 
 await prepareCircuit(circuitById('arvenne'));

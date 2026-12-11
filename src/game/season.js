@@ -3,12 +3,13 @@
 // hour on the Sarthe, a timed race into the dusk back at home (Last Light: when the time is up, the leader's lap is
 // the last) and the 24-hour circuit under the moon.
 //
-// The same twenty drivers race every round. Each has a pace for the season (drawn from its seed); a round's grid is
-// that order with a little of the day's form mixed in, quickest first, which is how a race ranks its rivals (the
-// nearer the front of the grid, the quicker the driver: sim/race.js). The player starts round one mid-grid and every
-// later round where they finished the round before. Points go to the first ten, and one more to whoever of them
-// set the fastest lap. Drivers' and teams' tables are worked out from the rounds' finishing orders, which is all a
-// saved season holds.
+// The same twenty drivers race every round. Each has a pace for the season (drawn from its seed); a round's order
+// of the rivals is that pace with a little of the day's form mixed in, quickest first. Qualifying turns it into the
+// grid: one flying lap each, the player's driven and the rivals' worked out from that order (game/qualifying.js),
+// and the grid is the laps, quickest first. A race ranks its rivals by the grid (the nearer the front, the quicker
+// the driver: sim/race.js). A player who sets no lap starts last. Points go to the first ten, and one more to
+// whoever of them set the fastest lap. Drivers' and teams' tables are worked out from the rounds' finishing orders:
+// a saved season holds those, and the grid qualified for the round to come.
 //
 // Plain data and pure functions; only loadSeason / saveSeason / clearSeason touch storage.
 import { clamp, mulberry32 } from '../core/math.js';
@@ -33,15 +34,21 @@ const CALENDAR = [
 const newSeason = ({ car, difficulty = 0.62, cars = 20, seed = (Math.random() * 0x7fffffff) | 0 }) =>
   ({ v: 1, seed: seed >>> 0, car, difficulty, cars: clamp(Math.round(cars), MIN_CARS, DRIVERS.length), rounds: [] });
 
-// A saved season as far as it can be trusted: null unless every round is a whole finishing order of its field.
+// A whole field in some order: every driver id of n cars, once.
+const wholeField = (order, n) => Array.isArray(order) && order.length === n && new Set(order).size === n && order.every((id) => Number.isInteger(id) && id >= 0 && id < n);
+
+// A saved season as far as it can be trusted: null unless every round is a whole finishing order of its field. A
+// qualified grid is kept only if it is a whole field and for the round to come.
 function sanitizeSeason(s) {
   if (!s || typeof s !== 'object' || s.v !== 1 || typeof s.car !== 'string' || !Array.isArray(s.rounds) || s.rounds.length > CALENDAR.length) return null;
   const n = Math.round(s.cars);
   if (!(n >= MIN_CARS && n <= DRIVERS.length) || !(s.seed >= 0) || !(s.difficulty > 0 && s.difficulty <= 1)) return null;
-  const whole = (r) => r && Array.isArray(r.order) && r.order.length === n && new Set(r.order).size === n && r.order.every((id) => Number.isInteger(id) && id >= 0 && id < n)
+  const whole = (r) => r && wholeField(r.order, n)
     && Array.isArray(r.dsq) && r.dsq.every((id) => r.order.includes(id)) && (r.fl === -1 || r.order.includes(r.fl));
   if (!s.rounds.every(whole)) return null;
-  return { v: 1, seed: s.seed >>> 0, car: s.car, difficulty: s.difficulty, cars: n, rounds: s.rounds.map((r) => ({ order: r.order.slice(), dsq: r.dsq.slice(), fl: r.fl })) };
+  const out = { v: 1, seed: s.seed >>> 0, car: s.car, difficulty: s.difficulty, cars: n, rounds: s.rounds.map((r) => ({ order: r.order.slice(), dsq: r.dsq.slice(), fl: r.fl })) };
+  if (s.grid && s.grid.index === out.rounds.length && wholeField(s.grid.order, n)) out.grid = { index: s.grid.index, order: s.grid.order.slice() };
+  return out;
 }
 const loadSeason = () => sanitizeSeason(loadJSON(SEASON_KEY));
 const saveSeason = (s) => saveJSON(SEASON_KEY, s);
@@ -50,20 +57,29 @@ const clearSeason = () => saveJSON(SEASON_KEY, null);
 const seasonOver = (s) => s.rounds.length >= CALENDAR.length;
 const playerPlace = (round) => round.order.indexOf(0) + 1;
 
-// The next round to race: its place in the calendar, the race's seed, and the grid (driver ids, pole first) with the
-// player (id 0) in their slot. null once the season is over.
+// The next round to race: its place in the calendar, the race's seed, the rivals in the order of their pace on the
+// day (driver ids, quickest first: what qualifying works their laps out from) and the grid (driver ids, pole first)
+// with the player (id 0) in their slot: the grid they qualified for (qualified: true), or the rivals' order with the
+// player last. null once the season is over.
 function nextRound(s) {
   const index = s.rounds.length;
   if (index >= CALENDAR.length) return null;
   const n = s.cars, pace = mulberry32(s.seed), form = mulberry32((s.seed ^ Math.imul(index + 1, 0x9e3779b1)) >>> 0);
   const score = [];
   for (let id = 0; id < n; id++) { const p = pace(); score[id] = p + 0.3 * (form() - 0.5); }
-  const order = [];
-  for (let id = 1; id < n; id++) order.push(id);
-  order.sort((a, b) => score[b] - score[a]);
-  const playerSlot = clamp(index === 0 ? (n - 1) >> 1 : playerPlace(s.rounds[index - 1]) - 1, 0, n - 1);
-  order.splice(playerSlot, 0, 0);
-  return { index, ...CALENDAR[index], seed: (s.seed + Math.imul(index + 1, 7919)) >>> 0, order, playerSlot };
+  const rivals = [];
+  for (let id = 1; id < n; id++) rivals.push(id);
+  rivals.sort((a, b) => score[b] - score[a]);
+  const qualified = s.grid?.index === index && wholeField(s.grid.order, n);
+  const order = qualified ? s.grid.order.slice() : [...rivals, 0];
+  return { index, ...CALENDAR[index], seed: (s.seed + Math.imul(index + 1, 7919)) >>> 0, rivals, order, playerSlot: order.indexOf(0), qualified };
+}
+// Enters a qualifying session's grid (driver ids, pole first) for the round to come (in place). False, and nothing
+// changes, unless it is a whole field and the season has a round left.
+function setGrid(s, order) {
+  if (seasonOver(s) || !wholeField(order, s.cars)) return false;
+  s.grid = { index: s.rounds.length, order: order.slice() };
+  return true;
 }
 
 // The points a round paid: Map of driver id to points.
@@ -94,6 +110,7 @@ function recordRound(s, classification) {
   }
   const round = { order: rows.map((r) => r.id), dsq, fl };
   s.rounds.push(round);
+  delete s.grid;
   return { index, name: CALENDAR[index].name, place: playerPlace(round), points: roundPoints(round).get(0) || 0, fastest: fl === 0, over: seasonOver(s) };
 }
 
@@ -133,4 +150,4 @@ function seasonSummary(s) {
   return { place: me.place, points: me.points, wins: me.wins, car: s.car, difficulty: s.difficulty };
 }
 
-export { POINTS, LAST_LIGHT, CALENDAR, newSeason, sanitizeSeason, loadSeason, saveSeason, clearSeason, seasonOver, nextRound, roundPoints, recordRound, standings, seasonSummary };
+export { POINTS, LAST_LIGHT, CALENDAR, newSeason, sanitizeSeason, loadSeason, saveSeason, clearSeason, seasonOver, nextRound, setGrid, roundPoints, recordRound, standings, seasonSummary };

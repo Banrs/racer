@@ -30,8 +30,9 @@ import { Input } from './game/input.js';
 import { CAMERA_MODES } from './game/camera.js';
 import { createOnline } from './game/online.js';
 import { loadProfile, saveProfile, bestOf, raceReport, applyReport } from './game/profile.js';
-import { loadSeason, saveSeason, recordRound, standings, seasonSummary } from './game/season.js';
+import { loadSeason, saveSeason, recordRound, setGrid, standings, seasonSummary } from './game/season.js';
 import { loadTrace, saveTrace } from './game/trial.js';
+import { classify, lapTargets } from './game/qualifying.js';
 import { Engineer } from './game/engineer.js';
 import { createUI, fmtLap, AID_KEYS, ASSIST_KEYS, assistsOf } from './ui/ui.js';
 import { GameAudio } from './audio/audio.js';
@@ -432,7 +433,8 @@ const HOTLAP = (() => {
 function wakeAudio() { app.audio?.setPaused(document.hidden || !!app.paused); }
 // o: the race as the menus set it (ui.js start, ui/career.js): car, cars, playerSlot, difficulty, assists, field, start,
 // weather, timeOfDay, laps or duration (a timed race) in place of the circuit's own laps, hotlap (a time trial),
-// season ({ index, name, rounds }: a season's round, with its grid order and seed), net (a network race).
+// season ({ index, name, rounds }: a season's round, with its grid order and seed; qualified: the grid is one the
+// driver qualified for), qualify ({ rivals }: with hotlap, the round's qualifying lap), net (a network race).
 function startRace(o) {
   const g = app.game, ui = app.ui, def = app.world.def;
   app.lastOptions = o;
@@ -442,7 +444,7 @@ function startRace(o) {
   const timeOfDay = o.timeOfDay || ui.settings.timeOfDay, car = o.car || ui.settings.car, laps = o.hotlap ? 1 : o.laps ?? def.laps;
   g.start({ car, playerSlot: o.playerSlot, cars: o.cars, difficulty: o.difficulty, assists: o.assists,
     field: o.field ?? ui.settings.field,
-    start: o.start, startF1: o.startF1 ?? ui.settings.startF1, startLM: o.startLM ?? ui.settings.startLM, laps, duration: o.duration, hotlap: o.hotlap,
+    start: o.start, startF1: o.startF1 ?? ui.settings.startF1, startLM: o.startLM ?? ui.settings.startLM, laps, duration: o.duration, hotlap: o.hotlap, qualify: o.qualify,
     order: o.order, best: o.hotlap ? loadTrace(def.id, car) : null,            // (a time trial runs against the best lap on record)
     tyres: o.net || o.hotlap ? null : o.tyres ?? ui.settings.tyres,            // (tyres that wear: a race against rivals on this machine)
     weather, grip: WEATHER_GRIP[weather] ?? 1, timeOfDay, seed: o.seed ?? raceSeed(), ...o.net });     // (an online race: the server's seed)
@@ -457,7 +459,8 @@ function startRace(o) {
   g.camera.reset();
   ui.showIntro({ grid: g.race.playerIndex + 1, circuit: def.name, length: def.officialLength ?? app.track.length, laps, duration: g.race.duration, cars: g.race.cars.length, weather, timeOfDay,
     tyres: g.race.player?.tyres?.compound.name,
-    kicker: o.net ? 'Online race' : o.season ? `Round ${o.season.index + 1} of ${o.season.rounds} · ${o.season.name}` : o.hotlap ? 'Time trial' : undefined,
+    kicker: o.net ? 'Online race' : o.season ? `${g.quali ? 'Qualifying · ' : ''}Round ${o.season.index + 1} of ${o.season.rounds} · ${o.season.name}` : o.hotlap ? 'Time trial' : undefined,
+    quali: g.quali && lapTargets(g.quali),
     medals: g.medals, medal: g.medals ? bestOf(loadProfile(), def.id, car)?.medal : undefined });
   app.flow = 'intro'; app.introClock = 0; app.countLast = 99; app.lastStartLights = 0;
 }
@@ -677,16 +680,19 @@ async function switchCircuit(id) {
 function finishSession(r) {
   const o = app.lastOptions || {}, g = app.game, id = app.world.def.id, car = o.car || app.ui.settings.car;
   if (o.net) return r;
-  const profile = loadProfile(), season = o.season && loadSeason();
+  const profile = loadProfile(), season = o.season && loadSeason(), waiting = season && season.rounds.length === o.season.index;
+  // (qualifying: the grid the lap earned is the round's; a lap run again replaces it)
+  if (waiting && r.qualifying) { if (setGrid(season, r.qualifying.grid)) saveSeason(season); }
   // (the round is entered once: the season must still be waiting for it)
-  if (season && season.rounds.length === o.season.index) {
+  else if (waiting) {
     const round = recordRound(season, r.classification);
     saveSeason(season);
     r.season = { ...round, standing: standings(season).drivers.find((d) => d.isPlayer).place };
     if (round.over) profile.seasons.push(seasonSummary(season));
   }
   r.report = raceReport({ mode: r.trial ? 'trial' : o.season ? 'season' : 'race', circuit: id, car, place: r.place, cars: r.cars, bestLap: r.bestLap, fastest: r.bestLapIsFastest,
-    dsq: r.dsq, difficulty: o.difficulty ?? app.ui.settings.difficulty, medal: r.trial?.medal, medals: r.trial?.medals, counted: !(r.trial?.flashbacks > 0), ...r.drive });
+    dsq: r.dsq, difficulty: o.difficulty ?? app.ui.settings.difficulty, medal: r.trial?.medal, medals: r.trial?.medals, counted: !(r.trial?.flashbacks > 0), ...r.drive,
+    pole: !!o.season?.qualified && r.drive.grid === 1 });
   r.card = applyReport(profile, r.report);
   saveProfile(profile);
   if (r.trial?.newBest) saveTrace(id, car, g.bestLap, g.bestTrace);
@@ -779,7 +785,8 @@ function flowTick(dt) {
     if (e.type === 'timeUp') ui.message(pl.place === 1 ? 'Time is up · Final lap' : 'Time is up · The leader’s lap is the last', 'flag', 5);
     if (e.type === 'flag' && !mine && !pl.finished) ui.message('The leader has the flag · Finish this lap', 'flag', 4);
     if (e.type === 'lap' && mine && e.lap <= race.laps) {
-      if (e.overallBest) ui.message('Fastest lap  ' + fmtLap(e.time), 'best', 4);
+      if (g.quali) { const q = classify(g.quali, e.time); ui.message(q.place === 1 ? 'Pole position  ' + fmtLap(e.time) : 'P' + q.place + ' on the grid · +' + q.rows[q.place - 1].gap.toFixed(3) + ' to pole', q.place === 1 ? 'best' : 'good', 5); }
+      else if (e.overallBest) ui.message('Fastest lap  ' + fmtLap(e.time), 'best', 4);
       else if (e.best && e.lap > 1) ui.message('Personal best  ' + fmtLap(e.time), 'good', 3.5, 'time');
     }      // (a place gained needs no banner: the tower's rows and the place figure move)
   }

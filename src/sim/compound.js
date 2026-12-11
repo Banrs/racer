@@ -12,6 +12,7 @@
 //    car (sim/weather.js gripOf); wet[] is each compound's share of that against the water on the track: a slick
 //    holds on while the track is only damp and falls away past that, an Intermediate is the tyre from damp to wet
 //    through, a Wet the one for standing water. On a dry track their tread blocks squirm: they overheat and wear fast.
+//    Water between rubber and road spares every tyre some of its wear, though the cars slide more on it.
 //  - Each tyre has one temperature, driven by the work it does sliding (work) and the load it carries at speed
 //    (flex), cooled by the track and by water: about 81 deg C round a lap at a Rookie's pace, 90 at a Pro's, 99 at a
 //    Legend's, the hardest-worked tyre some 8 above that and every tyre 10 or so above its own mean out of a run of
@@ -55,9 +56,12 @@ const SURF_WORK = [1, 1.1, 0.15, 0.25, 1];   // by surface (track.js SURF): gras
 const COLD = [45, 0.10];     // K below the window over which grip falls, and by how much
 const HOT = [30, 0.07];      // the same above it
 const HOT_WEAR = [25, 1.5];  // K above the window over which wear rises, and by how much (x 1 + this)
+const WET_HEAT = 0.45;       // the share of the heat its work and its load put into a tyre that a track wet through takes away
+const WET_WEAR = 0.45;       // the share of its wear a track wet through spares a tyre: water between rubber and road
 const WEAR_GRIP = 0.025;     // grip a worn tyre has lost by the end of its life, before the cliff
 const CLIFF = [0.7, 0.10];   // wear at which the tread is through to the base, and the grip that goes with the rest
 const DIRT = [0.05, 0.7, 6]; // grip dirt costs, s on grass or gravel to pick it all up, s of track to clean it off
+const WORN_OUT = [0.8, 0.03]; // wear at the flag from which a compound is marked down when choosing, and by how much at 1
 const LONG_RACE = 1.6;       // standard races a set is asked to last at most: beyond, wear slows in proportion
 const FLOOR = 0.8;           // the least car.tyres.k a rival's speed plans are built for (race.js)
 
@@ -75,7 +79,7 @@ function tyreGrip(c, T, wear, water = 0, dirt = 0) {
 }
 // The temperature (deg C) a tyre holds doing work and carrying flex (about 0.7 and 0.57 at a Pro's pace) on that track.
 function tyreHeat(c, work, flex, water = 0) {
-  return TRACK - WATER_COOL * water + (HEAT_WORK * work + HEAT_FLEX * flex) * (1 + c.squirm * (1 - smoothstep(0.02, 0.2, water))) * (1 - 0.25 * water);
+  return TRACK - WATER_COOL * water + (HEAT_WORK * work + HEAT_FLEX * flex) * (1 + c.squirm * (1 - smoothstep(0.02, 0.2, water))) * (1 - WET_HEAT * water);
 }
 const hotWear = (c, T) => 1 + HOT_WEAR[1] * clamp((T - c.window[1]) / HOT_WEAR[0], 0, 1);
 // -1: below the compound's window, 1: above it, 0: in it.
@@ -98,10 +102,11 @@ function pickCompound(o) {
       for (let j = 0; j < 2; j++) {           // the car's weaker axle: its hardest-worked tyre and that one's partner
         const work = mean * AXLE[j], T = tyreHeat(c, work, PACE_FLEX, water);
         sum += tyreGrip(c, T, wear[j], water);
-        wear[j] = Math.min(1, wear[j] + (ROLL + (1 - ROLL) * work / WORK_REF) * hotWear(c, T) * scale * o.raceSeconds / N / (c.life * o.stdSeconds));
+        wear[j] = Math.min(1, wear[j] + (ROLL + (1 - ROLL) * work / WORK_REF) * hotWear(c, T) * (1 - WET_WEAR * water) * scale * o.raceSeconds / N / (c.life * o.stdSeconds));
       }
     }
-    const score = sum / (2 * N) + (o.noise ? o.noise() : 0);
+    // (a set that would be finished before the flag is not worth the laps it was quick for)
+    const score = sum / (2 * N) - WORN_OUT[1] * smoothstep(WORN_OUT[0], 1, wear[0]) + (o.noise ? o.noise() : 0);
     if (score > bestScore) { bestScore = score; best = id; }
   }
   return best;
@@ -124,14 +129,14 @@ function fitTyres(car, id, o) {
 // grip into wheel.gripScale and the car's into car.tyres.k.
 function updateTyres(car, dt, water) {
   const ty = car.tyres, c = ty.compound, wheels = car.wheels;
-  const move = 1 - Math.exp(-dt * (1 + water) / TAU), speed = Math.abs(car.forwardSpeed) || 0;
+  const move = 1 - Math.exp(-dt * (1 + water) / TAU), speed = Math.abs(car.forwardSpeed) || 0, wetK = (1 - WET_WEAR * water) * dt / ty.lifeS;
   for (let i = 0; i < 4; i++) {
     const w = wheels[i], on = w.onGround, loose = w.surface === 2 || w.surface === 3;
     if (dt > 0) {
       const v = Math.abs(w.vl), loadK = on ? w.load / w.staticLoad : 0;
       const work = Math.min(WORK_CAP, loadK * Math.min(1, w.slip) * v * Math.hypot(w.slipRatio, Math.tan(w.slipAngle))) * SURF_WORK[w.surface];
       ty.temp[i] += (tyreHeat(c, work, loadK * v / ty.flexRef, water) - ty.temp[i]) * move;
-      if (on) ty.wear[i] = Math.min(1, ty.wear[i] + (ROLL * speed / ty.paceSpeed + (1 - ROLL) * work / WORK_REF) * hotWear(c, ty.temp[i]) * dt / ty.lifeS);
+      if (on) ty.wear[i] = Math.min(1, ty.wear[i] + (ROLL * speed / ty.paceSpeed + (1 - ROLL) * work / WORK_REF) * hotWear(c, ty.temp[i]) * wetK);
       ty.dirt[i] = clamp(ty.dirt[i] + (on && loose ? dt / DIRT[1] : -dt * Math.min(1, speed / 30) / DIRT[2]), 0, 1);
     }
     ty.grip[i] = tyreGrip(c, ty.temp[i], ty.wear[i], water, ty.dirt[i]);

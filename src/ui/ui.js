@@ -464,6 +464,12 @@ function createUI(root, handlers) {
     if (ui.online) return [{ label: 'Back to lobby', primary: true, run: () => call('onQuit') }];
     // (a season's round is raced once: on from it to the season's page, for the next round or the final tables)
     const season = shown?.season;
+    // (qualifying: on to the race from the place the lap earned, or the lap again)
+    if (shown?.qualifying) return [
+      { label: 'Start the race', primary: true, run: () => career.raceRound(), hint: 'You start P' + shown.qualifying.place + ' of ' + shown.qualifying.cars + '.' },
+      { label: 'Qualify again', run: () => call('onRestart'), hint: 'The new lap replaces this one, quicker or not.' },
+      { label: 'Back to title', run: () => call('onQuit') },
+    ];
     return [
       season ? { label: season.over ? 'Season review' : 'Next round', primary: true, run: () => { call('onQuit'); titleMenu.enter('season'); } }
         : { label: shown?.trial ? 'Another lap' : 'Race again', primary: true, run: () => call('onRestart') },
@@ -907,8 +913,10 @@ function createUI(root, handlers) {
     R.inKick.textContent = info.kicker || kickerText(tod);
     R.inName.textContent = info.circuit || minimap.track.name;
     R.inFacts.textContent = '';
-    // a time trial: the medal times, the next one to earn marked; a race: its length, the field and the grid slot
-    if (info.medals) info.medals.forEach((t, i) => addStat(R.inFacts, MEDALS[i][0], fmtLap(t), i === (info.medal ?? -1) + 1 ? 'me' : ''));
+    // qualifying: the laps to beat; a time trial: the medal times, the next one to earn marked; a race: its length,
+    // the field and the grid slot
+    if (info.quali) info.quali.forEach((q, i) => addStat(R.inFacts, q.label, fmtLap(q.time), i ? '' : 'me', q.code));
+    else if (info.medals) info.medals.forEach((t, i) => addStat(R.inFacts, MEDALS[i][0], fmtLap(t), i === (info.medal ?? -1) + 1 ? 'me' : ''));
     else {
       if (info.duration) { addStat(R.inFacts, 'Race time', fmtClock(info.duration)); addStat(R.inFacts, 'Finish', 'Last light'); }
       else { addStat(R.inFacts, 'Laps', String(laps)); addStat(R.inFacts, 'Distance', (laps * len / 1000).toFixed(1) + ' km'); }
@@ -942,7 +950,7 @@ function createUI(root, handlers) {
   ui.showResults = (r) => {
     r = shown = r || {};
     const place = r.place || 0, mph = settings.units === 'mph';
-    R.rsPlace.parentNode.hidden = !!r.trial;            // (a time trial has a medal, not a place)
+    R.rsPlace.parentNode.hidden = !!r.trial && !r.qualifying;            // (a time trial has a medal, not a place)
     R.rsPlace.textContent = (!r.dsq && place) || DASH;
     R.rsOf.textContent = 'of ' + (r.cars || 20);
     R.rsStats.textContent = '';
@@ -969,7 +977,7 @@ function createUI(root, handlers) {
       const nm = el('span', 'nm', e.name);
       if (e.tyre) nm.dataset.t = e.tyre;
       row.append(el('span', 'pl', String(e.place)), cb, el('span', 'cd', e.code), nm, el('span', 'tm', e.team || ''),
-        el('span', 'bl' + (isFl ? ' best' : ''), e.bestLap > 0 ? fmtLap(e.bestLap) : DASH), el('span', 'tt', e.dsq ? 'DSQ' : lead ? fmtLap(e.time) : e.lapsDown > 0 ? '+' + lapsText(e.lapsDown) : fmtGap(e.gap, 3)));
+        el('span', 'bl' + (isFl ? ' best' : ''), e.bestLap > 0 ? fmtLap(e.bestLap) : DASH), el('span', 'tt', e.dsq ? 'DSQ' : e.noTime ? 'No time' : lead ? fmtLap(e.time) : e.lapsDown > 0 ? '+' + lapsText(e.lapsDown) : fmtGap(e.gap, 3)));
       R.rsRows.append(row);
       if (e.isPlayer) meRow = row;
     }

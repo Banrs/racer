@@ -119,9 +119,27 @@ function drawTopo(canvas) {
   }
 }
 
+// A menu that comes up under a driver's hands (the results) must not take the car's keys. navGuard() ignores every
+// input for ms after arm(now); a key held since before then (the keyboard only repeats it) is ignored until it is
+// pressed anew. blocks(now, key, repeat): true to ignore; key and repeat are a keydown's code and repeat flag, and a
+// click or a gamepad button (which reports presses only) gives none. Before the first arm() nothing is ignored.
+function navGuard(ms = 1000) {
+  let until = 0, armed = false;
+  const pressed = new Set();
+  return {
+    arm(now) { until = now + ms; armed = true; pressed.clear(); },
+    blocks(now, key, repeat) {
+      if (!armed) return false;
+      if (key != null) { if (!repeat) pressed.add(key); else if (!pressed.has(key)) return true; }
+      return now < until;
+    },
+  };
+}
+
 // Menu: one focusable column of rows (actions, sub-pages, settings) with page stack and scroll-into-view.
+// m.guard (a navGuard, optional) can refuse the menu's input: nav and a row's click ask it first.
 function createMenu(host, hintEl, api) {
-  const m = { pages: null, page: '', stack: [], rows: [], index: 0 };
+  const m = { pages: null, page: '', stack: [], rows: [], index: 0, guard: null };
   host.setAttribute('role', 'menu');
   host.setAttribute('aria-orientation', 'vertical');
 
@@ -191,6 +209,7 @@ function createMenu(host, hintEl, api) {
       const i = m.rows.length;
       node.addEventListener('pointerenter', (e) => { if (e.pointerType !== 'touch') m.focus(i, true); });
       node.addEventListener('click', (e) => {
+        if (m.guard && m.guard.blocks(performance.now())) return;
         m.focus(i, true);
         if (it.disabled) return;
         if (it.key) step(row, e.target === row.prev ? -1 : 1, e.target !== row.prev && e.target !== row.next);
@@ -237,7 +256,8 @@ function createMenu(host, hintEl, api) {
     const def = m.pages[m.page];
     if (def && def.onBack) def.onBack();
   };
-  m.nav = (a) => {
+  m.nav = (a, key, repeat) => {
+    if (m.guard && m.guard.blocks(performance.now(), key, repeat)) return;
     if (a === 'up') m.move(-1);
     else if (a === 'down') m.move(1);
     else if (a === 'left' || a === 'right') { const row = m.rows[m.index]; if (row && row.item.key) step(row, a === 'left' ? -1 : 1, false); }
@@ -248,4 +268,4 @@ function createMenu(host, hintEl, api) {
   return m;
 }
 
-export { markHtml, DIAL_SVG, placeSun, buildLegend, drawTopo, createMenu };
+export { markHtml, DIAL_SVG, placeSun, buildLegend, drawTopo, navGuard, createMenu };

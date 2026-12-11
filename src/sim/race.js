@@ -12,8 +12,9 @@
 //    boostEnergy/boostActive, wheels[4], s/d, lap/lapsDone/place/raceDist/sector/gaps/finished/disqualified/ghost/remote,
 //    outside (out of the circuit, beyond the barrier line) and outLeft (seconds before it is put back),
 //    Le Mans board/runner (race.boardStage(car), race.doorOpen(car)).
-//  - Events (race.events): phase, green, jumpStart ({ car, penalty, dsq? }), doorPrompt, collision, wallHit, wallScrape,
-//    bottom, shift, backfire, sector, lap, overtake, finish, respawn ({ car, limits: put back by the track limits }).
+//  - Events (race.events): phase, green, jumpStart ({ car, penalty: seconds added to its time in all, dsq? }), doorPrompt,
+//    collision, wallHit, wallScrape, bottom, shift, backfire, sector, lap, overtake, finish,
+//    respawn ({ car, limits: put back by the track limits }).
 import { clamp, lerp, smoothstep, wrapAngle, mulberry32 } from '../core/math.js';
 import { getTrack } from '../world/track/track.js';
 import { makeCarParams, classParams, SIM_HZ, RAD_TO_RPM } from './params.js';
@@ -74,6 +75,9 @@ const STARTS = ['standing', 'rolling', 'formation', 'lemans'];
 // back where it left; it may rejoin elsewhere only if that gains it no more than LIMIT_SLACK (m) over the distance
 // it drove out there.
 const LIMIT_OUT = 2, LIMIT_IN = 1, LIMIT_TIME = 10, LIMIT_SLACK = 20;
+const JUMP_PENALTY = 5;      // seconds a jump start costs beyond the head start it took
+// The session stays open after the winner for END_WINDOW seconds, or END_LAPS of the winner's best lap if that is longer.
+const END_WINDOW = 120, END_LAPS = 1.6;
 
 // Signed lap coordinate of the white front bar and the lateral centre of a marked grid box.
 function startGridSlot(track, slot) {
@@ -165,7 +169,7 @@ class Race {
     this.time = 0; this.tick = 0; this.acc = 0; this.alpha = 0;
     this.timeToGreen = 0;
     this.complete = false;
-    this.finishCount = 0; this.leaderFinishTime = -1;
+    this.finishCount = 0; this.leaderFinishTime = -1; this.endWindow = END_WINDOW;
     this.bestLap = 0; this.bestLapCar = -1; this.bestSectors = [0, 0, 0];
     this._input = null; this._prevUp = false; this._prevDown = false;
     this._gapT = 0; this._prevPlace = 0; this._overtakeT = 0;
@@ -555,7 +559,7 @@ class Race {
     car.gapAhead = 0; car.gapLeader = 0; car.wrongWay = false; car.ghost = 0; car.topSpeed = 0;
     car._sPrev = 0; car._wrongT = 0; car._flipT = 0; car._markIdx = -1; car._markStart = 0;
     car.outside = false; car.outLeft = 0; car._outT = 0; car._outDist = 0; car._outS = 0;
-    car.penalty = 0;
+    car.penalty = 0; car._sGood = 0;
     car._marks = new Float32Array(Math.ceil((this.laps * this.track.length + 400) / MARK) + 4);
     car.bcx = 0; car.bcz = 0;
   }
@@ -669,8 +673,12 @@ class Race {
         pl.rpm += (target - pl.rpm) * Math.min(1, h * 9);
         pl.engW = pl.rpm / RAD_TO_RPM;
       }
+      // A jump start costs JUMP_PENALTY on top of its head start: the time from the car's last moment at rest to the
+      // green (to the millisecond), so leaving early never pays.
+      const toGreen = this.control ? this._lightsOut - this._gridElapsed : this.timeToGreen;
+      if (pl.speed < 0.05) this._restToGreen = toGreen;
       if (!pl.penalty && Math.hypot(pl.pos[0] - pl._gridX, pl.pos[2] - pl._gridZ) > 0.08) {
-        pl.penalty = 5;
+        pl.penalty = JUMP_PENALTY + Math.round(Math.max(0, this._restToGreen ?? toGreen) * 1000) / 1000;
         this.events.push({ type: 'jumpStart', car: pl.index, penalty: pl.penalty });
       }
     }
@@ -727,18 +735,18 @@ class Race {
     this.alpha = this.acc / h;
   }
 
+  // Straight to the start: the grid and its lights, or the green of a rolling start. Only the formation can be skipped.
   skipFormation() {
+    if (this.phase !== 'formation') return;
     if (this.standingStart) {
-      if (this.phase === 'formation') {
-        this._placeOnGrid();
-        this._setPhase('grid');
-        this.acc = 0; this.alpha = 0;
-      }
+      this._placeOnGrid();
+      this._setPhase('grid');
+      this.acc = 0; this.alpha = 0;
       return;
     }
     const evStart = this.events.length;
     // (a formation lap ahead of a rolling start: straight to its last stretch, the usual run-up to the line)
-    if (this.phase === 'formation' && this.start === 'formation') { this._placeRolling(this._runUpDist); for (const c of this.cars) c.ai.syncToCar(); }
+    if (this.start === 'formation') { this._placeRolling(this._runUpDist); for (const c of this.cars) c.ai.syncToCar(); }
     let guard = 0;
     while (this.phase === 'formation' && guard++ < 200000) this._fixed(this.h);
     this.events.length = evStart;
@@ -754,7 +762,12 @@ class Race {
       return;
     }
     const cars = this.cars, n = cars.length;
-    for (let i = 0; i < n; i++) if (!cars[i].remote) cars[i].savePrev();
+    for (let i = 0; i < n; i++) {
+      const c = cars[i];
+      if (c.remote) continue;
+      if (!this._sound(c)) this.respawn(c);
+      c.savePrev();
+    }
     if (this.tick % this.aiDecim === 0) this._aiTick(h * this.aiDecim);
     const pl = this.player;
     if (pl && !pl.aiActive && !pl.remote) this._applyInput(pl, this._input);
@@ -778,12 +791,22 @@ class Race {
       }
       c.step(h);
       c.collideWalls(h);
+      if (!this._sound(c)) this.respawn(c);      // (before any other car can read it)
       if (c.ghost > 0) c.ghost -= h;
     }
     this._collideCars();
     if (this.control) this._timing(h);          // (a client's timing and race clock come from the host)
     this.tick++;
     if (this.control && this.phase !== 'formation') this.time += h;
+  }
+
+  // True while every number of the car's rigid-body state is one (and notes the station: car._sGood). A car whose
+  // integration blew up is put back at the last station it was sound at (respawn).
+  _sound(c) {
+    const p = c.pos, v = c.vel, q = c.quat, w = c.angVelB;
+    if (!Number.isFinite(p[0] + p[1] + p[2] + v[0] + v[1] + v[2] + q[0] + q[1] + q[2] + q[3] + w[0] + w[1] + w[2] + c.s + c.d)) return false;
+    c._sGood = c.s;
+    return true;
   }
 
   // ------------------------------------------------------------------------------------ weather that moves
@@ -891,7 +914,8 @@ class Race {
         const noseToTail = a.p.halfExtents[2] + b.p.halfExtents[2];
         const Lc = 2 * b.p.halfExtents[2], Wc = 2 * b.p.halfExtents[0];
         const ds = tr.deltaS(a.s, b.s);
-        if (ds <= noseToTail || ds > WAKE.reach * Lc + noseToTail) continue;
+        // (a car whose state is not a number leaves no wake)
+        if (!(ds > noseToTail) || ds > WAKE.reach * Lc + noseToTail || !Number.isFinite(b.d + b.speed)) continue;
         wake(wk, ds - noseToTail, b.d - a.d, b.speed, a.speed, Wc, Lc);
         keepT *= 1 - wk.tow; keepD *= 1 - wk.dirty;
       }
@@ -961,7 +985,7 @@ class Race {
     if (this._gapT <= 0) { this._gapT = 0.1; this._updateGaps(); }
     // everyone home?
     if (!this.complete && this.finishCount > 0) {
-      if (this.finishCount === n || (this.leaderFinishTime >= 0 && this.time > this.leaderFinishTime + 120)) {
+      if (this.finishCount === n || (this.leaderFinishTime >= 0 && this.time > this.leaderFinishTime + this.endWindow)) {
         this.complete = true;
         if (this.phase !== 'finished') this._setPhase('finished');
       }
@@ -1011,13 +1035,15 @@ class Race {
     for (let i = 0; i < n; i++) {
       const c = cars[i], zc = c.p.cgLocal[2];
       c.bcx = c.pos[0] + c.fwd[0] * zc; c.bcz = c.pos[2] + c.fwd[2] * zc;
+      // (a car whose state is not a number touches nothing: another machine's, this one's are put back before this)
+      c._solid = Number.isFinite(c.bcx + c.bcz + c.pos[1] + c.vel[0] + c.vel[2] + c.angVel[1]);
     }
     for (let i = 0; i < n; i++) {
       const A = cars[i];
-      if (A.ghost > 0) continue;
+      if (A.ghost > 0 || !A._solid) continue;
       for (let j = i + 1; j < n; j++) {
         const B = cars[j];
-        if (B.ghost > 0) continue;
+        if (B.ghost > 0 || !B._solid) continue;
         // a remote car is moved by its own machine; this one resolves the contact for its own car only
         if ((A.remote && B.remote) || (this.ghostHumans && (A.isPlayer || B.isPlayer))) continue;
         const dx = B.bcx - A.bcx, dz = B.bcz - A.bcz;
@@ -1096,8 +1122,9 @@ class Race {
   // would count as having driven there. So a car beyond the barrier line (beside the pits: the pit lane's far edge)
   // is out of the circuit: its timing stops (_timing), the driver is warned (car.outside, car.outLeft: seconds
   // left), and it is put back where it left when it has not rejoined in time, or rejoins somewhere that gains it
-  // distance it did not drive. Each machine puts back the cars it simulates; for another machine's car the timing
-  // waits for that.
+  // distance it did not drive. Each machine puts back the cars it simulates. For another machine's car the timing
+  // waits for that, 3 s longer than the car had; then the host takes the car and puts it back itself (its AI has it
+  // until the driver's machine asks for it again), and a client goes by where the host has it.
   _limits(dt) {
     if (this.phase !== 'racing' && this.phase !== 'finished') return;
     const tr = this.track, n = tr.n, lane = tr.surveyRoad ? tr.surveyRoad.laneOut : null, fr = this._fr;
@@ -1113,9 +1140,13 @@ class Race {
       }
       c._outT += dt; c._outDist += c.speed * dt;
       c.outLeft = Math.max(0, LIMIT_TIME - c._outT);
-      const back = over < LIMIT_IN, fair = back && tr.deltaS(c._outS, c.s) <= c._outDist + LIMIT_SLACK;
-      if (fair || (c.remote && back && c._outT > LIMIT_TIME + 2)) { c.outside = false; c.outLeft = 0; }
-      else if (!c.remote && (back || c._outT > LIMIT_TIME)) this.respawn(c, true);
+      // (another machine's car is seen in steps, so its distance out there comes out a little short: half the slack again)
+      const back = over < LIMIT_IN, fair = back && tr.deltaS(c._outS, c.s) <= c._outDist + (c.remote ? 1.5 : 1) * LIMIT_SLACK;
+      if (fair || (c.remote && !this.control && back && c._outT > LIMIT_TIME + 3)) { c.outside = false; c.outLeft = 0; }
+      else if (c.remote ? this.control && c._outT > LIMIT_TIME + 3 : back || c._outT > LIMIT_TIME) {
+        if (c.remote) this.takeOver(c);
+        this.respawn(c, true);
+      }
     }
   }
 
@@ -1242,7 +1273,7 @@ class Race {
   _finish(car, t) {
     car.finished = true; car.finishTime = t; car.finishPlace = ++this.finishCount;
     car.lap = this.laps;
-    if (this.leaderFinishTime < 0) this.leaderFinishTime = t;
+    if (this.leaderFinishTime < 0) { this.leaderFinishTime = t; this.endWindow = Math.max(END_WINDOW, END_LAPS * car.bestLap); }
     this.events.push({ type: 'finish', car: car.index, place: car.finishPlace, time: t });
     car.ai.mode = 'cooldown'; car.ai.pace = 0.72;
     if (car.isPlayer) {
@@ -1279,7 +1310,8 @@ class Race {
   // not to the stretch of track nearest to where it is now.
   respawn(car, limits = false) {
     const tr = this.track, line = car.line, cars = this.cars;
-    let s = car.outside ? car._outS : car.s === car.s ? car.s : 0;
+    // (a car whose state is not a number: back to the last station it was sound at)
+    let s = car.outside ? car._outS : this._sound(car) ? car.s : car._sGood;
     car.outside = false; car.outLeft = 0;
     let d = 0;
     for (let attempt = 0; attempt < 9; attempt++) {
@@ -1308,10 +1340,13 @@ class Race {
   }
 
   // ------------------------------------------------------------------------------------ results
-  // Finished cars carry real times; cars still running get a projected finish (provisional: true).
+  // Finished cars carry real times; cars still running get a projected finish (provisional: true), never earlier than
+  // now. Every time includes the car's penalty. The order is by the laps a car is classified with, then by time: while
+  // the session is open a running car is taken to go the full distance, so it stands ahead of a finished car whose
+  // penalty puts it behind; once the session is over (race.complete) it has the laps it did. Disqualified cars are last.
   getClassification() {
     const cars = this.cars, L = this.track.length, total = this.laps * L;
-    const rows = [];
+    const rows = [], full = new Map();
     for (const c of cars) {
       let time = c.finishTime, provisional = false;
       if (!c.finished) {
@@ -1319,9 +1354,11 @@ class Race {
         const avg = c.raceDist > 200 && this.time > 5 ? c.raceDist / this.time : 55;
         time = this.time + Math.max(0, total - c.raceDist) / Math.max(20, avg);
       }
-      rows.push({ car: c.index, laps: c.finished && !c.disqualified ? this.laps : c.lapsDone, time: c.disqualified ? Infinity : time + c.penalty, bestLap: c.bestLap, finished: c.finished && !c.disqualified, provisional, dsq: !!c.disqualified, place: 0, gap: 0 });
+      const row = { car: c.index, laps: c.finished && !c.disqualified ? this.laps : c.lapsDone, time: c.disqualified ? Infinity : time + c.penalty, bestLap: c.bestLap, finished: c.finished && !c.disqualified, provisional, dsq: !!c.disqualified, place: 0, gap: 0 };
+      full.set(row, row.finished || !this.complete ? this.laps : c.lapsDone);
+      rows.push(row);
     }
-    rows.sort((a, b) => (a.dsq !== b.dsq ? (a.dsq ? 1 : -1) : a.finished !== b.finished ? (a.finished ? -1 : 1) : a.time - b.time));
+    rows.sort((a, b) => (a.dsq !== b.dsq ? (a.dsq ? 1 : -1) : full.get(b) - full.get(a) || a.time - b.time));
     for (let i = 0; i < rows.length; i++) { rows[i].place = i + 1; rows[i].gap = rows[i].dsq ? Infinity : rows[i].time - rows[0].time; }
     return rows;
   }

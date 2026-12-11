@@ -109,6 +109,42 @@ function ordinal(n) {
 }
 const NOLAP = fmtLap(0);
 
+// What the results screen shows for Game.results(): the headline, the stats and the table's rows, as text. A car still
+// running (provisional) has no result: its row gives the lap it is on and is dimmed ('prov') or, once the race is over
+// (final), the laps it completed. A driver without a result reads Not classified, with the laps completed where the
+// race time would be.
+function resultsView(r, speedK, speedUnit) {
+  r = r || {};
+  const place = r.place || 0, laps = r.laps || 0, fl = r.fastestLap || null, out = !r.dsq && !!r.provisional;
+  const stats = [
+    out ? ['Laps completed', (r.lapsDone || 0) + '/' + laps] : ['Race time', r.dsq ? 'DSQ' : fmtLap(r.totalTime)],
+    [r.bestLapIsFastest ? 'Fastest lap' : 'Best lap', fmtLap(r.bestLap), r.bestLapIsFastest ? 'best' : ''],
+    ['Top speed', String(Math.round((r.topSpeed || 0) * speedK)), '', speedUnit],
+  ];
+  if (fl) stats.push(['Race fastest', fmtLap(fl.time), '', fl.code]);
+  const rows = (r.classification || []).map((e) => {
+    const running = !e.dsq && !!e.provisional, done = e.lapsDone || 0;
+    const isFl = !!fl && (fl.car != null && e.car != null ? e.car === fl.car : e.code === fl.code);
+    return {
+      me: !!e.isPlayer, cls: 'rs-row' + (e.isPlayer ? ' me' : '') + (running && !r.final ? ' prov' : ''), pos: String(e.place), color: e.color || '#8a8f9c',
+      code: e.code, name: e.name, team: e.team || '', best: e.bestLap > 0 ? fmtLap(e.bestLap) : DASH, bestCls: 'bl' + (isFl ? ' best' : ''),
+      time: e.dsq ? 'DSQ' : running ? (r.final ? done + '/' + laps + ' laps' : 'Lap ' + Math.min(done + 1, laps) + '/' + laps)
+        : e.gap === 0 || e.gap == null ? fmtLap(e.time) : fmtGap(e.gap, 3),
+    };
+  });
+  return {
+    place: !r.dsq && !out && place ? String(place) : DASH, of: 'of ' + (r.cars || 20), stats, rows,
+    head: r.dsq ? 'Disqualified' : out ? 'Not classified' : place === 1 ? 'Victory' : place > 1 && place <= 3 ? 'Podium finish' : ordinal(place) + ' place',
+  };
+}
+// The banner for a jump start: the seconds added are the ones the race gave (its event; without them the car's own
+// penalty), to the millisecond and without trailing zeros.
+function jumpStartText(e, car) {
+  if (e.dsq) return 'Jump start — DISQUALIFIED';
+  const p = e.penalty > 0 && isFinite(e.penalty) ? e.penalty : car ? car.penalty : 0;
+  return p > 0 && isFinite(p) ? 'Jump start  +' + +p.toFixed(3) + ' s' : 'Jump start';
+}
+
 function validSetting(key, v) {
   const sc = SETTINGS_SCHEMA[key];
   if (sc.range) {
@@ -134,4 +170,4 @@ function saveSettings(s) {
   try { window.localStorage.setItem(STORE_KEY, JSON.stringify(s)); } catch (e) { /* storage unavailable: settings last for the session */ }
 }
 
-export { AID_KEYS, ASSIST_KEYS, assistsOf, circuitOf, lapsText, carsText, conditionsText, kickerText, introSunT, MENU_CARS, SETTINGS_SCHEMA, MINUS, DASH, NOLAP, AERO_NAMES, gearText, el, addStat, fmtLap, fmtRun, fmtClock, fmtGap, ordinal, validSetting, loadSettings, saveSettings };
+export { AID_KEYS, ASSIST_KEYS, assistsOf, circuitOf, lapsText, carsText, conditionsText, kickerText, introSunT, MENU_CARS, SETTINGS_SCHEMA, MINUS, DASH, NOLAP, AERO_NAMES, gearText, el, addStat, fmtLap, fmtRun, fmtClock, fmtGap, ordinal, resultsView, jumpStartText, validSetting, loadSettings, saveSettings };

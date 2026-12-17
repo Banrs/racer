@@ -47,10 +47,13 @@ test('Spa has an opening in front of a nearer barrier', () => {
 });
 
 test('a car drives out through an opening: no invisible wall at the run width', () => {
-  // a station of the opening where the ground runs on level past the run width (no bank) and the car is located there
+  // a station of the opening where the ground runs on level past the run width (no bank) over the stations the car
+  // spans, and the car is located there
   const o = {}, level = (st) => {
-    const f = track.frame(st * track.ds), y = (e) => track.surface(f.x + f.lx * sg * e, f.z + f.lz * sg * e, f.i, o).y;
-    for (let e = W[st] - 4; e < W[st] + 8; e += 0.5) if (Math.abs(y(e + 0.6) - y(e)) > 0.25) return false;
+    for (let k = st - 3; k <= st + 3; k++) {
+      const f = track.frame(k * track.ds), y = (e) => track.surface(f.x + f.lx * sg * e, f.z + f.lz * sg * e, f.i, o).y;
+      for (let e = W[st] - 4; e < W[st] + 8; e += 0.5) if (Math.abs(y(e + 0.6) - y(e)) > 0.25) return false;
+    }
     return true;
   };
   let st = -1;
@@ -73,12 +76,21 @@ test('a car beyond a barrier meets its back face, not put back through it', () =
 });
 
 test('a car running along the opening meets the barrier\'s start along the track', () => {
-  const end = (open[1] + 1) % n, d = W[end] + 4;
+  const end = (open[1] + 1) % n, d = W[end] - 0.5;
   const hits = drive(open[1] - 10, sg * d, 0, 10, 2.5);
   assert.ok(hits > 0, 'it hit the barrier end');
   assert.ok(car.s < (open[1] + 1.5) * track.ds, `stopped at the end (s ${car.s.toFixed(1)}, end ${((open[1] + 1) * track.ds).toFixed(1)})`);
-  assert.ok(sg * car.d > W[end] + 2, `not thrown across onto the track (${(sg * car.d).toFixed(1)} m)`);
+  assert.ok(sg * car.d > W[end] - 2.5, `against the end, not thrown off it toward the track (${(sg * car.d).toFixed(1)} m)`);
   assert.ok(car.speed < 4, `stopped (${car.speed.toFixed(1)} m/s)`);
+});
+
+test('a car running along the opening beyond the next barrier\'s line passes behind its start', () => {
+  // (it used to be stopped there by a cliff across the run-off where the barrier offset jumps, not by the barrier)
+  const end = (open[1] + 1) % n, d = W[end] + 4;
+  const hits = drive(open[1] - 10, sg * d, 0, 10, 2.5);
+  assert.equal(hits, 0, 'nothing in the open ground');
+  assert.ok(car.s > (open[1] + 5) * track.ds, `past the barrier's start (s ${car.s.toFixed(1)}, start ${((open[1] + 1) * track.ds).toFixed(1)})`);
+  assert.ok(sg * car.d > W[end] + 2, `kept behind the barrier, not thrown across onto the track (${(sg * car.d).toFixed(1)} m)`);
 });
 
 test('a bank where the run-off ends against higher ground stops the car rather than launching it', () => {

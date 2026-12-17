@@ -46,8 +46,9 @@ racing line and on the grid".
   leave the launch and go round it. A car that is put back stays a ghost until it is clear of the other cars.
 
 Run-off beside a deck and where the barrier offset jumps (`surveyedroad.js` holdDecks, unsmearJumps), checked by
-`test/circuitgeometry.test.mjs` and `test/openings.test.mjs`. This is the run-off part of the saved wip-track branch,
-brought onto main by hand in "Level run-off beside overpasses and across barrier jumps".
+`test/circuitgeometry.test.mjs` and `test/openings.test.mjs`. This is the run-off part of the work saved on
+`claude/racer-open-fixes-wip-track`, brought onto main by hand in "Level run-off beside overpasses and across
+barrier jumps".
 - Beside a deck the run-off carries on level from the kerb's foot to the barrier, the deck's parapet, instead of
   falling to the road below. Deepest drop below the white line's height inside the barrier, all ten Nordschleife
   and sixteen Nürburgring 24h deck sides: 5.8 to 8.4 m before (24h R6156-6203: 1.5 m), 0.18 m or less now. The
@@ -63,17 +64,19 @@ brought onto main by hand in "Level run-off beside overpasses and across barrier
   L 47 -> 5, R 65 -> 58; Sarthe L 45 -> 46, R 47 -> 30; Nordschleife L 107 -> 0, R 117 -> 0 (all at the decks);
   24h L 370 -> 61, R 465 -> 173.
 
-## Unfinished work, saved on a branch (not reviewed, not tested as a whole)
+Track limits behind a barrier (`race.js` _limits), checked by `test/circuitgeometry.test.mjs`. From the same branch,
+in "Count a car running on behind a barrier as out of the circuit".
+- Where a barrier stands at the car's station the line is the barrier itself: the car is out once its centre is
+  0.5 m beyond it and back once 0.5 m inside it. A car that went out through the 24h opening at R25052-25118 and ran
+  on 1 to 2 m behind the barrier that starts at 25119 was never counted out (the open-ground rule is 2 m).
 
-- `claude/racer-open-fixes-wip-track`: bridge decks, run-off steps, barrier contact. Its run-off part is on main
-  (above); its contact and track-limits edits in `track.js`, `trackside.js`, `vehicle.js` and `race.js` are not.
-
-Treat it as notes toward a fix, not as a fix.
+The rest of that branch was not brought over; what it tried is under "Still open": holding the start lanes
+on the asphalt, the eased push out of a barrier, and drawing and meeting barriers of other parts of the lap.
 
 ## Still open
 
 Rivals and a car at rest, found on 2026-12-17 and left (headless sweeps of a car left on and off the road on
-Arvenne, Spa, Sarthe and the Nordschleife; each was as bad or worse before the fix above):
+Arvenne, Spa, Sarthe and the Nordschleife; each was as bad or worse before the rivals fix above):
 - Spa, La Source exit (334 to 414 m): a car at rest there can still be touched. Rivals cut that apex 1.5 to 2.5 m
   inside their path and run wide at the exit.
 - A car at rest just off the road at a fast corner exit slows rivals to 0.5 to 0.8 of their speed with it absent
@@ -111,7 +114,6 @@ Circuit geometry and contact (stations in metres), measured on main after the ru
   an opening, so a car there drives through where it stands, and a car at 665-685 meets it unseen. Settling it
   changes the picture: draw it and meet it from everywhere (the branch's looser fold draws 665-675 of it, Sarthe
   R861-882 and 24h R1283-1295), or keep it hidden and let a car through at its own stations.
-- `race.js:87, 1232`: a car 1 to 3 m behind a wall is not counted as out (24h R25120-25240).
 - Ground faces of 0.1 to 0.3 m are not banks (`vehicle.js:27`, BANK_STEP 0.4); a car crossing one at speed flies 0.5
   to 1.4 m. Not reproduced again; the steps of more than 0.25 m counted above are what is left of such faces inside
   the barriers.

@@ -1,11 +1,13 @@
 // Circuit geometry and contact on the surveyed circuits (docs/HANDOFF-open-fixes.md). The run-off beside a deck where
-// the track crosses over a road (src/world/track/surveyedroad.js holdDecks), and the run-off where the barrier offset
-// jumps at the start or end of an opening (unsmearJumps and the offset-for-offset join of the two cross-sections).
+// the track crosses over a road (src/world/track/surveyedroad.js holdDecks), the run-off where the barrier offset
+// jumps at the start or end of an opening (unsmearJumps and the offset-for-offset join of the two cross-sections),
+// and the track limits behind a barrier (src/sim/race.js _limits).
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { circuitById } from '../src/world/circuits/index.js';
 import { prepareCircuit } from '../src/world/track/surveyedroad.js';
 import { getTrack } from '../src/world/track/track.js';
+import { Race } from '../src/sim/race.js';
 
 const tracks = {};
 for (const id of ['nordschleife', 'nurburgring24h', 'spa', 'sarthe']) {
@@ -73,3 +75,33 @@ for (const [id, jumps] of Object.entries(JUMPS)) {
     assert.deepEqual(bad, []);
   });
 }
+
+// Through the 24h opening at R25052-25118 a car can run on behind the barrier that starts at 25119, 1 to 2 m beyond
+// its line, where the open-ground rule (out at 2 m) never counted it out.
+test('a car running on behind a barrier is out of the circuit; one scraping along its front is not', () => {
+  const t = tracks.nurburgring24h, n = t.n, DT = 1 / 60, W = t.wall[1], st = 25150;
+  assert.ok(W[25110] > 70 && W[25120] < 10 && t.barLink[1][st], 'an opening, then a barrier');
+  const race = new Race({ track: t, carCount: 2, playerSlot: 0, models: [{ class: 'lmh' }, { class: 'lmh' }] });
+  race.skipFormation();
+  const pl = race.player;
+  // runs 1 s along the barrier, the centre held `behind` beyond its line (negative: in front): out at the end, and
+  // the range of the centre's distance beyond the line
+  const run = (behind) => {
+    pl.reset(st * t.ds, -(W[st] + behind), 15);
+    let lo = Infinity, hi = -Infinity;
+    for (let k = 0; k < 60; k++) {
+      const want = -(W[Math.floor(pl.s / t.ds) % n] + behind);
+      race.step(DT, { throttle: 0.3, brake: 0, steer: Math.max(-1, Math.min(1, 0.15 * (pl.d - want))) });
+      race.clearEvents();
+      const over = -pl.d - W[Math.floor(pl.s / t.ds) % n];
+      lo = Math.min(lo, over); hi = Math.max(hi, over);
+    }
+    return { out: pl.outside, lo, hi };
+  };
+  const behind = run(1.2);
+  assert.ok(behind.lo > 0.6 && behind.hi < 2, `behind the barrier, short of 2 m (${behind.lo.toFixed(2)} to ${behind.hi.toFixed(2)} m)`);
+  assert.ok(behind.out, 'out of the circuit');
+  const front = run(-1.2);
+  assert.ok(front.hi < -0.5, `in front of the barrier (${front.hi.toFixed(2)} m)`);
+  assert.ok(!front.out, 'still in the circuit');
+});

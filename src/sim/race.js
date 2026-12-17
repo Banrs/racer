@@ -81,10 +81,12 @@ const LEMANS = { angle: 0.61, gap: 7.4, wallClear: 0.45, mark: 0.9, lane: 4.1 };
 const HULL = { x: 1.20, z: 2.74 };
 const STARTS = ['standing', 'rolling', 'formation', 'lemans'];
 // Track limits. A car is out of the circuit once its centre is LIMIT_OUT (m) beyond the barrier line (through an
-// opening onto the open ground) and back once within LIMIT_IN of it. Out for more than LIMIT_TIME (s) it is put
-// back where it left; it may rejoin elsewhere only if that gains it no more than LIMIT_SLACK (m) over the distance
-// it drove out there.
-const LIMIT_OUT = 2, LIMIT_IN = 1, LIMIT_TIME = 10, LIMIT_SLACK = 20;
+// opening onto the open ground) and back once within LIMIT_IN of it. Where a barrier stands at the car's station
+// (track.barLink) the line is the barrier itself: the car is out once its centre is LIMIT_WALL_OUT beyond it (it
+// went out through an opening and runs on behind the barrier; the centre of a car in front of one stays half a width
+// inside) and back once LIMIT_WALL_IN inside it. Out for more than LIMIT_TIME (s) it is put back where it left; it
+// may rejoin elsewhere only if that gains it no more than LIMIT_SLACK (m) over the distance it drove out there.
+const LIMIT_OUT = 2, LIMIT_IN = 1, LIMIT_WALL_OUT = 0.5, LIMIT_WALL_IN = -0.5, LIMIT_TIME = 10, LIMIT_SLACK = 20;
 const STALL_TIME = 0.8;    // standing start: a car still at rest this long after the green has stalled (s)
 const JUMP_PENALTY = 5;      // seconds a jump start costs beyond the head start it took
 // The session stays open after the winner for END_WINDOW seconds, or END_LAPS of the winner's best lap if that is longer.
@@ -1228,16 +1230,18 @@ class Race {
       if (c.runner && c.runner.state !== 'away') continue;      // (parked for a Le Mans start)
       let d = c.d;
       if (c.remote) { tr.frame(c.s, fr); d = (c.pos[0] - fr.x) * fr.lx + (c.pos[2] - fr.z) * fr.lz; }   // (its d is sent clamped)
-      const i = Math.floor(tr.wrapS(c.s) / tr.ds) % n, side = d >= 0 ? 0 : 1;
-      const over = Math.abs(d) - ((lane && lane[2 * i + side]) || tr.wall[side][i]);
+      const at = tr.wrapS(c.s) / tr.ds, i = Math.floor(at) % n, side = d >= 0 ? 0 : 1;
+      // a barrier at the car's station (beside the pits the line is the lane's far edge, beyond the pit wall)
+      const wall = !(lane && lane[2 * i + side]) && tr.barLink[side][i] === 1, W = tr.wall[side];
+      const over = Math.abs(d) - (wall ? lerp(W[i], W[(i + 1) % n], at % 1) : (lane && lane[2 * i + side]) || W[i]);
       if (!c.outside) {
-        if (over > LIMIT_OUT) { c.outside = true; c.outLeft = LIMIT_TIME; c._outT = 0; c._outDist = 0; c._outS = c.s; }
+        if (over > (wall ? LIMIT_WALL_OUT : LIMIT_OUT)) { c.outside = true; c.outLeft = LIMIT_TIME; c._outT = 0; c._outDist = 0; c._outS = c.s; }
         continue;
       }
       c._outT += dt; c._outDist += c.speed * dt;
       c.outLeft = Math.max(0, LIMIT_TIME - c._outT);
       // (another machine's car is seen in steps, so its distance out there comes out a little short: half the slack again)
-      const back = over < LIMIT_IN, fair = back && tr.deltaS(c._outS, c.s) <= c._outDist + (c.remote ? 1.5 : 1) * LIMIT_SLACK;
+      const back = over < (wall ? LIMIT_WALL_IN : LIMIT_IN), fair = back && tr.deltaS(c._outS, c.s) <= c._outDist + (c.remote ? 1.5 : 1) * LIMIT_SLACK;
       if (fair || (c.remote && !this.control && back && c._outT > LIMIT_TIME + 3)) { c.outside = false; c.outLeft = 0; }
       else if (c.remote ? this.control && c._outT > LIMIT_TIME + 3 : back || c._outT > LIMIT_TIME) {
         if (c.remote) this.takeOver(c);

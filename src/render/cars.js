@@ -10,16 +10,19 @@ import { MIRROR_RGB, MIRROR_RUNS } from './mirrors.js';
 import { wiperPeriod, wiperProfileWgsl } from './windscreen.js';
 
 // Forward optical pass for exterior glazing canopies and polycarbonate lamp covers.
-const WGSL_CAR_LENSES = /* wgsl */`
+const WGSL_CAR_LENSES = (rig) => /* wgsl */`
 ${WGSL_VIEW}
 ${WGSL_COMMON}
 ${WGSL_GBUFFER}
 @group(0) @binding(0) var<uniform> view: View;
 @group(0) @binding(1) var sky: texture_cube<f32>;
 @group(0) @binding(2) var opticalSampler: sampler;
+${rig}
 struct LensIn {
   @location(0) pos: vec3f, @location(1) normal: vec4f,
   @location(3) color: vec4f,
+  @location(12) aero: vec4f, @location(13) rig0: vec4f,
+  @location(14) rig1: vec4f, @location(15) rig2: vec4f,
   @location(4) m0: vec4f, @location(5) m1: vec4f, @location(6) m2: vec4f,
   @location(7) p0: vec4f, @location(8) p1: vec4f, @location(9) p2: vec4f,
 }
@@ -29,10 +32,11 @@ struct LensV {
   @location(4) @interpolate(flat) zone: u32,
 }
 @vertex fn vs(v: LensIn) -> LensV {
-  let p = vec4f(v.pos, 1.0);
+  let art = articulate(v.pos, v.normal.xyz, i32(round(v.color.b * 255.0)), v.aero, v.rig0, v.rig1, v.rig2);
+  let p = vec4f(art.p, 1.0);
   let wp = vec3f(dot(v.m0, p), dot(v.m1, p), dot(v.m2, p));
   let pp = vec3f(dot(v.p0, p), dot(v.p1, p), dot(v.p2, p));
-  let n = vec3f(dot(v.m0.xyz, v.normal.xyz), dot(v.m1.xyz, v.normal.xyz), dot(v.m2.xyz, v.normal.xyz));
+  let n = vec3f(dot(v.m0.xyz, art.n), dot(v.m1.xyz, art.n), dot(v.m2.xyz, art.n));
   return LensV(view.viewProj * vec4f(wp, 1), wp, n, view.viewProjNJ * vec4f(wp, 1), view.prevViewProjNJ * vec4f(pp, 1), u32(round(v.color.g * 255.0)));
 }
 struct LensOut { @location(0) color: vec4f, @location(1) velocity: vec4f, @location(2) mask: vec4f }
@@ -61,13 +65,51 @@ const DEFAULT_TYRE = [0.8, 0.025, 0.018];
 const num = (x) => (Number.isInteger(x) ? x.toFixed(1) : String(x));
 const vec3 = (a) => `vec3f(${a.map(num).join(', ')})`;
 
+// Sample displacement and pitch along the blade and across the sweep.
+// The same small table is used by the standalone inspection viewer.
+function wiperWgsl(w) {
+  if (!w) return '';
+  return `
+const contact = array<vec4f, ${w.table.length}>(${w.table.map(row => 'vec4f(' + row.map(num).join(',') + ')').join(',')});
+const lift = array<f32, ${w.cols}>(${w.arms.map(num).join(',')});
+fn wipe(r: Art, blade: bool, t: f32) -> Art {
+  let pin = ${vec3(w.pivot)};
+  let v = abs(t) * ${num(w.cols-1)};
+  let row = clamp(i32(v + 0.5), 1, ${w.cols-2});
+  let f = v - f32(row);
+  let k = vec3f(f*(f-1.0)*0.5, 1.0 - f*f, f*(f+1.0)*0.5);
+  var a = r;
+  if (blade) {
+    let u = clamp((r.p.z - (${num(w.start)})) / ${num(w.step)}, 0.0, ${num(w.count-1)});
+    let j = min(i32(u), ${w.count-2});
+    let i = j + row * ${w.count};
+    let l = i - ${w.count};
+    let h = i + ${w.count};
+    let d = mix(contact[l]*k.x + contact[i]*k.y + contact[h]*k.z,
+                contact[l+1]*k.x + contact[i+1]*k.y + contact[h+1]*k.z, u-f32(j));
+    let slope = sign(t)*d.w;
+    let width = sqrt(1.0 + slope*slope);
+    a.p.x /= width;
+    a.p += vec3f(0, d.y + slope*a.p.x, d.x);
+    a.n = rotV(a.n, vec3f(1,0,0), d.z);
+    a.n.x = a.n.x*width - slope*a.n.y;
+    a.n = normalize(a.n);
+  } else {
+    a = rotAbout(r, pin, vec3f(1,0,0), dot(k, vec3f(lift[row-1], lift[row], lift[row+1])));
+  }
+  return rotAbout(a, pin, ${vec3(w.axis)}, t * ${num(w.max)});
+}`;
+}
+
 // Rigged parts (CarModel.articulations, see carslot.js): each is a rotation of the vertices tagged with its part id about
 // a pivot and axis by mix(angle[0], angle[1], channel), or a slide by offset * channel (channel^2 with power: 2; faded in
 // along from -> to when given: the suspension members), applied in the vertex shader. Generated per model, so a model with no rigging pays
 // nothing.
 function articulationWgsl(model, head) {
   const arts = model.articulations || [];
-  let body = '';
+  const w = model.wiper;
+  let body = w ? `  if ((part == ${w.arm} || part == ${w.blade}) && r2.y != 0.0) { return wipe(r, part == ${w.blade}, r2.y); }
+` : '';
   for (const a of arts) {
     // the channel's value: an aero channel (ch) or a rig channel (r0, r1, r2: RIG_CHANNELS in fours)
     const ai = AERO_CHANNELS.indexOf(a.channel), ri = a.channel === 'wiper' ? -1 : RIG_CHANNELS.indexOf(a.channel);
@@ -97,6 +139,7 @@ fn slide(r: Art, d: vec3f, o: vec3f, g: vec3f) -> Art {
   let n = select(r.n, normalize(r.n - g * (dot(d, r.n) / max(1.0 + dot(d, g), 0.1))), s > 0.0 && s < 1.0);
   return Art(r.p + d * saturate(s), n);
 }
+${wiperWgsl(model.wiper)}
 fn articulate(p: vec3f, n: vec3f, part: i32, ch: vec4f, r0: vec4f, r1: vec4f, r2: vec4f) -> Art {
   var r = Art(p, n);
 ${body}  return r;
@@ -361,6 +404,17 @@ struct VOut {
 @group(1) @binding(4) var<storage, read> liveries: array<CarLivery>;
 fn xf(r0: vec4f, r1: vec4f, r2: vec4f, p: vec3f) -> vec3f { return vec3f(dot(r0.xyz, p) + r0.w, dot(r1.xyz, p) + r1.w, dot(r2.xyz, p) + r2.w); }
 ${articulationWgsl(model, head)}
+${model.dims.tyreContact ? `// Plane of the contact patch in spinning wheel coordinates. Round the
+// transition from flat to free tread over +/-2 mm, with inverse-transpose normals.
+fn loadTyre(a: Art, plane: vec4f) -> Art {
+  let up = plane.xyz;
+  let h = dot(a.p, up) + plane.w;
+  if (h >= 0.002) { return a; }
+  let t = max(0.0, (h + 0.002) * 250.0);
+  let n = mix(up * dot(a.n, up), a.n, t);
+  return Art(a.p + up * (0.002 * t * t - h), normalize(n));
+}
+` : ''}
 ${wiper ? WGSL_WIPER(wiper, cabin) : ''}
 @vertex fn vs(v: VIn) -> VOut {
   var o: VOut;
@@ -371,7 +425,11 @@ ${wiper ? WGSL_WIPER(wiper, cabin) : ''}
   // posed by last frame's channels, or a turning steering wheel or a moving flap reads as still and its history ghosts.
   // (A body instance's; a wheel's instance carries no channels.)
   var prevP = art.p;
-  if (v.c0.z < 0.5) {
+${model.dims.tyreContact ? `  if (v.c0.z > 0.5) {
+    prevP = loadTyre(art, v.rig2).p;
+    art = loadTyre(art, v.rig1);
+  }
+` : ''}  if (v.c0.z < 0.5) {
     let pl = liveries[car];
     prevP = articulate(v.pos, v.normal.xyz, part, pl.prevAero, pl.prevRig0, pl.prevRig1, pl.prevRig2).p;
   }
@@ -408,7 +466,8 @@ ${wiper ? `  if (part == ${WIPER_PART}) {
 @vertex fn vs_shadow(v: VIn) -> @builtin(position) vec4f {
   let part = i32(v.color.b * 255.0 + 0.5);
   var art = articulate(v.pos, v.normal.xyz, part, v.aero, v.rig0, v.rig1, v.rig2);
-${head || halo ? `  let car = select(v.instance, v.instance / 2u, v.c0.z > 0.5);
+${model.dims.tyreContact ? `  if (v.c0.z > 0.5) { art = loadTyre(art, v.rig1); }
+` : ''}${head || halo ? `  let car = select(v.instance, v.instance / 2u, v.c0.z > 0.5);
 ` : ''}${wiper ? `  if (part == ${WIPER_PART}) { art.p = wiperTurn(art.p, wiperAngle(v.rig2.y), true); }
 ` : ''}${halo ? `  if (hideHalo(part, v.rig0.z, car)) { return vec4f(2.0, 2.0, 0.0, 1.0); }
 ` : ''}${head ? `  if (part == ${head.part}) { art = poseHead(art, liveries[car].head.xyz); }
@@ -423,6 +482,26 @@ ${halo ? `fn hideHalo(part: i32, interior: f32, car: u32) -> bool {
 
 ${WGSL_CAR_MATERIAL}
 ${WGSL_CAR_PATTERN}
+${model.id === 'redbull_rb17' ? `// Same 2/2 twill and tow width as the offline surface viewer.
+fn twill(p: vec2f) -> f32 {
+  let cell = floor(p);
+  let f = fract(p) - 0.5;
+  let warp = step(0.5, fract((cell.x - cell.y) * 0.25));
+  let across = mix(f.x, f.y, warp);
+  return (0.52 + 0.92 * warp) * (1.0 - 4.0 * across * across) - 0.65;
+}
+fn carbonCloth(lp: vec3f, dx: vec3f, dy: vec3f) -> f32 {
+  let pitch = 0.00235;
+  let span = (abs(dx) + abs(dy)) / pitch;
+  let vis = 1.0 - smoothstep(0.26, 1.05, max(span.x, max(span.y, span.z)));
+  if (vis <= 0.0) { return 0.0; }
+  let p = lp / pitch;
+  let n = cross(dx / pitch, dy / pitch);
+  let n2 = n * n;
+  let weight = n2 * n2;
+  let bundle = vec3f(twill(p.zy), twill(p.zx), twill(p.xy));
+  return vis * dot(weight, bundle) / max(dot(weight, vec3f(1.0)), 1e-30);
+}` : ''}
 ${wetCarWgsl(model, cabin)}
 ${displayWgsl(model)}
 
@@ -430,7 +509,8 @@ ${displayWgsl(model)}
   var s = surfaceDefault();
   let zone = i32(in.zone + 0.5);
   let lp = in.local;
-  // Mips follow the output pixel footprint when upscaling, and the finer scene footprint when supersampling.
+${model.id === 'redbull_rb17' ? `  let localDx = dpdx(lp); let localDy = dpdy(lp);
+` : ''}  // Mips follow the output pixel footprint when upscaling, and the finer scene footprint when supersampling.
   let duv = displayUV(lp);
   let gradScale = min(view.size.xy * view.outSize.zw, vec2f(1.0));
   let dux = dpdx(duv) * gradScale.x; let duy = dpdy(duv) * gradScale.y;
@@ -494,18 +574,20 @@ ${model.textures?.detail ? `    if (in.flags.x > 0.5) {
   } else if (zone == ${ZONE.MACHINED}) {
     s.albedo = vec3f(0.72, 0.74, 0.76); s.metallic = 1.0; s.roughness = 0.31;
   } else if (zone == ${ZONE.CARBON}) {
-    let weave = 0.8 + 0.2 * step(0.5, fract((lp.x + lp.z) * 55.0)) * step(0.5, fract((lp.x - lp.z) * 55.0));
-    s.albedo = vec3f(0.018) * weave; s.roughness = 0.4; s.model = ${MODEL.CLEARCOAT}.0; s.param = 0.4;
+${model.id === 'redbull_rb17' ? `    let fibre = carbonCloth(lp, localDx, localDy);
+    s.albedo = vec3f(0.012, 0.013, 0.015) * (1.0 + 0.42 * fibre);
+    s.roughness = 0.42 - 0.065 * fibre; s.model = ${MODEL.CLEARCOAT}.0; s.param = 0.28;` : `    let weave = 0.8 + 0.2 * step(0.5, fract((lp.x + lp.z) * 55.0)) * step(0.5, fract((lp.x - lp.z) * 55.0));
+    s.albedo = vec3f(0.018) * weave; s.roughness = 0.4; s.model = ${MODEL.CLEARCOAT}.0; s.param = 0.4;`}
   } else if (zone == ${ZONE.GLASS}) {
     s.albedo = vec3f(0.005, 0.007, 0.009); s.roughness = 0.04; s.model = ${MODEL.CLEARCOAT}.0; s.param = 1.0;
   } else if (zone == ${ZONE.HEADLIGHT}) {
     // Endurance LED matrix behind a clear lens
     let cell = step(0.22, fract(lp.x * 38.0)) * step(0.26, fract(lp.z * 30.0 + lp.y * 30.0));
     s.albedo = vec3f(0.9, 0.95, 1.0); s.roughness = 0.12;
-    s.emissive = mix(1500.0, 65000.0, lights * lights) * (0.45 + 0.55 * cell);
+    s.emissive = select(0.0, mix(1500.0, 65000.0, lights * lights), lights > 0.0) * (0.45 + 0.55 * cell);
   } else if (zone == ${ZONE.TAILLIGHT}) {
     s.albedo = vec3f(1.0, 0.03, 0.015); s.roughness = 0.25;
-    s.emissive = mix(mix(200.0, 2200.0, lights), 32000.0, in.c0.w);
+    s.emissive = mix(select(0.0, mix(200.0, 2200.0, lights), lights > 0.0), 32000.0, in.c0.w);
   } else if (zone == ${ZONE.DISPLAY}) {
     // steering-wheel screen: the live image inside its rectangle, a dark bezel around it. It lights itself to a
     // steady level on screen (an auto-brightness panel), whatever the hour.
@@ -528,6 +610,17 @@ ${model.textures?.detail ? `    if (in.flags.x > 0.5) {
     on *= lamp;
     s.albedo = mix(vec3f(0.01), col, on); s.roughness = 0.3;
     s.emissive = on * 2.2 / view.sunColor.w;
+  } else if (zone == ${ZONE.SUEDE}) {
+    s.albedo = vec3f(0.032, 0.061, 0.094); s.roughness = 0.95;
+  } else if (zone == ${ZONE.WEBBING}) {
+    s.albedo = vec3f(0.011, 0.012, 0.016); s.roughness = 0.71;
+  } else if (zone >= ${ZONE.SWITCH_BLUE} && zone <= ${ZONE.SWITCH_RED}) {
+    var tint = vec3f(0.025, 0.079, 0.82);
+    if (zone == ${ZONE.SWITCH_YELLOW}) { tint = vec3f(0.94, 0.83, 0.023); }
+    if (zone == ${ZONE.SWITCH_GREEN}) { tint = vec3f(0.018, 0.72, 0.35); }
+    if (zone == ${ZONE.SWITCH_CYAN}) { tint = vec3f(0.015, 0.42, 0.94); }
+    if (zone == ${ZONE.SWITCH_RED}) { tint = vec3f(0.95, 0.028, 0.036); }
+    s.albedo = tint; s.roughness = 0.34; s.emissive = 0.53 / view.sunColor.w;
   } else if (zone == ${ZONE.TRIM}) {
     s.albedo = vec3f(0.02); s.roughness = 0.85;
   } else if (zone == ${ZONE.TYRE}) {
@@ -810,6 +903,24 @@ function uploadCarLods(lods, label) {
   return [mesh, mid, far];
 }
 
+// The unspun axle follows the steering and camber. Spin only turns the two columns normal to it.
+// Wheel instances reuse rig1 and rig2 for the current and previous contact planes in wheel space.
+function wheelPose(wb, wo, body, o, yaw, camber, spin, height) {
+  const cy = Math.cos(yaw), sy = Math.sin(yaw), cc = Math.cos(camber), sc = -Math.sin(camber);
+  const ca = Math.cos(spin), sa = Math.sin(spin);
+  for (let k = 0; k < 12; k += 4) {
+    const i = o + k, j = wo + k;
+    const x = body[i] * cy - body[i + 2] * sy, z = body[i] * sy + body[i + 2] * cy;
+    const y = body[i + 1] * cc - x * sc;
+    wb[j] = x * cc + body[i + 1] * sc;
+    wb[j + 1] = y * ca + z * sa;
+    wb[j + 2] = z * ca - y * sa;
+  }
+  if (height) {
+    wb[wo + 40] = sc; wb[wo + 41] = cc * ca; wb[wo + 42] = -cc * sa; wb[wo + 43] = height;
+  }
+}
+
 async function carTexture(label, format, image, fallback) {
   const hasImage = !!(image && image.width > 0 && image.height > 0);
   const d = gpu.device, width = hasImage ? image.width : 1, height = hasImage ? image.height : 1;
@@ -905,14 +1016,6 @@ class Cars {
       attributes: [4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15].map((loc, i) => ({ shaderLocation: loc, offset: i * 16, format: 'float32x4' })),
     };
     const buffers = [VERTEX_LAYOUT, inst];
-    if (this.models.some(m => m.lampCovers?.indices.length || m.glazing?.indices.length)) {
-      const module = shader('car-glazing', WGSL_CAR_LENSES);
-      this.lensPipeline = await renderPipeline({
-        label: 'car-glazing', layout: 'auto', vertex: { module, entryPoint: 'vs', buffers },
-        fragment: { module, entryPoint: 'fs', targets: transparentTargets() },
-        primitive: { topology: 'triangle-list', cullMode: 'back' }, depthStencil: DEPTH_READ,
-      });
-    }
     const decalTargets = GBUFFER_FORMATS.map((format, i) => (i === 2
       ? { format, writeMask: GPUColorWrite.BLUE, blend: { color: { srcFactor: 'zero', dstFactor: 'src' }, alpha: { srcFactor: 'zero', dstFactor: 'one' } } }
       : { format, writeMask: 0 }));
@@ -926,7 +1029,7 @@ class Cars {
       const bodyLods = lods.body;
       // a closed cockpit's windscreen wiper, swung in the rain: its vertices take a part of their own
       const cabin = this._cabins[idx] = m.interiorCut ? cabinFromGlass(m) : null;
-      const wiper = cabin?.glass ? findWiper(m, cabin.glass) : null;
+      const wiper = !m.wiper && cabin?.glass ? findWiper(m, cabin.glass) : null;
       if (cabin) cabin.wiper = wiper;
       if (wiper) {
         const parts = new Uint8Array(m.body.zones.length);
@@ -1009,7 +1112,17 @@ class Cars {
           if (gi.length) cockpitGlass = { vb: body[0].vb, ...uploadIndices(`car-cockpit-glass-${tag}`, new Uint32Array(gi), Z.length) };
         }
       }
-      return { radius, pipeG, pipeS, module, materialGroup, shadowMaterial, optics, cockpitGlass, lods: body.map((b, l) => [b, front[l], rear[l]]), reflectionBody: bodyLods[1] };
+      let lensPipeline;
+      if (optics.length) {
+        const articulations = m.articulations?.filter((a) => m.glazing?.parts?.includes(a.part) || m.lampCovers?.parts?.includes(a.part));
+        const module = shader('car-glazing', WGSL_CAR_LENSES(articulationWgsl({ articulations })));
+        lensPipeline = await renderPipeline({
+          label: `car-glazing-${tag}`, layout: 'auto', vertex: { module, entryPoint: 'vs', buffers },
+          fragment: { module, entryPoint: 'fs', targets: transparentTargets() },
+          primitive: { topology: 'triangle-list', cullMode: 'back' }, depthStencil: DEPTH_READ,
+        });
+      }
+      return { radius, lensPipeline, pipeG, pipeS, module, materialGroup, shadowMaterial, optics, cockpitGlass, lods: body.map((b, l) => [b, front[l], rear[l]]), reflectionBody: bodyLods[1] };
     }));
     const s0 = this.slots[0];
     this.blas = buildCarBlas(this.slots.map((slot) => slot.reflectionBody));
@@ -1092,13 +1205,13 @@ class Cars {
     // active aero channels for the rigged parts (AERO_CHANNELS order); the stand-in's rear wing uses rearWing / airBrake
     const ae = rs.aero;
     if (ae) { b[o + 32] = ae.frontFlap; b[o + 33] = ae.rearWing; b[o + 34] = ae.airBrake; b[o + 35] = ae.lowDrag; }
-    // rig channels (RIG_CHANNELS order): steer, rpm, interior, lamp; suspension compressions; mode; [45] the wiper
-    // phase (written in prepare)
+    // rig channels (RIG_CHANNELS order): steer, rpm, interior, lamp; suspension compressions; right door; wiper; hazard; left door
     b[o + 36] = rs.wheels[0].steer; b[o + 37] = rs.rpmN || 0; b[o + 38] = i === this.interior ? 1 : 0; b[o + 39] = rs.lamp ? rs.lamp + (rs.lampPhase || 0) * 0.999 : 0;
     const halo = i === this.interior && this.hideHalo ? 1 : 0, haloOffset = i * CAR_DATA_FLOATS + HEAD_OFFSET + 3;
     if (this.liveries[haloOffset] !== halo) { this.liveries[haloOffset] = halo; this.liveryDirty = true; }
     for (let k = 0; k < 4; k++) b[o + 40 + k] = rs.wheels[k].comp || 0;
-    b[o + 44] = rs.mode || 0;
+    b[o + 44] = rs.passengerDoor || 0;
+    b[o + 45] = this.models[mi].wiper ? rs.wiper || 0 : rs.mode || 0;
     b[o + 46] = rs.hazard || 0;
     b[o + 47] = rs.door || 0;
     if (fresh) this._keepArt(i);
@@ -1116,25 +1229,26 @@ class Cars {
       // Spokes repeat every 2pi/10: past half of that per frame the true rotation can no longer be reprojected
       // (wagon-wheel aliasing), so the rim is drawn smeared (below) and its motion vector stays within that limit.
       da = clamp(da, -0.3, 0.3);
-      if (!fresh) wb.copyWithin(wo + 12, wo, wo + 12);
-      const cp = Math.cos(phi), sp = Math.sin(phi);
-      const ca = Math.cos(a), sa = Math.sin(a);
-      const l00 = cp, l01 = sp * sa, l02 = sp * ca, l11 = ca, l12 = -sa, l20 = -sp, l21 = cp * sa, l22 = cp * ca;
-      wb[wo] = r00 * l00 + r02 * l20; wb[wo + 1] = r00 * l01 + r01 * l11 + r02 * l21; wb[wo + 2] = r00 * l02 + r01 * l12 + r02 * l22;
-      wb[wo + 4] = r10 * l00 + r12 * l20; wb[wo + 5] = r10 * l01 + r11 * l11 + r12 * l21; wb[wo + 6] = r10 * l02 + r11 * l12 + r12 * l22;
-      wb[wo + 8] = r20 * l00 + r22 * l20; wb[wo + 9] = r20 * l01 + r21 * l11 + r22 * l21; wb[wo + 10] = r20 * l02 + r21 * l12 + r22 * l22;
+      if (!fresh) {
+        wb.copyWithin(wo + 12, wo, wo + 12);
+        if (dims.tyreContact) wb.copyWithin(wo + 44, wo + 40, wo + 44);
+      }
+      const camber = (axle ? dims.camberR : dims.camberF) ?? 0;
+      const radius = axle ? dims.wheelRadiusR ?? dims.wheelRadius : dims.wheelRadius;
+      wheelPose(wb, wo, b, o, phi, camber, a, dims.tyreContact ? radius : 0);
       wb[wo + 3] = wh.pos[0]; wb[wo + 7] = wh.pos[1]; wb[wo + 11] = wh.pos[2];
       if (fresh) {
         wb.copyWithin(wo + 12, wo, wo + 12);
+        if (dims.tyreContact) wb.copyWithin(wo + 44, wo + 40, wo + 44);
       } else if (rate > 0.3) {
-        // High-speed spin clamp: rebuild previous wheel orientation from previous body rotation with clamped spin step
-        const ang = a - da, ca0 = Math.cos(ang), sa0 = Math.sin(ang);
-        const m01 = sp * sa0, m02 = sp * ca0, m11 = ca0, m12 = -sa0, m21 = cp * sa0, m22 = cp * ca0;
-        const p00 = b[o + 12], p01 = b[o + 13], p02 = b[o + 14], p10 = b[o + 16], p11 = b[o + 17], p12 = b[o + 18], p20 = b[o + 20], p21 = b[o + 21], p22 = b[o + 22];
-        const t = wo + 12;
-        wb[t] = p00 * l00 + p02 * l20; wb[t + 1] = p00 * m01 + p01 * m11 + p02 * m21; wb[t + 2] = p00 * m02 + p01 * m12 + p02 * m22;
-        wb[t + 4] = p10 * l00 + p12 * l20; wb[t + 5] = p10 * m01 + p11 * m11 + p12 * m21; wb[t + 6] = p10 * m02 + p11 * m12 + p12 * m22;
-        wb[t + 8] = p20 * l00 + p22 * l20; wb[t + 9] = p20 * m01 + p21 * m11 + p22 * m21; wb[t + 10] = p20 * m02 + p21 * m12 + p22 * m22;
+        // Advance only the spin in the previous frame, preserving its steer, camber and body pose.
+        const angle = a - da - last, c = Math.cos(angle), s = Math.sin(angle);
+        for (let j = 0; j < (dims.tyreContact ? 4 : 3); j++) {
+          const row = wo + (j === 3 ? 44 : 12 + 4 * j); // the contact plane changes basis with the three pose rows
+          const y = wb[row + 1], z = wb[row + 2];
+          wb[row + 1] = y * c + z * s;
+          wb[row + 2] = z * c - y * s;
+        }
       }
       wb[wo + 24] = shape[axle][0]; wb[wo + 25] = shape[axle][1]; wb[wo + 26] = 2;     // (> 0.5: a wheel; 2 +- 0.4 share: its LOD fade)
       wb[wo + 27] = glow ? glow[k] : 0;
@@ -1207,6 +1321,7 @@ class Cars {
     const snap = !!renderer.resetHistory;
     const B = this.body, lv = this.liveries, TAU = Math.PI * 2;
     for (let i = 0; i < this.visible; i++) {
+      if (this.models[this.modelIndex[i]].wiper) continue;   // model-specific wiper sweep is in channel 9 already
       // (the phase stays > 0 while the wipers run: 0 means they start from a seeded phase)
       let prev = this._wiperPhase[i], cur = 0;
       if (omega > 0) {
@@ -1310,31 +1425,28 @@ class Cars {
 
   hasGlazing() {
     const runs = this.runs?.[0];
-    if (!this.lensPipeline || !runs?.length) return false;
+    if (!runs?.length) return false;
     for (let r = 0; r < runs.length; r += 3) {
-      if (this.slots[Math.floor(runs[r] / 3)].optics.length) return true;
+      const slot = this.slots[Math.floor(runs[r] / 3)];
+      if ((this.lensPipeline || slot.lensPipeline) && slot.optics.length) return true;
     }
     return false;
   }
 
   drawGlazing(pass, renderer) {
     const runs = this.runs?.[0];
-    if (!this.lensPipeline || !runs?.length) return;
-    if (this.lensSky !== renderer.atmo.cubeView || this.lensView !== renderer.main.ubo) {
-      this.lensSky = renderer.atmo.cubeView;
-      this.lensView = renderer.main.ubo;
-      this.lensGroup = bindGroup(this.lensPipeline, 0, [this.lensView, this.lensSky, sampler('linear')], 'car-glazing');
-    }
-    let bound = false;
+    if (!runs?.length) return;
     for (let r = 0; r < runs.length; r += 3) {
-      const mi = Math.floor(runs[r] / 3), optics = this.slots[mi].optics;
-      if (!optics.length) continue;
-      if (!bound) {
-        pass.setPipeline(this.lensPipeline);
-        pass.setBindGroup(0, this.lensGroup);
-        pass.setVertexBuffer(1, this.bodyBuf);
-        bound = true;
+      const mi = Math.floor(runs[r] / 3), slot = this.slots[mi], { lensPipeline, optics } = slot;
+      if (!lensPipeline || !optics.length) continue;
+      if (slot.lensSky !== renderer.atmo.cubeView || slot.lensView !== renderer.main.ubo) {
+        slot.lensSky = renderer.atmo.cubeView;
+        slot.lensView = renderer.main.ubo;
+        slot.lensGroup = bindGroup(lensPipeline, 0, [slot.lensView, slot.lensSky, sampler('linear')], 'car-glazing');
       }
+      pass.setPipeline(lensPipeline);
+      pass.setBindGroup(0, slot.lensGroup);
+      pass.setVertexBuffer(1, this.bodyBuf);
       const start = runs[r + 1], count = runs[r + 2];
       const cutInterior = this.interior >= start && this.interior < start + count && this.models[mi].interiorCut;
       for (const mesh of optics) {

@@ -1,355 +1,411 @@
 // Floor, central rear fixture, wraparound wing and light signatures.
 import { ZONE } from '../../carslot.js';
-import { addFloor } from './floor.js';
-import { addTailWing, lightBar } from './tailWing.js';
-import { panelSurface } from './body.js';
-import { ghEvalAtSW } from './greenhouse.js';
+import { addFloor, floorRail } from './floor.js';
+import { addTailWing, lightBar, loft } from './tailWing.js';
+import { panelFaces, panelSurface } from './body.js';
+import { ghEvalAtSW, deckCourses } from './greenhouse.js';
 import { GH_S1, greenhouseEdge } from './package.js';
-import { analyticSurface, clamp, cubicPts, curveThrough, emitRevolve, emitSurface, emitSweep, emitThickSurface, emitWing, lerp, linspace, pchipPts, sstep5, vAdd, vCross, vDot, vLerp, vNorm, vScale, vSub } from './cad.js';
+import { analyticSurface, clamp, cubicPts, emitRevolve, emitRows, emitSurface, emitSweep, emitThickSurface, lerp, linspace, pchipPts, sstep5, vAdd, vCross, vLerp, vNorm, vScale, vSub, chordLengths } from './cad.js';
 
 // Rear-facing surface of the dark window under the centre carrier's rolled lip.
 const RAIN_LENS = { s: 2.4910, h: .4346 };
 
-// The centre fixture is drawn in its own frame and placed where 006 and 009 triangulate its plate, lid and bolts
-// (within 2 mm). Forward of the plate its casing stretches back to the tunnel roof.
-const FIXTURE0 = 2.161, FIXTURE1 = 2.300, FIXTURE_AFT = .1300;
-// Works on MODEL [x = w, y = h, z = s] coordinates: k runs 0 to 1 along the stretch, and at k = 1 the plate leans and grows.
-function placeFixture(mesh, first, last = mesh.vertexCount, ds = 0, dh = 0) {
-  const place = (x, y, z) => {
-    const k = clamp((z - FIXTURE0) / (FIXTURE1 - FIXTURE0), 0, 1), lean = .195 * (y - .3633) * sstep5(.7, 1, k);
-    return [x * lerp(1, 1.043, k), lerp(y, .3488 + (y - .3633) * 1.02, k) + dh, z + FIXTURE_AFT * k - lean + ds];
-  };
-  const P = mesh.p, N = mesh.n, e = 1e-5;
-  for (let i = first; i < last; i++) {
-    const x = P[i * 3], y = P[i * 3 + 1], z = P[i * 3 + 2];
-    // Normals go through the cofactor of the map's Jacobian (columns by central differences). Ahead of the stretch the
-    // map only translates and they stay as they are.
-    if (z + e > FIXTURE0) {
-      const J = [[e, 0, 0], [0, e, 0], [0, 0, e]].map(([a, b, c]) => vScale(vSub(place(x + a, y + b, z + c), place(x - a, y - b, z - c)), 1 / (2 * e)));
-      const n = vAdd(vAdd(vScale(vCross(J[1], J[2]), N[i * 3]), vScale(vCross(J[2], J[0]), N[i * 3 + 1])), vScale(vCross(J[0], J[1]), N[i * 3 + 2]));
-      const l = Math.hypot(n[0], n[1], n[2]) || 1;
-      for (let j = 0; j < 3; j++) N[i * 3 + j] = n[j] / l;
-    }
-    [P[i * 3], P[i * 3 + 1], P[i * 3 + 2]] = place(x, y, z);
-  }
+function pathThrough(points) {
+  const t = chordLengths(points);
+  const last = t.at(-1);
+  const curves = points[0].map((_, j) => cubicPts(points.map((p, i) => [t[i] / last, p[j]])));
+  return u => curves.map(curve => curve.eval(clamp(u, 0, 1)));
 }
-
-const pathThrough = (points) => curveThrough(points, cubicPts, true);
 
 function addOutboardLamps(mesh) {
-  // The lamp sits in the ledge of the beam under the wing: a dark carrier with a bright main strip, a slimmer strip
-  // under it, one on its shoulder and two fine ribs on the top of the ledge. 006, 007 and 009 show the black ferrule at
-  // each end and the light-coloured pin that runs on inboard to the diffuser.
-  const rod = (a, b, x, y, r, zone, flat = 1) => {
-    const path = linspace(a, b, Math.max(3, Math.ceil(Math.abs(b - a) / 0.008))).map(w => {
-      const [s, , h] = lightBar(w);
-      return [s + x, w, h + y];
-    });
-    emitSweep(mesh, path, (_, phi) => [r * Math.cos(phi), r * flat * Math.sin(phi)], { zone, nSect: 20 });
+  // One lens between turned ferrules. A machined boss carries the inner end
+  // of the lamp across the last few millimetres to the diffuser skin.
+  const tube = (sections, zone) => {
+    const along = vNorm(vSub(lightBar(.99), lightBar(.71)));
+    const aft = vNorm(vCross(along, [0, 0, 1])), up = vCross(aft, along);
+    const rows = sections.map(([w, r]) => linspace(0, 2 * Math.PI, 25).map(a =>
+      vAdd(lightBar(w), vAdd(vScale(up, r * Math.cos(a)), vScale(aft, r * Math.sin(a))))));
+    loft(mesh, rows, { zone, convex: true });
   };
-  const [a, b] = [0.7105, 0.9890];
-  rod(a - 0.001, b + 0.001, -0.0022, -0.0010, 0.0062, ZONE.TRIM);
-  rod(a, b, 0.0012, 0.0014, 0.0050, ZONE.TAILLIGHT);
-  rod(a, b, 0.0012, -0.0058, 0.0021, ZONE.TAILLIGHT);
-  rod(a, b, -0.0052, 0.0040, 0.0024, ZONE.TAILLIGHT);
-  rod(a + 0.004, b - 0.012, -0.0132, 0.0060, 0.0009, ZONE.TAILLIGHT);
-  rod(a + 0.004, b - 0.012, -0.0168, 0.0058, 0.0009, ZONE.TAILLIGHT);
-  for (const [p, q] of [[a - 0.0080, a], [b, b + 0.0105]]) rod(p, q, -0.0006, -0.0006, 0.0086, ZONE.TRIM);
-  rod(0.6830, a - 0.0075, -0.0010, 0, 0.0046, ZONE.MACHINED);
-}
-
-// Thin vertical fin beneath the tunnel roof, visible edge-on in 009.
-function addDiffuserFin(mesh) {
-  const bottom = pathThrough([[1.565, .0905], [1.600, .0840], [1.640, .0790], [1.690, .0775], [1.777, .0830], [1.887, .0895], [1.960, .0922], [1.981, .0945]]);
-  const top = pathThrough([[1.565, .0912], [1.64, .0905], [1.72, .0975], [1.80, .1205], [1.88, .1543], [1.95, .1878], [2.022, .2200]]);
-  const fin = analyticSurface((u, v) => {
-    const lo = bottom(u), hi = top(u), t = clamp(v, 0, 1);
-    return [lerp(lo[0], hi[0], t), 0, lerp(lo[1], hi[1], t)];
-  });
-  emitThickSurface(mesh, fin, linspace(0, 1, 47), linspace(0, 1, 9), .0045,
-    { mirror: false, zone: ZONE.CARBON });
-}
-
-// The column under the number plate. Its keel runs from the diffuser fin to the tip of the plate in 006 and 007, which see it
-// from opposite sides and agree within 2 mm. 009 gives the width, 007 the line where the flank turns under.
-function addPlateColumn(mesh) {
-  const keel = pchipPts([[2.010, .2155], [2.040, .2262], [2.100, .2460], [2.165, .2648], [2.262, .2890], [2.362, .3115], [2.440, .3285], [2.476, .3362]]);
-  const turn = pchipPts([[2.010, .2470], [2.060, .2645], [2.130, .2850], [2.200, .3050], [2.330, .3435], [2.449, .3770], [2.476, .3855]]);
-  const half = pchipPts([[2.010, .0625], [2.060, .0632], [2.200, .0645], [2.440, .0645], [2.476, .0638]]);
-  // Up to the lip the flank ends inside the floor skin. Behind it the flank stands free and closes against the plate's casing.
-  const top = pchipPts([[2.010, .2420], [2.040, .2590], [2.060, .2685], [2.100, .2865], [2.150, .3090], [2.200, .3305], [2.250, .3482], [2.300, .3642], [2.350, .3780], [2.400, .3905], [2.476, .4130]]);
-  const S1 = 2.4655, lean = .20, round = (c, r, a) => [c[0] + r * Math.cos(a), c[1] + r * Math.sin(a)];
-  const section = s => {
-    const w = half.eval(s), k = keel.eval(s), c = turn.eval(s), t = Math.max(top.eval(s), c + .0005);
-    const slope = Math.atan2(c - k, w), rk = .0045, rc = .0060, tk = rk * Math.tan(slope / 2), tc = rc * Math.tan((Math.PI / 2 - slope) / 2);
-    const pts = [], foot = [0, k + rk / Math.cos(slope) - (rk / Math.cos(slope) - rk)];
-    for (const a of linspace(-Math.PI / 2, -Math.PI / 2 + slope, 6)) pts.push(round(foot, rk, a));
-    const bend = [w - rc, c + tc], a0 = -Math.PI / 2 + slope, end = round(bend, rc, a0), from = pts.at(-1);
-    for (const v of linspace(0, 1, 12).slice(1, -1)) pts.push([lerp(from[0], end[0], v), lerp(from[1], end[1], v)]);
-    for (const a of linspace(a0, 0, 9)) pts.push(round(bend, rc, a));
-    const high = Math.max(t, bend[1] + .0005);
-    for (const v of linspace(0, 1, 7).slice(1)) pts.push([w, lerp(bend[1], high, v)]);
-    for (const a of linspace(0, Math.PI / 2, 5).slice(1)) pts.push(round([w - .003, high], .003, a));
-    pts.push([w - lerp(.016, .006, sstep5(2.40, 2.45, s)), high + .003]);
-    return pts;
-  };
-  const n = section(2.2).length, grid = (u, j) => {
-    const body = u <= 1, s = body ? lerp(2.012, S1, u) : S1, loop = section(s), [w, h] = loop[j], aft = s + lean * (h - .3362) * sstep5(2.30, S1, s);
-    if (body) return [aft, w, h];
-    // A 3 mm edge, then the face that closes the casing round the back of the plate.
-    const v = u - 1, a = clamp(v * 2, 0, 1) * Math.PI / 2, inward = .003 * (1 - Math.cos(a)) + lerp(.021, .003, sstep5(.370, .404, h)) * clamp(v * 2 - 1, 0, 1), m = [0, .395];
-    const d = Math.hypot(w - m[0], h - m[1]), k = 1 - inward / Math.max(d, .03);
-    return [aft + .003 * Math.sin(a) - .010 * clamp(v * 2 - 1, 0, 1) ** 2, lerp(m[0], w, k), lerp(m[1], h, k)];
-  };
-  const us = [...linspace(0, 1, 40), ...linspace(1, 1.5, 6).slice(1), ...linspace(1.5, 2, 4).slice(1)];
-  const start = mesh.vertexCount, first = mesh.i.length;
-  const points = us.map(u => Array.from({ length: n }, (_, j) => grid(u, j)));
-  const normal = (i, j) => {
-    const row = points[i], du = vSub(points[Math.min(i + 1, us.length - 1)][j], points[Math.max(i - 1, 0)][j]);
-    const dv = j === 0 ? [row[1][0] - row[0][0], 2 * row[1][1], 0] : vSub(row[Math.min(j + 1, n - 1)], row[j - 1]);
-    return vNorm(vCross(dv, du));
-  };
-  const ids = points.map((row, i) => row.map((p, j) => mesh.v(p, normal(i, j), ZONE.CARBON, .80)));
-  for (let i = 1; i < us.length; i++) for (let j = 1; j < n; j++) {
-    mesh.tri(ids[i - 1][j - 1], ids[i - 1][j], ids[i][j]);
-    mesh.tri(ids[i - 1][j - 1], ids[i][j], ids[i][j - 1]);
+  tube([[.7095, .00465], [.9905, .00465]], ZONE.TAILLIGHT);
+  for (const [w, sign] of [[.7097, -1], [.9903, 1]]) {
+    tube([[w, .0051], [w + sign * .0002, .0055], [w + sign * .00065, .00575],
+      [w + sign * .0083, .00575], [w + sign * .0088, .0051]], ZONE.TRIM);
   }
-  mesh.mirrorRange(start, first);
+  tube([[.674, .0041], [.682, .00415], [.689, .00445], [.696, .0045], [.7013, .0045]], ZONE.MACHINED);
 }
 
-function addRearFixture(mesh) {
-  const start = mesh.vertexCount;
-  // The recessed metal plate has a rectangular brow and a rounded shield-
-  // shaped underside. The back of the pocket is 28 mm ahead of its rim.
-  const perimeter = pathThrough([[0, .443], [.026, .443], [.048, .443], [.056, .4426],
-    [.0602, .4408], [.0620, .4373], [.0623, .432], [.062, .418], [.0611, .411],
-    [.0577, .404], [.050, .395], [.036, .382], [.023, .372], [.011, .3653], [0, .3633]]);
-  // 004 resolves the forward slope of the lower lip in profile. 009
-  // resolves the height and width of the shield. The cap clears the plate.
-  const faceS = h => 2.359 + .225 * (h - .3633);
-  // A flat rim, broad along the top and the sides and thin down the diagonals, round a deep pocket with crisp edges (009).
-  const pocket = pathThrough([[0, .4348], [.022, .4348], [.0420, .4348], [.0462, .4343], [.0490, .4324], [.0503, .4290], [.0507, .4220],
-    [.0507, .4130], [.0500, .4040], [.0478, .3976], [.0430, .3915], [.0335, .3828], [.0215, .3742], [.0105, .3674], [0, .3652]]);
-  const bed = pathThrough([[0, .4318], [.020, .4318], [.0380, .4318], [.0424, .4310], [.0450, .4290], [.0460, .4250], [.0462, .4190],
-    [.0461, .4120], [.0452, .4050], [.0425, .3990], [.0375, .3935], [.0285, .3855], [.0180, .3770], [.0090, .3712], [0, .3692]]);
-  // The bed lies 31 mm deep under the brow, turns up to the sides where the two side bolts face inward, and steps up to the bolt at the tip.
-  const bedDepth = (w, h) => {
-    const x = Math.abs(w) - .0285, side = .655 * .5 * (x + Math.sqrt(x * x + 1.1e-4));
-    const up = sstep5(.374, .420, h);
-    return lerp(.0170, .0325, up) - side * .9 * up;
-  };
-  const rim = linspace(0, 1, 91), blend = (a, b, k) => [lerp(a[0], b[0], k), lerp(a[1], b[1], k)];
-  const onPlate = (loop, depth) => (u, v) => { const [w, h] = loop(u, v); return [faceS(h) - depth(u, v, w, h), w, h]; };
-  const band = (loop, depth, vs, zone, ao) => emitSurface(mesh, analyticSurface(onPlate(loop, depth)), rim, vs, { zone, ao, flip: true });
-  const outer = (u, k = 1) => { const [w, h] = perimeter(u); return [w * k, .406 + (h - .406) * k]; };
-  band((u, v) => outer(u, lerp(.97, 1, clamp(v * 2, 0, 1))), (u, v) => lerp(.030, .0012, clamp(v, 0, 1)), linspace(0, 1, 7), (_u, v) => v < .7 ? ZONE.CARBON : ZONE.MACHINED, .85);
-  band((u, v) => outer(u, lerp(1, .984, 1 - Math.cos(v * Math.PI / 2))), (u, v) => .0012 * (1 - Math.sin(v * Math.PI / 2)), linspace(0, 1, 6), ZONE.MACHINED, .95);
-  band((u, v) => blend(outer(u, .984), pocket(u), v), () => 0, linspace(0, 1, 5), ZONE.MACHINED, .96);
-  band((u, v) => blend(pocket(u), bed(u), .10 * (1 - Math.cos(v * Math.PI / 2))), (u, v) => .0008 * Math.sin(v * Math.PI / 2), linspace(0, 1, 5), ZONE.MACHINED, .92);
-  band((u, v) => { const t = clamp(v, 0, 1); return blend(pocket(u), bed(u), .10 + .90 * t ** 1.5); }, (u, v, w, h) => lerp(.0008, bedDepth(...bed(u)), 1 - (1 - clamp(v, 0, 1)) ** 1.6), linspace(0, 1, 13), ZONE.MACHINED, (u, v) => lerp(.82, .55, v));
-  band((u, v) => blend(bed(u), [0, .404], v), (u, v, w, h) => bedDepth(w, h), linspace(0, .9985, 22), ZONE.MACHINED, .58);
-  const seats = [.0365, 0].map(w => {
-    const h = w ? .4094 : .3784;
-    return [w, h, w ? .0072 : .0078, faceS(h) - bedDepth(w, h), w ? -.58 : 0];
+// The thin centre strake follows the underside of the growing tunnel.
+// It runs into the first 10 mm of the V-shaped carrier.
+function addDiffuserFin(mesh) {
+  const floor = floorRail(0)[2];
+  // Start the radiused edge where it clears the tunnel roof. The top
+  // corners of the blade follow the same roof rail into the diffuser.
+  const bottom = pathThrough([[1.565, .0889], [1.600, .0840], [1.640, .0790], [1.690, .0775],
+    [1.777, .0830], [1.887, .0895], [1.960, .0922], [1.981, .0945]]);
+  const rows = linspace(0, 1, 25).map(u => {
+    const [x, y] = bottom(u), aft = x + .041 * sstep5(1.90, 1.981, x);
+    const roof = floor.eval(aft) + .0006;
+    const r = Math.min(.00225, .51 * (roof - y));
+    const round = linspace(-Math.PI / 2, Math.PI / 2, 9).map(a => [x, r * Math.sin(a), y + r * (1 - Math.cos(a))]);
+    const inset = Math.min(.0003, .17 * (roof - y));
+    const bevel = sign => [lerp(aft, x, inset / (roof - y)), sign * r, roof - inset];
+    const top = sign => [aft, sign * (r - inset), roof];
+    return [[aft, 0, roof], top(-1), bevel(-1), ...round, bevel(1), top(1), [aft, 0, roof]];
   });
+  loft(mesh, rows, { mirror: false, convex: true });
+}
 
-  // 006 looks along a top edge from the two forward corners to the rim.
-  // 007 sees the other side and the gap above. The blue paddock car shows
-  // a narrow carbon casing here. Its hidden foot seats on the tunnel roof.
-  const housing = pathThrough([
-    // station, half width, bottom and top of each transverse section
-    [2.161, .042, .303, .440], [2.173, .046, .305, .447],
-    [2.179, .0475, .308, .448], [2.208, .049, .316, .448],
-    [2.259, .053, .335, .449], [2.296, .056, .353, .450],
-    [2.318, .0575, .360, .449], [faceS(.406) - .030, .0623 * .95, .365435, .44115],
-  ]);
+// The keel and the turn up onto each flank come from 006 and 007. The
+// closing surface follows the floor all the way to its end, then curls up
+// under the shield. Reverse rake leaves room for the machined recess.
+function addPlateColumn(mesh) {
+  const keel = cubicPts([[2.010, .2155], [2.040, .2262], [2.100, .2460], [2.165, .2648],
+    [2.262, .2890], [2.362, .3115], [2.440, .3285], [2.476, .3362]]);
+  const turn = cubicPts([[2.010, .2470], [2.060, .2645], [2.130, .2850], [2.200, .3050],
+    [2.330, .3435], [2.449, .3770], [2.476, .3855]]);
+  const roof = floorRail(0)[2], [, width, high] = floorRail(1);
+  const section = s => {
+    const w = lerp(.0625, .0645, sstep5(2.010, 2.20, s)), k = keel.eval(s);
+    const t = Math.min(s, 2.365), free = sstep5(2.316, 2.393, s);
+    const crown = lerp(roof.eval(t), .346 + .39 * (s - 2.365), free);
+    const rise = lerp((high.eval(t) - roof.eval(t)) * (w / width.eval(t)) ** 2, .020, free);
+    const top = x => crown + rise * (x / w) ** 2;
+    const knee = Math.min(turn.eval(s), top(w) - .006);
+    const v = x => Math.hypot(.0024, x) - .0024;
+    const lo = x => Math.min(k + (knee - k) * v(x) / v(w), top(x) - .0015);
+    const point = (x, h) => {
+      const aft = sstep5(2.348, 2.465, s);
+      const recess = .033 * sstep5(.347, .377, h) * sstep5(.059, .030, Math.abs(x));
+      const roll = Math.max(0, s - 2.452) / .013;
+      return [s + (.017 - recess + .06 * (h - .334)) * aft, x * (1 - .027 * roll ** 2), h + .011 * roll ** 3];
+    };
+    const r = .003, x0 = w - r;
+    const mid = (lo(w) + top(w)) / 2;
+    const edge = (f, sign) => {
+      const a = f(x0), b = f(w) + sign * .0017;
+      const samples = [.000, .001, .0025, .0045, ...linspace(.008, x0, 5)];
+      const row = samples.map(x => point(x, f(x)));
+      for (const q of linspace(0, Math.PI / 2, 6).slice(1)) {
+        row.push(point(x0 + r * Math.sin(q), lerp(a, f(w), Math.sin(q)) + sign * .0017 * (1 - Math.cos(q))));
+      }
+      for (const q of [.5, 1]) row.push(point(w + .0004 * q * (2 - q), lerp(b, mid, q)));
+      const left = row.slice(1).map(([s, w, h]) => [s, -w, h]).reverse();
+      return [...left, ...row];
+    };
+    return [...edge(lo, 1), ...edge(top, -1).reverse().slice(1)];
+  };
+  const stations = [...linspace(2.012, 2.452, 17), ...linspace(2.454, 2.465, 7)];
+  loft(mesh, stations.map(section), { mirror: false });
+}
+
+// The rear carrier tapers to a rolled, machined shield. Model the recess
+// from the same perimeter as the casing, including its return behind both
+// side bolts. Heights and depths are in the car frame throughout.
+function addRearFixture(mesh) {
+  const outline = points => {
+    const curve = pathThrough(points);
+    return u => {
+      const [w, h] = curve(u);
+      return [u <= 0 || u >= 1 ? 0 : w, h];
+    };
+  };
+  const perimeter = outline([[0, .4302], [.027, .4302], [.050, .4302], [.058, .4298],
+    [.0625, .4280], [.0645, .4244], [.0648, .4190], [.0645, .4045], [.0636, .3973],
+    [.0600, .3903], [.0520, .3810], [.0375, .3679], [.024, .3578], [.011, .3510], [0, .3488]]);
+  const pocket = outline([[0, .4214], [.023, .4214], [.0435, .4214], [.048, .4209],
+    [.051, .4191], [.0524, .4156], [.0528, .4087], [.0528, .3995], [.0521, .3903],
+    [.0497, .3838], [.0447, .3775], [.0348, .3687], [.0224, .3599], [.0109, .3532], [0, .3509]]);
+  const bed = outline([[0, .4184], [.021, .4184], [.0395, .4184], [.0440, .4177],
+    [.0468, .4156], [.0478, .4116], [.048, .4056], [.0478, .3985], [.047, .3914],
+    [.0441, .3852], [.039, .3796], [.0297, .3714], [.0188, .3630], [.0094, .3570], [0, .3548]]);
+  const faceS = h => 2.4893 + .038 * (h - .3488);
+  const bedDepth = (w, h) => {
+    const side = .5 * (Math.abs(w) - .019 + Math.hypot(Math.abs(w) - .019, .006));
+    return .004 + sstep5(.362, .410, h) * (.0275 - .87 * side);
+  };
+  const rim = linspace(0, 1, 43);
+  const blend = (a, b, t) => [lerp(a[0], b[0], t), lerp(a[1], b[1], t)];
+  const outer = (u, k) => {
+    const [w, h] = perimeter(u);
+    return [w * k, .392 + (h - .392) * k];
+  };
+  const back = (u, t) => outer(u, lerp(.976, 1, sstep5(0, 1, t)));
+  const flange = (u, t) => {
+    const [w, h] = back(u, t);
+    return [faceS(h) - lerp(.038, .0012, t), w, h];
+  };
+
+  // The sides of the carbon casing narrow as they run forward into the
+  // exit. Continue its skin under the rear flange without an open seam.
+  const housing = pathThrough([[2.161, .042, .303, .440], [2.184, .046, .303, .446],
+    [2.205, .048, .305, .446], [2.252, .050, .311, .445], [2.351, .055, .324, .442],
+    [2.423, .058, .337, .439], [2.439, .060, .345, .437], [2.453, .0633, .350, .4293]]);
   const casing = analyticSurface((u, t) => {
     const [w, h] = perimeter(u), [s, width, low, high] = housing(t);
-    const y = lerp(low, high, (h - .3633) / (.443 - .3633));
-    return [s + .225 * (y - .406) * sstep5(.70, 1, t), w * width / .0623, y];
+    const p = [s, w * width / .0648, lerp(low, high, (h - .3488) / .0814)];
+    const end = flange(u, 0);
+    const finish = [2.453, w * .0633 / .0648, lerp(.350, .4293, (h - .3488) / .0814)];
+    return vAdd(p, vScale(vSub(end, finish), sstep5(.82, 1, t)));
   });
-  emitSurface(mesh, casing, rim, linspace(0, 1, 45), { zone: ZONE.CARBON, ao: .76, flip: true });
-  const vs = mesh.vertexCount, ix = mesh.i.length, forward = [-1, 0, 0];
+  emitSurface(mesh, casing, rim, [...linspace(0, .8, 9), ...linspace(.849, 1, 6)], { zone: ZONE.CARBON, ao: .76, flip: true });
+  const start = mesh.vertexCount, first = mesh.i.length, forward = [-1, 0, 0];
   const centre = mesh.v([2.161, 0, .376], forward, ZONE.CARBON, .65);
-  const back = rim.map(u => mesh.v(casing.frame(u, 0).p, forward, ZONE.CARBON, .65));
-  for (let i = 1; i < back.length; i++) mesh.tri(centre, back[i - 1], back[i]);
-  mesh.mirrorRange(vs, ix);
+  const outlineIds = rim.map(u => mesh.v(casing.frame(u, 0).p, forward, ZONE.CARBON, .65));
+  for (let i = 1; i < rim.length; i++) mesh.tri(centre, outlineIds[i - 1], outlineIds[i]);
+  mesh.mirrorRange(start, first);
+  const run = (surface, ts, zone, ao) => emitSurface(mesh, analyticSurface(surface), rim, ts, { zone, ao, flip: true });
+  run(flange, linspace(0, .8, 4), ZONE.CARBON, .82);
+  run(flange, [.8, .9, 1], ZONE.MACHINED, .92);
+  const band = (loop, depth, vs, ao) => run((u, v) => {
+    const [w, h] = loop(u, v);
+    return [faceS(h) - depth(u, v), w, h];
+  }, vs, ZONE.MACHINED, ao);
+  band((u, v) => outer(u, lerp(1, .984, 1 - Math.cos(v * Math.PI / 2))),
+    (_, v) => .0012 * (1 - Math.sin(v * Math.PI / 2)), linspace(0, 1, 6), .95);
+  band((u, v) => blend(outer(u, .984), pocket(u), v), () => 0, [0, 1], .96);
+  band((u, v) => blend(pocket(u), bed(u), .10 * (1 - Math.cos(v * Math.PI / 2))),
+    (_, v) => .0008 * Math.sin(v * Math.PI / 2), linspace(0, 1, 5), .92);
+  band((u, v) => blend(pocket(u), bed(u), .10 + .90 * clamp(v, 0, 1) ** 1.5),
+    (u, v) => lerp(.0008, bedDepth(...bed(u)), 1 - (1 - clamp(v, 0, 1)) ** 1.6),
+    linspace(0, 1, 7), (_, v) => lerp(.82, .55, v));
 
-  const lid = analyticSurface((t, v) => {
-    const end = 2.3838 - .0036 * v ** 6;
-    const s = lerp(2.176 + .001 * v ** 6, end, t);
-    return [s, v * lerp(.048, .061, t), lerp(.4486, .4518, t) - .0007 * v ** 4];
+  // Collapse the last row to a single, smooth point in the bed.
+  const centreBed = .390;
+  const bowl = analyticSurface((u, t) => {
+    const [w, h] = blend(bed(u), [0, centreBed], t);
+    return [faceS(h) - bedDepth(w, h), w, h];
   });
-  emitThickSurface(mesh, lid, linspace(0, 1, 30), linspace(0, 1, 21), .0026,
-    { zone: ZONE.CARBON, capV0: false });
-  const cheek = analyticSurface((t, v) => {
-    const [s, w, h] = lid.frame(t, .985).p;
-    return [s, w, h + v * (.0125 * (1 - clamp(t, 0, 1)) ** 1.3 + .0009)];
-  });
-  emitThickSurface(mesh, cheek, linspace(0, 1, 28), linspace(0, 1, 5), .0022, { zone: ZONE.CARBON });
-  emitSweep(mesh, [[2.1759, .0447, .4420], [2.1773, .0456, .4604]],
-    (_, a) => [.0010 * Math.cos(a), .0012 * Math.sin(a)], { zone: ZONE.MACHINED, nSect: 14 });
-
-  // 009 and the dry Goodwood car show a dark horizontal face below the
-  // lip. Its use as the wet safety optic is inferred from that housing.
-  const bar = (halfWidth, offset, height, depth, zone, exponent) => {
-    const stations = linspace(-1, 1, 43).map(v => [
-      2.3802 + offset - .002 * v ** 6, halfWidth * v, .4474 - .00055 * v ** 4,
-    ]);
-    const profile = x => Math.sign(x) * Math.abs(x) ** exponent;
-    emitSweep(mesh, stations, (_, a) => [height * profile(Math.cos(a)), depth * profile(Math.sin(a))],
-      { mirror: false, zone, nSect: 20 });
-  };
-  bar(.0603, -.0162, .0046, .0148, ZONE.TRIM, .45);
-  bar(.0560, -.0050, .0020, .0022, ZONE.RAINLIGHT, .80);
+  const seat = { frame(u, t) {
+    if (t < 1) return bowl.frame(u, t);
+    return { p: [faceS(centreBed) - bedDepth(0, centreBed), 0, centreBed], n: bowl.frame(.5, .999).n };
+  } };
+  emitSurface(mesh, seat, rim, linspace(0, 1, 10), { zone: ZONE.MACHINED, ao: .60, flip: true });
 
   function bolt(center, r, yaw, recessed) {
-    const profile = [{ r: r, a: -.004 }, { r, a: 0 }, { r: .92 * r, a: .0009, sharp: true }];
+    const profile = [{ r: 0, a: -.005 }, { r, a: -.005, sharp: true }, { r, a: 0 }, { r: .92 * r, a: .0009, sharp: true }];
     if (recessed) profile.push({ r: .70 * r, a: .0009, sharp: true }, { r: .65 * r, a: -.0022, zone: ZONE.METAL },
       { r: .49 * r, a: -.0022, sharp: true, zone: ZONE.METAL }, { r: .47 * r, a: -.0004, sharp: true });
     profile.push({ r: 0, a: recessed ? -.0004 : .0009 });
-    emitRevolve(mesh, center, 's', profile, 32, { zone: ZONE.MACHINED, closedProfile: false, squishFn(p, n) {
+    emitRevolve(mesh, center, 's', profile, 24, { zone: ZONE.MACHINED, closedProfile: false, squishFn(p, n) {
       const s = p[0] - center[0], w = p[1] - center[1], c = Math.cos(yaw), sn = Math.sin(yaw);
       p[0] = center[0] + s * c - w * sn; p[1] = center[1] + s * sn + w * c;
       const ns = n[0], nw = n[1]; n[0] = c * ns - sn * nw; n[1] = sn * ns + c * nw;
     } });
   }
-  for (const [w, h, r, station, yaw] of seats) {
-    if (w === 0) emitRevolve(mesh, [station + .0004, 0, h], 's', [{ r: .0094, a: 0 }, { r: .0076, a: 0 }], 32, { zone: ZONE.TRIM, closedProfile: false });
-    bolt([station + (w ? .0011 : .0016), w, h], r, yaw, w === 0);
-    if (w) bolt([station + .0007, -w, h], r, -yaw, false);
-  }
+  for (const sign of [-1, 1]) bolt([2.4785, sign * .0352, .3976], .00745, -sign * .57, false);
+  const centreBolt = [2.488, 0, .3645];
+  const gasket = [[.0070, -.005], [.0094, -.005], [.0094, -.0004], [.0089, .0002], [.0070, .0002]];
+  emitRevolve(mesh, centreBolt, 's', gasket.map(([r, a]) => ({ r, a, sharp: true })), 32, { zone: ZONE.TRIM });
+  bolt(centreBolt, .0075, 0, true);
 
-  const strap = mesh.vertexCount;
-  // The red loop is edge-on in 009. Both quarter photographs see through it.
-  const loop = pathThrough([[2.304, 0, .350], [2.288, 0, .347], [2.283, 0, .341], [2.282, 0, .329],
-    [2.285, 0, .318], [2.294, 0, .312], [2.312, 0, .312], [2.319, 0, .317],
-    [2.325, 0, .344], [2.325, 0, .354], [2.314, 0, .356], [2.304, 0, .350]]);
+  addCarrierLid(mesh);
+
+  // The red strap appears edge-on in 009. Both quarter views see through
+  // the loop. Its two ends disappear through the underside of the keel.
+  const loop = pathThrough([[2.438, 0, .336], [2.441, 0, .324], [2.438, 0, .306],
+    [2.434, 0, .296], [2.422, 0, .292], [2.405, 0, .292], [2.393, 0, .295],
+    [2.389, 0, .303], [2.389, 0, .310], [2.394, 0, .318], [2.407, 0, .326]]);
   const flat = x => Math.sign(x) * Math.abs(x) ** .50;
-  emitSweep(mesh, linspace(0, 1, 64).map(loop), (_, p) => [.0042 * flat(Math.cos(p)), .0018 * flat(Math.sin(p))],
-    { zone: ZONE.TOWSTRAP, mirror: false, nSect: 16, refUp: [0, 1, 0], capStart: false, capEnd: false });
-  placeFixture(mesh, start, strap);
-  placeFixture(mesh, strap, mesh.vertexCount, -.0090, -.0060);
+  emitSweep(mesh, linspace(0, 1, 33).map(loop), (_, p) => [.0042 * flat(Math.cos(p)), .0025 * flat(Math.sin(p))],
+    { zone: ZONE.TOWSTRAP, mirror: false, nSect: 16, refUp: [0, 1, 0] });
 }
 
-// Nearest point of the painted skins to a place near the tail, with the outward normal there.
-// Newton starts from the nearest of a seed grid over the aft fifth of each panel, sampled once per panel.
-const SKIN_SEEDS = new Map();
-function skinNear(target) {
-  let hit = null, best = Infinity;
-  for (const name of ['clam', 'fenderR']) {
-    const surf = panelSurface(name), [u0, u1, v0, v1] = surf.domain;
-    let seeds = SKIN_SEEDS.get(name);
-    if (!seeds) {
-      seeds = [];
-      for (const a of linspace(lerp(u0, u1, 0.80), u1, 22)) for (const b of linspace(v0, v1, 46)) seeds.push([a, b, surf.frame(a, b).p]);
-      SKIN_SEEDS.set(name, seeds);
-    }
-    let u = 0, v = 0, near = Infinity;
-    for (const [a, b, p] of seeds) {
-      const d = Math.hypot(p[0] - target[0], p[1] - target[1], p[2] - target[2]);
-      if (d < near) { near = d; u = a; v = b; }
-    }
-    let f = surf.frame(u, v);
-    for (let k = 0; k < 7; k++) {
-      const e = vSub(target, f.p), a = vDot(f.su, f.su), b = vDot(f.su, f.sv), c = vDot(f.sv, f.sv);
-      const x = vDot(f.su, e), y = vDot(f.sv, e), det = a * c - b * b;
-      if (Math.abs(det) < 1e-12) break;
-      u = clamp(u + (x * c - y * b) / det, u0, u1); v = clamp(v + (y * a - x * b) / det, v0, v1);
-      f = surf.frame(u, v);
-    }
-    near = Math.hypot(...vSub(f.p, target));
-    if (near < best) { best = near; hit = f; }
-  }
-  return hit;
+function addCarrierLid(mesh) {
+  const lid = (t, v) => {
+    const w = v * lerp(.048, .0635, t);
+    const s = lerp(2.188 + .001 * v ** 6, 2.4978 - .003 * v ** 6, t);
+    return [s, w, lerp(.4476, .4402, t) - .0007 * v ** 4];
+  };
+  const rows = linspace(0, 1, 11).map(v => {
+    const point = (t, ds, dh) => vAdd(lid(t, v), [ds, 0, dh]);
+    const edge = (t, sign) => linspace(0, Math.PI / 2, 5).map(q =>
+      point(t, (t ? 1 : -1) * .0016 * Math.cos(q), sign * .0014 * Math.sin(q)));
+    const side = sign => [...edge(1, sign), ...linspace(1, 0, 6).slice(1, -1).map(t =>
+      point(t, 0, sign * .0014)), ...edge(0, sign).reverse()];
+    return [...side(1), ...side(-1).reverse().slice(1)];
+  });
+  loft(mesh, rows, { centre: true });
+  const cheek = analyticSurface((t, v) => {
+    const [s, w, h] = lid(t, .98);
+    return [s, w, h + v * (.0125 * (1 - clamp(t, 0, 1)) ** 1.3 + .0009)];
+  });
+  emitThickSurface(mesh, cheek, linspace(0, 1, 12), linspace(0, 1, 3), .0022, { zone: ZONE.CARBON });
+  emitSweep(mesh, [[2.189, .0457, .4400], [2.190, .0460, .4605]],
+    (_, a) => [.0010 * Math.cos(a), .0012 * Math.sin(a)], { zone: ZONE.MACHINED, nSect: 14 });
+
+  // The horizontal dark window in 009 is interpreted as a wet safety
+  // optic. The holder backs the lens and leaves its rear face exposed.
+  const bar = (halfWidth, station, height, depth, zone, exponent) => {
+    const stations = linspace(-1, 1, 11).map(v => [
+      station - .0013 * v ** 6, halfWidth * v, RAIN_LENS.h - .00055 * v ** 4,
+    ]);
+    const profile = x => Math.sign(x) * Math.abs(x) ** exponent;
+    emitSweep(mesh, stations, (_, a) => [height * profile(Math.cos(a)), depth * profile(Math.sin(a))],
+      { mirror: false, zone, nSect: 24 });
+  };
+  bar(.062, 2.4660, .0049, .0230, ZONE.TRIM, .36);
+  bar(.057, RAIN_LENS.s - .0024, .00215, .0024, ZONE.RAINLIGHT, .80);
 }
 
-// Rim of the opening behind the rear wheel, triangulated from 006, 007, 008 and 009: along under the deck, around the
-// corner, down the flank of the fender, around again and in along the sill to the diffuser.
-const RIM = [[2.2214, 0.2050, 0.6117], [2.2214, 0.2400, 0.6178], [2.2206, 0.2850, 0.6205], [2.2175, 0.3600, 0.6247],
-  [2.2130, 0.4500, 0.6278], [2.2073, 0.5500, 0.6285], [2.2030, 0.6300, 0.6263], [2.1996, 0.7000, 0.6236], [2.1936, 0.7600, 0.6212], [2.1891, 0.8200, 0.6183], [2.1850, 0.8650, 0.6157], [2.1826, 0.8861, 0.6138], [2.1788, 0.9106, 0.6105], [2.1732, 0.9343, 0.6049], [2.1664, 0.9563, 0.5953], [2.1590, 0.9735, 0.5791], [2.1509, 0.9815, 0.5569],
-  [2.1426, 0.9850, 0.5336], [2.1342, 0.9876, 0.5102], [2.1253, 0.9896, 0.4869], [2.1154, 0.9919, 0.4641], [2.1092, 0.9911, 0.4400], [2.1064, 0.9834, 0.4167], [2.1054, 0.9630, 0.4033], [2.1057, 0.9113, 0.3928], [2.1065, 0.8597, 0.3822], [2.1076, 0.8082, 0.3714], [2.1090, 0.7566, 0.3609], [2.1108, 0.7049, 0.3508], [2.1110, 0.6960, 0.3490]];
-
-// The shell inside the tail of the rear fender: a smooth inner skin from the rim forward to the wheel arch, closed at
-// the sill by a thin tray. Outboard it starts inside the painted skin's own rolled edge, so the rim is one 3.6 mm bead;
-// inboard of SILL_PAINT the sill is bare carbon with a 1.7 mm edge (008, 009).
-const SILL_PAINT = 0.905;
-function addTailShell(mesh) {
-  const rim = pathThrough(RIM), depths = 9, eps = 1e-3;
-  let cut = 0.6, low = 1;
-  for (let k = 0; k < 40; k++) { const m = (cut + low) / 2; if (rim(m)[2] > 0.5 || rim(m)[1] > SILL_PAINT) cut = m; else low = m; }
-  const build = (us, free) => us.map(u => {
-    const p = rim(u), a = rim(Math.max(0, u - eps)), b = rim(Math.min(1, u + eps));
-    const tangent = vNorm(vSub(b, a)), out = vNorm([0, -tangent[2], tangent[1]]);
-    const outward = out[1] * (p[1] - 0.80) + out[2] * (p[2] - 0.50) < 0 ? vScale(out, -1) : out;
-    const reach = p[1] < 0.80 ? (p[2] < 0.5 ? 0.116 : 0.095)
-      : lerp(0.116, lerp(0.095, 0.180, sstep5(0.78, 0.96, p[1])), sstep5(0.42, 0.58, p[2]));
-    const inset = lerp(0.0032, 0.0004, free), wall = lerp(0.0021, 0.0017, free);
-    const base = linspace(0, 1, depths).map(q => {
-      const at = [p[0] - lerp(0.0030, 0.0010, free) - reach * q, p[1], p[2] + 0.070 * reach * q];
-      // the tray rises forward from the sill: its front edge is 7 to 9 mm above the rim (008 x 009)
-      const sill = free === 1 ? 1 : p[2] > 0.45 ? 0 : 1 - sstep5(0.940, 0.972, p[1]);
-      if (sill === 1) return { p: at, n: outward };
-      // Follow the paint forward: keep the height or the breadth of the rim, whichever the skin is steeper to.
-      const f = skinNear([at[0], at[1], at[2] + (p[2] > 0.5 && p[1] < 0.95 ? 0.5 * reach * q : 0.10 * reach * q)]);
-      const n = vDot(f.n, outward) < 0 ? vScale(f.n, -1) : f.n;
-      return { p: vLerp(f.p, at, sill), n: vNorm(vLerp(n, outward, sill)) };
+// The backs of the panels around the rear outlet. The painted hems are
+// already part of the two exterior panels. Start the return under their
+// folded edges and follow each panel's own net towards the wheel, sharing
+// the clam/fender seam all the way to the end of the air outlet.
+const sillHeight = (s, w) => .3944 + .208 * (w - .905) + .063 * (2.1056 + .024 * (.905 - w) - s);
+function returnSkin(name) {
+  const panel = panelSurface(name), fender = name === 'fenderR';
+  const hem = new Map(), seam = new Map(), arch = new Map();
+  for (const { outer } of panelFaces(name)) {
+    outer.forEach(([u, v, style], i) => {
+      if (fender && style === 6 && panel.frame(u, v).p[0] > 1.78) arch.set(v, u);
+      if (style !== 5 && style !== 0) return;
+      if (panel.frame(u, v).p[0] < 2.09) return;
+      const [x, y] = outer[(i + 1) % outer.length];
+      if (style === 5) { hem.set(v, u); hem.set(y, x); }
+      else { seam.set(u, v); seam.set(x, y); }
     });
-    const t = linspace(0, 1, depths);
-    const px = [0, 1, 2].map(j => pchipPts(base.map((k, i) => [t[i], k.p[j]])));
-    const nx = [0, 1, 2].map(j => pchipPts(base.map((k, i) => [t[i], k.n[j]])));
-    const at = (q, d) => {
-      const n = vNorm(nx.map(c => c.eval(q)));
-      return vSub(px.map(c => c.eval(q)), vScale(n, d + lerp(0.0020 * q, 0, free)));
-    };
-    const r = wall / 2, mid = inset + r, ring = [];
-    const qs = linspace(0, 1, 26).map(x => x ** 1.25);
-    ring.push(at(0, mid - r));
-    ring.push(...qs.slice(1).map(q => at(q, mid - r)));
-    ring.push(...linspace(0, Math.PI, 7).slice(1, -1).map(g => vAdd(at(1, mid - r * Math.cos(g)), [-r * Math.sin(g), 0, 0])));
-    ring.push(...[...qs].reverse().map(q => at(q, mid + r)));
-    ring.push(...linspace(0, Math.PI, 11).slice(1).map(g => vAdd(at(0, mid + r * Math.cos(g)), [r * Math.sin(g), 0, 0])));
-    return { ring, te: ring[0], le: ring[26] };
-  });
-  for (const sections of [build(linspace(0, cut, 74), 0), build(linspace(cut, 1, 22), 1)]) {
-  const from = mesh.vertexCount;
-  emitWing(mesh, sections, { zone: ZONE.PAINT });
-  // Bare carbon under the deck and inboard on the sill; the painted corner lies in the shade of the fender.
-  const M = sections[0].ring.length;
-  const side = mesh.vertexCount - from >> 1;
-  sections.forEach((section, i) => {
-    const [, w, h] = section.te, carbon = h > 0.5 ? w < 0.955 : w < SILL_PAINT - 1e-4;
-    for (let k = 0; k < M; k++) for (const o of [0, side]) {
-      const id = from + o + i * M + k;
-      if (carbon) mesh.zone[id] = ZONE.CARBON;
-      mesh.ao[id] = Math.min(mesh.ao[id], 0.45);
-    }
-  });
   }
+  const sorted = map => [...map].sort((a, b) => a[0] - b[0]);
+  const edge = sorted(hem), joint = sorted(seam), trail = pchipPts(edge), corner = pchipPts(joint);
+  const start = edge[0][0], end = edge.at(-1)[0], common = fender ? start : end;
+  const archCut = fender ? pchipPts(sorted(arch)) : null;
+  const front = joint.find(([u, v]) => panel.frame(u, v).p[0] > 2.108)[0];
+  const samples = [start];
+  for (let i = 1; i < edge.length; i++) {
+    const a = edge[i - 1][0], b = edge[i][0];
+    const divisions = Math.ceil((b - a) / (fender ? .008 : .011));
+    for (let j = 1; j <= divisions; j++) samples.push(lerp(a, b, j / divisions));
+  }
+  const point = (v, t) => {
+    const y = clamp(v, start, end), q = clamp(t, 0, 1);
+    const along = fender ? 1 - sstep5(common, .38, y) : sstep5(.69, common, y);
+    const archU = fender ? archCut.eval(Math.max(y, .36)) : 0;
+    const to = fender ? lerp(archU, front, 1 - sstep5(common, .45, y)) : front;
+    const u = lerp(trail.eval(y), to, q);
+    const width = y + along * (corner.eval(lerp(trail.eval(common), front, q)) - common);
+    const { p, n, su, sv } = panel.frame(u, width);
+    const sill = fender ? sstep5(.31, .72, y) : 0;
+    const wall = .00325 + .0007 * sstep5(0, .04, q)
+      + lerp(.0018, .0086, sill) * sstep5(0, .89, q);
+    const inside = vSub(p, vScale(n, wall));
+    if (!fender) return inside;
+    // Seat the tray on the inboard part of the sill and carry the other
+    // end of the liner up to the rolled rear wheel cut.
+    const seat = sstep5(.70, .80, y) * (1 - sstep5(.915, .958, inside[1]));
+    inside[2] = lerp(inside[2], sillHeight(inside[0], inside[1]), seat * sstep5(.01, .062, q));
+    if (y <= .40 || q <= .93) return inside;
+    const rim = vNorm(vCross(n, vAdd(sv, vScale(su, archCut.deriv(y)))));
+    const join = vAdd(vSub(p, vScale(n, .0075)), vScale(rim, .0039));
+    return vLerp(inside, join, sstep5(.40, .54, y) * sstep5(.93, 1, q));
+  };
+  return { surface: analyticSurface(point), samples, common };
 }
 
-// Rolled lip of the carbon tail between the two decks, and the skin that returns forward under it.
+function addTailShell(mesh) {
+  const upper = returnSkin('clam'), side = returnSkin('fenderR');
+  // The small-radius roll at the wheel cut dies before the shoulder.
+  // Keep the landing at q = .007 and the same course on the common seam.
+  const hem = [.007, .016, .024, .035];
+  const joint = [...hem, ...linspace(.05, 1, 7)];
+  const section = (skin, v) => {
+    if (skin === upper || v === side.common) return joint;
+    const { p } = skin.surface.frame(v, .05), { p: end } = skin.surface.frame(v, 1);
+    const steps = Math.max(6, Math.ceil(Math.hypot(...vSub(end, p)) / .018));
+    if (v <= .40) return [...hem, ...linspace(.05, 1, steps + 1)];
+    return [...hem, ...linspace(.05, .93, steps), .945, .960, .973, .984, .993, 1];
+  };
+  for (const skin of [upper, side]) {
+    const frame = (v, q) => {
+      const f = skin.surface.frame(v, q);
+      if (v !== skin.common) return f;
+      const other = skin === upper ? side : upper, g = other.surface.frame(other.common, q);
+      return { p: vLerp(f.p, g.p, .5), n: vNorm(vAdd(f.n, g.n)) };
+    };
+    emitRows(mesh, { frame }, skin.samples, v => section(skin, v), {
+      flip: true, zone: skin === side ? ZONE.PAINT : ZONE.CARBON,
+    });
+  }
+  addSill(mesh);
+}
+
+// Thin carbon continuation of the painted corner. The cut between paint
+// and carbon leads forward and outboard to the tyre. The free trailing
+// edge falls towards the diffuser and has a rolled 1.8 mm return.
+function addSill(mesh) {
+  const r = .0009;
+  const rows = linspace(.693, .905, 14).map(w => {
+    const fall = .905 - w, s = 2.1056 + .024 * fall;
+    const root = 1.9830 + .019 * fall;
+    const point = (t, ds, dz) => {
+      const x = lerp(s, root, t), y = w + .009 * t;
+      return [x + ds, y, sillHeight(x, y) + dz];
+    };
+    const edge = (t, sign) => linspace(0, Math.PI / 2, 5).map(g => point(t,
+      (t ? -r : r) * Math.cos(g), sign * r * Math.sin(g)));
+    const side = sign => [...edge(0, sign), ...linspace(0, 1, 6).slice(1, -1).map(q => point(q, 0, sign * r)),
+      ...edge(1, sign).reverse()];
+    return [...side(1), ...side(-1).reverse().slice(1)];
+  });
+  loft(mesh, rows);
+
+  // Bond the underside to the short flange at the inner edge of the
+  // painted sill. The gap grows towards the forward end of the tray.
+  const fender = panelSurface('fenderR');
+  const roots = panelFaces('fenderR').flatMap(({ outer }) => outer.filter(p => p[2] === 18)).map(([u, v]) => {
+    const { p, n, su } = fender.frame(u, v), out = vNorm(vCross(n, su));
+    return vAdd(vSub(p, vScale(n, .0020)), vScale(out, .0018));
+  });
+  const base = pathThrough(roots);
+  const web = analyticSurface((q, t) => {
+    const [s, w, h] = base(q);
+    return [s, w + .0020 * t, lerp(h, sillHeight(s, w + .0020), t)];
+  });
+  emitSurface(mesh, web, linspace(0, 1, 14), [0, .5, 1], { zone: ZONE.CARBON });
+
+}
+
+// The hot-air channel ends in a 180° hem. The first row has the same
+// stations and normals as the deck. Roll each point in its own section
+// plane, then follow the actual channel back underneath the cover.
 function addTailLip(mesh) {
-  const at = w => {
-    const p = ghEvalAtSW(GH_S1, w).p, a = ghEvalAtSW(GH_S1, Math.max(0, w - 0.002)).p, b = ghEvalAtSW(GH_S1, w + 0.002).p;
-    const n = w < 0.001 ? [0, 0, 1] : vNorm([0, a[2] - b[2], b[1] - a[1]]);
-    return { p: [GH_S1, w, p[2]], n };
+  const width = deckCourses, arc = linspace(0, Math.PI, 11);
+  const ss = linspace(1.76, GH_S1, 25).slice(-7).reverse();
+  const r = .00135, X = [1, 0, 0];
+  const top = (s, q) => {
+    const w = greenhouseEdge(s).w * q;
+    const { h, n } = ghEvalAtSW(s, w);
+    return { p: [s, w, h], n };
   };
-  const edge = greenhouseEdge(GH_S1).w, r = 0.0012;
-  const point = (w, v) => {
-    const f = at(clamp(w, 0, edge)), x = clamp(v, 0, 2);
-    const g = Math.PI * Math.min(1, x), run = Math.max(0, x - 1);
-    const drop = r * (1 - Math.cos(g)) + 0.004 * run;
-    return [f.p[0] + r * Math.sin(g) - 0.070 * run, f.p[1] - f.n[1] * drop, f.p[2] - f.n[2] * drop + 0.022 * run];
-  };
-  const widths = [...linspace(0, edge, 73)], across = [...linspace(0, 1, 10), ...linspace(1, 2, 9).slice(1)];
-  emitSurface(mesh, analyticSurface(point, 1e-4, 1e-3), widths, across, { flip: true, zone: ZONE.CARBON });
-  // Wall that closes the outer end, between the skin's edge and the return.
-  const wall = analyticSurface((run, t) => {
-    const low = point(edge, 1 + clamp(run, 0, 1)), high = greenhouseEdge(low[0]);
-    return [low[0], lerp(high.w, low[1], clamp(t, 0, 1)), lerp(high.h, low[2], clamp(t, 0, 1))];
-  }, 1e-3, 1e-3);
-  emitSurface(mesh, wall, linspace(0, 1, 9), [0, .5, 1], { flip: true, zone: ZONE.CARBON, ao: .8 });
+  const rows = width.map(q => {
+    const { p, n } = top(GH_S1, q), centre = vSub(p, vScale(n, r));
+    const out = vNorm(vSub(X, vScale(n, n[0])));
+    const round = arc.map(a => {
+      const normal = vAdd(vScale(n, Math.cos(a)), vScale(out, Math.sin(a)));
+      return { p: vAdd(centre, vScale(normal, r)), n: normal };
+    });
+    const underside = ss.slice(1).map(s => {
+      const { p, n } = top(s, q);
+      const depth = 2 * r + .0035 * sstep5(0, .075, GH_S1 - s);
+      return { p: vSub(p, vScale(n, depth)), n: vScale(n, -1) };
+    });
+    return [...round, ...underside];
+  });
+  const indices = v => v.map((_, i) => i);
+  emitSurface(mesh, { frame: (i, j) => rows[j][i] }, indices(rows[0]), indices(rows), { zone: ZONE.CARBON });
+
+  const start = mesh.vertexCount, first = mesh.i.length;
+  const side = (p, n) => mesh.v(p, vCross(n, X), ZONE.CARBON);
+  const outer = rows.at(-1), tip = arc.map((_, i) => side(outer[i].p, outer[0].n));
+  for (let i = 1; i < tip.length - 1; i++) mesh.tri(tip[0], tip[i], tip[i + 1]);
+  let high = tip[0], low = tip.at(-1);
+  for (let i = 1; i < ss.length; i++) {
+    const { p, n } = top(ss[i], 1);
+    const a = side(p, n), b = side(outer[arc.length - 1 + i].p, n);
+    mesh.quad(high, low, b, a);
+    high = a; low = b;
+  }
+  mesh.mirrorRange(start, first);
 }
 
 // Small actuator on the left of the bay under the tail: a cylinder between two eyes, clamped to a flat bar. Only on that
@@ -372,16 +428,17 @@ function addBayActuator(mesh) {
   const block = (w0, w1, h0, h1, s0, s1, zone = ZONE.METAL) => {
     const W = (w1 - w0) / 2, D = (s1 - s0) / 2, c = [(s0 + s1) / 2, (w0 + w1) / 2], sq = v => Math.sign(v) * Math.abs(v) ** .16;
     const l = h1 - h0, e = .0004;
-    emitWing(mesh, [[h0, .94], [h0 + e, 1], [h0 + l / 2, 1], [h1 - e, 1], [h1, .94]].map(([h, k]) => {
-      const ring = linspace(0, 2 * Math.PI, 33).map(g => [c[0] + D * k * sq(Math.cos(g)), c[1] + W * k * sq(Math.sin(g)), h]);
-      return { ring, te: ring[0], le: ring[16] };
-    }), { zone, mirror: false });
+    loft(mesh, [[h0, .94], [h0 + e, 1], [h0 + l / 2, 1], [h1 - e, 1], [h1, .94]].map(([h, k]) => {
+      const ring = linspace(0, 2 * Math.PI, 21).map(g => [c[0] + D * k * sq(Math.cos(g)), c[1] + W * k * sq(Math.sin(g)), h]);
+      ring[ring.length - 1] = ring[0];
+      return ring;
+    }), { zone, mirror: false, convex: true });
   };
   const eye = (w, h) => emitRevolve(mesh, [S + .0012, w, h], 's', [{ r: .0014, a: -.0030 }, { r: .0040, a: -.0030, sharp: true }, { r: .0043, a: -.0025 },
-    { r: .0043, a: .0016 }, { r: .0039, a: .0022, sharp: true }, { r: .0020, a: .0022, sharp: true }, { r: .0014, a: .0016 }, { r: .0014, a: -.0030 }], 28, { zone: ZONE.METAL });
+    { r: .0043, a: .0016 }, { r: .0039, a: .0022, sharp: true }, { r: .0020, a: .0022, sharp: true }, { r: .0014, a: .0016, sharp: true }], 28, { zone: ZONE.METAL });
   // cylinder, collar, cap and the tapered pin on it
   turned([S - .0060, -.1300, .4370], [S - .0060, -.1300, .5150], [[0, .0030], [.006, .0039], [.5, .0039], [.994, .0039], [1, .0030]], ZONE.METAL, 24);
-  turned([S - .0040, -.1311, .5150], [S - .0040, -.1311, .5340], [[0, .0050], [.02, .0062], [.5, .0062], [.55, .0066], [.98, .0066], [1, .0056]], ZONE.METAL, 28);
+  turned([S - .0040, -.1311, .5150], [S - .0040, -.1311, .5349], [[0, .0050], [.02, .0062], [.5, .0062], [.55, .0066], [.98, .0066], [1, .0056]], ZONE.METAL, 28);
   turned([S - .0040, -.1307, .5347], [S - .0040, -.1307, .5489], [[0, .0068], [.03, .0075], [.5, .0075], [.97, .0075], [1, .0066]], ZONE.METAL, 32);
   turned([S - .0040, -.1318, .5489], [S - .0040, -.1326, .5640], [[0, .0021], [.5, .0018], [.85, .0011], [1, .0003]], ZONE.METAL, 14);
   eye(-.1327, .5268); eye(-.1328, .4388);
@@ -403,17 +460,24 @@ function addBayActuator(mesh) {
 }
 
 function addRear(mesh) {
+  mesh.label('floor');
   addFloor(mesh);
+  mesh.label('diffuserFin');
   addDiffuserFin(mesh);
+  mesh.label('plateColumn');
   addPlateColumn(mesh);
+  mesh.label('rearFixture');
   addRearFixture(mesh);
+  mesh.label('bayActuator');
   addBayActuator(mesh);
+  mesh.label('tailShell');
   addTailShell(mesh);
+  mesh.label('tailLip');
   addTailLip(mesh);
+  mesh.label('tailWing');
   addTailWing(mesh);
+  mesh.label('outboardLamps');
   addOutboardLamps(mesh);
 }
 
-const resetRearCaches = () => SKIN_SEEDS.clear();
-
-export { addRear, RAIN_LENS, resetRearCaches };
+export { addRear, RAIN_LENS };

@@ -1,0 +1,127 @@
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { Cars } from '../src/render/cars.js';
+import { makeRenderState } from '../src/sim/vehicle.js';
+import { buildRB17Car } from '../src/world/cars/rb17.js';
+import { PKG, SUSP_PTS } from '../src/world/cars/rb17/package.js';
+import { ZONE } from '../src/world/carslot.js';
+
+const rb17 = buildRB17Car({ sections: ['wheels', 'suspension'] });
+const close = (a, b, tol = 1e-6) => assert.ok(Math.abs(a - b) < tol, `${a} != ${b}`);
+
+test('RB17 free slick profiles have a crown, rounded shoulders and narrow sidewalls', () => {
+  for (const [w, diameter, section] of [[rb17.wheel, .710, .347], [rb17.wheelRear, .730, .375]]) {
+    let radius = 0, bead = Infinity, min = Infinity, max = -Infinity, shoulder = 0;
+    for (let i = 0; i < w.zones.length; i++) {
+      if (w.zones[i] !== ZONE.TYRE) continue;
+      const x = w.positions[3 * i], r = Math.hypot(w.positions[3 * i + 1], w.positions[3 * i + 2]);
+      radius = Math.max(radius, r);
+      bead = Math.min(bead, r);
+      min = Math.min(x, min);
+      max = Math.max(x, max);
+      if (Math.abs(x) > section * .47) shoulder = Math.max(shoulder, r);
+    }
+    close(2 * radius, diameter);
+    close(max - min, section);
+    close(max, -min);
+    assert.ok(bead > .249 && bead < .253, 'outer rubber should meet the carbon flange');
+    assert.ok(shoulder > radius - .065 && shoulder < radius - .025);
+  }
+});
+
+test('the fixed caliper straddles the tilted brake disc at each wheel', () => {
+  const { dims: d, body } = rb17;
+  for (const rear of [false, true]) {
+    const w = rear ? rb17.wheelRear : rb17.wheel;
+    const tilt = rear ? -d.camberR : -d.camberF, c = Math.cos(tilt), s = Math.sin(tilt);
+    const hub = (rear ? d.trackR : d.trackF) / 2, height = rear ? d.wheelRadiusR : d.wheelRadius;
+    let inner = Infinity, outer = 0, inFace = Infinity, outFace = -Infinity;
+    for (let i = 0; i < w.zones.length; i++) {
+      if (w.zones[i] !== ZONE.DISC) continue;
+      const a = w.positions[3 * i], r = Math.hypot(w.positions[3 * i + 1], w.positions[3 * i + 2]);
+      inner = Math.min(inner, r);
+      outer = Math.max(outer, r);
+      inFace = Math.min(inFace, a);
+      outFace = Math.max(outFace, a);
+    }
+    for (const side of [-1, 1]) {
+      const part = (rear ? PKG.PART.UPRIGHT_RL : PKG.PART.UPRIGHT_FL) + (side > 0 ? 1 : 0);
+      let inGap = Infinity, outGap = Infinity;
+      for (let i = 0; i < body.parts.length; i++) {
+        if (body.parts[i] !== part) continue;
+        const x = side * body.positions[3 * i] - hub, y = body.positions[3 * i + 1] - height;
+        const z = body.positions[3 * i + 2] - (rear ? .5 : -.5) * d.wheelbase;
+        const a = c * x + s * y, r = Math.hypot(z, c * y - s * x);
+        if (r <= inner + .003 || r >= outer - .003) continue;
+        if (a < inFace) inGap = Math.min(inGap, inFace - a);
+        else outGap = Math.min(outGap, a - outFace);
+      }
+      close(inGap, .0032);
+      close(outGap, .0032);
+    }
+  }
+});
+
+test('all front suspension pickups follow the steering upright through lock', () => {
+  const P = PKG.PART, f = SUSP_PTS.front;
+  for (const side of [-1, 1]) {
+    const left = side < 0, x0 = side * PKG.halfTrackF;
+    const links = [
+      [left ? P.SUSP_FL : P.SUSP_FR, f.upperOut],
+      [left ? P.LOWER_FL : P.LOWER_FR, f.lowerOut],
+      [left ? P.TRACK_ROD_FL : P.TRACK_ROD_FR, f.trackRodOut],
+      [left ? P.PUSH_ROD_FL : P.PUSH_ROD_FR, f.pushOut],
+    ];
+    for (const [part, [z, w, y]] of links) {
+      assert.ok(rb17.body.parts.includes(part));
+      for (const angle of [-18, 18]) {
+        const steer = angle * Math.PI / 180, comp = .008, p = [side * w, y, z];
+        for (const a of rb17.articulations.filter(a => a.part === part)) {
+          const x = (p[0] - a.from[0]) / (a.to[0] - a.from[0]);
+          const t = Math.max(0, Math.min(x, 1)) * (a.channel === 'steer' ? steer : comp) ** (a.power ?? 1);
+          for (let k = 0; k < 3; k++) p[k] += t * a.offset[k];
+        }
+        const dx = side * w - x0, dz = z - PKG.sFront;
+        const x1 = x0 + Math.cos(steer) * dx - Math.sin(steer) * dz;
+        const z1 = PKG.sFront + Math.sin(steer) * dx + Math.cos(steer) * dz;
+        assert.ok(Math.hypot(p[0] - x1, p[2] - z1) < .001);
+        close(p[1], y + comp);
+      }
+    }
+  }
+});
+
+test('steering and spin preserve the inclined axle and the ground plane, including motion-blur clamping', () => {
+  const cars = new Cars(rb17, 1), state = makeRenderState();
+  state.quat.set([0, 0, 0, 1]);
+  const corner = (k, steer, spin) => {
+    const front = k < 2, side = k % 2 ? 1 : -1, d = rb17.dims, w = state.wheels[k];
+    w.pos.set([side * (front ? d.trackF : d.trackR) / 2, front ? d.wheelRadius : d.wheelRadiusR, (front ? -1 : 1) * d.wheelbase / 2]);
+    w.steer = front ? steer : 0;
+    w.spin = spin;
+  };
+  const check = (k, steer, prev) => {
+    const wb = cars.wheels, base = k * 48, o = base + (prev ? 12 : 0);
+    const side = k % 2 ? 1 : -1, yaw = k < 2 ? steer : 0;
+    const camber = (k < 2 ? -2.5 : -1.5) * Math.PI / 180;
+    close(wb[o], side * Math.cos(yaw) * Math.cos(camber));
+    close(wb[o + 4], -Math.sin(camber));
+    close(wb[o + 8], side * Math.sin(yaw) * Math.cos(camber));
+    // The contact plane in wheel space must still be model-up after any steering and spin.
+    const plane = base + (prev ? 44 : 40);
+    for (let j = 0; j < 3; j++) close(wb[plane + j], wb[o + 4 + j]);
+    close(wb[plane + 3], wb[o + 7]);
+    close(Math.hypot(wb[o + 1], wb[o + 5], wb[o + 9]), 1);
+    close(Math.hypot(wb[o + 2], wb[o + 6], wb[o + 10]), 1);
+  };
+  let lastSteer = 0;
+  for (const [steer, spin] of [[0, 0], [.19, .2], [-.22, 4.7], [.06, 2.1]]) {
+    for (let k = 0; k < 4; k++) corner(k, steer, spin);
+    cars.set(0, state, 0, 0);
+    for (let k = 0; k < 4; k++) {
+      check(k, steer, false);
+      check(k, lastSteer, true);
+    }
+    lastSteer = steer;
+  }
+});

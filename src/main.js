@@ -731,6 +731,10 @@ function flowTick(dt) {
       if (lmView) ui.message(lmView === 'eye' ? 'Eye cam' : 'Chase cam', 'info', 1.5);
       else ui.setSetting('camera', CAMERA_MODES[g.camera.mode]);
     }
+    if (pl && g.roadControls) {
+      const msg = g.roadControls.handle(a, pl.speed);
+      if (msg) ui.message(msg, 'info', 1.5);
+    }
     if (a.respawn) g.respawn();
     if (a.skip) skipFormation();
   }

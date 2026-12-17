@@ -1,218 +1,348 @@
 // Carbon floor and the short blades carried above the diffuser outlets.
 import { ZONE } from '../../carslot.js';
-import { SCALE_FROM_R57 } from './package.js';
-import { clamp, cubicPts, emitWing, lerp, linspace, pchipPts, sstep5, vAdd, vCross, vLen, vLerp, vNorm, vScale, vSub } from './cad.js';
-import { panelHeight } from './body.js';
-import { DIFFUSER_SECTIONS, FLOOR_BLEEDS, FLOOR_SECTIONS, UPPER_BLADE } from './floorSections.js';
+import { BicubicSurface, vDot, clamp, cubicPts, lerp, linspace, pchipPts, sstep5, vAdd, vCross, vLen, vLerp, vNorm, vScale, vSub, bisector, chordLengths } from './cad.js';
+import { cheekFoot, sillFoot, sillStations } from './sidepod.js';
+import { carbonPlate, vaneWidth } from './sideCarbon.js';
+import { FLOOR_BREAKS, FLOOR_CAGE, FLOOR_BLEEDS, UPPER_BLADE } from './floorSections.js';
 
 // Parameterise the transverse curves by physical distance. The centre plank,
 // the top of each tunnel and its curling toe have very different rail spacings.
 function sectionCurve(points, symmetric = false) {
-  const arc = [0];
-  for (let i = 1; i < points.length; i++) arc.push(arc[i - 1] + vLen(vSub(points[i], points[i - 1])));
+  const arc = chordLengths(points);
   const distance = pchipPts(arc.map((length, i) => [i, length]));
   const xyz = points[0].map((_, k) => cubicPts(points.map((p, i) => [arc[i], p[k]]),
     symmetric ? (k === 1 ? 1 : 0) : null));
   return t => xyz.map(q => q.eval(distance.eval(t)));
 }
 
-const scale = SCALE_FROM_R57 / 1000;
-// The tunnel entrances are square-shouldered arches that stay open on the tyre's side: 001 and 009 look through them from
-// both ends. [station, 16 x (w, h)] in mm, with the lanes of the sections behind.
-const ENTRANCE = [
-  [-1.336, [0, 56, 91, 57, 136, 58.5, 340, 88, 410, 166, 495, 183, 525, 182.5, 548, 178, 562, 170, 573, 161, 581, 153, 586, 148, 587, 148, 588.5, 148.3, 591, 148.7, 593, 149]],
-  [-1.200, [0, 56, 105, 57, 155, 59, 350, 87.5, 420, 163, 515, 179, 552, 177, 575, 169, 590, 155, 602, 139, 610, 125, 615, 118, 616, 118, 618, 118.5, 621, 119, 623, 119.5]],
-  [-1.050, [0, 56, 120, 57, 178, 59, 360, 87, 428, 160, 530, 175.5, 572, 172, 600, 160, 620, 138, 638, 112, 652, 88, 660, 76, 661, 76.2, 664, 78, 668, 81, 671, 82]],
-  [-0.890, [0, 56, 130, 57, 190, 59.5, 365, 87, 435, 158, 540, 172, 585, 168, 616, 155, 640, 132, 666, 101, 687, 71, 700, 56, 701, 56, 705, 59, 710, 64, 713, 65]],
-];
-// Behind them the inner shoulder dies away towards the older, rounder section.
-const shoulder = (s, w, h) => h + .030 * (1 - sstep5(-.80, -.24, s)) * Math.max(0, Math.cos(clamp((w - .462) / .105, -1, 1) * Math.PI / 2)) ** 2;
-let _floor = null;
-function floorData() {
-  if (_floor) return _floor;
-  const f = [
-    ...ENTRANCE.map(([s, p]) => [s, sectionCurve(Array.from({ length: 16 }, (_, i) => [s, p[2 * i] / 1000, p[2 * i + 1] / 1000]), true)]),
-    ...FLOOR_SECTIONS.map(([s, p]) => [
-      s * scale, sectionCurve(Array.from({ length: 16 }, (_, i) => {
-        const w = p[3 * i + 1] * scale;
-        return [(s + p[3 * i]) * scale, w, shoulder(s * scale, w, p[3 * i + 2] * scale)];
-      }), true),
-    ]),
-  ];
-  for (const [s, p] of DIFFUSER_SECTIONS) {
-    f.push([s / 1000, sectionCurve(p.map(([dx, w, h]) => [(s + dx) / 1000, w / 1000, h / 1000]), true)]);
+// A tensor product surface lets the width, crown and fall change continuously
+// together. Keep the first derivative square to the centreline. Extrapolate
+// one control at the free edge so both the point and tangent are specified.
+const breaks = FLOOR_BREAKS.map(s => s / 1000);
+const ku = [...Array(3).fill(breaks[0]), ...breaks, ...Array(3).fill(breaks.at(-1))];
+const rows = FLOOR_CAGE.map(([row, sweep], i) => {
+  const s = (ku[i + 1] + ku[i + 2] + ku[i + 3]) / 3;
+  const pts = Array.from({ length: 16 }, (_, j) =>
+    [s + (sweep?.[j] || 0) / 1000, row[j * 2] / 1000, row[j * 2 + 1] / 1000]);
+  const [x, w, h] = pts[1];
+  return [[x, -w, h], ...pts, vLerp(pts[14], pts[15], 2)];
+});
+const die = new BicubicSurface({ ku, kv: linspace(-3, 18, 22), points: new Float64Array(rows.flat(2)) });
+
+// The fin, beam, rear brace and floor all read the same mould.
+function floorRail(q) {
+  return [0, 1, 2].map(k => ({
+    eval: s => die.frame(s, q).p[k],
+    deriv: s => die.frame(s, q).su[k],
+  }));
+}
+
+const frontGauge = .003264; // Thickness of the front floor in metres.
+const halfGauge = s => lerp(frontGauge, .00155, sstep5(1.35, 2.32, s));
+// On the rising inboard ramp a vertical gauge would place the tub through
+// the tunnel. Intersect the actual offset skin, also solving for the sweep
+// of the diffuser. The inboard width increases monotonically to the crown.
+function floorHeight(s, w, side = 1) {
+  const x = clamp(s, breaks[0], breaks.at(-1)), y = Math.abs(w);
+  let u = x, v = 5 * y / die.frame(u, 5).p[1], h;
+  for (let i = 0; i < 8; i++) {
+    const { p, n, su, sv } = die.frame(u, v);
+    const g = side * halfGauge(u);
+    h = p[2] + g * n[2];
+    const a = x - p[0] - g * n[0], b = y - p[1] - g * n[1];
+    if (Math.abs(a) + Math.abs(b) < 1e-7) break;
+    const det = su[0] * sv[1] - su[1] * sv[0];
+    u = clamp(u + (a * sv[1] - b * sv[0]) / det, breaks[0], breaks.at(-1));
+    v = clamp(v + (b * su[0] - a * su[1]) / det, 0, 7.2);
   }
-  return _floor = f;
+  return h;
 }
 
-function floorRail(lane) {
-  const knots = floorData().map(([s, section]) => [s, section(lane)]);
-  return [0, 1, 2].map(k => pchipPts(knots.map(([s, p]) => [s, p[k]])));
+// The transverse panel ends at the back of the sill. Its inboard corner
+// sweeps into the outside wall of the diffuser, leaving a real cutout ahead
+// of the tyre. The sill stations constrain only the last edge of this panel.
+const sillA = sillStations[0], sillB = sillStations.at(-1);
+const corner = 1.228;
+const frontLip = cubicPts([[-1.336, .593], [-1.20, .608], [-1.11, .620], [-1.045, .635]]);
+const ledgeHeight = cubicPts([[-1.336, .002], [-1.10, .0026], [-.965, .007], [-.825, .012],
+  [-.710, .014], [-.585, .024], [-.455, .043], [sillA, sillFoot(sillA)[2] - frontGauge - die.frame(sillA, 15).p[2]]]);
+function ledge(s, t) {
+  const end = sillFoot(clamp(s, sillA, sillB));
+  const shift = sstep5(.92, sillB, s) * (corner - sillB);
+  const u = s + shift * (1 - Math.sqrt(1 - Math.max(0, 1 - t / .24) ** 2));
+  const { p, sv } = die.frame(u, 15);
+  const h = s < sillA ? p[2] + ledgeHeight.eval(s) : end[2] - frontGauge;
+  // Follow the inside skin of the vane, then roll onto the sill shoe.
+  const join = vaneWidth(s, h) - lerp(.0059, .00425, sstep5(-.83, -.592, s));
+  const rail = lerp(frontLip.eval(s), join, sstep5(-1.33, -1.289, s));
+  const w = s < sillA ? rail - (vaneWidth(sillA, sillFoot(sillA)[2] - frontGauge) - .00425
+    - sillFoot(sillA)[1]) * Math.max(0, 1 + (s - sillA) / .063) ** 2 : end[1];
+  // The ledge narrows where the wheelhouse turns into the vane.
+  // Carry the crossfall to the landing as the available run contracts,
+  // so the offset underside cannot curl back underneath itself.
+  const slope = sv[2] / sv[1] * (w - p[1]);
+  const lift = s < sillA ? sstep5(.004, .023, w - p[1]) : 1;
+  const rise = lerp(slope, h - p[2], lift);
+  return [u, lerp(p[1], w, t), p[2] + rise * t * t * (3 - 2 * t)
+    + slope * t * (1 - t) * (1 - t - t * (1 - lift))];
 }
 
-function floorGauge(s, n) {
-  // The die pairs the skins vertically at the front. In the rolled exit the
-  // gauge follows the face through vertical and back inward at the free toe.
-  const half = lerp(.0033 * SCALE_FROM_R57, .00155, sstep5(1.35, 2.32, s));
-  return vScale(vLerp([0, 0, 1], n, sstep5(1.20, 1.59, s)), half);
+function slotCut(q, gap) {
+  const t = clamp((q - gap.inner) / (gap.outer - gap.inner), 0, 1);
+  const end = Math.max(0, 1 - Math.min(t, 1 - t) / .225);
+  return gap.halfLength * Math.sqrt(1 - end * end);
+}
+
+// Distribute sections by distance and actual turning of the surface across
+// the car. A thin, straight strip does not need the fan of a tight radius.
+function sections(s, gap) {
+  const steps = 150, density = [0];
+  let a = die.frame(s, 0);
+  for (let i = 1; i <= steps; i++) {
+    const b = die.frame(s, i / 10);
+    const chord = vSub(b.p, a.p), turn = vSub(b.n, a.n);
+    const need = Math.max(vLen(chord) / .054, vLen(turn) / .165,
+      Math.sqrt(Math.abs(vDot(turn, chord)) / (8 * .00021)));
+    density.push(density[i - 1] + need);
+    a = b;
+  }
+  const at = x => {
+    let i = 0;
+    while (i + 2 < density.length && density[i + 1] < x) i++;
+    return (i + (x - density[i]) / (density[i + 1] - density[i])) / 10;
+  };
+  const knots = gap ? [0, gap.inner, gap.outer, 15] : [0, 15];
+  const out = [0];
+  for (let i = 1; i < knots.length; i++) {
+    const u = density[Math.round(knots[i - 1] * 10)], v = density[Math.round(knots[i] * 10)];
+    const n = Math.ceil(v - u);
+    for (let j = 1; j < n; j++) out.push(at(lerp(u, v, j / n)));
+    out.push(knots[i]);
+  }
+  return out;
 }
 
 function addFloor(mesh) {
   const startV = mesh.vertexCount, startI = mesh.i.length;
-  const subdivisions = 5, nq = 15 * subdivisions + 1;
-  const stations = floorData().map(([s]) => s);
-  // Both sides of a bleed get their own boundary. Outside its span those two
-  // boundaries coincide and the panel continues through at the same tangent.
-  const courses = [{ s: stations[0] }];
-  const split = [];
-  for (let i = 1; i < stations.length; i++) {
-    const a = stations[i - 1], b = stations[i];
-    const count = Math.ceil((b - a) / (b > 1.25 ? .017 : .023));
-    for (let k = 1; k < count; k++) {
-      const s = lerp(a, b, k / count);
-      if (FLOOR_BLEEDS.every(gap => Math.abs(gap.station - s) > gap.halfLength + .005)) courses.push({ s });
-    }
-    const gap = FLOOR_BLEEDS.find(g => Math.abs(g.station - b) < 1e-6);
-    if (gap) {
-      split.push(courses.length);
-      courses.push({ s: b, gap, side: -1 }, { s: b, gap, side: 1 });
-    } else courses.push({ s: b });
-  }
-  const ns = courses.length, mid = [], gauge = [], normal = [];
-  const ids = [[], []];
-  for (let j = 0; j < nq; j++) {
-    const q = j / subdivisions, rail = floorRail(q);
-    for (let i = 0; i < ns; i++) {
-      const { s, gap, side } = courses[i];
-      // Lens-shaped openings die out tangentially into material at both ends.
-      let at = s;
-      if (gap) {
-        const v = clamp((q - gap.inner) / (gap.outer - gap.inner), 0, 1);
-        at += side * gap.halfLength * (4 * v * (1 - v)) ** 1.35;
+  const point = (p, n, g) => ({
+    p, n, g,
+    a: mesh.v(vAdd(p, g), n, ZONE.CARBON, .85),
+    b: mesh.v(vSub(p, g), vScale(n, -1), ZONE.CARBON, .76),
+  });
+  function bridge(left, right) {
+    let i = 0, j = 0;
+    const tri = (a, b, c) => {
+      mesh.tri(a.a, b.a, c.a);
+      mesh.tri(c.b, b.b, a.b);
+    };
+    while (i + 1 < left.length || j + 1 < right.length) {
+      const a = left[i], b = right[j], c = left[i + 1], d = right[j + 1];
+      if (!d || (c && vLen(vSub(c.p, b.p)) < vLen(vSub(a.p, d.p)))) {
+        tri(a, b, c);
+        i++;
+      } else {
+        tri(a, b, d);
+        j++;
       }
-      const p = rail.map(curve => curve.eval(at));
-      // Beside the pod this is only the underside of the fitted floor panel.
-      if (p[1] > .55 && p[0] > -.36 && p[0] < 1.19) {
-        const top = panelHeight('c_under', p[0], Math.min(p[1], 1.0));
-        if (top !== null) p[2] = Math.min(p[2], top - .012);
-        if (p[0] > -.30 && p[0] < 1.1) p[1] = Math.min(p[1], 1.018);
-      }
-      mid[i * nq + j] = p;
     }
   }
 
-  function tangents(i, j) {
-    let left = Math.max(0, i - 1), right = Math.min(ns - 1, i + 1);
-    const transverse = row => vSub(mid[row * nq + Math.min(nq - 1, j + 1)], mid[row * nq + Math.max(0, j - 1)]);
-    let dw = transverse(i);
-    const { gap, side } = courses[i];
+  const apertures = [];
+  const stations = [breaks[0]];
+  const run = (s, count) => stations.push(...linspace(stations.at(-1), s, count + 1).slice(1));
+  run(-1.20, 6);
+  run(-1.045, 5);
+  run(-.745, 12);
+  run(-.445, 8);
+  run(.92, 25);
+  run(1.15, 6);
+  run(corner, 4);
+  run(1.355, 12);
+  run(1.46, 7);
+  run(1.95, 20);
+  run(2.051, 3);
+  run(FLOOR_BLEEDS[0].station, 1);
+  run(2.117, 1);
+  run(2.202, 3);
+  run(FLOOR_BLEEDS[1].station, 1);
+  run(2.257, 1);
+  run(breaks.at(-1), 5);
+  const core = [];
+  let prev, first;
+  for (const s of stations) {
+    const gap = FLOOR_BLEEDS.find(g => Math.abs(g.station - s) < 1e-6);
+    const qs = sections(s, gap);
+    const sample = (q, sign) => {
+      const station = gap ? s + sign * slotCut(q, gap) : s;
+      const { p, n } = die.frame(station, q);
+      return point(p, n, vScale(n, halfGauge(station)));
+    };
+    const row = qs.map(q => sample(q, -1));
+    if (prev) bridge(prev, row); else first = row;
+    core.push(row.at(-1));
     if (gap) {
-      if (j > gap.inner * subdivisions && j < gap.outer * subdivisions) {
-        // Evaluate the mould derivative on the material side of each open lip.
-        if (side < 0) right = i; else left = i;
-      } else {
-        // Outside the aperture the two courses share one tangent plane. This
-        // joins the upper and lower skins exactly even at the last open cell.
-        const other = i - side;
-        left = Math.min(i, other) - 1; right = Math.max(i, other) + 1;
-        dw = vLerp(dw, transverse(other), .5);
-      }
-    }
-    return [vSub(mid[right * nq + j], mid[left * nq + j]), dw];
+      const lo = qs.indexOf(gap.inner), hi = qs.indexOf(gap.outer);
+      const other = row.map((p, j) => j > lo && j < hi ? sample(qs[j], 1) : p);
+      apertures.push([...row.slice(lo, hi + 1), ...other.slice(lo + 1, hi).reverse()]);
+      prev = other;
+    } else prev = row;
   }
-  for (let i = 0; i < ns; i++) for (let j = 0; j < nq; j++) {
-    const id = i * nq + j;
-    let n = vNorm(vCross(...tangents(i, j)));
-    if (!j) n = vNorm([n[0], 0, n[2]]);
-    const g = floorGauge(courses[i].s, n);
-    normal[id] = n;
-    gauge[id] = g;
-    ids[0][id] = mesh.v(vAdd(mid[id], g), n, ZONE.CARBON, .85);
-    ids[1][id] = mesh.v(vSub(mid[id], g), vScale(n, -1), ZONE.CARBON, .76);
+
+  const edge = stations.indexOf(corner);
+  const shelf = [core.slice(0, edge + 1)];
+  const inner = stations.slice(0, edge + 1).map(s => s - (corner - sillB) * sstep5(.92, corner, s));
+  const outer = [...linspace(breaks[0], -1.045, 12), ...linspace(-1.045, sillA, 30).slice(1, -1), ...sillStations];
+  for (const t of [.017, .064, .138, .23, .36, .5, .64, .77, .89, 1]) {
+    const along = t === 1 ? outer : inner;
+    const strip = along.map(s => {
+      const p = ledge(s, t);
+      const ds = vSub(ledge(Math.min(s + .0001, sillB), t), ledge(Math.max(s - .0001, breaks[0]), t));
+      const dt = vSub(ledge(s, Math.min(1, t + .0001)), ledge(s, t - .0001));
+      const n = vNorm(vCross(ds, dt));
+      const g = vScale(vLerp(n, [0, 0, 1], sstep5(-.85, -.54, s) * sstep5(.5, 1, t)), frontGauge);
+      return point(p, n, g);
+    });
+    bridge(strip, shelf.at(-1));
+    shelf.push(strip);
   }
-  for (let i = 0; i < ns - 1; i++) {
-    if (split.includes(i)) continue;
-    for (let j = 0; j < nq - 1; j++) {
-      const a = i * nq + j, b = a + nq;
-      mesh.quad(ids[0][a], ids[0][b], ids[0][b + 1], ids[0][a + 1]);
-      mesh.quad(ids[1][a + 1], ids[1][b + 1], ids[1][b], ids[1][a]);
-    }
-  }
-  function lip(boundary, opposite = 0) {
-    let previous;
-    for (let k = 0; k < boundary.length; k++) {
-      const id = boundary[k], n = normal[id], g = gauge[id];
-      const tangent = vSub(mid[boundary[Math.min(boundary.length - 1, k + 1)]], mid[boundary[Math.max(k - 1, 0)]]);
-      const out = vNorm(vCross(tangent, n)), arc = [];
-      const radius = Math.min(.75 * vLen(g), opposite ? .47 * vLen(vSub(mid[id + opposite], mid[id])) : Infinity);
-      for (let a = 0; a <= 4; a++) {
-        const angle = a * Math.PI / 4, c = Math.cos(angle), d = Math.sin(angle);
-        arc.push(mesh.v(vAdd(vAdd(mid[id], vScale(g, c)), vScale(out, radius * d)),
+
+  function lip(boundary, closed = false) {
+    const count = boundary.length;
+    const along = k => boundary[closed ? (k + count) % count : clamp(k, 0, count - 1)].p;
+    let first, previous;
+    const link = (a, b) => {
+      for (let j = 0; j < 4; j++) mesh.quad(a[j], a[j + 1], b[j + 1], b[j]);
+    };
+    for (let k = 0; k < count; k++) {
+      const { p, n, g, a, b } = boundary[k];
+      const tangent = bisector(along(k - 1), p, along(k + 1));
+      const outward = vCross(tangent, n);
+      if (!closed && (k === 0 || k === count - 1)) outward[1] = 0;
+      const out = vNorm(outward), arc = [a];
+      const radius = .75 * vLen(g);
+      for (let j = 1; j < 4; j++) {
+        const angle = j * Math.PI / 4, c = Math.cos(angle), d = Math.sin(angle);
+        arc.push(mesh.v(vAdd(vAdd(p, vScale(g, c)), vScale(out, radius * d)),
           vNorm(vAdd(vScale(n, .75 * c), vScale(out, d))), ZONE.CARBON, .84));
       }
-      if (previous) for (let a = 0; a < 4; a++) mesh.quad(previous[a], previous[a + 1], arc[a + 1], arc[a]);
+      arc.push(b);
+      if (previous) link(previous, arc); else first = arc;
       previous = arc;
     }
+    if (closed) link(previous, first);
   }
-  const rowRange = (i, lo, hi) => Array.from({ length: hi - lo + 1 }, (_, k) => i * nq + lo + k);
-  lip(rowRange(0, 0, nq - 1).reverse());
-  lip(rowRange(ns - 1, 0, nq - 1));
-  // Coincident course-end vertices share the same toe. Omit the repeated
-  // point so the edge normal there sees a full longitudinal tangent.
-  lip(courses.map((_, i) => (i + 1) * nq - 1).filter((_, i) => !split.includes(i)).reverse());
-  for (const i of split) {
-    const { inner, outer } = courses[i].gap;
-    const lo = Math.round(inner * subdivisions), hi = Math.round(outer * subdivisions);
-    lip(rowRange(i, lo, hi), nq);
-    lip(rowRange(i + 1, lo, hi).reverse(), -nq);
-  }
+  lip([...prev.slice(0, -1), ...core.slice(edge).reverse(), ...shelf.slice(1, -1).map(a => a.at(-1)),
+    ...shelf.at(-1).slice().reverse(), ...shelf.slice(1, -1).map(a => a[0]).reverse(), ...first.slice().reverse()]);
+  for (const loop of apertures) lip(loop, true);
   mesh.mirrorRange(startV, startI);
+  // Narrow webs across the openings, seated inside the die at either end.
+  // Their height and skew both follow the local rise of the diffuser.
+  for (const gap of FLOOR_BLEEDS) for (const q of gap.ribs) {
+    const left = floorRail(q - .1), right = floorRail(q + .1);
+    const delta = right.map((r, k) => r.eval(gap.station) - left[k].eval(gap.station));
+    const half = .1 * .007 / vLen(delta), run = slotCut(q, gap) + .006;
+    const web = linspace(-half, half, 4).map(d => {
+      const rail = floorRail(q + d);
+      return linspace(-run, run, 7).map(x => rail.map(r => r.eval(gap.station + x)));
+    });
+    carbonPlate(mesh, web, { half: .0014 });
+  }
+  mesh.label('upperBlade');
   addUpperBlade(mesh);
+  mesh.label('tunnelFence');
   addTunnelFence(mesh);
+  mesh.label('tunnelReturn');
+  addTunnelReturn(mesh);
+}
+
+// The dark wall visible through the side intake is the return of the
+// forward carbon panel. It rounds over the crown of the tunnel below it.
+function addTunnelReturn(mesh) {
+  const v0 = mesh.vertexCount, i0 = mesh.i.length;
+  // Walk the top edge of the tunnel. The line turns nearly ninety
+  // degrees into the sill, so carry the local tangent frame with it.
+  const row = cheekFoot.map(({ p, n }, i) => {
+    const a = cheekFoot[Math.max(i - 1, 0)].p;
+    const b = cheekFoot[Math.min(i + 1, cheekFoot.length - 1)].p;
+    const along = vAdd(vNorm(vSub(p, a)), vNorm(vSub(b, p)));
+    const around = vNorm(vCross(n, along));
+    const w = p[1], t = sstep5(.545, .933, w);
+    const s = p[0] - t * .017;
+    // Land inside the laminate on the changing section of the tunnel.
+    const course = w - lerp(.036, .012, t);
+    let l = 3, r = 16;
+    const seat = q => q > 15 ? ledge(s, q - 15) : die.frame(s, q).p;
+    for (let k = 0; k < 19; k++) {
+      const q = (l + r) / 2;
+      if (seat(q)[1] < course) l = q; else r = q;
+    }
+    const end = seat((l + r) / 2);
+    const d = vLen(vSub(p, end));
+    const h = vAdd(p, vScale(around, d * lerp(.47, .31, t)));
+    const j = vAdd(end, vScale([-.028 * t, lerp(.36, .012, t), .33], d));
+    return linspace(0, 1, 9).map(t => {
+      const q = 1 - t;
+      return p.map((x, k) => q ** 3 * x + 3 * t * q * (q * h[k] + t * j[k]) + t ** 3 * end[k]);
+    });
+  });
+  let prev;
+  for (let i = 0; i < row.length; i++) {
+    const a = row[Math.max(i - 1, 0)], b = row[Math.min(i + 1, row.length - 1)];
+    const ids = row[i].map((p, k, r) => {
+      const along = vAdd(vNorm(vSub(p, a[k])), vNorm(vSub(b[k], p)));
+      const cross = vSub(r[Math.min(k + 1, r.length - 1)], r[Math.max(0, k - 1)]);
+      const n = k ? vNorm(vCross(along, cross)) : cheekFoot[i].n;
+      return mesh.v(p, n, ZONE.CARBON, lerp(1, .64, k / (r.length - 1)));
+    });
+    if (prev) for (let j = 1; j < ids.length; j++) mesh.quad(prev[j - 1], ids[j - 1], ids[j], prev[j]);
+    prev = ids;
+  }
+  mesh.mirrorRange(v0, i0);
 }
 
 // The fence that splits each tunnel entrance and the low dished foil between it and the centre body. 009 sees both through
 // the tunnel, 001 their front, 003 their feet under the plate.
 function addTunnelFence(mesh) {
-  const lanes = linspace(3, 11, 33).map(floorRail);
+  const lanes = linspace(2, 11, 46).map(floorRail);
   const roof = (s, w) => {
-    const pts = lanes.map(r => [r[1].eval(s), r[2].eval(s)]);
-    for (let i = 1; i < pts.length; i++) if (pts[i - 1][0] <= w && pts[i][0] >= w) {
-      return lerp(pts[i - 1][1], pts[i][1], (w - pts[i - 1][0]) / Math.max(1e-9, pts[i][0] - pts[i - 1][0]));
+    let a;
+    for (const r of lanes) {
+      const b = [r[1].eval(s), r[2].eval(s)];
+      if (a && a[0] <= w && w <= b[0]) return lerp(a[1], b[1], (w - a[0]) / (b[0] - a[0]));
+      a = b;
     }
-    return pts[pts.length - 1][1];
+    return a[1];
   };
   const plan = pchipPts([[-.745, .6265], [-.665, .6130], [-.600, .5925], [-.520, .5650], [-.420, .5400], [-.300, .5240], [-.200, .5180], [-.120, .5180]]);
-  const foot = pchipPts([[-.745, .0600], [-.735, .0430], [-.690, .0330], [-.640, .0255], [-.610, .0205], [-.560, .0200], [-.40, .0200], [-.120, .0300]]);
-  const thick = .0052;
-  const ss = [-.745, -.744, -.7415, -.735, ...linspace(-.725, -.58, 12), ...linspace(-.555, -.145, 12), -.130, -.123, -.120];
-  emitWing(mesh, ss.map(s => {
-    const w = plan.eval(s), d = plan.deriv(s), l = Math.hypot(1, d), n = [-d / l, 1 / l];
-    const end = Math.min(s + .745, -.120 - s), k = Math.max(.08, Math.sqrt(1 - Math.max(0, 1 - end / .006) ** 2)) * thick / 2;
-    const top = roof(s, w) + .0004, low = foot.eval(s) + .012 * (1 - Math.min(1, end / .012)) ** 2;
-    const point = (h, side) => {
-      const x = (h - low) / (top - low), bulge = .006 * Math.sin(Math.PI * clamp(x, 0, 1));
-      return [s + n[0] * (side * k + bulge), w + n[1] * (side * k + bulge), h];
-    };
-    const up = linspace(0, 1, 9).slice(1);
-    const ring = [point(low, 0), ...[.35, .8].map((q, i) => point(low + [.0004, .0014][i], q)), ...up.map(x => point(lerp(low + .0026, top, x), 1)),
-      ...up.slice().reverse().map(x => point(lerp(low + .0026, top, x), -1)), ...[.8, .35].map((q, i) => point(low + [.0014, .0004][i], -q))];
-    return { ring, te: ring[0], le: ring[10] };
-  }), { zone: ZONE.CARBON, ao: .6 });
+  const foot = pchipPts([[-.745, .0640], [-.735, .0430], [-.690, .0330], [-.640, .0255], [-.610, .0205], [-.560, .0200], [-.40, .0200], [-.120, .0300]]);
+  const width = (s, h) => {
+    const w = plan.eval(s), low = foot.eval(s);
+    const t = clamp((h - low) / (roof(s, w) - low), 0, 1);
+    return w + .006 * Math.sin(Math.PI * t);
+  };
+  const ss = [-.745, -.742, -.737, -.730, ...linspace(-.722, -.570, 9), ...linspace(-.544, -.136, 13), -.128, -.123, -.120];
+  const fence = ss.map(s => {
+    const top = roof(s, plan.eval(s)), low = foot.eval(s) + .009 * sstep5(-.136, -.120, s);
+    return linspace(low, top, 7).map(h => [s, width(s, h), h]);
+  });
+  carbonPlate(mesh, fence, { half: .0025, ao: .65 });
 
+  // The little dished plane sits between the inner ramp and the splitter.
+  // The camber fades into the ramp and the other tip follows the actual
+  // bulge of the wall. Carry both skins round its swept, free leading edge.
   const lead = pchipPts([[0, -.780], [.5, -.725], [1, -.640]]), trail = pchipPts([[0, -.400], [.5, -.345], [1, -.300]]);
   const leadH = pchipPts([[0, .0900], [.14, .0710], [.4, .0625], [1, .0530]]), trailH = pchipPts([[0, .0900], [.14, .0680], [.32, .0520], [.6, .0400], [1, .0340]]);
-  emitWing(mesh, [0, .05, .1, .15, .22, .35, .5, .65, .8, .92, 1].map(t => {
-    const a = lead.eval(t), b = trail.eval(t), N = 18;
-    const at = (x, y) => {
-      const s = lerp(a, b, x), outer = plan.eval(clamp(s, -.744, -.121)) - .0005;
+  const foil = linspace(0, 1, 13).map(t => {
+    const a = lead.eval(t), b = trail.eval(t);
+    return linspace(0, 1, 11).map(x => {
+      const s = lerp(a, b, x), r = sstep5(0, .23, t);
       const camber = lerp(leadH.eval(t), trailH.eval(t), x) - .016 * (4 * x * (1 - x)) * lerp(.7, 1, t);
-      return [s, lerp(.330, outer, t), camber + y * .0030 * Math.min(1, Math.sqrt(Math.sin(Math.PI * clamp(x, 0, 1)) * 2.2))];
-    };
-    const xs = Array.from({ length: N + 1 }, (_, i) => .5 - .5 * Math.cos(Math.PI * i / N));
-    const ring = [...xs.map(x => at(x, 1)), ...xs.slice(1, -1).reverse().map(x => at(x, -1))];
-    return { ring, le: ring[0], te: ring[N] };
-  }), { zone: ZONE.CARBON, ao: .6, capStart: false, capEnd: false });
+      const h = lerp(roof(s, .330) - .0014, camber, r);
+      const w = lerp(.330, width(clamp(s, -.745, -.120), h), t);
+      return [s, w, h];
+    });
+  });
+  carbonPlate(mesh, foil, { half: (_, _i, j) => .00215 + .0008 * Math.sin(Math.PI * j / 10), ao: .68 });
 }
 
 function addUpperBlade(mesh) {
@@ -235,7 +365,7 @@ function addUpperBlade(mesh) {
     const camber = .0027 * 4 * x * (1 - x);
     return vAdd(vLerp(a, b, x), vScale(n, camber + half * (.0062 * nose + .001 * x)));
   };
-  const span = linspace(0, 1, 91), chord = linspace(0, Math.PI, 21).map(x => .5 * (1 - Math.cos(x)));
+  const span = linspace(0, 1, 48), chord = linspace(0, Math.PI, 12).map(x => .5 * (1 - Math.cos(x)));
   // TE upper -> rolled LE -> TE lower. Keep the fine trailing edge and tip
   // separate from the face normals.
   const shell = span.map(t => [...chord.slice().reverse().map(c => at(t, c, 1)), ...chord.slice(1).map(c => at(t, c, -1))]);
@@ -262,6 +392,15 @@ function addUpperBlade(mesh) {
     }
   }
   mesh.mirrorRange(startV, startI);
+
+  // Short brace just inside the outer tip, visible from low behind.
+  const seat = floorRail(6.89);
+  const web = linspace(0, 1, 7).map(t => {
+    const base = seat.map(r => r.eval(lerp(2.343, 2.358, t)));
+    const top = at(.928, lerp(.05, .355, t), -.42);
+    return linspace(0, 1, 5).map(a => vLerp(base, top, a));
+  });
+  carbonPlate(mesh, web, { half: .0019 });
 }
 
-export { addFloor };
+export { addFloor, floorRail, floorHeight };

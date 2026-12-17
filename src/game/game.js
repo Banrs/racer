@@ -1,5 +1,6 @@
 // Race session: owns the Race (physics + AI), feeds the car renderer and the camera, keeps the timing extras the
 // HUD needs, and runs the compressed evening across the three laps.
+import { RoadControls } from './roadControls.js';
 import { Flashback } from './flashback.js';
 import { Race, DEFAULT_ASSISTS, modelClass } from '../sim/race.js';
 import { makeRenderState } from '../sim/vehicle.js';
@@ -257,6 +258,7 @@ class Game {
     if (this.fx) this.fx.clear();
     this._fxAcc = new Float32Array(n * 4);
     this._spray = new Float32Array(n * 4);
+    this.roadControls = r.playerIndex >= 0 && this.carModels[r.playerIndex].wiper ? new RoadControls() : null;
     this.state = demo ? 'demo' : this.race.phase;
     this.finishClock = 0; this.paused = false;
     this.camera.orbit = demo ? 9 : 0;
@@ -446,11 +448,15 @@ class Game {
       const c = cars[i], rs = this.rs[i], mdl = this.carModels[i];
       c.sampleRender(race.alpha, rs);
       rs.door = race.lemans ? race.doorOpen(c) : 0;
+      rs.wiper = rs.passengerDoor = 0;
+      const controls = c === pl && this.roadControls;
+      if (controls) controls.pose(rs, poseDt, c.speed, this.renderer.rain);
+      else if (mdl.wiper && this.renderer.rain) rs.wiper = Math.sin(1.6 * Math.PI * this._driverClock + i);
       const head = this.heads[i];
       const hp = head ? head.update(poseDt, c) : null;
       if (hp && modelClass(mdl) === 'f1') this.cars.setHead(i, hp[0], hp[1], hp[2]);
       for (let k = 0; k < 4; k++) this.glow[k] = c.wheels[k].brakeGlow || 0;
-      this.cars.set(i, rs, c.brake > 0.04 ? 1 : 0, lightsOn, this.glow);
+      this.cars.set(i, rs, c.brake > 0.04 ? 1 : 0, controls ? controls.light(lightsOn) : lightsOn, this.glow);
       if (people && rig) {
         const isF1 = modelClass(mdl) === 'f1';
         const cockpitHide = i === hideSelfHead;
@@ -483,14 +489,18 @@ class Game {
     if (L) {
       L.clearDynamic();
       const sy = this.renderer.sunSin, beam = clamp((0.075 - sy) / 0.07, 0, 1);
-      if (beam > 0.01) {
+      const playerBeam = this.roadControls ? this.roadControls.light(beam) : beam;
+      if (beam > 0.01 || playerBeam > 0.01) {
         const lead = pl ? race.playerIndex : this.follow;
         const hl = this._hlScratch, hmBuf = this._hmScratch;
+        const leadLevel = pl && lead === race.playerIndex ? playerBeam : beam;
         const leadHls = this.carModels[lead].anchors.headlights;
         // Lead car casts crisp twin left+right endurance headlight beams
-        if (leadHls) for (let k = 0; k < leadHls.length; k++) this._addLamp(L, cars, lead, leadHls[k], 260000 * beam, 175, 0.48, hl);
+        if (leadHls && leadLevel > 0.01) for (let k = 0; k < leadHls.length; k++) this._addLamp(L, cars, lead, leadHls[k], 260000 * leadLevel, 175, 0.48, hl);
         for (let i = 0; i < n; i++) {
           if (i === lead) continue;
+          const level = pl && i === race.playerIndex ? playerBeam : beam;
+          if (level <= 0.01) continue;
           const hls = this.carModels[i].anchors.headlights;
           if (!hls || !hls.length) continue;
           let hm = hls[0];
@@ -498,7 +508,7 @@ class Game {
             hmBuf[0] = 0; hmBuf[1] = 0.5 * (hls[0][1] + hls[1][1]); hmBuf[2] = 0.5 * (hls[0][2] + hls[1][2]);
             hm = hmBuf;
           }
-          this._addLamp(L, cars, i, hm, 160000 * beam, 95, 0.52, hl);
+          this._addLamp(L, cars, i, hm, 160000 * level, 95, 0.52, hl);
         }
         this._sparkLights(L, poseDt, beam);
         this._rainLights(L, beam);

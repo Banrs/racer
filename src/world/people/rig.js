@@ -350,6 +350,7 @@ class DriverRig {
     const ls = profile?.legScale ?? hs;
     const wheel = steerWheelInfo(car.model);
     const isF1 = wheel.isF1;
+    const driverEye = car.model?.anchors?.driverEye;
     const cockpit = car.model?.anchors?.cockpit || (isF1 ? [0, 0.845, -0.373] : [-0.143, 0.714, -0.365]);
     const headPose = car.headPose;
     const hp0 = headPose ? headPose[0] : 0, hp1 = headPose ? headPose[1] : 0, hp2 = headPose ? headPose[2] : 0;
@@ -365,19 +366,19 @@ class DriverRig {
     m3euler(this._localRot[BONE.clavicleL], 4 * DEG, -10 * DEG, -4 * DEG);
     m3euler(this._localRot[BONE.clavicleR], 4 * DEG,  10 * DEG,  4 * DEG);
 
-    // First FK pass at origin to measure hips -> eye vector so we seat the driver's eyes right at anchors.cockpit
+    // First FK pass at the origin measures the hip-to-eye vector for this posture.
     this._solveFK(0, 0, 0);
     m3vec(this._tmpV, this._poseRot[BONE.head], this.eyeRelHead);
     const eyeRelHipsX = this._posePos[BONE.head][0] + this._tmpV[0] * hs;
     const eyeRelHipsY = this._posePos[BONE.head][1] + this._tmpV[1] * hs;
     const eyeRelHipsZ = this._posePos[BONE.head][2] + this._tmpV[2] * hs;
 
-    // Target eye position in car MODEL space (499P raised sightline vs tighter RB17/Prototype/F1 canopy clearance)
+    // Use the same neutral eye as the camera when the cabin has a fitted seating position.
     const hOff = (hs - 1) * 0.20;
     const eyeLift = isF1 ? 0.020 : (wheel.hasDoor ? 0.085 : 0.025);
-    const eyeX = isF1 ? 0 : cockpit[0];
-    const eyeY = cockpit[1] + eyeLift + hOff * 0.35;
-    const eyeZ = isF1 ? (cockpit[2] + 0.020) : (cockpit[2] - 0.010);
+    const eyeX = driverEye?.[0] ?? (isF1 ? 0 : cockpit[0]);
+    const eyeY = (driverEye?.[1] ?? (cockpit[1] + eyeLift)) + hOff * 0.35;
+    const eyeZ = driverEye?.[2] ?? (cockpit[2] + (isF1 ? 0.020 : -0.010));
     const hipsX = eyeX - eyeRelHipsX;
     const hipsY = eyeY - eyeRelHipsY;
     const hipsZ = eyeZ - eyeRelHipsZ;

@@ -15,6 +15,8 @@
 //   wheelRear: { ...same fields... } OPTIONAL rear wheel; defaults to wheel
 //   dims:  { wheelbase, trackF, trackR, wheelRadius, wheelRadiusR, length, width, height }
 //          Set dims.useForPhysics to take the simulation's wheelbase, tracks and tyre radii from these dimensions.
+//          Optional camberF / camberR in radians (negative = top inboard). For an unloaded tyre mesh, set
+//          tyreContact to form the footprint at wheelRadius / wheelRadiusR below the hub after spin and camber.
 //   anchors: {
 //     headlights: [[x,y,z], ...],      lamp positions (light is cast along -Z); empty on F1
 //     taillights: [[x,y,z], [x,y,z]],
@@ -25,8 +27,9 @@
 //                                       tcamPitch (rad), tcamFov (deg)
 //     wingcam: [x,y,z],                 OPTIONAL F1 nose/front-wing mount, ahead of the front axle;
 //                                       wingcamPitch (rad), wingcamFov (deg)
-//     cockpit: [x,y,z],                 OPTIONAL driver's eye point; F1 derives a fallback from the dimensions.
-//                                       cockpitPitch (rad), cockpitFov (deg)
+//     driverEye: [x,y,z],               OPTIONAL fitted neutral eye shared by the camera and driver.
+//                                       cockpitPitch (rad) and cockpitFov (deg) apply directly.
+//     cockpit: [x,y,z],                 Legacy seat reference with a class-specific sightline offset.
 //     neck: [x,y,z],                    OPTIONAL F1 driver's head rotation pivot at the top of the neck
 //     wheelDisplay: { centre, right, up }   OPTIONAL the steering wheel's screen: its centre and its half extents to
 //                                       the right and up (vectors, metres). Triangles of ZONE.DISPLAY inside that
@@ -92,11 +95,12 @@ const AERO_CHANNELS = ['frontFlap', 'rearWing', 'airBrake', 'lowDrag'];
 //   lamp      rs.lamp: 0 off, 1 steady, 3 one flash every second, 4 two flashes every second
 //   compFL, compFR, compRL, compRR   suspension compression from static (m, + = wheel up toward the body); used
 //             unscaled in metres (a slide's offset is per metre)
-//   mode      spare status value (rs.mode)
+//   passengerDoor   rs.passengerDoor: right door 0 shut .. 1 open
+//   mode      rs.mode, or signed sweep [-1,1] on a car with a windscreen wiper
 //   wiper     windscreen wiper phase (rad), integrated by Cars.prepare; not for model rigs
 //   x0        rs.hazard: 0 mirror lights off, 1 amber flash (~2 Hz)
 //   door      rs.door: 0 shut .. 1 fully open (the driver's door in the Le Mans start, see race.doorOpen)
-const RIG_CHANNELS = ['steer', 'rpm', 'interior', 'lamp', 'compFL', 'compFR', 'compRL', 'compRR', 'mode', 'wiper', 'x0', 'door'];
+const RIG_CHANNELS = ['steer', 'rpm', 'interior', 'lamp', 'compFL', 'compFR', 'compRL', 'compRR', 'passengerDoor', 'wiper', 'x0', 'door'];
 
 function partBounds(mesh, part) {
   if (!(part > 0) || !mesh?.parts) return null;
@@ -150,6 +154,13 @@ const ZONE = {
   MACHINED: 24,    // unpainted machined aluminium
   MIRROR: 11,      // the reflective face of a rear-view mirror: silvered glass (render/mirrors.js renders what it shows)
   REARVIEW: 25,    // the screen of a rear-view camera (render/mirrors.js shows the camera's picture on it)
+  SUEDE: 26,       // blue-grey seat pads
+  WEBBING: 27,     // woven restraint straps
+  SWITCH_BLUE: 28,
+  SWITCH_YELLOW: 29,
+  SWITCH_GREEN: 30,
+  SWITCH_CYAN: 31,
+  SWITCH_RED: 32,
 };
 // The optics of a model's mirrors (CarModel.mirrorOptics, OPTIONAL; without it every ZONE.MIRROR face is flat):
 //   [{ box: [[x0,y0,z0], [x1,y1,z1]], turn: [across, up], camera }]  the entry whose MODEL-frame box holds a mirror

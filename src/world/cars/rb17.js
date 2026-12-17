@@ -1,17 +1,20 @@
 // Procedural Red Bull RB17, fitted to the silver final-design studio car on a 3.150 m model wheelbase.
-// Pure JavaScript NURBS / trimmed B-spline / analytical CAD generator — zero external binary meshes.
+// Trimmed bicubic control nets and analytic sections, generated in JavaScript.
 import { CarMesh } from './rb17/cad.js';
-import { PKG } from './rb17/package.js';
+import { doorHinge } from './rb17/doors.js';
+import { PKG, SUSP_PTS } from './rb17/package.js';
 import { buildFrontWheel, buildRearWheel, addWheelhouseAndBrakes } from './rb17/wheels.js';
-import { addSkins, loadPanels, resetBodyCaches } from './rb17/body.js';
+import { addSkins } from './rb17/body.js';
+import { addLiners } from './rb17/liners.js';
 import { addForebody } from './rb17/forebody.js';
-import { addLampCovers, resetLampCaches } from './rb17/lamps.js';
-import { addGreenhouse } from './rb17/greenhouse.js';
+import { HEADLAMP } from './rb17/lamps.js';
+import { makeWiper } from './rb17/wiper.js';
+import { addGreenhouse, ghEvalAtSW } from './rb17/greenhouse.js';
 import { addSuspension } from './rb17/suspension.js';
 import { addCockpit } from './rb17/cockpit.js';
-import { addSideCarbon, addLiners } from './rb17/sideCarbon.js';
-import { addRear, RAIN_LENS, resetRearCaches } from './rb17/rear.js';
-import { REAR_WING_PIVOT } from './rb17/tailWing.js';
+import { addSidepods } from './rb17/sidepod.js';
+import { addRear, RAIN_LENS } from './rb17/rear.js';
+import { REAR_WING_PIVOT, lightBar } from './rb17/tailWing.js';
 
 const RB17_META = {
   id: 'redbull_rb17',
@@ -23,17 +26,16 @@ const RB17_META = {
   pattern: 5,
 };
 
-// Rig: front flap/rear flap hinges, steering wheel, upright heave/steer and suspension shear slides from the tub
-// (|w| 0.20) to the uprights (|w| 0.74)
+// Build Alpenglow suspension slide/steer articulations from SUSP_PTS hardpoints
 function buildArticulations(cockpitAnchors) {
   const P = PKG.PART;
-  const toModel = (p, side = 1) => [p[1] * side, p[2], p[0]];
   const arts = [
+    doorHinge(-1), doorHinge(1),
     // Active rear wing trailing flap + airbrake (part 1)
     { part: P.REAR_FLAP, channel: 'rearWing', pivot: REAR_WING_PIVOT, axis: [1, 0, 0], angle: [0.16, 0] },
     { part: P.REAR_FLAP, channel: 'airBrake', pivot: REAR_WING_PIVOT, axis: [1, 0, 0], angle: [0, -0.52] },
-    // Active front wing upper gull flap (part 3): modelled at maximum attack, it flattens (trailing edge down) when trimmed
-    { part: P.FRONT_FLAP, channel: 'frontFlap', pivot: [0, 0.145, -2.24], axis: [1, 0, 0], angle: [0.14, 0] },
+    // Active front wing upper gull flap (part 3)
+    { part: P.FRONT_FLAP, channel: 'frontFlap', pivot: [0, 0.145, -2.24], axis: [1, 0, 0], angle: [-0.14, 0] },
   ];
   if (cockpitAnchors) {
     arts.push({
@@ -41,30 +43,50 @@ function buildArticulations(cockpitAnchors) {
       pivot: cockpitAnchors.hub, axis: cockpitAnchors.column, angle: [0, 8.5],
     });
   }
-  // Per-corner upright heave/steer + wishbone linear shear slides
-  const corners = [
-    { ch: 'compFL', side: -1, upPart: P.UPRIGHT_FL, suspPart: P.SUSP_FL, s: PKG.sFront, halfT: PKG.halfTrackF, h: PKG.tyreF.radius, steer: true },
-    { ch: 'compFR', side:  1, upPart: P.UPRIGHT_FR, suspPart: P.SUSP_FR, s: PKG.sFront, halfT: PKG.halfTrackF, h: PKG.tyreF.radius, steer: true },
-    { ch: 'compRL', side: -1, upPart: P.UPRIGHT_RL, suspPart: P.SUSP_RL, s: PKG.sRear,  halfT: PKG.halfTrackR, h: PKG.tyreR.radius, steer: false },
-    { ch: 'compRR', side:  1, upPart: P.UPRIGHT_RR, suspPart: P.SUSP_RR, s: PKG.sRear,  halfT: PKG.halfTrackR, h: PKG.tyreR.radius, steer: false },
-  ];
-  for (const c of corners) {
-    arts.push({ part: c.upPart, channel: c.ch, offset: [0, 1, 0] });
-    if (c.steer) {
-      arts.push({ part: c.upPart, channel: 'steer', pivot: [c.side * c.halfT, c.h, c.s], axis: [0, 1, 0], angle: [0, -1] });
+  // The fixed brakes rise and steer about the same hub as the spinning wheel.
+  // Each front link has its own lever arm about that hub. Shear from the boot
+  // to just inside the clevis, leaving the tip free to follow the ball joint.
+  const front = SUSP_PTS.front;
+  for (const side of [-1, 1]) {
+    const left = side < 0, channel = left ? 'compFL' : 'compFR';
+    const part = left ? P.UPRIGHT_FL : P.UPRIGHT_FR;
+    const pivot = [side * PKG.halfTrackF, PKG.tyreF.loadedH, PKG.sFront];
+    arts.push({ part, channel, offset: [0, 1, 0] });
+    arts.push({ part, channel: 'steer', pivot, axis: [0, 1, 0], angle: [0, -1] });
+    const links = [
+      [left ? P.SUSP_FL : P.SUSP_FR, front.upperOut, .230],
+      [left ? P.LOWER_FL : P.LOWER_FR, front.lowerOut, .200],
+      [left ? P.TRACK_ROD_FL : P.TRACK_ROD_FR, front.trackRodOut, .205],
+      [left ? P.PUSH_ROD_FL : P.PUSH_ROD_FR, front.pushOut, .235],
+    ];
+    for (const [id, [s, w], root] of links) {
+      const link = { part: id, from: [side * root, 0, 0], to: [side * (w - .040), 0, 0] };
+      const x = side * w - pivot[0], z = s - pivot[2];
+      arts.push({ ...link, channel, offset: [0, 1, 0] });
+      // First and second order terms of a yaw of -steer about +Y.
+      arts.push({ ...link, channel: 'steer', offset: [-z, 0, x] });
+      arts.push({ ...link, channel: 'steer', power: 2, offset: [-x / 2, 0, -z / 2] });
     }
-    const fromPt = toModel([c.s, 0.20, c.h], c.side);
-    const toPt = toModel([c.s, 0.74, c.h], c.side);
-    arts.push({ part: c.suspPart, channel: c.ch, offset: [0, 1, 0], from: fromPt, to: toPt });
+    const rear = left ? 'compRL' : 'compRR';
+    arts.push({ part: left ? P.UPRIGHT_RL : P.UPRIGHT_RR, channel: rear, offset: [0, 1, 0] });
+    // Begin travel beyond both inboard eyes on each fork. A shared ramp
+    // would pull the pushrod boot and the upper arm out of their sockets.
+    const r = SUSP_PTS.rear;
+    for (const [id, root, end] of [
+      [left ? P.SUSP_RL : P.SUSP_RR, .315, r.upperOut[1]],
+      [left ? P.LOWER_RL : P.LOWER_RR, .241, r.lowerOut[1]],
+      [left ? P.PUSH_ROD_RL : P.PUSH_ROD_RR, .268, r.pushOut[1]],
+      [left ? P.TOE_RL : P.TOE_RR, .213, r.toeLinkOut[1]],
+      [left ? P.SHAFT_RL : P.SHAFT_RR, .222, .752],
+    ]) {
+      arts.push({ part: id, channel: rear, offset: [0, 1, 0],
+        from: [side * root, 0, 0], to: [side * (end - .015), 0, 0] });
+    }
   }
   return arts;
 }
 
-// opts.sections: subset of sections to build (default all). opts.keepCaches keeps the panel and skin lookup caches
-// for another build (tools that build section by section); by default they are dropped, since the app builds once.
-// opts.panels: the bytes of rb17_panels.bin, where they cannot be read as an asset (the car worker).
-async function buildRB17Car(opts = {}) {
-  await loadPanels(opts.panels);
+function buildRB17Car(opts = {}) {
   const sec = opts.sections ? new Set(opts.sections) : null;
   const want = (k) => !sec || sec.has('all') || sec.has(k);
 
@@ -74,31 +96,35 @@ async function buildRB17Car(opts = {}) {
   const lenses = new CarMesh();
   const glazing = new CarMesh();
   if (want('body')) { addSkins(body); addLiners(body); }
-  if (want('forebody')) { addForebody(body); addLampCovers(lenses); }
+  if (want('forebody')) addForebody(body, lenses);
   if (want('greenhouse')) addGreenhouse(body, glazing);
   if (want('wheels') || want('brakes')) addWheelhouseAndBrakes(body);
   if (want('suspension')) addSuspension(body);
   if (want('cockpit')) cockpitAnchors = addCockpit(body);
-  if (want('sidepod')) addSideCarbon(body);
+  if (want('sidepod')) addSidepods(body);
   if (want('rear')) addRear(body);
 
   const wheel = want('wheels') ? buildFrontWheel() : new CarMesh().build();
   const wheelRear = want('wheels') ? buildRearWheel() : new CarMesh().build();
-  if (!opts.keepCaches) { resetBodyCaches(); resetLampCaches(); resetRearCaches(); }
 
   const dims = {
     useForPhysics: true,
     wheelbase: PKG.wheelbase,
     trackF: PKG.trackF,
     trackR: PKG.trackR,
-    wheelRadius: PKG.tyreF.radius,
-    wheelRadiusR: PKG.tyreR.radius,
+    // Vehicle adds the static tyre deflection to this loaded rolling radius at full droop.
+    wheelRadius: PKG.tyreF.loadedH,
+    wheelRadiusR: PKG.tyreR.loadedH,
+    camberF: PKG.tyreF.camber,
+    camberR: PKG.tyreR.camber,
+    tyreContact: true,
     length: PKG.length,
     width: PKG.width,
     height: PKG.height,
-    bodyworkWidth: PKG.width,
+    bodyworkWidth: PKG.bodyworkWidth,
   };
 
+  const pair = ([s, w, h]) => [[-w, h, s], [w, h, s]];
   return {
     ...RB17_META,
     body: body.build(),
@@ -108,19 +134,20 @@ async function buildRB17Car(opts = {}) {
     wheelRear,
     dims,
     interiorCut: true,
+    wiper: want('greenhouse') ? makeWiper(ghEvalAtSW) : null,
     articulations: buildArticulations(cockpitAnchors),
     anchors: {
-      headlights: [[-0.84, 0.52, -2.08], [0.84, 0.52, -2.08]],
-      taillights: [[-0.824, .373, 2.288], [0.824, .373, 2.288]],
+      headlights: pair(HEADLAMP),
+      taillights: pair(lightBar(.850)),
       rainLight: [0, RAIN_LENS.h, RAIN_LENS.s],
       exhausts: [[0, 0.71, 1.66]],
       chase: [0, 0.68, 0],
       bonnet: [0, 0.86, -1.25],
       tcam: [0, 1.15, 0.12],
       tcamPitch: -0.10,
-      cockpit: [-0.203, 0.76, -0.22],
-      cockpitPitch: -0.03,
-      cockpitFov: 76,
+      driverEye: [-0.203, 0.812, -0.266],
+      cockpitPitch: -0.154,
+      cockpitFov: 72,
       ...(cockpitAnchors ? { wheelDisplay: cockpitAnchors.display, shiftLights: cockpitAnchors.shiftLights } : {}),
     },
   };

@@ -40,6 +40,8 @@ function buildLegend() {
     ['Flashback (hotlap, hold)', ['F'], ['R3']],
     ['Camera', ['C'], ['Y']],
     ['Look back', ['B'], ['L3']],
+    ['RB17 doors · left / right when stopped', ['U', '/', 'I'], null],
+    ['RB17 wiper / lights · auto, on, off', ['K', '/', 'L'], null],
     ['Reset to track', ['R'], ['Back']],
     ['Pause', ['Esc', '/', 'P'], ['Start']],
   ];

@@ -158,6 +158,7 @@ class Input {
     let interact = hit('KeyE', 'KeyF');                      // Le Mans start: open door / enter car
     let lookBack = down('KeyB');                             // held: the rear-facing onboard camera
     let rewind = down('KeyF');                               // held: flashback (hotlap sessions)
+    a.door = hit('KeyU'); a.passengerDoor = hit('KeyI'); a.wipe = hit('KeyK'); a.lamps = hit('KeyL');
     a.camera = hit('KeyC'); a.respawn = hit('KeyR'); a.skip = hit('Enter'); a.netStats = hit('F8');
     const pd = this.pad;
     pd.up = pd.down = pd.left = pd.right = pd.accept = pd.back = pd.pause = false;

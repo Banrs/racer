@@ -31,6 +31,8 @@ function hybridWanted(car, line) {
   return line.speedAt(car.s + clamp(av * 1.25, 30, 150)) >= av - 3;
 }
 
+const REST = 2;      // a car slower than this is at rest, for the cars that come up on it (m/s)
+
 class AIDriver {
   // opts: { skill 0..1, aggression 0..1, profile (Float32Array from RacingLine.makeProfile), grip, brake, seed,
   //         traits: { patience, consistency, lateBrake } (0..1, optional; drawn from the seed otherwise) }
@@ -72,10 +74,10 @@ class AIDriver {
     this.chaserOf = -1; this.chaserT = 0; this.chaserEdge = 0; this._chaserOver = 0;
     this.concedeTo = -1; this._liftFor = false; this._liftT = 0; this._settle = 0; this._wide = false;
     this.err = null; this.errCool = 5;                // current small mistake, and time until the next may start
-    this.stuckT = 0; this.wrongT = 0; this.wantsRespawn = false;
+    this.stuckT = 0; this.wrongT = 0; this.waitT = 0; this.wantsRespawn = false;
     this.steerOut = 0; this.thrOut = 0; this.brkOut = 0;
     this._mistake = 1; this._mistakeTarget = 1; this._mistakeT = 0;
-    this._laneMin = -1e9; this._laneMax = 1e9; this._formation = false;
+    this._laneMin = -1e9; this._laneMax = 1e9; this._formation = false; this._round = false;
     this._seen = new Map();        // perceived state of cars ahead: index -> { v, a, t }
     this._clock = 0;
     this._late = null;             // attacking braking profile (lateProfile)
@@ -92,7 +94,7 @@ class AIDriver {
     this.chaserOf = -1; this.chaserT = 0; this.chaserEdge = 0; this._chaserOver = 0;
     this.concedeTo = -1; this._liftFor = false; this._liftT = 0; this._settle = 0;
     this.edge = 0; this.edgeOf = -1; this.weave = 0; this.stalkOf = -1; this._seen.clear();
-    this.stuckT = 0; this.wrongT = 0; this.wantsRespawn = false;
+    this.stuckT = 0; this.wrongT = 0; this.waitT = 0; this.wantsRespawn = false; this._round = false;
     this.steerOut = car.input.steer || 0; this.thrOut = car.input.throttle || 0; this.brkOut = car.input.brake || 0;
   }
 
@@ -112,8 +114,9 @@ class AIDriver {
     const line = this.line;
     let off = this.offset;
     // an offset toward an edge that the racing line itself runs out to just ahead (a corner exit) tapers off
-    // early and gradually, so the path merges back instead of kinking into the white line at speed
-    if (!this._formation && (off > 0.3 || off < -0.3)) {
+    // early and gradually, so the path merges back instead of kinking into the white line at speed (not on the way
+    // round a car at rest: the offset is what takes this car past it)
+    if (!this._formation && !this._round && (off > 0.3 || off < -0.3)) {
       for (let x = 12; x <= 36; x += 12) {
         const sx = sq + x, lx = line.offsetAt(sx);
         if (off > 0) { const r = line.maxAt(sx) - lx - 0.3 + x * 0.04; if (off > r) off = r > 0 ? r : 0; }
@@ -170,6 +173,17 @@ class AIDriver {
     return m;
   }
 
+  // Half the room car o takes across the road: half its width, or more of its length when it sits at an angle to
+  // the road (spun, parked askew). Only a car that is all but at rest is looked at that closely.
+  _halfAcross(o) {
+    const hx = o.p.halfExtents[0];
+    if (o.speed > 8) return hx;
+    const fo = this._fo, F = o.fwd;
+    this.track.frame(o.s, fo);
+    const ca = Math.abs(F[0] * fo.tx + F[2] * fo.tz) / (Math.hypot(F[0], F[2]) || 1);
+    return ca > 0.985 ? hx : hx * ca + o.p.halfExtents[2] * Math.sqrt(1 - ca * ca);
+  }
+
   // dt: seconds since the previous update; cars: every car in the race.
   update(dt, cars) {
     const car = this.car, tr = this.track, line = this.line, p = car.p, inp = car.input;
@@ -191,7 +205,7 @@ class AIDriver {
     // the deceleration this car can count on right now: a little under the limit, less in a tow, less while cornering
     const aMe = line.brakeDecel(av, s, 0.92 * this.brakeK, 1 - dfLoss) * longK;
     const sideGap = 0.45 + 0.005 * av + 0.35 * this.caution; // body-to-body room left to a car alongside (m)
-    const keepFor = (o) => p.halfExtents[0] + o.p.halfExtents[0] + sideGap;
+    const keepFor = (o) => p.halfExtents[0] + this._halfAcross(o) + sideGap;
     const pace = this.pace * this.tyrePace * this.wetPace;
     const vHere = line.speedAt(s + av * 0.12, this.profile) * pace;
     const kHere = line.curvatureAt(s);
@@ -201,18 +215,30 @@ class AIDriver {
     const brakingZone = line.speedAt(s + clamp(av * 0.9, 15, 120), this.profile) < av - 4;
     let laneMin = -1e9, laneMax = 1e9, lead = null, leadGap = 1e9, chaser = null, chaserGap = 1e9, hold = false, yieldV = 1e9;
     let followCap = 1e9, sideL = null, sideR = null, unexpected = false, crawl = false, alongsideAny = false, nearBehind = null, nbGap = 1e9;
+    let restAhead = null, restGap = 1e9;
     const lineD = line.offsetAt(s);
     const look = clamp(14 + av * 1.1 + av * av / (2 * aMe), 25, 260);
     const myLat = car.vel[0] * fr.lx + car.vel[2] * fr.lz;   // + = moving left
+    // how far this car's nose is off the racing line here (where it points takes it further, as a car running wide out
+    // of a corner keeps doing), and how far across the road this car can still move it in the distance x: in the time
+    // that takes (at the pace its path moves over, and on half its grip) and, at a crawl, on the steering lock
+    const noseOff = d + p.halfExtents[2] * (car.fwd[0] * fr.lx + car.fwd[2] * fr.lz) / (Math.hypot(car.fwd[0], car.fwd[2]) || 1) - lineD;
+    const sideways = (x) => { const t = x / Math.max(av, 1); return Math.min(5 * t, 0.125 * latCap * t * t, x * x / 30); };
     if (cars) {
       for (let i = 0; i < cars.length; i++) {
         const o = cars[i];
         if (o === car) continue;
         const ds = tr.deltaS(s, o.s);      // + = ahead
         if (o.ghost > 0 || !(ds <= look) || ds < -90) continue;
-        const wPair = p.halfExtents[0] + o.p.halfExtents[0], lPair = p.halfExtents[2] + o.p.halfExtents[2], keepO = wPair + sideGap;
+        // (a car at rest off the road, well clear of the white line: passed as a wall is, with no more room than the road
+        // gives; one just touching the edge, or tilted onto it by the verge, is still in the way)
+        const vl = o.forwardSpeed > 0 ? o.forwardSpeed : 0, still = o.speed < REST, hA = this._halfAcross(o);
+        const offRoad = still && (o.d - hA > line.maxAt(o.s) + 0.5 || o.d + hA < line.minAt(o.s) - 0.5);
+        const wPair = p.halfExtents[0] + hA, lPair = p.halfExtents[2] + o.p.halfExtents[2], keepO = wPair + (offRoad ? 0.3 : sideGap);
+        // (just put back on the road and not solid yet: a car at rest that this car reaches before it is solid again
+        // is driven through)
+        if (car.ghost > 0 && still && ds - lPair < Math.max(av, 5) * car.ghost) continue;
         const dd = o.d - d, add = Math.abs(dd);
-        const vl = o.forwardSpeed > 0 ? o.forwardSpeed : 0;
         if (ds < 0 && -ds < nbGap && -ds < Math.max(av, 10) * 1.2) { nearBehind = o; nbGap = -ds; }
         const closing = av - vl;
         // its lateral speed across the road where IT is (in this car's frame, a car ahead in a corner would seem to slide sideways)
@@ -220,26 +246,29 @@ class AIDriver {
         tr.frame(o.s, fo);
         const oLat = o.vel[0] * fo.lx + o.vel[2] * fo.lz;
         // "alongside" stretches forward/back with the closing speed, so the gap is there before the overlap is
-        const reachF = lPair + 1.3 + (closing > 0 ? closing * 0.7 : 0), reachB = lPair + 1.3 + (closing < 0 ? -closing * 0.7 : 0);
+        const reachF = lPair + 1.3 + (closing > 0 && !offRoad ? closing * 0.7 : 0), reachB = lPair + 1.3 + (closing < 0 ? -closing * 0.7 : 0);
         const alongside = ds > -reachB && ds < reachF && add >= wPair * 0.62;
         if (alongside) {
           alongsideAny = alongsideAny || (ds > -lPair && ds < lPair);
           // its lateral position a moment from now if it is coming this way (never squeeze; get out of the way)
           const toward = dd > 0 ? -(oLat - myLat) : oLat - myLat;
           let od = o.d + (toward > 0 ? (dd > 0 ? -1 : 1) * Math.min(toward * 0.3, 1) : 0);
-          // and never less than a car's room to the edge of the road: a car pushed wide still gets its lane back
-          if (dd > 0) {
+          // and never less than a car's room to the edge of the road: a car pushed wide still gets its lane back (one at
+          // rest beyond the edge has none on the road). One at rest that this car is going round is on the side the plan
+          // has it, wherever this car is for the moment: a car inside its path through a hairpin is not sent through the
+          // gap on the other side.
+          if (this.evading && still && this.passSide !== 0 && this.passTarget === o.index ? this.passSide < 0 : dd > 0) {
             const edge = Math.min(line.maxAt(s), line.maxAt(s + 15), line.maxAt(s + 30));
-            if (od > edge) od = edge;
+            if (od > edge && !still) od = edge;
             if (od - keepO < laneMax) { laneMax = od - keepO; sideL = o; }
           } else {
             const edge = Math.max(line.minAt(s), line.minAt(s + 15), line.minAt(s + 30));
-            if (od < edge) od = edge;
+            if (od < edge && !still) od = edge;
             if (od + keepO > laneMin) { laneMin = od + keepO; sideR = o; }
           }
           // not substantially alongside as the corner arrives (and not committed to it): back out, go in behind
           const mine = this.passSide !== 0 && this.passTarget === o.index && this.committed;
-          if (!mine && turnInSoon && ds > lPair * 0.55 && ds < lPair + 0.8 && !formation && vl - 1.5 < yieldV) yieldV = vl - 1.5;
+          if (!mine && !still && turnInSoon && ds > lPair * 0.55 && ds < lPair + 0.8 && !formation && vl - 1.5 < yieldV) yieldV = vl - 1.5;
         }
         if (ds > (alongside ? lPair * 0.9 : 0)) {
           // will this car's path run through where that car is, or where it is heading?
@@ -247,14 +276,31 @@ class AIDriver {
           const passing = this.passSide !== 0 && this.passTarget === o.index;
           let myD = formation ? this.formD : this._targetD(o.s);
           if (passing && !formation) {
-            const lo = line.offsetAt(o.s), bd = o.d + this.passSide * keepO;
-            myD = clamp(this.evading ? bd : this.passSide > 0 ? Math.max(bd, lo) : Math.min(bd, lo), line.minAt(o.s), line.maxAt(o.s));
+            // (round one at rest: as wide of it as this car steers past it, wider the faster it comes, where the road and
+            // the cars alongside leave that much; or on the line, if that passes it wider still)
+            const lo = line.offsetAt(o.s), round = this.evading && still;
+            const bd = o.d + this.passSide * (keepO + (round ? 0.04 * Math.max(0, closing) : 0));
+            const hi = Math.min(line.maxAt(o.s), round ? this._laneMax : 1e9), low = Math.max(line.minAt(o.s), round ? this._laneMin : -1e9);
+            myD = clamp(this.evading && !round ? bd : this.passSide > 0 ? Math.max(bd, lo) : Math.min(bd, lo), low, hi);
           }
           const tArr = closing > 0.5 ? Math.min(1.2, Math.max(0, ds - lPair) / closing) : 0;
-          const oPred = clamp(o.d + oLat * tArr, line.minAt(o.s) - 0.5, line.maxAt(o.s) + 0.5);
-          const wPath = wPair + 0.3 + 0.04 * (closing > 0 ? closing : 0);     // more room the faster this car comes past
-          const inPath = Math.abs(o.d - myD) < wPath || Math.abs(oPred - myD) < wPath || add < wPair + 0.2;
+          // (where it will be when this car gets there: on the road if it is on it now; a car off the road is where it
+          // is, or as far back toward the road as it is heading)
+          const oPred = clamp(o.d + oLat * tArr, Math.min(o.d, line.minAt(o.s) - 0.5), Math.max(o.d, line.maxAt(o.s) + 0.5));
+          const kM = offRoad ? 0 : 0.04, wPath = wPair + 0.3 + kM * (closing > 0 ? closing : 0);     // more room the faster this car comes past
+          // (still in line with it: where this car is now; for one at rest, where this car's nose will be when it gets
+          // there: on its path, or as far off that (along the line) as it is now less what it can still close of that)
+          let inLine = add < wPair + 0.2;
+          if (still && !formation) {
+            const off = noseOff - (myD - line.offsetAt(o.s)), left = Math.abs(off) - sideways(Math.max(0, ds - lPair));
+            inLine = Math.abs(o.d - myD - (left > 0 ? Math.sign(off) * left : 0)) < wPair + 0.2;
+          }
+          const inPath = Math.abs(o.d - myD) < wPath || Math.abs(oPred - myD) < wPath || inLine;
           if (!inPath) continue;
+          // (going round one at rest, clear of it but by less than this car likes at this speed: past it no faster than
+          // that room allows)
+          const clear = Math.abs(o.d - myD) - wPair - 0.3;
+          if (passing && still && !inLine && clear > 0 && !formation) { if (vl + clear / kM < followCap) followCap = vl + clear / kM; continue; }
           if (ds < leadGap) { lead = o; leadGap = ds; }
           if (formation) continue;
           // Follow closely, trusting the car ahead to brake at a normal braking point: what limits this car is what
@@ -269,7 +315,8 @@ class AIDriver {
           const standoff = (0.8 + 3 * this.caution) * clamp(av / 15, 0.3, 1) + av * (attackingIt ? 0.08 : this.tGap);
           // a stopped car gets a proper margin, and one rolling backwards toward this car eats into the gap
           const back = o.forwardSpeed < -0.3 ? -o.forwardSpeed : 0;
-          const gap = ds - lPair - standoff - (vP < 3 ? 2.5 : 0) - back * 1.5;
+          // (behind one at rest, the room to steer out from a standstill and go round it)
+          const gap = ds - lPair - standoff - (vP < 3 ? 2.5 + 4 * saturate(1.5 - vP) : 0) - back * 1.5;
           const tauP = 0.06;                                  // pedal travel
           // this car's braking as it will be once both have slowed (less downforce lower down), not as it is now
           const aF = Math.min(aMe, line.brakeDecel(av * 0.65, s, 0.92 * this.brakeK) * longK);
@@ -294,13 +341,14 @@ class AIDriver {
             cap = D > 0 ? -aR * tauP + Math.sqrt(aR * aR * tauP * tauP + vF * vF + 2 * aR * D) : vF * 0.9;
           }
           // steering round a stopped car: keep creeping so the wheels can take this car out of line (stoppable in the room left)
-          if (this.passSide !== 0 && vl < 2 && back === 0 && ds - lPair > 3 && Math.abs(o.d - myD) > wPair + 0.3) cap = Math.max(cap, Math.min(4, Math.sqrt(4 * (ds - lPair - 2.5))));
+          if (this.passSide !== 0 && vl < 2 && back === 0 && ds - lPair > 1.5 && Math.abs(o.d - myD) > wPair + 0.3) cap = Math.max(cap, Math.min(4, Math.sqrt(4 * (ds - lPair - 1.2))));
           if (cap < followCap) followCap = cap;
           // unexpected: braking or crawling where this car would not (no braking point of its own here) -> go round it
           // (hard braking where this car has no braking point of its own for a good second and a half)
           // (crawling is judged against the speed where IT is: a car on the brakes for the chicane this car is about to
           // brake for too is not crawling, however fast this car is still going on the straight)
           const vThere = Math.min(vHere, line.speedAt(o.s, this.profile) * pace);
+          if (still && ds < restGap) { restAhead = o; restGap = ds; }
           if (o === lead) {
             crawl = vP < vThere * 0.6;
             unexpected = crawl || (bP > 0.45 * aMe && !brakingZone && line.speedAt(s + clamp(av * 1.6, 25, 220), this.profile) > av - 2);
@@ -324,8 +372,9 @@ class AIDriver {
         const sq = s + reach * q / 3;
         // (the car alongside follows the racing line's shape: where the line sweeps across toward this car's side of the road,
         // so does it - into a chicane, say - and the room there is what is left between it and the edge)
-        const sh = line.offsetAt(sq) - line.offsetAt(s);
-        const hi = Math.min(laneMax + sh, line.maxAt(sq) + 0.3), lo = Math.max(laneMin + sh, line.minAt(sq) - 0.3);
+        // (one at rest stays where it is)
+        const sh = line.offsetAt(sq) - line.offsetAt(s), shL = sideL && sideL.speed < REST ? 0 : sh, shR = sideR && sideR.speed < REST ? 0 : sh;
+        const hi = Math.min(laneMax + shL, line.maxAt(sq) + 0.3), lo = Math.max(laneMin + shR, line.minAt(sq) - 0.3);
         if (hi < lo) {
           const o = laneMin - (line.minAt(sq) - 0.3) > (line.maxAt(sq) + 0.3) - laneMax ? sideR : sideL;   // the car doing the squeezing
           const ods = o ? tr.deltaS(s, o.s) : 0;
@@ -346,7 +395,7 @@ class AIDriver {
     if (!formation) {
       if (this.passCool > 0) this.passCool -= dt;
       const T = this.traits;
-      let want = 0, rate = 1.6;
+      let want = 0, rate = 1.6, whole = false;
       // room beside car o on side `side` (+1 left) over the next stretch: >= 0 means this car fits with the side gap
       // (follow: assume it keeps following the racing line's shape, for a car that is not racing this one)
       const roomBeside = (o, side, n, follow = false) => {
@@ -356,6 +405,17 @@ class AIDriver {
           const sq = o.s + q * clamp(av * 0.6, 10, 40);
           const od = follow ? o.d + line.offsetAt(sq) - line.offsetAt(o.s) : o.d;
           const vv = side > 0 ? line.maxAt(sq) - (od + keepO) : (od - keepO) - line.minAt(sq);
+          if (vv < r) r = vv;
+        }
+        return r;
+      };
+      // the same beside a car at rest, over the whole stretch this car is beside it (a road that narrows just past it
+      // shuts the gap as surely as one narrow at it)
+      const roomPast = (o, side) => {
+        const keepO = keepFor(o), lO = p.halfExtents[2] + o.p.halfExtents[2];
+        let r = 1e9;
+        for (let q = -2; q <= 2; q++) {
+          const sq = o.s + q * 0.5 * lO, vv = side > 0 ? line.maxAt(sq) - (o.d + keepO) : (o.d - keepO) - line.minAt(sq);
           if (vv < r) r = vv;
         }
         return r;
@@ -383,6 +443,8 @@ class AIDriver {
         if (cornerNow || brakingZone) this.edge += (clamp(vHere - lead.forwardSpeed, -6, 12) - this.edge) * Math.min(1, dt / 2.5);
       } else if (this.edge > 0) this.edge -= dt * 0.2;
 
+      // (the distance this car pulls out at for a car at rest on its path, bumper to bumper)
+      const restLook = 4 + av * 0.3 + Math.max(av, vHere) * 2.2, restNear = restAhead !== null && restGap - p.halfExtents[2] - restAhead.p.halfExtents[2] < restLook;
       this.stalkOf = -1;
       if (racing && lead && this.passSide === 0) {
         const gapB = leadGap - lLead, lv = lead.forwardSpeed, leadClose = av - lv;
@@ -394,12 +456,44 @@ class AIDriver {
         // (judged on the closing speed this car would have at its own pace, not the one left after braking for it: braking
         // to hold the gap would otherwise never let it get close enough to go round)
         const pClose = Math.max(leadClose, vHere - lv);
-        if (unexpected && !early && vCap < av - 0.5 && gapB < 4 + av * (crawl ? 0.3 : 0.1) + Math.max(0, pClose) * (crawl ? 2.2 : 1.2)) {
-          const sL = roomBeside(lead, 1, 2, !crawl), sR = roomBeside(lead, -1, 2, !crawl);
-          let side = 0;
-          if (sideFree(1) && sL > -0.4 && (sL >= sR || !sideFree(-1))) side = 1;
-          else if (sideFree(-1) && sR > -0.4) side = -1;
-          if (side !== 0) startPass(lead, side, true);
+        // (where across the road this car goes past o on a side, or null with that side shut: there must be room for it
+        // beside o there, and beside any other car at rest in that gap, which it then goes past as well; a car alongside
+        // this one on that side shuts it, unless the car to go round is at rest and the gap between the two takes this
+        // car)
+        const open = (o, side, room) => {
+          if (!sideFree(side) && (o.speed >= REST || (side > 0 ? laneMax - (o.d + keepFor(o)) : o.d - keepFor(o) - laneMin) <= -0.4)) return null;
+          if (room <= -0.4) return null;
+          let gapD = o.d + side * keepFor(o);
+          for (const c of cars) {
+            if (c === car || c === o || c.ghost > 0 || c.speed >= REST) continue;
+            const cs = tr.deltaS(s, c.s);
+            if (!(cs > -Lc && cs < Lc + restLook && Math.abs(c.d - gapD) < keepFor(c))) continue;
+            if (roomPast(c, side) <= -0.4) return null;
+            gapD = c.d + side * keepFor(c);
+          }
+          return gapD;
+        };
+        // (of two open sides the one with more room. Round a car at rest with room to spare on both: the one this car's
+        // path already runs past it on, if there is one; and the only one its nose can still get across to, if just one)
+        const goRound = (o, follow) => {
+          const rest = o.speed < REST;
+          const sL = rest ? roomPast(o, 1) : roomBeside(o, 1, 2, follow), sR = rest ? roomPast(o, -1) : roomBeside(o, -1, 2, follow);
+          const gL = open(o, 1, sL), gR = open(o, -1, sR);
+          let side = gL === null ? (gR === null ? 0 : -1) : gR === null ? 1 : sL >= sR ? 1 : -1;
+          if (rest && gL !== null && gR !== null) {
+            const mine = this._targetD(o.s) - o.d;
+            if (Math.min(sL, sR) > 0.5 && Math.abs(mine) > 0.5) side = mine > 0 ? 1 : -1;
+            const at = noseOff + line.offsetAt(o.s), can = sideways(Math.max(0, tr.deltaS(s, o.s) - p.halfExtents[2] - o.p.halfExtents[2]));
+            const canL = Math.abs(at - gL) <= can, canR = Math.abs(at - gR) <= can;
+            if (canL !== canR) side = canL ? 1 : -1;
+          }
+          if (side !== 0) startPass(o, side, true);
+        };
+        // (a car at rest on this car's path: pulled out for at that distance whether or not this car is braking for it yet,
+        // or is itself at rest behind it, and whether or not there is another car between the two)
+        if (restNear) goRound(restAhead, false);
+        else if (unexpected && !early && vCap < av - 0.5 && gapB < 4 + av * (crawl ? 0.3 : 0.1) + Math.max(0, pClose) * (crawl ? 2.2 : 1.2)) {
+          goRound(lead, !crawl);
         } else if (this.passCool <= 0 && (this.caution < 0.6 || slow || early)) {
           // attack when quicker (closing, or simply faster through the corners): first close right up in its
           // tow, then pull out a few metres behind it, or alongside it on the brakes
@@ -448,7 +542,11 @@ class AIDriver {
         const ods = o ? tr.deltaS(s, o.s) : 1e9;
         const lO = o ? p.halfExtents[2] + o.p.halfExtents[2] : Lc, keepO = o ? keepFor(o) : W + sideGap;
         this.passT += dt;
-        if (!o || o.ghost > 0 || ods > lO + 10 + av * 0.3) endPass(0.5);                          // it got away
+        // (going round a car at rest: it has not got away while it is within the distance this car pulled out for it at)
+        const round = this.evading && o && o.speed < REST;
+        if (!o || o.ghost > 0 || ods > lO + 10 + (round ? restLook : av * 0.3)) endPass(0.5);   // it got away
+        // (one at rest coming up on this car's path: going round that comes first, and the nearest one first)
+        else if (restNear && restAhead !== o && (restGap < ods || !round)) endPass(0);
         else if (ods < -(lO + 2.5)) endPass(0.3);                                  // done: past it
         else {
           const overlap = ods < lO * 0.55;            // this car's front axle up to its mirrors or better
@@ -460,13 +558,16 @@ class AIDriver {
             if (!this.evading && !this.committed && Math.abs(kIn) > 0.005) this.committed = true;
             if (this.committed && ods > lO * 0.95) endPass(1);              // lost the overlap: tuck in
             else if (!this.committed && !this.evading && ods > lO * 0.6 && roomBeside(o, this.passSide, 1) < -0.4) endPass(1);   // door closed
-            else if (this.evading && !unexpected && this.passT > 2.5 && ods > lO) endPass(0.5);   // gone round it
+            else if (this.evading && !unexpected && !round && this.passT > 2.5 && ods > lO) endPass(0.5);   // gone round it
+            else if (round && ods > lO * 0.6 && roomPast(o, this.passSide) < -0.6) endPass(0.3);   // no way round it on this side
             else if (this.passT > 14) endPass(2);                                    // taking too long
             else {
               let wd = o.d + this.passSide * (keepO + 0.04 * Math.max(0, av - o.forwardSpeed));
               // (beside it, or on this car's own line if that already leaves the room: a car drifting away from it across the
-              // road is not followed across it)
-              if (!this.evading) wd = this.passSide > 0 ? Math.max(wd, lineD) : Math.min(wd, lineD);
+              // road is not followed across it, and one at rest is given no wider a berth than the line gives it. Round one
+              // at rest up the road, that is where it is, and the line there may be on the other side of the road)
+              const lineO = round && ods > 0 ? line.offsetAt(o.s) : lineD;
+              if (!this.evading || round) wd = this.passSide > 0 ? Math.max(wd, lineO) : Math.min(wd, lineO);
               // going round a stopped or crawling car: past any other one sitting in that gap too
               if (this.evading) for (const c of cars) {
                 if (c === car || c === o || c.ghost > 0 || c.forwardSpeed > 0.6 * vHere) continue;
@@ -474,6 +575,9 @@ class AIDriver {
                 if (cs > -Lc && cs < 40 + av && Math.abs(c.d - wd) < keepC) wd = c.d + this.passSide * keepC;
               }
               want = clamp(wd, dLo, dHi) - lineD;
+              // (round a car at rest up the road: the offset that takes this car past it there, kept whole until then)
+              if (round && ods > 0) want = clamp(wd, line.minAt(o.s), line.maxAt(o.s)) - lineO;
+              whole = round;
               rate = this.evading ? 5 : 3 + 0.02 * av;
               fight = !this.evading;
               // out-brake on the inside: brake a little later than usual with this driver's confidence
@@ -540,7 +644,10 @@ class AIDriver {
       if (this._settle > 0) { this._settle -= dt; if (this.passSide === 0 && (brakingZone || cornerNow) && rate > 0.8) rate = 0.8; }
       if (chaser && brakingZone && this.brkOut > 0.15 && this.passSide === 0) rate = 0.15;
       this.offset += clamp(want - this.offset, -rate * dt, rate * dt);
-      this.offset = this._targetD(s) - lineD;
+      // (what the road and the cars alongside leave of it here; going round a car at rest up the road, the offset is
+      // what it takes there, and stays whole)
+      this._round = whole;
+      if (!whole) this.offset = this._targetD(s) - lineD;
     }
 
     // ---------------------------------------------------------------- speed target
@@ -704,7 +811,9 @@ class AIDriver {
     const along = fx * fr.tx + fz * fr.tz;
     if (along < -0.25 && av > 1.5) this.wrongT += dt; else this.wrongT = Math.max(0, this.wrongT - dt * 2);
     if (av < 1.2 && vt > 4) this.stuckT += dt; else this.stuckT = Math.max(0, this.stuckT - dt * 2);
-    if (this.wrongT > 1.6 || this.stuckT > 2.6 || car.up[1] < 0.35) this.wantsRespawn = true;
+    // at rest behind a car that is not moving, with no way round it: put back after a wait (and driven through it then)
+    if (racing && traffic && av < 1.2 && lead && lead.speed < 1.2) this.waitT += dt; else this.waitT = Math.max(0, this.waitT - dt * 2);
+    if (this.wrongT > 1.6 || this.stuckT > 2.6 || this.waitT > 6 || car.up[1] < 0.35) this.wantsRespawn = true;
   }
 
   // Occasional small mistakes, more likely under pressure and for less consistent drivers. Each is bounded (a

@@ -31,24 +31,39 @@ Online (`server/`, `src/net/`, `online.js`, `race.js`), detail in `docs/MULTIPLA
 - WebSocket messages are capped at 64 frames. The reason a race was stopped stays readable. A mistyped address gets
   a message. Names keep their combining marks.
 
-## Unfinished work, saved on branches (not reviewed, not tested as a whole)
+## Fixed since, on main (2026-12-17)
 
-- `claude/racer-open-fixes-wip-sim`: rivals and stopped cars. Edits in `ai.js` and `race.js`, and
-  `test/rivals.test.mjs`.
+Rivals and a car at rest (`ai.js`, `race.js`), checked by `test/stopped.test.mjs`. This is the rivals work that was
+saved on a branch; it was finished and landed on main in "Rivals get past a car at rest: off the road, on the
+racing line and on the grid".
+- A car at rest off the road is driven past at speed: its predicted place is no longer pulled onto the road edge,
+  and one well clear of the white line is given only the room the road gives.
+- A car at rest on the road is gone round. The pull-out starts at a distance that grows with speed and holds until
+  the car is past, on the side with room all along the car, and a rival that had to stop behind it can steer out
+  from a standstill. At a road blocked from side to side a rival waits 6 s, then is put back on the road and
+  drives through as a ghost.
+- At a standing start, a car still on its slot 0.8 s after the green no longer holds up its lane: the cars behind
+  leave the launch and go round it. A car that is put back stays a ghost until it is clear of the other cars.
+
+## Unfinished work, saved on a branch (not reviewed, not tested as a whole)
+
 - `claude/racer-open-fixes-wip-track`: bridge decks, run-off steps, barrier contact. Edits in `surveyedroad.js`,
   `track.js`, `trackside.js`, `vehicle.js` and `race.js`.
 
-Treat both as notes toward a fix, not as fixes.
+Treat it as notes toward a fix, not as a fix.
 
 ## Still open, reproduced on 46034f5
 
-Rivals:
-- `ai.js:245`: `oPred` is clamped onto the road edge, so rivals stop on the road for a stationary car that is off
-  the road (run-off, pit side, a Le Mans start slot). Dropping the clamp cleared the reviewer's 16 test stations.
-- `ai.js:442` (with 288, 388, 654, 697): rivals cannot get round a stationary car on the racing line. The evade is
-  cancelled in the same update by the "it got away" test and nothing restarts a car stopped 3 m behind.
-- `race.js:869` (`_startDriver`): at a standing start rivals creep to 0.3 m behind a human who does not launch and
-  stay there.
+Rivals and a car at rest, found on 2026-12-17 and left (headless sweeps of a car left on and off the road on
+Arvenne, Spa, Sarthe and the Nordschleife; each was as bad or worse before the fix above):
+- Spa, La Source exit (334 to 414 m): a car at rest there can still be touched. Rivals cut that apex 1.5 to 2.5 m
+  inside their path and run wide at the exit.
+- A car at rest just off the road at a fast corner exit slows rivals to 0.5 to 0.8 of their speed with it absent
+  (Spa 2488 m, 3376 m; Arvenne 341 m, 4671 m). They run up to 2 m wide of their line there.
+- On a road under about 5.5 m (Nordschleife 329 m), a rival that the pack keeps behind a car at rest until it is
+  nearly stopped can end up too close to steer round it, and waits for the 6 s put-back.
+- The formation pedal law still creeps on 0.28 throttle when told to stand. A standing start no longer reaches
+  it; the wait for a Le Mans start slot was not checked.
 
 Circuit geometry and contact (stations in metres):
 - Trenches inside the barriers where the track crosses over a road. Nordschleife L153-190 / R158-198, 1894-1941,

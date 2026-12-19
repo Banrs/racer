@@ -4,11 +4,13 @@ import { m4, v3, frustumPlanes, clamp, saturate, DEG } from '../core/math.js';
 import { GBUFFER_FORMATS, DEPTH_FORMAT, HDR_FORMAT, VIEW_FLOATS, V, frameBindGroup, halton, RAIN_TOP, RAIN_RANGE } from './common.js';
 import { Atmosphere } from './atmosphere.js';
 import { Shadows, CASCADES } from './shadows.js';
-import { createLighting, MAX_CAR_OCC } from './lighting.js';
+import { createLighting } from './lighting.js';
+import { MAX_CAR_OCC, occluderData, indexOccluders, indexLampShadows } from './carProfile.js';
 import { Post } from './post.js';
 import { jitterPhaseCount, jitterOffset } from './fsr3.js';
 import { FarField } from './farfield.js';
 import { Lights } from './lights.js';
+import { Headlights } from './headlights.js';
 import { SSAO } from './ssao.js';
 import { Clouds } from './clouds.js';
 import { Volumetrics } from './volumetrics.js';
@@ -136,6 +138,7 @@ class Renderer {
     this.drawables = [];
     this.debugMode = 0;
     this.wetness = 0;           // water on the track: 0 dry, about 0.55 damp with a dry line, 0.85 wet through
+    this.rainRate = 0;          // mm/h, including storms above the visual streak-density ceiling
     this.rain = 0;              // rain falling now, 0..1 (drops ring the standing water; the streaks are drawn by rain.js)
     this.flash = [0, 0];        // lightning (lightning.js): illuminance the lit cloud deck puts on the ground (lux), its bearing
     this.exposure = 1 / 9000;
@@ -170,8 +173,8 @@ class Renderer {
     this.ssr = new SSR();
     this.gi = new GI();
     this.ddgi = new DDGI();
-    this.carUbo = uniformBuffer('car-occluders', (4 + MAX_CAR_OCC * 16) * 4);
-    this.carData = new Float32Array(4 + MAX_CAR_OCC * 16);
+    this.carData = occluderData();
+    this.carUbo = uniformBuffer('car-occluders', this.carData.byteLength);
     // wheel tracks: the map every ground shader reads through the frame bind group
     this.tracks = new WheelTracks();
     textures.tracksView = this.tracks.view; textures.waterView = this.tracks.waterView;
@@ -193,6 +196,7 @@ class Renderer {
     this.atmo = new Atmosphere();
     this.shadows = new Shadows(View, 2048);
     for (const sv of this.shadows.views) sv.group = frameBindGroup(sv.ubo, textures);
+    this.lights.projectors = new Headlights(View, textures);
     this.post = new Post();
     // volumetric clouds (+ panorama for the probe) and froxel light. Every pipeline compiles at once (the browser
     // compiles them side by side); the clouds bind to the atmosphere's textures once it is ready.
@@ -201,8 +205,8 @@ class Renderer {
     // the rear-view mirrors and rear-view camera screen of the followed car, with views of their own (mirrors.js)
     this.mirrors = new Mirrors(View);
     const atmoP = this.atmo.init();
-    const [, lighting] = await Promise.all([atmoP, createLighting(), this.tracks.init(), this.post.init(), this.ssao.init(), this.ssr.init(), this.gi.init(), this.ddgi.init(),
-      this.clouds.init(this.atmo, textures.noise, atmoP), this.vol.init(), this.mirrors.init(textures), this.shadows.init()]);
+    const [, lighting] = await Promise.all([atmoP, createLighting(), this.tracks.init(), this.post.init(this.lights), this.ssao.init(), this.ssr.init(), this.gi.init(), this.ddgi.init(),
+      this.clouds.init(this.atmo, textures.noise, atmoP), this.vol.init(), this.mirrors.init(textures), this.shadows.init(), this.lights.projectors.init()]);
     this.lighting = lighting;
     this.atmo.setCloudDome(this.clouds.domeView);
     this.atmo.onSky = (enc) => this.clouds.encodeDome(enc);
@@ -360,6 +364,7 @@ class Renderer {
 
   _refreshFrameGroups() {
     this.main.group = frameBindGroup(this.main.ubo, this.textures);
+    this.lights.projectors.setTextures(this.textures);
     for (const sv of this.shadows.views) sv.group = frameBindGroup(sv.ubo, this.textures);
     for (const mv of this.mirrors.views) mv.group = frameBindGroup(mv.ubo, this.textures);
     this.mirrors.union.group = frameBindGroup(this.mirrors.union.ubo, this.textures);
@@ -412,6 +417,7 @@ class Renderer {
       shadows: this.shadows, atmosphere: this.atmo, farfield: this.farfield, lights: this.lights, terrain: this.terrain, noise: this.textures.noise, ao: this.ssao.view,
       clouds: this.clouds, vol: this.vol, ssr: this.ssr.view, carUbo: this.carUbo, gi: this.gi.view, giSpec: this.gi.specView,
     };
+    this.lights.projectors.bind(base);
     this.lightGroup = this.lighting.bind(base);
     if (this.clouds.traced && this.clouds.outViews) {
       const c1 = { ubo: this.clouds.ubo, outView: this.clouds.outViews[1], outDView: this.clouds.outDViews[1], domeView: this.clouds.domeView, shadowView: this.clouds.shadowView };
@@ -459,29 +465,61 @@ class Renderer {
   _carOccluders() {
     const C = this._cars();
     const out = this.carData;
+    out.fill(0, 0, 12);
     let n = 0;
     if (C) {
       const P = this.main.pos, b = C.body, IF = b.length / C.count;
+      // Wheel displays are defined by their centre and two half-edges in
+      // the body frame. The panel turns about its own normal with the wheel.
+      const seat = C.interior;
+      const screen = seat >= 0 && seat < C.visible && C.models[C.modelIndex[seat]].anchors?.wheelDisplay;
+      if (screen) {
+        const { centre: p, right: x, up: y } = screen;
+        const nx = x[1] * y[2] - x[2] * y[1], ny = x[2] * y[0] - x[0] * y[2], nz = x[0] * y[1] - x[1] * y[0];
+        const area = Math.hypot(nx, ny, nz);
+        const o = seat * IF;
+        if (area > 1e-6) {
+          for (let j = 0; j < 3; ++j) {
+            const r = o + 4 * j;
+            out[4 + j] = b[r] * p[0] + b[r + 1] * p[1] + b[r + 2] * p[2] + b[r + 3];
+            out[8 + j] = (b[r] * nx + b[r + 1] * ny + b[r + 2] * nz) / area;
+          }
+          out[7] = 4 * area;
+          out[11] = b[o + 37] / Math.max(b[o + 29], 0.1); // rpm / shift point
+        }
+      }
       for (let i = 0; i < C.visible && n < MAX_CAR_OCC; i++) {
         const o = i * IF, x = b[o + 3], y = b[o + 7], z = b[o + 11];
         if ((x - P[0]) ** 2 + (y - P[1]) ** 2 + (z - P[2]) ** 2 > 420 * 420) continue;      // (far enough for the cars' sun shadows down a straight)
         const D = C.models[C.modelIndex[i]].dims;
-        const k = 4 + n * 16;
+        const k = 12 + n * 16;
         out[k] = x; out[k + 1] = y; out[k + 2] = z; out[k + 3] = D.width / 2;
         out[k + 4] = b[o]; out[k + 5] = b[o + 4]; out[k + 6] = b[o + 8]; out[k + 7] = D.height;
         out[k + 8] = b[o + 1]; out[k + 9] = b[o + 5]; out[k + 10] = b[o + 9]; out[k + 11] = D.length / 2;
-        out[k + 12] = b[o + 2]; out[k + 13] = b[o + 6]; out[k + 14] = b[o + 10]; out[k + 15] = 0;
+        out[k + 12] = b[o + 2]; out[k + 13] = b[o + 6]; out[k + 14] = b[o + 10];
         n++;
       }
     }
     out[0] = n;
-    gpu.device.queue.writeBuffer(this.carUbo, 0, out, 0, 4 + Math.max(n, 1) * 16);
+    indexOccluders(out, this.main.pos, this.sunDir);
+    const words = indexLampShadows(out, this.lights?.data);
+    this.lights?.indexShadows(out);
+    gpu.device.queue.writeBuffer(this.carUbo, 0, out, 0, words);
   }
 
   // camWorld: camera-to-world matrix. Renders one frame to the canvas.
   render(camWorld, dt) {
     const d = gpu.device, view = this.main;
     this.frame++; this.time += dt;
+    // A discontinuous clock change can leave sunlit probes behind the
+    // car well into night. Test solar elevation independently of the
+    // active directional light, which can also be the moon. A normal
+    // sunset keeps the rolling probe updates.
+    if (this._previousSunSin !== undefined && Math.abs(this.sunSin - this._previousSunSin) > 0.05) {
+      this.ddgiReset = true;
+      this.resetHistory = true;
+    }
+    this._previousSunSin = this.sunSin;
     m4.perspective(this._proj, this.fovY, this.width / this.height, this.near);
     let jx = 0, jy = 0;
     // a new anti-aliasing mode starts from no history. Post's targets are reallocated for it here, before anything
@@ -533,7 +571,7 @@ class Renderer {
     this.atmo.probeCam = view.pos;
     this.atmo.update(enc, this.sunDir, view.pos[1], this.resetHistory);
     if (this.lights.version !== this.lightsVersion || this.vol.version !== this.volVersion || this.clouds.version !== this.cloudsVersion) this._bindLighting();
-    this.lights.upload();
+    this.lights.upload(view.pos);
     const sunC = this.atmo.sunColor;
     // is the sun clear of the mountains around the camera? (far terrain only; the cascades resolve the rest)
     const P = view.pos, S = this.sunDir, ff = this.farfield;
@@ -548,10 +586,19 @@ class Renderer {
     // incident-light exposure estimate; the post chain meters the image and stays within a band around this
     const eSun = (0.2126 * sunC[0] + 0.7152 * sunC[1] + 0.0722 * sunC[2]) * Math.max(this.sunDir[1], 0.0) * this.camLit * (1 - 0.75 * over);
     const sy = this.sunSin;
-    const eSky = 900 * saturate((sy + 0.12) / 0.2) ** 2 + 0.4;
+    const eSky = 900 * saturate((sy + 0.12) / 0.2) ** 2 + 2.0;
     // under the floodlights, the light they put around the camera (a venue lit for television is far brighter than
     // the twilight sky; without it the band around this estimate held the meter at a moonlit exposure)
-    const eLamp = this.lights.level > 0 ? this.lights.illuminanceAt(P) * this.lights.level : 0;
+    let eLamp = this.lights.level > 0 ? this.lights.illuminanceAt(P) * this.lights.level : 0;
+    // A night driver meters the strip of road in front of the car. With no track lights, using
+    // only the light at the eye would set the iris for moonlight and clip the entire beam.
+    // Estimate grazing incidence on a level road 20 m ahead, fading to ambient for remote views.
+    const lamps = this.lights.data;
+    for (let i = 0; i < this.lights.projectorCount; i++) {
+      const k = 8 + 16 * i;
+      const d2 = (P[0] - lamps[k]) ** 2 + (P[1] - lamps[k + 1]) ** 2 + (P[2] - lamps[k + 2]) ** 2;
+      eLamp += lamps[k + 5] * (0.5 / 20) / (20 * 20 + d2);
+    }
     this.exposure = this.exposureBias * 0.55 / (eSun * 0.55 + eSky + 60 * Math.max(sy, 0) + eLamp * 0.4);
     // a high sun: the meter asks for more than the band around this estimate allowed, which left the road and the
     // verges a stop too dark under a bright sky. A quarter of a stop more by day, none toward dusk.
@@ -564,6 +611,7 @@ class Renderer {
     // that under a closed overcast, and down to 350 once the sun is low; none when switched off (static.js).
     const dk = saturate((0.11 - sy) / 0.095), dusk = dk * dk * (3 - 2 * dk);
     vd[V.venue] = this.boardLights ? (2500 - 2150 * dusk) * (1 - 0.5 * over * (1 - dusk)) : 0;
+    vd[V.venue + 1] = this.rainRate;
     this.wind[3] = this.time * 0.21;
     vd.set(this.wind, V.wind);
     vd[V.outSize] = this.outW; vd[V.outSize + 1] = this.outH; vd[V.outSize + 2] = 1 / this.outW; vd[V.outSize + 3] = 1 / this.outH;
@@ -583,7 +631,7 @@ class Renderer {
     // values (1e-3 of white) stay above half precision's normal range (6.1e-5).
     {
       const eu = this.post._expoU, eM = this.post.meteredE > 0 ? this.post.meteredE : this.exposure;
-      const pre = clamp(eM, this.exposure * (eu[12] || 0.03), this.exposure * (eu[13] || 5)) / 8;
+      const pre = clamp(eM, this.exposure * (eu[2] || 0.03), this.exposure * (eu[3] || 7.8)) / 8;
       const prev = this.preExp > 0 ? this.preExp : pre;
       this.preExp = pre; this.post.preExp = pre;
       vd[V.preExp] = pre; vd[V.preExp + 1] = prev; vd[V.preExp + 2] = pre / prev; vd[V.preExp + 3] = 1 / prev;
@@ -635,6 +683,13 @@ class Renderer {
       }
     }
     this._sunWasUp = sunUp;
+    this.lights.projectors.render(enc, this.lights, this.drawables);
+    this.onBeforeSurface?.(enc, this);
+    // Fog and spray depend on the current emitters and lamp depths, not
+    // camera depth. Give their compute passes the whole G-buffer interval
+    // to finish before reflections read the new medium.
+    if (this.onBeforeVolume) this.onBeforeVolume(enc, this);
+    this.vol.run(enc, view);
     {
       const pass = enc.beginRenderPass({
         label: 'gbuffer',
@@ -645,6 +700,9 @@ class Renderer {
       for (const dr of this.drawables) dr.draw(pass, 'gbuffer', 0, view);
       pass.end();
     }
+    this.farDepth = null;
+    for (const dr of this.drawables) if (dr.finishDepth) this.farDepth = dr.finishDepth(this, enc);
+    this.lights.projectors.bounce(enc, this.lights);
     if (this.onGlassPrepass) this.onGlassPrepass(enc, this, view);
     // The followed car's mirrors and rear-view screen that are on screen: each a view of the scene of its own, through
     // the same G-buffer, lighting and sky (mirrors.js). In a command buffer of its own: the drawables that cull once a
@@ -655,27 +713,26 @@ class Renderer {
       this.mirrors.render(enc, this);
     }
     this.ssao.run(enc, this.resetHistory);
-    // Flush DDGI probes when the sun jumps more than ~1 degree in a single frame.
+    // Invalidate old probe data before either reflection or diffuse
+    // lookup. Smaller jumps refresh each row as its turn comes around.
+    if (this.ddgiReset) { this.ddgi.reset(enc); this.ddgiReset = false; }
     const S0 = this._ddgiSun;
     if (this._hasDdgiSun && S0[0] * this.sunDir[0] + S0[1] * this.sunDir[1] + S0[2] * this.sunDir[2] < 0.99985) this.ddgi.replaceAll();
     S0[0] = this.sunDir[0]; S0[1] = this.sunDir[1]; S0[2] = this.sunDir[2]; this._hasDdgiSun = true;
     const latest = 1 - this.post.flip;
-    this.ssr.run(enc, latest, this.resetHistory, cut);
+    this.clouds.run(enc);
+    this.ssr.run(enc, latest, this.resetHistory, cut, view.pos);
     const traced = this.rtgi && this.gi.raw && this.ssr.runGI(enc, latest, this.gi.raw);
     // Low, Medium and High: this frame's band of probes, then the probe light at every pixel (gi.run)
-    if (this.ddgiReset) { this.ddgi.reset(enc); this.ddgiReset = false; }
     this.ddgi.update(enc, view.pos);
     this.gi.run(enc, this.resetHistory, traced, latest);
-    this.clouds.run(enc);
-    // (the particles splat their spray, smoke and dust into the grid the volumetric light lights: particles.js volume)
-    if (this.onBeforeVolume) this.onBeforeVolume(enc, this);
-    this.vol.run(enc);
     // (the lighting pass also starts FSR's masks: the composition share of moving reflections, lighting.js)
     drawFullscreen(enc, this.lighting.pipeline, [this.litView, this.masksView], [this.lightGroup.lit], 'lighting', [0, 0, 0, 1]);
     // sky, lake, aerial perspective, cloud and froxel light over the lit surfaces
     drawFullscreen(enc, this.lighting.atmoPipeline, [this.hdrView], [this.atmoGroups[this.clouds.parity]], 'atmosphere', [0, 0, 0, 1]);
     if (this.onBeforeTransparent) this.onBeforeTransparent(enc, this, view);
-    if ((this.onTransparent && (this.onTransparent.hasWork?.() ?? true)) || this.mirrors.count) {
+    const transparent = this.onTransparent && (this.onTransparent.hasWork?.() ?? true);
+    if (transparent || this.mirrors.count) {
       // Glazing, rain and particles blend over the lit scene using read-only scene depth.
       const pass = enc.beginRenderPass({
         // particles also blend their own motion into the velocity target, so TAA and motion blur follow them, and
@@ -685,12 +742,12 @@ class Renderer {
       });
       // (the mirrors first: the cabin's glazing lies between the eye and them)
       this.mirrors.composite(pass, this);
-      if (this.onTransparent && (this.onTransparent.hasWork?.() ?? true)) this.onTransparent(pass, this);
+      if (transparent) this.onTransparent(pass, this);
       pass.end();
     }
-    this.post.update(this.exposure, this.sunSin, dt, this.resetHistory);
-    if (this.post.aa === 'fsr') this.post.fsr.update(this.near, this.fsrPhases, this.resetHistory);
-    this.post.run(enc, gpu.context.getCurrentTexture().createView(), this.exposure, this.resetHistory);
+    this.post.update(this.sunSin, dt, this._cars()?.interior >= 0);
+    if (this.post.aa === 'fsr') this.post.fsr.update(this.near, this.fsrPhases, this.resetHistory, jx, jy);
+    this.post.run(enc, gpu.context.getCurrentTexture().createView(), this.resetHistory);
     d.queue.submit([enc.finish()]);
     this.post.collect();
     if (this.profiler && this.profile) this.profiler.collect();

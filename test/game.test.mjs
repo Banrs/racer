@@ -6,6 +6,7 @@ import { circuitById } from '../src/world/circuits/index.js';
 import { prepareCircuit } from '../src/world/track/surveyedroad.js';
 import { getTrack } from '../src/world/track/track.js';
 import { readFileSync } from 'node:fs';
+import { Particles, rearLampScale, spraySizeScale } from '../src/render/particles.js';
 import { encodeJSON } from '../src/net/protocol.js';
 
 globalThis.window ??= { innerHeight: 900 };          // (snapshot() reads the window's height)
@@ -287,4 +288,116 @@ test('online: an end while the circuit builds clears the status and starts nothi
     assert.equal(c.calls.toTitle, 0);
     assert.equal(c.views.at(-1).status, '');
   } finally { c.restore(); }
+});
+
+test('The two projectors follow the rendered car and its Auto, On and Off switch', () => {
+  const lampCar = { ...model('redbull_rb17', 'track'), wiper: true,
+    anchors: { headlights: [[-0.9, 0.52, -2.09], [0.9, 0.52, -2.09]] } };
+  const g = new Game({ track, cars, models: [lampCar], sampler: { height: () => 0 }, input: null, setEvening: null });
+  const packed = [];
+  g.renderer = { sunSin: 0.5, time: 0, rain: 0 };
+  g.lights = { clearDynamic() { packed.length = 0; }, addDynamic(l) { packed.push(structuredClone(l)); }, dynFree() { return 32 - packed.length; } };
+  g.start({ car: lampCar.id, cars: 2, playerSlot: 1, laps: 1 });
+  const read = () => { g.update(0); return packed.filter(l => l.kind === 2).map(l => l.owner); };
+  assert.deepEqual(read(), []);
+  g.roadControls.handle({ lamps: true }, 0);
+  assert.deepEqual(read(), [1, 1]);
+  const [a, b] = packed;
+  assert.ok(Math.abs(Math.hypot(...a.pos.map((v, i) => b.pos[i] - v)) - 1.8) < 1e-5);
+  for (let i = 0; i < 3; i++) assert.ok(Math.abs(b.pos[i] - a.pos[i] - 1.8 * a.right[i]) < 1e-5);
+  g.renderer.sunSin = -0.1;
+  g.roadControls.handle({ lamps: true }, 0);
+  assert.deepEqual(read(), [-1], 'only the rival still projects light');
+  g.roadControls.handle({ lamps: true }, 0);
+  assert.deepEqual(read(), [1, 1, -1]);
+});
+
+test('each rear strip follows the brake and its own mount without duplicating the warning lamp', () => {
+  const g = game();
+  g.start({ car: 'ferrari_499p', cars: 1, playerSlot: 0, laps: 1 });
+  g.renderer = { sunSin: -0.1, time: 0, rain: 1 };
+  g.update(0);
+  const packed = [], rs = g.rs[0], warning = [0, 0.4, 2.2];
+  g.camera.world.set(rs.pos, 12);
+  g.carModels = [{ anchors: { taillights: [[-0.8, 0.5, 2], [0.8, 0.5, 2], warning], rainLight: warning } }];
+  const render = (brake, free = 8) => {
+    packed.length = 0;
+    g.race.player.brake = brake;
+    rs.lamp = 1;
+    g._rearLights({ addDynamic(l) { packed.push(structuredClone(l)); }, dynFree() { return free; } }, 1);
+    return packed.filter(l => l.tailCar === 0);
+  };
+  const [a, b] = render(0);
+  assert.equal(packed.filter(l => l.rainCar === 0).length, 1);
+  assert.equal(packed.length, 3);
+  assert.ok(Math.abs(Math.hypot(...a.pos.map((v, i) => b.pos[i] - v)) - 1.6) < 1e-5);
+  assert.ok(render(1)[0].cd > a.cd * 4);
+  assert.equal(render(1, 2).length, 0);
+});
+
+test('tyre speed changes the sizes and cross sections of wet spray at constant swept volume', () => {
+  const g = game();
+  g.start({ car: 'ferrari_499p', cars: 1, playerSlot: 0, laps: 1 });
+  g.renderer = { rain: 1, wind: [0, 0, 0] };
+  const car = g.race.player;
+  car.reset(120, 0, 55);
+  g.camera.world.set(car.pos, 12);
+  const wheel = car.wheels[0];
+  wheel.contact = true;
+  wheel.surface = 0;
+  function emit(tread, wet, quality) {
+    g.wet = wet;
+    wheel.omega = tread / wheel.radius;
+    const fx = g.fx = new Particles();
+    fx.setQuality(quality);
+    g._effects(1 / 30);
+    const out = {};
+    for (let j = 0; j < fx.ne; j++) {
+      const e = fx.em.subarray(j * 24, (j + 1) * 24);
+      const end = j + 1 === fx.ne ? fx.spawn : fx.em[(j + 1) * 24 + 7];
+      out[e[3]] = { amount: (end - e[7]) * e[19], scale: e[e[3] === 1 ? 20 : 23] };
+    }
+    return out;
+  }
+  const slow = emit(10, 1, 'low'), fast = emit(70, 1, 'ultra');
+  assert.equal(spraySizeScale(-10), spraySizeScale(10));
+  assert.equal(spraySizeScale(180), 1);
+  assert.equal(spraySizeScale(0), 1.74);
+  for (const kind of [1, 10, 11, 15]) {
+    assert.ok(slow[kind].scale > fast[kind].scale);
+    assert.equal(fast[kind].scale, 1);
+    // Ballistic records carry volume directly. Suspended records carry extinction area (3 V / D).
+    const volume = e => kind === 1 ? e.amount : e.amount * e.scale * ({ 10: 40e-6, 11: 250e-6, 15: 900e-6 })[kind] / 3;
+    assert.ok(volume(fast[kind]) > 0);
+    assert.ok(Math.abs(volume(slow[kind]) / volume(fast[kind]) - 1) < 1e-5);
+  }
+  assert.deepEqual(emit(70, 0, 'high'), {});
+});
+
+test('the spray sheet emits every wet tick with the same total area across frame rates and quality', () => {
+  const fx = new Particles(), speed = 78;
+  for (const mode of [0, 1, 2]) {
+    for (const quality of ['low', 'high', 'ultra']) {
+      fx.setQuality(quality);
+      for (const hz of [20, 30, 60, 144]) {
+        fx.ne = fx.spawn = 0;
+        let area = 0;
+        for (let i = 0; i < hz; i++) {
+          const first = fx.spawn, offset = fx.ne * 24;
+          fx.media(0, 0, 0, 0, 0, speed, [0, 0, 1], [0, 1, 0], [1, 0, 0], 0.2, 0.7, 1, [], 12,
+            mode, 1, 0.01 / hz, speed / hz);
+          assert.equal(fx.em[offset + 3], 15);
+          assert.ok(fx.spawn > first);
+          area += fx.em[offset + 19] * (fx.spawn - first);
+        }
+        assert.ok(Math.abs(area - 3 * 0.01 * 0.13 / (mode === 1 ? 900e-6 : 450e-6)) < 1e-5);
+      }
+    }
+  }
+});
+
+test('rear light spill tapers at dusk and remains visible overnight', () => {
+  assert.equal(rearLampScale(0.5), 1);
+  assert.ok(rearLampScale(0.5) > rearLampScale(0) && rearLampScale(0) > rearLampScale(-0.25));
+  assert.ok(rearLampScale(-0.25) > 0);
 });

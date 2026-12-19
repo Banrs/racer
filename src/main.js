@@ -11,11 +11,14 @@ import { Terrain } from './world/terrain/terrain.js';
 import { Road } from './world/track/roadmesh.js';
 import { Trees } from './world/vegetation/trees.js';
 import { Grass } from './world/vegetation/grass.js';
+import { SCALE_MIN, applyTier, configureScale, sceneScale, scaleMax } from './render/quality.js';
+import { PausedFrames } from './render/paused.js';
 import { Renderer } from './render/renderer.js';
 import { Cars } from './render/cars.js';
 import { People } from './render/people.js';
 import { Particles } from './render/particles.js';
 import { Rain } from './render/rain.js';
+import { pupilOf } from './render/rainPhysics.js';
 import { StaticScene } from './render/static.js';
 import { RtScene } from './render/rtscene.js';
 import { buildTrackside } from './world/trackside/trackside.js';
@@ -42,6 +45,7 @@ import { Weather } from './sim/weather.js';
 import { Lightning } from './render/lightning.js';
 
 const canvas = document.getElementById('gfx');
+const pausedFrames = new PausedFrames();
 const diag = document.getElementById('diag');
 const DEV = location.hostname === 'localhost' || location.hostname === '127.0.0.1';
 
@@ -96,18 +100,6 @@ function updateCamera() {
   m4.fromBasis(c.world, right, up, [-fwd[0], -fwd[1], -fwd[2]], c.pos);
 }
 
-// ---- quality: the scene renders to a pixel budget and is upsampled to the canvas ---------------------------------
-// Fixed qualities render to a pixel budget (never below 0.6 of the canvas except on Low or an explicit user scale);
-// Auto starts at full resolution where it fits and lets measured GPU time move the scale between 0.5 and 1. Below 1
-// the TAA pass reconstructs display resolution from the jittered frames (temporal upscaling).
-const BUDGET = { low: 1.15e6, medium: 2.1e6, high: 3.7e6, ultra: 8.3e6 };
-const LOD_BIAS = { low: 0.75, medium: 0.9, high: 1, ultra: 1.6 };
-// Supersampling cap: FSR 3.1.6 is an upscaler/Native-AA filter (renderScale <= 1.0); TAAU allows supersampling on Auto->Ultra.
-const SS_MAX = 1.5, SS_PIXELS = 12e6, SCALE_MIN = 0.5;
-const scaleMax = (w, h) => {
-  if (app.renderer?.post?.aa === 'fsr') return 1;
-  return app.quality === 'auto' && app.autoTier === 'ultra' ? clamp(Math.sqrt(SS_PIXELS / (w * h)), 1, SS_MAX) : 1;
-};
 // a fresh start for the measured GPU cost, with no scale change for `hold` seconds
 const restartScale = (hold) => { app.gpuAvg = 0; app.latAvg = 0; app.scaleClock = 0; app.scaleHold = hold; app._profTimer = 0.5; app._profBurst = 0; };
 // Weather ('Weather' setting): water on the track (0 dry .. 1 soaked), rain falling (0..1), cloud cover (above 1.1
@@ -148,7 +140,7 @@ function applySky(st) {
   if (!r) return;
   const k = clamp(st.cloud, 0, 1) * 2, i = Math.min(Math.floor(k), 1), f = k - i, A = SKIES[i], B = SKIES[i + 1];
   const mix = (a, b) => a + (b - a) * f;
-  r.wetness = st.water; r.rain = st.rain;
+  r.wetness = st.water; r.rain = st.rain; r.rainRate = st.rate;
   r.clouds.overcast = mix(A.overcast, B.overcast); r.clouds.shadowStrength = mix(A.shade, B.shade);
   // cloud heights for this circuit, as world y
   const C = climateOf(app.world ? app.world.def.id : 'arvenne'), zero = C.zero ?? (app.track ? app.track.datum : 0);
@@ -190,33 +182,9 @@ function weatherFrame(race) {
   }
   app.wxT = t;
 }
-function applyTier(tier) {
-  if (app.renderer) {
-    app.renderer.lodBias = LOD_BIAS[tier] || 1;
-    app.renderer.setVolumetricQuality(tier);           // Low: cloud panorama only, no froxel light
-    app.renderer.setLightQuality(tier);                // reflections, occlusion, bounce light, shadow detail
-    const post = app.renderer.post;
-    post.motionBlur = !!app.ui.settings.motionBlur && tier !== 'low';
-    app.renderer.boardLights = app.ui.settings.boardLights !== false;
-    post.lens = tier !== 'low';                        // flare ghosts and chromatic aberration
-  }
-  if (app.grass) { app.grass.density = tier === 'low' ? 0 : tier === 'medium' ? 0.6 : 1; app.grass.setQuality(tier); }
-  if (app.trees) app.trees.setQuality(tier);
-  app.rainFx?.setQuality?.(tier);
-  app.fx?.setQuality?.(tier);
-}
 function applyQuality() {
-  const s = app.ui.settings, q = s.quality;
-  app.quality = q;
-  app.autoScale = !BUDGET[q];
-  app.pixelBudget = BUDGET[q] || BUDGET.high;
-  app.userScale = s.renderScale || 1;
-  app.dynScale = 0;                                    // 0 = choose a starting point on the next resize
-  app.tierMax = undefined;
-  app.tierCooldown = 0;
-  app.tierClock = 0;
+  const s = app.ui.settings, tier = configureScale(app);
   restartScale(2);
-  const tier = q === 'auto' ? (app.autoTier || 'high') : q;
   if (app.renderer) {
     const post = app.renderer.post;
     post.aa = s.antiAlias === 'taa' ? 'taa' : 'fsr';  // FSR 3.1 Native AA, or the legacy TAA (a switch resets the history)
@@ -231,7 +199,7 @@ function applyQuality() {
       app.hdrWatch.addEventListener?.('change', () => post.setOutput(post.hdrWanted));
     }
   }
-  applyTier(tier);
+  applyTier(app, tier);
   applyWeather();
 }
 // the canvas's CSS size, kept by a ResizeObserver (reading clientWidth every frame forced a layout after the HUD's writes)
@@ -246,16 +214,7 @@ function resize() {
   w = Math.max(16, w); h = Math.max(16, h);
   if (canvas.width !== w || canvas.height !== h) { canvas.width = w; canvas.height = h; }
   const r = app.renderer;
-  if (!app.sizeOverride) {
-    const fit = Math.sqrt(app.pixelBudget / (w * h));
-    let scale;
-    if (app.autoScale) {
-      if (!app.dynScale) app.dynScale = clamp(fit, SCALE_MIN, 1);
-      scale = app.dynScale;
-    } else scale = Math.min(1, fit);
-    const floor = app.quality === 'low' ? 0.35 : Math.min(app.autoScale ? SCALE_MIN : 0.6, app.userScale);
-    r.renderScale = Math.round(clamp(scale * app.userScale, floor, scaleMax(w, h)) * 20) / 20;
-  } else r.renderScale = 1;
+  r.renderScale = sceneScale(app, w, h);
   r.resize(w, h);
 }
 // In Auto, trade resolution for frame rate, calmly: GPU time comes from timestamp queries (submit-to-done latency
@@ -322,7 +281,7 @@ function adaptScale(dt) {
   if (sample > 0) app.gpuAvg = app.gpuAvg ? app.gpuAvg + (Math.min(sample, 0.05) - app.gpuAvg) * 0.35 : sample;
   else if (app.latAvg) app.gpuAvg = app.latAvg;
   app.scaleHold -= step;
-  const s = app.dynScale || 1, cost = app.gpuAvg, sMax = scaleMax(canvas.width, canvas.height);
+  const s = app.dynScale || 1, cost = app.gpuAvg, sMax = scaleMax(app, canvas.width, canvas.height);
   if (!cost) return;
   if (cost > GPU_BUDGET && s > SCALE_MIN) app.scaleClock += step;
   else if (s < sMax && app.scaleHold <= 0 && cost * ((s + 0.05) / s) ** 2 < GPU_HEADROOM) app.scaleClock -= step;
@@ -342,7 +301,7 @@ function adaptScale(dt) {
     if (app.tierClock > 6 || app.tierClock < -3) {
       if (app.tierClock < 0) { app.tierMax = ti - 1; app.tierCooldown = 20; }
       app.autoTier = TIERS[ti + (app.tierClock > 0 ? 1 : -1)];
-      applyTier(app.autoTier);
+      applyTier(app, app.autoTier);
       app.tierClock = 0; restartScale(4);
       return;
     }
@@ -525,9 +484,10 @@ const handlers = {
   onSkipFormation() { if (app.flow === 'race') skipFormation(); },
   onConnect({ address, name }) { if (!app.audio.ok) app.audio.init().then(applyVolumes); app.online.connect(address, name); },
   onLobbyStart() { app.online.start(); },
-  onLeave() { app.online.leave(); toTitle(1); },
+  onLeave() { app.online.leave(); toTitle('online'); },
   hdrNote: () => app.renderer?.post?.hdrNote || '',   // why HDR output is not on, for the Graphics menu
   onSetting(key, value) {
+    if (app.ui.screen === 'pause') pausedFrames.invalidate();
     const g = app.game, canDemo = app.flow === 'title' && !app.switching && app.world && g;
     if (key === 'camera' && g) { g.camera.mode = Math.max(0, CAMERA_MODES.indexOf(value)); g.camera.reset(); }
     else if (key === 'haloInCockpit' && g) g.haloInCockpit = value;
@@ -549,6 +509,14 @@ const handlers = {
 };
 
 // ---- worlds: everything that depends on the circuit, built and released as a unit ------------------------------
+// Make one outline as soon as the centreline is ready, before building the
+// scenery. Loading, the title and the HUD all follow the same stations.
+function courseMap(tr, def) {
+  const step = 6, np = Math.floor(tr.n / step), pts = new Float32Array(np * 2);
+  for (let i = 0; i < np; i++) { pts[i * 2] = tr.px[i * step]; pts[i * 2 + 1] = tr.pz[i * step]; }
+  const idx = (s) => Math.min(np - 1, Math.round(tr.wrapS(s) / tr.length * np));
+  return { points: pts, sectorMarks: [idx(tr.sectors[0]), idx(tr.sectors[1])], name: def.name, length: tr.length, corners: tr.corners.filter((c) => c.name && !c.minor).map((c) => ({ name: c.name, index: idx(c.apex) })) };
+}
 // GPU buffers and textures created while a world is built are recorded (gpu.scope) and destroyed with it.
 async function buildWorld(id, progress) {
   const def = circuitById(id), w = { id, def }, t0 = performance.now();
@@ -556,13 +524,15 @@ async function buildWorld(id, progress) {
   try {
     await prepareCircuit(def);
     w.track = getTrack(id);
+    w.map = courseMap(w.track, def);
+    app.ui.loadingTrack(w.map, def.officialLength ?? w.track.length);
     configureTerrain(def.env);
     await progress(0.05, def.env.kind === 'alpine' ? 'Sculpting the valley' : 'Sculpting the countryside');
     w.terrainTex = await generateTerrain(w.track);
     w.sampler = new TerrainSampler(w.terrainTex.cpu);
     w.terrain = new Terrain(w.terrainTex, def.env);
     await progress(0.4, 'Laying the circuit');
-    w.road = new Road(w.track);
+    w.road = new Road(w.track, app.rainFx.impacts);
     // All three allocate into the current world. Finish them before releasing that scope on error.
     const built = await Promise.allSettled([w.terrain.init(), app.renderer.setTerrain(w.terrainTex), w.road.init()]);
     for (const result of built) if (result.status === 'rejected') throw result.reason;
@@ -600,18 +570,16 @@ async function buildWorld(id, progress) {
 }
 function installWorld(w) {
   const r = app.renderer;
-  w.drawables = [w.terrain, w.road, w.scene, w.trees, w.grass];
+  // Give the foreground the first depth test. This keeps the landscape shader
+  // out of the road and wooded banks, while still receiving the cars' decals.
+  w.drawables = [w.road, w.scene, w.trees, w.grass, w.terrain];
   // world geometry draws before the cars, as it always has
   for (const d of w.drawables) { const i = r.drawables.indexOf(app.cars); if (i >= 0) r.drawables.splice(i, 0, d); else r.add(d); }
   app.world = w;
   r.setScene(w.rt, w.scene.signTex);
   Object.assign(app, { track: w.track, sampler: w.sampler, terrain: w.terrain, terrainTex: w.terrainTex, road: w.road, scene: w.scene, trackside: w.trackside, trees: w.trees, grass: w.grass });
   app.game = new Game({ track: w.track, cars: app.cars, people: app.people, driverRig: app.driverRig, models: app.carModels, sampler: w.sampler, input: app.input, setEvening: app.setEvening, setStartLights: w.setStartLights, lights: r.lights, renderer: r, fx: app.fx, dev: DEV });
-  // circuit outline for the minimap
-  const tr = w.track, step = 6, np = Math.floor(tr.n / step), pts = new Float32Array(np * 2);
-  for (let i = 0; i < np; i++) { pts[i * 2] = tr.px[i * step]; pts[i * 2 + 1] = tr.pz[i * step]; }
-  const idx = (s) => Math.min(np - 1, Math.round(tr.wrapS(s) / tr.length * np));
-  app.ui.setTrack({ points: pts, sectorMarks: [idx(tr.sectors[0]), idx(tr.sectors[1])], name: w.def.name, length: tr.length, corners: tr.corners.filter((c) => c.name && !c.minor).map((c) => ({ name: c.name, index: idx(c.apex) })) });
+  app.ui.setTrack(w.map);
   applyQuality();
 }
 function disposeWorld(w) {
@@ -635,6 +603,7 @@ async function loadWorld(id, progress, beforeInstall) {
   try {
     await beforeInstall?.();
     installWorld(w);
+    await progress(0.95, 'Preparing the first frame');
     await warmUp();
     return w;
   } catch (e) {
@@ -655,11 +624,13 @@ async function switchCircuit(id) {
     while (switchWanted && (!app.world || switchWanted !== app.world.id)) {
       const next = switchWanted, def = circuitById(next), t0 = performance.now();
       app.switching = true;
-      app.ui.setLoading(0.02, 'Leaving the circuit', def.name);
+      app.ui.setLoading(0.02, 'Loading circuit data', def.name);
       await nextTick();
       disposeWorld(app.world);
       try {
-        await loadWorld(next, (p, label) => { app.ui.setLoading(0.05 + p * 0.9, label, def.name); return nextTick(); });
+        await loadWorld(next, (p, label) => { app.ui.setLoading(0.05 + p * 0.9, label); return nextTick(); });
+        app.ui.setLoading(1, 'Ready');
+        await nextTick();
       } catch (e) {
         switchWanted = null;
         app.ui.showError('This circuit could not be built', 'Reload the page to try again. ' + (e && e.message ? e.message : String(e)));
@@ -829,18 +800,26 @@ function frame(dt) {
     if (wd.dirty) { wd.dirty = false; app.cars.updateDisplay(wd.levels); }
     if (!app.freeCam) {
       app.renderer.fovY = g.camera.fovY;
-      const pl = g.race.player, post = app.renderer.post;
+      const pl = g.race.player ?? g.race.cars[g.follow], post = app.renderer.post;
       // rain on the lens of a camera outside the car (none from the driver's seat), driven back by the air when the
       // camera rides on the car
       // From the seat of a closed car the rain is on its windscreen (render/windscreen.js); from an open car's it is on
       // the helmet's visor, a lens of its own a few centimetres from the eye.
       const fi = app.cars.cabinCar ?? -1, glass = g.inCabin && app.cars.glassOf(fi, post.glass.frame);
-      app.behindGlass = !!glass;                       // (and the rain drums on its glass and roof: feedAudio)
-      const spray = post.glass.sprayAhead(g.race, pl, app.renderer.wetness), ride = pl && !(g.camera.orbit > 0) ? pl.speed : 0;
+      const enclosed = g.inCabin && (glass || !!g.carModels[fi]?.interiorCut);
+      app.behindGlass = enclosed;                       // (and the rain drums on its glass and roof: feedAudio)
+      const spray = post.glass.sprayAhead(g.race, pl, app.renderer.wetness, g.sprayDepths), ride = pl && !(g.camera.orbit > 0) ? pl.speed : 0;
       post.glass.sky = app.renderer.atmo.cubeView;
-      const fxDt = app.renderer.simDt;                 // (and the water on the lens, visor and glass)
-      post.lensWater.set(glass ? 0 : app.rainFx.amount, ride, fxDt, g.inCabin ? 'visor' : 'lens', glass ? 'glass' : g.camera.view, spray);
-      post.glass.set(glass ? post.glass.frame : null, app.rainFx.amount, pl ? pl.speed : 0, fxDt, glass ? app.cars.modelIndex[fi] + ':' + fi : '', app.renderer.time + dt, fi, spray, g.race.cars[fi]?.accel);
+      const fxDt = app.renderer.simDt, pupil = pupilOf(app.renderer);                 // (and the water on the lens, visor and glass)
+      // A closed cabin never falls back to a screen-space visor, even if its glass mesh
+      // is unavailable. Leave the visor to open cars and lens water to exterior cameras.
+      post.lensWater.set(enclosed ? 0 : app.rainFx.amount, ride, fxDt, g.inCabin ? 'visor' : 'lens',
+        enclosed ? 'glass' : g.camera.view, enclosed ? 0 : spray, app.rainFx.rate, pupil,
+        g.camera.world, g.camera.orbit > 0 ? null : pl, app.fx?.wind);
+      const driver = g.race.cars[fi];
+      post.glass.set(glass ? post.glass.frame : null, app.rainFx.amount, driver?.speed ?? 0, fxDt,
+        glass ? app.cars.modelIndex[fi] + ':' + fi : '', app.renderer.time + dt, fi, spray,
+        driver?.accel, driver?.vel, app.fx?.wind, app.rainFx.rate, pupil);
       app.renderer.render(g.camera.world, dt);
       return;
     }
@@ -868,15 +847,20 @@ app.maxInflight = 2;
 // left waiting. Started late, the controls are read a millisecond or two before the GPU takes the frame, and the GPU
 // is as busy as before (the frame rate is the same). At most one frame per display tick, as before.
 let pendingStart = false, startTimer = 0, lastSubmit = 0, lastDone = 0, busyAvg = 0;
-const canRun = () => app.ready && !app.paused && !app.switching;
+const canRun = () => app.ready && !app.paused && !app.switching && (!document.hidden || app.online.active);
 function startFrame(t) {
   pendingStart = false;
   if (startTimer) { clearTimeout(startTimer); startTimer = 0; }
   const dt = last ? clamp((t - last) / 1000, 0, 0.1) : 1 / 60; last = t;
   flowTick(dt);
+  // Keep menu navigation live. A pad action may also have switched worlds.
+  if (!canRun() || pausedFrames.reuse(app, cssSize, window.devicePixelRatio)) {
+    app._polled = false;
+    return;
+  }
   frame(dt);
   feedAudio(dt);
-  adaptScale(dt);
+  if (!pausedFrames.active) adaptScale(dt);
   inflight++;
   const sub = lastSubmit = performance.now();
   const done = () => {
@@ -920,7 +904,7 @@ function loop(t) {
 
 async function initRenderer(mark) {
   app.textures = await bakeTextures();
-  await mark('textures', 0.12, 'Compiling the light');
+  await mark('textures', 0.12, 'Compiling shaders');
   app.renderer = new Renderer();
   await app.renderer.init(app.textures, null);
 }
@@ -952,10 +936,13 @@ async function boot() {
     onGo: () => { if (app.flow === 'intro') enterHud(); },
     switchCircuit: (id) => (app.world?.id === id && !switching ? Promise.resolve() : switchCircuit(id)),
   });
-  ui.setLoading(0.02, 'Waking the GPU');
+  // the circuit chosen last time (settings fall back to the default without storage)
+  let id = HOTLAP ? HOTLAP.circuit : ui.settings.circuit;
+  if (!CIRCUITS.some((c) => c.id === id)) id = CIRCUITS[0].id;
+  ui.setLoading(0.02, 'Preparing graphics', circuitById(id).name);
   const hzP = measureRefresh();                      // (runs alongside the boot; read before the first race frame)
   document.getElementById('preload')?.remove();
-  if (document.fonts && document.fonts.load) document.fonts.load('800 64px Archivo').catch(() => {});
+  if (document.fonts && document.fonts.load) document.fonts.load('italic 820 64px Archivo').catch(() => {});
   try {
     await initGPU(canvas);
     gpu.onError = DEV ? showError : null;
@@ -964,10 +951,7 @@ async function boot() {
       ui.showError('The graphics device was lost', 'Reload the page to continue. ' + (info.message || ''));
     };
     const mark = (k, p, label) => { app.timings[k] = Math.round(performance.now() - t0); ui.setLoading(p, label); return nextTick(); };
-    // the circuit chosen last time (settings fall back to the default without storage)
-    let id = HOTLAP ? HOTLAP.circuit : ui.settings.circuit;
-    if (!CIRCUITS.some((c) => c.id === id)) id = CIRCUITS[0].id;
-    ui.setLoading(0.03, 'Waking the GPU', circuitById(id).name);
+    ui.setLoading(0.03, 'Preparing graphics');
     app.fx = new Particles();
     app.rainFx = new Rain();
     app.lightning = new Lightning();
@@ -980,12 +964,17 @@ async function boot() {
       const carIdx = !app.freeCam && app.cars.interior >= 0 ? app.cars.interior : -1;
       r.post.glass.renderGlassPrepass?.(enc, app.cars, view, carIdx, r.depthView);
     };
-    app.renderer.onBeforeVolume = (enc, r) => app.fx.volume(enc, r);
-    app.renderer.onBeforeTransparent = (enc, r) => {
+    // Projector shadows are ready here. Resolve impacts before shading
+    // the road so the ripple and its secondary droplets share a frame.
+    app.renderer.onBeforeSurface = (enc, r) => {
       app.cars.cabinOf(app.cars.cabinCar ?? -1, app.rainFx.cabin);
       app.fx.compute(enc, r, app.rainFx);
-      app.rainFx.field(enc, r, app.fx);
     };
+    app.renderer.onBeforeVolume = (enc, r) => {
+      app.fx.volume(enc, r);
+      r.post.glass.setPlume(app.fx._volOn ? app.fx.sprayView : null, r.vol);
+    };
+    app.renderer.onBeforeTransparent = (enc, r) => app.rainFx.field(enc, r, app.fx);
     app.renderer.onTransparent = (pass, r) => {
       app.cars.drawGlazing(pass, r);
       app.rainFx.draw(pass, r);
@@ -995,9 +984,9 @@ async function boot() {
     app.renderer.onTransparent.hasWork = hasTransparentDraws;
     app.renderer.post.onAfterAA = (enc, target) => app.rainFx.drawPost(enc, target, app.renderer);
     app.input = new Input();
-    app.audio = new GameAudio(); await mark('renderer', 0.25, 'Sculpting the land');
+    app.audio = new GameAudio(); await mark('renderer', 0.25, 'Loading circuit data');
     const w = await loadWorld(id, (p, label) => mark('world', 0.25 + p * 0.7, label), async () => {
-      await mark('cars', 0.8, 'Rolling out the cars');
+      await mark('cars', 0.8, 'Preparing cars');
       await initCars(await modelsReady);
       app.renderer.add(app.cars);                    // (the world's drawables go in before the cars, see installWorld)
       app.renderer.add(app.people);
@@ -1026,6 +1015,7 @@ async function boot() {
       }
     });
     document.addEventListener('visibilitychange', () => {
+      if (!document.hidden) pausedFrames.invalidate();
       if (document.hidden && app.flow === 'race' && app.ui.screen === 'hud' && app.game.state !== 'finished') { app.ui.showPause(); handlers.onPause(); }
       netAway();                                   // a hidden tab stops driving: the room's AI holds the car
       // (title, intro and results keep the demo engines running otherwise; the pause menu stays silent when shown again)

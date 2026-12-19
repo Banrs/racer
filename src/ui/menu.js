@@ -1,19 +1,9 @@
-// Focusable menu widget, controls legend, word-mark, evening sun dial, and contour-map backdrop.
+// Focusable menu widget, controls legend, evening sun dial, and contour-map backdrop.
 import { clamp } from '../core/math.js';
 import { sunElevDeg, isClock } from '../core/sun.js';
 import { SETTINGS_SCHEMA, DASH, el } from './settings.js';
 
 let uid = 0;
-// Ridge line whose summits catch the last light; sits on the word-mark's horizon line.
-function ridgeSvg() {
-  const id = 'ag-rg' + (++uid);
-  return '<svg viewBox="0 0 112 25" aria-hidden="true"><defs><linearGradient id="' + id + '" x1="0" y1="0" x2="0" y2="1">'
-    + '<stop offset="0" stop-color="#ffc39a"/><stop offset=".6" stop-color="#ff8a5b" stop-opacity="0"/></linearGradient></defs>'
-    + '<path d="M0 25 L13 14 L20 18 L36 3 L47 13 L55 8 L70 21 L80 16 L92 23 L112 25" stroke="rgba(243,239,232,.36)"/>'
-    + '<path d="M13 14 L20 18 L36 3 L47 13 L55 8 L70 21" stroke="url(#' + id + ')" stroke-width="1.5"/></svg>';
-}
-const markHtml = (small) => '<div class="ag-mark' + (small ? ' sm' : '') + '"><b>Alpenglow</b><i></i>' + ridgeSvg() + '</div>';
-
 // Evening dial: the sun sliding down its path toward the horizon line. t follows the game's evening (as main.js
 // setEvening: -1 high afternoon sun at 33 deg, 0 golden hour at 11 deg, 1 deep blue hour at -6.5 deg); the arc spans
 // 33 deg .. -6.5 deg and crosses the horizon line 33/39.5 of the way along.
@@ -144,6 +134,12 @@ function createMenu(host, hintEl, api) {
   const m = { pages: null, page: '', stack: [], rows: [], index: 0, guard: null };
   host.setAttribute('role', 'menu');
   host.setAttribute('aria-orientation', 'vertical');
+  // All descriptions share one grid cell. Its height follows the tallest
+  // wrapped description on this page, even after a font or viewport change.
+  // Moving the pointer can then change the description without moving a row
+  // back under the pointer and triggering a second pointerenter.
+  const hintText = (it) => typeof it.hint === 'function' ? it.hint() : it.hint ?? (it.key ? SETTINGS_SCHEMA[it.key].hint : '');
+  const hintId = hintEl && 'ag-hint-' + (++uid) + '-';
 
   function refresh(row) {
     const key = row.item.key;
@@ -176,18 +172,25 @@ function createMenu(host, hintEl, api) {
       const i = cur < 0 ? (dir > 0 ? n - 1 : 0) : (wrap ? (cur + dir + n) % n : clamp(cur + dir, 0, n - 1));
       nv = opts[i][0];
     }
-    if (nv !== v) { api.set(key, nv); refresh(row); if (typeof row.item.hint === 'function' && hintEl) hintEl.textContent = row.item.hint(); }
+    if (nv !== v) {
+      api.set(key, nv);
+      if (m.rows[m.index] !== row) return;  // a setting can rebuild this page
+      refresh(row);
+      if (hintEl) for (const r of m.rows) if (typeof r.item.hint === 'function') r.hint.textContent = hintText(r.item);
+    }
   }
 
   m.show = (name, focus) => {
     const def = m.pages[name];
     m.page = name; m.rows = [];
     host.textContent = '';
+    if (hintEl) hintEl.textContent = '';
+    host.setAttribute('data-page', name);
     host.setAttribute('aria-label', def.title || 'Main menu');
     if (def.title) { const hd = el('div', 'ag-mhead', def.title); hd.setAttribute('role', 'presentation'); host.append(hd); }
     for (const it of def.items) {
       if (it.node) { host.append(it.node()); continue; }
-      const node = el('div', 'ag-row' + (it.primary ? ' primary' : '') + (it.back ? ' back' : '') + (it.cls ? ' ' + it.cls : ''));
+      const node = el('div', 'ag-row' + (it.primary ? ' primary' : '') + (it.back ? ' back' : '') + (it.horizontal ? ' quick' : '') + (it.cls ? ' ' + it.cls : ''));
       node.setAttribute('role', 'menuitem'); node.tabIndex = -1;
       const row = { node, item: it };
       // Three kinds of row, each with its own look on the right:
@@ -209,6 +212,12 @@ function createMenu(host, hintEl, api) {
       if (it.primary || it.page) node.append(el('span', 'go', it.primary ? '→' : '›'));
       if (it.disabled) { node.style.opacity = '0.42'; node.setAttribute('aria-disabled', 'true'); }
       const i = m.rows.length;
+      if (hintEl) {
+        row.hint = el('span', '', hintText(it));
+        row.hint.id = hintId + i;
+        node.setAttribute('aria-describedby', row.hint.id);
+        hintEl.append(row.hint);
+      }
       node.addEventListener('pointerenter', (e) => { if (e.pointerType !== 'touch') m.focus(i, true); });
       node.addEventListener('click', (e) => {
         if (m.guard && m.guard.blocks(performance.now())) return;
@@ -229,9 +238,12 @@ function createMenu(host, hintEl, api) {
     if (!n) return;
     i = ((i % n) + n) % n;
     m.index = i;
-    for (let k = 0; k < n; k++) m.rows[k].node.classList.toggle('focus', k === i);
-    const row = m.rows[i], it = row.item;
-    if (hintEl) hintEl.textContent = typeof it.hint === 'function' ? it.hint() : it.hint != null ? it.hint : it.key ? SETTINGS_SCHEMA[it.key].hint : '';
+    for (let k = 0; k < n; k++) {
+      m.rows[k].node.classList.toggle('focus', k === i);
+      m.rows[k].hint?.classList.toggle('current', k === i);
+    }
+    const row = m.rows[i];
+    if (row.hint && typeof row.item.hint === 'function') row.hint.textContent = hintText(row.item);
     if (quiet) return;
     try { row.node.focus({ preventScroll: true }); } catch (e) { /* focus is a nicety */ }
     const r = row.node.getBoundingClientRect(), hr = host.getBoundingClientRect();
@@ -244,7 +256,7 @@ function createMenu(host, hintEl, api) {
     // past the first or last row: what lies beyond it (a card or a table under the rows) scrolls into view half a
     // page at a time before the focus wraps round
     const room = dir < 0 ? host.scrollTop : host.scrollHeight - host.clientHeight - host.scrollTop;
-    if ((i - m.index) * dir <= 0 && room > host.clientHeight * 0.25) { host.scrollTop += dir * Math.min(room, host.clientHeight * 0.5); return; }
+    if ((i - m.index) * dir <= 0 && room > (n === 1 ? 1 : host.clientHeight * 0.25)) { host.scrollTop += dir * Math.min(room, host.clientHeight * 0.5); return; }
     m.focus(i);
   };
   m.accept = () => {
@@ -266,7 +278,11 @@ function createMenu(host, hintEl, api) {
     if (m.guard && m.guard.blocks(performance.now(), key, repeat)) return;
     if (a === 'up') m.move(-1);
     else if (a === 'down') m.move(1);
-    else if (a === 'left' || a === 'right') { const row = m.rows[m.index]; if (row && row.item.key) step(row, a === 'left' ? -1 : 1, false); }
+    else if (a === 'left' || a === 'right') {
+      const row = m.rows[m.index], dir = a === 'left' ? -1 : 1;
+      if (row?.item.key) step(row, dir, false);
+      else if (row?.item.horizontal && m.rows[m.index + dir]?.item.horizontal) m.focus(m.index + dir);
+    }
     else if (a === 'accept') m.accept();
     else if (a === 'back') m.back();
   };
@@ -274,4 +290,4 @@ function createMenu(host, hintEl, api) {
   return m;
 }
 
-export { markHtml, DIAL_SVG, placeSun, buildLegend, drawTopo, navGuard, createMenu };
+export { DIAL_SVG, placeSun, buildLegend, drawTopo, navGuard, createMenu };

@@ -332,6 +332,12 @@ fn rtBox(ro: vec3f, inv: vec3f, bmin: vec3f, bmax: vec3f, tMax: f32) -> f32 {
 }`;
 // any = true: an occlusion test. It returns the first hit it meets (not the nearest), which answers "is anything in
 // the way" exactly while skipping the rest of the walk.
+// A binary tree has at most two nodes per triangle. At 32 bytes/node
+// plus 64 bytes/triangle the 1 GiB binding limit implies < 2^24 nodes,
+// including when several models share a buffer. Save the (positive)
+// entry distance's IEEE exponent in the remaining byte. Only equal
+// exponents need another box test when the closest hit moves inward.
+// The any-hit test never shortens its ray and needs only the index.
 // exitWithin (m): back faces nearer than this are passed through. A ray that starts on a car's drawn surface is
 // traced against the car's reduced mesh, which lies a centimetre or two off the drawn one: where it lies outside,
 // the ray starts inside it and its first hit is the inside of the very panel it left, at once. Which pixels do
@@ -343,7 +349,6 @@ fn ${name}(ro: vec3f, rd: vec3f, tMax: f32, root: u32, triBase: u32) -> RtHit {
   var node = root;
   if (rtBox(ro, inv, ${buf}[node * 2u].xyz, ${buf}[node * 2u + 1u].xyz, tMax) >= 1e30) { return hit; }
   var stack: array<u32, 32>;
-  var stackD: array<f32, 32>;
   var sp = 0;
   for (var it = 0; it < 384; it++) {
     let n0 = ${buf}[node * 2u]; let n1 = ${buf}[node * 2u + 1u];
@@ -353,39 +358,45 @@ fn ${name}(ro: vec3f, rd: vec3f, tMax: f32, root: u32, triBase: u32) -> RtHit {
         let b = triBase + (lf + i) * 4u;
         let e1 = ${buf}[b + 1u].xyz; let e2 = ${buf}[b + 2u].xyz;
         let pv = cross(rd, e2); let det = dot(e1, pv);
-        if (abs(det) < 1e-12) { continue; }
-        let idet = 1.0 / det; let tv = ro - ${buf}[b].xyz;
+        // Combine the rejection tests so adjacent SIMD lanes stay together.
+        // Degenerate triangles still need a finite reciprocal before rejection.
+        let parallel = abs(det) < 1e-12;
+        let idet = 1.0 / select(det, 1.0, parallel); let tv = ro - ${buf}[b].xyz;
         let u = dot(tv, pv) * idet;
-        if (u < 0.0 || u > 1.0) { continue; }
         let qv = cross(tv, e1); let v = dot(rd, qv) * idet;
-        if (v < 0.0 || u + v > 1.0) { continue; }
+        if (parallel | (u < 0.0) | (u > 1.0) | (v < 0.0) | (u + v > 1.0)) { continue; }
         let t = dot(e2, qv) * idet;
         if (t > 1e-4 && t < hit.t${exitWithin > 0 ? ` && (det > 0.0 || t > ${exitWithin.toFixed(3)})` : ''}) { hit = RtHit(t, i32(lf + i), u, v);${any ? ' return hit;' : ''} }
       }
-      var found = false;
-      while (sp > 0) {
-        sp--;
-        if (stackD[sp] < hit.t) { node = stack[sp]; found = true; break; }
-      }
-      if (!found) { break; }
     } else {
       let da = rtBox(ro, inv, ${buf}[lf * 2u].xyz, ${buf}[lf * 2u + 1u].xyz, hit.t);
       let db = rtBox(ro, inv, ${buf}[lf * 2u + 2u].xyz, ${buf}[lf * 2u + 3u].xyz, hit.t);
-      if (da >= 1e30 && db >= 1e30) {
-        var found = false;
-        while (sp > 0) {
-          sp--;
-          if (stackD[sp] < hit.t) { node = stack[sp]; found = true; break; }
+      if (min(da, db) < 1e30) {
+        let left = da <= db;
+        let far = max(da, db);
+        if (far < hit.t && sp < 32) {
+          stack[sp] = select(lf, lf + 1u, left)${any ? '' : ' | ((bitcast<u32>(far) << 1u) & 0xff000000u)'};
+          sp++;
         }
-        if (!found) { break; }
-      } else if (da <= db) {
-        if (db < hit.t && sp < 32) { stack[sp] = lf + 1u; stackD[sp] = db; sp++; }
-        node = lf;
-      } else {
-        if (da < hit.t && sp < 32) { stack[sp] = lf; stackD[sp] = da; sp++; }
-        node = lf + 1u;
+        node = select(lf + 1u, lf, left);
+        continue;
       }
     }
+    ${any ? `if (sp == 0) { break; }
+    sp--;
+    node = stack[sp];` : `var found = false;
+    while (sp > 0) {
+      sp--;
+      let entry = stack[sp];
+      node = entry & 0xffffffu;
+      let e = entry & 0xff000000u;
+      let closest = (bitcast<u32>(hit.t) << 1u) & 0xff000000u;
+      if (hit.t == tMax || e < closest ||
+          (e == closest && rtBox(ro, inv, ${buf}[node * 2u].xyz, ${buf}[node * 2u + 1u].xyz, hit.t) < hit.t)) {
+        found = true; break;
+      }
+    }
+    if (!found) { break; }`}
   }
   return hit;
 }`;

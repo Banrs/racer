@@ -4,9 +4,10 @@
 //   showTitle, showIntro, showHud, showPause, showResults, showLobby, update, message, nav, setSetting,
 //   restrictSetting, setNetStats, updateResults }
 import { UI_CSS } from './styles.js';
+import { wordmark, titleHtml, bootHtml, titlePage, courseSvg, drawAlps } from './front.js';
 import { createOnboard } from './onboard.js';
 import { AID_KEYS, ASSIST_KEYS, assistsOf, circuitOf, lapsText, raceLength, lengthText, carsText, conditionsText, kickerText, introSunT, MENU_CARS, SETTINGS_SCHEMA, MINUS, DASH, NOLAP, AERO_NAMES, gearText, el, addStat, fmtLap, fmtRun, fmtClock, fmtGap, resultsView, jumpStartText, validSetting, loadSettings, saveSettings } from './settings.js';
-import { markHtml, DIAL_SVG, placeSun, buildLegend, drawTopo, navGuard, createMenu } from './menu.js';
+import { DIAL_SVG, placeSun, buildLegend, drawTopo, navGuard, createMenu } from './menu.js';
 import { createMinimap } from './minimap.js';
 import { createCareer } from './career.js';
 import { startSetting } from '../game/game.js';
@@ -76,19 +77,16 @@ function createUI(root, handlers) {
   // (saved: the player's own choices, as stored; settings: what is in force, which a lobby can change for the session)
   const saved = loadSettings();
   const settings = { ...saved };
+  const km = (m) => (m / 1000).toFixed(3) + ' km';
   const ui = { settings, screen: '', online: false, touch: { active: false, steer: 0, throttle: 0, brake: 0, boost: false } };
 
   // ---------------------------------------------------------------- DOM
   const ag = el('div', 'ag');
   ag.innerHTML = `<section class="ag-sec ag-hud" aria-hidden="true">${HUD_HTML}</section>
     <div class="ag-scrim"></div><canvas class="ag-topo" aria-hidden="true"></canvas>
-    <section class="ag-sec ag-boot" role="status"><div class="bt-in">${markHtml(false)}
-    <div class="ag-cap bt-sub" data-r="bootSub">Circuit du Val d’Arvenne</div><div class="bt-bar"><i data-r="bootBar"></i></div>
-    <div class="bt-row ag-cap"><span data-r="bootLab">Starting</span><span data-r="bootPct">0%</span></div></div></section>
-    <section class="ag-sec ag-error" role="alert"><div class="er-in">${markHtml(true)}<h1 data-r="errT"></h1><p data-r="errD"></p></div></section>
-    <section class="ag-sec ag-title"><div class="ag-col"><div class="ag-brand">${markHtml(false)}<p class="tl-tag" data-r="tag"></p></div>
-    <div class="tl-side"><div class="ag-menu" data-r="titleMenu"></div><p class="ag-hint" data-r="titleHint"></p>
-    <p class="ag-hint tl-cred" data-r="credits"></p></div></div></section>
+    ${bootHtml}
+    <section class="ag-sec ag-error" role="alert"><div class="er-in">${wordmark}<h1 data-r="errT"></h1><p data-r="errD"></p></div></section>
+    ${titleHtml}
     <section class="ag-sec ag-intro"><div class="in-card"><div class="ag-cap in-kick" data-r="inKick"></div><h1 data-r="inName"></h1>
     <div class="in-facts" data-r="inFacts"></div><div class="in-cond">${DIAL_SVG}<span data-r="inCond"></span></div>
     <div class="in-skip ag-cap" data-r="inSkip" role="button" tabindex="0"><kbd>Enter</kbd><span>Skip</span></div></div><div class="in-map" data-r="inMap"></div></section>
@@ -142,8 +140,7 @@ function createUI(root, handlers) {
   const activeMenu = () => (ui.screen === 'title' ? titleMenu : ui.screen === 'pause' ? pauseMenu : null);
   function applySetting(key) {
     if (key === 'units') { S.unitK = speedScale(); R.unit.textContent = settings.units === 'mph' ? 'mph' : 'km/h'; S.speed = -1; }
-    else if (key === 'circuit') showCredits();
-    else if ((key === 'gridSize' || key === 'weather' || key === 'timeOfDay' || key === 'raceLength') && ui.screen === 'title') titleTag();
+    else if ((key === 'car' || key === 'gridSize' || key === 'weather' || key === 'timeOfDay' || key === 'raceLength') && ui.screen === 'title') titleTag();
   }
   // the aids preset sets the four levels; changing one of them makes the preset follow (or 'custom')
   function assign(to, key, value) {
@@ -186,7 +183,7 @@ function createUI(root, handlers) {
       setSetting(k, v);
       const m = activeMenu();
       if (AID_KEYS.includes(k) && m && m.pages && m.page === 'aids') m.show(m.page, m.index);
-      if ((k === 'car' || k === 'raceLength') && m && m.pages && (m.page === 'single' || m.page === 'online' || m.page === 'trial')) m.show(m.page, m.index);
+      if ((k === 'car' || k === 'raceLength') && m && m.pages && (m.page === 'single' || m.page === 'online' || m.page === 'trial' || m.page === 'format')) m.show(m.page, m.index);
       if ((k === 'field' || k === 'gridSize') && m && m.pages && m.page === 'grid') m.show(m.page, m.index);      // (the Start row follows the kind of field)
     },
   };
@@ -199,6 +196,20 @@ function createUI(root, handlers) {
   const back = { back: true, hint: '' };
   const credits = () => {
     const list = el('div', 'ag-model-credits');
+    const sources = new Map();
+    for (const c of CIRCUITS) {
+      if (!c.credits?.length) continue;
+      const key = c.credits.join('\n');
+      if (!sources.has(key)) sources.set(key, { names: [], lines: c.credits });
+      sources.get(key).names.push(c.name);
+    }
+    list.append(el('h3', 'ag-cap', 'Circuits'));
+    for (const { names, lines } of sources.values()) {
+      const entry = el('div', 'credit-model');
+      entry.append(el('strong', '', names.join(' · ')), ...lines.map((line) => el('span', '', line)));
+      list.append(entry);
+    }
+    list.append(el('h3', 'ag-cap', 'Cars & drivers'));
     const extraCredits = [DRIVER_BODY, HELMET_DATA].map(({ name, author, licence, source }) => ({ name, author, licence, source }));
     for (const item of [...MENU_CARS, ...extraCredits]) {
       if (!item.author && !item.licence && !item.source) continue;
@@ -207,18 +218,17 @@ function createUI(root, handlers) {
       entry.append(label, el('span', '', [item.author, item.licence].filter(Boolean).join(' · ')));
       list.append(entry);
     }
-    if (!list.children.length) list.append(el('p', '', 'Alpenglow Prototype'));
     return list;
   };
   const pct = (k) => Math.round(settings[k] * 100) + '%';
   const subPages = {
     settings: { title: 'Settings', items: [
-      { label: 'Driving aids', page: 'aids', detail: () => optionText('aids') + ' aids · ' + optionText('autoGears') + ' gears', hint: 'ABS, traction and stability control, steering help, gearbox and energy deploy.' },
-      { label: 'Camera & HUD', page: 'view', detail: () => optionText('camera') + ' camera · ' + optionText('units'), hint: 'Camera view, halo, track map, race engineer and speed units.' },
-      { label: 'Graphics', page: 'graphics', detail: () => optionText('quality') + ' quality · ' + optionText('renderScale') + ' resolution', hint: 'Quality, resolution scale, anti-aliasing, motion blur and HDR.' },
+      { label: 'Driving aids', page: 'aids', detail: () => optionText('aids') + ' aids · ' + optionText('autoGears') + ' gears', hint: 'Braking, steering, gears and boost.' },
+      { label: 'Camera & HUD', page: 'view', detail: () => optionText('camera') + ' camera · ' + optionText('units'), hint: 'View, track map, radio and units.' },
+      { label: 'Graphics', page: 'graphics', detail: () => optionText('quality') + ' quality · ' + optionText('renderScale') + ' resolution', hint: 'Image quality, resolution and HDR.' },
       { label: 'Sound', page: 'sound', detail: () => 'Master ' + pct('volMaster'), hint: 'Master, engine and effects volume.' },
       { label: 'Controls', page: 'controls', hint: 'Keyboard and gamepad layout.' },
-      { label: 'Credits', page: 'credits', hint: 'Car model authors and licences.' },
+      { label: 'Credits', page: 'credits', hint: 'Circuit data, models and licences.' },
       back,
     ] },
     aids: { title: 'Driving aids', items: [{ key: 'aids' }, { key: 'abs' }, { key: 'tc' }, { key: 'sc' }, { key: 'steerHelp' }, { key: 'autoGears' }, { key: 'autoBoost' }, back] },
@@ -226,10 +236,12 @@ function createUI(root, handlers) {
     // (the HDR rows say why HDR output is not on when it was asked for: post.js hdrNote)
     graphics: { title: 'Graphics', items: [{ key: 'quality' }, { key: 'renderScale' }, { key: 'antiAlias' }, { key: 'motionBlur' }, { key: 'boardLights' },
       { key: 'hdr', hint: () => handlers.hdrNote?.() || SETTINGS_SCHEMA.hdr.hint },
-      ...['hdrPeak', 'hdrPaper', 'hdrSys'].map((key) => ({ key, hint: () => (handlers.hdrNote?.() ? 'Not in use: HDR output is not on. ' : '') + SETTINGS_SCHEMA[key].hint })), back] },
+      { label: 'HDR calibration', page: 'calibration', hint: 'Set display brightness and white levels.' }, back] },
+    calibration: { title: 'HDR calibration', items: [
+      ...['hdrPeak', 'hdrPaper', 'hdrSys'].map((key) => ({ key, hint: () => (handlers.hdrNote?.() || !settings.hdr) ? 'Enable HDR output to use these controls.' : SETTINGS_SCHEMA[key].hint })), back] },
     sound: { title: 'Sound', items: [{ key: 'volMaster' }, { key: 'volEngine' }, { key: 'volEffects' }, back] },
-    controls: { title: 'Controls', items: [{ node: buildLegend }, back] },
-    credits: { title: 'Credits', items: [{ node: credits }, back] },
+    controls: { title: 'Controls', items: [back, { node: buildLegend }] },
+    credits: { title: 'Credits', items: [back, { node: credits }] },
   };
   // the cars in a single-player race: you, and AI rivals up to the grid size
   const soloCars = () => Math.max(1, settings.gridSize);
@@ -244,7 +256,6 @@ function createUI(root, handlers) {
       settings: Object.assign({}, settings),
     });
   }
-  const NAVHINT = '↑↓ select · ←→ change · Enter confirm';
   // ---- Multiplayer: the connection, then the lobby (the server's players and the host's settings)
   const NAME_KEY = 'alpenglow.name', SERVER_KEY = 'alpenglow.server';
   const stored = (k) => { try { return localStorage.getItem(k) || ''; } catch { return ''; } };
@@ -279,14 +290,25 @@ function createUI(root, handlers) {
   // (a network race runs the circuit's own laps: the Race length setting is the single-player race's)
   const lastLight = () => !lobbyView.connected && !!lengthNow().duration;
   const lengthNowText = () => (lobbyView.connected ? lapsText(circuitOf(settings.circuit).laps) : lengthText(settings.circuit, settings.raceLength));
+  const circuitRow = () => canSet()
+    ? { label: 'Circuit', page: 'circuits', detail: () => circuitOf(settings.circuit).shortName, hint: 'Select a circuit to load it.' }
+    : roomRow('circuit');
+  const carRow = { key: 'car', hint: classText };
+  const weatherHints = {
+    clear: 'Dry track and full grip.', drying: 'Follow the dry line for more grip.',
+    rain: 'Standing water and spray reduce visibility.', storm: 'Heavy rain, lightning and reduced grip.',
+    changeable: 'Passing showers change the racing line.',
+  };
+  const weatherRow = () => roomRow('weather', { hint: () => weatherHints[settings.weather] });
+  const gridRow = { label: 'Grid & rivals', page: 'grid', detail: gridText, hint: 'Set your position, field and AI pace.' };
+  const startRow = () => canSet()
+    ? { label: 'Start', page: 'start', detail: () => optionText(startKey()), hint: 'Choose how the race begins.' }
+    : roomRow(startKey());
+  // The server owns conditions, grid and start. Only the host can change them.
   const raceRows = () => [
-    // (a list to pick from, not a stepper: every circuit change loads a new world)
-    canSet() ? { label: 'Circuit', page: 'circuits', detail: () => circuitOf(settings.circuit).shortName + ' · ' + lengthNowText(),
-      hint: () => circuitOf(settings.circuit).blurb || '' } : roomRow('circuit'),
-    ...(lobbyView.connected ? [] : [{ key: 'raceLength', hint: () => 'Here: ' + lengthNowText() + '. ' + SETTINGS_SCHEMA.raceLength.hint }, { key: 'tyres' }]),
-    { key: 'car', hint: () => classText() + '. ' + SETTINGS_SCHEMA.car.hint },
-    { label: 'Conditions', page: 'conditions', detail: () => (lastLight() ? TIME_OF_DAY.dusk.label : optionText('timeOfDay')) + ' · ' + optionText('weather'), hint: 'Weather and time of day.' },
-    { label: 'Grid', page: 'grid', detail: gridText, hint: 'Grid size, your starting place, the rivals and the start.' },
+    circuitRow(), carRow,
+    { label: 'Conditions', page: 'conditions', detail: () => optionText('timeOfDay') + ' · ' + optionText('weather'), hint: 'Weather and time of day.' },
+    gridRow,
   ];
   // ---- a race server on this computer: looked for (GET /status) while the Multiplayer pages are open, so the page can
   // say whether one runs and Connect can find it with the Server field left empty
@@ -310,7 +332,10 @@ function createUI(root, handlers) {
     clearInterval(probing); probing = 0;
     if (on) { probe(); probing = setInterval(() => (ui.screen === 'title' ? probe() : watchLocal(false)), 2000); }
   }
-  titleMenu.onShow = (page) => watchLocal(!lobbyView.connected && (page === 'online' || page === 'host'));
+  titleMenu.onShow = (page) => {
+    titlePage(titleMenu, page);
+    watchLocal(!lobbyView.connected && (page === 'online' || page === 'host'));
+  };
   // eslint-disable-next-line no-undef
   const BUILD = typeof __BUILD === 'string' ? __BUILD : '';
   const otherVersion = (s) => !!(s && BUILD && s.build && s.build !== BUILD);
@@ -365,12 +390,12 @@ function createUI(root, handlers) {
       if (!v.connected) return [{ node: lobbyNode }, { node: textField('Name', NAME_KEY, 'Driver') },
         { node: textField('Server', SERVER_KEY, served ? 'This page’s server' : localServer ? 'This computer' : 'address:port') },
         { label: 'Connect', primary: true, run: connect,
-          hint: 'Join a race server. Leave Server empty to join the one on this computer.' },
-        ...(served ? [] : [{ label: 'Host a race', page: 'host', hint: 'Run a race server on this computer for players on your network.' }]),
+          hint: 'Leave Server blank for a local race.' },
+        ...(served ? [] : [{ label: 'Host a race', page: 'host', hint: 'Start a server on your network.' }]),
         back];
       const host = v.isHost && v.lobby?.state === 'lobby';
       return [{ node: lobbyNode },
-        ...(host ? [{ label: 'Start race', primary: true, run: () => call('onLobbyStart'), hint: 'Everyone in the lobby races; rivals fill the rest of the grid.' }] : []),
+        ...(host ? [{ label: 'Start race', primary: true, run: () => call('onLobbyStart'), hint: 'AI fills the remaining grid slots.' }] : []),
         ...raceRows(),
         { label: 'Leave', run: () => call('onLeave'), hint: 'Disconnect from the race server.' }];
     },
@@ -398,46 +423,47 @@ function createUI(root, handlers) {
     }
     titleMenu.show(titleMenu.page, Math.min(titleMenu.index, Math.max(0, titleMenu.rows.length - 1)));
   };
-  const rivalsText = () => { const r = soloCars() - 1; return r === 0 ? 'Alone on track.' : r === 1 ? 'One rival.' : `${r} rivals.`; };
   const career = createCareer({ settings, setSetting, call, menu: titleMenu, back });
   const titlePages = Object.assign({
-    // the title menu: the ways in; the rest is one level down
     main: { items: [
-      { label: 'Singleplayer', primary: true, page: 'single', hint: () => circuitOf(settings.circuit).name + ': ' + lengthNowText().toLowerCase() + '. ' + rivalsText() + ' ' + NAVHINT },
-      ...career.mainRows,
-      ...(SINGLE_PLAYER ? [] : [{ label: 'Multiplayer', page: 'online', hint: 'Race friends on your network or your own server.' }]),
-      { label: 'Settings', page: 'settings', hint: 'Driving aids, camera & HUD, graphics, sound, controls and credits.' },
+      { label: 'Singleplayer', page: 'single', hint: 'Set up a race against AI or drive solo.' },
+      ...career.mainRows.slice(0, 2),
+      ...(SINGLE_PLAYER ? [] : [{ label: 'Multiplayer', page: 'online', hint: 'Host a race or join a server.' }]),
+      { ...career.mainRows[2], horizontal: true },
+      { label: 'Settings', page: 'settings', horizontal: true, hint: 'Driving, display, sound and controls.' },
     ] },
     single: { title: 'Singleplayer', get items() { return [
-      { label: 'Start race', primary: true, run: start, hint: () => lengthNowText() + (lastLight() ? '' : ' ' + (TIME_OF_DAY[settings.timeOfDay] || TIME_OF_DAY.afternoon).hint) + '. ' + rivalsText() + ' ' + NAVHINT },
-      ...raceRows(),
-      back,
+      { label: 'Start race', primary: true, run: start, hint: () => lengthNowText() + ' · ' + optionText(startKey()) },
+      circuitRow(), carRow, weatherRow(),
+      lastLight() ? { label: 'Time of day', detail: () => TIME_OF_DAY.dusk.label, hint: 'Last light races always finish at dusk.' } : { key: 'timeOfDay' },
+      { label: 'Race format', page: 'format', detail: lengthNowText, hint: 'Race length, start and tyres.' },
+      gridRow, back,
+    ]; } },
+    format: { title: 'Race format', get items() { return [
+      { key: 'raceLength', hint: () => lastLight() ? 'Finish the leader’s lap when time runs out.' : lengthNowText() + ' at ' + circuitOf(settings.circuit).shortName },
+      startRow(), { key: 'tyres' }, back,
     ]; } },
     circuits: { title: 'Circuit', start: () => Math.max(0, CIRCUITS.findIndex((c) => c.id === settings.circuit)), get items() { return [
-      ...CIRCUITS.map((c) => ({ label: c.name, detail: () => (c.id === settings.circuit ? 'Selected' : ''), hint: c.blurb || '', run: () => {
+      ...CIRCUITS.map((c) => ({ label: c.name, detail: () => (c.id === settings.circuit ? 'Selected' : ''), hint: [c.officialLength && km(c.officialLength), lapsText(c.laps) + ' standard'].filter(Boolean).join(' · '), run: () => {
         if (c.id !== settings.circuit) setSetting('circuit', c.id);
         titleMenu.back();
       } })),
       back,
     ]; } },
-    conditions: { title: 'Conditions', get items() { return [roomRow('weather'),
-      lastLight() ? { label: SETTINGS_SCHEMA.timeOfDay.label, detail: () => TIME_OF_DAY.dusk.label, hint: 'A Last light race runs from golden hour into the dusk (Race length).' } : roomRow('timeOfDay'), back]; } },
-    grid: { title: 'Grid', get items() {
-      const sk = startKey();
-      const startRow = canSet()
-        ? { label: 'Start', page: 'start', detail: () => optionText(sk), hint: 'How the race starts (Le Mans start is available for Le Mans Hypercar fields).' }
-        : roomRow(sk);
-      return [roomRow('gridSize'), roomRow('grid'), roomRow('difficulty'), roomRow('field'), startRow, ...(lobbyView.connected ? [roomRow('contact')] : []), back];
-    } },
+    conditions: { title: 'Conditions', get items() { return [weatherRow(), roomRow('timeOfDay'), back]; } },
+    grid: { title: 'Grid & rivals', get items() { return [
+      roomRow('gridSize'), roomRow('grid'), roomRow('difficulty'), roomRow('field'),
+      ...(lobbyView.connected ? [startRow(), roomRow('contact')] : []), back,
+    ]; } },
     start: { title: 'Start', get items() {
       const sk = startKey(), allowLM = sk === 'startLM';
       const choices = [
         ['rolling', 'Rolling start', 'A run-up to the line at pace.'],
         ['standing', 'Standing start', 'The race begins from a standstill on the grid.'],
-        ['formation', 'Formation lap', 'Follow the field around a full lap behind the pace first.'],
+        ['formation', 'Formation lap', 'Follow the field for a lap before the start.'],
         ['lemans', 'Le Mans start', allowLM
-          ? 'Cars stand in echelon along the pit wall; drivers sprint across the tarmac, climb in and drive away.'
-          : 'Available for Le Mans Hypercar fields only (disabled for Formula 1 and mixed fields).'],
+          ? 'Sprint across the track and climb into the car.'
+          : 'Requires a Le Mans Hypercar field.'],
       ];
       return [
         ...choices.map(([id, label, hint]) => {
@@ -461,7 +487,7 @@ function createUI(root, handlers) {
     main: { onBack: resume, get items() { return [
       { label: 'Resume', primary: true, run: resume, hint: ui.online ? 'The race goes on: the AI drives your car while this menu is open.' : '' },
       ...(ui.online ? [] : [{ label: 'Restart race', run: () => call('onRestart'), hint: 'Return to the start.' }]),
-      { label: 'Settings', page: 'settings', hint: 'Driving aids, camera & HUD, graphics, sound and controls. Changes apply immediately.' },
+      { label: 'Settings', page: 'settings', hint: 'Changes apply immediately.' },
       { label: ui.online ? 'Leave race' : 'Quit to title', run: () => call('onQuit'), hint: ui.online ? 'Disconnect: the server’s AI drives your car home.' : '' },
     ]; } },
   }, subPages);
@@ -561,6 +587,7 @@ function createUI(root, handlers) {
   ui.setTrack = (track) => {
     minimap.setTrack(track);
     R.inMap.innerHTML = minimap.trackSvg();
+    R.titlePlan.innerHTML = courseSvg(track, false);
   };
 
   // ---------------------------------------------------------------- banners
@@ -860,7 +887,8 @@ function createUI(root, handlers) {
   let topoKey = '';
   function refreshTopo() {
     const sc = ui.screen;
-    if (sc !== 'boot' && sc !== 'error' && sc !== 'title' && sc !== 'pause' && sc !== 'results') return;
+    if (sc === 'boot') { drawAlps(R.sky); return; }
+    if (sc !== 'error' && sc !== 'pause' && sc !== 'results') return;
     const key = topo.clientWidth + 'x' + topo.clientHeight;
     if (key !== topoKey) { topoKey = key; drawTopo(topo); }
   }
@@ -871,13 +899,23 @@ function createUI(root, handlers) {
     if (toHud) stopBanner(t); else clearTimeout(S.msgQ);
     ui.screen = name;
     ag.dataset.screen = name;
+    secs.title.inert = name !== 'title';
     for (const k in secs) secs[k].classList.toggle('on', k === name || (k === 'hud' && name === 'pause'));
     if (toHud && left > 0.3) ui.message(t.shown[0], t.shown[1], left, t.shown[2]);
     refreshTopo();
   }
+  ui.loadingTrack = (track, length) => {
+    R.bootPlan.innerHTML = courseSvg(track, true);
+    R.bootStats.textContent = km(length) + '  /  ' + (track.sectorMarks.length + 1) + ' sectors';
+  };
   ui.setLoading = (p, label, sub) => {
     p = clamp(p || 0, 0, 1);
-    if (sub != null) R.bootSub.textContent = sub;
+    if (sub != null && sub !== R.bootSub.textContent) {
+      R.bootSub.textContent = sub;
+      R.bootPlan.replaceChildren();
+      R.bootStats.textContent = '';
+    }
+    R.bootPlan.style.setProperty('--loaded', p.toFixed(3));
     R.bootBar.style.transform = 'scaleX(' + p.toFixed(3) + ')';
     R.bootPct.textContent = Math.round(p * 100) + '%';
     if (label != null) R.bootLab.textContent = label;
@@ -888,20 +926,15 @@ function createUI(root, handlers) {
     R.errD.textContent = detail || '';
     setScreen('error');
   };
-  const km = (m) => (m / 1000).toFixed(3) + ' km';
-  // attribution for the selected circuit's data, under the title menu
-  function showCredits() {
-    const c = circuitOf(settings.circuit).credits || [];
-    R.credits.textContent = c.join(' · ');
-    R.credits.hidden = !c.length;
-  }
-  // the tagline under the logo: the circuit, its length and laps, then the grid and conditions as they are set
+  // The session summary is independent of pointer focus.
   let titleInfo = {};
   function titleTag() {
     const i = titleInfo;
-    R.tag.textContent = '';
-    R.tag.append(el('b', '', i.circuit || minimap.track.name), el('br'), km(i.length || minimap.track.length) + ' · ' + (lobbyView.connected ? lapsText(i.laps || 3) : lengthNowText()) + ' · ' + carsText(soloCars()),
-      el('br'), conditionsText(settings.timeOfDay, settings.weather));
+    const when = lastLight() ? 'dusk' : settings.timeOfDay;
+    const length = lobbyView.connected ? lapsText(i.laps || 3) : lengthNowText();
+    R.tag.replaceChildren(el('b', '', i.circuit || minimap.track.name),
+      el('span', '', [km(i.length || minimap.track.length), length, carsText(raceCars())].join('  ·  ')),
+      el('span', '', conditionsText(when, settings.weather)));
   }
   ui.showTitle = (info) => {
     info = titleInfo = info || {};
@@ -909,8 +942,14 @@ function createUI(root, handlers) {
     // (lobby: back from a network race, on the lobby page it left, or else on the lobby one level down from main)
     const keep = titleMenu.pages === titlePages && (info.keepMenu || (info.lobby && LOBBY_PAGES.includes(titleMenu.page)));
     if (keep) titleMenu.show(titleMenu.page, titleMenu.index);
-    else { titleMenu.open(titlePages, 'main'); if (info.lobby) titleMenu.enter('online'); else if (info.focus) titleMenu.focus(info.focus); }
-    showCredits();
+    else {
+      titleMenu.open(titlePages, 'main');
+      if (info.lobby) titleMenu.enter('online');
+      else if (info.focus) {
+        const i = typeof info.focus === 'number' ? info.focus : titleMenu.rows.findIndex(r => r.item.page === info.focus);
+        if (i >= 0) titleMenu.focus(i);
+      }
+    }
     setScreen('title');
   };
   ui.showIntro = (info) => {

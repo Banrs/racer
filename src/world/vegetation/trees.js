@@ -3,11 +3,11 @@
 // buffer; a compute pass sorts the visible ones each frame into per-view, per-type, per-LOD lists that are drawn with
 // indirect draws: full mesh near and hemi-octahedral impostors (baked on the GPU at load from the full mesh: albedo,
 // normal, depth) in the distance for trees, full and reduced mesh for the undergrowth, with dithered cross-fades.
-import { gpu, shader, renderPipeline, computePipeline, computePassPipeline, buffer, uniformBuffer, sampler, bindGroup } from '../../gpu/device.js';
+import { gpu, shader, FULLSCREEN_VS, renderPipeline, computePipeline, computePassPipeline, buffer, uniformBuffer, sampler, bindGroup } from '../../gpu/device.js';
 import { frameBindGroupLayout, gbufferTargets, DEPTH_MAIN, depthShadow, shadowPrimitive, VERTEX_LAYOUT, V } from '../../render/common.js';
 import { createFoliageTextures, buildMips, downsamplePipeline, createAlbedoNormalPair, createMsaaTargets, msaaResolvePass, FOLIAGE_TRANS, LEAF_ROUGH } from './foliagetex.js';
 import { buildVegetation } from './treegen.js';
-import { VEG_WGSL, IMP_WGSL, CULL_WGSL, HIZ0_WGSL, HIZ_DOWN_WGSL, IMP, MAX_TYPES, VEG_VIEWS, TYPE_FLOATS } from './shaders.js';
+import { VEG_WGSL, IMP_WGSL, CROWN_DEPTH, CULL_WGSL, HIZ0_WGSL, HIZ_DOWN_WGSL, IMP, MAX_TYPES, VEG_VIEWS, TYPE_FLOATS } from './shaders.js';
 import { TERRAIN, blocked } from '../terrain/terraingen.js';
 import { cross } from '../geom.js';
 import { mulberry32, hash2, smoothstep, clamp } from '../../core/math.js';
@@ -49,6 +49,8 @@ class Trees {
     const per = types.map(() => []);
     const add = (t, x, y, z, yaw, scale, seed, tint) => { if (t >= 0) per[t].push(x, y, z, yaw, scale, t, seed, tint); };
     const rnd = mulberry32(90210);
+    // Keep new understorey placements independent of the surveyed stands.
+    const coppice = mulberry32(731041);
     const info = {}, loc = {};
     const TS = track.def.env.trees;
     const melezes = TS.larches ? [track.sOf(TS.larches[0]), track.sOf(TS.larches[1])] : [0, -1];
@@ -97,15 +99,32 @@ class Trees {
           continue;
         }
         if (dens < 0.25) { add(pick('field', r3), x, y - 0.15, z, r4 * 6.283, 0.7 + 0.5 * r3, seed, tint); continue; }
-        // pine forest with oaks mixed in; younger pines and shrubs on the edges
-        const oaks = vnoise(x / 110 + 11, z / 110 + 5) > 0.66;
-        let t;
-        if (oaks && r2 < 0.55) t = pick('broad', r3);
-        else if (open > 0.4) t = r2 < 0.5 ? pick('edge', r3) : pick('forest', r3);
-        else t = pick('forest', r2 / 0.99);
-        const sc = (0.78 + 0.35 * r3 * r3 + 0.12 * dens) * (open > 0.4 ? 0.85 : 1);
-        add(t, x, y - 0.18, z, r4 * 6.283, sc, seed, tint);
+        // Younger broadleaves on the light side of a stand interrupt the
+        // uniform band of bare pine trunks. Age and tint vary in groups.
+        const grove = vnoise(x / 57 + 11, z / 57 + 5);
+        const young = vnoise(x / 22 + 4.7, z / 22 + 9.2);
+        const edge = open > 0.34;
+        const mixed = smoothstep(0.34, 0.76, grove) * 0.66 + (edge ? 0.19 : 0.035);
+        const t = r2 < mixed ? pick('broad', r3) : edge && r5 < 0.64 ? pick('edge', r3) : pick('forest', r5);
+        const mature = 0.72 + 0.33 * r4 + 0.15 * dens;
+        const sc = mature * (edge ? 0.63 + 0.43 * young : 0.84 + 0.26 * young);
+        const band = info.beyond;
+        add(t, x, y - 0.18, z, r4 * 6.283, sc, seed, 0.66 * r3 + 0.34 * grove);
         if (open > 0.35 && rnd() < 0.6) addHedge(x, z, 6, 0.5, 0.4);
+        if (band < 90 && (edge || young > 0.54) && coppice() < 0.39 + 0.52 * young) {
+          const ax = fx0 - fx1, az = fz0 - fz1;
+          const dir = Math.atan2(az, ax) + (coppice() - 0.5) * 1.35;
+          const n = young > 0.56 ? 3 : 2;
+          for (let k = 0; k < n; k++) {
+            const step = 2.3 + 3.9 * coppice(), angle = dir + k * 0.82;
+            const ox = x + Math.cos(angle) * step, oz = z + Math.sin(angle) * step;
+            const oy = okGround(ox, oz, 7.5);
+            if (!Number.isFinite(oy)) continue;
+            const sapling = !k && coppice() < 0.4;
+            const scale = sapling ? 0.25 + 0.21 * coppice() : 0.49 + 0.76 * coppice();
+            add(pick(sapling ? 'broad' : 'hedge', coppice()), ox, oy - 0.09, oz, coppice() * 6.283, scale, coppice(), 0.37 + 0.62 * coppice());
+          }
+        }
         continue;
       }
       // alpine: spruce, with fir in patches and larch along the larch valley and on open ground; beech in patches on
@@ -220,6 +239,7 @@ class Trees {
       const rough = P.layer === undefined ? 0.5 : LEAF_ROUGH[P.layer];
       tdata.set([typeBase[t], def.shadow, rough, small ? 1 : 0], t * TYPE_FLOATS + 12);
       tdata.set(b.prof, t * TYPE_FLOATS + 16);
+      tdata.set(b.stem, t * TYPE_FLOATS + 22);
     });
     this.impLayers = layer;
     this.typeBuf = buffer('veg-types', tdata, GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST);
@@ -304,10 +324,18 @@ class Trees {
       computePassPipeline('veg-hiz0', HIZ0_WGSL, 'main'),
       computePassPipeline('veg-hizdown', HIZ_DOWN_WGSL, 'main'),
     ]).then((p) => { [this.pipeHiz0, this.pipeHizDown] = p.slice(7); return p; });
+    const depth = shader('veg-depth', FULLSCREEN_VS + CROWN_DEPTH);
+    [this.visiblePipe, this.depthPipe] = await Promise.all([
+      renderPipeline({ label: 'veg-visible', layout, vertex: { module: im, entryPoint: 'vs_imp', buffers: [] },
+        fragment: { module: im, entryPoint: 'fs_imp_visible', targets: gbufferTargets() }, primitive: { topology: 'triangle-list', cullMode: 'none' }, depthStencil: DEPTH_MAIN }),
+      renderPipeline({ label: 'veg-depth', layout: 'auto', vertex: { module: depth, entryPoint: 'vs_full' },
+        fragment: { module: depth, entryPoint: 'fs_depth', targets: [] }, depthStencil: { ...DEPTH_MAIN, depthCompare: 'always' } }),
+    ]);
     this.hizDown = [];
     for (let m = 1; m < this.hizMips; m++) this.hizDown.push(bindGroup(this.pipeHizDown, 0, [this.hizViews[m - 1], this.hizViews[m]]));
     this.hizSrc = null;
-    this.cullGroup = bindGroup(this.pipeCull, 0, [this.cullU, this.instBuf, this.visBuf, this.argsBuf, this.typeBuf, this.hiz.createView()]);
+    this.hizView = this.hiz.createView();
+    this.cullGroup = bindGroup(this.pipeCull, 0, [this.cullU, this.instBuf, this.visBuf, this.argsBuf, this.typeBuf, this.hizView]);
     // impostor frame uniforms: per impostor type and frame, the frame basis and extents
     const FR = F * F, bk = new Float32Array(Math.max(1, this.impLayers) * FR * DRAW_STRIDE / 4);
     for (const ty of this.types) {
@@ -366,6 +394,7 @@ class Trees {
     const d = gpu.device;
     if (!this.baked) this._bake(view.group);
     const k = this.k;
+    this.mainView = renderer.main;
     const cam = view.pos;
     const f = this.cullF32, u = this.cullU32;
     // Bands follow the projected size of a plant (render resolution, field of view: renderer.lodScale), as selection
@@ -399,9 +428,7 @@ class Trees {
     f.set(pl, 12);
     // occlusion against last frame's depth, unless the camera cut or the target was just made
     const depth = renderer.targets && renderer.targets.depth;
-    const fresh = depth !== this.hizSrc;
-    if (fresh && depth) { this.hizSrc = depth; this.hiz0 = d.createBindGroup({ layout: this.pipeHiz0.getBindGroupLayout(0), entries: [{ binding: 0, resource: depth.createView() }, { binding: 1, resource: this.hizViews[0] }] }); }
-    const occ = !!depth && !fresh && !renderer.resetHistory;
+    const occ = !!depth && this.hizSrc === depth && !renderer.resetHistory;
     f.set(view.prevViewProjNJ, 12 + 120);
     f[148] = view.projNJ[0]; f[149] = view.projNJ[5]; f[150] = occ ? 1 : 0; f[151] = 2.0;
     f[152] = sp[2]; f[153] = 0; f[154] = 0; f[155] = 0;
@@ -410,18 +437,36 @@ class Trees {
     const own = !enc;
     if (own) enc = d.createCommandEncoder();
     const pass = enc.beginComputePass({ label: 'veg-cull' });
-    if (occ) {
-      pass.setPipeline(this.pipeHiz0); pass.setBindGroup(0, this.hiz0); pass.dispatchWorkgroups(64, 32);
-      pass.setPipeline(this.pipeHizDown);
-      for (let m = 1; m < this.hizMips; m++) { pass.setBindGroup(0, this.hizDown[m - 1]); pass.dispatchWorkgroups(Math.ceil(Math.max(1, 512 >> m) / 8), Math.ceil(Math.max(1, 256 >> m) / 8)); }
-    }
     pass.setPipeline(this.pipeCull); pass.setBindGroup(0, this.cullGroup);
     pass.dispatchWorkgroups(Math.ceil(this.count / 64));
     pass.end();
     if (own) d.queue.submit([enc.finish()]);
   }
 
-  draw(pass, kind, v) {
+  // Once after the main view. Rain tests against this frame. Vegetation keeps
+  // the same pyramid until the next frame, including across mirror renders.
+  finishDepth(renderer, enc) {
+    const depth = renderer.targets?.depth;
+    if (!this.ready || !this.count || !depth) return null;
+    if (depth !== this.hizSrc) {
+      this.hizSrc = depth;
+      this.hiz0 = bindGroup(this.pipeHiz0, 0, [renderer.depthView, this.hizViews[0]]);
+      this.depthGroup = bindGroup(this.depthPipe, 0, [renderer.gViews[1], renderer.gViews[0]]);
+    }
+    if (this.impLayers > 0) {
+      const p = enc.beginRenderPass({ label: 'crown-depth', colorAttachments: [],
+        depthStencilAttachment: { view: renderer.depthView, depthLoadOp: 'load', depthStoreOp: 'store' } });
+      p.setPipeline(this.depthPipe); p.setBindGroup(0, this.depthGroup); p.draw(3); p.end();
+    }
+    const pass = enc.beginComputePass({ label: 'far-depth' });
+    pass.setPipeline(this.pipeHiz0); pass.setBindGroup(0, this.hiz0); pass.dispatchWorkgroups(64, 32);
+    pass.setPipeline(this.pipeHizDown);
+    for (let m = 1; m < this.hizMips; m++) { pass.setBindGroup(0, this.hizDown[m - 1]); pass.dispatchWorkgroups(Math.ceil(Math.max(1, 512 >> m) / 8), Math.ceil(Math.max(1, 256 >> m) / 8)); }
+    pass.end();
+    return this.hizView;
+  }
+
+  draw(pass, kind, v, view) {
     if (!this.ready || !this.count) return;
     const shadow = kind === 'shadow', nT = this.types.length;
     pass.setVertexBuffer(0, this.mesh.vb);
@@ -437,7 +482,7 @@ class Trees {
     }
     // (no impostors in a cascade that leaves the crowns to the next one: shadows.js tallFrom)
     if (shadow && v - 1 < this.tallFrom) return;
-    pass.setPipeline(shadow ? this.pipeIS : this.pipeIG);
+    pass.setPipeline(shadow ? this.pipeIS : view === this.mainView ? this.visiblePipe : this.pipeIG);
     for (let t = 0; t < nT; t++) {
       if (this.types[t].layer < 0) continue;
       const slot = (v * nT + t) * 3 + 2;

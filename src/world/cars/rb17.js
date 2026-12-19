@@ -9,7 +9,7 @@ import { addLiners } from './rb17/liners.js';
 import { addForebody } from './rb17/forebody.js';
 import { HEADLAMP } from './rb17/lamps.js';
 import { makeWiper } from './rb17/wiper.js';
-import { addGreenhouse, ghEvalAtSW } from './rb17/greenhouse.js';
+import { MIRROR_RADIUS, addGreenhouse, ghEvalAtSW } from './rb17/greenhouse.js';
 import { addSuspension } from './rb17/suspension.js';
 import { addCockpit } from './rb17/cockpit.js';
 import { addSidepods } from './rb17/sidepod.js';
@@ -134,6 +134,12 @@ function buildRB17Car(opts = {}) {
     wheelRear,
     dims,
     interiorCut: true,
+    // Set the adjustable glass from the nominal driving position. Aim
+    // at a car alongside the slipstream, a little below the horizon.
+    mirrorOptics: [-1, 1].map(side => ({
+      box: [[side * 0.964 - 0.13, 0.725, -0.91], [side * 0.964 + 0.13, 0.865, -0.78]],
+      radius: MIRROR_RADIUS, aim: [side * 2.55, 0.38, 14],
+    })),
     wiper: want('greenhouse') ? makeWiper(ghEvalAtSW) : null,
     articulations: buildArticulations(cockpitAnchors),
     anchors: {

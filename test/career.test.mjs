@@ -342,7 +342,8 @@ test('the season page: sets a season up, then races its rounds on their own circ
   assert.deepEqual(c.mainRows.map((r) => [r.label, r.page]), [['Season', 'season'], ['Time trial', 'trial'], ['Driver', 'driver']]);
   assert.equal(c.mainRows[0].detail(), 'The Long Day');
   assert.deepEqual(c.pages.season.items.filter((it) => !it.node).map((it) => it.label || it.key || 'back'), ['Start season', 'car', 'difficulty', 'gridSize', 'Rivals', 'back']);
-  assert.match(row('season', 'Start season').hint, /^Round 1 opens with qualifying: Circuit du Val d.Arvenne · 3 laps · Morning sun\./);
+  assert.match(row('season', 'Start season').hint, /Qualify first/);
+  assert.match(c.pages.season.items[0].node().textContent, /^Circuit du Val d.Arvenne · 3 laps · Morning sun$/);
   // a season opens with round one's qualifying: one flying lap alone, in the dry, in the round's light
   row('season', 'Start season').run();
   const s = loadSeason(), r = nextRound(s);
@@ -354,13 +355,14 @@ test('the season page: sets a season up, then races its rounds on their own circ
   // until a lap is set the page leads with qualifying, and racing means starting last
   assert.deepEqual(c.pages.season.items.filter((it) => !it.node).map((it) => it.label || 'back'), ['Qualify for round 1', 'Race round 1', 'Rivals', 'Standings', 'Abandon season', 'back']);
   assert.equal(row('season', 'Qualify for round 1').primary, true);
-  assert.match(row('season', 'Qualify for round 1').hint, /^One flying lap alone at Circuit du Val d.Arvenne, in the dry, against the rivals. laps\. It sets your place on the grid\. No rewinds\.$/);
-  assert.match(row('season', 'Race round 1').hint, /With no lap set you start last, P12 of 12 in the /);
+  assert.equal(row('season', 'Qualify for round 1').hint, 'One dry flying lap sets your grid slot. No rewinds.');
+  assert.match(c.pages.season.items[0].node().textContent, /^First LightCircuit du Val d.Arvenne · 3 laps · Morning sun$/);
+  assert.match(row('season', 'Race round 1').hint, /^Start last at P12 of 12 · .*RB17/);
   // qualified third: the page leads with the race, from that grid
   setGrid(s, [r.rivals[0], r.rivals[1], 0, ...r.rivals.slice(2)]);
   saveSeason(s);
-  assert.deepEqual(c.pages.season.items.slice(0, 2).map((it) => [it.label, it.primary]), [['Race round 1', true], ['Qualify again', false]]);
-  assert.match(row('season', 'Race round 1').hint, /^First Light: .* You qualified P3 of 12 in the /);
+  assert.deepEqual(c.pages.season.items.slice(1, 3).map((it) => [it.label, it.primary]), [['Race round 1', true], ['Qualify again', false]]);
+  assert.match(row('season', 'Race round 1').hint, /^Qualified P3 of 12 · .*RB17/);
   row('season', 'Race round 1').run();
   const o = log.start[1];
   assert.deepEqual(o.season, { index: 0, name: 'First Light', rounds: 6, qualified: true });
@@ -372,7 +374,8 @@ test('the season page: sets a season up, then races its rounds on their own circ
   saveSeason(s);
   assert.equal(c.mainRows[0].detail(), 'Round 2 of 6');
   const go = row('season', 'Race round 2');
-  assert.match(go.hint, /^High Sun: Circuit de Spa-Francorchamps · 2 laps · Midday sun · Changeable\. With no lap set you start last, P12 of 12 in the /);
+  assert.match(c.pages.season.items[0].node().textContent, /^High SunCircuit de Spa-Francorchamps · 2 laps · Midday sun · Changeable$/);
+  assert.match(go.hint, /^Start last at P12 of 12 · .*RB17/);
   assert.equal(row('season', 'Standings').detail(), 'P2 · 18 pts');
   go.run();
   assert.deepEqual(log.set, [['circuit', 'spa']]);
@@ -385,7 +388,7 @@ test('the season page: sets a season up, then races its rounds on their own circ
   assert.equal(all(rv, 'tb').length, 11);
   assert.match(all(rv, 'tb')[0].textContent, /^8.+ · Alpenglow Works(Late braker)$/);
   // its calendar and tables draw: a line per round, per driver and per team
-  const cal = c.pages.season.items.find((it) => it.node).node();
+  const cal = c.pages.season.items.at(-1).node();
   assert.deepEqual(all(cal, 'tb').map((l) => l.textContent), ["1First Light · Val d'ArvenneP2 · 18 pts", '2High Sun · Spa-FrancorchampsNext', '3Long Shadows · NordschleifeAfternoon', '4Golden Hour · La SartheGolden hour', "5Last Light · Val d'ArvenneDusk", '6Full Moon · Nürburgring 24hNight']);
   assert.equal(c.pages.standings.items[0], back, 'Back first: the table scrolls under it');
   const tb = all(c.pages.standings.items[1].node(), 'tb');

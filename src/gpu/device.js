@@ -24,12 +24,14 @@ async function initGPU(canvas) {
   if (!navigator.gpu) throw new GpuUnsupportedError('This browser does not expose WebGPU.');
   const adapter = await navigator.gpu.requestAdapter({ powerPreference: 'high-performance' });
   if (!adapter) throw new GpuUnsupportedError('No WebGPU adapter is available on this device.');
-  const wanted = ['float32-filterable', 'timestamp-query', 'depth-clip-control', 'rg11b10ufloat-renderable', 'float32-blendable'];
+  const wanted = ['float32-filterable', 'timestamp-query', 'depth-clip-control', 'rg11b10ufloat-renderable', 'float32-blendable', 'indirect-first-instance'];
   const requiredFeatures = wanted.filter((f) => adapter.features.has(f));
   const L = adapter.limits;
   const requiredLimits = {
     maxTextureDimension2D: Math.min(L.maxTextureDimension2D, MAX_TEXTURE_2D),
     maxColorAttachmentBytesPerSample: Math.min(L.maxColorAttachmentBytesPerSample, 64),
+    // Extra slot for the compacted reflection rays where the adapter allows it.
+    maxStorageBuffersPerShaderStage: Math.min(L.maxStorageBuffersPerShaderStage, 9),
     maxStorageBufferBindingSize: Math.min(L.maxStorageBufferBindingSize, 1 << 30),
     maxBufferSize: Math.min(L.maxBufferSize, 1 << 30),
     maxComputeWorkgroupStorageSize: L.maxComputeWorkgroupStorageSize,
@@ -195,13 +197,15 @@ function bindGroup(pipeline, index, entries, label) {
   });
 }
 
-// Bindings of group 0 that an entry point statically reaches (its call graph, comments stripped): with layout 'auto'
+// Bindings of the given group that an entry point statically reaches (its call graph, comments stripped): with layout 'auto'
 // a pipeline's bind group layout holds exactly these, so several entry points can share one module's declarations
 // and each still stays within the per-stage limits.
-function usedBindings(code, entry) {
+function usedBindings(code, entry, group) {
   code = code.replace(/\/\*[\s\S]*?\*\/|\/\/[^\n]*/g, '');
   const res = new Map();
-  for (const m of code.matchAll(/@group\(0\)\s*@binding\((\d+)\)\s*var(?:<[^>]*>)?\s+(\w+)/g)) res.set(m[2], +m[1]);
+  for (const m of code.matchAll(/@group\((\d+)\)\s*@binding\((\d+)\)\s*var(?:<[^>]*>)?\s+(\w+)/g)) {
+    if (+m[1] === group) res.set(m[3], +m[2]);
+  }
   const fns = new Map(), re = /\bfn\s+(\w+)\s*\(/g;
   let m;
   while ((m = re.exec(code))) {
@@ -222,11 +226,12 @@ function usedBindings(code, entry) {
   }
   return used;
 }
-// A group-0 bind group holding only the bindings `entry` uses; resources[i] is the resource at binding i.
-function entryBindGroup(pipeline, code, entry, resources, label) {
-  const used = pipeline._used || (pipeline._used = usedBindings(code, entry));
+// A bind group holding only the bindings `entry` uses; resources[i] is the resource at binding i.
+function entryBindGroup(pipeline, code, entry, resources, label, group = 0) {
+  const sets = pipeline._used || (pipeline._used = []);
+  const used = sets[group] || (sets[group] = usedBindings(code, entry, group));
   return gpu.device.createBindGroup({
-    label, layout: pipeline.getBindGroupLayout(0),
+    label, layout: pipeline.getBindGroupLayout(group),
     entries: [...used].sort((a, b) => a - b).map((binding) => ({ binding, resource: asResource(resources[binding]) })),
   });
 }

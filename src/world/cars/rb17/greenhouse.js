@@ -2,6 +2,7 @@
 // Shark Fin, Split-Oval Titanium Exhaust, Swan-Neck Mirrors, Centre Wiper, Fuel Filler,
 // and Door Handle Recesses for the Red Bull RB17 (3.150 m wheelbase).
 // Authoring Car Frame: [s, w, h] in metres (s = aft from axle midpoint, w = right, h = up).
+import { RUBBER_HEEL, RUBBER_TIP } from './wiper.js';
 import { shoulder, onShoulder, pastShoulder, beltWidth } from './shoulder.js';
 import { ZONE } from '../../carslot.js';
 import { TAU, clamp, lerp, sstep, sstep5, vAdd, vSub, vScale, vDot, vCross, vLen, vNorm, vLerp, linspace, pchipPts, cubicPts, CubicSpline1D, analyticSurface, sdfPolygon, emitSweep, emitRows, emitSurface, emitTrimFlange, chordLengths } from './cad.js';
@@ -243,7 +244,9 @@ const sideOfScreen = through([[-1.378, .925], [-1.28, .934], [-1.16, .941], [-1.
   [-.801, .9575], [-.765, .9615]]);
 const _wsPoly = mirrored([...toSV(paneBow(FRONT_BOW, 55)), ...sideOfScreen.slice(1),
   ..._pillar.filter(([, y]) => y < .957 * V_SCALE), ...through(ROOF_BOW).slice(1)]);
+const SEAT = .0008; // gap around a pane
 const sdfWindscreen = (s, v) => sdfPolygon(s, v * V_SCALE, _wsPoly);
+const windscreenTrim = (s, v) => sdfWindscreen(s, v) + SEAT;
 
 const ROOF_SIDE = [[-.5875, .4446], [-.561, .4638], [-.538, .4782], [-.500, .5000], [-.458, .5208], [-.412, .5425], [-.370, .557], [-.329, .573],
   [-.288, .585], [-.247, .5945], [-.212, .6055], [-.185, .6215], [-.156, .650], [-.135, .673], [-.110, .706], [-.0815, .753], [-.0585, .802],
@@ -430,7 +433,7 @@ function addMasterCanopyAndCoaming(mesh, glazing = mesh) {
     const rearFade = 1 - 0.08 * sstep5(1.30, 2.19, s);
     return 0.96 * beltFade * rearFade;
   };
-  const GROOVE = .0015, SEAT = .0008;      // half of a cover's groove, and the gap round a pane
+  const GROOVE = .0015; // half of a cover's groove
   const inDoor = (s, v) => -sdfDoorPanel(s, v) - SHUT - EDGE_R, outDoor = (s, v) => sdfDoorPanel(s, v) - SHUT - EDGE_R;
 
   // Follow the acute corner where each side of the inlet cover meets
@@ -597,7 +600,7 @@ function addMasterCanopyAndCoaming(mesh, glazing = mesh) {
   const sideV = gridRanges([[.42, .51, 8], [.51, .93, 28], [.93, .995, 9]]);
   // The panes, flush with the carbon, and the black border printed on their inner face. It hides the screen pillar.
   glazing.label('windscreen');
-  addLaminatedPane(glazing, mesh, screenS, screenV, (s, v) => Math.max(sdfWindscreen(s, v) + SEAT, -outDoor(s, v) - EDGE_R));
+  addLaminatedPane(glazing, mesh, screenS, screenV, (s, v) => Math.max(windscreenTrim(s, v), -outDoor(s, v) - EDGE_R));
   const windowStart = glazing.vertexCount, edgeStart = mesh.vertexCount;
   glazing.label('sideWindow');
   addLaminatedPane(glazing, mesh, sideS, sideV, (s, v) => Math.max(sdfSideGlass(s, v) + SEAT, -inDoor(s, v) - EDGE_R));
@@ -930,6 +933,7 @@ function addFuelFillerFlap(mesh, fixedLoops) {
 // in the fore-aft direction and the rear-facing glass has one optical surface.
 // 001/004 constrain the rise and roll, 005 the chord and sweep. 003 and 011
 // show how the blade thickens into the head and how the frame carries the pane.
+const MIRROR_RADIUS = 1.8;
 function addSwanNeckMirrors(mesh) {
   // Centre breadth and height, half-thickness, trailing edge, leading edge (m): a flat blade up from its base on the
   // fender, bent over into a pod with a recessed glass (edges from 004 and 005, thickness and bend from 001).
@@ -1023,7 +1027,7 @@ function addSwanNeckMirrors(mesh) {
   // The pane has its own optical surface, toed in towards the driver and
   // gently convex. The gasket follows this surface around its entire rim.
   const lens = (w, h, lift = 0) => {
-    const x = w - .964, y = h - .793, R = 1.8;
+    const x = w - .964, y = h - .793, R = MIRROR_RADIUS;
     const s = -.8448 + .299 * x - .045 * y - (x * x + y * y) / (2 * R);
     return { p: [s + lift, w, h], n: vNorm([1, x / R - .299, .045 + y / R]) };
   };
@@ -1052,13 +1056,13 @@ function addSwanNeckMirrors(mesh) {
   }
   join(previous, row(wall.map(({ p }, i) => ({ p, n: inside[i] })), ZONE.PAINT, .6));
   join(row(wall, ZONE.TRIM, .18), row(seal, ZONE.TRIM, .18));
-  previous = row(glass, ZONE.CHROME, 1);
-  join(row(seal, ZONE.CHROME, .75), previous);
+  previous = row(glass, ZONE.MIRROR, 1);
+  join(row(seal, ZONE.MIRROR, .75), previous);
   for (const f of [.80, .60, .40, .20]) {
-    const next = row(glass.map(({ p }) => lens(lerp(.964, p[1], f), lerp(.793, p[2], f))), ZONE.CHROME, 1);
+    const next = row(glass.map(({ p }) => lens(lerp(.964, p[1], f), lerp(.793, p[2], f))), ZONE.MIRROR, 1);
     join(previous, next); previous = next;
   }
-  const hub = row([lens(.964, .793)], ZONE.CHROME, 1)[0];
+  const hub = row([lens(.964, .793)], ZONE.MIRROR, 1)[0];
   for (let i = 0; i < count; i++) mesh.tri(previous[i], hub, previous[(i + 1) % count]);
   mesh.mirrorRange(first, indices);
 
@@ -1178,7 +1182,13 @@ function addCentreWiper(mesh) {
     const f = surf.frame(lerp(u0, u1, .6), .01);
     emitSurface(mesh, surf, linspace(u0, u1, n), linspace(0, TAU, 17), { zone, ao, flip: f.n[1] < 0, mirror: false });
     for (const u of [u0, u1]) {
-      const ring = linspace(0, TAU, 17).slice(0, -1).map(p => surf.frame(u, p).p), m = ring.reduce((q, r) => vAdd(q, vScale(r, 1 / ring.length)), [0, 0, 0]), nn = u === u0 ? [-1, 0, 0] : [1, 0, 0];
+      const ring = linspace(0, TAU, 17).slice(0, -1).map(p => surf.frame(u, p).p), m = ring.reduce((q, r) => vAdd(q, vScale(r, 1 / ring.length)), [0, 0, 0]);
+      // The bent arm's ends are oblique. Use the plane of this ring,
+      // oriented towards the free end, for the cap's shading normal.
+      const [s1, h1, s0, h0] = c.map(q => q.eval(u));
+      const inside = surf.frame(lerp(u, (u0 + u1) / 2, .01), 0).p;
+      const end = vNorm([h1 - h0, 0, s0 - s1]);
+      const nn = vDot(end, vSub(m, inside)) >= 0 ? end : vScale(end, -1);
       const c0 = mesh.v(m, nn, zone, ao), ids = ring.map(r => mesh.v(r, nn, zone, ao));
       for (let i = 0; i < ids.length; i++) { const q = ids[(i + 1) % ids.length]; mesh.tri(c0, u === u0 ? q : ids[i], u === u0 ? ids[i] : q); }
     }
@@ -1190,11 +1200,23 @@ function addCentreWiper(mesh) {
     [.76, -1.2554, .8510, -1.2483, .8278], [.86, -1.2040, .8712, -1.1937, .8506], [.90, -1.1834, .8793, -1.1851, .8529], [.93, -1.1730, .8827, -1.1765, .8505], [.96, -1.1627, .8818, -1.1690, .8465],
     [.98, -1.1524, .8760, -1.1625, .8432], [1, -1.1386, .8686, -1.1555, .8413], [1.03, -1.1172, .8590, -1.1427, .8440]], u => lerp(.0052, .0042, clamp(u / .4, 0, 1)), ZONE.CARBON, 90);
   mesh.curPart = PKG.PART.WIPER_BLADE;
-  const glass = (s) => GH_SURF.frame(s, 0).p[2], blade = [[-1.4735, .7094], [-1.3828, .7478], [-1.3107, .7792], [-1.2471, .8062], [-1.1645, .8390], [-1.1070, .8629], [-1.0128, .8970], [-.9422, .9212], [-.8680, .9425]];
+  const blade = [[-1.4735, .7094], [-1.3828, .7478], [-1.3107, .7792], [-1.2471, .8062], [-1.1645, .8390], [-1.1070, .8629], [-1.0128, .8970], [-.9422, .9212], [-.8680, .9425]];
   const foot = pchipPts(blade), crown = pchipPts([[-1.4735, .7110], [-1.4651, .7227], [-1.4551, .7325], [-1.4467, .7380], [-1.4181, .7550], [-1.3777, .7728], [-1.3065, .8022], [-1.2383, .8302], [-1.1937, .8488], [-1.1382, .8691],
     [-1.0943, .8855], [-1.0408, .9050], [-.9871, .9229], [-.9331, .9399], [-.9114, .9453], [-.8978, .9466], [-.8843, .9464], [-.8740, .9452], [-.8680, .9432]]);
   fairing(linspace(-1.4735, -.8680, 60).map(s => [s, s, crown.eval(s), s, Math.min(foot.eval(s), crown.eval(s) - .0006)]), () => .0027, ZONE.CARBON, 53);
-  fairing(linspace(-1.4700, -.8660, 50).map(s => [s, s, foot.eval(Math.min(s, -.868)) + .002, s, glass(s) - GLASS_SINK + .00016]), () => .0017, ZONE.TRIM, 38, .5);
+  // Extrude the rubber along the glass normal to the underside of the
+  // backing strip. Both ends of a rib stay in one moving section.
+  const ribs = 38;
+  fairing(linspace(RUBBER_HEEL, RUBBER_TIP, ribs).map(s => {
+    const { h, n } = ghEvalAtSW(s, 0);
+    const lip = h - GLASS_SINK + .00016;
+    let z = s, top;
+    for (let i = 0; i < 5; i++) {
+      top = foot.eval(clamp(z, -1.4735, -.868)) + .002;
+      z = s + (top - lip) * n[0] / n[2];
+    }
+    return [s, z, top, s, lip];
+  }), () => .0017, ZONE.TRIM, ribs, .5);
   mesh.curPart = parked;
 }
 
@@ -1234,4 +1256,4 @@ function addGreenhouse(mesh, glazing = mesh) {
   addCentreWiper(mesh);
 }
 
-export { addGreenhouse, ghEvalAtSW, deckCourses };
+export { MIRROR_RADIUS, addGreenhouse, ghEvalAtSW, deckCourses, windscreenTrim };

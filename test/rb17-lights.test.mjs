@@ -5,12 +5,30 @@ import { makeCarParams, WEATHER_GRIP } from '../src/sim/params.js';
 import { Car, makeRenderState } from '../src/sim/vehicle.js';
 import { buildRB17Car } from '../src/world/cars/rb17.js';
 import { ZONE } from '../src/world/carslot.js';
+import { buildCarLods } from '../src/render/carlod.js';
 
 test('rebuilding the forebody preserves the headlamp housings and lenses', () => {
   const first = buildRB17Car({ sections: ['forebody'] });
   const next = buildRB17Car({ sections: ['forebody'] });
   for (const key of ['body', 'lampCovers']) {
     assert.ok(first[key]?.positions.length && isDeepStrictEqual(first[key], next[key]), key);
+  }
+});
+
+test('RB17 keeps the two light guides separate from the outer LED cores at all distances', () => {
+  const { body } = buildRB17Car({ sections: ['forebody'] });
+  for (const { positions, indices, zones } of buildCarLods(body)) {
+    for (const side of [-1, 1]) {
+      let inside = Infinity, outside = 0, nearestCore = Infinity;
+      for (const v of indices) {
+        const x = positions[3 * v] * side;
+        if (x <= 0) continue;
+        if (zones[v] === ZONE.DRL) { inside = Math.min(x, inside); outside = Math.max(x, outside); }
+        if (zones[v] === ZONE.HEADLIGHT) nearestCore = Math.min(x, nearestCore);
+      }
+      assert.ok(inside < 0.25 && outside > 0.82, 'the light guide spans the forebody');
+      assert.ok(nearestCore > outside && nearestCore < 0.87, 'the projector bank begins past the guide');
+    }
   }
 });
 

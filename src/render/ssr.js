@@ -21,7 +21,7 @@
 // target (carryLit), so the rays still find what the screen showed. Without them every ray that met a tree, a person
 // or the grass (none of which the world trace knows) went on to the sky, and the forest vanished from a wet road for
 // a frame at each step, along with the trees' change of detail that the new size brings.
-import { gpu, texture, uniformBuffer, storageBuffer, sampler, bindGroup, entryBindGroup, computePassPipeline, fullscreenPipeline, dispatch2D, clearTextures } from '../gpu/device.js';
+import { gpu, buffer, texture, uniformBuffer, storageBuffer, sampler, bindGroup, entryBindGroup, computePassPipeline, fullscreenPipeline, dispatch2D, clearTextures } from '../gpu/device.js';
 import { WGSL_VIEW, WGSL_COMMON, WGSL_BRDF, WGSL_VIEW_RAY, WGSL_TEMPORAL, WGSL_BLUE_NOISE, blueNoiseView, MODEL, HDR_FORMAT } from './common.js';
 import { WGSL_SHADOW_U, WGSL_SHADOW_TAP } from './shadows.js';
 import { WGSL_ATMO, WGSL_DOME_UV, WGSL_SKY_RAD } from './atmosphere.js';
@@ -30,12 +30,40 @@ import { WGSL_LIGHTS_DIFFUSE } from './lights.js';
 import { wgslFog } from './lighting.js';
 import { WGSL_VOL_U } from './volumetrics.js';
 import { WGSL_CAR_MATERIAL } from './cars.js';
+import { MAX_CAR_OCC } from './carProfile.js';
 import { WGSL_RT_COMMON, WGSL_WORLD, rtTraceWgsl } from './rtscene.js';
 import { WGSL_DDGI_U, WGSL_DDGI_FAST } from './ddgi.js';
 import { WGSL_GI_OFFSET } from './gi.js';
 import { ZONE } from '../world/carslot.js';
 
-const HIZ_LEVELS = 9;
+const HIZ_LEVELS = 9, NEAR_ORIGIN = 256;
+
+// The broad phase needs just the origin, local up axis and squared radius.
+// Keep all 20 together in the ray uniforms. The 192-byte instance records
+// (including rig, paint and previous pose) are only needed on a hit.
+function packCarBounds(u, C, centre) {
+  const n = Math.min(C?.visible ?? 0, MAX_CAR_OCC);
+  u[9] = u[0];
+  if (!n) return 12;
+  const b = C.body, stride = b.length / C.count;
+  const compact = centre && n === C.visible;
+  let count = 0;
+  for (let i = 0; i < n; i++) {
+    const o = i * stride, k = 12 + i * 8;
+    u[k] = b[o + 3]; u[k + 1] = b[o + 7]; u[k + 2] = b[o + 11]; u[k + 3] = b[o + 25] ** 2;
+    u[k + 4] = b[o + 1]; u[k + 5] = b[o + 5]; u[k + 6] = b[o + 9];
+    // A traced segment starting near the camera can reach no farther
+    // than NEAR_ORIGIN + ray length. Inflate by the banked sphere's
+    // centre offset, radius and float rounding. Keep original hit order.
+    if (compact) {
+      const x = u[k] - centre[0], y = u[k + 1] - centre[1], z = u[k + 2] - centre[2];
+      const reach = NEAR_ORIGIN + u[5] + Math.abs(b[o + 25]) + 0.75;
+      if (x * x + y * y + z * z <= reach * reach) u[19 + 8 * count++] = i;
+    }
+  }
+  if (compact) u[9] = count;
+  return 12 + n * 8;
+}
 
 const HIZ_CS = /* wgsl */`
 @group(0) @binding(0) var src: texture_2d<f32>;
@@ -81,62 +109,106 @@ fn prevSame(puv: vec2f, v: vec2f) -> bool {
   return prevVelSame(vp, v, view.size.xy);
 }
 `;
-// The froxel volume's light between a reflecting surface and what it reflects. volumetrics.js integrates the medium
-// it injects (the excess over the analytic haze: mist, rain-laden air, lamp cones) along each camera ray; the medium at
-// a point is recovered from two neighbouring slices of that integral through the point (the extinction from the ratio
-// of their transmittances, the light scattered per metre from the difference of their sums), and the reflected
-// segment is integrated as four slabs, each homogeneous at its midpoint, that lengthen with the distance as the
-// grid's slices do (Hillaire, "Physically Based and Unified Volumetric Rendering in Frostbite", SIGGRAPH 2015: the
-// froxel grid answers any point in the frustum, and is integrated slab by slab in just this way). The
-// grid read is last frame's (the volume is integrated after this pass), found through last frame's camera; points
-// off its frustum take its nearest edge, the medium changing slowly across the view. The scattered light is the
-// grid's own, toward the camera rather than along the reflected ray: the phase function's difference is left out.
+// Current-frame local scattering (radiance/metre) and extinction (1/m),
+// before the camera-path integral. Use a single trilinear tap per segment.
+// This avoids differencing two nearly opaque half-float transmittances.
+// The scattering phase is still that seen by the primary camera.
 const FROXEL_SEGMENT = /* wgsl */`
-fn froxelMedium(x: vec3f) -> vec4f {
-  let c = view.prevViewProjNJ * vec4f(x, 1.0);
-  if (c.w <= vu.depth.x) { return vec4f(0.0); }
-  let ndc = c.xy / c.w;
-  let uv = clamp(ndcToUv(ndc), vec2f(0.0), vec2f(1.0));
-  let z = min(c.w, vu.depth.y / exp(vu.depth.z / vu.grid.z));
-  let w = log(z / vu.depth.x) / vu.depth.z - 0.5 / vu.grid.z;
-  let A = textureSampleLevel(volTex, lin, vec3f(uv, w), 0.0);
-  let B = textureSampleLevel(volTex, lin, vec3f(uv, w + 1.0 / vu.grid.z), 0.0);
-  // ray length per z-slice along last frame's view ray through x (consistent with prevViewProjNJ)
-  let rayLen = length(vec3f(ndc.x * view.misc.x, ndc.y * view.misc.y, 1.0));
-  let d = (exp(vu.depth.z / vu.grid.z) - 1.0) * z * rayLen;
-  let tA = max(A.a, 1e-4); let tr = clamp(B.a / tA, 1e-4, 1.0);
-  let sig = -log(tr) / d;
-  let src = max(B.rgb - A.rgb, vec3f(0.0)) / tA;
-  return vec4f(src * select(sig / max(1.0 - tr, 1e-6), 1.0 / d, sig * d < 1e-3), sig);
-}
 fn froxelSegment(c: vec3f, p: vec3f, R: vec3f, L: f32) -> vec3f {
-  // Skip 8 3D texture fetches per pixel when the froxel medium is inactive (clear dry daytime).
-  let froxOn = view.misc.z > 0.01 || view.fog.x > 0.00008 || lightU.head2.y > 0.01 || vu.valley.x > 0.0;
-  if (vu.grid.w < 0.5 || su.p2.w > 0.5 || L <= 0.5 || !froxOn) { return c; }
-  let Lc = min(L, vu.depth.y);
+  let froxOn = view.misc.z > 0.01 || view.fog.x > 0.00008 || lightU.head2.y > 0.01 || vu.valley.x > 0.0 || lightU.head2.w > 0.0;
+  if (vu.grid.w < 0.5 || su.p2.w > 0.5 || L <= 0.12 || !froxOn) { return c; }
+  // Eight intervals exponential in distance from the reflector. Even
+  // a sky ray across the 600 m grid samples its first metre of spray.
+  let k = 0.35;
+  let ratio = exp(log(1.0 + min(L, vu.depth.y) / k) * 0.125);
+  let origin = view.viewProjNJ * vec4f(p, 1.0);
+  let step = view.viewProjNJ * vec4f(R, 0.0);
   var acc = vec3f(0.0); var T = 1.0; var t0 = 0.0;
-  for (var i = 1; i <= 4; i++) {
-    let t1 = Lc * sq(f32(i) / 4.0);
-    let m = froxelMedium(p + R * (0.5 * (t0 + t1)));
-    let ds = t1 - t0;
+  for (var i = 0; i < 8; i++) {
+    let t1 = (t0 + k) * ratio - k;
+    let q = origin + step * (0.5 * (t0 + t1));
+    if (q.w <= vu.depth.x || q.w > vu.depth.y || T < 0.002) { break; }
+    let ndc = q.xy / q.w;
+    // Outside the view the local plume is unknown. Do not extrude the
+    // last lit voxel on the edge of the screen to the horizon.
+    let edge = max(abs(ndc.x), abs(ndc.y));
+    if (edge >= 1.04) { break; }
+    let uvw = vec3f(ndcToUv(ndc), log(q.w / vu.depth.x) / vu.depth.z);
+    let m = textureSampleLevel(volTex, lin, uvw, 0.0);
+    let ds = (t1 - t0) * (1.0 - smoothstep(0.97, 1.04, edge));
     let tr = exp(-m.a * ds);
     acc += T * m.rgb * select((1.0 - tr) / max(m.a, 1e-9), ds, m.a * ds < 1e-3);
     T *= tr; t0 = t1;
   }
-  return c * T + acc;
+  return max(vec3f(0.0), c * T + acc);
 }`;
-const traceCs = (prevVel, volFog, useBN, ddgiBounce) => /* wgsl */`
+// Dense second dispatch for world misses. The first 16 bytes double as
+// indirect arguments and a counter. Only the first pass writes the queue.
+// Position, normal and the ray origin reconstruct from the same G-buffer.
+// Each pixel contributes at most one 48-byte record, even across a quad.
+const RAY_BYTES = 48;
+const WGSL_QUEUE = /* wgsl */`
+struct WorldRay {
+  dir: vec3f, fade: f32,
+  screen: vec3f, confidence: f32,
+  dist: f32, rough: f32, z: f32, key: u32,
+}
+struct OutputQueue { groups: vec3u, count: atomic<u32>, items: array<WorldRay> }
+struct InputQueue { groups: vec3u, count: u32, items: array<WorldRay> }
+@group(0) @binding(12) var<storage, read_write> pending: OutputQueue;
+@group(0) @binding(13) var<storage, read> rays: InputQueue;
+var<private> nextRay: WorldRay;
+var<private> missed: bool;
+var<workgroup> bucket: atomic<u32>;
+var<workgroup> baseRay: u32;
+
+fn flushRays(lane: u32) {
+  var slot = 0u;
+  if (missed) { slot = atomicAdd(&bucket, 1u); }
+  workgroupBarrier();
+  if (lane == 0u) {
+    let n = atomicExchange(&bucket, 0u);
+    if (n > 0u) { baseRay = atomicAdd(&pending.count, n); }
+  }
+  workgroupBarrier();
+  if (missed) {
+    pending.items[baseRay + slot] = nextRay;
+    missed = false;
+  }
+}
+
+@compute @workgroup_size(1) fn rayDispatch() {
+  pending.groups = vec3u((atomicLoad(&pending.count) + 63u) / 64u, 1u, 1u);
+}
+
+@compute @workgroup_size(64) fn world(@builtin(global_invocation_id) id: vec3u) {
+  if (id.x >= rays.count) { return; }
+  let ray = rays.items[id.x];
+  let t = vec2u(ray.key & 16383u, (ray.key >> 14u) & 16383u);
+  let hitDyn = (ray.key & (1u << 28u)) != 0u;
+  let lake = (ray.key & (1u << 29u)) != 0u;
+  let pix = min(vec2i(t) * i32(su.p1.w), vec2i(view.size.xy) - 1);
+  let N = select(octDecode(textureLoad(gNormal, pix, 0).xy), vec3f(0.0, 1.0, 0.0), lake);
+  let p = view.camPos.xyz + viewRay((vec2f(pix) + 0.5) / view.size.xy) * ray.z;
+  worldCarFirst = onCar(p);
+  let wc = traceWorld(p + N * (0.02 + ray.z * 0.002), ray.dir, false);
+  storeRay(t, p, ray.dir, ray.rough, ray.fade, hitDyn, ray.screen, ray.confidence, ray.dist, wc, 1.0 - ray.confidence);
+}`;
+
+const traceCs = (prevVel, volFog, useBN, ddgiBounce, queued = false) => /* wgsl */`
 ${WGSL_VIEW}
 ${WGSL_COMMON}
 ${WGSL_ATMO}
 ${WGSL_BRDF}
 ${WGSL_SSR_U}
 ${ddgiBounce ? WGSL_DDGI_U : ''}
+struct CarBounds { origin: vec4f, up: vec4f }
 struct RtU {
   head: vec4f,     // x = cars drawn, y = car BLAS triangle base (vec4s), z = car capacity, w = trace into the world
   opt: vec4f,      // x = parts traced (bits: 1 ground, 2 cars, 4 venue, 8 far land), y = reach (m), z = GI rays per pixel,
                    // w = 1 when DDGI multi-bounce is live
-  ext: vec4f,      // x = first venue triangle in rtScene (vec4s)
+  ext: vec4f,      // x = first venue triangle in rtScene, y = count for nearby ray origins
+  bounds: array<CarBounds, ${MAX_CAR_OCC}>,
 }
 struct CarInst { m0: vec4f, m1: vec4f, m2: vec4f, q0: vec4f, q1: vec4f, q2: vec4f, c0: vec4f, c1: vec4f, aero: vec4f, rig0: vec4f, rig1: vec4f, rig2: vec4f }
 ${WGSL_SHADOW_U}
@@ -178,7 +250,7 @@ ${useBN ? '@group(0) @binding(11) var blueNoiseTex: texture_2d<f32>;' : ''}
 @group(1) @binding(23) var<storage, read> staticLights: array<Light>;
 @group(1) @binding(24) var<storage, read> lightCells: array<vec4u>;
 ${volFog ? `${WGSL_VOL_U}
-@group(1) @binding(25) var volTex: texture_3d<f32>;         // last frame's froxel light, integrated from the camera (volumetrics.js)
+@group(1) @binding(25) var volTex: texture_3d<f32>;         // current local scattering and extinction (volumetrics.js)
 @group(1) @binding(26) var<uniform> vu: VolU;` : ''}
 ${ddgiBounce ? `@group(2) @binding(0) var<uniform> ddU: DdgiU;
 @group(2) @binding(1) var ddIrr: texture_2d_array<f32>;
@@ -288,20 +360,37 @@ fn instBasis(ci: CarInst) -> mat3x3f {
   return mat3x3f(vec3f(ci.m0.x, ci.m1.x, ci.m2.x), vec3f(ci.m0.y, ci.m1.y, ci.m2.y), vec3f(ci.m0.z, ci.m1.z, ci.m2.z));
 }
 fn instOrigin(ci: CarInst) -> vec3f { return vec3f(ci.m0.w, ci.m1.w, ci.m2.w); }
+fn carBounds(i: i32) -> CarBounds {
+  if (i < ${MAX_CAR_OCC}) { return ru.bounds[i]; }
+  // Extra instances in developer scenes are still traced.
+  let ci = carInst[i];
+  return CarBounds(vec4f(instOrigin(ci), ci.c0.y * ci.c0.y), vec4f(instBasis(ci)[1], 0.0));
+}
 fn wheelIndex(car: i32, wheel: i32) -> i32 { return (car + (wheel / 2) * i32(ru.head.z)) * 2 + (wheel & 1); }
+// A common list for all near rays keeps adjacent lanes on the same car.
+// Far origins and oversized developer scenes use the complete field.
+fn carCount(p: vec3f) -> i32 {
+  let d = p - view.camPos.xyz;
+  return i32(select(ru.head.x, ru.ext.y, dot(d, d) <= ${NEAR_ORIGIN ** 2}.0));
+}
+fn carIndex(slot: i32, n: i32) -> i32 {
+  if (n == i32(ru.head.x)) { return slot; }
+  return i32(ru.bounds[slot].up.w);
+}
 fn traceCars(ro: vec3f, rd: vec3f, tMax: f32, isGI: bool) -> CarHit {
   var best = CarHit(tMax, -1, -1, 0, vec3f(0.0), vec3f(0.0, 1.0, 0.0));
-  let n = i32(ru.head.x);
-  for (var i = 0; i < n; i++) {
-    let ci = carInst[i];
-    let bm = instBasis(ci); let o = instOrigin(ci);
-    let oc = ro - (o + bm[1] * 0.55);
-    let r = ci.c0.y;
-    let b = dot(oc, rd); let c = dot(oc, oc) - r * r;
+  let n = carCount(ro);
+  for (var j = 0; j < n; j++) {
+    let i = carIndex(j, n);
+    let bounds = carBounds(i);
+    let o = bounds.origin.xyz;
+    let oc = ro - (o + bounds.up.xyz * 0.55);
+    let b = dot(oc, rd); let c = dot(oc, oc) - bounds.origin.w;
     if (c > 0.0 && (b > 0.0 || b * b < c)) { continue; }
     let tNear = select(0.0, -b - sqrt(b * b - c), c > 0.0);
     if (tNear > best.t) { continue; }
-    let bt = transpose(bm);
+    let ci = carInst[i];
+    let bm = instBasis(ci); let bt = transpose(bm);
     let lo = bt * (ro - o); let ld = bt * rd;
     let triBase = u32(ru.head.y);
     // (a diffuse ray takes the first panel the ordered walk finds, not the nearest of them all: from a seat inside
@@ -433,6 +522,7 @@ fn traceWorld(ro: vec3f, rd: vec3f, isGI: bool) -> vec3f {
     worldEnv = true;
     if (rd.y < 0.5 && (parts & 8u) != 0u) { tf = traceFar(ro, rd, max(ru.opt.y, 30.0), 40); }
     if (tf <= 0.0) { return skyAt(rd); }
+    worldT = tf;
     let fp = ro + rd * tf;
     let fs = seen(fp);
     if (fs.a > 0.5) { return fs.rgb; }
@@ -470,7 +560,8 @@ fn traceWorld(ro: vec3f, rd: vec3f, isGI: bool) -> vec3f {
       else if (zone == ${ZONE.MIRROR}) { ca = vec3f(0.02); cf = 0.86; }        // silvered glass (mirrors.js)
       else if (zone == ${ZONE.GLASS}) { ca = vec3f(0.006); cf = 0.04; }
       else if (zone == ${ZONE.CARBON}) { ca = vec3f(0.017); cf = 0.04; }
-      else if (zone == ${ZONE.HEADLIGHT}) { ca = vec3f(0.5); ce = vec3f(0.86, 0.93, 1.0) * mix(600.0, 40000.0, lamps * lamps); }
+      else if (zone == ${ZONE.HEADLIGHT}) { ca = vec3f(0.5); ce = vec3f(0.86, 0.93, 1.0) * select(0.0, mix(600.0, 40000.0, lamps * lamps), lamps > 0.0); }
+      else if (zone == ${ZONE.DRL}) { ca = vec3f(0.15); ce = vec3f(0.67, 0.83, 1.0) * runningLightNits(lamps, view.sunColor.w); }
       else if (zone == ${ZONE.TAILLIGHT}) { ca = vec3f(0.3, 0.01, 0.005); ce = vec3f(1.0, 0.03, 0.015) * mix(mix(90.0, 1400.0, lamps), 26000.0, ci.c0.w); }
       else if (zone == ${ZONE.RAINLIGHT}) { ce = vec3f(1.0, 0.007, 0.004) * rainLed(ci.rig0.w, view.camPos.w) * safetyLedNits(view.sunColor.w); }
       else if (zone == ${ZONE.MIRRORLIGHT}) { ce = vec3f(1.0, 0.32, 0.015) * mirrorLed(ci.rig2.z, view.camPos.w) * safetyLedNits(view.sunColor.w) * 0.65; }
@@ -496,14 +587,34 @@ fn traceWorld(ro: vec3f, rd: vec3f, isGI: bool) -> vec3f {
   return shadeHit(hp, wn, vm.alb, vm.emis, vm.f0, rd);
 }
 
-// Returns: x = traced (1) or skipped-rough (0), written directly to outTex.
+// Screen-only rays and queued world hits share the same exposure, fog,
+// confidence weighting and history flags.
+fn storeRay(t: vec2u, p: vec3f, R: vec3f, rough: f32, fadeR: f32, hitDyn: bool,
+            scCol: vec3f, conf: f32, scDist: f32, wc: vec3f, wconf: f32) {
+  var res = vec4f(0.0);
+  let totConf = conf + wconf;
+  var c = vec3f(0.0);
+  if (totConf > 1e-4) {
+    c = (scCol * conf + wc * wconf) / totConf;
+    c = froxelSegment(c, p, R, (scDist * conf + min(worldT, 1e4) * wconf) / totConf);
+    let expM = max(view.preExp.x * 8.0, 1e-12);
+    let capL = mix(32.0, 3.2, smoothstep(0.05, 0.28, rough));
+    c *= min(1.0, capL / max(luma(c) * expM, 1e-6));
+    c *= totConf;
+  }
+  res = vec4f(c, totConf) * fadeR;
+  if ((hitDyn || (worldDyn && wconf > 0.15)) && res.a > 0.02) { res.a += 2.0; }
+  textureStore(outTex, vec2i(t), vec4f(hdr3(max(res.rgb, vec3f(0.0)) * view.preExp.x), finite4(res, vec4f(0.0)).a));
+}
+
+${queued ? WGSL_QUEUE : ''}
+// True when this pixel took the quad's shared ray.
 fn reflectAt(t: vec2u, allowSkipRough: bool) -> bool {
   worldDyn = false;
   let full = vec2i(view.size.xy);
   let sc = i32(su.p1.w);
   let pix = min(vec2i(t) * sc, full - 1);
   let depth = textureLoad(hiz, pix, 0).r;
-  var res = vec4f(0.0);
   let nr = textureLoad(gNormal, pix, 0);
   let mat = textureLoad(gMaterial, pix, 0);
   let model = i32(mat.r * 255.0 + 0.5);
@@ -567,23 +678,15 @@ fn reflectAt(t: vec2u, allowSkipRough: bool) -> bool {
     }
     var wc = vec3f(0.0); var wconf = 0.0;
     if (ru.head.w > 0.5 && conf < 0.98 && fadeR > 0.02) {
-      worldCarFirst = onCar(p);
+      ${queued ? `// Two 14-bit coordinates leave room for both flags at every supported resolution.
+      let key = t.x | (t.y << 14u) | select(0u, 1u << 28u, hitDyn) | select(0u, 1u << 29u, lake);
+      nextRay = WorldRay(R, fadeR, scCol, conf, scDist, rough, zv, key);
+      missed = true;
+      return didRough;` : `worldCarFirst = onCar(p);
       wc = traceWorld(p + N * (0.02 + zv * 0.002), R, false);
-      wconf = 1.0 - conf;
+      wconf = 1.0 - conf;`}
     }
-    let totConf = conf + wconf;
-    var c = vec3f(0.0);
-    if (totConf > 1e-4) {
-      c = (scCol * conf + wc * wconf) / totConf;
-      c = froxelSegment(c, p, R, (scDist * conf + min(worldT, 1e4) * wconf) / totConf);
-      let expM = max(view.preExp.x * 8.0, 1e-12);
-      let capL = mix(32.0, 3.2, smoothstep(0.05, 0.28, rough));
-      c *= min(1.0, capL / max(luma(c) * expM, 1e-6));
-      c *= totConf;
-    }
-    res = vec4f(c, totConf) * fadeR;
-    if ((hitDyn || (worldDyn && wconf > 0.15)) && res.a > 0.02) { res.a += 2.0; }
-    textureStore(outTex, vec2i(t), vec4f(hdr3(max(res.rgb, vec3f(0.0)) * view.preExp.x), finite4(res, vec4f(0.0)).a));
+    storeRay(t, p, R, rough, fadeR, hitDyn, scCol, conf, scDist, wc, wconf);
   } else {
     // Non-reflective pixel (sky/foliage/matte): mark -2.0 when quad-sharing so resolve's fallback scan never copies black over rough silhouettes.
     textureStore(outTex, vec2i(t), vec4f(0.0, 0.0, 0.0, select(0.0, -2.0, su.p2.x > 0.0)));
@@ -594,11 +697,11 @@ fn reflectAt(t: vec2u, allowSkipRough: bool) -> bool {
 // One thread per texel (half-res), or one thread per 2x2 quad when rough ray-sharing is active (Ultra full-res)
 // to keep 32/32 warp lanes active on rough road/concrete. Starts at sel and tracks gotRough so if sel lands on
 // sky/foliage, the first reflective rough texel in the quad traces instead — eliminating 3-of-4 silhouette dropout!
-@compute @workgroup_size(8, 8) fn trace(@builtin(global_invocation_id) id: vec3u) {
+@compute @workgroup_size(8, 8) fn trace(@builtin(global_invocation_id) id: vec3u, @builtin(local_invocation_index) lane: u32) {
   let od = textureDimensions(outTex);
   if (su.p2.x <= 0.0) {
-    if (id.x >= od.x || id.y >= od.y) { return; }
-    _ = reflectAt(id.xy, false);
+    if (all(id.xy < od)) { _ = reflectAt(id.xy, false); }
+    ${queued ? 'flushRays(lane);' : ''}
     return;
   }
   let sel = u32(su.p2.y);
@@ -609,6 +712,7 @@ fn reflectAt(t: vec2u, allowSkipRough: bool) -> bool {
     if (t.x < od.x && t.y < od.y) {
       if (reflectAt(t, gotRough)) { gotRough = true; }
     }
+    ${queued ? 'flushRays(lane);' : ''}
   }
 }
 
@@ -618,14 +722,15 @@ fn reflectAt(t: vec2u, allowSkipRough: bool) -> bool {
 ${WGSL_GI_OFFSET}
 // Whether world point p lies on a car (within its bounding sphere and above the ground it stands on).
 fn onCar(p: vec3f) -> bool {
-  let n = i32(ru.head.x);
-  for (var i = 0; i < n; i++) {
-    let ci = carInst[i];
-    let up = vec3f(ci.m0.y, ci.m1.y, ci.m2.y);
-    let d = p - instOrigin(ci);
+  let n = carCount(p);
+  for (var j = 0; j < n; j++) {
+    let i = carIndex(j, n);
+    let bounds = carBounds(i);
+    let up = bounds.up.xyz;
+    let d = p - bounds.origin.xyz;
     let h = dot(d, up);
     let c = d - up * 0.55;
-    if (h > 0.035 && dot(c, c) < ci.c0.y * ci.c0.y) { return true; }
+    if (h > 0.035 && dot(c, c) < bounds.origin.w) { return true; }
   }
   return false;
 }
@@ -1098,7 +1203,7 @@ class SSR {
     this.phase = 0;             // which texel of each quad traces the shared ray this frame
     this.froxelFog = true;      // the froxel light between a reflector and what it shows (where the device allows it)
     this._uboData = new Float32Array(16);
-    this._rtData = new Float32Array(12);
+    this._rtData = new Float32Array(12 + 8 * MAX_CAR_OCC);
     this._carry = null;         // the old lit target to resample into the new one at the next run (carryLit)
     this._carried = null;       // the one the last run read, released at the next (that frame has been submitted)
   }
@@ -1120,12 +1225,40 @@ class SSR {
       computePassPipeline('ssr-gi', this.traceCode, 'gi'),
       fullscreenPipeline('lit-carry', CARRY_FS, [{ format: HDR_FORMAT }]),
     ]);
+    if (gpu.device.limits.maxStorageBuffersPerShaderStage >= 9) {
+      this.queueCode = traceCs(this.prevVel, this.volFog, this.useBN, this.ddgiBounce, true);
+      [this.pScreen, this.pArgs, this.pWorld] = await Promise.all([
+        computePassPipeline('ssr-screen', this.queueCode, 'trace'),
+        computePassPipeline('ssr-dispatch', this.queueCode, 'rayDispatch'),
+        computePassPipeline('ssr-world', this.queueCode, 'world'),
+      ]);
+    }
     this.ubo = uniformBuffer('ssr', 64);
-    this.rtUbo = uniformBuffer('ssr-rt', 48);
+    this.rtUbo = uniformBuffer('ssr-rt', this._rtData.byteLength);
     this._dummyView = texture('ssr-dummy', 'rgba16float', 1, 1, { usage: GPUTextureUsage.TEXTURE_BINDING }).createView();
     this.view = this._dummyView;
   }
+  _freeQueue() {
+    this.rayQueue?.destroy();
+    this.rayQueue = this.gScreen = this.gArgs = this.gRays = null;
+  }
+  _makeQueue() {
+    if (!this.pScreen || !this.world) return;
+    const count = this.hw * this.hh;
+    const bytes = 16 + count * RAY_BYTES;
+    // Large outputs and devices with eight bindings keep the single-dispatch
+    // tracer. Never truncate a list or shrink the reflection surface.
+    if (bytes > 96 * 1024 * 1024 || bytes > gpu.device.limits.maxStorageBufferBindingSize ||
+        Math.ceil(count / 64) > gpu.device.limits.maxComputeWorkgroupsPerDimension) return;
+    const U = GPUBufferUsage;
+    this.rayQueue = buffer('reflection-rays', bytes, U.STORAGE | U.INDIRECT | U.COPY_DST);
+    const lists = this._giRes.map(r => [...r, this.rayQueue, this.rayQueue]);
+    this.gScreen = lists.map(r => entryBindGroup(this.pScreen, this.queueCode, 'trace', r, 'screen-reflections'));
+    this.gArgs = entryBindGroup(this.pArgs, this.queueCode, 'rayDispatch', lists[0], 'ray-dispatch');
+    this.gRays = lists.map(r => entryBindGroup(this.pWorld, this.queueCode, 'world', r, 'world-reflections'));
+  }
   _free() {
+    this._freeQueue();
     for (const t of this.textures) t.destroy();
     this.textures = [];
     this.hiz = this.trace = this.out = this.hist = null;
@@ -1176,6 +1309,7 @@ class SSR {
     const changed = enabled !== this.enabled || (enabled && div !== this.div);
     this.enabled = enabled;
     this.div = div;
+    if (!this.world && this.rayQueue) this._freeQueue();
     if (changed && this._size) this.resize(...this._size);
     return changed;
   }
@@ -1204,20 +1338,25 @@ class SSR {
       T.heightNear, T.nearInfo, F.ubo, F.pyrView, T.normalFar, T.forest, F.horizonView,
       res.shadows.ubo, res.shadows.arrayView, sampler('shadow'), A.irrSkyView, A.ubo, A.skyTex,
       res.clouds.domeView, sampler('linearRepeat'), L.ubo, L.staticBuf, L.cellBuf,
-      ...(this.volFog ? [res.vol.integView, res.vol.ubo] : []),
+      ...(this.volFog ? [res.vol.mediumView, res.vol.ubo] : []),
     ];
     this.gWorld = bindGroup(this.pTrace, 1, this._worldList, 'ssr-world');
+    if (this.pScreen) {
+      this.gScreenWorld = entryBindGroup(this.pScreen, this.queueCode, 'trace', this._worldList, 'screen-params', 1);
+      this.gRaysWorld = entryBindGroup(this.pWorld, this.queueCode, 'world', this._worldList, 'world-params', 1);
+    }
     this._ddgiReady = !!(this.ddgiBounce && D && D.ready);
     if (this.ddgiBounce) {
       const ddList = this._ddgiReady ? [D.ubo, D.irrView, D.tex.meta] : this._ddgiDummy();
       this.gDDGI = bindGroup(this.pTrace, 2, ddList, 'ssr-ddgi');
+      if (this.pWorld) this.gRaysGI = bindGroup(this.pWorld, 2, ddList, 'world-ddgi');
       this.gDDGIGI = bindGroup(this.pGI, 2, ddList, 'ssr-gi-ddgi');
     }
   }
   // reset: the temporal pass starts again; cut: last frame's view is not this one's (a camera cut), so the rays take
   // nothing from the screen. A reset that is no cut keeps the screen only where last frame's lit surfaces were carried
   // into a new target (carryLit): otherwise that target is new and empty.
-  run(enc, latest, reset, cut = reset) {
+  run(enc, latest, reset, cut = reset, centre) {
     if (this._carried) { this._carried.destroy(); this._carried = null; }
     const carried = !!this._carry;
     if (carried) {
@@ -1241,7 +1380,7 @@ class SSR {
     ru[0] = C?.visible ?? 0; ru[1] = C?.blas?.triBase ?? 0; ru[2] = C?.count ?? 0; ru[3] = this.world ? 1 : 0;
     ru[4] = this.parts; ru[5] = this.reach; ru[6] = this.giRays; ru[7] = this._ddgiReady ? 1 : 0;
     ru[8] = this.venueBase ?? 0; ru[9] = 0; ru[10] = 0; ru[11] = 0;
-    d.queue.writeBuffer(this.rtUbo, 0, ru);
+    d.queue.writeBuffer(this.rtUbo, 0, ru, 0, packCarBounds(ru, C, centre));
     if (!this.gWorld) {
       if (!this.cleared) { clearTextures(enc, 'ssr-clear', [this.trace, this.out, this.hist]); this.cleared = true; }
       return;
@@ -1252,11 +1391,24 @@ class SSR {
     dispatch2D(c, this.pCopy, this.gCopy, this.w, this.h);
     for (let m = 1; m < this.levels; m++) dispatch2D(c, this.pDown, this.gDown[m - 1], Math.max(1, this.w >> m), Math.max(1, this.h >> m));
     c.end();
-    c = enc.beginComputePass({ label: 'ssr' });
-    c.setPipeline(this.pTrace); c.setBindGroup(0, this.gTrace[latest]); c.setBindGroup(1, this.gWorld);
-    if (this.ddgiBounce) c.setBindGroup(2, this.gDDGI);
+    if (!this.rayQueue && this.world) this._makeQueue();
+    const queued = this.rayQueue && this.world;
     const q = share > 0 ? 2 : 1;
+    if (queued) enc.clearBuffer(this.rayQueue, 0, 16);
+    c = enc.beginComputePass({ label: 'ssr' });
+    if (queued) {
+      c.setPipeline(this.pScreen); c.setBindGroup(0, this.gScreen[latest]); c.setBindGroup(1, this.gScreenWorld);
+    } else {
+      c.setPipeline(this.pTrace); c.setBindGroup(0, this.gTrace[latest]); c.setBindGroup(1, this.gWorld);
+      if (this.ddgiBounce) c.setBindGroup(2, this.gDDGI);
+    }
     c.dispatchWorkgroups(Math.ceil(this.hw / (8 * q)), Math.ceil(this.hh / (8 * q)));
+    if (queued) {
+      c.setPipeline(this.pArgs); c.setBindGroup(0, this.gArgs); c.dispatchWorkgroups(1);
+      c.setPipeline(this.pWorld); c.setBindGroup(0, this.gRays[latest]); c.setBindGroup(1, this.gRaysWorld);
+      if (this.ddgiBounce) c.setBindGroup(2, this.gRaysGI);
+      c.dispatchWorkgroupsIndirect(this.rayQueue, 0);
+    }
     c.end();
     c = enc.beginComputePass({ label: 'ssr-resolve' });
     dispatch2D(c, this.pTemporal, this.gTemporal[latest], this.hw, this.hh);

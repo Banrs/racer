@@ -681,6 +681,8 @@ class StaticScene {
     ]);
   }
 
+  drawLamp(pass, view) { this.draw(pass, 'shadow', 0, view); }
+
   draw(pass, kind, viewIndex, view) {
     const shadow = kind === 'shadow', mirror = !shadow && !!(view && view.isMirror);
     let pool = -1, first = 0, count = 0;

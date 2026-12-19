@@ -1,6 +1,8 @@
 // Alpenglow UI stylesheet (injected once by ui.js). Everything is scoped under .ag and sized from --u,
 // a fluid unit derived from the viewport, so one layout serves phones through 4K. --ub is the base unit (menus,
 // touch pads); the HUD runs on a larger --u of its own where the screen has room for it (see .ag-hud).
+import { FRONT_CSS } from './frontStyles.js';
+
 const UI_CSS = /* css */`
 .ag,.ag *,.ag *::before,.ag *::after{box-sizing:border-box}
 .ag{position:absolute;inset:0;overflow:hidden;pointer-events:none;user-select:none;-webkit-user-select:none;-webkit-tap-highlight-color:transparent;
@@ -20,37 +22,14 @@ const UI_CSS = /* css */`
 .ag-sec.on{opacity:1;visibility:visible;transition:opacity .35s ease}
 .ag-scrim,.ag-topo{position:absolute;inset:0;width:100%;height:100%;opacity:0;transition:opacity .45s ease}
 .ag[data-screen="boot"] .ag-scrim,.ag[data-screen="error"] .ag-scrim{opacity:1;background:var(--night,#070a12)}
-.ag[data-screen="boot"] .ag-topo,.ag[data-screen="error"] .ag-topo{opacity:.7}
-.ag[data-screen="title"] .ag-scrim{opacity:1;background:linear-gradient(90deg,rgba(var(--n),.95) 0%,rgba(var(--n),.82) 26%,rgba(var(--n),.36) 54%,rgba(var(--n),0) 78%),linear-gradient(0deg,rgba(var(--n),.62),rgba(var(--n),0) 34%)}
-.ag[data-screen="title"] .ag-topo{opacity:.6;-webkit-mask-image:linear-gradient(90deg,#000 0%,#000 24%,transparent 60%);mask-image:linear-gradient(90deg,#000 0%,#000 24%,transparent 60%)}
+.ag[data-screen="error"] .ag-topo{opacity:.7}
 .ag[data-screen="intro"] .ag-scrim{opacity:1;background:linear-gradient(0deg,rgba(var(--n),.9) 0%,rgba(var(--n),.5) 30%,rgba(var(--n),0) 58%)}
 .ag[data-screen="pause"] .ag-scrim{opacity:1;background:rgba(var(--n),.7);-webkit-backdrop-filter:blur(8px) saturate(.8);backdrop-filter:blur(8px) saturate(.8)}
 .ag[data-screen="pause"] .ag-topo{opacity:.4}
 .ag[data-screen="results"] .ag-scrim{opacity:1;background:rgba(var(--n),.82);-webkit-backdrop-filter:blur(10px) saturate(.8);backdrop-filter:blur(10px) saturate(.8)}
 .ag[data-screen="results"] .ag-topo{opacity:.45}
-@media (max-aspect-ratio:1/1){
-  .ag[data-screen="title"] .ag-scrim{background:linear-gradient(0deg,rgba(var(--n),.96) 0%,rgba(var(--n),.86) 46%,rgba(var(--n),.3) 74%,rgba(var(--n),0) 92%)}
-  .ag[data-screen="title"] .ag-topo{-webkit-mask-image:linear-gradient(0deg,#000 0%,#000 40%,transparent 78%);mask-image:linear-gradient(0deg,#000 0%,#000 40%,transparent 78%)}
-}
-
-/* ---- word-mark: wide Archivo over a coral horizon line with a low sun and a ridge whose summits catch the light */
-.ag-mark{position:relative;display:inline-block;padding-bottom:calc(var(--u)*.75);text-shadow:0 1px 3px rgba(0,0,0,.5)}
-.ag-mark b{display:block;font-family:var(--font-display,inherit);font-stretch:125%;font-weight:800;font-size:calc(var(--u)*3.1);line-height:.9;letter-spacing:.2em;margin-right:-.2em;text-transform:uppercase;white-space:nowrap}
-.ag-mark i{position:absolute;left:0;right:-24%;bottom:0;height:1px;background:linear-gradient(90deg,var(--glow,#ff8a5b),var(--glow-hot,#ffc39a) 58%,rgba(255,138,91,0))}
-.ag-mark i::after{content:"";position:absolute;left:66%;top:-2px;width:5px;height:5px;border-radius:50%;background:var(--glow-hot,#ffc39a);box-shadow:0 0 10px 2px var(--glow,#ff8a5b)}
-.ag-mark svg{position:absolute;right:-24%;bottom:1px;width:calc(var(--u)*5.6);height:calc(var(--u)*1.25);overflow:visible;fill:none;stroke-width:1;stroke-linejoin:round}
-.ag-mark.sm b{font-size:calc(var(--u)*1.7)}
-.ag-mark.sm{padding-bottom:calc(var(--u)*.5)}
-.ag-mark.sm svg{width:calc(var(--u)*3.4);height:calc(var(--u)*.8)}
-
-/* ---- boot and error */
-.ag-boot,.ag-error{display:grid;place-items:center;text-align:center}
-.bt-in{width:min(100%,calc(var(--u)*30));display:flex;flex-direction:column;align-items:center;gap:calc(var(--u)*1.5)}
-.bt-sub{letter-spacing:.32em;margin-top:calc(var(--u)*-.6)}
-.bt-bar{width:100%;height:2px;background:var(--hair);position:relative;overflow:hidden;margin-top:calc(var(--u)*1.2)}
-.bt-bar i{position:absolute;inset:0;background:linear-gradient(90deg,var(--glow),var(--glow-hot));transform-origin:left center;transform:scaleX(0);transition:transform .35s ease-out}
-.bt-row{width:100%;display:flex;justify-content:space-between;gap:1em;margin-top:calc(var(--u)*-.8)}
-.bt-row span:last-child{color:var(--ink);font-stretch:80%}
+/* ---- error */
+.ag-error{display:grid;place-items:center;text-align:center}
 .er-in{width:min(100%,calc(var(--u)*38));text-align:left;pointer-events:auto;user-select:text;-webkit-user-select:text}
 .er-in h1{margin:calc(var(--u)*1.8) 0 calc(var(--u)*.6);font-size:max(18px,calc(var(--u)*1.5));font-stretch:110%;font-weight:700;letter-spacing:.03em;color:var(--amber)}
 .er-in p{margin:0;color:var(--ink-dim);line-height:1.55;font-size:max(13px,var(--u));white-space:pre-wrap}
@@ -58,7 +37,10 @@ const UI_CSS = /* css */`
 /* ---- menus */
 .ag-col{position:absolute;left:var(--pl);top:var(--pt);bottom:var(--pb);width:min(calc(100% - var(--pl) - var(--pr)),max(calc(var(--u)*30),344px));display:flex;flex-direction:column;justify-content:flex-end;gap:calc(var(--u)*1.3)}
 .ps-col{justify-content:center}
-.ag-brand{flex:none}
+.ps-col .ag-row .lab{white-space:normal;overflow-wrap:anywhere}
+.ps-col .ag-row .step{min-width:max(9.6em,calc(var(--u)*10))}
+.ps-col .ag-row .sl{width:min(12vw,calc(var(--u)*5))}
+.ps-col .ag-row:has(.sl) .step{min-width:0}
 .ag-menu{display:flex;flex-direction:column;min-height:0;overflow-y:auto;overscroll-behavior:contain;pointer-events:auto;scrollbar-width:thin;scrollbar-color:rgba(243,239,232,.25) transparent}
 .ag-mhead{display:flex;align-items:center;gap:calc(var(--u)*.8);margin:0 0 calc(var(--u)*.5);font-size:var(--fs-s);font-weight:700;font-stretch:112%;letter-spacing:.3em;text-transform:uppercase;color:var(--glow-hot);flex:none}
 .ag-mhead::after{content:"";flex:1;height:1px;background:linear-gradient(90deg,var(--glow),rgba(255,138,91,0))}
@@ -117,15 +99,14 @@ const UI_CSS = /* css */`
 .hud-net{position:absolute;right:16px;top:50%;margin:0;padding:.6em .8em;border-radius:4px;background:rgba(7,10,18,.72);font:11px/1.5 ui-monospace,Consolas,monospace;color:var(--ink);pointer-events:auto;cursor:copy}
 .ag-row.focus .sl i{background:var(--glow-hot)}
 .ag-row.back{color:var(--ink-dim);font-size:max(13px,calc(var(--u)*.95))}
-.ag-hint{margin:0;flex:none;min-height:2.7em;font-size:var(--fs-xs);letter-spacing:.07em;line-height:1.35;color:var(--ink-dim);text-shadow:0 1px 2px rgba(0,0,0,.5)}
-.tl-cred{font-size:.78em;opacity:.62;margin-top:.6em}
+.ag-hint{margin:0;flex:none;display:grid;grid-template-columns:minmax(0,1fr);align-items:start;overflow-wrap:anywhere;min-height:2.7em;font-size:var(--fs-xs);letter-spacing:.07em;line-height:1.35;color:var(--ink-dim);text-shadow:0 1px 2px rgba(0,0,0,.5)}
+.ag-hint>span{grid-area:1/1}
+.ag-hint>span:not(.current){visibility:hidden}
 .ag-model-credits{display:grid;gap:.8em;padding:.7em 1em 1em}
 .credit-model{display:grid;gap:.15em}
 .credit-model a{color:inherit;text-underline-offset:.22em}
 .credit-model span{font-size:.85em;opacity:.75}
-.tl-tag{margin:calc(var(--u)*.95) 0 0;font-size:var(--fs-s);font-weight:500;letter-spacing:.15em;line-height:1.65;text-transform:uppercase;color:var(--ink-dim);text-shadow:0 1px 2px rgba(0,0,0,.5)}
-.tl-tag b{color:var(--ink);font-weight:650}
-.tl-tag span{color:var(--glow-hot)}
+
 .ps-head{font-stretch:125%;font-weight:800;font-size:calc(var(--u)*2.1);letter-spacing:.3em;text-transform:uppercase;line-height:1}
 .ps-sub{margin-top:calc(var(--u)*.6)}
 
@@ -482,14 +463,10 @@ const UI_CSS = /* css */`
   .ag.touch .hud-mid{top:calc(var(--pt) + var(--u)*19.8)}     /* below the minimap, which moves up for the touch pads */
   .hud-msg::before,.hud-msg::after{width:calc(var(--u)*1.2)}
   .hud-green b{font-size:calc(var(--u)*1.9);letter-spacing:.34em;margin-right:-.34em}
-  .ag-mark b{font-size:calc(var(--u)*2.9)}
 }
 @media (max-height:480px){
-  .ag-title .ag-col{width:auto;right:var(--pr);flex-direction:row;align-items:flex-end;justify-content:space-between;gap:calc(var(--u)*3)}
-  .ag-title .ag-brand{flex:1;min-width:0;padding-bottom:calc(var(--u)*.4)}
-  .ag-title .tl-side{width:min(50%,calc(var(--u)*30));max-height:100%;display:flex;flex-direction:column;justify-content:flex-end;gap:calc(var(--u)*.6)}
   .ag-row{min-height:36px}.ag-row.primary{min-height:42px}
-  .ag-hint{display:none}
+  .ag-pause .ag-hint{display:none}
   .ps-head{font-size:calc(var(--u)*1.5)}
   .in-card h1{font-size:calc(var(--u)*2)}
 }
@@ -503,8 +480,9 @@ const UI_CSS = /* css */`
 @keyframes agpulse{50%{opacity:.4}}
 @keyframes agup{0%{color:var(--green);opacity:0;transform:translateY(55%)}24%{opacity:1;transform:none}75%{color:var(--green)}}
 @keyframes agdn{0%{color:var(--amber);opacity:0;transform:translateY(-55%)}24%{opacity:1;transform:none}75%{color:var(--amber)}}
+${FRONT_CSS}
 @media (prefers-reduced-motion:reduce){
-  .ag *,.ag *::before,.ag *::after{animation:none!important;transition-duration:.01s!important}
+  .ag *,.ag *::before,.ag *::after{animation:none!important;transition:none!important}
 }
 `;
 

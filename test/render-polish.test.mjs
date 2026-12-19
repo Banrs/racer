@@ -5,6 +5,13 @@ import { Atmosphere } from '../src/render/atmosphere.js';
 import { GI } from '../src/render/gi.js';
 import { SSR } from '../src/render/ssr.js';
 import { Lights } from '../src/render/lights.js';
+import { integrateGGX } from '../src/render/reflectance.js';
+import { Rain } from '../src/render/rain.js';
+import { Particles } from '../src/render/particles.js';
+import { Renderer } from '../src/render/renderer.js';
+import { applyTier, configureScale, sceneScale } from '../src/render/quality.js';
+import { PausedFrames } from '../src/render/paused.js';
+import { SETTINGS_SCHEMA } from '../src/ui/settings.js';
 import { Post } from '../src/render/post.js';
 import { CASCADES, WGSL_SHADOWS, Shadows } from '../src/render/shadows.js';
 import { VIEW_FLOATS } from '../src/render/common.js';
@@ -21,7 +28,7 @@ function installMockGpu(t) {
     features: gpu.features,
   };
   globalThis.GPUTextureUsage = { COPY_SRC: 1, COPY_DST: 2, TEXTURE_BINDING: 4, STORAGE_BINDING: 8, RENDER_ATTACHMENT: 16 };
-  globalThis.GPUBufferUsage = { COPY_SRC: 1, COPY_DST: 2, INDEX: 4, VERTEX: 8, UNIFORM: 16, STORAGE: 32, MAP_READ: 64, QUERY_RESOLVE: 128 };
+  globalThis.GPUBufferUsage = { COPY_SRC: 1, COPY_DST: 2, INDEX: 4, VERTEX: 8, UNIFORM: 16, STORAGE: 32, MAP_READ: 64, QUERY_RESOLVE: 128, INDIRECT: 256 };
   globalThis.GPUMapMode = { READ: 1 };
   gpu.format = 'bgra8unorm';
   gpu.features = new Set();
@@ -45,8 +52,8 @@ function installMockGpu(t) {
   gpu.device = {
     limits: { maxSampledTexturesPerShaderStage: 24 },
     createShaderModule: () => ({ getCompilationInfo: async () => ({ messages: [] }) }),
-    createRenderPipelineAsync: async () => pipeline,
-    createComputePipelineAsync: async () => pipeline,
+    createRenderPipelineAsync: async desc => ({ ...pipeline, ...desc }),
+    createComputePipelineAsync: async desc => ({ ...pipeline, ...desc }),
     createSampler: () => ({}),
     createBindGroup: (desc) => desc,
     createBuffer: (desc) => { const b = new MockBuffer(desc); createdBuffers.push(b); return b; },
@@ -65,6 +72,114 @@ function installMockGpu(t) {
   });
   return { createdTextures, createdBuffers };
 }
+
+test('reflection misses share a bounded indirect queue without carrying work across frames or tier changes', async t => {
+  installMockGpu(t);
+  const d = gpu.device, empty = {};
+  Object.assign(d.limits, { maxStorageBuffersPerShaderStage: 9, maxStorageBufferBindingSize: 128 << 20, maxComputeWorkgroupsPerDimension: 65535 });
+  const ssr = new SSR();
+  await ssr.init();
+  const resize = (w, h) => ssr.resize(w, h, empty, empty, empty, empty, empty, [empty, empty], [empty, empty]);
+  const calls = [];
+  let label = '';
+  const pass = {
+    setPipeline(p) { label = p.label; }, setBindGroup() {}, end() {},
+    dispatchWorkgroups(...args) { if (label.startsWith('ssr-')) calls.push([label, ...args]); },
+    dispatchWorkgroupsIndirect(b, offset) { assert.equal(b, ssr.rayQueue); calls.push([label, offset]); },
+  };
+  const enc = {
+    clearBuffer(b, offset, bytes) { assert.equal(b, ssr.rayQueue); calls.push(['reset', offset, bytes]); },
+    beginComputePass() { return pass; }, copyTextureToTexture() {},
+  };
+  resize(1921, 1081);
+  ssr.gWorld = {};
+  for (const i of [0, 1]) {
+    calls.length = 0;
+    ssr.run(enc, i, !i);
+    assert.equal(ssr.rayQueue.size, 16 + 961 * 541 * 48);
+    assert.deepEqual(calls.slice(0, 4), [
+      ['reset', 0, 16], ['ssr-screen', 121, 68], ['ssr-dispatch', 1], ['ssr-world', 0],
+    ]);
+    for (const [g, binding] of [[ssr.gScreen[i], 12], [ssr.gRays[i], 13], [ssr.gArgs, 12]]) {
+      assert.equal(g.entries.find(e => e.binding === binding).resource.buffer, ssr.rayQueue);
+    }
+  }
+  const q = ssr.rayQueue;
+  ssr.world = false;
+  ssr.setQuality(true, 2);
+  calls.length = 0;
+  ssr.run(enc, 0, false);
+  assert.ok(q.destroyed);
+  assert.equal(ssr.rayQueue, null);
+  assert.deepEqual(calls[0], ['ssr-trace', 121, 68]);
+  ssr.world = true;
+  ssr.shareRough = 0.25;
+  ssr.setQuality(true, 1);
+  calls.length = 0;
+  ssr.run(enc, 1, false);
+  assert.deepEqual(calls[1], ['ssr-screen', 121, 68]);
+  const full = ssr.rayQueue;
+  assert.equal(full.size, 16 + 1921 * 1081 * 48);
+  resize(3840, 2160);
+  assert.ok(full.destroyed);
+  calls.length = 0;
+  ssr.run(enc, 1, false);
+  assert.equal(ssr.rayQueue, null);
+  assert.deepEqual(calls[0], ['ssr-trace', 240, 135]);
+});
+
+test('reflection bounds pack translations, bank and squared radius but preserve overflow instance count', async (t) => {
+  installMockGpu(t);
+  const ssr = new SSR();
+  await ssr.init();
+  ssr.out = {}; ssr.cleared = true;
+  const count = 23, stride = 48, body = new Float32Array(count * stride);
+  for (let i = 0; i < count; i++) {
+    const p = i * stride;
+    body.set([0.8, 0.6, 0, 7 * i, -0.6, 0.8, 0, 1 + i, 0, 0, 1, -200 + i], p);
+    body[p + 25] = 2.5 + i / 16;
+  }
+  ssr.cars = { count, visible: count, body };
+  let words;
+  gpu.device.queue.writeBuffer = (b, offset, a, start, size) => {
+    if (b === ssr.rtUbo) words = a.slice(start, start + size);
+  };
+  ssr.run({}, 0, false);
+  assert.equal(words.length, 12 + 20 * 8);
+  assert.equal(words[0], count);
+  assert.equal(words[2], count);
+  for (let i = 0; i < 20; i++) {
+    const p = 12 + i * 8;
+    assert.deepEqual(words.slice(p, p + 8),
+      new Float32Array([7 * i, 1 + i, -200 + i, (2.5 + i / 16) ** 2, 0.6, 0.8, 0, 0]));
+  }
+  ssr.cars.visible = 0;
+  ssr.run({}, 0, false);
+  assert.equal(words.length, 12);
+  assert.equal(words[0], 0);
+
+  // Far origins and developer scenes retain the full field. For origins
+  // within 256 m, the CPU can rule out a distant car even at full reach.
+  const eye = [3000, 0, -1000];
+  ssr.reach = 700;
+  ssr.cars.visible = count;
+  ssr.run({}, 0, false, false, eye);
+  assert.equal(words[9], count);
+  ssr.cars.visible = 6;
+  for (const [i, distance] of [1700, 955, 1200, 959, 2, 1001].entries()) {
+    body[stride * i + 3] = eye[0] + distance;
+    body[stride * i + 7] = 0;
+    body[stride * i + 11] = eye[2];
+  }
+  ssr.run({}, 0, false, false, eye);
+  assert.equal(words[9], 3);
+  assert.deepEqual([words[19], words[27], words[35]], [1, 3, 4]);
+  assert.equal(words[0], 6);
+  ssr.reach = 500;
+  ssr.run({}, 0, false, false, eye);
+  assert.equal(words[9], 1);
+  assert.equal(words[19], 4);
+});
 
 test('Atmosphere seeds irrCube before onSky on boot and time-slices 1 probe face per steady frame', async (t) => {
   installMockGpu(t);
@@ -173,8 +288,8 @@ test('Lights.reset replaces a destroyed staticBuf with a live placeholder buffer
 test('Post keeps the velocity history across an anti-aliasing switch and releases FSR on TAA', async (t) => {
   installMockGpu(t);
   const p = new Post();
-  await p.init();
   const d = {};
+  await p.init({ ubo: d });
   p.resize(1920, 1080, d, d, d, d, 960, 540, d);
   assert.equal(p.aa, 'fsr');
   assert.equal(p.fsr.rw, 960);
@@ -205,6 +320,26 @@ test('Post keeps the velocity history across an anti-aliasing switch and release
   p.resize(1280, 720, d, d, d, d, 640, 360, d);
   assert.notEqual(p.velHistViews, vel);
   assert.ok(velTex.every((tex) => tex.destroyed));
+  assert.equal(p.fsr.pAccum, p.fsr.pUpscale);
+
+  // Native AA uses a single kernel per frame, even immediately after a
+  // reset. In tap order a negative jitter reverses the corresponding axis.
+  p.resize(1280, 720, d, d, d, d, 1280, 720, d);
+  const fsr = p.fsr;
+  assert.equal(fsr.pAccum, fsr.pNative);
+  assert.notEqual(fsr.pNative, fsr.pUpscale);
+  for (const x of [0, -0.375, 0.25]) for (const y of [0.125, -0.25]) {
+    fsr.update(0.05, 8, true, 2 * x / 1280, -2 * y / 720);
+    for (let i = 0; i < 9; i++) {
+      const d2 = (i % 3 - 1 - Math.abs(x)) ** 2 + (Math.floor(i / 3) - 1 - Math.abs(y)) ** 2;
+      const t = Math.min(d2, 4);
+      const weight = ((5 * (0.4 * t - 1)) ** 2 - 9) / 16 * (1 - 0.25 * t) ** 2;
+      assert.ok(Math.abs(fsr.u[16 + i * 2] - weight) < 1e-6);
+      assert.ok(Math.abs(fsr.u[17 + i * 2] - Math.exp(-2.3 * d2)) < 1e-6);
+    }
+  }
+  p.resize(1280, 720, d, d, d, d, 1280, 716, d);
+  assert.equal(fsr.pAccum, fsr.pUpscale);
 });
 
 test('Shadow cascades cover the whole view frustum, and the first one does not fade toward the second near the eye', (t) => {
@@ -256,4 +391,176 @@ test('Shadow cascades cover the whole view frustum, and the first one does not f
       }
     }
   }
+});
+
+test('The camera measures the resolved scene before its five bloom passes and shares one exposure', async (t) => {
+  installMockGpu(t);
+  const p = new Post(), lights = new Lights(), depth = {};
+  await p.init(lights);
+  p.aa = 'taa';
+  p.resize(1279, 719, {}, {}, {}, depth);
+  assert.equal(p.gMeter[0].entries[4].resource, depth);
+  assert.equal(p.gMeter[0].entries[5].resource.buffer, lights.ubo);
+  assert.equal(p.gMeter[0].entries[3].resource.buffer, p.gFinal[0].entries[2].resource.buffer);
+  const passes = [], target = {};
+  const pass = { setPipeline() {}, setBindGroup() {}, dispatchWorkgroups(n) { assert.equal(n, 1); }, draw() {}, end() {} };
+  p.run({
+    beginComputePass(d) { passes.push(d.label); return pass; },
+    beginRenderPass(d) { passes.push(d.colorAttachments[0].view); return pass; },
+    copyBufferToBuffer(buffer, from, dest, to, bytes) { assert.equal(buffer, p.expoBuf); assert.equal(bytes, 16); },
+  }, target, true);
+  assert.equal(p.bloom.length, 5);
+  assert.deepEqual(passes, [p.histViews[0], 'exposure', ...p.bloomViews, target]);
+  assert.deepEqual(p.bloom.map((tex) => tex.width), [639, 319, 159, 79, 39]);
+});
+
+test('Integrated GGX stays energy bounded and matches the analytic limits at normal incidence', () => {
+  const lut = integrateGGX();
+  assert.equal(lut.length, 128 * 128 * 2);
+  for (let i = 0; i < lut.length; i += 2) {
+    const a = lut[i], b = lut[i + 1];
+    assert.ok(a >= 0 && b >= 0 && a + b <= 1.000001);
+  }
+  const normal = 2 * 127;
+  assert.ok(Math.abs(lut[normal] - 1) < 1e-5);
+  assert.ok(lut[normal + 1] < 1e-6);
+  // For alpha = 1, V = N, F = 1, the hemispherical integral is integral_0^1 mu/(1+mu) dmu.
+  assert.ok(Math.abs(lut.at(-2) + lut.at(-1) - (1 - Math.LN2)) < 0.001);
+});
+
+test('rain keeps the preset budget and draws exactly once across fixed and Auto levels, scales and AA changes', async t => {
+  installMockGpu(t);
+  const rain = new Rain(), fx = new Particles(), settings = { motionBlur: true };
+  const commands = new Map();
+  gpu.device.queue.writeBuffer = (b, offset, a) => { if (b?.label === 'fx-ctl' || b?.label === 'rain-field-draw') commands.set(b.label, a[0]); };
+  await rain.init();
+  await fx.init();
+  assert.equal(commands.get('fx-ctl'), 4);
+  assert.equal(commands.get('rain-field-draw'), 4);
+  assert.equal(fx.drawPipe.primitive.topology, 'triangle-strip');
+  assert.equal(fx.mirrorPipe.primitive.topology, 'triangle-strip');
+  rain.amount = 1; rain.rate = 60;
+  fx.camVel[2] = -55;
+  const r = Object.assign(Object.create(Renderer.prototype), {
+    _cars: () => null, post: { glass: { glassMetaView: {} } }, main: { ubo: {}, world: [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 3200, 1, -2500, 1] },
+    textures: { rainOccView: {} }, lights: { ubo: {}, staticBuf: {}, cellBuf: {}, projectors: { depthView: {} } },
+    atmo: { cubeView: {} }, shadows: { ubo: {}, arrayView: {}, setResolution(res) { this.res = res; } },
+    clouds: { ubo: {}, shadowView: {}, setMode() {} }, vol: { setQuality() {} }, gi: { setEnabled() {}, setTraced() {} },
+    ssao: {}, ddgi: { setTier() {} }, mirrors: { setQuality() {} }, ssr: new SSR(), depthView: {},
+    outW: 1920, outH: 1080, fovY: 55 * Math.PI / 180, dt: 1 / 60, exposure: 1,
+  });
+  const app = { ui: { settings }, renderer: r, rainFx: rain, fx };
+  let pipe, depth, lastBuffer, draws = 0, dispatches = 0;
+  const pass = {
+    setPipeline(p) { pipe = p; }, setBindGroup(i, g) { assert.ok(g.entries.every(e => e.resource)); }, end() {},
+    dispatchWorkgroups(n) { assert.ok(n > 0 && n <= 65535); },
+    dispatchWorkgroupsIndirect(b) { assert.equal(b, rain.fdisp); dispatches++; },
+    drawIndirect(b) { assert.equal(b, rain.fdraw); draws++; },
+  };
+  const enc = { beginComputePass: () => pass, beginRenderPass(d) { depth = d.depthStencilAttachment; return pass; } };
+  const budgets = { low: [150000, .45, 1024], medium: [400000, .72, 2048], high: [800000, .92, 2048], ultra: [1500000, 1, 4096] };
+  for (const [quality] of SETTINGS_SCHEMA.quality.options) {
+    settings.quality = quality;
+    for (const tier of quality === 'auto' ? ['high', 'ultra', 'high', 'medium', 'low', 'medium'] : [quality]) {
+      app.autoTier = tier;
+      const [cap, density, shadow] = budgets[tier];
+      for (const [aa] of SETTINGS_SCHEMA.antiAlias.options) for (const [scale] of SETTINGS_SCHEMA.renderScale.options) {
+        settings.renderScale = scale; r.post.aa = aa;
+        assert.equal(configureScale(app), tier);
+        const s = sceneScale(app, r.outW, r.outH);
+        r.width = Math.round(r.outW * s); r.height = Math.round(r.outH * s);
+        applyTier(app, tier);
+        assert.equal(r.ssr.enabled, tier !== 'low');
+        assert.equal(r.ssr.world, tier === 'high' || tier === 'ultra');
+        assert.equal(r.ssr.div, tier === 'ultra' ? 1 : 2);
+        assert.equal(r.shadows.res, shadow);
+        assert.equal(fx._tierScale, density);
+        assert.equal(r.post.motionBlur, tier !== 'low');
+        depth = null; draws = dispatches = 0;
+        rain.field(enc, r, fx);
+        assert.equal(rain._fi[12], cap);
+        assert.equal(rain.fieldDrops.size, cap * 64);
+        if (lastBuffer?.size === cap * 64) assert.equal(rain.fieldDrops, lastBuffer);
+        else if (lastBuffer) assert.ok(lastBuffer.destroyed);
+        lastBuffer = rain.fieldDrops;
+        assert.ok(rain.drawn > 0 && rain.drawn < cap);
+        assert.equal(dispatches, 1);
+        assert.equal(rain._fg.cells.entries.find(e => e.binding === 8).resource.buffer, fx.air.ubo);
+        rain.draw(pass, r);
+        rain.drawPost(enc, {}, r);
+        assert.equal(draws, 1);
+        assert.equal(pipe.primitive.topology, 'triangle-strip');
+        assert.equal(pipe.label, aa === 'taa' ? 'rain' : s === 1 ? 'rain-native' : 'rain-post');
+        if (aa === 'fsr' && s === 1) {
+          assert.equal(depth.view, r.depthView);
+          assert.equal(depth.depthReadOnly, true);
+          assert.equal(pipe.depthStencil.depthCompare, 'greater-equal');
+        } else assert.ok(!depth);
+      }
+    }
+  }
+  rain.amount = 0; draws = dispatches = 0;
+  rain.field(enc, r, fx); rain.draw(pass, r); rain.drawPost(enc, {}, r);
+  assert.equal(draws + dispatches, 0);
+});
+
+test('a stationary offline pause reuses the canvas, but resize, settings, HDR, planning and online play stay live', () => {
+  const gate = new PausedFrames(), size = { w: 1920, h: 1080 }, post = {};
+  const app = { ui: { screen: 'pause' }, game: { paused: true, race: {} }, renderer: { post }, online: { active: false } };
+  const tick = () => gate.reuse(app, size, 1);
+  assert.equal(tick(), false);
+  for (let i = 0; i < 600; i++) assert.equal(tick(), true);
+  for (const change of [() => gate.invalidate(), () => size.w++, () => { post.outputVersion = 1; }, () => { post.headroom = 2; }]) {
+    change();
+    for (let i = 0; i < 8; i++) assert.equal(tick(), false);
+    assert.equal(tick(), true);
+  }
+  for (const [obj, key] of [[app, 'freeCam'], [app.online, 'active'], [app.ui, 'online'], [app.game.race, 'planning']]) {
+    obj[key] = true;
+    assert.equal(tick(), false); assert.equal(tick(), false);
+    obj[key] = false;
+    assert.equal(tick(), false); assert.equal(tick(), true);
+  }
+  app.ui.screen = 'hud'; app.game.paused = false;
+  assert.equal(tick(), false); assert.equal(gate.active, false);
+});
+
+test('rain alone steps just the GPU splash ring and the volume lasts through the last possible spray parcel', async t => {
+  installMockGpu(t);
+  const fx = new Particles(), rain = new Rain();
+  await fx.init(); await rain.init();
+  const r = {
+    main: { ubo: {} }, atmo: { irrView: {} }, lights: { projectors: {} }, _cars: () => null,
+    textures: {}, shadows: {}, clouds: {}, exposure: 1, dt: 1 / 20, post: {},
+    vol: { enabled: true, groups: [{}], grid: [160, 90, 48], near: .5, far: 180, setSpray() {} },
+  };
+  let pipe;
+  const calls = new Map();
+  const enc = { clearBuffer() {}, beginComputePass() { return {
+    setPipeline(p) { pipe = p.label; }, setBindGroup() {}, end() {},
+    dispatchWorkgroups(n) { calls.set(pipe, n); },
+  }; } };
+  function tick(dt = r.dt) {
+    calls.clear(); fx.update(dt); fx.compute(enc, r, rain); fx.volume(enc, r);
+  }
+  rain.amount = 1; tick();
+  assert.equal(calls.get('fx-step'), 8192 / 64);
+  assert.equal(calls.get('rain-sim'), 16384 / 64);
+  assert.equal(calls.has('fx-splat'), false);
+  fx.media(0, 0, 0, 0, 0, -40, [0, 0, -1], [0, 1, 0], [1, 0, 0], .4, .3, .8, [1, 1], 8);
+  tick();
+  assert.equal(calls.get('fx-step'), 131072 / 64);
+  assert.ok(calls.has('fx-splat') && calls.has('fx-resolve'));
+  const life = fx.mediaLife;
+  tick(0);
+  assert.equal(fx.mediaLife, life, 'paused');
+  for (let i = 0; i < 41; i++) tick();
+  assert.equal(fx._volOn, true);
+  for (let i = 0; i < 4; i++) tick();
+  assert.equal(fx._volOn, false);
+  assert.equal(fx.sprayData[1], 0);
+  assert.equal(calls.has('fx-splat'), false);
+  assert.equal(calls.get('fx-step'), 131072 / 64, 'other particle lifetimes are independent');
+  fx.clear(); tick();
+  assert.equal(calls.get('fx-step'), 8192 / 64);
 });

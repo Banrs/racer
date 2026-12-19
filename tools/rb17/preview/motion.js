@@ -44,11 +44,12 @@ function bindMotion(THREE, rig, mesh, object, tags) {
       if (!part) continue;
       if (part === w.arm || part === w.blade) {
         register(part, ['wiper'], pose => {
-          const turn = rotate(w.axis, w.pivot, pose.wiper * w.max);
           // Quadratic across the sweep, piecewise linear along the blade.
           const v = Math.abs(pose.wiper) * (w.cols-1);
           const row = Math.max(1, Math.min(w.cols-2, Math.round(v))), t = v-row;
           const sample = (a, m, b) => m + .5*t*((b-a) + t*(a-2*m+b));
+          const yaw = part === w.arm ? Math.sign(pose.wiper) * sample(w.yaw[row-1], w.yaw[row], w.yaw[row+1]) : 0;
+          const turn = rotate(w.axis, w.pivot, pose.wiper * w.max + yaw);
           if (part === w.arm) {
             turn.multiply(rotate([1,0,0], w.pivot, sample(w.arms[row-1], w.arms[row], w.arms[row+1])));
           }
@@ -56,18 +57,24 @@ function bindMotion(THREE, rig, mesh, object, tags) {
             const i = row*w.count + j;
             return w.table[i].map((m,k) => sample(w.table[i-w.count][k], m, w.table[i+w.count][k]));
           });
-          const x = new V(1, 0, 0);
+          const x = new V(1, 0, 0), z = new V(0, 0, 1), origin = new V();
           return () => {
-            if (part === w.blade) {
-              const u = Math.min(w.count-1, Math.max(0, (p.z-w.start)/w.step));
+            if (part === w.blade && pose.wiper !== 0) {
+              const station = z => Math.min(w.count-1, Math.max(0, (z-w.start)/w.step));
+              const guess = station(p.z), g = Math.min(w.count-2, Math.floor(guess)), f0 = guess - g;
+              const h = w.sections[g][0]*(1-f0) + w.sections[g+1][0]*f0;
+              const angle = w.sections[g][1]*(1-f0) + w.sections[g+1][1]*f0;
+              const u = station(p.z + (p.y-h)*.5*Math.sin(2*angle));
               const j = Math.min(w.count-2, Math.floor(u)), f = u-j, a = path[j], b = path[j+1];
+              const sec = w.sections[j], end = w.sections[j+1];
+              const pitch = sec[1]*(1-f) + end[1]*f;
+              const roll = -Math.sign(pose.wiper) * (a[3]*(1-f) + b[3]*f);
+              const tilt = -pitch - a[2]*(1-f) - b[2]*f;
+              origin.set(0, sec[0]*(1-f) + end[0]*f, w.start+w.step*u);
+              p.sub(origin).applyAxisAngle(x, pitch).applyAxisAngle(z, roll).applyAxisAngle(x, tilt).add(origin);
               p.z += a[0]*(1-f) + b[0]*f;
-              const slope = Math.sign(pose.wiper) * (a[3]*(1-f) + b[3]*f);
-              const width = Math.sqrt(1 + slope*slope);
-              p.x /= width;
-              p.y += a[1]*(1-f) + b[1]*f + slope*p.x;
-              n.applyAxisAngle(x, a[2]*(1-f) + b[2]*f);
-              n.x = n.x*width - slope*n.y;
+              p.y += a[1]*(1-f) + b[1]*f;
+              n.applyAxisAngle(x, pitch).applyAxisAngle(z, roll).applyAxisAngle(x, tilt);
             }
             p.applyMatrix4(turn);
             n.transformDirection(turn);

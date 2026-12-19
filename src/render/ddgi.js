@@ -12,7 +12,8 @@
 // edge is new and is not used until it has been traced (Majercik et al. 2021, infinite scrolling).
 // Each probe keeps, in octahedral maps, the irradiance / pi it receives from every direction (6 x 6 texels) and the
 // mean and mean square of the distance to the nearest surface in every direction (10 x 10). Each frame a band of the
-// grid (an eighth on Medium, a quarter on High) shoots 64 rays per probe through the venue's bounding-volume hierarchy and
+// grid (an eighth on Medium, a quarter on High) updates visible and newly exposed probes, with a slower turn for
+// settled offscreen probes. Each update shoots 64 rays through the venue's bounding-volume hierarchy and
 // the land, a spherical Fibonacci set turned at random every frame, and blends what they bring back into its maps.
 // What a ray meets is shaded with the sun (the shadow cascades where they reach, else a shadow ray through the
 // venue), the floodlights and the probe volume's own light there: the probes light each other, so every update
@@ -42,7 +43,7 @@ const PROBES = N * N * NY;      // per cascade
 const WGSL_DDGI_U = /* wgsl */`
 struct DdgiU {
   grid: vec4f,                 // x = columns per side, y = probes per column, z = cascades, w = most history kept per update
-  upd: vec4f,                  // x = unused, y = per-cascade replace bitmask (bit c: no history),
+  upd: vec4f,                  // x = band counter, y = per-cascade replace bitmask (bit c: no history),
                                // z = first venue triangle in rtScene (vec4s), w = staging row stride (maxRows)
   rot0: vec4f, rot1: vec4f, rot2: vec4f,   // xyz = this frame's random rotation; w = rows traced this frame for cascades 0, 1, 2
   cas: array<vec4f, ${MAX_CASCADES}>,      // per cascade: xy = world column index of its first column (x, z), z = spacing (m), w = first atlas row traced
@@ -319,6 +320,34 @@ var<workgroup> priorUsed: bool;
 var<workgroup> dirs: array<vec4f, ${RAYS}>;      // xyz direction, w = distance to the venue along it (1e9: none)
 var<workgroup> shIrr: array<vec3f, ${(IRR - 2) * (IRR - 2)}>;
 var<workgroup> shDep: array<vec2f, ${(DEP - 2) * (DEP - 2)}>;
+// A probe can affect a visible receiver one cell away on each axis plus
+// its normal/view bias. Test the unrelocated grid site against the four
+// side planes, expanded by that radius. Ignore the far plane.
+fn visibleProbe(p: vec3f, s: f32) -> bool {
+  let v = p - view.camPos.xyz;
+  let xy = abs(vec2f(dot(v, view.camRight.xyz), dot(v, view.camUp.xyz)));
+  let tanHalf = view.misc.xy;
+  let side = xy - dot(v, view.camFwd.xyz) * tanHalf;
+  return all(side <= (2.1 * s) * sqrt(1.0 + tanHalf * tanHalf));
+}
+var<workgroup> reuseProbe: bool;
+
+// The entire band is copied back together after tracing. Reused tiles must
+// carry both borders, both metadata entries and the original pre-exposure.
+fn carryProbe(tile: i32, z: i32, c: i32, row: i32, li: u32, old: vec4f, old1: vec4f) {
+  let it = vec2i(i32(li) % ${IRR}, i32(li) / ${IRR});
+  textureStore(stIrr, vec2i(tile, row) * ${IRR} + it, c, textureLoad(ddIrr, vec2i(tile, z) * ${IRR} + it, c, 0));
+  for (var k = i32(li); k < ${DEP * DEP}; k += ${RAYS}) {
+    let dt = vec2i(k % ${DEP}, k / ${DEP});
+    textureStore(stDep, vec2i(tile, row) * ${DEP} + dt, c, textureLoad(ddDep, vec2i(tile, z) * ${DEP} + dt, c, 0));
+  }
+  if (li == 0u) {
+    let mi = ((c * i32(ddU.upd.w) + row) * ${N * NY} + tile) * 2;
+    stMeta[mi] = old;
+    stMeta[mi + 1] = old1;
+  }
+}
+
 // One workgroup per probe: x = the probe's tile in its band (level * N + column), y = row of the band, z = cascade.
 @compute @workgroup_size(${RAYS}) fn update(@builtin(workgroup_id) wg: vec3u, @builtin(local_invocation_index) li: u32) {
   let c = i32(wg.z);
@@ -340,7 +369,19 @@ var<workgroup> shDep: array<vec2f, ${(DEP - 2) * (DEP - 2)}>;
   let old1 = ddMeta[ddIndex(c, x, y, z) * 2 + 1];
   let off = select(old1.xyz, vec3f(0.0), fresh);
   let oldPre = max(old1.w, 1e-12);
-  let pp = vec3f(cxz.x, base + f32(y) * s, cxz.y) + off;
+  let site = vec3f(cxz.x, base + f32(y) * s, cxz.y);
+  if (li == 0u) {
+    // Phase by whole passes over this cascade. A bare frame counter
+    // aliases the row stride and would starve the same probes forever.
+    let visit = i32(ddU.upd.x) * rowCnt / ${N};
+    let refresh = ((x + 3 * y + z + visit) & 3) == 0;
+    reuseProbe = !fresh && old.w >= 4.0 && !refresh && !visibleProbe(site, s);
+  }
+  if (workgroupUniformLoad(&reuseProbe)) {
+    carryProbe(tile, z, c, i32(wg.y), li, old, old1);
+    return;
+  }
+  let pp = site + off;
   let n = select(old.w, 0.0, fresh);
   let priorBias = 0.25 * s;
   if (li == 0u) {
@@ -444,6 +485,7 @@ class DDGI {
     this.rows = [0, 0, 0];
     this.replace = [0, 0, 0];
     this.hysteresis = 0.97;
+    this.band = 0;
     this.group = null; this.tex = null;
     this.data = new Float32Array(32);
   }
@@ -511,7 +553,9 @@ class DDGI {
     let repMask = 0;
     for (let c = 0; c < C; c++) if (this.replace[c] > 0) repMask |= (1 << c);
     u[0] = N; u[1] = NY; u[2] = C; u[3] = this.hysteresis;
-    u[4] = 0; u[5] = repMask; u[6] = this.triBase; u[7] = this.maxRows;
+    u[4] = this.band;
+    this.band = (this.band + 1) % (4 * N);
+    u[5] = repMask; u[6] = this.triBase; u[7] = this.maxRows;
     writeRandomRotation(u, 8);
     u[11] = this.rowCounts[0]; u[15] = this.rowCounts[1]; u[19] = this.rowCounts[2];
     for (let c = 0; c < C; c++) {

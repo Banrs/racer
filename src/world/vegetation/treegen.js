@@ -160,8 +160,8 @@ const ENV_TYPES = {
   country: [
     { sp: 'pine', var: { seed: 211 }, ...T_TREE, role: 'forest' },
     { sp: 'pine', var: { seed: 223, H: 25, lean: 0.035, R: 4.6 }, ...T_TREE, role: 'forest' },
-    { sp: 'pine', var: { seed: 227, H: 16, cb: 0.42, R: 3.2, TR: 0.2 }, ...T_TREE, role: 'edge' },
-    { sp: 'oak', var: { seed: 229 }, ...T_TREE, role: 'field' },
+    { sp: 'pine', var: { seed: 227, H: 15, cb: 0.31, R: 3.7, TR: 0.2, lean: 0.072 }, ...T_TREE, role: 'edge' },
+    { sp: 'oak', var: { seed: 229, spray: 1.31, lean: 0.04 }, ...T_TREE, role: 'field' },
     { sp: 'oak', var: { seed: 233, H: 19, R: 5.5, cb: 0.4 }, ...T_TREE, role: 'broad' },
     { sp: 'poplar', var: { seed: 239 }, ...T_TREE, role: 'poplar' },
     { sp: 'hedge', var: { seed: 241 }, ...T_TREE, lod: [56, 56], role: 'hedge' },
@@ -174,7 +174,7 @@ const ENV_TYPES = {
     // standards over coppice, and chestnut and oak as hedgerow trees (bocage)
     { sp: 'beech', var: { seed: 277 }, ...T_TREE, role: 'broad' },
     { sp: 'chestnut', var: { seed: 281, H: 18, R: 5.4, cb: 0.34 }, ...T_TREE, role: 'broad' },
-    { sp: 'chestnut', var: { seed: 283 }, ...T_TREE, role: 'field' },
+    { sp: 'chestnut', var: { seed: 283, spray: 1.34, lean: 0.055 }, ...T_TREE, role: 'field' },
   ],
 };
 
@@ -732,6 +732,10 @@ function growVegetation(env) {
       prof.push(Math.min(1, w / hx + 0.06));
     }
     bounds.prof = prof;
+    // Linear fit through the lower trunk. The six envelope radii leave
+    // two unused floats in the impostor type for this signed slope.
+    const h = 0.23 * bounds.y1;
+    bounds.stem = def.imp && h > 0 && P.kind !== 'shrub' ? g.centre(h).map(x => x / h) : [0, 0];
     const ranges = [appendInto(mb, g.mb), appendInto(mb, g.mr)];
     return { def, P, ranges, bounds };
   });

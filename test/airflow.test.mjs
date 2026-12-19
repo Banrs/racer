@@ -58,3 +58,26 @@ test('a circuit switch rewrites the whole ground map', (t) => {
   air._ground(B, 30, 0);
   assert.equal(stale(tex, air, B), 0);
 });
+
+test('wake bits use the uploaded speed threshold, while all cars retain a full rain collision sphere', (t) => {
+  const old = gpu.device;
+  let frame;
+  gpu.device = { queue: { writeBuffer(target, offset, data) { frame = data.slice(); } } };
+  t.after(() => { gpu.device = old; });
+  const air = new AirFlow();
+  const list = Array.from({ length: 20 }, (_, i) => ({
+    a: [i, 0, 0], v: [i === 19 ? 2 : i === 2 ? 55 : 1.99, 0, 0],
+    f: [0, 0, -1], r: [1, 0, 0], u: [0, 1, 0], width: 2, height: 1.17, front: 4.1, rear: .9,
+    span: 1.7, cd: .7, df: 124, wingH: 1.05,
+  }));
+  const upload = () => air.update([0, 0, 0, 0, 1], null, [0, 0, 0], null);
+  air.setCars(list); upload();
+  assert.equal(frame[3], 20);
+  assert.equal(frame[6], (1 << 2) | (1 << 19));
+  for (let i = 0; i < 20; i++) {
+    const off = 12 + 28 * i;
+    assert.ok(frame[off + 25] > 1 + 1.17 ** 2 + 4.1 ** 2);
+  }
+  air.setCars([]); upload();
+  assert.equal(frame[6], 0);
+});

@@ -182,7 +182,7 @@ function carFaceAreas(mesh, indices) {
 }
 
 const usesCarUV = (z) => z === ZONE.PAINT || z === ZONE.TEX || z === ZONE.TEXMETAL || z === ZONE.HELMET;
-const fixtureZone = (zone) => zone === ZONE.HEADLIGHT || zone === ZONE.TAILLIGHT ||
+const fixtureZone = (zone) => zone === ZONE.HEADLIGHT || zone === ZONE.DRL || zone === ZONE.TAILLIGHT ||
   zone === ZONE.DISPLAY || zone === ZONE.SHIFTLED || zone === ZONE.RAINLIGHT ||
   zone === ZONE.STATUSLED || zone === ZONE.MIRRORLIGHT;
 // a lamp or instrument vertex of a small part/material group (counts from carFaceAreas): kept through simplification

@@ -161,11 +161,13 @@ const ZONE = {
   SWITCH_GREEN: 30,
   SWITCH_CYAN: 31,
   SWITCH_RED: 32,
+  DRL: 33,         // diffuse running-light guide, separate from the projection LEDs
 };
 // The optics of a model's mirrors (CarModel.mirrorOptics, OPTIONAL; without it every ZONE.MIRROR face is flat):
 //   [{ box: [[x0,y0,z0], [x1,y1,z1]], turn: [across, up], camera }]  the entry whose MODEL-frame box holds a mirror
 //   face's centre gives that face its convexity: `turn`, the radians its normal turns across its width and up its
-//   height (omitted = flat), or, on a REARVIEW face, its camera: { pos: [x,y,z], hfov (deg), lcd: [w, h] (pixels), active: [w, h] (m), nits (peak cd/m2), contrast }.
+//   height. Alternatively radius (m) specifies spherical glass. Optional aim (model-space point in metres)
+//   adjusts the centre ray for the driving position. A REARVIEW face takes a camera: { pos: [x,y,z], hfov (deg), lcd: [w, h] (pixels), active: [w, h] (m), nits (peak cd/m2), contrast }.
 
 const TAU = Math.PI * 2;
 const sstep = (a, b, x) => { const t = Math.min(1, Math.max(0, (x - a) / (b - a))); return t * t * (3 - 2 * t); };

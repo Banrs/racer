@@ -54,7 +54,7 @@ struct View {
   tracks: vec4f,            // wheel-track map (tracks.js): xy = world xz of its corner, z = 1 / span (m), w = 1 when it holds anything
   rain: vec4f,              // rain occlusion map: xy = world xz of its corner, z = 1 / size (m), w = 1 when rendered
   preExp: vec4f,            // pre-exposure of the HDR targets (hdr3): x = this frame's, y = last frame's, z = x / y, w = 1 / y
-  venue: vec4f,             // x = the LED boards' luminance at full white (nits; 0 when switched off: printed panels), yzw unused
+  venue: vec4f,             // x = the LED boards' luminance at full white (nits; 0 when switched off: printed panels), y = rainfall (mm/h)
 }`;
 
 const WGSL_COMMON = /* wgsl */`
@@ -190,14 +190,15 @@ fn velocityFrom(cur: vec4f, prev: vec4f) -> vec2f {
   return clamp(finite4(vec4f(v, 0.0, 0.0), vec4f(0.0)).xy, vec2f(-2.0), vec2f(2.0));
 }
 // Specular anti-aliasing (Tokuyoshi & Kaplanyan 2019): the GGX lobe widened by the variance of the shading normal
-// across the pixel (alpha^2 += min(2 sigma^2, 0.18), sigma^2 a quarter of the summed squared screen derivatives), so
+// across the pixel. Use the larger directional variance, as in Afterlight, so
 // normal-mapped detail smaller than a pixel (asphalt aggregate, gravel, brushed metal, foliage) reads as the rougher
 // surface it averages to instead of glinting pixel by pixel and crawling in motion. (Derivatives taken in whatever
 // control flow the material branch left; a quad straddling two materials gets a little extra roughness at most.)
 @diagnostic(off, derivative_uniformity)
 fn specAA(n: vec3f, r: f32) -> f32 {
   let dx = dpdx(n); let dy = dpdy(n);
-  let a2 = r * r * r * r + min(0.5 * (dot(dx, dx) + dot(dy, dy)), 0.18);
+  let variance = max(dot(dx, dx), dot(dy, dy));
+  let a2 = r * r * r * r + min(0.099 * variance, 0.066);
   return sqrt(sqrt(min(a2, 1.0)));
 }
 fn packG(s: Surface, vel: vec2f) -> GOut {
@@ -287,7 +288,7 @@ function frameBindGroup(viewBuffer, textures) {
 // it drains from. Wet foliage darkens a little and takes a sheen. What stands above a surface keeps it dry: the rain
 // occlusion map holds the venue's top surfaces seen from straight above (a roof, a stand, the pit building); a wall is
 // tested a metre and a half out from its face, where the rain falls past it. Undersides stay dry.
-const WGSL_WET = /* wgsl */`
+const WGSL_RAIN_EXPOSURE = /* wgsl */`
 fn rainExposure(p: vec3f, N: vec3f) -> f32 {
   if (view.rain.w < 0.5) { return 1.0; }
   let q = p + vec3f(N.x, 0.0, N.z) * 1.6;
@@ -304,6 +305,9 @@ fn rainExposure(p: vec3f, N: vec3f) -> f32 {
   }
   return s;
 }
+`;
+const WGSL_WET = /* wgsl */`
+${WGSL_RAIN_EXPOSURE}
 fn wetAmount(s: Surface, p: vec3f, occluded: bool) -> f32 {
   if (view.misc.w <= 0.001 || s.emissive > 0.0) { return 0.0; }
   var wet = view.misc.w * smoothstep(-0.35, 0.1, s.N.y);
@@ -350,25 +354,61 @@ fn wettenPooled(s0: Surface, p: vec3f, occluded: bool, h: f32, pool: f32, Ng: ve
 
 // Standing water rain rings shared by ground shaders (road, terrain, venue paving).
 // Needs WGSL_VIEW, WGSL_COMMON (hash22) and, for puddleRings, WGSL_WET.
-const WGSL_RAIN_RINGS = /* wgsl */`
-fn rainRings(p: vec2f, px: f32) -> vec2f {
-  var n = vec2f(0.0);
-  let t = view.camPos.w;
-  for (var l = 0; l < 2; l++) {
-    let q = p / select(0.21, 0.34, l == 1) + vec2f(f32(l) * 17.3, f32(l) * 9.1);
-    let c = floor(q); let f = q - c;
-    let h = hash22(c + f32(l) * 31.0);
-    let life = t * (1.3 + h.x * 0.9) + h.y;
-    let ph = fract(life);
-    let ctr = 0.32 + 0.36 * hash22(c * 1.7 + floor(life) * 13.1);
-    let d = f - ctr; let r = length(d);
-    let x = (r - ph * 0.25) / 0.042;
-    let edge = smoothstep(0.32, 0.20, r);
-    n += d / max(r, 1e-4) * (sin(x * 3.0) * exp(-x * x) * (1.0 - ph) * (1.0 - ph) * edge);
-  }
-  return n * 0.42 * sat((0.01 - px) / 0.006);
+// Collision packets cover the wet surface within 14 m of the eye.
+// A 32 m torus, in quarter-metre cells, is large enough to have no
+// duplicates in the active disc. One 32-bit winner per cell (64 KiB).
+const RAIN_HIT_BYTES = 128 * 128 * 4;
+const WGSL_RAIN_HITS = /* wgsl */`
+fn hitIndex(cell: vec2i) -> u32 {
+  let c = vec2u(cell) & vec2u(127u);
+  return c.x + 128u * c.y;
 }
-fn rainRuffle(rough: f32, rain: f32, px: f32) -> f32 { return mix(rough, max(rough, 0.11), rain * sat((px - 0.004) / 0.006)); }
+const HIT_LIFE = 0.375;
+`;
+
+const WGSL_RAIN_RINGS = /* wgsl */`
+// Finite-depth capillary/gravity packets. Their envelope travels at dω/dk,
+// independently of the crests at ω/k. Approximate the depth in metres from
+// the local fill. Integrate unresolved slopes into roughness below.
+fn ringSlope(d: vec2f, k: f32, age: f32, depth: f32, dx: vec2f, dy: vec2f) -> vec2f {
+  let r = length(d);
+  let sigma = 7.28e-5 * k * k;
+  let th = tanh(k * depth);
+  let omega = sqrt((9.81 + sigma) * k * th);
+  let groupSpeed = 0.5 * omega * ((9.81 + 3.0 * sigma) / ((9.81 + sigma) * k) + depth * (1.0 - th * th) / th);
+  let spread = 2.9 / k + age * 0.034;
+  let x = (r - age * groupSpeed) / spread;
+  // Filter along the wave's direction, preserving cross-road crests.
+  let radial = d / max(r, 0.002);
+  let projected = vec2f(dot(radial, dx), dot(radial, dy));
+  let packet = exp(-0.5 * x * x - age * (5.4 + 2e-6 * k * k) - 0.10 * k * k * dot(projected, projected));
+  return radial * (cos(k * r - omega * age) * packet * smoothstep(0.0, 0.009, age));
+}
+fn rainRings(p: vec2f, px: f32, fill: f32, dx: vec2f, dy: vec2f) -> vec2f {
+  let narrow = min(length(dx), length(dy));
+  if (narrow >= 0.018 || px > 0.13) { return vec2f(0.0); }
+  let depth = mix(0.00028, 0.0038, fill);
+  var n = vec2f(0.0);
+  for (var l = 0; l < 2; l++) {
+    let scale = select(0.215, 0.345, l == 1);
+    let q = p / scale + vec2f(f32(l) * 17.3, f32(l) * 9.1);
+    let c = floor(q);
+    let h = hash22(c + f32(l) * 31.0);
+    let period = mix(0.23, 0.44, h.x);
+    let life = view.camPos.w / period + h.y;
+    let age = fract(life) * period;
+    let centre = 0.31 + 0.38 * hash22(c * 1.7 + floor(life) * 13.1);
+    let d = (fract(q) - centre) * scale;
+    let r = length(d);
+    let k = select(461.0, 236.0, l == 1);
+    let fade = (1.0 - smoothstep(0.23, 0.307, r / scale)) * (1.0 - smoothstep(0.73, 1.0, fract(life)));
+    n += fade * ringSlope(d, k, age, depth, dx, dy);
+  }
+  return n * mix(0.053, 0.158, fill) * (1.0 - smoothstep(0.009, 0.018, narrow)) * (1.0 - smoothstep(0.052, 0.13, px));
+}
+fn rainRuffle(rough: f32, rain: f32, px: f32) -> f32 {
+  return mix(rough, max(rough, 0.12), rain * smoothstep(0.003, 0.013, px));
+}
 `;
 
 const WGSL_PUDDLE_RINGS = /* wgsl */`
@@ -379,7 +419,7 @@ fn puddleRings(s0: Surface, s: Surface, p: vec3f, h: f32, pool: f32, Ng: vec3f, 
   let sheet = smoothstep(h - 0.02, h + 0.06, lvl);
   let rain = view.misc.z * sheet;
   if (rain <= 0.01) { return o; }
-  let rr = rainRings(p.xz, px) * rain;
+  let rr = rainRings(p.xz, px, sheet, vec2f(px, 0.0), vec2f(0.0, px)) * rain;
   o.N = normalize(o.N + vec3f(rr.x, 0.0, rr.y));
   o.roughness = rainRuffle(o.roughness, rain, px);
   return o;
@@ -471,14 +511,6 @@ fn V_Smith(nv: f32, nl: f32, a: f32) -> f32 {
 }
 fn F_Schlick(f0: vec3f, vh: f32) -> vec3f { let m = sat(1.0 - vh); let f = m * m * m * m * m; return f0 + (vec3f(1.0) - f0) * f; }
 fn F_Schlick1(f0: f32, vh: f32) -> f32 { let m = sat(1.0 - vh); return f0 + (1.0 - f0) * (m * m * m * m * m); }
-// split-sum environment BRDF, analytic fit (B. Karis)
-fn envBRDF(f0: vec3f, rough: f32, nv: f32) -> vec3f {
-  let c0 = vec4f(-1.0, -0.0275, -0.572, 0.022); let c1 = vec4f(1.0, 0.0425, 1.04, -0.04);
-  let r = rough * c0 + c1;
-  let a004 = min(r.x * r.x, exp2(-9.28 * nv)) * r.x + r.y;
-  let ab = vec2f(-1.04, 1.04) * a004 + r.zw;
-  return f0 * ab.x + vec3f(ab.y);
-}
 fn specOcclusion(nv: f32, ao: f32, rough: f32) -> f32 { return sat(pow(nv + ao, exp2(-16.0 * rough - 1.0)) - 1.0 + ao); }
 `;
 
@@ -691,4 +723,4 @@ function uploadIndices(label, indices, vertexCount) {
 // ---- shared pass helpers ----
 function halton(i, b) { let f = 1, r = 0; while (i > 0) { f /= b; r += f * (i % b); i = Math.floor(i / b); } return r; }
 
-export { RAIN_TOP, RAIN_RANGE, WGSL_WET, WGSL_RAIN_RINGS, WGSL_PUDDLE_RINGS, GBUFFER_FORMATS, DEPTH_FORMAT, HDR_FORMAT, SHADOW_FORMAT, MODEL, VIEW_FLOATS, V, WGSL_VIEW, WGSL_COMMON, WGSL_GBUFFER, WGSL_FRAME_BINDINGS, frameBindGroupLayout, frameBindGroup, WGSL_LAYERS, VERTEX_LAYOUT, gbufferTargets, transparentTargets, DEPTH_MAIN, DEPTH_READ, depthShadow, shadowPrimitive, WGSL_BRDF, WGSL_VIEW_RAY, WGSL_TEMPORAL, WGSL_EXPO_STATE, WGSL_SHOWN_EXPO, WGSL_BLUE_NOISE, blueNoiseView, MeshBuilder, uploadIndices, halton };
+export { RAIN_HIT_BYTES, WGSL_RAIN_HITS, RAIN_TOP, RAIN_RANGE, WGSL_RAIN_EXPOSURE, WGSL_WET, WGSL_RAIN_RINGS, WGSL_PUDDLE_RINGS, GBUFFER_FORMATS, DEPTH_FORMAT, HDR_FORMAT, SHADOW_FORMAT, MODEL, VIEW_FLOATS, V, WGSL_VIEW, WGSL_COMMON, WGSL_GBUFFER, WGSL_FRAME_BINDINGS, frameBindGroupLayout, frameBindGroup, WGSL_LAYERS, VERTEX_LAYOUT, gbufferTargets, transparentTargets, DEPTH_MAIN, DEPTH_READ, depthShadow, shadowPrimitive, WGSL_BRDF, WGSL_VIEW_RAY, WGSL_TEMPORAL, WGSL_EXPO_STATE, WGSL_SHOWN_EXPO, WGSL_BLUE_NOISE, blueNoiseView, MeshBuilder, uploadIndices, halton };

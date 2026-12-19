@@ -18,12 +18,17 @@ A WebGPU racing game in one offline file, [Alpenglow.html](Alpenglow.html). Open
 
 ## Working on it
 
-Plain ES modules in `src/` bundled by `tools/build.mjs` into committed `Alpenglow.html` (Node.js 22+, zero runtime dependencies; Playwright is only for `smoke.mjs`). Binary assets (car and driver meshes, LiDAR terrain, survey data, RB17 control nets) live in `src/assets/` and are read with `assetBytes(name)` (`src/core/assets.js`); the build embeds each one once as printable base-85 text and deflates only the code. The procedural RB17 and its LODs are built in a Web Worker at boot (`src/world/cars/rb17worker.js`), from the same packed code the page runs.
+Plain ES modules in `src/` bundled by `tools/build.mjs` into committed `Alpenglow.html` (Node.js 22+, zero runtime dependencies, Playwright for browser checks). Binary assets (car and driver meshes, LiDAR terrain, survey data, RB17 control nets) live in `src/assets/` and are read with `assetBytes(name)` (`src/core/assets.js`); the build embeds each one once as printable base-85 text and deflates only the code. The procedural RB17 and its LODs are built in a Web Worker at boot (`src/world/cars/rb17worker.js`), from the same packed code the page runs.
 
 ```sh
 npm run build    # src/ -> Alpenglow.html
 npm run check    # fails if Alpenglow.html is out of date
 npm test         # node --test suite in test/
+node tools/lenscheck.mjs    # Chrome checks for lens water, cockpit masks and road impacts
+node tools/glasscheck.mjs   # GPU wiper and water checks in Chrome
+node tools/spraycheck.mjs   # GPU spray continuity check in Chrome
+node tools/menucheck.mjs    # hover, layout, loading progress, pause and resume
+node tools/graphicsbench.mjs Alpenglow.html --levels=high --view=chase
 npm run serve    # race server on http://localhost:8642
 ```
 
@@ -35,7 +40,7 @@ CI runs `check` and `test` on pushes to `main` and pull requests. On localhost, 
 | --- | --- |
 | `src/sim/`, `src/core/`, `src/audio/` | Physics, tyres, aids, hybrid, AI, race control, math/binary/sun, procedural WebAudio |
 | `src/world/`, `src/assets/` | Circuits, track/terrain, trackside, cars, Le Mans drivers; their binary assets |
-| `src/render/`, `src/gpu/` | WebGPU renderer and device helpers |
+| `src/render/`, `src/gpu/` | WebGPU renderer and device helpers, including [lighting and water simulation](docs/LIGHTING.md), [rendering checks](docs/RENDER_AUDIT.md) and [performance measurements](docs/PERFORMANCE.md) |
 | `src/game/`, `src/ui/` | Flow, cameras, input, menus, HUD |
 | `src/net/`, `server/` | Multiplayer client, Node race server, macOS LaunchAgent (`server/macos/install.sh`) |
 | `test/`, `tools/`, `docs/` | `node --test` suite, build/benches/importers, [Multiplayer](docs/MULTIPLAYER.md) & [RB17](docs/RB17.md) guides |

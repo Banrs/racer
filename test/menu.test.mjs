@@ -6,8 +6,9 @@ import { readFileSync } from 'node:fs';
 // createMenu builds its rows from DOM elements: the few members it uses stand in for them
 const node = () => ({
   children: [], listeners: {}, className: '', textContent: '', tabIndex: 0, scrollTop: 0, offsetParent: {}, style: {},
-  classList: { toggle() {}, add() {} },
-  setAttribute() {}, focus() {}, getBoundingClientRect: () => ({ top: 0, bottom: 0 }),
+  classes: new Set(), attrs: {},
+  get classList() { return { toggle: (name, on) => on ? this.classes.add(name) : this.classes.delete(name), add: name => this.classes.add(name) }; },
+  setAttribute(key, value) { this.attrs[key] = value; }, focus() {}, getBoundingClientRect: () => ({ top: 0, bottom: 0 }),
   append(...kids) { this.children.push(...kids); },
   addEventListener(type, fn) { (this.listeners[type] ||= []).push(fn); },
 });
@@ -67,6 +68,31 @@ test('a menu with a guard asks it before a key, a gamepad button or a click acts
   plain.open(pages, 'main');
   plain.nav('down', 'KeyS', true); plain.nav('accept');
   assert.deepEqual(ran.slice(3), ['title']);
+});
+
+test('each menu reserves all description rows and exposes just the focused one', () => {
+  const hints = node(), m = createMenu(node(), hints, {});
+  let text = 'One line';
+  const items = [{ label: 'A', hint: () => text }, { label: 'B', hint: 'A considerably longer sentence that wraps on a phone.' }, { label: 'C' }];
+  m.open({ main: { items } });
+  const selected = () => hints.children.filter(n => n.classes.has('current'));
+  const [a, b, c] = hints.children;
+  assert.equal(hints.children.length, 3);
+  assert.deepEqual(selected(), [a]);
+  for (const r of m.rows) assert.equal(r.node.attrs['aria-describedby'], r.hint.id);
+  m.nav('down');
+  assert.deepEqual(selected(), [b]);
+  const hover = (i, pointerType) => m.rows[i].node.listeners.pointerenter[0]({ pointerType });
+  hover(2, 'touch');
+  assert.deepEqual(selected(), [b]);
+  hover(2, 'mouse');
+  assert.deepEqual(selected(), [c]);
+  text = 'A changed description';
+  m.nav('down');
+  assert.deepEqual(selected(), [a]);
+  assert.equal(a.textContent, text);
+  assert.equal(b.textContent, items[1].hint);
+  assert.equal(c.textContent, '');
 });
 
 test('the results menu is guarded from the moment the results come up', () => {

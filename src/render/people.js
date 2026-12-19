@@ -135,8 +135,11 @@ fn suitAccent(lp: vec3f, pat: i32) -> f32 {
   let d = drivers[in.drv];
   let lp = in.local;
   s.N = normalize(in.normal);
-  // Subtle micro-weave pattern on FIA aramid Nomex fabric
-  let wv = sin((lp.x + lp.y) * 280.0) * sin((lp.z - lp.y) * 280.0);
+  // Filter the fabric at the projected weave period. All patterns and
+  // seams stay in the bind pose, including when the hands cross over.
+  let pixel = max(0.00008, max(length(dpdx(lp)), length(dpdy(lp))));
+  let threads = 1.0 - smoothstep(0.00031, 0.00136, pixel);
+  let wv = sin((lp.x + lp.y) * 2580.0) * sin((lp.z - lp.y) * 2020.0) * threads;
   let crease = 1.0 - 0.16 * in.fold;
 
   if (zone == ${PZONE.SUIT}) {
@@ -154,17 +157,42 @@ fn suitAccent(lp: vec3f, pat: i32) -> f32 {
     s.metallic = 0.0;
     s.ao = in.ao;
   } else if (zone == ${PZONE.GLOVE}) {
-    // FIA racing glove: black Nomex with a suede palm, the back of the hand and the knuckles printed in the team's
-    // colour. Its folds carry the shape: between the fingers and across the knuckles the cloth is creased and sees
-    // little of the sky, and without that a hand on the wheel read as one grey mitten.
-    let backHint = smoothstep(0.05, 0.4, in.normal.y);
-    let palm = vec3f(0.05, 0.048, 0.046);
-    let team = mix(vec3f(0.03, 0.031, 0.034), d.c0.rgb * 0.8, 0.85);
-    let foldG = sat(in.fold * 1.6);
-    s.albedo = mix(palm, team, backHint) * (0.96 + 0.04 * wv) * (1.0 - 0.5 * foldG);
-    s.roughness = mix(0.86, 0.6, backHint);
+    // The wrist midpoint, forearm and palm normal come from the driver's
+    // two rest hand frames. Reflect both hands into the same pattern.
+    let q = vec3f(abs(lp.x - 0.001905), lp.yz) - vec3f(0.517805, 1.09491, -0.13367);
+    let along = dot(q, vec3f(0.427, -0.475, -0.770));
+    let across = dot(q, vec3f(-0.514, 0.571, -0.640));
+    let height = dot(q, vec3f(0.74859, 0.663, 0.00679));
+    // The driver sees the thumb edge and the palm-facing return of
+    // each cuff. Wrap the back panel over that edge in the rest frame.
+    let backing = smoothstep(-0.024, 0.006, height + across * 0.94 + along * 0.135);
+    let fold = sat(in.fold * 1.72);
+    let suede = vec3f(0.027, 0.028, 0.032);
+    let knit = mix(vec3f(0.053, 0.065, 0.082), d.c0.rgb, 0.52);
+    let ink = mix(vec3f(0.186, 0.208, 0.231), d.c1.rgb, 0.58);
+    let thread = mix(vec3f(0.51, 0.51, 0.46), d.c1.rgb, 0.22);
+    let aw = max(0.00042, pixel * 0.62);
+    let cuff = along + 0.012 + 0.16 * across;
+    let strap = 1.0 - smoothstep(0.009 - aw, 0.009 + aw, abs(cuff));
+    let piping = 1.0 - smoothstep(0.0014 - aw, 0.0014 + aw, abs(abs(cuff) - 0.012));
+    let edge = abs(across - 0.025) - (0.014 + 0.084 * along);
+    let tab = (1.0 - smoothstep(-aw, aw, edge + 0.004)) * strap;
+    let panel = (1.0 - smoothstep(-aw, aw, edge)) * backing * smoothstep(0.0, 0.006, cuff);
+    let seam = 1.0 - smoothstep(0.001 - aw, 0.001 + aw, abs(edge));
+    let stitch = (0.5 + 0.5 * cos(along * 1240.0)) * (1.0 - smoothstep(0.001, 0.003, pixel));
+    let knuckle = along - 0.071 + 6.0 * sq(across);
+    let rib = (0.5 + 0.5 * cos(knuckle * 780.0)) * (1.0 - smoothstep(0.009, 0.018, abs(knuckle))) * panel;
+    var fabric = mix(suede, knit, backing * 0.78 + 0.22 * panel);
+    let inset = panel * (1.0 - smoothstep(0.033, 0.041, abs(along - 0.035)));
+    fabric = mix(fabric, ink, 0.58 * inset);
+    fabric = mix(fabric, suede, strap);
+    fabric = mix(fabric, thread, piping * 0.70 + tab * 0.59);
+    fabric = mix(fabric, vec3f(0.019, 0.022, 0.026), backing * seam * smoothstep(0.0, 0.012, cuff));
+    fabric += thread * (0.61 * seam * stitch * backing);
+    s.albedo = fabric * (1.0 + 0.17 * wv - 0.29 * rib) * (1.0 - 0.52 * fold);
+    s.roughness = clamp(0.86 - 0.18 * panel - 0.13 * piping - 0.085 * wv, 0.48, 0.98);
     s.metallic = 0.0;
-    s.ao = in.ao * (1.0 - 0.45 * foldG);
+    s.ao = in.ao * (1.0 - 0.45 * fold) * (1.0 - 0.14 * rib);
   } else if (zone == ${PZONE.BOOT}) {
     // High-top FIA microfiber motorsport boot
     s.albedo = mix(vec3f(0.048, 0.050, 0.056), d.c0.rgb * 0.28 + vec3f(0.03), 0.22);

@@ -295,8 +295,8 @@ const guideSection = [
   // across from the outer edge, depth below the skin (mm), following material
   [5.15, 9.8, ZONE.TRIM], [5.57, 6.1, ZONE.TRIM], [6.1, 4.9, ZONE.METAL],
   [7.4, 4.6, ZONE.MACHINED], [9.4, 4.9, ZONE.MACHINED], [10.5, 5.45, ZONE.MACHINED],
-  [10.8, 4.55, ZONE.HEADLIGHT], [11.7, 3.98, ZONE.HEADLIGHT], [13, 3.72, ZONE.HEADLIGHT],
-  [14.2, 3.65, ZONE.HEADLIGHT], [15.6, 3.8, ZONE.HEADLIGHT], [16.8, 4.23, ZONE.HEADLIGHT],
+  [10.8, 4.55, ZONE.DRL], [11.7, 3.98, ZONE.DRL], [13, 3.72, ZONE.DRL],
+  [14.2, 3.65, ZONE.DRL], [15.6, 3.8, ZONE.DRL], [16.8, 4.23, ZONE.DRL],
   [17.4, 5, ZONE.MACHINED], [17.6, 5.7, ZONE.MACHINED], [19.4, 6.9, ZONE.MACHINED],
   [21.6, 7.05, ZONE.MACHINED], [24.4, 7.4, ZONE.MACHINED], [26.5, 8.1, ZONE.METAL],
   [27.6, 8.8, ZONE.METAL], [27.95, 9.5, ZONE.TRIM],

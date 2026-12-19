@@ -56,8 +56,12 @@ import { WGSL_VIEW, WGSL_COMMON, WGSL_VIEW_RAY, WGSL_EXPO_STATE, WGSL_SHOWN_EXPO
 // FindDepthExtents' offsets in AMD's order (the first nearest wins a tie), with their N3 fields
 const DEPTH_TAPS = [['zz', 0, 0], ['pz', 1, 0], ['zp', 0, 1], ['zm', 0, -1], ['mz', -1, 0], ['mp', -1, 1], ['pp', 1, 1], ['mm', -1, -1], ['pm', 1, -1]];
 const TAPS = ['00', '01', '02', '10', '11', '12', '20', '21', '22'];
-function upsampleTaps(full) {
-  return TAPS.map((k) => `    {
+function upsampleTaps(full, native) {
+  return TAPS.map((k, i) => {
+    const pair = `fsr.kernel[${i >> 1}].${i & 1 ? 'zw' : 'xy'}`;
+    const weight = native ? pair + '.x' : 'Lanczos2ApproxSq(dot(ob, ob))';
+    const box = native ? pair + '.y' : `ex${k[1]} * ey${k[0]}`;
+    return `    {
       let fSrcSampleOffset = fBaseSampleOffset + vec2f(s${k} - iSrcInputPos);
       let ob = fSrcSampleOffset * fKernelBias;` + (full ? `
       let fOnScreenFactor = f32(IsOnScreen(s${k}, lr));
@@ -65,20 +69,21 @@ function upsampleTaps(full) {
       let excess = c${k} - base;
       // HDR input: the first sample of a pixel is upsampled tone-mapped
       let fSample = RGBToYCoCg(select(base, Tonemap(base), bIsInitialSample));
-      let fSampleWeight = select(fOnScreenFactor * Lanczos2ApproxSq(dot(ob, ob)), 0.0, bIsInitialSample);
-      let fBoxSampleWeight = ex${k[1]} * ey${k[0]} * fOnScreenFactor;
+      let fSampleWeight = select(fOnScreenFactor * ${weight}, 0.0, bIsInitialSample);
+      let fBoxSampleWeight = ${box} * fOnScreenFactor;
       upX += excess * fSampleWeight; xBox += excess * fBoxSampleWeight; xMax = max(xMax, excess * fOnScreenFactor);` : `
       let fSample = RGBToYCoCg(c${k});
-      let fSampleWeight = Lanczos2ApproxSq(dot(ob, ob));
-      let fBoxSampleWeight = ex${k[1]} * ey${k[0]};`) + `
+      let fSampleWeight = ${weight};
+      let fBoxSampleWeight = ${box};`) + `
       up += fSample * fSampleWeight; upW += fSampleWeight;
       // the rectification box (RectificationBoxAddSample; the first sample sets the bounds)
       bc += fSample * fBoxSampleWeight; bv += fSample * fSample * fBoxSampleWeight; bw += fBoxSampleWeight;
       ${k === '00' ? 'bmin = fSample; bmax = fSample;' : 'bmin = min(bmin, fSample); bmax = max(bmax, fSample);'}
-    }`).join(String.fromCharCode(10));
+    }`;
+  }).join(String.fromCharCode(10));
 }
 
-const FSR_WGSL = /* wgsl */`
+const fsrShader = native => /* wgsl */`
 ${WGSL_VIEW}
 ${WGSL_COMMON}
 struct FsrU {
@@ -86,6 +91,7 @@ struct FsrU {
   deviceToViewDepth: vec4f,
   frameIndex: f32, jitterSequenceLength: f32, rcasSharpness: f32, reactivenessScale: f32,
   shadingChangeScale: f32, accumulationAddedPerFrame: f32, minDisocclusionAccumulation: f32, velocityFactor: f32,
+  kernel: array<vec4f, 5>, // Native AA only, interleaved Lanczos and rectification weights
 }
 ${WGSL_EXPO_STATE}
 @group(0) @binding(0) var<uniform> view: View;
@@ -698,11 +704,11 @@ ${TAPS.map((k) => `  let s${k} = iSrcInputPos + offsetTL + vec2i(select(${k[1]},
   let cMax = ${TAPS.map((k) => `max3(c${k}.r, c${k}.g, c${k}.b)`).reduce((m, x) => `max(${m}, ${x})`)};
   let bInterior = all(iSrcInputPos >= vec2i(1)) && all(iSrcInputPos < lr - 1);
   if (bIsInitialSample || !bInterior || cMax > KNEE) {
-${upsampleTaps(true)}
+${upsampleTaps(true, native)}
   } else {
     // (the common case, where the steps above change nothing: a pixel with history, all its taps on the screen and
     // none above the knee; the same arithmetic without them)
-${upsampleTaps(false)}
+${upsampleTaps(false, native)}
   }
   var box = RectificationBox(bc, bv, bmin, bmax, bw);
   (*d).fUpsampledColor += up; (*d).fUpsampledWeight += upW; (*d).fExcess += upX;
@@ -895,14 +901,28 @@ function jitterOffset(index, phaseCount) {
   return [halton(i, 2) - 0.5, halton(i, 3) - 0.5];
 }
 
+// At 1:1 both kernel biases above are exactly 1. The same 3x3 footprint
+// applies to every pixel, independent of its history. Use the actual view
+// jitter, since a history reset needn't reset the renderer's frame number.
+function nativeKernel(u, jx, jy) {
+  for (let i = 0; i < 9; i++) {
+    const x = (i % 3 - 1) * (jx < 0 ? -1 : 1) - jx;
+    const y = (Math.floor(i / 3) - 1) * (jy < 0 ? -1 : 1) - jy;
+    const r2 = x * x + y * y, t = Math.min(4, r2);
+    const a = 0.4 * t - 1, b = 0.25 * t - 1;
+    u[16 + i * 2] = (25 / 16 * a * a - 9 / 16) * b * b;
+    u[17 + i * 2] = Math.exp(-2.3 * r2);
+  }
+}
+
 class Fsr3 {
   async init() {
-    const code = FSR_WGSL;
+    const code = fsrShader(false);
     this.code = code;
     this.excessFormat = gpu.features.has('rg11b10ufloat-renderable') ? 'rg11b10ufloat' : 'rgba16float';
     const fp = (label, entry, targets) => fullscreenPipeline(label, code, targets.map((format) => ({ format })), entry);
     const module = shader('fsr3', FULLSCREEN_VS + '\n' + code);
-    [this.pPrepare, this.pLumaPyr, this.pScPyr, this.pShading, this.pReact, this.pInstab, this.pAccum, this.pRcas] = await Promise.all([
+    [this.pPrepare, this.pLumaPyr, this.pScPyr, this.pShading, this.pReact, this.pInstab, this.pUpscale, this.pRcas, this.pNative] = await Promise.all([
       fp('fsr3-prepare-inputs', 'fs_prepare_inputs', [MV_FORMAT, 'r32float', 'r16float', 'r16float']),
       fp('fsr3-luma-pyramid', 'fs_luma_pyramid', ['r16float']),
       computePipeline({ label: 'fsr3-shading-change-pyramid', layout: 'auto', compute: { module, entryPoint: 'cs_shading_change_pyramid' } }),
@@ -911,9 +931,10 @@ class Fsr3 {
       fp('fsr3-luma-instability', 'fs_luma_instability', ['rgba16float', 'r16float']),
       fp('fsr3-accumulate', 'fs_accumulate', ['rgba16float', this.excessFormat, MV_FORMAT]),
       fp('fsr3-rcas', 'fs_rcas', ['rgba16float']),
+      fullscreenPipeline('fsr3-native', fsrShader(true), ['rgba16float', this.excessFormat, MV_FORMAT].map(format => ({ format })), 'fs_accumulate'),
     ]);
-    this.ubo = uniformBuffer('fsr3-u', 64);
-    this.u = new Float32Array(16);
+    this.u = new Float32Array(36);
+    this.ubo = uniformBuffer('fsr3-u', this.u.byteLength);
     this.frameIndex = 0;
     this.sharpness = 0.35;          // FfxFsr3UpscalerDispatchDescription.sharpness, 0..1 (crisp without amplifying subtle GI/SSR grain)
     this.textures = [];
@@ -964,6 +985,7 @@ class Fsr3 {
   _bind() {
     const v = this.v, io = this.io;
     if (!v || !io) return;
+    this.pAccum = this.rw === this.dw && this.rh === this.dh ? this.pNative : this.pUpscale;
     const lin = sampler('linear'), pt = sampler('nearest');
     // resources by binding (FSR_WGSL), for frame parity i (current = i, previous = 1 - i)
     const res = (i) => [io.viewUbo, this.ubo, io.expoBuf, lin, io.color, io.velocity, io.depth, io.masks, null, { buffer: this.recon },
@@ -981,7 +1003,7 @@ class Fsr3 {
 
   // Per-frame constants (fsr3upscalerDispatch). near: the camera's near plane (inverted infinite depth: view depth =
   // near / d); phases: the jitter sequence length in use; reset: a cut (frame index 0, no history).
-  update(near, phases, reset) {
+  update(near, phases, reset, jx, jy) {
     if (reset) this.frameIndex = 0;
     const u = this.u;
     u[0] = this.rw; u[1] = this.rh; u[2] = this.dw; u[3] = this.dh;
@@ -992,6 +1014,7 @@ class Fsr3 {
     // FsrRcasCon: sharpness 0..1 is remapped to stops of reduction (-2 s + 2), then to a linear scale
     u[10] = 2 ** -(-2 * this.sharpness + 2);
     u[11] = 1; u[12] = 1; u[13] = 1 / 3; u[14] = -1 / 3; u[15] = 1;   // reactiveness, shading change, accumulation, velocity
+    if (this.pAccum === this.pNative) nativeKernel(u, jx * 0.5 * this.rw, -jy * 0.5 * this.rh);
     gpu.device.queue.writeBuffer(this.ubo, 0, u);
     this.frameIndex++;
   }

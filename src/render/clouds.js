@@ -11,7 +11,7 @@
 // environment probe and the lake's reflection, and is the whole sky on Low. A projected transmittance map gives
 // cloud shadows on the ground.
 import { gpu, texture, uniformBuffer, bindGroup, sampler, computePassPipeline, dispatch2D, fullscreenPipeline, drawFullscreen } from '../gpu/device.js';
-import { WGSL_VIEW, WGSL_COMMON, WGSL_VIEW_RAY } from './common.js';
+import { WGSL_VIEW, WGSL_COMMON, WGSL_VIEW_RAY, WGSL_BLUE_NOISE, blueNoiseView } from './common.js';
 import { WGSL_ATMO, WGSL_DOME_UV, WGSL_SUN_AT, WGSL_SKY_RAD } from './atmosphere.js';
 import { saturate } from '../core/math.js';
 import { isSpot, lampOuter, lampAim } from './lights.js';
@@ -659,7 +659,7 @@ fn marchClouds(rd: vec3f, n: i32, ls: i32, jit: f32, ljit: f32, full: bool, tMax
   var glow = vec3f(0.0); var deckAir = vec3f(0.0);
   if (over > 0.0) {
     let topE = sunT * max(L.y, 0.0) + skyRad(vec3f(0.0, 1.0, 0.0)) * PI;
-    glow = mix(vec3f(luma(topE)), topE, 0.12) * vec3f(0.94, 0.99, 1.07) / PI;              // (water cloud is faintly blue-grey from below)
+    glow = mix(vec3f(luma(topE)), topE, 0.12) * vec3f(0.86, 1.015, 1.105) / PI;              // (water cloud is faintly blue-grey from below)
     // The air under the deck is lit by the deck alone, so the sky toward the horizon is that air and not the clear
     // sky: under a uniform overcast the horizon has about a third of the zenith's luminance (the CIE standard
     // overcast sky, L = Lz (1 + 2 sin(elevation)) / 3; Moon & Spencer 1942). Lz from the irradiance probe, which holds
@@ -857,6 +857,8 @@ ${BINDS_MARCH(2)}
 @group(0) @binding(14) var sceneDepth: texture_depth_2d;
 @group(0) @binding(15) var cloudShadowTex: texture_2d<f32>;
 @group(0) @binding(16) var terrTex: texture_2d<f32>;
+@group(0) @binding(17) var blueNoiseTex: texture_2d<f32>;
+${WGSL_BLUE_NOISE}
 ${DENSITY_BASE}
 ${SHEET_TAU}
 ${DENSITY_DETAIL}
@@ -903,9 +905,10 @@ fn lampHaze(rd: vec3f, tEnd: f32, jit: f32) -> vec3f {
   let hp = vec2f(id.xy) * cu.extra.x + cu.frame.xy;
   let uv = (hp + 0.5 + sub) / cu.dims.xy;
   let rd = normalize(viewRayUV(uv, vec2f(0.0)));
-  // Low-discrepancy spatiotemporal offset (blue-noise-like spatially, R2 over frames: common.js ldNoise2) so each
-  // pixel's history averages step offsets cleanly without diagonal lattice or white-noise grain.
-  let rn = ldNoise2(vec2f(id.xy), view.camUp.w);
+  // At quarter resolution an interleaved gradient's lattice is visible in
+  // smooth strata for several frames. Use the same blue noise as lighting
+  // with a separate sequence for the march and its shadow samples.
+  let rn = blueNoise2(vec2i(id.xy), view.camUp.w);
   let jit = rn.x;
   let ljit = rn.y;
   // the surface the ray meets: the march ends there (a mountain inside the layer hides the cloud behind it). Read
@@ -1310,7 +1313,7 @@ class Clouds {
     this.outView = this.outViews[0]; this.outDView = this.outDViews[0];
     this.parity = 0;
     const tcV = this.traceC.createView(), tdV = this.traceD.createView(), lin = sampler('linear');
-    this.gTrace = bindGroup(this.pTrace, 0, [viewUbo, this.ubo, ...this.marchRes, tcV, tdV, depthView, this.shadowView, this.terrView]);
+    this.gTrace = bindGroup(this.pTrace, 0, [viewUbo, this.ubo, ...this.marchRes, tcV, tdV, depthView, this.shadowView, this.terrView, blueNoiseView()]);
     this.gResolve = [0, 1].map((p) => bindGroup(this.pResolve, 0, [viewUbo, this.ubo, tcV, tdV, this.outViews[1 - p], this.outDViews[1 - p], lin, this.outViews[p], this.outDViews[p]]));
     this.reset = true;
   }

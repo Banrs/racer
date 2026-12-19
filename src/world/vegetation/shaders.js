@@ -99,13 +99,21 @@ fn lodInterval(id: u32) -> vec2f {
 }
 fn outsideLod(pixel: vec2f, interval: vec2f) -> bool {
   if (interval.x == 0.0 && interval.y == 1.0) { return false; }
-  let noise = bayer4(pixel);
+  // The mesh and impostor need complementary tests. A fixed 4x4
+  // threshold leaves checkerboards in the sky through thin branches.
+  // A per-pixel permutation avoids the long diagonal runs that appear
+  // when an interleaved gradient is magnified by the temporal upscaler.
+  let pos = vec2u(pixel);
+  var h = (pos.x + 8191u * pos.y) * 747796405u + 2891336453u;
+  h = ((h >> ((h >> 28u) + 4u)) ^ h) * 277803737u;
+  let phase = select(0.0, fract((view.camUp.w % 4096.0) * 0.618034), du.view == 0u);
+  let noise = fract(f32((h >> 22u) ^ h) * 2.3283064e-10 + phase);
   return noise < interval.x || noise >= interval.y;
 }
 fn rotY(p: vec3f, c: f32, s: f32) -> vec3f { return vec3f(c * p.x + s * p.z, p.y, -s * p.x + c * p.z); }
 fn unrotY(p: vec3f, c: f32, s: f32) -> vec3f { return vec3f(c * p.x - s * p.z, p.y, s * p.x + c * p.z); }
 // instance tint: per tree a shift between darker blue-green and lighter yellow-green
-fn treeTint(t: f32) -> vec3f { return mix(vec3f(0.76, 0.86, 0.95), vec3f(1.04, 1.03, 0.9), t); }
+fn treeTint(t: f32) -> vec3f { return mix(vec3f(0.68, 0.79, 0.93), vec3f(1.16, 1.19, 0.84), t); }
 `;
 
 const VEG_WGSL = /* wgsl */`
@@ -454,7 +462,13 @@ struct GOutD {
   let side = 1.0 - sat(el.y * 2.5);
   let wr = select(mix(1.0, rowWidth(T, row), side), 1.0, quad || small);
   let corner = vec2f((f32(col) - 1.0) * wr, f32(row) / ${IMP.ROWS}.0 * 2.0 - 1.0);
-  let bulge = select(0.0, 0.7 * wr * hx, col == 1u && !shadow);
+  // The three baked frames must sample the stem at its own depth.
+  // Projecting the trunk onto the front of the much wider crown shifts
+  // each image sideways, cutting holes as the mesh hands off to it.
+  let height = f32(row) / ${IMP.ROWS}.0;
+  let stem = dot(T.prof1.zw, el.xz) * max(0.0, cy + corner.y * hy);
+  let front = mix(stem, 0.7 * wr * hx, smoothstep(0.18, 0.46, height));
+  let bulge = select(0.0, front, col == 1u && !shadow);
   let q = rV * (corner.x * hx) + uV * (corner.y * hy) + el * bulge;
   // world position with the wind's main bending (about the plant's base, as on the mesh)
   let lp = rotY(q * sc, c, s) + vec3f(0.0, cy * sc, 0.0);
@@ -566,6 +580,17 @@ fn impShade(in: IOut, offset: bool) -> GOutD {
   return GOutD(g.albedo, g.normal, g.material, g.velocity, sat(c.z / c.w));
 }
 @fragment fn fs_imp(in: IOut) -> GOutD { return impShade(in, true); }
+// Resolve the winning crown's depth once, after the fixed-function visibility
+// test. Leaves are dielectrics. Their unused metalness and albedo alpha carry
+// the high and low mantissa bits through the half + unorm8 attachments.
+@fragment fn fs_imp_visible(in: IOut) -> GOut {
+  let g = impShade(in, true);
+  var o = GOut(g.albedo, g.normal, g.material, g.velocity);
+  let bits = bitcast<u32>(max(g.depth, 1e-7) * 1024.0) + 16u;
+  o.normal.w = -bitcast<f32>(bits & 0xffffe000u);
+  o.albedo.w = f32((bits >> 5u) & 255u) * (1.0 / 255.0);
+  return o;
+}
 @fragment fn fs_imp_far(in: IOut) -> GOut { let g = impShade(in, false); return GOut(g.albedo, g.normal, g.material, g.velocity); }
 // shadow casters: the frame nearest the light, coverage and baked depth, so the crown casts from its sunward surface
 // as the mesh does (the per-pixel depth offset of Brucks 2018). Written depth gets no rasterizer bias: the caster is
@@ -697,6 +722,17 @@ fn lodCutoffs(T: TypeI, dist: f32, size: f32, hasImp: bool) -> u32 {
   }
 }`;
 
+const CROWN_DEPTH = /* wgsl */`
+@group(0) @binding(0) var gNormal: texture_2d<f32>;
+@group(0) @binding(1) var gColor: texture_2d<f32>;
+@fragment fn fs_depth(in: FsOut) -> @builtin(frag_depth) f32 {
+  let q = vec2i(in.pos.xy);
+  let hi = textureLoad(gNormal, q, 0).w;
+  if (hi >= 0.0) { discard; }
+  let lo = u32(round(textureLoad(gColor, q, 0).w * 255.0));
+  return bitcast<f32>(bitcast<u32>(-hi) | (lo << 5u)) * (1.0 / 1024.0);
+}`;
+
 // Depth pyramid for occlusion culling: level 0 (a fixed 512 x 256) takes the farthest depth over the screen pixels
 // it covers; each further level the farthest of four.
 const HIZ0_WGSL = /* wgsl */`
@@ -722,4 +758,4 @@ const HIZ_DOWN_WGSL = /* wgsl */`
   textureStore(dst, vec2i(g.xy), vec4f(m, 0.0, 0.0, 0.0));
 }`;
 
-export { IMP, MAX_TYPES, VEG_VIEWS, TYPE_FLOATS, VEG_WGSL, IMP_WGSL, CULL_WGSL, HIZ0_WGSL, HIZ_DOWN_WGSL };
+export { IMP, MAX_TYPES, VEG_VIEWS, TYPE_FLOATS, VEG_WGSL, IMP_WGSL, CULL_WGSL, CROWN_DEPTH, HIZ0_WGSL, HIZ_DOWN_WGSL };

@@ -3,7 +3,8 @@
 // Materials are resolved per pixel from track coordinates (uv = s, d) and a small per-metre data texture,
 // so zone borders stay crisp at any distance.
 import { gpu, shader, renderPipeline, uniformBuffer, sampler, dataTexture, halfArray, MAX_TEXTURE_2D } from '../../gpu/device.js';
-import { WGSL_VIEW, WGSL_COMMON, WGSL_GBUFFER, WGSL_FRAME_BINDINGS, WGSL_LAYERS, WGSL_RAIN_RINGS, MeshBuilder, frameBindGroupLayout, gbufferTargets, DEPTH_MAIN, VERTEX_LAYOUT, MODEL } from '../../render/common.js';
+import { WGSL_VIEW, WGSL_COMMON, WGSL_GBUFFER, WGSL_FRAME_BINDINGS, WGSL_LAYERS, WGSL_RAIN_RINGS, WGSL_RAIN_HITS, MeshBuilder, frameBindGroupLayout, gbufferTargets, DEPTH_MAIN, depthShadow, VERTEX_LAYOUT, MODEL } from '../../render/common.js';
+import { WGSL_DRAINAGE } from '../../render/rainPhysics.js';
 import { MAT } from '../../render/textures.js';
 import { RUT_MAX } from '../../render/tracks.js';
 import { SURF, KERB_W, GRAVEL_INSET, GRAVEL_OUTSET, SHELF, kerbProfile, kerbTooth, kerbStations } from './track.js';
@@ -277,6 +278,7 @@ struct VOut {
   @location(3) @interpolate(flat) kind: u32,
   @location(5) cur: vec4f, @location(6) prev: vec4f,
 }
+@vertex fn vs_lamp(v: VIn) -> @builtin(position) vec4f { return view.viewProj * vec4f(v.pos, 1.0); }
 @vertex fn vs(v: VIn) -> VOut {
   var o: VOut;
   let wp = vec4f(v.pos, 1.0);
@@ -291,7 +293,41 @@ fn cov(x: f32, a: f32, b: f32, w0: f32) -> f32 {
   let w = max(w0, 1e-4);
   return max(min(x + 0.5 * w, b) - max(x - 0.5 * w, a), 0.0) / w;
 }
-fn nz2(uv: vec2f, g1: vec2f, g2: vec2f) -> vec4f { return textureSampleGrad(noiseTex, sampAniso, uv, g1, g2); }
+// Eigenvalues of JᵀJ, the squared axes of a screen pixel's footprint
+// in texture space. The road noise is low frequency. Its bandwidth
+// follows the short axis with a floor set by the long one.
+fn footprint(dx: vec2f, dy: vec2f) -> vec2f {
+  let xx = dot(dx, dx); let yy = dot(dy, dy); let xy = dot(dx, dy);
+  let gap = sqrt(sq(xx - yy) + 4.0 * xy * xy);
+  return 0.5 * vec2f(xx + yy + gap, max(0.0, xx + yy - gap));
+}
+fn nz2(uv: vec2f, g1: vec2f, g2: vec2f) -> vec4f {
+  let axes = footprint(g1, g2);
+  let size = f32(textureDimensions(noiseTex).x);
+  let lod = 0.5 * log2(max(1.0, max(axes.x * 0.25, axes.y) * size * size));
+  return textureSampleLevel(noiseTex, sampAniso, uv, lod);
+}
+
+// Paired samples along the principal axis for the two overlapping
+// asphalt textures. Share one footprint across colour, height, normals,
+// roughness and AO. Offset only by the variance the mip did not cover.
+fn asphalt(uv: vec2f, gx: vec2f, gy: vec2f) -> Lay {
+  let dx = gx * gradK(); let dy = gy * gradK();
+  let axes = footprint(dx, dy);
+  let size = f32(textureDimensions(matAlbedo).x);
+  let width = max(max(axes.x / 64.0, axes.y), 1.0 / (size * size));
+  let lod = 0.5 * log2(width * size * size) + 0.1;
+  let xx = dot(dx, dx); let yy = dot(dy, dy); let xy = dot(dx, dy);
+  // Use the longer eigenvector formula to avoid cancellation at a pole.
+  let v = select(vec2f(xy, axes.x - xx), vec2f(axes.x - yy, xy), xx >= yy);
+  let axis = (dx * v.x + dy * v.y) * inverseSqrt(max(dot(v, v), 1e-32));
+  let delta = axis * (0.25 * sqrt(max(0.0, 1.0 - width / max(axes.x, 1e-16))));
+  let a = 0.5 * (textureSampleLevel(matAlbedo, sampAniso, uv - delta, ${MAT.ASPHALT}, lod)
+               + textureSampleLevel(matAlbedo, sampAniso, uv + delta, ${MAT.ASPHALT}, lod));
+  let b = 0.5 * (textureSampleLevel(matNormal, sampAniso, uv - delta, ${MAT.ASPHALT}, lod)
+               + textureSampleLevel(matNormal, sampAniso, uv + delta, ${MAT.ASPHALT}, lod));
+  return Lay(a.rgb, a.a, b.xy * 2.0 - 1.0, b.b, b.a);
+}
 // Water left by the rain (view.misc.w: 0 dry .. 1 soaked). It gathers in the shallow hollows of the surface, which
 // run along the direction of travel, so the same spot goes through three stages as the level rises: x = damp (the
 // surface is dark with water), y = a film that glosses the texture over, z = a standing puddle.
@@ -308,6 +344,61 @@ fn waterOn(sd: vec2f, dx: vec2f, dy: vec2f, bias: f32, h: f32) -> vec3f {
   return vec3f(smoothstep(-0.34, 0.02, lvl), smoothstep(0.0, 0.34, lvl), smoothstep(0.4, 0.52, lvl - (h - 0.5) * 0.16));
 }
 ${WGSL_RAIN_RINGS}
+${WGSL_RAIN_HITS}
+@group(1) @binding(5) var<storage, read> roadHits: array<u32>;
+// The four cells surrounding the sample contain every impact that
+// could reach it before the packet damps out. The procedural spectrum
+// still supplies the unresolved smaller drops and the distant surface.
+fn localImpacts(p: vec2f, px: f32, fill: f32, dx: vec2f, dy: vec2f) -> vec2f {
+  let narrow = min(length(dx), length(dy));
+  let dist = distance(p, view.camPos.xz);
+  if (dist >= 13.0 || narrow >= 0.018 || px > 0.13) { return vec2f(0.0); }
+  let uv = p * 4.0;
+  let corner = vec2i(floor(uv - 0.5));
+  let depth = mix(0.00028, 0.0038, fill);
+  var slope = vec2f(0.0);
+  for (var i = 0; i < 4; i++) {
+    let cell = corner + vec2i(i & 1, i >> 1);
+    let hit = roadHits[hitIndex(cell)];
+    if (hit == 0u) { continue; }
+    let sub = vec2f(vec2u(hit, hit >> 9u) & vec2u(511u));
+    let d = (uv - vec2f(cell) - (sub + 0.5) / 512.0) * 0.25;
+    let r2 = dot(d, d);
+    if (r2 >= 0.015625) { continue; }
+    let age = f32((hit >> 18u) & 255u) * (HIT_LIFE / 255.0);
+    let amplitude = f32(hit >> 26u) / 63.0;
+    let k = mix(430.0, 218.0, amplitude);
+    let fade = (1.0 - smoothstep(0.007, 0.015625, r2)) * (1.0 - smoothstep(0.27, HIT_LIFE, age));
+    slope += ringSlope(d, k, age, depth, dx, dy) * amplitude * fade;
+  }
+  return slope * mix(0.058, 0.165, fill) * (1.0 - smoothstep(9.0, 13.0, dist))
+    * (1.0 - smoothstep(0.009, 0.018, narrow)) * (1.0 - smoothstep(0.052, 0.13, px));
+}
+
+${WGSL_DRAINAGE}
+
+// Centimetre-scale wind ripples between individual impacts. Four wave
+// directions share the shallow-water dispersion relation of the rings.
+// Filter each band over the projected pixel. Return the variance that
+// no longer fits in screen space so it can broaden the specular lobe.
+fn sheetWaves(p: vec2f, dx: vec2f, dy: vec2f, amount: f32) -> vec3f {
+  let w = view.wind.xy;
+  // The four wave numbers and their finite-depth frequencies are fixed.
+  // Fold them while building the pipeline, leaving wind and phase live.
+  const kx = vec4f(29.0, 52.0, 85.0, 116.0);
+  const ky = vec4f(16.0, -13.0, 24.0, -69.0);
+  let a = kx * w.x - ky * w.y;
+  let b = kx * w.y + ky * w.x;
+  const k = sqrt(kx * kx + ky * ky);
+  const omega = sqrt(k * (9.81 + 0.0000728 * k * k) * tanh(k * 0.0015));
+  let phase = a * p.x + b * p.y - omega * view.camPos.w;
+  let fx = a * dx.x + b * dx.y; let fy = a * dy.x + b * dy.y;
+  let filterW = exp(-0.055 * (fx * fx + fy * fy));
+  let slope = vec4f(0.0034, 0.0056, 0.0072, 0.009) * amount;
+  let s = cos(phase) * filterW * slope / k;
+  let variance = 0.5 * dot(slope * slope, 1.0 - filterW * filterW);
+  return vec3f(dot(a, s), dot(b, s), variance);
+}
 // Height of a gravel bed where wheels have run, in metres (0 = untouched), from the track map (render/tracks.js):
 // t.a = how deep the wheel sank (of RUT_MAX), t.r = that times 1 - q*q across the mark (q: 0 on the tyre's line,
 // 1 at the edge of the mark). The tyre's own width is ploughed down; the stones it pushed aside lie heaped along
@@ -353,9 +444,9 @@ fn rutH(t: vec4f) -> f32 {
     // ---------------- racing surface ----------------
     // two rotated copies at nearly the same scale, chosen by a patch mask: the repeat is hidden without the stone
     // ever being magnified into gravel
-    let a1 = lay(${MAT.ASPHALT}, p.xz / 0.9, gx / 0.9, gy / 0.9);
+    let a1 = asphalt(p.xz / 0.9, gx / 0.9, gy / 0.9);
     let rq = mat2x2f(0.8, 0.6, -0.6, 0.8);
-    var a2 = lay(${MAT.ASPHALT}, rq * p.xz / 1.13 + vec2f(0.37, 0.61), rq * gx / 1.13, rq * gy / 1.13);
+    var a2 = asphalt(rq * p.xz / 1.13 + vec2f(0.37, 0.61), rq * gx / 1.13, rq * gy / 1.13);
     a2.n = transpose(rq) * a2.n;
     let fine = nz2(p.xz / 2.7, gx / 2.7, gy / 2.7);
     var L = layMix(a1, a2, smoothstep(0.44, 0.56, nz2(p.xz / 5.3 + vec2f(0.21, 0.4), gx / 5.3, gy / 5.3).r));
@@ -367,7 +458,7 @@ fn rutH(t: vec4f) -> f32 {
     let lane = (d + 40.0) / 4.5;
     let lf = fract(lane); let li = floor(lane);
     let tone = mix(hash21(vec2f(li, 3.1)), hash21(vec2f(li + 1.0, 3.1)), smoothstep(0.85, 1.0, lf)) - 0.5;
-    var alb = L.c * (0.9 + 0.2 * mLong.r) * (0.94 + 0.12 * mMid.r) * (1.0 + 0.1 * tone);
+    var alb = L.c * (0.82 + 0.36 * mLong.r) * (0.85 + 0.30 * mMid.r) * (1.0 + 0.14 * tone);
     let age = smoothstep(0.55, 0.9, mLong.g) * 0.3;
     alb = mix(alb, (vec3f(luma(alb)) * 1.22 + vec3f(0.006, 0.005, 0.003)), age * 0.2);
     var rough = L.r + age * 0.03;
@@ -477,23 +568,62 @@ fn rutH(t: vec4f) -> f32 {
     // ---- after rain: water lies longest toward the edges, and the cars dry the line they drive first
     let dryLine = (core * 0.5 + skirt * 0.6) * load * 1.25 * (1.0 - smoothstep(0.62, 0.9, view.misc.w));
     var wt = waterOn(in.uv, dux, duy, smoothstep(-2.4, -0.2, e) * 0.22 - dryLine, L.h);
+    if (view.venue.y > 0.05 && wt.y > 0.0) {
+      let gD = vec2f(dux.y * gy.y - duy.y * gx.y, duy.y * gx.x - dux.y * gy.x) * sgG;
+      let tD = gD / max(length(gD), 1e-12);
+      // Texture depth is estimated from the stone, roller and rubber
+      // masks. Retain the slow wetting/drying state after a shower.
+      let textureDepth = clamp(0.71 + 0.22 * (L.h - 0.5) + 0.33 * (mMid.r - 0.5) - 0.11 * rub, 0.42, 1.05);
+      let depth = filmDepth(N0, tD, d - t0.w, t0.x, textureDepth);
+      let hollows = 0.43 * (mLong.r - 0.5) + 0.41 * (streak.r - 0.5) + 0.17 * (fine.r - 0.5)
+                  + 0.63 * (mMid.g - 0.39) + 0.20 * (streak2.g - 0.39);
+      let pooled = smoothstep(-0.22, 0.19, depth + hollows) * wt.y;
+      let inflow = smoothstep(0.05, 2.0, view.venue.y) * smoothstep(0.25, 0.76, view.misc.w);
+      wt.z = mix(wt.z, pooled, 0.94 * inflow);
+    }
     // the film as the tyres have left it (the simulated field): cleared where they ran, heaped beside, levelling
     // again; the damp stays
+    var heaped = 0.0;
     if (view.misc.w > 0.001) {
       let ws = waterShift(p.xz); let part = sat(-ws); let more = sat(ws);
-      wt.y = sat(wt.y * (1.0 - 0.85 * part) + more * 0.3 * wt.x); wt.z = sat(wt.z * (1.0 - 0.95 * part) * (1.0 + 0.8 * more));
+      wt.y = sat(wt.y * (1.0 - 0.85 * part) + more * 0.3 * wt.x); wt.z = sat(wt.z * (1.0 - 0.95 * part) + 0.65 * more * wt.y);
+      heaped = more * wt.y;
     }
     alb *= mix(1.0, mix(0.52, 0.85, paint), wt.x);                            // wet stone and binder are darker, paint hardly
-    rough = mix(mix(mix(rough, 0.38, wt.x * 0.9), 0.15, wt.y), 0.035, wt.z);
+    let filmRoughness = 0.18 + 0.085 * (fine.r - 0.5) + 0.09 * (streak.g - 0.45);
+    rough = mix(mix(mix(rough, 0.38, wt.x * 0.9), filmRoughness, wt.y), 0.044, wt.z);
     flatten = max(flatten, max(wt.y * 0.55, wt.z));
     // rain falling now: the rings of the drops on the film and the puddles close by, a ruffled surface further off
     let rain = view.misc.z * wt.y;
+    // Short waves where the tyres have shouldered water aside. Farther
+    // away, these become a wider rather than a broken specular highlight.
     rough = rainRuffle(rough, rain, px);
+    rough = mix(rough, max(rough, 0.19), heaped);
+    var wave = vec3f(0.0);
+    if (rain > 0.01 && px < 0.4) {
+      let strength = rain * mix(0.21, 1.0, wt.z) * min(1.5, view.wind.z);
+      wave = sheetWaves(p.xz, gx, gy, strength * (1.0 - smoothstep(0.25, 0.4, px)));
+      rough = sqrt(sqrt(sq(sq(rough)) + wave.z));
+    }
     su.albedo = alb; su.roughness = rough; su.ao = mix(L.ao, 1.0, 0.35);
     // (a film of water takes the place of the polished tops: the roughness above already carries it)
-    su.model = ${MODEL.ROAD}.0; su.param = polish * (1.0 - wt.y);
+    // One byte holds two UNORM4 values. Polished stone (0..0.5)
+    // occupies the low nibble and film coverage the high nibble.
+    su.model = ${MODEL.ROAD}.0;
+    su.param = (round(30.0 * polish * (1.0 - wt.y)) + 16.0 * round(15.0 * wt.y)) / 255.0;
     nDetail = L.n * (1.0 - flatten) * 0.7;
-    if (rain > 0.01) { nDetail += rainRings(p.xz, px) * rain; }
+    if (rain > 0.01) {
+      let impacts = localImpacts(p.xz, px, wt.z, gx, gy);
+      nDetail += (rainRings(p.xz, px, wt.z, gx, gy) + impacts) * rain - wave.xy;
+    }
+    if (heaped > 0.015 && px < 0.23) {
+      // Gradient of the actual displaced water surface, in world axes.
+      let span = 0.064;
+      let dx = vec2f(span, 0.0); let dz = dx.yx;
+      let dh = vec2f(waterShift(p.xz + dx) - waterShift(p.xz - dx),
+                     waterShift(p.xz + dz) - waterShift(p.xz - dz));
+      nDetail -= dh * (0.0025 / (2.0 * span)) * wt.y * (1.0 - smoothstep(0.07, 0.23, px));
+    }
   } else if (kind == ${KIND.KERB}u) {
     // ---------------- kerb ----------------
     let c = lay(${MAT.CONCRETE}, p.xz / 1.9, gx / 1.9, gy / 1.9);
@@ -666,7 +796,7 @@ fn rutH(t: vec4f) -> f32 {
 }`;
 
 class Road {
-  constructor(track) { this.track = track; }
+  constructor(track, impacts) { this.track = track; this.impacts = impacts; }
 
   _texShape() { return roadTextureSizes(this.track).trackData; }
   _data() {
@@ -700,6 +830,7 @@ class Road {
         { binding: 2, visibility: GPUShaderStage.FRAGMENT, sampler: {} },
         ...(map ? [{ binding: 3, visibility: GPUShaderStage.FRAGMENT, texture: {} }] : []),
         ...(paintTex ? [{ binding: 4, visibility: GPUShaderStage.FRAGMENT, texture: {} }] : []),
+        { binding: 5, visibility: GPUShaderStage.FRAGMENT, buffer: { type: 'read-only-storage' } },
       ],
     });
     this.group = d.createBindGroup({
@@ -710,9 +841,15 @@ class Road {
         { binding: 2, resource: sampler('linearURepeat') },
         ...(map ? [{ binding: 3, resource: surfaceTex.createView() }] : []),
         ...(paintTex ? [{ binding: 4, resource: paintTex.createView() }] : []),
+        { binding: 5, resource: { buffer: this.impacts } },
       ],
     });
     const module = shader('road', ROAD_WGSL(track.n, map, pages, track.surveyRoad && track.def.venue.pits?.lane));
+    this.lampDepth = await renderPipeline({
+      label: 'road-headlamp', layout: d.createPipelineLayout({ bindGroupLayouts: [frameBindGroupLayout()] }),
+      vertex: { module, entryPoint: 'vs_lamp', buffers: [VERTEX_LAYOUT] },
+      primitive: { topology: 'triangle-list', cullMode: 'none' }, depthStencil: depthShadow(2, 1.8),
+    });
     this.pipe = await renderPipeline({
       label: 'road-gbuffer',
       layout: d.createPipelineLayout({ bindGroupLayouts: [frameBindGroupLayout(), this.layout] }),
@@ -760,7 +897,11 @@ class Road {
   }
 
   prepare(renderer, view) {
-    const out = this.drawList; out.length = 0;
+    this._cull(view, this.drawList);
+  }
+
+  _cull(view, out) {
+    out.length = 0;
     // Emit by sub-range slot (surface, verge0, verge1) so contiguous visible chunks merge cleanly into few draws.
     const vis = this._vis ??= [];
     vis.length = 0;
@@ -779,13 +920,25 @@ class Road {
     }
   }
 
+  // The near asphalt itself intercepts the beam. Cull from the lamp so a crest still blocks
+  // the road beyond it when the driver looks backwards, or when a mirror is being rendered.
+  drawLamp(pass, view) {
+    const list = this._lampList ??= [];
+    this._cull(view, list);
+    pass.setPipeline(this.lampDepth);
+    this._drawRanges(pass, list);
+  }
+
   draw(pass, kind) {
     if (kind !== 'gbuffer' || !this.drawList.length) return;
     pass.setPipeline(this.pipe);
     pass.setBindGroup(1, this.group);
+    this._drawRanges(pass, this.drawList);
+  }
+
+  _drawRanges(pass, L) {
     pass.setVertexBuffer(0, this.mesh.vb);
     pass.setIndexBuffer(this.mesh.ib, 'uint32');
-    const L = this.drawList;
     for (let i = 0; i < L.length; i += 2) pass.drawIndexed(L[i + 1], 1, L[i]);
   }
 }

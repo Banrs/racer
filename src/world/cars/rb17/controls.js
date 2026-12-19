@@ -38,10 +38,13 @@ function grip(mesh, hand) {
   pad(mesh, wheel, Z.METAL, hand * 46, 3, -26, 28, 29, 23, 6, 2);
 }
 
+// Millimetres from the wheel hub. Also used to place the printed scale
+// around each dial, which turns with the wheel face.
+const dialCentres = [[75, 31], [82, 3], [81, -25], [72, -53]];
 function switchBank(mesh, hand) {
   const colours = [Z.SWITCH_YELLOW, Z.SWITCH_GREEN, Z.SWITCH_CYAN, Z.SWITCH_RED];
   for (let i = 0; i < 4; i++) {
-    const x = hand * [75, 82, 81, 72][i], y = 31 - 28 * i;
+    const x = hand * dialCentres[i][0], y = dialCentres[i][1];
     turned(mesh, wheel, Z.METAL, x, y, [[9, 11.8], [11.6, 11.8], [12.4, 11]], 24);
     turned(mesh, wheel, colours[i], x, y, [[12, 10.5], [12.9, 10.5], [13.5, 9.9]], 28);
     turned(mesh, wheel, Z.TRIM, x, y, [[13, 8.8], [14.2, 8.8], [15, 7.8]], 24);
@@ -111,6 +114,7 @@ function addSteering(mesh) {
     hub: model(metres(hub)), column: [0, -sn, -cs],
     display: {
       centre: model(metres(wheel(0, centreY, face))),
+      dials: dialCentres.map(([x, y]) => [x, y - centreY]),
       right: [halfW * .001, 0, 0],
       up: [0, cs * halfH * .001, -sn * halfH * .001],
     },

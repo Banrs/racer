@@ -2,8 +2,8 @@
 // barriers. Tufts are scattered in track coordinates, so none ever stands on asphalt, a kerb or a gravel bed. Each
 // 16 m stretch of each side is generated the first time the camera comes near it and stored in random order, so
 // drawing a prefix thins it evenly with distance; blades shrink into the turf before they are dropped.
-import { gpu, shader, renderPipeline, buffer, uniformBuffer, bindGroup } from '../../gpu/device.js';
-import { aabbInFrustum, mulberry32, clamp, lerp, saturate } from '../../core/math.js';
+import { gpu, shader, renderPipeline, buffer, indexBuffer, uniformBuffer, bindGroup } from '../../gpu/device.js';
+import { aabbInFrustum, sphereInFrustum, mulberry32, clamp, lerp, saturate } from '../../core/math.js';
 import { WGSL_WET, WGSL_VIEW, WGSL_COMMON, WGSL_GBUFFER, WGSL_FRAME_BINDINGS, frameBindGroupLayout, gbufferTargets, DEPTH_MAIN, MODEL } from '../../render/common.js';
 import { MAT, MAT_LOD_SHIFT } from '../../render/textures.js';
 import { SURF, KERB_W, GRAVEL_INSET, GRAVEL_OUTSET, SHELF } from '../track/track.js';
@@ -46,10 +46,10 @@ fn windGust(ph: f32, z: f32, fb: f32) -> f32 {
 
 @vertex fn vs(in: VIn) -> VOut {
   var o: VOut;
-  let blade = in.vi / 9u; let v = in.vi % 9u;
-  // one quad and a tip (9 vertices / 3 tris): rows at 0, 0.5 and 1 of the blade's height
-  let t = select(select(0.0, 0.5, v == 2u || (v >= 4u && v <= 7u)), 1.0, v == 8u);
-  let sd = select(select(-1.0, 1.0, v == 1u || v == 3u || v == 4u || v == 7u), 0.0, v == 8u);
+  let blade = in.vi / 5u; let v = in.vi % 5u;
+  // Five points per blade, two at the foot, two at half height and the tip.
+  let t = f32(v >> 1u) * 0.5;
+  let sd = select(select(-1.0, 1.0, (v & 1u) != 0u), 0.0, v == 4u);
   let r = f32(in.prm & 255u) / 255.0;
   let hc = (in.prm >> 8u) & 63u;                                  // 0 = no tuft here
   let hgt = select(0.0, 0.02 + f32(hc) / 63.0 * 0.5, hc > 0u);
@@ -152,24 +152,23 @@ class Grass {
     this.per = Math.max(1, Math.round(CHUNK / ds));            // centreline samples per chunk
     this.chunks = Math.ceil(n / this.per);
     const C2 = this.chunks * 2;
-    this.first = new Uint32Array(C2); this.count = new Uint32Array(C2); this.ready = new Uint8Array(C2);
+    this.roots = new Array(C2); this.count = new Uint32Array(C2); this.ready = new Uint8Array(C2);
     this.box = new Float32Array(C2 * 6);                       // min xyz, max xyz
-    let total = 0;
     const st = [0, 0, 0, 0, 0, 0];
     for (let c = 0; c < this.chunks; c++) for (let side = 0; side < 2; side++) {
       const c2 = c * 2 + side, i0 = c * this.per, i1 = Math.min(n, i0 + this.per);
       let area = 0, band = 0;
       for (let i = i0; i < i1; i++) { this._strips(i, side, st); area += (st[1] - st[0] + st[3] - st[2]) * ds; band += (st[5] - st[4]) * ds; }
       const cnt = Math.round(area * DENS_VERGE + band * DENS_BAND);
-      this.first[c2] = total; this.count[c2] = cnt; total += cnt;
+      this.count[c2] = cnt;
       // provisional bounds from the centreline, replaced by exact ones when the chunk is generated
         const im = Math.min(n - 1, (i0 + i1) >> 1), sg = side === 0 ? 1 : -1, off = track.hw[im] + sg * track.edgeShift[im] + track.runW[side][im] * 0.5 + 3;
       const mx = track.px[im] + track.lx[im] * off * sg, mz = track.pz[im] + track.lz[im] * off * sg, my = track.py[im];
       const rr = CHUNK * 0.5 + track.runW[side][im] * 0.5 + BAND;
       this.box.set([mx - rr, my - 6, mz - rr, mx + rr, my + 6, mz + rr], c2 * 6);
     }
-    this.total = total;
-    this.list = [];              // this frame's draws: first, count pairs
+    this.visible = 0;
+    this.limit2 = new Float32Array(256);
     this.u = new Float32Array(4);
   }
 
@@ -219,12 +218,29 @@ class Grass {
       primitive: { topology: 'triangle-list', cullMode: 'none' },
       depthStencil: DEPTH_MAIN,
     });
-    this.buf = buffer('grass', Math.max(16, this.total * 16), GPUBufferUsage.VERTEX | GPUBufferUsage.COPY_DST);
+    // Share the four base corners across the blade's three triangles.
+    // This tiny index buffer works for every density and every tuft.
+    const pattern = [0, 1, 2, 1, 3, 2, 2, 3, 4];
+    const indices = new Uint16Array(Math.max(...Object.values(BLADES)) * pattern.length);
+    for (let i = 0; i < indices.length; i++) indices[i] = 5 * Math.floor(i / 9) + pattern[i % 9];
+    this.index = indexBuffer('grass-blades', indices);
+    this._reserve(16384);
     this.ubo = uniformBuffer('grass-u', 16);
     this.group = bindGroup(this.pipeline, 1, [this.ubo]);
   }
 
-  // Scatters one chunk (c2 = chunk * 2 + side) and uploads it.
+  // Retain one packed CPU copy of each generated chunk. GPU capacity
+  // follows the high-water mark in view, not the length of the circuit.
+  _reserve(count) {
+    if (this.stream && this.stream.length >= 4 * count) return;
+    const words = new Uint32Array(4 * 2 ** Math.ceil(Math.log2(count)));
+    if (this.stream) words.set(this.stream.subarray(0, this.visible * 4));
+    this.stream = words;
+    this.buf?.destroy();
+    this.buf = buffer('grass', words.byteLength, GPUBufferUsage.VERTEX | GPUBufferUsage.COPY_DST);
+  }
+
+  // Scatters one chunk (c2 = chunk * 2 + side).
   _generate(c2) {
     const tr = this.track, sm = this.sampler, n = tr.n;
     const c = c2 >> 1, side = c2 & 1, sg = side === 0 ? 1 : -1;
@@ -316,7 +332,8 @@ class Grass {
     if (!valid) return;
     for (let q = 0; q < valid; q++) u32[q * 4 + 3] = (u32[q * 4 + 3] | Math.floor(q * 256 / valid)) >>> 0;
     this.box.set([minX - 0.5, minY - 0.2, minZ - 0.5, maxX + 0.5, maxY + 0.8, maxZ + 0.5], c2 * 6);
-    gpu.device.queue.writeBuffer(this.buf, this.first[c2] * 16, ab, 0, valid * 16);
+    const words = valid * 2 < N ? u32.slice(0, valid * 4) : u32;
+    this.roots[c2] = { words, pos: new Float32Array(words.buffer) };
   }
 
   // quality tier: blades per tuft
@@ -326,11 +343,24 @@ class Grass {
   }
 
   prepare(renderer, view) {
-    const list = this.list; list.length = 0;
+    this.visible = 0;
     if (this.density <= 0) return;
     // ranges follow the projected size of a blade (resolution, field of view and quality)
     const k = clamp(renderer.lodScale || 1, 0.7, 1.35);
     const C2 = this.chunks * 2, P = view.pos, far = this.far * k, near = this.near * k, box = this.box;
+    // Invert the blade shader's grow curve once per 8-bit rank. Leave
+    // a margin for float32 and let the GPU evaluate every partial fade.
+    const limit = this.limit2;
+    for (let i = 0; i < 256; i++) {
+      const r = Math.max(0, i / 255 - 1e-5) / (1.1 * this.density);
+      limit[i] = r > 1 ? -1 : (far - (far - near) * Math.pow(r, 2 / 3) + 0.05) ** 2;
+    }
+    // The scattered root slides at most 0.34 / min(gn.y). Include full
+    // growth, lean, gust, pixel-width expansion and projection jitter.
+    const wind = renderer.wind;
+    const gust = 0.45 * 1.25 * Math.abs(wind[2]) * Math.hypot(wind[0], wind[1]);
+    const pixel = far * 2 / Math.max(0.01, view.height * view.projNJ[5]);
+    const radius = 0.8 + 0.52 * 1.15 * Math.hypot(1, 0.9 + gust) + 2 * pixel;
     let budget = 2;
     for (let c2 = 0; c2 < C2; c2++) {
       if (!this.count[c2]) continue;
@@ -346,20 +376,33 @@ class Grass {
       if (!aabbInFrustum(view.planes, view.planeCount, box[o], box[o + 1], box[o + 2], box[o + 3], box[o + 4], box[o + 5])) continue;
       const f = Math.pow(saturate(1 - (dist - near) / (far - near)), 1.5) * this.density;
       const cnt = Math.min(this.count[c2], Math.ceil(this.count[c2] * Math.min(1, f * 1.1 + 0.02)));
-      if (cnt > 0) list.push(this.first[c2], cnt);
+      if (!cnt) continue;
+      const { words, pos } = this.roots[c2];
+      this._reserve(this.visible + cnt);
+      const out = this.stream;
+      let j = this.visible * 4;
+      for (let i = 0; i < cnt * 4; i += 4) {
+        const x = pos[i], y = pos[i + 1], z = pos[i + 2];
+        const px = x - P[0], py = y - P[1], pz = z - P[2];
+        if (px * px + py * py + pz * pz > limit[words[i + 3] & 255]) continue;
+        if (!sphereInFrustum(view.planes, view.planeCount, x, y, z, radius)) continue;
+        out[j++] = words[i]; out[j++] = words[i + 1]; out[j++] = words[i + 2]; out[j++] = words[i + 3];
+      }
+      this.visible = j / 4;
     }
+    if (!this.visible) return;
+    gpu.device.queue.writeBuffer(this.buf, 0, this.stream, 0, this.visible * 4);
     this.u[0] = near; this.u[1] = far; this.u[2] = this.density; this.u[3] = this.blades;
     gpu.device.queue.writeBuffer(this.ubo, 0, this.u);
   }
 
   draw(pass, kind) {
-    const list = this.list;
-    if (kind !== 'gbuffer' || !list.length) return;
+    if (kind !== 'gbuffer' || !this.visible) return;
     pass.setPipeline(this.pipeline);
     pass.setBindGroup(1, this.group);
     pass.setVertexBuffer(0, this.buf);
-    const verts = this.blades * 9;
-    for (let i = 0; i < list.length; i += 2) pass.draw(verts, list[i + 1], 0, list[i]);
+    pass.setIndexBuffer(this.index, 'uint16');
+    pass.drawIndexed(this.blades * 9, this.visible);
   }
 }
 

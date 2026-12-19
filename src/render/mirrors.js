@@ -309,6 +309,16 @@ function mirrorFaces(model) {
     // the face looks back toward the driver (+Z, the MODEL frame's rearward)
     const s = n[2] < 0 ? -1 : 1;
     const N = [s * n[0] / nl, s * n[1] / nl, s * n[2] / nl];
+    const opt = (model.mirrorOptics || []).find((e) => e.box && c.every((x, k) => x >= e.box[0][k] && x <= e.box[1][k])) || {};
+    const eye = model.anchors?.driverEye;
+    if (opt.aim && eye) {
+      // The adjusted normal bisects the eye and target directions. Set
+      // it once in model space so leaning and head movement retain parallax.
+      const unit = v => v.map(x => x / Math.max(1e-6, Math.hypot(...v)));
+      const to = p => unit(p.map((x, k) => x - c[k]));
+      const target = to(opt.aim), bisector = unit(to(eye).map((x, k) => x + target[k]));
+      for (let k = 0; k < 3; k++) N[k] = bisector[k];
+    }
     // its axes: up the glass (the model's up, in its plane) and across it
     const vy0 = [-N[0] * N[1], 1 - N[1] * N[1], -N[2] * N[1]], vl = Math.hypot(...vy0) || 1;
     const Vv = vy0.map((x) => x / vl);
@@ -323,9 +333,8 @@ function mirrorFaces(model) {
     const C = [0, 1, 2].map((k) => c[k] + U[k] * (a0 + a1) / 2 + Vv[k] * (b0 + b1) / 2);
     const hu = (a1 - a0) / 2, hv = (b1 - b0) / 2;
     const zone = Z[I[list[0]]];
-    const opt = (model.mirrorOptics || []).find((e) => e.box && C.every((x, k) => x >= e.box[0][k] && x <= e.box[1][k])) || {};
-    // curvature across and up the face: from the turn of its normal over its width and height (none: flat)
-    const ku = opt.turn ? opt.turn[0] / (2 * hu) : 0, kv = opt.turn ? opt.turn[1] / (2 * hv) : 0;
+    const curvature = opt.radius > 0 ? 1 / opt.radius : 0;
+    const ku = opt.turn ? opt.turn[0] / (2 * hu) : curvature, kv = opt.turn ? opt.turn[1] / (2 * hv) : curvature;
     const camera = zone === ZONE.REARVIEW ? opt.camera || null : null;
     if (zone === ZONE.REARVIEW && !camera) continue;
     // (front: how far the mesh's glass stands out of its plane toward the viewer, the view's near plane lies past it)
@@ -334,6 +343,17 @@ function mirrorFaces(model) {
   // the screen first, then the mirrors by size
   faces.sort((a, b) => (b.kind - a.kind) || (b.hu * b.hv - a.hu * a.hv));
   return faces.slice(0, SLOTS);
+}
+
+// Reflect the eye about the tangent plane, then apply the convex
+// mirror's transverse magnification about its centre. Scaling only
+// the axial distance makes an off-axis ray miss the glass entirely.
+function mirrorEye(out, eye, C, N, dEye, curvature) {
+  const magnification = 1 / (1 + 2 * curvature * dEye);
+  for (let k = 0; k < 3; k++) {
+    out[k] = C[k] + magnification * (eye[k] - C[k] - 2 * dEye * N[k]);
+  }
+  return out;
 }
 
 const CORNERS4 = [[-1, -1], [1, -1], [1, 1], [-1, 1]];
@@ -592,9 +612,7 @@ class Mirrors {
       // it, and the two pictures alternated on the glass as a double image.)
       // The mirror's view. Flat: the eye reflected in the glass's plane. Convex: the eye's paraxial image, nearer the
       // glass by the mirror equation (|s_i| = 1 / (2 k + 1 / s_o), k the stronger curvature).
-      const kmax = Math.max(f.ku, f.kv), si = 1 / (2 * kmax + 1 / dEye);
-      v3add(s0, eye, N, -dEye);                       // foot
-      const O = v3add(slot.O, s0, N, -si);
+      const O = mirrorEye(slot.O, eye, C, N, dEye, Math.max(f.ku, f.kv));
       // the frustum: every direction the glass reflects (corners, edge middles, centre), as tangents in a camera
       // looking through the glass along its normal
       const fwd = N, up = Vv;
@@ -874,4 +892,4 @@ class Mirrors {
   }
 }
 
-export { MIRROR_RGB, MIRROR_RUNS, Mirrors };
+export { MIRROR_RGB, MIRROR_RUNS, Mirrors, mirrorFaces, mirrorEye };

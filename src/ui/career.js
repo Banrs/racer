@@ -68,13 +68,13 @@ function createCareer({ settings, setSetting, call, menu, back }) {
     for (const t of st.teams) n.append(line(String(t.place), t.name, t.points + ' pts', t.team === 0 ? 'me' : ''));
     return n;
   }
-  const rivalsRow = { label: 'Rivals', page: 'rivals', hint: 'The drivers you race, and how each of them drives.' };
+  const rivalsRow = { label: 'Rivals', page: 'rivals', hint: 'Learn how each rival drives.' };
   const seasonPage = { title: 'The Long Day', get items() {
     const s = loadSeason();
     if (!s) {
       return [
-        { node: () => card(el('p', '', 'A season raced through one day’s light: six rounds on five circuits, from the morning sun over Val d’Arvenne to the 24-hour circuit under a full moon. One flying lap before each round sets your place on the grid. Points for the first ten, one more for the fastest lap.')) },
-        { label: 'Start season', primary: true, run: begin, hint: 'Round 1 opens with qualifying: ' + roundLine(CALENDAR[0]) + '. Your car and the rivals’ pace are set for the whole season.' },
+        { node: () => card(el('p', '', roundLine(CALENDAR[0]))) },
+        { label: 'Start season', primary: true, run: begin, hint: 'Qualify first. Car and AI pace lock for the season.' },
         { key: 'car' }, { key: 'difficulty' }, { key: 'gridSize', hint: 'How many cars race the season (at least 8).' }, rivalsRow,
         back, { node: () => calendar(null) },
       ];
@@ -90,10 +90,11 @@ function createCareer({ settings, setSetting, call, menu, back }) {
     }
     const r = nextRound(s), n = r.index + 1;
     const quali = { label: r.qualified ? 'Qualify again' : 'Qualify for round ' + n, primary: !r.qualified, run: qualify,
-      hint: (r.qualified ? 'Run the lap again: the new one replaces the lap you have, quicker or not.' : 'One flying lap alone at ' + circuitOf(r.circuit).name + ', in the dry, against the rivals’ laps. It sets your place on the grid.') + ' No rewinds.' };
+      hint: r.qualified ? 'This lap replaces your previous time.' : 'One dry flying lap sets your grid slot. No rewinds.' };
     const race = { label: 'Race round ' + n, primary: r.qualified, run: raceRound,
-      hint: r.name + ': ' + roundLine(r) + '. ' + (r.qualified ? 'You qualified P' + (r.playerSlot + 1) + ' of ' + s.cars : 'With no lap set you start last, P' + s.cars + ' of ' + s.cars) + ' in the ' + carName(s.car) + '.' };
+      hint: (r.qualified ? 'Qualified P' + (r.playerSlot + 1) : 'Start last at P' + s.cars) + ' of ' + s.cars + ' · ' + carName(s.car) };
     return [
+      { node: () => card(el('h3', '', r.name), el('p', '', roundLine(r))) },
       ...(r.qualified ? [race, quali] : [quali, race]), rivalsRow,
       { label: 'Standings', page: 'standings', detail: stand, hint: 'The drivers’ and teams’ tables after ' + count(s.rounds.length, 'round') + '.' },
       { label: 'Abandon season', page: 'seasonEnd', hint: 'Give this season up to start another.' },
@@ -120,7 +121,7 @@ function createCareer({ settings, setSetting, call, menu, back }) {
   };
   const trialPage = { title: 'Time trial', get items() { return [
     { label: 'Start time trial', primary: true, run: () => launch({ hotlap: true, car: settings.car, weather: 'clear', timeOfDay: settings.timeOfDay }),
-      hint: 'A flying lap alone on ' + circuitOf(settings.circuit).name + ', in the dry. The medals are the rivals’ own pace, Rookie to Legend. Hold F to rewind a mistake: a rewound lap does not go on record.' },
+      hint: 'Hold F to rewind. Rewound laps don’t count.' },
     { key: 'car' },
     { label: 'Circuit', page: 'circuits', detail: () => circuitOf(settings.circuit).shortName, hint: 'Choose the circuit.' },
     { key: 'timeOfDay' },
@@ -152,8 +153,8 @@ function createCareer({ settings, setSetting, call, menu, back }) {
 
   // the rows the title menu's first page gains
   const mainRows = [
-    { label: 'Season', page: 'season', detail: () => { const s = loadSeason(); return !s ? 'The Long Day' : seasonOver(s) ? 'Complete · P' + me(s).place : 'Round ' + (s.rounds.length + 1) + ' of ' + CALENDAR.length; }, hint: 'The Long Day: six rounds from the morning sun to a full moon, for the drivers’ and teams’ titles.' },
-    { label: 'Time trial', page: 'trial', hint: 'A flying lap alone against the medal times and your own best.' },
+    { label: 'Season', page: 'season', detail: () => { const s = loadSeason(); return !s ? 'The Long Day' : seasonOver(s) ? 'Complete · P' + me(s).place : 'Round ' + (s.rounds.length + 1) + ' of ' + CALENDAR.length; }, hint: 'Six rounds from sunrise to moonlight.' },
+    { label: 'Time trial', page: 'trial', hint: 'Chase a medal or beat your best lap.' },
     { label: 'Driver', page: 'driver', detail: () => gradeOf(loadProfile().xp).name + ' licence', hint: 'Your licence, statistics and best laps.' },
   ];
 

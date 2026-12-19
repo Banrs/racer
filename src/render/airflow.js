@@ -7,6 +7,7 @@
 //  - Smooth ground-plane reflection so vortices spread laterally along the asphalt rather than piercing the road
 // Infinite spatial resolution, 0 3D textures, 0 GPU compute passes, and batched low-churn ground height updates.
 import { gpu, texture, uniformBuffer } from '../gpu/device.js';
+import { WGSL_CAR_PROFILE } from './carProfile.js';
 
 const GN = 128;                   // ground map cells per side
 const GH = 2;                     // ground map cell size (m) -> 256 x 256 m coverage around camera
@@ -23,11 +24,11 @@ const GH = ${GH}.0;
 // r: right unit axis, w = rear overhang behind axle (m)
 // v: car world velocity (m/s), w = length ahead of axle (m)
 // k: x = wake deficit fraction, y = rear-wing tip-vortex circulation (m^2/s), z = half wing span (m), w = wing height (m)
-// b: x = body half width (m)
+// b: x = body half width (m), y = squared radius about the rear axle (m^2)
 struct AirCar { p: vec4f, f: vec4f, u: vec4f, r: vec4f, v: vec4f, k: vec4f, b: vec4f }
 struct AirU {
   wind: vec4f,     // ambient air velocity (m/s), w = active car count
-  prm: vec4f,      // x = diffuser sin(angle), y = wake decay length (m), zw = 0
+  prm: vec4f,      // x = diffuser sin(angle), y = wake decay length (m), z = moving car bits
   gorg: vec4f,     // ground map's first cell (global xz, GH m cells), z = 1 when populated
   cars: array<AirCar, ${MAX_CARS}>,
 }
@@ -39,12 +40,18 @@ fn lambOseen2D(d: vec2f, gam: f32, rc2: f32) -> vec2f {
 
 // Analytic air velocity at world point p (m/s): ambient wind + wakes/vortices of nearby cars.
 fn airAt(p: vec3f) -> vec3f {
+  return airFrom(p, u32(airU.prm.z));
+}
+
+// Preserve car order: the moving-body term mixes with the flow accumulated so far.
+fn airFrom(p: vec3f, mask: u32) -> vec3f {
   var u = airU.wind.xyz;
-  let n = i32(airU.wind.w);
-  for (var k = 0; k < n; k++) {
+  var candidates = mask;
+  while (candidates != 0u) {
+    let k = countTrailingZeros(candidates);
+    candidates &= candidates - 1u;
     let c = airU.cars[k];
     let sp = c.p.w;
-    if (sp < 2.0) { continue; }
     let d = p - c.p.xyz;
     let lz = -dot(d, c.f.xyz);                 // distance behind the rear axle
     if (lz < -c.v.w - 0.5 || lz > 55.0) { continue; }
@@ -118,14 +125,23 @@ fn groundAt(xz: vec2f) -> vec2f {
   return vec2f(h, ty);
 }
 
-// Car body box hit test (-1: none), returning point in that car's local frame (x right, y up, z behind rear axle).
+${WGSL_CAR_PROFILE}
+// AirCar uses the rear axle as origin. The shared profile uses the centre of the footprint.
+fn rainHitsCar(c: AirCar, l: vec3f, v: vec3f, end: f32) -> bool {
+  let p = l - vec3f(0.0, 0.0, 0.5 * (c.r.w - c.v.w));
+  return carProfile(p, v, end, vec3f(c.b.x, c.u.w, 0.5 * (c.r.w + c.v.w))).x <= 1.0;
+}
+// Return the impact point in the car's local frame (x right, y up, z behind rear axle).
 fn carHit(p: vec3f, q: ptr<function, vec3f>) -> i32 {
   let n = i32(airU.wind.w);
   for (var k = 0; k < n; k++) {
     let c = airU.cars[k];
     let d = p - c.p.xyz;
+    if (dot(d, d) > c.b.y) { continue; }
     let l = vec3f(dot(d, c.r.xyz), dot(d, c.u.xyz), -dot(d, c.f.xyz));
-    if (abs(l.x) < c.b.x && l.y > 0.05 && l.y < c.u.w && l.z > -c.v.w && l.z < c.r.w) { *q = l; return k; }
+    if (abs(l.x) < c.b.x && l.y > 0.05 && l.y < c.u.w && l.z > -c.v.w && l.z < c.r.w && rainHitsCar(c, l, vec3f(0.0), 0.0)) {
+      *q = l; return k;
+    }
   }
   return -1;
 }`;
@@ -155,7 +171,7 @@ class AirFlow {
   constructor() {
     this.data = new Float32Array(12 + MAX_CARS * CAR_F);
     this.cars = new Float32Array(MAX_CARS * CAR_F);
-    this.carCount = 0;
+    this.carCount = 0; this.moving = 0;
     this.gorg = null;
     this._track = null;
     this.hint = -1;
@@ -224,7 +240,7 @@ class AirFlow {
     if (track) this._ground(track, cx, cz);
     const u = this.data;
     u[0] = wind[0]; u[1] = wind[1]; u[2] = wind[2]; u[3] = this.carCount;
-    u[4] = Math.sin(17 * Math.PI / 180); u[5] = 28.0; u[6] = 0; u[7] = 0;
+    u[4] = Math.sin(17 * Math.PI / 180); u[5] = 28.0; u[6] = this.moving; u[7] = 0;
     u[8] = this.gorg ? this.gorg[0] : 0; u[9] = this.gorg ? this.gorg[1] : 0; u[10] = track ? 1 : 0; u[11] = 0;
     if (this.carCount > 0) u.set(this.cars.subarray(0, this.carCount * CAR_F), 12);
     gpu.device.queue.writeBuffer(this.ubo, 0, u, 0, 12 + this.carCount * CAR_F);
@@ -232,7 +248,7 @@ class AirFlow {
 
   setCars(list) {
     const c = this.cars;
-    let n = 0;
+    let n = 0, moving = 0;
     for (let i = 0; i < list.length && n < MAX_CARS; i++) {
       const e = list[i];
       const o = n * CAR_F, sp = Math.hypot(e.v[0], e.v[1], e.v[2]);
@@ -245,10 +261,14 @@ class AirFlow {
       c[o + 12] = e.r[0]; c[o + 13] = e.r[1]; c[o + 14] = e.r[2]; c[o + 15] = e.rear;
       c[o + 16] = e.v[0]; c[o + 17] = e.v[1]; c[o + 18] = e.v[2]; c[o + 19] = e.front;
       c[o + 20] = deficit; c[o + 21] = gam; c[o + 22] = span * 0.5; c[o + 23] = e.wingH;
-      c[o + 24] = e.body ?? hw; c[o + 25] = 0; c[o + 26] = 0; c[o + 27] = 0;
+      c[o + 24] = e.body ?? hw;
+      // Conservative sphere around the same slab tested in rain.js. Pad for
+      // basis rounding and the tiny non-zero substitute for parallel rays.
+      c[o + 25] = (Math.hypot(c[o + 24], ht, Math.max(e.front, e.rear)) + 0.025) ** 2;
+      if (c[o + 3] >= 2) moving |= 1 << n;   // all 20 bits are exact in f32
       n++;
     }
-    this.carCount = n;
+    this.carCount = n; this.moving = moving;
   }
 }
 

@@ -130,15 +130,26 @@ fn shadowBiasPos(ci: i32, p: vec3f, N: vec3f, L: vec3f) -> vec3f {
   let nb = select(1.0, 0.4, ci >= 2);
   return p + N * texel * nb * (1.2 + 2.6 * (1.0 - ndl)) + L * texel * 0.6 * nb;
 }
+// Receiver-plane correction, for the orthographic sun projection. XY map to half
+// the cascade extent, with V inverted. Cap slopes at grazing angles and leave
+// two-sided leaf cards on their original depth.
+fn sunDepthGradient(ci: i32, N: vec3f, L: vec3f) -> vec2f {
+  let radius = shadowU.sphere[ci].w;
+  let depthRange = shadowU.info[ci].y;
+  let local = (shadowU.vp[ci] * vec4f(N, 0.0)).xy * radius;
+  return vec2f(1.0, -1.0) * local * (2.0 * radius * gShadowLift / (depthRange * max(dot(N, L), 0.18)));
+}
 // Fast 6-tap rotated PCF for the secondary cascade in the narrow overlap blend band (saves 17 taps vs full PCSS).
 fn shadowCascadeFast(ci: i32, p: vec3f, N: vec3f, L: vec3f, rotation: mat2x2f) -> f32 {
   let c = shadowU.vp[ci] * vec4f(shadowBiasPos(ci, p, N, L), 1.0);
   let uv = c.xy * vec2f(0.5, -0.5) + 0.5;
   if (uv.x <= 0.0 || uv.x >= 1.0 || uv.y <= 0.0 || uv.y >= 1.0) { return 1.0; }
   let r = max(1.6, shadowU.params.z * 0.14) / shadowU.params.x;
+  let grad = sunDepthGradient(ci, N, L);
   var sum = 0.0;
   for (var i = 0; i < 6; i++) {
-    sum += textureSampleCompareLevel(shadowTex, shadowCmp, uv + rotation * OVERLAP_DISK[i] * r, ci, c.z);
+    let o = rotation * OVERLAP_DISK[i] * r;
+    sum += textureSampleCompareLevel(shadowTex, shadowCmp, uv + o, ci, c.z + dot(grad, o));
   }
   return sum / 6.0;
 }
@@ -152,6 +163,7 @@ fn shadowCascade(ci: i32, p: vec3f, N: vec3f, L: vec3f, rotation: mat2x2f) -> f3
   let bEps = max(1.5 * texel / shadowU.info[ci].y, 1e-5);
   let searchR = min(shadowU.params.z * 0.65, 0.36 / texel) / res;
   let maxI = vec2i(i32(res) - 1);
+  let grad = sunDepthGradient(ci, N, L);
   var blockSum = 0.0; var blockN = 0.0;
   let dc = textureLoad(shadowTex, clamp(vec2i(uv * res), vec2i(0), maxI), ci, 0);
   if (dc < c.z - bEps) { blockSum += dc; blockN += 1.0; }
@@ -159,8 +171,10 @@ fn shadowCascade(ci: i32, p: vec3f, N: vec3f, L: vec3f, rotation: mat2x2f) -> f3
   let nf = clamp(i32(shadowU.info[ci].w), 4, MAX_TAPS);
   for (var i = 0; i < nb; i++) {
     let o = rotation * BLOCKER_DIRS[i] * (sqrt((f32(i) + 0.5) / f32(nb)) * searchR);
-    let dz = textureLoad(shadowTex, clamp(vec2i((uv + o) * res), vec2i(0), maxI), ci, 0);
-    if (dz < c.z - bEps) { blockSum += dz; blockN += 1.0; }
+    let pixel = clamp(vec2i((uv + o) * res), vec2i(0), maxI);
+    let dz = textureLoad(shadowTex, pixel, ci, 0);
+    let receiver = c.z + dot(grad, (vec2f(pixel) + 0.5) / res - uv);
+    if (dz < min(1.0, receiver) - bEps) { blockSum += dz + (c.z - receiver); blockN += 1.0; }
   }
   // Soft fallback: verify center with hardware 2x2 PCF before early-out so thin casters never pepper-flicker.
   var radius: f32;
@@ -176,7 +190,7 @@ fn shadowCascade(ci: i32, p: vec3f, N: vec3f, L: vec3f, rotation: mat2x2f) -> f3
   var sum = 0.0;
   for (var i = 0; i < nf; i++) {
     let o = rotation * FILTER_DIRS[i] * (sqrt((f32(i) + 0.5) / f32(nf)) * radius);
-    sum += textureSampleCompareLevel(shadowTex, shadowCmp, uv + o, ci, c.z);
+    sum += textureSampleCompareLevel(shadowTex, shadowCmp, uv + o, ci, c.z + dot(grad, o));
   }
   return sum / f32(nf);
 }`;

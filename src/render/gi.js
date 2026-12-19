@@ -236,16 +236,19 @@ ${WGSL_DDGI_SAMPLE}
     return;
   }
   let zv = view.camRight.w / depth;
-  let rayU = viewRay((vec2f(pix) + 0.5) / view.size.xy);
+  let ndc = vec2f((f32(pix.x) + 0.5) * 2.0 * view.size.z - 1.0, 1.0 - (f32(pix.y) + 0.5) * 2.0 * view.size.w) - view.jitter.xy;
+  let rayU = view.camRight.xyz * ndc.x * view.misc.x + view.camUp.xyz * ndc.y * view.misc.y + view.camFwd.xyz;
   let p = view.camPos.xyz + rayU * zv;
   let nr = textureLoad(gNormal, pix, 0);
   let N = octDecode(nr.xy);
-  let pr = ddgiIrradiance(p, N, -normalize(rayU));
+  let rdir = normalize(rayU);
+  let vdir = -rdir;
+  let pr = ddgiIrradiance(p, N, vdir);
   var vis = 1.0;
   // (not on High, three cascades: its reflection rays go on into the world where the screen misses)
   if (nr.z < 0.6 && ddU.grid.z < 2.5) {
-    let R = reflect(normalize(rayU), N);
-    let prR = ddgiIrradiance(p, R, -normalize(rayU));
+    let R = reflect(rdir, N);
+    let prR = ddgiIrradiance(p, R, vdir);
     if (prR.a > 0.01) {
       let skyR = textureSampleLevel(irrSky, lin, R, 0.0).rgb;
       vis = mix(1.0, sat(luma(prR.rgb / prR.a) / max(luma(skyR), 1e-6)), prR.a * (1.0 - smoothstep(0.45, 0.6, nr.z)));

@@ -226,8 +226,9 @@ fn motionTap(q: vec2f, maxP: vec2i, s: vec2f, mX: f32, zX: f32, lenX: f32, dvDir
   let ext = 0.025 * min(zX, zY) + 0.04;
   // Directional velocity alignment (Jimenez 2014): prevents moving foreground cars/wipers from smearing along orthogonal road vectors
   let alignY = sat(abs(dot(vY, dvDir)) / max(lenY, 0.5));
-  let fg = sat(1.0 - (zY - zX) / ext) * (1.0 - mX * (1.0 - mY)) * alignY;
-  let bg = sat(1.0 - (zX - zY) / ext) * (1.0 - mY * (1.0 - mX)) * alignX;
+  let dz = (zY - zX) / ext;
+  let fg = sat(1.0 - dz) * (1.0 - mX * (1.0 - mY)) * alignY;
+  let bg = sat(1.0 + dz) * (1.0 - mY * (1.0 - mX)) * alignX;
   let a = fg * cone(dist, lenY) + bg * cone(dist, lenX) + 2.0 * cyl(dist, lenY) * cyl(dist, lenX) * alignY * alignX;
   return vec4f(textureSampleLevel(src, lin, q / view.outSize.xy, 0.0).rgb * a, a);
 }

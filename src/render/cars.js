@@ -5,7 +5,7 @@ import { V, WGSL_VIEW, WGSL_COMMON, WGSL_GBUFFER, WGSL_FRAME_BINDINGS, frameBind
 import { ZONE, AERO_CHANNELS, RIG_CHANNELS, driverHeadRig } from '../world/carslot.js';
 import { sphereInFrustum, clamp, saturate } from '../core/math.js';
 import { buildCarBlas } from './rtscene.js';
-import { CarCoverage, canFilterBody, partitionBody } from './coverage.js';
+import { CarCoverage, WheelCoverage, canFilterBody, partitionBody } from './coverage.js';
 import { carLod, buildModelLods, wheelCylinder, LodFades } from './carlod.js';
 import { MIRROR_RGB, MIRROR_RUNS } from './mirrors.js';
 import { wiperPeriod, wiperProfileWgsl } from './windscreen.js';
@@ -337,8 +337,15 @@ fn livery(lp: vec3f, pat: i32) -> f32 {
 // Strictly excluded from closed-cockpit interiors, cockpit displays/mirrors/rear-view LCDs, and downward-facing
 // surfaces (such as the F1 halo underside or recessed ducts).
 const WGSL_WATER_BEADS = /* wgsl */`
+// hash22(...).x, without the second component's multiply/fract (exact same value).
+fn beadHashX(p: vec2f) -> f32 {
+  var p3 = fract(vec3f(p.xyx) * vec3f(0.1031, 0.1030, 0.0973));
+  p3 += dot(p3, p3.yzx + 33.33);
+  return fract((p3.x + p3.y) * p3.z);
+}
 // Smooth clear water bead layer in 2D plane coordinates: xy = cap slope, z = resolved bead coverage, w = micro-sheen
 fn beadLayer(p: vec2f, cell: f32, dir: vec2f, stretch: f32, cover: f32, seed: f32, fw: f32) -> vec4f {
+  if (cover <= 0.0) { return vec4f(0.0); }
   // Integrate a filtered cap edge while its projected diameter spans
   // part of a pixel, transfer the missing coverage to the broad lobe.
   let k = smoothstep(0.26, 1.25, 0.46 * cell / max(fw, 1e-6));
@@ -350,8 +357,8 @@ fn beadLayer(p: vec2f, cell: f32, dir: vec2f, stretch: f32, cover: f32, seed: f3
   for (var j = -1; j <= 1; j++) {
     for (var i = -1; i <= 1; i++) {
       let c = b + vec2f(f32(i), f32(j));
-      let h = hash22(c + seed); let g = hash22(c + seed + 19.7);
-      if (g.x > cover) { continue; }
+      if (beadHashX(c + seed + 19.7) > cover) { continue; }
+      let h = hash22(c + seed);
       let r = mix(0.16, 0.34, h.x * h.x);
       var d = q - (c + 0.5 + (h - 0.5) * 0.42);
       // Elongated trailing tail along airflow/gravity direction
@@ -861,7 +868,10 @@ struct DOut { @builtin(position) pos: vec4f, @location(0) lp: vec2f, @location(1
   return vec4f(1.0, 1.0, 1.0 - 0.78 * k * k, 1.0);
 }`;
 
-function toMesh(part, label, bodyModel) {
+function storageIndices(label, indices) {
+  return { ib: buffer(label, new Uint32Array(indices), GPUBufferUsage.INDEX | GPUBufferUsage.COPY_DST | GPUBufferUsage.STORAGE), indexCount: indices.length, indexFormat: 'uint32' };
+}
+function toMesh(part, label, bodyModel, storage = false) {
   const vertices = part.zones.length;
   const mb = new MeshBuilder(vertices, 0);
   const p = part.positions, n = part.normals, uv = part.uvs;
@@ -876,6 +886,13 @@ function toMesh(part, label, bodyModel) {
       vb: buffer(label + '-vb', mb.vertexData, GPUBufferUsage.VERTEX | GPUBufferUsage.STORAGE),
       ib: buffer(label + '-ib', indices, GPUBufferUsage.INDEX | GPUBufferUsage.STORAGE),
       min: mb.min, max: mb.max, indexCount: part.indices.length, indexFormat: 'uint32',
+    };
+  }
+  if (storage) {
+    return {
+      coverable: true, min: mb.min, max: mb.max,
+      vb: buffer(label + '-vb', mb.vertexData, GPUBufferUsage.VERTEX | GPUBufferUsage.STORAGE),
+      ...storageIndices(label + '-ib', part.indices),
     };
   }
   return {
@@ -1108,10 +1125,18 @@ fn wiperTurn(p: vec3f, d: f32, pivot: bool) -> vec3f {
 }`;
 };
 
-function uploadCarLods(lods, label, bodyModel) {
-  const mesh = toMesh(lods[0], label, bodyModel);
-  const mid = lods[1] === lods[0] ? mesh : { ...mesh, ...uploadIndices(label + '-mid', lods[1].indices, lods[0].zones.length) };
-  const far = lods[2] === lods[1] ? mid : { ...mesh, ...uploadIndices(label + '-far', lods[2].indices, lods[0].zones.length) };
+function uploadCarLods(lods, label, bodyModel, storage = false) {
+  const mesh = toMesh(lods[0], label, bodyModel, storage);
+  const filter = !!mesh.coverageSource;
+  const up = (name, list) => {
+    if (filter) {
+      const part = partitionBody(list);
+      return { ...storageIndices(label + name, part.indices), rigidCount: part.rigidCount };
+    }
+    return storage ? storageIndices(label + name, list.indices) : uploadIndices(label + name, list.indices, lods[0].zones.length);
+  };
+  const mid = lods[1] === lods[0] ? mesh : { ...mesh, ...up('-mid', lods[1]) };
+  const far = lods[2] === lods[1] ? mid : { ...mesh, ...up('-far', lods[2]) };
   return [mesh, mid, far];
 }
 
@@ -1252,8 +1277,9 @@ class Cars {
         for (let l = 2; l >= 0; l--) if (bodyLods[l] === m.body) bodyLods[l] = own;
       }
       const body = uploadCarLods(bodyLods, `car-body-${tag}`, m);
-      const front = uploadCarLods(lods.front, `car-front-${tag}`);
-      const rear = lods.rear ? uploadCarLods(lods.rear, `car-rear-${tag}`) : front;
+      const wheelStorage = gpu.features.has('indirect-first-instance') && fixedBody(m) && m.headPart !== 0;
+      const front = uploadCarLods(lods.front, `car-front-${tag}`, null, wheelStorage);
+      const rear = lods.rear ? uploadCarLods(lods.rear, `car-rear-${tag}`, null, wheelStorage) : front;
       const liveryImg = m.textures?.livery, detailImg = m.textures?.detail;
       const [mask, detail] = await Promise.all([
         liveryImg?.width ? carTexture(`car-livery-${tag}`, maskFormat, liveryImg) : defaultMask,
@@ -1341,6 +1367,7 @@ class Cars {
     }));
     const s0 = this.slots[0];
     this.coverage = await CarCoverage.create(this);
+    this.wheelCoverage = await WheelCoverage.create(this);
     this.blas = buildCarBlas(this.slots.map((slot) => slot.reflectionBody));
     for (const slot of this.slots) delete slot.reflectionBody;
     this.pipeD = await renderPipeline({
@@ -1589,6 +1616,7 @@ class Cars {
       }
     }
     this.coverage?.prepare(enc, view, this.runs[0]);
+    this.wheelCoverage?.prepare(enc, view, this.runs[0], this.wheelBuf, this.count);
   }
 
   // The light starts inside the lens. Exclude its own shell, including the splitter below it.
@@ -1766,13 +1794,37 @@ class Cars {
           pass.setVertexBuffer(1, buf, offset);
           pass.setIndexBuffer(mesh.ib, mesh.indexFormat);
           for (let r = start; r >= 0; r = next[r / 3]) {
-            if (kind === 'gbuffer' && !viewIndex && !part && !l && this.coverage?.meshes[mi]) {
+            if (kind === 'gbuffer' && !viewIndex && !part && this.coverage?.meshes[mi]) {
               pass.setPipeline(slot.pipeFixed);
               this.coverage.draw(pass, mesh, runs[r + 1], runs[r + 2]);
               pass.setPipeline(slot.pipeG);
               if (mesh.rigidCount < mesh.indexCount) {
                 pass.setIndexBuffer(mesh.ib, mesh.indexFormat);
                 pass.drawIndexed(mesh.indexCount - mesh.rigidCount, runs[r + 2], mesh.rigidCount, 0, runs[r + 1]);
+              }
+            } else if (kind === 'gbuffer' && !viewIndex && part && this.wheelCoverage) {
+              const wc = this.wheelCoverage, sb = (part - 1) * 2;
+              let idx = runs[r + 1] * 2;
+              const end = idx + runs[r + 2] * 2;
+              while (idx < end) {
+                const car = idx >> 1, side = idx & 1;
+                const tg = wc.frame[car * 4 + sb + side];
+                if (tg && tg.mesh === mesh) {
+                  pass.setIndexBuffer(tg.ib, 'uint32');
+                  pass.drawIndexedIndirect(tg.draw, 0);
+                  idx++;
+                } else {
+                  let e = idx + 1;
+                  while (e < end) {
+                    const c2 = e >> 1, s2 = e & 1;
+                    const t2 = wc.frame[c2 * 4 + sb + s2];
+                    if (t2 && t2.mesh === mesh) break;
+                    e++;
+                  }
+                  pass.setIndexBuffer(mesh.ib, mesh.indexFormat);
+                  pass.drawIndexed(mesh.indexCount, e - idx, 0, 0, idx);
+                  idx = e;
+                }
               }
             } else {
               pass.drawIndexed(mesh.indexCount, runs[r + 2] * mul, 0, 0, runs[r + 1] * mul);

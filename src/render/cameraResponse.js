@@ -139,19 +139,27 @@ fn tap(uv: vec2f) -> vec3f { return textureSampleLevel(src, lin, uv, 0.0).rgb; }
     return vec4f(0.25 * (tap(in.uv - d) + tap(in.uv + d) + tap(in.uv - e) + tap(in.uv + e)), 1.0);
   }
   var sum = vec3f(0.0);
-  for (var y = -1; y <= 1; y++) {
-    for (var x = -1; x <= 1; x++) {
-      var c = tap(in.uv + vec2f(f32(x), f32(y)) * (1.28 * prm.xy));
-      if (prm.z > 0.5) {
-        c *= meter.exposure.e / view.preExp.x;
+  if (prm.z > 0.5) {
+    let e = meter.exposure.e / view.preExp.x;
+    for (var y = -1; y <= 1; y++) {
+      for (var x = -1; x <= 1; x++) {
+        var c = tap(in.uv + vec2f(f32(x), f32(y)) * (1.28 * prm.xy));
+        c *= e;
         let peak = max(c.r, max(c.g, c.b));
         // Roll off a filament smoothly instead of clipping it to the same
         // value as its diffuser. Apply the shoulder to RGB together.
         let extra = max(peak - 6.0, 0.0);
         let bound = 6.0 + 13.0 * extra / (13.0 + extra);
         c *= smoothstep(0.16, 1.15, peak) * min(1.0, bound / max(0.0001, peak));
+        sum += c * f32((2 - abs(x)) * (2 - abs(y)));
       }
-      sum += c * f32((2 - abs(x)) * (2 - abs(y)));
+    }
+  } else {
+    for (var y = -1; y <= 1; y++) {
+      for (var x = -1; x <= 1; x++) {
+        let c = tap(in.uv + vec2f(f32(x), f32(y)) * (1.28 * prm.xy));
+        sum += c * f32((2 - abs(x)) * (2 - abs(y)));
+      }
     }
   }
   return vec4f(sum * 0.0625, 1.0);

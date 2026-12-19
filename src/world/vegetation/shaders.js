@@ -43,10 +43,8 @@ fn gustAt(base: vec3f, t: f32) -> f32 {
   return 0.62 + 0.38 * g;
 }
 // displacement of a point at height h (m) over the base of a plant of height H
-fn mainSway(h: f32, H: f32, seed: f32, base: vec3f, t: f32) -> vec3f {
+fn mainSwayG(h: f32, H: f32, seed: f32, dir: vec3f, t: f32, g: f32) -> vec3f {
   let str = view.wind.z;
-  let dir = vec3f(view.wind.x, 0.0, view.wind.y);
-  let g = gustAt(base, t);
   let f = clamp(6.25 / max(H, 2.0), 0.2, 1.2);
   let ph = seed * 40.0;
   let x = sat(h / max(H, 1.0)) + 1.0;
@@ -57,13 +55,15 @@ fn mainSway(h: f32, H: f32, seed: f32, base: vec3f, t: f32) -> vec3f {
   let across = amp * 0.22 * g * sin(TAU * f * 1.31 * t + ph * 1.7);
   return (dir * along + vec3f(-dir.z, 0.0, dir.x) * across) * bf;
 }
+fn mainSway(h: f32, H: f32, seed: f32, base: vec3f, t: f32) -> vec3f {
+  return mainSwayG(h, H, seed, vec3f(view.wind.x, 0.0, view.wind.y), t, gustAt(base, t));
+}
 // Sousa's length preservation: the displaced point keeps its distance from the base
 fn bendKeep(lp: vec3f, d: vec3f) -> vec3f { let l = length(lp); return select(lp + d, normalize(lp + d) * l, l > 1e-3); }
 // detail: branch bending and leaf flutter (in world space), for a mesh vertex
-fn detailWind(col: vec4f, edge: f32, flutterK: f32, N: vec3f, seed: f32, base: vec3f, t: f32) -> vec3f {
+fn detailWind(col: vec4f, edge: f32, flutterK: f32, N: vec3f, seed: f32, base: vec3f, t: f32, g: f32) -> vec3f {
   let str = view.wind.z;
   let dir = vec3f(view.wind.x, 0.0, view.wind.y);
-  let g = gustAt(base, t);
   let bph = col.b * 37.0 + seed * 11.0 + dot(base, vec3f(0.031, 0.0, 0.017));
   let w = smoothTri4(vec4f(t * 0.975 + bph, t * 0.393 + bph * 1.3, t * 3.75 + col.a * 13.0 + bph, t * 1.93 + col.a * 7.0)) * 2.0 - 1.0;
   let fl = col.g * col.g * str * (0.35 + 0.65 * g);
@@ -155,9 +155,11 @@ fn windPos(v: VIn, I: Inst, H: f32, t: f32) -> vec3f {
   let c = cos(I.a.w); let s = sin(I.a.w);
   let lp = rotY(v.pos * I.b.x, c, s);
   let seed = fract(I.b.z);
-  let bent = bendKeep(lp, mainSway(lp.y, H, seed, I.a.xyz, t));
+  let g = gustAt(I.a.xyz, t);
+  let dir = vec3f(view.wind.x, 0.0, view.wind.y);
+  let bent = bendKeep(lp, mainSwayG(lp.y, H, seed, dir, t, g));
   let Nw = rotY(v.normal.xyz, c, s);
-  return I.a.xyz + bent + detailWind(v.col, flutterEdge(v), flutterK(codeOf(v)), Nw, seed, I.a.xyz, t);
+  return I.a.xyz + bent + detailWind(v.col, flutterEdge(v), flutterK(codeOf(v)), Nw, seed, I.a.xyz, t, g);
 }
 
 @vertex fn vs(v: VIn, @builtin(instance_index) ii: u32) -> VOut {
@@ -531,21 +533,31 @@ fn impShade(in: IOut, offset: bool) -> GOutD {
   var depthZ: f32;
   var ao: f32;
   if (offset) {
-    let a0 = impSample(in.fr.x, in.uv0, layer, lvl);
-    let a1 = impSample(in.fr.y, in.uv1, layer, lvl);
-    let a2 = impSample(in.fr.z, in.uv2, layer, lvl);
+    // A frame's uv outside the baked square contributes no coverage (impSample returns alpha 0)
+    // and its normal weight is zero, so skip both fetches for empty hull texels and zero weights.
+    let use0 = in.w.x > 0.0 && all(in.uv0 > vec2f(0.0)) && all(in.uv0 < vec2f(1.0));
+    let use1 = in.w.y > 0.0 && all(in.uv1 > vec2f(0.0)) && all(in.uv1 < vec2f(1.0));
+    let use2 = in.w.z > 0.0 && all(in.uv2 > vec2f(0.0)) && all(in.uv2 < vec2f(1.0));
+    if (!(use0 || use1 || use2)) { discard; }
+    var a0 = vec4f(0.0); var a1 = vec4f(0.0); var a2 = vec4f(0.0);
+    if (use0) { a0 = impSample(in.fr.x, in.uv0, layer, lvl); }
+    if (use1) { a1 = impSample(in.fr.y, in.uv1, layer, lvl); }
+    if (use2) { a2 = impSample(in.fr.z, in.uv2, layer, lvl); }
     let cov = a0.a * in.w.x + a1.a * in.w.y + a2.a * in.w.z;
     if (cov * boost < 0.5) { discard; }
     let cw0 = in.w.x * a0.a; let cw1 = in.w.y * a1.a; let cw2 = in.w.z * a2.a;
     let inv = 1.0 / max(cw0 + cw1 + cw2, 1e-4);
     let b0 = cw0 * inv; let b1 = cw1 * inv; let b2 = cw2 * inv;
     col = a0.rgb * b0 + a1.rgb * b1 + a2.rgb * b2;
-    let n0 = impNormal(in.fr.x, in.uv0, layer, lvl);
-    let n1 = impNormal(in.fr.y, in.uv1, layer, lvl);
-    let n2 = impNormal(in.fr.z, in.uv2, layer, lvl);
-    Nl = normalize(octDecode(n0.xy * 2.0 - 1.0) * b0 + octDecode(n1.xy * 2.0 - 1.0) * b1 + octDecode(n2.xy * 2.0 - 1.0) * b2 + vec3f(0.0, 1e-4, 0.0));
-    depthZ = n0.z * b0 + n1.z * b1 + n2.z * b2;
-    ao = n0.w * b0 + n1.w * b1 + n2.w * b2;
+    var s0 = vec3f(0.0); var s1 = vec3f(0.0); var s2 = vec3f(0.0);
+    var z0 = 0.0; var z1 = 0.0; var z2 = 0.0;
+    var o0 = 0.0; var o1 = 0.0; var o2 = 0.0;
+    if (cw0 > 0.0) { let n0 = impNormal(in.fr.x, in.uv0, layer, lvl); s0 = octDecode(n0.xy * 2.0 - 1.0) * b0; z0 = n0.z * b0; o0 = n0.w * b0; }
+    if (cw1 > 0.0) { let n1 = impNormal(in.fr.y, in.uv1, layer, lvl); s1 = octDecode(n1.xy * 2.0 - 1.0) * b1; z1 = n1.z * b1; o1 = n1.w * b1; }
+    if (cw2 > 0.0) { let n2 = impNormal(in.fr.z, in.uv2, layer, lvl); s2 = octDecode(n2.xy * 2.0 - 1.0) * b2; z2 = n2.z * b2; o2 = n2.w * b2; }
+    Nl = normalize(s0 + s1 + s2 + vec3f(0.0, 1e-4, 0.0));
+    depthZ = z0 + z1 + z2;
+    ao = o0 + o1 + o2;
   } else {
     var fA = in.fr.x; var uA = in.uv0; var wA = in.w.x;
     var fB = in.fr.y; var uB = in.uv1; var wB = in.w.y;
@@ -553,19 +565,25 @@ fn impShade(in: IOut, offset: bool) -> GOutD {
     else if (in.w.z > wB) { fB = in.fr.z; uB = in.uv2; wB = in.w.z; }
     let ws = 1.0 / max(wA + wB, 1e-4);
     wA *= ws; wB *= ws;
-    let aA = impSample(fA, uA, layer, lvl);
-    let aB = impSample(fB, uB, layer, lvl);
+    let useA = wA > 0.0 && all(uA > vec2f(0.0)) && all(uA < vec2f(1.0));
+    let useB = wB > 0.0 && all(uB > vec2f(0.0)) && all(uB < vec2f(1.0));
+    if (!(useA || useB)) { discard; }
+    var aA = vec4f(0.0); var aB = vec4f(0.0);
+    if (useA) { aA = impSample(fA, uA, layer, lvl); }
+    if (useB) { aB = impSample(fB, uB, layer, lvl); }
     let cov = aA.a * wA + aB.a * wB;
     if (cov * boost < 0.5) { discard; }
     let cwA = wA * aA.a; let cwB = wB * aB.a;
     let inv = 1.0 / max(cwA + cwB, 1e-4);
     let bA = cwA * inv; let bB = cwB * inv;
     col = aA.rgb * bA + aB.rgb * bB;
-    let nA = impNormal(fA, uA, layer, lvl);
-    let nB = impNormal(fB, uB, layer, lvl);
-    Nl = normalize(octDecode(nA.xy * 2.0 - 1.0) * bA + octDecode(nB.xy * 2.0 - 1.0) * bB + vec3f(0.0, 1e-4, 0.0));
+    var sA = vec3f(0.0); var sB = vec3f(0.0);
+    var oA = 0.0; var oB = 0.0;
+    if (cwA > 0.0) { let nA = impNormal(fA, uA, layer, lvl); sA = octDecode(nA.xy * 2.0 - 1.0) * bA; oA = nA.w * bA; }
+    if (cwB > 0.0) { let nB = impNormal(fB, uB, layer, lvl); sB = octDecode(nB.xy * 2.0 - 1.0) * bB; oB = nB.w * bB; }
+    Nl = normalize(sA + sB + vec3f(0.0, 1e-4, 0.0));
     depthZ = 0.5;
-    ao = nA.w * bA + nB.w * bB;
+    ao = oA + oB;
   }
   var s = surfaceDefault();
   s.albedo = col * in.look.rgb;
@@ -600,6 +618,7 @@ fn impShade(in: IOut, offset: bool) -> GOutD {
   if (outsideLod(in.pos.xy, in.fade)) { discard; }
   let layer = i32(in.rot.w);
   // Fine cascades resolve branches. On coarser mips, dither fractional coverage to keep thin crown tips.
+  if (!(all(in.uv0 > vec2f(0.0)) && all(in.uv0 < vec2f(1.0)))) { discard; }
   let cover = impSample(in.fr.x, in.uv0, layer, in.rot.z).a * (1.15 + 0.125 * in.rot.z);
   if (cover < mix(0.5, clamp(ign(in.pos.yx, 3.0), 0.06, 0.94), sat(in.rot.z * 1.5))) { discard; }
   let z = impNormal(in.fr.x, in.uv0, layer, in.rot.z).z * 2.0 - 1.0;
@@ -717,7 +736,7 @@ fn lodCutoffs(T: TypeI, dist: f32, size: f32, hasImp: bool) -> u32 {
         if (fullV > 0.0) { emit(v, t, 0u, i, off); }
         if (fullV < cuts.y) { emit(v, t, 1u, i, off); }
       } else if (cuts.y > 0.0) { emit(v, t, 1u, i, off); }
-      if (m2) { emit(v, t, 2u, i, off); }
+      if (m2 && f32(v - 1u) >= cu.ext.y) { emit(v, t, 2u, i, off); }
     }
   }
 }`;

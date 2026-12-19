@@ -198,7 +198,9 @@ function buildCarBlas(bodies) {
     node += model.nodeCount;
     tri += model.triCount;
   }
-  return { data: storageBuffer('rt-car-blas', data), roots, triBase };
+  // Local model-space bounding box of each body hierarchy (the root node).
+  const bounds = models.map((model) => new Float32Array([model.nodes[0], model.nodes[1], model.nodes[2], model.nodes[4], model.nodes[5], model.nodes[6]]));
+  return { data: storageBuffer('rt-car-blas', data), roots, triBase, bounds };
 }
 
 // WGSL shared by the tracers that walk the world (ssr.js: reflections and Ultra's diffuse rays; ddgi.js: the probes):
@@ -223,14 +225,26 @@ fn groundHFast(xz: vec2f) -> f32 {
   let i = clamp(vec2i(nearUV(xz) * res), vec2i(0), vec2i(res) - 1);
   return textureLoad(heightNear, i, 0).r;
 }
+// Bilinear height at a near-map uv (same samples and arithmetic as groundH).
+fn groundHAtUV(uv: vec2f, res: vec2f, m: vec2i) -> f32 {
+  let f = uv * res - 0.5;
+  let i = vec2i(floor(f)); let w = f - floor(f);
+  let h00 = textureLoad(heightNear, clamp(i, vec2i(0), m), 0).r;
+  let h10 = textureLoad(heightNear, clamp(i + vec2i(1, 0), vec2i(0), m), 0).r;
+  let h01 = textureLoad(heightNear, clamp(i + vec2i(0, 1), vec2i(0), m), 0).r;
+  let h11 = textureLoad(heightNear, clamp(i + vec2i(1, 1), vec2i(0), m), 0).r;
+  return mix(mix(h00, h10, w.x), mix(h01, h11, w.x), w.y);
+}
 // Distance along the ray to the ground, or -1. Rays heading down close in on the surface like Newton steps; rays
 // heading up (off the road, toward a bank or a crest) march with growing steps and need the land to rise clearly
 // above them, so the few centimetres between the height map and the road mesh never read as a hit.
-fn traceGround(ro: vec3f, rd: vec3f, tMax: f32) -> f32 {
+fn traceGround(ro: vec3f, rd: vec3f, tMax: f32, top: f32) -> f32 {
   let down = rd.y < -0.02;
   let bias = select(0.3, 0.02, down);
   var t = 0.0; var pt = 0.0;
-  var pd = ro.y - groundHFast(ro.xz);
+  let res = vec2f(textureDimensions(heightNear));
+  let m = vec2i(res) - 1;
+  var pd = ro.y - textureLoad(heightNear, clamp(vec2i(nearUV(ro.xz) * res), vec2i(0), m), 0).r;
   if (pd < -0.3) { return -1.0; }
   if (rd.y > 0.90 && pd > 4.0) { return -1.0; }
   pd = max(pd, 0.01);
@@ -239,13 +253,16 @@ fn traceGround(ro: vec3f, rd: vec3f, tMax: f32) -> f32 {
     t += adv;
     if (t > tMax) { return -1.0; }
     let q = ro + rd * t;
+    if (rd.y >= 0.0 && q.y > top) { return -1.0; }
     let uv = nearUV(q.xz);
     if (any(uv < vec2f(0.0)) || any(uv > vec2f(1.0))) { return -1.0; }
-    let d = q.y - groundHFast(q.xz);
+    let d = q.y - textureLoad(heightNear, clamp(vec2i(uv * res), vec2i(0), m), 0).r;
     if (d < bias) {
-      let db = q.y - groundH(q.xz);
       let pq = ro + rd * pt;
-      let pdb = max(pq.y - groundH(pq.xz), bias);
+      let pdb = max(pq.y - groundHAtUV(nearUV(pq.xz), res, m), bias);
+      // pdb clamped to bias means the start was already inside the band: the mix is pt.
+      if (pdb <= bias) { return pt; }
+      let db = q.y - groundHAtUV(uv, res, m);
       return mix(pt, t, sat((pdb - bias) / max(pdb - db, 1e-4)));
     }
     pt = t; pd = d;
@@ -385,15 +402,20 @@ fn ${name}(ro: vec3f, rd: vec3f, tMax: f32, root: u32, triBase: u32) -> RtHit {
     ${any ? `if (sp == 0) { break; }
     sp--;
     node = stack[sp];` : `var found = false;
-    while (sp > 0) {
-      sp--;
-      let entry = stack[sp];
-      node = entry & 0xffffffu;
-      let e = entry & 0xff000000u;
+    if (hit.t == tMax) {
+      if (sp > 0) { sp--; node = stack[sp] & 0xffffffu; found = true; }
+    } else {
       let closest = (bitcast<u32>(hit.t) << 1u) & 0xff000000u;
-      if (hit.t == tMax || e < closest ||
-          (e == closest && rtBox(ro, inv, ${buf}[node * 2u].xyz, ${buf}[node * 2u + 1u].xyz, hit.t) < hit.t)) {
-        found = true; break;
+      while (sp > 0) {
+        sp--;
+        let entry = stack[sp];
+        let e = entry & 0xff000000u;
+        if (e <= closest) {
+          let candidate = entry & 0xffffffu;
+          if (e < closest || rtBox(ro, inv, ${buf}[candidate * 2u].xyz, ${buf}[candidate * 2u + 1u].xyz, hit.t) < hit.t) {
+            node = candidate; found = true; break;
+          }
+        }
       }
     }
     if (!found) { break; }`}

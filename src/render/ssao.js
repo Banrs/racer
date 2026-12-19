@@ -18,7 +18,8 @@ ${WGSL_VIEW}
   if (id.x >= od.x || id.y >= od.y) { return; }
   let full = vec2i(view.size.xy) - 1;
   let d = textureLoad(gDepth, min(vec2i(id.xy) * 2, full), 0);
-  let z = select(6.0e4, view.camRight.w / d, d > 0.0);
+  var z = 6.0e4;
+  if (d > 0.0) { z = view.camRight.w / d; }
   textureStore(dst, vec2i(id.xy), vec4f(z, 0.0, 0.0, 0.0));
 }`;
 
@@ -50,9 +51,25 @@ ${WGSL_COMMON}
 @group(0) @binding(3) var<uniform> aoU: vec4f;        // x = slices, y = steps, z = radius scale, w = max z-mip
 @group(0) @binding(4) var blueNoiseTex: texture_2d<f32>;
 ${WGSL_BLUE_NOISE}
-fn viewPosZ(uv: vec2f, z: f32) -> vec3f {
-  let ndc = uvToNdc(uv) - view.jitter.xy;
-  return vec3f(ndc.x * view.misc.x * z, ndc.y * view.misc.y * z, -z);
+// One horizon tap. Returns -1 when the tap is outside the target, sky or beyond the occlusion reach: the max in the
+// caller starts at -1, so those taps leave it unchanged (the same as skipping).
+fn aoTap(spf: vec2f, mip: i32, mScale: f32, invMScale: f32, mdim: vec2i,
+         center: vec4f, z0: f32, Pxy: vec2f, r3sq: f32, invR3: f32, V: vec3f) -> f32 {
+  let full = view.size.xy;
+  if (spf.x < 0.0 || spf.y < 0.0 || spf.x >= full.x || spf.y >= full.y) { return -1.0; }
+  let mp = clamp(vec2i(spf * invMScale), vec2i(0), mdim - 1);
+  let zs = textureLoad(zPyr, mp, mip).r;
+  if (zs >= 5.5e4) { return -1.0; }
+  let dz = z0 - zs;
+  let dz2 = dz * dz;
+  if (dz2 >= r3sq) { return -1.0; }
+  let dx = ((f32(mp.x) + 0.5) * mScale - center.x) * center.z * zs - Pxy.x;
+  let dy = (center.y - (f32(mp.y) + 0.5) * mScale) * center.w * zs - Pxy.y;
+  let dl2 = dx * dx + dy * dy + dz2;
+  if (dl2 >= r3sq) { return -1.0; }
+  let c = (dx * V.x + dy * V.y + dz * V.z) * inverseSqrt(max(dl2, 1e-8));
+  let fall = sat(1.0 - dl2 * invR3);
+  return mix(-1.0, c, fall);
 }
 @fragment fn fs_main(in: FsOut) -> @location(0) vec4f {
   let full = view.size.xy;
@@ -61,17 +78,25 @@ fn viewPosZ(uv: vec2f, z: f32) -> vec3f {
   if (z0 >= 5.5e4) { return vec4f(1.0, 6.0e4, 0.0, 0.0); }
   let maxP = vec2i(full) - vec2i(1);
   let pix = min(q * 2, maxP);
-  let P = viewPosZ((vec2f(pix) + 0.5) / full, z0);
+  // Camera-local positions in pixel space: ndc.x = (x - cx) * kx, ndc.y = (cy - y) * ky.
+  let center = vec4f(0.5 * full.x * (1.0 + view.jitter.x), 0.5 * full.y * (1.0 - view.jitter.y),
+                     2.0 * view.misc.x / full.x, 2.0 * view.misc.y / full.y);
+  let pixf = vec2f(pix);
+  let Pxy = vec2f((pixf.x + 0.5 - center.x) * center.z * z0, (center.y - (pixf.y + 0.5)) * center.w * z0);
   let Nw = octDecode(textureLoad(gNormal, pix, 0).xy);
   let N = vec3f(dot(Nw, view.camRight.xyz), dot(Nw, view.camUp.xyz), -dot(Nw, view.camFwd.xyz));
-  let V = normalize(-P);
-  let dist = -P.z;
+  let invPlen = inverseSqrt(max(Pxy.x * Pxy.x + Pxy.y * Pxy.y + z0 * z0, 1e-30));
+  let V = vec3f(-Pxy.x * invPlen, -Pxy.y * invPlen, z0 * invPlen);
+  let dist = z0;
   let radius = clamp(1.1 + dist * 0.014, 1.1, 7.0) * aoU.z;
   let rpx = min(radius * full.y * 0.5 / (view.misc.y * dist), 170.0);
   if (rpx < 3.0) { return vec4f(1.0, dist, octEncode(Nw)); }
   let nn = blueNoise2(q, view.camUp.w);
   let n1 = nn.x; let n2 = nn.y;
   let maxMip = i32(aoU.w);
+  let r3sq = radius * radius * 3.2;
+  let invR3 = 1.0 / r3sq;
+  let baseDim = vec2i(max(1, i32(view.size.x) >> 1), max(1, i32(view.size.y) >> 1));
   var vis = 0.0;
   var bent = vec3f(0.0);
   let SLICES = i32(aoU.x); let STEPS = i32(aoU.y);
@@ -83,35 +108,31 @@ fn viewPosZ(uv: vec2f, z: f32) -> vec3f {
     let axis = normalize(cross(dirV, V));
     let projN = N - axis * dot(N, axis);
     let projLen = length(projN);
-    let cosN = clamp(dot(projN / max(projLen, 1e-4), V), -1.0, 1.0);
+    let cosN = clamp(dot(projN, V) / max(projLen, 1e-4), -1.0, 1.0);
     let n = sign(dot(ortho, projN)) * acos(cosN);
-    var hc = vec2f(-1.0);
+    var hc0 = -1.0; var hc1 = -1.0;
     for (var k = 0; k < STEPS; k++) {
       let t = (f32(k) + n2) / f32(STEPS);
       let stepPx = t * t * rpx + 1.5;
-      let mip = clamp(i32(log2(max(stepPx * 0.25, 1.0))), 0, maxMip);
-      let mdim = vec2i(textureDimensions(zPyr, mip));
-      let mScale = exp2(f32(mip + 1));
+      // mip = clamp(floor(log2(stepPx * 0.25)), 0, maxMip): exact for the threshold powers of two.
+      var mip = 0;
+      if (stepPx >= 8.0) { mip = 1; }
+      if (stepPx >= 16.0) { mip = 2; }
+      if (stepPx >= 32.0) { mip = 3; }
+      mip = min(mip, maxMip);
+      let mScale = bitcast<f32>((u32(mip) + 128u) << 23u);
+      let invMScale = bitcast<f32>((126u - u32(mip)) << 23u);
+      let sh = u32(mip);
+      let mdim = max(vec2i(baseDim.x >> sh, baseDim.y >> sh), vec2i(1));
       let off = dir * stepPx;
-      for (var side = 0; side < 2; side++) {
-        let spf = vec2f(pix) + off * (f32(side) * 2.0 - 1.0);
-        if (spf.x < 0.0 || spf.y < 0.0 || spf.x >= full.x || spf.y >= full.y) { continue; }
-        let mp = clamp(vec2i(spf / mScale), vec2i(0), mdim - 1);
-        let zs = textureLoad(zPyr, mp, mip).r;
-        if (zs >= 5.5e4) { continue; }
-        let uvS = ((vec2f(mp) + 0.5) * mScale) / full;
-        let dv = viewPosZ(uvS, zs) - P;
-        let dl = length(dv);
-        let c = dot(dv / max(dl, 1e-4), V);
-        let fall = sat(1.0 - (dl * dl) / (radius * radius * 3.2));
-        hc[side] = max(hc[side], mix(-1.0, c, fall));
-      }
+      hc0 = max(hc0, aoTap(pixf - off, mip, mScale, invMScale, mdim, center, z0, Pxy, r3sq, invR3, V));
+      hc1 = max(hc1, aoTap(pixf + off, mip, mScale, invMScale, mdim, center, z0, Pxy, r3sq, invR3, V));
     }
-    let h0 = n + max(-acos(clamp(hc.x, -1.0, 1.0)) - n, -0.5 * PI);
-    let h1 = n + min(acos(clamp(hc.y, -1.0, 1.0)) - n, 0.5 * PI);
+    let h0 = n + max(-acos(clamp(hc0, -1.0, 1.0)) - n, -0.5 * PI);
+    let h1 = n + min(acos(clamp(hc1, -1.0, 1.0)) - n, 0.5 * PI);
     let sn = sin(n);
     vis += projLen * ((cosN + 2.0 * h0 * sn - cos(2.0 * h0 - n)) + (cosN + 2.0 * h1 * sn - cos(2.0 * h1 - n))) * 0.25;
-    let ob = ortho / max(length(ortho), 1e-5);
+    let ob = ortho * inverseSqrt(max(dot(ortho, ortho), 1e-10));
     let ba = (h0 + h1) * 0.5;
     bent += (V * cos(ba) + ob * sin(ba)) * projLen;
   }
@@ -121,6 +142,8 @@ fn viewPosZ(uv: vec2f, z: f32) -> vec3f {
 }`;
 
 // Denoiser: depth- and normal-aware 3x3 blur of this frame, then depth-aware bilinear temporal blend.
+// The 3x3 window is staged per 8x8 workgroup through a 10x10 shared tile (cur, decoded normal and bent normal), so
+// each neighbour is fetched/decoded once instead of nine times per pixel.
 const DENOISE_CS = /* wgsl */`
 ${WGSL_VIEW}
 ${WGSL_COMMON}
@@ -132,31 +155,56 @@ ${WGSL_COMMON}
 @group(0) @binding(5) var<uniform> aoU: vec4f;         // w = temporal blend (1 = none)
 @group(0) @binding(6) var gNormal: texture_2d<f32>;
 ${WGSL_TEMPORAL}
-@compute @workgroup_size(8, 8) fn denoise(@builtin(global_invocation_id) id: vec3u) {
+var<workgroup> aoR: array<f32, 100>;
+var<workgroup> aoZ: array<f32, 100>;
+var<workgroup> aoN: array<vec3f, 100>;
+var<workgroup> aoB: array<vec3f, 100>;
+@compute @workgroup_size(8, 8) fn denoise(@builtin(global_invocation_id) id: vec3u, @builtin(local_invocation_id) lid: vec3u) {
   let od = vec2i(textureDimensions(outTex));
   let q = vec2i(id.xy);
-  if (q.x >= od.x || q.y >= od.y) { return; }
-  let c0 = textureLoad(cur, q, 0);
-  let z = c0.g;
-  if (z >= 5.5e4) { textureStore(outTex, q, vec4f(1.0, 6.0e4, 0.0, 0.0)); return; }
   let full = vec2i(view.size.xy) - 1;
-  let pix = min(q * 2, full);
-  let n0 = octDecode(textureLoad(gNormal, pix, 0).xy);
+  let lim = od - vec2i(1);
+  let org = q - vec2i(lid.xy) - vec2i(1);
+  let li = lid.x + lid.y * 8u;
+  for (var k = li; k < 100u; k += 64u) {
+    let g = clamp(org + vec2i(i32(k % 10u), i32(k / 10u)), vec2i(0), lim);
+    let c = textureLoad(cur, g, 0);
+    aoR[k] = c.r; aoZ[k] = c.g;
+    if (c.g < 5.5e4) {
+      aoN[k] = octDecode(textureLoad(gNormal, min(g * 2, full), 0).xy);
+      aoB[k] = octDecode(c.ba);
+    } else {
+      aoN[k] = vec3f(0.0); aoB[k] = vec3f(0.0);
+    }
+  }
+  workgroupBarrier();
+  if (q.x >= od.x || q.y >= od.y) { return; }
+  let ci = (i32(lid.y) + 1) * 10 + (i32(lid.x) + 1);
+  let z = aoZ[ci];
+  if (z >= 5.5e4) { textureStore(outTex, q, vec4f(1.0, 6.0e4, 0.0, 0.0)); return; }
+  let n0 = aoN[ci];
+  let zs = max(z, 1e-3);
   var sum = 0.0; var wsum = 0.0; var bsum = vec3f(0.0);
   var mn = 1.0; var mx = 0.0;
   for (var y = -1; y <= 1; y++) { for (var x = -1; x <= 1; x++) {
-    let k = clamp(q + vec2i(x, y), vec2i(0), od - 1);
-    let t = textureLoad(cur, k, 0);
-    if (t.g >= 5.5e4) { continue; }
-    let nk = octDecode(textureLoad(gNormal, min(k * 2, full), 0).xy);
-    let wn = pow(sat(dot(nk, n0)), 8.0);
-    let w = select(0.6, 1.0, x == 0 && y == 0) * wn / (0.02 + abs(t.g - z) / max(z, 1e-3) * 40.0);
-    sum += t.r * w; wsum += w; bsum += octDecode(t.ba) * w;
-    if (abs(t.g - z) < z * 0.05 && dot(nk, n0) > 0.8) { mn = min(mn, t.r); mx = max(mx, t.r); }
+    let k = ci + x + y * 10;
+    let zk = aoZ[k];
+    if (zk >= 5.5e4) { continue; }
+    let nk = aoN[k];
+    let rk = aoR[k];
+    let nd = dot(nk, n0);
+    let d = sat(nd);
+    let d2 = d * d; let d4 = d2 * d2;
+    let wn = d4 * d4;
+    let az = abs(zk - z);
+    let w = select(0.6, 1.0, x == 0 && y == 0) * wn / (0.02 + az / zs * 40.0);
+    sum += rk * w; wsum += w; bsum += aoB[k] * w;
+    if (az < z * 0.05 && nd > 0.8) { mn = min(mn, rk); mx = max(mx, rk); }
   } }
-  var v = select(c0.r, sum / max(wsum, 1e-6), wsum > 1e-6);
-  var b = select(octDecode(c0.ba), normalize(bsum + vec3f(0.0, 1e-4, 0.0)), wsum > 1e-6);
+  var v = select(aoR[ci], sum / max(wsum, 1e-6), wsum > 1e-6);
+  var b = select(aoB[ci], normalize(bsum + vec3f(0.0, 1e-4, 0.0)), wsum > 1e-6);
   if (aoU.w < 0.999) {
+    let pix = min(q * 2, full);
     let vel = textureLoad(velTex, pix, 0).xy;
     let puv = (vec2f(pix) + 0.5) * view.size.zw - vel;
     if (all(puv > vec2f(0.0)) && all(puv < vec2f(1.0))) {

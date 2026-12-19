@@ -328,6 +328,12 @@ fn asphalt(uv: vec2f, gx: vec2f, gy: vec2f) -> Lay {
                + textureSampleLevel(matNormal, sampAniso, uv + delta, ${MAT.ASPHALT}, lod));
   return Lay(a.rgb, a.a, b.xy * 2.0 - 1.0, b.b, b.a);
 }
+fn asphalt2(p: vec2f, gx: vec2f, gy: vec2f) -> Lay {
+  let rq = mat2x2f(0.8, 0.6, -0.6, 0.8);
+  var a2 = asphalt(rq * p / 1.13 + vec2f(0.37, 0.61), rq * gx / 1.13, rq * gy / 1.13);
+  a2.n = transpose(rq) * a2.n;
+  return a2;
+}
 // Water left by the rain (view.misc.w: 0 dry .. 1 soaked). It gathers in the shallow hollows of the surface, which
 // run along the direction of travel, so the same spot goes through three stages as the level rises: x = damp (the
 // surface is dark with water), y = a film that glosses the texture over, z = a standing puddle.
@@ -428,7 +434,7 @@ fn rutH(t: vec4f) -> f32 {
   let surveyed = in.kind >= ${KIND.SURVEY}u;
   let faceUp = select(vec3f(0.0, 1.0, 0.0), faceN * select(-1.0, 1.0, faceN.y >= 0.0), dot(faceN, faceN) > 1e-12);
   let N0 = normalize(select(in.normal, faceUp, surveyed));
-  let t0 = tdata(s, 0.0); let t1 = tdata(s, 1.0); let t2 = tdata(s, 2.0);
+  let t0 = tdata(s, 0.0);
   let hw = t0.x + select(-t0.w,t0.w,d>=0.0);
   let e = abs(d) - hw;
   let left = d >= 0.0;
@@ -442,14 +448,20 @@ fn rutH(t: vec4f) -> f32 {
 
   if (kind == ${KIND.TRACK}u) {
     // ---------------- racing surface ----------------
+    let t2 = tdata(s, 2.0);
     // two rotated copies at nearly the same scale, chosen by a patch mask: the repeat is hidden without the stone
-    // ever being magnified into gravel
-    let a1 = asphalt(p.xz / 0.9, gx / 0.9, gy / 0.9);
-    let rq = mat2x2f(0.8, 0.6, -0.6, 0.8);
-    var a2 = asphalt(rq * p.xz / 1.13 + vec2f(0.37, 0.61), rq * gx / 1.13, rq * gy / 1.13);
-    a2.n = transpose(rq) * a2.n;
+    // ever being magnified into gravel. Outside the transition one copy has weight exactly 0 (layMix's blend is
+    // exact at 0 and 1), so its four texture fetches and filter math are skipped.
+    let patchMask = smoothstep(0.44, 0.56, nz2(p.xz / 5.3 + vec2f(0.21, 0.4), gx / 5.3, gy / 5.3).r);
+    var L: Lay;
+    if (patchMask <= 0.0) {
+      L = asphalt(p.xz / 0.9, gx / 0.9, gy / 0.9);
+    } else if (patchMask >= 1.0) {
+      L = asphalt2(p.xz, gx, gy);
+    } else {
+      L = layMix(asphalt(p.xz / 0.9, gx / 0.9, gy / 0.9), asphalt2(p.xz, gx, gy), patchMask);
+    }
     let fine = nz2(p.xz / 2.7, gx / 2.7, gy / 2.7);
-    var L = layMix(a1, a2, smoothstep(0.44, 0.56, nz2(p.xz / 5.3 + vec2f(0.21, 0.4), gx / 5.3, gy / 5.3).r));
     // one surface, resurfaced this season: no lane joints, saw cuts, cracks or patched sections, no stains. What a
     // new surface does show: the passes of the paver (bands about 4.5 m wide along the track, each a shade apart,
     // meeting without a seam), and a faint large-scale variation in tone.
@@ -478,8 +490,11 @@ fn rutH(t: vec4f) -> f32 {
     alb = mix(alb, vec3f(0.03, 0.03, 0.032), rub * 0.56); rough = mix(rough, 0.5, rub * 0.4); flatten = max(flatten, rub * 0.3);
     polish = mix(polish, 0.4, rub);
     // braking and wheelspin streaks: pairs of thin dark lines
-    let sk = nz2(vec2f(s / 170.0, d * 0.9), vec2f(dux.x / 170.0, dux.y * 0.9), vec2f(duy.x / 170.0, duy.y * 0.9));
-    let skid = t2.z * smoothstep(0.62, 0.74, sk.g) * smoothstep(0.35, 0.6, sk.r) * skirt;
+    var skid = 0.0;
+    if (t2.z > 0.0) {
+      let sk = nz2(vec2f(s / 170.0, d * 0.9), vec2f(dux.x / 170.0, dux.y * 0.9), vec2f(duy.x / 170.0, duy.y * 0.9));
+      skid = t2.z * smoothstep(0.62, 0.74, sk.g) * smoothstep(0.35, 0.6, sk.r) * skirt;
+    }
     alb = mix(alb, vec3f(0.022), skid * 0.6); rough = mix(rough, 0.5, skid * 0.5);
     // dust and marbles toward the edges
     let dust = smoothstep(-1.1, -0.1, e) * (0.3 + 0.7 * fine.r) * (1.0 - rub);
@@ -655,6 +670,7 @@ fn rutH(t: vec4f) -> f32 {
     nDetail = c.n * 0.4 * (1.0 - wk.y * 0.6) - tS * (mix(0.07, -0.35, drop) * ribs);
   } else {
     // ---------------- verge: grass, gravel bed, painted run-off, shelf behind the barrier ----------------
+    let t1 = tdata(s, 1.0); let t2 = tdata(s, 2.0);
     let wall = select(t1.y, t1.x, left);
     let gravelK = select(t1.w, t1.z, left);
     let runoffK = select(t2.y, t2.x, left);
@@ -684,35 +700,52 @@ fn rutH(t: vec4f) -> f32 {
     L.c *= 1.0 + 0.16 * mow * (1.0 - smoothstep(16.0, 28.0, e)) * (1.0 - sat(mowW * 2.0 - 0.2));
     // the turf is cut to the edge of the asphalt: only a narrow seam of soil shows under the overhanging blades
     // (plain soil: the stones of open ground, repeating along the whole lap, do not belong on a kept verge)
-    var dirt = lay(${MAT.DIRT}, p.xz / 3.1, gx / 3.1, gy / 3.1);
-    dirt.c = mix(dirt.c, vec3f(0.1, 0.082, 0.058), 0.8); dirt.h = mix(dirt.h, 0.4, 0.8);
-    L = hblend(L, dirt, smoothstep(0.2, 0.03, e + (fine.r - 0.5) * 0.14) * 0.75);
+    let dirtW = smoothstep(0.2, 0.03, e + (fine.r - 0.5) * 0.14) * 0.75;
+    if (dirtW > 0.0) {
+      var dirt = lay(${MAT.DIRT}, p.xz / 3.1, gx / 3.1, gy / 3.1);
+      dirt.c = mix(dirt.c, vec3f(0.1, 0.082, 0.058), 0.8); dirt.h = mix(dirt.h, 0.4, 0.8);
+      L = hblend(L, dirt, dirtW);
+    }
     // gravel bed. A bed is built, not grown: the turf is cut to a line, a flush concrete edging holds the stones in,
     // and the stones lie a little below it. So its boundary is that line and what stands on it, never a mix of the
     // two grounds (and a bed begins and ends along the track at a line too, not by fading over a station).
     // gEdge: metres inside the bed's outline, negative outside (factor 7 compensates for 2-pass r=3 boxSmooth slope 1/7).
     let gEdge = ${mapped ? 'select(-4.0, edgeDistance.x, e >= 0.0 && e < run)' : `min(min(e - ${GRAVEL_INSET.toFixed(2)}, run - ${GRAVEL_OUTSET.toFixed(2)} - e), (gravelK - 0.5) * 7.0 * ru.length / ${n}.0)`};
     let gw = max(px, 0.015);
-    var grav = lay(${MAT.GRAVEL}, p.xz / 1.7, gx / 1.7, gy / 1.7);
     let gIn = sat(gEdge / gw + 0.5);
-    // (the stones lap a few centimetres onto the edging, stone by stone)
-    let gMask = sat((gEdge - ${GRAVEL_EDGING.toFixed(2)} + (grav.h - 0.5) * 0.05) / gw + 0.5);
-    let edging = gIn * (1.0 - gMask);
-    // The bed is level and plain: no pattern is drawn into it (a regular one flickers in the corner of the eye at
-    // speed). What shapes it is what has driven over it: each wheel's rut and the stones heaped beside it, from the
-    // track map, as the slope of that surface in the normal and the darker, packed stones of the rut's floor.
-    let rutH0 = rutH(wheelTracks(p.xz));
-    let rutN = clamp(vec2f(rutH(wheelTracks(p.xz + vec2f(0.1, 0.0))) - rutH0, rutH(wheelTracks(p.xz + vec2f(0.0, 0.1))) - rutH0) * 10.0, vec2f(-1.2), vec2f(1.2)) * gMask;
+    let wt0 = wheelTracks(p.xz);
+    let rutH0 = rutH(wt0);
     let rutSunk = sat(-rutH0 / 0.05);
-    grav.c *= vec3f(1.12, 1.08, 1.0) * (0.85 + 0.3 * mac.m9.r) * (1.0 - 0.24 * rutSunk + 0.05 * sat(rutH0 / 0.03));
+    // The gravel layer and its edging only influence the strip around the bed: outside gIn == 0 both weights are 0.
+    var grav = Lay(vec3f(0.0), 0.0, vec2f(0.0), 0.0, 0.0);
+    var gMask = 0.0;
+    var edging = 0.0;
+    if (gIn > 0.0) {
+      grav = lay(${MAT.GRAVEL}, p.xz / 1.7, gx / 1.7, gy / 1.7);
+      // (the stones lap a few centimetres onto the edging, stone by stone)
+      gMask = sat((gEdge - ${GRAVEL_EDGING.toFixed(2)} + (grav.h - 0.5) * 0.05) / gw + 0.5);
+      edging = gIn * (1.0 - gMask);
+      // The bed is level and plain: no pattern is drawn into it (a regular one flickers in the corner of the eye at
+      // speed). What shapes it is what has driven over it: each wheel's rut and the stones heaped beside it, from the
+      // track map, as the slope of that surface in the normal and the darker, packed stones of the rut's floor.
+      grav.c *= vec3f(1.12, 1.08, 1.0) * (0.85 + 0.3 * mac.m9.r) * (1.0 - 0.24 * rutSunk + 0.05 * sat(rutH0 / 0.03));
+    }
+    var rutN = vec2f(0.0);
+    if (gMask > 0.0) {
+      rutN = clamp(vec2f(rutH(wheelTracks(p.xz + vec2f(0.1, 0.0))) - rutH0, rutH(wheelTracks(p.xz + vec2f(0.0, 0.1))) - rutH0) * 10.0, vec2f(-1.2), vec2f(1.2)) * gMask;
+    }
     // the turf stands a little proud of the edging and shades its rim; the stones sit below it
     L.c *= 1.0 - 0.45 * sat(1.0 + gEdge / 0.05) * (1.0 - gIn);
-    var edg = lay(${MAT.CONCRETE}, p.xz / 1.3, gx / 1.3, gy / 1.3);
-    edg.c = mix(edg.c, vec3f(0.5, 0.5, 0.48), 0.6) * (0.92 + 0.12 * fine.r);
-    edg.c = mix(edg.c, grav.c, step(0.9, fine.b) * 0.7);                      // a stone or two kicked onto it
-    L = layMix(L, edg, edging);
-    grav.c *= 1.0 - 0.3 * sat(1.0 - (gEdge - ${GRAVEL_EDGING.toFixed(2)}) / 0.05);
-    L = layMix(L, grav, gMask);
+    if (edging > 0.0) {
+      var edg = lay(${MAT.CONCRETE}, p.xz / 1.3, gx / 1.3, gy / 1.3);
+      edg.c = mix(edg.c, vec3f(0.5, 0.5, 0.48), 0.6) * (0.92 + 0.12 * fine.r);
+      edg.c = mix(edg.c, grav.c, step(0.9, fine.b) * 0.7);                      // a stone or two kicked onto it
+      L = layMix(L, edg, edging);
+    }
+    if (gMask > 0.0) {
+      grav.c *= 1.0 - 0.3 * sat(1.0 - (gEdge - ${GRAVEL_EDGING.toFixed(2)}) / 0.05);
+      L = layMix(L, grav, gMask);
+    }
     // painted asphalt run-off
     let rMask = ${mapped ? 'masks.y' : `sat((runoffK - 0.5) * 7.0 * ru.length / ${n}.0 / max(wS, 0.02) + 0.5)`} * step(0.0, e) * (1.0 - step(run, e));
     if (rMask > 0.001) {
@@ -774,7 +807,7 @@ fn rutH(t: vec4f) -> f32 {
     let wv = waterOn(in.uv, dux, duy, 0.08, L.h) * vec3f(max(rMask, gMask * 0.8), rMask, rMask);
     // (grass the wheels have pressed flat lies paler and shinier than the turf standing beside it; where a wheel
     // slid, the turf is torn down to the soil)
-    let turf = wheelTracks(p.xz) * (1.0 - gIn) * (1.0 - rMask);
+    let turf = wt0 * (1.0 - gIn) * (1.0 - rMask);
     let torn = sat(turf.a * (0.7 + 0.6 * fine.g));
     L.c = mix(L.c * mix(vec3f(1.0), vec3f(1.22, 1.2, 0.86), turf.g * 0.8), vec3f(0.085, 0.066, 0.044), torn * 0.85);
     L.r = mix(L.r * (1.0 - 0.22 * turf.g), 0.85, torn);

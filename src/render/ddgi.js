@@ -71,41 +71,56 @@ fn ddCascadeBiased(c: i32, p: vec3f, n: vec3f, v: vec3f, biasM: f32) -> vec4f {
   let s = cs.z;
   // the shading point moved off the surface, mostly toward the viewer: the self-shadowing bias of Majercik et al. 2019
   let q = p + (n * 0.2 + v * 0.8) * biasM;
-  let g = q.xz / s;
-  let i0 = vec2i(floor(g)); let f = g - floor(g);
+  let invS = 1.0 / s;
+  let g = q.xz * invS;
+  let gl = floor(g);
+  let i0 = vec2i(gl); let f = g - gl;
   let lo = vec2i(cs.xy);
   let e = min(g - vec2f(lo), vec2f(lo + vec2i(${N - 1})) - g);
   let edge = sat((min(e.x, e.y) - 0.5) * 0.5);
   if (edge <= 0.0) { return vec4f(0.0); }
   let irrDims = vec2f(textureDimensions(ddIrr)); let depDims = vec2f(textureDimensions(ddDep));
+  let invIrrDims = 1.0 / irrDims; let invDepDims = 1.0 / depDims;
+  // The irradiance lookup direction n is the same for all eight probes of this cascade: encode it once.
+  let on = octEncode(normalize(n)) * 0.5 + 0.5;
+  let irrOff = 1.0 + on * ${IRR - 2}.0;
+  let depBase = ${1 + (DEP - 2) / 2}.0;
+  let depScale = ${(DEP - 2) * 0.5}.0;
   var sum = vec3f(0.0); var wsum = 0.0; var cover = 0.0; var top = 1.0;
   for (var k = 0; k < 4; k++) {
     let o = vec2i(k & 1, k >> 1);
     let col = i0 + o;
-    let slot = ((col % vec2i(${N})) + vec2i(${N})) % vec2i(${N});
-    let m = ddMeta[ddIndex(c, slot.x, 0, slot.y) * 2];
-    if (m.w < 0.5 || m.x != f32(col.x) || m.y != f32(col.y)) { continue; }      // a column not traced yet
+    let slot = col & vec2i(${N - 1});
+    let colBase = ((c * ${N} + slot.y) * ${NY}) * ${N} + slot.x;
+    let m = ddMeta[colBase * 2];
+    let colF = vec2f(col);
+    if (m.w < 0.5 || m.x != colF.x || m.y != colF.y) { continue; }      // a column not traced yet
     let wxz = max(mix(1.0 - f.x, f.x, f32(o.x)), 0.001) * max(mix(1.0 - f.y, f.y, f32(o.y)), 0.001);
-    let ky = (q.y - m.z) / s;
+    let ky = (q.y - m.z) * invS;
     top = min(top, sat(f32(${NY}) - ky));
     let k0 = clamp(i32(floor(ky)), 0, ${NY - 2});
     let fy = clamp(ky - f32(k0), 0.0, 1.0);
+    let tileIrr = vec2f(f32(slot.x * ${IRR}), f32(slot.y * ${IRR})) + irrOff;
+    let tileDep = vec2f(f32(slot.x * ${DEP}), f32(slot.y * ${DEP})) + depBase;
     for (var j = 0; j < 2; j++) {
       let lvl = k0 + j;
       let tri = wxz * max(mix(1.0 - fy, fy, f32(j)), 0.001);
-      let tile = vec2i(lvl * ${N} + slot.x, slot.y);
       // (the weights above stay on the grid; where the probe stands, relocated, sets its direction and visibility)
-      let pMeta = ddMeta[ddIndex(c, slot.x, lvl, slot.y) * 2 + 1];
-      let pp = vec3f(f32(col.x) * s, m.z + f32(lvl) * s, f32(col.y) * s) + pMeta.xyz;
-      let irr = textureSampleLevel(ddIrr, lin, ddUV(tile, n, ${IRR}.0, irrDims), c, 0.0).rgb / max(pMeta.w, 1e-12);
+      let pMeta = ddMeta[(colBase + lvl * ${N}) * 2 + 1];
+      let pp = vec3f(colF.x * s, m.z + f32(lvl) * s, colF.y * s) + pMeta.xyz;
+      let irr = textureSampleLevel(ddIrr, lin, (tileIrr + vec2f(f32(lvl * ${N * IRR}), 0.0)) * invIrrDims, c, 0.0).rgb / max(pMeta.w, 1e-12);
       // smooth backface test: a probe behind the surface counts little
-      let toP = normalize(pp - p);
-      var w = sq((dot(toP, n) + 1.0) * 0.5) + 0.2;
+      let tp = pp - p;
+      let tn = dot(tp, n) * inverseSqrt(max(dot(tp, tp), 1e-20));
+      var w = sq((tn + 1.0) * 0.5) + 0.2;
       // visibility: Chebyshev's bound on the chance that the probe sees the (biased) point, from the mean and mean
       // square of the distances its rays travelled in that direction (variance shadow maps, Donnelly & Lauritzen 2006)
       let dv = q - pp;
-      let dist = length(dv);
-      let mom = textureSampleLevel(ddDep, lin, ddUV(tile, dv, ${DEP}.0, depDims), c, 0.0).rg;
+      let dl2 = dot(dv, dv);
+      let invDl = inverseSqrt(max(dl2, 1e-30));
+      let dist = dl2 * invDl;
+      let depUV = (tileDep + vec2f(f32(lvl * ${N * DEP}), 0.0) + octEncode(dv * invDl) * depScale) * invDepDims;
+      let mom = textureSampleLevel(ddDep, lin, depUV, c, 0.0).rg;
       if (dist > mom.x) {
         let vr = abs(mom.x * mom.x - mom.y);
         let dd = dist - mom.x;
@@ -146,24 +161,27 @@ ${WGSL_DDGI_ADDR}
 fn ddgiBounceAt(p: vec3f, n: vec3f) -> vec4f {
   let nc = i32(ddU.grid.z);
   let irrDims = vec2f(textureDimensions(ddIrr));
+  let invIrrDims = 1.0 / irrDims;
+  let irrOff = 1.0 + (octEncode(normalize(n)) * 0.5 + 0.5) * ${IRR - 2}.0;
   for (var c = 0; c < nc; c++) {
     let cs = ddU.cas[c];
     let s = cs.z;
+    let invS = 1.0 / s;
     let q = p + n * (0.25 * s);
-    let g = q.xz / s;
+    let g = q.xz * invS;
     let lo = vec2f(cs.xy);
     let e = min(g - lo, lo + vec2f(${N - 1}.0) - g);
     if (min(e.x, e.y) < 0.5) { continue; }
     let col = vec2i(round(g));
-    let slot = ((col % vec2i(${N})) + vec2i(${N})) % vec2i(${N});
+    let slot = col & vec2i(${N - 1});
     let m = ddMeta[ddIndex(c, slot.x, 0, slot.y) * 2];
     if (m.w < 0.5 || m.x != f32(col.x) || m.y != f32(col.y)) { continue; }
-    let ky = (q.y - m.z) / s;
+    let ky = (q.y - m.z) * invS;
     if (ky >= f32(${NY})) { continue; }
     let lvl = clamp(i32(round(ky)), 0, ${NY - 1});
     let tile = vec2i(lvl * ${N} + slot.x, slot.y);
     let pPre = max(ddMeta[ddIndex(c, slot.x, lvl, slot.y) * 2 + 1].w, 1e-12);
-    let irr = textureSampleLevel(ddIrr, lin, ddUV(tile, n, ${IRR}.0, irrDims), c, 0.0).rgb / pPre;
+    let irr = textureSampleLevel(ddIrr, lin, (vec2f(tile) * ${IRR}.0 + irrOff) * invIrrDims, c, 0.0).rgb / pPre;
     return vec4f(irr, 1.0);
   }
   return vec4f(0.0);
@@ -230,29 +248,58 @@ fn sunVis(q: vec3f) -> f32 {
 // does not answer yet, the sky over an open site and a tenth of the ground's light for what faces down). The lamps:
 // the static ones that burn now (lights.js staticLightsDiffuse); the headlamps stay out, they move faster than the
 // probes follow.
-fn shade(p: vec3f, N: vec3f, alb: vec3f, emis: vec3f, rd: vec3f) -> vec3f {
+fn shade(p: vec3f, N: vec3f, alb: vec3f, emis: vec3f, rd: vec3f, up: vec3f, nUp: bool) -> vec3f {
   let L = view.sunDir.xyz;
   let ndl = dot(N, L);
   var sun = vec3f(0.0);
   if (ndl > 0.0 && hasSun(view.sunColor.rgb, view.pad.y)) { sun = view.sunColor.rgb * (ndl * sunVis(p + N * 0.06)); }
   let pr = ddgiIrradiance(p, N, -rd);
-  let skyUp = textureSampleLevel(irrSky, lin, vec3f(0.0, 1.0, 0.0), 0.0).rgb;
-  let open = textureSampleLevel(irrSky, lin, N, 0.0).rgb * 0.85 + vec3f(0.1) * (view.sunColor.rgb * max(L.y, 0.0) / PI + skyUp) * sat(0.5 - 0.5 * N.y);
+  // (up is this workgroup's shared sample of the zenith, also looked up as N on flat ground)
+  var openSky = up;
+  if (!nUp) { openSky = textureSampleLevel(irrSky, lin, N, 0.0).rgb; }
+  let open = openSky * 0.85 + vec3f(0.1) * (view.sunColor.rgb * max(L.y, 0.0) / PI + up) * sat(0.5 - 0.5 * N.y);
   let ind = pr.rgb + open * (1.0 - pr.a);
   return alb * (sun / PI + ind) + emis + staticLightsDiffuse(p, N, alb);
+}
+// The land march of WGSL_WORLD.traceGround, with its first groundHFast(ro.xz) sample passed in (the probe's rays
+// all start at the same ro, so lane 0 samples it once per probe).
+fn probeTraceGround(ro: vec3f, rd: vec3f, tMax: f32, h0: f32) -> f32 {
+  let down = rd.y < -0.02;
+  let bias = select(0.3, 0.02, down);
+  var t = 0.0; var pt = 0.0;
+  var pd = ro.y - h0;
+  if (pd < -0.3) { return -1.0; }
+  if (rd.y > 0.90 && pd > 4.0) { return -1.0; }
+  pd = max(pd, 0.01);
+  for (var i = 0; i < 18; i++) {
+    let adv = select(max(1.0, t * 0.35 + pd * 0.5), clamp(pd / -rd.y * 0.92, 0.25, 80.0), down);
+    t += adv;
+    if (t > tMax) { return -1.0; }
+    let q = ro + rd * t;
+    let uv = nearUV(q.xz);
+    if (any(uv < vec2f(0.0)) || any(uv > vec2f(1.0))) { return -1.0; }
+    let d = q.y - groundHFast(q.xz);
+    if (d < bias) {
+      let db = q.y - groundH(q.xz);
+      let pq = ro + rd * pt;
+      let pdb = max(pq.y - groundH(pq.xz), bias);
+      return mix(pt, t, sat((pdb - bias) / max(pdb - db, 1e-4)));
+    }
+    pt = t; pd = d;
+  }
+  return -1.0;
 }
 // set by traceProbe: the distance to the venue triangle the ray met (1e9 when it met none)
 var<private> venueT = 1e9;
 // What a probe's ray meets: xyz = radiance toward the probe, w = distance (1e9 for the sky).
-fn traceProbe(ro: vec3f, rd: vec3f, reach: f32) -> vec4f {
+fn traceProbe(ro: vec3f, rd: vec3f, reach: f32, up: vec3f, h0: f32) -> vec4f {
   var tMax = reach;
   var kind = 0;
-  let tg = traceGround(ro, rd, tMax);
+  let tg = probeTraceGround(ro, rd, tMax, h0);
   if (tg > 0.0) { tMax = tg; kind = 1; }
   let vh = traceVenue(ro, rd, tMax, 0u, u32(ddU.upd.z));
   if (vh.tri >= 0) { tMax = vh.t; kind = 3; }
   venueT = select(1e9, vh.t, vh.tri >= 0);
-  let up = textureSampleLevel(irrSky, lin, vec3f(0.0, 1.0, 0.0), 0.0).rgb;
   var Lr = vec3f(0.0);
   var t = tMax;
   let hp = ro + rd * tMax;
@@ -266,7 +313,7 @@ fn traceProbe(ro: vec3f, rd: vec3f, reach: f32) -> vec4f {
       let F = 0.02 + 0.98 * pow(1.0 - max(-rd.y, 0.0), 5.0);
       Lr = mix(vec3f(0.012, 0.035, 0.04) * up, skyAt(vec3f(rd.x, -rd.y, rd.z)), F);
     } else {
-      Lr = shade(hp, vec3f(0.0, 1.0, 0.0), groundAlbedo(hp), vec3f(0.0), rd);
+      Lr = shade(hp, vec3f(0.0, 1.0, 0.0), groundAlbedo(hp), vec3f(0.0), rd, up, true);
     }
   } else {
     // a venue triangle: the average colour and glow of its material (rtscene.js venueMaterial)
@@ -276,7 +323,7 @@ fn traceProbe(ro: vec3f, rd: vec3f, reach: f32) -> vec4f {
     if (dot(Nh, rd) > 0.0) { Nh = -Nh; }
     let uv = vec2f(t1.w, t2.w) * (1.0 - vh.u - vh.v) + t3.xy * vh.u + t3.zw * vh.v;
     let vm = venueMaterial(bitcast<u32>(t0.w), uv, false);
-    Lr = shade(hp, Nh, vm.alb, vm.emis, rd);
+    Lr = shade(hp, Nh, vm.alb, vm.emis, rd, up, false);
   }
   // the forest on the way: the needles' own light, from the sky and a share of the sun in the crowns' outer layer
   let T = canopyPass(ro, rd, t);
@@ -317,6 +364,18 @@ fn borderSrc(t: vec2i, size: i32) -> vec2i {
 
 var<workgroup> rays: array<vec4f, ${RAYS}>;
 var<workgroup> priorUsed: bool;
+var<workgroup> ddPp: vec3f;                      // relocated probe position
+var<workgroup> ddOff: vec3f;                     // relocation offset
+var<workgroup> ddN: f32;                         // probe's update count before this one
+var<workgroup> ddFresh: bool;
+var<workgroup> ddPrior: bool;
+var<workgroup> ddOldPre: f32;
+var<workgroup> ddOld: array<vec4f, 2>;
+var<workgroup> ddColBase: vec4f;                 // column index xy, terrain base z
+var<workgroup> ddGroundH: f32;                   // terrain height at the relocated probe position
+var<workgroup> ddUp: vec3f;                      // zenith irradiance shared by the probe's rays
+var<workgroup> ddRot: array<vec4f, 3>;           // this probe's ray-set rotation (columns)
+var<workgroup> ddRayD: array<vec2f, ${RAYS}>;     // per ray: clamped distance, distance squared
 var<workgroup> dirs: array<vec4f, ${RAYS}>;      // xyz direction, w = distance to the venue along it (1e9: none)
 var<workgroup> shIrr: array<vec3f, ${(IRR - 2) * (IRR - 2)}>;
 var<workgroup> shDep: array<vec2f, ${(DEP - 2) * (DEP - 2)}>;
@@ -354,46 +413,67 @@ fn carryProbe(tile: i32, z: i32, c: i32, row: i32, li: u32, old: vec4f, old1: ve
   let rowCnt = select(select(i32(ddU.rot0.w), i32(ddU.rot1.w), c == 1), i32(ddU.rot2.w), c >= 2);
   if (i32(wg.y) >= rowCnt) { return; }
   let tile = i32(wg.x);
-  let x = tile % ${N}; let y = tile / ${N};
   let cs = ddU.cas[c];
   let z = (i32(cs.w) + i32(wg.y)) % ${N};
   let s = cs.z;
-  let lo = vec2i(cs.xy);
-  let col = lo + ((vec2i(x, z) - lo) % vec2i(${N}) + vec2i(${N})) % vec2i(${N});
-  let cxz = vec2f(col) * s;
-  let base = max(groundH(cxz), ff.lake) + 0.5;
-  let old = ddMeta[ddIndex(c, x, y, z) * 2];
-  let repl = (u32(ddU.upd.y) & (1u << u32(c))) != 0u;
-  let fresh = repl || old.w < 0.5 || old.x != f32(col.x) || old.y != f32(col.y);
-  let prior = fresh && !repl && c + 1 < i32(ddU.grid.z);
-  let old1 = ddMeta[ddIndex(c, x, y, z) * 2 + 1];
-  let off = select(old1.xyz, vec3f(0.0), fresh);
-  let oldPre = max(old1.w, 1e-12);
-  let site = vec3f(cxz.x, base + f32(y) * s, cxz.y);
+  // Everything shared by the probe's 64 rays is loaded/computed once by lane 0; workgroupUniformLoad below
+  // synchronizes it (and gives the uniform branch for the reused-probe fast path).
   if (li == 0u) {
+    let x = tile % ${N}; let y = tile / ${N};
+    let lo = vec2i(cs.xy);
+    let col = lo + ((vec2i(x, z) - lo) & vec2i(${N - 1}));
+    let cxz = vec2f(col) * s;
+    let base = max(groundH(cxz), ff.lake) + 0.5;
+    let i0 = ddIndex(c, x, y, z) * 2;
+    let old0 = ddMeta[i0];
+    let old1 = ddMeta[i0 + 1];
+    let repl = (u32(ddU.upd.y) & (1u << u32(c))) != 0u;
+    let fresh = repl || old0.w < 0.5 || old0.x != f32(col.x) || old0.y != f32(col.y);
+    let prior = fresh && !repl && c + 1 < i32(ddU.grid.z);
+    let site = vec3f(cxz.x, base + f32(y) * s, cxz.y);
+    let off = select(old1.xyz, vec3f(0.0), fresh);
+    let pp = site + off;
     // Phase by whole passes over this cascade. A bare frame counter
     // aliases the row stride and would starve the same probes forever.
     let visit = i32(ddU.upd.x) * rowCnt / ${N};
     let refresh = ((x + 3 * y + z + visit) & 3) == 0;
-    reuseProbe = !fresh && old.w >= 4.0 && !refresh && !visibleProbe(site, s);
+    reuseProbe = !fresh && old0.w >= 4.0 && !refresh && !visibleProbe(site, s);
+    ddOld[0] = old0; ddOld[1] = old1;
+    ddPp = pp; ddOff = off;
+    ddN = select(old0.w, 0.0, fresh);
+    ddFresh = fresh; ddPrior = prior;
+    ddOldPre = max(old1.w, 1e-12);
+    ddColBase = vec4f(vec2f(col), base, 0.0);
+    if (!reuseProbe) {
+      let priorBias = 0.25 * s;
+      priorUsed = prior && ddCascadeBiased(c + 1, pp, vec3f(0.0, 1.0, 0.0), vec3f(0.0, 1.0, 0.0), priorBias).a > 0.5;
+      // Once per probe rather than once per ray: zenith sky irradiance and the probe's ray-set rotation.
+      ddGroundH = groundHFast(pp.xz);
+      ddUp = textureSampleLevel(irrSky, lin, vec3f(0.0, 1.0, 0.0), 0.0).rgb;
+      let R0 = mat3x3f(ddU.rot0.xyz, ddU.rot1.xyz, ddU.rot2.xyz) * probeTurn(vec3f(vec2f(col), f32(y + c * ${NY})));
+      ddRot[0] = vec4f(R0[0], 0.0); ddRot[1] = vec4f(R0[1], 0.0); ddRot[2] = vec4f(R0[2], 0.0);
+    }
   }
   if (workgroupUniformLoad(&reuseProbe)) {
-    carryProbe(tile, z, c, i32(wg.y), li, old, old1);
+    carryProbe(tile, z, c, i32(wg.y), li, ddOld[0], ddOld[1]);
     return;
   }
-  let pp = site + off;
-  let n = select(old.w, 0.0, fresh);
+  let pp = ddPp;
+  let n = ddN;
+  let fresh = ddFresh;
+  let prior = ddPrior;
+  let oldPre = ddOldPre;
   let priorBias = 0.25 * s;
-  if (li == 0u) {
-    priorUsed = prior && ddCascadeBiased(c + 1, pp, vec3f(0.0, 1.0, 0.0), vec3f(0.0, 1.0, 0.0), priorBias).a > 0.5;
-  }
-  let R = mat3x3f(ddU.rot0.xyz, ddU.rot1.xyz, ddU.rot2.xyz) * probeTurn(vec3f(vec2f(col), f32(y + c * ${NY})));
+  let R = mat3x3f(ddRot[0].xyz, ddRot[1].xyz, ddRot[2].xyz);
   let dir = R * fibDir(f32(li));
   // (the coarser cascades see farther: their probes stand farther apart, and a ray should reach the next ones)
-  rays[li] = traceProbe(pp, dir, clamp(64.0 * s, 120.0, 700.0));
+  let ray = traceProbe(pp, dir, clamp(64.0 * s, 120.0, 700.0), ddUp, ddGroundH);
+  rays[li] = ray;
   dirs[li] = vec4f(dir, venueT);
+  let rd0 = min(ray.w, 2.0 * s);
+  ddRayD[li] = vec2f(rd0, rd0 * rd0);
   workgroupBarrier();
-  let pu = workgroupUniformLoad(&priorUsed);
+  let pu = priorUsed;
   let pn = select(n, 3.0, prior && pu);
   let hist = min(ddU.grid.w, pn / (pn + 1.0));
   // irradiance / pi: integrate interior texels only (36 of 64), then copy borders from shared memory (-44% work)
@@ -429,9 +509,10 @@ fn carryProbe(tile: i32, z: i32, c: i32, row: i32, li: u32, old: vec4f, old1: ve
     let td = octDecode((vec2f(f32(ix), f32(iy)) + 0.5) / f32(${DEP - 2}) * 2.0 - 1.0);
     var acc = vec2f(0.0); var wa = 0.0;
     for (var r = 0; r < ${RAYS}; r++) {
-      let w = pow(max(dot(td, dirs[r].xyz), 0.0), 50.0);
-      let d = min(rays[r].w, dMax);
-      acc += vec2f(d, d * d) * w; wa += w;
+      let x = max(dot(td, dirs[r].xyz), 0.0);
+      let x2 = x * x; let x4 = x2 * x2; let x8 = x4 * x4; let x16 = x8 * x8;
+      let w = (x16 * x16) * x16 * x2;
+      acc += ddRayD[r] * w; wa += w;
     }
     let at = vec2i(tile * ${DEP}, z * ${DEP}) + t;
     let prev = textureLoad(ddDep, at, c, 0).rg;
@@ -455,13 +536,15 @@ fn carryProbe(tile: i32, z: i32, c: i32, row: i32, li: u32, old: vec4f, old1: ve
       if (d < want) { close++; }
       if (d < dmin) { dmin = d; dn = dirs[r].xyz; }
     }
+    let off = ddOff;
     var noff = off;
     if (dmin < want && close * 4 <= ${RAYS}) {
       let goal = clamp(off - dn * (want - dmin), vec3f(-0.45 * s), vec3f(0.45 * s));
       noff = mix(off, goal, select(0.25, 1.0, fresh));
     }
+    let cb = ddColBase;
     let mi = ((c * i32(ddU.upd.w) + i32(wg.y)) * ${N * NY} + tile) * 2;
-    stMeta[mi] = vec4f(vec2f(col), base, min(pn + 1.0, 64.0));
+    stMeta[mi] = vec4f(cb.xy, cb.z, min(pn + 1.0, 64.0));
     stMeta[mi + 1] = vec4f(noff, max(view.preExp.x, 1e-12));
   }
 }`;

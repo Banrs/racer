@@ -223,7 +223,6 @@ fn standSeat(u: f32, tint: vec3f) -> vec3f {
   let uv = in.uv;
   let toEye = view.camPos.xyz - in.world;
   let gx = dpdx(uv); let gy = dpdy(uv);
-  let wgx = dpdx(in.world.xz); let wgy = dpdy(in.world.xz);
   let fwu = abs(gx) + abs(gy);
   let noise = bayer4(in.pos.xy);          // temporally-stable ordered dither for crowd alpha & LOD cross-fade (zero FSR fizz)
   var s = surfaceDefault();
@@ -575,6 +574,7 @@ fn standSeat(u: f32, tint: vec3f) -> vec3f {
   // undulation the screed leaves); the grain is the layer's own height map. wettenPooled (common.js) fills them.
   let paving = (m == ${SM.CONCRETE} || m == ${SM.ASPHALT}) && N.y > 0.9;
   if (paving && view.misc.w > 0.001) {
+    let wgx = dpdx(in.world.xz); let wgy = dpdy(in.world.xz);
     let dA = textureSampleGrad(noiseTex, sampAniso, in.world.xz / 9.0 + vec2f(0.31, 0.77), wgx / 9.0, wgy / 9.0).r;
     let dB = textureSampleGrad(noiseTex, sampAniso, in.world.xz / 2.7 + vec2f(0.58, 0.12), wgx / 2.7, wgy / 2.7).r;
     let pool = sat((0.5 - dA) * 3.2 + (0.5 - dB) * 1.3 + 0.05);

@@ -43,7 +43,8 @@ struct PU {
                    // z start of active particle range, w 1 when rear-view mirrors are active
   planck: array<vec4f, ${PLANCK_N}>,
   lamp: array<vec4f, ${REAR_LAMPS * 3}>,
-}`;
+}
+struct SkyUp { v: vec4f }`;
 
 // Shared droplet drag & physics helpers (used by rain.js too)
 const WGSL_DROP = /* wgsl */`
@@ -226,6 +227,8 @@ struct D { p: vec4f, a: vec4f, c: vec4f, n: vec4f }
 ${WGSL_CLOUD_U}
 @group(0) @binding(18) var<uniform> cu: CloudU;
 @group(0) @binding(19) var cloudShadowTex: texture_2d<f32>;
+@group(0) @binding(20) var skyCube: texture_cube<f32>;
+@group(0) @binding(21) var<storage, read_write> skyUp: SkyUp;
 ${WGSL_CLOUD_SHADOW}
 ${WGSL_LIGHTS_CORE}
 ${WGSL_PROJECTOR}
@@ -241,6 +244,13 @@ const ALB_DUSTD = vec3f(0.38, 0.32, 0.22);
 
 fn rnd(i: u32, k: u32) -> f32 { return rf(i * 0x9E3779B9u + k * 0x85EBCA6Bu + u32(pu.sim.y) * 0xC2B2AE35u); }
 fn rnd3(i: u32, k: u32) -> vec3f { return vec3f(rnd(i, k), rnd(i, k + 1u), rnd(i, k + 2u)); }
+
+// The zenith sky term of every coarse water drop is the same. Sample it once
+// per frame instead of in every covered fragment.
+@compute @workgroup_size(1) fn skyUpConst() {
+  let up = textureSampleLevel(skyCube, lin, vec3f(0.0, 1.0, 0.0), 1.0).rgb;
+  skyUp.v = vec4f(0.8 * up, 0.0);
+}
 
 @compute @workgroup_size(64) fn emit(@builtin(global_invocation_id) gid: vec3u) {
   let i = gid.x;
@@ -805,6 +815,7 @@ struct D { p: vec4f, a: vec4f, c: vec4f, n: vec4f }
 @group(0) @binding(4) var lin: sampler;
 @group(0) @binding(5) var depthTex: texture_depth_2d;
 @group(0) @binding(6) var cockpitGlass: texture_2d<f32>;
+@group(0) @binding(7) var<storage, read> skyUp: SkyUp;
 ${WGSL_IMPOSTOR}
 ${WGSL_STREAK}
 
@@ -1049,7 +1060,7 @@ fn shadeFx(in: VOut) -> FOut {
   }
   var L: vec3f;
   if (kind < 1.5) {
-    let mean = envL(vec3f(0.0, 1.0, 0.0)) * 0.8;
+    let mean = skyUp.v.rgb;
     let silver = 0.464 + 3.71 * pow(in.rd.z, 7.0);
     L = mix(mean, waterLook(ray, hit.xyz), k * k) + silver * in.col.rgb;
   } else {
@@ -1282,7 +1293,7 @@ class Particles {
   async init() {
     await this.air.init();
     this.code = CODE;
-    const names = ['emit', 'step', 'flush', 'ctlNext', 'ctlReset'];
+    const names = ['emit', 'step', 'flush', 'ctlNext', 'ctlReset', 'skyUpConst'];
     const ps = await Promise.all(names.map((n) => computePassPipeline('fx-' + n, CODE, n)));
     this.p = Object.fromEntries(names.map((n, i) => [n, ps[i]]));
     const dm = shader('fx-draw', DRAW);
@@ -1315,6 +1326,7 @@ class Particles {
     [this.pSplat, this.pResolve] = await Promise.all([computePassPipeline('fx-splat', SPLAT_CS, 'splat'), computePassPipeline('fx-resolve', SPLAT_CS, 'resolve')]);
     this.sprayU = uniformBuffer('fx-spray-u', this.sprayData.byteLength);
     this.splatU = uniformBuffer('fx-splat-u', this.splatData.byteLength);
+    this.skyUp = buffer('fx-sky', 16, GPUBufferUsage.STORAGE);
   }
 
   // The froxel grid the puffs are splatted into: the finest level half the volumetric light's width and height, its
@@ -1534,14 +1546,15 @@ class Particles {
   }
 
   _bind(r, rain) {
-    const sh = r.shadows, Li = r.lights, air = this.air;
+    const sh = r.shadows, Li = r.lights, air = this.air, sky = r.atmo.cubeView ?? r.atmo.irrView;
     const res = [r.main.ubo, this.ubo, { buffer: this.parts }, { buffer: this.emitBuf }, { buffer: this.ctl }, { buffer: this.drawList },
       air.ubo, air.groundView, sh.ubo, sh.arrayView, sampler('shadow'), r.atmo.irrView, sampler('linear'),
-      Li.ubo, Li.staticBuf, Li.cellBuf, { buffer: this.queue }, Li.projectors.depthView, r.clouds.ubo, r.clouds.shadowView];
+      Li.ubo, Li.staticBuf, Li.cellBuf, { buffer: this.queue }, Li.projectors.depthView, r.clouds.ubo, r.clouds.shadowView,
+      sky, { buffer: this.skyUp }];
     const g = (n) => entryBindGroup(this.p[n], CODE, n, res, 'fx-' + n);
     this.groups = {};
-    for (const n of ['emit', 'step', 'flush', 'ctlNext', 'ctlReset']) this.groups[n] = g(n);
-    this.bound = { cloud: r.clouds.shadowView, sh: sh.arrayView, irr: r.atmo.irrView, lv: Li.version, cell: Li.cellBuf, beam: Li.projectors.depthView, rainOcc: r.textures.rainOccView };
+    for (const n of ['emit', 'step', 'flush', 'ctlNext', 'ctlReset', 'skyUpConst']) this.groups[n] = g(n);
+    this.bound = { sky, cloud: r.clouds.shadowView, sh: sh.arrayView, irr: r.atmo.irrView, lv: Li.version, cell: Li.cellBuf, beam: Li.projectors.depthView, rainOcc: r.textures.rainOccView };
     this._drawGroup = null;
     if (rain) rain.bindSim(r, this);
   }
@@ -1549,7 +1562,7 @@ class Particles {
   compute(enc, r, rain) {
     r._fx = this;
     const dev = gpu.device, sh = r.shadows, Li = r.lights;
-    if (!this.groups || this.bound.cloud !== r.clouds.shadowView || this.bound.sh !== sh.arrayView || this.bound.irr !== r.atmo.irrView || this.bound.lv !== Li.version || this.bound.cell !== Li.cellBuf || this.bound.beam !== Li.projectors.depthView || this.bound.rainOcc !== r.textures.rainOccView) this._bind(r, rain);
+    if (!this.groups || this.bound.sky !== (r.atmo.cubeView ?? r.atmo.irrView) || this.bound.cloud !== r.clouds.shadowView || this.bound.sh !== sh.arrayView || this.bound.irr !== r.atmo.irrView || this.bound.lv !== Li.version || this.bound.cell !== Li.cellBuf || this.bound.beam !== Li.projectors.depthView || this.bound.rainOcc !== r.textures.rainOccView) this._bind(r, rain);
     const rawDt = this._hasDt ? this.dt : (Number.isFinite(r.dt) ? r.dt : 1 / 60);
     this._hasDt = false;
     const dt = rawDt > 0 ? Math.min(rawDt, 1 / 20) : 0;
@@ -1571,7 +1584,13 @@ class Particles {
       return;
     }
     // A camera cut must re-cull and relight the frozen parcels for the new view.
-    if (dt <= 0 && !this._needClear && !this.ne && !this.idle && !r.resetHistory) return;
+    if (dt <= 0 && !this._needClear && !this.ne && !this.idle && !r.resetHistory) {
+      // Frozen parcels keep their lighting, but the sky may still animate with the view.
+      const c = enc.beginComputePass({ label: 'fx-sim' });
+      c.setPipeline(this.p.skyUpConst); c.setBindGroup(0, this.groups.skyUpConst); c.dispatchWorkgroups(1);
+      c.end();
+      return;
+    }
     this.idle = false;
     if (dt > 0) this.frame++;
     if (this._needClear) {
@@ -1597,6 +1616,7 @@ class Particles {
 
     const c = enc.beginComputePass({ label: 'fx-sim' });
     const go = (n, x) => { c.setPipeline(this.p[n]); c.setBindGroup(0, this.groups[n]); c.dispatchWorkgroups(x); };
+    go('skyUpConst', 1);
     go('ctlReset', 1);
     if (raining && dt > 0) rain.simulate(c, r, dt, this);
     if (this.spawn) go('emit', Math.ceil(this.spawn / 64));
@@ -1612,7 +1632,7 @@ class Particles {
     if (this.idle) return;
     const sky = r.atmo.cubeView, depth = r.depthView, glass = r.post.glass.glassMetaView;
     if (!this._drawGroup || this._dSky !== sky || this._dDepth !== depth || this._dGlass !== glass || this._dUbo !== r.main.ubo) {
-      this._drawGroup = bindGroup(this.drawPipe, 0, [r.main.ubo, this.ubo, { buffer: this.drawList }, sky, sampler('linear'), depth, glass], 'fx-draw');
+      this._drawGroup = bindGroup(this.drawPipe, 0, [r.main.ubo, this.ubo, { buffer: this.drawList }, sky, sampler('linear'), depth, glass, { buffer: this.skyUp }], 'fx-draw');
       this._dSky = sky; this._dDepth = depth; this._dGlass = glass; this._dUbo = r.main.ubo;
     }
     pass.setPipeline(this.drawPipe);
@@ -1627,7 +1647,7 @@ class Particles {
     if (!e || e.sky !== sky || e.depth !== depthView || e.ubo !== viewUbo) {
       e = this._mGroups[slot] = {
         sky, depth: depthView, ubo: viewUbo,
-        group: bindGroup(this.mirrorPipe, 0, [viewUbo, this.ubo, { buffer: this.drawList }, sky, sampler('linear'), depthView, r.post.glass.dummyMetaView], 'fx-draw-mirror'),
+        group: bindGroup(this.mirrorPipe, 0, [viewUbo, this.ubo, { buffer: this.drawList }, sky, sampler('linear'), depthView, r.post.glass.dummyMetaView, { buffer: this.skyUp }], 'fx-draw-mirror'),
       };
     }
     pass.setPipeline(this.mirrorPipe);

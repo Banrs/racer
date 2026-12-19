@@ -1,7 +1,7 @@
 // Skinned driver & helmet renderer: draws up to 20 racing drivers (MakeHuman CC0 FIA 8856-2018 suit/gloves/boots +
 // VTX F1 helmet) for the Le Mans start sprint, cockpit entry, and live driving in both LMH and F1 cockpits.
-import { gpu, shader, renderPipeline, buffer, vertexBuffer } from '../gpu/device.js';
-import { WGSL_VIEW, WGSL_COMMON, WGSL_GBUFFER, WGSL_FRAME_BINDINGS, frameBindGroupLayout, gbufferTargets, DEPTH_MAIN, depthShadow, shadowPrimitive, MODEL, uploadIndices } from './common.js';
+import { gpu, shader, renderPipeline, buffer, computePassPipeline, bindGroup } from '../gpu/device.js';
+import { WGSL_VIEW, WGSL_COMMON, WGSL_GBUFFER, WGSL_FRAME_BINDINGS, frameBindGroupLayout, gbufferTargets, DEPTH_MAIN, depthShadow, shadowPrimitive, MODEL } from './common.js';
 import { PZONE } from '../world/people/assets.js';
 import { BONE_COUNT, BONE } from '../world/people/rig.js';
 import { sphereInFrustum, clamp } from '../core/math.js';
@@ -11,6 +11,129 @@ const BONE_FLOATS = BONE_COUNT * 12; // 22 x 3x4 row-major skinning matrices per
 const HELMET_FLOATS = 12;            // 3x4 row-major rigid world transform per helmet
 const BODY_MAX_DIST = 165;
 const HELMET_MAX_DIST = 145;
+const COVER_SLOTS = 20, COVER_GROUP = 64;
+
+// Single-sample pixel-centre coverage filter for skinned bodies and rigid helmets (same conservative
+// test as render/coverage.js for car shells): only triangles whose projected bounds can touch a pixel
+// centre are compacted into the per-driver indirect list.
+const coverWgsl = (body) => /* wgsl */`
+${WGSL_VIEW}
+struct CoverU { drivers: array<u32, ${COVER_SLOTS}>, maxIdx: u32, count: u32, pad0: u32, pad1: u32 }
+@group(0) @binding(0) var<uniform> view: View;
+@group(0) @binding(1) var<storage, read> vb: array<${body ? 'vec4u' : 'u32'}>;
+
+@group(0) @binding(2) var<storage, read> source: array<u32>;
+${body ? `@group(0) @binding(3) var<storage, read> drivers: array<vec4f>;
+@group(0) @binding(4) var<storage, read> bones: array<vec4f>;
+@group(0) @binding(5) var<storage, read_write> dest: array<u32>;
+@group(0) @binding(6) var<storage, read_write> args: array<atomic<u32>>;
+@group(0) @binding(7) var<storage, read> cu: CoverU;` : `@group(0) @binding(3) var<storage, read> mats: array<vec4f>;
+@group(0) @binding(4) var<storage, read_write> dest: array<u32>;
+@group(0) @binding(5) var<storage, read_write> args: array<atomic<u32>>;
+@group(0) @binding(6) var<storage, read> cu: CoverU;`}
+fn keeps(a: vec4f, b: vec4f, c: vec4f) -> bool {
+  let near = view.camRight.w;
+  if (max(a.w, max(b.w, c.w)) < near - 0.002) { return false; }
+  if (min(a.w, min(b.w, c.w)) < near) { return true; }
+  let x = a.xy / a.w; let y = b.xy / b.w; let z = c.xy / c.w;
+  let scale = 0.5 * view.size.xy;
+  let lo = (min(x, min(y, z)) + 1.0) * scale;
+  let hi = (max(x, max(y, z)) + 1.0) * scale;
+  let first = max(ceil(lo - 0.54), vec2f(0.0));
+  let last = min(floor(hi - 0.46), view.size.xy - 1.0);
+  if (any(first > last)) { return false; }
+  let mid = (first + last + 1.0) * 0.5;
+  let halfBox = (last - first) * 0.5 + 0.03;
+  let u = (x + 1.0) * scale - mid;
+  let v = (y + 1.0) * scale - mid;
+  let w = (z + 1.0) * scale - mid;
+  let xs = vec3f(u.x, v.x, w.x);
+  let ys = vec3f(u.y, v.y, w.y);
+  let edge = xs * ys.yzx - ys * xs.yzx;
+  let pad = abs(ys - ys.yzx) * halfBox.x + abs(xs - xs.yzx) * halfBox.y;
+  return all(edge >= -pad) || all(edge <= pad);
+}
+${body ? `
+fn srcIdx(j: u32) -> u32 { let w = source[j >> 1u]; return (w >> ((j & 1u) << 4u)) & 0xffffu; }
+struct BV { p: vec3f, d: vec3f, j: vec4u, w: vec4f }
+fn loadV(v: u32) -> BV {
+  let o = v * 2u;
+  let a = vb[o]; let b = vb[o + 1u];
+  let p = vec3f(bitcast<f32>(a.x), bitcast<f32>(a.y), bitcast<f32>(a.z));
+  let d = vec3f(bitcast<f32>(a.w), bitcast<f32>(b.x), bitcast<f32>(b.y));
+  let jw = b.z; let ww = b.w;
+  let j = vec4u(jw & 255u, (jw >> 8u) & 255u, (jw >> 16u) & 255u, (jw >> 24u) & 255u);
+  let w = vec4f(f32(ww & 255u), f32((ww >> 8u) & 255u), f32((ww >> 16u) & 255u), f32((ww >> 24u) & 255u)) / 255.0;
+  return BV(p, d, j, w);
+}
+fn skin(boneBase: u32, v: BV, build: f32) -> vec3f {
+  let mp = v.p + v.d * build;
+  var r = vec3f(0.0);
+  for (var k = 0u; k < 4u; k++) {
+    let wk = v.w[k];
+    if (wk <= 0.0) { continue; }
+    let o = boneBase + v.j[k] * 3u;
+    let r0 = bones[o]; let r1 = bones[o + 1u]; let r2 = bones[o + 2u];
+    r += wk * vec3f(dot(r0.xyz, mp) + r0.w, dot(r1.xyz, mp) + r1.w, dot(r2.xyz, mp) + r2.w);
+  }
+  return r;
+}` : `
+fn loadV(v: u32) -> vec3f { let o = v * 3u; return vec3f(bitcast<f32>(vb[o]), bitcast<f32>(vb[o + 1u]), bitcast<f32>(vb[o + 2u])); }
+fn rigid(base: u32, p: vec3f) -> vec3f {
+  let r0 = mats[base]; let r1 = mats[base + 1u]; let r2 = mats[base + 2u];
+  return vec3f(dot(r0.xyz, p) + r0.w, dot(r1.xyz, p) + r1.w, dot(r2.xyz, p) + r2.w);
+}`}
+${body ? `
+var<workgroup> wgCount: atomic<u32>;
+var<workgroup> wgBase: u32;
+@compute @workgroup_size(${COVER_GROUP}) fn coverVerts(@builtin(global_invocation_id) gid: vec3u, @builtin(local_invocation_index) lid: u32) {
+  let slot = gid.y;
+  let j = gid.x * 3u;
+  if (lid == 0u) { atomicStore(&wgCount, 0u); }
+  workgroupBarrier();
+  var keep = false;
+  var off = 0u;
+  var ia = 0u; var ib = 0u; var ic = 0u;
+  if (slot < cu.count && j + 2u < cu.maxIdx) {
+    ia = srcIdx(j); ib = srcIdx(j + 1u); ic = srcIdx(j + 2u);
+    if (!(ia == ib || ib == ic || ia == ic)) {
+      let driver = cu.drivers[slot];
+      let build = drivers[driver * 4u + 2u].w;
+      let boneBase = driver * ${BONE_COUNT * 3}u;
+      let pa = view.viewProj * vec4f(skin(boneBase, loadV(ia), build), 1.0);
+      let pb = view.viewProj * vec4f(skin(boneBase, loadV(ib), build), 1.0);
+      let pc = view.viewProj * vec4f(skin(boneBase, loadV(ic), build), 1.0);
+      keep = keeps(pa, pb, pc);
+      if (keep) { off = atomicAdd(&wgCount, 3u); }
+    }
+  }
+  workgroupBarrier();
+  if (lid == 0u) {
+    let n = atomicLoad(&wgCount);
+    if (n != 0u) { wgBase = atomicAdd(&args[slot * 5u], n); }
+  }
+  workgroupBarrier();
+  if (keep) {
+    let o = slot * cu.maxIdx + wgBase + off;
+    dest[o] = ia; dest[o + 1u] = ib; dest[o + 2u] = ic;
+  }
+}` : `
+@compute @workgroup_size(${COVER_GROUP}) fn coverVerts(@builtin(global_invocation_id) gid: vec3u) {
+  let slot = gid.y;
+  if (slot >= cu.count) { return; }
+  let j = gid.x * 3u;
+  if (j + 2u >= cu.maxIdx) { return; }
+  let driver = cu.drivers[slot];
+  let ia = source[j]; let ib = source[j + 1u]; let ic = source[j + 2u];
+  if (ia == ib || ib == ic || ia == ic) { return; }
+  let base = driver * 3u;
+  let pa = view.viewProj * vec4f(rigid(base, loadV(ia)), 1.0);
+  let pb = view.viewProj * vec4f(rigid(base, loadV(ib)), 1.0);
+  let pc = view.viewProj * vec4f(rigid(base, loadV(ic)), 1.0);
+  if (!keeps(pa, pb, pc)) { return; }
+  let o = atomicAdd(&args[slot * 5u], 3u) + slot * cu.maxIdx;
+  dest[o] = ia; dest[o + 1u] = ib; dest[o + 2u] = ic;
+}`}`;
 
 // The drivers' styles and switches (META_FLOATS each: setStyle, setPose), shared by the body and helmet shaders.
 const WGSL_DRIVER_META = /* wgsl */`
@@ -354,6 +477,18 @@ const HELMET_LAYOUT = [{
   ],
 }];
 
+function peopleVertexBuffer(label, data) {
+  return buffer(label, data, GPUBufferUsage.VERTEX | GPUBufferUsage.COPY_DST | GPUBufferUsage.STORAGE);
+}
+function peopleIndexBuffer(label, indices, vertexCount) {
+  const narrow = vertexCount <= 65536;
+  const data = narrow ? new Uint16Array(indices) : indices;
+  return {
+    ib: buffer(label, data, GPUBufferUsage.INDEX | GPUBufferUsage.COPY_DST | GPUBufferUsage.STORAGE),
+    indexCount: indices.length, indexFormat: narrow ? 'uint16' : 'uint32',
+  };
+}
+
 function uploadBodyMesh(body) {
   const n = body.zones.length;
   const ab = new ArrayBuffer(n * 48);
@@ -380,7 +515,18 @@ function uploadBodyMesh(body) {
     u8[bo + 46] = cockpitHide;
     u8[bo + 47] = 255;
   }
-  return { vb: vertexBuffer('driver-body-vb', ab), ...uploadIndices('driver-body-ib', body.indices, n) };
+  const u32 = new Uint32Array(ab);
+  const packed = new Uint32Array(n * 8);
+  for (let i = 0; i < n; i++) {
+    const s = i * 12, d = i * 8;
+    packed[d] = u32[s]; packed[d + 1] = u32[s + 1]; packed[d + 2] = u32[s + 2]; packed[d + 3] = u32[s + 6];
+    packed[d + 4] = u32[s + 7]; packed[d + 5] = u32[s + 8]; packed[d + 6] = u32[s + 9]; packed[d + 7] = u32[s + 10];
+  }
+  return {
+    vb: peopleVertexBuffer('driver-body-vb', ab),
+    coverVb: buffer('driver-body-cover-vb', packed, GPUBufferUsage.STORAGE),
+    ...peopleIndexBuffer('driver-body-ib', body.indices, n),
+  };
 }
 
 function uploadHelmetMesh(helmet) {
@@ -395,7 +541,17 @@ function uploadHelmetMesh(helmet) {
     u8[bo + 24] = zon[i];
     u8[bo + 25] = 0; u8[bo + 26] = 0; u8[bo + 27] = 255;
   }
-  return { vb: vertexBuffer('driver-helmet-vb', ab), ...uploadIndices('driver-helmet-ib', helmet.indices, n) };
+  const u32 = new Uint32Array(ab);
+  const packed = new Uint32Array(n * 3);
+  for (let i = 0; i < n; i++) {
+    const s = i * 7, d = i * 3;
+    packed[d] = u32[s]; packed[d + 1] = u32[s + 1]; packed[d + 2] = u32[s + 2];
+  }
+  return {
+    vb: peopleVertexBuffer('driver-helmet-vb', ab),
+    coverVb: buffer('driver-helmet-cover-vb', packed, GPUBufferUsage.STORAGE),
+    ...peopleIndexBuffer('driver-helmet-ib', helmet.indices, n),
+  };
 }
 
 class People {
@@ -415,6 +571,10 @@ class People {
     this.metaDirty = true;
     this.skipMirror = true;
     this._views = [];
+    this._cover = [];
+    this.coverOk = false;
+    this._cuScratch = new Uint32Array(24);
+    this._argScratch = new Uint32Array(COVER_SLOTS * 5);
     for (let i = 0; i < count; i++) {
       this.setStyle(i, [0.65, 0.10, 0.08], [0.90, 0.72, 0.14], [0.92, 0.92, 0.94], 0, 0, 0, 0);
     }
@@ -457,7 +617,8 @@ class People {
     const layout = d.createPipelineLayout({ bindGroupLayouts: [frameBindGroupLayout(), bgl] });
     const bodyMod = shader('people-body', BODY_WGSL);
     const helmMod = shader('people-helmet', HELMET_WGSL);
-    const [bG, bS, hG, hS] = await Promise.all([
+    const coverOk = gpu.features.has('indirect-first-instance');
+    const [bG, bS, hG, hS, cB, cH] = await Promise.all([
       renderPipeline({
         label: 'people-body-gbuffer', layout,
         vertex: { module: bodyMod, entryPoint: 'vs', buffers: BODY_LAYOUT },
@@ -486,9 +647,13 @@ class People {
         primitive: shadowPrimitive(),
         depthStencil: depthShadow(),
       }),
+      coverOk ? computePassPipeline('people-cover-body', coverWgsl(true), 'coverVerts') : null,
+      coverOk ? computePassPipeline('people-cover-helm', coverWgsl(false), 'coverVerts') : null,
     ]);
     this.bodyPipeG = bG; this.bodyPipeS = bS;
     this.helmPipeG = hG; this.helmPipeS = hS;
+    this.coverPipeBody = cB; this.coverPipeHelm = cH;
+    this.coverOk = coverOk;
   }
 
   // Set per-driver team colours, helmet base colour, patterns, and MakeHuman CC0 build morph weight
@@ -539,7 +704,55 @@ class People {
     }
   }
 
-  prepare(renderer, view) {
+  _coverState(v, part, views) {
+    const cv = this._cover[v] ??= {};
+    if (cv[part]) return cv[part];
+    const body = part === 'body';
+    const mesh = body ? this.bodyMesh : this.helmetMesh;
+    const cap = Math.min(COVER_SLOTS, Math.max(1, this.count));
+    const tag = `${part}-${v}`;
+    const dest = buffer('people-cover-' + tag + '-ib', cap * mesh.indexCount * 4, GPUBufferUsage.INDEX | GPUBufferUsage.STORAGE);
+    const args = buffer('people-cover-' + tag + '-args', cap * 20, GPUBufferUsage.INDIRECT | GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST);
+    const cu = buffer('people-cover-' + tag + '-u', 96, GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST);
+    const pipe = body ? this.coverPipeBody : this.coverPipeHelm;
+    const res = body
+      ? [views[v].ubo, mesh.coverVb, mesh.ib, this.metaBuf, this.curBoneBuf, dest, args, cu]
+      : [views[v].ubo, mesh.coverVb, mesh.ib, this.curHelmBuf, dest, args, cu];
+    const group = bindGroup(pipe, 0, res, 'people-cover-' + tag);
+    return (cv[part] = { dest, args, cu, group, pipe, active: [], cap, maxIdx: mesh.indexCount });
+  }
+
+  _encodeCoverage(enc, views) {
+    if (this._cover) for (const cv of this._cover) if (cv) for (const part of ['body', 'helm']) if (cv[part]) cv[part].active.length = 0;
+    const arg = this._argScratch, cuD = this._cuScratch;
+    let pass = null;
+    for (let v = 0; v < 3 && v < views.length; v++) {
+      for (const part of ['body', 'helm']) {
+        const cand = (part === 'body' ? this.covBody : this.covHelm)[v];
+        if (!cand || !cand.length) continue;
+        const active = cand;
+        if (active.length > COVER_SLOTS) continue;
+        const st = this._coverState(v, part, views);
+        for (let k = 0; k < active.length; k++) {
+          const o = k * 5;
+          arg[o] = 0; arg[o + 1] = 1; arg[o + 2] = k * st.maxIdx; arg[o + 3] = 0; arg[o + 4] = active[k];
+        }
+        gpu.device.queue.writeBuffer(st.args, 0, arg, 0, active.length * 5);
+        cuD.fill(0, 0, 24);
+        for (let k = 0; k < active.length; k++) cuD[k] = active[k];
+        cuD[20] = st.maxIdx; cuD[21] = active.length;
+        gpu.device.queue.writeBuffer(st.cu, 0, cuD, 0, 24);
+        st.active = active.slice();
+        if (!pass) pass = enc.beginComputePass({ label: 'people-cover' });
+        pass.setPipeline(st.pipe);
+        pass.setBindGroup(0, st.group);
+        pass.dispatchWorkgroups(Math.ceil(st.maxIdx / (3 * COVER_GROUP)), active.length);
+      }
+    }
+    pass?.end();
+  }
+
+  prepare(renderer, view, enc) {
     const n = this.visible;
     if (!n || !this.bodyMesh) return;
     const q = gpu.device.queue;
@@ -559,38 +772,53 @@ class People {
     if (!this.runsBody) {
       this.runsBody = views.map(() => []);
       this.runsHelm = views.map(() => []);
+      this.covBody = views.map(() => []);
+      this.covHelm = views.map(() => []);
     }
     const cx = view.pos[0], cy = view.pos[1], cz = view.pos[2];
+    const H = this.curHelmets;
     for (let v = 0; v < views.length; v++) {
       const V = views[v], pl = V.planes, pc = V.planeCount;
       const rb = this.runsBody[v], rh = this.runsHelm[v];
-      rb.length = 0; rh.length = 0;
+      const cb = this.covBody[v], ch = this.covHelm[v];
+      rb.length = 0; rh.length = 0; cb.length = 0; ch.length = 0;
       // Skip distant shadow cascades (> cascade 1) to save shadow pass bandwidth
       if (v > 2) continue;
+      // Coverage filtering pays most on small figures; large close-ups stay on their ordinary instanced run.
+      const focal = V.height * 0.5 * Math.abs(V.proj[5]);
       for (let i = 0; i < this.visible; i++) {
         const mo = i * META_FLOATS;
         const bv = this.meta[mo + 13] > 0.5, hv = this.meta[mo + 14] > 0.5 && this.meta[mo + 12] < 0.5;
         if (!bv && !hv) continue;
         const rx = this.roots[i * 3], ry = this.roots[i * 3 + 1] + 0.85, rz = this.roots[i * 3 + 2];
-        const dist = Math.hypot(rx - cx, ry - cy, rz - cz);
+        const dx = rx - cx, dy = ry - cy, dz = rz - cz;
+        const dist = Math.hypot(dx, dy, dz);
         if (dist > BODY_MAX_DIST) continue;
         if (!sphereInFrustum(pl, pc, rx, ry, rz, 1.45)) continue;
         if (bv) {
-          const L = rb.length;
-          if (L && rb[L - 2] + rb[L - 1] === i) rb[L - 1]++; else rb.push(i, 1);
+          const rpx = focal * 1.1 * (v === 0 ? 1 / Math.max(dist, 0.01) : 1);
+          if (this.coverOk && rpx <= 140) cb.push(i);
+          else { const L = rb.length; if (L && rb[L - 2] + rb[L - 1] === i) rb[L - 1]++; else rb.push(i, 1); }
         }
         if (hv && dist <= HELMET_MAX_DIST) {
-          const L = rh.length;
-          if (L && rh[L - 2] + rh[L - 1] === i) rh[L - 1]++; else rh.push(i, 1);
+          const ho = i * HELMET_FLOATS;
+          const hdx = H[ho + 3] - cx, hdy = H[ho + 7] - cy, hdz = H[ho + 11] - cz;
+          const hd = v === 0 ? Math.hypot(hdx, hdy, hdz) : 1;
+          const rpx = focal * 0.21 * (v === 0 ? 1 / Math.max(hd, 0.01) : 1);
+          if (this.coverOk && rpx <= 84) ch.push(i);
+          else { const L = rh.length; if (L && rh[L - 2] + rh[L - 1] === i) rh[L - 1]++; else rh.push(i, 1); }
         }
       }
     }
+    if (enc && this.coverOk) this._encodeCoverage(enc, views);
   }
 
   draw(pass, kind, viewIndex = 0) {
     if (!this.visible || !this.bodyMesh || !this.runsBody) return;
     const rb = this.runsBody[viewIndex], rh = this.runsHelm[viewIndex];
     const shadow = kind === 'shadow';
+    const cv = this._cover?.[viewIndex];
+    const bState = cv?.body, hState = cv?.helm;
     if (rb && rb.length) {
       pass.setPipeline(shadow ? this.bodyPipeS : this.bodyPipeG);
       pass.setBindGroup(1, this.bindGroup);
@@ -600,6 +828,13 @@ class People {
         pass.drawIndexed(this.bodyMesh.indexCount, rb[r + 1], 0, 0, rb[r]);
       }
     }
+    if (bState && bState.active.length) {
+      pass.setPipeline(shadow ? this.bodyPipeS : this.bodyPipeG);
+      pass.setBindGroup(1, this.bindGroup);
+      pass.setVertexBuffer(0, this.bodyMesh.vb);
+      pass.setIndexBuffer(bState.dest, 'uint32');
+      for (let k = 0; k < bState.active.length; k++) pass.drawIndexedIndirect(bState.args, k * 20);
+    }
     if (rh && rh.length) {
       pass.setPipeline(shadow ? this.helmPipeS : this.helmPipeG);
       pass.setBindGroup(1, this.bindGroup);
@@ -608,6 +843,13 @@ class People {
       for (let r = 0; r < rh.length; r += 2) {
         pass.drawIndexed(this.helmetMesh.indexCount, rh[r + 1], 0, 0, rh[r]);
       }
+    }
+    if (hState && hState.active.length) {
+      pass.setPipeline(shadow ? this.helmPipeS : this.helmPipeG);
+      pass.setBindGroup(1, this.bindGroup);
+      pass.setVertexBuffer(0, this.helmetMesh.vb);
+      pass.setIndexBuffer(hState.dest, 'uint32');
+      for (let k = 0; k < hState.active.length; k++) pass.drawIndexedIndirect(hState.args, k * 20);
     }
   }
 }

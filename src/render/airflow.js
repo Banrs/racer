@@ -16,6 +16,7 @@ const CAR_F = 28;                 // floats per AirCar in uniform buffer
 
 const WGSL_AIR = /* wgsl */`
 const GN = ${GN};
+const GMASK = ${GN - 1};
 const GH = ${GH}.0;
 // A car's frame at the rear axle on the road and its aero parameters:
 // p: rear-axle midpoint on the road, w = speed (m/s)
@@ -115,11 +116,12 @@ fn groundAt(xz: vec2f) -> vec2f {
   if (airU.gorg.z < 0.5 || any(c < vec2f(0.0)) || any(c > vec2f(f32(GN) - 1.0))) { return vec2f(-1e9, 0.0); }
   let i = vec2i(floor(c)); let f = c - vec2f(i);
   let g0 = vec2i(airU.gorg.xy) + i;
-  let w = vec2i(GN);
-  let a = textureLoad(groundTex, ((g0 % w) + w) % w, 0).xy;
-  let b = textureLoad(groundTex, (((g0 + vec2i(1, 0)) % w) + w) % w, 0).xy;
-  let cc = textureLoad(groundTex, (((g0 + vec2i(0, 1)) % w) + w) % w, 0).xy;
-  let d = textureLoad(groundTex, (((g0 + vec2i(1, 1)) % w) + w) % w, 0).xy;
+  let x0 = g0.x & i32(GMASK); let z0 = g0.y & i32(GMASK);
+  let x1 = (x0 + 1) & i32(GMASK); let z1 = (z0 + 1) & i32(GMASK);
+  let a = textureLoad(groundTex, vec2i(x0, z0), 0).xy;
+  let b = textureLoad(groundTex, vec2i(x1, z0), 0).xy;
+  let cc = textureLoad(groundTex, vec2i(x0, z1), 0).xy;
+  let d = textureLoad(groundTex, vec2i(x1, z1), 0).xy;
   let h = mix(mix(a.x, b.x, f.x), mix(cc.x, d.x, f.x), f.y);
   let ty = select(select(a.y, b.y, f.x > 0.5), select(cc.y, d.y, f.x > 0.5), f.y > 0.5);
   return vec2f(h, ty);

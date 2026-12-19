@@ -10,7 +10,7 @@
 //  3. Photoreal Glass Shading (DRAW_FS): smooth SDF droplet caps + rivulet trail normals + multi-scale micro-beads,
 //     crisp Snell refraction of the post-AA scene (blended smoothly by curvature), real sky-cubemap Fresnel reflections,
 //     and sun/moon/floodlight/headlight specular glints (composited pre-bloom in post.js so glints glow naturally).
-import { gpu, shader, computePipeline, fullscreenPipeline, renderPipeline, uniformBuffer, storageBuffer, texture, bindGroup, entryBindGroup, drawFullscreen, sampler } from '../gpu/device.js';
+import { gpu, shader, computePipeline, fullscreenPipeline, renderPipeline, uniformBuffer, storageBuffer, texture, bindGroup, entryBindGroup, sampler } from '../gpu/device.js';
 import { PaneRain, PANE_BINS, CAP_VOLUME, REFERENCE_FILM } from './rainPhysics.js';
 import { WGSL_VIEW, WGSL_COMMON, WGSL_VIEW_RAY, WGSL_BRDF, VERTEX_LAYOUT, DEPTH_FORMAT } from './common.js';
 
@@ -244,7 +244,6 @@ fn hinge(v: vec3f, h: vec4f) -> vec3f {
 }
 struct GlassOut { @location(0) mask: vec4f, @location(1) normal: vec4f }
 @fragment fn fs(in: VOut) -> GlassOut {
-  if (in.linZ <= 0.05) { discard; }
   let shape = vec4f(0.5 + 0.5 * normalize(in.n), 1.0);
   let lp = in.local;
   if (mu.parts.x > 0.0 && (in.part == mu.parts.x || in.part == mu.parts.y)) {
@@ -623,29 +622,38 @@ fn land(p: vec2i, dim: vec2i, amount: f32) {
 // The mobile film lives in trail.a in mm. Depth-averaged thin-film flow on
 // the raked pane, with surface tension, hydrostatic head, gravity, the car's
 // acceleration and air shear. SI inside this solver. See docs/LIGHTING.md.
-const DX = vec2i(1, 0);
-const DY = vec2i(0, 1);
-fn filmHeight(p: vec2i) -> f32 {
-  let dim = vec2i(textureDimensions(trailIn));
-  return 0.001 * textureLoad(trailIn, clamp(p, vec2i(0), dim - 1), 0).a;
+// A 12x12 shared tile keeps the 5x5 stencil of every 8x8 workgroup from
+// loading each film texel up to twenty-one times.
+var<workgroup> heightTile: array<f32, 144>;
+fn tileHeight(lx: i32, ly: i32) -> f32 {
+  return 0.001 * heightTile[u32((ly + 2) * 12 + (lx + 2))];
 }
-fn head(p: vec2i, dx: vec2f) -> f32 {
-  let h = filmHeight(p);
-  let lap = (filmHeight(p - DX) + filmHeight(p + DX) - 2.0 * h) / (dx.x * dx.x)
-          + (filmHeight(p - DY) + filmHeight(p + DY) - 2.0 * h) / (dx.y * dx.y);
+fn headAt(lx: i32, ly: i32, dx: vec2f) -> f32 {
+  let h = tileHeight(lx, ly);
+  let lap = (tileHeight(lx - 1, ly) + tileHeight(lx + 1, ly) - 2.0 * h) / (dx.x * dx.x)
+          + (tileHeight(lx, ly - 1) + tileHeight(lx, ly + 1) - 2.0 * h) / (dx.y * dx.y);
   return 9.81 * U.glass.w * h - 7.28e-5 * lap;
 }
-@compute @workgroup_size(8, 8) fn filmFlow(@builtin(global_invocation_id) gid: vec3u) {
+@compute @workgroup_size(8, 8) fn filmFlow(@builtin(global_invocation_id) gid: vec3u, @builtin(local_invocation_id) lid: vec3u) {
   let dim = textureDimensions(trailIn);
+  let dI = vec2i(dim);
+  let base = vec2i(gid.xy) - vec2i(i32(lid.x), i32(lid.y));
+  let k0 = lid.y * 8u + lid.x;
+  for (var k = k0; k < 144u; k += 64u) {
+    let q = base + vec2i(i32(k % 12u) - 2, i32(k / 12u) - 2);
+    heightTile[k] = textureLoad(trailIn, clamp(q, vec2i(0), dI - 1), 0).a;
+  }
+  workgroupBarrier();
   let i = gid.y * dim.x + gid.x;
-  let p = vec2i(gid.xy);
-  let h = filmHeight(p);
+  let lx = i32(lid.x);
+  let ly = i32(lid.y);
+  let h = tileHeight(lx, ly);
   if (h < 2e-6 || U.ext.w > 0.5) { flux[i] = vec2f(0.0); return; }
   let dx = U.dims.xy / vec2f(dim);
   let uv = (vec2f(gid.xy) + 0.5) / vec2f(dim);
   let air = paneAirflow(uv, U.sim.y, U.env.w, U.gust.xy, U.gust.w);
   let shear = 0.0018 * air * length(air); // Pa, 0.5 rho_air Cf with Cf ~0.003
-  let grad = vec2f(head(p + DX, dx) - head(p - DX, dx), head(p + DY, dx) - head(p - DY, dx)) / (2.0 * dx);
+  let grad = vec2f(headAt(lx + 1, ly, dx) - headAt(lx - 1, ly, dx), headAt(lx, ly + 1, dx) - headAt(lx, ly - 1, dx)) / (2.0 * dx);
   let gravity = vec2f(U.ext.x, U.ext.y - U.env.y);
   let mobility = h * h / 3e-6; // h² / (3 nu)
   let speed = mobility * gravity + shear * (h / 0.002);
@@ -656,21 +664,23 @@ fn head(p: vec2i, dx: vec2f) -> f32 {
   let courant = (speed * step - cap) * smoothstep(2e-6, 26e-6, h);
   flux[i] = h * 1000.0 * courant / max(1.0, 1.16 * (abs(courant.x) + abs(courant.y)));
 }
-fn advectedFilm(p: vec2u, dim: vec2u, old: f32) -> f32 {
-  let i = p.y * dim.x + p.x;
-  var h = old - dot(abs(flux[i]), vec2f(1.0));
-  if (p.x > 0u) { h += max(0.0, flux[i-1u].x); }
-  if (p.x+1u < dim.x) { h += max(0.0, -flux[i+1u].x); }
-  if (p.y > 0u) { h += max(0.0, flux[i-dim.x].y); }
-  if (p.y+1u < dim.y) { h += max(0.0, -flux[i+dim.x].y); }
+var<workgroup> sprayCols: array<vec2f, 8>;
+var<workgroup> overflowShared: f32;
+var<workgroup> fluxTile: array<vec2f, 100>;
+fn advectedFilm(lx: u32, ly: u32, gx: u32, gy: u32, dim: vec2u, old: f32) -> f32 {
+  let c = (ly + 1u) * 10u + (lx + 1u);
+  var h = old - dot(abs(fluxTile[c]), vec2f(1.0));
+  if (gx > 0u) { h += max(0.0, fluxTile[c - 1u].x); }
+  if (gx + 1u < dim.x) { h += max(0.0, -fluxTile[c + 1u].x); }
+  if (gy > 0u) { h += max(0.0, fluxTile[c - 10u].y); }
+  if (gy + 1u < dim.y) { h += max(0.0, -fluxTile[c + 10u].y); }
   return max(0.0, h);
 }
 
 // R = wet trail, G = fine mist and residual film, B = unresolved bead
 // depth since contact, A = mobile water depth. Visor and lens use R only.
-@compute @workgroup_size(8, 8) fn updateTrail(@builtin(global_invocation_id) gid: vec3u) {
+@compute @workgroup_size(8, 8) fn updateTrail(@builtin(global_invocation_id) gid: vec3u, @builtin(local_invocation_id) lid: vec3u) {
   let dim = textureDimensions(trailOut);
-  if (gid.x >= dim.x || gid.y >= dim.y) { return; }
   // Channels G and B store deposited water, in units of 12 and 18 µm.
   // This is a storage scale only. Accumulation, optical area and removal
   // all use the same incoming volume. Drops too fine for the pool go here.
@@ -679,9 +689,30 @@ fn advectedFilm(p: vec2u, dim: vec2u, old: f32) -> f32 {
   var incoming = vec2f(0.0);
   var overflow = 0.0;
   if (pane) {
-    incoming = (sprayDepth(uv.x) + vec2f(0.0, U.inlet.z)) / vec2f(12.0, 18.0);
-    overflow = overflowDepth();
+    let base = gid.xy - lid.xy;
+    if (lid.x == 0u && lid.y == 0u) { overflowShared = overflowDepth(); }
+    if (lid.y == 0u) {
+      let col = f32(base.x + lid.x);
+      sprayCols[lid.x] = sprayDepth((col + 0.5) / f32(dim.x));
+    }
+    if (U.ext.w <= 0.5) {
+      let dI = vec2i(i32(dim.x), i32(dim.y));
+      let bI = vec2i(i32(base.x), i32(base.y));
+      let k0 = lid.y * 8u + lid.x;
+      for (var k = k0; k < 100u; k += 64u) {
+        let q = bI + vec2i(i32(k % 10u) - 1, i32(k / 10u) - 1);
+        var fv = vec2f(0.0);
+        if (all(q >= vec2i(0)) && all(q < dI)) { fv = flux[u32(q.y) * dim.x + u32(q.x)]; }
+        fluxTile[k] = fv;
+      }
+    }
   }
+  workgroupBarrier();
+  if (pane) {
+    incoming = (sprayCols[lid.x] + vec2f(0.0, U.inlet.z)) / vec2f(12.0, 18.0);
+    overflow = overflowShared;
+  }
+  if (gid.x >= dim.x || gid.y >= dim.y) { return; }
   if (U.ext.w > 0.5) {
     textureStore(trailOut, vec2i(gid.xy), vec4f(0.0, incoming, overflow));
     return;
@@ -693,7 +724,7 @@ fn advectedFilm(p: vec2u, dim: vec2u, old: f32) -> f32 {
   var haze = prev.g * exp(-dt * drying) + incoming.x;
   var acc = prev.b * exp(-dt * (0.14 + U.sim.y * 0.003)) + incoming.y;
   var edge = 0.0;
-  if (pane) { edge = advectedFilm(gid.xy, dim, prev.a) * exp(-dt * (0.16 + U.sim.y / 175.0)); }
+  if (pane) { edge = advectedFilm(lid.x, lid.y, gid.x, gid.y, dim, prev.a) * exp(-dt * (0.16 + U.sim.y / 175.0)); }
 
   // Stamp moving drops in this tile as fine, delicate continuous rivulet threads
   let tx = u32(clamp(i32(uv.x * f32(TILE_X)), 0, i32(TILE_X) - 1));
@@ -1025,10 +1056,14 @@ fn bladeBow(uv: vec2f) -> vec3f {
   let hit = textureSampleLevel(glassMeta, lin, refrUV, 0.0);
   let valid = select(0.0, hit.a, (hit.y < -0.06 * hit.a) == door);
   let side = vec2f(-shift.y, shift.x) * 0.11;
-  let sharp = textureSampleLevel(sceneTex, lin, refrUV, 0.0).rgb;
   let pupil = (textureSampleLevel(fineTex, lin, refrUV + side, 0.0).rgb
              + textureSampleLevel(fineTex, lin, refrUV - side, 0.0).rgb) * 0.5;
-  let refrCol = mix(sharp, pupil, mix(0.86, 0.49, thick));
+  let transW = smoothstep(0.68, 1.0, valid) * (1.0 - 0.54 * thick);
+  var refrCol = vec3f(0.0);
+  if (transW > 0.0) {
+    let sharp = textureSampleLevel(sceneTex, lin, refrUV, 0.0).rgb;
+    refrCol = mix(sharp, pupil, mix(0.86, 0.49, thick));
+  }
 
   // Upper and lower parts of each cap sample different hemispheres. The
   // road and sky trade places as the horizon crosses the curved interface.
@@ -1037,7 +1072,8 @@ fn bladeBow(uv: vec2f) -> vec3f {
   let base = textureSampleLevel(fineTex, lin, in.uv, 0.0).rgb;
   let outside = mix(base * 0.68, skyRefl * 0.78, smoothstep(-0.34, 0.42, outgoing.y));
   let F = mix(wcFresnel(sqrt(max(0.0, 1.0 - sin2T))), 1.0, tir);
-  let transmitted = mix(outside, refrCol, smoothstep(0.68, 1.0, valid) * (1.0 - 0.54 * thick));
+  var transmitted = outside;
+  if (transW > 0.0) { transmitted = mix(outside, refrCol, transW); }
   let reflected = mix(base * 0.42, skyRefl * 0.46 + base * 0.27, smoothstep(-0.37, 0.54, reflect(into, nWater).y));
   // A cap smaller than the pupil contributes its integrated refracted
   // radiance. Coverage has already accounted for its apparent size.
@@ -1057,13 +1093,19 @@ fn bladeBow(uv: vec2f) -> vec3f {
   col += view.sunColor.rgb * (sunGlint * 0.018 * view.preExp.x) * waterMask;
 
   // Local bright-light catchlight (floodlights, oncoming headlights, red rain-lights glowing in drop crescents at night!)
-  let glowUV = clamp(in.uv + vec2f(-slope.x, slope.y) * 0.085, vec2f(0.01), vec2f(0.99));
-  let localLight = textureSampleLevel(coarseTex, lin, glowUV, 0.0).rgb;
   let crest = smoothstep(0.14, 0.86, sLen) * (1.0 - 0.75 * tir);
+  let lightW = crest * (0.16 + 0.26 * F) * thick;
+  if (lightW > 0.0) {
+    let glowUV = clamp(in.uv + vec2f(-slope.x, slope.y) * 0.085, vec2f(0.01), vec2f(0.99));
+    let localLight = textureSampleLevel(coarseTex, lin, glowUV, 0.0).rgb;
+    col += localLight * lightW;
+  }
   let wetEdge = max(bow.z, bandMask);
-  let glare = textureSampleLevel(coarseTex, lin, mix(in.uv, vec2f(0.5, 0.5), 0.68), 0.0).rgb;
-  col += localLight * (crest * (0.16 + 0.26 * F) * thick);
-  col += glare * (0.23 + 0.43 * crest) * max(wetEdge, resolved * 0.69);
+  let glintW = max(wetEdge, resolved * 0.69);
+  if (glintW > 0.0) {
+    let glare = textureSampleLevel(coarseTex, lin, mix(in.uv, vec2f(0.5, 0.5), 0.68), 0.0).rgb;
+    col += glare * (0.23 + 0.43 * crest) * glintW;
+  }
 
   // The haze: the scene softened, greyed by the sky's light the droplets scatter, and the lamps beyond it haloed
   if (hazeMask > 0.0) {
@@ -1150,7 +1192,7 @@ class DropSimBase {
     c.setPipeline(this.pSim); c.setBindGroup(0, this.gSim[f]); c.dispatchWorkgroups(Math.ceil(nDrops / 64));
     c.setPipeline(this.pClear); c.setBindGroup(0, this.gClear); c.dispatchWorkgroups(Math.ceil((tx * ty) / 64));
     c.setPipeline(this.pBin); c.setBindGroup(0, this.gBin[f]); c.dispatchWorkgroups(Math.ceil(nDrops / 64));
-    if (this.pFlow) { c.setPipeline(this.pFlow); c.setBindGroup(0, this.gFlow[f]); c.dispatchWorkgroups(tw / 8, th / 8); }
+    if (this.pFlow && this.u[39] <= 0.5) { c.setPipeline(this.pFlow); c.setBindGroup(0, this.gFlow[f]); c.dispatchWorkgroups(tw / 8, th / 8); }
     if (this.pRelease && this.u[38] > 0) {
       c.setPipeline(this.pRelease); c.setBindGroup(0, this.gRelease[f]); c.dispatchWorkgroups(8, 2);
     }
@@ -1419,8 +1461,20 @@ class Windscreen extends DropSimBase {
     if (this.windows) this._stepDoors(enc);
     this._stepSim(enc);
     const sIdx = Math.min(srcIdx, this._drawGroups.length - 1);
-    drawFullscreen(enc, this.pDraw, [this.view], [this._drawGroups[sIdx][this._trailFlip]], 'glass-water', [0, 0, 0, 0]);
-    if (this.windows) drawFullscreen(enc, this.pDraw, [this.view], [this._doorGroups[sIdx][this.side._trailFlip]], 'door-water');
+    // Windscreen and door water occupy complementary pixels of the same pane map.
+    // Draw both in one pass so the target is cleared and stored once.
+    const pass = enc.beginRenderPass({
+      label: 'glass-water',
+      colorAttachments: [{ view: this.view, loadOp: 'clear', storeOp: 'store', clearValue: [0, 0, 0, 0] }],
+    });
+    pass.setPipeline(this.pDraw);
+    pass.setBindGroup(0, this._drawGroups[sIdx][this._trailFlip]);
+    pass.draw(3);
+    if (this.windows) {
+      pass.setBindGroup(0, this._doorGroups[sIdx][this.side._trailFlip]);
+      pass.draw(3);
+    }
+    pass.end();
     return true;
   }
 }

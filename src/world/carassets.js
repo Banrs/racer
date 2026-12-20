@@ -83,9 +83,10 @@ function decodeGeometry(raw) {
     for (let axis = 0; axis < 3; axis++) offset = readDeltaPlanes16(raw, offset, vertices, positions, 3, axis, min[axis], scale[axis]);
     const nx = bytes(vertices), ny = bytes(vertices);
     let octX = 0, octY = 0;
+    const oct = new Int8Array(vertices * 2);
     for (let i = 0; i < vertices; i++) {
-      octX = (octX + unzig(nx[i])) << 24 >> 24;
-      octY = (octY + unzig(ny[i])) << 24 >> 24;
+      octX = oct[i * 2] = (octX + unzig(nx[i])) << 24 >> 24;
+      octY = oct[i * 2 + 1] = (octY + unzig(ny[i])) << 24 >> 24;
       let x = octX / 127, y = octY / 127;
       const z = 1 - Math.abs(x) - Math.abs(y);
       const correction = Math.max(-z, 0);
@@ -102,6 +103,22 @@ function decodeGeometry(raw) {
     const parts = (flags & 1) ? bytes(vertices) : undefined;
     const indices = new Uint32Array(count);
     offset = readMeshIndices(raw, offset, indices, flags & 4);
+    // Flag 8: the vertices are stored in first-use order, and numbered in the lexicographic order of their quantised
+    // rows (position, octahedral normal, UV, zone, part), which the LODs and the windscreen fit depend on.
+    if (flags & 8) {
+      const P = positions, U = uvs;
+      const order = new Uint32Array(vertices).map((_, i) => i).sort((a, b) =>
+        P[a * 3] - P[b * 3] || P[a * 3 + 1] - P[b * 3 + 1] || P[a * 3 + 2] - P[b * 3 + 2] || oct[a * 2] - oct[b * 2] ||
+        oct[a * 2 + 1] - oct[b * 2 + 1] || (U ? U[a * 2] - U[b * 2] || U[a * 2 + 1] - U[b * 2 + 1] : 0) ||
+        zones[a] - zones[b] || parts[a] - parts[b]);
+      for (const [array, width] of [[positions, 3], [normals, 3], [uvs, 2], [zones, 1], [parts, 1]]) {
+        const stored = array?.slice();
+        for (let i = 0; stored && i < vertices * width; i++) array[i] = stored[order[(i / width) | 0] * width + i % width];
+      }
+      const rank = new Uint32Array(vertices);
+      order.forEach((v, i) => { rank[v] = i; });
+      for (let i = 0; i < count; i++) indices[i] = rank[indices[i]];
+    }
     return { positions, normals, uvs, zones, ao, parts, indices };
   }
   const result = { body: mesh(), wheel: mesh(), wheelRear: mesh() };

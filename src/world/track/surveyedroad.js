@@ -12,11 +12,20 @@ const assets = {
 };
 const terrain = new Map();
 
-function landscape(asset, stride) {
+function landscape(asset, stride, nx) {
   if (!terrain.has(asset)) terrain.set(asset, (async () => {
     const bytes = await inflateRaw(await assetBytes(asset));
     if (stride === 1) return bytes;
     const out = new Uint8Array(bytes.length), n = bytes.length / stride;
+    if (stride === 2) {
+      // uint16: zigzag residuals (mod 2^16) of west + south - south-west (tools/survey/heightfield.py)
+      const q = new Uint16Array(out.buffer);
+      for (let i = 0; i < n; i++) {
+        const z = bytes[i] | bytes[n + i] << 8, x = i % nx;
+        q[i] = ((z >>> 1) ^ -(z & 1)) + (x ? q[i-1] : 0) + (i >= nx ? q[i-nx] - (x ? q[i-nx-1] : 0) : 0);
+      }
+      return out;
+    }
     for (let k = 0; k < stride; k++) {
       for (let i = 0; i < n; i++) out[i*stride+k] = bytes[k*n+i];
     }
@@ -29,20 +38,53 @@ function unpack(bytes) {
   const n = new DataView(bytes.buffer, bytes.byteOffset, 4).getUint32(0, true);
   let at = 4 + n;
   const data = JSON.parse(new TextDecoder().decode(bytes.subarray(4, at)));
-  if (data.version !== 1) throw new Error('Unsupported circuit version');
-  for (const [key, [rows, cols, scale]] of Object.entries(data.arrays)) {
-    const dst = data[key] = scale === 1 ? new Int32Array(rows * cols) : new Float32Array(rows * cols);
-    for (let j = 0; j < cols; j++, at += rows*4) {
-      let v = 0;
+  if (data.version !== 3) throw new Error('Unsupported circuit version');
+  // Each column: zigzag first or second differences in `code >> 1` byte planes (tools/reconstruction/pack.py).
+  const ints = {}, kept = ['axis', 'left', 'where', 'apron'];
+  const scaled = (key, values) => {
+    const scale = data.arrays[key][2];
+    data[key] = scale === 1 ? Int32Array.from(values) : Float32Array.from(values, (v) => v / scale);
+  };
+  for (const [key, [rows, cols, , codes]] of Object.entries(data.arrays)) {
+    const dst = new Float64Array(rows * cols);
+    for (let j = 0; j < cols; at += rows * (codes[j] >> 1), j++) {
+      let v = 0, d = 0;
       for (let i = 0; i < rows; i++) {
-        const p = at + i;
-        v += bytes[p] | (bytes[p + rows] << 8) | (bytes[p + 2*rows] << 16) | (bytes[p + 3*rows] << 24);
-        dst[i*cols+j] = v / scale;
+        let z = 0;
+        for (let k = 0; k < codes[j] >> 1; k++) z |= bytes[at + k*rows + i] << 8*k;
+        d = (codes[j] & 1 ? d : 0) + ((z >>> 1) ^ -(z & 1));
+        dst[i*cols+j] = v += d;
       }
     }
+    if (kept.includes(key)) ints[key] = dst; else scaled(key, dst);
   }
-  if (bytes.length - at !== data.tiles.length/2 * 34*34) throw new Error('Incomplete circuit');
-  data.field = bytes.slice(at);
+  // Apron x and z (mm) are stored less their place on the centreline at the vertex's station and lateral offset:
+  // pack.py's predict, in the same float64 steps from the same integers.
+  const { axis, left, where, apron } = ints, stations = axis.length/2, ds = data.length/stations;
+  const [ax, lf, wh] = ['axis', 'left', 'where'].map((key) => data.arrays[key][2]);
+  for (let k = 0; k < apron.length/3; k++) {
+    const u = where[3*k]/wh/ds, i = Math.floor(u) % stations, j = (i+1) % stations, t = u - Math.floor(u);
+    const lat = where[3*k+1]/wh;
+    for (let c = 0; c < 2; c++) {
+      apron[3*k+c] += Math.floor(1000*(axis[2*i+c]/ax*(1-t) + axis[2*j+c]/ax*t
+        + lat*(left[2*i+c]/lf*(1-t) + left[2*j+c]/lf*t)) + .5);
+    }
+  }
+  for (const key of kept) scaled(key, ints[key]);
+  // The 32x32 page cores, then the overlap: two +z rows and two +x columns, from the neighbour or stored.
+  const pages = data.tiles.length/2, field = data.field = new Uint8Array(pages*1156);
+  const id = new Map(), row = (p, r) => p*1156 + r*34;
+  for (let p = 0; p < pages; p++) id.set(pairKey(data.tiles[2*p], data.tiles[2*p+1]), p);
+  for (let p = 0; p < pages; p++) for (let r = 0; r < 32; r++) field.set(bytes.subarray(at, at += 32), row(p, r));
+  for (let p = 0; p < pages; p++) for (let r = 32; r < 34; r++) {
+    const q = id.get(pairKey(data.tiles[2*p], data.tiles[2*p+1] + 1)), from = q === undefined ? -1 : row(q, r-32);
+    field.set(from < 0 ? bytes.subarray(at, at += 32) : field.subarray(from, from + 32), row(p, r));
+  }
+  for (let p = 0; p < pages; p++) for (let r = 0; r < 34; r++) {
+    const q = id.get(pairKey(data.tiles[2*p] + 1, data.tiles[2*p+1])), from = q === undefined ? -1 : row(q, r);
+    field.set(from < 0 ? bytes.subarray(at, at += 2) : field.subarray(from, from + 2), row(p, r) + 32);
+  }
+  if (at !== bytes.length) throw new Error('Incomplete circuit');
   return data;
 }
 
@@ -53,7 +95,7 @@ async function prepareCircuit(def) {
   if (!preparing.has(def)) preparing.set(def,(async () => {
     const h = def.env.heightfield;
     const [data, forest, course] = await Promise.all([
-      landscape(h.asset, h.encoding === 'float32' ? 4 : 2),
+      landscape(h.asset, h.encoding === 'float32' ? 4 : 2, h.nx),
       h.forestAsset && landscape(h.forestAsset,1),
       Promise.resolve(assetBytes(asset)).then(inflateRaw).then(unpack),
     ]);

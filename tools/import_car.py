@@ -164,8 +164,13 @@ def encode(P, N, U, Z, T, uvs):
     qu = np.clip(np.rint(U * 65535), 0, 65535).astype(np.int64) if uvs else np.zeros((len(P), 2), np.int64)
     uniq, inv = np.unique(np.concatenate([q, o, qu, Z[:, None], T[:, None]], 1), axis=0, return_inverse=True)
     tri = inv.reshape(-1, 3); tri = tri[(tri[:, 0] != tri[:, 1]) & (tri[:, 1] != tri[:, 2]) & (tri[:, 0] != tri[:, 2])]
-    idx = tri.reshape(-1).astype(np.int64)
-    flags = 1 | 4 | (2 if uvs else 0)
+    return write_mesh(mn, scale, uniq, tri.reshape(-1).astype(np.int64), uvs), len(uniq), len(tri)
+# uniq is in np.unique's row order, which numbers the vertices. They are written in first-use order (unused ones last),
+# so neighbours in the index stream are near in every stream; flag 8 tells the decoder to sort them back.
+def write_mesh(mn, scale, uniq, idx, uvs):
+    first = np.full(len(uniq), len(idx)); np.minimum.at(first, idx, np.arange(len(idx)))
+    order = np.argsort(first, kind="stable"); uniq = uniq[order]; idx = np.argsort(order)[idx]
+    flags = 1 | 4 | 8 | (2 if uvs else 0)
     out = bytearray(struct.pack("<3f3f3I", *mn, *scale, len(uniq), len(idx), flags))
     def stream16(col):
         d = ((np.diff(uniq[:, col], prepend=0) + 32768) % 65536) - 32768; c = ((d << 1) ^ (d >> 15)) & 0xFFFF
@@ -185,7 +190,7 @@ def encode(P, N, U, Z, T, uvs):
     while rest.any(): count += rest > 0; rest = rest >> 7
     cols = np.stack([((v >> (7 * c)) & 127) | np.where(c < count - 1, 128, 0) for c in range(int(count.max()))], 1)
     out += cols[np.arange(cols.shape[1])[None, :] < count[:, None]].astype(np.uint8).tobytes()
-    return bytes(out), len(uniq), len(tri)
+    return bytes(out)
 
 # --------------------------------------------------------------------------------------------------------------- rig
 # Connected pieces of a triangle soup (corners welded by position); with `angle` (degrees) pieces also end at edges

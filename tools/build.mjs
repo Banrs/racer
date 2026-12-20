@@ -87,6 +87,53 @@ function resolve(from, spec) {
   return id;
 }
 
+// Drops whole-line `//` comments and indentation from code, and from WGSL templates (`/* wgsl */` before the backtick),
+// but nowhere else: other templates, strings, block comments and regular expressions keep every character.
+function strip(id, code) {
+  const out = [], stack = [{ wgsl: null, braces: 0 }];   // code (wgsl null) and `${` frames, and the templates around
+  let inner = null, prev = '', word = '';                // inner: a quote, '*' (block comment) or '/' (regex)
+  for (const line of code.split('\n')) {
+    const top = stack.at(-1), body = line.trimStart();
+    const free = !inner && (top.wgsl === null || (top.wgsl && !/[`\\]|\$\{|\*\//.test(body)));
+    if (free && body.startsWith('//')) continue;
+    const text = !inner && top.wgsl !== false ? body : line;
+    out.push(text);
+    let regexClass = false;
+    prev += ' ';
+    for (let i = 0; i < text.length; i++) {
+      const c = text[i], frame = stack.at(-1);
+      if (inner === '*') { if (c === '*' && text[i + 1] === '/') inner = null, i++; continue; }
+      if (inner) {
+        if (c === '\\') i++;
+        else if (inner === '/' && (c === '[' || c === ']')) regexClass = c === '[';
+        else if (c === inner && !(inner === '/' && regexClass)) inner = null, prev = word = 'x';
+        continue;
+      }
+      if (frame.wgsl !== null) {
+        if (c === '\\') i++;
+        else if (c === '`') stack.pop(), prev = word = 'x';
+        else if (c === '$' && text[i + 1] === '{') stack.push({ wgsl: null, braces: 0 }), i++, prev = '{';
+        continue;
+      }
+      if (c === '/' && text[i + 1] === '/') break;
+      if (c === '/' && text[i + 1] === '*') { inner = '*'; i++; continue; }
+      if (c === '/' && (/^\s*$|[(,=:[!&|?{};+\-*%<>~^]\s*$/.test(prev)
+        || /^(return|typeof|case|in|of|new|delete|void|throw|yield|await)$/.test(word))) { inner = '/'; continue; }
+      if (c === "'" || c === '"') { inner = c; continue; }
+      if (c === '`') { stack.push({ wgsl: /\/\* wgsl \*\/\s*$/.test(text.slice(0, i)) }); continue; }
+      if (c === '{') frame.braces++;
+      if (c === '}' && frame.braces-- === 0) { stack.pop(); continue; }
+      if (/\s/.test(c)) { prev += ' '; continue; }
+      word = /[\w$]/.test(c) ? (/[\w$]$/.test(prev) ? word : '') + c : '';
+      prev = c;
+    }
+    const open = inner === '/' || ((inner === "'" || inner === '"') && !text.endsWith('\\'));
+    if (open) throw new BuildError(`${id}: strip lost track of a literal`);
+  }
+  if (inner || stack.length !== 1 || stack[0].braces) throw new BuildError(`${id}: strip lost track of a literal`);
+  return out.join('\n');
+}
+
 // One ES module -> { deps, code } where code is the body of its registry entry.
 function transform(id, text, node = false) {
   const lines = text.split('\n');
@@ -115,7 +162,7 @@ function transform(id, text, node = false) {
     return line;
   }).filter((line) => line !== null);
   out.push(exported && exported.length ? `return { ${exported.join(', ')} };` : 'return {};');
-  const code = out.join('\n') + '\n';
+  const code = strip(id, out.join('\n') + '\n');
   // Whatever the line rules miss (top-level await, import.meta, ...) would stop the whole bundle from parsing.
   try { new Function('"use strict";\n' + code); } catch (e) { throw new BuildError(`${id}: ${e.message}`); }
   return { deps, code };
@@ -173,7 +220,7 @@ function build({ carassets, singlePlayer, level = 9 } = {}) {
   const packed = packedBlocks(blocks, assets, level).join('\n');
   const prologue = "(() => {\n'use strict';\n" + flags + 'const __ASSET = window.__agAsset;\ndelete window.__agAsset;\n'
     + 'let __WORKER = window.__agWorker;\ndelete window.__agWorker;\nconst __m = Object.create(null);';
-  // The car worker's script around its blocks: no assets (it is sent the bytes it needs), then its entry's serve().
+  // The car worker's script around its blocks: no assets (it needs none), then its entry's serve().
   const workerPrologue = "'use strict';\n" + flags
     + "const __ASSET = async (name) => { throw new Error('the car worker has no asset ' + name); };\nlet __WORKER = null;\nconst __m = Object.create(null);";
   const workerEpilogue = `__m[${JSON.stringify(WORKER_ENTRY)}].serve();`;

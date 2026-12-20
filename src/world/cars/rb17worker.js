@@ -1,4 +1,4 @@
-// The RB17 is built from code: about 4 s of CPU each time the game starts, and 1 s more for its LODs. Where the page
+// The RB17 is built from code: about 2 s of CPU each time the game starts, and under 1 s more for its LODs. Where the page
 // carries that code (core/worker.js: the built page) a worker builds both, and the main thread goes on with the
 // renderer and the circuit meanwhile. Anywhere else, or if the worker cannot run, the model is built here (and its LODs
 // by Cars.init). Either way the same code runs, so the model is the same.

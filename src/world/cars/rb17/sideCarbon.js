@@ -254,9 +254,7 @@ function addVane(mesh) {
   carbonPlate(mesh, [...apron, ...vane], {
     half: (_, i) => lerp(.00245, .00155, sstep5(.644, 1, cols[Math.max(0, i - apron.length)])), opening,
   });
-  const v0 = mesh.vertexCount, i0 = mesh.i.length;
-  attachShelf(mesh, socket.slice(start, end + 1), foot);
-  mesh.mirrorRange(v0, i0);
+  mesh.mirrored(() => attachShelf(mesh, socket.slice(start, end + 1), foot));
 }
 
 function attachShelf(mesh, socket, foot) {
@@ -466,15 +464,10 @@ function addStay(mesh, bladeHeight) {
 }
 
 function addSideCarbon(mesh, bladeHeight, surface) {
-  mesh.label('vane');
   addVane(mesh);
-  mesh.label('mouthLip');
   addMouthLip(mesh);
-  mesh.label('fence');
   addFence(mesh, bladeHeight);
-  mesh.label('stay');
   addStay(mesh, bladeHeight);
-  mesh.label('fixings');
   addFixings(mesh, surface);
 }
 

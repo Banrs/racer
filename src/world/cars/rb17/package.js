@@ -76,10 +76,6 @@ const PKG = {
   },
 };
 
-// Shared reference curves for the adjoining panels. Rolled edges and
-// working clearances are applied on the final skins.
-const FOREBODY_AFT_S = -0.88;
-
 // Carbon greenhouse / roof hoop / engine coaming outer boundary: s in [GH_S0, +2.190] -> { w, h }
 //    Shared by forebody (bonnet cowl), sidepod (door beltline), rear (haunch engine-cover split), and greenhouse!
 //    Its front is the wiper housing (photo 005): a tongue of carbon with a half-round nose at s = -1.918,
@@ -184,4 +180,4 @@ const SUSP_PTS = {
   },
 };
 
-export { PKG, GH_S0, GH_S1, greenhouseEdge, greenhouseSpineH, FOREBODY_AFT_S, SUSP_PTS };
+export { PKG, GH_S0, GH_S1, greenhouseEdge, greenhouseSpineH, SUSP_PTS };

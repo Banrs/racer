@@ -35,12 +35,17 @@ class Triangulation {
     this.stack = [];
     this.last = 0;
     this.live = [];
+    // relax skips an edge judged after the last change to either of its triangles
+    this.clock = 1; this.changed = []; this.seen = [];
   }
+  touch(e) { this.changed[(e / 3) | 0] = this.clock++; }
   put(e, i) {
+    this.touch(e);
     this.start[e] = i;
     this.vertex[i].edge = e;
   }
   link(e, f) {
+    this.touch(e); if (f >= 0) this.touch(f);
     this.opposite[e] = f;
     if (f >= 0) this.opposite[f] = e;
   }
@@ -393,6 +398,9 @@ function relax(dt, flip) {
     for (let e = 0; e < p.length; e++) {
       const f = t[e];
       if (f < e || !live[Math.floor(e / 3)]) continue;
+      const seen = dt.seen[e];
+      if (seen > (dt.changed[(e / 3) | 0] ?? 0) && seen > (dt.changed[(f / 3) | 0] ?? 0)) continue;
+      dt.seen[e] = dt.clock++;
       const a = v[p[e]],
         b = v[p[f]],
         c = v[p[prev(e)]],
@@ -500,6 +508,7 @@ function distribute(dt, sample, flip) {
     if (ok) {
       m.edge = a.edge;
       v[i] = m;
+      dt.seen = [];
     }
   }
 }
@@ -548,40 +557,6 @@ function improve(dt, sample, flip) {
   relax(dt, flip);
 }
 
-// A very slender triangle in the parameter plane can fold across a
-// curved chord even when the normal interpolation error is small. Split
-// its longest free edge and reconsider the diagonals in the new patch.
-// Never move trim points or reverse a single face to conceal a fold.
-function resolveFolds(dt, sample, flip) {
-  const { start: p, opposite: t, vertex: v, live } = dt;
-  const sign = flip ? -1 : 1;
-  for (let pass = 0; pass < 6; pass++) {
-    let divided = 0;
-    for (let i = 0, end = p.length; i < end; i += 3) {
-      if (!live[i / 3]) continue;
-      const a = v[p[i]], b = v[p[i + 1]], c = v[p[i + 2]];
-      const face = vCross(vSub(b.p, a.p), vSub(c.p, a.p));
-      if (sign * vDot(face, vAdd(vAdd(a.n, b.n), c.n)) > 0) continue;
-      let edge = -1, length = 0;
-      for (let j = i; j < i + 3; j++) {
-        if (t[j] < 0) continue;
-        const d = vSub(v[p[j]].p, v[p[next(j)]].p);
-        const size = vDot(d, d);
-        if (size > length) {
-          length = size;
-          edge = j;
-        }
-      }
-      if (edge < 0) continue;
-      const x = v[p[edge]], y = v[p[next(edge)]];
-      divide(dt, edge, sample((x.u + y.u) / 2, (x.v + y.v) / 2));
-      divided++;
-    }
-    if (!divided) return;
-    relax(dt, flip);
-  }
-}
-
 function surfaceMesh(rings, sample, emit, flip, pitch) {
   const dt = new Triangulation();
   const loops = rings.map(ring => ring.map(f => dt.insert(f)));
@@ -593,7 +568,6 @@ function surfaceMesh(rings, sample, emit, flip, pitch) {
     distribute(dt, sample, flip);
   }
   if (!pitch) improve(dt, sample, flip);
-  resolveFolds(dt, sample, flip);
   const { start, vertex, live } = dt;
   for (let i = 0; i < start.length; i += 3) {
     if (live[i / 3]) emit(vertex[start[i]], vertex[start[i + 1]], vertex[start[i + 2]]);

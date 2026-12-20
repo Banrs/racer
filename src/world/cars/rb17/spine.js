@@ -567,15 +567,10 @@ function addJointBacking(mesh) {
 }
 
 function addSpine(mesh, roof, footprint) {
-  mesh.label('gills');
   addGills(mesh, roof);
-  mesh.label('duct');
   addDuct(mesh, roof, footprint);
-  mesh.label('fin');
   addFin(mesh);
-  mesh.label('jointBacking');
   addJointBacking(mesh);
-  mesh.label('tailpipe');
   addTailpipe(mesh);
 }
 

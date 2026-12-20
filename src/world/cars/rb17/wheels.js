@@ -714,27 +714,21 @@ function buildWheelMesh(isRear) {
   const mesh = new CarMesh();
 
   // 1. The tread is round here. Its footprint forms after spin and camber at draw time.
-  mesh.label('tyre');
   emitTyre(mesh, spec, isRear);
 
   // 2. Stepped laminated carbon rim barrel & chamfered bead flanges
-  mesh.label('barrel');
   for (const profile of buildRimBarrelProfile(spec, isRear)) revolveW(mesh, [0, 0, 0], profile, RING_STEPS, { zone: ZONE.CARBON });
 
   // 3. Spider: ten lands and their windows
-  mesh.label('spokes');
   emitSpider(mesh, isRear);
 
   // 4. Centre-lock hub
-  mesh.label('centre lock');
   emitCentreLockHub(mesh, isRear, -brk.wOffset);
 
   // 5. Machined 6 o'clock valve stem
-  mesh.label('valve');
   emitValveStem(mesh, isRear);
 
   // 6. Spinning ventilated carbon-carbon brake disc, brake bell & floating drive bobbins
-  mesh.label('rotor');
   emitSpinningBrakeRotor(mesh, isRear);
 
   return mesh.build();
@@ -819,9 +813,7 @@ function emitWheelhouseLiner(mesh, isRear) {
   emitThickSurface(mesh, shell, rows, t,
     isRear ? .0018 : .0012, { zone: ZONE.CARBON, ao: (_, v) => .30 + .11 * v });
   if (isRear) {
-    mesh.label('rearDuct');
     emitRearDuct(mesh, shell, inner, outer);
-    mesh.label('archBell');
     emitRearArchReturn(mesh, outer, crown);
   } else emitFrontArchReturn(mesh, outer, crown);
 }
@@ -1166,13 +1158,9 @@ function emitBrakeCarriers(mesh, isRear) {
 function addWheelhouseAndBrakes(bodyMesh) {
   const prevPart = bodyMesh.curPart;
   bodyMesh.curPart = PKG.PART.BODY;
-  bodyMesh.label('frontLiner');
   emitWheelhouseLiner(bodyMesh, false);
-  bodyMesh.label('rearLiner');
   emitWheelhouseLiner(bodyMesh, true);
-  bodyMesh.label('frontBrakes');
   emitBrakeCarriers(bodyMesh, false);
-  bodyMesh.label('rearBrakes');
   emitBrakeCarriers(bodyMesh, true);
   bodyMesh.curPart = prevPart;
 }

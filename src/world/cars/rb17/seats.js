@@ -188,13 +188,10 @@ function beltMotion(mesh, w, first) {
 
 function addSeat(mesh, w) {
   const who = w < 0 ? 'Driver' : 'Passenger';
-  mesh.label(who + ' bucket');
   seatShell(mesh, w);
-  mesh.label(who + ' harness');
   const first = mesh.vertexCount;
   restraint(mesh, w);
   const belt = w < 0 ? beltMotion(mesh, w, first) : null;
-  mesh.label(who + ' head surround');
   headSurround(mesh, w);
   return belt;
 }

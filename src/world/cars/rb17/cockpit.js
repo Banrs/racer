@@ -11,7 +11,6 @@ const top = (x, y, z) => [y, x, z];
 const front = (x, y, z) => [-z, x, y];
 
 function cell(mesh) {
-  mesh.label('Cockpit well');
   // The sill follows the canopy line. Its inboard radius widens as it
   // clears the footwell and meets the top flange of the tub.
   const rail = stations([
@@ -36,7 +35,6 @@ function cell(mesh) {
       turned(mesh, wall, Z.TRIM, x, 530, [[34, 4], [35.3, 4]], 6);
     }
   }
-  mesh.label('Bulkheads');
   loft(mesh, stations([[195, 419], [455, 441], [667, 462], [717, 460],
     [801, 425], [868, 375], [897, 315], [908, 249], [912, 135]], 3).map(([h, half]) =>
     rounded(0, 93 + (865 - h) * .06, 2 * half, 64, 21).map(([x, s]) => face(x, h, s))), Z.CARBON, .62);
@@ -47,7 +45,6 @@ function cell(mesh) {
 }
 
 function scuttle(mesh) {
-  mesh.label('Dashboard and coaming');
   const hood = stations([
     [-1280, 252, 615, 34], [-1186, 306, 626, 58], [-1010, 367, 645, 83],
     [-866, 404, 665, 94], [-776, 419, 679, 104], [-741, 425, 680, 107],
@@ -75,7 +72,6 @@ function scuttle(mesh) {
 }
 
 function footwell(mesh) {
-  mesh.label('Footwell');
   const pedals = [];
   pad(mesh, top, Z.METAL, -167, -1060, 239, 244, 281, 24, 12, 4);
   for (const x of [-207, -123]) {

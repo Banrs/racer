@@ -10,6 +10,8 @@ import { ZONE } from '../src/world/carslot.js';
 import { panelHeight } from '../src/world/cars/rb17/body.js';
 import { PKG } from '../src/world/cars/rb17/package.js';
 import { ghEvalAtSW, windscreenTrim } from '../src/world/cars/rb17/greenhouse.js';
+import { addDoorJournals } from '../src/world/cars/rb17/doors.js';
+import { CarMesh } from '../src/world/cars/rb17/cad.js';
 import { bindMotion } from '../tools/rb17/preview/motion.js';
 
 const car = buildRB17Car({ sections: ['greenhouse', 'suspension'] });
@@ -65,12 +67,16 @@ function viewer(source) {
 }
 
 test('both pivots stay inside the closed skins and the painted links sit flush across the joint', () => {
-  const { positions, parts, zones, labels } = car.body;
-  const index = labels.findIndex(([, label]) => label === 'hingeJournal');
-  assert.ok(index >= 0);
+  const { positions, parts, zones } = car.body;
+  // The journals are found in the body as the run of vertices they emit on their own.
+  const pins = new CarMesh();
+  addDoorJournals(pins, ZONE.TRIM);
+  const pin = pins.build().positions, at = (k, j) => positions.subarray(3*k, 3*k + j.length).every((x, n) => x === j[n]);
+  const first = [...Array(parts.length).keys()].find(k => at(k, pin));
+  assert.ok(first >= 0);
   const faces = new Set(), bearings = new Set();
   for (let i = 0; i < parts.length; i++) {
-    const journal = i >= labels[index][0] && i < labels[index+1][0];
+    const journal = i >= first && i < first + pin.length / 3;
     if (!journal && (zones[i] !== ZONE.PAINT || ![P.DOOR_L, P.DOOR_R].includes(parts[i]))) continue;
     const [x,h,s] = positions.subarray(3*i, 3*i+3), w = Math.abs(x);
     const side = x < 0 ? P.DOOR_L : P.DOOR_R;

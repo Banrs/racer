@@ -134,9 +134,7 @@ function bladeHeight(s, w) {
 }
 
 function addSidepods(mesh) {
-  mesh.label('undercut');
   addUndercut(mesh);
-  mesh.label('sillBlade');
   const ss = [-.236, -.234, -.231, -.226, -.219, ...linspace(-.21, .30, 23), ...linspace(.35, 1.05, 13), ...linspace(1.08, 1.24, 12)];
   const blade = ss.map(x => linspace(0, 1, 9).map(t => {
     const s = x + .006 * (2 * t - 1) ** 2 * sstep5(-.205, -.236, x) - .008 * (1 - t) * sstep5(1.19, 1.24, x);

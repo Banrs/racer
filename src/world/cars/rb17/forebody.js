@@ -191,17 +191,11 @@ function addNoseBadge(mesh) {
 }
 
 function addForebody(mesh, lenses) {
-  mesh.label('noseKeel');
   addNoseKeel(mesh);
-  mesh.label('frontWing');
   addFrontWing(mesh);
-  mesh.label('headlamps');
   addHeadlamps(mesh, lenses);
-  mesh.label('noseBadge');
   addNoseBadge(mesh);
-  mesh.label('structure');
   addStructure(mesh);
-  mesh.label('ductRoof');
   addDuctRoof(mesh);
 }
 

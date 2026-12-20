@@ -247,11 +247,8 @@ function addFloor(mesh) {
     });
     carbonPlate(mesh, web, { half: .0014 });
   }
-  mesh.label('upperBlade');
   addUpperBlade(mesh);
-  mesh.label('tunnelFence');
   addTunnelFence(mesh);
-  mesh.label('tunnelReturn');
   addTunnelReturn(mesh);
 }
 

@@ -55,18 +55,15 @@ function offLines(loop, lines) {
 const area2 = (a, b, c) => (b[0] - a[0]) * (c[1] - a[1]) - (b[1] - a[1]) * (c[0] - a[0]);
 
 // Ear clipping for the few-sided facets along a cut; pinched and touching outlines are allowed.
-function ears(poly, emit, at, flip, limit = 24) {
+function ears(poly, emit, at, flip) {
   const p = poly.filter((a, i) => at(a) !== at(poly[(i + 1) % poly.length]));
-  for (let i = 0; i < p.length && p.length > 3;) { // spikes left by two pieces joined along a cell side
-    const a = p[(i + p.length - 1) % p.length], b = p[i], c = p[(i + 1) % p.length];
-    if ((a[0] === c[0] && a[1] === c[1]) || (a[0] === b[0] && a[1] === b[1])) { p.splice(i, 1); i = Math.max(0, i - 2); } else i++;
-  }
-  // On small cells consider all diagonals. Clipping the first available ear can
-  // strand three nearly collinear points along a trim. That facet can vanish on
-  // the float32 grid and leave a crack against the roll. Maximise the quality
-  // of the worst triangle, preserving every original point of the boundary.
   const n = p.length;
-  if (n >= 4 && n <= limit) {
+  if (n === 3 && area2(p[0], p[1], p[2]) > 1e-16) emit(p[0], p[1], p[2]);
+  // Consider all diagonals. Clipping the first available ear can strand three
+  // nearly collinear points along a trim. That facet can vanish on the float32
+  // grid and leave a crack against the roll. Maximise the quality of the worst
+  // triangle, preserving every original point of the boundary.
+  if (n >= 4) {
     const quality = new Float64Array(n * n), cut = new Uint8Array(n * n);
     // A very narrow ear can be positive in parameter space and inverted
     // on the car. Rank legal diagonals using the three surface positions
@@ -88,32 +85,15 @@ function ears(poly, emit, at, flip, limit = 24) {
         if (q > quality[cell]) { cut[cell] = k; quality[cell] = q; }
       }
     }
-    if (quality[n - 1] > 0) {
-      const triangulate = (i, j) => {
-        if (j - i < 2) return;
-        const k = cut[i * n + j];
-        emit(p[i], p[k], p[j]);
-        triangulate(i, k);
-        triangulate(k, j);
-      };
-      triangulate(0, n - 1);
-      return;
-    }
+    const triangulate = (i, j) => {
+      if (j - i < 2) return;
+      const k = cut[i * n + j];
+      emit(p[i], p[k], p[j]);
+      triangulate(i, k);
+      triangulate(k, j);
+    };
+    triangulate(0, n - 1);
   }
-  let guard = p.length * p.length + 8, i = 0;
-  while (p.length > 3 && guard-- > 0) {
-    const n = p.length, ia = (i + n - 1) % n, ic = (i + 1) % n, a = p[ia], b = p[i % n], c = p[ic % n];
-    const ar = area2(a, b, c);
-    let ok = ar > 1e-16;
-    if (ok) for (let k = 0; k < n && ok; k++) {
-      const q = p[k];
-      if (q === a || q === b || q === c) continue;
-      if ((q[0] === a[0] && q[1] === a[1]) || (q[0] === b[0] && q[1] === b[1]) || (q[0] === c[0] && q[1] === c[1])) continue;
-      if (area2(a, b, q) >= 0 && area2(b, c, q) >= 0 && area2(c, a, q) >= 0) ok = false;
-    }
-    if (ok) { emit(a, b, c); p.splice(i % n, 1); i = (i + p.length - 1) % p.length; } else if (Math.abs(ar) <= 1e-16 && guard < n * 4) { p.splice(i % n, 1); } else i = (i + 1) % n;
-  }
-  if (p.length === 3 && area2(p[0], p[1], p[2]) > 1e-16) emit(p[0], p[1], p[2]);
 }
 
 const signedArea = (loop) => {
@@ -131,16 +111,7 @@ function keyhole(outer, holes) {
   const sorted = holes.map(h => ({ h, i: h.reduce((m, p, k) => (p[0] < h[m][0] ? k : m), 0) })).sort((a, b) => a.h[a.i][0] - b.h[b.i][0]);
   for (const { h, i } of sorted) {
     const p = h[i];
-    const crosses = q => {
-      for (let k = 0; k < poly.length; k++) {
-        const a = poly[k], b = poly[(k + 1) % poly.length];
-        if (a === q || b === q) continue;
-        if (area2(p, q, a) * area2(p, q, b) < 0 && area2(a, b, p) * area2(a, b, q) < 0) return true;
-      }
-      return false;
-    };
-    const order = poly.map((q, k) => [((q[0] - p[0]) ** 2 + (q[1] - p[1]) ** 2), k]).sort((a, b) => a[0] - b[0]);
-    const [, best] = order.find(([, k]) => !crosses(poly[k])) ?? order[0];
+    const [, best] = poly.map((q, k) => [((q[0] - p[0]) ** 2 + (q[1] - p[1]) ** 2), k]).sort((a, b) => a[0] - b[0])[0];
     const ring = [...h.slice(i), ...h.slice(0, i)];
     poly = [...poly.slice(0, best + 1), ...ring, ring[0], ...poly.slice(best)];
   }
@@ -167,7 +138,7 @@ function boundaryFrames(panel, plan, faceIndex, style, span) {
     const [u, v] = q,
       joint = plan.frames.get(pointKey(q));
     const { p, n } = joint ?? panel.surface.frame(u, v);
-    frames.push({ u, v, p, n: panel.flip && !joint ? vScale(n, -1) : n });
+    frames.push({ u, v, p, n });
   };
   for (let i = 0; i < count; i++) {
     const q = loop[(first + i) % size];
@@ -185,14 +156,13 @@ function spaceTrims(panels, plans, fixed, styles) {
   const groups = new Map();
   for (const [name, plan] of Object.entries(plans)) {
     plan.omit = new Set();
-    const surface = panels[name].surface,
-      flip = panels[name].flip;
+    const surface = panels[name].surface;
     for (const { outer, holes } of plan.faces)
       for (const loop of [outer, ...holes]) {
         const chain = loop.map(q => {
           const common = plan.frames.get(pointKey(q));
           const { p, n } = common ?? surface.frame(q[0], q[1]);
-          const node = { p, n: flip && !common ? vScale(n, -1) : n, q, surface, flip, plan };
+          const node = { p, n, q, surface, plan };
           const key = common ?? q;
           if (!groups.has(key)) groups.set(key, []);
           groups.get(key).push(node);
@@ -242,7 +212,7 @@ function spaceTrims(panels, plans, fixed, styles) {
     // Even on a straight hem a strongly warped UV can miss its path
     // between the ends. Check the new span on the original surface.
     const f = x.surface.frame((a.q[0] + b.q[0]) * 0.5, (a.q[1] + b.q[1]) * 0.5);
-    return Math.max(cost, deviation(f.p, x.flip ? vScale(f.n, -1) : f.n));
+    return Math.max(cost, deviation(f.p, f.n));
   }
   for (const g of groups.values())
     for (const x of g)
@@ -294,7 +264,7 @@ function prepareJoints(panels, joints, styles) {
       for (const loop of face) {
         const fs = loop.map(([u, v]) => {
           const { p, n } = panel.surface.frame(u, v);
-          return { p, n: panel.flip ? vScale(n, -1) : n };
+          return { p, n };
         });
         for (let i = 0; i < loop.length; i++) {
           const a = loop[i],
@@ -302,7 +272,7 @@ function prepareJoints(panels, joints, styles) {
           const at = t => {
             const q = [a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t, a[2]];
             const { p, n } = panel.surface.frame(q[0], q[1]);
-            return { q, p, n: panel.flip ? vScale(n, -1) : n };
+            return { q, p, n };
           };
           const prev = loop[(i + loop.length - 1) % loop.length];
           const near = a[2] && !styles[a[2]]?.paired && (a[2] !== b[2] || prev[2] !== a[2]);
@@ -315,9 +285,6 @@ function prepareJoints(panels, joints, styles) {
     return segments.get(loop[(start + i + loop.length) % loop.length]);
   };
   const share = (a, b, l, r, x, y) => {
-    if (vLen(vSub(l.p, r.p)) > 0.0002 || vDot(l.n, r.n) < 0.995) {
-      throw new Error('Discontinuous panel joint at ' + l.p.join(', '));
-    }
     const ka = pointKey(x),
       kb = pointKey(y);
     const f = a.frames.get(ka) ?? b.frames.get(kb) ?? { p: vScale(vAdd(l.p, r.p), 0.5), n: vNorm(vAdd(l.n, r.n)) };
@@ -392,7 +359,6 @@ function prepareJoints(panels, joints, styles) {
     const style = styles[tag];
     if (!style?.opposite) continue;
     const top = group(tag), bottom = group(style.opposite).reverse();
-    if (top.length !== bottom.length) throw new Error('Missing span on folded edge ' + tag);
     for (const [i, a] of top.entries()) {
       const b = bottom[i];
       if (!a.cuts && !b.cuts) continue;
@@ -459,21 +425,12 @@ function emitInlay(mesh, surface, grid, outlines, zone) {
   const tri = (a, b, c) => mesh.tri(frameAt(a).id, frameAt(b).id, frameAt(c).id);
   const last = grid.length - 1;
   for (let i = 0; i < last && column.length; i++) {
-    const u0 = grid[i], u1 = grid[i + 1];
     let strip = column;
-    if (i + 1 < last) [strip, column] = splitRegion(column, 0, u1);
+    if (i + 1 < last) [strip, column] = splitRegion(column, 0, grid[i + 1]);
     for (let j = 0; j < last && strip.length; j++) {
-      const v0 = grid[j], v1 = grid[j + 1];
       let cell = strip;
-      if (j + 1 < last) [cell, strip] = splitRegion(strip, 1, v1);
+      if (j + 1 < last) [cell, strip] = splitRegion(strip, 1, grid[j + 1]);
       if (!cell.length) continue;
-      if (cell.length === 1 && signedArea(cell[0]) > (u1 - u0) * (v1 - v0) * (1 - 1e-9)
-        && cell[0].every(([u, v]) => (u === u0 || u === u1) && (v === v0 || v === v1))) {
-        const [a, b, c, d] = [[u0, v0], [u1, v0], [u1, v1], [u0, v1]].map(frameAt);
-        if (vLen(vSub(a.p, c.p)) <= vLen(vSub(b.p, d.p))) mesh.quad(a.id, b.id, c.id, d.id);
-        else { mesh.tri(a.id, b.id, d.id); mesh.tri(b.id, c.id, d.id); }
-        continue;
-      }
       const outer = cell.filter(l => signedArea(l) > 0), holes = cell.filter(l => signedArea(l) <= 0);
       if (holes.length && outer.length === 1) ears(keyhole(outer[0], holes), tri, frameAt, false);
       else for (const loop of outer) ears(loop, tri, frameAt, false);
@@ -507,8 +464,7 @@ function fadeOut(pts, closed, edge) {
 // of two quads. Use those triangles to locate the seat in three dimensions,
 // preserving the boundary the rest of the roll already uses.
 function socketInReturn(mesh, strip, socket) {
-  const point = id => [mesh.p[3 * id + 2], mesh.p[3 * id], mesh.p[3 * id + 1]];
-  const frame = id => ({ id, p: point(id), n: [mesh.n[3 * id + 2], mesh.n[3 * id], mesh.n[3 * id + 1]] });
+  const frame = id => ({ id, p: mesh.point(id), n: mesh.normal(id) });
   const rows = strip.map(ids => ids.map(frame));
   const outside = [...rows.map(r => r[0]), rows.at(-1)[1], ...rows.map(r => r[2]).reverse(), rows[0][1]];
   const facets = [];
@@ -531,7 +487,7 @@ function socketInReturn(mesh, strip, socket) {
   const border = loop(outside), hole = loop(inside);
   if (signedArea(border) < 0) border.reverse();
   if (signedArea(hole) > 0) hole.reverse();
-  ears(keyhole(border, [hole]), (a, b, c) => mesh.tri(a[2].id, c[2].id, b[2].id), a => a[2], true, 64);
+  ears(keyhole(border, [hole]), (a, b, c) => mesh.tri(a[2].id, b[2].id, c[2].id), a => a[2], true);
   socket.attach(mesh, inside.map(f => f.p));
 }
 
@@ -945,10 +901,9 @@ function decodeLoop(data) {
   for (let i = 0; i < data.length; i += 3) { u += data[i]; v += data[i + 1]; out.push([u * 1e-6, v * 1e-6, data[i + 2]]); }
   return out;
 }
-function decodePanel({ net, flip, faces }) {
+function decodePanel({ net, faces }) {
   return {
     surface: new BicubicSurface(net),
-    flip,
     faces: faces.map(([outer, ...holes]) => ({ outer: decodeLoop(outer), holes: holes.map(decodeLoop) })),
   };
 }

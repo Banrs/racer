@@ -95,19 +95,14 @@ function instruments(mesh) {
 }
 
 function addSteering(mesh) {
-  mesh.label('Steering column');
   turned(mesh, wheel, Z.METAL, 0, 0, [[-238, 24], [-190, 24], [-187, 18], [-78, 18], [-75, 23], [-65, 23]], 28);
   mesh.curPart = PKG.PART.STEER_WHEEL;
-  mesh.label('Release and paddles');
   turned(mesh, wheel, Z.ALLOY, 0, 0, [[-65, 23], [-62, 29], [-51, 29], [-48, 24], [-30, 24], [-21, 38], [-12, 38]], 36);
   turned(mesh, wheel, Z.METAL, 0, 0, [[-61, 29], [-60, 30], [-54, 30], [-53, 29]], 36);
 
-  mesh.label('Wheel body and grips');
   pad(mesh, wheel, Z.CARBON, 0, 0, -4, 202, 164, 28, 24, 4, .9, 8);
   for (const hand of [-1, 1]) grip(mesh, hand);
-  mesh.label('Backlit switch banks');
   for (const hand of [-1, 1]) switchBank(mesh, hand);
-  mesh.label('Instruments');
   instruments(mesh);
   mesh.curPart = PKG.PART.BODY;
   return {

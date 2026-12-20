@@ -579,26 +579,14 @@ function onBothSides(mesh, right, left, build) {
 
 function addSuspension(mesh) {
   const P = PKG.PART;
-  mesh.label('rearCarrier');
   addRearCarrier(mesh);
-  const v = mesh.vertexCount, i = mesh.i.length;
-  mesh.label('wheelDuct');
-  bayGuide(mesh);
-  mesh.mirrorRange(v, i);
-  mesh.label('bayFasteners');
-  const start = mesh.vertexCount, first = mesh.i.length;
-  bayFasteners(mesh);
-  mesh.mirrorRange(start, first);
+  mesh.mirrored(() => bayGuide(mesh));
+  mesh.mirrored(() => bayFasteners(mesh));
   // Each front link turns about a different outboard point on the upright.
-  mesh.label('frontUpper');
   onBothSides(mesh, P.SUSP_FR, P.SUSP_FL, addFrontUpper);
-  mesh.label('frontLower');
   onBothSides(mesh, P.LOWER_FR, P.LOWER_FL, addFrontLower);
-  mesh.label('trackRod');
   onBothSides(mesh, P.TRACK_ROD_FR, P.TRACK_ROD_FL, addTrackRod);
-  mesh.label('frontPushRod');
   onBothSides(mesh, P.PUSH_ROD_FR, P.PUSH_ROD_FL, addFrontPushRod);
-  mesh.label('rearCorner');
   onBothSides(mesh, P.SUSP_RR, P.SUSP_RL, addRearUpper);
   onBothSides(mesh, P.LOWER_RR, P.LOWER_RL, addRearLower);
   onBothSides(mesh, P.PUSH_ROD_RR, P.PUSH_ROD_RL, addRearPushRod);

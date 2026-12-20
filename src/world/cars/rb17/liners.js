@@ -60,9 +60,7 @@ function addOutletDuct(mesh) {
 }
 
 function addLiners(mesh) {
-  mesh.label('outletDuct');
   addOutletDuct(mesh);
-  mesh.label('mouthRoof');
   addMouthRoof(mesh);
 }
 

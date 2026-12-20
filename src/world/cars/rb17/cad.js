@@ -232,27 +232,14 @@ class BicubicSurface {
 
 // A scalar field z(x, y) as a uniform bicubic B-spline (C2 everywhere): coefficient (i, j) sits at
 // (x0 + (i - 1) dx, y0 + (j - 1) dy), so the field is defined on [x0, x0 + (nx - 3) dx] x [y0, y0 + (ny - 3) dy]
-// and held at the border value outside. mirrorY: the stored columns start at y = 0 and the field is even in y.
-// The fitted fields of fitdata.js (tools/rb17/fit_fore.py) use this basis.
+// and held at the border value outside.
 class UniformField {
-  constructor(spec, mirrorY = false) {
+  constructor(spec) {
     this.x0 = spec.s0; this.dx = spec.ds; this.nx = spec.ns;
-    this.y0 = spec.w0; this.dy = spec.dw;
-    this.mirrorY = mirrorY;
-    if (mirrorY) {
-      // Stored column k is at y = k dy; add the mirrored column at -dy in front.
-      this.ny = spec.nw + 1;
-      this.c = new Float64Array(this.nx * this.ny);
-      for (let i = 0; i < this.nx; i++) {
-        for (let j = 0; j < this.ny; j++) this.c[i * this.ny + j] = spec.c[i * spec.nw + Math.abs(j - 1)];
-      }
-    } else {
-      this.ny = spec.nw;
-      this.c = Float64Array.from(spec.c);
-    }
+    this.y0 = spec.w0; this.dy = spec.dw; this.ny = spec.nw;
+    this.c = Float64Array.from(spec.c);
   }
   eval(x, y) {
-    if (this.mirrorY) y = Math.abs(y);
     let fx = (x - this.x0) / this.dx, fy = (y - this.y0) / this.dy;
     const mx = this.nx - 3 - 1e-9, my = this.ny - 3 - 1e-9;
     fx = fx < 0 ? 0 : fx > mx ? mx : fx;
@@ -316,6 +303,7 @@ function sdfPolygon(x, y, poly) {
 }
 
 // ---- CarMesh: Direct emitter into Alpenglow MODEL frame (with exact analytical normals) ------------
+// build() winds every face to agree with its vertex normals; winding in `i` matters only to code reading it back first.
 class CarMesh {
   constructor() {
     this.p = [];
@@ -327,13 +315,10 @@ class CarMesh {
     this.i = [];
     this.curPart = 0;
   }
-  // Authoring names travel with ranges of vertex indices. This lets picked
-  // triangles identify their surface even when grouped again by material.
-  label(name) {
-    this.labels ??= [];
-    this.labels.push([this.vertexCount, name]);
-  }
   get vertexCount() { return this.zone.length; }
+  // A vertex read back in the car frame [s, w, h].
+  point(id) { return [this.p[3 * id + 2], this.p[3 * id], this.p[3 * id + 1]]; }
+  normal(id) { return [this.n[3 * id + 2], this.n[3 * id], this.n[3 * id + 1]]; }
 
   // Add vertex in Car Frame [s, w, h] with unit normal [ns, nw, nh]
   // Converted to MODEL frame: x = w, y = h, z = s (det = +1)
@@ -357,6 +342,7 @@ class CarMesh {
     this.tri(a, c, d);
   }
 
+  mirrored(fn) { const v = this.vertexCount, i = this.i.length; fn(); this.mirrorRange(v, i); }
   // Emit a mirrored copy of triangles/vertices added since vStart / iStart across w = 0 (MODEL x = 0)
   mirrorRange(vStart, iStart) {
     const vEnd = this.zone.length, iEnd = this.i.length;
@@ -370,11 +356,11 @@ class CarMesh {
       this.uv.push(this.uv[k * 2], this.uv[k * 2 + 1]);
     }
     for (let t = iStart; t < iEnd; t += 3) {
-      this.i.push(this.i[t] + offset, this.i[t + 2] + offset, this.i[t + 1] + offset);
+      this.i.push(this.i[t] + offset, this.i[t + 1] + offset, this.i[t + 2] + offset);
     }
   }
 
-  // Classify the winding and the supplied normals independently in one pass.
+  // Turn the supplied normals to face away from refSwh.
   orientOutward(vStart, iStart, refSwh) {
     const rx = refSwh[1], ry = refSwh[2], rz = refSwh[0];
     let orientation = 0, alignment = 0;
@@ -387,15 +373,7 @@ class CarMesh {
       orientation += nx * ((p[a] + p[b] + p[c]) / 3 - rx) + ny * ((p[a + 1] + p[b + 1] + p[c + 1]) / 3 - ry) + nz * ((p[a + 2] + p[b + 2] + p[c + 2]) / 3 - rz);
       alignment += nx * (this.n[a] + this.n[b] + this.n[c]) + ny * (this.n[a + 1] + this.n[b + 1] + this.n[c + 1]) + nz * (this.n[a + 2] + this.n[b + 2] + this.n[c + 2]);
     }
-    if (orientation < 0) {
-      for (let t = iStart; t < ix.length; t += 3) {
-        const b = ix[t + 1];
-        ix[t + 1] = ix[t + 2];
-        ix[t + 2] = b;
-      }
-      alignment = -alignment;
-    }
-    if (alignment < 0) {
+    if (orientation < 0 ? alignment > 0 : alignment < 0) {
       for (let k = vStart * 3; k < this.n.length; k++) this.n[k] = -this.n[k];
     }
   }
@@ -428,7 +406,6 @@ class CarMesh {
       ao: new Float32Array(this.ao),
       indices: this.indices(positions, normals),
     };
-    if (this.labels) out.labels = this.labels;
     if (this.part.some((x) => x !== 0)) out.parts = new Uint8Array(this.part);
     return out;
   }
@@ -440,7 +417,6 @@ class CarMesh {
 // the whole panel. Advance the strip in parameter order, even at a fold.
 function emitRows(mesh, surf, us, section, { flip = false, zone, ao = () => 1, coordinate }) {
   const start = mesh.vertexCount, first = mesh.i.length;
-  const tri = (a, b, c) => flip ? mesh.tri(a, c, b) : mesh.tri(a, b, c);
   let prev, base;
   for (const u of us) {
     const samples = section(u), next = mesh.vertexCount;
@@ -453,10 +429,10 @@ function emitRows(mesh, surf, us, section, { flip = false, zone, ao = () => 1, c
       let i = 0, j = 0;
       while (i + 1 < prev.length || j + 1 < row.length) {
         if (j + 1 === row.length || (i + 1 < prev.length && prev[i] + prev[i + 1] < row[j] + row[j + 1])) {
-          tri(base + i, next + j, base + i + 1);
+          mesh.tri(base + i, next + j, base + i + 1);
           i++;
         } else {
-          tri(base + i, next + j, next + j + 1);
+          mesh.tri(base + i, next + j, next + j + 1);
           j++;
         }
       }
@@ -475,6 +451,8 @@ function emitSurface(mesh, surf, us, vs, opts = {}) {
   } = opts;
   const nu = us.length, nv = vs.length;
   const vStart = mesh.vertexCount, iStart = mesh.i.length;
+  // Most trims ignore the position, so the bisections evaluate a frame only for those that take it.
+  const cut = trim && trim.length > 2 ? (u, v) => trim(u, v, surf.frame(u, v).p) : trim;
 
   const evalZone = typeof zone === 'function' ? zone : () => zone;
   const evalAo = typeof ao === 'function' ? ao : () => ao;
@@ -506,10 +484,6 @@ function emitSurface(mesh, surf, us, vs, opts = {}) {
     return vidx[k];
   };
 
-  const emitTri = (a, b, c) => {
-    if (flip) mesh.tri(a, c, b); else mesh.tri(a, b, c);
-  };
-
   // Edge intersection cache: deterministic root between grid vertices kA and kB
   const edgeCache = new Map();
   const boundarySegs = [];
@@ -532,14 +506,11 @@ function emitSurface(mesh, surf, us, vs, opts = {}) {
     for (let it = 0; it < 17; it++) {
       const tm = 0.5 * (t0 + t1);
       const um = ua + (ub - ua) * tm, vm = va + (vb - va) * tm;
-      const fm = trim(um, vm, surf.frame(um, vm).p);
+      const fm = cut(um, vm);
       if ((fm >= 0) === keepStart) t0 = tm; else t1 = tm;
     }
     const tm = 0.5 * (t0 + t1);
     const u = ua + (ub - ua) * tm, v = va + (vb - va) * tm;
-    const on = (i, j) => fval[i * nv + j] >= 0 && Math.abs(us[i] - u) + Math.abs(vs[j] - v) < 1e-6;
-    if (on(iA, jA)) return corner(iA, jA);
-    if (on(iB, jB)) return corner(iB, jB);
     const idx = addUV(u, v);
     const rec = { idx, u, v };
     edgeCache.set(key, rec);
@@ -554,8 +525,7 @@ function emitSurface(mesh, surf, us, vs, opts = {}) {
     if (!error) return null;
     const du = b.u - a.u, dv = b.v - a.v;
     const midU = (a.u + b.u) / 2, midV = (a.v + b.v) / 2;
-    const dist = (u, v) => trim(u, v, surf.frame(u, v).p);
-    const e = dist(midU, midV);
+    const e = cut(midU, midV);
     if (Math.abs(e) <= error || Math.hypot(du, dv) < 4 * error) return null;
     // Intersect the perpendicular bisector with the actual implicit
     // edge, staying in this cell. Don't displace any shared grid edge.
@@ -564,7 +534,7 @@ function emitSurface(mesh, surf, us, vs, opts = {}) {
     const x = -dv * sign, y = du * sign;
     if (x) hi = Math.min(hi, ((x > 0 ? us[i + 1] : us[i]) - midU) / x);
     if (y) hi = Math.min(hi, ((y > 0 ? vs[j + 1] : vs[j]) - midV) / y);
-    const value = t => sign * dist(midU + x * t, midV + y * t);
+    const value = t => sign * cut(midU + x * t, midV + y * t);
     if (value(hi) < 0) return null;
     for (let k = 0; k < 15; k++) {
       const t = (lo + hi) / 2;
@@ -594,21 +564,13 @@ function emitSurface(mesh, surf, us, vs, opts = {}) {
       }
     }
     if (mask === 5 || mask === 10) {
-      // Diagonally opposite corners. Test the centre to choose between
-      // a connected hexagon and two disjoint triangular islands.
-      const u = (us[i] + us[i + 1]) / 2, v = (vs[j] + vs[j + 1]) / 2;
+      // Diagonally opposite corners: one connected hexagon.
       const cuts = [edge(0), edge(1), edge(2), edge(3)];
       if (mask === 10) cuts.push(cuts.shift());
       const [a, b, c, d] = cuts;
       const k = mask === 5 ? 0 : 1, p = corner(k), q = corner(k + 2);
-      if (trim(u, v, surf.frame(u, v).p) >= 0) {
-        fan(p, a.idx, b.idx, q, c.idx, d.idx);
-        chords.push([a, b], [c, d]);
-      } else {
-        fan(p, a.idx, d.idx);
-        fan(q, c.idx, b.idx);
-        chords.push([a, d], [c, b]);
-      }
+      fan(p, a.idx, b.idx, q, c.idx, d.idx);
+      chords.push([a, b], [c, d]);
     } else {
       // All twelve other cuts keep one consecutive run of corners.
       const kept = k => mask & (1 << (k & 3));
@@ -638,7 +600,7 @@ function emitSurface(mesh, surf, us, vs, opts = {}) {
       if (face && opts.trimError) refine(face, face.find(id => id !== a.idx && id !== b.idx), a, b);
       else boundarySegs.push([a, b]);
     }
-    for (const [p, q, r] of faces) emitTri(p, q, r);
+    for (const [p, q, r] of faces) mesh.tri(p, q, r);
   }
 
   for (let i = 0; i + 1 < nu; i++) for (let j = 0; j + 1 < nv; j++) {
@@ -650,8 +612,8 @@ function emitSurface(mesh, surf, us, vs, opts = {}) {
       if (mask !== 15) { clippedCell(i, j, mask); continue; }
     }
     const a = getGridVert(i, j), b = getGridVert(i + 1, j), c = getGridVert(i + 1, j + 1), d = getGridVert(i, j + 1);
-    emitTri(a, b, c);
-    emitTri(a, c, d);
+    mesh.tri(a, b, c);
+    mesh.tri(a, c, d);
   }
 
   if (mirror) mesh.mirrorRange(vStart, iStart);
@@ -689,9 +651,8 @@ function chainBoundarySegments(segs) {
 // rollR may be a function of the boundary point [s, w, h], for a rim that is tight on one side and full on another.
 function emitTrimFlange(mesh, surf, loop, opts = {}) {
   const {
-    flip = false, rollR = 0.008, depth = 0.045, rollSegs = 4, depthSegs = 2,
-    zone = 0, innerZone = null, aoStart = 1.0, aoEnd = 0.25, part = mesh.curPart, mirror = true,
-    inwardSign = 1,
+    rollR = 0.008, depth = 0.045, rollSegs = 4, depthSegs = 2,
+    zone = 0, innerZone = null, aoStart = 1.0, aoEnd = 0.25, mirror = true,
   } = opts;
   const pts = loop.pts;
   const n = pts.length;
@@ -731,7 +692,7 @@ function emitTrimFlange(mesh, surf, loop, opts = {}) {
   for (let i = 0; i < n; i++) {
     const fr = surf.frame(pts[i].u, pts[i].v);
     P[i] = fr.p;
-    N[i] = flip ? [-fr.n[0], -fr.n[1], -fr.n[2]] : fr.n;
+    N[i] = fr.n;
   }
   for (let i = 0; i < n; i++) {
     // Consecutive cut points can be microns apart when two grid
@@ -752,7 +713,7 @@ function emitTrimFlange(mesh, surf, loop, opts = {}) {
     };
     const T = vNorm(vSub(walk(1), walk(-1)));
     // Kept surface is to the left of T; N x T points to the left (kept), so T x N points into the hole!
-    B[i] = vScale(vNorm(vCross(T, N[i])), inwardSign);
+    B[i] = vNorm(vCross(T, N[i]));
   }
 
   const m = prof.length;
@@ -775,7 +736,7 @@ function emitTrimFlange(mesh, surf, loop, opts = {}) {
       ]);
       const z = (pr.inWall && innerZone !== null) ? innerZone : zone;
       const ao = lerp(aoStart, aoEnd, pr.t);
-      grid[i * m + k] = mesh.v(pos, nrm, z, ao, 0, 0, part);
+      grid[i * m + k] = mesh.v(pos, nrm, z, ao);
     }
   }
 
@@ -784,7 +745,7 @@ function emitTrimFlange(mesh, surf, loop, opts = {}) {
     const i2 = (i + 1) % n;
     for (let k = 0; k < m - 1; k++) {
       const a = grid[i * m + k], b = grid[i2 * m + k], c = grid[i2 * m + k + 1], d = grid[i * m + k + 1];
-      if (inwardSign > 0) mesh.quad(a, d, c, b); else mesh.quad(a, b, c, d);
+      mesh.quad(a, d, c, b);
     }
   }
   if (mirror) mesh.mirrorRange(vStart, iStart);

@@ -460,23 +460,14 @@ function addBayActuator(mesh) {
 }
 
 function addRear(mesh) {
-  mesh.label('floor');
   addFloor(mesh);
-  mesh.label('diffuserFin');
   addDiffuserFin(mesh);
-  mesh.label('plateColumn');
   addPlateColumn(mesh);
-  mesh.label('rearFixture');
   addRearFixture(mesh);
-  mesh.label('bayActuator');
   addBayActuator(mesh);
-  mesh.label('tailShell');
   addTailShell(mesh);
-  mesh.label('tailLip');
   addTailLip(mesh);
-  mesh.label('tailWing');
   addTailWing(mesh);
-  mesh.label('outboardLamps');
   addOutboardLamps(mesh);
 }
 

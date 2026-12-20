@@ -10,7 +10,7 @@ import { addDoorJournals, doorPair, hingeOutline, heelEnd } from './doors.js';
 import { loft, rounded } from './cabinForms.js';
 import { emitSkin } from './panels.js';
 import { PKG, GH_S0, GH_S1, greenhouseEdge, greenhouseSpineH } from './package.js';
-import { panelFrame, panelHeight, topFrame } from './body.js';
+import { panelFrame, panelHeight } from './body.js';
 import { addSpine, INLET, inletAt, ductStations, coverHeight, creaseEdge, sdfGill, sdfPipe } from './spine.js';
 
 // ---- Utility: merge piecewise-dense sorted 1D sample grids -----------------------------------------
@@ -361,10 +361,9 @@ function addLaminatedPane(mesh, solid, stations, widths, aperture) {
   }
   // The blackened edge is opaque, so it does not shine through the next pane.
   const solidV = solid.vertexCount, solidI = solid.i.length;
-  const p = i => [mesh.p[i * 3 + 2], mesh.p[i * 3], mesh.p[i * 3 + 1]];
   for (const [a, b] of edges.values()) {
     if (mesh.uv[2 * a + 1] === 0 && mesh.uv[2 * b + 1] === 0) continue;
-    const outsideA = p(a), outsideB = p(b), insideA = p(a + count), insideB = p(b + count);
+    const [outsideA, outsideB, insideA, insideB] = [a, b, a + count, b + count].map(i => mesh.point(i));
     const n = vNorm(vCross(vSub(outsideA, outsideB), vSub(insideA, outsideA)));
     solid.quad(...[outsideB, outsideA, insideA, insideB].map(point => solid.v(point, n, ZONE.TRIM, .4)));
   }
@@ -545,10 +544,8 @@ function addMasterCanopyAndCoaming(mesh, glazing = mesh) {
     return result;
   };
   const left = fixed(true);
-  mesh.label('filler');
   addFuelFillerFlap(mesh, left.loops);
   reflect(mesh, left.vStart, left.iStart);
-  mesh.label('canopy');
   const fixedRes = fixed(false);
   const edgeWidth = greenhouseEdge(cowlEnd).w;
   const courses = s => {
@@ -577,7 +574,6 @@ function addMasterCanopyAndCoaming(mesh, glazing = mesh) {
 
   // The door's woven skin.
   const aroundSide = (s, v) => sdfSideGlass(s, v) - SEAT, aroundPaddle = (s, v) => sdfPaddle(s, v) - .00155;
-  mesh.label('door');
   const doorS = gridRanges([[-.80, -.61, 17], [-.61, -.565, 7], [-.565, -.40, 15],
     [-.40, -.05, 20], [-.05, -.012, 4], [-.012, .036, 8], [.036, .052, 4]]);
   const doorV = gridRanges([[.11, .362, 17], [.362, .446, 9], [.446, .696, 18],
@@ -593,16 +589,13 @@ function addMasterCanopyAndCoaming(mesh, glazing = mesh) {
 
   doorPair(mesh, shutStart);
 
-  mesh.label('windowFrame');
   const screenS = gridRanges([[-1.586, -1.408, 17], [-1.408, -.89, 22], [-.89, -.618, 19], [-.618, -.56, 10]]);
   const screenV = gridRanges([[0, .37, 19], [.37, .45, 8], [.45, .824, 22], [.824, .975, 17]]);
   const sideS = gridRanges([[-.79, -.62, 17], [-.62, -.56, 11], [-.56, -.19, 21], [-.19, -.02, 14], [-.02, .045, 10]]);
   const sideV = gridRanges([[.42, .51, 8], [.51, .93, 28], [.93, .995, 9]]);
   // The panes, flush with the carbon, and the black border printed on their inner face. It hides the screen pillar.
-  glazing.label('windscreen');
   addLaminatedPane(glazing, mesh, screenS, screenV, (s, v) => Math.max(windscreenTrim(s, v), -outDoor(s, v) - EDGE_R));
   const windowStart = glazing.vertexCount, edgeStart = mesh.vertexCount;
-  glazing.label('sideWindow');
   addLaminatedPane(glazing, mesh, sideS, sideV, (s, v) => Math.max(sdfSideGlass(s, v) + SEAT, -inDoor(s, v) - EDGE_R));
   doorPair(glazing, windowStart);
   doorPair(mesh, edgeStart);
@@ -627,13 +620,11 @@ function addMasterCanopyAndCoaming(mesh, glazing = mesh) {
     trim: (s, v) => Math.min(inDoor(s, v) - relief(s, v), sdfClearSide(s, v), .979 - v), flip: true, zone: ZONE.CARBON, ao: .56,
   });
   doorPair(mesh, frameStart);
-  mesh.label('doorJamb');
   emitSurface(mesh, lining, gridRanges([[-1.65, -.82, 24], [-.82, .07, 40], [.07, .24, 7]]), linspace(0, 1, 39), {
     trim: (s, v) => Math.min(outDoor(s, v), sdfClearFront(s, v)), flip: true, zone: ZONE.CARBON, ao: .44,
   });
   addAperture(mesh, relief);
 
-  mesh.label('doorFurniture');
   addDoorFurniture(mesh, finish, fineEdge, shutEdge, inDoor, outDoor, GROOVE);
 
 
@@ -742,9 +733,7 @@ function addShoulderCover(mesh) {
     } };
     return emitSkin(mesh, surface, blank(inset), { zone, ao, flip, pitch: .006 });
   }
-  const v = mesh.vertexCount, i = mesh.i.length;
-  emit(.0118, -.0006, ZONE.TRIM, .29);
-  mesh.mirrorRange(v,i);
+  mesh.mirrored(() => emit(.0118, -.0006, ZONE.TRIM, .29));
   const start = mesh.vertexCount, first = mesh.i.length;
   const [edge] = emit(0, .00235, ZONE.PAINT, 1);
   emitTrimFlange(mesh, skin, edge, { rollR: .0005, depth: .003, rollSegs: 3, depthSegs: 1,
@@ -787,10 +776,8 @@ function addDoorFurniture(mesh, finish, fineEdge, shutEdge, inDoor, outDoor, gro
   doorPair(mesh, coverStart);
   darkBed((s, v) => Math.max(sdfHinge(s, v), .004 - outDoor(s, v)), hingeS, hingeV, .004, .010);
   addShoulderCover(mesh);
-  mesh.label('hingeJournal');
   addDoorJournals(mesh, ZONE.TRIM);
 
-  mesh.label('doorHandle');
   const handleStart = mesh.vertexCount;
   const inPaddle = (s, v) => -sdfPaddle(s, v) - .00155;
   const paddleS = [-.012, -.006, -.003, .001, .006, .013, .022, .026, .030, .036, .042, .0475],
@@ -829,7 +816,6 @@ function addDoorFurniture(mesh, finish, fineEdge, shutEdge, inDoor, outDoor, gro
   };
   emitSurface(mesh, pocket, [...linspace(0, .84, 11), ...linspace(.84, 1, 10).slice(1)], linspace(0, 1, 13), { zone: ZONE.CARBON, ao: (u, t) => 1 - 26 * sunk(u, t)[3], mirror: true });
 
-  mesh.label('fasteners');
   // Seven black fasteners through the screen on each side, including the
   // three ahead of the pillar. Each has a turned edge and recessed socket.
   for (const [s, v] of [[-1.5195, .524], [-1.312, .884], [-1.059, .913], [-.7885, .899], [-.705, .685], [-.637, .4575], [-.788, .178]]) {
@@ -1073,7 +1059,7 @@ function addSwanNeckMirrors(mesh) {
     if (feet.has(v)) return feet.get(v);
     const a = TAU * v, c = Math.cos(a), s = -.9397 + .0576 * c;
     const w = .8273 + .0045 * c - .0168 * (1 - .22 * c) * Math.sin(a);
-    const { p, n } = topFrame(s, w);
+    const { p, n } = panelFrame('bonnet', s, w);
     const base = vAdd(p, vScale(n, .0014)), end = shell(0, v);
     const up = vNorm(vSub(shell(.0002, v), end));
     const length = vDot(vSub(end, base), n) / vDot(up, n);
@@ -1244,15 +1230,10 @@ function addTailJoints(mesh) {
 }
 
 function addGreenhouse(mesh, glazing = mesh) {
-  mesh.label('masterCanopyAndCoaming');
   const footprint = addMasterCanopyAndCoaming(mesh, glazing);
-  mesh.label('spine');
   addSpine(mesh, (s, w) => ghEvalAtSW(s, w).h, footprint);
-  mesh.label('tailJoints');
   addTailJoints(mesh);
-  mesh.label('swanNeckMirrors');
   addSwanNeckMirrors(mesh);
-  mesh.label('centreWiper');
   addCentreWiper(mesh);
 }
 

@@ -160,7 +160,7 @@ function clusters(list) {
 }
 
 const t0 = Date.now();
-const fullCar = await buildRB17Car({ sections, keepCaches: true });
+const fullCar = await buildRB17Car({ sections });
 const full = carFrame(fullCar.body);
 const skins = [
   ['above', paintMap(full, 2, 1)],
@@ -175,7 +175,7 @@ console.log('section      tris    verts   degen  badN  flipped  opposed  zeroN  
 for (const name of sections) {
   let car;
   const zero0 = CarMesh.badNormals;
-  try { car = await buildRB17Car({ sections: [name], keepCaches: true }); } catch (err) { console.log(`${name.padEnd(11)} FAILED: ${err.message}`); defects++; continue; }
+  try { car = await buildRB17Car({ sections: [name] }); } catch (err) { console.log(`${name.padEnd(11)} FAILED: ${err.message}`); defects++; continue; }
   if (!car.body.indices.length) continue;
   const mesh = carFrame(car.body), b = { ...basic(mesh), opposed: opposed(mesh), zeroN: CarMesh.badNormals - zero0 };
   const pk = skins.map(([, pm]) => pokes(mesh, pm).filter((p) => !EXPECTED.some((e) => e.in(p))));

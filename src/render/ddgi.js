@@ -11,9 +11,9 @@
 // where the venue stands. The grid scrolls with the camera in whole columns; a column that wraps around to the leading
 // edge is new and is not used until it has been traced (Majercik et al. 2021, infinite scrolling).
 // Each probe keeps, in octahedral maps, the irradiance / pi it receives from every direction (6 x 6 texels) and the
-// mean and mean square of the distance to the nearest surface in every direction (10 x 10). Each frame a band of the
-// grid (an eighth on Medium, a quarter on High) updates visible and newly exposed probes, with a slower turn for
-// settled offscreen probes. Each update shoots 64 rays through the venue's bounding-volume hierarchy and
+// mean and mean square of the distance to the nearest surface in every direction (10 x 10). Each frame a band of each
+// cascade's 32 rows (TIER_ROWS, finest first: 2 on Low; 4 and 2 on Medium; 8, 4 and 2 on High) updates visible and
+// newly exposed probes, with a slower turn for settled offscreen probes. Each update shoots 64 rays through the venue's bounding-volume hierarchy and
 // the land, a spherical Fibonacci set turned at random every frame, and blends what they bring back into its maps.
 // What a ray meets is shaded with the sun (the shadow cascades where they reach, else a shadow ray through the
 // venue), the floodlights and the probe volume's own light there: the probes light each other, so every update
@@ -42,7 +42,7 @@ const PROBES = N * N * NY;      // per cascade
 
 const WGSL_DDGI_U = /* wgsl */`
 struct DdgiU {
-  grid: vec4f,                 // x = columns per side, y = probes per column, z = cascades, w = most history kept per update
+  grid: vec4f,                 // x = columns per side, y = probes per column, z = cascades
   upd: vec4f,                  // x = band counter, y = per-cascade replace bitmask (bit c: no history),
                                // z = first venue triangle in rtScene (vec4s), w = staging row stride (maxRows)
   rot0: vec4f, rot1: vec4f, rot2: vec4f,   // xyz = this frame's random rotation; w = rows traced this frame for cascades 0, 1, 2
@@ -257,37 +257,8 @@ fn shade(p: vec3f, N: vec3f, alb: vec3f, emis: vec3f, rd: vec3f, up: vec3f, nUp:
   // (up is this workgroup's shared sample of the zenith, also looked up as N on flat ground)
   var openSky = up;
   if (!nUp) { openSky = textureSampleLevel(irrSky, lin, N, 0.0).rgb; }
-  let open = openSky * 0.85 + vec3f(0.1) * (view.sunColor.rgb * max(L.y, 0.0) / PI + up) * sat(0.5 - 0.5 * N.y);
-  let ind = pr.rgb + open * (1.0 - pr.a);
+  let ind = pr.rgb + openAmbient(openSky, up, N) * (1.0 - pr.a);
   return alb * (sun / PI + ind) + emis + staticLightsDiffuse(p, N, alb);
-}
-// The land march of WGSL_WORLD.traceGround, with its first groundHFast(ro.xz) sample passed in (the probe's rays
-// all start at the same ro, so lane 0 samples it once per probe).
-fn probeTraceGround(ro: vec3f, rd: vec3f, tMax: f32, h0: f32) -> f32 {
-  let down = rd.y < -0.02;
-  let bias = select(0.3, 0.02, down);
-  var t = 0.0; var pt = 0.0;
-  var pd = ro.y - h0;
-  if (pd < -0.3) { return -1.0; }
-  if (rd.y > 0.90 && pd > 4.0) { return -1.0; }
-  pd = max(pd, 0.01);
-  for (var i = 0; i < 18; i++) {
-    let adv = select(max(1.0, t * 0.35 + pd * 0.5), clamp(pd / -rd.y * 0.92, 0.25, 80.0), down);
-    t += adv;
-    if (t > tMax) { return -1.0; }
-    let q = ro + rd * t;
-    let uv = nearUV(q.xz);
-    if (any(uv < vec2f(0.0)) || any(uv > vec2f(1.0))) { return -1.0; }
-    let d = q.y - groundHFast(q.xz);
-    if (d < bias) {
-      let db = q.y - groundH(q.xz);
-      let pq = ro + rd * pt;
-      let pdb = max(pq.y - groundH(pq.xz), bias);
-      return mix(pt, t, sat((pdb - bias) / max(pdb - db, 1e-4)));
-    }
-    pt = t; pd = d;
-  }
-  return -1.0;
 }
 // set by traceProbe: the distance to the venue triangle the ray met (1e9 when it met none)
 var<private> venueT = 1e9;
@@ -295,7 +266,7 @@ var<private> venueT = 1e9;
 fn traceProbe(ro: vec3f, rd: vec3f, reach: f32, up: vec3f, h0: f32) -> vec4f {
   var tMax = reach;
   var kind = 0;
-  let tg = probeTraceGround(ro, rd, tMax, h0);
+  let tg = traceGround(ro, rd, tMax, 1e9, h0);
   if (tg > 0.0) { tMax = tg; kind = 1; }
   let vh = traceVenue(ro, rd, tMax, 0u, u32(ddU.upd.z));
   if (vh.tri >= 0) { tMax = vh.t; kind = 3; }
@@ -309,12 +280,8 @@ fn traceProbe(ro: vec3f, rd: vec3f, reach: f32, up: vec3f, h0: f32) -> vec4f {
     if (rd.y > -0.02) { Lr = skyAt(rd); }
     else { Lr = vec3f(0.055, 0.08, 0.03) * (view.sunColor.rgb * max(view.sunDir.y, 0.0) * view.sunDir.w / PI + up); }
   } else if (kind == 1) {
-    if (hp.y < ff.lake) {
-      let F = 0.02 + 0.98 * pow(1.0 - max(-rd.y, 0.0), 5.0);
-      Lr = mix(vec3f(0.012, 0.035, 0.04) * up, skyAt(vec3f(rd.x, -rd.y, rd.z)), F);
-    } else {
-      Lr = shade(hp, vec3f(0.0, 1.0, 0.0), groundAlbedo(hp), vec3f(0.0), rd, up, true);
-    }
+    if (hp.y < ff.lake) { Lr = lakeRad(rd, up); }
+    else { Lr = shade(hp, vec3f(0.0, 1.0, 0.0), groundAlbedo(hp), vec3f(0.0), rd, up, true); }
   } else {
     // a venue triangle: the average colour and glow of its material (rtscene.js venueMaterial)
     let tb = u32(ddU.upd.z) + u32(vh.tri) * 4u;
@@ -325,10 +292,9 @@ fn traceProbe(ro: vec3f, rd: vec3f, reach: f32, up: vec3f, h0: f32) -> vec4f {
     let vm = venueMaterial(bitcast<u32>(t0.w), uv, false);
     Lr = shade(hp, Nh, vm.alb, vm.emis, rd, up, false);
   }
-  // the forest on the way: the needles' own light, from the sky and a share of the sun in the crowns' outer layer
+  // the forest on the way, in its own light
   let T = canopyPass(ro, rd, t);
-  let canopyRad = vec3f(0.05, 0.085, 0.032) * (up + view.sunColor.rgb * (max(view.sunDir.y, 0.0) * view.sunDir.w * 0.3 / PI));
-  Lr = Lr * T + canopyRad * (1.0 - T);
+  Lr = Lr * T + canopyRad(up) * (1.0 - T);
   // one ray of 64 that meets a sunlit glint or a sign must not flash the whole probe
   Lr *= min(1.0, 8.0 / max(luma(Lr) * view.sunColor.w, 1e-6));
   return vec4f(finite3(max(Lr, vec3f(0.0))), t);
@@ -478,7 +444,7 @@ fn carryProbe(tile: i32, z: i32, c: i32, row: i32, li: u32, old: vec4f, old1: ve
   workgroupBarrier();
   let pu = priorUsed;
   let pn = select(n, 3.0, prior && pu);
-  let hist = min(ddU.grid.w, pn / (pn + 1.0));
+  let hist = min(0.97, pn / (pn + 1.0));   // most history kept per update
   // irradiance / pi: integrate interior texels only (36 of 64), then copy borders from shared memory (-44% work)
   {
     let t = vec2i(i32(li) % ${IRR}, i32(li) / ${IRR});
@@ -570,7 +536,6 @@ class DDGI {
     this.rowCounts = [2, 0, 0];
     this.rows = [0, 0, 0];
     this.replace = [0, 0, 0];
-    this.hysteresis = 0.97;
     this.band = 0;
     this.group = null; this.tex = null;
     this.data = new Float32Array(32);
@@ -579,9 +544,8 @@ class DDGI {
     this.pUpdate = await computePassPipeline('ddgi-update', UPDATE_CS, 'update');
     this.ubo = uniformBuffer('ddgi', this.data.byteLength);
   }
-  // Staggered per-cascade row budgets:
-  //   low: 1 cascade [2], medium: 2 cascades [4, 2], high: 3 cascades [8, 4, 2], ultra: 3 cascades [4, 2, 2]
-  // Ultra uses DDGI solely as a multi-bounce radiance cache queried in ssr.js shadeHit (no screen PROBE_CS pass).
+  // Per-cascade row budgets (TIER_ROWS). On Ultra the main view reads the volume only as the multi-bounce cache of
+  // ssr.js shadeHit (no screen PROBE_CS pass); the mirrors still read the probes.
   setTier(t) {
     const plan = TIER_ROWS[t] || null;
     const on = !!plan;
@@ -642,7 +606,7 @@ class DDGI {
     const u = this.data, C = this.cascades;
     let repMask = 0;
     for (let c = 0; c < C; c++) if (this.replace[c] > 0) repMask |= (1 << c);
-    u[0] = N; u[1] = NY; u[2] = C; u[3] = this.hysteresis;
+    u[0] = N; u[1] = NY; u[2] = C;
     u[4] = this.band;
     this.band = (this.band + 1) % (4 * N);
     u[5] = repMask; u[6] = this.triBase; u[7] = this.maxRows;

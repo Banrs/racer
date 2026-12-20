@@ -69,6 +69,9 @@ fn chaseWater(rel: vec3f, follow: vec4f) -> f32 {
 
 const WGSL_COMMON = /* wgsl */`
 const PI = 3.14159265358979;
+// Clear-coated paint (G-buffer material: model r, coat g) reflects through its coat, traced at COAT_ROUGH.
+const COAT_ROUGH = 0.045;
+fn coatedMat(m: vec4f) -> bool { return i32(m.r * 255.0 + 0.5) == ${MODEL.CLEARCOAT} && m.g > 0.3; }
 // NaN / infinity guards for anything that persists across frames (one bad value would otherwise live forever)
 // (exponent 255 overflows to 0 when one is added to it: the same test as a mask compare, but not a pattern a fast-math
 // compiler folds away as an fpclass check)

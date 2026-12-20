@@ -36,58 +36,49 @@ import { WGSL_DDGI_U, WGSL_DDGI_FAST } from './ddgi.js';
 import { WGSL_GI_OFFSET } from './gi.js';
 import { ZONE } from '../world/carslot.js';
 
-const HIZ_LEVELS = 9, NEAR_ORIGIN = 256;
-// Highest far terrain texel plus the near forest's 17 m canopy and rounding margin, cached per terrain array:
-// an upward ray above it cannot meet the far land, so it stops marching.
-const _farTopCache = new WeakMap();
-function farTopHeight(F, T) {
-  const fh = F?.tex?.cpu?.farH || T?.cpu?.farH;
-  if (!fh || !fh.length) return 4200;
-  let v = _farTopCache.get(fh);
-  if (v === undefined) {
-    let mx = -Infinity;
-    for (let i = 0; i < fh.length; i++) { const x = fh[i]; if (x > mx) mx = x; }
-    v = Number.isFinite(mx) ? mx + 24.0 : 4200;
-    _farTopCache.set(fh, v);
+// REACH: how far a world ray looks for the ground, cars and the venue (m).
+const HIZ_LEVELS = 9, NEAR_ORIGIN = 256, REACH = 700;
+// Highest texel of a terrain height array plus a pad, the maximum cached per array: a rising ray above it cannot meet
+// that land, so it stops marching. The far pad is the near forest's 17 m canopy and a rounding margin, the near pad
+// the upward trace band's 0.3 m bias and a rounding margin.
+const _topCache = new WeakMap();
+function topOf(a, pad, none) {
+  if (!a || !a.length) return none;
+  let mx = _topCache.get(a);
+  if (mx === undefined) {
+    mx = -Infinity;
+    for (let i = 0; i < a.length; i++) if (a[i] > mx) mx = a[i];
+    _topCache.set(a, mx);
   }
-  return v;
+  return Number.isFinite(mx) ? mx + pad : none;
 }
-// Highest near height-map texel plus the upward trace band's 0.3 m bias and a rounding margin: a rising ray above
-// it cannot get within the hit band of the terrain, so traceGround stops at once. Cached per terrain array.
-const _nearTopCache = new WeakMap();
-function nearTopHeight(T) {
-  const nh = T?.cpu?.nearH;
-  if (!nh || !nh.length) return 1e9;
-  let v = _nearTopCache.get(nh);
-  if (v === undefined) {
-    let mx = -Infinity;
-    for (let i = 0; i < nh.length; i++) { const x = nh[i]; if (x > mx) mx = x; }
-    v = Number.isFinite(mx) ? mx + 1.3 : 1e9;
-    _nearTopCache.set(nh, v);
-  }
-  return v;
-}
-// Per-frame broad-phase data: near terrain top, world AABBs of each car's mid-LOD body plus its four wheel
-// bounding spheres, and the wheel sphere bounds separately so wheel misses skip the instance fetch and frame.
-// Layout: head(4) | box[20](2 vec4 each: min.xyz + valid, max.xyz) | wheel[20*4](center.xyz, radius^2; -1 = none).
-const AUX_WORDS = 4 + MAX_CAR_OCC * 2 * 4 + MAX_CAR_OCC * 4 * 4;
-function packCarAux(u, C, modelBounds) {
+// Per-frame broad phase, after the 12 header words: one CarBox per car, its world AABB (the mid-LOD body and its
+// wheels) and one bounding sphere per wheel (centre xyz, radius^2), so wheel misses skip the instance fetch and frame.
+// The lo.w lanes hold the list of cars a ray starting near the camera can reach.
+const CAR_WORDS = 24;
+function packCars(u, C, modelBounds, centre) {
   const n = Math.min(C?.visible ?? 0, MAX_CAR_OCC);
-  const B = C?.body, W = C?.wheels, MI = C?.modelIndex;
-  const count = C?.count ?? 0;
-  const stride = B && count ? B.length / count : 0;
-  const wstride = W && count ? W.length / (4 * count) : 0;
-  const boxBase = 4, wheelBase = 4 + MAX_CAR_OCC * 2 * 4;
+  u[9] = u[0];
+  if (!n) return 12;
+  const B = C.body, W = C.wheels, MI = C.modelIndex, count = C.count;
+  const stride = B.length / count, wstride = W ? W.length / (4 * count) : 0;
+  let near = 0;
   for (let i = 0; i < n; i++) {
-    const bx = boxBase + i * 8, wx = wheelBase + i * 16;
-    for (let k = 0; k < 4; k++) { u[wx + k * 4] = 0; u[wx + k * 4 + 1] = 0; u[wx + k * 4 + 2] = 0; u[wx + k * 4 + 3] = -1; }
-    const mi = MI ? MI[i] : -1;
-    const mb = modelBounds && mi >= 0 && mi < modelBounds.length ? modelBounds[mi] : null;
-    const o = i * stride;
-    if (!mb || !B || stride < 48 || o + 47 >= B.length) {
-      u[bx] = 0; u[bx + 1] = 0; u[bx + 2] = 0; u[bx + 3] = 0; u[bx + 4] = 0; u[bx + 5] = 0; u[bx + 6] = 0; u[bx + 7] = 0;
-      continue;
+    const o = i * stride, bx = 12 + i * CAR_WORDS;
+    const r = B[o + 25];
+    // A traced segment starting near the camera can reach no farther than NEAR_ORIGIN + ray length. Inflate by the
+    // banked sphere's centre offset, radius and float rounding. Keep original hit order.
+    if (centre) {
+      const x = B[o + 3] - centre[0], y = B[o + 7] - centre[1], z = B[o + 11] - centre[2];
+      const reach = NEAR_ORIGIN + REACH + Math.abs(r) + 0.75;
+      if (x * x + y * y + z * z <= reach * reach) u[15 + CAR_WORDS * near++] = i;
+      // The eye inside a car's bounding sphere is the cockpit view: its traced rays start on that car, so they try
+      // the cars before the land.
+      const ex = centre[0] - (B[o + 3] + B[o + 1] * 0.55), ey = centre[1] - (B[o + 7] + B[o + 5] * 0.55), ez = centre[2] - (B[o + 11] + B[o + 9] * 0.55);
+      if (ex * ex + ey * ey + ez * ez <= r * r) u[10] = 1;
     }
+    const mb = modelBounds?.[MI?.[i]];
+    if (!mb) continue;
     const r00 = B[o], r01 = B[o + 1], r02 = B[o + 2], tx = B[o + 3];
     const r10 = B[o + 4], r11 = B[o + 5], r12 = B[o + 6], ty = B[o + 7];
     const r20 = B[o + 8], r21 = B[o + 9], r22 = B[o + 10], tz = B[o + 11];
@@ -100,57 +91,21 @@ function packCarAux(u, C, modelBounds) {
     const ey = Math.abs(r10) * hx + Math.abs(r11) * hy + Math.abs(r12) * hz;
     const ez = Math.abs(r20) * hx + Math.abs(r21) * hy + Math.abs(r22) * hz;
     let x0 = px - ex, y0 = py - ey, z0 = pz - ez, x1 = px + ex, y1 = py + ey, z1 = pz + ez;
-    if (W && wstride >= 48) {
-      for (let k = 0; k < 4; k++) {
-        const wo = ((k >> 1) * count + i) * 2 * wstride + (k & 1) * wstride;
-        if (wo + 25 < W.length) {
-          const cwx = W[wo + 3], cwy = W[wo + 7], cwz = W[wo + 11];
-          const R = W[wo + 24], Wd = W[wo + 25];
-          const rr = Math.sqrt(R * R + Wd * Wd) + 0.04;
-          const r2 = rr * rr;
-          const wi = wx + k * 4;
-          u[wi] = cwx; u[wi + 1] = cwy; u[wi + 2] = cwz; u[wi + 3] = r2;
-          if (cwx - rr < x0) x0 = cwx - rr; if (cwy - rr < y0) y0 = cwy - rr; if (cwz - rr < z0) z0 = cwz - rr;
-          if (cwx + rr > x1) x1 = cwx + rr; if (cwy + rr > y1) y1 = cwy + rr; if (cwz + rr > z1) z1 = cwz + rr;
-        }
-      }
+    for (let k = 0; k < 4 && wstride >= 48; k++) {
+      const wo = ((k >> 1) * count + i) * 2 * wstride + (k & 1) * wstride;
+      const cwx = W[wo + 3], cwy = W[wo + 7], cwz = W[wo + 11];
+      const R = W[wo + 24], Wd = W[wo + 25], rr = Math.sqrt(R * R + Wd * Wd) + 0.04;
+      const wi = bx + 8 + k * 4;
+      u[wi] = cwx; u[wi + 1] = cwy; u[wi + 2] = cwz; u[wi + 3] = rr * rr;
+      if (cwx - rr < x0) x0 = cwx - rr; if (cwy - rr < y0) y0 = cwy - rr; if (cwz - rr < z0) z0 = cwz - rr;
+      if (cwx + rr > x1) x1 = cwx + rr; if (cwy + rr > y1) y1 = cwy + rr; if (cwz + rr > z1) z1 = cwz + rr;
     }
     const m = 0.05;
-    u[bx] = x0 - m; u[bx + 1] = y0 - m; u[bx + 2] = z0 - m; u[bx + 3] = 1;
-    u[bx + 4] = x1 + m; u[bx + 5] = y1 + m; u[bx + 6] = z1 + m; u[bx + 7] = 0;
+    u[bx] = x0 - m; u[bx + 1] = y0 - m; u[bx + 2] = z0 - m;
+    u[bx + 4] = x1 + m; u[bx + 5] = y1 + m; u[bx + 6] = z1 + m;
   }
-  return AUX_WORDS;
-}
-
-// The broad phase needs just the origin, local up axis and squared radius.
-// Keep all 20 together in the ray uniforms. The 192-byte instance records
-// (including rig, paint and previous pose) are only needed on a hit.
-function packCarBounds(u, C, centre) {
-  const n = Math.min(C?.visible ?? 0, MAX_CAR_OCC);
-  u[9] = u[0];
-  if (!n) return 12;
-  const b = C.body, stride = b.length / C.count;
-  const compact = centre && n === C.visible;
-  let count = 0;
-  for (let i = 0; i < n; i++) {
-    const o = i * stride, k = 12 + i * 8;
-    u[k] = b[o + 3]; u[k + 1] = b[o + 7]; u[k + 2] = b[o + 11]; u[k + 3] = b[o + 25] ** 2;
-    u[k + 4] = b[o + 1]; u[k + 5] = b[o + 5]; u[k + 6] = b[o + 9];
-    // A traced segment starting near the camera can reach no farther
-    // than NEAR_ORIGIN + ray length. Inflate by the banked sphere's
-    // centre offset, radius and float rounding. Keep original hit order.
-    if (compact) {
-      const x = u[k] - centre[0], y = u[k + 1] - centre[1], z = u[k + 2] - centre[2];
-      const reach = NEAR_ORIGIN + u[5] + Math.abs(b[o + 25]) + 0.75;
-      if (x * x + y * y + z * z <= reach * reach) u[19 + 8 * count++] = i;
-      // The eye inside a car's bounding sphere is the cockpit view: its
-      // traced rays start on that car, so they try the cars before the land.
-      const ex = centre[0] - (u[k] + u[k + 4] * 0.55), ey = centre[1] - (u[k + 1] + u[k + 5] * 0.55), ez = centre[2] - (u[k + 2] + u[k + 6] * 0.55);
-      if (ex * ex + ey * ey + ez * ez <= u[k + 3]) u[10] = 1;
-    }
-  }
-  if (compact) u[9] = count;
-  return 12 + n * 8;
+  if (centre) u[9] = near;
+  return 12 + n * CAR_WORDS;
 }
 
 const HIZ_CS = /* wgsl */`
@@ -215,9 +170,11 @@ struct SsrU {
   p1: vec4f,     // x = temporal blend, y = 1: no history (the temporal pass starts again), z = top Hi-Z level,
                  // w = scene pixels per reflection pixel (1 or 2)
   p2: vec4f,     // x = roughness from which a 2 x 2 quad shares one ray (0: every pixel its own), y = this frame's
-                 // pixel of the quad that traces it (0..3), z = lake water level (m), w = 1: no froxel light in reflections
+                 // pixel of the quad that traces it (0..3), z = lake water level (m)
   p3: vec4f,     // zw = broad-lobe pair threshold and parity (z = 0 disables), y = grazing roughness extension. x = 1: last frame's lit surfaces are lost (a camera cut): the rays take nothing from the screen
-}`;
+}
+// The view ray (y component rayY) meets the lake before the surface at view depth z.
+fn lakePixel(rayY: f32, z: f32) -> bool { return view.camPos.y > su.p2.z && rayY < -0.0005 && view.camPos.y + rayY * z < su.p2.z - 0.03; }`;
 
 // prevVel: test prevColor against its own motion vectors (one more sampled texture than WebGPU's base limit of 16)
 const PREV_SAME = /* wgsl */`
@@ -234,7 +191,7 @@ fn prevSame(puv: vec2f, v: vec2f) -> bool {
 const FROXEL_SEGMENT = /* wgsl */`
 fn froxelSegment(c: vec3f, p: vec3f, R: vec3f, L: f32) -> vec3f {
   let froxOn = view.misc.z > 0.01 || view.fog.x > 0.00008 || lightU.head2.y > 0.01 || vu.valley.x > 0.0 || lightU.head2.w > 0.0;
-  if (vu.grid.w < 0.5 || su.p2.w > 0.5 || L <= 0.12 || !froxOn) { return c; }
+  if (vu.grid.w < 0.5 || L <= 0.12 || !froxOn) { return c; }
   // Eight intervals exponential in distance from the reflector. Even
   // a sky ray across the 600 m grid samples its first metre of spray.
   let k = 0.35;
@@ -321,19 +278,15 @@ ${WGSL_ATMO}
 ${WGSL_BRDF}
 ${WGSL_SSR_U}
 ${ddgiBounce ? WGSL_DDGI_U : ''}
-struct CarBounds { origin: vec4f, up: vec4f }
+struct CarBox { lo: vec4f, hi: vec4f, wheel: array<vec4f, 4> }   // packCars
 struct RtU {
   head: vec4f,     // x = cars drawn, y = car BLAS triangle base (vec4s), z = car capacity, w = trace into the world
-  opt: vec4f,      // x = parts traced (bits: 1 ground, 2 cars, 4 venue, 8 far land), y = reach (m), z = GI rays per pixel,
-                   // w = 1 when DDGI multi-bounce is live
+  opt: vec4f,      // x = near terrain top bound (m), z = GI rays per pixel, w = 1 when DDGI multi-bounce is live
   ext: vec4f,      // x = first venue triangle in rtScene, y = count for nearby ray origins, z = eye inside a car sphere,
                    // w = upper bound of far terrain + canopy height (m)
-  bounds: array<CarBounds, ${MAX_CAR_OCC}>,
+  cars: array<CarBox, ${MAX_CAR_OCC}>,
 }
 struct CarInst { m0: vec4f, m1: vec4f, m2: vec4f, q0: vec4f, q1: vec4f, q2: vec4f, c0: vec4f, c1: vec4f, aero: vec4f, rig0: vec4f, rig1: vec4f, rig2: vec4f }
-// Per-frame broad phase (packCarAux): head.x = near terrain top bound; box = 2 vec4 per car (world AABB min + valid
-// flag in w, max); wheel = one bounding sphere per wheel (centre xyz, radius^2; negative w = not available).
-struct AuxU { head: vec4f, box: array<vec4f, ${MAX_CAR_OCC * 2}>, wheel: array<vec4f, ${MAX_CAR_OCC * 4}> }
 ${WGSL_SHADOW_U}
 @group(0) @binding(0) var<uniform> view: View;
 @group(0) @binding(1) var<uniform> su: SsrU;
@@ -375,7 +328,6 @@ ${useBN ? '@group(0) @binding(11) var blueNoiseTex: texture_2d<f32>;' : ''}
 ${volFog ? `${WGSL_VOL_U}
 @group(1) @binding(25) var volTex: texture_3d<f32>;         // current local scattering and extinction (volumetrics.js)
 @group(1) @binding(26) var<uniform> vu: VolU;` : ''}
-@group(1) @binding(${volFog ? 27 : 25}) var<uniform> aux: AuxU;
 ${ddgiBounce ? `@group(2) @binding(0) var<uniform> ddU: DdgiU;
 @group(2) @binding(1) var ddIrr: texture_2d_array<f32>;
 @group(2) @binding(2) var<storage, read> ddMeta: array<vec4f>;
@@ -387,54 +339,6 @@ ${WGSL_SHADOW_TAP}
 ${WGSL_DOME_UV}
 ${WGSL_SKY_RAD}
 ${WGSL_FARFIELD}
-// The far-terrain march (farfield.js wgslFarTrace) with the near-canopy tap deferred. The forest mask adds at most
-// 17 m to the far surface: once the ray clears the far height by more than that, no canopy tap can turn the sample
-// into a hit, so it is only fetched if the next step hits and needs the previous sample's penetration. Same samples,
-// arithmetic and hit interpolation as traceFar.
-fn traceFarRefl(ro: vec3f, rd: vec3f, t0: f32, steps: i32) -> f32 {
-  let uv0 = (ro.xz - ff.origin) * ff.invSize;
-  let duv = rd.xz * ff.invSize;
-  let uvN0 = (ro.xz - ff.nearOrigin) / ff.nearSize;
-  let duvN = rd.xz / ff.nearSize;
-  var t = t0; var pt = 0.0; var pd = 1.0;
-  var prevSkip = false; var prevT = 0.0; var prevQy = 0.0; var prevH = 0.0;
-  for (var i = 0; i < steps; i++) {
-    let qy = ro.y + rd.y * t;
-    if (rd.y >= 0.0 && qy > ru.ext.w) { return -1.0; }
-    let uv = uv0 + duv * t;
-    if (uv.x < 0.0 || uv.x > 1.0 || uv.y < 0.0 || uv.y > 1.0 || qy > 4200.0) { return -1.0; }
-    let stepLen = t * 0.13 + 10.0;
-    let hFar = textureSampleLevel(farPyr, lin, uv, max(log2(stepLen * 0.020833333333333332), 0.0)).r;
-    var h = hFar;
-    var skipped = false;
-    if (qy - hFar > 17.01) {
-      skipped = true;
-    } else {
-      let uvN = uvN0 + duvN * t;
-      if (uvN.x > 0.0 && uvN.x < 1.0 && uvN.y > 0.0 && uvN.y < 1.0) {
-        h += textureSampleLevel(forestMask, lin, uvN, 0.0).r * 17.0;
-      }
-    }
-    let d = qy - h;
-    if (!skipped && d < 0.0) {
-      var pdPrev = pd;
-      if (prevSkip && i > 0) {
-        let puvN = uvN0 + duvN * prevT;
-        var ph = prevH;
-        if (puvN.x > 0.0 && puvN.x < 1.0 && puvN.y > 0.0 && puvN.y < 1.0) {
-          ph += textureSampleLevel(forestMask, lin, puvN, 0.0).r * 17.0;
-        }
-        pdPrev = prevQy - ph;
-      }
-      return select(t, mix(pt, t, sat(pdPrev / (pdPrev - d))), i > 0);
-    }
-    pt = t;
-    if (skipped) { prevSkip = true; prevT = t; prevQy = qy; prevH = hFar; }
-    else { prevSkip = false; pd = d; }
-    t += stepLen;
-  }
-  return -1.0;
-}
 ${WGSL_LIGHTS_DIFFUSE}
 ${WGSL_CAR_MATERIAL}
 ${WGSL_RT_COMMON}
@@ -543,22 +447,16 @@ fn instBasis(ci: CarInst) -> mat3x3f {
   return mat3x3f(vec3f(ci.m0.x, ci.m1.x, ci.m2.x), vec3f(ci.m0.y, ci.m1.y, ci.m2.y), vec3f(ci.m0.z, ci.m1.z, ci.m2.z));
 }
 fn instOrigin(ci: CarInst) -> vec3f { return vec3f(ci.m0.w, ci.m1.w, ci.m2.w); }
-fn carBounds(i: i32) -> CarBounds {
-  if (i < ${MAX_CAR_OCC}) { return ru.bounds[i]; }
-  // Extra instances in developer scenes are still traced.
-  let ci = carInst[i];
-  return CarBounds(vec4f(instOrigin(ci), ci.c0.y * ci.c0.y), vec4f(instBasis(ci)[1], 0.0));
-}
 fn wheelIndex(car: i32, wheel: i32) -> i32 { return (car + (wheel / 2) * i32(ru.head.z)) * 2 + (wheel & 1); }
 // A common list for all near rays keeps adjacent lanes on the same car.
-// Far origins and oversized developer scenes use the complete field.
+// Far origins use the complete field.
 fn carCount(p: vec3f) -> i32 {
   let d = p - view.camPos.xyz;
   return i32(select(ru.head.x, ru.ext.y, dot(d, d) <= ${NEAR_ORIGIN ** 2}.0));
 }
 fn carIndex(slot: i32, n: i32) -> i32 {
   if (n == i32(ru.head.x)) { return slot; }
-  return i32(ru.bounds[slot].up.w);
+  return i32(ru.cars[slot].lo.w);
 }
 fn traceCars(ro: vec3f, rd: vec3f, tMax: f32, isGI: bool) -> CarHit {
   var best = CarHit(tMax, -1, -1, 0, vec3f(0.0), vec3f(0.0, 1.0, 0.0));
@@ -566,35 +464,11 @@ fn traceCars(ro: vec3f, rd: vec3f, tMax: f32, isGI: bool) -> CarHit {
   let invR = rtInv(rd);
   for (var j = 0; j < n; j++) {
     let i = carIndex(j, n);
-    var tNear = 0.0;
-    var boxed = false;
-    if (i < ${MAX_CAR_OCC}) {
-      let bmin = aux.box[i * 2];
-      if (bmin.w > 0.5) {
-        if (rtBox(ro, invR, bmin.xyz, aux.box[i * 2 + 1].xyz, best.t) >= 1e30) { continue; }
-        boxed = true;
-      }
-    }
-    if (!boxed) {
-      let bnd = carBounds(i);
-      let oc = ro - (bnd.origin.xyz + bnd.up.xyz * 0.55);
-      let b = dot(oc, rd); let c = dot(oc, oc) - bnd.origin.w;
-      if (c > 0.0) {
-        if (b > 0.0 || b * b < c) { continue; }
-        tNear = -b - sqrt(b * b - c);
-      }
-      if (tNear > best.t) { continue; }
-    }
-    if (isGI) {
-      let bnd = carBounds(i);
-      let oc = ro - (bnd.origin.xyz + bnd.up.xyz * 0.55);
-      let b = dot(oc, rd); let c = dot(oc, oc) - bnd.origin.w;
-      tNear = 0.0;
-      if (c > 0.0) { tNear = -b - sqrt(max(b * b - c, 0.0)); }
-    }
-    let bounds = carBounds(i);
-    let o = bounds.origin.xyz;
+    let cb = ru.cars[i];
+    let tNear = rtBox(ro, invR, cb.lo.xyz, cb.hi.xyz, best.t);
+    if (tNear >= 1e30) { continue; }
     let ci = carInst[i];
+    let o = instOrigin(ci);
     let bm = instBasis(ci); let bt = transpose(bm);
     let lo = bt * (ro - o); let ld = bt * rd;
     let triBase = u32(ru.head.y);
@@ -611,27 +485,13 @@ fn traceCars(ro: vec3f, rd: vec3f, tMax: f32, isGI: bool) -> CarHit {
     // Skip wheel cylinder tests for distant diffuse GI rays where wheel silhouettes are negligible.
     if (isGI && tNear > 28.0) { continue; }
     for (var k = 0; k < 4; k++) {
-      var auxWheel = false;
-      if (i < ${MAX_CAR_OCC}) {
-        let wb4 = aux.wheel[i * 4 + k];
-        if (wb4.w >= 0.0) {
-          auxWheel = true;
-          let woc = ro - wb4.xyz;
-          let wb = dot(woc, rd);
-          let wc = dot(woc, woc) - wb4.w;
-          if (wc > 0.0 && (wb > 0.0 || wb * wb < wc)) { continue; }
-        }
-      }
+      let ws = cb.wheel[k];
+      let hoc = ro - ws.xyz;
+      let hb = dot(hoc, rd); let hc = dot(hoc, hoc) - ws.w;
+      if (hc > 0.0 && (hb > 0.0 || hb * hb < hc)) { continue; }
       let wi = wheelInst[wheelIndex(i, k)];
       let R = wi.c0.x; let W = wi.c0.y;
       let woc = ro - instOrigin(wi);
-      if (!auxWheel) {
-        // A wheel lies inside the sphere about its hub of radius sqrt(R^2 + W^2): reject misses before
-        // building its frame and solving the cylinders (margin covers rounding of the bounding sphere).
-        let wb = dot(woc, rd);
-        let wc = dot(woc, woc) - (R * R + W * W + 0.001);
-        if (wc > 0.0 && (wb > 0.0 || wb * wb < wc)) { continue; }
-      }
       let wm = instBasis(wi); let wt = transpose(wm);
       let q = wt * woc; let e = wt * rd;
       var tw = -1.0; var nw = vec3f(1.0, 0.0, 0.0);
@@ -709,7 +569,7 @@ ${ddgiBounce ? '  if (ru.opt.w > 0.5) { ind = ddgiBounceAt(p, N); }' : ''}
     skyUp = textureSampleLevel(irrSky, lin, vec3f(0.0, 1.0, 0.0), 0.0).rgb;
     skyUpReady = true;
     let sky = textureSampleLevel(irrSky, lin, N, 0.0).rgb;
-    ind = vec4f(sky * 0.85 + vec3f(0.1) * (view.sunColor.rgb * max(L.y, 0.0) / PI + skyUp) * sat(0.5 - 0.5 * N.y), 1.0);
+    ind = vec4f(openAmbient(sky, skyUp, N), 1.0);
   }
   var c = alb * (sun / PI + ind.rgb) + emis;
   c += localLightsDiffuse(p, N, alb);
@@ -724,31 +584,28 @@ ${ddgiBounce ? '  if (ru.opt.w > 0.5) { ind = ddgiBounceAt(p, N); }' : ''}
 }
 // Nearest thing a ray meets in the world and the radiance it sends back.
 fn traceWorld(ro: vec3f, rd: vec3f, isGI: bool) -> vec3f {
-  var tMax = ru.opt.y;
+  var tMax = ${REACH.toFixed(1)};
   var kind = 0;
   worldEnv = false;
-  let parts = u32(ru.opt.x);
-  let cars = (parts & 2u) != 0u && !worldNoCars;
+  let cars = !worldNoCars;
   var ch = CarHit(tMax, -1, -1, 0, vec3f(0.0), vec3f(0.0, 1.0, 0.0));
   if (cars && worldCarFirst) {
     ch = traceCars(ro, rd, tMax, isGI);
     if (ch.car >= 0) { tMax = ch.t; kind = 2; }
   }
-  var tg = -1.0;
-  if ((parts & 1u) != 0u) { tg = traceGround(ro, rd, tMax, aux.head.x); }
+  let tg = traceGround(ro, rd, tMax, ru.opt.x, groundHFast(ro.xz));
   if (tg > 0.0) { tMax = tg; kind = 1; }
   if (cars && !worldCarFirst) {
     ch = traceCars(ro, rd, tMax, isGI);
     if (ch.car >= 0) { tMax = ch.t; kind = 2; }
   }
-  var vh = RtHit(tMax, -1, 0.0, 0.0);
-  if ((parts & 4u) != 0u) { vh = traceVenue(ro, rd, tMax, 0u, u32(ru.ext.x)); }
+  let vh = traceVenue(ro, rd, tMax, 0u, u32(ru.ext.x));
   if (vh.tri >= 0) { tMax = vh.t; kind = 3; }
   if (kind == 0) {
     var tf = -1.0;
     worldT = 1e9;
     worldEnv = true;
-    if (rd.y < 0.5 && (parts & 8u) != 0u) { tf = traceFarRefl(ro, rd, max(ru.opt.y, 30.0), 40); }
+    if (rd.y < 0.5) { tf = traceFar(ro, rd, ${REACH.toFixed(1)}, 40, ru.ext.w); }
     if (tf <= 0.0) { return skyAt(rd); }
     worldT = tf;
     let fp = ro + rd * tf;
@@ -764,11 +621,7 @@ fn traceWorld(ro: vec3f, rd: vec3f, isGI: bool) -> vec3f {
   let s = seen(hp);
   if (s.a > 0.5) { return s.rgb; }
   if (kind == 1) {
-    if (hp.y < ff.lake) {
-      let F = F_Schlick1(0.02, max(-rd.y, 0.0));
-      let up = textureSampleLevel(irrSky, lin, vec3f(0.0, 1.0, 0.0), 0.0).rgb;
-      return mix(vec3f(0.012, 0.035, 0.04) * up, skyAt(vec3f(rd.x, -rd.y, rd.z)), F);
-    }
+    if (hp.y < ff.lake) { return lakeRad(rd, textureSampleLevel(irrSky, lin, vec3f(0.0, 1.0, 0.0), 0.0).rgb); }
     return shadeHit(hp, vec3f(0.0, 1.0, 0.0), groundAlbedo(hp), vec3f(0.0), 0.0, rd);
   }
   if (kind == 2) {
@@ -788,9 +641,9 @@ fn traceWorld(ro: vec3f, rd: vec3f, isGI: bool) -> vec3f {
       else if (zone == ${ZONE.MIRROR}) { ca = vec3f(0.02); cf = 0.86; }        // silvered glass (mirrors.js)
       else if (zone == ${ZONE.GLASS}) { ca = vec3f(0.006); cf = 0.04; }
       else if (zone == ${ZONE.CARBON}) { ca = vec3f(0.017); cf = 0.04; }
-      else if (zone == ${ZONE.HEADLIGHT}) { ca = vec3f(0.5); ce = vec3f(0.86, 0.93, 1.0) * select(0.0, mix(600.0, 40000.0, lamps * lamps), lamps > 0.0); }
+      else if (zone == ${ZONE.HEADLIGHT}) { ca = vec3f(0.5); ce = vec3f(0.86, 0.93, 1.0) * headlampNits(lamps) * 0.77; }   // the matrix's mean cell fill
       else if (zone == ${ZONE.DRL}) { ca = vec3f(0.15); ce = vec3f(0.67, 0.83, 1.0) * runningLightNits(lamps, view.sunColor.w); }
-      else if (zone == ${ZONE.TAILLIGHT}) { ca = vec3f(0.3, 0.01, 0.005); ce = vec3f(1.0, 0.03, 0.015) * mix(mix(90.0, 1400.0, lamps), 26000.0, ci.c0.w); }
+      else if (zone == ${ZONE.TAILLIGHT}) { ca = vec3f(0.3, 0.01, 0.005); ce = vec3f(1.0, 0.03, 0.015) * mix(tailNits(lamps), BRAKE_NITS, ci.c0.w); }
       else if (zone == ${ZONE.RAINLIGHT}) { ce = vec3f(1.0, 0.007, 0.004) * rainLed(ci.rig0.w, view.camPos.w) * safetyLedNits(view.sunColor.w); }
       else if (zone == ${ZONE.MIRRORLIGHT}) { ce = vec3f(1.0, 0.32, 0.015) * mirrorLed(ci.rig2.z, view.camPos.w) * safetyLedNits(view.sunColor.w) * 0.65; }
       else if (zone == ${ZONE.STATUSLED}) { ce = vec3f(0.025, 1.0, 0.12) * safetyLedNits(view.sunColor.w) * 0.3; }
@@ -864,8 +717,7 @@ fn reflectAt(t: vec2u, allowSkipRough: bool, pair: bool) -> bool {
       return false;
     }
     let nr = textureLoad(gNormal, pix, 0);
-    let coat = model == ${MODEL.CLEARCOAT} && mat.g > 0.3;
-    rough = select(max(nr.z, 0.04), 0.045, coat);
+    rough = select(max(nr.z, 0.04), COAT_ROUGH, coatedMat(mat));
     if (rough >= su.p0.x + su.p3.y) {
       textureStore(outTex, vec2i(t), vec4f(0.0, 0.0, 0.0, -2.0));
       return false;
@@ -882,7 +734,7 @@ fn reflectAt(t: vec2u, allowSkipRough: bool, pair: bool) -> bool {
         let mn = textureLoad(gMaterial, adj, 0);
         if (abs(dn - depth) < depth * 0.045 && nn.z >= 0.095 && nn.z < su.p0.x &&
             abs(nn.z - rough) < 0.15 && abs(nr.w - nn.w) < 0.16 && dot(octDecode(nn.xy), N) > 0.91 &&
-            mat.r == mn.r && !(model == ${MODEL.CLEARCOAT} && mn.g > 0.3)) {
+            mat.r == mn.r && !coatedMat(mn)) {
           textureStore(outTex, vec2i(t), vec4f(0.0, 0.0, 0.0, -1.0));
           return false;
         }
@@ -990,24 +842,12 @@ fn reflectAt(t: vec2u, allowSkipRough: bool, pair: bool) -> bool {
 // One texel per 2 x 2 block of the half-resolution grid per frame (quarter resolution), cycling over 4 frames.
 // Writes pre-exposed radiance (times view.preExp.x) so night GI stays well above FP16 subnormals.
 ${WGSL_GI_OFFSET}
-// Whether world point p lies on a car (within its bounding sphere and above the ground it stands on).
+// Whether world point p lies on a car (inside its box).
 fn onCar(p: vec3f) -> bool {
   let n = carCount(p);
   for (var j = 0; j < n; j++) {
-    let i = carIndex(j, n);
-    if (i < ${MAX_CAR_OCC}) {
-      let bmin = aux.box[i * 2];
-      if (bmin.w > 0.5) {
-        if (all(p >= bmin.xyz) && all(p <= aux.box[i * 2 + 1].xyz)) { return true; }
-        continue;
-      }
-    }
-    let bounds = carBounds(i);
-    let up = bounds.up.xyz;
-    let d = p - bounds.origin.xyz;
-    let h = dot(d, up);
-    let c = d - up * 0.55;
-    if (h > 0.035 && dot(c, c) < bounds.origin.w) { return true; }
+    let cb = ru.cars[carIndex(j, n)];
+    if (all(p >= cb.lo.xyz) && all(p <= cb.hi.xyz)) { return true; }
   }
   return false;
 }
@@ -1039,7 +879,7 @@ fn onCar(p: vec3f) -> bool {
   let r01 = sampleNoise2(vec2i(id.xy), view.camUp.w);
   let r0 = r01.x; let r1 = r01.y;
   let up = textureSampleLevel(irrSky, lin, vec3f(0.0, 1.0, 0.0), 0.0).rgb;
-  let canopyRad = vec3f(0.05, 0.085, 0.032) * (up + view.sunColor.rgb * (max(view.sunDir.y, 0.0) * view.sunDir.w * 0.3 / PI));
+  let canopy = canopyRad(up);
   let expM = max(view.preExp.x * 8.0, 1e-12);
   var sum = vec3f(0.0);
   // The sky as a control variate. Most of what a ray on open ground returns is the sky, and the sky is the noisiest
@@ -1081,7 +921,7 @@ fn onCar(p: vec3f) -> bool {
       L = traceWorld(ro, w, true);
       let T = canopyPass(ro, w, worldT);
       if (worldEnv) { env = L; esc = T; }
-      L = L * T + canopyRad * (1.0 - T);
+      L = L * T + canopy * (1.0 - T);
     }
     if (esc <= 0.0 && above > 0.0) { env = skyAt(w); }
     L *= min(1.0, 4.0 / max(luma(L) * expM, 1e-6));
@@ -1094,164 +934,15 @@ fn onCar(p: vec3f) -> bool {
   textureStore(giOut, vec2i(id.xy), vec4f(hdr3(max(E, vec3f(0.0)) * view.preExp.x), zv));
 }`;
 
-const TEMPORAL_CS = /* wgsl */`
-${WGSL_VIEW}
-${WGSL_COMMON}
-${WGSL_SSR_U}
-@group(0) @binding(0) var<uniform> view: View;
-@group(0) @binding(1) var<uniform> su: SsrU;
-@group(0) @binding(2) var cur: texture_2d<f32>;
-@group(0) @binding(3) var hist: texture_2d<f32>;
-@group(0) @binding(4) var velTex: texture_2d<f32>;
-@group(0) @binding(5) var gDepth: texture_depth_2d;
-@group(0) @binding(6) var outTex: texture_storage_2d<rgba16float, write>;
-@group(0) @binding(7) var velPrevTex: texture_2d<f32>;    // the last resolved frame's motion vectors
-@group(0) @binding(8) var gNormal: texture_2d<f32>;       // octahedral normal (xy) and roughness (z)
-@group(0) @binding(9) var gMaterial: texture_2d<f32>;     // shading model (r), clear coat (g)
-${WGSL_VIEW_RAY}
-${WGSL_TEMPORAL}
-// SSR textures store pre-exposed radiance (nits * view.preExp.x), so multiplying by 8.0 puts values in exposure units [0, 1).
-fn expScale() -> f32 { return 8.0; }
-// Normalized tone compression in exposure units [0, 1) — invariant from midnight to noon and safe from itmc blow-up.
-fn rayWeight(c: vec3f) -> f32 { return 1.0 / (1.0 + luma(max(c, vec3f(0.0))) * expScale()); }
-fn tmc(c: vec3f) -> vec3f { let ce = max(c, vec3f(0.0)) * expScale(); return ce / (1.0 + luma(ce)); }
-fn itmc(c: vec3f) -> vec3f {
-  let l = luma(max(c, vec3f(0.0)));
-  let cc = max(c, vec3f(0.0)) * min(1.0, 0.985 / max(l, 1e-6));
-  return cc / (max(1.0 - luma(cc), 0.015) * expScale());
-}
-fn tml(c: vec3f) -> f32 { let l = luma(max(c, vec3f(0.0))) * expScale(); return l / (1.0 + l); }
-fn capRay(c: vec4f, cap: f32) -> vec4f {
-  let l = tml(c.rgb);
-  if (l <= cap) { return c; }
-  let k = (cap / max(1.0 - cap, 0.015)) / max(l / max(1.0 - l, 0.015), 1e-6);
-  return vec4f(c.rgb * k, c.a);
-}
-fn quadRay(q: vec2i) -> vec2i {
-  if (su.p2.x <= 0.0) { return q; }
-  let s = i32(su.p2.y);
-  return (q & vec2i(-2)) + vec2i(s & 1, s >> 1);
-}
-// Compact 9-tap (3x3 stride 2) depth- & normal-aware wide gather with firefly capping (2.8x fewer loads than 5x5).
-struct Wide { avg: vec4f, mean: vec4f, sig: vec4f }
-fn wideAvg(q: vec2i, od: vec2i, sc: i32, z0: f32, n0: vec3f, r0: f32, cap: f32, own: vec4f) -> Wide {
-  let full = vec2i(view.size.xy) - 1;
-  let base = quadRay(q);
-  var s = vec4f(0.0); var ws = 0.0;
-  var m1 = vec4f(0.0); var m2 = vec4f(0.0); var n = 0.0;
-  for (var y = -1; y <= 1; y++) { for (var x = -1; x <= 1; x++) {
-    let k = clamp(base + vec2i(x, y) * 2, vec2i(0), od - 1);
-    let isHere = k.x == q.x && k.y == q.y;
-    var c = own;
-    if (!isHere) { c = textureLoad(cur, k, 0); }
-    if (c.a < -0.5) { continue; }
-    c.a -= 2.0 * step(1.5, c.a);
-    if (!isHere) {
-      let pk = min(k * sc, full);
-      let dk = textureLoad(gDepth, pk, 0);
-      if (dk <= 0.0) { continue; }
-      let zk = view.camRight.w / dk;
-      if (abs(zk - z0) >= z0 * 0.08) { continue; }
-      let nrk = textureLoad(gNormal, pk, 0);
-      if (abs(nrk.z - r0) > 0.18 || dot(octDecode(nrk.xy), n0) < 0.85) { continue; }
-    }
-    c = capRay(c, cap);
-    let w = rayWeight(c.rgb);
-    s += c * w; ws += w;
-    let ct = vec4f(tmc(c.rgb), c.a);
-    m1 += ct; m2 += ct * ct; n += 1.0;
-  } }
-  let mean = m1 / max(n, 1.0);
-  return Wide(s / max(ws, 1e-6), mean, sqrt(max(m2 / max(n, 1.0) - mean * mean, vec4f(0.0))));
-}
-// Manual bilinear tap of hist: strips the +2.0 dynamic flag BEFORE interpolating confidence alpha, avoiding alpha leaks.
-struct HistSSR { val: vec4f, dyn: f32 }
-fn sampleHist(puv: vec2f, od: vec2i, sc: i32) -> HistSSR {
-  let fc = histCoord(puv, sc);
-  let i0 = vec2i(floor(fc)); let fw = fc - floor(fc);
-  var acc = vec4f(0.0); var wsum = 0.0; var dMax = 0.0;
-  for (var k = 0; k < 4; k++) {
-    let o = vec2i(k & 1, k >> 1);
-    let p = clamp(i0 + o, vec2i(0), od - 1);
-    var h = textureLoad(hist, p, 0);
-    h = vec4f(hdr3(max(h.rgb, vec3f(0.0)) * view.preExp.z), h.a);
-    let fl = step(1.5, h.a);
-    h.a = max(h.a - 2.0 * fl, 0.0);
-    let w = select(1.0 - fw.x, fw.x, o.x == 1) * select(1.0 - fw.y, fw.y, o.y == 1);
-    acc += h * w; wsum += w;
-    if (w > 0.2) { dMax = max(dMax, fl); }
-  }
-  return HistSSR(acc / max(wsum, 1e-6), dMax);
-}
-@compute @workgroup_size(8, 8) fn resolve(@builtin(global_invocation_id) id: vec3u) {
-  let od = vec2i(textureDimensions(outTex));
-  if (i32(id.x) >= od.x || i32(id.y) >= od.y) { return; }
-  let q = vec2i(id.xy);
-  let sc = i32(su.p1.w);
-  let full = vec2i(view.size.xy) - 1;
-  let p0 = min(q * sc, full);
-  let d0 = textureLoad(gDepth, p0, 0);
-  if (d0 <= 0.0) { textureStore(outTex, q, vec4f(0.0)); return; }
-  let ownRaw = textureLoad(cur, q, 0);
-  if (ownRaw.a < -1.5) { textureStore(outTex, q, vec4f(0.0)); return; }
-  let z0 = view.camRight.w / d0;
-  let nr0 = textureLoad(gNormal, p0, 0);
-  let n0 = octDecode(nr0.xy);
-  let m0 = textureLoad(gMaterial, p0, 0);
-  let coat0 = i32(m0.r * 255.0 + 0.5) == ${MODEL.CLEARCOAT} && m0.g > 0.3;
-  let rayU = viewRay((vec2f(p0) + 0.5) * view.size.zw);
-  let isLake = view.camPos.y > su.p2.z && rayU.y < -0.0005 && (view.camPos.y + rayU.y * z0 < su.p2.z - 0.03);
-  let rough = select(select(nr0.z, 0.045, coat0), 0.04, isLake);
-  // All 4 pixels of a quad-shared rough block (including the traced pixel!) use stride-2 over neighboring traced quads;
-  // otherwise the traced pixel saw 8 skipped -1.0 neighbors (nv=1, sig=0) and wiped its temporal history every 4th frame.
-  let isShared = su.p2.x > 0.0 && rough >= su.p2.x;
-  let rStep = select(1, 2, isShared);
-  let qCenter = quadRay(q);
-  let nBase = select(q, qCenter, isShared);
-  var rBase = select(q, select(qCenter, q, ownRaw.a >= -0.5), isShared);
-  if (isShared && textureLoad(cur, clamp(rBase, vec2i(0), od - 1), 0).a < -0.5) {
-    let q0 = q & vec2i(-2);
-    for (var k = 0; k < 4; k++) {
-      let c2 = clamp(q0 + vec2i(k & 1, k >> 1), vec2i(0), od - 1);
-      if (textureLoad(cur, c2, 0).a >= -0.5) { rBase = c2; break; }
-    }
-  }
-  var taps: array<vec4f, 9>;
-  var compat: array<f32, 9>;
-  var l1 = 0.0; var l2 = 0.0; var nv = 0.0;
-  var dynSelf = 0.0;
-  var idx = 0;
-  for (var y = -1; y <= 1; y++) { for (var x = -1; x <= 1; x++) {
-    let k = select(clamp(nBase + vec2i(x, y) * rStep, vec2i(0), od - 1), clamp(rBase, vec2i(0), od - 1), x == 0 && y == 0);
-    var c = ownRaw;
-    if (k.x != q.x || k.y != q.y) { c = textureLoad(cur, k, 0); }
-    var ok = 0.0;
-    if (c.a >= -0.5) {
-      let fl = step(1.5, c.a); c.a -= 2.0 * fl;
-      if (x == 0 && y == 0) { dynSelf = fl; }
-      let l = tml(c.rgb);
-      if (l > l1) { l2 = l1; l1 = l; } else if (l > l2) { l2 = l; }
-      nv += 1.0;
-      if (x == 0 && y == 0) {
-        ok = 1.0;
-      } else {
-        let pk = min(k * sc, full);
-        let dk = textureLoad(gDepth, pk, 0);
-        if (dk > 0.0) {
-          let zk = view.camRight.w / max(dk, 1e-7);
-          if (abs(zk - z0) < z0 * 0.06) {
-            let nrk = textureLoad(gNormal, pk, 0);
-            if (abs(nrk.z - nr0.z) <= 0.18 && dot(octDecode(nrk.xy), n0) > 0.85) { ok = 1.0; }
-          }
-        }
-      }
-    }
-    taps[idx] = c;
-    compat[idx] = ok;
-    idx++;
-  } }
+// The resolve after the 3x3 gather, shared by the quad-sharing (tile = false) and the tiled entry point.
+const resolveTail = (tile) => {
+  const wideCall = tile ? 'wideAvgTile(lx, ly, z0, n0, nr0z, cap)' : 'wideAvg(q, od, sc, z0, n0, nr0.z, cap, ownRaw)';
+  return /* wgsl */`
   let ffK = smoothstep(0.06, 0.14, rough);
-  let cap = select(1.0, mix(1.0, l2, ffK), nv >= 3.0);
+${tile ? `  // The second peak of four checker samples is a lower quantile
+  // than the second of nine. Avoid dimming isolated lamp reflections.
+  let peak = mix(l2, l1, select(0.0, 0.38, su.p3.z > 0.0 && nv >= 4.0 && nv <= 5.0 && z0 > 1.8));
+  let cap = select(1.0, mix(1.0, peak, ffK), nv >= 3.0);` : '  let cap = select(1.0, mix(1.0, l2, ffK), nv >= 3.0);'}
   let roughW = smoothstep(0.08, 0.24, rough);
   let sEdge = mix(0.5, 0.85, roughW);
   let sCorn = mix(0.25, 0.65, roughW);
@@ -1279,11 +970,12 @@ fn sampleHist(puv: vec2f, od: vec2i, sc: i32) -> HistSSR {
   var mean = m1 / max(mn, 1.0);
   var sig = sqrt(max(m2 / max(mn, 1.0) - mean * mean, vec4f(0.0)));
   var curc = c0 / max(wsum, 1e-6);
-  // Shared-quad pixels ALREADY gathered 9 stride-2 traced rays above; only non-shared rough pixels need wideAvg.
+${tile ? `  let wideK = smoothstep(0.28, 0.44, rough);
+  var wide = curc; var wideReady = false;` : `  // Shared-quad pixels ALREADY gathered 9 stride-2 traced rays above; only non-shared rough pixels need wideAvg.
   let wideK = select(smoothstep(0.28, 0.44, rough), 0.0, isShared);
-  var wide = curc; var wideReady = isShared;
+  var wide = curc; var wideReady = isShared;`}
   if (wideK > 0.01) {
-    let wa = wideAvg(q, od, sc, z0, n0, nr0.z, cap, ownRaw);
+    let wa = ${wideCall};
     wide = wa.avg; wideReady = true;
     curc = mix(curc, wide, wideK);
   }
@@ -1365,13 +1057,171 @@ fn sampleHist(puv: vec2f, od: vec2i, sc: i32) -> HistSSR {
     let meanLin = vec4f(itmc(mean.rgb), sat(mean.a));
     var start = mix(curc, meanLin, 0.6 * rej * (1.0 - wideK));
     if (fresh > 0.05) {
-      if (!wideReady) { wide = wideAvg(q, od, sc, z0, n0, nr0.z, cap, ownRaw).avg; }
+      if (!wideReady) { wide = ${wideCall}.avg; }
       start = mix(start, wide, fresh);
     }
     outc = mix(h, start, a);
   }
   let cleanOut = finite4(outc, vec4f(0.0));
   textureStore(outTex, q, vec4f(hdr3(max(cleanOut.rgb, vec3f(0.0))), clamp(cleanOut.a, 0.0, 1.0) + 2.0 * dynSelf));
+`;
+};
+const TEMPORAL_CS = /* wgsl */`
+${WGSL_VIEW}
+${WGSL_COMMON}
+${WGSL_SSR_U}
+@group(0) @binding(0) var<uniform> view: View;
+@group(0) @binding(1) var<uniform> su: SsrU;
+@group(0) @binding(2) var cur: texture_2d<f32>;
+@group(0) @binding(3) var hist: texture_2d<f32>;
+@group(0) @binding(4) var velTex: texture_2d<f32>;
+@group(0) @binding(5) var gDepth: texture_depth_2d;
+@group(0) @binding(6) var outTex: texture_storage_2d<rgba16float, write>;
+@group(0) @binding(7) var velPrevTex: texture_2d<f32>;    // the last resolved frame's motion vectors
+@group(0) @binding(8) var gNormal: texture_2d<f32>;       // octahedral normal (xy) and roughness (z)
+@group(0) @binding(9) var gMaterial: texture_2d<f32>;     // shading model (r), clear coat (g)
+${WGSL_VIEW_RAY}
+${WGSL_TEMPORAL}
+// SSR textures store pre-exposed radiance (nits * view.preExp.x), so multiplying by 8.0 puts values in exposure units [0, 1).
+const EXP_SCALE = 8.0;
+// Normalized tone compression in exposure units [0, 1) — invariant from midnight to noon and safe from itmc blow-up.
+fn rayWeight(c: vec3f) -> f32 { return 1.0 / (1.0 + luma(max(c, vec3f(0.0))) * EXP_SCALE); }
+fn tmc(c: vec3f) -> vec3f { let ce = max(c, vec3f(0.0)) * EXP_SCALE; return ce / (1.0 + luma(ce)); }
+fn itmc(c: vec3f) -> vec3f {
+  let l = luma(max(c, vec3f(0.0)));
+  let cc = max(c, vec3f(0.0)) * min(1.0, 0.985 / max(l, 1e-6));
+  return cc / (max(1.0 - luma(cc), 0.015) * EXP_SCALE);
+}
+fn tml(c: vec3f) -> f32 { let l = luma(max(c, vec3f(0.0))) * EXP_SCALE; return l / (1.0 + l); }
+fn capRay(c: vec4f, cap: f32) -> vec4f {
+  let l = tml(c.rgb);
+  if (l <= cap) { return c; }
+  let k = (cap / max(1.0 - cap, 0.015)) / max(l / max(1.0 - l, 0.015), 1e-6);
+  return vec4f(c.rgb * k, c.a);
+}
+fn quadRay(q: vec2i) -> vec2i {
+  if (su.p2.x <= 0.0) { return q; }
+  let s = i32(su.p2.y);
+  return (q & vec2i(-2)) + vec2i(s & 1, s >> 1);
+}
+// Compact 9-tap (3x3 stride 2) depth- & normal-aware wide gather with firefly capping (2.8x fewer loads than 5x5).
+struct Wide { avg: vec4f, mean: vec4f, sig: vec4f }
+fn wideAvg(q: vec2i, od: vec2i, sc: i32, z0: f32, n0: vec3f, r0: f32, cap: f32, own: vec4f) -> Wide {
+  let full = vec2i(view.size.xy) - 1;
+  let base = quadRay(q);
+  var s = vec4f(0.0); var ws = 0.0;
+  var m1 = vec4f(0.0); var m2 = vec4f(0.0); var n = 0.0;
+  for (var y = -1; y <= 1; y++) { for (var x = -1; x <= 1; x++) {
+    let k = clamp(base + vec2i(x, y) * 2, vec2i(0), od - 1);
+    let isHere = k.x == q.x && k.y == q.y;
+    var c = own;
+    if (!isHere) { c = textureLoad(cur, k, 0); }
+    if (c.a < -0.5) { continue; }
+    c.a -= 2.0 * step(1.5, c.a);
+    if (!isHere) {
+      let pk = min(k * sc, full);
+      let dk = textureLoad(gDepth, pk, 0);
+      if (dk <= 0.0) { continue; }
+      let zk = view.camRight.w / dk;
+      if (abs(zk - z0) >= z0 * 0.08) { continue; }
+      let nrk = textureLoad(gNormal, pk, 0);
+      if (abs(nrk.z - r0) > 0.18 || dot(octDecode(nrk.xy), n0) < 0.85) { continue; }
+    }
+    c = capRay(c, cap);
+    let w = rayWeight(c.rgb);
+    s += c * w; ws += w;
+    let ct = vec4f(tmc(c.rgb), c.a);
+    m1 += ct; m2 += ct * ct; n += 1.0;
+  } }
+  let mean = m1 / max(n, 1.0);
+  return Wide(s / max(ws, 1e-6), mean, sqrt(max(m2 / max(n, 1.0) - mean * mean, vec4f(0.0))));
+}
+// Manual bilinear tap of hist: strips the +2.0 dynamic flag BEFORE interpolating confidence alpha, avoiding alpha leaks.
+struct HistSSR { val: vec4f, dyn: f32 }
+fn sampleHist(puv: vec2f, od: vec2i, sc: i32) -> HistSSR {
+  let fc = histCoord(puv, sc);
+  let i0 = vec2i(floor(fc)); let fw = fc - floor(fc);
+  var acc = vec4f(0.0); var wsum = 0.0; var dMax = 0.0;
+  for (var k = 0; k < 4; k++) {
+    let o = vec2i(k & 1, k >> 1);
+    let p = clamp(i0 + o, vec2i(0), od - 1);
+    var h = textureLoad(hist, p, 0);
+    h = vec4f(hdr3(max(h.rgb, vec3f(0.0)) * view.preExp.z), h.a);
+    let fl = step(1.5, h.a);
+    h.a = max(h.a - 2.0 * fl, 0.0);
+    let w = select(1.0 - fw.x, fw.x, o.x == 1) * select(1.0 - fw.y, fw.y, o.y == 1);
+    acc += h * w; wsum += w;
+    if (w > 0.2) { dMax = max(dMax, fl); }
+  }
+  return HistSSR(acc / max(wsum, 1e-6), dMax);
+}
+@compute @workgroup_size(8, 8) fn resolve(@builtin(global_invocation_id) id: vec3u) {
+  let od = vec2i(textureDimensions(outTex));
+  if (i32(id.x) >= od.x || i32(id.y) >= od.y) { return; }
+  let q = vec2i(id.xy);
+  let sc = i32(su.p1.w);
+  let full = vec2i(view.size.xy) - 1;
+  let p0 = min(q * sc, full);
+  let d0 = textureLoad(gDepth, p0, 0);
+  if (d0 <= 0.0) { textureStore(outTex, q, vec4f(0.0)); return; }
+  let ownRaw = textureLoad(cur, q, 0);
+  if (ownRaw.a < -1.5) { textureStore(outTex, q, vec4f(0.0)); return; }
+  let z0 = view.camRight.w / d0;
+  let nr0 = textureLoad(gNormal, p0, 0);
+  let n0 = octDecode(nr0.xy);
+  let coat0 = coatedMat(textureLoad(gMaterial, p0, 0));
+  let rayU = viewRay((vec2f(p0) + 0.5) * view.size.zw);
+  let isLake = lakePixel(rayU.y, z0);
+  let rough = select(select(nr0.z, COAT_ROUGH, coat0), 0.04, isLake);
+  // All 4 pixels of a quad-shared rough block (including the traced pixel!) use stride-2 over neighboring traced quads;
+  // otherwise the traced pixel saw 8 skipped -1.0 neighbors (nv=1, sig=0) and wiped its temporal history every 4th frame.
+  let isShared = su.p2.x > 0.0 && rough >= su.p2.x;
+  let rStep = select(1, 2, isShared);
+  let qCenter = quadRay(q);
+  let nBase = select(q, qCenter, isShared);
+  var rBase = select(q, select(qCenter, q, ownRaw.a >= -0.5), isShared);
+  if (isShared && textureLoad(cur, clamp(rBase, vec2i(0), od - 1), 0).a < -0.5) {
+    let q0 = q & vec2i(-2);
+    for (var k = 0; k < 4; k++) {
+      let c2 = clamp(q0 + vec2i(k & 1, k >> 1), vec2i(0), od - 1);
+      if (textureLoad(cur, c2, 0).a >= -0.5) { rBase = c2; break; }
+    }
+  }
+  var taps: array<vec4f, 9>;
+  var compat: array<f32, 9>;
+  var l1 = 0.0; var l2 = 0.0; var nv = 0.0;
+  var dynSelf = 0.0;
+  var idx = 0;
+  for (var y = -1; y <= 1; y++) { for (var x = -1; x <= 1; x++) {
+    let k = select(clamp(nBase + vec2i(x, y) * rStep, vec2i(0), od - 1), clamp(rBase, vec2i(0), od - 1), x == 0 && y == 0);
+    var c = ownRaw;
+    if (k.x != q.x || k.y != q.y) { c = textureLoad(cur, k, 0); }
+    var ok = 0.0;
+    if (c.a >= -0.5) {
+      let fl = step(1.5, c.a); c.a -= 2.0 * fl;
+      if (x == 0 && y == 0) { dynSelf = fl; }
+      let l = tml(c.rgb);
+      if (l > l1) { l2 = l1; l1 = l; } else if (l > l2) { l2 = l; }
+      nv += 1.0;
+      if (x == 0 && y == 0) {
+        ok = 1.0;
+      } else {
+        let pk = min(k * sc, full);
+        let dk = textureLoad(gDepth, pk, 0);
+        if (dk > 0.0) {
+          let zk = view.camRight.w / max(dk, 1e-7);
+          if (abs(zk - z0) < z0 * 0.06) {
+            let nrk = textureLoad(gNormal, pk, 0);
+            if (abs(nrk.z - nr0.z) <= 0.18 && dot(octDecode(nrk.xy), n0) > 0.85) { ok = 1.0; }
+          }
+        }
+      }
+    }
+    taps[idx] = c;
+    compat[idx] = ok;
+    idx++;
+  } }
+${resolveTail(false)}
 }`;
 
 // The temporal resolve when no 2 x 2 quad shares rays (every preset except Ultra's full resolution):
@@ -1445,11 +1295,10 @@ fn wideAvgTile(lx: i32, ly: i32, z0: f32, n0: vec3f, r0: f32, cap: f32) -> Wide 
   let p0 = min(q * sc, full);
   let nr0z = tileN[te].w;
   let n0 = tileN[te].xyz;
-  let m0 = textureLoad(gMaterial, p0, 0);
-  let coat0 = i32(m0.r * 255.0 + 0.5) == ${MODEL.CLEARCOAT} && m0.g > 0.3;
+  let coat0 = coatedMat(textureLoad(gMaterial, p0, 0));
   let rayU = viewRay((vec2f(p0) + 0.5) * view.size.zw);
-  let isLake = view.camPos.y > su.p2.z && rayU.y < -0.0005 && (view.camPos.y + rayU.y * z0 < su.p2.z - 0.03);
-  let rough = select(select(nr0z, 0.045, coat0), 0.04, isLake);
+  let isLake = lakePixel(rayU.y, z0);
+  let rough = select(select(nr0z, COAT_ROUGH, coat0), 0.04, isLake);
   var taps: array<vec4f, 9>;
   var compat: array<f32, 9>;
   var l1 = 0.0; var l2 = 0.0; var nv = 0.0;
@@ -1482,109 +1331,7 @@ fn wideAvgTile(lx: i32, ly: i32, z0: f32, n0: vec3f, r0: f32, cap: f32) -> Wide 
     compat[idx] = ok;
     idx++;
   } }
-  let ffK = smoothstep(0.06, 0.14, rough);
-  // The second peak of four checker samples is a lower quantile
-  // than the second of nine. Avoid dimming isolated lamp reflections.
-  let peak = mix(l2, l1, select(0.0, 0.38, su.p3.z > 0.0 && nv >= 4.0 && nv <= 5.0 && z0 > 1.8));
-  let cap = select(1.0, mix(1.0, peak, ffK), nv >= 3.0);
-  let roughW = smoothstep(0.08, 0.24, rough);
-  let sEdge = mix(0.5, 0.85, roughW);
-  let sCorn = mix(0.25, 0.65, roughW);
-  var m1 = vec4f(0.0); var m2 = vec4f(0.0); var mn = 0.0;
-  var c0 = vec4f(0.0); var wsum = 0.0;
-  var fb = vec4f(0.0); var fbw = 0.0;
-  for (var i = 0; i < 9; i++) {
-    var c = taps[i];
-    if (c.a < -0.5) { continue; }
-    c = capRay(c, cap);
-    let ix = (i % 3) - 1; let iy = (i / 3) - 1;
-    let sw = select(select(sEdge, sCorn, ix != 0 && iy != 0), 1.0, ix == 0 && iy == 0);
-    let rw = rayWeight(c.rgb);
-    fb += c * (sw * rw); fbw += sw * rw;
-    if (compat[i] < 0.5) { continue; }
-    let ct = vec4f(tmc(c.rgb), c.a);
-    m1 += ct; m2 += ct * ct; mn += 1.0;
-    c0 += c * (sw * rw); wsum += sw * rw;
-  }
-  if (wsum <= 1e-6) {
-    c0 = fb; wsum = fbw;
-    let cf = fb / max(fbw, 1e-6);
-    m1 = vec4f(tmc(cf.rgb), cf.a); m2 = m1 * m1; mn = 1.0;
-  }
-  var mean = m1 / max(mn, 1.0);
-  var sig = sqrt(max(m2 / max(mn, 1.0) - mean * mean, vec4f(0.0)));
-  var curc = c0 / max(wsum, 1e-6);
-  let wideK = smoothstep(0.28, 0.44, rough);
-  var wide = curc; var wideReady = false;
-  if (wideK > 0.01) {
-    let wa = wideAvgTile(lx, ly, z0, n0, nr0z, cap);
-    wide = wa.avg; wideReady = true;
-    curc = mix(curc, wide, wideK);
-  }
-  var outc = curc;
-  let rp = reprojectPixel(q, od, sc);
-  let uv0 = (vec2f(p0) + 0.5) * view.size.zw;
-  let dir0 = viewRay(uv0);
-  let pcI = view.prevViewProjNJ * vec4f(view.camPos.xyz + dir0 * 4.0e4, 1.0);
-  var puvI = uv0;
-  var validI = pcI.w > 0.0 && rough < 0.5;
-  if (validI) {
-    puvI = ndcToUv(pcI.xy / pcI.w) + view.jitter.xy * vec2f(0.5, -0.5);
-    let fI = histCoord(puvI, sc);
-    validI = all(puvI > vec2f(0.0)) && all(puvI < vec2f(1.0)) && all(fI >= vec2f(-0.5)) && all(fI < vec2f(od) - 0.5);
-  }
-  if (su.p1.y < 0.5 && (rp.valid || validI)) {
-    let cSig = mix(1.35, 2.4, smoothstep(0.08, 0.25, rough));
-    let lo = mean - sig * cSig - vec4f(0.002); let hi = mean + sig * cSig + vec4f(0.002);
-    var hs: HistSSR; var h0t: vec4f; var ht: vec4f; var errS = 1e9;
-    if (rp.valid) {
-      hs = sampleHist(rp.puv, od, sc);
-      h0t = vec4f(tmc(hs.val.rgb), hs.val.a);
-      ht = clamp(h0t, lo, hi);
-      errS = length(h0t.rgb - ht.rgb);
-    }
-    var still = false;
-    if (validI) {
-      let hsI = sampleHist(puvI, od, sc);
-      let hI = vec4f(tmc(hsI.val.rgb), hsI.val.a);
-      let hIc = clamp(hI, lo, hi);
-      if (length(hI.rgb - hIc.rgb) <= errS + 0.03) { still = true; hs = hsI; h0t = hI; ht = hIc; }
-    }
-    var h = vec4f(itmc(ht.rgb), sat(ht.a));
-    let hDyn = hs.dyn;
-    let roughT = smoothstep(0.10, 0.30, rough);
-    let spS = sat(rp.speed * dtScale60() / 40.0);
-    var a = mix(mix(su.p1.x, 0.09, roughT), mix(0.45, 0.15, roughT), spS);
-    var occ = 0.0;
-    var rej = max(dynSelf, hDyn);
-    if (still) {
-      let spI = sat(length((uv0 - puvI) * view.size.xy) * dtScale60() / 40.0);
-      a = max(mix(mix(su.p1.x, 0.09, roughT), mix(0.45, 0.15, roughT), spI), mix(0.16, 0.1, roughT) * spS);
-      rej = max(0.45 * abs(dynSelf - hDyn), 0.15 * min(dynSelf, hDyn));
-    } else {
-      let v = rp.vel;
-      let ps = vec2i(textureDimensions(velPrevTex));
-      let vp = textureLoad(velPrevTex, clamp(vec2i(rp.puv * vec2f(ps)), vec2i(0), ps - 1), 0).xy * prevDtScale();
-      let dv = length((vp - v) * view.size.xy);
-      occ = sat((dv - 2.0) / 2.0) * sat((dv / max(max(length(v * view.size.xy), length(vp * view.size.xy)), 1.0) - 0.45) / 0.25);
-      rej = max(rej, occ);
-    }
-    let lJump = smoothstep(0.05, 0.22, length(h0t.rgb - ht.rgb));
-    var aDyn = select(0.85, 0.96, hDyn > 0.5 && dynSelf < 0.5);
-    var jumpK = select(0.72, 0.4, still);
-    if (coat0) { aDyn = 0.5; jumpK = min(jumpK, 0.5); }
-    a = max(max(a, rej * aDyn), lJump * jumpK);
-    let fresh = max(occ, hDyn * (1.0 - dynSelf));
-    let meanLin = vec4f(itmc(mean.rgb), sat(mean.a));
-    var start = mix(curc, meanLin, 0.6 * rej * (1.0 - wideK));
-    if (fresh > 0.05) {
-      if (!wideReady) { wide = wideAvgTile(lx, ly, z0, n0, nr0z, cap).avg; }
-      start = mix(start, wide, fresh);
-    }
-    outc = mix(h, start, a);
-  }
-  let cleanOut = finite4(outc, vec4f(0.0));
-  textureStore(outTex, q, vec4f(hdr3(max(cleanOut.rgb, vec3f(0.0))), clamp(cleanOut.a, 0.0, 1.0) + 2.0 * dynSelf));
+${resolveTail(true)}
 }`;
 
 // Post-temporal rough-only cross-bilateral filter, in three passes one, three and seven texels apart (zero extra
@@ -1652,71 +1399,39 @@ ${stride === 1 ? `  // The 8 x 8 block stages its 12 x 12 halo (the kernel reach
   if (q.x >= od.x || q.y >= od.y) { return; }
   let lx = q.x - q0.x; let ly = q.y - q0.y;
   let te = (ly + 2) * 12 + (lx + 2);
-  let c0 = tileC[te];
-  let dyn0 = step(1.5, c0.a);
-  let a0 = max(c0.a - 2.0 * dyn0, 0.0);
-  if (a0 <= 1e-4) { textureStore(outTex, q, c0); textureStore(histOut, q, c0); return; }
-  let p0 = min(q * sc, full);
-  let z0 = tileW[te].w;
-  if (z0 <= 0.0) { textureStore(outTex, q, c0); textureStore(histOut, q, c0); return; }
-  let nr0z = tileN[te].w;
-  if (nr0z < 0.09) { textureStore(outTex, q, c0); textureStore(histOut, q, c0); return; }
-  let m0 = textureLoad(gMaterial, p0, 0);
-  let coat0 = i32(m0.r * 255.0 + 0.5) == ${MODEL.CLEARCOAT} && m0.g > 0.3;
-  if (coat0) { textureStore(outTex, q, c0); textureStore(histOut, q, c0); return; }
-  let w0 = tileW[te].xyz;
-  let isLake = view.camPos.y > su.p2.z && tileR[te] < -0.0005 && (view.camPos.y + tileR[te] * z0 < su.p2.z - 0.03);
-  if (isLake) { textureStore(outTex, q, c0); textureStore(histOut, q, c0); return; }
-  let rough = nr0z;
-  let n0 = tileN[te].xyz;
-  let blurK = smoothstep(0.09, 0.22, rough);
-  let zTerm = 0.015 * max(z0, 0.1);
-  let rw0 = rayWeight(c0.rgb);
-  var sum = vec4f(c0.rgb, a0) * rw0;
-  var wsum = rw0;` : `  let od = vec2i(textureDimensions(outTex));
+  let c0 = tileC[te];` : `  let od = vec2i(textureDimensions(outTex));
   let q = vec2i(id.xy);
   if (q.x >= od.x || q.y >= od.y) { return; }
   let c0 = textureLoad(src, q, 0);
+  let sc = i32(su.p1.w);
+  let full = vec2i(view.size.xy) - 1;`}
   let dyn0 = step(1.5, c0.a);
   let a0 = max(c0.a - 2.0 * dyn0, 0.0);
-  if (a0 <= 1e-4) {
-    textureStore(outTex, q, c0);
-    return;
-  }
-  let sc = i32(su.p1.w);
-  let full = vec2i(view.size.xy) - 1;
   let p0 = min(q * sc, full);
-  let d0 = textureLoad(gDepth, p0, 0);
-  if (d0 <= 0.0) {
-    textureStore(outTex, q, c0);
-    return;
-  }
-  let nr0 = textureLoad(gNormal, p0, 0);
-  if (nr0.z <= 0.1) {
-    textureStore(outTex, q, c0);
-    return;
-  }
-  let m0 = textureLoad(gMaterial, p0, 0);
-  let coat0 = i32(m0.r * 255.0 + 0.5) == ${MODEL.CLEARCOAT} && m0.g > 0.3;
-  if (coat0) {
-    textureStore(outTex, q, c0);
-    return;
-  }
+${stride === 1 ? `  let z0 = tileW[te].w;
+  let rough = tileN[te].w;
+  let n0 = tileN[te].xyz;
+  let w0 = tileW[te].xyz;
+  let rayY = tileR[te];` : `  let d0 = textureLoad(gDepth, p0, 0);
   let z0 = view.camRight.w / d0;
-  let rayU = viewRay((vec2f(p0) + 0.5) * view.size.zw);
-  let isLake = view.camPos.y > su.p2.z && rayU.y < -0.0005 && (view.camPos.y + rayU.y * z0 < su.p2.z - 0.03);
-  if (isLake) {
-    textureStore(outTex, q, c0);
-    return;
-  }
+  let nr0 = textureLoad(gNormal, p0, 0);
   let rough = nr0.z;
   let n0 = octDecode(nr0.xy);
-  let blurK = ${stride > 1 ? 'smoothstep(0.1, 0.2, rough)' : 'smoothstep(0.09, 0.22, rough)'};
+  let rayU = viewRay((vec2f(p0) + 0.5) * view.size.zw);
   let w0 = view.camPos.xyz + rayU * z0;
+  let rayY = rayU.y;`}
+  // Untraced or empty texels, sky, smooth surfaces, clear coats and the lake keep their value.
+  if (a0 <= 1e-4 || ${stride === 1 ? 'z0 <= 0.0 || rough < 0.09' : 'd0 <= 0.0 || rough <= 0.1'} ||
+      coatedMat(textureLoad(gMaterial, p0, 0)) || lakePixel(rayY, z0)) {
+    textureStore(outTex, q, c0);
+    ${stride === 1 ? 'textureStore(histOut, q, c0);' : ''}
+    return;
+  }
+  let blurK = ${stride === 1 ? 'smoothstep(0.09, 0.22, rough)' : 'smoothstep(0.1, 0.2, rough)'};
   let zTerm = 0.015 * max(z0, 0.1);
   let rw0 = rayWeight(c0.rgb);
   var sum = vec4f(c0.rgb, a0) * rw0;
-  var wsum = rw0;`}
+  var wsum = rw0;
   // 8-tap hybrid axial + knight's-move kernel at full-res (spans across 2x2 quads with zero parity holes),
   // compact 3x3 at half-res.
   var offsFull = array<vec2i, 8>(
@@ -1728,40 +1443,28 @@ ${stride === 1 ? `  // The 8 x 8 block stages its 12 x 12 halo (the kernel reach
   for (var i = 0; i < 8; i++) {
 ${stride === 1 ? `    let off = select(offsHalf[i], offsFull[i], sc <= 1);
     let ti = (ly + off.y + 2) * 12 + (lx + off.x + 2);
-    let ck = tileC[ti];
+    let ck = tileC[ti];` : `    let k = clamp(q + select(offsHalf[i], offsFull[i], sc <= 1) * ${stride}, vec2i(0), od - 1);
+    let ck = textureLoad(src, k, 0);`}
     let dynK = step(1.5, ck.a);
     let ak = max(ck.a - 2.0 * dynK, 0.0);
     if (ak <= 1e-4) { continue; }
-    let nw = tileN[ti]; let ww = tileW[ti];
+${stride === 1 ? `    let nw = tileN[ti]; let ww = tileW[ti];
     if (ww.w <= 0.0) { continue; }
     let dw = ww.xyz - w0;
-    let e = abs(dot(n0, dw)) / (zTerm + 0.35 * length(dw)) + abs(nw.w - rough) * 10.0;
-    let dn = sat(dot(nw.xyz, n0));
-    let dn2 = dn * dn; let dn4 = dn2 * dn2; let wn = (dn4 * dn4) * dn4;
-    let wd = select(1.0, 0.15, abs(dynK - dyn0) > 0.5);
-    let kw = select(0.55, 0.80, i < 4) * blurK;
-    let w = kw * exp(-e) * wn * wd * rayWeight(ck.rgb);
-    sum += vec4f(ck.rgb, ak) * w;
-    wsum += w;` : `    let off = select(offsHalf[i], offsFull[i], sc <= 1)${stride > 1 ? ' * ' + stride : ''};
-    let k = clamp(q + off, vec2i(0), od - 1);
-    let ck = textureLoad(src, k, 0);
-    let dynK = step(1.5, ck.a);
-    let ak = max(ck.a - 2.0 * dynK, 0.0);
-    if (ak <= 1e-4) { continue; }
-    let pk = min(k * sc, full);
+    let nk = nw.xyz; let rk = nw.w;` : `    let pk = min(k * sc, full);
     let dk = textureLoad(gDepth, pk, 0);
     if (dk <= 0.0) { continue; }
-    let zk = view.camRight.w / dk;
     let nrk = textureLoad(gNormal, pk, 0);
-    let dw = view.camPos.xyz + viewRay((vec2f(pk) + 0.5) * view.size.zw) * zk - w0;
-    let e = abs(dot(n0, dw)) / (zTerm + 0.35 * length(dw)) + abs(nrk.z - rough) * ${stride > 1 ? '2.0' : '10.0'};
-    let dn = sat(dot(octDecode(nrk.xy), n0));
-    ${stride > 1 ? 'let wn = dn * dn * dn;' : 'let dn2 = dn * dn; let dn4 = dn2 * dn2; let wn = (dn4 * dn4) * dn4;'}
+    let dw = view.camPos.xyz + viewRay((vec2f(pk) + 0.5) * view.size.zw) * (view.camRight.w / dk) - w0;
+    let nk = octDecode(nrk.xy); let rk = nrk.z;`}
+    let e = abs(dot(n0, dw)) / (zTerm + 0.35 * length(dw)) + abs(rk - rough) * ${stride === 1 ? '10.0' : '2.0'};
+    let dn = sat(dot(nk, n0));
+    ${stride === 1 ? 'let dn2 = dn * dn; let dn4 = dn2 * dn2; let wn = (dn4 * dn4) * dn4;' : 'let wn = dn * dn * dn;'}
     let wd = select(1.0, 0.15, abs(dynK - dyn0) > 0.5);
     let kw = select(0.55, 0.80, i < 4) * blurK;
     let w = kw * exp(-e) * wn * wd * rayWeight(ck.rgb);
     sum += vec4f(ck.rgb, ak) * w;
-    wsum += w;`}
+    wsum += w;
   }
   let fin = finite4(sum / max(wsum, 1e-6), vec4f(c0.rgb, a0));
   textureStore(outTex, q, vec4f(hdr3(max(fin.rgb, vec3f(0.0))), clamp(fin.a, 0.0, 1.0) + 2.0 * dyn0));
@@ -1779,16 +1482,12 @@ class SSR {
     this.enabled = true; this.maxRough = 0.46; this.grazing = 0.12; this.iterations = 56; this.textures = [];
     this.world = true;          // rays the screen cannot answer go on into the world (needs bindWorld)
     this.div = 2;               // scene pixels per reflection pixel: 2 = half resolution, 1 = full
-    this.parts = 15;            // what world rays are tested against (bits: 1 ground, 2 cars, 4 venue, 8 far land)
-    this.reach = 700;           // how far a world ray looks for the ground, cars and the venue (m)
     this.giRays = 1;            // ray-traced diffuse light: rays per quarter-res pixel (runGI)
     this.shareRough = 0;        // full resolution: roughness from which a 2 x 2 quad shares one ray per frame (0: off)
     this.phase = 0;             // which texel of each quad traces the shared ray this frame
-    this.froxelFog = true;      // the froxel light between a reflector and what it shows (where the device allows it)
     this._uboData = new Float32Array(16);
-    this._rtData = new Float32Array(12 + 8 * MAX_CAR_OCC);
+    this._rtData = new Float32Array(12 + CAR_WORDS * MAX_CAR_OCC);
     this._farTop = 4200; this._rtData[11] = 4200;
-    this._auxData = new Float32Array(AUX_WORDS);
     this._nearTop = 1e9; this._modelBounds = null;
     this._carry = null;         // the old lit target to resample into the new one at the next run (carryLit)
     this._carried = null;       // the one the last run read, released at the next (that frame has been submitted)
@@ -1822,7 +1521,6 @@ class SSR {
     }
     this.ubo = uniformBuffer('ssr', 64);
     this.rtUbo = uniformBuffer('ssr-rt', this._rtData.byteLength);
-    this.auxUbo = uniformBuffer('ssr-aux', this._auxData.byteLength);
     this._dummyView = texture('ssr-dummy', 'rgba16float', 1, 1, { usage: GPUTextureUsage.TEXTURE_BINDING }).createView();
     this.view = this._dummyView;
   }
@@ -1914,8 +1612,8 @@ class SSR {
   bindWorld(res) {
     const C = res.cars;
     this.cars = C;
-    this._farTop = farTopHeight(res.farfield, res.terrain);
-    this._nearTop = nearTopHeight(res.terrain);
+    this._farTop = topOf(res.farfield?.tex?.cpu?.farH || res.terrain?.cpu?.farH, 24.0, 4200);
+    this._nearTop = topOf(res.terrain?.cpu?.nearH, 1.3, 1e9);
     this._modelBounds = C?.blas?.bounds || null;
     if (!res.rt || !res.rt.scene || !C || !C.blas || !res.signTex) { this.gWorld = null; return; }
     const T = res.terrain, F = res.farfield, A = res.atmosphere, L = res.lights, D = res.ddgi;
@@ -1928,7 +1626,6 @@ class SSR {
       res.shadows.ubo, res.shadows.arrayView, sampler('shadow'), A.irrSkyView, A.ubo, A.skyTex,
       res.clouds.domeView, sampler('linearRepeat'), L.ubo, L.staticBuf, L.cellBuf,
       ...(this.volFog ? [res.vol.mediumView, res.vol.ubo] : []),
-      this.auxUbo,
     ];
     this.gWorld = bindGroup(this.pTrace, 1, this._worldList, 'ssr-world');
     if (this.pScreen) {
@@ -1963,7 +1660,7 @@ class SSR {
     const u = this._uboData;
     u[0] = this.maxRough; u[1] = this.maxRough * 0.72; u[2] = iters; u[3] = 0.25;
     u[4] = 0.14; u[5] = reset || this.fresh ? 1 : 0; u[6] = this.levels - 1; u[7] = this.div;
-    u[8] = share; u[9] = [0, 3, 1, 2][this.phase]; u[10] = this._lakeY ?? -1e6; u[11] = this.froxelFog ? 0 : 1;
+    u[8] = share; u[9] = [0, 3, 1, 2][this.phase]; u[10] = this._lakeY ?? -1e6;
     u[12] = cut || (reset && !carried) ? 1 : 0; u[13] = this.grazing;
     // Keep the first frame, small targets and sharp puddles fully sampled.
     u[14] = this.div === 2 && !u[5] && !u[12] && this.h >= 600
@@ -1971,13 +1668,10 @@ class SSR {
     u[15] = this.phase & 1;
     d.queue.writeBuffer(this.ubo, 0, u);
     const ru = this._rtData;
-    ru[0] = C?.visible ?? 0; ru[1] = C?.blas?.triBase ?? 0; ru[2] = C?.count ?? 0; ru[3] = this.world ? 1 : 0;
-    ru[4] = this.parts; ru[5] = this.reach; ru[6] = this.giRays; ru[7] = this._ddgiReady ? 1 : 0;
+    ru[0] = Math.min(C?.visible ?? 0, MAX_CAR_OCC); ru[1] = C?.blas?.triBase ?? 0; ru[2] = C?.count ?? 0; ru[3] = this.world ? 1 : 0;
+    ru[4] = this._nearTop; ru[6] = this.giRays; ru[7] = this._ddgiReady ? 1 : 0;
     ru[8] = this.venueBase ?? 0; ru[9] = 0; ru[10] = 0; ru[11] = this._farTop;
-    d.queue.writeBuffer(this.rtUbo, 0, ru, 0, packCarBounds(ru, C, centre));
-    const aux = this._auxData;
-    aux[0] = this._nearTop;
-    d.queue.writeBuffer(this.auxUbo, 0, aux, 0, packCarAux(aux, C, this._modelBounds));
+    d.queue.writeBuffer(this.rtUbo, 0, ru, 0, packCars(ru, C, this._modelBounds, centre));
     if (!this.gWorld) {
       if (!this.cleared) { clearTextures(enc, 'ssr-clear', [this.trace, this.out, this.hist]); this.cleared = true; }
       return;

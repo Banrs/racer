@@ -153,7 +153,7 @@ test('reflection misses share a bounded indirect queue without carrying work acr
   assert.deepEqual(calls[0], ['ssr-trace', 240, 135]);
 });
 
-test('reflection bounds pack translations, bank and squared radius but preserve overflow instance count', async (t) => {
+test('reflection car boxes pack each body\'s world bounds, capped at the traced slots, with the overflow count kept', async (t) => {
   installMockGpu(t);
   const ssr = new SSR();
   await ssr.init();
@@ -164,32 +164,34 @@ test('reflection bounds pack translations, bank and squared radius but preserve 
     body.set([0.8, 0.6, 0, 7 * i, -0.6, 0.8, 0, 1 + i, 0, 0, 1, -200 + i], p);
     body[p + 25] = 2.5 + i / 16;
   }
-  ssr.cars = { count, visible: count, body };
+  ssr.cars = { count, visible: count, body, modelIndex: new Uint8Array(count) };
+  ssr._modelBounds = [new Float32Array([-1, -0.5, -2, 1, 0.5, 2])];
   let words;
   gpu.device.queue.writeBuffer = (b, offset, a, start, size) => {
     if (b === ssr.rtUbo) words = a.slice(start, start + size);
   };
   ssr.run({}, 0, false);
-  assert.equal(words.length, 12 + 20 * 8);
-  assert.equal(words[0], count);
+  assert.equal(words.length, 12 + 20 * 24);
+  assert.equal(words[0], 20);
   assert.equal(words[2], count);
+  // Rotated half extents: 0.8 * 1 + 0.6 * 0.5 across, 0.6 * 1 + 0.8 * 0.5 up, 2 along; plus the 5 cm margin.
+  const near = (a, b) => a.every((v, k) => Math.abs(v - b[k]) < 1e-4);
   for (let i = 0; i < 20; i++) {
-    const p = 12 + i * 8;
-    assert.deepEqual(words.slice(p, p + 8),
-      new Float32Array([7 * i, 1 + i, -200 + i, (2.5 + i / 16) ** 2, 0.6, 0.8, 0, 0]));
+    const p = 12 + i * 24;
+    assert.ok(near([...words.slice(p, p + 3), ...words.slice(p + 4, p + 7)],
+      [7 * i - 1.15, 1 + i - 1.05, -200 + i - 2.05, 7 * i + 1.15, 1 + i + 1.05, -200 + i + 2.05]), `car ${i}`);
   }
   ssr.cars.visible = 0;
   ssr.run({}, 0, false);
   assert.equal(words.length, 12);
   assert.equal(words[0], 0);
 
-  // Far origins and developer scenes retain the full field. For origins
-  // within 256 m, the CPU can rule out a distant car even at full reach.
+  // Far origins retain the full field. For origins within 256 m, the CPU
+  // can rule out a distant car even at full reach.
   const eye = [3000, 0, -1000];
-  ssr.reach = 700;
   ssr.cars.visible = count;
   ssr.run({}, 0, false, false, eye);
-  assert.equal(words[9], count);
+  assert.equal(words[9], 0);
   ssr.cars.visible = 6;
   for (const [i, distance] of [1700, 955, 1200, 959, 2, 1001].entries()) {
     body[stride * i + 3] = eye[0] + distance;
@@ -198,12 +200,8 @@ test('reflection bounds pack translations, bank and squared radius but preserve 
   }
   ssr.run({}, 0, false, false, eye);
   assert.equal(words[9], 3);
-  assert.deepEqual([words[19], words[27], words[35]], [1, 3, 4]);
+  assert.deepEqual([words[15], words[39], words[63]], [1, 3, 4]);
   assert.equal(words[0], 6);
-  ssr.reach = 500;
-  ssr.run({}, 0, false, false, eye);
-  assert.equal(words[9], 1);
-  assert.equal(words[19], 4);
 });
 
 test('lightning preserves stroke order, daylight response and headroom for the channel at night', () => {
@@ -349,14 +347,14 @@ test('GI allocates only its mode\'s targets and SSR lazy-allocates, exposing a 1
 
   // Switch GI to Ultra SVGF traced mode: destroys probe targets and allocates full 9-texture SVGF ping-pong set.
   const prevProbe = [...gi.textures];
-  assert.equal(gi.setTraced(true), true);
+  assert.equal(gi.setTraced(true, false), true);
   assert.ok(prevProbe.every((tex) => tex.destroyed), 'switching to traced mode destroys prior probe targets');
   assert.equal(gi.textures.length, 9);
   assert.equal(gi.specView, gi._dummyView);
 
   // Switch GI back to probe mode: destroys Ultra targets and returns to compact 2-texture allocation.
   const prevUltra = [...gi.textures];
-  assert.equal(gi.setTraced(false), true);
+  assert.equal(gi.setTraced(false, true), true);
   assert.ok(prevUltra.every((tex) => tex.destroyed), 'switching back to probe mode destroys Ultra SVGF targets');
   assert.equal(gi.textures.length, 2);
 

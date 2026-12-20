@@ -228,7 +228,7 @@ fn groundBounce(fragPos: vec2f, z: f32, N: vec3f) -> vec4f {
   let dim = min(vec2i(textureDimensions(giTex)) - vec2i(1), (vec2i(view.size.xy) + 1) / 2 - 1);
   let full = vec2i(view.size.xy) - 1;
   let invZ = 1.0 / (max(z, 0.1) * 0.06);
-  var sum = vec3f(0.0); var wsum = 0.0; var fbW = 0.0;
+  var sum = vec3f(0.0); var wsum = 0.0; var fbSum = vec3f(0.0); var fbW = 0.0;
   var probes = 0.0;
   let wx0 = w.x == 0.0; let wy0 = w.y == 0.0;
   for (var j = 0; j < 2; j++) { for (var i = 0; i < 2; i++) {
@@ -244,7 +244,7 @@ fn groundBounce(fragPos: vec2f, z: f32, N: vec3f) -> vec4f {
     let wn = (nd2 * nd2) * (nd2 * nd2);
     let wt = bw * dz * wn;
     let wf = bw * dz;
-    sum += t.rgb * wt; wsum += wt; fbW += wf;
+    sum += t.rgb * wt; wsum += wt; fbSum += t.rgb * wf; fbW += wf;
     if (wf > 1e-4) { probes = max(probes, step(t.a, -0.001)); }
   } }
   if (wsum > 1e-5) {
@@ -252,16 +252,7 @@ fn groundBounce(fragPos: vec2f, z: f32, N: vec3f) -> vec4f {
     return vec4f(val, 1.0 + probes);
   }
   if (fbW > 1e-5) {
-    var fbSum = vec3f(0.0);
-    for (var j = 0; j < 2; j++) { for (var i = 0; i < 2; i++) {
-      if ((i == 1 && wx0) || (j == 1 && wy0)) { continue; }
-      let q = clamp(i0 + vec2i(i, j), vec2i(0), dim);
-      let t = textureLoad(giTex, q, 0);
-      if (t.a == 0.0) { continue; }
-      let bw = mix(1.0 - w.x, w.x, f32(i)) * mix(1.0 - w.y, w.y, f32(j));
-      let dz = exp(-abs(abs(t.a) - z) * invZ);
-      fbSum += t.rgb * (bw * dz);
-    } }
+    // (no texel faces the same way: the depth weights alone)
     let val = fbSum / max(fbW, 1e-6) / max(view.preExp.x, 1e-12);
     return vec4f(val, 1.0 + probes);
   }
@@ -603,7 +594,7 @@ fn sunVisibility(p: vec3f, N: vec3f, L: vec3f, noise: f32) -> f32 {
 // Screen-space contact shadow with soft thickness fade and grazing-angle taper (no self-occlusion edge stipple).
 fn contactShadow(p: vec3f, L: vec3f, dist: f32, ndl: f32, noise: f32) -> f32 {
   let fade = (1.0 - smoothstep(40.0, 60.0, dist)) * smoothstep(0.02, 0.12, ndl);
-  if (cu.extra.y < 0.5 || dist > 60.0 || fade <= 0.001) { return 1.0; }
+  if (cu.march.w < 0.5 || dist > 60.0 || fade <= 0.001) { return 1.0; }   // (traced cloud tiers only: not Low)
   let len = clamp(dist * 0.025, 0.2, 1.2);
   let dims = vec2i(view.size.xy) - 1;
   // The clip position along the ray is affine in t: transform its origin and direction once.
@@ -739,7 +730,7 @@ ${WATER_TRAINS}  // capillary ripples: two drifting noise layers read as a slope
 fn lakeReflection(pw: vec3f, R: vec3f, L: vec3f, up: vec3f) -> vec3f {
   let rc = domeClouds(R);
   var refl = skyRad(R) * rc.a + rc.rgb;
-  let th = traceFar(pw + vec3f(0.0, 0.4, 0.0), R, 16.0, 42);
+  let th = traceFar(pw + vec3f(0.0, 0.4, 0.0), R, 16.0, 42, 4200.0);
   if (th > 0.0) {
     let hit = pw + R * th;
     refl = applyFog(shadeFar(hit, sunAtAlt(hit.y), L, up), pw.y, R, th, 1.0);
@@ -945,8 +936,8 @@ fn shadeLit(in: FsOut) -> vec4f {
     Rr = normalize(mix(Re, N, a * a));
   }
   let horizon = sat(1.0 + dot(R, N));
-  let coated = model == ${MODEL.CLEARCOAT} && param > 0.3;
-  let traceRough = select(rough, 0.045, coated);
+  let coated = coatedMat(mat);
+  let traceRough = select(rough, COAT_ROUGH, coated);
   var ssr = vec4f(0.0);
   if (traceRough < view.venue.z && model != ${MODEL.GRASS} && model != ${MODEL.FOLIAGE}) {
     ssr = ssrAt(in.pos.xy, viewZ, depth, N, traceRough);

@@ -299,6 +299,10 @@ struct CarLivery {
 const WGSL_CAR_MATERIAL = /* wgsl */`
 ${WGSL_CAR_DATA}
 fn lampLevel(c1w: f32) -> f32 { return fract(c1w) * 2.0; }
+// Lamp luminance in nits, tinted by the lamp's colour, at lamp level l: a lit headlamp matrix cell, the tail lamp, braking.
+fn headlampNits(l: f32) -> f32 { return select(0.0, mix(1500.0, 65000.0, l * l), l > 0.0); }
+fn tailNits(l: f32) -> f32 { return select(0.0, mix(200.0, 2200.0, l), l > 0.0); }
+const BRAKE_NITS = 32000.0;
 // FIA rear safety lights (main light + both endplate LEDs show the same pattern, set by vehicle.js _rearLights): 1 steady,
 // 3 one flash per second (MGU-K below its permitted power), 4 two flashes per second (MGU-K not deploying). The fraction of the state is this car's phase: each car's controller
 // starts its pattern on its own, so the field doesn't blink in unison.
@@ -760,17 +764,17 @@ ${model.anchors?.wheelDisplay?.dials ? `    // Pale index inlays on the real swi
     let cell = step(0.22, fract(lp.x * 38.0)) * step(0.26, fract(lp.z * 30.0 + lp.y * 30.0));
     s.albedo = mix(vec3f(0.055, 0.068, 0.095), vec3f(0.92, 0.97, 1.0), smoothstep(0.0, 0.35, lights));
     s.roughness = 0.12; s.model = ${MODEL.CLEARCOAT}.0; s.param = 1.0;
-    s.emissive = select(0.0, mix(1500.0, 65000.0, lights * lights), lights > 0.0) * (0.45 + 0.55 * cell);
+    s.emissive = headlampNits(lights) * (0.45 + 0.55 * cell);
   } else if (zone == ${ZONE.DRL}) {
     s.albedo = mix(vec3f(0.08, 0.10, 0.13), vec3f(0.67, 0.83, 1.0), smoothstep(0.0, 0.35, lights));
     s.roughness = 0.31;
     s.emissive = runningLightNits(lights, view.sunColor.w);
   } else if (zone == ${ZONE.TAILLIGHT}) {
     s.albedo = vec3f(1.0, 0.019, 0.008); s.roughness = 0.24;
-    let tail = select(0.0, mix(200.0, 2200.0, lights), lights > 0.0);
+    let tail = tailNits(lights);
     // A continuous thin strip across the trailing edge needs a bright daylight core
     // against the red paint. Keep the braking jump and the night setting independent.
-    s.emissive = mix(${model.id === 'ferrari_499p' ? 'max(tail, 0.92 * runningLightNits(lights, view.sunColor.w))' : 'tail'}, 32000.0, in.state.x);
+    s.emissive = mix(${model.id === 'ferrari_499p' ? 'max(tail, 0.92 * runningLightNits(lights, view.sunColor.w))' : 'tail'}, BRAKE_NITS, in.state.x);
   } else if (zone == ${ZONE.DISPLAY}) {
     // steering-wheel screen: the live image inside its rectangle, a dark bezel around it. It lights itself to a
     // steady level on screen (an auto-brightness panel), whatever the hour.

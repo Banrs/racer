@@ -622,7 +622,7 @@ class Renderer {
       const eu = this.post._expoU, eM = this.post.meteredE > 0 ? this.post.meteredE : this.exposure;
       const pre = clamp(eM, this.exposure * (eu[2] || 0.03), this.exposure * (eu[3] || 7.8)) / 8;
       const prev = this.preExp > 0 ? this.preExp : pre;
-      this.preExp = pre; this.post.preExp = pre;
+      this.preExp = pre;
       vd[V.prevDt + 2] = flashRadiance(this.flash[0], pre * 8, 1.35);
       vd[V.prevDt + 3] = this.flash[1];
       vd[V.preExp] = pre; vd[V.preExp + 1] = prev; vd[V.preExp + 2] = pre / prev; vd[V.preExp + 3] = 1 / prev;

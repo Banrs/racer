@@ -23,7 +23,6 @@ fn giOffset() -> vec2i {
 const WGSL_GI_U = /* wgsl */`
 struct GiU {
   p0: vec4f,       // x = least temporal blend (1 = reset), y = history clamp (sigmas), z = blend at speed, w = max history frames
-  p1: vec4f,       // x = 1 when velPrevTex is real previous-frame velocity
 }`;
 
 // Edge stop by distance from the centre texel's tangent plane, not by view depth: on the road ahead of a car the view
@@ -159,13 +158,9 @@ fn historyAt(pix: vec2i, od: vec2i, z: f32, n0: vec3f, vel: vec2f, puv: vec2f) -
     let vel = textureLoad(velTex, pix, 0).xy;
     let puv = (vec2f(pix) + 0.5) * view.size.zw - vel;
     if (all(puv > vec2f(0.0)) && all(puv < vec2f(1.0))) {
-      var velOk = true;
-      if (gu.p1.x > 0.5) {
-        let ps = vec2i(textureDimensions(velPrevTex));
-        let vp = textureLoad(velPrevTex, clamp(vec2i(puv * vec2f(ps)), vec2i(0), ps - 1), 0).xy * prevDtScale();
-        velOk = prevVelSame(vp, vel, view.size.xy);
-      }
-      if (velOk) {
+      let ps = vec2i(textureDimensions(velPrevTex));
+      let vp = textureLoad(velPrevTex, clamp(vec2i(puv * vec2f(ps)), vec2i(0), ps - 1), 0).xy * prevDtScale();
+      if (prevVelSame(vp, vel, view.size.xy)) {
         let h = historyAt(pix, od, z, n0, vel, puv);
         if (h.w > 0.05) {
           let ez = view.preExp.z;
@@ -360,7 +355,7 @@ ${WGSL_GI_PLANE}
 class GI {
   constructor() {
     this.traced = false; this.specular = true; this.textures = []; this.probes = null;
-    this.flip = 0; this._uboData = new Float32Array(8);
+    this.flip = 0; this._uboData = new Float32Array(4);
   }
   async init() {
     [this.pDenoise, this.pAtrous, this.pProbe] = await Promise.all([
@@ -368,7 +363,7 @@ class GI {
       computePassPipeline('gi-atrous', ATROUS_CS, 'atrous'),
       computePassPipeline('gi-probes', PROBE_CS, 'probes'),
     ]);
-    this.ubo = uniformBuffer('gi', 32);
+    this.ubo = uniformBuffer('gi', 16);
     // Static uniform buffers for the à-trous passes (strides 1, 2, 4, 8 and 16; a last-pass variant of the final two,
     // as either may end the chain: resize()) — uploaded once at init.
     const atUbo = (step, idx, last) => {
@@ -389,14 +384,14 @@ class GI {
     this.view = this.specView = this._dummyView;
   }
   // Switch between probe-only allocation (Low/Medium/High: minimal VRAM) and full Ultra SVGF traced allocation.
-  setTraced(on, specular = !on) {
+  setTraced(on, specular) {
     on = !!on;
     if (on === this.traced && this.specular === specular) return false;
     this.traced = on; this.specular = specular;
     if (this._size) this.resize(...this._size);
     return true;
   }
-  resize(w, h, viewUbo, depthView, normalView, materialView, velView, velHistViews = null) {
+  resize(w, h, viewUbo, depthView, normalView, materialView, velView, velHistViews) {
     this._size = [w, h, viewUbo, depthView, normalView, materialView, velView, velHistViews];
     this._free();
     this.hw = Math.max(1, w >> 1); this.hh = Math.max(1, h >> 1);
@@ -433,12 +428,11 @@ class GI {
     this.view = this.final.createView();
     this.specView = this._dummyView;
 
-    this._hasVelHist = Array.isArray(velHistViews) && velHistViews.length >= 2;
-    const vhs = this._hasVelHist ? velHistViews : [velView, velView];
-    // gDenoise[cur][latest]: writes into slot `cur`, reads history from `1 - cur` and previous velocity from `vhs[latest]`.
+    // gDenoise[cur][latest]: writes into slot `cur`, reads history from `1 - cur` and previous velocity from
+    // `velHistViews[latest]`.
     this.gDenoise = [0, 1].map((cur) => {
       const prev = 1 - cur;
-      return vhs.map((vh) => bindGroup(this.pDenoise, 0, [
+      return velHistViews.map((vh) => bindGroup(this.pDenoise, 0, [
         viewUbo, this.ubo, this.raw, this.hist[prev], velView, this.hist[cur],
         depthView, normalView, this.mom[prev], this.mom[cur], this.prevN[prev], this.prevN[cur], vh,
       ], 'gi-denoise'));
@@ -462,19 +456,17 @@ class GI {
     this.bindProbes();
   }
   bindProbes() {
-    const R = this._res, P = this.probes;
-    this.gProbe = !this.traced && this.final && this.spec && R && this._irrSky && P
-      ? entryBindGroup(this.pProbe, PROBE_CS, 'probes', [
-        R.viewUbo, P.ubo, R.depthView, R.normalView, R.materialView, this._irrSky, sampler('linear'), P.irrView, P.depView, P.tex.meta, this.final, this.spec,
-      ], 'gi-probes') : null;
+    const R = this._res;
+    this.gProbe = !this.traced && this.final && R
+      ? this.probeGroupFor(R.viewUbo, R.depthView, R.normalView, R.materialView, this.final, this.spec) : null;
   }
-  // Probe volume light for a secondary view (mirrors.js).
+  // Probe volume light for a view (this one, and mirrors.js's).
   probeGroupFor(viewUbo, depthView, normalView, materialView, outView, specView) {
     const P = this.probes;
     if (!P || !this._irrSky || !this.pProbe) return null;
     return entryBindGroup(this.pProbe, PROBE_CS, 'probes', [
       viewUbo, P.ubo, depthView, normalView, materialView, this._irrSky, sampler('linear'), P.irrView, P.depView, P.tex.meta, outView, specView,
-    ], 'gi-probes-mirror');
+    ], 'gi-probes');
   }
   run(enc, reset, traced = false, latest = 0) {
     if (!this.final) return;
@@ -491,18 +483,15 @@ class GI {
       c.end();
       return;
     }
-    if (!this.gDenoise) return;
     const fresh = reset || !this.tracedLast;
     this.tracedLast = true;
     const cur = this.flip;
     this.flip = 1 - cur;
     const u = this._uboData;
     u[0] = fresh ? 1 : 0.06; u[1] = 1.85; u[2] = 0.25; u[3] = 32;
-    u[4] = this._hasVelHist ? 1 : 0; u[5] = 0; u[6] = 0; u[7] = 0;
     gpu.device.queue.writeBuffer(this.ubo, 0, u);
-    const li = this._hasVelHist ? (latest & 1) : 0;
     const c = enc.beginComputePass({ label: 'gi' });
-    dispatch2D(c, this.pDenoise, this.gDenoise[cur][li], this.hw, this.hh);
+    dispatch2D(c, this.pDenoise, this.gDenoise[cur][latest & 1], this.hw, this.hh);
     for (const g of this.gAtrous[cur]) dispatch2D(c, this.pAtrous, g, this.hw, this.hh);
     c.end();
   }

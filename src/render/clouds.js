@@ -42,9 +42,8 @@ struct CloudU {
   cam: vec4f,       // camera position, w = jitter
   misc: vec4f,      // x aerial-perspective distance (m), y detail erosion, z ambient scale, w cirrus amount
   extra: vec4f,     // x half-res pixels per trace (1, 2 or 4),
-                    // y screen-space contact shadows in the lighting pass (tier flag carried here),
                     // z overcast: 0 broken cloud lit by the sun, 1 a closed rain deck lit only from within,
-                    // w ray-traced diffuse light in the GI texture (another tier flag for the lighting pass)
+                    // w ray-traced diffuse light in the GI texture (a tier flag for the lighting pass)
   genus: vec4f,     // how much of each genus the weather holds: x stratocumulus share of the low layer,
                     // y altocumulus, z altostratus, w cirrostratus (cirrus and cirrocumulus: misc.w)
   alts: vec4f,      // world y of the mid sheet (x) and the high one (y)
@@ -1313,7 +1312,6 @@ class Clouds {
     this.shadows = true;
     this.shadowStrength = 0.82;
     this.overcast = 0;             // 0 broken cloud lit by the sun .. 1 a closed rain deck (see CloudU.extra.z)
-    this.contactShadows = true;    // lighting-pass screen-space contact shadows (off on Low)
     this.wind = [0, 0];
     this.frame = 0;
     this.quarter = 0;
@@ -1470,7 +1468,7 @@ class Clouds {
     u[20] = this.wind[0]; u[21] = this.wind[1]; u[22] = time; u[23] = time * 2.2;
     u[24] = camPos[0]; u[25] = camPos[1]; u[26] = camPos[2]; u[27] = (this.frame * 0.618034) % 1;
     u[28] = this.apDistance; u[29] = this.detail; u[30] = this.ambient; u[31] = this.cirrus;
-    u[32] = st; u[33] = this.traced && this.contactShadows ? 1 : 0; u[34] = this.overcast; u[35] = this.rtgi ? 1 : 0;
+    u[32] = st; u[34] = this.overcast; u[35] = this.rtgi ? 1 : 0;
     const g = this.genus;
     u[36] = g[0]; u[37] = g[1]; u[38] = g[2]; u[39] = g[3];
     u[40] = this.mid; u[41] = this.high; u[42] = 0; u[43] = 0;

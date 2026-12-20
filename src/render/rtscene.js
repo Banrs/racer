@@ -209,23 +209,12 @@ function buildCarBlas(bodies) {
 const WGSL_WORLD = /* wgsl */`
 // The land around the circuit as a height field (the near height map, which follows the track surface).
 fn nearUV(xz: vec2f) -> vec2f { return (xz - ff.nearOrigin) / ff.nearSize; }
-fn groundH(xz: vec2f) -> f32 {
-  let res = vec2f(textureDimensions(heightNear));
-  let f = nearUV(xz) * res - 0.5;
-  let i = vec2i(floor(f)); let w = f - floor(f);
-  let m = vec2i(res) - 1;
-  let h00 = textureLoad(heightNear, clamp(i, vec2i(0), m), 0).r;
-  let h10 = textureLoad(heightNear, clamp(i + vec2i(1, 0), vec2i(0), m), 0).r;
-  let h01 = textureLoad(heightNear, clamp(i + vec2i(0, 1), vec2i(0), m), 0).r;
-  let h11 = textureLoad(heightNear, clamp(i + vec2i(1, 1), vec2i(0), m), 0).r;
-  return mix(mix(h00, h10, w.x), mix(h01, h11, w.x), w.y);
-}
 fn groundHFast(xz: vec2f) -> f32 {
   let res = vec2f(textureDimensions(heightNear));
   let i = clamp(vec2i(nearUV(xz) * res), vec2i(0), vec2i(res) - 1);
   return textureLoad(heightNear, i, 0).r;
 }
-// Bilinear height at a near-map uv (same samples and arithmetic as groundH).
+// Bilinear height at a near-map uv (res: the map's size, m: its last texel).
 fn groundHAtUV(uv: vec2f, res: vec2f, m: vec2i) -> f32 {
   let f = uv * res - 0.5;
   let i = vec2i(floor(f)); let w = f - floor(f);
@@ -235,16 +224,21 @@ fn groundHAtUV(uv: vec2f, res: vec2f, m: vec2i) -> f32 {
   let h11 = textureLoad(heightNear, clamp(i + vec2i(1, 1), vec2i(0), m), 0).r;
   return mix(mix(h00, h10, w.x), mix(h01, h11, w.x), w.y);
 }
+fn groundH(xz: vec2f) -> f32 {
+  let res = vec2f(textureDimensions(heightNear));
+  return groundHAtUV(nearUV(xz), res, vec2i(res) - 1);
+}
 // Distance along the ray to the ground, or -1. Rays heading down close in on the surface like Newton steps; rays
 // heading up (off the road, toward a bank or a crest) march with growing steps and need the land to rise clearly
-// above them, so the few centimetres between the height map and the road mesh never read as a hit.
-fn traceGround(ro: vec3f, rd: vec3f, tMax: f32, top: f32) -> f32 {
+// above them, so the few centimetres between the height map and the road mesh never read as a hit. h0: the height
+// map at ro (groundHFast); top: a bound on the land's height, above which a rising ray stops.
+fn traceGround(ro: vec3f, rd: vec3f, tMax: f32, top: f32, h0: f32) -> f32 {
   let down = rd.y < -0.02;
   let bias = select(0.3, 0.02, down);
   var t = 0.0; var pt = 0.0;
   let res = vec2f(textureDimensions(heightNear));
   let m = vec2i(res) - 1;
-  var pd = ro.y - textureLoad(heightNear, clamp(vec2i(nearUV(ro.xz) * res), vec2i(0), m), 0).r;
+  var pd = ro.y - h0;
   if (pd < -0.3) { return -1.0; }
   if (rd.y > 0.90 && pd > 4.0) { return -1.0; }
   pd = max(pd, 0.01);
@@ -276,6 +270,20 @@ fn skyAt(dir: vec3f) -> vec3f {
   let s = skyRad(d);
   let c = textureSampleLevel(domeTex, rep, domeUV(d), 0.0);
   return s * c.a + c.rgb;
+}
+// Ambient where no probe answers: the sky toward the normal (skyN), and for what faces down a tenth of the light on the
+// level ground about it (up: the zenith's irradiance / pi).
+fn openAmbient(skyN: vec3f, up: vec3f, N: vec3f) -> vec3f {
+  return skyN * 0.85 + vec3f(0.1) * (view.sunColor.rgb * max(view.sunDir.y, 0.0) / PI + up) * sat(0.5 - 0.5 * N.y);
+}
+// What a ray that meets the lake sends back: the water's own colour and the sky mirrored, by Schlick's Fresnel (f0 0.02).
+fn lakeRad(rd: vec3f, up: vec3f) -> vec3f {
+  let m = 1.0 - max(-rd.y, 0.0);
+  return mix(vec3f(0.012, 0.035, 0.04) * up, skyAt(vec3f(rd.x, -rd.y, rd.z)), 0.02 + 0.98 * (m * m * m * m * m));
+}
+// The forest's own light, from the sky and a share of the sun in the crowns' outer layer (up: zenith irradiance / pi).
+fn canopyRad(up: vec3f) -> vec3f {
+  return vec3f(0.05, 0.085, 0.032) * (up + view.sunColor.rgb * (max(view.sunDir.y, 0.0) * view.sunDir.w * 0.3 / PI));
 }
 // The forest is not in the venue's hierarchy: near the circuit it is a volume over the forest mask, from a few metres
 // above the ground to the crowns' tops, that a ray crosses with an extinction of about 0.08 per metre (a gap between

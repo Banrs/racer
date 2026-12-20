@@ -317,7 +317,7 @@ ${WGSL_FARFIELD}
   }
   if (landTrace) {
     let ro = probeCam.xyz + vec3f(0.0, 1.5, 0.0);
-    let t = traceFar(ro, dir, 30.0, 40);
+    let t = traceFar(ro, dir, 30.0, 40, 4200.0);
     if (t > 0.0) {
       let hit = ro + dir * t;
       let rh = RG + au.p0.w + max(hit.y, -100.0) * 0.001;

@@ -48,7 +48,7 @@ ${WGSL_COMMON}
 @group(0) @binding(0) var<uniform> view: View;
 @group(0) @binding(1) var zPyr: texture_2d<f32>;
 @group(0) @binding(2) var gNormal: texture_2d<f32>;
-@group(0) @binding(3) var<uniform> aoU: vec4f;        // x = slices, y = steps, z = radius scale, w = max z-mip
+@group(0) @binding(3) var<uniform> aoU: vec4f;        // x = slices, y = steps, z = max z-mip, w = the denoiser's temporal blend
 @group(0) @binding(4) var blueNoiseTex: texture_2d<f32>;
 ${WGSL_BLUE_NOISE}
 // One horizon tap. Returns -1 when the tap is outside the target, sky or beyond the occlusion reach: the max in the
@@ -88,12 +88,12 @@ fn aoTap(spf: vec2f, mip: i32, mScale: f32, invMScale: f32, mdim: vec2i,
   let invPlen = inverseSqrt(max(Pxy.x * Pxy.x + Pxy.y * Pxy.y + z0 * z0, 1e-30));
   let V = vec3f(-Pxy.x * invPlen, -Pxy.y * invPlen, z0 * invPlen);
   let dist = z0;
-  let radius = clamp(1.1 + dist * 0.014, 1.1, 7.0) * aoU.z;
+  let radius = clamp(1.1 + dist * 0.014, 1.1, 7.0);
   let rpx = min(radius * full.y * 0.5 / (view.misc.y * dist), 170.0);
   if (rpx < 3.0) { return vec4f(1.0, dist, octEncode(Nw)); }
   let nn = blueNoise2(q, view.camUp.w);
   let n1 = nn.x; let n2 = nn.y;
-  let maxMip = i32(aoU.w);
+  let maxMip = i32(aoU.z);
   let r3sq = radius * radius * 3.2;
   let invR3 = 1.0 / r3sq;
   let baseDim = vec2i(max(1, i32(view.size.x) >> 1), max(1, i32(view.size.y) >> 1));
@@ -242,9 +242,8 @@ var<workgroup> aoB: array<vec3f, 100>;
 
 class SSAO {
   constructor() {
-    this.slices = 3; this.steps = 5; this.radius = 1; this.temporal = true;
+    this.slices = 3; this.steps = 5;
     this._aoData = new Float32Array(4);
-    this._denData = new Float32Array(4);
   }
   async init() {
     [this.pZCopy, this.pZDown, this.pipeline, this.pDenoise] = await Promise.all([
@@ -254,7 +253,6 @@ class SSAO {
       computePassPipeline('ssao-denoise', DENOISE_CS, 'denoise'),
     ]);
     this.ubo = uniformBuffer('ssao', 16);
-    this.denUbo = uniformBuffer('ssao-den', 16);
   }
   // w, h: scene resolution. Views of the G-buffer depth, normal and velocity targets.
   resize(w, h, viewUbo, depthView, normalView, velView) {
@@ -277,14 +275,12 @@ class SSAO {
     for (let m = 1; m < mips; m++) this.gZDown.push(bindGroup(this.pZDown, 0, [zMip(m - 1), zMip(m)]));
     this.group = bindGroup(this.pipeline, 0, [viewUbo, this.zPyr.createView(), normalView, this.ubo, blueNoiseView()]);
     this.gDenoise = this.views.map((dst, i) => bindGroup(this.pDenoise, 0,
-      [viewUbo, this.rawView, this.views[1 - i], velView, dst, this.denUbo, normalView]));
+      [viewUbo, this.rawView, this.views[1 - i], velView, dst, this.ubo, normalView]));
   }
   run(enc, reset) {
-    const a = this._aoData, d = this._denData;
-    a[0] = this.slices; a[1] = this.steps; a[2] = this.radius; a[3] = this.zMips - 1;
-    d[0] = this.slices; d[1] = this.steps; d[2] = this.radius; d[3] = this.temporal && !reset ? 0.12 : 1;
+    const a = this._aoData;
+    a[0] = this.slices; a[1] = this.steps; a[2] = this.zMips - 1; a[3] = reset ? 1 : 0.12;
     gpu.device.queue.writeBuffer(this.ubo, 0, a);
-    gpu.device.queue.writeBuffer(this.denUbo, 0, d);
     let c = enc.beginComputePass({ label: 'ssao-zpyr' });
     dispatch2D(c, this.pZCopy, this.gZCopy, this.hw, this.hh);
     for (let m = 1; m < this.zMips; m++) dispatch2D(c, this.pZDown, this.gZDown[m - 1], Math.max(1, this.hw >> m), Math.max(1, this.hh >> m));

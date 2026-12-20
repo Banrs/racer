@@ -515,13 +515,12 @@ class Post {
     this.expoBuf = storageBuffer('expo-state', 32);
     this._rb = [0, 1, 2].map(() => d.createBuffer({ label: 'expo-read', size: 16, usage: GPUBufferUsage.MAP_READ | GPUBufferUsage.COPY_DST }));
     this._rbFree = [true, true, true]; this._rbPending = -1;
-    this.meteredE = 0; this.preExp = 1;
+    this.meteredE = 0;
     this.onAfterAA = null;        // (enc, target): draws over the anti-aliased image (main.js: the rain)
     this.postU = uniformBuffer('post-u', 64);
     this.hdrOut = false; this.hdrNote = ''; this.peak = 1;
     this.pFinalSDR = this.pFinal;
-    this.tweak = {};
-    this.sharpen = 0.95; this.bloomMix = 0.12;   // (tweak.sharpen / tweak.bloom override them)
+    this.sharpen = 0.95; this.bloomMix = 0.12;
     this.prmBufs = [];
     for (let i = 0; i < BLOOM_LEVELS; i++) this.prmBufs.push(uniformBuffer('bloom-prm', 16));
     this.mbUbo = uniformBuffer('mb-u', 16);
@@ -722,24 +721,22 @@ class Post {
   }
 
   update(sunY, dt, cockpit = false) {
-    const T = this.tweak, q = gpu.device.queue;
+    const q = gpu.device.queue;
     const pu = this._postU, eu = this._expoU;
     this.peak = this.hdrOut ? this.hdrPeak() : 1;
     const fsr = this.aa === 'fsr';
     pu[0] = this.peak; pu[1] = this.hdrOut ? this.hdrPaperOut() : 1;
-    pu[2] = T.sat ?? 1.025; pu[3] = T.style ?? 0.86;
-    pu[4] = T.bloom ?? this.bloomMix; pu[5] = T.grain ?? 0.0065;
+    pu[2] = 1.025; pu[3] = 0.86; pu[4] = this.bloomMix; pu[5] = 0.0065;
     // RCAS already sharpens FSR. The native detail pass is for legacy TAA.
-    pu[6] = T.sharpen ?? (fsr ? 0 : this.sharpen);
-    pu[7] = T.ca ?? (this.lens ? 0.00042 : 0);
-    pu[8] = T.flare ?? (this.lens ? 0.72 : 0); pu[9] = T.vignette ?? 0.63;
+    pu[6] = fsr ? 0 : this.sharpen;
+    pu[7] = this.lens ? 0.00042 : 0; pu[8] = this.lens ? 0.72 : 0; pu[9] = 0.63;
     pu[10] = fsr ? 1 : 0;
     pu[12] = this.lensWater.active ? 1 : 0;
     q.writeBuffer(this.postU, 0, pu);
     // Calibrate relative to the incident-light guide. Keep a night sky dark when no car or lamp fills the frame.
-    eu[0] = T.key ?? 0.104; eu[1] = T.comp ?? -0.035;
-    eu[2] = T.guideLo ?? 0.03; eu[3] = T.guideHi ?? (2.38 + 5.42 * Math.min(1, Math.max(0, (sunY + 0.12) / 0.2)));
-    eu[4] = T.rateUp ?? 2.32; eu[5] = T.rateDown ?? 5.18; eu[6] = Math.min(dt, 0.25);
+    eu[0] = 0.104; eu[1] = -0.035;
+    eu[2] = 0.03; eu[3] = 2.38 + 5.42 * Math.min(1, Math.max(0, (sunY + 0.12) / 0.2));
+    eu[4] = 2.32; eu[5] = 5.18; eu[6] = Math.min(dt, 0.25);
     eu[7] = cockpit ? 1 : 0;
     q.writeBuffer(this.expoU, 0, eu);
   }

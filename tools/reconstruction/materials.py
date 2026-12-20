@@ -134,7 +134,12 @@ class Materials:
         self.tree = cKDTree(t['path'])
         self.soft_edges = windows(site)
         self.road = site.limits
-        self.add = sh.union_all(site.pits+site.join.pavement+site.join.limits)
+        # The flush red/white link-road kerbs are analytic paint in
+        # the renderer. Reserve their concrete footprint in the contact
+        # field too, including a narrow bedding strip around the blocks.
+        blocks = [sh.LineString(path).buffer(.5*width+.16)
+                  for path,width,tone in site.join.stripes if tone==8]
+        self.add = sh.union_all(site.pits+site.join.pavement+site.join.limits+blocks)
         # Gravel is exclusively survey-controlled. Dry grass, shadows on
         # gravel and even tarpaulins can all fool a colour classifier.
         self.bands = [(tone,world(site,path)/PITCH) for tone,path in runoffs(site)]

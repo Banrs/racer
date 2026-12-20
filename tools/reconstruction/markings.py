@@ -8,7 +8,7 @@ import numpy as np
 from scipy.interpolate import CubicSpline
 from ground_cover import world
 from alignment import speed
-from junctions import offset, strip_rows
+from junctions import strip_rows
 from bands import white_sweeps
 
 
@@ -22,6 +22,11 @@ def connected(junction,stations):
     """
     white = [p.copy() for p in junction.white]
     broken = [p.copy() for p,_,_ in junction.dashes]
+    def ease_tip(path,end,delta):
+        d = np.r_[0,np.cumsum(speed(np.diff(path,axis=0)))]
+        t = np.minimum(1,abs(d-d[end])/max(5.,18*np.linalg.norm(delta)))
+        path += ((1-t)**2*(1+2*t))[:,None]*delta
+
     for side in 'LR':
         for i in (i for interval in junction.open[side] for i in interval):
             tip = stations[side][i]
@@ -47,22 +52,26 @@ def connected(junction,stations):
                 k += 1
                 q = white[idx] = np.insert(q,k,v,axis=0)
             shift = tip-q[k]
-            s = np.r_[0,np.cumsum(speed(np.diff(q,axis=0)))]
-            origin = q[k].copy()
-            length = max(5.,18*np.linalg.norm(shift))
-            def adjust(path,d):
-                t = np.minimum(1,abs(d)/length)
-                path += ((1-t)**2*(1+2*t))[:,None]*shift
-            adjust(q,s-s[k])
-            # E.g. the closing transverse stripe and the centre of a
-            # broken divider can share the same point as this boundary.
+            # At Ford the apron stripe shares the broken line's end,
+            # but the race boundary meets the apron a metre inboard.
+            # Propagate the actual displacement of each shared knot.
+            keys = list({0,k,len(q)-1})
+            original = q[keys].copy()
+            ease_tip(q,k,shift)
             for path in white+broken:
                 if path is q:
                     continue
                 for end in (0,-1):
-                    if np.linalg.norm(origin-path[end]) < .001:
-                        d = np.r_[0,np.cumsum(speed(np.diff(path,axis=0)))]
-                        adjust(path,d-d[end])
+                    dist = speed(original-path[end])
+                    match = np.argmin(dist)
+                    if dist[match] < .001:
+                        ease_tip(path,end,q[keys[match]]-path[end])
+            # A separately measured broken continuation of the race
+            # edge may end within a stripe width of the surveyed tip.
+            for path in broken:
+                for end in (0,-1):
+                    if np.linalg.norm(path[end]-tip)<.16:
+                        ease_tip(path,end,tip-path[end])
     return white,broken
 
 
@@ -83,10 +92,6 @@ def strokes(site):
         yield p,.16,1,on,off
     for p,w,tone in j.stripes:
         yield p,w,tone,0.,0.
-    for label,ranges in j.pit_edges.items():
-        p = site.legs[label]['path']
-        for a,b,w in ranges:
-            yield offset(p,w)[a:b+1],.145,1,0.,0.
     if site.name=='spa':
         for pair in white_sweeps():
             left,right = strip_rows(pair)

@@ -58,6 +58,14 @@ const COL = {
   lamp: [1.0, 0.95, 0.86], deck: [0.62, 0.61, 0.6], galv: [0.72, 0.72, 0.7],
 };
 
+// The Ardennes canopy folds above timber-coloured rafters. The GP
+// straight has stayed steel cantilevers, Le Mans a shallow silver lip.
+const CANOPY = {
+  spa: { cap: lin('#b33430'), reveal: lin('#412b26'), lining: lin('#d8ae80'), rib: lin('#865736'), fold: 1.32 },
+  nurburgring24h: { cap: lin('#e1e5e8'), reveal: lin('#b31e2e'), lining: lin('#929da6'), rib: lin('#364451'), stays: true },
+  sarthe: { cap: lin('#e4e8eb'), reveal: lin('#10529b'), lining: lin('#c4ccd2'), rib: lin('#455566'), fold: .38 },
+};
+
 // Sections. tiers: rows of going GO from l0, the first tread one rise above h0; front: l of an upper tier's fascia
 // (soffit: its underside). roof (see roofPlan): leading edge lf, underside heights bot0 (back) / bot1 (front), least
 // depth th0 at the back, th1 at the leading edge, upturn up. screen: the glass end screen's top line. depth: back of
@@ -188,7 +196,7 @@ function planBuilding(track, P, b) {
     const s = s0 + (s1 - s0) * k / nb, F = front(s);
     st.push({ s, x: F.x, z: F.z, ax: F.f.lx * sg, az: F.f.lz * sg, y: F.f.y + FLOOR, g: F.f.y, dF: F.d });
   }
-  return { name: b.name, K, side: b.side, sg, s0, s1, nb, st, feature: b.feature ?? null };
+  return { name: b.name, K, side: b.side, sg, s0, s1, nb, st, feature: b.feature ?? null, venue: track.id };
 }
 
 // A straight building laid out from a frame F ({ x, y, z, tx, tz, lx, lz, gy? }: +l away from the track) between
@@ -245,6 +253,7 @@ function floodMount(K) {
 // Everything for one building. Chunks of 8 bays (solid with shadows; seat and spectator cards without).
 function buildStand(scene, lights, B, seed) {
   const K = B.K, R = K.roof, nb = B.nb, hp = K.tiers[0].h0, DEEP = FLOOR + (K.skirt || 1.5);
+  const finish = R && CANOPY[B.venue];
   const W = (k, l, h) => gsWorld(B, k, l, h);
   const Tk = (k) => { const i = Math.max(0, Math.min(nb - 1, Math.floor(k))), a = B.st[i], b = B.st[i + 1]; return nrm([b.x - a.x, 0, b.z - a.z]); };
   const Ak = (k) => { const a = W(k, 0, 0), b = W(k, 1, 0); return [b[0] - a[0], 0, b[2] - a[2]]; };
@@ -272,10 +281,11 @@ function buildStand(scene, lights, B, seed) {
   const RP = R ? roofPlan(K) : null;
   const roofAt = (k) => {
     const dEnd = Math.min(k, nb - k) * BAY, rake = Math.max(0, 1 - dEnd / (3 * BAY)), fe = feat(k);
-    const lf = R.lf + rake * rake * 15, out = [];
+    const lf = R.lf + rake * rake * (finish ? 5 : 15), out = [];
+    const ridge = finish?.fold ? finish.fold * (1 - Math.abs(k % 4 - 2) / 2) : 0;
     for (let j = 0; j <= NJ; j++) {
       const t = j / NJ, l = RP.lb + (lf - RP.lb) * t, p = roofSection(K, RP, t);
-      out.push({ l, bot: p.bot - fe * 1.6 * t, top: p.bot + p.th, t });
+      out.push({ l, bot: p.bot - fe * 1.6 * t + ridge*t, top: p.bot + p.th + ridge*t, t });
     }
     return out;
   };
@@ -306,7 +316,7 @@ function buildStand(scene, lights, B, seed) {
       strip(S, k, k + 1, 0.25, hp, K.tiers[0].l0, hp, SM.CONCRETE, COL.tread, UP);
       strip(G, k, k + 1, 0.12, hp + 0.5, 0.12, hp + 1.1, SM.SCREENGLASS, [1, 1, 1], toT(k), [uvA, 0.5, uvB, 1.1]);
       strip(S, k, k + 1, 0.06, hp + 1.12, 0.18, hp + 1.12, SM.PAINT, COL.steel, UP);
-      if (!K.scaffold) strip(S, k, k + 1, -0.02, hp - 0.25, -0.02, hp - 0.1, SM.LAMP, COL.coral, toT(k), [700, 0, 700, 0]);
+      if (!K.scaffold) strip(S, k, k + 1, -0.02, hp - 0.25, -0.02, hp - 0.1, SM.LAMP, finish?.reveal || COL.coral, toT(k), [700, 0, 700, 0]);
       if (K.boards && hp > 1.9) {
         const t = Tk(k);
         S.sign(W(k + 0.5, -0.05, hp - 1.12), [t[0] * B.sg, 0, t[2] * B.sg], BAY - 0.7, 1.5, SIGNS.brand((k >> 1) + seed), [1, 1, 1], SM.LED, toT(k));
@@ -425,20 +435,40 @@ function buildStand(scene, lights, B, seed) {
         for (let j = 0; j < NJ; j++) {
           const a0 = A[j], a1 = A[j + 1], b0 = Bp[j], b1 = Bp[j + 1];
           S.quad(W(k, a0.l, a0.top), W(k + 1, b0.l, b0.top), W(k + 1, b1.l, b1.top), W(k, a1.l, a1.top), SM.ROOF, COL.roof, UP);
-          S.quad(W(k, a0.l, a0.bot), W(k + 1, b0.l, b0.bot), W(k + 1, b1.l, b1.bot), W(k, a1.l, a1.bot), SM.SOFFIT, COL.soffit, DOWN, [uvA, a0.l, uvB, a1.l]);
+          S.quad(W(k, a0.l, a0.bot), W(k + 1, b0.l, b0.bot), W(k + 1, b1.l, b1.bot), W(k, a1.l, a1.bot), SM.SOFFIT, finish?.lining || COL.soffit, DOWN, [uvA, a0.l, uvB, a1.l]);
         }
         // Bottom flanges follow the roof profile. Shorter sections at the
         // leading edge leave the floodlight rail clear.
         if (k > 0) for (let j = 0; j < NJ; j += 2) {
           const p = A[j], q = A[j + 2];
-          const h = 0.38 - 0.21 * j / NJ;
+          const h = (finish ? .72 : .38) * (1 - .55 * j / NJ);
           S.beam(W(k, p.l, p.bot - h * 0.43), W(k, q.l, q.bot - (h - 0.05) * 0.43),
-            0.24, h, h - 0.05, SM.PAINT, [0.21, 0.235, 0.26]);
+            0.24, h, h - 0.05, SM.PAINT, finish?.rib || [0.21, 0.235, 0.26]);
         }
         const ea = A[NJ], eb = Bp[NJ];
-        S.quad(W(k, ea.l, ea.bot - 0.05), W(k + 1, eb.l, eb.bot - 0.05), W(k + 1, eb.l, eb.top), W(k, ea.l, ea.top), SM.PAINT, COL.white, toT(k));
+        S.quad(W(k, ea.l, ea.bot - 0.05), W(k + 1, eb.l, eb.bot - 0.05), W(k + 1, eb.l, eb.top), W(k, ea.l, ea.top), SM.PAINT, finish?.cap || COL.white, toT(k));
+        if (finish) {
+          // Recessed fascia, continuous bottom chord and open diagonals.
+          const lip = (u, h) => {
+            const e = u === k ? ea : eb;
+            return W(u, e.l + .38, e.bot - h);
+          };
+          S.quad(lip(k, .09), lip(k+1, .09), lip(k+1, .28), lip(k, .28), SM.PAINT, finish.reveal, toT(k));
+          const p = lip(k, .67), q = lip(k+1, .67);
+          S.beam(p, q, .19, .15, .15, SM.PAINT, finish.rib);
+          const centre = p.map((v,i) => .5 * (v + q[i]));
+          for (const u of [k,k+1]) S.beam(centre, lip(u, .05), .1, .095, .095, SM.PAINT, finish.rib);
+          if (finish.stays && k % 4 === 2) {
+            const tip = W(k, RP.lc + 1.6, R.bot1 + RP.thC + 6.4);
+            S.beam(W(k, RP.lc, R.bot0), tip, .58, .8, .33, SM.PAINT, finish.cap);
+            for (const j of [0,5,7]) {
+              const r = A[j];
+              S.beam(tip, W(k, r.l, r.top - .04), .11, .11, .11, SM.GALV, COL.galv);
+            }
+          }
+        }
         S.quad(W(k, ea.l + 0.05, ea.bot - 0.06), W(k + 1, eb.l + 0.05, eb.bot - 0.06), W(k + 1, eb.l + 0.5, eb.bot - 0.02), W(k, ea.l + 0.5, ea.bot - 0.02), SM.LAMP, COL.lamp, DOWN, [2600, 0, 2600, 0]);
-        if (K.ribbon && Math.abs(ea.l - eb.l) < 0.5) {
+        if (K.ribbon && !finish && Math.abs(ea.l - eb.l) < 0.5) {
           // an LED ribbon along the leading edge: the circuit's name and the game's wordmark in turn
           const t = Tk(k), h = Math.min(ea.top - ea.bot - 0.12, (BAY - 0.3) / 16);
           S.sign(W(k + 0.5, ea.l - 0.03, (ea.bot + ea.top) / 2), [t[0] * B.sg, 0, t[2] * B.sg], h * 16, h, k % 2 ? SIGNS.circuit : SIGNS.wordmark, [1, 1, 1], SM.LED, toT(k));
@@ -446,7 +476,9 @@ function buildStand(scene, lights, B, seed) {
         S.quad(W(k, A[0].l, A[0].bot), W(k + 1, Bp[0].l, Bp[0].bot), W(k + 1, Bp[0].l, Bp[0].top), W(k, A[0].l, A[0].top), SM.PAINT, COL.fascia, away(k));
         // floodlight housings under the leading edge, aimed at the track
         {
-          const j = NJ - 1, a = A[j], l = a.l + (A[NJ].l - a.l) * 0.6, hh = a.bot + (A[NJ].bot - a.bot) * 0.6 - 0.1;
+          const l = (ea.l + eb.l) * .5 + (finish ? 1.35 : (A[NJ-1].l - ea.l) * .4);
+          const hh = botAt(k+.5,l) - (finish ? .3 : .1);
+          if (finish) box(S,k+.5,-.19,.19,l-.16,l+.16,hh-.01,hh+.36,SM.GALV,COL.galv,'bt');
           box(S, k + 0.5, -0.8, 0.8, l - 0.4, l + 0.4, hh - 0.6, hh, SM.PAINT, COL.dark, '');
           S.quad(P(k + 0.5, -0.7, l - 0.42, hh - 0.55), P(k + 0.5, 0.7, l - 0.42, hh - 0.55), P(k + 0.5, 0.7, l - 0.42, hh - 0.1), P(k + 0.5, -0.7, l - 0.42, hh - 0.1), SM.LAMP, COL.lamp, toT(k), [60000, 0, 60000, 0]);
           if (k % 4 === 2 && K.floods !== false) lights.push({ pos: W(k + 0.5, l - 0.6, hh - 0.6), at: W(k + 0.5, -B.st[k].dF * 0.85, -FLOOR), color: [1.0, 0.95, 0.88], cd: 650000, range: 90, outer: 56 });

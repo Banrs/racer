@@ -1,5 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { SM } from '../src/render/static.js';
 import { CIRCUITS } from '../src/world/circuits/index.js';
 import { prepareCircuit } from '../src/world/track/surveyedroad.js';
 import { getTrack } from '../src/world/track/track.js';
@@ -9,7 +10,7 @@ import { trackCoords } from '../src/world/trackside/footprints.js';
 import { buildStand, straightStand, scaffoldKind } from '../src/world/trackside/grandstands.js';
 
 // Chunks of objects that stand behind the barrier: none of them may reach into the run-off, where cars drive through.
-const BEHIND = new Set(['mast', 'misc', 'misc-fence', 'grandstand', 'building', 'bridge-pier', 'marshals', 'pit-crew']);
+const BEHIND = new Set(['mast', 'misc', 'misc-fence', 'grandstand', 'building', 'bridge-pier', 'marshals', 'pit-crew', 'timing', 'timing-crew', 'pit-deck', 'endurance-boxes']);
 // What spans the track: clear of the ground between the barriers by FIA Appendix O's 4.5 m (art. 10).
 const OVER = new Set(['bridge', 'bridge-glass']);
 // The barrier and its boards keep to the barrier the cars meet. The 0.45 m allows the posts where the barrier steps
@@ -25,6 +26,28 @@ test('trackside geometry is finite and stays behind the barrier on every circuit
     const { lights } = buildTrackside(track, { height: () => 0 }, { add(mb, shadow, label, lod) { chunks.push({ mb, label, lod }); } });
     assert.ok(lights.every((l) => [...l.pos, ...l.at, l.cd].every(Number.isFinite)), `${def.id}: finite lights`);
     const o = {}, bad = [];
+    const signals=chunks.filter(c=>c.label==='signal');
+    const stadium=def.venue.stadium;
+    assert.equal(signals.length,stadium?.signals.length ?? 0,def.id+' installed signal count');
+    if (stadium) {
+      for (const label of ['pit-deck','timing','timing-crew']) {
+        assert.ok(chunks.some(c=>c.label===label && c.mb.icount),def.id+' missing '+label);
+      }
+      if (def.id==='spa') assert.equal(chunks.filter(c=>c.label==='endurance-boxes').length,2);
+    }
+    for (const [i,{mb}] of signals.entries()) {
+      const [s,side]=stadium.signals[i];
+      const xyz=mb.f32;
+      track.locate(xyz[0],xyz[2],-1,o);
+      assert.ok(Math.abs(track.deltaS(s,o.s))<2 && (o.d<0)===!!side,def.id+' misplaced post at '+s);
+      let lenses=0;
+      for (let j=0;j<mb.vcount;j++) if (mb.u8[32*j+31]===SM.MATRIX) {
+        const [x,y,z]=xyz.subarray(j*8,j*8+3);
+        assert.ok(y-track.surveyRoad.sample(x,z,o).y>2.65,def.id+' low flag board at '+s);
+        lenses++;
+      }
+      assert.equal(lenses,8,def.id+' dual-sided flag board at '+s);
+    }
     for (const { mb, label, lod } of chunks) {
       if (lod?.distant) {
         const indices = lod.distant;
@@ -36,6 +59,11 @@ test('trackside geometry is finite and stays behind the barrier on every circuit
       for (let i = 0; i < mb.vcount; i++) {
         const x = f[i * 8], y = f[i * 8 + 1], z = f[i * 8 + 2];
         if (!Number.isFinite(x + y + z)) { bad.push(`${label}: vertex ${i} is not finite`); continue; }
+        if (track.surveyRoad && mb.u8[32*i+31]===SM.MATRIX) {
+          track.locate(x,z,-1,o);
+          const s=track.deltaS(0,o.s);
+          assert.ok(stadium && s>=stadium.start-2 && s<=stadium.end+2,def.id+' unexpected forest LED panel at '+s);
+        }
         if (OVER.has(label)) {
           track.surface(x, z, -1, o);
           if (o.wallDist > 0 && y - o.y < 4.5) bad.push(`${label}: vertex at s ${o.s.toFixed(0)} is ${(y - o.y).toFixed(2)} m over the ground between the barriers`);

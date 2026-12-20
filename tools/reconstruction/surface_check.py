@@ -7,11 +7,11 @@ road-height envelope. A gross-error count is useful with moving traffic.
 """
 import sys
 import numpy as np
-from scipy.spatial import cKDTree
+from triangles import TriangleField
 from mesh import Course, load, COLUMNS, core_faces, signed_area, boundary
 
 
-class Cast:
+class Cast(TriangleField):
     def __init__(self,site):
         self.site = site
         m = self.mesh = load(site.name,'mesh')
@@ -26,37 +26,7 @@ class Cast:
             return np.sort(p[:,0].astype('i8')*len(self.h)+p[:,1])
         if not np.array_equal(codes(boundary(self.f)),codes(m['outer'])):
             raise ValueError('ground has extra boundary loops')
-        center = (self.p[self.f[:,0]]+self.p[self.f[:,1]]+self.p[self.f[:,2]])/3.
-        self.tree = cKDTree(center)
-
-    def closest(self,p):
-        y = np.full(len(p),np.nan)
-        face = np.full(len(p),-1,dtype=int)
-        for k in [5,20,128]:
-            idx = np.flatnonzero(face<0)
-            if not len(idx):
-                break
-            q = p[idx]
-            i = self.tree.query(q,k)[1]
-            a,b,c = (self.p[self.f[i,j]] for j in range(3))
-            def cross(u,v):
-                return u[:,:,0]*v[:,:,1]-v[:,:,0]*u[:,:,1]
-            A = cross(b-a,c-a)
-            v,w = cross(q[:,None]-a,c-a)/A,cross(b-a,q[:,None]-a)/A
-            inside = (v>=-2e-7)&(w>=-2e-7)&(v+w<=1.0000002)
-            ok = np.flatnonzero(inside.any(1))
-            take = ok,inside[ok].argmax(1)
-            dest = idx[ok]
-            face[dest] = i[take]
-            hs = self.h[self.f[face[dest]]]
-            y[dest] = hs[:,0]+(hs[:,1]-hs[:,0])*v[take]+(hs[:,2]-hs[:,0])*w[take]
-        if (face<0).any():
-            raise ValueError(f'missed {sum(face<0)} samples, first at {p[face<0][0]}')
-        return y,face
-
-    def cast(self,p):
-        return (np.hstack(part) for part in zip(*(self.closest(q)
-                for q in np.array_split(p,1+len(p)//32000))))
+        super().__init__(self.p,self.h,self.f)
 
     def pit(self,key,leg):
         u,d,t,z = leg['check'].T

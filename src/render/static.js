@@ -22,6 +22,8 @@ const SM = {
   UNIFORM: 13,  // matte workwear and headset trim
   CLOTH: 14,     // fixed banners (lit from both sides)
   FLAG: 30,      // cloth on poles, uv.x signed distance along the flag, uv.y down
+  MATRIX: 31,    // marshal signal, normalized UV across the LED matrix
+  PIT: 32,       // stadium precast units, tint carries the venue stripe
   // grandstands (src/world/trackside/grandstands.js); seats and figures: uv.x = seat index along the row from the building's
   // start, tint = [row id / 255, row fraction 0 front .. 1 top, seats per row / 4080]
   SEATBACK: 15,  // seat backs on a pedestal, card standing on the tread, uv.y 0 tread .. 1 top of the back
@@ -407,14 +409,19 @@ fn standSeat(u: f32, tint: vec3f) -> vec3f {
   } else if (m == ${SM.LAMP}) {
     s.albedo = tint; s.roughness = 0.4;
     s.emissive = uv.x * mix(dusk, 1.0, step(0.5, uv.y));
-    if (uv.y > 1.5) {
-      // a marshal post's light panel (uv.y = 2): green on a clear track, flashing yellow at about 3 Hz while a car
-      // is stopped on the circuit (view.prevDt.y: game.js), at a third of its daylight output after dark, as the
-      // panels' own light sensors set them
-      let yellow = view.prevDt.y > 0.5;
-      s.albedo = select(vec3f(0.03, 1.0, 0.16), vec3f(1.0, 0.62, 0.02), yellow);
-      s.emissive = uv.x * mix(1.0, 0.3, dusk) * select(1.0, step(0.5, fract(view.camPos.w * 3.0)), yellow);
-    }
+  } else if (m == ${SM.MATRIX}) {
+    // Matte black mask between the lenses. Integrate the array to a
+    // solid signal once individual diodes are too small to resolve.
+    let yellow = view.prevDt.y > 0.5;
+    let on = !yellow || fract(view.camPos.w * 3.) >= .5;
+    let pixel = max(fwu.x, fwu.y)*40.;
+    let r = length(fract(uv*40.)-.5);
+    let diode = 1.-smoothstep(.38-.4*pixel,.38+.4*pixel+.001,r);
+    let fill = mix(diode,.454,smoothstep(.28,.93,pixel));
+    let activeColor = select(vec3f(.008,1.,.105), vec3f(1.,.49,.008), yellow);
+    s.albedo = select(vec3f(.014),mix(vec3f(.005),activeColor,fill),on);
+    s.roughness = .38;
+    s.emissive = select(0.,mix(14500.,3200.,dusk),on);
   } else if (m == ${SM.SIGN}) {
     let signC = textureSampleGrad(signTex, sampAniso, uv, gx, gy);
     s.albedo = signC.rgb * tint; s.roughness = 0.35;
@@ -495,19 +502,26 @@ fn standSeat(u: f32, tint: vec3f) -> vec3f {
     if (frame < 0.5 && bayer4(in.pos.xy) > 0.45) { discard; }
     s.albedo = mix(vec3f(0.02, 0.035, 0.045), vec3f(0.32, 0.33, 0.34), frame); s.roughness = mix(0.05, 0.4, frame);
     s.model = ${MODEL.CLEARCOAT}.0; s.param = 1.0 - frame; s.N = N;
-  } else if (m == ${SM.BARRIER}) {
+  } else if (m == ${SM.BARRIER} || m == ${SM.PIT}) {
     let nz = noiseGrad(uv, gx, gy, vec2f(37.0));
     // Satin white concrete, a clean painted stripe and recessed lifting sockets.
     s = textured(${MAT.CONCRETE}, uv / 2.6, gx / 2.6, gy / 2.6, tbn, 0.22);
     let ju = abs(fract(uv.x / 4.0 + 0.5) - 0.5) * 4.0;
     let unit = hash21(vec2f(floor(uv.x / 4.0), 9.0));
-    var c = vec3f(0.69, 0.695, 0.70) * tint * (0.975 + 0.04 * unit) * (0.98 + 0.04 * nz.r);
+    let stadium = m == ${SM.PIT};
+    var c = vec3f(0.69, 0.695, 0.70) * select(tint,vec3f(.93),stadium) * (0.975 + 0.04 * unit) * (0.98 + 0.04 * nz.r);
     let face = 1.0 - smoothstep(1.02, 1.12, uv.y);
     let aa = max(fwu.y, 0.002);
     let plinth = sat((0.105 - uv.y) / aa + 0.5);
     c = mix(c, vec3f(0.045, 0.047, 0.052), plinth);
     let line = sat((uv.y - 0.9) / aa + 0.5) * sat((0.975 - uv.y) / aa + 0.5) * face;
-    c = mix(c, vec3f(0.78, 0.13, 0.055), line);
+    if (stadium) {
+      let band = sat((uv.y - .25)/aa + .5) * sat((.86 - uv.y)/aa + .5);
+      c = mix(c,vec3f(.036,.05,.067),band);
+      c = mix(c,tint,line);
+    } else {
+      c = mix(c, vec3f(0.78, 0.13, 0.055), line);
+    }
     let gap = sat((0.009 - ju) / max(fwu.x, 0.008) + 0.5) * (1.0 - smoothstep(0.07, 0.3, fwu.x));
     let end = (1.0 - smoothstep(0.015, 0.11, ju)) * (1.0 - smoothstep(0.15, 0.45, fwu.x));
     c *= 1.0 - 0.7 * gap;

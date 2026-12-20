@@ -11,7 +11,7 @@ const nsGrid = (g) => ({ start: g - 3, poleBar: g - 13.3, rowGap: 16, poleSide: 
 function nurburgring(combined) {
   const O = combined ? N24_OVERHEAD : NORDSCHLEIFE_OVERHEAD;
   const name = combined ? 'Nürburgring 24h' : 'Nürburgring Nordschleife';
-  const pits = combined ? { a0: -13, a1: 295, lane: [-126,341], front: 26.3 } : null;
+  const pits = combined ? { a0: -13, a1: 295, lane: [-126,341], front: 26.3, roofStand: false, tower: 'round' } : null;
   return {
     id: combined ? 'nurburgring24h' : 'nordschleife', name, shortName: combined ? 'Nürburgring 24h' : 'Nordschleife',
     blurb: combined ? 'The 25.378 km endurance layout, from the Grand Prix grid into the Nordschleife.' :
@@ -49,10 +49,14 @@ function nurburgring(combined) {
     },
     venue: {
       pits, followGrade: true,
+      stadium: combined ? { start: -332, end: 4280,
+        signals: [[-155,1],[109,0],[291,1],[436,0],[965,0],[1404,1],[2096,0],[2790,1],[3440,0],[3980,0]] } : null,
       // the surveyed footbridges and overhead portals (the first footbridge carries the wordmark)
       bridges: O.bridges.map((b, i) => [b.s, i === 0 ? 'wordmark' : 'circuit', b.kind]),
       gantries: O.gantries.map((g) => [g.s, g.clear]),
-      stands: combined ? [[270,0,6,215,14]] : [[-3,0,4,55,7]],
+      // DOP20. Main tier after the footbridge, then a separate rake
+      // overlooking the hairpin, on the bearing at station 485.
+      stands: combined ? [[278,0,14,316,'main'],[485,0,14,176,'medium',104]] : [[-3,0,4,55,7]],
       lit: [], paddockMasts: { from: combined ? -13 : -3, to: combined ? 295 : -3, step: 100, side: 1, gap: 40, height: 22 },
       delineators: 32,
       marshal: { from: combined ? 460 : 217, every: 580 }, boards: [], houses: [],

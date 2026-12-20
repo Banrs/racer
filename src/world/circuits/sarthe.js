@@ -5,17 +5,18 @@ import { SARTHE_STRUCTURES } from './sarthe_structures.js';
 import { SARTHE_OVERHEAD } from './sarthe_overhead.js';
 
 const ST = SARTHE_STRUCTURES;
-// Grandstands (src/world/trackside/grandstands.js) where the mapped stands are: one main grandstand along the whole pit
-// straight into the first curve, opposite the pits, with a deeper roof section over the line carrying the main
+// Grandstands (src/world/trackside/grandstands.js) where the mapped stands are: separate spans on the pit
+// straight and first curve, opposite the pits, with a deeper roof section over the line carrying the main
 // screen; the pit-side and corner stands as separate, smaller buildings in the same language. s: lap positions of the
 // ends, or from: the mapped stands whose lap extent it takes; the distance from the track follows the mapped stands (fit: 'const' keeps it parallel to the track) unless dF
 // is given. One object for the terrain platforms and the structures, so both read the same (cached) plan.
 const GRANDSTANDS = {
   stands: ST.stands, margin: 6,
   buildings: [
-    { name: 'Main grandstand', kind: 'main', side: 0, s: [-56, 634], dF: 27, feature: [-22, 24] },
+    { name: 'Main grandstand', kind: 'main', side: 0, s: [-56, 385], dF: 27, feature: [-22, 24] },
+    { name: 'Dunlop approach', kind: 'medium', side: 0, s: [416, 634], dF: 52 },
     { name: 'Tribune 23', kind: 'medium', side: 0, s: [-296, -222] },             // follows the mapped stand, whose far corner meets the barrier; ends within the remap's ~2 m
-    { name: 'Pit-side stand', kind: 'medium', side: 1, from: ['Tribune'], fit: 'const' },
+    { name: 'Pit-side stand', kind: 'medium', side: 1, s: [310, 357], dF: 30 },
     { name: 'Tribune 9', kind: 'corner', side: 0, from: ['Tribune 9'] },
     { name: 'Tribune 8', kind: 'terrace', side: 0, from: ['Tribune 8 (Panorama)'], fit: 'const' },
     { name: 'Tribunes 4 to 7', kind: 'corner', side: 0, from: ['Tribune 7', 'Tribune 6', 'Tribune 5', 'Tribune 4'] },
@@ -90,6 +91,7 @@ const SARTHE = {
 
   // ---- venue (see src/world/trackside/trackside.js)
   venue: {
+    stadium: { start: -740, end: 1720, signals: [[-442,0],[-133,0],[94,1],[302,0],[556,0],[795,1],[1184,0]] },
     // Venue footprint only. The entire pit lane and its markings
     // follow the independent route in sarthe_circuit.bin.
     pits: { a0: -9, a1: 285, lane: [-113,393], front: 22.3 },

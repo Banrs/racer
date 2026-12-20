@@ -14,7 +14,7 @@ from scipy.sparse.linalg import spsolve
 from alignment import Curve, smooth, SURVEY, unit, speed
 from route import length, guide
 from straights import straighten
-from fairing import fair, spa_exit
+from fairing import fair, spa_exit, width_controls
 
 
 def chain(a, b, count=None):
@@ -111,6 +111,7 @@ def ribbon(name):
     A = ref+N*(.5*w+shift)[:,None]
     B = ref+N*(-.5*w+shift)[:,None]
     A,B = fair(A),fair(B)
+    width_controls(name,A,B,s)
     if name=='spa':
         spa_exit(A,B)
     A,B = chain(Curve(A),Curve(B),len(a))

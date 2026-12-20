@@ -61,6 +61,47 @@ def fair(edge):
     return periodic(s,p+left(p)*y[:,None],c.total)(c.s[:-1])
 
 
+def width_controls(name,a,b,s):
+    """Local corrections in guide metres, before the final edge pairing.
+
+    Only use a tangent where both stripes are straight. Elsewhere
+    constrain the distance between the stripes, retaining the bend.
+    """
+    if name == 'nordschleife':
+        # On the road bridge the bright parapet and apron are visible
+        # over the edge paint. Interpolate between the exposed tangents.
+        for edge in (a,b):
+            i = np.flatnonzero((s>1845)&(s<1970))
+            u = s[i]
+            ends = np.array([1864.,1959.])
+            p,q = np.array([np.interp(ends,u,c) for c in edge[i].T]).T
+            n = np.array([p[1]-q[1],q[0]-p[0]])/np.linalg.norm(q-p)
+            shift = ((p-edge[i])@n)*ease((u-1845)/40)*ease((1970-u)/32)
+            if abs(shift).max()>1.05:
+                raise ValueError('Recheck bridge paint')
+            edge[i] += shift[:,None]*n
+        # Shaded right verge after Aremberg. The continuous left
+        # stripe is the reliable datum through the small left bend.
+        start,stop,w0,w1,blend,share = 4361,4440,7.79,7.76,23,0.
+    elif name == 'sarthe':
+        # Across the side road, the outer white of the
+        # junction must not add a short pocket to the carriageway.
+        start,stop,w0,w1,blend,share = 11013,11153,14.91,14.85,37,.5
+    else:
+        return
+    i = (s>start)&(s<stop)
+    u = s[i]-start
+    normal = a[i]-b[i]
+    w = speed(normal)
+    width = w0+(w1-w0)*u/(stop-start)
+    delta = (width-w)*ease(u/blend)*ease((stop-start-u)/blend)
+    if abs(delta).max()>.72:
+        raise ValueError(f'Recheck {name} edge controls')
+    move = normal*(delta/w)[:,None]
+    a[i] += share*move
+    b[i] -= (1-share)*move
+
+
 def spa_exit(a,b):
     # Bus Stop to grid, SPW 2024 and 2026. The flare is on the LEFT.
     # On the right a single tangent runs down the red/yellow blocks.

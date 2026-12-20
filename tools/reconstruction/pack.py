@@ -65,6 +65,7 @@ def pack(name, output=ASSETS):
     if 'bowl' in site.kerb:
         w.emit('bowl',site.kerb['bowl'],1000)
     w.emit('walls',world(site,width['xy']),1000)
+    w.emit('wallBase',m['wallBase']-t['datum'],10000)
     w.emit('reach',np.column_stack([width['dL'],width['dR']]),100)
     for label,leg in site.legs.items():
         header['pits'][label] = len(leg['s'])

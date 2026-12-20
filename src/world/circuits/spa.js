@@ -27,9 +27,11 @@ const SPA = {
   // Painted lines in the SPW 2024 orthophoto (control stripe at station zero, start line, grid marks every 8 m).
   startGrid: { start: 122.15, poleBar: 111.7, rowGap: 16, poleSide: 1, gantry: 145 },
   venue: { pits: { lane: [-28,321], roofStand: false, tower: false },
+    stadium: { start: -482, end: 1540, signals: [[-309,0],[-106,0],[105,1],[307,0],[568,0],[850,1],[1218,0],[1470,1]] },
     // only the real footbridges: spans in the 2021-22 LiDAR surface model and the 2024 and 2026 orthophotos,
     // seen crossing the track in the 2026 GP pole-lap onboard (not 4820, a thin gantry; not 830, absent at the GP)
-    bridges: [[3579,'wordmark'],[4391,'circuit'],[6547,'circuit']], stands: [[65,0,4,195,14],[755,0,6,140,10],[1265,0,6,190,16]],
+    bridges: [[3579,'wordmark'],[4391,'circuit'],[6547,'circuit']],
+    stands: [[58,0,12,92,22],[743,0,5,145,17],[1265,0,6,190,18]],
     lit: [['T1',0],['T3',0],['T5',0],['T18',0]],
     paddockMasts: { from: -135, to: 245, step: 90, side: 1, gap: 72, height: 30 },
     marshal: { from: 240, every: 360 }, boards: ['T1','T5','T8','T10','T12','T14','T18'], houses: [] },

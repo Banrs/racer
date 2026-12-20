@@ -212,6 +212,8 @@ def measure_envelope(site,curves):
     b = np.vstack([p[1:] for p in curves])
     walls = sh.linestrings(np.stack([a,b],axis=1))
     tree = sh.STRtree(walls)
+    ends = np.vstack([p[[0,-1]] for p in curves])
+    endpoints = sh.STRtree(sh.points(ends))
     def cross(a,b):
         return a[:,0]*b[:,1]-a[:,1]*b[:,0]
     result = {}
@@ -223,6 +225,13 @@ def measure_envelope(site,curves):
         d = cross(a[j]-start[i],b[j]-a[j])/cross(dir[i],b[j]-a[j])
         first = np.full(len(start),np.inf)
         np.minimum.at(first,i,d)
+        # Closed segment ends belong to the wall. A station normal
+        # constructed in projected coordinates can miss its own end
+        # by a nanometre after rounding at northings of 5,500 km.
+        # Only include coincident endpoints, never bridge an opening.
+        i,j = endpoints.query(ray,predicate='dwithin',distance=1e-6)
+        d = ((ends[j]-start[i])*dir[i]).sum(1)
+        np.minimum.at(first,i,d.clip(0,length))
         valid = np.isfinite(first)
         missed = runs(~valid)
         print(k,'face coverage',round(valid.mean(),4),'missing',[(a,b) for a,b in missed if b-a>=9][:18],flush=True)

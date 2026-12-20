@@ -19,6 +19,7 @@ from ribbon import signed_steps
 from straights import ease
 from alignment import speed
 from pit_controls import bus
+import footings
 
 ROAD, SHOULDER = 13, 4
 COLUMNS = ROAD+2*SHOULDER
@@ -77,7 +78,7 @@ class Course:
         self.kerb = load(name,'kerbs')
         self.wall = load(name,'walls')
         self.legs = measured(name)
-        self.join = junction(name)
+        self.join = junction(name,self.legs)
         self.h = load(name,'heights')['H']
         self.garage = garage_plane(self.wall,self.legs)
         self.n = len(self.h)
@@ -229,6 +230,39 @@ class Extent:
                 yield np.column_stack((b+.5*(a%2),a*.8660254))*(step*.5)+self.origin,u+2*v
 
 
+def pit_faces(site,points=None):
+    """The Spa wall separates two roads with different vertical profiles.
+
+    Follow the actual taper of the tyre belt into the primary wall,
+    including the rail beyond the pit exit. Keep the change of level
+    between the two collision faces even at the narrowest point.
+    """
+    base,x,y = np.array(bus((0,0,0,0),(1,0,0,0),(0,1,0,0)))[:,:2]
+    axes = np.vstack((x-base,y-base))
+    w = site.wall
+    runs = dict(zip(w['tag'],np.split(w['xy'],np.cumsum(w['size'])[:-1])))
+    def face(*names):
+        curve = (np.vstack([runs[k] for k in names])-base)@axes.T
+        # Trim the return around the hairpin at the furthest point.
+        curve = curve[:curve[:,0].argmax()+1]
+        if np.diff(curve[:,0]).min() < -.01:
+            raise ValueError('Recheck the pit wall direction')
+        return np.interp(u,*curve.T)
+    if points is None:
+        u = np.arange(-157.,356.)
+    else:
+        u,v = ((points-base)@axes.T).T
+    front = face('entry belt','primary pit wall','hairpin rail')
+    back = face('pit lane face','grandPrix-L585')
+    if points is None:
+        return [base+np.column_stack((u,q))@axes for q in (front-.075,back+.075)]
+    # The race shoulder follows the race edge. Across the wall the
+    # measured pit plane takes over. Fade along the two approaches.
+    race = ease((u+157)/58)*ease((355-u)/23)*ease((v-front+.35)/.23)*ease((-v-6)/1.2)
+    lane = ease((u+157)/58)*ease((336-u)/10)*ease((back-v+.35)/.23)*ease((v-back+2)/.85)
+    return race,lane
+
+
 def samples(site,extent,deck,edge):
     chunks = []
     near = cKDTree(edge)
@@ -254,11 +288,7 @@ def samples(site,extent,deck,edge):
     insert = []
     for leg in site.legs.values():
         if site.name=='spa' and leg is site.legs['grandPrix']:
-            # Two levels separated by the primary pit wall on the hill.
-            # Observe both sides independently.
-            for y in (-10.18,-11.85):
-                insert.append(np.array(bus(*[(x,y-.0017*max(x,0),0,0)
-                                                for x in range(-24,321)]))[:,:2])
+            insert.extend(pit_faces(site))
         for u in (-1.65,0.,1.65):
             insert.append(leg['path']+u*leg['N'])
     placed = []
@@ -389,23 +419,29 @@ def grade(site,xy,f,hrim,buffer):
     limit = .10+np.maximum(e-1.,0)*.14+buffer*.25
     # Behind the barriers real cuttings can be very steep. Farther
     # from pavement trust ground returns on those slopes as well.
-    confidence = np.exp(-np.maximum(0.,gap-1.)/4.)*np.maximum(
-        1/(1+(np.abs(residual)/limit)**6),ease((e-10)/12))
+    # Across wide gravel beds, missing returns under track furniture
+    # must not drag the surface down to a road tens of metres away.
+    coverage = np.exp(-np.maximum(0.,gap-1.)/4.)
+    coverage += (1-coverage)*ease((e-22)/30)
+    confidence = coverage*np.maximum(1/(1+(np.abs(residual)/limit)**6),ease((e-10)/12))
     support = deck_support(site,s,d,e)*(1-weight)
     confidence *= 1-support
     z = flat+confidence*residual
     z = z*(1-weight)+pit*weight
-    locked = np.zeros(len(p),bool)
+    lock = np.zeros(len(p))
     if site.name=='spa':
-        base,x,y = np.array(bus((0,0,0,0),(1,0,0,0),(0,1,0,0)))[:,:2]
-        u,v = ((p-base)@np.vstack((x-base,y-base)).T).T
-        v = v+.0017*np.maximum(u,0)
-        hill = (u>=-23.9)&(u<=320.1)
-        front = hill&(v>=-10.19)&(v<-7.3)
-        back = hill&(v<=-11.84)&(v>-12.7)&(weight>.72)
-        z[front] = flat[front]
-        z[back] = pit[back]
-        locked = front|back
+        front,back = pit_faces(site,p)
+        back *= ease(weight/.72)
+        z += front*(flat-z)+back*(pit-z)
+        lock = front+back
+    elif site.name=='nurburgring24h':
+        # The service tunnel beside the final turn is below the bed.
+        # The ground model drops five metres behind its retaining wall.
+        # Continue the measured top of the gravel to the wall footing.
+        k = s*(site.n/site.t['length'])
+        lock = ease((k-25083)/27)*ease((25172-k)/26)*ease((d-24.)/4)*ease((38.-d)/5)
+        top = site.t['datum']+np.interp(k,[25083,25110,25138,25172],[341.30,341.43,341.56,341.58])
+        z += lock*(top+.015*(d-30)-z)
     anchor = np.r_[hrim,z]
     edges = np.concatenate([f[:,[0,1]],f[:,[1,2]],f[:,[2,0]]])
     i,j = edges.T
@@ -416,7 +452,7 @@ def grade(site,xy,f,hrim,buffer):
     denom = g.sum(1).A1.clip(.001)
     # Relax only the shoulder and runoff, using a screened Laplacian.
     # The high-frequency signal of the measured through lane is retained.
-    freeze = ((weight>.99)&(e>.86))|locked
+    freeze = ((weight>.99)&(e>.86))|(lock>.999)
     rest = np.clip(.21*confidence+.08+.69*weight,.1,.985)
     rest[freeze] = 1.
     h = anchor.copy()
@@ -432,13 +468,19 @@ def grade(site,xy,f,hrim,buffer):
         change = np.bincount(i,edit,minlength=len(xy))-np.bincount(j,edit,minlength=len(xy))
         h[m:] += (change/denom)[m:]*(1-.89*weight)
     h[m:] += support*(flat-h[m:])
-    h[m:][locked] = z[locked]
+    h[m:] += lock*(z-h[m:])
     if site.garage is not None:
         _,start,axis,normal,length,level,grade = site.garage
         u,v = (p-start)@axis,(p-start)@normal
         amount = ease((u+4)/4)*ease((length+4-u)/4)*ease((v+2.5)/2.5)*ease((17-v)/7)
         h[m:] += (level+u*grade-h[m:])*amount
-    return s,d,h
+    # Preserve both levels where a pit barrier stands between roads.
+    # Protect the edge rows and the full width of every measured pit.
+    # The influence of a pit extends another 3.5 m beyond its edge.
+    # Let the rail carry a narrow ledge on this bank, even where the
+    # height grid descends to another road just behind the pit.
+    free = ease((e-.6)/1.3)*ease((1-weight)/.09)*(1-lock)
+    return s,d,h,free
 
 
 def splitter(site,p):
@@ -489,7 +531,7 @@ def assemble(name):
     # Weight on the surrounding terrain. Reach the original heightmap
     # before the first open edge, with no hard slope at either end.
     shelf = ease((m-1.55)/5.8)
-    s,lat,high = grade(site,xy,f,hrim,m)
+    s,lat,high,free = grade(site,xy,f,hrim,m)
     if site.join.islands:
         high[k:] += splitter(site,extras)
         h += splitter(site,q.reshape(-1,2)).reshape(h.shape)
@@ -502,7 +544,17 @@ def assemble(name):
     # core before packing the file. No separate flange or overlapping sheet.
     ids = np.arange(n*COLUMNS,dtype=np.int32).reshape(n,COLUMNS)
     index = np.r_[ids[:,0],ids[:,-1],np.arange(len(extras),dtype=np.int32)+ids.size]
-    np.savez(SURVEY/f'{name}-mesh.npz',span=widths,pos=d,deck=q,height=h,extra=extras,
+    points = np.vstack((q.reshape(-1,2),extras))
+    faces = np.vstack((core_faces(n),index[f]))
+    # A cross-section through raw terrain is useful in open runoff.
+    # Bridge decks, thin verges and pit roads use their own surfaces.
+    wall = site.wall['xy']
+    ws,wd,we,_,_ = edge_values(site,wall)
+    exposed = ease((we-3.)/3)*ease((site.pit_axis.query(wall)[0]-7.)/4)
+    exposed *= 1-deck_support(site,ws,wd,we)
+    base,slope,weight = footings.fit(site.wall,points,np.r_[h.ravel(),high[k:]],faces,exposed)
+    footings.bench(site.wall,base,slope,weight,extras,high[k:],free*(1-shelf))
+    np.savez(SURVEY/f'{name}-mesh.npz',span=widths,pos=d,deck=q,height=h,extra=extras,wallBase=base,
              high=high[k:],station=s,lat=lat,shelf=shelf,faces=index[f],outer=index[outer])
 
 

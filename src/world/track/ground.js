@@ -167,15 +167,29 @@ fn linesAt(p:vec2f, page:u32, gx:vec2f,gy:vec2f)->vec4f {
     if (d>r+.52) {continue;}
     let ortho=tangent.x*side-tangent.y*axis;
     let aa=clamp(abs(dot(gx,ortho))+abs(dot(gy,ortho)),.005,1.03);
-    let l=number(b+7u)+t*span+u*tangent.x;
-    if (dash>0.0 && fract(l/(dash+gap))*(dash+gap)>dash) {continue;}
     let m=u32(number(b+6u));
+    var l=number(b+7u)+t*span+u*tangent.x;
+    var alpha=cov(d,-r,r,aa);
+    if (dash>0. || m==8u) {
+      // Start distance is measured along the stroke. Accumulate arc
+      // length, too, or a bent segment loses phase at its next knot.
+      // Simpson's rule on the squared slope of this shallow cubic.
+      let mid=t*.5;
+      let dm=(1.-2.*mid)*mix(start,-finish,mid)-mid*(1.-mid)*(start+finish);
+      l+=span*t*(start*start+4.*dm*dm+derivative*derivative)/12.;
+      if (dash>0.) {
+        let along=axis*tangent.x+side*tangent.y;
+        let wl=clamp(abs(dot(gx,along))+abs(dot(gy,along)),.005,dash+gap);
+        let phase=fract((l+.5*gap)/(dash+gap))*(dash+gap)-.5*gap;
+        alpha*=mix(cov(phase,0.,dash,wl),dash/(dash+gap),smoothstep(.45,1.,wl/(dash+gap)));
+      }
+    }
     var col=vec3f(.74,.74,.705);
+    if (m==4u) {col=vec3f(.55,.036,.026);}
     if (m==8u && fract(l/4.0)<.5) {col=vec3f(.58,.036,.025);}
     if (m==9u) {col=vec3f(.34,.325,.31);}
     if (m==5u) {col=vec3f(.91,.64,.06);}
-    let alpha=cov(d,-r,r,aa);
-    if (alpha>=result.a) {result=vec4f(col,alpha);}
+    if (alpha>result.a || (alpha==result.a && m!=4u)) {result=vec4f(col,alpha);}
   }
   return result;
 }`;

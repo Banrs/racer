@@ -35,9 +35,11 @@ To rerun offline from identical observations, place only `acquire/`, `imagery/` 
 ## What to review
 
 - `route.py` selects a search corridor in the national grid. `stripes.py` collects candidate paint and reflectance observations. `alignment.py`, `landmarks.py`, `ribbon.py` and `fairing.py` fit the two physical edges, constrain changes in width and suppress short-period heading errors. The paired section axis used for timing is derived afterwards. The flare at Bus Stop belongs to the left edge.
-- `junctions.py` describes each road opening, shared paved area and separate line through it. `markings.py` joins the branches at surveyed tips and fits short cubic strokes in metres. `pit_controls.py`, `pitlanes.py` and `pitheight.py` provide distinct routes for the two Spa exits, Le Mans, T13 and the two approaches to the 24h pit lane. The unused GP loop remains behind its race-day barriers.
+- `junctions.py` describes each road opening, shared paved area and separate line through it. `markings.py` joins the branches at surveyed tips and fits short cubic strokes in metres. `pit_controls.py`, `pitlanes.py` and `pitheight.py` provide distinct routes for the two Spa exits, Le Mans, T13 and the two approaches to the 24h pit lane. The unused GP loop remains behind its race-day barriers. Keep the fast-lane separators independent of the apron. Use `divider` for a taper and `splice` for a single continuous stroke across a change of survey frame. Rebuild from `materials` when changing the flush red and white blocks, since the contact field includes their paved footprint.
 - `pavement.py` fits transverse heights. `kerbs.py` combines the observed runs, block spacing and measured excess heights with local engineering estimates. Both Nordschleife configurations share forest geometry. `walls.py` and the venue wall files define finite barrier runs for collisions and rendering.
 - `mesh.py` joins each outer kerb row directly to a triangulated shoulder. The only open perimeter is buried in the surrounding terrain. The main road, kerbs and pits use this same surface for wheel contact. Distant terrain, woodland and existing trackside structures remain separate.
+- `footings.py` computes `wallBase` at the collision vertices. It checks the race-facing ground against the back of the wall, uses exposed ground strips at steep banks and fits grade along each connected run. The same height guides the verge mesh and the visible wall. Keep gates open and opposing pit walls independent. Rebuild from `walls` after changing the tags used by Spa's pit faces. For a change confined to the height fit, rebuild from `mesh`.
+- Each circuit's `venue.stadium` gives signed lap distances from the finish line and signal sites. `src/world/trackside/stadium.js` places the timing decks between surveyed walls. Spa's downhill garage thresholds follow the collision segments. The upper storeys, stands, lighting and equipment are design interpretations. Review pit entry, the wall from both sides and the exit from driver height.
 - The venue `*_beds.py` files specify the gravel outlines, hard aprons and grass interruptions. `bands.py` defines the painted fans. `materials.py` encodes their distances on half-metre cells with shared page borders. `loose_edges.py` limits fractional gravel to observed windows where grass and aggregate meet. The GPU and per-wheel simulation interpolate the same encoded fraction. Grip, resistance, disturbance and sink in the transition are gameplay estimates.
 - Use `python inspect_map.py spa spw26 6780` for an exploratory view of the source imagery and search corridor. Its input is distance along the guide. For precise work use the projected metres of the relevant control plate or the final station arrays in `survey/`. Review both the aerial and the driver's view at merges and changes of grade.
 
@@ -48,13 +50,13 @@ To rerun offline from identical observations, place only `acquire/`, `imagery/` 
 | Layout | Check samples | Median | 95th percentile | 3D section axis |
 | --- | ---: | ---: | ---: | ---: |
 | Spa | 26,861 | 0.74 cm | 2.57 cm | 7,005.2 m |
-| Le Mans | 544,738 | 2.14 cm | 6.82 cm | 13,622.1 m |
-| Nordschleife | 273,356 | 1.01 cm | 3.24 cm | 20,820.1 m |
-| Nürburgring 24h | 352,978 | 0.94 cm | 3.06 cm | 25,398.1 m |
+| Le Mans | 544,673 | 2.14 cm | 6.82 cm | 13,622.1 m |
+| Nordschleife | 273,244 | 1.01 cm | 3.24 cm | 20,820.1 m |
+| Nürburgring 24h | 352,867 | 0.94 cm | 3.06 cm | 25,398.1 m |
 
 The game measures horizontal station distances and stores the official lap lengths separately. The fitted axis is left at ground scale. Recent event diagrams and onboards inform route choices, timing, gates and visible details. Temporary installations, hidden edges and changes since the flights are approximations.
 
-In `test/`, `paint-alignment` checks openings, tapered lines and the grid tangent. `contact-boundaries` and `road-lod` check seams, triangle winding, tyre forces and the reduced meshes. `pit-clearance` and `pit-drive` cover scenery, physical driving and timing through all six access routes. `survey-race` exercises starts, banking and a race around the Nordschleife.
+In `test/`, `barriers` checks wall grades, shared ends, clearance to ground and the rendered lower edges at both detail levels. It also checks the separate elevations at Spa’s pit wall, the bank in front of the downhill grandstand and the upper bed beside the final Nürburgring GP turn. `paint-alignment` checks openings, pit stripes at quarter-metre intervals, local width regressions, the grid tangent and the contact surface under painted kerbs. `contact-boundaries` and `road-lod` check seams, triangle winding, tyre forces and the reduced meshes. `pit-clearance` and `pit-drive` cover scenery, physical driving and timing through all six access routes. `survey-race` exercises starts, banking and a race around the Nordschleife.
 
 ## References
 

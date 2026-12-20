@@ -1,6 +1,7 @@
 // Trackside: barriers along the whole circuit and the built venue — main grandstand, pit complex, start gantry,
 // bridges, corner stands, floodlight masts, marshal posts, chalets, sponsor and distance boards.
 // Everything is generated into world-space static meshes (see src/render/static.js for the materials).
+import { stadiumAt, stadiumSignals, flagPanel, timingStations, garageDetail, accents, controlTower, enduranceBoxes, hospitality } from './stadium.js';
 import { SM } from '../../render/static.js';
 import { BARRIER } from '../track/track.js';
 import { SIGNS } from './signs.js';
@@ -94,32 +95,94 @@ function barrierLinks(track, side) {
 }
 
 function buildBarriers(track, scene) {
-  const road=track.surveyRoad;
-  if (!road) return drawBarrierRuns(track,scene);
-  const v=road.data.walls, foot={};
+  const road=track.surveyRoad, fronts=[];
+  if (!road) {
+    drawBarrierRuns(track,scene);
+    return fronts;
+  }
+  const v=road.data.walls, base=road.data.wallBase;
+  if (base?.length !== v.length/2) throw new Error('Missing surveyed barrier heights for '+track.id);
   for (const {first,size,side,kind,building} of road.runs) {
     // The garage facade is already solid. Drawing a second pit wall
     // here fences the working lane off from all of its garage doors.
     if (building) continue;
     const points=[], sign=side ? 1 : -1;
+    const style = track.def.venue.stadium && kind !== BARRIER.ARMCO;
+    const loc = {};
     let along=0;
     for (let s=0;s<size;s++) {
       const a=2*(first+s), b=s ? a-2 : a, c=s<size-1 ? a+2 : a;
       const dx=v[c]-v[b], dz=v[c+1]-v[b+1], inv=1/Math.hypot(dx,dz);
       const tx=dx*inv, tz=dz*inv, lx=sign*tz, lz=-sign*tx, x=v[a], z=v[a+1];
       along+=Math.hypot(x-v[b],z-v[b+1]);
-      const y=road.sample(x,z,foot).y;
-      points.push({x,y,z,tx,tz,lx,lz,s,along,type:kind,side});
+      const y=base[first+s];
+      if (style && !(s % 12)) track.locate(x,z,-1,loc);
+      points.push({x,y,z,tx,tz,lx,lz,s,along,type:kind,side,stadium:style && stadiumAt(track,loc.s)});
+    }
+    // Historic garages replace the fence on the existing collision
+    // boundary. Preserve the open service passage under the bridge.
+    if (track.id === 'spa' && side === 1 && kind === BARRIER.WALL_FENCE) {
+      track.locate(points[0].x,points[0].z,-1,loc);
+      if (loc.s > 705 && loc.s < 720) {
+        const cut = s => points.findIndex(p => track.locate(p.x,p.z,-1,loc).s >= s);
+        const a = cut(735), b = cut(813), c = cut(868), d = cut(1005);
+        if (a > 0 && b > a && c > b && d > c) {
+          // Each door spans two collision segments. Follow every
+          // segment at ground level with its own concrete sill.
+          for (const row of [points.slice(a,b+1),points.slice(c,d+1)]) {
+            const sill = new GeomBuilder();
+            for (let i=1; i<row.length; i++) {
+              const p=row[i-1], q=row[i];
+              sill.quad(pt(p,0,0,-.65),pt(q,0,0,-.65),pt(q,0,0,.19),pt(p,0,0,.19),
+                SM.CONCRETE,COL.concrete,[p.lx,0,p.lz]);
+              sill.quad(pt(p,0,0,.19),pt(q,0,0,.19),pt(q,0,-.25,.19),pt(p,0,-.25,.19),SM.PAINT,COL.dark,UP);
+            }
+            scene.add(sill.mb,true,'barrier');
+            fronts.push(row);
+          }
+          for (const run of [points.slice(0,a+1),points.slice(b,c+1),points.slice(d)]) {
+            run.forEach((p,i) => { p.s=i; });
+            drawBarrierRuns(track,scene,run);
+          }
+          continue;
+        }
+      }
     }
     drawBarrierRuns(track,scene,points);
   }
+  return fronts;
+}
+
+// Seat both sides below the verge, including the back of a retaining
+// wall facing a lower road. One profile per run keeps every cap, post
+// and LOD on the same section without adding triangles.
+function seatedProfiles(road,points) {
+  const type=points[0].type, foot={};
+  const width=type===BARRIER.TIRES ? .92 : .6;
+  let rear=.32;
+  let prev;
+  for (const p of points) {
+    const x=p.x-width*p.lx, z=p.z-width*p.lz;
+    if (prev) {
+      const steps=Math.ceil(Math.hypot(x-prev.x,z-prev.z)/.5);
+      for (let j=0;j<steps;j++) {
+        const u=j/steps;
+        const ground=road.sample(x+u*(prev.x-x),z+u*(prev.z-z),foot);
+        rear=Math.max(rear,p.y+u*(prev.y-p.y)-ground.y+.18);
+      }
+    } else rear=Math.max(rear,p.y-road.sample(x,z,foot).y+.18);
+    prev={ x,y:p.y,z };
+  }
+  const lower = pr => ({ ...pr, pts:pr.pts.map(([q,h]) => [q,h || (q===0 ? -.18 : -rear)]) });
+  return { profiles:PROFILES[type].map(lower), cap:lower(CAPS[type]) };
 }
 
 function drawBarrierRuns(track,scene,points=null) {
   const n=points ? points.length-1 : track.n, CHUNK=points ? 40 : 104, STEP=points ? 1 : 2;
-  const folded=points?null:[foldedStations(track,0),foldedStations(track,1)], modern=modernVenue(track);
+  const folded=points?null:[foldedStations(track,0),foldedStations(track,1)];
   const links=points?null:[barrierLinks(track,0),barrierLinks(track,1)];
   const point=(i,side)=>points ? points[i] : station(track,i,side);
+  const seated = points && CAPS[points[0].type] ? seatedProfiles(track.surveyRoad,points) : null;
   const markers = track.def.venue.delineators;
   for (let c0 = 0; c0 < n; c0 += CHUNK) {
     const solid = new GeomBuilder(), mesh = new GeomBuilder(), boards = new GeomBuilder();
@@ -140,17 +203,24 @@ function drawBarrierRuns(track,scene,points=null) {
       };
       // energy-absorbing blocks: at the venues of the 2030s the red and grey of the homologated polyethylene
       // barriers (Tecpro: red absorbing blocks backed by grey reinforced ones), in runs of four modules
-      const blocks = (s) => modern ? (Math.floor(s / 6) % 2 ? COL.tecGrey : COL.tecRed) : Math.floor(s / 6) % 2 ? COL.night : COL.white;
+      const blocks = (p) => {
+        const alt = Math.floor((p.along ?? p.s) / 6) % 2;
+        if (p.stadium || !['nordschleife','nurburgring24h'].includes(track.id)) return alt ? COL.tecGrey : COL.tecRed;
+        return alt ? COL.night : COL.white;
+      };
       // the barrier from station S to station T (one or two on), cut where it enters a fold; where its run starts
       // (capS) or ends (capT) at an opening or a step, a solid barrier is closed by its end
       const piece = (S, T, capS, capT) => {
         const mid = T.s - S.s > 1 && fold(S.s + 1), fa = fold(S.s) || mid, fb = fold(T.s) || mid;
         const P = fa ? (fb ? null : clipToFold(track, T, S)) : S, Q = fb ? (fa ? null : clipToFold(track, S, T)) : T;
         if (!P) return;
-        for (const pr of PROFILES[S.type]) {
-          const mb = (pr.mesh ? mesh : solid).mb, m = pr.mat / 255, col = pr.col || blocks(S.along ?? S.s);
+        for (const pr of seated?.profiles ?? PROFILES[S.type]) {
+          const stadiumWall = S.stadium && pr.mat === SM.BARRIER;
+          const mb = (pr.mesh ? mesh : solid).mb, m = (stadiumWall ? SM.PIT : pr.mat) / 255;
+          const col = stadiumWall ? accents[track.id] : pr.col || blocks(S);
           const start = mb.vcount;
-          let v = 0;
+          // Anchor the paint and strap channels at the fitted grade.
+          let v = Math.min(0,pr.pts[0][1]);
           for (let j = 0; j + 1 < pr.pts.length; j++) {
             const [q0, h0] = pr.pts[j], [q1, h1] = pr.pts[j + 1];
             const len = Math.hypot(q1 - q0, h1 - h0), nq = (h1 - h0) / len, nh = -(q1 - q0) / len;
@@ -168,11 +238,11 @@ function drawBarrierRuns(track,scene,points=null) {
           if (pr.mat === SM.BARRIER) { span(0, 3); span(3, 4); span(4, 6); }
           else span(0, pr.pts.length - 1);
         }
-        const cap = CAPS[S.type];
+        const cap = seated?.cap ?? CAPS[S.type];
         if (!cap) return;
         for (const [E, dir] of [[capS && P === S && P, -1], [capT && Q === T && Q, 1]]) {
           if (!E) continue;
-          const mb = solid.mb, m = cap.mat / 255, col = cap.col || blocks(S.s);
+          const mb = solid.mb, m = cap.mat / 255, col = cap.col || blocks(E);
           const vx = ([q, h]) => mb.vertex(E.x + E.lx * q, E.y + h, E.z + E.lz * q, dir * E.tx, 0, dir * E.tz, E.s, h, col[0], col[1], col[2], m);
           const first = mb.icount, ids = cap.pts.map(vx);
           if (cap.centre) {
@@ -218,8 +288,15 @@ function drawBarrierRuns(track,scene,points=null) {
               face(-0.048, -0.207, -0.086, 1.041, 1.181, SM.REFLECTOR, side ? COL.white : [0.88, 0.33, 0.034]);
             }
           } else if (type === BARRIER.WALL_FENCE || type === BARRIER.PITWALL) {
-            // slim graphite post bolted to the back of the wall on a foot plate, cranked toward the track at its head
             const top = type === BARRIER.PITWALL ? 2.72 : 3.32, base = type === BARRIER.PITWALL ? 1.1 : 1.05;
+            if (A.stadium && whole) {
+              // Continuous capping rail on the mesh and a bolted shoe
+              // seated on the coping. Retain the survey's collision face.
+              const h = type === BARRIER.PITWALL ? 2.7 : 3.3;
+              solid.beam(pt(A,0,-.3,h),pt(B,0,-.3,h),.075,.075,.075,SM.PAINT,COL.post);
+              solid.box(A,-.15,.15,-.42,-.18,base,base+.06,SM.GALV,COL.steel);
+            }
+            // slim graphite post bolted to the back of the wall on a foot plate, cranked toward the track at its head
             solid.box(A, -0.035, 0.035, -0.39, -0.3, base - 0.5, top, SM.PAINT, COL.post, 'b');
             solid.box(A, -0.11, 0.11, -0.43, -0.3, base - 0.5, base - 0.48, SM.PAINT, COL.post, '');
             if (type === BARRIER.WALL_FENCE) for (const [a, n] of [[-0.035, [-A.tx, 0, -A.tz]], [0.035, [A.tx, 0, A.tz]]]) {
@@ -338,10 +415,12 @@ function pitComplex(track, scene, lights, V) {
   // garages: concrete piers, a team board over each door; most doors rolled up on a lit bay with the team's
   // cabinets and tyres along its walls, the rest shut. A timing stand on the pit wall for every second bay.
   const bays = Math.max(1, Math.round((a1 - a0) / 7.5)), bw = (a1 - a0) / bays;
+  if (garage) timingStations(track,scene,bays,bw);
   let crew = new GeomBuilder();
   for (let k = 0; k < bays; k++) {
     const team = (k >> 1) % TEAMS.length;
     const a = a0 + k * bw, tc = lin(TEAMS[team].primary).map((v) => v * 0.7 + 0.02);    // paint, not light: a little duller than the livery
+    if (garage) garageDetail(crew,F,a,bw,team,k);
     B.box(F, a - 0.45, a + 0.45, 27, 28, 0, 4.4, SM.CLAD, COL.pier);
     B.occ = 0.3;                                               // inside a bay: sky through the door only (a floor for the tiers without traced sky occlusion)
     B.box(F, a - 0.08, a + 0.08, 28, 34, 0, 4.4, SM.PAINT, [0.3, 0.3, 0.3], 'bn');
@@ -404,7 +483,7 @@ function pitComplex(track, scene, lights, V) {
   B.occ = 0;
   // lintel band, upper storey, balcony, roof with overhang
   B.box(F, a0 - 0.5, a1 + 0.5, 26.4, 28, 4.4, 5.0, SM.PAINT, COL.night, 'ft');
-  B.quad(pt(F, a0 - 0.5, 26.36, 4.42), pt(F, a1 + 0.5, 26.36, 4.42), pt(F, a1 + 0.5, 26.36, 4.6), pt(F, a0 - 0.5, 26.36, 4.6), SM.PAINT, COL.coral, toTrack);
+  B.quad(pt(F, a0 - 0.5, 26.36, 4.42), pt(F, a1 + 0.5, 26.36, 4.42), pt(F, a1 + 0.5, 26.36, 4.6), pt(F, a0 - 0.5, 26.36, 4.6), SM.PAINT, accents[track.id] || COL.coral, toTrack);
   B.box(F, a0, a1, 34, 45, 0, 9.4, SM.CLAD, COL.pale, PS ? 'bnt' : 'bn');
   B.quad(pt(F, a0, 28.2, 5.2), pt(F, a1, 28.2, 5.2), pt(F, a1, 28.2, 9.4), pt(F, a0, 28.2, 9.4), SM.CURTAIN, [0.1, 0.42, 0], toTrack);
   for (const a of [a0, a1]) B.quad(pt(F, a, 28.2, 5.2), pt(F, a, 34, 5.2), pt(F, a, 34, 9.4), pt(F, a, 28.2, 9.4), SM.CLAD, COL.pale, [a === a0 ? -F.tx : F.tx, 0, a === a0 ? -F.tz : F.tz]);
@@ -429,7 +508,10 @@ function pitComplex(track, scene, lights, V) {
   for (let a = a0 + 2; a < a1; a += 7.5) B.quad(pt(F, a, 24.2, 9.37), pt(F, a + 3.5, 24.2, 9.37), pt(F, a + 3.5, 24.7, 9.37), pt(F, a, 24.7, 9.37), SM.LAMP, COL.lamp, DOWN, [52000, 0, 52000, 0]);
   for (let a = a0 + 8; a < a1; a += 22.5) lights.push({ pos: pt(F, a, 24.4, 9.2), at: pt(F, a, 16, 0), color: [1.0, 0.95, 0.88], cd: 70000, range: 36, outer: 68 });
   // race control tower
-  if (V.pits.tower !== false) {
+  if (garage) hospitality(B,F,a0,a1,bw,track.id);
+  if (V.pits.tower === 'round') {
+    controlTower(B, F, a1 + 10);
+  } else if (V.pits.tower !== false) {
   if (PS) {
     // beside a pit grandstand: a glazed tower rising above the grandstand's roof, race control in its top two
     // storeys behind a raked glass wall over the line, under a thin roof plate cantilevered toward the track
@@ -691,7 +773,7 @@ function planBridge(track, s, kind = 'modern') {
 // kind: 'modern', 'classic' or 'tyre' (see the venue's bridges list). By default the stadium section (within 1.2 km
 // of the line at the venues of the 2030s) has modern bridges, the rest classic ones.
 function bridge(track, scene, s, rect, kind) {
-  kind ??= modernVenue(track) && Math.abs(track.deltaS(0, s)) < 1200 ? 'modern' : 'classic';
+  kind ??= modernVenue(track,s) && Math.abs(track.deltaS(0, s)) < 1200 ? 'modern' : 'classic';
   if (kind === 'classic') return classicBridge(track, scene, planBridge(track, s, kind), rect);
   if (kind === 'tyre') return tyreBridge(track, scene, planBridge(track, s, kind), rect);
   const P = planBridge(track, s, kind), { F, H0, floor, walk } = P, { A } = FB;
@@ -727,7 +809,7 @@ function bridge(track, scene, s, rect, kind) {
   B.quad(pt(F, -0.15, L0, floor + walk - 0.01), pt(F, 0.15, L0, floor + walk - 0.01), pt(F, 0.15, L1, floor + walk - 0.01), pt(F, -0.15, L1, floor + walk - 0.01), SM.LAMP, COL.lamp, DOWN, [2400, 0, 2400, 0]);
   // the LED ribbon on the deck edge, centred over the main span, on both faces
   const lL = P.sides[0].pier ?? P.sides[0].end, lR = -(P.sides[1].pier ?? P.sides[1].end), mid = (lL + lR) / 2;
-  const span = Math.min(12.8, lL - lR - 3), sh = span / 16, mat = modernVenue(track) ? SM.LED : SM.SIGN;
+  const span = Math.min(12.8, lL - lR - 3), sh = span / 16, mat = modernVenue(track,s) ? SM.LED : SM.SIGN;
   for (const a of [-1, 1]) B.sign(pt(F, a * (A + 0.02), mid, (H0 + floor) / 2), [a * F.lx, 0, a * F.lz], span, sh, rect, COL.one, mat);
   // piers, cores, abutments (behind the barriers)
   for (const side of P.sides) bridgeEnd(S, G, F, P, side);
@@ -934,10 +1016,10 @@ function bridgeEnd(S, G, F, P, side, vpier = true) {
 
 // A corner stand `gap` metres behind the barrier line: at the venues of the 2030s a permanent stand under a roof (see
 // permanentKind in grandstands.js) where it has ten rows or more, otherwise an open stand on scaffolding.
-function cornerStand(track, scene, s, side, gap, length, rows) {
-  const K = modernVenue(track) && rows >= 10 ? permanentKind(rows) : scaffoldKind(rows);
+function cornerStand(track, scene, lights, s, side, gap, length, rows, along=0) {
+  const K = KINDS[rows] || (modernVenue(track,s) && rows >= 10 ? permanentKind(rows) : scaffoldKind(rows));
   const wall = track.wall[side][track.nearestIndex(s)];
-  let F = shift(frameAt(track, s, side === 1), 0, wall + gap, 0);
+  let F = shift(frameAt(track, s, side === 1), along, wall + gap, 0);
   F.y = track.toWorld(s, (side === 0 ? 1 : -1) * (wall + gap))[1];
   if (track.surveyRoad) {
     // A long, straight stand can clear the wall at its centre and cross the runoff at its ends.
@@ -959,13 +1041,15 @@ function cornerStand(track, scene, s, side, gap, length, rows) {
     const from=ground(-length/2), to=ground(length/2);
     F.y=(from+to)/2; F.gy=(to-from)/length;
   }
-  buildStand(scene, [], straightStand(F, -length / 2, length / 2, 0, K, 'stand', side === 0 ? 1 : -1), (((s | 0) % 97) + 97) % 97);
+  const stand = straightStand(F,-length/2,length/2,0,K,'stand',side ? -1 : 1);
+  if (stadiumAt(track,s)) stand.venue=track.id;
+  buildStand(scene, stand.venue ? lights : [], stand, (((s | 0) % 97) + 97) % 97);
   addKeepOut(F.x + F.lx * K.depth * 0.5, F.z + F.lz * K.depth * 0.5, length * 0.5 + 8);
 }
 
 // The venues of the 2030s: permanent circuits rebuilt for the decade (stands under knife-edge roofs, LED fascia
 // ribbons, marshal posts with light panels). The Nordschleife keeps its posts in the forest as they were.
-function modernVenue(track) { return !/nurburgring|nordschleife/.test(track.def.id || ''); }
+function modernVenue(track, s=0) { return !track.surveyRoad || stadiumAt(track,s); }
 
 // ---- surveyed structures (see footprints.js) ----------------------------------------------------------------------
 // Quads over the footprint in bands of `band` metres of distance from the track; fn(u0, u1, dA, dB) per piece.
@@ -1056,7 +1140,7 @@ function gradeLitEnds(track, scene, lights, side) {
 }
 
 function marshalPost(track, scene, B, FM, s, side) {
-  const modern = modernVenue(track);
+  const modern = modernVenue(track,s);
   const W = wallFrame(track, s, side, 1.6, modern ? [[-1.95, -0.18], [-1.55, -0.75], [1.55, -0.75], [-1.55, 2.45], [1.55, 2.45]] : [[-1.2, -0.1], [1.2, -0.1], [-1.2, 2.3], [1.2, 2.3]]);
   if (!W) return;
   const { F } = W;
@@ -1078,10 +1162,7 @@ function marshalPost(track, scene, B, FM, s, side) {
     // the light panel, both faces lit: on a mast at the upstream end of the post, clear of its roof
     const ap = -1.95;
     B.pole(F, ap, 0.3, -0.6, 2.75, 0.07, 0.06, SM.GALV, COL.pale);
-    B.box(F, ap - 0.07, ap + 0.07, -0.18, 0.78, 2.7, 3.66, SM.PAINT, COL.dark, '');
-    for (const [da, n] of [[-0.075, [-F.tx, 0, -F.tz]], [0.075, [F.tx, 0, F.tz]]]) {
-      B.quad(pt(F, ap + da, -0.12, 2.76), pt(F, ap + da, 0.72, 2.76), pt(F, ap + da, 0.72, 3.6), pt(F, ap + da, -0.12, 3.6), SM.LAMP, [0.03, 1.0, 0.16], n, [7000, 2, 7000, 2]);
-    }
+    flagPanel(B,F,ap,.3,3.18,.84);
     return;
   }
   B.box(F, -1.1, 1.1, 0, 2.2, -0.6, 0.5, SM.CONCRETE, COL.concrete);
@@ -1130,11 +1211,13 @@ function chalet(B, sampler, x, z, yaw, w, d, h, style = 'chalet') {
 function buildTrackside(track, sampler, scene) {
   const V = track.def.venue;
   const lights = [], S = (ref) => track.sOf(ref);
-  buildBarriers(track, scene);
+  const fronts=buildBarriers(track,scene);
+  fronts.forEach((row,i) => enduranceBoxes(scene,row,i===0));
   if (V.grandstand) mainGrandstand(track, scene, lights, V);
   if (V.pits) pitComplex(track, scene, lights, V);
   // and opposite the pits, where no grandstand roof carries floods (the back of the grid to the pit entry): masts
   if (V.pits && V.grandstand) for (let a = V.grandstand.a0 - 22; a > V.pits.lane[0] - 30; a -= 44) mast(track, scene, lights, a, 0, 4.5, 26, 700000);
+  stadiumSignals(track,scene);
   const startLamps = startGantry(track, scene);
   // bridges: [position, sign, kind?]; a position is a lap reference or { at: [x, z] } (a surveyed crossing); kind as
   // in bridge(): 'modern', 'classic' or 'tyre'
@@ -1142,7 +1225,7 @@ function buildTrackside(track, sampler, scene) {
   // overhead portals: [position, clearance (m, optional)]; a position as for bridges
   for (const [ref, clear] of V.gantries || []) portal(track, scene, Array.isArray(ref.at) ? trackCoords(track, ...ref.at).s : S(ref), clear);
   // corner stands: [position, side (0 left, 1 right), gap behind the barrier, length, rows]
-  for (const [ref, ...st] of V.stands || []) cornerStand(track, scene, S(ref), ...st);
+  for (const [ref, ...st] of V.stands || []) cornerStand(track, scene, lights, S(ref), ...st);
   // surveyed grandstands and buildings, built on their footprints
   if (V.grandstands) buildGrandstands(track, scene, lights, V.grandstands);
   for (const b of V.footprintBuildings || []) footprintBuilding(track, scene, b);

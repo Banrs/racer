@@ -1,5 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { SM } from '../src/render/static.js';
 import { CIRCUITS } from '../src/world/circuits/index.js';
 import { prepareCircuit } from '../src/world/track/surveyedroad.js';
 import { getTrack, BARRIER } from '../src/world/track/track.js';
@@ -74,3 +75,110 @@ for (const def of CIRCUITS) {
     assert.ok(total>track.n/2);
   });
 }
+
+// Test the packed values that feed the renderer, including the joints
+// between different types of wall. Steep, constant grades are legitimate.
+for (const def of CIRCUITS.filter(c=>gates[c.id])) {
+  test(def.id+' barrier grades follow the verge and meet at shared ends', async () => {
+    await prepareCircuit(def);
+    const track=getTrack(def.id), road=track.surveyRoad, surface={}, ends=new Map();
+    const { walls:v,wallBase:y }=road.data;
+    assert.equal(y.length*2,v.length);
+    let checked=0, grandstand=0;
+    for (const {first,size,side} of road.runs) {
+      let last;
+      for (let i=first;i<first+size;i++) {
+        const x=v[2*i], z=v[2*i+1];
+        if (i===first || i===first+size-1) {
+          const key=x+','+z;
+          if (ends.has(key)) assert.equal(y[i],ends.get(key),'split wall at '+key);
+          ends.set(key,y[i]);
+        }
+        if (def.id==='spa' && side===1) {
+          const {s,d}=track.locate(x,z,-1,{});
+          if (s>6952 && s<6981 && d< -9 && d> -14) {
+            // The belt at Bus Stop and its continuation stand on the
+            // racing apron. The parallel pit lane is over a metre higher.
+            const f=track.frame(s,{});
+            assert.ok(Math.abs(y[i]-track.toWorld(s,f.edgeShift-f.hw)[1])<.08,'pit wall at '+s);
+            checked++;
+          }
+        }
+        if (def.id==='spa' && !side) {
+          const {s,d}=track.locate(x,z,-1,{});
+          if (s>615 && s<750 && d>25 && d<36) {
+            // Road-facing ground readings below the downhill stand.
+            // A smooth wall on the elevated bank also fails this check.
+            const expected=412.9-.061*(s-615);
+            assert.ok(Math.abs(y[i]+road.datum-expected)<.35,'grandstand bank at '+s);
+            grandstand++;
+          }
+        }
+        if (def.id==='nurburgring24h' && !side) {
+          const {s,d}=track.locate(x,z,-1,{});
+          if (s>25118 && s<25138 && d>29 && d<31) {
+            // Upper gravel bed over the service passage, above the game datum.
+            assert.ok(Math.abs(y[i]-341.52)<.14,'retaining wall at '+s);
+            checked++;
+          }
+        }
+        if (i===first) continue;
+        const dx=x-v[2*i-2], dz=z-v[2*i-1], ds=Math.hypot(dx,dz), dy=y[i]-y[i-1];
+        const grade=dy/ds;
+        if (last!==undefined) assert.ok(Math.abs(grade-last)<.021,'abrupt grade at '+(i-1));
+        last=grade;
+        const n=Math.ceil(ds/.25);
+        for (let j=0;j<=n;j++) {
+          const u=j/n;
+          const ground=road.sample(x-dx*u,z-dz*u,surface).y;
+          assert.ok(Math.abs(y[i]-dy*u-ground)<.12,'unsupported or buried wall at '+i);
+        }
+      }
+    }
+    if (def.id==='spa' || def.id==='nurburgring24h') assert.ok(checked>=8);
+    if (def.id==='spa') assert.ok(grandstand>50);
+  });
+}
+
+// Check the actual lower edges of the solid faces. A chord can pass
+// above a dip between posts even if both its ends intersect the surface.
+function checkFootings(road,mb,indices) {
+  const v=mb.f32, out={};
+  let front=0, rear=0;
+  for (let i=0;i<indices.length;i+=3) {
+    const m=mb.u8[indices[i]*32+31];
+    if (m!==SM.BARRIER && m!==SM.PIT && m!==SM.BELT) continue;
+    const back=m===SM.BELT ? 1.2 : 2.55;
+    const bottom=[];
+    for (let j=i;j<i+3;j++) {
+      const k=indices[j]*8;
+      if (v[k+6]<0 || v[k+6]>back) bottom.push(k);
+    }
+    if (bottom.length!==2) continue;
+    const [a,b]=bottom;
+    if (v[a+5]===v[b+5]) continue; // end cap
+    if (v[a+6]<0) front++; else rear++;
+    for (let j=0;j<=12;j++) {
+      const mix=k=>v[a+k]+(v[b+k]-v[a+k])*j/12;
+      const ground=road.sample(mix(0),mix(2),out).y;
+      if (mix(1)>ground) assert.fail('daylight under barrier at '+mix(0)+', '+mix(2));
+    }
+  }
+  assert.equal(front,rear);
+  return front;
+}
+
+test('surveyed barriers remain seated on both sides at full and reduced detail',async()=>{
+  for (const def of CIRCUITS.filter(c=>gates[c.id])) {
+    await prepareCircuit(def);
+    const track=getTrack(def.id), road=track.surveyRoad;
+    let count=0;
+    buildBarriers(track,{add(mb,shadow,label,lod) {
+      if (label!=='barrier' || !lod) return;
+      const faces=checkFootings(road,mb,mb.idx.subarray(0,mb.icount));
+      assert.equal(faces,checkFootings(road,mb,lod.distant));
+      count+=faces;
+    }});
+    assert.ok(count>50,def.id+' missing footings');
+  }
+});

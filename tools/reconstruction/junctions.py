@@ -7,8 +7,8 @@ paint and shared pavement as features in the plane, irrespective of race order.
 from dataclasses import dataclass, field
 import numpy as np
 import shapely as sh
-from scipy.interpolate import CubicSpline
-from pit_controls import gp, plate, bus, descent, DUNLOP_AXES
+from scipy.interpolate import CubicSpline, PchipInterpolator
+from pit_controls import gp, plate, bus, descent, lemans, DUNLOP_AXES
 from alignment import speed
 
 
@@ -23,6 +23,27 @@ def line(frame, *p, step=1.):
 def offset(path,width):
     delta = np.gradient(path,axis=0)
     return path+np.column_stack((-delta[:,1],delta[:,0]))*(width/speed(delta))[:,None]
+
+
+def divider(leg,*controls):
+    """One continuous paint path, independently of the apron width.
+
+    Control indices follow the surveyed fast lane. Shape-preserving
+    slopes keep parallel sections parallel on either side of a taper.
+    """
+    i,d = np.asarray(controls).T
+    k = np.arange(int(i[0]),int(i[-1])+1)
+    return leg['path'][k]+leg['N'][k]*PchipInterpolator(i,d)(k)[:,None]
+
+
+def splice(*sections):
+    """Fit one stroke across a change of survey frame. The knot gap
+    leaves room to match the bearings on both sides of each join."""
+    for a,b in zip(sections,sections[1:]):
+        chord = b[0]-a[-1]
+        if np.linalg.norm(chord)>16 or min(chord@(a[-1]-a[-2]),chord@(b[1]-b[0]))<.1:
+            raise ValueError('Check direction and spacing at pit divider join')
+    return np.vstack(sections)
 
 
 def strip_rows(pair):
@@ -50,16 +71,13 @@ class Crossing:
     white: list = field(default_factory=list)
     islands: list = field(default_factory=list)
     dashes: list = field(default_factory=list)
-    # Along the pit leg, (start, stop, lane offset in metres). Positive
-    # left. Only the painted portions of both boundaries are emitted.
-    pit_edges: dict = field(default_factory=dict)
     stripes: list = field(default_factory=list)
     # The open intervals and the exposed boundaries are separate data.
     # Marking intervals are game station indices starting at the control.
     open: dict = field(default_factory=lambda:{'L':[], 'R':[]})
 
 
-def gp_join(j):
+def gp_join(j,lane):
     # The final GP right-hander is a third piece of pavement between
     # the bridge and the home straight. External kerb on the outside
     # radius, a long tapered splitter between the two inside radii.
@@ -104,7 +122,10 @@ def gp_join(j):
     # road. Its paint only starts at the nose of the gravel island.
     exposed = until(outside[::-1],(-269.13,-79.12))[::-1].copy()
     exposed[0] = turn[0]
-    j.white += [exposed,div_outer,div_inner,pit_edge,turn,hoh,merge]
+    j.white += [exposed,div_outer,div_inner,
+                splice(pit_edge,divider(lane,(209,-3.28),(250,-3.28),(285,-3.13),
+                                         (310,-2.91),(369,-2.91),(397,-1.74),(700,-1.74))),
+                turn,hoh,merge]
     # The first 33 metres from the tip are just two converging white
     # lines. The raised red/white kerbs begin where the lines open out.
     j.islands.append((until(div_outer,(-252,-21))[33:],until(div_inner,(-249,-23))[34:]))
@@ -124,7 +145,7 @@ def gp_join(j):
     j.limits.append(shape(turn,line(gp,(-297,-87.21),(-281,-85.43),(-264,-85.31))))
 
 
-def gp_choices(j):
+def gp_choices(j,lane):
     # Two mouths of the Mercedes Arena. In the 24-hour configuration
     # the intervening tyre wall is removed. Lines turn down the unused
     # route instead of extending the width of T1 across the gate.
@@ -181,16 +202,20 @@ def gp_choices(j):
     # A white broken continuation of the racing limit, and a second,
     # solid arc around the pit exit. They are not the same curve.
     j.open['R'].append((410,480))
-    j.dashes.append((line(gp,(410,-7.83),(437,-8.12),(463,-8.51),(479.6,-8.96)),1.48,1.61))
-    j.white += [line(gp,(324.63,-10.88),(340.4,-10.69),(377.21,-9.57),(404.21,-8.34),
+    j.dashes.append((line(gp,(410,-7.83),(437,-8.12),(463,-8.51),(479.64,-8.96)),1.48,1.61))
+    j.white += [splice(divider(lane,(396,1.87),(700,1.87),(721,2.03)),
+                line(gp,(324.63,-10.88),(340.4,-10.69),(377.21,-9.57),(404.21,-8.34),
                     (422.82,-6.95),(454.93,-3.84),(470.4,-2.56),(481,-2.16),
-                    (493.06,-2.81),(516.4,-6.25),(524.8,-7.36)),
+                    (493.06,-2.81),(516.4,-6.25),(524.8,-7.36))),
                 line(gp,(324.46,-20.78),(362.2,-17.91),(391.17,-15.47),(417.8,-12.97),
                     (450.9,-10.35),(479.64,-8.96))]
-    j.pit_edges = {'fromNord':[(200,377,-2.82),(397,715,-2.13)]}
+    # DOP20: the red service strip ends square, before the exit.
+    for d,w,tone in [(-2.52,1.42,4),(-3.31,.16,1)]:
+        j.stripes.append((divider(lane,(410,d),(700,d)),w,tone))
+    j.white.append(line(gp,(296,-11.15),(296,-16.57)))
 
 
-def spa_pits(j):
+def spa_pits(j,lane,endurance):
     # Bright turquoise wedge in the Bus Stop. A broken separator extends
     # from its point towards the inside of the preceding right-hander.
     split = line(bus,(-191.15,29.56),(-193.33,25.32),(-194.64,20.5),(-195.25,16.948))
@@ -207,16 +232,17 @@ def spa_pits(j):
     # becomes two parallel white lines, with a bevelled tip at either end.
     # The survey flight still had a red fill, removed at the 2026 GP.
     home = plate(763450.181,627040.708,-.515845,.856682)
-    j.white += [line(bus,(-93.33,-24.55),(-86,-24.21),(-77,-22.7),(-38,-13.88),(-31,-13.01),(-23,-12.88)),
-                line(bus,(-93.33,-29.77),(-86,-29.58),(-78,-28.25),(-44,-20.17),(-32,-17.43),(-26,-16.62))]
-    j.stripes += [(line(home,(-23,-12.86),(278,-12.86)),.16,1),
-                  (line(home,(-26,-16.54),(281,-16.54)),.24,1),
+    throat_l = line(bus,(-93.33,-24.55),(-86,-24.21),(-77,-22.7),(-38,-13.88),(-31,-13.01))
+    throat_r = line(bus,(-93.33,-29.77),(-86,-29.58),(-78,-28.25),(-44,-20.17),(-32,-17.43))
+    j.stripes += [
                   (line(home,(-23,-17.76),(279,-17.76)),.16,1),
                   (line(home,(-26,-16.54),(-23,-17.76)),.16,1),
                   (line(home,(279,-17.76),(281,-16.54)),.16,1)]
     for x,a,b in [(-27.55,-20.1,-12.0),(281,-22.7,-12.02),(300,-19.7,-12.31)]:
         j.white.append(line(home,(x,a),(x,b)))
-    j.white += [right,left,line(bus,(-198.81,18.086),(-182.835,12.975))]
+    j.white.append(line(bus,(-198.81,18.086),(-182.835,12.975)))
+    entry_l = splice(left,throat_l[1:],line(home,(-23,-12.86),(270,-12.86)))
+    entry_r = splice(right,throat_r[1:],line(home,(-26,-16.54),(281,-16.54)))
     j.pavement += [shape(right,left[::-1],line(bus,(-191.1,25.34),(-187.,32.1)))]
     # The F1 exit *also* fans out into the historic through lane. Keep
     # the strip between the through lane and the racing surface open.
@@ -232,7 +258,12 @@ def spa_pits(j):
                  (-22.86,-35.31),(-24.21,-29.45),(-23.41,-23.12),
                  (-21.32,-18.47),(-18.21,-14.73),(-11.11,-10.18),
                  (-5.54,-8.32),(2.47,-7.54),(19.07,-7.18),(38.48,-6.8))
-    j.white += [left,right,line(descent,(38.48,-6.8),(38.85,-1.55)),
+    # The first part of the pavement edge is the retaining wall.
+    # Keep the through-lane marking clear of its foot until the bend.
+    approach = line(home,(278,-12.87),(300,-13.10),(315,-13.28),(323,-13.91))
+    j.white += [splice(entry_l,approach,left[52:]),
+                splice(entry_r,divider(lane,(560,-1.98),(566,-2.19)),right),
+                line(descent,(38.48,-6.8),(38.85,-1.55)),
                 line(descent,(8.41,-7.46),(8.41,-9.39))]
     j.pavement.append(shape(left,right[::-1]))
     # Alternative Bruxelles exit for the shorter left at Turn 11. The
@@ -253,23 +284,40 @@ def spa_pits(j):
                 (94,-3.63),(110,-6.1),(126,-9.3),(146.82,-14.86))
     right = line(kemmel,(-81.,-24.43),(-58.01,-20.65),(-30.94,-15.15),(-9.91,-10.81),
                  (9.15,-7.78),(25.67,-6.16),(42.34,-5.02),(55.91,-4.69))
-    j.white += [left,right]
+    # The narrow red work strip is confined to the historic boxes.
+    # Its white borders follow the same control curve through the taper.
+    old = divider(endurance,(58,-1.91),(282,-1.91),(328,-2.12),
+                             (523,-2.01),(548,-1.47),(572,-2.94),(593,-2.35),(811,-2.39),
+                             (911,-2.13),(950,-1.84))
+    # The end of the working strip hits the timing line square. The
+    # through-lane stripes continue past it into the narrower descent.
+    band = old[258-58:548-58+1]
+    j.white.append(endurance['path'][548]+np.array([[2.53],[-7.05]])*endurance['N'][548])
+    j.stripes.extend([(offset(band,-.49),.84,4),(offset(band,-.98),.16,1)])
+    j.white += [splice(divider(endurance,(322,2.09),(533,2.09),(555,2.04),
+                                          (912,2.04),(938,2.08),(952,2.94)),left),
+                splice(old,right)]
     j.pavement.append(shape(left[:138],right[::-1]))
     j.white += [line(kemmel,(121.14,-2.08),(118.85,-12.05)),
                 line(kemmel,(148.47,-9.1),(145.51,-18.89))]
-    j.pit_edges = {'endurance':[(58,304,-1.91),(300,560,-2.24),(560,959,-2.13),
-                                (555,961,2.04)]}
 
 
-def sarthe_pits(j):
+def sarthe_pits(j,lane):
     ford_in = plate(491694.021,6764294.264,-.225792,.974176)
     exit = plate(491631.9,6765185.71,.264257,.964452)
     merge = plate(*DUNLOP_AXES)
     j.open['R'] += [(13078,13159),(387,523),(832,851)]
     j.dashes.append((line(ford_in,(-52,-4.74),(-20,-4.64),(29,-4.5)),.94,.48))
-    j.white += [line(ford_in,(-52,-4.74),(-34,-6.24),(-2,-8.04),(21,-9.42),
-                     (43,-10.81),(63,-11.72),(81,-11.81)),
-                line(ford_in,(29,-4.5),(44,-5.38),(59,-6.48),(82,-6.64))]
+    j.white += [splice(line(ford_in,(-52,-4.74),(-34,-6.24),(-2,-8.04),(21,-9.42),
+                            (43,-10.81),(63,-11.72),(81,-11.81)),
+                       divider(lane,(193,-2.57),(440,-2.57),(497,-1.83),
+                               (580,-1.55),(894,-1.55),(913,-1.70))),
+                splice(line(ford_in,(29,-4.5),(44,-5.38),(59,-6.48),(82,-6.64)),
+                       divider(lane,(194,2.58),(449,2.58),(505,2.15),
+                               (581,1.91),(898,1.91),(916,1.57),(949,2.23)),
+                       line(exit,(-61,-12.76),(-57,-12.38)))]
+    j.white.append(divider(lane,(495,-2.86),(580,-2.69),(894,-2.69),(913,-2.84)))
+    j.white.append(line(lemans,(350,-12.2),(350,-22.0)))
     # Chevron nose below T1. The long white line is a boundary for cars
     # leaving the pits, well inside the full width of the race pavement.
     left = line(exit,(-62.4,-8.53),(-50,-7.56),(-28.2,-6.3),(-12.4,-5.76),
@@ -286,28 +334,34 @@ def sarthe_pits(j):
     # At the Dunlop chicane the two strokes stop following the pit
     # centre at different angles. The white wedge opens out into dashes,
     # and the line to the right ends at the painted triangle.
-    j.white += [line(merge,(-70.39,24.87),(-55,15.07),(-40,5.13),(-31,-.74),
-                     (-25,-4.04),(-21.72,-5.04),(-18.24,-5.09),(-13.26,-4.31),(-9.69,-4.13)),
-                line(merge,(-72.73,21.33),(-55,9.42),(-40,-.46),(-33,-5.1),
-                     (-27.7,-7.88),(-22.01,-10.5)),
+    # The dashed continuation ends at the point of the island. Two
+    # solids leave this same tip. On the right, the further bright
+    # line in the IGN image is the coping of the concrete wall.
+    lower = line(exit,(10.,-13.18),(13.,-13.35))
+    apron = line(exit,(-81.,-21.37),(-57,-19.49),(-37,-18.01),
+                 (-22,-17.48),(-10,-17.32),(4,-17.64))
+    j.white += [splice(lower,divider(lane,(1036,2.31),(1090,2.19),(1311,2.10)),
+                       line(merge,(-70.39,24.87),(-55,15.07),(-40,5.13),(-31,-.74),
+                            (-25,-4.04),(-21.72,-5.04),(-18.24,-5.09),(-13.26,-4.31),(-9.69,-4.13))),
+                splice(apron,divider(lane,(1030,-2.14),(1311,-2.14)),
+                       line(merge,(-72.73,21.33),(-55,9.42),(-40,-.46),(-33,-5.1),
+                            (-27.7,-7.88),(-22.01,-10.5))),
                 line(merge,(-10.91,-11.71),(-4.63,-10.76),(2.06,-9.03),(7.44,-6.64),(13.1,-2.72))]
     j.dashes.append((line(merge,(-9.69,-4.13),(-5.1,-5.25),(.02,-5.61),
                              (6.1,-4.93),(10.76,-3.66),(13.1,-2.72)),1.86,1.03))
-    j.pit_edges = {'ford':[(182,554,-2.37),(182,476,2.31),(555,974,-2.14),
-                           (1030,1320,-2.14),(1028,1320,2.1)]}
 
 
-def junction(name):
+def junction(name,legs):
     j = Crossing()
     if name=='nurburgring24h':
-        gp_join(j)
-        gp_choices(j)
+        gp_join(j,legs['fromNord'])
+        gp_choices(j,legs['fromNord'])
     elif name=='spa':
-        spa_pits(j)
+        spa_pits(j,legs['grandPrix'],legs['endurance'])
     elif name=='sarthe':
-        sarthe_pits(j)
+        sarthe_pits(j,legs['ford'])
     elif name=='nordschleife':
         # The white edge continues past the T13 escape on both sides
         # of the tribune. It remains visible in the macadam of the pit.
-        j.pit_edges = {'t13':[(29,145,-1.87),(158,307,-1.99)]}
+        j.white.append(divider(legs['t13'],(29,-1.87),(134,-1.87),(171,-1.99),(307,-1.99)))
     return j

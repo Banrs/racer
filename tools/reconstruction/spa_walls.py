@@ -99,12 +99,12 @@ def layout(s):
     s.connect()
     # Separating wall between the race track and the new pits. The
     # tyre belt at the entry is a separate construction in front.
-    s.xy('R',TYRES,bus,'-190,-12.76 -183,-16.91 -171,-19.18 -149,-20.6 -98,-21.82 -81,-21.19 -59,-16.3 -28,-9.98')
+    s.xy('R',TYRES,bus,'-190,-12.76 -183,-16.91 -171,-19.18 -149,-20.6 -98,-21.82 -81,-21.19 -59,-16.3 -28,-9.98','entry belt')
     s.xy('R',PITS,bus,'-28,-9.98 -12,-9.88 268,-10 302,-10.22 321,-10.39','primary pit wall')
     s.connect()
-    s.xy('L',CONCRETE,bus,'-193.21,-13.31 -188,-17.96 -178,-21.35 -152,-23.19 -113,-23.93 -90,-23.94 -78,-22.62 -51,-15.61 -32,-12.09 -18,-11.96 267,-12.04 315,-12.37')
+    s.xy('L',CONCRETE,bus,'-193.21,-13.31 -188,-17.96 -178,-21.35 -152,-23.19 -113,-23.93 -90,-23.94 -78,-22.62 -51,-15.61 -32,-12.09 -18,-11.96 267,-12.04 315,-12.37','pit lane face')
     # Hairpin kerb connects to the inner Armco on the exit.
-    s.xy('R',RAIL,bus,'321,-10.39 365,-10.43 372,-11.63 375.04,-15.61 374.25,-19.84 371.52,-23.71 357.5,-34.04 348.01,-41.45')
+    s.xy('R',RAIL,bus,'321,-10.39 365,-10.43 372,-11.63 375.04,-15.61 374.25,-19.84 371.52,-23.71 357.5,-34.04 348.01,-41.45','hairpin rail')
     s.pit('grandPrix','L',CONCRETE,'585,3.51 603,3.51 622,3.18')
     # Shared exit to the second pit lane, then the historic boxes.
     s.offset('R',PITS,'520,.23 579,.32 630,.32 644,.46 651,2.27','exit splitter')

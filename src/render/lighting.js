@@ -1155,7 +1155,7 @@ fn shadeLit(in: FsOut) -> vec4f {
       color += diffC * panelLight * (night * extent * transfer) * mix(aoMB, vec3f(1.0), 0.34);
     }
   }
-  if (mat.a > 0.002) { color += albedo * exp2(mat.a * 20.0 - 2.0); }
+  color += albedo * emissiveDecode(mat.a);
   let dynL = luma(dynRefl);
   gDynShare = 0.0;
   if (dynL > 0.0) { gDynShare = sat(dynL / max(luma(color), 1e-6)); }

@@ -60,8 +60,9 @@ test('dense bodies reuse scratch space and retain every instance when the budget
   };
   gpu.features = new Set();
   assert.equal(await CarCoverage.create({}), null, 'fallback without indirect-first-instance');
-  const mesh = { indexCount: 3_000_000, indexFormat: 'uint32', vb: new GPUBuffer(), ib: new GPUBuffer() };
-  const c = new CarCoverage({ count: 20, bodyBuf: new GPUBuffer() }, [mesh, null], { getBindGroupLayout() {} });
+  const mesh = { indexCount: 3_000_000, indexFormat: 'uint32', vb: new GPUBuffer(), ib: new GPUBuffer(), coverageSource: true };
+  const slots = [{ lods: [[mesh]] }, { lods: [[]] }];
+  const c = new CarCoverage({ count: 20, bodyBuf: new GPUBuffer(), slots }, [mesh, null], { getBindGroupLayout() {} });
   const view = { ubo: new GPUBuffer() };
   const enc = { beginComputePass() { return {
     setPipeline() {}, setBindGroup() {}, end() {},

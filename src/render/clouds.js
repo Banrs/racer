@@ -1411,7 +1411,6 @@ class Clouds {
   }
 
   setMode(mode) {
-    mode = mode === 'auto' ? 'high' : mode;
     const wasTraced = this.traced;
     this.mode = mode;
     this.reset = true;

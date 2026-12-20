@@ -359,7 +359,7 @@ ${WGSL_GI_PLANE}
 
 class GI {
   constructor() {
-    this.enabled = true; this.traced = false; this.specular = true; this.textures = []; this.probes = null;
+    this.traced = false; this.specular = true; this.textures = []; this.probes = null;
     this.flip = 0; this._uboData = new Float32Array(8);
   }
   async init() {
@@ -388,13 +388,6 @@ class GI {
     this.gDenoise = this.gAtrous = this.gProbe = null;
     this.view = this.specView = this._dummyView;
   }
-  setEnabled(enabled) {
-    enabled = !!enabled;
-    if (enabled === this.enabled) return false;
-    this.enabled = enabled;
-    if (this._size) this.resize(...this._size);
-    return true;
-  }
   // Switch between probe-only allocation (Low/Medium/High: minimal VRAM) and full Ultra SVGF traced allocation.
   setTraced(on, specular = !on) {
     on = !!on;
@@ -411,7 +404,6 @@ class GI {
     this.cleared = false;
     this.tracedLast = false;
     this.flip = 0;
-    if (!this.enabled) return;
     const U = GPUTextureUsage;
     const use = U.TEXTURE_BINDING | U.STORAGE_BINDING | U.COPY_SRC | U.COPY_DST | U.RENDER_ATTACHMENT;
     const mkTex = (label, tw = this.hw, th = this.hh) => texture(label, 'rgba16float', tw, th, { usage: use });
@@ -471,7 +463,7 @@ class GI {
   }
   bindProbes() {
     const R = this._res, P = this.probes;
-    this.gProbe = this.enabled && !this.traced && this.final && this.spec && R && this._irrSky && P
+    this.gProbe = !this.traced && this.final && this.spec && R && this._irrSky && P
       ? entryBindGroup(this.pProbe, PROBE_CS, 'probes', [
         R.viewUbo, P.ubo, R.depthView, R.normalView, R.materialView, this._irrSky, sampler('linear'), P.irrView, P.depView, P.tex.meta, this.final, this.spec,
       ], 'gi-probes') : null;
@@ -485,7 +477,7 @@ class GI {
     ], 'gi-probes-mirror');
   }
   run(enc, reset, traced = false, latest = 0) {
-    if (!this.enabled || !this.final) return;
+    if (!this.final) return;
     if (!traced && !this.gProbe) {
       if (!this.cleared) { clearTextures(enc, 'gi-clear', this.traced ? [this.final, this.hist[0], this.hist[1]] : [this.final]); this.cleared = true; }
       this.tracedLast = false;

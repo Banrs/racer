@@ -6,7 +6,7 @@
 //            RT2 rgba8unorm       shading model/255, model parameter, ambient occlusion, emissive code
 //            RT3 rg16float        screen-space velocity (uv units, current - previous)
 //            depth32float, reversed Z with an infinite far plane (clear 0, compare greater)
-import { gpu, sampler, dataTexture, vertexBuffer, indexBuffer } from '../gpu/device.js';
+import { gpu, unscoped, sampler, dataTexture, vertexBuffer, indexBuffer } from '../gpu/device.js';
 
 const GBUFFER_FORMATS = ['rgba8unorm-srgb', 'rgba16float', 'rgba8unorm', 'rg16float'];
 const DEPTH_FORMAT = 'depth32float';
@@ -84,7 +84,6 @@ fn finite4(v: vec4f, fb: vec4f) -> vec4f { return select(v, fb, ((bitcast<vec4u>
 fn hdr3(v: vec3f) -> vec3f { return min(finite3(v), vec3f(6.0e4)); }
 const TAU = 6.28318530717959;
 fn sat(x: f32) -> f32 { return clamp(x, 0.0, 1.0); }
-fn sat3(x: vec3f) -> vec3f { return clamp(x, vec3f(0.0), vec3f(1.0)); }
 fn sq(x: f32) -> f32 { return x * x; }
 fn luma(c: vec3f) -> f32 { return dot(c, vec3f(0.2126, 0.7152, 0.0722)); }
 // YCoCg, the space the temporal passes blend and clip history in
@@ -115,7 +114,7 @@ fn bayer4(p: vec2f) -> f32 {
 }
 // Dithered LOD cross-fade (render/carlod.js): share > 0 keeps incoming pixels, share < 0 keeps complementary outgoing pixels,
 // 0 = no fade. Uses static bayer4 so FSR 3.1 resolves crisp transitions without animated speckle.
-fn lodFadeKeep(pix: vec2f, _frame: f32, share: f32) -> bool {
+fn lodFadeKeep(pix: vec2f, share: f32) -> bool {
   if (share == 0.0) { return true; }
   let n = bayer4(pix);
   return select(n >= -share, (n < share), (share > 0.0));
@@ -171,6 +170,11 @@ fn cotangentFrame(N: vec3f, p: vec3f, uv: vec2f) -> mat3x3f {
   let invmax = inverseSqrt(max(max(dot(T, T), dot(B, B)), 1e-20));
   return mat3x3f(T * invmax, B * invmax, N);
 }
+// Screen-space motion (uv units) between two clip positions.
+fn velocityFrom(cur: vec4f, prev: vec4f) -> vec2f {
+  let v = (cur.xy / max(cur.w, 1e-4) - prev.xy / max(prev.w, 1e-4)) * vec2f(0.5, -0.5);
+  return clamp(finite4(vec4f(v, 0.0, 0.0), vec4f(0.0)).xy, vec2f(-2.0), vec2f(2.0));
+}
 fn prevVelSame(vp: vec2f, v: vec2f, size: vec2f) -> bool {
   let dv = length((vp - v) * size);
   return dv < 2.0 || dv < 0.5 * max(length(v * size), length(vp * size));
@@ -194,10 +198,6 @@ fn surfaceDefault() -> Surface {
   s.albedo = vec3f(0.5); s.N = vec3f(0.0, 1.0, 0.0); s.roughness = 0.8; s.metallic = 0.0; s.ao = 1.0;
   s.model = 0.0; s.param = 0.0; s.emissive = 0.0;
   return s;
-}
-fn velocityFrom(cur: vec4f, prev: vec4f) -> vec2f {
-  let v = (cur.xy / max(cur.w, 1e-4) - prev.xy / max(prev.w, 1e-4)) * vec2f(0.5, -0.5);
-  return clamp(finite4(vec4f(v, 0.0, 0.0), vec4f(0.0)).xy, vec2f(-2.0), vec2f(2.0));
 }
 // The rasterizer already gives us the current pixel centre. Remove its
 // projection jitter and carry only the previous clip x, y and w from the
@@ -288,9 +288,9 @@ function frameBindGroup(viewBuffer, textures) {
       { binding: 0, resource: { buffer: viewBuffer } },
       { binding: 1, resource: sampler('aniso') },
       { binding: 2, resource: sampler('linear') },
-      { binding: 3, resource: textures.noise.createView() },
-      { binding: 4, resource: textures.matAlbedo.createView({ dimension: '2d-array' }) },
-      { binding: 5, resource: textures.matNormal.createView({ dimension: '2d-array' }) },
+      { binding: 3, resource: textures.noiseView },
+      { binding: 4, resource: textures.albedoArrayView },
+      { binding: 5, resource: textures.normalArrayView },
       { binding: 6, resource: textures.tracksView },
       { binding: 7, resource: textures.waterView },
       { binding: 8, resource: textures.rainOccView },
@@ -481,7 +481,8 @@ fn turfTone(m60: vec4f, m9: vec4f, cav: f32, mown: f32) -> vec3f {
   return mix(grass, vec3f(1.87, 1.36, 0.92), hay) * tuft;
 }
 // Meadow grass. Terrain and verges call this with the same inputs so they meet without a seam.
-// beyond = metres outside the barrier line (negative inside the circuit corridor).
+// beyond = metres outside the barrier line (negative inside the circuit corridor). Layer 3 is MAT.GRASS (textures.js
+// imports this module, so the index is written out).
 fn meadow(xz: vec2f, gx: vec2f, gy: vec2f, dist: f32, cav: f32, alpine: f32, beyond: f32, m: Macro) -> Lay {
   var grass = lay(3, xz / 2.3, gx / 2.3, gy / 2.3);
   let grassFar = textureSampleGrad(matAlbedo, sampAniso, xz / 17.0, 3, gx * (gradK() / 17.0), gy * (gradK() / 17.0));
@@ -551,7 +552,7 @@ fn dtScale60() -> f32 { return clamp((1.0 / 60.0) / max(view.camFwd.w, 1e-4), 0.
 fn prevDtScale() -> f32 { return clamp(view.camFwd.w / max(view.prevDt.x, 1e-4), 0.25, 4.0); }
 // Continuous texel coordinate in a (1/scale)-resolution target whose texel k samples full-res pixel k * scale.
 fn histCoord(puv: vec2f, scale: i32) -> vec2f { return (puv * view.size.xy - 0.5) / f32(scale); }
-struct Reproj { pq: vec2i, puv: vec2f, speed: f32, valid: bool }
+struct Reproj { pq: vec2i, puv: vec2f, speed: f32, valid: bool, vel: vec2f }
 fn reprojectPixel(q: vec2i, od: vec2i, scale: i32) -> Reproj {
   let full = vec2i(view.size.xy);
   let pix = min(q * scale, full - 1);
@@ -560,7 +561,7 @@ fn reprojectPixel(q: vec2i, od: vec2i, scale: i32) -> Reproj {
   let f = histCoord(puv, scale);
   let pq = vec2i(floor(f + 0.5));
   let valid = all(puv > vec2f(0.0)) && all(puv < vec2f(1.0)) && all(pq >= vec2i(0)) && all(pq < od);
-  return Reproj(pq, puv, length(vel * view.size.xy), valid);
+  return Reproj(pq, puv, length(vel * view.size.xy), valid, vel);
 }
 // The view depth the surface at full-res pixel pix (view depth z now, velocity vel) had in the previous frame,
 // matching the jittered camera ray used when gDepth was rendered.
@@ -677,10 +678,7 @@ function blueNoiseView() {
       _bnData[i * 2 + 1] = Math.min(255, Math.floor((r1[i] + 0.5) * 256 / BN_M));
     }
   }
-  const prevScope = gpu.scope;
-  gpu.scope = null;
-  try { _bnTex = dataTexture('blue-noise-64', 'rg8unorm', BN_N, BN_N, _bnData, 2); }
-  finally { gpu.scope = prevScope; }
+  _bnTex = unscoped(() => dataTexture('blue-noise-64', 'rg8unorm', BN_N, BN_N, _bnData, 2));
   _bnView = _bnTex.createView();
   _bnDev = gpu.device;
   return _bnView;

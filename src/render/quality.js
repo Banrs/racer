@@ -8,6 +8,7 @@ const BUDGET = { low: 1.15e6, medium: 2.1e6, high: 3.7e6, ultra: 8.3e6 };
 const LOD_BIAS = { low: 0.75, medium: 0.9, high: 1, ultra: 1.6 };
 // Supersampling cap: FSR 3.1.6 is an upscaler/Native-AA filter (renderScale <= 1.0); TAAU allows supersampling on Auto->Ultra.
 const SS_MAX = 1.5, SS_PIXELS = 12e6, SCALE_MIN = 0.5;
+const roundStep = s => Math.round(s * 20) / 20;
 const scaleMax = (app, w, h) => {
   if (app.renderer?.post?.aa === 'fsr') return 1;
   return app.quality === 'auto' && app.autoTier === 'ultra' ? clamp(Math.sqrt(SS_PIXELS / (w * h)), 1, SS_MAX) : 1;
@@ -25,10 +26,10 @@ function applyTier(app, tier) {
     app.renderer.boardLights = app.ui.settings.boardLights !== false;
     post.lens = tier !== 'low';                        // flare ghosts and chromatic aberration
   }
-  if (app.grass) { app.grass.density = tier === 'low' ? 0 : tier === 'medium' ? 0.6 : 1; app.grass.setQuality(tier); }
-  if (app.trees) app.trees.setQuality(tier);
-  app.rainFx?.setQuality?.(tier);
-  app.fx?.setQuality?.(tier);
+  app.grass?.setQuality(tier);
+  app.trees?.setQuality(tier);
+  app.rainFx?.setQuality(tier);
+  app.fx?.setQuality(tier);
 }
 
 function configureScale(app) {
@@ -50,7 +51,7 @@ function sceneScale(app, w, h) {
     scale = app.dynScale;
   } else scale = Math.min(1, fit);
   const floor = app.quality === 'low' ? 0.35 : Math.min(app.autoScale ? SCALE_MIN : 0.6, app.userScale);
-  return Math.round(clamp(scale * app.userScale, floor, scaleMax(app, w, h)) * 20) / 20;
+  return roundStep(clamp(scale * app.userScale, floor, scaleMax(app, w, h)));
 }
 
 // The display-sized reconstruction, motion blur, bloom and presentation
@@ -63,7 +64,6 @@ function outputRatio(dpr, cssW, cssH, auto) {
 
 const TIERS = ['low', 'medium', 'high', 'ultra'];
 const MIN_DETAIL = [SCALE_MIN, 0.6, 0.7, 0.8];
-const roundStep = s => Math.round(s * 20) / 20;
 
 // Work in seconds. Separate sustained missed frames from isolated stalls
 // and from timer noise. The queue completion already used by the frame
@@ -153,4 +153,4 @@ class AutoQuality {
   }
 }
 
-export { SCALE_MIN, applyTier, configureScale, sceneScale, scaleMax, outputRatio, AutoQuality };
+export { applyTier, configureScale, sceneScale, scaleMax, outputRatio, AutoQuality };

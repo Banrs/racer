@@ -326,25 +326,21 @@ test('Atmosphere seeds irrCube before onSky on boot and time-slices 1 probe face
   assert.equal(atmo._probeFace, 0);
 });
 
-test('GI and SSR lazy-allocate targets only when enabled and expose 1x1 dummy views when disabled', async (t) => {
+test('GI allocates only its mode\'s targets and SSR lazy-allocates, exposing a 1x1 dummy view when disabled', async (t) => {
   const { createdTextures } = installMockGpu(t);
   const gi = new GI();
   const ssr = new SSR();
   await Promise.all([gi.init(), ssr.init()]);
   assert.equal(createdTextures.length, 2, 'only two 1x1 dummy textures allocated at init');
 
-  // Disable before first resize (simulating Low preset boot): zero full-res targets allocated.
-  gi.setEnabled(false);
+  // SSR disabled before the first resize (simulating Low preset boot): no full-res SSR targets.
   ssr.setQuality(false, 2);
   const dummy = {};
   gi.resize(1920, 1080, dummy, dummy, dummy, dummy, [dummy, dummy], [dummy, dummy]);
   ssr.resize(1920, 1080, dummy, dummy, dummy, dummy, dummy, [dummy, dummy], [dummy, dummy]);
-  assert.equal(createdTextures.length, 2);
-  assert.equal(gi.view, gi._dummyView);
   assert.equal(ssr.view, ssr._dummyView);
 
-  // Enable both: probe-mode GI allocates only 2 targets (final + spec); SSR allocates 4.
-  assert.equal(gi.setEnabled(true), true);
+  // Probe-mode GI allocates only 2 targets (final + spec); enabling SSR allocates 4.
   assert.equal(ssr.setQuality(true, 2), true);
   assert.equal(gi.textures.length, 2);
   assert.equal(ssr.textures.length, 4);
@@ -364,12 +360,10 @@ test('GI and SSR lazy-allocate targets only when enabled and expose 1x1 dummy vi
   assert.ok(prevUltra.every((tex) => tex.destroyed), 'switching back to probe mode destroys Ultra SVGF targets');
   assert.equal(gi.textures.length, 2);
 
-  // Disable again: all allocated targets are destroyed and 1x1 dummy views are restored.
-  const prevAllocated = [...gi.textures, ...ssr.textures];
-  assert.equal(gi.setEnabled(false), true);
+  // Disable SSR again: its targets are destroyed and the 1x1 dummy view is restored.
+  const prevAllocated = [...ssr.textures];
   assert.equal(ssr.setQuality(false, 2), true);
   assert.ok(prevAllocated.every((tex) => tex.destroyed), 'all disabled targets must be destroyed');
-  assert.equal(gi.view, gi._dummyView);
   assert.equal(ssr.view, ssr._dummyView);
 });
 
@@ -574,7 +568,7 @@ test('rain keeps the preset budget and draws exactly once across fixed and Auto 
     _cars: () => null, post: { glass: { glassMetaView: {} } }, main: { ubo: {}, world: [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 3200, 1, -2500, 1] },
     textures: { rainOccView: {} }, lights: { ubo: {}, staticBuf: {}, cellBuf: {}, projectors: { depthView: {} } },
     atmo: { cubeView: {} }, shadows: { ubo: {}, arrayView: {}, setResolution(res) { this.res = res; } },
-    clouds: { ubo: {}, shadowView: {}, setMode() {} }, vol: { setQuality() {} }, gi: { setEnabled() {}, setTraced() {} },
+    clouds: { ubo: {}, shadowView: {}, setMode() {} }, vol: { setQuality() {} }, gi: { setTraced() {} },
     ssao: {}, ddgi: { setTier() {} }, mirrors: { setQuality() {} }, ssr: new SSR(), depthView: {},
     outW: 1920, outH: 1080, fovY: 55 * Math.PI / 180, dt: 1 / 60, exposure: 1,
   });

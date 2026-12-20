@@ -250,7 +250,7 @@ function adaptScale(dt) {
     app._profTimer = (app._profTimer || 0) + Math.min(dt, 0.05);
     if (app._profTimer >= 0.39) { app._profTimer = 0; app._profBurst = 3; }
     r.profile = app._profBurst > 0;
-    if (r.profile) { r.profileLight = true; app._profBurst--; }
+    if (r.profile) app._profBurst--;
     const res = r.profiler?.results;
     if (res && res !== app.lastProf) { app.lastProf = res; sample = res.span / 1000; }
   }
@@ -915,11 +915,9 @@ async function boot() {
     };
     // Projector shadows are ready here. Resolve impacts before shading
     // the road so the ripple and its secondary droplets share a frame.
-    app.renderer.onBeforeSurface = (enc, r) => {
+    app.renderer.onBeforeVolume = (enc, r) => {
       app.cars.cabinOf(app.cars.cabinCar ?? -1, app.rainFx.cabin);
       app.fx.compute(enc, r, app.rainFx);
-    };
-    app.renderer.onBeforeVolume = (enc, r) => {
       app.fx.volume(enc, r);
       r.post.glass.setPlume(app.fx._volOn ? app.fx.sprayView : null, r.vol);
     };

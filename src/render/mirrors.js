@@ -33,7 +33,7 @@
 // streaks (volumetric spray/smoke/dust puffs ARE drawn). Trees and terrain take one culling for all views.
 import { gpu, texture, uniformBuffer, storageBuffer, shader, renderPipeline, computePassPipeline, sampler, bindGroup, entryBindGroup, vertexBuffer, indexBuffer, dispatch2D, clearTextures } from '../gpu/device.js';
 import { v3, m4, sphereInFrustum, clamp } from '../core/math.js';
-import { V, WGSL_VIEW, WGSL_COMMON, GBUFFER_FORMATS, DEPTH_FORMAT, HDR_FORMAT, frameBindGroup, transparentTargets, halton } from './common.js';
+import { V, WGSL_VIEW, WGSL_COMMON, GBUFFER_FORMATS, DEPTH_FORMAT, HDR_FORMAT, transparentTargets, halton } from './common.js';
 import { ZONE } from '../world/carslot.js';
 
 // cars.runs index of the first mirror view (0 is the main view, 1 to 4 the shadow cascades)
@@ -171,10 +171,6 @@ fn xf(r0: vec4f, r1: vec4f, r2: vec4f, p: vec3f) -> vec3f { return vec3f(dot(r0.
   o.prev = view.prevViewProjNJ * vec4f(pp, 1.0);
   o.face = u32(v.pos.w + 0.5);
   return o;
-}
-fn velocityFrom(cur: vec4f, prev: vec4f) -> vec2f {
-  let v = (cur.xy / max(cur.w, 1e-4) - prev.xy / max(prev.w, 1e-4)) * vec2f(0.5, -0.5);
-  return clamp(finite4(vec4f(v, 0.0, 0.0), vec4f(0.0)).xy, vec2f(-2.0), vec2f(2.0));
 }
 // where a point (w = 1) or a direction (w = 0) falls in a view's picture: uv, and the clip w (> 0 in front)
 fn pictureUV(m: mat4x4f, q: vec4f) -> vec3f {
@@ -426,9 +422,7 @@ class Mirrors {
     this.dirty = true;
   }
 
-  async init(textures) {
-    this.textures = textures;
-    for (const v of [...this.views, this.union]) v.group = frameBindGroup(v.ubo, textures);
+  async init() {
     this.ubo = uniformBuffer('mirrors', this.data.byteLength);
     this.meterU = uniformBuffer('mirror-meter-u', 48); this.meterData = new Float32Array(12);
     this.meterBuf = storageBuffer('mirror-meter', 16);

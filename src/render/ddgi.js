@@ -633,7 +633,11 @@ class DDGI {
     for (let c = 0; c < this.cascades; c++) this.replace[c] = this.rowCounts[c] > 0 ? Math.ceil(N / this.rowCounts[c]) : 0;
   }
   // Per frame, after the shadow cascades: centre the cascades on the camera and trace this frame's bands of probes.
-  update(enc, camPos) {
+  // A sun that moved more than about a degree since last frame replaces every probe.
+  update(enc, camPos, sunDir) {
+    const S0 = this._sun ||= [...sunDir];
+    if (S0[0] * sunDir[0] + S0[1] * sunDir[1] + S0[2] * sunDir[2] < 0.99985) this.replaceAll();
+    S0[0] = sunDir[0]; S0[1] = sunDir[1]; S0[2] = sunDir[2];
     if (!this.ready || !this.group) return;
     const u = this.data, C = this.cascades;
     let repMask = 0;

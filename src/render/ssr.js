@@ -21,7 +21,7 @@
 // target (carryLit), so the rays still find what the screen showed. Without them every ray that met a tree, a person
 // or the grass (none of which the world trace knows) went on to the sky, and the forest vanished from a wet road for
 // a frame at each step, along with the trees' change of detail that the new size brings.
-import { gpu, buffer, texture, uniformBuffer, storageBuffer, sampler, bindGroup, entryBindGroup, computePassPipeline, fullscreenPipeline, dispatch2D, clearTextures } from '../gpu/device.js';
+import { gpu, unscoped, buffer, texture, uniformBuffer, storageBuffer, sampler, bindGroup, entryBindGroup, computePassPipeline, fullscreenPipeline, dispatch2D, clearTextures } from '../gpu/device.js';
 import { WGSL_VIEW, WGSL_COMMON, WGSL_BRDF, WGSL_VIEW_RAY, WGSL_TEMPORAL, WGSL_BLUE_NOISE, blueNoiseView, MODEL, HDR_FORMAT } from './common.js';
 import { WGSL_SHADOW_U, WGSL_SHADOW_TAP } from './shadows.js';
 import { WGSL_ATMO, WGSL_DOME_UV, WGSL_SKY_RAD } from './atmosphere.js';
@@ -1110,17 +1110,6 @@ ${WGSL_SSR_U}
 @group(0) @binding(9) var gMaterial: texture_2d<f32>;     // shading model (r), clear coat (g)
 ${WGSL_VIEW_RAY}
 ${WGSL_TEMPORAL}
-struct ReprojV { pq: vec2i, puv: vec2f, speed: f32, valid: bool, vel: vec2f }
-fn reprojectPixelV(q: vec2i, od: vec2i, scale: i32) -> ReprojV {
-  let full = vec2i(view.size.xy);
-  let pix = min(q * scale, full - 1);
-  let vel = textureLoad(velTex, pix, 0).xy;
-  let puv = (vec2f(pix) + 0.5) * view.size.zw - vel;
-  let f = histCoord(puv, scale);
-  let pq = vec2i(floor(f + 0.5));
-  let valid = all(puv > vec2f(0.0)) && all(puv < vec2f(1.0)) && all(pq >= vec2i(0)) && all(pq < od);
-  return ReprojV(pq, puv, length(vel * view.size.xy), valid, vel);
-}
 // SSR textures store pre-exposed radiance (nits * view.preExp.x), so multiplying by 8.0 puts values in exposure units [0, 1).
 fn expScale() -> f32 { return 8.0; }
 // Normalized tone compression in exposure units [0, 1) — invariant from midnight to noon and safe from itmc blow-up.
@@ -1299,7 +1288,7 @@ fn sampleHist(puv: vec2f, od: vec2i, sc: i32) -> HistSSR {
     curc = mix(curc, wide, wideK);
   }
   var outc = curc;
-  let rp = reprojectPixelV(q, od, sc);
+  let rp = reprojectPixel(q, od, sc);
   // Where the reflection was a frame ago is not where the surface was. A wet road at speed streams down the screen
   // at hundreds of pixels a frame while what it mirrors, the sky, the tree line, the wall, the car the camera
   // follows, hardly moves on it: the history fetched at the tarmac's old place was some other part of the picture,
@@ -1533,7 +1522,7 @@ fn wideAvgTile(lx: i32, ly: i32, z0: f32, n0: vec3f, r0: f32, cap: f32) -> Wide 
     curc = mix(curc, wide, wideK);
   }
   var outc = curc;
-  let rp = reprojectPixelV(q, od, sc);
+  let rp = reprojectPixel(q, od, sc);
   let uv0 = (vec2f(p0) + 0.5) * view.size.zw;
   let dir0 = viewRay(uv0);
   let pcI = view.prevViewProjNJ * vec4f(view.camPos.xyz + dir0 * 4.0e4, 1.0);
@@ -1915,12 +1904,9 @@ class SSR {
   }
   _ddgiDummy() {
     if (!this._ddDummy) {
-      const prevScope = gpu.scope;
-      gpu.scope = null;
-      try {
-        const arr = texture('ssr-ddgi-dummy', 'rgba16float', 1, 1, { layers: 1, usage: GPUTextureUsage.TEXTURE_BINDING }).createView({ dimension: '2d-array' });
-        this._ddDummy = [uniformBuffer('ssr-ddgi-u', 128), arr, storageBuffer('ssr-ddgi-meta', 32)];
-      } finally { gpu.scope = prevScope; }
+      this._ddDummy = unscoped(() => [uniformBuffer('ssr-ddgi-u', 128),
+        texture('ssr-ddgi-dummy', 'rgba16float', 1, 1, { layers: 1, usage: GPUTextureUsage.TEXTURE_BINDING }).createView({ dimension: '2d-array' }),
+        storageBuffer('ssr-ddgi-meta', 32)]);
     }
     return this._ddDummy;
   }

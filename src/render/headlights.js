@@ -2,7 +2,7 @@
 // and a local first bounce. The depth pass uses the scene meshes, independent of the player's view.
 import { texture, storageBuffer, computePassPipeline, entryBindGroup } from '../gpu/device.js';
 import { m4, v3 } from '../core/math.js';
-import { SHADOW_FORMAT, WGSL_COMMON, WGSL_VIEW, frameBindGroup } from './common.js';
+import { SHADOW_FORMAT, WGSL_COMMON, WGSL_VIEW } from './common.js';
 import { WGSL_LIGHT_TYPES } from './lights.js';
 
 const NEAR = 0.24;
@@ -274,9 +274,8 @@ var<workgroup> tile: array<Patch, 64>;
 }`;
 
 class Headlights {
-  constructor(View, textures) {
+  constructor(View) {
     this.views = [new View('lamp-l'), new View('lamp-r')];
-    this.setTextures(textures);
     this.depth = texture('headlamp-depth', SHADOW_FORMAT, WIDTH, HEIGHT, { layers: 2 });
     this.depthView = this.depth.createView({ dimension: '2d-array' });
     this.targets = this.views.map((_, i) => this.depth.createView({ dimension: '2d', baseArrayLayer: i, arrayLayerCount: 1 }));
@@ -284,9 +283,6 @@ class Headlights {
     this.field = storageBuffer('headlamp-bounce', GRID[0] * GRID[1] * GRID[2] * 32);
   }
 
-  setTextures(textures) {
-    for (const v of this.views) v.group = frameBindGroup(v.ubo, textures);
-  }
 
   async init() {
     [this.fit, this.scatter] = await Promise.all(['fit', 'scatter'].map((entry) =>

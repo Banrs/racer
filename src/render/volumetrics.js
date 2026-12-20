@@ -522,7 +522,7 @@ class Volumetrics {
 
   setQuality(q) {
     const old = this._gridSize;
-    this.quality = q === 'auto' ? 'high' : q;
+    this.quality = q;
     if (this._gridSize !== old) this._alloc();
   }
 

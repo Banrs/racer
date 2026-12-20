@@ -20,36 +20,32 @@ function installDevHooks(app, { canvas, frame, flowTick, feedAudio, handlers, sw
   };
   async function profileFrames(n, warmup, onSample) {
     const r = app.renderer, wasPaused = app.paused;
-    app.paused = true; r.profile = true; r.profileLight = false;
+    app.paused = true; r.profile = true;
     try {
       for (let i = 0; i < n; i++) {
         frame(1 / 60);
         await gpu.device.queue.onSubmittedWorkDone();
         await nextTick();
         const p = r.profiler && r.profiler.results;
-        if (p && i > warmup) onSample(p, r.profiler.stats);
+        if (p && i > warmup) onSample(p);
       }
       return r;
     } finally {
       r.profile = false; app.paused = wasPaused;
     }
   }
-  // GPU timing from timestamp queries: renders n frames and returns the median frame time with a per-pass breakdown
-  // and draw-call / triangle counts. Uses the current camera (set freeCam / sizeOverride first).
+  // GPU timing from timestamp queries: renders n frames and returns the median frame time with a per-pass breakdown.
+  // Uses the current camera (set freeCam / sizeOverride first).
   app.gpuTime = async (n = 60) => {
     const totals = [], acc = {};
-    let stats = null;
-    const r = await profileFrames(n, 4, (p, st) => {
+    const r = await profileFrames(n, 4, (p) => {
       totals.push(p.span);
       for (const [l, ms] of p.passes) acc[l] = (acc[l] || 0) + ms;
-      stats = st;
     });
     totals.sort((a, b) => a - b);
     const k = totals.length || 1, passes = {};
     for (const l in acc) passes[l] = +(acc[l] / k).toFixed(3);
-    let draws = 0, tris = 0;
-    for (const l in stats || {}) { draws += stats[l].draws; tris += stats[l].tris; }
-    return { median: +(totals[totals.length >> 1] || 0).toFixed(3), scale: r.renderScale, size: [r.width, r.height], passes, draws, tris, stats };
+    return { median: +(totals[totals.length >> 1] || 0).toFixed(3), scale: r.renderScale, size: [r.width, r.height], passes };
   };
   // Like gpuTime, but the best of n frames for every pass and for the whole frame: other tabs sharing the GPU stretch
   // the averages, never the minimum.

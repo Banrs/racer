@@ -5,6 +5,7 @@ import { WGSL_VIEW, WGSL_COMMON, WGSL_GBUFFER, WGSL_FRAME_BINDINGS, frameBindGro
 import { PZONE } from '../world/people/assets.js';
 import { BONE_COUNT, BONE } from '../world/people/rig.js';
 import { sphereInFrustum, clamp } from '../core/math.js';
+import { WGSL_COVER } from './coverage.js';
 
 const META_FLOATS = 16;             // 4 vec4f per driver: c0 (primary, suitPat), c1 (accent, helmPat), c2 (helmCol, build), flags
 const BONE_FLOATS = BONE_COUNT * 12; // 22 x 3x4 row-major skinning matrices per driver
@@ -13,8 +14,8 @@ const BODY_MAX_DIST = 165;
 const HELMET_MAX_DIST = 145;
 const COVER_SLOTS = 20, COVER_GROUP = 64;
 
-// Single-sample pixel-centre coverage filter for skinned bodies and rigid helmets (same conservative
-// test as render/coverage.js for car shells): only triangles whose projected bounds can touch a pixel
+// Single-sample pixel-centre coverage filter for skinned bodies and rigid helmets (coverage.js covers, with wider
+// margins than the car shells'): only triangles whose projected bounds can touch a pixel
 // centre are compacted into the per-driver indirect list.
 const coverWgsl = (body) => /* wgsl */`
 ${WGSL_VIEW}
@@ -31,28 +32,7 @@ ${body ? `@group(0) @binding(3) var<storage, read> drivers: array<vec4f>;
 @group(0) @binding(4) var<storage, read_write> dest: array<u32>;
 @group(0) @binding(5) var<storage, read_write> args: array<atomic<u32>>;
 @group(0) @binding(6) var<storage, read> cu: CoverU;`}
-fn keeps(a: vec4f, b: vec4f, c: vec4f) -> bool {
-  let near = view.camRight.w;
-  if (max(a.w, max(b.w, c.w)) < near - 0.002) { return false; }
-  if (min(a.w, min(b.w, c.w)) < near) { return true; }
-  let x = a.xy / a.w; let y = b.xy / b.w; let z = c.xy / c.w;
-  let scale = 0.5 * view.size.xy;
-  let lo = (min(x, min(y, z)) + 1.0) * scale;
-  let hi = (max(x, max(y, z)) + 1.0) * scale;
-  let first = max(ceil(lo - 0.54), vec2f(0.0));
-  let last = min(floor(hi - 0.46), view.size.xy - 1.0);
-  if (any(first > last)) { return false; }
-  let mid = (first + last + 1.0) * 0.5;
-  let halfBox = (last - first) * 0.5 + 0.03;
-  let u = (x + 1.0) * scale - mid;
-  let v = (y + 1.0) * scale - mid;
-  let w = (z + 1.0) * scale - mid;
-  let xs = vec3f(u.x, v.x, w.x);
-  let ys = vec3f(u.y, v.y, w.y);
-  let edge = xs * ys.yzx - ys * xs.yzx;
-  let pad = abs(ys - ys.yzx) * halfBox.x + abs(xs - xs.yzx) * halfBox.y;
-  return all(edge >= -pad) || all(edge <= pad);
-}
+${WGSL_COVER}
 ${body ? `
 fn srcIdx(j: u32) -> u32 { let w = source[j >> 1u]; return (w >> ((j & 1u) << 4u)) & 0xffffu; }
 struct BV { p: vec3f, d: vec3f, j: vec4u, w: vec4f }
@@ -103,7 +83,7 @@ var<workgroup> wgBase: u32;
       let pa = view.viewProj * vec4f(skin(boneBase, loadV(ia), build), 1.0);
       let pb = view.viewProj * vec4f(skin(boneBase, loadV(ib), build), 1.0);
       let pc = view.viewProj * vec4f(skin(boneBase, loadV(ic), build), 1.0);
-      keep = keeps(pa, pb, pc);
+      keep = covers(pa, pb, pc, 0.54, 0.46, 0.03);
       if (keep) { off = atomicAdd(&wgCount, 3u); }
     }
   }
@@ -130,7 +110,7 @@ var<workgroup> wgBase: u32;
   let pa = view.viewProj * vec4f(rigid(base, loadV(ia)), 1.0);
   let pb = view.viewProj * vec4f(rigid(base, loadV(ib)), 1.0);
   let pc = view.viewProj * vec4f(rigid(base, loadV(ic)), 1.0);
-  if (!keeps(pa, pb, pc)) { return; }
+  if (!covers(pa, pb, pc, 0.54, 0.46, 0.03)) { return; }
   let o = atomicAdd(&args[slot * 5u], 3u) + slot * cu.maxIdx;
   dest[o] = ia; dest[o + 1u] = ib; dest[o + 2u] = ic;
 }`}`;

@@ -686,7 +686,7 @@ ${model.id === 'ferrari_sf26' ? `  // The imported wheel's baked status bars are
   // a car changing LOD: the two meshes share the pixels by complementary dither for a moment
   // (carlod.js LodFades, common.js lodFadeKeep)
   // Mirrors select their own mesh independently of the main camera.
-  if (view.pad.z < 0.5 && !lodFadeKeep(in.pos.xy, view.camUp.w, in.state.w)) { discard; }
+  if (view.pad.z < 0.5 && !lodFadeKeep(in.pos.xy, in.state.w)) { discard; }
 ${model.interiorCut ? `  if (interior && zone == ${ZONE.GLASS}) { discard; }      // seen from the driver's seat: no canopy in the way
 ` : ''}  s.N = normalize(in.normal);
   s.ao = in.uvAO.z;

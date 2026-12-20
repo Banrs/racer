@@ -7,7 +7,7 @@ import { Shadows, CASCADES } from './shadows.js';
 import { createLighting } from './lighting.js';
 import { MAX_CAR_OCC, occluderData, indexOccluders, indexLampShadows } from './carProfile.js';
 import { Post } from './post.js';
-import { jitterPhaseCount, jitterOffset } from './fsr3.js';
+import { jitterPhaseCount } from './fsr3.js';
 import { FarField } from './farfield.js';
 import { Lights } from './lights.js';
 import { Headlights } from './headlights.js';
@@ -73,7 +73,6 @@ class View {
 // Developer GPU profiler: wraps a command encoder so every pass records begin/end timestamps.
 // results: { span, passes: [[label, ms], ...] } of the last resolved frame.
 const PROF_MAX = 512;
-const member = (t, k) => { const v = t[k]; return typeof v === 'function' ? v.bind(t) : v; };
 class GpuProfiler {
   constructor() {
     const d = gpu.device;
@@ -82,40 +81,27 @@ class GpuProfiler {
     this.read = d.createBuffer({ size: PROF_MAX * 16, usage: GPUBufferUsage.COPY_DST | GPUBufferUsage.MAP_READ });
     this.busy = false; this.results = null;
   }
-  // cont: the same frame's next command encoder (renderer._splitEncoder), its passes numbered on from the last one's
+  // Times enc's passes; false while the last results are still being read. cont: the same frame's next command
+  // encoder (renderer._splitEncoder), its passes numbered on from the last one's. (Own methods on the encoder
+  // instance shadow the prototype's.)
   wrap(enc, cont = false) {
-    if (this.busy) return enc;
+    if (this.busy) return false;
     const labels = cont && this.labels ? this.labels : (this.labels = []), qs = this.qs;
     const tw = (desc) => {
       if (labels.length >= PROF_MAX) return desc;
       const i = labels.length; labels.push((this.prefix || '') + (desc.label || '?'));
       return { ...desc, timestampWrites: { querySet: qs, beginningOfPassWriteIndex: i * 2, endOfPassWriteIndex: i * 2 + 1 } };
     };
-    const self = this;
-    const stats = cont && this.stats ? this.stats : (this.stats = {});
-    const countPass = (p, label) => {
-      const s = stats[label] || (stats[label] = { draws: 0, tris: 0 });
-      return new Proxy(p, {
-        get(t, k) {
-          if (k === 'draw') return (vc, ic = 1, ...r) => { s.draws++; s.tris += Math.floor(vc / 3) * ic; t.draw(vc, ic, ...r); };
-          if (k === 'drawIndexed') return (xc, ic = 1, ...r) => { s.draws++; s.tris += Math.floor(xc / 3) * ic; t.drawIndexed(xc, ic, ...r); };
-          return member(t, k);
-        },
-      });
+    const rp = enc.beginRenderPass.bind(enc), cp = enc.beginComputePass.bind(enc), fin = enc.finish.bind(enc);
+    enc.beginRenderPass = (desc) => rp(tw(desc));
+    enc.beginComputePass = (desc = {}) => cp(tw(desc));
+    enc.finish = (desc) => {
+      const n = labels.length * 2;
+      // (hold: a command buffer the frame goes on from; the last one resolves every pass's timestamps)
+      if (n && !this.hold) { enc.resolveQuerySet(qs, 0, n, this.resolve, 0); enc.copyBufferToBuffer(this.resolve, 0, this.read, 0, n * 8); this.pending = labels.slice(); }
+      return fin(desc);
     };
-    return new Proxy(enc, {
-      get(t, k) {
-        if (k === 'beginRenderPass') return (desc) => (self.light ? t.beginRenderPass(tw(desc)) : countPass(t.beginRenderPass(tw(desc)), desc.label || '?'));
-        if (k === 'beginComputePass') return (desc = {}) => t.beginComputePass(tw(desc));
-        if (k === 'finish') return (desc) => {
-          const n = labels.length * 2;
-          // (hold: a command buffer the frame goes on from; the last one resolves every pass's timestamps)
-          if (n && !self.hold) { t.resolveQuerySet(qs, 0, n, self.resolve, 0); t.copyBufferToBuffer(self.resolve, 0, self.read, 0, n * 8); self.pending = labels.slice(); }
-          return t.finish(desc);
-        };
-        return member(t, k);
-      },
-    });
+    return true;
   }
   collect() {
     if (this.busy || !this.pending) return;
@@ -159,8 +145,6 @@ class Renderer {
     this.shutter = 0.5;
     this.shutterTravel = [0, 0, 0];
     this._proj = m4.create();
-    this._ddgiSun = [0, 0, 0];
-    this._hasDdgiSun = false;
     this.dt = 1 / 60;
   }
 
@@ -184,23 +168,19 @@ class Renderer {
     textures.tracksView = this.tracks.view; textures.waterView = this.tracks.waterView;
     // Rain occlusion: the venue's top surfaces seen from straight above (a depth map over the near terrain, 1.5 m
     // texels), so the rain wets only what it can reach (common.js WGSL_WET). Lazily allocated on the first wet frame.
+    // (the 1 x 1 stand-in is never read: every reader returns early while view.rain.w, rainReady, is 0)
     const RT = GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.TEXTURE_BINDING;
     this.rainDummyView = texture('rain-occlusion-none', 'depth32float', 1, 1, { usage: RT }).createView();
-    // Clear dummy rain-occlusion depth to 1.0 (unoccluded -> -500 m) instead of uninitialized 0.0 (+1500 m roof).
-    const rEnc = gpu.device.createCommandEncoder();
-    rEnc.beginRenderPass({ label: 'rain-dummy-clear', colorAttachments: [], depthStencilAttachment: { view: this.rainDummyView, depthClearValue: 1, depthLoadOp: 'clear', depthStoreOp: 'store' } }).end();
-    gpu.device.queue.submit([rEnc.finish()]);
     this.rainTex = null;
     this.rainTexView = null;
     textures.rainOccView = this.rainDummyView;
+    // (the rain view keeps the stand-in bound for good: it renders the map it would otherwise sample)
     this.rainView = new View('rain');
     this.rainView.group = frameBindGroup(this.rainView.ubo, textures);
     this.rainReady = false;
-    this.main.group = frameBindGroup(this.main.ubo, textures);
     this.atmo = new Atmosphere();
     this.shadows = new Shadows(View, 2048);
-    for (const sv of this.shadows.views) sv.group = frameBindGroup(sv.ubo, textures);
-    this.lights.projectors = new Headlights(View, textures);
+    this.lights.projectors = new Headlights(View);
     this.post = new Post();
     // volumetric clouds (+ panorama for the probe) and froxel light. Every pipeline compiles at once (the browser
     // compiles them side by side); the clouds bind to the atmosphere's textures once it is ready.
@@ -210,15 +190,16 @@ class Renderer {
     this.mirrors = new Mirrors(View);
     const atmoP = this.atmo.init();
     const [, lighting] = await Promise.all([atmoP, createLighting(), this.tracks.init(), this.post.init(this.lights), this.ssao.init(), this.ssr.init(), this.gi.init(), this.ddgi.init(),
-      this.clouds.init(this.atmo, textures.noise, atmoP), this.vol.init(), this.mirrors.init(textures), this.shadows.init(), this.lights.projectors.init()]);
+      this.clouds.init(this.atmo, textures.noise, atmoP), this.vol.init(), this.mirrors.init(), this.shadows.init(), this.lights.projectors.init()]);
     this.lighting = lighting;
+    this._refreshFrameGroups();
     this.atmo.setCloudDome(this.clouds.domeView);
     this.atmo.onSky = (enc) => this.clouds.encodeDome(enc);
     this.clouds.lamps = this.lights;   // the floodlit venue lights the cloud base and the haze above it at night
     if (terrain) await this.setTerrain(terrain);
   }
 
-  // 'low' | 'medium' | 'high' | 'ultra' | 'auto' (= high): ray-marched clouds and volumetric light
+  // 'low' | 'medium' | 'high' | 'ultra': ray-marched clouds and volumetric light
   setVolumetricQuality(q) {
     this.clouds.setMode(q);
     this.vol.setQuality(q);
@@ -231,9 +212,8 @@ class Renderer {
     this.moonlit = on; this.atmo.moon = on; this.resetHistory = true; this.ddgi.replaceAll();
   }
 
-  // 'low' | 'medium' | 'high' | 'ultra' | 'auto' (= high): the light-transport features of this renderer
-  setLightQuality(q) {
-    const t = q === 'auto' || !q ? 'high' : q;
+  // 'low' | 'medium' | 'high' | 'ultra': the light-transport features of this renderer
+  setLightQuality(t) {
     let rebind = false;
     // Broad, low-contrast lobes are already integrated in the prefiltered
     // probe and local GI. Trace polished surfaces, with a small extension at
@@ -263,7 +243,6 @@ class Renderer {
     // (shadows.js), which halves the cost of the trees in it
     if (this.shadows.setResolution(res, 1)) rebind = true;
     // diffuse light at half resolution, from the probe volume (Low, Medium, High) or traced (Ultra)
-    if (this.gi.setEnabled(true)) rebind = true;
     if (this.gi.setTraced(t === 'ultra', t === 'low' || t === 'medium')) rebind = true;
     // ambient occlusion: horizon slices x steps per pixel (the denoiser accumulates them over frames)
     [this.ssao.slices, this.ssao.steps] = { low: [2, 3], medium: [2, 4], high: [3, 5], ultra: [3, 5] }[t] || [3, 5];
@@ -345,6 +324,7 @@ class Renderer {
     this.litView = T.lit.createView();
     // the forward transparents' reactive (r) and transparency & composition (g) masks for FSR (common.js transparentTargets)
     T.masks = texture('fsr-masks', 'rg8unorm', w, h); this.masksView = T.masks.createView();
+    this._litAtt = [this.litView, this.masksView]; this._hdrAtt = [this.hdrView];
     this._gColorAtt = this.gViews.map((view) => ({ view, loadOp: 'clear', storeOp: 'store', clearValue: [0, 0, 0, 0] }));
     this._gDepthAtt = { view: this.depthView, depthClearValue: 0, depthLoadOp: 'clear', depthStoreOp: 'store' };
     this._transColorAtt = [
@@ -368,11 +348,9 @@ class Renderer {
   }
 
   _refreshFrameGroups() {
-    this.main.group = frameBindGroup(this.main.ubo, this.textures);
-    this.lights.projectors.setTextures(this.textures);
-    for (const sv of this.shadows.views) sv.group = frameBindGroup(sv.ubo, this.textures);
-    for (const mv of this.mirrors.views) mv.group = frameBindGroup(mv.ubo, this.textures);
-    this.mirrors.union.group = frameBindGroup(this.mirrors.union.ubo, this.textures);
+    for (const v of [this.main, ...this.lights.projectors.views, ...this.shadows.views, ...this.mirrors.views, this.mirrors.union]) {
+      v.group = frameBindGroup(v.ubo, this.textures);
+    }
   }
 
   // The rain occlusion map: everything that casts static shadows, from straight above (lazily allocated when wet).
@@ -411,7 +389,8 @@ class Renderer {
     gpu.device.queue.submit([enc.finish()]);
     if (p) p.hold = false;
     const next = gpu.device.createCommandEncoder();
-    return p ? p.wrap(next, true) : next;
+    if (p) p.wrap(next, true);
+    return next;
   }
 
   _cars() { return this.carSource || (this.carSource = this.drawables.find((d) => d.body && d.model && d.model.dims)); }
@@ -428,8 +407,8 @@ class Renderer {
     const clouds = this.clouds;
     const other = clouds.traced && clouds.outViews ? { ...clouds, outView: clouds.outViews[1], outDView: clouds.outDViews[1] } : clouds;
     const groups = [this.lighting.bind(base), this.lighting.bind({ ...base, ao: this.ssao.views[1], clouds: other })];
-    this.lightGroups = groups.map((g) => g.lit);
-    this.atmoGroups = groups.map((g) => g.atmo);
+    this.lightGroups = groups.map((g) => [g.lit]);
+    this.atmoGroups = groups.map((g) => [g.atmo]);
     this.vol.bind({ viewUbo: this.main.ubo, shadows: this.shadows, farfield: this.farfield, lights: this.lights, clouds: this.clouds, atmosphere: this.atmo });
     this.ssr.bindWorld({
       rt: this.rt, cars: this._cars(), terrain: this.terrain, farfield: this.farfield, shadows: this.shadows, atmosphere: this.atmo,
@@ -525,24 +504,18 @@ class Renderer {
     }
     this._previousSunSin = this.sunSin;
     m4.perspective(this._proj, this.fovY, this.width / this.height, this.near);
-    let jx = 0, jy = 0;
     // a new anti-aliasing mode starts from no history. Post's targets are reallocated for it here, before anything
     // records commands or fsr.update reads its sizes; the velocity history that ssr and gi bind is kept (Post.resize
     // keeps it while the display size is the same).
-    if (this.post.aa !== this._aa) { this._aa = this.post.aa; this.resetHistory = true; }
     if (this.targets && this.post._aaAlloc !== this.post.aa) { this.post.resize(...this.post._resizeArgs); this.resetHistory = true; }
-    if (this.post.aa === 'fsr') {
-      // FSR's jitter (fsr3.js): Halton(2, 3) over 8 x (display / render)^2 phases, a count fixed per render size (a
-      // resize resets the history), in render pixels; the image shifts by +jitter (NDC y is up)
-      this.fsrPhases = jitterPhaseCount(this.width, this.outW);
-      const [ox, oy] = jitterOffset(this.frame, this.fsrPhases);
-      jx = 2 * ox / this.width; jy = -2 * oy / this.height;
-    } else {
-      // more jitter phases as the render scale drops, so every display pixel is visited by samples (TAAU)
-      const s = Math.min(this.width / this.outW, 1), phases = Math.min(64, Math.max(16, Math.ceil(8 / (s * s))));
-      const i = (this.frame % phases) + 1;
-      jx = (halton(i, 2) - 0.5) * 2 / this.width; jy = (halton(i, 3) - 0.5) * 2 / this.height;
-    }
+    // Halton(2, 3) jitter in render pixels, the image shifting by +jitter. FSR (fsr3.js): 8 x (display / render)^2
+    // phases, a count fixed per render size (a resize resets the history), with its y offset downward (NDC y is up).
+    // TAA: more phases as the render scale drops, so every display pixel is visited by samples (TAAU).
+    const fsr = this.post.aa === 'fsr', s = Math.min(this.width / this.outW, 1);
+    const phases = fsr ? (this.fsrPhases = jitterPhaseCount(this.width, this.outW))
+      : Math.min(64, Math.max(16, Math.ceil(8 / (s * s))));
+    const i = this.frame % phases + 1;
+    const jx = (halton(i, 2) - 0.5) * 2 / this.width, jy = (halton(i, 3) - 0.5) * (fsr ? -2 : 2) / this.height;
     // camera cut (teleport, camera change, new subject): no reprojection across it, no blur streaks from it
     const W = view.world, mv = Math.hypot(camWorld[12] - W[12], camWorld[13] - W[13], camWorld[14] - W[14]);
     const turn = camWorld[8] * W[8] + camWorld[9] * W[9] + camWorld[10] * W[10];
@@ -564,14 +537,8 @@ class Renderer {
     vd[V.prevDt + 1] = this.flag || 0;      // the marshal posts' light panels (static.js SM.MATRIX): 0 green, 1 yellow
 
     let enc = d.createCommandEncoder();
-    this._prof = null;
-    if (this.profile && gpu.features.has('timestamp-query')) {
-      const p = this.profiler || (this.profiler = new GpuProfiler());
-      p.light = !!this.profileLight;
-      const raw = enc;
-      enc = p.wrap(enc);
-      if (enc !== raw) this._prof = p;
-    }
+    const timed = this.profile && gpu.features.has('timestamp-query') && (this.profiler ||= new GpuProfiler()).wrap(enc);
+    this._prof = timed ? this.profiler : null;
     // The panorama and environment probes are independent of screen size.
     const refreshSky = cut || (this.resetHistory && !this._scaleChanged);
     this._scaleChanged = false;
@@ -708,11 +675,10 @@ class Renderer {
     }
     this._sunWasUp = sunUp;
     this.lights.projectors.render(enc, this.lights, this.drawables);
-    this.onBeforeSurface?.(enc, this);
     // Fog and spray depend on the current emitters and lamp depths, not
     // camera depth. Give their compute passes the whole G-buffer interval
     // to finish before reflections read the new medium.
-    if (this.onBeforeVolume) this.onBeforeVolume(enc, this);
+    this.onBeforeVolume?.(enc, this);
     this.vol.run(enc, view);
     {
       const pass = enc.beginRenderPass({
@@ -740,20 +706,17 @@ class Renderer {
     // Invalidate old probe data before either reflection or diffuse
     // lookup. Smaller jumps refresh each row as its turn comes around.
     if (this.ddgiReset) { this.ddgi.reset(enc); this.ddgiReset = false; }
-    const S0 = this._ddgiSun;
-    if (this._hasDdgiSun && S0[0] * this.sunDir[0] + S0[1] * this.sunDir[1] + S0[2] * this.sunDir[2] < 0.99985) this.ddgi.replaceAll();
-    S0[0] = this.sunDir[0]; S0[1] = this.sunDir[1]; S0[2] = this.sunDir[2]; this._hasDdgiSun = true;
     const latest = 1 - this.post.flip;
     this.clouds.run(enc);
     this.ssr.run(enc, latest, this.resetHistory, cut, view.pos, this.wetness);
     const traced = this.rtgi && this.gi.raw && this.ssr.runGI(enc, latest, this.gi.raw);
     // Low, Medium and High: this frame's band of probes, then the probe light at every pixel (gi.run)
-    this.ddgi.update(enc, view.pos);
+    this.ddgi.update(enc, view.pos, this.sunDir);
     this.gi.run(enc, this.resetHistory, traced, latest);
     // (the lighting pass also starts FSR's masks: the composition share of moving reflections, lighting.js)
-    drawFullscreen(enc, this.lighting.pipeline, [this.litView, this.masksView], [this.lightGroups[this.ssao.current]], 'lighting', [0, 0, 0, 1]);
+    drawFullscreen(enc, this.lighting.pipeline, this._litAtt, this.lightGroups[this.ssao.current], 'lighting', [0, 0, 0, 1]);
     // sky, lake, aerial perspective, cloud and froxel light over the lit surfaces
-    drawFullscreen(enc, this.lighting.atmoPipeline, [this.hdrView], [this.atmoGroups[this.clouds.parity]], 'atmosphere', [0, 0, 0, 1]);
+    drawFullscreen(enc, this.lighting.atmoPipeline, this._hdrAtt, this.atmoGroups[this.clouds.parity], 'atmosphere', [0, 0, 0, 1]);
     if (this.onBeforeTransparent) this.onBeforeTransparent(enc, this, view);
     const transparent = this.onTransparent && (this.onTransparent.hasWork?.() ?? true);
     if (transparent || this.mirrors.count) {

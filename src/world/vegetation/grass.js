@@ -345,8 +345,9 @@ class Grass {
     this.roots[c2] = { words, pos: new Float32Array(words.buffer) };
   }
 
-  // quality tier: blades per tuft
+  // quality tier: density and blades per tuft
   setQuality(q) {
+    this.density = q === 'low' ? 0 : q === 'medium' ? 0.6 : 1;
     this.blades = BLADES[q] || BLADES.high;
     [this.near, this.far] = q === 'ultra' ? [38, 160] : [26, 120];
   }

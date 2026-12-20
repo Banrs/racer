@@ -47,7 +47,7 @@
 // energy of a floodlight head or the sun's disc smaller than a pixel down with every jitter step that misses it, and
 // that energy is what the bloom and the lens ghosts spread.
 import { gpu, texture, sampler, shader, computePipeline, fullscreenPipeline, entryBindGroup, drawFullscreen, uniformBuffer, FULLSCREEN_VS } from '../gpu/device.js';
-import { WGSL_VIEW, WGSL_COMMON, WGSL_VIEW_RAY, WGSL_EXPO_STATE, WGSL_SHOWN_EXPO, halton } from './common.js';
+import { WGSL_VIEW, WGSL_COMMON, WGSL_VIEW_RAY, WGSL_EXPO_STATE, WGSL_SHOWN_EXPO } from './common.js';
 
 // The upsampling taps of the accumulate pass (ComputeUpsampledColorAndWeight), unrolled in AMD's order (row, column of
 // the flipped 3x3), each weighed as it is read. full: AMD's arithmetic, with the first sample's tone map, the factor for
@@ -992,11 +992,6 @@ const MV_FORMAT = 'rg16float';
 
 // ffxFsr3UpscalerGetJitterPhaseCount: 8 x (display / render)^2
 function jitterPhaseCount(renderWidth, displayWidth) { return Math.max(1, Math.floor(8 * (displayWidth / renderWidth) ** 2)); }
-// ffxFsr3UpscalerGetJitterOffset: Halton(2, 3) at (index % phaseCount) + 1, minus 0.5 (render pixels)
-function jitterOffset(index, phaseCount) {
-  const i = (index % phaseCount) + 1;
-  return [halton(i, 2) - 0.5, halton(i, 3) - 0.5];
-}
 
 // At 1:1 both kernel biases above are exactly 1. The same 3x3 footprint
 // applies to every pixel, independent of its history. Use the actual view
@@ -1159,4 +1154,4 @@ class Fsr3 {
   }
 }
 
-export { Fsr3, jitterPhaseCount, jitterOffset };
+export { Fsr3, jitterPhaseCount };

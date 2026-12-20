@@ -32,6 +32,22 @@ const SURFACE = [
   { name: 'runoff', mu: 0.97, slip: 1.00, rr: 0.012, sink: 0, sinkV: 1, rumble: 0.04 },
 ];
 
+// Mixed ground is explicitly encoded at the few worn margins of a
+// gravel bed. Precompute pressure-weighted responses for the fixed-step
+// solver and its assists. Only gravel ploughs, so its speed law stays
+// unchanged and its contribution scales with the share under the tyre.
+const margin = Array.from({ length: 257 }, (_, i) => {
+  const grass = SURFACE[2], stone = SURFACE[3], f = i / 256;
+  const mix = key => grass[key] + (stone[key] - grass[key]) * f;
+  return { ...stone, mu: mix('mu'), slip: mix('slip'), rr: mix('rr'),
+    sink: stone.sink * f, rumble: mix('rumble') };
+});
+
+function wheelSurface(w) {
+  return w.gravelFraction >= 0 && (w.surface === 2 || w.surface === 3)
+    ? margin[Math.round(256 * w.gravelFraction)] : SURFACE[w.surface || 0];
+}
+
 // Plough part of the resistance coefficient at contact speed v (m/s).
 function surfaceSink(sp, v) {
   const x = Math.exp(-Math.abs(v) / sp.sinkV);
@@ -68,7 +84,7 @@ function driveRatio(T, Fz) {
 
 // Drive force a driven wheel w can transmit now (N): its longitudinal peak on its surface, at the axle's mean load
 // per tyre (Car._autoDeploy and traction control).
-const driveLimit = (T, w, mean) => tireMu(T, w.load) * SURFACE[w.surface].mu * w.gripScale * driveRatio(T, mean) * w.load;
+const driveLimit = (T, w, mean) => tireMu(T, w.load) * wheelSurface(w).mu * w.gripScale * driveRatio(T, mean) * w.load;
 
 // Peak-slip scale at a vertical load: the carcass and the longer patch of a loaded tyre reach their peak at larger
 // slip (cornering stiffness grows less than load).
@@ -108,4 +124,4 @@ function tireForce(T, kappa, beta, Fz, muScale, slipScale, o, Fd = Fz) {
   return o;
 }
 
-export { SURFACE, surfaceSink, makeTire, tireMu, driveRatio, driveLimit, slipLoadScale, tireForce };
+export { SURFACE, wheelSurface, surfaceSink, makeTire, tireMu, driveRatio, driveLimit, slipLoadScale, tireForce };

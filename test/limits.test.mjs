@@ -9,26 +9,14 @@ import { Race } from '../src/sim/race.js';
 // circuit. Its race distance stops counting, it is put back where it left when it does not rejoin in time or
 // rejoins at another part of the circuit, and the failsafe that catches a car fallen through the ground measures
 // from the ground under the car, which out there can lie far below the road.
-await prepareCircuit(circuitById('spa'));
-const track = getTrack('spa'), n = track.n, DT = 1 / 60;
+await prepareCircuit(circuitById('nurburgring24h'));
+const track = getTrack('nurburgring24h'), n = track.n, DT = 1 / 60;
 const LMH = { class: 'lmh' };
 const IDLE = { throttle: 0, brake: 0, steer: 0 };
 
-// The opening (over 40 m long) on the straightest stretch: side, sign of d there, its middle station, and the
-// barrier line's distance from the centreline at it.
-let side = 0, mid = -1, bend = Infinity;
-for (const sd of [0, 1]) {
-  const T = track.barType[sd];
-  for (let i = 1; i < n - 1; i++) {
-    if (T[i] !== BARRIER.NONE || T[i - 1] === BARRIER.NONE) continue;
-    let j = i;
-    while (T[(j + 1) % n] === BARRIER.NONE) j++;
-    let k = 0;
-    for (let m = i; m <= j; m++) k = Math.max(k, Math.abs(track.curv[m]));
-    if (j - i > 40 && k < bend) { bend = k; side = sd; mid = (i + j) >> 1; }
-    i = j;
-  }
-}
+// The surveyed GP access on the left of the downhill straight. Its
+// opening spans nine metres, with a steep hillside beyond the verge.
+const side=0, mid=3205;
 const sg = side === 0 ? 1 : -1, line = track.wall[side][mid], sMid = mid * track.ds;
 const FAR = track.wrapS(sMid + 1500);          // another part of the circuit, 1.5 km further round
 
@@ -54,8 +42,12 @@ function run(race, seconds, input = IDLE) {
 }
 const near = (s0, s1) => Math.abs(track.deltaS(s0, s1));
 
-test('Spa has a long opening on a straight', () => {
-  assert.ok(mid >= 0 && bend < 0.002, 'an opening to drive out through');
+test('the GP service access is open between two real rails', () => {
+  assert.ok(track.barLink[side][3199] && track.barLink[side][3210]);
+  for (let i=3201; i<=3209; i++) {
+    assert.equal(track.barType[side][i],BARRIER.NONE);
+    assert.ok(Math.abs(track.curv[i]) < .002);
+  }
 });
 
 test('a car out through an opening is out of the circuit: warned, its distance held, then put back where it left', () => {
@@ -81,16 +73,16 @@ test('a car out through an opening is out of the circuit: warned, its distance h
 
 test('rejoining near where it left is fair: the car carries on, with the distance it made', () => {
   const race = solo(), pl = race.player;
-  pl.reset(sMid - 20, sg * (line + 4), 20);                       // beyond the line, running along the opening
+  pl.reset(sMid - 20, sg * (track.wall[side][mid-20] + 4), 20);                       // beyond the line, running behind the rail toward the opening
   let put = run(race, 1);
   assert.ok(pl.outside);
-  const held = pl.raceDist;
+  const held = pl.raceDist, exitS = pl._sPrev;
   pl.reset(pl.s + 15, sg * (line - 8), 20);                       // back in, 15 m further on
   put = put.concat(run(race, 0.5));
   assert.equal(put.length, 0, 'not put back');
   assert.ok(!pl.outside);
   const gain = pl.raceDist - held;
-  assert.ok(gain > 15 && gain < 40, `the distance counts again (${gain.toFixed(1)} m)`);
+  assert.ok(gain > 15 && Math.abs(gain - track.deltaS(exitS,pl.s)) < .01, `the distance counts again (${gain.toFixed(1)} m)`);
 });
 
 test('cutting across country to another part of the circuit gains nothing', () => {

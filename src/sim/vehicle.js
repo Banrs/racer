@@ -5,7 +5,7 @@
 import { clamp, saturate, smoothstep, lerp, quat, mulberry32 } from '../core/math.js';
 import { SURF } from '../world/track/track.js';
 import { G, AIR_DENSITY, RAD_TO_RPM, engineTorque, motorAxleTorque, brakePressureAt, brakePedalDemand, gearForSpeed, aeroHoldTrim, aeroClA, aeroCdA, aeroDownforce } from './params.js';
-import { SURFACE, makeTire, tireForce, tireMu, driveLimit, surfaceSink } from './tire.js';
+import { wheelSurface, makeTire, tireForce, tireMu, driveLimit, surfaceSink } from './tire.js';
 import { applyAids } from './aids.js';
 
 const RPM = 1 / RAD_TO_RPM;      // rpm -> rad/s
@@ -92,6 +92,7 @@ class Wheel {
     this.load = 0;                 // N
     this.onGround = false;
     this.surface = SURF.ASPHALT;
+    this.gravelFraction = -1;      // 0..1 only on a mixed verge
     this.slipRatio = 0;            // longitudinal slip ratio (+ = wheelspin, - = braking/lock)
     this.vl = 0;                   // ground speed of the contact patch along the rolling direction (m/s)
     this.slipAngle = 0;            // rad
@@ -203,6 +204,7 @@ class Car {
       w.contact = false; w.absF = 1; w.absI = 1; w.hint = sf.i; w.load = w.rawLoad = w.staticLoad; w.onGround = true; w.slip = 0; w.slipRatio = 0; w.slipAngle = 0;
       w.steer = 0; w.slipScale = 1; w.Fa = 0; w.Bw = 0; w.Fs = 0; w.lim = 0; w.Fres = 0; w.FresLat = 0;
       w.surface = sf.type;
+      w.gravelFraction = sf.gravelFraction ?? -1;
       w.nx = nx; w.ny = ny; w.nz = nz; w.fx = fx; w.fy = fy; w.fz = fz; w.lx = -rx; w.ly = -ry; w.lz = -rz;
       Object.assign(w.surf, sf);
       // (the wheel's turn, the heat in its brake and the energy store carry over a reset; one that is not a number does not)
@@ -268,7 +270,7 @@ class Car {
     // (The state of the tyres themselves, sim/compound.js, is no split: an axle's two wear and warm much alike.)
     for (let i = 0; i < 4; i += 2) {
       const l = this.wheels[i], r = this.wheels[i + 1];
-      if (SURFACE[l.surface].mu === SURFACE[r.surface].mu) continue;
+      if (wheelSurface(l).mu === wheelSurface(r).mu) continue;
       const k = l.front ? this.p.absSplit : 1;
       const tl = this._brakeTorque(l, brk) * l.absF, tr = this._brakeTorque(r, brk) * r.absF;
       if (tl > k * tr + 1) l.absF *= k * tr / tl;
@@ -305,7 +307,7 @@ class Car {
   // Grip multiplier of the surface under the car (mean over the wheels on the ground; 1 = asphalt), cornering ease included.
   _surfMu() {
     let s = 0, n = 0;
-    for (const w of this.wheels) if (w.onGround) { const sp = SURFACE[w.surface || 0]; s += sp.mu * (sp.cornerEase || 1); n++; }
+    for (const w of this.wheels) if (w.onGround) { const sp = wheelSurface(w); s += sp.mu * (sp.cornerEase || 1); n++; }
     return n ? s / n : 1;
   }
 
@@ -599,6 +601,7 @@ class Car {
       w.cx = Mx + dnx * tc; w.cy = My + dny * tc; w.cz = Mz + dnz * tc;
       w.nx = nx; w.ny = ny; w.nz = nz;
       w.surface = sf.type;
+      w.gravelFraction = sf.gravelFraction ?? -1;
     }
     this._suspensionLoads(dt, -dny * G);
 
@@ -634,7 +637,7 @@ class Car {
       const vs = vcx * lxw + vcy * lyw + vcz * lzw;          // to the left
       const sx = w.omega * Rw - vl, sy = -vs;
       const av = vl < 0 ? -vl : vl;
-      const sp = SURFACE[w.surface];
+      const sp = wheelSurface(w);
       w.slipScale = sp.slip;
       // relaxed slip states (exact exponential; a pure spring at rest)
       const Ex = Math.exp(-av * dt / sxL), Gx = av > 1e-3 ? (1 - Ex) / av : dt / sxL;
@@ -944,7 +947,7 @@ class Car {
     // ---------------------------------------------------------------- 7. derived public state
     this.updateBasis();
     const loc = this._loc;
-    track.locate(pos[0], pos[2], this.trackHint, loc);
+    track.vehiclePosition(pos[0], pos[2], this.trackHint, loc);
     this.trackHint = loc.i; this.s = loc.s; this.d = loc.d;
   }
 
@@ -960,8 +963,9 @@ class Car {
     const banks = !!tr.surveyRoad && U[1] > 0.5;
     // cheap reject: the whole car is clear of both walls (between them, or well out beyond one)
     const reachD = Math.hypot(hx, hz + Math.abs(p.cgLocal[2]));
-    let walls = true;
-    if (i0 >= 0) {
+    const segments=tr.surveyRoad?.nearWalls(pos[0],pos[2]);
+    let walls = !tr.surveyRoad;
+    if (i0 >= 0 && !segments) {
       // the nearest and farthest wall over the stations the car spans (a barrier may start beside it)
       let wl = Infinity, wr = Infinity, xl = 0, xr = 0, road = Infinity;
       for (let k = -Math.ceil(reachD / tr.ds) - 1, K = -k; k <= K; k++) {
@@ -1022,6 +1026,36 @@ class Car {
         }
       }
     };
+    if (segments) {
+      // Test the oriented car against each finite wall segment. The wall
+      // normal and both car axes are needed, particularly at a pit mouth
+      // where a short end can be entirely between the front corners.
+      const rl=1/Math.max(.1,Math.hypot(R[0],R[2])), rx=R[0]*rl, rz=R[2]*rl;
+      const fx=rz, fz=-rx;
+      const x=pos[0]+F[0]*zc, z=pos[2]+F[2]*zc;
+      for (const seg of segments) {
+        const ax=seg.x-x, az=seg.z-z, dx=seg.dx,dz=seg.dz;
+        const u=ax*rx+az*rz, v=ax*fx+az*fz;
+        const du=dx*rx+dz*rz, dv=dx*fx+dz*fz;
+        const right=u+du*.5, front=v+dv*.5;
+        const ex=hx+Math.abs(du)*.5-Math.abs(right);
+        const ez=hz+Math.abs(dv)*.5-Math.abs(front);
+        if (ex<=0 || ez<=0) continue;
+        const inv=1/Math.hypot(dx,dz);
+        let nx=dz*inv,nz=-dx*inv;
+        const dist=nx*ax+nz*az;
+        if (dist>0) { nx=-nx; nz=-nz; }
+        let pen=hx*Math.abs(nx*rx+nz*rz)+hz*Math.abs(nx*fx+nz*fz)-Math.abs(dist);
+        if (pen<=0) continue;
+        if (ex<pen && ex<=ez) { pen=ex; nx=right>0?-rx:rx; nz=right>0?-rz:rz; }
+        else if (ez<pen) { pen=ez; nx=front>0?-fx:fx; nz=front>0?-fz:fz; }
+        const edge=nx*rx+nz*rz, end=nx*fx+nz*fz;
+        const a=Math.abs(edge)<.012 ? 0 : edge>0?-hx:hx, b=Math.abs(end)<.012 ? 0 : end>0?-hz:hz;
+        const q=clamp(((a-u)*du+(b-v)*dv)*inv*inv,0,1);
+        const px=seg.x+q*dx, pz=seg.z+q*dz;
+        contact(px-pos[0],pz-pos[2],px,pz,nx,nz,pen,seg.kind===3,seg.side);
+      }
+    }
     for (let c = 0; c < 4; c++) {
       const cxl = (c & 1) ? hx : -hx, czl = (c & 2) ? hz - zc : -hz - zc;       // body coords (z back)
       const rx = R[0] * cxl - F[0] * czl, rz = R[2] * cxl - F[2] * czl;

@@ -220,10 +220,10 @@ class Room {
     if (!(s >= 0 && s <= tr.length) || Math.hypot(rec[VEL], rec[VEL + 1], rec[VEL + 2]) > MAX_SPEED) return false;
     // (where two stretches of track pass each other the driver's machine may hold to the other one: as good, if the
     // car is as near it)
-    tr.locate(x, z, car.trackHint, LOC);
+    tr.vehiclePosition(x, z, car.trackHint, LOC);
     if (Math.abs(tr.deltaS(LOC.s, s)) > S_MATCH_M) {
       const near = Math.abs(LOC.d);
-      tr.locate(x, z, Math.floor(s / tr.ds) % tr.n, LOC);
+      tr.vehiclePosition(x, z, Math.floor(s / tr.ds) % tr.n, LOC);
       if (Math.abs(tr.deltaS(LOC.s, s)) > S_MATCH_M || Math.abs(LOC.d) > near + 1) return false;
     }
     // (from the last state as its driver sent it: with contact on, the car itself has been moved on from there)

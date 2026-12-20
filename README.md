@@ -54,13 +54,16 @@ Each tool documents its flags at the top of the file:
 - **Build & dev:** `build.mjs`; `devserver.mjs` (local server + `/__save` -> `shots/`); `smoke.mjs` (Playwright browser race); `screens.mjs` (trackside sheets of the surveyed circuits, software WebGPU).
 - **Sim benches (no browser):** `headless.mjs` (timed hash + `--lap` AI times); `aidbench.mjs` & `gripbench.mjs` (using `skidpad.mjs`).
 - **Multiplayer:** `bots.mjs` (AI clients); `netlag.mjs` (remote lag/stutter bench).
-- **Asset importers & RB17:** `import_car.py`, `import_fbx.py`, `import_driver.mjs`, `import_helmet.py`, `pack_spa_profile.mjs`; `tools/rb17/` ([docs/RB17.md](docs/RB17.md)).
+- [Circuit reconstruction](tools/reconstruction/README.md) covers raw survey inputs, geometry, pit roads, materials, tests and the four `*_circuit.bin` assets.
+- [RB17 tools](docs/RB17.md) live in `tools/rb17/`. Model importers include `import_car.py`, `import_fbx.py`, `import_driver.mjs` and `import_helmet.py`.
 
 ## License
 
 The original Alpenglow code is licensed under [MIT + NO CLAUDE (MITNC-1.0)](LICENSE), using the [upstream license](https://github.com/the-shop/mitnc). The custom SPDX identifier is `LicenseRef-MITNC-1.0`. Third-party code, fonts, models and survey data retain their respective licenses and attribution requirements.
 
 ## Credits
+
+Circuit surveys use SPW (Wallonia), IGN (France), © GeoBasis-DE / LVermGeoRP 2026 [Daten bearbeitet] and © OpenStreetMap contributors. See the [source products, licences and onboard references](tools/reconstruction/README.md#references).
 
 Imported models were rigged, re-shaded, and stripped of third-party marks (also listed in **Settings › Credits**):
 - **2026 Ferrari SF-26:** Dave Love ([@Tyler_Dave](https://sketchfab.com/Tyler_Dave)), [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/) ([source](https://sketchfab.com/3d-models/2026-ferrari-sf-26-e5ca6cecdc42449283f4bed27360f2a7)) -> `src/world/cars/ferrari_sf26.js`.

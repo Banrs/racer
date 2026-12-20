@@ -47,7 +47,15 @@ class Trees {
     types.forEach((t, i) => { (roles[t.def.role] = roles[t.def.role] || []).push(i); });
     const pick = (role, r) => { const l = roles[role]; return l ? l[Math.min(l.length - 1, Math.floor(r * l.length))] : -1; };
     const per = types.map(() => []);
-    const add = (t, x, y, z, yaw, scale, seed, tint) => { if (t >= 0) per[t].push(x, y, z, yaw, scale, t, seed, tint); };
+    const add = (t, x, y, z, yaw, scale, seed, tint) => {
+      if (t < 0) return;
+      const road = track.surveyRoad;
+      if (road && (road.pitAt(x, z, null, 6.5) || road.cover(x, z) !== 0)) return;
+      // The grass in the closed GP loop is an open service area.
+      const clearing = TS.clearing;
+      if (clearing && (x-clearing[0])**2+(z-clearing[1])**2 < clearing[2]**2) return;
+      per[t].push(x, y, z, yaw, scale, t, seed, tint);
+    };
     const rnd = mulberry32(90210);
     // Keep new understorey placements independent of the surveyed stands.
     const coppice = mulberry32(731041);

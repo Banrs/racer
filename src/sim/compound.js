@@ -134,7 +134,8 @@ function updateTyres(car, dt, water) {
     const w = wheels[i], on = w.onGround, loose = w.surface === 2 || w.surface === 3;
     if (dt > 0) {
       const v = Math.abs(w.vl), loadK = on ? w.load / w.staticLoad : 0;
-      const work = Math.min(WORK_CAP, loadK * Math.min(1, w.slip) * v * Math.hypot(w.slipRatio, Math.tan(w.slipAngle))) * SURF_WORK[w.surface];
+      const wear = loose && w.gravelFraction >= 0 ? SURF_WORK[2] + (SURF_WORK[3] - SURF_WORK[2]) * w.gravelFraction : SURF_WORK[w.surface];
+      const work = Math.min(WORK_CAP, loadK * Math.min(1, w.slip) * v * Math.hypot(w.slipRatio, Math.tan(w.slipAngle))) * wear;
       ty.temp[i] += (tyreHeat(c, work, loadK * v / ty.flexRef, water) - ty.temp[i]) * move;
       if (on) ty.wear[i] = Math.min(1, ty.wear[i] + (ROLL * speed / ty.paceSpeed + (1 - ROLL) * work / WORK_REF) * hotWear(c, ty.temp[i]) * wetK);
       ty.dirt[i] = saturate(ty.dirt[i] + (on && loose ? dt / DIRT[1] : -dt * Math.min(1, speed / 30) / DIRT[2]));

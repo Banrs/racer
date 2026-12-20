@@ -179,7 +179,7 @@ class Grass {
     const tr = this.track, w = tr.runW[side][i], rt = tr.runType[side][i];
     const e0 = tr.surveyRoad ? tr.surveyRoad.kerbReach[2*i+side]+0.3 : tr.kerb[side][i] ? KERB_W+0.18 : 0.3;
     out[0] = out[1] = out[2] = out[3] = 0;
-    if (tr.runoffMap) {
+    if (tr.surveyRoad) {
       const hi = w - 0.3;
       if (hi > e0) {
         const steps = Math.max(4, Math.min(24, Math.ceil((hi - e0) / 1.5)));
@@ -297,12 +297,13 @@ class Grass {
           const nl = Math.hypot(nx, 1, nz); nx /= nl; nz /= nl;
           if (tr.surveyRoad) {
             const ground = tr.surveyedGround(x, z, -beyond);
-            if (ground.material === SURF.KERB) continue;
+            if (ground.gravelFraction >= 0) {
+              if (rnd() < ground.gravelFraction) continue;
+            } else if (ground.material >= 0 && ground.material !== SURF.GRASS) continue;
             const gl = Math.hypot(ground.dx, 1, ground.dz);
             y = ground.y; nx = -ground.dx / gl; nz = -ground.dz / gl;
           }
           if (beyond < 0) {
-            if (tr.runoffMap && tr.zoneAt(a, side, e, u) !== SURF.GRASS) continue;
             // mown verge: turf right up to the asphalt, a little thinner in its first half metre, left longer where
             // the mower cannot reach by the barrier
             if (e < 0.8 && rnd() > 0.6 + 0.5 * e) continue;

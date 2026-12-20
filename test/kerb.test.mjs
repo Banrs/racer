@@ -72,7 +72,7 @@ test('kerb paint schemes are read at the nearest station, so one side changing n
     }
     assert.ok(bled > 100, `${id}: the filtered read is the one that bleeds (${bled} wrong left schemes)`);
     // and the shader is the one that reads it so
-    const wgsl = ROAD_WGSL(n, null, null, null), fn = wgsl.slice(wgsl.indexOf('fn tnear('), wgsl.indexOf('}', wgsl.indexOf('fn tnear(')));
+    const wgsl = ROAD_WGSL(n, !!track.surveyRoad), fn = wgsl.slice(wgsl.indexOf('fn tnear('), wgsl.indexOf('}', wgsl.indexOf('fn tnear(')));
     assert.match(wgsl, /let schemes = u32\(round\(tnear\(s, 2\.0\)\.w\)\);/);
     assert.match(fn, folded ? /return tload\(u32\(round\(fract\(s \/ ru\.length\) \* \d+\.0\)\) % \d+u, row\);/ : /textureLoad\(trackData, vec2i\(i32\(u32\(round\(fract\(s \/ ru\.length\) \* f32\(n\)\)\) % n\), i32\(row\)\), 0\)/);
     assert.ok(!/mix\(|textureSample/.test(fn), 'tnear does not filter');

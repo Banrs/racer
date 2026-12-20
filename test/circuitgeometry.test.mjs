@@ -1,7 +1,5 @@
-// Circuit geometry and contact on the surveyed circuits (docs/HANDOFF-open-fixes.md). The run-off beside a deck where
-// the track crosses over a road (src/world/track/surveyedroad.js holdDecks), the run-off where the barrier offset
-// jumps at the start or end of an opening (unsmearJumps and the offset-for-offset join of the two cross-sections),
-// and the track limits behind a barrier (src/sim/race.js _limits).
+// Shipped driving meshes. Sample the full width of each bridge and
+// drive behind a wall, including the real pit entry on the GP straight.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { circuitById } from '../src/world/circuits/index.js';
@@ -46,48 +44,58 @@ for (const [id, decks] of Object.entries(DECKS)) {
   });
 }
 
-// Barrier offset jumps that left a cliff across the run-off: [side, station j] (the jump lies between j and j + 1).
-const JUMPS = {
-  nurburgring24h: [[0, 518], [0, 541], [0, 3394], [0, 3430], [1, 4027]],
-  spa: [[0, 6832]],
-  sarthe: [[0, 1924]],
+// Retain the original regression sites even where the rebuilt wall
+// no longer steps. In addition exercise every actual change of barrier
+// run over five metres, including the gates in the forest.
+const SITES = {
+  nurburgring24h: [[0,518],[0,541],[0,3394],[0,3430],[1,4027]],
+  spa: [[0,6832]], sarthe: [[0,1924]], nordschleife: [],
 };
-
-for (const [id, jumps] of Object.entries(JUMPS)) {
-  test(`${id}: no cliff across the run-off where the barrier offset jumps`, () => {
-    // Within 4 stations of the jump, the ground inside the nearer of the two barriers changes from one station to the
-    // next by no more than the road does, give or take 0.25 m. (Before: 0.9 to 5 m.)
-    const t = tracks[id], n = t.n, bad = [];
-    for (const [side, j] of jumps) {
-      const W = t.wall[side], near = Math.min(W[j], W[(j + 1) % n]), sg = side ? -1 : 1;
-      let worst = 0, at = '';
-      for (let i = j - 4; i <= j + 4; i++) {
-        const k = (i + 1) % n, rise = t.py[k] - t.py[i];
-        const e0 = Math.max(t.surveyRoad.edges[2 * i + side], t.surveyRoad.edges[2 * k + side]) + 0.3;
-        for (let e = e0; e <= near - 0.2; e += 0.1) {
-          const step = Math.abs(ground(t, k, sg * e) - ground(t, i, sg * e) - rise);
-          if (step > worst) { worst = step; at = `${i}-${k} at ${e.toFixed(1)} m`; }
+for (const [id, sites] of Object.entries(SITES)) {
+  test(id+' has no cliff across the runoff at a change of barrier run', () => {
+    const t = tracks[id], n = t.n, jumps = [];
+    for (const side of [0,1]) {
+      const W = t.wall[side];
+      for (let j=0; j<n; j++) {
+        const k = (j+1)%n;
+        if (t.barStep[side][k] && Math.abs(W[j]-W[k])>5) jumps.push([side,j]);
+      }
+    }
+    assert.ok(jumps.length >= 3, 'actual steps in the loaded scene');
+    let samples=0;
+    for (const [side,j] of [...sites,...jumps]) {
+      const W=t.wall[side], sg=side ? -1 : 1, near=Math.min(W[j],W[(j+1)%n]);
+      for (let off=-4;off<=4;off++) {
+        const i=(j+off+n)%n, k=(i+1)%n, rise=t.py[k]-t.py[i];
+        const e0=Math.max(t.surveyRoad.edges[2*i+side],t.surveyRoad.edges[2*k+side])+.3;
+        for (let e=e0;e<=Math.min(near,W[i],W[k])-.2;e+=.1) {
+          // Two adjacent sampling planes can fan out across 70 m of
+          // runoff. Compare the step per metre of actual surface there.
+          const x=t.px[k]-t.px[i]+(t.lx[k]-t.lx[i])*sg*e;
+          const z=t.pz[k]-t.pz[i]+(t.lz[k]-t.lz[i])*sg*e;
+          const step=Math.abs(ground(t,k,sg*e)-ground(t,i,sg*e)-rise);
+          assert.ok(step <= .25*Math.max(1,Math.hypot(x,z)), 'step '+step+' at '+i+', '+sg*e);
+          samples++;
         }
       }
-      assert.ok(Math.abs(W[(j + 1) % n] - W[j]) > 5, `${'LR'[side]}${j} is a jump`);
-      if (worst > 0.25) bad.push(`${'LR'[side]}${j}: a step of ${worst.toFixed(2)} m (${at})`);
     }
-    assert.deepEqual(bad, []);
+    assert.ok(samples > 1000);
   });
 }
 
-// Through the 24h opening at R25052-25118 a car can run on behind the barrier that starts at 25119, 1 to 2 m beyond
-// its line, where the open-ground rule (out at 2 m) never counted it out.
+// Compare a forest service gate with the opening beside post 207.
+// Behind the latter is now an actual through lane.
 test('a car running on behind a barrier is out of the circuit; one scraping along its front is not', () => {
-  const t = tracks.nurburgring24h, n = t.n, DT = 1 / 60, W = t.wall[1], st = 25150;
-  assert.ok(W[25110] > 70 && W[25120] < 10 && t.barLink[1][st], 'an opening, then a barrier');
+  const t = tracks.nurburgring24h, n = t.n, DT = 1 / 60, W = t.wall[1], st = 6316;
+  assert.ok(!t.barLink[1][6302] && t.barLink[1][st], 'an opening, then a barrier');
+  assert.ok(W[25142] > 70 && W[25143] < 10 && t.barLink[1][25150], 'pit entrance');
   const race = new Race({ track: t, carCount: 2, playerSlot: 0, models: [{ class: 'lmh' }, { class: 'lmh' }] });
   race.skipFormation();
   const pl = race.player;
   // runs 1 s along the barrier, the centre held `behind` beyond its line (negative: in front): out at the end, and
   // the range of the centre's distance beyond the line
-  const run = (behind) => {
-    pl.reset(st * t.ds, -(W[st] + behind), 15);
+  const run = (behind, at = st) => {
+    pl.reset(at * t.ds, -(W[at] + behind), 15);
     let lo = Infinity, hi = -Infinity;
     for (let k = 0; k < 60; k++) {
       const want = -(W[Math.floor(pl.s / t.ds) % n] + behind);
@@ -104,4 +112,6 @@ test('a car running on behind a barrier is out of the circuit; one scraping alon
   const front = run(-1.2);
   assert.ok(front.hi < -0.5, `in front of the barrier (${front.hi.toFixed(2)} m)`);
   assert.ok(!front.out, 'still in the circuit');
+  const pits = run(1.2,25150);
+  assert.ok(pits.lo > .6 && pits.hi < 2 && !pits.out, 'behind the pit wall in the lane');
 });

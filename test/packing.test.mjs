@@ -149,9 +149,13 @@ test('the headless race repeats exactly (a separate process each time)', async (
   assert.equal(a.hash, b.hash);
 });
 
-test('every file in src/assets is embedded, and the embedded race server prepares circuits from the page', async () => {
+test('page embeds every active asset once, omits retired surveys and prepares the embedded race server', async () => {
   const built = build();
-  assert.deepEqual(built.assets.map((a) => a.name), readdirSync(new URL('../src/assets/', import.meta.url)).sort());
+  // Retain the old source files for the original offline survey tools.
+  // Do not load any of those three derived formats in the game.
+  const retired = /^(spa|sarthe|nordschleife|nurburgring24h)_(centerline|sections|profile)\.bin$/;
+  const active = readdirSync(new URL('../src/assets/', import.meta.url)).filter(file => !retired.test(file));
+  assert.deepEqual(built.assets.map((a) => a.name), active.sort());
   // Run the server block as Multiplayer › Host a race does, up to (not including) starting the server.
   const dir = mkdtempSync(path.join(tmpdir(), 'alpenglow-host-'));
   try {
@@ -163,14 +167,14 @@ test('every file in src/assets is embedded, and the embedded race server prepare
     const registry = new Function('require', 'gameFile', code.slice(0, code.lastIndexOf('const { run }')) + 'return __m;');
     const __m = registry((await import('node:module')).createRequire(import.meta.url), file);
     assert.equal(typeof __m['../server/server.mjs'].run, 'function');
-    for (const id of ['spa', 'nordschleife']) {
+    for (const id of ['spa', 'sarthe', 'nordschleife', 'nurburgring24h']) {
       const fromPage = __m['world/circuits/index.js'].CIRCUITS.find((c) => c.id === id);
       const fromSource = CIRCUITS.find((c) => c.id === id);
       await __m['world/track/surveyedroad.js'].prepareCircuit(fromPage);
       await prepareCircuit(fromSource);
       assert.deepEqual(fromPage.env.heightfield.dataBytes, fromSource.env.heightfield.dataBytes, `${id} heights`);
-      assert.deepEqual(fromPage.surveyProfile?.sectionsBytes, fromSource.surveyProfile?.sectionsBytes, `${id} profile`);
-      assert.deepEqual(fromPage.crossSections, fromSource.crossSections, `${id} cross-sections`);
+      assert.ok(fromPage.course?.tiles.length && fromPage.course.field.length);
+      assert.deepEqual(fromPage.course, fromSource.course, `${id} road, material field and markings`);
     }
   } finally {
     rmSync(dir, { recursive: true, force: true });

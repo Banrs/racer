@@ -94,8 +94,32 @@ function barrierLinks(track, side) {
 }
 
 function buildBarriers(track, scene) {
-  const n = track.n, CHUNK = 104, STEP = 2, folded = [foldedStations(track, 0), foldedStations(track, 1)], modern = modernVenue(track);
-  const links = [barrierLinks(track, 0), barrierLinks(track, 1)];
+  const road=track.surveyRoad;
+  if (!road) return drawBarrierRuns(track,scene);
+  const v=road.data.walls, foot={};
+  for (const {first,size,side,kind,building} of road.runs) {
+    // The garage facade is already solid. Drawing a second pit wall
+    // here fences the working lane off from all of its garage doors.
+    if (building) continue;
+    const points=[], sign=side ? 1 : -1;
+    let along=0;
+    for (let s=0;s<size;s++) {
+      const a=2*(first+s), b=s ? a-2 : a, c=s<size-1 ? a+2 : a;
+      const dx=v[c]-v[b], dz=v[c+1]-v[b+1], inv=1/Math.hypot(dx,dz);
+      const tx=dx*inv, tz=dz*inv, lx=sign*tz, lz=-sign*tx, x=v[a], z=v[a+1];
+      along+=Math.hypot(x-v[b],z-v[b+1]);
+      const y=road.sample(x,z,foot).y;
+      points.push({x,y,z,tx,tz,lx,lz,s,along,type:kind,side});
+    }
+    drawBarrierRuns(track,scene,points);
+  }
+}
+
+function drawBarrierRuns(track,scene,points=null) {
+  const n=points ? points.length-1 : track.n, CHUNK=points ? 40 : 104, STEP=points ? 1 : 2;
+  const folded=points?null:[foldedStations(track,0),foldedStations(track,1)], modern=modernVenue(track);
+  const links=points?null:[barrierLinks(track,0),barrierLinks(track,1)];
+  const point=(i,side)=>points ? points[i] : station(track,i,side);
   const markers = track.def.venue.delineators;
   for (let c0 = 0; c0 < n; c0 += CHUNK) {
     const solid = new GeomBuilder(), mesh = new GeomBuilder(), boards = new GeomBuilder();
@@ -104,9 +128,12 @@ function buildBarriers(track, scene) {
     const distant = [], signs = [];
     const end = Math.min(c0 + CHUNK, n);
     for (let side = 0; side < 2; side++) {
-      const fold = (i) => folded[side][((i % n) + n) % n], drawn = (i) => links[side][((i % n) + n) % n];
+      if (points && points[0].side!==side) continue;
+      const fold=points ? () => false : (i) => folded[side][((i % n) + n) % n];
+      const drawn=points ? i => i>=0 && i<n : i => links[side][((i % n) + n) % n];
       // a tyre-wall board from station i to i + 6
       const board = (i) => {
+        if (points) return false;
         for (let j = i; j <= i + 6; j++) if (fold(j) || (j < i + 6 && !drawn(j))) return false;
         const a = station(track, i, side), c = station(track, i + 6, side), o = {};
         return a.type === BARRIER.TIRES && c.type === BARRIER.TIRES && ![a, c].some((S) => inRunoff(track, S.x - S.lx * 1.6, S.z - S.lz * 1.6, S.lx, S.lz, o));
@@ -121,13 +148,13 @@ function buildBarriers(track, scene) {
         const P = fa ? (fb ? null : clipToFold(track, T, S)) : S, Q = fb ? (fa ? null : clipToFold(track, S, T)) : T;
         if (!P) return;
         for (const pr of PROFILES[S.type]) {
-          const mb = (pr.mesh ? mesh : solid).mb, m = pr.mat / 255, col = pr.col || blocks(S.s);
+          const mb = (pr.mesh ? mesh : solid).mb, m = pr.mat / 255, col = pr.col || blocks(S.along ?? S.s);
           const start = mb.vcount;
           let v = 0;
           for (let j = 0; j + 1 < pr.pts.length; j++) {
             const [q0, h0] = pr.pts[j], [q1, h1] = pr.pts[j + 1];
             const len = Math.hypot(q1 - q0, h1 - h0), nq = (h1 - h0) / len, nh = -(q1 - q0) / len;
-            const e = (S, q, h, vv) => mb.vertex(S.x + S.lx * q, S.y + h, S.z + S.lz * q, S.lx * nq, nh, S.lz * nq, S.s, vv, col[0], col[1], col[2], m);
+            const e = (S, q, h, vv) => mb.vertex(S.x + S.lx * q, S.y + h, S.z + S.lz * q, S.lx * nq, nh, S.lz * nq, S.along ?? S.s, vv, col[0], col[1], col[2], m);
             const i0 = e(P, q0, h0, v), i1 = e(Q, q0, h0, v), i2 = e(Q, q1, h1, v + len), i3 = e(P, q1, h1, v + len);
             mb.tri(i0, i1, i2); mb.tri(i0, i2, i3);
             v += len;
@@ -155,9 +182,9 @@ function buildBarriers(track, scene) {
           for (let j = first; j < mb.icount; j++) distant.push(mb.idx[j]);
         }
       };
-      let A = station(track, c0, side);
+      let A = point(c0,side);
       for (let i = Math.min(c0 + STEP, end); ; i = Math.min(i + STEP, end)) {
-        const B = station(track, i, side);
+        const B = point(i,side);
         const type = A.type, mid = i - A.s > 1 && fold(A.s + 1), fa = fold(A.s) || mid;
         let whole = true;
         for (let j = A.s; j < i; j++) if (!drawn(j)) whole = false;
@@ -174,7 +201,7 @@ function buildBarriers(track, scene) {
         }
         // posts (none at a run's end where the barrier steps out: the foot plate would stand in the step)
         const W = track.wall[side], k = ((A.s % n) + n) % n, stepped = Math.abs(W[(k + 1) % n] - W[k]) > 1 || Math.abs(W[(k + n - 1) % n] - W[k]) > 1;
-        if (A.s % 4 === 0 && !fa && !stepped && (drawn(A.s) || drawn(A.s - 1))) {
+        if (points || (A.s % 4 === 0 && !fa && !stepped && (drawn(A.s) || drawn(A.s - 1)))) {
           if (type === BARRIER.ARMCO) {
             // an I-section post behind the rails with a spacer block at each rail
             solid.box(A, -0.05, 0.05, -0.2, -0.19, -0.3, 0.92, SM.GALV, COL.pale, 'bt');
@@ -266,6 +293,8 @@ function wallFrame(track, s, side, gap, foot = MAST_FOOT, along = ALONG) {
     const wall = track.wall[side][track.nearestIndex(s + ds)];
     const c = clearBarrier(track, shift(frameAt(track, s + ds, side === 1), 0, wall + gap, 0), pts);
     if (!c.ok || c.shift > gap) continue;
+    // There may be another drivable road immediately behind this wall.
+    if (track.surveyRoad?.pitAt(c.F.x, c.F.z, null, 3.5)) continue;
     const reach = wall + gap + c.shift;
     c.F.y = track.toWorld(s + ds, (side === 0 ? 1 : -1) * reach)[1];
     return { F: c.F, reach };
@@ -280,24 +309,6 @@ function graded(track, F, a0, a1, follow) {
   return { ...F, y: ya - gy * a0, gy };
 }
 
-// A painted line on a surveyed pit lane: m = { from, to (lap stations; to may pass the lap length), e (its centre,
-// metres beyond the right side's white line), w (width), col ('white' | 'red' | 'yellow') }, laid on the lane surface
-// every metre.
-const MARK_COL = { white: [0.8, 0.8, 0.78], red: [0.55, 0.05, 0.04], yellow: [0.85, 0.62, 0.05] };
-function laneMarks(track, B, m) {
-  const R = track.surveyRoad, o = {}, col = MARK_COL[m.col] || MARK_COL.white;
-  const at = (s, e) => {
-    const f = track.frame(track.wrapS(s), {}), i = f.i, d = -(R.edges[2 * i + 1] + e);
-    const x = f.x + f.lx * d, z = f.z + f.lz * d;
-    R.sample(x, z, o);
-    return [x, o.y + 0.012, z];
-  };
-  for (let s = m.from; s < m.to; s += 1) {
-    const s1 = Math.min(s + 1, m.to);
-    B.quad(at(s, m.e - m.w / 2), at(s1, m.e - m.w / 2), at(s1, m.e + m.w / 2), at(s, m.e + m.w / 2), SM.PAINT, col, UP);
-  }
-}
-
 // The first circuit's main grandstand: one covered tier on a podium (see KINDS.tribune in grandstands.js) behind
 // an apron, on the same ground as before.
 function mainGrandstand(track, scene, lights, V) {
@@ -309,11 +320,13 @@ function mainGrandstand(track, scene, lights, V) {
 }
 
 function pitComplex(track, scene, lights, V) {
-  const { a0, a1, lane: [p0, p1] } = V.pits;
-  // (pits.front: the garages' front, metres from the centreline at the line, where surveyed; the layout below puts it
-  // at 27, so the whole complex moves across by the difference)
-  const F0 = graded(track, frameAt(track, 0, true), p0, p1, V.followGrade);
-  const F = V.pits.front ? shift(F0, 0, V.pits.front - 27) : F0, B = new GeomBuilder(), toTrack = [-F.lx, 0, -F.lz];
+  const garage = track.surveyRoad?.garage;
+  const [p0, p1] = V.pits.lane;
+  const a0 = garage ? 0 : V.pits.a0, a1 = garage ? garage.length : V.pits.a1;
+  // Local bay geometry has its first pier at lateral coordinate 27.
+  const F = garage ? shift(garage, 0, -27)
+    : graded(track, frameAt(track, 0, true), p0, p1, V.followGrade);
+  const B = new GeomBuilder(), toTrack = [-F.lx, 0, -F.lz];
   const PS = pitStand(track, V);
   // pit lane and its lines (surveyed circuits paint the lane on the ground, following the real wall and crossfall)
   if (!track.surveyRoad) {
@@ -321,8 +334,7 @@ function pitComplex(track, scene, lights, V) {
     for (const l of [13.4, 20.2]) B.quad(pt(F, p0 + 16, l, 0.045), pt(F, p1 - 16, l, 0.045), pt(F, p1 - 16, l + 0.13, 0.045), pt(F, p0 + 16, l + 0.13, 0.045), SM.PAINT, COL.white, UP);
     B.quad(pt(F, p0, 45, 0.03), pt(F, p1, 45, 0.03), pt(F, p1, 82, 0.03), pt(F, p0, 82, 0.03), SM.ASPHALT, [0.7, 0.7, 0.72], UP);
   }
-  // surveyed lane markings on the lane surface (the survey corridor's pit-lane shelf)
-  if (track.surveyRoad && V.pits.marks) for (const m of V.pits.marks) laneMarks(track, B, m);
+  if (garage) B.box(F, a0 - .46, a1 + .46, 27, 45, -1.1, .025, SM.CONCRETE, COL.concrete, 'bt');
   // garages: concrete piers, a team board over each door; most doors rolled up on a lit bay with the team's
   // cabinets and tyres along its walls, the rest shut. A timing stand on the pit wall for every second bay.
   const bays = Math.max(1, Math.round((a1 - a0) / 7.5)), bw = (a1 - a0) / bays;
@@ -417,6 +429,7 @@ function pitComplex(track, scene, lights, V) {
   for (let a = a0 + 2; a < a1; a += 7.5) B.quad(pt(F, a, 24.2, 9.37), pt(F, a + 3.5, 24.2, 9.37), pt(F, a + 3.5, 24.7, 9.37), pt(F, a, 24.7, 9.37), SM.LAMP, COL.lamp, DOWN, [52000, 0, 52000, 0]);
   for (let a = a0 + 8; a < a1; a += 22.5) lights.push({ pos: pt(F, a, 24.4, 9.2), at: pt(F, a, 16, 0), color: [1.0, 0.95, 0.88], cd: 70000, range: 36, outer: 68 });
   // race control tower
+  if (V.pits.tower !== false) {
   if (PS) {
     // beside a pit grandstand: a glazed tower rising above the grandstand's roof, race control in its top two
     // storeys behind a raked glass wall over the line, under a thin roof plate cantilevered toward the track
@@ -436,6 +449,7 @@ function pitComplex(track, scene, lights, V) {
     B.box(F, a1 - 0.3, a1 + 19.8, 26.2, 45.8, 19.5, 20.1, SM.ROOF, COL.night, 'b');
   }
   B.sign(pt(F, a1 + 9.75, 26.9, 11.6), [-F.tx, 0, -F.tz], 16.8, 1.05, SIGNS.circuit);
+  }
   // paddock: team transporters
   for (let k = 0, nk = Math.min(20, Math.floor((a1 - a0 - 6) / 17.4)); k < nk; k++) {
     const a = a0 + 6 + k * 17.4, tm = TEAMS[(k >> 1) % TEAMS.length];
@@ -465,7 +479,7 @@ function pitComplex(track, scene, lights, V) {
 // its floor frame is raised (its soffit level with the top of the Paddock Club storey, 9.4 m), and where the
 // straight's floods hang under its roof's leading edge (l, h). The leading edge stops over the pit wall's line.
 function pitStand(track, V) {
-  if (!modernVenue(track) || V.pitWing) return null;
+  if (!modernVenue(track) || V.pitWing || V.pits.roofStand === false) return null;
   const K = KINDS.pit, front = 28.2 - K.raised.over, floorH = 9.4 + 0.6 + K.skirt, raise = floorH - 0.6, m = floodMount(K);
   return { front, raise, flood: [front + m.l, floorH + m.h - 0.65] };
 }
@@ -628,6 +642,19 @@ function planBridge(track, s, kind = 'modern') {
   const ground = (a, l) => track.toWorld(s + a, l)[1] - F.y;
   const sides = [0, 1].map((side) => {
     const sg = side === 0 ? 1 : -1, wall = track.wall[side][track.nearestIndex(s)];
+    // On the GP straight the gallery continues across the entire pit
+    // lane into the upper storey. Land on the facade, leaving both the
+    // working lane and the through lane clear below the span.
+    const bay = track.surveyRoad?.garage;
+    if (bay && kind === 'modern') {
+      const bearing = sg * (F.lx * bay.lx + F.lz * bay.lz);
+      if (bearing > .95) {
+        const e = ((bay.x-F.x)*bay.lx + (bay.z-F.z)*bay.lz + 1.24)/bearing;
+        const p = at(0, sg * e), u = (p[0]-bay.x)*bay.tx + (p[2]-bay.z)*bay.tz;
+        if (e > wall && e < 48 && u > A && u < bay.length-A)
+          return { side, sg, wall, pier:e, building:true, ground: l => ground(0,sg*l) };
+      }
+    }
     // the pier's centre: out from the barrier until the whole footing is FB.back behind it
     let pier = wall + FB.back + FB.foot;
     for (let it = 0; it < 60; it++) {
@@ -643,12 +670,13 @@ function planBridge(track, s, kind = 'modern') {
   for (let l = -sides[1].pier; l <= sides[0].pier; l += 0.5) for (const a of [-A - 0.15, 0, A + 0.15]) {
     const p = at(a, l);
     track.surface(p[0], p[2], -1, o);
-    if (o.wallDist > -0.05) top = Math.max(top, o.y - F.y);
+    if (o.wallDist > -0.05 || track.surveyRoad?.pitAt(p[0], p[2])) top = Math.max(top, o.y - F.y);
   }
   const span = sides[0].pier + sides[1].pier - 2 * K.head;
   const walk = Math.max(K.walk, span / 12 - K.deck - K.roof);
   const H0 = top + FB.clear, floor = H0 + K.deck;
   for (const S of sides) {
+    if (S.building) { S.end = S.pier; S.pier = null; continue; }
     // where a bank behind the barrier rises to within 1.5 m of the deck the bridge lands on it
     let bank = null;
     for (let e = S.wall + FB.back + 0.6; e <= S.pier + K.head + 9; e += 0.5) if (S.ground(e) >= floor - 1.5) { bank = e; break; }
@@ -835,6 +863,7 @@ function tyreBridge(track, scene, P, rect) {
 
 // One end of a footbridge: the V-pier on its footing and the open stair-and-lift core, or the abutment on the bank.
 function bridgeEnd(S, G, F, P, side, vpier = true) {
+  if (side.building) return;
   const { A } = FB, { sg, ground } = side, { H0, floor, walk } = P, white = [0.8, 0.8, 0.79], steel = [0.24, 0.25, 0.27], tread = [0.5, 0.5, 0.49];
   const L = (e) => sg * e;                                         // signed lateral offset of a distance out from the centreline
   const box = (a0, a1, e0, e1, h0, h1, mat, col, skip) => S.box(F, a0, a1, Math.min(L(e0), L(e1)), Math.max(L(e0), L(e1)), h0, h1, mat, col, skip);
@@ -914,7 +943,14 @@ function cornerStand(track, scene, s, side, gap, length, rows) {
     // A long, straight stand can clear the wall at its centre and cross the runoff at its ends.
     const pts = [], count = Math.ceil(length / 2);
     for (let i = 0; i <= count; i++) for (const l of [0, K.depth / 2, K.depth]) pts.push([length * (i / count - 0.5), l, gap]);
-    F = clearBarrier(track, F, pts).F;
+    const clear = clearBarrier(track, F, pts);
+    if (!clear.ok) return;
+    F = clear.F;
+    // A stand between two roads must clear both over its entire depth.
+    for (let i=0; i<=count; i++) for (let d=0; d<=K.depth+1; d+=2) {
+      const a=length*(i/count-.5);
+      if (track.surveyRoad.pitAt(F.x+F.tx*a+F.lx*d, F.z+F.tz*a+F.lz*d, null, 2)) return;
+    }
     const contact = {};
     const ground = a => {
       track.surveyRoad.land(F.x+a*F.tx,F.z+a*F.tz,contact);

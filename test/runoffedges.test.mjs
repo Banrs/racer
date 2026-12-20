@@ -1,88 +1,124 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { runoffMap, SURF } from '../src/world/track/track.js';
+import { CIRCUITS } from '../src/world/circuits/index.js';
+import { SurveyRoad, prepareCircuit } from '../src/world/track/surveyedroad.js';
+import { getTrack } from '../src/world/track/track.js';
+import { groundPages } from '../src/world/track/ground.js';
 
-// The run-off map stores bands per survey row (1 m) in cells of 0.25 m. A boundary that drifts slowly across the cells
-// (a straight painted edge a few centimetres off the white line's parallel) used to come out as a staircase of 0.25 m
-// steps, wherever the label of a cell flipped: the outline was the cells', not the boundary's. With band ends carried
-// as fractions of a cell (sections.bin) the distance field's zero crossing is the boundary itself, between rows too.
-
-const STEP = 0.25, N = 400, RUN = 10, NCELL = Math.ceil(RUN / STEP), LIGHT_BLUE = 6;
-const edgeAt = (s) => 3.3 + 0.0037 * s;       // paved -> gravel, m beyond the white line: 1.5 m over the 400 m
-const paintAt = (s) => 1.2 + 0.0021 * s;      // light-blue paint -> plain asphalt: 0.84 m over the 400 m
-const mod = (x, m) => ((x % m) + m) % m;
-const clamp = (x, a, b) => Math.min(Math.max(x, a), b);
-
-// sections rows as the exporter writes them: integer cell ends (a cell takes the band its centre is in) or the exact
-// ends as fractions of a cell (0.01)
-function rows(exact) {
-  const end = (e) => exact ? Math.round(e / STEP * 100) / 100 : Math.ceil(e / STEP - 0.5);
-  return Array.from({ length: N }, (_, i) => [RUN, RUN,
-    [end(edgeAt(i)), SURF.RUNOFF, NCELL, SURF.GRAVEL], [NCELL, SURF.GRASS],
-    [end(paintAt(i)), LIGHT_BLUE, NCELL, 0], [NCELL, 0]]);
+// Decode the GPU words using world coordinates and the WGSL byte
+// ordering. This path is independent of SurveyRoad.cover's Map and
+// its unpacked byte array.
+function pageAt(g, x, z) {
+  const u = Math.floor(x/16)-(g[0]|0), v = Math.floor(z/16)-(g[1]|0);
+  if (u < 0 || v < 0 || u >= g[2] || v >= g[3]) return -1;
+  return g[8 + v*g[2] + u]-1;
 }
 
-// The paved channel as the wheels (track.js runoffMaterial) and the shader's filtered sample read it, in metres.
-function paved(map, station, e) {
-  const { distances, span, count } = map;
-  const x = clamp(e / STEP - 0.5, 0, span - 1), c = Math.floor(x), c1 = Math.min(c + 1, span - 1), u = x - c;
-  const r0 = mod(Math.floor(station), count), r1 = (r0 + 1) % count, v = station - Math.floor(station);
-  const at = (r, cc) => distances[2 * ((2 * r) * span + cc) + 1];
-  return ((at(r0, c) * (1 - u) + at(r0, c1) * u) * (1 - v) + (at(r1, c) * (1 - u) + at(r1, c1) * u) * v - 128) / 32;
+function cell(g, page, j) {
+  const word = g[g[4] + 289*page + (j>>2)];
+  return (word >>> ((j%4)*8)) & 255;
 }
 
-// The light-blue paint's signed distance as the shader rebuilds it from the four cells around the point (roadmesh.js).
-function paint(map, station, e) {
-  const { paint: P, span, count } = map;
-  const pfx = clamp(e / STEP, 0.5, span - 0.5) - 0.5, x0 = Math.floor(pfx), pu = pfx - x0, x1 = Math.min(x0 + 1, span - 1);
-  const r0 = mod(Math.floor(station), count), r1 = (r0 + 1) % count, pv = station - Math.floor(station);
-  const sd = (r, x) => { const o = 2 * (2 * r * span + x); return (P[o] === LIGHT_BLUE ? 1 : -1) * P[o + 1] / 32; };
-  return sd(r0, x0) * (1 - pu) * (1 - pv) + sd(r0, x1) * pu * (1 - pv) + sd(r1, x0) * (1 - pu) * pv + sd(r1, x1) * pu * pv;
+function fieldAt(g, x, z) {
+  const page = pageAt(g,x,z);
+  if (page < 0) return { label:0, loose:-1, paint:0 };
+  const fract = v => v-Math.floor(v);
+  const u = fract(x/16)*32+.5, v = fract(z/16)*32+.5;
+  const start = Math.floor(u)+34*Math.floor(v);
+  let total=0, gravel=0, paved=0, paint=0, share=0, soft=false, natural=true;
+  for (const j of [0,1,34,35]) {
+    const c = cell(g,page,start+j), q = c>>4, tag = c&15;
+    const w = (j%2 ? fract(u) : 1-fract(u))*(j>=34 ? fract(v) : 1-fract(v));
+    const label = tag === 10 ? +(q>=8) : tag;
+    const d = (tag === 10 ? Math.abs(2*q-15) : q-.5)*w;
+    total+=d;
+    if (label>=2) { paved+=d; natural=false; }
+    if (label===1) gravel+=d;
+    if (label>2) paint+=d;
+    if (tag===10) soft=true;
+    share+=w*(tag===10 ? q/15 : label);
+  }
+  const loose = soft && natural ? share : -1;
+  const label = loose>=0 ? +(loose>=.5) : 2*gravel>=total ? 1 : 2*paved>=total ? 2 : 0;
+  return { label, loose, paint:2*paint-total };
 }
 
-// Largest distance, over stations between the rows and on them, between the field's zero crossing and the true line.
-function worst(map, field, line) {
-  let w = 0;
-  for (let s = 20; s <= N - 20; s += 0.125) {
-    const t = line(s);
-    let prev = field(map, s, t - 0.6), cross = null;
-    for (let e = t - 0.6 + 0.002; e <= t + 0.6; e += 0.002) {
-      const f = field(map, s, e);
-      if (prev > 0 && f <= 0) { cross = e - 0.002 * f / (f - prev); break; }
-      prev = f;
+// Two slightly oblique edges over 400 m. Each one crosses several
+// texels and multiple page boundaries, including the negative axes.
+const stone = x => .0037*x;
+const stripe = x => .0021*x-2;
+
+function ramp(quantize) {
+  const pages = new Map(), tiles = [], samples = [];
+  for (let i=-13; i<=12; i++) for (let j=-1; j<=0; j++) {
+    pages.set(i+j*65536,tiles.length/2);
+    tiles.push(i,j);
+    for (let z=0; z<34; z++) for (let x=0; x<34; x++) {
+      const u=16*i+.5*(x-.5), v=16*j+.5*(z-.5);
+      const a=v-stone(u), b=v-stripe(u);
+      const tag=a>0 ? 1 : b>0 ? 2 : 9;
+      const confidence=1+Math.floor(Math.min(Math.abs(a),Math.abs(b))/.042);
+      samples.push(tag+16*(quantize ? 15 : Math.max(1,Math.min(15,confidence))));
     }
-    assert.ok(cross !== null, `a boundary near ${t.toFixed(2)} m at ${s} m`);
-    w = Math.max(w, Math.abs(cross - t));
   }
-  return w;
+  const data={tiles,field:Uint8Array.from(samples),marks:[]};
+  const road = Object.assign(Object.create(SurveyRoad.prototype), {pages,data});
+  return { road, g:groundPages(data) };
 }
 
-test('run-off boundaries carried to a fraction of a cell are drawn where they are, not as cell steps', () => {
-  const old = runoffMap(rows(false), STEP, 1), exact = runoffMap(rows(true), STEP, 1);
-  const res = {
-    surface: [worst(old, paved, edgeAt), worst(exact, paved, edgeAt)],
-    paint: [worst(old, paint, paintAt), worst(exact, paint, paintAt)],
-  };
-  console.log(`largest boundary error, integer cells -> fractional ends: surface ${res.surface.map((v) => v.toFixed(3)).join(' -> ')} m, ` +
-    `paint ${res.paint.map((v) => v.toFixed(3)).join(' -> ')} m`);
-  // integer cells: a staircase of up to half a cell (0.125 m), a little rounded off by the smoothing along the track
-  assert.ok(res.surface[0] > 0.08 && res.paint[0] > 0.08, 'the integer-cell map steps');
-  // fractions of a cell: within the 1/32 m the distances are stored in
-  assert.ok(res.surface[1] < 0.025, `surface ${res.surface[1]}`);
-  assert.ok(res.paint[1] < 0.025, `paint ${res.paint[1]}`);
+function boundary(x, edge, beyond) {
+  let low=edge(x)-.4, high=edge(x)+.4;
+  for (let n=0; n<18; n++) {
+    const mid=(low+high)*.5;
+    if (beyond(x,mid)) high=mid;
+    else low=mid;
+  }
+  return (low+high)*.5;
+}
+
+test('shallow run-off and paint edges follow subcell positions across page joins', () => {
+  for (const quantize of [true,false]) {
+    const { road, g } = ramp(quantize);
+    let verge=0, band=0;
+    for (let x=-200; x<=200; x+=.125) {
+      const contact=boundary(x,stone,(x,z)=>road.cover(x,z)===1);
+      const drawn=boundary(x,stone,(x,z)=>fieldAt(g,x,z).label===1);
+      const paint=boundary(x,stripe,(x,z)=>fieldAt(g,x,z).paint<=0);
+      assert.equal(contact,drawn);
+      verge=Math.max(verge,Math.abs(contact-stone(x)));
+      band=Math.max(band,Math.abs(paint-stripe(x)));
+    }
+    if (quantize) assert.ok(verge>.20 && band>.20, 'the control must detect cell steps');
+    else {
+      assert.ok(verge<.025, 'edge error '+verge);
+      assert.ok(band<.025, 'paint error '+band);
+    }
+  }
 });
 
-test('integer cell ends (the older format) read as before: a cell takes the band its centre is in', () => {
-  const r = rows(false), map = runoffMap(r, STEP, 1);
-  let checked = 0;
-  for (let i = 20; i < N - 20; i++) {
-    const end = r[i][2][0];
-    // (rows two either side of a step are rounded by the smoothing along the track)
-    if ([-2, -1, 1, 2].some((k) => r[i + k][2][0] !== end)) continue;
-    checked++;
-    // across the row, the paved channel changes sign on the cell edge `end`, half a cell from either centre
-    assert.ok(paved(map, i, (end - 0.5) * STEP) > 0 && paved(map, i, (end + 0.5) * STEP) < 0, `row ${i}`);
-    assert.ok(Math.abs(paved(map, i, (end - 0.5) * STEP) - STEP / 2) < 1 / 32 + 1e-9, `row ${i}: half a cell inside`);
-  }
-  assert.ok(checked > 200);
-});
+for (const def of CIRCUITS.filter(c=>c.env.heightfield)) {
+  test(def.id + ' material buffer matches wheel samples at joins and mixed margins', async () => {
+    await prepareCircuit(def);
+    const road=getTrack(def.id).surveyRoad, {tiles,field}=road.data;
+    const g=groundPages(road.data), hit={};
+    let mixed=0, hard=0;
+    function check(x,z) {
+      const expected=fieldAt(g,x,z), tag=road.cover(x,z,hit);
+      if (Math.min(tag,2)!==expected.label || Math.abs(hit.gravelFraction-expected.loose)>1e-6) {
+        assert.fail(`material disagreement at (${x},${z})`);
+      }
+      if (expected.loose>0 && expected.loose<1) mixed++;
+      else hard++;
+    }
+    for (let p=0; p<tiles.length/2; p++) {
+      const x=16*tiles[2*p], z=16*tiles[2*p+1];
+      for (const d of [-.01,0,.01,15.99,16,16.01]) {
+        check(x+d,z+.137); check(x+10.127,z+d);
+      }
+      for (let row=1; row<33; row++) for (let i=1; i<33; i++) {
+        if ((field[p*1156+row*34+i]&15)===10) check(x+i*.5-.17,z+row*.5-.26);
+      }
+    }
+    assert.ok(hard>10000 && mixed>10,'probe both hard and mixed edges');
+  });
+}

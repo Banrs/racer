@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import { circuitById } from '../src/world/circuits/index.js';
 import { prepareCircuit } from '../src/world/track/surveyedroad.js';
 import { getTrack, BARRIER } from '../src/world/track/track.js';
+import { Car } from '../src/sim/vehicle.js';
 import { Race } from '../src/sim/race.js';
 
 // The cars meet a barrier only where one stands (src/sim/vehicle.js collideWalls): an opening (BARRIER.NONE) lets
@@ -14,20 +15,9 @@ const track = getTrack('spa'), n = track.n, DT = 1 / 60;
 const race = new Race({ track, carCount: 1, playerSlot: 0, models: [{ class: 'lmh' }] });
 const car = race.player;
 
-// A Spa opening (over 15 m) that runs into a barrier standing nearer the track, on the straightest stretch:
-// side, [first, last] station. sg: the sign of d on that side.
-const bend = (st) => { let k = 0; for (let x = -15; x <= 15; x += 5) k = Math.max(k, Math.abs(track.frame((st + x) * track.ds).k)); return k; };
-let open = null, side = 0;
-for (const sd of [0, 1]) {
-  const T = track.barType[sd], W = track.wall[sd];
-  for (let i = 1; i < n - 1; i++) {
-    if (T[i] !== BARRIER.NONE || T[i - 1] === BARRIER.NONE) continue;
-    let j = i;
-    while (T[(j + 1) % n] === BARRIER.NONE) j++;
-    const next = (j + 1) % n;
-    if (j - i > 15 && W[next] + 3 < W[j] && W[next] > 8 && (!open || bend(j) < bend(open[1]))) { open = [i, j]; side = sd; }
-  }
-}
+// La Source access between the tyre stacks on the outside of the
+// exit. The two physical ends are 11 m apart along the main road.
+const side=0, open=[480,490];
 const W = track.wall[side], sg = side === 0 ? 1 : -1, OUT = sg * Math.PI / 2;
 
 function drive(st, d, yaw, speed, seconds) {
@@ -35,15 +25,16 @@ function drive(st, d, yaw, speed, seconds) {
   car.aiActive = false;
   let hits = 0;
   for (let t = 0; t < seconds; t += DT) {
-    car.throttle = 0; car.brake = 0; car.steer = 0;
+    car.input.throttle = 0; car.input.brake = 0; car.input.steer = 0;
     car.step(DT);
     if (car.collideWalls(DT)) hits++;
   }
   return hits;
 }
 
-test('Spa has an opening in front of a nearer barrier', () => {
-  assert.ok(open, 'an opening to test');
+test('Spa has an open access between two separate barrier runs', () => {
+  assert.ok(track.barLink[side][478] && track.barLink[side][491]);
+  for(let i=open[0];i<=open[1];i++) assert.equal(track.barType[side][i],BARRIER.NONE);
 });
 
 test('a car drives out through an opening: no invisible wall at the run width', () => {
@@ -57,7 +48,7 @@ test('a car drives out through an opening: no invisible wall at the run width', 
     return true;
   };
   let st = -1;
-  for (let k = open[0] + 5; k < open[1] - 5 && st < 0; k++) {
+  for (let k = open[0] + 5; k <= open[1] - 5 && st < 0; k++) {
     if (!level(k)) continue;
     car.reset(k * track.ds, sg * (W[k] - 3), 0, OUT);
     if (Math.abs(car.s - k * track.ds) < 2) st = k;
@@ -93,31 +84,36 @@ test('a car running along the opening beyond the next barrier\'s line passes beh
   assert.ok(sg * car.d > W[end] + 2, `kept behind the barrier, not thrown across onto the track (${(sg * car.d).toFixed(1)} m)`);
 });
 
-test('a bank where the run-off ends against higher ground stops the car rather than launching it', () => {
-  // scanning the opening's rows outward: the first bank (the ground rises more than 0.5 m within 0.6 m) with level
-  // ground under all four wheels 6 m short of it
-  const o = {}, wheelSpread = () => {
-    const ys = car.wheels.map((wh) => track.surface(car.pos[0] + car.right[0] * wh.bx - car.fwd[0] * wh.bz,
-      car.pos[2] + car.right[2] * wh.bx - car.fwd[2] * wh.bz, car.trackHint, o).y);
-    return Math.max(...ys) - Math.min(...ys);
-  };
-  let at = null;
-  for (let k = open[0] + 3; k <= open[1] - 3 && !at; k++) {
-    const f = track.frame(k * track.ds), y = (e) => track.surface(f.x + f.lx * sg * e, f.z + f.lz * sg * e, f.i, o).y;
-    for (let e = 10; e < W[k] + 8; e += 0.25) {
-      if (y(e + 0.6) - y(e) <= 0.5) continue;
-      car.reset(k * track.ds, sg * (e - 6), 0, OUT);
-      if (wheelSpread() < 0.3) at = [k, e];
-      break;
+// The surveyed verges no longer contain an accidental vertical step.
+// Exercise that collision case on a copy with a real triangulated bank
+// 80 cm high. Retain the actual barrier segments and the tyre solver.
+function bankCar(k,edge) {
+  const t=Object.create(track);
+  const road=t.surveyRoad=Object.create(track.surveyRoad);
+  const f=t.frame(k*t.ds), xyz=[], faces=[];
+  for (const s of [-10,40]) {
+    for (const d of [0,edge-.08,edge+.08,edge+8]) {
+      xyz.push(f.x+s*f.tx+d*f.lx, f.y+(d>edge ? .8 : 0), f.z+s*f.tz+d*f.lz);
     }
   }
-  assert.ok(at, 'a bank at this opening');
-  const [k, e] = at;
+  for (let i=0;i<3;i++) faces.push(i,i+4,i+5,i,i+5,i+1);
+  road.xyz=new Float32Array(xyz);
+  road.faces=new Uint32Array(faces);
+  road.material=new Uint8Array(faces.length/3).fill(4);
+  road.indexFaces();
+  const y=d=>t.toWorld(k*t.ds,d)[1];
+  assert.ok(y(edge+.3)-y(edge-.3)>.75);
+  return new Car(t, race.player.p, 0, []);
+}
+
+test('a bank beyond an opening stops the car without launching it', () => {
+  const k=485, e=W[k]+3;
+  const car=bankCar(k,e);
   car.reset(k * track.ds, sg * (e - 6), 10, OUT);
   car.aiActive = false;
   let vy = 0, hits = 0;
   for (let t = 0; t < 1.5; t += DT) {
-    car.throttle = 0; car.brake = 0; car.steer = 0;
+    car.input.throttle = 0; car.input.brake = 0; car.input.steer = 0;
     car.step(DT);
     if (car.collideWalls(DT)) hits++;
     vy = Math.max(vy, car.vel[1]);
@@ -126,34 +122,16 @@ test('a bank where the run-off ends against higher ground stops the car rather t
   assert.ok(vy < 3, `not launched (vertical speed up to ${vy.toFixed(1)} m/s)`);
 });
 
-// A long, even bank: the shelf behind a barrier (3 m wide) ending against ground more than 0.4 m higher, over 32
-// stations of a straight with the barrier at a steady distance. [side, first station], or null.
-function evenBank() {
-  const o = {};
-  for (const sd of [0, 1]) {
-    const Wd = track.wall[sd], sgn = sd === 0 ? 1 : -1;
-    const y = (i, e) => track.surface(track.px[i] + track.lx[i] * sgn * e, track.pz[i] + track.lz[i] * sgn * e, i, o).y;
-    let run = 0;
-    for (let i = 1; i < n - 1; i++) {
-      const bank = y(i, Wd[i] + 3.3) - y(i, Wd[i] + 2.7) > 0.4 && Math.abs(y(i, Wd[i] + 2.7) - y(i, Wd[i] + 0.5)) < 0.5;
-      run = bank && track.barLink[sd][i] && Math.abs(Wd[i + 1] - Wd[i]) < 0.1 && Math.abs(track.curv[i]) < 0.004 ? run + 1 : 0;
-      if (run === 32) return [sd, i - 31];
-    }
-  }
-  return null;
-}
-
 test('a car brushing along a bank scrapes it like a wall: no head-on stop, no spin', () => {
-  const found = evenBank();
-  assert.ok(found, 'a long even bank to test');
-  const [sd, k] = found, sgn = sd === 0 ? 1 : -1, edge = track.wall[sd][k] + 3, yaw = 3 * Math.PI / 180;
+  const k=90, sgn=1, edge=W[k]+3, yaw=3*Math.PI/180;
+  const car=bankCar(k,edge);
   // on the shelf, 3 degrees toward the bank at 40 m/s, the leading corner 0.3 m short of it
   const p = car.p, lead = p.halfExtents[0] * Math.cos(yaw) + (p.halfExtents[2] - p.cgLocal[2]) * Math.sin(yaw);
   car.reset((k + 2) * track.ds, sgn * (edge - lead - 0.3), 40, sgn * yaw);
   car.aiActive = false;
   let hits = 0, drop = 0, spin = 0, vy = 0, reach = 0;
   for (let t = 0; t < 0.6; t += DT) {
-    car.throttle = 0; car.brake = 0; car.steer = 0;
+    car.input.throttle = 0; car.input.brake = 0; car.input.steer = 0;
     car.step(DT);
     const before = Math.hypot(car.vel[0], car.vel[2]);
     if (car.collideWalls(DT)) hits++;

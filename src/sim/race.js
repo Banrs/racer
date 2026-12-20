@@ -165,8 +165,14 @@ class Race {
     this.lemans = start === 'lemans';
     // a grid (or the echelon) with lights; 'formation' ends on the grid only for a field with an F1 car
     this.standingStart = start === 'standing' || this.lemans || (start === 'formation' && f1Field);
+    // Forward offsets mark a separate painted start on the main
+    // straight. A flying lap still starts and ends at the timing line.
+    this.rollingGate = opts.flyingStart || this.standingStart ? 0 : Math.max(0,track.def?.startGrid?.start ?? 0);
     // a formation lap ahead of a rolling start: the field sets off just past the line and comes round to it
     if (start === 'formation' && !this.standingStart) this.formationDistance = Math.max(this.formationDistance, track.length - (Math.ceil(n / 2) - 1) * ROW_GAP - 30);
+    // On a narrow grid in a bend the rear rows must clear the apex
+    // before converging on the racing line, even after pole is away.
+    this.laneEnd = !this.lemans && !opts.flyingStart ? track.def?.startGrid?.laneEnd : null;
     this.startLights = 0;
     this._greenDone = false;
     this.lines = new Map();
@@ -307,8 +313,11 @@ class Race {
     const sin = Math.sin(LEMANS.angle), cos = Math.cos(LEMANS.angle);
     return this.cars.map((c, k) => {
       const s = poleBar - 3 - k * LEMANS.gap, f = track.frame(s, fr), i = f.i;
-      // tail toward the wall: out on the paved apron where there is one, otherwise just inside the road's edge
-      const edgeR = f.hw - f.edgeShift, apron = track.runType[1][i] === 4 && track.wall[1][i] - edgeR > 1.2;
+      // Surveyed bays stay inside the painted edge. A service road
+      // or an open pit merge can put the next wall tens of metres
+      // farther away than the parked cars either side.
+      const edgeR = f.hw - f.edgeShift;
+      const apron = !track.surveyRoad && track.runType[1][i] === 4 && track.wall[1][i] - edgeR > 1.2;
       const reach = c.p.halfExtents[2] * sin + c.p.halfExtents[0] * cos;
       const d = -((apron ? track.wall[1][i] - LEMANS.wallClear : edgeR - 0.3) - reach);
       // the driver's mark: across the road from the left door (about 1.3 m out from the car's centreline)
@@ -564,20 +573,21 @@ class Race {
 
   // The field two by two at the formation pace, its leader `distance` metres before the line.
   _placeRolling(distance) {
-    const track = this.track, L = track.length, s0 = L - distance;
+    const track = this.track, L = track.length, s0 = L + this.rollingGate - distance;
+    const lateral = Math.min(GRID_LAT,track.def?.startGrid?.lateral ?? GRID_LAT);
     for (let k = 0; k < this.cars.length; k++) {
       const car = this.cars[k];
       const row = k >> 1, left = (k & 1) === 0;
       const s = track.wrapS(s0 - row * ROW_GAP);
-      car.ai.formD = left ? GRID_LAT : -GRID_LAT;
+      car.ai.formD = left ? lateral : -lateral;
       car.reset(s, car.ai.formD, this.paceAt(s));
       if (car.aiActive) car.assists = AI_ASSISTS;
       car._sPrev = car.s;
-      car.crossings = 0;
-      car.raceDist = car.s - L;
+      car.crossings = s0 - row * ROW_GAP >= L ? 1 : 0;
+      car.raceDist = (car.crossings-1)*L + car.s;
     }
     this._updateOrder();
-    this.timeToGreen = this._timeToLine(this.cars[0].s);
+    this.timeToGreen = this._timeToStart(this.cars[0].s);
   }
 
   _initRaceState(car) {
@@ -621,6 +631,12 @@ class Race {
   }
   paceAt(s) { return this.line._lerp(this.pace, s); }
   _timeToLine(s) { const f = this.track.wrapS(s) / this.line.ds, i = Math.min(this.line.m - 1, Math.floor(f)); return lerp(this._paceTime[i], this._paceTime[i + 1], f - i); }
+
+  _timeToStart(s) {
+    if (!this.rollingGate) return this._timeToLine(s);
+    const remaining = this._timeToLine(s) - this._timeToLine(this.rollingGate);
+    return remaining + (s > this.rollingGate ? this._paceTime[0] : 0);
+  }
 
   _placeOnGrid() {
     for (const c of this.cars) {
@@ -695,7 +711,7 @@ class Race {
         this._collideCars();
         for (const c of this.cars) if (c !== pl) {
           c.vel[0] = c.vel[1] = c.vel[2] = 0; c.angVelB[0] = c.angVelB[1] = c.angVelB[2] = 0; c.angVel[0] = c.angVel[1] = c.angVel[2] = 0;
-          const loc = c._loc; this.track.locate(c.pos[0], c.pos[2], c.trackHint, loc);
+          const loc = c._loc; this.track.vehiclePosition(c.pos[0], c.pos[2], c.trackHint, loc);
           c.trackHint = loc.i; c.s = c._sPrev = loc.s; c.d = loc.d;
         }
       } else {
@@ -1000,7 +1016,7 @@ class Race {
     // formation targets
     if (this.control && this.phase === 'formation') {
       const lead = cars[0];
-      this.timeToGreen = this._timeToLine(lead.s);
+      this.timeToGreen = this._timeToStart(lead.s);
       for (let k = 0; k < n; k++) {
         const c = cars[k], ai = c.ai;
         const pace = this.paceAt(c.s);
@@ -1020,7 +1036,13 @@ class Race {
       // opening corners: the pack is two-wide, so everyone leaves extra margin for the first half minute
       ai.caution = this.phase === 'racing' ? clamp(1 - (this.time - 12) / 22, 0, 1) : 0;
       if (this.lemans && !c._away) this._startDriver(c, dt, true);
-      else if (launching && !c._away) this._startDriver(c, dt, false);
+      else if ((launching || (c._holdLane && c.raceDist < this.laneEnd)) && !c._away) {
+        this._startDriver(c, dt, false);
+      } else if (c._holdLane) {
+        c._holdLane = false;
+        ai.syncToCar();
+        ai.update(dt, this.cars);
+      }
       else ai.update(dt, cars);
       if (ai.wantsRespawn && this.phase !== 'formation') this.respawn(c);
     }
@@ -1030,7 +1052,11 @@ class Race {
       const c = cars[k];
       if (c.remote) continue;
       tr.frame(c.s, fr);
-      const along = c.fwd[0] * fr.tx + c.fwd[2] * fr.tz;
+      // A pit return can be almost parallel to the opposite side of
+      // a hairpin. Check the direction of the lane the driver is on.
+      const inLane = Math.abs(c.d-fr.edgeShift)>fr.hw && tr.surveyRoad?.pitAt(c.pos[0],c.pos[2],gs);
+      const dir = inLane ? gs : fr;
+      const along = c.fwd[0] * dir.tx + c.fwd[2] * dir.tz;
       if (along < -0.3 && c.speed > 3) c._wrongT += dt; else c._wrongT = 0;
       c.wrongWay = c._wrongT > 1.0;
       if (c.up[1] < 0.3) c._flipT += dt; else c._flipT = 0;
@@ -1225,15 +1251,16 @@ class Race {
   // until the driver's machine asks for it again), and a client goes by where the host has it.
   _limits(dt) {
     if (this.phase !== 'racing' && this.phase !== 'finished') return;
-    const tr = this.track, n = tr.n, lane = tr.surveyRoad ? tr.surveyRoad.laneOut : null, fr = this._fr;
+    const tr = this.track, n = tr.n, fr = this._fr;
     for (const c of this.cars) {
       if (c.runner && c.runner.state !== 'away') continue;      // (parked for a Le Mans start)
       let d = c.d;
       if (c.remote) { tr.frame(c.s, fr); d = (c.pos[0] - fr.x) * fr.lx + (c.pos[2] - fr.z) * fr.lz; }   // (its d is sent clamped)
       const at = tr.wrapS(c.s) / tr.ds, i = Math.floor(at) % n, side = d >= 0 ? 0 : 1;
       // a barrier at the car's station (beside the pits the line is the lane's far edge, beyond the pit wall)
-      const wall = !(lane && lane[2 * i + side]) && tr.barLink[side][i] === 1, W = tr.wall[side];
-      const over = Math.abs(d) - (wall ? lerp(W[i], W[(i + 1) % n], at % 1) : (lane && lane[2 * i + side]) || W[i]);
+      const pit = tr.surveyRoad?.pitAt(c.pos[0],c.pos[2]);
+      const wall = !pit && tr.barLink[side][i] === 1, W = tr.wall[side];
+      const over = pit ? -10 : Math.abs(d) - (wall ? lerp(W[i], W[(i + 1) % n], at % 1) : W[i]);
       if (!c.outside) {
         if (over > (wall ? LIMIT_WALL_OUT : LIMIT_OUT)) { c.outside = true; c.outLeft = LIMIT_TIME; c._outT = 0; c._outDist = 0; c._outS = c.s; }
         continue;
@@ -1266,18 +1293,25 @@ class Race {
       car._tPrev = car._tNow;
       let ds = sNow - sPrev, crossed = 0;
       if (ds < -L * 0.5) { ds += L; crossed = 1; } else if (ds > L * 0.5) { ds -= L; crossed = -1; }
-      if (crossed === 1) {
+      // Returning to the shared boxes after only the GP loop at
+      // Nürburgring moves the car back before the line (crossed=-1).
+      // Reversing through that fork cannot award a lap or a sector.
+      if (crossed===1 && ds>1000 && tr.surveyRoad?.routes.has('fromGP')) {
+        car.crossings=Math.min(car.crossings+1,car._maxCross);
+        car.raceDist=(car.crossings-1)*L+sNow;
+        continue;
+      }
+      if (this.phase === 'formation') {
+        // Count every crossing of the timing stripe, including an
+        // outside front-row car arriving a fraction before pole. No
+        // lap is awarded until the leader reaches the start stripe.
+        car.crossings += crossed;
+        car.raceDist = (car.crossings - 1)*L + sNow;
+        if (i !== 0 || ds <= 0 || car.raceDist < this.rollingGate) continue;
+        const part = clamp(1-(car.raceDist-this.rollingGate)/ds,0,1);
+        this._green(h*part);
+      } else if (crossed === 1) {
         const frac = ds > 1e-9 ? clamp((L - sPrev) / ds, 0, 1) : 0;
-        if (this.phase === 'formation') {
-          // The outside front-row car can cross a curved timing line just before pole at T13.
-          // Keep its crossing until the leader gives the green.
-          if (i !== 0) {
-            car.crossings++;
-            car.raceDist = (car.crossings - 1) * L + sNow;
-            continue;
-          }
-          this._green(h * frac);
-        }
         const t = Math.max(0, (car.remote ? t0 : this.time) + h * frac);
         car.crossings++;
         if (car.crossings > car._maxCross) {
@@ -1361,6 +1395,7 @@ class Race {
       }
       const ai = c.ai;
       ai.mode = 'race';
+      c._holdLane = this.laneEnd != null && c.raceDist < this.laneEnd;
       ai.syncToCar();
       // the field goes at the green as promptly as a human on the throttle can: a few hundredths, not tenths
       ai.reaction = this.lemans ? (c.isPlayer ? 0 : c.board.end)       // (the driver's timetable: see _echelon)

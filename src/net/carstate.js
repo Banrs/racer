@@ -76,6 +76,10 @@ function writeCar(car, rec, dt = 0) {
     const R = w.radius;
     w.spin += w.omega * dt;
     w.cx = w.px - u[0] * R; w.cy = w.py - u[1] * R; w.cz = w.pz - u[2] * R;
+    // The packet contains the dominant ground. Recover the mixed
+    // fraction for sound and spray from the shared verge at this tyre.
+    w.gravelFraction = -1;
+    if (w.surface === 2 || w.surface === 3) car.track?.surveyRoad?.cover(w.cx, w.cz, w);
   }
 }
 

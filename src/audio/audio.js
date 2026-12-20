@@ -68,7 +68,11 @@ function packParams(st, snap, dt) {
           const w = wh[axle * 2 + side];
           if (!w || !w.onGround) continue;
           const lw = clamp((w.load || 0) / 4000, 0, 1.6), sf = clamp(w.surface | 0, 0, 4);
-          p[L.ROLL + sf] += Math.min(1, lw) * 0.25;
+          const roll = Math.min(1, lw) * 0.25;
+          if ((sf === 2 || sf === 3) && w.gravelFraction >= 0) {
+            p[L.ROLL + 2] += roll * (1 - w.gravelFraction);
+            p[L.ROLL + 3] += roll * w.gravelFraction;
+          } else p[L.ROLL + sf] += roll;
           if (sf === 2 || sf === 3) continue;                  // loose surfaces have their own voices
           const slip = Math.abs(w.slip || 0);
           const sc = smoothstep(0.55, 1.0, slip) * (1 - 0.55 * smoothstep(1.15, 2.2, slip)) * Math.min(1.2, lw) * moving;

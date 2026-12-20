@@ -39,9 +39,23 @@ class RacingLine {
       track.frame(i * ds, fr);
       cx[i] = fr.x; cz[i] = fr.z; lx[i] = fr.lx; lz[i] = fr.lz;
       const j = fr.i;
-      const kerb = (side) => track.surveyRoad ? Math.min(kerbUse, track.surveyRoad.kerbReach[2 * j + side]) : track.kerb[side][j] ? kerbUse : 0;
+      const kerb = (side) => {
+        if (!track.surveyRoad) return track.kerb[side][j] ? kerbUse : 0;
+        // A low painted apron will take a tyre. A raised kerb at speed
+        // can lift it just as the driver needs to brake for the next turn.
+        const road = track.surveyRoad, idx = 2 * j + side;
+        return Math.min(kerbUse, road.kerbReach[idx]) * saturate((0.07 - road.data.heightK[idx]) / 0.04);
+      };
       rawMax[i] = fr.edgeShift + fr.hw - half - margin + kerb(0);
       rawMin[i] = fr.edgeShift - fr.hw + half + margin - kerb(1);
+      if (track.surveyRoad) {
+        // Where a rail is close to the line the swept corners of a
+        // yawing car need more room than the static half-width. Keep a
+        // tracking allowance even at full kerb use (especially T13).
+        const clearance = half + 1.55;
+        rawMax[i] = Math.min(rawMax[i], Math.max(1.5,track.wall[0][j]-clearance));
+        rawMin[i] = Math.max(rawMin[i], Math.min(-1.5,clearance-track.wall[1][j]));
+      }
     }
     const dMax = boxSmooth(rawMax, 5, 2), dMin = boxSmooth(rawMin, 5, 2);
 
@@ -123,6 +137,16 @@ class RacingLine {
     }
     const gs = boxSmooth(g, 4, 2);
     for (let i = 0; i < M; i++) this.vcurv[i] = (gs[(i + 3) % M] - gs[(i - 3 + M) % M]) / (6 * ds);   // d2y/ds2: + in a dip, - over a crest
+    if (track.surveyRoad) {
+      // Unloading begins at the front axle. Leave braking room for
+      // suspension travel as the car comes out of a banked depression.
+      // Share the loss across the approach, never the compression gain.
+      const ahead = Math.round(3 * p.wheelbase / ds), vertical = this.vcurv.slice();
+      for (let i = 0; i < M; i++) {
+        const loss = vertical[i] - vertical[(i + ahead) % M];
+        this.vcurv[i] -= 0.5 * Math.max(0, loss);
+      }
+    }
 
     this.tire = makeTire(p.tire);
     this._vc = new Map();                        // corner speeds per grip (makeProfile)
@@ -173,9 +197,11 @@ class RacingLine {
 
   // Normal acceleration available to the tyres (m/s^2 per unit mass) at speed v on sample i.
   _normal(v, i, df = 1, trim = 0) {
-    const gz = Math.max(2.5, G + v * v * this.vcurv[i]);
+    const gz = G + v * v * this.vcurv[i];
     const load = trim > 0 ? 0.5 * AIR_DENSITY * v * v * aeroClA(this.p, trim) : aeroDownforce(this.p, v);
-    return gz + load * df / this.p.mass;
+    // On a sharp crest the road can fall away faster than gravity alone
+    // would pull the car down. That unloads the springs even with aero.
+    return Math.max(2.5, gz + load * df / this.p.mass);
   }
 
   _latAccel(v, i, grip, trim = 0, curvature = this.k[i], dfScale = 1) {

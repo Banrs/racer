@@ -1,10 +1,5 @@
-// Circuit de la Sarthe: a long, fast circuit (13.6 km, clockwise), largely on closed public roads through pine
-// woods and fields, with two chicanes on the Hunaudières straight. The road, kerbs, run-off and barriers come from the
-// survey (sarthe_survey.js, tools/survey/sarthe_export.py; on the public roads the race edge is the painted rive line
-// and the paved shoulder beyond it is run-off); the ground from IGN LiDAR HD (sarthe_terrain.js). Corner names are
-// the traditional place names (brand-named corners renamed); buildings, boards and advertising are invented. Plain data
-// only; see src/world/circuits/index.js for the format.
-import { SARTHE_SURVEY_GEOMETRY, SARTHE_SURVEY_SECTIONS, SARTHE_SURVEY_BAND_STEP, SARTHE_SURVEY_KERBS, SARTHE_SURVEY_ZONES } from './sarthe_survey.js';
+// IGN terrain and structures, aligned to the finish stripe.
+// The two chicanes and the public road lanes use the race configuration.
 import { SARTHE_HEIGHTS } from './sarthe_terrain.js';
 import { SARTHE_STRUCTURES } from './sarthe_structures.js';
 import { SARTHE_OVERHEAD } from './sarthe_overhead.js';
@@ -28,7 +23,7 @@ const GRANDSTANDS = {
     { name: 'Tribune 1', kind: 'terrace', side: 0, from: ['Tribune 1 (Tertre Rouge)'], fit: 'const' },
   ],
 };
-const zone = (side, from, to, barrier, step) => ({ side, from, to, barrier, step: step === 'step', runoff: 'grass', width: 6 });
+
 
 const SARTHE = {
   id: 'sarthe',
@@ -38,30 +33,24 @@ const SARTHE = {
   laps: 1,
   officialLength: 13626,
   credits: [
-    'Track edges, kerbs, run-off and barriers surveyed from IGN BD ORTHO® orthophotos 2025, 2022 and 2019; kerbs checked against race onboard footage and race-week photos.',
+    'Track edges, kerbs, run-off and barriers surveyed from IGN BD ORTHO® orthophotos and race onboard footage.',
     'Road surface, terrain and woodland from IGN LiDAR HD (January 2024 survey). IGN data: Licence Ouverte / Etalab 2.0.',
     'Search guide and structure footprints © OpenStreetMap contributors, ODbL 1.0 · openstreetmap.org/copyright',
   ],
 
-  layout: { ...SARTHE_SURVEY_GEOMETRY, datum: 40 },          // world y = surveyed height - 40 m
-  surveyProfile: { asset: 'sarthe_profile.bin' },
-  halfWidth: 6.0, widths: [], crossSectionsAsset: SARTHE_SURVEY_SECTIONS, bandStep: SARTHE_SURVEY_BAND_STEP,
-  // Le Mans (ACO) kerbs are yellow and blue
-  kerbScheme: 'yellowBlue', kerbSchemes: SARTHE_SURVEY_KERBS,
-  zoneDefault: { runoff: 'grass', width: 6, barrier: 'armco' },
-  // first trackside barrier per side and its kind, from the hand-annotated anchors (tools/survey/sarthe_export.py)
-  zones: SARTHE_SURVEY_ZONES.map(([side, from, to, barrier, step]) => zone(side, from, to, barrier, step)),
-
+  kerbScheme: 'yellowBlue',
   straightModeZones: [
-    // the previous layout's zones, moved onto the surveyed lap (tools/survey/remap_circuit.py)
+    // Gameplay deployment zones along the three Hunaudières straights.
     { start: 2732.1, end: 3842.1 }, { start: 4333.1, end: 5813.2 }, { start: 6574.2, end: 7459.2 }, // Hunaudières
     { start: 7819.2, end: 8349.2 }, { start: 8589.2, end: 8904.2 }, // Mulsanne to Indianapolis
     { start: 10226.3, end: 10551.3 }, // Arnage exit
   ],
-  sectors: [['hunaudieres_b', 0, 'start'], ['golf4', 0, 'end']],
+  // WEC 2026, timekeeping map v3. The 3D offsets from the control
+  // stripe (1900.70, 7672.13 and 144.86 m) projected into plan view.
+  sectors: [1899.73,7670.75],
   formationDistance: 560,
   // the start gantry where the LiDAR shows it (sarthe_overhead.js)
-  startGrid: { start: 0, poleBar: -10.3, rowGap: 16, poleSide: 1, gantry: SARTHE_OVERHEAD.start ?? 3 },
+  startGrid: { start: 144.85, poleBar: 134.55, rowGap: 16, poleSide: 1, gantry: SARTHE_OVERHEAD.start },
 
   // ---- world
   env: {
@@ -70,7 +59,7 @@ const SARTHE = {
     // aligned to the leaf grid): the whole 2.7 x 5.4 km loop plus the 7 % blend margin; the road mesh carries the
     // corridor out to 3 m behind the barriers, so the near map only has to meet it there. Forest mask 2048^2 (3.4 m)
     // so hedgerows survive.
-    heightfield: { ...SARTHE_HEIGHTS, offset: [0.023, -0.001] },   // the lap's control-line point in the survey frame
+    heightfield: { ...SARTHE_HEIGHTS },
     terrain: { center: [1354, 1359], farSize: 24576, farRes: 2048, nearSize: 6912, nearRes: 2592, forestRes: 2048, leafSize: 48, levels: 10 },
     lake: null,
     // the coarser near map meets the corridor mesh further out: the mesh reaches 5 m behind the barrier and dips
@@ -78,9 +67,9 @@ const SARTHE = {
     meshOuter: 5.0, meshSkirt: 0.35, liftBand: [1.0, 2.4], shelf: 7,
     // [from, to, bias, reach]: positive bias plants forest beside that stretch, negative clears it
     forest: [
-      [['tertre_rouge4', 0, 'start'], ['mulsanne', -150, 'start'], 0.75, 420],       // pine forest along the long straight
-      [['mulsanne', 120, 'end'], ['indy_entry', 0, 'end'], 0.6, 380],             // woods along the Étangs road
-      [['indianapolis', 0, 'end'], ['courbes_link', 0, 'end'], 0.3, 300],          // copses toward the Entrée des Courbes
+      [['tertre_rouge1', 0, 'end'], ['mulsanne', -150, 'start'], 0.75, 420],       // pine forest along the long straight
+      [['mulsanne', 120, 'end'], 9600, 0.6, 380],             // woods along the Étangs road
+      [['indianapolis', 0, 'end'], 11300, 0.3, 300],          // copses toward the Entrée des Courbes
       [['raccordement2', 0, 'end'], ['passerelle_chicane1', 0, 'start'], -0.9, 330],             // stadium section stays open
       [['esses1', 0, 'start'], ['tertre_rouge1', 0, 'end'], -0.3, 220],         // heath by the Esses
       [['courbes1', 0, 'start'], ['raccord_chicane1', 0, 'start'], -0.25, 200],     // open fields inside the last sector
@@ -101,13 +90,9 @@ const SARTHE = {
 
   // ---- venue (see src/world/trackside/trackside.js)
   venue: {
-    // pit lane surveyed (anchors/sarthe_pitlane.json): garage block (LiDAR facade at e 15.0 from the right white line, centre-line
-    // offset 7.3 + 15.0) from lap 13615 (-9) to 285; the lane runs from the pit wall's start (13511, -113) to its end (393).
-    // Lane lines (lap stations; e from the right white line, 2025 orthophoto): white, one along the pit-wall side (5.4), the pair
-    // between the fast and working lanes (8.9, 10.0) and the outer line (13.9)
-    pits: { a0: -9, a1: 285, lane: [-113, 393], front: 22.3, marks: [
-      { from: -64, to: 360, e: 5.4, w: 0.15, col: 'white' }, { from: -64, to: 360, e: 8.9, w: 0.15, col: 'white' },
-      { from: -64, to: 360, e: 10.0, w: 0.15, col: 'white' }, { from: -30, to: 285, e: 13.9, w: 0.15, col: 'white' }] },
+    // Venue footprint only. The entire pit lane and its markings
+    // follow the independent route in sarthe_circuit.bin.
+    pits: { a0: -9, a1: 285, lane: [-113,393], front: 22.3 },
     pitWing: true,                       // the pit building under a wing roof like the grandstand's (trackside.js)
     followGrade: true,
     // the surveyed footbridges (the first one carries the game's wordmark); the Passerelle after the Dunlop chicane
@@ -129,8 +114,8 @@ const SARTHE = {
     houses: [
       [['mulsanne', 0, 'start'], [[-60, 70, 0.2, 12, 9, 6.0], [-10, 92, -0.1, 14, 9, 6.4], [40, 84, 0.3, 10, 8, 5.6], [-110, 60, 0.0, 11, 8, 5.8]]],
       [['arnage', 0, 'start'], [[-70, 58, 0.25, 12, 9, 6.0], [-20, 74, -0.2, 11, 8, 5.6], [40, 64, 0.1, 13, 9, 6.2]]],
-      [['hunaudieres_b', 300, 'start'], [[0, -36, 0.0, 14, 10, 6.4], [30, -40, 0.1, 10, 8, 5.4]]],
-      [['hunaudieres_c3', 400, 'start'], [[0, 34, 0.05, 16, 10, 7.0], [40, 38, -0.1, 11, 8, 5.6]]],
+      [2310, [[0, -36, 0.0, 14, 10, 6.4], [30, -40, 0.1, 10, 8, 5.4]]],
+      [6850, [[0, 34, 0.05, 16, 10, 7.0], [40, 38, -0.1, 11, 8, 5.6]]],
     ],
     houseStyle: 'farm',
   },

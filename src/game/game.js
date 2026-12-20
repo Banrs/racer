@@ -857,19 +857,22 @@ class Game {
         // soil under them. Wet, the dust stays down.
         if (loose && sp > 1) {
           const gravel = sf === 3, Proll = Math.abs(w.Fres * vl), dry = 1 - 0.85 * wk;
-          const Pg = gravel ? Proll + Pslip : 0.2 * Proll + Pslip;
-          const qd = (gravel ? K_DUST_GRAVEL : K_DUST_SOIL) * Pg * dry * dt;
+          const stones = w.gravelFraction >= 0 ? w.gravelFraction : Number(gravel);
+          const rockWork = stones * (Proll + Pslip);
+          const soilWork = (1 - stones) * (0.2 * Proll + Pslip);
+          const dust = K_DUST_GRAVEL * rockWork * dry * dt;
+          const dirt = K_DUST_SOIL * soilWork * dry * dt;
           if (near) {
-            if (qd > 2e-4) {
-              mbuf[0] = 0; mbuf[1] = 0; mbuf[2] = 0; mbuf[3] = gravel ? qd : 0; mbuf[4] = gravel ? 0 : qd;
+            if (dust + dirt > 2e-4) {
+              mbuf[0] = 0; mbuf[1] = 0; mbuf[2] = 0; mbuf[3] = dust; mbuf[4] = dirt;
               fx.media(w.cx, w.cy, w.cz, v[0], v[1], v[2], f, u, r, tw / 2 + 0.1, 0.25, 0.5, mbuf, 2 + Math.ceil(8 * lod));
             }
             // (a parcel for every E_ joules, near the camera, each of as many stones or clods as the ground gives up for
             // that: thousands of stones a second off a tyre in gravel at speed)
-            let a = acc[ti] + Pg / (gravel ? E_STONE : E_TURF) * lod * dt;
+            let a = acc[ti] + (rockWork / E_STONE + soilWork / E_TURF) * lod * dt;
             const n = Math.floor(a); acc[ti] = a - n;
             if (n) fx.bits(w.cx, w.cy, w.cz, v[0], v[1], v[2], f, u, r, sf, n, w.radius, wr, tw, (gravel ? E_STONE / 4 : E_TURF / 20) / lod);
-          } else if (gravel) qL += qd; else qD += qd;
+          } else { qL += dust; qD += dirt; }
         }
       }
       // ---- water from the floor, thrown out of the diffuser.

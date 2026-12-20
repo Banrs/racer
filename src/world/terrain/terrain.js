@@ -304,7 +304,7 @@ ${country ? `  let canopyN = fD * smoothstep(${(env.trees.reach - 25).toFixed(1)
   ground.r = mix(ground.r, 0.72, max(farForest, shrub));
   // bare alpine soil
   let wDirt = sat((1.0 - turf) + smoothstep(0.2, 0.34, slope) * 0.6) * (1.0 - farForest);
-  ${country ? '  let plot = sat((beyond - 12.0) / 24.0) * (1.0 - sat(fD * wN * 2.2)) * (1.0 - farForest);' : ''}
+  ${country ? '  let plot = sat((beyond - 72.0) / 76.0) * (1.0 - sat(fD * wN * 2.2)) * (1.0 - farForest);' : ''}
   var dirt = Lay(vec3f(0.0), 0.0, vec2f(0.0), 0.0, 0.0);
   if (wDirt > 0.0 ${country ? '|| plot > 0.0' : ''}) {
     dirt = layAvg(${MAT.DIRT});

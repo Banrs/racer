@@ -15,15 +15,19 @@ const D = Math.SQRT1_2;
 const AXES = [[1, 0, 0], [0, 1, 0], [0, 0, 1], [D, 0, D], [D, 0, -D]];
 const FRAME_BASE = ORIGIN + 4 + AXES.length * SLICES;
 
+// [a, b, c] perpendicular to the lens axis (x, y, z), and 1 / its length. Same reference as lampFrame.
+function lensBasis(x, y, z) {
+  const v = Math.abs(y) > Math.fround(0.99), a = v ? y : -z, b = v ? -x : 0, c = v ? 0 : x;
+  return [a, b, c, 1 / (Math.hypot(a, b, c) || 1)];
+}
+
 // The packed direction and the bank of each moving beam are constant
 // across all views, air cells, rain samples and surface pixels this frame.
 // Pack the same right/up pair used by setProjectorView, scaled to the
 // width and height of the cone. The last two lanes hold its bounds.
 function projectBeam(u, o, dst) {
   const x = u[o + 8], y = u[o + 9], z = u[o + 10];
-  const vertical = Math.abs(y) > Math.fround(0.99);
-  const a = vertical ? y : -z, b = vertical ? -x : 0, c = vertical ? 0 : x;
-  const inv = 1 / (Math.hypot(a, b, c) || 1);
+  const [a, b, c, inv] = lensBasis(x, y, z);
   const sn = u[o + 11] * inv, cs = u[o + 12] * inv;
   const rx = a * cs + (b * z - c * y) * sn;
   const ry = b * cs + (c * x - a * z) * sn;
@@ -36,6 +40,17 @@ function projectBeam(u, o, dst) {
   u[dst + 6] = (rx * y - ry * x) / v;
   u[dst + 7] = 1 / Math.hypot(1, h);
 }
+// Cosine and sine of the cone that bounds a packed lamp (a point lamp's is the whole sphere).
+function coneOf(u, o) {
+  const kind = u[o + 7], cos = kind < 0.5 ? -1 : kind < 1.5 ? u[o + 11] : 1 / Math.hypot(1, u[o + 13]);
+  return [cos, Math.sqrt(Math.max(0, 1 - cos * cos))];
+}
+
+// A sphere of radius rad at offset d (d2 = |d|^2) from the lamp misses its cone widened by the sphere's angular
+// radius. Points, wide floods and spheres enclosing the lamp never miss.
+const outsideCone = (dx, dy, dz, d2, rad, u, o, cos, sin) => cos >= 0 && d2 > rad * rad
+  && dx * u[o + 8] + dy * u[o + 9] + dz * u[o + 10] < cos * Math.sqrt(d2 - rad * rad) - sin * rad - 0.01;
+
 const sliceOf = x => Math.max(0, Math.min(SLICES - 1, Math.floor(x / STEP + SLICES / 2)));
 
 // Support of a unit spherical sector along a direction whose dot with
@@ -48,11 +63,10 @@ function lightSlices(u, masks, centre) {
   masks.fill(0);
   u[ORIGIN] = centre[0]; u[ORIGIN + 1] = centre[1]; u[ORIGIN + 2] = centre[2];
   for (let i = 0; i < u[4]; i++) {
-    const o = 8 + 16 * i, range = Math.abs(u[o + 3]), kind = u[o + 7];
+    const o = 8 + 16 * i, range = Math.abs(u[o + 3]);
     const x = u[o] - u[ORIGIN], y = u[o + 1] - u[ORIGIN + 1], z = u[o + 2] - u[ORIGIN + 2];
-    const cosine = kind < 0.5 ? -1 : kind < 1.5 ? u[o + 11] : 1 / Math.hypot(1, u[o + 13]);
-    const sine = Math.sqrt(Math.max(0, 1 - cosine * cosine));
-    if (kind === 2) projectBeam(u, o, FRAME_BASE + i * 8);
+    const [cosine, sine] = coneOf(u, o);
+    if (u[o + 7] === 2) projectBeam(u, o, FRAME_BASE + i * 8);
     for (let j = 0; j < AXES.length; j++) {
       const a = AXES[j], p = x * a[0] + y * a[1] + z * a[2];
       const v = a[0] * u[o + 8] + a[1] * u[o + 9] + a[2] * u[o + 10];
@@ -76,21 +90,13 @@ function fillCell(cells, dst, list, lamps, x0, y0, z0) {
   for (let k = 0; k < list.length; k++) {
     const id = list[k][0], o = 16 * id, word = dst + (k >> 1);
     cells[word] = k & 1 ? (cells[word] & 0xffff) | id << 16 : (cells[word] & 0xffff0000) | id;
-    const range = Math.abs(lamps[o + 3]), kind = lamps[o + 7];
-    const cos = kind === 1 ? lamps[o + 11] : kind === 2 ? 1 / Math.hypot(1, lamps[o + 13]) : -1;
-    const sin = Math.sqrt(Math.max(0, 1 - cos * cos));
+    const range = Math.abs(lamps[o + 3]), [cos, sin] = coneOf(lamps, o);
     for (let i = 0; i < 64; i++) {
       const x = x0 + ((i & 3) + 0.5) * step - lamps[o];
       const z = z0 + (((i >> 2) & 3) + 0.5) * step - lamps[o + 2];
       const y = y0 + ((i >> 4) + 0.5) * step - lamps[o + 1];
       const d2 = x * x + y * y + z * z;
-      if (d2 > (range + radius) ** 2) continue;
-      // Expand the cone by the angular radius of the cube's enclosing
-      // sphere. Keep points, wide floods and spheres enclosing the lamp.
-      if (cos >= 0 && d2 > radius * radius) {
-        const along = x * lamps[o + 8] + y * lamps[o + 9] + z * lamps[o + 10];
-        if (along < cos * Math.sqrt(d2 - radius * radius) - sin * radius - 0.01) continue;
-      }
+      if (d2 > (range + radius) ** 2 || outsideCone(x, y, z, d2, radius, lamps, o, cos, sin)) continue;
       cells[dst + ID_WORDS + i] |= 1 << k;
     }
   }
@@ -136,7 +142,8 @@ fn beamProfile(q: vec2f) -> vec3f {
   let core = exp2(-15.0 * xx - 112.0 * yy);
   let taper = inverseSqrt(1.0 + 22.0 * yy);
   let field = 0.33 * exp2(-3.7 * xx) * taper * taper * taper;
-  let rim = 0.009 * (1.0 - smoothstep(0.0, 0.09, abs(r2 - 0.46))) * exp2(-48.0 * yy);
+  var rim = 0.0;
+  if (abs(r2 - 0.46) < 0.09) { rim = 0.009 * (1.0 - smoothstep(0.0, 0.09, abs(r2 - 0.46))) * exp2(-48.0 * yy); }
   return (core + field + rim) * (shutter * (1.0 - smoothstep(0.34, 1.0, r2)) / 1.33)
     * mix(vec3f(1.0), vec3f(0.83, 0.94, 1.03), smoothstep(0.04, 0.58, r2));
 }`;
@@ -218,64 +225,6 @@ fn evalLightDiffuse(l: Light, p: vec3f, N: vec3f, diffC: vec3f) -> vec3f {
   if (nl <= 0.0) { return vec3f(0.0); }
   let E = lightIrradianceDir(l, Ld, d2, r2, 0.3);
   return diffC * (nl / PI) * E;
-}`;
-// The lighting pass's lamps: the GGX BRDF, shadowed (lampShadow) where a lamp adds anything visible. Needs
-// D_GGX / V_Smith / F_Schlick (WGSL_BRDF), view and lampShadow besides WGSL_LIGHTS_CORE.
-const shadowedLamp = (l, scale, visibility) => `
-      let e = evalLight(${l}, p, N, Vv, diffC, f0, rough, nv, wrap, layer)${scale};
-      if (max(e.r, max(e.g, e.b)) * view.preExp.x > 0.0004) { sum += e * ${visibility}; }
-      else { sum += e; }`;
-const WGSL_LIGHTS_SHADOWED = /* wgsl */`
-fn evalLight(l: Light, p: vec3f, N: vec3f, Vv: vec3f, diffC: vec3f, f0: vec3f, rough: f32, nv: f32, wrap: f32, layer: vec2f) -> vec3f {
-  let delta = l.pos.xyz - p;
-  let d2 = dot(delta, delta);
-  let r2 = l.pos.w * l.pos.w;
-  if (d2 >= r2 || d2 < 1e-8) { return vec3f(0.0); }
-  let invD = inverseSqrt(d2);
-  let Ld = delta * invD;
-  let nl = dot(N, Ld);
-  // Integrate a finite source at the terminator. A constant wrap on a grazing headlight
-  // lights the back of the asphalt and erases the range and grade of the road.
-  let radius = min(0.5, l.prm.w * invD);
-  if (nl <= -max(wrap, radius)) { return vec3f(0.0); }
-  let E = lightIrradianceDir(l, Ld, d2, r2, 0.3);
-  if (all(E <= vec3f(0.0))) { return vec3f(0.0); }
-  let cosine = max(0.0, nl) + 0.25 * sq(max(radius - abs(nl), 0.0)) / max(radius, 0.0001);
-  let diff = max(cosine, sat((nl + wrap) / (1.0 + wrap)));
-  if (cosine <= 0.0) { return diffC * (diff / PI) * E; }
-  let hv = Ld + Vv;
-  let H = hv * inverseSqrt(max(dot(hv, hv), 1e-8));
-  let nh = sat(dot(N, H)); let vh = sat(dot(Vv, H));
-  let F = F_Schlick(f0, vh);
-  let a = min(1.0, max(0.094 * 0.094, rough * rough) + 0.5 * radius);
-  let diffuseReturn = select(1.0, aggregateDiffuse(dot(Vv, Ld), nv, cosine, rough), layer.y >= 0.16);
-  var brdf = diffC * (vec3f(1.0) - F) * (diff * diffuseReturn / PI)
-           + F * (D_GGX(nh, a) * V_Smith(nv, cosine, a) * cosine);
-  if (layer.x > 0.0) {
-    let ac = min(1.0, layer.y + 0.5 * radius);
-    let Fc = layer.x * F_Schlick1(0.04, vh);
-    brdf = brdf * (1.0 - Fc) + vec3f(Fc * D_GGX(nh, ac) * V_Smith(nv, cosine, ac) * cosine);
-  }
-  return brdf * E;
-}
-fn localLightsShadowed(p: vec3f, N: vec3f, Vv: vec3f, diffC: vec3f, f0: vec3f, rough: f32, nv: f32, wrap: f32, layer: vec2f, under: f32) -> vec3f {
-  var sum = vec3f(0.0);
-  let cb = lampCell(p);
-  var slots = cb.y;
-  while (slots != 0u) {
-    let k = countTrailingZeros(slots);
-    slots &= slots - 1u;
-    let id = cellLamp(cb.x, k);
-    let lv = staticLampLevel(id);
-    ${shadowedLamp('staticLights[id]', ' * lv * under', 'lampShadow(id, staticLights[id], p)')}
-  }
-  var candidates = dynamicMask(p);
-  while (candidates != 0u) {
-    let i = i32(countTrailingZeros(candidates));
-    candidates &= candidates - 1u;
-    ${shadowedLamp('lightU.dyn[i]', ' * select(under, 1.0, i < i32(lightU.head2.w))', 'dynamicVisibility(i, p, N)')}
-  }
-  return sum;
 }`;
 // Diffuse only, unshadowed. staticLightsDiffuse: the static lamps that burn now (ddgi.js takes these alone: the
 // headlamps move faster than its probes follow).
@@ -381,11 +330,9 @@ class Lights {
     out[o + 8] = d[0] / dl; out[o + 9] = d[1] / dl; out[o + 10] = d[2] / dl; out[o + 11] = cosd(outer);
     out[o + 12] = 1 / Math.max(cosd(inner) - cosd(outer), 1e-3); out[o + 13] = L.spreadH ?? 0.5; out[o + 14] = L.spreadV ?? 0.12; out[o + 15] = L.radius ?? 0.3;
     if (kind === 2) {
-      // The unused cone fields hold the orientation of the lens around its axis. Same reference as lampFrame.
+      // The unused cone fields hold the orientation of the lens around its axis.
       const x = out[o + 8], y = out[o + 9], z = out[o + 10];
-      const vertical = Math.abs(y) > Math.fround(0.99);
-      const a = vertical ? y : -z, b = vertical ? -x : 0, c = vertical ? 0 : x;
-      const inv = 1 / (Math.hypot(a, b, c) || 1), r = L.right;
+      const [a, b, c, inv] = lensBasis(x, y, z), r = L.right;
       out[o + 11] = r ? ((b * z - c * y) * r[0] + (c * x - a * z) * r[1] + (a * y - b * x) * r[2]) * inv : 0;
       out[o + 12] = r ? (a * r[0] + b * r[1] + c * r[2]) * inv : 1;
     }
@@ -479,4 +426,4 @@ class Lights {
   }
 }
 
-export { LIGHTS_PER_CELL, WGSL_LIGHT_TYPES, WGSL_LIGHTS_CORE, WGSL_LIGHTS_SHADOWED, WGSL_LIGHTS_DIFFUSE, Lights, illuminance, isSpot, lampOuter, lampAim };
+export { LIGHTS_PER_CELL, coneOf, outsideCone, WGSL_LIGHT_TYPES, WGSL_LIGHTS_CORE, WGSL_LIGHTS_DIFFUSE, Lights, illuminance, isSpot, lampOuter, lampAim };

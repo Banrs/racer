@@ -206,28 +206,18 @@ fn ssaoAt(fragPos: vec2f, z: f32, withBent: bool) -> vec4f {
   let dim = vec2i(textureDimensions(aoTex)) - vec2i(1);
   let z001 = 0.01 * z;
   let wx0 = w.x == 0.0; let wy0 = w.y == 0.0;
-  var sum = 0.0; var wsum = 0.0;
-  if (!withBent) {
-    for (var j = 0; j < 2; j++) { for (var i = 0; i < 2; i++) {
-      if ((i == 1 && wx0) || (j == 1 && wy0)) { continue; }
-      let t = textureLoad(aoTex, clamp(i0 + vec2i(i, j), vec2i(0), dim), 0);
-      let bw = mix(1.0 - w.x, w.x, f32(i)) * mix(1.0 - w.y, w.y, f32(j));
-      // (the common z numerator of the depth weights cancels in the visibility ratio and the normalise)
-      let dw = 1.0 / (z001 + abs(t.g - z) * 14.0);
-      sum += t.r * bw * dw; wsum += bw * dw;
-    } }
-    return vec4f(0.0, 0.0, 0.0, sum / max(wsum, 1e-6));
-  }
-  var bent = vec3f(0.0);
+  var sum = 0.0; var wsum = 0.0; var bent = vec3f(0.0);
   for (var j = 0; j < 2; j++) { for (var i = 0; i < 2; i++) {
     if ((i == 1 && wx0) || (j == 1 && wy0)) { continue; }
     let t = textureLoad(aoTex, clamp(i0 + vec2i(i, j), vec2i(0), dim), 0);
     let bw = mix(1.0 - w.x, w.x, f32(i)) * mix(1.0 - w.y, w.y, f32(j));
+    // (the common z numerator of the depth weights cancels in the visibility ratio and the normalise)
     let dw = 1.0 / (z001 + abs(t.g - z) * 14.0);
     sum += t.r * bw * dw; wsum += bw * dw;
-    bent += octDecode(t.ba) * bw * dw;
+    if (withBent) { bent += octDecode(t.ba) * bw * dw; }
   } }
-  return vec4f(normalize(bent + vec3f(0.0, 1e-5, 0.0)), sum / max(wsum, 1e-6));
+  if (withBent) { bent = normalize(bent + vec3f(0.0, 1e-5, 0.0)); }
+  return vec4f(bent, sum / max(wsum, 1e-6));
 }
 // The GI pass's diffuse light (half resolution, pre-exposed rgb = E/pi * view.preExp.x), upsampled with normal- and
 // exponential-depth-aware bilateral weights so dark walls/undersides never bleed across kerbs, barriers, or car creases.
@@ -392,22 +382,8 @@ fn lampShadowMask(l: Light, p: vec3f, mask0: u32, height: f32, range2: f32) -> f
   let dist = length(d3);
   return carMaskShadow(p, mask0, height, range2, dist, d3 / dist, l.prm.w);
 }
-// ---- local lamps (the lighting model of lights.js WGSL_LIGHTS_SHADOWED). Each lamp is loaded once, the range and
-// cone tests run before the surface BRDF terms, the projector frame is built once for its beam profile and its
-// depth-map filter, and the per-pixel BRDF (aBase, road aggregate terms) is shared across all lamps.
-fn beamProfileL(q: vec2f) -> vec3f {
-  let xx = q.x * q.x; let yy = q.y * q.y;
-  let r2 = xx + yy;
-  if (r2 >= 1.0) { return vec3f(0.0); }
-  let shutter = 1.0 - 0.90 * smoothstep(-0.02, 0.071, q.y) - 0.07 * smoothstep(0.085, 0.36, q.y);
-  let core = exp2(-15.0 * xx - 112.0 * yy);
-  let taper = inverseSqrt(1.0 + 22.0 * yy);
-  let field = 0.33 * exp2(-3.7 * xx) * taper * taper * taper;
-  var rim = 0.0;
-  if (abs(r2 - 0.46) < 0.09) { rim = 0.009 * (1.0 - smoothstep(0.0, 0.09, abs(r2 - 0.46))) * exp2(-48.0 * yy); }
-  return (core + field + rim) * (shutter * (1.0 - smoothstep(0.34, 1.0, r2)) / 1.33)
-    * mix(vec3f(1.0), vec3f(0.83, 0.94, 1.03), smoothstep(0.04, 0.58, r2));
-}
+// ---- local lamps. Each lamp is loaded once, the range and cone tests run before the surface BRDF terms, projectors
+// read the frame packed on the CPU, and the per-pixel BRDF (aBase, road aggregate terms) is shared across all lamps.
 fn evalLamp(l: Light, index: i32, p: vec3f, N: vec3f, Vv: vec3f, diffC: vec3f, f0: vec3f, nv: f32, wrap: f32, layer: vec2f, aBase: f32, aggK: vec2f) -> vec3f {
   let delta = l.pos.xyz - p;
   let d2 = dot(delta, delta);
@@ -438,7 +414,7 @@ fn evalLamp(l: Light, index: i32, p: vec3f, N: vec3f, Vv: vec3f, diffC: vec3f, f
       uv = beamCoords(l, -Ld).xy;
     }
     let falloff = sat(1.0 - sq(d2 / r2));
-    E = l.color.rgb * beamProfileL(uv) * (falloff * falloff / max(0.67 + d2, 0.3));
+    E = l.color.rgb * beamProfile(uv) * (falloff * falloff / max(0.67 + d2, 0.3));
   } else {
     let win = sat(1.0 - (d2 * d2) / (r2 * r2));
     E = l.color.rgb * (I * win * win / max(d2, 0.3));
@@ -467,79 +443,15 @@ fn evalLamp(l: Light, index: i32, p: vec3f, N: vec3f, Vv: vec3f, diffC: vec3f, f
   }
   return brdf * E;
 }
-// Moving follow-car projectors: evaluation and the fused 5-tap beam-depth visibility share the lamp's frame.
-fn evalProjectorShadow(l: Light, index: i32, p: vec3f, N: vec3f, Vv: vec3f, diffC: vec3f, f0: vec3f, nv: f32, wrap: f32, layer: vec2f, aBase: f32, aggK: vec2f) -> vec3f {
-  let delta = l.pos.xyz - p;
-  let d2 = dot(delta, delta);
-  let r2 = l.pos.w * l.pos.w;
-  if (d2 >= r2 || d2 < 1e-8) { return vec3f(0.0); }
-  let invD = inverseSqrt(d2);
-  let Ld = delta * invD;
-  let nl = dot(N, Ld);
-  let radius = min(0.5, l.prm.w * invD);
-  if (nl <= -max(wrap, radius)) { return vec3f(0.0); }
-  let cd = dot(-Ld, l.dir.xyz);
-  if (cd < inverseSqrt(1.0 + l.prm.y * l.prm.y)) { return vec3f(0.0); }
-  let uve = beamUV(index, -Ld, cd);
-  let falloff = sat(1.0 - sq(d2 / r2));
-  let E = l.color.rgb * beamProfileL(uve) * (falloff * falloff / max(0.67 + d2, 0.3));
-  if (all(E <= vec3f(0.0))) { return vec3f(0.0); }
-  let cosine = max(0.0, nl) + 0.25 * sq(max(radius - abs(nl), 0.0)) / max(radius, 0.0001);
-  var diff = cosine;
-  if (wrap != 0.0) { diff = max(cosine, sat((nl + wrap) / (1.0 + wrap))); }
-  var e = vec3f(0.0);
-  if (cosine <= 0.0) {
-    e = diffC * (diff / PI) * E;
-  } else {
-    let hv = Ld + Vv;
-    let H = hv * inverseSqrt(max(dot(hv, hv), 1e-8));
-    let nh = sat(dot(N, H)); let vh = sat(dot(Vv, H));
-    let F = F_Schlick(f0, vh);
-    let a = min(1.0, aBase + 0.5 * radius);
-    var diffReturn = 1.0;
-    if (layer.y >= 0.16) {
-      let back = sat((dot(Vv, Ld) - nv * cosine) / max(0.1, max(cosine, nv)));
-      diffReturn = 1.0 + back * aggK.x - aggK.y;
-    }
-    var brdf = diffC * (vec3f(1.0) - F) * (diff * diffReturn / PI)
-             + F * (D_GGX(nh, a) * V_Smith(nv, cosine, a) * cosine);
-    if (layer.x > 0.0) {
-      let ac = min(1.0, layer.y + 0.5 * radius);
-      let Fc = layer.x * F_Schlick1(0.04, vh);
-      brdf = brdf * (1.0 - Fc) + vec3f(Fc * D_GGX(nh, ac) * V_Smith(nv, cosine, ac) * cosine);
-    }
-    e = brdf * E;
-  }
-  if (max(e.r, max(e.g, e.b)) * view.preExp.x <= 0.0004) { return e; }
-  let toPoint = p - l.pos.xyz;
-  let d = length(toPoint);
-  let biased = toPoint + N * (0.0015 + 0.00062 * d);
-  let frame = mat3x3f(lightU.frames[index * 2].xyz * l.prm.y, lightU.frames[index * 2 + 1].xyz * l.prm.z, l.dir.xyz);
-  let pb = biased * frame;
-  let q = vec3f(pb.xy / (max(pb.z, 0.001) * l.prm.yz), pb.z);
-  if (q.z <= LAMP_NEAR) { return e; }
-  let uv = ndcToUv(q.xy);
-  let grazing = 1.0 - sat(dot(N, -toPoint) / max(d, 0.01));
-  let z = 1.0 - LAMP_NEAR / q.z - (0.0000024 + 0.0000036 * grazing) - 0.001 / q.z;
-  let centre = textureSampleCompareLevel(beamDepth, shadowCmp, uv, index, z);
-  let size = vec2f(textureDimensions(beamDepth));
-  let pixel = vec2i(clamp(uv * size, vec2f(0.0), size - 1.0));
-  let invBlocker = (1.0 - textureLoad(beamDepth, pixel, index, 0)) / LAMP_NEAR;
-  let spread = (0.5 * l.prm.w / l.prm.yz) * max(0.0, invBlocker - 1.0 / q.z);
-  let texel = clamp(spread * size, vec2f(0.74), vec2f(4.0)) / size;
-  let u = vec2f(0.83, -0.56) * texel;
-  let v = vec2f(0.56, 0.83) * texel;
-  let axisN = (N * frame).xy;
-  let incidence = max(-dot(N, biased), max(0.012 * d, 0.02));
-  let grad = 2.0 * LAMP_NEAR * l.prm.yz * vec2f(1.0, -1.0) * axisN / incidence;
-  let limit = 0.16 * LAMP_NEAR / q.z;
-  let du = clamp(dot(grad, u), -limit, limit);
-  let dv = clamp(dot(grad, v), -limit, limit);
-  let ring = textureSampleCompareLevel(beamDepth, shadowCmp, uv + u, index, z + du)
-           + textureSampleCompareLevel(beamDepth, shadowCmp, uv - u, index, z - du)
-           + textureSampleCompareLevel(beamDepth, shadowCmp, uv + v, index, z + dv)
-           + textureSampleCompareLevel(beamDepth, shadowCmp, uv - v, index, z - dv);
-  return e * (centre * 0.24 + ring * 0.19);
+// A lamp's light e at p, shadowed by the cars that its sector table (fixed: the static lamps') lists. Light too dim
+// to see skips the shadow test.
+fn carShadowed(e: vec3f, l: Light, p: vec3f, id: u32, fixed: bool) -> vec3f {
+  let beam = l.color.w > 1.5;
+  let cm = select(gCarMasks.x, gCarMasks.y, beam);
+  if (cm == 0u || max(e.r, max(e.g, e.b)) * view.preExp.x <= 0.0004) { return e; }
+  var casters: u32;
+  if (fixed) { casters = fixedCasters(id, p.xz - l.pos.xz); } else { casters = shadowCasters(i32(id), p.xz - l.pos.xz); }
+  return e * lampShadowMask(l, p, cm & casters, select(3.5, 6.0, beam), select(484.0, 3025.0, beam));
 }
 fn localLightsShadowed(p: vec3f, N: vec3f, Vv: vec3f, diffC: vec3f, f0: vec3f, rough: f32, nv: f32, wrap: f32, layer: vec2f, under: f32, cb: vec2u, moving: u32, reflector: bool) -> vec3f {
   var sum = vec3f(0.0);
@@ -557,17 +469,7 @@ fn localLightsShadowed(p: vec3f, N: vec3f, Vv: vec3f, diffC: vec3f, f0: vec3f, r
     let l = staticLights[id];
     let lv = select(lightU.head2.y, 1.0, l.pos.w < 0.0);
     if (lv == 0.0) { continue; }
-    let e = evalLamp(l, -1, p, N, Vv, diffC, f0, nv, wrap, layer, aBase, aggK) * lv * under;
-    if (max(e.r, max(e.g, e.b)) * view.preExp.x > 0.0004) {
-      let beam = l.color.w > 1.5;
-      let cm = select(gCarMasks.x, gCarMasks.y, beam);
-      var vis = 1.0;
-      if (cm != 0u) {
-        let mask = cm & fixedCasters(id, p.xz - l.pos.xz);
-        vis = lampShadowMask(l, p, mask, select(3.5, 6.0, beam), select(484.0, 3025.0, beam));
-      }
-      sum += e * vis;
-    } else { sum += e; }
+    sum += carShadowed(evalLamp(l, -1, p, N, Vv, diffC, f0, nv, wrap, layer, aBase, aggK) * lv * under, l, p, id, true);
   }
   var candidates = moving;
   let projN = i32(lightU.head2.w);
@@ -576,27 +478,18 @@ fn localLightsShadowed(p: vec3f, N: vec3f, Vv: vec3f, diffC: vec3f, f0: vec3f, r
     candidates &= candidates - 1u;
     let l = lightU.dyn[i];
     var diffuse = diffC;
-    if (reflector && (i < projN || l.color.w > 1.5)) {
+    if (reflector && l.color.w > 1.5) {
       // Narrow return cone around the light, fading for spectators
       // off the car axis. No emission when the headlights sweep away.
       let align = dot(Vv, normalize(l.pos.xyz - p));
       diffuse *= 1.0 + 38.0 * sq(smoothstep(0.982, 0.999, align));
     }
     if (i < projN) {
-      sum += evalProjectorShadow(l, i, p, N, Vv, diffuse, f0, nv, wrap, layer, aBase, aggK);
+      let e = evalLamp(l, i, p, N, Vv, diffuse, f0, nv, wrap, layer, aBase, aggK);
+      if (max(e.r, max(e.g, e.b)) * view.preExp.x <= 0.0004) { sum += e; } else { sum += e * beamVisibility(i, p, N, true); }
       continue;
     }
-    let e = evalLamp(l, i, p, N, Vv, diffuse, f0, nv, wrap, layer, aBase, aggK) * under;
-    if (max(e.r, max(e.g, e.b)) * view.preExp.x > 0.0004) {
-      let beam = l.color.w > 1.5;
-      let cm = select(gCarMasks.x, gCarMasks.y, beam);
-      var vis = 1.0;
-      if (cm != 0u) {
-        let mask = cm & shadowCasters(i, p.xz - l.pos.xz);
-        vis = lampShadowMask(l, p, mask, select(3.5, 6.0, beam), select(484.0, 3025.0, beam));
-      }
-      sum += e * vis;
-    } else { sum += e; }
+    sum += carShadowed(evalLamp(l, i, p, N, Vv, diffuse, f0, nv, wrap, layer, aBase, aggK) * under, l, p, u32(i), false);
   }
   return sum;
 }
@@ -960,35 +853,19 @@ fn shadeLit(in: FsOut) -> vec4f {
   let model = i32(mat.r * 255.0 + 0.5);
   let param = mat.g;
   let viewZ = view.camRight.w / depth;
-  // The GI upsampling decides whether the bent ambient-occlusion normal is read at all (analytic fallback and the
-  // bent-normal debug view); on the probe/traced tiers only AO's visibility is used.
+  // The GI upsampling decides whether the bent ambient-occlusion normal is read at all (the analytic fallback); on
+  // the probe/traced tiers only AO's visibility is used.
   let gb = groundBounce(in.pos.xy, viewZ, N);
   let probes = gb.a > 1.5;
   let rtgi = cu.extra.w > 0.5 && gb.a > 0.5 && !probes;
   let fullGI = rtgi || probes;
-  let dbg = i32(view.misc2.y);
   var aoS = vec4f(N, 1.0);
-  if (view.pad.z < 0.5) { aoS = ssaoAt(in.pos.xy, viewZ, !fullGI || dbg == 14); }
+  if (view.pad.z < 0.5) { aoS = ssaoAt(in.pos.xy, viewZ, !fullGI); }
   let dist = viewZ * length(rayU);
   let p = view.camPos.xyz + ray * dist;
   let carVis = carOcclusion(p, N);
   let ao = mat.b * mix(1.0, aoS.w, select(0.95, 0.22, model == ${MODEL.GRASS})) * carVis.x;
   let Vv = -ray;
-
-  var dbgScale = 0.0;
-  if (dbg != 0) {
-    dbgScale = 0.5 / max(view.sunColor.w, 1e-12) * view.preExp.x;
-    if (dbg == 1) { return vec4f(hdr3(albedo * dbgScale), 1.0); }
-    if (dbg == 2) { return vec4f(hdr3((N * 0.5 + 0.5) * dbgScale), 1.0); }
-    if (dbg == 3) { return vec4f(hdr3(vec3f(rough) * dbgScale), 1.0); }
-    if (dbg == 4) { return vec4f(hdr3(vec3f(ao) * dbgScale), 1.0); }
-    if (dbg == 13) { return vec4f(hdr3(vec3f(carVis.x, aoS.w, carU.head.x / 20.0) * dbgScale), 1.0); }
-    if (dbg == 14) {
-      let nb = normalize(mix(N, aoS.xyz, select(0.75, 0.2, model == ${MODEL.GRASS} || model == ${MODEL.FOLIAGE}) * (1.0 - aoS.w * 0.5)));
-      return vec4f(hdr3((nb * 0.5 + 0.5) * dbgScale), 1.0);
-    }
-    if (dbg == 7) { return vec4f(hdr3(vec3f(terrainSun(p), 0.0) * dbgScale), 1.0); }
-  }
 
   // (blue noise: sun-shadow rotation and the contact march's offset; only needed when the sun branch runs)
   var noise = 0.0; var noiseY = 0.0;
@@ -1030,7 +907,6 @@ fn shadeLit(in: FsOut) -> vec4f {
     }
   }
   if (shadow > 0.01 && ndl > 0.02 && model != ${MODEL.GRASS}) { shadow *= contactShadow(p + N * (0.012 + dist * 0.0005 + 0.015 * (1.0 - sat(ndl))), L, dist, ndl, noiseY); }
-  if (dbg == 6) { return vec4f(hdr3(vec3f(shadow) * dbgScale), 1.0); }
 
   // ---- direct sun (no direct light under a closed deck: sunE is zero there, skip the BRDF)
   let directOn = luma(sunE) > 0.0;
@@ -1047,7 +923,6 @@ fn shadeLit(in: FsOut) -> vec4f {
   // ---- ambient
   // sky from the probe (upper hemisphere), plus light bounced off the ground below
   let bounce = select(gb.rgb, vec3f(0.0), fullGI);
-  if (dbg == 16) { return vec4f(hdr3(gb.rgb * view.preExp.x), 1.0); }
   var irr = vec3f(0.0);
   if (!fullGI) {
     let nb = normalize(mix(N, aoS.xyz, select(0.75, 0.2, model == ${MODEL.GRASS} || model == ${MODEL.FOLIAGE}) * (1.0 - aoS.w * 0.5)));
@@ -1063,7 +938,7 @@ fn shadeLit(in: FsOut) -> vec4f {
   // lobe is the coarser of the two mips the lookup blends (the cube's mips step a quarter in roughness).
   // (the environment lookup direction is only needed when the cube is sampled or a clear coat reads Re)
   var Re = N; var Rr = N;
-  if (!fullGI || rough < 0.75 || model == ${MODEL.CLEARCOAT} || dbg == 11) {
+  if (!fullGI || rough < 0.75 || model == ${MODEL.CLEARCOAT}) {
     let rUp = ceil(rough * ${(PROBE_MIPS - 1).toFixed(1)}) / ${(PROBE_MIPS - 1).toFixed(1)};
     let lobe = min(0.05 + 5.0 * rUp * rUp, 0.8) * smoothstep(0.3, 0.8, N.y);
     Re = normalize(R + N * max(lobe - dot(R, N), 0.0));
@@ -1077,11 +952,6 @@ fn shadeLit(in: FsOut) -> vec4f {
     ssr = ssrAt(in.pos.xy, viewZ, depth, N, traceRough);
   }
   let ssrBase = select(ssr, vec4f(0.0), coated);
-  if (dbg == 11) {
-    let e0 = textureSampleLevel(envCube, lin, Rr, rough * ${(PROBE_MIPS - 1).toFixed(1)}).rgb;
-    return vec4f(hdr3((ssr.rgb + e0 * (1.0 - ssr.a) * 0.15) * view.preExp.x), 1.0);
-  }
-  if (dbg == 12) { return vec4f(hdr3(vec3f(ssr.a, 0.0, 0.0) * dbgScale), 1.0); }
   let aoP = mix(1.0, aoS.w, select(0.95, 0.22, model == ${MODEL.GRASS})) * carVis.x;
   // Under GI a rough surface (smoothstep == 1 from 0.75) takes the probe's light alone, so neither envVis (the
   // specular sky visibility, 4 bilinear taps) nor the environment cube sample is read for it. Road polish,
@@ -1378,11 +1248,7 @@ fn flashAir(ray: vec3f, d: f32) -> vec3f {
     }
     return vec4f(hdr3((sky * fvs.a + fvs.rgb) * view.preExp.x), 1.0);
   }
-  // (lighting already pre-exposed its own debug views; only bypass atmosphere for lighting-owned debug IDs so FSR/TAA debug modes receive the real scene)
   let lit = textureLoad(litTex, pix, 0).rgb;
-  let dbg = i32(view.misc2.y);
-  // (lighting-owned debug IDs 1,2,3,4,6,7,11,12,13,14,16)
-  if (dbg > 0 && dbg < 32 && (((96478u >> u32(dbg)) & 1u) != 0u)) { return vec4f(lit, 1.0); }
   var color = lit / view.preExp.x;
   let dist = view.camRight.w / depth * length(rayU);
   let p = view.camPos.xyz + ray * dist;

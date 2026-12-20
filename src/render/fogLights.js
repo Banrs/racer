@@ -2,6 +2,7 @@
 // fog volume. The grid is at most 160 x 90 x 96. The two masks answer
 // different questions: who can illuminate it and who can reject history?
 import { V } from './common.js';
+import { coneOf, outsideCone } from './lights.js';
 
 const X = 10, Y = 6, Z = 48, STRIDE = X * Y;
 const WGSL_FOG_LIGHTS = /* wgsl */`
@@ -27,11 +28,7 @@ class FogLights {
     if (!count) { masks.fill(0, 0, words); return words; }
     const tx = view[V.misc], ty = view[V.misc + 1];
     const p = V.camPos, r = V.camRight, t = V.camUp, f = V.camFwd;
-    for (let i = 0, o = 8; i < count; i++, o += 16) {
-      const kind = u[o + 7];
-      cos[i] = kind < 0.5 ? -1 : kind < 1.5 ? u[o + 11] : 1 / Math.sqrt(1 + u[o + 13] ** 2);
-      sin[i] = Math.sqrt(Math.max(0, 1 - cos[i] ** 2));
-    }
+    for (let i = 0, o = 8; i < count; i++, o += 16) [cos[i], sin[i]] = coneOf(u, o);
     let lo = grid[4];
     for (let z = 0; z < nz; z += 2) {
       const hi = grid[4] * Math.exp(grid[6] * Math.min(z + 2, nz) / nz);
@@ -57,11 +54,7 @@ class FogLights {
             const d2 = ax * ax + ay * ay + az * az;
             dist[i] = d2;
             if (d2 < best) { best = d2; nearest = 1 << i; }
-            if (d2 > (Math.abs(u[o + 3]) + rad) ** 2) continue;
-            if (cos[i] >= 0 && d2 > rad * rad) {
-              const along = ax * u[o + 8] + ay * u[o + 9] + az * u[o + 10];
-              if (along < cos[i] * Math.sqrt(d2 - rad * rad) - sin[i] * rad - 0.01) continue;
-            }
+            if (d2 > (Math.abs(u[o + 3]) + rad) ** 2 || outsideCone(ax, ay, az, d2, rad, u, o, cos[i], sin[i])) continue;
             lit |= 1 << i;
           }
           // The nearest lamp at the centre is at most bestDistance + rad

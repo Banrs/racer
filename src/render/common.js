@@ -43,7 +43,7 @@ struct View {
   fog: vec4f,               // x = fog density scale, y = height falloff, z = base height, w = sine of the sun's elevation
   wind: vec4f,              // xy = direction (xz plane), z = strength, w = gust phase
   misc: vec4f,              // x = tan(fovX/2), y = tan(fovY/2), z = rain falling (0..1), w = water on the track (0 dry .. 1 soaked)
-  misc2: vec4f,             // x = texture gradient scale (< 1 sharpens mips when upscaling), y = debug mode, z = history reset, w = render scale
+  misc2: vec4f,             // x = texture gradient scale (< 1 sharpens mips when upscaling), y unused, z = history reset, w = render scale
   prevDt: vec4f,            // x = the previous frame's dt: motion vectors kept from it scale by camFwd.w / prevDt.x;
                             // y = the flag the marshal posts' light panels show (0 green, 1 yellow); z = lightning:
                             // the illuminance its lit cloud puts on the ground (lux), w = its bearing (rad, +x to +z)

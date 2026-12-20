@@ -956,17 +956,6 @@ fn min3(a: f32, b: f32, c: f32) -> f32 { return min(a, min(b, c)); }
 fn max3(a: f32, b: f32, c: f32) -> f32 { return max(a, max(b, c)); }
 @fragment fn fs_rcas(in: FsOut) -> @location(0) vec4f {
   let sp = vec2i(in.pos.xy);
-  let dbg = i32(view.misc2.y + 0.5);
-  if (dbg == 9 || dbg == 10) {
-    // debug views: 9 = disocclusion (red) / accumulation (green) / shading change (blue), 10 = velocity
-    // (read them from the second frame after switching one on: the first frame's input differs from the last one's
-    // everywhere, which shows as a change of shading over the whole screen)
-    let uv = (vec2f(sp) + 0.5) / vec2f(UpscaleSize());
-    let m = SampleDilatedReactiveMasks(uv);
-    let mv = LoadDilatedMotionVector(vec2i(uv * vec2f(RenderSize())));
-    let c = select(vec3f(m[DISOCCLUSION], m[ACCUMULATION], m[SHADING_CHANGE]), vec3f(min(abs(mv * fsr.upscaleSize) / 16.0, vec2f(1.0)), m[REACTIVE]), dbg == 10);
-    return vec4f(c * 0.7 / Exposure(), 1.0);
-  }
   let fE = Exposure();
   let b = FsrRcasLoadF(sp + vec2i(0, -1), fE); let dd = FsrRcasLoadF(sp + vec2i(-1, 0), fE);
   let e = FsrRcasLoadF(sp, fE); let f = FsrRcasLoadF(sp + vec2i(1, 0), fE); let h = FsrRcasLoadF(sp + vec2i(0, 1), fE);

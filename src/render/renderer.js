@@ -137,7 +137,6 @@ class Renderer {
     this.frame = 0; this.time = 0;
     this.targets = null;
     this.drawables = [];
-    this.debugMode = 0;
     this.wetness = 0;           // water on the track: 0 dry, about 0.55 damp with a dry line, 0.85 wet through
     this.rainRate = 0;          // mm/h, including storms above the visual streak-density ceiling
     this.rain = 0;              // rain falling now, 0..1 (drops ring the standing water; the streaks are drawn by rain.js)
@@ -640,7 +639,7 @@ class Renderer {
     vd[V.outSize] = this.outW; vd[V.outSize + 1] = this.outH; vd[V.outSize + 2] = 1 / this.outW; vd[V.outSize + 3] = 1 / this.outH;
     // texture gradients follow the render scale (mip bias log2(scale)): the upscaler restores the detail
     vd[V.misc2] = clamp(this.width / this.outW, 0.5, 1);
-    vd[V.misc2 + 1] = this.debugMode; vd[V.misc2 + 2] = this.resetHistory ? 1 : 0; vd[V.misc2 + 3] = this.renderScale;
+    vd[V.misc2 + 2] = this.resetHistory ? 1 : 0; vd[V.misc2 + 3] = this.renderScale;
     vd[V.misc + 2] = this.rain; vd[V.misc + 3] = this.wetness;
     if (this.wetness > 0 && !this.rainReady) this._renderRainOcclusion(enc);
     if (this.wetness > 0.02 && this.tracks.ensureWater()) { this.textures.waterView = this.tracks.waterView; this._refreshFrameGroups(); }

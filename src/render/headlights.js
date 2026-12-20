@@ -46,7 +46,10 @@ fn beamVisibility(index: i32, p: vec3f, n: vec3f, surface: bool) -> f32 {
   let toPoint = p - lamp.pos.xyz;
   let d = length(toPoint);
   let biased = toPoint + n * (0.0015 + 0.00062 * d);
-  let q = beamCoords(lamp, biased);
+  // (lampFrame's axes, as packed once per frame on the CPU)
+  let frame = mat3x3f(lightU.frames[index * 2].xyz * lamp.prm.y, lightU.frames[index * 2 + 1].xyz * lamp.prm.z, lamp.dir.xyz);
+  let pb = biased * frame;
+  let q = vec3f(pb.xy / (max(pb.z, 0.001) * lamp.prm.yz), pb.z);
   if (q.z <= LAMP_NEAR) { return 1.0; }
   let uv = ndcToUv(q.xy);
   let grazing = 1.0 - sat(dot(n, -toPoint) / max(d, 0.01));
@@ -64,7 +67,7 @@ fn beamVisibility(index: i32, p: vec3f, n: vec3f, surface: bool) -> f32 {
   let v = vec2f(0.56, 0.83) * texel;
   // 1 - near / z is affine across a plane in projector UV. Follow that plane
   // through the filter, especially on the strip of road just beyond a tyre.
-  let axisN = (n * lampFrame(lamp)).xy;
+  let axisN = (n * frame).xy;
   let incidence = max(-dot(n, biased), max(0.012 * d, 0.02));
   let grad = 2.0 * LAMP_NEAR * lamp.prm.yz * vec2f(1.0, -1.0) * axisN / incidence;
   let limit = 0.16 * LAMP_NEAR / q.z;

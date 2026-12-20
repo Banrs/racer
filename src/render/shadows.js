@@ -208,15 +208,15 @@ const RESTORE_WGSL = /* wgsl */`
 
 class Shadows {
   constructor(View, resolution = 2048) {
-    this.splits = [0.1, 13, 44, 150, 520];
+    this.splits = [0.1, 14, 52, 220, 750];
     this.views = [];
     for (let i = 0; i < CASCADES; i++) this.views.push(new View('shadow' + i));
-    // Far cascades keep their static casters in a cache that is re-rendered on a stagger (the first cached cascade
+    // Far cascades keep their static casters in a cache that is re-rendered on a stagger (cascade 1
     // every 1/30 s, the others every 1/15 s of frame time, never two in one frame); moving casters (cars) are drawn
     // over the cache every frame, with the matrix the cache was rendered with. 0 = every cascade live.
-    this.cacheFrom = 2;
+    this.cacheFrom = 1;
     // PCSS taps per cascade: [blocker search, filter]. The far cascades' penumbrae are a texel or two wide.
-    this.taps = [[8, 14], [8, 14], [8, 14], [8, 14]];
+    this.taps = [[12, 16], [8, 14], [8, 14], [8, 14]];
     // World point the live cascades' texel grid is tied to (the followed car at speed), or null for the world itself.
     // A shadow map places an edge to the nearest texel. Snapped to the world, the texels stand still under the
     // scenery, so its shadows do not crawl as the camera moves, but a car at speed lands on a different part of a
@@ -237,7 +237,6 @@ class Shadows {
     this._last = Array.from({ length: CASCADES }, () => ({ valid: false, n: 0, f: 0, res: 0, back: 0, r: 0, tan: 0, time: 0, sun: new Float32Array(3), pos: new Float32Array(3), fwd: new Float32Array(3) }));
     this._fpBufs = Array.from({ length: CASCADES }, () => ({ flip: 0, a: [], b: [] }));
     this.casterDistance = 700;      // how far toward the sun casters are kept
-    this.frame = 0;
   }
 
   // Every cascade is rendered afresh next frame (the cached ones too).
@@ -321,15 +320,13 @@ class Shadows {
     const zAxis = sunDir;
     v3.normalize(xAxis, v3.cross(xAxis, up, zAxis));
     v3.cross(yAxis, zAxis, xAxis);
-    const fr = ++this.frame;
     let cachedNow = false;
     for (let i = 0; i < CASCADES; i++) {
       const n = this.splits[i], f = this.splits[i + 1];
       const L = this._last[i];
       if (this.cacheFrom && i >= this.cacheFrom) {
         const P = main.pos;
-        const due = time === undefined ? (i === this.cacheFrom ? (fr & 1) === 0 : (fr & 3) === 1)
-          : !cachedNow && (!L.valid || !(time - L.time < (i === this.cacheFrom ? 2 : 4) / 60 - 1e-4));
+        const due = !cachedNow && (!L.valid || !(time - L.time < (i === this.cacheFrom ? 2 : 4) / 60 - 1e-4));
         const stale = !L.valid || L.n !== n || L.f !== f || L.res !== this.res || L.back !== this.casterDistance
           || L.sun[0] * sunDir[0] + L.sun[1] * sunDir[1] + L.sun[2] * sunDir[2] < 0.999995
           || Math.hypot(P[0] - L.pos[0], P[1] - L.pos[1], P[2] - L.pos[2]) > 0.05 * L.r

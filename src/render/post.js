@@ -124,9 +124,6 @@ struct TaaOut { @location(0) color: vec4f, @location(1) vel: vec4f }
   let xo = mix(xh, xf / max(wf, 1e-6), alpha);
   var o: TaaOut;
   o.color = vec4f(hdr3(itm(max(outc, vec3f(0.0))) + max(xo, vec3f(0.0))), H + wc);
-  let dbg = i32(view.misc2.y + 0.5);
-  if (dbg == 9) { o.color = vec4f(itm(vec3f(max(disocc, edge * 0.5), sat(alpha * 3.0), sat(mu - 1.0)) * 0.7), 1.0); }
-  if (dbg == 10) { o.color = vec4f(itm(vec3f(min(abs(vel * osize) / 16.0, vec2f(1.0)), 0.0) * 0.7), 1.0); }
   o.vel = vec4f(vel, 0.0, 0.0);
   return o;
 }`;

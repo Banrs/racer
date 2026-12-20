@@ -142,6 +142,7 @@ function buildRB17Car(opts = {}) {
     })),
     wiper: want('greenhouse') ? makeWiper(ghEvalAtSW) : null,
     articulations: buildArticulations(cockpitAnchors),
+    driverRig: cockpitAnchors?.driverRig,
     anchors: {
       headlights: pair(HEADLAMP),
       taillights: pair(lightBar(.850)),

@@ -9,7 +9,7 @@ import { trackCoords } from '../src/world/trackside/footprints.js';
 import { buildStand, straightStand, scaffoldKind } from '../src/world/trackside/grandstands.js';
 
 // Chunks of objects that stand behind the barrier: none of them may reach into the run-off, where cars drive through.
-const BEHIND = new Set(['mast', 'misc', 'misc-fence', 'grandstand', 'building', 'bridge-pier']);
+const BEHIND = new Set(['mast', 'misc', 'misc-fence', 'grandstand', 'building', 'bridge-pier', 'marshals', 'pit-crew']);
 // What spans the track: clear of the ground between the barriers by FIA Appendix O's 4.5 m (art. 10).
 const OVER = new Set(['bridge', 'bridge-glass']);
 // The barrier and its boards keep to the barrier the cars meet. The 0.45 m allows the posts where the barrier steps
@@ -22,10 +22,16 @@ test('trackside geometry is finite and stays behind the barrier on every circuit
     const track = getTrack(def.id);
     configureTerrain(def.env);
     const chunks = [];
-    const { lights } = buildTrackside(track, { height: () => 0 }, { add(mb, shadow, label) { chunks.push({ mb, label }); } });
+    const { lights } = buildTrackside(track, { height: () => 0 }, { add(mb, shadow, label, lod) { chunks.push({ mb, label, lod }); } });
     assert.ok(lights.every((l) => [...l.pos, ...l.at, l.cd].every(Number.isFinite)), `${def.id}: finite lights`);
     const o = {}, bad = [];
-    for (const { mb, label } of chunks) {
+    for (const { mb, label, lod } of chunks) {
+      if (lod?.distant) {
+        const indices = lod.distant;
+        assert.equal(indices.length % 3, 0);
+        assert.ok(indices.length <= mb.icount);
+        assert.ok(indices.every(i => i >= 0 && i < mb.vcount), `${def.id}: invalid distant ${label} index`);
+      }
       const f = mb.f32, behind = BEHIND.has(label), line = LINE[label];
       for (let i = 0; i < mb.vcount; i++) {
         const x = f[i * 8], y = f[i * 8 + 1], z = f[i * 8 + 2];

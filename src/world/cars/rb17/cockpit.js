@@ -76,12 +76,16 @@ function scuttle(mesh) {
 
 function footwell(mesh) {
   mesh.label('Footwell');
+  const pedals = [];
   pad(mesh, top, Z.METAL, -167, -1060, 239, 244, 281, 24, 12, 4);
   for (const x of [-207, -123]) {
+    const first = mesh.vertexCount;
     const pedal = (u, v, d) => [-1145 - .35 * v + .937 * d, x + u, 345 + .937 * v + .35 * d];
     pad(mesh, pedal, Z.METAL, 0, -22, -8, 24, 177, 18, 11, 4);
     pad(mesh, pedal, Z.ALLOY, 0, 14, 5, x < -170 ? 68 : 46, 114, 9, 12, 3);
     for (const y of [-26, -6, 14, 34, 54]) pad(mesh, pedal, Z.TRIM, 0, y, 10, 37, 5, 2.4, 2, .7, .6, 2);
+    // Only the tread and arm rotate. The clevis and steel pin stay put.
+    pedals.push({ first, count: mesh.vertexCount - first, pivot: [x * .001, .266, -1.113], travel: (x < -170 ? -4 : -9) * Math.PI / 180 });
   }
   for (const x of [-207, -123]) {
     pad(mesh, top, Z.TRIM, x, -1113, 256, 57, 62, 17, 8, 3);
@@ -90,15 +94,16 @@ function footwell(mesh) {
   }
   const rest = (x, y, z) => [-1140 - .52 * y + .854 * z, x + 160, 321 + .854 * y + .52 * z];
   pad(mesh, rest, Z.METAL, 0, 0, 0, 212, 233, 14, 16, 4);
+  return pedals;
 }
 
 function addCockpit(mesh) {
   cell(mesh);
   scuttle(mesh);
-  footwell(mesh);
-  addSeat(mesh, -203);
+  const pedals = footwell(mesh);
+  const belt = addSeat(mesh, -203);
   addSeat(mesh, 203);
-  return addSteering(mesh);
+  return { ...addSteering(mesh), driverRig: { pedals, belt } };
 }
 
 export { addCockpit };

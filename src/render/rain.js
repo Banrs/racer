@@ -7,7 +7,8 @@
 //  - that frame is cut into 2 m cells, and a cell holds as many drops as the Marshall-Palmer spectrum puts in 8 m^3
 //    of the class, each where a hash of the cell and its index puts it. So a drop is the same drop from frame to
 //    frame, falls smoothly, and exists wherever the camera turns, with nothing to spawn, wrap or pop;
-//  - out to d_full (several metres, as far as the tier's drop budget reaches) every real drop is considered; beyond, a
+//  - in dense rain, sample the small diameter classes before emitting candidates and carry their optical
+//    weight with each streak. Out to d_full keep the complete sampled population. Beyond, use a
 //    share falling as (d_full / d)^4, each standing for the rest (gain: the streaks keep the rain's contrast, the mean
 //    they leave out is the rain's veil, which the haze holds, main.js applySky);
 //  - a drop under a roof, under the ground or in the rain shadow a car has swept clear behind it is not drawn, and
@@ -75,6 +76,18 @@ function streakBudget(rate, sunSin, ultra) {
   const day = Math.min(1, Math.max(0, (sunSin + 0.12) / 0.24));
   const wet = Math.min(1, Math.max(0, (rate - 2) / 16));
   return 0.0003 + wet * (0.0072 - 0.0035 * day) * (ultra ? 0.6 : 1);
+}
+
+// Nearly all of the *count* of a downpour is in its smallest classes.
+// Consolidate their subpixel contributions before cell dispatch. This
+// changes neither the diameter spectrum of splash impacts nor the drop
+// positions. Sparse rain and the largest, individually visible drops stay
+// fully sampled. Avoid a sudden population change as the shower begins.
+const DENSE_SHARE = [0.17, 0.31, 0.57, 0.86, 1, 1];
+function classShare(bin, rate, cap) {
+  const t = Math.min(1, Math.max(0, (rate - 1.5) / 7.5));
+  const dense = t * t * (3 - 2 * t);
+  return 1 - (1 - DENSE_SHARE[bin]) * dense * (cap === TIER_DROPS.ultra ? 0.62 : 1);
 }
 
 const WGSL_RAIN_U = /* wgsl */`
@@ -220,7 +233,7 @@ struct FieldU {
   cls: array<vec4f, ${NCLS}>,   // per class: xyz its frame's velocity (wind and fall, m/s), w drops per cell
   bin: array<vec4f, ${NCLS}>,   // xy diameters (mm), z wake response, w shutter margin (m)
   base: array<vec4i, ${NCLS}>,  // the camera's cell in the class's frame (modulo the period)
-  frac: array<vec4f, ${NCLS}>,  // the camera's place in that cell (m)
+  frac: array<vec4f, ${NCLS}>,  // xyz camera position in the cell (m), w inverse sampling probability
   dmin: array<vec4i, ${NCLS}>,  // the first candidate cell, relative to the camera's
 }
 // Streak optical quantities are constant across the exposure. Keep one record per visible drop.
@@ -259,9 +272,16 @@ fn rainLight(p: vec3f, toCam: vec3f) -> vec3f {
   while (candidates != 0u) {
     let i = i32(countTrailingZeros(candidates));
     candidates &= candidates - 1u;
-    let lit = lampOnDrop(lightU.dyn[i], p, toCam);
+    let l = lightU.dyn[i];
+    let delta = l.pos.xyz - p;
+    let e = movingIrradiance(i, l, delta, dot(delta, delta), 0.3);
+    if (all(e <= vec3f(0.0))) { continue; }
+    let lit = e * dropPhase(dot(-normalize(delta), toCam));
     if (i < i32(lightU.head2.w) && any(lit > vec3f(0.0))) {
-      sum += lit * beamVisibility(i, p, vec3f(0.0), false);
+      let source = lightU.dyn[i].pos.xyz;
+      let veil = beamVeil(source, view.camPos.xyz, dot(normalize(p - source), toCam));
+      let glare = max(lit.r, max(lit.g, lit.b)) * view.sunColor.w;
+      sum += lit * (beamVisibility(i, p, vec3f(0.0), false) / (1.0 + veil * glare * 0.88));
     } else { sum += lit; }
   }
   return sum;
@@ -427,6 +447,25 @@ fn carCandidates(p: vec3f) -> vec2u {
 }
 
 // The cells in view, and how many of each one's drops may be drawn
+// A 2 m cell plus the maximum curl stays within one ground texel of
+// its centre in both axes. All bilinear taps of all drops in the cell
+// therefore lie in this 4x4 footprint. Only mixed cells need a per-drop
+// lookup. At the rolling map edge, keep groundAt's outside behaviour.
+fn groundBand(p: vec3f) -> i32 {
+  let uv = p.xz / GH - 0.5;
+  let base = vec2i(floor(uv)) - 1;
+  let tile = base - vec2i(airU.gorg.xy);
+  if (airU.gorg.z < 0.5 || any(tile < vec2i(0)) || any(tile + 3 >= vec2i(GN))) { return 0; }
+  var lo = 1e9; var hi = -1e9;
+  for (var y = 0; y < 4; y++) { for (var x = 0; x < 4; x++) {
+    let h = textureLoad(groundTex, (base + vec2i(x, y)) & vec2i(GMASK), 0).x;
+    lo = min(lo, h); hi = max(hi, h);
+  } }
+  let extent = CELL * 0.5 + 0.36;
+  if (p.y + extent < lo) { return -1; }
+  return i32(p.y - extent > hi);
+}
+
 @compute @workgroup_size(64) fn cells(@builtin(global_invocation_id) gid: vec3u) {
   let per = fu.dims.w;
   if (gid.x >= per * NCLS) { return; }
@@ -441,6 +480,8 @@ fn carCandidates(p: vec3f) -> vec2u {
   // surrounds the cube. Curl can move a drop by at most 0.333 m.
   let nearest = max(length(max(abs(ctr) - 0.5 * CELL, vec3f(0.0))) - 0.36, 0.05);
   if (nearest > fu.lod.y || !inView(ctr, rc + fu.lod.w)) { return; }
+  let band = groundBand(view.camPos.xyz + ctr);
+  if (band < 0) { return; }
   let farthest = length(ctr) + rc + 0.36;
   let fade = smoothstep(0.9 * fu.lod.x, 1.25 * fu.lod.x, farthest);
   let n = u32(ceil(drawnShare(nearest) * fu.cls[c].w * (1.0 + 0.125 * fade) + 0.5001));
@@ -453,7 +494,7 @@ fn carCandidates(p: vec3f) -> vec2u {
   // nearest <= 40 m above bounds each relative index to +/-22. Three
   // biased bytes leave room for both masks in the existing 16-byte record.
   let coord = dc + vec3i(128);
-  let packed = coord.x | (coord.y << 8u) | (coord.z << 16u);
+  let packed = coord.x | (coord.y << 8u) | (coord.z << 16u) | (band << 24u);
   cellRec[slot] = vec4i(packed, vec2i(masks), i32(c));
   cellN[slot] = n;
 }
@@ -555,7 +596,7 @@ fn makeDrop(t: u32, total: u32, out: ptr<function, Streak>) -> bool {
   // in view, or its streak is
   if (!inView(rel, fu.bin[c].w)) { return false; }
   let p = view.camPos.xyz + rel;
-  if (p.y < groundAt(p.xz).x || underRoof(p)) { return false; }
+  if (((rec.x >> 24u) == 0 && p.y < groundAt(p.xz).x) || underRoof(p)) { return false; }
   // In a car's wake the air carries a drop as far as its inertia lets it: a drop relaxes to the air in about its
   // terminal velocity over g (0.4 s for a millimetre), and a car's wake passes a point in a fraction of that
   let drift = drag * vec2f(curl.y, -curl.x) * (3.1 + 0.144 * vc.y);
@@ -568,7 +609,7 @@ fn makeDrop(t: u32, total: u32, out: ptr<function, Streak>) -> bool {
   // The low bytes were discarded when constructing u. This rank follows
   // a drop through its whole flight, including across camera cell changes.
   let sampleRank = (f32(((h.z & 255u) << 8u) | (h.w & 255u)) + 0.5) / 65536.0;
-  return prepareStreak(p, rel, v, u32(rec.z), d, dmm * 1e-3, g, phase, sampleRank, out);
+  return prepareStreak(p, rel, v, u32(rec.z), d, dmm * 1e-3, g, phase, sampleRank, fu.frac[c].w, out);
 }
 
 // Clip the complete swept quad, including its Gaussian support, before
@@ -603,7 +644,7 @@ fn sweptHidden(rel: vec3f, D: vec3f, sg: f32) -> bool {
 }
 
 // Compute the shutter, footprint and clip window once. Reject zero-coverage streaks before lighting or rasterization.
-fn prepareStreak(pc: vec3f, rel: vec3f, v: vec3f, shadowMask: u32, dist: f32, diameter: f32, weight: f32, phase: f32, sampleRank: f32, out: ptr<function, Streak>) -> bool {
+fn prepareStreak(pc: vec3f, rel: vec3f, v: vec3f, shadowMask: u32, dist: f32, diameter: f32, weight: f32, phase: f32, sampleRank: f32, multiplicity: f32, out: ptr<function, Streak>) -> bool {
   if (diameter <= 0.0) { return false; }
   let toCam = -rel / dist;
   let post = fu.post != 0u;
@@ -639,13 +680,15 @@ fn prepareStreak(pc: vec3f, rel: vec3f, v: vec3f, shadowMask: u32, dist: f32, di
   let spanPx = dAcross / max(px, 1e-6);
   let height = select(view.size.y, view.outSize.y, post);
   let gain = mix(0.86, 5.74, smoothstep(0.32e-3, 0.98e-3, r)) * (0.47 + 0.91 * grain);
-  let g = weight * gain * (1.0 - smoothstep(0.107, 0.353, spanPx / height));
+  let g = weight * gain * (1.0 - smoothstep(0.107, 0.353, spanPx / height)) * mix(0.20, 1.0, chaseWater(rel, view.follow));
   if (peak * g < 3e-4) { return false; }
   // Russian roulette with a symmetric fade across the selection boundary
   // (PBRT 4e §2.2). The integral of the ramp over the unit interval is p.
   // Scale AFTER the optical response so expected opacity and radiance
   // stay constant. Wind, drop trajectories and splash impacts are unchanged.
-  let p = min(1.0, peak * g / fu.cam.w);
+  // A small streak already representing several drops has less scope
+  // for further thinning. Apply both weights after the optical response.
+  let p = min(1.0, peak * g * sqrt(multiplicity) / fu.cam.w);
   let shoulder = 0.45 * min(p, 1.0 - p);
   if (sampleRank >= p + shoulder) { return false; }
   var energy = 1.0;
@@ -675,7 +718,7 @@ fn prepareStreak(pc: vec3f, rel: vec3f, v: vec3f, shadowMask: u32, dist: f32, di
   let col = direct / (1.0 + 0.129 * view.sunColor.w * max(direct.r, max(direct.g, direct.b)));
   let resolved = smoothstep(0.57, 4.73, 0.5 * dAcross / sg);
   let shape = resolved * smoothstep(0.36e-3, 0.95e-3, r) * (1.0 - smoothstep(0.004, 0.013, coc));
-  let packed = pack2x16float(vec2f(0.16 + 0.69 * shine, energy));
+  let packed = pack2x16float(vec2f(0.16 + 0.69 * shine, energy * multiplicity));
   *out = Streak(vec4f(rel, 0.5 * r * r * g / (sg * sg)), vec4f(D, sg), col, pack2x16unorm(keep), vec3f(shape, w * shutter, phase), packed);
   return true;
 }
@@ -985,13 +1028,18 @@ class Rain {
     const L = this._classes(), f = this._ff, i32 = this._fi, cap = this._cap, vt = this._vt;
     const tY = Math.tan(r.fovY / 2), tX = tY * r.width / r.height;
     // drops per cell of each class, and all of them per cubic metre
-    let rho = 0;
+    let rho = 0, samples = 0;
     const V = CELL * CELL * CELL, base = 16;
     for (let c = 0; c < NCLS; c++) {
       const K = 8000 / L * (Math.exp(-L * BINS[c]) - Math.exp(-L * BINS[c + 1])) * V * this.amount;
+      const share = classShare(c, this.rate, cap);
+      // Use the full physical density to size the near region. Increasing
+      // its radius to fill the allocation would defeat early sampling.
       rho += K / V;
+      samples += K * share / V;
+      f[base + (3 * NCLS + c) * 4 + 3] = 1 / share;
       const q = base + c * 4;
-      f[q] = fx.wind[0]; f[q + 1] = fx.wind[1] - vt[c]; f[q + 2] = fx.wind[2]; f[q + 3] = K;
+      f[q] = fx.wind[0]; f[q + 1] = fx.wind[1] - vt[c]; f[q + 2] = fx.wind[2]; f[q + 3] = K * share;
       const b = base + (NCLS + c) * 4;
       f[b] = BINS[c]; f[b + 1] = BINS[c + 1]; f[b + 2] = 1 - Math.exp(-0.15 * 9.81 / vt[c]); f[b + 3] = 0;
     }
@@ -1009,7 +1057,7 @@ class Rain {
     const margin = pad + 0.36;
     const { radius: dFull, planned } = rainBudget(tX, tY, rho, pad, cap);
     this.dFull = dFull;
-    this.drawn = planned;
+    this.drawn = Math.round(planned * samples / Math.max(rho, 1e-6));
     f[0] = dFull; f[1] = D_MAX; f[2] = L; f[3] = margin;
     f[4] = cv[0]; f[5] = cv[1]; f[6] = cv[2];
     f[7] = streakBudget(this.rate, r.sunSin ?? 0, cap === TIER_DROPS.ultra);
@@ -1039,7 +1087,7 @@ class Rain {
         const d0 = Math.floor((mn[a] + fr) / CELL), d1 = Math.floor((mx[a] + fr) / CELL);
         i32[mq + a] = d0; dims[a] = Math.max(dims[a], d1 - d0 + 1);
       }
-      i32[bq + 3] = 0; f[fq + 3] = 0; i32[mq + 3] = 0;
+      i32[bq + 3] = 0; i32[mq + 3] = 0;
     }
     const per = dims[0] * dims[1] * dims[2];
     i32[8] = dims[0]; i32[9] = dims[1]; i32[10] = dims[2]; i32[11] = per;
@@ -1098,4 +1146,4 @@ class Rain {
   }
 }
 
-export { Rain, rainBudget, streakBudget };
+export { Rain, rainBudget, streakBudget, classShare };

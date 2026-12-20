@@ -125,3 +125,46 @@ test('steering and spin preserve the inclined axle and the ground plane, includi
     lastSteer = steer;
   }
 });
+
+test('dust follows distance and excursions, survives head motion and washes off in rain', () => {
+  const cars = new Cars(rb17, 2);
+  const dust = (i) => cars.liveries[i * (cars.liveries.length / 2) + 27]; // CarData.grime, beside prevHead
+  assert.equal(dust(0), 0);
+  cars.advanceGrime(0, 4000, 0, 0);
+  for (let n = 0; n < 400; n++) cars.advanceGrime(1, 10, 0, 0);
+  close(dust(0), dust(1));
+  assert.ok(dust(0) > 0.2 && dust(0) < 0.25);
+  cars.advanceGrime(0, 60, 4, 0);
+  const dirty = dust(0);
+  assert.ok(dirty > 2 * dust(1) && dirty < 1);
+  cars.setHead(0, 0.1, 0.2, 0.3);
+  cars.advanceGrime(0, 0, 0, 1);
+  assert.equal(dust(0), dirty);
+  cars.advanceGrime(0, 4500, 0, 1);
+  assert.ok(dust(0) < dust(1) && dust(0) > 0);
+  cars.setLivery(0, [0.9, 0.8, 0.1], [0, 0, 0], 1);
+  assert.equal(dust(0), 0);
+  assert.ok(dust(1) > 0.2);
+});
+
+test('wheel instances keep the fitted compound and the wear and dirt of their own corner', () => {
+  const cars = new Cars(rb17, 2), state = makeRenderState();
+  state.quat.set([0, 0, 0, 1]);
+  const ty = { compound: { id: 'wet' }, wear: [0.32, 0.15, 0.5, 0], dirt: [0, 1, 0.25, 0.75] };
+  const data = (car, k) => cars.wheels[((k >> 1) * 4 + car * 2 + (k & 1)) * 48 + 28];
+  for (const [id, expected] of [['wet', 3], ['inter', 2], ['medium', 1]]) {
+    ty.compound.id = id;
+    cars.set(1, state, 0, 0, null, ty, 'rain');
+    for (let k = 0; k < 4; k++) {
+      const bits = Math.abs(data(1, k));
+      assert.equal(Math.sign(data(1, k)), k % 2 ? 1 : -1);
+      assert.equal(bits >>> 16, expected);
+      close(((bits >>> 8) & 255) / 255, ty.wear[k], 0.002);
+      close((bits & 255) / 255, ty.dirt[k], 0.002);
+    }
+  }
+  cars.set(0, state, 0, 0, null, null, 'storm');
+  assert.equal(data(0, 3), 2 * 65536);
+  cars.set(0, state, 0, 0, null);
+  assert.equal(data(0, 3), 65536);
+});

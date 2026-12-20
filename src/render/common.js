@@ -15,16 +15,16 @@ const SHADOW_FORMAT = 'depth32float';
 
 // GRASS shades as foliage but takes little screen-space occlusion. ROAD: asphalt, a two-scale surface (param = the
 // share of it that is the tyre-polished tops of the stones, a second, smoother specular lobe over the rough binder).
-const MODEL = { LIT: 0, FOLIAGE: 1, CLEARCOAT: 2, GRASS: 3, ROAD: 4 };
+const MODEL = { LIT: 0, FOLIAGE: 1, CLEARCOAT: 2, GRASS: 3, ROAD: 4, SOFFIT: 5, REFLECTOR: 6 };
 
 // View uniform: mat4s then vec4s only, so the JS side writes plain float offsets.
-const VIEW_FLOATS = 124;
+const VIEW_FLOATS = 128;
 // The rain occlusion map (renderer.js): the venue's top surfaces seen from straight above, as depth below RAIN_TOP over RAIN_RANGE (m).
 const RAIN_TOP = 1500, RAIN_RANGE = 2000;
 const V = {
   viewProj: 0, viewProjNJ: 16, prevViewProjNJ: 32,
   camPos: 48, camRight: 52, camUp: 56, camFwd: 60, size: 64, jitter: 68,
-  sunDir: 72, sunColor: 76, fog: 80, wind: 84, misc: 88, misc2: 92, prevDt: 96, pad: 100, outSize: 104, tracks: 108, rain: 112, preExp: 116, venue: 120,
+  sunDir: 72, sunColor: 76, fog: 80, wind: 84, misc: 88, misc2: 92, prevDt: 96, pad: 100, outSize: 104, tracks: 108, rain: 112, preExp: 116, venue: 120, follow: 124,
 };
 
 const WGSL_VIEW = /* wgsl */`
@@ -54,7 +54,17 @@ struct View {
   tracks: vec4f,            // wheel-track map (tracks.js): xy = world xz of its corner, z = 1 / span (m), w = 1 when it holds anything
   rain: vec4f,              // rain occlusion map: xy = world xz of its corner, z = 1 / size (m), w = 1 when rendered
   preExp: vec4f,            // pre-exposure of the HDR targets (hdr3): x = this frame's, y = last frame's, z = x / y, w = 1 / y
-  venue: vec4f,             // x = the LED boards' luminance at full white (nits; 0 when switched off: printed panels), y = rainfall (mm/h)
+  venue: vec4f,             // x = the LED boards' luminance at full white (nits; 0 when switched off: printed panels), y = rainfall (mm/h), z = max traced roughness, w = motion shutter (60 Hz frames)
+  follow: vec4f,            // xyz = unit direction from the chase camera to the car, w = distance (zero for other views)
+}
+// A chase camera sits inside its own car's wake. Reduce water only along that short line
+// of sight. Keep the spray either side of the tyres and everything in front of the car.
+fn chaseWater(rel: vec3f, follow: vec4f) -> f32 {
+  if (follow.w <= 0.0) { return 1.0; }
+  let t = dot(rel, follow.xyz);
+  let side = rel - follow.xyz * t;
+  let plume = (1.0 - smoothstep(0.26, 2.9, dot(side, side))) * (1.0 - smoothstep(follow.w - 3.3, follow.w - 0.45, t));
+  return 1.0 - 0.84 * plume;
 }`;
 
 const WGSL_COMMON = /* wgsl */`
@@ -188,6 +198,13 @@ fn surfaceDefault() -> Surface {
 fn velocityFrom(cur: vec4f, prev: vec4f) -> vec2f {
   let v = (cur.xy / max(cur.w, 1e-4) - prev.xy / max(prev.w, 1e-4)) * vec2f(0.5, -0.5);
   return clamp(finite4(vec4f(v, 0.0, 0.0), vec4f(0.0)).xy, vec2f(-2.0), vec2f(2.0));
+}
+// The rasterizer already gives us the current pixel centre. Remove its
+// projection jitter and carry only the previous clip x, y and w from the
+// vertex shader, including previous-frame wind and suspension movement.
+fn pixelVelocity(pos: vec4f, prev: vec3f) -> vec2f {
+  let ndc = uvToNdc(pos.xy * view.size.zw) - view.jitter.xy;
+  return velocityFrom(vec4f(ndc, 0.0, 1.0), vec4f(prev.xy, 0.0, prev.z));
 }
 // Specular anti-aliasing (Tokuyoshi & Kaplanyan 2019): the GGX lobe widened by the variance of the shading normal
 // across the pixel. Use the larger directional variance, as in Afterlight, so
@@ -454,18 +471,25 @@ fn macroNoise(xz: vec2f, gx: vec2f, gy: vec2f) -> Macro {
   m.m9 = textureSampleGrad(noiseTex, sampAniso, xz / 31.0 + vec2f(0.71, 0.53), gx / 31.0, gy / 31.0);
   return m;
 }
+// Shade the grass and the turf together. Dry tips follow the small clumps,
+// while soil moisture varies across an entire hollow or bank.
+fn turfTone(m60: vec4f, m9: vec4f, cav: f32, mown: f32) -> vec3f {
+  let dry = smoothstep(0.34, 0.71, 0.46 * m60.g + 0.30 * m9.g + 0.31 * m9.r - cav * 1.2);
+  let grass = mix(vec3f(0.65, 0.95, 0.90), vec3f(1.45, 1.17, 0.67), dry);
+  let tuft = 0.73 + 0.48 * m9.a + 0.34 * (m60.r - 0.5);
+  let hay = smoothstep(0.52, 0.79, m9.r + (m60.r - 0.5) * 0.68) * (1.0 - mown * 0.72);
+  return mix(grass, vec3f(1.87, 1.36, 0.92), hay) * tuft;
+}
 // Meadow grass. Terrain and verges call this with the same inputs so they meet without a seam.
 // beyond = metres outside the barrier line (negative inside the circuit corridor).
 fn meadow(xz: vec2f, gx: vec2f, gy: vec2f, dist: f32, cav: f32, alpine: f32, beyond: f32, m: Macro) -> Lay {
   var grass = lay(3, xz / 2.3, gx / 2.3, gy / 2.3);
-  let grassFar = lay(3, xz / 17.0, gx / 17.0, gy / 17.0);
-  grass.c = mix(grass.c, grassFar.c, 0.45 * smoothstep(6.0, 60.0, dist));
-  var gt = mix(vec3f(0.80, 1.0, 0.70), vec3f(1.25, 1.12, 0.62), sat(m.m60.g * 1.3 - 0.25 + m.m9.r * 0.3 - cav * 1.5));
-  gt = mix(gt, vec3f(1.45, 1.22, 0.7), alpine * 0.7);
-  gt *= 0.82 + 0.36 * m.m9.a;
-  grass.c *= gt;
+  let grassFar = textureSampleGrad(matAlbedo, sampAniso, xz / 17.0, 3, gx * (gradK() / 17.0), gy * (gradK() / 17.0));
+  grass.c = mix(grass.c, grassFar.rgb, 0.5 * smoothstep(6.0, 60.0, dist));
   let mown = 1.0 - smoothstep(4.0, 9.0, beyond);
-  grass.c = mix(grass.c, grass.c * vec3f(1.05, 1.12, 0.86), mown * 0.6);
+  let gt = turfTone(m.m60, m.m9, cav, mown);
+  grass.c *= mix(gt, vec3f(1.45, 1.22, 0.7), alpine * 0.7);
+  grass.c *= mix(vec3f(1.0), vec3f(0.96, 1.12, 0.85), mown * 0.68);
   return grass;
 }`;
 

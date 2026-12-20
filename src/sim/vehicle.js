@@ -1215,7 +1215,8 @@ class Car {
       const spun = this.speed > 20 / 3.6 && (this.wrongWay || Math.abs(this.lateralSpeed) > Math.abs(this.forwardSpeed));
       out.hazard = Number(spun || (slow && !starting));
       out.lamp = this.lamp; out.lampPhase = this.lampPhase;
-    } else if (this.model?.anchors?.rainLight) {
+    } else if (this.model?.anchors?.rainLight || this.model?.anchors?.taillights?.length) {
+      // The 499P's paired endplate warning LEDs share its two rear light anchors.
       out.lamp = Number(this._wetSafetyLight());
     }
     out.rpmN = this.rpm / this.p.redline;       // rig: shift lights

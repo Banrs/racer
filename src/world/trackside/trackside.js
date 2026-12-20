@@ -4,6 +4,7 @@
 import { SM } from '../../render/static.js';
 import { BARRIER } from '../track/track.js';
 import { SIGNS } from './signs.js';
+import { marshalCrew, pitCrew, garageCrew } from './crew.js';
 import { addKeepOut } from '../terrain/terraingen.js';
 import { prepareFootprint, spansAt, trackCoords } from './footprints.js';
 import { buildGrandstands, buildStand, straightStand, scaffoldKind, permanentKind, floodMount, KINDS } from './grandstands.js';
@@ -95,8 +96,12 @@ function barrierLinks(track, side) {
 function buildBarriers(track, scene) {
   const n = track.n, CHUNK = 104, STEP = 2, folded = [foldedStations(track, 0), foldedStations(track, 1)], modern = modernVenue(track);
   const links = [barrierLinks(track, 0), barrierLinks(track, 1)];
+  const markers = track.def.venue.delineators;
   for (let c0 = 0; c0 < n; c0 += CHUNK) {
     const solid = new GeomBuilder(), mesh = new GeomBuilder(), boards = new GeomBuilder();
+    // Second index ranges over the same vertices. At a distance, each rail still has its
+    // own silhouette and gap, while the corrugations, brackets and posts are subpixel.
+    const distant = [], signs = [];
     const end = Math.min(c0 + CHUNK, n);
     for (let side = 0; side < 2; side++) {
       const fold = (i) => folded[side][((i % n) + n) % n], drawn = (i) => links[side][((i % n) + n) % n];
@@ -117,6 +122,7 @@ function buildBarriers(track, scene) {
         if (!P) return;
         for (const pr of PROFILES[S.type]) {
           const mb = (pr.mesh ? mesh : solid).mb, m = pr.mat / 255, col = pr.col || blocks(S.s);
+          const start = mb.vcount;
           let v = 0;
           for (let j = 0; j + 1 < pr.pts.length; j++) {
             const [q0, h0] = pr.pts[j], [q1, h1] = pr.pts[j + 1];
@@ -126,6 +132,14 @@ function buildBarriers(track, scene) {
             mb.tri(i0, i1, i2); mb.tri(i0, i2, i3);
             v += len;
           }
+          if (pr.mesh) continue;
+          // The end vertices of every profile face are duplicated for the hard normals.
+          const span = (lo, hi) => {
+            const a = start + lo * 4, b = start + hi * 4 - 2;
+            distant.push(a, a + 1, b, a, b, b + 1);
+          };
+          if (pr.mat === SM.BARRIER) { span(0, 3); span(3, 4); span(4, 6); }
+          else span(0, pr.pts.length - 1);
         }
         const cap = CAPS[S.type];
         if (!cap) return;
@@ -133,11 +147,12 @@ function buildBarriers(track, scene) {
           if (!E) continue;
           const mb = solid.mb, m = cap.mat / 255, col = cap.col || blocks(S.s);
           const vx = ([q, h]) => mb.vertex(E.x + E.lx * q, E.y + h, E.z + E.lz * q, dir * E.tx, 0, dir * E.tz, E.s, h, col[0], col[1], col[2], m);
-          const ids = cap.pts.map(vx);
+          const first = mb.icount, ids = cap.pts.map(vx);
           if (cap.centre) {
             const c = vx(cap.centre);
             for (let j = 0; j < ids.length; j++) mb.tri(c, ids[j], ids[(j + 1) % ids.length]);
           } else for (let j = 1; j + 1 < ids.length; j++) mb.tri(ids[0], ids[j], ids[j + 1]);
+          for (let j = first; j < mb.icount; j++) distant.push(mb.idx[j]);
         }
       };
       let A = station(track, c0, side);
@@ -166,6 +181,15 @@ function buildBarriers(track, scene) {
             solid.box(A, -0.05, 0.05, -0.11, -0.1, -0.3, 0.92, SM.GALV, COL.pale, 'bt');
             solid.box(A, -0.006, 0.006, -0.19, -0.11, -0.3, 0.92, SM.GALV, COL.pale, 'bt');
             for (const h of [0.41, 0.73]) solid.box(A, -0.04, 0.04, -0.1, -0.07, h - 0.1, h + 0.1, SM.GALV, COL.pale, 'n');
+            if (markers && A.s % markers === 0) {
+              // Clipped to an existing post. The reflector returns the
+              // approaching beam, including its occlusion by other cars.
+              solid.box(A, -0.043, 0.043, -0.235, -0.058, 0.91, 1.26, SM.PAINT, COL.white);
+              const face = (a, l, r, b, t, m, c) => solid.quad(pt(A, a, l, b), pt(A, a, r, b),
+                pt(A, a, r, t), pt(A, a, l, t), m, c, [-A.tx, 0, -A.tz]);
+              face(-0.045, -0.235, -0.058, 0.996, 1.226, SM.PAINT, COL.dark);
+              face(-0.048, -0.207, -0.086, 1.041, 1.181, SM.REFLECTOR, side ? COL.white : [0.88, 0.33, 0.034]);
+            }
           } else if (type === BARRIER.WALL_FENCE || type === BARRIER.PITWALL) {
             // slim graphite post bolted to the back of the wall on a foot plate, cranked toward the track at its head
             const top = type === BARRIER.PITWALL ? 2.72 : 3.32, base = type === BARRIER.PITWALL ? 1.1 : 1.05;
@@ -182,8 +206,10 @@ function buildBarriers(track, scene) {
           const C = station(track, A.s + 6, side);
           const rect = SIGNS.brand(Math.floor(A.s / 18) + side * 5);
           const p0 = side === 0 ? A : C, p1 = side === 0 ? C : A, d0 = side === 0 ? 0.03 : -0.03;        // u runs along the viewer's right; inset both ends toward center
+          const first = boards.mb.icount;
           boards.quad(pt(p0, d0, -1.3, 2.37), pt(p1, -d0, -1.3, 2.37), pt(p1, -d0, -1.3, 1.18), pt(p0, d0, -1.3, 1.18), SM.LED, COL.one, [A.lx, 0, A.lz], rect);
           boards.quad(pt(p0, 0, -1.34, 2.4), pt(p1, 0, -1.34, 2.4), pt(p1, 0, -1.34, 1.15), pt(p0, 0, -1.34, 1.15), SM.PAINT, COL.grey, [-A.lx, 0, -A.lz]);
+          for (let j = first; j < boards.mb.icount; j++) signs.push(boards.mb.idx[j]);
           // aluminium frame top and bottom, a post at each end with a stay to the ground behind
           for (const h of [1.15, 2.37]) {
             boards.quad(pt(A, 0, -1.28, h), pt(C, 0, -1.28, h), pt(C, 0, -1.28, h + 0.03), pt(A, 0, -1.28, h + 0.03), SM.GALV, COL.pale, [A.lx, 0, A.lz]);
@@ -200,9 +226,9 @@ function buildBarriers(track, scene) {
         if (i === end) break;
       }
     }
-    scene.add(solid.mb, true, 'barrier');
-    scene.add(mesh.mb, false, 'fence');
-    scene.add(boards.mb, true, 'boards');
+    scene.add(solid.mb, true, 'barrier', { distant });
+    scene.add(mesh.mb, false, 'fence', null, true);
+    scene.add(boards.mb, true, 'boards', { distant: signs });
   }
 }
 
@@ -300,15 +326,34 @@ function pitComplex(track, scene, lights, V) {
   // garages: concrete piers, a team board over each door; most doors rolled up on a lit bay with the team's
   // cabinets and tyres along its walls, the rest shut. A timing stand on the pit wall for every second bay.
   const bays = Math.max(1, Math.round((a1 - a0) / 7.5)), bw = (a1 - a0) / bays;
+  let crew = new GeomBuilder();
   for (let k = 0; k < bays; k++) {
-    const a = a0 + k * bw, tc = lin(TEAMS[(k >> 1) % TEAMS.length].primary).map((v) => v * 0.7 + 0.02);    // paint, not light: a little duller than the livery
+    const team = (k >> 1) % TEAMS.length;
+    const a = a0 + k * bw, tc = lin(TEAMS[team].primary).map((v) => v * 0.7 + 0.02);    // paint, not light: a little duller than the livery
     B.box(F, a - 0.45, a + 0.45, 27, 28, 0, 4.4, SM.CLAD, COL.pier);
     B.occ = 0.3;                                               // inside a bay: sky through the door only (a floor for the tiers without traced sky occlusion)
     B.box(F, a - 0.08, a + 0.08, 28, 34, 0, 4.4, SM.PAINT, [0.3, 0.3, 0.3], 'bn');
     B.occ = 0;
-    B.quad(pt(F, a + 1.4, 26.35, 4.66), pt(F, a + bw - 1.4, 26.35, 4.66), pt(F, a + bw - 1.4, 26.35, 5.1), pt(F, a + 1.4, 26.35, 5.1), SM.PAINT, tc, toTrack);
+    // The driver sees the garages on the right. The fascia reads
+    // against the lap direction and the number sits on the near pier.
+    const right = [-F.tx, 0, -F.tz];
+    B.sign(pt(F, a + bw * 0.5, 26.31, 4.81), right, 3.98, 0.55, SIGNS.team(team), COL.one, SM.SIGN, toTrack);
+    B.sign(pt(F, a, 26.96, 3.64), right, 0.79, 0.79, SIGNS.car(2 * team + k % 2), COL.one, SM.SIGN, toTrack);
+    B.box(F, a - 0.45, a + 0.45, 26.975, 27.4, 0.2, 1.8, SM.PAINT, tc, 'bf');
+    for (const edge of [a + 0.5, a + bw - 0.5]) {
+      B.box(F, edge - 0.05, edge + 0.05, 27.08, 27.49, 0, 4.38, SM.GALV, COL.steel, 'btf');
+    }
     if (hash(k) < 0.22) B.quad(pt(F, a + 0.45, 27.6, 0), pt(F, a + bw - 0.45, 27.6, 0), pt(F, a + bw - 0.45, 27.6, 4.4), pt(F, a + 0.45, 27.6, 4.4), SM.SHUTTER, COL.door, toTrack);
     else {
+      garageCrew(crew, F, a, bw, team, k);
+      // Work lights, partitions and the timing bank are visible through
+      // the open shutter, even from the opposite side of the track.
+      B.quad(pt(F, a + 0.65, 27.53, 3.72), pt(F, a + bw - 0.65, 27.53, 3.72), pt(F, a + bw - 0.65, 27.53, 3.81), pt(F, a + 0.65, 27.53, 3.81), SM.LAMP, COL.lamp, toTrack, [2300, 1, 2300, 1]);
+      B.sign(pt(F, a + bw * 0.5, 33.82, 3.42), right, 5.15, 0.74, SIGNS.team(team), COL.one, SM.SIGN, toTrack);
+      for (const offset of [1.1, 2.38]) {
+        B.quad(pt(F, a + offset, 32.98, 1.31), pt(F, a + offset + 1.16, 32.98, 1.31), pt(F, a + offset + 1.16, 32.98, 2.02), pt(F, a + offset, 32.98, 2.02), SM.LAMP, [0.12, 0.31, 0.55], toTrack, [360, 1, 360, 1]);
+      }
+      B.box(F, a + 0.28, a + 0.45, 28.12, 32.3, 2.54, 2.96, SM.PAINT, tc, 'n');
       B.occ = 0.3;
       B.quad(pt(F, a + 0.45, 27.6, 3.85), pt(F, a + bw - 0.45, 27.6, 3.85), pt(F, a + bw - 0.45, 27.6, 4.4), pt(F, a + 0.45, 27.6, 4.4), SM.SHUTTER, COL.door, toTrack);
       B.quad(pt(F, a, 34, 0), pt(F, a + bw, 34, 0), pt(F, a + bw, 34, 4.4), pt(F, a, 34, 4.4), SM.CLAD, [0.4, 0.4, 0.4], toTrack);
@@ -318,7 +363,7 @@ function pitComplex(track, scene, lights, V) {
       B.box(F, a + 1.0, a + 3.2, 33.1, 33.85, 0, 1.05, SM.PAINT, [0.13, 0.13, 0.14], 'b');
       B.box(F, a + 0.3, a + 1.0, 29.2, 31.9, 0, 1.25, SM.RUBBER, COL.dark, 'b');
       B.box(F, a + 6.6, a + 7.2, 28.6, 30.4, 0, 1.5, SM.PAINT, [0.07, 0.07, 0.075], 'b');
-      B.box(F, a + 0.6, a + bw - 0.6, 28.9, 29.02, 3.3, 3.42, SM.PAINT, tc, '');
+      B.box(F, a + 0.6, a + bw - 0.6, 28.9, 29.02, 3.18, 3.42, SM.PAINT, tc, '');
       B.occ = 0;
       // the light of the bay's strips, on its floor, walls and cabinets and spilling out of the door; a working garage
       // keeps them on all day, so they are not dimmed with the floodlights (lights.js always)
@@ -327,11 +372,16 @@ function pitComplex(track, scene, lights, V) {
     // (not on surveyed circuits: their pit wall is the surveyed barrier, not the lane edge laid out here)
     if (k % 2 === 0 && k + 1 < bays && !track.surveyRoad) {
       const c = a + bw;
+      pitCrew(crew, F, c, team, k);
       B.box(F, c - 1.7, c + 1.7, 10.25, 12.0, 2.45, 2.58, SM.PAINT, [0.1, 0.1, 0.11], '');
       for (const da of [-1.6, 1.6]) for (const l of [10.35, 11.9]) B.box(F, c + da - 0.035, c + da + 0.035, l - 0.035, l + 0.035, 0, 2.45, SM.GALV, COL.pale, 'bt');
       B.box(F, c - 1.55, c + 1.55, 10.4, 11.0, 0, 1.05, SM.PAINT, [0.09, 0.09, 0.1], 'b');
       B.box(F, c - 1.56, c + 1.56, 10.39, 11.01, 0.78, 0.98, SM.PAINT, tc, 'bt');
       for (const da of [-0.95, 0, 0.95]) B.quad(pt(F, c + da - 0.27, 11.02, 1.2), pt(F, c + da + 0.27, 11.02, 1.2), pt(F, c + da + 0.27, 10.96, 1.54), pt(F, c + da - 0.27, 10.96, 1.54), SM.LAMP, [0.1, 0.16, 0.3], [F.lx, 0, F.lz], [90, 1, 90, 1]);
+    }
+    if (k % 4 === 3 || k + 1 === bays) {
+      scene.add(crew.mb, false, 'pit-crew', { near: 118 });
+      crew = new GeomBuilder();
     }
   }
   B.box(F, a1 - 0.45, a1 + 0.45, 27, 28, 0, 4.4, SM.CLAD, COL.pier);
@@ -357,6 +407,12 @@ function pitComplex(track, scene, lights, V) {
     B.box(F, a0 - 2, a1 + 2, 23.2, 46, 9.4, 9.95, SM.ROOF, COL.roof, 'bn');
     B.quad(pt(F, a0 - 2, 23.2, 9.4), pt(F, a1 + 2, 23.2, 9.4), pt(F, a1 + 2, 46, 9.4), pt(F, a0 - 2, 46, 9.4), SM.DECK, COL.pale, DOWN);
     B.quad(pt(F, a0 - 2, 23.2, 9.4), pt(F, a1 + 2, 23.2, 9.4), pt(F, a1 + 2, 23.2, 9.95), pt(F, a0 - 2, 23.2, 9.95), SM.PAINT, COL.night, toTrack);
+  }
+  for (let a = a0; a < a1; a += bw) {
+    // Cantilevered balcony brackets and narrow sun fins break up the
+    // highlights on the continuous band of glass above the garage doors.
+    B.box(F, a - 0.08, a + 0.08, 25.2, 28.14, 5.22, 9.38, SM.PAINT, COL.steel, 'btf');
+    B.beam(pt(F, a, 26.82, 4.1), pt(F, a, 25.31, 4.94), 0.17, 0.21, 0.11, SM.PAINT, COL.steel);
   }
   for (let a = a0 + 2; a < a1; a += 7.5) B.quad(pt(F, a, 24.2, 9.37), pt(F, a + 3.5, 24.2, 9.37), pt(F, a + 3.5, 24.7, 9.37), pt(F, a, 24.7, 9.37), SM.LAMP, COL.lamp, DOWN, [52000, 0, 52000, 0]);
   for (let a = a0 + 8; a < a1; a += 22.5) lights.push({ pos: pt(F, a, 24.4, 9.2), at: pt(F, a, 16, 0), color: [1.0, 0.95, 0.88], cd: 70000, range: 36, outer: 68 });
@@ -514,8 +570,20 @@ function startGantry(track, scene) {
   const lamps = [];
   for (let k = 0; k < 5; k++) {
     const l = 1.8 - k * 0.9, C = new GeomBuilder(), normal = [-F.tx, 0, -F.tz];
-    B.box(F, -0.80, -0.78, l - 0.31, l + 0.31, 6.45, 7.05, SM.PAINT, [0.14, 0.018, 0.012], '');
-    C.quad(pt(F, -0.81, l - 0.3, 6.45), pt(F, -0.81, l + 0.3, 6.45), pt(F, -0.81, l + 0.3, 7.05), pt(F, -0.81, l - 0.3, 7.05), SM.LAMP, [1.0, 0.025, 0.012], normal, [9000, 1, 9000, 1]);
+    // Recessed circular lens, black bezel and the hood screening the midday sun.
+    const lamp = (a, r, angle) => pt(F, a, l + r * Math.cos(angle), 6.75 + r * Math.sin(angle));
+    const lens = (a, angle) => {
+      const p = lamp(a, angle == null ? 0 : 0.289, angle || 0);
+      return C.mb.vertex(...p, ...normal, 22500, 1, 1, 0.017, 0.008, SM.LAMP / 255);
+    };
+    const centre = lens(-0.84), ring = lens(-0.84, 0);
+    for (let i = 0; i < 16; i++) {
+      const a = i * Math.PI / 8, b = (i + 1) * Math.PI / 8;
+      B.tri(lamp(-0.83, 0, 0), lamp(-0.83, 0.30, a), lamp(-0.83, 0.30, b), SM.PAINT, [0.079, 0.006, 0.004], normal);
+      B.quad(lamp(-0.856, 0.298, a), lamp(-0.856, 0.345, a), lamp(-0.856, 0.345, b), lamp(-0.856, 0.298, b), SM.PAINT, COL.post, normal);
+      if (i < 8) B.quad(lamp(-0.78, 0.348, a), lamp(-1.045, 0.342, a), lamp(-1.045, 0.342, b), lamp(-0.78, 0.348, b), SM.PAINT, COL.dark, UP);
+      C.mb.tri(centre, ring + i, i === 15 ? ring : lens(-0.84, b));
+    }
     lamps.push(C.mb);
   }
   scene.add(B.mb, true, 'gantry');
@@ -951,11 +1019,14 @@ function gradeLitEnds(track, scene, lights, side) {
   }
 }
 
-function marshalPost(track, B, FM, s, side) {
+function marshalPost(track, scene, B, FM, s, side) {
   const modern = modernVenue(track);
   const W = wallFrame(track, s, side, 1.6, modern ? [[-1.95, -0.18], [-1.55, -0.75], [1.55, -0.75], [-1.55, 2.45], [1.55, 2.45]] : [[-1.2, -0.1], [1.2, -0.1], [-1.2, 2.3], [1.2, 2.3]]);
   if (!W) return;
   const { F } = W;
+  const staff = new GeomBuilder(1024, 3072);
+  marshalCrew(staff, F, s, modern);
+  scene.add(staff.mb, false, 'marshals', { near: 145 });
   if (modern) {
     // A marshal post of the 2030s: a dark composite shelter on a plinth, glazed toward the track, under a thin white
     // roof with a light line along its lip, and beside it the light panel that has replaced the waved flag (the FIA's
@@ -1050,7 +1121,7 @@ function buildTrackside(track, sampler, scene) {
   for (let a = pm.from; a <= pm.to; a += pm.step) mast(track, scene, lights, a, pm.side, pm.gap, pm.height);
   if (V.pits) gradeLitEnds(track, scene, lights, 0);
   const misc = new GeomBuilder(), miscFence = new GeomBuilder();
-  for (let s = V.marshal.from, k = 0; s < track.length - 150; s += V.marshal.every, k++) marshalPost(track, misc, miscFence, s, k % 2);
+  for (let s = V.marshal.from, k = 0; s < track.length - 150; s += V.marshal.every, k++) marshalPost(track, scene, misc, miscFence, s, k % 2);
   for (const id of V.boards) {
     const seg = track.segs[track._idIndex.get(id)];
     distanceBoards(track, misc, S([id, 0, 'start']), seg && seg.a > 0 ? 1 : 0);

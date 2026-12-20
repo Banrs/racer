@@ -1,5 +1,5 @@
 // Pure 3x3/vec3 math, analytic 2-bone IK, steering-wheel/door geometry and the Le Mans boarding timings for DriverRig.
-import { clamp, smoothstep } from '../../core/math.js';
+import { clamp, lerp, smoothstep } from '../../core/math.js';
 
 // ---------------------------------------------------------------- 3x3 & vector math (allocation-free helpers)
 const v3set = (o, x, y, z) => { o[0] = x; o[1] = y; o[2] = z; return o; };
@@ -248,6 +248,8 @@ function doorOpenAt(stage, t) {
   if (stage === 'fire') return 1 - smoothstep(DOOR_SHUT[0], DOOR_SHUT[1], t);
   return 0;
 }
-const strideLength = (v) => clamp(1.15 + 0.31 * v, 1.2, 3.4);
+// Distance per full left/right cycle. Shorten the steps into a walk
+// on the approach to the door without changing the runner's speed.
+const strideLength = (v) => clamp(lerp(0.25 + 0.82 * v, 1.15 + 0.31 * v, smoothstep(1.55, 1.95, v)), 0.35, 3.4);
 
 export { v3set, v3copy, v3add, v3sub, v3len, v3dist, v3norm, v3cross, m3id, m3copy, m3mul, m3mulT, m3vec, m3euler, m3fromQuat, m3fromAxisAngle, m3fromCols, m3frame, m3blend, sampleKeys, solveTwoBoneIK, steerWheelInfo, DOOR_EXT_HANDLE, DOOR_INT_HANDLE, doorPoint, ARRIVAL, doorOpenAt, strideLength };

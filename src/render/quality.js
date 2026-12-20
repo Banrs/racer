@@ -38,9 +38,6 @@ function configureScale(app) {
   app.pixelBudget = BUDGET[q] || BUDGET.high;
   app.userScale = s.renderScale || 1;
   app.dynScale = 0;                                    // 0 = choose a starting point on the next resize
-  app.tierMax = undefined;
-  app.tierCooldown = 0;
-  app.tierClock = 0;
   return q === 'auto' ? (app.autoTier || 'high') : q;
 }
 
@@ -56,4 +53,104 @@ function sceneScale(app, w, h) {
   return Math.round(clamp(scale * app.userScale, floor, scaleMax(app, w, h)) * 20) / 20;
 }
 
-export { SCALE_MIN, applyTier, configureScale, sceneScale, scaleMax };
+// The display-sized reconstruction, motion blur, bloom and presentation
+// buffers remain full size even as the scene resolution falls. Limit only
+// the extra Retina pixels on Auto. Keep at least the CSS resolution.
+function outputRatio(dpr, cssW, cssH, auto) {
+  const ratio = Math.min(dpr || 1, 2);
+  return auto ? Math.min(ratio, Math.max(1, Math.sqrt(3.15e6 / Math.max(1, cssW * cssH)))) : ratio;
+}
+
+const TIERS = ['low', 'medium', 'high', 'ultra'];
+const MIN_DETAIL = [SCALE_MIN, 0.6, 0.7, 0.8];
+const roundStep = s => Math.round(s * 20) / 20;
+
+// Work in seconds. Separate sustained missed frames from isolated stalls
+// and from timer noise. The queue completion already used by the frame
+// pacer supplies service time when GPU timestamps are unavailable.
+class AutoQuality {
+  constructor() { this.reset(); }
+
+  reset() {
+    this.cooldown = this.hold = this.cost = 0;
+    this._settle();
+  }
+
+  _settle() {
+    this.warmup = 0.24;
+    this.over = this.spare = 0;
+    this._clear();
+  }
+
+  _clear() {
+    this.elapsed = this.frames = this.busy = this.submits = 0;
+    this.gpu = this.samples = this.longest = this.peak = 0;
+  }
+
+  update(app, dt, service, sample, maxScale, phone) {
+    const hz = clamp(app.refreshHz || 60, 30, 240);
+    const period = 1 / Math.min(hz, (app.ui.settings.autoFps ?? 60) || hz);
+    const elapsed = clamp(dt, 0, 0.075);
+    this.cooldown -= elapsed;
+    this.hold -= elapsed;
+    if (this.warmup > 0) { this.warmup -= elapsed; return false; }
+    this.frames++;
+    this.elapsed += elapsed;
+    this.longest = Math.max(this.longest, elapsed);
+    if (service > 0) {
+      const busy = Math.min(service, 0.075);
+      this.busy += busy;
+      this.peak = Math.max(this.peak, busy);
+      this.submits++;
+    }
+    if (sample > 0 && sample < 0.1) { this.gpu += sample; this.samples++; }
+    if (this.elapsed < 0.45 || this.frames < 9) return false;
+    // Drop one outlier per window. A resize, shader compilation or an
+    // unrelated task occupying the device briefly should not cost detail.
+    const window = this.elapsed;
+    const interval = (window - this.longest) / (this.frames - 1);
+    const queue = this.submits > 1 ? (this.busy - this.peak) / (this.submits - 1) : 0;
+    const gpu = this.samples ? this.gpu / this.samples : 0;
+    this._clear();
+    if (!queue && !gpu) return false;
+    // Timestamp samples can include work from concurrent Metal command
+    // buffers. Bound their influence using the measured queue throughput.
+    const cost = this.cost = gpu && queue ? clamp(gpu, queue * 0.78, queue * 1.12) : gpu || queue;
+    const tier = TIERS.indexOf(app.autoTier);
+    const s = roundStep(clamp(app.dynScale * app.userScale, SCALE_MIN, maxScale));
+    const top = roundStep(Math.min(maxScale, maxScale * app.userScale));
+    const floor = Math.min(top, MIN_DETAIL[tier]);
+    const late = interval > period * 1.065 && Math.max(cost, queue) > period * 0.8;
+    this.over = late ? this.over + window : 0;
+    this.spare = !late && this.hold <= 0 && cost < period * 0.76 ? this.spare + window : 0;
+    let next = s, level = tier;
+    if (this.over >= 0.86) {
+      // About a quarter of frame time (geometry, output passes) persists
+      // across scale changes. Estimate a useful step in one resize.
+      const budget = period * 0.95 / Math.max(cost, interval * 0.9);
+      const fit = roundStep(s * Math.sqrt(Math.max(0.16, (budget - 0.27) / 0.73)));
+      if (s > floor) next = Math.max(floor, Math.min(s - 0.05, fit));
+      else if (tier > 0) {
+        // Changing the lighting tier is preferable to starving the
+        // reconstruction filter of samples while tracing expensive effects.
+        level--;
+        this.cooldown = 10;
+      }
+    } else if (this.spare >= 2.6 && s < top) {
+      const step = cost < period * 0.54 ? 0.15 : cost < period * 0.64 ? 0.1 : 0.05;
+      next = Math.min(top, s + step);
+    } else if (s >= top && this.spare >= 5.5 && this.cooldown <= 0 && tier < (phone ? 2 : 3) &&
+               cost < period * [0.54, 0.62, 0.36][tier]) {
+      level++;
+    }
+    next = roundStep(next);
+    if (next === s && tier === level) return false;
+    this.hold = level < tier || next < s ? 2.5 : 0.6;
+    this._settle();
+    app.dynScale = next / app.userScale;
+    app.autoTier = TIERS[level];
+    return true;
+  }
+}
+
+export { SCALE_MIN, applyTier, configureScale, sceneScale, scaleMax, outputRatio, AutoQuality };

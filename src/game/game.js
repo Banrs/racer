@@ -1,5 +1,6 @@
 // Race session: owns the Race (physics + AI), feeds the car renderer and the camera, keeps the timing extras the
 // HUD needs, and runs the compressed evening across the three laps.
+import { cabinTravel } from '../world/people/cabin.js';
 import { RoadControls } from './roadControls.js';
 import { Flashback } from './flashback.js';
 import { Race, DEFAULT_ASSISTS, modelClass } from '../sim/race.js';
@@ -115,6 +116,26 @@ class Game {
     this._haloWorld = [0, 0, 0]; this._haloScreen = [[0, 0], [0, 0], [0, 0]];
     this._haloLayout = { x: 0, y: 0, width: 0 };
     this.camera.ground = (x, z) => o.sampler.height(x, z);
+    // Stay on the racing side of the fence. If a rival runs alongside the selected
+    // car, lift the lens above its roof. Only the title sequence uses these queries.
+    const orbit = { left: 0, lift: 0 }, road = {};
+    this.camera.orbitClearance = ({ pos: p }, f, r, along, left) => {
+      let x = p[0] + f[0] * along - r[0] * left, z = p[2] + f[2] * along - r[2] * left;
+      this.track.surface(x, z, this.race.cars[this.follow]?.hint ?? -1, road);
+      if (road.wallDist < 1.35) {
+        const back = Math.sign(road.d) * (1.35 - road.wallDist);
+        x += r[0] * back; z += r[2] * back;
+        left -= back;
+      }
+      orbit.left = left; orbit.lift = 0;
+      for (let k = 0; k < this.race.cars.length; k++) {
+        if (k === this.follow) continue;
+        const c = this.rs[k].pos, dx = c[0] - x, dz = c[2] - z;
+        const dist = Math.hypot(dx + 0.22 * (x - p[0]), dz + 0.22 * (z - p[2]));
+        orbit.lift = Math.max(orbit.lift, 2.25 * (1 - smoothstep(2.5, 5.3, dist)));
+      }
+      return orbit;
+    };
     this.rs = [];
     for (let i = 0; i < 20; i++) this.rs.push(makeRenderState());
     this._driverPoses = Array.from({ length: 20 }, makeDriverPose);
@@ -262,7 +283,8 @@ class Game {
     this.roadControls = r.playerIndex >= 0 && this.carModels[r.playerIndex].wiper ? new RoadControls() : null;
     this.state = demo ? 'demo' : this.race.phase;
     this.finishClock = 0; this.paused = false;
-    this.camera.orbit = demo ? 9 : 0;
+    this.camera.orbit = demo ? 6.65 : 0;
+    this.camera.orbitAngle = 0;
     this.camera.lemansView = 'chase';
     this.camera.reset();
     const demoLead = this.entries.findIndex((e) => e.id === 0);
@@ -423,26 +445,13 @@ class Game {
     const cars = race.cars, n = cars.length;
     const beam = 1 - smoothstep(0.005, 0.085, this.renderer?.sunSin ?? 1);
     const lightsOn = 0.35 + 0.65 * beam;
-    // the car whose cabin the camera sits in is drawn from the inside: no canopy glass in the way (render/cars.js).
-    // During a Le Mans start helmet cam, hide the player's own head/helmet as the camera zooms into their eyes on
-    // approach, and switch the car to interior mode as they climb through the open doorway!
+    // Sample first. The Le Mans camera needs the current eye pose, and
+    // the cockpit visibility flags in turn depend on that same camera.
     const cam = this.camera;
     const plStage = pl && race.lemans ? race.boardStage(pl, this._plStage || (this._plStage = {})) : null;
     const plBoarding = !this.demo && !!plStage && plStage.stage !== 'away';
-    // While boarding, go by where the Le Mans camera really is (as of its last frame; see camera.js _lemans): the head
-    // is hidden only with the camera in it (not in the overview, nor on the way in), the cabin drawn from the inside
-    // only with the camera inside the car.
-    const lmCam = plBoarding && !(cam.orbit > 0) && !cam.lookBack;
-    const plInEye = lmCam && cam.lmEyeWeight > 0.9;
-    const insideCabin = !plBoarding ? cam.view === 'cockpit' : lmCam && !!cam.lmInCabin;
-    // (main.js reads these for the cabin's sound and the rain on the windscreen or visor; looking back keeps them)
-    this.inCabin = !!pl && !(cam.orbit > 0) && insideCabin; this.lmCam = lmCam;
-    this.cars.interior = this.inCabin && !cam.lookBack ? race.playerIndex : -1;
-    this.cars.hideHalo = !this.haloInCockpit;
     const poseDt = this.paused ? 0 : dt;
     this._driverClock += poseDt;
-    const interior = this.cars.interior;
-    const hideSelfHead = plInEye ? race.playerIndex : interior;
     const people = this.people, rig = this.driverRig;
     this._drvHint = -1;
     const groundFn = this._groundFn;
@@ -452,68 +461,31 @@ class Game {
       rs.door = race.lemans ? race.doorOpen(c) : 0;
       rs.wiper = rs.passengerDoor = 0;
       const controls = c === pl && this.roadControls;
-      if (controls) controls.pose(rs, poseDt, c.speed, this.renderer.rain);
+      if (controls) controls.pose(rs, poseDt, c.speed, this.renderer.rain, plBoarding);
       else if (mdl.wiper && this.renderer.rain) rs.wiper = Math.sin(1.6 * Math.PI * this._driverClock + i);
+      const st = race.lemans ? race.boardStage(c, this._boardStage) : null;
+      if (mdl.driverRig) {
+        this.cars.setCabin(i, c.brake, c.throttle, st ? cabinTravel(st.stage, st.t) : 1);
+      }
       const head = this.heads[i];
       const hp = head ? head.update(poseDt, c) : null;
       if (hp && modelClass(mdl) === 'f1') this.cars.setHead(i, hp[0], hp[1], hp[2]);
-      for (let k = 0; k < 4; k++) this.glow[k] = c.wheels[k].brakeGlow || 0;
-      this.cars.set(i, rs, c.brake > 0.04 ? 1 : 0, controls ? controls.light(lightsOn) : lightsOn, this.glow);
-      if (this.renderer?.wetness > 0.001) this.cars.advanceWater(i, c.speed, poseDt);
-      if (people && rig) {
-        const isF1 = modelClass(mdl) === 'f1';
-        const cockpitHide = i === hideSelfHead;
-        // On F1 (SF-26), the car mesh has a baked external driver hidden only in cockpit cam; draw our skinned driver in
-        // cockpit cam for live hands/arms on the rotating wheel. On LMH/499P, draw our driver in every camera & Le Mans start.
-        const bodyVisible = !isF1 || cockpitHide;
-        const helmetVisible = !isF1 && !cockpitHide;
-        if (bodyVisible || helmetVisible) {
-          const st = race.lemans ? race.boardStage(c, this._boardStage) : null;
-          const dCar = this._driverCar;
-          dCar.pos = rs.pos; dCar.quat = rs.quat; dCar.model = mdl;
-          dCar.wheelSteer = rs.wheels[0].steer; dCar.throttle = c.throttle; dCar.brake = c.brake; dCar.headPose = hp;
-          const dState = this._driverState;
-          dState.profile = driverProfile(this.entries[i].id);
-          dState.mode = st ? st.stage : 'drive';
-          dState.t = st ? st.t : 1;
-          dState.time = this._driverClock;
-          dState.board = c.board || null;
-          dState.runner = c.runner || null;
-          dState.doorOpen = rs.door;
-          dState.mark = this._driverMarks[i];
-          dState.groundY = groundFn;
-          rig.pose(this._driverPoses[i], dState);
-        }
-        people.setPose(i, this._driverPoses[i], bodyVisible, helmetVisible, cockpitHide);
-      }
-    }
-    // ---- headlamps once the light fades (rigged per-car from each hypercar's physical headlight anchors)
-    const L = this.lights;
-    if (L) {
-      L.clearDynamic();
-      const playerBeam = this.roadControls ? this.roadControls.light(beam) : beam;
-      if (beam > 0.01 || playerBeam > 0.01) {
-        const lead = pl ? race.playerIndex : this.follow;
-        const hl = this._hlScratch, hmBuf = this._hmScratch;
-        const leadLevel = pl && lead === race.playerIndex ? playerBeam : beam;
-        const leadHls = this.carModels[lead].anchors.headlights;
-        // Lead car casts crisp twin left+right endurance headlight beams
-        if (leadHls && leadLevel > 0.01) for (let k = 0; k < leadHls.length; k++) this._addLamp(L, lead, leadHls[k], 285000 * leadLevel, 175, 0.75, hl, true);
-        for (let i = 0; i < n; i++) {
-          if (i === lead) continue;
-          const level = pl && i === race.playerIndex ? playerBeam : beam;
-          if (level <= 0.01) continue;
-          const hls = this.carModels[i].anchors.headlights;
-          if (!hls || !hls.length) continue;
-          let hm = hls[0];
-          if (hls.length > 1) {
-            hmBuf[0] = 0; hmBuf[1] = 0.5 * (hls[0][1] + hls[1][1]); hmBuf[2] = 0.5 * (hls[0][2] + hls[1][2]);
-            hm = hmBuf;
-          }
-          this._addLamp(L, i, hm, 220000 * level, 110, 0.82, hl, false);
-        }
-        this._sparkLights(L, poseDt, beam);
-        this._rearLights(L, lightsOn);
+      // F1 uses its baked helmet from outside the car.
+      if (people && rig && (modelClass(mdl) !== 'f1' || (c === pl && cam.view === 'cockpit'))) {
+        const dCar = this._driverCar;
+        dCar.pos = rs.pos; dCar.quat = rs.quat; dCar.model = mdl;
+        dCar.wheelSteer = rs.wheels[0].steer; dCar.throttle = c.throttle; dCar.brake = c.brake; dCar.headPose = hp;
+        const dState = this._driverState;
+        dState.profile = driverProfile(this.entries[i].id);
+        dState.mode = st ? st.stage : 'drive';
+        dState.t = st ? st.t : 1;
+        dState.time = this._driverClock;
+        dState.board = c.board || null;
+        dState.runner = c.runner || null;
+        dState.doorOpen = rs.door;
+        dState.mark = this._driverMarks[i];
+        dState.groundY = groundFn;
+        rig.pose(this._driverPoses[i], dState);
       }
     }
     // ---- camera subject
@@ -546,6 +518,55 @@ class Game {
       this._car.lemans = null;
     }
     this.camera.update(poseDt, cameraSubject(fc, frs, this._car));
+    // Publish once per frame so motion vectors keep the previous pose.
+    const lmCam = plBoarding && !(cam.orbit > 0) && !cam.lookBack;
+    const plInEye = lmCam && cam.lmEyeWeight > 0.9;
+    const insideCabin = !plBoarding ? cam.view === 'cockpit' : lmCam && !!cam.lmInCabin;
+    // (main.js reads these for the cabin's sound and the rain on the windscreen or visor; looking back keeps them)
+    this.inCabin = !!pl && !(cam.orbit > 0) && insideCabin; this.lmCam = lmCam;
+    this.cars.interior = this.inCabin && !cam.lookBack ? race.playerIndex : -1;
+    this.cars.hideHalo = !this.haloInCockpit;
+    const hideSelfHead = plInEye ? race.playerIndex : this.cars.interior;
+    for (let i = 0; i < n; i++) {
+      const c = cars[i], rs = this.rs[i], controls = c === pl && this.roadControls;
+      for (let k = 0; k < 4; k++) this.glow[k] = c.wheels[k].brakeGlow || 0;
+      this.cars.set(i, rs, c.brake > 0.04 ? 1 : 0, controls ? controls.light(lightsOn) : lightsOn, this.glow, c.tyres, race.weather?.kind);
+      if (!this.demo && poseDt > 0) this.cars.advanceGrime?.(i, Math.abs(c.speed) * poseDt, c.offTrack, this.renderer?.wetness || 0);
+      if (this.renderer?.wetness > 0.001) this.cars.advanceWater(i, c.speed, poseDt);
+      if (people && rig) {
+        const isF1 = modelClass(this.carModels[i]) === 'f1', cockpitHide = i === hideSelfHead;
+        people.setPose(i, this._driverPoses[i], !isF1 || cockpitHide, !isF1 && !cockpitHide, cockpitHide);
+      }
+    }
+    // ---- headlamps once the light fades (rigged per-car from each hypercar's physical headlight anchors)
+    const L = this.lights;
+    if (L) {
+      L.clearDynamic();
+      const playerBeam = this.roadControls ? this.roadControls.light(beam) : beam;
+      if (beam > 0.01 || playerBeam > 0.01) {
+        const lead = pl ? race.playerIndex : this.follow;
+        const hl = this._hlScratch, hmBuf = this._hmScratch;
+        const leadLevel = pl && lead === race.playerIndex ? playerBeam : beam;
+        const leadHls = this.carModels[lead].anchors.headlights;
+        // Lead car casts crisp twin left+right endurance headlight beams
+        if (leadHls && leadLevel > 0.01) for (let k = 0; k < leadHls.length; k++) this._addLamp(L, lead, leadHls[k], 285000 * leadLevel, 175, 0.75, hl, true);
+        for (let i = 0; i < n; i++) {
+          if (i === lead) continue;
+          const level = pl && i === race.playerIndex ? playerBeam : beam;
+          if (level <= 0.01) continue;
+          const hls = this.carModels[i].anchors.headlights;
+          if (!hls || !hls.length) continue;
+          let hm = hls[0];
+          if (hls.length > 1) {
+            hmBuf[0] = 0; hmBuf[1] = 0.5 * (hls[0][1] + hls[1][1]); hmBuf[2] = 0.5 * (hls[0][2] + hls[1][2]);
+            hm = hmBuf;
+          }
+          this._addLamp(L, i, hm, 220000 * level, 110, 0.82, hl, false);
+        }
+        this._sparkLights(L, poseDt, beam);
+        this._rearLights(L, lightsOn);
+      }
+    }
     // at speed the near shadow cascade's texels travel with the followed car, so its own shadows hold still on it
     // (render/shadows.js anchor); below 8 m/s they stay with the world, whose shadows would otherwise be seen to shift
     if (this.renderer && this.renderer.shadows) this.renderer.shadows.anchor = Math.hypot(fc.vel[0], fc.vel[1], fc.vel[2]) > 8 ? frs.pos : null;

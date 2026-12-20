@@ -265,6 +265,18 @@ fn suitAccent(lp: vec3f, pat: i32) -> f32 {
   let wv = sin((lp.x + lp.y) * 2580.0) * sin((lp.z - lp.y) * 2020.0) * threads;
   let crease = 1.0 - 0.16 * in.fold;
 
+  // The wrist midpoint, forearm and palm normal come from the driver's
+  // two rest hand frames. Reflect both hands into the same pattern.
+  let q = vec3f(abs(lp.x - 0.001905), lp.yz) - vec3f(0.517805, 1.09491, -0.13367);
+  let along = dot(q, vec3f(0.427, -0.475, -0.770));
+  let across = dot(q, vec3f(-0.514, 0.571, -0.640));
+  let height = dot(q, vec3f(0.74859, 0.663, 0.00679));
+  // Derive the tangent frame from the perspective-correct clip
+  // position. Use eye-relative metres to retain sub-mm precision.
+  let eye = view.camFwd.xyz * in.cur.w + view.camRight.xyz * (in.cur.x * view.misc.x)
+          + view.camUp.xyz * (in.cur.y * view.misc.y);
+  let frame = cotangentFrame(s.N, eye, vec2f(along, across));
+
   if (zone == ${PZONE.SUIT}) {
     let k = suitAccent(lp, i32(d.c0.w + 0.5));
     let col = mix(d.c0.rgb, d.c1.rgb, k * 0.88);
@@ -280,12 +292,6 @@ fn suitAccent(lp: vec3f, pat: i32) -> f32 {
     s.metallic = 0.0;
     s.ao = in.ao;
   } else if (zone == ${PZONE.GLOVE}) {
-    // The wrist midpoint, forearm and palm normal come from the driver's
-    // two rest hand frames. Reflect both hands into the same pattern.
-    let q = vec3f(abs(lp.x - 0.001905), lp.yz) - vec3f(0.517805, 1.09491, -0.13367);
-    let along = dot(q, vec3f(0.427, -0.475, -0.770));
-    let across = dot(q, vec3f(-0.514, 0.571, -0.640));
-    let height = dot(q, vec3f(0.74859, 0.663, 0.00679));
     // The driver sees the thumb edge and the palm-facing return of
     // each cuff. Wrap the back panel over that edge in the rest frame.
     let backing = smoothstep(-0.024, 0.006, height + across * 0.94 + along * 0.135);
@@ -312,7 +318,24 @@ fn suitAccent(lp: vec3f, pat: i32) -> f32 {
     fabric = mix(fabric, thread, piping * 0.70 + tab * 0.59);
     fabric = mix(fabric, vec3f(0.019, 0.022, 0.026), backing * seam * smoothstep(0.0, 0.012, cuff));
     fabric += thread * (0.61 * seam * stitch * backing);
-    s.albedo = fabric * (1.0 + 0.17 * wv - 0.29 * rib) * (1.0 - 0.52 * fold);
+    // Twin flash on a wrap-around suede insert. The print and raised
+    // stitching follow the skin in the rest frame, even under full lock.
+    let a = across - 0.023 + 0.046 * along;
+    let stripe = along - 0.044 + 0.62 * abs(a);
+    let flash = max(0.0, min(0.013 - abs(a), 0.0021 - abs(abs(stripe) - 0.00385)));
+    let badge = smoothstep(0.0, aw * 1.8, flash) * panel;
+    let gusset = smoothstep(-aw, aw, edge - 0.003) * backing;
+    let turnout = (1.0 - smoothstep(0.0005, 0.0015, abs(edge - 0.003))) * backing;
+    let dash = (0.5 + 0.5 * cos(along * 1380.0)) * (1.0 - smoothstep(0.001, 0.0023, pixel));
+    let grain = (hash21(floor(vec2f(along, across + height * 0.35) * 1420.0)) - 0.5) * threads;
+    fabric = mix(fabric, suede, 0.51 * gusset);
+    fabric += (turnout * dash * 0.38 + badge * 0.71) * thread;
+    let relief = (rib + 0.2 * panel) * sin(knuckle * 780.0) * 0.19;
+    let pipingN = 0.13 * piping * sign(cuff) * sign(abs(cuff) - 0.012);
+    let ridge = 0.14 * seam * sign(edge) * sign(across - 0.025);
+    let fine = 1.0 - smoothstep(0.0011, 0.0037, pixel);
+    s.N = normalize(s.N + fine * (frame[0] * (pipingN + relief + grain * 0.14) + frame[1] * (ridge + wv * 0.073)));
+    s.albedo = fabric * (1.0 + 0.10 * wv + 0.29 * grain - 0.29 * rib) * (1.0 - 0.52 * fold);
     s.roughness = clamp(0.86 - 0.18 * panel - 0.13 * piping - 0.085 * wv, 0.48, 0.98);
     s.metallic = 0.0;
     s.ao = in.ao * (1.0 - 0.45 * fold) * (1.0 - 0.14 * rib);

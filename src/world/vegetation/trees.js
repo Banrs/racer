@@ -7,7 +7,7 @@ import { gpu, shader, FULLSCREEN_VS, renderPipeline, computePipeline, computePas
 import { frameBindGroupLayout, gbufferTargets, DEPTH_MAIN, depthShadow, shadowPrimitive, VERTEX_LAYOUT, V } from '../../render/common.js';
 import { createFoliageTextures, buildMips, downsamplePipeline, createAlbedoNormalPair, createMsaaTargets, msaaResolvePass, FOLIAGE_TRANS, LEAF_ROUGH } from './foliagetex.js';
 import { buildVegetation } from './treegen.js';
-import { VEG_WGSL, IMP_WGSL, CROWN_DEPTH, CULL_WGSL, HIZ0_WGSL, HIZ_DOWN_WGSL, IMP, MAX_TYPES, VEG_VIEWS, TYPE_FLOATS } from './shaders.js';
+import { CROWN_SWEEP_BIAS, VEG_WGSL, IMP_WGSL, CROWN_DEPTH, CULL_WGSL, HIZ0_WGSL, HIZ_DOWN_WGSL, IMP, MAX_TYPES, VEG_VIEWS, TYPE_FLOATS } from './shaders.js';
 import { TERRAIN, blocked } from '../terrain/terraingen.js';
 import { cross } from '../geom.js';
 import { mulberry32, hash2, smoothstep, clamp, sphereInFrustum } from '../../core/math.js';
@@ -98,15 +98,30 @@ class Trees {
           else { add(pick('hedge', r3), x, y - 0.1, z, r4 * 6.283, 0.75 + 0.5 * r3, seed, tint); addHedge(x, z, 4, 0.65, 0.5); }
           continue;
         }
-        if (dens < 0.25) { add(pick('field', r3), x, y - 0.15, z, r4 * 6.283, 0.7 + 0.5 * r3, seed, tint); continue; }
+        if (dens < 0.25) {
+          // Pick species, size and yaw separately. Saplings cluster on the
+          // sunny edges of the copses, leaving the fields between them open.
+          const patch = vnoise(x / 35, z / 35);
+          const sc = 0.52 + 0.53 * r2 + 0.17 * patch;
+          add(pick('field', r3), x, y - 0.15, z, r4 * 6.283, sc, seed, r5);
+          if (patch > 0.48 && info.beyond < 235 && r5 < 0.71) {
+            const dir = coppice() * 6.283;
+            for (let k = 0; k < 3; k++) {
+              const a = dir + k * 0.75, d = 3 + 5 * coppice();
+              const px = x + d * Math.cos(a), pz = z + d * Math.sin(a), py = okGround(px, pz, 8);
+              if (Number.isFinite(py)) add(pick('hedge', coppice()), px, py - 0.1, pz, 6.283 * coppice(), 0.55 + coppice() * 0.86, coppice(), coppice());
+            }
+          }
+          continue;
+        }
         // Younger broadleaves on the light side of a stand interrupt the
         // uniform band of bare pine trunks. Age and tint vary in groups.
         const grove = vnoise(x / 57 + 11, z / 57 + 5);
         const young = vnoise(x / 22 + 4.7, z / 22 + 9.2);
         const edge = open > 0.34;
-        const mixed = smoothstep(0.34, 0.76, grove) * 0.66 + (edge ? 0.19 : 0.035);
+        const mixed = smoothstep(0.27, 0.71, grove) * 0.6 + (edge ? 0.35 : 0.13);
         const t = r2 < mixed ? pick('broad', r3) : edge && r5 < 0.64 ? pick('edge', r3) : pick('forest', r5);
-        const mature = 0.72 + 0.33 * r4 + 0.15 * dens;
+        const mature = 0.67 + 0.4 * (seed % 1) + 0.13 * dens;
         const sc = mature * (edge ? 0.63 + 0.43 * young : 0.84 + 0.26 * young);
         const band = info.beyond;
         add(t, x, y - 0.18, z, r4 * 6.283, sc, seed, 0.66 * r3 + 0.34 * grove);
@@ -144,7 +159,7 @@ class Trees {
       const edge = open > 0.4;
       const roleT = sp === 0 ? (edge ? [1] : [0, 2]) : sp === 1 ? (edge ? [4] : [3]) : (edge ? [6] : [5]);
       const t = roleT[Math.floor(r3 * roleT.length) % roleT.length];
-      const sc = edge ? 0.55 + 0.55 * r3 : 0.74 + 0.42 * r3 * r3 + 0.14 * dens;
+      const sc = edge ? 0.47 + 0.68 * r5 : 0.69 + 0.48 * r5 * r5 + 0.14 * dens;
       add(t, x, y - 0.18, z, r4 * 6.283, sc, seed, tint);
       // graded edge: saplings and shrubs on the open side of edge trees
       if (open > 0.3 && rnd() < 0.55) {
@@ -190,6 +205,29 @@ class Trees {
           else { t = pick('fern', rb); sc = 0.6 + 0.5 * rc; }
           add(t, x, y - sink, z, rsm() * 6.283, sc, rsm(), rsm());
         }
+      }
+    }
+    // Broken field boundaries along the country roads. A run follows the
+    // side of the field (independent of the width of the paved shoulder).
+    // Keep a separate seed so changing this layer never moves the woods.
+    const field = mulberry32(62579);
+    for (const [start, end] of TS.fieldEdges || []) for (const sign of [-1, 1]) {
+      let s = start + field() * 45;
+      while (s < end) {
+        const span = 68 + field() * 145, d = 27 + field() * 29, turn = field() * 0.12 - 0.06;
+        const h = 0.52 + field() * 0.32, oak = field() * span;
+        for (let u = 0; u < span && s + u < end; u += 2.7) {
+          const i = Math.floor((s + u) / tr.ds);
+          const w = sign * (d + u * turn + 1.4 * (field() - 0.5));
+          const x = tr.px[i] + tr.lx[i] * w, z = tr.pz[i] + tr.lz[i] * w;
+          if (sm.forest(x, z) > 0.22 || field() < 0.095) continue;
+          const y = okGround(x, z, 11);
+          if (!Number.isFinite(y)) continue;
+          const tree = Math.abs(u - oak) < 1.35;
+          const size = tree ? 0.61 + field() * 0.25 : h * (0.62 + field() * 0.55 + 0.16 * Math.sin(u * 0.19));
+          add(pick(tree ? 'field' : 'hedge', field()), x, y - 0.1, z, field() * 6.283, size, field(), field());
+        }
+        s += span + 15 + field() * 63;
       }
     }
     return per;
@@ -424,7 +462,9 @@ class Trees {
     const ox = world[12], oy = world[13], oz = world[14];
     const p0 = proj[0], p5 = proj[5], p8 = proj[8], p9 = proj[9];
     const ls = Math.min(1.15, Math.max(0.75, renderer.lodScale || 1));
-    const kbase = 0.88 * this.k[0] * ls;
+    // The closest possible impostor starts 10% before its band centre.
+    // Include the motion allowance in the conservative scissor too.
+    const kbase = 0.88 * this.k[0] * ls * (1 - CROWN_SWEEP_BIAS);
     let x0 = W, y0 = H, x1 = 0, y1 = 0, found = false;
     const add = (sx, sy, sz, r) => {
       const dx = sx - ox, dy = sy - oy, dz = sz - oz;
@@ -547,7 +587,9 @@ class Trees {
     const occ = !!depth && this.hizSrc === depth && !renderer.resetHistory;
     f.set(view.prevViewProjNJ, 12 + 120);
     f[148] = view.projNJ[0]; f[149] = view.projNJ[5]; f[150] = occ ? 1 : 0; f[151] = 2.0;
-    f[152] = sp[2]; f[153] = this.tallFrom; f[154] = 0; f[155] = 0;
+    const travel = k === QUALITY.ultra ? null : renderer.shutterTravel;
+    f[152] = sp[2]; f[153] = this.tallFrom;
+    f[154] = travel ? travel[0] : 0; f[155] = travel ? travel[2] : 0;
     d.queue.writeBuffer(this.cullU, 0, this.cullData);
     d.queue.writeBuffer(this.argsBuf, 0, this.argsTemplate);
     const own = !enc;

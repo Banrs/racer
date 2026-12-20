@@ -1,5 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { Road, buildMeshes, surveyLodRows } from '../src/world/track/roadmesh.js';
 import { CIRCUITS } from '../src/world/circuits/index.js';
 import { prepareCircuit } from '../src/world/track/surveyedroad.js';
 import { getTrack, SURF } from '../src/world/track/track.js';
@@ -40,4 +41,48 @@ test('run-off distances are continuous along the track (spa)', async () => {
   }
   // 1 m between stations: a boundary crossing changes the distance by at most about 1 m (32 units) plus rounding
   assert.ok(worst <= 40, `largest jump across a boundary ${worst / 32} m`);
+});
+
+test('distant road indices keep chunk boundaries, lap seams and survey features within tolerance', async () => {
+  const t = await spa(), { xyz, columns, stations } = t.surveyRoad;
+  const rows = surveyLodRows(t);
+  assert.equal(rows[0], 0);
+  assert.equal(rows[t.n - 1], t.n - 1);
+  let last = 0;
+  for (let i = 1; i < t.n; i++) {
+    if (Math.floor(stations[i * columns] / 64) !== Math.floor(stations[(i - 1) * columns] / 64)) {
+      assert.equal(rows[i - 1], i - 1);
+      assert.equal(rows[i], i);
+    }
+    if (rows[i] !== i) continue;
+    for (let j = last + 1; j < i; j++) {
+      assert.ok(rows[j] === last || rows[j] === i);
+      const u = (j - last) / (i - last);
+      for (let c = 0; c < columns; c++) {
+        let err = 0;
+        for (let axis = 0; axis < 3; axis++) {
+          const coord = k => xyz[(k * columns + c) * 3 + axis];
+          err += (coord(j) - (1 - u) * coord(last) - u * coord(i)) ** 2;
+        }
+        assert.ok(err <= 0.12 ** 2, `station ${j}, column ${c}`);
+      }
+    }
+    last = i;
+  }
+  for (const track of [t, getTrack('arvenne')]) {
+    const road = new Road(track), mb = buildMeshes(track);
+    road._chunks(mb.parts);
+    let full = 0, distant = 0;
+    for (const c of road.chunks) {
+      for (let k = 0; k < c.ranges.length; k += 2) {
+        const first = c.distant[k], count = c.distant[k + 1];
+        assert.ok(first >= 0 && count > 0 && first + count <= mb.icount);
+        assert.equal(count % 3, 0);
+        full += c.ranges[k + 1];
+        distant += count;
+      }
+    }
+    assert.ok(distant < full / 2);
+    assert.ok(mb.indexData.every(i => i < mb.vcount));
+  }
 });

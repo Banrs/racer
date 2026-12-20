@@ -1,4 +1,7 @@
 import test from 'node:test';
+import { CAR_FERRARI_499P } from '../src/world/cars/ferrari_499p.js';
+import { Car, makeRenderState } from '../src/sim/vehicle.js';
+import { classParams, makeCarParams, WEATHER_GRIP } from '../src/sim/params.js';
 import assert from 'node:assert/strict';
 import { setProjectorView } from '../src/render/headlights.js';
 import { occluderData, indexOccluders, indexLampShadows, staticSectors, indexStaticShadows } from '../src/render/carProfile.js';
@@ -8,6 +11,18 @@ import { Renderer } from '../src/render/renderer.js';
 import { gpu } from '../src/gpu/device.js';
 import { TERRAIN } from '../src/world/terrain/terraingen.js';
 import { Lights, LIGHTS_PER_CELL } from '../src/render/lights.js';
+
+test('paired 499P endplate LEDs follow the wet safety signal independently of braking', () => {
+  const car = new Car(null, makeCarParams(classParams('lmh'))), state = makeRenderState();
+  car.model = CAR_FERRARI_499P;
+  for (const weather of ['clear', 'drying', 'rain', 'clear']) {
+    car.p.tire.mu = car.p.dryTireMu * WEATHER_GRIP[weather];
+    for (const brake of [0, 1]) {
+      car.brake = brake;
+      assert.equal(car.sampleRender(1, state).lamp, Number(weather !== 'clear'));
+    }
+  }
+});
 
 // A 64 m light grid (4 x 4 cells of 16 m) on a mock device that keeps the last upload of each buffer.
 function setup(t) {
@@ -320,8 +335,23 @@ test('Projector depth and frustum agree with the packed lamp even on a bank or n
   const close = (a, b) => assert.ok(Math.abs(a - b) < 1e-5, a + ' vs ' + b);
   for (const [dir, right] of [[[0, 0, -1], [0.8, 0.6, 0]], [[0, 1, 0], [0, 0, 1]], [[-1, 0, 0], [0, 0, -1]]]) {
     const pos = [5, 1, 10];
-    Lights.pack(data, 24, { pos, dir, right, kind: 2, cd: 20, range: 175, color: [1, 1, 1], spreadH: 0.75, spreadV: 0.34 });
+    const lamp = { pos, dir, right, kind: 2, cd: 20, range: 175, color: [1, 1, 1], spreadH: 0.75, spreadV: 0.34 };
+    Lights.pack(data, 24, lamp);
     setProjectorView(view, data, 1);
+    // Two projection rows are shared by all shading passes, including
+    // the fog and rain kernels. Test an offset in the uniform array.
+    const lights = new Lights();
+    lights.addDynamic({ ...lamp, kind: 0 });
+    lights.addDynamic(lamp);
+    lights.upload();
+    const start = lights.masks.byteOffset / 4 + lights.masks.length + 8;
+    const basis = lights.data.subarray(start, start + 8);
+    for (let i = 0; i < 3; i++) {
+      close(basis[i] * lamp.spreadH, view.world[i]);
+      close(basis[i + 4] * lamp.spreadV, view.world[i + 4]);
+    }
+    close(basis[3] * lamp.range * lamp.range, 1);
+    close(basis[7], 1 / Math.hypot(1, lamp.spreadH));
     const m = view.viewProj;
     const project = (z, dx) => {
       const [x, y, w] = pos.map((v, j) => v + dir[j] * z + right[j] * dx);

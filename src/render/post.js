@@ -133,18 +133,23 @@ struct TaaOut { @location(0) color: vec4f, @location(1) vel: vec4f }
 
 // ---- motion blur: per-pixel reconstruction filter ---------------------------------------------------------------
 const WGSL_MBU = /* wgsl */`
-struct MbU { k: f32, cap: f32, ssrOn: f32, pad1: f32 }`;
+struct MbU { k: f32, cap: f32, hasMask: f32, pad1: f32 }`;
 const WGSL_MB = /* wgsl */`
 ${WGSL_MBU}
-fn mbScale() -> f32 { return view.pad.x * 0.5 * (1.0 / 60.0) / max(view.camFwd.w, 1.0 / 400.0); }
+fn mbScale() -> f32 { return view.venue.w * 0.5 * (1.0 / 60.0) / max(view.camFwd.w, 1.0 / 400.0); }
 fn capLen(v: vec2f, cap: f32) -> vec2f { let l = length(v); return select(v, v * (cap / l), l > cap); }`;
 
+// Carry a conservative bound on the spread of motion through the existing tile
+// reductions. Smooth flow can integrate colour along the shutter without doing a
+// second depth, velocity and reflection lookup at every tap. Keep full reconstruction
+// at discontinuities (e.g. the edge of a wheel against the road).
 const MB_TILE_X = /* wgsl */`
 ${WGSL_VIEW}
 ${WGSL_COMMON}
 @group(0) @binding(0) var<uniform> view: View;
 @group(0) @binding(1) var<uniform> mb: MbU;
 @group(0) @binding(2) var velTex: texture_2d<f32>;
+@group(0) @binding(3) var motionMask: texture_2d<f32>;
 ${WGSL_MB}
 @fragment fn fs_main(in: FsOut) -> @location(0) vec4f {
   let t = vec2i(in.pos.xy);
@@ -152,13 +157,23 @@ ${WGSL_MB}
   let size = vec2i(view.outSize.xy);
   let s = view.outSize.xy * mbScale();
   var best = vec2f(0.0); var bl = -1.0;
+  var lo = vec2f(1e6); var hi = -lo;
+  var dynamic = 0.0;
   for (var x = 0; x < K; x++) {
     let q = vec2i(min(t.x * K + x, size.x - 1), t.y);
     let v = textureLoad(velTex, q, 0).xy * s;
     let l = dot(v, v);
     if (l > bl) { bl = l; best = v; }
+    let limited = capLen(v, mb.cap);
+    lo = min(lo, limited); hi = max(hi, limited);
+    if (mb.hasMask > 0.5) {
+      let p = min(vec2i((vec2f(q) + 0.5) * view.size.xy * view.outSize.zw), vec2i(view.size.xy) - 1);
+      dynamic = max(dynamic, textureLoad(motionMask, p, 0).g);
+    }
   }
-  return vec4f(capLen(best, mb.cap), 0.0, 1.0);
+  best = capLen(best, mb.cap);
+  // A moving reflection has a separate velocity. Never smear it along the road.
+  return vec4f(best, select(max(best - lo, hi - best), vec2f(mb.cap), dynamic > 0.04));
 }`;
 const MB_TILE_Y = /* wgsl */`
 ${WGSL_MBU}
@@ -169,12 +184,15 @@ ${WGSL_MBU}
   let K = i32(mb.k);
   let h = i32(textureDimensions(src).y);
   var best = vec2f(0.0); var bl = -1.0;
+  var lo = vec2f(1e6); var hi = -lo;
   for (var y = 0; y < K; y++) {
-    let v = textureLoad(src, vec2i(t.x, min(t.y * K + y, h - 1)), 0).xy;
+    let row = textureLoad(src, vec2i(t.x, min(t.y * K + y, h - 1)), 0);
+    let v = row.xy;
+    lo = min(lo, v - row.zw); hi = max(hi, v + row.zw);
     let l = dot(v, v);
     if (l > bl) { bl = l; best = v; }
   }
-  return vec4f(best, 0.0, 1.0);
+  return vec4f(best, max(best - lo, hi - best));
 }`;
 const MB_NEIGHBOUR = /* wgsl */`
 ${WGSL_COMMON}
@@ -183,14 +201,17 @@ ${WGSL_COMMON}
   let t = vec2i(in.pos.xy);
   let mx = vec2i(textureDimensions(src)) - 1;
   var best = vec2f(0.0); var bl = -1.0;
+  var lo = vec2f(1e6); var hi = -lo;
   for (var y = -1; y <= 1; y++) { for (var x = -1; x <= 1; x++) {
-    let v = textureLoad(src, clamp(t + vec2i(x, y), vec2i(0), mx), 0).xy;
+    let tile = textureLoad(src, clamp(t + vec2i(x, y), vec2i(0), mx), 0);
+    let v = tile.xy;
+    lo = min(lo, v - tile.zw); hi = max(hi, v + tile.zw);
     let l = dot(v, v);
     let diag = x != 0 && y != 0;
     let toward = dot(v, -vec2f(f32(x), f32(y))) > 0.0;
     if (l > bl && (!diag || toward)) { bl = l; best = v; }
   } }
-  return vec4f(best, 0.0, 1.0);
+  return vec4f(best, length(hi - lo), 0.0);
 }`;
 const MB_GATHER = /* wgsl */`
 ${WGSL_VIEW}
@@ -202,15 +223,15 @@ ${WGSL_COMMON}
 @group(0) @binding(4) var depthTex: texture_depth_2d;
 @group(0) @binding(5) var nbrTex: texture_2d<f32>;
 @group(0) @binding(6) var lin: sampler;
-@group(0) @binding(7) var ssrTex: texture_2d<f32>;
+@group(0) @binding(7) var motionMask: texture_2d<f32>;
 ${WGSL_MB}
 fn cone(d: f32, l: f32) -> f32 { return sat(1.0 - d / l); }
 fn reflMoving(p: vec2i) -> f32 {
-  if (mb.ssrOn < 0.5) { return 0.0; }
-  let d = vec2i(textureDimensions(ssrTex));
-  if (d.x <= 1) { return 0.0; }
-  let a = textureLoad(ssrTex, min(vec2i(vec2f(p) * vec2f(d) * view.outSize.zw), d - 1), 0).a;
-  return select(0.0, sat(a - 2.0), a >= 1.5);
+  // The lighting pass knows how much of this pixel actually came from
+  // a moving reflection, after upsampling, roughness and Fresnel weighting.
+  if (mb.hasMask < 0.5) { return 0.0; }
+  let r = min(vec2i((vec2f(p) + 0.5) * view.size.xy * view.outSize.zw), vec2i(view.size.xy) - 1);
+  return textureLoad(motionMask, r, 0).g;
 }
 fn cyl(d: f32, l: f32) -> f32 { return 1.0 - smoothstep(0.95 * l, 1.05 * l, d); }
 fn linZ(p: vec2i) -> f32 {
@@ -241,25 +262,39 @@ fn motionTap(q: vec2f, maxP: vec2i, s: vec2f, mX: f32, zX: f32, lenX: f32, dvDir
   let b2 = vec2f(f32(pix.x & 1), f32(pix.y & 1)) - 0.5;
   let tdim = vec2i(textureDimensions(nbrTex)) - 1;
   let tp = clamp(vec2i((in.pos.xy + b2 * mb.k * 0.25) / mb.k), vec2i(0), tdim);
-  let vN = textureLoad(nbrTex, tp, 0).xy;
+  let tile = textureLoad(nbrTex, tp, 0);
+  let vN = tile.xy;
   let lenN = length(vN);
   if (lenN < 0.5) { return vec4f(c0, 1.0); }
   let s = size * mbScale();
   let mX = reflMoving(pix);
   let vX = capLen(textureLoad(velTex, pix, 0).xy * s, mb.cap) * (1.0 - mX);
   let lenX = max(length(vX), 0.5);
-  let zX = linZ(pix);
   // Smooth 4x4 Bayer ordered offset (eliminates diagonal IGN hatching/stipple in strongly blurred asphalt)
   let j = (bayer4(in.pos.xy) - 0.5) * 0.35;
   var sum = c0 / lenX; var wsum = 1.0 / lenX;
-  const PAIRS = 6;
+  let pairs = clamp(i32(ceil(lenN * 0.58)), 2, 6);
+  if (tile.z < 0.42 * lenN && mX < 0.04) {
+    // Integrate coherent motion around the actual pixel's vector rather than
+    // stretching the whole patch along its fastest neighbour.
+    let dv = vX * view.outSize.zw;
+    for (var i = 0; i < pairs; i++) {
+      let t = (f32(i) + 0.5 + j) / f32(pairs);
+      let neg = textureSampleLevel(src, lin, in.uv - dv * t, 0.0).rgb;
+      let pos = textureSampleLevel(src, lin, in.uv + dv * t, 0.0).rgb;
+      let w = 4.0 - 2.0 * t;
+      sum += (neg + pos) * w; wsum += 2.0 * w;
+    }
+    return vec4f(mix(c0, sum / wsum, sat(lenX - 0.5)), 1.0);
+  }
+  let zX = linZ(pix);
   let ownDir = lenX > 1.0 && lenX < lenN * 0.7;
-  for (var i = 0; i < PAIRS; i++) {
+  for (var i = 0; i < pairs; i++) {
     let useOwn = ownDir && (i & 1) == 1;
     let dv = select(vN, vX, useOwn);
     let dvLen = max(length(dv), 1e-4);
     let dvDir = dv / dvLen;
-    let t = (f32(i) + 0.5 + j) / f32(PAIRS);
+    let t = (f32(i) + 0.5 + j) / f32(pairs);
     let dist = t * select(lenN, lenX, useOwn);
     let alignX = sat(abs(dot(vX, dvDir)) / max(lenX, 0.5));
     // Keep the two independent gathers together so the GPU can overlap their texture fetches.
@@ -341,6 +376,12 @@ const LENS_MAX_TILE = ${LENS_MAX_TILE}u;
   // Delicate translucent rivulet trails (crisp sleek streams on SF-26 visor, subtle on chase lens)
   let tStep = vec2f(1.0 / ${LENS_TW}.0, 1.0 / ${LENS_TH}.0);
   let trC = textureSampleLevel(trailTex, lin, uvG, 0.0).r;
+  let trailMask = smoothstep(0.012, 0.55, trC) * 0.34;
+  // Coverage enters once in the premultiplied composite. Attenuating the
+  // slope by the same factor would erase highlights on defocused beads.
+  let cover = dropAlpha + (1.0 - dropAlpha) * trailMask;
+  let alpha = cover * U.env.z;
+  if (alpha <= 0.003) { return vec4f(0.0); }
   let trR = textureSampleLevel(trailTex, lin, uvG + vec2f(tStep.x, 0.0), 0.0).r;
   let trL = textureSampleLevel(trailTex, lin, uvG - vec2f(tStep.x, 0.0), 0.0).r;
   let trU = textureSampleLevel(trailTex, lin, uvG + vec2f(0.0, tStep.y), 0.0).r;
@@ -349,12 +390,6 @@ const LENS_MAX_TILE = ${LENS_MAX_TILE}u;
   // and the same entrance pupil as the caps. The two banks of a thin
   // rivulet should not refract like a pair of large stationary beads.
   let trailSlope = vec2f(trL - trR, trD - trU) * (0.0005 / 52.0) / (U.dims.xy * tStep);
-  let trailMask = smoothstep(0.012, 0.55, trC) * 0.34;
-  // Coverage enters once in the premultiplied composite. Attenuating the
-  // slope by the same factor would erase highlights on defocused beads.
-  let cover = dropAlpha + (1.0 - dropAlpha) * trailMask;
-  let alpha = cover * U.env.z;
-  if (alpha <= 0.003) { return vec4f(0.0); }
   let slope = mix(trailSlope, dropSlope, dropAlpha / cover);
   let viewDir = normalize(viewRayUV(in.uv, vec2f(0.0)));
   let nWater = normalize(-viewDir - view.camRight.xyz * slope.x - view.camUp.xyz * slope.y);
@@ -453,11 +488,11 @@ function configureExtended(ctx) {
 class Post {
   async init(lights) {
     this.lightUbo = lights.ubo;
-    const hdr = [{ format: HDR_FORMAT }], vel = [{ format: VEL_FORMAT }];
+    const hdr = [{ format: HDR_FORMAT }];
     const premulBlend = { color: { srcFactor: 'one', dstFactor: 'one-minus-src-alpha' }, alpha: { srcFactor: 'zero', dstFactor: 'one' } };
     [this.pTaa, this.pTileX, this.pTileY, this.pNbr, this.pMotion, this.pDown, this.pGlare, this.pFinal, this.pWaterComp, this.pWaterCopyComp] = await Promise.all([
       fullscreenPipeline('taa', TAA_FS, [{ format: HDR_FORMAT }, { format: VEL_FORMAT }]),
-      fullscreenPipeline('mb-tilex', MB_TILE_X, vel), fullscreenPipeline('mb-tiley', MB_TILE_Y, vel), fullscreenPipeline('mb-neighbour', MB_NEIGHBOUR, vel),
+      fullscreenPipeline('mb-tilex', MB_TILE_X, hdr), fullscreenPipeline('mb-tiley', MB_TILE_Y, hdr), fullscreenPipeline('mb-neighbour', MB_NEIGHBOUR, hdr),
       fullscreenPipeline('motionblur', MB_GATHER, hdr),
       fullscreenPipeline('bloom-down', BLOOM_FS, hdr),
       fullscreenPipeline('aperture', GLARE_FS, hdr),
@@ -496,8 +531,8 @@ class Post {
     this._mbData = new Float32Array(4);
     this._postU = new Float32Array(16);
     this._expoU = new Float32Array(8);
-    this._dummySsr = texture('post-ssr-dummy', 'rgba16float', 1, 1, { usage: GPUTextureUsage.TEXTURE_BINDING });
-    this._dummySsrView = this._dummySsr.createView();
+    this._dummyMask = texture('post-mask-dummy', 'rgba16float', 1, 1, { usage: GPUTextureUsage.TEXTURE_BINDING });
+    this._dummyMaskView = this._dummyMask.createView();
     this.motionBlur = true;
     this.lens = true;
     this.flip = 0;
@@ -506,6 +541,28 @@ class Post {
 
   resize(w, h, viewUbo, hdrView, velView, depthView, rw = w, rh = h, maskView = null) {
     this._resizeArgs = [w, h, viewUbo, hdrView, velView, depthView, rw, rh, maskView];
+    // Auto adjusts the scene independently of the canvas. Motion,
+    // bloom, lens and windscreen targets still cover the same pixels.
+    // Only bind groups reading a scene texture must follow that change.
+    if (this._aaAlloc !== this.aa || this._viewUbo !== viewUbo || this.outW !== w || this.outH !== h ||
+        this._mbData[2] !== (maskView ? 1 : 0)) {
+      this._resizeOutput(w, h, viewUbo, depthView, maskView);
+    }
+    const lin = sampler('linear');
+    if (this.aa === 'fsr') {
+      this.gTaa = null;
+      this.fsr.resize(rw, rh, w, h, { viewUbo, color: hdrView, velocity: velView, depth: depthView, masks: maskView, expoBuf: this.expoBuf, out: this.histViews, vel: this.velHistViews });
+    } else {
+      this.gTaa = [0, 1].map((i) => bindGroup(this.pTaa, 0, [viewUbo, hdrView, this.histViews[1 - i], velView, depthView, lin, this.velHistViews[1 - i], this.expoBuf]));
+    }
+
+    const mask = maskView || this._dummyMaskView;
+    this.gTileX = [0, 1].map((i) => bindGroup(this.pTileX, 0, [viewUbo, this.mbUbo, this.velHistViews[i], mask]));
+    this.gMotion = [0, 1].map((i) => bindGroup(this.pMotion, 0, [viewUbo, this.mbUbo, this.histViews[i], this.velHistViews[i], depthView, this.nbrView, lin, mask]));
+    this.gMeter = this.srcViews.map((v) => bindGroup(this.pMeter, 0, [viewUbo, v, lin, this.expoBuf, depthView, this.lightUbo, this.expoU]));
+  }
+
+  _resizeOutput(w, h, viewUbo, depthView, maskView) {
     this._aaAlloc = this.aa;
     const d = gpu.device, lin = sampler('linear');
     this.outW = w; this.outH = h;
@@ -513,7 +570,6 @@ class Post {
     for (const t of this.textures) t.destroy();
     this.textures = [];
     const mk = (label, ww, hh, format = HDR_FORMAT) => { const t = texture(label, format, ww, hh); this.textures.push(t); return t; };
-    const mkv = (label, ww, hh) => mk(label, ww, hh, VEL_FORMAT);
 
     // FSR keeps its own history, so it needs one resolved output target; the legacy TAA ping-pongs two
     if (this.aa === 'fsr') {
@@ -539,9 +595,9 @@ class Post {
 
     const K = Math.max(8, Math.round(24 * h / 1080));
     const tw = Math.ceil(w / K), th = Math.ceil(h / K);
-    this.tileX = mkv('mb-tilex', tw, h); this.tile = mkv('mb-tile', tw, th); this.nbr = mkv('mb-nbr', tw, th);
+    this.tileX = mk('mb-tilex', tw, h); this.tile = mk('mb-tile', tw, th); this.nbr = mk('mb-nbr', tw, th);
     [this.tileXView, this.tileView, this.nbrView] = [this.tileX, this.tile, this.nbr].map((t) => t.createView());
-    this._mbData[0] = K; this._mbData[1] = K; this._mbData[2] = this._reflView ? 1 : 0; this._mbData[3] = 0;
+    this._mbData[0] = K; this._mbData[1] = K; this._mbData[2] = maskView ? 1 : 0; this._mbData[3] = 0;
     d.queue.writeBuffer(this.mbUbo, 0, this._mbData);
 
     this.bloom = []; this.bloomViews = [];
@@ -577,19 +633,8 @@ class Post {
     this._gCopyCompGlass = this.histViews.map((v) => bindGroup(this.pWaterCopyComp, 0, [v, this.glass.view, lin], 'water-copy-glass'));
     this._gCopyCompDrops = this.histViews.map((v) => bindGroup(this.pWaterCopyComp, 0, [v, this.dropsView, lin], 'water-copy-drops'));
 
-    if (this.aa === 'fsr') {
-      this.gTaa = null;
-      this.fsr.resize(rw, rh, w, h, { viewUbo, color: hdrView, velocity: velView, depth: depthView, masks: maskView, expoBuf: this.expoBuf, out: this.histViews, vel: this.velHistViews });
-    } else {
-      this.gTaa = [0, 1].map((i) => bindGroup(this.pTaa, 0, [viewUbo, hdrView, this.histViews[1 - i], velView, depthView, lin, this.velHistViews[1 - i], this.expoBuf]));
-    }
-
-    this.gTileX = [0, 1].map((i) => bindGroup(this.pTileX, 0, [viewUbo, this.mbUbo, this.velHistViews[i]]));
     this.gTileY = bindGroup(this.pTileY, 0, [this.mbUbo, this.tileXView]);
     this.gNbr = bindGroup(this.pNbr, 0, [this.tileView]);
-    this._mbArgs = [viewUbo, depthView, lin];
-    this.setReflections(this._reflView);
-
     this.gDown = [];
     for (let i = 0; i < BLOOM_LEVELS; i++) {
       const sw = i === 0 ? w : this.bloom[i - 1].width, sh = i === 0 ? h : this.bloom[i - 1].height;
@@ -598,19 +643,8 @@ class Post {
       const down = (v) => bindGroup(this.pDown, 0, [this.prmBufs[i], v, lin, this.expoBuf, viewUbo]);
       this.gDown.push(i === 0 ? this.srcViews.map(down) : down(this.bloomViews[i - 1]));
     }
-    this.gMeter = this.srcViews.map((v) => bindGroup(this.pMeter, 0, [viewUbo, v, lin, this.expoBuf, depthView, this.lightUbo, this.expoU]));
     this._viewUbo = viewUbo;
     this._bindFinal();
-  }
-
-  setReflections(view) {
-    this._reflView = view;
-    if (!this._mbArgs) return;
-    const [viewUbo, depthView, lin] = this._mbArgs;
-    const rv = view || this._dummySsrView;
-    this._mbData[2] = view ? 1 : 0;
-    gpu.device.queue.writeBuffer(this.mbUbo, 0, this._mbData);
-    this.gMotion = [0, 1].map((i) => bindGroup(this.pMotion, 0, [viewUbo, this.mbUbo, this.histViews[i], this.velHistViews[i], depthView, this.nbrView, lin, rv]));
   }
 
   _bindFinal() {
@@ -696,17 +730,17 @@ class Post {
     this.peak = this.hdrOut ? this.hdrPeak() : 1;
     const fsr = this.aa === 'fsr';
     pu[0] = this.peak; pu[1] = this.hdrOut ? this.hdrPaperOut() : 1;
-    pu[2] = T.sat ?? 1.08; pu[3] = T.style ?? 0.86;
-    pu[4] = T.bloom ?? this.bloomMix; pu[5] = T.grain ?? 0.011;
+    pu[2] = T.sat ?? 1.025; pu[3] = T.style ?? 0.86;
+    pu[4] = T.bloom ?? this.bloomMix; pu[5] = T.grain ?? 0.0065;
     // RCAS already sharpens FSR. The native detail pass is for legacy TAA.
     pu[6] = T.sharpen ?? (fsr ? 0 : this.sharpen);
-    pu[7] = T.ca ?? (this.lens ? 0.00073 : 0);
-    pu[8] = T.flare ?? (this.lens ? 0.72 : 0); pu[9] = T.vignette ?? 0.84;
+    pu[7] = T.ca ?? (this.lens ? 0.00042 : 0);
+    pu[8] = T.flare ?? (this.lens ? 0.72 : 0); pu[9] = T.vignette ?? 0.63;
     pu[10] = fsr ? 1 : 0;
     pu[12] = this.lensWater.active ? 1 : 0;
     q.writeBuffer(this.postU, 0, pu);
     // Calibrate relative to the incident-light guide. Keep a night sky dark when no car or lamp fills the frame.
-    eu[0] = T.key ?? 0.104; eu[1] = T.comp ?? -0.16;
+    eu[0] = T.key ?? 0.104; eu[1] = T.comp ?? -0.035;
     eu[2] = T.guideLo ?? 0.03; eu[3] = T.guideHi ?? (2.38 + 5.42 * Math.min(1, Math.max(0, (sunY + 0.12) / 0.2)));
     eu[4] = T.rateUp ?? 2.32; eu[5] = T.rateDown ?? 5.18; eu[6] = Math.min(dt, 0.25);
     eu[7] = cockpit ? 1 : 0;

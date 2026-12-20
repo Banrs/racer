@@ -33,6 +33,14 @@ function setProjectorView(v, data, index) {
 // A single bilinear comparison suffices in the temporally integrated air volume.
 const WGSL_PROJECTOR = /* wgsl */`
 const LAMP_NEAR = ${NEAR};
+// Coaxial backscatter is drawn by three layers (continuous air, wheel
+// mist and resolved drops). Roll off this shared peak only when looking
+// down the nearby projector. Crossing beams and oncoming lamps retain
+// their full phase function. This never changes the light on a surface.
+fn beamVeil(source: vec3f, eye: vec3f, cosine: f32) -> f32 {
+  let d = source - eye;
+  return (1.0 - smoothstep(100.0, 576.0, dot(d,d))) * smoothstep(0.69, 0.944, -cosine);
+}
 fn beamVisibility(index: i32, p: vec3f, n: vec3f, surface: bool) -> f32 {
   let lamp = lightU.dyn[index];
   let toPoint = p - lamp.pos.xyz;

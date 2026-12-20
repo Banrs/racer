@@ -1,6 +1,11 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { gpu } from '../src/gpu/device.js';
+import { Terrain } from '../src/world/terrain/terrain.js';
+import { TERRAIN } from '../src/world/terrain/terraingen.js';
+import { ARVENNE } from '../src/world/circuits/arvenne.js';
+import { flashRadiance } from '../src/render/lightning.js';
+import { Clouds } from '../src/render/clouds.js';
 import { Atmosphere } from '../src/render/atmosphere.js';
 import { GI } from '../src/render/gi.js';
 import { SSR } from '../src/render/ssr.js';
@@ -15,6 +20,26 @@ import { SETTINGS_SCHEMA } from '../src/ui/settings.js';
 import { Post } from '../src/render/post.js';
 import { CASCADES, WGSL_SHADOWS, Shadows } from '../src/render/shadows.js';
 import { VIEW_FLOATS } from '../src/render/common.js';
+import { CAR_WGSL } from '../src/render/cars.js';
+import { driverHeadRig, prototypeCar } from '../src/world/carslot.js';
+import { CAR_FERRARI_SF26 } from '../src/world/cars/ferrari_sf26.js';
+import { CAR_FERRARI_499P } from '../src/world/cars/ferrari_499p.js';
+import { buildRB17Car } from '../src/world/cars/rb17.js';
+
+test('every car material reads only fields passed from the vertex shader', () => {
+  // The mock GPU accepts any shader. Even a material absent from the current
+  // mesh (e.g. the placeholder's rims) must compile for every car at startup.
+  const rb17 = buildRB17Car({ sections: ['wheels'] });
+  for (const model of [CAR_FERRARI_SF26, CAR_FERRARI_499P, rb17, prototypeCar()]) {
+    const code = CAR_WGSL(model, driverHeadRig(model), model.haloPart).replace(/\/\/[^\n]*/g, '');
+    const output = code.match(/struct VOut\s*\{([^}]+)\}/)[1];
+    const fields = new Set(Array.from(output.matchAll(/(\w+)\s*:/g), m => m[1]));
+    const fragment = code.match(/fn fs_gbuffer\(in: VOut\b[\s\S]*?\n\}/)[0];
+    const reads = new Set(Array.from(fragment.matchAll(/\bin\.(\w+)/g), m => m[1]));
+    assert.ok(reads.size > 0);
+    for (const name of reads) assert.ok(fields.has(name), `${model.id}: VOut has no field ${name}`);
+  }
+});
 
 function installMockGpu(t) {
   const prev = {
@@ -181,6 +206,79 @@ test('reflection bounds pack translations, bank and squared radius but preserve 
   assert.equal(words[19], 4);
 });
 
+test('lightning preserves stroke order, daylight response and headroom for the channel at night', () => {
+  for (const limit of [1.35, 44]) {
+    for (const exposure of [0.00002, 0.02, 0.1]) {
+      assert.equal(flashRadiance(0, exposure, limit), 0);
+      let last = 0;
+      for (const energy of [1, 100, 1000, 2500, 45000, 250000]) {
+        const light = flashRadiance(energy, exposure, limit);
+        assert.ok(light > last && light <= energy);
+        assert.ok(light * exposure < limit);
+        last = light;
+      }
+    }
+  }
+  assert.ok(flashRadiance(1000, 0.00002, 1.35) > 980);
+});
+
+test('cloud tracing covers odd targets, alternates the High checkerboard and seeds cuts at full detail', t => {
+  installMockGpu(t);
+  const clouds = new Clouds();
+  clouds.size = [801, 451];
+  const step = (reset = false) => {
+    clouds.prepare([0, 2, 0], [0, 1, 0], 1 / 60, 1, reset);
+    return [...clouds.dims.slice(2), ...clouds.data.slice(8, 10)];
+  };
+  assert.deepEqual(step(true), [801, 451, 0, 0]);
+  assert.deepEqual(step(), [401, 451, 0, 0]);
+  assert.deepEqual(step(), [401, 451, 1, 0]);
+  clouds.setMode('medium');
+  const phases = new Set();
+  for (let i = 0; i < 4; ++i) {
+    const [w, h, x, y] = step();
+    assert.deepEqual([w, h], [401, 226]);
+    phases.add(x + 2 * y);
+  }
+  assert.deepEqual(phases, new Set([0, 1, 2, 3]));
+  clouds.setMode('ultra');
+  assert.deepEqual(step(), [801, 451, 0, 0]);
+  assert.deepEqual(step(), [801, 451, 0, 0]);
+});
+
+test('terrain quadrants cover the world once and only collapse beyond the morph band', t => {
+  installMockGpu(t);
+  const { nearRes, farRes, center, farSize, leafSize } = TERRAIN;
+  const ground = new Terrain({ cpu: { nearH: new Float32Array(nearRes ** 2), farH: new Float32Array(farRes ** 2) } }, ARVENNE.env);
+  ground.nodeData = new Float32Array(5600 * 4);
+  ground.nodeDataEven = new Float32Array(5600 * 4);
+  const camera = [center[0] + 7, 2, center[1] + 5];
+  for (const radius of [140, 225]) {
+    ground.r0 = radius;
+    ground.select([], 0, camera);
+    const seen = new Set();
+    let area = 0;
+    for (const [data, count, even] of [[ground.nodeData, ground.count, false], [ground.nodeDataEven, ground.countEven, true]]) {
+      for (let i = 0; i < count * 4; i += 4) {
+        const [ox, oz, size, tag] = data.subarray(i, i + 4);
+        const x = ox + (tag & 1) * size / 2, z = oz + ((tag >> 1) & 1) * size / 2, level = tag >> 2;
+        assert.equal(size, leafSize * 2 ** level);
+        seen.add([x, z, size].join());
+        area += size * size / 4;
+        if (even) {
+          const d = p => Math.max(p, -p - size / 2, 0);
+          const u = Math.min(1, Math.max(0, (level - 2) / 3));
+          const range = radius * 2 ** level * (1 + 1.2 * u * u * (3 - 2 * u));
+          assert.ok(Math.hypot(d(x - camera[0]), d(z - camera[2])) >= 0.96 * range);
+        }
+      }
+    }
+    assert.equal(seen.size, ground.count + ground.countEven);
+    assert.equal(area, farSize ** 2);
+    assert.ok(ground.count > 0 && ground.countEven > 0);
+  }
+});
+
 test('Atmosphere seeds irrCube before onSky on boot and time-slices 1 probe face per steady frame', async (t) => {
   installMockGpu(t);
   const atmo = new Atmosphere();
@@ -285,6 +383,30 @@ test('Lights.reset replaces a destroyed staticBuf with a live placeholder buffer
   assert.equal(lights.cellBuf.destroyed, false);
 });
 
+test('Auto scale steps reuse display targets and rebind scene inputs, even across Native AA', async (t) => {
+  installMockGpu(t);
+  const p = new Post(), view = {};
+  await p.init({ ubo: {} });
+  const resize = (w, h, scale) => p.resize(w, h, view, {}, {}, {}, Math.round(w * scale), Math.round(h * scale), {});
+  resize(1920, 1080, 1);
+  const display = [...p.textures, p.glass.tex, ...p.fsr.outputTextures];
+  const output = p.fsr.v.hist;
+  for (const s of [0.75, 0.6, 1]) {
+    const motion = p.gMotion, meter = p.gMeter, old = p.fsr.recon;
+    resize(1920, 1080, s);
+    assert.equal(p.fsr.v.hist, output);
+    assert.ok(display.every(texture => !texture.destroyed));
+    assert.equal(p.fsr.rw, Math.round(s * 1920));
+    assert.ok(old.destroyed);
+    assert.notEqual(motion, p.gMotion);
+    assert.notEqual(meter, p.gMeter);
+    assert.equal(p.fsr.frameIndex, 0);
+  }
+  resize(1601, 901, 0.75);
+  assert.ok(display.every(texture => texture.destroyed));
+  assert.notEqual(p.fsr.v.hist, output);
+});
+
 test('Post keeps the velocity history across an anti-aliasing switch and releases FSR on TAA', async (t) => {
   installMockGpu(t);
   const p = new Post();
@@ -328,6 +450,10 @@ test('Post keeps the velocity history across an anti-aliasing switch and release
   const fsr = p.fsr;
   assert.equal(fsr.pAccum, fsr.pNative);
   assert.notEqual(fsr.pNative, fsr.pUpscale);
+  assert.equal(fsr.pReactivity, fsr.pReactNative);
+  assert.equal(fsr.newLocks, null);
+  assert.equal(fsr.v.instab, null);
+  assert.ok(fsr.groups.every(g => !g.instab));
   for (const x of [0, -0.375, 0.25]) for (const y of [0.125, -0.25]) {
     fsr.update(0.05, 8, true, 2 * x / 1280, -2 * y / 720);
     for (let i = 0; i < 9; i++) {
@@ -340,6 +466,9 @@ test('Post keeps the velocity history across an anti-aliasing switch and release
   }
   p.resize(1280, 720, d, d, d, d, 1280, 716, d);
   assert.equal(fsr.pAccum, fsr.pUpscale);
+  assert.equal(fsr.pReactivity, fsr.pReact);
+  assert.ok(fsr.newLocks && fsr.v.instab);
+  assert.ok(fsr.groups.every(g => g.instab));
 });
 
 test('Shadow cascades cover the whole view frustum, and the first one does not fade toward the second near the eye', (t) => {

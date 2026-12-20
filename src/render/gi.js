@@ -9,7 +9,7 @@
 // Output `view` (half resolution): rgb = pre-exposed irradiance / pi, a = view depth (negative for probe light,
 // positive for traced light, 0 where nothing was computed).
 import { gpu, texture, uniformBuffer, sampler, bindGroup, entryBindGroup, computePassPipeline, dispatch2D, clearTextures } from '../gpu/device.js';
-import { WGSL_VIEW, WGSL_COMMON, WGSL_VIEW_RAY, WGSL_TEMPORAL } from './common.js';
+import { WGSL_VIEW, WGSL_COMMON, WGSL_VIEW_RAY, WGSL_TEMPORAL, MODEL } from './common.js';
 import { WGSL_DDGI_U, WGSL_DDGI_SAMPLE } from './ddgi.js';
 
 // The texel of each 2 x 2 block of the half-resolution grid that the ray-traced GI takes this frame, cycling over 4
@@ -243,6 +243,20 @@ ${WGSL_DDGI_SAMPLE}
   let N = octDecode(nr.xy);
   let rdir = normalize(rayU);
   let vdir = -rdir;
+  // The roof is thinner than the vertical probe spacing. A probe above
+  // the canopy can see the sunlit roof skin in exactly the direction we
+  // need for the ceiling below it. Estimate the broad ground return on
+  // those downward-facing panels directly, with less exposure at the back.
+  // Work lights are still evaluated in deferred lighting.
+  let material = textureLoad(gMaterial, pix, 0);
+  if (i32(material.r * 255.0 + 0.5) == ${MODEL.SOFFIT} && N.y < -0.7) {
+    let sky = textureSampleLevel(irrSky, lin, vec3f(0.0, 1.0, 0.0), 0.0).rgb;
+    let groundSun = view.sunColor.rgb * max(view.sunDir.y, 0.0) * view.sunDir.w / PI;
+    let bounce = (sky * 0.23 + groundSun * 0.037) * (0.4 + 0.6 * material.g);
+    textureStore(outTex, q0, vec4f(hdr3(bounce * view.preExp.x), -zv));
+    if (q0.x < sd.x && q0.y < sd.y) { textureStore(specOut, q0, vec4f(0.18, 0.0, 0.0, 1.0)); }
+    return;
+  }
   let pr = ddgiIrradiance(p, N, vdir);
   var vis = 1.0;
   // (not on High, three cascades: its reflection rays go on into the world where the screen misses)
@@ -259,7 +273,7 @@ ${WGSL_DDGI_SAMPLE}
   if (pr.a < 0.999) {
     let skyUp = textureSampleLevel(irrSky, lin, vec3f(0.0, 1.0, 0.0), 0.0).rgb;
     let ground = vec3f(0.11, 0.115, 0.09) * (view.sunColor.rgb * max(view.sunDir.y, 0.0) * view.sunDir.w / PI + skyUp) * sat(-N.y * 0.5 + 0.5) * 0.85;
-    let occ = textureLoad(gMaterial, pix, 0).b;
+    let occ = material.b;
     E += (textureSampleLevel(irrSky, lin, N, 0.0).rgb * occ + ground) * (1.0 - pr.a);
   }
   textureStore(outTex, q0, vec4f(hdr3(max(E, vec3f(0.0)) * view.preExp.x), -zv));
@@ -345,7 +359,7 @@ ${WGSL_GI_PLANE}
 
 class GI {
   constructor() {
-    this.enabled = true; this.traced = false; this.textures = []; this.probes = null;
+    this.enabled = true; this.traced = false; this.specular = true; this.textures = []; this.probes = null;
     this.flip = 0; this._uboData = new Float32Array(8);
   }
   async init() {
@@ -382,10 +396,10 @@ class GI {
     return true;
   }
   // Switch between probe-only allocation (Low/Medium/High: minimal VRAM) and full Ultra SVGF traced allocation.
-  setTraced(on) {
+  setTraced(on, specular = !on) {
     on = !!on;
-    if (on === this.traced) return false;
-    this.traced = on;
+    if (on === this.traced && this.specular === specular) return false;
+    this.traced = on; this.specular = specular;
     if (this._size) this.resize(...this._size);
     return true;
   }
@@ -406,7 +420,9 @@ class GI {
     if (!this.traced) {
       // Low, Medium and High: allocate only `final` and `spec` (saving 70+ MB VRAM @ 4K vs full SVGF targets).
       this.final = mkTex('gi');
-      this.spec = mkTex('gi-spec');
+      // Three probe cascades already trace the world behind screen misses.
+      // Bind a one-texel storage target instead of writing and reading an all-white half-size map.
+      this.spec = this.specular ? mkTex('gi-spec') : mkTex('gi-spec-unused', 1, 1);
       this.textures = [this.final, this.spec];
       this.view = this.final.createView();
       this.specView = this.spec.createView();

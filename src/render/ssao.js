@@ -99,7 +99,10 @@ fn aoTap(spf: vec2f, mip: i32, mScale: f32, invMScale: f32, mdim: vec2i,
   let baseDim = vec2i(max(1, i32(view.size.x) >> 1), max(1, i32(view.size.y) >> 1));
   var vis = 0.0;
   var bent = vec3f(0.0);
-  let SLICES = i32(aoU.x); let STEPS = i32(aoU.y);
+  // Far horizons span just a few texels. Avoid reloading the same
+  // depth for successive samples in a slice as its footprint contracts.
+  let SLICES = i32(aoU.x);
+  let STEPS = min(i32(aoU.y), select(3, select(4, 5, rpx > 22.0), rpx > 11.0));
   for (var s = 0; s < SLICES; s++) {
     let phi = (f32(s) + n1) * PI / f32(SLICES);
     let dir = vec2f(cos(phi), sin(phi));
@@ -183,7 +186,7 @@ var<workgroup> aoB: array<vec3f, 100>;
   let z = aoZ[ci];
   if (z >= 5.5e4) { textureStore(outTex, q, vec4f(1.0, 6.0e4, 0.0, 0.0)); return; }
   let n0 = aoN[ci];
-  let zs = max(z, 1e-3);
+  let depthScale = 40.0 / max(z, 1e-3);
   var sum = 0.0; var wsum = 0.0; var bsum = vec3f(0.0);
   var mn = 1.0; var mx = 0.0;
   for (var y = -1; y <= 1; y++) { for (var x = -1; x <= 1; x++) {
@@ -197,7 +200,7 @@ var<workgroup> aoB: array<vec3f, 100>;
     let d2 = d * d; let d4 = d2 * d2;
     let wn = d4 * d4;
     let az = abs(zk - z);
-    let w = select(0.6, 1.0, x == 0 && y == 0) * wn / (0.02 + az / zs * 40.0);
+    let w = select(0.6, 1.0, x == 0 && y == 0) * wn / (0.02 + az * depthScale);
     sum += rk * w; wsum += w; bsum += aoB[k] * w;
     if (az < z * 0.05 && nd > 0.8) { mn = min(mn, rk); mx = max(mx, rk); }
   } }
@@ -255,23 +258,26 @@ class SSAO {
   }
   // w, h: scene resolution. Views of the G-buffer depth, normal and velocity targets.
   resize(w, h, viewUbo, depthView, normalView, velView) {
-    for (const t of [this.zPyr, this.raw, this.tex, this.hist]) if (t) t.destroy();
+    for (const t of [this.zPyr, this.raw, ...(this.buffers || [])]) if (t) t.destroy();
     const hw = Math.max(1, w >> 1), hh = Math.max(1, h >> 1), U = GPUTextureUsage;
     const mips = Math.min(Z_MIPS, 1 + Math.floor(Math.log2(Math.max(hw, hh))));
     this.zMips = mips;
     this.zPyr = texture('ssao-zpyr', 'r32float', hw, hh, { mips, usage: U.TEXTURE_BINDING | U.STORAGE_BINDING });
     this.raw = texture('ssao-raw', 'rgba16float', hw, hh);
-    this.tex = texture('ssao', 'rgba16float', hw, hh, { usage: U.TEXTURE_BINDING | U.STORAGE_BINDING | U.COPY_SRC });
-    this.hist = texture('ssao-hist', 'rgba16float', hw, hh, { usage: U.TEXTURE_BINDING | U.COPY_DST });
+    // Alternate the denoised targets. Deferred lighting reads the current
+    // one directly, leaving it in place for reprojection on the next frame.
+    this.buffers = [0, 1].map((i) => texture('ssao-' + i, 'rgba16float', hw, hh, { usage: U.TEXTURE_BINDING | U.STORAGE_BINDING }));
+    this.views = this.buffers.map((t) => t.createView());
+    this.current = 1;
     this.hw = hw; this.hh = hh;
     this.rawView = this.raw.createView();
-    this.view = this.tex.createView();
     const zMip = (m) => this.zPyr.createView({ baseMipLevel: m, mipLevelCount: 1 });
     this.gZCopy = bindGroup(this.pZCopy, 0, [viewUbo, depthView, zMip(0)]);
     this.gZDown = [];
     for (let m = 1; m < mips; m++) this.gZDown.push(bindGroup(this.pZDown, 0, [zMip(m - 1), zMip(m)]));
     this.group = bindGroup(this.pipeline, 0, [viewUbo, this.zPyr.createView(), normalView, this.ubo, blueNoiseView()]);
-    this.gDenoise = bindGroup(this.pDenoise, 0, [viewUbo, this.rawView, this.hist, velView, this.tex, this.denUbo, normalView]);
+    this.gDenoise = this.views.map((dst, i) => bindGroup(this.pDenoise, 0,
+      [viewUbo, this.rawView, this.views[1 - i], velView, dst, this.denUbo, normalView]));
   }
   run(enc, reset) {
     const a = this._aoData, d = this._denData;
@@ -285,9 +291,9 @@ class SSAO {
     c.end();
     drawFullscreen(enc, this.pipeline, [this.rawView], [this.group], 'ssao', [1, 6e4, 0, 0]);
     c = enc.beginComputePass({ label: 'ssao-denoise' });
-    dispatch2D(c, this.pDenoise, this.gDenoise, this.hw, this.hh);
+    this.current = 1 - this.current;
+    dispatch2D(c, this.pDenoise, this.gDenoise[this.current], this.hw, this.hh);
     c.end();
-    enc.copyTextureToTexture({ texture: this.tex }, { texture: this.hist }, [this.hw, this.hh]);
   }
 }
 

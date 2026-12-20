@@ -79,6 +79,7 @@ function nurburgring(S, combined) {
       gantries: O.gantries.map((g) => [g.s, g.clear]),
       stands: R.stands,
       lit: [], paddockMasts: { from: R.masts[0], to: R.masts[1], step: 100, side: 1, gap: 40, height: 22 },
+      delineators: 32,
       marshal: { from: R.marshal, every: 580 }, boards: [], houses: [],
     },
     signs: {

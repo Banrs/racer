@@ -1,5 +1,6 @@
 // Signage atlas drawn with Canvas 2D: invented sponsor boards, circuit lettering, distance boards.
 // 2048 x 1024, laid out in cells of 512 x 128 (hoardings are 4:1).
+import { TEAMS } from '../../game/teams.js';
 import { gpu, mipCount } from '../../gpu/device.js';
 
 const W = 2048, H = 1024, CW = 512, CH = 128;
@@ -9,6 +10,8 @@ const SIGNS = {
   brand: (i) => { const k = ((i % 16) + 16) % 16; return signRect((k % 4) * CW, (k >> 2) * CH, CW, CH); },
   circuit: signRect(0, 4 * CH, W, CH),          // CIRCUIT DU VAL D'ARVENNE, 16:1
   wordmark: signRect(0, 5 * CH, W, CH),         // ALPENGLOW, 16:1
+  team: (i) => signRect(i % 5 * 408 + 3, 7 * CH + Math.floor(i / 5) * 64 + 3, 402, 58),
+  car: (i) => signRect(420 + i * 80 + 3, 6 * CH + 24 + 3, 74, 74),
   distance: (i) => signRect(i * CH, 6 * CH, CH, CH),   // 0: 200, 1: 100, 2: 50  (square)
 };
 
@@ -78,6 +81,26 @@ async function createSignAtlas(text = { banner: "CIRCUIT DU VAL D'ARVENNE", word
     fit(ctx, t, 800, 75, CH - 30, 80);
     ctx.fillText(t, i * CH + CH / 2, y + CH / 2 + 4);
   });
+
+  // Use the spare cells beside the braking boards and below them. The
+  // pit fascia, garage numbers and livery share an entry list.
+  for (let i = 0; i < TEAMS.length; i++) {
+    const team = TEAMS[i];
+    const x = (i % 5) * 408, y = 7 * CH + Math.floor(i / 5) * 64;
+    ctx.fillStyle = '#111820'; ctx.fillRect(x, y, 408, 64);
+    ctx.fillStyle = team.primary; ctx.fillRect(x + 5, y + 6, 16, 52);
+    ctx.fillStyle = team.accent; ctx.fillRect(x + 23, y + 6, 6, 52);
+    const title = team.name.toUpperCase();
+    fit(ctx, title, 800, 87, 344, 37);
+    ctx.fillStyle = '#f6f4ef'; ctx.fillText(title, x + 216, y + 34);
+    team.numbers.forEach((number, j) => {
+      const px = 420 + 80 * (i * 2 + j), py = 6 * CH + 24;
+      ctx.fillStyle = team.primary; ctx.fillRect(px, py, 80, 80);
+      ctx.fillStyle = '#f5f2ec'; ctx.fillRect(px + 8, py + 8, 64, 64);
+      ctx.fillStyle = '#151921'; fit(ctx, String(number), 900, 75, 61, 64);
+      ctx.fillText(String(number), px + 40, py + 43);
+    });
+  }
 
   const d = gpu.device;
   const mips = mipCount(W, H) - 2;

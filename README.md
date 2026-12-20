@@ -16,6 +16,10 @@ A WebGPU racing game in one offline file, [Alpenglow.html](Alpenglow.html). Open
 - **Tyres:** one set for the race, chosen before the start: Soft, Medium or Hard, Intermediates for a damp track, Wets for standing water. Each tyre has its own temperature, tread and dirt; the rivals choose theirs by the race's length, their pace and the forecast, and slow as their set goes off. The engineer picks yours unless you do (`src/sim/compound.js`).
 - **Driving model:** realistic starting aids, torque-based traction control, automatic hybrid deploy (F1: 100 kW continuous from 5.5 MJ plus push-to-pass), and one AI model across both classes.
 
+### Graphics
+
+Open **Settings → Graphics**. Auto aims for 60 fps by default. Set **Auto target** to 90, 120 or Display for a faster screen. The target guides detail and resolution while the game runs uncapped. Fixed presets ignore it. Enable **FPS counter** for the in-race frame rate and scene resolution below the lap timer. **FSR** works at native resolution and reconstructs detail when Auto lowers the render scale. The [performance notes](docs/PERFORMANCE.md) explain what changes and how to compare two builds with the same race and camera.
+
 ## Working on it
 
 Plain ES modules in `src/` bundled by `tools/build.mjs` into committed `Alpenglow.html` (Node.js 22+, zero runtime dependencies, Playwright for browser checks). Binary assets (car and driver meshes, LiDAR terrain, survey data, RB17 control nets) live in `src/assets/` and are read with `assetBytes(name)` (`src/core/assets.js`); the build embeds each one once as printable base-85 text and deflates only the code. The procedural RB17 and its LODs are built in a Web Worker at boot (`src/world/cars/rb17worker.js`), from the same packed code the page runs.
@@ -29,6 +33,7 @@ node tools/glasscheck.mjs   # GPU wiper and water checks in Chrome
 node tools/spraycheck.mjs   # GPU spray continuity check in Chrome
 node tools/menucheck.mjs    # hover, layout, loading progress, pause and resume
 node tools/graphicsbench.mjs Alpenglow.html --levels=high --view=chase
+node tools/graphicsbench.mjs Alpenglow.html --levels=high --view=grid --dry --work
 npm run serve    # race server on http://localhost:8642
 ```
 
@@ -40,7 +45,7 @@ CI runs `check` and `test` on pushes to `main` and pull requests. On localhost, 
 | --- | --- |
 | `src/sim/`, `src/core/`, `src/audio/` | Physics, tyres, aids, hybrid, AI, race control, math/binary/sun, procedural WebAudio |
 | `src/world/`, `src/assets/` | Circuits, track/terrain, trackside, cars, Le Mans drivers; their binary assets |
-| `src/render/`, `src/gpu/` | WebGPU renderer and device helpers, including [lighting and water simulation](docs/LIGHTING.md), [rendering checks](docs/RENDER_AUDIT.md) and [performance measurements](docs/PERFORMANCE.md) |
+| `src/render/`, `src/gpu/` | WebGPU renderer and device helpers, including [lighting and water simulation](docs/LIGHTING.md), [rendering checks](docs/RENDER_AUDIT.md) and [performance checks](docs/PERFORMANCE.md) |
 | `src/game/`, `src/ui/` | Flow, cameras, input, menus, HUD |
 | `src/net/`, `server/` | Multiplayer client, Node race server, macOS LaunchAgent (`server/macos/install.sh`) |
 | `test/`, `tools/`, `docs/` | `node --test` suite, build/benches/importers, [Multiplayer](docs/MULTIPLAYER.md) & [RB17](docs/RB17.md) guides |
@@ -50,6 +55,10 @@ Each tool documents its flags at the top of the file:
 - **Sim benches (no browser):** `headless.mjs` (timed hash + `--lap` AI times); `aidbench.mjs` & `gripbench.mjs` (using `skidpad.mjs`).
 - **Multiplayer:** `bots.mjs` (AI clients); `netlag.mjs` (remote lag/stutter bench).
 - **Asset importers & RB17:** `import_car.py`, `import_fbx.py`, `import_driver.mjs`, `import_helmet.py`, `pack_spa_profile.mjs`; `tools/rb17/` ([docs/RB17.md](docs/RB17.md)).
+
+## License
+
+The original Alpenglow code is licensed under [MIT + NO CLAUDE (MITNC-1.0)](LICENSE), using the [upstream license](https://github.com/the-shop/mitnc). The custom SPDX identifier is `LicenseRef-MITNC-1.0`. Third-party code, fonts, models and survey data retain their respective licenses and attribution requirements.
 
 ## Credits
 

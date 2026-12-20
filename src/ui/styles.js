@@ -197,6 +197,10 @@ const UI_CSS = /* css */`
 /* lap timing, top right: the sector strip, then position in the field and the running lap, then the last
    and best laps and, as the card's last row, the delta to the best lap (tinted green ahead, amber behind). */
 .hud-time{right:var(--pr);top:var(--pt);width:calc(var(--u)*10.8);display:flex;flex-direction:column;gap:calc(var(--u)*.22)}
+.tm-rate{display:flex;align-items:baseline;justify-content:space-between;white-space:nowrap;
+  padding:calc(var(--u)*.2) calc(var(--u)*.55);border-radius:var(--rad);background:rgba(var(--n),.7);
+  color:rgba(243,239,232,.78);font-size:var(--fs-xs);font-weight:650;font-stretch:87%}
+.tm-rate b{color:var(--ink);font-size:var(--fs-s);font-weight:750}
 .tm-card{border-radius:var(--rad);background:var(--pan);overflow:hidden}
 .hud-sectors{display:flex;gap:2px}
 .hud-sectors .sc{position:relative;z-index:0;flex:1 1 0;height:calc(var(--u)*.9);display:grid;place-items:center;font-size:var(--fs-xs);font-stretch:86%;font-weight:750;letter-spacing:.06em;color:rgba(243,239,232,.55)}
@@ -232,17 +236,17 @@ const UI_CSS = /* css */`
 
 /* telemetry, bottom right, on a pane of light glass: the active aero mode and the aid lamps (TC, ABS: the same
    lamps as the rev row, amber while they work) over the pedal trace (throttle green, brake red) */
-.hud-car{right:var(--pr);bottom:var(--pb);width:calc(var(--u)*13.2);border-radius:var(--rad);background:rgba(var(--n),.3);box-shadow:inset 0 0 0 1px rgba(243,239,232,.16);overflow:hidden}
+.hud-car{right:var(--pr);bottom:var(--pb);width:calc(var(--u)*14.7);border-radius:var(--rad);background:rgba(var(--n),.3);box-shadow:inset 0 0 0 1px rgba(243,239,232,.16);overflow:hidden}
 .car-row{display:flex;align-items:center;justify-content:space-between;gap:calc(var(--u)*.6);height:calc(var(--u)*1.4);padding:0 calc(var(--u)*.7);
-  font-size:calc(var(--u)*.68);font-stretch:92%;font-weight:800;letter-spacing:.1em;line-height:1;text-transform:uppercase;white-space:nowrap}
-.car-aero{display:flex;align-items:center;gap:.55em;min-width:0;color:rgba(243,239,232,.88);transition:color .2s linear}
+  font-size:calc(var(--u)*.68);font-stretch:92%;font-weight:800;letter-spacing:.06em;line-height:1;text-transform:uppercase;white-space:nowrap}
+.car-aero{display:flex;align-items:center;gap:.4em;min-width:0;color:rgba(243,239,232,.88);transition:color .2s linear}
 .car-aero svg{flex:none;width:1.6em;height:1.6em;margin:-.2em 0;fill:none;stroke:currentColor;stroke-width:2.4;stroke-linecap:round;stroke-linejoin:round;overflow:visible}
 .car-aero .fl{transform-origin:13px 12.6px;transform:rotate(-24deg);transition:transform .3s cubic-bezier(.3,.9,.3,1)}      /* the flap: set for downforce, flat for low drag, upright as an air brake */
 .car-aero[data-m="low"] .fl{transform:rotate(-2deg)}
 .car-aero[data-m="brake"] .fl{transform:rotate(-68deg)}
 .car-aero[data-m="low"]{color:var(--ice,#9fd8ff)}
 .car-aero[data-m="brake"]{color:var(--amber)}
-.car-aids{flex:none;display:flex;gap:calc(var(--u)*.75)}
+.car-aids{flex:none;display:flex;gap:calc(var(--u)*.55)}
 .car-aids i{display:flex;align-items:center;gap:.5em;font-style:normal;color:rgba(243,239,232,.5);transition:color .1s linear}
 .car-aids i::before{content:"";flex:none;width:calc(var(--u)*.5);height:calc(var(--u)*.5);border-radius:50%;background:rgba(243,239,232,.2);box-shadow:inset 0 0 0 1px rgba(var(--n),.45),0 1px 2px rgba(0,0,0,.45)}
 .car-aids i.on{color:var(--amber)}
@@ -343,6 +347,21 @@ const UI_CSS = /* css */`
 .hud-msg i{flex:none;display:flex;margin-right:calc(var(--u)*-.4)}
 .hud-msg i:empty{display:none}
 .hud-msg svg{width:calc(var(--u)*1.4);height:calc(var(--u)*1.4);fill:none;stroke:currentColor;stroke-width:2.6;stroke-linecap:round;stroke-linejoin:round;filter:drop-shadow(0 1px 2px rgba(0,0,0,.6))}
+/* Leave both timing panels clear. Spoken instructions can be a full
+   sentence, so keep natural casing and wrap inside the centre lane. */
+.hud-mid .hud-msg{white-space:normal;text-align:center;text-wrap:balance}
+.hud-mid .hud-msg span{min-width:0;overflow-wrap:anywhere}
+.hud-mid .hud-msg[data-icon="radio"]{font-size:max(12px,calc(var(--u)*.91));font-stretch:100%;font-weight:630;letter-spacing:.026em;line-height:1.34;text-transform:none}
+@media(min-width:721px){
+  .hud-mid .hud-msg{max-width:calc(100% - var(--pl) - var(--pr) - var(--u)*25);padding-inline:calc(var(--u)*1.2);gap:calc(var(--u)*.7)}
+}
+@media(min-width:721px) and (max-aspect-ratio:5/4){
+  /* The central rev strip and the right status panel need 21.7 units
+     on the right half, plus a little separation at tablet widths. */
+  .ag-hud{--u:min(calc(var(--ub)*1.2),calc((100vw - var(--pr)*2)/45))}
+  .hud-mid .hud-msg{padding-inline:calc(var(--u)*.6);letter-spacing:.08em}
+  .hud-mid .hud-msg::before,.hud-mid .hud-msg::after{display:none}
+}
 .hud-msg[data-kind="good"]{color:var(--green)}
 .hud-msg[data-kind="best"]{color:var(--purple)}
 .hud-msg[data-kind="warn"]{color:var(--amber)}

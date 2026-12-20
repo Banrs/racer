@@ -50,7 +50,7 @@ function carLod(distance, radiusPx, previous = 2) {
 // Batch short, connected edge collapses. Keeping an existing endpoint preserves its exact attributes.
 // Open edges include UV seams, split normals and material boundaries in indexed meshes. Only relax
 // open-edge locking when the interior alone cannot meet the budget.
-function collapseCarEdges(mesh, indices, target, allowBoundary, fixed) {
+function collapseCarEdges(mesh, indices, target, allowBoundary, fixed, detail = false) {
   const { positions: p, normals: n, zones, parts, uvs } = mesh;
   const size = zones.length;
   const head = new Int32Array(size).fill(-1), next = new Int32Array(indices.length);
@@ -96,12 +96,20 @@ function collapseCarEdges(mesh, indices, target, allowBoundary, fixed) {
       const i = a * 3, k = b * 3;
       const dx = p[i] - p[k], dy = p[i + 1] - p[k + 1], dz = p[i + 2] - p[k + 2];
       const facing = n[i] * n[k] + n[i + 1] * n[k + 1] + n[i + 2] * n[k + 2];
-      if (facing < 0.2) continue;
+      if (facing < (detail ? 0.95 : 0.2)) continue;
+      if (detail) {
+        // Preserve both tangent planes at the ends of the edge. Limit the
+        // step in the plane as well (a long edge might cross a narrow rib).
+        const planeA = dx * n[i] + dy * n[i + 1] + dz * n[i + 2];
+        const planeB = dx * n[k] + dy * n[k + 1] + dz * n[k + 2];
+        if (Math.max(Math.abs(planeA), Math.abs(planeB)) > 0.0008) continue;
+      }
       let err = (dx * dx + dy * dy + dz * dz) * (1 + 8 * (1 - Math.min(1, facing)));
       if (textureCoords) {
         const du = uvs[a * 2] - uvs[b * 2], dv = uvs[a * 2 + 1] - uvs[b * 2 + 1];
         err += 0.25 * (du * du + dv * dv);
       }
+      if (detail && err > 0.025 * 0.025) continue;
       if (err < cost) { cost = err; best = b; }
     }
     if (best < 0) continue;
@@ -124,6 +132,7 @@ function collapseCarEdges(mesh, indices, target, allowBoundary, fixed) {
         if (moved[u] >= 0) u = moved[u];
         if (moved[v] >= 0) v = moved[v];
         if (u === v) continue;             // already removed by this batch
+        if (detail && !withinFacePlane(p, a, b, u, v)) { valid = false; break; }
         if (u === b || v === b) { removed++; continue; }
         if (!keepsCarFace(p, 3, a, b, u, v) || (textureCoords && !keepsCarFace(uvs, 2, a, b, u, v))) {
           valid = false;
@@ -147,6 +156,18 @@ function collapseCarEdges(mesh, indices, target, allowBoundary, fixed) {
     if (a !== b && b !== c && a !== c) { out[j++] = a; out[j++] = b; out[j++] = c; }
   }
   return out.subarray(0, j);
+}
+
+// Keep the displacement from every incident face plane under 0.8 mm.
+// Use the (possibly already updated) positions of the other corners.
+function withinFacePlane(p, a, b, u, v) {
+  a *= 3; b *= 3; u *= 3; v *= 3;
+  const ax = p[a], ay = p[a + 1], az = p[a + 2];
+  const ux = p[u] - ax, uy = p[u + 1] - ay, uz = p[u + 2] - az;
+  const vx = p[v] - ax, vy = p[v + 1] - ay, vz = p[v + 2] - az;
+  const x = uy * vz - uz * vy, y = uz * vx - ux * vz, z = ux * vy - uy * vx;
+  const d = x * (p[b] - ax) + y * (p[b + 1] - ay) + z * (p[b + 2] - az);
+  return d * d <= (0.0008 * 0.0008) * (x*x + y*y + z*z);
 }
 
 // The opposite edge is fixed. Compare the old and new cross products to reject flips and thin slivers.
@@ -235,12 +256,37 @@ function buildCarLods(mesh, mid = 45000, far = 12000) {
   return [mesh, medium, mesh.indices.length <= far * 3 * 1.33 ? mesh : simplifyCarMesh(medium, far)];
 }
 
+// A fourth index list for dense CAD bodies in the pack. Unlike the medium
+// and distant levels this never unlocks boundaries, drops faces to hit a
+// budget, or simplifies lamps. Keep the hero mesh for a close inspection.
+const PACK_LOD = 3, LOD_COUNT = 4;
+function carLevel(distance, depth, radius, focalPx, prev, hasPack) {
+  const base = carLod(distance, depth > 0 ? focalPx * radius / depth : 0, prev === PACK_LOD ? 0 : prev);
+  if (base || !hasPack) return base;
+  // Use the near edge of the bounding sphere. Even two successive 0.8 mm
+  // plane offsets project to less than half a pixel at the transition.
+  const nearest = Math.max(0, depth - radius);
+  const pxPerM = prev === PACK_LOD ? 280 : 225;
+  return distance > (prev === PACK_LOD ? 7.7 : 9) && nearest * pxPerM > focalPx ? PACK_LOD : 0;
+}
+function packMesh(mesh) {
+  const fixed = Uint8Array.from(mesh.zones, z => fixtureZone(z) ? 1 : 0);
+  let indices = mesh.indices;
+  for (let i = 0; i < 2; ++i) {
+    const next = collapseCarEdges(mesh, indices, 0, false, fixed, true);
+    if (next.length > indices.length * 0.96) break;
+    indices = next;
+  }
+  return indices === mesh.indices ? mesh : { ...mesh, indices: indices.slice() };
+}
+
 // The LODs Cars draws for a model (render/cars.js init): its body's, whose medium LOD is also the car's reflection BLAS
 // (at most rtscene.js CAR_BLAS_LIMIT triangles, which packCarBlas checks), and its wheels'. Pure CPU: the car worker
 // builds the RB17's (world/cars/rb17worker.js).
 function buildModelLods(m) {
   return {
     body: buildCarLods(m.body, 45000),
+    pack: m.body.indices.length > 1500000 ? packMesh(m.body) : null,
     front: buildCarLods(m.wheel, 6500, 2400),
     rear: m.wheelRear ? buildCarLods(m.wheelRear, 6500, 2400) : null,
   };
@@ -259,4 +305,4 @@ function wheelCylinder(mesh, fallbackRadius) {
   return [Math.sqrt(radius2) || fallbackRadius || 0.35, halfWidth || 0.16];
 }
 
-export { LodFades, carLod, buildCarLods, buildModelLods, wheelCylinder };
+export { LOD_COUNT, PACK_LOD, packMesh, carLevel, LodFades, carLod, buildCarLods, buildModelLods, wheelCylinder };

@@ -41,6 +41,57 @@ function buildTrackData(track) {
   return d;
 }
 
+// The survey mesh is also used for contact queries. Only the distant draw indices are coarsened.
+// Collapse whole cross-sections together, pinning both sides of each 64 m draw boundary, the
+// lap seam, and the irregular triangulations at changes of run-off. No T junctions when only
+// one of two adjoining draws switches detail. Check the crown, kerb and shelf, not just the spine.
+const ROAD_CHUNK = 64;
+const ROAD_ERROR = 0.12;
+function surveyLodRows(track) {
+  const { n, ds, surveyRoad: { columns, xyz, stations, faces, offsets } } = track;
+  const fixed = new Uint8Array(n), keep = new Uint32Array(n);
+  const count = n * columns;
+  fixed[0] = fixed[n - 1] = 1;
+  for (let i = 1; i < n; i++) {
+    if (Math.floor(stations[i*columns]/ROAD_CHUNK) !== Math.floor(stations[(i-1)*columns]/ROAD_CHUNK)) fixed[i-1] = fixed[i] = 1;
+    // A strip narrowing to zero has only one triangle. Keep that triangle at
+    // either end of a kerb even when the taper itself is below the tolerance.
+    for (let a = (i-1)*columns; a < i*columns-1; a++) {
+      const b = a + columns;
+      if ((offsets[a] === offsets[a+1]) !== (offsets[b] === offsets[b+1])) { fixed[i-1] = fixed[i] = 1; break; }
+    }
+  }
+  for (let f = 0; f < faces.length; f += 3) {
+    if (faces[f] < count && faces[f+1] < count && faces[f+2] < count) continue;
+    for (let j = f; j < f + 3; j++) {
+      const r = stations[faces[j]] / ds;
+      fixed[Math.floor(r) % n] = fixed[Math.ceil(r) % n] = 1;
+    }
+  }
+  const fits = (a, b) => {
+    for (let row = a + 1; row < b; row++) {
+      const t = (row - a) / (b - a);
+      for (let col = 0; col < columns; col++) {
+        const x = (a*columns+col)*3, y = (b*columns+col)*3, z = (row*columns+col)*3;
+        const dx = xyz[z] - xyz[x] - t*(xyz[y] - xyz[x]);
+        const dy = xyz[z+1] - xyz[x+1] - t*(xyz[y+1] - xyz[x+1]);
+        const dz = xyz[z+2] - xyz[x+2] - t*(xyz[y+2] - xyz[x+2]);
+        if (dx*dx + dy*dy + dz*dz > ROAD_ERROR*ROAD_ERROR) return false;
+      }
+    }
+    return true;
+  };
+  const span = Math.max(2, Math.round(5 / ds));
+  for (let a = 0; a < n - 1;) {
+    let b = a + 1;
+    while (!fixed[b] && b - a < span && fits(a, b + 1)) b++;
+    // Keep the middle strip's diagonal between the two retained sections.
+    for (let i = a; i <= b; i++) keep[i] = i - a < b - i ? a : b;
+    a = b;
+  }
+  return keep;
+}
+
 function addSurveySurface(track, mb) {
   const { xyz, faces, material, offsets, stations } = track.surveyRoad;
   const count = xyz.length/3, base = mb.vcount, L = track.length;
@@ -56,8 +107,8 @@ function addSurveySurface(track, mb) {
     if (!variants.has(key)) variants.set(key, vertex(id,stations[id]+(wrap ? L : 0),kerb ? KIND.SURVEY_KERB : KIND.SURVEY));
     return variants.get(key);
   };
-  const chunks = Array.from({length:Math.ceil(L/64)},()=>[]);
-  for (let i=0; i<faces.length; i+=3) chunks[Math.floor(stations[faces[i]]/64)%chunks.length].push(i);
+  const chunks = Array.from({length:Math.ceil(L/ROAD_CHUNK)},()=>[]);
+  for (let i=0; i<faces.length; i+=3) chunks[Math.floor(stations[faces[i]]/ROAD_CHUNK)%chunks.length].push(i);
   const parts = [];
   for (const chunk of chunks) {
     if (!chunk.length) continue;
@@ -73,13 +124,29 @@ function addSurveySurface(track, mb) {
     }
     parts.push({box,ranges:[first,mb.icount-first]});
   }
+  const keep = surveyLodRows(track), cols = track.surveyRoad.columns;
+  const remap = id => id >= keep.length*cols ? id : keep[Math.floor(id/cols)]*cols + id%cols;
+  let part = 0;
+  for (const chunk of chunks) {
+    if (!chunk.length) continue;
+    const first = mb.icount;
+    for (const i of chunk) {
+      const a = remap(faces[i]), b = remap(faces[i+1]), c = remap(faces[i+2]);
+      if (a === b || a === c || b === c) continue;
+      const wraps = Math.max(stations[a], stations[b], stations[c]) - Math.min(stations[a], stations[b], stations[c]) > L/2;
+      const kerb = material[i/3] === SURF.KERB;
+      mb.triN(faceVertex(a, kerb, wraps), faceVertex(b, kerb, wraps), faceVertex(c, kerb, wraps));
+    }
+    parts[part++].distant = [first, mb.icount - first];
+  }
   return parts;
 }
 
-function emitGrid(mb, base, rows, cols) {
-  for (let r = 0; r < rows; r++) for (let c = 0; c < cols - 1; c++) {
+function emitGrid(mb, base, rows, cols, step = 1) {
+  for (let r = 0; r < rows; r += step) for (let c = 0; c < cols - 1; c++) {
     const a = base + r * cols + c;
-    mb.quadN(a, a + cols, a + cols + 1, a + 1);
+    const b = a + Math.min(step, rows - r) * cols;
+    mb.quadN(a, b, b + 1, a + 1);
   }
 }
 
@@ -103,7 +170,7 @@ function buildMeshes(track) {
 
   // ---- racing surface: 5 columns
   const cols = [-1, -0.5, 0, 0.5, 1];
-  const parts = { surface: mb.icount, verge: [], kerbs: [] };
+  const parts = { surface: mb.icount, verge: [], kerbs: [], distant: [], kerbLods: [] };
   let base = mb.vcount;
   for (let i = 0; i <= n; i++) {
     track.frame(i * ds, f);
@@ -180,12 +247,22 @@ function buildMeshes(track) {
         const k0 = mb.icount;
         emitGrid(mb, b0, rows, prof.length);
         parts.kerbs.push(k0, mb.icount - k0, i, len);
+        const first = mb.icount;
+        emitGrid(mb, b0, rows, prof.length, 6);
+        parts.kerbLods.push([first, mb.icount - first]);
         i = (i + len) % n;
         if (i === start) break;
         continue;
       }
       i = (i + 1) % n;
     } while (i !== start);
+  }
+  // All three strips share stations and use the same stride at distance.
+  let start = 0;
+  for (const cols of [5, 13, 13]) {
+    parts.distant.push(mb.icount);
+    emitGrid(mb, start, n, cols, 3);
+    start += (n + 1) * cols;
   }
   mb.parts = parts;
   return mb;
@@ -276,7 +353,7 @@ struct VOut {
   @builtin(position) pos: vec4f,
   @location(0) world: vec3f, @location(1) normal: vec3f, @location(2) uv: vec2f,
   @location(3) @interpolate(flat) kind: u32,
-  @location(5) cur: vec4f, @location(6) prev: vec4f,
+  @location(4) prev: vec3f,
 }
 @vertex fn vs_lamp(v: VIn) -> @builtin(position) vec4f { return view.viewProj * vec4f(v.pos, 1.0); }
 @vertex fn vs(v: VIn) -> VOut {
@@ -284,7 +361,7 @@ struct VOut {
   let wp = vec4f(v.pos, 1.0);
   o.world = v.pos; o.normal = v.normal.xyz; o.uv = v.uv;
   o.kind = u32(v.color.r * 255.0 + 0.5);
-  o.pos = view.viewProj * wp; o.cur = view.viewProjNJ * wp; o.prev = view.prevViewProjNJ * wp;
+  o.pos = view.viewProj * wp; o.prev = (view.prevViewProjNJ * wp).xyw;
   return o;
 }
 
@@ -448,7 +525,6 @@ fn rutH(t: vec4f) -> f32 {
 
   if (kind == ${KIND.TRACK}u) {
     // ---------------- racing surface ----------------
-    let t2 = tdata(s, 2.0);
     // two rotated copies at nearly the same scale, chosen by a patch mask: the repeat is hidden without the stone
     // ever being magnified into gravel. Outside the transition one copy has weight exactly 0 (layMix's blend is
     // exact at 0 and 1), so its four texture fetches and filter math are skipped.
@@ -471,35 +547,18 @@ fn rutH(t: vec4f) -> f32 {
     let lf = fract(lane); let li = floor(lane);
     let tone = mix(hash21(vec2f(li, 3.1)), hash21(vec2f(li + 1.0, 3.1)), smoothstep(0.85, 1.0, lf)) - 0.5;
     var alb = L.c * (0.82 + 0.36 * mLong.r) * (0.85 + 0.30 * mMid.r) * (1.0 + 0.14 * tone);
-    let age = smoothstep(0.55, 0.9, mLong.g) * 0.3;
-    alb = mix(alb, (vec3f(luma(alb)) * 1.22 + vec3f(0.006, 0.005, 0.003)), age * 0.2);
-    var rough = L.r + age * 0.03;
-    var flatten = 0.0;
-    // the share of the surface that is polished stone tops and bitumen film (MODEL.ROAD): more where the cars run,
-    // none under dust
-    var polish = 0.2 * (1.0 - age * 0.5);
-    // rubber laid on the racing line (t0.y, from the race's line once one is built): a faint darker, slightly
-    // smoother core where every car runs and a wide skirt, broken into long streaks; it fills the texture of the
-    // stone a little. Kept subtle: from the cockpit it should read as wear, not as a stripe painted down the road.
+    var rough = L.r;
+    // The racing line has a faint sheen. Sliding tyres leave the actual marks below.
     let lo = d - t0.y;
     let streak = nz2(vec2f(s / 95.0, d / 2.3), vec2f(dux.x / 95.0, dux.y / 2.3), vec2f(duy.x / 95.0, duy.y / 2.3));
     let streak2 = nz2(vec2f(s / 31.0, d / 0.9), vec2f(dux.x / 31.0, dux.y / 0.9), vec2f(duy.x / 31.0, duy.y / 0.9));
     let core = exp(-sq(lo / 1.05)); let skirt = exp(-sq(lo / 2.4));
     let load = 0.22 + 0.78 * t0.z;
     let rub = sat((core * 0.75 + skirt * 0.4) * load * (0.5 + 0.75 * streak.a + 0.3 * (streak2.r - 0.5)));
-    alb = mix(alb, vec3f(0.03, 0.03, 0.032), rub * 0.56); rough = mix(rough, 0.5, rub * 0.4); flatten = max(flatten, rub * 0.3);
-    polish = mix(polish, 0.4, rub);
-    // braking and wheelspin streaks: pairs of thin dark lines
-    var skid = 0.0;
-    if (t2.z > 0.0) {
-      let sk = nz2(vec2f(s / 170.0, d * 0.9), vec2f(dux.x / 170.0, dux.y * 0.9), vec2f(duy.x / 170.0, duy.y * 0.9));
-      skid = t2.z * smoothstep(0.62, 0.74, sk.g) * smoothstep(0.35, 0.6, sk.r) * skirt;
-    }
-    alb = mix(alb, vec3f(0.022), skid * 0.6); rough = mix(rough, 0.5, skid * 0.5);
-    // dust and marbles toward the edges
-    let dust = smoothstep(-1.1, -0.1, e) * (0.3 + 0.7 * fine.r) * (1.0 - rub);
-    alb = mix(alb, vec3f(0.115, 0.104, 0.086), dust * 0.3); rough = mix(rough, 0.93, dust * 0.6);
-    polish *= 1.0 - dust * 0.8;
+    alb = mix(alb, vec3f(0.03, 0.03, 0.032), rub * 0.22);
+    rough = mix(rough, 0.5, rub * 0.22);
+    var flatten = rub * 0.15;
+    var polish = mix(0.2, 0.31, rub);
     // ---- paint
     var paint = select(cov(e, -0.34, -0.16, wD), 0.0, surveyed);
     let sRel = s - ru.length * step(ru.length * 0.5, s);                      // metres from the start line, negative before it
@@ -562,17 +621,11 @@ fn rutH(t: vec4f) -> f32 {
           let stub = cov(x, -${START_GRID_SIZE.bracket}, halfStroke, wS) * cov(abs(gd), width - 2.0 * halfStroke, width, wD);
           paint = max(paint, max(bar, stub));
           sighting = max(sighting, cov(x, 0.0, 2.0, wS) * cov(gd, -width, -width + 0.10, wD));
-          // Rubber from the driven wheels, behind the bar and on the way out of the box.
-          let who = hash21(vec2f(row * 3.0 + f32(col), 7.0));
-          let wob = (nz2(vec2f(s / 14.0, who), vec2f(dux.x / 14.0, 0.0), vec2f(duy.x / 14.0, 0.0)).r - 0.5) * 0.22 * smoothstep(-2.5, 3.0, x);
-          let tr = cov(abs(gd + wob) - 0.82, -0.17, 0.17, wD);
-          let fadeL = smoothstep(-3.3, -2.7, x) * (1.0 - smoothstep(-0.5, 5.8, x)) * (0.35 + 0.65 * who);
-          let lm = tr * fadeL * (0.55 + 0.6 * fine.a);
-          alb = mix(alb, vec3f(0.024), sat(lm) * 0.7); rough = mix(rough, 0.46, sat(lm) * 0.6);
         }
       }
     }
-    let wear = smoothstep(0.5, 0.9, L.h * (0.55 + 0.9 * fine.g)) * 0.55 + rub * 0.25;
+    // New paint follows the tooth of the stone, even on the racing line.
+    let wear = smoothstep(0.5, 0.9, L.h * (0.55 + 0.9 * fine.g)) * 0.1;
     paint *= 1.0 - sat(wear);
     alb = mix(alb, vec3f(0.70, 0.70, 0.67) * (0.82 + 0.25 * fine.b), paint);
     alb = mix(alb, vec3f(0.72, 0.50, 0.035), sighting * (1.0 - sat(wear)));
@@ -652,11 +705,11 @@ fn rutH(t: vec4f) -> f32 {
     var col = mix(kerbA, select(vec3f(0.70, 0.70, 0.67), vec3f(0.95, 0.64, 0.055), scheme >= 1u), par);
     let fine = nz2(p.xz / 1.3, gx / 1.3, gy / 1.3);
     let chip = smoothstep(0.62, 0.8, fine.g * 0.55 + c.h * 0.3 + fine.b * 0.25);
-    col = mix(col, c.c, chip * 0.22);                      // a well kept circuit: the paint is nearly whole
+    col = mix(col, c.c, chip * 0.08);                      // a well kept circuit: the paint is nearly whole
     let bj = (0.5 - abs(fract(s / 2.0) - 0.5)) * 2.0;
     col = mix(col, vec3f(0.05), cov(bj, -0.008, 0.008, wS) * 0.8);
     let streak = nz2(vec2f(s / 40.0, d * 1.6), vec2f(dux.x / 40.0, dux.y * 1.6), vec2f(duy.x / 40.0, duy.y * 1.6));
-    let rub = smoothstep(1.25, 0.15, e) * smoothstep(0.35, 0.75, streak.a) * 0.55;
+    let rub = (1.0 - smoothstep(0.15, 1.25, e)) * smoothstep(0.35, 0.75, streak.a) * 0.2;
     col *= mix(1.0, 0.5, rub);
     // wet paint shines
     let wk = waterOn(in.uv, dux, duy, 0.05, 0.5);
@@ -666,7 +719,7 @@ fn rutH(t: vec4f) -> f32 {
     let drop = cov(ribF, 0.84, 1.0, wS / 0.6);
     let ribs = sat(1.6 - wS / 0.2) * smoothstep(0.02, 0.2, e);
     let ribAO = 1.0 - 0.2 * ribs * max(drop, smoothstep(0.25, 0.0, ribF));       // (kept faint: a strong regular pattern strobes at speed)
-    su.roughness = mix(mix(0.44, 0.6, rub) + chip * 0.2, 0.13, wk.x * 0.9); su.ao = mix(c.ao, 1.0, 0.5) * ribAO;
+    su.roughness = mix(mix(0.44, 0.6, rub) + chip * 0.05, 0.13, wk.x * 0.9); su.ao = mix(c.ao, 1.0, 0.5) * ribAO;
     nDetail = c.n * 0.4 * (1.0 - wk.y * 0.6) - tS * (mix(0.07, -0.35, drop) * ribs);
   } else {
     // ---------------- verge: grass, gravel bed, painted run-off, shelf behind the barrier ----------------
@@ -700,7 +753,7 @@ fn rutH(t: vec4f) -> f32 {
     L.c *= 1.0 + 0.16 * mow * (1.0 - smoothstep(16.0, 28.0, e)) * (1.0 - sat(mowW * 2.0 - 0.2));
     // the turf is cut to the edge of the asphalt: only a narrow seam of soil shows under the overhanging blades
     // (plain soil: the stones of open ground, repeating along the whole lap, do not belong on a kept verge)
-    let dirtW = smoothstep(0.2, 0.03, e + (fine.r - 0.5) * 0.14) * 0.75;
+    let dirtW = (1.0 - smoothstep(0.03, 0.2, e + (fine.r - 0.5) * 0.14)) * 0.75;
     if (dirtW > 0.0) {
       var dirt = lay(${MAT.DIRT}, p.xz / 3.1, gx / 3.1, gy / 3.1);
       dirt.c = mix(dirt.c, vec3f(0.1, 0.082, 0.058), 0.8); dirt.h = mix(dirt.h, 0.4, 0.8);
@@ -780,7 +833,7 @@ fn rutH(t: vec4f) -> f32 {
       }
       if (pCov > 0.001) {
         let pcol = pSum / pCov;
-        let pk = 0.92 * min(pCov, 1.0) * (1.0 - smoothstep(0.55, 0.95, asp.h * (0.6 + 0.8 * fine.g)) * 0.35);
+        let pk = 0.92 * min(pCov, 1.0) * (1.0 - smoothstep(0.55, 0.95, asp.h * (0.6 + 0.8 * fine.g)) * 0.08);
         asp.c = mix(asp.c, pcol * (0.9 + 0.2 * fine.b), pk);
         asp.r = mix(asp.r, 0.5, pk * 0.8);
         asp.n *= 1.0 - pk * 0.4;
@@ -791,12 +844,10 @@ fn rutH(t: vec4f) -> f32 {
       let limit = cov(e, 0.35, 1.7, wD);
       pc = mix(pc, vec3f(0.62, 0.105, 0.05), limit);
       let inner = cov(e, 2.1, run - 0.5, wD) * step(4.5, run);
-      let pk = max(limit, inner) * (1.0 - smoothstep(0.55, 0.95, asp.h * (0.6 + 0.8 * fine.g)) * 0.55);
+      let pk = max(limit, inner) * (1.0 - smoothstep(0.55, 0.95, asp.h * (0.6 + 0.8 * fine.g)) * 0.10);
       asp.c = mix(asp.c, pc * (0.85 + 0.25 * fine.b), pk);
       asp.r = mix(asp.r, 0.5, pk * 0.8);
       asp.n *= 1.0 - pk * 0.4;`}
-      let tyre = smoothstep(0.55, 0.8, nz2(vec2f(s / 70.0, d * 0.7), vec2f(dux.x / 70.0, dux.y * 0.7), vec2f(duy.x / 70.0, duy.y * 0.7)).a) * 0.5;
-      asp.c *= 1.0 - tyre * 0.5;
       L = layMix(L, asp, rMask);
     }
     ${pitLane ? `let pitS=s-select(0.0,ru.length,s>ru.length*.5);
@@ -825,7 +876,7 @@ fn rutH(t: vec4f) -> f32 {
     su.roughness = mix(su.roughness,.55,stripe);
   }
   su.N = normalize(N0 + vec3f(nDetail.x, 0.0, nDetail.y));
-  return packG(su, velocityFrom(in.cur, in.prev));
+  return packG(su, pixelVelocity(in.pos, in.prev));
 }`;
 
 class Road {
@@ -922,25 +973,33 @@ class Road {
     };
     for (let i0 = 0; i0 < n; i0 += CH) {
       const i1 = Math.min(n, i0 + CH);
-      list.push({ box: box(i0, i1), ranges: [parts.surface + i0 * 24, (i1 - i0) * 24, parts.verge[0] + i0 * 72, (i1 - i0) * 72, parts.verge[1] + i0 * 72, (i1 - i0) * 72] });
+      const u = i0 / 3, v = Math.ceil(i1 / 3) - u;
+      const distant = [parts.distant[0] + u * 24, v * 24, parts.distant[1] + u * 72, v * 72, parts.distant[2] + u * 72, v * 72];
+      list.push({ box: box(i0, i1), distant, ranges: [parts.surface + i0 * 24, (i1 - i0) * 24, parts.verge[0] + i0 * 72, (i1 - i0) * 72, parts.verge[1] + i0 * 72, (i1 - i0) * 72] });
     }
     const K = parts.kerbs;
-    for (let k = 0; k < K.length; k += 4) list.push({ box: box(K[k + 2], K[k + 2] + K[k + 3]), ranges: [K[k], K[k + 1]] });
+    for (let k = 0; k < K.length; k += 4) list.push({ box: box(K[k + 2], K[k + 2] + K[k + 3]), ranges: [K[k], K[k + 1]], distant: parts.kerbLods[k / 4] });
     this.chunks = list;
   }
 
   prepare(renderer, view) {
-    this._cull(view, this.drawList);
+    // The survey tolerance projects to less than half a pixel at the switch.
+    this._cull(view, this.drawList, Math.max(215, 285 * renderer.lodScale));
   }
 
-  _cull(view, out) {
+  _cull(view, out, limit = Infinity) {
     out.length = 0;
     // Emit by sub-range slot (surface, verge0, verge1) so contiguous visible chunks merge cleanly into few draws.
     const vis = this._vis ??= [];
     vis.length = 0;
     for (const c of this.chunks) {
       const b = c.box;
-      if (aabbInFrustum(view.planes, view.planeCount, b[0], b[1], b[2], b[3], b[4], b[5])) vis.push(c.ranges);
+      if (!aabbInFrustum(view.planes, view.planeCount, b[0], b[1], b[2], b[3], b[4], b[5])) continue;
+      if (limit === Infinity) { vis.push(c.ranges); continue; } // lamp shadow frusta
+      const p = view.pos;
+      const dx = Math.max(b[0] - p[0], 0, p[0] - b[3]);
+      const dz = Math.max(b[2] - p[2], 0, p[2] - b[5]);
+      vis.push(dx * dx + dz * dz > limit * limit ? c.distant : c.ranges);
     }
     for (let slot = 0; slot < 6; slot += 2) {
       for (let i = 0; i < vis.length; i++) {
@@ -976,4 +1035,4 @@ class Road {
   }
 }
 
-export { Road, runoffPages, pageRunoff, roadTextureSizes, buildTrackData, foldData, ROAD_WGSL };
+export { Road, buildMeshes, surveyLodRows, runoffPages, pageRunoff, roadTextureSizes, buildTrackData, foldData, ROAD_WGSL };

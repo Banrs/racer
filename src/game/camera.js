@@ -134,6 +134,8 @@ class CarCamera {
     this._lr = [0, 0, 0]; this._lu = [0, 0, 0]; this._lb = [0, 0, 0];
     this.orbit = 0;                 // > 0: orbit the car at this distance instead of following (title, results)
     this.orbitAngle = 0;
+    this.orbitLift = 0;
+    this.orbitClearance = null;
     this.ground = null;             // (x, z) => terrain height, keeps the camera above the land
   }
   // A view the car model cannot offer (no eye point for it) falls back to the chase camera; the chosen view comes back
@@ -203,7 +205,7 @@ class CarCamera {
     return mode === TCAM ? this._fov(this.rig.tcamFov + (this.rig.f1 ? 3 : 4) * fast, 84)
       : mode === COCKPIT ? this._fov(this.rig.cockpitFov + (this.rig.f1 ? 2 : 3) * fast, 76)
         : mode === WING ? this._fov(this.rig.wingcamFov + 4 * fast, 76)
-          : (mode === CHASE ? 60 + 12 * fast : mode === BONNET ? 64 + 10 * fast : 70 + 12 * fast) * DEG;
+          : (mode === CHASE ? 57 + 10 * fast : mode === BONNET ? 64 + 10 * fast : 70 + 12 * fast) * DEG;
   }
 
   // car: a cameraSubject() record { pos (model origin, world), quat, wheels, speed, yawRate, slip, vy, lateralG, rumble }
@@ -212,17 +214,30 @@ class CarCamera {
     const f = quat.rotate(this._f, car.quat, FWD), u = quat.rotate(this._u, car.quat, UP), r = quat.rotate(this._r, car.quat, RIGHT);
     const p = car.pos;
     const rear = this.lookBack && !(this.orbit > 0);
-    const fovT = this._fovFor(this.orbit > 0 ? CHASE : this._mode, car.speed);     // (the title's orbit: the chase lens)
+    const fovT = this.orbit > 0 ? this._fov(38, 62) : this._fovFor(this._mode, car.speed);
     if (rear !== this._rear) { this._rear = rear; this.fresh = true; }
     this.fovY = this.fresh ? fovT : damp(this.fovY, fovT, 3, dt);
     const eye = this.eye;
 
     if (this.orbit > 0) {
-      this.orbitAngle += dt * 0.11;
-      const a = this.orbitAngle, d = this.orbit;
-      eye[0] = p[0] + Math.cos(a) * d; eye[2] = p[2] + Math.sin(a) * d; eye[1] = p[1] + 1.1 + d * 0.16;
-      if (this.ground) eye[1] = Math.max(eye[1], this.ground(eye[0], eye[2]) + 0.9);
-      this._look(eye, p[0] - eye[0], p[1] + 0.7 - eye[1], p[2] - eye[2], 0);
+      // Track the front quarter in the car's frame. A low, long-lens dolly keeps the car to
+      // the right of the title menu, even when the straight runs in a different world direction.
+      this.orbitAngle += dt * 0.093;
+      const a = Math.cos(0.58 + this.orbitAngle) * 0.96;
+      const d = this.orbit, along = Math.cos(a) * d;
+      let left = Math.sin(a) * d;
+      const extra = this.orbitClearance?.(car, f, r, along, left);
+      if (extra) left = extra.left;
+      const lift = extra?.lift || 0;
+      this.orbitLift = this.fresh ? lift : damp(this.orbitLift, lift, lift > this.orbitLift ? 10 : 3, dt);
+      eye[0] = p[0] + f[0] * along - r[0] * left;
+      eye[2] = p[2] + f[2] * along - r[2] * left;
+      eye[1] = p[1] + f[1] * along - r[1] * left + 1.06 + 0.55 * (1 - Math.cos(this.orbitAngle)) + this.orbitLift;
+      if (this.ground) eye[1] = Math.max(eye[1], this.ground(eye[0], eye[2]) + 0.78);
+      const dx = p[0] - eye[0], dz = p[2] - eye[2];
+      const aspect = this.aspect || 16 / 9;
+      const bias = (0.27 + 0.14 * left / d) * Math.min(2.1, aspect) * Math.tan(this.fovY / 2) * smoothstep(0.78, 1.65, aspect);
+      this._look(eye, dx + dz * bias, p[1] + 0.75 - eye[1], dz - dx * bias, 0);
       this.fresh = false;
       return;
     }
@@ -272,7 +287,9 @@ class CarCamera {
       const yaw = this.yaw.x + this.slip.x, pitch = this.pitch.x;
       const cy = Math.cos(yaw), sy = Math.sin(yaw), cp = Math.cos(pitch), spi = Math.sin(pitch);
       const dx = -sy * cp, dy = spi, dz = -cy * cp;
-      const dist = 6.3 + 1.3 * fast, h = 1.62;
+      // Keep the diffusers and contact patches visible as speed opens
+      // the lens. Leave enough distance to see over the rear wing.
+      const dist = 5.95 + 0.76 * fast, h = 1.59;
       const ax = p[0], ay = this.height.x, az = p[2];
       // Rear-view in chase mode mirrors ahead of the car looking back at the car and trailing pack
       const dir = rear ? -1 : 1;

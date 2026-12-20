@@ -60,13 +60,14 @@ function drawDisplay(ctx, s, v, unit) {
     font(800, 158); ctx.fillStyle = shift ? HOT : INK; ctx.textAlign = 'center'; ctx.fillText(gearText(s.gear), 120, 205);
     font(750, 86); ctx.fillStyle = INK; ctx.fillText(String(v), 391, 144, 198);
     cap(unit.toUpperCase(), 391, 169, 'center');
-    cap('DELTA', 292, 217, 'left');
-    font(750, 45); ctx.textAlign = 'right'; ctx.fillStyle = hasDelta ? (dl < 0 ? GREEN : AMBER) : DIM;
-    ctx.fillText(hasDelta ? deltaText(dl) : DASH, W - 22, 219, 120);
+    const gap = s.gapAhead && racing && Number.isFinite(s.gapAhead.gap);
+    cap(hasDelta ? 'DELTA' : gap ? 'GAP' : 'POS', 292, 217, 'left');
+    font(750, 45); ctx.textAlign = 'right'; ctx.fillStyle = hasDelta ? (dl < 0 ? GREEN : AMBER) : INK;
+    ctx.fillText(hasDelta ? deltaText(dl) : gap ? Math.abs(s.gapAhead.gap).toFixed(2) : String(s.place || DASH), W - 22, 219, 108);
     ctx.fillStyle = 'rgba(243,239,232,.16)'; ctx.fillRect(22, 246, 196, 2); ctx.fillRect(292, 246, 198, 2);
     cap('RPM', 22, 282, 'left');
     cap('ERS', 292, 282, 'left');
-    font(800, 38); ctx.textAlign = 'right'; ctx.fillStyle = INK; ctx.fillText(String(Math.round(s.rpm / 50) * 50), 218, 284);
+    font(800, 38); ctx.textAlign = 'right'; ctx.fillStyle = INK; ctx.fillText(String(Math.round(s.rpm / 50) * 50), 218, 284, 123);
     ctx.fillStyle = enCol; ctx.fillText(e + '%', W - 22, 284);
     ctx.fillStyle = 'rgba(159,216,255,.2)'; ctx.fillRect(292, 293, 198, 6);
     ctx.fillStyle = enCol; ctx.fillRect(292, 293, 198 * e / 100, 6);

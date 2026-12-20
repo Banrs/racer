@@ -298,13 +298,19 @@ fn landHeight(p: vec2f) -> f32 {
   let af = alpineFrame(p);
   let t = sat(af.z);
   let rise = pow(t * t * (3.0 - 2.0 * t), 1.15);
-  let q = p + af.xy * 1400.0;
+  // Bend the ridge axes over several catchments. An irregular cross
+  // range interrupts long parallel flanks without moving the valley.
+  let skew = mat2x2f(0.933, 0.36, -0.36, 0.933) * p;
+  let spur = vec2f(nz(skew / 610.0 + 5.7), nz(skew.yx / 438.0 + 11.0)) - 0.5;
+  let q = p + af.xy * 1400.0 + spur * 158.0;
   let peaks = ridged(q / 3100.0 + vec2f(11.0, 5.0), 7);
   let ero = erodedFbm(q / 1150.0, 10);
   let floorH = 11.0 + 9.0 * nz(p / 800.0) + 5.0 * nz(p / 210.0) + max(length(p - gen.center) - 900.0, 0.0) * 0.006;
   let mountain = af.w * rise * (0.24 + 0.92 * peaks) + sqrt(rise) * (ero - 0.55) * 210.0;
   // secondary spurs and gullies on the flanks
-  let detail = (erodedFbm(q / 260.0 + vec2f(9.0, 2.0), 7) - 0.6) * 46.0 * smoothstep(0.02, 0.3, rise);
+  let gullies = erodedFbm((skew + spur * 140.0) / 285.0 + vec2f(9.0, 2.0), 5) - 0.6;
+  let crags = ridged((skew + af.xy * 380.0) / 420.0, 4) - 0.37;
+  let detail = (gullies * 61.0 + crags * 105.0) * smoothstep(0.02, 0.48, rise);
   return floorH + max(mountain, -6.0 * rise) + detail;
 }
 // how far erosion may reshape the land: the mountains and their fans, not the valley floor the circuit sits on

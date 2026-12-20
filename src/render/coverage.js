@@ -3,6 +3,7 @@
 // depth maps, reflections and the coarse meshes have different sampling domains.
 import { gpu, buffer, bindGroup, computePassPipeline } from '../gpu/device.js';
 import { WGSL_VIEW } from './common.js';
+import { LOD_COUNT, PACK_LOD } from './carlod.js';
 
 // Scratch indices are only useful for the nearest full-resolution bodies.
 // Bound the extra allocation regardless of car asset size or field mix.
@@ -80,7 +81,10 @@ fn filterMain(@builtin(global_invocation_id) gid: vec3u, @builtin(local_invocati
 function canFilterBody(model, part, vertexBytes, limits) {
   if (!model || !limits || part.zones.length <= 65536 || !(part.indices instanceof Uint32Array)) return false;
   const n = part.indices.length;
-  return n >= 600000 && n % 3 === 0 && n * 4 <= MAX_SCRATCH
+  // Split normals and UV seams can make a model vertex-heavy even before
+  // 200k triangles (the open-wheel body has over 150k input vertices).
+  const dense = n >= 600000 || (n >= 360000 && vertexBytes >= 4 * 1024 * 1024);
+  return dense && n % 3 === 0 && n * 4 <= MAX_SCRATCH
     && Math.max(n * 4, vertexBytes) <= limits.maxStorageBufferBindingSize
     && Math.ceil(n / (3 * GROUP)) <= limits.maxComputeWorkgroupsPerDimension
     && !model.articulations?.some(a => a.part === 0) && model.wiper?.arm !== 0 && model.wiper?.blade !== 0
@@ -128,21 +132,29 @@ class CarCoverage {
     this.size = 4 * max;
     this.slots = new Array(Math.min(cars.count, LIMIT, Math.floor(MAX_SCRATCH / this.size)));
     this.frame = new Array(cars.count);
+    this.outgoing = new Array(cars.count);
     this.args = new Uint32Array([0, 1, 0, 0, 0]);
   }
 
-  prepare(enc, view, runs) {
+  prepare(enc, view, main, fading = []) {
     this.frame.fill(null);
+    this.outgoing.fill(null);
     let slot = 0, pass;
-    // Full-detail bodies take the limited scratch slots first; lower LODs use what is left.
-    for (let tier = 0; tier < 2 && slot < this.slots.length; tier++) {
-      for (let r = 0; r < runs.length && slot < this.slots.length; r += 3) {
-        const mi = Math.floor(runs[r] / 3), lod = runs[r] % 3;
-        if ((lod === 0) !== (tier === 0) || !this.meshes[mi]) continue;
+    // Filter both halves of a transition from the same pose. Only the
+    // dither share differs between the instance buffers. Prioritise the
+    // dense bodies so a fading one cannot fall back to a million vertices.
+    for (let tier = 0; tier < 3 && slot < this.slots.length; tier++) {
+      for (let j = 0; j < main.length + fading.length && slot < this.slots.length; j += 3) {
+        const incoming = j < main.length;
+        const runs = incoming ? main : fading, r = incoming ? j : j - main.length;
+        const mi = Math.floor(runs[r] / LOD_COUNT), lod = runs[r] % LOD_COUNT;
+        if ((lod === 0 ? 0 : lod === PACK_LOD ? 1 : 2) !== tier || !this.meshes[mi]) continue;
         const slotMesh = this.cars.slots?.[mi]?.lods?.[lod]?.[0];
         const mesh = slotMesh ?? (lod === 0 ? this.meshes[mi] : null);
         if (!mesh || (slotMesh && !mesh.coverageSource)) continue;
         for (let i = runs[r + 1]; i < runs[r + 1] + runs[r + 2] && slot < this.slots.length; i++) {
+          // Submit the subject's entire index list in its original order, even for subpixel details.
+          if (i === this.cars.cabinCar) continue;
           // Retain only the high-water mark. A solo race needs one slot,
           // and a view without dense bodies never allocates scratch indices.
           const target = this.slots[slot++] ??= {
@@ -163,23 +175,24 @@ class CarCoverage {
           }
           pass.setBindGroup(0, target.groups.get(mesh));
           pass.dispatchWorkgroups(Math.ceil((mesh.rigidCount ?? mesh.indexCount) / (3 * GROUP)));
-          this.frame[i] = target;
+          (incoming ? this.frame : this.outgoing)[i] = target;
         }
       }
     }
     pass?.end();
   }
 
-  draw(pass, mesh, start, count) {
-    const end = start + count;
+  draw(pass, mesh, start, count, outgoing = false) {
+    const end = start + count, filtered = outgoing ? this.outgoing : this.frame;
     for (let i = start; i < end; i++) {
-      const target = this.frame[i];
+      const target = filtered[i];
       if (!target) {
-        // prepare() assigns the first eligible instances in run order. The
-        // remainder can share the original instanced draw without filtering.
+        // The subject can sit between two filtered opponents of the same model.
+        const first = i;
+        while (i + 1 < end && !filtered[i + 1]) i++;
         pass.setIndexBuffer(mesh.ib, mesh.indexFormat);
-        pass.drawIndexed(mesh.rigidCount ?? mesh.indexCount, end - i, 0, 0, i);
-        break;
+        pass.drawIndexed(mesh.rigidCount ?? mesh.indexCount, i + 1 - first, 0, 0, first);
+        continue;
       }
       pass.setIndexBuffer(target.ib, 'uint32');
       pass.drawIndexedIndirect(target.draw, 0);
@@ -288,7 +301,7 @@ class WheelCoverage {
     if (!runs?.length) return;
     let slot = 0, pass;
     for (let r = 0; r < runs.length && slot < WHEEL_LIMIT; r += 3) {
-      const key = runs[r], mi = Math.floor(key / 3), lod = key % 3;
+      const key = runs[r], mi = Math.floor(key / LOD_COUNT), lod = key % LOD_COUNT;
       const info = this.cars.slots[mi], lm = info?.lods?.[lod];
       if (!lm) continue;
       for (let part = 1; part <= 2; part++) {
@@ -297,6 +310,7 @@ class WheelCoverage {
         const axle = part === 2 ? 1 : 0;
         const tyre = this.cars.models[mi]?.dims?.tyreContact ? 1 : 0;
         for (let i = runs[r + 1]; i < runs[r + 1] + runs[r + 2] && slot < WHEEL_LIMIT; i++) {
+          if (i === this.cars.cabinCar) continue;
           for (let side = 0; side < 2 && slot < WHEEL_LIMIT; side++) {
             const target = this.slots[slot] ??= {
               ib: buffer('wheel-visible', this.maxIdx * 4, GPUBufferUsage.STORAGE | GPUBufferUsage.INDEX),

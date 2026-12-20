@@ -187,6 +187,7 @@ fn sprayLight(p: vec3f, rd: vec3f, m: vec4f, lights: u32) -> vec4f {
     }
   }
   var moving = vec3f(0.0);
+  var backscatter = 0.0;
   var rear = vec3f(0.0);
   var candidates = lights;
   while (candidates != 0u) {
@@ -195,14 +196,16 @@ fn sprayLight(p: vec3f, rd: vec3f, m: vec4f, lights: u32) -> vec4f {
     let d3 = lightU.dyn[i].pos.xyz - p;
     let l = lightU.dyn[i];
     let d2 = dot(d3, d3);
-    let e = lightIrradiance(l, d3, d2, select(0.6, 4.0, l.color.w > 1.5));
+    let e = movingIrradiance(i, l, d3, d2, select(0.6, 4.0, l.color.w > 1.5));
     if (any(e > vec3f(0.0))) {
       var vis = 1.0;
       if (i < i32(lightU.head2.w)) { vis = beamVisibility(i, p, vec3f(0.0), false); }
       if (vis > 0.0) {
         let ld = d3 * inverseSqrt(max(d2, 1e-6));
         vis *= plumeTransmissionO(origin, ld, sqrt(d2));
-        let source = e * vis * sprayScatter(m, dot(ld, rd));
+        let cosine = dot(ld, rd);
+        let source = e * vis * sprayScatter(m, cosine);
+        if (i < i32(lightU.head2.w)) { backscatter = max(backscatter, beamVeil(l.pos.xyz, view.camPos.xyz, cosine)); }
         if (l.color.w > 0.5 && l.color.w < 1.5) { rear += source; }
         else { moving += source; }
       }
@@ -226,7 +229,7 @@ fn sprayLight(p: vec3f, rd: vec3f, m: vec4f, lights: u32) -> vec4f {
   // Apply one factor across RGB. Extinction and the visible safety LED stay intact.
   let sigma = dot(m, vec4f(1.0));
   let peak = max(moving.r, max(moving.g, moving.b)) / max(sigma, 1e-5);
-  let shoulder = 0.62 / max(view.sunColor.w, 1e-6);
+  let shoulder = mix(0.62, 0.091, backscatter) / max(view.sunColor.w, 1e-6);
   L += moving * (shoulder / (shoulder + peak));
   // The tiny tail emitters face the chase camera. Their narrow forward
   // peak occupies only part of a froxel. Give that unresolved component
@@ -340,14 +343,15 @@ fn sprayLight(p: vec3f, rd: vec3f, m: vec4f, lights: u32) -> vec4f {
                 let z = 1.0 - LAMP_NEAR / q.z - (0.0000024 + 0.0000036) - 0.001 / q.z;
                 vis = textureSampleCompareLevel(beamDepth, shadowCmp, ndcToUv(q.xy), ii, z);
               }
-              let power = e * (lampPhase(Ld, rd) * vis);
+              let veil = beamVeil(l.pos.xyz, view.camPos.xyz, dot(Ld, rd));
+              let power = e * (lampPhase(Ld, rd) * vis) * (1.0 - veil * (0.76 + 0.13 * view.misc.z));
               let peak = max(power.r, max(power.g, power.b));
               Ldyn += power / (1.0 + peak * view.sunColor.w * (0.0018 + 0.011 * view.misc.z));
             }
           }
         }
       } else {
-        let e = lightIrradiance(l, d3, d2, select(1.0, 4.0, l.color.w > 1.5));
+        let e = movingIrradiance(ii, l, d3, d2, select(1.0, 4.0, l.color.w > 1.5));
         if (!all(e <= vec3f(0.0))) {
           let power = e * (1.0 * lampPhase(normalize(d3), rd));
           // The moving beam can cross a whole cell before the next frame. Limit its
@@ -407,7 +411,8 @@ fn sprayLight(p: vec3f, rd: vec3f, m: vec4f, lights: u32) -> vec4f {
       // in extinction read as holes, particularly when the lamps hit the droplets.
       let scale = (detail.r - detail.g) * (1.0 - smoothstep(5.0, 20.0, length(delta)));
       let gain = 1.0 + clamp(scale * 0.78, -0.25, 0.25);
-      spr = sprayLight(pc, normalize(delta), m * gain, lights.x);
+      let water = chaseWater(delta, view.follow);
+      spr = sprayLight(pc, normalize(delta), vec4f(m.x * water, m.yzw) * gain, lights.x);
     }
   }
   // Only the stable medium is fed back into history. Both the primary
@@ -449,7 +454,10 @@ var<workgroup> gSliceZ: array<f32, 96>;
   }
 }`;
 
-const GRIDS = { medium: [96, 54, 48], high: [160, 90, 64], ultra: [160, 90, 96] };
+// Keep the logarithmic depth resolution for headlight shafts and tyre
+// spray. The broad lateral gradients can be reconstructed across a few
+// more pixels on High, including at Auto's smaller scene resolutions.
+const GRIDS = { medium: [96, 54, 48], high: [128, 72, 64], ultra: [160, 90, 96] };
 
 // Rain rates (mm/h) between which the valley fog thins to nothing (Volumetrics.setWeather).
 const FOG_RAIN = [0.05, 1];

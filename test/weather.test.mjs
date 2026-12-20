@@ -9,8 +9,27 @@ import { getTrack } from '../src/world/track/track.js';
 import { Race } from '../src/sim/race.js';
 import { REFERENCE_FILM, sweptFilm, CAP_VOLUME, MIN_RESOLVED, PANE_BINS, PaneRain } from '../src/render/rainPhysics.js';
 import { LensWater } from '../src/render/windscreen.js';
-import { rainBudget, streakBudget } from '../src/render/rain.js';
+import { rainBudget, streakBudget, classShare } from '../src/render/rain.js';
 import { Volumetrics } from '../src/render/volumetrics.js';
+
+test('dense rain consolidates the small drops continuously, retaining the large drops and light showers', () => {
+  for (const cap of [150000, 400000, 800000, 1500000]) {
+    let last = [1, 1, 1, 1, 1, 1];
+    for (let i = 0; i <= 80; i++) {
+      const rate = i / 4;
+      const shares = last.map((_, bin) => classShare(bin, rate, cap));
+      for (let bin = 0; bin < shares.length; bin++) {
+        const p = shares[bin];
+        assert.ok(p >= 0.16 && p <= last[bin] && last[bin] - p < 0.05);
+        if (rate <= 1.5 || bin >= 4) assert.equal(p, 1);
+        if (bin) assert.ok(p >= shares[bin - 1]);
+        assert.ok(p <= classShare(bin, rate, 1500000));
+      }
+      last = shares;
+    }
+    assert.ok(last[0] < 0.5 && last[3] > 0.8);
+  }
+});
 
 test('faint streak sampling leaves sparse rain intact and preserves integrated opacity through the fade', () => {
   assert.equal(streakBudget(1, -1, false), 3e-4);

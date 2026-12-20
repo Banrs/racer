@@ -31,6 +31,24 @@ function addPeople(mb, s0, s1, at, n, id) {
   }
 }
 
+// A few strips along the cloth give the vertex shader a free edge to lift.
+// Signed u is metres from the pole, v is metres down from the top seam.
+function teamFlag(M, q, n, team, width, height) {
+  const primary = lin(team.primary).map(v => 0.65 * v + 0.01);
+  const accent = lin(team.accent).map(v => 0.68 * v + 0.02);
+  const cols = width < 1.5 ? 8 : 14;
+  const p = q(0, 0), e = q(width, 0);
+  const dir = Math.sign((e[0] - p[0]) * n[2] - (e[2] - p[2]) * n[0]);
+  for (let i = 0; i < cols; ++i) {
+    const a = width * i / cols, b = width * (i + 1) / cols;
+    const tint = i === cols - 3 ? [0.74, 0.74, 0.7] : i > cols - 3 ? accent : primary;
+    for (let j = 0; j < 2; ++j) {
+      const top = j * height / 2, bot = top + height / 2;
+      M.quad(q(a, top), q(b, top), q(b, bot), q(a, bot), SM.FLAG, tint, n, [dir * a, top, dir * b, bot]);
+    }
+  }
+}
+
 const BAY = 7.7;                    // structural / seating bay along the front: an aisle and 13 seats
 const AISLE = 1.2, SEATS = 13, GO = 0.8;
 
@@ -280,7 +298,7 @@ function buildStand(scene, lights, B, seed) {
         strip(S, k, k + 1, 0, -DEEP, 0, hp + 0.5, SM.PAINT, COL.white, toT(k));
         const t = Tk(k);
         S.sign(W(k + 0.5, -0.04, (hp + 0.5 - DEEP) / 2), [t[0] * B.sg, 0, t[2] * B.sg], BAY - 0.5, (DEEP + hp + 0.5) - 0.3, SIGNS.brand((k >> 1) + seed), [1, 1, 1], SM.LED, toT(k));
-        strip(S, k, k + 1, 0, -DEEP, K.raised.over, -DEEP, SM.PAINT, [0.8, 0.8, 0.79], DOWN);
+        strip(S, k, k + 1, 0, -DEEP, K.raised.over, -DEEP, SM.DECK, [0.73, 0.74, 0.76], DOWN, [uvA, 0, uvB, K.raised.over]);
         strip(S, k, k + 1, 0.6, -DEEP - 0.01, 0.9, -DEEP - 0.01, SM.LAMP, COL.lamp, DOWN, [2400, 0, 2400, 0]);
       } else strip(S, k, k + 1, 0, -DEEP, 0, hp + 0.5, SM.CONCRETE, hp ? (K.scaffold ? COL.dark : COL.concrete) : COL.stone, toT(k), [uvA, hp + 0.5 + DEEP, uvB, 0]);
       strip(S, k, k + 1, 0, hp + 0.5, 0.25, hp + 0.5, SM.CONCRETE, COL.concrete, UP);
@@ -318,13 +336,12 @@ function buildStand(scene, lights, B, seed) {
         }
         // here and there a flag on a pole above the heads
         const fh = hash(seed * 3.7 + k * 7.3 + w.id * 3.1);
-        if (fh < 0.006 && !w.last && w.r > 0) {
+        if (fh < 0.016 && !w.last && w.r > 0) {
           const u = k + fa + (0.15 + 0.7 * hash(fh * 91)) * (1 - fa), team = TEAMS[Math.floor(hash(fh * 57) * TEAMS.length)], t = Tk(k), d = hash(fh * 13) < 0.5 ? 1 : -1;
           const foot = W(u, l + 0.5, h + 1.0), top = [foot[0] + t[0] * d * 0.25, foot[1] + 1.9, foot[2] + t[2] * d * 0.25];
           C.beam(foot, top, 0.025, 0.025, 0.025, SM.GALV, COL.galv);
-          const q = (du, dy) => [top[0] + t[0] * d * du, top[1] + dy - du * 0.12, top[2] + t[2] * d * du];
-          C.quad(q(0.02, 0), q(0.5, 0), q(0.5, -0.6), q(0.02, -0.6), SM.CLOTH, lin(team.primary).map((v) => v * 0.55), toT(k));
-          C.quad(q(0.5, 0), q(0.95, 0), q(0.95, -0.6), q(0.5, -0.6), SM.CLOTH, lin(team.accent).map((v) => v * 0.55 + 0.01), toT(k));
+          const q = (u, v) => [top[0] + t[0] * d * u, top[1] - v - u * 0.11, top[2] + t[2] * d * u];
+          teamFlag(C, q, toT(k), team, 1.1, 0.68);
         }
       }
       // handrails down the aisle of each tier
@@ -350,7 +367,7 @@ function buildStand(scene, lights, B, seed) {
         const H = K.hosp, U = K.tiers[1];
         strip(S, k, k + 1, l0end, H.h0, H.l, H.h0, SM.CONCRETE, COL.tread, UP);
         strip(S, k, k + 1, H.l, H.h0, H.l, H.h1, SM.CURTAIN, [hash(seed + k * 0.37), 0.36, 0], toT(k), [uvA, 0, uvB, H.h1 - H.h0]);
-        strip(S, k, k + 1, U.front, U.soffit, H.l, U.soffit, SM.PAINT, COL.soffit, DOWN);
+        strip(S, k, k + 1, U.front, U.soffit, H.l, U.soffit, SM.DECK, COL.soffit, DOWN);
         strip(S, k, k + 1, U.front + 1.4, U.soffit - 0.02, U.front + 1.7, U.soffit - 0.02, SM.LAMP, COL.lamp, DOWN, [3000, 0, 3000, 0]);
         strip(S, k, k + 1, U.front, U.soffit, U.front, U.h0 + 0.4, SM.CLAD, COL.clad, toT(k), [uvA, 0, uvB, U.h0 + 0.4 - U.soffit]);
         if (k % 4 !== 3) {
@@ -372,7 +389,7 @@ function buildStand(scene, lights, B, seed) {
           // commentary boxes in place of the top rows
           const w = rows.find((x) => x.ti === 1 && x.r === 19), lb = w.l;
           strip(S, k, k + 1, lb, w.h - w.rise, lb, R.bot0 - 0.4, SM.CURTAIN, [hash(seed + k), 0.26, 0], toT(k), [uvA, 0, uvB, R.bot0 - 0.4 - w.h + w.rise]);
-          strip(S, k, k + 1, lb, R.bot0 - 0.4, K.back, R.bot0 - 0.4, SM.PAINT, COL.soffit, DOWN);
+          strip(S, k, k + 1, lb, R.bot0 - 0.4, K.back, R.bot0 - 0.4, SM.DECK, COL.soffit, DOWN);
         }
       } else {
         strip(S, k, k + 1, l0end, lastRow(0).h, K.back, lastRow(0).h, SM.CONCRETE, COL.tread, UP);
@@ -398,9 +415,9 @@ function buildStand(scene, lights, B, seed) {
       }
       // flags along the deck edge
       if (k % 2 === 1) {
-        const lf = K.depth - 1.2, c = lin(TEAMS[(((seed + k) % TEAMS.length) + TEAMS.length) % TEAMS.length].primary);
+        const lf = K.depth - 1.2, team = TEAMS[(((seed + k) % TEAMS.length) + TEAMS.length) % TEAMS.length];
         S.beam(W(k + 0.5, lf, 0), W(k + 0.5, lf, 11), 0.1, 0.1, 0.1, SM.GALV, COL.galv);
-        S.quad(P(k + 0.5, 0.1, lf, 10.9), P(k + 0.5, 2.9, lf + 0.3, 10.6), P(k + 0.5, 2.9, lf + 0.3, 8.9), P(k + 0.5, 0.1, lf, 9.1), SM.CLOTH, c, away(k));
+        teamFlag(S, (u, v) => P(k + 0.5, u, lf + u * 0.1, 10.9 - u * 0.11 - v), away(k), team, 2.85, 1.73);
       }
       if (R) {
         // roof: top skin, soffit with translucent strips, leading edge with its light line, back face
@@ -409,6 +426,14 @@ function buildStand(scene, lights, B, seed) {
           const a0 = A[j], a1 = A[j + 1], b0 = Bp[j], b1 = Bp[j + 1];
           S.quad(W(k, a0.l, a0.top), W(k + 1, b0.l, b0.top), W(k + 1, b1.l, b1.top), W(k, a1.l, a1.top), SM.ROOF, COL.roof, UP);
           S.quad(W(k, a0.l, a0.bot), W(k + 1, b0.l, b0.bot), W(k + 1, b1.l, b1.bot), W(k, a1.l, a1.bot), SM.SOFFIT, COL.soffit, DOWN, [uvA, a0.l, uvB, a1.l]);
+        }
+        // Bottom flanges follow the roof profile. Shorter sections at the
+        // leading edge leave the floodlight rail clear.
+        if (k > 0) for (let j = 0; j < NJ; j += 2) {
+          const p = A[j], q = A[j + 2];
+          const h = 0.38 - 0.21 * j / NJ;
+          S.beam(W(k, p.l, p.bot - h * 0.43), W(k, q.l, q.bot - (h - 0.05) * 0.43),
+            0.24, h, h - 0.05, SM.PAINT, [0.21, 0.235, 0.26]);
         }
         const ea = A[NJ], eb = Bp[NJ];
         S.quad(W(k, ea.l, ea.bot - 0.05), W(k + 1, eb.l, eb.bot - 0.05), W(k + 1, eb.l, eb.top), W(k, ea.l, ea.top), SM.PAINT, COL.white, toT(k));

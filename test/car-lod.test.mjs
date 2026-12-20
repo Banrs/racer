@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { m4 } from '../src/core/math.js';
 import { gpu } from '../src/gpu/device.js';
 import { V } from '../src/render/common.js';
-import { carLod } from '../src/render/carlod.js';
+import { carLod, carLevel, PACK_LOD } from '../src/render/carlod.js';
 import { Cars } from '../src/render/cars.js';
 
 test('near cars and projected opponents select body and wheel detail across render scales', (t) => {
@@ -38,6 +38,46 @@ test('distance and projected size have separate entry and exit thresholds', () =
   assert.equal(carLod(30, 119, 0), 1);
   assert.equal(carLod(40, 17, 1), 1);
   assert.equal(carLod(40, 17, 2), 2);
+});
+
+test('dense opponents keep full detail at close range and high magnification', () => {
+  assert.equal(carLevel(1, 0, 3, 1080, 2, true), 0);
+  assert.equal(carLevel(7, 7, 3, 736, PACK_LOD, true), 0);
+  assert.equal(carLevel(12, 12, 3, 3240, 0, true), 0);
+  assert.equal(carLevel(12, 12, 3, 1080, 0, false), 0);
+  assert.equal(carLevel(12, 12, 3, 1080, 0, true), PACK_LOD);
+  assert.equal(carLevel(8.6, 8.6, 3, 1080, PACK_LOD, true), PACK_LOD);
+  assert.equal(carLevel(8.6, 8.6, 3, 1080, 0, true), 0);
+  assert.equal(carLevel(32, 32, 3, 1080, PACK_LOD, true), 1);
+});
+
+test('the driven car takes full detail immediately, even mid-fade or far from a low-resolution camera', () => {
+  const cars = new Cars({ dims: {}, wheel: { zones: [], positions: [] } }, 3);
+  cars.slots = [{ lods: [[], [], [], []] }];
+  cars.bodyFade = new Float32Array(cars.body.length);
+  cars.wheelFade = new Float32Array(cars.wheels.length);
+  const wheels = Array(4).fill({ steer: 0, spin: 0, pos: [0, 0, 0] });
+  const view = { world: m4.create(), proj: m4.create(), pos: [0, 0, 0], height: 180 };
+  const renderer = { outH: 360, dt: 1 / 60 };
+  for (const [i, z] of [-12, -12, -100].entries()) {
+    cars.set(i, { pos: [0, 0, z], quat: [0, 0, 0, 1], wheels }, 0, 0);
+  }
+  cars.cabinCar = 1;
+  cars._selectLods(renderer, view);
+  assert.deepEqual([...cars.lod], [PACK_LOD, 1, 0, 0, 2, 1]);
+  view.pos[2] = -95;
+  cars._selectLods(renderer, view);
+  assert.ok(cars.fades.fading(2));
+  assert.equal(cars.lod[2], 0);
+  cars.cabinCar = 2;
+  view.pos[2] = 0;
+  cars._selectLods(renderer, view);
+  assert.equal(cars.lod[2], PACK_LOD, 'the previous subject gets ordinary distance selection again');
+  assert.deepEqual([...cars.lod.slice(4)], [0, 0]);
+  assert.equal(cars.fades.fading(2), false);
+  assert.equal(cars.body[2 * 48 + 26], 0);
+  assert.equal(cars.wheels[4 * 48 + 26], 2);
+  assert.equal(cars.wheels[10 * 48 + 26], 2);
 });
 
 test('far shadow cascades use car LOD 2 while near cascades keep 0 or 1', (t) => {

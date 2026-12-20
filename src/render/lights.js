@@ -13,6 +13,29 @@ const SLICES = 128, STEP = 2;
 const ORIGIN = 8 + MAX_DYNAMIC * 16;
 const D = Math.SQRT1_2;
 const AXES = [[1, 0, 0], [0, 1, 0], [0, 0, 1], [D, 0, D], [D, 0, -D]];
+const FRAME_BASE = ORIGIN + 4 + AXES.length * SLICES;
+
+// The packed direction and the bank of each moving beam are constant
+// across all views, air cells, rain samples and surface pixels this frame.
+// Pack the same right/up pair used by setProjectorView, scaled to the
+// width and height of the cone. The last two lanes hold its bounds.
+function projectBeam(u, o, dst) {
+  const x = u[o + 8], y = u[o + 9], z = u[o + 10];
+  const vertical = Math.abs(y) > Math.fround(0.99);
+  const a = vertical ? y : -z, b = vertical ? -x : 0, c = vertical ? 0 : x;
+  const inv = 1 / (Math.hypot(a, b, c) || 1);
+  const sn = u[o + 11] * inv, cs = u[o + 12] * inv;
+  const rx = a * cs + (b * z - c * y) * sn;
+  const ry = b * cs + (c * x - a * z) * sn;
+  const rz = c * cs + (a * y - b * x) * sn;
+  const h = u[o + 13], v = u[o + 14];
+  u[dst] = rx / h; u[dst + 1] = ry / h; u[dst + 2] = rz / h;
+  u[dst + 3] = 1 / (u[o + 3] * u[o + 3]);
+  u[dst + 4] = (ry * z - rz * y) / v;
+  u[dst + 5] = (rz * x - rx * z) / v;
+  u[dst + 6] = (rx * y - ry * x) / v;
+  u[dst + 7] = 1 / Math.hypot(1, h);
+}
 const sliceOf = x => Math.max(0, Math.min(SLICES - 1, Math.floor(x / STEP + SLICES / 2)));
 
 // Support of a unit spherical sector along a direction whose dot with
@@ -29,6 +52,7 @@ function lightSlices(u, masks, centre) {
     const x = u[o] - u[ORIGIN], y = u[o + 1] - u[ORIGIN + 1], z = u[o + 2] - u[ORIGIN + 2];
     const cosine = kind < 0.5 ? -1 : kind < 1.5 ? u[o + 11] : 1 / Math.hypot(1, u[o + 13]);
     const sine = Math.sqrt(Math.max(0, 1 - cosine * cosine));
+    if (kind === 2) projectBeam(u, o, FRAME_BASE + i * 8);
     for (let j = 0; j < AXES.length; j++) {
       const a = AXES[j], p = x * a[0] + y * a[1] + z * a[2];
       const v = a[0] * u[o + 8] + a[1] * u[o + 9] + a[2] * u[o + 10];
@@ -84,6 +108,7 @@ struct Light {
 struct LightU {
   head: vec4f, head2: vec4f, dyn: array<Light, ${MAX_DYNAMIC}>,
   centre: vec4f, slices: array<vec4u, ${AXES.length * SLICES / 4}>,
+  frames: array<vec4f, ${MAX_DYNAMIC * 2}>,
 }
 // head = grid origin xz, cell size, cell count. head2 = dynamic count, static level, all-day flag, projector count.
 fn lampFrame(l: Light) -> mat3x3f {
@@ -118,6 +143,9 @@ fn beamProfile(q: vec2f) -> vec3f {
 
 const WGSL_LIGHTS_CORE = /* wgsl */`
 ${WGSL_LIGHT_TYPES}
+fn beamUV(i: i32, ray: vec3f, depth: f32) -> vec2f {
+  return vec2f(dot(ray, lightU.frames[2 * i].xyz), dot(ray, lightU.frames[2 * i + 1].xyz)) / max(depth, 0.001);
+}
 fn lightSlice(axis: u32, d: f32) -> u32 {
   let k = u32(clamp(d * ${1 / STEP} + ${SLICES / 2}.0, 0.0, ${SLICES - 1}.0));
   return lightU.slices[axis * ${SLICES / 4}u + (k >> 2u)][k & 3u];
@@ -169,6 +197,14 @@ fn lightIrradiance(l: Light, d3: vec3f, d2: f32, minD2: f32) -> vec3f {
   let r2 = l.pos.w * l.pos.w;
   if (d2 >= r2 || d2 < 1e-8) { return vec3f(0.0); }
   return lightIrradianceDir(l, d3 * inverseSqrt(d2), d2, r2, minD2);
+}
+fn movingIrradiance(i: i32, l: Light, delta: vec3f, d2: f32, minD2: f32) -> vec3f {
+  if (l.color.w < 1.5) { return lightIrradiance(l, delta, d2, minD2); }
+  let depth = dot(-delta, l.dir.xyz);
+  let rr = d2 * lightU.frames[2 * i].w;
+  if (rr >= 1.0 || d2 < 1e-8 || depth < lightU.frames[2 * i + 1].w * sqrt(d2)) { return vec3f(0.0); }
+  let win = 1.0 - rr * rr;
+  return l.color.rgb * beamProfile(beamUV(i, -delta, depth)) * (win * win / max(0.67 + d2, minD2));
 }
 // Fast diffuse-only evaluation for off-screen secondary bounces (ssr.js shadeHit, ddgi.js shade): skips GGX BRDF.
 fn evalLightDiffuse(l: Light, p: vec3f, N: vec3f, diffC: vec3f) -> vec3f {
@@ -301,8 +337,8 @@ function illuminance(lamps, p) {
 class Lights {
   constructor() {
     this.statics = [];
-    this.data = new Float32Array(ORIGIN + 4 + AXES.length * SLICES);
-    this.masks = new Uint32Array(this.data.buffer, (ORIGIN + 4) * 4);
+    this.data = new Float32Array(FRAME_BASE + MAX_DYNAMIC * 8);
+    this.masks = new Uint32Array(this.data.buffer, (ORIGIN + 4) * 4, AXES.length * SLICES);
     this.dynCount = 0;
     this.projectorCount = 0;
     this.owner = -1;

@@ -2,7 +2,7 @@
 // The head surround uses the stepped carbon profile and blue upholstery
 // visible in SI202607090400. The lower seat and belt runs are estimates.
 import { ZONE as Z } from '../../carslot.js';
-import { vAdd, vCross, vNorm, vScale, vSub } from './cad.js';
+import { CarMesh, vAdd, vCross, vNorm, vScale, vSub } from './cad.js';
 import { loft, pad, turned, rounded, stations } from './cabinForms.js';
 
 function seatShell(mesh, w) {
@@ -69,13 +69,22 @@ function seatShell(mesh, w) {
   for (const hand of [-1, 1]) pad(mesh, bottom, Z.METAL, -282, 119 * hand, 231, 190, 30, 44, 7, 3);
 }
 
-function restraint(mesh, w) {
+function restraint(mesh, w, latched = false) {
   const front = (x, y, z) => [-z, w + x, y];
-  const buckle = (x, y, z) => [-322 + y * .71 - z * .704, w + x, 316 + y * .704 + z * .71];
+  const buckle = latched ? (x, y, z) => [-392 + y * .71 - z * .704, w + x, 491 + y * .704 + z * .71] :
+    (x, y, z) => [-322 + y * .71 - z * .704, w + x, 316 + y * .704 + z * .71];
   for (const hand of [-1, 1]) {
     // The belt follows the back over the shoulder and turns around a
     // harness bar. Each end is trapped by the lap belt's cam lock.
-    const web = stations([
+    // Same cross-sections, over the shoulders, chest and lap of the
+    // seated figure. Keep the bar end still as the webbing pays out.
+    const web = stations(latched ? [
+      [82, 68, 699, 46, 90], [13, 66, 696, 46, 86], [-52, 65, 693, 46, 90],
+      [-123, 65, 700, 46, 94], [-188, 65, 702, 46, 83], [-251, 70, 684, 46, 63],
+      [-294, 74, 648, 46, 35], [-315, 78, 611, 46, 19], [-324, 80, 577, 46, 6],
+      [-326, 79, 547, 46, 1], [-327, 73, 513, 46, 9], [-338, 56, 492, 42, 49],
+      [-368, 29, 485, 34, 90], [-391, 13, 491, 29, 107],
+    ] : [
       [82, 68, 699, 46, 90], [13, 66, 696, 46, 86], [-52, 65, 693, 46, 75],
       [-69, 65, 689, 46, 46], [-79, 65, 668, 46, 17], [-105, 70, 587, 46, 11], [-132, 74, 500, 46, 12],
       [-158, 78, 422, 46, 15], [-181, 80, 366, 46, 20], [-204, 79, 326, 46, 34],
@@ -87,10 +96,12 @@ function restraint(mesh, w) {
       return rounded(width, 0, span, 3.4, 1.55, 2).map(([x, y]) =>
         [s - y * Math.cos(t), w + x * hand, h + y * Math.sin(t)]);
     }), Z.WEBBING, .92);
-    const lap = stations([[-296, 166, 337], [-300, 138, 318], [-309, 94, 304], [-316, 47, 306], [-325, 12, 315]]);
+    const lap = stations(latched ? [[-296, 166, 337], [-327, 138, 431], [-365, 94, 483], [-387, 47, 489], [-392, 12, 491]] :
+      [[-296, 166, 337], [-300, 138, 318], [-309, 94, 304], [-316, 47, 306], [-325, 12, 315]]);
     loft(mesh, lap.map(([s, x, h]) => rounded(0, 0, 46, 3.4, 1.5, 2).map(([u, v]) =>
       [s + .86 * u - .51 * v, w + hand * x, h + .51 * u + .86 * v])), Z.WEBBING);
-    const adjuster = (x, y, z) => [-122 + .314 * y - .949 * z, w + hand * 73 + x, 532 + .949 * y + .314 * z];
+    const adjuster = latched ? (x, y, z) => [-326 + .038 * y - .999 * z, w + hand * 73 + x, 558 + .999 * y + .038 * z] :
+      (x, y, z) => [-122 + .314 * y - .949 * z, w + hand * 73 + x, 532 + .949 * y + .314 * z];
     pad(mesh, adjuster, Z.METAL, 0, 0, 1, 56, 42, 8, 7, 2);
     pad(mesh, adjuster, Z.WEBBING, 0, 0, 5, 43, 36, 3, 3, 1);
     for (const y of [-14, 14]) pad(mesh, adjuster, Z.ALLOY, 0, y, 6, 49, 7, 5, 3, 1.4);
@@ -157,14 +168,35 @@ function headSurround(mesh, w) {
   }
 }
 
+// A motion target for the existing belt vertices only. All sections
+// retain their lateral coordinate, leaving just lift, reach and a
+// rotation of the normal about the width axis to blend in the shader.
+function beltMotion(mesh, w, first) {
+  const worn = new CarMesh();
+  restraint(worn, w, true);
+  const count = mesh.vertexCount - first;
+  if (worn.vertexCount !== count) throw new Error('Harness pose has mismatched sections');
+  const motion = new Float32Array(count * 3);
+  for (let i = 0, j = first * 3; i < motion.length; i += 3, j += 3) {
+    const a = mesh.n[j + 1], b = mesh.n[j + 2], c = worn.n[i + 1], d = worn.n[i + 2];
+    motion[i] = worn.p[i + 1] - mesh.p[j + 1];
+    motion[i + 1] = worn.p[i + 2] - mesh.p[j + 2];
+    motion[i + 2] = Math.atan2(a * d - b * c, a * c + b * d);
+  }
+  return { first, count, motion };
+}
+
 function addSeat(mesh, w) {
   const who = w < 0 ? 'Driver' : 'Passenger';
   mesh.label(who + ' bucket');
   seatShell(mesh, w);
   mesh.label(who + ' harness');
+  const first = mesh.vertexCount;
   restraint(mesh, w);
+  const belt = w < 0 ? beltMotion(mesh, w, first) : null;
   mesh.label(who + ' head surround');
   headSurround(mesh, w);
+  return belt;
 }
 
 export { addSeat };

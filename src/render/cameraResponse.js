@@ -227,7 +227,12 @@ fn film(rgb: vec3f) -> vec3f {
   let linear = clamp(rgb, vec3f(0.0), vec3f(1e6));
   let lowLight = 1.0 - smoothstep(-0.11, 0.05, view.fog.w);
   let toeWeight = 1.0 - smoothstep(0.0, 0.135, luma(linear));
-  let x = linear + sqrt(linear) * (toeWeight * mix(0.013, 0.092, lowLight));
+  // Retain colour in the shoulder without driving one channel to a
+  // hard edge. The lifted toe leaves tyre and carbon detail under wings.
+  let peak = max(linear.x, max(linear.y, linear.z));
+  let neutral = vec3f(luma(linear));
+  let compressed = mix(linear, neutral, 0.12 * smoothstep(0.61, 2.3, peak));
+  let x = compressed + sqrt(compressed) * (toeWeight * mix(0.045, 0.096, lowLight));
   let numerator = x * (2.51 * x + 0.03);
   let denominator = x * (2.43 * x + 0.59) + 0.14;
   ${hdr ? `let excess = max(x - 0.63, vec3f(0.0));
@@ -295,15 +300,15 @@ fn colourAt(uv: vec2f) -> vec3f { return textureSampleLevel(scene, lin, uv, 0.0)
   let signal = luma(rgb);
   let dark = 1.0 - smoothstep(0.022, 0.18, signal);
   let white = smoothstep(0.39, 1.82, signal);
-  rgb *= 1.0 + style * (0.085 - 0.183 * dark - 0.114 * white + 0.17 * lag);
+  rgb *= 1.0 + style * (0.084 - 0.097 * dark - 0.163 * white + 0.14 * lag);
   let grey = luma(rgb);
   let toe = 1.0 - smoothstep(0.038, 0.43, grey);
-  let saturation = pu.display.z * (1.0 - style * (0.12 * dark + 0.19 * white));
+  let saturation = pu.display.z * (1.0 - style * (0.096 * dark + 0.11 * white));
   // Outdoor skylight already supplies a blue fill. Back off the sensor's shadow bias
   // in daylight and retain the low sun's warm colour through the shoulder.
   let day = smoothstep(-0.04, 0.14, view.fog.w);
   let amber = day * (1.0 - smoothstep(0.17, 0.43, view.fog.w)) * smoothstep(50.0, 4000.0, luma(view.sunColor.rgb));
-  let balance = mix(vec3f(1.0, 1.0, 1.02), vec3f(0.805, 1.014, 1.27), style * toe * (0.76 - 0.52 * day))
+  let balance = mix(vec3f(1.0, 1.0, 1.02), vec3f(0.855, 1.014, 1.21), style * toe * (0.76 - 0.52 * day))
               * (1.0 + amber * vec3f(0.102, 0.012, -0.113));
   rgb = film(balance * mix(vec3f(grey), rgb, saturation));
 

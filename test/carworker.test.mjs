@@ -57,6 +57,11 @@ test('the page\'s car worker builds the same RB17 and LODs as the main thread, a
   assert.equal(new Set(reply.transfer).size, reply.transfer.length);
   assert.equal(reply.transfer.length, new Set(arrays.map((a) => a.buffer)).size, 'every array buffer is moved, once');
   assert.equal(model.lods.body[0], model.body, 'the full LOD is still the body itself (Cars.init swaps it for the wiper)');
+  const pack = model.lods.pack;
+  assert.equal(pack.positions, model.body.positions, 'the pack uses the exact same vertices');
+  assert.ok(pack.indices.length < model.body.indices.length * 0.7);
+  assert.ok(pack.indices.length > model.lods.body[1].indices.length);
+  assert.ok(pack.indices.every(i => i >= 0 && i < model.body.zones.length));
   const local = await buildRB17Car();
   local.lods = buildModelLods(local);
   assert.equal(digest(model), digest(local), 'the same model and LODs as a build on the main thread');

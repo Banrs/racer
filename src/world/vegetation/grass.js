@@ -4,7 +4,7 @@
 // drawing a prefix thins it evenly with distance; blades shrink into the turf before they are dropped.
 import { gpu, shader, renderPipeline, buffer, indexBuffer, uniformBuffer, bindGroup } from '../../gpu/device.js';
 import { aabbInFrustum, sphereInFrustum, mulberry32, clamp, lerp, saturate } from '../../core/math.js';
-import { WGSL_WET, WGSL_VIEW, WGSL_COMMON, WGSL_GBUFFER, WGSL_FRAME_BINDINGS, frameBindGroupLayout, gbufferTargets, DEPTH_MAIN, MODEL } from '../../render/common.js';
+import { WGSL_WET, WGSL_LAYERS, WGSL_VIEW, WGSL_COMMON, WGSL_GBUFFER, WGSL_FRAME_BINDINGS, frameBindGroupLayout, gbufferTargets, DEPTH_MAIN, MODEL } from '../../render/common.js';
 import { MAT, MAT_LOD_SHIFT } from '../../render/textures.js';
 import { SURF, KERB_W, GRAVEL_INSET, GRAVEL_OUTSET, SHELF } from '../track/track.js';
 import { TERRAIN, blocked } from '../terrain/terraingen.js';
@@ -17,11 +17,14 @@ const MESH_OUTER = 3.0;      // the corridor mesh reaches this far behind the ba
 // blades per tuft by quality: drawing fewer of a tuft's blades thins it evenly (each blade is placed by its own hash)
 const BLADES = { low: 8, medium: 10, high: 14, ultra: 16 };
 
+const MAX_BLADES = Math.max(...Object.values(BLADES));
+
 const CODE = /* wgsl */`
 ${WGSL_VIEW}
 ${WGSL_COMMON}
 ${WGSL_GBUFFER}
 ${WGSL_FRAME_BINDINGS}
+${WGSL_LAYERS}
 ${WGSL_WET}
 struct GU { lod: vec4f }       // x = full-density distance, y = far limit, z = density scale, w = blades per tuft
 @group(1) @binding(0) var<uniform> gu: GU;
@@ -29,15 +32,12 @@ struct GU { lod: vec4f }       // x = full-density distance, y = far limit, z = 
 struct VIn { @builtin(vertex_index) vi: u32, @location(0) pos: vec3f, @location(1) prm: u32 }
 struct VOut {
   @builtin(position) clip: vec4f,
-  @location(0) cur: vec4f,
-  @location(1) prev: vec4f,
-  @location(2) @interpolate(flat) root: vec3f,     // tuft xz, mown (0 / 1)
-  @location(3) @interpolate(flat) gn: vec3f,       // ground normal
-  @location(4) @interpolate(flat) rnd: vec2f,
-  @location(5) tb: vec2f,                          // height along the blade 0..1, side -1..1
-  @location(6) @interpolate(flat) wdir: vec3f,
-  @location(7) face: vec3f,                        // the blade's own normal (one side), curling across its width
-  @location(8) @interpolate(flat) near: f32,       // how much of the blade's own shading shows (1 close, 0 far)
+  @location(0) prev: vec3f,
+  @location(1) @interpolate(flat) root: vec3f,     // tuft xz, mown (0 / 1)
+  @location(2) @interpolate(flat) turf: vec4f,     // surface normal and close shading weight
+  @location(3) @interpolate(flat) blade: vec4f,    // seed, width direction xz
+  @location(4) tb: vec2f,                         // height along the blade 0..1, side -1..1
+  @location(5) face: vec3f,                       // normal, curled across its width
 }
 
 fn windGust(ph: f32, z: f32, fb: f32) -> f32 {
@@ -46,7 +46,8 @@ fn windGust(ph: f32, z: f32, fb: f32) -> f32 {
 
 @vertex fn vs(in: VIn) -> VOut {
   var o: VOut;
-  let blade = in.vi / 5u; let v = in.vi % 5u;
+  let simple = in.vi >= ${5 * MAX_BLADES}u;
+  let blade = (in.vi / 5u) % ${MAX_BLADES}u; let v = in.vi % 5u;
   // Five points per blade, two at the foot, two at half height and the tip.
   let t = f32(v >> 1u) * 0.5;
   let sd = select(select(-1.0, 1.0, (v & 1u) != 0u), 0.0, v == 4u);
@@ -80,28 +81,29 @@ fn windGust(ph: f32, z: f32, fb: f32) -> f32 {
   // a real blade (3-6 mm a side), but never narrower than about two thirds of a pixel: the field keeps its cover at a
   // distance without fat ribbons up close, and the finer the image, the finer the grass
   let px = dist * 2.0 * view.misc.y * view.size.w;
-  let width = max((0.0032 + 0.0032 * h1.x) * mix(1.25, 1.0, mown), px * 0.36 * (12.0 / gu.lod.w)) * min(1.0, bh * 30.0);
+  let width = max((0.0032 + 0.0032 * h1.x) * mix(1.25, 1.0, mown), px * 0.36 * (12.0 / gu.lod.w)) * min(1.0, bh * 30.0)
+    * select(1.0, 1.3, simple);  // single triangle has the same area as the bent blade
   // droop, plus wind in travelling gusts
-  let lean = vec3f(cos(fa + 1.3), 0.0, sin(fa + 1.3)) * ((0.25 + 0.65 * h2.x) * bh);
+  let lean = (rdir * 0.267499 + vec3f(-rdir.z, 0.0, rdir.x) * 0.963558) * ((0.25 + 0.65 * h2.x) * bh);
   let ph = dot(root.xz, view.wind.xy) * 0.31 - view.camPos.w * 2.3;
   let gust = windGust(ph, root.z, fb);
   let bend = vec3f(view.wind.x, 0.0, view.wind.y) * (gust * bh * 0.45);
-  let p = root + vec3f(0.0, bh * t, 0.0) + (lean + bend) * (t * t) + wdir * (sd * width * (1.0 - t * t * 0.8));
+  // Parallel chord of the parabola: offset the line by half the
+  // midpoint error so even the simple blade follows its curved centre.
+  let curve = t * t - select(0.0, 0.125, simple);
+  let p = root + vec3f(0.0, bh * t, 0.0) + (lean + bend) * curve + wdir * (sd * width * (1.0 - t * t * 0.8));
   // the blade's position a frame ago (wind phase one frame back) for a true motion vector
   let gustP = windGust(ph + view.camFwd.w * 2.3, root.z, fb);
-  let pPrev = p + vec3f(view.wind.x, 0.0, view.wind.y) * ((gustP - gust) * bh * 0.45 * t * t);
+  let pPrev = p + vec3f(view.wind.x, 0.0, view.wind.y) * ((gustP - gust) * bh * 0.45 * curve);
   o.clip = view.viewProj * vec4f(p, 1.0);
-  o.cur = view.viewProjNJ * vec4f(p, 1.0);
-  o.prev = view.prevViewProjNJ * vec4f(pPrev, 1.0);
+  o.prev = (view.prevViewProjNJ * vec4f(pPrev, 1.0)).xyw;
   o.root = vec3f(in.pos.xz, mown);
-  o.gn = gn;
-  o.rnd = vec2f(h1.x, h2.x);
+  o.turf = vec4f(gn, 1.0 - smoothstep(4.0, 22.0, dist));
+  o.blade = vec4f(h1.x, h2.x, wdir.xz);
   o.tb = vec2f(t, sd);
-  o.wdir = wdir;
   // the blade's surface: across its width and along its (leaning, bending) length
   let along = normalize(vec3f(0.0, bh, 0.0) + (lean + bend) * (2.0 * t) + vec3f(0.0, 1e-4, 0.0));
   o.face = normalize(cross(wdir, along)) + wdir * (sd * 0.45);
-  o.near = 1.0 - smoothstep(4.0, 22.0, dist);
   return o;
 }
 
@@ -111,17 +113,16 @@ fn windGust(ph: f32, z: f32, fb: f32) -> f32 {
   let base = textureSampleLevel(matAlbedo, sampAniso, xz / 2.3, ${MAT.GRASS}, ${(3.5 + MAT_LOD_SHIFT).toFixed(1)}).rgb;
   let m60 = textureSampleLevel(noiseTex, sampAniso, xz / 233.0 + vec2f(0.37, 0.11), 0.0);
   let m9 = textureSampleLevel(noiseTex, sampAniso, xz / 31.0 + vec2f(0.71, 0.53), 0.0);
-  var gt = mix(vec3f(0.80, 1.0, 0.70), vec3f(1.25, 1.12, 0.62), sat(m60.g * 1.3 - 0.25 + m9.r * 0.3));
-  gt *= 0.82 + 0.36 * m9.a;
-  var c = base * gt;
-  // a mown verge is a fresh, even green: a little more chlorophyll than the turf texture alone gives
-  c = mix(c, c * vec3f(0.92, 1.14, 0.78), in.root.z * 0.7);
+  var c = base * turfTone(m60, m9, 0.0, in.root.z);
+  c *= mix(vec3f(1.0), vec3f(0.96, 1.12, 0.85), in.root.z * 0.68);
   // every blade its own shade: some bluer and darker, some yellower; a few have dried out
   let t = in.tb.x;
-  let hv = in.rnd.y - 0.5;
-  c *= vec3f(1.0 + hv * 0.28, 1.0 + hv * 0.08, 1.0 - hv * 0.3) * (0.86 + 0.28 * fract(in.rnd.x * 7.31));
-  let dry = smoothstep(0.9, 1.0, in.rnd.x);
-  c *= mix(0.86, 1.06, t);
+  let hv = in.blade.y - 0.5;
+  c *= vec3f(1.0 + hv * 0.28, 1.0 + hv * 0.08, 1.0 - hv * 0.3) * (0.86 + 0.28 * fract(in.blade.x * 7.31));
+  let dry = smoothstep(0.9, 1.0, in.blade.x);
+  let tips = smoothstep(0.72, 1.0, t) * (1.0 - 0.72 * in.root.z);
+  c *= mix(0.72, 1.15, t);
+  c += vec3f(0.19, 0.15, 0.057) * dry * tips;
   c = mix(c, vec3f(luma(c)) * vec3f(1.5, 1.32, 0.78), dry * 0.45 + t * 0.06);
   var s = surfaceDefault();
   s.albedo = c;
@@ -130,12 +131,12 @@ fn windGust(ph: f32, z: f32, fb: f32) -> f32 {
   let face = normalize(in.face) * select(-1.0, 1.0, front);
   // (blades stand mostly upright, but a field of them takes the sun about as the turf does: the blade normal leans
   // well toward the ground's, or the verge goes darker than the soil showing between its blades)
-  let k = in.near * 0.40;
-  s.N = normalize(mix(normalize(in.gn + in.wdir * (in.tb.y * 0.14)), normalize(face + in.gn * 1.25), k));
+  let k = in.turf.w * 0.40;
+  s.N = normalize(mix(normalize(in.turf.xyz + vec3f(in.blade.z, 0.0, in.blade.w) * (in.tb.y * 0.14)), normalize(face + in.turf.xyz * 1.25), k));
   // matt turf at a distance, softly waxy only close up so mid-range blades do not sparkle white against the sun
-  s.roughness = mix(0.78, 0.58, in.near); s.ao = mix(0.82, 1.0, t);
+  s.roughness = mix(0.78, 0.58, in.turf.w); s.ao = mix(0.82, 1.0, t);
   s.model = ${MODEL.GRASS}.0; s.param = 0.5;
-  return packG(wetten(s, vec3f(0.0), false), velocityFrom(in.cur, in.prev));
+  return packG(wetten(s, vec3f(0.0), false), pixelVelocity(in.clip, in.prev));
 }`;
 
 class Grass {
@@ -221,8 +222,12 @@ class Grass {
     // Share the four base corners across the blade's three triangles.
     // This tiny index buffer works for every density and every tuft.
     const pattern = [0, 1, 2, 1, 3, 2, 2, 3, 4];
-    const indices = new Uint16Array(Math.max(...Object.values(BLADES)) * pattern.length);
-    for (let i = 0; i < indices.length; i++) indices[i] = 5 * Math.floor(i / 9) + pattern[i % 9];
+    const indices = new Uint16Array(MAX_BLADES * 12);
+    for (let i = 0; i < MAX_BLADES; i++) {
+      for (let j = 0; j < 9; j++) indices[9 * i + j] = 5 * i + pattern[j];
+      const base = 5 * (MAX_BLADES + i);
+      indices.set([base, base + 1, base + 4], MAX_BLADES * 9 + 3 * i);
+    }
     this.index = indexBuffer('grass-blades', indices);
     this._reserve(16384);
     this.ubo = uniformBuffer('grass-u', 16);
@@ -234,7 +239,10 @@ class Grass {
   _reserve(count) {
     if (this.stream && this.stream.length >= 4 * count) return;
     const words = new Uint32Array(4 * 2 ** Math.ceil(Math.log2(count)));
-    if (this.stream) words.set(this.stream.subarray(0, this.visible * 4));
+    if (this.stream) {
+      words.set(this.stream.subarray(0, (this.visible - this.simple) * 4));
+      if (this.simple) words.set(this.stream.subarray(-this.simple * 4), words.length - this.simple * 4);
+    }
     this.stream = words;
     this.buf?.destroy();
     this.buf = buffer('grass', words.byteLength, GPUBufferUsage.VERTEX | GPUBufferUsage.COPY_DST);
@@ -343,7 +351,7 @@ class Grass {
   }
 
   prepare(renderer, view) {
-    this.visible = 0;
+    this.visible = this.simple = 0;
     if (this.density <= 0) return;
     // ranges follow the projected size of a blade (resolution, field of view and quality)
     const k = clamp(renderer.lodScale || 1, 0.7, 1.35);
@@ -361,6 +369,12 @@ class Grass {
     const gust = 0.45 * 1.25 * Math.abs(wind[2]) * Math.hypot(wind[0], wind[1]);
     const pixel = far * 2 / Math.max(0.01, view.height * view.projNJ[5]);
     const radius = 0.8 + 0.52 * 1.15 * Math.hypot(1, 0.9 + gust) + 2 * pixel;
+    // A chord stands in for a bend below about three pixels, with a larger
+    // tolerance when the blade moves across the image during the shutter.
+    const pxPerMetre = view.height * view.projNJ[5] * 0.5;
+    const travel = renderer.shutterTravel;
+    const tx = travel?.[0] || 0, ty = travel?.[1] || 0, tz = travel?.[2] || 0;
+    const sweep2 = tx * tx + ty * ty + tz * tz, motionK = 0.096 * pxPerMetre * pxPerMetre;
     let budget = 2;
     for (let c2 = 0; c2 < C2; c2++) {
       if (!this.count[c2]) continue;
@@ -380,18 +394,31 @@ class Grass {
       const { words, pos } = this.roots[c2];
       this._reserve(this.visible + cnt);
       const out = this.stream;
-      let j = this.visible * 4;
+      // The two batches grow towards one another in the same staging array.
+      let front = (this.visible - this.simple) * 4, back = out.length - this.simple * 4;
       for (let i = 0; i < cnt * 4; i += 4) {
         const x = pos[i], y = pos[i + 1], z = pos[i + 2];
         const px = x - P[0], py = y - P[1], pz = z - P[2];
-        if (px * px + py * py + pz * pz > limit[words[i + 3] & 255]) continue;
+        const prm = words[i + 3], d2 = px * px + py * py + pz * pz;
+        if (d2 > limit[prm & 255]) continue;
         if (!sphereInFrustum(view.planes, view.planeCount, x, y, z, radius)) continue;
-        out[j++] = words[i]; out[j++] = words[i + 1]; out[j++] = words[i + 2]; out[j++] = words[i + 3];
+        const h = 0.02 + ((prm >>> 8) & 63) * (0.5 / 63);
+        const switchAt = h * pxPerMetre * (0.285 + ((prm >>> 14) & 63) * 0.0012);
+        // Only the motion transverse to the sightline broadens the silhouette.
+        const along = px * tx + py * ty + pz * tz;
+        const radius2 = d2 + Math.min(6 * d2, motionK * Math.max(0, sweep2 - along * along / Math.max(d2, 1)));
+        let j;
+        if (radius2 > switchAt * switchAt && d2 > 10 * 10) { back -= 4; j = back; }
+        else { j = front; front += 4; }
+        out[j] = words[i]; out[j + 1] = words[i + 1]; out[j + 2] = words[i + 2]; out[j + 3] = prm;
       }
-      this.visible = j / 4;
+      this.simple = (out.length - back) / 4;
+      this.visible = front / 4 + this.simple;
     }
     if (!this.visible) return;
-    gpu.device.queue.writeBuffer(this.buf, 0, this.stream, 0, this.visible * 4);
+    const full = this.visible - this.simple;
+    if (full) gpu.device.queue.writeBuffer(this.buf, 0, this.stream, 0, full * 4);
+    if (this.simple) gpu.device.queue.writeBuffer(this.buf, full * 16, this.stream, this.stream.length - this.simple * 4, this.simple * 4);
     this.u[0] = near; this.u[1] = far; this.u[2] = this.density; this.u[3] = this.blades;
     gpu.device.queue.writeBuffer(this.ubo, 0, this.u);
   }
@@ -402,7 +429,9 @@ class Grass {
     pass.setBindGroup(1, this.group);
     pass.setVertexBuffer(0, this.buf);
     pass.setIndexBuffer(this.index, 'uint16');
-    pass.drawIndexed(this.blades * 9, this.visible);
+    const full = this.visible - this.simple;
+    if (full) pass.drawIndexed(this.blades * 9, full);
+    if (this.simple) pass.drawIndexed(this.blades * 3, this.simple, MAX_BLADES * 9, 0, full);
   }
 }
 

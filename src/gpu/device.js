@@ -323,4 +323,28 @@ function dataTexture(label, format, width, height, data, bytesPerPixel) {
   return tex;
 }
 
-export { gpu, GpuUnsupportedError, MAX_TEXTURE_2D, initGPU, shader, renderPipeline, computePipeline, texture, mipCount, buffer, vertexBuffer, indexBuffer, uniformBuffer, storageBuffer, sampler, FULLSCREEN_VS, fullscreenPipeline, bindGroup, entryBindGroup, drawFullscreen, WGSL_DOWN_COLOR, downsampleMips, computePassPipeline, dispatch2D, clearTextures, readTexture, fromHalf, halfArray, dataTexture };
+// Upload a canvas or take ownership of a bitmap. Share linear mip generation
+// between model textures and procedural material masks.
+async function imageTexture(label, format, image, fallback) {
+  const hasImage = !!(image && image.width > 0 && image.height > 0);
+  const d = gpu.device, width = hasImage ? image.width : 1, height = hasImage ? image.height : 1;
+  const mips = mipCount(width, height);
+  const tex = texture(label, format, width, height, {
+    mips, usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_DST | GPUTextureUsage.RENDER_ATTACHMENT,
+  });
+  if (hasImage) {
+    d.queue.copyExternalImageToTexture({ source: image }, { texture: tex, premultipliedAlpha: false }, [width, height]);
+    image.close?.();
+    if (mips > 1) {
+      const pipeline = await fullscreenPipeline('image-mip', WGSL_DOWN_COLOR, [{ format }]);
+      const enc = d.createCommandEncoder({ label });
+      downsampleMips(enc, tex, pipeline, 0, label);
+      d.queue.submit([enc.finish()]);
+    }
+  } else {
+    d.queue.writeTexture({ texture: tex }, new Uint8Array(fallback), { bytesPerRow: 4 }, [1, 1]);
+  }
+  return tex.createView();
+}
+
+export { gpu, imageTexture, GpuUnsupportedError, MAX_TEXTURE_2D, initGPU, shader, renderPipeline, computePipeline, texture, mipCount, buffer, vertexBuffer, indexBuffer, uniformBuffer, storageBuffer, sampler, FULLSCREEN_VS, fullscreenPipeline, bindGroup, entryBindGroup, drawFullscreen, WGSL_DOWN_COLOR, downsampleMips, computePassPipeline, dispatch2D, clearTextures, readTexture, fromHalf, halfArray, dataTexture };

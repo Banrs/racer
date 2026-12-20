@@ -7,6 +7,7 @@ import { FOLIAGE, LEAF_ROUGH } from './foliagetex.js';
 
 const IMP = { F: 7, FW: 96, FH: 192, ROWS: 5 };  // frames per side, frame size in texels, rows of the impostor hull
 const MAX_TYPES = 16;
+const CROWN_SWEEP_BIAS = 0.18;
 const VEG_VIEWS = 5;                             // main view + four shadow cascades
 const TYPE_FLOATS = 24;                          // floats per type in the type table (six vec4)
 
@@ -113,7 +114,7 @@ fn outsideLod(pixel: vec2f, interval: vec2f) -> bool {
 fn rotY(p: vec3f, c: f32, s: f32) -> vec3f { return vec3f(c * p.x + s * p.z, p.y, -s * p.x + c * p.z); }
 fn unrotY(p: vec3f, c: f32, s: f32) -> vec3f { return vec3f(c * p.x - s * p.z, p.y, s * p.x + c * p.z); }
 // instance tint: per tree a shift between darker blue-green and lighter yellow-green
-fn treeTint(t: f32) -> vec3f { return mix(vec3f(0.68, 0.79, 0.93), vec3f(1.16, 1.19, 0.84), t); }
+fn treeTint(t: f32) -> vec3f { return mix(vec3f(0.68, 0.8, 1.04), vec3f(1.39, 1.29, 0.81), t); }
 `;
 
 const VEG_WGSL = /* wgsl */`
@@ -140,10 +141,9 @@ struct VOut {
   @location(5) @interpolate(flat) fade: vec2f,
   @location(6) @interpolate(flat) look: vec4f,                // tree tint rgb, translucency
   @location(7) @interpolate(flat) bark: vec3f,                // bark tint
-  @location(8) cur: vec4f,
-  @location(9) prev: vec4f,
-  @location(10) lh: f32,                                      // height over the plant's base (m)
-  @location(11) @interpolate(flat) stand: vec2f,              // how deep in a stand (0..1), plant height (m)
+  @location(8) prev: vec3f,
+  @location(9) lh: f32,                                      // height over the plant's base (m)
+  @location(10) @interpolate(flat) stand: vec2f,              // how deep in a stand (0..1), plant height (m)
 }
 
 fn codeOf(v: VIn) -> u32 { return u32(round(v.normal.w * 32767.0 / 512.0)); }
@@ -183,8 +183,7 @@ fn windPos(v: VIn, I: Inst, H: f32, t: f32) -> vec3f {
   o.lh = v.pos.y * sc;
   o.stand = vec2f(floor(I.b.z) / 7.0, T.imp.z * sc);
   o.pos = view.viewProj * vec4f(wp, 1.0);
-  o.cur = view.viewProjNJ * vec4f(wp, 1.0);
-  o.prev = view.prevViewProjNJ * vec4f(wpPrev, 1.0);
+  o.prev = (view.prevViewProjNJ * vec4f(wpPrev, 1.0)).xyw;
   return o;
 }
 
@@ -215,7 +214,7 @@ struct ShadowOut {
   o.fade = vec2f(0.0, 1.0); o.look = vec4f(1.0, 1.0, 1.0, bk.look.w); o.bark = bk.look.rgb;
   o.lh = v.pos.y;
   o.stand = vec2f(0.0, 10.0);
-  o.cur = o.pos; o.prev = o.pos;
+  o.prev = o.pos.xyw;
   return o;
 }
 
@@ -271,9 +270,9 @@ fn vegSurface(in: VOut, toEye: vec3f, dist: f32, grad: VegGrad, front: bool) -> 
     let sz = vec2f(textureDimensions(sprayA));
     let lvl = max(0.0, 0.5 * log2(max(dot(dux * sz, dux * sz), dot(duy * sz, duy * sz))));
     let ta = textureSampleGrad(sprayA, vsamp, in.uv, layer, dux, duy);
-    let tn = textureSampleGrad(sprayN, vsamp, in.uv, layer, dux, duy);
     // coverage keeps its weight as the texture minifies (alpha-tested mips otherwise thin out)
-    o.alpha = ta.a * (1.0 + lvl * 0.42);
+    o.alpha = ta.a * (1.0 + lvl * 0.345);
+    let tn = textureSampleGrad(sprayN, vsamp, in.uv, layer, dux, duy);
     let nt = (tn.xy * 2.0 - 1.0) * 1.0526;                     // (the bake keeps |xy| <= 0.95)
     let nz = sqrt(max(1.0 - dot(nt, nt), 0.0));
     let up = select(-Ng, Ng, front);                            // the card's upper (adaxial) side
@@ -289,8 +288,8 @@ fn vegSurface(in: VOut, toEye: vec3f, dist: f32, grad: VegGrad, front: bool) -> 
     var col = ta.rgb * in.look.rgb;
     // sprays differ: some darker and bluer, some brighter
     let r = in.col.a;
-    col *= mix(vec3f(0.78, 0.84, 0.9), vec3f(1.08, 1.06, 0.98), r);
-    col = mix(col, vec3f(luma(col)), 0.14);
+    col *= mix(vec3f(0.7, 0.8, 0.93), vec3f(1.27, 1.16, 0.96), r);
+    col = mix(col, vec3f(luma(col)), 0.2);
     var rough = leafRough(layer);
     if (!front && layer >= ${FOLIAGE.OAK} && layer != ${FOLIAGE.DEAD}) {
       col = mix(col * 1.3, vec3f(luma(col) * 1.3), 0.18);
@@ -299,7 +298,7 @@ fn vegSurface(in: VOut, toEye: vec3f, dist: f32, grad: VegGrad, front: bool) -> 
     if (!front && layer == ${FOLIAGE.FIR}) { col = mix(col, vec3f(0.16, 0.2, 0.19), 0.3); }
     o.albedo = col;
     // (tn.w is the height of a texel within the branchlet: the twigs under the needles sit in their shade)
-    o.ao = in.col.r * mix(0.55, 1.0, smoothstep(0.62, 0.84, tn.w));
+    o.ao = sqrt(in.col.r) * mix(0.56, 1.0, smoothstep(0.62, 0.84, tn.w));
     o.rough = rough;
     o.param = in.look.w * mix(0.55, 1.1, tn.z) * select(1.0, 0.3, layer == ${FOLIAGE.DEAD});
     o.model = ${MODEL.FOLIAGE}.0;
@@ -348,7 +347,7 @@ fn vegSurface(in: VOut, toEye: vec3f, dist: f32, grad: VegGrad, front: bool) -> 
   if (S.alpha < 0.5) { discard; }
   var s = surfaceDefault();
   s.albedo = S.albedo; s.N = S.N; s.roughness = S.rough; s.ao = S.ao; s.model = S.model; s.param = S.param;
-  return packG(wetten(s, in.world, false), velocityFrom(in.cur, in.prev));
+  return packG(wetten(s, in.world, false), pixelVelocity(in.pos, in.prev));
 }
 
 @fragment fn fs_shadow(in: ShadowOut) {
@@ -634,7 +633,7 @@ fn impShade(in: IOut, offset: bool) -> GOutD {
 const CULL_WGSL = /* wgsl */`
 ${WGSL_COMMON}
 ${WGSL_VEG_TYPES}
-struct CullU { cam: vec4f, k: vec4f, n: vec4u, planes: array<vec4f, 30>, pvp: mat4x4f, occ: vec4f, ext: vec4f }   // occ: proj x, y scale, enabled, margin; ext.x: the second cascade's far split (m)
+struct CullU { cam: vec4f, k: vec4f, n: vec4u, planes: array<vec4f, 30>, pvp: mat4x4f, occ: vec4f, ext: vec4f }   // occ: proj x, y scale, enabled, margin; ext: second cascade far split, first tall cascade, shutter displacement xz
 @group(0) @binding(0) var<uniform> cu: CullU;
 @group(0) @binding(1) var<storage, read> inst: array<Inst>;
 @group(0) @binding(2) var<storage, read_write> vis: array<u32>;
@@ -678,10 +677,16 @@ fn emit(v: u32, t: u32, l: u32, i: u32, off: u32) {
 fn remaining(dist: f32, centre: f32, width: f32, scale: f32) -> f32 {
   return sat(0.5 + (centre * scale - dist) / max(width * scale, 1.0));
 }
-fn lodCutoffs(T: TypeI, dist: f32, size: f32, hasImp: bool) -> u32 {
+fn lodCutoffs(T: TypeI, dist: f32, size: f32, hasImp: bool, lateral: f32) -> u32 {
   // Authored bands and widths are in metres. Quality and plant size are independent of render resolution.
   var scales = vec2f(cu.k.z);
-  if (hasImp) { scales = cu.k.xy * clamp(size, 0.8, 1.35); }
+  // A crown rushing across the edge of the lens cannot resolve individual
+  // sprays. Keep full trees straight ahead, undergrowth density and the
+  // outer forest unchanged. Fade across the same interval for all passes.
+  if (hasImp) {
+    let sweep = smoothstep(0.035, 0.23, lateral);
+    scales = cu.k.xy * clamp(size, 0.8, 1.35) * (1.0 - ${CROWN_SWEEP_BIAS} * sweep);
+  }
   // full mesh, then the reduced one (the same layout thinned, treegen.js), then the impostor or nothing; the shadow
   // casters follow the same cutoffs (GROUP1 lodInterval)
   let full = remaining(dist, T.lod.x, T.lod.z, scales.x);
@@ -701,9 +706,11 @@ fn lodCutoffs(T: TypeI, dist: f32, size: f32, hasImp: bool) -> u32 {
   let T = types[t];
   if (T.misc.w > 0.5 && fract(I.b.z) > cu.k.w) { return; }
   let sc = I.b.x;
-  let dist = distance(I.a.xyz, cu.cam.xyz);
+  let rel = I.a.xyz - cu.cam.xyz;
+  let dist = length(rel);
+  let lateral = abs(rel.x * cu.ext.w - rel.z * cu.ext.z) / max(dist, 1.0);
   let hasImp = T.imp.w >= 0.0;
-  let packed = lodCutoffs(T, dist, sc, hasImp);
+  let packed = lodCutoffs(T, dist, sc, hasImp, lateral);
   let cuts = unpack4x8unorm(packed);
   let m0 = cuts.x > 0.0;
   let m1 = cuts.x < cuts.y;
@@ -711,7 +718,8 @@ fn lodCutoffs(T: TypeI, dist: f32, size: f32, hasImp: bool) -> u32 {
   if (!(m0 || m1 || m2)) { return; }
   vis[i] = packed;
   let ctr = I.a.xyz + vec3f(0.0, (T.imp.y + T.imp.z) * 0.5 * sc, 0.0);
-  let rad = length(vec2f(T.imp.x, (T.imp.z - T.imp.y) * 0.5)) * sc + 0.8;
+  let span = vec2f(T.imp.x, (T.imp.z - T.imp.y) * 0.5) * sc;
+  let rad = length(span) + 0.8;
   let off = u32(T.misc.x);
   for (var v = 0u; v < cu.n.y; v++) {
     if (v > 0u) {
@@ -721,7 +729,11 @@ fn lodCutoffs(T: TypeI, dist: f32, size: f32, hasImp: bool) -> u32 {
     var inside = true;
     for (var p = 0u; p < 6u; p++) {
       let pl = cu.planes[v * 6u + p];
-      if (dot(pl.xyz, ctr) + pl.w < -rad) { inside = false; break; }
+      // A sphere the height of a pine admits a large row of whole meshes
+      // beyond the left and right edges of the screen. Project the actual
+      // cylinder on each plane instead, with the same wind allowance.
+      let radius = dot(span, vec2f(length(pl.xz), abs(pl.y))) + 0.8;
+      if (dot(pl.xyz, ctr) + pl.w < -radius) { inside = false; break; }
     }
     if (!inside) { continue; }
     if (v == 0u) {
@@ -777,4 +789,4 @@ const HIZ_DOWN_WGSL = /* wgsl */`
   textureStore(dst, vec2i(g.xy), vec4f(m, 0.0, 0.0, 0.0));
 }`;
 
-export { IMP, MAX_TYPES, VEG_VIEWS, TYPE_FLOATS, VEG_WGSL, IMP_WGSL, CULL_WGSL, CROWN_DEPTH, HIZ0_WGSL, HIZ_DOWN_WGSL };
+export { CROWN_SWEEP_BIAS, IMP, MAX_TYPES, VEG_VIEWS, TYPE_FLOATS, VEG_WGSL, IMP_WGSL, CULL_WGSL, CROWN_DEPTH, HIZ0_WGSL, HIZ_DOWN_WGSL };

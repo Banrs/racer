@@ -33,7 +33,8 @@ const HUD_HTML = `<div class="hud-pos">
   <div class="hud-sectors"><div class="sc" data-r="s0"><i></i><span>S1</span></div><div class="sc" data-r="s1"><i></i><span>S2</span></div><div class="sc" data-r="s2"><i></i><span>S3</span></div></div>
   <div class="tm-main"><div class="hud-place"><b class="n" data-r="place">${DASH}</b><span class="of" data-r="cars"></span></div><div class="hud-clock" data-r="clock">0:00.000</div></div>
   <div class="tm-row"><span class="ag-cap">Last</span><b class="nil" data-r="last">${NOLAP}</b></div><div class="tm-row"><span class="ag-cap">Best</span><b class="nil" data-r="best">${NOLAP}</b></div>
-  <div class="tm-row tm-delta" data-r="delta"><span class="ag-cap">Delta</span><b data-r="deltaTxt">${DASH}</b></div></div></div>
+  <div class="tm-row tm-delta" data-r="delta"><span class="ag-cap">Delta</span><b data-r="deltaTxt">${DASH}</b></div></div>
+  <div class="tm-rate" data-r="rate" hidden><span><b data-r="fps"></b> FPS</span><span data-r="sceneSize"></span></div></div>
   <div class="hud-map"><div class="hud-corner" data-r="corner"></div><canvas data-r="map"></canvas></div>
   <div class="hud-car"><div class="car-row"><span class="car-aero" data-r="aero" data-m="high"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M2.5 20h13M8.5 20v-5.2M3 15.8l9-2.4"/><path class="fl" d="M13 12.6h8.2"/></svg><b data-r="aeroTxt"></b></span><span class="car-aids"><i data-r="tc">TC</i><i data-r="abs">ABS</i></span></div>
   <div class="car-row car-ty" data-r="tyres" hidden><span class="ty-name"><b data-r="tyC"></b><span data-r="tyName"></span></span><span class="ty-set" aria-hidden="true"><i data-r="ty0"></i><i data-r="ty1"></i><i data-r="ty2"></i><i data-r="ty3"></i></span></div>
@@ -225,7 +226,7 @@ function createUI(root, handlers) {
     settings: { title: 'Settings', items: [
       { label: 'Driving aids', page: 'aids', detail: () => optionText('aids') + ' aids · ' + optionText('autoGears') + ' gears', hint: 'Braking, steering, gears and boost.' },
       { label: 'Camera & HUD', page: 'view', detail: () => optionText('camera') + ' camera · ' + optionText('units'), hint: 'View, track map, radio and units.' },
-      { label: 'Graphics', page: 'graphics', detail: () => optionText('quality') + ' quality · ' + optionText('renderScale') + ' resolution', hint: 'Image quality, resolution and HDR.' },
+      { label: 'Graphics', page: 'graphics', detail: () => settings.quality === 'auto' ? 'Auto · ' + optionText('autoFps') + ' target' : optionText('quality') + ' quality · ' + optionText('renderScale') + ' resolution', hint: 'Image quality, resolution and HDR.' },
       { label: 'Sound', page: 'sound', detail: () => 'Master ' + pct('volMaster'), hint: 'Master, engine and effects volume.' },
       { label: 'Controls', page: 'controls', hint: 'Keyboard and gamepad layout.' },
       { label: 'Credits', page: 'credits', hint: 'Circuit data, models and licences.' },
@@ -234,7 +235,9 @@ function createUI(root, handlers) {
     aids: { title: 'Driving aids', items: [{ key: 'aids' }, { key: 'abs' }, { key: 'tc' }, { key: 'sc' }, { key: 'steerHelp' }, { key: 'autoGears' }, { key: 'autoBoost' }, back] },
     view: { title: 'Camera & HUD', items: [{ key: 'camera' }, { key: 'haloInCockpit' }, { key: 'hudMap' }, { key: 'engineer' }, { key: 'units' }, back] },
     // (the HDR rows say why HDR output is not on when it was asked for: post.js hdrNote)
-    graphics: { title: 'Graphics', items: [{ key: 'quality' }, { key: 'renderScale' }, { key: 'antiAlias' }, { key: 'motionBlur' }, { key: 'boardLights' },
+    graphics: { title: 'Graphics', items: [{ key: 'quality' },
+      { key: 'autoFps', hint: () => settings.quality === 'auto' ? SETTINGS_SCHEMA.autoFps.hint : 'Choose Auto under Graphics quality to use this target.' },
+      { key: 'renderScale' }, { key: 'showFps' }, { key: 'antiAlias' }, { key: 'motionBlur' }, { key: 'boardLights' },
       { key: 'hdr', hint: () => handlers.hdrNote?.() || SETTINGS_SCHEMA.hdr.hint },
       { label: 'HDR calibration', page: 'calibration', hint: 'Set display brightness and white levels.' }, back] },
     calibration: { title: 'HDR calibration', items: [
@@ -619,6 +622,7 @@ function createUI(root, handlers) {
       if (kind === 'flag') S.msgHold = now + 1500;
     }
     m.box.dataset.kind = kind || 'info';
+    m.box.dataset.icon = icon || '';
     m.txt.textContent = text;
     const ic = MSG_ICONS[icon === undefined ? MSG_KIND_ICON[kind] : icon] || '';
     if (ic !== m.icon) { m.icon = ic; m.ic.innerHTML = ic ? '<svg viewBox="0 0 24 24" aria-hidden="true">' + ic + '</svg>' : ''; }
@@ -866,9 +870,26 @@ function createUI(root, handlers) {
     }
   }
 
-  ui.update = (s) => {
+  // One HUD update per drawn race frame. Count intervals in wall time so
+  // slow frames, missed display ticks and simulation clamping cannot inflate it.
+  let rateStart = null, frameCount = 0;
+  ui.update = (s, width, height) => {
     if (ui.screen !== 'hud' || !s) return;
     const now = performance.now();
+    if (settings.showFps && width && height) {
+      if (rateStart === null) { rateStart = now; frameCount = 0; }
+      else frameCount++;
+      if (now - rateStart >= 1000) {
+        setText(R.fps, 'fps', String(Math.round(frameCount * 1000 / (now - rateStart))));
+        setText(R.sceneSize, 'sceneSize', width + '×' + height);
+        R.rate.hidden = false;
+        rateStart = now;
+        frameCount = 0;
+      }
+    } else if (rateStart !== null) {
+      rateStart = null;
+      R.rate.hidden = true;
+    }
     S.lastSnap = s;
     updateFast(s, now);
     updateThrottled(s, now);
@@ -893,6 +914,7 @@ function createUI(root, handlers) {
     if (key !== topoKey) { topoKey = key; drawTopo(topo); }
   }
   function setScreen(name) {
+    rateStart = null; R.rate.hidden = true;
     if (name !== 'hud') for (const reset of resetPads) reset();
     // (a toast still up when the HUD comes in, such as 'All drivers ready' over the intro, carries on in its banner)
     const toHud = name === 'hud' || name === 'pause', t = banners.toast, left = (t.until - performance.now()) / 1000;

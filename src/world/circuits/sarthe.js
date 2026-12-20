@@ -87,7 +87,7 @@ const SARTHE = {
     ],
     // fields with hedgerows elsewhere; planted trees stay within `reach` m of the barriers (canopy painted beyond)
     fields: { size: 210, hedge: 0.55 },
-    trees: { reach: 330, species: 'country' },
+    trees: { reach: 330, species: 'country', fieldEdges: [[2400, 7560], [7800, 9050], [10100, 10800]] },
     snowLine: 9000, treeLine: 9000,
     // building sites: the paddock laid out in the start/finish frame (a along the track, l across, + = left), then
     // level platforms shaped like each surveyed grandstand and building, and mounds raised under the spectator banks
@@ -123,6 +123,7 @@ const SARTHE = {
     lit: [['passerelle_chicane1', 1], ['passerelle_chicane2', 0], ['premiere_chicane1', 0], ['premiere_chicane2', 1], ['premiere_chicane3', 0], ['deuxieme_chicane1', 1], ['deuxieme_chicane2', 0], ['deuxieme_chicane3', 1],
       ['mulsanne', 0], ['indianapolis', 1], ['arnage', 0], ['raccord_chicane1', 1], ['raccord_chicane2', 0], ['raccordement1', 1], ['raccordement2', 0]],
     paddockMasts: { from: -140, to: 230, step: 92, side: 1, gap: 78, height: 30 },
+    delineators: 24,
     marshal: { from: 180, every: 330 },
     boards: ['passerelle_chicane1', 'premiere_chicane1', 'deuxieme_chicane1', 'mulsanne', 'indianapolis', 'arnage', 'raccord_chicane1'],
     houses: [

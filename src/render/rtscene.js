@@ -10,7 +10,7 @@ import { storageBuffer } from '../gpu/device.js';
 import { SM } from './static.js';
 
 // See-through or cut-out materials stay out of the hierarchy: a ray would stop at their whole card.
-const SKIP = new Set([SM.FENCE, SM.SCREENGLASS, SM.SEATBACK, SM.SEATPAN, SM.FIGURE, SM.CLOTH, SM.PERSON]);
+const SKIP = new Set([SM.FENCE, SM.SCREENGLASS, SM.SEATBACK, SM.SEATPAN, SM.FIGURE, SM.CLOTH, SM.FLAG, SM.PERSON]);
 const LEAF = 4, LEAF_MAX = 8, BINS = 16;
 const MIN_WIDTH = 0.025;        // metres: narrower triangles are left out of the venue hierarchy
 

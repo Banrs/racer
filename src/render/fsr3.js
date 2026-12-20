@@ -613,9 +613,9 @@ struct ReactOut { @location(0) masks: vec4f, @location(1) accumulation: vec4f }
   fAccumulation = mix(fAccumulation, min(MinDisocclusionAccumulation(), fAccumulation), fDisocclusion);
   fAccumulation *= f32(round(fAccumulation * 100.0) > 1.0);
   let fAccumulatedFramesToStore = sat(fAccumulation + AccumulationAddedPerFrame());
-  let fLockStrength = ComputeThinFeatureConfidence(iPxPos, invR);
-  if (fLockStrength > (1.0 / 100.0)) { ${native ? 'rw_new_locks[iPxPos.y * UpscaleSize().x + iPxPos.x] = fLockStrength;' : 'StoreNewLocks(ComputeHrPosFromLrPos(iPxPos), fLockStrength);'} }
-  // (the unorm target clamps the negative accumulation of a disocclusion to 0, as AMD's R8G8B8A8_UNORM does)
+${native ? '' : `  let fLockStrength = ComputeThinFeatureConfidence(iPxPos, invR);
+  if (fLockStrength > (1.0 / 100.0)) { StoreNewLocks(ComputeHrPosFromLrPos(iPxPos), fLockStrength); }
+`}  // (the unorm target clamps the negative accumulation of a disocclusion to 0, as AMD's R8G8B8A8_UNORM does)
   return ReactOut(vec4f(fFinalReactiveness, fDisocclusion, fShadingChange, fAccumulation), vec4f(fAccumulatedFramesToStore));
 }
 
@@ -725,7 +725,12 @@ fn UpdateLockStatus(p: Params, d: ptr<function, Data>) {
   let fLifetimeDecreaseFactor = max(sat(p.fShadingChange), max(p.fReactiveMask, max(p.fDisocclusion, sat(p.f4KVelocity / 30.0) * 0.5)));
   (*d).fLock = max(0.0, (*d).fLock - fLifetimeDecreaseFactor * fLockMax);
   (*d).fLockContributionThisFrame = sat(sat((*d).fLock - fLockThreshold) * (fLockMax - fLockThreshold));
-  (*d).fNewLock = LoadRwNewLocks(p.iPxHrPos);
+${native ? `  // A native Halton offset is strictly inside the pixel. Every input
+  // maps to its own output lock, so compute it at the consumer and
+  // avoid two storage writes and a read for each locked feature.
+  let strength = ComputeThinFeatureConfidence(p.iPxHrPos, 1.0 / vec2f(RenderSize()));
+  (*d).fNewLock = select(0.0, strength, strength > (1.0 / 100.0));` :
+  '  (*d).fNewLock = LoadRwNewLocks(p.iPxHrPos);'}
   let fNewLockIntensity = (*d).fNewLock * (1.0 - max(max(p.fShadingChange, p.fReactiveMask), p.fDisocclusion));
   (*d).fLock = max(0.0, min((*d).fLock + fNewLockIntensity, fLockMax));
   let fLifetimeDecrease = (0.1 / JitterSequenceLength()) * (1.0 - fLifetimeDecreaseFactor);
@@ -922,9 +927,9 @@ ${native ? `  var lumaHistOut = vec4f(0.0);
   // smaller than a pixel is missed by some jitter positions and must not blink out with them (post.js TAA_FS).
   let xh = min(xHist, max(2.0 * d.fExcessMax, 0.75 * xHist));
   let xo = max(mix(xh, d.fExcess, d.fAlpha), vec3f(0.0)) / E;
-  // (cleared where set: the new locks are sparse, and a store everywhere would cost a full-screen write)
+${native ? '' : `  // The upscaler scatters locks sparsely. Clear just the ones set.
   if (d.fNewLock != 0.0) { StoreNewLocks(p.iPxHrPos, 0.0); }
-  var o: AccOut;
+`}  var o: AccOut;
   o.history = vec4f(finite3(color), d.fLock);
   o.excess = vec4f(min(finite3(xo), vec3f(6.0e4)), 1.0);
   // The motion of the resolved frame in the engine's convention, for the motion blur, the reflections and next frame's
@@ -1026,7 +1031,7 @@ class Fsr3 {
     this.excessFormat = gpu.features.has('rg11b10ufloat-renderable') ? 'rg11b10ufloat' : 'rgba16float';
     const fp = (label, entry, targets) => fullscreenPipeline(label, code, targets.map((format) => ({ format })), entry);
     const module = shader('fsr3', FULLSCREEN_VS + '\n' + code);
-    [this.pPrepare, this.pScPyr, this.pShading, this.pReact, this.pInstab, this.pUpscale, this.pRcas, this.pNative] = await Promise.all([
+    [this.pPrepare, this.pScPyr, this.pShading, this.pReact, this.pInstab, this.pUpscale, this.pRcas, this.pNative, this.pReactNative] = await Promise.all([
       fp('fsr3-prepare-inputs', 'fs_prepare_inputs', [MV_FORMAT, 'r32float', 'r16float', 'r16float']),
       computePipeline({ label: 'fsr3-shading-change-pyramid', layout: 'auto', compute: { module, entryPoint: 'cs_shading_change_pyramid' } }),
       fp('fsr3-shading-change', 'fs_shading_change', ['r8unorm', 'r16float']),
@@ -1035,6 +1040,7 @@ class Fsr3 {
       fp('fsr3-accumulate', 'fs_accumulate', ['rgba16float', this.excessFormat, MV_FORMAT]),
       fp('fsr3-rcas', 'fs_rcas', ['rgba16float']),
       fullscreenPipeline('fsr3-native', nativeCode, ['rgba16float', this.excessFormat, MV_FORMAT, 'rgba16float'].map(format => ({ format })), 'fs_accumulate'),
+      fullscreenPipeline('fsr3-react-native', nativeCode, [{ format: 'rgba8unorm' }, { format: 'r8unorm' }], 'fs_prepare_reactivity'),
     ]);
     this.u = new Float32Array(36);
     this.ubo = uniformBuffer('fsr3-u', this.u.byteLength);
@@ -1047,7 +1053,11 @@ class Fsr3 {
   // vel: [2 views] } (the resolved frame and its motion, ping-ponged by the caller's frame parity)
   resize(rw, rh, dw, dh, io) {
     const d = gpu.device;
-    for (const t of this.textures) t.destroy();
+    // On an internal scale change the history is invalid, but its
+    // output-sized allocations are still right. FrameIndex 0 overwrites
+    // every history pixel without reprojecting the previous image.
+    const keep = this.dw === dw && this.dh === dh && this.outputTextures;
+    for (const t of this.textures) if (!keep || !keep.includes(t)) t.destroy();
     this.textures = [];
     const mk = (label, format, w, h, opts) => { const t = texture(label, format, w, h, opts); this.textures.push(t); return t; };
     const view = (t) => t.createView();
@@ -1065,12 +1075,23 @@ class Fsr3 {
     const rmasks = view(mk('fsr3-dilated-reactive-masks', 'rgba8unorm', rw, rh));
     const accum = [0, 1].map((i) => view(mk('fsr3-accumulation' + i, 'r8unorm', rw, rh)));
     const lumaHist = [0, 1].map((i) => view(mk('fsr3-luma-history' + i, 'rgba16float', rw, rh)));
-    const instab = view(mk('fsr3-luma-instability', 'r16float', rw, rh));
-    const hist = [0, 1].map((i) => view(mk('fsr3-internal-upscaled' + i, 'rgba16float', dw, dh)));
-    const excess = [0, 1].map((i) => view(mk('fsr3-excess' + i, this.excessFormat, dw, dh)));
+    // Native accumulation consumes both signals in registers.
+    const native = rw === dw && rh === dh;
+    const instab = native ? null : view(mk('fsr3-luma-instability', 'r16float', rw, rh));
+    let hist, excess;
+    if (keep) {
+      ({ hist, excess } = this.v);
+      this.textures.push(...keep);
+    } else {
+      const start = this.textures.length;
+      hist = [0, 1].map((i) => view(mk('fsr3-internal-upscaled' + i, 'rgba16float', dw, dh)));
+      excess = [0, 1].map((i) => view(mk('fsr3-excess' + i, this.excessFormat, dw, dh)));
+      this.outputTextures = this.textures.slice(start);
+    }
     this.recon = d.createBuffer({ label: 'fsr3-reconstructed-prev-depth', size: Math.max(16, rw * rh * 4), usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST });
-    this.newLocks = d.createBuffer({ label: 'fsr3-new-locks', size: Math.max(16, dw * dh * 4), usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST });
-    this.textures.push(this.recon, this.newLocks);
+    this.newLocks = native ? null : d.createBuffer({ label: 'fsr3-new-locks', size: Math.max(16, dw * dh * 4), usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST });
+    this.textures.push(this.recon);
+    if (this.newLocks) this.textures.push(this.newLocks);
     this.v = { dmv, ddepth, far, luma, farMip1, spdView, spdMip, shading, rmasks, accum, lumaHist, instab, hist, excess };
     this.io = io;
     this.frameIndex = 0;
@@ -1080,6 +1101,7 @@ class Fsr3 {
   destroy() {
     for (const t of this.textures) t.destroy();
     this.textures = [];
+    this.outputTextures = null;
     this.recon = null; this.newLocks = null;
     this.v = null; this.groups = null; this.io = null;
     this.rw = 0; this.rh = 0; this.dw = 0; this.dh = 0;
@@ -1088,18 +1110,20 @@ class Fsr3 {
   _bind() {
     const v = this.v, io = this.io;
     if (!v || !io) return;
-    this.pAccum = this.rw === this.dw && this.rh === this.dh ? this.pNative : this.pUpscale;
+    const native = this.rw === this.dw && this.rh === this.dh;
+    this.pAccum = native ? this.pNative : this.pUpscale;
+    this.pReactivity = native ? this.pReactNative : this.pReact;
     const lin = sampler('linear'), pt = sampler('nearest');
     // resources by binding (FSR_WGSL), for frame parity i (current = i, previous = 1 - i)
     const res = (i) => [io.viewUbo, this.ubo, io.expoBuf, lin, io.color, io.velocity, io.depth, io.masks, null, { buffer: this.recon },
       v.dmv, v.ddepth, v.far, v.luma[i], v.luma[1 - i], v.farMip1, v.spdView, v.spdMip[0], v.spdMip[1], v.spdMip[2],
       v.shading, v.accum[1 - i], v.rmasks, v.lumaHist[1 - i], v.instab, { buffer: this.newLocks }, v.hist[1 - i], v.excess[1 - i],
       v.hist[i], v.excess[i], { buffer: this.recon }, pt];
-    const g = (p, entry, i) => entryBindGroup(p, p === this.pNative ? this.nativeCode : this.code, entry, res(i), entry);
+    const g = (p, entry, i) => entryBindGroup(p, p === this.pNative || p === this.pReactNative ? this.nativeCode : this.code, entry, res(i), entry);
     this.groups = [0, 1].map((i) => ({
       prepare: g(this.pPrepare, 'fs_prepare_inputs', i),
       scPyr: g(this.pScPyr, 'cs_shading_change_pyramid', i), shading: g(this.pShading, 'fs_shading_change', i),
-      react: g(this.pReact, 'fs_prepare_reactivity', i), instab: g(this.pInstab, 'fs_luma_instability', i),
+      react: g(this.pReactivity, 'fs_prepare_reactivity', i), instab: native ? null : g(this.pInstab, 'fs_luma_instability', i),
       accum: g(this.pAccum, 'fs_accumulate', i), rcas: g(this.pRcas, 'fs_rcas', i),
     }));
   }
@@ -1134,7 +1158,7 @@ class Fsr3 {
       c.end();
     }
     drawFullscreen(enc, this.pShading, [v.shading, v.farMip1], [G.shading], 'fsr3-shading-change', [0, 0, 0, 0]);
-    drawFullscreen(enc, this.pReact, [v.rmasks, v.accum[i]], [G.react], 'fsr3-prepare-reactivity', [0, 0, 0, 0]);
+    drawFullscreen(enc, this.pReactivity, [v.rmasks, v.accum[i]], [G.react], 'fsr3-prepare-reactivity', [0, 0, 0, 0]);
     if (this.pAccum === this.pNative) {
       // native 1:1: the accumulate pass writes the luma history itself (fused fs_luma_instability)
       drawFullscreen(enc, this.pAccum, [v.hist[i], v.excess[i], io.vel[i] || io.vel[0], v.lumaHist[i]], [G.accum], 'fsr3-accumulate', [0, 0, 0, 0]);

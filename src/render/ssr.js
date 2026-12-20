@@ -179,13 +179,34 @@ const HIZ_CS = /* wgsl */`
   if (ex > 1 && ey > 1) { m = max(m, textureLoad(src, min(p + vec2i(2, 2), sd), 0).r); }
   textureStore(dst, vec2i(id.xy), vec4f(m, 0.0, 0.0, 0.0));
 }`;
+// Build the two largest levels together. Keep the unfiltered depth for
+// exact hits, and reduce directly from the same loads. Fold any odd last
+// column and row into the final 2x2 footprint, just like the later mips.
 const HIZ_COPY_CS = /* wgsl */`
 @group(0) @binding(0) var src: texture_depth_2d;
 @group(0) @binding(1) var dst: texture_storage_2d<r32float, write>;
+@group(0) @binding(2) var halfZ: texture_storage_2d<r32float, write>;
+fn copyDepth(p: vec2u) -> f32 {
+  let d = textureLoad(src, p, 0);
+  textureStore(dst, p, vec4f(d, 0.0, 0.0, 0.0));
+  return d;
+}
 @compute @workgroup_size(16, 16) fn copy(@builtin(global_invocation_id) id: vec3u) {
-  let od = textureDimensions(dst);
-  if (id.x >= od.x || id.y >= od.y) { return; }
-  textureStore(dst, vec2i(id.xy), vec4f(textureLoad(src, vec2i(id.xy), 0), 0.0, 0.0, 0.0));
+  let od = textureDimensions(halfZ);
+  if (any(id.xy >= od)) { return; }
+  let p = id.xy * 2u;
+  let sd = textureDimensions(dst);
+  var m = max(max(copyDepth(p), copyDepth(p + vec2u(1, 0))),
+              max(copyDepth(p + vec2u(0, 1)), copyDepth(p + vec2u(1, 1))));
+  let extra = (id.xy + vec2u(1) == od) & ((sd & vec2u(1)) == vec2u(1));
+  if (extra.x) {
+    m = max(m, max(copyDepth(p + vec2u(2, 0)), copyDepth(p + vec2u(2, 1))));
+  }
+  if (extra.y) {
+    m = max(m, max(copyDepth(p + vec2u(0, 2)), copyDepth(p + vec2u(1, 2))));
+  }
+  if (extra.x && extra.y) { m = max(m, copyDepth(p + vec2u(2, 2))); }
+  textureStore(halfZ, id.xy, vec4f(m, 0.0, 0.0, 0.0));
 }`;
 
 const WGSL_SSR_U = /* wgsl */`
@@ -195,7 +216,7 @@ struct SsrU {
                  // w = scene pixels per reflection pixel (1 or 2)
   p2: vec4f,     // x = roughness from which a 2 x 2 quad shares one ray (0: every pixel its own), y = this frame's
                  // pixel of the quad that traces it (0..3), z = lake water level (m), w = 1: no froxel light in reflections
-  p3: vec4f,     // x = 1: last frame's lit surfaces are lost (a camera cut): the rays take nothing from the screen
+  p3: vec4f,     // zw = broad-lobe pair threshold and parity (z = 0 disables), y = grazing roughness extension. x = 1: last frame's lit surfaces are lost (a camera cut): the rays take nothing from the screen
 }`;
 
 // prevVel: test prevColor against its own motion vectors (one more sampled texture than WebGPU's base limit of 16)
@@ -465,9 +486,9 @@ fn screenSegment(o: vec3f, p: vec3f, dir: vec3f, zv: f32, maxLen: f32) -> vec3f 
 }
 // o2, d2: segment start and extent with xy in full-resolution pixels; cs: cell size (pixels) of the level.
 // stp, sgn and safe are the direction's step, border offset and nonzero-axis mask, hoisted out of the walk.
-fn cellExit(o2: vec2f, d2: vec2f, cell: vec2f, cs: f32, stp: vec2f, sgn: vec2f, safe: vec2<bool>) -> f32 {
+fn cellExit(o2: vec2f, invD: vec2f, cell: vec2f, cs: f32, stp: vec2f, sgn: vec2f, safe: vec2<bool>) -> f32 {
   let b = (cell + stp) * cs + sgn;
-  let tt = (b - o2) / d2;
+  let tt = (b - o2) * invD;
   return min(select(1e9, tt.x, safe.x), select(1e9, tt.y, safe.y));
 }
 // x = t of the hit along the segment, y = 1 when hit
@@ -480,8 +501,9 @@ fn traceHiZ(o: vec3f, dv: vec3f, maxIt: i32, topLevel: i32) -> vec2f {
   let stp = step(vec2f(0.0), d2);
   let sgn = sign(d2) * 0.01;
   let safe = abs(d2) > vec2f(1e-9);
+  let invD = 1.0 / select(vec2f(1.0), d2, safe);
   let od = textureDimensions(hiz, 0);
-  var t = cellExit(o2, d2, floor(o2), 1.0, stp, sgn, safe);
+  var t = cellExit(o2, invD, floor(o2), 1.0, stp, sgn, safe);
   for (var i = 0; i < maxIt; i++) {
     if (t >= 1.0) { break; }
     let p = o + dv * t;
@@ -489,7 +511,7 @@ fn traceHiZ(o: vec3f, dv: vec3f, maxIt: i32, topLevel: i32) -> vec2f {
     let dims = vec2i(max(vec2u(od.x >> lv, od.y >> lv), vec2u(1u)));
     let cell = floor(p.xy * invCs);
     let zc = textureLoad(hiz, clamp(vec2i(cell), vec2i(0), dims - 1), level).r;
-    let tExit = min(cellExit(o2, d2, cell, cs, stp, sgn, safe), 1.0);
+    let tExit = min(cellExit(o2, invD, cell, cs, stp, sgn, safe), 1.0);
     let dExit = o.z + dv.z * tExit;
     if (min(p.z, dExit) > zc) {
       t = tExit;
@@ -815,14 +837,14 @@ fn storeRay(t: vec2u, p: vec3f, R: vec3f, rough: f32, fadeR: f32, hitDyn: bool,
 
 ${queued ? WGSL_QUEUE : ''}
 // True when this pixel took the quad's shared ray.
-fn reflectAt(t: vec2u, allowSkipRough: bool) -> bool {
+fn reflectAt(t: vec2u, allowSkipRough: bool, pair: bool) -> bool {
   worldDyn = false;
   let full = vec2i(view.size.xy);
   let sc = i32(su.p1.w);
   let pix = min(vec2i(t) * sc, full - 1);
   let depth = textureLoad(hiz, pix, 0).r;
   if (depth <= 0.0) {
-    textureStore(outTex, vec2i(t), vec4f(0.0, 0.0, 0.0, select(0.0, -2.0, su.p2.x > 0.0)));
+    textureStore(outTex, vec2i(t), vec4f(0.0, 0.0, 0.0, -2.0));
     return false;
   }
   let rayU = viewRay((vec2f(pix) + 0.5) / view.size.xy);
@@ -838,21 +860,38 @@ fn reflectAt(t: vec2u, allowSkipRough: bool) -> bool {
     let mat = textureLoad(gMaterial, pix, 0);
     let model = i32(mat.r * 255.0 + 0.5);
     if (model == ${MODEL.FOLIAGE} || model == ${MODEL.GRASS}) {
-      textureStore(outTex, vec2i(t), vec4f(0.0, 0.0, 0.0, select(0.0, -2.0, su.p2.x > 0.0)));
+      textureStore(outTex, vec2i(t), vec4f(0.0, 0.0, 0.0, -2.0));
       return false;
     }
     let nr = textureLoad(gNormal, pix, 0);
     let coat = model == ${MODEL.CLEARCOAT} && mat.g > 0.3;
     rough = select(max(nr.z, 0.04), 0.045, coat);
-    if (rough >= su.p0.x + 0.28) {
-      textureStore(outTex, vec2i(t), vec4f(0.0, 0.0, 0.0, select(0.0, -2.0, su.p2.x > 0.0)));
+    if (rough >= su.p0.x + su.p3.y) {
+      textureStore(outTex, vec2i(t), vec4f(0.0, 0.0, 0.0, -2.0));
       return false;
     }
     N = octDecode(nr.xy);
+    // Alternate the broad lobe on continuous surfaces, like wet asphalt.
+    // Require a real sample on the other half of the pair. Keep both
+    // in the cockpit, at depth steps, and along specular silhouettes.
+    if (pair && zv > 1.8 && rough >= su.p3.z && rough < su.p0.x) {
+      let adj = vec2i(i32(t.x ^ 1u) * sc, pix.y);
+      if (adj.x < full.x) {
+        let dn = textureLoad(hiz, adj, 0).r;
+        let nn = textureLoad(gNormal, adj, 0);
+        let mn = textureLoad(gMaterial, adj, 0);
+        if (abs(dn - depth) < depth * 0.045 && nn.z >= 0.095 && nn.z < su.p0.x &&
+            abs(nn.z - rough) < 0.15 && abs(nr.w - nn.w) < 0.16 && dot(octDecode(nn.xy), N) > 0.91 &&
+            mat.r == mn.r && !(model == ${MODEL.CLEARCOAT} && mn.g > 0.3)) {
+          textureStore(outTex, vec2i(t), vec4f(0.0, 0.0, 0.0, -1.0));
+          return false;
+        }
+      }
+    }
   }
   let Vv = -normalize(rayU);
   let grazing = 1.0 - smoothstep(0.08, 0.3, dot(N, Vv));
-  let maxR = su.p0.x + 0.28 * grazing;
+  let maxR = su.p0.x + su.p3.y * grazing;
   var didRough = false;
   if (lake || rough < maxR) {
     if (allowSkipRough && !lake && rough >= su.p2.x) {
@@ -873,7 +912,7 @@ fn reflectAt(t: vec2u, allowSkipRough: bool) -> bool {
       let Rs = reflect(-Vv, H);
       R = select(R, Rs, dot(Rs, N) > 0.02);
     }
-    let fadeR = 1.0 - smoothstep(su.p0.y + 0.28 * grazing, maxR, rough);
+    let fadeR = 1.0 - smoothstep(su.p0.y + su.p3.y * grazing, maxR, rough);
     var scCol = vec3f(0.0); var conf = 0.0; var hitDyn = false; var scDist = 0.0;
     let o = toScreen(p + N * (0.015 + zv * 0.002));
     let dv = screenSegment(o, p, R, zv, 300.0);
@@ -910,8 +949,8 @@ fn reflectAt(t: vec2u, allowSkipRough: bool) -> bool {
     }
     storeRay(t, p, R, rough, fadeR, hitDyn, scCol, conf, scDist, wc, wconf);
   } else {
-    // Non-reflective pixel (sky/foliage/matte): mark -2.0 when quad-sharing so resolve's fallback scan never copies black over rough silhouettes.
-    textureStore(outTex, vec2i(t), vec4f(0.0, 0.0, 0.0, select(0.0, -2.0, su.p2.x > 0.0)));
+    // Keep matte pixels distinct from a traced miss. They have no history or neighbourhood to reconstruct.
+    textureStore(outTex, vec2i(t), vec4f(0.0, 0.0, 0.0, -2.0));
   }
   return didRough;
 }
@@ -922,7 +961,16 @@ fn reflectAt(t: vec2u, allowSkipRough: bool) -> bool {
 @compute @workgroup_size(8, 8) fn trace(@builtin(global_invocation_id) id: vec3u, @builtin(local_invocation_index) lane: u32) {
   let od = textureDimensions(outTex);
   if (su.p2.x <= 0.0) {
-    if (all(id.xy < od)) { _ = reflectAt(id.xy, false); }
+    // Keep the two parities in separate groups of 32 adjacent lanes.
+    // Each 8x8 workgroup still covers exactly the same tile.
+    var t = id.xy;
+    let pair = su.p3.z > 0.0;
+    if (pair) {
+      let y = (lane >> 2u) & 7u;
+      let x = (lane & 3u) * 2u + ((y ^ (lane >> 5u) ^ u32(su.p3.w)) & 1u);
+      t = (t & vec2u(0xfffffff8u)) + vec2u(x, y);
+    }
+    if (all(t < od)) { _ = reflectAt(t, false, pair && lane >= 32u); }
     ${queued ? 'flushRays(lane);' : ''}
     return;
   }
@@ -932,7 +980,7 @@ fn reflectAt(t: vec2u, allowSkipRough: bool) -> bool {
     let k = (sel + st) & 3u;
     let t = id.xy * 2u + vec2u(k & 1u, k >> 1u);
     if (t.x < od.x && t.y < od.y) {
-      if (reflectAt(t, gotRough)) { gotRough = true; }
+      if (reflectAt(t, gotRough, false)) { gotRough = true; }
     }
     ${queued ? 'flushRays(lane);' : ''}
   }
@@ -1349,8 +1397,13 @@ var<workgroup> tileZ: array<f32, 400>;
 fn wideAvgTile(lx: i32, ly: i32, z0: f32, n0: vec3f, r0: f32, cap: f32) -> Wide {
   var s = vec4f(0.0); var ws = 0.0;
   var m1 = vec4f(0.0); var m2 = vec4f(0.0); var n = 0.0;
+  let missing = tileC[(ly + 2) * 20 + lx + 2].a < -0.5;
   for (var y = -1; y <= 1; y++) { for (var x = -1; x <= 1; x++) {
-    let ti = (ly + y * 2 + 2) * 20 + (lx + x * 2 + 2);
+    // Stride two would land on the same (missing) parity. Gather
+    // across it inside the existing two-texel halo instead.
+    let dx = select(x * 2, x, missing);
+    let dy = select(y * 2, y, missing && x == 0);
+    let ti = (ly + dy + 2) * 20 + (lx + dx + 2);
     var c = tileC[ti];
     if (c.a < -0.5) { continue; }
     c.a -= 2.0 * step(1.5, c.a);
@@ -1380,7 +1433,8 @@ fn wideAvgTile(lx: i32, ly: i32, z0: f32, n0: vec3f, r0: f32, cap: f32) -> Wide 
     let g = clamp(q0 + vec2i(tx, ty), vec2i(0), maxQ);
     let c = textureLoad(cur, g, 0);
     let pg = min(g * sc, full);
-    let d = textureLoad(gDepth, pg, 0);
+    var d = 0.0;
+    if (c.a >= -1.5) { d = textureLoad(gDepth, pg, 0); }
     var z = 0.0;
     var n = vec4f(0.0);
     if (d > 0.0) {
@@ -1428,7 +1482,10 @@ fn wideAvgTile(lx: i32, ly: i32, z0: f32, n0: vec3f, r0: f32, cap: f32) -> Wide 
         let zk = tileZ[ti];
         if (zk > 0.0 && abs(zk - z0) < z0 * 0.06) {
           let nk = tileN[ti];
-          if (abs(nk.w - nr0z) <= 0.18 && dot(nk.xyz, n0) > 0.85) { ok = 1.0; }
+          if (abs(nk.w - nr0z) <= 0.18 && dot(nk.xyz, n0) > 0.85) {
+            ok = 1.0;
+            if (ownRaw.a < -0.5) { dynSelf = max(dynSelf, fl); }
+          }
         }
       }
     }
@@ -1437,7 +1494,10 @@ fn wideAvgTile(lx: i32, ly: i32, z0: f32, n0: vec3f, r0: f32, cap: f32) -> Wide 
     idx++;
   } }
   let ffK = smoothstep(0.06, 0.14, rough);
-  let cap = select(1.0, mix(1.0, l2, ffK), nv >= 3.0);
+  // The second peak of four checker samples is a lower quantile
+  // than the second of nine. Avoid dimming isolated lamp reflections.
+  let peak = mix(l2, l1, select(0.0, 0.38, su.p3.z > 0.0 && nv >= 4.0 && nv <= 5.0 && z0 > 1.8));
+  let cap = select(1.0, mix(1.0, peak, ffK), nv >= 3.0);
   let roughW = smoothstep(0.08, 0.24, rough);
   let sEdge = mix(0.5, 0.85, roughW);
   let sCorn = mix(0.25, 0.65, roughW);
@@ -1727,7 +1787,7 @@ const CARRY_FS = /* wgsl */`
 
 class SSR {
   constructor() {
-    this.enabled = true; this.maxRough = 0.6; this.iterations = 56; this.textures = [];
+    this.enabled = true; this.maxRough = 0.46; this.grazing = 0.12; this.iterations = 56; this.textures = [];
     this.world = true;          // rays the screen cannot answer go on into the world (needs bindWorld)
     this.div = 2;               // scene pixels per reflection pixel: 2 = half resolution, 1 = full
     this.parts = 15;            // what world rays are tested against (bits: 1 ground, 2 cars, 4 venue, 8 far land)
@@ -1824,9 +1884,9 @@ class SSR {
     // copied to the history) and ends in ssr-trace, the final exposed view: zero extra VRAM.
     this.view = this.trace.createView();
     const mipView = (m) => this.hiz.createView({ baseMipLevel: m, mipLevelCount: 1 });
-    this.gCopy = bindGroup(this.pCopy, 0, [depthView, mipView(0)]);
+    this.gCopy = bindGroup(this.pCopy, 0, [depthView, mipView(0), mipView(1)]);
     this.gDown = [];
-    for (let m = 1; m < levels; m++) this.gDown.push(bindGroup(this.pDown, 0, [mipView(m - 1), mipView(m)]));
+    for (let m = 2; m < levels; m++) this.gDown.push(bindGroup(this.pDown, 0, [mipView(m - 1), mipView(m)]));
     const lin = sampler('linear'), hizAll = this.hiz.createView(), bn = this.useBN ? blueNoiseView() : null;
     this._giRes = velHistViews.map((vh) => [viewUbo, this.ubo, hizAll, normalView, materialView, litView, lin, this.trace, velView, this.prevVel ? vh : null, null, bn]);
     this.gTrace = this._giRes.map((r) => entryBindGroup(this.pTrace, this.traceCode, 'trace', r, 'ssr-trace'));
@@ -1900,7 +1960,7 @@ class SSR {
   // reset: the temporal pass starts again; cut: last frame's view is not this one's (a camera cut), so the rays take
   // nothing from the screen. A reset that is no cut keeps the screen only where last frame's lit surfaces were carried
   // into a new target (carryLit): otherwise that target is new and empty.
-  run(enc, latest, reset, cut = reset, centre) {
+  run(enc, latest, reset, cut = reset, centre, wetness = 1) {
     if (this._carried) { this._carried.destroy(); this._carried = null; }
     const carried = !!this._carry;
     if (carried) {
@@ -1918,7 +1978,11 @@ class SSR {
     u[0] = this.maxRough; u[1] = this.maxRough * 0.72; u[2] = iters; u[3] = 0.25;
     u[4] = 0.14; u[5] = reset || this.fresh ? 1 : 0; u[6] = this.levels - 1; u[7] = this.div;
     u[8] = share; u[9] = [0, 3, 1, 2][this.phase]; u[10] = this._lakeY ?? -1e6; u[11] = this.froxelFog ? 0 : 1;
-    u[12] = cut || (reset && !carried) ? 1 : 0; u[13] = 0; u[14] = 0; u[15] = 0;
+    u[12] = cut || (reset && !carried) ? 1 : 0; u[13] = this.grazing;
+    // Keep the first frame, small targets and sharp puddles fully sampled.
+    u[14] = this.div === 2 && !u[5] && !u[12] && this.h >= 600
+      ? Math.max(0.11, 0.11 * Math.sqrt(1080 / this.h)) : 0;
+    u[15] = this.phase & 1;
     d.queue.writeBuffer(this.ubo, 0, u);
     const ru = this._rtData;
     ru[0] = C?.visible ?? 0; ru[1] = C?.blas?.triBase ?? 0; ru[2] = C?.count ?? 0; ru[3] = this.world ? 1 : 0;
@@ -1935,8 +1999,8 @@ class SSR {
     this.cleared = false;
     this.fresh = false;
     let c = enc.beginComputePass({ label: 'hiz' });
-    dispatch2D(c, this.pCopy, this.gCopy, this.w, this.h, 16, 16);
-    for (let m = 1; m < this.levels; m++) dispatch2D(c, this.pDown, this.gDown[m - 1], Math.max(1, this.w >> m), Math.max(1, this.h >> m), 16, 16);
+    dispatch2D(c, this.pCopy, this.gCopy, this.w >> 1, this.h >> 1, 16, 16);
+    for (let m = 2; m < this.levels; m++) dispatch2D(c, this.pDown, this.gDown[m - 2], Math.max(1, this.w >> m), Math.max(1, this.h >> m), 16, 16);
     c.end();
     if (!this.rayQueue && this.world) this._makeQueue();
     const queued = this.rayQueue && this.world;
@@ -1963,8 +2027,12 @@ class SSR {
     c.end();
     c = enc.beginComputePass({ label: 'ssr-blur' });
     dispatch2D(c, this.pBlur, this.gBlur, this.hw, this.hh);
-    dispatch2D(c, this.pBlur3, this.gBlur3, this.hw, this.hh, 16, 16);
-    dispatch2D(c, this.pBlur7, this.gBlur7, this.hw, this.hh, 16, 16);
+    // The first filter writes both the final texture and history. Spread
+    // long, noisy highlights across wet paving with two extra strides.
+    if (wetness > 0.02 || this.div === 1) {
+      dispatch2D(c, this.pBlur3, this.gBlur3, this.hw, this.hh, 16, 16);
+      dispatch2D(c, this.pBlur7, this.gBlur7, this.hw, this.hh, 16, 16);
+    }
     c.end();
   }
   runGI(enc, latest, target) {

@@ -28,12 +28,19 @@ class RoadControls {
     return this.lights === 0 ? auto : Number(this.lights === 1);
   }
 
-  pose(rs, dt, speed, rain) {
+  pose(rs, dt, speed, rain, boarding = false) {
     if (Math.abs(speed) > .5) this.door = this.passengerDoor = false;
     const swing = (t, open) => open ? Math.min(1, t + dt / 1.3) : Math.max(0, t - dt / .9);
-    this.left = swing(this.left, this.door);
+    // The runner owns the driver's door through the latch. Preserve the
+    // sampled hinge position and drop any queued manual open on handoff.
+    if (boarding) {
+      this.door = false;
+      this.left = 0;
+    } else {
+      this.left = swing(this.left, this.door);
+      rs.door = this.left ** 2 * (3 - 2 * this.left);
+    }
     this.right = swing(this.right, this.passengerDoor);
-    rs.door = this.left ** 2 * (3 - 2 * this.left);
     rs.passengerDoor = this.right ** 2 * (3 - 2 * this.right);
 
     // Finish the current half-stroke at the parked centre position.

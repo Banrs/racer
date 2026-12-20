@@ -140,7 +140,7 @@ fn lampsAt(p: vec3f, toCam: vec3f, soft2: f32) -> LampSum {
     candidates &= candidates - 1u;
     let l = lightU.dyn[i];
     let d3 = l.pos.xyz - p;
-    var e = lightIrradiance(l, d3, dot(d3, d3), soft2);
+    var e = movingIrradiance(i, l, d3, dot(d3, d3), soft2);
     if (any(e > vec3f(0.0))) {
       if (i < i32(lightU.head2.w)) { e *= beamVisibility(i, p, vec3f(0.0), false); }
       lampAdd(&sum, e, dot(-normalize(d3), toCam));
@@ -856,6 +856,7 @@ ${WGSL_CABIN('pu')}
     // noise-shaped fragments over the ones behind it: 8 ms of a frame. Together they are the wall of spray behind
     // pack. Thin only smoke and dust. Give each puff a fixed threshold so it cannot flicker with age.
     var puffA = d.c.a;
+    if (kind < 11.5 && view.pad.z < 0.5) { puffA *= chaseWater(rel, view.follow); }
     if (kind >= 11.5 && puffA < 0.045) {
       if (fract(d.n.x * 7.31) * 0.045 > puffA) { o.pos = vec4f(2.0, 2.0, 2.0, 1.0); return o; }
       puffA = 0.045;
@@ -938,6 +939,7 @@ ${WGSL_CABIN('pu')}
   o.pos = view.viewProj * vec4f(wp, 1.0);
   o.wp = wp;
   o.col = d.c;
+  if (kind < 1.5) { o.col.a *= chaseWater(rel, view.follow); }
   o.c = vec4f(pc, kind);
   o.mv = vec4f(path, r);
   o.rd = vec4f(rd, select(1.0, dropAxis(d.p.w), kind < 1.5), d.n.w, select(0.0, 1.0, flake));

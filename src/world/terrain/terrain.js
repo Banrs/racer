@@ -8,14 +8,14 @@ import { MAT, MAT_LOD_SHIFT } from '../../render/textures.js';
 import { aabbInFrustum, clamp, smoothstep } from '../../core/math.js';
 
 const NODE_FLOATS = 4;
-const MAX_NODES = 1400;
-// Far quadtree levels reach further than doubling (x (1 + FAR_BOOST) from level 5 up): the mountains are what
-// stands against the sky, so they keep a finer grid than the valley floor needs.
-const FAR_BOOST = 1.2;
-// Distance at which the grid's cells match the height pyramid's 24 m texels; heights are band-limited to the grid
-// from half this distance out, so ridges do not alias into saw-teeth.
-const FILTER_D = 4400;
-const lodRange = (r0, level) => r0 * (1 << level) * (1 + FAR_BOOST * smoothstep(2, 5, level));
+const MAX_NODES = 1400 * 4;   // up to four visible quadrants per selected node
+// Leaf samples are closer together than the actual height texels (1.5 m alpine, 2–4 m surveyed).
+// Extend the finest bands further on the craggy alpine skyline. Feed the same range to the CPU
+// split decision and the GPU morph, and band-limit the 24 m height pyramid at the new grid pitch.
+const ALPINE = { grid: 40, boost: 1.2 };
+const COUNTRY = { grid: 32, boost: 0.2 };
+const profile = env => env.kind === 'country' ? COUNTRY : ALPINE;
+const lodRange = (r0, level, boost) => r0 * (1 << level) * (1 + boost * smoothstep(2, 5, level));
 
 const WGSL_TERRAIN_SAMPLING = /* wgsl */`
 struct TerrainU {
@@ -35,6 +35,8 @@ fn nearWeight(uvN: vec2f) -> f32 {
 const TERRAIN_WGSL = (env, surveyed) => {
   // painted canopy: spruce crowns at 6 m spacing in the valley, broader and lighter broadleaf crowns in the country
   const country = env.kind === 'country';
+  const { grid, boost } = profile(env);
+  const filterD = 4400 * grid / 48 * (1 + boost) / 2.2;
   // (pointed cones from the cellular channel; the rounded, overlapping lumps of broadleaf woods from the fbm)
   const CROWN_TILE = country ? '64.0' : '150.0', CROWN_H = country ? '2.6' : '8.0', CROWN_AO = country ? '0.14' : '0.45';
   const CROWN = country ? 'sat(0.5 + (cr.r - 0.5) * 2.4)' : 'sat(1.0 - cr.g * 1.9)';
@@ -68,7 +70,7 @@ fn terrainHeight(xz: vec2f) -> f32 {
   if (w >= 1.0) { return loadH(heightNear, uvN, tu.nearRes); }
   let uvF = (xz - tu.farOrigin) / tu.farSize;
   // a function of position only, so neighbouring LOD levels agree along their shared edges
-  let lf = log2(max(distance(xz, view.camPos.xz), 1.0) / ${FILTER_D.toFixed(1)});
+  let lf = log2(max(distance(xz, view.camPos.xz), 1.0) / ${filterD.toFixed(1)});
   var hF: f32;
   if (lf >= 0.0) { hF = textureSampleLevel(farPyr, sampClamp, uvF, lf).r; }
   else {
@@ -82,15 +84,18 @@ fn terrainHeight(xz: vec2f) -> f32 {
 struct VOut {
   @builtin(position) pos: vec4f,
   @location(0) world: vec3f,
-  @location(1) cur: vec4f,
-  @location(2) prev: vec4f,
+  @location(1) prev: vec3f,
 }
-@vertex fn vs(@location(0) grid: vec2f, @location(1) node: vec4f) -> VOut {
-  let size = node.z; let level = node.w;
+@vertex fn vs(@location(0) corner: vec2f, @location(1) node: vec4f) -> VOut {
+  // Retain the original origin and full integer grid. Adjacent quadrants
+  // evaluate identical floating point positions along their shared edge.
+  let tag = u32(node.w);
+  let grid = corner + vec2f(vec2u(tag & 1u, (tag >> 1u) & 1u)) * (tu.gridN * 0.5);
+  let size = node.z; let level = f32(tag >> 2u);
   var xz = node.xy + grid / tu.gridN * size;
   var h = terrainHeight(xz);
   // CDLOD morph: slide odd vertices onto the parent grid as this node nears the end of its LOD range
-  let range = tu.r0 * exp2(level) * (1.0 + ${FAR_BOOST.toFixed(2)} * smoothstep(2.0, 5.0, level));
+  let range = tu.r0 * exp2(level) * (1.0 + ${boost.toFixed(2)} * smoothstep(2.0, 5.0, level));
   let dist = distance(vec3f(xz.x, h, xz.y), view.camPos.xyz);
   let k = sat((dist - range * 0.72) / (range * 0.24));
   let odd = fract(grid * 0.5) * 2.0;
@@ -102,8 +107,7 @@ struct VOut {
   let wp = vec4f(xz.x, h, xz.y, 1.0);
   o.world = wp.xyz;
   o.pos = view.viewProj * wp;
-  o.cur = view.viewProjNJ * wp;
-  o.prev = view.prevViewProjNJ * wp;
+  o.prev = (view.prevViewProjNJ * wp).xyw;
   return o;
 }
 
@@ -223,16 +227,24 @@ fn layAvg(layer: i32) -> Lay {
     // runnels and buttresses: noise stretched down the fall line, on whichever vertical plane the face looks along
     let an = abs(N.xz) + vec2f(1e-4);
     let gw = an * an / dot(an, an);
-    let gA = textureSampleGrad(noiseTex, sampAniso, vec2f(p.z / 460.0, alt / 2400.0), vec2f(gx.y / 460.0, sx.y / 2400.0), vec2f(gy.y / 460.0, sy.y / 2400.0));
-    let gB = textureSampleGrad(noiseTex, sampAniso, vec2f(p.x / 460.0 + 0.37, alt / 2400.0 + 0.41), vec2f(gx.x / 460.0, sx.y / 2400.0), vec2f(gy.x / 460.0, sy.y / 2400.0));
-      gu = gA * gw.x + gB * gw.y;
-      runnel = smoothstep(0.55, 0.9, gu.a);
-    // joints: near-vertical fractures cut the beds into blocks some 25 m wide; on a face their traces run down it, and
-    // the open joints weather back into dark slots a metre or two deep (the ridge lines of the same stretched noise).
-    // The filtered texture lets them fade out once they are thinner than a pixel.
-    let jA = textureSampleGrad(noiseTex, sampAniso, vec2f(p.z / 150.0 + 0.53, alt / 700.0), vec2f(gx.y / 150.0, sx.y / 700.0), vec2f(gy.y / 150.0, sy.y / 700.0));
-    let jB = textureSampleGrad(noiseTex, sampAniso, vec2f(p.x / 150.0 + 0.19, alt / 700.0 + 0.66), vec2f(gx.x / 150.0, sx.y / 700.0), vec2f(gy.x / 150.0, sy.y / 700.0));
-      joint = smoothstep(0.8, 0.96, jA.a * gw.x + jB.a * gw.y);
+    // Fracture sets cross the inclined beds at different angles.
+    // Shear their UVs and gradients together to retain the anisotropic
+    // footprint across steep faces. Runnels favour the eroded valleys.
+    let dip = (foldM.g - 0.39) * 0.62;
+    let shear = vec2f(dip + 0.19, dip - 0.23);
+    let cliff = p.zx + alt * shear + (m400.rg - vec2f(0.5, 0.39)) * 97.0;
+    let cx = gx.yx + sx.y * shear; let cy = gy.yx + sy.y * shear;
+    let wide = vec2f(1.0 / 387.0, 1.0 / 1030.0);
+    let gA = textureSampleGrad(noiseTex, sampAniso, vec2f(cliff.x, alt) * wide, vec2f(cx.x, sx.y) * wide, vec2f(cy.x, sy.y) * wide);
+    let gB = textureSampleGrad(noiseTex, sampAniso, vec2f(cliff.y, alt) * wide + vec2f(0.37, 0.41), vec2f(cx.y, sx.y) * wide, vec2f(cy.y, sy.y) * wide);
+    gu = gA * gw.x + gB * gw.y;
+    runnel = smoothstep(0.53, 0.92, gu.a + (fM.r - 0.4) * 0.19);
+    let scale = vec2f(1.0 / 168.0, 1.0 / 324.0);
+    let split = cliff - alt * shear * 2.4 + 22.0 * (gu.ra - 0.5);
+    let tx = cx - 2.4 * sx.y * shear; let ty = cy - 2.4 * sy.y * shear;
+    let jA = textureSampleGrad(noiseTex, sampAniso, vec2f(split.x, bed) * scale + vec2f(0.53, 0.0), vec2f(tx.x, sx.y) * scale, vec2f(ty.x, sy.y) * scale);
+    let jB = textureSampleGrad(noiseTex, sampAniso, vec2f(split.y, bed) * scale + vec2f(0.19, 0.66), vec2f(tx.y, sx.y) * scale, vec2f(ty.y, sy.y) * scale);
+    joint = smoothstep(0.64, 0.91, jA.a * gw.x + jB.a * gw.y);
 
     slopeE = slope + ((hard - 0.5) * 0.15 + (gu.r - 0.5) * 0.12) * steep + (m60.r - 0.5) * 0.12;
     wRock = smoothstep(0.25, 0.42, slopeE + alpine * 0.15);
@@ -240,10 +252,11 @@ fn layAvg(layer: i32) -> Lay {
     wScree = wScreeBase * (1.0 - wRock);
   }
   // snow: lower on north faces, lingering in hollows and couloirs, shed by the walls
-  let snowLine = tu.snowLine + (m400.a - 0.5) * 420.0 + N.z * 170.0;
-  let snowH = alt + cav * 240.0 + (m60.a - 0.5) * 150.0 + (runnel - 0.35) * 110.0 * wRock;
-  let snow0 = smoothstep(snowLine - 70.0, snowLine + 210.0, snowH) * smoothstep(0.62, 0.3, slopeE);
-  var wSnow = smoothstep(0.32, 0.6, snow0 + (m9.a - 0.5) * 0.3) * smoothstep(0.0, 0.08, snow0);
+  let snowLine = tu.snowLine - 110.0 + (m400.a - 0.5) * 310.0 + N.z * 176.0;
+  let snowH = alt + cav * 270.0 + (m60.a - 0.5) * 137.0 + (runnel - 0.35) * 134.0 * wRock;
+  let drifts = (m60.r - 0.5) * 0.46 + (gu.a - 0.5) * 0.24 - joint * 0.16;
+  let snow0 = smoothstep(snowLine - 75.0, snowLine + 197.0, snowH) * (1.0 - smoothstep(0.22, 0.68, slopeE - drifts));
+  var wSnow = smoothstep(0.3, 0.66, snow0 + (m9.a - 0.5) * 0.28) * smoothstep(0.0, 0.08, snow0);
 
   // forest canopy: tree crowns as a cellular pattern at tree spacing; it gives the painted woods a ragged edge
   // of single trees and tops that catch the light
@@ -277,7 +290,8 @@ ${country ? `  let canopyN = fD * smoothstep(${(env.trees.reach - 25).toFixed(1)
     ground = hblend(ground, floorL, smoothstep(0.3, 0.7, fD * wN) * nearK);
   }
   // canopy: dark between the crowns, lighter on their tops
-  let canopy = mix(${CANOPY_DARK}, ${CANOPY_LIT}, crown) * (0.8 + 0.45 * m60.r) * mix(vec3f(1.0), vec3f(1.5, 1.3, 0.8), alpine * m400.g);
+  let canopy = mix(${CANOPY_DARK}, ${CANOPY_LIT}, crown) * (0.54 + 0.66 * m60.r + 0.47 * m400.g)
+      * mix(vec3f(0.87, 1.05, 0.92), vec3f(1.52, 1.33, 0.77), sat(alpine * m400.g + m60.g * 0.42));
   // the wood does not end at a line: single trees and clumps stand in the meadow beyond its edge, the clearings on
   // the mountainsides (avalanche tracks, old pasture) are dotted with young trees and green alder, and at the tree
   // line the wood gives way to a belt of krummholz, dwarf pine and alder thickets (Koerner 2003). Painted only where
@@ -374,11 +388,11 @@ ${country ? `  var tended = 0.0; var inField = 0.0; var rowRelief = 0.0;
     }
     // light and dark beds, warm and cool provinces, water-stained runnels, dark bedding planes and joints.
     let warm = sat(m400.g * 0.9 + m60.r * 0.5 - 0.35);
-    var rockTint = mix(vec3f(0.97, 0.98, 1.01), vec3f(1.2, 1.05, 0.86), warm) * mix(0.87, 1.11, sat(st.r * 2.4 - 0.7));
+    var rockTint = mix(vec3f(0.97, 0.98, 1.01), vec3f(1.2, 1.05, 0.86), warm) * mix(0.87, 1.1, sat(st.r * 2.4 - 0.7));
     rockTint *= mix(1.0, 0.7, runnel * 0.85) * mix(1.0, 0.85, smoothstep(0.7, 0.95, st.a)) * (0.88 + 0.24 * m60.a) * (1.0 - joint * 0.3);
     // marl partings: darker and browner clay-rich rock, and the seam's recess in its own shade
     rockTint = mix(rockTint, rockTint * vec3f(0.62, 0.58, 0.54), parting * 0.8);
-    rock.c *= rockTint;
+    rock.c *= rockTint * (0.69 + 0.48 * gu.r + 0.27 * m60.g) * (1.0 - 0.3 * joint);
   }
   var s = surfaceDefault();
   var L = ground;
@@ -426,7 +440,7 @@ ${country ? `  var tended = 0.0; var inField = 0.0; var rowRelief = 0.0;
   let fine4 = 1.0 - smoothstep(0.6, 1.5, fp);
   let crownK = 1.0 - smoothstep(1.5, 4.0, fp);
   let jointK = 1.0 - smoothstep(3.0, 7.0, fp);
-  let relief = rockK * ((hard - 0.5) * 9.0 + (gu.r - 0.5) * 26.0 * (0.35 + 1.3 * m60.g) - runnel * 7.0 - joint * 2.0 * jointK + (m9.a - 0.5) * 3.0 * fine4
+  let relief = rockK * ((hard - 0.5) * 4.8 + (gu.r - 0.5) * 24.0 * (0.46 + 1.33 * m60.g) - runnel * 6.0 - joint * 3.4 * jointK + (m9.a - 0.5) * 3.0 * fine4
       - parting * 0.9 * partRes * jointK)
     + wScree * (1.0 - wSnow) * (gu.r - 0.5) * 6.0
     + farForest * crown * ${CROWN_H} * crownK
@@ -450,7 +464,7 @@ ${country ? `  var tended = 0.0; var inField = 0.0; var rowRelief = 0.0;
     * (1.0 - farForest) * (1.0 - sat(fD * wN * 2.0)) * (1.0 - wSnow);
   // (rain falling rings the puddles; filtered by the pixel's footprint, so they turn to a ruffled sheet far off)
   let sw = wettenPooled(s, in.world, true, L.h, pool, N, (1.0 - bare) * (1.0 - wSnow));
-  return packG(puddleRings(s, sw, in.world, L.h, pool, N, fp), velocityFrom(in.cur, in.prev));
+  return packG(puddleRings(s, sw, in.world, L.h, pool, N, fp), pixelVelocity(in.pos, in.prev));
 }`;
 };
 
@@ -459,7 +473,7 @@ class Terrain {
   constructor(tex, env) {
     this.env = env;
     this.tex = tex;
-    this.gridN = 48;
+    this.gridN = profile(env).grid;
     this.r0 = 150;
     this._buildMinMax();
   }
@@ -506,7 +520,9 @@ class Terrain {
   }
 
   async init() {
-    const d = gpu.device, N = this.gridN;
+    // All grids are multiples of four. Each quadrant starts on an even
+    // vertex, preserving both the morph and the alternating diagonal.
+    const d = gpu.device, N = this.gridN >> 1;
     const V = GPUShaderStage.VERTEX, F = GPUShaderStage.FRAGMENT, VF = V | F;
     const unf = { sampleType: 'unfilterable-float' };
     this.layout = d.createBindGroupLayout({
@@ -583,7 +599,7 @@ class Terrain {
   // their CDLOD morph range use the collapsed even-vertex grid (the full grid is fully degenerate
   // between even vertices there, so the rendered surface is identical with a quarter of the triangles).
   select(planes, planeCount, lodPos) {
-    const T = TERRAIN, out = this.nodeData, outEven = this.nodeDataEven, r0 = this.r0;
+    const T = TERRAIN, out = this.nodeData, outEven = this.nodeDataEven, r0 = this.r0, boost = profile(this.env).boost;
     let count = 0, countEven = 0;
     const cx = lodPos[0], cy = lodPos[1], cz = lodPos[2];
     const rec = (level, nx, nz) => {
@@ -593,17 +609,24 @@ class Terrain {
       if (!aabbInFrustum(planes, planeCount, x0, mn - 1, z0, x0 + size, mx + 1, z0 + size)) return;
       let split = false;
       if (level > 0) {
-        const range = lodRange(r0, level - 1);
+        const range = lodRange(r0, level - 1, boost);
         const dx = Math.max(x0 - cx, 0, cx - (x0 + size)), dy = Math.max(mn - cy, 0, cy - mx), dz = Math.max(z0 - cz, 0, cz - (z0 + size));
         split = dx * dx + dy * dy + dz * dz < range * range;
       }
       if (!split) {
-        if (count + countEven >= MAX_NODES) return;
-        const dx = Math.max(x0 - cx, 0, cx - (x0 + size)), dz = Math.max(z0 - cz, 0, cz - (z0 + size));
-        const lim = 0.96 * lodRange(r0, level) + 1;
-        const even = dx * dx + dz * dz >= lim * lim;
-        if (even) { const o = countEven * NODE_FLOATS; outEven[o] = x0; outEven[o + 1] = z0; outEven[o + 2] = size; outEven[o + 3] = level; countEven++; }
-        else { const o = count * NODE_FLOATS; out[o] = x0; out[o + 1] = z0; out[o + 2] = size; out[o + 3] = level; count++; }
+        // Test the four parts separately. Often the closest corner is
+        // inside the transition but most of the tile has already reached
+        // the parent surface. Both batches remain a single draw each.
+        const half = size * 0.5, lim = 0.96 * lodRange(r0, level, boost) + 1;
+        for (let q = 0; q < 4; q++) {
+          const x = x0 + (q & 1) * half, z = z0 + (q >> 1) * half;
+          if (!aabbInFrustum(planes, planeCount, x, mn - 1, z, x + half, mx + 1, z + half)) continue;
+          if (count + countEven >= MAX_NODES) return;
+          const dx = Math.max(x - cx, 0, cx - (x + half)), dz = Math.max(z - cz, 0, cz - (z + half));
+          const even = dx * dx + dz * dz >= lim * lim;
+          const dst = even ? outEven : out, i = (even ? countEven++ : count++) * NODE_FLOATS;
+          dst[i] = x0; dst[i + 1] = z0; dst[i + 2] = size; dst[i + 3] = level * 4 + q;
+        }
         return;
       }
       rec(level - 1, nx * 2, nz * 2); rec(level - 1, nx * 2 + 1, nz * 2);

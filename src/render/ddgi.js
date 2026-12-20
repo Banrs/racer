@@ -407,14 +407,17 @@ fn carryProbe(tile: i32, z: i32, c: i32, row: i32, li: u32, old: vec4f, old1: ve
   }
 }
 
-// One workgroup per probe: x = the probe's tile in its band (level * N + column), y = row of the band, z = cascade.
+// Pack the bands back-to-back in Y. A rectangular dispatch padded to the
+// widest band would launch thousands of idle 64-lane groups on High.
 @compute @workgroup_size(${RAYS}) fn update(@builtin(workgroup_id) wg: vec3u, @builtin(local_invocation_index) li: u32) {
-  let c = i32(wg.z);
-  let rowCnt = select(select(i32(ddU.rot0.w), i32(ddU.rot1.w), c == 1), i32(ddU.rot2.w), c >= 2);
-  if (i32(wg.y) >= rowCnt) { return; }
+  let n0 = i32(ddU.rot0.w); let n1 = i32(ddU.rot1.w);
+  let band = i32(wg.y);
+  let c = select(select(0, 1, band >= n0), 2, band >= n0 + n1);
+  let rowCnt = select(select(n0, n1, c == 1), i32(ddU.rot2.w), c == 2);
+  let row = band - select(select(0, n0, c == 1), n0 + n1, c == 2);
   let tile = i32(wg.x);
   let cs = ddU.cas[c];
-  let z = (i32(cs.w) + i32(wg.y)) % ${N};
+  let z = (i32(cs.w) + row) % ${N};
   let s = cs.z;
   // Everything shared by the probe's 64 rays is loaded/computed once by lane 0; workgroupUniformLoad below
   // synchronizes it (and gives the uniform branch for the reused-probe fast path).
@@ -455,7 +458,7 @@ fn carryProbe(tile: i32, z: i32, c: i32, row: i32, li: u32, old: vec4f, old1: ve
     }
   }
   if (workgroupUniformLoad(&reuseProbe)) {
-    carryProbe(tile, z, c, i32(wg.y), li, ddOld[0], ddOld[1]);
+    carryProbe(tile, z, c, row, li, ddOld[0], ddOld[1]);
     return;
   }
   let pp = ddPp;
@@ -499,7 +502,7 @@ fn carryProbe(tile: i32, z: i32, c: i32, row: i32, li: u32, old: vec4f, old1: ve
     workgroupBarrier();
     let q = borderSrc(t, ${IRR});
     let val = shIrr[(q.y - 1) * ${IRR - 2} + (q.x - 1)];
-    textureStore(stIrr, vec2i(tile * ${IRR}, i32(wg.y) * ${IRR}) + t, c, vec4f(val, 1.0));
+    textureStore(stIrr, vec2i(tile * ${IRR}, row * ${IRR}) + t, c, vec4f(val, 1.0));
   }
   // distance moments: integrate interior 10x10 texels only (100 of 144), then copy borders from shared memory (-31% pow(,50))
   let dMax = 2.0 * s;
@@ -525,7 +528,7 @@ fn carryProbe(tile: i32, z: i32, c: i32, row: i32, li: u32, old: vec4f, old1: ve
     let t = vec2i(k % ${DEP}, k / ${DEP});
     let q = borderSrc(t, ${DEP});
     let val = shDep[(q.y - 1) * ${DEP - 2} + (q.x - 1)];
-    textureStore(stDep, vec2i(tile * ${DEP}, i32(wg.y) * ${DEP}) + t, c, vec4f(val, 0.0, 0.0));
+    textureStore(stDep, vec2i(tile * ${DEP}, row * ${DEP}) + t, c, vec4f(val, 0.0, 0.0));
   }
   if (li == 0u) {
     // Probe relocation with smooth hysteresis so probes near walls do not jitter on single-frame ray variance.
@@ -543,7 +546,7 @@ fn carryProbe(tile: i32, z: i32, c: i32, row: i32, li: u32, old: vec4f, old1: ve
       noff = mix(off, goal, select(0.25, 1.0, fresh));
     }
     let cb = ddColBase;
-    let mi = ((c * i32(ddU.upd.w) + i32(wg.y)) * ${N * NY} + tile) * 2;
+    let mi = ((c * i32(ddU.upd.w) + row) * ${N * NY} + tile) * 2;
     stMeta[mi] = vec4f(cb.xy, cb.z, min(pn + 1.0, 64.0));
     stMeta[mi + 1] = vec4f(noff, max(view.preExp.x, 1e-12));
   }
@@ -652,7 +655,7 @@ class DDGI {
     const T = this.tex;
     const pass = enc.beginComputePass({ label: 'ddgi' });
     pass.setPipeline(this.pUpdate); pass.setBindGroup(0, this.group);
-    pass.dispatchWorkgroups(N * NY, this.maxRows, C);
+    pass.dispatchWorkgroups(N * NY, this.rowCounts[0] + this.rowCounts[1] + this.rowCounts[2]);
     pass.end();
     const stride = this.maxRows * N * NY * 32;
     for (let c = 0; c < C; c++) {

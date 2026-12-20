@@ -35,7 +35,7 @@ const MIE_S = 3.996e-3;
 const MIE_A = 0.444e-3;
 const OZO_A = vec3f(0.65e-3, 1.881e-3, 0.085e-3);
 struct AtmoU {
-  sunDir: vec4f,     // world-space unit vector to the sun
+  sunDir: vec4f,     // xyz light direction, w night skyglow
   p0: vec4f,         // x = camera altitude (km above sea level), y = haze amount, z = haze scale height (km), w = haze base altitude (km)
   p1: vec4f,         // x = ground albedo, y = mie anisotropy, z = cube face, w = roughness
   sunE: vec4f,       // rgb = sun illuminance above the atmosphere, w = 1 for sky-only probe / irradiance passes
@@ -245,6 +245,15 @@ ${WGSL_ATMO}
     let stepT = exp(-m.ext * dt);
     L += T * S * (vec3f(1.0) - stepT) / max(m.ext, vec3f(1e-7));
     T *= stepT;
+  }
+  // Broad spill from the race grounds and surrounding towns, strongest on
+  // long paths through the lower atmosphere. Put it in the radiance LUT so
+  // paint, wet tarmac, fog and sky all see the same low, cool horizon.
+  if (au.sunDir.w > 0.0) {
+    let low = exp(-max(0.0, dir.y) * 4.6);
+    let glow = mix(vec3f(0.042, 0.075, 0.126), vec3f(0.243, 0.315, 0.418), low);
+    let halo = vec3f(0.14, 0.17, 0.225) * pow(sat(cosT), 24.0);
+    L += (glow + halo) * au.sunDir.w / max(au.sunE.rgb, vec3f(0.01));
   }
   return vec4f(L, luma(T));
 }`;
@@ -574,7 +583,7 @@ class Atmosphere {
   }
 
   _packU(out, o, face, rough, skyOnly = 0, preSlot = 0) {
-    out[o] = this.sunDir[0]; out[o + 1] = this.sunDir[1]; out[o + 2] = this.sunDir[2]; out[o + 3] = 0;
+    out[o] = this.sunDir[0]; out[o + 1] = this.sunDir[1]; out[o + 2] = this.sunDir[2]; out[o + 3] = this.skyglow || 0;
     out[o + 4] = this.camAltKm; out[o + 5] = this.haze; out[o + 6] = this.hazeScale; out[o + 7] = this.hazeBase;
     out[o + 8] = this.groundAlbedo; out[o + 9] = this.mieG; out[o + 10] = face; out[o + 11] = rough;
     const E = this.source();
@@ -583,7 +592,7 @@ class Atmosphere {
   }
 
   // Encodes the per-frame sky work. camY in metres (world), sunDir world-space unit vector, reset forces a full 6-face probe rebuild.
-  update(encoder, sunDir, camY, reset = false) {
+  update(encoder, sunDir, camY, reset = false, probeInterval = 1) {
     this.sunDir = sunDir;
     this.camAltKm = clamp(this.hazeBase + camY / 1000, 0.02, 20);
     {
@@ -607,10 +616,10 @@ class Atmosphere {
       pass(this.pTrans, this.transView, [this.gTrans], 'atmo-trans');
       pass(this.pMs, this.msView, [this.gMs], 'atmo-ms');
     }
-    // the sky-view LUT depends only on the sun's elevation, camera altitude and mieG (plus the trans/ms LUTs)
-    if (lutChanged || reset || !this._skyReady || this.camAltKm !== this._skyAlt || sunDir[1] !== this._skySunY || this.mieG !== this._skyMieG) {
+    // Recompute when the solar elevation, altitude, haze or night lighting changes.
+    if (lutChanged || reset || !this._skyReady || Math.abs(this.skyglow - this._skyglow) > 0.005 || Math.abs(this.camAltKm - this._skyAlt) > 0.00075 || Math.abs(sunDir[1] - this._skySunY) > 0.000015 || this.mieG !== this._skyMieG) {
       pass(this.pSky, this.skyView, [this.gSky], 'atmo-sky');
-      this._skyReady = true; this._skyAlt = this.camAltKm; this._skySunY = sunDir[1]; this._skyMieG = this.mieG;
+      this._skyReady = true; this._skyglow = this.skyglow; this._skyAlt = this.camAltKm; this._skySunY = sunDir[1]; this._skyMieG = this.mieG;
     }
     // probe uniforms are shared by the sky-only irradiance seed (if needed) and the main probe passes
     const pc = this.probeCam || this._zeroCam, pd = this.probeData;
@@ -623,6 +632,15 @@ class Atmosphere {
     const altJump = !Number.isFinite(this._probeAlt) || Math.abs(this.camAltKm - this._probeAlt) > 0.05;
     const needSeed = !this._irrSeeded || lutChanged || sunDot < 0.95;
     const fullBake = !this._irrSeeded || this._probeDirty || reset || lutChanged || sunJump || altJump;
+    // The screen sky and the cloud shadow map advance every frame. Their
+    // low-frequency convolution for indirect lighting can advance more
+    // slowly on a stable sky. Always catch up at a cut or a change of light.
+    if (!fullBake && !needSeed && sunDot > 0.99999 && this._probeDelay > 0 && probeInterval > 1) {
+      this._probeDelay--;
+      if (this.onSky) this.onSky(encoder);
+      return;
+    }
+    this._probeDelay = fullBake ? 0 : probeInterval - 1;
     const fd = this.faceData;
     if (fullBake || needSeed) {
       for (let f = 0; f < 6; f++) {
@@ -651,7 +669,7 @@ class Atmosphere {
       this._irrSeeded = true;
     }
     if (this.onSky) this.onSky(encoder);          // work that needs this frame's sky-view LUT before the probe (cloud panorama)
-    // probe: full 6-face bake on boot/reset/large sky jump; steady state time-slices 1 face per frame (72 -> 12 passes)
+    // probe: full 6-face bake on boot/reset/large sky jump; steady state time-slices 1 face per update (72 -> 12 passes)
     const first = fullBake ? 0 : this._probeFace;
     const count = fullBake ? 6 : 1;
     for (let i = 0; i < count; i++) {

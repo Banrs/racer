@@ -1,17 +1,15 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { circuitById } from '../src/world/circuits/index.js';
-import { prepareCircuit } from '../src/world/track/surveyedroad.js';
-import { getTrack, BARRIER } from '../src/world/track/track.js';
+import { BARRIER } from '../src/world/track/track.js';
 import { Car } from '../src/sim/vehicle.js';
 import { Race } from '../src/sim/race.js';
+import { course } from './helpers.mjs';
 
 // The cars meet a barrier only where one stands (src/sim/vehicle.js collideWalls): an opening (BARRIER.NONE) lets
 // them through, a car beyond a barrier meets its back face, a barrier's start is a face along the track, and where
 // the barrier steps (one run ends, the next starts further in or out) the gap between the two runs is open. A bank
 // in the ground (where the road and run-off mesh ends against higher terrain) stops a car at its own face.
-await prepareCircuit(circuitById('spa'));
-const track = getTrack('spa'), n = track.n, DT = 1 / 60;
+const track = await course('spa'), n = track.n, DT = 1 / 60;
 const race = new Race({ track, carCount: 1, playerSlot: 0, models: [{ class: 'lmh' }] });
 const car = race.player;
 

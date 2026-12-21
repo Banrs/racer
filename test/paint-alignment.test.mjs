@@ -4,6 +4,7 @@ import { circuitById } from '../src/world/circuits/index.js';
 import { prepareCircuit } from '../src/world/track/surveyedroad.js';
 import { getTrack, SURF } from '../src/world/track/track.js';
 import { groundPages } from '../src/world/track/ground.js';
+import { course } from './helpers.mjs';
 
 // Centre of a white boundary in the shader. Select the actual cell
 // and cubic. A visible line needs continuous coverage across cells.
@@ -38,8 +39,7 @@ const openings = {
 
 for (const [id, edges] of Object.entries(openings)) {
   test(id + ': white lines follow the driven edges and leave the shared pavement open', async () => {
-    await prepareCircuit(circuitById(id));
-    const road = getTrack(id).surveyRoad;
+    const road = (await course(id)).surveyRoad;
     const g = groundPages(road.data), f = new Float32Array(g.buffer);
     for (let side = 0; side < 2; side++) {
       for (let i = 0; i < road.edges.length/2; i++) {
@@ -80,8 +80,7 @@ test('Bus Stop: a straight right kerb opposite the flare, then two straight edge
 });
 
 test('Raidillon and Bus Stop: all seven tapered sweeps have continuous widths and cross page seams', async () => {
-  await prepareCircuit(circuitById('spa'));
-  const data = getTrack('spa').surveyRoad.data;
+  const data = (await course('spa')).surveyRoad.data;
   const g = groundPages(data), f = new Float32Array(g.buffer), m = data.marks;
   const from = new Map(), to = new Map();
   for (let k = 0; k < m.length; k += 12) {
@@ -150,8 +149,7 @@ test('pit stripes continue across tapers, joins and page boundaries', async () =
              ['ford',581,895,1.91,.008],['ford',965,1040,-4.42,2.3],['ford',1040,1310,-2.14,.008]],
   };
   for (const [id,cases] of Object.entries(stripes)) {
-    await prepareCircuit(circuitById(id));
-    const road = getTrack(id).surveyRoad;
+    const road = (await course(id)).surveyRoad;
     const g=groundPages(road.data), f=new Float32Array(g.buffer);
     for (const [key,a,b,start,travel] of cases) {
       const {leg,tangent} = road.routes.get(key);

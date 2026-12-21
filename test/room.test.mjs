@@ -7,14 +7,11 @@ import { startServer } from '../server/server.mjs';
 import { Room } from '../server/room.mjs';
 import { PROTOCOL, KIND, decode, encodeJSON, encodeCarMsg } from '../src/net/protocol.js';
 import { POS, VEL, S, makeRecord, readCar } from '../src/net/carstate.js';
-import { circuitById } from '../src/world/circuits/index.js';
-import { prepareCircuit } from '../src/world/track/surveyedroad.js';
-import { getTrack } from '../src/world/track/track.js';
 import { Race } from '../src/sim/race.js';
 import { SURFACE } from '../src/sim/tire.js';
+import { course } from './helpers.mjs';
 
-await prepareCircuit(circuitById('arvenne'));
-const track = getTrack('arvenne'), L = track.length;
+const track = await course('arvenne'), L = track.length;
 
 let now = 1000;
 performance.now = () => now;

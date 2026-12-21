@@ -1,16 +1,14 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { circuitById } from '../src/world/circuits/index.js';
-import { prepareCircuit } from '../src/world/track/surveyedroad.js';
-import { getTrack, BARRIER } from '../src/world/track/track.js';
+import { BARRIER } from '../src/world/track/track.js';
 import { Race } from '../src/sim/race.js';
+import { course } from './helpers.mjs';
 
 // Track limits (src/sim/race.js _limits): a car that drives out through an opening in the barriers is out of the
 // circuit. Its race distance stops counting, it is put back where it left when it does not rejoin in time or
 // rejoins at another part of the circuit, and the failsafe that catches a car fallen through the ground measures
 // from the ground under the car, which out there can lie far below the road.
-await prepareCircuit(circuitById('nurburgring24h'));
-const track = getTrack('nurburgring24h'), n = track.n, DT = 1 / 60;
+const track = await course('nurburgring24h'), n = track.n, DT = 1 / 60;
 const LMH = { class: 'lmh' };
 const IDLE = { throttle: 0, brake: 0, steer: 0 };
 

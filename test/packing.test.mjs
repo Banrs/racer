@@ -26,6 +26,9 @@ function repack({ segments, blocks, assets }, level = 6) {
   return out;
 }
 
+let page;   // (one full build serves every test that reads it; none changes it)
+const fullBuild = () => page ??= build();
+
 test('packed text round-trips any bytes and is printable ASCII without <', () => {
   for (let length = 0; length < 300; length++) {
     for (const bytes of [Buffer.alloc(length), Buffer.alloc(length, 0x3c), Buffer.alloc(length, 13), Buffer.alloc(length, 10), Buffer.alloc(length, 255), randomBytes(length)]) {
@@ -150,7 +153,7 @@ test('the headless race repeats exactly (a separate process each time)', async (
 });
 
 test('page embeds every active asset once, omits retired surveys and prepares the embedded race server', async () => {
-  const built = build();
+  const built = fullBuild();
   // Retain the old source files for the original offline survey tools.
   // Do not load any of those three derived formats in the game.
   const retired = /^(spa|sarthe|nordschleife|nurburgring24h)_(centerline|sections|profile)\.bin$/;
@@ -182,7 +185,7 @@ test('page embeds every active asset once, omits retired surveys and prepares th
 });
 
 test('semantic --check passes across zlib compression levels and catches stale builds', (t) => {
-  const built = build();
+  const built = fullBuild();
   const unpacked = unpackHtml(built.html);
   assert.ok(unpacked.blocks.length >= 2, 'expected shared and client blocks');
 

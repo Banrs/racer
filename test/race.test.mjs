@@ -1,15 +1,12 @@
 // Race roles: a host with several human cars, and a client that simulates only its own.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { circuitById } from '../src/world/circuits/index.js';
-import { prepareCircuit } from '../src/world/track/surveyedroad.js';
-import { getTrack } from '../src/world/track/track.js';
 import { Race } from '../src/sim/race.js';
 import { Room } from '../server/room.mjs';
 import { makeRecord, readCar } from '../src/net/carstate.js';
+import { course } from './helpers.mjs';
 
-await prepareCircuit(circuitById('arvenne'));
-const track = getTrack('arvenne');
+const track = await course('arvenne');
 const CARS = 6, HUMANS = [1, 4];
 const field = (opts) => new Race({ track, carCount: CARS, models: Array(CARS).fill({ class: 'f1' }), ...opts });
 const run = (race, seconds, input = null) => { for (let i = 0; i < seconds * 60; i++) { race.step(1 / 60, input); race.clearEvents(); } };

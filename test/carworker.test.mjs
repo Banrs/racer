@@ -45,7 +45,7 @@ test('the page\'s car worker builds the same RB17 and LODs as the main thread, a
   // list, as postMessage does (a buffer listed twice, or anything not cloneable, throws).
   let reply;
   const self = { postMessage(message, transfer = []) { reply = { message: structuredClone(message, { transfer }), transfer }; } };
-  runInNewContext(script, { self, console, Blob, DecompressionStream, Response });
+  new Function('self', script)(self);                // (a new vm context runs the same script several times slower)
   assert.equal(typeof self.onmessage, 'function', 'serve() is listening');
   await self.onmessage({ data: {} });
   assert.ok(reply && !reply.message.error, reply?.message.error);

@@ -1,13 +1,11 @@
 // The race's start types (src/sim/race.js `start`): each reaches the green and gets the whole field away.
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { circuitById, DEFAULT_CIRCUIT } from '../src/world/circuits/index.js';
-import { prepareCircuit } from '../src/world/track/surveyedroad.js';
-import { getTrack } from '../src/world/track/track.js';
+import { DEFAULT_CIRCUIT } from '../src/world/circuits/index.js';
 import { Race } from '../src/sim/race.js';
+import { course } from './helpers.mjs';
 
-await prepareCircuit(circuitById(DEFAULT_CIRCUIT));
-const track = getTrack(DEFAULT_CIRCUIT);
+const track = await course(DEFAULT_CIRCUIT);
 const CARS = 12;
 const field = (cls, opts) => new Race({ track, carCount: CARS, playerSlot: -1, models: Array(CARS).fill({ class: cls }), ...opts });
 const run = (race, seconds) => { for (let f = 0; f < seconds * 60; f++) { race.step(1 / 60, null); race.clearEvents(); } };

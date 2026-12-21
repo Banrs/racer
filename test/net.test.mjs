@@ -1,16 +1,13 @@
 // Net codec, clock and interpolation.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { circuitById } from '../src/world/circuits/index.js';
-import { prepareCircuit } from '../src/world/track/surveyedroad.js';
-import { getTrack } from '../src/world/track/track.js';
 import { Race } from '../src/sim/race.js';
 import { FIELDS, POS, Q0, VEL, ANG, makeRecord, readCar, writeCar, blendRecords } from '../src/net/carstate.js';
 import { encodeCarMsg, encodeSnapshot, encodeJSON, decode, timingOf, applyTiming, KIND } from '../src/net/protocol.js';
 import { NetClient, Clock, StateBuffer } from '../src/net/client.js';
+import { course } from './helpers.mjs';
 
-await prepareCircuit(circuitById('arvenne'));
-const track = getTrack('arvenne');
+const track = await course('arvenne');
 const race = (opts) => new Race({ track, carCount: 4, playerSlot: -1, models: Array(4).fill({ class: 'f1' }), ...opts });
 // a field at racing speed, so every field of the state is busy
 const live = race();

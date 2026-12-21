@@ -2,19 +2,16 @@
 // the online flow's end of a race (src/game/online.js).
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { circuitById } from '../src/world/circuits/index.js';
-import { prepareCircuit } from '../src/world/track/surveyedroad.js';
-import { getTrack } from '../src/world/track/track.js';
 import { readFileSync } from 'node:fs';
 import { Particles, rearLampScale, spraySizeScale } from '../src/render/particles.js';
 import { encodeJSON } from '../src/net/protocol.js';
+import { course } from './helpers.mjs';
 
 globalThis.window ??= { innerHeight: 900 };          // (snapshot() reads the window's height)
 const { Game, raceSeed, startSetting } = await import('../src/game/game.js');
 const { createOnline } = await import('../src/game/online.js');
 
-await prepareCircuit(circuitById('arvenne'));
-const track = getTrack('arvenne');
+const track = await course('arvenne');
 const model = (id, cls) => ({ id, class: cls, anchors: {}, dims: { wheelbase: 3.4, height: 1.05, width: 1.9, length: 5.2 }, body: null });
 const models = [model('ferrari_499p', 'lmh'), model('rb17', 'f1')];
 // the renderer's objects: every call does nothing
@@ -219,13 +216,10 @@ test('results: a car still running has no time, and the page follows the classif
   assert.deepEqual([r.final, r.provisional, r.totalTime, r.place, by[me.index].gap, by[c.index].gap], [false, false, 260, 4, 54, 0]);
   race.complete = true;
   assert.equal(g.results().final, true);
-  // main.js and ui.js need a browser, so read them: results shown once are refreshed in place until they are final
-  const main = readFileSync(new URL('../src/main.js', import.meta.url), 'utf8'), ui = readFileSync(new URL('../src/ui/ui.js', import.meta.url), 'utf8');
+  // main.js needs a browser, so read it: results shown once are refreshed in place until they are final
+  const main = readFileSync(new URL('../src/main.js', import.meta.url), 'utf8');
   assert.match(main, /ui\.showResults\(r\); app\.flow = 'results'; app\.resultsFinal = r\.final;/);
   assert.match(main, /app\.flow === 'results' && !app\.resultsFinal && [^\n]*\{\n[^}]*ui\.updateResults\(r\); app\.resultsFinal = r\.final;/);
-  const update = ui.slice(ui.indexOf('ui.updateResults = '), ui.indexOf('\n', ui.indexOf('ui.updateResults = ')));
-  assert.match(update, /fillResults\(r\)/);
-  assert.doesNotMatch(update, /open\(|setScreen/, 'a refresh opens no menu and changes no screen');
 });
 
 // A connected client with a fake socket; msg() feeds it a server message.

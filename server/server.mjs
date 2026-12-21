@@ -140,7 +140,7 @@ function startServer(o) {
       log(`Alpenglow server running (port ${port}). Keep this window open; close it to stop the server.`);
       log(`  on this computer: open the game, Multiplayer, Connect (or ${scheme}://localhost:${port}/)`);
       for (const a of room.joinAt) log(`  other players on your network: Multiplayer, Server ${a}, Connect`);
-      resolve({ port, room, close: () => new Promise((r) => { room._end(); for (const c of wss.clients) c.terminate(); wss.close(); server.close(r); }) });
+      resolve({ port, room, close: () => new Promise((r) => { room._end(); for (const c of wss.clients) c.close(); wss.close(); server.close(r); }) });
     });
   });
 }

@@ -124,6 +124,26 @@ test('left and right move between the results\' two buttons, which stand side by
   assert.equal(focused(), first);
 });
 
+test('the results take no key or button for their first second, and later finishers refresh them in place', () => {
+  const { ui, calls, at } = start(), key = (code, repeat = false) => fire(window, 'keydown', { code, repeat });
+  const results = (place) => ({ classification: [], cars: 4, place, laps: 3 });
+  ui.showHud();
+  ui.showResults(results(2));
+  const place = at('rsPlace').textContent, asked = () => calls.filter(([name]) => name === 'onRestart').length;
+  key('Enter');
+  ui.nav('accept');
+  assert.equal(asked(), 0, 'held or pressed as they came up');
+  wait(1100);
+  key('ArrowDown', true);
+  const rows = at('resultsMenu').querySelectorAll('.ag-row'), focus = rows.findIndex((r) => r.classes.has('focus'));
+  assert.equal(focus, 0, 'a key still down from the drive repeats: not the menu\'s');
+  ui.updateResults(results(3));
+  assert.notEqual(at('rsPlace').textContent, place);
+  assert.deepEqual([ui.screen, at('resultsMenu').querySelectorAll('.ag-row')[0] === rows[0]], ['results', true], 'the menu is left alone');
+  key('Enter');
+  assert.equal(asked(), 1);
+});
+
 test('the credits link each model\'s licence and state what was changed in it', () => {
   const { ui, at, click } = start();
   ui.showTitle(TITLE);

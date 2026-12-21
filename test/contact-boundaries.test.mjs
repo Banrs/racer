@@ -1,16 +1,10 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { circuitById } from '../src/world/circuits/index.js';
-import { prepareCircuit } from '../src/world/track/surveyedroad.js';
-import { getTrack, SURF } from '../src/world/track/track.js';
+import { SURF } from '../src/world/track/track.js';
 import { Car } from '../src/sim/vehicle.js';
 import { wheelSurface, SURFACE, surfaceSink } from '../src/sim/tire.js';
 import { makeCarParams, classParams, SIM_HZ } from '../src/sim/params.js';
-
-async function course(id) {
-  await prepareCircuit(circuitById(id));
-  return getTrack(id);
-}
+import { course } from './helpers.mjs';
 
 // Inspect the game asset after decoding, including rounding to Float32.
 // Every road and shoulder edge must belong to exactly two triangles.

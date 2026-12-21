@@ -1,15 +1,12 @@
 // Car outputs the HUD shows: the published pedals, the aid lamps against the assist levels, and a sound state.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { circuitById } from '../src/world/circuits/index.js';
-import { prepareCircuit } from '../src/world/track/surveyedroad.js';
-import { getTrack } from '../src/world/track/track.js';
 import { Race } from '../src/sim/race.js';
 import { Car } from '../src/sim/vehicle.js';
 import { makeCarParams, classParams, SIM_HZ } from '../src/sim/params.js';
+import { course } from './helpers.mjs';
 
-await prepareCircuit(circuitById('arvenne'));
-const track = getTrack('arvenne');
+const track = await course('arvenne');
 const DT = 1 / 60, IDLE = { steer: 0, throttle: 0, brake: 0 };
 
 // One car, the player's, past the start (cls 'f1': a standing start, 'lmh' rolling).

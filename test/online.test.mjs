@@ -7,13 +7,10 @@ import { Room } from '../server/room.mjs';
 import { KIND, decode, encodeJSON } from '../src/net/protocol.js';
 import { NetClient } from '../src/net/client.js';
 import { createOnline } from '../src/game/online.js';
-import { circuitById } from '../src/world/circuits/index.js';
-import { prepareCircuit } from '../src/world/track/surveyedroad.js';
-import { getTrack } from '../src/world/track/track.js';
 import { Race } from '../src/sim/race.js';
+import { course } from './helpers.mjs';
 
-await prepareCircuit(circuitById('arvenne'));
-const track = getTrack('arvenne');
+const track = await course('arvenne');
 
 let now = 1000;
 performance.now = () => now;

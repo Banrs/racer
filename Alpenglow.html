@@ -334,9 +334,9 @@ const fail = (prefix, error) => {
   }));
   // the car worker's script (src/core/worker.js): the blocks it shares with the page, between its own prologue and epilogue
   const workerParts = parts.filter((part, i) => kinds[i] === 'car' || kinds[i] === 'core');
-  window.__agWorker = workerParts.length ? ["'use strict';\nconst __BUILD = 'd7150547b2';\nconst __ASSET = async (name) => { throw new Error('the car worker has no asset ' + name); };\nlet __WORKER = null;\nconst __m = Object.create(null);", ...workerParts, "__m[\"world/cars/rb17worker.js\"].serve();"].join('\n') : null;
+  window.__agWorker = workerParts.length ? ["'use strict';\nconst __BUILD = '4c8f6359cd';\nconst __ASSET = async (name) => { throw new Error('the car worker has no asset ' + name); };\nlet __WORKER = null;\nconst __m = Object.create(null);", ...workerParts, "__m[\"world/cars/rb17worker.js\"].serve();"].join('\n') : null;
   const script = document.createElement('script');
-  script.textContent = ["(() => {\n'use strict';\nconst __BUILD = 'd7150547b2';\nconst __ASSET = window.__agAsset;\ndelete window.__agAsset;\nlet __WORKER = window.__agWorker;\ndelete window.__agWorker;\nconst __m = Object.create(null);", ...parts, '})();'].join('\n');
+  script.textContent = ["(() => {\n'use strict';\nconst __BUILD = '4c8f6359cd';\nconst __ASSET = window.__agAsset;\ndelete window.__agAsset;\nlet __WORKER = window.__agWorker;\ndelete window.__agWorker;\nconst __m = Object.create(null);", ...parts, '})();'].join('\n');
   // The script runs as it is appended: a parse error or a module's top-level throw goes to window, not here. This
   // listener comes first, so it keeps main.js's own error listener from reporting the same start-up error again.
   const failStart = (event) => { event.stopImmediatePropagation(); fail('Could not start Alpenglow. ', event); };
@@ -350,7 +350,7 @@ const fail = (prefix, error) => {
 <script type=text/plain id=alpenglow-server>
 'use strict';
 // Alpenglow race server (embedded from server/server.mjs), run by the command on Multiplayer › Host a race.
-const __BUILD = 'd7150547b2';
+const __BUILD = '4c8f6359cd';
 const __m = Object.create(null);
 {
   const html = require('node:fs').readFileSync(gameFile, 'utf8');
@@ -986,7 +986,7 @@ room.joinAt = o.bind === '127.0.0.1' ? [] : lanAddresses().map((a) => `${a}:${po
 log(`Alpenglow server running (port ${port}). Keep this window open; close it to stop the server.`);
 log(`  on this computer: open the game, Multiplayer, Connect (or ${scheme}://localhost:${port}/)`);
 for (const a of room.joinAt) log(`  other players on your network: Multiplayer, Server ${a}, Connect`);
-resolve({ port, room, close: () => new Promise((r) => { room._end(); for (const c of wss.clients) c.terminate(); wss.close(); server.close(r); }) });
+resolve({ port, room, close: () => new Promise((r) => { room._end(); for (const c of wss.clients) c.close(); wss.close(); server.close(r); }) });
 });
 });
 }

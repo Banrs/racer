@@ -3,15 +3,11 @@
 // player's; and the race engineer's lines about them.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { circuitById } from '../src/world/circuits/index.js';
-import { prepareCircuit } from '../src/world/track/surveyedroad.js';
-import { getTrack } from '../src/world/track/track.js';
 import { Race } from '../src/sim/race.js';
 import { COMPOUNDS, COMPOUND_IDS, START_TEMP, TYRE_FLOOR, tyreGrip, tyreHeat, tyreState, wearScale, pickCompound } from '../src/sim/compound.js';
 import { Engineer } from '../src/game/engineer.js';
+import { course, gamesOn } from './helpers.mjs';
 
-globalThis.window ??= { innerHeight: 900 };          // (snapshot() reads the window's height)
-const { Game } = await import('../src/game/game.js');
 const { SETTINGS_SCHEMA, resultsView } = await import('../src/ui/settings.js');
 
 const { soft, medium, hard, inter, wet } = COMPOUNDS;
@@ -81,8 +77,7 @@ test('the compound for a race follows its length, the pace and the sky', () => {
   assert.equal(pick(0.67, 0.78), 'soft');
 });
 
-await prepareCircuit(circuitById('arvenne'));
-const track = getTrack('arvenne');
+const track = await course('arvenne');
 
 test('a field races on its sets: they warm up, wear and slow the cars that wear them out', () => {
   const run = (tyres, laps = 2) => {
@@ -145,11 +140,7 @@ test('in the rain the field is on Wets, and they run in their window', () => {
   assert.ok(field('clear').cars.every((c) => c.tyres.compound.wet === soft.wet));
 });
 
-const model = (id, cls) => ({ id, class: cls, anchors: {}, dims: { wheelbase: 3.4, height: 1.05, width: 1.9, length: 5.2 }, body: null });
-const models = [model('ferrari_499p', 'lmh'), model('redbull_rb17', 'f1')];
-const noop = () => {};
-const cars = new Proxy({}, { get: (t, k) => (k in t ? t[k] : noop), set: (t, k, v) => { t[k] = v; return true; } });
-const game = () => new Game({ track, cars, models, sampler: { height: () => 0 }, input: null, setEvening: null });
+const game = await gamesOn(track);
 
 test('the game fits the set the driver chose, shows it, and reports it at the flag', () => {
   const g = game();

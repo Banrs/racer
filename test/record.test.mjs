@@ -4,31 +4,23 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
-import { circuitById } from '../src/world/circuits/index.js';
-import { prepareCircuit } from '../src/world/track/surveyedroad.js';
-import { getTrack } from '../src/world/track/track.js';
+import { course, gamesOn } from './helpers.mjs';
 
 const store = new Map();
-globalThis.window ??= { innerHeight: 900 };
-globalThis.window.localStorage = { getItem: (k) => store.get(k) ?? null, setItem: (k, v) => store.set(k, String(v)) };
-const { Game } = await import('../src/game/game.js');
+globalThis.window = { localStorage: { getItem: (k) => store.get(k) ?? null, setItem: (k, v) => store.set(k, String(v)) } };
 const { SessionRecord } = await import('../src/game/record.js');
 const { CALENDAR, POINTS, newSeason, saveSeason, loadSeason, nextRound, roundPoints } = await import('../src/game/season.js');
 const { loadProfile } = await import('../src/game/profile.js');
 
-await prepareCircuit(circuitById('arvenne'));
-const track = getTrack('arvenne'), L = track.length;
-const model = (id, cls) => ({ id, class: cls, anchors: {}, dims: { wheelbase: 3.4, height: 1.05, width: 1.9, length: 5.2 }, body: null });
-const models = [model('ferrari_499p', 'lmh'), model('redbull_rb17', 'f1')];
-const noop = () => {};
-const cars = new Proxy({}, { get: (t, k) => (k in t ? t[k] : noop), set: (t, k, v) => { t[k] = v; return true; } });
+const track = await course('arvenne'), L = track.length;
+const game = await gamesOn(track);
 
 // The next round of a new season of eight, started as the season page starts it, and its session's record.
 function round(seed) {
   store.clear();
   const s = newSeason({ car: 'ferrari_499p', cars: 8, seed });
   saveSeason(s);
-  const nr = nextRound(s), g = new Game({ track, cars, models, sampler: { height: () => 0 }, input: null, setEvening: null });
+  const nr = nextRound(s), g = game();
   const opts = { season: { index: nr.index, name: nr.name, rounds: CALENDAR.length }, car: s.car, cars: s.cars, playerSlot: nr.playerSlot, order: nr.order, seed: nr.seed };
   g.start({ ...opts, laps: 2, difficulty: s.difficulty });
   const race = g.race, me = race.player, others = race.cars.filter((c) => c !== me);
@@ -107,7 +99,7 @@ test('qualifying is final at its flag: the grid it earned goes to the round at o
   store.clear();
   const s = newSeason({ car: 'redbull_rb17', cars: 8, seed: 6 });
   saveSeason(s);
-  const nr = nextRound(s), g = new Game({ track, cars, models, sampler: { height: () => 0 }, input: null, setEvening: null });
+  const nr = nextRound(s), g = game();
   const opts = { season: { index: nr.index, name: nr.name, rounds: CALENDAR.length }, hotlap: true, qualify: { rivals: nr.rivals }, car: s.car, difficulty: s.difficulty, seed: nr.seed, weather: 'clear' };
   g.start({ ...opts, laps: 1 });
   const race = g.race, pl = race.player;

@@ -3,13 +3,10 @@
 // car that stays on its grid slot at a standing start does not hold up the cars behind it.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { circuitById } from '../src/world/circuits/index.js';
-import { prepareCircuit } from '../src/world/track/surveyedroad.js';
-import { getTrack } from '../src/world/track/track.js';
 import { Race } from '../src/sim/race.js';
+import { course } from './helpers.mjs';
 
-await prepareCircuit(circuitById('arvenne'));
-const track = getTrack('arvenne');
+const track = await course('arvenne');
 const DT = 1 / 60;
 
 // A rolling start with nobody at the controls; once the leader is within 300 m of station `at` (and at least a second

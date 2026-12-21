@@ -5,7 +5,7 @@
 import { RUBBER_HEEL, RUBBER_TIP } from './wiper.js';
 import { shoulder, onShoulder, pastShoulder, beltWidth } from './shoulder.js';
 import { ZONE } from '../../carslot.js';
-import { TAU, clamp, lerp, sstep, sstep5, vAdd, vSub, vScale, vDot, vCross, vLen, vNorm, vLerp, linspace, pchipPts, cubicPts, CubicSpline1D, analyticSurface, sdfPolygon, emitSweep, emitRows, emitSurface, emitTrimFlange, chordLengths } from './cad.js';
+import { TAU, clamp, lerp, sstep, sstep5, vAdd, vSub, vScale, vDot, vCross, vLen, vNorm, vLerp, linspace, pchipPts, cubicPts, CubicSpline1D, analyticSurface, sdfPolygon, emitSweep, emitRows, emitLattice, emitSurface, emitTrimFlange, chordLengths } from './cad.js';
 import { addDoorJournals, doorPair, hingeOutline, heelEnd } from './doors.js';
 import { loft, rounded } from './cabinForms.js';
 import { emitSkin } from './panels.js';
@@ -392,16 +392,10 @@ function sillReturn(mesh, first, keep, moving = false) {
     });
     // The lower gasket stays seated against the fixed clam when the door lifts.
     if (moving) doorPair(mesh, lipStart);
-    const vStart = mesh.vertexCount, iStart = mesh.i.length;
-    const rows = run.filter(({ u }) => !moving || u > heelEnd).map(({ u }) => {
+    emitLattice(mesh, run.filter(({ u }) => !moving || u > heelEnd).map(({ u }) => {
       const f = GH_SURF.frame(u, 1), side = vNorm(vCross(f.n, f.su));
-      return [-.0015, .0016, .0055].map(k => mesh.v(vAdd(f.p,
-        vAdd(vScale(side, k), vScale(f.n, -.0045))), f.n, ZONE.TRIM, .24));
-    });
-    for (let i = 1; i < rows.length; i++) {
-      for (let k = 1; k < rows[i].length; k++) mesh.quad(rows[i - 1][k - 1], rows[i - 1][k], rows[i][k], rows[i][k - 1]);
-    }
-    mesh.mirrorRange(vStart, iStart);
+      return [-.0015, .0016, .0055].map(k => ({ p: vAdd(f.p, vAdd(vScale(side, k), vScale(f.n, -.0045))), n: f.n }));
+    }), { flip: true, zone: ZONE.TRIM, ao: .24 });
   };
   for (const u of ordered) {
     if (run.length && keep((run.at(-1).u + u) * .5, 1) < 0) { draw(); run = []; }
@@ -635,12 +629,11 @@ function addAperture(mesh, relief) {
   const path = _doorPath.map(([s, y]) => GH_SURF.frame(s, Math.min(y / V_SCALE, .982)));
   const belt = front => linspace(.0476, front, 45).map(s => GH_SURF.frame(s, 1));
   function rail(frames, profile, zone, moving) {
-    const start = mesh.vertexCount, first = mesh.i.length;
-    let prev;
-    for (const [i, f] of frames.entries()) {
+    const start = mesh.vertexCount;
+    emitLattice(mesh, frames.map((f, i) => {
       const t = vNorm(vSub(frames[Math.min(frames.length - 1, i + 1)].p, frames[Math.max(i - 1, 0)].p));
       const across = vNorm(vCross(t, f.n));
-      const row = profile.map(([x, y], k) => {
+      return profile.map(([x, y], k) => {
         if (moving && frames === path) {
           const [s, v] = _doorPath[i];
           // Taper the leading corner of the liner back to the depth
@@ -656,13 +649,9 @@ function addAperture(mesh, relief) {
         }
         const a = profile[Math.max(0, k - 1)], b = profile[Math.min(profile.length - 1, k + 1)];
         const n = vAdd(vScale(f.n, b[0] - a[0]), vScale(across, b[1] - a[1]));
-        const p = vAdd(f.p, vAdd(vScale(across, x * .001), vScale(f.n, -y * .001)));
-        return mesh.v(p, n, zone, .54);
+        return { p: vAdd(f.p, vAdd(vScale(across, x * .001), vScale(f.n, -y * .001))), n };
       });
-      if (prev) for (let j = 1; j < row.length; j++) mesh.quad(prev[j - 1], prev[j], row[j], row[j - 1]);
-      prev = row;
-    }
-    mesh.mirrorRange(start, first);
+    }), { flip: true, zone, ao: .54 });
     if (moving) doorPair(mesh, start);
   }
   rail(path, [[-2.5, 5], [-2.5, 10], [-3, 16], [-4, 19], [-6, 20]], ZONE.CARBON, true);
@@ -1192,13 +1181,10 @@ function addCentreWiper(mesh) {
 
 // A dark strip of half-width `half` standing `lift` off the skin along a path of surface frames.
 function addSeam(mesh, path, half, lift) {
-  const vStart = mesh.vertexCount, iStart = mesh.i.length;
-  const rows = path.map((f, i) => {
+  emitLattice(mesh, path.map((f, i) => {
     const side = vNorm(vCross(f.n, vSub(path[Math.min(i + 1, path.length - 1)].p, path[Math.max(i - 1, 0)].p)));
-    return [-1, 1].map(k => mesh.v(vAdd(f.p, vAdd(vScale(side, k * half), vScale(f.n, lift))), f.n, ZONE.TRIM, .3));
-  });
-  for (let i = 1; i < rows.length; i++) mesh.quad(rows[i - 1][0], rows[i][0], rows[i][1], rows[i - 1][1]);
-  mesh.mirrorRange(vStart, iStart);
+    return [-1, 1].map(k => ({ p: vAdd(f.p, vAdd(vScale(side, k * half), vScale(f.n, lift))), n: f.n }));
+  }), { zone: ZONE.TRIM, ao: .3 });
 }
 
 // The carbon strip and fasteners around the engine cover, seen in 005, 007, 008 and 013.

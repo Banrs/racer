@@ -4,7 +4,7 @@
 import { shoulder, onShoulder } from './shoulder.js';
 import { greenhouseEdge } from './package.js';
 import { ZONE } from '../../carslot.js';
-import { clamp, lerp, sstep, sstep5, vAdd, vSub, vScale, vDot, vCross, vLen, vNorm, vLerp, linspace, pchipPts, cubicPts, emitRows, emitSurface } from './cad.js';
+import { clamp, lerp, sstep, sstep5, vAdd, vSub, vScale, vDot, vCross, vLen, vNorm, vLerp, linspace, pchipPts, cubicPts, emitLattice, emitRows, emitSurface } from './cad.js';
 
 // ---- Rails ------------------------------------------------------------------------------------------
 // Crown of the duct, where the fin stands: level over the intake, easing into one straight fall from s = .65 (004).
@@ -125,7 +125,7 @@ function ductSection(s, t, rails) {
     return [s, a * sn * r, side + (crownH(s) - side) * c * r];
   }
   const edge = creaseEdge(s), y = creaseH.eval(s);
-  const join = !rails || s >= .64, e = .0002;
+  const join = s >= .64, e = .0002;
   const breadth = join && onShoulder(s) ? greenhouseEdge(s).w : 0;
   const base = breadth ? shoulder(s, edge / breadth) : [s, edge, join ? y : rails.height.eval(s)];
   const b = base[1], foot = base[2];
@@ -160,30 +160,24 @@ function ductPoint(u, t, rails) {
 }
 
 // Frames on a patch that is only defined over u, v in [0, 1]; symmetric across v = 0 when `even`.
-const patch = (fn, even = false, du = 2e-4, dv = 2e-4) => ({
+const patch = (fn, even = false) => ({
   frame(u, v) {
-    const u0 = Math.max(0, u - du), u1 = Math.min(1, u + du), v0 = Math.max(0, v - dv), v1 = Math.min(1, v + dv);
+    const e = 2e-4, u0 = Math.max(0, u - e), u1 = Math.min(1, u + e), v0 = Math.max(0, v - e), v1 = Math.min(1, v + e);
     const su = vScale(vSub(fn(u1, v), fn(u0, v)), 1 / (u1 - u0));
     const sv = even && v < 1e-6 ? [0, 1, 0] : vScale(vSub(fn(u, v1), fn(u, v0)), 1 / (v1 - v0));
     return { p: fn(u, v), su, sv, n: vNorm(vCross(su, sv)) };
   },
 });
 
-
-// A rolled, returned edge along a row of frames { p, n, t }: round by `r` towards `out`, down by `depth`, back under by `under`.
-function rolledEdge(mesh, rows, { r, depth, under, aoEnd = .35 }) {
-  const first = mesh.vertexCount, indices = mesh.i.length;
+// A rolled, returned edge along a row of frames { p, n, out, size }: round by `r` towards `out`, down by `depth`, back under by `under`.
+function rolledEdge(mesh, rows, { r, depth, under }) {
   const profile = [...linspace(0, Math.PI / 2, 5).map(a => [r * Math.sin(a), -r * (1 - Math.cos(a)), Math.sin(a), Math.cos(a), 1]),
     [r, -depth + r, 1, 0, .8], ...linspace(0, Math.PI / 2, 4).slice(1).map(a => [r * Math.cos(a), -depth + r - r * Math.sin(a), Math.cos(a), -Math.sin(a), .6]),
-    ...(under ? [[-under, -depth, 0, -1, aoEnd]] : [])];
-  const grid = rows.map(({ p, n, out, size = 1 }) => profile.map(([x, y, nx, ny, ao]) => mesh.v(
-    vAdd(p, vAdd(vScale(out, x * size), vScale(n, y * size))), vNorm(vAdd(vScale(out, nx), vScale(n, ny))), ZONE.CARBON, ao)));
-  const facing = vDot(vCross(vSub(rows[1].p, rows[0].p), rows[0].out), rows[0].n) > 0;
-  for (let i = 1; i < grid.length; i++) for (let k = 1; k < profile.length; k++) {
-    const [a, b, c, d] = [grid[i - 1][k - 1], grid[i][k - 1], grid[i][k], grid[i - 1][k]];
-    if (facing) mesh.quad(a, b, c, d); else mesh.quad(a, d, c, b);
-  }
-  mesh.mirrorRange(first, indices);
+    ...(under ? [[-under, -depth, 0, -1, .35]] : [])];
+  const flip = vDot(vCross(vSub(rows[1].p, rows[0].p), rows[0].out), rows[0].n) <= 0;
+  emitLattice(mesh, rows.map(({ p, n, out, size }) => profile.map(([x, y, nx, ny]) => (
+    { p: vAdd(p, vAdd(vScale(out, x * size), vScale(n, y * size))), n: vAdd(vScale(out, nx), vScale(n, ny)) }))),
+  { flip, zone: ZONE.CARBON, ao: (_, i, k) => profile[k][4] });
 }
 
 // ---- Louvres ----------------------------------------------------------------------------------------
@@ -274,7 +268,7 @@ function addLouvres(mesh) {
         const { p, n, sv } = panel.frame(1, t);
         return { p, n, out: vNorm(vCross(sv, n)), size: tip(t) };
       });
-      rolledEdge(mesh, rows, { r: .00085, depth: .0019, under: 0, aoEnd: .25 });
+      rolledEdge(mesh, rows, { r: .00085, depth: .0019 });
     }
     start += count;
   }
@@ -435,11 +429,7 @@ function addIntake(mesh, rows, rails, roof, footprint) {
   }, true);
   emitSurface(mesh, inside, linspace(0, 1, 8), arc, { flip: true, zone: ZONE.CARBON,
     ao: u => lerp(.74, .06, sstep5(0, .62, u)) });
-  const first = mesh.vertexCount, indices = mesh.i.length, normal = [-1, 0, 0];
-  const centre = mesh.v([.265, 0, MOUTH.h - .011], normal, ZONE.TRIM, .065);
-  const rim = arc.map(v => mesh.v(inside.frame(1, v).p, normal, ZONE.TRIM, .065));
-  for (let i = 1; i < rim.length; i++) mesh.tri(centre, rim[i - 1], rim[i]);
-  mesh.mirrorRange(first, indices);
+  mesh.mirrored(() => mesh.fan([.265, 0, MOUTH.h - .011], arc.map(v => inside.frame(1, v).p), [-1, 0, 0], ZONE.TRIM, .065));
 }
 
 // ---- Fin --------------------------------------------------------------------------------------------
@@ -528,11 +518,7 @@ function addTailpipe(mesh) {
     return [lerp(s1, s0, f), w * width / PIPE.breadth, lerp(h1, h0, f)];
   }, true);
   emitSurface(mesh, pipe, linspace(0, 1, 19), vs, { zone: M, ao: u => rails[5].eval(u) });
-  const first = mesh.vertexCount, indices = mesh.i.length;
-  const end = (p) => mesh.v(p, [1, 0, 0], ZONE.TRIM, .025);
-  const centre = end([1.37, 0, .67]), back = vs.map(v => end(pipe.frame(1, v).p));
-  for (let i = 1; i < back.length; i++) mesh.tri(centre, back[i], back[i - 1]);
-  mesh.mirrorRange(first, indices);
+  mesh.mirrored(() => mesh.fan([1.37, 0, .67], vs.map(v => pipe.frame(1, v).p), [1, 0, 0], ZONE.TRIM, .025));
 
   // Carry the divider back through the bend, with a rounded leading edge that
   // runs down and disappears smoothly into the floor of the pipe.

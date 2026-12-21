@@ -6,7 +6,7 @@ import { PKG } from './package.js';
 import { panelFaces, panelHeight, panelSurface } from './body.js';
 import { floorRail } from './floor.js';
 import { ghEvalAtSW } from './greenhouse.js';
-import { clamp, cubicPts, emitRevolve, lerp, linspace, pchipPts, sstep5, vAdd, vCross, vDot, vLen, vLerp, vNorm, vScale, vSub, splineTangent, chordLengths } from './cad.js';
+import { clamp, cubicPts, emitLattice, emitRevolve, lerp, linspace, pchipPts, sstep5, vAdd, vCross, vDot, vLen, vLerp, vNorm, vScale, vSub, splineTangent, chordLengths } from './cad.js';
 
 // Transverse pin visible end-on in the side view, below the nose of the flap
 // in 006 and 009. Rig axes are x = w, y = h, z = s.
@@ -143,6 +143,8 @@ function rails(rows) {
   return { d, at };
 }
 
+const AFT_RAIL = rails(AFT), FORE_RAIL = rails(FORE), AFT_SECTION = profile(AFT_SHAPE, 21), FORE_SECTION = profile(FORE_SHAPE, 16);
+
 // Closed profiles start at the tail and share the nose at the middle index.
 // The end faces are ruled from pressure side to suction side. A radial fan
 // would cut through a concave section, especially at the moving joint.
@@ -166,9 +168,7 @@ function loft(mesh, rows, { centre = false, capStart = true, capEnd = true, mirr
     if (convex) {
       const c = vLerp(ring[0], ring[m / 2], .5);
       const normal = vScale(vCross(vSub(ring[m >> 2], c), vSub(ring[m / 2], c)), -sign);
-      const middle = mesh.v(c, normal, zone, .9, 0, 0, part);
-      const rim = ring.map(p => mesh.v(p, normal, zone, .9, 0, 0, part));
-      for (let j = 0; j < m; j++) mesh.tri(middle, rim[i ? j + 1 : j], rim[i ? j : j + 1]);
+      mesh.fan(c, ring, normal, zone, .9, { part });
       continue;
     }
     for (let j = 0; j < m / 2; j++) {
@@ -332,16 +332,14 @@ function sideFoot(mesh, fore, aft) {
 }
 
 function addFoils(mesh) {
-  const aftRail = rails(AFT), foreRail = rails(FORE);
-  const aftSection = profile(AFT_SHAPE, 21), foreSection = profile(FORE_SHAPE, 16);
-  const fore = bladeSeat(foreSection, 30, 13, .00165, 8), aft = bladeSeat(aftSection, 15, 35, .0051, 14);
+  const fore = bladeSeat(FORE_SECTION, 30, 13, .00165, 8), aft = bladeSeat(AFT_SECTION, 15, 35, .0051, 14);
   const aftScale = le => lerp(1, .44, sstep5(.84, 1, le[1]));
   const foreScale = le => lerp(1, .80, sstep5(.84, 1, le[1]));
   let joint = FLAP_END;
-  for (let k = 0; k < 4; k++) joint += FLAP_END - aftRail.at(joint).te[1];
-  blade(mesh, foreRail, foreSection, 0, foreRail.d.at(-1), foreScale, fore);
-  blade(mesh, aftRail, aftSection, 0, joint, aftScale, null, -1, PKG.PART.REAR_FLAP);
-  blade(mesh, aftRail, aftSection, joint, aftRail.d.at(-1), aftScale, aft, 1);
+  for (let k = 0; k < 4; k++) joint += FLAP_END - AFT_RAIL.at(joint).te[1];
+  blade(mesh, FORE_RAIL, FORE_SECTION, 0, FORE_RAIL.d.at(-1), foreScale, fore);
+  blade(mesh, AFT_RAIL, AFT_SECTION, 0, joint, aftScale, null, -1, PKG.PART.REAR_FLAP);
+  blade(mesh, AFT_RAIL, AFT_SECTION, joint, AFT_RAIL.d.at(-1), aftScale, aft, 1);
   sideFoot(mesh, fore, aft);
 }
 
@@ -541,17 +539,11 @@ function addHinge(mesh) {
 // on each side of the seam, with an independent return across its width.
 function emitCheek(mesh, rings, part) {
   const start = mesh.vertexCount, first = mesh.i.length;
-  const last = rings.length - 1, count = rings[0].length, mid = count >> 1;
-  for (const [i, row] of rings.entries()) {
-    const left = rings[Math.max(i - 1, 0)], right = rings[Math.min(i + 1, last)];
-    for (const [k, point] of row.entries()) {
-      const across = vSub(right[k], left[k]);
-      const along = vSub(row[Math.min(k + 1, count - 1)], row[Math.max(k - 1, 0)]);
-      const normal = vNorm(vCross(across, along));
-      const id = mesh.v(point, normal, ZONE.TRIM, 1, i / last, k / (count - 1), part);
-      if (i && k) mesh.quad(id - count - 1, id - 1, id, id - count);
-    }
-  }
+  const last = rings.length - 1, mid = rings[0].length >> 1;
+  emitLattice(mesh, rings.map((row, i) => row.map((p, k) => {
+    const across = vSub(rings[Math.min(i + 1, last)][k], rings[Math.max(i - 1, 0)][k]);
+    return { p, n: vCross(across, vSub(row[Math.min(k + 1, row.length - 1)], row[Math.max(k - 1, 0)])) };
+  })), { zone: ZONE.TRIM, part, mirror: false });
   for (const [i, row] of rings.entries()) {
     const out = vNorm(vSub(row[0], row[mid]));
     const id = mesh.v(row[0], out, ZONE.TRIM, .7, 0, 0, part);
@@ -567,26 +559,23 @@ function emitCheek(mesh, rings, part) {
 // foil itself so that the plate follows local twist as well as camber.
 function addMounts(mesh) {
   const part = PKG.PART.REAR_FLAP;
-  const upper = (rows, shape, steps) => {
-    const rail = rails(rows), curve = profile(shape, steps).slice(0, steps + 5);
-    return (s, w) => {
-      let t = w, p;
-      for (let k = 0; k < 3; k++) {
-        const { le, te, up } = rail.at(t);
-        const at = i => vAdd(vLerp(le, te, curve[i][0]), vScale(up, curve[i][1]));
-        let i = 0, j = curve.length - 1;
-        while (j - i > 1) {
-          const m = (i + j) >> 1;
-          if (at(m)[0] > s) i = m; else j = m;
-        }
-        const a = at(i), b = at(j);
-        p = vLerp(a, b, (s - a[0]) / (b[0] - a[0]));
-        t += w - p[1];
+  const upper = (rail, section) => (s, w) => {
+    let t = w, p;
+    for (let k = 0; k < 3; k++) {
+      const { le, te, up } = rail.at(t);
+      const at = i => vAdd(vLerp(le, te, section[i][0]), vScale(up, section[i][1]));
+      let i = 0, j = section.length >> 1;
+      while (j - i > 1) {
+        const m = (i + j) >> 1;
+        if (at(m)[0] > s) i = m; else j = m;
       }
-      return p[2];
-    };
+      const a = at(i), b = at(j);
+      p = vLerp(a, b, (s - a[0]) / (b[0] - a[0]));
+      t += w - p[1];
+    }
+    return p[2];
   };
-  const aft = upper(AFT, AFT_SHAPE, 21), fore = upper(FORE, FORE_SHAPE, 16);
+  const aft = upper(AFT_RAIL, AFT_SECTION), fore = upper(FORE_RAIL, FORE_SECTION);
   const edge = (s, sign) => {
     const end = clamp((s - 2.353) / .006, 0, 1), b = .015 + .006 * Math.sqrt(1 - end * end);
     const point = (y, z) => [s, HINGE_W + y * sign, aft(s, HINGE_W + y * sign) + z];
@@ -729,17 +718,9 @@ function addOuterSupport(mesh) {
   }
 }
 
-function addSupports(mesh) {
-  addInnerPylon(mesh);
-  addOuterSupport(mesh);
-}
-
 // The stay crosses the daylight gap from the fixed blade to the tail of the rear fender: a flat 25 mm blade, 5.5 mm thick
 // (004, 005, 008, 009). On the fender it ends in a black plate let into the flank that wraps round the rim; a smaller plate
-// backs it on the wing.
-// A transverse stay ties the return to the rolled edge of the rear clam.
-// Both pads follow their mounting face. The inner one folds around the
-// fender hem while the outer one sits on the inside of the forward blade.
+// backs it on the inside of the forward blade. Both pads follow their mounting face.
 function addStay(mesh) {
   const H = .4730, fender = panelSurface('fenderR');
   const cut = panelFaces('fenderR').flatMap(({ outer }) => outer.filter(p => p[2] === 5))
@@ -756,12 +737,12 @@ function addStay(mesh) {
     }
     return [s, fender.frame(u, v).p[1], h];
   };
-  const rail = rails(FORE), section = profile(FORE_SHAPE, 40).filter(([x, y]) => y < 0 && x > .018 && x < .94);
+  const section = profile(FORE_SHAPE, 40).filter(([x, y]) => y < 0 && x > .018 && x < .94);
   const bladeWidth = h => {
     const points = section.map(([x, y]) => {
-      let t = rail.d[FORE.findIndex(r => r[2] < H)], p;
+      let t = FORE_RAIL.d[FORE.findIndex(r => r[2] < H)], p;
       for (let i = 0; i < 3; i++) {
-        const { le, te, up } = rail.at(t);
+        const { le, te, up } = FORE_RAIL.at(t);
         p = vAdd(vLerp(le, te, x), vScale(up, .80 * y));
         t += p[2] - h;
       }
@@ -817,7 +798,8 @@ function addStay(mesh) {
 function addTailWing(mesh) {
   addFoils(mesh);
   addBeam(mesh);
-  addSupports(mesh);
+  addInnerPylon(mesh);
+  addOuterSupport(mesh);
   addStay(mesh);
 }
 

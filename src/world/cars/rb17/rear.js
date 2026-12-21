@@ -5,7 +5,7 @@ import { addTailWing, lightBar, loft } from './tailWing.js';
 import { panelFaces, panelSurface } from './body.js';
 import { ghEvalAtSW, deckCourses } from './greenhouse.js';
 import { GH_S1, greenhouseEdge } from './package.js';
-import { analyticSurface, clamp, cubicPts, emitRevolve, emitRows, emitSurface, emitSweep, emitThickSurface, lerp, linspace, pchipPts, sstep5, vAdd, vCross, vLerp, vNorm, vScale, vSub, chordLengths } from './cad.js';
+import { analyticSurface, clamp, cubicPts, emitRevolve, emitRod, emitRows, emitSurface, emitSweep, emitThickSurface, lerp, linspace, pchipPts, sstep5, vAdd, vCross, vLerp, vNorm, vScale, vSub, chordLengths } from './cad.js';
 
 // Rear-facing surface of the dark window under the centre carrier's rolled lip.
 const RAIN_LENS = { s: 2.4910, h: .4346 };
@@ -149,11 +149,7 @@ function addRearFixture(mesh) {
     return vAdd(p, vScale(vSub(end, finish), sstep5(.82, 1, t)));
   });
   emitSurface(mesh, casing, rim, [...linspace(0, .8, 9), ...linspace(.849, 1, 6)], { zone: ZONE.CARBON, ao: .76, flip: true });
-  const start = mesh.vertexCount, first = mesh.i.length, forward = [-1, 0, 0];
-  const centre = mesh.v([2.161, 0, .376], forward, ZONE.CARBON, .65);
-  const outlineIds = rim.map(u => mesh.v(casing.frame(u, 0).p, forward, ZONE.CARBON, .65));
-  for (let i = 1; i < rim.length; i++) mesh.tri(centre, outlineIds[i - 1], outlineIds[i]);
-  mesh.mirrorRange(start, first);
+  mesh.mirrored(() => mesh.fan([2.161, 0, .376], rim.map(u => casing.frame(u, 0).p), [-1, 0, 0], ZONE.CARBON, .65));
   const run = (surface, ts, zone, ao) => emitSurface(mesh, analyticSurface(surface), rim, ts, { zone, ao, flip: true });
   run(flange, linspace(0, .8, 4), ZONE.CARBON, .82);
   run(flange, [.8, .9, 1], ZONE.MACHINED, .92);
@@ -211,21 +207,20 @@ function addRearFixture(mesh) {
     { zone: ZONE.TOWSTRAP, mirror: false, nSect: 16, refUp: [0, 1, 0] });
 }
 
+// Section of a thin tray: two faces from t = a to t = b, joined by half-round ends. point(t, ds, dh) offsets the mid surface.
+function traySection(point, a, b, round, half) {
+  const edge = (t, sign) => linspace(0, Math.PI / 2, 5).map(q => point(t, (t ? round : -round) * Math.cos(q), sign * half * Math.sin(q)));
+  const side = sign => [...edge(a, sign), ...linspace(a, b, 6).slice(1, -1).map(t => point(t, 0, sign * half)), ...edge(b, sign).reverse()];
+  return [...side(1), ...side(-1).reverse().slice(1)];
+}
+
 function addCarrierLid(mesh) {
   const lid = (t, v) => {
     const w = v * lerp(.048, .0635, t);
     const s = lerp(2.188 + .001 * v ** 6, 2.4978 - .003 * v ** 6, t);
     return [s, w, lerp(.4476, .4402, t) - .0007 * v ** 4];
   };
-  const rows = linspace(0, 1, 11).map(v => {
-    const point = (t, ds, dh) => vAdd(lid(t, v), [ds, 0, dh]);
-    const edge = (t, sign) => linspace(0, Math.PI / 2, 5).map(q =>
-      point(t, (t ? 1 : -1) * .0016 * Math.cos(q), sign * .0014 * Math.sin(q)));
-    const side = sign => [...edge(1, sign), ...linspace(1, 0, 6).slice(1, -1).map(t =>
-      point(t, 0, sign * .0014)), ...edge(0, sign).reverse()];
-    return [...side(1), ...side(-1).reverse().slice(1)];
-  });
-  loft(mesh, rows, { centre: true });
+  loft(mesh, linspace(0, 1, 11).map(v => traySection((t, ds, dh) => vAdd(lid(t, v), [ds, 0, dh]), 1, 0, .0016, .0014)), { centre: true });
   const cheek = analyticSurface((t, v) => {
     const [s, w, h] = lid(t, .98);
     return [s, w, h + v * (.0125 * (1 - clamp(t, 0, 1)) ** 1.3 + .0009)];
@@ -333,7 +328,6 @@ function addTailShell(mesh) {
 // and carbon leads forward and outboard to the tyre. The free trailing
 // edge falls towards the diffuser and has a rolled 1.8 mm return.
 function addSill(mesh) {
-  const r = .0009;
   const rows = linspace(.693, .905, 14).map(w => {
     const fall = .905 - w, s = 2.1056 + .024 * fall;
     const root = 1.9830 + .019 * fall;
@@ -341,11 +335,7 @@ function addSill(mesh) {
       const x = lerp(s, root, t), y = w + .009 * t;
       return [x + ds, y, sillHeight(x, y) + dz];
     };
-    const edge = (t, sign) => linspace(0, Math.PI / 2, 5).map(g => point(t,
-      (t ? -r : r) * Math.cos(g), sign * r * Math.sin(g)));
-    const side = sign => [...edge(0, sign), ...linspace(0, 1, 6).slice(1, -1).map(q => point(q, 0, sign * r)),
-      ...edge(1, sign).reverse()];
-    return [...side(1), ...side(-1).reverse().slice(1)];
+    return traySection(point, 0, 1, -.0009, .0009);
   });
   loft(mesh, rows);
 
@@ -362,7 +352,6 @@ function addSill(mesh) {
     return [s, w + .0020 * t, lerp(h, sillHeight(s, w + .0020), t)];
   });
   emitSurface(mesh, web, linspace(0, 1, 14), [0, .5, 1], { zone: ZONE.CARBON });
-
 }
 
 // The hot-air channel ends in a 180° hem. The first row has the same
@@ -411,19 +400,11 @@ function addTailLip(mesh) {
 // Small actuator on the left of the bay under the tail: a cylinder between two eyes, clamped to a flat bar. Only on that
 // side. 009 and 007 triangulate its eyes, clamps and bar within 4 mm.
 function addBayActuator(mesh) {
-  const S = 2.226, one = { mirror: false };
-  const turned = (a, b, rows, zone, nSect = 20) => {
-    // rows: [fraction along, radius]
-    const ends = [];
-    for (const [f, r] of rows) ends.push({ p: vLerp(a, b, f), r });
-    emitSweep(mesh, ends.map(e => e.p), (u, g) => {
-      const x = u * (ends.length - 1), i = Math.min(ends.length - 2, Math.floor(x)), r = lerp(ends[i].r, ends[i + 1].r, x - i);
-      return [r * Math.cos(g), r * Math.sin(g)];
-    }, { ...one, zone, nSect });
-  };
-  const rod = (a, b, r, zone = ZONE.METAL) => {
+  const S = 2.226;
+  const turned = (a, b, rows, nSect) => emitRod(mesh, a, b, rows, { zone: ZONE.METAL, nSect, mirror: false });
+  const rod = (a, b, r) => {
     const l = Math.hypot(...vSub(b, a)), e = Math.min(.3, .25 * r / l);
-    turned(a, b, [[0, r * .72], [e, r * .95], [2 * e, r], [1 - 2 * e, r], [1 - e, r * .95], [1, r * .72]], zone, 16);
+    turned(a, b, [[0, r * .72], [e, r * .95], [2 * e, r], [1 - 2 * e, r], [1 - e, r * .95], [1, r * .72]], 16);
   };
   const block = (w0, w1, h0, h1, s0, s1, zone = ZONE.METAL) => {
     const W = (w1 - w0) / 2, D = (s1 - s0) / 2, c = [(s0 + s1) / 2, (w0 + w1) / 2], sq = v => Math.sign(v) * Math.abs(v) ** .16;
@@ -437,10 +418,10 @@ function addBayActuator(mesh) {
   const eye = (w, h) => emitRevolve(mesh, [S + .0012, w, h], 's', [{ r: .0014, a: -.0030 }, { r: .0040, a: -.0030, sharp: true }, { r: .0043, a: -.0025 },
     { r: .0043, a: .0016 }, { r: .0039, a: .0022, sharp: true }, { r: .0020, a: .0022, sharp: true }, { r: .0014, a: .0016, sharp: true }], 28, { zone: ZONE.METAL });
   // cylinder, collar, cap and the tapered pin on it
-  turned([S - .0060, -.1300, .4370], [S - .0060, -.1300, .5150], [[0, .0030], [.006, .0039], [.5, .0039], [.994, .0039], [1, .0030]], ZONE.METAL, 24);
-  turned([S - .0040, -.1311, .5150], [S - .0040, -.1311, .5349], [[0, .0050], [.02, .0062], [.5, .0062], [.55, .0066], [.98, .0066], [1, .0056]], ZONE.METAL, 28);
-  turned([S - .0040, -.1307, .5347], [S - .0040, -.1307, .5489], [[0, .0068], [.03, .0075], [.5, .0075], [.97, .0075], [1, .0066]], ZONE.METAL, 32);
-  turned([S - .0040, -.1318, .5489], [S - .0040, -.1326, .5640], [[0, .0021], [.5, .0018], [.85, .0011], [1, .0003]], ZONE.METAL, 14);
+  turned([S - .0060, -.1300, .4370], [S - .0060, -.1300, .5150], [[0, .0030], [.006, .0039], [.5, .0039], [.994, .0039], [1, .0030]], 24);
+  turned([S - .0040, -.1311, .5150], [S - .0040, -.1311, .5349], [[0, .0050], [.02, .0062], [.5, .0062], [.55, .0066], [.98, .0066], [1, .0056]], 28);
+  turned([S - .0040, -.1307, .5347], [S - .0040, -.1307, .5489], [[0, .0068], [.03, .0075], [.5, .0075], [.97, .0075], [1, .0066]], 32);
+  turned([S - .0040, -.1318, .5489], [S - .0040, -.1326, .5640], [[0, .0021], [.5, .0018], [.85, .0011], [1, .0003]], 14);
   eye(-.1327, .5268); eye(-.1328, .4388);
   rod([S, -.1322, .5228], [S, -.1322, .5060], .0019); rod([S, -.1322, .4425], [S - .003, -.1312, .4600], .0020);
   // clamps and bar

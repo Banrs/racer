@@ -1,6 +1,6 @@
 // Carbon floor and the short blades carried above the diffuser outlets.
 import { ZONE } from '../../carslot.js';
-import { BicubicSurface, vDot, clamp, cubicPts, lerp, linspace, pchipPts, sstep5, vAdd, vCross, vLen, vLerp, vNorm, vScale, vSub, bisector, chordLengths } from './cad.js';
+import { BicubicSurface, vDot, clamp, cubicPts, emitLattice, lerp, linspace, pchipPts, sstep5, vAdd, vCross, vLen, vLerp, vNorm, vScale, vSub, bisector, chordLengths } from './cad.js';
 import { cheekFoot, sillFoot, sillStations } from './sidepod.js';
 import { carbonPlate, vaneWidth } from './sideCarbon.js';
 import { FLOOR_BREAKS, FLOOR_CAGE, FLOOR_BLEEDS, UPPER_BLADE } from './floorSections.js';
@@ -255,7 +255,6 @@ function addFloor(mesh) {
 // The dark wall visible through the side intake is the return of the
 // forward carbon panel. It rounds over the crown of the tunnel below it.
 function addTunnelReturn(mesh) {
-  const v0 = mesh.vertexCount, i0 = mesh.i.length;
   // Walk the top edge of the tunnel. The line turns nearly ninety
   // degrees into the sill, so carry the local tangent frame with it.
   const row = cheekFoot.map(({ p, n }, i) => {
@@ -282,19 +281,10 @@ function addTunnelReturn(mesh) {
       return p.map((x, k) => q ** 3 * x + 3 * t * q * (q * h[k] + t * j[k]) + t ** 3 * end[k]);
     });
   });
-  let prev;
-  for (let i = 0; i < row.length; i++) {
-    const a = row[Math.max(i - 1, 0)], b = row[Math.min(i + 1, row.length - 1)];
-    const ids = row[i].map((p, k, r) => {
-      const along = vAdd(vNorm(vSub(p, a[k])), vNorm(vSub(b[k], p)));
-      const cross = vSub(r[Math.min(k + 1, r.length - 1)], r[Math.max(0, k - 1)]);
-      const n = k ? vNorm(vCross(along, cross)) : cheekFoot[i].n;
-      return mesh.v(p, n, ZONE.CARBON, lerp(1, .64, k / (r.length - 1)));
-    });
-    if (prev) for (let j = 1; j < ids.length; j++) mesh.quad(prev[j - 1], ids[j - 1], ids[j], prev[j]);
-    prev = ids;
-  }
-  mesh.mirrorRange(v0, i0);
+  emitLattice(mesh, row.map((line, i) => line.map((p, k, r) => {
+    const along = bisector(row[Math.max(i - 1, 0)][k], p, row[Math.min(i + 1, row.length - 1)][k]);
+    return { p, n: k ? vCross(along, vSub(r[Math.min(k + 1, r.length - 1)], r[Math.max(0, k - 1)])) : cheekFoot[i].n };
+  })), { zone: ZONE.CARBON, ao: (_, i, k) => lerp(1, .64, k / 8) });
 }
 
 // The fence that splits each tunnel entrance and the low dished foil between it and the centre body. 009 sees both through

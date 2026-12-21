@@ -5,7 +5,7 @@
 // edge. Every element is a loft of closed rings (trailing edge, upper side, leading edge, lower side) about a camber
 // surface between a leading and a trailing edge curve.
 // Authoring Car Frame: [s, w, h] in metres (s = aft from axle midpoint, w = right, h = up).
-import { TAU, clamp, lerp, sstep5, vAdd, vSub, vScale, vDot, vCross, vLen, vNorm, vLerp, linspace, pchipPts, cubicPts, bisector } from './cad.js';
+import { TAU, clamp, lerp, sstep5, vAdd, vSub, vScale, vDot, vCross, vLen, vNorm, vLerp, linspace, pchipPts, cubicPts, emitLattice, latticeNormal } from './cad.js';
 import { panelEdge } from './body.js';
 import { PKG } from './package.js';
 import { ZONE } from '../../carslot.js';
@@ -17,42 +17,14 @@ const curveOf = (rows, make = cubicPts) => {
   return t => parts.map(c => c.eval(t));
 };
 
-function emitGrid(mesh, grid, opts) {
-  const { zone = ZONE.CARBON, ao = 1, part = PKG.PART.BODY, outward = null, mirror = true, onAxis = false, axisEdge = false, lastNormals = null } = opts;
-  const nu = grid.length, nv = grid[0].length, vStart = mesh.vertexCount, iStart = mesh.i.length;
-  const normals = grid.map((row, i) => row.map((_, j) => {
-    const a = bisector(grid[Math.max(0, i - 1)][j], row[j], grid[Math.min(nu - 1, i + 1)][j]);
-    const b = bisector(row[Math.max(0, j - 1)], row[j], row[Math.min(nv - 1, j + 1)]);
-    const n = vCross(a, b);
-    if ((onAxis && i === 0) || (axisEdge && Math.abs(row[j][1]) < 1e-8)) n[1] = 0;
-    return vLen(n) > 1e-14 ? vNorm(n) : null;
-  }));
-  const im = nu >> 1, jm = nv >> 1;
-  const flip = outward && vDot(normals[im][jm] || [0, 0, 1], outward(grid[im][jm])) < 0;
-  for (let i = 0; i < nu; i++) for (let j = 0; j < nv; j++) {
-    const n = normals[i][j] || normals[i][Math.max(0, j - 1)] || normals[Math.max(0, i - 1)][j] || [0, 0, 1];
-    const dir = lastNormals && i === nu - 1 ? lastNormals[j] : flip ? vScale(n, -1) : n;
-    mesh.v(grid[i][j], dir, zone, typeof ao === 'function' ? ao(grid[i][j], i / (nu - 1), j / (nv - 1)) : ao,
-      i / (nu - 1), j / (nv - 1), part);
-  }
-  for (let i = 0; i < nu - 1; i++) for (let j = 0; j < nv - 1; j++) {
-    const a = vStart + i * nv + j, b = a + nv;
-    if (flip) mesh.quad(a, a + 1, b + 1, b); else mesh.quad(a, b, b + 1, a + 1);
-  }
-  if (mirror) mesh.mirrorRange(vStart, iStart);
-}
-
 // A loft of rings. rings[i] runs trailing edge, outer side, leading edge, inner side, trailing edge.
-function emitShell(mesh, rings, opts = {}) {
-  const { capStart = false, capEnd = false, ao = 1, part = PKG.PART.BODY } = opts;
-  emitGrid(mesh, rings, opts);
-  const M = rings[0].length;
-  emitGrid(mesh, rings.map(r => [r[M - 1], r[0]]), { ...opts, onAxis: false, outward: () => [1, 0, 0], ao: .7 });
-  const half = M >> 1;
-  const cap = (ring, next) => emitGrid(mesh, indices(half).map(k => [ring[k], ring[M - 1 - k]]),
-    { part, ao, outward: () => vSub(ring[half >> 1], next[half >> 1]) });
-  if (capStart) cap(rings[0], rings[1]);
-  if (capEnd) cap(rings.at(-1), rings.at(-2));
+function emitShell(mesh, rings, { capStart = false, capEnd = false, ...skin }) {
+  const M = rings[0].length, half = indices(M >> 1);
+  emitLattice(mesh, rings, { zone: ZONE.CARBON, ...skin });
+  emitLattice(mesh, rings.map(r => [r[M - 1], r[0]]), { zone: ZONE.CARBON, part: skin.part, ao: .7 });
+  const cap = (ring, flip) => emitLattice(mesh, half.map(k => [ring[k], ring[M - 1 - k]]), { zone: ZONE.CARBON, part: skin.part, ao: skin.ao, flip });
+  if (capStart) cap(rings[0], false);
+  if (capEnd) cap(rings.at(-1), true);
 }
 
 // One ring about the chord from le to te. xs runs 0..1 from the leading edge, upper/lower are offsets along up.
@@ -84,7 +56,6 @@ function underPoint(rings, s, w) {
     const a = rings[i][k], b = rings[i + 1][k], c = rings[i][k + 1];
     const e1 = [b[0] - a[0], b[1] - a[1]], e2 = [c[0] - a[0], c[1] - a[1]], d = [s - a[0], w - a[1]];
     const det = e1[0] * e2[1] - e1[1] * e2[0];
-    if (Math.abs(det) < 1e-12) continue;
     const u = (d[0] * e2[1] - d[1] * e2[0]) / det, v = (e1[0] * d[1] - e1[1] * d[0]) / det;
     const off = Math.max(0, -u, u - 1) + Math.max(0, -v, v - 1);
     if (off < score) { score = off; best = [i + clamp(u, 0, 1), k + clamp(v, 0, 1)]; }
@@ -92,30 +63,30 @@ function underPoint(rings, s, w) {
   return best;
 }
 
+// Frame on the outer side of a shell over the plan position (s, w).
+const frameOn = (rings, s, w) => onShell(rings, ...underPoint(rings, s, w));
+
 // A dark line of the given width on a shell, through frames { p, n }.
-function emitLine(mesh, frames, width = .0011, lift = .00035, opts = {}) {
-  const grid = frames.map((f, i) => {
+function emitLine(mesh, frames, width = .0011, lift = .00035, part) {
+  emitLattice(mesh, frames.map((f, i) => {
     const t = vSub(frames[Math.min(frames.length - 1, i + 1)].p, frames[Math.max(0, i - 1)].p);
     const side = vScale(vNorm(vCross(f.n, t)), width / 2), c = vAdd(f.p, vScale(f.n, lift));
     return [vSub(c, side), vAdd(c, side)];
-  });
-  const mid = frames[frames.length >> 1].n;
-  emitGrid(mesh, grid, { zone: ZONE.TRIM, ao: .22, outward: () => mid, ...opts });
+  }), { zone: ZONE.TRIM, ao: .22, part });
 }
-function emitPlanLine(mesh, rings, points, opts = {}) {
-  const t = curveOf(points.map(([s, w]) => [s, w, 0]), opts.straight ? pchipPts : cubicPts), count = opts.count || 40;
+function emitPlanLine(mesh, rings, points, count, part, make) {
+  const t = curveOf(points.map(([s, w]) => [s, w, 0]), make);
   emitLine(mesh, linspace(0, points.length - 1, count).map(x => {
-    const [s, w] = t(x), at = underPoint(rings, s, w);
-    return onShell(rings, at[0], at[1]);
-  }), opts.width, opts.lift, opts.part === undefined ? {} : { part: opts.part });
+    const [s, w] = t(x);
+    return frameOn(rings, s, w);
+  }), .0011, .00035, part);
 }
-function emitBolt(mesh, rings, s, w, r, part) {
-  const at = underPoint(rings, s, w), { p, n } = onShell(rings, at[0], at[1]);
-  const e = vNorm(vCross([0, 1, 0], n)), f = vCross(n, e);
+function emitBolt(mesh, rings, s, w, r) {
+  const { p, n } = frameOn(rings, s, w), e = vNorm(vCross([0, 1, 0], n)), f = vCross(n, e);
   const ring = (rad, lift) => linspace(0, TAU, 17).map(g => vAdd(vAdd(p, vScale(n, lift)),
     vAdd(vScale(e, rad * Math.cos(g)), vScale(f, rad * Math.sin(g)))));
-  emitGrid(mesh, [ring(r, .0002), ring(r * .82, .0004)], { zone: ZONE.TRIM, ao: .2, part, outward: () => n });
-  emitGrid(mesh, [ring(r * .82, .0004), ring(r * .66, .0011), ring(r * .1, .0012)], { zone: ZONE.METAL, ao: .6, part, outward: () => n });
+  emitLattice(mesh, [ring(r, .0002), ring(r * .82, .0004)], { zone: ZONE.TRIM, ao: .2, flip: true });
+  emitLattice(mesh, [ring(r * .82, .0004), ring(r * .66, .0011), ring(r * .1, .0012)], { zone: ZONE.METAL, ao: .6, flip: true });
 }
 
 // Concave blend between a foot on one surface and a wall, as a quadratic Bezier through each corner point.
@@ -219,19 +190,18 @@ const flapRings = (() => {
 })();
 
 // ---- Footplate -------------------------------------------------------------------------------------
+// Where column `side` of a wall comes down to the height h, past ring `from`.
 const atHeight = (rings, from, side, h) => {
-  // where column `side` of a wall comes down to the height h, past ring `from`
-  for (let i = from; i < rings.length - 1; i++) {
+  for (let i = from; ; i++) {
     const a = rings[i][side], b = rings[i + 1][side];
     if ((a[2] - h) * (b[2] - h) > 0 || a[2] === b[2]) continue;
     const t = (h - a[2]) / (b[2] - a[2]);
     return { p: vLerp(a, b, t), u: i + t };
   }
-  return null;
 };
 const mainArch = mainRings.findIndex(r => r[22][1] > .74), flapArch = flapRings.findIndex(r => r[18][1] > .70);
-const wallPlan = (rings, from, half, h) => pchipPts(indices(half).map(k => atHeight(rings, from, half - k, h)).filter(Boolean)
-  .map(({ p }) => [p[0], p[1]]).filter((p, i, all) => i === 0 || p[0] > all[i - 1][0] + 1e-6));
+const wallPlan = (rings, from, half, h) => pchipPts(indices(half).map(k => atHeight(rings, from, half - k, h).p)
+  .filter((p, i, all) => i === 0 || p[0] > all[i - 1][0] + 1e-6));
 const FLOOR_MID = .0656, FLOOR_HALF = .0024, FLOOR_TOP = FLOOR_MID + FLOOR_HALF;
 const mainFootPlan = wallPlan(mainRings, mainArch, 22, FLOOR_MID), flapFootPlan = wallPlan(flapRings, flapArch, 18, FLOOR_MID);
 // Inner edge of the footplate: inside the mainplane's wall, then inside the flap's.
@@ -272,23 +242,21 @@ const plateRings = (() => {
     return [...[...pair].reverse().map(q => q[0]), ...pair.slice(1).map(q => q[1])];
   });
 })();
-const plateTop = (s, w) => { const at = underPoint(plateRings, s, w); return onShell(plateRings, at[0], at[1]); };
+const plateTop = (s, w) => frameOn(plateRings, s, w);
 
 // Blend from a wall down to the footplate and, at the flap's toe, around its nose.
 function wallFoot(rings, from, half, reach, width, rise, around) {
   const keys = indices(half + around);
-  const corner = [], wall = [], line = [];
-  const size = [];
+  const corner = [], wall = [], line = [], size = [];
   for (const k of keys) {
     const c = atHeight(rings, from, k, FLOOR_TOP);
-    if (!c) continue;
     // The nose of the mainplane runs into the rolled front of the
     // footplate. Terminate the blend before the plate falls away.
     const scale = reach(c.p);
     if (scale < .01) continue;
     size.push(scale);
-    const b = atHeight(rings, from, k, FLOOR_TOP + rise), w = atHeight(rings, from, k, FLOOR_TOP + rise * scale) || c;
-    corner.push(c.p); wall.push(w.p); line.push(onShell(rings, (b || c).u, k));
+    const b = atHeight(rings, from, k, FLOOR_TOP + rise), w = atHeight(rings, from, k, FLOOR_TOP + rise * scale);
+    corner.push(c.p); wall.push(w.p); line.push(onShell(rings, b.u, k));
   }
   const foot = corner.map((c, i) => {
     const n = line[i].n, out = vNorm([n[0], n[1], 0]);
@@ -318,10 +286,9 @@ const endRings = (() => {
     return [s, w, floor ? plateTop(s, w).p[2] : lerp(a[2], b[2], x) + bow];
   };
   const ringAt = (t, floor) => [...[...xs].reverse().map(x => blade(t, x, -1, floor)), ...xs.slice(1).map(x => blade(t, x, 1, floor))];
-  const outline = endOutline;
   const place = k => k <= n ? lerp(8, 0, ((n - k) / n) ** 1.25) : lerp(8, 16, ((k - n) / n) ** 1.25);
   const foot = indices(2 * n).map(k => {
-    const [s, w] = outline(place(k));
+    const [s, w] = endOutline(place(k));
     const f = plateTop(s, w);
     return vAdd([s, w, f.p[2]], vScale(f.n, .0003));
   });
@@ -349,35 +316,34 @@ function addFrontWing(mesh) {
 
   // Feet of both walls on the footplate, with the joint line above each.
   const a = wallFoot(mainRings, mainArch, 22, c => sstep5(-2.5265, -2.5100, c[0]), .0115, .0125, 0);
-  emitGrid(mesh, blend(a.foot, a.corner, a.wall), { ao: .8, outward: () => [0, .7, .7] });
+  emitLattice(mesh, blend(a.foot, a.corner, a.wall), { zone: ZONE.CARBON, ao: .8, flip: true });
   const b = wallFoot(flapRings, flapArch, 18, () => 1, .0130, .0140, 6);
-  emitGrid(mesh, blend(b.foot, b.corner, b.wall), { ao: .8, outward: () => [0, .7, .7] });
+  emitLattice(mesh, blend(b.foot, b.corner, b.wall), { zone: ZONE.CARBON, ao: .8, flip: true });
   for (const f of [a, b]) emitLine(mesh, f.line, .0009, .0004);
 
   emitShell(mesh, endRings, { capEnd: true, ao: p => lerp(.7, 1, sstep5(.08, .14, p[2])) });
   // Shut line round the endplate's foot and from its nose to the leading edge (012).
   emitLine(mesh, linspace(0, 16, 80).map(t => { const [s, w] = endOutline(t); return plateTop(s, w); }), .0012, .0005);
-  emitPlanLine(mesh, plateRings, [[-2.3500, 1.0125], [-2.3630, 1.0186], [-2.3740, 1.0214]], { count: 8 });
+  emitPlanLine(mesh, plateRings, [[-2.3500, 1.0125], [-2.3630, 1.0186], [-2.3740, 1.0214]], 8);
 
   // Panel joints: mainplane at the arch, hatch over the flap's pivot, foot of the pivot bracket (012).
-  emitPlanLine(mesh, mainRings, [[-2.5560, .6395], [-2.5130, .6335], [-2.4390, .6230], [-2.3660, .6125], [-2.3180, .6052]], { count: 60 });
-  const front = { part: PKG.PART.FRONT_FLAP };
-  emitPlanLine(mesh, flapRings, [[-2.3165, .6045], [-2.3000, .6025], [-2.2840, .6010], [-2.2768, .6035], [-2.2740, .6085], [-2.2728, .6200], [-2.2722, .6262]], { count: 30, straight: true, ...front });
-  emitPlanLine(mesh, flapRings, [[-2.2715, .6295], [-2.2690, .6400], [-2.2672, .6520], [-2.2690, .6590], [-2.2760, .6625], [-2.2950, .6655], [-2.3140, .6685]], { count: 30, straight: true });
+  emitPlanLine(mesh, mainRings, [[-2.5560, .6395], [-2.5130, .6335], [-2.4390, .6230], [-2.3660, .6125], [-2.3180, .6052]], 60);
+  emitPlanLine(mesh, flapRings, [[-2.3165, .6045], [-2.3000, .6025], [-2.2840, .6010], [-2.2768, .6035], [-2.2740, .6085], [-2.2728, .6200], [-2.2722, .6262]], 30, PKG.PART.FRONT_FLAP, pchipPts);
+  emitPlanLine(mesh, flapRings, [[-2.2715, .6295], [-2.2690, .6400], [-2.2672, .6520], [-2.2690, .6590], [-2.2760, .6625], [-2.2950, .6655], [-2.3140, .6685]], 30, PKG.PART.BODY, pchipPts);
   for (const [s, w] of [[-2.2800, .6350], [-2.2772, .6525]]) emitBolt(mesh, flapRings, s, w, .0034);
-  emitPlanLine(mesh, mainRings, [[-2.3520, .6290], [-2.3600, .6300], [-2.3680, .6360], [-2.3712, .6460], [-2.3690, .6560], [-2.3610, .6635], [-2.3470, .6665]], { count: 30 });
+  emitPlanLine(mesh, mainRings, [[-2.3520, .6290], [-2.3600, .6300], [-2.3680, .6360], [-2.3712, .6460], [-2.3690, .6560], [-2.3610, .6635], [-2.3470, .6665]], 30);
   for (const [s, w] of [[-2.3585, .6365], [-2.3570, .6570]]) emitBolt(mesh, mainRings, s, w, .0032);
 
   // Pivot bracket: a thin blade that rises from the mainplane's top to the flap's nose (002, 003, 012).
   {
-    const wb = .6493, t = .0021, foot = s => { const at = underPoint(mainRings, s, wb); return onShell(mainRings, at[0], at[1]).p[2]; };
+    const wb = .6493, t = .0021, foot = s => frameOn(mainRings, s, wb).p[2];
     const top = pchipPts([[-2.3560, foot(-2.3560) - .0006], [-2.3500, foot(-2.3500) + .0032], [-2.3430, .1440], [-2.3360, .1512], [-2.3280, .1568], [-2.3200, .1598], [-2.3100, .1612]]);
     const ss = linspace(-2.3560, -2.3080, 12);
     const rings = ss.map(s => {
       const hi = top.eval(Math.min(s, -2.3160)), lo = foot(Math.min(s, -2.306)) - .004, r = Math.min(t, (hi - lo) / 2);
       return [...linspace(0, Math.PI, 9).map(g => [s, wb - t * Math.cos(g), hi - r + r * Math.sin(g)]), [s, wb + t, lo]];
     }).map(r => [[r[0][0], wb - t, r.at(-1)[2]], ...r]);
-    emitGrid(mesh, rings, { ao: .8, outward: () => [0, 0, 1] });
+    emitLattice(mesh, rings, { zone: ZONE.CARBON, ao: .8 });
   }
 
   // Stay between the fender's leg and the endplate: a flat blade that spreads at both ends (001, 010, 012).
@@ -424,10 +390,7 @@ function addNoseKeel(mesh) {
     const t = vSub(row[Math.min(row.length - 1, i + 1)], row[Math.max(0, i - 1)]);
     return i === 0 ? [-1, 0, 0] : i === row.length - 1 ? [1, 0, 0] : vNorm([-t[1], t[0], 0]);
   };
-  const upper = ([s, w]) => {
-    const [i, k] = underPoint(mainRings, s, w);
-    return onShell(mainRings, i, k).p[2];
-  };
+  const upper = ([s, w]) => frameOn(mainRings, s, w).p[2];
   const heel = ring(.079), root = ring(.099);
   const corner = heel.map(p => [p[0], p[1], upper(p)]);
   const base = heel.map((p, i) => {
@@ -497,9 +460,7 @@ function addNoseKeel(mesh) {
     else sample(0, nw);
     const ring = ix.map(i => {
       const p = r[i];
-      const along = bisector(r[Math.max(0, i - 1)], p, r[Math.min(nw, i + 1)]);
-      const up = bisector(rows[Math.max(0, k - 1)][i], p, rows[Math.min(rows.length - 1, k + 1)][i]);
-      const n = vCross(up, along);
+      const n = latticeNormal(rows, k, i);
       if (!i || i === nw) n[1] = 0;
       return { t: xs[i], p, id: mesh.v(p, k === rows.length - 1 ? lip[i].n : vNorm(n), ZONE.CARBON, .85) };
     });

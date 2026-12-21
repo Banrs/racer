@@ -1,12 +1,12 @@
 // Inner surface of the duct behind the front wheel.
-import { cubicPts, linspace, lerp, sstep5, vAdd, vDot, vLerp, vScale, vSub } from './cad.js';
+import { ZONE } from '../../carslot.js';
+import { cubicPts, emitLattice, linspace, lerp, sstep5, vAdd, vDot, vLerp, vScale, vSub } from './cad.js';
 import { panelEdge } from './body.js';
-import { loftGrid, roofEdge } from './sideCarbon.js';
+import { roofEdge } from './sideCarbon.js';
 
 // Match the underside at the rolled opening and carry the real section
 // of the jamb forward to a free edge above the suspension.
 function addMouthRoof(mesh) {
-  const v0 = mesh.vertexCount, i0 = mesh.i.length;
   const end = panelEdge('jamb', 0, 0, [0, 8]);
   const a = end[0].p, b = end.at(-1).p;
   const section = end.map(({ p, n }) => {
@@ -30,15 +30,13 @@ function addMouthRoof(mesh) {
       return { p: vLerp(q, vAdd(endP, diff), seat) };
     });
   });
-  loftGrid(mesh, rows, false);
-  mesh.mirrorRange(v0, i0);
+  emitLattice(mesh, rows, { zone: ZONE.CARBON, ao: .85 });
 }
 
 // Plenum behind the six oblique openings. The inner face slopes down
 // towards the rear and narrows under the overhanging rear shoulder.
 // Cross-sections are measured along the tilted face of the sidepod.
 function addOutletDuct(mesh) {
-  const v0 = mesh.vertexCount, i0 = mesh.i.length;
   const sections = [
     [-.335, -.143, .132, .014], [-.218, -.142, .152, .004], [-.122, -.137, .178, -.006],
     [-.035, -.129, .207, -.016], [.070, -.098, .224, -.030], [.215, -.056, .238, -.052],
@@ -55,8 +53,7 @@ function addOutletDuct(mesh) {
       ...linspace(start + .008, end - .008, 6).map(t => at(t, h)),
       at(end - .002, h - .002), at(end, h - .006), at(end - .002, h - .016), at(end - .009, h - .045)];
   });
-  loftGrid(mesh, rows, false);
-  mesh.mirrorRange(v0, i0);
+  emitLattice(mesh, rows, { zone: ZONE.CARBON, ao: .85 });
 }
 
 function addLiners(mesh) {

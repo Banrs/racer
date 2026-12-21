@@ -45,9 +45,7 @@ function loft(mesh, rows, zone, ao = .8, caps = true) {
     if ((j === 0 && caps && caps !== 'end') || (j === end && caps && caps !== 'start')) {
       const centre = mean(row);
       const normal = vScale(vNorm(vCross(vSub(row[1], row[0]), vSub(centre, row[0]))), j ? sign : -sign);
-      const mid = mesh.v(metres(centre), normal, zone, ao);
-      const cap = row.map(p => mesh.v(metres(p), normal, zone, ao));
-      for (let i = 0; i < n; ++i) mesh.tri(mid, cap[i], cap[(i + 1) % n]);
+      mesh.fan(metres(centre), row.map(metres), normal, zone, ao, { closed: true });
     }
   }
 }

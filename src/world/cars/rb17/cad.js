@@ -342,6 +342,12 @@ class CarMesh {
     this.tri(a, c, d);
   }
 
+  // A flat end: a fan from `centre` to the points of `rim`, all with one normal.
+  fan(centre, rim, normal, zone, ao, { part, closed = false } = {}) {
+    const hub = this.v(centre, normal, zone, ao, 0, 0, part), ids = rim.map(p => this.v(p, normal, zone, ao, 0, 0, part));
+    for (let i = closed ? 0 : 1; i < ids.length; i++) this.tri(hub, ids[closed ? i : i - 1], ids[closed ? (i + 1) % ids.length : i]);
+  }
+
   mirrored(fn) { const v = this.vertexCount, i = this.i.length; fn(); this.mirrorRange(v, i); }
   // Emit a mirrored copy of triangles/vertices added since vStart / iStart across w = 0 (MODEL x = 0)
   mirrorRange(vStart, iStart) {
@@ -879,6 +885,34 @@ function emitSweep(mesh, spine, sectionFn, opts = {}) {
   if (mirror) mesh.mirrorRange(vStart, iStart);
 }
 
+// Normal of a lattice of points at (i, j), from the equal-weight tangents along its column and its row.
+function latticeNormal(rows, i, j) {
+  const at = (i, j) => rows[clamp(i, 0, rows.length - 1)][clamp(j, 0, rows[0].length - 1)], p = rows[i][j];
+  return vCross(bisector(at(i - 1, j), p, at(i + 1, j)), bisector(at(i, j - 1), p, at(i, j + 1)));
+}
+
+// A surface through rows of points, or of { p, n } where some normals are prescribed. `flip` turns the others over, and a
+// collapsed end of the last row takes its normal from the row before. `onAxis` keeps the first row flat across w = 0.
+function emitLattice(mesh, rows, { flip = false, onAxis = false, zone, ao = 1, part, mirror = true }) {
+  const start = mesh.vertexCount, first = mesh.i.length, points = rows.map(row => row.map(q => q.p ?? q)), m = rows[0].length;
+  rows.forEach((row, i) => row.forEach((q, j) => {
+    const p = points[i][j];
+    let n = q.n ?? latticeNormal(points, i, j);
+    if (vLen(n) <= 1e-14) n = latticeNormal(points, i - 1, j);
+    if (onAxis && i === 0) n[1] = 0;
+    mesh.v(p, flip && !q.n ? vScale(n, -1) : n, zone, typeof ao === 'function' ? ao(p, i, j) : ao, 0, 0, part);
+    if (!i || !j) return;
+    const d = start + i * m + j, b = d - m;
+    if (flip) mesh.quad(b - 1, b, d, d - 1); else mesh.quad(b - 1, d - 1, d, b);
+  }));
+  if (mirror) mesh.mirrorRange(start, first);
+}
+
+// A turned rod from a to b. One row is [fraction along, radius].
+function emitRod(mesh, a, b, rows, opts) {
+  emitSweep(mesh, rows.map(([t]) => vLerp(a, b, t)), (_, phi, i) => [rows[i][1] * Math.cos(phi), rows[i][1] * Math.sin(phi)], opts);
+}
+
 // Closed body sections perpendicular to the car axis, counterclockwise
 // in [width, height]. Include the last-to-first face in the tangent field.
 // At the ends the cap is in the station plane even on a steep taper.
@@ -946,4 +980,4 @@ function emitThickSurface(mesh, surf, us, vs, thickness, { zone, ao = 1, part = 
   if (mirror) mesh.mirrorRange(start, first);
 }
 
-export { TAU, chordLengths, bisector, splineTangent, clamp, lerp, sstep, sstep5, vAdd, vSub, vScale, vDot, vCross, vLen, vNorm, vLerp, linspace, CubicSpline1D, pchipPts, cubicPts, BicubicSurface, UniformField, analyticSurface, sdfPolygon, CarMesh, emitRows, emitSurface, emitTrimFlange, emitRevolve, emitSweep, emitStationLoft, emitThickSurface };
+export { TAU, chordLengths, bisector, splineTangent, clamp, lerp, sstep, sstep5, vAdd, vSub, vScale, vDot, vCross, vLen, vNorm, vLerp, linspace, CubicSpline1D, pchipPts, cubicPts, BicubicSurface, UniformField, analyticSurface, sdfPolygon, CarMesh, emitRows, emitSurface, emitTrimFlange, emitRevolve, emitSweep, emitRod, latticeNormal, emitLattice, emitStationLoft, emitThickSurface };

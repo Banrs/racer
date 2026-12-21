@@ -1,7 +1,7 @@
 // The undercut below the door carries on to the inboard edge of the long slot
 // in the floor. The second blade is a separate pressing supported across it.
 import { ZONE } from '../../carslot.js';
-import { clamp, cubicPts, lerp, linspace, pchipPts, sstep5, vCross, vNorm, vSub } from './cad.js';
+import { clamp, cubicPts, emitLattice, lerp, linspace, pchipPts, sstep5, vCross, vSub } from './cad.js';
 import { emitSkin, rollEdges } from './panels.js';
 import { SERVICE_LINE, panelEdge, panelSurface, planFor } from './body.js';
 import { addSideCarbon, carbonPlate } from './sideCarbon.js';
@@ -100,16 +100,10 @@ function addUndercut(mesh) {
   // Use the actual panel tessellation for the join, including the two trim
   // intersections. The first row also borrows the panel's exact normals.
   const rows = seam.map(undercutSection);
-  let prev;
-  for (let i = 0; i < rows.length; i++) {
-    const here = rows[i], a = rows[Math.max(0, i - 1)], b = rows[Math.min(i + 1, rows.length - 1)];
-    const row = here.map((p, j) => {
-      const n = j ? vNorm(vCross(vSub(b[j], a[j]), vSub(here[Math.min(j + 1, here.length - 1)], here[j - 1]))) : seam[i].n;
-      return mesh.v(p, n, ZONE.CARBON);
-    });
-    if (prev) for (let j = 1; j < row.length; j++) mesh.quad(prev[j - 1], row[j - 1], row[j], prev[j]);
-    prev = row;
-  }
+  emitLattice(mesh, rows.map((here, i) => here.map((p, j) => {
+    const a = rows[Math.max(0, i - 1)], b = rows[Math.min(i + 1, rows.length - 1)];
+    return { p, n: j ? vCross(vSub(b[j], a[j]), vSub(here[Math.min(j + 1, here.length - 1)], here[j - 1])) : seam[i].n };
+  })), { zone: ZONE.CARBON, mirror: false });
   mesh.mirrorRange(v0, i0);
 }
 

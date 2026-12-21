@@ -1,33 +1,27 @@
 // Carbon beside the sill: the vane behind the front wheel with its shelf, the fence ahead of the rear wheel, the floor
 // stay and the fixings of the undercut. Edges triangulated from photographs 003, 004, 006 and 007 (see HANDOFF.md).
 import { ZONE } from '../../carslot.js';
-import { analyticSurface, clamp, cubicPts, emitSweep, lerp, linspace, pchipPts, sstep5, vAdd, vDot, vLen, vLerp, vScale, vSub, vNorm, vCross, bisector } from './cad.js';
+import { analyticSurface, clamp, cubicPts, emitLattice, emitRod, emitRows, latticeNormal, lerp, linspace, pchipPts, sstep5, vAdd, vDot, vLen, vLerp, vScale, vSub, vNorm, vCross, bisector } from './cad.js';
 
 import { panelEdge, panelSurface } from './body.js';
 
 // A thin moulded part, described on the neutral surface. Offset along the
 // local normal, then turn the two faces into each other round the perimeter.
 // Rounding is continuous at the four corners as well as along the free edges.
-function carbonPlate(mesh, rows, { half = .002, radius = 1, gauge = null, opening = null, zone = ZONE.CARBON, ao = .85, mirror = true } = {}) {
+function carbonPlate(mesh, rows, { half, gauge = null, opening = null, zone = ZONE.CARBON, ao = .85, mirror = true }) {
   const v0 = mesh.vertexCount, i0 = mesh.i.length;
   const n = rows.length, m = rows[0].length;
-  const at = (i, j) => rows[clamp(i, 0, n - 1)][clamp(j, 0, m - 1)];
   const net = rows.map((row, i) => row.map((p, j) => {
-    const u = bisector(at(i - 1, j), p, at(i + 1, j)), v = bisector(at(i, j - 1), p, at(i, j + 1));
-    const normal = vNorm(vCross(u, v));
+    const normal = vNorm(latticeNormal(rows, i, j));
     const t = typeof half === 'number' ? half : half(p, i, j);
     const d = gauge ? gauge(p, normal, i, j) : vScale(normal, t);
     return { p, normal, t, d, upper: vAdd(p, d), lower: vSub(p, d) };
   }));
+  const [upper, lower] = ['upper', 'lower'].map(side => net.map(row => row.map(q => q[side])));
   for (let i = 0; i < n; i++) for (let j = 0; j < m; j++) {
-    const q = net[i][j];
-    const normal = side => {
-      if (!gauge) return q.normal;
-      const p = (x, y) => net[clamp(x, 0, n - 1)][clamp(y, 0, m - 1)][side];
-      return vNorm(vCross(bisector(p(i - 1, j), q[side], p(i + 1, j)), bisector(p(i, j - 1), q[side], p(i, j + 1))));
-    };
-    q.a = mesh.v(q.upper, normal('upper'), zone, ao);
-    const behind = vScale(normal('lower'), -1);
+    const q = net[i][j], normal = rows => gauge ? vNorm(latticeNormal(rows, i, j)) : q.normal;
+    q.a = mesh.v(q.upper, normal(upper), zone, ao);
+    const behind = vScale(normal(lower), -1);
     if (!opening || !opening(i, j, q.lower, behind)) q.b = mesh.v(q.lower, behind, zone, ao);
   }
   for (let i = 1; i < n; i++) for (let j = 1; j < m; j++) {
@@ -46,8 +40,8 @@ function carbonPlate(mesh, rows, { half = .002, radius = 1, gauge = null, openin
     const flat = gauge ? sstep5(t, 2 * t, vLen(d)) : 0;
     for (let k = 1; k < steps; k++) {
       const angle = k * Math.PI / steps, c = Math.cos(angle), s = Math.sin(angle);
-      let q = vAdd(p, vAdd(vScale(d, c), vScale(out, t * radius * s)));
-      let n = vAdd(vScale(normal, radius * c), vScale(out, s));
+      let q = vAdd(p, vAdd(vScale(d, c), vScale(out, t * s)));
+      let n = vAdd(vScale(normal, c), vScale(out, s));
       if (flat) {
         // The wide shoe turns underneath at both sides onto a flat seat.
         const along = vNorm(d), down = vNorm(vCross(e, along));
@@ -133,22 +127,8 @@ const roofEdge = [
 ];
 
 function addMouthLip(mesh) {
-  const v0 = mesh.vertexCount, i0 = mesh.i.length;
-  let last;
-  for (const section of rim) {
-    const row = section.map(({ p, n, t }) => ({ t, id: mesh.v(p, n, ZONE.PAINT) }));
-    if (last) {
-      let i = 0, j = 0;
-      while (i < last.length - 1 || j < row.length - 1) {
-        const a = last[i], b = row[j];
-        if (j === row.length - 1 || (i < last.length - 1 && last[i + 1].t + a.t < row[j + 1].t + b.t)) {
-          mesh.tri(a.id, b.id, last[++i].id);
-        } else mesh.tri(a.id, b.id, row[++j].id);
-      }
-    }
-    last = row;
-  }
-  mesh.mirrorRange(v0, i0);
+  const keys = row => row.map((_, i) => i);
+  emitRows(mesh, { frame: (i, j) => rim[i][j] }, keys(rim), i => keys(rim[i]), { zone: ZONE.PAINT, coordinate: (i, j) => rim[i][j].t });
 }
 
 // The edge sweeps out across the air coming off the wheel, then turns
@@ -176,27 +156,6 @@ function vaneWidth(s, h) {
     return lerp(curve, width + (w - width) * u ** (slope * reach / (w - width)), atFoot);
   }
   return vanePoint((s - LEAD_S) / (edgeS.eval(h) - LEAD_S), h)[1];
-}
-
-// Surface rows can start or end on a prescribed tangent plane. Compute
-// the other normals from chords on the actual loft, even around the fillet.
-function loftGrid(mesh, grid, reverse, zone = ZONE.CARBON) {
-  const last = grid.length - 1, width = grid[0].length - 1;
-  const rows = grid.map((row, i) => row.map(({ p, n }, j) => {
-    if (!n) {
-      const x = bisector(grid[Math.max(0, i - 1)][j].p, p, grid[Math.min(i + 1, last)][j].p);
-      const y = bisector(row[Math.max(0, j - 1)].p, p, row[Math.min(width, j + 1)].p);
-      n = reverse ? vCross(y, x) : vCross(x, y);
-    }
-    return mesh.v(p, n, zone, .85);
-  }));
-  for (let i = 1; i < rows.length; i++) {
-    const a = rows[i - 1], b = rows[i];
-    for (let j = 1; j <= width; j++) {
-      if (reverse) mesh.quad(a[j - 1], a[j], b[j], b[j - 1]);
-      else mesh.quad(a[j - 1], b[j - 1], b[j], a[j]);
-    }
-  }
 }
 
 function addVane(mesh) {
@@ -275,7 +234,8 @@ function attachShelf(mesh, socket, foot) {
       p: vAdd(p, vScale(orient(vSub(a.p, foot[0].p)), gauge)), n: orient(a.n),
     }));
   });
-  loftGrid(mesh, edge, true);
+  const skin = { zone: ZONE.CARBON, ao: .85, mirror: false };
+  emitLattice(mesh, edge, { ...skin, flip: true });
   const underside = panelEdge('fenderF', 26).reverse();
   const stations = [...underside.map(({ p }) => (underside[0].p[1] - p[1]) / .246), ...linspace(.16, 1, 9)];
   const project = (v, n) => vSub(v, vScale(n, vDot(v, n)));
@@ -315,7 +275,7 @@ function attachShelf(mesh, socket, foot) {
     ...foot.map((_, j) => fillet(edge.length - 1, j)),
     ...edge.slice(0, -1).map((_, i) => fillet(i, m)).reverse(),
   ];
-  loftGrid(mesh, loft, false);
+  emitLattice(mesh, loft, skin);
   // Leading radius in the wheel well. The top and underside spread
   // into the same aperture on this side of the vane as on the other.
   const lower = loft[0], upper = loft.at(-1);
@@ -334,8 +294,7 @@ function attachShelf(mesh, socket, foot) {
       return { p: vAdd(p, follow) };
     });
   });
-  loftGrid(mesh, nose, false);
-
+  emitLattice(mesh, nose, skin);
 }
 
 // Fence ahead of the rear wheel.
@@ -419,9 +378,8 @@ function addFixings(mesh, surface) {
 // The blade is carried across the open slot by swept ribs. The second rib
 // shares its outboard fastening with the clevis on the diagonal stay.
 function addStay(mesh, bladeHeight) {
-  const carbon = ZONE.CARBON, steel = ZONE.METAL;
-  const pin = (p, q, r, zone = steel) => emitSweep(mesh, [p, q],
-    (_, phi) => [r * Math.cos(phi), r * Math.sin(phi)], { zone, nSect: 14 });
+  const steel = ZONE.METAL;
+  const pin = (p, q, r) => emitRod(mesh, p, q, [[0, r], [1, r]], { zone: steel, nSect: 14 });
   for (const [s, dx, width] of [[.159, .027, .994], [.531, .035, .995], [.772, .031, .992]]) {
     const ribs = linspace(0, 1, 8).map(t => {
       const w = lerp(.960, width, t), x = s + t * dx;
@@ -439,11 +397,7 @@ function addStay(mesh, bladeHeight) {
   pin(at(.933), at(1.007), .00385);
   // A tapered socket where the stay enters the body.
   const radii = [.0033, .0059, .0065, .0065, .0063, .0061, .0058, .0055, .0052];
-  emitSweep(mesh, linspace(-.014, .071, radii.length).map(at),
-    (t, a) => {
-      const r = radii[Math.round(t * (radii.length - 1))];
-      return [r * Math.cos(a), r * Math.sin(a)];
-    }, { zone: carbon, nSect: 18 });
+  emitRod(mesh, head, foot, linspace(-.014, .071, radii.length).map((t, i) => [t, radii[i]]), { zone: ZONE.CARBON, nSect: 18 });
   pin(at(.071), at(.080), .0051);
   const shoe = linspace(-.016, .016, 5).map(ds => linspace(-.005, .013, 5).map(dw => {
     const x = foot[0] + ds, w = foot[1] + dw;
@@ -471,4 +425,4 @@ function addSideCarbon(mesh, bladeHeight, surface) {
   addFixings(mesh, surface);
 }
 
-export { loftGrid, addSideCarbon, carbonPlate, roofEdge, vaneWidth };
+export { addSideCarbon, carbonPlate, roofEdge, vaneWidth };

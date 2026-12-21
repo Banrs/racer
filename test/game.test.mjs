@@ -17,7 +17,7 @@ const models = [model('ferrari_499p', 'lmh'), model('rb17', 'f1')];
 // the renderer's objects: every call does nothing
 const noop = () => {};
 const cars = new Proxy({}, { get: (t, k) => (k in t ? t[k] : noop), set: (t, k, v) => { t[k] = v; return true; } });
-const game = () => new Game({ track, cars, models, sampler: { height: () => 0 }, input: null, setEvening: null });
+const game = () => new Game({ track, cars, models, sampler: { height: () => 0 }, setEvening: null });
 
 test('mixed fields of small grids start, the player within their own class', () => {
   const g = game();
@@ -43,6 +43,17 @@ test('a race started from the menu draws its own seed, so no two share a weather
   // main.js needs a browser, so read it: startRace passes a new seed, and an online race's (o.net) replaces it
   const main = readFileSync(new URL('../src/main.js', import.meta.url), 'utf8');
   assert.match(main, /g\.start\(\{[^}]*seed: o\.seed \?\? raceSeed\(\), \.\.\.o\.net \}\)/);
+});
+
+test('the title changes its time of day without a new race', () => {
+  const suns = [], g = new Game({ track, cars, models, sampler: { height: () => 0 }, setEvening: (t) => suns.push(t) });
+  g.start({ demo: true, car: 'rb17', timeOfDay: 'afternoon' });
+  const race = g.race;
+  g.update(1 / 60);
+  g.setTimeOfDay('night');
+  assert.equal(suns.at(-1), 2.05, 'the middle of the night');
+  g.update(1 / 60);
+  assert.deepEqual([g.race === race, g.evening, suns.at(-1)], [true, 2.05, 2.05], 'the same race, and it stays there');
 });
 
 test('a race whose weather moves runs from its first frame', () => {
@@ -134,44 +145,6 @@ test('with the controls off a start waits for the driver, and a race under way r
   assert.ok(Math.abs(race.time - t0 - 2) < 0.01, `2 s with the controls off: the session clock moved ${(race.time - t0).toFixed(2)} s`);
 });
 
-test('hotlap: the lap kept as the fastest is only replaced by a faster one for its circuit and car class', () => {
-  const store = new Map(), had = globalThis.localStorage;
-  globalThis.localStorage = { getItem: (k) => store.get(k) ?? null, setItem: (k, v) => { store.set(k, String(v)); } };
-  const kept = () => JSON.parse(store.get('alpenglow.bestLap')), last = () => JSON.parse(store.get('alpenglow.lastLap'));
-  // one run: a new car (as Restart makes), three seconds of samples, then its lap done in `duration`
-  const run = (g, duration, carClass = 'lmh') => {
-    const car = { lap: 1, lapsDone: 0, lastLap: 0, bestLap: 0, finished: false, lapStart: 0, isPlayer: true, p: { carClass }, input: { throttle: 1, brake: 0 },
-      s: 0, d: 0, speed: 60, steer: 0, gear: 5, rpm: 9000, pos: [0, 0, 0], vel: [0, 0, 60], accel: [0, 0, 0], aero: { downforce: 0, straightMode: 0 }, wheels: [] };
-    const race = { track, time: 0 };
-    g.opts = { hotlap: true }; g._lapRec = null;
-    for (let i = 0; i < 30; i++) { race.time = i * 0.1; g._recordLap(car, race); }
-    car.lapsDone = 1; car.lastLap = car.bestLap = duration; car.finished = true;
-    g._recordLap(car, race);
-  };
-  try {
-    const g = game();
-    run(g, 82.469);
-    assert.equal(kept().standard.duration, 82.469);
-    assert.equal(kept().track, 'arvenne');
-    run(g, 107.334);
-    assert.equal(kept().standard.duration, 82.469, 'a slower second run leaves the fastest lap');
-    assert.equal(g.bestLapTrace.standard.duration, 82.469);
-    assert.equal(last().standard.duration, 107.334, 'the last lap is the last one driven');
-    // after a reload the stored lap is the one to beat
-    const g2 = game();
-    run(g2, 90);
-    assert.equal(kept().standard.duration, 82.469);
-    assert.equal(g2.bestLapTrace.standard.duration, 82.469);
-    run(g2, 81.9);
-    assert.equal(kept().standard.duration, 81.9, 'a faster lap takes its place');
-    // no lap is kept for another class (or circuit): its first lap is the fastest, however slow
-    run(g2, 95, 'f1');
-    assert.deepEqual([kept().standard.duration, kept().carClass], [95, 'f1']);
-    run(g2, 99, 'f1');
-    assert.equal(kept().standard.duration, 95);
-  } finally { globalThis.localStorage = had; }
-});
-
 test('results: a car still running has no time, and the page follows the classification until it is final', () => {
   const g = game();
   g.start({ car: 'rb17', cars: 4, playerSlot: 3, laps: 2 });
@@ -207,10 +180,6 @@ test('results: a car still running has no time, and the page follows the classif
   assert.deepEqual([r.final, r.provisional, r.totalTime, r.place, by[me.index].gap, by[c.index].gap], [false, false, 260, 4, 54, 0]);
   race.complete = true;
   assert.equal(g.results().final, true);
-  // main.js needs a browser, so read it: results shown once are refreshed in place until they are final
-  const main = readFileSync(new URL('../src/main.js', import.meta.url), 'utf8');
-  assert.match(main, /ui\.showResults\(r\); app\.flow = 'results'; app\.resultsFinal = r\.final;/);
-  assert.match(main, /app\.flow === 'results' && !app\.resultsFinal && [^\n]*\{\n[^}]*ui\.updateResults\(r\); app\.resultsFinal = r\.final;/);
 });
 
 // A connected client with a fake socket; msg() feeds it a server message.
@@ -278,7 +247,7 @@ test('online: an end while the circuit builds clears the status and starts nothi
 test('The two projectors follow the rendered car and its Auto, On and Off switch', () => {
   const lampCar = { ...model('redbull_rb17', 'track'), wiper: true,
     anchors: { headlights: [[-0.9, 0.52, -2.09], [0.9, 0.52, -2.09]] } };
-  const g = new Game({ track, cars, models: [lampCar], sampler: { height: () => 0 }, input: null, setEvening: null });
+  const g = new Game({ track, cars, models: [lampCar], sampler: { height: () => 0 }, setEvening: null });
   const packed = [];
   g.renderer = { sunSin: 0.5, time: 0, rain: 0 };
   g.lights = { clearDynamic() { packed.length = 0; }, addDynamic(l) { packed.push(structuredClone(l)); }, dynFree() { return 32 - packed.length; } };
@@ -377,6 +346,39 @@ test('the spray sheet emits every wet tick with the same total area across frame
         }
         assert.ok(Math.abs(area - 3 * 0.01 * 0.13 / (mode === 1 ? 900e-6 : 450e-6)) < 1e-5);
       }
+    }
+  }
+});
+
+test('a distant car trails the same plume at any frame rate', () => {
+  const plume = (hz, wet) => {
+    const g = game();
+    g.start({ car: 'ferrari_499p', cars: 1, playerSlot: 0, laps: 1 });
+    g.renderer = { rain: 1, wind: [0, 0, 0] };
+    g.wet = wet;
+    const car = g.race.player, fx = g.fx = new Particles();
+    car.reset(120, 0, 70);
+    for (const w of car.wheels) { w.contact = true; w.surface = 0; }
+    g.camera.world.set([car.pos[0] - 200, car.pos[1], car.pos[2]], 12);
+    let area = 0, puffs = 0, speed = 0;
+    for (let i = 0; i < hz; i++) {
+      for (let k = 0; k < 3; k++) car.pos[k] += car.vel[k] / hz;
+      fx.ne = fx.spawn = 0;
+      g._effects(1 / hz);
+      if (!fx.ne) continue;
+      assert.equal(fx.ne, 1);
+      area += fx.em[19] * fx.spawn; puffs += fx.spawn; speed = Math.hypot(fx.em[4], fx.em[5], fx.em[6]);
+    }
+    return { area, puffs, speed };
+  };
+  for (const wet of [1, 0.28]) {                       // (a soaked track, and one so nearly dry that a frame's share is tiny)
+    const at60 = plume(60, wet);
+    assert.ok(at60.area > 0 && Math.abs(at60.speed - 17.5) < 0.01, `${at60.area} m^2 at ${at60.speed} m/s`);
+    for (const hz of [30, 45, 144, 240]) {
+      const p = plume(hz, wet);
+      assert.ok(Math.abs(p.area / at60.area - 1) < 0.02, `wet ${wet}, ${hz} fps: ${p.area.toFixed(3)} m^2 a second against ${at60.area.toFixed(3)}`);
+      assert.ok(Math.abs(p.puffs - at60.puffs) <= 1, `${hz} fps: ${p.puffs} puffs against ${at60.puffs}`);
+      assert.ok(Math.abs(p.speed - at60.speed) < 0.01, `${hz} fps: ${p.speed} m/s against ${at60.speed}`);
     }
   }
 });

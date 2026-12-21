@@ -1445,16 +1445,12 @@ class Particles {
   flash(x, y, z, vx, vy, vz, fx, fy, fz) {
     for (let k = 0; k < 3; k++) this._e(8, 1, x, y, z, vx, vy, vz, fx, fy, fz, k, 0, 0, 0, 0, 0, 0, 0, 0);
   }
-  // Distant cars (50-140 m): emit wide soft plume puffs along their path so straights have realistic spray haze
-  farSource(x0, y0, z0, x1, y1, z1, sl, sy, q, f, u, r) {
-    const qW = q[0] || 0, qS = q[1] || 0, qL = q[2] || 0, qD = q[3] || 0;
-    const tot = qW + qS + qL + qD;
-    if (tot < 0.002) return;
+  // A distant car's plume: wide soft puffs, so straights have realistic spray haze. plumeRate: how many a second; area:
+  // the cross-section of one (m^2, as near), of water, smoke, gravel dust and soil dust.
+  get plumeRate() { return 60 * Math.max(1, Math.round(2 * this._tierScale)); }
+  farSource(x, y, z, v, f, u, r, n, area, [qW, qS, qL, qD]) {
     const kind = qS > qW && qS >= qL && qS >= qD ? 12 : qL > qW && qL >= qD ? 13 : qD > qW ? 14 : 10;
-    const n = Math.max(1, Math.round(2 * this._tierScale));
-    const vx = (x1 - x0) * 15, vy = (y1 - y0) * 15, vz = (z1 - z0) * 15;
-    const op = tot / n;                                     // (m^2 of cross-section a puff, as near)
-    this._e(kind, n, x1, y1 - 0.8, z1, vx, vy, vz, f[0], f[1], f[2], sl * 0.55, u[0], u[1], u[2], sy * 0.6, r[0], r[1], r[2], op, 0.95, kind === 10 ? 1.6 : 1.8, 1.2);
+    this._e(kind, n, x, y, z, v[0] / 4, v[1] / 4, v[2] / 4, f[0], f[1], f[2], 1.375, u[0], u[1], u[2], 0.72, r[0], r[1], r[2], area, 0.95, kind === 10 ? 1.6 : 1.8, 1.2);
   }
 
   setCars(list) { this.air.setCars(list); }

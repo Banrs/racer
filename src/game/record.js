@@ -53,6 +53,11 @@ class SessionRecord {
     this.entered = enterSession(r, this.ctx);
     return this.entered;
   }
+
+  // Puts the results up; then, called every frame, brings the page up to date twice a second until they are final.
+  show(ui) { this._page(ui.showResults); }
+  update(dt, ui) { if (!this.final && (this.clock += dt) >= 0.5) this._page(ui.updateResults); }
+  _page(draw) { const r = this.results(); draw(r); this.final = r.final; this.clock = 0; }
 }
 
-export { enterSession, SessionRecord };
+export { SessionRecord };

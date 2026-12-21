@@ -360,4 +360,4 @@ function gearForSpeed(p, v) {
   return p.ratios.length;
 }
 
-export { G, AIR_DENSITY, SIM_HZ, RAD_TO_RPM, F1_2030, classParams, makeCarParams, engineTorque, motorAxleTorque, brakePressureAt, brakePedalDemand, driveForceAt, aeroHoldTrim, aeroClA, aeroCdA, aeroDownforce, aeroDrag, gearForSpeed };
+export { G, AIR_DENSITY, SIM_HZ, RAD_TO_RPM, classParams, makeCarParams, engineTorque, motorAxleTorque, brakePressureAt, brakePedalDemand, driveForceAt, aeroHoldTrim, aeroClA, aeroCdA, aeroDownforce, aeroDrag, gearForSpeed };

@@ -62,6 +62,8 @@ function outputRatio(dpr, cssW, cssH, auto) {
   return auto ? Math.min(ratio, Math.max(1, Math.sqrt(3.15e6 / Math.max(1, cssW * cssH)))) : ratio;
 }
 
+// common display rates (Hz)
+const RATES = [30, 50, 60, 72, 75, 90, 100, 120, 144, 165, 240];
 const TIERS = ['low', 'medium', 'high', 'ultra'];
 const MIN_DETAIL = [SCALE_MIN, 0.6, 0.7, 0.8];
 
@@ -69,7 +71,7 @@ const MIN_DETAIL = [SCALE_MIN, 0.6, 0.7, 0.8];
 // and from timer noise. The queue completion already used by the frame
 // pacer supplies service time when GPU timestamps are unavailable.
 class AutoQuality {
-  constructor() { this.reset(); }
+  constructor() { this.ticks = []; this.reset(); }
 
   reset() {
     this.cooldown = this.hold = this.cost = 0;
@@ -85,6 +87,19 @@ class AutoQuality {
   _clear() {
     this.elapsed = this.frames = this.busy = this.submits = 0;
     this.gpu = this.samples = this.longest = this.peak = 0;
+  }
+
+  // The interval (s) between two display ticks. Every 120 of them, the display's rate is what the fastest tenth shows. A
+  // slower one (another monitor, a low-power mode) has to show twice, on a GPU that would keep up with the rate held so
+  // far: one that is behind holds the ticks back too.
+  tick(app, interval) {
+    if (interval > 0.002) this.ticks.push(interval);
+    if (this.ticks.length < 120) return;
+    const seen = 1 / this.ticks.sort((a, b) => a - b)[12], now = app.refreshHz || 60, before = this.slower;
+    const hz = RATES.reduce((a, b) => (Math.abs(b - seen) < Math.abs(a - seen) ? b : a));
+    this.ticks.length = 0;
+    this.slower = seen < now / 1.15 && this.cost > 0 && this.cost * now < 0.85 ? hz : 0;
+    if (seen > now * 1.15 || (this.slower && before === hz)) { app.refreshHz = hz; this.reset(); }
   }
 
   update(app, dt, service, sample, maxScale, phone) {

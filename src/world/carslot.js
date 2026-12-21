@@ -30,7 +30,9 @@
 //     driverEye: [x,y,z],               OPTIONAL fitted neutral eye shared by the camera and driver.
 //                                       cockpitPitch (rad) and cockpitFov (deg) apply directly.
 //     cockpit: [x,y,z],                 Legacy seat reference with a class-specific sightline offset.
-//     neck: [x,y,z],                    OPTIONAL F1 driver's head rotation pivot at the top of the neck
+//     neck: [x,y,z],                    F1 driver's head rotation pivot at the top of the neck
+//     haloGuide: [[x,y,z], ...],        OPTIONAL F1 halo: the hoop's left and right flanks, then points down the
+//                                       underside of its pillar. The T-cam HUD sits below them.
 //     wheelDisplay: { centre, right, up }   OPTIONAL the steering wheel's screen: its centre and its half extents to
 //                                       the right and up (vectors, metres). Triangles of ZONE.DISPLAY inside that
 //                                       rectangle show the live display image (ui/onboard.js draws it).
@@ -102,30 +104,7 @@ const AERO_CHANNELS = ['frontFlap', 'rearWing', 'airBrake', 'lowDrag'];
 //   door      rs.door: 0 shut .. 1 fully open (the driver's door in the Le Mans start, see race.doorOpen)
 const RIG_CHANNELS = ['steer', 'rpm', 'interior', 'lamp', 'compFL', 'compFR', 'compRL', 'compRR', 'passengerDoor', 'wiper', 'x0', 'door'];
 
-function partBounds(mesh, part) {
-  if (!(part > 0) || !mesh?.parts) return null;
-  const { positions, parts } = mesh;
-  const min = [Infinity, Infinity, Infinity], max = [-Infinity, -Infinity, -Infinity];
-  for (let i = 0; i < parts.length; i++) {
-    if (parts[i] !== part) continue;
-    for (let k = 0; k < 3; k++) {
-      const x = positions[i * 3 + k];
-      min[k] = Math.min(min[k], x); max[k] = Math.max(max[k], x);
-    }
-  }
-  return min[0] < Infinity ? { min, max } : null;
-}
-
-function driverHeadRig(model) {
-  if (model.class !== 'f1') return null;
-  const part = model.headPart ?? 4, neck = model.anchors?.neck;
-  if (part > 0 && neck) return { part, neck };
-  // The first F1 imports tag the helmet but have no neck anchor. Use the base of that helmet.
-  const bounds = partBounds(model.body, part);
-  if (!bounds) return null;
-  const { min, max } = bounds;
-  return { part, neck: [(min[0] + max[0]) * 0.5, min[1], (min[2] + max[2]) * 0.5] };
-}
+const driverHeadRig = (model) => (model.class === 'f1' ? { part: model.headPart ?? 4, neck: model.anchors.neck } : null);
 
 const ZONE = {
   PAINT: 0,       // main body colour (clear-coated; the livery pattern may tint parts of it with the accent colour)
@@ -458,4 +437,4 @@ function prototypeCar() {
   return standIn;
 }
 
-export { AERO_CHANNELS, RIG_CHANNELS, partBounds, driverHeadRig, ZONE, PROTOTYPE, prototypeCar };
+export { AERO_CHANNELS, RIG_CHANNELS, driverHeadRig, ZONE, PROTOTYPE, prototypeCar };

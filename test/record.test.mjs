@@ -127,12 +127,28 @@ test('a network race is never entered, and its results follow the race to the en
   assert.notEqual(rec.results(), r, 'not kept: each call reads the race again');
 });
 
-test('main.js enters the session from its results, and settles them on the way out', () => {
+test('the results page follows the classification twice a second until it is final', () => {
+  const { race, me, others, rec, home } = round(9), shown = [];
+  const ui = { showResults: (r) => shown.push(['show', r]), updateResults: (r) => shown.push(['update', r]) };
+  const pages = () => shown.splice(0).map(([page, r]) => [page, r.final, r.classification.filter((e) => e.finished).length]);
+  home(others[0], 180); home(me, 185);
+  rec.show(ui);
+  assert.deepEqual(pages(), [['show', false, 2]]);
+  home(others[1], 190);
+  for (let i = 0; i < 7; i++) rec.update(1 / 16, ui);
+  assert.deepEqual(pages(), [], 'not yet half a second');
+  rec.update(1 / 16, ui);
+  assert.deepEqual(pages(), [['update', false, 3]]);
+  others.slice(2).forEach((c, i) => home(c, 192 + i));
+  race.complete = true;
+  for (let i = 0; i < 32; i++) rec.update(1 / 16, ui);
+  assert.deepEqual(pages(), [['update', true, 8]], 'the final results once, and the page is left alone');
+  assert.deepEqual(entered(), [1, 1]);
+});
+
+test('main.js settles the session on every way out of its results', () => {
   // (main.js needs a browser, so read it)
   const main = readFileSync(new URL('../src/main.js', import.meta.url), 'utf8');
-  assert.match(main, /app\.session = sessionRecord\(\);\n\s*const r = app\.session\.results\(\);\n\s*ui\.showResults\(r\);/);
-  assert.match(main, /ui\.updateResults\(r\)/);
-  assert.equal(main.match(/const r = app\.session\.results\(\);/g).length, 2, 'the page and its refreshes read the record, not the game');
   for (const h of ['onStart(o) {', 'onRestart() {', 'onQuit() {']) assert.match(main.slice(main.indexOf(h), main.indexOf('\n  },', main.indexOf(h)) + 1), /settleSession\(\)/, h);
   assert.match(main, /addEventListener\('pagehide', settleSession\)/);
 });

@@ -111,7 +111,7 @@ class Input {
     this.padPrev = [];
     this.usingPad = false;
     this.touch = null;                 // optional { active, steer, throttle, brake, boost } supplied by the UI
-    this.mouseCapture = false;         // true during active HUD gameplay: mouse movement pans the camera
+    this.mouseCapture = false;         // true on foot at a Le Mans start: the mouse turns the camera
     this._mdx = 0; this._mdy = 0;
     this.state = { steer: 0, throttle: 0, brake: 0, handbrake: 0, shiftUp: false, shiftDown: false, boost: false, boostHit: false, interact: false, lookX: 0, lookY: 0 };
     this.actions = { camera: false, respawn: false, skip: false, netStats: false };      // edge events from keyboard or gamepad

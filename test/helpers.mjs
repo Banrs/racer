@@ -13,7 +13,7 @@ async function gamesOn(track) {
   globalThis.window.innerHeight ??= 900;            // (snapshot() reads the window's height)
   const { Game } = await import('../src/game/game.js');
   const cars = new Proxy({}, { get: (t, k) => (k in t ? t[k] : () => {}), set: (t, k, v) => { t[k] = v; return true; } });
-  return () => new Game({ track, cars, models: [model('ferrari_499p', 'lmh'), model('redbull_rb17', 'f1')], sampler: { height: () => 0 }, input: null, setEvening: null });
+  return () => new Game({ track, cars, models: [model('ferrari_499p', 'lmh'), model('redbull_rb17', 'f1')], sampler: { height: () => 0 }, setEvening: null });
 }
 
 export { course, gamesOn };

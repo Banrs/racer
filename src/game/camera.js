@@ -1,5 +1,5 @@
-// Cameras: chase, bonnet, nose and wing views, the two onboards (T-cam and cockpit), and a slow orbit for the
-// title screen.
+// Cameras: chase, bonnet, nose and wing views, the two onboards (T-cam and cockpit), the flight into a Le Mans start,
+// and a slow orbit for the title screen.
 //
 // Smoothness rules:
 //  - the camera reads ONLY the interpolated render pose of the car (Car.sampleRender at race.alpha), the same pose the
@@ -49,7 +49,6 @@ function track(s, target, tv, w, dt, angle = false) {
   if (angle) { s.x = wrapAngle(s.x); s.T = wrapAngle(s.T); }
 }
 const spring = () => ({ x: 0, v: 0, T: 0 });
-const settle = (s, x, v = 0) => { s.x = x; s.T = x; s.v = v; };
 
 // What the camera needs from a car this frame. car: the sim Car; rs: its render state from car.sampleRender(alpha).
 // Everything positional comes from rs, so the camera and the drawn car always agree on where the car is.
@@ -124,7 +123,7 @@ class CarCamera {
     this.t = 0; this.tcamRumble = 0;
     this._f = v3.create(); this._u = v3.create(); this._r = v3.create();
     this._lr = [0, 0, 0]; this._lu = [0, 0, 0]; this._lb = [0, 0, 0];
-    this.orbit = 0;                 // > 0: orbit the car at this distance instead of following (title, results)
+    this.orbit = 0;                 // > 0: orbit the car at this distance instead of following (the title)
     this.orbitAngle = 0;
     this.orbitLift = 0;
     this.orbitClearance = null;
@@ -251,9 +250,8 @@ class CarCamera {
     const fast = smoothstep(18, 100, sp);
     const ch = this.anchors?.chase?.[1] ?? 0.7;
     if (mode === TCAM) this._tcam(dt, car, f, u, r, rear);
-    else if (mode === COCKPIT) {
-      if (rear) this._cockpitRear(dt, car, f, u, r);
-      else if (this.rig.f1) this._f1Cockpit(dt, car, f, u, r);
+    else if (mode === COCKPIT && !rear) {
+      if (this.rig.f1) this._f1Cockpit(dt, car, f, u, r);
       else this._cockpit(dt, car, f, u, r);
     }
     else if (mode === CHASE) {
@@ -267,22 +265,14 @@ class CarCamera {
         roadPitch = Math.atan2(fy, Math.hypot(fx, fz));
       }
       const slipT = sp > 6 ? clamp(-(car.slip || 0), -0.5, 0.5) * 0.6 : 0;        // look a little into a slide
-      const yawRate = car.yawRate || 0, hT = p[1] + ch;
-      if (this.fresh) {
-        settle(this.yaw, bodyYaw, yawRate); settle(this.slip, slipT); settle(this.pitch, roadPitch * 0.85);
-        settle(this.height, hT, car.vy || 0);
-      }
-      track(this.yaw, bodyYaw, yawRate, 12, dt, true);
-      track(this.slip, slipT, 0, 4, dt);
-      track(this.pitch, roadPitch * 0.85, 0, 5, dt);
-      track(this.height, hT, car.vy || 0, 9, dt);
-      const yaw = this.yaw.x + this.slip.x, pitch = this.pitch.x;
+      const yaw = this._follow(this.yaw, bodyYaw, car.yawRate || 0, 12, dt, true) + this._follow(this.slip, slipT, 0, 4, dt);
+      const pitch = this._follow(this.pitch, roadPitch * 0.85, 0, 5, dt);
       const cy = Math.cos(yaw), sy = Math.sin(yaw), cp = Math.cos(pitch), spi = Math.sin(pitch);
       const dx = -sy * cp, dy = spi, dz = -cy * cp;
       // Keep the diffusers and contact patches visible as speed opens
       // the lens. Leave enough distance to see over the rear wing.
       const dist = 5.95 + 0.76 * fast, h = 1.59;
-      const ax = p[0], ay = this.height.x, az = p[2];
+      const ax = p[0], ay = this._follow(this.height, p[1] + ch, car.vy || 0, 9, dt), az = p[2];
       // Rear-view in chase mode mirrors ahead of the car looking back at the car and trailing pack
       const dir = rear ? -1 : 1;
       eye[0] = ax - dx * dist * dir; eye[1] = ay - dy * dist * dir + (h - 0.7); eye[2] = az - dz * dist * dir;
@@ -290,21 +280,33 @@ class CarCamera {
       // A level chase horizon keeps the road's actual crossfall visible while cornering.
       this._look(eye, ax + dx * 12 * dir - eye[0], ay + dy * 12 * dir + 0.45 - eye[1], az + dz * 12 * dir - eye[2], 0);
     } else {
-      // in-car / body-mounted views: bonnet, nose, wing — rear view reflects each view's mirrored longitudinal/height mount
-      const D = this._dims || {};
+      // in-car / body-mounted views: bonnet, nose, wing. The rear view reflects each view's longitudinal and height mount;
+      // the cockpit's sits just above the closed roof, or the F1 headrest, so the rear bulkhead never blocks it.
+      const { f1, bonnet, wingcam, tcam, cockpit } = this.rig, D = this._dims || {};
       const a = !rear
-        ? (mode === BONNET ? this.rig.bonnet : mode === WING ? this.rig.wingcam : [0, 0.5, -2.3])
-        : (mode === BONNET ? [0, Math.max((this.rig.bonnet?.[1] ?? 0.96) + 0.16, (D.height || 1.15) + 0.04), -(this.rig.bonnet?.[2] ?? -1.23) * 0.85]
-          : mode === WING ? [0, (this.rig.wingcam?.[1] ?? 0.6) + 0.32, -(this.rig.wingcam?.[2] ?? -2.2)]
-            : [0, 0.58, (D.length || 4.8) * 0.52]);
+        ? (mode === BONNET ? bonnet : mode === WING ? wingcam : [0, 0.5, -2.3])
+        : mode === COCKPIT ? (f1 ? [0, tcam[1] - 0.06, cockpit[2] - 0.04] : [cockpit[0] * 0.35, Math.max(cockpit[1] + 0.38, tcam[1] - 0.04), 0.16])
+          : mode === BONNET ? [0, Math.max(bonnet[1] + 0.16, (D.height || 1.15) + 0.04), -bonnet[2] * 0.85]
+            : mode === WING ? [0, wingcam[1] + 0.32, -wingcam[2]]
+              : [0, 0.58, (D.length || 4.8) * 0.52];
       this._placeEye(p, a, f, u, r);
-      const bodyPitch = Math.asin(clamp(f[1], -1, 1)), headRoll = this._headRoll(car, r);
-      if (this.fresh) { settle(this.lookPitch, bodyPitch); settle(this.lookRoll, headRoll); }
-      track(this.lookPitch, bodyPitch, 0, 12, dt);
-      track(this.lookRoll, headRoll, 0, 10, dt);
-      if (rear) this._aim(eye, f, Math.PI, -this.lookPitch.x - 0.06, -this.lookRoll.x);
+      this._attitude(f, this._headRoll(car, r), 12, 10, dt);
+      if (rear) this._aim(eye, f, Math.PI, -this.lookPitch.x - (mode === COCKPIT ? 0.08 : 0.06), -this.lookRoll.x);
       else this._aim(eye, f, 0, this.lookPitch.x + (mode === WING ? this.rig.wingcamPitch : -0.03), this.lookRoll.x);
     }
+  }
+
+  // Follows `target` with spring s (track), or starts on it in a new view; returns where the spring is.
+  _follow(s, target, rate, w, dt, angle) {
+    if (this.fresh) { s.x = s.T = target; s.v = rate; }
+    track(s, target, rate, w, dt, angle);
+    return s.x;
+  }
+
+  // The body's pitch and a roll, smoothed into lookPitch and lookRoll.
+  _attitude(f, roll, wPitch, wRoll, dt) {
+    this._follow(this.lookPitch, Math.asin(clamp(f[1], -1, 1)), 0, wPitch, dt);
+    this._follow(this.lookRoll, roll, 0, wRoll, dt);
   }
 
   _placeEye(p, a, f, u, r) {
@@ -338,10 +340,7 @@ class CarCamera {
   _tcam(dt, car, f, u, r, rear) {
     const R = this.rig, eye = this.eye;
     this._placeEye(car.pos, R.tcam, f, u, r);
-    const bodyPitch = Math.asin(clamp(f[1], -1, 1)), bodyRoll = Math.atan2(r[1], Math.hypot(r[0], r[2]));
-    if (this.fresh) { settle(this.lookPitch, bodyPitch); settle(this.lookRoll, bodyRoll); }
-    track(this.lookPitch, bodyPitch, 0, R.f1 ? 12 : 24, dt);
-    track(this.lookRoll, bodyRoll, 0, R.f1 ? 10 : 20, dt);
+    this._attitude(f, Math.atan2(r[1], Math.hypot(r[0], r[2])), R.f1 ? 12 : 24, R.f1 ? 10 : 20, dt);
     // vibration: the engine's buzz grows with revs, the road's with speed, kerbs add a rattle. A few hundredths of a
     // degree: enough to feel alive, never enough to blur the picture.
     const rumble = car.rumble || 0;
@@ -356,18 +355,12 @@ class CarCamera {
   }
 
   _f1Cockpit(dt, car, f, u, r) {
-    const bodyPitch = Math.asin(clamp(f[1], -1, 1)), bodyRoll = this._headRoll(car, r);
     const [yaw, pitch, roll] = car.headPose || F1_NEUTRAL_HEAD;
+    this._attitude(f, this._headRoll(car, r), 10, 9, dt);
     // Use the rendered driver's pose at a reduced amplitude, with another spring to settle the eye line.
-    if (this.fresh) {
-      settle(this.lookPitch, bodyPitch); settle(this.lookRoll, bodyRoll);
-      settle(this.headYaw, yaw * 0.24); settle(this.headPitch, pitch * 0.45); settle(this.headRoll, roll * 0.40);
-    }
-    track(this.lookPitch, bodyPitch, 0, 10, dt);
-    track(this.lookRoll, bodyRoll, 0, 9, dt);
-    track(this.headYaw, yaw * 0.24, 0, 8, dt);
-    track(this.headPitch, pitch * 0.45, 0, 9, dt);
-    track(this.headRoll, roll * 0.40, 0, 9, dt);
+    this._follow(this.headYaw, yaw * 0.24, 0, 8, dt);
+    this._follow(this.headPitch, pitch * 0.45, 0, 9, dt);
+    this._follow(this.headRoll, roll * 0.40, 0, 9, dt);
     this._placeEye(car.pos, this.rig.cockpit, f, u, r);
     this._aim(this.eye, f, this.headYaw.x, this.lookPitch.x + this.rig.cockpitPitch + this.headPitch.x, this.lookRoll.x + this.headRoll.x);
   }
@@ -375,48 +368,23 @@ class CarCamera {
   // Cockpit: the driver's eyes. Loads move the head (a few centimetres against the belts and the headrest), the gaze
   // leads into the corner, and the neck smooths what the tub does over kerbs.
   _cockpit(dt, car, f, u, r) {
-    const R = this.rig, a = R.cockpit, p = car.pos, eye = this.eye, sp = car.speed;
+    const R = this.rig, a = R.cockpit, sp = car.speed;
     // longitudinal acceleration from the (smooth) speed itself; lateral from speed x yaw rate
-    const vf = car.forwardSpeed ?? sp;
-    if (this.fresh) settle(this.accel, vf);
-    track(this.accel, vf, 0, 9, dt);
+    this._follow(this.accel, car.forwardSpeed ?? sp, 0, 9, dt);
     const ax = clamp(this.accel.v / G, -6, 3), ay = clamp(car.lateralG || 0, -6, 6);          // g: + forward, + turning left
     const moving = smoothstep(2, 14, sp);
     // head thrown forward under braking, back under power; to the outside of the corner
     const hzT = clamp(-ax * 0.0075, -0.012, 0.04), hxT = clamp(ay * 0.0085, -0.034, 0.034);
     const yawT = clamp((car.yawRate || 0) * 0.3, -0.21, 0.21) * moving;                        // look into the corner
     const pitT = clamp(ax * 0.0045, -0.024, 0.008), rolT = clamp(-ay * 0.006, -0.026, 0.026);      // roll: + = right side up
-    const bodyPitch = Math.asin(clamp(f[1], -1, 1)), headRoll = this._headRoll(car, r);
-    if (this.fresh) {
-      settle(this.headX, hxT); settle(this.headZ, hzT); settle(this.headYaw, yawT); settle(this.headPitch, pitT); settle(this.headRoll, rolT);
-      settle(this.lookPitch, bodyPitch); settle(this.lookRoll, headRoll);
-    }
-    track(this.headX, hxT, 0, 7, dt); track(this.headZ, hzT, 0, 7, dt);
-    track(this.headYaw, yawT, 0, 5, dt); track(this.headPitch, pitT, 0, 6, dt); track(this.headRoll, rolT, 0, 6, dt);
-    track(this.lookPitch, bodyPitch, 0, 12, dt);
-    track(this.lookRoll, headRoll, 0, 10, dt);
+    this._follow(this.headX, hxT, 0, 7, dt); this._follow(this.headZ, hzT, 0, 7, dt);
+    this._follow(this.headYaw, yawT, 0, 5, dt); this._follow(this.headPitch, pitT, 0, 6, dt); this._follow(this.headRoll, rolT, 0, 6, dt);
+    this._attitude(f, this._headRoll(car, r), 12, 10, dt);
     // a little of the kerb comes through the seat
     const shake = (car.rumble || 0) * 0.0022, t = this.t;
-    const x = a[0] + this.headX.x, y = a[1] + shake * (Math.sin(t * 71.3) * 0.6 + Math.sin(t * 113.9 + 0.7) * 0.4), z = a[2] - this.headZ.x;
-    eye[0] = p[0] + r[0] * x + u[0] * y - f[0] * z;
-    eye[1] = p[1] + r[1] * x + u[1] * y - f[1] * z;
-    eye[2] = p[2] + r[2] * x + u[2] * y - f[2] * z;
-    this._aim(eye, f, this.headYaw.x, this.lookPitch.x + R.cockpitPitch + this.headPitch.x, this.lookRoll.x + this.headRoll.x);
-  }
-
-  // Cockpit rear-view: reflects the cockpit's rear-view mirror camera position (just above the closed-cockpit
-  // roof/bulkhead on LMH or headrest on F1 so the rear bulkhead never blocks the mirror view) using the cockpit lens.
-  _cockpitRear(dt, car, f, u, r) {
-    const R = this.rig, a = R.cockpit, p = car.pos, eye = this.eye;
-    const rearMount = R.f1
-      ? [0, R.tcam[1] - 0.06, a[2] - 0.04]
-      : [a[0] * 0.35, Math.max(a[1] + 0.38, R.tcam[1] - 0.04), 0.16];
-    this._placeEye(p, rearMount, f, u, r);
-    const bodyPitch = Math.asin(clamp(f[1], -1, 1)), headRoll = this._headRoll(car, r);
-    if (this.fresh) { settle(this.lookPitch, bodyPitch); settle(this.lookRoll, headRoll); }
-    track(this.lookPitch, bodyPitch, 0, 12, dt);
-    track(this.lookRoll, headRoll, 0, 10, dt);
-    this._aim(eye, f, Math.PI, -this.lookPitch.x - 0.08, -this.lookRoll.x);
+    const bob = shake * (Math.sin(t * 71.3) * 0.6 + Math.sin(t * 113.9 + 0.7) * 0.4);
+    this._placeEye(car.pos, [a[0] + this.headX.x, a[1] + bob, a[2] - this.headZ.x], f, u, r);
+    this._aim(this.eye, f, this.headYaw.x, this.lookPitch.x + R.cockpitPitch + this.headPitch.x, this.lookRoll.x + this.headRoll.x);
   }
 
   // Le Mans start camera, no cuts from the overview to the driving camera:

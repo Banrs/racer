@@ -17,7 +17,7 @@ function setup({ hz = 60, target = 60, scale = 1, tier = 'high', phone = false, 
       events.push([time, app.autoTier, current()]);
     }
   }
-  function run(n, ms, busy, stamp) { for (let i = 0; i < n; i++) frame(ms, busy, stamp); }
+  function run(n, ms, busy, stamp) { for (let i = 0; i < n; i++) { governor.tick(app, ms / 1000); frame(ms, busy, stamp); } }
   return { app, current, events, frame, run };
 }
 
@@ -63,6 +63,31 @@ test('The target follows slower displays and the display option reacts above 60 
   const fast = setup({ hz: 120, target: 0 });
   fast.run(100, 1000 / 60, 14);
   assert.ok(fast.current() < 1);
+});
+
+test('Auto follows the display to a faster or a slower rate, but does not take a slow GPU for a slow display', () => {
+  // from 60 Hz to a 120 Hz screen, then back (another monitor, or a low-power mode): 8.5 ms of work at full
+  // resolution fits a 60 Hz tick, and until the rate is known to have changed the resolution falls to fit the old one
+  const q = setup({ target: 0 });
+  q.run(125, 1000 / 120, 4);
+  assert.equal(q.app.refreshHz, 120);
+  for (let i = 0; i < 1200; i++) { q.run(1, 1000 / 60, 8.5 * q.current() ** 2); }
+  assert.equal(q.app.refreshHz, 60);
+  assert.equal(q.current(), 1);
+  // a GPU too slow for the display holds the ticks back as well: the rate stays, and the resolution falls
+  const slow = setup({ hz: 120, target: 0 });
+  slow.run(600, 1000 / 60, 16);
+  assert.equal(slow.app.refreshHz, 120);
+  // so does one that misses it by a little (9 ms for a tick of 8.3)
+  const close = setup({ hz: 120, target: 0 });
+  close.run(400, 1000 / 60, 9);
+  assert.equal(close.app.refreshHz, 120);
+  assert.ok(slow.current() < 1);
+  // one slow stretch is not a slow display
+  const once = setup({ hz: 120, target: 0 });
+  once.run(130, 1000 / 60, 5);
+  once.run(240, 1000 / 120, 5);
+  assert.equal(once.app.refreshHz, 120);
 });
 
 test('Auto honours the manual ceiling and avoids oversized display buffers on high-DPI screens', () => {

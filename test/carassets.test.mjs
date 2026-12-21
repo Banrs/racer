@@ -22,6 +22,15 @@ for (const [car, bodyVertices, glass] of [[CAR_FERRARI_SF26, 156566, 114], [CAR_
     let mirrors = 0;
     for (let t = 0; t < indices.length; t += 3) if (zones[indices[t]] === ZONE.MIRROR || zones[indices[t]] === ZONE.REARVIEW) mirrors++;
     assert.equal(mirrors, glass, 'mirror and rear-view triangles');
+    // the T-cam HUD's halo points: the hoop's flanks are its widest vertices, and the pillar's lie at the depth and
+    // height of a vertex beside its centreline
+    const { positions, parts } = model.body;
+    for (const [k, g] of (car.anchors.haloGuide || []).entries()) {
+      const off = (i) => Math.hypot(k < 2 ? positions[i] - g[0] : 0, positions[i + 1] - g[1], positions[i + 2] - g[2]);
+      let near = Infinity;
+      parts.forEach((part, i) => { if (part === car.haloPart) near = Math.min(near, off(i * 3)); });
+      assert.ok(near < 2e-5, `halo point ${k} is on the halo (${near.toFixed(5)} m off)`);
+    }
     assert.ok(model.mirrorOptics?.length > 0 && model.mirrorOptics.every((o) => o.box), 'mirror optics');
   });
 }

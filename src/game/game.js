@@ -122,8 +122,9 @@ class Game {
     this.camera.orbitClearance = ({ pos: p }, f, r, along, left) => {
       let x = p[0] + f[0] * along - r[0] * left, z = p[2] + f[2] * along - r[2] * left;
       this.track.surface(x, z, this.race.cars[this.follow]?.hint ?? -1, road);
-      if (road.wallDist < 1.35) {
-        const back = Math.sign(road.d) * (1.35 - road.wallDist);
+      const gap = this.track.wallGap(x, z, road);
+      if (gap < 1.35) {
+        const back = Math.sign(road.d) * (1.35 - gap);
         x += r[0] * back; z += r[2] * back;
         left -= back;
       }

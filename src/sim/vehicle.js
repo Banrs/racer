@@ -51,6 +51,9 @@ function barrierEnd(link, a, u, n, c) {
   return best;
 }
 
+// What track.surface() writes for a point of the ground.
+const makeSample = () => ({ s: 0, d: 0, i: 0, u: 0, y: 0, nx: 0, ny: 1, nz: 0, type: 0, edge: 0, side: 0 });
+
 class Wheel {
   constructor(i, p) {
     this.front = i < 2;
@@ -100,7 +103,7 @@ class Wheel {
     this.steer = 0;                // rad, + right
     this.brakeGlow = 0;            // 0..1
     this.px = 0; this.py = 0; this.pz = 0;          // wheel centre (world)
-    this.surf = { s: 0, d: 0, i: 0, u: 0, y: 0, nx: 0, ny: 1, nz: 0, type: 0, edge: 0, side: 0, wallDist: 0 };
+    this.surf = makeSample();
     // ---- previous fixed-step values (render interpolation)
     this.pComp = 0; this.pSpin = 0; this.pSteer = 0;
   }
@@ -135,7 +138,7 @@ class Car {
     this.assists = { abs: 2, tc: 2, sc: 1, steerHelp: 0, autoGears: true };
     this.allowReverse = false;
     this.boostEnergy = 1;
-    // active aero actuators and their public, normalised state (see AERO CHANNELS at the top of src/world/carslot.js)
+    // active aero actuators and their public, normalised state (see AERO CHANNELS in src/world/carslot.js)
     this.aero = { trim: 0, frontFlap: 1, rearWing: 1, airBrake: 0, lowDrag: 0, straightMode: 0, downforce: 0 };
     this._rand = mulberry32(index * 2654435761 + 12345);
     this.s = 0; this.d = 0; this.trackHint = -1;
@@ -144,8 +147,7 @@ class Car {
     this._tf = { fx: 0, fy: 0, dfx: 0, rho: 0, lim: 0 };
     this._loc = { s: 0, d: 0, i: 0, u: 0 };
     this._bank = { nx: 0, nz: 0, depth: 0 };
-    this._psurf = { s: 0, d: 0, i: 0, u: 0, y: 0, nx: 0, ny: 1, nz: 0, type: 0, edge: 0, side: 0, wallDist: 0 };
-    this._esf = { s: 0, d: 0, i: 0, u: 0, y: 0, nx: 0, ny: 1, nz: 0, type: 0, edge: 0, side: 0, wallDist: 0 };   // tyre envelope samples
+    this._psurf = makeSample(); this._esf = makeSample();     // (_esf: tyre envelope samples)
     this._frame = {};
     // ---- previous fixed-step pose (render interpolation)
     this.pPos = new Float64Array(3); this.pQuat = new Float64Array([0, 0, 0, 1]);
@@ -307,7 +309,7 @@ class Car {
   // Grip multiplier of the surface under the car (mean over the wheels on the ground; 1 = asphalt), cornering ease included.
   _surfMu() {
     let s = 0, n = 0;
-    for (const w of this.wheels) if (w.onGround) { const sp = wheelSurface(w); s += sp.mu * (sp.cornerEase || 1); n++; }
+    for (const w of this.wheels) if (w.onGround) { const sp = wheelSurface(w); s += sp.mu * sp.cornerEase; n++; }
     return n ? s / n : 1;
   }
 
@@ -322,7 +324,7 @@ class Car {
     const f1 = p.carClass === 'f1';
     const straight = f1
       ? u > 0 && this.gear > 0 && this.input.throttle >= 0.98 && this.input.brake < 0.02
-        && this.track.straightModeAt?.(this.s, p.tire.mu < p.dryTireMu * 0.95)
+        && this.track.straightModeAt?.(this.s, this._wetSafetyLight())
       : u > X.lowDragSpeed && thr > 0.95 && brk < 0.02 && latG < X.lowDragLatG
         && Math.abs(st) < X.lowDragSteer && !this.airborne;
     this._ldT = straight ? this._ldT + dt : 0;
@@ -330,7 +332,7 @@ class Car {
     const abT = X.airBrake !== false && u > 2 ? saturate((brk - X.airBrakePedal) / (1 - X.airBrakePedal)) * saturate((u - X.airBrakeSpeed) / 8) : 0;
     const hold = aeroHoldTrim(p, au, this._rideK);
     const trimT = Math.max(hold, ldT * X.lowDragTrim);
-    const k = 1 - Math.exp(-dt / X.tau), lim = X.rate * dt;
+    const k = this._e.aero, lim = X.rate * dt;
     ae.trim = slew(ae.trim, trimT, k, lim);
     ae.airBrake = slew(ae.airBrake, abT, k, lim);
     ae.lowDrag = saturate((ae.trim - hold) / Math.max(1e-3, 1 - hold)) * (ldT || ae.lowDrag > 0.01 ? 1 : 0);
@@ -344,6 +346,7 @@ class Car {
     this._e = { steer: 1 - Math.exp(-dt / this.p.steerTau), steerAI: 1 - Math.exp(-dt / this.p.steerTauAI), k80: e(80), k16: e(16), k30: e(30), k12: e(12), k7: e(7), k25: e(25) };
     this._e.suspension = this.p.activeSuspension ? e(1 / this.p.activeSuspension.responseTime) : 0;
     this._e.turbo = this.p.turbo ? e(1 / this.p.turbo.timeConstant) : 0;
+    this._e.aero = 1 - Math.exp(-dt / this.p.activeAero.tau);
     this._e.diff = e(1 / this.p.activeDiff.responseTime);
   }
 
@@ -581,10 +584,10 @@ class Car {
       let gy = sf.y;
       if (hp > 0 && hsp > 0.5 && (sf.edge > -0.8 || sf.type !== 0)) {
         const tw = (w.front ? tt.treadF : tt.treadR) / 3, lx = -ez / hp * tw, lz = ex / hp * tw;
-        track.surface(gxw + ex, gzw + ez, sf.i, esf); let ys = esf.y;
-        track.surface(gxw - ex, gzw - ez, sf.i, esf); ys += esf.y;
-        track.surface(gxw + lx, gzw + lz, sf.i, esf); ys += esf.y;
-        track.surface(gxw - lx, gzw - lz, sf.i, esf); ys += esf.y;
+        let ys = track.ground(gxw + ex, gzw + ez, sf.i, esf).y;
+        ys += track.ground(gxw - ex, gzw - ez, sf.i, esf).y;
+        ys += track.ground(gxw + lx, gzw + lz, sf.i, esf).y;
+        ys += track.ground(gxw - lx, gzw - lz, sf.i, esf).y;
         gy = 0.4 * gy + 0.15 * ys;
       }
       const nx = sf.nx, ny = sf.ny, nz = sf.nz;
@@ -646,7 +649,7 @@ class Car {
       let beta = clamp(w.beta * Ey + sy * Gy, -BETA_MAX, BETA_MAX);
       w.kappa = kappa; w.beta = beta;
       tireForce(T, kappa, beta, load, sp.mu * w.gripScale, sp.slip, tf, w.front ? load : rearMean);
-      const ce = sp.cornerEase || 1;                       // extra cornering grip on loose surfaces (tire.js)
+      const ce = sp.cornerEase;                            // extra cornering grip on loose surfaces (tire.js)
       let Fl = tf.fx, Fs = tf.fy * ce, cdw = 0;
       const cs = Math.sqrt(vl * vl + vs * vs);
       if (cs < tt.stillSpeed) {
@@ -744,9 +747,9 @@ class Car {
     const reverseDrive = gear < 0 && !shifting;
     const motorDrive = gear > 0 && this.pendingGear > 0 ? electric : 0;
     this.motorPower = Math.abs(motorDrive * axle);
-    this.boostActive = this.motorPower > 1000 && gear > 0;
+    this.boostActive = this.motorPower > 1000;
     if (p.carClass === 'f1') {
-      this.overtake = !this.overtakeEligible ? 0 : this.input.boost && this.motorPower > 1000 && gear > 0 ? 2 : 1;
+      this.overtake = !this.overtakeEligible ? 0 : this.input.boost && this.motorPower > 1000 ? 2 : 1;
     }
     this.boostEnergy = Math.max(0, this.boostEnergy - this.motorPower * dt / p.boostCapacity);
     // Lift-off regeneration: off both pedals the motor harvests against the rear axle, as a hybrid's coast map
@@ -837,15 +840,7 @@ class Car {
       // the unsprung mass's inertia along the suspension axis (dn = body down): the body feels the tyre's force less
       // what accelerated the wheel (w.rawLoad = tyre force - m_u a)
       const inert = w.load - w.rawLoad;
-      if (w.load <= 0) {
-        if (inert !== 0) {
-          const rx = w.cx - px, ry = w.cy - py, rz = w.cz - pz, fwx = dnx * inert, fwy = dny * inert, fwz = dnz * inert;
-          Fx += fwx; Fy += fwy; Fz += fwz;
-          Tx += ry * fwz - rz * fwy; Ty += rz * fwx - rx * fwz; Tz += rx * fwy - ry * fwx;
-        }
-        continue;
-      }
-      // tyre forces on the chassis (consistent with the implicit wheel solve)
+      // tyre forces on the chassis (consistent with the implicit wheel solve; all 0 for a wheel in the air)
       const lim = w.lim;
       const Fl = clamp(w.Fa + w.Bw * (w1 - w0), -lim, lim) + w.Fres;
       const Fs = w.Fs + w.FresLat, N = w.load;
@@ -901,7 +896,7 @@ class Car {
       const Px = px + r00 * bxp + r01 * byp + r02 * bzp, Py = py + r10 * bxp + r11 * byp + r12 * bzp, Pz = pz + r20 * bxp + r21 * byp + r22 * bzp;
       const sf = this._psurf;
       // Floor contact may go unchecked for kilometres. Start on the road under the car this step.
-      track.surface(Px, Pz, this.trackHint, sf);
+      track.ground(Px, Pz, this.trackHint, sf);
       const pen = (sf.y - Py) * sf.ny;
       if (pen <= 0) continue;
       const rx = Px - px, ry = Py - py, rz = Pz - pz;
@@ -951,8 +946,9 @@ class Car {
     this.trackHint = loc.i; this.s = loc.s; this.d = loc.d;
   }
 
-  // Barrier collision: the four body corners against the barriers as drawn (track.barLink) and, on a surveyed
-  // circuit, against the faces of banks in the ground. Yaw-plane impulses at CG height, so a hit bleeds speed and
+  // Barrier collision. On a surveyed circuit the car's box meets the finite wall segments near it and its corners the
+  // faces of banks in the ground; on the original circuit the four corners meet the barriers as drawn
+  // (track.barLink). Yaw-plane impulses at CG height, so a hit bleeds speed and
   // turns the car but never launches it. Returns true on contact.
   collideWalls(dt) {
     const tr = this.track, p = this.p, pos = this.pos, vel = this.vel;
@@ -964,8 +960,8 @@ class Car {
     // cheap reject: the whole car is clear of both walls (between them, or well out beyond one)
     const reachD = Math.hypot(hx, hz + Math.abs(p.cgLocal[2]));
     const segments=tr.surveyRoad?.nearWalls(pos[0],pos[2]);
-    let walls = !tr.surveyRoad;
-    if (i0 >= 0 && !segments) {
+    let walls = !tr.surveyRoad, verge = banks;
+    if (i0 >= 0) {
       // the nearest and farthest wall over the stations the car spans (a barrier may start beside it)
       let wl = Infinity, wr = Infinity, xl = 0, xr = 0, road = Infinity;
       for (let k = -Math.ceil(reachD / tr.ds) - 1, K = -k; k <= K; k++) {
@@ -974,8 +970,9 @@ class Car {
       }
       if (this.d + reachD < wl - 0.6 && -this.d + reachD < wr - 0.6) walls = false;
       else if (this.d - reachD > xl + 0.6 || -this.d - reachD > xr + 0.6) walls = false;
-      if (!walls && !(banks && Math.abs(this.d) + reachD > road)) return false;
+      if (Math.abs(this.d) + reachD <= road) verge = false;
     }
+    if (!walls && !verge && !segments) return false;
     // A barrier stands only where one is drawn (track.barLink): a link with none is an opening, or the gap at a step
     // between two runs, and the car passes it. A barrier is met from the side the car's centre is on, so a car that
     // went out through an opening meets the back of the next barrier rather than being put back through it. (The
@@ -1056,7 +1053,7 @@ class Car {
         contact(px-pos[0],pz-pos[2],px,pz,nx,nz,pen,seg.kind===3,seg.side);
       }
     }
-    for (let c = 0; c < 4; c++) {
+    if (walls || verge) for (let c = 0; c < 4; c++) {
       const cxl = (c & 1) ? hx : -hx, czl = (c & 2) ? hz - zc : -hz - zc;       // body coords (z back)
       const rx = R[0] * cxl - F[0] * czl, rz = R[2] * cxl - F[2] * czl;
       const Px = pos[0] + rx, Pz = pos[2] + rz;
@@ -1066,7 +1063,7 @@ class Car {
       const wall = tr.wall[side];
       // a bank: the ground at the corner stands well above the plane the car rides on (where the road and run-off
       // mesh ends against higher terrain beside an opening, a bridge's side): its face stops the car like a wall
-      if (banks && Math.abs(loc.d) > tr.hw[a] + (side ? -1 : 1) * tr.edgeShift[a]) {
+      if (verge && Math.abs(loc.d) > tr.hw[a] + (side ? -1 : 1) * tr.edgeShift[a]) {
         const rise = tr.surveyedGround(Px, Pz).y - Oy + ((Px - Ox) * U[0] + (Pz - Oz) * U[2]) * iu;
         if (rise > BANK_TOUCH) {
           // (the ground under the centre, against the same plane: below it while the car is off the ground)
@@ -1178,7 +1175,7 @@ class Car {
   }
 
   _wetSafetyLight() {
-    return this.p.tire.mu / this.p.dryTireMu < 0.95;
+    return this.tire.wet < 0.95;
   }
 
   // F1 rear safety lights (FIA C14.3 / B1.5.5). The main light and both endplate LEDs show

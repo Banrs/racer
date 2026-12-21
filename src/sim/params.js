@@ -1,4 +1,5 @@
-// Car parameter set: a track-only hybrid hypercar on its qualifying slick (the only tyre).
+// Car parameter set: a track-only hybrid hypercar on its qualifying slick (a race's other sets of
+// tyres scale it: compound.js).
 // 875 kg vehicle before driver and fuel (960 kg running), naturally aspirated 4.5 l V10 (756 kW, ~1,014 hp,
 // 15,000 rpm) plus a 151 kW (~203 hp) electric motor inside the gearbox, rear-wheel drive through a six-speed
 // sequential box, 907 kW (~1,217 hp) combined; ground-effect aero with active trim: 2,000 kg of downforce at 241 km/h
@@ -156,7 +157,8 @@ function makeCarParams(...settings) {
     rideF: 0.045, rideR: 0.055,         // static floor clearance (m)
     tyreRate: 500e3,                    // slick radial stiffness (N/m): low-profile racing slicks ~400-550 kN/m
     tyreDamp: 3000,                     // carcass radial damping (N s/m)
-    // ---- tyres: the qualifying slick (Michelin's supervised fastest compound, the one the car is tuned around)
+    // ---- tyres: the qualifying slick (Michelin's supervised fastest compound, the one the car is tuned around: the
+    // Soft of compound.js)
     tire: {
       // A qualifying-only compound (2.07 at 7.6 kN, Pouhon's tyre load) with a racing slick's load sensitivity. Physics
       // stays honest: the car carries less load per kilogram than an F1 car, so it brakes a touch longer (see
@@ -271,7 +273,6 @@ function makeCarParams(...settings) {
   p.tire.patchHalf ??= 0.09;                        // half the contact-patch length (m): the tyre envelopes over it
   p.tire.treadF ??= 0.31; p.tire.treadR ??= 0.36;   // tread widths (m) for the envelope across the patch
   // ---- derived
-  p.dryTireMu = p.tire.mu;                         // Race scales the live tyre coefficient for weather
   p.mass ??= p.vehicleMass + p.driverMass + p.fuelMass;
   p.unsprungF ??= 0.045 * p.mass; p.unsprungR ??= 0.05 * p.mass;   // kg per corner (~32-48 kg for these cars)
   p.a = p.wheelbase * (1 - p.frontWeight);          // CG to front axle
@@ -282,6 +283,7 @@ function makeCarParams(...settings) {
     [-p.trackF / 2, p.wheelRadius, -p.wheelbase / 2], [p.trackF / 2, p.wheelRadius, -p.wheelbase / 2],
     [-p.trackR / 2, p.wheelRadiusR, p.wheelbase / 2], [p.trackR / 2, p.wheelRadiusR, p.wheelbase / 2],
   ];
+  p.reach = Math.hypot(p.halfExtents[0], p.halfExtents[2]);   // of its box in plan
   p.staticLoadF = p.mass * G * p.frontWeight / 2;
   p.staticLoadR = p.mass * G * (1 - p.frontWeight) / 2;
   p.ratios = p.gears.map((g) => g * p.finalDrive);
@@ -346,9 +348,10 @@ function aeroHoldTrim(p, v, rideK = 1.012) {
 const aeroClA = (p, trim) => p.activeAero.ClALow + (1 - trim) * (p.aero.ClA - p.activeAero.ClALow);
 // Profile drag changes with actuator angle; induced drag falls with the square of load.
 const aeroCdA = (p, trim) => p.activeAero.CdALow + (p.aero.CdA - p.activeAero.CdALow) * (1 - trim) * (1 - 0.6 * trim);
-// Steady-state downforce (N) and drag (N) at speed v with the hold trim. Used by speed profiles and assists.
-function aeroDownforce(p, v) { return 0.5 * AIR_DENSITY * v * v * aeroClA(p, aeroHoldTrim(p, v, 1)); }
-function aeroDrag(p, v) { return 0.5 * AIR_DENSITY * v * v * aeroCdA(p, aeroHoldTrim(p, v, 1)); }
+// Steady-state downforce (N) and drag (N) at speed v at a wing trim (0: the hold trim). Used by speed profiles and
+// assists.
+function aeroDownforce(p, v, trim = 0) { return 0.5 * AIR_DENSITY * v * v * aeroClA(p, trim || aeroHoldTrim(p, v, 1)); }
+function aeroDrag(p, v, trim = 0) { return 0.5 * AIR_DENSITY * v * v * aeroCdA(p, trim || aeroHoldTrim(p, v, 1)); }
 
 // Lowest gear (1-based) that keeps the engine below p.gearHoldRpm at a road speed.
 function gearForSpeed(p, v) {

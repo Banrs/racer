@@ -720,7 +720,7 @@ function planBridge(track, s, kind) {
   for (let l = -sides[1].pier; l <= sides[0].pier; l += 0.5) for (const a of [-A - 0.15, 0, A + 0.15]) {
     const p = at(a, l);
     track.surface(p[0], p[2], -1, o);
-    if (o.wallDist > -0.05 || track.surveyRoad?.pitAt(p[0], p[2])) top = Math.max(top, o.y - F.y);
+    if (track.wallGap(p[0], p[2], o) > -0.05 || track.surveyRoad?.pitAt(p[0], p[2])) top = Math.max(top, o.y - F.y);
   }
   const span = sides[0].pier + sides[1].pier - 2 * K.head;
   const walk = Math.max(K.walk, span / 12 - K.deck - K.roof);

@@ -218,11 +218,11 @@ test('a changeable race scales every tyre with the water and blends the rivals\'
   for (let t = 0; t < 3600; t += 5) { if (W.gripAt(t) < W.gripAt(tWet)) tWet = t; if (W.gripAt(t) > W.gripAt(tDry)) tDry = t; }
   race.time = tWet; race._weatherGrip();
   const car = race.cars[2];
-  assert.ok(Math.abs(car.tire.mu / car.p.dryTireMu - W.gripAt(tWet)) < 1e-6);
+  assert.ok(Math.abs(car.tire.mu / car.p.tire.mu - W.gripAt(tWet)) < 1e-6);
   assert.ok(car._wetSafetyLight(), 'the rain light comes on in the wet');
   for (let i = 0; i < ai.plan.length; i += 97) assert.ok(ai.plan[i] <= ai.planHi[i] + 1e-3);
   race.time = tDry; race._weatherGrip();
-  assert.ok(Math.abs(car.tire.mu / car.p.dryTireMu - W.gripAt(tDry)) < 1e-6);
+  assert.ok(Math.abs(car.tire.mu / car.p.tire.mu - W.gripAt(tDry)) < 1e-6);
   if (W.gripAt(tDry) > 0.999) assert.ok(!car._wetSafetyLight());
 });
 

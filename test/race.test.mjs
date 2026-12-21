@@ -15,6 +15,18 @@ const field = (opts) => new Race({ track, carCount: CARS, models: Array(CARS).fi
 const run = (race, seconds, input = null) => { for (let i = 0; i < seconds * 60; i++) { race.step(1 / 60, input); race.clearEvents(); } };
 const at = (car) => [...car.pos];
 
+test('the next race on a track takes over the shape of its lines, as the first race left it', () => {
+  const race = field(), line = race.line, shape = ['d', 'dMin', 'dMax', 'dl', 'k', 'grade', 'slope', 'vcurv'];
+  const before = shape.map((key) => line[key].slice());
+  run(race, 12);
+  const next = field({ weather: 'rain' }).line;
+  assert.notEqual(next, line);
+  shape.forEach((key, i) => { assert.equal(next[key], line[key], key); assert.deepEqual(next[key], before[i], key); });
+  assert.notEqual(next.v, line.v, 'speeds are each race\'s own');
+  const lmh = field({ models: Array(CARS).fill({ class: 'lmh' }) }).line;
+  assert.notDeepEqual(lmh.d, line.d, 'a wider car has a line of its own');
+});
+
 test('host: human cars turn remote at the green and stay where their driver put them', () => {
   const race = field({ role: 'host', playerSlot: -1, humanSlots: HUMANS });
   assert.equal(race.player, null);

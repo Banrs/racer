@@ -21,7 +21,9 @@
 //    tread that takes a few seconds of track to clean off.
 //
 // Per wheel and step the model reads the wheel's load, slip and speed (sim/vehicle.js) and writes wheel.gripScale,
-// the factor the tyre force model already multiplies in: the driving aids, which work off the same factor, follow.
+// the factor the tyre force model already multiplies in. Traction control and Full steering's high-speed front force
+// work off the same factor and follow; the aids' estimate of the lateral grip available (vehicle.js _latGrip), which
+// sets the steering limit and the stability control's yaw limit, does not: it is a fresh Soft's.
 // car.tyres.k is the car's grip as a share of a fresh Soft at temperature, the weaker axle's: a rival's speed plan
 // follows it (race.js _weatherGrip).
 import { saturate, smoothstep } from '../core/math.js';

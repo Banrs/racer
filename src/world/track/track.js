@@ -355,7 +355,7 @@ class Track {
     }) ?? null;
   }
   // Signed shortest along-track distance from s0 to s1 (positive = s1 is ahead).
-  deltaS(s0, s1) { const L = this.length; let d = (s1 - s0) % L; if (d > L / 2) d -= L; else if (d < -L / 2) d += L; return d; }
+  deltaS(s0, s1) { const L = this.length; let d = s1 - s0; if (d >= L || d <= -L) d %= L; if (d > L / 2) d -= L; else if (d < -L / 2) d += L; return d; }
 
   // Interpolated centreline frame at s. Writes into `o`:
   // x y z (position), tx tz (unit forward), lx lz (unit left), grade (dy/ds), slope (dy/dd), hw, k (curvature, + = left).
@@ -492,8 +492,7 @@ class Track {
   }
 
   // Ground under a world point, for wheels and cameras. `hint` as in locate(). Writes into o:
-  // y (height), nx ny nz (unit normal), type (SURF.*), s, d, i (next hint), edge (distance beyond the track edge, < 0 on track),
-  // wallDist (distance left before the barrier on that side, m).
+  // y (height), nx ny nz (unit normal), type (SURF.*), s, d, i (next hint), edge (distance beyond the track edge, < 0 on track).
   surface(x, z, hint, o) {
     o.gravelFraction = -1;
     this.locate(x, z, hint, o);
@@ -503,7 +502,6 @@ class Track {
     const edgeShift = lerp(this.edgeShift[a], this.edgeShift[b], u);
     const e = ad - hw - (side ? -edgeShift : edgeShift);
     if (this.surveyRoad) {
-      o.wallDist = this.surveyRoad.wallDistance(x,z,lerp(this.wall[side][a],this.wall[side][b],u)-ad);
       // the ground drawn there: the surveyed road mesh (road, run-off, the shelf behind a barrier) where it reaches,
       // else the terrain (a car can be out through an opening in the barrier)
       const ground = this.surveyedGround(x, z);
@@ -539,9 +537,23 @@ class Track {
     const nl = 1 / Math.hypot(nx, 1, nz);
     o.y = y; o.nx = nx * nl; o.ny = nl; o.nz = nz * nl;
     o.type = type; o.edge = e; o.side = side;
-    const wall = this.wall[side];
-    o.wallDist = lerp(wall[a], wall[b], u) - ad;
     return o;
+  }
+
+  // Its height and normal alone (y, nx, ny, nz).
+  ground(x, z, hint, o) {
+    const road = this.surveyRoad;
+    if (!road) return this.surface(x, z, hint, o);
+    if (!road.road(x, z, o)) road.land(x, z, o);
+    const inv = 1 / Math.hypot(o.dx, 1, o.dz);
+    o.nx = -o.dx * inv; o.ny = inv; o.nz = -o.dz * inv;
+    return o;
+  }
+
+  // The distance (m) left before the barrier on a point's side of the road. o: what surface() wrote for the point.
+  wallGap(x, z, { i, u, d }) {
+    const wall = this.wall[d >= 0 ? 0 : 1], gap = lerp(wall[i], wall[(i + 1) % this.n], u) - Math.abs(d);
+    return this.surveyRoad ? this.surveyRoad.wallDistance(x, z, gap) : gap;
   }
 }
 

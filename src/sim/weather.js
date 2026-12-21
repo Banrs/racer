@@ -3,7 +3,8 @@
 // clock, worked out once at 1 s steps: every machine in a network race (the race server too) and a flashback that
 // winds the clock back all see the same sky.
 //
-// Kinds: 'clear', 'drying' and 'rain' hold still (the Race scales the tyres once, by WEATHER_GRIP). The others move:
+// Kinds: 'clear', 'drying' and 'rain' hold still (the Race scales the tyres once, by WEATHER_GRIP). The others move (a
+// storm's grip by too little for the Race to follow: it holds WEATHER_GRIP's too):
 //   storm       a downpour that gusts from heavy to torrential, with thunder all round the circuit.
 //   changeable  showers come and go: the sky closes, rain sets in and builds, eases off, the cloud breaks, and the
 //               track dries from its line outward. A race opens in one of three places in that cycle (dry with a
@@ -134,18 +135,16 @@ class Weather {
   // the weather at race time t (s): { rate (mm/h), rain (0..1, of 10 mm/h), cloud, water, grip, storm (0..1) }
   sample(t, out = {}) {
     if (!this.dynamic) return Object.assign(out, this._still);
-    const x = clamp((t + PRE) / STEP, 0, this.rate.length - 1), i = Math.min(Math.floor(x), this.rate.length - 2), f = x - i;
-    const L = (a) => a[i] + (a[i + 1] - a[i]) * f;
-    out.rate = L(this.rate); out.rain = clamp(out.rate / 10, 0, 1); out.cloud = L(this.cloud);
-    out.water = L(this.water); out.grip = L(this.grip);
+    out.rate = this._at(this.rate, t); out.rain = clamp(out.rate / 10, 0, 1); out.cloud = this._at(this.cloud, t);
+    out.water = this._at(this.water, t); out.grip = this._at(this.grip, t);
     out.storm = this.kind === 'storm' ? 1 : smoothstep(10, 20, out.rate);
     return out;
   }
 
-  gripAt(t) {
-    if (!this.dynamic) return this._still.grip;
-    const x = clamp((t + PRE) / STEP, 0, this.grip.length - 1), i = Math.min(Math.floor(x), this.grip.length - 2), f = x - i;
-    return this.grip[i] + (this.grip[i + 1] - this.grip[i]) * f;
+  gripAt(t) { return this.dynamic ? this._at(this.grip, t) : this._still.grip; }
+  _at(a, t) {
+    const x = clamp((t + PRE) / STEP, 0, a.length - 1), i = Math.min(Math.floor(x), a.length - 2);
+    return a[i] + (a[i + 1] - a[i]) * (x - i);
   }
 
   // the strikes with t0 < t <= t1, oldest first (empty when the clock went back)

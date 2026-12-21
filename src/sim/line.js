@@ -4,7 +4,7 @@
 // neighbours inside the usable track width. Speed profiles come from the car's real grip, aero,
 // power and brakes with a forward (traction) and backward (braking) pass.
 import { clamp, lerp, saturate, mod, boxSmooth } from '../core/math.js';
-import { G, AIR_DENSITY, RAD_TO_RPM, driveForceAt, aeroDownforce, aeroDrag, aeroClA, aeroCdA, brakePressureAt, brakePedalDemand, gearForSpeed } from './params.js';
+import { G, AIR_DENSITY, RAD_TO_RPM, driveForceAt, aeroDownforce, aeroDrag, brakePressureAt, brakePedalDemand, gearForSpeed } from './params.js';
 import { makeTire, SURFACE, tireMu, driveRatio } from './tire.js';
 
 const STEPS = [64, 32, 16, 8, 4, 2, 1];
@@ -15,8 +15,11 @@ function curv(x0, z0, x1, z1, x2, z2) {
   return den > 1e-12 ? -2 * (ax * bz - az * bx) / den : 0;      // + = left (world Z points south)
 }
 
+// track -> the shapes of its lines by the car's width and wheelbase, for the next race there. (Nothing writes to them.)
+const shapes = new WeakMap();
+
 class RacingLine {
-  constructor(track, p) {
+  constructor(track, p, wet = 1) {
     this.track = track;
     this.p = p;
     // Axle roll stiffness from the wheel rates and anti-roll coupling, in Nm/rad.
@@ -24,9 +27,23 @@ class RacingLine {
     const rollR = (p.springR / 2 + p.arbR) * p.trackR ** 2;
     this.frontRollShare = rollF / (rollF + rollR);
     this.speedRange = p.limiterRpm / RAD_TO_RPM * p.wheelRadiusR / p.ratios.at(-1);
-    const L = this.length = track.length;
-    const M = this.m = Math.max(64, Math.round(L / 64) * 64);
-    const ds = this.ds = L / M;
+    this.length = track.length;
+    this.m = Math.max(64, Math.round(this.length / 64) * 64);
+    this.ds = this.length / this.m;
+    const key = p.width + ':' + p.wheelbase, kept = shapes.get(track) || new Map();
+    if (!kept.has(key)) shapes.set(track, kept.set(key, this._shape()));
+    Object.assign(this, kept.get(key));
+
+    this.tire = makeTire(p.tire, wet);
+    this._vc = new Map();                        // corner speeds per grip (makeProfile)
+    this.v = this.makeProfile();                 // reference profile (full skill)
+    this.run = this._runLengths(this.v);         // m to the next braking point (Car._autoDeploy)
+  }
+
+  // The line at each sample: its offset d and limits dMin, dMax from the centreline, the length dl to the next, its
+  // curvature k, grade and slope across, and vertical curvature vcurv.
+  _shape() {
+    const { track, p, m: M, ds } = this;
     // margin: m from the white line to the car's side; kerbUse: m of kerb the car may take
     const margin = 0.4, kerbUse = 0.75, iterations = 60;
     const half = p.width / 2;
@@ -104,54 +121,42 @@ class RacingLine {
     for (let i = 0; i < M; i++) { d[i] = clamp(ds2[i], dMin[i], dMax[i]); px[i] = cx[i] + lx[i] * d[i]; pz[i] = cz[i] + lz[i] * d[i]; }
 
     // ---- line geometry
-    this.d = Float32Array.from(d);
-    this.dMin = Float32Array.from(dMin); this.dMax = Float32Array.from(dMax);
-    const hx = new Float32Array(M), hz = new Float32Array(M);
-    this.dl = new Float32Array(M);
+    const hx = new Float32Array(M), hz = new Float32Array(M), dl = new Float32Array(M);
     const kRaw = new Float64Array(M);
     for (let i = 0; i < M; i++) {
       const a = (i - 2 + M) % M, b = (i + 2) % M, nx = (i + 1) % M;
       const tx = px[b] - px[a], tz = pz[b] - pz[a], tl = Math.hypot(tx, tz) || 1;
       hx[i] = tx / tl; hz[i] = tz / tl;
-      this.dl[i] = Math.hypot(px[nx] - px[i], pz[nx] - pz[i]);
+      dl[i] = Math.hypot(px[nx] - px[i], pz[nx] - pz[i]);
       const a3 = (i - 3 + M) % M, b3 = (i + 3) % M;
       kRaw[i] = curv(px[a3], pz[a3], px[i], pz[i], px[b3], pz[b3]);
     }
-    this.k = Float32Array.from(boxSmooth(kRaw, 2, 2));
 
     // ---- per-sample track data the profiles need
-    this.grade = new Float32Array(M); this.slope = new Float32Array(M); this.vcurv = new Float32Array(M);
-    const g = new Float64Array(M);
-    const contact = {};
+    const g = new Float64Array(M), slope = new Float32Array(M), vcurv = new Float32Array(M), contact = {};
     for (let i = 0; i < M; i++) {
       track.frame(i * ds, fr);
-      let grade = fr.grade, slope = fr.slope;
+      g[i] = fr.grade; slope[i] = fr.slope;
       if (track.surveyRoad) {
         track.surveyRoad.sample(px[i], pz[i], contact);
-        grade = contact.dx * hx[i] + contact.dz * hz[i];
-        slope = contact.dx * hz[i] - contact.dz * hx[i];
+        g[i] = contact.dx * hx[i] + contact.dz * hz[i];
+        slope[i] = contact.dx * hz[i] - contact.dz * hx[i];
       }
-      g[i] = grade;
-      this.grade[i] = grade;
-      this.slope[i] = slope;
     }
     const gs = boxSmooth(g, 4, 2);
-    for (let i = 0; i < M; i++) this.vcurv[i] = (gs[(i + 3) % M] - gs[(i - 3 + M) % M]) / (6 * ds);   // d2y/ds2: + in a dip, - over a crest
+    for (let i = 0; i < M; i++) vcurv[i] = (gs[(i + 3) % M] - gs[(i - 3 + M) % M]) / (6 * ds);   // d2y/ds2: + in a dip, - over a crest
     if (track.surveyRoad) {
       // Unloading begins at the front axle. Leave braking room for
       // suspension travel as the car comes out of a banked depression.
       // Share the loss across the approach, never the compression gain.
-      const ahead = Math.round(3 * p.wheelbase / ds), vertical = this.vcurv.slice();
+      const ahead = Math.round(3 * p.wheelbase / ds), vertical = vcurv.slice();
       for (let i = 0; i < M; i++) {
         const loss = vertical[i] - vertical[(i + ahead) % M];
-        this.vcurv[i] -= 0.5 * Math.max(0, loss);
+        vcurv[i] -= 0.5 * Math.max(0, loss);
       }
     }
-
-    this.tire = makeTire(p.tire);
-    this._vc = new Map();                        // corner speeds per grip (makeProfile)
-    this.v = this.makeProfile();                 // reference profile (full skill)
-    this.run = this._runLengths(this.v);         // m to the next braking point (Car._autoDeploy)
+    const f32 = (a) => Float32Array.from(a);
+    return { d: f32(d), dMin: f32(dMin), dMax: f32(dMax), dl, k: f32(boxSmooth(kRaw, 2, 2)), grade: f32(g), slope, vcurv };
   }
 
   // Distance from each sample to the next braking point of a speed profile: the start of a fall of more than 3 m/s
@@ -196,9 +201,8 @@ class RacingLine {
   maxAt(s) { return this._lerp(this.dMax, s); }
 
   // Normal acceleration available to the tyres (m/s^2 per unit mass) at speed v on sample i.
-  _normal(v, i, df = 1, trim = 0) {
+  _normal(v, i, df = 1, load = aeroDownforce(this.p, v)) {
     const gz = G + v * v * this.vcurv[i];
-    const load = trim > 0 ? 0.5 * AIR_DENSITY * v * v * aeroClA(this.p, trim) : aeroDownforce(this.p, v);
     // On a sharp crest the road can fall away faster than gravity alone
     // would pull the car down. That unloads the springs even with aero.
     return Math.max(2.5, gz + load * df / this.p.mass);
@@ -208,9 +212,8 @@ class RacingLine {
     // Bank angle signed against the queried curvature (not baked from the racing line) so off-line paths get true camber.
     const bank = curvature ? -this.slope[i] * Math.sign(curvature) : 0;
     const ak = Math.abs(curvature);
-    const an = Math.max(2.5, this._normal(v, i, dfScale, trim) + v * v * ak * bank);
-    const p = this.p;
-    const df = (trim > 0 ? 0.5 * AIR_DENSITY * v * v * aeroClA(p, trim) : aeroDownforce(p, v)) * dfScale;
+    const p = this.p, load = aeroDownforce(p, v, trim), df = load * dfScale;
+    const an = Math.max(2.5, this._normal(v, i, dfScale, load) + v * v * ak * bank);
     const normal = an * p.mass - df;
     const fzF = normal * p.frontWeight + df * p.aero.balance;
     const fzR = normal + df - fzF;
@@ -256,7 +259,7 @@ class RacingLine {
   makeProfile(o = {}) {
     const p = this.p, T = this.tire, M = this.m, k = this.k, dl = this.dl;
     const grip = o.grip ?? 1, brake = o.brake ?? 1;
-    const lowGrip = p.tire.mu < p.dryTireMu * 0.95;
+    const lowGrip = T.wet < 0.95;
     // (a late-braking push may ask for a little over the limit, never much: past it the car steps out on turn-in)
     const brakeUtil = p.aiLimit.brake * Math.min(brake, 1.03), m = p.mass;
     // (the automatic map may deploy the whole motor: the F1's push-to-pass too on Auto; below the plan where it holds
@@ -270,16 +273,12 @@ class RacingLine {
       this._vc.set(grip, vc);
     }
     // (drag in a tow, rolling resistance on the tyres' load)
-    const drag = (v, trim, normal) => {
-      const force = trim > 0 ? 0.5 * AIR_DENSITY * v * v * aeroCdA(p, trim) : aeroDrag(p, v);
-      return force * (1 - p.aero.draftDrag) + SURFACE[0].rr * normal;
-    };
+    const drag = (v, trim, normal) => aeroDrag(p, v, trim) * (1 - p.aero.draftDrag) + SURFACE[0].rr * normal;
     // Rear-wheel drive: the rear tyres' traction with the load moved onto them, through the rotating inertia
     const driveAccel = (v, i, trim, longitudinalShare) => {
-      const normal = this._normal(v, i, 1, trim) * m;
+      const df = aeroDownforce(p, v, trim), normal = this._normal(v, i, 1, df) * m;
       const resistance = drag(v, trim, normal);
       const force = driveForceAt(p, v, motor);
-      const df = trim > 0 ? 0.5 * AIR_DENSITY * v * v * aeroClA(p, trim) : aeroDownforce(p, v);
       const rearStatic = (normal - df) * (1 - p.frontWeight) + df * (1 - p.aero.balance);
       const ratio = p.ratios[gearForSpeed(p, v) - 1];
       const wheelInertiaAtRear = 2 * p.wheelInertia * (1 + (p.wheelRadiusR / p.wheelRadius) ** 2);
@@ -293,29 +292,28 @@ class RacingLine {
       return push / effectiveMass;
     };
     const v = Float32Array.from(vc);
-    for (let lap = 0; lap < 2; lap++) {
-      for (let i = 0; i < M; i++) {
-        const j = (i + 1) % M, vi = v[i];
-        // Full-throttle forward pass can use authorised zones. Corner and braking
-        // passes use the closed-wing envelope because those speed limits may require a lift.
-        const trim = this._lowDragAt(vi, i, lowGrip) ? p.activeAero.lowDragTrim : 0;
-        const lf = Math.min(1, vi * vi * Math.abs(k[i]) / Math.max(1, this._latAccel(vi, i, grip, trim)));
-        const a = driveAccel(vi, i, trim, Math.sqrt(1 - lf * lf)) - G * this.grade[i];
-        const nv = Math.sqrt(Math.max(1, vi * vi + 2 * a * dl[i]));
-        if (nv < v[j]) v[j] = nv;
-      }
+    // (each pass goes once round, then on past the line for as long as a speed still changes)
+    for (let n = 0, moved = true; n < M || (moved && n < 2 * M); n++) {
+      const i = n % M, j = (i + 1) % M, vi = v[i];
+      // Full-throttle forward pass can use authorised zones. Corner and braking
+      // passes use the closed-wing envelope because those speed limits may require a lift.
+      const trim = this._lowDragAt(vi, i, lowGrip) ? p.activeAero.lowDragTrim : 0;
+      const lf = Math.min(1, vi * vi * Math.abs(k[i]) / Math.max(1, this._latAccel(vi, i, grip, trim)));
+      const a = driveAccel(vi, i, trim, Math.sqrt(1 - lf * lf)) - G * this.grade[i];
+      const nv = Math.sqrt(Math.max(1, vi * vi + 2 * a * dl[i]));
+      moved = nv < v[j];
+      if (moved) v[j] = nv;
     }
-    for (let lap = 0; lap < 2; lap++) {
-      for (let i = M - 1; i >= 0; i--) {
-        const j = (i + 1) % M, vj = v[j];
-        const an = this._normal(vj, j);
-        const lf = Math.min(1, vj * vj * Math.abs(k[j]) / Math.max(1, this._latAccel(vj, j, grip)));
-        const dragForce = this._brakeDrag(vj, brake);
-        const wheel = this._wheelBraking(an, Math.sqrt(1 - lf * lf) * brakeUtil, vj, brake, dragForce);
-        const a = wheel + dragForce / m + G * this.grade[j];
-        const nv = Math.sqrt(Math.max(1, vj * vj + 2 * a * dl[i]));
-        if (nv < v[i]) v[i] = nv;
-      }
+    for (let n = 0, moved = true; n < M || (moved && n < 2 * M); n++) {
+      const i = M - 1 - n % M, j = (i + 1) % M, vj = v[j];
+      const an = this._normal(vj, j);
+      const lf = Math.min(1, vj * vj * Math.abs(k[j]) / Math.max(1, this._latAccel(vj, j, grip)));
+      const dragForce = this._brakeDrag(vj, brake);
+      const wheel = this._wheelBraking(an, Math.sqrt(1 - lf * lf) * brakeUtil, vj, brake, dragForce);
+      const a = wheel + dragForce / m + G * this.grade[j];
+      const nv = Math.sqrt(Math.max(1, vj * vj + 2 * a * dl[i]));
+      moved = nv < v[i];
+      if (moved) v[i] = nv;
     }
     return v;
   }
@@ -325,6 +323,8 @@ class RacingLine {
   cornerSpeed(k, s, grip = 1) {
     return this._solveCornerSpeed(k, this.index(s), grip);
   }
+  // True when a car at speed v holds a path of curvature k at s: its corner speed there is no lower.
+  holds(v, k, s, grip) { return v * v * Math.abs(k) <= this._latAccel(v, this.index(s), grip, 0, k); }
   latAccelAt(v, s, dfScale = 1) {
     const i = this.index(s);
     return this._latAccel(v, i, 1, 0, this.k[i], dfScale);
@@ -372,4 +372,4 @@ class RacingLine {
   }
 }
 
-export { RacingLine };
+export { curv, RacingLine };

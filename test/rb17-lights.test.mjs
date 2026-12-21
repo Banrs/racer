@@ -59,7 +59,7 @@ test('RB17 rear safety light has its own lens and follows track conditions', () 
   const car = new Car(null, makeCarParams()), state = makeRenderState();
   car.model = model;
   for (const [weather, expected] of [['clear', 0], ['drying', 1], ['rain', 1]]) {
-    car.p.tire.mu = car.p.dryTireMu * WEATHER_GRIP[weather];
+    car.tire.wet = WEATHER_GRIP[weather];
     for (const brake of [0, 1]) {
       car.brake = brake;
       assert.equal(car.sampleRender(1, state).lamp, expected, weather);

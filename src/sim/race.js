@@ -184,7 +184,6 @@ class Race {
     const weather = this.weather = new Weather(opts.weather, this.seed);
     this.liveGrip = weather.dynamic && weather.gripHi - weather.gripLo > 0.01;
     const grip = this.grip = this.liveGrip ? weather.gripHi : opts.grip ?? weather.gripAt(0);
-    const wet = (p) => { p.tire.mu *= grip; return p; };
     const rnd = mulberry32(this.seed);
     this._lightsOut = 5 + 0.2 + 2.8 * mulberry32(this.seed ^ 0x574a8f25)();
     const L = track.length;
@@ -209,13 +208,13 @@ class Race {
       const who = (!isPlayer && opts.drivers?.[k]) || null;
       const lim = aiLimits(isPlayer ? 0.6 : skill, this.difficulty);
       const cls = classes[k], dims = physicsDims(models[k]), base = classParams(cls);
-      const cp = wet(makeCarParams(base, dims));
+      const cp = makeCarParams(base, dims);
       // Use the player's model as its class representative, and the first grid entry of each other class.
       let line = this.lines.get(cls);
       if (!line) {
         const ownClass = cls === classes[ownSlot];
-        const representative = ownClass && k !== ownSlot ? wet(makeCarParams(base, physicsDims(models[ownSlot]))) : cp;
-        line = new RacingLine(track, representative);
+        const representative = ownClass && k !== ownSlot ? makeCarParams(base, physicsDims(models[ownSlot])) : cp;
+        line = new RacingLine(track, representative, grip);
         this.lines.set(cls, line);
       }
       const car = new Car(track, cp, k, this.events);
@@ -247,7 +246,7 @@ class Race {
     this.player = this.playerIndex >= 0 ? this.cars[this.playerIndex] : null;
     this.humans = this.cars.filter((c) => c.isPlayer);
     this.line = this.cars[ownSlot].line;
-    this._gripNow = grip;
+    this._setGrip(this._gripNow = grip);
     // Tyres that wear (sim/compound.js): a car's grip is then the weather's share times its own tyres'.
     this.tyres = !!opts.tyres;
     // the least grip the rivals' plans are built for: the wettest the race will see, on the worst tyres they cover
@@ -337,17 +336,9 @@ class Race {
 
   // Where a car's driver is in the Le Mans start (see _echelon and _stepLeMansRunners).
   boardStage(car, out = {}) {
-    const b = car.board, r = car.runner;
-    out.stage = 'away'; out.t = 1;
-    if (!b || !r) return out;
-    if (this.phase === 'formation' || this.phase === 'grid') {
-      out.stage = r.dsq ? 'dsq' : 'wait'; out.t = 0; return out;
-    }
-    out.stage = r.state;
-    if (r.state === 'enter') out.t = clamp(r.enterT, 0, 1);
-    else if (r.state === 'fire') out.t = clamp(r.fireT, 0, 1);
-    else if (r.state === 'run') out.t = clamp(1 - r.dDoor / Math.max(1, r.totalDist), 0, 1);
-    else out.t = r.state === 'away' ? 1 : 0;
+    const r = car.runner, st = out.stage = r ? r.state : 'away';
+    out.t = st === 'away' ? 1 : st === 'enter' ? r.enterT : st === 'fire' ? r.fireT
+      : st === 'run' ? clamp(1 - r.dDoor / Math.max(1, r.totalDist), 0, 1) : 0;
     return out;
   }
 
@@ -377,9 +368,7 @@ class Race {
   _initLeMansRunners() {
     if (!this.lemans) return;
     for (const c of this.cars) {
-      const b = c.board;
-      if (!b) continue;
-      const mp = this.track.toWorld(b.s, b.d);
+      const b = c.board, mp = this.track.toWorld(b.s, b.d);
       const { doorX, doorZ, doorFaceYaw } = this._doorAnchor(c, {});
       const dx = doorX - mp[0], dz = doorZ - mp[2];
       const totalDist = Math.hypot(dx, dz) || 1;
@@ -392,7 +381,7 @@ class Race {
         totalDist, dDoor: totalDist,
         vx: 0, vz: 0, speed: 0, accel: 0, turnRate: 0,
         yaw: runYaw, runYaw, doorFaceYaw,
-        phase: 0, dist: 0,
+        phase: 0,
         state: 'wait', enterT: 0, fireT: 0,
         doorOpen: 0, doorReach: 0, nearDoor: false, doorPrompted: false, auto: false, autoBrake: 6, autoCruise: 2.4,
         dsq: false, dsqClock: 0,
@@ -404,10 +393,10 @@ class Race {
     r.dsqClock += h;
     r.speed = Math.max(0, r.speed - 10 * h);
     r.accel = 0; r.turnRate = 0;
-    if (c.isPlayer && !c.finished && r.dsqClock > 2.8) {
+    if (!c.finished && r.dsqClock > 2.8) {
       c.finished = true; c.finishTime = Infinity; c.finishPlace = Infinity;
       this._updateOrder();
-      if (this.humans.every((q) => q.finished)) { this.startLights = 0; this._setPhase('finished'); }
+      this.startLights = 0; this._setPhase('finished');
     }
   }
 
@@ -416,25 +405,21 @@ class Race {
     const src = this._input;
     for (const c of this.cars) {
       const r = c.runner, b = c.board;
-      if (!r || !b || r.state === 'away') continue;
+      if (r.state === 'away') continue;
       if (c.remote && (c.speed > 0.5 || Math.hypot(c.pos[0] - (c._gridX ?? c.pos[0]), c.pos[2] - (c._gridZ ?? c.pos[2])) > 0.6)) {
         r.state = 'away'; r.doorOpen = 0; r.speed = 0; r.accel = 0; r.turnRate = 0;
         continue;
       }
       this._doorAnchor(c, r);      // (in case the car was nudged)
 
-      if (r.dsq) { this._stepLeMansDsq(c, r, h); continue; }
-
       const humanLive = c.isPlayer && !c.aiActive && !c.remote && src !== null;
       if (r.state === 'enter') {
-        r.speed = 0; r.accel = 0; r.turnRate = 0;
         r.enterT = Math.min(1, r.enterT + h / Math.max(0.5, b.enter));
         r.doorOpen = doorOpenAt('enter', r.enterT);
         if (r.enterT >= 1) { r.state = 'fire'; r.fireT = 0; }
         continue;
       }
       if (r.state === 'fire') {
-        r.speed = 0; r.accel = 0; r.turnRate = 0;
         r.fireT = Math.min(1, r.fireT + h / Math.max(0.3, b.fire));
         r.doorOpen = doorOpenAt('fire', r.fireT);
         if (r.fireT >= 1) {
@@ -539,9 +524,7 @@ class Race {
       }
       const instAcc = (r.speed - prevSpeed) / h;
       r.accel += (instAcc - r.accel) * Math.min(1, h * 12);
-      const stepDist = r.speed * h;
-      r.dist += stepDist;
-      r.phase += stepDist / strideLength(r.speed);
+      r.phase += r.speed * h / strideLength(r.speed);
     }
   }
 
@@ -771,13 +754,10 @@ class Race {
     this._input = input || null;
     this.acc += dt;
     const h = this.h;
-    let steps = 0;
-    while (this.acc >= h) {
-      this._fixed(h);
-      this.acc -= h;
-      if (++steps >= 48) { this.acc = 0; break; }
+    if (this.acc >= h) {
+      do { this._fixed(h); this.acc -= h; } while (this.acc >= h);
+      this._interactHit = false;
     }
-    if (steps > 0) this._interactHit = false;
     this.alpha = this.acc / h;
   }
 
@@ -825,8 +805,8 @@ class Race {
       if (c.remote) continue;
       c.startPhase = sp;
       if (this.lemans && c.board) {
-        // the car stands until its driver is seated and fires the engine (or permanently if jump-start DSQ!)
-        const inCar = !c.disqualified && c.runner.state === 'away';
+        // the car stands until its driver is seated and fires the engine
+        const inCar = c.runner.state === 'away';
         if (!inCar) { c.vel[0] = c.vel[1] = c.vel[2] = 0; c.angVelB[0] = c.angVelB[1] = c.angVelB[2] = 0; continue; }
         c.startPhase = this.time < c.board.end + 2.5;
       }
@@ -861,8 +841,8 @@ class Race {
   // Every tyre in the race (and each class's racing line, whose representative may be a car of its own) at a share g
   // of its dry friction. A line's corner speeds are cached per AI grip: they hold for one tyre only.
   _setGrip(g) {
-    for (const c of this.cars) { c.p.tire.mu = c.p.dryTireMu * g; c.tire.mu = c.p.tire.mu; }
-    for (const line of this.lines.values()) { line.p.tire.mu = line.p.dryTireMu * g; line.tire.mu = line.p.tire.mu; line._vc.clear(); }
+    for (const { tire, p } of [...this.cars, ...this.lines.values()]) { tire.mu = p.tire.mu * g; tire.wet = g; }
+    for (const line of this.lines.values()) line._vc.clear();
   }
 
   // Each rival's speed plans (its usual one and its late-braking one) at the least grip of the race (the wettest
@@ -970,7 +950,7 @@ class Race {
     const lo = lemans ? Math.min(car.d, ai.formD) : ai.formD, hi = lemans ? Math.max(car.d, ai.formD) : ai.formD;
     for (const o of this.cars) {
       if (o === car) continue;
-      const moving = !lemans || !o.board || (!o.disqualified && o.runner.state === 'away') ? Math.max(0, o.forwardSpeed) : -1;
+      const moving = !lemans || !o.board || o.runner.state === 'away' ? Math.max(0, o.forwardSpeed) : -1;
       const ds = track.deltaS(s, o.s), reach = (car.p.width + o.p.width) * 0.5 + 0.45;
       if (inSlot && moving > 2 && ds < 6 && ds > -(12 + 1.4 * moving) && o.d > slot.d + 1.2 && o.d < lane + 3.2) { target = 0; break; }
       if (moving < 0 || ds <= 0 || ds > 90 || o.d < lo - reach || o.d > hi + reach) continue;
@@ -1063,7 +1043,7 @@ class Race {
       // fallen through the ground or flung far above it: the ground under the car, which off the circuit (out
       // through an opening, on a hillside) can lie well below or above the road at the nearest station
       let bad = !(c.pos[0] === c.pos[0]) || !(c.pos[2] === c.pos[2]) || !(c.speed === c.speed);
-      if (!bad) { const y = tr.surface(c.pos[0], c.pos[2], c.trackHint, gs).y; bad = c.pos[1] < y - 6 || c.pos[1] > y + 30; }
+      if (!bad) { const y = tr.ground(c.pos[0], c.pos[2], c.trackHint, gs).y; bad = c.pos[1] < y - 6 || c.pos[1] > y + 30; }
       if (bad || c._flipT > 1.2) this.respawn(c);
     }
     this._limits(dt);
@@ -1137,50 +1117,35 @@ class Race {
   // ------------------------------------------------------------------------------------ car-to-car contact
   _collideCars() {
     const cars = this.cars, n = cars.length;
-    for (let i = 0; i < n; i++) {
-      const c = cars[i], zc = c.p.cgLocal[2];
-      c.bcx = c.pos[0] + c.fwd[0] * zc; c.bcz = c.pos[2] + c.fwd[2] * zc;
-      // (a car whose state is not a number touches nothing: another machine's, this one's are put back before this)
-      c._solid = Number.isFinite(c.bcx + c.bcz + c.pos[1] + c.vel[0] + c.vel[2] + c.angVel[1]);
-    }
-    for (let i = 0; i < n; i++) {
-      const A = cars[i];
-      if (A.ghost > 0 || !A._solid) continue;
-      for (let j = i + 1; j < n; j++) {
-        const B = cars[j];
-        if (B.ghost > 0 || !B._solid) continue;
-        // a remote car is moved by its own machine; this one resolves the contact for its own car only
-        if ((A.remote && B.remote) || (this.ghostHumans && (A.isPlayer || B.isPlayer))) continue;
-        const dx = B.bcx - A.bcx, dz = B.bcz - A.bcz;
-        const reach = Math.hypot(A.p.halfExtents[0], A.p.halfExtents[2]) + Math.hypot(B.p.halfExtents[0], B.p.halfExtents[2]);
-        if (dx * dx + dz * dz > reach * reach) continue;
-        const dy = B.pos[1] - A.pos[1];
-        if (dy > 1.4 || dy < -1.4) continue;
-        this._boxContact(A, B, dx, dz);
-      }
-    }
+    for (const c of cars) this._centre(c);
+    for (let i = 0; i < n; i++) for (let j = i + 1; j < n; j++) if (this._near(cars[i], cars[j])) this._boxContact(cars[i], cars[j]);
   }
 
-  // True while car c's box overlaps in plan that of another car it can touch (the separating axis test, no response).
+  // The centre of the car's box in plan (bcx, bcz).
+  _centre(c) {
+    const z = c.p.cgLocal[2];
+    c.bcx = c.pos[0] + c.fwd[0] * z; c.bcz = c.pos[2] + c.fwd[2] * z;
+  }
+
+  // True for two cars that can touch and stand close enough to. (A car whose state is not a number touches nothing:
+  // another machine's, this one's are put back before this. A remote car is moved by its own machine; this one
+  // resolves the contact for its own car only.)
+  _near(A, B) {
+    if (A === B || A.ghost > 0 || B.ghost > 0 || (A.remote && B.remote) || (this.ghostHumans && (A.isPlayer || B.isPlayer))) return false;
+    const dx = B.bcx - A.bcx, dz = B.bcz - A.bcz, dy = B.pos[1] - A.pos[1], reach = A.p.reach + B.p.reach;
+    return dx * dx + dz * dz <= reach * reach && Math.abs(dy) <= 1.4
+      && Number.isFinite(A.vel[0] + A.vel[2] + A.angVel[1] + B.vel[0] + B.vel[2] + B.angVel[1]);
+  }
+
+  // True while car c's box overlaps in plan that of another car it can touch.
   _inside(c) {
-    const hx = c.p.halfExtents[0], hz = c.p.halfExtents[2], zc = c.p.cgLocal[2];
-    let l = Math.hypot(c.fwd[0], c.fwd[2]) || 1;
-    const fx = c.fwd[0] / l, fz = c.fwd[2] / l, cx = c.pos[0] + c.fwd[0] * zc, cz = c.pos[2] + c.fwd[2] * zc;
-    for (const o of this.cars) {
-      if (o === c || o.ghost > 0 || (c.remote && o.remote) || (this.ghostHumans && (c.isPlayer || o.isPlayer))) continue;
-      const dy = o.pos[1] - c.pos[1], oc = o.p.cgLocal[2];
-      const dx = o.pos[0] + o.fwd[0] * oc - cx, dz = o.pos[2] + o.fwd[2] * oc - cz;
-      if (!(dx * dx + dz * dz < 64) || dy > 1.4 || dy < -1.4) continue;
-      l = Math.hypot(o.fwd[0], o.fwd[2]) || 1;
-      const gx = o.fwd[0] / l, gz = o.fwd[2] / l, ox = o.p.halfExtents[0], oz = o.p.halfExtents[2];
-      const cf = Math.abs(fx * gx + fz * gz), cr = Math.abs(fx * gz - fz * gx);      // |cos|, |sin| of the angle between them
-      if (Math.abs(dx * fx + dz * fz) < hz + oz * cf + ox * cr && Math.abs(dz * fx - dx * fz) < hx + ox * cf + oz * cr
-        && Math.abs(dx * gx + dz * gz) < oz + hz * cf + hx * cr && Math.abs(dz * gx - dx * gz) < ox + hx * cf + hz * cr) return true;
-    }
-    return false;
+    this._centre(c);
+    return this.cars.some((o) => { this._centre(o); return this._near(c, o) && this._boxContact(c, o, true); });
   }
 
-  _boxContact(A, B, dx, dz) {
+  // Resolves the contact of two boxes, or with test only says whether they overlap.
+  _boxContact(A, B, test = false) {
+    const dx = B.bcx - A.bcx, dz = B.bcz - A.bcz;
     const hx = A.p.halfExtents[0], hz = A.p.halfExtents[2], bx = B.p.halfExtents[0], bz = B.p.halfExtents[2];
     // horizontal axes of both boxes
     let l = Math.hypot(A.fwd[0], A.fwd[2]) || 1;
@@ -1197,9 +1162,10 @@ class Race {
       const rb = bz * Math.abs(bfx * ax + bfz * az) + bx * Math.abs(brx * ax + brz * az);
       const dist = dx * ax + dz * az;
       const o = ra + rb - Math.abs(dist);
-      if (o <= 0) return;
+      if (o <= 0) return false;
       if (o < minO) { minO = o; const sgn = dist >= 0 ? 1 : -1; nx = sgn * ax; nz = sgn * az; }
     }
+    if (test) return true;
     // contact point: mean of the corners of each box that lie inside the other
     let cx = 0, cz = 0, cnt = 0;
     for (let k = 0; k < 4; k++) {
@@ -1258,9 +1224,9 @@ class Race {
       if (c.remote) { tr.frame(c.s, fr); d = (c.pos[0] - fr.x) * fr.lx + (c.pos[2] - fr.z) * fr.lz; }   // (its d is sent clamped)
       const at = tr.wrapS(c.s) / tr.ds, i = Math.floor(at) % n, side = d >= 0 ? 0 : 1;
       // a barrier at the car's station (beside the pits the line is the lane's far edge, beyond the pit wall)
-      const pit = tr.surveyRoad?.pitAt(c.pos[0],c.pos[2]);
-      const wall = !pit && tr.barLink[side][i] === 1, W = tr.wall[side];
-      const over = pit ? -10 : Math.abs(d) - (wall ? lerp(W[i], W[(i + 1) % n], at % 1) : W[i]);
+      const W = tr.wall[side];
+      let wall = tr.barLink[side][i] === 1, over = Math.abs(d) - (wall ? lerp(W[i], W[(i + 1) % n], at % 1) : W[i]);
+      if ((c.outside || over > (wall ? LIMIT_WALL_OUT : LIMIT_OUT)) && tr.surveyRoad?.pitAt(c.pos[0], c.pos[2])) { wall = false; over = -10; }
       if (!c.outside) {
         if (over > (wall ? LIMIT_WALL_OUT : LIMIT_OUT)) { c.outside = true; c.outLeft = LIMIT_TIME; c._outT = 0; c._outDist = 0; c._outS = c.s; }
         continue;

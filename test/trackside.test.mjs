@@ -64,14 +64,14 @@ test('trackside geometry is finite and stays behind the barrier on every circuit
           assert.ok(stadium && s>=stadium.start-2 && s<=stadium.end+2,def.id+' unexpected forest LED panel at '+s);
         }
         if (OVER.has(label)) {
-          track.surface(x, z, -1, o);
-          if (o.wallDist > 0 && y - o.y < 4.5) bad.push(`${label}: vertex at s ${o.s.toFixed(0)} is ${(y - o.y).toFixed(2)} m over the ground between the barriers`);
+          const gap = track.wallGap(x, z, track.surface(x, z, -1, o));
+          if (gap > 0 && y - o.y < 4.5) bad.push(`${label}: vertex at s ${o.s.toFixed(0)} is ${(y - o.y).toFixed(2)} m over the ground between the barriers`);
         } else if (behind) {
-          track.surface(x, z, -1, o);
-          if (y - o.y < 6 && o.wallDist > 0.05) bad.push(`${label}: vertex at s ${o.s.toFixed(0)} stands ${o.wallDist.toFixed(2)} m inside the barrier`);
+          const gap = track.wallGap(x, z, track.surface(x, z, -1, o));
+          if (y - o.y < 6 && gap > 0.05) bad.push(`${label}: vertex at s ${o.s.toFixed(0)} stands ${gap.toFixed(2)} m inside the barrier`);
         } else if (line && i % line === 0) {
-          track.surface(x, z, -1, o);
-          if (y - o.y < 3 && o.wallDist > 0.45) bad.push(`${label}: vertex at s ${o.s.toFixed(0)} stands ${o.wallDist.toFixed(2)} m inside the barrier`);
+          const gap = track.wallGap(x, z, track.surface(x, z, -1, o));
+          if (y - o.y < 3 && gap > 0.45) bad.push(`${label}: vertex at s ${o.s.toFixed(0)} stands ${gap.toFixed(2)} m inside the barrier`);
         }
       }
     }
@@ -103,8 +103,8 @@ test('footbridges: clearance, supports behind the barriers, spans and stairs tha
           // the footing (its near edge FB.foot from the centre) out of the run-off and a metre behind a tyre wall's back
           for (const a of [-FB.A, 0, FB.A]) {
             const p = [P.F.x + P.F.tx * a + P.F.lx * S.sg * (S.pier - FB.foot), P.F.z + P.F.tz * a + P.F.lz * S.sg * (S.pier - FB.foot)];
-            track.surface(p[0], p[1], -1, o);
-            assert.ok(o.wallDist <= -1.9, `${at}: footing ${(-o.wallDist).toFixed(2)} m behind the barrier`);
+            const gap = track.wallGap(p[0], p[1], track.surface(p[0], p[1], -1, o));
+            assert.ok(gap <= -1.9, `${at}: footing ${(-gap).toFixed(2)} m behind the barrier`);
           }
         }
       }
@@ -129,8 +129,8 @@ test('every kind of footbridge, built at every real site, clears the track and k
         for (const { mb, label } of chunks) for (let i = 0; i < mb.vcount; i++) {
           const f = mb.f32, x = f[i * 8], y = f[i * 8 + 1], z = f[i * 8 + 2];
           if (!Number.isFinite(x + y + z)) { bad.push(`${label}: not finite`); continue; }
-          track.surface(x, z, -1, o);
-          if (label === 'bridge-pier' ? o.wallDist > 0.05 && y - o.y < 6 : o.wallDist > 0 && y - o.y < 4.5) bad.push(`${label} at ${(y - o.y).toFixed(2)} m, ${o.wallDist.toFixed(2)} m inside`);
+          const gap = track.wallGap(x, z, track.surface(x, z, -1, o));
+          if (label === 'bridge-pier' ? gap > 0.05 && y - o.y < 6 : gap > 0 && y - o.y < 4.5) bad.push(`${label} at ${(y - o.y).toFixed(2)} m, ${gap.toFixed(2)} m inside`);
         }
         assert.deepEqual(bad.slice(0, 3), [], `${def.id} ${kind} bridge at ${s.toFixed(0)}: ${bad.length} bad vertices`);
       }

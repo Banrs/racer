@@ -14,7 +14,7 @@ test('paired 499P endplate LEDs follow the wet safety signal independently of br
   const car = new Car(null, makeCarParams(classParams('lmh'))), state = makeRenderState();
   car.model = CAR_FERRARI_499P;
   for (const weather of ['clear', 'drying', 'rain', 'clear']) {
-    car.p.tire.mu = car.p.dryTireMu * WEATHER_GRIP[weather];
+    car.tire.wet = WEATHER_GRIP[weather];
     for (const brake of [0, 1]) {
       car.brake = brake;
       assert.equal(car.sampleRender(1, state).lamp, Number(weather !== 'clear'));

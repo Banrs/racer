@@ -791,12 +791,12 @@ class Mirrors {
         d[o + 30] = Math.min(1, cam.active[0] / (2 * f.hu)); d[o + 31] = Math.min(1, cam.active[1] / (2 * f.hv));
         if (!a.held) {
           const eu = R.post._expoU || [], fresh = !this.meterOn || a.fresh;
-          const up = eu[4] || 1.4, step = 1 / (cam.fps || 60);
-          const hiBand = 1.65 + ((eu[13] || 5) - 1.65) * Math.sqrt(dayRatio);
+          const up = 2.32, step = 1 / (cam.fps || 60);
+          const hiBand = 1.65 + 3.35 * Math.sqrt(dayRatio);
           const md = this.meterData;
           md[0] = a.w / W; md[1] = a.h / H; md[2] = a.k; md[3] = 0;
-          md[4] = 0.18; md[5] = fresh ? 1 : 1 - Math.exp(-step * up); md[6] = eu[12] || 0.03; md[7] = hiBand;
-          md[8] = eu[2] || 0.4; md[9] = eu[3] || 0.93; md[10] = eAdapt; md[11] = 0;
+          md[4] = 0.18; md[5] = fresh ? 1 : 1 - Math.exp(-step * up); md[6] = 0.03; md[7] = hiBand;
+          md[8] = 0.03; md[9] = eu[0] || 0.93; md[10] = eAdapt; md[11] = 0;
           gpu.device.queue.writeBuffer(this.meterU, 0, md);
           this.meterSlot = a.k; this.meterOn = true;
         }

@@ -1269,7 +1269,6 @@ class Particles {
     this.wind = [0.9, 0, 0.6];
     this.camVel = [0, 0, 0];
     this.cam = [0, 0, 0, 0, 1];
-    this.focus = null;
     this.film = 0;
     this.humidity = 0.95;
     this.live = 0; this.mediaLife = 0;
@@ -1601,7 +1600,7 @@ class Particles {
     }
     this.sprayData[2] += this.wind[0] * dt;
     this.sprayData[3] += this.wind[2] * dt;
-    this.air.update(this.cam, this.focus, this.wind, this.track);
+    this.air.update(this.cam, this.wind, this.track);
     const u = this.u;
     u[0] = dt; u[1] = this.frame; u[2] = this.head; u[3] = this.spawn;
     u[4] = r.camLit; u[5] = this.film; u[6] = this.humidity; u[7] = this.ne;
@@ -1658,4 +1657,4 @@ class Particles {
   }
 }
 
-export { Particles, rainLed, rearLampScale, tailLampCd, spraySizeScale, WGSL_DROP, WGSL_SPLASH, WGSL_IMPOSTOR, WGSL_STREAK, NQ, REAR_LAMPS };
+export { Particles, rainLed, rearLampScale, tailLampCd, spraySizeScale, WGSL_DROP, WGSL_SPLASH, NQ, REAR_LAMPS };

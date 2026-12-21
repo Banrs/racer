@@ -873,7 +873,7 @@ async function initDrivers() {
 }
 
 function hasTransparentDraws() {
-  return app.scene.visibleWires.length > 0 || app.rainFx.amount > 0 || app.fx.live || app.cars.hasGlazing() || app.lightning.hasWork;
+  return app.scene.visibleWires.length > 0 || (app.rainFx.amount > 0.01 && app.renderer.post.aa !== 'fsr') || app.fx.live || app.cars.hasGlazing() || app.lightning.hasWork;
 }
 
 async function boot() {

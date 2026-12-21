@@ -1,8 +1,8 @@
 // Post chain: temporal anti-aliasing (FSR 3.1 / legacy TAA), motion blur, pre-bloom curved-glass & visor/lens
 // water compositing, then the iris, five-scale bloom and film response from cameraResponse.js.
 import { gpu, texture, fullscreenPipeline, bindGroup, drawFullscreen, sampler, shader, computePipeline, uniformBuffer, storageBuffer } from '../gpu/device.js';
-import { WGSL_VIEW, WGSL_COMMON, WGSL_VIEW_RAY, WGSL_TEMPORAL, WGSL_EXPO_STATE, WGSL_SHOWN_EXPO, WGSL_BRDF, HDR_FORMAT } from './common.js';
-import { POST_U, METER_CS, BLOOM_LEVELS, BLOOM_FS, GLARE_FS, FINAL_FS } from './cameraResponse.js';
+import { WGSL_VIEW, WGSL_COMMON, WGSL_VIEW_RAY, wgslCatmull5, WGSL_TEMPORAL, WGSL_EXPO_STATE, WGSL_SHOWN_EXPO, WGSL_BRDF, HDR_FORMAT } from './common.js';
+import { METER_CS, BLOOM_LEVELS, BLOOM_FS, GLARE_FS, FINAL_FS } from './cameraResponse.js';
 import { Windscreen, LensWater, WGSL_GLASS, LENS_TX, LENS_TY, LENS_MAX_TILE, LENS_TW, LENS_TH } from './windscreen.js';
 import { Fsr3 } from './fsr3.js';
 
@@ -32,21 +32,7 @@ fn itm(c: vec3f) -> vec3f {
 }
 const TAA_KNEE = 199.0;
 fn baseOf(c: vec3f) -> vec3f { return c * min(1.0, TAA_KNEE / max(luma(c) * shownExposure(), 1e-9)); }
-fn histCatmull(uv: vec2f, size: vec2f) -> vec3f {
-  let sp = uv * size; let p1 = floor(sp - 0.5) + 0.5; let f = sp - p1;
-  let w0 = f * (-0.5 + f * (1.0 - 0.5 * f)); let w1 = 1.0 + f * f * (-2.5 + 1.5 * f);
-  let w2 = f * (0.5 + f * (2.0 - 1.5 * f)); let w3 = f * f * (-0.5 + 0.5 * f);
-  let w12 = w1 + w2; let o12 = w2 / w12;
-  let t0 = (p1 - 1.0) / size; let t3 = (p1 + 2.0) / size; let t12 = (p1 + o12) / size;
-  var r = vec3f(0.0);
-  r += histTap(vec2f(t12.x, t0.y)) * (w12.x * w0.y);
-  r += histTap(vec2f(t0.x, t12.y)) * (w0.x * w12.y);
-  r += histTap(vec2f(t12.x, t12.y)) * (w12.x * w12.y);
-  r += histTap(vec2f(t3.x, t12.y)) * (w3.x * w12.y);
-  r += histTap(vec2f(t12.x, t3.y)) * (w12.x * w3.y);
-  let wsum = w12.x * w0.y + w0.x * w12.y + w12.x * w12.y + w3.x * w12.y + w12.x * w3.y;
-  return max(r / wsum, vec3f(0.0));
-}
+${wgslCatmull5('histCatmull', 'vec3f', (uv) => `histTap(${uv})`)}
 struct TaaOut { @location(0) color: vec4f, @location(1) vel: vec4f }
 @group(0) @binding(6) var velPrev: texture_2d<f32>;
 @fragment fn fs_main(in: FsOut) -> TaaOut {
@@ -308,7 +294,6 @@ const DROPS_FS = /* wgsl */`
 ${WGSL_VIEW}
 ${WGSL_COMMON}
 ${WGSL_BRDF}
-${POST_U}
 ${WGSL_GLASS}
 ${WGSL_VIEW_RAY}
 const LENS_TX = ${LENS_TX}u;
@@ -316,20 +301,18 @@ const LENS_TY = ${LENS_TY}u;
 const LENS_MAX_TILE = ${LENS_MAX_TILE}u;
 
 @group(0) @binding(0) var<uniform> view: View;
-@group(0) @binding(1) var<uniform> pu: PostU;
-@group(0) @binding(2) var<uniform> U: GlassSimU;
-@group(0) @binding(3) var<storage, read> drops: array<WDrop>;
-@group(0) @binding(4) var<storage, read> tileCount: array<u32>;
-@group(0) @binding(5) var<storage, read> tileIdx: array<u32>;
-@group(0) @binding(6) var trailTex: texture_2d<f32>;
-@group(0) @binding(7) var sceneTex: texture_2d<f32>;
-@group(0) @binding(8) var fineTex: texture_2d<f32>;
-@group(0) @binding(9) var coarseTex: texture_2d<f32>;
-@group(0) @binding(10) var lin: sampler;
-@group(0) @binding(11) var skyTex: texture_cube<f32>;
+@group(0) @binding(1) var<uniform> U: GlassSimU;
+@group(0) @binding(2) var<storage, read> drops: array<WDrop>;
+@group(0) @binding(3) var<storage, read> tileCount: array<u32>;
+@group(0) @binding(4) var<storage, read> tileIdx: array<u32>;
+@group(0) @binding(5) var trailTex: texture_2d<f32>;
+@group(0) @binding(6) var sceneTex: texture_2d<f32>;
+@group(0) @binding(7) var fineTex: texture_2d<f32>;
+@group(0) @binding(8) var coarseTex: texture_2d<f32>;
+@group(0) @binding(9) var lin: sampler;
+@group(0) @binding(10) var skyTex: texture_cube<f32>;
 
 @fragment fn fs_main(in: FsOut) -> @location(0) vec4f {
-  if (pu.drops.x <= 0.0) { return vec4f(0.0); }
   let visor = U.env.w < 1.5;
   let blur = max(U.inlet.w, U.dims.y * view.outSize.w * 1.25);
   // screen uv with y flipped (v = 0 at the bottom), the way gravity and the airflow run
@@ -511,22 +494,22 @@ class Post {
     ]);
     const d = gpu.device;
     this.pMeter = await computePipeline({ label: 'meter', layout: 'auto', compute: { module: shader('exposure', METER_CS), entryPoint: 'measure' } });
-    this.expoU = uniformBuffer('expo-u', 32);
+    this.expoU = uniformBuffer('expo-u', 16);
     this.expoBuf = storageBuffer('expo-state', 32);
     this._rb = [0, 1, 2].map(() => d.createBuffer({ label: 'expo-read', size: 16, usage: GPUBufferUsage.MAP_READ | GPUBufferUsage.COPY_DST }));
     this._rbFree = [true, true, true]; this._rbPending = -1;
     this.meteredE = 0;
     this.onAfterAA = null;        // (enc, target): draws over the anti-aliased image (main.js: the rain)
-    this.postU = uniformBuffer('post-u', 64);
+    this.postU = uniformBuffer('post-u', 16);
     this.hdrOut = false; this.hdrNote = ''; this.peak = 1;
     this.pFinalSDR = this.pFinal;
-    this.sharpen = 0.95; this.bloomMix = 0.12;
+    this.sharpen = 0.95;
     this.prmBufs = [];
     for (let i = 0; i < BLOOM_LEVELS; i++) this.prmBufs.push(uniformBuffer('bloom-prm', 16));
     this.mbUbo = uniformBuffer('mb-u', 16);
     this._mbData = new Float32Array(4);
-    this._postU = new Float32Array(16);
-    this._expoU = new Float32Array(8);
+    this._postU = new Float32Array(4);
+    this._expoU = new Float32Array(4);
     this._dummyMask = texture('post-mask-dummy', 'rgba16float', 1, 1, { usage: GPUTextureUsage.TEXTURE_BINDING });
     this._dummyMaskView = this._dummyMask.createView();
     this.motionBlur = true;
@@ -654,7 +637,7 @@ class Post {
     this._dropsSky = sky;
     const lin = sampler('linear'), lw = this.lensWater;
     this._gDrops = this.srcViews.map((sv) => [0, 1].map((f) => bindGroup(this.pDrops, 0, [
-      this._viewUbo, this.postU, lw.U, lw.dropsBufs[f], lw.tileCount, lw.tileIdx, lw.trailViews[f],
+      this._viewUbo, lw.U, lw.dropsBufs[f], lw.tileCount, lw.tileIdx, lw.trailViews[f],
       sv, this.wAView, this.wCView, lin, sky,
     ], 'lens-drops')));
   }
@@ -724,20 +707,11 @@ class Post {
     const q = gpu.device.queue;
     const pu = this._postU, eu = this._expoU;
     this.peak = this.hdrOut ? this.hdrPeak() : 1;
-    const fsr = this.aa === 'fsr';
     pu[0] = this.peak; pu[1] = this.hdrOut ? this.hdrPaperOut() : 1;
-    pu[2] = 1.025; pu[3] = 0.86; pu[4] = this.bloomMix; pu[5] = 0.0065;
     // RCAS already sharpens FSR. The native detail pass is for legacy TAA.
-    pu[6] = fsr ? 0 : this.sharpen;
-    pu[7] = this.lens ? 0.00042 : 0; pu[8] = this.lens ? 0.72 : 0; pu[9] = 0.63;
-    pu[10] = fsr ? 1 : 0;
-    pu[12] = this.lensWater.active ? 1 : 0;
+    pu[2] = this.aa === 'fsr' ? 0 : this.sharpen; pu[3] = this.lens ? 1 : 0;
     q.writeBuffer(this.postU, 0, pu);
-    // Calibrate relative to the incident-light guide. Keep a night sky dark when no car or lamp fills the frame.
-    eu[0] = 0.104; eu[1] = -0.035;
-    eu[2] = 0.03; eu[3] = 2.38 + 5.42 * Math.min(1, Math.max(0, (sunY + 0.12) / 0.2));
-    eu[4] = 2.32; eu[5] = 5.18; eu[6] = Math.min(dt, 0.25);
-    eu[7] = cockpit ? 1 : 0;
+    eu[0] = 2.38 + 5.42 * Math.min(1, Math.max(0, (sunY + 0.12) / 0.2)); eu[1] = Math.min(dt, 0.25); eu[2] = cockpit ? 1 : 0;
     q.writeBuffer(this.expoU, 0, eu);
   }
 
@@ -811,7 +785,7 @@ class Post {
       if (i >= 0) { enc.copyBufferToBuffer(this.expoBuf, 0, this._rb[i], 0, 16); this._rbFree[i] = false; this._rbPending = i; }
     }
     for (let i = 0; i < BLOOM_LEVELS; i++) pass(this.pDown, this.bloomViews[i], i === 0 ? this.gDown[0][src] : this.gDown[i]);
-    if (this._postU[8] > 0) pass(this.pGlare, this.glareView, this.gGlare);
+    if (this._postU[3] > 0) pass(this.pGlare, this.glareView, this.gGlare);
     pass(this.pFinal, target, this.gFinal[src]);
   }
 }

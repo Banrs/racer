@@ -281,6 +281,7 @@ test('Atmosphere seeds irrCube before onSky on boot and time-slices 1 probe face
   installMockGpu(t);
   const atmo = new Atmosphere();
   await atmo.init();
+  atmo.setCloudDome({});
   const events = [];
   atmo.onSky = () => events.push('onSky');
   const encoder = {
@@ -290,7 +291,7 @@ test('Atmosphere seeds irrCube before onSky on boot and time-slices 1 probe face
     },
   };
 
-  // Frame 1: seeds clear-sky irrCube (6 face + 18 down + 6 irr) before onSky, then full 6-face probe (72 passes).
+  // Frame 1: seeds clear-sky irrCube (6 face + 18 down + 6 irr) before onSky, then full 6-face probe (66 passes).
   atmo.update(encoder, [0, 0.5, -0.866], 10, true);
   const onSkyIdx = events.indexOf('onSky');
   assert.ok(onSkyIdx > 0, 'onSky must run after sky-view and irrCube seed');
@@ -299,20 +300,19 @@ test('Atmosphere seeds irrCube before onSky on boot and time-slices 1 probe face
   assert.equal(beforeSky.filter((e) => e === 'probe-face').length, 6);
   assert.equal(beforeSky.filter((e) => e === 'probe-down').length, 18);
   assert.equal(beforeSky.filter((e) => e === 'probe-irr').length, 6);
-  assert.equal(afterSky.length, 72);
+  assert.equal(afterSky.length, 66);
 
-  // Frame 2 (steady state): no seed before onSky; only 1 cubemap face (12 probe passes) after onSky.
+  // Frame 2 (steady state): no seed before onSky; only 1 cubemap face (11 probe passes) after onSky.
   events.length = 0;
   atmo.update(encoder, [0, 0.501, -0.865], 10.5, false);
   const onSkyIdx2 = events.indexOf('onSky');
   assert.deepEqual(events.slice(0, onSkyIdx2), ['atmo-sky']);
   const probe2 = events.slice(onSkyIdx2 + 1);
-  assert.equal(probe2.length, 12);
+  assert.equal(probe2.length, 11);
   assert.equal(probe2.filter((e) => e === 'probe-face').length, 1);
   assert.equal(probe2.filter((e) => e === 'probe-down').length, 4);
   assert.equal(probe2.filter((e) => e === 'probe-prefilter').length, 5);
   assert.equal(probe2.filter((e) => e === 'probe-irr').length, 1);
-  assert.equal(probe2.filter((e) => e === 'probe-irr-sky').length, 1);
   assert.equal(atmo._probeFace, 1);
 
   // Explicit reset triggers a full 6-face probe rebuild without re-seeding irrCube when sun didn't jump.
@@ -320,7 +320,7 @@ test('Atmosphere seeds irrCube before onSky on boot and time-slices 1 probe face
   atmo.update(encoder, [0, 0.501, -0.865], 10.5, true);
   const onSkyIdx3 = events.indexOf('onSky');
   assert.deepEqual(events.slice(0, onSkyIdx3), ['atmo-sky']);
-  assert.equal(events.slice(onSkyIdx3 + 1).length, 72);
+  assert.equal(events.slice(onSkyIdx3 + 1).length, 66);
   assert.equal(atmo._probeFace, 0);
 });
 

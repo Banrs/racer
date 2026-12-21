@@ -426,4 +426,4 @@ class Lights {
   }
 }
 
-export { LIGHTS_PER_CELL, coneOf, outsideCone, WGSL_LIGHT_TYPES, WGSL_LIGHTS_CORE, WGSL_LIGHTS_DIFFUSE, Lights, illuminance, isSpot, lampOuter, lampAim };
+export { LIGHTS_PER_CELL, WGSL_LIGHT_TYPES, WGSL_LIGHTS_CORE, WGSL_LIGHTS_DIFFUSE, Lights, illuminance, isSpot, lampOuter, lampAim };

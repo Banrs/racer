@@ -70,7 +70,7 @@ test('wake bits use the uploaded speed threshold, while all cars retain a full r
     f: [0, 0, -1], r: [1, 0, 0], u: [0, 1, 0], width: 2, height: 1.17, front: 4.1, rear: .9,
     span: 1.7, cd: .7, df: 124, wingH: 1.05,
   }));
-  const upload = () => air.update([0, 0, 0, 0, 1], null, [0, 0, 0], null);
+  const upload = () => air.update([0, 0, 0, 0, 1], [0, 0, 0], null);
   air.setCars(list); upload();
   assert.equal(frame[3], 20);
   assert.equal(frame[6], (1 << 2) | (1 << 19));

@@ -715,19 +715,13 @@ class Game {
     depths.fill(0);
     fx.film = REFERENCE_FILM * wk * wk; fx.humidity = this.renderer?.rain > 0 ? 0.97 : 0.85;
     fx.track = this.track;
-    // Focus car for analytic wake / ground-map center: nearest to 8 m ahead of camera
+    // the car nearest to 8 m ahead of the camera: its film is the particles' (fx.film)
     const ax = cx - cw[8] * 8, ay = cy - cw[9] * 8, az = cz - cw[10] * 8;
     let focus = -1, fd = 45 * 45;
     for (let i = 0; i < cars.length; i++) {
       const p = cars[i].pos, d2 = (p[0] - ax) ** 2 + (p[1] - ay) ** 2 + (p[2] - az) ** 2;
       if (d2 < fd) { fd = d2; focus = i; }
     }
-    if (focus >= 0) {
-      const c = cars[focus], h = Math.hypot(c.fwd[0], c.fwd[2]) || 1;
-      const fo = this._fxFocus || (this._fxFocus = [0, 0, 0, 0, 0]);
-      fo[0] = c.pos[0]; fo[1] = c.pos[1] - 0.3; fo[2] = c.pos[2]; fo[3] = c.fwd[0] / h; fo[4] = c.fwd[2] / h;
-      fx.focus = fo;
-    } else fx.focus = null;
     const airCars = this._airCars || (this._airCars = []);
     const airPool = this._airCarPool || (this._airCarPool = Array.from({ length: 24 }, () => ({ a: [0, 0, 0], f: null, u: null, r: null, v: null, width: 0, height: 0, rear: 0, front: 0, span: 0, wingH: 0, body: 0, df: 0, cd: 0 })));
     const mbuf = this._mediaBuf || (this._mediaBuf = [0, 0, 0, 0, 0]);

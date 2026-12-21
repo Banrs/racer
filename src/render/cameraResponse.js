@@ -4,13 +4,6 @@
 import { WGSL_VIEW, WGSL_COMMON, WGSL_VIEW_RAY, WGSL_EXPO_STATE } from './common.js';
 import { WGSL_LIGHT_TYPES } from './lights.js';
 
-const POST_U = /* wgsl */`
-struct PostU {
-  display: vec4f,     // peak, paper white, saturation, optical strength
-  optics: vec4f,      // bloom, grain amplitude, detail gain, edge dispersion
-  lens: vec4f,        // internal reflection, vignetting, FSR active, spare
-  drops: vec4f,       // lens/visor water active
-}`;
 const METER = /* wgsl */`
 ${WGSL_EXPO_STATE}
 struct Meter {
@@ -26,7 +19,7 @@ ${WGSL_VIEW}
 ${WGSL_COMMON}
 ${WGSL_LIGHT_TYPES}
 ${METER}
-struct MeterU { iris: vec4f, rates: vec4f }
+struct MeterU { v: vec4f }   // x the goal's upper clamp (times the guide), y dt (s), z 1 in the cockpit
 @group(0) @binding(0) var<uniform> view: View;
 @group(0) @binding(1) var image: texture_2d<f32>;
 @group(0) @binding(2) var lin: sampler;
@@ -57,7 +50,7 @@ fn readLight(uv: vec2f) -> f32 {
     let depth = textureLoad(depthTex, pix, 0);
     let distanceZ = view.camRight.w / max(depth, 1e-7);
     let nearWeight = mix(0.12, 1.0, smoothstep(0.95, 2.6, distanceZ));
-    let w = (1.1 - 0.91 * length(st - 0.5)) * mix(1.0, nearWeight, params.rates.w);
+    let w = (1.1 - 0.91 * length(st - 0.5)) * mix(1.0, nearWeight, params.v.z);
     totalLight += vec4f(log2(0.0025 + min(1.96, y)), smoothstep(0.86, 4.0, y), 1.0, 0.0) * w;
     if (lights.head2.w < 0.5 || depth <= 0.0) { continue; }
     let world = view.camPos.xyz + viewRay((vec2f(pix) + 0.5) * view.size.zw) * distanceZ;
@@ -94,7 +87,8 @@ fn readLight(uv: vec2f) -> f32 {
   let sum = sceneSum[0]; let cone = spotSum[0];
   let grey = exp2(sum.x / sum.z);
   let power = 0.91 - 0.29 * smoothstep(0.017, 0.068, grey);
-  var gain = pow(params.iris.x / grey, power) / (1.0 + 0.69 * smoothstep(0.064, 0.39, sum.y / sum.z));
+  // (calibrated against the incident-light guide; a night sky stays dark when no car or lamp fills the frame)
+  var gain = pow(0.104 / grey, power) / (1.0 + 0.69 * smoothstep(0.064, 0.39, sum.y / sum.z));
   let moments = cone.xyz / max(16.0, cone.w);
   let close = smoothstep(0.03, 0.61, moments.z);
   if (cone.w > 0.0) {
@@ -104,20 +98,20 @@ fn readLight(uv: vec2f) -> f32 {
     gain = min(gain, mix(farMax, nearMax, close));
   }
   let guide = view.sunColor.w;
-  let goal = guide * clamp(gain * exp2(params.iris.y), params.iris.z, params.iris.w);
+  let goal = guide * clamp(gain * exp2(-0.035), 0.03, params.v.x);
   var ev = log2(goal);
   var coverage = sum.w;
   var lag = 0.0;
   let prev = meter.exposure;
   if (view.misc2.z < 0.5 && prev.e > 0.0) {
-    let dt = params.rates.z;
-    let rate = select(params.rates.y + 11.0 * close, params.rates.x, ev > prev.ev);
+    let dt = params.v.y;
+    let rate = select(5.18 + 11.0 * close, 2.32, ev > prev.ev);
     let step = (ev - prev.ev) * (1.0 - exp(-rate * dt));
     ev = prev.ev + clamp(step, -dt * (8.6 + 13.5 * close), 2.7 * dt);
     lag = (meter.sensor.x + exp2(ev) - prev.e) * exp(-1.72 * dt);
     coverage = mix(meter.sensor.y, coverage, 1.0 - exp(-31.0 * dt));
   }
-  meter.exposure = ExpoState(exp2(ev), grey / guide, goal, ev);
+  meter.exposure = ExpoState(exp2(ev), 0.0, 0.0, ev);
   meter.sensor = vec4f(lag, coverage, uv);
 }`;
 
@@ -199,7 +193,8 @@ const FINAL_FS = (hdr) => /* wgsl */`
 ${WGSL_VIEW}
 ${WGSL_COMMON}
 ${METER}
-${POST_U}
+// display: peak, paper white, detail gain (legacy TAA; 0 under FSR), 1 for the lens (flare, edge dispersion)
+struct PostU { display: vec4f }
 @group(0) @binding(0) var<uniform> view: View;
 @group(0) @binding(1) var scene: texture_2d<f32>;
 @group(0) @binding(2) var<storage, read> meter: Meter;
@@ -237,7 +232,7 @@ fn film(rgb: vec3f) -> vec3f {
   return numerator / (denominator + 0.08 * excess * excess);`}
 }
 fn diffraction(pos: vec2f, aspect: vec2f) -> vec3f {
-  let visibility = meter.sensor.y * pu.lens.x;
+  let visibility = meter.sensor.y * (0.72 * pu.display.w);
   if (visibility < 0.003) { return vec3f(0.0); }
   let sun = (meter.sensor.zw - 0.5) * aspect;
   let delta = pos - sun;
@@ -256,21 +251,20 @@ fn colourAt(uv: vec2f) -> vec3f { return textureSampleLevel(scene, lin, uv, 0.0)
   let p = uv * 2.0 - 1.0;
   let aspect = vec2f(view.outSize.x * px.y, 1.0);
   let r2 = dot(p * aspect, p * aspect) / dot(aspect, aspect);
-  let style = pu.display.w;
+  let style = 0.86;
   let e = meter.exposure.e / view.preExp.x;
   var rgb = textureLoad(scene, vec2i(in.pos.xy), 0).rgb;
   var boost = vec3f(0.0);
-  if (pu.optics.z > 0.0) {
+  if (pu.display.z > 0.0) {
     let dx = vec2f(px.x, 0.0); let dy = vec2f(0.0, px.y);
     let mean = 0.25 * (colourAt(uv + dx) + colourAt(uv - dx) + colourAt(uv + dy) + colourAt(uv - dy));
     let high = rgb - mean;
     let edge = luma(abs(high)) / max(0.006 / e, luma(rgb + mean));
     var strength = 1.0 - 0.84 * smoothstep(0.075, 0.26, edge);
-    if (pu.lens.z > 0.5) { strength *= 1.08 - 0.66 * smoothstep(0.04, 0.19, edge); }
-    boost = strength * clamp(high * pu.optics.z, -0.2 * rgb, 0.29 * rgb);
+    boost = strength * clamp(high * pu.display.z, -0.2 * rgb, 0.29 * rgb);
   }
-  if (r2 > 0.22 && pu.optics.w > 0.0) {
-    let drift = p * r2 * r2 * min(pu.optics.w, 1.8 * px.x);
+  if (r2 > 0.22 && pu.display.w > 0.0) {
+    let drift = p * r2 * r2 * min(0.00042, 1.8 * px.x);
     let edge = smoothstep(0.22, 0.55, r2);
     rgb.r = mix(rgb.r, colourAt(uv + drift).r, 0.67 * edge);
     rgb.b = mix(rgb.b, colourAt(uv - drift).b, 0.72 * edge);
@@ -280,23 +274,23 @@ fn colourAt(uv: vec2f) -> vec3f { return textureSampleLevel(scene, lin, uv, 0.0)
            + 0.22 * textureSampleLevel(halo2, lin, uv, 0.0).rgb
            + 0.16 * textureSampleLevel(halo3, lin, uv, 0.0).rgb
            + 0.10 * textureSampleLevel(halo4, lin, uv, 0.0).rgb;
-  rgb += pu.optics.x * glow;
-  if (pu.lens.x > 0.0) {
+  rgb += 0.12 * glow;
+  if (pu.display.w > 0.0) {
     let star = textureSampleLevel(glare, lin, uv, 0.0).rgb;
-    rgb += star * (pu.lens.x * pu.optics.x * (0.84 + 0.56 * view.misc.z));
+    rgb += star * (0.72 * 0.12 * (0.84 + 0.56 * view.misc.z));
   }
   let spill = max(glow - rgb * 0.76, vec3f(0.0));
-  rgb += vec3f(1.19, 0.91, 0.71) * spill * (smoothstep(0.18, 1.3, luma(glow)) * pu.optics.x * style * (0.48 + 0.66 * r2));
+  rgb += vec3f(1.19, 0.91, 0.71) * spill * (smoothstep(0.18, 1.3, luma(glow)) * 0.12 * style * (0.48 + 0.66 * r2));
   rgb += diffraction(p * aspect * 0.5, aspect);
   let lag = clamp(meter.sensor.x / max(1e-8, meter.exposure.e), -0.5, 0.62);
-  rgb *= exp2(0.245 * style * lag) * (1.0 - pu.lens.y * r2 * (0.26 + 0.29 * r2));
+  rgb *= exp2(0.245 * style * lag) * (1.0 - 0.63 * r2 * (0.26 + 0.29 * r2));
   let signal = luma(rgb);
   let dark = 1.0 - smoothstep(0.022, 0.18, signal);
   let white = smoothstep(0.39, 1.82, signal);
   rgb *= 1.0 + style * (0.084 - 0.097 * dark - 0.163 * white + 0.14 * lag);
   let grey = luma(rgb);
   let toe = 1.0 - smoothstep(0.038, 0.43, grey);
-  let saturation = pu.display.z * (1.0 - style * (0.096 * dark + 0.11 * white));
+  let saturation = 1.025 * (1.0 - style * (0.096 * dark + 0.11 * white));
   // Outdoor skylight already supplies a blue fill. Back off the sensor's shadow bias
   // in daylight and retain the low sun's warm colour through the shoulder.
   let day = smoothstep(-0.04, 0.14, view.fog.w);
@@ -313,8 +307,8 @@ fn colourAt(uv: vec2f) -> vec3f { return textureSampleLevel(scene, lin, uv, 0.0)
   code += vec3f(-0.011, 0.004, 0.021) * toe * style * (1.0 - 0.62 * day);
   let shadow = 1.0 - smoothstep(0.057, 0.58, luma(code));
   let chroma = vec3f(0.211, -0.096, 0.33) * ((a + b - 1.0) * shadow * style);
-  code += (vec3f(a - b) + chroma) * (pu.optics.y * (0.13 + shadow * (0.67 + 0.76 * gain)));
+  code += (vec3f(a - b) + chroma) * (0.0065 * (0.13 + shadow * (0.67 + 0.76 * gain)));
   return vec4f(clamp(finite3(code), vec3f(0.0), vec3f(pow(pu.display.x, 1.0 / 2.2))), 1.0);
 }`;
 
-export { POST_U, METER_CS, BLOOM_LEVELS, BLOOM_FS, GLARE_FS, FINAL_FS };
+export { METER_CS, BLOOM_LEVELS, BLOOM_FS, GLARE_FS, FINAL_FS };

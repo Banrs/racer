@@ -5,8 +5,6 @@ import { classParams, makeCarParams, WEATHER_GRIP } from '../src/sim/params.js';
 import assert from 'node:assert/strict';
 import { setProjectorView } from '../src/render/headlights.js';
 import { occluderData, indexOccluders, indexLampShadows, staticSectors, indexStaticShadows } from '../src/render/carProfile.js';
-import { FogLights } from '../src/render/fogLights.js';
-import { V, VIEW_FLOATS } from '../src/render/common.js';
 import { Renderer } from '../src/render/renderer.js';
 import { gpu } from '../src/gpu/device.js';
 import { TERRAIN } from '../src/world/terrain/terraingen.js';
@@ -158,53 +156,6 @@ test('the dynamic lamp masks conservatively cover sphere and cone samples, even 
     }
   }
   assert.ok(culled > 500);
-});
-
-test('fog clusters cover jittered lamps and reproduce nearest-light history for every fog tier', (t) => {
-  setup(t);
-  const fog = new FogLights(), lights = new Lights(), view = new Float32Array(VIEW_FLOATS);
-  view.set([7241.5, 48, -3060.25], V.camPos);
-  view.set([0.8, 0, 0.6], V.camRight);
-  view.set([-0.36, 0.8, 0.48], V.camUp);
-  view.set([0.48, 0.6, -0.64], V.camFwd);
-  view.set([1.5, 0.75], V.misc);
-  let seed = 8676;
-  const rand = () => (seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0) / 4294967296;
-  for (let i = 0; i < 32; i++) {
-    const pos = Array.from({ length: 3 }, (_, k) => view[V.camPos + k] + (rand() - 0.4) * (i % 4 ? 320 : 14));
-    lights.addDynamic({ pos, dir: [rand() - 0.5, rand() - 0.5, rand() - 0.5], color: [1, 1, 1], kind: i % 3,
-      range: 60 + rand() * 100, outer: 30 + rand() * 80, spreadH: 0.68, cd: 300 });
-  }
-  lights.upload(view.subarray(V.camPos, V.camPos + 3));
-  const u = lights.data;
-  for (const [nx, ny, nz] of [[96, 54, 48], [160, 90, 64], [160, 90, 96]]) {
-    const grid = new Float32Array([nx, ny, nz, 1, 0.8, 600, Math.log(750)]);
-    const size = fog.build(view, u, grid);
-    for (let i = 0; i < 3200; i++) {
-      const x = Math.floor(rand() * nx), y = Math.floor(rand() * ny), z = Math.floor(rand() * nz);
-      const shift = () => i % 3 ? rand() : Number(rand() < 0.5);
-      const a = (2 * (x + shift()) / nx - 1) * view[V.misc], b = (1 - 2 * (y + shift()) / ny) * view[V.misc + 1];
-      const depth = grid[4] * Math.exp(grid[6] * (z + shift()) / nz);
-      const p = Array.from({ length: 3 }, (_, k) => Math.fround(view[V.camPos + k] + depth *
-        (view[V.camFwd + k] + a * view[V.camRight + k] + b * view[V.camUp + k])));
-      const j = 2 * ((z >> 1) * 60 + (y >> 4) * 10 + (x >> 4));
-      assert.ok(j + 1 < size);
-      let exact = 75, nearest = 75;
-      for (let k = 0, o = 8; k < 32; k++, o += 16) {
-        const dx = p[0] - u[o], dy = p[1] - u[o + 1], dz = p[2] - u[o + 2], d = Math.hypot(dx, dy, dz);
-        const cos = [-1, u[o + 11], 1 / Math.hypot(1, u[o + 13])][u[o + 7]];
-        if (d <= u[o + 3] && dx * u[o + 8] + dy * u[o + 9] + dz * u[o + 10] >= d * cos) {
-          assert.ok(fog.masks[j] & (1 << k), 'lost a lamp inside its cone');
-        }
-        exact = Math.min(exact, d);
-        if (fog.masks[j + 1] & (1 << k)) nearest = Math.min(nearest, d);
-      }
-      assert.equal(Math.max(18, exact), Math.max(18, nearest));
-    }
-  }
-  lights.clearDynamic(); lights.upload();
-  fog.build(view, u, [160, 90, 96, 1, 0.8, 600, Math.log(750)]);
-  assert.ok(fog.masks.every(x => x === 0));
 });
 
 test('car slices include all three local radii and the full distant sun segment in both views', () => {

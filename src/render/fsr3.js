@@ -332,17 +332,6 @@ ${DEPTH_TAPS.slice(1).map(([f, x, y]) => `  { let iPos = iPxPos + vec2i(${x}, ${
   return PrepOut(vec4f(fDilatedMotionVector, 0.0, 0.0), vec4f(fNearest), vec4f(fFarthestDepthInMeters), vec4f(fLuma));
 }
 
-// ---- pass 2: luma pyramid (ffx_fsr3upscaler_luma_pyramid.h) ---------------------------------------------------------
-// AMD's single-pass downsampler over the luma and the farthest depth. Of what it stores, the shaders here read only
-// mip 1 of the farthest depth (its first reduction, the mean of 2x2): the deeper mips feed the automatic exposure,
-// which the engine replaces with its own metered exposure (the FFX_FSR3UPSCALER_ENABLE_AUTO_EXPOSURE flag off).
-@fragment fn fs_luma_pyramid(in: FsOut) -> @location(0) vec4f {
-  let p = vec2i(in.pos.xy) * 2;
-  let v = LoadFarthestDepth(ClampLoad(p, vec2i(0, 0), RenderSize())) + LoadFarthestDepth(ClampLoad(p, vec2i(0, 1), RenderSize()))
-        + LoadFarthestDepth(ClampLoad(p, vec2i(1, 0), RenderSize())) + LoadFarthestDepth(ClampLoad(p, vec2i(1, 1), RenderSize()));
-  return vec4f(v * 0.25);
-}
-
 // ---- pass 3: shading change pyramid (ffx_fsr3upscaler_shading_change_pyramid.h) ------------------------------------
 // For each render pixel, the smallest signed relative difference between the sorted lumas of its 5-tap cross now and
 // at its reprojected place last frame (a change of shading that motion does not explain), reduced over mips 0 to 2
@@ -465,7 +454,8 @@ fn Reduce4(a: vec2f, b: vec2f, c: vec2f, d: vec2f) -> vec2f { return (a + b + c 
 struct ShadeOut { @location(0) change: vec4f, @location(1) farMip1: vec4f }
 @fragment fn fs_shading_change(in: FsOut) -> ShadeOut {
   let iPxPos = vec2i(in.pos.xy);
-  // the first (2x2) reduction of the farthest depth (formerly fs_luma_pyramid's own half-res pass)
+  // the first (2x2) reduction of the farthest depth: all that is read of AMD's luma pyramid (ffx_fsr3upscaler_luma_
+  // pyramid.h, pass 2), whose deeper mips feed the automatic exposure the engine replaces with its own meter
   let fp = vec2i(in.pos.xy) * 2;
   let farV = LoadFarthestDepth(ClampLoad(fp, vec2i(0, 0), RenderSize())) + LoadFarthestDepth(ClampLoad(fp, vec2i(0, 1), RenderSize()))
            + LoadFarthestDepth(ClampLoad(fp, vec2i(1, 0), RenderSize())) + LoadFarthestDepth(ClampLoad(fp, vec2i(1, 1), RenderSize()));
@@ -623,42 +613,39 @@ ${native ? '' : `  let fLockStrength = ComputeThinFeatureConfidence(iPxPos, invR
 // Four frames of luma at each pixel: a pixel that flips back toward an older value (a sub-pixel feature the jitter
 // alternately hits and misses) is unstable, and its history is trusted over the rectification box.
 struct InstabOut { @location(0) history: vec4f, @location(1) instability: vec4f }
+// uvJit: the pixel's jittered uv now, uvPrev: its reprojected uv in the last frame's jitter, mv: its motion, m: its
+// reactive masks, E: the exposure
+fn LumaInstability(uvJit: vec2f, uvPrev: vec2f, mv: vec2f, m: vec4f, E: f32) -> InstabOut {
+  var r = InstabOut(vec4f(0.0), vec4f(0.0));
+  if (!IsUvInside(uvPrev) || sat(m[ACCUMULATION]) <= 0.9) { return r; }
+  let fCurrentFrameLuma = SampleCurrentLuma(uvJit) * E;
+  let fLumaHistory = SampleLumaHistory(ClampUv(uvPrev, PreviousFrameRenderSize(), MaxRenderSize())) * DeltaPreExposure() * E;
+  // ComputeLumaInstabilityFactor
+  var fLumaInstability = 0.0;
+  let fDiffs0 = fCurrentFrameLuma - fLumaHistory[0];
+  let fSimilarity0 = MinDividedByMax3(fCurrentFrameLuma, fLumaHistory[0], 1.0);
+  var fMaxSimilarity = fSimilarity0;
+  if (fSimilarity0 < 1.0) {
+    for (var i = 1; i <= 3; i++) {
+      let fDiffs1 = fCurrentFrameLuma - fLumaHistory[i];
+      let fSimilarity1 = MinDividedByMax(fCurrentFrameLuma, fLumaHistory[i]);
+      if (sign(fDiffs0) == sign(fDiffs1)) { fMaxSimilarity = max(fMaxSimilarity, fSimilarity1); }
+    }
+    fLumaInstability = f32(fMaxSimilarity > fSimilarity0);
+  }
+  r.history = vec4f(fCurrentFrameLuma, fLumaHistory.x, fLumaHistory.y, fLumaHistory.z) / E;
+  let fVelocityWeight = 1.0 - sat(Get4KVelocity(mv) / 20.0);
+  r.instability = vec4f(fLumaInstability * f32(r.history[3] != 0.0)
+    * (fVelocityWeight * (1.0 - sat(m[DISOCCLUSION])) * (1.0 - sat(m[REACTIVE])) * (1.0 - sat(m[SHADING_CHANGE]))));
+  return r;
+}
 @fragment fn fs_luma_instability(in: FsOut) -> InstabOut {
   let iPxPos = vec2i(in.pos.xy);
-  var fLumaHistory = vec4f(0.0); var fLumaInstabilityFactor = 0.0;
-  let fDilatedMotionVector = LoadDilatedMotionVector(iPxPos);
+  let mv = LoadDilatedMotionVector(iPxPos);
   let fUv = (vec2f(iPxPos) + 0.5) / vec2f(RenderSize());
-  let fUvCurrFrameJittered = fUv + Jitter() / vec2f(RenderSize());
-  let fUvPrevFrameJittered = fUv + PreviousFrameJitter() / vec2f(PreviousFrameRenderSize());
-  let fReprojectedUv = fUvPrevFrameJittered + fDilatedMotionVector;
-  if (IsUvInside(fReprojectedUv)) {
-    let fUvReactive_HW = ClampUv(fUvCurrFrameJittered, RenderSize(), MaxRenderSize());
-    let m = SampleDilatedReactiveMasks(fUvReactive_HW);
-    let fReactiveMask = sat(m[REACTIVE]); let fDisocclusion = sat(m[DISOCCLUSION]);
-    let fShadingChange = sat(m[SHADING_CHANGE]); let fAccumulation = sat(m[ACCUMULATION]);
-    if (fAccumulation > 0.9) {
-      let fCurrentFrameLuma = SampleCurrentLuma(ClampUv(fUvCurrFrameJittered, RenderSize(), MaxRenderSize())) * Exposure();
-      fLumaHistory = SampleLumaHistory(ClampUv(fReprojectedUv, PreviousFrameRenderSize(), MaxRenderSize())) * DeltaPreExposure() * Exposure();
-      // ComputeLumaInstabilityFactor
-      var fLumaInstability = 0.0;
-      let fDiffs0 = fCurrentFrameLuma - fLumaHistory[0];
-      let fSimilarity0 = MinDividedByMax3(fCurrentFrameLuma, fLumaHistory[0], 1.0);
-      var fMaxSimilarity = fSimilarity0;
-      if (fSimilarity0 < 1.0) {
-        for (var i = 1; i <= 3; i++) {
-          let fDiffs1 = fCurrentFrameLuma - fLumaHistory[i];
-          let fSimilarity1 = MinDividedByMax(fCurrentFrameLuma, fLumaHistory[i]);
-          if (sign(fDiffs0) == sign(fDiffs1)) { fMaxSimilarity = max(fMaxSimilarity, fSimilarity1); }
-        }
-        fLumaInstability = f32(fMaxSimilarity > fSimilarity0);
-      }
-      fLumaHistory = vec4f(fCurrentFrameLuma, fLumaHistory.x, fLumaHistory.y, fLumaHistory.z) / Exposure();
-      fLumaInstabilityFactor = fLumaInstability * f32(fLumaHistory[3] != 0.0);
-      let fVelocityWeight = 1.0 - sat(Get4KVelocity(fDilatedMotionVector) / 20.0);
-      fLumaInstabilityFactor *= fVelocityWeight * (1.0 - fDisocclusion) * (1.0 - fReactiveMask) * (1.0 - fShadingChange);
-    }
-  }
-  return InstabOut(fLumaHistory, vec4f(fLumaInstabilityFactor));
+  let uvJit = ClampUv(fUv + Jitter() / vec2f(RenderSize()), RenderSize(), MaxRenderSize());
+  let uvPrev = fUv + PreviousFrameJitter() / vec2f(PreviousFrameRenderSize()) + mv;
+  return LumaInstability(uvJit, uvPrev, mv, SampleDilatedReactiveMasks(uvJit), Exposure());
 }
 
 // ---- pass 7: accumulate (ffx_fsr3upscaler_accumulate.h, _reproject.h, _upsample.h, _sample.h) -----------------------
@@ -666,10 +653,6 @@ struct InstabOut { @location(0) history: vec4f, @location(1) instability: vec4f 
 fn Lanczos2(x0: f32) -> f32 {
   let x = min(abs(x0), 2.0);
   return select((sin(PI * x) / (PI * x)) * (sin(0.5 * PI * x) / (0.5 * PI * x)), 1.0, abs(x) < FSR3UPSCALER_EPSILON);
-}
-fn Lanczos2Row(c0: vec4f, c1: vec4f, c2: vec4f, c3: vec4f, t: f32) -> vec4f {
-  let w0 = Lanczos2(-1.0 - t); let w1 = Lanczos2(-0.0 - t); let w2 = Lanczos2(1.0 - t); let w3 = Lanczos2(2.0 - t);
-  return (w0 * c0 + w1 * c1 + w2 * c2 + w3 * c3) / (w0 + w1 + w2 + w3);
 }
 // FSR1's Lanczos approximation (UPSAMPLE_USE_LANCZOS_TYPE 2): input x^2 <= 4
 fn Lanczos2ApproxSqNoClamp(x2: f32) -> f32 {
@@ -684,7 +667,7 @@ fn HistorySample(fUvSample: vec2f, size: vec2i) -> vec4f {
   let fPxFrac = fract(fPxSample);
   fPxSample = clamp(fPxSample, vec2f(0.0), vec2f(size - 1));
   let ip = vec2i(floor(fPxSample));
-  // (the four column weights are the same for every row; Lanczos2Row's normalised sum, hoisted)
+  // (the four column weights are the same for every row)
   let wx0 = Lanczos2(-1.0 - fPxFrac.x); let wx1 = Lanczos2(-0.0 - fPxFrac.x);
   let wx2 = Lanczos2(1.0 - fPxFrac.x); let wx3 = Lanczos2(2.0 - fPxFrac.x);
   let wxs = wx0 + wx1 + wx2 + wx3;
@@ -874,37 +857,10 @@ struct AccOut { @location(0) history: vec4f, @location(1) excess: vec4f, @locati
   p.fShadingChange = sat(m[SHADING_CHANGE]); p.fAccumulation = sat(m[ACCUMULATION]);
   p.fAccumulation *= f32(round(p.fAccumulation * 100.0) > 1.0);
   let E = Exposure();
-${native ? `  var lumaHistOut = vec4f(0.0);
-  // Fused luma-instability history (formerly fs_luma_instability at the same 1:1 grid): the mask sample m above
-  // is the same jittered bilinear sample the separate pass read, and the factor is quantized to its old r16float.
-  if (IsUvInside((p.fHrUv + PreviousFrameJitter() / vec2f(PreviousFrameRenderSize())) + p.fMotionVector)) {
-    if (sat(m[ACCUMULATION]) > 0.9) {
-      let fCurrentFrameLuma = SampleCurrentLuma(p.fLrUv_HwSampler) * E;
-      var fLumaHistory = SampleLumaHistory(ClampUv((p.fHrUv + PreviousFrameJitter() / vec2f(PreviousFrameRenderSize())) + p.fMotionVector, PreviousFrameRenderSize(), MaxRenderSize())) * DeltaPreExposure() * E;
-      var fLumaInstability = 0.0;
-      let fDiffs0 = fCurrentFrameLuma - fLumaHistory[0];
-      let fSimilarity0 = MinDividedByMax3(fCurrentFrameLuma, fLumaHistory[0], 1.0);
-      var fMaxSimilarity = fSimilarity0;
-      if (fSimilarity0 < 1.0) {
-        for (var ii = 1; ii <= 3; ii++) {
-          let fDiffs1 = fCurrentFrameLuma - fLumaHistory[ii];
-          let fSimilarity1 = MinDividedByMax(fCurrentFrameLuma, fLumaHistory[ii]);
-          if (sign(fDiffs0) == sign(fDiffs1)) { fMaxSimilarity = max(fMaxSimilarity, fSimilarity1); }
-        }
-        fLumaInstability = f32(fMaxSimilarity > fSimilarity0);
-      }
-      fLumaHistory = vec4f(fCurrentFrameLuma, fLumaHistory.x, fLumaHistory.y, fLumaHistory.z) / E;
-      lumaHistOut = fLumaHistory;
-      var fInst = fLumaInstability * f32(fLumaHistory[3] != 0.0);
-      let fVelocityWeight = 1.0 - sat(Get4KVelocity(p.fMotionVector) / 20.0);
-      fInst *= fVelocityWeight * (1.0 - p.fDisocclusion) * (1.0 - p.fReactiveMask) * (1.0 - p.fShadingChange);
-      p.fLumaInstabilityFactor = roundToF16(fInst);
-    } else {
-      p.fLumaInstabilityFactor = 0.0;
-    }
-  } else {
-    p.fLumaInstabilityFactor = 0.0;
-  }` : `  p.fLumaInstabilityFactor = SampleLumaInstability(ClampUv(p.fHrUv, RenderSize(), MaxRenderSize()));`}
+${native ? `  // (the luma instability in this pass: m is the jittered mask sample its own pass takes at 1:1; its factor is
+  // rounded to the r16float the scaled path stores)
+  let li = LumaInstability(p.fLrUv_HwSampler, p.fHrUv + PreviousFrameJitter() / vec2f(PreviousFrameRenderSize()) + p.fMotionVector, p.fMotionVector, m, E);
+  p.fLumaInstabilityFactor = roundToF16(li.instability.x);` : `  p.fLumaInstabilityFactor = SampleLumaInstability(ClampUv(p.fHrUv, RenderSize(), MaxRenderSize()));`}
   d.fHistoryWeight = 1.0;
   var xHist = vec3f(0.0);
   if (p.bIsExistingSample && !p.bIsNewSample) {
@@ -938,7 +894,7 @@ ${native ? '' : `  // The upscaler scatters locks sparsely. Clear just the ones 
   // car's stillness with the background's depth, and the blur then leaves a sharp, stepped band of background beside
   // the car, smeared with the car's colour where the neighbourhood's motion drags it over.)
   o.vel = vec4f(-${native ? 'LoadInputMotionVector(p.iPxHrPos)' : 'LoadInputMotionVector(min(vec2i(vec2f(p.iPxHrPos) * vec2f(RenderSize()) / vec2f(UpscaleSize())), RenderSize() - 1))'}, 0.0, 0.0);
-${native ? '  o.lumaHist = lumaHistOut;' : ''}
+${native ? '  o.lumaHist = li.history;' : ''}
   return o;
 }
 

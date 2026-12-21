@@ -620,7 +620,7 @@ class Renderer {
     // values (1e-3 of white) stay above half precision's normal range (6.1e-5).
     {
       const eu = this.post._expoU, eM = this.post.meteredE > 0 ? this.post.meteredE : this.exposure;
-      const pre = clamp(eM, this.exposure * (eu[2] || 0.03), this.exposure * (eu[3] || 7.8)) / 8;
+      const pre = clamp(eM, this.exposure * 0.03, this.exposure * (eu[0] || 7.8)) / 8;
       const prev = this.preExp > 0 ? this.preExp : pre;
       this.preExp = pre;
       vd[V.prevDt + 2] = flashRadiance(this.flash[0], pre * 8, 1.35);
@@ -679,7 +679,7 @@ class Renderer {
     // camera depth. Give their compute passes the whole G-buffer interval
     // to finish before reflections read the new medium.
     this.onBeforeVolume?.(enc, this);
-    this.vol.run(enc, view);
+    this.vol.run(enc);
     {
       const pass = enc.beginRenderPass({
         label: 'gbuffer',

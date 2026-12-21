@@ -11,7 +11,6 @@ import { WGSL_FAR_U, WGSL_TERRAIN_SUN } from './farfield.js';
 import { WGSL_LIGHTS_CORE } from './lights.js';
 import { WGSL_PROJECTOR } from './headlights.js';
 import { WGSL_CLOUD_U, WGSL_CLOUD_SHADOW, WGSL_HAZE_SIGMA } from './clouds.js';
-import { FogLights, WGSL_FOG_LIGHTS } from './fogLights.js';
 import { REAR_LAMPS } from './particles.js';
 
 const WGSL_VOL_U = /* wgsl */`
@@ -83,8 +82,6 @@ ${WGSL_TERRAIN_SUN}
 ${WGSL_SUN_AT}
 ${WGSL_SKY_RAD}
 @group(0) @binding(25) var beamDepth: texture_depth_2d_array;
-${WGSL_FOG_LIGHTS}
-@group(0) @binding(26) var<uniform> fogU: FogLights;
 ${WGSL_LIGHTS_CORE}
 ${WGSL_PROJECTOR}
 ${WGSL_CLOUD_SHADOW}
@@ -150,7 +147,7 @@ fn plumeTransmissionO(origin: vec4f, dir: vec3f, distanceToLight: f32) -> f32 {
   return exp(-tau);
 }
 // In-scattered light (per metre) and extinction of the puffs at p, seen along rd
-fn sprayLight(p: vec3f, rd: vec3f, m: vec4f, lights: u32) -> vec4f {
+fn sprayLight(p: vec3f, rd: vec3f, m: vec4f) -> vec4f {
   var L = vec3f(0.0);
   let origin = view.viewProjNJ * vec4f(p, 1.0);
   if (cu.extra.z != 1.0 || p.y >= cu.layer.y) {
@@ -189,7 +186,7 @@ fn sprayLight(p: vec3f, rd: vec3f, m: vec4f, lights: u32) -> vec4f {
   var moving = vec3f(0.0);
   var backscatter = 0.0;
   var rear = vec3f(0.0);
-  var candidates = lights;
+  var candidates = dynamicMask(p);
   while (candidates != 0u) {
     let i = i32(countTrailingZeros(candidates));
     candidates &= candidates - 1u;
@@ -313,52 +310,25 @@ fn sprayLight(p: vec3f, rd: vec3f, m: vec4f, lights: u32) -> vec4f {
   var Ldyn = vec3f(0.0);
   // History rejection depends on lamp proximity, including the unlit side of a beam.
   var nearest2 = 75.0 * 75.0;
-  let lights = fogLights(id);
-  let candMask = lights.x;
-  let nearMask = lights.y;
-  var allMask = candMask | nearMask;
-  while (allMask != 0u) {
-    let i = countTrailingZeros(allMask);
-    let bit = 1u << i;
-    allMask &= allMask - 1u;
-    let l = lightU.dyn[i];
-    let d3 = l.pos.xyz - p;
+  let candidates = dynamicMask(p);
+  for (var i = 0; i < i32(lightU.head2.x); i++) {
+    let d3 = lightU.dyn[i].pos.xyz - p;
     let d2 = dot(d3, d3);
-    if ((nearMask & bit) != 0u) { nearest2 = min(nearest2, d2); }
-    if ((candMask & bit) != 0u) {
-      let ii = i32(i);
-      if (ii < i32(lightU.head2.w)) {
-        // projector beam: one beamCoords/lampFrame evaluation for the profile and the depth lookup
-        let r2 = l.pos.w * l.pos.w;
-        if (d2 < r2 && d2 >= 1e-8) {
-          let Ld = d3 * inverseSqrt(d2);
-          let cd = dot(-Ld, l.dir.xyz);
-          if (cd >= inverseSqrt(1.0 + l.prm.y * l.prm.y)) {
-            let q = beamCoords(l, -d3);
-            let f = sat(1.0 - sq(d2 / r2));
-            let e = l.color.rgb * beamProfile(q.xy) * (f * f / max(0.67 + d2, 4.0));
-            if (!all(e <= vec3f(0.0))) {
-              var vis = 1.0;
-              if (q.z > LAMP_NEAR) {
-                let z = 1.0 - LAMP_NEAR / q.z - (0.0000024 + 0.0000036) - 0.001 / q.z;
-                vis = textureSampleCompareLevel(beamDepth, shadowCmp, ndcToUv(q.xy), ii, z);
-              }
-              let veil = beamVeil(l.pos.xyz, view.camPos.xyz, dot(Ld, rd));
-              let power = e * (lampPhase(Ld, rd) * vis) * (1.0 - veil * (0.76 + 0.13 * view.misc.z));
-              let peak = max(power.r, max(power.g, power.b));
-              Ldyn += power / (1.0 + peak * view.sunColor.w * (0.0018 + 0.011 * view.misc.z));
-            }
-          }
+    nearest2 = min(nearest2, d2);
+    if ((candidates & (1u << u32(i))) != 0u) {
+      let l = lightU.dyn[i];
+      let e = movingIrradiance(i, l, d3, d2, select(1.0, 4.0, l.color.w > 1.5));
+      if (!all(e <= vec3f(0.0))) {
+        let Ld = normalize(d3);
+        var power = e * lampPhase(Ld, rd);
+        if (i < i32(lightU.head2.w)) {   // (a projector beam: its depth map, and less of it where it veils the eye)
+          let veil = beamVeil(l.pos.xyz, view.camPos.xyz, dot(Ld, rd));
+          power *= beamVisibility(i, p, vec3f(0.0), false) * (1.0 - veil * (0.76 + 0.13 * view.misc.z));
         }
-      } else {
-        let e = movingIrradiance(ii, l, d3, d2, select(1.0, 4.0, l.color.w > 1.5));
-        if (!all(e <= vec3f(0.0))) {
-          let power = e * (1.0 * lampPhase(normalize(d3), rd));
-          // The moving beam can cross a whole cell before the next frame. Limit its
-          // unresolved near-field peak, especially in rain, before temporal accumulation.
-          let peak = max(power.r, max(power.g, power.b));
-          Ldyn += power / (1.0 + peak * view.sunColor.w * (0.0018 + 0.011 * view.misc.z));
-        }
+        // The moving beam can cross a whole cell before the next frame. Limit its
+        // unresolved near-field peak, especially in rain, before temporal accumulation.
+        let peak = max(power.r, max(power.g, power.b));
+        Ldyn += power / (1.0 + peak * view.sunColor.w * (0.0018 + 0.011 * view.misc.z));
       }
     }
   }
@@ -412,7 +382,7 @@ fn sprayLight(p: vec3f, rd: vec3f, m: vec4f, lights: u32) -> vec4f {
       let scale = (detail.r - detail.g) * (1.0 - smoothstep(5.0, 20.0, length(delta)));
       let gain = 1.0 + clamp(scale * 0.78, -0.25, 0.25);
       let water = chaseWater(delta, view.follow);
-      spr = sprayLight(pc, normalize(delta), vec4f(m.x * water, m.yzw) * gain, lights.x);
+      spr = sprayLight(pc, normalize(delta), vec4f(m.x * water, m.yzw) * gain);
     }
   }
   // Only the stable medium is fed back into history. Both the primary
@@ -506,8 +476,6 @@ class Volumetrics {
 
   async init() {
     this.ubo = uniformBuffer('volumetrics', this.data.byteLength);
-    this.fogLights = new FogLights();
-    this.lightUbo = uniformBuffer('vol-lights', this.fogLights.masks.byteLength);
     this._dummyView = texture('vol-dummy', 'rgba16float', 1, 1, { layers: 1, dimension: '3d', usage: GPUTextureUsage.TEXTURE_BINDING }).createView({ dimension: '3d' });
     this._sprayDummyU = uniformBuffer('vol-spray-dummy', 16 + REAR_LAMPS * 48);
     [this.pInject, this.pIntegrate] = await Promise.all([
@@ -518,7 +486,7 @@ class Volumetrics {
   }
 
   // the froxel grid of the current quality, null when off
-  get _gridSize() { return this.enabled ? GRIDS[this.quality] || GRIDS.high : null; }
+  get _gridSize() { return GRIDS[this.quality] || null; }
 
   setQuality(q) {
     const old = this._gridSize;
@@ -573,7 +541,7 @@ class Volumetrics {
         Ff.ubo, Ff.horizonView, Ff.pyrView, lin, Li.ubo, Li.staticBuf, Li.cellBuf,
         C.detailView, sampler('linearRepeat'), views[1 - i], out,
         C.ubo, C.shadowView, A.ubo, A.transTex, A.irrView, A.skyTex,
-        this.spray?.view || this._dummyView, this.mediumView, this.spray?.ubo || this._sprayDummyU, Li.projectors.depthView, this.lightUbo,
+        this.spray?.view || this._dummyView, this.mediumView, this.spray?.ubo || this._sprayDummyU, Li.projectors.depthView,
       ]),
       integrate: bindGroup(this.pIntegrate, 0, [res.viewUbo, this.ubo, this.mediumView, this.integView]),
     }));
@@ -599,10 +567,8 @@ class Volumetrics {
     gpu.device.queue.writeBuffer(this.ubo, 0, u);
   }
 
-  run(enc, view) {
+  run(enc) {
     if (!this.enabled || !this.groups) return;
-    const words = this.fogLights.build(view.data, this.res.lights.data, this.data);
-    gpu.device.queue.writeBuffer(this.lightUbo, 0, this.fogLights.masks, 0, words);
     const group = this.groups[this.writeIndex];
     const [gx, gy, gz] = this.grid;
     let c = enc.beginComputePass({ label: 'vol-inject' });

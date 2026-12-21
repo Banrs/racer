@@ -550,6 +550,22 @@ fn viewRayUV(uv: vec2f, jitter: vec2f) -> vec3f {
 }
 fn viewRay(uv: vec2f) -> vec3f { return viewRayUV(uv, view.jitter.xy); }`;
 
+// A history resampled at uv in Catmull-Rom, in five bilinear taps (Jimenez 2016, Filmic SMAA): a bilinear history
+// blurs a little more each frame of a moving camera. type: vec3f or vec4f; tap(uv): a WGSL expression of that type.
+const wgslCatmull5 = (name, type, tap) => /* wgsl */`
+fn ${name}(uv: vec2f, sz: vec2f) -> ${type} {
+  let sp = uv * sz; let tc = floor(sp - 0.5) + 0.5; let f = sp - tc;
+  let w0 = f * (-0.5 + f * (1.0 - 0.5 * f)); let w1 = 1.0 + f * f * (-2.5 + 1.5 * f);
+  let w2 = f * (0.5 + f * (2.0 - 1.5 * f)); let w3 = f * f * (-0.5 + 0.5 * f);
+  let w12 = w1 + w2;
+  let t0 = (tc - 1.0) / sz; let t3 = (tc + 2.0) / sz; let t12 = (tc + w2 / w12) / sz;
+  let c = ${tap('vec2f(t12.x, t0.y)')} * (w12.x * w0.y) + ${tap('vec2f(t0.x, t12.y)')} * (w0.x * w12.y)
+    + ${tap('t12')} * (w12.x * w12.y) + ${tap('vec2f(t3.x, t12.y)')} * (w3.x * w12.y)
+    + ${tap('vec2f(t12.x, t3.y)')} * (w12.x * w3.y);
+  let ws = w12.x * w0.y + w0.x * w12.y + w12.x * w12.y + w3.x * w12.y + w12.x * w3.y;
+  return max(c / ws, ${type}(0.0));
+}`;
+
 const WGSL_TEMPORAL = /* wgsl */`
 fn dtScale60() -> f32 { return clamp((1.0 / 60.0) / max(view.camFwd.w, 1e-4), 0.25, 4.0); }
 fn prevDtScale() -> f32 { return clamp(view.camFwd.w / max(view.prevDt.x, 1e-4), 0.25, 4.0); }
@@ -584,7 +600,7 @@ fn prevDepthVel(pix: vec2i, z: f32, vel: vec2f) -> f32 {
 // meter's (last frame's), or the incident-light guide before the meter has run or on a cut. WGSL_SHOWN_EXPO expects
 // `view: View` and `expo: ExpoState`.
 const WGSL_EXPO_STATE = /* wgsl */`
-struct ExpoState { e: f32, avg: f32, goal: f32, ev: f32 }`;
+struct ExpoState { e: f32, pad0: f32, pad1: f32, ev: f32 }`;
 const WGSL_SHOWN_EXPO = /* wgsl */`
 fn shownExposure() -> f32 { return select(view.sunColor.w, expo.e, expo.e > 0.0 && view.misc2.z < 0.5) / view.preExp.x; }`;
 
@@ -748,4 +764,4 @@ function uploadIndices(label, indices, vertexCount) {
 // ---- shared pass helpers ----
 function halton(i, b) { let f = 1, r = 0; while (i > 0) { f /= b; r += f * (i % b); i = Math.floor(i / b); } return r; }
 
-export { RAIN_HIT_BYTES, WGSL_RAIN_HITS, RAIN_TOP, RAIN_RANGE, WGSL_RAIN_EXPOSURE, WGSL_WET, WGSL_RAIN_RINGS, WGSL_PUDDLE_RINGS, GBUFFER_FORMATS, DEPTH_FORMAT, HDR_FORMAT, SHADOW_FORMAT, MODEL, VIEW_FLOATS, V, WGSL_VIEW, WGSL_COMMON, WGSL_GBUFFER, WGSL_FRAME_BINDINGS, frameBindGroupLayout, frameBindGroup, WGSL_LAYERS, VERTEX_LAYOUT, gbufferTargets, transparentTargets, DEPTH_MAIN, DEPTH_READ, depthShadow, shadowPrimitive, WGSL_BRDF, WGSL_VIEW_RAY, WGSL_TEMPORAL, WGSL_EXPO_STATE, WGSL_SHOWN_EXPO, WGSL_BLUE_NOISE, blueNoiseView, MeshBuilder, uploadIndices, halton };
+export { RAIN_HIT_BYTES, WGSL_RAIN_HITS, RAIN_TOP, RAIN_RANGE, WGSL_RAIN_EXPOSURE, WGSL_WET, WGSL_RAIN_RINGS, WGSL_PUDDLE_RINGS, GBUFFER_FORMATS, DEPTH_FORMAT, HDR_FORMAT, SHADOW_FORMAT, MODEL, VIEW_FLOATS, V, WGSL_VIEW, WGSL_COMMON, WGSL_GBUFFER, WGSL_FRAME_BINDINGS, frameBindGroupLayout, frameBindGroup, WGSL_LAYERS, VERTEX_LAYOUT, gbufferTargets, transparentTargets, DEPTH_MAIN, DEPTH_READ, depthShadow, shadowPrimitive, WGSL_BRDF, WGSL_VIEW_RAY, wgslCatmull5, WGSL_TEMPORAL, WGSL_EXPO_STATE, WGSL_SHOWN_EXPO, WGSL_BLUE_NOISE, blueNoiseView, MeshBuilder, uploadIndices, halton };

@@ -743,7 +743,7 @@ var<workgroup> wgBase: u32;
   if (keep && i < fu.capacity) { drops[i] = dr; }
 }
 
-@compute @workgroup_size(1) fn clampDraw() { atomicStore(&fdraw[6], atomicLoad(&fdraw[1])); atomicMin(&fdraw[1], fu.capacity); }`;
+@compute @workgroup_size(1) fn clampDraw() { atomicMin(&fdraw[1], fu.capacity); }`;
 
 // ---- drawing ---------------------------------------------------------------------------------------------------
 // The rain is drawn over the upscaled image (drawPost, at the display's resolution, after FSR and motion blur), as a
@@ -978,17 +978,15 @@ class Rain {
   simulate(pass, r, dt, fx) {
     if (r.resetHistory) this.reset = true;              // (a camera cut: seed the splash box around the new view at once)
     // each class's frame moves with the wind and falls at the class's speed
-    if (dt > 0) {
-      this.time += dt;
-      this._classes();
-      const o = this._off, w = fx.wind, P = PERIOD * CELL;
-      for (let c = 0; c < NCLS; c++) {
-        o[c * 3] = (o[c * 3] + w[0] * dt) % P;
-        o[c * 3 + 1] = (o[c * 3 + 1] + (w[1] - this._vt[c]) * dt) % P;
-        o[c * 3 + 2] = (o[c * 3 + 2] + w[2] * dt) % P;
-      }
+    this.time += dt;
+    this._classes();
+    const o = this._off, w = fx.wind, P = PERIOD * CELL;
+    for (let c = 0; c < NCLS; c++) {
+      o[c * 3] = (o[c * 3] + w[0] * dt) % P;
+      o[c * 3 + 1] = (o[c * 3 + 1] + (w[1] - this._vt[c]) * dt) % P;
+      o[c * 3 + 2] = (o[c * 3 + 2] + w[2] * dt) % P;
     }
-    if (!this.simGroup || (dt <= 0 && !this.reset && this.simulated)) return;
+    if (!this.simGroup) return;
     const u = this.u, n = Math.ceil(SPLASH_DROPS * this.amount);
     u[0] = mpSlope(this.rate); u[1] = fx.film; u[2] = this.reset ? 1 : 0;
     u[32] = dt; u[33] = ++this.frame; u[34] = n;
@@ -1127,8 +1125,7 @@ class Rain {
 
   // With the transparents: only under the legacy TAA (see DRAW)
   draw(pass, r) {
-    if (this.amount <= 0.01) { this.reset = true; return; }
-    if (!this.fieldDrops || !this.drawn || r.post.aa === 'fsr') return;
+    if (this.amount <= 0.01 || !this.fieldDrops || !this.drawn || r.post.aa === 'fsr') return;
     pass.setPipeline(this.pipeline); pass.setBindGroup(0, this._drawGroup(r, this.pipeline));
     pass.drawIndirect(this.fdraw, 0);
   }

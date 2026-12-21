@@ -48,7 +48,7 @@ CI runs `check` and `test` on pushes to `main` and pull requests. On localhost, 
 | `src/render/`, `src/gpu/` | WebGPU renderer and device helpers, including [lighting and water simulation](docs/LIGHTING.md), [rendering checks](docs/RENDER_AUDIT.md) and [performance checks](docs/PERFORMANCE.md) |
 | `src/game/`, `src/ui/` | Flow, cameras, input, menus, HUD |
 | `src/net/`, `server/` | Multiplayer client, Node race server, macOS LaunchAgent (`server/macos/install.sh`) |
-| `test/`, `tools/`, `docs/` | `node --test` suite, build/benches/importers, [Multiplayer](docs/MULTIPLAYER.md) & [RB17](docs/RB17.md) guides |
+| `test/`, `tools/`, `docs/` | `node --test` suite, build/benches/importers, [Architecture](docs/ARCHITECTURE.md), [Multiplayer](docs/MULTIPLAYER.md) & [RB17](docs/RB17.md) guides |
 
 Each tool documents its flags at the top of the file:
 - **Build & dev:** `build.mjs`; `devserver.mjs` (local server + `/__save` -> `shots/`); `smoke.mjs` (Playwright browser race); `screens.mjs` (trackside sheets of the surveyed circuits, software WebGPU).

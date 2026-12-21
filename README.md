@@ -59,7 +59,7 @@ Each tool documents its flags at the top of the file:
 
 ## License
 
-The original Alpenglow code is licensed under [MIT + NO CLAUDE (MITNC-1.0)](LICENSE), using the [upstream license](https://github.com/the-shop/mitnc). The custom SPDX identifier is `LicenseRef-MITNC-1.0`. Third-party code, fonts, models and survey data retain their respective licenses and attribution requirements.
+The original Alpenglow code is licensed under MIT + NO CLAUDE (MITNC-1.0), using the [upstream license](https://github.com/the-shop/mitnc). The custom SPDX identifier is `LicenseRef-MITNC-1.0`. Third-party code, fonts, models and survey data retain their respective licenses and attribution requirements.
 
 ## Credits
 

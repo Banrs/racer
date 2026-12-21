@@ -4,7 +4,7 @@
 //   texB rgba8: premultiplied normal.xy * 0.5 + 0.5 (r, g), baked shading (b), accent coverage (a: hat, shirt under
 //               an open jacket, a chest band). What is left of the coverage is hair (above the shoulders) or shoes.
 // The colours are chosen per spectator in the static shader (src/render/static.js), so one atlas dresses everyone.
-import { gpu, fullscreenPipeline, drawFullscreen, WGSL_DOWN_COLOR, downsampleMips } from '../gpu/device.js';
+import { gpu, texture, unscoped, fullscreenPipeline, drawFullscreen, WGSL_DOWN_COLOR, downsampleMips } from '../gpu/device.js';
 import { WGSL_COMMON } from './common.js';
 
 const CROWD = { COLS: 16, ROWS: 4, SEATED: 48, STANDING: 16, W: 2048, H: 1024, MIPS: 6 };
@@ -236,23 +236,17 @@ let cached = null;
 // Bakes the atlas once (it outlives circuit switches, so it is kept out of the world's allocation scope).
 async function crowdAtlas() {
   if (cached) return cached;
-  const d = gpu.device, scope = gpu.scope;
-  gpu.scope = null;
-  try {
-    const usage = GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.RENDER_ATTACHMENT;
-    const mk = (label) => d.createTexture({ label, format: 'rgba8unorm', size: [CROWD.W, CROWD.H], mipLevelCount: CROWD.MIPS, usage });
-    const a = mk('crowdA'), b = mk('crowdB');
-    const [pFig, pDown] = await Promise.all([
-      fullscreenPipeline('crowd-figures', FIGURE_FS, [{ format: 'rgba8unorm' }, { format: 'rgba8unorm' }]),
-      fullscreenPipeline('crowd-mip', WGSL_DOWN_COLOR, [{ format: 'rgba8unorm' }]),
-    ]);
-    const enc = d.createCommandEncoder();
-    drawFullscreen(enc, pFig, [a.createView({ baseMipLevel: 0, mipLevelCount: 1 }), b.createView({ baseMipLevel: 0, mipLevelCount: 1 })], [], 'crowd-figures', [0, 0, 0, 0]);
-    for (const t of [a, b]) downsampleMips(enc, t, pDown, 0, 'crowd-mip');
-    d.queue.submit([enc.finish()]);
-    cached = { a, b };
-  } finally { gpu.scope = scope; }
-  return cached;
+  const [pFig, pDown] = await Promise.all([
+    fullscreenPipeline('crowd-figures', FIGURE_FS, [{ format: 'rgba8unorm' }, { format: 'rgba8unorm' }]),
+    fullscreenPipeline('crowd-mip', WGSL_DOWN_COLOR, [{ format: 'rgba8unorm' }]),
+  ]);
+  const usage = GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.RENDER_ATTACHMENT;
+  const [a, b] = unscoped(() => ['crowdA', 'crowdB'].map((label) => texture(label, 'rgba8unorm', CROWD.W, CROWD.H, { mips: CROWD.MIPS, usage })));
+  const enc = gpu.device.createCommandEncoder();
+  drawFullscreen(enc, pFig, [a.createView({ baseMipLevel: 0, mipLevelCount: 1 }), b.createView({ baseMipLevel: 0, mipLevelCount: 1 })], [], 'crowd-figures', [0, 0, 0, 0]);
+  for (const t of [a, b]) downsampleMips(enc, t, pDown, 0, 'crowd-mip');
+  gpu.device.queue.submit([enc.finish()]);
+  return cached = { a, b };
 }
 
 export { CROWD, crowdAtlas };

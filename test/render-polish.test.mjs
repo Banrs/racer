@@ -567,7 +567,7 @@ test('rain keeps the preset budget and draws exactly once across fixed and Auto 
     textures: { rainOccView: {} }, lights: { ubo: {}, staticBuf: {}, cellBuf: {}, projectors: { depthView: {} } },
     atmo: { cubeView: {} }, shadows: { ubo: {}, arrayView: {}, setResolution(res) { this.res = res; } },
     clouds: { ubo: {}, shadowView: {}, setMode() {} }, vol: { setQuality() {} }, gi: { setTraced() {} },
-    ssao: {}, ddgi: { setTier() {} }, mirrors: { setQuality() {} }, ssr: new SSR(), depthView: {},
+    ssao: {}, ddgi: { setTier() {} }, mirrors: { setQuality() {} }, ssr: new SSR(), depthView: {}, farDepth: { view: {} },
     outW: 1920, outH: 1080, fovY: 55 * Math.PI / 180, dt: 1 / 60, exposure: 1,
   });
   const app = { ui: { settings }, renderer: r, rainFx: rain, fx };

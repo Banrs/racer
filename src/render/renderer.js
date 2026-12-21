@@ -20,6 +20,7 @@ import { GI } from './gi.js';
 import { DDGI } from './ddgi.js';
 import { WheelTracks } from './tracks.js';
 import { Mirrors } from './mirrors.js';
+import { FarDepth } from './fardepth.js';
 import { TERRAIN } from '../world/terrain/terraingen.js';
 
 // Per-view state: matrices, frustum planes and the uniform buffer scene shaders read.
@@ -161,6 +162,7 @@ class Renderer {
     this.ssr = new SSR();
     this.gi = new GI();
     this.ddgi = new DDGI();
+    this.farDepth = new FarDepth();
     this.carData = occluderData();
     this.carUbo = uniformBuffer('car-occluders', this.carData.byteLength);
     // wheel tracks: the map every ground shader reads through the frame bind group
@@ -189,7 +191,7 @@ class Renderer {
     // the rear-view mirrors and rear-view camera screen of the followed car, with views of their own (mirrors.js)
     this.mirrors = new Mirrors(View);
     const atmoP = this.atmo.init();
-    const [, lighting] = await Promise.all([atmoP, createLighting(), this.tracks.init(), this.post.init(this.lights), this.ssao.init(), this.ssr.init(), this.gi.init(), this.ddgi.init(),
+    const [, lighting] = await Promise.all([atmoP, createLighting(), this.tracks.init(), this.post.init(this.lights), this.ssao.init(), this.ssr.init(), this.gi.init(), this.ddgi.init(), this.farDepth.init(),
       this.clouds.init(this.atmo, textures.noise, atmoP), this.vol.init(), this.mirrors.init(), this.shadows.init(), this.lights.projectors.init()]);
     this.lighting = lighting;
     this._refreshFrameGroups();
@@ -333,6 +335,7 @@ class Renderer {
       { view: this.masksView, loadOp: 'load', storeOp: 'store' },
     ];
     this._transDepthAtt = { view: this.depthView, depthReadOnly: true };
+    this.farDepth.resize(this.depthView);
     this.ssao.resize(w, h, this.main.ubo, this.depthView, this.gViews[1], this.gViews[3]);
     this.clouds.resize(w, h, this.main.ubo, this.depthView);
     this.post.resize(outW, outH, this.main.ubo, this.hdrView, this.gViews[3], this.depthView, w, h, this.masksView);
@@ -691,8 +694,8 @@ class Renderer {
       for (const dr of this.drawables) dr.draw(pass, 'gbuffer', 0, view);
       pass.end();
     }
-    this.farDepth = null;
-    for (const dr of this.drawables) if (dr.finishDepth) this.farDepth = dr.finishDepth(this, enc);
+    for (const dr of this.drawables) dr.finishDepth?.(this, enc);
+    this.farDepth.run(enc);
     this.lights.projectors.bounce(enc, this.lights);
     if (this.onGlassPrepass) this.onGlassPrepass(enc, this, view);
     // The followed car's mirrors and rear-view screen that are on screen: each a view of the scene of its own, through

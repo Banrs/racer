@@ -3,11 +3,11 @@
 // buffer; a compute pass sorts the visible ones each frame into per-view, per-type, per-LOD lists that are drawn with
 // indirect draws: full mesh near and hemi-octahedral impostors (baked on the GPU at load from the full mesh: albedo,
 // normal, depth) in the distance for trees, full and reduced mesh for the undergrowth, with dithered cross-fades.
-import { gpu, shader, FULLSCREEN_VS, renderPipeline, computePipeline, computePassPipeline, buffer, uniformBuffer, sampler, bindGroup } from '../../gpu/device.js';
+import { gpu, shader, FULLSCREEN_VS, renderPipeline, computePipeline, buffer, uniformBuffer, sampler, bindGroup } from '../../gpu/device.js';
 import { frameBindGroupLayout, gbufferTargets, DEPTH_MAIN, depthShadow, shadowPrimitive, VERTEX_LAYOUT, V } from '../../render/common.js';
 import { createFoliageTextures, buildMips, downsamplePipeline, createAlbedoNormalPair, createMsaaTargets, msaaResolvePass, FOLIAGE_TRANS, LEAF_ROUGH } from './foliagetex.js';
 import { buildVegetation } from './treegen.js';
-import { VEG_WGSL, IMP_WGSL, CROWN_DEPTH, CULL_WGSL, HIZ0_WGSL, HIZ_DOWN_WGSL, IMP, MAX_TYPES, VIEWS } from './shaders.js';
+import { VEG_WGSL, IMP_WGSL, CROWN_DEPTH, CULL_WGSL, IMP, MAX_TYPES, VIEWS } from './shaders.js';
 import { TERRAIN, blocked } from '../terrain/terraingen.js';
 import { cross } from '../geom.js';
 import { mulberry32, hash2, smoothstep, clamp } from '../../core/math.js';
@@ -241,7 +241,8 @@ class Trees {
     return per;
   }
 
-  async init() {
+  // farDepth: view of the renderer's depth pyramid (render/fardepth.js)
+  async init(farDepth) {
     const d = gpu.device;
     const ftP = createFoliageTextures(), veg = buildVegetation(this.env), ft = await ftP;
     this.foliage = ft;
@@ -312,11 +313,6 @@ class Trees {
     this.cullData = new ArrayBuffer(CULL_BYTES);
     this.cullF32 = new Float32Array(this.cullData);
     this.cullU32 = new Uint32Array(this.cullData);
-    // occlusion: a depth pyramid of the previous frame
-    this.hizMips = 10;
-    this.hiz = d.createTexture({ label: 'veg-hiz', format: 'r32float', size: [512, 256], mipLevelCount: this.hizMips, usage: GPUTextureUsage.STORAGE_BINDING | GPUTextureUsage.TEXTURE_BINDING });
-    this.hizViews = [];
-    for (let m = 0; m < this.hizMips; m++) this.hizViews.push(this.hiz.createView({ baseMipLevel: m, mipLevelCount: 1 }));
     // ---- impostor atlases
     const F = IMP.F, AW = F * IMP.FW, AH = F * IMP.FH;
     this.impMips = 5;
@@ -368,9 +364,7 @@ class Trees {
         primitive: { topology: 'triangle-list', cullMode: 'none' },
         depthStencil: { format: 'depth32float', depthWriteEnabled: true, depthCompare: 'greater' }, multisample: { count: 4, alphaToCoverageEnabled: true } }),
       computePipeline({ label: 'veg-cull', layout: 'auto', compute: { module: cm, entryPoint: 'cull' } }),
-      computePassPipeline('veg-hiz0', HIZ0_WGSL, 'main'),
-      computePassPipeline('veg-hizdown', HIZ_DOWN_WGSL, 'main'),
-    ]).then((p) => { [this.pipeHiz0, this.pipeHizDown] = p.slice(7); return p; });
+    ]);
     const depth = shader('veg-depth', FULLSCREEN_VS + CROWN_DEPTH);
     [this.visiblePipe, this.depthPipe] = await Promise.all([
       renderPipeline({ label: 'veg-visible', layout, vertex: { module: im, entryPoint: 'vs_imp', buffers: [] },
@@ -378,11 +372,7 @@ class Trees {
       renderPipeline({ label: 'veg-depth', layout: 'auto', vertex: { module: depth, entryPoint: 'vs_full' },
         fragment: { module: depth, entryPoint: 'fs_depth', targets: [] }, depthStencil: { ...DEPTH_MAIN, depthCompare: 'always' } }),
     ]);
-    this.hizDown = [];
-    for (let m = 1; m < this.hizMips; m++) this.hizDown.push(bindGroup(this.pipeHizDown, 0, [this.hizViews[m - 1], this.hizViews[m]]));
-    this.hizSrc = null;
-    this.hizView = this.hiz.createView();
-    this.cullGroup = bindGroup(this.pipeCull, 0, [this.cullU, this.instBuf, this.visBuf, this.argsBuf, this.typeBuf, this.hizView]);
+    this.cullGroup = bindGroup(this.pipeCull, 0, [this.cullU, this.instBuf, this.visBuf, this.argsBuf, this.typeBuf, farDepth]);
     // impostor frame uniforms: per impostor type and frame, the frame basis and extents
     const FR = F * F, bk = new Float32Array(Math.max(1, this.impLayers) * FR * DRAW_STRIDE / 4);
     for (const ty of this.types) {
@@ -474,10 +464,8 @@ class Trees {
     for (let i = 0; i < 4; i++) fill(1 + i, sv[i]);
     f.set(pl, 12);
     // occlusion against last frame's depth, unless the camera cut or the target was just made
-    const depth = renderer.targets && renderer.targets.depth;
-    const occ = !!depth && this.hizSrc === depth && !renderer.resetHistory;
     f.set(view.prevViewProjNJ, 12 + 120);
-    f[148] = view.projNJ[0]; f[149] = view.projNJ[5]; f[150] = occ ? 1 : 0; f[151] = 2.0;
+    f[148] = view.projNJ[0]; f[149] = view.projNJ[5]; f[150] = renderer.resetHistory ? 0 : 1; f[151] = 2.0;
     const travel = k === QUALITY.ultra ? null : renderer.shutterTravel;
     f[152] = sp[2]; f[153] = this.tallFrom;
     f[154] = travel ? travel[0] : 0; f[155] = travel ? travel[2] : 0;
@@ -492,28 +480,17 @@ class Trees {
     if (own) d.queue.submit([enc.finish()]);
   }
 
-  // Once after the main view. Rain tests against this frame. Vegetation keeps
-  // the same pyramid until the next frame, including across mirror renders.
+  // Once after the main view: the depth of the visible impostors, before the renderer builds its depth pyramid.
   finishDepth(renderer, enc) {
-    const depth = renderer.targets?.depth;
-    if (!this.ready || !this.count || !depth) return null;
-    if (depth !== this.hizSrc) {
-      this.hizSrc = depth;
-      this.hiz0 = bindGroup(this.pipeHiz0, 0, [renderer.depthView, this.hizViews[0]]);
+    if (!this.ready || !this.count || !this.impLayers) return;
+    if (this.depthSrc !== renderer.depthView) {
+      this.depthSrc = renderer.depthView;
       this.depthGroup = bindGroup(this.depthPipe, 0, [renderer.gViews[1], renderer.gViews[0]]);
     }
-    if (this.impLayers > 0) {
-      const p = enc.beginRenderPass({ label: 'crown-depth', colorAttachments: [],
-        depthStencilAttachment: { view: renderer.depthView, depthLoadOp: 'load', depthStoreOp: 'store' } });
-      p.setPipeline(this.depthPipe); p.setBindGroup(0, this.depthGroup);
-      p.drawIndirect(this.argsBuf, this.argsTemplate.byteLength - 16); p.end();
-    }
-    const pass = enc.beginComputePass({ label: 'far-depth' });
-    pass.setPipeline(this.pipeHiz0); pass.setBindGroup(0, this.hiz0); pass.dispatchWorkgroups(64, 32);
-    pass.setPipeline(this.pipeHizDown);
-    for (let m = 1; m < this.hizMips; m++) { pass.setBindGroup(0, this.hizDown[m - 1]); pass.dispatchWorkgroups(Math.ceil(Math.max(1, 512 >> m) / 8), Math.ceil(Math.max(1, 256 >> m) / 8)); }
-    pass.end();
-    return this.hizView;
+    const p = enc.beginRenderPass({ label: 'crown-depth', colorAttachments: [],
+      depthStencilAttachment: { view: renderer.depthView, depthLoadOp: 'load', depthStoreOp: 'store' } });
+    p.setPipeline(this.depthPipe); p.setBindGroup(0, this.depthGroup);
+    p.drawIndirect(this.argsBuf, this.argsTemplate.byteLength - 16); p.end();
   }
 
   draw(pass, kind, v, view) {

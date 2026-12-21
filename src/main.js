@@ -435,7 +435,7 @@ async function buildWorld(id, progress) {
     await w.scene.init(await createSignAtlas(def.signs)); await progress(0.7, 'Planting the forest');
     for (const L of startLamps) L.chunk.mesh.indexCount = 0;      // (packing needs the real counts)
     w.trees = new Trees(w.track, w.sampler);
-    await w.trees.init();
+    await w.trees.init(app.renderer.farDepth.view);
     w.grass = new Grass(w.track, w.sampler);
     await w.grass.init();
   } catch (e) {

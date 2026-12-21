@@ -3,7 +3,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { loadDriverBody, loadDriverHelmet, PZONE } from '../src/world/people/assets.js';
-import { BONE, DriverRig, makeDriverPose } from '../src/world/people/rig.js';
+import { BONE, BONE_COUNT, DriverRig, makeDriverPose } from '../src/world/people/rig.js';
 import { PROFILES } from '../src/world/people/profiles.js';
 import { doorOpenAt, doorPoint, steerWheelInfo, strideLength } from '../src/world/people/rigmath.js';
 import { cabinTravel, wheelOffset } from '../src/world/people/cabin.js';
@@ -51,7 +51,8 @@ test('RB17 drivers sit at the model eye and turning the head leaves the seat and
     sample(profile, 'drive', 1, { headPose: [.32, -.05, .05] });
     assert.ok(distance(view, pose.headFwd) > .25);
     assert.deepEqual(pose.bones.slice(0, 12), before.slice(0, 12));
-    assert.deepEqual(pose.bones.slice(BONE.upperArmL * 12), before.slice(BONE.upperArmL * 12));
+    const body = [BONE.upperArmL * 12, BONE_COUNT * 12];     // (the helmet's matrix, after the bones, turns with the head)
+    assert.deepEqual(pose.bones.slice(...body), before.slice(...body));
   }
 });
 

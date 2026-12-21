@@ -13,7 +13,7 @@
 // matching the instance matrix packing in render/people.js.
 import { PI, TAU, DEG, clamp, lerp, smoothstep } from '../../core/math.js';
 import { v3set, v3copy, v3add, v3sub, v3len, v3dist, v3norm, v3cross, m3id, m3copy, m3mul, m3mulT, m3vec, m3euler, m3fromQuat, m3fromAxisAngle, m3fromCols, m3frame, m3blend, sampleKeys, solveTwoBoneIK, steerWheelInfo, DOOR_INT_HANDLE, doorPoint, ARRIVAL, strideLength } from './rigmath.js';
-import { BONE_COUNT, BONE } from './skeleton.js';
+import { BONE_COUNT, BONE, HELMET_SLOT, PALETTE_BONES } from './skeleton.js';
 import { poseRB17Seated, poseRB17Board } from './rb17.js';
 
 // Seated LMH (499P) posture: the lower back reclined ~35 deg from upright (the FIA LMH seat's dorsal support is ~55 deg
@@ -915,9 +915,9 @@ class DriverRig {
 }
 
 function makeDriverPose() {
+  const bones = new Float32Array(PALETTE_BONES * 12);
   return {
-    bones: new Float32Array(BONE_COUNT * 12),
-    helmet: new Float32Array(12),
+    bones, helmet: bones.subarray(HELMET_SLOT * 12),
     root: new Float32Array(3),
     eye: new Float32Array(3),
     headFwd: new Float32Array(3),

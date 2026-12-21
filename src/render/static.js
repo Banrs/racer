@@ -1,7 +1,7 @@
 // Static scenery: barriers, buildings, stands, signage. One shader; the material is chosen per vertex
 // (colour.a = material id, colour.rgb = tint, uv = material coordinates, mostly metres).
 import { gpu, shader, renderPipeline } from '../gpu/device.js';
-import { WGSL_WET, WGSL_RAIN_RINGS, WGSL_PUDDLE_RINGS, WGSL_VIEW, WGSL_COMMON, WGSL_GBUFFER, WGSL_FRAME_BINDINGS, WGSL_LAYERS, frameBindGroupLayout, gbufferTargets, transparentTargets, DEPTH_MAIN, DEPTH_READ, depthShadow, shadowPrimitive, VERTEX_LAYOUT, MODEL } from './common.js';
+import { WGSL_WET, WGSL_PUDDLES, WGSL_VIEW, WGSL_COMMON, WGSL_GBUFFER, WGSL_FRAME_BINDINGS, WGSL_LAYERS, frameBindGroupLayout, gbufferTargets, transparentTargets, DEPTH_MAIN, DEPTH_READ, depthShadow, shadowPrimitive, VERTEX_LAYOUT, MODEL } from './common.js';
 import { MAT } from './textures.js';
 import { crowdAtlas, CROWD } from './crowdatlas.js';
 import { aabbInFrustum } from '../core/math.js';
@@ -48,6 +48,7 @@ const SM = {
 // row cards (FIGURE) outside. Chunks are added with { near } / { far } so the level not needed is not drawn.
 const CROWD_LOD = { far: 95, near: 132 };
 
+const isAny = (...names) => names.map(k => `m == ${SM[k]}`).join(' || ');
 const STATIC_WGSL = /* wgsl */`
 diagnostic(off, derivative_uniformity);
 ${WGSL_VIEW}
@@ -55,8 +56,7 @@ ${WGSL_COMMON}
 ${WGSL_GBUFFER}
 ${WGSL_FRAME_BINDINGS}
 ${WGSL_WET}
-${WGSL_RAIN_RINGS}
-${WGSL_PUDDLE_RINGS}
+${WGSL_PUDDLES}
 ${WGSL_LAYERS}
 @group(1) @binding(0) var signTex: texture_2d<f32>;
 @group(1) @binding(1) var crowdA: texture_2d<f32>;
@@ -246,6 +246,8 @@ struct WireOut {
   return WireOut(vec4f(steel * (a * incident), a), vec4f(vel, 0.0, a * a),
                  vec4f(0.28 * a * (1.0 - a), 0.0, 0.0, 0.0));
 }
+// Box-filtered edge: d is the distance inside it, fw the filter's width.
+fn edgeF(d: f32, fw: f32) -> f32 { return sat(d / fw + 0.5); }
 fn safeNorm(v: vec3f, fb: vec3f) -> vec3f { let l2 = dot(v, v); return select(fb, v * inverseSqrt(max(l2, 1e-20)), l2 > 1e-12); }
 fn noiseGrad(uv: vec2f, gx: vec2f, gy: vec2f, sc: vec2f) -> vec4f { return textureSampleGrad(noiseTex, sampAniso, uv / sc, gx / sc, gy / sc); }
 var<private> layH: f32 = 0.5;      // height (0..1) of the last material layer textured() read: the paving's grain for its puddles
@@ -345,9 +347,11 @@ fn standSeat(u: f32, tint: vec3f) -> vec3f {
   let tbn = cotangentFrame(N, in.world, uv);
   let wall = 1.0 - smoothstep(0.3, 0.7, abs(N.y));
   let dusk = smoothstep(0.11, 0.015, view.fog.w);             // lamps come on as the sun gets low (its own elevation, not the moon's)
+  // Noise that several materials share: a broad mottle, and runs drawn out down the face.
+  var nz = vec4f(0.0); var nz2 = nz;
+  if (${isAny('CONCRETE', 'PAINT', 'SOFFIT', 'BARRIER', 'PIT', 'BELT', 'RAIL', 'CLAD', 'DECK', 'SHUTTER')}) { nz = noiseGrad(uv, gx, gy, vec2f(37.0)); }
+  if (${isAny('CONCRETE', 'PAINT', 'CLAD', 'SHUTTER')}) { nz2 = noiseGrad(uv, gx, gy, vec2f(3.0, 40.0)); }
   if (m == ${SM.CONCRETE}) {
-    let nz = noiseGrad(uv, gx, gy, vec2f(37.0));
-    let nz2 = noiseGrad(uv, gx, gy, vec2f(3.0, 40.0));
     s = textured(${MAT.CONCRETE}, uv / 2.6, gx / 2.6, gy / 2.6, tbn, 0.7);
     // pours meet in a joint every 4 m, each with its own tone; formwork ties in a regular grid on upright faces
     let ju = abs(fract(uv.x / 4.0 + 0.5) - 0.5) * 4.0;
@@ -369,8 +373,6 @@ fn standSeat(u: f32, tint: vec3f) -> vec3f {
   } else if (m == ${SM.UNIFORM}) {
     s.albedo = tint; s.roughness = 0.79;
   } else if (m == ${SM.PAINT}) {
-    let nz = noiseGrad(uv, gx, gy, vec2f(37.0));
-    let nz2 = noiseGrad(uv, gx, gy, vec2f(3.0, 40.0));
     // paint is never perfectly even: a little tone and gloss variation, faint runs on upright faces
     s.albedo = tint * (0.94 + 0.1 * nz.r) * (1.0 - 0.1 * smoothstep(0.5, 0.9, nz2.a) * wall);
     s.roughness = 0.42 + 0.16 * nz.g;
@@ -412,15 +414,15 @@ fn standSeat(u: f32, tint: vec3f) -> vec3f {
     // Matte black mask between the lenses. Integrate the array to a
     // solid signal once individual diodes are too small to resolve.
     let yellow = view.prevDt.y > 0.5;
-    let on = !yellow || fract(view.camPos.w * 3.) >= .5;
-    let pixel = max(fwu.x, fwu.y)*40.;
-    let r = length(fract(uv*40.)-.5);
-    let diode = 1.-smoothstep(.38-.4*pixel,.38+.4*pixel+.001,r);
-    let fill = mix(diode,.454,smoothstep(.28,.93,pixel));
-    let activeColor = select(vec3f(.008,1.,.105), vec3f(1.,.49,.008), yellow);
-    s.albedo = select(vec3f(.014),mix(vec3f(.005),activeColor,fill),on);
-    s.roughness = .38;
-    s.emissive = select(0.,mix(14500.,3200.,dusk),on);
+    let on = !yellow || fract(view.camPos.w * 3.0) >= 0.5;
+    let pixel = max(fwu.x, fwu.y) * 40.0;
+    let r = length(fract(uv * 40.0) - 0.5);
+    let diode = 1.0 - smoothstep(0.38 - 0.4 * pixel, 0.38 + 0.4 * pixel + 0.001, r);
+    let fill = mix(diode, 0.454, smoothstep(0.28, 0.93, pixel));
+    let activeColor = select(vec3f(0.008, 1.0, 0.105), vec3f(1.0, 0.49, 0.008), yellow);
+    s.albedo = select(vec3f(0.014), mix(vec3f(0.005), activeColor, fill), on);
+    s.roughness = 0.38;
+    s.emissive = select(0.0, mix(14500.0, 3200.0, dusk), on);
   } else if (m == ${SM.SIGN}) {
     let signC = textureSampleGrad(signTex, sampAniso, uv, gx, gy);
     s.albedo = signC.rgb * tint; s.roughness = 0.35;
@@ -473,7 +475,6 @@ fn standSeat(u: f32, tint: vec3f) -> vec3f {
     s.roughness = mix(0.04, 0.5, frame); s.model = ${MODEL.CLEARCOAT}.0; s.param = 1.0 - frame;
     s.emissive = (1.0 - frame) * mix(glow, 0.5, drawn) * (lit * 420.0 + 30.0 * (1.0 - dusk));
   } else if (m == ${SM.SOFFIT}) {
-    let nz = noiseGrad(uv, gx, gy, vec2f(37.0));
     // roof deck from below: ribs every 0.3 m, translucent strips every structural bay (uv.x metres along)
     let w = fract(uv.x / 15.4);
     let strip = smoothstep(0.38, 0.39, w) * smoothstep(0.52, 0.51, w);
@@ -486,7 +487,7 @@ fn standSeat(u: f32, tint: vec3f) -> vec3f {
     let bay = abs(fract(uv.x / 7.7 + 0.5) - 0.5) * 7.7;
     let ribAO = smoothstep(0.04, 0.52 + fwu.x, bay);
     let seam = abs(fract((uv.y + 0.2) / 3.25 + 0.5) - 0.5) * 3.25;
-    let trim = sat((0.056 - seam) / max(fwu.y, 0.025) + 0.5) * (1.0 - smoothstep(0.2, 0.6, fwu.y));
+    let trim = edgeF(0.056 - seam, max(fwu.y, 0.025)) * (1.0 - smoothstep(0.2, 0.6, fwu.y));
     let shade = mix(0.54, 1.0, ribAO) * (1.0 - 0.48 * trim);
     s.model = ${MODEL.SOFFIT}.0;
     s.param = 1.0 - smoothstep(-1.0, 17.0, uv.y);
@@ -502,32 +503,30 @@ fn standSeat(u: f32, tint: vec3f) -> vec3f {
     s.albedo = mix(vec3f(0.02, 0.035, 0.045), vec3f(0.32, 0.33, 0.34), frame); s.roughness = mix(0.05, 0.4, frame);
     s.model = ${MODEL.CLEARCOAT}.0; s.param = 1.0 - frame; s.N = N;
   } else if (m == ${SM.BARRIER} || m == ${SM.PIT}) {
-    let nz = noiseGrad(uv, gx, gy, vec2f(37.0));
     // Satin white concrete, a clean painted stripe and recessed lifting sockets.
     s = textured(${MAT.CONCRETE}, uv / 2.6, gx / 2.6, gy / 2.6, tbn, 0.22);
     let ju = abs(fract(uv.x / 4.0 + 0.5) - 0.5) * 4.0;
     let unit = hash21(vec2f(floor(uv.x / 4.0), 9.0));
     let stadium = m == ${SM.PIT};
-    var c = vec3f(0.69, 0.695, 0.70) * select(tint,vec3f(.93),stadium) * (0.975 + 0.04 * unit) * (0.98 + 0.04 * nz.r);
+    var c = vec3f(0.69, 0.695, 0.70) * select(tint, vec3f(0.93), stadium) * (0.975 + 0.04 * unit) * (0.98 + 0.04 * nz.r);
     let face = 1.0 - smoothstep(1.02, 1.12, uv.y);
     let aa = max(fwu.y, 0.002);
-    let plinth = sat((0.105 - uv.y) / aa + 0.5);
+    let plinth = edgeF(0.105 - uv.y, aa);
     c = mix(c, vec3f(0.045, 0.047, 0.052), plinth);
-    let line = sat((uv.y - 0.9) / aa + 0.5) * sat((0.975 - uv.y) / aa + 0.5) * face;
+    let line = edgeF(uv.y - 0.9, aa) * edgeF(0.975 - uv.y, aa) * face;
     if (stadium) {
-      let band = sat((uv.y - .25)/aa + .5) * sat((.86 - uv.y)/aa + .5);
-      c = mix(c,vec3f(.036,.05,.067),band);
-      c = mix(c,tint,line);
+      c = mix(c, vec3f(0.036, 0.05, 0.067), edgeF(uv.y - 0.25, aa) * edgeF(0.86 - uv.y, aa));
+      c = mix(c, tint, line);
     } else {
       c = mix(c, vec3f(0.78, 0.13, 0.055), line);
     }
-    let gap = sat((0.009 - ju) / max(fwu.x, 0.008) + 0.5) * (1.0 - smoothstep(0.07, 0.3, fwu.x));
+    let gap = edgeF(0.009 - ju, max(fwu.x, 0.008)) * (1.0 - smoothstep(0.07, 0.3, fwu.x));
     let end = (1.0 - smoothstep(0.015, 0.11, ju)) * (1.0 - smoothstep(0.15, 0.45, fwu.x));
     c *= 1.0 - 0.7 * gap;
     // Recessed lifting sockets, one near each end, filtered to their footprint.
     let q = vec2f(ju - 0.265, uv.y - 0.74);
     let rad = length(q);
-    let socket = sat((0.029 - rad) / max(max(fwu.x, fwu.y), 0.01) + 0.5) * (1.0 - smoothstep(0.048, 0.13, fwu.x));
+    let socket = edgeF(0.029 - rad, max(max(fwu.x, fwu.y), 0.01)) * (1.0 - smoothstep(0.048, 0.13, fwu.x));
     s.ao *= (1.0 - 0.5 * gap) * (1.0 - 0.48 * socket) * smoothstep(-0.16, 0.37, uv.y);
     s.N = normalize(s.N + tbn[0] * ((unit - 0.5) * 0.032 + end * (0.5 - fract(uv.x / 4.0)) * 0.56));
     s.albedo = mix(c, vec3f(0.03), 0.79 * socket);
@@ -563,7 +562,6 @@ fn standSeat(u: f32, tint: vec3f) -> vec3f {
     } else { s.albedo = max(art * 0.85, vec3f(0.02)); s.roughness = 0.5; }
     s.N = N;
   } else if (m == ${SM.BELT}) {
-    let nz = noiseGrad(uv, gx, gy, vec2f(37.0));
     let nz3 = noiseGrad(uv, gx, gy, vec2f(2.2));
     // energy-absorbing barrier blocks, as circuits fit them today in place of belted tyre stacks: moulded modules
     // 1.5 m long, butted with a shadow gap, two recessed strap channels round each, a clean satin skin
@@ -579,13 +577,12 @@ fn standSeat(u: f32, tint: vec3f) -> vec3f {
     s.albedo = c; s.roughness = 0.4 + 0.1 * nz3.b;
     s.ao = (1.0 - 0.5 * joint) * (1.0 - 0.25 * strap);
   } else if (m == ${SM.RAIL}) {
-    let nz = noiseGrad(uv, gx, gy, vec2f(37.0));
     s = textured(${MAT.GALV}, uv / 1.3, gx / 1.3, gy / 1.3, tbn, 0.5);
     // galvanised steel kept in good order: bright zinc with a soft sheen that shows the sky and the track in its
     // corrugations; sheets lap every 4 m and are bolted through at the lap
     var c = mix(s.albedo, vec3f(0.58, 0.59, 0.6), 0.55) * tint * (0.9 + 0.14 * nz.r);
     let ju = fract(uv.x / 4.0) * 4.0;
-    let lap = sat((0.012 - abs(ju - 0.17)) / max(fwu.x, 0.006) + 0.5) * (1.0 - smoothstep(0.09, 0.23, fwu.x));
+    let lap = edgeF(0.012 - abs(ju - 0.17), max(fwu.x, 0.006)) * (1.0 - smoothstep(0.09, 0.23, fwu.x));
     c *= 1.0 - 0.6 * lap;
     let bq = vec2f((fract(ju / 0.085) - 0.5) * 0.085, (fract(uv.y / 0.14 + 0.25) - 0.5) * 0.14);
     let bolt = smoothstep(0.016 + fwu.x, 0.01, length(bq)) * step(ju, 0.17) * smoothstep(0.05, 0.015, fwu.x);
@@ -598,8 +595,6 @@ fn standSeat(u: f32, tint: vec3f) -> vec3f {
     s.metallic = 0.84;
     s.roughness = 0.41 + 0.1 * nz.g;
   } else if (m == ${SM.CLAD}) {
-    let nz = noiseGrad(uv, gx, gy, vec2f(37.0));
-    let nz2 = noiseGrad(uv, gx, gy, vec2f(3.0, 40.0));
     // flat panels 1.5 m x 3.2 m with open joints: each a touch different, the faintest rain mark under a joint,
     // and the even satin sheen of coated metal
     let pq = uv / vec2f(1.5, 3.2);
@@ -612,7 +607,6 @@ fn standSeat(u: f32, tint: vec3f) -> vec3f {
     s.N = normalize(N + (sideVec(N) * (pid.x - 0.5) + vec3f(0.0, pid.y - 0.5, 0.0)) * 0.02 * wall);   // panels never sit quite true
     s.albedo = c; s.roughness = 0.3 + 0.1 * nz.g + 0.3 * joint; s.ao = 1.0 - 0.5 * joint;
   } else if (m == ${SM.DECK}) {
-    let nz = noiseGrad(uv, gx, gy, vec2f(37.0));
     // trapezoidal roof deck from below: ribs every 0.25 m across uv.x
     let r = abs(fract(uv.x / 0.25) - 0.5) * 2.0;
     let res = smoothstep(0.2, 0.05, fwu.x);
@@ -622,8 +616,6 @@ fn standSeat(u: f32, tint: vec3f) -> vec3f {
     s.roughness = 0.65;
     s.model = ${MODEL.SOFFIT}.0; s.param = 1.0 - smoothstep(0.6, 7.0, uv.y);
   } else if (m == ${SM.SHUTTER}) {
-    let nz = noiseGrad(uv, gx, gy, vec2f(37.0));
-    let nz2 = noiseGrad(uv, gx, gy, vec2f(3.0, 40.0));
     // roller shutter: slats 8 cm high, guides at the sides drawn by geometry
     let sl = fract(uv.y / 0.08);
     let res = smoothstep(0.08, 0.02, fwu.y);
@@ -648,9 +640,8 @@ fn standSeat(u: f32, tint: vec3f) -> vec3f {
     let dA = textureSampleGrad(noiseTex, sampAniso, in.world.xz / 9.0 + vec2f(0.31, 0.77), wgx / 9.0, wgy / 9.0).r;
     let dB = textureSampleGrad(noiseTex, sampAniso, in.world.xz / 2.7 + vec2f(0.58, 0.12), wgx / 2.7, wgy / 2.7).r;
     let pool = sat((0.5 - dA) * 3.2 + (0.5 - dB) * 1.3 + 0.05);
-    let sw = wettenPooled(s, in.world, true, layH, pool, N, 0.0);
     let px = max(length(wgx), length(wgy));
-    return packG(puddleRings(s, sw, in.world, layH, pool, N, px), pixelVelocity(in.pos, in.prev));
+    return packG(wettenPooled(s, in.world, layH, pool, N, 0.0, px), pixelVelocity(in.pos, in.prev));
   }
   return packG(wetten(s, in.world, true), pixelVelocity(in.pos, in.prev));
 }`;

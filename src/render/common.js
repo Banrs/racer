@@ -350,30 +350,10 @@ fn wetSurface(s0: Surface, wet: f32) -> Surface {
   s.roughness = mix(s.roughness, mix(0.06, 0.22, porous), film * mix(1.0, 0.75, porous));
   return s;
 }
-fn wetten(s0: Surface, p: vec3f, occluded: bool) -> Surface { return wetSurface(s0, wetAmount(s0, p, occluded)); }
-// Standing water (Lagarde 2013, "Water drop 3b: physically based wet surfaces"): rain fills a surface's relief from
-// the bottom up. On level ground the water first lies in the grooves between grains, where the relief shows through
-// a flattened, glossier surface, then closes over them into a puddle: a still sheet with the ground's own normal (Ng)
-// and the roughness of water over the soaked ground. h: the relief height at the pixel (0..1, the layer's height
-// map); pool: how much water the spot gathers (0 where it drains, 1 in a hollow on level ground). turf: the share of
-// the ground under grass or a canopy, whose surface is a tangle of wet blades and needles at every angle rather than
-// a film over a grain: it darkens as foliage does and keeps its roughness (no mirror sheet over a wet meadow).
-fn wettenPooled(s0: Surface, p: vec3f, occluded: bool, h: f32, pool: f32, Ng: vec3f, turf: f32) -> Surface {
-  let wet = wetAmount(s0, p, occluded);
-  var s = wetSurface(s0, wet);
-  s.albedo = mix(s.albedo, s0.albedo * mix(1.0, 0.8, wet), turf);
-  s.roughness = mix(s.roughness, mix(s0.roughness, min(s0.roughness, 0.6), wet), turf);
-  let lvl = wet * pool * smoothstep(0.94, 0.985, Ng.y) * 1.15;
-  if (lvl <= 0.001) { return s; }
-  let groove = smoothstep(h - 0.3, h, lvl);
-  let sheet = smoothstep(h - 0.02, h + 0.06, lvl);
-  s.N = normalize(mix(s.N, Ng, max(groove * 0.5, sheet)));
-  s.roughness = mix(mix(s.roughness, min(s.roughness, 0.1), groove), 0.02, sheet);
-  return s;
-}`;
+fn wetten(s0: Surface, p: vec3f, occluded: bool) -> Surface { return wetSurface(s0, wetAmount(s0, p, occluded)); }`;
 
 // Standing water rain rings shared by ground shaders (road, terrain, venue paving).
-// Needs WGSL_VIEW, WGSL_COMMON (hash22) and, for puddleRings, WGSL_WET.
+// Needs WGSL_VIEW, WGSL_COMMON (hash22) and, for wettenPooled, WGSL_WET.
 // Collision packets cover the wet surface within 14 m of the eye.
 // A 32 m torus, in quarter-metre cells, is large enough to have no
 // duplicates in the active disc. One 32-bit winner per cell (64 KiB).
@@ -431,18 +411,34 @@ fn rainRuffle(rough: f32, rain: f32, px: f32) -> f32 {
 }
 `;
 
-const WGSL_PUDDLE_RINGS = /* wgsl */`
-fn puddleRings(s0: Surface, s: Surface, p: vec3f, h: f32, pool: f32, Ng: vec3f, px: f32) -> Surface {
-  var o = s;
-  if (view.misc.z <= 0.001) { return o; }
-  let lvl = wetAmount(s0, p, true) * pool * smoothstep(0.94, 0.985, Ng.y) * 1.15;
+const WGSL_PUDDLES = /* wgsl */`
+${WGSL_RAIN_RINGS}
+// Standing water (Lagarde 2013, "Water drop 3b: physically based wet surfaces"): rain fills a surface's relief from
+// the bottom up. On level ground the water first lies in the grooves between grains, where the relief shows through
+// a flattened, glossier surface, then closes over them into a puddle: a still sheet with the ground's own normal (Ng)
+// and the roughness of water over the soaked ground. h: the relief height at the pixel (0..1, the layer's height
+// map); pool: how much water the spot gathers (0 where it drains, 1 in a hollow on level ground). turf: the share of
+// the ground under grass or a canopy, whose surface is a tangle of wet blades and needles at every angle rather than
+// a film over a grain: it darkens as foliage does and keeps its roughness (no mirror sheet over a wet meadow).
+// Falling rain rings the open water (px: the pixel's footprint in metres).
+fn wettenPooled(s0: Surface, p: vec3f, h: f32, pool: f32, Ng: vec3f, turf: f32, px: f32) -> Surface {
+  let wet = wetAmount(s0, p, true);
+  var s = wetSurface(s0, wet);
+  s.albedo = mix(s.albedo, s0.albedo * mix(1.0, 0.8, wet), turf);
+  s.roughness = mix(s.roughness, mix(s0.roughness, min(s0.roughness, 0.6), wet), turf);
+  let lvl = wet * pool * smoothstep(0.94, 0.985, Ng.y) * 1.15;
   let sheet = smoothstep(h - 0.02, h + 0.06, lvl);
+  if (lvl > 0.001) {
+    let groove = smoothstep(h - 0.3, h, lvl);
+    s.N = normalize(mix(s.N, Ng, max(groove * 0.5, sheet)));
+    s.roughness = mix(mix(s.roughness, min(s.roughness, 0.1), groove), 0.02, sheet);
+  }
   let rain = view.misc.z * sheet;
-  if (rain <= 0.01) { return o; }
+  if (rain <= 0.01) { return s; }
   let rr = rainRings(p.xz, px, sheet, vec2f(px, 0.0), vec2f(0.0, px)) * rain;
-  o.N = normalize(o.N + vec3f(rr.x, 0.0, rr.y));
-  o.roughness = rainRuffle(o.roughness, rain, px);
-  return o;
+  s.N = normalize(s.N + vec3f(rr.x, 0.0, rr.y));
+  s.roughness = rainRuffle(s.roughness, rain, px);
+  return s;
 }`;
 
 // Material-layer helpers shared by terrain and road shaders (need the frame bindings).
@@ -764,4 +760,4 @@ function uploadIndices(label, indices, vertexCount) {
 // ---- shared pass helpers ----
 function halton(i, b) { let f = 1, r = 0; while (i > 0) { f /= b; r += f * (i % b); i = Math.floor(i / b); } return r; }
 
-export { RAIN_HIT_BYTES, WGSL_RAIN_HITS, RAIN_TOP, RAIN_RANGE, WGSL_RAIN_EXPOSURE, WGSL_WET, WGSL_RAIN_RINGS, WGSL_PUDDLE_RINGS, GBUFFER_FORMATS, DEPTH_FORMAT, HDR_FORMAT, SHADOW_FORMAT, MODEL, VIEW_FLOATS, V, WGSL_VIEW, WGSL_COMMON, WGSL_GBUFFER, WGSL_FRAME_BINDINGS, frameBindGroupLayout, frameBindGroup, WGSL_LAYERS, VERTEX_LAYOUT, gbufferTargets, transparentTargets, DEPTH_MAIN, DEPTH_READ, depthShadow, shadowPrimitive, WGSL_BRDF, WGSL_VIEW_RAY, wgslCatmull5, WGSL_TEMPORAL, WGSL_EXPO_STATE, WGSL_SHOWN_EXPO, WGSL_BLUE_NOISE, blueNoiseView, MeshBuilder, uploadIndices, halton };
+export { RAIN_HIT_BYTES, WGSL_RAIN_HITS, RAIN_TOP, RAIN_RANGE, WGSL_RAIN_EXPOSURE, WGSL_WET, WGSL_RAIN_RINGS, WGSL_PUDDLES, GBUFFER_FORMATS, DEPTH_FORMAT, HDR_FORMAT, SHADOW_FORMAT, MODEL, VIEW_FLOATS, V, WGSL_VIEW, WGSL_COMMON, WGSL_GBUFFER, WGSL_FRAME_BINDINGS, frameBindGroupLayout, frameBindGroup, WGSL_LAYERS, VERTEX_LAYOUT, gbufferTargets, transparentTargets, DEPTH_MAIN, DEPTH_READ, depthShadow, shadowPrimitive, WGSL_BRDF, WGSL_VIEW_RAY, wgslCatmull5, WGSL_TEMPORAL, WGSL_EXPO_STATE, WGSL_SHOWN_EXPO, WGSL_BLUE_NOISE, blueNoiseView, MeshBuilder, uploadIndices, halton };

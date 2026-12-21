@@ -1007,11 +1007,11 @@ class Rain {
       this._fg = null; this.group = null;
     }
     const key = [r.main.ubo, air.ubo, air.groundView, r.textures.rainOccView, Li.ubo, Li.staticBuf, Li.cellBuf, this.fieldDrops, Li.projectors.depthView,
-      r.shadows.ubo, r.shadows.arrayView, r.clouds.ubo, r.clouds.shadowView, r.farDepth, r.atmo.cubeView];
+      r.shadows.ubo, r.shadows.arrayView, r.clouds.ubo, r.clouds.shadowView, r.atmo.cubeView];
     if (this._fg && this._fgKey.every((x, i) => x === key[i])) return;
     const res = [r.main.ubo, this.fubo, { buffer: this.fieldDrops }, { buffer: this.fdraw }, { buffer: this.cellRec }, { buffer: this.cellN },
       { buffer: this.cellPre }, { buffer: this.fdisp }, air.ubo, air.groundView, r.textures.rainOccView, Li.ubo, Li.staticBuf, Li.cellBuf,
-      Li.projectors.depthView, sampler('shadow'), r.shadows.ubo, r.shadows.arrayView, r.clouds.ubo, r.clouds.shadowView, sampler('linear'), this.ubo, r.farDepth || air.groundView,
+      Li.projectors.depthView, sampler('shadow'), r.shadows.ubo, r.shadows.arrayView, r.clouds.ubo, r.clouds.shadowView, sampler('linear'), this.ubo, r.farDepth.view,
       r.atmo.cubeView];
     this._fg = Object.fromEntries(Object.keys(this.fp).map((n) => [n, entryBindGroup(this.fp[n], FIELD, n, res, 'rain-' + n)]));
     this._fgKey = key;
@@ -1092,7 +1092,7 @@ class Rain {
     i32[12] = cap; f[13] = this.time; i32[14] = r.post.aa === 'fsr' ? 1 : 0;
     // The dashboard and A-pillars hide a large fraction of drops in-car.
     // In chase views the fixed-function test alone usually wins.
-    i32[15] = r.farDepth && r._cars()?.interior >= 0 ? 1 : 0;
+    i32[15] = r._cars()?.interior >= 0 ? 1 : 0;
     gpu.device.queue.writeBuffer(this.fubo, 0, this._fu);
     const c = enc.beginComputePass({ label: 'rain-field' }), g = this._fg, p = this.fp;
     const go = (n, x) => { c.setPipeline(p[n]); c.setBindGroup(0, g[n]); c.dispatchWorkgroups(x); };

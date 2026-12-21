@@ -348,17 +348,17 @@ test('CarCamera raises driving cockpit cam, reflects active rear-view, limits sp
 
 test('a driver returning to view starts motion history at the visible pose', () => {
   const people = new People(body, helmet, 1), pose = makeDriverPose();
-  people.setPose(0, pose, true, true, false);
+  people.setPose(0, pose, true, false);
   people.dirty = false;
-  people.setPose(0, null, false, false, false);
+  people.setPose(0, null, false, false);
   assert.equal(people.dirty, false);
   pose.bones.fill(3);
   pose.helmet.fill(4);
-  people.setPose(0, pose, true, true, false);
+  people.setPose(0, pose, true, false);
   assert.deepEqual(people.prevBones, pose.bones);
-  assert.deepEqual(people.prevHelmets, pose.helmet);
+  assert.deepEqual(people.prevBones.subarray(BONE_COUNT * 12), pose.helmet);
   pose.bones.fill(5);
-  people.setPose(0, pose, true, true, false);
+  people.setPose(0, pose, true, false);
   assert.equal(people.prevBones[0], 3);
   assert.equal(people.curBones[0], 5);
 });

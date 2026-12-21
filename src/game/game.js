@@ -431,7 +431,7 @@ class Game {
       if (this.renderer?.wetness > 0.001) this.cars.advanceWater(i, c.speed, poseDt);
       if (people && rig) {
         const isF1 = modelClass(this.carModels[i]) === 'f1', cockpitHide = i === hideSelfHead;
-        people.setPose(i, this._driverPoses[i], !isF1 || cockpitHide, !isF1 && !cockpitHide, cockpitHide);
+        people.setPose(i, this._driverPoses[i], !isF1 || cockpitHide, cockpitHide);
       }
     }
     // ---- headlamps once the light fades (rigged per-car from each hypercar's physical headlight anchors)

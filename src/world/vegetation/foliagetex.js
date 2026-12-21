@@ -6,7 +6,7 @@
 // Transparent texels carry the colour of the nearest geometry (a fattened under-pass), so filtering never pulls in
 // black; mips are alpha-weighted. Card space: x across 0..256, y along 0 (base) .. 512 (tip); sampled uv.y = 1 at
 // the base.
-import { gpu, shader, renderPipeline, fullscreenPipeline, drawFullscreen, texture, buffer, vertexBuffer, indexBuffer, bindGroup } from '../../gpu/device.js';
+import { gpu, unscoped, shader, renderPipeline, fullscreenPipeline, drawFullscreen, texture, buffer, vertexBuffer, indexBuffer, bindGroup } from '../../gpu/device.js';
 import { mulberry32, saturate } from '../../core/math.js';
 
 const FOLIAGE = { SPRUCE: 0, FIR: 1, LARCH: 2, PINE: 3, OAK: 4, POPLAR: 5, HEDGE: 6, FERN: 7, BUSH: 8, DEAD: 9, BEECH: 10, CHESTNUT: 11 };
@@ -507,27 +507,26 @@ function msaaResolvePass(enc, msaa, dstA, dstN, layer, clearA, clearN) {
 let cachedFoliage = null;
 async function createFoliageTextures() {
   if (cachedFoliage) return cachedFoliage;
-  const d = gpu.device, prevScope = gpu.scope;
-  gpu.scope = null; // circuit-independent shared atlas: survives circuit switches
-  try {
+  const module = shader('foliage-bake', BAKE_WGSL);
+  const [pipe, down] = await Promise.all([renderPipeline({
+    label: 'foliage-bake', layout: 'auto',
+    vertex: { module, entryPoint: 'vs', buffers: [{ arrayStride: 44, attributes: [
+      { shaderLocation: 0, offset: 0, format: 'float32x3' }, { shaderLocation: 1, offset: 12, format: 'float32x2' }, { shaderLocation: 2, offset: 20, format: 'float32x2' },
+      { shaderLocation: 3, offset: 28, format: 'float32' }, { shaderLocation: 4, offset: 32, format: 'float32x3' }] }] },
+    fragment: { module, entryPoint: 'fs', targets: [{ format: 'rgba8unorm-srgb' }, { format: 'rgba8unorm' }] },
+    primitive: { topology: 'triangle-list', cullMode: 'none' },
+    depthStencil: { format: 'depth32float', depthWriteEnabled: true, depthCompare: 'greater-equal' },
+    multisample: { count: 4 },
+  }), downsamplePipeline()]);
+  // The atlas is the same for every circuit and survives a switch.
+  return unscoped(() => {
     const TW = W * BAKE, TH = H * BAKE;
     const mips = Math.floor(Math.log2(Math.max(TW, TH))) + 1;
     const { albedo, normal } = createAlbedoNormalPair('foliage', TW, TH, FOLIAGE_LAYERS, mips);
     const msaa = createMsaaTargets(TW, TH);
-    const module = shader('foliage-bake', BAKE_WGSL);
-    const pipe = await renderPipeline({
-      label: 'foliage-bake', layout: 'auto',
-      vertex: { module, entryPoint: 'vs', buffers: [{ arrayStride: 44, attributes: [
-        { shaderLocation: 0, offset: 0, format: 'float32x3' }, { shaderLocation: 1, offset: 12, format: 'float32x2' }, { shaderLocation: 2, offset: 20, format: 'float32x2' },
-        { shaderLocation: 3, offset: 28, format: 'float32' }, { shaderLocation: 4, offset: 32, format: 'float32x3' }] }] },
-      fragment: { module, entryPoint: 'fs', targets: [{ format: 'rgba8unorm-srgb' }, { format: 'rgba8unorm' }] },
-      primitive: { topology: 'triangle-list', cullMode: 'none' },
-      depthStencil: { format: 'depth32float', depthWriteEnabled: true, depthCompare: 'greater-equal' },
-      multisample: { count: 4 },
-    });
     const ubo = [0, 1].map((f) => buffer('foliage-fat', new Float32Array([f, 0, 0, 0]), GPUBufferUsage.UNIFORM));
     const groups = ubo.map((b) => bindGroup(pipe, 0, [b]));
-    const enc = d.createCommandEncoder();
+    const enc = gpu.device.createCommandEncoder();
     const temp = [msaa.msA, msaa.msN, msaa.msD, ...ubo];
     for (let L = 0; L < FOLIAGE_LAYERS; L++) {
       const P = build(L);
@@ -544,12 +543,11 @@ async function createFoliageTextures() {
       pass.setBindGroup(0, groups[0]); pass.drawIndexed(P.i.length);
       pass.end();
     }
-    buildMips(enc, await downsamplePipeline(), albedo, normal, FOLIAGE_LAYERS, mips);
-    d.queue.submit([enc.finish()]);
+    buildMips(enc, down, albedo, normal, FOLIAGE_LAYERS, mips);
+    gpu.device.queue.submit([enc.finish()]);
     for (const t of temp) t.destroy();
-    cachedFoliage = { albedo, normal };
-    return cachedFoliage;
-  } finally { gpu.scope = prevScope; }
+    return cachedFoliage = { albedo, normal };
+  });
 }
 
 export { FOLIAGE, FOLIAGE_TRANS, LEAF_ROUGH, CARD_M, downsamplePipeline, buildMips, createAlbedoNormalPair, createMsaaTargets, msaaResolvePass, createFoliageTextures };

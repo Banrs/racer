@@ -16,6 +16,7 @@ const PZONE = {
   TRIM: 7,        // rubber and accent trim: helmet gaskets, visor pivots; suit belt, epaulettes, collar, zip, boot strap
   PAD: 8,         // helmet lining and neck roll: dark fabric
   VENT: 9,        // recessed vent openings: near black
+  HELMET_TRIM: 10, // the helmet's TRIM once it shares a mesh with the body (render/people.js)
 };
 
 function decodeMesh(raw, skinned, recentIndices) {

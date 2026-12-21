@@ -2,7 +2,7 @@
 // bedded rock with runnels, scree, alpine and valley meadow, forest canopy and snow, placed by slope, altitude,
 // aspect, curvature and the erosion's drainage and talus maps.
 import { gpu, shader, renderPipeline, vertexBuffer, indexBuffer, uniformBuffer, buffer } from '../../gpu/device.js';
-import { WGSL_WET, WGSL_VIEW, WGSL_COMMON, WGSL_GBUFFER, WGSL_FRAME_BINDINGS, WGSL_LAYERS, WGSL_RAIN_RINGS, WGSL_PUDDLE_RINGS, frameBindGroupLayout, gbufferTargets, DEPTH_MAIN } from '../../render/common.js';
+import { WGSL_WET, WGSL_VIEW, WGSL_COMMON, WGSL_GBUFFER, WGSL_FRAME_BINDINGS, WGSL_LAYERS, WGSL_PUDDLES, frameBindGroupLayout, gbufferTargets, DEPTH_MAIN } from '../../render/common.js';
 import { TERRAIN, WGSL_FIELDS, WGSL_TEX_BIL } from './terraingen.js';
 import { MAT, MAT_LOD_SHIFT } from '../../render/textures.js';
 import { aabbInFrustum, clamp, smoothstep } from '../../core/math.js';
@@ -50,8 +50,7 @@ ${WGSL_COMMON}
 ${WGSL_GBUFFER}
 ${WGSL_FRAME_BINDINGS}
 ${WGSL_WET}
-${WGSL_RAIN_RINGS}
-${WGSL_PUDDLE_RINGS}
+${WGSL_PUDDLES}
 ${WGSL_LAYERS}
 ${WGSL_TERRAIN_SAMPLING}
 @group(1) @binding(0) var<uniform> tu: TerrainU;
@@ -142,15 +141,13 @@ fn layAvg(layer: i32) -> Lay {
   var nN = vec4f(0.5, 0.5, 0.5, 1.0);
   var nI = vec4f(0.0);
   var fD = 0.0;
-  ${surveyed ? `  nN = textureSample(normalNear, sampClamp, uvN);
-  nI = textureSample(nearInfo, sampClamp, uvN);
-  fD = textureSample(forestTex, sampClamp, uvN).r;` : `  let nux = dpdx(uvN); let nuy = dpdy(uvN);
+  let nux = dpdx(uvN); let nuy = dpdy(uvN);
   if (wN > 0.0) {
     nN = textureSampleGrad(normalNear, sampClamp, uvN, nux, nuy);
     nI = textureSampleLevel(nearInfo, sampClamp, uvN, 0.0);
     fD = textureSampleLevel(forestTex, sampClamp, uvN, 0.0).r;
-  }`}
-  let fM = textureSample(farMat, sampClamp, uvF);
+  }
+ let fM = textureSample(farMat, sampClamp, uvF);
   let sx = dpdx(p); let sy = dpdy(p);
   let gx = sx.xz; let gy = sy.xz;
   let dist = distance(p, view.camPos.xyz);
@@ -463,8 +460,8 @@ ${country ? `  var tended = 0.0; var inField = 0.0; var rowRelief = 0.0;
   let pool = sat(cav * 5.0 - 0.1 + (m60.r - 0.5) * 1.6 + (m9.r - 0.5) * 0.8) * mix(0.3, 1.0, bare)
     * (1.0 - farForest) * (1.0 - sat(fD * wN * 2.0)) * (1.0 - wSnow);
   // (rain falling rings the puddles; filtered by the pixel's footprint, so they turn to a ruffled sheet far off)
-  let sw = wettenPooled(s, in.world, true, L.h, pool, N, (1.0 - bare) * (1.0 - wSnow));
-  return packG(puddleRings(s, sw, in.world, L.h, pool, N, fp), pixelVelocity(in.pos, in.prev));
+  let wet = wettenPooled(s, in.world, L.h, pool, N, (1.0 - bare) * (1.0 - wSnow), fp);
+  return packG(wet, pixelVelocity(in.pos, in.prev));
 }`;
 };
 

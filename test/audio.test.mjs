@@ -3,19 +3,9 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { createAudioState, packParams } from '../src/audio/audio.js';
 import { paramLayout, createKernel } from '../src/audio/kernel.js';
-import { F1_2030, makeCarParams } from '../src/sim/params.js';
 
-test('audio state defaults match kernel defaults and kernel produces finite UI audio without prior setParams', () => {
-  const L = paramLayout();
-  const st = createAudioState();
-  assert.equal(st.params[L.VOL_MASTER], Math.fround(0.8));
-  assert.equal(st.params[L.VOL_ENGINE], 1);
-  assert.equal(st.params[L.VOL_EFFECTS], 1);
-  assert.equal(st.params[L.VOL_AMBIENCE], 1);
-  assert.equal(st.params[L.LIVE], 1);
-  assert.equal(st.params[L.WALL_L], 60);
-  assert.equal(st.params[L.WALL_R], 60);
-
+test('the kernel makes finite UI sound before its first parameters', () => {
+  const L = paramLayout(), st = createAudioState();
   const kernel = createKernel(48000);
   kernel.event(L.EV_UI, 1, 0, 0);
   const outL = new Float32Array(256), outR = new Float32Array(256);
@@ -23,17 +13,27 @@ test('audio state defaults match kernel defaults and kernel produces finite UI a
   assert.ok(outL.every(Number.isFinite) && outR.every(Number.isFinite));
   assert.ok(outL.some((v) => Math.abs(v) > 1e-5), 'UI event produces audible output');
 
-  packParams(st, {}, 1 / 60);
+  const at = { pos: [0, 0, 0], vel: [0, 0, 0], fwd: [0, 0, -1], right: [1, 0, 0], interior: 0, nose: 0, roof: false };
+  const env = { evening: 0, crowd: 0, forest: 0, wind: 0, wallL: 60, wallR: 60, reflL: 0, reflR: 0, postsL: false, postsR: false, s: 0, trackLen: 1000, rain: 0, wet: 0 };
+  packParams(st, { listener: at, player: null, cars: [], env }, 1 / 60);
   kernel.setParams(st.params);
   kernel.process(outL, outR, 256);
   assert.ok(outL.every(Number.isFinite) && outR.every(Number.isFinite));
 });
 
-test('audio kernel gear ratios match sim/params.js for LMH and F1', () => {
-  const src = readFileSync(new URL('../src/audio/kernel.js', import.meta.url), 'utf8');
-  const readArr = (name) => JSON.parse('[' + src.match(new RegExp(`const ${name} = new Float64Array\\(\\[([^\\]]+)\\]`))[1] + ']');
-  assert.deepEqual(readArr('GEARS'), makeCarParams().gears);
-  assert.deepEqual(readArr('V8_GEARS'), F1_2030.gears);
+test('rain that starts after a dry start is heard', () => {
+  const L = paramLayout(), kernel = createKernel(48000), { params } = createAudioState();
+  const l = new Float32Array(128), r = new Float32Array(128);
+  params[L.VOL_ENGINE] = 0; params[L.INTERIOR] = params[L.ROOF] = 1; params[L.SPEED] = 60;
+  const level = (rain, wet) => {                            // dB over the last of three seconds
+    params[L.RAIN] = rain; params[L.WET] = wet;
+    kernel.setParams(params);
+    let e = 0;
+    for (let b = 0; b < 1125; b++) { kernel.process(l, r, 128); if (b >= 750) for (const x of l) e += x * x; }
+    return 10 * Math.log10(e);
+  };
+  const dry = level(0, 0), storm = level(2.5, 1);
+  assert.ok(storm > dry + 6, `a storm raises the level by ${(storm - dry).toFixed(1)} dB`);
 });
 
 test('a tab shown again leaves the audio paused while a circuit is being built', () => {

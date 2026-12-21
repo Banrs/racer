@@ -262,18 +262,15 @@ function adaptScale(dt) {
 }
 
 // ---- audio feed ---------------------------------------------------------------------------------------------------
-const audioSnap = {
-  listener: { pos: [0, 0, 0], vel: [0, 0, 0], fwd: [0, 0, -1], right: [1, 0, 0], interior: 0 },
-  player: null, rivals: [], env: { evening: 0, crowd: 0, forest: 0, open: 1 },
+const audioFrame = {
+  listener: { pos: [0, 0, 0], vel: [0, 0, 0], fwd: [0, 0, -1], right: [1, 0, 0], interior: 0, nose: 0, roof: false },
+  player: null, cars: null, env: { crowd: 0, forest: 0 },
 };
-const audioPlayer = { rpm: 0, rpmIdle: 3000, rpmMax: 15000, carClass: 'lmh', cylinders: 10, turboSpool: 0, throttle: 0, brake: 0, gear: 1, shifting: false, speed: 0, boost: 0, regen: 0, tc: false, limiter: false, kerb: 0, draft: 0, wheels: null, airBrake: 0, aeroMove: 0 };
-const audioRivalPool = Array.from({ length: 20 }, () => ({ pos: null, vel: null, fwd: null, rpm: 0, throttle: 0, speed: 0, shifting: false, carClass: 'lmh', cylinders: 10, s: 0, id: 0 }));
 const AUDIO_REFL = [0.55, 0.9, 0.75, 0.3, 0.95, 0];   // barrier reflectivity by track BARRIER code: armco, wall, wall+fence, tyres, pit wall, none
-let audioWing = -1;
 function feedAudio(dt) {
   const g = app.game, race = g.race, au = app.audio;
   if (!au || !au.ok || !race) return;
-  const cam = g.camera, w = cam.world, li = audioSnap.listener, pl = race.player, fc = race.cars[pl ? race.playerIndex : g.follow];
+  const cam = g.camera, w = cam.world, li = audioFrame.listener, pl = race.player, fc = race.cars[pl ? race.playerIndex : g.follow];
   li.pos[0] = w[12]; li.pos[1] = w[13]; li.pos[2] = w[14];
   li.right[0] = w[0]; li.right[1] = w[1]; li.right[2] = w[2];
   li.fwd[0] = -w[8]; li.fwd[1] = -w[9]; li.fwd[2] = -w[10];
@@ -281,36 +278,14 @@ function feedAudio(dt) {
   // (at a Le Mans start the camera is in the cabin only once the driver is: g.lmCam, cam.lmInCabin)
   li.interior = cam.orbit > 0 ? 0 : g.lmCam ? (cam.lmInCabin ? 1 : 0) : cam.mode === 0 ? 0 : (cam.lookBack || cam.view === 'tcam') ? 0.35 : 1;
   li.nose = li.interior >= 0.9 && !g.lmCam && (cam.view === 'nose' || cam.view === 'wing') ? 1 : 0;
-  const hud = app.ui.screen === 'hud' || app.ui.screen === 'intro';
-  if (pl && hud) {
-    const p = pl.p, a = audioPlayer, ae = pl.aero;
-    a.rpm = pl.rpm; a.rpmIdle = p.idleRpm; a.rpmMax = p.limiterRpm; a.carClass = p.carClass; a.cylinders = p.cylinders; a.turboSpool = pl.turboSpool || 0;
-    a.throttle = pl.throttle; a.brake = pl.brake; a.gear = pl.gear;
-    a.shifting = pl.shiftTimer > 0; a.speed = pl.speed; a.boost = p.boostPower > 0 ? pl.motorPower / p.boostPower : 0; a.regen = p.regenPower > 0 ? pl.regenPower / p.regenPower : 0; a.tc = pl.tcActive;
-    a.limiter = pl.rpm >= p.redline && pl.throttle > 0.5; a.kerb = pl.kerbRumble; a.draft = pl.draft; a.wheels = pl.wheels;
-    if (ae) {
-      const wing = ae.frontFlap + ae.rearWing + ae.lowDrag;
-      a.airBrake = ae.airBrake; a.aeroMove = audioWing < 0 ? 0 : clamp(Math.abs(wing - audioWing) / Math.max(dt, 1e-3) * 0.5, 0, 1);
-      audioWing = wing;
-    }
-    audioSnap.player = a;
-  } else { audioSnap.player = null; audioWing = -1; }
-  const rv = audioSnap.rivals;
-  rv.length = 0;
-  for (let i = 0; i < race.cars.length; i++) {
-    const c = race.cars[i];
-    if (c === pl && hud) continue;
-    const o = audioRivalPool[rv.length] || (audioRivalPool[rv.length] = {});
-    o.pos = c.pos; o.vel = c.vel; o.fwd = c.fwd; o.rpm = c.rpm; o.throttle = c.throttle; o.speed = c.speed;
-    o.shifting = c.shiftTimer > 0; o.carClass = c.p.carClass; o.cylinders = c.p.cylinders; o.s = c.s; o.id = i;
-    rv.push(o);
-  }
-  const e = audioSnap.env, tr = app.track, L = tr.length, s = fc.s;
+  audioFrame.player = pl && (app.ui.screen === 'hud' || app.ui.screen === 'intro') ? pl : null;
+  audioFrame.cars = race.cars;
+  const e = audioFrame.env, tr = app.track, L = tr.length, s = fc.s;
   const near = s > L - 90 || s < 300 ? 1 : 0;
   e.crowd += (near - e.crowd) * Math.min(1, dt * 1.5);
   const f = app.sampler.forest(fc.pos[0], fc.pos[2]);
   e.forest += (f - e.forest) * Math.min(1, dt * 2);
-  e.open = 1 - e.forest * 0.7; e.evening = g.evening; e.speedWind = fc.speed;
+  e.evening = g.evening; e.wind = fc.speed;
   // the barriers beside the car (they throw its own sound back), and where along the lap the listener is (occlusion)
   const ti = Math.floor(tr.wrapS(s) / tr.ds) % tr.n, tL = tr.barType[0][ti], tR = tr.barType[1][ti];
   e.wallL = tr.wall[0][ti] - fc.d; e.wallR = tr.wall[1][ti] + fc.d;
@@ -318,7 +293,7 @@ function feedAudio(dt) {
   e.s = s; e.trackLen = L;
   e.rain = wxNow.rate ? wxNow.rate / 10 : 0; e.wet = app.renderer.wetness;
   li.roof = li.interior > 0.5 && app.behindGlass;
-  au.update(dt, audioSnap);
+  au.update(dt, audioFrame);
 }
 
 // ---- game flow ----------------------------------------------------------------------------------------------------

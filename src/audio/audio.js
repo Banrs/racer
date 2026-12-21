@@ -1,112 +1,88 @@
 // Procedural Web Audio (AudioWorklet with ScriptProcessorNode fallback): synthesises both engines (V10 and turbo V8),
 // airbox, hybrid motor, gearbox, tyres, wind, rivals, impacts, valley ambience, and UI tones.
-// API: init(), update(dt, snap), setVolume({ master, engine, effects, ambience }), setPaused(bool), ui(kind),
+// API: init(), update(dt, frame), setVolume({ master, engine, effects, ambience }), setPaused(bool), ui(kind),
 // impact(strength, kind, pan), scrape(strength, pan), shift(up), backfire(strength), event(ev, isPlayer), dispose().
-// snap: { listener: { pos, vel, fwd, right, interior, nose, roof? }, player: { rpm, rpmIdle, rpmMax, carClass?, cylinders?,
-//   turboSpool?, throttle, brake, gear, shifting, speed, boost, regen?, tc, limiter, kerb, draft, wheels, airBrake?, aeroMove? } | null,
-//   rivals: [{ pos, vel, fwd?, rpm, throttle, speed, shifting?, carClass?, cylinders?, s?, id? }],
-//   env: { evening, crowd, forest, open, speedWind?, wallL?, wallR?, reflL?, reflR?, postsL?, postsR?, s?, trackLen?,
-//   rain? (share of 10 mm/h), wet? (water on the track 0..1) } }
+// frame: { listener: { pos, vel, fwd, right, interior, nose, roof }, player: the Car driven or null, cars: every Car of the race,
+//   env: { evening, crowd, forest, wind, wallL, wallR, reflL, reflR, postsL, postsR, s, trackLen,
+//   rain (share of 10 mm/h), wet (water on the track 0..1) } }
 import { clamp, saturate, smoothstep } from '../core/math.js';
-import { paramLayout, createKernel } from './kernel.js';
+import { paramLayout, defaultParams, createKernel } from './kernel.js';
 
 const L = paramLayout();
 const UI_KINDS = { select: 1, count: 3, go: 4, lap: 5, best: 6, final: 7, finish: 8 };
+const VOLUMES = { master: L.VOL_MASTER, engine: L.VOL_ENGINE, effects: L.VOL_EFFECTS, ambience: L.VOL_AMBIENCE };
 const IMPACT_KINDS = { wall: 0, car: 1, bottom: 2 };
 const SOUND_SPEED = 340, HEAR_RANGE = 280;
-const ZERO3 = [0, 0, 0], FWD = [0, 0, -1], RIGHT = [1, 0, 0];
-const NO_LISTENER = { pos: ZERO3, vel: ZERO3, fwd: FWD, right: RIGHT, interior: 0 };
-const NO_ENV = { evening: 0, crowd: 0, forest: 0, open: 1 };
 
-// Mutable state for packParams: parameter vector (seeded with kernel defaults), user volumes, and rival slots.
+// What packParams keeps from frame to frame: the parameter vector (volumes and LIVE are GameAudio's to write), who has a
+// rival voice, and the wings' last position.
 function createAudioState() {
-  const slots = Array.from({ length: L.RIVAL_COUNT }, () => ({ id: -1, gain: 0, hit: null }));
-  const params = new Float32Array(L.COUNT);
-  const vol = { master: 0.8, engine: 1, effects: 1, ambience: 1 };
-  params[L.VOL_MASTER] = vol.master; params[L.VOL_ENGINE] = vol.engine;
-  params[L.VOL_EFFECTS] = vol.effects; params[L.VOL_AMBIENCE] = vol.ambience;
-  params[L.LIVE] = 1; params[L.OPEN] = 1;
-  params[L.RPM] = params[L.RPM_IDLE] = 3000; params[L.RPM_MAX] = 15000;
-  params[L.SQPITCH_F] = params[L.SQPITCH_R] = 1; params[L.WALL_L] = params[L.WALL_R] = 60;
-  for (let s = 0; s < L.RIVAL_COUNT; s++) {
-    const o = L.RIVALS + s * L.RIVAL_STRIDE;
-    params[o + L.R_RPM] = 5000; params[o + L.R_LOWPASS] = 8000; params[o + L.R_DIST] = 50; params[o + L.R_ID] = -1;
-  }
-  return { params, vol, live: 1, slots, near: [] };
+  return { params: defaultParams(), slots: Array.from({ length: L.RIVAL_COUNT }, () => ({ id: -1, gain: 0, hit: null })), near: [], wing: -1 };
 }
 
-// Turns a frame snapshot into the kernel's parameter vector (st.params). Pure apart from st.
-function packParams(st, snap, dt) {
-  const p = st.params, pl = snap.player || null, lis = snap.listener || NO_LISTENER, env = snap.env || NO_ENV;
-  p[L.VOL_MASTER] = st.vol.master; p[L.VOL_ENGINE] = st.vol.engine; p[L.VOL_EFFECTS] = st.vol.effects; p[L.VOL_AMBIENCE] = st.vol.ambience;
-  p[L.LIVE] = st.live;
-  p[L.INTERIOR] = saturate(lis.interior || 0);
-  p[L.EVENING] = saturate(env.evening || 0); p[L.CROWD] = saturate(env.crowd || 0);
-  p[L.FOREST] = saturate(env.forest || 0); p[L.OPEN] = saturate(env.open == null ? 1 : env.open);
+// Turns a frame into the kernel's parameter vector (st.params). Pure apart from st.
+function packParams(st, { listener: lis, player: pl, cars, env }, dt) {
+  const p = st.params;
+  p[L.INTERIOR] = lis.interior; p[L.NOSE] = lis.nose; p[L.ROOF] = lis.roof ? 1 : 0;
+  p[L.EVENING] = saturate(env.evening); p[L.CROWD] = saturate(env.crowd); p[L.FOREST] = saturate(env.forest);
   p.fill(0, L.ROLL, L.PAN_R + 1);
   p[L.SQPITCH_F] = p[L.SQPITCH_R] = 1;
-  let speed = 0;
   if (pl) {
-    speed = Math.abs(pl.speed || 0);
+    const c = pl.p, speed = pl.speed, ae = pl.aero, wing = ae.frontFlap + ae.rearWing + ae.lowDrag;
     p[L.RUN] = 1;
-    p[L.CYLINDERS] = pl.cylinders ?? (pl.carClass === 'f1' ? 8 : 10);
-    p[L.TURBO_SPOOL] = pl.turboSpool ?? 0;
-    p[L.RPM] = pl.rpm || 0; p[L.RPM_IDLE] = pl.rpmIdle || 3000; p[L.RPM_MAX] = pl.rpmMax || 15000;
-    const thr = saturate(pl.throttle || 0), brk = saturate(pl.brake || 0);
-    p[L.THROTTLE] = thr; p[L.BRAKE] = brk; p[L.GEAR] = pl.gear | 0;
-    p[L.SHIFTING] = pl.shifting ? 1 : 0; p[L.TC] = pl.tc ? 1 : 0; p[L.LIMITER] = pl.limiter ? 1 : 0;
+    p[L.CYLINDERS] = c.cylinders; p[L.TURBO_SPOOL] = pl.turboSpool;
+    p[L.RPM] = pl.rpm; p[L.RPM_IDLE] = c.idleRpm; p[L.RPM_MAX] = c.limiterRpm;
+    p[L.THROTTLE] = saturate(pl.throttle); p[L.BRAKE] = saturate(pl.brake); p[L.GEAR] = pl.gear; p[L.RATIO] = c.gears[pl.gear - 1] ?? 0;
+    p[L.SHIFTING] = pl.shiftTimer > 0 ? 1 : 0; p[L.TC] = pl.tcActive ? 1 : 0; p[L.LIMITER] = pl.rpm >= c.redline && pl.throttle > 0.5 ? 1 : 0;
     p[L.SPEED] = speed;
-    p[L.BOOST] = saturate(pl.boost || 0);
-    p[L.REGEN] = pl.regen != null ? saturate(pl.regen) : brk * smoothstep(8, 22, speed) * (1 - thr);
-    p[L.KERB] = saturate(pl.kerb || 0); p[L.DRAFT] = saturate(pl.draft || 0);
-    const wh = pl.wheels;
-    if (wh) {
-      const moving = smoothstep(2, 10, speed);
-      for (let axle = 0; axle < 2; axle++) {
-        let scrub = 0, squeal = 0, left = 0, right = 0, ang = 0;
-        for (let side = 0; side < 2; side++) {
-          const w = wh[axle * 2 + side];
-          if (!w || !w.onGround) continue;
-          const lw = clamp((w.load || 0) / 4000, 0, 1.6), sf = clamp(w.surface | 0, 0, 4);
-          const roll = Math.min(1, lw) * 0.25;
-          if ((sf === 2 || sf === 3) && w.gravelFraction >= 0) {
-            p[L.ROLL + 2] += roll * (1 - w.gravelFraction);
-            p[L.ROLL + 3] += roll * w.gravelFraction;
-          } else p[L.ROLL + sf] += roll;
-          if (sf === 2 || sf === 3) continue;                  // loose surfaces have their own voices
-          const slip = Math.abs(w.slip || 0);
-          const sc = smoothstep(0.55, 1.0, slip) * (1 - 0.55 * smoothstep(1.15, 2.2, slip)) * Math.min(1.2, lw) * moving;
-          const sq = smoothstep(1.0, 1.7, slip) * Math.min(1.3, lw) * moving;
-          p[L.SKID] = Math.max(p[L.SKID], smoothstep(0.18, 0.6, Math.abs(w.slipRatio || 0)) * Math.min(1.3, lw) * smoothstep(3, 12, speed));
-          scrub = Math.max(scrub, sc); squeal = Math.max(squeal, sq);
-          if (side === 0) left = sc + sq; else right = sc + sq;
-          ang = Math.max(ang, Math.abs(w.slipAngle || 0));
-        }
-        p[L.SCRUB_F + axle] = scrub;
-        p[L.SQUEAL_F + axle] = squeal;
-        p[L.SQPITCH_F + axle] = 0.84 + 0.28 * saturate(speed / 70) + 0.12 * saturate(ang / 0.25);
-        p[L.PAN_F + axle] = 0.55 * (right - left) / (right + left + 1e-3);
+    p[L.BOOST] = saturate(pl.motorPower / c.boostPower); p[L.REGEN] = saturate(pl.regenPower / c.regenPower);
+    p[L.KERB] = saturate(pl.kerbRumble); p[L.DRAFT] = saturate(pl.draft);
+    p[L.AIRBRAKE] = saturate(ae.airBrake);
+    p[L.AERO_MOVE] = st.wing < 0 ? 0 : clamp(Math.abs(wing - st.wing) / Math.max(dt, 1e-3) * 0.5, 0, 1);
+    st.wing = wing;
+    const moving = smoothstep(2, 10, speed);
+    for (let axle = 0; axle < 2; axle++) {
+      let scrub = 0, squeal = 0, left = 0, right = 0, ang = 0;
+      for (let side = 0; side < 2; side++) {
+        const w = pl.wheels[axle * 2 + side];
+        if (!w.onGround) continue;
+        const lw = clamp(w.load / 4000, 0, 1.6), sf = clamp(w.surface | 0, 0, 4);
+        const roll = Math.min(1, lw) * 0.25;
+        if ((sf === 2 || sf === 3) && w.gravelFraction >= 0) {
+          p[L.ROLL + 2] += roll * (1 - w.gravelFraction);
+          p[L.ROLL + 3] += roll * w.gravelFraction;
+        } else p[L.ROLL + sf] += roll;
+        if (sf === 2 || sf === 3) continue;                  // loose surfaces have their own voices
+        const slip = Math.abs(w.slip);
+        const sc = smoothstep(0.55, 1.0, slip) * (1 - 0.55 * smoothstep(1.15, 2.2, slip)) * Math.min(1.2, lw) * moving;
+        const sq = smoothstep(1.0, 1.7, slip) * Math.min(1.3, lw) * moving;
+        p[L.SKID] = Math.max(p[L.SKID], smoothstep(0.18, 0.6, Math.abs(w.slipRatio)) * Math.min(1.3, lw) * smoothstep(3, 12, speed));
+        scrub = Math.max(scrub, sc); squeal = Math.max(squeal, sq);
+        if (side === 0) left = sc + sq; else right = sc + sq;
+        ang = Math.max(ang, Math.abs(w.slipAngle));
       }
+      p[L.SCRUB_F + axle] = scrub;
+      p[L.SQUEAL_F + axle] = squeal;
+      p[L.SQPITCH_F + axle] = 0.84 + 0.28 * saturate(speed / 70) + 0.12 * saturate(ang / 0.25);
+      p[L.PAN_F + axle] = 0.55 * (right - left) / (right + left + 1e-3);
     }
   } else {
     p[L.RUN] = p[L.SPEED] = p[L.THROTTLE] = p[L.BRAKE] = p[L.BOOST] = p[L.REGEN] = 0;
-    p[L.KERB] = p[L.DRAFT] = p[L.SHIFTING] = p[L.TC] = p[L.LIMITER] = 0;
+    p[L.KERB] = p[L.DRAFT] = p[L.SHIFTING] = p[L.TC] = p[L.LIMITER] = p[L.AIRBRAKE] = p[L.AERO_MOVE] = 0;
+    st.wing = -1;
   }
-  p[L.WIND] = env.speedWind == null ? speed : Math.abs(env.speedWind);
-  p[L.RAIN] = clamp(env.rain || 0, 0, 4); p[L.WET] = saturate(env.wet || 0); p[L.ROOF] = lis.roof ? 1 : 0;
-  p[L.NOSE] = saturate(lis.nose || 0);
-  p[L.AIRBRAKE] = pl ? saturate(pl.airBrake || 0) : 0; p[L.AERO_MOVE] = pl ? saturate(pl.aeroMove || 0) : 0;
+  p[L.WIND] = env.wind;
+  p[L.RAIN] = clamp(env.rain, 0, 4); p[L.WET] = saturate(env.wet);
   // space around the car: barrier distance and reflectivity per side, armco posts
-  p[L.WALL_L] = env.wallL == null ? 60 : clamp(env.wallL, 0.5, 60); p[L.WALL_R] = env.wallR == null ? 60 : clamp(env.wallR, 0.5, 60);
-  p[L.REFL_L] = saturate(env.reflL || 0); p[L.REFL_R] = saturate(env.reflR || 0);
+  p[L.WALL_L] = clamp(env.wallL, 0.5, 60); p[L.WALL_R] = clamp(env.wallR, 0.5, 60);
+  p[L.REFL_L] = env.reflL; p[L.REFL_R] = env.reflR;
   p[L.POSTS_L] = env.postsL ? 1 : 0; p[L.POSTS_R] = env.postsR ? 1 : 0;
 
   // ---- rivals: the loudest few at the listener get a voice; voices fade out before they are handed to another car
-  const rv = snap.rivals || [], near = st.near, slots = st.slots, NV = slots.length;
-  const lenT = env.trackLen || 0, sL = env.s;
+  const near = st.near, slots = st.slots, NV = slots.length;
   near.length = 0;
-  for (let i = 0; i < rv.length; i++) {
-    const r = rv[i];
+  for (const r of cars) {
+    if (r === pl) continue;
     let dx = r.pos[0] - lis.pos[0], dy = r.pos[1] - lis.pos[1], dz = r.pos[2] - lis.pos[2];
     let d = Math.sqrt(dx * dx + dy * dy + dz * dz);
     if (d > HEAR_RANGE) continue;
@@ -118,15 +94,15 @@ function packParams(st, snap, dt) {
     }
     // occlusion: a car much further away along the track than in a straight line is round a bend (trees, banks, stands)
     let occl = 0;
-    if (lenT > 0 && r.s != null && sL != null && d > 25) {
-      let ds = Math.abs(r.s - sL) % lenT; if (ds > lenT / 2) ds = lenT - ds;
+    if (d > 25) {
+      let ds = Math.abs(r.s - env.s) % env.trackLen; if (ds > env.trackLen / 2) ds = env.trackLen - ds;
       occl = saturate((ds / d - 1.35) / 1.6);
     }
-    const score = (0.4 + 0.6 * saturate(r.throttle || 0)) * (1 - 0.6 * occl) / (d + 2);
+    const score = (0.4 + 0.6 * saturate(r.throttle)) * (1 - 0.6 * occl) / (d + 2);
     let k = near.length;
     if (k < NV) near.push(null); else if (score <= near[NV - 1].score) continue; else k = NV - 1;
     while (k > 0 && near[k - 1].score < score) { near[k] = near[k - 1]; k--; }
-    near[k] = { r, d, id: r.id == null ? i : r.id, dx, dy, dz, occl, score, used: false };
+    near[k] = { r, d, id: r.index, dx, dy, dz, occl, score, used: false };
   }
   const kg = 1 - Math.exp(-clamp(dt, 1e-3, 0.05) / 0.08);
   for (let s = 0; s < NV; s++) {
@@ -148,13 +124,9 @@ function packParams(st, snap, dt) {
       const vsn = r.vel[0] * nx + r.vel[1] * ny + r.vel[2] * nz, vln = lis.vel[0] * nx + lis.vel[1] * ny + lis.vel[2] * nz;
       const side = (h.dx * lis.right[0] + h.dy * lis.right[1] + h.dz * lis.right[2]) / d;
       const front = (h.dx * lis.fwd[0] + h.dy * lis.fwd[1] + h.dz * lis.fwd[2]) / d;
-      // the rival's nose direction (or its velocity): behind it, its outlets face the listener
-      let fx = 0, fy = 0, fz = 0;
-      if (r.fwd) { fx = r.fwd[0]; fy = r.fwd[1]; fz = r.fwd[2]; } else { const vv = Math.hypot(r.vel[0], r.vel[1], r.vel[2]) || 1; fx = r.vel[0] / vv; fy = r.vel[1] / vv; fz = r.vel[2] / vv; }
-      const facing = -(fx * nx + fy * ny + fz * nz);                // +1: the listener is ahead of the car
+      const facing = -(r.fwd[0] * nx + r.fwd[1] * ny + r.fwd[2] * nz);   // -1: the listener is behind the car, where its outlets face
       target = Math.min(1, 7 / (d + 1)) * smoothstep(HEAR_RANGE, HEAR_RANGE * 0.72, d) * (1 - 0.55 * h.occl);
-      p[o + L.R_RPM] = r.rpm || 0; p[o + L.R_THROTTLE] = saturate(r.throttle || 0);
-      p[o + L.R_CYLINDERS] = r.cylinders ?? (r.carClass === 'f1' ? 8 : 10);
+      p[o + L.R_RPM] = r.rpm; p[o + L.R_THROTTLE] = saturate(r.throttle); p[o + L.R_CYLINDERS] = r.p.cylinders;
       p[o + L.R_PAN] = clamp(side * 0.9, -1, 1);
       p[o + L.R_DIST] = d;
       p[o + L.R_DDOT] = clamp((vsn - vln) / (1 + vsn / SOUND_SPEED), -200, 200);
@@ -162,9 +134,9 @@ function packParams(st, snap, dt) {
       const ab = Math.pow(10, 0.008 * d) - 1;
       p[o + L.R_LOWPASS] = clamp(8000 / Math.sqrt(Math.max(ab, 1e-4)), 1400, 18000) * (1 - 0.7 * h.occl) * (front < 0 ? 0.8 : 1);
       p[o + L.R_SEND] = clamp(0.1 + d / 250 + 0.3 * h.occl, 0, 0.7) * space;
-      p[o + L.R_WHOOSH] = clamp(Math.abs(r.speed || 0) / 80, 0, 1.2);
+      p[o + L.R_WHOOSH] = clamp(r.speed / 80, 0, 1.2);
       p[o + L.R_REAR] = saturate(0.5 - 0.5 * facing);
-      p[o + L.R_CUT] = r.shifting ? 1 : 0;
+      p[o + L.R_CUT] = r.shiftTimer > 0 ? 1 : 0;
     } else {
       p[o + L.R_DDOT] = 0;
     }
@@ -180,6 +152,7 @@ function packParams(st, snap, dt) {
 function workletSource() {
   return `'use strict';
 const paramLayout = ${paramLayout.toString()};
+const defaultParams = ${defaultParams.toString()};
 const createKernel = ${createKernel.toString()};
 class AlpenglowAudio extends AudioWorkletProcessor {
   constructor() {
@@ -204,15 +177,13 @@ registerProcessor('alpenglow-audio', AlpenglowAudio);
 class GameAudio {
   constructor() {
     this.ok = false; this.error = null; this.ctx = null; this.node = null;
-    this._kernel = null; this._initPromise = null; this._gen = 0; this._dirty = false;
-    this.paused = false;
+    this._kernel = null; this._initPromise = null; this._gen = 0;
     this.state = createAudioState();
     this._tick = 0; this._suspendTimer = 0; this._wakeBound = false; this._wake = () => this._resume();
   }
 
   // Must run inside a user gesture (click / key press). Resolves to true when audio is running.
-  // Uses AudioWorklet when available (secure contexts), and falls back seamlessly to ScriptProcessorNode
-  // running the same DSP kernel when opened directly from disk (file://) or when AudioWorklet is blocked.
+  // Where a content policy refuses the worklet's module, the same kernel runs on the main thread in a ScriptProcessorNode.
   async init() {
     if (this.ok) return true;
     if (this._initPromise) return this._initPromise;
@@ -256,7 +227,6 @@ class GameAudio {
         }
       }
 
-      // Fallback for file:// (non-secure context where audioWorklet is undefined) or restricted origins
       if (!node && typeof ctx.createScriptProcessor === 'function') {
         kernel = createKernel(ctx.sampleRate);
         const sp = ctx.createScriptProcessor(1024, 0, 2);
@@ -273,8 +243,7 @@ class GameAudio {
       if (gen !== this._gen) { try { node?.disconnect(); ctx.close(); } catch (e) { /* ignore */ } return false; }
       if (!node) throw new Error('No Web Audio synthesis node is available');
       this.ctx = ctx; this.node = node; this._kernel = kernel; this.ok = true; this.error = null;
-      this.state.params[L.LIVE] = this.paused ? 0 : 1;
-      if (this.paused || this._dirty) this._post();
+      this._post();
       if (this.paused) {
         try { const pr = ctx.suspend(); if (pr && pr.catch) pr.catch(() => {}); } catch (e) { /* ignore */ }
       } else this._resume();
@@ -321,20 +290,15 @@ class GameAudio {
   }
 
   setVolume(v) {
-    const vol = this.state.vol;
-    for (const k of ['master', 'engine', 'effects', 'ambience']) if (v && v[k] != null) vol[k] = clamp(+v[k] || 0, 0, 1);
-    const p = this.state.params;
-    p[L.VOL_MASTER] = vol.master; p[L.VOL_ENGINE] = vol.engine; p[L.VOL_EFFECTS] = vol.effects; p[L.VOL_AMBIENCE] = vol.ambience;
-    this._dirty = true;
+    for (const k in VOLUMES) if (v[k] != null) this.state.params[VOLUMES[k]] = clamp(+v[k] || 0, 0, 1);
     this._post();
   }
 
+  get paused() { return !this.state.params[L.LIVE]; }
   setPaused(paused) {
     paused = !!paused;
     if (paused === this.paused) return;
-    this.paused = paused;
-    this.state.live = paused ? 0 : 1;
-    this.state.params[L.LIVE] = this.state.live;
+    this.state.params[L.LIVE] = paused ? 0 : 1;
     if (!this.ok) return;
     clearTimeout(this._suspendTimer);
     if (paused) {
@@ -343,9 +307,9 @@ class GameAudio {
     } else { this._resume(); this._post(); }
   }
 
-  update(dt, snap) {
+  update(dt, frame) {
     if (!this.ok) return;
-    packParams(this.state, snap, dt);
+    packParams(this.state, frame, dt);
     this._post();
     if ((++this._tick & 31) === 0) this._resume();
   }

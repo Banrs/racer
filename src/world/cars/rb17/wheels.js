@@ -34,7 +34,7 @@ function emitSolidSweep(mesh, spine, section, opts) {
 }
 
 // Rectangular bridge ribs in the caliper frame.
-function emitBox(mesh, center, axisU, axisV, hu, hv, hw, zone, ao = 0.75, part = mesh.curPart) {
+function emitBox(mesh, center, axisU, axisV, hu, hv, hw, zone, ao, part) {
   const U = vNorm(axisU);
   const V = vNorm(vSub(axisV, vScale(U, vDot(axisV, U))));
   const W = vNorm(vCross(U, V));
@@ -734,9 +734,6 @@ function buildWheelMesh(isRear) {
   return mesh.build();
 }
 
-function buildFrontWheel() { return buildWheelMesh(false); }
-function buildRearWheel() { return buildWheelMesh(true); }
-
 // ---- Wheelhouse and fixed hardware ----
 
 // The wheelhouse is open to the pressure outlets. Its inboard return clears the
@@ -814,8 +811,12 @@ function emitWheelhouseLiner(mesh, isRear) {
     isRear ? .0018 : .0012, { zone: ZONE.CARBON, ao: (_, v) => .30 + .11 * v });
   if (isRear) {
     emitRearDuct(mesh, shell, inner, outer);
-    emitRearArchReturn(mesh, outer, crown);
-  } else emitFrontArchReturn(mesh, outer, crown);
+    emitArchReturn(mesh, REAR_ARCH_RETURN, outer, crown, { shape: v => v * (1.15 - .15 * v), lap: .00328,
+      gap: .0003, blend: [110, 123], s: PKG.sRear, h: PKG.tyreR.loadedH, rows: linspace(58, 198, 53),
+      vs: [0, .34, .61, .75, .835, .90, .96, 1], thickness: .00125, ao: .36 });
+  } else emitArchReturn(mesh, FRONT_ARCH_RETURN, outer, crown, { shape: v => v * v, lap: .0019, gap: 0,
+    blend: [118, 132], s: PKG.sFront, h: PKG.tyreF.loadedH, rows: linspace(35, 194, 61),
+    vs: [0, .115, .24, .4, .56, .689, .81, .914, 1], thickness: .0012, ao: .45 });
 }
 
 // The front of the rear wheelhouse turns up into the rear clam. Its upper
@@ -866,20 +867,6 @@ const REAR_ARCH_RETURN = [
   [184, .939, .394, .985, .3858],
   [198, .951, .399, .979, .3925],
 ];
-function emitRearArchReturn(mesh, tub, crown) {
-  const [wi, ri, wo, ro] = [1, 2, 3, 4].map(i =>
-    cubicPts(REAR_ARCH_RETURN.map(k => [k[0], k[i]])));
-  const shell = analyticSurface((d, v) => {
-    const t = d * Math.PI / 180, w = lerp(wi.eval(d), wo.eval(d), v);
-    const curved = lerp(ri.eval(d), ro.eval(d), v * (1.15 - .15 * v));
-    const lap = lerp(crown.eval(d) + .00328, ro.eval(d), sstep(tub.eval(d) + .0003, wo.eval(d), w));
-    const r = lerp(curved, lap, sstep5(110, 123, d));
-    return [PKG.sRear + r * Math.cos(t), w, PKG.tyreR.loadedH + r * Math.sin(t)];
-  });
-  emitThickSurface(mesh, shell, linspace(58, 198, 53), [0, .34, .61, .75, .835, .90, .96, 1],
-    .00125, { zone: ZONE.CARBON, ao: .36 });
-}
-
 // Turn the outboard wall of the front wheelhouse under the fender's rolled
 // hem. In the forward quadrant it laps the inboard tub. Farther aft they
 // part to leave the pressure relief slot below the bonnet outlet. The rails
@@ -903,19 +890,19 @@ const FRONT_ARCH_RETURN = [
   [194, .947, .401, .989, .398],
 ];
 
-function emitFrontArchReturn(mesh, tub, crown) {
+// A lip stands `lap` off the tub crown, leaving room for a film of adhesive,
+// and blends from the lofted rails into that lap between the `blend` angles.
+function emitArchReturn(mesh, table, tub, crown, { shape, lap, gap, blend: [b0, b1], s, h, rows, vs, thickness, ao }) {
   const [wi, ri, wo, ro] = [1, 2, 3, 4].map(i =>
-    cubicPts(FRONT_ARCH_RETURN.map(k => [k[0], k[i]])));
+    cubicPts(table.map(k => [k[0], k[i]])));
   const shell = analyticSurface((d, v) => {
     const t = d * Math.PI / 180, w = lerp(wi.eval(d), wo.eval(d), v);
-    const loft = lerp(ri.eval(d), ro.eval(d), v * v);
-    // Parallel laps leave room for a film of adhesive on the forward arc.
-    const lap = lerp(crown.eval(d) + .0019, ro.eval(d), sstep(tub.eval(d), wo.eval(d), w));
-    const radius = lerp(loft, lap, sstep5(118, 132, d));
-    return [PKG.sFront + radius * Math.cos(t), w, PKG.tyreF.loadedH + radius * Math.sin(t)];
+    const loft = lerp(ri.eval(d), ro.eval(d), shape(v));
+    const lapped = lerp(crown.eval(d) + lap, ro.eval(d), sstep(tub.eval(d) + gap, wo.eval(d), w));
+    const radius = lerp(loft, lapped, sstep5(b0, b1, d));
+    return [s + radius * Math.cos(t), w, h + radius * Math.sin(t)];
   });
-  emitThickSurface(mesh, shell, linspace(35, 194, 61), [0, .115, .24, .4, .56, .689, .81, .914, 1],
-    .0012, { zone: ZONE.CARBON, ao: .45 });
+  emitThickSurface(mesh, shell, rows, vs, thickness, { zone: ZONE.CARBON, ao });
 }
 
 // Six-piston caliper straddling the carbon disc.
@@ -1165,4 +1152,4 @@ function addWheelhouseAndBrakes(bodyMesh) {
   bodyMesh.curPart = prevPart;
 }
 
-export { buildFrontWheel, buildRearWheel, addWheelhouseAndBrakes };
+export { buildWheelMesh, addWheelhouseAndBrakes };

@@ -3,7 +3,7 @@
 import { CarMesh } from './rb17/cad.js';
 import { doorHinge } from './rb17/doors.js';
 import { PKG, SUSP_PTS } from './rb17/package.js';
-import { buildFrontWheel, buildRearWheel, addWheelhouseAndBrakes } from './rb17/wheels.js';
+import { buildWheelMesh, addWheelhouseAndBrakes } from './rb17/wheels.js';
 import { addSkins } from './rb17/body.js';
 import { addLiners } from './rb17/liners.js';
 import { addForebody } from './rb17/forebody.js';
@@ -104,8 +104,8 @@ function buildRB17Car(opts = {}) {
   if (want('sidepod')) addSidepods(body);
   if (want('rear')) addRear(body);
 
-  const wheel = want('wheels') ? buildFrontWheel() : new CarMesh().build();
-  const wheelRear = want('wheels') ? buildRearWheel() : new CarMesh().build();
+  const wheel = want('wheels') ? buildWheelMesh(false) : new CarMesh().build();
+  const wheelRear = want('wheels') ? buildWheelMesh(true) : new CarMesh().build();
 
   const dims = {
     useForPhysics: true,

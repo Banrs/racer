@@ -24,10 +24,6 @@ function gridRanges(segs) {
   return out;
 }
 
-function emitSmoothTube(mesh, spine, section, opts) {
-  emitSweep(mesh, spine, section, { tapered: true, ...opts });
-}
-
 // One mould for the screen, the woven roof and the door windows. The arc of a section closes
 // into the painted shoulder. Lower down the glass turns out into the seal. Above the hinges
 // the crown becomes two shoulders feeding a shallow channel under the roof intake.
@@ -205,6 +201,8 @@ function ghEvalAtSW(s, wTarget) {
 // One transverse unit corresponds to about 630 mm over the doors.
 const V_SCALE = 0.63;
 const toSV = (pts) => pts.map(([s, v]) => [s, v * V_SCALE]);
+// Signed distance in (s, v) to an outline drawn in (s, v * V_SCALE).
+const outline = poly => (s, v) => sdfPolygon(s, v * V_SCALE, poly);
 
 // A smooth line through the points, sampled every `step` metres.
 function through(points, step = .008) {
@@ -223,8 +221,7 @@ const DOOR_ROOF = [[-.5875, .4446], [-.5790, .4152], [-.5720, .3866], [-.5650, .
   [.0365, .300], [.0410, .324], [.0437, .350], [.0450, .390], [.0453, .430], [.0454, .6025], [.0461, .720], [.0468, .850], [.0475, .975], [.0476, 1]];
 const _pillar = through(DOOR_PILLAR), _doorTop = through(DOOR_ROOF);
 const _doorPath = [..._pillar, ..._doorTop.slice(1)];
-const _doorPanelPoly = [[-.768, 1.25 * V_SCALE], ..._doorPath, [.048, 1.25 * V_SCALE]];
-const sdfDoorPanel = (s, v) => sdfPolygon(s, v * V_SCALE, _doorPanelPoly);
+const sdfDoorPanel = outline([[-.768, 1.25 * V_SCALE], ..._doorPath, [.048, 1.25 * V_SCALE]]);
 const SHUT = .00165, EDGE_R = .0010;                   // half the open gap, and the radius of its carbon edges
 
 // 2. The panes. The screen runs under the woven roof's forward edge and back to the shut line, and the side window starts there.
@@ -242,42 +239,37 @@ const mirrored = half => [...half, ...half.slice(1, -1).reverse().map(([s, y]) =
 // The distance represented by a unit of v changes substantially from cowl to door.
 const sideOfScreen = through([[-1.378, .925], [-1.28, .934], [-1.16, .941], [-1.05, .945], [-.95, .949], [-.86, .953],
   [-.801, .9575], [-.765, .9615]]);
-const _wsPoly = mirrored([...toSV(paneBow(FRONT_BOW, 55)), ...sideOfScreen.slice(1),
-  ..._pillar.filter(([, y]) => y < .957 * V_SCALE), ...through(ROOF_BOW).slice(1)]);
+const sdfWindscreen = outline(mirrored([...toSV(paneBow(FRONT_BOW, 55)), ...sideOfScreen.slice(1),
+  ..._pillar.filter(([, y]) => y < .957 * V_SCALE), ...through(ROOF_BOW).slice(1)]));
 const SEAT = .0008; // gap around a pane
-const sdfWindscreen = (s, v) => sdfPolygon(s, v * V_SCALE, _wsPoly);
 const windscreenTrim = (s, v) => sdfWindscreen(s, v) + SEAT;
 
 const ROOF_SIDE = [[-.5875, .4446], [-.561, .4638], [-.538, .4782], [-.500, .5000], [-.458, .5208], [-.412, .5425], [-.370, .557], [-.329, .573],
   [-.288, .585], [-.247, .5945], [-.212, .6055], [-.185, .6215], [-.156, .650], [-.135, .673], [-.110, .706], [-.0815, .753], [-.0585, .802],
   [-.020, .882], [.010, .938], [.026, .965], [.031, .976], [.032, .9825]];
-const _sideGlassPoly = [...through(ROOF_SIDE), ...through([[.032, .9825], [-.08, .982], [-.2, .9808], [-.32, .9784],
+const sdfSideGlass = outline([...through(ROOF_SIDE), ...through([[.032, .9825], [-.08, .982], [-.2, .9808], [-.32, .9784],
   [-.45, .9740], [-.55, .970], [-.655, .9655], [-.765, .9615]]).slice(1),
-  ..._pillar.filter(([, y]) => y < .957 * V_SCALE).slice(0, -1)];
-const sdfSideGlass = (s, v) => sdfPolygon(s, v * V_SCALE, _sideGlassPoly);
+  ..._pillar.filter(([, y]) => y < .957 * V_SCALE).slice(0, -1)]);
 
 // The clear part of each pane inside its black border.
-const _clearFront = mirrored([...toSV(paneBow(FRONT_BOW.map(([v, s]) => [v * .948, s + .035 + .027 * v * v]), 30)), ...toSV([[-1.26, .893], [-1.10, .903], [-.96, .9098]]),
+const sdfClearFront = outline(mirrored([...toSV(paneBow(FRONT_BOW.map(([v, s]) => [v * .948, s + .035 + .027 * v * v]), 30)), ...toSV([[-1.26, .893], [-1.10, .903], [-.96, .9098]]),
   ...through([[-.905, .8983], [-.877, .8838], [-.839, .8598], [-.808, .8269], [-.775, .7784], [-.747, .7197], [-.724, .6583], [-.705, .6169], [-.6860, .5734],
     [-.6745, .5192], [-.6705, .4832], [-.6765, .4465], [-.6930, .4149], [-.7160, .3796], [-.7420, .3412], [-.7690, .2895], [-.7860, .2609], [-.8060, .2178],
-    [-.8270, .1880], [-.8510, .1628], [-.8730, .1489], [-.8960, .1335], [-.9130, .1121], [-.9220, .0858], [-.9265, .0505], [-.9280, 0]])]);
-const sdfClearFront = (s, v) => sdfPolygon(s, v * V_SCALE, _clearFront);
-const _clearSide = through([[-.663, .895], [-.658, .875], [-.645, .835], [-.627, .779], [-.605, .708], [-.584, .638], [-.563, .581],
+    [-.8270, .1880], [-.8510, .1628], [-.8730, .1489], [-.8960, .1335], [-.9130, .1121], [-.9220, .0858], [-.9265, .0505], [-.9280, 0]])]));
+const sdfClearSide = outline(through([[-.663, .895], [-.658, .875], [-.645, .835], [-.627, .779], [-.605, .708], [-.584, .638], [-.563, .581],
   [-.550, .551], [-.536, .536], [-.514, .534], [-.489, .540], [-.448, .556], [-.400, .572], [-.350, .587], [-.309, .600],
   [-.268, .614], [-.226, .632], [-.199, .651], [-.174, .674], [-.149, .705], [-.127, .745], [-.106, .788], [-.082, .833],
   [-.060, .867], [-.049, .889], [-.047, .908], [-.054, .928], [-.073, .938], [-.127, .942], [-.294, .943], [-.395, .941],
-  [-.495, .936], [-.57, .928], [-.627, .920], [-.653, .914], [-.662, .906], [-.663, .895]]);
-const sdfClearSide = (s, v) => sdfPolygon(s, v * V_SCALE, _clearSide);
+  [-.495, .936], [-.57, .928], [-.627, .920], [-.653, .914], [-.662, .906], [-.663, .895]]));
 
 // 3. The cover over each roof hinge, crossing the shut line, with the release lever standing on it.
-const _hingePoly = through([[-.672, .2921], [-.658, .3073], [-.632, .3370], [-.592, .3738], [-.553, .4023], [-.515, .4250], [-.472, .4468], [-.4320, .4665],
+const sdfHinge = outline(through([[-.672, .2921], [-.658, .3073], [-.632, .3370], [-.592, .3738], [-.553, .4023], [-.515, .4250], [-.472, .4468], [-.4320, .4665],
   [-.4215, .4750], [-.4180, .487], [-.4225, .499], [-.4340, .5020], [-.456, .4943], [-.498, .4729], [-.540, .4495], [-.580, .4229], [-.620, .3922],
-  [-.654, .3596], [-.6800, .3323], [-.6895, .3202], [-.6910, .3070], [-.6840, .2947], [-.672, .2921]], .005);
-const sdfHinge = (s, v) => sdfPolygon(s, v * V_SCALE, _hingePoly);
+  [-.654, .3596], [-.6800, .3323], [-.6895, .3202], [-.6910, .3070], [-.6840, .2947], [-.672, .2921]], .005));
 
 // 4. The handle: a flush paddle in the door's rear edge, and a scoop behind the shut line to reach under it.
-const _paddlePoly = [...through([[.060, .7045], [.044, .7055], [.025, .7050], [.0065, .7035], [-.0045, .7050], [-.0090, .7080], [-.0110, .7150], [-.0092, .7260], [.0030, .7530],
-  [.0145, .7785], [.0245, .8020], [.0270, .8070], [.0300, .8085], [.035, .808], [.046, .808], [.060, .808]], .0010)];
+const sdfPaddle = outline([...through([[.060, .7045], [.044, .7055], [.025, .7050], [.0065, .7035], [-.0045, .7050], [-.0090, .7080], [-.0110, .7150], [-.0092, .7260], [.0030, .7530],
+  [.0145, .7785], [.0245, .8020], [.0270, .8070], [.0300, .8085], [.035, .808], [.046, .808], [.060, .808]], .0010)]);
 function canopyTrim(s, v) {
   if (s > .008 && s < .14 && v > .21 && v < .34) return .000105;
   if (s > .007 && s < INLET && v < .32) return .00017;
@@ -286,11 +278,9 @@ function canopyTrim(s, v) {
   if (s < -1.37 || (s > .12 && s < .31)) return .00012;
   return 0;
 }
-const sdfPaddle = (s, v) => sdfPolygon(s, v * V_SCALE, _paddlePoly);
 const _scoopTop = through([[.030, .7020], [.049, .703], [.078, .708], [.106, .7165], [.130, .7320], [.1440, .7510], [.1505, .7660], [.1520, .7730], [.1520, .7780]], .0015);
 const _scoopFoot = through([[.030, .8085], [.049, .807], [.070, .802], [.090, .7985], [.120, .794], [.1400, .7910], [.1485, .7860], [.1519, .7835], [.1520, .7780]], .0015);
-const _scoopPoly = [..._scoopTop, ..._scoopFoot.slice(0, -1).reverse()];
-const sdfScoop = (s, v) => sdfPolygon(s, v * V_SCALE, _scoopPoly);
+const sdfScoop = outline([..._scoopTop, ..._scoopFoot.slice(0, -1).reverse()]);
 
 // The cowl ends in a lip over the wiper's root; behind it the surface drops into a lens-shaped trough (005 and 012).
 const TROUGH_LIP = pchipPts([[0, -1.6466], [.029, -1.6464], [.0400, -1.6440], [.0466, -1.6403], [.0558, -1.6295], [.0625, -1.6150], [.0660, -1.6055]]);
@@ -368,7 +358,7 @@ function addLaminatedPane(mesh, solid, stations, widths, aperture) {
     solid.quad(...[outsideB, outsideA, insideA, insideB].map(point => solid.v(point, n, ZONE.TRIM, .4)));
   }
   mesh.mirrorRange(vStart, iStart);
-  if (solid !== mesh) solid.mirrorRange(solidV, solidI);
+  solid.mirrorRange(solidV, solidI);
 }
 
 // Reflect an asymmetric assembly in place. CarMesh stores lateral coordinates first.
@@ -421,7 +411,7 @@ function sillReturn(mesh, first, keep, moving = false) {
 }
 
 // ---- Assembly 1: Master Teardrop Canopy, Carbon Roof Hoop, Glazing, Door Shutline & Features -------
-function addMasterCanopyAndCoaming(mesh, glazing = mesh) {
+function addMasterCanopyAndCoaming(mesh, glazing) {
   // Run out the rows as the cowl narrows. Only the last section needs
   // the full set of courses used at the windscreen and tail.
   const cowlEnd = -1.68;
@@ -497,7 +487,7 @@ function addMasterCanopyAndCoaming(mesh, glazing = mesh) {
 
   // The fixed shell: cowl tongue, roof, belt and engine cover.
   const aroundScreen = (s, v) => sdfWindscreen(s, v) - SEAT, aroundHinge = (s, v) => sdfHinge(s, v) - GROOVE;
-  const aroundScoop = (s, v) => sdfScoop(s, v);
+  const aroundScoop = sdfScoop;
   // A single filler in the left-hand skin. Both halves share all the remaining
   // cuts and returns, including the edge against the painted panels.
   // Follow the intake foot with a single row. The native roof parameter
@@ -704,12 +694,12 @@ function addLever(mesh, f, zone, roof = false) {
   const end = [0, .34, .68, 1, 1.31, 1.48].map(a => [Math.sin(a), Math.cos(a)]);
   const tab = [-1, 1].flatMap(sign => (sign < 0 ? end.slice().reverse() : end).map(([x, r]) => [sign * (.55 + .45 * x), r]));
   const stem = [[0, 1], [.45, 1], ...end.map(([x, r]) => [.9 + .1 * x, r])];
-  emitSmoothTube(mesh, tab.map(([x]) => vAdd(base, vAdd(vScale(aft, .0075 * x + .002), vScale(f.n, .0012)))),
+  emitSweep(mesh, tab.map(([x]) => vAdd(base, vAdd(vScale(aft, .0075 * x + .002), vScale(f.n, .0012)))),
     (_, a, i) => [.0042 * tab[i][1] * Math.cos(a), .0034 * tab[i][1] * Math.sin(a)],
-    { nSect: 16, zone, ao: .75, mirror: true, refUp: f.n });
-  emitSmoothTube(mesh, stem.map(([x]) => vAdd(base, vScale(lean, span * x))),
+    { nSect: 16, zone, ao: .75, tapered: true, refUp: f.n });
+  emitSweep(mesh, stem.map(([x]) => vAdd(base, vScale(lean, span * x))),
     (_, a, i) => [radius * stem[i][1] * Math.cos(a), radius * stem[i][1] * Math.sin(a)],
-    { nSect: 16, zone, ao: .9, mirror: true, refUp: aft });
+    { nSect: 16, zone, ao: .9, tapered: true, refUp: aft });
 }
 
 // The shoulder hinge is itself the little painted panel. Its face is
@@ -828,14 +818,8 @@ function addDoorFurniture(mesh, finish, fineEdge, shutEdge, inDoor, outDoor, gro
   }
 
   // The joint between the roof's forward corner piece and the roof.
-  const joint = through([[-.5615, .3290], [-.585, .3040], [-.6090, .2860], [-.645, .2670], [-.692, .2585], [-.7395, .2625]], .010).map(([s, y]) => GH_SURF.frame(s, y / V_SCALE));
-  const vStart = mesh.vertexCount, iStart = mesh.i.length;
-  const rows = joint.map((f, i) => {
-    const side = vNorm(vCross(f.n, vSub(joint[Math.min(i + 1, joint.length - 1)].p, joint[Math.max(i - 1, 0)].p))), p = vAdd(f.p, vScale(f.n, .00015));
-    return [-1, 1].map(k => mesh.v(vAdd(p, vScale(side, k * .0006)), f.n, ZONE.TRIM, .3));
-  });
-  for (let i = 1; i < rows.length; i++) mesh.quad(rows[i - 1][0], rows[i][0], rows[i][1], rows[i - 1][1]);
-  mesh.mirrorRange(vStart, iStart);
+  const joint = through([[-.5615, .3290], [-.585, .3040], [-.6090, .2860], [-.645, .2670], [-.692, .2585], [-.7395, .2625]], .010);
+  addSeam(mesh, joint.map(([s, y]) => GH_SURF.frame(s, y / V_SCALE)), .0006, .00015);
 }
 
 // Flush circular carbon filler cap, seen from above and from the rear-left (005, 006, 008).
@@ -1143,7 +1127,7 @@ function addCentreWiper(mesh) {
     const c = loop.reduce((m, q) => [m[0] + q[0] / loop.length, m[1] + q[1] / loop.length], [0, 0]), f = onHousing(...c, lift), m = mesh.v(f.p, f.n, zone, .3);
     for (let i = 0; i < v.length; i++) mesh.tri(m, v[(i + 1) % v.length], v[i]);
   };
-  const bead = (loop, r, zone) => emitSmoothTube(mesh, [...loop, loop[0]].map(q => onHousing(...q, r * .35).p), oval(r, r), { nSect: 8, zone, ao: .9, mirror: false, capStart: false, capEnd: false, refUp: [0, 0, 1] });
+  const bead = (loop, r, zone) => emitSweep(mesh, [...loop, loop[0]].map(q => onHousing(...q, r * .35).p), oval(r, r), { nSect: 8, tapered: true, zone, ao: .9, mirror: false, capStart: false, capEnd: false, refUp: [0, 0, 1] });
   ribbon(track(-1.8447, .0128, -1.7027, .0177), .0013, .0003, true);
   bead(track(-1.8421, .0106, -1.7053, .0153), .0011, ZONE.METAL);
   for (const well of [track(-1.8356, .0082, -1.7654, .0113), track(-1.7560, .0128, -1.7110, .0131)]) { fill(well, .0003, ZONE.TRIM); bead(well, .0009, ZONE.METAL); }
@@ -1151,8 +1135,8 @@ function addCentreWiper(mesh) {
     const spine = rows.map(([s, h]) => { const f = onHousing(s, 0, 0); return [s, -.0015, f.p[2] + h]; });
     const depth = pchipPts(rows.map((r, i) => [i / (rows.length - 1), r[2] / 2]));
     const c = [0, 1, 2].map(k => pchipPts(spine.map((p, i) => [i / (spine.length - 1), p[k]])));
-    emitSmoothTube(mesh, linspace(0, 1, 14).map(u => c.map(q => q.eval(u))), (u, phi) => [.0024 * Math.cos(phi), depth.eval(u) * Math.sin(phi)],
-      { nSect: 12, zone: ZONE.TRIM, ao: .9, mirror: false, refUp: [0, 1, 0] });
+    emitSweep(mesh, linspace(0, 1, 14).map(u => c.map(q => q.eval(u))), (u, phi) => [.0024 * Math.cos(phi), depth.eval(u) * Math.sin(phi)],
+      { nSect: 12, zone: ZONE.TRIM, ao: .9, tapered: true, mirror: false, refUp: [0, 1, 0] });
   };
   lever([[-1.838, -.002, .009], [-1.829, .0065, .009], [-1.815, .0130, .0075], [-1.800, .0165, .0055], [-1.785, .0180, .0016]]);
   lever([[-1.814, -.002, .006], [-1.8105, .0055, .0055], [-1.802, .0105, .005], [-1.790, .0122, .005], [-1.779, .0102, .0055], [-1.772, .005, .006], [-1.769, -.002, .007]]);
@@ -1206,18 +1190,23 @@ function addCentreWiper(mesh) {
   mesh.curPart = parked;
 }
 
+// A dark strip of half-width `half` standing `lift` off the skin along a path of surface frames.
+function addSeam(mesh, path, half, lift) {
+  const vStart = mesh.vertexCount, iStart = mesh.i.length;
+  const rows = path.map((f, i) => {
+    const side = vNorm(vCross(f.n, vSub(path[Math.min(i + 1, path.length - 1)].p, path[Math.max(i - 1, 0)].p)));
+    return [-1, 1].map(k => mesh.v(vAdd(f.p, vAdd(vScale(side, k * half), vScale(f.n, lift))), f.n, ZONE.TRIM, .3));
+  });
+  for (let i = 1; i < rows.length; i++) mesh.quad(rows[i - 1][0], rows[i][0], rows[i][1], rows[i - 1][1]);
+  mesh.mirrorRange(vStart, iStart);
+}
+
 // The carbon strip and fasteners around the engine cover, seen in 005, 007, 008 and 013.
 function addTailJoints(mesh) {
   const on = (s, w) => ghEvalAtSW(s, w);
   const line = (points, step, half) => {
     const width = pchipPts(points), s0 = points[0][0], s1 = points.at(-1)[0];
-    const path = linspace(s0, s1, Math.ceil((s1 - s0) / step) + 1).map(s => on(s, width.eval(s))), vStart = mesh.vertexCount, iStart = mesh.i.length;
-    const rows = path.map((f, i) => {
-      const side = vNorm(vCross(f.n, vSub(path[Math.min(i + 1, path.length - 1)].p, path[Math.max(i - 1, 0)].p)));
-      return [-1, 1].map(k => mesh.v(vAdd(f.p, vAdd(vScale(side, k * half), vScale(f.n, .00022))), f.n, ZONE.TRIM, .3));
-    });
-    for (let i = 1; i < rows.length; i++) mesh.quad(rows[i - 1][0], rows[i][0], rows[i][1], rows[i - 1][1]);
-    mesh.mirrorRange(vStart, iStart);
+    addSeam(mesh, linspace(s0, s1, Math.ceil((s1 - s0) / step) + 1).map(s => on(s, width.eval(s))), half, .00022);
   };
   line([[1.300, .2050], [1.400, .1970], [1.498, .1895], [1.575, .1848], [1.660, .1788], [1.705, .1769], [1.750, .1746], [1.795, .1722], [1.846, .1692], [1.930, .1661], [1.990, .1641], [2.060, .1605], [2.140, .1553]], .012, .0007);
   line([[1.8758, .1066], [1.8800, .1120], [1.8920, .1246], [1.9056, .1378], [1.9191, .1511], [1.9335, .1658]], .004, .0006);
@@ -1229,7 +1218,7 @@ function addTailJoints(mesh) {
   }
 }
 
-function addGreenhouse(mesh, glazing = mesh) {
+function addGreenhouse(mesh, glazing) {
   const footprint = addMasterCanopyAndCoaming(mesh, glazing);
   addSpine(mesh, (s, w) => ghEvalAtSW(s, w).h, footprint);
   addTailJoints(mesh);

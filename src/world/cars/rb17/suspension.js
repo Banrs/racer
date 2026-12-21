@@ -3,14 +3,13 @@
 // In the studio views 005, 007, 008 and 013 the last edge is almost a line.
 // All airfoil station tables below are in millimetres [w, s1, h1, s2, h2].
 import { ZONE } from '../../carslot.js';
-import { analyticSurface, emitThickSurface, pchipPts, cubicPts, lerp, linspace, sstep, sstep5, vAdd, vSub, vScale, vCross, vNorm, vDot, vLen, emitStationLoft } from './cad.js';
+import { analyticSurface, emitThickSurface, pchipPts, cubicPts, lerp, linspace, sstep, sstep5, vAdd, vSub, vScale, vCross, vNorm, vDot, vLen, vLerp, emitStationLoft } from './cad.js';
 import { PKG, SUSP_PTS } from './package.js';
 
 const { front, rear } = SUSP_PTS;
 const mm = p => vScale(p, .001);
 const chord = [0, .106, .29, .56, .83, 1];
 const depth = pchipPts([[0, .78], [.116, .945], [.278, 1], [.55, .844], [.82, .405], [1, .118]]);
-const linear = (a, b, t) => vAdd(a, vScale(vSub(b, a), t));
 const tangent = (a, b, c) => {
   if (!a) return vNorm(vSub(c, b));
   if (!c) return vNorm(vSub(b, a));
@@ -28,8 +27,8 @@ function bearing(point) {
 // A countersunk cap let into the laminate. Carry the cut through the
 // skin itself, with a short chamfer and a recessed hex in the head.
 function socket(mesh, q, outside, u, v) {
-  const p = linear(linear(q[0].p[0], q[1].p[0], u), linear(q[3].p[0], q[2].p[0], u), v);
-  const n = vNorm(linear(linear(q[0].n[0], q[1].n[0], u), linear(q[3].n[0], q[2].n[0], u), v));
+  const p = vLerp(vLerp(q[0].p[0], q[1].p[0], u), vLerp(q[3].p[0], q[2].p[0], u), v);
+  const n = vNorm(vLerp(vLerp(q[0].n[0], q[1].n[0], u), vLerp(q[3].n[0], q[2].n[0], u), v));
   const t = vNorm(vCross([0, 1, 0], n)), b = vCross(n, t);
   const ring = (count, radius, h, zone, slope = 0) => Array.from({ length: count }, (_, i) => {
     const angle = Math.PI * (i * 2 / count - .75);
@@ -60,7 +59,7 @@ function socket(mesh, q, outside, u, v) {
   for (let i = 2; i < base.length; i++) mesh.tri(base[0], base[i - 1], base[i]);
 }
 
-function foil(mesh, thickness, lower = false) {
+function foil(mesh, thickness, lower = false, holes = []) {
   const faces = [], paths = [], ends = [];
   const addPoint = (s, w, h, half, run, dx, dy) => ({
     p: [[s, w, h + half], [s, w, h - half]], r: run, dir: [dx, dy, 0],
@@ -102,12 +101,12 @@ function foil(mesh, thickness, lower = false) {
   };
   // The rubber seal grows out of the same section. There is no closed
   // extra blade buried in it. The last two rows form the mounting bead.
-  function collar(rows, { root, tilt = 0, flare = 4, width = 6, slope, sweep } = {}) {
+  function collar(rows, { root, tilt = 0, flare = 4, width = 6, slope, sweep }) {
     const [w, a, h, b, z] = rows[0];
     const [y, c, l, d, r] = rows[1];
     const rake = sweep ?? ((c - a) + (d - b)) / (2 * (y - w));
     const pitch = slope ?? ((l - h) + (r - z)) / (2 * (y - w));
-    const sleeve = root == null ? [] : [
+    const sleeve = [
       [root, flare + .6, width, tilt], [root + 5.5, flare + .5, width, tilt],
       [root + 7, flare, width - .4, tilt], [root + 11, 2.6, 2.6, tilt * .92],
       [lerp(root + 9, w, .45), 1.15, 1.25, tilt * .54], [w - 1.4, .94, .65, 0], [w - .45, .69, .48, 0],
@@ -144,6 +143,7 @@ function foil(mesh, thickness, lower = false) {
     cuts.push(...neck(rows.slice(1), tip, cuts.at(-1), chord));
     sweep(side(cuts, 0), -1, sleeve.length);
     sweep(side(cuts, -1), 1, sleeve.length);
+    finish();
   }
 
   // At the throat the two inside rims turn toward one another and
@@ -151,7 +151,7 @@ function foil(mesh, thickness, lower = false) {
   function fork(fore, aft, throat, stem, tip, mounts) {
     const y = throat.at(-1)[0], start = throat[0][0];
     const legs = [fore, aft].map((table, i) => {
-      const sleeve = collar(table, mounts?.[i]);
+      const sleeve = collar(table, mounts[i]);
       const cuts = table.map(row => rib(row));
       for (const [w, a, h, b, z, c, f, d, g, turn] of throat) {
         const lead = [a, h], end = [b, z];
@@ -171,9 +171,10 @@ function foil(mesh, thickness, lower = false) {
     sweep(a.outer.concat(side(out, 0)), -1, a.size);
     sweep(b.outer.concat(side(out, -1)), 1, b.size);
     paths.push({ points: a.inner.concat(b.inner.slice().reverse()), trim: a.size, reverseTrim: b.size });
+    finish();
   }
 
-  function finish(holes = []) {
+  function finish() {
     // Accumulate a tangent plane on each side of every section, including
     // the common rib at the fork. The return leaves this exact plane.
     for (const { q } of faces) for (let side = 0; side < 2; side++) {
@@ -214,7 +215,7 @@ function foil(mesh, thickness, lower = false) {
           if (!j) return a;
           if (j === steps) return b;
           const k = .5 - .5 * Math.cos(angle);
-          const r = vAdd(linear(a, b, k), vScale(reach, Math.sin(angle)));
+          const r = vAdd(vLerp(a, b, k), vScale(reach, Math.sin(angle)));
           r[2] += lerp(rise(up), rise(down), k) * Math.sin(angle);
           return r;
         });
@@ -257,155 +258,7 @@ function foil(mesh, thickness, lower = false) {
       }
     }
   }
-  return { fork, link, finish };
-}
-
-// Two continuous rails run down the outside of each fork. In the
-// transition region the additional columns are the two inside edges and
-// the plan angle of the return. Width and height change together there.
-function addFrontUpper(mesh) {
-  const wing = foil(mesh, 7.55);
-  wing.fork([
-    [318, -1752, 565.3, -1661, 572.9],
-    [354, -1735, 562.7, -1643.3, 570.0], [391, -1717, 559.9, -1625, 566.9],
-    [426, -1700, 557.2, -1607, 563.9], [467, -1680, 554.0, -1587, 560.4],
-  ], [
-    [333, -1441, 526.5, -1368, 519.2],
-    [368, -1455.4, 527.9, -1381, 521.4], [395, -1466, 529.2, -1391, 523.2],
-    [421, -1475.3, 530.5, -1400.5, 524.8], [452, -1486, 532.4, -1412, 526.7],
-  ], [
-    [504, -1660, 551.1, -1433, 529.9, -1570, 557.0, -1502, 535.6, 0],
-    [533, -1644, 548.9, -1444, 531.8, -1556.8, 554.1, -1512.8, 537.5, 0],
-    [552, -1632, 547.5, -1452, 533.0, -1549.3, 552.0, -1519, 538.8, 4],
-    [566, -1622, 546.4, -1457, 533.8, -1543.8, 550.4, -1524, 539.6, 26],
-    [575, -1615, 545.6, -1461, 534.3, -1537.8, 549.1, -1529.4, 540.2, 56],
-    [578, -1613, 545.4, -1462, 534.4, -1529.3, 548.6, -1535, 540.5, 90],
-  ], [
-    [603, -1594, 543.1, -1471, 535.9],
-    [636, -1574, 539.5, -1479, 536.1],
-    [670, -1556, 535.4, -1484, 534.9],
-    [706, -1542, 530.2, -1489, 531.8],
-    [744, -1532, 526.3, -1499, 527.3],
-    [762, -1527, 525.2, -1504, 525.6],
-  ], front.upperOut, [
-    { root: 260, tilt: 13, sweep: .44, slope: -.045, flare: 3.9 },
-    { root: 299, tilt: 22, sweep: -.34, slope: .053 },
-  ]);
-  wing.finish();
-}
-
-function addTrackRod(mesh) {
-  const wing = foil(mesh, 7.5, true);
-  wing.link([
-    [315, -1786, 506.4, -1708, 507.8], [400, -1771, 501.2, -1693, 504.8],
-    [501, -1752, 493.6, -1675, 498.6], [584, -1738, 485.5, -1660, 492.1],
-    [648, -1723, 478.8, -1654, 484.2], [699, -1706, 474.5, -1654, 478.1],
-    [739, -1690, 472.3, -1655, 473.7], [761, -1683, 472, -1659, 472.4],
-  ], front.trackRodOut, { root: 256, tilt: 15, sweep: .17, slope: -.042 });
-  wing.finish();
-}
-
-function addFrontPushRod(mesh) {
-  const wing = foil(mesh, 10.1, true);
-  wing.link([
-    [315, -1633, 511.6, -1553, 539.8], [391, -1623, 471.4, -1545, 499.3],
-    [474, -1612, 427.6, -1537, 454.6], [552, -1601, 387.1, -1529, 412.7],
-    [616, -1593, 354.8, -1528, 378.1], [672, -1585, 329.7, -1533, 351],
-    [723, -1572, 308.5, -1541, 320], [752, -1567, 301, -1544, 304],
-  ], front.pushOut, { root: 273, tilt: 7.2, sweep: .115, slope: -.533, width: 4.5 });
-  wing.finish();
-}
-
-function addFrontLower(mesh) {
-  const wing = foil(mesh, 8.7, true);
-  wing.fork([
-    [309, -1768, 321.7, -1605, 322], [440, -1737, 312, -1600, 312],
-    [556, -1704, 303.4, -1586, 302.5],
-  ], [
-    [354, -1492, 303.7, -1364, 282.9], [440, -1516, 301.5, -1390, 281.5],
-    [554, -1550, 298.8, -1424, 279.8],
-  ], [
-    [612, -1684, 298.7, -1448, 278.8, -1585, 297.5, -1559, 297.1, 0],
-    [642, -1673, 296.2, -1462, 278.3, -1590.7, 294.9, -1564, 295.2, 0],
-    [667, -1663, 293.9, -1477, 278.1, -1596.5, 292.5, -1569, 293.1, 0],
-    [687, -1654, 291.6, -1497, 278, -1601.6, 290.1, -1574, 290.4, 4],
-    [701, -1647, 289.8, -1514, 278, -1597.8, 288.9, -1582.2, 288.7, 52],
-    [705, -1645, 289.2, -1519, 278, -1588, 288, -1594.6, 288, 90],
-  ], [
-    [724, -1635, 286, -1543, 278.1], [745, -1624, 282.4, -1571, 278.7],
-    [758, -1616, 280.7, -1585, 279.5],
-  ], front.lowerOut, [{ root: 266, tilt: 22 }, { root: 294, tilt: 30 }]);
-  wing.finish();
-}
-
-function addRearUpper(mesh) {
-  const wing = foil(mesh, 8.15);
-  wing.fork([
-    [356, 1275, 581.6, 1385, 557.5], [368, 1287, 581.4, 1397, 557.6], [382, 1301, 581.1, 1410, 557.7],
-  ], [
-    [290, 1586, 583.2, 1680, 572.1], [327, 1577, 581.1, 1672, 568.1],
-    [367, 1568, 579.0, 1662.4, 563.9],
-  ], [
-    [402, 1320.3, 580.7, 1655.1, 560.9, 1429, 557.8, 1561, 576.5, 0],
-    [425, 1343.4, 580.1, 1650.0, 559.2, 1449, 558.0, 1555, 575.2, 0],
-    [444, 1362.3, 579.5, 1646.7, 558.1, 1465, 558.2, 1549, 574.0, 14],
-    [459, 1376.8, 578.9, 1644.3, 557.2, 1478.1, 558.5, 1539.8, 573.0, 32],
-    [472, 1389.3, 578.4, 1642.5, 556.4, 1489.2, 559.0, 1526.8, 572.3, 57],
-    [478.4, 1395.4, 578.2, 1641.8, 556.1, 1498.6, 559.5, 1514.7, 571.8, 78],
-    [480, 1397, 578.1, 1641.7, 556.0, 1508, 560, 1503, 571.4, 90],
-  ], [
-    [495, 1411, 577.6, 1640.6, 555.3], [520, 1433.7, 576.9, 1639.1, 554.4],
-    [552, 1461.6, 576.1, 1637.8, 553.5], [582, 1487.4, 575.3, 1637.1, 553.0],
-    [618, 1518.5, 573.5, 1636.6, 552.5],
-    [641, 1537, 571.8, 1636.3, 552.4], [673, 1560, 567.7, 1633.7, 552.8],
-    [696, 1574, 562.1, 1626.7, 554.1], [715, 1585, 558.1, 1617, 556.4],
-  ], rear.upperOut, [
-    { root: 314.9, tilt: -27, sweep: .75, slope: .012, width: 7.4, flare: 5.6 },
-    { root: 249.7, tilt: -13, sweep: -.24, slope: -.079, width: 7.1, flare: 5.7 },
-  ]);
-  wing.finish([[1606, 536], [1612.4, 600]]);
-}
-function addRearLower(mesh) {
-  const wing = foil(mesh, 8.6, true);
-  wing.fork([
-    [285, 1099, 424, 1192, 430.5], [380, 1190, 385, 1283, 393],
-    [468, 1286, 344, 1383, 354], [558, 1388, 304, 1460, 313],
-  ], [
-    [270, 1633, 279.6, 1753, 285], [429, 1590, 280, 1735, 285],
-    [560, 1555, 280, 1699, 284],
-  ], [
-    [603, 1441, 284, 1680, 282, 1489, 291, 1550, 279.7, 0],
-    [638, 1476, 270, 1658, 272, 1512, 278, 1553, 272.4, 0],
-    [664, 1500, 263, 1637, 263, 1529, 269, 1561, 264.8, 0],
-    [682, 1517, 258, 1621, 257, 1545, 262, 1561.7, 259.9, 42],
-    [688, 1522, 256.4, 1616, 255.5, 1558, 260, 1551.5, 259.5, 90],
-  ], [
-    [704, 1535, 253.1, 1604, 251], [721, 1549, 248.7, 1591, 247.8],
-    [728, 1555, 246.8, 1585, 246.3],
-  ], rear.lowerOut, [{ root: 241, tilt: 3 }, { root: 225, tilt: -14 }]);
-  wing.finish();
-}
-
-function addRearPushRod(mesh) {
-  const push = foil(mesh, 8, true);
-  push.link([
-    [310, 1489, 557, 1552, 561], [340, 1495, 550.3, 1557, 554.1],
-    [385, 1501, 529, 1559, 534], [480, 1501, 466, 1544, 471],
-    [585, 1495, 387, 1535, 391], [664, 1492, 325, 1526, 328],
-    [709, 1495, 287, 1518, 290],
-  ], rear.pushOut, { root: 268, tilt: -9, slope: -.157, sweep: .16, width: 4 });
-  push.finish();
-}
-
-function addRearToeLink(mesh) {
-  const toe = foil(mesh, 7.7, true);
-  toe.link([
-    [268, 1758, 416.5, 1836, 419.3], [359, 1758, 414, 1834, 417],
-    [446.5, 1757, 411, 1830, 414], [548, 1754, 406, 1814, 408],
-    [617, 1752, 403, 1788, 404.6], [659, 1752, 401, 1779, 402.5],
-    [706, 1754, 398.1, 1777, 398.9],
-  ], rear.toeLinkOut, { root: 213, tilt: -11, slope: -.035, sweep: -.018 });
-  toe.finish();
+  return { fork, link };
 }
 
 function addRearShaft(mesh) {
@@ -418,16 +271,16 @@ function addRearShaft(mesh) {
   const angles = linspace(0, Math.PI * 2, 19).slice(0, -1);
   let prev;
   boot.forEach(([w, r], i) => {
-    const height = .36 + (w - 872) * .00002618 * sstep(.22, .74, w * .001);
+    const height = PKG.tyreR.loadedH + (w - PKG.halfTrackR * 1000) * .00002618 * sstep(.22, .74, w * .001);
     const dir = tangent(path[i - 1], path[i], path[i + 1]), points = angles.map(phi =>
-      [1.575 + r * .001 * Math.cos(phi), w * .001, height + .001 * r * Math.sin(phi)]);
+      [PKG.sRear + r * .001 * Math.cos(phi), w * .001, height + .001 * r * Math.sin(phi)]);
     const ring = points.map((p, j) => mesh.v(p, [dir[0] * Math.cos(angles[j]), -dir[1], dir[0] * Math.sin(angles[j])],
       w <= 283 ? ZONE.TRIM : ZONE.CARBON, .68));
     if (prev) for (let j = 0; j < ring.length; j++) mesh.quad(prev.at(j - 1), ring.at(j - 1), ring[j], prev[j]);
     if (i === 0 || i === boot.length - 1) {
       const n = [0, i ? 1 : -1, 0], cap = points.map(p => mesh.v(p, n, ZONE.TRIM, .5));
       if (i) cap.reverse();
-      const c = mesh.v([1.575, w * .001, height], n, ZONE.TRIM, .45);
+      const c = mesh.v([PKG.sRear, w * .001, height], n, ZONE.TRIM, .45);
       for (let j = 0; j < ring.length; j++) mesh.tri(c, cap.at(j - 1), cap[j]);
     }
     prev = ring;
@@ -493,10 +346,8 @@ function bayGuide(mesh) {
     [12, 546, 1111, 429], [13, 509, 1089, 415], [14, 477, 1073, 409],
     [15, 457, 1067, 416],
   ];
-  const rails = [2, 1, 3].map(k => {
-    const knots = [...mouth, ...mouth, ...mouth].map((r, j) => [j - 16, r[k]]);
-    return cubicPts(knots);
-  });
+  const periodic = table => [2, 1, 3].map(k => cubicPts([...table, ...table, ...table].map((r, j) => [j - 16, r[k]])));
+  const rails = periodic(mouth);
   const section = t => rails.map(c => c.eval(t));
   const margin = [
     [0, 278.6, 1096, 483], [1, 310.1, 1142.2, 541], [2, 352, 1076, 559], [3, 446, 1008, 546],
@@ -504,7 +355,7 @@ function bayGuide(mesh) {
     [8, 638, 1249.9, 536.0], [9, 643, 1190, 444], [10, 639, 1170, 365], [11, 600, 1150, 317.4],
     [12, 532, 1142, 310.96], [13, 437, 1127, 313], [14, 366, 1095, 334], [15, 299, 1056, 400],
   ];
-  const tabs = [2, 1, 3].map(k => cubicPts([...margin, ...margin, ...margin].map((r, j) => [j - 16, r[k]])));
+  const tabs = periodic(margin);
   const skin = (t, j) => {
     const p = section(t), a = t * (Math.PI / 8);
     const up = Math.sin(a), out = -Math.cos(a);
@@ -516,7 +367,7 @@ function bayGuide(mesh) {
     if (j <= 0) {
       const k = j + 1;
       const c = vAdd(p, vScale(flow, -53));
-      return linear(linear(tube, c, k), linear(c, p, k), k);
+      return vLerp(vLerp(tube, c, k), vLerp(c, p, k), k);
     }
     if (j <= 1) {
       const r = j * Math.PI * .5;
@@ -525,10 +376,10 @@ function bayGuide(mesh) {
     const k = j - 1;
     const m = vAdd(round, vScale(flow, 2.6));
     const control = vAdd(m, vScale(dir, -vLen(vSub(flange, m)) * .28));
-    const stride = linear(control, flange, .58);
+    const stride = vLerp(control, flange, .58);
     stride[0] = lerp(lerp(m[0], flange[0], .2), flange[0], sstep(.22, .82, up));
-    const middle = linear(control, stride, k);
-    return linear(linear(linear(m, control, k), middle, k), linear(middle, linear(stride, flange, k), k), k);
+    const middle = vLerp(control, stride, k);
+    return vLerp(vLerp(vLerp(m, control, k), middle, k), vLerp(middle, vLerp(stride, flange, k), k), k);
   };
   const rows = [-1, -.67, -.4, -.21, -.08, 0, .25, .5, .75, 1, 1.08, 1.22, 1.47, 1.74, 2];
   const sectionSurface = analyticSurface((t, k) => mm(skin((t + 16) % 16, k)), .0002, .0001);
@@ -583,14 +434,115 @@ function addSuspension(mesh) {
   mesh.mirrored(() => bayGuide(mesh));
   mesh.mirrored(() => bayFasteners(mesh));
   // Each front link turns about a different outboard point on the upright.
-  onBothSides(mesh, P.SUSP_FR, P.SUSP_FL, addFrontUpper);
-  onBothSides(mesh, P.LOWER_FR, P.LOWER_FL, addFrontLower);
-  onBothSides(mesh, P.TRACK_ROD_FR, P.TRACK_ROD_FL, addTrackRod);
-  onBothSides(mesh, P.PUSH_ROD_FR, P.PUSH_ROD_FL, addFrontPushRod);
-  onBothSides(mesh, P.SUSP_RR, P.SUSP_RL, addRearUpper);
-  onBothSides(mesh, P.LOWER_RR, P.LOWER_RL, addRearLower);
-  onBothSides(mesh, P.PUSH_ROD_RR, P.PUSH_ROD_RL, addRearPushRod);
-  onBothSides(mesh, P.TOE_RR, P.TOE_RL, addRearToeLink);
+  // Two continuous rails run down the outside of each fork. In the
+  // transition region the additional columns are the two inside edges and
+  // the plan angle of the return. Width and height change together there.
+  onBothSides(mesh, P.SUSP_FR, P.SUSP_FL, m => foil(m, 7.55).fork([
+      [318, -1752, 565.3, -1661, 572.9],
+      [354, -1735, 562.7, -1643.3, 570.0], [391, -1717, 559.9, -1625, 566.9],
+      [426, -1700, 557.2, -1607, 563.9], [467, -1680, 554.0, -1587, 560.4],
+    ], [
+      [333, -1441, 526.5, -1368, 519.2],
+      [368, -1455.4, 527.9, -1381, 521.4], [395, -1466, 529.2, -1391, 523.2],
+      [421, -1475.3, 530.5, -1400.5, 524.8], [452, -1486, 532.4, -1412, 526.7],
+    ], [
+      [504, -1660, 551.1, -1433, 529.9, -1570, 557.0, -1502, 535.6, 0],
+      [533, -1644, 548.9, -1444, 531.8, -1556.8, 554.1, -1512.8, 537.5, 0],
+      [552, -1632, 547.5, -1452, 533.0, -1549.3, 552.0, -1519, 538.8, 4],
+      [566, -1622, 546.4, -1457, 533.8, -1543.8, 550.4, -1524, 539.6, 26],
+      [575, -1615, 545.6, -1461, 534.3, -1537.8, 549.1, -1529.4, 540.2, 56],
+      [578, -1613, 545.4, -1462, 534.4, -1529.3, 548.6, -1535, 540.5, 90],
+    ], [
+      [603, -1594, 543.1, -1471, 535.9],
+      [636, -1574, 539.5, -1479, 536.1],
+      [670, -1556, 535.4, -1484, 534.9],
+      [706, -1542, 530.2, -1489, 531.8],
+      [744, -1532, 526.3, -1499, 527.3],
+      [762, -1527, 525.2, -1504, 525.6],
+    ], front.upperOut, [
+      { root: 260, tilt: 13, sweep: .44, slope: -.045, flare: 3.9 },
+      { root: 299, tilt: 22, sweep: -.34, slope: .053 },
+    ]));
+  onBothSides(mesh, P.LOWER_FR, P.LOWER_FL, m => foil(m, 8.7, true).fork([
+      [309, -1768, 321.7, -1605, 322], [440, -1737, 312, -1600, 312],
+      [556, -1704, 303.4, -1586, 302.5],
+    ], [
+      [354, -1492, 303.7, -1364, 282.9], [440, -1516, 301.5, -1390, 281.5],
+      [554, -1550, 298.8, -1424, 279.8],
+    ], [
+      [612, -1684, 298.7, -1448, 278.8, -1585, 297.5, -1559, 297.1, 0],
+      [642, -1673, 296.2, -1462, 278.3, -1590.7, 294.9, -1564, 295.2, 0],
+      [667, -1663, 293.9, -1477, 278.1, -1596.5, 292.5, -1569, 293.1, 0],
+      [687, -1654, 291.6, -1497, 278, -1601.6, 290.1, -1574, 290.4, 4],
+      [701, -1647, 289.8, -1514, 278, -1597.8, 288.9, -1582.2, 288.7, 52],
+      [705, -1645, 289.2, -1519, 278, -1588, 288, -1594.6, 288, 90],
+    ], [
+      [724, -1635, 286, -1543, 278.1], [745, -1624, 282.4, -1571, 278.7],
+      [758, -1616, 280.7, -1585, 279.5],
+    ], front.lowerOut, [{ root: 266, tilt: 22 }, { root: 294, tilt: 30 }]));
+  onBothSides(mesh, P.TRACK_ROD_FR, P.TRACK_ROD_FL, m => foil(m, 7.5, true).link([
+      [315, -1786, 506.4, -1708, 507.8], [400, -1771, 501.2, -1693, 504.8],
+      [501, -1752, 493.6, -1675, 498.6], [584, -1738, 485.5, -1660, 492.1],
+      [648, -1723, 478.8, -1654, 484.2], [699, -1706, 474.5, -1654, 478.1],
+      [739, -1690, 472.3, -1655, 473.7], [761, -1683, 472, -1659, 472.4],
+    ], front.trackRodOut, { root: 256, tilt: 15, sweep: .17, slope: -.042 }));
+  onBothSides(mesh, P.PUSH_ROD_FR, P.PUSH_ROD_FL, m => foil(m, 10.1, true).link([
+      [315, -1633, 511.6, -1553, 539.8], [391, -1623, 471.4, -1545, 499.3],
+      [474, -1612, 427.6, -1537, 454.6], [552, -1601, 387.1, -1529, 412.7],
+      [616, -1593, 354.8, -1528, 378.1], [672, -1585, 329.7, -1533, 351],
+      [723, -1572, 308.5, -1541, 320], [752, -1567, 301, -1544, 304],
+    ], front.pushOut, { root: 273, tilt: 7.2, sweep: .115, slope: -.533, width: 4.5 }));
+  onBothSides(mesh, P.SUSP_RR, P.SUSP_RL, m => foil(m, 8.15, false, [[1606, 536], [1612.4, 600]]).fork([
+      [356, 1275, 581.6, 1385, 557.5], [368, 1287, 581.4, 1397, 557.6], [382, 1301, 581.1, 1410, 557.7],
+    ], [
+      [290, 1586, 583.2, 1680, 572.1], [327, 1577, 581.1, 1672, 568.1],
+      [367, 1568, 579.0, 1662.4, 563.9],
+    ], [
+      [402, 1320.3, 580.7, 1655.1, 560.9, 1429, 557.8, 1561, 576.5, 0],
+      [425, 1343.4, 580.1, 1650.0, 559.2, 1449, 558.0, 1555, 575.2, 0],
+      [444, 1362.3, 579.5, 1646.7, 558.1, 1465, 558.2, 1549, 574.0, 14],
+      [459, 1376.8, 578.9, 1644.3, 557.2, 1478.1, 558.5, 1539.8, 573.0, 32],
+      [472, 1389.3, 578.4, 1642.5, 556.4, 1489.2, 559.0, 1526.8, 572.3, 57],
+      [478.4, 1395.4, 578.2, 1641.8, 556.1, 1498.6, 559.5, 1514.7, 571.8, 78],
+      [480, 1397, 578.1, 1641.7, 556.0, 1508, 560, 1503, 571.4, 90],
+    ], [
+      [495, 1411, 577.6, 1640.6, 555.3], [520, 1433.7, 576.9, 1639.1, 554.4],
+      [552, 1461.6, 576.1, 1637.8, 553.5], [582, 1487.4, 575.3, 1637.1, 553.0],
+      [618, 1518.5, 573.5, 1636.6, 552.5],
+      [641, 1537, 571.8, 1636.3, 552.4], [673, 1560, 567.7, 1633.7, 552.8],
+      [696, 1574, 562.1, 1626.7, 554.1], [715, 1585, 558.1, 1617, 556.4],
+    ], rear.upperOut, [
+      { root: 314.9, tilt: -27, sweep: .75, slope: .012, width: 7.4, flare: 5.6 },
+      { root: 249.7, tilt: -13, sweep: -.24, slope: -.079, width: 7.1, flare: 5.7 },
+    ]));
+  onBothSides(mesh, P.LOWER_RR, P.LOWER_RL, m => foil(m, 8.6, true).fork([
+      [285, 1099, 424, 1192, 430.5], [380, 1190, 385, 1283, 393],
+      [468, 1286, 344, 1383, 354], [558, 1388, 304, 1460, 313],
+    ], [
+      [270, 1633, 279.6, 1753, 285], [429, 1590, 280, 1735, 285],
+      [560, 1555, 280, 1699, 284],
+    ], [
+      [603, 1441, 284, 1680, 282, 1489, 291, 1550, 279.7, 0],
+      [638, 1476, 270, 1658, 272, 1512, 278, 1553, 272.4, 0],
+      [664, 1500, 263, 1637, 263, 1529, 269, 1561, 264.8, 0],
+      [682, 1517, 258, 1621, 257, 1545, 262, 1561.7, 259.9, 42],
+      [688, 1522, 256.4, 1616, 255.5, 1558, 260, 1551.5, 259.5, 90],
+    ], [
+      [704, 1535, 253.1, 1604, 251], [721, 1549, 248.7, 1591, 247.8],
+      [728, 1555, 246.8, 1585, 246.3],
+    ], rear.lowerOut, [{ root: 241, tilt: 3 }, { root: 225, tilt: -14 }]));
+  onBothSides(mesh, P.PUSH_ROD_RR, P.PUSH_ROD_RL, m => foil(m, 8, true).link([
+      [310, 1489, 557, 1552, 561], [340, 1495, 550.3, 1557, 554.1],
+      [385, 1501, 529, 1559, 534], [480, 1501, 466, 1544, 471],
+      [585, 1495, 387, 1535, 391], [664, 1492, 325, 1526, 328],
+      [709, 1495, 287, 1518, 290],
+    ], rear.pushOut, { root: 268, tilt: -9, slope: -.157, sweep: .16, width: 4 }));
+  onBothSides(mesh, P.TOE_RR, P.TOE_RL, m => foil(m, 7.7, true).link([
+      [268, 1758, 416.5, 1836, 419.3], [359, 1758, 414, 1834, 417],
+      [446.5, 1757, 411, 1830, 414], [548, 1754, 406, 1814, 408],
+      [617, 1752, 403, 1788, 404.6], [659, 1752, 401, 1779, 402.5],
+      [706, 1754, 398.1, 1777, 398.9],
+    ], rear.toeLinkOut, { root: 213, tilt: -11, slope: -.035, sweep: -.018 }));
   onBothSides(mesh, P.SHAFT_RR, P.SHAFT_RL, addRearShaft);
 }
 

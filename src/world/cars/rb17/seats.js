@@ -2,7 +2,7 @@
 // The head surround uses the stepped carbon profile and blue upholstery
 // visible in SI202607090400. The lower seat and belt runs are estimates.
 import { ZONE as Z } from '../../carslot.js';
-import { CarMesh, vAdd, vCross, vNorm, vScale, vSub } from './cad.js';
+import { CarMesh, bisector, vAdd, vCross, vNorm, vScale, vSub } from './cad.js';
 import { loft, pad, turned, rounded, stations } from './cabinForms.js';
 
 function seatShell(mesh, w) {
@@ -46,7 +46,8 @@ function seatShell(mesh, w) {
       return shellSection(p, cushion, [0, .73, .948][rim] ?? 1);
     });
     const material = cushion ? Z.SUEDE : Z.CARBON;
-    loft(mesh, rows, material, .77, false);
+    // The bare shell's lip is 5 mm of tight turn beside 16 mm steps: weigh both sides alike there.
+    loft(mesh, rows, material, .77, false, cushion ? undefined : bisector);
     for (const end of [0, rows.length - 1]) {
       const row = rows[end];
       const dir = end ? [0, 0, 1] : [-1, 0, 0];

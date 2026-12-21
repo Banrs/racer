@@ -747,8 +747,8 @@ ${model.anchors?.wheelDisplay?.dials ? `    // Pale index inlays on the real swi
   } else if (zone == ${ZONE.GLASS}) {
     s.albedo = vec3f(0.005, 0.007, 0.009); s.roughness = 0.04; s.model = ${MODEL.CLEARCOAT}.0; s.param = 1.0;
   } else if (zone == ${ZONE.HEADLIGHT}) {
-    // Endurance LED matrix behind a clear lens
-    let cell = step(0.22, fract(lp.x * 38.0)) * step(0.26, fract(lp.z * 30.0 + lp.y * 30.0));
+    // Endurance LED matrix behind a clear lens. The RB17's projectors are modelled one by one: each takes the matrix's mean.
+    let cell = ${model.id === 'redbull_rb17' ? '0.65' : 'step(0.22, fract(lp.x * 38.0)) * step(0.26, fract(lp.z * 30.0 + lp.y * 30.0))'};
     s.albedo = mix(vec3f(0.055, 0.068, 0.095), vec3f(0.92, 0.97, 1.0), smoothstep(0.0, 0.35, lights));
     s.roughness = 0.12; s.model = ${MODEL.CLEARCOAT}.0; s.param = 1.0;
     s.emissive = headlampNits(lights) * (0.45 + 0.55 * cell);
@@ -898,7 +898,14 @@ ${model.class === 'f1' ? `    let band = smoothstep(0.84, 0.848, radial) * (1.0 
   } else {
     s.albedo = vec3f(0.045); s.metallic = 0.9; s.roughness = 0.5;
   }
-${model.interiorCut ? `  // the shell seen from inside the cabin: lit as an inner surface, bodywork lined in dark trim
+${model.id === 'redbull_rb17' ? `  // Titanium tailpipe after hard use: straw at the lip, violet, then blue 60 mm in, and dull metal beyond.
+  if ((zone == ${ZONE.METAL} || zone == ${ZONE.CHROME}) && abs(lp.x) < 0.09 && lp.z > 1.3 && lp.z < 1.8) {
+    let depth = 2.4 - 1.078 * lp.y - lp.z;             // metres from the slanting plane of the lip
+    let violet = mix(vec3f(0.42, 0.36, 0.27), vec3f(0.19, 0.15, 0.175), smoothstep(-0.005, 0.04, depth));
+    let heat = mix(violet, vec3f(0.08, 0.1, 0.145), smoothstep(0.02, 0.06, depth));
+    s.albedo = mix(heat, s.albedo, smoothstep(0.06, 0.13, depth)); s.roughness = max(s.roughness, 0.22);
+  }
+` : ''}${model.interiorCut ? `  // the shell seen from inside the cabin: lit as an inner surface, bodywork lined in dark trim
   if (interior && !front) {
     s.N = -s.N;
     if (zone == ${ZONE.PAINT} || zone == ${ZONE.ACCENT} || zone == ${ZONE.CARBON}) { s.albedo = vec3f(0.022); s.roughness = 0.85; s.metallic = 0.0; s.model = 0.0; s.param = 0.0; }

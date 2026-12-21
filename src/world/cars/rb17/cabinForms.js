@@ -22,7 +22,7 @@ function rounded(x, y, w, h, radius, steps = 4) {
 
 const mean = row => vScale(row.reduce(vAdd), 1 / row.length);
 
-function loft(mesh, rows, zone, ao = .8, caps = true) {
+function loft(mesh, rows, zone, ao = .8, caps = true, tangent = splineTangent) {
   const n = rows[0].length, end = rows.length - 1;
   const startCentre = mean(rows[0]), axis = vSub(mean(rows[1]), startCentre);
   const outward = vSub(rows[0][0], startCentre);
@@ -33,7 +33,7 @@ function loft(mesh, rows, zone, ao = .8, caps = true) {
     const indices = row.map((p, i) => {
       const along = j === 0 ? vSub(rows[1][i], p) : j === end ? vSub(p, rows[j - 1][i])
         : splineTangent(rows[j - 1][i], p, rows[j + 1][i]);
-      const around = splineTangent(row[(i + n - 1) % n], p, row[(i + 1) % n]);
+      const around = tangent(row[(i + n - 1) % n], p, row[(i + 1) % n]);
       return mesh.v(metres(p), vScale(vCross(around, along), sign), zone, ao);
     });
     for (let i = 0; last && i < n; ++i) {

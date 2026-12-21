@@ -301,7 +301,7 @@ const endRings = (() => {
 function addFrontWing(mesh) {
   const underLight = p => lerp(.5, .95, sstep5(.04, .10, p[2]));
   emitShell(mesh, mainRings, { onAxis: true, capEnd: true, ao: underLight });
-  emitShell(mesh, plateRings, { capEnd: true, ao: underLight });
+  emitShell(mesh, plateRings, { capStart: true, capEnd: true, ao: underLight });
 
   // The flap turns as one piece between the keel and the split; its outer arch stands on the footplate.
   const split = flapRings.findIndex(r => r.t >= FLAP_SPLIT);
@@ -354,6 +354,7 @@ function addFrontWing(mesh) {
       const le = [-2.0470 - .003 * spread, w, h], te = [-1.9905 + .016 * spread, w, h - .0015], half = .0021 + .004 * spread;
       return ringOf(le, te, [0, 0, 1], xs, () => 0, x => half * Math.sqrt(clamp(x / .12, 0, 1)) * lerp(1, .25, x), x => -half * Math.sqrt(clamp(x / .12, 0, 1)) * lerp(1, .25, x));
     });
+    rings.push(rings.at(-1).map(([s, , z]) => [s, plateW.eval(s), z]));      // into the endplate, which leans out going aft
     emitShell(mesh, rings, { capStart: true, ao: .85 });
   }
 }

@@ -223,13 +223,18 @@ fn film(rgb: vec3f) -> vec3f {
   let x = compressed + sqrt(compressed) * (toeWeight * mix(0.045, 0.096, lowLight));
   let numerator = x * (2.51 * x + 0.03);
   let denominator = x * (2.43 * x + 0.59) + 0.14;
+  // Each channel meets the shoulder alone, which bleaches a red lamp to pink and white. A nearly pure colour holds its
+  // hue instead; sky, sunlit paint and skin are not that pure. Held channels only ever lose light to the plain curve,
+  // so a glow still brightens all the way into its core.
+  let hold = 0.88 * smoothstep(0.7, 0.95, 1.0 - min(linear.x, min(linear.y, linear.z)) / max(peak, 1e-4));
   ${hdr ? `let excess = max(x - 0.63, vec3f(0.0));
   let extension = 1.0 - pow(1.0 + 0.185 * excess, vec3f(-0.72));
   let headroom = max(0.0, pu.display.x - 1.033 * pu.display.y);
-  return min(vec3f(pu.display.x), pu.display.y * numerator / denominator
+  let c = min(vec3f(pu.display.x), pu.display.y * numerator / denominator
     + headroom * smoothstep(vec3f(0.0), vec3f(0.62), excess) * extension);` :
   `let excess = max(x - 1.0, vec3f(0.0));
-  return numerator / (denominator + 0.08 * excess * excess);`}
+  let c = numerator / (denominator + 0.08 * excess * excess);`}
+  return mix(c, min(c, linear * (max(c.x, max(c.y, c.z)) / max(peak, 1e-4))), hold);
 }
 fn diffraction(pos: vec2f, aspect: vec2f) -> vec3f {
   let visibility = meter.sensor.y * (0.72 * pu.display.w);

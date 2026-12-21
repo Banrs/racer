@@ -92,10 +92,11 @@ fn sunShadowW(p: vec3f, N: vec3f, L: vec3f, noise: f32) -> vec2f {
   let rotation = mat2x2f(spin, vec2f(-spin.y, spin.x));
   var vis = shadowCascade(ci, p, N, L, rotation);
   if (ci == 0 && shadowU.params.y > 0.0 && vis > 0.004) {
-    vis = min(vis, shadowCascade(1, p + L * (shadowU.params.y * gShadowLift), N, L, rotation));
+    // (the penumbra of a crown some 16 m up)
+    vis = min(vis, shadowCascadeFast(1, p + L * (shadowU.params.y * gShadowLift), N, L, rotation, max(1.25, 8.0 * shadowU.params.w / shadowU.info[1].x)));
   }
   if (fade > 0.0) {
-    if (ci + 1 < ${CASCADES}) { vis = mix(vis, shadowCascadeFast(ci + 1, p, N, L, rotation), fade); }
+    if (ci + 1 < ${CASCADES}) { vis = mix(vis, shadowCascadeFast(ci + 1, p, N, L, rotation, max(1.6, shadowU.params.z * 0.14)), fade); }
     else { return vec2f(vis, 1.0 - fade); }
   }
   return vec2f(vis, 1.0);
@@ -139,12 +140,13 @@ fn sunDepthGradient(ci: i32, N: vec3f, L: vec3f) -> vec2f {
   let local = (shadowU.vp[ci] * vec4f(N, 0.0)).xy * radius;
   return vec2f(1.0, -1.0) * local * (2.0 * radius * gShadowLift / (depthRange * max(dot(N, L), 0.18)));
 }
-// Fast 6-tap rotated PCF for the secondary cascade in the narrow overlap blend band (saves 17 taps vs full PCSS).
-fn shadowCascadeFast(ci: i32, p: vec3f, N: vec3f, L: vec3f, rotation: mat2x2f) -> f32 {
+// Fast 6-tap rotated PCF for the second cascade's answer (saves 17 taps vs full PCSS): the narrow overlap blend band, and
+// the tree crowns over the first cascade. radius: in texels.
+fn shadowCascadeFast(ci: i32, p: vec3f, N: vec3f, L: vec3f, rotation: mat2x2f, radius: f32) -> f32 {
   let c = shadowU.vp[ci] * vec4f(shadowBiasPos(ci, p, N, L), 1.0);
   let uv = c.xy * vec2f(0.5, -0.5) + 0.5;
   if (uv.x <= 0.0 || uv.x >= 1.0 || uv.y <= 0.0 || uv.y >= 1.0) { return 1.0; }
-  let r = max(1.6, shadowU.params.z * 0.14) / shadowU.params.x;
+  let r = radius / shadowU.params.x;
   let grad = sunDepthGradient(ci, N, L);
   var sum = 0.0;
   for (var i = 0; i < 6; i++) {

@@ -158,7 +158,8 @@ fn sprayLight(p: vec3f, rd: vec3f, m: vec4f) -> vec4f {
   // puff at road level sees some 60 per cent of that sky past the barriers, trees and cars, and below it wet asphalt,
   // far darker than the land the probe's lower half holds. (Lit by the probe as it was, the spray under an overcast
   // stood at three times the sky around it.)
-  let up = textureSampleLevel(irrCube, lin, vec3f(0.0, 1.0, 0.0), 0.0).rgb;
+  // (and the cloud a lightning flash lights, View.prevDt.z, which the probe does not hold)
+  let up = textureSampleLevel(irrCube, lin, vec3f(0.0, 1.0, 0.0), 0.0).rgb + vec3f(0.86, 0.92, 1.0) * (view.prevDt.z / PI);
   // Occlusion inside an overcast plume still matters when no direct sun reaches it.
   // Keep the diffuse return from neighbouring droplets as the core thickens.
   var skyShare = 1.0;

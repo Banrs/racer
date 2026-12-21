@@ -397,7 +397,8 @@ fn inCarShadow(p: vec3f, v: vec3f, mask: u32) -> bool {
   atomicStore(&fdraw[4], 0u); atomicStore(&fdraw[5], 0u);
   // The zenith term of every streak's ambient sky is the same. Sample it once
   // here instead of at all four vertices of every streak.
-  let up = 0.6 * textureSampleLevel(skyCube, lin, vec3f(0.0, 1.0, 0.0), 2.0).rgb;
+  // Lightning (View.prevDt.z, the illuminance of the cloud it lights) is in no cube, so its dome is added here.
+  let up = 0.6 * textureSampleLevel(skyCube, lin, vec3f(0.0, 1.0, 0.0), 2.0).rgb + vec3f(0.86, 0.92, 1.0) * (view.prevDt.z / PI);
   cellPre[SKYR] = bitcast<u32>(up.r);
   cellPre[SKYR + 1u] = bitcast<u32>(up.g);
   cellPre[SKYR + 2u] = bitcast<u32>(up.b);

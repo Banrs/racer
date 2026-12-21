@@ -47,8 +47,8 @@
 // }
 // ZONE picks the material of a triangle; the two livery colours of each team are applied to PAINT and ACCENT.
 //
-// AERO CHANNELS — the car's active aerodynamics, published per car every frame (the sim's Car.aero, interpolated into
-// the render state as rs.aero by Car.sampleRender(); the renderer copies them into each car's instance data):
+// AERO CHANNELS — the car's active aerodynamics, published per car every frame (rs.aero, from the sim's
+// Car.aero by Car.sampleRender(), both flaps from its one wing trim; the renderer copies them into each car's instance data):
 //   frontFlap  0..1  front wing flap angle. 1 = maximum attack (high downforce: rest, cornering, braking),
 //                    0 = fully trimmed flat. Above 240 km/h it falls progressively so the downforce stays at 1,700 kg.
 //   rearWing   0..1  rear wing flap angle, same meaning (1 = maximum attack, 0 = flat / low drag).
@@ -56,7 +56,6 @@
 //                    (1 = fully deployed). Add it on top of rearWing for the rear flap's angle.
 //   lowDrag    0..1  how much of the current trim is the straight-line low-drag mode (flat out on a straight above
 //                    200 km/h). For an indicator or a DRS-style slot gap; the flap angles above already include it.
-//   (also in rs.aero: trim 0..1, the common wing trim, = 1 - frontFlap.)
 // The actuators are rate-limited in the sim (full travel in ~0.35 s), so the channels are smooth; map them linearly.
 //
 // RIGGED PARTS: tag the vertices of each moving part in body.parts (Uint8Array, one PART ID per vertex: 0 = rigid

@@ -28,7 +28,7 @@ function packParams(st, { listener: lis, player: pl, cars, env }, dt) {
   p.fill(0, L.ROLL, L.PAN_R + 1);
   p[L.SQPITCH_F] = p[L.SQPITCH_R] = 1;
   if (pl) {
-    const c = pl.p, speed = pl.speed, ae = pl.aero, wing = ae.frontFlap + ae.rearWing + ae.lowDrag;
+    const c = pl.p, speed = pl.speed, ae = pl.aero, wing = 2 * (1 - ae.trim) + ae.lowDrag;
     p[L.RUN] = 1;
     p[L.CYLINDERS] = c.cylinders; p[L.TURBO_SPOOL] = pl.turboSpool;
     p[L.RPM] = pl.rpm; p[L.RPM_IDLE] = c.idleRpm; p[L.RPM_MAX] = c.limiterRpm;

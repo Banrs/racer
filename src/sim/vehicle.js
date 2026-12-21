@@ -112,7 +112,7 @@ class Car {
     this.allowReverse = false;
     this.boostEnergy = 1;
     // active aero actuators and their public, normalised state (see AERO CHANNELS in src/world/carslot.js)
-    this.aero = { trim: 0, frontFlap: 1, rearWing: 1, airBrake: 0, lowDrag: 0, straightMode: 0, downforce: 0 };
+    this.aero = { trim: 0, airBrake: 0, lowDrag: 0, straightMode: 0, downforce: 0 };
     this._rand = mulberry32(index * 2654435761 + 12345);
     this.s = 0; this.d = 0; this.trackHint = -1;
     // ---- scratch
@@ -143,7 +143,7 @@ class Car {
     this.overtake = 0; this.lamp = 0; this._lampNext = 0; this._lampPend = 0; this._lampHeld = 0;
     this._brakePressure = brakePressureAt(p, speed);
     const ae = this.aero, tr0 = aeroHoldTrim(p, Math.abs(speed));
-    ae.trim = tr0; ae.frontFlap = ae.rearWing = 1 - tr0; ae.airBrake = 0; ae.lowDrag = 0; ae.straightMode = 0; ae.downforce = 0;
+    ae.trim = tr0; ae.airBrake = 0; ae.lowDrag = 0; ae.straightMode = 0; ae.downforce = 0;
     this._ldT = 0; this._rideK = 1;
     this._thr = 0; this._brk = 0; this._hb = 0; this._thrSlow = 0; this._popArmed = true; this._pops = 0; this._popT = 0; this._revT = 0;
     this.speed = Math.abs(speed); this.forwardSpeed = speed; this.lateralSpeed = 0;
@@ -310,7 +310,6 @@ class Car {
     ae.airBrake = slew(ae.airBrake, abT, k, lim);
     ae.lowDrag = saturate((ae.trim - hold) / Math.max(1e-3, 1 - hold)) * (ldT || ae.lowDrag > 0.01 ? 1 : 0);
     ae.straightMode = ldT && X.lowDragTrim > 0 ? 1 : 0;
-    ae.frontFlap = ae.rearWing = 1 - ae.trim;
   }
 
   _setDt(dt) {
@@ -1185,7 +1184,7 @@ class Car {
     }
     // actuators are slew-limited (activeAero.rate), so the latest step's value is smooth enough to draw
     const ao = out.aero, ae = this.aero;
-    if (ao) { ao.frontFlap = ae.frontFlap; ao.rearWing = ae.rearWing; ao.airBrake = ae.airBrake; ao.lowDrag = ae.lowDrag; ao.trim = ae.trim; ao.straightMode = ae.straightMode; }
+    if (ao) { ao.frontFlap = ao.rearWing = 1 - ae.trim; ao.airBrake = ae.airBrake; ao.lowDrag = ae.lowDrag; }
     out.lamp = out.lampPhase = out.hazard = out.mode = out.overtake = 0;
     if (this.p.carClass === 'f1') {
       out.mode = ae.straightMode;
@@ -1211,7 +1210,7 @@ function makeRenderState() {
     pos: new Float32Array(3), quat: new Float32Array(4),
     wheels: [0, 1, 2, 3].map(() => ({ pos: new Float32Array(3), steer: 0, spin: 0, comp: 0 })),
     // active aero channels (normalised; see AERO CHANNELS in src/world/carslot.js)
-    aero: { frontFlap: 1, rearWing: 1, airBrake: 0, lowDrag: 0, trim: 0, straightMode: 0 },
+    aero: { frontFlap: 1, rearWing: 1, airBrake: 0, lowDrag: 0 },
     rpmN: 0, rpmShiftN: 0, lamp: 0, lampPhase: 0, hazard: 0, mode: 0, overtake: 0,
   };
 }

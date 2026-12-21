@@ -447,24 +447,26 @@ test('the last car home: timing before the handover, and the results show before
   assert.equal(said(sock, 'end').length, 1);
 });
 
-test('a relayed human state carries the same stamp as the next snapshot gives it', async () => {
+test('a human car’s state goes on once, with its driver’s stamp: the snapshots leave the car out', async () => {
   await prepareCircuit(circuitById('arvenne'));
   const room = new Room({ log: () => {} });
   const driver = room.join(recorder()), sock = recorder(), watcher = room.join(sock);
   room.message(driver, { type: 'hello', protocol: PROTOCOL, name: 'Driver' });
   room.message(watcher, { type: 'hello', protocol: PROTOCOL, name: 'Watcher' });
-  const race = room.race = new Race({ track: getTrack('arvenne'), carCount: 2, playerSlot: -1, role: 'host', models: Array(2).fill({ class: 'f1' }), humanSlots: [0, 1] });
+  const race = room.race = new Race({ track: getTrack('arvenne'), carCount: 3, playerSlot: -1, role: 'host', start: 'rolling', models: Array(3).fill({ class: 'f1' }), humanSlots: [0, 1] });
+  race.skipFormation();                                          // (the green: the drivers have their cars)
   for (let i = 0; i < 120; i++) { race.step(1 / 120, null); race.clearEvents(); }
   room.state = 'racing'; driver.slot = 0; driver.loaded = true; watcher.slot = 1; watcher.loaded = true;
-  Object.assign(room, { raw: [null, null], recs: race.cars.map(() => makeRecord()), ages: new Float64Array(2), pending: [] });
-  race.setRemote(race.cars[0]);
+  Object.assign(room, { raw: [null, null, null], recs: race.cars.map(() => makeRecord()), pending: [] });
   race.acc = 0.004; room.last = performance.now() - 6;            // the last tick a while ago, part of a step left over
-  room.carState(driver, race.time - 0.03, readCar(race.cars[0], makeRecord()));
+  const at = race.time - 0.03;
+  room.carState(driver, at, readCar(race.cars[0], makeRecord()));
   room._snapshot(room.last);
   const [relay, snap] = sock.got.filter((m) => m.kind === KIND.SNAPSHOT);
-  assert.ok(relay.relay && !snap.relay);
-  const stamp = (s) => s.clock - s.cars.find((c) => c.slot === 0).age;
-  assert.ok(Math.abs(stamp(relay) - stamp(snap)) < 1e-3, `relay ${stamp(relay)}, snapshot ${stamp(snap)}`);
+  assert.deepEqual([relay, snap].map((m) => m.cars.map((c) => c.slot)), [[0], [2]]);
+  // the moment a stamp stands for, by the clock a snapshot gives the race time with
+  const moment = relay.clock - relay.cars[0].age, due = snap.clock + (at - snap.time) * 1000;
+  assert.ok(Math.abs(moment - due) < 1e-3, `placed at ${moment}, driven at ${due}`);
 });
 
 test('the WebSocket server reads fragments around a ping and 16-bit lengths, and drops unmasked or oversize frames', async () => {

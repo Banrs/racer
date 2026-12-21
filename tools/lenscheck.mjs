@@ -1,26 +1,11 @@
-// Run after npm run build. Requires Chrome with WebGPU. All requests stay in the
-// test browser. The controlled water inputs replace the weather in this throwaway page.
+// Run after npm run build. Requires Chrome with WebGPU. The controlled water inputs replace the weather in this throwaway page.
 import assert from 'node:assert/strict';
-import { chromium } from 'playwright';
+import { openGame } from './waterpage.mjs';
 import { LENS_MAX_TILE } from '../src/render/windscreen.js';
 
 const [file = 'Alpenglow.html', quality = 'high', antiAlias = 'fsr', car = 'redbull_rb17'] = process.argv.slice(2);
-const browser = await chromium.launch({ channel: 'chrome', args: ['--enable-unsafe-webgpu', '--ignore-gpu-blocklist'] });
+const { browser, page, errors } = await openGame(file, { quality, antiAlias, car, motionBlur: antiAlias !== 'taa' });
 try {
-  const page = await browser.newPage({ viewport: { width: 960, height: 540 } });
-  const errors = [];
-  page.on('pageerror', (e) => errors.push(e.message));
-  page.on('console', (m) => { if (m.type() === 'error') errors.push(m.text()); });
-  const url = 'http://127.0.0.1:8756/';
-  await page.route('**/*', (route) => route.request().url() === url
-    ? route.fulfill({ path: file, contentType: 'text/html' })
-    : route.fulfill({ status: 204 }));
-  await page.addInitScript(([quality, antiAlias, car]) => localStorage.setItem('alpenglow.settings.v1', JSON.stringify({
-    circuit: 'sarthe', car, quality, antiAlias, motionBlur: antiAlias !== 'taa', weather: 'rain', hdr: false,
-  })), [quality, antiAlias, car]);
-  await page.goto(url);
-  await page.waitForFunction(() => window.__ag?.ready || document.querySelector('.ag-error.on'), null, { timeout: 150000 });
-  assert.deepEqual(errors, []);
   const report = await page.evaluate(async () => {
     const a = window.__ag, dev = a.gpu.device, post = a.renderer.post;
     const lens = post.lensWater, glass = post.glass;

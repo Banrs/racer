@@ -7,7 +7,7 @@ const DRIVER_BODY = {
   author: "MakeHuman Team",
   licence: "CC0 1.0",
   licenceUrl: "https://creativecommons.org/publicdomain/zero/1.0/",
-  changes: "MakeHuman hm08 base mesh, default rig, weights and male athletic CC0 morph targets; FIA 8856-2018 suit, gloves and boots modelled by tools/import_driver.mjs",
+  changes: "MakeHuman hm08 base mesh, default rig, weights and male athletic CC0 morph targets; FIA 8856-2018 suit, gloves and boots modelled for this game",
   bones: [
     {name: "hips",parent: -1,head: [0.0019,0.96506,0.07356],tail: [0.0019,1.04536,0.10607]},
     {name: "spine",parent: 0,head: [0.0019,1.04536,0.10607],tail: [0.0019,1.16305,0.10704]},

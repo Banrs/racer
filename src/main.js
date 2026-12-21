@@ -589,7 +589,7 @@ function flowTick(dt) {
   if (a.netStats) app.netStats = !app.netStats;
   const st = app.netStats && app.online.active ? app.online.net.stats : null;
   ui.setNetStats(st && `round trip ${st.rtt} ms · jitter ${st.jitter} ms\nothers predicted ${Math.round(st.extrapolatedMs)} ms ahead of their newest state\n`
-    + `${st.snapshotsPerSecond} snapshots/s · in ${st.inKBps} KB/s · out ${st.outKBps} KB/s`);
+    + `in ${st.inKBps} KB/s · out ${st.outKBps} KB/s`);
   if (app.flow === 'intro') { app.introClock += dt; if (app.introClock > 5) enterHud(); }
   // countdown beeps on the rolling start
   if (onHud && pl && !race.standingStart && race.phase === 'formation' && app.audio.ok) {

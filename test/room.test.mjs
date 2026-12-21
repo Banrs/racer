@@ -112,6 +112,14 @@ test('only the formation lap can be skipped: asked again in the race, nothing ha
   assert.deepEqual(socks.map(handovers), [['you'], ['you']], 'and the cars handed over once');
 });
 
+test('sixty snapshots and five timings a second, though the ticks do not fall on their moments', async () => {
+  const { room, socks } = await racing({ start: 'rolling' });
+  run(room, 10);
+  const snaps = socks[1].got.filter((m) => m.kind === KIND.SNAPSHOT).length, timings = said(socks[1], 'timing').length;
+  assert.ok(Math.abs(snaps - 600) <= 6, `${snaps} snapshots in 10 s`);
+  assert.ok(Math.abs(timings - 50) <= 1, `${timings} timings in 10 s`);
+});
+
 test('a driver who has their car and says nothing loses it to the room’s AI after two seconds', async () => {
   const { room, race, players, socks } = await racing({ drivers: 3, away: [2] });
   toGreen(room);
@@ -226,9 +234,9 @@ test('a state is timed no earlier than a second before it arrives, and a car cov
   // a state that cannot be the car's next is dropped, whatever it is stamped
   const honest = () => drive[1].at(race.time), s = () => honest()[S];
   const refused = (what, rec, t = race.time - 5) => {
-    const was = room.raw[cb.index].rec;
+    const was = room.raw[cb.index];
     room.carState(b, t, rec);
-    assert.equal(room.raw[cb.index].rec, was, what);
+    assert.equal(room.raw[cb.index], was, what);
   };
   refused('300 m down the road', pose(s() + 300, drive[1].d0, 60));
   refused('a quarter of a lap on, stamped at the start', pose(s() + L / 4, drive[1].d0, 60), 0);
@@ -244,7 +252,7 @@ test('a state is timed no earlier than a second before it arrives, and a car cov
   // put back on the track where it was, 200 m behind (its respawn count moved): that jump is taken
   const behind = pose(s() - 200, drive[1].d0, 15, 1);
   room.carState(b, race.time - 5, behind);
-  assert.equal(room.raw[cb.index].rec, behind, 'a car put back may jump back');
+  assert.equal(room.raw[cb.index], behind, 'a car put back may jump back');
   assert.ok(Math.abs(track.deltaS(cb.s, behind[S])) < 1e-6);
   // the honest driver was never doubted
   assert.ok(ca.remote && Math.abs(ca.s - drive[0].at(race.time)[S]) < 1);
@@ -270,41 +278,137 @@ test('a name keeps its letters’ marks; nothing that could upset the lobby gets
   const astral = named('𝒳'.repeat(40));
   assert.equal([...astral].length, 18, 'counted in characters');
   assert.ok(astral.isWellFormed(), 'no half of a character at the cut');
-  for (const none of ['', '   ', '́̂', '🙂🙂', 42, null, { toString: 1 }]) { p.name = 'x'; room.message(p, { type: 'hello', protocol: PROTOCOL, name: none }); assert.equal(p.name, 'Driver'); }
+  for (const none of ['', '   ', '́̂', '🙂🙂', 42, null, { toString: 1 }]) { const q = room.join({ send() {}, close() {}, buffered: 0 }); room.message(q, { type: 'hello', protocol: PROTOCOL, name: none }); assert.equal(q.name, 'Driver'); }
 });
+
+// A raw connection to the race server: what it reads back (rx) and whether it is closed. A stubborn one keeps its own
+// side open when the server closes the other. (shut: the test is over)
+const frame = (op, fin, body) => {
+  const mask = Buffer.from([9, 8, 7, 6]), m = Buffer.from(body), n = m.length;
+  for (let i = 0; i < n; i++) m[i] ^= mask[i & 3];
+  const b0 = (fin ? 0x80 : 0) | op;
+  return Buffer.concat([n < 126 ? Buffer.from([b0, 0x80 | n]) : Buffer.from([b0, 0x80 | 126, n >> 8, n & 255]), mask, m]);
+};
+const say = (msg) => frame(2, true, encodeJSON(msg));
+const hello = (name, more) => say({ type: 'hello', protocol: PROTOCOL, name, ...more });
+const raw = [];
+async function connect(server, stubborn = false) {
+  const s = net.connect({ port: server.port, host: '127.0.0.1', allowHalfOpen: stubborn }), c = { s, closed: false, rx: Buffer.alloc(0) };
+  raw.push(s);
+  s.on('data', (d) => { c.rx = Buffer.concat([c.rx, d]); });
+  s.on('close', () => { c.closed = true; });
+  s.on('error', () => {});
+  s.write('GET /net HTTP/1.1\r\nHost: x\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\nSec-WebSocket-Version: 13\r\n\r\n');
+  await until('the handshake', () => c.rx.includes('\r\n\r\n') || c.closed);
+  return c;
+}
+const shut = (server) => { for (const s of raw.splice(0)) s.destroy(); return server.close(); };
+const times = (buf, text) => buf.toString('latin1').split(text).length - 1;
 
 test('the WebSocket server drops a peer that sends one message in frames without end', async () => {
   const server = await startServer({ port: 0, bind: '127.0.0.1', quiet: true });
-  const frame = (op, fin, body) => {
-    const mask = Buffer.from([9, 8, 7, 6]), m = Buffer.from(body);
-    for (let i = 0; i < m.length; i++) m[i] ^= mask[i & 3];
-    return Buffer.concat([Buffer.from([(fin ? 0x80 : 0) | op, 0x80 | m.length]), mask, m]);
-  };
-  const connect = async () => {
-    const s = net.connect(server.port, '127.0.0.1'), c = { s, closed: false, rx: Buffer.alloc(0) };
-    s.on('data', (d) => { c.rx = Buffer.concat([c.rx, d]); });
-    s.on('close', () => { c.closed = true; });
-    s.on('error', () => {});
-    s.write('GET /net HTTP/1.1\r\nHost: x\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\nSec-WebSocket-Version: 13\r\n\r\n');
-    await until('the handshake', () => c.rx.includes('\r\n\r\n'));
-    return c;
-  };
   try {
     // a hello cut into twenty frames is still a hello
-    const hello = Buffer.from(encodeJSON({ type: 'hello', protocol: PROTOCOL, name: 'Pieces' }));
-    const ok = await connect(), n = Math.ceil(hello.length / 20);
-    for (let i = 0; i < 20; i++) ok.s.write(frame(i ? 0 : 2, i === 19, hello.subarray(i * n, (i + 1) * n)));
+    const whole = Buffer.from(encodeJSON({ type: 'hello', protocol: PROTOCOL, name: 'Pieces' }));
+    const ok = await connect(server), n = Math.ceil(whole.length / 20);
+    for (let i = 0; i < 20; i++) ok.s.write(frame(i ? 0 : 2, i === 19, whole.subarray(i * n, (i + 1) * n)));
     await until('the welcome', () => ok.rx.includes('welcome'));
     assert.equal(server.room.players.find((p) => p.greeted)?.name, 'Pieces');
     // empty frames of a message that never ends: each would be kept until its last
-    const flood = await connect();
+    const flood = await connect(server);
     assert.equal(server.room.players.length, 2);
     flood.s.write(frame(2, false, []));
     flood.s.write(Buffer.concat(Array.from({ length: 2000 }, () => frame(0, false, []))));
     await until('the endless message to drop the connection', () => flood.closed);
     await until('its player to leave the room', () => server.room.players.length === 1);
-    ok.s.destroy();
-  } finally {
-    await server.close();
-  }
+  } finally { await shut(server); }
+});
+
+test('one player’s flood is not passed on to the others, whatever it is made of', async () => {
+  const server = await startServer({ port: 0, bind: '127.0.0.1', quiet: true }), { room } = server;
+  try {
+    const bystander = await connect(server), flood = await connect(server);
+    bystander.s.write(hello('Bystander')); flood.s.write(hello('Flood'));
+    await until('both to be in', () => room.players.filter((p) => p.greeted).length === 2);
+    let states = 0;
+    room.carState = () => { states++; };
+    const lobbies = times(bystander.rx, '"type":"lobby"');
+    // two thousand of each in one go (a busy machine may take them in two seconds' worth), then a word of its own that comes through once the second is over
+    flood.s.write(Buffer.concat(Array.from({ length: 2000 }, () => say({ type: 'profile' }))));
+    flood.s.write(Buffer.concat(Array.from({ length: 2000 }, () => frame(2, true, encodeCarMsg(1, makeRecord())))));
+    await until('the states to arrive', () => states > 0);
+    await sleep(300);
+    const got = times(bystander.rx, '"type":"lobby"') - lobbies;
+    assert.ok(got > 0 && got <= 120, `${got} lobbies from 2000 profiles`);
+    assert.ok(states <= 1200, `${states} of 2000 states taken`);
+    assert.ok(!flood.closed && !bystander.closed, 'nobody is dropped for it');
+    await sleep(1000);
+    flood.s.write(say({ type: 'profile', name: 'Calm' }));
+    await until('the player to be heard again', () => bystander.rx.includes('Calm'));
+  } finally { await shut(server); }
+});
+
+test('a driver whose link stalls for four seconds keeps their place, and all they sent meanwhile counts', async () => {
+  const server = await startServer({ port: 0, bind: '127.0.0.1', quiet: true }), { room } = server;
+  try {
+    const c = await connect(server);
+    c.s.write(hello('Stalled'));
+    await until('the welcome', () => c.rx.includes('welcome'));
+    let states = 0, away = 0;
+    room.carState = () => { states++; };
+    room._away = () => { away++; };
+    // TCP delivers it at once: 120 states a second, a ping a second, and the driver asking for the car back
+    const held = [];
+    for (let i = 0; i < 480; i++) { held.push(frame(2, true, encodeCarMsg(i / 120, makeRecord()))); if (i % 120 === 0) held.push(say({ type: 'ping', t: i })); }
+    c.s.write(Buffer.concat([...held, say({ type: 'away', away: false })]));
+    await until('the last of it', () => away === 1);
+    assert.equal(states, 480);
+    assert.equal(times(c.rx, '"type":"pong"'), 4);
+    assert.ok(!c.closed);
+  } finally { await shut(server); }
+});
+
+test('a peer turned away is not listened to again, and one that never says hello is let go after ten seconds', async (t) => {
+  const real = globalThis.setTimeout, tenSeconds = [];
+  globalThis.setTimeout = (fn, ms, ...rest) => (ms === 10000 ? { unref() { tenSeconds.push(fn); } } : real(fn, ms, ...rest));
+  t.after(() => { globalThis.setTimeout = real; });
+  const server = await startServer({ port: 0, bind: '127.0.0.1', quiet: true }), logs = [];
+  server.room.log = (line) => logs.push(line);
+  try {
+    const other = await connect(server, true), silent = await connect(server), player = await connect(server), refusals = () => times(other.rx, '"type":"error"');
+    player.s.write(hello('Player'));
+    const again = Buffer.concat(Array.from({ length: 1000 }, () => hello('Other', { protocol: PROTOCOL + 1 })));
+    other.s.write(again);
+    await until('the refusal', () => refusals() > 0);
+    other.s.write(again);
+    await sleep(200);
+    assert.equal(refusals(), 1, 'one answer');
+    assert.equal(logs.filter((line) => line.includes('turned away')).length, 1, 'one line in the log');
+    assert.equal(tenSeconds.length, 3);
+    tenSeconds.forEach((fn) => fn());
+    await until('the silent one to be let go', () => silent.closed);
+    assert.ok(!player.closed, 'a player who said hello stays');
+    await until('both places to be free', () => server.room.players.length === 1);
+    player.s.write(hello('Twice'));
+    await sleep(100);
+    assert.equal(server.room.players[0].name, 'Player', 'a hello counts once');
+  } finally { await shut(server); }
+});
+
+test('the server holds 64 connections at most, and takes new ones as others leave', async () => {
+  const server = await startServer({ port: 0, bind: '127.0.0.1', quiet: true }), { room } = server;
+  const all = [];
+  try {
+    for (let i = 0; i < 64; i++) all.push(await connect(server));
+    assert.ok(!all.some((c) => c.closed));
+    const over = await connect(server);
+    all.push(over);
+    await until('the 65th to be refused', () => over.closed);
+    all[0].s.write(frame(8, true, []));
+    await until('its place to be free', () => room.players.length === 63);
+    const next = await connect(server);
+    all.push(next);
+    next.s.write(hello('Next'));
+    await until('the welcome', () => next.rx.includes('welcome'));
+  } finally { await shut(server); }
 });

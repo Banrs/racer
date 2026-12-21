@@ -11,7 +11,7 @@ import { WGSL_FAR_U, WGSL_TERRAIN_SUN } from './farfield.js';
 import { WGSL_LIGHTS_CORE } from './lights.js';
 import { WGSL_PROJECTOR } from './headlights.js';
 import { WGSL_CLOUD_U, WGSL_CLOUD_SHADOW, WGSL_HAZE_SIGMA } from './clouds.js';
-import { REAR_LAMPS } from './particles.js';
+import { REAR_LAMPS, WGSL_MEDIA } from './particles.js';
 
 const WGSL_VOL_U = /* wgsl */`
 struct VolU {
@@ -116,14 +116,11 @@ fn addLamp(l: Light, p: vec3f, rd: vec3f, scale: f32) -> vec3f {
 // ---- the spray, smoke and dust: extinction per species in m (rgba: water, tyre smoke, light dust, dark soil dust).
 // Water drops scatter forward (the mist's 40 um and the roostertail's 250 um: g about 0.85) with a broad backward
 // lobe, about the 1 / 18 per steradian of extinction that lidars measure off water clouds, which is what makes a
-// headlamp's beam stand white in the spray ahead; smoke and dust as their sprites have it (particles.js)
-fn phSprayW(c: f32) -> f32 { return 0.8 * hgFast(c, 0.8) + 0.2 * hgFast(c, -0.2); }
-// (with as much again scattered on through a plume's dense core, which has lost its direction: particles.js phSmoke)
-fn phSprayS(c: f32) -> f32 { return mix((hgFast(c, 0.55) + 0.5 * hgFast(c, 0.25)) / 1.5, 0.0796, 0.4); }
-fn phSprayD(c: f32) -> f32 { return mix((hgFast(c, 0.68) + 0.5 * hgFast(c, 0.32)) / 1.5, 0.0796, 0.4); }
+// headlamp's beam stand white in the spray ahead; smoke and dust as their sprites have it
+fn phWater(c: f32) -> f32 { return 0.8 * hgFast(c, 0.8) + 0.2 * hgFast(c, -0.2); }
+${WGSL_MEDIA('hgFast', 'su')}
 fn sprayScatter(m: vec4f, c: f32) -> vec3f {
-  return vec3f(0.99) * (m.x * phSprayW(c)) + vec3f(0.86, 0.87, 0.89) * (m.y * phSprayS(c))
-       + (vec3f(0.64, 0.57, 0.45) * m.z + vec3f(0.38, 0.32, 0.22) * m.w) * phSprayD(c);
+  return ALB * (m * vec4f(phaseOf(0u, c), phaseOf(1u, c), vec2f(phaseOf(2u, c))));
 }
 // Integrate extinction towards a light, independently of the camera path integrated below.
 // Midpoints of five widening segments concentrate samples at the scattering site. March
@@ -167,7 +164,7 @@ fn sprayLight(p: vec3f, rd: vec3f, m: vec4f) -> vec4f {
   var skyShare = 1.0;
   if (m.x > 0.001) { skyShare = 0.66 + 0.34 * plumeTransmissionO(origin, vec3f(0.0, 1.0, 0.0), 3.2); }
   let amb = 0.5 * (0.6 * up * skyShare + min(textureSampleLevel(irrCube, lin, vec3f(0.0, -1.0, 0.0), 0.0).rgb, 0.12 * up));
-  L += amb * (vec3f(0.99) * m.x + vec3f(0.86, 0.87, 0.89) * m.y + vec3f(0.64, 0.57, 0.45) * m.z + vec3f(0.38, 0.32, 0.22) * m.w);
+  L += amb * (ALB * m);
   let cb = lampCell(p);
   var slots = cb.y & 0xffu;
   while (slots != 0u) {
@@ -208,17 +205,11 @@ fn sprayLight(p: vec3f, rd: vec3f, m: vec4f) -> vec4f {
       }
     }
   }
-  let nr = i32(su.info.x);
-  for (var i = 0; i < nr; i++) {
-    let d3 = su.lamp[i * 3].xyz - p;
-    let d2 = dot(d3, d3);
-    if (d2 > 256.0) { continue; }
-    let Ld = d3 * inverseSqrt(max(d2, 1e-6));
-    let ax = sat(dot(-Ld, su.lamp[i * 3 + 2].xyz));
-    let win = 1.0 - d2 * d2 / 65536.0;
-    if (ax > 0.0) {
-      let vis = plumeTransmissionO(origin, Ld, sqrt(d2));
-      rear += su.lamp[i * 3 + 1].rgb * (vis * ax * ax * win * win / max(d2, 0.6)) * sprayScatter(m, dot(Ld, rd));
+  for (var i = 0; i < i32(su.info.x); i++) {
+    let l = rearLamp(i, p, 0.6);
+    if (l.w > 0.0) {
+      let e = su.lamp[i * 3 + 1].rgb * (l.w * plumeTransmissionO(origin, l.xyz, distance(p, su.lamp[i * 3].xyz)));
+      rear += e * sprayScatter(m, dot(l.xyz, rd));
     }
   }
   // Sub-cell lamps can put their entire forward peak into a single grid sample.

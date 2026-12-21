@@ -116,8 +116,7 @@ test('hasGlazing checks only main-frustum runs for optics-bearing models', (t) =
   const cars = new Cars(models, 2);
   cars.setModel(0, 0);
   cars.setModel(1, 1);
-  cars.lensPipeline = {};
-  cars.slots = [{ optics: [] }, { optics: [{}] }];
+  cars.slots = [{ optics: [] }, { lensPipeline: {}, optics: [{}] }];
   const wheels = Array(4).fill({ steer: 0, spin: 0, pos: [0, 0, 0] });
   cars.set(0, { pos: [0, 0, -10], quat: [0, 0, 0, 1], wheels }, 0, 0);
   cars.set(1, { pos: [0, 0, 20], quat: [0, 0, 0, 1], wheels }, 0, 0);

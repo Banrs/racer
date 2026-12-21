@@ -305,4 +305,4 @@ function wheelCylinder(mesh, fallbackRadius) {
   return [Math.sqrt(radius2) || fallbackRadius || 0.35, halfWidth || 0.16];
 }
 
-export { LOD_COUNT, PACK_LOD, packMesh, carLevel, LodFades, carLod, buildCarLods, buildModelLods, wheelCylinder };
+export { LOD_COUNT, PACK_LOD, carLevel, LodFades, carLod, buildCarLods, buildModelLods, wheelCylinder };

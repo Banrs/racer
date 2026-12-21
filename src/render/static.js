@@ -202,7 +202,6 @@ fn flagFold(p: vec3f, uv: vec2f, time: f32) -> vec3f {
   return o;
 }
 @vertex fn vs_shadow(v: VIn) -> @builtin(position) vec4f { return view.viewProj * vec4f(v.pos, 1.0); }
-@fragment fn fs_shadow() {}
 
 fn sideVec(N: vec3f) -> vec3f { return normalize(cross(vec3f(0.0, 1.0, 0.0), N) + vec3f(1e-5, 0.0, 0.0)); }
 // Exact analytic box-filtered periodic pulse of duty cycle w (converges to exact average w above Nyquist -> zero moire)
@@ -774,7 +773,6 @@ class StaticScene {
       }),
       renderPipeline({
         label: 'static-shadow', layout, vertex: { module, entryPoint: 'vs_shadow', buffers: [VERTEX_LAYOUT] },
-        fragment: { module, entryPoint: 'fs_shadow', targets: [] },
         primitive: shadowPrimitive('none'), depthStencil: depthShadow(2, 2.2),
       }),
       renderPipeline({

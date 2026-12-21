@@ -675,6 +675,7 @@ class Renderer {
     }
     this._sunWasUp = sunUp;
     this.lights.projectors.render(enc, this.lights, this.drawables);
+    this.mirrors.plan(this, dt);               // (before the particles: they light what its views can see)
     // Fog and spray depend on the current emitters and lamp depths, not
     // camera depth. Give their compute passes the whole G-buffer interval
     // to finish before reflections read the new medium.
@@ -697,7 +698,6 @@ class Renderer {
     // The followed car's mirrors and rear-view screen that are on screen: each a view of the scene of its own, through
     // the same G-buffer, lighting and sky (mirrors.js). In a command buffer of its own: the drawables that cull once a
     // frame on the GPU (the trees) cull again for these views.
-    this.mirrors.plan(this, dt);
     if (this.mirrors.rendering) {
       enc = this._splitEncoder(enc);
       this.mirrors.render(enc, this);

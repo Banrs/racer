@@ -149,6 +149,24 @@ function partitionBody({ indices, parts }) {
   return { indices: out, rigidCount };
 }
 
+// Instances of a mesh: each one with a filtered index list by itself, those between them together.
+function drawFiltered(pass, mesh, start, count, filtered) {
+  const end = start + count;
+  for (let i = start; i < end; i++) {
+    const target = filtered[i];
+    if (!target) {
+      // The subject can sit between two filtered opponents of the same model.
+      const first = i;
+      while (i + 1 < end && !filtered[i + 1]) i++;
+      pass.setIndexBuffer(mesh.ib, mesh.indexFormat);
+      pass.drawIndexed(mesh.rigidCount ?? mesh.indexCount, i + 1 - first, 0, 0, first);
+      continue;
+    }
+    pass.setIndexBuffer(target.ib, 'uint32');
+    pass.drawIndexedIndirect(target.draw, 0);
+  }
+}
+
 class CarCoverage {
   static async create(cars) {
     if (!gpu.features.has('indirect-first-instance')) return null;
@@ -217,20 +235,7 @@ class CarCoverage {
   }
 
   draw(pass, mesh, start, count, outgoing = false) {
-    const end = start + count, filtered = outgoing ? this.outgoing : this.frame;
-    for (let i = start; i < end; i++) {
-      const target = filtered[i];
-      if (!target) {
-        // The subject can sit between two filtered opponents of the same model.
-        const first = i;
-        while (i + 1 < end && !filtered[i + 1]) i++;
-        pass.setIndexBuffer(mesh.ib, mesh.indexFormat);
-        pass.drawIndexed(mesh.rigidCount ?? mesh.indexCount, i + 1 - first, 0, 0, first);
-        continue;
-      }
-      pass.setIndexBuffer(target.ib, 'uint32');
-      pass.drawIndexedIndirect(target.draw, 0);
-    }
+    drawFiltered(pass, mesh, start, count, outgoing ? this.outgoing : this.frame);
   }
 }
 
@@ -252,12 +257,12 @@ class WheelCoverage {
   constructor(cars, pipe, maxIdx) {
     this.cars = cars; this.pipe = pipe; this.maxIdx = maxIdx;
     this.slots = [];
-    this.frame = new Array(cars.count * 4).fill(null);
+    this.frame = [new Array(cars.count * 2).fill(null), new Array(cars.count * 2).fill(null)]; // front, rear
     this.args = new Uint32Array([0, 1, 0, 0, 0]);
     this.uni = new Uint32Array(4);
   }
   prepare(enc, view, runs, wheelBuf, count) {
-    this.frame.fill(null);
+    for (const axle of this.frame) axle.fill(null);
     if (!runs?.length) return;
     let slot = 0, pass;
     for (let r = 0; r < runs.length && slot < WHEEL_LIMIT; r += 3) {
@@ -278,7 +283,7 @@ class WheelCoverage {
               wu: buffer('wheel-u', 16, GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST),
               mesh: null, group: null, key: -1,
             };
-            this.frame[i * 4 + (part - 1) * 2 + side] = target;
+            this.frame[axle][i * 2 + side] = target;
             this.args[4] = i * 2 + side;
             gpu.device.queue.writeBuffer(target.draw, 0, this.args);
             const key = axle * 2 + tyre;
@@ -306,4 +311,4 @@ class WheelCoverage {
   }
 }
 
-export { WGSL_COVER, CarCoverage, WheelCoverage, canFilterBody, partitionBody };
+export { WGSL_COVER, drawFiltered, CarCoverage, WheelCoverage, canFilterBody, partitionBody };

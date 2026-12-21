@@ -33,7 +33,7 @@
 // streaks (volumetric spray/smoke/dust puffs ARE drawn). Trees and terrain take one culling for all views.
 import { gpu, texture, uniformBuffer, storageBuffer, shader, renderPipeline, computePassPipeline, sampler, bindGroup, entryBindGroup, vertexBuffer, indexBuffer, dispatch2D, clearTextures } from '../gpu/device.js';
 import { v3, m4, sphereInFrustum, clamp } from '../core/math.js';
-import { V, WGSL_VIEW, WGSL_COMMON, GBUFFER_FORMATS, DEPTH_FORMAT, HDR_FORMAT, transparentTargets, halton } from './common.js';
+import { V, WGSL_VIEW, WGSL_COMMON, WGSL_BRDF, GBUFFER_FORMATS, DEPTH_FORMAT, HDR_FORMAT, transparentTargets, halton } from './common.js';
 import { ZONE } from '../world/carslot.js';
 
 // cars.runs index of the first mirror view (0 is the main view, 1 to 4 the shadow cascades)
@@ -128,6 +128,7 @@ var<workgroup> acc: array<f32, 256>;
 const COMPOSITE_WGSL = /* wgsl */`
 ${WGSL_VIEW}
 ${WGSL_COMMON}
+${WGSL_BRDF}
 struct Face {
   c: vec4f,        // centre of the glass (world), w = kind: 0 not drawn this frame, 1 mirror, 2 camera screen
   u: vec4f,        // across the glass (world), w = half width (m)
@@ -142,7 +143,7 @@ struct Face {
   vp: mat4x4f,     // the view's view-projection (no jitter)
   pvp: mat4x4f,    // last frame's
 }
-struct MirrorU { faces: array<Face, ${SLOTS}>, head: vec4f }   // head: x = FSR transparency & composition mask, y = reactive mask
+struct MirrorU { faces: array<Face, ${SLOTS}> }
 @group(0) @binding(0) var<uniform> view: View;
 @group(0) @binding(1) var<uniform> mu: MirrorU;
 @group(0) @binding(2) var mHdr: texture_2d_array<f32>;
@@ -246,7 +247,9 @@ struct COut { @location(0) color: vec4f, @location(1) velocity: vec4f, @location
   }
   var o: COut;
   o.velocity = vec4f(vel, 0.0, 1.0);
-  o.masks = select(vec4f(0.0), vec4f(mu.head.y, mu.head.x, 0.0, 0.0), act);
+  // (FSR: the transparency & composition mask keeps the upscaler's history on the reflection on a short leash, as for
+  // any composited layer whose disocclusions the glass's depth cannot reveal)
+  o.masks = vec4f(0.0, select(0.0, 0.35, act), 0.0, 0.0);
   if (screen) {
     // An LCD shows what the camera encodes: the scene through the camera's exposure (its own auto exposure, METER_WGSL)
     // and a highlight roll-off (x / (1 + x)), at the panel's peak luminance over its black level. Active pixels replace
@@ -258,8 +261,7 @@ struct COut { @location(0) color: vec4f, @location(1) velocity: vec4f, @location
   }
   // The mirror: the front face's Fresnel reflection and the aluminium's seen through the glass (refracted, so the
   // path in the glass grows as 1 / cos t), the reflections between them summed (see MIRROR_RGB).
-  let F0 = ${F0_GLASS.toFixed(5)};
-  let Ff = F0 + (1.0 - F0) * pow(1.0 - cosI, 5.0);
+  let Ff = F_Schlick1(${F0_GLASS.toFixed(5)}, cosI);
   let cosT = sqrt(max(1.0 - (1.0 - cosI * cosI) / ${(N_GLASS * N_GLASS).toFixed(4)}, 0.05));
   let x = F.refl.rgb * pow(F.refl.w, 1.0 / cosT);
   let Rm = Ff + (1.0 - Ff) * (1.0 - Ff) * x / (1.0 - Ff * x);
@@ -371,13 +373,9 @@ class Mirrors {
     this.union = new View('mirror-union');
     this.union.isMirror = true;
     this.active = [];            // this frame's faces: pooled slot entries
-    this._renderList = [];
-    this._slotPool = [];
-    this.last = [];
-    for (let k = 0; k < SLOTS; k++) {
-      this._slotPool.push({ k, f: null, C: [0, 0, 0], N: [0, 0, 0], U: [0, 0, 0], V: [0, 0, 0], O: [0, 0, 0], mv: this.views[k], w: 0, h: 0, held: false, near: 0.05, fresh: false });
-      this.last.push({ valid: false, face: null, w: 0, h: 0, near: 0.05, O: [0, 0, 0] });
-    }
+    this._renderList = [];       // those of them rendered this frame
+    // (a slot keeps its view from the last frame it was valid in: a held camera picture shows it again)
+    this._slotPool = this.views.map((mv, k) => ({ k, mv, valid: false, f: null, C: [0, 0, 0], N: [0, 0, 0], U: [0, 0, 0], V: [0, 0, 0], O: [0, 0, 0], w: 0, h: 0, held: false, near: 0.05, fresh: false }));
     this._s0 = [0, 0, 0]; this._s1 = [0, 0, 0]; this._s2 = [0, 0, 0]; this._s3 = [0, 0, 0];
     this._s4 = [0, 0, 0]; this._s5 = [0, 0, 0]; this._s6 = [0, 0, 0]; this._s7 = [0, 0, 0];
     this._px = [0, 0]; this._px0 = [0, 0]; this._px1 = [0, 0]; this._px2 = [0, 0]; this._px3 = [0, 0];
@@ -386,8 +384,7 @@ class Mirrors {
     this._uDirs = Array.from({ length: SLOTS * 4 }, () => [0, 0, 0]);
     this.count = 0;              // views rendered or shown this frame
     this.rendering = false;      // any of them rendered this frame (not a held camera picture)
-    this.tc = 0.35;              // FSR's transparency & composition mask over the glass (_upload)
-    this.data = new Float32Array(SLOTS * 64 + 4);
+    this.data = new Float32Array(SLOTS * 64);
     this.size = [0, 0];
     this.faceCache = new Map();
     this.meshCache = new Map();
@@ -401,14 +398,10 @@ class Mirrors {
     this.enabled = cfg.enabled;
     this.scale = cfg.scale;
     this.maxTex = cfg.maxTex;
-    if (!this.enabled) {
-      this._freeTargets();
-    } else if (this.t && (this.size[0] > this.maxTex[0] || this.size[1] > this.maxTex[1])) {
-      this._freeTargets();
-    }
+    if (!this.enabled || (this.t && (this.size[0] > this.maxTex[0] || this.size[1] > this.maxTex[1]))) this._freeTargets();
   }
 
-  _clearLast() { for (let k = 0; k < SLOTS; k++) this.last[k].valid = false; }
+  _clearLast() { for (const slot of this._slotPool) slot.valid = false; }
 
   _freeTargets() {
     if (this.t) {
@@ -512,7 +505,7 @@ class Mirrors {
   // Which of the followed car's faces are on screen this frame, and their views. R: the renderer, its main view set
   // for this frame; dt: the frame's time step.
   plan(R, dt) {
-    this.active.length = 0; this.count = 0; this.rendering = false;
+    this.active.length = 0; this._renderList.length = 0; this.count = 0; this.rendering = false;
     const cars = R._cars();
     const ci = cars?.cabinCar ?? -1;
     if (!this.enabled || !this.pipe || !cars?.slots || ci < 0 || ci >= cars.count || !R.terrain) {
@@ -576,15 +569,13 @@ class Mirrors {
       // (sized as the main view renders the glass: the upscaler brings both to the display's resolution)
       const sc = this.scale * Math.min(1, R.width / R.outW);
       const w = clamp(Math.ceil(lenU * sc), 16, Math.min(cap[0], maxW)), h = clamp(Math.ceil(lenV * sc), 8, Math.min(cap[1], maxH));
-      const mv = this.views[k], prev = this.last[k];
-      const fresh = R.resetHistory || !prev.valid || prev.face !== f || !this.t || w > this.size[0] || h > this.size[1];
-      slot.k = k; slot.f = f; slot.mv = mv; slot.fresh = fresh;
+      const mv = slot.mv, fresh = R.resetHistory || !slot.valid || slot.f !== f || !this.t || w > this.size[0] || h > this.size[1];
+      slot.f = f; slot.fresh = fresh;
       if (f.kind === 2) {
         const cam = f.camera, step = 1 / (cam.fps || 60);
-        const due = fresh || this.camClock >= step - 1e-4 || prev.w !== w || prev.h !== h;
+        const due = fresh || this.camClock >= step - 1e-4 || slot.w !== w || slot.h !== h;
         if (!due) {
-          slot.w = prev.w; slot.h = prev.h; slot.held = true; slot.near = prev.near;
-          v3.set(slot.O, prev.O[0], prev.O[1], prev.O[2]);
+          slot.held = true;
           this.active.push(slot);
           continue;
         }
@@ -644,11 +635,7 @@ class Mirrors {
       this.camClock = this.camClock >= step ? Math.min(this.camClock - step, step) : 0;
     }
     this._clearLast();
-    for (let i = 0; i < this.active.length; i++) {
-      const a = this.active[i], L = this.last[a.k];
-      L.valid = true; L.face = a.f; L.w = a.w; L.h = a.h; L.near = a.near;
-      L.O[0] = a.O[0]; L.O[1] = a.O[1]; L.O[2] = a.O[2];
-    }
+    for (const a of this.active) a.valid = true;
     this.count = this.active.length;
     if (!this.count) {
       if (this.t && ++this._idleFrames >= IDLE_FREE_FRAMES) this._freeTargets();
@@ -658,18 +645,12 @@ class Mirrors {
     let W = 0, H = 0;
     for (let i = 0; i < this.count; i++) { const a = this.active[i]; if (a.w > W) W = a.w; if (a.h > H) H = a.h; }
     if (this._targets(Math.min(maxW, Math.ceil(W / ROUND) * ROUND), Math.min(maxH, Math.ceil(H / ROUND) * ROUND))) {
-      // (new targets: any held slot cannot survive; drop it for this frame and mark last invalid so next frame draws)
-      let wr = 0;
-      for (let i = 0; i < this.count; i++) {
-        const a = this.active[i];
-        if (a.held) { this.last[a.k].valid = false; continue; }
-        this.active[wr++] = a;
-      }
-      this.active.length = this.count = wr;
+      // (new targets, their old pictures gone: a held face is dropped for this frame, and the next frame draws every one)
+      this.active = this.active.filter((a) => !a.held);
+      this.count = this.active.length;
     }
-    let anyRender = false;
-    for (let i = 0; i < this.count; i++) if (!this.active[i].held) { anyRender = true; break; }
-    this.rendering = anyRender;
+    for (const a of this.active) if (!a.held) this._renderList.push(a);
+    this.rendering = this._renderList.length > 0;
     if (!this.count) return;
     if (this.dirty) this._bind(R);
     this._union(R);
@@ -703,9 +684,7 @@ class Mirrors {
   // One frustum holding every drawn view's, for the drawables that cull once per frame (trees on the GPU, the
   // terrain's quadtree): from behind the views' eyes, wide enough for all their near corners and directions.
   _union(R) {
-    const list = this._renderList; list.length = 0;
-    for (let i = 0; i < this.active.length; i++) if (!this.active[i].held) list.push(this.active[i]);
-    const nL = list.length;
+    const list = this._renderList, nL = list.length;
     if (!nL) return;
     const F = this._s0, U0 = this._s1, O = this._s2, up0 = this._s3, right = this._s4, up = this._s5, negF = this._s6, tmp = this._s7;
     v3.set(F, 0, 0, 0); v3.set(U0, 0, 0, 0);
@@ -804,18 +783,13 @@ class Mirrors {
       d.set(mv.viewProjNJ, o + 32); d.set(mv.prevViewProjNJ, o + 48);
       if (!a.held) mv.upload();
     }
-    // FSR (fsr3.js): the reflection rides on its own motion vectors (fs above); the transparency & composition mask
-    // keeps the upscaler's history on it on a short leash, as for any composited layer whose disocclusions the glass's
-    // depth cannot reveal
-    d[SLOTS * 64] = this.tc; d[SLOTS * 64 + 1] = 0;
     gpu.device.queue.writeBuffer(this.ubo, 0, d);
   }
 
   // The views on the GPU: their culling, G-buffers, diffuse light, lighting and sky (after the main view's G-buffer,
   // in a command buffer of their own: renderer.js).
   render(enc, R) {
-    const list = this._renderList; list.length = 0;
-    for (let i = 0; i < this.active.length; i++) if (!this.active[i].held) list.push(this.active[i]);
+    const list = this._renderList;
     if (!list.length) return;
     // The drawables that keep one list per frame cull for the union of the views, at the views' level of detail: the
     // renderer as they see it (a stand-in over it) has the views' pixels per radian, not the main view's, and no

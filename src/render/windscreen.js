@@ -34,25 +34,8 @@ const LENS_DROPS = 1536;
 const LENS_TX = 32, LENS_TY = 18, LENS_MAX_TILE = 32;
 const LENS_TW = 256, LENS_TH = 144;
 
-function sprayAhead(race, me, wet, depths) {
-  if (!race || !me || wet < 0.05) return 0;
-  let c = 0;
-  for (let i = 0; i < race.cars.length; i++) {
-    const o = race.cars[i];
-    if (o === me) continue;
-    const dx = o.pos[0] - me.pos[0], dy = o.pos[1] - me.pos[1], dz = o.pos[2] - me.pos[2];
-    const ahead = dx * me.fwd[0] + dy * me.fwd[1] + dz * me.fwd[2];
-    if (ahead < 1 || ahead > 160) continue;
-    const side = dx * me.right[0] + dy * me.right[1] + dz * me.right[2];
-    const pickup = depths?.length === race.cars.length ? 0.85 * depths[i] / REFERENCE_FILM : wet;
-    c += 1e-6 * pickup * Math.min(1, Math.max(0, (o.speed - 8) / 40)) * Math.exp(-ahead / 40 - (side / 1.8) ** 2);
-  }
-  return c;
-}
-
 // Shared drop & simulation uniform struct for both Windscreen and LensWater (and post.js's lens drops)
 const WGSL_GLASS = /* wgsl */`
-fn wcFresnel(c: f32) -> f32 { return 0.0204 + 0.9796 * pow(1.0 - clamp(c, 0.0, 1.0), 5.0); }
 // Ray from the camera through a parallel plate and out of the water cap.
 // The w channel gives sin²(theta) before clamping at total internal reflection.
 fn beadRefraction(inside: vec3f, normal: vec3f) -> vec4f {
@@ -842,6 +825,42 @@ const WINDSCREEN_SIM_CS = makeSimWgsl(N_DROPS, TILE_X, TILE_Y, MAX_TILE, 'rgba16
 const LENS_SIM_CS = makeSimWgsl(LENS_DROPS, LENS_TX, LENS_TY, LENS_MAX_TILE, 'rgba8unorm');
 
 // ---- 3. Photorealistic Curved-Glass Windscreen Drawing Shader -----------------------------------------------------
+// The caps over uv: the slope and size of the one that covers most of the pixel, and the cover of all of them. The two
+// draw shaders (here and post.js) declare drops, tileCount and tileIdx. sight is the way the eye looks along the pane,
+// oblique a cap's projection at that angle: the cosine to the normal, the half axis of its silhouette, its shift.
+const WGSL_BEADS = /* wgsl */`
+struct Beads { slope: vec2f, alpha: f32, size: f32 }
+fn beadsAt(uv: vec2f, tid: u32, stride: u32, blur: f32, sight: vec2f, oblique: vec3f, lens: bool) -> Beads {
+  var b = Beads(vec2f(0.0), 0.0, 0.0);
+  var best = 0.0;
+  let cnt = min(tileCount[tid], stride);
+  for (var k = 0u; k < cnt; k++) {
+    let d = drops[tileIdx[tid * stride + k]];
+    let r = d.v.z; let st = d.v.w;
+    if (r <= 1e-6) { continue; }
+    var dM = (uv - d.p.xy) * U.dims.xy;
+    dM += sight * ((oblique.x - 1.0) * dot(dM, sight) + r * oblique.z);
+    let limit = r * st * select(1.10, 1.12, lens) + blur;
+    if (dot(dM, dM) >= limit * limit) { continue; }
+    dM += sight * (dot(dM, sight) * (1.0 / oblique.y - 1.0));
+    let velM = d.v.xy * U.dims.xy;
+    let spd = length(velM);
+    let dir = select(vec2f(0.0, select(1.0, -1.0, lens)), velM / max(spd, 1e-5), spd > select(0.015, 0.008, lens));
+    let perp = vec2f(-dir.y, dir.x);
+    // Teardrop profile: round leading head, smoothly stretched trailing tail, without inflating the cap's volume
+    let along = dot(dM, dir);
+    let tail = select(1.0, st, along < 0.0);
+    let local = vec2f(along / tail, dot(dM, perp));
+    let ang = atan2(local.y, local.x);
+    let wob = select(smoothstep(0.001, 0.0042, r) * (0.065 * sin(3.0 * ang + d.m.w) + 0.034 * cos(5.0 * ang - d.m.w * 1.3)),
+      0.05 * sin(3.0 * ang + d.m.w), lens);
+    let cap = capProfile(local, r * pow(2.0 / (1.0 + st), 1.0 / 3.0) * (1.0 + wob), blur, tail);
+    if (cap.z > best) { best = cap.z; b.slope = dir * cap.x + perp * cap.y; b.size = r; }
+    b.alpha += (1.0 - b.alpha) * cap.z;
+  }
+  return b;
+}`;
+
 const DRAW_FS = /* wgsl */`
 ${WGSL_VIEW}
 ${WGSL_COMMON}
@@ -903,6 +922,7 @@ fn bladeBow(uv: vec2f) -> vec3f {
   return vec3f(tangent * across + outward * along, cover);
 }
 
+${WGSL_BEADS}
 @fragment fn fs_main(in: FsOut) -> @location(0) vec4f {
   // Exact curved-glass pixel lookup from render-res prepass (automatic A-pillar/dash/mirror/rear-view LCD occlusion!)
   // Reconstruct the pane at the unjittered display pixel. A nearest UV from
@@ -956,45 +976,7 @@ fn bladeBow(uv: vec2f) -> vec3f {
   let stride = select(MAX_TILE, ${SIDE_MAX_TILE}u, door);
   let tile = min(vec2u(uvC * vec2f(grid)), grid - 1u);
   let tid = tile.y * grid.x + tile.x;
-  let cnt = min(tileCount[tid], stride);
-
-  var bestH = 0.0;
-  var dropSlope = vec2f(0.0);
-  var dropAlpha = 0.0;
-  var dropSize = 0.0;
-  for (var k = 0u; k < cnt; k++) {
-    let j = tileIdx[tid * stride + k];
-    let d = drops[j];
-    let r = d.v.z;
-    if (r <= 1e-6) { continue; }
-    var dM = (uvC - d.p.xy) * U.dims.xy;
-    dM += alongView * ((grazing - 1.0) * dot(dM, alongView) + r * centreShift);
-    let limit = r * d.v.w * 1.10 + blur;
-    if (dot(dM, dM) >= limit * limit) { continue; }
-    dM += alongView * (dot(dM, alongView) * (1.0 / semiAxis - 1.0));
-    let velM = d.v.xy * U.dims.xy;
-    let spd = length(velM);
-    let dir = select(vec2f(0.0, 1.0), velM / max(spd, 1e-5), spd > 0.015);
-    let perp = vec2f(-dir.y, dir.x);
-    let st = d.v.w;
-    // Teardrop profile: round leading head, smoothly stretched trailing tail
-    let along = dot(dM, dir);
-    let across = dot(dM, perp);
-    let tail = select(1.0, st, along < 0.0);
-    let aScaled = along / tail;
-    let width = r * pow(2.0 / (1.0 + st), 0.33333);
-    let ang = atan2(across, aScaled);
-    let wob = 1.0 + smoothstep(0.001, 0.0042, r) * (0.065 * sin(3.0 * ang + d.m.w) + 0.034 * cos(5.0 * ang - d.m.w * 1.3));
-    let radius = width * wob;
-    let cap = capProfile(vec2f(aScaled, across), radius, blur, tail);
-    let aMask = cap.z;
-    if (aMask > bestH) {
-      bestH = aMask;
-      dropSlope = dir * cap.x + perp * cap.y;
-      dropSize = r;
-    }
-    dropAlpha += (1.0 - dropAlpha) * aMask;
-  }
+  let beads = beadsAt(uvC, tid, stride, blur, alongView, vec3f(grazing, semiAxis, centreShift), false);
 
   // 2. Rivulet trails and the band of water the blade left where it turned, from the pane's water map
   let tStep = 1.0 / vec2f(textureDimensions(trailTex));
@@ -1022,9 +1004,9 @@ fn bladeBow(uv: vec2f) -> vec3f {
   var waterMask = max(trailMask, bandMask * 0.85);
   slope = mix(slope, bow.xy, bow.z);
   waterMask = max(waterMask, bow.z);
-  if (dropAlpha > 0.0) {
-    slope = mix(slope, dropSlope, dropAlpha / max(waterMask, dropAlpha));
-    waterMask += (1.0 - waterMask) * dropAlpha;
+  if (beads.alpha > 0.0) {
+    slope = mix(slope, beads.slope, beads.alpha / max(waterMask, beads.alpha));
+    waterMask += (1.0 - waterMask) * beads.alpha;
   }
 
   // The residual film contributes very little scattering until fresh spray lands.
@@ -1046,11 +1028,11 @@ fn bladeBow(uv: vec2f) -> vec3f {
   let tir = smoothstep(0.67, 1.32, sin2T);
   let screenXY = vec2f(dot(outgoing, view.camRight.xyz), -dot(outgoing, view.camUp.xyz));
   let projected = 0.5 + 0.5 * screenXY / (view.misc.xy * max(0.16, dot(outgoing, view.camFwd.xyz)));
-  let thick = max(dropAlpha, max(bow.z, bandMask) * 0.8);
+  let thick = max(beads.alpha, max(bow.z, bandMask) * 0.8);
   // Limit angular excursion for finite-pupil, unresolved surfaces. Gather
   // the scene over the pupil. No samples from the dashboard or pillars.
   let delta = projected - in.uv;
-  let excursion = mix(0.018, 0.165, sat(max(dropSize * 260.0, thick)));
+  let excursion = mix(0.018, 0.165, sat(max(beads.size * 260.0, thick)));
   let shift = delta * inverseSqrt(1.0 + dot(delta, delta) / sq(excursion));
   let refrUV = clamp(in.uv + shift, vec2f(0.002), vec2f(0.998));
   let hit = textureSampleLevel(glassMeta, lin, refrUV, 0.0);
@@ -1071,13 +1053,13 @@ fn bladeBow(uv: vec2f) -> vec3f {
   let skyRefl = textureSampleLevel(skyTex, lin, skyDir, 0.75).rgb * view.preExp.x;
   let base = textureSampleLevel(fineTex, lin, in.uv, 0.0).rgb;
   let outside = mix(base * 0.68, skyRefl * 0.78, smoothstep(-0.34, 0.42, outgoing.y));
-  let F = mix(wcFresnel(sqrt(max(0.0, 1.0 - sin2T))), 1.0, tir);
+  let F = mix(F_Schlick1(0.0204, sqrt(max(0.0, 1.0 - sin2T))), 1.0, tir);
   var transmitted = outside;
   if (transW > 0.0) { transmitted = mix(outside, refrCol, transW); }
   let reflected = mix(base * 0.42, skyRefl * 0.46 + base * 0.27, smoothstep(-0.37, 0.54, reflect(into, nWater).y));
   // A cap smaller than the pupil contributes its integrated refracted
   // radiance. Coverage has already accounted for its apparent size.
-  let resolved = smoothstep(0.0, blur, dropSize);
+  let resolved = smoothstep(0.0, blur, beads.size);
   // A sub-pupil bead still images the bright sky opposite the road.
   // Average across the two hemispheres along the cap curvature.
   let arc = sat(0.5 - dot(gUp, nWater) * 0.42);
@@ -1133,10 +1115,9 @@ class DropSimBase {
     this._paused = false;
   }
 
-  async _initSim(prefix, simCode, nDrops, tx, ty, maxTile, tw, th, extraPipes = []) {
+  async _initSim(prefix, simCode, nDrops, tx, ty, maxTile, tw, th, pane = false, extraPipes = []) {
     const U = GPUTextureUsage;
     const simMod = shader(prefix + '-sim', simCode);
-    const pane = prefix === 'glass';
     const format = pane ? 'rgba16float' : 'rgba8unorm';
     const res = await Promise.all([
       computePipeline({ label: prefix + '-sim-drops', layout: 'auto', compute: { module: simMod, entryPoint: 'simDrops' } }),
@@ -1223,7 +1204,7 @@ class Windscreen extends DropSimBase {
       arrayStride: 48 * 4, stepMode: 'instance',
       attributes: [4, 5, 6].map((loc, i) => ({ shaderLocation: loc, offset: i * 16, format: 'float32x4' })),
     };
-    [this.pDraw, this.pMeta] = await this._initSim('glass', WINDSCREEN_SIM_CS, N_DROPS, TILE_X, TILE_Y, MAX_TILE, TRAIL_W, TRAIL_H, [
+    [this.pDraw, this.pMeta] = await this._initSim('glass', WINDSCREEN_SIM_CS, N_DROPS, TILE_X, TILE_Y, MAX_TILE, TRAIL_W, TRAIL_H, true, [
       fullscreenPipeline('glass-water', DRAW_FS, [{ format: 'rgba16float' }]),
       renderPipeline({
         label: 'glass-meta', layout: 'auto',
@@ -1246,7 +1227,7 @@ class Windscreen extends DropSimBase {
   // A 1x1 stand-in for glassMeta, for views without a cockpit glass (the rear-view mirrors: particles.js)
   get dummyMetaView() { return this._dummyMetaView; }
 
-  resize(w, h, viewUbo, depthView, fineView, coarseView, sceneViews = null) {
+  resize(w, h, viewUbo, fineView, coarseView, sceneViews = null) {
     // Draw windscreen drops at full display resolution (1080p/1440p) or half-area on 4K for razor-sharp edges
     this.ds = h > 1600 ? 2 : 1;
     if (this.tex) this.tex.destroy();
@@ -1266,7 +1247,7 @@ class Windscreen extends DropSimBase {
   renderGlassPrepass(enc, cars, view, carIdx, depthView) {
     this._glassDrawn = false;
     if (!this.pMeta || !cars || carIdx < 0) return;
-    const cg = cars.cockpitGlassOf?.(carIdx);
+    const cg = cars.cockpitGlassOf(carIdx);
     if (!cg) return;
     const rw = view.width || 1, rh = view.height || 1;
     if (this._metaW !== rw || this._metaH !== rh) {
@@ -1422,7 +1403,21 @@ class Windscreen extends DropSimBase {
     this.gPlume = entryBindGroup(this.pPlume, WINDSCREEN_SIM_CS, 'samplePlume', inputs, 'glass-incoming');
   }
 
-  sprayAhead(race, me, wet, depths) { return sprayAhead(race, me, wet, depths); }
+  sprayAhead(race, me, wet, depths) {
+    if (!race || !me || wet < 0.05) return 0;
+    let c = 0;
+    for (let i = 0; i < race.cars.length; i++) {
+      const o = race.cars[i];
+      if (o === me) continue;
+      const dx = o.pos[0] - me.pos[0], dy = o.pos[1] - me.pos[1], dz = o.pos[2] - me.pos[2];
+      const ahead = dx * me.fwd[0] + dy * me.fwd[1] + dz * me.fwd[2];
+      if (ahead < 1 || ahead > 160) continue;
+      const side = dx * me.right[0] + dy * me.right[1] + dz * me.right[2];
+      const pickup = depths?.length === race.cars.length ? 0.85 * depths[i] / REFERENCE_FILM : wet;
+      c += 1e-6 * pickup * Math.min(1, Math.max(0, (o.speed - 8) / 40)) * Math.exp(-ahead / 40 - (side / 1.8) ** 2);
+    }
+    return c;
+  }
 
   _stepDoors(enc) {
     const w = this.windows, s = this.side, u = s.u;
@@ -1569,4 +1564,4 @@ class LensWater extends DropSimBase {
   }
 }
 
-export { Windscreen, LensWater, wiperPeriod, wiperProfileWgsl, WGSL_GLASS, LENS_TX, LENS_TY, LENS_MAX_TILE, LENS_TW, LENS_TH };
+export { Windscreen, LensWater, wiperPeriod, wiperProfileWgsl, WGSL_GLASS, WGSL_BEADS, LENS_TX, LENS_TY, LENS_MAX_TILE, LENS_TW, LENS_TH };

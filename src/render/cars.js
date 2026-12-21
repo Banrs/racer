@@ -6,7 +6,7 @@ import { ZONE, AERO_CHANNELS, RIG_CHANNELS, driverHeadRig } from '../world/carsl
 import { sphereInFrustum, clamp, saturate } from '../core/math.js';
 import { buildCarBlas } from './rtscene.js';
 import { cabinParts, packBelt, cabinMotionWgsl } from './cabinMotion.js';
-import { CarCoverage, WheelCoverage, canFilterBody, partitionBody } from './coverage.js';
+import { drawFiltered, CarCoverage, WheelCoverage, canFilterBody, partitionBody } from './coverage.js';
 import { LOD_COUNT, PACK_LOD, carLevel, carLod, buildModelLods, wheelCylinder, LodFades } from './carlod.js';
 import { MIRROR_RGB, MIRROR_RUNS } from './mirrors.js';
 import { wiperPeriod, wiperProfileWgsl } from './windscreen.js';
@@ -558,37 +558,31 @@ fn loadTyre(a: Art, plane: vec4f) -> Art {
 }
 ` : ''}
 ${wiper ? WGSL_WIPER(wiper, cabin) : ''}
+// A vertex as its car's rig poses it: by this frame's channels, or (prev) by last frame's, for its motion vector. Posed
+// alike in both, a turning steering wheel or a moving flap reads as still and its history ghosts. A wheel's instance
+// carries the planes of its contact patch in place of channels.
+fn pose(v: VIn, part: i32, car: u32, prev: bool) -> Art {
+  let wheel = v.c0.z > 0.5;
+  var art: Art;
+  if (prev && !wheel) {
+    let pl = liveries[car];
+    art = articulate(v.pos, v.normal.xyz, part, pl.prevAero, pl.prevRig0, pl.prevRig1, pl.prevRig2);
+  } else { art = articulate(v.pos, v.normal.xyz, part, v.aero, v.rig0, v.rig1, v.rig2); }
+${model.dims.tyreContact ? `  if (wheel) { art = loadTyre(art, select(v.rig1, v.rig2, prev)); }
+` : ''}${wiper ? `  if (part == ${WIPER_PART}) {
+    let wa = wiperAngle(select(v.rig2.y, liveries[car].prevRig2.y, prev));
+    art = Art(wiperTurn(art.p, wa, true), wiperTurn(art.n, wa, false));
+  }
+` : ''}${head ? `  if (part == ${head.part}) { art = poseHead(art, select(liveries[car].head.xyz, liveries[car].prevHead.xyz, prev)); }
+` : ''}${model.driverRig ? `  if (cabinPart(part)) { art = cabinMotion(art, v, part, select(liveries[car].head.xyz, liveries[car].prevHead.xyz, prev)); }
+` : ''}  return art;
+}
 @vertex fn vs(v: VIn) -> VOut {
   let part = i32(v.color.b * 255.0 + 0.5);
   let car = select(v.instance, v.instance / 2u, v.c0.z > 0.5);
-  var art = articulate(v.pos, v.normal.xyz, part, v.aero, v.rig0, v.rig1, v.rig2);
-  // Where the vertex was last frame, for its motion vector: a rigged part (steering wheel, suspension, flaps, door) was
-  // posed by last frame's channels, or a turning steering wheel or a moving flap reads as still and its history ghosts.
-  // (A body instance's; a wheel's instance carries no channels.)
+  let art = pose(v, part, car, false);
   var prevP = art.p;
-${model.dims.tyreContact ? `  if (v.c0.z > 0.5) {
-    prevP = loadTyre(art, v.rig2).p;
-    art = loadTyre(art, v.rig1);
-  }
-` : ''}  if (v.c0.z < 0.5${fixedBody(model) ? ' && part != 0' : ''}) {
-    let pl = liveries[car];
-    prevP = articulate(v.pos, v.normal.xyz, part, pl.prevAero, pl.prevRig0, pl.prevRig1, pl.prevRig2).p;
-  }
-${wiper ? `  if (part == ${WIPER_PART}) {
-    let pwa = select(wiperAngle(v.rig2.y), wiperAngle(liveries[car].prevRig2.y), v.c0.z < 0.5);
-    prevP = wiperTurn(art.p, pwa, true);
-    let wa = wiperAngle(v.rig2.y);
-    art.p = wiperTurn(art.p, wa, true); art.n = wiperTurn(art.n, wa, false);
-  }
-` : ''}${head ? `  if (part == ${head.part}) {
-    prevP = poseHead(art, liveries[car].prevHead.xyz).p;
-    art = poseHead(art, liveries[car].head.xyz);
-  }
-` : ''}${model.driverRig ? `  if (cabinPart(part)) {
-    prevP = cabinMotion(Art(prevP, art.n), v, part, liveries[car].prevHead.xyz).p;
-    art = cabinMotion(art, v, part, liveries[car].head.xyz);
-  }
-` : ''}
+  if (${fixedBody(model) && head?.part !== 0 ? 'part != 0 || v.c0.z > 0.5' : 'true'}) { prevP = pose(v, part, car, true).p; }
   return projectCar(v, art, prevP, part, car);
 }
 // The fixed shell has no deformation channels or previous-pose palette lookup.
@@ -619,17 +613,10 @@ fn projectCar(v: VIn, art: Art, prevP: vec3f, part: i32, car: u32) -> VOut {
 }
 @vertex fn vs_shadow(v: VIn) -> @builtin(position) vec4f {
   let part = i32(v.color.b * 255.0 + 0.5);
-  var art = articulate(v.pos, v.normal.xyz, part, v.aero, v.rig0, v.rig1, v.rig2);
-${model.dims.tyreContact ? `  if (v.c0.z > 0.5) { art = loadTyre(art, v.rig1); }
-` : ''}${head || halo || model.driverRig ? `  let car = select(v.instance, v.instance / 2u, v.c0.z > 0.5);
-` : ''}${wiper ? `  if (part == ${WIPER_PART}) { art.p = wiperTurn(art.p, wiperAngle(v.rig2.y), true); }
-` : ''}${halo ? `  if (hideHalo(part, v.rig0.z, car)) { return vec4f(2.0, 2.0, 0.0, 1.0); }
-` : ''}${head ? `  if (part == ${head.part}) { art = poseHead(art, liveries[car].head.xyz); }
-` : ''}${model.driverRig ? `  if (cabinPart(part)) { art = cabinMotion(art, v, part, liveries[car].head.xyz); }
-` : ''}
-  return view.viewProj * vec4f(xf(v.m0, v.m1, v.m2, art.p), 1.0);
+  let car = select(v.instance, v.instance / 2u, v.c0.z > 0.5);
+${halo ? `  if (hideHalo(part, v.rig0.z, car)) { return vec4f(2.0, 2.0, 0.0, 1.0); }
+` : ''}  return view.viewProj * vec4f(xf(v.m0, v.m1, v.m2, pose(v, part, car, false).p), 1.0);
 }
-@fragment fn fs_shadow() {}
 ${halo ? `fn hideHalo(part: i32, interior: f32, car: u32) -> bool {
   if (part != ${halo} || interior < 0.5) { return false; }
   return liveries[car].head.w > 0.5;
@@ -1275,13 +1262,6 @@ function wheelPose(wb, wo, body, o, yaw, camber, spin, height) {
 // The two near body meshes use the same full-resolution tyres.
 const wheelLevel = l => l === PACK_LOD ? 0 : l;
 
-// Add car i to a view's runs ([key, first car, count]: consecutive cars with the same model and LOD).
-function pushRun(runs, key, i) {
-  const L = runs.length;
-  if (L && runs[L - 3] === key && runs[L - 2] + runs[L - 1] === i) runs[L - 1]++;
-  else runs.push(key, i, 1);
-}
-
 class Cars {
   // models: one CarModel or a list of them (each car picks one with setModel; all share the instance buffers)
   constructor(models, count) {
@@ -1399,7 +1379,6 @@ class Cars {
         { binding: 3, resource: detail }, { binding: 4, resource: { buffer: this.liveryBuf } },
       ] });
       const head = driverHeadRig(m), halo = m.class === 'f1' ? (m.haloPart ?? 5) : 0;
-      const shadowMaterial = !!(head || halo || m.driverRig);
       const module = shader(`cars-${tag}`, CAR_WGSL(m, head, halo, wiper, cabin));
       const geometry = (label, entryPoint) => renderPipeline({
         label, layout: layoutG, vertex: { module, entryPoint, buffers },
@@ -1410,8 +1389,7 @@ class Cars {
         geometry(`cars-gbuffer-${tag}`, 'vs'),
         body[0].coverageSource ? geometry(`cars-gbuffer-fixed-${tag}`, 'vs_fixed') : null,
         renderPipeline({
-          label: `cars-shadow-${tag}`, layout: shadowMaterial ? layoutG : layout, vertex: { module, entryPoint: 'vs_shadow', buffers },
-          fragment: { module, entryPoint: 'fs_shadow', targets: [] },
+          label: `cars-shadow-${tag}`, layout: layoutG, vertex: { module, entryPoint: 'vs_shadow', buffers },
           primitive: shadowPrimitive('none'), depthStencil: depthShadow(2, 2.2),
         }),
       ]);
@@ -1440,24 +1418,15 @@ class Cars {
           if (h < -0.14 && Math.abs(cx) < 0.42 && cz > eye[2] - 0.62) return false;
           return true;
         };
-        if (m.glazing?.indices?.length) {
-          const P = m.glazing.positions, I = m.glazing.indices, gi = [];
-          for (let t = 0; t < I.length; t += 3) {
-            const a = I[t] * 3, b = I[t + 1] * 3, c = I[t + 2] * 3;
-            const cx = (P[a] + P[b] + P[c]) / 3, cy = (P[a + 1] + P[b + 1] + P[c + 1]) / 3, cz = (P[a + 2] + P[b + 2] + P[c + 2]) / 3;
-            if (isExteriorGlass(cx, cy, cz)) gi.push(I[t], I[t + 1], I[t + 2]);
-          }
-          if (gi.length) cockpitGlass = { vb: optics[0].vb, ...uploadIndices(`car-cockpit-glass-${tag}`, new Uint32Array(gi), P.length / 3) };
-        } else {
-          const P = m.body.positions, Z = m.body.zones, I = m.body.indices, gi = [];
-          for (let t = 0; t < I.length; t += 3) {
-            if (Z[I[t]] !== ZONE.GLASS && Z[I[t + 1]] !== ZONE.GLASS && Z[I[t + 2]] !== ZONE.GLASS) continue;
-            const a = I[t] * 3, b = I[t + 1] * 3, c = I[t + 2] * 3;
-            const cx = (P[a] + P[b] + P[c]) / 3, cy = (P[a + 1] + P[b + 1] + P[c + 1]) / 3, cz = (P[a + 2] + P[b + 2] + P[c + 2]) / 3;
-            if (isExteriorGlass(cx, cy, cz)) gi.push(I[t], I[t + 1], I[t + 2]);
-          }
-          if (gi.length) cockpitGlass = { vb: body[0].vb, ...uploadIndices(`car-cockpit-glass-${tag}`, new Uint32Array(gi), Z.length) };
+        const glazed = m.glazing?.indices?.length > 0;
+        const { positions: P, zones: Z, indices: I } = glazed ? m.glazing : m.body, gi = [];
+        for (let t = 0; t < I.length; t += 3) {
+          if (!glazed && Z[I[t]] !== ZONE.GLASS && Z[I[t + 1]] !== ZONE.GLASS && Z[I[t + 2]] !== ZONE.GLASS) continue;
+          const a = I[t] * 3, b = I[t + 1] * 3, c = I[t + 2] * 3;
+          const cx = (P[a] + P[b] + P[c]) / 3, cy = (P[a + 1] + P[b + 1] + P[c + 1]) / 3, cz = (P[a + 2] + P[b + 2] + P[c + 2]) / 3;
+          if (isExteriorGlass(cx, cy, cz)) gi.push(I[t], I[t + 1], I[t + 2]);
         }
+        if (gi.length) cockpitGlass = { vb: (glazed ? optics : body)[0].vb, ...uploadIndices(`car-cockpit-glass-${tag}`, new Uint32Array(gi), P.length / 3) };
       }
       let lensPipeline;
       if (optics.length) {
@@ -1469,7 +1438,7 @@ class Cars {
           primitive: { topology: 'triangle-list', cullMode: 'back' }, depthStencil: DEPTH_READ,
         });
       }
-      return { radius, lensPipeline, pipeG, pipeFixed, pipeS, module, materialGroup, shadowMaterial, optics, cockpitGlass, lods: body.map((b, l) => [b, front[wheelLevel(l)], rear[wheelLevel(l)]]), reflectionBody: bodyLods[1] };
+      return { radius, lensPipeline, pipeG, pipeFixed, pipeS, module, materialGroup, optics, cockpitGlass, lods: body.map((b, l) => [b, front[wheelLevel(l)], rear[wheelLevel(l)]]), reflectionBody: bodyLods[1] };
     }));
     const s0 = this.slots[0];
     this.coverage = await CarCoverage.create(this);
@@ -1734,22 +1703,16 @@ class Cars {
       q.writeBuffer(this.liveryBuf, 0, this.liveries);
       this.liveryDirty = false;
     }
-    const lod = this.lod;
-    // Per-view culling and runs of consecutive cars with the same model and LOD.
+    const lod = this.lod, fades = this.fades;
+    this._cull(0, view, (i) => {
+      if (fades.fading(i)) this.fadeList.push(this.modelIndex[i] * LOD_COUNT + fades.prev[i], i, 1);
+      return lod[i * 2];
+    });
     // Far shadow cascades (v >= 3: cascades 2-3, 150-750 m) use LOD 2; near cascades use the close or medium mesh.
     const shadows = renderer.shadows.views, sunUp = view.data[V.sunDir + 3];
-    for (let v = 0; v <= shadows.length; v++) {
-      const runs = this.runs[v] ??= [];
-      runs.length = 0;
-      if (v && !sunUp) continue;
-      const frustum = v ? shadows[v - 1] : view, sh = v > 0 ? 1 : 0, farShadow = v >= 3;
-      for (let i = 0; i < this.visible; i++) {
-        const o = i * IF;
-        if (!sphereInFrustum(frustum.planes, frustum.planeCount, this.body[o + 3], this.body[o + 7] + 0.55, this.body[o + 11], this.body[o + 25])) continue;
-        const key = this.modelIndex[i] * LOD_COUNT;
-        pushRun(runs, key + (farShadow ? 2 : lod[i * 2 + sh]), i);
-        if (!v && this.fades.fading(i)) this.fadeList.push(key + this.fades.prev[i], i, 1);
-      }
+    for (let v = 1; v <= shadows.length; v++) {
+      if (sunUp) this._cull(v, shadows[v - 1], (i) => (v >= 3 ? 2 : lod[i * 2 + 1]));
+      else this.runs[v] = [];
     }
     if (this.fadeList.length) {
       q.writeBuffer(this.bodyFadeBuf, 0, this.bodyFade);
@@ -1757,6 +1720,19 @@ class Cars {
     }
     this.coverage?.prepare(enc, view, this.runs[0], this.fadeList);
     this.wheelCoverage?.prepare(enc, view, this.runs[0], this.wheelBuf, this.count);
+  }
+
+  // The cars in view v's frustum, as runs [key, first car, count] of consecutive cars with the same model and level(i).
+  _cull(v, view, level, exclude = -1) {
+    const runs = this.runs[v] ??= [], B = this.body;
+    runs.length = 0;
+    for (let i = 0; i < this.visible; i++) {
+      const o = i * IF, L = runs.length;
+      if (i === exclude || !sphereInFrustum(view.planes, view.planeCount, B[o + 3], B[o + 7] + 0.55, B[o + 11], B[o + 25])) continue;
+      const key = this.modelIndex[i] * LOD_COUNT + level(i);
+      if (L && runs[L - 3] === key && runs[L - 2] + runs[L - 1] === i) runs[L - 1]++;
+      else runs.push(key, i, 1);
+    }
   }
 
   // The light starts inside the lens. Exclude its own shell, including the splitter below it.
@@ -1774,20 +1750,15 @@ class Cars {
   // itself (the car the mirror is on fills part of it: its full mesh, 0.2 to 1.6 million triangles, cost the
   // RB17's mirror 0.2 ms at 1080p for nothing a 46-pixel-high picture can show). The main view's level is the
   // hysteresis' last one.
-  cullView(view, v, pxRad, pxMax, exclude = -1) {
-    const runs = this.runs[v] ??= [];
-    runs.length = 0;
+  cullView(view, v, pxRad, pxMax, exclude) {
     const B = this.body, P = view.pos;
-    for (let i = 0; i < this.visible; i++) {
-      const o = i * IF;
-      if (i === exclude || !sphereInFrustum(view.planes, view.planeCount, B[o + 3], B[o + 7] + 0.55, B[o + 11], B[o + 25])) continue;
+    this._cull(v, view, (i) => {
+      if (this.forceLod >= 0) return this.forceLod;
+      const o = i * IF, prev = this.lod[i * 2];
       const dist = Math.hypot(B[o + 3] - P[0], B[o + 7] - P[1], B[o + 11] - P[2]);
-      const prev = this.lod[i * 2];
-      let level = this.forceLod >= 0 ? this.forceLod : carLod(Infinity,
-        Math.min(pxRad * B[o + 25] / Math.max(dist, 0.01), pxMax), prev === PACK_LOD ? 0 : prev);
-      if (!level && this.forceLod < 0 && this.slots[this.modelIndex[i]].lods[PACK_LOD]) level = PACK_LOD;
-      pushRun(runs, this.modelIndex[i] * LOD_COUNT + level, i);
-    }
+      const level = carLod(Infinity, Math.min(pxRad * B[o + 25] / Math.max(dist, 0.01), pxMax), prev === PACK_LOD ? 0 : prev);
+      return level || !this.slots[this.modelIndex[i]].lods[PACK_LOD] ? level : PACK_LOD;
+    }, exclude);
   }
 
   // The closed cabin of car i, for the rain (render/rain.js): out[0..11] the rows of the world-to-car transform
@@ -1864,7 +1835,7 @@ class Cars {
     if (!runs?.length) return false;
     for (let r = 0; r < runs.length; r += 3) {
       const slot = this.slots[Math.floor(runs[r] / LOD_COUNT)];
-      if ((this.lensPipeline || slot.lensPipeline) && slot.optics.length) return true;
+      if (slot.lensPipeline) return true;
     }
     return false;
   }
@@ -1874,7 +1845,7 @@ class Cars {
     if (!runs?.length) return;
     for (let r = 0; r < runs.length; r += 3) {
       const mi = Math.floor(runs[r] / LOD_COUNT), slot = this.slots[mi], { lensPipeline, optics } = slot;
-      if (!lensPipeline || !optics.length) continue;
+      if (!lensPipeline) continue;
       if (slot.lensSky !== renderer.atmo.cubeView || slot.lensView !== renderer.main.ubo || slot.lensRain !== renderer.textures.rainOccView) {
         slot.lensSky = renderer.atmo.cubeView;
         slot.lensView = renderer.main.ubo;
@@ -1911,6 +1882,24 @@ class Cars {
     }
   }
 
+  // The body and wheels of the cars in run r and the runs linked after it, from the live or the fading-out instances.
+  _drawParts(pass, mi, lm, runs, r, next, main, outgoing = false, parts = 3) {
+    for (let part = 0; part < parts; part++) {
+      const mesh = lm[part], mul = part ? 2 : 1, body = !part && main && this.coverage?.meshes[mi];
+      const wheels = part && main && !outgoing && this.wheelCoverage?.frame[part - 1];
+      const buf = outgoing ? (part ? this.wheelFadeBuf : this.bodyFadeBuf) : part ? this.wheelBuf : this.bodyBuf;
+      pass.setVertexBuffer(0, mesh.vb);
+      pass.setVertexBuffer(1, buf, part === 2 ? this.count * 2 * IF * 4 : 0);
+      pass.setIndexBuffer(mesh.ib, mesh.indexFormat);
+      for (let q = r; q >= 0; q = next[q / 3]) {
+        const start = runs[q + 1] * mul, count = runs[q + 2] * mul;
+        if (body) this._drawBody(pass, this.slots[mi], mesh, start, count, outgoing);
+        else if (wheels) drawFiltered(pass, mesh, start, count, wheels);
+        else pass.drawIndexed(mesh.indexCount, count, 0, 0, start);
+      }
+    }
+  }
+
   draw(pass, kind, viewIndex = 0) {
     const runs = this.runs[viewIndex];
     if (!runs?.length) return;
@@ -1919,7 +1908,7 @@ class Cars {
       pass.setVertexBuffer(0, this.bodyBuf);
       for (let r = 0; r < runs.length; r += 3) pass.draw(6, runs[r + 2], 0, runs[r + 1]);
     }
-    const shadow = kind === 'shadow';
+    const shadow = kind === 'shadow', main = kind === 'gbuffer' && !viewIndex;
     // Link runs with the same model and LOD, backwards to retain their original draw order.
     // Each car starts at most one run, so the scratch arrays serve every view and pass.
     const first = this.firstDrawRun, next = this.nextDrawRun;
@@ -1937,70 +1926,21 @@ class Cars {
         if (start < 0) continue;
         if (!bound) {
           pass.setPipeline(shadow ? slot.pipeS : slot.pipeG);
-          if (!shadow || slot.shadowMaterial) pass.setBindGroup(1, slot.materialGroup);
+          pass.setBindGroup(1, slot.materialGroup);
           bound = true;
         }
-        for (let part = 0; part < 3; part++) {
-          const mesh = lm[part], buf = part ? this.wheelBuf : this.bodyBuf, mul = part ? 2 : 1;
-          const offset = part === 2 ? this.count * 2 * IF * 4 : 0;
-          pass.setVertexBuffer(0, mesh.vb);
-          pass.setVertexBuffer(1, buf, offset);
-          pass.setIndexBuffer(mesh.ib, mesh.indexFormat);
-          for (let r = start; r >= 0; r = next[r / 3]) {
-            if (kind === 'gbuffer' && !viewIndex && !part && this.coverage?.meshes[mi]) {
-              this._drawBody(pass, slot, mesh, runs[r + 1], runs[r + 2]);
-            } else if (kind === 'gbuffer' && !viewIndex && part && this.wheelCoverage) {
-              const wc = this.wheelCoverage, sb = (part - 1) * 2;
-              let idx = runs[r + 1] * 2;
-              const end = idx + runs[r + 2] * 2;
-              while (idx < end) {
-                const car = idx >> 1, side = idx & 1;
-                const tg = wc.frame[car * 4 + sb + side];
-                if (tg && tg.mesh === mesh) {
-                  pass.setIndexBuffer(tg.ib, 'uint32');
-                  pass.drawIndexedIndirect(tg.draw, 0);
-                  idx++;
-                } else {
-                  let e = idx + 1;
-                  while (e < end) {
-                    const c2 = e >> 1, s2 = e & 1;
-                    const t2 = wc.frame[c2 * 4 + sb + s2];
-                    if (t2 && t2.mesh === mesh) break;
-                    e++;
-                  }
-                  pass.setIndexBuffer(mesh.ib, mesh.indexFormat);
-                  pass.drawIndexed(mesh.indexCount, e - idx, 0, 0, idx);
-                  idx = e;
-                }
-              }
-            } else {
-              pass.drawIndexed(mesh.indexCount, runs[r + 2] * mul, 0, 0, runs[r + 1] * mul);
-            }
-          }
-        }
+        this._drawParts(pass, mi, lm, runs, start, next, main);
       }
     }
     // Outgoing main-view mesh. Its visible pose is the same, with complementary dither.
-    if (kind === 'gbuffer' && !viewIndex) {
-      const fl = this.fadeList;
-      for (let f = 0; f < fl.length; f += 3) {
-        const mi = Math.floor(fl[f] / LOD_COUNT), slot = this.slots[mi], lm = slot.lods[fl[f] % LOD_COUNT], i = fl[f + 1];
-        const sameWheels = wheelLevel(fl[f] % LOD_COUNT) === wheelLevel(this.lod[i * 2]);
-        pass.setPipeline(slot.pipeG);
-        pass.setBindGroup(1, slot.materialGroup);
-        for (let part = 0; part < 3; part++) {
-          const mesh = lm[part], buf = part ? this.wheelFadeBuf : this.bodyFadeBuf, mul = part ? 2 : 1;
-          if (part && sameWheels) break;
-          pass.setVertexBuffer(0, mesh.vb);
-          pass.setVertexBuffer(1, buf, part === 2 ? this.count * 2 * IF * 4 : 0);
-          if (!part && this.coverage?.meshes[mi]) {
-            this._drawBody(pass, slot, mesh, i, 1, true);
-          } else {
-            pass.setIndexBuffer(mesh.ib, mesh.indexFormat);
-            pass.drawIndexed(mesh.indexCount, mul, 0, 0, i * mul);
-          }
-        }
-      }
+    if (!main) return;
+    const fl = this.fadeList;
+    for (let f = 0; f < fl.length; f += 3) {
+      const mi = Math.floor(fl[f] / LOD_COUNT), slot = this.slots[mi], l = fl[f] % LOD_COUNT;
+      const sameWheels = wheelLevel(l) === wheelLevel(this.lod[fl[f + 1] * 2]);
+      pass.setPipeline(slot.pipeG);
+      pass.setBindGroup(1, slot.materialGroup);
+      this._drawParts(pass, mi, slot.lods[l], fl, f, [], main, true, sameWheels ? 1 : 3);
     }
   }
 }

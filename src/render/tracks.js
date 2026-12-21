@@ -201,7 +201,7 @@ class WheelTracks {
       if (this.wcount >= WCAP) return;
       const D = this.wdata, k = this.wcount++ * 8;
       D[k] = ax; D[k + 1] = az; D[k + 2] = x; D[k + 3] = z;
-      D[k + 4] = width * 0.5; D[k + 5] = 4;
+      D[k + 4] = width * 0.5;
       D[k + 6] = 1 - 0.65 * Math.min(1, speed / 50);              // the faster, the more of the water leaves as spray
       D[k + 7] = 0.92 * Math.min(1, load / 800) * Math.min(1, (wet - 0.3) * 2.5 + 0.5);
       return;

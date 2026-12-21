@@ -218,7 +218,6 @@ fn skinNrm(base: u32, j: vec4u, w: vec4f, n: vec3f) -> vec3f {
   let wp = skinPos(base, v.joints, v.weights, mp, false);
   return view.viewProj * vec4f(wp, 1.0);
 }
-@fragment fn fs_shadow() {}
 
 fn suitAccent(lp: vec3f, pat: i32) -> f32 {
   // Clean FIA motorsport suit striping (chest band, side panels, shoulder yoke) in rest coordinates
@@ -404,7 +403,6 @@ fn xf(base: u32, p: vec3f, prev: bool) -> vec3f {
   let wp = xf(v.inst * 3u, v.pos, false);
   return view.viewProj * vec4f(wp, 1.0);
 }
-@fragment fn fs_shadow() {}
 
 fn helmetStripe(lp: vec3f, pat: i32) -> f32 {
   // Crisp FIA helmet graphics: crown stripe, side sweep, chin accent
@@ -632,7 +630,6 @@ class People {
       renderPipeline({
         label: 'people-body-shadow', layout,
         vertex: { module: bodyMod, entryPoint: 'vs_shadow', buffers: BODY_LAYOUT },
-        fragment: { module: bodyMod, entryPoint: 'fs_shadow', targets: [] },
         primitive: shadowPrimitive(),
         depthStencil: depthShadow(),
       }),
@@ -646,7 +643,6 @@ class People {
       renderPipeline({
         label: 'people-helmet-shadow', layout,
         vertex: { module: helmMod, entryPoint: 'vs_shadow', buffers: HELMET_LAYOUT },
-        fragment: { module: helmMod, entryPoint: 'fs_shadow', targets: [] },
         primitive: shadowPrimitive(),
         depthStencil: depthShadow(),
       }),

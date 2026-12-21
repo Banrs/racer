@@ -3,7 +3,7 @@
 import { gpu, texture, fullscreenPipeline, bindGroup, drawFullscreen, sampler, shader, computePipeline, uniformBuffer, storageBuffer } from '../gpu/device.js';
 import { WGSL_VIEW, WGSL_COMMON, WGSL_VIEW_RAY, wgslCatmull5, WGSL_TEMPORAL, WGSL_EXPO_STATE, WGSL_SHOWN_EXPO, WGSL_BRDF, HDR_FORMAT } from './common.js';
 import { METER_CS, BLOOM_LEVELS, BLOOM_FS, GLARE_FS, FINAL_FS } from './cameraResponse.js';
-import { Windscreen, LensWater, WGSL_GLASS, LENS_TX, LENS_TY, LENS_MAX_TILE, LENS_TW, LENS_TH } from './windscreen.js';
+import { Windscreen, LensWater, WGSL_GLASS, WGSL_BEADS, LENS_TX, LENS_TY, LENS_MAX_TILE, LENS_TW, LENS_TH } from './windscreen.js';
 import { Fsr3 } from './fsr3.js';
 
 const VEL_FORMAT = 'rg16float';
@@ -312,6 +312,7 @@ const LENS_MAX_TILE = ${LENS_MAX_TILE}u;
 @group(0) @binding(9) var lin: sampler;
 @group(0) @binding(10) var skyTex: texture_cube<f32>;
 
+${WGSL_BEADS}
 @fragment fn fs_main(in: FsOut) -> @location(0) vec4f {
   let visor = U.env.w < 1.5;
   let blur = max(U.inlet.w, U.dims.y * view.outSize.w * 1.25);
@@ -320,38 +321,7 @@ const LENS_MAX_TILE = ${LENS_MAX_TILE}u;
   let tx = u32(clamp(i32(uvG.x * f32(LENS_TX)), 0, i32(LENS_TX) - 1));
   let ty = u32(clamp(i32(uvG.y * f32(LENS_TY)), 0, i32(LENS_TY) - 1));
   let tid = ty * LENS_TX + tx;
-  let cnt = min(tileCount[tid], LENS_MAX_TILE);
-
-  var bestH = 0.0;
-  var dropSlope = vec2f(0.0);
-  var dropAlpha = 0.0;
-  var dropSize = 0.0;
-  for (var k = 0u; k < cnt; k++) {
-    let j = tileIdx[tid * LENS_MAX_TILE + k];
-    let d = drops[j];
-    let r = d.v.z;
-    if (r <= 1e-6) { continue; }
-    let dM = (uvG - d.p.xy) * U.dims.xy;
-    let limit = r * d.v.w * 1.12 + blur;
-    if (dot(dM, dM) >= limit * limit) { continue; }
-    let velM = d.v.xy * U.dims.xy;
-    let spd = length(velM);
-    let dir = select(vec2f(0.0, -1.0), velM / max(1e-5, spd), spd > 0.008);
-    let perp = vec2f(-dir.y, dir.x);
-    let along = dot(dM, dir);
-    let tail = select(d.v.w, 1.0, along >= 0.0);
-    let local = vec2f(along / tail, dot(dM, perp));
-    // Stretch in the slipstream without inflating the cap's volume.
-    let width = r * pow(2.0 / (1.0 + d.v.w), 1.0 / 3.0);
-    let wob = 1.0 + 0.05 * sin(3.0 * atan2(local.y, local.x) + d.m.w);
-    let cap = capProfile(local, width * wob, blur, tail);
-    if (cap.z > bestH) {
-      bestH = cap.z;
-      dropSlope = dir * cap.x + perp * cap.y;
-      dropSize = r;
-    }
-    dropAlpha += (1.0 - dropAlpha) * cap.z;
-  }
+  let beads = beadsAt(uvG, tid, LENS_MAX_TILE, blur, vec2f(0.0), vec3f(1.0, 1.0, 0.0), true);
 
   // Delicate translucent rivulet trails (crisp sleek streams on SF-26 visor, subtle on chase lens)
   let tStep = vec2f(1.0 / ${LENS_TW}.0, 1.0 / ${LENS_TH}.0);
@@ -359,7 +329,7 @@ const LENS_MAX_TILE = ${LENS_MAX_TILE}u;
   let trailMask = smoothstep(0.012, 0.55, trC) * 0.34;
   // Coverage enters once in the premultiplied composite. Attenuating the
   // slope by the same factor would erase highlights on defocused beads.
-  let cover = dropAlpha + (1.0 - dropAlpha) * trailMask;
+  let cover = beads.alpha + (1.0 - beads.alpha) * trailMask;
   let alpha = cover * U.env.z;
   if (alpha <= 0.003) { return vec4f(0.0); }
   let trR = textureSampleLevel(trailTex, lin, uvG + vec2f(tStep.x, 0.0), 0.0).r;
@@ -370,18 +340,18 @@ const LENS_MAX_TILE = ${LENS_MAX_TILE}u;
   // and the same entrance pupil as the caps. The two banks of a thin
   // rivulet should not refract like a pair of large stationary beads.
   let trailSlope = vec2f(trL - trR, trD - trU) * (0.0005 / 52.0) / (U.dims.xy * tStep);
-  let slope = mix(trailSlope, dropSlope, dropAlpha / cover);
+  let slope = mix(trailSlope, beads.slope, beads.alpha / cover);
   let viewDir = normalize(viewRayUV(in.uv, vec2f(0.0)));
   let nWater = normalize(-viewDir - view.camRight.xyz * slope.x - view.camUp.xyz * slope.y);
   let ray = beadRefraction(viewDir, nWater);
   let tir = smoothstep(0.65, 1.32, ray.w);
-  let F = mix(wcFresnel(sqrt(max(0.0, 1.0 - ray.w))), 1.0, tir);
+  let F = mix(F_Schlick1(0.0204, sqrt(max(0.0, 1.0 - ray.w))), 1.0, tir);
   let screen = vec2f(dot(ray.xyz, view.camRight.xyz), -dot(ray.xyz, view.camUp.xyz));
   let projected = 0.5 + 0.5 * screen / (view.misc.xy * max(dot(ray.xyz, view.camFwd.xyz), 0.15));
   let aspect = view.outSize.x / view.outSize.y;
   let pixelScale = vec2f(aspect, 1.0);
   let delta = (projected - in.uv) * pixelScale;
-  let resolved = smoothstep(0.0, 1.45 * blur, dropSize);
+  let resolved = smoothstep(0.0, 1.45 * blur, beads.size);
   let arc = mix(0.055, 0.24, resolved);
   let shift = delta * inverseSqrt(1.0 + dot(delta, delta) / sq(arc));
   let path = in.uv + shift / pixelScale;
@@ -399,13 +369,13 @@ const LENS_MAX_TILE = ${LENS_MAX_TILE}u;
   let skyRefl = textureSampleLevel(skyTex, lin, skyDir, 0.8).rgb * view.preExp.x;
   let outside = mix(base * 0.56, skyRefl * 0.85, smoothstep(-0.22, 0.35, ray.y));
   let edge = max(abs(path.x - 0.5), abs(path.y - 0.5));
-  let transmitted = mix(refrCol, outside, max(0.22 * dropAlpha, smoothstep(0.445, 0.52, edge)));
+  let transmitted = mix(refrCol, outside, max(0.22 * beads.alpha, smoothstep(0.445, 0.52, edge)));
   let reflected = mix(base * 0.29, skyRefl * 0.56, smoothstep(-0.32, 0.55, reflect(viewDir, nWater).y));
   // When the footprint of the aperture encloses a whole cap, the image
   // is the integral over its normals. The rim no longer cuts a dark ring.
   let wholeCap = 0.52 * diffused + 0.26 * skyRefl + 0.22 * base;
   let integral = mix(wholeCap, mix(transmitted, reflected, F), resolved);
-  var col = mix(0.82 * sharp + 0.18 * diffused, integral, dropAlpha / cover);
+  var col = mix(0.82 * sharp + 0.18 * diffused, integral, beads.alpha / cover);
 
   let L = normalize(view.sunDir.xyz);
   let H = normalize(L - viewDir);
@@ -420,7 +390,7 @@ const LENS_MAX_TILE = ${LENS_MAX_TILE}u;
   // Average the large solid-angle highlight reflected by the road and
   // the sky across a defocused cap, even against a dark background.
   let source = textureSampleLevel(coarseTex, lin, mix(in.uv, vec2f(0.5, 0.49), 0.6), 0.0).rgb;
-  col += source * ((0.18 + shoulder * 0.26) * (1.0 - 0.55 * resolved) * dropAlpha / cover);
+  col += source * ((0.18 + shoulder * 0.26) * (1.0 - 0.55 * resolved) * beads.alpha / cover);
 
   return vec4f(hdr3(col * alpha), alpha);
 }`;
@@ -604,7 +574,7 @@ class Post {
     this.gWDownC = bindGroup(this.pWDown, 0, [this.wAView, lin, this.wdU[1]]);
 
     // the windscreen gets srcViews, so its drops refract the full-resolution anti-aliased scene
-    this.glass.resize(w, h, viewUbo, depthView, this.wAView, this.wCView, this.srcViews);
+    this.glass.resize(w, h, viewUbo, this.wAView, this.wCView, this.srcViews);
     this._gDrops = null;
     this._dropsSky = null;
     this._gCompGlass = bindGroup(this.pWaterComp, 0, [this.glass.view, lin], 'water-comp-glass');

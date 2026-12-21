@@ -71,28 +71,20 @@ function segmentLayout(lay) {
   const walk = (pieces, length, n, sub) => {
     const h = length / (n * sub);
     const xs = new Float64Array(n + 1), ys = new Float64Array(n + 1), th = new Float64Array(n + 1), kk = new Float64Array(n + 1);
-    let x = 0, y = 0, heading = START_HEADING, stepHeading = START_HEADING, pi = 0;
-    // Integrate the linear curvature from the start of its piece. Many short
-    // easements on a long survey otherwise accumulate a spurious heading error.
-    const pieceAt = (s) => {
-      while (pi < pieces.length - 1 && s >= pieces[pi].s0 + pieces[pi].len) {
-        const p = pieces[pi++];
-        heading += (p.k0 + p.k1) * 0.5 * p.len;
-      }
-      return pieces[pi];
-    };
+    let x = 0, y = 0, heading = START_HEADING, pi = 0;
+    const pieceAt = (s) => { while (pi < pieces.length - 1 && s >= pieces[pi].s0 + pieces[pi].len) pi++; return pieces[pi]; };
     const curvature = (p, s) => p.len ? lerp(p.k0, p.k1, clamp((s - p.s0) / p.len, 0, 1)) : p.k1;
     for (let i = 0; i <= n; i++) {
       const s = i * sub * h, p = pieceAt(s);
       xs[i] = x; ys[i] = y; kk[i] = curvature(p, s);
-      th[i] = lay.exactHeading ? heading + 0.5 * (p.k0 + kk[i]) * (s - p.s0) : stepHeading;
+      th[i] = heading;
       if (i === n) break;
       for (let j = 0; j < sub; j++) {
         const sm = (i * sub + j + 0.5) * h, pm = pieceAt(sm);
         const km = curvature(pm, sm);
-        const tm = lay.exactHeading ? heading + (pm.k0 + km) * 0.5 * (sm - pm.s0) : stepHeading + km * h * 0.5;
+        const tm = heading + km * h * 0.5;
         x += Math.cos(tm) * h; y += Math.sin(tm) * h;
-        stepHeading += km * h;
+        heading += km * h;
       }
     }
     return { xs, ys, th, kk };
@@ -100,7 +92,7 @@ function segmentLayout(lay) {
 
   // ---- close the loop by solving two straight lengths (on the same walk as the one kept)
   const SUB = 16;
-  for (let iter = 0; iter < (lay.closeIterations ?? 4); iter++) {
+  for (let iter = 0; iter < 4; iter++) {
     const { pieces, length } = integrate();
     const n = Math.round(length);
     const w = walk(pieces, length, n, SUB);
@@ -232,42 +224,31 @@ class Track {
     this.px = px; this.pz = pz; this.tx = tx; this.tz = tz; this.lx = lx; this.lz = lz; this.curv = curv;
 
     // ---- elevation, grade
-    // control points are metres above the circuit's datum (the lake surface, or a survey height); 'smooth' eases
-    // between them, 'linear' follows a surveyed profile
-    const datum = this.datum = lay.datum || 0, linear = lay.elevInterp === 'linear';
-    const profile = (points, linear, offset) => {
-      const pts = points.map(([id, f, y]) => {
-        const g = segs[idIndex.get(id)];
-        return [g.s0 + (g.s1 - g.s0) * f, y - offset];
-      }).sort((a, b) => a[0] - b[0]);
-      const raw = new Float64Array(n);
-      let j = 0;
-      for (let i = 0; i < n; i++) {
-        const s = i * ds;
-        while (j < pts.length && pts[j][0] <= s) j++;
-        const a = pts[(j - 1 + pts.length) % pts.length], b = pts[j % pts.length];
-        const sa = j === 0 ? a[0] - length : a[0], sb = j === pts.length ? b[0] + length : b[0];
-        const t = sb > sa ? (s - sa) / (sb - sa) : 0;
-        const u = linear ? t : t * t * (3 - 2 * t);
-        raw[i] = lerp(a[1], b[1], u);
-      }
-      return raw;
-    };
+    // control points are metres above the circuit's datum (the lake surface), eased between
+    this.datum = 0;
+    const pts = lay.elev.map(([id, f, y]) => { const g = segs[idIndex.get(id)]; return [g.s0 + (g.s1 - g.s0) * f, y]; }).sort((a, b) => a[0] - b[0]);
+    const raw = new Float64Array(n);
+    for (let i = 0, j = 0; i < n; i++) {
+      const s = i * ds;
+      while (j < pts.length && pts[j][0] <= s) j++;
+      const a = pts[(j - 1 + pts.length) % pts.length], b = pts[j % pts.length];
+      const sa = j === 0 ? a[0] - length : a[0], sb = j === pts.length ? b[0] + length : b[0];
+      const t = sb > sa ? (s - sa) / (sb - sa) : 0;
+      raw[i] = lerp(a[1], b[1], t * t * (3 - 2 * t));
+    }
     this.py = new Float32Array(n);
     this.grade = new Float32Array(n);
     this.slope = new Float32Array(n);
-    const elev = boxSmooth(profile(lay.elev, linear, datum), Math.round((lay.elevSmooth ?? 26) / ds), lay.elevPasses ?? 3);
+    const elev = boxSmooth(raw, Math.round((lay.elevSmooth ?? 26) / ds), 3);
     this.py.set(elev);
     for (let i = 0; i < n; i++) this.grade[i] = (elev[(i + 1) % n] - elev[(i + n - 1) % n]) / (2 * ds);
-    this.slope.set(lay.bank ? profile(lay.bank, true, 0)
-      : boxSmooth(curv, Math.round(14 / ds), 2).map(k => -clamp(k * 5, -0.06, 0.06)));
+    this.slope.set(boxSmooth(curv, Math.round(14 / ds), 2).map(k => -clamp(k * 5, -0.06, 0.06)));
 
     // ---- half width & lateral zones per side (index 0 = left, 1 = right)
     const mk = (C, v) => [new C(n).fill(v), new C(n).fill(v)];
     const zd = def.zoneDefault;
     this.runType = mk(Uint8Array, RUNOFF_CODE[zd.runoff]);
     this.barType = mk(Uint8Array, BARRIER_CODE[zd.barrier]);
-    // 1 where the barrier steps (a zone with `step`): the run before ends at the station before, a new one starts here
     this.barStep = mk(Uint8Array, 0);
     const hwRaw = new Float64Array(n).fill(def.halfWidth);
     const runWRaw = mk(Float64Array, zd.width);
@@ -279,7 +260,6 @@ class Track {
         this.runType[side][i] = RUNOFF_CODE[z.runoff];
         this.barType[side][i] = BARRIER_CODE[z.barrier];
       });
-      if (z.step) this.barStep[side][mod(Math.ceil(this.sOf(z.from) / ds), n)] = 1;
     }
     // 1 where a barrier stands from station k to k + 1: not where either end has none (BARRIER.NONE: open ground, an
     // opening such as a marshals' gate) nor across a step, where one run ends and the next starts further in or out
@@ -316,7 +296,6 @@ class Track {
       const len = g.s1 - g.s0;
       if (g.name) lastName = g.name;
       const corner = { id: g.id, no: ++cornerNo, name: lastName, s0: g.s0, s1: g.s1, apex: (g.s0 + g.s1) / 2, dir, radius: g.r, angle: g.a };
-      if (g.minor) corner.minor = true;                                       // no minimap label
       this.corners.push(corner);
       const mark = (side, a, b) => { for (let i = Math.floor(a / ds); i <= Math.ceil(b / ds); i++) this.kerb[side][((i % n) + n) % n] = 1; };
       if (g.r >= 350) { mark(inside, g.s0 + len * 0.2, g.s1 - len * 0.2); continue; }
@@ -324,23 +303,9 @@ class Track {
       mark(outside, g.s1 - len * 0.3, g.s1 + Math.min(40, 14 + g.r * 0.22));   // exit kerb
       mark(outside, g.s0 - Math.min(26, 8 + g.r * 0.15), g.s0 + len * 0.1);    // turn-in kerb
     }
-    // Extra kerb runs from the definition (e.g. continuous kerbs through a chicane): { side: 'L' | 'R', from, to }.
-    for (const k of def.kerbs || []) this._eachIndex(k.from, k.to, (i) => { this.kerb[k.side === 'L' ? 0 : 1][i] = 1; });
     // No kerbs where a wall hugs the road.
     for (let side = 0; side < 2; side++) for (let i = 0; i < n; i++) if (this.runW[side][i] < KERB_W + 1.2) this.kerb[side][i] = 0;
-    // Kerb paint per side and station (KERB_SCHEME): the circuit's default, then measured runs { side, from, to,
-    // scheme }. Stations between runs take the scheme of the run before, so the shader's interpolated value only ever
-    // changes inside a gap.
     this.kerbScheme = mk(Uint8Array, KERB_SCHEME[def.kerbScheme ?? 'redWhite']);
-    for (const k of def.kerbSchemes || []) {
-      const side = k.side === 'L' ? 0 : 1, code = KERB_SCHEME[k.scheme];
-      this._eachIndex(k.from, k.to, (i) => { this.kerbScheme[side][i] = code; });
-      for (let m = 1; m < n; m++) {
-        const i = (Math.floor(this.wrapS(k.to) / ds) + m) % n;
-        if (this.kerb[side][i]) break;
-        this.kerbScheme[side][i] = code;
-      }
-    }
 
     this._finish();
   }

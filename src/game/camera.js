@@ -74,19 +74,11 @@ function onboardRig(anchors, dims, carClass) {
   const h = D.height || 1.15, wb = D.wheelbase || 3.1;
   const f1 = carClass === 'f1';
   const tcam = A.tcam || [0, h + 0.07, wb * (f1 ? 0.04 : 0.06)];
-  const rawCockpit = A.cockpit || (f1 ? [0, h * 0.72, -wb * 0.10] : null);
-  // Older models give a nominal seat point. A fitted eye already accounts for helmet clearance.
-  const legacyEye = rawCockpit
-    ? (f1 ? [rawCockpit[0], rawCockpit[1] - 0.02, rawCockpit[2]]
-      : [rawCockpit[0], rawCockpit[1] + 0.085, rawCockpit[2] - 0.010])
-    : null;
   return {
     f1, cycle: f1 ? F1_CYCLE : LMH_CYCLE,
     tcam: f1 ? [0, tcam[1], tcam[2]] : tcam,
     tcamPitch: A.tcamPitch ?? (f1 ? -0.08 : -0.10), tcamFov: A.tcamFov ?? (f1 ? 67 : 62),
-    cockpit: A.driverEye ?? legacyEye,
-    cockpitPitch: A.driverEye ? (A.cockpitPitch ?? 0)
-      : f1 ? (A.cockpitPitch ?? -0.13) : (A.cockpitPitch ? A.cockpitPitch - 0.04 : -0.055),
+    cockpit: A.driverEye || null, cockpitPitch: A.cockpitPitch ?? 0,
     cockpitFov: A.cockpitFov ?? (f1 ? 78 : 56),
     bonnet: A.bonnet || null,
     wingcam: A.wingcam || [0, h * 0.50, -Math.max(wb * 0.70, (D.length || 0) * 0.46)],

@@ -4,7 +4,6 @@ import { SPA_HEIGHTS } from './spa_terrain.js';
 
 const SPA = {
   id: 'spa', name: 'Circuit de Spa-Francorchamps', shortName: 'Spa-Francorchamps',
-  blurb: 'The 7.004 km Ardennes circuit. Climb through Eau Rouge and Raidillon, then descend through Bruxelles and Pouhon.',
   laps: 2, officialLength: 7004,
   credits: ['Track edges, kerbs and run-off from SPW (Service public de Wallonie) orthophotos 2024 and 2026 with onboard video checks.',
     'Road surface, camber and terrain from the SPW 2021–22 LiDAR-derived MNT and MNS. Woodland from the ULiège / SPW forest mask.',

@@ -41,10 +41,6 @@ const SARTHE_STRUCTURES = {
   buildings: [
     {"id": "w679222703", "name": "Maison Blanche", "levels": 2, "style": "house", "at": {"s": 13012, "d": 23}, "pts": [[181.7, 554.2], [180.8, 551.2], [161.9, 483.8], [172.2, 481.4], [192.2, 552.6], [184.7, 553.8]]},
   ],
-  bridges: [
-    {"id": "w256129642", "name": "Passerelle", "s": 1042, "at": [368.3, -880.2]},
-    {"id": "w1163314207", "name": "Passerelle des Courbes", "s": 13002, "at": [161.1, 566.3]},
-  ],
 };
 
 export { SARTHE_STRUCTURES };

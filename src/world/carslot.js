@@ -443,7 +443,7 @@ function buildStandInCar() {
       exhausts: [[-0.22, 0.2, 2.44], [0.22, 0.2, 2.44]],
       chase: [0, 0.75, 0], bonnet: [0, 0.98, -1.25],
       tcam: [0, 1.185, -0.06], tcamPitch: -0.085,             // on the crown of the canopy
-      cockpit: [0, 0.865, 0.0], cockpitPitch: -0.035,         // seated on the centreline under the bubble
+      cockpit: [0, 0.865, 0.0], driverEye: [0, 0.95, -0.01], seatEye: [0, 0.89, -0.01], cockpitPitch: -0.075,   // on the centreline
       wheelDisplay: cockpit.display, shiftLights: cockpit.leds,
     },
   };

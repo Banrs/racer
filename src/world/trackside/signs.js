@@ -36,7 +36,7 @@ function fit(ctx, text, weight, wdth, maxW, maxH) {
 }
 
 // text: the circuit's signs { banner, wordmark, brands: { index: [name, background, ink, weight, width] } } (local boards)
-async function createSignAtlas(text = { banner: "CIRCUIT DU VAL D'ARVENNE", wordmark: "ALPENGLOW  ·  TROPHÉE DU VAL D'ARVENNE" }) {
+async function createSignAtlas(text) {
   try { await Promise.race([document.fonts.load('800 64px Archivo'), new Promise((r) => setTimeout(r, 1500))]); } catch (e) { /* fall back to system fonts */ }
   const cv = document.createElement('canvas');
   cv.width = W; cv.height = H;

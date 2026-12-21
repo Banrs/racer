@@ -14,8 +14,6 @@ function nurburgring(combined) {
   const pits = combined ? { lane: [-126,341], tower: 'round' } : null;
   return {
     id: combined ? 'nurburgring24h' : 'nordschleife', name, shortName: combined ? 'Nürburgring 24h' : 'Nordschleife',
-    blurb: combined ? 'The 25.378 km endurance layout, from the Grand Prix grid into the Nordschleife.' :
-      'The full 20.832 km Nordschleife, from T13 through the Karussell and back over Döttinger Höhe.',
     credits: [
       'Road geometry, kerbs, run-off and barriers reconstructed from GeoBasis-RLP LiDAR and 2023 DOP20 orthophotos with onboard video checks.',
       'Terrain and woodland from GeoBasis-RLP DGM1 / DOM1 (2025). ©GeoBasis-DE / LVermGeoRP 2026, dl-de/by-2-0, www.lvermgeo.rlp.de [Daten bearbeitet]',

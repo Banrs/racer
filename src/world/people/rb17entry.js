@@ -2,10 +2,9 @@
 // The open door is entirely forward of z = -0.55. The sill rises from
 // 0.54 at the outside of the pod to 0.71 beside the seat. The right
 // boot goes over first, followed by a seated pivot on the left hand.
-import { ARRIVAL } from './rigmath.js';
+import { ARRIVAL, PADDLE } from './rigmath.js';
 
 const track = rows => Float64Array.from(rows.flat());
-const PADDLE = [-0.470, 0.845, 0.025];   // rear external release
 const RETURN = [-0.481, 0.729, -0.539];  // inside lower window moulding
 
 // Time, hips xyz, hip yaw/pitch/roll, spine bend and twist, gaze pitch/yaw.

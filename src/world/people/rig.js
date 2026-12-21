@@ -12,9 +12,8 @@
 // Output skinning matrices are 22 x 12 floats (row-major 3x4 affine matrices mapping rest-pose vertex -> world space),
 // matching the instance matrix packing in render/people.js.
 import { PI, TAU, DEG, clamp, lerp, smoothstep } from '../../core/math.js';
-import { v3set, v3copy, v3add, v3sub, v3len, v3dist, v3norm, v3cross, m3id, m3copy, m3mul, m3mulT, m3vec, m3euler, m3fromQuat, m3fromAxisAngle, m3fromCols, m3frame, m3blend, sampleKeys, solveTwoBoneIK, steerWheelInfo, DOOR_EXT_HANDLE, DOOR_INT_HANDLE, doorPoint, ARRIVAL, strideLength } from './rigmath.js';
+import { v3set, v3copy, v3add, v3sub, v3len, v3dist, v3norm, v3cross, m3id, m3copy, m3mul, m3mulT, m3vec, m3euler, m3fromQuat, m3fromAxisAngle, m3fromCols, m3frame, m3blend, sampleKeys, solveTwoBoneIK, steerWheelInfo, DOOR_INT_HANDLE, doorPoint, ARRIVAL, strideLength } from './rigmath.js';
 import { BONE_COUNT, BONE } from './skeleton.js';
-import { PADDLE } from './rb17entry.js';
 import { poseRB17Seated, poseRB17Board } from './rb17.js';
 
 // Seated LMH (499P) posture: the lower back reclined ~35 deg from upright (the FIA LMH seat's dorsal support is ~55 deg
@@ -55,15 +54,8 @@ class DriverRig {
       v3set(this.restTail[i], b.tail[0], b.tail[1], b.tail[2]);
       if (b.parent >= 0) v3sub(this.restOffset[i], this.restHead[i], this.restHead[b.parent]);
     }
-    // Exact limb lengths in rest pose
-    this.lenUpperArmL = v3dist(this.restHead[BONE.upperArmL], this.restHead[BONE.forearmL]);
-    this.lenForearmL = v3dist(this.restHead[BONE.forearmL], this.restHead[BONE.handL]);
-    this.lenUpperArmR = v3dist(this.restHead[BONE.upperArmR], this.restHead[BONE.forearmR]);
-    this.lenForearmR = v3dist(this.restHead[BONE.forearmR], this.restHead[BONE.handR]);
-    this.lenThighL = v3dist(this.restHead[BONE.thighL], this.restHead[BONE.shinL]);
-    this.lenShinL = v3dist(this.restHead[BONE.shinL], this.restHead[BONE.footL]);
-    this.lenThighR = v3dist(this.restHead[BONE.thighR], this.restHead[BONE.shinR]);
-    this.lenShinR = v3dist(this.restHead[BONE.shinR], this.restHead[BONE.footR]);
+    // Exact bone lengths in rest pose (of the limb bones: the head of the next bone along)
+    this.len = this.restHead.map((h, i) => (i >= BONE.upperArmL && i <= BONE.forearmR || i >= BONE.thighL && i <= BONE.shinR ? v3dist(h, this.restHead[i + 2]) : 0));
     this.ankleH = this.restHead[BONE.footL][1]; // ~0.0816 m above sole ground
 
     // Rest-pose local frames for upper/lower limbs (so IK maps rest frame -> posed frame with exact twist)
@@ -156,10 +148,7 @@ class DriverRig {
 
   // Compute per-bone rest offset & scale for a driver profile
   _applyProfile(profile) {
-    const hs = profile?.heightScale ?? 1;
-    const ss = profile?.shoulderScale ?? 1;
-    const ts = profile?.torsoScale ?? hs;
-    const ls = profile?.legScale ?? hs;
+    const { heightScale: hs, shoulderScale: ss, torsoScale: ts, legScale: ls } = profile;
     for (let i = 0; i < BONE_COUNT; i++) {
       let sc = hs;
       if (i >= BONE.thighL) sc = ls;
@@ -193,9 +182,10 @@ class DriverRig {
     }
   }
 
-  // Solve a 2-bone limb in driver-local space (updates upper, lower, and child end bone positions & rotations)
-  _solveLimbIK(uIdx, lIdx, eIdx, target, poleDir, L1, L2) {
-    const A = this._posePos[uIdx];
+  // Solve a 2-bone limb in driver-local space, its bones uIdx (upperArm or thigh, left or right), + 2 and + 4, at `scale`
+  // (updates upper, lower, and child end bone positions & rotations)
+  _solveLimbIK(uIdx, target, poleDir, scale) {
+    const A = this._posePos[uIdx], lIdx = uIdx + 2, eIdx = uIdx + 4, L1 = this.len[uIdx] * scale, L2 = this.len[lIdx] * scale;
     solveTwoBoneIK(this._ikB, this._ikC, A, target, L1, L2, poleDir);
     const uDir = v3norm(this._tmpV, v3sub(this._tmpV, this._ikB, A));
     const lDir = v3norm(this._tmpV2, v3sub(this._tmpV2, this._ikC, this._ikB));
@@ -242,11 +232,7 @@ class DriverRig {
   }
 
   _solveHandToGrip(s, palmPos, gripNormal, thumbAxis, elbowPole, hs) {
-    const uIdx = BONE['upperArm' + s], fIdx = BONE['forearm' + s], hIdx = BONE['hand' + s];
-    const wristTarget = this._gripWrist(s, palmPos, gripNormal, thumbAxis, hs);
-    const L1 = (s === 'L' ? this.lenUpperArmL : this.lenUpperArmR) * hs;
-    const L2 = (s === 'L' ? this.lenForearmL : this.lenForearmR) * hs;
-    this._solveLimbIK(uIdx, fIdx, hIdx, wristTarget, elbowPole, L1, L2);
+    this._solveLimbIK(BONE['upperArm' + s], this._gripWrist(s, palmPos, gripNormal, thumbAxis, hs), elbowPole, hs);
   }
 
   // Hand in line with the forearm, loosely closed, thumb up and palm toward the body: running, reaching, holding a
@@ -283,9 +269,7 @@ class DriverRig {
     const r = PALM_REACH * hs / l;
     const w = this._tgt;
     w[0] = palm[0] - d[0] * r; w[1] = palm[1] - d[1] * r; w[2] = palm[2] - d[2] * r;
-    const L1 = (s === 'L' ? this.lenUpperArmL : this.lenUpperArmR) * hs;
-    const L2 = (s === 'L' ? this.lenForearmL : this.lenForearmR) * hs;
-    this._solveLimbIK(BONE['upperArm' + s], BONE['forearm' + s], BONE['hand' + s], w, pole, L1, L2);
+    this._solveLimbIK(BONE['upperArm' + s], w, pole, hs);
   }
 
   // Toes follow the foot; with the heel lifted (pitch < 0) they bend at the ball to stay flat on the ground.
@@ -347,20 +331,17 @@ class DriverRig {
     hm[4] = W[3] * hScale; hm[5] = W[4] * hScale; hm[6]  = W[5] * hScale; hm[7]  = wp[1] + rh[1] * hs;
     hm[8] = W[6] * hScale; hm[9] = W[7] * hScale; hm[10] = W[8] * hScale; hm[11] = wp[2] + rh[2] * hs;
     out.root[0] = rootPos[0]; out.root[1] = rootPos[1]; out.root[2] = rootPos[2];
-    out.visible = true;
   }
 
   // ---------------------------------------------------------------- SEATED DRIVING POSE (in car MODEL space)
   // headYaw: extra look to the side (rad, + = left), e.g. at the door while pulling it shut.
   _poseSeated(profile, car, headYaw = 0) {
-    if (car.model?.driverRig) return poseRB17Seated(this, profile, car, headYaw);
+    if (car.model.driverRig) return poseRB17Seated(this, profile, car);
     this._applyProfile(profile);
-    const hs = profile?.heightScale ?? 1;
-    const ls = profile?.legScale ?? hs;
+    const { heightScale: hs, legScale: ls } = profile;
     const wheel = steerWheelInfo(car.model);
     const isF1 = wheel.isF1;
-    const driverEye = car.model?.anchors?.driverEye;
-    const cockpit = car.model?.anchors?.cockpit || (isF1 ? [0, 0.845, -0.373] : [-0.143, 0.714, -0.365]);
+    const eye = car.model.anchors.seatEye ?? car.model.anchors.driverEye;
     const headPose = car.headPose;
     const hp0 = headPose ? headPose[0] : 0, hp1 = headPose ? headPose[1] : 0, hp2 = headPose ? headPose[2] : 0;
     const S = isF1 ? SEAT_F1 : SEAT_LMH;
@@ -382,21 +363,12 @@ class DriverRig {
     const eyeRelHipsY = this._posePos[BONE.head][1] + this._tmpV[1] * hs;
     const eyeRelHipsZ = this._posePos[BONE.head][2] + this._tmpV[2] * hs;
 
-    // Use the same neutral eye as the camera when the cabin has a fitted seating position.
-    const hOff = (hs - 1) * 0.20;
-    const eyeLift = isF1 ? 0.020 : (wheel.hasDoor ? 0.085 : 0.025);
-    const eyeX = driverEye?.[0] ?? (isF1 ? 0 : cockpit[0]);
-    const eyeY = (driverEye?.[1] ?? (cockpit[1] + eyeLift)) + hOff * 0.35;
-    const eyeZ = driverEye?.[2] ?? (cockpit[2] + (isF1 ? 0.020 : -0.010));
-    const hipsX = eyeX - eyeRelHipsX;
-    const hipsY = eyeY - eyeRelHipsY;
-    const hipsZ = eyeZ - eyeRelHipsZ;
+    const eyeX = eye[0], hipsX = eyeX - eyeRelHipsX, hipsY = eye[1] + (hs - 1) * 0.20 * 0.35 - eyeRelHipsY, hipsZ = eye[2] - eyeRelHipsZ;
     this._solveFK(hipsX, hipsY, hipsZ);
 
     // ---- Legs & feet onto pedals (left foot on the brake, right foot on the throttle)
     const thr = clamp(car.throttle || 0, 0, 1);
     const brk = clamp(car.brake || 0, 0, 1);
-    const Lthigh = this.lenThighL * ls, Lshin = this.lenShinL * ls;
     const pedalY = isF1 ? hipsY + 0.14 : hipsY + 0.12;
     const pedalZ = isF1 ? hipsZ - 0.72 : hipsZ - 0.68;
     const footX = isF1 ? eyeX : eyeX - 0.03;
@@ -405,10 +377,10 @@ class DriverRig {
     const kx = isF1 ? 0.12 : -0.05;
     v3set(v0, footX - footHalf, pedalY + 0.02 - brk * 0.025, pedalZ - brk * 0.035);
     v3set(v1, -kx, 1.0, -0.18);
-    this._solveLimbIK(BONE.thighL, BONE.shinL, BONE.footL, v0, v1, Lthigh, Lshin);
+    this._solveLimbIK(BONE.thighL, v0, v1, ls);
     v3set(v0, footX + footHalf, pedalY + 0.01 - thr * 0.020, pedalZ - thr * 0.045);
     v3set(v1, kx, 1.0, -0.18);
-    this._solveLimbIK(BONE.thighR, BONE.shinR, BONE.footR, v0, v1, Lthigh, Lshin);
+    this._solveLimbIK(BONE.thighR, v0, v1, ls);
     // Feet upright against the pedal faces (dorsiflexed, flexing with brake/throttle)
     m3euler(this._poseRot[BONE.footL], (68 - brk * 14) * DEG, -4 * DEG, 0);
     m3euler(this._poseRot[BONE.footR], (66 - thr * 18) * DEG,  4 * DEG, 0);
@@ -426,20 +398,14 @@ class DriverRig {
     const R = wheel.gripR + 0.011;
     const rimUp = m3vec(v4, rotW, wUp);
     const ex = isF1 ? 0.55 : 0.30, ey = isF1 ? -0.78 : -0.90, ez = isF1 ? 0.28 : 0.30;
-    // Left grip = 9 o'clock (-wRight)
-    v3set(v5, -wRight[0] * R, -wRight[1] * R, -wRight[2] * R);
-    m3vec(v6, rotW, v5);
-    v3set(v7, wheel.pivot[0] + v6[0], wheel.pivot[1] + v6[1], wheel.pivot[2] + v6[2] + 0.008);
-    v3norm(v8, v3set(v8, -v6[0] + wAxis[0] * 0.04, -v6[1] + wAxis[1] * 0.04, -v6[2] + wAxis[2] * 0.04));
-    v3set(v9, -ex, ey, ez);
-    this._solveHandToGrip('L', v7, v8, rimUp, v9, hs);
-    // Right grip = 3 o'clock (+wRight)
-    v3set(v5, wRight[0] * R, wRight[1] * R, wRight[2] * R);
-    m3vec(v6, rotW, v5);
-    v3set(v7, wheel.pivot[0] + v6[0], wheel.pivot[1] + v6[1], wheel.pivot[2] + v6[2] + 0.008);
-    v3norm(v8, v3set(v8, -v6[0] + wAxis[0] * 0.04, -v6[1] + wAxis[1] * 0.04, -v6[2] + wAxis[2] * 0.04));
-    v3set(v9, ex, ey, ez);
-    this._solveHandToGrip('R', v7, v8, rimUp, v9, hs);
+    // Grips at 9 o'clock (-wRight) and 3 o'clock (+wRight)
+    for (const s of ['L', 'R']) {
+      const sgn = s === 'L' ? -1 : 1, q = sgn * R;
+      m3vec(v6, rotW, v3set(v5, wRight[0] * q, wRight[1] * q, wRight[2] * q));
+      v3set(v7, wheel.pivot[0] + v6[0], wheel.pivot[1] + v6[1], wheel.pivot[2] + v6[2] + 0.008);
+      v3norm(v8, v3set(v8, -v6[0] + wAxis[0] * 0.04, -v6[1] + wAxis[1] * 0.04, -v6[2] + wAxis[2] * 0.04));
+      this._solveHandToGrip(s, v7, v8, rimUp, v3set(v9, sgn * ex, ey, ez), hs);
+    }
   }
 
   // ---------------------------------------------------------------- STANDING / RUNNING (in runner-local space)
@@ -450,12 +416,10 @@ class DriverRig {
   //   the left hand reaching for the door.
   _poseRunner(profile, p) {
     this._applyProfile(profile);
-    const hs = profile?.heightScale ?? 1;
-    const ls = profile?.legScale ?? hs;
-    const Lthigh = this.lenThighL * ls, Lshin = this.lenShinL * ls;
+    const { heightScale: hs, legScale: ls } = profile;
     const a = this.ankleH * ls;
     const hip0 = this.restHead[BONE.hips][1] * ls;
-    const carry = profile?.armCarry ?? 0;
+    const carry = profile.armCarry;
     const v = Math.max(0, p.speed || 0), accel = p.accel || 0, turnRate = p.turnRate || 0;
     const breath = p.breath || 0, reach = p.reach || 0;
     const run = smoothstep(0.2, 1.5, v);              // standing .. running gait
@@ -469,7 +433,7 @@ class DriverRig {
     const lag = 0.04 * TAU;
     // Standing at ease: contrapposto, the weight on one leg (each driver his own side), squared up to reach for the door,
     // gone once running
-    const ws = (profile?.stanceSeed ?? 0.25) < 0.5 ? 1 : -1;     // the weight leg: +1 right, -1 left
+    const ws = profile.stanceSeed < 0.5 ? 1 : -1;     // the weight leg: +1 right, -1 left
     const at = 1 - reach, cp = at * (1 - step);
     const tilt = ws * 4 * DEG * cp;                               // (the free side of the pelvis dropped)
 
@@ -552,7 +516,7 @@ class DriverRig {
       // (knees over the toes; the free knee, bent, comes forward rather than out)
       const kx = lerp(lerp(0.10, wLeg ? 0.12 : 0.03, at), 0.04, run);
       const fIdx = BONE['foot' + s];
-      this._solveLimbIK(BONE['thigh' + s], BONE['shin' + s], fIdx, this._tgt, [sgn * kx, 0.12, -1.0], Lthigh, Lshin);
+      this._solveLimbIK(BONE['thigh' + s], this._tgt, [sgn * kx, 0.12, -1.0], ls);
       m3euler(this._poseRot[fIdx], fp, -sgn * toeOut, 0);
       this._placeToes(s, fp);
     };
@@ -563,6 +527,7 @@ class DriverRig {
       const wS = ws > 0 ? 'R' : 'L';
       footAt(wS, ws > 0 ? uR : uL);
       const H = this._posePos[BONE['thigh' + wS]], T = this._tgt, dx = H[0] - T[0], dz = H[2] - T[2];
+      const Lthigh = this.len[BONE.thighL] * ls, Lshin = this.len[BONE.shinL] * ls;
       const d2 = Lthigh * Lthigh + Lshin * Lshin + 2 * Lthigh * Lshin * Math.cos(9 * DEG);
       hipsY += (Math.sqrt(Math.max(0, d2 - dx * dx - dz * dz)) - (H[1] - T[1])) * cp;
     }
@@ -594,13 +559,11 @@ class DriverRig {
         const d = v3sub(this._tmpV3, rt, sh), l = v3len(d) || 1;
         // Limit the goal before blending it with the arm swing. On a
         // fast approach the handle can still be two arm lengths away.
-        const r = Math.min(l - PALM_REACH * hs, (this.lenUpperArmL + this.lenForearmL) * hs * .976) / l;
+        const r = Math.min(l - PALM_REACH * hs, (this.len[BONE.upperArmL] + this.len[BONE.forearmL]) * hs * .976) / l;
         for (let j = 0; j < 3; j++) T[j] = lerp(T[j], sh[j] + d[j] * r, rch);
         pole[0] = lerp(pole[0], sgn * 0.6, rch); pole[1] = lerp(pole[1], -0.8, rch); pole[2] = lerp(pole[2], 0.2, rch);
       }
-      const L1 = (s === 'L' ? this.lenUpperArmL : this.lenUpperArmR) * hs;
-      const L2 = (s === 'L' ? this.lenForearmL : this.lenForearmR) * hs;
-      this._solveLimbIK(BONE['upperArm' + s], BONE['forearm' + s], BONE['hand' + s], T, pole, L1, L2);
+      this._solveLimbIK(BONE['upperArm' + s], T, pole, hs);
       this._orientHandNatural(s, null, 0, true);
     };
     evalArm('L', -Math.cos(ang - 2 * lag), reach);
@@ -614,18 +577,15 @@ class DriverRig {
   // seat cushion at y ~0.17 between bolsters at x = -0.32 and -0.03. Pelvis heights while sitting on the sidepod and
   // sliding across the sill keep the seat of the overall on the bodywork; boots go over the sidepod above y = 0.70.
   _boardKeys(profile, car) {
-    const key = (profile?.id ?? -1) + '|' + (car.model?.id ?? '');
+    const key = profile.id + '|' + car.model.id;
     let C = this._boardCache.get(key);
     if (C) return C;
-    const hs = profile?.heightScale ?? 1, ls = profile?.legScale ?? hs;
+    const { heightScale: hs, legScale: ls } = profile;
     const a = this.ankleH * ls, Hst = this.restHead[BONE.hips][1] * ls - 0.006;
     // the end of the climb-in: seated, wheel straight, feet resting on the pedals
     this._poseSeated(profile, { model: car.model, wheelSteer: 0, throttle: 0, brake: 0, headPose: null });
     const S = this._posePos[BONE.hips].slice(), FL = this._posePos[BONE.footL].slice(), FR = this._posePos[BONE.footR].slice();
-    const seat = {
-      handL: this._posePos[BONE.handL].slice(), handR: this._posePos[BONE.handR].slice(),
-      rotL: this._poseRot[BONE.handL].slice(), rotR: this._poseRot[BONE.handR].slice(),
-    };
+    const seat = { handR: this._posePos[BONE.handR].slice(), rotR: this._poseRot[BONE.handR].slice() };
     // (w: the boots' half-spread as the runner stands squared up at the door, toed out 0.10 rad: see _poseRunner)
     const X = ARRIVAL.x, Z = ARRIVAL.z, Y0 = -PI / 2, w = 0.08 * hs;
     const T = SEAT_LMH;
@@ -731,7 +691,7 @@ class DriverRig {
   }
 
   _poseEnter(profile, car, t, doorOpen) {
-    const hs = profile?.heightScale ?? 1, ls = profile?.legScale ?? hs;
+    const { heightScale: hs, legScale: ls } = profile;
     const C = this._boardKeys(profile, car);
     const wheel = steerWheelInfo(car.model);
     this._applyProfile(profile);
@@ -749,12 +709,11 @@ class DriverRig {
     this._solveFK(B[0], B[1], B[2]);
 
     // ---- legs
-    const Lthigh = this.lenThighL * ls, Lshin = this.lenShinL * ls;
     const P = sampleKeys(C.poles, 6, t, this._kp);
     for (const s of ['R', 'L']) {
       const F = sampleKeys(s === 'R' ? C.footR : C.footL, 5, t, this._kf);
       const pole = s === 'R' ? [P[0], P[1], P[2]] : [P[3], P[4], P[5]];
-      this._solveLimbIK(BONE['thigh' + s], BONE['shin' + s], BONE['foot' + s], [F[0], F[1], F[2]], pole, Lthigh, Lshin);
+      this._solveLimbIK(BONE['thigh' + s], F, pole, ls);
       m3euler(this._poseRot[BONE['foot' + s]], F[4], F[3], 0);
       this._placeToes(s, F[4]);
     }
@@ -770,22 +729,17 @@ class DriverRig {
     };
     const HL = sampleKeys(C.handL, 4, t, this._kh);
     if (!wheel.hasDoor) { HL[0] = 0; HL[1] = 0; }
-    const ext = doorPoint(wheel, car.model?.driverRig ? PADDLE : DOOR_EXT_HANDLE, doorOpen, [0, 0, 0]);
+    const ext = doorPoint(wheel, wheel.handle, doorOpen, [0, 0, 0]);
     const int = doorPoint(wheel, DOOR_INT_HANDLE, doorOpen, [0, 0, 0]);
-    const holdsL = [ext, int, SUP_POD_L, SUP_SILL_L], iL = idle('L');
-    const palmL = [0, 1, 2].map((k) => {
+    const held = (holds, hang) => [0, 1, 2].map((k) => {
       let v = 0, wsum = 0;
-      for (let h = 0; h < 4; h++) { const wt = clamp(HL[h], 0, 1); v += holdsL[h][k] * wt; wsum += wt; }
-      return v + iL[k] * clamp(1 - wsum, 0, 1);
+      for (let h = 0; h < 4; h++) { const wt = clamp(HL[h], 0, 1); v += holds[h][k] * wt; wsum += wt; }
+      return v + hang[k] * clamp(1 - wsum, 0, 1);
     });
     // elbow: down and out holding the door's edge, up and back reaching for its inside handle over the sill, back
     // while pushing on the sidepod and sill, down hanging
-    const polesL = [[-0.6, -0.7, 0.1], [-0.25, 1.0, 0.25], [-0.2, 0.0, 1.0], [-0.5, 0.2, 0.8]], poleL = [0, 0, 0];
-    let wPole = 0;
-    for (let h = 0; h < 4; h++) { const wt = clamp(HL[h], 0, 1); wPole += wt; for (let k = 0; k < 3; k++) poleL[k] += polesL[h][k] * wt; }
-    const idlePole = [-0.35, -0.7, 0.7];
-    for (let k = 0; k < 3; k++) poleL[k] += idlePole[k] * clamp(1 - wPole, 0, 1);
-    this._reachPalm('L', palmL, poleL, hs);
+    this._reachPalm('L', held([ext, int, SUP_POD_L, SUP_SILL_L], idle('L')),
+      held([[-0.6, -0.7, 0.1], [-0.25, 1.0, 0.25], [-0.2, 0.0, 1.0], [-0.5, 0.2, 0.8]], [-0.35, -0.7, 0.7]), hs);
     this._orientHandNatural('L');
     const HR = sampleKeys(C.handR, 2, t, this._kh), wRoof = clamp(HR[0], 0, 1), wWheel = clamp(HR[1], 0, 1);
     // (the right elbow on the B-pillar: down and in, into the open roof cut-out, clear of the roof's rear hump)
@@ -795,29 +749,10 @@ class DriverRig {
     const dR = v3sub(this._tgt2, palmR, shR), lR = v3len(dR) || 1, rR = PALM_REACH * hs / lR;
     const TR = this._tgt;
     for (let k = 0; k < 3; k++) TR[k] = lerp(palmR[k] - dR[k] * rR, C.seat.handR[k], wWheel);
-    this._solveLimbIK(BONE.upperArmR, BONE.forearmR, BONE.handR, TR,
+    this._solveLimbIK(BONE.upperArmR, TR,
       [lerp(lerp(0.35, pillarPole[0], wRoof), 0.30, wWheel), lerp(lerp(-0.75, pillarPole[1], wRoof), -0.90, wWheel), lerp(lerp(0.6, pillarPole[2], wRoof), 0.30, wWheel)],
-      this.lenUpperArmR * hs, this.lenForearmR * hs);
+      hs);
     this._orientHandNatural('R', C.seat.rotR, wWheel);
-
-    // ---- out of the runner's arrival pose (whatever the last stride left) into the boarding
-    if (t < 0.06) this._crossfadeFrom(1 - smoothstep(0, 0.06, t));
-  }
-
-  // The runner standing at the door, reaching for its edge, in car MODEL space (into _xPos/_xRot): where the boarding
-  // starts from when there is no last on-foot pose to take over (see _keepFootPose).
-  _arrivalPose(profile, car, doorOpen) {
-    const wheel = steerWheelInfo(car.model);
-    const ext = doorPoint(wheel, car.model?.driverRig ? PADDLE : DOOR_EXT_HANDLE, doorOpen, [0, 0, 0]);
-    // runner-local: facing +X in the car, so local (x, z) = (car z, -car x) about the arrival point
-    const reachTarget = [ext[2] - ARRIVAL.z, ext[1], -(ext[0] - ARRIVAL.x)];
-    this._poseRunner(profile, { speed: 0, phase: 0, lean: car.model?.driverRig ? .34 : 0, reach: 1, reachTarget });
-    m3euler(this._rootRot, 0, -PI / 2, 0);
-    for (let i = 0; i < BONE_COUNT; i++) {
-      m3vec(this._xPos[i], this._rootRot, this._posePos[i]);
-      this._xPos[i][0] += ARRIVAL.x; this._xPos[i][2] += ARRIVAL.z;
-      m3mul(this._xRot[i], this._rootRot, this._poseRot[i]);
-    }
   }
 
   // Blend the current pose toward the one saved in _xPos/_xRot (w = 1: all of it).
@@ -859,13 +794,13 @@ class DriverRig {
     F.time = time; F.valid = true;
   }
 
-  // Into _xPos/_xRot: the last on-foot pose kept on `out` if it is recent, else the synthetic arrival pose. The kept
+  // Into _xPos/_xRot: the last on-foot pose kept on `out`, if it is recent (else false: nothing to blend from). The kept
   // pose coasts on along each bone's last velocity (linear and angular), dying away over FOOT_COAST, so what the blend
   // into the boarding starts from keeps moving as the runner was (an inertialized transition, lite: no stall at the
   // switch while the boarding keys get going from rest).
-  _enterFrom(out, profile, car, doorOpen, time) {
+  _enterFrom(out, time) {
     const F = out.foot, tau = F ? time - F.time : -1;
-    if (!F || !F.valid || tau < 0 || tau > 0.5) { this._arrivalPose(profile, car, doorOpen); return; }
+    if (!F?.valid || tau < 0 || tau > 0.5) return false;
     const dt = F.time - F.prevTime;
     // drift per unit of last-frame motion: integral of exp(-s / FOOT_COAST) over the time since that pose, / dt
     const k = F.prevTime >= 0 && dt > 1e-4 && dt < 0.1 ? FOOT_COAST * (1 - Math.exp(-tau / FOOT_COAST)) / dt : 0;
@@ -884,11 +819,12 @@ class DriverRig {
       m3mul(D, E, XR);
       m3copy(XR, D);
     }
+    return true;
   }
 
   // Fire: seated, the left hand pulls the door down by its inside handle (looking at it), then goes to the wheel.
   _poseFire(profile, car, t, doorOpen) {
-    const hs = profile?.heightScale ?? 1;
+    const hs = profile.heightScale;
     const wheel = steerWheelInfo(car.model);
     const wDoor = !wheel.hasDoor ? 0 : 1 - smoothstep(0.24, 0.50, t);      // (let go half way down: it drops shut and latches)
     this._poseSeated(profile, car, 0.45 * wDoor * (1 - smoothstep(0.20, 0.40, t)));
@@ -909,14 +845,14 @@ class DriverRig {
     // elbow: from up (pulling the door down) round the front (in toward the wheel) to low and tucked
     const u1 = Math.min(1, 2 * (1 - wDoor)), u2 = Math.max(0, 1 - 2 * wDoor);
     const pole = [lerp(lerp(-0.25, 0.3, u1), -0.30, u2), lerp(lerp(1.0, 0.0, u1), -0.90, u2), lerp(lerp(0.25, -0.6, u1), 0.30, u2)];
-    this._solveLimbIK(BONE.upperArmL, BONE.forearmL, BONE.handL, T, pole, this.lenUpperArmL * hs, this.lenForearmL * hs);
+    this._solveLimbIK(BONE.upperArmL, T, pole, hs);
     this._orientHandNatural('L', seatRot, 1 - wDoor);
   }
 
   // ---------------------------------------------------------------- MAIN PUBLIC POSE ENTRYPOINT
   // Writes 22 x 12 skinning matrices + 12 helmet floats + eye/gaze vectors into `out` in WORLD space.
   pose(out, state) {
-    const { profile, mode = 'drive', t = 0, time = 0, runner, doorOpen = 0, mark, groundY, car } = state;
+    const { profile, mode = 'drive', t = 0, time = 0, runner, doorOpen = 0, groundY, car } = state;
     m3fromQuat(this._carR, car.quat);
     const carPos = car.pos;
 
@@ -928,7 +864,7 @@ class DriverRig {
       return out;
     }
     if (mode === 'fire') {
-      if (car.model?.driverRig) poseRB17Board(this, profile, car, mode, clamp(t, 0, 1), doorOpen);
+      if (car.model.driverRig) poseRB17Board(this, profile, car, mode, clamp(t, 0, 1), doorOpen);
       else this._poseFire(profile, car, clamp(t, 0, 1), doorOpen);
       this._emitWorld(out, carPos, this._carR);
       return out;
@@ -936,31 +872,30 @@ class DriverRig {
     // 2. Climbing into the 499P cockpit
     if (mode === 'enter') {
       const te = clamp(t, 0, 1);
-      if (te < 0.06) this._enterFrom(out, profile, car, doorOpen, time);
-      if (car.model?.driverRig) poseRB17Board(this, profile, car, mode, te, doorOpen);
+      // out of the runner's last stride, whatever it left, into the boarding
+      const from = te < 0.06 && this._enterFrom(out, time);
+      if (car.model.driverRig) poseRB17Board(this, profile, car, mode, te, doorOpen);
       else this._poseEnter(profile, car, te, doorOpen);
+      if (from) this._crossfadeFrom(1 - smoothstep(0, 0.06, te));
       this._emitWorld(out, carPos, this._carR);
       return out;
     }
 
-    // 3. On foot: the live runner (human WASD or AI: 'wait' | 'run' | 'dsq'), or without one, standing on the mark
-    const seed = profile?.stanceSeed ?? 0.25;
+    // 3. On foot: the live runner (human WASD or AI: 'wait' | 'run' | 'dsq')
+    const seed = profile.stanceSeed;
     const breath = Math.sin(time * (2.1 + seed * 0.6) + seed * TAU);
     const sway = 0.06 * Math.sin(time * 0.37 + seed * 9.1);
     const reachTargetLocal = (px, py, pz, yaw) => {
       const wheel = steerWheelInfo(car.model);
-      const ext = doorPoint(wheel, car.model?.driverRig ? PADDLE : DOOR_EXT_HANDLE, doorOpen, [0, 0, 0]);
+      const ext = doorPoint(wheel, wheel.handle, doorOpen, [0, 0, 0]);
       m3vec(this._tmpV, this._carR, ext);
       const wx = carPos[0] + this._tmpV[0] - px, wy = carPos[1] + this._tmpV[1] - py, wz = carPos[2] + this._tmpV[2] - pz;
       const cy = Math.cos(-yaw), sy = Math.sin(-yaw);
       return [wx * cy + wz * sy, wy, -wx * sy + wz * cy];
     };
 
-    const px = runner ? runner.x : (mark ?? carPos)[0], pz = runner ? runner.z : (mark ?? carPos)[2], yaw = runner ? runner.yaw : 0;
-    const py = groundY ? groundY(px, pz) : (mark ? mark[1] : carPos[1]);
-    if (!runner) {
-      this._poseRunner(profile, { speed: 0, breath, headYaw: sway });
-    } else if (mode === 'dsq' || runner.dsq) {
+    const { x: px, z: pz, yaw } = runner, py = groundY ? groundY(px, pz) : carPos[1];
+    if (runner.dsq) {
       // jump start: stood up off the mark, head down
       this._poseRunner(profile, { speed: 0, breath, headPitch: -0.35, lean: 0.04 });
     } else {
@@ -968,7 +903,7 @@ class DriverRig {
       this._poseRunner(profile, {
         speed: runner.speed || 0, phase: runner.phase || 0, accel: runner.accel || 0, turnRate: runner.turnRate || 0,
         breath, headYaw: (runner.speed || 0) < 0.05 ? sway : 0,
-        lean: car.model?.driverRig ? .34 * reach : 0, reach, reachTarget: reach > 0.001 ? reachTargetLocal(px, py, pz, yaw) : null,
+        lean: car.model.driverRig ? .34 * reach : 0, reach, reachTarget: reach > 0.001 ? reachTargetLocal(px, py, pz, yaw) : null,
       });
     }
     v3set(this._rootPos, px, py, pz);
@@ -987,7 +922,6 @@ function makeDriverPose() {
     eye: new Float32Array(3),
     headFwd: new Float32Array(3),
     headUp: new Float32Array(3),
-    visible: false,
   };
 }
 

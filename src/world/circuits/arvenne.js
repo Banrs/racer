@@ -7,7 +7,6 @@ const ARVENNE = {
   id: 'arvenne',
   name: "Circuit du Val d'Arvenne",
   shortName: "Val d'Arvenne",
-  blurb: '5.2 km through an alpine valley and along the lake shore.',
   laps: 3,
   credits: [],
 
@@ -67,7 +66,7 @@ const ARVENNE = {
       ['belvedere', 1.0, 12.6], ['descent', 0.5, 15.6], ['descent', 1.0, 15.2], ['sweepL', 1.0, 14.7],
       ['telepherique', 1.0, 14.2], ['chalets2', 0.5, 14.0], ['finish', 0.5, 14.0],
     ],
-    elevInterp: 'smooth', elevSmooth: 26, datum: 0,
+    elevSmooth: 26,
   },
 
   // Half-width overrides: [from, to, halfWidth].

@@ -139,10 +139,9 @@ class Game {
     this.rs = [];
     for (let i = 0; i < 20; i++) this.rs.push(makeRenderState());
     this._driverPoses = Array.from({ length: 20 }, makeDriverPose);
-    this._driverMarks = Array.from({ length: 20 }, () => new Float32Array(3));
     this._boardStage = {};
     this._driverCar = { pos: null, quat: null, model: null, wheelSteer: 0, throttle: 0, brake: 0, headPose: null };
-    this._driverState = { profile: null, mode: 'drive', t: 0, time: 0, board: null, runner: null, doorOpen: 0, mark: null, groundY: null, car: this._driverCar };
+    this._driverState = { profile: null, mode: 'drive', t: 0, time: 0, runner: null, doorOpen: 0, groundY: null, car: this._driverCar };
     this._driverClock = 0;
     this._drvLoc = {}; this._drvW = [0, 0, 0]; this._drvHint = -1;
     this._groundFn = (x, z) => {
@@ -267,12 +266,6 @@ class Game {
           : suitPri.map((c, k) => 0.18 + c * 0.68 + suitAcc[k] * 0.14);
         this.people.setStyle(i, suitPri, suitAcc, helmBase, pr.suitPattern, pr.helmetPattern, pr.build, pr.stanceSeed);
         this.people.resetMotion(i);
-      }
-      const b = r.cars[i]?.board;
-      if (b) {
-        const p = this.track.toWorld(b.s, b.d);
-        const m = this._driverMarks[i];
-        m[0] = p[0]; m[1] = p[1]; m[2] = p[2];
       }
     });
     if (this.people) this.people.visible = n;
@@ -480,10 +473,8 @@ class Game {
         dState.mode = st ? st.stage : 'drive';
         dState.t = st ? st.t : 1;
         dState.time = this._driverClock;
-        dState.board = c.board || null;
         dState.runner = c.runner || null;
         dState.doorOpen = rs.door;
-        dState.mark = this._driverMarks[i];
         dState.groundY = groundFn;
         rig.pose(this._driverPoses[i], dState);
       }

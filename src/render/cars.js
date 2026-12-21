@@ -400,7 +400,7 @@ fn streakLayer(p: vec2f, dir: vec2f, fast: f32, wet: f32, fw: f32, travel: f32) 
 
 function wetCarWgsl(model, cabin) {
   const closed = !!(model.interiorCut && cabin);
-  const eye = model.anchors?.driverEye ?? model.anchors?.cockpit ?? [0, 0.75, 0.0];
+  const eye = model.anchors?.cockpit ?? model.anchors?.driverEye ?? [0, 0.75, 0.0];
   const clo = closed ? cabin.lo : [0, 0, 0];
   const chi = closed ? cabin.hi : [0, 0, 0];
   const ccut = closed ? cabin.cut : [0, 0, 0, -1];
@@ -1006,7 +1006,7 @@ function toMesh(part, label, bodyModel, storage = false) {
 // on the centreline, at its foot and at its top (the front-most points, so that glass inside the cabin, such as a
 // display's, does not count).
 function cabinFromGlass(m) {
-  const eye = m.anchors?.driverEye ?? m.anchors?.cockpit;
+  const eye = m.anchors?.cockpit ?? m.anchors?.driverEye;
   if (!eye) return null;
   const lo = [Infinity, Infinity, Infinity], hi = [-Infinity, -Infinity, -Infinity];
   const mid = [], all = [];
@@ -1403,7 +1403,7 @@ class Cars {
       let cockpitGlass = null;
       if (m.interiorCut && cabin?.glass) {
         const [by, bz, sy, sz] = cabin.glass;
-        const eye = m.anchors?.driverEye ?? m.anchors?.cockpit ?? [0, 0.75, 0];
+        const eye = m.anchors?.cockpit ?? m.anchors?.driverEye ?? [0, 0.75, 0];
         const disp = m.anchors?.wheelDisplay?.centre;
         const mBoxes = (m.mirrorOptics || []).map((o) => o.box).filter(Boolean);
         const isExteriorGlass = (cx, cy, cz) => {

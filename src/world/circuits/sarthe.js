@@ -9,7 +9,7 @@ const ST = SARTHE_STRUCTURES;
 // straight and first curve, opposite the pits, with a deeper roof section over the line carrying the main
 // screen; the pit-side and corner stands as separate, smaller buildings in the same language. s: lap positions of the
 // ends, or from: the mapped stands whose lap extent it takes; the distance from the track follows the mapped stands (fit: 'const' keeps it parallel to the track) unless dF
-// is given. One object for the terrain platforms and the structures, so both read the same (cached) plan.
+// is given. One object for the tree-free ground and the structures, so both read the same (cached) plan.
 const GRANDSTANDS = {
   stands: ST.stands, margin: 6,
   buildings: [
@@ -79,24 +79,22 @@ const SARTHE = {
     fields: { size: 210, hedge: 0.55 },
     trees: { reach: 330, species: 'country', fieldEdges: [[2400, 7560], [7800, 9050], [10100, 10800]] },
     snowLine: 9000, treeLine: 9000,
-    // building sites: the paddock laid out in the start/finish frame (a along the track, l across, + = left), then
-    // level platforms shaped like each surveyed grandstand and building, and mounds raised under the spectator banks
+    // where no trees grow: the paddock laid out in the start/finish frame (a along the track, l across, + = left), the
+    // surveyed grandstands and the view from them, the buildings and the spectator banks. The ground is the survey's.
     sites: [
-      { name: 'paddock', track: true, a0: -150, a1: 300, l0: -86, l1: -9, blend: 16 },
-      { name: 'grandstands', grandstands: GRANDSTANDS, blend: 6 },
-      ...ST.buildings.map((g) => ({ name: g.name, footprint: g.pts, blend: 5 })),
-      ...ST.banks.map((g) => ({ name: g.name, bank: g, raise: 2.6, blend: 9 })),
+      { name: 'paddock', track: true, a0: -150, a1: 300, l0: -86, l1: -9 },
+      { name: 'grandstands', grandstands: GRANDSTANDS },
+      ...ST.buildings.map((g) => ({ name: g.name, footprint: g.pts })),
+      ...ST.banks.map((g) => ({ name: g.name, bank: g })),
     ],
   },
 
   // ---- venue (see src/world/trackside/trackside.js)
   venue: {
     stadium: { start: -740, end: 1720, signals: [[-442,0],[-133,0],[94,1],[302,0],[556,0],[795,1],[1184,0]] },
-    // Venue footprint only. The entire pit lane and its markings
-    // follow the independent route in sarthe_circuit.bin.
-    pits: { a0: -9, a1: 285, lane: [-113,393], front: 22.3 },
+    // the paddock's extent; the pit lane and its markings follow their own route in sarthe_circuit.bin
+    pits: { lane: [-113,393] },
     pitWing: true,                       // the pit building under a wing roof like the grandstand's (trackside.js)
-    followGrade: true,
     // the surveyed footbridges (the first one carries the game's wordmark); the Passerelle after the Dunlop chicane
     // (OSM w256129642) is the Dunlop bridge, a tyre-shaped arch
     bridges: SARTHE_OVERHEAD.bridges.map((b, i) => [b.s, i === 0 ? 'wordmark' : 'circuit', b.kind]),

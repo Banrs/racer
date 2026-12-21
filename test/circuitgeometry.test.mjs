@@ -13,7 +13,7 @@ for (const id of ['nordschleife', 'nurburgring24h', 'spa', 'sarthe']) {
   tracks[id] = getTrack(id);
 }
 // The ground a car meets at station i, signed offset d from the centreline.
-const ground = (t, i, d) => t.surveyedGround(t.px[i] + t.lx[i] * d, t.pz[i] + t.lz[i] * d, 0).y;
+const ground = (t, i, d) => t.surveyedGround(t.px[i] + t.lx[i] * d, t.pz[i] + t.lz[i] * d).y;
 
 // The overpasses: [side (0 left, 1 right), first station, last station] of each deck's run-off.
 const DECKS = {

@@ -26,7 +26,6 @@ import { IMP } from './shaders.js';
 import { UP as Y, add, cross, nrm as norm } from '../geom.js';
 
 const CODE = { BARK: 0, TWIG: 1, ROCK: 2, WOOD: 3, LEAF: 8 };
-const IMP_ROWS = IMP.ROWS;          // rows of the impostor hull
 const dot = (a, b) => a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
 
 class VegBuilder extends MeshBuilder {
@@ -110,7 +109,7 @@ const S = {
   larch: { kind: 'conifer', H: 23, TR: 0.3, R: 3.4, cb: 0.18, whorl: 0.45, per: 4, inter: 2, ang0: 1.75, ang1: 1.0, droop: 0.42, upturn: 0.45,
     layer: FOLIAGE.LARCH, spray: 1.1, sprayAng: 0.65, bare: 0.12, hang: 0.45, profile: 'larch', nUp: 0.5, flare: 0.6, bark: [0.78, 0.55, 0.46], dead: 0.6, keep: 0.3, gap: 0.4, dup: 0.1, tubeSides: 3, tubeMin: 0.8, shell: 2.0, roll: 1.2 },
   pine: { kind: 'pine', H: 23, TR: 0.29, R: 4.2, cb: 0.6, whorl: 1.25, per: 3, ang0: 1.43, ang1: 0.98, droop: 0.12, upturn: 0.21,
-    layer: FOLIAGE.PINE, spray: 1.15, profile: 'umbrella', nUp: 0.8, flare: 0.35, bark: [0.88, 0.6, 0.47], dead: 0.8, keep: 0.3 },
+    layer: FOLIAGE.PINE, spray: 1.15, profile: 'umbrella', nUp: 0.8, flare: 0.35, bark: [0.88, 0.6, 0.47], keep: 0.3 },
   oak: { kind: 'broad', H: 17, TR: 0.42, R: 7.2, cb: 0.24, layer: FOLIAGE.OAK, spray: 1.1, pts: 2.9, D: 0.5, trop: 0.02, cpn: 6.2, lumps: 0.22,
     profile: 'oak', nUp: 0.6, flare: 0.45, bark: [0.62, 0.6, 0.57], keep: 0.3, shell: 0.55 },
   beech: { kind: 'broad', H: 24, TR: 0.36, R: 5.4, cb: 0.34, layer: FOLIAGE.BEECH, spray: 1.1, pts: 3.1, D: 0.5, trop: 0.12, cpn: 6.6, lumps: 0.14,
@@ -132,9 +131,9 @@ const S = {
 };
 
 // Types per environment. var: overrides on the species (variants: forest-grown, open-grown, young, leaning ...).
-// lod: [full->reduced, reduced->impostor or cull] in metres at 1080p / 55 degrees; imp: has an impostor;
+// lod: [full->impostor], or without one [full->reduced, reduced->cull], in metres at 1080p / 55 degrees; imp: has an impostor;
 // shadow: furthest shadow cascade it casts into (0..3). (New types go at the end: trees.js places by index.)
-const T_TREE = { lod: [70, 70], imp: true, shadow: 3 };
+const T_TREE = { lod: [70], imp: true, shadow: 3 };
 const T_SMALL = { lod: [16, 70], imp: false, shadow: 1 };
 const T_PROP = { lod: [30, 95], imp: false, shadow: 1 };
 const ENV_TYPES = {
@@ -164,8 +163,8 @@ const ENV_TYPES = {
     { sp: 'oak', var: { seed: 229, spray: 1.28, H: 15.4, R: 7.6, lean: 0.065, cb: 0.195, lumps: 0.29 }, ...T_TREE, role: 'field' },
     { sp: 'oak', var: { seed: 233, H: 19, R: 5.5, cb: 0.4 }, ...T_TREE, role: 'broad' },
     { sp: 'poplar', var: { seed: 239 }, ...T_TREE, role: 'poplar' },
-    { sp: 'hedge', var: { seed: 241 }, ...T_TREE, lod: [56, 56], role: 'hedge' },
-    { sp: 'hedge', var: { seed: 251, H: 4.6, R: 2.6, layer: FOLIAGE.OAK, spray: 0.75, cpn: 1.4 }, ...T_TREE, lod: [56, 56], role: 'hedge' },
+    { sp: 'hedge', var: { seed: 241 }, ...T_TREE, lod: [56], role: 'hedge' },
+    { sp: 'hedge', var: { seed: 251, H: 4.6, R: 2.6, layer: FOLIAGE.OAK, spray: 0.75, cpn: 1.4 }, ...T_TREE, lod: [56], role: 'hedge' },
     { sp: 'bramble', var: { seed: 257 }, ...T_SMALL, role: 'bush' },
     { sp: 'fern', var: { seed: 263, fronds: 9, H: 0.95 }, ...T_SMALL, lod: [14, 55], role: 'fern' },
     { sp: 'log', var: { seed: 269, TR: 0.22 }, ...T_PROP, role: 'log' },
@@ -763,8 +762,8 @@ function growVegetation(env) {
     // edges between rows enclose it), plus a margin
     const hx = bounds.rh * 1.03 + 0.05, hy = 0.5 * (bounds.y1 - bounds.y0) * 1.03 + 0.05, cy = (bounds.y0 + bounds.y1) / 2;
     const prof = [];
-    for (let r = 0; r <= IMP_ROWS; r++) {
-      const yr = cy + (r / IMP_ROWS * 2 - 1) * hy, dy = 2 * hy / IMP_ROWS;
+    for (let r = 0; r <= IMP.ROWS; r++) {
+      const yr = cy + (r / IMP.ROWS * 2 - 1) * hy, dy = 2 * hy / IMP.ROWS;
       let w = 0;
       for (let i = 0; i < src.vcount; i++) {
         const y = src.f32[i * 8 + 1];
@@ -780,9 +779,9 @@ function growVegetation(env) {
     const ranges = [appendInto(mb, g.mb), appendInto(mb, g.mr)];
     return { def, P, ranges, bounds };
   });
-  // the impostor hull: 3 x (IMP_ROWS + 1) vertex ids (the impostor pipeline reads no vertex buffer)
+  // the impostor hull: 3 x (IMP.ROWS + 1) vertex ids (the impostor pipeline reads no vertex buffer)
   const hullFirst = mb.icount;
-  for (let r = 0; r < IMP_ROWS; r++) for (let c = 0; c < 2; c++) {
+  for (let r = 0; r < IMP.ROWS; r++) for (let c = 0; c < 2; c++) {
     const a = r * 3 + c;
     mb.tri(a, a + 1, a + 4); mb.tri(a, a + 4, a + 3);
   }

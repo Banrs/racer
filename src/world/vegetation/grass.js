@@ -15,7 +15,7 @@ const DENS_BAND = 7;         // on the meadow behind the barrier
 const BAND0 = 0.4, BAND = 11;      // the meadow band starts this far behind the barrier line and is this wide (m)
 const MESH_OUTER = 3.0;      // the corridor mesh reaches this far behind the barrier; terrain takes over beyond
 // blades per tuft by quality: drawing fewer of a tuft's blades thins it evenly (each blade is placed by its own hash)
-const BLADES = { low: 8, medium: 10, high: 14, ultra: 16 };
+const BLADES = { medium: 10, high: 14, ultra: 16 };
 
 const MAX_BLADES = Math.max(...Object.values(BLADES));
 
@@ -176,7 +176,7 @@ class Grass {
   // Lateral strips of grass at centreline sample i on a side, as distances beyond the track edge:
   // out = [a0, b0, a1, b1 (verge), a2, b2 (meadow band behind the barrier)]. Empty strips have b <= a.
   _strips(i, side, out) {
-    const tr = this.track, w = tr.runW[side][i], rt = tr.runType[side][i];
+    const tr = this.track, w = tr.runW[side][i];
     const e0 = tr.surveyRoad ? tr.surveyRoad.kerbReach[2*i+side]+0.3 : tr.kerb[side][i] ? KERB_W+0.18 : 0.3;
     out[0] = out[1] = out[2] = out[3] = 0;
     if (tr.surveyRoad) {
@@ -199,8 +199,8 @@ class Grass {
           }
         }
       }
-    } else if (rt === SURF.GRASS) { out[0] = e0; out[1] = Math.max(e0, w - 0.3); }
-    else if (rt === SURF.GRAVEL) { out[0] = e0; out[1] = Math.max(e0, GRAVEL_INSET - 0.2); out[2] = w - GRAVEL_OUTSET + 0.2; out[3] = Math.max(out[2], w - 0.3); }
+    } else if (tr.runType[side][i] === SURF.GRASS) { out[0] = e0; out[1] = Math.max(e0, w - 0.3); }
+    else if (tr.runType[side][i] === SURF.GRAVEL) { out[0] = e0; out[1] = Math.max(e0, GRAVEL_INSET - 0.2); out[2] = w - GRAVEL_OUTSET + 0.2; out[3] = Math.max(out[2], w - 0.3); }
     out[4] = w + BAND0; out[5] = w + BAND0 + BAND;
     return out;
   }
@@ -296,7 +296,7 @@ class Grass {
           nx = -ls * lx - grade * tx; nz = -ls * lz - grade * tz;
           const nl = Math.hypot(nx, 1, nz); nx /= nl; nz /= nl;
           if (tr.surveyRoad) {
-            const ground = tr.surveyedGround(x, z, -beyond);
+            const ground = tr.surveyedGround(x, z);
             if (ground.gravelFraction >= 0) {
               if (rnd() < ground.gravelFraction) continue;
             } else if (ground.material >= 0 && ground.material !== SURF.GRASS) continue;

@@ -7,12 +7,10 @@ import { FOLIAGE, LEAF_ROUGH } from './foliagetex.js';
 
 const IMP = { F: 7, FW: 96, FH: 192, ROWS: 5 };  // frames per side, frame size in texels, rows of the impostor hull
 const MAX_TYPES = 16;
-const CROWN_SWEEP_BIAS = 0.18;
-const VEG_VIEWS = 5;                             // main view + four shadow cascades
-const TYPE_FLOATS = 24;                          // floats per type in the type table (six vec4)
+const VIEWS = 5;                                 // main view + four shadow cascades
 
 // Instance: a = base xyz, yaw; b = scale, type, seed, tint.
-// Type: lod = full->reduced, reduced->far (m), fade widths; imp = crown radius, y0, y1, impostor layer (-1 none);
+// Type: lod = full->reduced, reduced->far (m; one distance for a type with an impostor), fade widths; imp = crown radius, y0, y1, impostor layer (-1 none);
 //       look = bark tint, translucency; misc = list offset, last shadow cascade, foliage roughness, mesh flags (1 = undergrowth);
 //       prof0, prof1.xy: the crown's half-width (share of the impostor's) at the hull's six rows in a side view
 const WGSL_VEG_TYPES = /* wgsl */`
@@ -241,12 +239,7 @@ fn vegGrad(in: VOut) -> VegGrad {
 // The atlas holds one plane per blade half, so the curvature and waviness of a real blade, which spread its glint over
 // part of the leaf, are folded into a wider lobe (as Toksvig folds a normal map's spread into roughness): at 0.48 whole
 // leaves lit up white against the sun like blossom.
-fn leafRough(layer: i32) -> f32 {
-  if (layer <= ${FOLIAGE.PINE}) { return ${LEAF_ROUGH[FOLIAGE.PINE]}; }
-  if (layer == ${FOLIAGE.DEAD}) { return ${LEAF_ROUGH[FOLIAGE.DEAD]}; }
-  if (layer == ${FOLIAGE.CHESTNUT}) { return ${LEAF_ROUGH[FOLIAGE.CHESTNUT]}; }
-  return ${LEAF_ROUGH[FOLIAGE.OAK]};
-}
+const LEAF_ROUGH = array<f32, ${LEAF_ROUGH.length}>(${LEAF_ROUGH});
 // toEye: unit vector from the surface toward the viewer
 fn vegSurface(in: VOut, toEye: vec3f, dist: f32, grad: VegGrad, front: bool) -> VegS {
   let dpx = grad.px; let dpy = grad.py;
@@ -290,7 +283,7 @@ fn vegSurface(in: VOut, toEye: vec3f, dist: f32, grad: VegGrad, front: bool) -> 
     let r = in.col.a;
     col *= mix(vec3f(0.7, 0.8, 0.93), vec3f(1.27, 1.16, 0.96), r);
     col = mix(col, vec3f(luma(col)), 0.2);
-    var rough = leafRough(layer);
+    var rough = LEAF_ROUGH[layer];
     if (!front && layer >= ${FOLIAGE.OAK} && layer != ${FOLIAGE.DEAD}) {
       col = mix(col * 1.3, vec3f(luma(col) * 1.3), 0.18);
       rough = min(rough + 0.18, 0.85);
@@ -521,69 +514,42 @@ fn impNormal(fr: f32, uv: vec2f, layer: i32, lvl: f32) -> vec4f {
   return textureSampleLevel(impN, vsamp, impUV(fr, uv, lvl), layer, lvl);
 }
 
-// Deterministic barycentric frame blend: 3-way on near/mid impostors (offset == true), 2-way top-weight on far
+// Deterministic barycentric frame blend: 3-way on near/mid impostors (offset == true), the two heaviest frames on far
 // impostors (offset == false). Avoids stochastic frame-pick stipple and animated alpha-dither shimmer.
 fn impShade(in: IOut, offset: bool) -> GOutD {
   if (outsideLod(in.pos.xy, in.fade)) { discard; }
   let layer = i32(in.rot.w); let lvl = in.rot.z;
   let boost = 1.0 + lvl * 0.3;
-  var col: vec3f;
-  var Nl: vec3f;
-  var depthZ: f32;
-  var ao: f32;
-  if (offset) {
-    // A frame's uv outside the baked square contributes no coverage (impSample returns alpha 0)
-    // and its normal weight is zero, so skip both fetches for empty hull texels and zero weights.
-    let use0 = in.w.x > 0.0 && all(in.uv0 > vec2f(0.0)) && all(in.uv0 < vec2f(1.0));
-    let use1 = in.w.y > 0.0 && all(in.uv1 > vec2f(0.0)) && all(in.uv1 < vec2f(1.0));
-    let use2 = in.w.z > 0.0 && all(in.uv2 > vec2f(0.0)) && all(in.uv2 < vec2f(1.0));
-    if (!(use0 || use1 || use2)) { discard; }
-    var a0 = vec4f(0.0); var a1 = vec4f(0.0); var a2 = vec4f(0.0);
-    if (use0) { a0 = impSample(in.fr.x, in.uv0, layer, lvl); }
-    if (use1) { a1 = impSample(in.fr.y, in.uv1, layer, lvl); }
-    if (use2) { a2 = impSample(in.fr.z, in.uv2, layer, lvl); }
-    let cov = a0.a * in.w.x + a1.a * in.w.y + a2.a * in.w.z;
-    if (cov * boost < 0.5) { discard; }
-    let cw0 = in.w.x * a0.a; let cw1 = in.w.y * a1.a; let cw2 = in.w.z * a2.a;
-    let inv = 1.0 / max(cw0 + cw1 + cw2, 1e-4);
-    let b0 = cw0 * inv; let b1 = cw1 * inv; let b2 = cw2 * inv;
-    col = a0.rgb * b0 + a1.rgb * b1 + a2.rgb * b2;
-    var s0 = vec3f(0.0); var s1 = vec3f(0.0); var s2 = vec3f(0.0);
-    var z0 = 0.0; var z1 = 0.0; var z2 = 0.0;
-    var o0 = 0.0; var o1 = 0.0; var o2 = 0.0;
-    if (cw0 > 0.0) { let n0 = impNormal(in.fr.x, in.uv0, layer, lvl); s0 = octDecode(n0.xy * 2.0 - 1.0) * b0; z0 = n0.z * b0; o0 = n0.w * b0; }
-    if (cw1 > 0.0) { let n1 = impNormal(in.fr.y, in.uv1, layer, lvl); s1 = octDecode(n1.xy * 2.0 - 1.0) * b1; z1 = n1.z * b1; o1 = n1.w * b1; }
-    if (cw2 > 0.0) { let n2 = impNormal(in.fr.z, in.uv2, layer, lvl); s2 = octDecode(n2.xy * 2.0 - 1.0) * b2; z2 = n2.z * b2; o2 = n2.w * b2; }
-    Nl = normalize(s0 + s1 + s2 + vec3f(0.0, 1e-4, 0.0));
-    depthZ = z0 + z1 + z2;
-    ao = o0 + o1 + o2;
-  } else {
-    var fA = in.fr.x; var uA = in.uv0; var wA = in.w.x;
-    var fB = in.fr.y; var uB = in.uv1; var wB = in.w.y;
-    if (in.w.z > wA && wA <= wB) { fA = in.fr.z; uA = in.uv2; wA = in.w.z; }
-    else if (in.w.z > wB) { fB = in.fr.z; uB = in.uv2; wB = in.w.z; }
-    let ws = 1.0 / max(wA + wB, 1e-4);
-    wA *= ws; wB *= ws;
-    let useA = wA > 0.0 && all(uA > vec2f(0.0)) && all(uA < vec2f(1.0));
-    let useB = wB > 0.0 && all(uB > vec2f(0.0)) && all(uB < vec2f(1.0));
-    if (!(useA || useB)) { discard; }
-    var aA = vec4f(0.0); var aB = vec4f(0.0);
-    if (useA) { aA = impSample(fA, uA, layer, lvl); }
-    if (useB) { aB = impSample(fB, uB, layer, lvl); }
-    let cov = aA.a * wA + aB.a * wB;
-    if (cov * boost < 0.5) { discard; }
-    let cwA = wA * aA.a; let cwB = wB * aB.a;
-    let inv = 1.0 / max(cwA + cwB, 1e-4);
-    let bA = cwA * inv; let bB = cwB * inv;
-    col = aA.rgb * bA + aB.rgb * bB;
-    var sA = vec3f(0.0); var sB = vec3f(0.0);
-    var oA = 0.0; var oB = 0.0;
-    if (cwA > 0.0) { let nA = impNormal(fA, uA, layer, lvl); sA = octDecode(nA.xy * 2.0 - 1.0) * bA; oA = nA.w * bA; }
-    if (cwB > 0.0) { let nB = impNormal(fB, uB, layer, lvl); sB = octDecode(nB.xy * 2.0 - 1.0) * bB; oB = nB.w * bB; }
-    Nl = normalize(sA + sB + vec3f(0.0, 1e-4, 0.0));
-    depthZ = 0.5;
-    ao = oA + oB;
+  var w = in.w;
+  if (!offset) {
+    if (w.z <= min(w.x, w.y)) { w.z = 0.0; } else if (w.x <= w.y) { w.x = 0.0; } else { w.y = 0.0; }
+    w /= max(w.x + w.y + w.z, 1e-4);
   }
+  // A frame's uv outside the baked square contributes no coverage (impSample returns alpha 0)
+  // and its normal weight is zero, so skip both fetches for empty hull texels and zero weights.
+  let use0 = w.x > 0.0 && all(in.uv0 > vec2f(0.0)) && all(in.uv0 < vec2f(1.0));
+  let use1 = w.y > 0.0 && all(in.uv1 > vec2f(0.0)) && all(in.uv1 < vec2f(1.0));
+  let use2 = w.z > 0.0 && all(in.uv2 > vec2f(0.0)) && all(in.uv2 < vec2f(1.0));
+  if (!(use0 || use1 || use2)) { discard; }
+  var a0 = vec4f(0.0); var a1 = vec4f(0.0); var a2 = vec4f(0.0);
+  if (use0) { a0 = impSample(in.fr.x, in.uv0, layer, lvl); }
+  if (use1) { a1 = impSample(in.fr.y, in.uv1, layer, lvl); }
+  if (use2) { a2 = impSample(in.fr.z, in.uv2, layer, lvl); }
+  let cov = a0.a * w.x + a1.a * w.y + a2.a * w.z;
+  if (cov * boost < 0.5) { discard; }
+  let cw0 = w.x * a0.a; let cw1 = w.y * a1.a; let cw2 = w.z * a2.a;
+  let inv = 1.0 / max(cw0 + cw1 + cw2, 1e-4);
+  let b0 = cw0 * inv; let b1 = cw1 * inv; let b2 = cw2 * inv;
+  let col = a0.rgb * b0 + a1.rgb * b1 + a2.rgb * b2;
+  var s0 = vec3f(0.0); var s1 = vec3f(0.0); var s2 = vec3f(0.0);
+  var z0 = 0.0; var z1 = 0.0; var z2 = 0.0;
+  var o0 = 0.0; var o1 = 0.0; var o2 = 0.0;
+  if (cw0 > 0.0) { let n0 = impNormal(in.fr.x, in.uv0, layer, lvl); s0 = octDecode(n0.xy * 2.0 - 1.0) * b0; z0 = n0.z * b0; o0 = n0.w * b0; }
+  if (cw1 > 0.0) { let n1 = impNormal(in.fr.y, in.uv1, layer, lvl); s1 = octDecode(n1.xy * 2.0 - 1.0) * b1; z1 = n1.z * b1; o1 = n1.w * b1; }
+  if (cw2 > 0.0) { let n2 = impNormal(in.fr.z, in.uv2, layer, lvl); s2 = octDecode(n2.xy * 2.0 - 1.0) * b2; z2 = n2.z * b2; o2 = n2.w * b2; }
+  let Nl = normalize(s0 + s1 + s2 + vec3f(0.0, 1e-4, 0.0));
+  let depthZ = z0 + z1 + z2;
+  let ao = o0 + o1 + o2;
   var s = surfaceDefault();
   s.albedo = col * in.look.rgb;
   s.N = rotY(Nl, in.rot.x, in.rot.y);
@@ -662,9 +628,9 @@ fn occluded(ctr: vec3f, rad0: f32) -> bool {
 }
 // main-view impostors beyond the shadow cascades (cu.cam.w): their own slots after every view's, and the last block
 // of vis (trees.js farBlock)
-const FAR_BLOCK = ${1 + 3 * VEG_VIEWS}u;
+const FAR_BLOCK = ${1 + 3 * VIEWS}u;
 fn emitFar(t: u32, i: u32, off: u32) {
-  let slot = (${VEG_VIEWS}u * cu.n.z + t) * 3u;
+  let slot = (${VIEWS}u * cu.n.z + t) * 3u;
   let k = atomicAdd(&args[slot * 5u + 1u], 1u);
   vis[FAR_BLOCK * cu.n.x + off + k] = i;
 }
@@ -679,18 +645,18 @@ fn remaining(dist: f32, centre: f32, width: f32, scale: f32) -> f32 {
 }
 fn lodCutoffs(T: TypeI, dist: f32, size: f32, hasImp: bool, lateral: f32) -> u32 {
   // Authored bands and widths are in metres. Quality and plant size are independent of render resolution.
-  var scales = vec2f(cu.k.z);
+  var scale = cu.k.y;
   // A crown rushing across the edge of the lens cannot resolve individual
   // sprays. Keep full trees straight ahead, undergrowth density and the
   // outer forest unchanged. Fade across the same interval for all passes.
   if (hasImp) {
     let sweep = smoothstep(0.035, 0.23, lateral);
-    scales = cu.k.xy * clamp(size, 0.8, 1.35) * (1.0 - ${CROWN_SWEEP_BIAS} * sweep);
+    scale = cu.k.x * clamp(size, 0.8, 1.35) * (1.0 - 0.18 * sweep);
   }
   // full mesh, then the reduced one (the same layout thinned, treegen.js), then the impostor or nothing; the shadow
   // casters follow the same cutoffs (GROUP1 lodInterval)
-  let full = remaining(dist, T.lod.x, T.lod.z, scales.x);
-  let reduced = max(full, remaining(dist, T.lod.y, T.lod.w, scales.y));
+  let full = remaining(dist, T.lod.x, T.lod.z, scale);
+  let reduced = max(full, remaining(dist, T.lod.y, T.lod.w, scale));
   // the second cascade serves receivers out to its far split (cu.ext.x); a tree past 0.4 of that casts there as the
   // reduced mesh, faded over a band as wide as the view's switch (the full mesh's dappled self-shadowing matters on
   // the nearest crowns; full meshes in the whole cascade tripled its cost; switching at 0.6 instead of 0.4 cost 0.05 ms
@@ -704,7 +670,7 @@ fn lodCutoffs(T: TypeI, dist: f32, size: f32, hasImp: bool, lateral: f32) -> u32
   let I = inst[i];
   let t = u32(I.b.y);
   let T = types[t];
-  if (T.misc.w > 0.5 && fract(I.b.z) > cu.k.w) { return; }
+  if (T.misc.w > 0.5 && fract(I.b.z) > cu.k.z) { return; }
   let sc = I.b.x;
   let rel = I.a.xyz - cu.cam.xyz;
   let dist = length(rel);
@@ -740,7 +706,7 @@ fn lodCutoffs(T: TypeI, dist: f32, size: f32, hasImp: bool, lateral: f32) -> u32
       if (occluded(ctr, rad)) { continue; }
       if (m0) { emit(v, t, 0u, i, off); }
       if (m1) { emit(v, t, 1u, i, off); }
-      if (m2) { if (cu.cam.w > 0.0 && dist > cu.cam.w) { emitFar(t, i, off); } else { emit(v, t, 2u, i, off); } }
+      if (m2) { if (cu.cam.w > 0.0 && dist > cu.cam.w) { emitFar(t, i, off); } else { emit(v, t, 2u, i, off); atomicStore(&args[${(VIEWS + 1) * 15}u * cu.n.z + 1u], 1u); } }
     } else {
       // the two coarse cascades draw the reduced mesh where the view has the full one (lodInterval widens its band)
       let fullV = select(cuts.x, cuts.z, v == 2u);
@@ -789,4 +755,4 @@ const HIZ_DOWN_WGSL = /* wgsl */`
   textureStore(dst, vec2i(g.xy), vec4f(m, 0.0, 0.0, 0.0));
 }`;
 
-export { CROWN_SWEEP_BIAS, IMP, MAX_TYPES, VEG_VIEWS, TYPE_FLOATS, VEG_WGSL, IMP_WGSL, CULL_WGSL, CROWN_DEPTH, HIZ0_WGSL, HIZ_DOWN_WGSL };
+export { IMP, MAX_TYPES, VIEWS, VEG_WGSL, IMP_WGSL, CULL_WGSL, CROWN_DEPTH, HIZ0_WGSL, HIZ_DOWN_WGSL };

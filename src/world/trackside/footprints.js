@@ -1,7 +1,7 @@
 // Surveyed footprints (grandstands, banks, buildings) placed against the track. A footprint's corners are taken
 // into track coordinates (s along the lap, dd metres out from the centreline on one side), cut back so nothing
 // reaches inside the barrier line plus a margin, and given a level base height from the track beside it. The
-// terrain platform (terraingen) and the structure built on it (trackside) both start from prepareFootprint(), so
+// tree-free ground (terraingen) and the structure built on it (trackside) both start from prepareFootprint(), so
 // they always agree. Plain math only: runs in Node for the tests.
 
 // Closest centreline projection: { s, d } with d metres left of the centreline (+) or right (-).

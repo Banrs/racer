@@ -6,7 +6,7 @@
 // Transparent texels carry the colour of the nearest geometry (a fattened under-pass), so filtering never pulls in
 // black; mips are alpha-weighted. Card space: x across 0..256, y along 0 (base) .. 512 (tip); sampled uv.y = 1 at
 // the base.
-import { gpu, shader, renderPipeline, fullscreenPipeline, vertexBuffer, indexBuffer, uniformBuffer } from '../../gpu/device.js';
+import { gpu, shader, renderPipeline, fullscreenPipeline, drawFullscreen, texture, buffer, vertexBuffer, indexBuffer, bindGroup } from '../../gpu/device.js';
 import { mulberry32, saturate } from '../../core/math.js';
 
 const FOLIAGE = { SPRUCE: 0, FIR: 1, LARCH: 2, PINE: 3, OAK: 4, POPLAR: 5, HEDGE: 6, FERN: 7, BUSH: 8, DEAD: 9, BEECH: 10, CHESTNUT: 11 };
@@ -14,8 +14,7 @@ const FOLIAGE_LAYERS = 12;
 // per layer: translucency of the material (thin broad leaves pass more light than needles; the leathery chestnut and
 // the waxy oak less than the thin beech and poplar leaf)
 const FOLIAGE_TRANS = [0.45, 0.4, 0.65, 0.45, 0.72, 0.8, 0.68, 0.85, 0.75, 0.15, 0.82, 0.64];
-// per layer: specular roughness of the leaves (shaders.js leafRough; trees.js gives it to the impostors). The shader
-// reads one value per group (the needles up to PINE, DEAD, CHESTNUT, the rest as OAK): keep each group equal.
+// per layer: specular roughness of the leaves (shaders.js; trees.js gives it to the impostors)
 const LEAF_ROUGH = [0.72, 0.72, 0.72, 0.72, 0.6, 0.6, 0.6, 0.6, 0.6, 0.62, 0.6, 0.52];
 // The length in metres a card of each layer stands for at scale 1: the cluster drawn on it then keeps its leaves and
 // needles at their measured sizes (below, per species), and treegen.js sizes its cards from this.
@@ -476,21 +475,15 @@ function downsamplePipeline() {
 }
 // Fills mips 1.. of every layer of an albedo/normal array pair (pipe: from downsamplePipeline()).
 function buildMips(enc, pipe, texA, texN, layers, mips) {
-  const d = gpu.device;
   const v = (t, layer, m) => t.createView({ dimension: '2d', baseArrayLayer: layer, arrayLayerCount: 1, baseMipLevel: m, mipLevelCount: 1 });
   for (let L = 0; L < layers; L++) for (let m = 1; m < mips; m++) {
-    const g = d.createBindGroup({ layout: pipe.getBindGroupLayout(0), entries: [{ binding: 0, resource: v(texA, L, m - 1) }, { binding: 1, resource: v(texN, L, m - 1) }] });
-    const pass = enc.beginRenderPass({ colorAttachments: [v(texA, L, m), v(texN, L, m)].map((view) => ({ view, loadOp: 'clear', storeOp: 'store', clearValue: [0, 0, 0, 0] })) });
-    pass.setPipeline(pipe); pass.setBindGroup(0, g); pass.draw(3); pass.end();
+    drawFullscreen(enc, pipe, [v(texA, L, m), v(texN, L, m)], [bindGroup(pipe, 0, [v(texA, L, m - 1), v(texN, L, m - 1)])], 'foliage-mip', [0, 0, 0, 0]);
   }
 }
 
 function createAlbedoNormalPair(label, w, h, layers, mips) {
-  const d = gpu.device, usage = GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.COPY_SRC;
-  return {
-    albedo: d.createTexture({ label: `${label}-albedo`, format: 'rgba8unorm-srgb', size: [w, h, layers], mipLevelCount: mips, usage }),
-    normal: d.createTexture({ label: `${label}-normal`, format: 'rgba8unorm', size: [w, h, layers], mipLevelCount: mips, usage }),
-  };
+  const make = (name, format) => texture(`${label}-${name}`, format, w, h, { layers, mips });
+  return { albedo: make('albedo', 'rgba8unorm-srgb'), normal: make('normal', 'rgba8unorm') };
 }
 function createMsaaTargets(w, h) {
   const d = gpu.device, usage = GPUTextureUsage.RENDER_ATTACHMENT;
@@ -532,8 +525,8 @@ async function createFoliageTextures() {
       depthStencil: { format: 'depth32float', depthWriteEnabled: true, depthCompare: 'greater-equal' },
       multisample: { count: 4 },
     });
-    const ubo = [0, 1].map((f) => { const b = uniformBuffer('foliage-fat', 16); d.queue.writeBuffer(b, 0, new Float32Array([f, 0, 0, 0])); return b; });
-    const groups = ubo.map((b) => d.createBindGroup({ layout: pipe.getBindGroupLayout(0), entries: [{ binding: 0, resource: { buffer: b } }] }));
+    const ubo = [0, 1].map((f) => buffer('foliage-fat', new Float32Array([f, 0, 0, 0]), GPUBufferUsage.UNIFORM));
+    const groups = ubo.map((b) => bindGroup(pipe, 0, [b]));
     const enc = d.createCommandEncoder();
     const temp = [msaa.msA, msaa.msN, msaa.msD, ...ubo];
     for (let L = 0; L < FOLIAGE_LAYERS; L++) {

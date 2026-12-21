@@ -11,7 +11,7 @@
 //   g = drainage (log of the water that ran through the cell, 0..1)
 //   b = talus / scree deposited by the thermal pass (0..1)
 //   a = the land model's erosion mask 0..1 (alpine: the mountains; countryside: distance from the circuit)
-import { gpu, texture, computePassPipeline, storageBuffer, uniformBuffer, bindGroup } from '../../gpu/device.js';
+import { gpu, texture, computePassPipeline, storageBuffer, uniformBuffer, bindGroup, dispatch2D } from '../../gpu/device.js';
 
 // Tunables per land kind. Heights inside the solver are in cell units (1 = one texel spacing).
 const EROSION = {
@@ -225,25 +225,22 @@ async function erode(base, size, kind) {
   const hb = storageBuffer('ero-fixed', n * 4), flow = storageBuffer('ero-flow', n * 4);
   const ha = storageBuffer('ero-a', n * 4), hc = storageBuffer('ero-b', n * 4), scree = storageBuffer('ero-scree', n * 4);
   const map = texture('erosion-map', 'rgba16float', res, res, { usage: GPUTextureUsage.STORAGE_BINDING | GPUTextureUsage.TEXTURE_BINDING });
-  const tiles = Math.ceil(res / 8), dropGroups = Math.ceil(P.drops / 64);
-  const dispatch = (enc, pipe, group, x, y = 1) => {
-    const c = enc.beginComputePass(); c.setPipeline(pipe); c.setBindGroup(0, group); c.dispatchWorkgroups(x, y); c.end();
-  };
+  const submit = (fn) => { const enc = d.createCommandEncoder(), pass = enc.beginComputePass(); fn(pass); pass.end(); d.queue.submit([enc.finish()]); };
   const gDrop = bindGroup(p.drop, 0, [ubo, hb, flow]);
   const gAB = bindGroup(p.thermal, 0, [ubo, ha, hc, scree]), gBA = bindGroup(p.thermal, 0, [ubo, hc, ha, scree]);
   for (let b = 0; b < P.batches; b++) {
     write(b);
-    const enc = d.createCommandEncoder();
-    if (b === 0) dispatch(enc, p.init, bindGroup(p.init, 0, [ubo, hb, flow, base]), tiles, tiles);
-    dispatch(enc, p.drop, gDrop, dropGroups);
-    d.queue.submit([enc.finish()]);
+    submit((pass) => {
+      if (b === 0) dispatch2D(pass, p.init, bindGroup(p.init, 0, [ubo, hb, flow, base]), res, res);
+      dispatch2D(pass, p.drop, gDrop, P.drops, 1, 64);
+    });
   }
   const steps = P.thermal + (P.thermal & 1);
-  const enc = d.createCommandEncoder();
-  dispatch(enc, p.tof, bindGroup(p.tof, 0, [ubo, hb, ha, scree]), tiles, tiles);
-  for (let k = 0; k < steps; k++) dispatch(enc, p.thermal, k & 1 ? gBA : gAB, tiles, tiles);
-  dispatch(enc, p.fin, bindGroup(p.fin, 0, [ubo, ha, flow, scree, base, map]), tiles, tiles);
-  d.queue.submit([enc.finish()]);
+  submit((pass) => {
+    dispatch2D(pass, p.tof, bindGroup(p.tof, 0, [ubo, hb, ha, scree]), res, res);
+    for (let k = 0; k < steps; k++) dispatch2D(pass, p.thermal, k & 1 ? gBA : gAB, res, res);
+    dispatch2D(pass, p.fin, bindGroup(p.fin, 0, [ubo, ha, flow, scree, base, map]), res, res);
+  });
   for (const b of [ubo, hb, flow, ha, hc, scree]) b.destroy();
   return map;
 }

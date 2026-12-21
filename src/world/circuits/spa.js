@@ -23,14 +23,14 @@ const SPA = {
   env: { kind: 'country', lake: null, heightfield: SPA_HEIGHTS, terrain: { center: [240,830], farSize: 24576, farRes: 2048, nearSize: 3840, nearRes: 1920, forestRes: 1024, leafSize: 48, levels: 10 },
     forest: [[1400,2370,.75,380],[3100,4460,.6,340],[4820,6600,.7,410],[6800,1350,-.9,250]],
     trees: { reach: 300, species: 'country' }, fields: { size: 220, hedge: .15 }, snowLine: 9000, treeLine: 9000,
-    sites: [{ name: 'GP paddock', track: true, a0: -16, a1: 271, l0: -77, l1: -23.9, blend: 10 }] },
+    sites: [{ name: 'GP paddock', track: true, a0: -16, a1: 271, l0: -77, l1: -23.9 }] },
   // Painted lines in the SPW 2024 orthophoto (control stripe at station zero, start line, grid marks every 8 m).
   startGrid: { start: 122.15, poleBar: 111.7, rowGap: 16, poleSide: 1, gantry: 145 },
-  venue: { pits: { lane: [-28,321], roofStand: false, tower: false },
+  venue: { pits: { lane: [-28,321], tower: false },
     stadium: { start: -482, end: 1540, signals: [[-309,0],[-106,0],[105,1],[307,0],[568,0],[850,1],[1218,0],[1470,1]] },
     // only the real footbridges: spans in the 2021-22 LiDAR surface model and the 2024 and 2026 orthophotos,
     // seen crossing the track in the 2026 GP pole-lap onboard (not 4820, a thin gantry; not 830, absent at the GP)
-    bridges: [[3579,'wordmark'],[4391,'circuit'],[6547,'circuit']],
+    bridges: [[3579,'wordmark','classic'],[4391,'circuit','classic'],[6547,'circuit','modern']],
     stands: [[58,0,12,92,22],[743,0,5,145,17],[1265,0,6,190,18]],
     lit: [['T1',0],['T3',0],['T5',0],['T18',0]],
     paddockMasts: { from: -135, to: 245, step: 90, side: 1, gap: 72, height: 30 },

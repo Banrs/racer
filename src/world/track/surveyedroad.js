@@ -454,4 +454,4 @@ class SurveyRoad extends TriangleSurface {
   }
 }
 
-export { surveyHeights, SurveyRoad, prepareCircuit };
+export { SurveyRoad, prepareCircuit };

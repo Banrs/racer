@@ -54,8 +54,8 @@ function verifyPages(data) {
 for (const def of CIRCUITS) {
   test(`per-circuit textures fit the device (${def.id})`, async () => {
     await prepareCircuit(def);
-    const t = getTrack(def.id), sizes = roadTextureSizes(t), T = def.env.terrain;
-    const all = { ...sizes, terrainFar: [T.farRes, T.farRes], terrainNear: [T.nearRes, T.nearRes], forest: [T.forestRes || 1024, T.forestRes || 1024] };
+    const t = getTrack(def.id), T = def.env.terrain;
+    const all = { trackData: roadTextureSizes(t), terrainFar: [T.farRes, T.farRes], terrainNear: [T.nearRes, T.nearRes], forest: [T.forestRes || 1024, T.forestRes || 1024] };
     for (const [k, wh] of Object.entries(all)) {
       if (!wh) continue;
       assert.ok(wh[0] > 0 && wh[1] > 0 && wh[0] <= MAX_TEXTURE_2D && wh[1] <= MAX_TEXTURE_2D, `${def.id} ${k}: ${wh[0]} x ${wh[1]}`);

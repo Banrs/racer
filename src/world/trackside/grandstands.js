@@ -217,7 +217,7 @@ function gsWorld(B, k, l, h = 0) {
   return [a.x + (b.x - a.x) * f + ax / n * l, a.y + (b.y - a.y) * f + h, a.z + (b.z - a.z) * f + az / n * l];
 }
 
-// Ground outline [[x, z] ...] of stations k0..k1 from l0 to l1 (for terrain platforms and tests).
+// Ground outline [[x, z] ...] of stations k0..k1 from l0 to l1 (for the tree-free ground and tests).
 function gsOutline(B, k0, k1, l0, l1) {
   const out = [];
   for (let k = k0; k <= k1; k++) { const p = gsWorld(B, k, l0); out.push([p[0], p[2]]); }
@@ -298,6 +298,8 @@ function buildStand(scene, lights, B, seed) {
   const lastRow = (ti) => rows.filter((w) => w.ti === ti).pop();
   for (let c0 = 0; c0 < nb; c0 += 8) {
     const c1 = Math.min(nb, c0 + 8), S = newG(), G = newG(), C = newG(), F = newG(), Pn = newG();
+    // an LED board facing the track, centred on bay k at (l, h)
+    const board = (k, l, h, w, ht, rect) => { const t = Tk(k); S.sign(W(k + 0.5, l, h), [t[0] * B.sg, 0, t[2] * B.sg], w, ht, rect, [1, 1, 1], SM.LED, toT(k)); };
     for (let k = c0; k < c1; k++) {
       const fa = AISLE / BAY, uvA = k * BAY, uvB = (k + 1) * BAY;
       // base, front walkway, parapet with a glass balustrade
@@ -306,8 +308,7 @@ function buildStand(scene, lights, B, seed) {
         // a stand on a building: a white fascia over the edge of the overhang carrying an LED ribbon, a soffit under
         // the overhang with a line of downlights near its edge
         strip(S, k, k + 1, 0, -DEEP, 0, hp + 0.5, SM.PAINT, COL.white, toT(k));
-        const t = Tk(k);
-        S.sign(W(k + 0.5, -0.04, (hp + 0.5 - DEEP) / 2), [t[0] * B.sg, 0, t[2] * B.sg], BAY - 0.5, (DEEP + hp + 0.5) - 0.3, SIGNS.brand((k >> 1) + seed), [1, 1, 1], SM.LED, toT(k));
+        board(k, -0.04, (hp + 0.5 - DEEP) / 2, BAY - 0.5, (DEEP + hp + 0.5) - 0.3, SIGNS.brand((k >> 1) + seed));
         strip(S, k, k + 1, 0, -DEEP, K.raised.over, -DEEP, SM.DECK, [0.73, 0.74, 0.76], DOWN, [uvA, 0, uvB, K.raised.over]);
         strip(S, k, k + 1, 0.6, -DEEP - 0.01, 0.9, -DEEP - 0.01, SM.LAMP, COL.lamp, DOWN, [2400, 0, 2400, 0]);
       } else strip(S, k, k + 1, 0, -DEEP, 0, hp + 0.5, SM.CONCRETE, hp ? (K.scaffold ? COL.dark : COL.concrete) : COL.stone, toT(k), [uvA, hp + 0.5 + DEEP, uvB, 0]);
@@ -317,10 +318,7 @@ function buildStand(scene, lights, B, seed) {
       strip(G, k, k + 1, 0.12, hp + 0.5, 0.12, hp + 1.1, SM.SCREENGLASS, [1, 1, 1], toT(k), [uvA, 0.5, uvB, 1.1]);
       strip(S, k, k + 1, 0.06, hp + 1.12, 0.18, hp + 1.12, SM.PAINT, COL.steel, UP);
       if (!K.scaffold) strip(S, k, k + 1, -0.02, hp - 0.25, -0.02, hp - 0.1, SM.LAMP, finish?.reveal || COL.coral, toT(k), [700, 0, 700, 0]);
-      if (K.boards && hp > 1.9) {
-        const t = Tk(k);
-        S.sign(W(k + 0.5, -0.05, hp - 1.12), [t[0] * B.sg, 0, t[2] * B.sg], BAY - 0.7, 1.5, SIGNS.brand((k >> 1) + seed), [1, 1, 1], SM.LED, toT(k));
-      }
+      if (K.boards && hp > 1.9) board(k, -0.05, hp - 1.12, BAY - 0.7, 1.5, SIGNS.brand((k >> 1) + seed));
       // vomitories in this bay: [bay mod 4, tier, first row, last row]
       const voms = K.vom.filter((v) => k % 4 === v[0]).map((v) => ({ ti: v[1], r0: v[2], r1: v[3], u0: k + 0.5 + fa / 2 - 1.1 / BAY, u1: k + 0.5 + fa / 2 + 1.1 / BAY }));
       for (const w of rows) {
@@ -380,10 +378,7 @@ function buildStand(scene, lights, B, seed) {
         strip(S, k, k + 1, U.front, U.soffit, H.l, U.soffit, SM.DECK, COL.soffit, DOWN);
         strip(S, k, k + 1, U.front + 1.4, U.soffit - 0.02, U.front + 1.7, U.soffit - 0.02, SM.LAMP, COL.lamp, DOWN, [3000, 0, 3000, 0]);
         strip(S, k, k + 1, U.front, U.soffit, U.front, U.h0 + 0.4, SM.CLAD, COL.clad, toT(k), [uvA, 0, uvB, U.h0 + 0.4 - U.soffit]);
-        if (k % 4 !== 3) {
-          const t = Tk(k);
-          S.sign(W(k + 0.5, U.front - 0.04, (U.soffit + U.h0 + 0.4) / 2 + 0.1), [t[0] * B.sg, 0, t[2] * B.sg], 6.4, 0.95, SIGNS.brand((k >> 2) + seed + 2), [1, 1, 1], SM.LED, toT(k));
-        }
+        if (k % 4 !== 3) board(k, U.front - 0.04, (U.soffit + U.h0 + 0.4) / 2 + 0.1, 6.4, 0.95, SIGNS.brand((k >> 2) + seed + 2));
         strip(S, k, k + 1, U.front - 0.02, U.soffit + 0.35, U.front - 0.02, U.soffit + 0.5, SM.LAMP, COL.lamp, toT(k), [1600, 0, 1600, 0]);
         strip(S, k, k + 1, U.front, U.h0 + 0.4, U.front + 0.25, U.h0 + 0.4, SM.CONCRETE, COL.concrete, UP);
         strip(S, k, k + 1, U.front + 0.25, U.h0 + 0.4, U.front + 0.25, U.h0, SM.PAINT, COL.white, away(k));
@@ -470,8 +465,8 @@ function buildStand(scene, lights, B, seed) {
         S.quad(W(k, ea.l + 0.05, ea.bot - 0.06), W(k + 1, eb.l + 0.05, eb.bot - 0.06), W(k + 1, eb.l + 0.5, eb.bot - 0.02), W(k, ea.l + 0.5, ea.bot - 0.02), SM.LAMP, COL.lamp, DOWN, [2600, 0, 2600, 0]);
         if (K.ribbon && !finish && Math.abs(ea.l - eb.l) < 0.5) {
           // an LED ribbon along the leading edge: the circuit's name and the game's wordmark in turn
-          const t = Tk(k), h = Math.min(ea.top - ea.bot - 0.12, (BAY - 0.3) / 16);
-          S.sign(W(k + 0.5, ea.l - 0.03, (ea.bot + ea.top) / 2), [t[0] * B.sg, 0, t[2] * B.sg], h * 16, h, k % 2 ? SIGNS.circuit : SIGNS.wordmark, [1, 1, 1], SM.LED, toT(k));
+          const h = Math.min(ea.top - ea.bot - 0.12, (BAY - 0.3) / 16);
+          board(k, ea.l - 0.03, (ea.bot + ea.top) / 2, h * 16, h, k % 2 ? SIGNS.circuit : SIGNS.wordmark);
         }
         S.quad(W(k, A[0].l, A[0].bot), W(k + 1, Bp[0].l, Bp[0].bot), W(k + 1, Bp[0].l, Bp[0].top), W(k, A[0].l, A[0].top), SM.PAINT, COL.fascia, away(k));
         // floodlight housings under the leading edge, aimed at the track

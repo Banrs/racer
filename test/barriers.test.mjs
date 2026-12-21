@@ -4,7 +4,7 @@ import { SM } from '../src/render/static.js';
 import { CIRCUITS } from '../src/world/circuits/index.js';
 import { prepareCircuit } from '../src/world/track/surveyedroad.js';
 import { getTrack, BARRIER } from '../src/world/track/track.js';
-import { buildBarriers, barrierLinks } from '../src/world/trackside/trackside.js';
+import { buildBarriers } from '../src/world/trackside/trackside.js';
 
 // Independently marked accesses in the current orthophotos, per side.
 const gates={
@@ -25,7 +25,7 @@ for (const def of CIRCUITS) {
     await prepareCircuit(def);
     const track=getTrack(def.id), road=track.surveyRoad;
     if (!road) {
-      for (const side of [0,1]) assert.ok(barrierLinks(track,side).every(b=>b===1));
+      for (const side of [0,1]) assert.ok(track.barLink[side].every(b=>b===1));
       return;
     }
     for (const side of [0,1]) for (const i of gates[def.id][side]) {

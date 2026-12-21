@@ -151,12 +151,10 @@ class Track {
     const pair = (Type, v = 0) => [new Type(n).fill(v), new Type(n).fill(v)];
     for (const key of ['px','py','pz','lx','lz','tx','tz','grade','slope','hw','edgeShift']) this[key] = new Float32Array(n);
     this.curv = data.turn;
-    this.kerb = pair(Uint8Array);
     this.kerbScheme = pair(Uint8Array, KERB_SCHEME[def.kerbScheme]);
     this.runW = pair(Float32Array);
     this.wall = pair(Float32Array);
     this.wallSlope = pair(Float32Array);
-    this.runType = pair(Uint8Array);
     this.barType = pair(Uint8Array);
     this.barLink = pair(Uint8Array);
     this.barStep = pair(Uint8Array);
@@ -170,7 +168,6 @@ class Track {
       for (let side=0;side<2;side++) {
         this.runW[side][i]=data.reach[k+side];
         this.wall[side][i]=data.width[k+side]+data.reach[k+side];
-        this.kerb[side][i]=Number(data.kerb[k+side]>.02);
       }
     }
     const road = this.surveyRoad = new SurveyRoad(this,data), o={};
@@ -183,7 +180,6 @@ class Track {
       for (let side=0;side<2;side++) {
         const wall=this.wall[side], d=wall[i]*(side ? -1 : 1);
         this.wallSlope[side][i]=(wall[b]-wall[a])/(2*this.ds);
-        this.runType[side][i]=this.zoneAt(i,side,Math.min(2.5,this.runW[side][i]*.6),0,false);
         // Scenery uses the nearest face at the end of a ray. Actual
         // barrier drawing and contact use the independent polylines.
         const x=this.px[i]+this.lx[i]*d, z=this.pz[i]+this.lz[i]*d;
@@ -421,15 +417,11 @@ class Track {
     const f = this.frame(s, this._tmpFrame || (this._tmpFrame = {}));
     const lim = f.hw + SHELF;
     out[0] = f.x + f.lx * d; out[1] = f.y + f.slope * clamp(d, -lim, lim); out[2] = f.z + f.lz * d;
-    if (this.surveyRoad) {
-      const side = d >= 0 ? 0 : 1, j = (f.i + 1) % this.n;
-      const wall = lerp(this.wall[side][f.i], this.wall[side][j], f.u);
-      out[1] = this.surveyedGround(out[0], out[2], wall - Math.abs(d)).y;
-    }
+    if (this.surveyRoad) out[1] = this.surveyedGround(out[0], out[2]).y;
     return out;
   }
 
-  surveyedGround(x, z, wallDist) {
+  surveyedGround(x, z) {
     const ground = this._tmpGround || (this._tmpGround = {});
     this.surveyRoad.sample(x, z, ground);
     return ground;
@@ -516,16 +508,16 @@ class Track {
   }
 
   // Surface classification at lateral distance `e` (>= 0) beyond the track edge on a side (0 left, 1 right).
-  zoneAt(i, side, e, u = 0, allowKerb = true) {
+  zoneAt(i, side, e, u) {
     if (this.surveyRoad) {
       const j=(i+1)%this.n, road=this.surveyRoad, sign=side===1?-1:1;
-      if (allowKerb && e<lerp(road.kerbReach[2*i+side],road.kerbReach[2*j+side],u)) return SURF.KERB;
+      if (e<lerp(road.kerbReach[2*i+side],road.kerbReach[2*j+side],u)) return SURF.KERB;
       const d=sign*(e+lerp(road.edges[2*i+side],road.edges[2*j+side],u));
       const mat=road.cover(lerp(this.px[i],this.px[j],u)+d*lerp(this.lx[i],this.lx[j],u),
                            lerp(this.pz[i],this.pz[j],u)+d*lerp(this.lz[i],this.lz[j],u));
       return mat===0?SURF.GRASS:mat===1?SURF.GRAVEL:SURF.RUNOFF;
     }
-    if (allowKerb && this.kerb[side][i] && e < KERB_W) return SURF.KERB;
+    if (this.kerb[side][i] && e < KERB_W) return SURF.KERB;
     const rt = this.runType[side][i];
     if (rt === SURF.GRAVEL) {
       const w = this.runW[side][i];
@@ -541,21 +533,15 @@ class Track {
     o.gravelFraction = -1;
     this.locate(x, z, hint, o);
     const n = this.n, a = o.i, b = a + 1 === n ? 0 : a + 1, u = o.u, d = o.d;
-    const yc = lerp(this.py[a], this.py[b], u);
-    const slope = lerp(this.slope[a], this.slope[b], u);
-    const grade = lerp(this.grade[a], this.grade[b], u);
     const hw = lerp(this.hw[a], this.hw[b], u);
     const side = d >= 0 ? 0 : 1, ad = Math.abs(d);
     const edgeShift = lerp(this.edgeShift[a], this.edgeShift[b], u);
     const e = ad - hw - (side ? -edgeShift : edgeShift);
-    // the cross slope carries SHELF metres past the edge; run-off beyond that is level sideways
-    const lim = hw + SHELF, flat = ad > lim;
-    let y = yc + slope * (flat ? (d > 0 ? lim : -lim) : d), type = SURF.ASPHALT;
     if (this.surveyRoad) {
       o.wallDist = this.surveyRoad.wallDistance(x,z,lerp(this.wall[side][a],this.wall[side][b],u)-ad);
       // the ground drawn there: the surveyed road mesh (road, run-off, the shelf behind a barrier) where it reaches,
       // else the terrain (a car can be out through an opening in the barrier)
-      const ground = this.surveyedGround(x, z, 0);
+      const ground = this.surveyedGround(x, z);
       const inv = 1 / Math.hypot(ground.dx, 1, ground.dz);
       o.y = ground.y; o.nx = -ground.dx * inv; o.ny = inv; o.nz = -ground.dz * inv;
       o.gravelFraction = ground.gravelFraction;
@@ -563,6 +549,12 @@ class Track {
       o.edge = e; o.side = side;
       return o;
     }
+    const yc = lerp(this.py[a], this.py[b], u);
+    const slope = lerp(this.slope[a], this.slope[b], u);
+    const grade = lerp(this.grade[a], this.grade[b], u);
+    // the cross slope carries SHELF metres past the edge; run-off beyond that is level sideways
+    const lim = hw + SHELF, flat = ad > lim;
+    let y = yc + slope * (flat ? (d > 0 ? lim : -lim) : d), type = SURF.ASPHALT;
     if (e > 0) {
       type = this.zoneAt(a, side, e, u);
       if (type === SURF.KERB) {

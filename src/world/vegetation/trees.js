@@ -7,16 +7,16 @@ import { gpu, shader, FULLSCREEN_VS, renderPipeline, computePipeline, computePas
 import { frameBindGroupLayout, gbufferTargets, DEPTH_MAIN, depthShadow, shadowPrimitive, VERTEX_LAYOUT, V } from '../../render/common.js';
 import { createFoliageTextures, buildMips, downsamplePipeline, createAlbedoNormalPair, createMsaaTargets, msaaResolvePass, FOLIAGE_TRANS, LEAF_ROUGH } from './foliagetex.js';
 import { buildVegetation } from './treegen.js';
-import { CROWN_SWEEP_BIAS, VEG_WGSL, IMP_WGSL, CROWN_DEPTH, CULL_WGSL, HIZ0_WGSL, HIZ_DOWN_WGSL, IMP, MAX_TYPES, VEG_VIEWS, TYPE_FLOATS } from './shaders.js';
+import { VEG_WGSL, IMP_WGSL, CROWN_DEPTH, CULL_WGSL, HIZ0_WGSL, HIZ_DOWN_WGSL, IMP, MAX_TYPES, VIEWS } from './shaders.js';
 import { TERRAIN, blocked } from '../terrain/terraingen.js';
 import { cross } from '../geom.js';
-import { mulberry32, hash2, smoothstep, clamp, sphereInFrustum } from '../../core/math.js';
+import { mulberry32, hash2, smoothstep, clamp } from '../../core/math.js';
 
-const VIEWS = VEG_VIEWS;       // main view + four shadow cascades
+const TYPE_FLOATS = 24;        // floats per type in the type table (six vec4)
 const DRAW_STRIDE = 256;
 const CULL_BYTES = 48 + 30 * 16 + 64 + 16 + 16;
-// per quality: full-mesh, reduced-mesh (= full-mesh so trees jump straight to impostors in main view) and undergrowth scales, undergrowth density
-const QUALITY = { low: [0.7, 0.7, 0.55, 0.35], medium: [0.8, 0.8, 0.75, 0.7], high: [1, 1, 1, 1], ultra: [1.5, 1.5, 1.4, 1] };
+// per quality: LOD distance scale of the trees and of the undergrowth, undergrowth density
+const QUALITY = { low: [0.7, 0.55, 0.35], medium: [0.8, 0.75, 0.7], high: [1, 1, 1], ultra: [1.5, 1.4, 1] };
 
 function vnoise(x, z) {
   const ix = Math.floor(x), iz = Math.floor(z), fx = x - ix, fz = z - iz;
@@ -276,23 +276,23 @@ class Trees {
       // reduced-mesh band: thinning changes the dappled light a crown lets through onto the trees nearer the camera,
       // and with the casters following the view the LOD error in motion would rise from 3.1 to 5.3.) Undergrowth:
       // full, reduced, then a fade-out.
-      tdata.set(small ? [def.lod[0], def.lod[1], 6, 14] : [def.lod[0], def.lod[1], def.lod[0] * 0.2, def.lod[0] * 0.2], t * TYPE_FLOATS);
+      tdata.set(small ? [...def.lod, 6, 14] : [def.lod[0], def.lod[0], def.lod[0] * 0.2, def.lod[0] * 0.2], t * TYPE_FLOATS);
       tdata.set([b.rh, b.y0, b.y1, ty.layer], t * TYPE_FLOATS + 4);
       const bark = P.bark || [0.8, 0.7, 0.6];
       ty.tone = [bark[0], bark[1], bark[2], P.layer !== undefined ? FOLIAGE_TRANS[P.layer] : 0];       // bark colour, foliage translucency
       tdata.set(ty.tone, t * TYPE_FLOATS + 8);
-      // misc.z: the foliage roughness vegSurface gives this type's leaves (shaders.js leafRough), for its impostor
+      // misc.z: the foliage roughness vegSurface gives this type's leaves (shaders.js), for its impostor
       const rough = P.layer === undefined ? 0.5 : LEAF_ROUGH[P.layer];
       tdata.set([typeBase[t], def.shadow, rough, small ? 1 : 0], t * TYPE_FLOATS + 12);
       tdata.set(b.prof, t * TYPE_FLOATS + 16);
       tdata.set(b.stem, t * TYPE_FLOATS + 22);
     });
     this.impLayers = layer;
-    this._buildCrownCells(per);
     this.typeBuf = buffer('veg-types', tdata, GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST);
     // ---- indirect args and per-draw uniforms: slot = (view * types + type) * 3 + lod
     const slots = (VIEWS + 1) * nT * 3;
-    this.argsTemplate = new Uint32Array(slots * 5);
+    this.argsTemplate = new Uint32Array(slots * 5 + 4);
+    this.argsTemplate[slots * 5] = 3;       // the crown-depth triangle, drawn when the cull keeps a main-view impostor
     const du = new Uint32Array(slots * DRAW_STRIDE / 4);
     for (let v = 0; v < VIEWS; v++) for (let t = 0; t < nT; t++) for (let l = 0; l < 3; l++) {
       // (impostors: the hull in the main view, a plain quad in the shadow maps, where the sun looks down on the crowns)
@@ -405,123 +405,6 @@ class Trees {
     this.ready = true;
   }
 
-  // Conservative main-view impostor bounds for the crown-depth pass. Each cell stores a sphere enclosing the
-  // world-space bounds of every impostor-capable plant inside it (hull extents, bulge and wind sway included).
-  _buildCrownCells(per) {
-    const CELL = 16, cells = new Map();
-    const heads = [], minX = [], maxX = [], minY = [], maxY = [], minZ = [], maxZ = [], next = [];
-    const ix = [], iby = [], iy = [], iz = [], ir = [], ifac = [];
-    for (let t = 0; t < this.types.length; t++) {
-      const ty = this.types[t];
-      if (ty.layer < 0) continue;
-      const b = ty.bounds, y0 = b.y0, y1 = b.y1, rh = b.rh;
-      const cy = (y0 + y1) * 0.5, hd = (y1 - y0) * 0.5;
-      const hx = rh * 1.03 + 0.05;
-      const hyMax = Math.hypot(hd, rh) * 1.03 + 0.05;
-      const stem = b.stem || [0, 0], sl = Math.hypot(stem[0], stem[1]);
-      const bulge = Math.max(sl * (Math.abs(cy) + hyMax), 0.7 * hx);
-      const baseR = Math.hypot(hx, hyMax) + bulge;
-      const src = per[t];
-      for (let i = 0; i < src.length; i += 8) {
-        const x = src[i], y = src[i + 1], z = src[i + 2], sc = src[i + 4];
-        const wind = 4 * (0.012 * y1 * sc + 0.03) + 0.5;
-        const r = baseR * sc + wind + 0.5;
-        const wy = y + cy * sc;
-        const key = (Math.floor(x / CELL) + 32768) * 65536 + (Math.floor(z / CELL) + 32768);
-        let ci = cells.get(key);
-        if (ci === undefined) {
-          ci = heads.length;
-          cells.set(key, ci);
-          heads.push(-1);
-          minX.push(x - r); maxX.push(x + r); minY.push(wy - r); maxY.push(wy + r); minZ.push(z - r); maxZ.push(z + r);
-        } else {
-          if (x - r < minX[ci]) minX[ci] = x - r; if (x + r > maxX[ci]) maxX[ci] = x + r;
-          if (wy - r < minY[ci]) minY[ci] = wy - r; if (wy + r > maxY[ci]) maxY[ci] = wy + r;
-          if (z - r < minZ[ci]) minZ[ci] = z - r; if (z + r > maxZ[ci]) maxZ[ci] = z + r;
-        }
-        const k = ix.length;
-        ix.push(x); iby.push(y); iy.push(wy); iz.push(z); ir.push(r); ifac.push(ty.def.lod[0] * Math.max(0.8, Math.min(1.35, sc)));
-        next.push(heads[ci]); heads[ci] = k;
-      }
-    }
-    const n = heads.length;
-    if (!n) { this.crownCells = null; return; }
-    const cx = new Float32Array(n), cy = new Float32Array(n), cz = new Float32Array(n), cr = new Float32Array(n);
-    for (let c = 0; c < n; c++) {
-      cx[c] = (minX[c] + maxX[c]) * 0.5; cy[c] = (minY[c] + maxY[c]) * 0.5; cz[c] = (minZ[c] + maxZ[c]) * 0.5;
-      cr[c] = Math.hypot(maxX[c] - cx[c], maxY[c] - cy[c], maxZ[c] - cz[c]) + 1;
-    }
-    this.crownCells = {
-      n, cx, cy, cz, cr, head: Int32Array.from(heads), next: Int32Array.from(next),
-      ix: Float32Array.from(ix), iby: Float32Array.from(iby), iy: Float32Array.from(iy), iz: Float32Array.from(iz), ir: Float32Array.from(ir), ifac: Float32Array.from(ifac),
-    };
-  }
-
-  // Returns [x, y, w, h] pixel scissor for the main-view crown-depth pass. null = full screen (conservative fallback).
-  // An empty rect (w or h zero) means no impostor-capable plant intersects the view: the pass can be skipped.
-  _crownBounds(view, renderer) {
-    const cells = this.crownCells;
-    if (!cells) return [0, 0, 0, 0];
-    const W = view.width | 0, H = view.height | 0;
-    if (W <= 0 || H <= 0) return null;
-    const full = [0, 0, W, H];
-    const { n, cx, cy, cz, cr, head, next, ix, iby, iy, iz, ir, ifac } = cells, planes = view.planes, pc = view.planeCount;
-    const world = view.world, proj = view.proj;
-    const ox = world[12], oy = world[13], oz = world[14];
-    const p0 = proj[0], p5 = proj[5], p8 = proj[8], p9 = proj[9];
-    const ls = Math.min(1.15, Math.max(0.75, renderer.lodScale || 1));
-    // The closest possible impostor starts 10% before its band centre.
-    // Include the motion allowance in the conservative scissor too.
-    const kbase = 0.88 * this.k[0] * ls * (1 - CROWN_SWEEP_BIAS);
-    let x0 = W, y0 = H, x1 = 0, y1 = 0, found = false;
-    const add = (sx, sy, sz, r) => {
-      const dx = sx - ox, dy = sy - oy, dz = sz - oz;
-      const x = dx * world[0] + dy * world[1] + dz * world[2];
-      const y = dx * world[4] + dy * world[5] + dz * world[6];
-      const z = -(dx * world[8] + dy * world[9] + dz * world[10]);
-      const zmin = z - r, zmax = z + r;
-      if (zmin <= 0.05) return false;
-      const xmin = x - r, xmax = x + r, ymin = y - r, ymax = y + r;
-      const uMax = (p0 >= 0 ? p0 * xmax / zmin : p0 * xmin / zmin) + p8;
-      const uMin = (p0 >= 0 ? p0 * xmin / zmax : p0 * xmax / zmax) + p8;
-      const vMax = (p5 >= 0 ? p5 * ymax / zmin : p5 * ymin / zmin) + p9;
-      const vMin = (p5 >= 0 ? p5 * ymin / zmax : p5 * ymax / zmax) + p9;
-      const px0 = (uMin * 0.5 + 0.5) * W, px1 = (uMax * 0.5 + 0.5) * W;
-      const py0 = (0.5 - vMax * 0.5) * H, py1 = (0.5 - vMin * 0.5) * H;
-      if (px0 < x0) x0 = px0; if (px1 > x1) x1 = px1;
-      if (py0 < y0) y0 = py0; if (py1 > y1) y1 = py1;
-      found = true;
-      return true;
-    };
-    for (let i = 0; i < n; i++) {
-      const sx = cx[i], sy = cy[i], sz = cz[i], r = cr[i];
-      if (!sphereInFrustum(planes, pc, sx, sy, sz, r)) continue;
-      const dx = sx - ox, dy = sy - oy, dz = sz - oz;
-      const z = -(dx * world[8] + dy * world[9] + dz * world[10]);
-      if (z - r > 0.05) {
-        if (!add(sx, sy, sz, r)) return null;
-      } else {
-        // The cell is close to/overlapping the camera plane; project its individual plant spheres and skip
-        // plants too close to be drawn as main-view impostors at this quality and resolution.
-        for (let k = head[i]; k >= 0; k = next[k]) {
-          const px = ix[k], py = iy[k], pz = iz[k], pr = ir[k];
-          if (!sphereInFrustum(planes, pc, px, py, pz, pr)) continue;
-          const tx = px - ox, ty = iby[k] - oy, tz = pz - oz;
-          const lim = kbase * ifac[k];
-          if (tx * tx + ty * ty + tz * tz < lim * lim) continue;
-          if (!add(px, py, pz, pr)) return null;
-        }
-      }
-      if (x0 <= -2 && y0 <= -2 && x1 >= W + 2 && y1 >= H + 2) return full;
-    }
-    if (!found) return [0, 0, 0, 0];
-    const ix0 = Math.max(0, Math.floor(x0) - 3), iy0 = Math.max(0, Math.floor(y0) - 3);
-    const ix1 = Math.min(W, Math.ceil(x1) + 3), iy1 = Math.min(H, Math.ceil(y1) + 3);
-    if (ix1 <= ix0 || iy1 <= iy0) return [0, 0, 0, 0];
-    if (ix0 === 0 && iy0 === 0 && ix1 === W && iy1 === H) return full;
-    return [ix0, iy0, ix1 - ix0, iy1 - iy0];
-  }
-
   // Renders every impostor type from F x F directions into its atlas layer (4x MSAA, alpha to coverage), then mips.
   _bake(frameGroup) {
     const d = gpu.device, F = IMP.F, AW = F * IMP.FW, AH = F * IMP.FH;
@@ -569,7 +452,7 @@ class Trees {
     // w: impostors beyond the farthest cascade (no shadow map there) keep the card's depth (fs_imp_far)
     const sp = renderer.shadows.splits, farImp = sp[sp.length - 1] * 1.05;
     f[0] = cam[0]; f[1] = cam[1]; f[2] = cam[2]; f[3] = farImp;
-    f[4] = k[0] * ls; f[5] = k[1] * ls; f[6] = k[2] * ls; f[7] = k[3];
+    f[4] = k[0] * ls; f[5] = k[1] * ls; f[6] = k[2];
     // no shadow lists while the sun is down or for cached cascades not refreshed this frame
     const sunUp = view.data[V.sunDir + 3] > 0.5;
     let mask = 0;
@@ -620,14 +503,10 @@ class Trees {
       this.depthGroup = bindGroup(this.depthPipe, 0, [renderer.gViews[1], renderer.gViews[0]]);
     }
     if (this.impLayers > 0) {
-      const rect = this._crownBounds(renderer.main, renderer);
-      if (rect === null || rect[2] > 0 && rect[3] > 0) {
-        const p = enc.beginRenderPass({ label: 'crown-depth', colorAttachments: [],
-          depthStencilAttachment: { view: renderer.depthView, depthLoadOp: 'load', depthStoreOp: 'store' } });
-        p.setPipeline(this.depthPipe); p.setBindGroup(0, this.depthGroup);
-        if (rect) p.setScissorRect(rect[0], rect[1], rect[2], rect[3]);
-        p.draw(3); p.end();
-      }
+      const p = enc.beginRenderPass({ label: 'crown-depth', colorAttachments: [],
+        depthStencilAttachment: { view: renderer.depthView, depthLoadOp: 'load', depthStoreOp: 'store' } });
+      p.setPipeline(this.depthPipe); p.setBindGroup(0, this.depthGroup);
+      p.drawIndirect(this.argsBuf, this.argsTemplate.byteLength - 16); p.end();
     }
     const pass = enc.beginComputePass({ label: 'far-depth' });
     pass.setPipeline(this.pipeHiz0); pass.setBindGroup(0, this.hiz0); pass.dispatchWorkgroups(64, 32);

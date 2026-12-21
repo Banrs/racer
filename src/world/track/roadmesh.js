@@ -17,7 +17,7 @@ const OUTER = 3.0;       // shelf behind the barrier line covered by this mesh (
 
 // Per-metre data the shader samples by s. Rows: 0 (hw, lineD, rubber, edgeShift)  1 (wallL, wallR, gravelL, gravelR)
 //                                              2 (runoffL, runoffR, braking, kerb colours)
-//                                              3 (phaseL, phaseR, concrete inner & outer)
+//                                              3 (phaseL, phaseR, concrete inner & outer; surveyed only)
 // The surveyed courses use the otherwise idle gravel and run-off
 // channels for slab phase, end distance, divider and second-row end.
 const DATA_ROWS = 4;
@@ -389,13 +389,8 @@ function foldData(data, n) {
   }
   return out;
 }
-// Sizes of the per-circuit textures the road requests (both within MAX_TEXTURE_2D).
-function roadTextureSizes(track) {
-  const n = track.n;
-  return {
-    trackData: n > MAX_TEXTURE_2D ? [FOLD_W, DATA_ROWS * foldRows(n)] : [n, DATA_ROWS],
-  };
-}
+// Size of the data texture (within MAX_TEXTURE_2D).
+function roadTextureSizes({ n }) { return n > MAX_TEXTURE_2D ? [FOLD_W, DATA_ROWS * foldRows(n)] : [n, DATA_ROWS]; }
 
 const TDATA_FOLDED = (n) => /* wgsl */`
 fn tload(i: u32, row: f32) -> vec4f {
@@ -963,7 +958,6 @@ fn rutH(t: vec4f) -> f32 {
 class Road {
   constructor(track, impacts) { this.track = track; this.impacts = impacts; }
 
-  _texShape() { return roadTextureSizes(this.track).trackData; }
   _data() {
     const data = halfArray(buildTrackData(this.track));
     return this.folded ? foldData(data, this.track.n) : data;
@@ -973,7 +967,7 @@ class Road {
     const d = gpu.device, track = this.track;
     const layoutData = track.surveyRoad && storageBuffer('course',groundPages(track.surveyRoad.data));
     this.folded = track.n > MAX_TEXTURE_2D;
-    const [tw, th] = this._texShape();
+    const [tw, th] = roadTextureSizes(this.track);
     this.dataTex = dataTexture('trackData', 'rgba16float', tw, th, this._data(), 8);
     const grid = track.def.startGrid;
     const pole = startGridSlot(track, 0), second = startGridSlot(track, 1);
@@ -1031,7 +1025,7 @@ class Road {
 
   // Refresh the data texture (e.g. once the racing line is known).
   updateData() {
-    const [w, h] = this._texShape();
+    const [w, h] = roadTextureSizes(this.track);
     gpu.device.queue.writeTexture({ texture: this.dataTex }, this._data(), { bytesPerRow: w * 8, rowsPerImage: h }, [w, h]);
   }
 

@@ -55,7 +55,7 @@ test('kerb paint schemes are read at the nearest station, so one side changing n
     // a lap that changes scheme often, each side on its own beat (every circuit keeps to one scheme today)
     const kerbScheme = [Uint8Array.from({ length: n }, (_, i) => Math.floor(i / 7) % 3), Uint8Array.from({ length: n }, (_, i) => Math.floor(i / 5) % 3)];
     const track = Object.create(real, { kerbScheme: { value: kerbScheme } });
-    const data = halfArray(buildTrackData(track)), [tw] = roadTextureSizes(track).trackData, rows = Math.ceil(n / tw);
+    const data = halfArray(buildTrackData(track)), [tw] = roadTextureSizes(track), rows = Math.ceil(n / tw);
     const tex = folded ? foldData(data, n) : data;                                    // Road._data(): rgba16float texels
     // row 2, w of station i: textureLoad on the plain texture, tload on the folded one
     const load = (i) => fromHalf(tex[((2 * rows + Math.floor(i / tw)) * tw + (i % tw)) * 4 + 3]);

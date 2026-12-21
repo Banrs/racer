@@ -6,7 +6,6 @@ import { prepareCircuit } from '../src/world/track/surveyedroad.js';
 import { getTrack } from '../src/world/track/track.js';
 import { configureTerrain } from '../src/world/terrain/terraingen.js';
 import { buildTrackside, bridge, planBridge, FB } from '../src/world/trackside/trackside.js';
-import { trackCoords } from '../src/world/trackside/footprints.js';
 import { buildStand, straightStand, scaffoldKind } from '../src/world/trackside/grandstands.js';
 
 // Chunks of objects that stand behind the barrier: none of them may reach into the run-off, where cars drive through.
@@ -92,7 +91,7 @@ test('footbridges: clearance, supports behind the barriers, spans and stairs tha
     await prepareCircuit(def);
     const track = getTrack(def.id), o = {};
     for (const [ref] of def.venue.bridges) {
-      const s = Array.isArray(ref.at) ? trackCoords(track, ...ref.at).s : track.sOf(ref);
+      const s = track.sOf(ref);
       for (const kind of ['modern', 'classic', 'tyre']) {
         const P = planBridge(track, s, kind), at = `${def.id} ${kind} bridge at ${s.toFixed(0)}`;
         // the soffit 5 m over the highest ground between the barriers (4.5 m is the FIA's least)
@@ -122,7 +121,7 @@ test('every kind of footbridge, built at every real site, clears the track and k
     await prepareCircuit(def);
     const track = getTrack(def.id), o = {};
     for (const [ref] of def.venue.bridges) {
-      const s = Array.isArray(ref.at) ? trackCoords(track, ...ref.at).s : track.sOf(ref);
+      const s = track.sOf(ref);
       for (const kind of ['modern', 'classic', 'tyre']) {
         const chunks = [], bad = [];
         bridge(track, { add(mb, shadow, label) { chunks.push({ mb, label }); } }, s, rect, kind);

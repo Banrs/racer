@@ -1067,10 +1067,10 @@ class Car {
       // a bank: the ground at the corner stands well above the plane the car rides on (where the road and run-off
       // mesh ends against higher terrain beside an opening, a bridge's side): its face stops the car like a wall
       if (banks && Math.abs(loc.d) > tr.hw[a] + (side ? -1 : 1) * tr.edgeShift[a]) {
-        const rise = tr.surveyedGround(Px, Pz, 0).y - Oy + ((Px - Ox) * U[0] + (Pz - Oz) * U[2]) * iu;
+        const rise = tr.surveyedGround(Px, Pz).y - Oy + ((Px - Ox) * U[0] + (Pz - Oz) * U[2]) * iu;
         if (rise > BANK_TOUCH) {
           // (the ground under the centre, against the same plane: below it while the car is off the ground)
-          if (riseC !== riseC) riseC = tr.surveyedGround(pos[0], pos[2], 0).y - Oy + ((pos[0] - Ox) * U[0] + (pos[2] - Oz) * U[2]) * iu;
+          if (riseC !== riseC) riseC = tr.surveyedGround(pos[0], pos[2]).y - Oy + ((pos[0] - Ox) * U[0] + (pos[2] - Oz) * U[2]) * iu;
           if (rise - riseC > BANK_STEP / 2 && this._bankFace(Px, Pz, (rise + riseC) / 2, this._bank)) {
             contact(rx, rz, Px, Pz, this._bank.nx, this._bank.nz, Math.min(this._bank.depth, BANK_PUSH), false, side);
           }
@@ -1123,7 +1123,7 @@ class Car {
   _bankFace(Px, Pz, level, out) {
     const tr = this.track, pos = this.pos, U = this.up, h = this.p.cgHeight, iu = 1 / U[1];
     const Ox = pos[0] - U[0] * h, Oy = pos[1] - U[1] * h, Oz = pos[2] - U[2] * h;
-    const ground = (x, z) => tr.surveyedGround(x, z, 0).y;
+    const ground = (x, z) => tr.surveyedGround(x, z).y;
     const high = (x, z) => ground(x, z) - Oy + ((x - Ox) * U[0] + (z - Oz) * U[2]) * iu > level;
     let ux = pos[0] - Px, uz = pos[2] - Pz;
     const len = Math.hypot(ux, uz);

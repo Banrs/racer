@@ -3,8 +3,7 @@
 // Car Frame: [s, w, h] in metres (s = aft from axle midpoint, w = right, h = up).
 import { cubicPts, clamp } from './cad.js';
 
-// Dimensions in metres. Body openings come from panel trims. The arch
-// datums below locate the inner wheel tubs, independent of those trims.
+// Dimensions in metres.
 const PKG = {
   wheelbase: 3.150,
   sFront: -1.575,
@@ -24,7 +23,6 @@ const PKG = {
     radius: 0.355,        // 710 mm OD
     loadedH: 0.350,       // axle height at static ride
     camber: -2.5 * Math.PI / 180,
-    treadHalfW: 0.155,    // 310 mm nominal tread width
     sectionHalfW: 0.1735,
     rimBeadR: 0.2286,     // 18 inch = 457.2 mm bead seat
     rimFlangeR: 0.2515,
@@ -34,16 +32,11 @@ const PKG = {
     radius: 0.365,        // 730 mm OD
     loadedH: 0.360,
     camber: -1.5 * Math.PI / 180,
-    treadHalfW: 0.170,    // 340 mm tread width
     sectionHalfW: 0.1875,
     rimBeadR: 0.2286,     // 18 inch bead seat
     rimFlangeR: 0.252,    // 504 mm external carbon rim flange OD
     rimHalfW: 0.174,
   },
-
-  // Inner wheel tub datums (s, h)
-  archF: { s: -1.575, h: 0.355, r: 0.376, rollR: 0.004 },
-  archR: { s: 1.575, h: 0.364, r: 0.386, rollR: 0.004 },
 
   // Brake discs (carbon-carbon)
   brakeF: { outerR: 0.186, innerR: 0.114, thick: 0.034, wOffset: 0.046 },
@@ -51,7 +44,6 @@ const PKG = {
 
   // Model envelope in metres, rounded to the nearest millimetre at static ride.
   // Width includes the cambered slicks. The widest fixed part is the front wing.
-  sNoseTip: -2.595,
   sFrontWingLE: -2.630,
   sTailEnd: 2.500,
   length: 5.130,
@@ -76,8 +68,8 @@ const PKG = {
   },
 };
 
-// Carbon greenhouse / roof hoop / engine coaming outer boundary: s in [GH_S0, +2.190] -> { w, h }
-//    Shared by forebody (bonnet cowl), sidepod (door beltline), rear (haunch engine-cover split), and greenhouse!
+// Carbon greenhouse / roof hoop / engine coaming outer boundary: s in [GH_S0, GH_S1] -> { w, h }
+//    Shared by the greenhouse, spine, forebody, doors, cockpit and rear.
 //    Its front is the wiper housing (photo 005): a tongue of carbon with a half-round nose at s = -1.918,
 //    46 mm wide a side there and widening to 64 mm before it flares into the windscreen's base.
 // Read with the panels: the edge of the glass, the cowl tongue and the woven spine against the paint (005, 008, 013).
@@ -116,68 +108,26 @@ function greenhouseEdge(s) {
   return { w: Math.max(0, _ghEdgeW.eval(Math.sqrt(sc - GH_S0))), h: _ghEdgeH.eval(sc) };
 }
 
-// Greenhouse centreline spine height h(s): windscreen -> roof crown -> engine coaming
-const _ghSpineH = cubicPts([
-  [GH_S0, 0.5978],
-  [-1.850, 0.6130],
-  [-1.750, 0.6295],
-  [-1.650, 0.6455],
-  [-1.560, 0.6625],
-  [-1.470, 0.6945],
-  [-1.375, 0.7340],
-  [-1.300, 0.7678],
-  [-1.180, 0.8230],
-  [-1.060, 0.8720],
-  [-0.830, 0.9527],
-  [-0.600, 1.002],
-  [-0.453, 1.013],
-  [-0.220, 1.005],
-  [-0.076, 0.991],
-  [ 0.254, 0.958],
-  [ 0.583, 0.932],
-  [ 0.870, 0.899],
-  [ 1.177, 0.828],
-  [ 1.572, 0.663],
-  [ 1.924, 0.592],
-  [ GH_S1, 0.583],
-]);
+// Centreline height of the cowl, up to where the roof sections of greenhouse.js take over (s = -1.675).
+const cowlSpine = cubicPts([[GH_S0, 0.5978], [-1.850, 0.6130], [-1.750, 0.6295], [-1.650, 0.6455]], null, 0.1534359352103684);
 
-function greenhouseSpineH(s) {
-  return _ghSpineH.eval(clamp(s, GH_S0, GH_S1));
-}
-
-// Suspension pickup hardpoints (right side, Car Frame [s, w, h], scaled to 3.150 m)
+// Outer ball joints of the suspension links, right side. The inboard mounts are the first stations in suspension.js.
 const SUSP_PTS = {
   front: {
-    // Visible axes of the upper wishbone and track rod from 005 and 001.
-    // The mount centres under the skin are continuations of those axes.
-    upperForeIn: [-1.819, 0.19, 0.577],
-    upperAftIn:  [-1.273, 0.21, 0.575],
     upperOut: [-1.515, 0.790, 0.525],
-    lowerForeIn: [-1.88, 0.19, 0.25],
-    lowerAftIn:  [-1.26, 0.21, 0.25],
     lowerOut: [-1.600, 0.783, 0.280],
-    // Centre of the diagonal strut between the upper wishbone and track
-    // rod in 001 and 002. Both ends disappear behind the deck or wheel liner.
-    pushIn:      [-1.550, 0.218, 0.6006],
+    // The diagonal strut between the upper wishbone and track rod in 001 and 002.
     pushOut: [-1.555, 0.780, 0.300],
-    trackRodIn:  [-1.774, 0.21, 0.520],
     trackRodOut: [-1.670, 0.790, 0.472],
   },
   rear: {
-    upperForeIn: [1.144, 0.18, 0.552],
-    upperAftIn:  [1.594, 0.18, 0.554],
     // The two formed branches merge inside the visible bay and continue
     // underneath the wheel-side return to the upper upright bearing.
     upperOut: [1.600, 0.740, 0.557],
-    lowerForeIn: [1.18, 0.20, 0.29],
-    lowerAftIn:  [1.81, 0.20, 0.30],
     lowerOut: [1.570, 0.750, 0.245],
-    pushIn:      [1.53, 0.22, 0.58],
     pushOut: [1.506, 0.740, 0.272],
-    toeLinkIn:   [1.70, 0.21, 0.31],
     toeLinkOut: [1.766, 0.755, 0.396],
   },
 };
 
-export { PKG, GH_S0, GH_S1, greenhouseEdge, greenhouseSpineH, SUSP_PTS };
+export { PKG, GH_S0, GH_S1, greenhouseEdge, cowlSpine, SUSP_PTS };

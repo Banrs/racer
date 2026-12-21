@@ -6,7 +6,7 @@ import { PKG } from './package.js';
 import { panelFaces, panelHeight, panelSurface } from './body.js';
 import { floorRail } from './floor.js';
 import { ghEvalAtSW } from './greenhouse.js';
-import { clamp, cubicPts, emitLattice, emitRevolve, lerp, linspace, pchipPts, sstep5, vAdd, vCross, vDot, vLen, vLerp, vNorm, vScale, vSub, splineTangent, chordLengths } from './cad.js';
+import { clamp, columns, cubicPts, chordNormal, emitLattice, emitRevolve, lerp, linspace, pchipPts, sstep5, vAdd, vCross, vDot, vLen, vLerp, vNorm, vScale, vSub, splineTangent, chordLengths } from './cad.js';
 
 // Transverse pin visible end-on in the side view, below the nose of the flap
 // in 006 and 009. Rig axes are x = w, y = h, z = s.
@@ -539,18 +539,15 @@ function addHinge(mesh) {
 // on each side of the seam, with an independent return across its width.
 function emitCheek(mesh, rings, part) {
   const start = mesh.vertexCount, first = mesh.i.length;
-  const last = rings.length - 1, mid = rings[0].length >> 1;
-  emitLattice(mesh, rings.map((row, i) => row.map((p, k) => {
-    const across = vSub(rings[Math.min(i + 1, last)][k], rings[Math.max(i - 1, 0)][k]);
-    return { p, n: vCross(across, vSub(row[Math.min(k + 1, row.length - 1)], row[Math.max(k - 1, 0)])) };
-  })), { zone: ZONE.TRIM, part, mirror: false });
+  const mid = rings[0].length >> 1;
+  emitLattice(mesh, rings, { normal: chordNormal, zone: ZONE.TRIM, part, mirror: false });
   for (const [i, row] of rings.entries()) {
     const out = vNorm(vSub(row[0], row[mid]));
     const id = mesh.v(row[0], out, ZONE.TRIM, .7, 0, 0, part);
     mesh.v(row.at(-1), out, ZONE.TRIM, .7, 0, 0, part);
     if (i) mesh.quad(id - 2, id - 1, id + 1, id);
   }
-  const middle = rings[last >> 1];
+  const middle = rings[(rings.length - 1) >> 1];
   mesh.orientOutward(start, first, vLerp(middle[mid], middle[0], .5));
   mesh.mirrorRange(start, first);
 }
@@ -726,7 +723,7 @@ function addStay(mesh) {
   const cut = panelFaces('fenderR').flatMap(({ outer }) => outer.filter(p => p[2] === 5))
     .map(([u, v]) => [fender.frame(u, v).p[2], u, v])
     .filter(([h]) => h > .42 && h < .52).sort((a, b) => a[0] - b[0]);
-  const edgeU = pchipPts(cut.map(([h, u]) => [h, u])), edgeV = pchipPts(cut.map(([h, , v]) => [h, v]));
+  const [edgeU, edgeV] = columns(cut, pchipPts);
   const onFlank = (s, h) => {
     let u = edgeU.eval(h), v = edgeV.eval(h);
     for (let k = 0; k < 3; k++) {

@@ -1,7 +1,7 @@
 // Carbon beside the sill: the vane behind the front wheel with its shelf, the fence ahead of the rear wheel, the floor
-// stay and the fixings of the undercut. Edges triangulated from photographs 003, 004, 006 and 007 (see HANDOFF.md).
+// stay and the fixings of the undercut. Edges triangulated from photographs 003, 004, 006 and 007.
 import { ZONE } from '../../carslot.js';
-import { analyticSurface, clamp, cubicPts, emitLattice, emitRod, emitRows, latticeNormal, lerp, linspace, pchipPts, sstep5, vAdd, vDot, vLen, vLerp, vScale, vSub, vNorm, vCross, bisector } from './cad.js';
+import { analyticSurface, bezier, clamp, columns, cubicPts, emitLattice, emitRod, emitRows, latticeNormal, lerp, linspace, pchipPts, sstep5, vAdd, vDot, vLen, vLerp, vScale, vSub, vNorm, vCross, bisector } from './cad.js';
 
 import { panelEdge, panelSurface } from './body.js';
 
@@ -63,7 +63,6 @@ function carbonPlate(mesh, rows, { half, gauge = null, opening = null, zone = ZO
   if (mirror) mesh.mirrorRange(v0, i0);
 }
 
-const column = (rows, k) => pchipPts(rows.map((r) => [r[0], r[k]]));
 
 // ---- vane --------------------------------------------------------------------------------------------------------
 // Trailing edge, from the floor up to the lip of the mouth: h, s, w.
@@ -71,7 +70,7 @@ const VANE_EDGE = [[.0705, -.306, 1.006], [.074, -.2965, 1.014], [.082, -.2905, 
   [.196, -.299, .9895], [.258, -.337, .9655], [.305, -.3775, .945], [.357, -.432, .9225], [.4025, -.485, .9025],
   [.449, -.539, .884], [.505, -.607, .8665], [.5414, -.6524, .8562], [.5583, -.6735, .8523], [.5727, -.6905, .8507], [.5803, -.6995, .8500],
   [.5865, -.7050, .8497], [.592, -.7078, .8496], [.598, -.7085, .8497], [.605, -.7078, .8502], [.612, -.7050, .8512], [.618, -.7015, .8530]];
-const edgeS = column(VANE_EDGE, 1), edgeW = column(VANE_EDGE, 2);
+const [edgeS, edgeW] = columns(VANE_EDGE, pchipPts);
 const LEAD_S = -1.045, leadW = pchipPts([[.07, .640], [.124, .6335], [.198, .6268], [.31, .6244], [.42, .6262], [.494, .6317], [.568, .6427], [.588, .6465], [.617, .657]]);
 // Fold one continuous edge from the base of the fender to the underside
 // of the door. At the top the cross section is part of the flank itself.
@@ -85,7 +84,7 @@ function rimSections() {
     let a = i, b = i;
     while (a && vLen(vSub(edge[a].p, p)) < .005) a--;
     while (b + 1 < edge.length && vLen(vSub(edge[b].p, p)) < .005) b++;
-    const along = vAdd(vNorm(vSub(p, edge[a].p)), vNorm(vSub(edge[b].p, p)));
+    const along = bisector(edge[a].p, p, edge[b].p);
     const out = vNorm(vCross(n, along)), dir = vCross(out, n);
     return { p, n, dir, out };
   });
@@ -262,11 +261,7 @@ function attachShelf(mesh, socket, foot) {
       p[0] += .00255 * lead * sstep5(.095, 0, f) * (low ? 0 : 1);
       return { p };
     });
-    for (let k = 1; k < 7; k++) {
-      const t = k / 7, h = 1 - t;
-      line.push({ p: vAdd(vAdd(vScale(mid, h ** 3), vScale(guide, 3 * h * h * t)),
-        vAdd(vScale(back, 3 * h * t * t), vScale(b.p, t ** 3))) });
-    }
+    for (let k = 1; k < 7; k++) line.push({ p: bezier(mid, guide, back, b.p, k / 7) });
     line.push(b);
     return line;
   };
@@ -343,8 +338,8 @@ function addFence(mesh, bladeHeight) {
 // Round heads on the service panel and the two short, recessed fixings on
 // the inside of the vane. Anchor them on the mould, including its slope.
 function addFixings(mesh, surface) {
-  function insert(p, n, axis, rx, ry) {
-    const a = vNorm(vCross(n, axis)), b = vCross(n, a);
+  function insert(p, n, rx, ry) {
+    const a = vNorm(vCross(n, [1, 0, 0])), b = vCross(n, a);
     const edge = (x, y, z) => vAdd(p, vAdd(vScale(n, z), vAdd(vScale(a, x), vScale(b, y))));
     const ring = [[1, -.0010], [1, .0001], [.90, .00045], [.52, .00045], [.46, .0001]];
     const v0 = mesh.vertexCount, i0 = mesh.i.length;
@@ -366,12 +361,12 @@ function addFixings(mesh, surface) {
   }
   for (const [s, v] of [[-.044, .371], [.1334, .366], [.341, .364]]) {
     const { p, n } = surface.frame((s + .8) / 2, v);
-    insert(p, n, [1, 0, 0], .00425, .00425);
+    insert(p, n, .00425, .00425);
   }
   const plate = analyticSurface((s, h) => [s, vaneWidth(s, h), h]);
   for (const [s, h] of [[-.8665, .300], [-.9805, .287]]) {
     const { p, n } = plate.frame(s, h);
-    insert(vAdd(p, vScale(n, .0024)), n, [1, 0, 0], .005, .0026);
+    insert(vAdd(p, vScale(n, .0024)), n, .005, .0026);
   }
 }
 

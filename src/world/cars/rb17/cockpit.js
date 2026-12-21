@@ -1,5 +1,4 @@
-// Two-seat cockpit of the running RB17. Source photographs and the limits
-// of what can be seen in them are listed in tools/rb17/reference-2026.json.
+// Two-seat cockpit of the running RB17.
 import { ZONE as Z } from '../../carslot.js';
 import { greenhouseEdge } from './package.js';
 import { loft, rounded, pad, stations, turned } from './cabinForms.js';

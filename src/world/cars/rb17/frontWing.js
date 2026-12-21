@@ -5,7 +5,7 @@
 // edge. Every element is a loft of closed rings (trailing edge, upper side, leading edge, lower side) about a camber
 // surface between a leading and a trailing edge curve.
 // Authoring Car Frame: [s, w, h] in metres (s = aft from axle midpoint, w = right, h = up).
-import { TAU, clamp, lerp, sstep5, vAdd, vSub, vScale, vDot, vCross, vLen, vNorm, vLerp, linspace, pchipPts, cubicPts, emitLattice, latticeNormal } from './cad.js';
+import { TAU, clamp, lerp, sstep5, vAdd, vSub, vScale, vDot, vCross, vLen, vNorm, vLerp, linspace, pchipPts, cubicPts, columns, emitLattice, latticeNormal } from './cad.js';
 import { panelEdge } from './body.js';
 import { PKG } from './package.js';
 import { ZONE } from '../../carslot.js';
@@ -379,7 +379,7 @@ function addNoseKeel(mesh) {
     const arc = .5 - .5 * Math.cos(Math.PI * i / (lip.length - 1));
     return lerp((p[0] - start) / chord, arc, .21);
   });
-  const cols = [1, 2, 3].map(j => pchipPts(KEEL.map(r => [r[0], r[j]])));
+  const cols = columns(KEEL, pchipPts);
   const section = (h, le, te, w) => xs.map(x => {
     const a = Math.max(0, 1 - x / .174), b = Math.max(0, 1 - (1 - x) / .055);
     const radius = Math.sqrt(1 - a * a - b * b);
@@ -425,7 +425,6 @@ function addNoseKeel(mesh) {
   // The shared lip has many more points than the slim pier. Sample
   // the elliptical front and trailing radii by chord error on each ring.
   // Keep the complete roof loop and carry its tangents through to the skin.
-  const v0 = mesh.vertexCount, i0 = mesh.i.length;
   let prev;
   const connect = (a, b) => {
     let i = 0, j = 0;
@@ -480,7 +479,6 @@ function addNoseKeel(mesh) {
     } else connect(prev, ring);
     prev = ring;
   }
-  mesh.mirrorRange(v0, i0);
 }
 
 export { addFrontWing, addNoseKeel };

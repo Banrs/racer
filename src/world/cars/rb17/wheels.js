@@ -2,7 +2,7 @@
 // 6-piston monoblock calipers, wheel uprights, and spun carbon wheelhouse liners for Red Bull RB17.
 // Authoring Car Frame: [s, w, h] in metres (s = aft, w = right, h = up) -> MODEL [x = w, y = h, z = s].
 import { ZONE } from '../../carslot.js';
-import { TAU, clamp, lerp, sstep, sstep5, vAdd, vSub, vScale, vDot, vCross, vLen, vNorm, vLerp, analyticSurface, emitRevolve, emitSweep, emitThickSurface, linspace, pchipPts, cubicPts, CubicSpline1D, CarMesh, bisector, chordLengths } from './cad.js';
+import { TAU, clamp, lerp, sstep, sstep5, vAdd, vSub, vScale, vDot, vCross, vLen, vNorm, vLerp, analyticSurface, emitRevolve, emitRod, emitSweep, emitThickSurface, linspace, pchipPts, cubicPts, columns, CubicSpline1D, CarMesh, bisector, chordLengths } from './cad.js';
 import { panelFrame } from './body.js';
 import { PKG, SUSP_PTS } from './package.js';
 
@@ -29,9 +29,7 @@ function revolveW(mesh, center, profile, segments, opts) {
 const CALIPER_EARS = [.22, .78];
 
 // Brake hardware is built per upright and mirrored with its assembly.
-function emitSolidSweep(mesh, spine, section, opts) {
-  emitSweep(mesh, spine, section, { tapered: true, mirror: false, capShade: .9, ...opts });
-}
+const SOLID = { tapered: true, mirror: false, capShade: .9 };
 
 // Rectangular bridge ribs in the caliper frame.
 function emitBox(mesh, center, axisU, axisV, hu, hv, hw, zone, ao, part) {
@@ -307,7 +305,7 @@ function emitSpider(mesh, isRear) {
     if (q.n) continue;
     const left = i ? wall[i - 1][j].p : mirror(wall[1][j].p);
     const right = i + 1 < wall.length ? wall[i + 1][j].p : mirror(wall.at(-2)[j].p);
-    const along = vAdd(vNorm(vSub(q.p, left)), vNorm(vSub(right, q.p)));
+    const along = bisector(left, q.p, right);
     q.n = vNorm(vCross(q.tangent, along));
   }
 
@@ -458,7 +456,7 @@ function hubCell(mesh, { pitch, centre, radius, extent, width, ends, corner, acr
     ring = row.map((q, i) => {
       let n = q.n;
       if (!rows[j][3] || floor) {
-        const along = vAdd(vNorm(vSub(q.p, row[(i + len - 1) % len].p)), vNorm(vSub(row[(i + 1) % len].p, q.p)));
+        const along = bisector(row.at(i - 1).p, q.p, row[(i + 1) % len].p);
         const t0 = vNorm(vSub(q.p, rings[j - 1][i].p));
         const turn = floor ? t0 : vAdd(t0, vNorm(vSub(rings[j + 1][i].p, q.p)));
         n = vCross(along, turn);
@@ -587,11 +585,10 @@ function emitValveStem(mesh, isRear) {
   ];
   const angle = isRear ? .84 : .95;
   const spine = stem.map(([d]) => [0, a + d * Math.cos(angle), -base + d * Math.sin(angle)]);
-  emitSolidSweep(mesh, spine, (t, th) => {
-    const i = Math.round(t * (stem.length - 1));
+  emitSweep(mesh, spine, (_, th, i) => {
     const r = stem[i][1] * ((i === 6 || i === 7) && Math.round(th * 6 / Math.PI) % 2 ? .866 : 1);
     return [r * Math.cos(th), r * Math.sin(th)];
-  }, { nSect: 12, zone: ZONE.ALLOY, ao: .9, refUp: [1, 0, 0] });
+  }, { ...SOLID, nSect: 12, zone: ZONE.ALLOY, ao: .9, refUp: [1, 0, 0] });
 }
 
 // A pair of friction rings share their inner outline with the radial ducts.
@@ -664,11 +661,8 @@ function emitSpinningBrakeRotor(mesh, isRear) {
   ];
   for (let i = 0; i < vanes; i += 3) {
     const t = (i + .5) * pitch, c = Math.cos(t), s = Math.sin(t);
-    const spine = section.map(([a]) => [(inner - .0003) * c, centre + a, (inner - .0003) * s]);
-    emitSolidSweep(mesh, spine, (u, th) => {
-      const r = section[Math.round(u * (section.length - 1))][1];
-      return [r * Math.cos(th), r * Math.sin(th)];
-    }, { nSect: 10, zone: ZONE.ALLOY, ao: .82, refUp: [c, 0, s] });
+    const at = a => [(inner - .0003) * c, centre + a, (inner - .0003) * s];
+    emitRod(mesh, at(0), at(1), section, { ...SOLID, nSect: 10, zone: ZONE.ALLOY, ao: .82, refUp: [c, 0, s] });
   }
 }
 
@@ -769,11 +763,10 @@ const APRON = [
   [.861, 200.5, .4140], [.905, 202.3, .4260], [.935, 203.95, .4398],
   [.955, 204.8, .4330], [.970, 205.0, .4260],
 ];
-const apronAngle = cubicPts(APRON.map(([w, d]) => [w, d]));
-const apronRadius = cubicPts(APRON.map(([w, , r]) => [w, r]));
+const [apronAngle, apronRadius] = columns(APRON);
 
 function emitWheelhouseLiner(mesh, isRear) {
-  const spec = isRear ? PKG.tyreR : PKG.tyreF, arch = isRear ? PKG.archR : PKG.archF;
+  const spec = isRear ? PKG.tyreR : PKG.tyreF, hub = isRear ? PKG.sRear : PKG.sFront;
   const edges = isRear ? HOUSING.rear : HOUSING.front;
   const inner = cubicPts(edges.inner, 0, 0), outer = cubicPts(edges.outer, 0, 0);
   // Keep the tub on its own fair stations. Its lower turn is independent
@@ -800,7 +793,7 @@ function emitWheelhouseLiner(mesh, isRear) {
       const curl = t * t * t * (3 - 2 * t);
       radius = lerp(radius, apronRadius.eval(w), curl);
     }
-    return [arch.s + radius * Math.cos(theta), w, spec.loadedH + radius * Math.sin(theta)];
+    return [hub + radius * Math.cos(theta), w, spec.loadedH + radius * Math.sin(theta)];
   });
   // The inboard curl dies out well before midspan. Keep most of the
   // radial sections there, then bridge the cylindrical part directly.
@@ -893,8 +886,7 @@ const FRONT_ARCH_RETURN = [
 // A lip stands `lap` off the tub crown, leaving room for a film of adhesive,
 // and blends from the lofted rails into that lap between the `blend` angles.
 function emitArchReturn(mesh, table, tub, crown, { shape, lap, gap, blend: [b0, b1], s, h, rows, vs, thickness, ao }) {
-  const [wi, ri, wo, ro] = [1, 2, 3, 4].map(i =>
-    cubicPts(table.map(k => [k[0], k[i]])));
+  const [wi, ri, wo, ro] = columns(table);
   const shell = analyticSurface((d, v) => {
     const t = d * Math.PI / 180, w = lerp(wi.eval(d), wo.eval(d), v);
     const loft = lerp(ri.eval(d), ro.eval(d), shape(v));
@@ -936,7 +928,7 @@ function emitMonoblockCaliper(mesh, opts) {
       const th = lerp(thetaStart, thetaEnd, t);
       spine[i] = [sHub + rMid * Math.cos(th), wMid, hHub + rMid * Math.sin(th)];
     }
-    emitSolidSweep(mesh, spine, (t, phi) => {
+    emitSweep(mesh, spine, (t, phi) => {
       // Taper leading & trailing ends smoothly like a forged monoblock racing caliper
       const endTaper = sstep(0, 0.14, t) * sstep(1, 0.86, t);
       const scaleR = lerp(0.68, 1.0, endTaper);
@@ -950,10 +942,7 @@ function emitMonoblockCaliper(mesh, opts) {
       const faceSign = isOutboard ? 1 : -1; // local N of the sweep is the axle direction
       const blister = (yn * faceSign > 0.25 ? 0.0032 * pWave * Math.max(0, yn * faceSign) : 0);
       return [yn * hw * scaleW + faceSign * blister, zn * hr * scaleR];
-    }, {
-      nSect: 14, zone: ZONE.METAL, ao: isOutboard ? 0.84 : 0.62,
-      part: partRight, capStart: true, capEnd: true, refUp: [0, 1, 0],
-    });
+    }, { ...SOLID, nSect: 14, zone: ZONE.METAL, ao: isOutboard ? 0.84 : 0.62, part: partRight, refUp: [0, 1, 0] });
   };
 
   emitCheek(wIn0, wIn1, false);
@@ -983,8 +972,7 @@ function emitMonoblockCaliper(mesh, opts) {
   function boss(fraction, r, w0, w1, radius, zone, ao) {
     const angle = lerp(thetaStart, thetaEnd, fraction), c = Math.cos(angle), s = Math.sin(angle);
     const at = w => [sHub + r * c, w, hHub + r * s];
-    emitSolidSweep(mesh, [at(w0), at(w1)], (_t, a) => [radius * Math.cos(a), radius * Math.sin(a)],
-      { nSect: 10, zone, ao, part: partRight, refUp: [c, 0, s] });
+    emitRod(mesh, at(w0), at(w1), [[0, radius], [1, radius]], { ...SOLID, nSect: 10, zone, ao, part: partRight, refUp: [c, 0, s] });
   }
   for (const f of [.22, .5, .78]) boss(f, lerp(rInner, rOut, .52), wOut1 - .003, wOut1 + .0035, .0115, ZONE.ALLOY, .9);
   for (const f of CALIPER_EARS) boss(f, rInner + .006, wIn0 - .016, wIn0 + .006, .011, ZONE.METAL, .65);
@@ -1030,25 +1018,16 @@ function emitWheelUpright(mesh, opts) {
     const pStart = [sHub + e * dx, wCore + offset, hHub + e * dy];
     const pClampedEnd = [pEnd[0], Math.min(pEnd[1], wMaxInboard - r1 * 0.8), pEnd[2]];
     const pMid = vLerp(pStart, pClampedEnd, 0.5);
-    emitSolidSweep(
-      mesh,
-      [pStart, pMid, pClampedEnd],
-      (t, th) => {
-        const ra = lerp(r0, r1, t);
-        return [ra * 0.72 * Math.cos(th), ra * 1.15 * Math.sin(th)];
-      },
-      { nSect: 10, zone: ZONE.METAL, ao: 0.74, part: partRight, refUp: [0, 1, 0] },
-    );
+    emitSweep(mesh, [pStart, pMid, pClampedEnd], (t, th) => {
+      const ra = lerp(r0, r1, t);
+      return [ra * 0.72 * Math.cos(th), ra * 1.15 * Math.sin(th)];
+    }, { ...SOLID, nSect: 10, zone: ZONE.METAL, ao: 0.74, part: partRight, refUp: [0, 1, 0] });
     if (addBoss) {
       // Machined spherical ball-joint clevis housing tucked cleanly inboard of brake rotor
       const wBossOut = Math.min(pEnd[1] + 0.006, wMaxInboard);
       const wBossIn = wBossOut - 0.020;
-      emitSolidSweep(
-        mesh,
-        [[pEnd[0], wBossIn, pEnd[2]], [pEnd[0], wBossOut, pEnd[2]]],
-        (_t, th) => [0.0135 * Math.cos(th), 0.0135 * Math.sin(th)],
-        { nSect: 10, zone: ZONE.ALLOY, ao: 0.85, part: partRight, refUp: [1, 0, 0] },
-      );
+      emitRod(mesh, [pEnd[0], wBossIn, pEnd[2]], [pEnd[0], wBossOut, pEnd[2]], [[0, 0.0135], [1, 0.0135]],
+        { ...SOLID, nSect: 10, zone: ZONE.ALLOY, ao: 0.85, part: partRight, refUp: [1, 0, 0] });
     }
   };
 

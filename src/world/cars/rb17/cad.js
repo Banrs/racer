@@ -45,6 +45,9 @@ function linspace(a, b, n) {
   return out;
 }
 
+// The point at t of the cubic Bezier a, b, c, d.
+const bezier = (a, b, c, d, t) => { const q = 1 - t; return a.map((x, k) => q ** 3 * x + 3 * t * q * (q * b[k] + t * c[k]) + t ** 3 * d[k]); };
+
 // ---- 1D C1 PCHIP & Natural Cubic Spline interpolators ----------------------------------------------
 function splineSegment(xs, x) {
   const n = xs.length;
@@ -142,6 +145,8 @@ class CubicSpline1D {
 // Convenience: build a 1D spline from [[x, y], ...] pairs
 const pchipPts = (pts) => new Pchip1D(pts.map((p) => p[0]), pts.map((p) => p[1]));
 const cubicPts = (pts, d0 = null, d1 = null) => new CubicSpline1D(pts.map((p) => p[0]), pts.map((p) => p[1]), d0, d1);
+// One spline per column of a table whose first column is the station. `per` is the number of table units to a metre.
+const columns = (rows, spline = cubicPts, per = 1) => rows[0].slice(1).map((_, k) => spline(rows.map(r => [r[0] / per, r[k + 1] / per])));
 
 // Each parameter of a spline owns its small Cox-de Boor workspace. Only the evaluated
 // frame leaves the spline. This avoids allocating a triangular table at every mesh vertex.
@@ -227,34 +232,6 @@ class BicubicSurface {
     const sv = [(vx - vsw * px) * inv, (vy - vsw * py) * inv, (vz - vsw * pz) * inv];
     const n = vNorm(vCross(su, sv));
     return { p: [px, py, pz], su, sv, n };
-  }
-}
-
-// A scalar field z(x, y) as a uniform bicubic B-spline (C2 everywhere): coefficient (i, j) sits at
-// (x0 + (i - 1) dx, y0 + (j - 1) dy), so the field is defined on [x0, x0 + (nx - 3) dx] x [y0, y0 + (ny - 3) dy]
-// and held at the border value outside.
-class UniformField {
-  constructor(spec) {
-    this.x0 = spec.s0; this.dx = spec.ds; this.nx = spec.ns;
-    this.y0 = spec.w0; this.dy = spec.dw; this.ny = spec.nw;
-    this.c = Float64Array.from(spec.c);
-  }
-  eval(x, y) {
-    let fx = (x - this.x0) / this.dx, fy = (y - this.y0) / this.dy;
-    const mx = this.nx - 3 - 1e-9, my = this.ny - 3 - 1e-9;
-    fx = fx < 0 ? 0 : fx > mx ? mx : fx;
-    fy = fy < 0 ? 0 : fy > my ? my : fy;
-    const ix = Math.floor(fx), iy = Math.floor(fy), tx = fx - ix, ty = fy - iy;
-    const ux = 1 - tx, uy = 1 - ty;
-    const bx0 = ux * ux * ux / 6, bx1 = (3 * tx * tx * tx - 6 * tx * tx + 4) / 6, bx2 = (-3 * tx * tx * tx + 3 * tx * tx + 3 * tx + 1) / 6, bx3 = tx * tx * tx / 6;
-    const by0 = uy * uy * uy / 6, by1 = (3 * ty * ty * ty - 6 * ty * ty + 4) / 6, by2 = (-3 * ty * ty * ty + 3 * ty * ty + 3 * ty + 1) / 6, by3 = ty * ty * ty / 6;
-    const c = this.c, ny = this.ny;
-    let k = ix * ny + iy;
-    const r0 = c[k] * by0 + c[k + 1] * by1 + c[k + 2] * by2 + c[k + 3] * by3; k += ny;
-    const r1 = c[k] * by0 + c[k + 1] * by1 + c[k + 2] * by2 + c[k + 3] * by3; k += ny;
-    const r2 = c[k] * by0 + c[k + 1] * by1 + c[k + 2] * by2 + c[k + 3] * by3; k += ny;
-    const r3 = c[k] * by0 + c[k + 1] * by1 + c[k + 2] * by2 + c[k + 3] * by3;
-    return r0 * bx0 + r1 * bx1 + r2 * bx2 + r3 * bx3;
   }
 }
 
@@ -891,14 +868,20 @@ function latticeNormal(rows, i, j) {
   return vCross(bisector(at(i - 1, j), p, at(i + 1, j)), bisector(at(i, j - 1), p, at(i, j + 1)));
 }
 
+// The same from the chords between the neighbours, where the longer span weighs more.
+function chordNormal(rows, i, j) {
+  const at = (i, j) => rows[clamp(i, 0, rows.length - 1)][clamp(j, 0, rows[0].length - 1)];
+  return vCross(vSub(at(i + 1, j), at(i - 1, j)), vSub(at(i, j + 1), at(i, j - 1)));
+}
+
 // A surface through rows of points, or of { p, n } where some normals are prescribed. `flip` turns the others over, and a
 // collapsed end of the last row takes its normal from the row before. `onAxis` keeps the first row flat across w = 0.
-function emitLattice(mesh, rows, { flip = false, onAxis = false, zone, ao = 1, part, mirror = true }) {
+function emitLattice(mesh, rows, { normal = latticeNormal, flip = false, onAxis = false, zone, ao = 1, part, mirror = true }) {
   const start = mesh.vertexCount, first = mesh.i.length, points = rows.map(row => row.map(q => q.p ?? q)), m = rows[0].length;
   rows.forEach((row, i) => row.forEach((q, j) => {
     const p = points[i][j];
-    let n = q.n ?? latticeNormal(points, i, j);
-    if (vLen(n) <= 1e-14) n = latticeNormal(points, i - 1, j);
+    let n = q.n ?? normal(points, i, j);
+    if (vLen(n) <= 1e-14) n = normal(points, i - 1, j);
     if (onAxis && i === 0) n[1] = 0;
     mesh.v(p, flip && !q.n ? vScale(n, -1) : n, zone, typeof ao === 'function' ? ao(p, i, j) : ao, 0, 0, part);
     if (!i || !j) return;
@@ -980,4 +963,4 @@ function emitThickSurface(mesh, surf, us, vs, thickness, { zone, ao = 1, part = 
   if (mirror) mesh.mirrorRange(start, first);
 }
 
-export { TAU, chordLengths, bisector, splineTangent, clamp, lerp, sstep, sstep5, vAdd, vSub, vScale, vDot, vCross, vLen, vNorm, vLerp, linspace, CubicSpline1D, pchipPts, cubicPts, BicubicSurface, UniformField, analyticSurface, sdfPolygon, CarMesh, emitRows, emitSurface, emitTrimFlange, emitRevolve, emitSweep, emitRod, latticeNormal, emitLattice, emitStationLoft, emitThickSurface };
+export { TAU, chordLengths, bisector, splineTangent, clamp, lerp, sstep, sstep5, vAdd, vSub, vScale, vDot, vCross, vLen, vNorm, vLerp, linspace, bezier, CubicSpline1D, pchipPts, cubicPts, columns, BicubicSurface, analyticSurface, sdfPolygon, CarMesh, emitRows, emitSurface, emitTrimFlange, emitRevolve, emitSweep, emitRod, latticeNormal, chordNormal, emitLattice, emitStationLoft, emitThickSurface };

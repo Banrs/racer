@@ -1,14 +1,14 @@
 // Central monocoque under the forward opening. The lower skin follows the
 // footwell down to the plank. The sides rise to take the wishbone clevises,
 // then widen into the sills. Dimensions in metres [s,w,belly,deck,chines].
-import { emitStationLoft, lerp, linspace, pchipPts, sstep5, vAdd, vCross, vLen, vNorm, vScale, vSub, chordLengths } from './cad.js';
+import { bezier, columns, emitStationLoft, lerp, linspace, pchipPts, sstep5, vAdd, vCross, vLen, vNorm, vScale, vSub, chordLengths } from './cad.js';
 import { floorHeight } from './floor.js';
 import { greenhouseEdge } from './package.js';
 import { addNoseKeel, addFrontWing } from './frontWing.js';
 import { addHeadlamps } from './lamps.js';
 import { panelFaces, panelFrame, panelSurface } from './body.js';
 import { carbonPlate } from './sideCarbon.js';
-import { emitInlay } from './panels.js';
+import { emitSkin } from './panels.js';
 import { ZONE } from '../../carslot.js';
 
 const bulkhead = -1.420;
@@ -34,7 +34,7 @@ const tubSections = [
   [ -.690, .543, .157, .654, .088, .038],
   [ -.545, .579, .168, .652, .097, .048],
 ];
-const tub = [1, 2, 3, 4, 5].map(k => pchipPts(tubSections.map(row => [row[0], row[k]])));
+const tub = columns(tubSections, pchipPts);
 function flank(s, seat) {
   const [w, low, high, rb, rt] = tub.map(c => c.eval(s));
   const point = (y, h) => [s, y, h];
@@ -128,19 +128,17 @@ function addDuctRoof(mesh) {
     const { p: a, sv } = roof.frame(w / 2.325, 1);
     const b = vAdd(a, vScale(vNorm(sv), lerp(.062, .042, Math.sin(Math.PI * t))));
     const c = vSub(d, [0, 0, .037]);
-    return linspace(0, 1, 16).map(u => {
-      const v = 1 - u;
-      return a.map((x, j) => v ** 3 * x + 3 * u * v * (v * b[j] + u * c[j]) + u ** 3 * d[j]);
-    });
+    return linspace(0, 1, 16).map(t => bezier(a, b, c, d, t));
   });
   carbonPlate(mesh, rows, { half: .0017, zone: ZONE.TRIM, ao: .42 });
 }
 
 // Monochrome roundel. Unroll the mark across the join between the bonnet
-// and the much steeper nose return. Coordinates span a 44.6 mm diameter.
+// and the much steeper nose return. Coordinates span a 44.6 mm diameter, and [u, v] the square around it.
 function addNoseBadge(mesh) {
   const face = {
-    frame(x, y) {
+    frame(u, v) {
+      const x = 206 * u - 103, y = 206 * v - 103;
       const w = -x * .000223, s = -2.5568 + .000199 * y;
       const edge = panelSurface('fenderF').frame(Math.abs(w) / 2.325, 0).p[0];
       const f = panelFrame(s < edge ? 'fenderF' : 'bonnet', s, Math.abs(w));
@@ -148,8 +146,10 @@ function addNoseBadge(mesh) {
       return { p: vAdd([s, w, f.p[2]], vScale(n, .000155)), n };
     },
   };
-  const grid = linspace(-103, 103, 9);
-  const mark = (...outlines) => emitInlay(mesh, face, grid, outlines, ZONE.METAL);
+  const mark = (...outlines) => {
+    const [outer, ...holes] = outlines.map(line => line.map(([x, y]) => [(x + 103) / 206, (y + 103) / 206]));
+    emitSkin(mesh, face, { outer, holes }, { zone: ZONE.METAL });
+  };
   const arc = (r, a, b, count) => linspace(a, b, count + 1).map(t => [r * Math.cos(t), r * Math.sin(t)]);
   const mirror = poly => poly.map(([x, y]) => [-x, y]).reverse();
   // The flanks of the two charging bulls run into the rim. Cut both
@@ -191,7 +191,7 @@ function addNoseBadge(mesh) {
 }
 
 function addForebody(mesh, lenses) {
-  addNoseKeel(mesh);
+  mesh.mirrored(() => addNoseKeel(mesh));
   addFrontWing(mesh);
   addHeadlamps(mesh, lenses);
   addNoseBadge(mesh);

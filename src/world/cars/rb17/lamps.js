@@ -325,7 +325,7 @@ function emitDaylightBar(mesh, sunk, { rows, boundary }, rim) {
 function addProjectors(mesh, surface) {
   const { edge, sunk, sheet, basinDepth } = surface;
   const rings = projectorRings(sunk);
-  const v0 = mesh.vertexCount, i0 = mesh.i.length, guide = guideLayout(surface);
+  const guide = guideLayout(surface);
   const holes = [...rings, guide.outline];
   const chains = emitSkin(mesh, sheet(basinDepth), {
     outer: tagged(thin(inset(edge, -.0025))),
@@ -336,7 +336,6 @@ function addProjectors(mesh, surface) {
     if (j === holes.length) emitDaylightBar(mesh, sunk, guide, cutEdge(pts, guide.outline));
     else if (j) emitProjector(mesh, sunk, CORES[j - 1], rings[j - 1], cutEdge(pts, rings[j - 1]));
   }
-  mesh.mirrorRange(v0, i0);
 }
 
 function addLampCovers(mesh, { edge, sheet, skin }) {
@@ -376,7 +375,7 @@ function addLampCovers(mesh, { edge, sheet, skin }) {
 
 function addHeadlamps(body, lenses) {
   const surface = lampSkin();
-  addProjectors(body, surface);
+  body.mirrored(() => addProjectors(body, surface));
   addLampCovers(lenses, surface);
 }
 

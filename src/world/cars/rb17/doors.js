@@ -2,7 +2,7 @@
 // the two recessed leaves. Studio 005/012 closed, 015/016 open.
 // Authoring coordinates [aft, right, up] in metres.
 import { PKG, greenhouseEdge } from './package.js';
-import { emitSweep, lerp, vAdd, vScale, vSub, vNorm, linspace } from './cad.js';
+import { emitRod, lerp, vAdd, vSub, vNorm, linspace } from './cad.js';
 
 const foot = [-.839, .490, .672], head = [-.682, .209, .958];
 const pin = vNorm(vSub(head, foot));
@@ -12,8 +12,7 @@ const travel = 96 * Math.PI / 180;
 // the same axis as the door, so the leading ends turn in their sockets.
 function addDoorJournals(mesh, zone) {
   for (const [origin, start, end, radius] of [[foot, -.016, -.005, .00165], [head, -.005, .0006, .0014]]) {
-    emitSweep(mesh, [start, end].map(t => vAdd(origin, vScale(pin,t))),
-      (_, a) => [radius*Math.cos(a), radius*Math.sin(a)], { nSect: 12, zone, ao: .42 });
+    emitRod(mesh, origin, vAdd(origin, pin), [[start, radius], [end, radius]], { nSect: 12, zone, ao: .42 });
   }
 }
 

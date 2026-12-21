@@ -3,7 +3,6 @@
 // stations spaced by 40 mm. The section spans the centreline, inlet bed,
 // window shoulder and the painted seam. Its first derivative vanishes
 // on the centreline. The duct and release pocket sample the same skin.
-import { UniformField } from './cad.js';
 
 const start = -.40, end = 1.20;
 const rows = [
@@ -51,11 +50,6 @@ const rows = [
   [806542, 806584, 806542, 806414, 806201, 805903, 805520, 805051, 804498, 803859, 803135, 802326, 801432, 800451, 799388, 798241, 796986, 795713, 794366, 792587, 790315, 787509, 784091, 779998, 775164, 769522, 763010, 755554, 747100],
   [799257, 799298, 799257, 799135, 798931, 798646, 798279, 797831, 797301, 796690, 795997, 795223, 794367, 793429, 792411, 791315, 790114, 788881, 787615, 785910, 783708, 780981, 777656, 773675, 768980, 763509, 757208, 750010, 741864],
 ];
-const heights = new UniformField({
-  s0: start, ds: .04, ns: rows.length, w0: 0, dw: 1 / 26, nw: rows[0].length,
-  c: rows.flat().map(y => y * 1e-6),
-});
-
 // Half breadth follows the same longitudinal stations as the height net.
 const belt = [
   546005, 548893, 551221, 552896, 554380, 555195, 554540, 553150, 551474, 549294, 546347,
@@ -63,15 +57,19 @@ const belt = [
   416363, 398270, 380182, 362590, 345836, 330133, 315740, 302929, 291579, 281654, 273207,
   266030, 259778, 254036, 248579, 243276, 238230, 233525, 229054, 224787, 220727,
 ];
-function beltWidth(s) {
-  const t = Math.min(belt.length - 3 - 1e-10, (s - start) / .04);
-  const i = Math.floor(t), u = t - i, v = 1 - u;
-  return (v ** 3 * belt[i] + (4 - 6 * u * u + 3 * u ** 3) * belt[i + 1]
-    + (4 - 6 * v * v + 3 * v ** 3) * belt[i + 2] + u ** 3 * belt[i + 3]) / 6e6;
+
+// Uniform cubic B-splines: the cell of `x` in `n` coefficients with the four weights there, and the sum over at(i).
+function cell(x, n) {
+  const f = Math.min(x, n - 3 - 1e-9), i = Math.floor(f), t = f - i, v = 1 - t;
+  return [i, v * v * v / 6, (3 * t * t * t - 6 * t * t + 4) / 6, (-3 * t * t * t + 3 * t * t + 3 * t + 1) / 6, t * t * t / 6];
 }
+const blend = ([i, a, b, c, d], at) => at(i) * a + at(i + 1) * b + at(i + 2) * c + at(i + 3) * d;
+
+const beltWidth = s => blend(cell((s - start) / .04, belt.length), i => belt[i] * 1e-6);
 const onShoulder = s => s >= start && s <= end;
 function shoulder(s, fraction) {
-  return [s, fraction * beltWidth(s), heights.eval(s, fraction)];
+  const across = cell(fraction * 26, rows[0].length);
+  return [s, fraction * beltWidth(s), blend(cell((s - start) / .04, rows.length), i => blend(across, j => rows[i][j] * 1e-6))];
 }
 
 const pastShoulder = s => s > end;

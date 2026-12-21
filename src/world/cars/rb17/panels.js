@@ -3,99 +3,6 @@
 import { surfaceMesh } from './surfaceMesh.js';
 import { BicubicSurface, clamp, vAdd, vCross, vDot, vLen, vNorm, vScale, vSub } from './cad.js';
 
-// Cuts a region (outlines anticlockwise, holes clockwise, so the paint is always on the left) along one parameter line
-// into the parts below and above. The metal inlay uses [u, v] outlines.
-// No outline vertex may lie on the line (see offLines).
-function splitRegion(loops, axis, value) {
-  const below = [], above = [], cuts = [], open = [];
-  for (const loop of loops) {
-    const n = loop.length, side = loop.map(p => p[axis] > value);
-    const first = side.findIndex((up, i) => up !== side[(i + n - 1) % n]);
-    if (first < 0) { (side[0] ? above : below).push(loop); continue; }
-    let chain = null, start = null;
-    for (let k = 0; k <= n; k++) {
-      const i = (first + k) % n, h = (i + n - 1) % n;
-      if (side[i] !== side[h]) {
-        const a = loop[h], b = loop[i], t = (value - a[axis]) / (b[axis] - a[axis]), p = [0, 0];
-        p[axis] = value; p[1 - axis] = a[1 - axis] + (b[1 - axis] - a[1 - axis]) * t;
-        const cut = { p, at: p[1 - axis], into: null, from: null, pair: null };
-        cuts.push(cut);
-        if (chain) { chain.end = cut; cut.from = chain; open.push(chain); } else start = cut;
-        if (k < n) { chain = { pts: [p], up: side[i], end: null, used: false }; cut.into = chain; } else { chain = null; cuts.pop(); start.from = open[open.length - 1]; start.from.end = start; }
-      }
-      if (k < n) chain.pts.push(loop[i]);
-    }
-  }
-  cuts.sort((a, b) => a.at - b.at);
-  for (let i = 0; i + 1 < cuts.length; i += 2) { cuts[i].pair = cuts[i + 1]; cuts[i + 1].pair = cuts[i]; }
-  for (const seed of open) {
-    if (seed.used) continue;
-    const out = [];
-    let c = seed;
-    while (c && !c.used) {
-      c.used = true;
-      out.push(...c.pts, c.end.p);
-      c = c.end.pair?.into;
-    }
-    if (out.length > 2) (seed.up ? above : below).push(out);
-  }
-  return [below, above];
-}
-
-// Moves outline vertices off the facet lines by a hair, so every cut is a clean crossing.
-function offLines(loop, lines) {
-  const near = x => {
-    let a = 0, b = lines.length - 1;
-    while (b - a > 1) { const m = (a + b) >> 1; if (lines[m] <= x) a = m; else b = m; }
-    return Math.abs(lines[a] - x) < 1e-9 ? x + 2e-9 : Math.abs(lines[b] - x) < 1e-9 ? x - 2e-9 : x;
-  };
-  return loop.map(p => [near(p[0]), near(p[1])]);
-}
-
-const area2 = (a, b, c) => (b[0] - a[0]) * (c[1] - a[1]) - (b[1] - a[1]) * (c[0] - a[0]);
-
-// Ear clipping for the few-sided facets along a cut; pinched and touching outlines are allowed.
-function ears(poly, emit, at, flip) {
-  const p = poly.filter((a, i) => at(a) !== at(poly[(i + 1) % poly.length]));
-  const n = p.length;
-  if (n === 3 && area2(p[0], p[1], p[2]) > 1e-16) emit(p[0], p[1], p[2]);
-  // Consider all diagonals. Clipping the first available ear can strand three
-  // nearly collinear points along a trim. That facet can vanish on the float32
-  // grid and leave a crack against the roll. Maximise the quality of the worst
-  // triangle, preserving every original point of the boundary.
-  if (n >= 4) {
-    const quality = new Float64Array(n * n), cut = new Uint8Array(n * n);
-    // A very narrow ear can be positive in parameter space and inverted
-    // on the car. Rank legal diagonals using the three surface positions
-    // and their tangent planes, including the shared frames at a joint.
-    const points = p.map(at);
-    const dist2 = (a, b) => (a[0] - b[0]) ** 2 + (a[1] - b[1]) ** 2 + (a[2] - b[2]) ** 2;
-    for (let i = 0; i + 1 < n; i++) quality[i * n + i + 1] = 1;
-    for (let width = 2; width < n; width++) for (let i = 0; i + width < n; i++) {
-      const j = i + width, cell = i * n + j;
-      const a = points[i], c = points[j], base = dist2(a.p, c.p);
-      for (let k = i + 1; k < j; k++) {
-        if (area2(p[i], p[k], p[j]) <= 1e-16) continue;
-        const b = points[k];
-        const cross = vCross(vSub(b.p, a.p), vSub(c.p, a.p));
-        const normal = flip ? vScale(cross, -1) : cross;
-        const twice = Math.min(vDot(normal, a.n), vDot(normal, b.n), vDot(normal, c.n));
-        if (twice <= 0) continue;
-        const q = Math.min(quality[i * n + k], quality[k * n + j], twice / Math.max(base, dist2(a.p, b.p), dist2(b.p, c.p)));
-        if (q > quality[cell]) { cut[cell] = k; quality[cell] = q; }
-      }
-    }
-    const triangulate = (i, j) => {
-      if (j - i < 2) return;
-      const k = cut[i * n + j];
-      emit(p[i], p[k], p[j]);
-      triangulate(i, k);
-      triangulate(k, j);
-    };
-    triangulate(0, n - 1);
-  }
-}
-
 const signedArea = (loop) => {
   let a = 0;
   for (let i = 0; i < loop.length; i++) { const p = loop[i], q = loop[(i + 1) % loop.length]; a += p[0] * q[1] - p[1] * q[0]; }
@@ -104,19 +11,6 @@ const signedArea = (loop) => {
 
 // Reversed loop; the style of each segment stays with the segment.
 const retag = (loop) => loop.map((p, i) => [p[0], p[1], loop[(i + loop.length - 1) % loop.length][2]]).reverse();
-
-// One outline with its holes joined to it by zero-width cuts.
-function keyhole(outer, holes) {
-  let poly = outer.slice();
-  const sorted = holes.map(h => ({ h, i: h.reduce((m, p, k) => (p[0] < h[m][0] ? k : m), 0) })).sort((a, b) => a.h[a.i][0] - b.h[b.i][0]);
-  for (const { h, i } of sorted) {
-    const p = h[i];
-    const [, best] = poly.map((q, k) => [((q[0] - p[0]) ** 2 + (q[1] - p[1]) ** 2), k]).sort((a, b) => a[0] - b[0])[0];
-    const ring = [...h.slice(i), ...h.slice(0, i)];
-    poly = [...poly.slice(0, best + 1), ...ring, ring[0], ...poly.slice(best)];
-  }
-  return poly;
-}
 
 // A trim point is measured on the skin. Refine a long or curved span
 // once, with the same fractions on either side of a shared cut.
@@ -404,40 +298,6 @@ function emitSkin(mesh, surface, face, { zone, ao = 1, flip = false, frames = nu
   return loops.map(pts => ({ closed: true, pts }));
 }
 
-// Lay a metal inlay over the curved nose. Split the artwork on a small
-// grid first so the interior follows the bonnet as closely as its outline.
-function emitInlay(mesh, surface, grid, outlines, zone) {
-  let column = outlines.map((line, i) => {
-    const ring = offLines(line, grid);
-    return (signedArea(ring) > 0) === (i === 0) ? ring : ring.reverse();
-  });
-  const vertices = new Map();
-  function frameAt(q) {
-    const key = pointKey(q);
-    let f = vertices.get(key);
-    if (!f) {
-      const { p, n } = surface.frame(...q);
-      f = { p, n, id: mesh.v(p, n, zone, 1, ...q) };
-      vertices.set(key, f);
-    }
-    return f;
-  }
-  const tri = (a, b, c) => mesh.tri(frameAt(a).id, frameAt(b).id, frameAt(c).id);
-  const last = grid.length - 1;
-  for (let i = 0; i < last && column.length; i++) {
-    let strip = column;
-    if (i + 1 < last) [strip, column] = splitRegion(column, 0, grid[i + 1]);
-    for (let j = 0; j < last && strip.length; j++) {
-      let cell = strip;
-      if (j + 1 < last) [cell, strip] = splitRegion(strip, 1, grid[j + 1]);
-      if (!cell.length) continue;
-      const outer = cell.filter(l => signedArea(l) > 0), holes = cell.filter(l => signedArea(l) <= 0);
-      if (holes.length && outer.length === 1) ears(keyhole(outer[0], holes), tri, frameAt, false);
-      else for (const loop of outer) ears(loop, tri, frameAt, false);
-    }
-  }
-}
-
 // How much of its edge radius each vertex keeps: styles with `fade` die away over that length at both ends of
 // their run, or with `fadeJoint` only where the skin runs on into a joint.
 function fadeOut(pts, closed, edge) {
@@ -474,8 +334,8 @@ function socketInReturn(mesh, strip, socket) {
   }
   const inside = socket.rim().map(p => {
     for (const [a, b, c] of facets) {
-      const area = area2(a.p, b.p, c.p);
-      const u = area2(p, b.p, c.p) / area, v = area2(a.p, p, c.p) / area, t = 1 - u - v;
+      const area = signedArea([a.p, b.p, c.p]);
+      const u = signedArea([p, b.p, c.p]) / area, v = signedArea([a.p, p, c.p]) / area, t = 1 - u - v;
       if (Math.min(u, v, t) < -1e-8) continue;
       const blend = key => vAdd(vScale(a[key], u), vAdd(vScale(b[key], v), vScale(c[key], t)));
       const pos = blend('p'), n = vNorm(blend('n'));
@@ -483,11 +343,11 @@ function socketInReturn(mesh, strip, socket) {
     }
     throw new Error(`Mount lies outside flange at ${p}`);
   });
-  const loop = arr => arr.map(f => [f.p[0], f.p[1], f]);
-  const border = loop(outside), hole = loop(inside);
-  if (signedArea(border) < 0) border.reverse();
-  if (signedArea(hole) > 0) hole.reverse();
-  ears(keyhole(border, [hole]), (a, b, c) => mesh.tri(a[2].id, b[2].id, c[2].id), a => a[2], true);
+  // In plan, with a pitch so wide that the mesher adds no points of its own.
+  const [border, hole] = [outside, inside].map(loop => loop.map(f => ({ ...f, u: f.p[0], v: f.p[1] })));
+  if (signedArea(outside.map(f => f.p)) < 0) border.reverse();
+  if (signedArea(inside.map(f => f.p)) > 0) hole.reverse();
+  surfaceMesh([border, hole], null, (a, b, c) => mesh.tri(a.id, b.id, c.id), true, 1);
   socket.attach(mesh, inside.map(f => f.p));
 }
 
@@ -908,4 +768,4 @@ function decodePanel({ net, faces }) {
   };
 }
 
-export { boundaryFrames, prepareJoints, decodePanel, emitInlay, rollEdges, emitSkin };
+export { boundaryFrames, prepareJoints, decodePanel, rollEdges, emitSkin };

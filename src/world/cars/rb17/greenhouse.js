@@ -5,11 +5,11 @@
 import { RUBBER_HEEL, RUBBER_TIP } from './wiper.js';
 import { shoulder, onShoulder, pastShoulder, beltWidth } from './shoulder.js';
 import { ZONE } from '../../carslot.js';
-import { TAU, clamp, lerp, sstep, sstep5, vAdd, vSub, vScale, vDot, vCross, vLen, vNorm, vLerp, linspace, pchipPts, cubicPts, CubicSpline1D, analyticSurface, sdfPolygon, emitSweep, emitRows, emitLattice, emitSurface, emitTrimFlange, chordLengths } from './cad.js';
+import { TAU, clamp, lerp, sstep, sstep5, vAdd, vSub, vScale, vDot, vCross, vLen, vNorm, vLerp, linspace, pchipPts, cubicPts, columns, CubicSpline1D, analyticSurface, sdfPolygon, emitRod, emitSweep, emitRows, emitLattice, emitSurface, emitTrimFlange, chordLengths } from './cad.js';
 import { addDoorJournals, doorPair, hingeOutline, heelEnd } from './doors.js';
 import { loft, rounded } from './cabinForms.js';
 import { emitSkin } from './panels.js';
-import { PKG, GH_S0, GH_S1, greenhouseEdge, greenhouseSpineH } from './package.js';
+import { PKG, GH_S0, GH_S1, greenhouseEdge, cowlSpine } from './package.js';
 import { panelFrame, panelHeight } from './body.js';
 import { addSpine, INLET, inletAt, ductStations, coverHeight, creaseEdge, sdfGill, sdfPipe } from './spine.js';
 
@@ -56,7 +56,7 @@ const ROOF_SECTIONS = [
   [345.0, 929.0, 927.8, 931.6, 924.52, 888.59, 846.2, 809.68, 785.65],
   [470.0, 913.84, 912.99, 915.17, 913.02, 890.96, 861.33, 832.15, 811.47],
 ];
-const roofRails = Array.from({ length: 8 }, (_, i) => cubicPts(ROOF_SECTIONS.map(row => [row[0] / 1000, row[i + 1] / 1000])));
+const roofRails = columns(ROOF_SECTIONS, cubicPts, 1000);
 const roofKnots = [0, 0, 0, 0, 0, .20, .40, .58, .75, .885, 1, 1, 1, 1, 1];
 
 function roofHeight(s, v, edgeH) {
@@ -85,8 +85,7 @@ const breadth = [
   [-.65, .127, -.026], [-.5, .128, -.026], [-.35, .122, -.025], [-.17, .108, -.023],
   [0, .09, -.019], [.17, .073, -.014], [.34, .054, -.01], [.5, .04, -.008],
 ];
-const firstHarmonic = cubicPts(breadth.map(([s, a]) => [s, a]));
-const secondHarmonic = cubicPts(breadth.map(([s, , b]) => [s, b]));
+const [firstHarmonic, secondHarmonic] = columns(breadth);
 const deckCrease = 44 / 72;
 const cabinCourses = linspace(0, 1, 59);
 const cabinCrease = cabinCourses[22];
@@ -113,7 +112,7 @@ function ghPoint(s, v) {
   // The rounded cowl follows the bonnet, with a raised lip sheltering the wiper spindle.
   let h;
   if (s < -1.675) {
-    const toe = sstep5(GH_S0, -1.83, s), crown = Math.max(0, greenhouseSpineH(s) - edge.h);
+    const toe = sstep5(GH_S0, -1.83, s), crown = Math.max(0, cowlSpine.eval(s) - edge.h);
     h = edge.h + crown * toe * (1 - v * v);
     if (s > -1.745) h = lerp(h, roofHeight(s, v, edge.h), sstep5(-1.745, -1.675, s));
   } else {
@@ -686,9 +685,7 @@ function addLever(mesh, f, zone, roof = false) {
   emitSweep(mesh, tab.map(([x]) => vAdd(base, vAdd(vScale(aft, .0075 * x + .002), vScale(f.n, .0012)))),
     (_, a, i) => [.0042 * tab[i][1] * Math.cos(a), .0034 * tab[i][1] * Math.sin(a)],
     { nSect: 16, zone, ao: .75, tapered: true, refUp: f.n });
-  emitSweep(mesh, stem.map(([x]) => vAdd(base, vScale(lean, span * x))),
-    (_, a, i) => [radius * stem[i][1] * Math.cos(a), radius * stem[i][1] * Math.sin(a)],
-    { nSect: 16, zone, ao: .9, tapered: true, refUp: aft });
+  emitRod(mesh, base, vAdd(base, vScale(lean, span)), stem.map(([x, r]) => [x, radius * r]), { nSect: 16, zone, ao: .9, tapered: true, refUp: aft });
 }
 
 // The shoulder hinge is itself the little painted panel. Its face is
@@ -948,7 +945,7 @@ function addSwanNeckMirrors(mesh) {
   const shape = [[.8825, .7930, .365], [.891, .7914, .329], [.900, .7908, .310], [.925, .7917, .302],
     [.953, .7926, .320], [.983, .7932, .347], [1.008, .7940, .377], [1.025, .7944, .399],
     [1.034, .7952, .476], [1.0388, .7957, .540]];
-  const centre = cubicPts(shape.map(([w, h]) => [w, h])), span = cubicPts(shape.map(([w, , k]) => [w, k]));
+  const [centre, span] = columns(shape);
   const w0 = shape[0][0], w1 = shape.at(-1)[0];
   const open = (u, sign) => {
     const { w, h, d, pod, r } = section(u);
@@ -1133,7 +1130,7 @@ function addCentreWiper(mesh) {
   // Arm: from the spindle up to its ride height, then along the screen to the knuckle.
   // Seen from the side (003 and 004) both the arm and the blade are deep, thin fairings. A fairing is ruled between its upper and its lower edge.
   const fairing = (rows, half, zone, n, ao = .85) => {       // rows: u, upper s and h, lower s and h
-    const c = [1, 2, 3, 4].map(k => pchipPts(rows.map(r => [r[0], r[k]]))), u0 = rows[0][0], u1 = rows.at(-1)[0];
+    const c = columns(rows, pchipPts), u0 = rows[0][0], u1 = rows.at(-1)[0];
     const surf = analyticSurface((u, phi) => {
       const x = clamp(u, u0, u1), [s1, h1, s0, h0] = c.map(q => q.eval(x)), v = Math.sin(phi), e = Math.cos(phi), y = .5 + .5 * Math.sign(v) * Math.abs(v) ** .8;
       return [lerp(s0, s1, y), half(x) * Math.sign(e) * Math.abs(e) ** .55, lerp(h0, h1, y)];

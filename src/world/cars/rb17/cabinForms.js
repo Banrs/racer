@@ -60,8 +60,8 @@ function pad(mesh, frame, zone, x, y, z, w, h, depth, radius, bevel, ao = .8, st
 
 // Turned controls, retaining hardware and the steering shaft all use
 // the same lathe profile. One row is [axial distance, radius].
-function turned(mesh, frame, zone, x, y, profile, n = 20, ao = .84) {
-  loft(mesh, profile.map(([z, r]) => circle(x, y, r, n).map(([u, v]) => frame(u, v, z))), zone, ao);
+function turned(mesh, frame, zone, x, y, profile, n) {
+  loft(mesh, profile.map(([z, r]) => circle(x, y, r, n).map(([u, v]) => frame(u, v, z))), zone, .84);
 }
 
 // C1 station splines. Widths and thicknesses are sampled with the path.

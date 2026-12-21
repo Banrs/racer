@@ -187,7 +187,6 @@ function beltMotion(mesh, w, first) {
 }
 
 function addSeat(mesh, w) {
-  const who = w < 0 ? 'Driver' : 'Passenger';
   seatShell(mesh, w);
   const first = mesh.vertexCount;
   restraint(mesh, w);

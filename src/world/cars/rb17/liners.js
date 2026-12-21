@@ -1,6 +1,6 @@
 // Inner surface of the duct behind the front wheel.
 import { ZONE } from '../../carslot.js';
-import { cubicPts, emitLattice, linspace, lerp, sstep5, vAdd, vDot, vLerp, vScale, vSub } from './cad.js';
+import { columns, emitLattice, linspace, lerp, sstep5, vAdd, vDot, vLerp, vScale, vSub } from './cad.js';
 import { panelEdge } from './body.js';
 import { roofEdge } from './sideCarbon.js';
 
@@ -43,7 +43,7 @@ function addOutletDuct(mesh) {
     [.366, -.018, .254, -.077], [.510, .018, .261, -.108], [.648, .047, .263, -.145],
     [.716, .074, .258, -.168], [.785, .116, .247, -.187], [.820, .155, .232, -.195],
   ];
-  const [top, bottom, depth] = [1, 2, 3].map(i => cubicPts(sections.map(row => [row[0], row[i]])));
+  const [top, bottom, depth] = columns(sections);
   const rows = linspace(-.335, .82, 38).map(s => {
     const start = top.eval(s), end = bottom.eval(s);
     const at = (t, h) => ({ p: [s, .700 + .8 * t + .6 * h, .55 - .6 * t + .8 * h] });

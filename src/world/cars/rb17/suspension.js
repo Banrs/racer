@@ -3,7 +3,7 @@
 // In the studio views 005, 007, 008 and 013 the last edge is almost a line.
 // All airfoil station tables below are in millimetres [w, s1, h1, s2, h2].
 import { ZONE } from '../../carslot.js';
-import { analyticSurface, emitThickSurface, pchipPts, cubicPts, lerp, linspace, sstep, sstep5, vAdd, vSub, vScale, vCross, vNorm, vDot, vLen, vLerp, emitStationLoft } from './cad.js';
+import { analyticSurface, emitThickSurface, pchipPts, cubicPts, columns, lerp, linspace, sstep, sstep5, vAdd, vSub, vScale, vCross, vNorm, vDot, vLen, vLerp, emitStationLoft } from './cad.js';
 import { PKG, SUSP_PTS } from './package.js';
 
 const { front, rear } = SUSP_PTS;
@@ -301,7 +301,7 @@ function addRearCarrier(mesh) {
     [1.845, .205, .197, .566], [1.936, .179, .260, .535],
     [2.033, .147, .319, .510], [2.078, .119, .343, .489],
   ];
-  const cols = [1, 2, 3].map(k => pchipPts(die.map(r => [r[0], r[k]])));
+  const cols = columns(die, pchipPts);
   // The fixed carbon skin widens to the upper pick-ups, tucked under
   // the return on the removable cover. The sides of the gearbox remain
   // narrow below that shelf, clear of the floor tunnels.

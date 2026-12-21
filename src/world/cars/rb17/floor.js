@@ -1,17 +1,16 @@
 // Carbon floor and the short blades carried above the diffuser outlets.
 import { ZONE } from '../../carslot.js';
-import { BicubicSurface, vDot, clamp, cubicPts, emitLattice, lerp, linspace, pchipPts, sstep5, vAdd, vCross, vLen, vLerp, vNorm, vScale, vSub, bisector, chordLengths } from './cad.js';
+import { BicubicSurface, bezier, vDot, clamp, chordNormal, cubicPts, emitLattice, lerp, linspace, pchipPts, sstep5, vAdd, vCross, vLen, vLerp, vNorm, vScale, vSub, bisector, chordLengths } from './cad.js';
 import { cheekFoot, sillFoot, sillStations } from './sidepod.js';
 import { carbonPlate, vaneWidth } from './sideCarbon.js';
 import { FLOOR_BREAKS, FLOOR_CAGE, FLOOR_BLEEDS, UPPER_BLADE } from './floorSections.js';
 
 // Parameterise the transverse curves by physical distance. The centre plank,
 // the top of each tunnel and its curling toe have very different rail spacings.
-function sectionCurve(points, symmetric = false) {
+function sectionCurve(points) {
   const arc = chordLengths(points);
   const distance = pchipPts(arc.map((length, i) => [i, length]));
-  const xyz = points[0].map((_, k) => cubicPts(points.map((p, i) => [arc[i], p[k]]),
-    symmetric ? (k === 1 ? 1 : 0) : null));
+  const xyz = points[0].map((_, k) => cubicPts(points.map((p, i) => [arc[i], p[k]])));
   return t => xyz.map(q => q.eval(distance.eval(t)));
 }
 
@@ -42,12 +41,12 @@ const halfGauge = s => lerp(frontGauge, .00155, sstep5(1.35, 2.32, s));
 // On the rising inboard ramp a vertical gauge would place the tub through
 // the tunnel. Intersect the actual offset skin, also solving for the sweep
 // of the diffuser. The inboard width increases monotonically to the crown.
-function floorHeight(s, w, side = 1) {
+function floorHeight(s, w) {
   const x = clamp(s, breaks[0], breaks.at(-1)), y = Math.abs(w);
   let u = x, v = 5 * y / die.frame(u, 5).p[1], h;
   for (let i = 0; i < 8; i++) {
     const { p, n, su, sv } = die.frame(u, v);
-    const g = side * halfGauge(u);
+    const g = halfGauge(u);
     h = p[2] + g * n[2];
     const a = x - p[0] - g * n[0], b = y - p[1] - g * n[1];
     if (Math.abs(a) + Math.abs(b) < 1e-7) break;
@@ -149,24 +148,9 @@ function addFloor(mesh) {
 
   const apertures = [];
   const stations = [breaks[0]];
-  const run = (s, count) => stations.push(...linspace(stations.at(-1), s, count + 1).slice(1));
-  run(-1.20, 6);
-  run(-1.045, 5);
-  run(-.745, 12);
-  run(-.445, 8);
-  run(.92, 25);
-  run(1.15, 6);
-  run(corner, 4);
-  run(1.355, 12);
-  run(1.46, 7);
-  run(1.95, 20);
-  run(2.051, 3);
-  run(FLOOR_BLEEDS[0].station, 1);
-  run(2.117, 1);
-  run(2.202, 3);
-  run(FLOOR_BLEEDS[1].station, 1);
-  run(2.257, 1);
-  run(breaks.at(-1), 5);
+  for (const [s, count] of [[-1.20, 6], [-1.045, 5], [-.745, 12], [-.445, 8], [.92, 25], [1.15, 6], [corner, 4], [1.355, 12], [1.46, 7], [1.95, 20],
+    [2.051, 3], [FLOOR_BLEEDS[0].station, 1], [2.117, 1], [2.202, 3], [FLOOR_BLEEDS[1].station, 1], [2.257, 1], [breaks.at(-1), 5]])
+    stations.push(...linspace(stations.at(-1), s, count + 1).slice(1));
   const core = [];
   let prev, first;
   for (const s of stations) {
@@ -209,12 +193,7 @@ function addFloor(mesh) {
   function lip(boundary, closed = false) {
     const count = boundary.length;
     const along = k => boundary[closed ? (k + count) % count : clamp(k, 0, count - 1)].p;
-    let first, previous;
-    const link = (a, b) => {
-      for (let j = 0; j < 4; j++) mesh.quad(a[j], a[j + 1], b[j + 1], b[j]);
-    };
-    for (let k = 0; k < count; k++) {
-      const { p, n, g, a, b } = boundary[k];
+    const arcs = boundary.map(({ p, n, g, a, b }, k) => {
       const tangent = bisector(along(k - 1), p, along(k + 1));
       const outward = vCross(tangent, n);
       if (!closed && (k === 0 || k === count - 1)) outward[1] = 0;
@@ -225,11 +204,12 @@ function addFloor(mesh) {
         arc.push(mesh.v(vAdd(vAdd(p, vScale(g, c)), vScale(out, radius * d)),
           vNorm(vAdd(vScale(n, .75 * c), vScale(out, d))), ZONE.CARBON, .84));
       }
-      arc.push(b);
-      if (previous) link(previous, arc); else first = arc;
-      previous = arc;
+      return [...arc, b];
+    });
+    for (let k = 1; k < count + closed; k++) {
+      const last = arcs[k - 1], arc = arcs[k % count];
+      for (let j = 0; j < 4; j++) mesh.quad(last[j], last[j + 1], arc[j + 1], arc[j]);
     }
-    if (closed) link(previous, first);
   }
   lip([...prev.slice(0, -1), ...core.slice(edge).reverse(), ...shelf.slice(1, -1).map(a => a.at(-1)),
     ...shelf.at(-1).slice().reverse(), ...shelf.slice(1, -1).map(a => a[0]).reverse(), ...first.slice().reverse()]);
@@ -260,8 +240,7 @@ function addTunnelReturn(mesh) {
   const row = cheekFoot.map(({ p, n }, i) => {
     const a = cheekFoot[Math.max(i - 1, 0)].p;
     const b = cheekFoot[Math.min(i + 1, cheekFoot.length - 1)].p;
-    const along = vAdd(vNorm(vSub(p, a)), vNorm(vSub(b, p)));
-    const around = vNorm(vCross(n, along));
+    const around = vNorm(vCross(n, bisector(a, p, b)));
     const w = p[1], t = sstep5(.545, .933, w);
     const s = p[0] - t * .017;
     // Land inside the laminate on the changing section of the tunnel.
@@ -276,10 +255,7 @@ function addTunnelReturn(mesh) {
     const d = vLen(vSub(p, end));
     const h = vAdd(p, vScale(around, d * lerp(.47, .31, t)));
     const j = vAdd(end, vScale([-.028 * t, lerp(.36, .012, t), .33], d));
-    return linspace(0, 1, 9).map(t => {
-      const q = 1 - t;
-      return p.map((x, k) => q ** 3 * x + 3 * t * q * (q * h[k] + t * j[k]) + t ** 3 * end[k]);
-    });
+    return linspace(0, 1, 9).map(t => bezier(p, h, j, end, t));
   });
   emitLattice(mesh, row.map((line, i) => line.map((p, k, r) => {
     const along = bisector(row[Math.max(i - 1, 0)][k], p, row[Math.min(i + 1, row.length - 1)][k]);
@@ -298,7 +274,6 @@ function addTunnelFence(mesh) {
       if (a && a[0] <= w && w <= b[0]) return lerp(a[1], b[1], (w - a[0]) / (b[0] - a[0]));
       a = b;
     }
-    return a[1];
   };
   const plan = pchipPts([[-.745, .6265], [-.665, .6130], [-.600, .5925], [-.520, .5650], [-.420, .5400], [-.300, .5240], [-.200, .5180], [-.120, .5180]]);
   const foot = pchipPts([[-.745, .0640], [-.735, .0430], [-.690, .0330], [-.640, .0255], [-.610, .0205], [-.560, .0200], [-.40, .0200], [-.120, .0300]]);
@@ -339,16 +314,15 @@ function addUpperBlade(mesh) {
   const rows = UPPER_BLADE.map(row => row.map(q => q / 1000));
   const le = sectionCurve(rows.map(r => r.slice(0, 3))), te = sectionCurve(rows.map(r => r.slice(3)));
   const width = rows.length - 1;
-  const at = (span, chord, half) => {
-    const r = .13, edge = Math.max(0, 1 - Math.min(chord, 1 - chord) / r);
+  const at = (span, x, half) => {
+    const r = .13, edge = Math.max(0, 1 - Math.min(x, 1 - x) / r);
     const round = .12 * (1 - Math.sqrt(Math.max(0, 1 - edge * edge)));
-    const t = clamp(span, 0, 1) * (width - round);
+    const t = span * (width - round);
     const a = le(t), b = te(t);
-    const x = clamp(chord, 0, 1);
     const spanT = vAdd(vSub(le(Math.min(width, t + .003)), le(Math.max(0, t - .003))),
       vSub(te(Math.min(width, t + .003)), te(Math.max(0, t - .003))));
     const n = vNorm(vCross(vSub(b, a), spanT));
-    const nose = Math.sqrt(Math.max(0, x)) * (1 - x);
+    const nose = Math.sqrt(x) * (1 - x);
     const camber = .0027 * 4 * x * (1 - x);
     return vAdd(vLerp(a, b, x), vScale(n, camber + half * (.0062 * nose + .001 * x)));
   };
@@ -357,15 +331,7 @@ function addUpperBlade(mesh) {
   // separate from the face normals.
   const shell = span.map(t => [...chord.slice().reverse().map(c => at(t, c, 1)), ...chord.slice(1).map(c => at(t, c, -1))]);
   const nr = shell[0].length;
-  for (let i = 0; i < span.length; i++) for (let j = 0; j < nr; j++) {
-    const ds = vSub(shell[Math.min(span.length - 1, i + 1)][j], shell[Math.max(0, i - 1)][j]);
-    const dc = vSub(shell[i][Math.min(nr - 1, j + 1)], shell[i][Math.max(0, j - 1)]);
-    mesh.v(shell[i][j], vNorm(vCross(ds, dc)), ZONE.CARBON, .89);
-  }
-  for (let i = 0; i < span.length - 1; i++) for (let j = 0; j < nr - 1; j++) {
-    const a = startV + i * nr + j;
-    mesh.quad(a, a + nr, a + nr + 1, a + 1);
-  }
+  emitLattice(mesh, shell, { normal: chordNormal, zone: ZONE.CARBON, ao: .89, mirror: false });
   for (let i = 0; i < span.length - 1; i++) {
     const a = shell[i], b = shell[i + 1], n = vNorm(vCross(vSub(b[0], a[0]), vSub(a[0], a[nr - 1])));
     mesh.quad(...[a[0], a[nr - 1], b[nr - 1], b[0]].map(p => mesh.v(p, n, ZONE.CARBON, .82)));

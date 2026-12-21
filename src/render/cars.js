@@ -1341,6 +1341,11 @@ class Cars {
       const lods = m.lods ?? buildModelLods(m);         // (the RB17's come built from its worker)
       delete m.lods;
       const bodyLods = lods.body;
+      // Every LOD draws LOD 0's vertices, so new parts go to all of them (LODs that share a mesh still share it).
+      const bindParts = (parts) => {
+        const bound = new Map(bodyLods.map((src) => [src, { ...src, parts }]));
+        bodyLods.forEach((src, l) => { bodyLods[l] = bound.get(src); });
+      };
       // a closed cockpit's windscreen wiper, swung in the rain: its vertices take a part of their own
       const cabin = this._cabins[idx] = m.interiorCut ? cabinFromGlass(m) : null;
       const wiper = !m.wiper && cabin?.glass ? findWiper(m, cabin.glass) : null;
@@ -1349,18 +1354,9 @@ class Cars {
         const parts = new Uint8Array(m.body.zones.length);
         if (m.body.parts) parts.set(m.body.parts);
         for (const v of wiper.verts) parts[v] = WIPER_PART;
-        const own = { ...bodyLods[0], parts };
-        for (let l = 2; l >= 0; l--) if (bodyLods[l] === m.body) bodyLods[l] = own;
+        bindParts(parts);
       }
-      if (m.driverRig) {
-        const parts = cabinParts(bodyLods[0], m.driverRig);
-        const bound = new Map();
-        for (let l = 0; l < bodyLods.length; l++) {
-          const src = bodyLods[l];
-          if (!bound.has(src)) bound.set(src, { ...src, parts });
-          bodyLods[l] = bound.get(src);
-        }
-      }
+      if (m.driverRig) bindParts(cabinParts(bodyLods[0], m.driverRig));
       if (lods.pack && lods.pack !== m.body) bodyLods[PACK_LOD] = { ...lods.pack, parts: bodyLods[0].parts };
       const body = uploadCarLods(bodyLods, `car-body-${tag}`, m);
       const wheelStorage = gpu.features.has('indirect-first-instance') && fixedBody(m) && m.headPart !== 0;

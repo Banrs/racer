@@ -34,7 +34,7 @@ const SM = {
   SCREENGLASS: 20, // see-through glass screens and balustrades with thin mullions, uv metres
   BARRIER: 22,   // precast concrete barrier units: uv.x metres along, uv.y metres up the profile from the track-side foot
   BOARD: 23,     // sponsor board, printed vinyl on a panel: uv = atlas coordinates (not lit from behind)
-  BELT: 24,      // energy-absorbing barrier blocks (moulded modules 1.5 m long): uv metres (x along, y up the face and over the top), tint = the block's colour
+  BELT: 24,      // energy-absorbing barrier blocks (moulded modules 1.5 m long): uv metres (x along, y up the face and over the top), tint = the colour of the first of its two bands
   RAIL: 25,      // armco rail: uv.x metres along (a lap joint every 4 m), uv.y metres across the profile
   CLAD: 26,      // wall of flat panels (painted metal or precast), uv metres: joints every 1.5 m x 3.2 m, weathered
   DECK: 27,      // profiled metal roof deck seen from below, uv metres (ribs across uv.x)
@@ -49,6 +49,11 @@ const SM = {
 const CROWD_LOD = { far: 95, near: 132 };
 
 const isAny = (...names) => names.map(k => `m == ${SM[k]}`).join(' || ');
+// Barrier blocks run in bands of four modules (6 m), so a band ends on a joint: red with grey, white with night blue.
+const WGSL_BELT = /* wgsl */`
+fn beltTint(tint: vec3f, along: f32) -> vec3f {
+  return select(tint, select(vec3f(0.005, 0.01, 0.03), vec3f(0.36, 0.37, 0.39), tint.g < 0.1), fract(along / 12.0) >= 0.5);
+}`;
 const STATIC_WGSL = /* wgsl */`
 diagnostic(off, derivative_uniformity);
 ${WGSL_VIEW}
@@ -58,6 +63,7 @@ ${WGSL_FRAME_BINDINGS}
 ${WGSL_WET}
 ${WGSL_PUDDLES}
 ${WGSL_LAYERS}
+${WGSL_BELT}
 @group(1) @binding(0) var signTex: texture_2d<f32>;
 @group(1) @binding(1) var crowdA: texture_2d<f32>;
 @group(1) @binding(2) var crowdB: texture_2d<f32>;
@@ -309,7 +315,8 @@ fn standSeat(u: f32, tint: vec3f) -> vec3f {
       // the crowd's far level: one card per row, each seat a block of its spectator's colours (uv.x seat index,
       // uv.y metres above the tread). Fades in where the single figures fade out.
       if (dot(N, toEye) < 0.0) { N = -N; }
-      if (smoothstep(CROWD_FADE0, CROWD_FADE1, length(toEye)) <= noise) { discard; }
+      // (a mirror draws no single figures, so the cards stand in for them at every distance)
+      if (view.pad.z < 0.5 && smoothstep(CROWD_FADE0, CROWD_FADE1, length(toEye)) <= noise) { discard; }
       let seat = floor(uv.x);
       let row = floor(tint.r * 255.0 + 0.5);
       let P = personAt(seat, row, tint);
@@ -571,7 +578,7 @@ fn standSeat(u: f32, tint: vec3f) -> vec3f {
     let joint = smoothstep(0.028 + fwu.x, 0.008, jx) * res;
     let round = smoothstep(0.14, 0.02, jx) * res;                          // the rounded edge of a module turns from the light
     let strap = sat(smoothstep(0.04 + fwu.y, 0.022, abs(uv.y - 0.3)) + smoothstep(0.04 + fwu.y, 0.022, abs(uv.y - 0.72))) * smoothstep(0.2, 0.05, fwu.y);
-    var c = tint * (0.96 + 0.06 * nz.r);
+    var c = beltTint(tint, uv.x) * (0.96 + 0.06 * nz.r);
     // (the straps: black webbing in its channel)
     c = mix(c, vec3f(0.02, 0.02, 0.022), 0.85 * strap) * (1.0 - 0.75 * joint) * (1.0 - 0.12 * round);
     s.albedo = c; s.roughness = 0.4 + 0.1 * nz3.b;
@@ -648,7 +655,7 @@ fn standSeat(u: f32, tint: vec3f) -> vec3f {
 
 class StaticScene {
   // rt: optional RtScene (rtscene.js) that collects the geometry for ray-traced reflections
-  constructor(rt = null) { this.chunks = []; this.rt = rt; this.rainCaster = true; this.wires = []; this.visibleWires = []; }
+  constructor(rt = null) { this.chunks = []; this.rt = rt; this.rainCaster = true; this.wires = []; }
 
   // mb: MeshBuilder holding world-space geometry. shadow: also drawn into the sun shadow cascades.
   // lod: { near: d } draws the chunk only within d metres of the camera, { far: d } only where it reaches beyond d.
@@ -674,29 +681,20 @@ class StaticScene {
 
   // Size culling: a chunk whose bounding box would span fewer than ~2.5 pixels (main view) or 2 shadow texels
   // (cascades) is skipped; frustum culling uses the exact box.
-  prepare(renderer, view) {
-    this.pxPerRad = (renderer.height / 2) / Math.tan(renderer.fovY / 2);
-    this.camPos = view.pos;
-    this.visibleWires.length = 0;
-    for (const c of this.wires) {
-      if (aabbInFrustum(view.planes, view.planeCount, ...c.min, ...c.max) && this._range(c, view, false)) this.visibleWires.push(c);
-    }
-  }
   _range(c, view, shadow) {
     if (shadow) {
       const texel = view.sphere ? 2 * view.sphere[3] / view.width : 0;
       if (c.size < 2 * texel) return null;
       return c.distant && texel > 0.25 ? c.distant : c;
     }
-    const P = this.camPos;
-    if (!P) return c;
+    const P = view.pos, focal = view.height * 0.5 * Math.abs(view.proj[5]);
     const dx = Math.max(c.min[0] - P[0], 0, P[0] - c.max[0]), dy = Math.max(c.min[1] - P[1], 0, P[1] - c.max[1]), dz = Math.max(c.min[2] - P[2], 0, P[2] - c.max[2]);
     const dist = Math.sqrt(dx * dx + dy * dy + dz * dz);
     if (c.wire && dist > 240) return null;
     if (c.near && dist > c.near) return null;
-    if (c.far && Math.hypot(Math.max(P[0] - c.min[0], c.max[0] - P[0]), Math.max(P[1] - c.min[1], c.max[1] - P[1]), Math.max(P[2] - c.min[2], c.max[2] - P[2])) < c.far) return null;
-    if (c.size * this.pxPerRad < 2.5 * dist) return null;
-    return c.distant && dist > Math.max(175, 0.23 * this.pxPerRad) ? c.distant : c;
+    if (c.far && !view.isMirror && Math.hypot(Math.max(P[0] - c.min[0], c.max[0] - P[0]), Math.max(P[1] - c.min[1], c.max[1] - P[1]), Math.max(P[2] - c.min[2], c.max[2] - P[2])) < c.far) return null;
+    if (c.size * focal < 2.5 * dist) return null;
+    return c.distant && dist > Math.max(175, 0.23 * focal) ? c.distant : c;
   }
 
   // Pool-relative indices let adjacent visible chunks share one draw.
@@ -777,16 +775,13 @@ class StaticScene {
   drawLamp(pass, view) { this.draw(pass, 'shadow', 0, view); }
 
   draw(pass, kind, viewIndex, view) {
-    const shadow = kind === 'shadow', mirror = !shadow && !!(view && view.isMirror);
-    const wire = kind === 'wire';
+    const shadow = kind === 'shadow', mirror = !shadow && view.isMirror, wire = kind === 'wire';
     let pool = -1, first = 0, count = 0;
-    for (let c of wire ? this.visibleWires : this.chunks) {
-      if (!wire) {
-        if (!c.mesh.indexCount || (shadow && !c.shadow) || (mirror && c.near) || (c.wire && !mirror)) continue;
-        if (!aabbInFrustum(view.planes, view.planeCount, c.min[0], c.min[1], c.min[2], c.max[0], c.max[1], c.max[2])) continue;
-        c = this._range(c, view, shadow);
-        if (!c) continue;
-      }
+    for (let c of wire ? this.wires : this.chunks) {
+      if (!c.mesh.indexCount || (shadow && !c.shadow) || (mirror && c.near) || (c.wire && !mirror && !wire)) continue;
+      if (!aabbInFrustum(view.planes, view.planeCount, c.min[0], c.min[1], c.min[2], c.max[0], c.max[1], c.max[2])) continue;
+      c = this._range(c, view, shadow);
+      if (!c) continue;
       if (pool === c.pool && first + count === c.firstIndex) {
         count += c.mesh.indexCount;
         continue;
@@ -808,4 +803,4 @@ class StaticScene {
   }
 }
 
-export { SM, CROWD_LOD, StaticScene };
+export { SM, CROWD_LOD, WGSL_BELT, StaticScene };

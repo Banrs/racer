@@ -147,7 +147,7 @@ test('the RB17 pane follows the two rendered wiper poses through manual operatio
     cars._keepArt(0);
     cars.body[45] = current;
     assert.ok(cars.glassOf(0, frame));
-    water.set(frame, 0, 42, 1 / 60, 'rb17', 1, 0, 5e-7);
+    water.set(frame, 0, 42, 1 / 60, 'rb17', 5e-7);
     assert.equal(water.active, true);
     water.reset = false; // The renderer consumes reset after submitting the first step.
     assert.equal(u[15], Number(previous !== current));
@@ -168,7 +168,7 @@ test('the RB17 pane follows the two rendered wiper poses through manual operatio
   // A turn between samples releases at the observed pose. Pausing cannot
   // change direction, generate a second release or advance the film clock.
   const snapshot = u.slice();
-  water.set(frame, 0, 42, 0, 'rb17', 1, 0, 5e-7);
+  water.set(frame, 0, 42, 0, 'rb17', 5e-7);
   assert.deepEqual(u, snapshot);
   set(-0.997, -0.99);
   assert.ok(Math.abs(u[32] + 0.997 * rig.max) < 1e-6);
@@ -184,19 +184,31 @@ test('the RB17 pane follows the two rendered wiper poses through manual operatio
   set(0.9, 1);
 });
 
+test('a fitted wiper clears the pane only while its blade is drawn sweeping', () => {
+  const water = new Windscreen(), frame = water.frame;
+  frame[0] = frame[5] = frame[10] = 1;
+  frame.set([0.38, 0.925, -0.45, 0.45, 0.95, 1, 0, -0.05, 0.6, 1, 0, 1, 0, 0], 14);
+  for (const phase of [0, 1, 0]) {                     // (cars.js holds the phase at 0 while the blade is parked)
+    frame[27] = phase;
+    water.set(frame, 0.04, 50, 1 / 60, 'fitted');
+    water.reset = false;
+    assert.equal(water.u[15], Number(phase > 0));
+  }
+});
+
 test('pane airflow uses wind relative to the car, including sideslip', () => {
   const water = new Windscreen(), frame = water.frame;
   frame[0] = frame[5] = frame[10] = 1;
   frame.set([0.38, 0.925, -0.45, 0.45, 0.95], 14);
-  water.set(frame, 1, 50, 1 / 30, 'rb17', 0, 0, 0, null, [3, 0, -50], [-4, 0, 2]);
+  water.set(frame, 1, 50, 1 / 30, 'rb17', 0, null, [3, 0, -50], [-4, 0, 2]);
   assert.equal(water.u[40], -7);
   assert.equal(water.u[41], 2);
   assert.ok(Math.abs(water.u[49] - 0.38 * 52) < 1e-5);
   water.reset = false;
-  water.set(frame, 1, 50, 1 / 30, 'rb17', 0, 0, 0, null, [0, 0, -50], [0, 0, -50]);
+  water.set(frame, 1, 50, 1 / 30, 'rb17', 0, null, [0, 0, -50], [0, 0, -50]);
   assert.equal(water.u[49], 0);
   assert.ok(Math.abs(water.rain.volume - 10e6 / 3600 * 0.9 * 0.95 * 0.925 / 30) < 1e-4);
-  water.set(frame, 1, 50, 1 / 30, 'rb17', 0, 0, 0, null, [0, 0, -50], [0, 0, 0]);
+  water.set(frame, 1, 50, 1 / 30, 'rb17', 0, null, [0, 0, -50], [0, 0, 0]);
   assert.equal(water.u[40], 0);
   assert.equal(water.u[41], 0);
 });

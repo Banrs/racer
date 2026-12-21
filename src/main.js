@@ -692,7 +692,7 @@ function frame(dt, inp = null) {
         g.camera.world, g.camera.orbit > 0 ? null : pl, app.fx?.wind);
       const driver = g.race.cars[fi];
       post.glass.set(glass ? post.glass.frame : null, app.rainFx.amount, driver?.speed ?? 0, fxDt,
-        glass ? app.cars.modelIndex[fi] + ':' + fi : '', app.renderer.time + dt, fi, spray,
+        glass ? app.cars.modelIndex[fi] + ':' + fi : '', spray,
         driver?.accel, driver?.vel, app.fx?.wind, app.rainFx.rate, pupil);
       app.renderer.render(g.camera.world, dt);
       return;
@@ -785,7 +785,7 @@ async function initDrivers() {
 }
 
 function hasTransparentDraws() {
-  return app.scene.visibleWires.length > 0 || (app.rainFx.amount > 0.01 && app.renderer.post.aa !== 'fsr') || app.fx.live || app.cars.hasGlazing() || app.lightning.hasWork;
+  return app.scene.wires.length > 0 || (app.rainFx.amount > 0.01 && app.renderer.post.aa !== 'fsr') || app.fx.live || app.cars.hasGlazing() || app.lightning.hasWork;
 }
 
 async function boot() {

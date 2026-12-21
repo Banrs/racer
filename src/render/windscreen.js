@@ -1302,7 +1302,7 @@ class Windscreen extends DropSimBase {
   }
 
   // accel: the car's acceleration (world, m/s^2: Car.accel), which the drops feel as a force the other way
-  set(frame, rain, speed, dt, key = '', time = 0, car = 0, spray = 0, accel = null, velocity = null, wind = null, rate = rain * 10, pupil = 0.003) {
+  set(frame, rain, speed, dt, key = '', spray = 0, accel = null, velocity = null, wind = null, rate = rain * 10, pupil = 0.003) {
     if (!frame) { this.active = false; return; }
     dt = dt === undefined ? 1 / 60 : Math.min(Math.max(dt, 0), 0.05);
     this._paused = dt <= 0;
@@ -1320,16 +1320,15 @@ class Windscreen extends DropSimBase {
     const sy = frame[14], sz = frame[15];
     // Native sweeps already include the player's switch, park and paused state.
     const native = frame[25] === 2;
-    const on = native ? frame[26] !== frame[27] && dt > 0 : rain >= 0.02 && frame[25] === 1;
+    // A fitted blade's phase is 0 while it is parked.
+    const on = native ? frame[26] !== frame[27] && dt > 0 : frame[25] === 1 && frame[27] > 0;
     let prevAng = frame[24], curAng = frame[24];
     if (this.reset) this._wdir = 0;
     if (on) {
       let q0 = frame[27], q1 = frame[26];
       if (!native) {
-        const tau = Math.PI * 2;
-        const p0 = frame[27] || ((car * 0.618) % 1) * tau + 1e-4;
-        q0 = wiperProfile(p0);
-        q1 = wiperProfile((p0 + tau * dt / wiperPeriod(rain)) % tau);
+        q0 = wiperProfile(frame[27]);
+        q1 = wiperProfile(frame[27] + Math.PI * 2 * dt / wiperPeriod(rain));
       }
       const amp = frame[23];
       prevAng = frame[24] + amp * q0;

@@ -609,11 +609,12 @@ fn traceWorld(ro: vec3f, rd: vec3f, isGI: bool) -> vec3f {
     if (tf <= 0.0) { return skyAt(rd); }
     worldT = tf;
     let fp = ro + rd * tf;
-    let fs = seen(fp);
-    if (fs.a > 0.5) { return fs.rgb; }
-    let up = textureSampleLevel(irrSky, lin, vec3f(0.0, 1.0, 0.0), 0.0).rgb;
-    let land = shadeFar(fp, view.sunColor.rgb, view.sunDir.xyz, up * 0.8);
-    return applyFog(land, ro.y, rd, tf, 1.0);
+    var land = seen(fp);
+    if (land.a <= 0.5) {
+      let up = textureSampleLevel(irrSky, lin, vec3f(0.0, 1.0, 0.0), 0.0).rgb;
+      land = vec4f(shadeFar(fp, view.sunColor.rgb, view.sunDir.xyz, up * 0.8), 1.0);
+    }
+    return applyFog(land.rgb, ro.y, rd, tf, 1.0);
   }
   let hp = ro + rd * tMax;
   worldT = tMax;
@@ -676,7 +677,9 @@ fn storeRay(t: vec2u, p: vec3f, R: vec3f, rough: f32, fadeR: f32, hitDyn: bool,
   let totConf = conf + wconf;
   var c = vec3f(0.0);
   if (totConf > 1e-4) {
-    c = (scCol * conf + wc * wconf) / totConf;
+    c = wc;
+    if (wconf > 0.0 && !worldEnv) { c = applyFog(wc, p.y, R, worldT, 1.0); }
+    c = (scCol * conf + c * wconf) / totConf;
     c = froxelSegment(c, p, R, (scDist * conf + min(worldT, 1e4) * wconf) / totConf);
     let expM = max(view.preExp.x * 8.0, 1e-12);
     let capL = mix(32.0, 3.2, smoothstep(0.05, 0.28, rough));

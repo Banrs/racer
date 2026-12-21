@@ -83,7 +83,7 @@ const QUALITY = {
 
 // The rear-view camera's auto exposure: the mean log luminance of its picture (16 x 16 samples of it) between the
 // same percentiles as the main view's meter (post.js: 40 and 93%, so a dark sky does not push a night picture's
-// lit road to white), brought to mid grey, 0.18 (the "key" of a normal scene: Reinhard et al., "Photographic Tone
+// lit road to white), brought to mid grey by day, 0.18 (the "key" of a normal scene: Reinhard et al., "Photographic Tone
 // Reproduction for Digital Images", SIGGRAPH 2002), clamped around the driver's adapted exposure (mu.q.z) so night
 // views stay authentically dark instead of cranking ISO up to daytime brightness.
 const METER_WGSL = /* wgsl */`
@@ -760,7 +760,7 @@ class Mirrors {
         // tightened toward the driver's adapted exposure so dark wet night asphalt does not crank ISO to daytime grey.
         const cam = f.camera, eAdapt = R.post.meteredE > 0 ? R.post.meteredE : R.exposure;
         const dayRatio = Math.min(1, DAY_EXPOSURE / Math.max(eAdapt, 1e-12));
-        const nightDim = 0.62 + 0.38 * Math.min(1, Math.sqrt(dayRatio * 6));
+        const dusk = Math.min(1, Math.sqrt(dayRatio * 6)), nightDim = 0.62 + 0.38 * dusk;
         // An auto-brightness panel, like the steering-wheel screen (cars.js ZONE.DISPLAY): it holds a steady level
         // on screen, its white at SCREEN_WHITE of the display's. (At the panel's rated luminance, cam.nits, it showed
         // at under a fifth of that by day: next to the sunlit view through the windscreen the picture was too dark
@@ -769,13 +769,13 @@ class Mirrors {
         d[o + 28] = peak; d[o + 29] = peak / (cam.contrast || 500);
         d[o + 30] = Math.min(1, cam.active[0] / (2 * f.hu)); d[o + 31] = Math.min(1, cam.active[1] / (2 * f.hv));
         if (!a.held) {
-          const eu = R.post._expoU || [], fresh = !this.meterOn || a.fresh;
+          const fresh = !this.meterOn || a.fresh;
           const up = 2.32, step = 1 / (cam.fps || 60);
           const hiBand = 1.65 + 3.35 * Math.sqrt(dayRatio);
           const md = this.meterData;
           md[0] = a.w / W; md[1] = a.h / H; md[2] = a.k; md[3] = 0;
-          md[4] = 0.18; md[5] = fresh ? 1 : 1 - Math.exp(-step * up); md[6] = 0.03; md[7] = hiBand;
-          md[8] = 0.03; md[9] = eu[0] || 0.93; md[10] = eAdapt; md[11] = 0;
+          md[4] = 0.18 * dusk; md[5] = fresh ? 1 : 1 - Math.exp(-step * up); md[6] = 0.03; md[7] = hiBand;
+          md[8] = 0.4; md[9] = 0.93; md[10] = eAdapt; md[11] = 0;
           gpu.device.queue.writeBuffer(this.meterU, 0, md);
           this.meterSlot = a.k; this.meterOn = true;
         }

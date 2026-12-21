@@ -17,7 +17,7 @@ const COL = {
   one: [1, 1, 1], concrete: [0.95, 0.94, 0.92], pale: [0.72, 0.72, 0.7], white: [0.74, 0.74, 0.72], night: lin('#101a30'), coral: lin('#ff6a45'),
   dark: [0.02, 0.02, 0.024], grey: [0.2, 0.2, 0.21], steel: [0.36, 0.37, 0.39], roof: [0.05, 0.06, 0.08],
   post: [0.04, 0.042, 0.046], pier: [0.74, 0.745, 0.75], door: [0.115, 0.12, 0.13],
-  tecRed: [0.5, 0.022, 0.018], tecGrey: [0.36, 0.37, 0.39],
+  tecRed: [0.5, 0.022, 0.018],
   lamp: [1.0, 0.96, 0.9], wood: [0.9, 0.78, 0.62], stone: [0.55, 0.54, 0.52], tarmac: [0.85, 0.85, 0.87],
 };
 
@@ -195,12 +195,8 @@ function drawBarrierRuns(track,scene,points=null) {
         return a.type === BARRIER.TIRES && c.type === BARRIER.TIRES && ![a, c].some((S) => inRunoff(track, S.x - S.lx * 1.6, S.z - S.lz * 1.6, S.lx, S.lz, o));
       };
       // energy-absorbing blocks: at the venues of the 2030s the red and grey of the homologated polyethylene
-      // barriers (Tecpro: red absorbing blocks backed by grey reinforced ones), in runs of four modules
-      const blocks = (p) => {
-        const alt = Math.floor((p.along ?? p.s) / 6) % 2;
-        if (p.stadium || !['nordschleife','nurburgring24h'].includes(track.id)) return alt ? COL.tecGrey : COL.tecRed;
-        return alt ? COL.night : COL.white;
-      };
+      // barriers (Tecpro: red absorbing blocks backed by grey reinforced ones); the shader alternates the bands
+      const blocks = (p) => p.stadium || !['nordschleife','nurburgring24h'].includes(track.id) ? COL.tecRed : COL.white;
       // the barrier from station S to station T (one or two on), cut where it enters a fold; where its run starts
       // (capS) or ends (capT), a solid barrier is closed by its end
       const piece = (S, T, capS, capT) => {
@@ -236,7 +232,7 @@ function drawBarrierRuns(track,scene,points=null) {
         for (const [E, dir] of [[capS && P === S && P, -1], [capT && Q === T && Q, 1]]) {
           if (!E) continue;
           const mb = solid.mb, m = cap.mat / 255, col = cap.col || blocks(E);
-          const vx = ([q, h]) => mb.vertex(E.x + E.lx * q, E.y + h, E.z + E.lz * q, dir * E.tx, 0, dir * E.tz, E.s, h, col[0], col[1], col[2], m);
+          const vx = ([q, h]) => mb.vertex(E.x + E.lx * q, E.y + h, E.z + E.lz * q, dir * E.tx, 0, dir * E.tz, E.along ?? E.s, h, col[0], col[1], col[2], m);
           const first = mb.icount, ids = cap.pts.map(vx);
           if (cap.centre) {
             const c = vx(cap.centre);

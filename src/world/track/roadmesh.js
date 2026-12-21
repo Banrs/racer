@@ -4,7 +4,7 @@
 // so zone borders stay crisp at any distance.
 import { groundPages, GROUND_SHADER } from './ground.js';
 import { gpu, storageBuffer, shader, renderPipeline, uniformBuffer, sampler, dataTexture, halfArray, MAX_TEXTURE_2D } from '../../gpu/device.js';
-import { WGSL_VIEW, WGSL_COMMON, WGSL_GBUFFER, WGSL_FRAME_BINDINGS, WGSL_LAYERS, WGSL_RAIN_RINGS, WGSL_RAIN_HITS, MeshBuilder, frameBindGroupLayout, gbufferTargets, DEPTH_MAIN, depthShadow, VERTEX_LAYOUT, MODEL } from '../../render/common.js';
+import { WGSL_VIEW, WGSL_COMMON, WGSL_GBUFFER, WGSL_FRAME_BINDINGS, WGSL_LAYERS, WGSL_RAIN_EXPOSURE, WGSL_RAIN_RINGS, WGSL_RAIN_HITS, MeshBuilder, frameBindGroupLayout, gbufferTargets, DEPTH_MAIN, depthShadow, VERTEX_LAYOUT, MODEL } from '../../render/common.js';
 import { WGSL_DRAINAGE } from '../../render/rainPhysics.js';
 import { MAT } from '../../render/textures.js';
 import { RUT_MAX } from '../../render/tracks.js';
@@ -525,8 +525,10 @@ fn asphalt2(p: vec2f, gx: vec2f, gy: vec2f) -> Lay {
 // run along the direction of travel, so the same spot goes through three stages as the level rises: x = damp (the
 // surface is dark with water), y = a film that glosses the texture over, z = a standing puddle.
 // sd: metres along and across the track with their screen derivatives; bias: local offset of the level; h: height
-// of the surface texture. The pattern repeats a whole number of times around the lap, so it has no seam at the line.
-fn waterOn(sd: vec2f, dx: vec2f, dy: vec2f, bias: f32, h: f32) -> vec3f {
+// of the surface texture; open: how much of the rain reaches the spot (what runs in and what the tyres carry keep a
+// third of the water under a roof). The pattern repeats a whole number of times around the lap, so it has no seam at
+// the line.
+fn waterOn(sd: vec2f, dx: vec2f, dy: vec2f, bias: f32, h: f32, open: f32) -> vec3f {
   let w = view.misc.w;
   if (w < 0.001) { return vec3f(0.0); }
   let k1 = vec2f(round(ru.length / 31.0) / ru.length, 1.0 / 8.3);
@@ -534,8 +536,9 @@ fn waterOn(sd: vec2f, dx: vec2f, dy: vec2f, bias: f32, h: f32) -> vec3f {
   let a = nz2(sd * k1 + vec2f(0.13, 0.57), dx * k1, dy * k1);
   let b = nz2(sd * k2 + vec2f(0.71, 0.29), dx * k2, dy * k2);
   let lvl = w * 1.5 - 0.62 + (a.r - 0.5) * 0.75 + (b.g - 0.5) * 1.1 + bias;
-  return vec3f(smoothstep(-0.34, 0.02, lvl), smoothstep(0.0, 0.34, lvl), smoothstep(0.4, 0.52, lvl - (h - 0.5) * 0.16));
+  return vec3f(smoothstep(-0.34, 0.02, lvl), smoothstep(0.0, 0.34, lvl), smoothstep(0.4, 0.52, lvl - (h - 0.5) * 0.16)) * mix(0.35, 1.0, open);
 }
+${WGSL_RAIN_EXPOSURE}
 ${WGSL_RAIN_RINGS}
 ${WGSL_RAIN_HITS}
 @group(1) @binding(5) var<storage, read> roadHits: array<u32>;
@@ -633,6 +636,8 @@ fn rutH(t: vec4f) -> f32 {
   ${planar ? 'let pageID=mapPage(p.xz);' : ''}
   var su = surfaceDefault();
   var nDetail = vec2f(0.0);
+  var open = 1.0;
+  if (view.misc.w > 0.001) { open = rainExposure(p, N0); }
 
   if (kind == ${KIND.TRACK}u) {
     // ---------------- racing surface ----------------
@@ -747,7 +752,7 @@ fn rutH(t: vec4f) -> f32 {
     alb = mix(alb, vec3f(0.02), laid * 0.78); rough = mix(rough, 0.44, laid * 0.5);
     // ---- after rain: water lies longest toward the edges, and the cars dry the line they drive first
     let dryLine = (core * 0.5 + skirt * 0.6) * load * 1.25 * (1.0 - smoothstep(0.62, 0.9, view.misc.w));
-    var wt = waterOn(in.uv, dux, duy, smoothstep(-2.4, -0.2, e) * 0.22 - dryLine, L.h);
+    var wt = waterOn(in.uv, dux, duy, smoothstep(-2.4, -0.2, e) * 0.22 - dryLine, L.h, open);
     if (view.venue.y > 0.05 && wt.y > 0.0) {
       let gD = vec2f(dux.y * gy.y - duy.y * gx.y, duy.y * gx.x - dux.y * gy.x) * sgG;
       let tD = gD / max(length(gD), 1e-12);
@@ -774,7 +779,7 @@ fn rutH(t: vec4f) -> f32 {
     rough = mix(mix(mix(rough, 0.38, wt.x * 0.9), filmRoughness, wt.y), 0.044, wt.z);
     flatten = max(flatten, max(wt.y * 0.55, wt.z));
     // rain falling now: the rings of the drops on the film and the puddles close by, a ruffled surface further off
-    let rain = view.misc.z * wt.y;
+    let rain = view.misc.z * wt.y * open;
     // Short waves where the tyres have shouldered water aside. Farther
     // away, these become a wider rather than a broken specular highlight.
     rough = rainRuffle(rough, rain, px);
@@ -825,7 +830,7 @@ fn rutH(t: vec4f) -> f32 {
     let rub = (1.0 - smoothstep(0.15, 1.25, e)) * smoothstep(0.35, 0.75, streak.a) * 0.2;
     col *= mix(1.0, 0.5, rub);
     // wet paint shines
-    let wk = waterOn(in.uv, dux, duy, 0.05, 0.5);
+    let wk = waterOn(in.uv, dux, duy, 0.05, 0.5, open);
     // serrated profile: ribs across the direction of travel every 0.6 m (matching the kerb mesh and physics teeth).
     su.albedo = col * mix(1.0, 0.8, wk.x);
     let ribF = fract(s / 0.6);
@@ -931,7 +936,7 @@ fn rutH(t: vec4f) -> f32 {
       L = layMix(L, asp, rMask);
     }
     // wet: the painted run-off like the track (puddles and all), the gravel only darker
-    let wv = waterOn(in.uv, dux, duy, 0.08, L.h) * vec3f(max(rMask, gMask * 0.8), rMask, rMask);
+    let wv = waterOn(in.uv, dux, duy, 0.08, L.h, open) * vec3f(max(rMask, gMask * 0.8), rMask, rMask);
     // (grass the wheels have pressed flat lies paler and shinier than the turf standing beside it; where a wheel
     // slid, the turf is torn down to the soil)
     let turf = wt0 * sat(1.0 - gIn - rMask);
@@ -939,9 +944,9 @@ fn rutH(t: vec4f) -> f32 {
     L.c = mix(L.c * mix(vec3f(1.0), vec3f(1.22, 1.2, 0.86), turf.g * 0.8), vec3f(0.085, 0.066, 0.044), torn * 0.85);
     L.r = mix(L.r * (1.0 - 0.22 * turf.g), 0.85, torn);
     su.albedo = L.c * mix(1.0, 0.58, wv.x); su.roughness = mix(mix(mix(L.r, 0.4, wv.x * 0.85), 0.15, wv.y), 0.035, wv.z); su.ao = L.ao;
-    // the turf in the rain: wet blades a little darker, with a sheen (as the meadows, common.js wetten())
-    let turfW = view.misc.w * sat(1.0 - gIn - rMask);
-    su.albedo *= mix(1.0, 0.8, turfW); su.roughness = mix(su.roughness, min(su.roughness, 0.4), turfW);
+    // the turf in the rain: wet blades a little darker, with a sheen (as the meadows, common.js wettenPooled)
+    let turfW = view.misc.w * open * sat(1.0 - gIn - rMask);
+    su.albedo *= mix(1.0, 0.8, turfW); su.roughness = mix(su.roughness, min(su.roughness, 0.6), turfW);
     nDetail = L.n * mix(0.9, 1.5, gMask) * (1.0 - max(wv.y * 0.55, wv.z));
     nDetail -= rutN;
     su.ao *= 1.0 - 0.3 * rutSunk * gMask;

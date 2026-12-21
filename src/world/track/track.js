@@ -263,7 +263,7 @@ class Track {
     }
     // 1 where a barrier stands from station k to k + 1: not where either end has none (BARRIER.NONE: open ground, an
     // opening such as a marshals' gate) nor across a step, where one run ends and the next starts further in or out
-    // and nothing cuts across the run-off between the two. What is drawn and what the cars collide with both read it.
+    // and nothing cuts across the run-off between the two. What is drawn and the track limits both read it.
     this.barLink = this.barType.map((T, side) => Uint8Array.from(T, (t, k) => {
       const next = (k + 1) % n;
       return t !== BARRIER.NONE && T[next] !== BARRIER.NONE && !this.barStep[side][next] ? 1 : 0;

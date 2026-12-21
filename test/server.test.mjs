@@ -15,7 +15,7 @@ import { circuitById } from '../src/world/circuits/index.js';
 import { prepareCircuit } from '../src/world/track/surveyedroad.js';
 import { getTrack } from '../src/world/track/track.js';
 import { Race } from '../src/sim/race.js';
-import { WEATHER_GRIP } from '../src/sim/params.js';
+import { course } from './helpers.mjs';
 
 test('the hosted game survives gzip transfer and conditional reloads', async () => {
   const game = new URL('../Alpenglow.html', import.meta.url);
@@ -137,7 +137,7 @@ test('Room accepts startLM=lemans, ends when no racing players remain, and runs 
       const s = config.settings, slot = config.humans.find((h) => h.id === net.id)?.slot ?? -1;
       const n = config.cars ?? 4;
       const opts = { laps: 1, models: Array(n).fill({ class: 'lmh' }), start: s.startLM,
-        difficulty: s.difficulty, grip: WEATHER_GRIP[s.weather] ?? 1 };
+        difficulty: s.difficulty };
       clientRace = new Race({ ...opts, track: getTrack(def.id), carCount: n, seed: config.seed, role: 'client', playerSlot: slot,
         humanSlots: config.humans.map((h) => h.slot), ghostHumans: s.contact !== 'full' });
       net.follow(clientRace);
@@ -246,8 +246,7 @@ test('createOnline leave() notifies ui.showLobby with connected=false mid-race a
 });
 
 test('NetClient _handover on Le Mans start does not regress phase on stale snapshot and keeps runner waiting', async () => {
-  await prepareCircuit(circuitById('arvenne'));
-  const track = getTrack('arvenne');
+  const track = await course('arvenne');
   const hostRace = new Race({ track, carCount: 4, playerSlot: -1, role: 'host', seed: 42, models: Array(4).fill({ class: 'lmh' }), start: 'lemans', humanSlots: [0] });
   const clientRace = new Race({ track, carCount: 4, playerSlot: 0, role: 'client', seed: 42, models: Array(4).fill({ class: 'lmh' }), start: 'lemans', humanSlots: [0] });
   const ws = { readyState: 1, send() {}, close() {} };
@@ -316,8 +315,7 @@ test('Room accepts all 6 timeOfDay values and rejects non-finite CAR states', as
     room.message(p1, { type: 'settings', settings: { timeOfDay: tod } });
     assert.equal(room.settings.timeOfDay, tod, `Room accepts timeOfDay=${tod}`);
   }
-  await prepareCircuit(circuitById('arvenne'));
-  const track = getTrack('arvenne');
+  const track = await course('arvenne');
   room.state = 'racing';
   room.race = new Race({ track, carCount: 4, playerSlot: -1, role: 'host', models: Array(4).fill({ class: 'f1' }), humanSlots: [0] });
   p1.slot = 0; p1.loaded = true;

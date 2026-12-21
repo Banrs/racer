@@ -35,7 +35,7 @@ function hybridWanted(car, line) {
 const REST = 2;      // a car slower than this is at rest, for the cars that come up on it (m/s)
 
 class AIDriver {
-  // opts: { skill 0..1, aggression 0..1, profile (Float32Array from RacingLine.makeProfile), grip, brake, seed,
+  // opts: { skill 0..1, aggression 0..1, grip, brake, seed,
   //         traits: { patience, consistency, lateBrake } (0..1, optional; drawn from the seed otherwise) }
   constructor(car, line, opts = {}) {
     this.car = car;
@@ -43,7 +43,7 @@ class AIDriver {
     this.track = line.track;
     this.skill = opts.skill ?? 0.6;
     this.aggression = opts.aggression ?? 0.5;
-    this.profile = opts.profile || line.v;
+    this.profile = this.late = null;             // speed plans: the usual one and that of a late-braking push (setPlan)
     this.gripK = this._grip0 = opts.grip ?? 1;   // grip / braking utilisation (as in RacingLine.makeProfile) for off-line estimates
     this.brakeK = this._brake0 = opts.brake ?? 1;
     this._rand = mulberry32((opts.seed ?? 1) * 2246822519 + 374761393);
@@ -60,7 +60,7 @@ class AIDriver {
     this.pace = 1;                 // multiplier on the speed profile (cool-down lap)
     this.tyrePace = 1;             // and another, for tyres with less grip than any plan covers (setTyres)
     this.wetPace = 1;              // and the driver's own way with a wet track (race.js opts.drivers)
-    this.blendK = 1;               // where the plan in use stands between the race's slowest (0) and quickest (1): race.js
+    this.low = 0;                  // how far the plans in use stand from the most grip of the race to the least (setPlan)
     this.offset = 0;               // lateral offset from the racing line (m, + left)
     this.formD = 0;                // formation: lateral position (m from the centreline)
     this.formSpeed = 0;            // formation: target speed (m/s)
@@ -81,7 +81,6 @@ class AIDriver {
     this._laneMin = -1e9; this._laneMax = 1e9; this._formation = false; this._round = false;
     this._seen = new Map();        // perceived state of cars ahead: index -> { v, a, t }
     this._clock = 0;
-    this._late = null;             // attacking braking profile (lateProfile)
     this._fr = {}; this._fo = {}; this._tri = { d0: 0, hx: 0, hz: 0, lab: 1 };
     this._trailV = new Float32Array(64); this._trailS = new Float64Array(64).fill(-1e9);   // this car's speed over the last 256 m (4 m bins)
   }
@@ -99,16 +98,18 @@ class AIDriver {
     this.steerOut = car.input.steer || 0; this.thrOut = car.input.throttle || 0; this.brkOut = car.input.brake || 0;
   }
 
-  // The speed profile of a late-braking push. Race builds a rival's with the field; that of a person's car is built
-  // when the AI, driving it for them, first makes such a push.
-  lateProfile() {
-    return this._late ||= this.line.makeProfile({ grip: this.gripK, brake: this.lateBrakeK });
+  // This driver's plans with the grip low (0..1) of the way from the race's most to its least.
+  setPlan(low) {
+    const line = this.line, M = line.m;
+    this.low = low;
+    this.profile = line.plan(this.profile || new Float32Array(M), this._grip0, this._brake0, low);
+    this.late = line.plan(this.late || new Float32Array(M), this._grip0, this._brake0 * this.lateK, low);
   }
-  get lateBrakeK() { return this.brakeK * (1.03 + 0.09 * this.traits.lateBrake); }
+  get lateK() { return 1.03 + 0.09 * this.traits.lateBrake; }      // how much harder than usual a late push brakes
 
   // The car's tyres at a share k of the grip its plans count on (sim/compound.js: cold, worn or the wrong ones for the
   // weather). The estimates this driver makes off its line follow; pace (0..1) slows the whole plan, for tyres with
-  // less grip than the slowest plan the race built covers. (The race builds every plan before it first calls this.)
+  // less grip than the slowest plan the race built covers.
   setTyres(k, pace) { this.gripK = this._grip0 * k; this.brakeK = this._brake0 * k; this.tyrePace = pace; }
 
   // Lateral target (m from the centreline) at track distance sq, inside lane and track limits.
@@ -655,9 +656,7 @@ class AIDriver {
       this._mistakeT -= dt;
       if (this._mistakeT <= 0) { this._mistakeT = 5 + this._rand() * 6; this._mistakeTarget = 1 - this._rand() * 0.012 * (1.15 - this.skill); }
       this._mistake += (this._mistakeTarget - this._mistake) * Math.min(1, dt * 0.8);
-      let prof = this.profile;
-      if (latePush) prof = this.lateProfile();
-      vt = line.speedAt(s + av * 0.12, prof) * pace * this._mistake;
+      vt = line.speedAt(s + av * 0.12, latePush ? this.late : this.profile) * pace * this._mistake;
       if (this.err && this.err.type === 'deep' && this.err.on) vt *= 1.045;            // brakes a touch late
       // dirty air: following closely through a fast corner the car has less downforce, so less grip and less speed
       // (exactly what the car model applies)

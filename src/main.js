@@ -41,7 +41,6 @@ import { createUI } from './ui/ui.js';
 import { fmtLap, jumpStartText, AID_KEYS, ASSIST_KEYS, assistsOf } from './ui/settings.js';
 import { GameAudio } from './audio/audio.js';
 import { steerLevel } from './sim/aids.js';
-import { WEATHER_GRIP } from './sim/params.js';
 import { Weather } from './sim/weather.js';
 import { Lightning } from './render/lightning.js';
 
@@ -107,7 +106,7 @@ const autoQuality = new AutoQuality();
 // deck hangs low enough to take the summits), how much of the sun the cloud shadow takes, and how much the camera
 // opens up under the cloud (the haze follows the rain itself: applySky). genus: the other cloud genera
 // (stratocumulus share of the low layer, altocumulus, altostratus, cirrostratus; see clouds.js). (The tyres' grip in
-// each is WEATHER_GRIP, in sim/params.js.)
+// each: sim/weather.js.)
 const WEATHER = {
   clear: { wet: 0, rain: 0, cover: 0.56, cirrus: 0.79, genus: [0.35, 0.54, 0.17, 0.28], overcast: 0, shade: 0.82, expose: 1 },
   drying: { wet: 0.55, rain: 0, cover: 0.72, cirrus: 0.8, genus: [0.65, 0.55, 0.5, 0.45], overcast: 0, shade: 0.86, expose: 1.1 },
@@ -326,7 +325,7 @@ function startRace(o) {
     start: o.start, startF1: o.startF1 ?? ui.settings.startF1, startLM: o.startLM ?? ui.settings.startLM, laps, duration: o.duration, hotlap: o.hotlap, qualify: o.qualify,
     order: o.order, best: o.hotlap ? loadTrace(def.id, car) : null,            // (a time trial runs against the best lap on record)
     tyres: o.net || o.hotlap ? null : o.tyres ?? ui.settings.tyres,            // (tyres that wear: a race against rivals on this machine)
-    weather, grip: WEATHER_GRIP[weather] ?? 1, timeOfDay, seed: o.seed ?? raceSeed(), ...o.net });     // (an online race: the server's seed)
+    weather, timeOfDay, seed: o.seed ?? raceSeed(), ...o.net });     // (an online race: the server's seed)
   app.engineer.reset(); app.engineerT = 0;
   ui.online = !!o.net;
   app.weather = weather;
@@ -370,7 +369,7 @@ function enterHud() {
 function startDemo(car = app.ui.settings.car) {
   const { weather, timeOfDay } = app.ui.settings;
   // the backdrop shows the chosen conditions: the weather, and the middle of the chosen time of day's sun path
-  app.game.start({ demo: true, car, weather, timeOfDay, grip: WEATHER_GRIP[weather] ?? 1 });
+  app.game.start({ demo: true, car, weather, timeOfDay });
   app.weather = weather;
   applyWeather(weather);
   app.ui.restrictSetting('camera', app.game.camera.views);

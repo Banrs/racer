@@ -35,6 +35,15 @@ for (const cls of ['f1', 'lmh']) {
   }
 }
 
+test('a skipped run-up is its last stretch only, so the page does not stop for it', () => {
+  for (const start of ['rolling', 'formation']) {
+    const race = field('lmh', { start });
+    race.skipFormation();
+    assert.equal(race.phase, 'racing');
+    assert.ok(race.tick < 2000, `${start}: ${race.tick} steps`);
+  }
+});
+
 test('lmh: a formation lap ahead of a rolling start sets off just past the line and is a whole lap long', () => {
   const race = field('lmh', { start: 'formation' });
   const lead = race.cars[0];

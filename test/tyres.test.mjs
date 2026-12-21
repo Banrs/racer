@@ -82,7 +82,6 @@ const track = await course('arvenne');
 test('a field races on its sets: they warm up, wear and slow the cars that wear them out', () => {
   const run = (tyres, laps = 2) => {
     const race = new Race({ track, carCount: 4, models: Array(4).fill({ class: 'f1' }), role: 'host', playerSlot: -1, laps, difficulty: 0.62, seed: 11, tyres });
-    assert.equal(race.planning, !!tyres, 'on tyres the rivals carry a second speed plan, for a worn set');
     const base = race.cars.map((c) => c.wheels.map((w) => w.gripBase ?? w.gripScale)), marks = [];
     let hot = 0, last = 0, incidents = 0;
     for (let i = 0; i < 60 * 600 && !race.complete; i++) {
@@ -100,7 +99,7 @@ test('a field races on its sets: they warm up, wear and slow the cars that wear 
   const on = run({ compound: 'auto' });
   assert.equal(on.race.tyres, true);
   for (const c of on.race.cars) {
-    assert.ok(c.ai.planLo && c.ai.planHi && c.ai.blendK < 1, 'the plan in use lies between the two: ' + c.ai.blendK);
+    assert.ok(c.ai.low > 0 && c.ai.low < 1, 'the plan in use lies between a new set\'s and a worn one\'s: ' + c.ai.low);
     const ty = c.tyres;
     assert.equal(ty.compound.id, 'soft', 'a short race at a Pro\'s pace is a Soft\'s');
     const worst = Math.max(...ty.wear), least = Math.min(...ty.wear);
@@ -119,9 +118,8 @@ test('a field races on its sets: they warm up, wear and slow the cars that wear 
   assert.equal(off.race.tyres, false);
   off.race.cars.forEach((c, k) => {
     assert.equal(c.tyres, undefined);
-    assert.equal(c.ai.planLo, undefined);
     assert.deepEqual(c.wheels.map((w) => w.gripScale), off.base[k]);
-    assert.deepEqual([c.ai.gripK, c.ai.tyrePace, c.ai.blendK], [c.ai._grip0, 1, 1]);
+    assert.deepEqual([c.ai.gripK, c.ai.tyrePace, c.ai.low], [c.ai._grip0, 1, 0]);
   });
 });
 

@@ -56,7 +56,6 @@ function cleanRaceOpts(opts, carCount) {
   if (!opts || typeof opts !== 'object') return null;
   const out = {};
   if (typeof opts.laps === 'number' && Number.isFinite(opts.laps)) out.laps = Math.max(1, Math.min(50, Math.round(opts.laps)));
-  if (typeof opts.grip === 'number' && Number.isFinite(opts.grip) && opts.grip >= 0.1 && opts.grip <= 2) out.grip = opts.grip;
   if (WEATHER_KINDS.includes(opts.weather)) out.weather = opts.weather;
   if (STARTS.includes(opts.start)) out.start = opts.start;
   if (typeof opts.difficulty === 'number' && Number.isFinite(opts.difficulty) && opts.difficulty >= 0 && opts.difficulty <= 1) out.difficulty = opts.difficulty;
@@ -296,7 +295,6 @@ class Room {
         ...this.raceOpts, track, carCount: this.config.cars, playerSlot: -1, role: 'host', seed: this.config.seed,
         humanSlots: this.config.humans.map((h) => h.slot), ghostHumans: this.settings.contact !== 'full',
       });
-      this.race.prepare();        // (weather that moves: the field's wet plans, before the clock starts)
     } catch (e) { this._abort('The race could not be started: ' + e.message); return; }
     this.state = 'racing';
     this.rec = makeRecord();

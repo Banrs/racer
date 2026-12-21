@@ -23,7 +23,6 @@ import { tyreState } from '../sim/compound.js';
 const DEMO_FIRST = ['WHI', 'R. Whitlock'];
 
 const MARK = 20;      // metres between delta-trace marks
-const PLAN_MS = 6;    // a frame's share of building a race's wet plans (Race.prepare)
 // A seed for a race started on this machine: a new one each time, so that no two races share their weather (its
 // showers and lightning), their field or their wait at the lights. (An online race's comes from the server; a race
 // started without one, as the demo and the tools do, keeps the fixed seed it always had.)
@@ -238,7 +237,7 @@ class Game {
     const drivers = [chosenClass, ...(opts.humans || []).map((h) => modelClass(models.find((m) => m.id === h.car)))];
     const start = opts.start ?? opts[startSetting(drivers, mixed, n)];
     this.race = new Race({
-      track: this.track, laps: opts.laps ?? 3, duration: demo ? 0 : opts.duration, carCount: n, playerSlot: slot, grip: opts.grip, weather: opts.weather,
+      track: this.track, laps: opts.laps ?? 3, duration: demo ? 0 : opts.duration, carCount: n, playerSlot: slot, weather: opts.weather,
       models: this.carModels, start, flyingStart: opts.hotlap && !demo ? { distance: 1000 } : null,
       difficulty: opts.difficulty ?? 0.62, assists: { ...DEFAULT_ASSISTS, ...(opts.assists || {}) }, seed: opts.seed ?? 20261121,
       role: opts.role, humanSlots: opts.humans?.map((h) => h.slot), ghostHumans: opts.ghostHumans,
@@ -247,7 +246,7 @@ class Game {
     });
     // what a race server needs to run the same race (server/room.mjs): the car models as physics metadata only
     const r = this.race;
-    this.raceOptions = { laps: r.laps, grip: r.grip, weather: r.weather.kind, start: r.start, difficulty: r.difficulty,
+    this.raceOptions = { laps: r.laps, weather: r.weather.kind, start: r.start, difficulty: r.difficulty,
       models: this.carModels.map((m) => ({ id: m.id, class: m.class, dims: m.dims })) };
     this.entries.forEach((e, i) => {
       const mdl = this.carModels[i];
@@ -383,10 +382,7 @@ class Game {
     if (!race) return;
     const ev = this.events; ev.length = 0;
     const pl = race.player;
-    // A race whose weather moves still has its rivals' wet plans to build (Race.prepare): a few milliseconds of them
-    // each frame, the race held until the last, so the page draws through what was a pause of seconds at the start.
-    if (race.planning) race.prepare(PLAN_MS);
-    if (!this.paused && dt > 0 && !race.planning && !this._startHeld()) {
+    if (!this.paused && dt > 0 && !this._startHeld()) {
       const inp = extInp !== undefined ? extInp : (pl && this.input && this.inputEnabled !== false ? this.input.poll(dt, pl.speed) : null);
       this.camera.lookBack = !!(inp && inp.lookBack);          // held: the rear-facing onboard
       const onFoot = !!(pl && race.lemans && !this.demo && pl.runner && pl.runner.state !== 'away');

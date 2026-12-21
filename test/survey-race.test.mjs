@@ -1,10 +1,9 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { circuitById } from '../src/world/circuits/index.js';
 import { getTrack, SURF } from '../src/world/track/track.js';
-import { prepareCircuit } from '../src/world/track/surveyedroad.js';
 import { buildTrackData } from '../src/world/track/roadmesh.js';
 import { Race } from '../src/sim/race.js';
+import { course } from './helpers.mjs';
 
 const gates = {
   spa: [122.15, 2250.50, 5067.16],
@@ -31,8 +30,7 @@ function advance(race, done, seconds) {
 }
 
 for (const [id, [start, s1, s2]] of Object.entries(gates)) {
-  await prepareCircuit(circuitById(id));
-  const track = getTrack(id);
+  const track = await course(id);
 
   test(id + ': signed turns, sectors and the rolling gate use the new stations', () => {
     assert.deepEqual(track.sectors, [s1, s2, track.length]);
@@ -115,3 +113,18 @@ for (const [id, [start, s1, s2]] of Object.entries(gates)) {
     });
   }
 }
+
+test('in a storm a Legend driver of either class keeps off the rails all the way round the Nordschleife', () => {
+  const track = getTrack('nordschleife');
+  for (const cls of ['lmh', 'f1']) {
+    const race = field(track, 'rolling', 1, cls, { weather: 'storm', difficulty: 0.92, seed: 8, flyingStart: { distance: 400 } });
+    const car = race.cars[0], hits = [];
+    while (car.lapsDone < 1 && race.time < 700) {
+      race.step(1 / 60, null);
+      for (const e of race.events) if (e.type === 'wallHit' || e.type === 'respawn') hits.push(`${e.type} at ${car.s.toFixed(0)} m`);
+      race.clearEvents();
+    }
+    assert.equal(car.lapsDone, 1, cls);
+    assert.deepEqual(hits, [], cls);
+  }
+});

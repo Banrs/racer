@@ -35,7 +35,7 @@ async function racing({ drivers = 2, settings = {}, start = 'standing', laps = 1
   }
   room.message(players[0], { type: 'settings', settings: { circuit: 'arvenne', gridSize: 4, grid: 4, ...settings } });
   room.message(players[0], { type: 'start' });
-  const opts = { laps, start, models: Array(room.config.cars).fill({ class: 'lmh' }), difficulty: 0.62, grip: 1 };
+  const opts = { laps, start, models: Array(room.config.cars).fill({ class: 'lmh' }), difficulty: 0.62 };
   for (const i of away) room.message(players[i], { type: 'away', away: true });
   for (const p of players) room.message(p, { type: 'loaded', race: opts });
   await until('the race to begin: ' + logs.join(' | '), () => room.state === 'racing');

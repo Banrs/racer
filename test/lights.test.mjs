@@ -1,7 +1,8 @@
 import test from 'node:test';
 import { CAR_FERRARI_499P } from '../src/world/cars/ferrari_499p.js';
 import { Car, makeRenderState } from '../src/sim/vehicle.js';
-import { classParams, makeCarParams, WEATHER_GRIP } from '../src/sim/params.js';
+import { classParams, makeCarParams } from '../src/sim/params.js';
+import { Weather } from '../src/sim/weather.js';
 import assert from 'node:assert/strict';
 import { setProjectorView } from '../src/render/headlights.js';
 import { occluderData, indexOccluders, indexLampShadows, staticSectors, indexStaticShadows } from '../src/render/carProfile.js';
@@ -14,7 +15,7 @@ test('paired 499P endplate LEDs follow the wet safety signal independently of br
   const car = new Car(null, makeCarParams(classParams('lmh'))), state = makeRenderState();
   car.model = CAR_FERRARI_499P;
   for (const weather of ['clear', 'drying', 'rain', 'clear']) {
-    car.tire.wet = WEATHER_GRIP[weather];
+    car.tire.wet = new Weather(weather).gripAt(0);
     for (const brake of [0, 1]) {
       car.brake = brake;
       assert.equal(car.sampleRender(1, state).lamp, Number(weather !== 'clear'));

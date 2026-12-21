@@ -35,7 +35,7 @@ class RacingLine {
     Object.assign(this, kept.get(key));
 
     this.tire = makeTire(p.tire, wet);
-    this._vc = new Map();                        // corner speeds per grip (makeProfile)
+    this._vc = new Map();                        // corner speeds by grip and the tyres' share (makeProfile)
     this.v = this.makeProfile();                 // reference profile (full skill)
     this.run = this._runLengths(this.v);         // m to the next braking point (Car._autoDeploy)
   }
@@ -44,8 +44,9 @@ class RacingLine {
   // curvature k, grade and slope across, and vertical curvature vcurv.
   _shape() {
     const { track, p, m: M, ds } = this;
-    // margin: m from the white line to the car's side; kerbUse: m of kerb the car may take
-    const margin = 0.4, kerbUse = 0.75, iterations = 60;
+    // margin: m from the white line to the car's side; kerbUse: m of kerb the car may take; bareRoom: m more kept
+    // where a surveyed circuit has no kerb to take
+    const margin = 0.4, kerbUse = 0.75, bareRoom = 0.6, iterations = 60;
     const half = p.width / 2;
 
     // ---- centreline frames and lateral limits for the car centre
@@ -56,15 +57,18 @@ class RacingLine {
       track.frame(i * ds, fr);
       cx[i] = fr.x; cz[i] = fr.z; lx[i] = fr.lx; lz[i] = fr.lz;
       const j = fr.i;
-      const kerb = (side) => {
+      const beyond = (side) => {
         if (!track.surveyRoad) return track.kerb[side][j] ? kerbUse : 0;
         // A low painted apron will take a tyre. A raised kerb at speed
         // can lift it just as the driver needs to brake for the next turn.
         const road = track.surveyRoad, idx = 2 * j + side;
-        return Math.min(kerbUse, road.kerbReach[idx]) * saturate((0.07 - road.data.heightK[idx]) / 0.04);
+        // With little or no kerb the line keeps off the white line, which a driver
+        // runs half a metre and more off their line to at speed: beyond is grass.
+        const kerb = Math.min(kerbUse, road.kerbReach[idx]) * saturate((0.07 - road.data.heightK[idx]) / 0.04);
+        return kerb - bareRoom * saturate(1 - kerb / 0.4);
       };
-      rawMax[i] = fr.edgeShift + fr.hw - half - margin + kerb(0);
-      rawMin[i] = fr.edgeShift - fr.hw + half + margin - kerb(1);
+      rawMax[i] = fr.edgeShift + fr.hw - half - margin + beyond(0);
+      rawMin[i] = fr.edgeShift - fr.hw + half + margin - beyond(1);
       if (track.surveyRoad) {
         // Where a rail is close to the line the swept corners of a
         // yawing car need more room than the static half-width. Keep a
@@ -265,12 +269,13 @@ class RacingLine {
     // (the automatic map may deploy the whole motor: the F1's push-to-pass too on Auto; below the plan where it holds
     // back)
     const motor = p.boostPower;
-    // (the corner speeds depend on the grip only: shared by every profile at that grip, e.g. a car's late-braking one)
-    let vc = this._vc.get(grip);
+    // (the corner speeds do not depend on the braking: every profile at a grip on the same tyres shares them)
+    const key = grip + ':' + T.wet;
+    let vc = this._vc.get(key);
     if (!vc) {
       vc = new Float32Array(M);
       for (let i = 0; i < M; i++) vc[i] = this._solveCornerSpeed(k[i], i, grip);
-      this._vc.set(grip, vc);
+      this._vc.set(key, vc);
     }
     // (drag in a tow, rolling resistance on the tyres' load)
     const drag = (v, trim, normal) => aeroDrag(p, v, trim) * (1 - p.aero.draftDrag) + SURFACE[0].rr * normal;
@@ -316,6 +321,35 @@ class RacingLine {
       if (moved) v[i] = nv;
     }
     return v;
+  }
+
+  // The field's plans. Its drivers differ in two numbers only, the share of the grip and of the braking they use, and the
+  // race moves the tyres' share of the dry friction between two values: a plan is blended from the profiles at the ends
+  // of the three ranges, in v^2, as a corner's speed squared goes with its friction and a braking zone's with its
+  // braking. (Within 0.2 % of the lap of the profile made for the driver.)
+  setRange(grips, brakes, wets) {
+    this.range = [[Math.min(...grips), Math.max(...grips)], [Math.min(...brakes), Math.max(...brakes)], wets];
+    this.ends = [];
+  }
+  _end(k) {
+    const [grips, brakes, wets] = this.range, { p, tire } = this, { mu, wet } = tire;
+    tire.wet = wets[k >> 2]; tire.mu = p.tire.mu * tire.wet;
+    const v = this.makeProfile({ grip: grips[k & 1], brake: brakes[k >> 1 & 1] });
+    tire.wet = wet; tire.mu = mu;
+    return v;
+  }
+  // Writes the plan at grip and brake into out. low: how far the tyres have gone from the first of wets to the second.
+  plan(out, grip, brake, low) {
+    const at = ([a, b], x) => (b > a ? saturate((x - a) / (b - a)) : 0), u = at(this.range[0], grip), w = at(this.range[1], brake);
+    out.fill(0);
+    for (let k = 0; k < 8; k++) {
+      const part = (k & 1 ? u : 1 - u) * (k & 2 ? w : 1 - w) * (k & 4 ? low : 1 - low);
+      if (!part) continue;
+      const v = this.ends[k] ||= this._end(k);
+      for (let i = 0; i < out.length; i++) out[i] += part * v[i] * v[i];
+    }
+    for (let i = 0; i < out.length; i++) out[i] = Math.sqrt(out[i]);
+    return out;
   }
 
   // ---- point estimates for the AI (same tyre / aero model as the profiles), at track distance s

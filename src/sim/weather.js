@@ -3,8 +3,7 @@
 // clock, worked out once at 1 s steps: every machine in a network race (the race server too) and a flashback that
 // winds the clock back all see the same sky.
 //
-// Kinds: 'clear', 'drying' and 'rain' hold still (the Race scales the tyres once, by WEATHER_GRIP). The others move (a
-// storm's grip by too little for the Race to follow: it holds WEATHER_GRIP's too):
+// Kinds: 'clear', 'drying' and 'rain' hold still (the Race scales the tyres once). The others move:
 //   storm       a downpour that gusts from heavy to torrential, with thunder all round the circuit.
 //   changeable  showers come and go: the sky closes, rain sets in and builds, eases off, the cloud breaks, and the
 //               track dries from its line outward. A race opens in one of three places in that cycle (dry with a

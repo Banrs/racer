@@ -1,7 +1,8 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { isDeepStrictEqual } from 'node:util';
-import { makeCarParams, WEATHER_GRIP } from '../src/sim/params.js';
+import { makeCarParams } from '../src/sim/params.js';
+import { Weather } from '../src/sim/weather.js';
 import { Car, makeRenderState } from '../src/sim/vehicle.js';
 import { buildRB17Car } from '../src/world/cars/rb17.js';
 import { ZONE } from '../src/world/carslot.js';
@@ -59,7 +60,7 @@ test('RB17 rear safety light has its own lens and follows track conditions', () 
   const car = new Car(null, makeCarParams()), state = makeRenderState();
   car.model = model;
   for (const [weather, expected] of [['clear', 0], ['drying', 1], ['rain', 1]]) {
-    car.tire.wet = WEATHER_GRIP[weather];
+    car.tire.wet = new Weather(weather).gripAt(0);
     for (const brake of [0, 1]) {
       car.brake = brake;
       assert.equal(car.sampleRender(1, state).lamp, expected, weather);

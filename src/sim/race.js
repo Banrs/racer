@@ -151,7 +151,7 @@ class Race {
     this.h = 1 / SIM_HZ;
     this.aiDecim = 4;
     this.paceSpeed = 33;
-    this.formationDistance = this._runUpDist = track.formationDistance ?? 560;
+    this.formationDistance = track.formationDistance ?? 560;
     this.events = [];
     const models = Array.from({ length: n }, (_, k) => opts.models?.[k] ?? null);
     const classes = models.map(modelClass);
@@ -179,11 +179,11 @@ class Race {
     // Weather: the tyres' friction on this track as a share of the dry (1 = dry, about 0.8 = wet tyres in the rain).
     // It scales the tyre itself, so the racing line, the rivals' limits and the driving aids all follow it. Weather
     // that moves (sim/weather.js: showers that come and go) moves it during the race: the field is built at the
-    // driest grip the race will see, and _weatherGrip() scales every tyre and blends each rival's plan toward the
-    // one built at the wettest (prepare).
+    // driest grip the race will see, and _weatherGrip() scales every tyre and moves each rival's plan toward the
+    // wettest's.
     const weather = this.weather = new Weather(opts.weather, this.seed);
-    this.liveGrip = weather.dynamic && weather.gripHi - weather.gripLo > 0.01;
-    const grip = this.grip = this.liveGrip ? weather.gripHi : opts.grip ?? weather.gripAt(0);
+    this.liveGrip = weather.dynamic;
+    const grip = this.grip = weather.gripHi;
     const rnd = mulberry32(this.seed);
     this._lightsOut = 5 + 0.2 + 2.8 * mulberry32(this.seed ^ 0x574a8f25)();
     const L = track.length;
@@ -231,10 +231,8 @@ class Race {
         skill: isPlayer ? 0.6 : skill, aggression: who?.aggression ?? aggression, seed: this.seed + k * 7919, grip: aiGrip, brake: lim.brake,
         // (a style's consistency is half the driver's own, half what the day's pace gives them)
         traits: who ? { patience: who.patience, lateBrake: who.lateBrake, consistency: clamp(0.5 * who.consistency + 0.5 * (0.3 + 0.55 * skill), 0, 1) } : undefined,
-        profile: line.makeProfile({ grip: aiGrip, brake: lim.brake }),
       });
       car.driver = who;
-      if (!isPlayer && this.control) car.ai.lateProfile();
       car.aiActive = true;
       car.remote = !this.control;     // a client simulates no car until the host hands it one
       car._tPrev = car._tNow = 0;     // race times of a remote car's previous and latest states
@@ -251,8 +249,12 @@ class Race {
     this.tyres = !!opts.tyres;
     // the least grip the rivals' plans are built for: the wettest the race will see, on the worst tyres they cover
     this._planLo = (this.liveGrip ? weather.gripLo : grip) * (this.tyres ? TYRE_FLOOR : 1);
-    // (grip that moves: each rival's plans at that least grip are still to build, see prepare())
-    this.planning = this.liveGrip || this.tyres; this._wetNext = 0; this._wetTyres = false;
+    for (const line of this.lines.values()) {
+      const ais = this.cars.filter((c) => c.line === line).map((c) => c.ai);
+      line.setRange(ais.map((a) => a.gripK), ais.flatMap((a) => [a.brakeK, a.brakeK * a.lateK]), [grip, this._planLo]);
+      // (at the least grip too, so that nothing is left to build during the race)
+      for (const a of ais) { if (this._planLo < grip) a.setPlan(1); a.setPlan(0); }
+    }
     this._wx = {};
     if (this.tyres) this._fitTyres(opts.tyres);
     this._wetSkill();
@@ -771,8 +773,8 @@ class Race {
       return;
     }
     const evStart = this.events.length;
-    // (a formation lap ahead of a rolling start: straight to its last stretch, the usual run-up to the line)
-    if (this.start === 'formation') { this._placeRolling(this._runUpDist); for (const c of this.cars) c.ai.syncToCar(); }
+    // (straight to the last stretch: the whole run-up at once takes up to a second)
+    if (this.cars[0].raceDist < this.rollingGate - 90) { this._placeRolling(90); for (const c of this.cars) c.ai.syncToCar(); }
     let guard = 0;
     while (this.phase === 'formation' && guard++ < 200000) this._fixed(this.h);
     this.events.length = evStart;
@@ -781,7 +783,6 @@ class Race {
   }
 
   _fixed(h) {
-    if (this.planning) this.prepare();          // (the rivals' wet plans, where the game has not built them all)
     if (this.standingStart && (this.phase === 'formation' || this.phase === 'grid' || (this.phase === 'finished' && !this._greenDone))) {
       if (this.phase === 'grid') this._gridStep(h);
       else if (this.phase === 'formation' && this.control) this._standingFormation(h);
@@ -839,46 +840,14 @@ class Race {
 
   // ------------------------------------------------------------------------------------ weather that moves
   // Every tyre in the race (and each class's racing line, whose representative may be a car of its own) at a share g
-  // of its dry friction. A line's corner speeds are cached per AI grip: they hold for one tyre only.
+  // of its dry friction.
   _setGrip(g) {
     for (const { tire, p } of [...this.cars, ...this.lines.values()]) { tire.mu = p.tire.mu * g; tire.wet = g; }
-    for (const line of this.lines.values()) line._vc.clear();
-  }
-
-  // Each rival's speed plans (its usual one and its late-braking one) at the least grip of the race (the wettest
-  // track, and with tyres that wear, the worst set the plans cover: _planLo), beside the ones the field was built
-  // with at the most. In between, a corner's speed squared and a braking zone's go with the friction, so the plan in
-  // use is the blend of the two in v^2 (_weatherGrip); the straights, power-limited, agree.
-  //
-  // A full field's take a few seconds to build, so the race is made without them (race.planning) and prepare(ms)
-  // builds as many as fit in ms milliseconds: a game calls it once a frame, before it steps the race, and the page
-  // keeps drawing meanwhile. Whatever is left is built at the race's first step, so a race that never calls it runs
-  // just the same. Returns true while plans are left to build.
-  prepare(ms = Infinity) {
-    if (!this.planning) return false;
-    const cars = this.cars, last = cars.length * 2, t0 = performance.now();
-    // (the tyres stay at that least grip between calls: the lines keep their corner speeds at it, which a car's
-    // two plans share; nothing drives until the last plan is built)
-    if (!this._wetTyres) { this._wetTyres = true; this._setGrip(this._planLo); }
-    while (this._wetNext < last) {
-      const ai = cars[this._wetNext >> 1].ai, line = cars[this._wetNext >> 1].line;
-      if (this._wetNext++ % 2 === 0) {
-        ai.planHi = ai.profile; ai.planLo = line.makeProfile({ grip: ai.gripK, brake: ai.brakeK });
-        ai.plan = new Float32Array(ai.planHi.length); ai.plan.set(ai.planHi); ai.profile = ai.plan;
-      } else if (ai._late) {
-        ai.lateHi = ai._late; ai.lateLo = line.makeProfile({ grip: ai.gripK, brake: ai.lateBrakeK });
-        ai.latePlan = new Float32Array(ai.lateHi.length); ai.latePlan.set(ai.lateHi); ai._late = ai.latePlan;
-      } else continue;
-      if (performance.now() - t0 >= ms) break;
-    }
-    if (this._wetNext >= last) { this._wetTyres = false; this._setGrip(this._gripNow); this.planning = false; }
-    return this.planning;
   }
 
   // The grip of the moment into every tyre (the weather's) and into each rival's plan: the weather's share times the
   // car's own tyres' (car.tyres.k), as a place between the least and the most the plans were built for.
   _weatherGrip() {
-    if (this.planning) this.prepare();
     if (this.liveGrip) {
       const g = this.weather.gripAt(this.time);
       if (Math.abs(g - this._gripNow) >= 1e-4) { this._gripNow = g; this._setGrip(g); this._wetSkill(); }
@@ -886,15 +855,11 @@ class Race {
     const g = this._gripNow, lo = this._planLo, span = this.grip - lo;
     for (const c of this.cars) {
       const ai = c.ai, ty = c.tyres;
-      if (!ai.plan) continue;
-      const e = ty ? g * ty.k : g, k = clamp((e - lo) / span, 0, 1);
+      const e = ty ? g * ty.k : g, low = 1 - clamp((e - lo) / span, 0, 1);
       // (tyres with less grip than the slowest plan covers, as slicks have in the rain: the whole plan slows)
       if (ty) ai.setTyres(ty.k, e < lo ? Math.sqrt(e / lo) : 1);
-      if (k === ai.blendK || (Math.abs(k - ai.blendK) < 0.01 && k > 0 && k < 1)) continue;
-      ai.blendK = k;
-      const mix = (out, hi, low) => { for (let i = 0; i < out.length; i++) out[i] = Math.sqrt(low[i] * low[i] + k * (hi[i] * hi[i] - low[i] * low[i])); };
-      mix(ai.plan, ai.planHi, ai.planLo);
-      if (ai.latePlan) mix(ai.latePlan, ai.lateHi, ai.lateLo);
+      // (a plan moves with 0.003 of grip or more: a storm's gusts, less than that between them, leave it alone)
+      if (low !== ai.low && (Math.abs(low - ai.low) * span >= 0.003 || low === 0 || low === 1)) ai.setPlan(low);
     }
   }
 

@@ -252,7 +252,7 @@ class SurveyRoad extends TriangleSurface {
       for (let i=first;i<first+size-1;i++) {
         const x=v[2*i], z=v[2*i+1], u=v[2*i+2], w=v[2*i+3];
         insert(this.barriers,(Math.min(x,u)-4)/8,(Math.min(z,w)-4)/8,(Math.max(x,u)+4)/8,(Math.max(z,w)+4)/8,
-               {x,z,dx:u-x,dz:w-z,side,kind,run:first});
+               {x,z,dx:u-x,dz:w-z,side,kind,run:first,head:i===first,tail:i===first+size-2});
       }
       first+=size;
     }

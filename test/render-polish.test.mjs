@@ -625,7 +625,7 @@ test('rain keeps the preset budget and draws exactly once across fixed and Auto 
   assert.equal(draws + dispatches, 0);
 });
 
-test('a stationary offline pause reuses the canvas, but resize, settings, HDR, planning and online play stay live', () => {
+test('a stationary offline pause reuses the canvas, but resize, settings, HDR and online play stay live', () => {
   const gate = new PausedFrames(), size = { w: 1920, h: 1080 }, post = {};
   const app = { ui: { screen: 'pause' }, game: { paused: true, race: {} }, renderer: { post }, online: { active: false } };
   const tick = () => gate.reuse(app, size, 1);
@@ -636,7 +636,7 @@ test('a stationary offline pause reuses the canvas, but resize, settings, HDR, p
     for (let i = 0; i < 8; i++) assert.equal(tick(), false);
     assert.equal(tick(), true);
   }
-  for (const [obj, key] of [[app, 'freeCam'], [app.online, 'active'], [app.ui, 'online'], [app.game.race, 'planning']]) {
+  for (const [obj, key] of [[app, 'freeCam'], [app.online, 'active'], [app.ui, 'online']]) {
     obj[key] = true;
     assert.equal(tick(), false); assert.equal(tick(), false);
     obj[key] = false;

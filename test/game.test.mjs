@@ -45,21 +45,12 @@ test('a race started from the menu draws its own seed, so no two share a weather
   assert.match(main, /g\.start\(\{[^}]*seed: o\.seed \?\? raceSeed\(\), \.\.\.o\.net \}\)/);
 });
 
-test('a race whose weather moves plans its rivals\' wet pace over the first frames, held until it has', () => {
+test('a race whose weather moves runs from its first frame', () => {
   const g = game();
   g.start({ car: 'ferrari_499p', cars: 6, playerSlot: 5, laps: 1, weather: 'changeable', seed: 3 });
-  const race = g.race;
-  assert.ok(race.liveGrip && race.planning, 'made without the wet plans');
-  let frames = 0;
-  while (race.planning) {
-    g.update(1 / 60, null);
-    if (race.planning) assert.equal(race.tick, 0, 'nothing moves while plans are left to build');
-    assert.ok(++frames < 200);
-  }
-  assert.ok(frames > 1, `over several frames (${frames})`);
-  assert.ok(race.cars.every((c) => c.ai.planLo && c.ai.plan));
+  assert.ok(g.race.liveGrip);
   g.update(1 / 60, null);
-  assert.ok(race.tick > 0, 'then the race runs');
+  assert.ok(g.race.tick > 0);
 });
 
 test('after a standing start the delta to the best lap stays continuous through lap 2', () => {

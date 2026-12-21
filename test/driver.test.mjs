@@ -13,6 +13,7 @@ import { Race } from '../src/sim/race.js';
 import { circuitById, DEFAULT_CIRCUIT } from '../src/world/circuits/index.js';
 import { prepareCircuit } from '../src/world/track/surveyedroad.js';
 import { getTrack } from '../src/world/track/track.js';
+import { course } from './helpers.mjs';
 
 const [body, helmet] = await Promise.all([loadDriverBody(), loadDriverHelmet()]);
 const rig = new DriverRig(body);
@@ -172,8 +173,7 @@ test('Seated driving locks both gloved palms onto rotating 499P and SF-26 steeri
 });
 
 test('Live WASD Le Mans start: jump-start triggers DSQ, sprint to door requires E interaction to open & enter', async () => {
-  await prepareCircuit(circuitById(DEFAULT_CIRCUIT));
-  const track = getTrack(DEFAULT_CIRCUIT);
+  const track = await course(DEFAULT_CIRCUIT);
   const models = Array.from({ length: 4 }, () => CAR_FERRARI_499P);
   // 1. Pressing W before lights out -> Jump-Start DSQ, and DSQ car is ranked last (not P1)!
   const r1 = new Race({ track, carCount: 4, playerSlot: 0, start: 'lemans', models, seed: 42 });

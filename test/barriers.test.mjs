@@ -4,6 +4,8 @@ import { SM } from '../src/render/static.js';
 import { CIRCUITS } from '../src/world/circuits/index.js';
 import { prepareCircuit } from '../src/world/track/surveyedroad.js';
 import { getTrack, BARRIER } from '../src/world/track/track.js';
+import { Car } from '../src/sim/vehicle.js';
+import { makeCarParams, classParams, SIM_HZ } from '../src/sim/params.js';
 import { buildBarriers } from '../src/world/trackside/trackside.js';
 
 // Independently marked accesses in the current orthophotos, per side.
@@ -180,5 +182,40 @@ test('surveyed barriers remain seated on both sides at full and reduced detail',
       count+=faces;
     }});
     assert.ok(count>50,def.id+' missing footings');
+  }
+});
+
+// The speed kept 8 steps after a hit on a straight stretch of barrier, one car every 23 m along both sides.
+function glance(track, deg, speed) {
+  const car = new Car(track, makeCarParams(classParams('lmh')), 0, []), a = deg*Math.PI/180, n = track.n, kept = [];
+  for (let s=5; s<track.length; s+=23) for (const side of [0,1]) {
+    const sg = side ? -1 : 1, i = track.nearestIndex(s), wall = track.wall[side];
+    let straight = wall[i]>4;
+    for (let k=-12; k<=60 && straight; k++) {
+      const j = (i+k+n)%n;
+      straight = track.barLink[side][j]===1 && Math.abs(wall[j]-wall[i])<.6 && Math.abs(track.curv[j])<.002;
+    }
+    if (!straight) continue;
+    car.reset(s, sg*(wall[i]-1.9-car.p.halfExtents[2]*Math.sin(a)), speed, sg*a);
+    let after = 0, before = 0;
+    for (let k=0; k<2*SIM_HZ && after<8; k++) {
+      if (!after) before = Math.hypot(car.vel[0],car.vel[2]);
+      car.step(1/SIM_HZ);
+      if (car.collideWalls(1/SIM_HZ) || after) after++;
+    }
+    if (after) kept.push({ s, side, k:Math.hypot(car.vel[0],car.vel[2])/before });
+  }
+  return kept.sort((x,y)=>x.k-y.k);
+}
+
+test('a glancing hit keeps its speed wherever along a barrier it lands: no snag on the joints',async()=>{
+  for (const id of ['spa','sarthe']) {
+    await prepareCircuit(CIRCUITS.find(c=>c.id===id));
+    for (const [deg,speed] of [[5,60],[15,50],[25,40]]) {
+      const hits=glance(getTrack(id),deg,speed), median=hits[hits.length>>1].k;
+      assert.ok(hits.length>100,id+' hits '+hits.length);
+      const snagged=hits.filter(h=>h.k<.8*median).map(h=>`s ${h.s} side ${h.side} kept ${h.k.toFixed(2)}`);
+      assert.deepEqual(snagged,[],`${id} at ${deg} degrees (median ${median.toFixed(2)})`);
+    }
   }
 });

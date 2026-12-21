@@ -8,12 +8,11 @@ import { CALENDAR, loadSeason, saveSeason, clearSeason, newSeason, seasonOver, n
 import { GRADES, MEDALS, loadProfile, bestOf, gradeOf } from '../game/profile.js';
 import { TEAMS, DRIVERS } from '../game/teams.js';
 import { rivalOf } from '../game/rivals.js';
-import { assistsOf, circuitOf, conditionsText, lapsText, minutesText, MENU_CARS, el, addStat, fmtLap, fmtClock, ordinal } from './settings.js';
+import { assistsOf, circuitOf, conditionsText, lapsText, minutesText, MENU_CARS, el, addStat, kmRound, fmtLap, fmtClock, ordinal } from './settings.js';
 
 const roundLength = (r) => (r.duration ? minutesText(r.duration) : lapsText(circuitOf(r.circuit).laps));
 const roundLine = (r) => circuitOf(r.circuit).name + ' · ' + roundLength(r) + ' · ' + conditionsText(r.timeOfDay, r.weather);
 const carName = (id) => MENU_CARS.find((c) => c.id === id)?.name || 'Your car';
-const km = (m) => (m >= 100000 ? Math.round(m / 1000) : (m / 1000).toFixed(1)) + ' km';
 const count = (n, word) => n + ' ' + word + (n === 1 ? '' : 's');
 const card = (...kids) => { const n = el('div', 'ag-card'); n.append(...kids); return n; };
 // one table row: a place or mark, a name, a figure
@@ -135,7 +134,7 @@ function createCareer({ settings, setSetting, call, menu, back }) {
     n.append(el('p', '', 'Licence: '), bar);
     n.firstChild.append(el('b', '', g.name), ' · ' + Math.round(p.xp) + ' XP' + (g.next ? ' · ' + Math.round(g.toNext) + ' to ' + g.next : ''));
     const grid = el('div', 'gr');
-    for (const [k, v] of [['Starts', p.starts], ['Wins', p.wins], ['Podiums', p.podiums], ['Poles', p.poles], ['Clean races', p.clean], ['Laps', p.laps], ['Distance', km(p.distance)], ['On track', fmtClock(p.time)]]) addStat(grid, k, String(v));
+    for (const [k, v] of [['Starts', p.starts], ['Wins', p.wins], ['Podiums', p.podiums], ['Poles', p.poles], ['Clean races', p.clean], ['Laps', p.laps], ['Distance', kmRound(p.distance)], ['On track', fmtClock(p.time)]]) addStat(grid, k, String(v));
     n.append(grid);
     if (p.seasons.length) {
       n.append(el('h3', '', 'Seasons'));

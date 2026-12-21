@@ -37,7 +37,8 @@ import { loadTrace } from './game/trial.js';
 import { classify, lapTargets } from './game/qualifying.js';
 import { SessionRecord } from './game/record.js';
 import { Engineer } from './game/engineer.js';
-import { createUI, fmtLap, jumpStartText, AID_KEYS, ASSIST_KEYS, assistsOf } from './ui/ui.js';
+import { createUI } from './ui/ui.js';
+import { fmtLap, jumpStartText, AID_KEYS, ASSIST_KEYS, assistsOf } from './ui/settings.js';
 import { GameAudio } from './audio/audio.js';
 import { steerLevel } from './sim/aids.js';
 import { WEATHER_GRIP } from './sim/params.js';
@@ -433,8 +434,9 @@ const handlers = {
 function courseMap(tr, def) {
   const step = 6, np = Math.floor(tr.n / step), pts = new Float32Array(np * 2);
   for (let i = 0; i < np; i++) { pts[i * 2] = tr.px[i * step]; pts[i * 2 + 1] = tr.pz[i * step]; }
+  const xs = pts.filter((v, i) => i % 2 === 0), zs = pts.filter((v, i) => i % 2 === 1);
   const idx = (s) => Math.min(np - 1, Math.round(tr.wrapS(s) / tr.length * np));
-  return { points: pts, sectorMarks: [idx(tr.sectors[0]), idx(tr.sectors[1])], name: def.name, length: tr.length, corners: tr.corners.filter((c) => c.name && !c.minor).map((c) => ({ name: c.name, index: idx(c.apex) })) };
+  return { points: pts, box: [Math.min(...xs), Math.min(...zs), Math.max(...xs), Math.max(...zs)], sectorMarks: [idx(tr.sectors[0]), idx(tr.sectors[1])], name: def.name, length: tr.length, corners: tr.corners.filter((c) => c.name && !c.minor).map((c) => ({ name: c.name, index: idx(c.apex) })) };
 }
 // GPU buffers and textures created while a world is built are recorded (gpu.scope) and destroyed with it.
 async function buildWorld(id, progress) {

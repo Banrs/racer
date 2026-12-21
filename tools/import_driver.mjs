@@ -1500,6 +1500,7 @@ const meta = {
   source: 'https://github.com/makehumancommunity/makehuman',
   author: 'MakeHuman Team',
   licence: 'CC0 1.0',
+  licenceUrl: 'https://creativecommons.org/publicdomain/zero/1.0/',
   changes: 'MakeHuman hm08 base mesh, default rig, weights and male athletic CC0 morph targets; FIA 8856-2018 suit, gloves and boots modelled by tools/import_driver.mjs',
 };
 const lines = [

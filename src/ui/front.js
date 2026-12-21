@@ -29,7 +29,7 @@ function titlePage(menu, name) {
   }
 }
 
-const bootHtml = `<section class="ag-sec ag-boot" role="status" aria-label="Loading circuit">
+const bootHtml = `<section class="ag-sec ag-boot" aria-label="Loading circuit">
   <div class="bt-sky" aria-hidden="true"><canvas data-r="sky"></canvas></div>
   ${wordmark}
   <div class="bt-course">
@@ -38,34 +38,30 @@ const bootHtml = `<section class="ag-sec ag-boot" role="status" aria-label="Load
     </div>
     <div class="bt-plan" data-r="bootPlan"></div>
   </div>
-  <div class="bt-progress">
+  <div class="bt-progress" data-r="bootProgress" role="progressbar" aria-label="Loading">
     <div class="bt-row"><span data-r="bootLab">Starting</span><b data-r="bootPct">0%</b></div>
     <div class="bt-bar"><i data-r="bootBar"></i></div>
   </div>
 </section>`;
 
-// Preserve the real aspect and orientation, including on very long circuits.
-// Track positions are sampled at fixed distances from the start line.
-function courseSvg({ points, sectorMarks }, large) {
-  const n = points.length / 2;
-  if (!n) return '';
-  let x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity;
-  for (let i = 0; i < points.length; i += 2) {
-    x0 = Math.min(x0, points[i]); x1 = Math.max(x1, points[i]);
-    y0 = Math.min(y0, points[i + 1]); y1 = Math.max(y1, points[i + 1]);
-  }
-  const scale = 600 / Math.max(x1 - x0, y1 - y0, 1);
-  const w = (x1 - x0) * scale, h = (y1 - y0) * scale;
-  const x = (i) => ((points[i * 2] - x0) * scale).toFixed(1);
-  const y = (i) => ((points[i * 2 + 1] - y0) * scale).toFixed(1);
+// A circuit's closed outline as SVG path data in at least `samples` points: scale, then the margins at the left and top.
+// Track positions are sampled at fixed distances from the start line; x(i) and y(i) give where point i is drawn.
+function outline({ points, box }, scale, left, top, samples) {
+  const n = points.length / 2, step = Math.max(1, Math.floor(n / samples));
+  const x = (i) => (points[i * 2] - box[0]) * scale + left, y = (i) => (points[i * 2 + 1] - box[1]) * scale + top;
   let d = '';
-  const step = Math.max(1, Math.floor(n / (large ? 1800 : 480)));
-  for (let i = 0; i < n; i += step) d += (i ? 'L' : 'M') + x(i) + ' ' + y(i);
-  d += 'Z';
-  const dot = (i, r, cls) => '<circle class="' + cls + '" cx="' + x(i) + '" cy="' + y(i) + '" r="' + r + '"/>';
+  for (let i = 0; i < n; i += step) d += (i ? 'L' : 'M') + x(i).toFixed(1) + ' ' + y(i).toFixed(1);
+  return { d: d + 'Z', x, y, step };
+}
+
+// Preserve the real aspect and orientation, including on very long circuits.
+function courseSvg(track, large) {
+  const [x0, y0, x1, y1] = track.box, scale = 600 / Math.max(x1 - x0, y1 - y0, 1);
+  const w = (x1 - x0) * scale, h = (y1 - y0) * scale, { d, x, y } = outline(track, scale, 0, 0, large ? 1800 : 480);
+  const dot = (i, r, cls) => '<circle class="' + cls + '" cx="' + x(i).toFixed(1) + '" cy="' + y(i).toFixed(1) + '" r="' + r + '"/>';
   const path = (cls) => '<path class="' + cls + '" pathLength="1" d="' + d + '"/>';
   return '<svg aria-hidden="true" viewBox="-30 -30 ' + (w + 60) + ' ' + (h + 60) + '" stroke-linejoin="round" fill="none">'
-    + path('ap-outline') + (large ? path('bt-trace') + sectorMarks.map((i) => dot(i, 6, 'bt-split')).join('') : '')
+    + path('ap-outline') + (large ? path('bt-trace') + track.sectorMarks.map((i) => dot(i, 6, 'bt-split')).join('') : '')
     + dot(0, large ? 10 : 23, 'ap-start') + '</svg>';
 }
 
@@ -116,4 +112,4 @@ function drawAlps(canvas) {
   ridge([.54,.60,.65,.66,.73,.76,.78,.74,.70,.64,.63], '#070e1c', '#17172a', .016);
 }
 
-export { wordmark, titleHtml, bootHtml, titlePage, courseSvg, drawAlps };
+export { wordmark, titleHtml, bootHtml, titlePage, outline, courseSvg, drawAlps };

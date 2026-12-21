@@ -15,7 +15,7 @@ if (dir) await mkdir(dir, { recursive: true });
 function menuCheck({ which, paths }) {
   const host = document.querySelector('[data-r="' + which + 'Menu"]');
   const hint = document.querySelector('[data-r="' + which + 'Hint"]');
-  const rows = () => [...host.querySelectorAll('.ag-row[role=menuitem]')];
+  const rows = () => [...host.querySelectorAll('.ag-row[role]')];
   const rect = n => { const b = n.getBoundingClientRect(); return [b.left, b.top, b.width, b.height]; };
   const layout = () => [...rect(host), ...rect(hint), ...rows().flatMap(rect)];
   const u = window.__ag.ui;
@@ -125,7 +125,7 @@ async function checkPause(page) {
 // Mouse events from Chrome's real hit testing, at a fixed size with motion enabled.
 async function mouseCheck(page) {
   const host = page.locator('.ag-title .ag-menu');
-  const rows = host.locator('[role=menuitem]');
+  const rows = host.locator('.ag-row');
   const read = () => rows.evaluateAll(list => list.map(row => {
     const b = row.getBoundingClientRect();
     return [b.left, b.top, b.width, b.height];
@@ -174,7 +174,7 @@ try {
   const take = async name => {
     if (dir) await page.screenshot({ path: join(dir, name + '.png'), animations: 'disabled' });
   };
-  const choose = label => header.locator('[role=menuitem]').filter({ has: page.locator('.lab', { hasText: label }) }).first().click();
+  const choose = label => header.locator('.ag-row').filter({ has: page.locator('.lab', { hasText: label }) }).first().click();
   await page.setViewportSize({ width: 1920, height: 1080 });
   await page.emulateMedia({ reducedMotion: 'no-preference' });
   await take('main');
@@ -214,7 +214,7 @@ try {
   if (dir) {
     await page.evaluate(() => window.__ag.ui.setLoading(.68, 'Planting the forest'));
     await take('loading');
-    await page.evaluate(() => window.__ag.ui.showTitle());
+    await page.evaluate(() => window.__ag.ui.showTitle({ circuit: 'Circuit de Spa-Francorchamps', length: 7004, laps: 3 }));
   }
   await page.mouse.move(0, 0);
   for (const which of ['title', 'pause']) {
@@ -232,6 +232,11 @@ try {
       if (problems.length) { console.log(problems.join('\n')); errors.push(...problems); }
       maxMove = Math.max(maxMove, movement); checks += count;
       assert.ok(movement < .05, [which, width, height, movement].join(' '));
+      if (which === 'title') assert.ok(await page.evaluate(() => {
+        window.__ag.ui.message('No race server found: enter an address or host a race', 'warn', 1);
+        const toast = document.querySelector('[data-r=toast]');
+        return toast.scrollWidth <= toast.clientWidth + 1;
+      }), 'Clipped toast at ' + width + 'x' + height);
     }
   }
   console.log(checks + ' menu focus checks, maximum movement ' + maxMove + ' px');

@@ -47,7 +47,7 @@ const FRONT_CSS = /* css */`
 .ag-model-credits{flex:none;user-select:text;-webkit-user-select:text;overflow-wrap:anywhere;line-height:1.5}
 .ag-model-credits h3{margin:.75em 0 0;color:var(--glow-hot);font-size:.87em}
 .ag-model-credits .credit-model span{font-size:.95em;opacity:.9;color:var(--sub,#c2c9d4)}
-.ag-model-credits .credit-model a{justify-self:start;font-weight:650}
+.ag-model-credits .credit-model>a{justify-self:start;font-weight:650}
 .ag-model-credits a:is(:focus-visible,:hover){color:var(--glow-hot)}
 .ap-content .ag-menu:has(.ag-model-credits,.ag-keys) .ag-row.back{margin-bottom:.4em}
 
@@ -74,8 +74,6 @@ const FRONT_CSS = /* css */`
 .ap-content [data-page="main"] .ag-row.quick.focus .lab{text-decoration:underline;text-underline-offset:.3em;text-decoration-thickness:.1em}
 .ap-help{display:flex;align-items:center;gap:1.75em;min-height:1.95em;font-size:var(--key);font-weight:550;color:#e4e8ee}
 .ap-help span{display:flex;align-items:center}
-.ap-help kbd{display:inline-flex;align-items:center;justify-content:center;min-width:1.85em;height:1.85em;
-  padding:0 .45em;border:1px solid #dae7f57d;border-radius:.24em;color:#f6f8fc;font:inherit;margin-right:.25em}
 .ap-help kbd:last-child{margin-right:.6em}
 .ag-title:has([data-page="main"]) .ap-back,.ag-title:not(:has(.step)) .ap-adjust{display:none}
 .ap-course{position:absolute;right:max(var(--edge),var(--pr));bottom:max(var(--v),var(--pb));display:flex;
@@ -84,7 +82,8 @@ const FRONT_CSS = /* css */`
   font-style:italic;font-weight:760;letter-spacing:-.02em;margin-bottom:.25em}
 .ap-course span{display:block;font-size:var(--key);font-weight:510;letter-spacing:.04em;line-height:1.52;white-space:pre}
 .ap-plan{width:clamp(72px,12.5vmin,220px);height:clamp(60px,10.7vmin,200px)}
-.ap-plan svg,.bt-plan svg{width:100%;height:100%;display:block;overflow:visible;filter:drop-shadow(0 2px 6px #0006)}
+.ap-plan svg,.bt-plan svg{width:100%;height:100%;display:block;overflow:visible}
+.ap-plan svg{filter:drop-shadow(0 2px 6px #0006)}
 .ap-outline{stroke:var(--paper);stroke-width:14}
 .ap-start{fill:var(--accent);stroke:#110e12;stroke-width:6}
 
@@ -100,19 +99,19 @@ const FRONT_CSS = /* css */`
 .bt-sky canvas{position:absolute;inset:0;width:100%;height:100%}
 .bt-course{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:5vw;align-items:center;min-height:0}
 .bt-copy{display:flex;flex-direction:column;min-width:0;gap:clamp(10px,2.15vh,38px)}
-.bt-label,.bt-stats,.bt-row{font-size:var(--note);font-weight:610;line-height:1.3;letter-spacing:.125em;text-transform:uppercase}
-.bt-label{color:#ffb08a;display:flex;align-items:center;gap:1em;letter-spacing:.23em;font-size:var(--key)}
+.bt-label,.bt-stats{font-size:var(--key);font-weight:610;line-height:1.3;text-transform:uppercase}
+.bt-label{color:#ffb08a;display:flex;align-items:center;gap:1em;letter-spacing:.23em}
 .bt-label::before{content:"";height:2px;width:3em;background:var(--accent)}
 .bt-copy h1{font-size:clamp(25px,min(5.25vw,9.5vh),200px);font-style:italic;font-stretch:84%;font-weight:860;
   letter-spacing:-.035em;line-height:.97;text-transform:uppercase;margin:0;text-wrap:balance;color:var(--paper)}
-.bt-stats{white-space:pre;min-height:1.3em;color:#fff2e7;font-size:var(--key)}
+.bt-stats{white-space:pre;min-height:1.3em;letter-spacing:.125em;color:#fff2e7}
 .bt-plan{height:min(51vh,38vw);min-width:0}
 .bt-plan svg{filter:drop-shadow(0 2px 6px #03051380)}
 .bt-plan .ap-outline{stroke-width:5;stroke:#fffcf3aa}
 .bt-plan .ap-start{stroke:#fff8ee;stroke-width:3}
 .bt-split{fill:#fff;stroke:#291b1c;stroke-width:2}
 .bt-trace{stroke:#ff8556;stroke-width:7;stroke-linecap:round;stroke-dasharray:1;stroke-dashoffset:calc(1 - var(--loaded));transition:stroke-dashoffset .3s ease-out}
-.bt-row{display:flex;justify-content:space-between;align-items:baseline;gap:.5em;letter-spacing:.04em;font-weight:500;text-transform:none}
+.bt-row{display:flex;justify-content:space-between;align-items:baseline;gap:.5em;font-size:var(--note);font-weight:500;line-height:1.3;letter-spacing:.04em}
 .bt-row b{font-weight:720;font-size:1.45em;font-style:italic;letter-spacing:.005em}
 .bt-bar{height:clamp(3px,.38vh,7px);background:#e8edff30;overflow:hidden;position:relative;margin-top:1em}
 .bt-bar i{position:absolute;inset:0;background:var(--accent);transform-origin:left center;transform:scaleX(0);transition:transform .28s ease-out}

@@ -6,13 +6,14 @@
 import { UI_CSS } from './styles.js';
 import { wordmark, titleHtml, bootHtml, titlePage, courseSvg, drawAlps } from './front.js';
 import { createOnboard } from './onboard.js';
-import { AID_KEYS, ASSIST_KEYS, assistsOf, circuitOf, lapsText, raceLength, lengthText, carsText, conditionsText, kickerText, introSunT, MENU_CARS, SETTINGS_SCHEMA, MINUS, DASH, NOLAP, AERO_NAMES, gearText, el, addStat, fmtLap, fmtRun, fmtClock, fmtGap, resultsView, jumpStartText, validSetting, loadSettings, saveSettings } from './settings.js';
+import { AID_KEYS, assistsOf, circuitOf, lapsText, raceLength, lengthText, carsText, conditionsText, kickerText, introSunT, MENU_CARS, SETTINGS_SCHEMA, DASH, NOLAP, AERO_NAMES, gearText, el, addStat, UNITS, km3, fmtLap, fmtRun, fmtClock, fmtGap, resultsView, validSetting, loadSettings, saveSettings } from './settings.js';
 import { DIAL_SVG, placeSun, buildLegend, drawTopo, navGuard, createMenu } from './menu.js';
 import { createMinimap } from './minimap.js';
 import { createCareer } from './career.js';
 import { startSetting } from '../game/game.js';
 import { MEDALS } from '../game/profile.js';
 import { clamp } from '../core/math.js';
+import { loadText, saveText } from '../core/store.js';
 import { TIME_OF_DAY } from '../core/sun.js';
 import { CIRCUITS } from '../world/circuits/index.js';
 import { PROTOTYPE } from '../world/carslot.js';
@@ -25,7 +26,7 @@ import { HELMET_DATA } from '../world/people/helmetdata.js';
 const SINGLE_PLAYER = typeof __SINGLE_PLAYER !== 'undefined' && __SINGLE_PLAYER === true;
 
 const HUD_HTML = `<div class="hud-pos">
-  <div class="tw-top"><div class="tw-band tw-ses"><b class="ses">Race</b>${DIAL_SVG}</div>
+  <div class="tw-top"><div class="tw-band tw-ses"><b class="ses" data-r="session">Race</b>${DIAL_SVG}</div>
   <div class="tw-band"><div class="hud-lap"><span class="ag-cap" data-r="lapLab">Lap</span><b data-r="lap"></b><span data-r="laps"></span></div><span class="rt" data-r="raceTime">0:00</span></div></div>
   <div class="hud-gaps"><div><i>▲</i><span data-r="ga">${DASH}</span></div><div><i>▼</i><span data-r="gb">${DASH}</span></div></div>
   <div class="hud-tower" data-r="tower"></div></div>
@@ -48,10 +49,17 @@ const HUD_HTML = `<div class="hud-pos">
   <div class="spd"><b data-r="speed">0</b><span class="ag-cap" data-r="unit">km/h</span></div></div></div>
   <div class="hud-green" data-r="green"><b>Green flag</b></div>
   <pre class="hud-net" data-r="net" title="Click to copy" hidden></pre>
-  <div class="hud-start" data-r="startLights" role="status" aria-label="Starting lights"><i></i><i></i><i></i><i></i><i></i></div>
+  <div class="hud-start" data-r="startLights"><i></i><i></i><i></i><i></i><i></i></div>
   <div class="hud-mid"><div class="hud-msg" data-r="msg"><i data-r="msgIc"></i><span data-r="msgTxt"></span></div><div class="hud-warn" data-r="warn">Wrong way</div>
   <div class="hud-reset" data-r="reset"><kbd>R</kbd>Reset to track</div>
-  <div class="hud-form" data-r="form"><div class="t" data-r="formTitle">Rolling start</div><div class="s ag-cap" data-r="formHint">Hold position until the line</div><div class="c" data-r="formC"></div><div class="k" data-r="formSkip" role="button" tabindex="-1">Skip to the start</div></div></div>`;
+  <div class="hud-form" data-r="form"><div class="t" data-r="formTitle">Rolling start</div><div class="s ag-cap" data-r="formHint">Hold position until the line</div><div class="c" data-r="formC"></div><div class="k" data-r="formSkip">Skip to the start</div></div></div>`;
+
+// Writes to the page, each only where the value changed (an attribute the page has already is not written again).
+const text = (n, str) => { if (n.vText !== str) n.textContent = n.vText = str; };
+const cls = (n, names) => { if (n.className !== names) n.className = names; };
+const data = (n, key, v) => { if ((n.dataset[key] ?? '') !== v) { if (v) n.dataset[key] = v; else delete n.dataset[key]; } };
+const prop = (n, name, v) => { if (n[name] !== v) n.style.setProperty(name, n[name] = v); };
+const fill = (n, share) => { if (n.vFill !== share) n.style.transform = 'scaleX(' + (n.vFill = share) + ')'; };
 
 const TOWER_ROWS = 7;
 const KEYNAV = {
@@ -67,9 +75,8 @@ function driveHudLayout(s) {
 }
 
 function createUI(root, handlers) {
-  handlers = handlers || {};
-  const call = (name, a, b) => { if (typeof handlers[name] === 'function') handlers[name](a, b); };
-  const reduce = !!(window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches);
+  const call = (name, a, b) => handlers[name](a, b);
+  const reduce = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
   if (!document.getElementById('ag-ui-css')) {
     const st = document.createElement('style');
     st.id = 'ag-ui-css'; st.textContent = UI_CSS;
@@ -78,7 +85,6 @@ function createUI(root, handlers) {
   // (saved: the player's own choices, as stored; settings: what is in force, which a lobby can change for the session)
   const saved = loadSettings();
   const settings = { ...saved };
-  const km = (m) => (m / 1000).toFixed(3) + ' km';
   const ui = { settings, screen: '', online: false, touch: { active: false, steer: 0, throttle: 0, brake: 0, boost: false } };
 
   // ---------------------------------------------------------------- DOM
@@ -91,14 +97,14 @@ function createUI(root, handlers) {
     <section class="ag-sec ag-intro"><div class="in-card"><div class="ag-cap in-kick" data-r="inKick"></div><h1 data-r="inName"></h1>
     <div class="in-facts" data-r="inFacts"></div><div class="in-cond">${DIAL_SVG}<span data-r="inCond"></span></div>
     <div class="in-skip ag-cap" data-r="inSkip" role="button" tabindex="0"><kbd>Enter</kbd><span>Skip</span></div></div><div class="in-map" data-r="inMap"></div></section>
-    <section class="ag-sec ag-pause" role="dialog" aria-label="Paused"><div class="ag-col ps-col"><div><div class="ps-head">Paused</div><div class="ag-cap ps-sub" data-r="psSub"></div></div>
+    <section class="ag-sec ag-pause" role="dialog" aria-modal="true" aria-label="Paused"><div class="ag-col ps-col"><div><div class="ps-head">Paused</div><div class="ag-cap ps-sub" data-r="psSub"></div></div>
     <div class="tl-side"><div class="ag-menu" data-r="pauseMenu"></div><p class="ag-hint" data-r="pauseHint"></p></div></div></section>
-    <section class="ag-sec ag-results" role="dialog" aria-label="Race results"><div class="rs-wrap"><div class="rs-side"><div class="rs-top">
+    <section class="ag-sec ag-results" role="dialog" aria-modal="true" aria-label="Race results"><div class="rs-wrap"><div class="rs-side"><div class="rs-top">
     <div class="rs-place"><span class="p">P</span><b class="n" data-r="rsPlace"></b><span class="of" data-r="rsOf"></span></div>
     <div class="rs-head" data-r="rsHead"></div></div><div class="rs-stats" data-r="rsStats"></div><p class="rs-note" data-r="rsNote" hidden></p>
     <div class="ag-menu" data-r="resultsMenu"></div></div><div class="rs-table"><div class="rs-row hd"><span class="pl">Pos</span><span></span><span>Car</span><span>Driver</span>
     <span class="tm">Team</span><span class="bl">Best lap</span><span class="tt">Time</span></div><div class="rs-scroll" data-r="rsRows"></div></div></div></section>
-    <div class="ag-toast"><div class="hud-msg" data-r="toast"><i data-r="toastIc"></i><span data-r="toastTxt"></span></div></div>
+    <div class="ag-toast"><div class="hud-msg" data-r="toast"><i data-r="toastIc"></i><span data-r="toastTxt"></span></div></div><p class="ag-live" data-r="live" aria-live="polite"></p>
     <div class="ag-touch"><div class="tc-pad tc-steer" data-r="tSteer"><i data-r="tMark"></i></div><div class="tc-pad tc-brk" data-r="tBrk">BRAKE</div>
     <div class="tc-pad tc-gas" data-r="tGas">GAS</div><div class="tc-pad tc-bst" data-r="tBst">BOOST</div>
     <div class="tc-pad tc-pause" data-r="tPause" aria-label="Pause">II</div></div>`;
@@ -119,18 +125,18 @@ function createUI(root, handlers) {
     const row = el('div', 'tw-row'), pl = el('span', 'pl'), cb = el('span', 'cb'), cd = el('span', 'cd'), gp = el('span', 'gp');
     row.append(pl, cb, cd, gp);
     R.tower.append(row);
-    tower.push({ row, pl, cb, cd, gp, vOn: null, vId: null, vPl: '', vCd: '', vGp: '', vC: '', vCls: '', vT: '' });
+    tower.push({ row, pl, cb, cd, gp, id: null });
   }
   // the car panel's tyres: front left, front right, rear left, rear right
-  const tyreEls = [R.ty0, R.ty1, R.ty2, R.ty3].map((n) => ({ n, vP: -1, vCls: null }));
+  const tyreEls = [R.ty0, R.ty1, R.ty2, R.ty3];
   // rev lamps: a row of dots, as along the top of a steering wheel
   const LAMPS = 15, lamps = [];
   for (let i = 0; i < LAMPS; i++) { const d = el('i'); R.rev.append(d); lamps.push(d); }
-  const sectorEls = [R.s0, R.s1, R.s2].map((n) => ({ n, txt: n.lastChild, vCls: '', vTxt: '' }));
+  const sectorEls = [R.s0, R.s1, R.s2];
 
-  const speedScale = () => (settings.units === 'mph' ? 2.236936 : 3.6);
+  const units = () => UNITS[settings.units];
   // the steering wheel's screen (ui/onboard.js)
-  const onboard = ui.onboard = createOnboard({ unitK: speedScale, unitName: () => (settings.units === 'mph' ? 'mph' : 'km/h') });
+  const onboard = ui.onboard = createOnboard(units);
   // ---------------------------------------------------------------- settings
   const restricted = {};
   const optionsFor = (key) => restricted[key] || SETTINGS_SCHEMA[key].options;
@@ -140,8 +146,8 @@ function createUI(root, handlers) {
   };
   const activeMenu = () => (ui.screen === 'title' ? titleMenu : ui.screen === 'pause' ? pauseMenu : null);
   function applySetting(key) {
-    if (key === 'units') { S.unitK = speedScale(); R.unit.textContent = settings.units === 'mph' ? 'mph' : 'km/h'; S.speed = -1; }
-    else if ((key === 'car' || key === 'gridSize' || key === 'weather' || key === 'timeOfDay' || key === 'raceLength') && ui.screen === 'title') titleTag();
+    if (key === 'units') R.unit.textContent = units()[1];
+    if (ui.screen === 'title') titleTag();
   }
   // the aids preset sets the four levels; changing one of them makes the preset follow (or 'custom')
   function assign(to, key, value) {
@@ -180,13 +186,7 @@ function createUI(root, handlers) {
     get: (k) => settings[k],
     options: optionsFor,
     stepOptions: stepOptionsFor,
-    set: (k, v) => {
-      setSetting(k, v);
-      const m = activeMenu();
-      if (AID_KEYS.includes(k) && m && m.pages && m.page === 'aids') m.show(m.page, m.index);
-      if ((k === 'car' || k === 'raceLength') && m && m.pages && (m.page === 'single' || m.page === 'online' || m.page === 'trial' || m.page === 'format')) m.show(m.page, m.index);
-      if ((k === 'field' || k === 'gridSize') && m && m.pages && m.page === 'grid') m.show(m.page, m.index);      // (the Start row follows the kind of field)
-    },
+    set: ui.setSetting,
   };
 
   // ---------------------------------------------------------------- menus
@@ -211,12 +211,12 @@ function createUI(root, handlers) {
       list.append(entry);
     }
     list.append(el('h3', 'ag-cap', 'Cars & drivers'));
-    const extraCredits = [DRIVER_BODY, HELMET_DATA].map(({ name, author, licence, source }) => ({ name, author, licence, source }));
-    for (const item of [...MENU_CARS, ...extraCredits]) {
-      if (!item.author && !item.licence && !item.source) continue;
-      const entry = el('div', 'credit-model'), label = el(item.source ? 'a' : 'strong', '', item.name);
-      if (item.source) { label.href = item.source; label.target = '_blank'; label.rel = 'noopener noreferrer'; }
-      entry.append(label, el('span', '', [item.author, item.licence].filter(Boolean).join(' · ')));
+    const link = (text, href) => Object.assign(el('a', '', text), { href, target: '_blank', rel: 'noopener noreferrer' });
+    for (const item of [...MENU_CARS, DRIVER_BODY, HELMET_DATA]) {
+      if (!item.source) continue;           // (the game's own cars)
+      const entry = el('div', 'credit-model'), by = el('span', '', item.author + ' · ');
+      by.append(link(item.licence, item.licenceUrl));
+      entry.append(link(item.name, item.source), by, el('span', '', item.changes));
       list.append(entry);
     }
     return list;
@@ -238,10 +238,10 @@ function createUI(root, handlers) {
     graphics: { title: 'Graphics', items: [{ key: 'quality' },
       { key: 'autoFps', hint: () => settings.quality === 'auto' ? SETTINGS_SCHEMA.autoFps.hint : 'Choose Auto under Graphics quality to use this target.' },
       { key: 'renderScale' }, { key: 'showFps' }, { key: 'antiAlias' }, { key: 'motionBlur' }, { key: 'boardLights' },
-      { key: 'hdr', hint: () => handlers.hdrNote?.() || SETTINGS_SCHEMA.hdr.hint },
+      { key: 'hdr', hint: () => handlers.hdrNote() || SETTINGS_SCHEMA.hdr.hint },
       { label: 'HDR calibration', page: 'calibration', hint: 'Set display brightness and white levels.' }, back] },
     calibration: { title: 'HDR calibration', items: [
-      ...['hdrPeak', 'hdrPaper', 'hdrSys'].map((key) => ({ key, hint: () => (handlers.hdrNote?.() || !settings.hdr) ? 'Enable HDR output to use these controls.' : SETTINGS_SCHEMA[key].hint })), back] },
+      ...['hdrPeak', 'hdrPaper', 'hdrSys'].map((key) => ({ key, hint: () => (handlers.hdrNote() || !settings.hdr) ? 'Enable HDR output to use these controls.' : SETTINGS_SCHEMA[key].hint })), back] },
     sound: { title: 'Sound', items: [{ key: 'volMaster' }, { key: 'volEngine' }, { key: 'volEffects' }, back] },
     controls: { title: 'Controls', items: [back, { node: buildLegend }] },
     credits: { title: 'Credits', items: [back, { node: credits }] },
@@ -261,14 +261,12 @@ function createUI(root, handlers) {
   }
   // ---- Multiplayer: the connection, then the lobby (the server's players and the host's settings)
   const NAME_KEY = 'alpenglow.name', SERVER_KEY = 'alpenglow.server';
-  const stored = (k) => { try { return localStorage.getItem(k) || ''; } catch { return ''; } };
-  const store = (k, v) => { try { localStorage.setItem(k, v); } catch { /* storage unavailable */ } };
   let lobbyView = { connected: false, status: '' };
   const textField = (label, key, placeholder) => () => {
     const row = el('label', 'ag-row ag-field'), input = el('input');
-    input.value = stored(key); input.placeholder = placeholder; input.maxLength = 64; input.spellcheck = false;
-    input.addEventListener('input', () => store(key, input.value));
-    input.addEventListener('change', () => store(key, input.value.trim()));
+    input.value = loadText(key); input.placeholder = placeholder; input.maxLength = 64; input.spellcheck = false;
+    input.addEventListener('input', () => saveText(key, input.value));
+    input.addEventListener('change', () => saveText(key, input.value.trim()));
     row.append(el('span', 'lab', label), input);
     return row;
   };
@@ -404,9 +402,9 @@ function createUI(root, handlers) {
     },
   };
   function connect() {
-    const address = stored(SERVER_KEY).trim() || (served ? '' : localServer ? `127.0.0.1:${localServer.port}` : '');
-    if (!address && !served) { ui.message('No race server on this computer: enter an address, or host a race', 'warn', 4); return; }
-    call('onConnect', { address, name: stored(NAME_KEY).trim() || 'Driver' });
+    const address = loadText(SERVER_KEY).trim() || (served ? '' : localServer ? `127.0.0.1:${localServer.port}` : '');
+    if (!address && !served) { ui.message('No race server found: enter an address or host a race', 'warn', 4); return; }
+    call('onConnect', { address, name: loadText(NAME_KEY).trim() || 'Driver' });
   }
   const hostPage = { title: 'Host a race', get items() { return [
     { node: hostNode },
@@ -418,7 +416,9 @@ function createUI(root, handlers) {
   ui.showLobby = (view) => {
     const wasConnected = lobbyView.connected;
     lobbyView = view;
-    if (ui.screen !== 'title' || !LOBBY_PAGES.includes(titleMenu.page)) return;
+    if (ui.screen !== 'title') return;
+    titleTag();
+    if (!LOBBY_PAGES.includes(titleMenu.page)) return;
     if (!view.connected && wasConnected && titleMenu.page !== 'online') {
       while (titleMenu.stack.length && titleMenu.page !== 'online') titleMenu.back();
       if (titleMenu.page === 'online') titleMenu.show('online', 0);
@@ -447,7 +447,7 @@ function createUI(root, handlers) {
       startRow(), { key: 'tyres' }, back,
     ]; } },
     circuits: { title: 'Circuit', start: () => Math.max(0, CIRCUITS.findIndex((c) => c.id === settings.circuit)), get items() { return [
-      ...CIRCUITS.map((c) => ({ label: c.name, detail: () => (c.id === settings.circuit ? 'Selected' : ''), hint: [c.officialLength && km(c.officialLength), lapsText(c.laps) + ' standard'].filter(Boolean).join(' · '), run: () => {
+      ...CIRCUITS.map((c) => ({ label: c.name, detail: () => (c.id === settings.circuit ? 'Selected' : ''), hint: [c.officialLength && km3(c.officialLength), lapsText(c.laps) + ' standard'].filter(Boolean).join(' · '), run: () => {
         if (c.id !== settings.circuit) setSetting('circuit', c.id);
         titleMenu.back();
       } })),
@@ -483,64 +483,59 @@ function createUI(root, handlers) {
     online: onlinePage,
     host: hostPage,
   }, career.pages, subPages);
+  let session = 'Race';        // what the HUD's header calls it: a race, or a lap alone ('Trial', 'Quali')
   function resume() { ui.showHud(); call('onResume'); }
   function pause() { if (ui.screen !== 'hud') return; ui.showPause(); call('onPause'); }
   const pausePages = Object.assign({
     // (a network race runs on behind the menu, and cannot be restarted from here)
     main: { onBack: resume, get items() { return [
       { label: 'Resume', primary: true, run: resume, hint: ui.online ? 'The race goes on: the AI drives your car while this menu is open.' : '' },
-      ...(ui.online ? [] : [{ label: 'Restart race', run: () => call('onRestart'), hint: 'Return to the start.' }]),
+      ...(ui.online ? [] : [{ label: session === 'Race' ? 'Restart race' : 'Restart lap', run: () => call('onRestart'), hint: 'Return to the start.' }]),
       { label: 'Settings', page: 'settings', hint: 'Changes apply immediately.' },
       { label: ui.online ? 'Leave race' : 'Quit to title', run: () => call('onQuit'), hint: ui.online ? 'Disconnect: the server’s AI drives your car home.' : '' },
     ]; } },
   }, subPages);
   let shown = null;            // the results on screen (ui.showResults)
+  // (horizontal: in portrait the buttons stand side by side)
   const resultsPages = { main: { get items() {
     if (ui.online) return [{ label: 'Back to lobby', primary: true, run: () => call('onQuit') }];
     // (qualifying: on to the race from the place the lap earned, or the lap again)
     if (shown?.qualifying) return [
-      { label: 'Start the race', primary: true, run: career.raceRound, hint: 'You start P' + shown.qualifying.place + ' of ' + shown.qualifying.cars + '.' },
-      { label: 'Qualify again', run: () => call('onRestart'), hint: 'The new lap replaces this one, quicker or not.' },
-      { label: 'Back to title', run: () => call('onQuit') },
+      { label: 'Start the race', primary: true, horizontal: true, run: career.raceRound, hint: 'You start P' + shown.qualifying.place + ' of ' + shown.qualifying.cars + '.' },
+      { label: 'Qualify again', horizontal: true, run: () => call('onRestart'), hint: 'The new lap replaces this one, quicker or not.' },
+      { label: 'Back to title', horizontal: true, run: () => call('onQuit') },
     ];
     // (a season's round is raced once: on from it to the season's page, for the next round or the final tables; round:
     // the season's round this was, known before what it paid is entered)
     const round = shown?.round;
     return [
-      round ? { label: round.index + 1 >= round.rounds ? 'Season review' : 'Next round', primary: true, run: () => { call('onQuit'); titleMenu.enter('season'); } }
-        : { label: shown?.trial ? 'Another lap' : 'Race again', primary: true, run: () => call('onRestart') },
-      { label: 'Back to title', run: () => call('onQuit') },
+      round ? { label: round.index + 1 >= round.rounds ? 'Season review' : 'Next round', primary: true, horizontal: true, run: () => { call('onQuit'); titleMenu.enter('season'); } }
+        : { label: shown?.trial ? 'Another lap' : 'Race again', primary: true, horizontal: true, run: () => call('onRestart') },
+      { label: 'Back to title', horizontal: true, run: () => call('onQuit') },
     ];
   } } };
 
   // ---------------------------------------------------------------- HUD state
   const S = {
-    unitK: 3.6, speed: -1, rpm: -1, gear: null, lit: -1, shift: false, thr: -1, brk: -1,
-    phase: '', lap: -1, place: 0, freezeUntil: 0, clock: '', delta: '', deltaCls: '',
-    t30: 0, t20: 0, t10: 0, t4: 0, t1: 0, hyb: -1, hybTxt: '', hybCls: '', aero: '', aeroM: '', driveLayout: '',
-    tc: null, abs: null, warn: false, reset: false, stuck: 0, lastNow: 0,
-    cars: '', lapTxt: '', lapsTxt: '', lapLab: '', ga: '', gb: '', last: NOLAP, best: NOLAP, raceTime: '', corner: '', form: '', formBig: null,
-    msgHold: 0, msgQ: 0, greenAnim: null, startLights: -1, startOn: false, lastSnap: null,
+    phase: '', lap: -1, place: 0, gear: null, lit: 0, stuck: 0, freezeUntil: 0,
+    t30: 0, t20: 0, t10: 0, t4: 0, t1: 0, lastNow: 0, lastSnap: null, mapSlow: true,
+    twInit: false, twMe: 0, twPl: {}, twMk: {}, msgHold: 0, msgQ: [], greenAnim: null, rsStats: '',
   };
   const minimap = createMinimap(R.map);
   const drawAnyMap = (s, now) => minimap.draw(settings.hudMap, s, now);
-  const setText = (node, key, str) => { if (S[key] !== str) { S[key] = str; node.textContent = str; } };
   // a gap as the tower writes it, without its sign (the strip's arrows say ahead or behind)
   const gapAbs = (g) => { const t = fmtGap(Math.abs(g), 3); return t.charAt(0) === '+' ? t.slice(1) : t; };
   // a timed race once its time is up: the leader's lap is the last, and so is everyone's who has the flag out
   const timeUpText = (s) => (s.flagged || s.place === 1 ? 'Final lap' : 'Time up');
 
   function resetHud() {
-    S.phase = ''; S.lap = -1; S.place = 0; S.twInit = false; S.twMe = 0; S.twPl = {}; S.twMk = {}; S.freezeUntil = 0; S.stuck = 0; S.t20 = S.t10 = S.t4 = S.t1 = 0;
-    S.gear = null; S.lit = -1; S.startLights = -1; S.startOn = false; S.tyOn = null; S.tyC = ''; minimap.reset();
+    S.phase = ''; S.lap = -1; S.place = 0; S.gear = null; S.twInit = false; S.twMe = 0; S.twPl = {}; S.twMk = {}; S.freezeUntil = 0; S.stuck = 0; S.t20 = S.t10 = S.t4 = S.t1 = 0;
+    minimap.reset();
     R.clock.classList.remove('pb');
-    R.warn.classList.remove('on'); R.reset.classList.remove('on'); R.form.classList.remove('on');
-    R.startLights.classList.remove('on');
-    for (const el0 of startLampEls) el0.classList.remove('lit');
-    S.warn = false; S.reset = false;
+    for (const n of [R.warn, R.reset, R.form, R.startLights]) n.classList.remove('on');
     trThr.fill(0); trBrk.fill(0);
     stopBanner(banners.hud);
-    clearTimeout(S.msgQ); S.msgHold = 0;
+    dropWaiting(); S.msgHold = 0;
     if (S.greenAnim) { S.greenAnim.cancel(); S.greenAnim = null; }
   }
 
@@ -552,7 +547,7 @@ function createUI(root, handlers) {
   function drawTrace() {
     if (!trace.ro) {
       trace.cw = R.trace.clientWidth; trace.ch = R.trace.clientHeight;
-      if (typeof ResizeObserver === 'function') (trace.ro = new ResizeObserver(() => { trace.cw = R.trace.clientWidth; trace.ch = R.trace.clientHeight; })).observe(R.trace);
+      (trace.ro = new ResizeObserver(() => { trace.cw = R.trace.clientWidth; trace.ch = R.trace.clientHeight; })).observe(R.trace);
     }
     const cw = trace.cw, ch = trace.ch;
     if (!cw || !ch) return;
@@ -609,27 +604,29 @@ function createUI(root, handlers) {
     if (m.anim) { m.anim.cancel(); m.anim = null; }
     clearTimeout(m.timer); m.box.style.opacity = ''; m.until = 0;
   }
-  ui.message = (text, kind, seconds, icon) => {
+  const dropWaiting = () => { for (const timer of S.msgQ.splice(0)) clearTimeout(timer); };
+  // (asked: when a message that had to wait was first asked for)
+  ui.message = (text, kind, seconds, icon, asked = 0) => {
     const onHud = ui.screen === 'hud' || ui.screen === 'pause', m = onHud ? banners.hud : banners.toast;
-    // a flag banner (final lap, chequered flag) holds the HUD slot for a moment: what comes next waits for it
+    // a flag banner (final lap, chequered flag) takes the HUD slot at once and holds it for a moment, as does each that
+    // had to wait; an engineer's line waits for any banner to end. What would come over 6 s late is stale and dropped.
     if (onHud) {
-      const now = performance.now();
-      if (kind !== 'flag' && S.msgHold > now) {
-        clearTimeout(S.msgQ);
-        S.msgQ = setTimeout(() => ui.message(text, kind, seconds, icon), S.msgHold - now);
+      const now = performance.now(), free = kind === 'flag' ? 0 : icon === 'radio' ? m.until : S.msgHold;
+      if (free > now) {
+        if (free <= (asked || now) + 6000) S.msgQ.push(setTimeout(ui.message, free - now, text, kind, seconds, icon, asked || now));
         return;
       }
-      if (kind === 'flag') S.msgHold = now + 1500;
+      if (kind === 'flag' || asked) S.msgHold = now + 1500;
     }
     m.box.dataset.kind = kind || 'info';
     m.box.dataset.icon = icon || '';
-    m.txt.textContent = text;
+    m.txt.textContent = R.live.textContent = text;
     const ic = MSG_ICONS[icon === undefined ? MSG_KIND_ICON[kind] : icon] || '';
     if (ic !== m.icon) { m.icon = ic; m.ic.innerHTML = ic ? '<svg viewBox="0 0 24 24" aria-hidden="true">' + ic + '</svg>' : ''; }
     const dur = Math.max(0.8, seconds || 3) * 1000;
     stopBanner(m);
     m.shown = [text, kind, icon]; m.until = performance.now() + dur;
-    if (reduce || !m.box.animate) {
+    if (reduce) {
       m.box.style.opacity = '1';
       m.timer = setTimeout(() => { m.box.style.opacity = ''; }, dur);
       return;
@@ -641,7 +638,7 @@ function createUI(root, handlers) {
     ], { duration: dur, easing: 'ease-out' });
   };
   function greenFlash() {
-    if (reduce || !R.green.animate) { ui.message('Green flag', 'good', 2.5, 'flag'); return; }
+    if (reduce) { ui.message('Green flag', 'good', 2.5, 'flag'); return; }
     if (S.greenAnim) S.greenAnim.cancel();
     S.greenAnim = R.green.animate([
       { opacity: 0, transform: 'scaleX(.6)' }, { opacity: 1, transform: 'scaleX(1)', offset: 0.12 },
@@ -652,14 +649,11 @@ function createUI(root, handlers) {
   // ---------------------------------------------------------------- per-frame update
   function updateTower(s) {
     const st = s.standings;
-    if (!st || !st.length) return;
-    const n = st.length;
-    let me = -1;
-    for (let i = 0; i < n; i++) if (st[i].isPlayer) { me = i; break; }
+    const n = st.length, me = st.findIndex((e) => e.isPlayer);
     const rest = TOWER_ROWS - 1, start = clamp(me - 3, 1, Math.max(1, n - rest));
-    const meGap = me >= 0 ? st[me].gap : 0, racing = s.phase === 'racing' || s.phase === 'finished';
+    const meGap = st[me].gap, racing = s.phase === 'racing' || s.phase === 'finished';
     // a place gained or lost marks the driver for a few seconds (an arrow in the row, the number in its colour)
-    const tNow = S.t4, places = S.twPl || (S.twPl = {}), marks = S.twMk || (S.twMk = {});
+    const tNow = S.t4, places = S.twPl, marks = S.twMk;
     for (let i = 0; i < n; i++) {
       const e = st[i], id = e.id, pl = e.place, old = places[id];
       if (racing && S.twInit && old && old !== pl) marks[id] = { cls: pl < old ? ' gain' : ' loss', until: tNow + 1800 };
@@ -667,39 +661,30 @@ function createUI(root, handlers) {
     }
     // where each driver's row was, so the rows can slide to their new slot when the order changes
     let was = null, meRow = null;
-    if (racing && S.twInit && !reduce && tower[0].row.animate) { was = {}; for (let k = 0; k < TOWER_ROWS; k++) if (tower[k].vOn) was[tower[k].vId] = k; }
+    if (racing && S.twInit && !reduce) { was = {}; for (let k = 0; k < TOWER_ROWS; k++) if (tower[k].id !== null) was[tower[k].id] = k; }
     for (let k = 0; k < TOWER_ROWS; k++) {
       const row = tower[k], idx = k === 0 ? 0 : start + k - 1, e = idx < n ? st[idx] : null;
-      const on = !!e, id = e ? e.id : null;
-      if (row.vOn !== on) { row.vOn = on; row.row.style.visibility = on ? '' : 'hidden'; }
-      row.vId = id;
-      if (e && e.isPlayer) meRow = row;
-      const mk = e ? marks[id] : null;
-      const cls = !e ? 'tw-row' : 'tw-row' + (e.isPlayer ? ' me' : '') + (k === 0 && start > 1 ? ' sep' : '') + (mk && tNow < mk.until ? mk.cls : '');
-      if (row.vCls !== cls) { row.vCls = cls; row.row.className = cls; }
-      if (!e) continue;
-      const pl = String(e.place);
-      if (row.vPl !== pl) { row.vPl = pl; row.pl.textContent = pl; }
-      if (row.vCd !== e.code) { row.vCd = e.code; row.cd.textContent = e.code; }
-      if (row.vC !== e.color) { row.vC = e.color; row.cb.style.setProperty('--c', e.color || '#8a8f9c'); }
-      // (a race on tyres that wear: the compound each driver is on, as a letter in its colour)
-      const tyre = e.tyre || '';
-      if (row.vT !== tyre) { row.vT = tyre; if (tyre) row.cd.dataset.t = tyre; else delete row.cd.dataset.t; }
-      const gp = racing && !e.isPlayer ? fmtGap(e.gap - meGap, 3) : '';
-      if (row.vGp !== gp) { row.vGp = gp; row.gp.textContent = gp; }
+      row.id = e ? e.id : null;
+      if (!e) { cls(row.row, 'tw-row none'); continue; }
+      if (e.isPlayer) meRow = row;
+      const mk = marks[e.id];
+      cls(row.row, 'tw-row' + (e.isPlayer ? ' me' : '') + (k === 0 && start > 1 ? ' sep' : '') + (mk && tNow < mk.until ? mk.cls : ''));
+      text(row.pl, String(e.place)); text(row.cd, e.code); prop(row.cb, '--c', e.color || '#8a8f9c');
+      data(row.cd, 't', e.tyre || '');        // (a race on tyres that wear: the compound each driver is on, as a letter in its colour)
+      text(row.gp, racing && !e.isPlayer ? fmtGap(e.gap - meGap, 3) : '');
     }
-    const mp = me >= 0 ? st[me].place : 0;
+    const mp = st[me].place;
     if (was) {
       let rh = 0;
       for (let k = 0; k < TOWER_ROWS; k++) {
-        const row = tower[k], j = row.vOn ? was[row.vId] : k;
+        const row = tower[k], j = row.id !== null ? was[row.id] : k;
         if (j === k) continue;
         if (j === undefined) { row.row.animate([{ opacity: 0 }, { opacity: 1 }], { duration: 320, easing: 'ease-out' }); continue; }
         if (!rh) rh = row.row.offsetHeight;
         row.row.animate([{ transform: 'translateY(' + (j - k) * rh + 'px)' }, { transform: 'none' }], { duration: 440, easing: 'cubic-bezier(.2,.8,.2,1)' });
       }
       // the player's row often keeps its slot while the others move round it: it flashes as its place changes
-      if (meRow && S.twMe && mp && mp !== S.twMe) meRow.row.animate([{ filter: 'brightness(' + (mp < S.twMe ? 1.55 : 0.7) + ')' }, { filter: 'none' }], { duration: 800, easing: 'ease-out' });
+      if (S.twMe && mp !== S.twMe) meRow.row.animate([{ filter: 'brightness(' + (mp < S.twMe ? 1.55 : 0.7) + ')' }, { filter: 'none' }], { duration: 800, easing: 'ease-out' });
     }
     S.twMe = mp;
     if (racing) S.twInit = true;
@@ -707,24 +692,21 @@ function createUI(root, handlers) {
 
   function updateFast(s, now) {
     // rev lamps: they come on one by one from 60% of the shift point up to it
-    const rmax = s.rpmMax || 15000, rshift = s.rpmShift || rmax * 0.97, from = rshift * 0.6;
-    const lit = s.rpm > from ? Math.min(LAMPS, Math.floor((s.rpm - from) / (rshift - from) * LAMPS + 0.5)) : 0;
+    const from = s.rpmShift * 0.6;
+    const lit = s.rpm > from ? Math.min(LAMPS, Math.floor((s.rpm - from) / (s.rpmShift - from) * LAMPS + 0.5)) : 0;
     if (lit !== S.lit) { S.lit = lit; for (let i = 0; i < LAMPS; i++) lamps[i].classList.toggle('on', i < lit); }
-    const sh = !!s.shift;
-    if (sh !== S.shift) { S.shift = sh; R.drive.classList.toggle('shift', sh); }
-    const v = Math.round(s.speed * S.unitK);
-    if (v !== S.speed) { S.speed = v; R.speed.textContent = v; }
+    R.drive.classList.toggle('shift', s.shift);
+    text(R.speed, Math.round(s.speed * units()[0]));
     if (s.gear !== S.gear) {
       if (S.gear != null && !reduce) { const cl = R.gear.classList; cl.remove('pop'); void R.gear.offsetWidth; cl.add('pop'); }
       S.gear = s.gear; R.gear.textContent = gearText(s.gear);
     }
     if (S.mapSlow === false) drawAnyMap(s, now);
-    const th = Math.round(clamp(s.throttle, 0, 1) * 40), bk = Math.round(clamp(s.brake, 0, 1) * 40);
-    if (th !== S.thr) { S.thr = th; R.thr.style.transform = 'scaleX(' + th / 40 + ')'; }
-    if (bk !== S.brk) { S.brk = bk; R.brk.style.transform = 'scaleX(' + bk / 40 + ')'; }
+    fill(R.thr, Math.round(clamp(s.throttle, 0, 1) * 40) / 40);
+    fill(R.brk, Math.round(clamp(s.brake, 0, 1) * 40) / 40);
     if (now >= S.freezeUntil) {
       if (S.freezeUntil) { S.freezeUntil = 0; R.clock.classList.remove('pb'); }
-      setText(R.clock, 'clock', s.phase === 'racing' ? fmtRun(s.lapTime) : s.phase === 'finished' ? fmtLap(s.lastLap) : '0:00.000');
+      text(R.clock, s.phase === 'racing' ? fmtRun(s.lapTime) : s.phase === 'finished' ? fmtLap(s.lastLap) : '0:00.000');
     }
 
     if (s.phase !== S.phase) {
@@ -737,18 +719,14 @@ function createUI(root, handlers) {
       S.t4 = S.t10 = 0;
     }
     const gridOn = s.phase === 'grid';
-    if (gridOn !== S.startOn) { S.startOn = gridOn; R.startLights.classList.toggle('on', gridOn); }
-    const sl = gridOn ? (s.startLights | 0) : 0;
-    if (sl !== S.startLights) {
-      S.startLights = sl;
-      for (let i = 0; i < startLampEls.length; i++) startLampEls[i].classList.toggle('lit', i < sl);
-    }
+    R.startLights.classList.toggle('on', gridOn);
+    for (let i = 0; i < startLampEls.length; i++) startLampEls[i].classList.toggle('lit', gridOn && i < s.startLights);
     if (s.lap !== S.lap) {
       if (S.lap >= 1 && s.lap > S.lap && s.lastLap > 0) {
         S.freezeUntil = now + 2800;
         const pb = !(s.bestLap > 0) || s.lastLap <= s.bestLap + 1e-4;
         R.clock.classList.toggle('pb', pb);
-        setText(R.clock, 'clock', fmtLap(s.lastLap));
+        text(R.clock, fmtLap(s.lastLap));
         if (s.lap === s.laps && s.laps > 1 && s.phase === 'racing' && !(s.timeLeft >= 0)) ui.message('Final lap', 'flag', 3.5);   // (a timed race: main.js)
       }
       S.lap = s.lap; S.t4 = 0;
@@ -776,97 +754,84 @@ function createUI(root, handlers) {
       S.mapSlow = ag.classList.contains('touch');
       if (S.mapSlow) drawAnyMap(s, now);
       const e = Math.round(clamp(s.boostEnergy, 0, 1) * 100);
-      if (e !== S.hyb) { S.hyb = e; R.hybBar.style.transform = 'scaleX(' + e / 100 + ')'; }
-      const rp = Math.round(s.rpm / 50) * 50;
-      if (rp !== S.rpm) { S.rpm = rp; R.rpm.textContent = rp; }
+      fill(R.hybBar, e / 100);
+      text(R.rpm, Math.round(s.rpm / 50) * 50);
       // the charge's colour says what the store is doing: spending (white), harvesting (green), nearly empty (amber)
       // F1: Overtake armed (ice) / deploying the extra 100 kW (white, pulsing) replaces the store's name
-      const ot = s.isF1 ? s.overtake | 0 : 0;
-      setText(R.hybTxt, 'hybTxt', (ot ? 'Overtake' : s.energyName || 'Hybrid') + ' ' + e + '%');
+      const ot = s.isF1 ? s.overtake : 0;
+      text(R.hybTxt, (ot ? 'Overtake' : s.energyName) + ' ' + e + '%');
       const hybCls = ot === 2 || (!s.isF1 && s.boostActive) ? 'dep' : s.regen ? 'gen' : ot === 1 ? 'ot' : e < 15 ? 'low' : '';
-      if (hybCls !== S.hybCls) { const cl = R.drive.classList; if (S.hybCls) cl.remove(S.hybCls); if (hybCls) cl.add(hybCls); S.hybCls = hybCls; }
+      for (const name of ['dep', 'gen', 'ot', 'low']) R.drive.classList.toggle(name, name === hybCls);
     }
     // ---- 10 Hz: delta, formation countdown
     if (now - S.t10 >= 95) {
       S.t10 = now;
-      const dl = s.delta;
-      if (typeof dl === 'number' && isFinite(dl) && s.phase === 'racing') {
-        setText(R.deltaTxt, 'delta', (dl < 0 ? MINUS : '+') + Math.abs(dl).toFixed(3));
-        const cls = dl < 0 ? 'neg' : 'pos';
-        if (cls !== S.deltaCls) { S.deltaCls = cls; R.delta.className = 'tm-row tm-delta ' + cls; }
-      } else if (S.delta !== DASH) {
-        S.delta = DASH; R.deltaTxt.textContent = DASH; S.deltaCls = ''; R.delta.className = 'tm-row tm-delta';
-      }
+      const dl = s.delta, live = typeof dl === 'number' && isFinite(dl) && s.phase === 'racing';
+      text(R.deltaTxt, live ? fmtGap(dl, 3) : DASH);
+      cls(R.delta, 'tm-row tm-delta' + (live ? dl < 0 ? ' neg' : ' pos' : ''));
       if (s.phase === 'formation') {
-        setText(R.formTitle, 'formT', s.standingStart || s.start === 'formation' ? 'Formation lap' : 'Rolling start');
-        setText(R.formHint, 'formH', s.standingStart ? 'Follow the field back to the grid' : 'Hold position until the line');
+        text(R.formTitle, s.standingStart || s.start === 'formation' ? 'Formation lap' : 'Rolling start');
+        text(R.formHint, s.standingStart ? 'Follow the field back to the grid' : 'Hold position until the line');
         const t = s.timeToGreen, big = !s.standingStart && t <= 10.5;
-        if (big !== S.formBig) { S.formBig = big; R.formC.className = big ? 'c big' : 'c'; }
-        setText(R.formC, 'form', s.standingStart ? '' : big ? String(Math.max(1, Math.ceil(t))) : 'Green in ' + fmtClock(Math.ceil(t)));
+        cls(R.formC, big ? 'c big' : 'c');
+        text(R.formC, s.standingStart ? '' : big ? String(Math.max(1, Math.ceil(t))) : 'Green in ' + fmtClock(Math.ceil(t)));
       }
     }
     // ---- 4 Hz: position block, tower, sectors, lap times, aids, warnings, corner call-out
     if (now - S.t4 >= 240) {
       const dt = S.lastNow ? Math.min(1, (now - S.lastNow) / 1000) : 0;
       S.t4 = now; S.lastNow = now;
-      setText(R.cars, 'cars', '/' + (s.cars || 20));
+      text(R.cars, '/' + s.cars);
       const formation = s.phase === 'formation';
       const beforeStart = formation || s.phase === 'grid';
       // (a timed race counts its time down, not its laps: when it is up, the lap the leader is on is the last)
       const timed = s.timeLeft >= 0 && !beforeStart, left = timed && s.timeLeft > 0;
-      setText(R.lapLab, 'lapLab', formation ? 'Formation' : beforeStart ? 'Grid' : left ? 'Light left' : timed ? timeUpText(s) : 'Lap');
-      setText(R.lap, 'lapTxt', beforeStart || (timed && !left) ? '' : left ? fmtClock(Math.ceil(s.timeLeft)) : String(clamp(s.lap || 1, 1, s.laps || 1)));
-      setText(R.laps, 'lapsTxt', beforeStart || timed ? '' : '/' + (s.laps || 1));
-      setText(R.ga, 'ga', s.gapAhead && !beforeStart ? (s.gapAhead.code || s.gapAhead.name) + ' ' + gapAbs(s.gapAhead.gap) : DASH);
-      setText(R.gb, 'gb', s.gapBehind && !beforeStart ? (s.gapBehind.code || s.gapBehind.name) + ' ' + gapAbs(s.gapBehind.gap) : DASH);
+      text(R.lapLab, formation ? 'Formation' : beforeStart ? 'Grid' : left ? 'Light left' : timed ? timeUpText(s) : 'Lap');
+      text(R.lap, beforeStart || (timed && !left) ? '' : left ? fmtClock(Math.ceil(s.timeLeft)) : String(s.lap));
+      text(R.laps, beforeStart || timed ? '' : '/' + s.laps);
+      text(R.ga, s.gapAhead && !beforeStart ? s.gapAhead.code + ' ' + gapAbs(s.gapAhead.gap) : DASH);
+      text(R.gb, s.gapBehind && !beforeStart ? s.gapBehind.code + ' ' + gapAbs(s.gapBehind.gap) : DASH);
       updateTower(s);
-      const secsIn = s.sectors || [];
       for (let i = 0; i < 3; i++) {
-        const se = sectorEls[i], d = secsIn[i], state = d && d.state && d.state !== 'none' ? d.state : '';
-        const cls = 'sc' + (state ? ' ' + state : i === s.sector && s.phase === 'racing' ? ' cur' : '');
-        if (cls !== se.vCls) { se.vCls = cls; se.n.className = cls; }
-        const txt = d && d.time > 0 ? d.time.toFixed(3) : 'S' + (i + 1);
-        if (txt !== se.vTxt) { se.vTxt = txt; se.txt.textContent = txt; }
+        const { time, state } = s.sectors[i];
+        cls(sectorEls[i], 'sc' + (state !== 'none' ? ' ' + state : i === s.sector && s.phase === 'racing' ? ' cur' : ''));
+        text(sectorEls[i].lastChild, time > 0 ? time.toFixed(3) : 'S' + (i + 1));
       }
-      if (S.last !== (S.last = fmtLap(s.lastLap))) { R.last.textContent = S.last; R.last.classList.toggle('nil', !(s.lastLap > 0)); }
-      if (S.best !== (S.best = fmtLap(s.bestLap))) { R.best.textContent = S.best; R.best.classList.toggle('nil', !(s.bestLap > 0)); }
-      const am = s.aeroMode || 'high';
-      if (am !== S.aeroM) { S.aeroM = am; R.aero.dataset.m = am; }
-      setText(R.aeroTxt, 'aero', (s.aeroNames || AERO_NAMES)[am] || am);
-      if (!!s.tc !== S.tc) { S.tc = !!s.tc; R.tc.classList.toggle('on', S.tc); }
-      if (!!s.abs !== S.abs) { S.abs = !!s.abs; R.abs.classList.toggle('on', S.abs); }
+      text(R.last, fmtLap(s.lastLap)); R.last.classList.toggle('nil', !(s.lastLap > 0));
+      text(R.best, fmtLap(s.bestLap)); R.best.classList.toggle('nil', !(s.bestLap > 0));
+      data(R.aero, 'm', s.aeroMode);
+      text(R.aeroTxt, (s.aeroNames || AERO_NAMES)[s.aeroMode]);
+      R.tc.classList.toggle('on', !!s.tc);
+      R.abs.classList.toggle('on', !!s.abs);
       // the tyres (a race on tyres that wear): the compound, and for each tyre a bar of the tread left, in blue while
       // it is below its temperature window and amber above it; outlined in red once the tread is nearly gone
       const ty = s.tyres;
-      if (!!ty !== S.tyOn) { S.tyOn = !!ty; R.tyres.hidden = !ty; }
+      if (R.tyres.hidden === !!ty) R.tyres.hidden = !ty;
       if (ty) {
-        if (ty.code !== S.tyC) { S.tyC = ty.code; R.tyC.textContent = ty.code; R.tyC.dataset.t = ty.code; R.tyName.textContent = ty.name; }
+        text(R.tyC, ty.code); data(R.tyC, 't', ty.code); text(R.tyName, ty.name);
         for (let i = 0; i < 4; i++) {
-          const c = tyreEls[i], pct = Math.round(clamp(ty.tread[i], 0, 1) * 20) * 5, cls = (ty.state[i] < 0 ? 'cold' : ty.state[i] > 0 ? 'hot' : '') + (ty.tread[i] < 0.3 ? ' low' : '');
-          if (c.vP !== pct) { c.vP = pct; c.n.style.setProperty('--t', pct + '%'); }
-          if (c.vCls !== cls) { c.vCls = cls; c.n.className = cls; }
+          prop(tyreEls[i], '--t', Math.round(clamp(ty.tread[i], 0, 1) * 20) * 5 + '%');
+          cls(tyreEls[i], (ty.state[i] < 0 ? 'cold' : ty.state[i] > 0 ? 'hot' : '') + (ty.tread[i] < 0.3 ? ' low' : ''));
         }
       }
       // out of the circuit (beyond the barriers): the seconds left to rejoin before the car is put back
       const out = !!s.outside && s.phase === 'racing', warn = out || (!!s.wrongWay && s.phase === 'racing');
-      if (warn) setText(R.warn, 'warnTxt', out ? 'Rejoin the circuit · ' + Math.ceil(s.outLeft || 0) : 'Wrong way');
-      if (warn !== S.warn) { S.warn = warn; R.warn.classList.toggle('on', warn); }
+      if (warn) text(R.warn, out ? 'Rejoin the circuit · ' + Math.ceil(s.outLeft) : 'Wrong way');
+      R.warn.classList.toggle('on', warn);
       // stranded: off the road, pointing the wrong way or stationary for a few seconds -> offer the reset
       // (not while the driver runs to the car at a Le Mans start)
       const bad = s.phase === 'racing' && !s.boarding && (s.offTrack || s.wrongWay || s.speed < 3);
       S.stuck = bad ? S.stuck + dt : 0;
-      const reset = S.stuck > 3.5;
-      if (reset !== S.reset) { S.reset = reset; R.reset.classList.toggle('on', reset); }
-      if (s.minimap && s.minimap.cars && s.minimap.playerIndex >= 0) {
-        const mi = s.minimap.playerIndex * 2, name = minimap.cornerAt(s.minimap.cars[mi], s.minimap.cars[mi + 1]);
-        if (name !== S.corner) { S.corner = name; if (name) R.corner.textContent = name; R.corner.classList.toggle('on', !!name); }
-      }
+      R.reset.classList.toggle('on', S.stuck > 3.5);
+      const mi = s.minimap.playerIndex * 2, name = minimap.cornerAt(s.minimap.cars[mi], s.minimap.cars[mi + 1]);
+      if (name) text(R.corner, name);
+      R.corner.classList.toggle('on', !!name);
     }
     // ---- 1 Hz: evening dial, race clock
     if (now - S.t1 >= 1000) {
       S.t1 = now;
-      placeSun(sun, s.evening || 0);
-      setText(R.raceTime, 'raceTime', fmtClock(s.phase === 'formation' ? 0 : s.raceTime));
+      placeSun(sun, s.evening);
+      text(R.raceTime, fmtClock(s.phase === 'formation' ? 0 : s.raceTime));
     }
   }
 
@@ -880,8 +845,8 @@ function createUI(root, handlers) {
       if (rateStart === null) { rateStart = now; frameCount = 0; }
       else frameCount++;
       if (now - rateStart >= 1000) {
-        setText(R.fps, 'fps', String(Math.round(frameCount * 1000 / (now - rateStart))));
-        setText(R.sceneSize, 'sceneSize', width + '×' + height);
+        text(R.fps, String(Math.round(frameCount * 1000 / (now - rateStart))));
+        text(R.sceneSize, width + '×' + height);
         R.rate.hidden = false;
         rateStart = now;
         frameCount = 0;
@@ -894,12 +859,12 @@ function createUI(root, handlers) {
     updateFast(s, now);
     updateThrottled(s, now);
     const driveLayout = driveHudLayout(s);
-    if (driveLayout !== S.driveLayout) R.drive.dataset.layout = S.driveLayout = driveLayout;
+    data(R.drive, 'layout', driveLayout);
     if (driveLayout === 'halo') {
       const halo = s.haloHud;
-      R.drive.style.setProperty('--halo-x', (halo.x * 100).toFixed(2) + '%');
-      R.drive.style.setProperty('--halo-y', (halo.y * 100).toFixed(2) + '%');
-      R.drive.style.setProperty('--halo-span', (halo.width * 100).toFixed(2) + 'vw');
+      prop(R.drive, '--halo-x', (halo.x * 100).toFixed(2) + '%');
+      prop(R.drive, '--halo-y', (halo.y * 100).toFixed(2) + '%');
+      prop(R.drive, '--halo-span', (halo.width * 100).toFixed(2) + 'vw');
     }
     onboard.update(s, now);
   };
@@ -918,7 +883,7 @@ function createUI(root, handlers) {
     if (name !== 'hud') for (const reset of resetPads) reset();
     // (a toast still up when the HUD comes in, such as 'All drivers ready' over the intro, carries on in its banner)
     const toHud = name === 'hud' || name === 'pause', t = banners.toast, left = (t.until - performance.now()) / 1000;
-    if (toHud) stopBanner(t); else clearTimeout(S.msgQ);
+    if (toHud) stopBanner(t); else dropWaiting();
     ui.screen = name;
     ag.dataset.screen = name;
     secs.title.inert = name !== 'title';
@@ -928,7 +893,7 @@ function createUI(root, handlers) {
   }
   ui.loadingTrack = (track, length) => {
     R.bootPlan.innerHTML = courseSvg(track, true);
-    R.bootStats.textContent = km(length) + '  /  ' + (track.sectorMarks.length + 1) + ' sectors';
+    R.bootStats.textContent = km3(length) + '  /  ' + (track.sectorMarks.length + 1) + ' sectors';
   };
   ui.setLoading = (p, label, sub) => {
     p = clamp(p || 0, 0, 1);
@@ -939,6 +904,7 @@ function createUI(root, handlers) {
     }
     R.bootPlan.style.setProperty('--loaded', p.toFixed(3));
     R.bootBar.style.transform = 'scaleX(' + p.toFixed(3) + ')';
+    R.bootProgress.setAttribute('aria-valuenow', Math.round(p * 100));
     R.bootPct.textContent = Math.round(p * 100) + '%';
     if (label != null) R.bootLab.textContent = label;
     if (ui.screen !== 'boot') setScreen('boot');
@@ -953,13 +919,13 @@ function createUI(root, handlers) {
   function titleTag() {
     const i = titleInfo;
     const when = lastLight() ? 'dusk' : settings.timeOfDay;
-    const length = lobbyView.connected ? lapsText(i.laps || 3) : lengthNowText();
-    R.tag.replaceChildren(el('b', '', i.circuit || minimap.track.name),
-      el('span', '', [km(i.length || minimap.track.length), length, carsText(raceCars())].join('  ·  ')),
+    const length = lobbyView.connected ? lapsText(i.laps) : lengthNowText();
+    R.tag.replaceChildren(el('b', '', i.circuit),
+      el('span', '', [km3(i.length), length, carsText(raceCars())].join('  ·  ')),
       el('span', '', conditionsText(when, settings.weather)));
   }
   ui.showTitle = (info) => {
-    info = titleInfo = info || {};
+    titleInfo = info;
     titleTag();
     // (lobby: back from a network race, on the lobby page it left, or else on the lobby one level down from main)
     const keep = titleMenu.pages === titlePages && (info.keepMenu || (info.lobby && LOBBY_PAGES.includes(titleMenu.page)));
@@ -968,37 +934,36 @@ function createUI(root, handlers) {
       titleMenu.open(titlePages, 'main');
       if (info.lobby) titleMenu.enter('online');
       else if (info.focus) {
-        const i = typeof info.focus === 'number' ? info.focus : titleMenu.rows.findIndex(r => r.item.page === info.focus);
+        const i = titleMenu.rows.findIndex(r => r.item.page === info.focus);
         if (i >= 0) titleMenu.focus(i);
       }
     }
     setScreen('title');
   };
   ui.showIntro = (info) => {
-    info = info || {};
-    const laps = info.laps || 3, len = info.length || minimap.track.length, grid = info.grid || settings.grid;
-    const tod = info.timeOfDay || settings.timeOfDay, wx = info.weather || settings.weather;
+    const { laps, length, timeOfDay: tod } = info;
     R.inKick.textContent = info.kicker || kickerText(tod);
-    R.inName.textContent = info.circuit || minimap.track.name;
+    R.inName.textContent = info.circuit;
     R.inFacts.textContent = '';
+    R.session.textContent = session = info.quali ? 'Quali' : info.medals ? 'Trial' : 'Race';
     // qualifying: the laps to beat; a time trial: the medal times, the next one to earn marked; a race: its length,
     // the field and the grid slot
     if (info.quali) info.quali.forEach((q, i) => addStat(R.inFacts, q.label, fmtLap(q.time), i ? '' : 'me', q.code));
     else if (info.medals) info.medals.forEach((t, i) => addStat(R.inFacts, MEDALS[i][0], fmtLap(t), i === (info.medal ?? -1) + 1 ? 'me' : ''));
     else {
       if (info.duration) { addStat(R.inFacts, 'Race time', fmtClock(info.duration)); addStat(R.inFacts, 'Finish', 'Last light'); }
-      else { addStat(R.inFacts, 'Laps', String(laps)); addStat(R.inFacts, 'Distance', (laps * len / 1000).toFixed(1) + ' km'); }
-      addStat(R.inFacts, 'Field', carsText(info.cars || 20));
-      addStat(R.inFacts, 'You start', 'P' + grid, 'me');
+      else { addStat(R.inFacts, 'Laps', String(laps)); addStat(R.inFacts, 'Distance', (laps * length / 1000).toFixed(1) + ' km'); }
+      addStat(R.inFacts, 'Field', carsText(info.cars));
+      addStat(R.inFacts, 'You start', 'P' + info.grid, 'me');
     }
     placeSun(introSun, introSunT(tod));
-    R.inCond.textContent = conditionsText(tod, wx) + (info.tyres ? ' · ' + info.tyres + ' tyres' : '');
+    R.inCond.textContent = conditionsText(tod, info.weather) + (info.tyres ? ' · ' + info.tyres + ' tyres' : '');
     resetHud();
     setScreen('intro');
   };
-  ui.setNetStats = (text) => {
-    R.net.hidden = !text;
-    if (text && R.net.textContent !== text) R.net.textContent = text;
+  ui.setNetStats = (str) => {           // (every frame, nearly always with nothing to show)
+    if (R.net.hidden === !!str) R.net.hidden = !str;
+    if (str) text(R.net, str);
   };
   R.net.addEventListener('click', () => {
     navigator.clipboard?.writeText(R.net.textContent).then(() => ui.message('Connection report copied', 'info', 2), () => {});
@@ -1010,7 +975,7 @@ function createUI(root, handlers) {
   };
   ui.showPause = () => {
     const s = S.lastSnap;
-    const lap = !s ? '' : s.timeLeft > 0 ? fmtClock(Math.ceil(s.timeLeft)) + ' left' : s.timeLeft === 0 ? timeUpText(s) : 'Lap ' + clamp(s.lap || 1, 1, s.laps || 1) + '/' + (s.laps || 1);
+    const lap = !s ? '' : s.timeLeft > 0 ? fmtClock(Math.ceil(s.timeLeft)) + ' left' : s.timeLeft === 0 ? timeUpText(s) : 'Lap ' + s.lap + '/' + s.laps;
     R.psSub.textContent = s && s.phase !== 'formation' ? lap + ' · P' + (s.place || DASH) : minimap.track.name;
     pauseMenu.open(pausePages, 'main');
     setScreen('pause');
@@ -1021,32 +986,23 @@ function createUI(root, handlers) {
   const rsRows = [];
   function fillResults(r) {
     r = shown = r || {};
-    const v = resultsView(r, speedScale(), settings.units === 'mph' ? 'MPH' : 'KM/H', career.results(r)), stats = JSON.stringify(v.stats);
+    const [scale, unit] = units(), v = resultsView(r, scale, unit.toUpperCase(), career.results(r)), stats = JSON.stringify(v.stats);
     R.rsPlace.parentNode.hidden = !v.placeShown;            // (a time trial has a medal, not a place)
-    setText(R.rsPlace, 'rsPlace', v.place); setText(R.rsOf, 'rsOf', v.of); setText(R.rsHead, 'rsHead', v.head);
-    setText(R.rsNote, 'rsNote', v.note); R.rsNote.hidden = !v.note;
+    text(R.rsPlace, v.place); text(R.rsOf, v.of); text(R.rsHead, v.head);
+    text(R.rsNote, v.note); R.rsNote.hidden = !v.note;
     if (S.rsStats !== stats) { S.rsStats = stats; R.rsStats.textContent = ''; for (const st of v.stats) addStat(R.rsStats, st[0], st[1], st[2], st[3]); }
     let meRow = null;
     for (let i = 0; i < v.rows.length; i++) {
       const e = v.rows[i];
       let row = rsRows[i];
       if (!row) {
-        row = rsRows[i] = { row: el('div'), pl: el('span', 'pl'), cb: el('span', 'cb'), cd: el('span', 'cd'), nm: el('span', 'nm'), tm: el('span', 'tm'), bl: el('span'), tt: el('span', 'tt'), v: {} };
+        row = rsRows[i] = { row: el('div'), pl: el('span', 'pl'), cb: el('span', 'cb'), cd: el('span', 'cd'), nm: el('span', 'nm'), tm: el('span', 'tm'), bl: el('span'), tt: el('span', 'tt') };
         row.row.append(row.pl, row.cb, row.cd, row.nm, row.tm, row.bl, row.tt);
         R.rsRows.append(row.row);
       }
-      const was = row.v;
-      if (was.cls !== e.cls) row.row.className = e.cls;
-      if (was.pos !== e.pos) row.pl.textContent = e.pos;
-      if (was.color !== e.color) row.cb.style.setProperty('--c', e.color);
-      if (was.code !== e.code) row.cd.textContent = e.code;
-      if (was.name !== e.name) row.nm.textContent = e.name;
-      if (was.tyre !== e.tyre) { if (e.tyre) row.nm.dataset.t = e.tyre; else delete row.nm.dataset.t; }      // (the compound each driver ran)
-      if (was.team !== e.team) row.tm.textContent = e.team;
-      if (was.bestCls !== e.bestCls) row.bl.className = e.bestCls;
-      if (was.best !== e.best) row.bl.textContent = e.best;
-      if (was.time !== e.time) row.tt.textContent = e.time;
-      row.v = e;
+      cls(row.row, e.cls); text(row.pl, e.pos); prop(row.cb, '--c', e.color); text(row.cd, e.code); text(row.nm, e.name);
+      data(row.nm, 't', e.tyre);              // (the compound each driver ran)
+      text(row.tm, e.team); cls(row.bl, e.bestCls); text(row.bl, e.best); text(row.tt, e.time);
       if (e.me) meRow = row.row;
     }
     while (rsRows.length > v.rows.length) rsRows.pop().row.remove();
@@ -1153,4 +1109,4 @@ function createUI(root, handlers) {
   return ui;
 }
 
-export { AID_KEYS, ASSIST_KEYS, assistsOf, fmtLap, jumpStartText, createUI };
+export { createUI };

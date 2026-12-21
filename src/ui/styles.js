@@ -3,6 +3,9 @@
 // touch pads); the HUD runs on a larger --u of its own where the screen has room for it (see .ag-hud).
 import { FRONT_CSS } from './frontStyles.js';
 
+// the timing tower's header where the tower itself is left out: on touch screens and in small windows
+const COMPACT_HEADER = '--twg:0px;--head:calc(var(--u)*1.95);--ses:calc(var(--u)*.95);--dial:calc(var(--u)*1.9);--lap:calc(var(--u)*1.16);--clock:var(--fs-s);--gap:calc(var(--u)*.35);--edge:calc(var(--u)*.7)';
+
 const UI_CSS = /* css */`
 .ag,.ag *,.ag *::before,.ag *::after{box-sizing:border-box}
 .ag{position:absolute;inset:0;overflow:hidden;pointer-events:none;user-select:none;-webkit-user-select:none;-webkit-tap-highlight-color:transparent;
@@ -11,17 +14,24 @@ const UI_CSS = /* css */`
   --pt:max(16px,env(safe-area-inset-top,0px));--pb:max(16px,env(safe-area-inset-bottom,0px));
   --n:7,10,18;--green:#62e6a0;--purple:#c792ff;--amber:#ffc45c;--red:#ff5a52;--hair:rgba(243,239,232,.14);
   --fs-xs:max(9px,calc(var(--u)*.66));--fs-s:max(10px,calc(var(--u)*.8));--fs-m:max(12px,calc(var(--u)*.95));
-  font-family:var(--font-text,"Archivo","Helvetica Neue",Arial,sans-serif);font-size:var(--fs-m);line-height:1.25;color:var(--ink,#f3efe8);
+  font-family:var(--font-text);font-size:var(--fs-m);line-height:1.25;color:var(--ink);
   font-variant-numeric:tabular-nums;-webkit-font-smoothing:antialiased}
 .ag [hidden]{display:none!important}
 .ag b,.ag em,.ag i{font-weight:inherit;font-style:normal}
-.ag-cap{font-size:var(--fs-xs);font-weight:600;letter-spacing:.16em;text-transform:uppercase;color:var(--ink-dim,#a9aebb)}
+.ag-cap{font-size:var(--fs-xs);font-weight:600;letter-spacing:.16em;text-transform:uppercase;color:var(--ink-dim)}
+/* a key cap, or a gamepad's button */
+.ag kbd{display:inline-flex;align-items:center;justify-content:center;min-width:1.9em;height:1.85em;padding:0 .42em;margin-right:.28em;border:1px solid rgba(243,239,232,.34);border-bottom-width:2px;border-radius:.34em;
+  background:rgba(243,239,232,.06);font:inherit;font-size:.88em;font-weight:600;font-stretch:88%;letter-spacing:0;color:var(--ink)}
+.ag kbd.pad{border-radius:1em;border-color:rgba(159,216,255,.5);border-bottom-width:1px;color:var(--ice)}
+
+/* the last banner's text, for screen readers only */
+.ag-live{position:absolute;width:1px;height:1px;margin:0;overflow:hidden;clip-path:inset(50%)}
 
 /* ---- screens and backdrops */
 .ag-sec{position:absolute;inset:0;padding:var(--pt) var(--pr) var(--pb) var(--pl);opacity:0;visibility:hidden;transition:opacity .35s ease,visibility 0s linear .35s}
 .ag-sec.on{opacity:1;visibility:visible;transition:opacity .35s ease}
 .ag-scrim,.ag-topo{position:absolute;inset:0;width:100%;height:100%;opacity:0;transition:opacity .45s ease}
-.ag[data-screen="boot"] .ag-scrim,.ag[data-screen="error"] .ag-scrim{opacity:1;background:var(--night,#070a12)}
+.ag[data-screen="boot"] .ag-scrim,.ag[data-screen="error"] .ag-scrim{opacity:1;background:var(--night)}
 .ag[data-screen="error"] .ag-topo{opacity:.7}
 .ag[data-screen="intro"] .ag-scrim{opacity:1;background:linear-gradient(0deg,rgba(var(--n),.9) 0%,rgba(var(--n),.5) 30%,rgba(var(--n),0) 58%)}
 .ag[data-screen="pause"] .ag-scrim{opacity:1;background:rgba(var(--n),.7);-webkit-backdrop-filter:blur(8px) saturate(.8);backdrop-filter:blur(8px) saturate(.8)}
@@ -114,24 +124,21 @@ const UI_CSS = /* css */`
 .ag-keys{display:grid;grid-template-columns:auto auto auto;justify-content:space-between;align-items:center;gap:calc(var(--u)*.4) calc(var(--u)*1.1);font-size:var(--fs-s);cursor:default}
 .ag-keys .h{font-size:var(--fs-xs);font-weight:700;letter-spacing:.2em;text-transform:uppercase;color:var(--glow-hot);padding-bottom:calc(var(--u)*.25)}
 .ag-keys .a{color:rgba(243,239,232,.8);letter-spacing:.05em}
-.ag-keys kbd{display:inline-flex;align-items:center;justify-content:center;min-width:1.9em;height:1.85em;padding:0 .42em;margin-right:.28em;border:1px solid rgba(243,239,232,.34);border-bottom-width:2px;border-radius:.34em;
-  background:rgba(243,239,232,.06);font:inherit;font-size:.88em;font-weight:600;font-stretch:88%;color:var(--ink)}
-.ag-keys kbd.pad{border-radius:1em;border-color:rgba(159,216,255,.5);border-bottom-width:1px;color:var(--ice,#9fd8ff)}
 .ag-keys .or{margin-right:.3em;color:var(--ink-dim);opacity:.6}
 .ag-menu .ag-keys{padding:calc(var(--u)*.6) calc(var(--u)*.9) calc(var(--u)*1)}
 
 /* ---- pre-race intro */
 .in-card{position:absolute;left:var(--pl);bottom:calc(var(--pb) + var(--u)*1.2);width:min(calc(100% - var(--pl) - var(--pr)),calc(var(--u)*40));text-shadow:0 1px 3px rgba(0,0,0,.55)}
 .in-kick{color:var(--glow-hot);letter-spacing:.3em}
-.in-card h1{margin:calc(var(--u)*.5) 0 calc(var(--u)*1.1);font-family:var(--font-display,inherit);font-stretch:112%;font-weight:750;font-size:calc(var(--u)*2.5);line-height:1.04;letter-spacing:.03em;text-wrap:balance}
+.in-card h1{margin:calc(var(--u)*.5) 0 calc(var(--u)*1.1);font-family:var(--font-display);font-stretch:112%;font-weight:750;font-size:calc(var(--u)*2.5);line-height:1.04;letter-spacing:.03em;text-wrap:balance}
 .in-facts{display:flex;flex-wrap:wrap;gap:calc(var(--u)*.9) calc(var(--u)*2.4);padding:calc(var(--u)*.9) 0;border-block:1px solid var(--hair)}
 .in-facts div{display:flex;flex-direction:column;gap:.2em}
 .in-facts b{font-size:calc(var(--u)*1.55);font-stretch:80%;font-weight:700;line-height:1}
 .in-facts b.me{color:var(--glow-hot)}
 .in-cond{margin-top:calc(var(--u)*.9);display:flex;align-items:center;gap:calc(var(--u)*.7);font-size:var(--fs-s);letter-spacing:.14em;text-transform:uppercase;color:var(--ink)}
 .in-cond svg{width:calc(var(--u)*3.4);height:calc(var(--u)*1.7);overflow:visible;flex:none}
-.in-skip{margin-top:calc(var(--u)*1.2);pointer-events:auto;cursor:pointer;display:inline-flex;align-items:center;gap:.5em;padding:.5em 0}
-.in-skip kbd{display:inline-flex;align-items:center;justify-content:center;min-width:1.9em;height:1.8em;padding:0 .45em;border:1px solid rgba(243,239,232,.4);border-radius:.34em;font:inherit;font-size:.92em;color:var(--ink);letter-spacing:.06em}
+.in-skip{margin-top:calc(var(--u)*1.2);pointer-events:auto;cursor:pointer;display:inline-flex;align-items:center;padding:.5em 0}
+:is(.in-skip,.hud-reset) kbd{margin-right:.5em}
 .in-map{position:absolute;right:var(--pr);bottom:calc(var(--pb) + var(--u)*1.2);width:calc(var(--u)*36);display:none}
 .in-map svg{display:block;width:100%;height:auto;overflow:visible}
 .in-map text{font-size:9px;font-weight:600;font-stretch:78%;letter-spacing:.09em;fill:rgba(243,239,232,.82);text-transform:uppercase;paint-order:stroke;stroke:rgba(7,10,18,.7);stroke-width:2.4px}
@@ -156,18 +163,19 @@ const UI_CSS = /* css */`
 /* timing tower, top left: a tall session block (with the evening dial), then the lap strip (with the
    race clock), over the rows. A row is the position in its own cell, the team colour, the driver code, and
    the gap to the player in a lighter cell beside; the player's row is one solid bar that reaches past the rest. */
-.hud-pos{left:var(--pl);top:var(--pt);--twn:calc(var(--u)*7.4);--twg:calc(var(--u)*4.3)}
+.hud-pos{left:var(--pl);top:var(--pt);--twn:calc(var(--u)*7.4);--twg:calc(var(--u)*4.3);
+  --head:calc(var(--u)*2.8);--ses:calc(var(--u)*1.55);--dial:calc(var(--u)*2.7);--lap:calc(var(--u)*1.32);--clock:var(--fs-m);--gap:calc(var(--u)*.6);--edge:calc(var(--u)*.85)}
 .tw-top{width:calc(var(--twn) + var(--twg));border-radius:var(--rad) var(--rad) 0 0;background:rgba(var(--n),.9);box-shadow:inset 0 2px 0 var(--glow);overflow:hidden}
-.tw-band{display:flex;align-items:center;justify-content:space-between;gap:calc(var(--u)*.6);height:calc(var(--u)*1.95);padding:0 calc(var(--u)*.85) 0 calc(var(--u)*.75)}
-.tw-band.tw-ses{height:calc(var(--u)*2.8);padding-top:2px}
+.tw-band{display:flex;align-items:center;justify-content:space-between;gap:var(--gap);height:calc(var(--u)*1.95);padding:0 var(--edge) 0 calc(var(--u)*.75)}
+.tw-band.tw-ses{height:var(--head);padding-top:2px}
 .tw-band+.tw-band{background:rgba(243,239,232,.06);box-shadow:inset 0 1px 0 var(--line)}
-.tw-band .ses{font-family:var(--font-display,inherit);font-size:calc(var(--u)*1.55);font-stretch:96%;font-weight:800;letter-spacing:.14em;line-height:1;text-transform:uppercase}
-.tw-band svg{width:calc(var(--u)*2.7);height:calc(var(--u)*1.35);overflow:visible;flex:none}
+.tw-band .ses{font-family:var(--font-display);font-size:var(--ses);font-stretch:96%;font-weight:800;letter-spacing:.14em;line-height:1;text-transform:uppercase}
+.tw-band svg{width:var(--dial);height:calc(var(--dial)/2);overflow:visible;flex:none}
 .ag svg .arc{fill:none;stroke:rgba(243,239,232,.4);stroke-width:1;stroke-dasharray:2 3;vector-effect:non-scaling-stroke}
 .ag svg .hz{stroke:var(--glow);stroke-width:1;vector-effect:non-scaling-stroke}
-.hud-lap{display:flex;align-items:baseline;gap:.4em;font-size:calc(var(--u)*1.32);font-stretch:84%;font-weight:750;line-height:1;white-space:nowrap}
+.hud-lap{display:flex;align-items:baseline;gap:.4em;font-size:var(--lap);font-stretch:84%;font-weight:750;line-height:1;white-space:nowrap}
 .hud-lap span:last-child{color:rgba(243,239,232,.6);font-weight:500;margin-left:-.25em}
-.tw-band .rt{font-size:var(--fs-m);font-stretch:84%;font-weight:600;color:rgba(243,239,232,.78)}
+.tw-band .rt{font-size:var(--clock);font-stretch:84%;font-weight:600;color:rgba(243,239,232,.78)}
 .hud-gaps{display:none;width:var(--twn);padding:calc(var(--u)*.35) calc(var(--u)*.7) calc(var(--u)*.4) calc(var(--u)*.75);border-radius:0 0 var(--rad) var(--rad);background:var(--pan2);box-shadow:inset 0 1px 0 var(--line);
   font-size:var(--fs-s);font-stretch:84%;font-weight:600;line-height:1.5}
 .hud-gaps i{display:inline-block;width:1.2em;font-size:.72em;color:var(--ink-dim)}
@@ -175,6 +183,7 @@ const UI_CSS = /* css */`
 .hud-tower{width:calc(var(--twn) + var(--twg));border-radius:0 0 var(--rad) var(--rad);font-size:calc(var(--u)*.95)}
 .tw-row{position:relative;display:grid;grid-template-columns:calc(var(--u)*1.85) calc(var(--u)*.95) 1fr var(--twg);align-items:center;height:var(--row);
   background:linear-gradient(90deg,var(--pan) 0,var(--pan) var(--twn),var(--pan2) var(--twn));box-shadow:inset 0 1px 0 var(--line);font-stretch:84%;font-weight:700;line-height:1}
+.tw-row.none{visibility:hidden}
 .tw-row:last-child{border-radius:0 0 var(--rad) var(--rad);overflow:hidden}
 .tw-row .pl{position:relative;align-self:stretch;display:grid;place-items:center;background:rgba(243,239,232,.075);font-weight:650;color:rgba(243,239,232,.82);transition:background-color .2s ease,color .2s ease}
 .tw-row .cb{justify-self:center;width:calc(var(--u)*.22);height:1.05em;border-radius:1em;background:var(--c,#8a8f9c)}
@@ -244,7 +253,7 @@ const UI_CSS = /* css */`
 .car-aero .fl{transform-origin:13px 12.6px;transform:rotate(-24deg);transition:transform .3s cubic-bezier(.3,.9,.3,1)}      /* the flap: set for downforce, flat for low drag, upright as an air brake */
 .car-aero[data-m="low"] .fl{transform:rotate(-2deg)}
 .car-aero[data-m="brake"] .fl{transform:rotate(-68deg)}
-.car-aero[data-m="low"]{color:var(--ice,#9fd8ff)}
+.car-aero[data-m="low"]{color:var(--ice)}
 .car-aero[data-m="brake"]{color:var(--amber)}
 .car-aids{flex:none;display:flex;gap:calc(var(--u)*.55)}
 .car-aids i{display:flex;align-items:center;gap:.5em;font-style:normal;color:rgba(243,239,232,.5);transition:color .1s linear}
@@ -259,7 +268,7 @@ const UI_CSS = /* css */`
 .ty-set{flex:none;display:grid;grid-template-columns:repeat(2,calc(var(--u)*.5));grid-auto-rows:calc(var(--u)*.6);gap:calc(var(--u)*.14) calc(var(--u)*.7)}
 .ty-set i{position:relative;overflow:hidden;border-radius:calc(var(--u)*.12);background:rgba(243,239,232,.16);box-shadow:inset 0 0 0 1px rgba(var(--n),.45)}
 .ty-set i::before{content:"";position:absolute;left:0;right:0;bottom:0;height:var(--t,100%);background:var(--green);transition:height .4s linear,background-color .4s linear}
-.ty-set i.cold::before{background:var(--ice,#9fd8ff)}
+.ty-set i.cold::before{background:var(--ice)}
 .ty-set i.hot::before{background:var(--amber)}
 .ty-set i.low{box-shadow:inset 0 0 0 1px var(--red)}
 .hud-car canvas{display:block;box-sizing:border-box;width:calc(100% - var(--u)*1.2);height:calc(var(--u)*2.9);margin:0 calc(var(--u)*.6) calc(var(--u)*.6);border:1px solid rgba(243,239,232,.3);border-radius:calc(var(--u)*.22);background:rgba(var(--n),.28)}
@@ -301,12 +310,12 @@ const UI_CSS = /* css */`
 .dbar.br i{transform-origin:right center;background:var(--red)}
 .hy{position:relative;flex:none;display:flex;align-items:center;justify-content:center;width:calc(var(--u)*6);height:calc(var(--u)*1.02);
   clip-path:polygon(0 0,100% 0,calc(100% - var(--u)*.45) 100%,calc(var(--u)*.45) 100%);background:rgba(var(--n),.55);
-  font-size:calc(var(--u)*.68);font-stretch:88%;font-weight:800;letter-spacing:.04em;line-height:1;color:var(--ice,#9fd8ff)}
+  font-size:calc(var(--u)*.68);font-stretch:88%;font-weight:800;letter-spacing:.04em;line-height:1;color:var(--ice)}
 .hy i{position:absolute;inset:0;z-index:-1;transform-origin:left center;background:currentColor;opacity:.3}      /* the charge fills the tab behind its figure */
 .hud-drive.dep .hy{color:#fff}
 .hud-drive.dep .hy i{animation:agblink .5s ease-in-out infinite}
 .hud-drive.gen .hy{color:var(--green)}
-.hud-drive.ot .hy{color:var(--purple,#c792ff)}
+.hud-drive.ot .hy{color:var(--purple)}
 .hud-drive.low .hy{color:var(--amber)}
 .dr-main{display:grid;grid-template-columns:1fr calc(var(--u)*3.6) 1fr;align-items:end;column-gap:calc(var(--u)*.5);height:calc(var(--u)*3.2);margin-top:calc(var(--u)*.34)}
 .rpm,.spd{min-width:0;display:flex;flex-direction:column;line-height:.84;white-space:nowrap}
@@ -340,17 +349,16 @@ const UI_CSS = /* css */`
 /* the same banner over the menus (the title, intro, results), where the HUD is hidden */
 .ag-toast{position:absolute;left:0;right:0;top:calc(var(--pt) + var(--ub)*1.4);display:flex;justify-content:center;pointer-events:none;
   --u:calc(var(--ub)*1.2);text-shadow:0 1px 2px rgba(0,0,0,.7)}
-.hud-msg{display:flex;align-items:center;gap:calc(var(--u)*1);max-width:calc(100% - var(--pl) - var(--pr));padding:calc(var(--u)*.5) calc(var(--u)*2.2);opacity:0;white-space:nowrap;
+.hud-msg{display:flex;align-items:center;gap:calc(var(--u)*1);max-width:calc(100% - var(--pl) - var(--pr));padding:calc(var(--u)*.5) calc(var(--u)*2.2);opacity:0;text-align:center;text-wrap:balance;
   background:linear-gradient(90deg,rgba(var(--n),0),rgba(var(--n),.7) 14%,rgba(var(--n),.7) 86%,rgba(var(--n),0));
   font-size:calc(var(--u)*1.05);font-stretch:114%;font-weight:700;letter-spacing:.26em;text-transform:uppercase}
 .hud-msg::before,.hud-msg::after{content:"";flex:none;width:calc(var(--u)*2.2);height:1px;background:currentColor;opacity:.75}
 .hud-msg i{flex:none;display:flex;margin-right:calc(var(--u)*-.4)}
 .hud-msg i:empty{display:none}
+.hud-msg span{min-width:0;overflow-wrap:anywhere}
 .hud-msg svg{width:calc(var(--u)*1.4);height:calc(var(--u)*1.4);fill:none;stroke:currentColor;stroke-width:2.6;stroke-linecap:round;stroke-linejoin:round;filter:drop-shadow(0 1px 2px rgba(0,0,0,.6))}
 /* Leave both timing panels clear. Spoken instructions can be a full
    sentence, so keep natural casing and wrap inside the centre lane. */
-.hud-mid .hud-msg{white-space:normal;text-align:center;text-wrap:balance}
-.hud-mid .hud-msg span{min-width:0;overflow-wrap:anywhere}
 .hud-mid .hud-msg[data-icon="radio"]{font-size:max(12px,calc(var(--u)*.91));font-stretch:100%;font-weight:630;letter-spacing:.026em;line-height:1.34;text-transform:none}
 @media(min-width:721px){
   .hud-mid .hud-msg{max-width:calc(100% - var(--pl) - var(--pr) - var(--u)*25);padding-inline:calc(var(--u)*1.2);gap:calc(var(--u)*.7)}
@@ -370,7 +378,6 @@ const UI_CSS = /* css */`
 .hud-warn.on{display:block}
 .hud-reset{display:none;pointer-events:auto;cursor:pointer;padding:.5em 1em;font-size:var(--fs-s);letter-spacing:.16em;text-transform:uppercase;color:var(--ink)}
 .hud-reset.on{display:block}
-.hud-reset kbd{display:inline-flex;align-items:center;justify-content:center;min-width:1.8em;height:1.7em;margin-right:.5em;border:1px solid rgba(243,239,232,.5);border-radius:.34em;font:inherit;font-weight:700}
 .hud-form{text-align:center;opacity:0;transition:opacity .4s ease}
 .hud-form.on{opacity:1}
 .hud-form .t{font-stretch:120%;font-weight:750;font-size:calc(var(--u)*1.3);letter-spacing:.34em;text-transform:uppercase;margin-right:-.34em}
@@ -455,7 +462,7 @@ const UI_CSS = /* css */`
 .ag.touch .hud-map{bottom:auto;top:calc(var(--pt) + var(--u)*9.8)}
 .ag.touch .hud-tower{display:none}
 .ag.touch .hud-gaps{display:block}
-.ag.touch .tw-top{width:var(--twn)}.ag.touch .tw-band{gap:calc(var(--u)*.35);padding-right:calc(var(--u)*.7)}.ag.touch .tw-band.tw-ses{height:calc(var(--u)*1.95)}.ag.touch .tw-band .ses{font-size:calc(var(--u)*1.1)}.ag.touch .tw-band svg{width:calc(var(--u)*1.9);height:calc(var(--u)*.95)}.ag.touch .hud-lap{font-size:calc(var(--u)*1.16)}.ag.touch .tw-band .rt{font-size:var(--fs-s)}
+.ag.touch .hud-pos{${COMPACT_HEADER}}
 .ag.touch .hud-car{display:none}                                /* the pedals are there */
 /* the drive cluster sits between the steering pad and the pedals where there is room, above them where there is not */
 @media (max-aspect-ratio:5/4){
@@ -467,7 +474,7 @@ const UI_CSS = /* css */`
 @media (max-width:720px),(max-height:480px){
   .ag-hud,.ag-toast{--u:var(--ub)}
   .hud-tower{display:none}.hud-gaps{display:block}
-  .tw-top{width:var(--twn)}.tw-band{gap:calc(var(--u)*.35);padding-right:calc(var(--u)*.7)}.tw-band.tw-ses{height:calc(var(--u)*1.95)}.tw-band .ses{font-size:calc(var(--u)*1.1)}.tw-band svg{width:calc(var(--u)*1.9);height:calc(var(--u)*.95)}.hud-lap{font-size:calc(var(--u)*1.16)}.tw-band .rt{font-size:var(--fs-s)}
+  .hud-pos{${COMPACT_HEADER}}
 }
 @media (max-width:720px){
   .hud-car,.tm-row{display:none}
@@ -478,7 +485,7 @@ const UI_CSS = /* css */`
   .hud-start{top:calc(var(--pt) + var(--u)*11.6)}
   .hud-map,.hud-map canvas{width:calc(var(--u)*9.5)}
   .hud-map canvas{height:calc(var(--u)*9.5)}
-  .hud-msg{letter-spacing:.16em;padding-inline:calc(var(--u)*1.2);white-space:normal;text-align:center}
+  .hud-msg{letter-spacing:.16em;padding-inline:calc(var(--u)*1.2)}
   .ag.touch .hud-mid{top:calc(var(--pt) + var(--u)*19.8)}     /* below the minimap, which moves up for the touch pads */
   .hud-msg::before,.hud-msg::after{width:calc(var(--u)*1.2)}
   .hud-green b{font-size:calc(var(--u)*1.9);letter-spacing:.34em;margin-right:-.34em}

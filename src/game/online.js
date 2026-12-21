@@ -8,7 +8,7 @@
 //   online.setting(key, value)   a lobby setting changed in the menu (sent if this player hosts)
 //   online.update(dt)            every frame, before the game steps · online.away(hidden) · online.active
 import { NetClient } from '../net/client.js';
-import { assistsOf } from '../ui/ui.js';
+import { assistsOf } from '../ui/settings.js';
 
 const LOBBY_KEYS = ['circuit', 'gridSize', 'weather', 'timeOfDay', 'field', 'startF1', 'startLM', 'difficulty', 'grid', 'contact'];
 

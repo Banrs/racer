@@ -1,16 +1,17 @@
 // HUD minimap (full circuit and zoomed heading-up modes), corner call-out lookup, and intro circuit SVG.
 import { clamp } from '../core/math.js';
+import { outline } from './front.js';
 
 const disc = (c, x, y, r, fill) => { c.fillStyle = fill; c.beginPath(); c.arc(x, y, r, 0, 6.2832); c.fill(); };
 
 function createMinimap(canvas) {
-  const T = { points: null, n: 0, name: 'Circuit du Val d’Arvenne', length: 5199, corners: [], sectorMarks: [], minX: 0, minZ: 0, maxX: 1, maxZ: 1 };
+  const T = {};           // the circuit (main.js courseMap), with n points and its corners in order
   const map = { sc: 1, ox: 0, oz: 0, px: 0, layer: null, ctx: null, fade: null, near: -1, ang: null, look: 300, tPrev: 0 };
 
   function mapLayout() {
-    if (!map.ro && typeof ResizeObserver === 'function') { map.ro = new ResizeObserver(() => { map.css = canvas.clientWidth; }); map.ro.observe(canvas); }
-    const css = map.ro ? (map.css ?? (map.css = canvas.clientWidth)) : canvas.clientWidth;
-    if (!css || !T.points) return false;
+    if (!map.ro) { map.ro = new ResizeObserver(() => { map.css = canvas.clientWidth; }); map.ro.observe(canvas); }
+    const css = map.css ??= canvas.clientWidth;
+    if (!css) return false;
     const px = Math.round(css * Math.min(window.devicePixelRatio || 1, 3));
     if (px === map.px) return true;
     map.px = px; canvas.width = canvas.height = px;
@@ -18,8 +19,8 @@ function createMinimap(canvas) {
     // the zoomed map's rim fade (drawZoom)
     const fade = map.fade = map.ctx.createRadialGradient(px / 2, px * 0.5, px * 0.36, px / 2, px * 0.5, px * 0.49);
     fade.addColorStop(0, 'rgba(0,0,0,1)'); fade.addColorStop(1, 'rgba(0,0,0,0)');
-    const pad = px * 0.1, sc = Math.min((px - 2 * pad) / (T.maxX - T.minX), (px - 2 * pad) / (T.maxZ - T.minZ));
-    map.sc = sc; map.ox = (px - (T.maxX - T.minX) * sc) / 2 - T.minX * sc; map.oz = (px - (T.maxZ - T.minZ) * sc) / 2 - T.minZ * sc;
+    const [x0, z0, x1, z1] = T.box, pad = px * 0.1, sc = Math.min((px - 2 * pad) / (x1 - x0), (px - 2 * pad) / (z1 - z0));
+    map.sc = sc; map.ox = (px - (x1 - x0) * sc) / 2 - x0 * sc; map.oz = (px - (z1 - z0) * sc) / 2 - z0 * sc;
     const layer = map.layer || (map.layer = document.createElement('canvas'));
     layer.width = layer.height = px;
     const c = layer.getContext('2d'), P = T.points;
@@ -43,7 +44,7 @@ function createMinimap(canvas) {
   }
 
   function drawMap(mm, st) {
-    if (!mm || !mm.cars || !mapLayout()) return;
+    if (!mapLayout()) return;
     const c = map.ctx, px = map.px, cars = mm.cars, n = cars.length >> 1, me = mm.playerIndex, sc = map.sc;
     c.clearRect(0, 0, px, px);
     c.drawImage(map.layer, 0, 0);
@@ -53,14 +54,12 @@ function createMinimap(canvas) {
       if (i === me) continue;
       const x = cars[2 * i] * sc + map.ox, y = cars[2 * i + 1] * sc + map.oz;
       disc(c, x, y, r * 1.4, 'rgba(11,13,20,.85)');
-      disc(c, x, y, r, (st && st[i] && st[i].color) || '#c9cedb');
+      disc(c, x, y, r, st[i].color);
     }
-    if (me >= 0 && me < n) {
-      const x = cars[2 * me] * sc + map.ox, y = cars[2 * me + 1] * sc + map.oz;
-      disc(c, x, y, r * 3.1, 'rgba(255,138,91,.28)');
-      disc(c, x, y, r * 1.75, '#0b0d14');
-      disc(c, x, y, r * 1.3, '#ff8a5b');
-    }
+    const x = cars[2 * me] * sc + map.ox, y = cars[2 * me + 1] * sc + map.oz;
+    disc(c, x, y, r * 3.1, 'rgba(255,138,91,.28)');
+    disc(c, x, y, r * 1.75, '#0b0d14');
+    disc(c, x, y, r * 1.3, '#ff8a5b');
   }
 
   // Centreline point nearest (x, z): a short search around the last answer (which also keeps to the right piece of
@@ -81,9 +80,8 @@ function createMinimap(canvas) {
   // still to come. It looks further ahead as the speed rises (about four and a half seconds of road, 180 to 420 m)
   // and fades out at its rim.
   function drawZoom(mm, st, speed, now) {
-    if (!mm || !mm.cars || !mapLayout()) return;
+    if (!mapLayout()) return;
     const cars = mm.cars, me = mm.playerIndex, nc = cars.length >> 1;
-    if (!(me >= 0 && me < nc)) return;
     const c = map.ctx, px = map.px, P = T.points, n = T.n;
     const x0 = cars[2 * me], z0 = cars[2 * me + 1], i0 = nearIdx(x0, z0);
     const dt = map.tPrev ? Math.min(0.25, (now - map.tPrev) / 1000) : 0;
@@ -93,7 +91,7 @@ function createMinimap(canvas) {
     const target = -Math.PI / 2 - Math.atan2(P[2 * ib + 1] - P[2 * ia + 1], P[2 * ib] - P[2 * ia]);
     if (map.ang == null || !dt) map.ang = target;
     else { let d = (target - map.ang) % 6.283185; if (d > Math.PI) d -= 6.283185; else if (d < -Math.PI) d += 6.283185; map.ang += d * (1 - Math.exp(-dt / 0.14)); }
-    const want = clamp((speed || 0) * 4.5, 180, 420);
+    const want = clamp(speed * 4.5, 180, 420);
     map.look += (want - map.look) * (dt ? 1 - Math.exp(-dt / 0.9) : 1);
     const cx = px / 2, cy = px * 0.72, sc = (cy - px * 0.08) / map.look, co = Math.cos(map.ang) * sc, si = Math.sin(map.ang) * sc;
     const X = (x, z) => cx + (x - x0) * co - (z - z0) * si, Y = (x, z) => cy + (x - x0) * si + (z - z0) * co;
@@ -125,7 +123,7 @@ function createMinimap(canvas) {
       const x = X(cars[2 * i], cars[2 * i + 1]), y = Y(cars[2 * i], cars[2 * i + 1]);
       if (x < -r || y < -r || x > px + r || y > px + r) continue;
       disc(c, x, y, r * 1.38, 'rgba(11,13,20,.9)');
-      disc(c, x, y, r, (st && st[i] && st[i].color) || '#c9cedb');
+      disc(c, x, y, r, st[i].color);
     }
     // fade the rim, so the road dissolves instead of being cut off
     c.globalCompositeOperation = 'destination-in'; c.fillStyle = map.fade; c.fillRect(0, 0, px, px);
@@ -139,7 +137,6 @@ function createMinimap(canvas) {
 
   // Corner call-out: the name of the corner the player is approaching or in.
   function cornerAt(x, z) {
-    if (!T.points || !T.corners.length) return '';
     const n = T.n, best = nearIdx(x, z);
     const perM = n / T.length, ahead = 170 * perM, behind = 55 * perM;
     for (const c of T.corners) {
@@ -151,13 +148,9 @@ function createMinimap(canvas) {
 
   function trackSvg() {
     // the loop sits between two margins wide enough for the corner names
-    const P = T.points, n = T.n, W = 470, padX = 120, pad = 14;
-    const sc = (W - 2 * padX) / Math.max(T.maxX - T.minX, 1), H = Math.round((T.maxZ - T.minZ) * sc + 2 * pad);
-    const X = (i) => (P[2 * i] - T.minX) * sc + padX, Y = (i) => (P[2 * i + 1] - T.minZ) * sc + pad;
-    const step = Math.max(1, Math.floor(n / 420));
-    let d = '';
-    for (let i = 0; i < n; i += step) d += (i ? 'L' : 'M') + X(i).toFixed(1) + ' ' + Y(i).toFixed(1);
-    d += 'Z';
+    const [x0, z0, x1, z1] = T.box, n = T.n, W = 470, padX = 120, pad = 14;
+    const sc = (W - 2 * padX) / Math.max(x1 - x0, 1), H = Math.round((z1 - z0) * sc + 2 * pad);
+    const { d, x: X, y: Y, step } = outline(T, sc, padX, pad, 420);
     let cx = 0, cy = 0;
     for (let i = 0; i < n; i += step) { cx += X(i); cy += Y(i); }
     const cnt = Math.ceil(n / step); cx /= cnt; cy /= cnt;
@@ -199,16 +192,7 @@ function createMinimap(canvas) {
   }
 
   function setTrack(track) {
-    const P = track.points;
-    T.points = P; T.n = P.length >> 1;
-    T.name = track.name || T.name; T.length = track.length || T.length;
-    T.corners = (track.corners || []).slice().sort((a, b) => a.index - b.index);
-    T.sectorMarks = track.sectorMarks || [];
-    T.minX = T.minZ = Infinity; T.maxX = T.maxZ = -Infinity;
-    for (let i = 0; i < T.n; i++) {
-      const x = P[2 * i], z = P[2 * i + 1];
-      if (x < T.minX) T.minX = x; if (x > T.maxX) T.maxX = x; if (z < T.minZ) T.minZ = z; if (z > T.maxZ) T.maxZ = z;
-    }
+    Object.assign(T, track, { n: track.points.length >> 1, corners: track.corners.toSorted((a, b) => a.index - b.index) });
     map.px = 0; map.near = -1; map.ang = null;
   }
 

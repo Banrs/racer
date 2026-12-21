@@ -2,18 +2,10 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
+import { El } from './dom.mjs';
+import { navGuard, createMenu } from '../src/ui/menu.js';
 
-// createMenu builds its rows from DOM elements: the few members it uses stand in for them
-const node = () => ({
-  children: [], listeners: {}, className: '', textContent: '', tabIndex: 0, scrollTop: 0, offsetParent: {}, style: {},
-  classes: new Set(), attrs: {},
-  get classList() { return { toggle: (name, on) => on ? this.classes.add(name) : this.classes.delete(name), add: name => this.classes.add(name) }; },
-  setAttribute(key, value) { this.attrs[key] = value; }, focus() {}, getBoundingClientRect: () => ({ top: 0, bottom: 0 }),
-  append(...kids) { this.children.push(...kids); },
-  addEventListener(type, fn) { (this.listeners[type] ||= []).push(fn); },
-});
-globalThis.document ??= { createElement: node };
-const { navGuard, createMenu } = await import('../src/ui/menu.js');
+const node = () => new El('div');
 
 test('navGuard: nothing for a second, and a key held since before only once it is pressed anew', () => {
   const g = navGuard();

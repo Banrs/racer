@@ -29,13 +29,8 @@ const WEATHER_TEXT = { rain: ' · Rain', drying: ' · Drying track', storm: ' ·
 const conditionsText = (tod, weather) => todOf(tod).light + (WEATHER_TEXT[weather] || '');
 const kickerText = (tod) => todOf(tod).kicker;
 const introSunT = (tod) => todOf(tod).intro;
-const CAR_GROUPS = [
-  ['Formula 1', CAR_CATALOG.filter((c) => c.class === 'f1')],
-  ['Le Mans', CAR_CATALOG.filter((c) => c.class !== 'f1' && c.class !== 'track')],
-  ['Track hypercars', CAR_CATALOG.filter((c) => c.class === 'track')],
-  ['Prototype', [PROTOTYPE]],
-];
-const MENU_CARS = CAR_GROUPS.flatMap(([, cars]) => cars);
+// Formula 1, then Le Mans, then track cars, then the game's own prototype
+const MENU_CARS = [...CAR_CATALOG.toSorted((a, b) => a.class.localeCompare(b.class)), PROTOTYPE];
 
 // Every persisted setting: its choices (or [min, max, step] range), default and menu copy.
 const SETTINGS_SCHEMA = {
@@ -99,6 +94,10 @@ function addStat(parent, label, value, cls, small) {
   d.append(el('span', 'ag-cap', label), b);
   parent.append(d);
 }
+// the shown speed for a car's m/s, and its name (the Speed units setting)
+const UNITS = { kmh: [3.6, 'km/h'], mph: [2.236936, 'mph'] };
+const km3 = (m) => (m / 1000).toFixed(3) + ' km';                      // 5.199 km: a circuit's length
+const kmRound = (m) => (m >= 100000 ? Math.round(m / 1000) : (m / 1000).toFixed(1)) + ' km';
 const two = (n) => (n < 10 ? '0' : '') + n;
 // 1:42.318
 const fmtMs = (ms) => ((ms / 60000) | 0) + ':' + two(((ms % 60000) / 1000) | 0) + '.' + String(ms % 1000).padStart(3, '0');
@@ -188,4 +187,4 @@ function loadSettings() {
 }
 const saveSettings = (s) => { saveJSON(STORE_KEY, s); };      // (storage unavailable: settings last for the session)
 
-export { AID_KEYS, ASSIST_KEYS, assistsOf, circuitOf, lapsText, raceLength, minutesText, lengthText, carsText, conditionsText, kickerText, introSunT, MENU_CARS, SETTINGS_SCHEMA, MINUS, DASH, NOLAP, AERO_NAMES, gearText, el, addStat, fmtLap, fmtRun, fmtClock, fmtGap, ordinal, resultsView, jumpStartText, validSetting, loadSettings, saveSettings };
+export { AID_KEYS, ASSIST_KEYS, assistsOf, circuitOf, lapsText, raceLength, minutesText, lengthText, carsText, conditionsText, kickerText, introSunT, MENU_CARS, SETTINGS_SCHEMA, MINUS, DASH, NOLAP, AERO_NAMES, gearText, el, addStat, UNITS, km3, kmRound, fmtLap, fmtRun, fmtClock, fmtGap, ordinal, resultsView, jumpStartText, validSetting, loadSettings, saveSettings };

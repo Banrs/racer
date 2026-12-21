@@ -3,25 +3,17 @@
 // Draw the steering wheel's display into a canvas that Cars.updateDisplay maps onto the wheel. It carries the F1
 // drive readouts in cockpit view. In Le Mans the HUD also keeps its drive cluster if the wheel screen is too small.
 //
-// createOnboard(opts) -> { update(snap, now), display }
-//   opts: { unitK(): speed scale m/s -> shown unit, unitName(): 'km/h' | 'mph' }
+// createOnboard(units) -> { update(snap, now), display }
+//   units(): the speed units in force (settings.js UNITS)
 //   display: { size: [w, h], levels: [canvas x3] (mip 0..2), dirty: bool }   the wheel's screen, redrawn by update()
-// Snapshot fields used beyond the standard HUD contract (all optional, see Game.snapshot):
+// Snapshot fields used beyond the HUD's own (see Game.snapshot):
 //   view 'cockpit' | ..., shift (the shift light), regen, aeroMode 'high' | 'low' | 'brake', wheelDisplay (bool),
 //   isF1, straightMode, overtake, energyName
 import { clamp } from '../core/math.js';
 import { DISPLAY_SIZE } from '../render/cars.js';
-import { MINUS, DASH, gearText, fmtClock } from './settings.js';
+import { DASH, gearText, fmtClock, fmtGap, fmtRun } from './settings.js';
 
 const AERO_SHORT = { high: 'HIGH DF', low: 'LOW DRAG', brake: 'AIR BRAKE' };
-
-const deltaText = (d) => (d < 0 ? MINUS : '+') + Math.abs(d).toFixed(2);
-// 1:42.3
-function runText(t) {
-  if (!(t > 0) || !isFinite(t)) return '0:00.0';
-  const ds = Math.floor(t * 10), s = ((ds % 600) / 10) | 0;
-  return ((ds / 600) | 0) + ':' + (s < 10 ? '0' : '') + s + '.' + (ds % 10);
-}
 
 // The steering wheel's screen: gear in the middle, speed and the lap on the left, delta and energy on the right.
 // Drawn in the game's own type and colours, on a black panel.
@@ -32,23 +24,22 @@ function drawDisplay(ctx, s, v, unit) {
   ctx.fillStyle = '#04060b'; ctx.fillRect(0, 0, W, H);
   const font = (weight, px, stretch) => {
     ctx.font = weight + ' ' + px + 'px Archivo, "Helvetica Neue", Arial, sans-serif';
-    if ('fontStretch' in ctx) ctx.fontStretch = stretch || 'condensed';
+    ctx.fontStretch = stretch || 'condensed';
   };
   const cap = (text, x, y, align, color) => {
-    font(700, 22, 'semi-condensed'); if ('letterSpacing' in ctx) ctx.letterSpacing = '2.5px';
+    font(700, 22, 'semi-condensed'); ctx.letterSpacing = '2.5px';
     ctx.fillStyle = color || DIM; ctx.textAlign = align; ctx.textBaseline = 'alphabetic'; ctx.fillText(text, x, y);
-    if ('letterSpacing' in ctx) ctx.letterSpacing = '0px';
+    ctx.letterSpacing = '0px';
   };
   const racing = s.phase === 'racing';
-  const rshift = s.rpmShift || (s.rpmMax || 15000) * 0.97;
-  const shift = !!s.shift;
-  const e = Math.round(clamp(s.boostEnergy || 0, 0, 1) * 100), enCol = s.boostActive ? INK : s.regen ? GREEN : e < 15 ? AMBER : ICE;
+  const shift = s.shift;
+  const e = Math.round(clamp(s.boostEnergy, 0, 1) * 100), enCol = s.boostActive ? INK : s.regen ? GREEN : e < 15 ? AMBER : ICE;
   const dl = s.delta, hasDelta = typeof dl === 'number' && isFinite(dl) && racing;
   if (s.isF1) {
     // Keep the readouts on either side of the centreline, which can be occluded by the wheel mount.
     cap(s.straightMode ? 'STRAIGHT' : 'CORNER', 22, 31, 'left', s.straightMode ? ICE : DIM);
     cap('OVERTAKE', W - 22, 31, 'right', s.overtake === 2 ? GREEN : s.overtake === 1 ? ICE : DIM);
-    const lit = Math.round(clamp((s.rpm / rshift - 0.6) / 0.4, 0, 1) * 15);
+    const lit = Math.round(clamp((s.rpm / s.rpmShift - 0.6) / 0.4, 0, 1) * 15);
     for (let i = 0; i < 15; i++) {
       ctx.fillStyle = shift ? ICE : i >= lit ? '#262b36' : i < 5 ? GREEN : i < 10 ? '#ff5148' : '#6ab8ff';
       const x = i < 8 ? 22 + i * 25 : 292 + (i - 8) * 30;
@@ -63,7 +54,7 @@ function drawDisplay(ctx, s, v, unit) {
     const gap = s.gapAhead && racing && Number.isFinite(s.gapAhead.gap);
     cap(hasDelta ? 'DELTA' : gap ? 'GAP' : 'POS', 292, 217, 'left');
     font(750, 45); ctx.textAlign = 'right'; ctx.fillStyle = hasDelta ? (dl < 0 ? GREEN : AMBER) : INK;
-    ctx.fillText(hasDelta ? deltaText(dl) : gap ? Math.abs(s.gapAhead.gap).toFixed(2) : String(s.place || DASH), W - 22, 219, 108);
+    ctx.fillText(hasDelta ? fmtGap(dl, 2) : gap ? Math.abs(s.gapAhead.gap).toFixed(2) : String(s.place || DASH), W - 22, 219, 108);
     ctx.fillStyle = 'rgba(243,239,232,.16)'; ctx.fillRect(22, 246, 196, 2); ctx.fillRect(292, 246, 198, 2);
     cap('RPM', 22, 282, 'left');
     cap('ERS', 292, 282, 'left');
@@ -81,8 +72,8 @@ function drawDisplay(ctx, s, v, unit) {
   // (a timed race counts down its time: 0:00 from when it is up)
   const timed = s.timeLeft >= 0;
   cap(timed ? 'TIME' : 'LAP', 118, 38, 'left'); font(800, 34); ctx.fillStyle = INK; ctx.textAlign = 'left';
-  ctx.fillText(s.phase === 'formation' || s.phase === 'grid' ? DASH : timed ? fmtClock(Math.ceil(s.timeLeft)) : (s.lap || 1) + '/' + (s.laps || 1), timed ? 186 : 172, 40);
-  const charge = e + '%', energyName = String(s.energyName || 'Hybrid').toUpperCase();
+  ctx.fillText(s.phase === 'formation' || s.phase === 'grid' ? DASH : timed ? fmtClock(Math.ceil(s.timeLeft)) : s.lap + '/' + s.laps, timed ? 186 : 172, 40);
+  const charge = e + '%', energyName = s.energyName.toUpperCase();
   font(800, 34); ctx.fillStyle = enCol; ctx.textAlign = 'right'; ctx.fillText(charge, W - 22, 40);
   cap(energyName, W - 22 - ctx.measureText(charge).width - 14, 38, 'right');
   // gear
@@ -96,16 +87,16 @@ function drawDisplay(ctx, s, v, unit) {
   cap(unit.toUpperCase(), 168, 186, 'right');
   // right: delta to the best lap, or the gap ahead until there is one
   if (hasDelta) {
-    font(750, 62); ctx.fillStyle = dl < 0 ? GREEN : AMBER; ctx.textAlign = 'right'; ctx.fillText(deltaText(dl), W - 22, 148);
+    font(750, 62); ctx.fillStyle = dl < 0 ? GREEN : AMBER; ctx.textAlign = 'right'; ctx.fillText(fmtGap(dl, 2), W - 22, 148);
     cap('DELTA', W - 22, 186, 'right');
   } else if (s.gapAhead && racing) {
     font(750, 62); ctx.fillStyle = INK; ctx.textAlign = 'right'; ctx.fillText(Math.abs(s.gapAhead.gap).toFixed(1), W - 22, 148);
-    cap('TO ' + (s.gapAhead.code || 'CAR'), W - 22, 186, 'right');
+    cap('TO ' + s.gapAhead.code, W - 22, 186, 'right');
   } else { font(750, 62); ctx.fillStyle = DIM; ctx.textAlign = 'right'; ctx.fillText(DASH + '.' + DASH + DASH, W - 22, 148); cap('DELTA', W - 22, 186, 'right'); }
   // bottom row: lap clock, aero mode, energy bar
-  font(750, 36); ctx.fillStyle = INK; ctx.textAlign = 'left'; ctx.fillText(racing ? runText(s.lapTime) : '0:00.0', 22, H - 18);
-  const m = s.aeroMode || 'high';
-  cap(String(AERO_SHORT[m] || m).toUpperCase(), W / 2, H - 22, 'center', m === 'low' ? ICE : m === 'brake' ? AMBER : DIM);
+  font(750, 36); ctx.fillStyle = INK; ctx.textAlign = 'left'; ctx.fillText(fmtRun(racing ? s.lapTime : 0).slice(0, -2), 22, H - 18);
+  const m = s.aeroMode;
+  cap(AERO_SHORT[m], W / 2, H - 22, 'center', m === 'low' ? ICE : m === 'brake' ? AMBER : DIM);
   const bx = W - 22 - 150, by = H - 40, bw = 150, bh = 16;
   ctx.fillStyle = 'rgba(159,216,255,.2)'; ctx.fillRect(bx, by, bw, bh);
   ctx.fillStyle = enCol; ctx.fillRect(bx, by, bw * e / 100, bh);
@@ -114,7 +105,7 @@ function drawDisplay(ctx, s, v, unit) {
   if (s.tc || s.abs) cap((s.tc ? 'TC ' : '') + (s.abs ? 'ABS' : ''), 22, 84, 'left', AMBER);
 }
 
-function createOnboard({ unitK, unitName }) {
+function createOnboard(units) {
   // the wheel's screen and its two smaller copies (mip levels)
   const levels = [0, 1, 2].map((m) => { const c = document.createElement('canvas'); c.width = DISPLAY_SIZE[0] >> m; c.height = DISPLAY_SIZE[1] >> m; return c; });
   const mctxs = levels.map((c, m) => { const x = c.getContext('2d'); if (m) x.imageSmoothingQuality = 'high'; return x; });
@@ -126,13 +117,14 @@ function createOnboard({ unitK, unitName }) {
     // quick in the cockpit, a slow tick otherwise (it is still on the wheel, far away)
     if (!s.wheelDisplay || now - last < (s.view === 'cockpit' ? 50 : 500)) return;
     last = now;
-    drawDisplay(dctx, s, Math.round(s.speed * unitK()), unitName());
+    const [scale, unit] = units();
+    drawDisplay(dctx, s, Math.round(s.speed * scale), unit);
     for (let m = 1; m < 3; m++) mctxs[m].drawImage(levels[m - 1], 0, 0, levels[m].width, levels[m].height);
     display.dirty = true;
   }
 
   // the web font arrives after boot: redraw the wheel's screen with it
-  if (document.fonts && document.fonts.ready) document.fonts.ready.then(() => { last = 0; });
+  document.fonts.ready.then(() => { last = 0; });
   return { update, display };
 }
 

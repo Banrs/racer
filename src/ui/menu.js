@@ -132,8 +132,7 @@ function navGuard(ms = 1000) {
 // m.guard (a navGuard, optional) can refuse the menu's input: nav and a row's click ask it first.
 function createMenu(host, hintEl, api) {
   const m = { pages: null, page: '', stack: [], rows: [], index: 0, guard: null };
-  host.setAttribute('role', 'menu');
-  host.setAttribute('aria-orientation', 'vertical');
+  host.setAttribute('role', 'group');
   // All descriptions share one grid cell. Its height follows the tallest
   // wrapped description on this page, even after a font or viewport change.
   // Moving the pointer can then change the description without moving a row
@@ -159,7 +158,7 @@ function createMenu(host, hintEl, api) {
     }
     row.prev.classList.toggle('off', atMin);
     row.next.classList.toggle('off', atMax);
-    row.node.setAttribute('aria-label', sc.label + ': ' + row.valEl.textContent);
+    row.node.setAttribute('aria-valuetext', row.valEl.textContent);
   }
   function step(row, dir, wrap) {
     const key = row.item.key, sc = SETTINGS_SCHEMA[key], v = api.get(key);
@@ -172,16 +171,11 @@ function createMenu(host, hintEl, api) {
       const i = cur < 0 ? (dir > 0 ? n - 1 : 0) : (wrap ? (cur + dir + n) % n : clamp(cur + dir, 0, n - 1));
       nv = opts[i][0];
     }
-    if (nv !== v) {
-      api.set(key, nv);
-      if (m.rows[m.index] !== row) return;  // a setting can rebuild this page
-      refresh(row);
-      if (hintEl) for (const r of m.rows) if (typeof r.item.hint === 'function') r.hint.textContent = hintText(r.item);
-    }
+    if (nv !== v) api.set(key, nv);          // (which shows the page again: one setting can change other rows)
   }
 
   m.show = (name, focus) => {
-    const def = m.pages[name];
+    const def = m.pages[name], top = name === m.page ? host.scrollTop : 0;      // (a page shown again stays where it is)
     m.page = name; m.rows = [];
     host.textContent = '';
     if (hintEl) hintEl.textContent = '';
@@ -190,8 +184,8 @@ function createMenu(host, hintEl, api) {
     if (def.title) { const hd = el('div', 'ag-mhead', def.title); hd.setAttribute('role', 'presentation'); host.append(hd); }
     for (const it of def.items) {
       if (it.node) { host.append(it.node()); continue; }
-      const node = el('div', 'ag-row' + (it.primary ? ' primary' : '') + (it.back ? ' back' : '') + (it.horizontal ? ' quick' : '') + (it.cls ? ' ' + it.cls : ''));
-      node.setAttribute('role', 'menuitem'); node.tabIndex = -1;
+      const node = el('div', 'ag-row' + (it.primary ? ' primary' : '') + (it.back ? ' back' : '') + (it.horizontal ? ' quick' : ''));
+      node.setAttribute('role', it.key ? 'spinbutton' : 'button');
       const row = { node, item: it };
       // Three kinds of row, each with its own look on the right:
       //   a setting: its value in a boxed ‹ value › stepper, changed in place
@@ -206,6 +200,7 @@ function createMenu(host, hintEl, api) {
         box.append(row.prev, row.valEl, row.next);
         val.append(box);
         node.append(val);
+        node.setAttribute('aria-label', SETTINGS_SCHEMA[it.key].label);
         refresh(row);
       } else if (it.detail && it.page) { node.classList.add('sub'); lab.append(el('small', 'sum', it.detail())); }
       else if (it.detail) node.append(el('span', 'val ro', it.detail()));
@@ -229,7 +224,7 @@ function createMenu(host, hintEl, api) {
       m.rows.push(row);
       host.append(node);
     }
-    host.scrollTop = 0;
+    host.scrollTop = top;
     m.focus(focus || 0);
     m.onShow?.(name);
   };
@@ -240,19 +235,18 @@ function createMenu(host, hintEl, api) {
     m.index = i;
     for (let k = 0; k < n; k++) {
       m.rows[k].node.classList.toggle('focus', k === i);
+      m.rows[k].node.tabIndex = k === i ? 0 : -1;
       m.rows[k].hint?.classList.toggle('current', k === i);
     }
     const row = m.rows[i];
     if (row.hint && typeof row.item.hint === 'function') row.hint.textContent = hintText(row.item);
     if (quiet) return;
-    try { row.node.focus({ preventScroll: true }); } catch (e) { /* focus is a nicety */ }
+    row.node.focus({ preventScroll: true });
     const r = row.node.getBoundingClientRect(), hr = host.getBoundingClientRect();
     if (r.top < hr.top) host.scrollTop -= hr.top - r.top; else if (r.bottom > hr.bottom) host.scrollTop += r.bottom - hr.bottom;
   };
   m.move = (dir) => {
-    const n = m.rows.length;
-    let i = m.index;
-    for (let k = 0; k < n; k++) { i = (i + dir + n) % n; if (m.rows[i].node.offsetParent !== null) break; }
+    const n = m.rows.length, i = (m.index + dir + n) % n;
     // past the first or last row: what lies beyond it (a card or a table under the rows) scrolls into view half a
     // page at a time before the focus wraps round
     const room = dir < 0 ? host.scrollTop : host.scrollHeight - host.clientHeight - host.scrollTop;
@@ -286,7 +280,7 @@ function createMenu(host, hintEl, api) {
     else if (a === 'accept') m.accept();
     else if (a === 'back') m.back();
   };
-  m.open = (pages, name) => { m.pages = pages; m.stack = []; m.show(name || 'main', 0); };
+  m.open = (pages, name) => { m.pages = pages; m.page = ''; m.stack = []; m.show(name || 'main', 0); };
   return m;
 }
 

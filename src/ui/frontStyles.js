@@ -1,9 +1,8 @@
 // The live demo stays visible behind the title. Geometry is shared by all
 // focus states. Changing selection only paints text and the two timing slashes.
 const FRONT_CSS = /* css */`
-.ag-title,.ag-boot{
-  --edge:5vw;--v:5.6vh;--accent:#ff8655;--paper:#f9f8f5;--sub:#c2c9d4;
-  --note:clamp(13px,1.8vmin,27px);--key:clamp(11px,1.55vmin,23px);
+.ag-title,.ag-boot,.ag-error,.ag-pause{
+  --edge:5vw;--v:5.6vh;
   display:grid;grid-template-rows:auto minmax(0,1fr) auto;grid-template-columns:minmax(0,1fr);
   padding:max(var(--pt),var(--v)) max(var(--pr),var(--edge)) max(var(--pb),var(--v)) max(var(--pl),var(--edge));
   overflow:hidden;color:var(--paper);isolation:isolate}
@@ -15,41 +14,8 @@ const FRONT_CSS = /* css */`
   background:linear-gradient(90deg,rgba(4,9,16,.76),rgba(4,9,16,.62) 36%,transparent 69%)}
 .ap-content{min-height:0;min-width:0;max-width:100%;width:clamp(435px,42vw,80vh);
   display:flex;flex-direction:column;justify-content:center;gap:clamp(10px,2.1vh,36px)}
-.ap-content .ag-menu{padding-right:2px;scrollbar-color:rgba(224,228,234,.47) transparent;overflow-x:hidden;touch-action:pan-y}
-.ap-content .ag-hint{font-size:var(--note);font-weight:460;line-height:1.32;min-height:2.64em;
-  letter-spacing:.012em;color:var(--sub);text-shadow:0 1px 5px #03070e}
-.ap-content .ag-row{transition:background-color .12s,color .12s;box-shadow:none;background:none;border-color:#edf3ff28;
-  color:var(--paper);text-shadow:none;min-height:clamp(41px,6.35vh,112px);padding:0 .85em;gap:.68em;
-  font-size:clamp(15px,2.12vmin,36px);font-weight:550;letter-spacing:0}
-.ap-content .ag-row::before{display:none}
-.ap-content .ag-row.primary{font-size:clamp(16px,2.42vmin,42px);font-weight:810;letter-spacing:.03em;
-  font-style:italic;font-stretch:108%;color:var(--accent);border-color:var(--accent)}
-.ap-content .ag-row.back{color:var(--sub);border:none}
-.ap-content .ag-row .go{font-size:1.45em;color:inherit;line-height:1}
-.ap-content .ag-row.primary .go{font-size:1.15em}
-.ap-content .ag-row .sum,.ap-content .ag-row .val.ro{color:var(--sub);font-weight:470;font-size:.9em;letter-spacing:0}
-.ap-content .ag-row.sub .lab{flex:1;flex-direction:row;align-items:baseline;justify-content:space-between;gap:1em}
-.ap-content [data-page]:not([data-page="main"]) .ag-row .lab{white-space:normal;overflow-wrap:anywhere}
-.ap-content .ag-row .sl{width:min(11vw,calc(var(--u)*5))}
-.ap-content .ag-row .step{background:none;border:none;min-width:clamp(175px,24vmin,390px)}
-.ap-content .ag-row .val{font-stretch:96%;font-weight:620;letter-spacing:.005em;min-width:0}
-.ap-content .ag-row .arr{color:inherit;padding:.46em .58em;font-size:1.23em;opacity:.8}
-.ap-content .ag-row .arr.off{opacity:.27}
-.ap-content .ag-row .arr:hover{background:#080f1b1c}
-.ap-content .ag-row.focus{background:var(--accent);color:#100e0d;border-color:transparent}
-.ap-content .ag-row.focus :is(.go,.val.ro,.sum){color:inherit}
-.ap-content .ag-row.focus .sl{background:#0003}
-.ap-content .ag-row.focus .sl i{background:currentColor}
-.ap-content .ag-mhead{font-size:clamp(26px,4.5vmin,80px);color:var(--paper);line-height:1;
-  letter-spacing:-.03em;font-weight:830;font-stretch:102%;font-style:italic;margin:0 0 .5em}
-.ap-content .ag-mhead::after{display:none}
-.ap-content :is(.ag-keys,.ag-card,.ag-model-credits,.ag-lobby){font-size:var(--note);line-height:1.4}
-.ag-model-credits{flex:none;user-select:text;-webkit-user-select:text;overflow-wrap:anywhere;line-height:1.5}
-.ag-model-credits h3{margin:.75em 0 0;color:var(--glow-hot);font-size:.87em}
-.ag-model-credits .credit-model span{font-size:.95em;opacity:.9;color:var(--sub,#c2c9d4)}
-.ag-model-credits .credit-model>a{justify-self:start;font-weight:650}
-.ag-model-credits a:is(:focus-visible,:hover){color:var(--glow-hot)}
-.ap-content .ag-menu:has(.ag-model-credits,.ag-keys) .ag-row.back{margin-bottom:.4em}
+.ag-pause{grid-template-rows:minmax(0,1fr)}
+.ps-sub{margin:0 0 1.8em}
 
 /* Race modes are type on the world. The second line of actions uses a smaller
    scale and shares a row. Keep every hit target still when switching modes. */
@@ -74,7 +40,7 @@ const FRONT_CSS = /* css */`
 .ap-content [data-page="main"] .ag-row.quick.focus .lab{text-decoration:underline;text-underline-offset:.3em;text-decoration-thickness:.1em}
 .ap-help{display:flex;align-items:center;gap:1.75em;min-height:1.95em;font-size:var(--key);font-weight:550;color:#e4e8ee}
 .ap-help span{display:flex;align-items:center}
-.ap-help kbd:last-child{margin-right:.6em}
+.ap-help kbd:is(:last-child,:has(+.pad)){margin-right:.6em}
 .ag-title:has([data-page="main"]) .ap-back,.ag-title:not(:has(.step)) .ap-adjust{display:none}
 .ap-course{position:absolute;right:max(var(--edge),var(--pr));bottom:max(var(--v),var(--pb));display:flex;
   align-items:center;gap:2.3vmin;text-align:right;color:#e0e7ee;text-shadow:0 1px 6px #000}
@@ -133,29 +99,28 @@ const FRONT_CSS = /* css */`
   .ap-course{right:auto;left:max(var(--pl),var(--edge));gap:3vw;flex-direction:row-reverse;text-align:left}
   .ag-title:not(:has([data-page="main"])) .ap-course,.ag-title:has([data-page="main"]) .ap-help{display:none}
   .ag-title:has([data-page="main"]){grid-template-rows:auto minmax(0,1fr) max(65px,12vmin)}
-  .ap-content .ag-row .step{min-width:0}
-  .ap-content .ag-row .val em{min-width:4.1em}
-  .ap-content .ag-row .sl{width:14vw}
-  .ap-content .ag-row .arr{padding:.5em .58em}
-  .ap-content .ag-keys{font-size:max(10px,1.45vmin);column-gap:.5em;padding-inline:0}
+  .ag-row .step{min-width:0}
+  .ag-row .val em{min-width:4.1em}
+  .ag-row .sl{width:14vw}
+  .ag-row .arr{padding:.5em .58em}
+  .ag-keys{font-size:max(10px,1.45vmin);column-gap:.5em;padding-inline:0}
   .bt-course{grid-template-columns:1fr;align-content:center;justify-items:center;gap:5vh}
   .bt-copy{width:100%;gap:1.4vh}
   .bt-copy h1{font-size:clamp(23px,min(10.4vw,8.4vh),88px)}
   .bt-plan{width:94%;height:min(51vw,31vh)}
 }
 @media (max-width:480px){
-  .ag-title,.ag-boot{--v:4vh}
-  .ap-content .ag-row{padding:0 .44em;gap:.3em;font-size:14px;min-height:max(42px,6.1vh)}
-  .ap-content .ag-row .val{font-stretch:84%}
-  .ap-content .ag-row .arr{padding:.45em .53em}
-  .ap-content .ag-row .lab{white-space:normal;overflow-wrap:anywhere}
-  .ap-content .ag-row.sub .lab{flex-direction:column;gap:.1em}
-  .ap-content .ag-row.sub .sum:empty{display:none}
-  .ap-content .ag-row .sum{font-size:.88em}
-  .ap-content .ag-row .val.ro{white-space:normal;text-align:right}
-  .ap-content .ag-row .sl{width:9vw}
-  .ap-content .ag-mhead{margin-bottom:.35em}
-  .ap-content .ag-keys{grid-template-columns:1fr 1.35fr .78fr}
+  .ag-title,.ag-boot,.ag-error,.ag-pause{--v:4vh}
+  .ag-row{padding:0 .44em;gap:.3em;font-size:14px;min-height:max(42px,6.1vh)}
+  .ag-row .val{font-stretch:84%}
+  .ag-row .arr{padding:.45em .53em}
+  .ag-row.sub .lab{flex-direction:column;gap:.1em}
+  .ag-row.sub .sum:empty{display:none}
+  .ag-row .sum{font-size:.88em}
+  .ag-row .val.ro{white-space:normal;text-align:right}
+  .ag-row .sl{width:9vw}
+  .ag-mhead{margin-bottom:.35em}
+  .ag-keys{grid-template-columns:1fr 1.35fr .78fr}
   .ap-plan{width:17vw;height:15vw}
   .ap-course b{font-size:4.7vw}
   .ap-course span{font-size:clamp(10px,2.65vw,13px);letter-spacing:.01em}
@@ -163,7 +128,8 @@ const FRONT_CSS = /* css */`
   .ap-help{justify-content:space-between}
 }
 @media (max-height:530px) and (min-aspect-ratio:6/5){
-  .ag-title,.ag-boot{--v:4vh;--edge:4vw;--note:12px}
+  .ag{--note:12px}
+  .ag-title,.ag-boot,.ag-error,.ag-pause{--v:4vh;--edge:4vw}
   .ag-title:has(.ag-menu:not([data-page="main"])){grid-template-columns:minmax(0,1fr) minmax(0,54%);gap:2vw}
   .ag-title:not(:has([data-page="main"])) .ap-content{display:contents}
   .ag-title:not(:has([data-page="main"])) .ag-menu{grid-column:2;grid-row:1/-1;align-self:center;max-height:100%}
@@ -172,11 +138,11 @@ const FRONT_CSS = /* css */`
   .ag-title:has(.ag-menu:not([data-page="main"]))::before{background:#030815a6}
   .ap-help{flex-wrap:wrap;font-size:10px}
   .ap-content{gap:1.4vh}
-  .ap-content .ag-row{min-height:36px;font-size:14px;padding-inline:.5em}
-  .ap-content .ag-row .step{min-width:0}
-  .ap-content .ag-row .val{font-stretch:85%}
-  .ap-content .ag-row .arr{padding:.45em .5em}
-  .ap-content .ag-mhead{font-size:22px;margin-bottom:.35em}
+  .ag-row{min-height:36px;font-size:14px;padding-inline:.5em}
+  .ag-row .step{min-width:0}
+  .ag-row .val{font-stretch:85%}
+  .ag-row .arr{padding:.45em .5em}
+  .ag-mhead{font-size:22px;margin-bottom:.35em}
   .ap-content [data-page="main"] .ag-row:not(.quick){font-size:min(7.8vh,4.8vw)}
   .ap-content [data-page="main"] .ag-row.quick{margin-top:2vh}
   .ap-content:has([data-page="main"]){gap:1vh}

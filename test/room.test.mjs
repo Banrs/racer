@@ -363,7 +363,7 @@ test('a driver whose link stalls for four seconds keeps their place, and all the
     c.s.write(Buffer.concat([...held, say({ type: 'away', away: false })]));
     await until('the last of it', () => away === 1);
     assert.equal(states, 480);
-    assert.equal(times(c.rx, '"type":"pong"'), 4);
+    await until('the four answers', () => times(c.rx, '"type":"pong"') === 4);
     assert.ok(!c.closed);
   } finally { await shut(server); }
 });

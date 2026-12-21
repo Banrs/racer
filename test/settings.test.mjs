@@ -103,6 +103,11 @@ test('results: a car without a result shows its laps, never a time', () => {
   assert.deepEqual(v.stats, [['Race time', '6:52.500'], ['Best lap', '1:20.200', ''], ['Top speed', '324', '', 'KM/H'], ['Race fastest', '1:19.900', '', 'MAR']]);
   assert.deepEqual(table(v), [['1', 'MAR', '6:50.000', 'rs-row'], ['2', 'YOU', '+2.500', 'rs-row me'], ['3', 'HAR', 'Lap 5/5', 'rs-row prov'], ['4', 'LIN', 'Lap 5/5', 'rs-row prov'], ['5', 'ROM', 'Lap 4/5', 'rs-row prov']]);
   assert.equal(v.rows[0].bestCls, 'bl best');
+  // places won and lost since the grid (a car's index is its slot): not in qualifying, nor for a car thrown out
+  const moved = (o, more) => resultsView({ ...r, ...more, classification: [home(1, 'HAR', 410, 0, { car: 3 }), home(2, 'YOU', 412, 2, { car: 1 }), home(3, 'MAR', 415, 5, { car: 0, ...o })] }, 3.6, 'KM/H').rows.map((e) => e.moved);
+  assert.deepEqual(moved(), [3, 0, -2]);
+  assert.deepEqual(moved({ dsq: true }), [3, 0, 0]);
+  assert.deepEqual(moved({}, { qualifying: {} }), [0, 0, 0]);
   assert.equal(v.rows[2].best, DASH);
   // a rival comes home ahead on time (a penalty for the driver): the same page, one place down
   r.place = 3; r.totalTime = 417.5;

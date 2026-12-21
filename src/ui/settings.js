@@ -129,7 +129,8 @@ const NOLAP = fmtLap(0);
 // race time would be. In a timed race the flag has fallen for every car still running (flagged), and a car that took
 // it laps down reads so. career: what the session earned (ui/career.js results: { stats, note, head }), set in after
 // the race's own figures: a time trial shows its lap and medals in place of the race time and best lap (and no place;
-// qualifying its place on the grid), a season's round its points in place of the speeds.
+// qualifying its place on the grid), a season's round its points in place of the speeds. moved: the places won since the
+// grid, less than 0 for places lost (a car's index is its grid slot).
 function resultsView(r, speedK, speedUnit, career) {
   r = r || {};
   const place = r.place || 0, laps = r.laps || 0, fl = r.fastestLap || null, out = !r.dsq && !!r.provisional;
@@ -147,7 +148,7 @@ function resultsView(r, speedK, speedUnit, career) {
     const running = !e.dsq && !!e.provisional, done = e.lapsDone || 0;
     const isFl = !!fl && (fl.car != null && e.car != null ? e.car === fl.car : e.code === fl.code);
     return {
-      me: !!e.isPlayer, cls: 'rs-row' + (e.isPlayer ? ' me' : '') + (running && !r.final ? ' prov' : ''), pos: String(e.place), color: e.color || '#8a8f9c',
+      me: !!e.isPlayer, cls: 'rs-row' + (e.isPlayer ? ' me' : '') + (running && !r.final ? ' prov' : ''), pos: String(e.place), moved: r.qualifying || e.dsq ? 0 : e.car + 1 - e.place, color: e.color || '#8a8f9c',
       code: e.code, name: e.name, team: e.team || '', tyre: e.tyre || '', best: e.bestLap > 0 ? fmtLap(e.bestLap) : DASH, bestCls: 'bl' + (isFl ? ' best' : ''),
       time: e.dsq ? 'DSQ' : e.noTime ? 'No time' : running ? (r.final ? done + '/' + laps + ' laps' : r.flagged ? 'Final lap' : 'Lap ' + Math.min(done + 1, laps) + '/' + laps)
         : e.lapsDown > 0 ? '+' + lapsText(e.lapsDown) : e.gap === 0 || e.gap == null ? fmtLap(e.time) : fmtGap(e.gap, 3),

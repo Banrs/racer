@@ -7,7 +7,7 @@ import { UI_CSS } from './styles.js';
 import { wordmark, titleHtml, bootHtml, titlePage, courseSvg, drawAlps } from './front.js';
 import { createOnboard } from './onboard.js';
 import { AID_KEYS, assistsOf, circuitOf, lapsText, raceLength, lengthText, carsText, conditionsText, kickerText, introSunT, MENU_CARS, SETTINGS_SCHEMA, DASH, NOLAP, AERO_NAMES, gearText, el, addStat, UNITS, km3, fmtLap, fmtRun, fmtClock, fmtGap, resultsView, validSetting, loadSettings, saveSettings } from './settings.js';
-import { DIAL_SVG, placeSun, buildLegend, drawTopo, navGuard, createMenu } from './menu.js';
+import { DIAL_SVG, placeSun, buildLegend, navGuard, createMenu } from './menu.js';
 import { createMinimap } from './minimap.js';
 import { createCareer } from './career.js';
 import { startSetting } from '../game/game.js';
@@ -51,7 +51,7 @@ const HUD_HTML = `<div class="hud-pos">
   <pre class="hud-net" data-r="net" title="Click to copy" hidden></pre>
   <div class="hud-start" data-r="startLights"><i></i><i></i><i></i><i></i><i></i></div>
   <div class="hud-mid"><div class="hud-msg" data-r="msg"><i data-r="msgIc"></i><span data-r="msgTxt"></span></div><div class="hud-warn" data-r="warn">Wrong way</div>
-  <div class="hud-reset" data-r="reset"><kbd>R</kbd>Reset to track</div>
+  <div class="hud-reset" data-r="reset"><kbd>R</kbd><kbd class="pad">Back</kbd>Reset to track</div>
   <div class="hud-form" data-r="form"><div class="t" data-r="formTitle">Rolling start</div><div class="s ag-cap" data-r="formHint">Hold position until the line</div><div class="c" data-r="formC"></div><div class="k" data-r="formSkip">Skip to the start</div></div></div>`;
 
 // Writes to the page, each only where the value changed (an attribute the page has already is not written again).
@@ -90,19 +90,18 @@ function createUI(root, handlers) {
   // ---------------------------------------------------------------- DOM
   const ag = el('div', 'ag');
   ag.innerHTML = `<section class="ag-sec ag-hud" aria-hidden="true">${HUD_HTML}</section>
-    <div class="ag-scrim"></div><canvas class="ag-topo" aria-hidden="true"></canvas>
+    <div class="ag-scrim"></div>
     ${bootHtml}
-    <section class="ag-sec ag-error" role="alert"><div class="er-in">${wordmark}<h1 data-r="errT"></h1><p data-r="errD"></p></div></section>
+    <section class="ag-sec ag-error" role="alert"><div class="bt-sky" aria-hidden="true"><canvas></canvas></div>${wordmark}<div class="er-in"><h1 data-r="errT"></h1><p data-r="errD"></p></div></section>
     ${titleHtml}
     <section class="ag-sec ag-intro"><div class="in-card"><div class="ag-cap in-kick" data-r="inKick"></div><h1 data-r="inName"></h1>
     <div class="in-facts" data-r="inFacts"></div><div class="in-cond">${DIAL_SVG}<span data-r="inCond"></span></div>
-    <div class="in-skip ag-cap" data-r="inSkip" role="button" tabindex="0"><kbd>Enter</kbd><span>Skip</span></div></div><div class="in-map" data-r="inMap"></div></section>
-    <section class="ag-sec ag-pause" role="dialog" aria-modal="true" aria-label="Paused"><div class="ag-col ps-col"><div><div class="ps-head">Paused</div><div class="ag-cap ps-sub" data-r="psSub"></div></div>
-    <div class="tl-side"><div class="ag-menu" data-r="pauseMenu"></div><p class="ag-hint" data-r="pauseHint"></p></div></div></section>
+    <div class="in-skip ag-cap" data-r="inSkip" role="button" tabindex="0"><kbd>Enter</kbd><kbd class="pad">A</kbd><span>Skip</span></div></div><div class="in-map" data-r="inMap"></div></section>
+    <section class="ag-sec ag-pause" role="dialog" aria-modal="true" aria-label="Paused"><div class="ap-content"><div class="ag-menu" data-r="pauseMenu"></div><p class="ag-hint" data-r="pauseHint"></p></div></section>
     <section class="ag-sec ag-results" role="dialog" aria-modal="true" aria-label="Race results"><div class="rs-wrap"><div class="rs-side"><div class="rs-top">
     <div class="rs-place"><span class="p">P</span><b class="n" data-r="rsPlace"></b><span class="of" data-r="rsOf"></span></div>
-    <div class="rs-head" data-r="rsHead"></div></div><div class="rs-stats" data-r="rsStats"></div><p class="rs-note" data-r="rsNote" hidden></p>
-    <div class="ag-menu" data-r="resultsMenu"></div></div><div class="rs-table"><div class="rs-row hd"><span class="pl">Pos</span><span></span><span>Car</span><span>Driver</span>
+    <div class="ag-mhead" data-r="rsHead"></div></div><div class="rs-stats" data-r="rsStats"></div><p class="rs-note" data-r="rsNote" hidden></p>
+    <div class="ag-menu" data-r="resultsMenu"></div></div><div class="rs-table"><div class="rs-row hd"><span class="pl">Pos</span><span class="mv"></span><span></span><span>Car</span><span>Driver</span>
     <span class="tm">Team</span><span class="bl">Best lap</span><span class="tt">Time</span></div><div class="rs-scroll" data-r="rsRows"></div></div></div></section>
     <div class="ag-toast"><div class="hud-msg" data-r="toast"><i data-r="toastIc"></i><span data-r="toastTxt"></span></div></div><p class="ag-live" data-r="live" aria-live="polite"></p>
     <div class="ag-touch"><div class="tc-pad tc-steer" data-r="tSteer"><i data-r="tMark"></i></div><div class="tc-pad tc-brk" data-r="tBrk">BRAKE</div>
@@ -113,7 +112,6 @@ function createUI(root, handlers) {
   ag.querySelectorAll('[data-r]').forEach((n) => { R[n.dataset.r] = n; });
   const secs = {};
   for (const k of ['hud', 'boot', 'error', 'title', 'intro', 'pause', 'results']) secs[k] = ag.querySelector('.ag-' + k);
-  const topo = ag.querySelector('.ag-topo');
   const sun = secs.hud.querySelector('.sun');
   const introSun = secs.intro.querySelector('.sun');
   const startLampEls = Array.from(R.startLights.children);
@@ -488,7 +486,8 @@ function createUI(root, handlers) {
   function pause() { if (ui.screen !== 'hud') return; ui.showPause(); call('onPause'); }
   const pausePages = Object.assign({
     // (a network race runs on behind the menu, and cannot be restarted from here)
-    main: { onBack: resume, get items() { return [
+    paused: { title: 'Paused', onBack: resume, get items() { return [
+      { node: () => el('p', 'ag-cap ps-sub', pauseText()) },
       { label: 'Resume', primary: true, run: resume, hint: ui.online ? 'The race goes on: the AI drives your car while this menu is open.' : '' },
       ...(ui.online ? [] : [{ label: session === 'Race' ? 'Restart race' : 'Restart lap', run: () => call('onRestart'), hint: 'Return to the start.' }]),
       { label: 'Settings', page: 'settings', hint: 'Changes apply immediately.' },
@@ -672,6 +671,7 @@ function createUI(root, handlers) {
       text(row.pl, String(e.place)); text(row.cd, e.code); prop(row.cb, '--c', e.color || '#8a8f9c');
       data(row.cd, 't', e.tyre || '');        // (a race on tyres that wear: the compound each driver is on, as a letter in its colour)
       text(row.gp, racing && !e.isPlayer ? fmtGap(e.gap - meGap, 3) : '');
+      cls(row.gp, 'gp' + (racing && Math.abs(idx - me) === 1 && Math.abs(e.gap - meGap) < 1 ? ' near' : ''));      // (the fight the driver is in)
     }
     const mp = st[me].place;
     if (was) {
@@ -870,13 +870,9 @@ function createUI(root, handlers) {
   };
 
   // ---------------------------------------------------------------- screens
-  let topoKey = '';
-  function refreshTopo() {
-    const sc = ui.screen;
-    if (sc === 'boot') { drawAlps(R.sky); return; }
-    if (sc !== 'error' && sc !== 'pause' && sc !== 'results') return;
-    const key = topo.clientWidth + 'x' + topo.clientHeight;
-    if (key !== topoKey) { topoKey = key; drawTopo(topo); }
+  function refreshSky() {
+    const sky = secs[ui.screen].querySelector('.bt-sky');
+    if (sky) drawAlps(sky.firstChild);
   }
   function setScreen(name) {
     rateStart = null; R.rate.hidden = true;
@@ -889,7 +885,7 @@ function createUI(root, handlers) {
     secs.title.inert = name !== 'title';
     for (const k in secs) secs[k].classList.toggle('on', k === name || (k === 'hud' && name === 'pause'));
     if (toHud && left > 0.3) ui.message(t.shown[0], t.shown[1], left, t.shown[2]);
-    refreshTopo();
+    refreshSky();
   }
   ui.loadingTrack = (track, length) => {
     R.bootPlan.innerHTML = courseSvg(track, true);
@@ -973,11 +969,13 @@ function createUI(root, handlers) {
     R.formSkip.hidden = ui.online && !lobbyView.isHost;      // (in a network race only the host can skip)
     setScreen('hud');
   };
-  ui.showPause = () => {
+  function pauseText() {
     const s = S.lastSnap;
-    const lap = !s ? '' : s.timeLeft > 0 ? fmtClock(Math.ceil(s.timeLeft)) + ' left' : s.timeLeft === 0 ? timeUpText(s) : 'Lap ' + s.lap + '/' + s.laps;
-    R.psSub.textContent = s && s.phase !== 'formation' ? lap + ' · P' + (s.place || DASH) : minimap.track.name;
-    pauseMenu.open(pausePages, 'main');
+    if (!s || s.phase === 'formation') return minimap.track.name;
+    return (s.timeLeft > 0 ? fmtClock(Math.ceil(s.timeLeft)) + ' left' : s.timeLeft === 0 ? timeUpText(s) : 'Lap ' + s.lap + '/' + s.laps) + ' · P' + (s.place || DASH);
+  }
+  ui.showPause = () => {
+    pauseMenu.open(pausePages, 'paused');
     setScreen('pause');
   };
   // results: the page shows resultsView (settings.js) with the career's part (career.js: a time trial's medal and
@@ -996,11 +994,12 @@ function createUI(root, handlers) {
       const e = v.rows[i];
       let row = rsRows[i];
       if (!row) {
-        row = rsRows[i] = { row: el('div'), pl: el('span', 'pl'), cb: el('span', 'cb'), cd: el('span', 'cd'), nm: el('span', 'nm'), tm: el('span', 'tm'), bl: el('span'), tt: el('span', 'tt') };
-        row.row.append(row.pl, row.cb, row.cd, row.nm, row.tm, row.bl, row.tt);
+        row = rsRows[i] = { row: el('div'), pl: el('span', 'pl'), mv: el('span'), cb: el('span', 'cb'), cd: el('span', 'cd'), nm: el('span', 'nm'), tm: el('span', 'tm'), bl: el('span'), tt: el('span', 'tt') };
+        row.row.append(row.pl, row.mv, row.cb, row.cd, row.nm, row.tm, row.bl, row.tt);
         R.rsRows.append(row.row);
       }
       cls(row.row, e.cls); text(row.pl, e.pos); prop(row.cb, '--c', e.color); text(row.cd, e.code); text(row.nm, e.name);
+      cls(row.mv, 'mv' + (e.moved > 0 ? ' up' : e.moved < 0 ? ' dn' : '')); text(row.mv, e.moved ? String(Math.abs(e.moved)) : '');
       data(row.nm, 't', e.tyre);              // (the compound each driver ran)
       text(row.tm, e.team); cls(row.bl, e.bestCls); text(row.bl, e.best); text(row.tt, e.time);
       if (e.me) meRow = row.row;
@@ -1026,6 +1025,7 @@ function createUI(root, handlers) {
   function skipIntro() { call('onSkipIntro'); }
   // key, repeat: the keydown behind it (none from a gamepad)
   ui.nav = (a, key, repeat) => {
+    if (!key) data(ag, 'pad', '1');                  // (the prompts show the gamepad's buttons until a key is pressed)
     const sc = ui.screen;
     if (a === 'pause') { if (sc === 'hud') pause(); else if (sc === 'pause') resume(); return; }
     if (sc === 'intro') { if (a === 'accept' || a === 'back') skipIntro(); return; }
@@ -1033,6 +1033,7 @@ function createUI(root, handlers) {
     if (m) m.nav(a, key, repeat);
   };
   function onKey(e) {
+    data(ag, 'pad', '');
     if (e.defaultPrevented || e.ctrlKey || e.metaKey || e.altKey) return;
     const sc = ui.screen, k = e.code;
     // typing a name or a server address: Enter leaves the field (and connects from it), Up/Down leave it for the
@@ -1101,7 +1102,7 @@ function createUI(root, handlers) {
   let resizeTimer = 0;
   function onResize() {
     clearTimeout(resizeTimer);
-    resizeTimer = setTimeout(() => { minimap.invalidate(); refreshTopo(); }, 120);
+    resizeTimer = setTimeout(() => { minimap.invalidate(); refreshSky(); }, 120);
   }
   window.addEventListener('resize', onResize);
 

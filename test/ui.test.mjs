@@ -112,6 +112,24 @@ test('the HUD\'s header and the pause menu name the session: a race, a time tria
   assert.deepEqual([header(), paused()], ['Race', 'Restart race']);
 });
 
+test('the tower marks the car just ahead or behind while it is within a second', () => {
+  const { ui, at } = start();
+  const update = (gaps, phase = 'racing') => {
+    wait(1000);
+    ui.update({
+      phase, standings: gaps.map((gap, i) => ({ id: i, place: i + 1, code: 'C' + i, gap, isPlayer: i === 2 })), place: 3, cars: gaps.length, lap: 1, laps: 3, timeLeft: -1, raceTime: 60, lapTime: 60, lastLap: 0, bestLap: 0,
+      sector: 0, sectors: [0, 1, 2].map(() => ({ time: 0, state: 'none' })), minimap: { playerIndex: 0, cars: [0, 0], n: 1 }, speed: 60, rpm: 9000, rpmShift: 12000, gear: 4, throttle: 1, brake: 0, boostEnergy: 1,
+      energyName: 'Hybrid', aeroMode: 'high', evening: -1, startLights: 0,
+    });
+    return at('tower').querySelectorAll('.near').map((n) => n.textContent);
+  };
+  ui.showIntro(INTRO);
+  ui.showHud();
+  assert.deepEqual(update([0, 4.2, 5, 5.9, 5.95]), ['−0.800', '+0.900'], 'the two next to the player, not a third within the second');
+  assert.deepEqual(update([0, 3.9, 5, 5.4, 5.95]), ['+0.400']);
+  assert.deepEqual(update([0, 4.9, 5, 5.1, 5.95], 'formation'), []);
+});
+
 test('left and right move between the results\' two buttons, which stand side by side in portrait', () => {
   const { ui, at } = start(), focused = () => at('resultsMenu').querySelector('.focus').textContent;
   ui.showIntro(INTRO);
@@ -122,6 +140,16 @@ test('left and right move between the results\' two buttons, which stand side by
   assert.equal(focused(), second);
   ui.nav('left');
   assert.equal(focused(), first);
+});
+
+test('the prompts show the gamepad\'s buttons from its first press until a key is pressed', () => {
+  const { ui, at } = start(), ag = at('titleMenu').parentNode.parentNode.parentNode, pad = () => ag.dataset.pad;
+  ui.showTitle(TITLE);
+  assert.equal(pad(), undefined);
+  ui.nav('down');
+  assert.equal(pad(), '1');
+  fire(window, 'keydown', { code: 'ArrowDown' });
+  assert.equal(pad(), undefined);
 });
 
 test('the results take no key or button for their first second, and later finishers refresh them in place', () => {

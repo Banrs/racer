@@ -15,8 +15,8 @@ const titleHtml = `<section class="ag-sec ag-title" aria-label="Alpenglow">
   <div class="ap-help" aria-hidden="true">
     <span><kbd>↑</kbd><kbd>↓</kbd> Move</span>
     <span class="ap-adjust"><kbd>←</kbd><kbd>→</kbd> Adjust</span>
-    <span><kbd>Enter</kbd> Select</span>
-    <span class="ap-back"><kbd>Esc</kbd> Back</span>
+    <span><kbd>Enter</kbd><kbd class="pad">A</kbd> Select</span>
+    <span class="ap-back"><kbd>Esc</kbd><kbd class="pad">B</kbd> Back</span>
   </div>
   <div class="ap-course"><div data-r="tag"></div><div class="ap-plan" data-r="titlePlan"></div></div>
 </section>`;
@@ -30,7 +30,7 @@ function titlePage(menu, name) {
 }
 
 const bootHtml = `<section class="ag-sec ag-boot" aria-label="Loading circuit">
-  <div class="bt-sky" aria-hidden="true"><canvas data-r="sky"></canvas></div>
+  <div class="bt-sky" aria-hidden="true"><canvas></canvas></div>
   ${wordmark}
   <div class="bt-course">
     <div class="bt-copy"><div class="bt-label">Loading circuit</div>

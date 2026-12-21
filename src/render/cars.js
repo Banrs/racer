@@ -949,7 +949,7 @@ ${model.id === 'redbull_rb17' ? `  // Titanium tailpipe after hard use: straw at
     let wp = view.camPos.xyz + ray / in.pos.w;
     s = wetCar(s, wp, palette.flow, lp, lfw, in.ry, in.rz, zone, interior);
   }
-  return packG(s, velocityFrom(vec4f(ndc, 0.0, 1.0), vec4f(in.prev.xy, 0.0, in.prev.z)));
+  return packG(s, velocityFrom(vec4f(ndc + view.shift.xy, 0.0, 1.0), vec4f(in.prev.xy, 0.0, in.prev.z)));
 }
 
 // ---- contact occlusion under the car: multiplies the ambient-occlusion channel of whatever lies beneath

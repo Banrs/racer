@@ -19,7 +19,8 @@ import { PausedFrames } from '../src/render/paused.js';
 import { SETTINGS_SCHEMA } from '../src/ui/settings.js';
 import { Post } from '../src/render/post.js';
 import { CASCADES, WGSL_SHADOWS, Shadows } from '../src/render/shadows.js';
-import { VIEW_FLOATS } from '../src/render/common.js';
+import { VIEW_FLOATS, V } from '../src/render/common.js';
+import { Mirrors } from '../src/render/mirrors.js';
 import { CAR_WGSL } from '../src/render/cars.js';
 import { driverHeadRig, prototypeCar } from '../src/world/carslot.js';
 import { CAR_FERRARI_SF26 } from '../src/world/cars/ferrari_sf26.js';
@@ -509,6 +510,23 @@ test('Shadow cascades cover the whole view frustum, and the first one does not f
             }
           }
         }
+      }
+    }
+  }
+});
+
+test('a still point seen in an off-axis mirror has no motion, whatever the jitter of the frame', () => {
+  // (the fragment's side of pixelVelocity in common.js: the pixel's ndc, less the jitter slot, plus the view's shift,
+  // against the same point through the unjittered projection, which is what the previous frame's position carries)
+  const mv = { data: new Float32Array(VIEW_FLOATS), set(world, proj, jx, jy) { this.nj = Float32Array.from(proj); this.proj = Float32Array.from(proj); this.proj[8] -= jx; this.proj[9] -= jy; } };
+  const main = { data: new Float32Array(VIEW_FLOATS) }, x = [1, 0, 0], y = [0, 1, 0], z = [0, 0, 1];
+  for (const tan of [[0.25, 0.6, -0.2, 0.02], [-0.3, 0.1, -0.05, 0.12], [-0.6, 0.6, -0.3, 0.3]]) {
+    for (let frame = 0; frame < 8; frame++) {
+      Mirrors.prototype._setView.call({}, mv, { main, frame }, [0, 0, 0], x, y, z, tan, 0.05, 256, 128, false);
+      const p = [(tan[0] + tan[1]) * 7, (tan[2] + tan[3]) * 9, -20], d = mv.data;
+      for (const k of [0, 1]) {
+        const ndc = (P) => (P[5 * k] * p[k] + P[8 + k] * p[2]) / -p[2];
+        assert.ok(Math.abs(ndc(mv.proj) - d[V.jitter + k] + d[V.shift + k] - ndc(mv.nj)) < 1e-6, `tan ${tan}, frame ${frame}, axis ${k}`);
       }
     }
   }

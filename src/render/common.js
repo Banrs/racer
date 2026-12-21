@@ -18,13 +18,13 @@ const SHADOW_FORMAT = 'depth32float';
 const MODEL = { LIT: 0, FOLIAGE: 1, CLEARCOAT: 2, GRASS: 3, ROAD: 4, SOFFIT: 5, REFLECTOR: 6 };
 
 // View uniform: mat4s then vec4s only, so the JS side writes plain float offsets.
-const VIEW_FLOATS = 128;
+const VIEW_FLOATS = 132;
 // The rain occlusion map (renderer.js): the venue's top surfaces seen from straight above, as depth below RAIN_TOP over RAIN_RANGE (m).
 const RAIN_TOP = 1500, RAIN_RANGE = 2000;
 const V = {
   viewProj: 0, viewProjNJ: 16, prevViewProjNJ: 32,
   camPos: 48, camRight: 52, camUp: 56, camFwd: 60, size: 64, jitter: 68,
-  sunDir: 72, sunColor: 76, fog: 80, wind: 84, misc: 88, misc2: 92, prevDt: 96, pad: 100, outSize: 104, tracks: 108, rain: 112, preExp: 116, venue: 120, follow: 124,
+  sunDir: 72, sunColor: 76, fog: 80, wind: 84, misc: 88, misc2: 92, prevDt: 96, pad: 100, outSize: 104, tracks: 108, rain: 112, preExp: 116, venue: 120, follow: 124, shift: 128,
 };
 
 const WGSL_VIEW = /* wgsl */`
@@ -37,7 +37,7 @@ struct View {
   camUp: vec4f,             // xyz, w = frame index
   camFwd: vec4f,            // xyz, w = dt
   size: vec4f,              // w, h, 1/w, 1/h
-  jitter: vec4f,            // current xy and previous xy, in NDC units
+  jitter: vec4f,            // xy = what a view ray takes off the ndc: this frame's jitter, plus an off-axis view's shift; zw = previous jitter
   sunDir: vec4f,            // unit vector toward the sun, w = sun visibility at camera (0..1)
   sunColor: vec4f,          // direct illuminance at the ground (lux, rgb), w = exposure
   fog: vec4f,               // x = fog density scale, y = height falloff, z = base height, w = sine of the sun's elevation
@@ -56,6 +56,7 @@ struct View {
   preExp: vec4f,            // pre-exposure of the HDR targets (hdr3): x = this frame's, y = last frame's, z = x / y, w = 1 / y
   venue: vec4f,             // x = the LED boards' luminance at full white (nits; 0 when switched off: printed panels), y = rainfall (mm/h), z = max traced roughness, w = motion shutter (60 Hz frames)
   follow: vec4f,            // xyz = unit direction from the chase camera to the car, w = distance (zero for other views)
+  shift: vec4f,             // xy = an off-axis view's frustum shift in NDC (mirrors.js), which jitter.xy also holds; zero elsewhere
 }
 // A chase camera sits inside its own car's wake. Reduce water only along that short line
 // of sight. Keep the spray either side of the tyres and everything in front of the car.
@@ -205,8 +206,9 @@ fn surfaceDefault() -> Surface {
 // The rasterizer already gives us the current pixel centre. Remove its
 // projection jitter and carry only the previous clip x, y and w from the
 // vertex shader, including previous-frame wind and suspension movement.
+// (An off-axis view's shift stays in: the previous position has it too.)
 fn pixelVelocity(pos: vec4f, prev: vec3f) -> vec2f {
-  let ndc = uvToNdc(pos.xy * view.size.zw) - view.jitter.xy;
+  let ndc = uvToNdc(pos.xy * view.size.zw) - view.jitter.xy + view.shift.xy;
   return velocityFrom(vec4f(ndc, 0.0, 1.0), vec4f(prev.xy, 0.0, prev.z));
 }
 // Specular anti-aliasing (Tokuyoshi & Kaplanyan 2019): the GGX lobe widened by the variance of the shading normal

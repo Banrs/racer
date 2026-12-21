@@ -674,8 +674,10 @@ class Mirrors {
     const ph = (R.frame % 8) + 1;
     mv.set(Wm, P, (halton(ph, 2) - 0.5) * 2 / w, (halton(ph, 3) - 0.5) * 2 / h, w, h, near);
     const d = mv.data;
-    // (view rays from uv: the off-axis shift and the jitter ride in the jitter slot, which viewRay takes off the ndc)
+    // (view rays from uv: the off-axis shift and the jitter ride in the jitter slot, which viewRay takes off the ndc;
+    // motion vectors put the shift back, which the previous frame's position still carries)
     d[V.jitter] = -mv.proj[8]; d[V.jitter + 1] = -mv.proj[9]; d[V.jitter + 2] = 0; d[V.jitter + 3] = 0;
+    d[V.shift] = -P[8]; d[V.shift + 1] = -P[9];
     d[V.misc2] = 1; d[V.misc2 + 2] = fresh ? 1 : 0; d[V.misc2 + 3] = 1;
     d[V.outSize] = w; d[V.outSize + 1] = h; d[V.outSize + 2] = 1 / w; d[V.outSize + 3] = 1 / h;
     d[V.pad + 2] = 1;

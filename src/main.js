@@ -768,6 +768,7 @@ async function initRenderer(mark) {
   await mark('textures', 0.12, 'Compiling shaders');
   app.renderer = new Renderer();
   await app.renderer.init(app.textures, null);
+  await mark('shaders', 0.18, 'Loading the drivers');   // (the split build may still be downloading them)
 }
 
 // (models: loadCarModels(), started early at boot; see the hook passed to loadWorld there)
@@ -846,7 +847,7 @@ async function boot() {
     app.input = new Input();
     app.audio = new GameAudio(); await mark('renderer', 0.25, 'Loading circuit data');
     const w = await loadWorld(id, (p, label) => mark('world', 0.25 + p * 0.7, label), async () => {
-      await mark('cars', 0.8, 'Preparing cars');
+      await mark('cars', 0.8, 'Loading the cars');
       await initCars(await modelsReady);
       app.renderer.add(app.cars);                    // (the world's drawables go in before the cars, see installWorld)
       app.renderer.add(app.people);

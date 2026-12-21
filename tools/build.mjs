@@ -2,9 +2,11 @@
 // Builds Alpenglow.html from src/: every module reachable from src/main.js, in depth-first dependency order (imports in
 // source order), each wrapped as an entry of the __m registry inside src/index.html.
 //
-//   node tools/build.mjs [--out <file>] [--carassets <file>] [--single-player] [--check]
+//   node tools/build.mjs [--out <file>] [--split <dir>] [--carassets <file>] [--single-player] [--check]
 //
 //   --out        output file (default: Alpenglow.html at the repository root)
+//   --split      for a host that caps the size of a page: write <dir>/index.html without the assets, which it fetches
+//                from <dir>/assets/NAME.txt (the same text), single-player. It needs a web server, not file://
 //   --carassets  use this file as world/carassets.js instead of src/world/carassets.js (another set of car models)
 //   --single-player  no Multiplayer on the title menu (for a hosted copy that cannot reach a race server)
 //                    and no embedded race server
@@ -168,7 +170,7 @@ function transform(id, text, node = false) {
   return { deps, code };
 }
 
-function build({ carassets, singlePlayer, level = 9 } = {}) {
+function build({ carassets, singlePlayer, split, level = 9 } = {}) {
   const modules = new Map();
   const order = [];
   const visit = (id, chain) => {
@@ -217,7 +219,7 @@ function build({ carassets, singlePlayer, level = 9 } = {}) {
     rawBlocks.at(-1).entries.push(`/* ==== ${id} ==== */\n__m["${id}"] = (() => {\n${modules.get(id).code}})();\n`);
   }
   const blocks = rawBlocks.map(({ kind, entries }) => ({ kind, body: entries.join('\n') }));
-  const packed = packedBlocks(blocks, assets, level).join('\n');
+  const packed = packedBlocks(blocks, split ? [] : assets, level).join('\n');
   const prologue = "(() => {\n'use strict';\n" + flags + 'const __ASSET = window.__agAsset;\ndelete window.__agAsset;\n'
     + 'let __WORKER = window.__agWorker;\ndelete window.__agWorker;\nconst __m = Object.create(null);';
   // The car worker's script around its blocks: no assets (it needs none), then its entry's serve().
@@ -242,10 +244,12 @@ const fail = (prefix, error) => {
     node.remove();
   }
   window.__agAsset = async (name) => {
-    const text = assets.get(name);
+    ${split ? `const response = await fetch('assets/' + name + '.txt');
+    if (!response.ok) throw new Error('Alpenglow could not load ' + name);
+    return textBytes(await response.text());` : `const text = assets.get(name);
     if (text === undefined) throw new Error(\`Alpenglow has no asset \${name} (or it was read already)\`);
     assets.delete(name);
-    return textBytes(text);
+    return textBytes(text);`}
   };
   const nodes = document.querySelectorAll('script[data-ag]');
   const kinds = Array.from(nodes, node => node.dataset.ag);
@@ -428,11 +432,12 @@ function checkHtml(current, built, label = 'Alpenglow.html') {
 }
 
 function main(argv) {
-  const opt = { out: path.join(ROOT, 'Alpenglow.html'), carassets: null, singlePlayer: false, check: false };
+  const opt = { out: path.join(ROOT, 'Alpenglow.html'), carassets: null, singlePlayer: false, split: null, check: false };
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i];
     const next = () => { if (i + 1 >= argv.length) throw new BuildError(`missing value for ${a}`); return argv[++i]; };
     if (a === '--out') opt.out = path.resolve(next());
+    else if (a === '--split') Object.assign(opt, { split: path.resolve(next()), singlePlayer: true });
     else if (a === '--carassets') opt.carassets = next();
     else if (a === '--check') opt.check = true;
     else if (a === '--single-player') opt.singlePlayer = true;
@@ -440,6 +445,16 @@ function main(argv) {
   }
   const built = build(opt);
   const { html, count, version } = built;
+  if (opt.split) {
+    if (opt.check) throw new BuildError('--check compares the single file: it does not go with --split');
+    const dir = path.join(opt.split, 'assets');
+    fs.rmSync(dir, { recursive: true, force: true });
+    fs.mkdirSync(dir, { recursive: true });
+    for (const { name, bytes } of built.assets) fs.writeFileSync(path.join(dir, name + '.txt'), bytesText(bytes));
+    fs.writeFileSync(path.join(opt.split, 'index.html'), html);
+    console.log(`${opt.split}: index.html ${(Buffer.byteLength(html) / 1e6).toFixed(2)} MB, ${built.assets.length} assets, version ${version}`);
+    return;
+  }
   const current = fs.existsSync(opt.out) ? fs.readFileSync(opt.out, 'utf8') : null;
   const rel = path.relative(process.cwd(), opt.out);
   if (opt.check) {

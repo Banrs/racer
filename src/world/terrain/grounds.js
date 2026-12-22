@@ -6,7 +6,7 @@
 // orthophotos (tools/reconstruction/landcover.py); at the first circuit from its own plan (venue.paving).
 import { clamp } from '../../core/math.js';
 import { gsWorld } from '../trackside/grandstands.js';
-import { venueStands, frameAt, shift } from '../trackside/placing.js';
+import { planLodge, venueStands, frameAt, shift } from '../trackside/placing.js';
 import { pt } from '../geom.js';
 
 const PROMENADE = 13;                     // paved behind a stand (m)
@@ -27,6 +27,8 @@ function pads(track) {
     for (let k = -1; k <= B.nb; k++) quads.push([end(k, -2.6), end(k + 1, -2.6), end(k + 1, back), end(k, back)]);
     out.push({ quads, kind: SLABS });
   }
+  const lodge = planLodge(track);
+  if (lodge) out.push({ quads: lodge.quads, kind: SLABS });
   const garage = track.surveyRoad?.garage;
   if (V.pits) {
     const F = garage ? shift(garage, 0, -27) : frameAt(track, 0, true), a0 = garage ? 0 : V.pits.a0, a1 = garage ? garage.length : V.pits.a1, deep = V.pits.paddock || 78;

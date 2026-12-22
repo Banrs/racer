@@ -654,16 +654,16 @@ fn rutH(t: vec4f) -> f32 {
       L = layMix(asphalt(p.xz / 0.9, gx / 0.9, gy / 0.9), asphalt2(p.xz, gx, gy), patchMask);
     }
     let fine = nz2(p.xz / 2.7, gx / 2.7, gy / 2.7);
-    // one surface, well kept and a season into its use: no lane joints, saw cuts, cracks or patched sections, no
-    // stains. What it does show: the passes of the paver (bands about 4.5 m wide along the track, each a shade apart,
-    // meeting without a seam), and a faint large-scale variation in tone.
+    // one surface, well kept and a season into its use: no joints, saw cuts, cracks or patched sections, no stains. What it
+    // does show: the passes of the paver (bands about 4.5 m wide along the track, a shade apart, one running into the next
+    // with no edge) and a faint large-scale variation in tone.
     let mLong = nz2(vec2f(s / 260.0, d / 37.0), vec2f(dux.x / 260.0, dux.y / 37.0), vec2f(duy.x / 260.0, duy.y / 37.0));
     let mMid = nz2(p.xz / 19.0, gx / 19.0, gy / 19.0);
     let lane = (d + 40.0) / 4.5;
     let lf = fract(lane); let li = floor(lane);
-    let tone = mix(hash21(vec2f(li, 3.1)), hash21(vec2f(li + 1.0, 3.1)), smoothstep(0.85, 1.0, lf)) - 0.5;
+    let tone = mix(hash21(vec2f(li, 3.1)), hash21(vec2f(li + 1.0, 3.1)), smoothstep(0.0, 1.0, lf)) - 0.5;
     // (a season's traffic has begun to wear the binder off the stone: a shade lighter than new, not yet pale)
-    var alb = L.c * 0.92 * (0.85 + 0.30 * mLong.r) * (0.88 + 0.24 * mMid.r) * (1.0 + 0.13 * tone);
+    var alb = L.c * 0.92 * (0.85 + 0.30 * mLong.r) * (0.88 + 0.24 * mMid.r) * (1.0 + 0.2 * tone);
     var rough = L.r;
     // The racing line is rubbered in: soft-edged, a shade darker and smoother, streaked along the direction of travel,
     // and strongest where the cars brake and corner. Sliding tyres leave the actual marks below.
@@ -671,10 +671,26 @@ fn rutH(t: vec4f) -> f32 {
     let streak = nz2(vec2f(s / 95.0, d / 2.3), vec2f(dux.x / 95.0, dux.y / 2.3), vec2f(duy.x / 95.0, duy.y / 2.3));
     let streak2 = nz2(vec2f(s / 31.0, d / 0.9), vec2f(dux.x / 31.0, dux.y / 0.9), vec2f(duy.x / 31.0, duy.y / 0.9));
     let core = exp(-sq(lo / 1.05)); let skirt = exp(-sq(lo / 2.4));
-    let load = 0.22 + 0.78 * t0.z;
+    let load = 0.34 + 0.66 * t0.z;
     let rub = sat((core * 0.75 + skirt * 0.4) * load * (0.5 + 0.75 * streak.a + 0.3 * (streak2.r - 0.5)));
-    alb = mix(alb, vec3f(0.026, 0.026, 0.028), rub * 0.42);
+    alb = mix(alb, vec3f(0.026, 0.026, 0.028), rub * 0.58);
     rough = mix(rough, 0.48, rub * 0.36);
+    // Where the field brakes, the pairs of streaks earlier races left: each a car's track wide, fading in as its wheels
+    // came near locking and out as they were let go.
+    let braked = smoothstep(0.55, 0.95, t0.z);
+    var streaks = 0.0;
+    if (braked > 0.0) {
+      for (var k = 0; k < 3; k++) {
+        let len = 29.0 + 12.0 * f32(k); let c = s / len + 0.37 * f32(k); let id = vec2f(floor(c), 7.0 + f32(k));
+        let h = vec3f(hash21(id), hash21(id + 0.43), hash21(id + 0.81));
+        let along = fract(c); let from_ = 0.4 * h.x; let to_ = 0.62 + 0.36 * h.y;
+        let on = smoothstep(from_, from_ + 0.12, along) * (1.0 - smoothstep(to_ - 0.2, to_, along));
+        let x = lo - 2.2 * (h.z - 0.5) - 0.5 * (along - 0.5) * (h.x - 0.5);
+        streaks = max(streaks, on * cov(abs(x) - 0.82, -0.13, 0.13, wD) * (0.25 + 0.5 * h.y) * step(0.3, h.z + 0.4 * h.x));
+      }
+      streaks *= braked * (0.6 + 0.8 * streak2.g);
+      alb = mix(alb, vec3f(0.022), sat(streaks) * 0.8); rough = mix(rough, 0.46, sat(streaks) * 0.4);
+    }
     var flatten = rub * 0.15;
     var polish = mix(0.2, 0.31, rub);
     ${bowls ? BOWL_WGSL : ''}

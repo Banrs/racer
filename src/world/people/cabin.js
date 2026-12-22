@@ -1,14 +1,15 @@
 // The RB17's quick-release yoke lies face up on the passenger seat for
 // the game's running start. Negative travel moves it onto the spline,
-// positive travel tightens the harness. Zero is the unoccupied car with
-// its steering wheel fitted. Neither action changes the race timetable.
+// positive travel does the driver's harness up (in every car). Zero is
+// the unoccupied car with its steering wheel fitted and its belts in the
+// seat. Neither action changes the race timetable.
 import { DEG, clamp, lerp, smoothstep } from '../../core/math.js';
 import { sampleKeys } from './rigmath.js';
 
 function cabinTravel(stage, t) {
   if (stage === 'drive' || stage === 'away') return 1;
-  if (stage === 'enter') return Math.max(-1, -0.4 + (t - 1) * 3.6);
-  if (stage === 'fire') return t < 0.36 ? -0.4 * (1 - t / 0.36) : smoothstep(0.36, 0.81, t);
+  if (stage === 'enter') return Math.max(-1, -0.16 + (t - 1) * 3);
+  if (stage === 'fire') return t < 0.18 ? -0.16 * (1 - t / 0.18) : smoothstep(0.30, 0.78, t);
   return -1;
 }
 
@@ -17,9 +18,9 @@ function cabinTravel(stage, t) {
 // The same interpolation table drives both the right glove and the
 // current, previous and shadow vertex poses.
 const path = [
-  0,    0.406, -0.231, 0.237, -72 * DEG,
-  0.16, 0.395, -0.110, 0.222, -63 * DEG,
-  0.32, 0.292, -0.005, 0.173, -41 * DEG,
+  0,    0.406, -0.231, 0.352, -72 * DEG,
+  0.16, 0.395, -0.110, 0.322, -63 * DEG,
+  0.32, 0.292, -0.005, 0.226, -41 * DEG,
   0.49, 0.144,  0.040, 0.100, -16 * DEG,
   0.66, 0.028,  0.018, 0.060,  -4 * DEG,
   0.78, 0,      0.009, 0.030,   0,

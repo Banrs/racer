@@ -43,7 +43,7 @@ struct View {
   fog: vec4f,               // x = fog density scale, y = height falloff, z = base height, w = sine of the sun's elevation
   wind: vec4f,              // xy = direction (xz plane), z = strength, w = gust phase
   misc: vec4f,              // x = tan(fovX/2), y = tan(fovY/2), z = rain falling (0..1), w = water on the track (0 dry .. 1 soaked)
-  misc2: vec4f,             // x = texture gradient scale (< 1 sharpens mips when upscaling), y unused, z = history reset, w = render scale
+  misc2: vec4f,             // x = texture gradient scale (< 1 sharpens mips when upscaling), y = pixels per traced reflection (1 or 2; 0: none, ssr.js), z = history reset, w = render scale
   prevDt: vec4f,            // x = the previous frame's dt: motion vectors kept from it scale by camFwd.w / prevDt.x;
                             // y = the flag the marshal posts' light panels show (0 green, 1 yellow); z = lightning:
                             // the illuminance its lit cloud puts on the ground (lux), w = its bearing (rad, +x to +z)
@@ -58,14 +58,14 @@ struct View {
   follow: vec4f,            // xyz = unit direction from the chase camera to the car, w = distance (zero for other views)
   shift: vec4f,             // xy = an off-axis view's frustum shift in NDC (mirrors.js), which jitter.xy also holds; zero elsewhere
 }
-// A chase camera sits inside its own car's wake. Reduce water only along that short line
-// of sight. Keep the spray either side of the tyres and everything in front of the car.
+// A chase camera sits inside its own car's wake, where the car would be all but hidden. The spray is thinned along the line
+// of sight to the car's body only: the tyres' trails, the white road behind it and all that is ahead keep all their water.
 fn chaseWater(rel: vec3f, follow: vec4f) -> f32 {
   if (follow.w <= 0.0) { return 1.0; }
   let t = dot(rel, follow.xyz);
   let side = rel - follow.xyz * t;
-  let plume = (1.0 - smoothstep(0.26, 2.9, dot(side, side))) * (1.0 - smoothstep(follow.w - 3.3, follow.w - 0.45, t));
-  return 1.0 - 0.84 * plume;
+  let plume = (1.0 - smoothstep(0.05, 0.7, dot(side, side))) * (1.0 - smoothstep(follow.w - 3.3, follow.w - 0.45, t));
+  return 1.0 - 0.7 * plume;
 }`;
 
 const WGSL_COMMON = /* wgsl */`
@@ -571,7 +571,7 @@ function transparentTargets() {
     { format: HDR_FORMAT, blend: { color: { srcFactor: 'one', dstFactor: 'one-minus-src-alpha' }, alpha: { srcFactor: 'zero', dstFactor: 'one' } } },
     { format: GBUFFER_FORMATS[3], blend: { color: { srcFactor: 'src-alpha', dstFactor: 'one-minus-src-alpha' }, alpha: { srcFactor: 'zero', dstFactor: 'one' } } },
     // FSR's reactive (r) and transparency & composition (g) masks (fsr3.js), the largest of the layers
-    { format: 'rg8unorm', blend: { color: { operation: 'max', srcFactor: 'one', dstFactor: 'one' }, alpha: { operation: 'max', srcFactor: 'one', dstFactor: 'one' } } },
+    { format: 'rgba8unorm', blend: { color: { operation: 'max', srcFactor: 'one', dstFactor: 'one' }, alpha: { operation: 'max', srcFactor: 'one', dstFactor: 'one' } } },
   ];
 }
 const DEPTH_MAIN = { format: DEPTH_FORMAT, depthWriteEnabled: true, depthCompare: 'greater' };

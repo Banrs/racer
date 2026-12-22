@@ -47,7 +47,7 @@ function push(name, kind, mesh, place = null) {
   if (!mesh.indices.length) return;
   const vertices = mesh.zones.length;
   const parts = mesh.parts ?? new Uint8Array(vertices);
-  const rec = { name, kind, vertices, triangles: mesh.indices.length / 3 };
+  const rec = { name, kind, vertices, triangles: mesh.indices.length / 3, ...(place ? { place } : {}) };
   const add = (key, typed) => {
     const bytes = Buffer.from(typed.buffer, typed.byteOffset, typed.byteLength);
     const pad = (4 - (bytes.length % 4)) % 4;

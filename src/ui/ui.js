@@ -19,7 +19,6 @@ import { CIRCUITS } from '../world/circuits/index.js';
 import { PROTOTYPE } from '../world/carslot.js';
 import { AID_PRESETS, aidsPreset } from '../sim/aids.js';
 import { DRIVER_BODY } from '../world/people/driverbody.js';
-import { HELMET_DATA } from '../world/people/helmetdata.js';
 
 // a single-player build (tools/build.mjs --single-player) has no Multiplayer
 // eslint-disable-next-line no-undef
@@ -210,7 +209,7 @@ function createUI(root, handlers) {
     }
     list.append(el('h3', 'ag-cap', 'Cars & drivers'));
     const link = (text, href) => Object.assign(el('a', '', text), { href, target: '_blank', rel: 'noopener noreferrer' });
-    for (const item of [...MENU_CARS, DRIVER_BODY, HELMET_DATA]) {
+    for (const item of [...MENU_CARS, DRIVER_BODY]) {
       if (!item.source) continue;           // (the game's own cars)
       const entry = el('div', 'credit-model'), by = el('span', '', item.author + ' · ');
       by.append(link(item.licence, item.licenceUrl));
@@ -233,15 +232,17 @@ function createUI(root, handlers) {
     aids: { title: 'Driving aids', items: [{ key: 'aids' }, { key: 'abs' }, { key: 'tc' }, { key: 'sc' }, { key: 'steerHelp' }, { key: 'autoGears' }, { key: 'autoBoost' }, back] },
     view: { title: 'Camera & HUD', items: [{ key: 'camera' }, { key: 'haloInCockpit' }, { key: 'hudMap' }, { key: 'engineer' }, { key: 'units' }, back] },
     // (the HDR rows say why HDR output is not on when it was asked for: post.js hdrNote)
-    graphics: { title: 'Graphics', items: [{ key: 'quality' },
+    graphics: { title: 'Graphics', get items() { return [{ key: 'quality' },
       { key: 'autoFps', hint: () => settings.quality === 'auto' ? SETTINGS_SCHEMA.autoFps.hint : 'Choose Auto under Graphics quality to use this target.' },
       { key: 'renderScale' }, { key: 'showFps' }, { key: 'antiAlias' }, { key: 'motionBlur' }, { key: 'boardLights' },
+      // (the circuit is built anew for it, so not under a session)
+      ui.screen === 'pause' ? { label: SETTINGS_SCHEMA.futureBuildings.label, detail: () => optionText('futureBuildings'), hint: 'Change this from the title screen.' } : { key: 'futureBuildings' },
       { key: 'hdr', hint: () => handlers.hdrNote() || SETTINGS_SCHEMA.hdr.hint },
-      { label: 'HDR calibration', page: 'calibration', hint: 'Set display brightness and white levels.' }, back] },
+      { label: 'HDR calibration', page: 'calibration', hint: 'Set display brightness and white levels.' }, back]; } },
     calibration: { title: 'HDR calibration', items: [
       ...['hdrPeak', 'hdrPaper', 'hdrSys'].map((key) => ({ key, hint: () => (handlers.hdrNote() || !settings.hdr) ? 'Enable HDR output to use these controls.' : SETTINGS_SCHEMA[key].hint })), back] },
     sound: { title: 'Sound', items: [{ key: 'volMaster' }, { key: 'volEngine' }, { key: 'volEffects' }, back] },
-    controls: { title: 'Controls', items: [back, { node: buildLegend }] },
+    controls: { title: 'Controls', items: [{ key: 'vibration' }, back, { node: buildLegend }] },
     credits: { title: 'Credits', items: [back, { node: credits }] },
   };
   // the cars in a single-player race: you, and AI rivals up to the grid size

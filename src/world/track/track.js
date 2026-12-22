@@ -123,7 +123,16 @@ class Track {
     this.def = def;
     this.id = def.id;
     this.name = def.name;
+    this.planned = false;
     this._build();
+  }
+
+  // The buildings the real circuit plans but does not have yet (`planned` in its venue): on or off. Before its world is
+  // built; what was laid out for the other state is dropped. Returns whether this circuit has any.
+  showPlanned(on) {
+    const V = this.def.venue, any = !!(V.planned || V.grandstands?.planned);
+    if (this.planned !== on) { this.planned = on; this._stands = this._lodge = this._gsPlan = undefined; }
+    return any;
   }
 
   _survey(def, data) {

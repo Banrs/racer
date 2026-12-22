@@ -5,7 +5,6 @@ import { El, fire, storage } from './dom.mjs';
 import { createUI } from '../src/ui/ui.js';
 import { CAR_CATALOG } from '../src/world/carassets.js';
 import { DRIVER_BODY } from '../src/world/people/driverbody.js';
-import { HELMET_DATA } from '../src/world/people/helmetdata.js';
 
 mock.timers.enable({ apis: ['setTimeout', 'setInterval'] });
 let clock = 1000;
@@ -178,7 +177,7 @@ test('the credits link each model\'s licence and state what was changed in it', 
   click('titleMenu', 'Settings');
   click('titleMenu', 'Credits');
   const entries = at('titleMenu').querySelectorAll('.credit-model');
-  for (const model of [...CAR_CATALOG.filter((c) => c.source), DRIVER_BODY, HELMET_DATA]) {
+  for (const model of [...CAR_CATALOG.filter((c) => c.source), DRIVER_BODY]) {
     const entry = entries.find((n) => n.firstChild.textContent === model.name), licence = entry.children[1].lastChild;
     assert.deepEqual([entry.firstChild.href, licence.textContent, licence.href], [model.source, model.licence, model.licenceUrl]);
     assert.match(licence.href, /^https:\/\/creativecommons\.org\//);

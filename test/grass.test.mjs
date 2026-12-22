@@ -94,3 +94,21 @@ test('grass streams visible roots in rank order through buffer growth, tier chan
     else globalThis.GPUBufferUsage = usage;
   }
 });
+
+test('the grass nearest the camera is planted first, and a wide verge has its frame to itself', () => {
+  // six bare chunks in a row down the road, the camera beside the fourth
+  const C2 = 6, planted = [], at = (c) => c * 20;
+  const grass = Object.assign(Object.create(Grass.prototype), {
+    chunks: C2 / 2, count: [900, 900, 900, 900, 9000, 900], ready: new Uint8Array(C2), roots: [], u: new Float32Array(4), limit2: new Float32Array(256),
+    box: Array.from({ length: C2 }, (_, c) => [-2, 0, at(c), 2, 1, at(c) + 10]).flat(),
+    _generate(c) { planted.push(c); this.ready[c] = 1; this.count[c] = 0; },
+  });
+  grass.setQuality('high'); grass.density = 1;
+  const view = { pos: [0, 1, 65], height: 1080, projNJ: [0, 0, 0, 0, 0, 1], planes: [], planeCount: 0 }, renderer = { wind: [1, 0, 0.5] };
+  grass.prepare(renderer, view);
+  assert.deepEqual(planted, [3, 2], 'the chunk the camera stands in, then the one beside it');
+  grass.prepare(renderer, view);
+  assert.deepEqual(planted.slice(2), [4], 'nine thousand tufts are enough for one frame');
+  for (let k = 0; k < 4; k++) grass.prepare(renderer, view);
+  assert.deepEqual([...planted].sort(), [0, 1, 2, 3, 4, 5]);
+});

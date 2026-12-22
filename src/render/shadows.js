@@ -71,6 +71,28 @@ const OVERLAP_DISK = ${vogelDisk(6, 0.7)};
 // Share of the lift a receiver applies (sunShadowW): 1, or 0 for foliage, which is shaded by the leaves right beside
 // it and takes everything the second cascade holds.
 var<private> gShadowLift: f32 = 1.0;
+// Set for the surfaces of a car. At speed the shadows of trees and fences sweep over them, a different part every frame,
+// so the few taps that average out over several frames on standing ground stay visible as grain: the full disk at once.
+var<private> gShadowSwept: bool = false;
+// How far the surface moves in a frame (m, world). What the trees and fences throw on it is averaged over that way, as a
+// shutter does: at 90 m/s it is 1.5 m, and one instant a frame made the dapples jump from one pattern to an unrelated next.
+var<private> gShadowSweep: vec3f = vec3f(0.0);
+fn sweptTall(p0: vec3f, N: vec3f, L: vec3f, rotation: mat2x2f, noise: f32) -> f32 {
+  // (from above the car's own bodywork, which does not pass by)
+  let p = p0 + L * max(shadowU.params.y, 1.35 / max(L.y, 0.12));
+  let c = shadowU.vp[1] * vec4f(shadowBiasPos(1, p, N, L), 1.0);
+  let uv = c.xy * vec2f(0.5, -0.5) + 0.5;
+  if (any(uv <= vec2f(0.0)) || any(uv >= vec2f(1.0))) { return 1.0; }
+  let way = (shadowU.vp[1] * vec4f(gShadowSweep, 0.0)).xyz;
+  let r = clamp(16.0 * shadowU.params.w * 0.5 / shadowU.info[1].x, 1.25, 5.0) / shadowU.params.x;
+  var sum = 0.0;
+  for (var i = 0; i < MAX_TAPS; i++) {
+    let t = (f32((i * 7) % MAX_TAPS) + noise) / f32(MAX_TAPS);
+    let o = rotation * FILTER_DIRS[i] * (sqrt((f32(i) + 0.5) / f32(MAX_TAPS)) * r) + way.xy * vec2f(0.5, -0.5) * t;
+    sum += textureSampleCompareLevel(shadowTex, shadowCmp, uv + o, 1, c.z + way.z * t);
+  }
+  return sum / f32(MAX_TAPS);
+}
 // Sun visibility 0..1 at world position p with geometric normal N. noise in [0, 1).
 // x = visibility, y = how far the cascades cover this point (1 inside, fading to 0 at the end of the last one).
 fn sunShadowW(p: vec3f, N: vec3f, L: vec3f, noise: f32) -> vec2f {
@@ -91,7 +113,9 @@ fn sunShadowW(p: vec3f, N: vec3f, L: vec3f, noise: f32) -> vec2f {
   let spin = vec2f(cos(angle), sin(angle));
   let rotation = mat2x2f(spin, vec2f(-spin.y, spin.x));
   var vis = shadowCascade(ci, p, N, L, rotation);
-  if (ci == 0 && shadowU.params.y > 0.0 && vis > 0.004) {
+  if (ci == 0 && shadowU.params.y > 0.0 && vis > 0.004 && dot(gShadowSweep, gShadowSweep) > 0.01) {
+    vis = min(vis, sweptTall(p, N, L, rotation, fract(noise * 7.13)));
+  } else if (ci == 0 && shadowU.params.y > 0.0 && vis > 0.004) {
     let q = p + L * (shadowU.params.y * gShadowLift);
     let r = tallPenumbra(q, N, L, rotation);
     if (r > 0.0) { vis = min(vis, shadowCascadeFast(1, q, N, L, rotation, r)); }
@@ -150,31 +174,48 @@ fn shadowCascadeFast(ci: i32, p: vec3f, N: vec3f, L: vec3f, rotation: mat2x2f, r
   let r = radius / shadowU.params.x;
   let grad = sunDepthGradient(ci, N, L);
   var sum = 0.0;
+  if (gShadowSwept) {
+    for (var i = 0; i < MAX_TAPS; i++) {
+      let o = rotation * FILTER_DIRS[i] * (sqrt((f32(i) + 0.5) / f32(MAX_TAPS)) * r);
+      sum += textureSampleCompareLevel(shadowTex, shadowCmp, uv + o, ci, c.z + dot(grad, o));
+    }
+    return sum / f32(MAX_TAPS);
+  }
   for (var i = 0; i < 6; i++) {
     let o = rotation * OVERLAP_DISK[i] * r;
     sum += textureSampleCompareLevel(shadowTex, shadowCmp, uv + o, ci, c.z + dot(grad, o));
   }
   return sum / 6.0;
 }
-// Mean distance (m) to what shadowCascade last found between its point and the sun; 0 where it found nothing.
-var<private> gBlockGap: f32 = 0.0;
 // Filter radius (second cascade's texels) for the tall casters over p, from the mean gap to them in five taps, or that
-// of a crown some 16 m up where the taps meet nothing. The second cascade holds the buildings as well as the crowns,
-// and the first has already drawn those at a quarter of the texel: a tap that meets what the first one met does not
-// count, and where they all do the answer is -1, no second lookup. (Taking the darker of the two put the second
-// cascade's coarse steps back into the shadow edge of every roof.)
+// of a crown some 16 m up where the taps meet nothing. The second cascade holds everything, and the first has already
+// drawn all but the crowns at a quarter of the texel: a tap that meets what the first one holds at the same place does
+// not count, and where they all do the answer is -1, no second lookup. (Taking the darker of the two put the second
+// cascade's coarse steps back into the shadow edge of every roof.) The two are compared texel by texel, not by the mean
+// gap round p: a crown hangs among its own branches, and those are in both.
 fn tallPenumbra(p: vec3f, N: vec3f, L: vec3f, rotation: mat2x2f) -> f32 {
-  let c = shadowU.vp[1] * vec4f(shadowBiasPos(1, p, N, L), 1.0);
-  let at = (c.xy * vec2f(0.5, -0.5) + 0.5) * shadowU.params.x;
-  let maxI = vec2i(i32(shadowU.params.x) - 1);
+  let q = shadowBiasPos(1, p, N, L);
+  let c = shadowU.vp[1] * vec4f(q, 1.0);
+  let c0 = shadowU.vp[0] * vec4f(q, 1.0);
+  let res = shadowU.params.x;
+  let at = (c.xy * vec2f(0.5, -0.5) + 0.5) * res;
+  let at0 = (c0.xy * vec2f(0.5, -0.5) + 0.5) * res;
+  let finer = shadowU.info[1].x / shadowU.info[0].x;              // (the cascades share their axes)
+  let maxI = vec2i(i32(res) - 1);
   let o1 = rotation * vec2f(2.0, 0.0); let o2 = vec2f(-o1.y, o1.x);
   let taps = array<vec2f, 5>(vec2f(0.0), o1, -o1, o2, -o2);
   let lift = shadowU.params.y * gShadowLift;
   var sum = 0.0; var n = 0.0; var same = 0.0;
-  for (var i = 0; i < 5; i++) {
-    let gap = (c.z - textureLoad(shadowTex, clamp(vec2i(at + taps[i]), vec2i(0), maxI), 1, 0)) * shadowU.info[1].y + lift;
+  let count = select(5, 17, gShadowSwept);
+  for (var i = 0; i < count; i++) {
+    var o = vec2f(0.0);
+    if (!gShadowSwept) { o = taps[i]; } else if (i > 0) { o = rotation * BLOCKER_DIRS[i - 1] * (sqrt((f32(i) - 0.5) / 16.0) * 3.5); }
+    let px = clamp(vec2i(at + o), vec2i(0), maxI);
+    let gap = (c.z - textureLoad(shadowTex, px, 1, 0)) * shadowU.info[1].y + lift;
     if (gap < lift + 0.2) { continue; }
-    if (gBlockGap > lift && abs(gap - gBlockGap) < 0.6 + 0.08 * gap) { same += 1.0; continue; }
+    let px0 = clamp(vec2i(at0 + (vec2f(px) + 0.5 - at) * finer), vec2i(0), maxI);
+    let gap0 = (c0.z - textureLoad(shadowTex, px0, 0, 0)) * shadowU.info[0].y + lift;
+    if (abs(gap - gap0) < 0.12 + 0.01 * gap) { same += 1.0; continue; }
     sum += gap; n += 1.0;
   }
   if (n < 0.5 && same > 0.5) { return -1.0; }
@@ -194,8 +235,8 @@ fn shadowCascade(ci: i32, p: vec3f, N: vec3f, L: vec3f, rotation: mat2x2f) -> f3
   var blockSum = 0.0; var blockN = 0.0;
   let dc = textureLoad(shadowTex, clamp(vec2i(uv * res), vec2i(0), maxI), ci, 0);
   if (dc < c.z - bEps) { blockSum += dc; blockN += 1.0; }
-  let nb = clamp(i32(shadowU.info[ci].z), 4, MAX_TAPS);
-  let nf = clamp(i32(shadowU.info[ci].w), 4, MAX_TAPS);
+  let nb = select(clamp(i32(shadowU.info[ci].z), 4, MAX_TAPS), MAX_TAPS, gShadowSwept);
+  let nf = select(clamp(i32(shadowU.info[ci].w), 4, MAX_TAPS), MAX_TAPS, gShadowSwept);
   for (var i = 0; i < nb; i++) {
     let o = rotation * BLOCKER_DIRS[i] * (sqrt((f32(i) + 0.5) / f32(nb)) * searchR);
     let pixel = clamp(vec2i((uv + o) * res), vec2i(0), maxI);
@@ -205,14 +246,12 @@ fn shadowCascade(ci: i32, p: vec3f, N: vec3f, L: vec3f, rotation: mat2x2f) -> f3
   }
   // Soft fallback: verify center with hardware 2x2 PCF before early-out so thin casters never pepper-flicker.
   var radius: f32;
-  gBlockGap = 0.0;
   if (blockN < 0.5) {
     let cPcf = textureSampleCompareLevel(shadowTex, shadowCmp, uv, ci, c.z);
     if (cPcf >= 0.999) { return 1.0; }
     radius = 1.5 / res;
   } else {
     let gap = max(c.z - blockSum / blockN, 0.0) * shadowU.info[ci].y;
-    gBlockGap = gap;
     let penumbra = gap * shadowU.params.w;
     radius = clamp(penumbra * 0.5 / texel, 1.25, shadowU.params.z) / res;
   }

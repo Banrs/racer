@@ -1,16 +1,20 @@
 // Diffuse light at every pixel of a half-resolution grid: the irradiance / pi a surface receives from the whole sphere
 // it faces (the sky, its occlusion by the venue, and the light bounced off the venue and the ground), stored pre-exposed
 // (times view.preExp.x) so night GI stays well above FP16 subnormals and daytime values never clip.
-//   Low, Medium and High: read from the probe volume around the camera (ddgi.js), written straight to `final`.
-//   Ultra: traced by the reflection tracer (ssr.js runGI, into quarter-res `raw`), then denoised via true multi-pass
-//   SVGF (Schied et al., HPG 2017): symmetric tight quarter-to-half bilateral gather, normal/depth/velocity-aware
-//   temporal accumulation (zero-copy ping-pong), and a 4- or 5-pass 3x3 B3-spline à-trous filter (strides 1 -> 2 -> 4
-//   -> 8 [-> 16]) with variance propagation. Every spatial weight stops at the surface's plane, not at view depth.
+// The standing world reads it from the probe volume around the camera (ddgi.js), on every tier: probes keep their light in
+// the world, so it is as settled at 300 km/h as at rest, where a road that is on screen for a handful of frames gives rays
+// no time to add up. The cars, which the probes do not know, are traced on Medium, High and Ultra: a car keeps its place on
+// screen, so its rays do have a history, and they are few pixels. ssr.js runGI writes them into quarter-res `raw`; they are
+// denoised by multi-pass SVGF (Schied et al., HPG 2017): symmetric tight quarter-to-half bilateral gather, normal/depth/
+// velocity-aware temporal accumulation (zero-copy ping-pong), and a 4- or 5-pass 3x3 B3-spline à-trous filter (strides 1 ->
+// 2 -> 4 -> 8 [-> 16]) with variance propagation. Every spatial weight stops at the surface's plane, not at view depth.
+// What a car hides from the road beside it is baked (carshade.js).
 // Output `view` (half resolution): rgb = pre-exposed irradiance / pi, a = view depth (negative for probe light,
 // positive for traced light, 0 where nothing was computed).
 import { gpu, texture, uniformBuffer, sampler, bindGroup, entryBindGroup, computePassPipeline, dispatch2D, clearTextures } from '../gpu/device.js';
 import { WGSL_VIEW, WGSL_COMMON, WGSL_VIEW_RAY, WGSL_TEMPORAL, MODEL } from './common.js';
 import { WGSL_DDGI_U, WGSL_DDGI_SAMPLE } from './ddgi.js';
+import { WGSL_CAR_U } from './carProfile.js';
 
 // The texel of each 2 x 2 block of the half-resolution grid that the ray-traced GI takes this frame, cycling over 4
 // frames: the tracer (ssr.js gi) and the denoiser here must agree on it.
@@ -55,6 +59,8 @@ ${WGSL_GI_U}
 @group(0) @binding(10) var prevNTex: texture_2d<u32>;     // last frame's packed octahedral normal (pack2x16snorm)
 @group(0) @binding(11) var nOut: texture_storage_2d<r32uint, write>;
 @group(0) @binding(12) var velPrevTex: texture_2d<f32>;   // last resolved frame's motion vectors
+@group(0) @binding(13) var<uniform> carU: CarU;
+${WGSL_CAR_U}
 ${WGSL_VIEW_RAY}
 ${WGSL_GI_PLANE}
 ${WGSL_TEMPORAL}
@@ -93,7 +99,8 @@ fn historyAt(pix: vec2i, od: vec2i, z: f32, n0: vec3f, vel: vec2f, puv: vec2f) -
     return;
   }
   let z = view.camRight.w / d;
-  if (z > 900.0) {
+  let p0 = relPos(pix, z);
+  if (z > 900.0 || !onCarBody(view.camPos.xyz + p0)) {
     textureStore(outTex, q, vec4f(0.0));
     textureStore(momOut, q, vec4f(0.0));
     textureStore(nOut, q, vec4u(0u));
@@ -114,7 +121,6 @@ fn historyAt(pix: vec2i, od: vec2i, z: f32, n0: vec3f, vel: vec2f, puv: vec2f) -
   let isTraced = evenX && evenY;
   let k0 = vec2i(floor(vec2f(rel) * 0.5));
   let x0 = select(0, -1, evenX); let y0 = select(0, -1, evenY);
-  let p0 = relPos(pix, z);
 
   var sum = vec3f(0.0); var wsum = 0.0;
   var m1 = vec3f(0.0); var m2 = vec3f(0.0); var l1 = 0.0; var l2 = 0.0; var sw = 0.0;
@@ -192,12 +198,13 @@ fn historyAt(pix: vec2i, od: vec2i, z: f32, n0: vec3f, vel: vec2f, puv: vec2f) -
   }
   if (!have) { textureStore(outTex, q, vec4f(0.0)); textureStore(momOut, q, vec4f(0.0)); return; }
   let varT = max(mom.y - mom.x * mom.x, 0.0);
-  let vr = mix(max(varS, varT), varT, sat((n - 1.0) / 3.0));
+  // (n counts frames, and a texel has its own ray only every fourth: until it has had several, its moments say too little)
+  let vr = mix(4.0 * max(varS, varT), varT, sat((n - 4.0) / 28.0));
   textureStore(outTex, q, vec4f(hdr3(max(v, vec3f(0.0))), z));
   textureStore(momOut, q, vec4f(min(finite4(vec4f(mom, n, vr), vec4f(0.0)), vec4f(6.0e4))));
 }`;
 
-// Low, Medium and High: diffuse light from the DDGI probe volume (ddgi.js), stored pre-exposed (* view.preExp.x).
+// Diffuse light from the DDGI probe volume (ddgi.js), stored pre-exposed (* view.preExp.x), wherever no traced light is.
 // a = -view depth (negative marks probe light for lighting.js).
 const PROBE_CS = /* wgsl */`
 ${WGSL_VIEW}
@@ -215,6 +222,7 @@ ${WGSL_DDGI_U}
 @group(0) @binding(9) var<storage, read> ddMeta: array<vec4f>;
 @group(0) @binding(10) var outTex: texture_storage_2d<rgba16float, write>;
 @group(0) @binding(11) var specOut: texture_storage_2d<rgba16float, write>;   // r: sky visibility along mirror direction
+@group(0) @binding(12) var tracedTex: texture_2d<f32>;    // the cars' denoised light, a = view depth (1 x 1 and empty: none)
 ${WGSL_VIEW_RAY}
 ${WGSL_DDGI_SAMPLE}
 @compute @workgroup_size(8, 8) fn probes(@builtin(global_invocation_id) id: vec3u) {
@@ -227,6 +235,12 @@ ${WGSL_DDGI_SAMPLE}
   let depth = textureLoad(gDepth, pix, 0);
   if (depth <= 0.0) {
     textureStore(outTex, q0, vec4f(0.0));
+    if (q0.x < sd.x && q0.y < sd.y) { textureStore(specOut, q0, vec4f(1.0)); }
+    return;
+  }
+  let traced = textureLoad(tracedTex, q0, 0);
+  if (all(q0 < vec2i(textureDimensions(tracedTex))) && traced.a > 0.0) {
+    textureStore(outTex, q0, traced);
     if (q0.x < sd.x && q0.y < sd.y) { textureStore(specOut, q0, vec4f(1.0)); }
     return;
   }
@@ -290,7 +304,7 @@ ${WGSL_DDGI_SAMPLE}
 // Multi-pass 3x3 B3-spline SVGF à-trous wavelet filter (strides 1 -> 2 -> 4 -> 8 [-> 16], Schied et al. HPG 2017):
 //   - Pass 0 (step = 1): reads hist[cur] + plane/normal-masked 3x3 variance prefilter from mom[cur], writes (rgb, var).
 //   - The passes between read (rgb, var) + hist[cur].a (z), propagate the variance and write (rgb, var).
-//   - The last pass writes (rgb, +z) to `final` (gi.view).
+//   - The last pass writes (rgb, +z) to `atA`, which PROBE_CS lays over the probes' light.
 // Four passes reach +-15 half-res texels, five +-31 (GI.resize picks by resolution: the footprint is a share of the
 // screen, so the same light is as smooth at 4K as at 1080p), with no holes: every stride doubles the last.
 const ATROUS_CS = /* wgsl */`
@@ -391,12 +405,12 @@ class GI {
   _free() {
     for (const t of this.textures) t.destroy();
     this.textures = [];
-    this.raw = this.final = this.spec = this.atB = null;
+    this.raw = this.final = this.spec = this.atA = this.atB = null;
     this.hist = this.mom = this.prevN = null;
-    this.gDenoise = this.gAtrous = this.gProbe = null;
+    this.gDenoise = this.gAtrous = this.gProbe = this.gBoth = null;
     this.view = this.specView = this._dummyView;
   }
-  // Switch between probe-only allocation (Low/Medium/High: minimal VRAM) and full Ultra SVGF traced allocation.
+  // With the cars traced (Medium, High, Ultra) or from the probes alone (Low), which spares the denoiser's targets.
   setTraced(on, specular) {
     on = !!on;
     if (on === this.traced && this.specular === specular) return false;
@@ -404,8 +418,8 @@ class GI {
     if (this._size) this.resize(...this._size);
     return true;
   }
-  resize(w, h, viewUbo, depthView, normalView, materialView, velView, velHistViews) {
-    this._size = [w, h, viewUbo, depthView, normalView, materialView, velView, velHistViews];
+  resize(w, h, viewUbo, depthView, normalView, materialView, velView, velHistViews, carUbo) {
+    this._size = [w, h, viewUbo, depthView, normalView, materialView, velView, velHistViews, carUbo];
     this._free();
     this.hw = Math.max(1, w >> 1); this.hh = Math.max(1, h >> 1);
     this._res = { viewUbo, depthView, normalView, materialView };
@@ -417,29 +431,23 @@ class GI {
     const mkTex = (label, tw = this.hw, th = this.hh) => texture(label, 'rgba16float', tw, th, { usage: use });
     const mkU32 = (label) => texture(label, 'r32uint', this.hw, this.hh, { usage: U.TEXTURE_BINDING | U.STORAGE_BINDING });
 
-    if (!this.traced) {
-      // Low, Medium and High: allocate only `final` and `spec` (saving 70+ MB VRAM @ 4K vs full SVGF targets).
-      this.final = mkTex('gi');
-      // Three probe cascades already trace the world behind screen misses.
-      // Bind a one-texel storage target instead of writing and reading an all-white half-size map.
-      this.spec = this.specular ? mkTex('gi-spec') : mkTex('gi-spec-unused', 1, 1);
-      this.textures = [this.final, this.spec];
-      this.view = this.final.createView();
-      this.specView = this.spec.createView();
-      this.bindProbes();
-      return;
-    }
+    this.final = mkTex('gi');
+    // Three probe cascades already trace the world behind screen misses.
+    // Bind a one-texel storage target instead of writing and reading an all-white half-size map.
+    this.spec = this.specular ? mkTex('gi-spec') : mkTex('gi-spec-unused', 1, 1);
+    this.textures = [this.final, this.spec];
+    this.view = this.final.createView();
+    this.specView = this.spec.createView();
+    if (!this.traced) { this.bindProbes(); return; }
 
-    // Ultra: quarter-res raw + ping-pong temporal/moments/normals + 2 à-trous ping-pong targets (no prior / no copies).
+    // The cars' light: quarter-res raw + ping-pong temporal/moments/normals + 2 à-trous ping-pong targets.
     this.raw = mkTex('gi-raw', Math.ceil(this.hw / 2), Math.ceil(this.hh / 2));
     this.hist = [mkTex('gi-hist0'), mkTex('gi-hist1')];
     this.mom = [mkTex('gi-mom0'), mkTex('gi-mom1')];
     this.prevN = [mkU32('gi-n0'), mkU32('gi-n1')];
-    this.final = mkTex('gi');
+    this.atA = mkTex('gi-atrous-a');
     this.atB = mkTex('gi-atrous-b');
-    this.textures = [this.raw, this.hist[0], this.hist[1], this.mom[0], this.mom[1], this.prevN[0], this.prevN[1], this.final, this.atB];
-    this.view = this.final.createView();
-    this.specView = this._dummyView;
+    this.textures.push(this.raw, ...this.hist, ...this.mom, ...this.prevN, this.atA, this.atB);
 
     // gDenoise[cur][latest]: writes into slot `cur`, reads history from `1 - cur` and previous velocity from
     // `velHistViews[latest]`.
@@ -447,15 +455,15 @@ class GI {
       const prev = 1 - cur;
       return velHistViews.map((vh) => bindGroup(this.pDenoise, 0, [
         viewUbo, this.ubo, this.raw, this.hist[prev], velView, this.hist[cur],
-        depthView, normalView, this.mom[prev], this.mom[cur], this.prevN[prev], this.prevN[cur], vh,
+        depthView, normalView, this.mom[prev], this.mom[cur], this.prevN[prev], this.prevN[cur], vh, carUbo,
       ], 'gi-denoise'));
     });
-    // gAtrous[cur][pass]: B3-spline à-trous from hist[cur], ping-ponging between `final` and atB so that the last
-    // pass lands in `final`. Five passes from 1440p up (a half-resolution grid of 700 rows or more), four below.
+    // gAtrous[cur][pass]: B3-spline à-trous from hist[cur], ping-ponging between atA and atB so that the last
+    // pass lands in atA. Five passes from 1440p up (a half-resolution grid of 700 rows or more), four below.
     const passes = this.passes = this.hh >= 700 ? 5 : 4;
     this.gAtrous = [0, 1].map((cur) => Array.from({ length: passes }, (_, i) => {
-      const dst = (passes - 1 - i) % 2 === 0 ? this.final : this.atB;
-      const src = i === 0 ? this.hist[cur] : dst === this.final ? this.atB : this.final;
+      const dst = (passes - 1 - i) % 2 === 0 ? this.atA : this.atB;
+      const src = i === 0 ? this.hist[cur] : dst === this.atA ? this.atB : this.atA;
       return bindGroup(this.pAtrous, 0, [viewUbo, this.atUbos[i][i === passes - 1 ? 1 : 0], src, this.hist[cur], normalView, this.mom[cur], dst], 'gi-atrous-' + (1 << i));
     }));
     this.bindProbes();
@@ -470,42 +478,38 @@ class GI {
   }
   bindProbes() {
     const R = this._res;
-    this.gProbe = !this.traced && this.final && R
-      ? this.probeGroupFor(R.viewUbo, R.depthView, R.normalView, R.materialView, this.final, this.spec) : null;
+    const group = (traced) => this.probeGroupFor(R.viewUbo, R.depthView, R.normalView, R.materialView, this.final, this.spec, traced);
+    this.gProbe = this.final && R ? group() : null;                  // (without this frame's traced light, and with it)
+    this.gBoth = this.gProbe && this.atA ? group(this.atA) : null;
   }
   // Probe volume light for a view (this one, and mirrors.js's).
-  probeGroupFor(viewUbo, depthView, normalView, materialView, outView, specView) {
+  probeGroupFor(viewUbo, depthView, normalView, materialView, outView, specView, traced = this._dummyView) {
     const P = this.probes;
     if (!P || !this._irrSky || !this.pProbe) return null;
     return entryBindGroup(this.pProbe, PROBE_CS, 'probes', [
-      viewUbo, P.ubo, depthView, normalView, materialView, this._irrSky, sampler('linear'), P.irrView, P.depView, P.tex.meta, outView, specView,
+      viewUbo, P.ubo, depthView, normalView, materialView, this._irrSky, sampler('linear'), P.irrView, P.depView, P.tex.meta, outView, specView, traced,
     ], 'gi-probes');
   }
+  // traced: whether runGI has written this frame's rays into `raw`.
   run(enc, reset, traced = false, latest = 0) {
     if (!this.final) return;
-    if (!traced && !this.gProbe) {
-      if (!this.cleared) { clearTextures(enc, 'gi-clear', this.traced ? [this.final, this.hist[0], this.hist[1]] : [this.final]); this.cleared = true; }
+    if (!this.gProbe) {
+      if (!this.cleared) { clearTextures(enc, 'gi-clear', [this.final]); this.cleared = true; }
       this.tracedLast = false;
       return;
     }
     this.cleared = false;
-    if (!traced) {
-      this.tracedLast = false;
-      const c = enc.beginComputePass({ label: 'gi' });
-      dispatch2D(c, this.pProbe, this.gProbe, this.hw, this.hh);
-      c.end();
-      return;
-    }
-    const fresh = reset || !this.tracedLast;
-    this.tracedLast = true;
-    const cur = this.flip;
-    this.flip = 1 - cur;
-    const u = this._uboData;
-    u[0] = fresh ? 1 : 0.06; u[1] = 1.85; u[2] = 0.25; u[3] = 32;
-    gpu.device.queue.writeBuffer(this.ubo, 0, u);
     const c = enc.beginComputePass({ label: 'gi' });
-    dispatch2D(c, this.pDenoise, this.gDenoise[cur][latest & 1], this.hw, this.hh);
-    for (const g of this.gAtrous[cur]) dispatch2D(c, this.pAtrous, g, this.hw, this.hh);
+    if (traced) {
+      const cur = this.flip, u = this._uboData;
+      this.flip = 1 - cur;
+      u[0] = reset || !this.tracedLast ? 1 : 0.06; u[1] = 1.85; u[2] = 0.25; u[3] = 32;
+      gpu.device.queue.writeBuffer(this.ubo, 0, u);
+      dispatch2D(c, this.pDenoise, this.gDenoise[cur][latest & 1], this.hw, this.hh);
+      for (const g of this.gAtrous[cur]) dispatch2D(c, this.pAtrous, g, this.hw, this.hh);
+    }
+    this.tracedLast = traced;
+    dispatch2D(c, this.pProbe, traced ? this.gBoth : this.gProbe, this.hw, this.hh);
     c.end();
   }
 }

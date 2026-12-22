@@ -8,7 +8,7 @@ import { makeRenderState } from '../sim/vehicle.js';
 import { CarCamera, cameraSubject } from './camera.js';
 import { quat, clamp, damp, mulberry32, srgbToLinear, srgbHex, smoothstep, DEG } from '../core/math.js';
 import { TIME_OF_DAY } from '../core/sun.js';
-import { TEAMS, DRIVERS, teamLivery, tyreColor } from './teams.js';
+import { TEAMS, DRIVERS, teamLivery, regionLivery, tyreColor } from './teams.js';
 import { medalTimes, medalFor } from './trial.js';
 import { rivalLaps, classify } from './qualifying.js';
 import { rivalOf } from './rivals.js';
@@ -198,6 +198,7 @@ class Game {
     });
     this.carModels = this.entries.map((e) => models[e.modelIdx]);
     this.heads = this.carModels.map(() => new DriverHead());
+    this._belts = new Float32Array(this.carModels.length);
     this.overtakeRequested = false; this.overtakeOn = false;
     this.snap = null;
     // the last race's spark lights and a network race's hook (online.js sets it again)
@@ -223,9 +224,10 @@ class Game {
       if (this.cars.setModel) this.cars.setModel(i, e.modelIdx);
       this.cars.setLivery(i, srgbHex(e.color), srgbHex(e.accent), e.pattern);
       if (this.cars.setLiveryColors && (mdl.textures?.livery || modelClass(mdl) === 'f1')) {
-        const colors = e.factory && mdl.livery?.colors ? mdl.livery.colors.map((rgb) => rgb.map(srgbToLinear)) : teamLivery(e.color, e.accent);
+        const colors = e.factory && mdl.livery?.colors ? mdl.livery.colors.map((rgb) => rgb.map(srgbToLinear)) : (mdl.livery?.regions ? regionLivery : teamLivery)(e.color, e.accent);
         this.cars.setLiveryColors(i, colors, modelClass(mdl) === 'f1' ? tyreColor(i, e.isPlayer, opts.weather, r.cars[i].tyres?.compound.id) : NO_TYRE_COLOR);
       }
+      this.cars.setNumber?.(i, e.number);
       this.cars.resetMotion(i);
       if (this.people) {
         const pr = driverProfile(e.id);
@@ -234,7 +236,8 @@ class Game {
         const helmBase = (e.id & 1) === 0
           ? suitPri.map((c) => 0.72 + c * 0.25)
           : suitPri.map((c, k) => 0.18 + c * 0.68 + suitAcc[k] * 0.14);
-        this.people.setStyle(i, suitPri, suitAcc, helmBase, pr.suitPattern, pr.helmetPattern, pr.build, pr.stanceSeed);
+        const team = Math.max(0, TEAMS.indexOf(e.team));
+        this.people.setStyle(i, suitPri, suitAcc, helmBase, team % 4, pr.helmetPattern, pr.build, team, e.id);
         this.people.resetMotion(i);
       }
     });
@@ -363,14 +366,12 @@ class Game {
       if (controls) controls.pose(rs, poseDt, c.speed, this.renderer.rain, plBoarding);
       else if (mdl.wiper && this.renderer.rain) rs.wiper = Math.sin(1.6 * Math.PI * this._driverClock + i);
       const st = race.lemans ? race.boardStage(c, this._boardStage) : null;
-      if (mdl.driverRig) {
-        this.cars.setCabin(i, c.brake, c.throttle, st ? cabinTravel(st.stage, st.t) : 1);
-      }
+      const cabin = st ? cabinTravel(st.stage, st.t) : 1;
+      this._belts[i] = Math.max(0, cabin);
+      if (mdl.driverRig) this.cars.setCabin(i, c.brake, c.throttle, cabin);
       const head = this.heads[i];
       const hp = head ? head.update(poseDt, c) : null;
-      if (hp && modelClass(mdl) === 'f1') this.cars.setHead(i, hp[0], hp[1], hp[2]);
-      // F1 uses its baked helmet from outside the car.
-      if (people && rig && (modelClass(mdl) !== 'f1' || (c === pl && cam.view === 'cockpit'))) {
+      if (people && rig) {
         const dCar = this._driverCar;
         dCar.pos = rs.pos; dCar.quat = rs.quat; dCar.model = mdl;
         dCar.wheelSteer = rs.wheels[0].steer; dCar.throttle = c.throttle; dCar.brake = c.brake; dCar.headPose = hp;
@@ -424,15 +425,16 @@ class Game {
     this.cars.interior = this.inCabin && !cam.lookBack ? race.playerIndex : -1;
     this.cars.hideHalo = !this.haloInCockpit;
     const hideSelfHead = plInEye ? race.playerIndex : this.cars.interior;
+    const heat = this.renderer?.post?.heat;
     for (let i = 0; i < n; i++) {
       const c = cars[i], rs = this.rs[i], controls = c === pl && this.roadControls;
+      heat?.car(i, rs, this.carModels[i].anchors.exhausts, c.throttle * rs.rpmN, c.speed, poseDt);
       for (let k = 0; k < 4; k++) this.glow[k] = c.wheels[k].brakeGlow || 0;
       this.cars.set(i, rs, c.brake > 0.04 ? 1 : 0, controls ? controls.light(lightsOn) : lightsOn, this.glow, c.tyres, race.weather?.kind);
       if (!this.demo && poseDt > 0) this.cars.advanceGrime?.(i, Math.abs(c.speed) * poseDt, c.offTrack, this.renderer?.wetness || 0);
       if (this.renderer?.wetness > 0.001) this.cars.advanceWater(i, c.speed, poseDt);
       if (people && rig) {
-        const isF1 = modelClass(this.carModels[i]) === 'f1', cockpitHide = i === hideSelfHead;
-        people.setPose(i, this._driverPoses[i], !isF1 || cockpitHide, cockpitHide);
+        people.setPose(i, this._driverPoses[i], true, i === hideSelfHead, this._belts[i]);
       }
     }
     // ---- headlamps once the light fades (rigged per-car from each hypercar's physical headlight anchors)
@@ -594,7 +596,8 @@ class Game {
     // Fractions of swept volume entering the suspended modes at 70 m/s.
     // Calibrated at 0.5 mm and 0.38 m tread to preserve 5 m²/s of
     // extinction area in each mode. The remaining water drains or is
-    // carried by the short-lived ballistic sheet.
+    // carried by the short-lived ballistic sheet. (A car at 250 km/h in 10 mm/h of rain: some 2.4 kg/s, or about
+    // 14 g/m3 over its wake. FHWA-HRT-15-062 puts the spray behind a lorry in 17 mm/h at 3 to 25 g/m3.)
     const F_FINE = 0.005, F_COARSE = 0.032, D_FINE = 40e-6, D_COARSE = 250e-6, U_REF = 70, FLOOR = 0.6;
     // A tyre's tread band: K a joule of sliding, and how fast it cools (s); its flash in the contact patch, K per W
     // per root second there (see below). The smoke (m^2 of extinction cross-section a joule past its smoke point)
@@ -934,13 +937,13 @@ class Game {
     }
     s.minimap.playerIndex = place - 1;
     s.wrongWay = pl.wrongWay; s.offTrack = pl.offTrack; s.outside = pl.outside; s.outLeft = pl.outLeft; s.raceTime = race.time; s.evening = this.evening;
-    // the player's tyres, front left, front right, rear left, rear right: the tread left (0..1), whether each is below
+    // the player's tyres, front left, front right, rear left, rear right: the tread left (0..1), the temperature (deg C), whether each is below
     // (-1), in (0) or above (1) its compound's temperature window, and the dirt on the dirtiest
     const ty = pl.tyres;
     if (ty) {
-      const t = s._tyres || (s._tyres = { id: '', code: '', name: '', tread: [1, 1, 1, 1], state: [0, 0, 0, 0], dirt: 0 });
+      const t = s._tyres || (s._tyres = { id: '', code: '', name: '', tread: [1, 1, 1, 1], temp: [0, 0, 0, 0], state: [0, 0, 0, 0], dirt: 0 });
       t.id = ty.compound.id; t.code = ty.compound.code; t.name = ty.compound.name; t.dirt = Math.max(ty.dirt[0], ty.dirt[1], ty.dirt[2], ty.dirt[3]);
-      for (let i = 0; i < 4; i++) { t.tread[i] = 1 - ty.wear[i]; t.state[i] = tyreState(ty.compound, ty.temp[i]); }
+      for (let i = 0; i < 4; i++) { t.tread[i] = 1 - ty.wear[i]; t.temp[i] = ty.temp[i]; t.state[i] = tyreState(ty.compound, ty.temp[i]); }
       s.tyres = t;
     } else s.tyres = null;
     return s;

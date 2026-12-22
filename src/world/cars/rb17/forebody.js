@@ -133,7 +133,7 @@ function addDuctRoof(mesh) {
   carbonPlate(mesh, rows, { half: .0017, zone: ZONE.TRIM, ao: .42 });
 }
 
-// Monochrome roundel. Unroll the mark across the join between the bonnet
+// The game's own mark in a ring, as a flat dark badge. Unroll it across the join between the bonnet
 // and the much steeper nose return. Coordinates span a 44.6 mm diameter, and [u, v] the square around it.
 function addNoseBadge(mesh) {
   const face = {
@@ -151,43 +151,15 @@ function addNoseBadge(mesh) {
     emitSkin(mesh, face, { outer, holes }, { zone: ZONE.METAL });
   };
   const arc = (r, a, b, count) => linspace(a, b, count + 1).map(t => [r * Math.cos(t), r * Math.sin(t)]);
-  const mirror = poly => poly.map(([x, y]) => [-x, y]).reverse();
-  // The flanks of the two charging bulls run into the rim. Cut both
-  // silhouettes and their highlights from one annulus.
-  const head = [[-75, 55], [-69, 51], [-59, 41], [-50, 35], [-44, 29], [-37, 22], [-33, 15],
-    [-30, 6], [-27, -6], [-24, -18], [-21, -26], [-16, -34], [-11, -40], [-6, -43],
-    [-10, -44], [-15, -42], [-20, -37], [-26, -29], [-23, -36], [-19, -43], [-12, -50],
-    [-17, -49], [-23, -46], [-31, -41], [-35, -43], [-44, -43], [-54, -46],
-    [-64, -50], [-68, -49], [-70, -45], [-67, -41], [-69, -38], [-62, -29], [-59, -23],
-    [-66, -26], [-73, -27], [-80, -25], [-78, -16], [-78, -10], [-82, -18], [-85, -23],
-    [-92, -25], [-90, -31], [-83, -42], [-84, -46]];
-  const cuts = [
-    [[-50, -13], [-48, -7], [-44, -4], [-40, -6], [-36, -11], [-35, -20], [-40, -13], [-45, -10]],
-    [[-51, -41], [-49, -36], [-44, -34], [-45, -39]],
-    [[-82, 28], [-77, 20], [-77, 13], [-80, 17]],
-    [[-88, -28], [-81, -29], [-77, -38], [-81, -42]],
-  ];
-  const pi = Math.PI;
-  mark(arc(100, 0, 2 * pi, 96).slice(0, -1),
-    [...arc(96.2, .64, pi - .64, 28), ...head, ...arc(96.2, pi + .53, 2 * pi - .53, 32), ...mirror(head)],
-    ...cuts, ...cuts.map(mirror));
-
-  mark([[-68, 52], [-68, 66], [-58, 65], [-53, 63], [-51, 59], [-51, 54], [-54, 50], [-57, 49], [-50, 41],
-    [-57, 41], [-63, 51], [-63, 47]],
-    [[-63, 61], [-59, 61], [-56, 59], [-56, 55], [-59, 53], [-63, 53]]);
-  mark([[-43, 48], [-41, 45], [-38, 44], [-34, 46], [-30, 44], [-33, 41], [-39, 40], [-45, 42],
-    [-48, 46], [-48, 52], [-45, 57], [-40, 59], [-35, 59], [-30, 56], [-28, 52], [-28, 48]],
-    [[-43, 52], [-41, 55], [-37, 55], [-34, 54], [-33, 52]]);
-  mark([[-11, 69], [-5, 69], [-5, 41], [-11, 41], [-11, 43], [-15, 40], [-20, 41], [-24, 44],
-    [-26, 49], [-25, 54], [-22, 58], [-16, 59], [-11, 57]],
-    arc(4.9, 0, 2 * pi, 13).slice(0, -1).map(([x, y]) => [x - 15.6, y + 49.7]));
-  mark([[5, 68], [16, 68], [22, 66], [24, 62], [24, 58], [21, 55], [25, 52], [26, 48], [24, 44], [20, 41], [5, 41]],
-    [[11, 63.5], [15, 63.5], [18, 62], [18, 59], [16, 57], [11, 57]],
-    [[11, 52], [17, 52], [20, 50], [20, 47], [18, 45], [11, 45]]);
-  mark([[29, 59], [35, 59], [35, 47], [37, 45], [40, 45], [42, 47], [42, 59], [48, 59],
-    [48, 47], [45, 42], [39, 40], [34, 41], [30, 44], [29, 47]]);
-  mark([[52, 41], [52, 68], [57.5, 68], [57.5, 42]]);
-  mark([[62, 46], [62, 68], [67.5, 68], [67.5, 52]]);
+  mark(arc(100, 0, 2 * Math.PI, 96).slice(0, -1), arc(93, 0, 2 * Math.PI, 96).slice(0, -1));
+  // The two strokes of the logo (y down, 65 wide), its centre of area at the ring's: by its box it looks low. Their edges are
+  // cut short enough to lie on the curved skin.
+  for (const stroke of [[[0, 36], [28, 2], [41, 2], [13, 36]], [[20, 36], [44, 7], [65, 36], [50, 36], [43, 24], [34, 36]]]) {
+    mark(stroke.flatMap(([x, y], i) => {
+      const [x1, y1] = stroke[(i + 1) % stroke.length], n = Math.ceil(Math.hypot(x1 - x, y1 - y) / 3);
+      return linspace(0, 1, n + 1).slice(0, -1).map(t => [2.047 * (lerp(x, x1, t) - 33.1), 2.047 * (22.5 - lerp(y, y1, t))]);
+    }));
+  }
 }
 
 function addForebody(mesh, lenses) {

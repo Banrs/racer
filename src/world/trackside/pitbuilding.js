@@ -4,7 +4,7 @@
 // canopy of the working apron, a display let into its face carries the teams' names, and a clear rail stands on it.
 // Behind it is a glazed storey. Both turn the building's free corners in a curve and run on round it, the balcony
 // drawing in as it leaves the lane, a screen of fins before the glass at the back. On top, clear of the storey on slim
-// struts: roof blades (kit.js), or the same over a second storey of suites.
+// struts: one roof from end to end (kit.js), or the same over a second storey of suites.
 //
 // The front follows the surveyed garages. Two storeys, about 16 m to the roof, stand over the main straights, as at the
 // real Spa (12 to 17 m) and Le Mans (21 to 23 m, with a public stand on top); the real Nuerburgring has one. A second row
@@ -22,8 +22,9 @@ const edgeLine = (n) => [[0, -0.62], [n - 0.5, -0.62], [n, -0.06], [n - 0.1, -0.
 const BAND = 3;                                            // (the face of it the display is let into)
 
 // The plan the storeys follow: a line through the corners P ([a, l] ...) with its bends rounded to radius R, as a
-// function of the distance u along it: { a, l, out: [a, l] }, out being the way the wall there faces.
-function planLine(P, R) {
+// function of the distance u along it: { a, l, out: [a, l] }, out being the way the wall there faces. ks: stations along
+// it, `step` metres apart on the straights.
+function planLine(P, R, step = 15) {
   const segs = []; let from = P[0], len = 0;
   const line = (p, q) => { const d = Math.hypot(q[0] - p[0], q[1] - p[1]); if (d < 1e-6) return; const t = [(q[0] - p[0]) / d, (q[1] - p[1]) / d]; segs.push({ u: len, d, at: (x) => ({ a: p[0] + t[0] * x, l: p[1] + t[1] * x, out: [-t[1], t[0]] }) }); len += d; };
   for (let i = 1; i + 1 < P.length; i++) {
@@ -36,7 +37,7 @@ function planLine(P, R) {
   line(from, P.at(-1));
   const at = (u) => { let s = segs[0]; for (const q of segs) if (u >= q.u - 1e-9) s = q; return s.at(Math.max(0, Math.min(s.d, u - s.u))); };
   const ks = [];
-  for (const s of segs) { const n = s.corner ? 8 : Math.max(1, Math.round(s.d / 15)); for (let i = 0; i < n; i++) ks.push(s.u + s.d * i / n); }
+  for (const s of segs) { const n = s.corner ? 8 : Math.max(1, Math.round(s.d / step)); for (let i = 0; i < n; i++) ks.push(s.u + s.d * i / n); }
   ks.push(len);
   return { at, ks, len };
 }
@@ -79,8 +80,15 @@ function pitBuilding(B, glass, F, a0, a1, bays, o) {
       if (q[1] > 0.99) finScreen(B, (w, l, y) => W(w, l, y), u, v, Math.max(1, Math.round((v - u) / 1.05)), () => 0.95, () => top - h + 0.15, (w) => w / 70, style);
     }
     B.quad(X(A - 0.5, g - 0.5, top + 0.28), X(Z + (o.tower ? 0 : 0.5), g - 0.5, top + 0.28), X(Z + (o.tower ? 0 : 0.5), b + 0.5, top + 0.28), X(A - 0.5, b + 0.5, top + 0.28), SM.ROOF, [0.5, 0.505, 0.51], UP);
-    // slim walls part the teams' balconies
-    for (let k = 0; k <= bays; k++) { const a = a0 + k * bw; B.box(at(a), -0.05, 0.05, g - nose + 0.75, g, h, top, SM.PAINT, style.shell, 'btf'); }
+    // The balcony is one long terrace. Low glass screens part the teams on it, falling from the storey's wall to the rail,
+    // each with a slim post at its foot that carries the floor above. (Solid walls from floor to ceiling, one to every
+    // garage, stood along the front like a flight of stairs.)
+    for (let k = 0; k <= bays; k++) {
+      const a = a0 + k * bw, l0 = g - 0.7, l1 = g - nose + 0.8;
+      B.beam(X(a, g - 0.45, h), X(a, g - 0.45, top), 0.12, 0.3, 0.3, SM.PAINT, style.strut);
+      for (const side of [1, -1]) glass.quad(X(a, l0, h + 0.06), X(a, l1, h + 0.06), X(a, l1, h + 1.12), X(a, l0, h + 1.9), SM.PANE, [1, 1, 1], [F.tx * side, 0, F.tz * side]);
+      B.beam(X(a, l0, h + 1.92), X(a, l1, h + 1.14), 0.03, 0.04, 0.04, SM.PAINT, style.strut);
+    }
     if (o.tower) for (const u of [0, plan.len]) { const L = line(u), c = W(u, 0.4, 0); for (let j = 0; j < 7; j++) B.tri(c, W(u, ...L[j]), W(u, ...L[j + 1]), SM.WING, style.shell, [F.tx, 0, F.tz]); }
     return edgeLine(nose).slice(BAND, BAND + 2).map(([d, y]) => [g - d, h + y]);   // the display's face over the lane, [l, h]
   };
@@ -93,23 +101,19 @@ function pitBuilding(B, glass, F, a0, a1, bays, o) {
   }
   const two = o.storeys === 2, deck = two ? 13.7 : 9.7, end = o.tower ? Z + 0.2 : Z + 1.6, start = A - 1.6;
   if (two) storey(10.02, 13.4, 1.3, 6.3);
-  const n = Math.max(1, Math.round((end - start) / 70)), cut = (i) => start + (end - start) * i / n;
-  const shape = bladeShape({ lt: back + 3, lf: o.nose ?? (two ? 22.4 : 21.6), crease: deck + 0.95, several: n > 1, sweep: 8.8 });
+  const shape = bladeShape({ lt: back + 3, lf: o.nose ?? (two ? 22.4 : 21.6), crease: deck + 1.1, length: end - start });
+  const { uOf } = roofBlade(B, glass, X, shape, { from: start, to: end, unit: 1, steps: Math.max(12, Math.round((end - start) / 5)), ribs: Math.round((end - start) / 3.8), style });
+  const under = (a, l, dh = 0) => X(a, l, shape.at(uOf(a), (shape.lt - l) / shape.reach).h - dh);
   let flood = null;
-  for (let c = 0; c < n; c++) {
-    const [p, q] = [cut(c), cut(c + 1)], ext = 2.4, from = (t) => (c ? p - ext + shape.sweep * (t - 0.45) : p), to = (t) => (c + 1 < n ? q + ext + shape.sweep * (t - 0.45) : q);
-    const { uOf } = roofBlade(B, glass, X, shape, { from, to, unit: 1, steps: 12, ribs: Math.round((q - p) / 3.8), style });
-    const under = (a, l, dh = 0) => { const t = (shape.lt - l) / shape.reach, s = shape.at(uOf(a, t), t); return X(a, l, s.h - dh); };
-    for (let k = 0; k < bays; k++) {
-      const a = a0 + (k + 0.5) * bw; if (a < p || a >= q) continue;
-      // struts in V from the deck; floods and the lane's light flush in the underside where the glass begins
-      if (k % 2 === 0) for (const [l, d] of [[GLASS + 2.4, 1], [back - 2.6, -1]]) for (const x of [-3, 3]) B.beam(X(a + x * 0.12, l, deck), under(a + x, l - d * 0.6, -0.1), 0.18, 0.3, 0.18, SM.PAINT, style.strut);
-      const l = shape.lt - shape.reach * shape.tg + 0.7, pane = (w, r, dh, mat, col, uv) => B.quad(under(a - w, l - r, dh), under(a + w, l - r, dh), under(a + w, l + r, dh), under(a - w, l + r, dh), mat, col, DOWN, uv);
-      pane(0.8, 0.28, 0.015, SM.PAINT, GRAPHITE); pane(0.72, 0.2, 0.03, SM.LAMP, LAMP, [90000, 0, 90000, 0]);
-      flood ||= { l, h: under(a, l)[1] - at(a).y };
-    }
+  for (let k = 0; k < bays; k++) {
+    const a = a0 + (k + 0.5) * bw;
+    // struts in V from the deck; floods and the lane's light flush in the underside where the glass begins
+    if (k % 2 === 0) for (const [l, d] of [[GLASS + 2.4, 1], [back - 2.6, -1]]) for (const x of [-3, 3]) B.beam(X(a + x * 0.12, l, deck), under(a + x, l - d * 0.6, -0.1), 0.18, 0.3, 0.18, SM.PAINT, style.strut);
+    const l = shape.lt - shape.reach * shape.tg + 0.7, pane = (w, r, dh, mat, col, uv) => B.quad(under(a - w, l - r, dh), under(a + w, l - r, dh), under(a + w, l + r, dh), under(a - w, l + r, dh), mat, col, DOWN, uv);
+    pane(0.8, 0.28, 0.015, SM.PAINT, GRAPHITE); pane(0.72, 0.2, 0.03, SM.LAMP, LAMP, [90000, 0, 90000, 0]);
+    flood ||= { l, h: under(a, l)[1] - at(a).y };
   }
   return flood;
 }
 
-export { pitBuilding };
+export { pitBuilding, planLine };

@@ -226,7 +226,7 @@ function doorPoint(wheel, localPt, doorOpen, out = [0, 0, 0]) {
 
 // Le Mans start boarding: the door's timing and the stride, shared by sim/race.js, game/camera.js and people/rig.js.
 const ARRIVAL = { x: -1.24, z: 0.02 };
-const DOOR_PULL = [0.07, 0.19, 0.25];
+const DOOR_PULL = [0.045, 0.13, 0.19];
 const DOOR_HANDED = 0.85;
 const DOOR_SHUT = [0.06, 0.48];
 function doorOpenAt(stage, t) {
@@ -237,8 +237,10 @@ function doorOpenAt(stage, t) {
   if (stage === 'fire') return 1 - smoothstep(DOOR_SHUT[0], DOOR_SHUT[1], t);
   return 0;
 }
-// Distance per full left/right cycle. Shorten the steps into a walk
-// on the approach to the door without changing the runner's speed.
-const strideLength = (v) => clamp(lerp(0.25 + 0.82 * v, 1.15 + 0.31 * v, smoothstep(1.55, 1.95, v)), 0.35, 3.4);
+// Full left/right cycles a second at speed v. A walker's steps quicken with the pace; a runner's hardly do, from the first
+// one off the mark: more speed is longer steps.
+const cadence = (v) => lerp(0.60 + 0.42 * v, 1.78 + 0.035 * v, smoothstep(1.2, 2.3, v));
+// Distance per cycle.
+const strideLength = (v) => Math.max(0.04, v / cadence(v));
 
 export { v3set, v3copy, v3add, v3sub, v3len, v3dist, v3norm, v3cross, m3id, m3copy, m3mul, m3mulT, m3vec, m3euler, m3fromQuat, m3fromAxisAngle, m3fromCols, m3frame, m3blend, sampleKeys, solveTwoBoneIK, steerWheelInfo, PADDLE, DOOR_INT_HANDLE, doorPoint, ARRIVAL, doorOpenAt, strideLength };

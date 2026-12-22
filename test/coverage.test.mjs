@@ -13,7 +13,6 @@ test('coverage requires storage-compatible full-size rigid body indices and a le
   assert.ok(can({}, split, { ...limits, maxStorageBufferBindingSize: 8 << 20 }));
   assert.ok(!can({}, split)); // its split vertices exceed this device's binding cap
   assert.ok(can({ articulations: [{ part: 1 }] }));
-  assert.ok(!can({ headPart: 0, class: 'f1' }));
   assert.ok(!can({ wiper: { blade: 0 } }));
   assert.ok(!can({ articulations: [{ part: 0 }] }));
   assert.ok(!can({}, { ...body, indices: new Uint16Array(600000) }));

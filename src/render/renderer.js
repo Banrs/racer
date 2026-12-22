@@ -116,6 +116,10 @@ class GpuProfiler {
   }
 }
 
+// The share of the shutter the motion blur shows: 1/600 s in all. A frame's whole exposure (1/60 s and up) wipes the road,
+// the grass and the leaves off the picture at racing speed, and a sharp car over it looks cut out and pasted on; a screen
+// held for a sixtieth of a second blurs what the eye follows by itself.
+const BLUR = 0.2;
 class Renderer {
   constructor() {
     this.main = new View('main');
@@ -152,7 +156,7 @@ class Renderer {
   // textures: baked noise + material arrays; terrain: the result of generateTerrain(), or null to install a world
   // later with setTerrain() (before the first frame)
   async init(textures, terrain) {
-    this.textures = textures; this.terrain = null;
+    this.textures = textures; this.terrain = null; this.track = null;
     this.farfield = null;
     this.lights = new Lights();
     this.lightsVersion = -1;
@@ -244,26 +248,22 @@ class Renderer {
     // only the first cascade is rendered whole every frame: the second keeps its static casters for two frames
     // (shadows.js), which halves the cost of the trees in it
     if (this.shadows.setResolution(res, 1)) rebind = true;
-    // diffuse light at half resolution, from the probe volume (Low, Medium, High) or traced (Ultra)
-    if (this.gi.setTraced(t === 'ultra', t === 'low' || t === 'medium')) rebind = true;
+    // diffuse light at half resolution, from the probe volume, and traced on the cars (not on Low)
+    if (this.gi.setTraced(t !== 'low', t === 'low' || t === 'medium')) rebind = true;
     // ambient occlusion: horizon slices x steps per pixel (the denoiser accumulates them over frames)
     [this.ssao.slices, this.ssao.steps] = { low: [2, 3], medium: [2, 4], high: [3, 5], ultra: [3, 5] }[t] || [3, 5];
-    // Ultra traces the diffuse light itself (ssr.runGI): sky, occlusion and bounce in one
-    this.rtgi = t === 'ultra';
-    this.clouds.rtgi = this.rtgi;
-    // Low/Medium/High read DDGI directly (gi.js); Ultra uses DDGI solely for ssr.js multi-bounce (skip on <20-tex GPUs where SSR doesn't bind DDGI).
-    if (this.ddgi.setTier(t === 'ultra' && !this.ssr.ddgiBounce ? null : t)) rebind = true;
+    if (this.ddgi.setTier(t)) rebind = true;
     this.mirrors.setQuality(t);
     if (rebind && this.targets) this._bindLighting();
   }
 
   // How many rays the frame traces follows the render size up to about 1440p and stops there: beyond it (ultrawide,
   // 4K) Ultra's reflections go back to one ray per 2 x 2 pixels, which at 4K is still a 1080p grid of rays, and the
-  // diffuse light takes two rays per traced pixel instead of three. Four times the pixels were costing four times
+  // cars' diffuse light takes six rays per traced pixel instead of eight. Four times the pixels were costing four times
   // the rays for detail the denoisers and the upscaler average away. Returns whether the bindings changed.
   _rayBudget() {
     const t = this.lightTier || 'high', big = this.width * this.height > 4.4e6;
-    this.ssr.giRays = big ? 2 : 3;
+    this.ssr.giRays = { medium: 3, high: 5, ultra: big ? 6 : 8 }[t] || 3;
     return this.ssr.setQuality(t !== 'low', t === 'ultra' && !big ? 1 : 2);
   }
 
@@ -290,7 +290,7 @@ class Renderer {
   // A new world: far-field services for its terrain, an empty light grid sized for it (add its lights, then
   // lights.build()), and fresh lighting bindings. The caller releases the old terrain's textures.
   async setTerrain(terrain) {
-    this.terrain = terrain;
+    this.terrain = terrain; this.track = null;    // (main.js names the new world's track once it stands)
     this.rt = null; this.signTex = null;          // the old world's ray-tracing scene goes with it (setScene brings the new one)
     this.tracks.reset();
     this.shadows.invalidate();
@@ -325,7 +325,7 @@ class Renderer {
     this.hdrView = T.hdr.createView();
     this.litView = T.lit.createView();
     // the forward transparents' reactive (r) and transparency & composition (g) masks for FSR (common.js transparentTargets)
-    T.masks = texture('fsr-masks', 'rg8unorm', w, h); this.masksView = T.masks.createView();
+    T.masks = texture('fsr-masks', 'rgba8unorm', w, h); this.masksView = T.masks.createView();
     this._litAtt = [this.litView, this.masksView]; this._hdrAtt = [this.hdrView];
     this._gColorAtt = this.gViews.map((view) => ({ view, loadOp: 'clear', storeOp: 'store', clearValue: [0, 0, 0, 0] }));
     this._gDepthAtt = { view: this.depthView, depthClearValue: 0, depthLoadOp: 'clear', depthStoreOp: 'store' };
@@ -344,7 +344,7 @@ class Renderer {
     this._rayBudget();
     this.ssr.resize(w, h, this.main.ubo, this.depthView, this.gViews[1], this.gViews[2], this.gViews[3], this.litView, this.post.velHistViews);
     if (oldLit) this.ssr.carryLit(oldLit);
-    this.gi.resize(w, h, this.main.ubo, this.depthView, this.gViews[1], this.gViews[2], this.gViews[3], this.post.velHistViews);
+    this.gi.resize(w, h, this.main.ubo, this.depthView, this.gViews[1], this.gViews[2], this.gViews[3], this.post.velHistViews, this.carUbo);
     this._bindLighting();
     if (!oldLit) this.main.first = true;
     this.resetHistory = true;
@@ -409,7 +409,7 @@ class Renderer {
     const base = {
       viewUbo: this.main.ubo, g0: this.gViews[0], g1: this.gViews[1], g2: this.gViews[2], depth: this.depthView, lit: this.litView,
       shadows: this.shadows, atmosphere: this.atmo, farfield: this.farfield, lights: this.lights, terrain: this.terrain, noise: this.textures.noise, ao: this.ssao.views[0],
-      clouds: this.clouds, vol: this.vol, ssr: this.ssr.view, carUbo: this.carUbo, gi: this.gi.view, giSpec: this.gi.specView,
+      clouds: this.clouds, vol: this.vol, ssr: this.ssr.view, carUbo: this.carUbo, carShades: this._cars()?.shadeBuf, gi: this.gi.view, giSpec: this.gi.specView,
     };
     this.lights.projectors.bind(base);
     // Cloud history and AO swap independently. The atmosphere only
@@ -457,7 +457,7 @@ class Renderer {
   // rows per car, model frame +X right, +Y up, -Z forward, origin on the ground at mid-wheelbase).
   _carOccluders() {
     const C = this._cars();
-    const out = this.carData;
+    const out = this.carData, casters = out.casters;
     out.fill(0, 0, 12);
     let n = 0;
     if (C) {
@@ -490,6 +490,7 @@ class Renderer {
         out[k + 4] = b[o]; out[k + 5] = b[o + 4]; out[k + 6] = b[o + 8]; out[k + 7] = D.height;
         out[k + 8] = b[o + 1]; out[k + 9] = b[o + 5]; out[k + 10] = b[o + 9]; out[k + 11] = D.length / 2;
         out[k + 12] = b[o + 2]; out[k + 13] = b[o + 6]; out[k + 14] = b[o + 10];
+        casters[n] = C.modelIndex[i] + Math.min(Math.hypot(x - b[o + 15], y - b[o + 19], z - b[o + 23]), 7.9) / 8;
         n++;
       }
     }
@@ -497,6 +498,8 @@ class Renderer {
     indexOccluders(out, this.main.pos, this.sunDir);
     const words = indexLampShadows(out, this.lights?.data);
     this.lights?.indexShadows(out);
+    // (each car's model and how far it moved in this frame: carModel, carTravel in carProfile.js)
+    for (let j = 0; j < n; j++) out[12 + j * 16 + 15] = casters[j];
     gpu.device.queue.writeBuffer(this.carUbo, 0, out, 0, words);
   }
 
@@ -533,7 +536,7 @@ class Renderer {
     if (cut && !view.first) { view.first = true; this.resetHistory = true; }
     // Translation over the motion blur shutter. Geometry smaller than this
     // sweep can use a simpler silhouette in the direction of travel.
-    const travel = !cut && !this.resetHistory && this.post.motionBlur ? this.shutter * 0.72 / Math.max(0.15, dt * 60) : 0;
+    const travel = !cut && !this.resetHistory && this.post.motionBlur ? this.shutter * BLUR / Math.max(0.15, dt * 60) : 0;
     for (let i = 0; i < 3; ++i) this.shutterTravel[i] = (camWorld[12 + i] - W[12 + i]) * travel;
     view.set(camWorld, this._proj, jx, jy, this.width, this.height, this.near);
     // level-of-detail scale: how large a metre looks on screen relative to 1080 lines at a 55 degree field of view
@@ -556,6 +559,7 @@ class Renderer {
     this.vol.prepare(this.lights.level, dt, this.resetHistory);
     this.farfield.update(enc, this.sunDir, this.time);
     this.atmo.probeCam = view.pos;
+    this.atmo.standBy(this.track, view.pos);
     const afterDusk = saturate((-this.sunSin - 0.061) / 0.099);
     this.atmo.skyglow = afterDusk * afterDusk * (3 - 2 * afterDusk);
     this.atmo.update(enc, this.sunDir, view.pos[1], refreshSky, this.lightTier === 'ultra' ? 1 : this.lightTier === 'high' ? 2 : 3);
@@ -602,7 +606,7 @@ class Renderer {
     vd[V.venue] = this.boardLights ? (2500 - 2150 * dusk) * (1 - 0.5 * over * (1 - dusk)) : 0;
     vd[V.venue + 1] = this.rainRate;
     vd[V.venue + 2] = this.ssr.enabled ? this.ssr.maxRough + this.ssr.grazing : 0;
-    vd[V.venue + 3] = this.post.motionBlur ? this.shutter * 0.72 : 0;
+    vd[V.venue + 3] = this.post.motionBlur ? this.shutter * BLUR : 0;
     vd[V.follow + 3] = 0;
     if (this.chaseTarget) {
       const t = this.chaseTarget, x = t[0] - view.pos[0], y = t[1] - view.pos[1], z = t[2] - view.pos[2];
@@ -616,7 +620,7 @@ class Renderer {
     vd[V.outSize] = this.outW; vd[V.outSize + 1] = this.outH; vd[V.outSize + 2] = 1 / this.outW; vd[V.outSize + 3] = 1 / this.outH;
     // texture gradients follow the render scale (mip bias log2(scale)): the upscaler restores the detail
     vd[V.misc2] = clamp(this.width / this.outW, 0.5, 1);
-    vd[V.misc2 + 2] = this.resetHistory ? 1 : 0; vd[V.misc2 + 3] = this.renderScale;
+    vd[V.misc2 + 1] = this.ssr.enabled ? this.ssr.div : 0; vd[V.misc2 + 2] = this.resetHistory ? 1 : 0; vd[V.misc2 + 3] = this.renderScale;
     vd[V.misc + 2] = this.rain; vd[V.misc + 3] = this.wetness;
     if (this.wetness > 0 && !this.rainReady) this._renderRainOcclusion(enc);
     if (this.wetness > 0.02 && this.tracks.ensureWater()) { this.textures.waterView = this.tracks.waterView; this._refreshFrameGroups(); }
@@ -720,8 +724,8 @@ class Renderer {
     const latest = 1 - this.post.flip;
     this.clouds.run(enc);
     this.ssr.run(enc, latest, this.resetHistory, cut, view.pos, this.wetness);
-    const traced = this.rtgi && this.gi.raw && this.ssr.runGI(enc, latest, this.gi.raw);
-    // Low, Medium and High: this frame's band of probes, then the probe light at every pixel (gi.run)
+    // the cars' rays, this frame's band of probes, then the light at every pixel (gi.run)
+    const traced = !!this.gi.raw && this.ssr.runGI(enc, latest, this.gi.raw);
     this.ddgi.update(enc, view.pos, this.sunDir);
     this.gi.run(enc, this.resetHistory, traced, latest);
     // (the lighting pass also starts FSR's masks: the composition share of moving reflections, lighting.js)
@@ -744,6 +748,8 @@ class Renderer {
       pass.end();
     }
     this.post.update(this.sunSin, dt, this._cars()?.interior >= 0);
+    if (this.post.motionBlur) this.post.spin(this._cars(), view.pos, vd[V.venue + 3] / 60 / Math.max(dt, 1 / 400));
+    this.post.heat.on = this.post.lens; this.post.heat.commit(view.pos[0], view.pos[1], view.pos[2], this.time);
     if (this.post.aa === 'fsr') this.post.fsr.update(this.near, this.fsrPhases, this.resetHistory, jx, jy);
     this.post.run(enc, gpu.context.getCurrentTexture().createView(), this.resetHistory);
     d.queue.submit([enc.finish()]);

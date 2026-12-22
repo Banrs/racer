@@ -101,38 +101,38 @@ const along = (f, x0, x1, n) => Array.from({ length: n + 1 }, (_, i) => f(x0 + (
 // The frames along a straight front F: at(a) is F moved a metres along.
 const walk = (F) => (a) => ({ ...F, x: F.x + F.tx * a, y: F.y + (F.gy || 0) * a, z: F.z + F.tz * a });
 
-// A roof is a row of blades lapped like feathers: each rises a little in the direction of travel and ends over the start
-// of the next, its ends raked. A blade is a flat diamond in section, creased where it is deepest; the crease runs across
-// it from back to front along its length, so that the light changes along the underside. Its last two metres toward the
-// track are glass. At the ends of a building it runs on, square and at its full depth, past the last seat.
-const BLADE = { bays: 9, ext: 0.3, lap: 1.25, T: 1.05, edge: 0.15, nose: 0.24, glass: 2.3, tail: 2.6, end: 2.5 };
-// The shape of a blade from its back edge lt to its leading edge lf (metres back from the front) over a crease that high,
-// one of several or alone. at(u, t), u 0 .. 1 along it and t 0 at the back edge .. 1 at the leading edge:
-// { l, h: the underside, d: the depth }. sweep: how far the rake shifts its ends, in the building's own unit.
-function bladeShape({ lt, lf, crease, several, sweep = 0 }) {
-  const reach = lt - lf, tg = 1 - BLADE.glass / reach, rise = 0.05 * reach + 0.5, lift = several ? BLADE.lap : 0.5, T = Math.min(BLADE.T, reach / 17);
-  const fold = (u) => 0.22 + 0.36 * Math.max(0, Math.min(1, u));
+// A building has one roof, whole from end to end: a single blade, however long. It is a flat diamond in section, creased
+// where it is deepest. The crease runs across it from back to front along the building's length and the whole of it
+// climbs in one slow S-curve in the direction of travel, so that neither the edge nor the light along the underside is
+// ever quite the same, and no line in it breaks. Its last two metres toward the track are glass. At the ends of a building
+// it runs on, square, past the last seat.
+const BLADE = { T: 1.05, edge: 0.15, nose: 0.24, glass: 2.3, tail: 2.6, end: 2.5 };
+// The shape of a blade `length` metres long from its back edge lt to its leading edge lf (metres back from the front) over
+// a crease that high. at(u, t), u 0 .. 1 along it and t 0 at the back edge .. 1 at the leading edge:
+// { l, h: the underside, d: the depth }.
+function bladeShape({ lt, lf, crease, length }) {
+  const reach = lt - lf, tg = 1 - BLADE.glass / reach, rise = 0.05 * reach + 0.5, lift = Math.min(2.4, 0.4 + 0.008 * length), T = Math.min(BLADE.T, reach / 17);
+  const ease = (u) => { const x = Math.max(0, Math.min(1, u)); return x * x * (3 - 2 * x); }, fold = (u) => 0.22 + 0.36 * ease(u);
   const at = (u, t) => {
-    const a = fold(u), e = 1 - 0.3 * Math.abs(2 * u - 1) ** 3, c = crease + lift * (u - 0.5), D = T * e;
+    const a = fold(u), e = 1 - 0.3 * Math.abs(2 * u - 1) ** 3, c = crease + lift * (ease(u) - 0.35), D = T * e;
     return {
       l: lt - reach * t, h: t < a ? c + 0.7 * (1 - t / a) : c + rise * Math.pow((t - a) / (1 - a), 1.12),
       d: t < a ? BLADE.edge + (D - BLADE.edge) * t / a : t < tg ? D + (BLADE.nose - D) * (t - a) / (tg - a) : BLADE.nose,
     };
   };
-  return { at, fold, tg, reach, lt, sweep };
+  return { at, fold, tg, reach, lt };
 }
 // Builds a blade b into S (its glass into the see-through G). X(k, l, h): the world point, k along the building in units
-// of `unit` metres; from(t), to(t): its two ends, straight or raked; ribs: how many bays its glass edge has.
-// Returns uOf(k, t), a blade's u at k.
+// of `unit` metres; from, to: its two ends; ribs: how many bays its glass edge has. Returns uOf(k), a blade's u at k.
 function roofBlade(S, G, X, b, { from, to, unit, steps, ribs, style }) {
-  const kOf = (u, t) => from(t) + (to(t) - from(t)) * u, uOf = (k, t) => (k - from(t)) / (to(t) - from(t));
+  const kOf = (u) => from + (to - from) * u, uOf = (k) => (k - from) / (to - from);
   // (top: 0 the underside, 1 the upper side, more: that much above it)
-  const Q = (u, t, top = 0) => { const q = b.at(u, t); return X(kOf(u, t), q.l, q.h + (top ? q.d + (top - 1) : 0)); };
+  const Q = (u, t, top = 0) => { const q = b.at(u, t); return X(kOf(u), q.l, q.h + (top ? q.d + (top - 1) : 0)); };
   const sheet = (t0, t1, m, top, mat, col, hint, u0 = 0, u1 = 1) => {
     const at = (i, j) => { const u = u0 + (u1 - u0) * i / steps, a = t0(u); return [u, a + (t1(u) - a) * j / m]; };
-    S.skin(Array.from({ length: steps + 1 }, (_, i) => Array.from({ length: m + 1 }, (_, j) => Q(...at(i, j), top))), mat, col, hint, (i, j) => { const [u, t] = at(i, j); return [kOf(u, t) * unit, (1 - t) * b.reach]; });
+    S.skin(Array.from({ length: steps + 1 }, (_, i) => Array.from({ length: m + 1 }, (_, j) => Q(...at(i, j), top))), mat, col, hint, (i, j) => { const [u, t] = at(i, j); return [kOf(u) * unit, (1 - t) * b.reach]; });
   };
-  const zero = () => 0, tg = () => b.tg, o = X(kOf(0.5, 0), 0, 0), f = X(kOf(0.5, 0), 1, 0), away = [f[0] - o[0], 0, f[2] - o[2]], toTrack = away.map((x) => -x);
+  const zero = () => 0, tg = () => b.tg, o = X(kOf(0.5), 0, 0), f = X(kOf(0.5), 1, 0), away = [f[0] - o[0], 0, f[2] - o[2]], toTrack = away.map((x) => -x);
   sheet(zero, b.fold, 3, 0, style.mat, style.soffit, DOWN); sheet(b.fold, tg, 5, 0, style.mat, style.soffit, DOWN);
   sheet(zero, b.fold, 2, 1, SM.WING, style.shell, UP); sheet(b.fold, tg, 4, 1, SM.WING, style.shell, UP);
   // solar glass over the sunlit slope

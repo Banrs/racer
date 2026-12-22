@@ -126,9 +126,9 @@ test('steering and spin preserve the inclined axle and the ground plane, includi
   }
 });
 
-test('dust follows distance and excursions, survives head motion and washes off in rain', () => {
+test('dust follows distance and excursions, survives cabin motion and washes off in rain', () => {
   const cars = new Cars(rb17, 2);
-  const dust = (i) => cars.liveries[i * (cars.liveries.length / 2) + 27]; // CarData.grime, beside prevHead
+  const dust = (i) => cars.liveries[i * (cars.liveries.length / 2) + 27]; // CarData.grime, beside prevCabin
   assert.equal(dust(0), 0);
   cars.advanceGrime(0, 4000, 0, 0);
   for (let n = 0; n < 400; n++) cars.advanceGrime(1, 10, 0, 0);
@@ -137,7 +137,7 @@ test('dust follows distance and excursions, survives head motion and washes off 
   cars.advanceGrime(0, 60, 4, 0);
   const dirty = dust(0);
   assert.ok(dirty > 2 * dust(1) && dirty < 1);
-  cars.setHead(0, 0.1, 0.2, 0.3);
+  cars.setCabin(0, 0.1, 0.2, 0.3);
   cars.advanceGrime(0, 0, 0, 1);
   assert.equal(dust(0), dirty);
   cars.advanceGrime(0, 4500, 0, 1);

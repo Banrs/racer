@@ -79,6 +79,24 @@ const START_GRID_SIZE = { slots: 20, width: 3, bracket: 0.55, stroke: 0.12 };
 const LEMANS = { angle: 0.61, gap: 7.4, wallClear: 0.45, mark: 0.9, lane: 4.1 };
 // A parked car's footprint for the runners (m, car frame): its half width plus a body's clearance, and half length.
 const HULL = { x: 1.20, z: 2.74 };
+// A driver's sprint over `dist` metres to the door: off the mark at OFF (m/s^2), the push fading toward the top speed vMax,
+// then braking at HALT into the last step, still moving at ARRIVE (m/s) when the hand takes the car.
+const SPRINT = { off: 7.6, halt: 6.8, arrive: 1.1 };
+function sprintPlan(dist, vMax) {
+  const { off, halt, arrive } = SPRINT, tau = vMax / off;
+  const speed = (t) => vMax * (1 - Math.exp(-t / tau)), far = (t) => vMax * t - tau * speed(t);
+  let lo = 0, hi = 20;
+  for (let i = 0; i < 40; i++) {
+    const t = (lo + hi) / 2, v = speed(t);
+    if (far(t) + Math.max(0, v * v - arrive * arrive) / (2 * halt) < dist) lo = t; else hi = t;
+  }
+  return { dist, vMax, tau, peak: lo, time: lo + Math.max(0, speed(lo) - arrive) / halt };
+}
+// How far along it is at t (0..1).
+function sprintAt(plan, t) {
+  const { vMax, tau, peak, dist } = plan, on = Math.min(t, peak), v = vMax * (1 - Math.exp(-on / tau)), left = Math.min(t, plan.time) - on;
+  return t >= plan.time ? 1 : clamp((vMax * on - tau * v + v * left - 0.5 * SPRINT.halt * left * left) / dist, 0, 1);
+}
 const STARTS = ['standing', 'rolling', 'formation', 'lemans'];
 // Track limits. A car is out of the circuit once its centre is LIMIT_OUT (m) beyond the barrier line (through an
 // opening onto the open ground) and back once within LIMIT_IN of it. Where a barrier stands at the car's station
@@ -327,9 +345,8 @@ class Race {
       // good ones, every time (nothing to practise here yet)
       const skill = c.isPlayer ? 0.85 : c.ai.skill, luck = c.isPlayer ? 0.5 : rnd();
       const dist = Math.max(3, mark.d - d - 1.3 * cos);
-      const vMax = 5.6 + 1.0 * skill + 0.4 * (luck - 0.5), acc = 4.4, dAcc = vMax * vMax / (2 * acc);
-      const run = (dist > dAcc ? vMax / acc + (dist - dAcc) / vMax : Math.sqrt(2 * dist / acc)) + 0.3;      // (+ pulling up at the door)
-      const board = { ...mark, react: 0.42 - 0.2 * skill + 0.1 * luck, run, enter: 3.9 - 0.7 * skill + 0.5 * luck, fire: 1.3 - 0.2 * skill, end: 0 };
+      const sprint = sprintPlan(dist, 6.0 + 1.0 * skill + 0.4 * (luck - 0.5));
+      const board = { ...mark, react: 0.42 - 0.2 * skill + 0.1 * luck, sprint, run: sprint.time, enter: 3.55 - 0.7 * skill + 0.5 * luck, fire: 1.3 - 0.2 * skill, end: 0 };
       board.end = board.react + board.run + board.enter + board.fire;
       c.board = board;
       return { s, d, yaw: LEMANS.angle, bar: s };
@@ -385,7 +402,7 @@ class Race {
         yaw: runYaw, runYaw, doorFaceYaw,
         phase: 0,
         state: 'wait', enterT: 0, fireT: 0,
-        doorOpen: 0, doorReach: 0, nearDoor: false, doorPrompted: false, auto: false, autoBrake: 6, autoCruise: 2.4,
+        ready: 0, doorOpen: 0, doorReach: 0, nearDoor: false, doorPrompted: false, auto: false, autoBrake: 6, autoCruise: 2.4,
         dsq: false, dsqClock: 0,
       };
     }
@@ -394,7 +411,7 @@ class Race {
   _stepLeMansDsq(c, r, h) {
     r.dsqClock += h;
     r.speed = Math.max(0, r.speed - 10 * h);
-    r.accel = 0; r.turnRate = 0;
+    r.accel = 0; r.turnRate = 0; r.ready = 0;
     if (!c.finished && r.dsqClock > 2.8) {
       c.finished = true; c.finishTime = Infinity; c.finishPlace = Infinity;
       this._updateOrder();
@@ -474,7 +491,7 @@ class Race {
           const targetSpeed = fwd * vMax;
           let a = 0;
           if (rev > 0.05) a = -9.5 * rev;
-          else if (targetSpeed > r.speed) a = Math.min(6.6, (targetSpeed - r.speed) / Math.max(0.05, h));
+          else if (targetSpeed > r.speed) a = Math.min(SPRINT.off * (1 - 0.92 * r.speed / vMax), (targetSpeed - r.speed) / Math.max(0.05, h));
           else a = Math.max(-6.2, (targetSpeed - r.speed) / Math.max(0.05, h));
           r.speed = clamp(r.speed + a * h, 0, vMax);
           const fx = -Math.sin(r.yaw), fz = -Math.cos(r.yaw);
@@ -505,19 +522,18 @@ class Race {
         // AI runner (or a headless run without live input): on the timetable, accelerating off the mark and pulling up
         // at the door, squaring up to the car over the last few strides
         r.state = 'run';
-        const u = clamp((this.time - b.react) / Math.max(0.4, b.run), 0, 1);
-        const sPos = u * u * (3 - 2 * u);
+        const t = this.time - b.react, u = clamp(t / b.run, 0, 1), sPos = sprintAt(b.sprint, t);
         const nx = r.startX + (r.doorX - r.startX) * sPos;
         const nz = r.startZ + (r.doorZ - r.startZ) * sPos;
         const stepX = nx - r.x, stepZ = nz - r.z;
         r.x = nx; r.z = nz;
         r.speed = Math.hypot(stepX, stepZ) / h;
         r.vx = stepX / h; r.vz = stepZ / h;
-        const nextYaw = r.runYaw + wrapAngle(r.doorFaceYaw - r.runYaw) * smoothstep(0.62, 1.0, u);
+        const nextYaw = r.runYaw + wrapAngle(r.doorFaceYaw - r.runYaw) * smoothstep(0.66, 1.0, u);
         r.turnRate = wrapAngle(nextYaw - r.yaw) / h;
         r.yaw = nextYaw;
         r.dDoor = Math.hypot(r.doorX - r.x, r.doorZ - r.z);
-        r.doorReach = smoothstep(0.80, 0.99, u);
+        r.doorReach = smoothstep(1.7, 0.25, r.dDoor);
         r.doorOpen = 0;
         if (u >= 1) {
           this._beginEnter(r);
@@ -713,6 +729,8 @@ class Race {
         this.events.push({ type: 'jumpStart', car: pl.index, penalty: pl.penalty });
       }
     }
+    // Le Mans start: the drivers crouch into the start, each in their own time, as the lights come on
+    if (this.lemans) for (const { runner: r, index } of this.cars) r.ready = clamp(r.ready + (this.startLights > (index * 7 % 5) * 0.6 ? 2.2 : -2.2) * h, 0, 1);
     if (!this.control) return;      // a client's lights and green come from the host
     this._gridElapsed += h;
     this.startLights = Math.min(5, Math.floor(this._gridElapsed));

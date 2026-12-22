@@ -1,9 +1,9 @@
 // Rear-view mirrors and the rear-view camera's screen of the car the camera follows, with real reflections.
 //
 // What a mirror shows is the scene itself, rendered each frame from the mirror's own viewpoint through the same deferred
-// pipeline as the main view (renderer.js): the same G-buffer of every drawable but grass and the skinned drivers
-// (skipMirror), the same lighting pass (sun, cascades, the probe volume's diffuse light, lamps and headlamps, rain on
-// the surfaces, sky, clouds and fog), so a car behind is lit, shadowed and wet in the mirror as it is when it passes.
+// pipeline as the main view (renderer.js): the same G-buffer of every drawable but grass (skipMirror),
+// the same lighting pass (sun, cascades, the probe volume's diffuse light, lamps and headlamps, rain on the surfaces,
+// sky, clouds and fog), so a car behind is lit, shadowed and wet in the mirror as it is when it passes.
 // A mirror's view is the planar-reflection camera of real-time rendering: the eye reflected in the mirror's plane,
 // looking through the mirror (Akenine-Moller et al., "Real-Time Rendering", 4th ed., 2018, on planar reflections).
 // Its frustum is the off-axis one through the mirror's outline with its near plane in the mirror's plane, the
@@ -465,7 +465,7 @@ class Mirrors {
     const hw = Math.ceil(W / 2), hh = Math.ceil(H / 2);
     const g = GBUFFER_FORMATS.slice(0, 3).map((f, i) => texture('mirror-g' + i, f, W, H, { usage: RT }));
     const t = this.t = {
-      g0: g[0], g1: g[1], g2: g[2], lit: texture('mirror-lit', HDR_FORMAT, W, H, { usage: RT }), masks: texture('mirror-masks', 'rg8unorm', W, H, { usage: RT }),
+      g0: g[0], g1: g[1], g2: g[2], lit: texture('mirror-lit', HDR_FORMAT, W, H, { usage: RT }), masks: texture('mirror-masks', 'rgba8unorm', W, H, { usage: RT }),
       gi: texture('mirror-gi', 'rgba16float', hw, hh, { usage: ST }), spec: texture('mirror-gi-spec', 'rgba16float', hw, hh, { usage: ST }),
       hdr: texture('mirror-hdr', HDR_FORMAT, W, H, { usage: RT | GPUTextureUsage.COPY_SRC, layers: SLOTS }),   // (copy: developer read-backs)
       vel: texture('mirror-velocity', GBUFFER_FORMATS[3], W, H, { usage: RT | GPUTextureUsage.COPY_SRC, layers: SLOTS }),
@@ -493,7 +493,7 @@ class Mirrors {
     this.lightGroups = this.views.map((mv, k) => R.lighting.bind({
       viewUbo: mv.ubo, g0: v.g[0], g1: v.g[1], g2: v.g[2], depth: v.depth[k], lit: v.lit,
       shadows: R.shadows, atmosphere: R.atmo, farfield: R.farfield, lights: R.lights, terrain: R.terrain, noise: R.textures.noise, ao: this.dummy,
-      clouds: R.clouds, vol: R.vol, ssr: this.dummy, carUbo: R.carUbo, gi: v.gi, giSpec: v.spec,
+      clouds: R.clouds, vol: R.vol, ssr: this.dummy, carUbo: R.carUbo, carShades: R._cars()?.shadeBuf, gi: v.gi, giSpec: v.spec,
     }));
     this.giGroups = this.views.map((mv, k) => R.gi.probeGroupFor(mv.ubo, v.depth[k], v.g[1], v.g[2], v.gi, v.spec));
     this.group = entryBindGroup(this.pipe, COMPOSITE_WGSL, 'fs', [R.main.ubo, { buffer: this.ubo }, v.hdrA, v.depthA, v.velA, sampler('linear'), { buffer: this.meterBuf }], 'mirror-composite');

@@ -16,4 +16,18 @@ async function gamesOn(track) {
   return () => new Game({ track, cars, models: [model('ferrari_499p', 'lmh'), model('redbull_rb17', 'f1')], sampler: { height: () => 0 }, setEvening: null });
 }
 
-export { course, gamesOn };
+// Vertex i of the driver's figure in a pose, as people.js places it: the build's morph, the overall between its standing
+// and seated shapes by how far the joints it creases with are bent, then the skin.
+function posedVertex(figure, pose, i, build = 0) {
+  const { positions: P, build: B, seat: S, flex, side, joints, weights } = figure, t = side[i] / 254 + .5, M = pose.bones;
+  let bent = 0;
+  for (let k = 0; k < 4; k++) bent += flex[i * 4 + k] / 255 * (pose.flex[k] * (1 - t) + pose.flex[4 + k] * t);
+  const p = [0, 1, 2].map(k => P[i * 3 + k] + B[i * 3 + k] * build + S[i * 3 + k] * bent), out = [0, 0, 0];
+  for (let k = 0; k < 4; k++) {
+    const w = weights[i * 4 + k] / 255, o = joints[i * 4 + k] * 12;
+    if (w) for (let r = 0; r < 3; r++) out[r] += w * (M[o + r * 4] * p[0] + M[o + r * 4 + 1] * p[1] + M[o + r * 4 + 2] * p[2] + M[o + r * 4 + 3]);
+  }
+  return out;
+}
+
+export { course, gamesOn, posedVertex };

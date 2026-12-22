@@ -65,6 +65,22 @@ function markMirrorGlass(model) {
   model.mirrorOptics = spec.map(({ zone, ...optics }) => optics);
   return model;
 }
+// The SF-26 import sets the shift lamps along an arch, the outer ones 1.2 mm below the middle one. On the car they are in a
+// straight row. In the screen's plane, by its half extents: x the lamp's place from the middle, -1 to 1.
+const LAMP_ARCH = { ferrari_sf26: { half: 0.9036, drop: 0.0439 } };
+function straightenLamps(model) {
+  const arch = LAMP_ARCH[model.id];
+  if (!arch) return model;
+  const { positions: P, zones: Z } = model.body, { centre: c, right, up } = model.anchors.wheelDisplay, u2 = up[1] * up[1] + up[2] * up[2], pitch = arch.half / 7;
+  for (let i = 0; i < Z.length; i++) {
+    if (Z[i] !== ZONE.SHIFTLED && Z[i] !== ZONE.STATUSLED) continue;
+    const x = (P[i * 3] - c[0]) / right[0], y = ((P[i * 3 + 1] - c[1]) * up[1] + (P[i * 3 + 2] - c[2]) * up[2]) / u2;
+    if (Math.abs(x) > 1 || y < 1 || y > 1.4 || Math.abs(P[i * 3 + 2] - c[2]) > 0.05) continue;
+    const lift = arch.drop * ((Math.round(x / pitch) / 7) ** 2 - 0.5);
+    P[i * 3 + 1] += up[1] * lift; P[i * 3 + 2] += up[2] * lift;
+  }
+  return model;
+}
 
 function decodeGeometry(raw) {
   const view = new DataView(raw.buffer, raw.byteOffset, raw.byteLength);
@@ -135,7 +151,10 @@ function carSections(raw) {
 // The model without its textures (Node has no image decoder: the tests decode the cars with this).
 async function decodeCarGeometry({ asset, ...meta }, raw) {
   raw ??= await assetBytes(asset);
-  return markMirrorGlass({ ...meta, ...decodeGeometry(await inflateRaw(raw.subarray(8, carSections(raw)[0]))) });
+  const model = { ...meta, ...decodeGeometry(await inflateRaw(raw.subarray(8, carSections(raw)[0]))) }, { parts, indices } = model.body;
+  // (people.js draws the drivers)
+  if (meta.bakedDriver) model.body.indices = indices.filter((_, i) => !meta.bakedDriver.includes(parts[indices[i - i % 3]]));
+  return straightenLamps(markMirrorGlass(model));
 }
 async function decodeCar(car) {
   const raw = await assetBytes(car.asset), [liveryStart, detailStart] = carSections(raw);

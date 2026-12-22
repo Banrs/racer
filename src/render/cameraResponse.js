@@ -4,6 +4,7 @@
 import { WGSL_VIEW, WGSL_COMMON, WGSL_VIEW_RAY, WGSL_EXPO_STATE } from './common.js';
 import { WGSL_LIGHT_TYPES } from './lights.js';
 import { wgslLocalExposure } from './localexposure.js';
+import { wgslHeat } from './heat.js';
 
 const METER = /* wgsl */`
 ${WGSL_EXPO_STATE}
@@ -102,7 +103,7 @@ fn readLight(uv: vec2f) -> f32 {
   // (by day white paint in the sun belongs just under the display's white. The local exposure in the final pass holds the
   // sky and the clouds, which used to be what kept the whole picture down)
   let daylight = smoothstep(-0.04, 0.14, view.fog.w);
-  let goal = guide * clamp(gain * exp2(-0.035 + 0.88 * daylight), 0.03, params.v.x);
+  let goal = guide * clamp(gain * exp2(mix(0.45, 0.845, daylight)), 0.03, params.v.x);
   var ev = log2(goal);
   var coverage = sum.w;
   var lag = 0.0;
@@ -215,10 +216,12 @@ struct PostU { display: vec4f }
 @group(0) @binding(10) var halo5: texture_2d<f32>;
 @group(0) @binding(11) var glare: texture_2d<f32>;
 ${wgslLocalExposure(12)}
+${wgslHeat(13, 14)}
 
 // Film. Each channel follows a sigmoid in log exposure with a firm toe and a long shoulder, but in a slightly narrowed
 // gamut (Troy Sobotka's AgX inset and its inverse), so a saturated surface drifts towards white as it overexposes, the
-// way dye layers do, instead of hitting the edge of sRGB one channel at a time. Exposed 0.18 is shown at 0.268.
+// way dye layers do, instead of hitting the edge of sRGB one channel at a time. Exposed 0.18 is shown at 0.21 by
+// day, with the shadows falling away steeply under it, and at 0.268 at night, on a softer curve.
 const FILM_IN = mat3x3f(0.842479, 0.0423282, 0.0423757, 0.0784336, 0.8784686, 0.0784336, 0.0792237, 0.0791661, 0.879143);
 const FILM_OUT = mat3x3f(1.196879, -0.0528969, -0.0529716, -0.0980209, 1.151903, -0.0980435, -0.0990297, -0.0989612, 1.1510737);
 fn film(rgb: vec3f) -> vec3f {
@@ -232,8 +235,9 @@ fn film(rgb: vec3f) -> vec3f {
   let inset = FILM_IN * linear;
   let x = inset + sqrt(inset) * toeWeight;
   let toe = mix(1.42, 1.2, lowLight);
-  let f = pow(0.18, 1.24) * (pow(0.268, -1.0 / toe) - 1.0);
-  let q = pow(max(x, vec3f(1e-6)), vec3f(1.24));
+  let slope = mix(1.5, 1.24, lowLight);
+  let f = pow(0.18, slope) * (pow(mix(0.21, 0.268, lowLight), -1.0 / toe) - 1.0);
+  let q = pow(max(x, vec3f(1e-6)), vec3f(slope));
   let shown = pow(q / (q + f), vec3f(toe));
   ${hdr ? `// the same picture up to paper white, then the display's headroom for what is brighter
   let excess = max(x - 0.63, vec3f(0.0));
@@ -247,6 +251,14 @@ fn film(rgb: vec3f) -> vec3f {
   // into its core.
   let hold = 0.88 * smoothstep(0.7, 0.95, 1.0 - min(linear.x, min(linear.y, linear.z)) / max(peak, 1e-4));
   return mix(c, min(c, linear * (max(c.x, max(c.y, c.z)) / max(peak, 1e-4))), hold);
+}
+// The print the negative is copied to. Its dyes stack up, so a pure colour comes out deeper where a screen would only make
+// it brighter; its shadows lean to teal and its highlights to amber.
+fn printed(c: vec3f) -> vec3f {
+  let hi = max(c.x, max(c.y, c.z));
+  let pure = (hi - min(c.x, min(c.y, c.z))) / max(hi, 1e-5);
+  let tone = smoothstep(0.02, 0.6, luma(c)${hdr ? ' / pu.display.y' : ''});
+  return c * (1.0 - 0.22 * pure * pure) * mix(vec3f(0.925, 1.0, 1.02), vec3f(1.034, 1.0, 0.934), tone);
 }
 fn diffraction(pos: vec2f, aspect: vec2f) -> vec3f {
   let visibility = meter.sensor.y * (0.72 * pu.display.w);
@@ -279,15 +291,17 @@ fn haloSoft(t: texture_2d<f32>, uv: vec2f) -> vec3f {
 }
 @fragment fn fs_main(in: FsOut) -> @location(0) vec4f {
   let uv = in.uv; let px = view.outSize.zw;
+  let bend = heatBend(uv); let seen = uv + bend;
   let p = uv * 2.0 - 1.0;
   let aspect = vec2f(view.outSize.x * px.y, 1.0);
   let r2 = dot(p * aspect, p * aspect) / dot(aspect, aspect);
   let e = meter.exposure.e / view.preExp.x;
   var rgb = textureLoad(scene, vec2i(in.pos.xy), 0).rgb;
+  if (any(bend != vec2f(0.0))) { rgb = colourAt(seen); }
   var boost = vec3f(0.0);
   if (pu.display.z > 0.0) {
     let dx = vec2f(px.x, 0.0); let dy = vec2f(0.0, px.y);
-    let mean = 0.25 * (colourAt(uv + dx) + colourAt(uv - dx) + colourAt(uv + dy) + colourAt(uv - dy));
+    let mean = 0.25 * (colourAt(seen + dx) + colourAt(seen - dx) + colourAt(seen + dy) + colourAt(seen - dy));
     let high = rgb - mean;
     let edge = luma(abs(high)) / max(0.006 / e, luma(rgb + mean));
     var strength = 1.0 - 0.84 * smoothstep(0.075, 0.26, edge);
@@ -296,8 +310,8 @@ fn haloSoft(t: texture_2d<f32>, uv: vec2f) -> vec3f {
   if (r2 > 0.22 && pu.display.w > 0.0) {
     let drift = p * r2 * r2 * min(0.00042, 1.8 * px.x);
     let edge = smoothstep(0.22, 0.55, r2);
-    rgb.r = mix(rgb.r, colourAt(uv + drift).r, 0.67 * edge);
-    rgb.b = mix(rgb.b, colourAt(uv - drift).b, 0.72 * edge);
+    rgb.r = mix(rgb.r, colourAt(seen + drift).r, 0.67 * edge);
+    rgb.b = mix(rgb.b, colourAt(seen - drift).b, 0.72 * edge);
   }
   rgb = max(vec3f(0.0), rgb + boost) * e;
   // Scatter: the share leaving each pixel falls off by octaves of radius. Red spreads a little further than blue, in the
@@ -305,7 +319,7 @@ fn haloSoft(t: texture_2d<f32>, uv: vec2f) -> vec3f {
   let glow = 0.22 * textureSampleLevel(halo0, lin, uv, 0.0).rgb + 0.20 * textureSampleLevel(halo1, lin, uv, 0.0).rgb
            + 0.18 * textureSampleLevel(halo2, lin, uv, 0.0).rgb + 0.16 * haloSoft(halo3, uv)
            + 0.13 * haloSoft(halo4, uv) + 0.11 * haloSoft(halo5, uv);
-  rgb = mix(rgb, glow, vec3f(0.073, 0.066, 0.06));
+  rgb = mix(rgb, glow, vec3f(0.103, 0.074, 0.06));
   if (pu.display.w > 0.0) {
     let star = textureSampleLevel(glare, lin, uv, 0.0).rgb;
     rgb += star * (0.052 * (0.84 + 0.56 * view.misc.z));
@@ -314,7 +328,7 @@ fn haloSoft(t: texture_2d<f32>, uv: vec2f) -> vec3f {
   let day = smoothstep(-0.04, 0.14, view.fog.w);
   rgb *= localGain(rgb, textureSampleLevel(halo5, lin, uv, 0.0).rgb, uv, 1.0 - day);
   let lag = clamp(meter.sensor.x / max(1e-8, meter.exposure.e), -0.5, 0.62);
-  rgb *= exp2(0.21 * lag) * (1.0 + 0.12 * lag) * 1.06 * (1.0 - 0.44 * r2 * (0.26 + 0.29 * r2));
+  rgb *= exp2(0.21 * lag) * (1.0 + 0.12 * lag) * 1.06 * (1.0 - (0.44 + 0.25 * day) * r2 * (0.26 + 0.29 * r2));
   // Colour balance. The sky, the sun and the lamps are already the colours they should be, so the grade stays small: a
   // little cool in the shadows, most of it at night, a little warm under a low sun, and foliage and paint a touch less
   // vivid than their albedo. Lamps and reflections of the sun keep their full colour.
@@ -330,7 +344,7 @@ fn haloSoft(t: texture_2d<f32>, uv: vec2f) -> vec3f {
   // left at daylight shows it, so take out part of it.
   let skyCast = sat((rgb.b - max(rgb.r, rgb.g)) / max(rgb.b, 1e-4)) * toe * day;
   let saturation = (0.91 + 0.09 * smoothstep(0.6, 2.0, max(rgb.r, max(rgb.g, rgb.b)))) * (1.0 - 0.75 * skyCast);
-  rgb = film(balance * max(mix(vec3f(grey), rgb, saturation), vec3f(0.0)));
+  rgb = printed(film(balance * max(mix(vec3f(grey), rgb, saturation), vec3f(0.0))));
 
   // Add grain after edge detection and optical diffusion. Preserve highlights and black outliers.
   let gain = smoothstep(0.64, 2.20, sqrt(meter.exposure.e / view.sunColor.w));
@@ -339,7 +353,7 @@ fn haloSoft(t: texture_2d<f32>, uv: vec2f) -> vec3f {
   var code = pow(max(rgb, vec3f(0.0)), vec3f(1.0 / 2.2));
   let shadow = 1.0 - smoothstep(0.057, 0.58, luma(code));
   let chroma = vec3f(0.211, -0.096, 0.33) * (0.86 * (a + b - 1.0) * shadow);
-  code += (vec3f(a - b) + chroma) * (0.0065 * (0.13 + shadow * (0.67 + 0.76 * gain)));
+  code += (vec3f(a - b) + chroma) * (0.009 * (0.13 + shadow * (0.67 + 0.76 * gain)));
   return vec4f(clamp(finite3(code), vec3f(0.0), vec3f(pow(pu.display.x, 1.0 / 2.2))), 1.0);
 }`;
 

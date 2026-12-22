@@ -271,6 +271,7 @@ fn cubeDir(face: i32, uv: vec2f) -> vec3f {
     default { return normalize(vec3f(-a, b, -1.0)); }
   }
 }`;
+const ROAD_BELOW = '0.8';      // metres from the probe down to the road, as from the middle of a car's side
 const PROBE_FACE_FS = /* wgsl */`
 ${WGSL_COMMON}
 ${WGSL_ATMO}
@@ -290,7 +291,11 @@ ${WGSL_DOME_UV}
 @group(1) @binding(3) var forestMask: texture_2d<f32>;
 @group(1) @binding(4) var horizonTex: texture_2d<f32>;
 @group(1) @binding(5) var lin: sampler;
-@group(1) @binding(6) var<uniform> probeCam: vec4f;       // xyz = probe position (world, m), w = 1 to trace the land
+struct ProbeAt {
+  cam: vec4f,        // xyz = probe position (world, m), w = 1 to trace the land
+  road: vec4f,       // the track beside it: xy = direction to its left (world xz), z = the probe's distance left of the centre line, w = half its width (0: none)
+}
+@group(1) @binding(6) var<uniform> probe: ProbeAt;
 ${WGSL_FARFIELD}
 @fragment fn fs_main(in: FsOut) -> @location(0) vec4f {
   let dir = cubeDir(i32(au.p1.z + 0.5), in.uv);
@@ -301,7 +306,8 @@ ${WGSL_FARFIELD}
     let cl = mix(vec4f(0.0, 0.0, 0.0, 1.0), textureSampleLevel(domeTex, domeSamp, domeUV(dir), 0.0), smoothstep(-0.01, 0.01, dir.y));
     sky = sky * cl.a + cl.rgb;
   }
-  let landTrace = probeCam.w > 0.5 && dir.y < 0.4;
+  let landTrace = probe.cam.w > 0.5 && dir.y < 0.4;
+  var E = vec3f(0.0);
   var up = vec3f(0.0); var hz = vec3f(0.0);
   if (dir.y < 0.0 || landTrace) {
     up = textureSampleLevel(skyTex, samp, skyViewUVParams(vec3f(0.0, 1.0, 0.0), au.skyA.x, au.skyA.yz), 0.0).rgb * au.sunE.rgb;
@@ -311,12 +317,12 @@ ${WGSL_FARFIELD}
     // ground stand-in: lit by sun and sky, fading into the horizon haze
     let r = RG + au.p0.x;
     let Ts = transLut(transTex, samp, r, sun.y) * step(-0.02, sun.y);
-    let E = au.sunE.rgb * Ts * max(sun.y, 0.0) + up * PI * 0.8;
+    E = au.sunE.rgb * Ts * max(sun.y, 0.0) + up * PI * 0.8;
     let ground = vec3f(0.055, 0.075, 0.04) * E / PI;
     sky = mix(ground, hz, exp(dir.y * 9.0));
   }
   if (landTrace) {
-    let ro = probeCam.xyz + vec3f(0.0, 1.5, 0.0);
+    let ro = probe.cam.xyz + vec3f(0.0, 1.5, 0.0);
     let t = traceFar(ro, dir, 30.0, 40, 4200.0);
     if (t > 0.0) {
       let hit = ro + dir * t;
@@ -326,6 +332,14 @@ ${WGSL_FARFIELD}
       // aerial perspective toward the horizon haze of that azimuth
       sky = mix(hz, land, exp(-t * 0.00011));
     }
+  }
+  // The track the camera stands by, a straight strip of asphalt under a car's flank: without it whatever stands on
+  // the road mirrored the meadow in its lower half. A bend leaves the strip some way off, so it ends there.
+  if (dir.y < 0.0 && probe.road.w > 0.0) {
+    let t = ${ROAD_BELOW} / max(-dir.y, 1e-3);
+    let off = abs(probe.road.z + dot(dir.xz, probe.road.xy) * t);
+    let cover = (1.0 - smoothstep(probe.road.w - 0.5, probe.road.w + 0.5 + 0.02 * t, off)) * (1.0 - smoothstep(50.0, 160.0, t));
+    sky = mix(sky, vec3f(0.075, 0.075, 0.078) * E / PI, cover);
   }
   return vec4f(sky, 1.0);
 }`;
@@ -493,7 +507,8 @@ class Atmosphere {
     const faceSlots = 6 * (PROBE_MIPS + 2);
     this.ubo = uniformBuffer('atmo', 80);
     this.uData = new Float32Array(20);
-    this.probeData = new Float32Array(4);
+    this.probeData = new Float32Array(8);
+    this._at = { i: -1 };
     this.preUbo = uniformBuffer('atmo-pre', (PROBE_MIPS * PRE_COUNT + IRR_SQ * IRR_SQ) * 16);
     gpu.device.queue.writeBuffer(this.preUbo, 0, buildProbeTables());
     this.faceBuf = uniformBuffer('atmo-faces', faceSlots * 256);
@@ -505,8 +520,8 @@ class Atmosphere {
     this.gSky = bindGroup(this.pSky, 0, [this.ubo, this.transView, this.msView, lin]);
     this.preGroups = []; this.irrGroups = []; this.faceViews = []; this.rawViews = []; this.irrViews = []; this.downGroups = [];
     const rawCubeView = this.rawCube.createView({ dimension: 'cube' });
-    // no far field yet: the probe faces skip the land (probeCam.w = 0) and bind 1 x 1 stand-ins
-    this.probeUbo = uniformBuffer('probe-cam', 16);
+    // no far field yet: the probe faces skip the land (probe.cam.w = 0) and bind 1 x 1 stand-ins
+    this.probeUbo = uniformBuffer('probe-cam', 32);
     const nl = d.createTexture({ size: [1, 1], format: 'rgba16float', usage: GPUTextureUsage.TEXTURE_BINDING }).createView();
     this.noLandGroup = bindGroup(this.pFace, 1, [uniformBuffer('probe-noland', 48), nl, nl, nl, nl, lin, this.probeUbo]);
     this.landGroup = null;
@@ -522,6 +537,15 @@ class Atmosphere {
       this.irrViews.push([this.irr.createView(layer), this.irrSky.createView(layer)]);
       this.irrGroups.push(bindGroup(this.pIrr, 0, [faceSlot(f), rawCubeView, lin, this.preUbo]));
     }
+  }
+
+  // Tells the probe which strip of road lies beside it (track: world/track/track.js, or null for none).
+  standBy(track, pos) {
+    const o = this._at, pd = this.probeData;
+    if (o.track !== track) { o.track = track; o.i = -1; }
+    if (!track) { pd[7] = 0; return; }
+    track.locate(pos[0], pos[2], o.i, o);
+    pd[4] = track.lx[o.i]; pd[5] = track.lz[o.i]; pd[6] = o.d; pd[7] = track.hw[o.i] + 0.6;
   }
 
   // Far-field terrain for the probe faces (a new world brings a new far field). Call with null to drop it.

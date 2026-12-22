@@ -30,7 +30,15 @@ const SPA = {
     // only the real footbridges: spans in the 2021-22 LiDAR surface model and the 2024 and 2026 orthophotos,
     // seen crossing the track in the 2026 GP pole-lap onboard (not 4820, a thin gantry; not 830, absent at the GP)
     bridges: [[3579,'wordmark','classic'],[4391,'circuit','classic'],[6547,'circuit','modern']],
-    stands: [[92,0,12,216,20],[764,0,5,140,16],[1282,0,6,150,22]],
+    // the pit straight's, the old pit straight's (it ends short of the footbridge's landing) and the Raidillon's
+    stands: [[92,0,12,216,20],[750,0,5,140,16],[1282,0,6,150,22]],
+    // Shown with the setting Future buildings (track.showPlanned). Two stands the organisers roofed or built in 2026, out in
+    // the woods: the fan zone's on the paved field outside Les Combes, and the one outside the exit of Double Gauche. And the
+    // hotel and hospitality house planned at the foot of Eau Rouge, where the circuit's old one stands (opening 2028).
+    planned: {
+      stands: [[2806,0,6,124,16,0,true],[4232,1,5,116,14,0,true]],
+      lodge: { s: [1038, 1124], side: 1, from: 33, depth: 22 },
+    },
     lit: [['T1',0],['T3',0],['T5',0],['T18',0]],
     paddockMasts: { from: -135, to: 245, step: 90, side: 1, gap: 72, height: 30 },
     marshal: { every: 360 }, boards: ['T1','T5','T8','T10','T12','T14','T18'], houses: [] },

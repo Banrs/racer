@@ -85,7 +85,7 @@ const FLOOR = 0.6;                          // floor above the track's height be
 function planGrandstands(track, P) {
   const c = track._gsPlan;
   if (c && c.P === P) return c.plan;
-  const plan = { buildings: P.buildings.map((b) => planBuilding(track, P, b)) };
+  const plan = { buildings: [...P.buildings, ...(track.planned && P.planned || [])].map((b) => planBuilding(track, P, b)) };
   track._gsPlan = { P, plan };
   return plan;
 }
@@ -199,11 +199,10 @@ const newG = () => new GeomBuilder(8192, 16384);
 // many; a glazed lounge set back over the last row; and, clear of all of it on a few slim struts, the roof. Behind, the
 // floors and stairs show through glass and a screen of fins that turn as they go, so the screen opens and closes along
 // the building between two rising lines.
-// The roof is a row of blades (kit.js), one to some 70 m.
-const bladeOf = (K, bays, several) => bladeShape({ lt: K.back + BLADE.tail, lf: K.lf, crease: K.crease, several, sweep: Math.min(1, bays / 7) * 8.8 / BAY });
+// One roof (kit.js) spans the whole of it.
 const FLOOD = 0.7;                          // the floods in the underside: metres behind where the glass begins
 
-// Everything for one building. A chunk to each blade's length (solid with shadows; seat and spectator cards without;
+// Everything for one building. The roof is one mesh; below it a chunk to every sixty metres (solid with shadows; seat and spectator cards without;
 // clear screens in the see-through pass).
 function buildStand(scene, lights, B0, seed) {
   // (built on the stations' faired line: neither the seats nor the roof follow every bend of the track beside them)
@@ -227,37 +226,36 @@ function buildStand(scene, lights, B0, seed) {
   // a folded line [[l, h] ...] run along a bay, each face with the side it looks to (UP, DOWN or toward the track)
   const fold = (g, k, line, mat, col, hints) => { for (let i = 0; i + 1 < line.length; i++) strip(g, k, k + 1, ...line[i], ...line[i + 1], mat, col, hints[i] || toT(k)); };
 
-  const blades = K.roof ? Math.max(1, Math.round(nb / BLADE.bays)) : Math.max(1, Math.round(nb / 8));
-  const cut = (i) => Math.round(nb * i / blades), tb = Math.max(1, Math.round(nb * SEATS / 16)) / 255;
+  const chunks = Math.max(1, Math.round(nb / 8)), cut = (i) => Math.round(nb * i / chunks), tb = Math.max(1, Math.round(nb * SEATS / 16)) / 255;
   const screenTop = K.lounge ? K.top + 0.3 : H + 1.3;                          // the least the fins rise to
-  for (let c = 0; c < blades; c++) {
-    const c0 = cut(c), c1 = cut(c + 1), len = c1 - c0, first = c === 0, last = c === blades - 1, S = newG(), G = newG(), C = newG(), F = newG(), Pn = newG();
-
-    if (K.roof) {
-      const b = bladeOf(K, len, blades > 1);
-      const from = (t) => (first ? -BLADE.end / BAY : c0 - BLADE.ext + b.sweep * (t - 0.45)), to = (t) => (last ? nb + BLADE.end / BAY : c1 + BLADE.ext + b.sweep * (t - 0.45));
-      const { uOf } = roofBlade(S, G, C3, b, { from, to, unit: BAY, steps: Math.max(6, Math.round(len * 1.5)), ribs: 2 * len, style });
-      // the struts: a V to every second bay, from the deck behind the last row (or on the lounge's roof); ties behind
-      const ls = K.lounge ? K.glass + 1.1 : K.glass - 0.2, ts = (b.lt - ls) / b.reach, under = (k, t) => { const q = b.at(uOf(k, t), t); return C3(k, q.l, q.h + 0.1); };
-      for (let k = c0 + 1; k < c1; k += 2) {
-        for (const d of [-0.42, 0.42]) S.beam(W(k + d * 0.12, ls, K.top), under(k + d, ts + (K.lounge ? 0.05 : 0.09)), 0.2, 0.34, 0.2, SM.PAINT, style.strut);
-        S.beam(W(k, K.back - 0.15, K.top - 0.5), under(k, (b.lt - K.back + 0.15) / b.reach), 0.09, 0.14, 0.14, SM.PAINT, style.strut);
-      }
-      // floods flush in the underside where the glass begins, one at the middle of each bay
-      for (let k = c0; k < c1; k++) {
-        const m = k + 0.5, t = b.tg - FLOOD / b.reach, at = (du, dt, dh) => { const q = b.at(uOf(m, t + dt), t + dt), p = C3(m, q.l, q.h - dh), T = Tk(m); return [p[0] + T[0] * du, p[1], p[2] + T[2] * du]; };
-        const pane = (w, r, dh, mat, col, uv) => S.quad(at(-w, -r / b.reach, dh), at(w, -r / b.reach, dh), at(w, r / b.reach, dh), at(-w, r / b.reach, dh), mat, col, DOWN, uv);
-        pane(0.8, 0.28, 0.015, SM.PAINT, COL.graphite); pane(0.72, 0.2, 0.03, SM.LAMP, COL.lamp, [90000, 0, 90000, 0]);
-        if (k % 4 === 2) lights.push({ pos: at(0, -0.6 / b.reach, 0.6), at: W(m, -B.st[k].dF * 0.85, -FLOOR), color: [1.0, 0.95, 0.88], cd: 650000, range: 90, outer: 56 });
-        // work lights under the roof onto the seats
-        if (k % 4 === 0) { const r = n >> 1, tr = (b.lt - rowL(r) + 2) / b.reach, q = b.at(uOf(m, tr), tr); lights.push({ pos: C3(m, q.l, q.h - 0.6), at: W(m, rowL(r), rowH(r)), color: [1.0, 0.9, 0.78], cd: 24000, range: 28, outer: 72 }); }
-      }
+  // the fins' lower and upper line, rising the length of the building in the direction of travel
+  const low = (k) => 3.75 + Math.min(3.4, 0.3 * K.top) * smooth(k / nb), high = (k) => screenTop + (K.roof ? 0.9 : 0.5) * smooth(k / nb);
+  const roof = K.roof && bladeShape({ lt: K.back + BLADE.tail, lf: K.lf, crease: K.crease, length: nb * BAY });
+  if (roof) {
+    const b = roof, S = newG(), G = newG(), over = BLADE.end / BAY;
+    const { uOf } = roofBlade(S, G, C3, b, { from: -over, to: nb + over, unit: BAY, steps: Math.max(6, Math.round(nb * 1.5)), ribs: 2 * nb, style });
+    // the struts: a V to every second bay, from the deck behind the last row (or on the lounge's roof); ties behind
+    const ls = K.lounge ? K.glass + 1.1 : K.glass - 0.2, ts = (b.lt - ls) / b.reach, under = (k, t) => { const q = b.at(uOf(k), t); return C3(k, q.l, q.h + 0.1); };
+    for (let k = 1; k < nb; k += 2) {
+      for (const d of [-0.42, 0.42]) S.beam(W(k + d * 0.12, ls, K.top), under(k + d, ts + (K.lounge ? 0.05 : 0.09)), 0.2, 0.34, 0.2, SM.PAINT, style.strut);
+      S.beam(W(k, K.back - 0.15, K.top - 0.5), under(k, (b.lt - K.back + 0.15) / b.reach), 0.09, 0.14, 0.14, SM.PAINT, style.strut);
     }
+    // floods flush in the underside where the glass begins, one at the middle of each bay
+    for (let k = 0; k < nb; k++) {
+      const m = k + 0.5, t = b.tg - FLOOD / b.reach, at = (du, dt, dh) => { const q = b.at(uOf(m), t + dt), p = C3(m, q.l, q.h - dh), T = Tk(m); return [p[0] + T[0] * du, p[1], p[2] + T[2] * du]; };
+      const pane = (w, r, dh, mat, col, uv) => S.quad(at(-w, -r / b.reach, dh), at(w, -r / b.reach, dh), at(w, r / b.reach, dh), at(-w, r / b.reach, dh), mat, col, DOWN, uv);
+      pane(0.8, 0.28, 0.015, SM.PAINT, COL.graphite); pane(0.72, 0.2, 0.03, SM.LAMP, COL.lamp, [90000, 0, 90000, 0]);
+      if (k % 4 === 2) lights.push({ pos: at(0, -0.6 / b.reach, 0.6), at: W(m, -B.st[k].dF * 0.85, -FLOOR), color: [1.0, 0.95, 0.88], cd: 650000, range: 90, outer: 56 });
+      // work lights under the roof onto the seats
+      if (k % 4 === 0) { const r = n >> 1, tr = (b.lt - rowL(r) + 2) / b.reach, q = b.at(uOf(m), tr); lights.push({ pos: C3(m, q.l, q.h - 0.6), at: W(m, rowL(r), rowH(r)), color: [1.0, 0.9, 0.78], cd: 24000, range: 28, outer: 72 }); }
+    }
+    scene.add(S.mb, true, 'grandstand');
+    scene.add(G.mb, false, 'grandstand-glass', null, true);
+  }
+  for (let c = 0; c < chunks; c++) {
+    const c0 = cut(c), c1 = cut(c + 1), len = c1 - c0, first = c === 0, last = c === chunks - 1, S = newG(), G = newG(), C = newG(), F = newG(), Pn = newG();
 
     const gate = c0 + (len >> 1);
-    // the fins' lower and upper line, rising through each blade's length in the direction of travel
-    const low = (k) => 3.75 + Math.min(3.4, 0.3 * K.top) * smooth((k - c0) / len);
-    const high = (k) => screenTop + (K.roof ? 0.9 : 0.5) * smooth((k - c0) / len);
     for (let k = c0; k < c1; k++) {
       const fa = AISLE / BAY, tt = toT(k), aw = away(k), T = Tk(k), back = T.map((x) => -x);
       // ---- the parapet: a folded edge over a deep shadow, the display let into it, a clear rail
@@ -350,7 +348,7 @@ function buildStand(scene, lights, B0, seed) {
         }
         for (const [p0, p1, hint] of [[[a0, l0], [a0, l0 + 2.3], back], [[a0, l0 + 2.3], [a1, l0 + 2.3], aw], [[a1, l0 + 2.3], [a1, l0], T]]) G.quad(q(...p0, h1), q(...p1, h1), q(...p1, K.top + 1.1), q(...p0, K.top + 1.1), SM.PANE, [1, 1, 1], hint);
         for (const a of [a0, a1]) S.beam(q(a, l0 + 2.3, h1), q(a, l0 + 2.3, K.top + 1.1), 0.12, 0.12, 0.12, SM.PAINT, style.strut);
-      } else finScreen(S, (m, l, h) => C3(m, K.back + l, h), k, k + 1, 9, low, high, (m) => (m - c0) / len, style);
+      } else finScreen(S, (m, l, h) => C3(m, K.back + l, h), k, k + 1, 9, low, high, (m) => m / 9, style);
       if (K.masts && k % 3 === 1) {
         // light masts behind an open stand: a slim pole that leans over the crest, two housings at its head
         const lm = K.back + 1.4, hm = 17;
@@ -393,7 +391,7 @@ function buildStand(scene, lights, B0, seed) {
         S.quad(Q(g - 1.55, K.top), Q(K.back + 0.4, K.top), Q(K.back + 0.4, K.top - 0.36), Q(g - 1.5, K.top - 0.22), SM.PAINT, style.shell, hint);
       }
       if (K.roof) {
-        const q = (d, l, h) => P(k, sg * d, l, h), b = bladeOf(K, len, blades > 1), u = k ? 1 : 0, foot = -0.1, out = BLADE.end;
+        const q = (d, l, h) => P(k, sg * d, l, h), b = roof, u = k ? 1 : 0, foot = -0.1, out = BLADE.end;
         const at = (l) => { const e = b.at(u, (b.lt - l) / b.reach); return e.h + e.d * 0.5; };
         // the leg: the roof's end folded down, creased from the roof's crease to its foot
         const lc = b.at(u, b.fold(u)).l, mid = Math.max(K.glass - 1, Math.min(K.back, lc)), ls = [b.lt, mid, Math.min(K.glass - 3.4, mid - 3)], fs = [K.back + 1.5, K.back + 0.2, K.back - 1.1];
@@ -426,4 +424,4 @@ function buildStand(scene, lights, B0, seed) {
   }
 }
 
-export { KINDS, cornerKind, planGrandstands, straightStand, gsWorld, gsOutline, buildStand };
+export { addPeople, KINDS, cornerKind, planGrandstands, straightStand, gsWorld, gsOutline, buildStand };

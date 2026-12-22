@@ -1,9 +1,13 @@
-// Reclined shells, restraints and a separate lateral head surround.
-// The head surround uses the stepped carbon profile and blue upholstery
-// visible in SI202607090400. The lower seat and belt runs are estimates.
+// Reclined shells, restraints and the lateral head surrounds.
+// Read from the photographs of the running car in July 2026: the stepped carbon side plate with suede over its top edge
+// and inner face, the block of the headrest with one stitched seam, black webbing and pierced alloy adjusters.
+// The passenger sits beside and slightly behind the driver, for the width of the shoulders (Newey: "slightly staggered");
+// how far, the lower seat and the belts' anchorages are estimates.
 import { ZONE as Z } from '../../carslot.js';
-import { CarMesh, bisector, vAdd, vCross, vNorm, vScale, vSub } from './cad.js';
-import { loft, pad, turned, rounded, stations } from './cabinForms.js';
+import { bisector, vAdd, vCross, vNorm, vScale, vSub } from './cad.js';
+import { loft, pad, plate, turned, rounded, stations } from './cabinForms.js';
+
+const STAGGER = 115;    // mm
 
 function seatShell(mesh, w) {
   // Stations follow the path from the knee roll through the hip to the
@@ -70,22 +74,14 @@ function seatShell(mesh, w) {
   for (const hand of [-1, 1]) pad(mesh, bottom, Z.METAL, -282, 119 * hand, 231, 190, 30, 44, 7, 3);
 }
 
-function restraint(mesh, w, latched = false) {
+// The harness as it lies in an empty seat. (Worn, it is the driver's own: people/gear.js.)
+function restraint(mesh, w) {
   const front = (x, y, z) => [-z, w + x, y];
-  const buckle = latched ? (x, y, z) => [-392 + y * .71 - z * .704, w + x, 491 + y * .704 + z * .71] :
-    (x, y, z) => [-322 + y * .71 - z * .704, w + x, 316 + y * .704 + z * .71];
+  const buckle = (x, y, z) => [-322 + y * .71 - z * .704, w + x, 316 + y * .704 + z * .71];
   for (const hand of [-1, 1]) {
     // The belt follows the back over the shoulder and turns around a
     // harness bar. Each end is trapped by the lap belt's cam lock.
-    // Same cross-sections, over the shoulders, chest and lap of the
-    // seated figure. Keep the bar end still as the webbing pays out.
-    const web = stations(latched ? [
-      [82, 68, 699, 46, 90], [13, 66, 696, 46, 86], [-52, 65, 693, 46, 90],
-      [-123, 65, 700, 46, 94], [-188, 65, 702, 46, 83], [-251, 70, 684, 46, 63],
-      [-294, 74, 648, 46, 35], [-315, 78, 611, 46, 19], [-324, 80, 577, 46, 6],
-      [-326, 79, 547, 46, 1], [-327, 73, 513, 46, 9], [-338, 56, 492, 42, 49],
-      [-368, 29, 485, 34, 90], [-391, 13, 491, 29, 107],
-    ] : [
+    const web = stations([
       [82, 68, 699, 46, 90], [13, 66, 696, 46, 86], [-52, 65, 693, 46, 75],
       [-69, 65, 689, 46, 46], [-79, 65, 668, 46, 17], [-105, 70, 587, 46, 11], [-132, 74, 500, 46, 12],
       [-158, 78, 422, 46, 15], [-181, 80, 366, 46, 20], [-204, 79, 326, 46, 34],
@@ -97,16 +93,21 @@ function restraint(mesh, w, latched = false) {
       return rounded(width, 0, span, 3.4, 1.55, 2).map(([x, y]) =>
         [s - y * Math.cos(t), w + x * hand, h + y * Math.sin(t)]);
     }), Z.WEBBING, .92);
-    const lap = stations(latched ? [[-296, 166, 337], [-327, 138, 431], [-365, 94, 483], [-387, 47, 489], [-392, 12, 491]] :
-      [[-296, 166, 337], [-300, 138, 318], [-309, 94, 304], [-316, 47, 306], [-325, 12, 315]]);
+    const lap = stations([[-296, 166, 337], [-300, 138, 318], [-309, 94, 304], [-316, 47, 306], [-325, 12, 315]]);
     loft(mesh, lap.map(([s, x, h]) => rounded(0, 0, 46, 3.4, 1.5, 2).map(([u, v]) =>
       [s + .86 * u - .51 * v, w + hand * x, h + .51 * u + .86 * v])), Z.WEBBING);
-    const adjuster = latched ? (x, y, z) => [-326 + .038 * y - .999 * z, w + hand * 73 + x, 558 + .999 * y + .038 * z] :
-      (x, y, z) => [-122 + .314 * y - .949 * z, w + hand * 73 + x, 532 + .949 * y + .314 * z];
-    pad(mesh, adjuster, Z.METAL, 0, 0, 1, 56, 42, 8, 7, 2);
-    pad(mesh, adjuster, Z.WEBBING, 0, 0, 5, 43, 36, 3, 3, 1);
-    for (const y of [-14, 14]) pad(mesh, adjuster, Z.ALLOY, 0, y, 6, 49, 7, 5, 3, 1.4);
-    pad(mesh, adjuster, Z.TRIM, 0, -48, 2, 40, 68, 4, 4, 1);
+    const adjuster = (x, y, z) => [-122 + .314 * y - .949 * z, w + hand * 73 + x, 532 + .949 * y + .314 * z];
+    // Pierced alloy cheeks either side of the webbing, the bar it loops round, and the padded strap above.
+    for (const x of [-27, 27]) {
+      const cheek = (u, v, d) => adjuster(x + d, u, v);
+      plate(mesh, cheek, Z.ALLOY, [[-31, 0], [-24, -3], [16, -3], [24, 1], [22, 7], [4, 13], [-12, 18], [-24, 14]], -1.6, 1.6, .6);
+      for (const [u, v, r] of [[-20, 5.5, 4.4], [-6, 6, 3.6]]) turned(mesh, (a, b, d) => cheek(u + a, v + b, d), Z.TRIM, 0, 0, [[-1.9, r], [1.9, r]], 3);
+    }
+    turned(mesh, (a, b, d) => adjuster(d, 12 + a, 6 + b), Z.ALLOY, 0, 0, [[-29, 4.6], [29, 4.6]], 14);
+    pad(mesh, adjuster, Z.ALLOY, 0, -24, 9, 51, 11, 4, 3, 1.3);
+    pad(mesh, adjuster, Z.WEBBING, 0, -58, 2.6, 46, 58, 3, 3, 1);
+    pad(mesh, adjuster, Z.WEBBING, 0, 14, 11, 44, 13, 3, 4, 1.2);
+    pad(mesh, adjuster, Z.TRIM, 0, 74, 2.4, 60, 92, 9, 12, 3.4);
     pad(mesh, buckle, Z.ALLOY, 24 * hand, 0, 3, 19, 24, 4, 4, 1);
   }
   turned(mesh, buckle, Z.METAL, 0, 0, [[-6, 23], [4, 24], [9, 23], [10, 20]], 28);
@@ -147,53 +148,64 @@ function headSurround(mesh, w) {
     });
     loft(mesh, seam, Z.SUEDE, .67);
   }
-  // Slightly domed upper corners, high behind the helmet, then a short
-  // drop before the forward shelf. The upright is part of the backing.
-  const wings = stations([
-    [-246, 664, 722, 166, 17], [-241, 657, 730, 166, 28], [-226, 652, 733, 165, 34],
-    [-149, 649, 735, 163, 37], [-123, 649, 737, 161, 39], [-104, 650, 744, 160, 40],
-    [-74, 654, 773, 158, 41], [-41, 660, 810, 156, 43], [-23, 665, 822, 154, 45],
-    [-7, 668, 824, 153, 46], [23, 673, 824, 150, 47], [48, 678, 813, 148, 48],
-  ], 3);
+  // Either side: high beside the helmet, down a slope, then a long level shelf reaching past the visor.
   for (const hand of [-1, 1]) {
-    loft(mesh, wings.map(([s, lo, hi, offset, th]) =>
-      rounded(offset, (lo + hi) / 2, th, hi - lo, 9).map(([x, y]) => [s, w + hand * x, y])), Z.CARBON);
-    loft(mesh, wings.slice(4, -4).map(([s, lo, hi, offset, th]) =>
-      rounded(offset - th / 2 - 7, (lo + hi) / 2 - 3, 22, hi - lo - 20, 10).map(([x, y]) =>
-        [s, w + hand * x, y])), Z.SUEDE);
-    const side = (x, y, z) => [x, w + hand * z, y];
-    for (const [s, h, z] of [[-213, 704, 182], [-15, 798, 176], [13, 701, 175]]) {
-      turned(mesh, side, Z.METAL, s, h, [[z - 3, 7], [z + 1.5, 7], [z + 2, 6]], 16);
-      turned(mesh, side, Z.TRIM, s, h, [[z + 1, 3.4], [z + 2.1, 3.4]], 6);
+    const across = (offset, h, s) => [s, w + hand * offset, h], side = (x, y, z) => across(z, y, x);
+    sideArm(mesh, across, 150, 17);
+    for (const [s, h] of [[-382, 700], [-60, 716], [-6, 792], [34, 700]]) {
+      turned(mesh, side, Z.METAL, s, h, [[164, 8], [170, 8], [170.8, 7]], 18);
+      turned(mesh, side, Z.TRIM, s, h, [[169.6, 4.4], [171, 4.4]], 6);
     }
   }
 }
 
-// A motion target for the existing belt vertices only. All sections
-// retain their lateral coordinate, leaving just lift, reach and a
-// rotation of the normal about the width axis to blend in the shader.
-function beltMotion(mesh, w, first) {
-  const worn = new CarMesh();
-  restraint(worn, w, true);
-  const count = mesh.vertexCount - first;
-  if (worn.vertexCount !== count) throw new Error('Harness pose has mismatched sections');
-  const motion = new Float32Array(count * 3);
-  for (let i = 0, j = first * 3; i < motion.length; i += 3, j += 3) {
-    const a = mesh.n[j + 1], b = mesh.n[j + 2], c = worn.n[i + 1], d = worn.n[i + 2];
-    motion[i] = worn.p[i + 1] - mesh.p[j + 1];
-    motion[i + 1] = worn.p[i + 2] - mesh.p[j + 2];
-    motion[i + 2] = Math.atan2(a * d - b * c, a * c + b * d);
-  }
-  return { first, count, motion };
+// The profile the photographs give for the side of the surround: [aft, bottom, top].
+const ARM = stations([
+  [-436, 670, 720], [-428, 660, 737], [-402, 654, 743], [-340, 650, 744], [-262, 649, 745], [-196, 649, 747], [-168, 649, 754],
+  [-128, 650, 782], [-88, 652, 815], [-66, 654, 829], [-44, 656, 833], [6, 660, 834], [48, 668, 830],
+], 3);
+
+// One carbon side plate, `thick` mm, standing `offset` from the seat's middle, with the suede inside and over it.
+function sideArm(mesh, across, offset, thick) {
+  loft(mesh, ARM.map(([s, lo, hi]) => rounded(offset + 8, (lo + hi) / 2, thick, hi - lo, 7, 4).map(([x, h]) => across(x, h, s))), Z.CARBON, .95);
+  upholstery(mesh, across, offset);
+}
+// The suede covers the upper part of the inner face and rolls over the near half of the top edge. Below it, and along
+// the outside of the edge, the carbon is bare.
+function upholstery(mesh, across, offset) {
+  const rows = ARM.slice(2, -3);
+  loft(mesh, rows.map(([s, lo, hi], j) => {
+    const end = Math.min(1, (Math.min(j, rows.length - 1 - j) + 1) / 4), soft = Math.sqrt(1 - (1 - end) ** 2);
+    const cushion = 5 + 12 * soft, over = 2 + 3.5 * soft, foot = hi - 37 - .22 * (hi - lo);
+    const inner = [[2, foot], [-cushion * .6, foot + .6], [-cushion * .92, foot + 5], [-cushion, foot + 13], [-cushion, (foot + hi) / 2], [-cushion, hi - 15],
+      [-cushion * .9, hi - 6], [-cushion * .55, hi + over * .35], [-2, hi + over], [3, hi + over * .9], [6.4, hi + over * .3], [6.4, hi - 3], [2, hi - 4]];
+    return inner.map(([x, h]) => across(offset + x, h, s));
+  }), Z.SUEDE, .95);
 }
 
-function addSeat(mesh, w) {
+// Between the seats: the box both inboard plates stand on, level with their front shelves and trimmed on top. It runs from
+// the front of the driver's plate to the back of the passenger's.
+function addCentreRestraint(mesh) {
+  const low = ([s]) => [s, 652, 736], front = ARM.filter(([s]) => s < -190), back = ARM.at(-1)[0] + STAGGER;
+  const rows = [...front.map(low), ...Array.from({ length: 12 }, (_, i) => low([-180 + (back + 180) * i / 11]))];
+  loft(mesh, rows.map(([s, lo, hi]) => rounded(0, (lo + hi) / 2, 78, hi - lo, 6, 4).map(([x, h]) => [s, x, h])), Z.CARBON, .9);
+  const trim = rows.slice(2, -1);
+  loft(mesh, trim.map(([s, , hi], j) => {
+    const end = Math.min(1, (Math.min(j, trim.length - 1 - j) + 1) / 3), t = 4 + 5 * Math.sqrt(1 - (1 - end) ** 2);
+    return rounded(0, hi + t / 2 - 2, 72, t + 4, 4, 4).map(([x, h]) => [s, x, h]);
+  }), Z.SUEDE, .9);
+}
+
+// w: the seat's middle; aft: how far behind the driver's place it stands. Returns the vertices of its belts.
+function addSeat(mesh, w, aft = 0) {
+  const start = mesh.vertexCount;
   seatShell(mesh, w);
   const first = mesh.vertexCount;
   restraint(mesh, w);
-  const belt = w < 0 ? beltMotion(mesh, w, first) : null;
+  const belt = { first, count: mesh.vertexCount - first };
   headSurround(mesh, w);
+  for (let v = start; v < mesh.vertexCount; v++) mesh.p[v * 3 + 2] += aft / 1000;
   return belt;
 }
 
-export { addSeat };
+export { STAGGER, addSeat, addCentreRestraint };

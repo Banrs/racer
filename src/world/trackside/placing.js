@@ -44,9 +44,10 @@ function clearBarrier(track, F, pts) {
 }
 
 // A corner stand `gap` metres behind the barrier line: at the venues of the 2030s a permanent stand under a roof (see
-// cornerKind in grandstands.js) where it has ten rows or more, otherwise an open one. Null where it does not fit.
-function cornerStand(track, s, side, gap, length, rows, along = 0) {
-  const K = KINDS[rows] || cornerKind(rows, modernVenue(track, s) && rows >= 10);
+// cornerKind in grandstands.js) where it has ten rows or more, otherwise an open one; roof overrules that. Null where it
+// does not fit.
+function cornerStand(track, s, side, gap, length, rows, along = 0, roof = modernVenue(track, s) && rows >= 10) {
+  const K = KINDS[rows] || cornerKind(rows, roof);
   const wall = track.wall[side][track.nearestIndex(s)];
   let F = shift(frameAt(track, s, side === 1), along, wall + gap, 0);
   F.y = track.toWorld(s, (side === 0 ? 1 : -1) * (wall + gap))[1];
@@ -82,11 +83,34 @@ function venueStands(track) {
   const V = track.def.venue, out = [];
   // the first circuit's main stand, on a podium behind an apron
   if (V.grandstand) out.push({ B: straightStand(frameAt(track, 0), V.grandstand.a0, V.grandstand.a1, 16, KINDS.tribune, 'Tribune principale'), seed: 5, lit: true });
-  // corner stands: [position, side (0 left, 1 right), gap behind the barrier, length, rows]
-  for (const [ref, ...st] of V.stands || []) { const c = cornerStand(track, track.sOf(ref), ...st); if (c) out.push(c); }
+  // corner stands: [position, side (0 left, 1 right), gap behind the barrier, length, rows, metres moved along, roof]
+  for (const [ref, ...st] of [...V.stands || [], ...(track.planned && V.planned?.stands || [])]) { const c = cornerStand(track, track.sOf(ref), ...st); if (c) out.push(c); }
   // surveyed stands, on their footprints
   if (V.grandstands) planGrandstands(track, V.grandstands).buildings.forEach((B, i) => out.push({ B, seed: i * 17 + 3, lit: true }));
   return track._stands = out;
 }
 
-export { stadiumAt, modernVenue, insideBarrier, frameAt, shift, clearBarrier, venueStands };
+// The hospitality building beside a corner (lodge.js), whose front follows the road `from` metres out: { at(a): the frame
+// of its front a metres along (l away from the track), length, depth, quads: the ground it stands on, clear }.
+function planLodge(track) {
+  if (track._lodge !== undefined) return track._lodge;
+  const V = track.planned && track.def.venue.planned?.lodge; if (!V) return track._lodge = null;
+  const sg = V.side ? -1 : 1, st = [], f = {};
+  for (let s = V.s[0]; s <= V.s[1]; s += 1) { track.frame(track.wrapS(s), f); st.push({ x: f.x + f.lx * sg * V.from, z: f.z + f.lz * sg * V.from, lx: f.lx * sg, lz: f.lz * sg, a: 0 }); }
+  for (let i = 1; i < st.length; i++) st[i].a = st[i - 1].a + Math.hypot(st[i].x - st[i - 1].x, st[i].z - st[i - 1].z);
+  const length = st.at(-1).a, mid = (V.s[0] + V.s[1]) / 2, y = track.toWorld(mid, sg * (track.wall[V.side][track.nearestIndex(mid)] + 1))[1] + 0.15;
+  const at = (a) => {
+    const c = Math.max(0, Math.min(length, a)); let i = 1; while (i < st.length - 1 && st[i].a < c) i++;
+    const [p, q] = [st[i - 1], st[i]], u = (c - p.a) / (q.a - p.a), lx = p.lx + (q.lx - p.lx) * u, lz = p.lz + (q.lz - p.lz) * u, n = Math.hypot(lx, lz);
+    const F = { lx: lx / n, lz: lz / n, y }; F.tx = sg * F.lz; F.tz = -sg * F.lx;
+    if (F.tx * (q.x - p.x) + F.tz * (q.z - p.z) < 0) { F.tx = -F.tx; F.tz = -F.tz; }
+    F.x = p.x + (q.x - p.x) * u + F.tx * (a - c); F.z = p.z + (q.z - p.z) * u + F.tz * (a - c);
+    return F;
+  };
+  const quads = [], clear = [], P = (a, l) => { const F = at(a); return [F.x + F.lx * l, y - 0.04, F.z + F.lz * l]; };
+  for (let a = -8; a < length + 8; a += 8) { const b = Math.min(length + 8, a + 8); quads.push([P(a, -3), P(b, -3), P(b, V.depth + 8), P(a, V.depth + 8)]); }
+  for (let a = 0; a <= length; a += 12) { const p = P(a, V.depth / 2); clear.push([p[0], p[2], V.depth / 2 + 12]); }
+  return track._lodge = { at, length, depth: V.depth, quads, clear };
+}
+
+export { planLodge, stadiumAt, modernVenue, insideBarrier, frameAt, shift, clearBarrier, venueStands };

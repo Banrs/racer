@@ -55,7 +55,7 @@ Each tool documents its flags at the top of the file:
 - **Sim benches (no browser):** `headless.mjs` (timed hash + `--lap` AI times); `aidbench.mjs` & `gripbench.mjs` (using `skidpad.mjs`).
 - **Multiplayer:** `bots.mjs` (AI clients); `netlag.mjs` (remote lag/stutter bench).
 - [Circuit reconstruction](tools/reconstruction/README.md) covers raw survey inputs, geometry, pit roads, materials, tests and the four `*_circuit.bin` assets.
-- [RB17 tools](docs/RB17.md) live in `tools/rb17/`. Model importers include `import_car.py`, `import_fbx.py`, `import_driver.mjs` and `import_helmet.py`.
+- [RB17 tools](docs/RB17.md) live in `tools/rb17/`. Model importers include `import_car.py`, `import_fbx.py` and `import_driver.mjs`; `tailor_driver.mjs` cuts and drapes the drivers' overall.
 
 ## License
 
@@ -68,6 +68,6 @@ Circuit surveys use SPW (Wallonia), IGN (France), © GeoBasis-DE / LVermGeoRP 20
 Imported models were rigged, re-shaded, and stripped of third-party marks (also listed in **Settings › Credits**):
 - **2026 Ferrari SF-26:** Dave Love ([@Tyler_Dave](https://sketchfab.com/Tyler_Dave)), [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/) ([source](https://sketchfab.com/3d-models/2026-ferrari-sf-26-e5ca6cecdc42449283f4bed27360f2a7)) -> `src/world/cars/ferrari_sf26.js`.
 - **Ferrari 499P:** [MattDoesBlender](https://sketchfab.com/MattDoesBlender), [CC BY-SA 4.0](https://creativecommons.org/licenses/by-sa/4.0/) ([source](https://sketchfab.com/3d-models/499p-e0fc76e9baa444768f0b2bd10ca30baf)) -> `src/world/cars/ferrari_499p.js` (same licence).
-- **Red Bull RB17:** procedural (`src/world/cars/rb17/`, ~60% complete; see [docs/RB17.md](docs/RB17.md)).
-- **Drivers & Helmet:** [MakeHuman](https://github.com/makehumancommunity/makehuman) base/rig/morphs ([CC0 1.0](https://creativecommons.org/publicdomain/zero/1.0/)); F1 Helmet Austrian GP 2018 by VTX ([@VTX_car](https://sketchfab.com/VTX_car)), [CC BY-NC-SA 4.0](https://creativecommons.org/licenses/by-nc-sa/4.0/) ([source](https://sketchfab.com/3d-models/f1-helmet-austrian-gp-2018-4c655f55a60a4600a21a90f47edae638)).
+- **Red Bull RB17:** procedural (`src/world/cars/rb17/`; see [docs/RB17.md](docs/RB17.md)).
+- **Drivers:** the body under the overall is [MakeHuman](https://github.com/makehumancommunity/makehuman)'s base, rig and morphs ([CC0 1.0](https://creativecommons.org/publicdomain/zero/1.0/)); overall, gloves' cuffs, boots, helmet, head restraint and harness are procedural (`src/world/people/`).
 - **Fonts:** Archivo, bundled under OFL (`src/ui/fonts/OFL.txt`).

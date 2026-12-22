@@ -7,9 +7,10 @@ import { getTrack } from '../src/world/track/track.js';
 import { configureTerrain } from '../src/world/terrain/terraingen.js';
 import { buildTrackside, bridge, planBridge, FB } from '../src/world/trackside/trackside.js';
 import { buildStand, straightStand, cornerKind } from '../src/world/trackside/grandstands.js';
+import { planLodge, venueStands } from '../src/world/trackside/placing.js';
 
 // Chunks of objects that stand behind the barrier: none of them may reach into the run-off, where cars drive through.
-const BEHIND = new Set(['mast', 'misc', 'misc-fence', 'grandstand', 'building', 'bridge-pier', 'marshals', 'pit-crew', 'timing', 'timing-crew', 'pit-deck', 'endurance-boxes']);
+const BEHIND = new Set(['mast', 'misc', 'misc-fence', 'grandstand', 'building', 'bridge-pier', 'marshals', 'pit-crew', 'timing', 'timing-crew', 'pit-deck', 'endurance-boxes', 'lodge']);
 // What spans the track: clear of the ground between the barriers by FIA Appendix O's 4.5 m (art. 10).
 const OVER = new Set(['bridge', 'bridge-glass']);
 const ACROSS = new Set([...OVER, 'portal', 'gantry']);
@@ -17,10 +18,36 @@ const ACROSS = new Set([...OVER, 'portal', 'gantry']);
 // out (between two stations); the fence leaning over the track is above 3 m. Every 7th barrier vertex, for time.
 const LINE = { barrier: 7, boards: 1 };
 
-test('trackside geometry is finite and stays behind the barrier on every circuit', async () => {
+// As many as the real circuits have there (counted on the orthophotos), a row of them at most joined into one. The setting
+// Future buildings adds what the circuits themselves have built or announced since: two stands each at Spa and Le Mans,
+// and Spa's house at Eau Rouge. Nothing else moves.
+const STANDS = { arvenne: 8, nordschleife: 1, nurburgring24h: 2, sarthe: 9, spa: 3 }, PLANNED = { sarthe: 2, spa: 2 };
+test('no circuit has more stands than its survey, and Future buildings adds only what is planned', async () => {
+  const seen = (track) => venueStands(track).map(({ B, seed }) => [B.s0, B.s1, B.x, B.z, B.nb, seed]);
   for (const def of CIRCUITS) {
     await prepareCircuit(def);
+    const track = getTrack(def.id), today = seen(track);
+    assert.equal(track.planned, false, def.id + ': off to begin with');
+    assert.equal(today.length, STANDS[def.id], def.id);
+    assert.equal(planLodge(track), null, def.id);
+    try {
+      assert.equal(track.showPlanned(true), def.id in PLANNED, def.id);
+      const later = seen(track);
+      assert.equal(later.length, STANDS[def.id] + (PLANNED[def.id] || 0), def.id);
+      assert.deepEqual(later.slice(0, today.length), today, def.id + ': the others stay as they are');
+      assert.equal(!!planLodge(track), def.id === 'spa', def.id);
+    } finally { track.showPlanned(false); }
+    assert.deepEqual(seen(track), today, def.id + ': and off again');
+  }
+});
+
+// (Spa and Le Mans once more with what they plan to build)
+test('trackside geometry is finite and stays behind the barrier on every circuit', async (t) => {
+  t.after(() => { for (const id in PLANNED) getTrack(id).showPlanned(false); });
+  for (const [def, planned] of CIRCUITS.flatMap((def) => (def.id in PLANNED ? [[def, false], [def, true]] : [[def, false]]))) {
+    await prepareCircuit(def);
     const track = getTrack(def.id);
+    track.showPlanned(planned);
     configureTerrain(def.env);
     const chunks = [];
     const { lights } = buildTrackside(track, { height: () => 0 }, { add(mb, shadow, label, lod) { chunks.push({ mb, label, lod }); } });

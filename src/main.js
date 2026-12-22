@@ -11,6 +11,7 @@ import { Terrain } from './world/terrain/terrain.js';
 import { Road } from './world/track/roadmesh.js';
 import { Trees } from './world/vegetation/trees.js';
 import { Grass } from './world/vegetation/grass.js';
+import { ParkedCars } from './world/trackside/parkedcars.js';
 import { Meadow } from './world/vegetation/meadow.js';
 import { applyTier, configureScale, sceneScale, scaleMax, outputRatio, AutoQuality } from './render/quality.js';
 import { PausedFrames } from './render/paused.js';
@@ -27,10 +28,12 @@ import { createSignAtlas } from './world/trackside/signs.js';
 import { installDevHooks } from './devhooks.js';
 import { prototypeCar } from './world/carslot.js';
 import { loadCarModels } from './world/carassets.js';
-import { loadDriverBody, loadDriverHelmet } from './world/people/assets.js';
+import { loadDriverBody } from './world/people/assets.js';
+import { buildFigure } from './world/people/figure.js';
 import { DriverRig } from './world/people/rig.js';
 import { Game, raceSeed } from './game/game.js';
 import { Input } from './game/input.js';
+import { Vibration } from './game/vibration.js';
 import { CAMERA_MODES } from './game/camera.js';
 import { createOnline } from './game/online.js';
 import { loadProfile, bestOf } from './game/profile.js';
@@ -379,6 +382,7 @@ const handlers = {
       if (g?.race && g.player) g.race.setAssists(assists);
     }
     else if (key === 'circuit' && app.flow === 'title') switchCircuit(value).catch((e) => console.error(e));
+    else if (key === 'futureBuildings' && app.flow === 'title' && (switching || !isUp(app.ui.settings.circuit))) switchCircuit(app.ui.settings.circuit).catch((e) => console.error(e));
     else if (key === 'car' && canDemo) startDemo(value);
     if (STEER_KEYS.has(key)) app.input.shaper.level = steerLevel(app.ui.settings);   // key ramps per steering level
     if (app.online.active) { app.online.setting(key, value); if (key === 'car') app.online.profile(); }
@@ -403,6 +407,7 @@ async function buildWorld(id, progress) {
   try {
     await prepareCircuit(def);
     w.track = getTrack(id);
+    w.planned = w.track.showPlanned(app.ui.settings.futureBuildings) ? app.ui.settings.futureBuildings : null;   // (null: this circuit plans none)
     w.map = courseMap(w.track, def);
     app.ui.loadingTrack(w.map, def.officialLength ?? w.track.length);
     configureTerrain(def.env);
@@ -419,7 +424,6 @@ async function buildWorld(id, progress) {
     w.rt = new RtScene();                               // the venue's triangles, for ray-traced reflections
     w.scene = new StaticScene(w.rt);
     w.trackside = buildTrackside(w.track, w.sampler, w.scene);
-    w.rt.build();
     // These signal overlays are switched at draw time. Only the permanent gantry is in the static reflection BVH.
     w.scene.rt = null;
     const startLamps = w.trackside.startLamps.map((mesh) => {
@@ -436,8 +440,11 @@ async function buildWorld(id, progress) {
     app.renderer.lights.build();
     await w.scene.init(await createSignAtlas(def.signs), app.renderer.atmo.cubeView); await progress(0.7, 'Planting the forest');
     for (const L of startLamps) L.chunk.mesh.indexCount = 0;      // (packing needs the real counts)
+    w.parked = new ParkedCars(w.trackside.parked);
+    await w.parked.init();
     w.trees = new Trees(w.track, w.sampler);
     await w.trees.init(app.renderer.farDepth.view);
+    w.rt.build(w.trees.standing);
     w.grass = new Grass(w.track, w.sampler);
     await w.grass.init();
     w.meadow = new Meadow(w.terrainTex, w.track, w.grass, app.renderer.textures.noiseView);
@@ -453,11 +460,11 @@ function installWorld(w) {
   const r = app.renderer;
   // Give the foreground the first depth test. This keeps the landscape shader
   // out of the road and wooded banks, while still receiving the cars' decals.
-  w.drawables = [w.road, w.scene, w.trees, w.grass, w.meadow, w.terrain];
+  w.drawables = [w.road, w.scene, w.parked, w.trees, w.grass, w.meadow, w.terrain];
   // world geometry draws before the cars, as it always has
   for (const d of w.drawables) { const i = r.drawables.indexOf(app.cars); if (i >= 0) r.drawables.splice(i, 0, d); else r.add(d); }
   app.world = w;
-  r.setScene(w.rt, w.scene.signTex);
+  r.setScene(w.rt, w.scene.signTex); r.track = w.track;
   Object.assign(app, { track: w.track, sampler: w.sampler, terrain: w.terrain, road: w.road, scene: w.scene, trees: w.trees, grass: w.grass, meadow: w.meadow });
   app.game = new Game({ track: w.track, cars: app.cars, people: app.people, driverRig: app.driverRig, models: app.carModels, sampler: w.sampler, setEvening: app.setEvening, setStartLights: w.setStartLights, lights: r.lights, renderer: r, fx: app.fx });
   app.ui.setTrack(w.map);
@@ -495,6 +502,8 @@ async function loadWorld(id, progress, beforeInstall) {
 // Rebuilds the world in place for another circuit (the page is never reloaded). Requests made while a switch is
 // running are queued; only the latest one is built.
 let switching = null, switchWanted = null;
+// (up: with the buildings its circuit plans shown or left out as the setting says)
+const isUp = (id) => app.world?.id === id && (app.world.planned === null || app.world.planned === app.ui.settings.futureBuildings);
 async function switchCircuit(id) {
   switchWanted = id;
   if (switching) return switching;
@@ -502,7 +511,7 @@ async function switchCircuit(id) {
   app.audio?.setPaused(true);
   let failed = false;
   switching = (async () => {
-    while (switchWanted && (!app.world || switchWanted !== app.world.id)) {
+    while (switchWanted && !isUp(switchWanted)) {
       const next = switchWanted, def = circuitById(next), t0 = performance.now();
       app.switching = true;
       app.ui.setLoading(0.02, 'Loading circuit data', def.name);
@@ -617,6 +626,7 @@ function flowTick(dt) {
       else if (mine || myCol || nearCol || isGreen) app.audio.event(e, mine || isGreen || myCol);
     }
     if (!pl) continue;
+    app.vibration.feel(e, pl, race.playerIndex);
     if (e.type === 'jumpStart' && mine) ui.message(jumpStartText(e, pl), 'warn', e.dsq ? 9 : 6);
     if (e.type === 'doorPrompt' && mine) ui.message('Press E to open door', 'info', 4);
     if (e.type === 'respawn' && mine && e.limits) ui.message('Put back where you left the circuit', 'warn', 4);
@@ -630,6 +640,8 @@ function flowTick(dt) {
       else if (e.best && e.lap > 1) ui.message('Personal best  ' + fmtLap(e.time), 'good', 3.5, 'time');
     }      // (a place gained needs no banner: the tower's rows and the place figure move)
   }
+  // (at rest in menus, in a pause, on foot, and while the keyboard drives)
+  app.vibration.update(dt, pl, onHud && !g.paused && !g.demo && !lmBoarding && inp.usingPad && ui.settings.vibration ? inp.device : null);
   // the race engineer's radio, twice a second (not in a time trial)
   if (onHud && !g.paused && pl && g.snap && ui.settings.engineer && !g.opts.hotlap && (app.engineerT += dt) >= 0.5) {
     const line = app.engineer.update(app.engineerT, engineerView(g));
@@ -672,7 +684,7 @@ function frame(dt, inp = null) {
     // Project the halo from the camera and car pose used for this render, then upload the wheel display.
     if (ui.screen === 'hud') ui.update(g.snapshot(), app.renderer.width, app.renderer.height);
     const wd = ui.onboard.display;
-    if (wd.dirty) { wd.dirty = false; app.cars.updateDisplay(wd.levels); }
+    app.cars.updateDisplay(wd.dirty ? wd.levels : null); wd.dirty = false;
     if (!app.freeCam) {
       app.renderer.fovY = g.camera.fovY;
       const pl = g.race.player ?? g.race.cars[g.follow], post = app.renderer.post;
@@ -786,8 +798,8 @@ async function initCars(models) {
 }
 
 async function initDrivers() {
-  const [body, helmet] = await Promise.all([loadDriverBody(), loadDriverHelmet()]);
-  app.people = new People(body, helmet, 20);
+  const body = await loadDriverBody();
+  app.people = new People(buildFigure(body), 20);
   app.driverRig = new DriverRig(body);
   await app.people.init();
 }
@@ -804,7 +816,7 @@ async function boot() {
   app.online = createOnline({
     ui, game: () => app.game, startRace: handlers.onStart, toTitle: () => toTitle(undefined, false, false, true),
     onGo: () => { if (app.flow === 'intro') enterHud(); },
-    switchCircuit: (id) => (app.world?.id === id && !switching ? Promise.resolve() : switchCircuit(id)),
+    switchCircuit: (id) => (isUp(id) && !switching ? Promise.resolve() : switchCircuit(id)),
   });
   // the circuit chosen last time (settings fall back to the default without storage)
   let id = ui.settings.circuit;
@@ -851,7 +863,7 @@ async function boot() {
     };
     app.renderer.onTransparent.hasWork = hasTransparentDraws;
     app.renderer.post.onAfterAA = (enc, target) => app.rainFx.drawPost(enc, target, app.renderer);
-    app.input = new Input();
+    app.input = new Input(); app.vibration = new Vibration();
     app.audio = new GameAudio(); await mark('renderer', 0.25, 'Loading circuit data');
     const w = await loadWorld(id, (p, label) => mark('world', 0.25 + p * 0.7, label), async () => {
       await mark('cars', 0.8, 'Loading the cars');

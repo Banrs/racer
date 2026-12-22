@@ -37,6 +37,8 @@ function occluderData() {
   const data = new Float32Array(SECTOR_OFFSET + LOCAL_LAMPS * SECTORS);
   data.masks = new Uint32Array(data.buffer, MASK_OFFSET * 4, BINS * 2 * 4);
   data.sectors = new Uint32Array(data.buffer, SECTOR_OFFSET * 4);
+  data.bounds = new Float32Array(MAX_CAR_OCC);                        // radius of the sphere round each car
+  data.casters = new Float32Array(MAX_CAR_OCC);                       // what goes with its z axis (WGSL_CAR_U)
   return data;
 }
 function bin(d) { return Math.max(0, Math.min(BINS - 1, Math.floor(d / BIN_M + BINS / 2))); }
@@ -52,9 +54,9 @@ function indexOccluders(data, centre, sun) {
   for (let i = 0; i < data[0]; i++) {
     const k = 12 + 16 * i, bit = 1 << i;
     const h = data[k + 7] * 0.5;
-    data[k + 15] = Math.hypot(data[k + 3], h, data[k + 11]) + 0.3;
+    data.bounds[i] = Math.hypot(data[k + 3], h, data[k + 11]) + 0.3;
     // The segment test allows one radius both along and across the ray at either end.
-    const r = data[k + 15] * Math.SQRT2;
+    const r = data.bounds[i] * Math.SQRT2;
     for (let axis = 0; axis < 2; axis++) {
       const a = axis * 2, base = axis * BINS * 4, d = data[k + a] - data[1 + axis];
       span(m, base, bit, d - 7, d + 7);
@@ -94,7 +96,7 @@ function indexSectors(cars, lights, masks, offset, first, count) {
       const x = cars[k] + h * cars[k + 8] - lights[l];
       const y = cars[k + 1] + h * cars[k + 9] - lights[l + 1];
       const z = cars[k + 2] + h * cars[k + 10] - lights[l + 2];
-      const d2 = x * x + z * z, r = cars[k + 15] + 0.05;
+      const d2 = x * x + z * z, r = cars.bounds[i] + 0.05;
       if (d2 + y * y > (Math.abs(lights[l + 3]) + Math.SQRT2 * r) ** 2) continue;
       let lo = 0, hi = SECTORS - 1;
       // A ray may extend one radius past the lamp. Keep the whole circle
@@ -113,12 +115,35 @@ function indexSectors(cars, lights, masks, offset, first, count) {
     }
   }
 }
-const WGSL_CAR_INDEX = /* wgsl */`
+// Per car: origin on the road and half width, x axis and height, y axis and half length, z axis and its model with an eighth
+// of the metres it moves in a frame (carModel, carTravel).
+const WGSL_CAR_U = /* wgsl */`
 struct CarU {
   head: vec4f, panel: vec4f, panelNormal: vec4f, cars: array<vec4f, ${MAX_CAR_OCC * 4}>,
   slices: array<vec4u, ${2 * BINS}>,
   shadows: array<vec4u, ${LOCAL_LAMPS * SECTORS / 4}>,
 }
+fn occludersAt(p: vec3f) -> vec4u {
+  let xz = (p.xz - carU.head.yz) * ${1 / BIN_M} + ${BINS / 2}.0;
+  let b = vec2u(clamp(xz, vec2f(0.0), vec2f(${BINS - 1}.0)));
+  return carU.slices[b.x] & carU.slices[${BINS}u + b.y];
+}
+fn carModel(w: f32) -> u32 { return u32(w); }
+fn carTravel(w: f32) -> f32 { return fract(w) * 8.0; }
+// Whether p lies on a car: in its box, above the road it stands on.
+fn onCarBody(p: vec3f) -> bool {
+  var mask = occludersAt(p).x;
+  while (mask != 0u) {
+    let i = countTrailingZeros(mask);
+    mask &= mask - 1u;
+    let c0 = carU.cars[i * 4u]; let c1 = carU.cars[i * 4u + 1u]; let c2 = carU.cars[i * 4u + 2u]; let c3 = carU.cars[i * 4u + 3u];
+    let d = p - c0.xyz; let up = dot(d, c2.xyz);
+    if (abs(dot(d, c1.xyz)) < c0.w + 0.05 && up > 0.07 && up < c1.w + 0.3 && abs(dot(d, c3.xyz)) < c2.w + 0.05) { return true; }
+  }
+  return false;
+}`;
+const WGSL_CAR_INDEX = /* wgsl */`
+${WGSL_CAR_U}
 @group(0) @binding(40) var<uniform> fixedShadows: array<vec4u, ${STATIC_LAMPS * SECTORS / 4}>;
 fn shadowSector(delta: vec2f) -> u32 {
   let q = delta.x / max(abs(delta.x) + abs(delta.y), 1e-9);
@@ -132,11 +157,6 @@ fn fixedCasters(lamp: u32, delta: vec2f) -> u32 {
 fn shadowCasters(lamp: i32, delta: vec2f) -> u32 {
   let a = shadowSector(delta);
   return carU.shadows[u32(lamp) * ${SECTORS / 4}u + (a >> 2u)][a & 3u];
-}
-fn occludersAt(p: vec3f) -> vec4u {
-  let xz = (p.xz - carU.head.yz) * ${1 / BIN_M} + ${BINS / 2}.0;
-  let b = vec2u(clamp(xz, vec2f(0.0), vec2f(${BINS - 1}.0)));
-  return carU.slices[b.x] & carU.slices[${BINS}u + b.y];
 }`;
 
-export { WGSL_CAR_PROFILE, WGSL_CAR_INDEX, MAX_CAR_OCC, SUN_REACH, occluderData, indexOccluders, indexLampShadows, staticSectors, indexStaticShadows };
+export { WGSL_CAR_PROFILE, WGSL_CAR_U, WGSL_CAR_INDEX, MAX_CAR_OCC, SUN_REACH, occluderData, indexOccluders, indexLampShadows, staticSectors, indexStaticShadows };

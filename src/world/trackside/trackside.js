@@ -14,7 +14,8 @@ import { prepareFootprint, spansAt } from './footprints.js';
 import { carParks, hospitality } from './venuelife.js';
 import { commandWall } from './pitwall.js';
 import { buildStand } from './grandstands.js';
-import { stadiumAt, insideBarrier, frameAt, shift, clearBarrier, modernVenue, venueStands } from './placing.js';
+import { planLodge, stadiumAt, insideBarrier, frameAt, shift, clearBarrier, modernVenue, venueStands } from './placing.js';
+import { buildLodge } from './lodge.js';
 import { UP, DOWN, hash, lin, pt, GeomBuilder } from '../geom.js';
 import { TEAMS } from '../../game/teams.js';
 import { illuminance } from '../../render/lights.js';
@@ -187,7 +188,7 @@ function drawBarrierRuns(track,scene,points=null) {
   const seated = points && CAPS[points[0].type] ? seatedProfiles(track.surveyRoad,points) : null;
   const markers = track.def.venue.delineators;
   for (let c0 = 0; c0 < n; c0 += CHUNK) {
-    const solid = new GeomBuilder(), mesh = new GeomBuilder(), boards = new GeomBuilder();
+    const solid = new GeomBuilder(), mesh = new GeomBuilder(), boards = new GeomBuilder(), cable = new GeomBuilder();
     // Second index ranges over the same vertices. At a distance, each rail still has its
     // own silhouette and gap, while the corrugations, brackets and posts are subpixel.
     const distant = [], signs = [];
@@ -289,8 +290,9 @@ function drawBarrierRuns(track,scene,points=null) {
               for (const [a, sg] of [[-w, -1], [w, 1]]) solid.skin([edge(FENCE_LINE, a, 0.012), edge(back, a)], SM.PAINT, COL.pier, [A.tx * sg, 0, A.tz * sg]);
               solid.skin([edge(FENCE_LINE, -w, 0.012), edge(FENCE_LINE, w, 0.012)], SM.PAINT, COL.pier, [A.lx, 0, A.lz]);
               solid.skin([edge(back, -w), edge(back, w)], SM.PAINT, COL.pier, [-A.lx, 0, -A.lz]);
-              // the cable along its tip
-              solid.beam(pt(A, 0, 0.29, 3.99), pt(B, 0, 0.29, 3.99), 0.03, 0.03, 0.03, SM.GALV, COL.pale);
+              // The cable along its tip. It casts no shadow: 4 m up, the sun's own width blurs that of a 30 mm cable to next to
+              // nothing, while the shadow map drew it as a dark crumbling line down the middle of the road.
+              cable.beam(pt(A, 0, 0.29, 3.99), pt(B, 0, 0.29, 3.99), 0.03, 0.03, 0.03, SM.GALV, COL.pale);
             }
           }
         }
@@ -320,6 +322,7 @@ function drawBarrierRuns(track,scene,points=null) {
       }
     }
     scene.add(solid.mb, true, 'barrier', { distant });
+    scene.add(cable.mb, false, 'fence-cable');
     scene.add(mesh.mb, false, 'fence', null, true);
     scene.add(boards.mb, true, 'boards', { distant: signs });
   }
@@ -1001,6 +1004,8 @@ function buildTrackside(track, sampler, scene) {
   for (const [ref, clear] of V.gantries || []) portal(track, scene, S(ref), clear);
   stands(track, scene, lights);
   for (const b of V.footprintBuildings || []) footprintBuilding(track, scene, b);
+  const lodge = planLodge(track);
+  if (lodge) { buildLodge(track, scene, lodge); for (const c of lodge.clear) addKeepOut(...c); }
   // floodlight masts at the corners, outside and inside
   for (const [id, side] of V.lit) {
     const sa = S([id, 0, 'start']), sb = S([id, 0, 'end']);
@@ -1022,9 +1027,9 @@ function buildTrackside(track, sampler, scene) {
   const place = (s, d, yaw, w, dd, h) => { track.frame(track.wrapS(s), f); chalet(misc, sampler, f.x + f.lx * d, f.z + f.lz * d, Math.atan2(f.tx, f.tz) + yaw, w, dd, h, V.houseStyle); };
   for (const [ref, list] of V.houses) { const s0 = S(ref); for (const [ds, ...h] of list) place(s0 + ds, ...h); }
   scene.add(misc.mb, true, 'misc');
-  if (sampler?.paved) carParks(track, sampler, scene);
+  const parked = sampler?.paved ? carParks(track, sampler) : [];
   scene.add(miscFence.mb, false, 'misc-fence', null, true);
-  return { lights, startLamps };
+  return { lights, startLamps, parked };
 }
 
 export { buildTrackside, buildBarriers, bridge, planBridge, FB };

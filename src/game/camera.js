@@ -118,6 +118,7 @@ class CarCamera {
     this.lookPitch = spring(); this.lookRoll = spring();
     // cockpit head: offsets in the body frame (m), look-into-the-corner yaw, load-induced pitch and roll (rad)
     this.headX = spring(); this.headZ = spring(); this.headYaw = spring(); this.headPitch = spring(); this.headRoll = spring();
+    this.surge = spring();          // how far the chase camera falls back from the car (m)
     this.accel = spring();          // smooth longitudinal acceleration from the car's own speed
     this.fresh = true;
     this.t = 0; this.tcamRumble = 0;
@@ -271,7 +272,11 @@ class CarCamera {
       const dx = -sy * cp, dy = spi, dz = -cy * cp;
       // Keep the diffusers and contact patches visible as speed opens
       // the lens. Leave enough distance to see over the rear wing.
-      const dist = 5.95 + 0.76 * fast, h = 1.59;
+      // It falls back a little under power and closes up under braking. Sideways it stays on the car's own axis: the car is
+      // always in the middle of the picture.
+      this._follow(this.accel, car.forwardSpeed ?? sp, 0, 6, dt);
+      const surge = this._follow(this.surge, clamp(this.accel.v / G, -5, 2) * 0.12, 0, 3.6, dt);
+      const dist = 5.95 + 0.76 * fast + surge, h = 1.59;
       const ax = p[0], ay = this._follow(this.height, p[1] + ch, car.vy || 0, 9, dt), az = p[2];
       // Rear-view in chase mode mirrors ahead of the car looking back at the car and trailing pack
       const dir = rear ? -1 : 1;

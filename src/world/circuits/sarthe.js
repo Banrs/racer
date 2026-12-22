@@ -24,6 +24,12 @@ const GRANDSTANDS = {
     { name: 'Tribune 3', kind: 'bank', side: 0, s: [1252, 1300], dF: 69.3 },
     { name: 'Tribune 1', kind: 'bank', side: 0, s: [1576, 1622], dF: 38.7 },
   ],
+  // The club's own plans, shown with the setting Future buildings (track.showPlanned): the spectators' bank by the chapel,
+  // over the Esses (2027), and the two stands it announced opposite the karting track as one, inside the bend before its corner
+  planned: [
+    { name: 'Butte de la Chapelle', kind: 'bank', side: 0, s: [1346, 1506], dF: 40 },
+    { name: 'Tribune du Karting', kind: 'row', side: 1, s: [12262, 12356], dF: 20 },
+  ],
 };
 
 

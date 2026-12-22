@@ -600,11 +600,11 @@ function addMasterCanopyAndCoaming(mesh, glazing) {
   // inner corner describes a larger forward arc than the outer edge.
   const relief = (s, v) => .018 * sstep5(-.50, -.63, s) * sstep5(.32, .54, v);
   emitSurface(mesh, lining, doorS, doorV, {
-    trim: (s, v) => Math.min(inDoor(s, v) - relief(s, v), sdfClearSide(s, v), .979 - v), flip: true, zone: ZONE.CARBON, ao: .56,
+    trim: (s, v) => Math.min(inDoor(s, v) - relief(s, v), sdfClearSide(s, v), .979 - v), flip: true, zone: ZONE.CARBON, ao: .66,
   });
   doorPair(mesh, frameStart);
   emitSurface(mesh, lining, gridRanges([[-1.65, -.82, 24], [-.82, .07, 40], [.07, .24, 7]]), linspace(0, 1, 39), {
-    trim: (s, v) => Math.min(outDoor(s, v), sdfClearFront(s, v)), flip: true, zone: ZONE.CARBON, ao: .44,
+    trim: (s, v) => Math.min(outDoor(s, v), sdfClearFront(s, v)), flip: true, zone: ZONE.CARBON, ao: .5,
   });
   addAperture(mesh, relief);
 
@@ -641,6 +641,8 @@ function addAperture(mesh, relief) {
           x -= relief(s, v / V_SCALE) * 1000 * sstep(.004, .02, y * .001);
           x -= 2 * sstep(.004, .019, y * .001);
         }
+        // The bulb of the seal reaches under the bevel on the inside of the door, or daylight shows along the pillar.
+        if (!moving && frames === path && x <= 0 && y >= 20) x -= 1000 * relief(_doorPath[i][0], _doorPath[i][1] / V_SCALE);
         // Sink the front of the sill under the shoe. The jamb seal
         // keeps the same section aft of the hinge pocket.
         if (!moving && frames !== path) {
@@ -650,12 +652,12 @@ function addAperture(mesh, relief) {
         const n = vAdd(vScale(f.n, b[0] - a[0]), vScale(across, b[1] - a[1]));
         return { p: vAdd(f.p, vAdd(vScale(across, x * .001), vScale(f.n, -y * .001))), n };
       });
-    }), { flip: true, zone, ao: .54 });
+    }), { flip: true, zone, ao: .8 });
     if (moving) doorPair(mesh, start);
   }
   rail(path, [[-2.5, 5], [-2.5, 10], [-3, 16], [-4, 19], [-6, 20]], ZONE.CARBON, true);
   rail(belt(-.738), [[-3, 3], [-10, 8], [-16, 16], [-18, 19], [-23, 20]], ZONE.CARBON, true);
-  rail(path, [[6, 20], [2, 19], [1.8, 7], [-.5, 7], [-.7, 9], [0, 22], [-6, 25], [-9, 29], [-9, 33], [0, 36], [12, 30], [15, 20]], ZONE.TRIM, false);
+  rail(path, [[6, 20], [2, 19], [1.8, 7], [-.5, 7], [-.7, 9], [0, 20.7], [-7, 20.8], [-10, 23], [-11, 28], [-9, 33], [0, 36], [12, 30], [15, 20]], ZONE.TRIM, false);
   // The sill rolls inboard to meet the top of the cockpit tub.
   rail(belt(-.7671), [[1, 6], [2, 23], [1, 30], [-1, 32], [-4, 38], [-7, 43], [-7, 68]], ZONE.CARBON, false);
 }

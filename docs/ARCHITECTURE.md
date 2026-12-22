@@ -48,27 +48,27 @@ main loop, run the game.
 | `core/` | Maths, base-85 and inflate, assets, storage (`store.js`), sun path (`sun.js`), worker script |
 | `gpu/device.js` | Device, limits, cached shaders, pipelines and samplers, pass helpers, allocation scope |
 | `sim/` | Race and rules (`race.js`), car physics (`vehicle.js`, `tire.js`, `params.js`), aids, rivals (`ai.js`), racing line, tyres, weather |
-| `game/` | `game.js` joins race, cars, lights, particles and camera; also input, cameras, season, profile, trial, engineer, online flow |
+| `game/` | `game.js` joins race, cars, lights, particles and camera; also input, gamepad vibration, cameras, season, profile, trial, engineer, online flow |
 | `net/` | Wire format, car-state codec, client. The server is in `server/` at the repository root |
 | `audio/` | `audio.js` packs parameters, `kernel.js` synthesises every sound |
 | `ui/` | Menus, HUD, map, wheel display, settings table, CSS as strings |
 | `world/track/` | `Track` queries, surveyed roads, road mesh and shader, ground pages |
 | `world/terrain/` | GPU land generation, erosion, the CPU sampler, the terrain renderer; `grounds.js` levels and paves the land around the venues |
 | `world/vegetation/` | Tree growth, foliage atlas, placement, culling, impostors; `grass.js` for the verges, `meadow.js` for the open ground behind the barriers |
-| `world/trackside/` | Barriers, stands, bridges, signs, crews. `placing.js` says where the venue's buildings stand (the terrain reads it too), `pitbuilding.js`, `garages.js` and `pitwall.js` make the pits, `stadium.js` the rest of the stadium section, `venuelife.js` the car parks and the paddock, `kit.js` the shared modern parts |
+| `world/trackside/` | Barriers, stands, bridges, signs, crews. `placing.js` says where the venue's buildings stand (the terrain reads it too), `pitbuilding.js`, `garages.js` and `pitwall.js` make the pits, `stadium.js` the rest of the stadium section, `venuelife.js` the car parks and the paddock, `lodge.js` the house planned at Eau Rouge, `kit.js` the shared modern parts |
 | `world/circuits/` | One definition per circuit: environment, venue, signs, and Val d'Arvenne's layout |
-| `world/people/` | Driver rig, inverse kinematics, boarding poses, the RB17 driver |
+| `world/people/` | The driver's figure (cloth, gear, helmet, harness), rig, inverse kinematics, run and climb-in |
 | `world/cars/` | Ferrari definitions, the RB17 generator and its worker |
 | `world/carslot.js`, `carassets.js` | The car model contract (`ZONE`, rig and aero channels); loading of all models |
 | `world/geom.js` | Vector helpers and `GeomBuilder` for trackside meshes |
 | `render/renderer.js` | The frame: view uniforms, pass order, shadow drawing, quality switches |
 | `render/common.js` | Formats, view layout (`V`), `MODEL` ids, vertex layout, shared WGSL |
 | `render/quality.js` | Tiers, pixel budgets, Auto |
-| `render/` light | `lighting.js`, `lights.js`, `headlights.js`, `shadows.js`, `carProfile.js`, `reflectance.js`, `ssao.js`, `gi.js`, `ddgi.js`, `ssr.js`, `rtscene.js` |
+| `render/` light | `lighting.js`, `lights.js`, `headlights.js`, `shadows.js`, `carProfile.js`, `carshade.js`, `reflectance.js`, `ssao.js`, `gi.js`, `ddgi.js`, `ssr.js`, `rtscene.js` |
 | `render/` sky, air | `atmosphere.js`, `clouds.js`, `farfield.js`, `volumetrics.js`, `airflow.js`, `lightning.js` |
 | `render/` water, particles | `rain.js`, `rainPhysics.js`, `windscreen.js`, `particles.js`, `tracks.js` |
-| `render/` objects | `cars.js`, `carlod.js`, `coverage.js`, `cabinMotion.js`, `people.js`, `static.js`, `crowdatlas.js`, `mirrors.js`, `textures.js`, `fardepth.js` |
-| `render/` display | `post.js`, `fsr3.js`, `focus.js`, `localexposure.js`, `cameraResponse.js`, `paused.js` |
+| `render/` objects | `cars.js`, `carlivery.js`, `heattint.js`, `tyremarks.js`, `carlod.js`, `coverage.js`, `cabinMotion.js`, `people.js`, `static.js`, `crowdatlas.js`, `mirrors.js`, `textures.js`, `fardepth.js` |
+| `render/` display | `post.js`, `fsr3.js`, `heat.js`, `focus.js`, `localexposure.js`, `cameraResponse.js`, `paused.js` |
 
 ## 3. One frame
 
@@ -171,15 +171,29 @@ a rig part. `Cars` generates one shader module per model, because each rig has i
 mesh. Changes cross-fade by dither. `coverage.js` drops triangles of dense meshes that touch no pixel centre; it needs
 `indirect-first-instance`. Mirrors and lamp depth maps choose detail by their own picture size.
 
+**Liveries** (`carlivery.js`). A model either has a paint map or gets its colours from regions laid out in metres. Numbers and
+sponsor names (all invented) are laid over both from one sheet; `setNumber` gives each car its own. Keep real marks out.
+The exhausts take their straw and bronze from the thickness of the oxide on a hot nickel-chromium alloy (`heattint.js`), a table
+worked out from measured optical constants. A model's `anchors.exhausts` must lie on the lips of its pipes.
+
 **The RB17** is built in a Web Worker at boot, or on the main thread if the worker fails. Parts are authored in
 `[s, w, h]` (aft, right, up). Vertex and triangle order matter to its regression hash and to code that reads a mesh
 back. [RB17.md](RB17.md) has the module map.
 
-**Drivers.** One skinned body with 22 bones; the helmet is a 23rd entry in the bone palette (`HELMET_SLOT`). `DriverRig.pose` places every
-closed-car driver each frame. F1 bodies show only in their own cockpit. Marshals and pit crews are static meshes.
+**Drivers.** `figure.js` builds one skinned mesh in the rest pose at load: a stored body for the hands and the joints, the overall
+that `tools/tailor_driver.mjs` cuts and drapes offline, and gear made in code (`gear.js`, `helmet.js`). The overall has two shapes,
+standing and seated; each vertex moves from one to the other by how far the joints it creases with are bent (`flex`). There are 22
+bones; the helmet is a 23rd entry in the palette (`HELMET_SLOT`). Three index lists share the vertices: near (152,000 triangles),
+far (34,000) and distant (8,500). Each starts with the harness, left out until the driver has buckled up.
+
+`DriverRig.pose` places every driver of all three cars each frame, and each camera sees the same figure; the driver's own view
+leaves out head and collar. On foot (`gait.js`) a planted boot stays where the road is and hinges at the toe joint. The climb-in
+(`board.js`) samples one table per car (`rb17entry.js`, `lmhentry.js`): a palm's place, the surface's normal, the fingers' and the
+elbow's direction. Keep an elbow's or knee's direction well off the limb's own line, or the limb flips. Marshals and pit crews are
+static meshes.
 
 **Mirrors** draw the scene again from each visible mirror, through the same G-buffer and lighting, without ambient occlusion,
-screen reflections, froxels, grass or drivers. Falling rain is not drawn in them.
+screen reflections, froxels or grass. Falling rain is not drawn in them.
 
 ## 8. World
 
@@ -192,9 +206,14 @@ screen reflections, froxels, grass or drivers. Falling rain is not drawn in them
   back for `TerrainSampler`, which serves cameras, planting and buildings. `terrain.js` draws it as one quadtree.
 - **Vegetation.** Plants are grown on the CPU once per environment and placed once per world. A compute pass sorts visible
   plants into indirect draws per view. Trees go from full mesh to a baked impostor; the reduced mesh serves far
-  shadow cascades and undergrowth. Grass streams in chunks near the camera; Low has none.
+  shadow cascades and undergrowth. Grass streams in chunks near the camera, the nearest first; Low has none.
 - **Trackside.** Builders write world-space meshes into `StaticScene.add`. Chunks can be `near`, `far` or have a `distant` index list.
   Chunks that are not `near` also enter the ray-tracing tree, which leaves out fences, seats, figures and glass screens.
+- **Future buildings.** What Spa and Le Mans plan to build stands apart from what they have, as `planned` in the circuit's venue.
+  The setting of that name (off by default) shows it: `track.showPlanned` before the world is built, so stands, ground and
+  trees follow. Changing it on the title screen builds the circuit anew.
+- **Car parks** (`parkedcars.js`). `carParks` in `venuelife.js` finds the bays. The cars are instances of six lofted bodies that share one
+  index list; windows, lamps, seams and plates are drawn in the shader from the place on the body.
 - **Crowd.** Quads per person near the camera, row cards far away, both from one atlas and the same rules for clothes.
 - **New `SM` material?** Add it to `static.js` and to `venueMaterial` in `rtscene.js`, or reflections show its raw tint.
 
@@ -202,13 +221,27 @@ screen reflections, froxels, grass or drivers. Falling rain is not drawn in them
 
 - **Sun and moon** share one directional light; the moon takes over after twilight. Four cascades. The first is drawn every
   frame. The others keep a cache of static casters and draw moving ones on top.
+  `contactShadow` adds short shadows from the depth buffer; a hit counts only if the thing in front is wide enough to be as thick
+  as the test assumes, so rods and stays keep just their real shadow.
+  The surfaces of cars take the full filter disk at once (`gShadowSwept`): tree shade sweeps over them too fast to average.
 - **Lamps** (`lights.js`). Static lamps sit in a ground grid. Up to 32 dynamic lamps are culled by bit masks along five axes
   (`dynamicMask`). The followed car's headlamps are projectors with depth maps; other cars get one beam each. Lamps without
   a depth map are shadowed by cars only, through simple car shapes (`carProfile.js`).
-- **Diffuse light.** Low, Medium and High read a probe volume (`ddgi.js`) at half resolution (`gi.js`). Ultra traces rays and
-  denoises them; the probes then serve only the rays' second bounce.
+- **Diffuse light.** On every tier the standing world reads a probe volume (`ddgi.js`) at half resolution (`gi.js`): at 300 km/h a
+  piece of road is on screen for a few frames, too few for rays to add up. Cars keep their place on screen, so on Medium
+  and up they are traced and denoised, and the probes serve the rays' second bounce. The sky a car hides from the road
+  under it is baked once for each model (`carshade.js`) and moves with the car.
 - **Reflections** (`ssr.js`). Rays go through last frame's lit picture first. On High and Ultra, what the screen cannot answer
-  is traced against terrain, cars, venue and far land. Low uses the environment cube.
+  is traced against terrain, cars, venue, trees (`treeGrid` in `rtscene.js`) and far land. Low uses the environment cube.
+  A reflection is looked up in the last frame at the place its surface had then (`lastPlace`), and lacquer has a pass of its
+  own at full resolution (`lacquer`), one straight ray a pixel, with two or three frames of history.
+  Car paint has two layers and one set of rays, traced for the glossy lacquer. The metallic base under it scatters wider, so
+  it gathers the rays of the panel around each pixel (`lacquerBase`, after Stachowiak and Uludag 2015): sixteen taps, each
+  read from the level of the reflections' texture that is as coarse as the area it stands for. Levels 1 and up hold only
+  what lacquer mirrors (`coatCs` in `ssr.js`). The environment cube carries the road's own strip below the horizon
+  (`standBy` in `atmosphere.js`): without it the flanks mirrored the meadow around the circuit.
+  Light reaches the base through lacquer of index 1.5, not from air, so its own mirror share is reduced (Filament 4.9.3; for
+  pigment it is nil), and no body colour is brighter than the brightest pigment there is (`PIGMENT` in `cars.js`).
 - **Material models** are the ids in `MODEL` (`common.js`). `lighting.js` reads them, and so do `gi.js` and `ssr.js`.
 
 ## 10. Weather, air, post, UI, audio
@@ -216,11 +249,22 @@ screen reflections, froxels, grass or drivers. Falling rain is not drawn in them
 **Rain.** The falling rain is not simulated: each frame `rain.js` generates the drops in view from a hashed field that moves with
 wind and fall speed. A separate set of 16,384 drops makes splashes and road rings. **Spray, smoke and dust** are GPU
 particles. With a froxel grid they are lit as a volume; on Low and in mirrors they are sprites. **Airflow** is
-analytic: a wake and two vortices per car. [LIGHTING.md](LIGHTING.md) explains the water on the glass.
+analytic: a wake and two vortices per car, and the wake's eddies as one flow that all puffs are in (`EDDIES_WGSL`), so
+neighbours move together and the spray grows uneven by itself. How much water a tyre throws up follows from the depth of
+the film it meets (`sweptFilm`) and its speed. The chase camera sits in its own car's spray: `chaseWater` in `common.js` thins
+it along the line of sight to the body. [LIGHTING.md](LIGHTING.md) explains the water on the glass.
 
 **Post** (`Post.run`): FSR or the older TAA → motion blur → lens focus (title only) → rain (FSR only) → lens and windscreen water → exposure meter → bloom →
 local exposure grid → glare → film curve to the canvas. The CPU's exposure estimate sets a band; the GPU meter moves inside it.
 A resolution step rebuilds the scene targets and carries last frame's lit picture over (`carryLit`).
+The blur shows a fifth of the shutter (`BLUR` in `renderer.js`), about 1/600 s: the whole of a frame wipes the road and the grass away
+at racing speed and leaves a sharp car on a smear. Its taps are not dithered, or the pattern shows as a dot grid.
+A car's shadow travels with the car while the road streams through it, so the blur streaks the ground only within its own
+shade (`gCarShade` in `lighting.js`, the blue channel of the masks). On a car's outline it separates the car's share of a
+pixel from the ground's (`outline` in `post.js`): otherwise it would throw the anti-aliasing away. The final pass bends the
+view through the hot gas behind the exhausts (`heat.js`): the farther behind the gas a thing lies, the more it shifts.
+Its colour is a negative (`film` in `cameraResponse.js`) copied to a print (`printed`): pure colours come out deeper, shadows lean to
+teal, highlights to amber. By day the corners fall off; at night they do not, for want of light.
 
 **Quality.** `applyTier` hands the tier to every system. Fixed tiers have a pixel budget. Auto moves resolution first, then
 tier. `setLightQuality` in `renderer.js` is the place to see what a tier means for light.
@@ -229,6 +273,9 @@ tier. `setLightQuality` in `renderer.js` is the place to see what a tier means f
 never changes the game: it calls `handlers.onX` in `main.js`. A setting is a row in `SETTINGS_SCHEMA`. HUD
 writes compare with the last value first, and most parts update a few times a second. Names from players are written
 with `textContent` only.
+
+**Vibration** (`game/vibration.js`) sends a gamepad's two motors a new strength twenty times a second, from the wheels' slip, the kerbs,
+the ABS, gear changes and knocks, and stops them in menus and pauses.
 
 **Audio.** `packParams` turns a frame into a parameter vector (`paramLayout`), posted to an AudioWorklet. The worklet gets the source text of
 `createKernel`, so that function may use nothing from outside but `paramLayout` and `defaultParams`. Up to ten rivals have a voice.
@@ -259,6 +306,7 @@ The hash is the commit that introduced or last explained the rule (`git show <ha
 | **Light and sky** | | |
 | `carProfile.js` beside real shadow maps | Only car shadow for floodlights, rival beams and distant sun; also blocks rain | `4889c6b` |
 | First cascade without tree crowns, plus its `lift` | Saves most of its cost beside forests; the second cascade supplies the crowns | `e63c68d` |
+| `tallPenumbra` compares both cascades texel by texel | The first does hold the branches; judged by mean distance, tree shade broke into dots | |
 | Scissored restore of cached cascades (`restorePipe`) | Much cheaper than copying whole layers | `5dd769b` |
 | Inline ray path beside the ray queue | Medium, and devices without room for the queue | |
 | `exitWithin` for car rays | The reduced mesh lies off the drawn one | `29617b0` |
@@ -297,14 +345,14 @@ The hash is the commit that introduced or last explained the rule (`git show <ha
 | `CROWN_DEPTH` pass | Lets impostor hulls keep early depth rejection | `4889c6b` |
 | **Cars and drivers** | | |
 | Different eye offsets per class | Each fits its cabin; not drift | `1fa3dab` |
-| `orientShell` | Some helmet pieces are inside out in the asset | `d728ee6` |
 | `ARRIVAL`, `strideLength` in a people file, used by the race | One rule, so feet do not slide | `1fa3dab` |
 | No culling on car bodies | Thin wings and cabins are seen from both sides | |
 | RB17: two tessellators, `emitSurface` and `surfaceMesh` | Merging them changes the shape | `e25a2dd` |
 | RB17: no welding, split normals | They are authored | `0a8e296` |
 | RB17: `CarMesh.uv`, never output | Parts read it back while building | `e25a2dd` |
 | RB17: several loft and difference helpers that look alike | They differ in vertex order or last bits; merging was tried and moves normals | `e25a2dd` |
-| RB17: harness built twice | The difference is the belt's motion (`beltMotion`) | `78172a1` |
+| RB17: the driver's seat has belts, and so has the figure | The car's lie on the empty seat and go when the driver sits down (`cabinMotion.js`) | |
+| Two shapes of the overall, not one bent by the bones | Cloth cut to stand cannot sit without tearing or ballooning | |
 | **Simulation, network, UI** | | |
 | `TYRE_FORCE_MAX`, `BODY_RATE_MAX`, `_sound` | Contain a car whose numbers blow up | `fe8aa0b` |
 | `muDriveRatio` | Launch grip, tuned apart from cornering | `18f0303` |

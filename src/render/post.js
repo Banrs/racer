@@ -7,6 +7,7 @@ import { Windscreen, LensWater, WGSL_GLASS, WGSL_BEADS, LENS_TX, LENS_TY, LENS_M
 import { Fsr3 } from './fsr3.js';
 import { LensFocus } from './focus.js';
 import { LocalExposure } from './localexposure.js';
+import { Heat } from './heat.js';
 
 const VEL_FORMAT = 'rg16float';
 const CLEAR_BLACK = [0, 0, 0, 1];
@@ -108,7 +109,7 @@ struct TaaOut { @location(0) color: vec4f, @location(1) vel: vec4f }
   let outc = YCoCgToRGB(mix(hist, cur, alpha));
   let hl = hs.rgb * view.preExp.z;
   let xp = hl - baseOf(hl);
-  let xh = min(xp, max(2.0 * xmax, 0.75 * xp));
+  let xh = min(xp, max(2.0 * xmax, 0.75 * (1.0 - disocc) * (1.0 - sat(speedN / 20.0)) * xp));
   let xo = mix(xh, xf / max(wf, 1e-6), alpha);
   var o: TaaOut;
   o.color = vec4f(hdr3(itm(max(outc, vec3f(0.0))) + max(xo, vec3f(0.0))), H + wc);
@@ -119,6 +120,7 @@ struct TaaOut { @location(0) color: vec4f, @location(1) vel: vec4f }
 // ---- motion blur: per-pixel reconstruction filter ---------------------------------------------------------------
 const WGSL_MBU = /* wgsl */`
 struct MbU { k: f32, cap: f32, hasMask: f32, pad1: f32 }`;
+const MAX_SPUN = 24;
 const WGSL_MB = /* wgsl */`
 ${WGSL_MBU}
 fn mbScale() -> f32 { return view.venue.w * 0.5 * (1.0 / 60.0) / max(view.camFwd.w, 1.0 / 400.0); }
@@ -153,11 +155,12 @@ ${WGSL_MB}
     lo = min(lo, limited); hi = max(hi, limited);
     if (mb.hasMask > 0.5) {
       let p = min(vec2i((vec2f(q) + 0.5) * view.size.xy * view.outSize.zw), vec2i(view.size.xy) - 1);
-      dynamic = max(dynamic, textureLoad(motionMask, p, 0).g);
+      let m = textureLoad(motionMask, p, 0);
+      dynamic = max(dynamic, max(m.g, 2.0 * m.b));
     }
   }
   best = capLen(best, mb.cap);
-  // A moving reflection has a separate velocity. Never smear it along the road.
+  // A moving reflection and a car's shadow have a velocity of their own. Never smear them along the road.
   return vec4f(best, select(max(best - lo, hi - best), vec2f(mb.cap), dynamic > 0.04));
 }`;
 const MB_TILE_Y = /* wgsl */`
@@ -210,6 +213,40 @@ ${WGSL_COMMON}
 @group(0) @binding(6) var lin: sampler;
 @group(0) @binding(7) var motionMask: texture_2d<f32>;
 ${WGSL_MB}
+${WGSL_VIEW_RAY}
+// The wheels near the camera: the centre of the face it sees (from the camera, m) and the radius; the axis, outward, and
+// the angle the wheel turns through while the shutter is open.
+struct Wheels { count: vec4f, w: array<vec4f, ${MAX_SPUN * 2}> }
+@group(0) @binding(8) var<uniform> wheels: Wheels;
+// A motion vector is a straight line, and a wheel at speed turns through a quarter of a turn in one exposure: its picture is
+// drawn out round its own axis instead. a: how much of that this pixel takes (0 off the wheels).
+fn spun(uv: vec2f, z: f32, noise: f32) -> vec4f {
+  let ray = viewRayUV(uv, vec2f(0.0));
+  for (var i = 0; i < i32(wheels.count.x); i++) {
+    let c = wheels.w[2 * i]; let axis = wheels.w[2 * i + 1];
+    let facing = dot(ray, axis.xyz);
+    let own = ray * z - c.xyz; let h = dot(own, axis.xyz);
+    // (on the wheel itself: neither the bodywork before it nor the road at its foot, nor the tread, which runs straight)
+    if (abs(facing) < 0.05 || h > 0.012 || h < -0.45 || dot(own, own) - h * h > c.w * c.w) { continue; }
+    let d = ray * (dot(c.xyz, axis.xyz) / facing) - c.xyz; let side = cross(axis.xyz, d);
+    let arc = length(d) * axis.w / (z * view.misc.y) * 0.5 * view.outSize.y;         // (px)
+    let taps = clamp(i32(arc * 0.4), 8, 48);
+    var sum = vec3f(0.0); var ws = 0.0;
+    for (var k = 0; k < taps; k++) {
+      let a = axis.w * ((f32(k) + 0.5 + noise) / f32(taps) - 0.5);
+      let q = c.xyz + d * cos(a) + side * sin(a);
+      let at = ndcToUv(vec2f(dot(q, view.camRight.xyz) / view.misc.x, dot(q, view.camUp.xyz) / view.misc.y) / dot(q, view.camFwd.xyz));
+      let zq = linZ(clamp(vec2i(at * view.outSize.xy), vec2i(0), vec2i(view.outSize.xy) - 1));
+      let hq = dot(viewRayUV(at, vec2f(0.0)) * zq - c.xyz, axis.xyz);
+      if (hq > 0.012 || hq < -0.45) { continue; }
+      let s = textureSampleLevel(src, lin, at, 0.0).rgb;
+      let w = 1.0 / (1.0 + 8.0 * luma(s));                      // (white is 1/8: a glint a pixel wide would leave its dots)
+      sum += s * w; ws += w;
+    }
+    if (ws > 0.0) { return vec4f(sum / ws, smoothstep(0.03, 0.12, axis.w)); }
+  }
+  return vec4f(0.0);
+}
 fn cone(d: f32, l: f32) -> f32 { return sat(1.0 - d / l); }
 fn reflMoving(p: vec2i) -> f32 {
   // The lighting pass knows how much of this pixel actually came from
@@ -218,12 +255,49 @@ fn reflMoving(p: vec2i) -> f32 {
   let r = min(vec2i((vec2f(p) + 0.5) * view.size.xy * view.outSize.zw), vec2i(view.size.xy) - 1);
   return textureLoad(motionMask, r, 0).g;
 }
+// How far a car shades the ground at an output uv (lighting.js gCarShade; the lit frame is jittered, the resolved one is
+// not): the four texels about it, and their spread from the shade of the pixel being streaked.
+fn shadeUV(uv: vec2f) -> vec2f { return uv + view.jitter.xy * vec2f(0.5, -0.5); }
+fn carShade(uv: vec2f) -> f32 {
+  if (mb.hasMask < 0.5) { return 0.0; }
+  return textureSampleLevel(motionMask, lin, shadeUV(uv), 0.0).b;
+}
+// A car's shadow stands still under the car while the ground streams through it, so a pixel is streaked with ground in
+// the same shade as itself: the shadow keeps its outline, and on either side of it the asphalt still runs. Ground as
+// bright as the pixel serves too: where a tree shades both, the car's outline does not show.
+fn sameShade(uv: vec2f, shade: f32, c: vec3f, c0: vec3f) -> f32 {
+  if (mb.hasMask < 0.5) { return 1.0; }
+  let d = abs(textureGather(2, motionMask, lin, shadeUV(uv)) - shade);
+  let l = luma(c); let l0 = luma(c0);
+  let alike = 1.0 - smoothstep(0.12, 0.3, abs(l - l0) / max(max(l, l0), 1e-6));
+  return max(1.0 - smoothstep(0.06, 0.2, max(max(d.x, d.y), max(d.z, d.w))), alike);
+}
+// A pixel on the outline of something nearer that hardly moves (the car ahead of the camera) is part that thing and part
+// the ground rushing past, mixed by the anti-aliasing. Streaking it as ground alone threw the mix away and left the
+// outline in bare steps: so take the two apart, as a matte does, streak the ground and lay the thing's share back over
+// it. near.rgb: the thing's colour, near.a: its share.
+fn outline(pix: vec2i, maxP: vec2i, pos: vec2f, c0: vec3f, zX: f32, lenX: f32) -> vec4f {
+  var to = vec2f(0.0);
+  for (var i = 0; i < 9; i++) {
+    let o = vec2i(i % 3 - 1, i / 3 - 1);
+    let q = clamp(pix + o, vec2i(0), maxP);
+    // (beside something that itself hardly streaks: leaf before leaf in a wood that rushes past is no outline)
+    if (linZ(q) < zX * 0.96 - 0.04 && length(textureLoad(velTex, q, 0).xy * view.outSize.xy) * mbScale() < min(1.5, 0.35 * lenX)) { to += vec2f(o); }
+  }
+  let l = length(to);
+  if (l < 0.5) { return vec4f(0.0); }
+  let d = to * (1.6 / l);
+  let F = textureSampleLevel(src, lin, (pos + d) * view.outSize.zw, 0.0).rgb;
+  let B = textureSampleLevel(src, lin, (pos - d) * view.outSize.zw, 0.0).rgb;
+  let fb = F - B;
+  return vec4f(F, sat(dot(c0 - B, fb) / max(dot(fb, fb), 1e-6)));
+}
 fn cyl(d: f32, l: f32) -> f32 { return 1.0 - smoothstep(0.95 * l, 1.05 * l, d); }
 fn linZ(p: vec2i) -> f32 {
   let r = min(vec2i(vec2f(p) * view.size.xy * view.outSize.zw), vec2i(view.size.xy) - 1);
   return view.camRight.w / max(textureLoad(depthTex, r, 0), 1e-7);
 }
-fn motionTap(q: vec2f, maxP: vec2i, s: vec2f, mX: f32, zX: f32, lenX: f32, dvDir: vec2f, alignX: f32, dist: f32) -> vec4f {
+fn motionTap(q: vec2f, maxP: vec2i, s: vec2f, mX: f32, zX: f32, lenX: f32, dvDir: vec2f, alignX: f32, dist: f32, shade: f32, c0: vec3f) -> vec4f {
   let qi = clamp(vec2i(q), vec2i(0), maxP);
   let mY = reflMoving(qi);
   let vY = capLen(textureLoad(velTex, qi, 0).xy * s, mb.cap) * (1.0 - mY);
@@ -235,14 +309,19 @@ fn motionTap(q: vec2f, maxP: vec2i, s: vec2f, mX: f32, zX: f32, lenX: f32, dvDir
   let dz = (zY - zX) / ext;
   let fg = sat(1.0 - dz) * (1.0 - mX * (1.0 - mY)) * alignY;
   let bg = sat(1.0 + dz) * (1.0 - mY * (1.0 - mX)) * alignX;
-  let a = fg * cone(dist, lenY) + bg * cone(dist, lenX) + 2.0 * cyl(dist, lenY) * cyl(dist, lenX) * alignY * alignX;
-  return vec4f(textureSampleLevel(src, lin, q / view.outSize.xy, 0.0).rgb * a, a);
+  var a = fg * cone(dist, lenY) + bg * cone(dist, lenX) + 2.0 * cyl(dist, lenY) * cyl(dist, lenX) * alignY * alignX;
+  let uv = q / view.outSize.xy;
+  let c = textureSampleLevel(src, lin, uv, 0.0).rgb;
+  a *= sameShade(uv, shade, c, c0);
+  return vec4f(c * a, a);
 }
 @fragment fn fs_main(in: FsOut) -> @location(0) vec4f {
   let pix = vec2i(in.pos.xy);
   let size = view.outSize.xy;
   let maxP = vec2i(size) - 1;
   let c0 = textureLoad(src, pix, 0).rgb;
+  let turned = spun(in.pos.xy * view.outSize.zw, linZ(pix), 0.0);
+  if (turned.a > 0.0) { return vec4f(mix(c0, turned.rgb, turned.a), 1.0); }
   // Gentle 2x2 ordered jitter hides tile seams without injecting post-AA white-noise stipple
   let b2 = vec2f(f32(pix.x & 1), f32(pix.y & 1)) - 0.5;
   let tdim = vec2i(textureDimensions(nbrTex)) - 1;
@@ -255,16 +334,16 @@ fn motionTap(q: vec2f, maxP: vec2i, s: vec2f, mX: f32, zX: f32, lenX: f32, dvDir
   let mX = reflMoving(pix);
   let vX = capLen(textureLoad(velTex, pix, 0).xy * s, mb.cap) * (1.0 - mX);
   let lenX = max(length(vX), 0.5);
-  // Smooth 4x4 Bayer ordered offset (eliminates diagonal IGN hatching/stipple in strongly blurred asphalt)
-  let j = (bayer4(in.pos.xy) - 0.5) * 0.35;
   var sum = c0 / lenX; var wsum = 1.0 / lenX;
-  let pairs = clamp(i32(ceil(lenN * 0.58)), 2, 6);
+  // (a tap at least every pixel and a half: spaced wider they print copies of an edge along the streak, and an offset
+  // that varies from pixel to pixel to hide those is a pattern of dots that nothing after this pass takes out)
+  let pairs = clamp(i32(ceil(lenN / 1.5)), 2, 16);
   if (tile.z < 0.42 * lenN && mX < 0.04) {
     // Integrate coherent motion around the actual pixel's vector rather than
     // stretching the whole patch along its fastest neighbour.
     let dv = vX * view.outSize.zw;
     for (var i = 0; i < pairs; i++) {
-      let t = (f32(i) + 0.5 + j) / f32(pairs);
+      let t = (f32(i) + 0.5) / f32(pairs);
       let neg = textureSampleLevel(src, lin, in.uv - dv * t, 0.0).rgb;
       let pos = textureSampleLevel(src, lin, in.uv + dv * t, 0.0).rgb;
       let w = 4.0 - 2.0 * t;
@@ -273,22 +352,28 @@ fn motionTap(q: vec2f, maxP: vec2i, s: vec2f, mX: f32, zX: f32, lenX: f32, dvDir
     return vec4f(mix(c0, sum / wsum, sat(lenX - 0.5)), 1.0);
   }
   let zX = linZ(pix);
+  let shade = carShade(in.uv);
   let ownDir = lenX > 1.0 && lenX < lenN * 0.7;
   for (var i = 0; i < pairs; i++) {
     let useOwn = ownDir && (i & 1) == 1;
     let dv = select(vN, vX, useOwn);
     let dvLen = max(length(dv), 1e-4);
     let dvDir = dv / dvLen;
-    let t = (f32(i) + 0.5 + j) / f32(pairs);
+    let t = (f32(i) + 0.5) / f32(pairs);
     let dist = t * select(lenN, lenX, useOwn);
     let alignX = sat(abs(dot(vX, dvDir)) / max(lenX, 0.5));
     // Keep the two independent gathers together so the GPU can overlap their texture fetches.
-    let neg = motionTap(in.pos.xy - dv * t, maxP, s, mX, zX, lenX, dvDir, alignX, dist);
-    let pos = motionTap(in.pos.xy + dv * t, maxP, s, mX, zX, lenX, dvDir, alignX, dist);
+    let neg = motionTap(in.pos.xy - dv * t, maxP, s, mX, zX, lenX, dvDir, alignX, dist, shade, c0);
+    let pos = motionTap(in.pos.xy + dv * t, maxP, s, mX, zX, lenX, dvDir, alignX, dist, shade, c0);
     sum += neg.rgb; wsum += neg.w;
     sum += pos.rgb; wsum += pos.w;
   }
-  return vec4f(mix(c0, sum / wsum, sat(lenN - 0.5)), 1.0);
+  var streak = sum / wsum;
+  if (lenX > 1.5) {
+    let near = outline(pix, maxP, in.pos.xy, c0, zX, lenX);
+    streak = mix(streak, near.rgb, near.a);
+  }
+  return vec4f(mix(c0, streak, sat(lenN - 0.5)), 1.0);
 }`;
 
 // ---- visor (SF-26) and chase-cam lens water: reduced-resolution drops with analytical bokeh ---------------------
@@ -477,6 +562,7 @@ class Post {
     this.meteredE = 0;
     this.onAfterAA = null;        // (enc, target): draws over the anti-aliased image (main.js: the rain)
     this.postU = uniformBuffer('post-u', 16);
+    this.heat = new Heat();
     this.hdrOut = false; this.hdrNote = ''; this.peak = 1;
     this.pFinalSDR = this.pFinal;
     this.sharpen = 0.95;
@@ -484,6 +570,8 @@ class Post {
     for (let i = 0; i < BLOOM_LEVELS; i++) this.prmBufs.push(uniformBuffer('bloom-prm', 16));
     this.mbUbo = uniformBuffer('mb-u', 16);
     this._mbData = new Float32Array(4);
+    this._wheels = new Float32Array(4 + MAX_SPUN * 8);
+    this.wheelUbo = uniformBuffer('mb-wheels', this._wheels.byteLength);
     this._postU = new Float32Array(4);
     this._expoU = new Float32Array(4);
     this._dummyMask = texture('post-mask-dummy', 'rgba16float', 1, 1, { usage: GPUTextureUsage.TEXTURE_BINDING });
@@ -496,6 +584,7 @@ class Post {
 
   resize(w, h, viewUbo, hdrView, velView, depthView, rw = w, rh = h, maskView = null) {
     this._resizeArgs = [w, h, viewUbo, hdrView, velView, depthView, rw, rh, maskView];
+    this._depthView = depthView;
     // Auto adjusts the scene independently of the canvas. Motion,
     // bloom, lens and windscreen targets still cover the same pixels.
     // Only bind groups reading a scene texture must follow that change.
@@ -514,8 +603,9 @@ class Post {
     this.focus.bind(w, h, viewUbo, this.srcViews, depthView);
     const mask = maskView || this._dummyMaskView;
     this.gTileX = [0, 1].map((i) => bindGroup(this.pTileX, 0, [viewUbo, this.mbUbo, this.velHistViews[i], mask]));
-    this.gMotion = [0, 1].map((i) => bindGroup(this.pMotion, 0, [viewUbo, this.mbUbo, this.histViews[i], this.velHistViews[i], depthView, this.nbrView, lin, mask]));
+    this.gMotion = [0, 1].map((i) => bindGroup(this.pMotion, 0, [viewUbo, this.mbUbo, this.histViews[i], this.velHistViews[i], depthView, this.nbrView, lin, mask, this.wheelUbo]));
     this.gMeter = this.srcViews.map((v) => bindGroup(this.pMeter, 0, [viewUbo, v, lin, this.expoBuf, depthView, this.lightUbo, this.expoU]));
+    this._bindFinal();
   }
 
   _resizeOutput(w, h, viewUbo, depthView, maskView) {
@@ -549,6 +639,7 @@ class Post {
     this.mb = mk('motion', w, h); this.mbView = this.mb.createView();
     this.srcViews = [this.histViews[0], this.histViews[1], this.mbView];
 
+    // (the longest streak, either way: the road beside a car at 300 km/h asks for some 12 px of 1080)
     const K = Math.max(8, Math.round(24 * h / 1080));
     const tw = Math.ceil(w / K), th = Math.ceil(h / K);
     this.tileX = mk('mb-tilex', tw, h); this.tile = mk('mb-tile', tw, th); this.nbr = mk('mb-nbr', tw, th);
@@ -601,12 +692,11 @@ class Post {
       this.gDown.push(i === 0 ? this.srcViews.map(down) : down(this.bloomViews[i - 1]));
     }
     this._viewUbo = viewUbo;
-    this._bindFinal();
   }
 
   _bindFinal() {
     const lin = sampler('linear');
-    this.gFinal = this.srcViews.map((v) => bindGroup(this.pFinal, 0, [this._viewUbo, v, this.expoBuf, lin, this.postU, ...this.bloomViews, this.glareView, this.tone.view]));
+    this.gFinal = this.srcViews.map((v) => bindGroup(this.pFinal, 0, [this._viewUbo, v, this.expoBuf, lin, this.postU, ...this.bloomViews, this.glareView, this.tone.view, this.heat.ubo, this._depthView]));
   }
 
   _ensureDropsGroups() {
@@ -679,6 +769,22 @@ class Post {
       read();
       sd.addEventListener('currentscreenchange', read);
     } catch (e) { /* fallback to settings */ }
+  }
+
+  // The wheels the motion blur turns. eye: the camera; open: the share of a frame's motion the shutter sees.
+  spin(cars, eye, open) {
+    const d = this._wheels, W = cars?.wheels, turn = cars?.wheelTurn;
+    let n = 0;
+    for (let i = 0; turn && i < cars.visible && n < MAX_SPUN; i++) for (let k = 0; k < 4 && n < MAX_SPUN; k++) {
+      const o = cars.wheelAt(i, k), angle = turn[i * 4 + k] * open;
+      const x = W[o + 3] - eye[0], y = W[o + 7] - eye[1], z = W[o + 11] - eye[2];
+      if (angle < 0.03 || x * x + y * y + z * z > 1600) continue;                    // (40 m: nine pixels across)
+      const ax = W[o], ay = W[o + 4], az = W[o + 8], s = (ax * x + ay * y + az * z > 0 ? -1 : 1) / (Math.hypot(ax, ay, az) || 1), half = W[o + 25] * s, q = 4 + 8 * n++;
+      d[q] = x + ax * half; d[q + 1] = y + ay * half; d[q + 2] = z + az * half; d[q + 3] = W[o + 24] * 0.97;
+      d[q + 4] = ax * s; d[q + 5] = ay * s; d[q + 6] = az * s; d[q + 7] = Math.min(angle, 2.6);
+    }
+    d[0] = n;
+    gpu.device.queue.writeBuffer(this.wheelUbo, 0, d, 0, 4 + n * 8);
   }
 
   update(sunY, dt, cockpit = false) {

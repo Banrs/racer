@@ -12,7 +12,7 @@
 // edge is new and is not used until it has been traced (Majercik et al. 2021, infinite scrolling).
 // Each probe keeps, in octahedral maps, the irradiance / pi it receives from every direction (6 x 6 texels) and the
 // mean and mean square of the distance to the nearest surface in every direction (10 x 10). Each frame a band of each
-// cascade's 32 rows (TIER_ROWS, finest first: 2 on Low; 4 and 2 on Medium; 8, 4 and 2 on High) updates visible and
+// cascade's 32 rows (TIER_ROWS, finest first: 2 on Low; 4 and 2 on Medium; 8, 4 and 2 on High and Ultra) updates visible and
 // newly exposed probes, with a slower turn for settled offscreen probes. Each update shoots 64 rays through the venue's bounding-volume hierarchy and
 // the land, a spherical Fibonacci set turned at random every frame, and blends what they bring back into its maps.
 // What a ray meets is shaded with the sun (the shadow cascades where they reach, else a shadow ray through the
@@ -528,7 +528,7 @@ function writeRandomRotation(out, o) {
   out[o + 8] = 2 * (x * z - y * w); out[o + 9] = 2 * (y * z + x * w); out[o + 10] = 1 - 2 * (x * x + y * y);
 }
 
-const TIER_ROWS = { low: [2], medium: [4, 2], high: [8, 4, 2], ultra: [4, 2, 2] };
+const TIER_ROWS = { low: [2], medium: [4, 2], high: [8, 4, 2], ultra: [8, 4, 2] };
 
 class DDGI {
   constructor() {
@@ -544,8 +544,7 @@ class DDGI {
     this.pUpdate = await computePassPipeline('ddgi-update', UPDATE_CS, 'update');
     this.ubo = uniformBuffer('ddgi', this.data.byteLength);
   }
-  // Per-cascade row budgets (TIER_ROWS). On Ultra the main view reads the volume only as the multi-bounce cache of
-  // ssr.js shadeHit (no screen PROBE_CS pass); the mirrors still read the probes.
+  // Per-cascade row budgets (TIER_ROWS).
   setTier(t) {
     const plan = TIER_ROWS[t] || null;
     const on = !!plan;

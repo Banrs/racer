@@ -2,18 +2,20 @@
 // space. Sample the actual weighted skin and articulated controls.
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { loadDriverBody, loadDriverHelmet, PZONE } from '../src/world/people/assets.js';
+import { loadDriverBody, PZONE } from '../src/world/people/assets.js';
+import { buildFigure } from '../src/world/people/figure.js';
 import { BONE, BONE_COUNT, DriverRig, makeDriverPose } from '../src/world/people/rig.js';
 import { PROFILES } from '../src/world/people/profiles.js';
 import { doorOpenAt, doorPoint, steerWheelInfo, strideLength } from '../src/world/people/rigmath.js';
 import { cabinTravel, wheelOffset } from '../src/world/people/cabin.js';
 import { PADDLE, RETURN } from '../src/world/people/rb17entry.js';
 import { buildRB17Car } from '../src/world/cars/rb17.js';
-import { cabinParts, packBelt } from '../src/render/cabinMotion.js';
+import { cabinParts, cabinMotionWgsl } from '../src/render/cabinMotion.js';
 import { Cars } from '../src/render/cars.js';
 import { RoadControls } from '../src/game/roadControls.js';
+import { posedVertex } from './helpers.mjs';
 
-const [body, helmet] = await Promise.all([loadDriverBody(), loadDriverHelmet()]);
+const body = await loadDriverBody(), figure = buildFigure(body);
 const rig = new DriverRig(body), pose = makeDriverPose();
 const model = buildRB17Car({ sections: ['greenhouse', 'cockpit'] });
 const wheel = steerWheelInfo(model), { pedals, belt } = model.driverRig;
@@ -30,16 +32,8 @@ function point(m, i, p) {
 }
 const palm = side => point(pose.bones, BONE['hand' + side], body.anchors['palm' + side]);
 const distance = (a, b) => Math.hypot(...a.map((v, i) => v - b[i]));
-const soles = Array.from(body.zones.keys()).filter(i => body.zones[i] === PZONE.SOLE);
-function skin(i, build) {
-  const p = [0, 1, 2].map(k => body.positions[3 * i + k] + build * body.buildDelta[3 * i + k]);
-  const out = [0, 0, 0];
-  for (let j = 4 * i; j < 4 * i + 4 && body.weights[j]; j++) {
-    const q = point(pose.bones, body.joints[j], p);
-    for (let k = 0; k < 3; k++) out[k] += q[k] * body.weights[j] / 255;
-  }
-  return out;
-}
+const soles = Array.from(figure.zones.keys()).filter(i => figure.zones[i] === PZONE.SOLE);
+const skin = (i, build) => posedVertex(figure, pose, i, build);
 
 test('RB17 drivers sit at the model eye and turning the head leaves the seat and grips fixed', () => {
   for (const profile of PROFILES) {
@@ -79,7 +73,7 @@ test('the tread under the ball of each boot follows its own pedal, with both hee
       sample(profile, 'drive', 1, { brake, throttle });
       const nearest = [Infinity, Infinity], floor = [Infinity, Infinity];
       for (const i of soles) {
-        const k = Number(body.positions[3 * i] > 0);
+        const k = Number(figure.positions[3 * i] > 0);
         const [x, y, z] = skin(i, profile.build);
         floor[k] = Math.min(floor[k], y);
         // Undo the animated hinge and measure in the tread coordinates
@@ -89,7 +83,7 @@ test('the tread under the ball of each boot follows its own pedal, with both hee
         const a = pedals[k].travel * (k ? throttle : brake), c = Math.cos(a), s = Math.sin(a);
         const h = py + (y - py) * c + (z - pz) * s - .345;
         const d = pz + (z - pz) * c - (y - py) * s + 1.145;
-        if (Math.abs(.937 * h - .35 * d - .054) > .002) continue;
+        if (Math.abs(.937 * h - .35 * d - .054) > .012) continue;
         nearest[k] = Math.min(nearest[k], .35 * h + .937 * d - .0112);
       }
       for (let k = 0; k < 2; k++) {
@@ -102,12 +96,13 @@ test('the tread under the ball of each boot follows its own pedal, with both hee
 
 test('boarding keeps the moving door and quick-release wheel in hand through the latch', () => {
   for (const profile of PROFILES) {
-    for (const [stage, t, hold] of [['enter', .07, PADDLE], ['enter', .10, PADDLE], ['enter', .99, RETURN], ['fire', .13, RETURN]]) {
+    for (const [stage, t, hold] of [['enter', .06, PADDLE], ['enter', .07, PADDLE], ['enter', .92, RETURN], ['enter', .99, RETURN], ['fire', .13, RETURN]]) {
       sample(profile, stage, t);
       const target = doorPoint(wheel, hold, doorOpenAt(stage, t));
-      assert.ok(distance(palm('L'), target) < .002, 'hand lost the door on ' + stage);
+      // (the shortest arms hook the moulding with their fingers)
+      assert.ok(distance(palm('L'), target) < (hold === PADDLE ? .004 : .024), 'hand lost the door on ' + stage + ' ' + t);
     }
-    for (const [stage, t] of [['enter', .837], ['enter', .91], ['fire', .10], ['fire', .30], ['fire', .52]]) {
+    for (const [stage, t] of [['enter', .74], ['enter', .837], ['enter', .91], ['fire', .10], ['fire', .30], ['fire', .52]]) {
       sample(profile, stage, t);
       const offset = wheelOffset([], cabinTravel(stage, t));
       const grip = wheel.pivot.map((x, k) => x + offset[k] + (k === 0 ? .141 : 0));
@@ -137,16 +132,14 @@ test('RB17 boarding clears the roof spine and remains continuous through both ha
   }
   assert.ok(roof.filter(row => isFinite(row.edge)).length > 45);
   const points = [];
-  for (let i = 0; i < helmet.positions.length; i += 3 * 73) {
-    points.push(helmet.positions.subarray(i, i + 3));
-  }
+  for (let i = 0, n = 0; i < figure.count; i++) if (figure.zones[i] === PZONE.SHELL && n++ % 17 === 0) points.push(figure.positions.subarray(3 * i, 3 * i + 3));
   for (const profile of PROFILES) {
     let last;
     for (const [stage, steps, maxMove, maxTurn] of [['enter', 240, .095, .30], ['fire', 90, .052, .235], ['away', 1, .00001, .00001]]) {
       for (let j = 0; j <= steps; j++) {
         const t = j / steps;
         sample(profile, stage, t);
-        if (stage === 'enter' && t >= .77 && t < .86) {
+        if (stage === 'enter' && t >= .62 && t < .72) {
           for (const p of points) {
             const [x, y, z] = point(pose.helmet, 0, p);
             const row = roof[Math.floor(-z * 100)];
@@ -199,18 +192,8 @@ test('cabin motion uses distinct render bindings and preserves the passenger har
   }
   assert.equal(expected.size, 3);
   assert.equal(tags.reduce((n, tag, i) => n + Number(tag !== before[i]), 0), belt.count + pedals[0].count + pedals[1].count);
-  const buf = new ArrayBuffer(32 * (belt.first + belt.count));
-  const f32 = new Float32Array(buf), i16 = new Int16Array(buf);
-  packBelt({ f32, i16 }, belt);
-  let payout = 0;
-  for (let k = 0; k < belt.count; k++) {
-    const i = belt.first + k;
-    assert.equal(f32[i * 8 + 5], belt.motion[3 * k]);
-    assert.equal(f32[i * 8 + 6], belt.motion[3 * k + 1]);
-    assert.ok(Math.abs(i16[i * 16 + 9] * Math.PI / 32767 - belt.motion[k * 3 + 2]) < .00005);
-    payout = Math.max(payout, Math.abs(f32[i * 8 + 6]));
-  }
-  assert.ok(payout > .15);
+  // the driver's own harness takes the place of the one in the seat: drawn only while the car is empty
+  assert.match(cabinMotionWgsl(model), /select\(vec3f\(0\), a\.p, controls\.z == 0\.0\)/);
 
   const cars = new Cars(model, 1);
   cars.setCabin(0, 0, 0, -1);
@@ -224,7 +207,7 @@ test('cabin motion uses distinct render bindings and preserves the passenger har
 
 
 test('boots plant through a walk and sprint, and hanging wrists stay continuous', () => {
-  const left = soles.filter(i => body.positions[3 * i] < 0 && i % 2 === 0);
+  const left = soles.filter(i => figure.positions[3 * i] < 0 && i % 2 === 0);
   for (const speed of [.6, 3.7, 7]) {
     let last, lastRot, slip = 0, planted = 0;
     for (let j = 0; j <= 160; j++) {

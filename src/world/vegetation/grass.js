@@ -409,7 +409,8 @@ class Grass {
     const travel = renderer.shutterTravel;
     const tx = travel?.[0] || 0, ty = travel?.[1] || 0, tz = travel?.[2] || 0;
     const sweep2 = tx * tx + ty * ty + tz * tz, motionK = 0.096 * pxPerMetre * pxPerMetre;
-    let budget = 2;
+    // The two nearest chunks not yet scattered: done after the loop, and drawn from the next frame.
+    let near0 = Infinity, chunk0 = 0, near1 = Infinity, chunk1 = 0;
     for (let c2 = 0; c2 < C2; c2++) {
       if (!this.count[c2]) continue;
       const o = c2 * 6;
@@ -418,8 +419,8 @@ class Grass {
       const dist = Math.hypot(dx, dy, dz);
       if (dist > far) continue;
       if (!this.ready[c2]) {
-        // nearest first would be better still, but two a frame keeps up with a car at full speed
-        if (budget > 0 && dist < far - 8) { this._generate(c2); budget--; } else continue;
+        if (dist < far - 8) { if (dist < near0) { near1 = near0; chunk1 = chunk0; near0 = dist; chunk0 = c2; } else if (dist < near1) { near1 = dist; chunk1 = c2; } }
+        continue;
       }
       if (!aabbInFrustum(view.planes, view.planeCount, box[o], box[o + 1], box[o + 2], box[o + 3], box[o + 4], box[o + 5])) continue;
       const f = Math.pow(saturate(1 - (dist - near) / (far - near)), 1.5) * this.density;
@@ -449,6 +450,10 @@ class Grass {
       this.simple = (out.length - back) / 4;
       this.visible = front / 4 + this.simple;
     }
+    // (a wide verge's chunk is ten thousand tufts: it has the frame to itself)
+    const wide = this.count[chunk0] > 3000;
+    if (near0 < Infinity) this._generate(chunk0);
+    if (near1 < Infinity && !wide) this._generate(chunk1);
     if (!this.visible) return;
     const full = this.visible - this.simple;
     if (full) gpu.device.queue.writeBuffer(this.buf, 0, this.stream, 0, full * 4);

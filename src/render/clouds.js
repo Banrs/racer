@@ -44,7 +44,6 @@ struct CloudU {
   misc: vec4f,      // xyz unused, w cirrus amount
   extra: vec4f,     // x half-res pixels per trace (1, 2 or 4),
                     // z overcast: 0 broken cloud lit by the sun, 1 a closed rain deck lit only from within,
-                    // w ray-traced diffuse light in the GI texture (a tier flag for the lighting pass)
   genus: vec4f,     // how much of each genus the weather holds: x stratocumulus share of the low layer,
                     // y altocumulus, z altostratus, w cirrostratus (cirrus and cirrocumulus: misc.w)
   alts: vec4f,      // world y of the mid sheet (x) and the high one (y)
@@ -1426,7 +1425,7 @@ class Clouds {
     u[18] = size; u[19] = strength;
     u[20] = this.wind[0]; u[21] = this.wind[1]; u[23] = time * 2.2;
     u[24] = camPos[0]; u[25] = camPos[1]; u[26] = camPos[2]; u[27] = (this.frame * 0.618034) % 1;
-    u[31] = this.cirrus; u[32] = st; u[34] = this.overcast; u[35] = this.rtgi ? 1 : 0;
+    u[31] = this.cirrus; u[32] = st; u[34] = this.overcast;
     const g = this.genus;
     u[36] = g[0]; u[37] = g[1]; u[38] = g[2]; u[39] = g[3];
     u[40] = this.mid; u[41] = this.high; u[42] = 0; u[43] = 0;

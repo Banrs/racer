@@ -258,6 +258,11 @@ class Trees {
     let o = 0;
     for (let t = 0; t < nT; t++) { typeBase.push(o / 8); inst.set(per[t], o); o += per[t].length; }
     this.instBuf = buffer('veg-instances', inst, GPUBufferUsage.STORAGE);
+    // the trees and tall hedges a reflection can meet (render/rtscene.js treeGrid): all but the undergrowth
+    this.standing = {
+      types: this.types.map((t) => t.bounds), origin: TERRAIN.nearOrigin, size: TERRAIN.nearSize,
+      trees: inst.filter((v, i) => this.types[inst[(i & ~7) + 5]].def.imp),
+    };
     // One cutoff word per plant, then three lists (full, reduced, impostor) per view: the main one and each cascade
     // (and a last block: main-view impostors beyond the shadow cascades)
     const visBlocks = 1 + 3 * VIEWS + 1;

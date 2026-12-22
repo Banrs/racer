@@ -4,7 +4,7 @@
 //
 // The main view integrates a 3D grid when volumetrics are enabled. Mirrors and the
 // lower tiers can draw the same puffs as depth-faded sprites.
-import { smoothstep } from '../core/math.js';
+import { smoothstep, mulberry32 } from '../core/math.js';
 import { gpu, shader, renderPipeline, uniformBuffer, buffer, texture, sampler, computePassPipeline, entryBindGroup, bindGroup } from '../gpu/device.js';
 import { WGSL_VIEW, WGSL_COMMON, HDR_FORMAT, transparentTargets, DEPTH_READ } from './common.js';
 import { WGSL_SHADOW_U, WGSL_SHADOW_TAP } from './shadows.js';
@@ -189,6 +189,30 @@ fn splash(p: vec3f, worldVel: vec3f, surfaceVel: vec3f, d: f32, n: f32, nrm: vec
   return true;
 }`;
 
+// The eddies of the wake as one flow that every puff is in (kinematic simulation: Kraichnan 1970; Fung, Hunt, Malik and
+// Perkins 1992): neighbours are carried together, so turbulence folds and draws out the spray, where a kick of its own for
+// each puff could only thin it to an even fog. A sum of plane waves, each with its velocity across its direction, so the
+// flow is free of divergence; wavelengths from the wake's width down to a hand's, with the k^-5/3 spectrum of the inertial
+// range (over octave bands a mode's speed goes as k^-1/3), each turning over at its own rate. Unit variance a component.
+const EDDY_MODES = 12;
+const EDDIES_WGSL = (() => {
+  const rnd = mulberry32(0x5eed1e), modes = [];
+  for (let n = 0; n < EDDY_MODES; n++) {
+    const y = 2 * rnd() - 1, a = 2 * Math.PI * rnd(), h = Math.sqrt(1 - y * y), d = [h * Math.cos(a), y, h * Math.sin(a)];
+    const k = 2 * Math.PI / (3 * (0.3 / 3) ** (n / (EDDY_MODES - 1))), b = 2 * Math.PI * rnd();
+    // two directions across d, turned by b
+    const e = Math.abs(y) < 0.9 ? [d[2], 0, -d[0]] : [0, -d[2], d[1]], l = Math.hypot(...e), u = e.map((v) => v / l);
+    const w = [d[1] * u[2] - d[2] * u[1], d[2] * u[0] - d[0] * u[2], d[0] * u[1] - d[1] * u[0]];
+    modes.push({ k: d.map((v) => v * k), speed: k ** (-1 / 3), rate: 1.6 * k ** (2 / 3), a: u.map((v, i) => v * Math.cos(b) + w[i] * Math.sin(b)), b: u.map((v, i) => w[i] * Math.cos(b) - v * Math.sin(b)) });
+  }
+  const norm = Math.sqrt(3 / modes.reduce((sum, m) => sum + m.speed ** 2, 0)), v = (q) => q.map((x) => x.toFixed(5)).join(', ');
+  return `fn eddies(p: vec3f, t: f32) -> vec3f {
+  var u = vec3f(0.0); var a = 0.0;
+${modes.map((m) => `  a = dot(p, vec3f(${v(m.k)})) + ${m.rate.toFixed(5)} * t; u += ${(m.speed * norm).toFixed(5)} * (vec3f(${v(m.a)}) * cos(a) + vec3f(${v(m.b)}) * sin(a));`).join('\n')}
+  return u;
+}`;
+})();
+
 const CODE = /* wgsl */`
 ${WGSL_VIEW}
 ${WGSL_COMMON}
@@ -239,6 +263,7 @@ fn rnd3(i: u32, k: u32) -> vec3f { return vec3f(rnd(i, k), rnd(i, k + 1u), rnd(i
   skyUp.v = vec4f(0.8 * up, 0.0);
 }
 
+${EDDIES_WGSL}
 @compute @workgroup_size(64) fn emit(@builtin(global_invocation_id) gid: vec3u) {
   let i = gid.x;
   if (f32(i) >= pu.sim.w) { return; }
@@ -474,21 +499,14 @@ fn pushDraw(p: vec3f, w: f32, vel: vec3f, kind: f32, col: vec3f, op: f32, n: vec
   if (kind >= 10u) {
     let frac = sat(q.v.w / q.a.y);
     // Turbulent eddy dispersion driven by local wake velocity excess
-    q.b.w -= dt;
-    if (q.b.w <= 0.0) {
-      // the wake's turbulence: 18 per cent of its velocity excess, in eddies 0.35 m across that live one turnover
-      // (a diffusivity of sigma * 0.35 m, which spreads a plume about as fast as the wake itself widens), over the
-      // still air's 0.4 m/s
-      let wakeMag = length(ua - wind);
-      let sg = 0.18 * wakeMag + 0.4;
-      q.b = vec4f(vec3f(gauss2(seed), gauss2(seed + 3u).x) * sg, clamp(0.35 / sg, 0.04, 0.9));
-    }
+    // (the wake's turbulence: 18 per cent of its velocity excess, over the still air's 0.4 m/s)
+    let gusts = eddies(p - wind * view.camPos.w, view.camPos.w) * (0.18 * length(ua - wind) + 0.4);
     let wallDamp = sat((p.y - gr.x) / 0.8);
     // (smoke leaves the tyre a few hundred degrees hot and mixes with the air within a second: it rises a little)
     let buoy = select(0.0, 0.5 * exp(-q.v.w / 0.8), kind == 12u);
     // (over the road the wake's eddies are flattened: its gusts along the ground run about a third stronger than
     // those up and down, as in any flow beside a wall, so a plume spreads wider than it does tall)
-    let targetU = ua + q.b.xyz * vec3f(1.35, wallDamp, 1.35) + vec3f(0.0, buoy, 0.0);
+    let targetU = ua + gusts * vec3f(1.35, wallDamp, 1.35) + vec3f(0.0, buoy, 0.0);
     // A puff is air carrying its drops or grains, and moves as they do in that air: under their own drag and
     // weight. 40 um mist answers in 5 ms and falls at 5 cm/s, so it goes wherever the wake goes; a 250 um drop of
     // the roostertail carries about a metre at 250 km/h before the air has it, and falls at 1 m/s; smoke is the air
@@ -1061,7 +1079,7 @@ fn shadeFx(in: VOut) -> FOut {
 // ---- The puffs as a medium. Drawn one by one, a plume was a pile of soft discs with noise on them: their rims
 // showed, a few large ones outlined a dome with the clear road inside it, and each was lit as one colour, where the
 // light runs across a real plume. Here every spray, smoke and dust puff is splatted, as the Gaussian of the water (or
-// smoke, or dust) it carries, into a grid of the camera's froxels (half the volumetric light's width, its slices),
+// smoke, or dust) it carries, into a grid of the camera's froxels (the volumetric light's own),
 // and Volumetrics lights that grid froxel by froxel with the haze's sun, shadows, sky and lamps and integrates it with
 // the haze: one continuous medium, as even or as broken as the puffs themselves lie.
 // A puff wider than a few cells goes to a coarser level (cells 2, 4 or 8 times as wide, the slices the same), so no
@@ -1095,17 +1113,8 @@ fn crossSection(q: P, kind: u32) -> f32 {
   return q.a.z * fadeIn * (1.0 - smoothstep(0.7, 1.0, frac));
 }
 
-@compute @workgroup_size(64) fn splat(@builtin(global_invocation_id) gid: vec3u) {
-  let i = gid.x;
-  if (i >= arrayLength(&parts)) { return; }
-  let q = parts[i];
-  if (q.a.y <= 0.0 || q.v.w >= q.a.y) { return; }
-  let kind = u32(q.a.x + 0.5);
-  if (kind < 10u || kind > 14u) { return; }
-  let A = crossSection(q, kind);
-  if (A < 1e-6) { return; }
-  let sg = max(0.45 * q.p.w, 0.04);
-  let p = q.p.xyz;
+// A Gaussian of cross-section A (m^2) and width sg about p, into the grid.
+fn deposit(p: vec3f, sg: f32, A: f32, ch: u32) {
   let rel = p - view.camPos.xyz;
   let z = dot(rel, view.camFwd.xyz);
   let near = su.depth.x;
@@ -1129,7 +1138,7 @@ fn crossSection(q: P, kind: u32) -> f32 {
   // Prefilter the Gaussian in cell units. In particular a distant sheet can be 1/20th
   // of a depth slice. Point sampling erased it between slices and flashed it back at the centre.
   let width = vec3f(sg) / vec3f(pitch, zc * su.depth.w);
-  let variance = width * width + vec3f(0.16);
+  let variance = width * width + vec3f(0.22);
   let R = vec3i(clamp(ceil(2.4 * sqrt(variance)), vec3f(1.0), vec3f(3.0)));
   let inv = -0.5 / variance;
   let r = max(R.x, max(R.y, R.z));
@@ -1143,7 +1152,6 @@ fn crossSection(q: P, kind: u32) -> f32 {
     weights[3 + j] = w;
     sum += w;
   }
-  let ch = select(select(select(0u, 1u, kind == 12u), 2u, kind == 13u), 3u, kind == 14u);
   let norm = A * FIX / (sum.x * sum.y * sum.z * pitch.x * pitch.y);
   let lower = max(-R, -c0);
   let upper = min(R, vec3i(lv.xyz) - 1 - c0);
@@ -1162,6 +1170,21 @@ fn crossSection(q: P, kind: u32) -> f32 {
       }
     }
   }
+}
+
+@compute @workgroup_size(64) fn splat(@builtin(global_invocation_id) gid: vec3u) {
+  let i = gid.x;
+  if (i >= arrayLength(&parts)) { return; }
+  let q = parts[i];
+  if (q.a.y <= 0.0 || q.v.w >= q.a.y) { return; }
+  let kind = u32(q.a.x + 0.5);
+  if (kind < 10u || kind > 14u) { return; }
+  let A = crossSection(q, kind);
+  if (A < 1e-6) { return; }
+  let ch = select(select(select(0u, 1u, kind == 12u), 2u, kind == 13u), 3u, kind == 14u);
+  let sg = max(0.45 * q.p.w, 0.04);
+  let p = q.p.xyz;
+  deposit(p, sg, A, ch);
 }
 
 fn cellOf(k: u32, x: i32, y: i32, z: u32) -> vec4f {
@@ -1319,11 +1342,10 @@ class Particles {
     this.skyUp = buffer('fx-sky', 16, GPUBufferUsage.STORAGE);
   }
 
-  // The froxel grid the puffs are splatted into: the finest level half the volumetric light's width and height, its
-  // slices; three coarser ones across and down. Volumetrics reads the summed grid (resolve) as sprayView.
+  // The froxel grid the puffs are splatted into: the volumetric light's own, and three coarser ones across and down. Volumetrics reads the summed grid (resolve) as sprayView.
   _allocVol(r, gx, gy, gz) {
     this.accBuf?.destroy(); this.sprayTex?.destroy();
-    const lv = [], x0 = Math.ceil(gx / 2), y0 = Math.ceil(gy / 2);
+    const lv = [], x0 = gx, y0 = gy;
     let base = 0;
     for (let k = 0; k < 4; k++) {
       const x = Math.max(1, Math.ceil(x0 / 2 ** k)), y = Math.max(1, Math.ceil(y0 / 2 ** k));

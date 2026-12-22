@@ -269,17 +269,18 @@ function dispatch2D(pass, pipeline, group, w, h, gx = 8, gy = 8) {
 }
 function clearTextures(enc, label, textures) {
   for (const t of textures) {
-    enc.beginRenderPass({ label, colorAttachments: [{ view: t.createView(), loadOp: 'clear', storeOp: 'store', clearValue: [0, 0, 0, 0] }] }).end();
+    enc.beginRenderPass({ label, colorAttachments: [{ view: t.createView({ baseMipLevel: 0, mipLevelCount: 1 }), loadOp: 'clear', storeOp: 'store', clearValue: [0, 0, 0, 0] }] }).end();
   }
 }
 
 // Reads back a 2D float texture (r32float / rgba32float / rgba16float) into a typed array.
-async function readTexture(tex, bytesPerPixel, ArrayType = Float32Array) {
-  const w = tex.width, h = tex.height;
+// (of mip level `mip`)
+async function readTexture(tex, bytesPerPixel, ArrayType = Float32Array, mip = 0) {
+  const w = Math.max(1, tex.width >> mip), h = Math.max(1, tex.height >> mip);
   const bytesPerRow = Math.ceil((w * bytesPerPixel) / 256) * 256;
   const buf = gpu.device.createBuffer({ size: bytesPerRow * h, usage: GPUBufferUsage.COPY_DST | GPUBufferUsage.MAP_READ });
   const enc = gpu.device.createCommandEncoder();
-  enc.copyTextureToBuffer({ texture: tex }, { buffer: buf, bytesPerRow, rowsPerImage: h }, [w, h, 1]);
+  enc.copyTextureToBuffer({ texture: tex, mipLevel: mip }, { buffer: buf, bytesPerRow, rowsPerImage: h }, [w, h, 1]);
   gpu.device.queue.submit([enc.finish()]);
   await buf.mapAsync(GPUMapMode.READ);
   const src = new Uint8Array(buf.getMappedRange());
@@ -326,7 +327,7 @@ async function imageTexture(label, format, image, fallback) {
   const d = gpu.device, width = hasImage ? image.width : 1, height = hasImage ? image.height : 1;
   const mips = mipCount(width, height);
   const tex = texture(label, format, width, height, {
-    mips, usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_DST | GPUTextureUsage.RENDER_ATTACHMENT,
+    mips, usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_SRC | GPUTextureUsage.COPY_DST | GPUTextureUsage.RENDER_ATTACHMENT,
   });
   if (hasImage) {
     d.queue.copyExternalImageToTexture({ source: image }, { texture: tex, premultipliedAlpha: false }, [width, height]);
@@ -340,7 +341,7 @@ async function imageTexture(label, format, image, fallback) {
   } else {
     d.queue.writeTexture({ texture: tex }, new Uint8Array(fallback), { bytesPerRow: 4 }, [1, 1]);
   }
-  return tex.createView();
+  return tex;
 }
 
 export { gpu, unscoped, imageTexture, GpuUnsupportedError, MAX_TEXTURE_2D, initGPU, shader, renderPipeline, computePipeline, texture, mipCount, buffer, vertexBuffer, indexBuffer, uniformBuffer, storageBuffer, sampler, FULLSCREEN_VS, fullscreenPipeline, bindGroup, entryBindGroup, drawFullscreen, WGSL_DOWN_COLOR, downsampleMips, computePassPipeline, dispatch2D, clearTextures, readTexture, fromHalf, halfArray, dataTexture };

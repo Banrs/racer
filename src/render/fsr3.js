@@ -39,7 +39,7 @@
 // - jitter: Halton(2, 3), phase count 8 x (display / render)^2 (ffxFsr3UpscalerGetJitterPhaseCount), in pixels;
 //   the image is shifted by +jitter, as FSR expects.
 // - reactive mask (r) and transparency & composition mask (g): written by the forward transparents (particles,
-//   rain, lamp lenses) into an rg8unorm target with max blending; the composition mask also takes the reflections of
+//   rain, lamp lenses) into an rgba8unorm target with max blending (its b is the motion blur's: lighting.js gCarShade; its a marks a screen whose picture has just changed: gNewPicture); the composition mask also takes the reflections of
 //   moving things on the wet road (ssr.js alpha >= 2), which the motion vectors of the road cannot explain.
 //
 // One addition: light far above white (more than 199 times it, exposed) goes around the resolve as a linear running
@@ -282,8 +282,21 @@ fn Gather3x3Depth(t: texture_depth_2d, p: vec2i, r: vec2f) -> N3 {
 // The nearest depth of the 3x3 neighbourhood and its motion vector (edges reproject with the surface in front), the
 // farthest depth (in metres), this frame's luma, and the previous frame's depth reconstructed by pushing each
 // pixel's nearest depth to where its vector says it was (InterlockedMax into every bilinear footprint).
+// AMD scatters this frame's depth as the last one's, which holds while the camera hardly moves along its view. At 300 km/h
+// it gains 1.4 m a frame: the road scattered back under the car ahead read as something nearer that had hidden it, the car's
+// lower edges lost their history, and road that came out from behind the car kept the car's. A surface whose motion vector
+// is the camera's own stands in the world, and its old depth follows from last frame's matrix; anything else (a car) is
+// taken to have kept its distance.
+fn PrevViewDepth(uv: vec2f, z: f32, mv: vec2f) -> f32 {
+  if (z > 2000.0) { return z; }
+  let pc = view.prevViewProjNJ * vec4f(view.camPos.xyz + viewRayUV(uv, view.jitter.xy) * z, 1.0);
+  if (pc.w <= 1e-3) { return z; }
+  let still = (ndcToUv(pc.xy / pc.w) - uv + Jitter() / fsr.renderSize) * fsr.renderSize;
+  let len = length(still);
+  return select(z, pc.w, length(still - mv * fsr.renderSize) < 0.75 + 0.08 * len && len > 0.5);
+}
 fn ReconstructPrevDepth(iPxPos: vec2i, fDepth: f32, fMotionVector0: vec2f) {
-  let fView = GetViewSpaceDepthInMeters(fDepth);
+  let fView = PrevViewDepth((vec2f(iPxPos) + 0.5) / fsr.renderSize, GetViewSpaceDepthInMeters(fDepth), fMotionVector0);
   let fNearestDepthInMeters = min(fView, FSR3UPSCALER_FP16_MAX);
   let fReconstructedDeptMvThreshold = ReconstructedDepthMvPxThreshold(fNearestDepthInMeters);
   // discard small mvs
@@ -584,13 +597,18 @@ struct ReactOut { @location(0) masks: vec4f, @location(1) accumulation: vec4f }
   let f4KVelocity = Get4KVelocity(fMotionVector);
   let fDilatedDepth = LoadDilatedDepth(iPxPos);
   let fDilatedDepthViewSpace = GetViewSpaceDepth(fDilatedDepth);
-  let fDisocclusion = ComputeDisocclusions(fUv, fMotionVector, f4KVelocity, fDilatedDepthViewSpace, DepthSlope(iPxPos, fDilatedDepth, fDilatedDepthViewSpace));
+  let fDisocclusion = ComputeDisocclusions(fUv, fMotionVector, f4KVelocity, PrevViewDepth(fUv, fDilatedDepthViewSpace, fMotionVector), DepthSlope(iPxPos, fDilatedDepth, fDilatedDepthViewSpace));
   // ComputeShadingChange (the jitter is put back: the accumulation pass samples it at the jittered position)
   let fShadingChangeUv = ClampUv(fUv - Jitter() / vec2f(RenderSize()), ShadingChangeRenderSize(), ShadingChangeMaxRenderSize());
-  let fDilatedReactive = DilateReactiveMasks(iPxPos, invR);
+  // A reflection that slides over a body which itself stands still on the screen (the car one follows) averages into the
+  // streak it is: only a share of its mask counts. Over ground that moves (a wet road) the history holds another image.
+  let slides = sat(f4KVelocity / 6.0);
+  // (a = 1: a screen's picture that has changed in this very frame. It counts whether or not it moves: all of the history
+  // there is of the old one.)
+  let fDilatedReactive = max(DilateReactiveMasks(iPxPos, invR) * slides, textureLoad(r_input_masks, iPxPos, 0).a);
   let fShadingChange = max(fDilatedReactive, sat(SampleShadingChange(fShadingChangeUv)));
   let fMotionDivergence = ComputeMotionDivergence(fUv, fMotionVector, f4KVelocity, fDilatedDepthViewSpace);
-  let fDilatedTransparencyAndComposition = DilateTCMasks(iPxPos, invR);
+  let fDilatedTransparencyAndComposition = DilateTCMasks(iPxPos, invR) * mix(0.25, 1.0, slides);
   let fFinalReactiveness = max(fMotionDivergence, max(fDilatedReactive, fDilatedTransparencyAndComposition));
   // UpdateAccumulation: how many frames this pixel has gathered, a third more each frame, set back by a change of
   // shading and below zero by a disocclusion (frame 0 after a reset reads no history: the accumulation is cleared)
@@ -880,8 +898,9 @@ ${native ? `  // (the luma instability in this pass: m is the jittered mask samp
   let color = max(d.fHistoryColor / E, vec3f(0.0));
   // the light above the knee: a linear running mean with the resolve's own blend weight. Where this neighbourhood
   // holds less (a light that has moved on), last frame's fades by a quarter a frame rather than at once: a light
-  // smaller than a pixel is missed by some jitter positions and must not blink out with them (post.js TAA_FS).
-  let xh = min(xHist, max(2.0 * d.fExcessMax, 0.75 * xHist));
+  // smaller than a pixel is missed by some jitter positions and must not blink out with them (post.js TAA_FS). Not on
+  // what moves or has just come into view: there the tail lamps of the car ahead stood on the road behind it as red bars.
+  let xh = min(xHist, max(2.0 * d.fExcessMax, 0.75 * (1.0 - p.fDisocclusion) * (1.0 - sat(p.f4KVelocity / 20.0)) * xHist));
   let xo = max(mix(xh, d.fExcess, d.fAlpha), vec3f(0.0)) / E;
 ${native ? '' : `  // The upscaler scatters locks sparsely. Clear just the ones set.
   if (d.fNewLock != 0.0) { StoreNewLocks(p.iPxHrPos, 0.0); }

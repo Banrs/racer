@@ -202,7 +202,7 @@ function carFaceAreas(mesh, indices) {
   return { area, keep, counts };
 }
 
-const usesCarUV = (z) => z === ZONE.PAINT || z === ZONE.TEX || z === ZONE.TEXMETAL || z === ZONE.HELMET;
+const usesCarUV = (z) => z === ZONE.PAINT || z === ZONE.TEX || z === ZONE.TEXMETAL;
 const fixtureZone = (zone) => zone === ZONE.HEADLIGHT || zone === ZONE.DRL || zone === ZONE.TAILLIGHT ||
   zone === ZONE.DISPLAY || zone === ZONE.SHIFTLED || zone === ZONE.RAINLIGHT ||
   zone === ZONE.STATUSLED || zone === ZONE.MIRRORLIGHT;
@@ -305,4 +305,4 @@ function wheelCylinder(mesh, fallbackRadius) {
   return [Math.sqrt(radius2) || fallbackRadius || 0.35, halfWidth || 0.16];
 }
 
-export { LOD_COUNT, PACK_LOD, carLevel, LodFades, carLod, buildCarLods, buildModelLods, wheelCylinder };
+export { LOD_COUNT, PACK_LOD, carLevel, LodFades, carLod, simplifyCarMesh, buildCarLods, buildModelLods, wheelCylinder };

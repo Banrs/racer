@@ -2,9 +2,9 @@
 // model metres (right, up, aft), as are the door and column actuators.
 import { DEG, clamp, lerp, smoothstep } from '../../core/math.js';
 import { cabinTravel, wheelOffset } from './cabin.js';
-import { PADDLE, RETURN, torso, rightBoot, leftBoot, leftPalm, rightPalm, pull } from './rb17entry.js';
+import { RB17_ENTRY } from './rb17entry.js';
 import { BONE } from './skeleton.js';
-import { v3set, v3copy, m3copy, m3blend, sampleKeys, doorPoint, v3sub, v3norm, m3mul, m3mulT, m3euler, m3fromAxisAngle, m3vec, steerWheelInfo } from './rigmath.js';
+import { v3set, v3sub, v3norm, m3mul, m3mulT, m3euler, m3fromAxisAngle, m3vec, steerWheelInfo } from './rigmath.js';
 
 // Plant the pelvis in the middle of the cushion. The reclined rest offsets
 // are not those of a figure standing in an A-pose. In particular the upper
@@ -43,38 +43,31 @@ function sit(rig, profile, car) {
 
 // Press through the ball of each boot. The ribs are 11 mm above the
 // inclined pedal plate, with the heels on the footrest at y = 0.251.
-function pedal(rig, side, sign, load, ls, plate, blend = 1) {
+function pedal(rig, side, sign, load, ls, plate) {
   const p = rig._posePos, hip = p[BONE.hips], thigh = BONE['thigh' + side], f = BONE['foot' + side];
-  const origin = rig._sV[4];
-  if (blend < 1) v3copy(origin, p[thigh]);
   v3set(p[thigh], hip[0] + sign * 0.073, hip[1], hip[2]);
-  if (blend < 1) mix3(p[thigh], origin, blend);
   const [target, pole] = rig._sV;
   const press = clamp(load || 0, 0, 1);
   const angle = plate.travel * press, pitch = 69.5 * DEG + angle;
-  const y = 0.252 + (0.080 * Math.cos(pitch) + 0.061 * Math.sin(pitch)) * ls;
-  const z0 = -1.04255 + (ls - 1) * 0.055;
-  const y0 = 0.252 + (0.080 * Math.cos(69.5 * DEG) + 0.061 * Math.sin(69.5 * DEG)) * ls;
-  // Constrain the heel height and the sole'thigh distance along the normal
+  const y = 0.252 + (0.080 * Math.cos(pitch) + 0.0735 * Math.sin(pitch)) * ls;
+  const z0 = -1.0480 + (ls - 1) * 0.055;
+  const y0 = 0.252 + (0.080 * Math.cos(69.5 * DEG) + 0.0735 * Math.sin(69.5 * DEG)) * ls;
+  // Constrain the heel height and the sole's distance along the normal
   // of the rotating tread. Rotating the ankle alone lifts the heel.
   const c = Math.cos(angle), s = Math.sin(angle), [, py, pz] = plate.pivot;
   const reach = 0.35 * (y0 - py) + 0.937 * (z0 - pz);
   const z = pz + (reach - (0.35 * c - 0.937 * s) * (y - py)) / (0.35 * s + 0.937 * c);
   v3set(target, plate.pivot[0] + sign * 0.020, y, z);
   v3set(pole, sign * 0.13, 1, -0.10);
-  const fit = lerp(ls, 0.936 + (ls - 1) * 0.46, blend);
-  if (blend < 1) {
-    const S = rig._sV[6], K = rig._sV[7];
-    mix3(target, S, blend); mix3(pole, K, blend);
-  }
-  rig._boneScale[thigh] = fit * lerp(1, 0.91, blend);
+  const fit = seatedLeg(ls);
+  rig._boneScale[thigh] = fit * 0.91;
   rig._boneScale[BONE['shin' + side]] = fit;
   rig._solveLimbIK(thigh, target, pole, fit);
-  const tip = blend < 1 ? lerp(rig._kf[4] * DEG, pitch, blend) : pitch;
-  const yaw = blend < 1 ? lerp(rig._kf[3] * DEG, sign * 0.12, blend) : sign * 0.12;
-  m3euler(rig._poseRot[f], tip, yaw, 0);
-  rig._placeToes(side, tip);
+  m3euler(rig._poseRot[f], pitch, sign * 0.06, 0);
+  rig._placeToes(side, pitch);
 }
+// (the reclined thigh sinks into the cushion: a seated leg is a little shorter)
+const seatedLeg = (ls) => 0.936 + (ls - 1) * 0.46;
 
 // The elbow lies on the intersection of two spheres about the shoulder
 // and wrist. Pick the downward point at a given lateral offset. Using a
@@ -105,7 +98,7 @@ function twistCuff(rig, f, h, weight) {
 
 // Hub-local coordinates on the sculpted grips in cars/rb17/controls.js.
 // Keep the grip depth in the tilted column frame, including at full lock.
-function steer(rig, wheel, angle, side, sign, hs, travel = 0, weight = 1) {
+function steer(rig, wheel, angle, side, sign, hs, travel = 0) {
   const [local, radial, up, palm, normal, pole] = rig._sV;
   const A = wheel.axis, H = wheel.pivot, R = rig._wheelR;
   // Pass the yoke from the rising outside hand to the inside hand.
@@ -150,13 +143,8 @@ function steer(rig, wheel, angle, side, sign, hs, travel = 0, weight = 1) {
     v3set(local, .74, lerp(.71, -.76, sweep), .04 + .29 * Math.sin(Math.PI * sweep));
     mix3(pole, local, smoothstep(-.41, -.05, travel));
   }
-  if (weight < 1) {
-    mix3(wrist, rig._seatHandPosL, weight);
-    mix3(pole, rig._pl, weight);
-    m3blend(rig._poseRot[h], rig._seatHandRotL, rig._poseRot[h], weight);
-  }
   rig._solveLimbIK(u, wrist, pole, hs);
-  twistCuff(rig, f, h, weight * smoothstep(-.40, -.04, travel));
+  twistCuff(rig, f, h, smoothstep(-.40, -.04, travel));
 }
 
 function poseRB17Seated(rig, profile, car) {
@@ -178,128 +166,25 @@ function mix3(point, from, weight) {
 }
 
 
-// Standing proportions until weight transfers from the sill to the seat.
-// Blend the upper body first, then solve both arms against the live holds.
-function climb(rig, profile, car, t, drop) {
-  const ls = profile.legScale, b = sampleKeys(torso, 10, t, rig._k);
-  const L = rig._localRot, p = rig._posePos, R = rig._poseRot;
-  m3euler(L[BONE.hips], b[4] * DEG, b[3] * DEG, b[5] * DEG);
-  m3euler(L[BONE.spine], b[6] * .44 * DEG, b[7] * .42 * DEG, 0);
-  m3euler(L[BONE.chest], b[6] * .36 * DEG, b[7] * .58 * DEG, 0);
-  m3euler(L[BONE.upperChest], b[6] * .20 * DEG, 0, 0);
-  m3euler(L[BONE.neck], (b[8] - b[4] - b[6]) * .45 * DEG, (b[9] - b[3] - b[7]) * .45 * DEG, -b[5] * .4 * DEG);
-  rig._solveFK(b[0], b[1] + .94 * (ls - 1) * (1 - smoothstep(.34, .51, t)), b[2]);
-  m3euler(R[BONE.head], b[8] * DEG, b[9] * DEG, .32 * b[5] * DEG);
-  if (!drop) return;
-  for (let i = 0; i <= BONE.upperArmR; i++) {
-    v3copy(rig._xPos[i], p[i]); m3copy(rig._xRot[i], R[i]);
-  }
-  sit(rig, profile, car);
-  for (let i = 0; i <= BONE.upperArmR; i++) {
-    mix3(p[i], rig._xPos[i], drop);
-    m3blend(R[i], rig._xRot[i], R[i], drop);
-    if (i <= BONE.upperChest || i === BONE.clavicleL || i === BONE.clavicleR) rig._boneScale[i] *= lerp(1 / .90, 1, drop);
-  }
-}
-
-function boardBoot(rig, car, t, ls, side, sign) {
-  const F = sampleKeys(sign < 0 ? leftBoot : rightBoot, 8, t, rig._kf);
-  const target = v3set(rig._sV[6], F[0], F[1] * (1 + (ls - 1) * (1 - smoothstep(.1, .3, F[1]))), F[2]);
-  const pole = v3set(rig._sV[7], F[5], F[6], F[7]);
-  const weight = smoothstep(.771, .862, t);
-  if (weight) return pedal(rig, side, sign, 0, ls, car.model.driverRig.pedals[sign < 0 ? 0 : 1], weight);
-  const f = BONE['foot' + side];
-  rig._solveLimbIK(BONE['thigh' + side], target, pole, ls);
-  m3euler(rig._poseRot[f], F[4] * DEG, F[3] * DEG, 0);
-  rig._placeToes(side, F[4] * DEG);
-}
-
-// Lean across to lift the yoke, then protract the left shoulder to
-// pull down on the door return. Pelvis and feet remain planted.
-function reachControls(rig, enter, t) {
-  const p = rig._posePos, R = rig._poseRot;
-  const pick = enter ? smoothstep(.780, .837, t) * (1 - smoothstep(.84, .961, t)) : 0;
-  const reach = enter ? smoothstep(.838, .984, t) : 1 - smoothstep(.09, .42, t);
-  if (!pick && !reach) return;
-  const lean = pick + reach, turn = .32 * reach - .38 * pick;
-  for (let i = BONE.spine; i <= BONE.upperArmR; i++) {
-    const a = p[i], side = a[0] + .203, k = clamp((a[1] - .36) / .26, 0, 1);
-    a[0] += k * (pick * .024 - reach * .021 - side * turn * turn * .5);
-    a[2] -= k * (.102 * reach + .058 * pick - side * turn);
-    a[1] += k * (.022 * reach + side * .13 * -lean - .020 * pick);
-    if (i === BONE.head || i === BONE.neck) {
-      a[1] -= .024 * lean;
-      a[0] -= .019 * pick;
-      a[2] += .078 * reach;
-    }
-    if (i === BONE.upperArmL) { a[2] -= .086 * reach; a[1] += .037 * reach; }
-    m3euler(rig._tmpR, -k * (.20 * pick + .085 * reach), k * turn, -.09 * k * lean);
-    m3mul(R[i], rig._tmpR, R[i]);
-  }
-}
-
-function boardHand(rig, wheel, hs, side, sign, enter, t, door, travel) {
-  const grip = sign === 1 ? (enter ? smoothstep(.789, .833, t) : 1) : (enter ? 0 : smoothstep(.16, .444, t));
-  if (grip < 1) {
-    const a = sampleKeys(sign === 1 ? rightPalm : enter ? leftPalm : pull, 9, t, rig._k);
-    const [target, normal, up] = rig._sV;
-    v3set(target, a[0], a[1], a[2]);
-    if (sign < 0) {
-      const outside = enter && t < .20;
-      const weight = outside ? 1 - smoothstep(.108, .151, t) : enter ? smoothstep(.894, .984, t) : 1;
-      if (weight > 0) mix3(target, doorPoint(wheel, outside ? PADDLE : RETURN, door, rig._sV[4]), 1 - weight);
-    }
-    if (!enter) {
-      const clear = smoothstep(.135, .284, t) * (1 - smoothstep(.29, .444, t));
-      target[0] += .142 * clear;
-      target[1] += .060 * clear;
-      target[2] += .165 * clear;
-    }
-    const M = m3euler(rig._wheelR, a[3] * DEG, a[4] * DEG, a[5] * DEG);
-    v3set(normal, -sign * M[0], -sign * M[3], -sign * M[6]);
-    v3set(up, M[1], M[4], M[7]);
-    const wrist = rig._gripWrist(side, target, normal, up, hs);
-    // Ease into extension on the approach to the release. A hard reach
-    // limit snaps the elbow straight as the torso comes within reach.
-    if (enter && t < .09 && sign < 0) {
-      const root = rig._posePos[BONE.upperArmL];
-      const d = Math.hypot(wrist[0]-root[0], wrist[1]-root[1], wrist[2]-root[2]);
-      const end = (rig.len[BONE.upperArmL] + rig.len[BONE.forearmL]) * .996 * hs;
-      const soft = .048, a = d - (end - soft);
-      if (a > 0) mix3(wrist, root, (end - soft * Math.exp(-a / soft)) / d);
-    }
-    const pole = v3set(rig._pl, a[6], a[7], a[8]);
-    if (grip === 0) return rig._solveLimbIK(BONE['upperArm' + side], wrist, pole, hs);
-    v3copy(rig._seatHandPosL, wrist);
-    m3copy(rig._seatHandRotL, rig._poseRot[BONE['hand' + side]]);
-  }
-  steer(rig, wheel, 0, side, sign, hs, travel, grip);
-}
-
-function poseRB17Board(rig, profile, car, stage, t, door) {
-  const { heightScale: hs, legScale: ls } = profile;
-  const wheel = steerWheelInfo(car.model), enter = stage === 'enter';
-  const travel = cabinTravel(stage, t);
-  rig._applyProfile(profile);
-  if (enter && t < .855) {
-    climb(rig, profile, car, t, smoothstep(.714, .855, t));
-    boardBoot(rig, car, t, ls, 'R', 1);
-    boardBoot(rig, car, t, ls, 'L', -1);
-  } else {
+// Climbing in (board.js, rb17entry.js): seated with the boots at rest and the hands on the yoke, wherever it is on its way
+// from the passenger seat to the column.
+const RB17_BOARDING = {
+  ...RB17_ENTRY,
+  legs: seatedLeg,
+  seat(rig, profile, car, stage, t) {
+    const { heightScale: hs, legScale: ls } = profile, wheel = steerWheelInfo(car.model), travel = cabinTravel(stage, t);
+    rig._applyProfile(profile);
     sit(rig, profile, car);
     pedal(rig, 'L', -1, 0, ls, car.model.driverRig.pedals[0]);
     pedal(rig, 'R',  1, 0, ls, car.model.driverRig.pedals[1]);
-  }
-  if (enter && t > .736 && t < .835) {
-    const duck = smoothstep(.736, .779, t) * (1 - smoothstep(.795, .835, t));
-    for (let i = BONE.spine; i <= BONE.upperArmR; i++) {
-      const p = rig._posePos[i];
-      p[0] -= .047 * duck * smoothstep(.52, .83, p[1]);
-    }
-  }
-  reachControls(rig, enter, t);
-  boardHand(rig, wheel, hs, 'L', -1, enter, t, door, travel);
-  boardHand(rig, wheel, hs, 'R',  1, enter, t, door, travel);
-}
+    steer(rig, wheel, 0, 'L', -1, hs, travel);
+    steer(rig, wheel, 0, 'R',  1, hs, travel);
+  },
+  cuffs(rig, stage, t, left, right) {
+    const on = smoothstep(-.40, -.04, cabinTravel(stage, t));
+    if (left) twistCuff(rig, BONE.forearmL, BONE.handL, left * on);
+    if (right) twistCuff(rig, BONE.forearmR, BONE.handR, right * on);
+  },
+};
 
-export { poseRB17Seated, poseRB17Board };
+export { poseRB17Seated, RB17_BOARDING };

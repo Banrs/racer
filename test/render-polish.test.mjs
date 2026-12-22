@@ -22,7 +22,7 @@ import { CASCADES, WGSL_SHADOWS, Shadows } from '../src/render/shadows.js';
 import { VIEW_FLOATS, V } from '../src/render/common.js';
 import { Mirrors } from '../src/render/mirrors.js';
 import { CAR_WGSL } from '../src/render/cars.js';
-import { driverHeadRig, prototypeCar } from '../src/world/carslot.js';
+import { prototypeCar } from '../src/world/carslot.js';
 import { CAR_FERRARI_SF26 } from '../src/world/cars/ferrari_sf26.js';
 import { CAR_FERRARI_499P } from '../src/world/cars/ferrari_499p.js';
 import { buildRB17Car } from '../src/world/cars/rb17.js';
@@ -32,7 +32,7 @@ test('every car material reads only fields passed from the vertex shader', () =>
   // mesh (e.g. the placeholder's rims) must compile for every car at startup.
   const rb17 = buildRB17Car({ sections: ['wheels'] });
   for (const model of [CAR_FERRARI_SF26, CAR_FERRARI_499P, rb17, prototypeCar()]) {
-    const code = CAR_WGSL(model, driverHeadRig(model), model.haloPart).replace(/\/\/[^\n]*/g, '');
+    const code = CAR_WGSL(model, model.haloPart).replace(/\/\/[^\n]*/g, '');
     const output = code.match(/struct VOut\s*\{([^}]+)\}/)[1];
     const fields = new Set(Array.from(output.matchAll(/(\w+)\s*:/g), m => m[1]));
     const fragment = code.match(/fn fs_gbuffer\(in: VOut\b[\s\S]*?\n\}/)[0];
@@ -339,24 +339,29 @@ test('GI allocates only its mode\'s targets and SSR lazy-allocates, exposing a 1
   ssr.resize(1920, 1080, dummy, dummy, dummy, dummy, dummy, [dummy, dummy], [dummy, dummy]);
   assert.equal(ssr.view, ssr._dummyView);
 
-  // Probe-mode GI allocates only 2 targets (final + spec); enabling SSR allocates 4.
+  // Probe-mode GI allocates only 2 targets (final + spec). Reflections: the depth pyramid, the half-resolution rays'
+  // three, the lacquer's two and the finished picture; at full resolution the rays' own target is the picture.
   assert.equal(ssr.setQuality(true, 2), true);
   assert.equal(gi.textures.length, 2);
-  assert.equal(ssr.textures.length, 4);
+  assert.equal(ssr.textures.length, 7);
+  const half = [...ssr.textures];
+  ssr.setQuality(true, 1);
+  assert.ok(half.every((tex) => tex.destroyed));
+  assert.equal(ssr.textures.length, 6);
+  ssr.setQuality(true, 2);
   assert.notEqual(gi.view, gi._dummyView);
   assert.notEqual(ssr.view, ssr._dummyView);
 
-  // Switch GI to Ultra SVGF traced mode: destroys probe targets and allocates full 9-texture SVGF ping-pong set.
+  // With the cars traced: the old targets go, and the rays' target, SVGF's eight and the two finished pictures come.
   const prevProbe = [...gi.textures];
   assert.equal(gi.setTraced(true, false), true);
   assert.ok(prevProbe.every((tex) => tex.destroyed), 'switching to traced mode destroys prior probe targets');
-  assert.equal(gi.textures.length, 9);
-  assert.equal(gi.specView, gi._dummyView);
+  assert.equal(gi.textures.length, 11);
 
-  // Switch GI back to probe mode: destroys Ultra targets and returns to compact 2-texture allocation.
+  // Back to the probes alone: the two finished pictures.
   const prevUltra = [...gi.textures];
   assert.equal(gi.setTraced(false, true), true);
-  assert.ok(prevUltra.every((tex) => tex.destroyed), 'switching back to probe mode destroys Ultra SVGF targets');
+  assert.ok(prevUltra.every((tex) => tex.destroyed), 'switching back to the probes destroys the denoiser targets');
   assert.equal(gi.textures.length, 2);
 
   // Disable SSR again: its targets are destroyed and the 1x1 dummy view is restored.

@@ -110,6 +110,7 @@ class Input {
     this._kk = { left: false, right: false, up: false, down: false };
     this.padPrev = [];
     this.usingPad = false;
+    this.device = null;                // the connected gamepad, as of the last poll
     this.touch = null;                 // optional { active, steer, throttle, brake, boost } supplied by the UI
     this.mouseCapture = false;         // true on foot at a Le Mans start: the mouse turns the camera
     this._mdx = 0; this._mdy = 0;
@@ -163,7 +164,7 @@ class Input {
     const pd = this.pad;
     pd.up = pd.down = pd.left = pd.right = pd.accept = pd.back = pd.pause = false;
     // ---- gamepad
-    const p = this._pad();
+    const p = this.device = this._pad();
     if (p) {
       const b = (i) => (p.buttons[i] ? p.buttons[i].value : 0);
       const edge = (i, v = b(i) > 0.5) => { const was = this.padPrev[i]; this.padPrev[i] = v; return v && !was; };

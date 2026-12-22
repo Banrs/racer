@@ -179,7 +179,7 @@ test('car slices include all three local radii and the full distant sun segment 
     for (let i = 0; i < 20; i++) {
       const k = 12 + 16 * i, x = data[k], z = data[k + 2], bit = 1 << i;
       const bound = Math.hypot(1, 0.55, 2.62) + 0.3;
-      assert.ok(Math.abs(data[k + 15] - bound) < 1e-6);
+      assert.ok(Math.abs(data.bounds[(k - 12) / 16] - bound) < 1e-6);
       for (let j = 0; j < 48; j++) {
         const a = j * Math.PI / 24, u = Math.cos(a), v = Math.sin(a);
         for (const [lane, r] of [7, 22, 55].entries()) assert.ok(mask(x + r * u, z + r * v, lane) & bit);
@@ -226,7 +226,7 @@ test('light sectors keep tangent and wraparound casters, including in a banked f
   for (let i = 0; i < n; i++) {
     const k = 12 + 16 * i, h = cars[k + 7] * 0.5;
     const x = cars[k] + h * cars[k + 8] - lamps[light], z = cars[k + 2] - lamps[light + 2];
-    const a = Math.atan2(x, z), half = Math.asin(cars[k + 15] / Math.hypot(x, z));
+    const a = Math.atan2(x, z), half = Math.asin(cars.bounds[i] / Math.hypot(x, z));
     for (let j = -128; j <= 128; j++) {
       const q = a + (j / 64) * half, u = Math.sin(q), v = Math.cos(q);
       const t = u / (Math.abs(u) + Math.abs(v));

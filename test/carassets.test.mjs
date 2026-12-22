@@ -31,6 +31,34 @@ for (const [car, bodyVertices, glass] of [[CAR_FERRARI_SF26, 156566, 114], [CAR_
       parts.forEach((part, i) => { if (part === car.haloPart) near = Math.min(near, off(i * 3)); });
       assert.ok(near < 2e-5, `halo point ${k} is on the halo (${near.toFixed(5)} m off)`);
     }
+    // the hot gas, the backfires and the heat tint start at the lips of the pipes: a ring of vertices round each exhaust
+    for (const e of car.anchors.exhausts) {
+      const around = new Set();
+      for (let i = 0; i < positions.length; i += 3) {
+        const x = positions[i] - e[0], y = positions[i + 1] - e[1], r = Math.hypot(x, y);
+        if (Math.abs(positions[i + 2] - e[2]) < 0.012 && r > 0.03 && r < 0.055) around.add(Math.floor((Math.atan2(y, x) / Math.PI + 1) * 5.999));
+      }
+      assert.equal(around.size, 12, `the exhaust at ${e} sits in a pipe`);
+    }
+    // the F1 car's shift lamps: one straight row, 4 mm high
+    if (car.id === 'ferrari_sf26') {
+      const { centre, up } = car.anchors.wheelDisplay, h = [], size = Math.hypot(...up);
+      zones.forEach((z, i) => {
+        const d = centre.map((c, a) => positions[i * 3 + a] - c), v = (d[1] * up[1] + d[2] * up[2]) / size;
+        if (z === ZONE.SHIFTLED && Math.abs(d[2]) < 0.05 && v > size) h.push(v);
+      });
+      assert.ok(h.length >= 60 && Math.max(...h) - Math.min(...h) < 0.0045, `the row is ${((Math.max(...h) - Math.min(...h)) * 1000).toFixed(1)} mm high`);
+    }
+    // each modelled shift lamp lies inside one of the cells the shader lights as a whole
+    if (car.anchors.shiftLamps) {
+      const [x0, x1] = car.anchors.shiftLights, n = car.anchors.shiftLamps, cells = new Set();
+      for (let t = 0; t < indices.length; t += 3) {
+        if (zones[indices[t]] !== ZONE.SHIFTLED) continue;
+        const cell = [0, 1, 2].map((k) => Math.min(n - 1, Math.floor(Math.max(0, (positions[indices[t + k] * 3] - x0) / (x1 - x0)) * n + 1e-3)));
+        assert.ok(cell.every((c) => c === cell[0]), `a shift lamp is cut between cells ${cell}`); cells.add(cell[0]);
+      }
+      assert.equal(cells.size, n);
+    }
     assert.ok(model.mirrorOptics?.length > 0 && model.mirrorOptics.every((o) => o.box), 'mirror optics');
   });
 }

@@ -123,8 +123,7 @@ function canFilterBody(model, part, vertexBytes, limits) {
   return dense && n % 3 === 0 && n * 4 <= MAX_SCRATCH
     && Math.max(n * 4, vertexBytes) <= limits.maxStorageBufferBindingSize
     && Math.ceil(n / (3 * GROUP)) <= limits.maxComputeWorkgroupsPerDimension
-    && !model.articulations?.some(a => a.part === 0) && model.wiper?.arm !== 0 && model.wiper?.blade !== 0
-    && !(model.class === 'f1' && model.headPart === 0);
+    && !model.articulations?.some(a => a.part === 0) && model.wiper?.arm !== 0 && model.wiper?.blade !== 0;
 }
 
 // Stable partition of the uploaded index list only. Mixing a single moving

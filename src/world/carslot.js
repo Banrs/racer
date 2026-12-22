@@ -37,10 +37,11 @@
 //                                       the right and up (vectors, metres). Triangles of ZONE.DISPLAY inside that
 //                                       rectangle show the live display image (ui/onboard.js draws it).
 //     shiftLights: [x0, x1],            OPTIONAL span of the ZONE.SHIFTLED strip along X (they fill left to right)
+//     shiftLamps: n,                    OPTIONAL the strip is n separate lamps in the mesh, not a plain band the shader cuts into 15
 //   }
 //   articulations: [ ... ]              OPTIONAL rigged parts driven by the active aero or the rig channels, see below
-//   interiorHide: [partId, ...]         OPTIONAL parts hidden from the cockpit camera
-//   headPart, haloPart                  OPTIONAL F1 part ids (4 = head, 5 = halo)
+//   bakedDriver: [partId, ...]          OPTIONAL parts of the source model's own driver, left out when it is decoded
+//   haloPart                            OPTIONAL F1 part id of the halo (5)
 //   textures: { livery, detail }       OPTIONAL ImageBitmaps: linear RGBA weights and sRGB detail albedo
 //   interiorCut: true                   OPTIONAL closed-cockpit model: for the car the cockpit camera sits in, ZONE.GLASS
 //                                       is not drawn and the shell is shaded from the inside (dark trim)
@@ -103,7 +104,6 @@ const AERO_CHANNELS = ['frontFlap', 'rearWing', 'airBrake', 'lowDrag'];
 //   door      rs.door: 0 shut .. 1 fully open (the driver's door in the Le Mans start, see race.doorOpen)
 const RIG_CHANNELS = ['steer', 'rpm', 'interior', 'lamp', 'compFL', 'compFR', 'compRL', 'compRR', 'passengerDoor', 'wiper', 'x0', 'door'];
 
-const driverHeadRig = (model) => (model.class === 'f1' ? { part: model.headPart ?? 4, neck: model.anchors.neck } : null);
 
 const ZONE = {
   PAINT: 0,       // main body colour (clear-coated; the livery pattern may tint parts of it with the accent colour)
@@ -125,7 +125,6 @@ const ZONE = {
   RAINLIGHT: 17,  // red rear safety LED
   STATUSLED: 18,  // green marshal status LED
   CHROME: 19,
-  HELMET: 20,     // primary livery colour modulated by the detail atlas
   MIRRORLIGHT: 21, // amber lateral safety LED
   LENS: 22,        // clear optical cover, submitted in the forward transparent pass
   TOWSTRAP: 23,    // dyed red recovery webbing
@@ -140,6 +139,7 @@ const ZONE = {
   SWITCH_CYAN: 31,
   SWITCH_RED: 32,
   DRL: 33,         // diffuse running-light guide, separate from the projection LEDs
+  FLOCK: 34,       // black flocking on top of a dash: next to no reflection, even at a glancing angle
 };
 // The optics of a model's mirrors (CarModel.mirrorOptics, OPTIONAL; without it every ZONE.MIRROR face is flat):
 //   [{ box: [[x0,y0,z0], [x1,y1,z1]], turn: [across, up], camera }]  the entry whose MODEL-frame box holds a mirror
@@ -436,4 +436,4 @@ function prototypeCar() {
   return standIn;
 }
 
-export { AERO_CHANNELS, RIG_CHANNELS, driverHeadRig, ZONE, PROTOTYPE, prototypeCar };
+export { AERO_CHANNELS, RIG_CHANNELS, ZONE, PROTOTYPE, prototypeCar };

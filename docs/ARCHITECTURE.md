@@ -53,9 +53,9 @@ main loop, run the game.
 | `audio/` | `audio.js` packs parameters, `kernel.js` synthesises every sound |
 | `ui/` | Menus, HUD, map, wheel display, settings table, CSS as strings |
 | `world/track/` | `Track` queries, surveyed roads, road mesh and shader, ground pages |
-| `world/terrain/` | GPU land generation, erosion, the CPU sampler, the terrain renderer |
-| `world/vegetation/` | Tree growth, foliage atlas, placement, culling, impostors, grass |
-| `world/trackside/` | Barriers, pits, stands, bridges, signs, stadium parts, crews |
+| `world/terrain/` | GPU land generation, erosion, the CPU sampler, the terrain renderer; `grounds.js` levels and paves the land around the venues |
+| `world/vegetation/` | Tree growth, foliage atlas, placement, culling, impostors; `grass.js` for the verges, `meadow.js` for the open ground behind the barriers |
+| `world/trackside/` | Barriers, stands, bridges, signs, crews. `placing.js` says where the venue's buildings stand (the terrain reads it too), `pitbuilding.js`, `garages.js` and `pitwall.js` make the pits, `stadium.js` the rest of the stadium section, `venuelife.js` the car parks and the paddock, `kit.js` the shared modern parts |
 | `world/circuits/` | One definition per circuit: environment, venue, signs, and Val d'Arvenne's layout |
 | `world/people/` | Driver rig, inverse kinematics, boarding poses, the RB17 driver |
 | `world/cars/` | Ferrari definitions, the RB17 generator and its worker |
@@ -68,7 +68,7 @@ main loop, run the game.
 | `render/` sky, air | `atmosphere.js`, `clouds.js`, `farfield.js`, `volumetrics.js`, `airflow.js`, `lightning.js` |
 | `render/` water, particles | `rain.js`, `rainPhysics.js`, `windscreen.js`, `particles.js`, `tracks.js` |
 | `render/` objects | `cars.js`, `carlod.js`, `coverage.js`, `cabinMotion.js`, `people.js`, `static.js`, `crowdatlas.js`, `mirrors.js`, `textures.js`, `fardepth.js` |
-| `render/` display | `post.js`, `fsr3.js`, `cameraResponse.js`, `paused.js` |
+| `render/` display | `post.js`, `fsr3.js`, `focus.js`, `localexposure.js`, `cameraResponse.js`, `paused.js` |
 
 ## 3. One frame
 
@@ -218,8 +218,8 @@ wind and fall speed. A separate set of 16,384 drops makes splashes and road ring
 particles. With a froxel grid they are lit as a volume; on Low and in mirrors they are sprites. **Airflow** is
 analytic: a wake and two vortices per car. [LIGHTING.md](LIGHTING.md) explains the water on the glass.
 
-**Post** (`Post.run`): FSR or the older TAA → motion blur → rain (FSR only) → lens and windscreen water → exposure meter → bloom →
-glare → film curve to the canvas. The CPU's exposure estimate sets a band; the GPU meter moves inside it.
+**Post** (`Post.run`): FSR or the older TAA → motion blur → lens focus (title only) → rain (FSR only) → lens and windscreen water → exposure meter → bloom →
+local exposure grid → glare → film curve to the canvas. The CPU's exposure estimate sets a band; the GPU meter moves inside it.
 A resolution step rebuilds the scene targets and carries last frame's lit picture over (`carryLit`).
 
 **Quality.** `applyTier` hands the tier to every system. Fixed tiers have a pixel budget. Auto moves resolution first, then
@@ -246,6 +246,7 @@ The hash is the commit that introduced or last explained the rule (`git show <ha
 | Sorting the 499P's vertices at load (`flags & 8`) | The file order packs smaller; detail meshes and the wiper fit need the old numbering | `ffb7d75` |
 | Caches in `device.js` keyed by device | Tests swap `gpu.device` for mocks | `d728ee6` |
 | **Frame and device** | | |
+| One compute pass for all plant culling (`Renderer.cull`) | A second pass beside it costs about 0.7 ms | |
 | Two fullscreen passes, `lighting` and `atmosphere` | One would need more than 16 sampled textures | `c353b52` |
 | `usedBindings`, `entryBindGroup` | One shader module feeds several automatic layouts | `e63c68d` |
 | `_splitEncoder` before the mirrors | Mirror culls write buffers that the main view's commands still use | `5dd769b` |
@@ -290,6 +291,9 @@ The hash is the commit that introduced or last explained the rule (`git show <ha
 | `seatedProfiles` | Feet for surveyed barriers above sloping ground | `aad6543` |
 | `gradeLitEnds` | Steps floodlight down at the ends of the lit straight | `5dd769b` |
 | Second random stream for coppice | Keeps that layer from moving the woods | `4889c6b` |
+| `alphaCut` instead of alpha to coverage on leaves | Sprays of small leaves vanish or clot at a distance without a threshold that varies; coverage and a sample mask cannot be combined | |
+| Random sample mask per card in `fs_bake` | Else overlapping sprays share the same samples and distant crowns turn to lace | |
+| Two frames per building part, `at(a)` beside `F` | Fronts such as Spa's lower boxes follow a wall that bends and climbs | |
 | `CROWN_DEPTH` pass | Lets impostor hulls keep early depth rejection | `4889c6b` |
 | **Cars and drivers** | | |
 | Different eye offsets per class | Each fits its cabin; not drift | `1fa3dab` |

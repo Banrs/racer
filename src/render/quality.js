@@ -27,6 +27,7 @@ function applyTier(app, tier) {
     post.lens = tier !== 'low';                        // flare ghosts and chromatic aberration
   }
   app.grass?.setQuality(tier);
+  app.meadow?.setQuality(tier);
   app.trees?.setQuality(tier);
   app.rainFx?.setQuality(tier);
   app.fx?.setQuality(tier);

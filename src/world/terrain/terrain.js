@@ -62,6 +62,7 @@ ${WGSL_TERRAIN_SAMPLING}
 @group(1) @binding(6) var forestTex: texture_2d<f32>;
 @group(1) @binding(7) var farMat: texture_2d<f32>;       // r drainage, g talus, b sky visibility, a erosion mask
 @group(1) @binding(8) var farPyr: texture_2d<f32>;       // far heights, mip 0 = 24 m texels
+@group(1) @binding(9) var paving: texture_2d<f32>;       // share paved (one half on the edge), 1 where with slabs (grounds.js)
 
 fn terrainHeight(xz: vec2f) -> f32 {
   let uvN = (xz - tu.nearOrigin) / tu.nearSize;
@@ -132,6 +133,12 @@ fn layAvg(layer: i32) -> Lay {
   return l;
 }
 
+// Coverage of lines of half-width w, one to each period of x; fw: x's change over a pixel.
+fn fieldLine(x: f32, period: f32, w: f32, fw: f32) -> f32 {
+  let d = abs(fract(x / period + 0.5) - 0.5) * period;
+  return sat((w - d) / max(fw, 1e-4) + 0.5) * min(1.0, 2.0 * w / max(fw, 1e-4) + step(fw, 2.0 * w));
+}
+
 @fragment fn fs_gbuffer(in: VOut) -> GOut {
   let p = in.world;
   let uvN = (p.xz - tu.nearOrigin) / tu.nearSize;
@@ -176,7 +183,9 @@ fn layAvg(layer: i32) -> Lay {
   // metres, then patches among bare soil and stones, thinning to scattered cushions some 900 m higher; on steep
   // ground, where soil does not hold, it gives out sooner
   let cover = 1.0 - smoothstep(-100.0, 900.0, alt - treeLine) * 0.85 - alpine * smoothstep(0.12, 0.3, slope) * 0.5;
-  let turf = smoothstep(-0.12, 0.12, cover - 0.5 + (m60.g - 0.5) * 0.7 + (m9.r - 0.5) * 0.4);
+  // (the countryside's banks and cuttings are sown and hold their turf up to some 50 degrees: soil shows only on the
+  // steepest of them)
+  let turf = ${country ? '1.0 - smoothstep(0.34, 0.46, slope + (m9.r - 0.5) * 0.1)' : 'smoothstep(-0.12, 0.12, cover - 0.5 + (m60.g - 0.5) * 0.7 + (m9.r - 0.5) * 0.4)'};
   // soft beds weather back into ledges that hold scree, grass and snow; hard beds stand as walls
   let steep = smoothstep(0.1, 0.3, slope);
   let slopeE0 = slope + (m60.r - 0.5) * 0.12;
@@ -271,18 +280,19 @@ ${country ? `  let canopyN = fD * smoothstep(${(env.trees.reach - 25).toFixed(1)
   let shore = smoothstep(shoreW, 0.2, alt - ${(env.lake.level || 0).toFixed(2)});` : 'let shore = 0.0;'}
 
   // ---- layers (tiling detail near the camera; its average, shaped by the structure above, in the distance)
-  var ground = meadow(p.xz, gx, gy, dist, cav, 0.0, beyond, mac);
+  var ground = meadow(p.xz, gx, gy, dist, abs(dot(N, view.camPos.xyz - p)) / max(dist, 0.1), cav, beyond, mac);
   // alpine turf, short sedge and grass swards (Carex curvula, Sesleria) full of last year's dead leaves, is
   // olive-brown and darker than the hay meadows below: visible albedo about 0.06-0.08 against 0.09 or so
   ground.c = mix(ground.c, ground.c * vec3f(1.0, 0.78, 0.92), alpine);
-  // beyond the mown band the meadow runs wild: straw-coloured dry patches, lusher hollows
   let wild = smoothstep(7.0, 24.0, beyond);
-  let dry = smoothstep(0.45, 0.7, m60.g * 0.55 + m9.g * 0.45 + m400.g * 0.25 - cav * 1.2);
-  ground.c = mix(ground.c, vec3f(luma(ground.c)) * vec3f(1.42, 1.26, 0.78), wild * dry * 0.5);
-  ground.c *= mix(1.0, 0.78 + 0.4 * m60.r, wild);
   // forest floor
   if (nearK > 0.0 && fD * wN > 0.004) {
-    let floorL = lay(${MAT.FOREST_FLOOR}, p.xz / 2.9, gx / 2.9, gy / 2.9);
+    var floorL = layWild(${MAT.FOREST_FLOOR}, p.xz / 2.9, gx / 2.9, gy / 2.9);
+    // last year's leaves have weathered to a grey brown, darkest where they lie damp, and moss, ivy and wood rush have
+    // grown through them in patches a few metres across
+    let herbs = smoothstep(0.4, 0.6, m9.g * 0.5 + m60.r * 0.3 + (1.0 - floorL.h) * 0.2);
+    floorL.c = mix(floorL.c, vec3f(luma(floorL.c)) * vec3f(1.12, 0.98, 0.82), 0.55) * (0.5 + 0.5 * m9.r);
+    floorL.c = mix(floorL.c, ground.c * vec3f(0.62, 0.74, 0.6), 0.72 * herbs);
     // (litter only under a closed canopy: toward the edge, in the light, herbs and grass take the floor over)
     ground = hblend(ground, floorL, smoothstep(0.3, 0.7, fD * wN) * nearK);
   }
@@ -300,12 +310,12 @@ ${country ? `  let canopyN = fD * smoothstep(${(env.trees.reach - 25).toFixed(1)
   ground.c = mix(ground.c, canopy, max(farForest * 0.96, shrub * 0.9));
   ground.r = mix(ground.r, 0.72, max(farForest, shrub));
   // bare alpine soil
-  let wDirt = sat((1.0 - turf) + smoothstep(0.2, 0.34, slope) * 0.6) * (1.0 - farForest);
+  let wDirt = sat((1.0 - turf) + smoothstep(${country ? '0.36, 0.5' : '0.2, 0.34'}, slope) * 0.6) * (1.0 - farForest);
   ${country ? '  let plot = sat((beyond - 72.0) / 76.0) * (1.0 - sat(fD * wN * 2.2)) * (1.0 - farForest);' : ''}
   var dirt = Lay(vec3f(0.0), 0.0, vec2f(0.0), 0.0, 0.0);
   if (wDirt > 0.0 ${country ? '|| plot > 0.0' : ''}) {
     dirt = layAvg(${MAT.DIRT});
-    if (nearK > 0.0) { dirt = layMix(dirt, lay(${MAT.DIRT}, p.xz / 3.7, gx / 3.7, gy / 3.7), nearK); }
+    if (nearK > 0.0) { dirt = layMix(dirt, layWild(${MAT.DIRT}, p.xz / 3.7, gx / 3.7, gy / 3.7), nearK); }
   }
   if (wDirt > 0.0) { ground = hblend(ground, dirt, wDirt); }
 ${country ? `  var tended = 0.0; var inField = 0.0; var rowRelief = 0.0;
@@ -321,7 +331,8 @@ ${country ? `  var tended = 0.0; var inField = 0.0; var rowRelief = 0.0;
     let rowsY = h2 > 0.45;
     let rcd = select(fq.x, fq.y, rowsY);
     let fw = select(dqx, dqy, rowsY);
-    inField = plot * smoothstep(1.8, 4.2, fc.y);
+    // (nobody ploughs a bank: above about one in four the grass stays)
+    inField = plot * smoothstep(1.8, 4.2, fc.y) * (1.0 - smoothstep(0.018, 0.035, 1.0 - N.y));
     let soil = dirt.c * vec3f(1.0, 0.92, 0.82) * (0.75 + 0.5 * m60.r);
     let tone = (0.86 + 0.28 * m60.r) * (0.9 + 0.2 * h2);
     let tram = fieldBand(rcd, 24.0, 0.45, fw * 2.0 + 0.2) + fieldBand(rcd + 1.8, 24.0, 0.45, fw * 2.0 + 0.2);
@@ -371,9 +382,9 @@ ${country ? `  var tended = 0.0; var inField = 0.0; var rowRelief = 0.0;
       let aN = abs(N);
       let tw = aN / (aN.x + aN.y + aN.z);
       let rs = 6.5;
-      let rx = lay(${MAT.ROCK}, p.zy / rs, sx.zy / rs, sy.zy / rs);
-      let rz = lay(${MAT.ROCK}, p.xy / rs, sx.xy / rs, sy.xy / rs);
-      let ry = lay(${MAT.ROCK}, p.xz / rs, gx / rs, gy / rs);
+      let rx = layWild(${MAT.ROCK}, p.zy / rs, sx.zy / rs, sy.zy / rs);
+      let rz = layWild(${MAT.ROCK}, p.xy / rs, sx.xy / rs, sy.xy / rs);
+      let ry = layWild(${MAT.ROCK}, p.xz / rs, gx / rs, gy / rs);
       var tri: Lay;
       tri.c = rx.c * tw.x + ry.c * tw.y + rz.c * tw.z;
       tri.h = rx.h * tw.x + ry.h * tw.y + rz.h * tw.z;
@@ -397,7 +408,7 @@ ${country ? `  var tended = 0.0; var inField = 0.0; var rowRelief = 0.0;
 
   // shoreline pebbles
   ${env.lake ? `if (shore > 0.0) {
-    let peb = lay(${MAT.GRAVEL}, p.xz / 2.1, gx / 2.1, gy / 2.1);
+    let peb = layWild(${MAT.GRAVEL}, p.xz / 2.1, gx / 2.1, gy / 2.1);
     L = hblend(L, peb, shore * 0.95);
     // (wet up to the run-up of the lake's small waves and the water drawn up the gravel: a hand's breadth or two)
     let wet = smoothstep(0.25, 0.02, alt - ${(env.lake.level || 0).toFixed(2)});
@@ -414,18 +425,38 @@ ${country ? `  var tended = 0.0; var inField = 0.0; var rowRelief = 0.0;
   // snow last
   if (wSnow > 0.0) {
     var snow = layAvg(${MAT.SNOW});
-    if (nearK > 0.0 && wSnow > 0.002) { snow = layMix(snow, lay(${MAT.SNOW}, p.xz / 4.1, gx / 4.1, gy / 4.1), nearK); }
+    if (nearK > 0.0 && wSnow > 0.002) { snow = layMix(snow, layWild(${MAT.SNOW}, p.xz / 4.1, gx / 4.1, gy / 4.1), nearK); }
     L = hblend(L, snow, wSnow);
   }
-  ${surveyed ? `let apronW = smoothstep(1.55, 1.95, nI.w);
-  if (apronW > 0.0) {
-    let apron = lay(${MAT.ASPHALT},p.xz/.97,gx/.97,gy/.97);
-    let line = min(abs(beyond-3.6),abs(beyond-10.4));
-    let aa = max(.015,fwidth(beyond)*.5);
-    var pavement = apron;
-    pavement.c = mix(pavement.c,vec3f(.7,.7,.68),1.0-smoothstep(.065-aa,.065+aa,line));
-    L = layMix(L,pavement,apronW);
-  }` : 'let apronW = 0.0;'}
+  // paving: the pit apron of a surveyed circuit with its lines, and the paddocks, roads and promenades (grounds.js)
+  var apronW = ${surveyed ? 'smoothstep(1.55, 1.95, nI.w)' : '0.0'};
+  if (wN > 0.0) {
+    let pv = textureSampleLevel(paving, sampClamp, (p.xz - tu.nearOrigin) / tu.nearSize, 0.0).rg;
+    let pw = max(fwidth(pv.r), 0.05);
+    // (the edge of old asphalt crumbles into the grass, and a bank is never paved)
+    let edge = pv.r + ((m9.g - 0.39) * 0.14 + (ground.h - 0.5) * 0.12) * (1.0 - pv.g);
+    let paveW = smoothstep(0.5 - pw, 0.5 + pw, edge) * (1.0 - smoothstep(0.028, 0.036, slope + (m9.g - 0.39) * 0.012)) * (1.0 - apronW);
+    if (max(apronW, paveW) > 0.0) {
+      var asp = layWild(${MAT.ASPHALT}, p.xz / 0.97, gx / 0.97, gy / 0.97);
+      // service asphalt: greyer than the track, weathered in patches, relaid here and there, dusty along its edges
+      let worn = 1.18 + 0.5 * (m9.r - 0.5) + 0.35 * (m60.r - 0.5) + 0.3 * (1.0 - smoothstep(0.5, 0.8, edge));
+      asp.c *= mix(worn * vec3f(1.03, 1.0, 0.95), vec3f(1.0), apronW);
+      ${surveyed ? `let line = min(abs(beyond - 3.6), abs(beyond - 10.4));
+      let aa = max(0.015, fwidth(beyond) * 0.5);
+      asp.c = mix(asp.c, vec3f(0.7, 0.7, 0.68), apronW * (1.0 - smoothstep(0.065 - aa, 0.065 + aa, line)));` : ''}
+      if (pv.g > 0.0) {
+        // promenades: pale slabs in courses parallel to the stand, a darker band every few metres
+        var slab = layWild(${MAT.CONCRETE}, p.xz / 2.1, gx / 2.1, gy / 2.1);
+        let across = fwidth(beyond);
+        let joint = fieldLine(beyond, 1.2, 0.012, across);
+        let band = fieldLine(beyond, 7.2, 0.3, across);
+        slab.c = mix(slab.c, vec3f(0.36, 0.355, 0.34), 0.45) * (0.92 + 0.16 * m9.r) * (1.0 - 0.3 * joint) * (1.0 - 0.42 * band);
+        asp = layMix(asp, slab, smoothstep(0.35, 0.65, pv.g));
+      }
+      L = layMix(L, asp, max(apronW, paveW));
+      apronW = max(apronW, paveW);
+    }
+  }
 
   // ---- normal: relief in metres (beds standing proud, buttresses and runnels, crowns, hummocks) bent onto the
   // baked normal, then the tiling detail close to the camera
@@ -441,8 +472,9 @@ ${country ? `  var tended = 0.0; var inField = 0.0; var rowRelief = 0.0;
       - parting * 0.9 * partRes * jointK)
     + wScree * (1.0 - wSnow) * (gu.r - 0.5) * 6.0
     + farForest * crown * ${CROWN_H} * crownK
-    + inField * rowRelief
-    + wild * (1.0 - apronW) * (1.0 - farForest) * (1.0 - wRock) * (1.0 - tended) * ((m9.r - 0.5) * 0.24 + (m9.a - 0.5) * 0.12) * fine4;
+    + inField * rowRelief * (1.0 - apronW)
+    + wild * (1.0 - apronW) * (1.0 - farForest) * (1.0 - wRock) * (1.0 - tended)
+      * ((m9.r - 0.5) * 0.5 * fine4 + (sat(ground.h) - 0.5) * 0.34 * (1.0 - smoothstep(0.1, 0.4, fp)));
   let Nr = bumpH(N, sx, sy, dpdx(relief), dpdy(relief));
   let dn = normalize(Nr + vec3f(L.n.x, 0.0, L.n.y) * 0.9);
   let rn = normalize(rockN + (Nr - N));
@@ -456,7 +488,7 @@ ${country ? `  var tended = 0.0; var inField = 0.0; var rowRelief = 0.0;
   // rain water stands in the hollows of level ground (a few in ten of them hold a puddle after a downpour), on bare
   // soil, gravel and rock more than among grass (the blades stand through a shallow sheet), not on snow or the forest
   // floor (the litter soaks it up)
-  let bare = max(max(wRock, wScree), max(wDirt, shore));
+  let bare = max(max(max(wRock, wScree), max(wDirt, shore)), apronW);
   let pool = sat(cav * 5.0 - 0.1 + (m60.r - 0.5) * 1.6 + (m9.r - 0.5) * 0.8) * mix(0.3, 1.0, bare)
     * (1.0 - farForest) * (1.0 - sat(fD * wN * 2.0)) * (1.0 - wSnow);
   // (rain falling rings the puddles; filtered by the pixel's footprint, so they turn to a ruffled sheet far off)
@@ -527,7 +559,7 @@ class Terrain {
       entries: [
         { binding: 0, visibility: VF, buffer: { type: 'uniform' } },
         ...[1, 2].map((binding) => ({ binding, visibility: V, texture: unf })),
-        ...[3, 4, 5, 6, 7].map((binding) => ({ binding, visibility: F, texture: {} })),
+        ...[3, 4, 5, 6, 7, 9].map((binding) => ({ binding, visibility: F, texture: {} })),
         { binding: 8, visibility: V, texture: {} },
       ],
     });
@@ -535,7 +567,7 @@ class Terrain {
     this.uboData = new Float32Array(12);
     this._writeUbo();
     const t = this.tex;
-    const views = [t.heightNear, t.heightFar, t.normalNear, t.normalFar, t.nearInfo, t.forest, t.farMat, t.farPyr];
+    const views = [t.heightNear, t.heightFar, t.normalNear, t.normalFar, t.nearInfo, t.forest, t.farMat, t.farPyr, t.paving];
     this.group = d.createBindGroup({
       layout: this.layout,
       entries: [{ binding: 0, resource: { buffer: this.ubo } }, ...views.map((tx, i) => ({ binding: i + 1, resource: tx.createView() }))],

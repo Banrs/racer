@@ -9,10 +9,11 @@ import { clamp, lerp, saturate, smoothstep } from '../../core/math.js';
 import { WGSL_COMMON } from '../../render/common.js';
 import { prepareFootprint, outlineWorld, bankFootprint } from '../trackside/footprints.js';
 import { planGrandstands, gsOutline, gsWorld } from '../trackside/grandstands.js';
+import { layGrounds } from './grounds.js';
 import { ARVENNE } from '../circuits/arvenne.js';
 import { erode, WGSL_ERODED, EROSION } from './erosion.js';
 
-// Building sites (level platforms cut into the authored terrain) and keep-out discs: trees grow on neither.
+// Building sites and keep-out discs: trees grow on neither.
 const SITES = [];
 const keepOut = [];
 function setSites(sites) { SITES.length = 0; SITES.push(...sites); keepOut.length = 0; }
@@ -506,16 +507,16 @@ struct FOut { @location(0) f0: vec4f, @location(1) f1: vec4f, @builtin(frag_dept
 
 // Final near height: base land, lake, then cut-and-fill earthworks conformed to the circuit.
 // Level building site: an axis-aligned box.
-const siteWGSL = (t) => `  { let lq = p - vec2f(${t.x.toFixed(1)}, ${t.z.toFixed(1)}); let q = abs(lq) - vec2f(${t.hx.toFixed(1)}, ${t.hz.toFixed(1)}); let psd = length(max(q, vec2f(0.0))) + min(max(q.x, q.y), 0.0); base = mix(base, ${t.y.toFixed(2)}, 1.0 - smoothstep(0.0, ${t.blend.toFixed(1)}, psd)); }`;
 
 // E: { shelf: flat metres behind the barrier, lift: [start, end] of the band where the terrain ducks under the corridor }
-const NEAR_FS = (G, lake, sites, infoClamp, E) => /* wgsl */`
+const NEAR_FS = (G, lake, infoClamp, E) => /* wgsl */`
 ${G}
 @group(1) @binding(0) var field0: texture_2d<f32>;
 @group(1) @binding(1) var field1: texture_2d<f32>;
 @group(1) @binding(2) var idwTex: texture_2d<f32>;
 @group(1) @binding(3) var eroMap: texture_2d<f32>;
-${E.surveyed ? '@group(1) @binding(4) var corridorHeight: texture_2d<f32>;' : ''}
+@group(1) @binding(4) var pads: texture_2d<f32>;            // height, metres outside (grounds.js)
+${E.surveyed ? '@group(1) @binding(5) var corridorHeight: texture_2d<f32>;' : ''}
 ${WGSL_ERODED}
 ${WGSL_LAKE_DELTA}
 struct NOut { @location(0) height: vec4f, @location(1) info: vec4f }
@@ -541,8 +542,12 @@ ${lake ? `  // lake: only beyond the bank, which keeps a varying distance from t
   let lakeK = smoothstep(95.0, -25.0, sd) * select(1.0, smoothstep(bank, bank + 20.0, beyond), has);   // (the far map's bank: farLand)
   base = mix(base, lakeBed(min(sd, 0.0), p), lakeK);
   base = max(base, mix(base, lakeDelta(p), lakeK));` : ''}
-  // level building sites (paddock, main grandstand)
-${E.surveyed ? '' : sites.map(siteWGSL).join(' ')}
+  // the ground under the stands and paddocks at their level, graded into the slope around it at one in two or so; the
+  // land at another road's barriers stays as it is
+  let pad = textureLoad(pads, pix, 0).rg;
+  if (pad.y < 50.0) {
+    base = mix(base, pad.x, (1.0 - smoothstep(0.0, clamp(2.6 * abs(pad.x - base), 6.0, 48.0), pad.y)) * select(1.0, smoothstep(0.4, 5.0, beyond), has));
+  }
 
   var h = base; var lift = 0.0;
   if (has) {
@@ -565,7 +570,7 @@ ${E.surveyed ? '' : sites.map(siteWGSL).join(' ')}
   var cover = 0.0;
   ${E.pitLane ? `let pitS = f1.z-select(0.0,gen.trackLen,f1.z>gen.trackLen*.5);
   if (has && d<0.0 && pitS>=${E.pitLane[0].toFixed(1)} && pitS<=${E.pitLane[1].toFixed(1)}
-      && ((beyond>=0.0 && beyond<=17.2) || (beyond>=35.2 && beyond<=72.2))) { cover=2.0; }` : ''}
+      && beyond>=0.0 && beyond<=17.2) { cover=2.0; }` : ''}
   o.info = vec4f(min(dist - hw, ${infoClamp.toFixed(1)}), min(beyond, ${infoClamp.toFixed(1)}), lift, cover);
   return o;
 }`;
@@ -773,6 +778,7 @@ async function generateTerrain(track) {
   const T = TERRAIN, env = track.def.env, country = env.kind === 'country';
   const RT = GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_SRC;
   setSites(resolveSites(track, env));
+  const grounds = layGrounds(track, T);
   const G = genCode(env, track.datum);
 
   // ---- constant data
@@ -828,6 +834,7 @@ async function generateTerrain(track) {
   const pyrRes = T.farRes >> 1, pyrMips = Math.max(1, Math.floor(Math.log2(pyrRes)) - 2);
   const farPyr = texture('far-pyramid', 'r16float', pyrRes, pyrRes, { usage: RT, mips: pyrMips });
   const ranges = nearestIndexRanges(track);
+  const paving = dataTexture('paving', 'rg8unorm', grounds.pavingRes, grounds.pavingRes, grounds.paving, 2);
 
   // ---- pipelines
   const fieldRadius = Math.max(country ? 300 : 232, ...(env.forest || []).map((r) => r[3] || 0));
@@ -847,7 +854,7 @@ async function generateTerrain(track) {
       primitive: { topology: 'triangle-strip' },
       depthStencil: { format: 'depth32float', depthWriteEnabled: true, depthCompare: 'less' },
     }),
-    bake('terrain-near', NEAR_FS(G, !!env.lake, SITES, T.infoClamp, { surveyed: !!track.surveyRoad, pitLane: track.surveyRoad && track.def.venue.pits?.lane, shelf: env.shelf ?? 5, lift: env.liftBand ?? [1.4, 3.0] }), ['r32float', 'rgba16float']),
+    bake('terrain-near', NEAR_FS(G, !!env.lake, T.infoClamp, { surveyed: !!track.surveyRoad, pitLane: track.surveyRoad && track.def.venue.pits?.lane, shelf: env.shelf ?? 5, lift: env.liftBand ?? [1.4, 3.0] }), ['r32float', 'rgba16float']),
     bake('terrain-normal', NORMAL_FS(G), ['rgba8unorm']),
     bake('terrain-forest', FOREST_FS(G, ranges.length, !!env.fields, !!env.lake, country ? 0 : (env.trees?.ellipse || 0)), ['r8unorm']),
     fullscreenPipeline('terrain-mip', WGSL_DOWN_COLOR, [{ format: 'rgba8unorm' }]),
@@ -882,13 +889,13 @@ async function generateTerrain(track) {
   });
   // ---- near height + info
   {
-    const sources = [field0, field1, idwTex, eroMap];
+    const sources = [field0, field1, idwTex, eroMap, dataTexture('pads', 'rg32float', T.nearRes, T.nearRes, grounds.pads, 8)];
     if (track.surveyRoad) {
       const heights = track.surveyRoad.terrainFootprint(T.nearOrigin, T.nearSize, T.nearRes);
       sources.push(dataTexture('road-footprint', 'r32float', T.nearRes, T.nearRes, heights, 4));
     }
     submit((enc) => pNear(enc, [heightNear.createView(), nearInfo.createView()], sources));
-    if (track.surveyRoad) sources[4].destroy();
+    for (const t of sources.slice(4)) t.destroy();
     field0.destroy(); fieldDepth.destroy(); idwTex.destroy();      // (no later pass reads them)
   }
   // ---- normals (+ mips)
@@ -929,7 +936,7 @@ async function generateTerrain(track) {
   for (let i = 0; i < forestFar.length; i++) forestFar[i] = farNrm[i * 4 + 3];
   for (const b of [genBuf, lakeBuf, idwBuf, sampBuf]) b.destroy();
   surveyBuf?.destroy();
-  return { heightFar, heightNear, nearInfo, normalFar, normalNear, forest, farMat, farPyr, surveyed: !!track.surveyRoad, cpu: { farH, nearH, infoRaw, forest: forestRaw, forestFar } };
+  return { heightFar, heightNear, nearInfo, paving, normalFar, normalNear, forest, farMat, farPyr, surveyed: !!track.surveyRoad, cpu: { farH, nearH, infoRaw, paving: grounds.paving, pavingRes: grounds.pavingRes, origin: T.nearOrigin, size: T.nearSize, forest: forestRaw, forestFar } };
 }
 
 // ---- CPU-side sampling --------------------------------------------------------------------------
@@ -966,6 +973,13 @@ class TerrainSampler {
     const i = (py * T.nearRes + px) * 4, r = this.cpu.infoRaw;
     o.edge = fromHalf(r[i]); o.beyond = fromHalf(r[i + 1]); o.lift = fromHalf(r[i + 2]); o.hard = fromHalf(r[i + 3]);
     return o;
+  }
+  // share of the ground that is paved at a world position (grounds.js), 0 .. 1; kind: 0 asphalt, 1 slabs
+  paved(x, z, kind = false) {
+    const T = TERRAIN, R = this.cpu.pavingRes;
+    const px = Math.floor((x - T.nearOrigin[0]) / T.nearSize * R), py = Math.floor((z - T.nearOrigin[1]) / T.nearSize * R);
+    if (px < 0 || py < 0 || px >= R || py >= R) return 0;
+    return this.cpu.paving[(py * R + px) * 2 + (kind ? 1 : 0)] / 255;
   }
   // forest density 0..1: the near forest mask (planting, hedgerows included) inside the near map, else farForest()
   forest(x, z) {

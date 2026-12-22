@@ -243,16 +243,28 @@ ${WGSL_DDGI_SAMPLE}
   // need for the ceiling below it. Estimate the broad ground return on
   // those downward-facing panels directly, with less exposure at the back.
   // Work lights are still evaluated in deferred lighting.
+  // (by day only: after dark no sunlit skin is there to leak, and the probes carry what the floodlit track and the
+  // stands send up to a pale roof)
   let material = textureLoad(gMaterial, pix, 0);
-  if (i32(material.r * 255.0 + 0.5) == ${MODEL.SOFFIT} && N.y < -0.7) {
+  let model = i32(material.r * 255.0 + 0.5);
+  let daylight = smoothstep(0.015, 0.11, view.fog.w);
+  // How much of a ceiling this is: all of it facing down, none facing up (the wing roofs turn through every angle).
+  let ceiling = select(0.0, smoothstep(0.1, -0.4, N.y), model == ${MODEL.SOFFIT});
+  var under = 0.0; var roofE = vec3f(0.0);
+  if (ceiling * daylight > 0.0) {
     let sky = textureSampleLevel(irrSky, lin, vec3f(0.0, 1.0, 0.0), 0.0).rgb;
     let groundSun = view.sunColor.rgb * max(view.sunDir.y, 0.0) * view.sunDir.w / PI;
-    let bounce = (sky * 0.23 + groundSun * 0.037) * (0.4 + 0.6 * material.g);
-    textureStore(outTex, q0, vec4f(hdr3(bounce * view.preExp.x), -zv));
-    if (q0.x < sd.x && q0.y < sd.y) { textureStore(specOut, q0, vec4f(0.18, 0.0, 0.0, 1.0)); }
-    return;
+    roofE = (sky * 0.23 + groundSun * 0.037) * (0.4 + 0.6 * material.g);
+    under = ceiling * daylight;
+    if (under >= 1.0) {
+      textureStore(outTex, q0, vec4f(hdr3(roofE * view.preExp.x), -zv));
+      if (q0.x < sd.x && q0.y < sd.y) { textureStore(specOut, q0, vec4f(0.18, 0.0, 0.0, 1.0)); }
+      return;
+    }
   }
-  let pr = ddgiIrradiance(p, N, vdir);
+  // (after dark a roof reads the probes from 2.5 m below its skin, where the light is the same and a probe above it is
+  // plainly hidden: right at the skin each one is neither seen nor hidden, and drew a star on it)
+  let pr = ddgiIrradiance(p - vec3f(0.0, 2.5 * ceiling, 0.0), N, vdir);
   var vis = 1.0;
   // (not on High, three cascades: its reflection rays go on into the world where the screen misses)
   if (nr.z < 0.6 && ddU.grid.z < 2.5) {
@@ -271,6 +283,7 @@ ${WGSL_DDGI_SAMPLE}
     let occ = material.b;
     E += (textureSampleLevel(irrSky, lin, N, 0.0).rgb * occ + ground) * (1.0 - pr.a);
   }
+  E = mix(E, roofE, under);
   textureStore(outTex, q0, vec4f(hdr3(max(E, vec3f(0.0)) * view.preExp.x), -zv));
 }`;
 

@@ -11,6 +11,7 @@ import { Terrain } from './world/terrain/terrain.js';
 import { Road } from './world/track/roadmesh.js';
 import { Trees } from './world/vegetation/trees.js';
 import { Grass } from './world/vegetation/grass.js';
+import { Meadow } from './world/vegetation/meadow.js';
 import { applyTier, configureScale, sceneScale, scaleMax, outputRatio, AutoQuality } from './render/quality.js';
 import { PausedFrames } from './render/paused.js';
 import { Renderer } from './render/renderer.js';
@@ -92,9 +93,10 @@ const autoQuality = new AutoQuality();
 // The sky at a weather state's cloud 0, 0.5 and 1 (sim/weather.js): clear, drying and rain. cover: the cloud cover (above
 // 1.1 the layer has no gaps); genus: the other cloud genera (stratocumulus share of the low layer, altocumulus,
 // altostratus, cirrostratus; see clouds.js); overcast: a closed deck lit from within; shade: how much of the sun the
-// cloud shadow takes; expose: how much the camera opens up under the cloud (the haze follows the rain: applySky).
+// cloud shadow takes (a clear day is mostly clear: a few heaps of cumulus over a clean blue sky, a trace of cirrus);
+// expose: how much the camera opens up under the cloud (the haze follows the rain: applySky).
 const SKIES = [
-  { cover: 0.56, cirrus: 0.79, genus: [0.35, 0.54, 0.17, 0.28], overcast: 0, shade: 0.82, expose: 1 },
+  { cover: 0.48, cirrus: 0.3, genus: [0.16, 0.1, 0, 0.18], overcast: 0, shade: 0.82, expose: 1 },
   { cover: 0.72, cirrus: 0.8, genus: [0.65, 0.55, 0.5, 0.45], overcast: 0, shade: 0.86, expose: 1.1 },
   { cover: 1.2, cirrus: 0, genus: [0, 0, 0, 0], overcast: 1, shade: 1, expose: 1.1 },
 ];
@@ -432,12 +434,14 @@ async function buildWorld(id, progress) {
     };
     for (const L of w.trackside.lights) app.renderer.lights.addStatic(L);
     app.renderer.lights.build();
-    await w.scene.init(await createSignAtlas(def.signs)); await progress(0.7, 'Planting the forest');
+    await w.scene.init(await createSignAtlas(def.signs), app.renderer.atmo.cubeView); await progress(0.7, 'Planting the forest');
     for (const L of startLamps) L.chunk.mesh.indexCount = 0;      // (packing needs the real counts)
     w.trees = new Trees(w.track, w.sampler);
     await w.trees.init(app.renderer.farDepth.view);
     w.grass = new Grass(w.track, w.sampler);
     await w.grass.init();
+    w.meadow = new Meadow(w.terrainTex, w.track, w.grass, app.renderer.textures.noiseView);
+    await w.meadow.init();
   } catch (e) {
     for (const o of w.gpu) { try { o.destroy(); } catch (x) { /* already gone */ } }
     throw e;
@@ -449,12 +453,12 @@ function installWorld(w) {
   const r = app.renderer;
   // Give the foreground the first depth test. This keeps the landscape shader
   // out of the road and wooded banks, while still receiving the cars' decals.
-  w.drawables = [w.road, w.scene, w.trees, w.grass, w.terrain];
+  w.drawables = [w.road, w.scene, w.trees, w.grass, w.meadow, w.terrain];
   // world geometry draws before the cars, as it always has
   for (const d of w.drawables) { const i = r.drawables.indexOf(app.cars); if (i >= 0) r.drawables.splice(i, 0, d); else r.add(d); }
   app.world = w;
   r.setScene(w.rt, w.scene.signTex);
-  Object.assign(app, { track: w.track, sampler: w.sampler, terrain: w.terrain, road: w.road, scene: w.scene, trees: w.trees, grass: w.grass });
+  Object.assign(app, { track: w.track, sampler: w.sampler, terrain: w.terrain, road: w.road, scene: w.scene, trees: w.trees, grass: w.grass, meadow: w.meadow });
   app.game = new Game({ track: w.track, cars: app.cars, people: app.people, driverRig: app.driverRig, models: app.carModels, sampler: w.sampler, setEvening: app.setEvening, setStartLights: w.setStartLights, lights: r.lights, renderer: r, fx: app.fx });
   app.ui.setTrack(w.map);
   applyQuality();
@@ -694,12 +698,15 @@ function frame(dt, inp = null) {
       post.glass.set(glass ? post.glass.frame : null, app.rainFx.amount, driver?.speed ?? 0, fxDt,
         glass ? app.cars.modelIndex[fi] + ':' + fi : '', spray,
         driver?.accel, driver?.vel, app.fx?.wind, app.rainFx.rate, pupil);
+      // the title's camera focuses on the car it circles (render/focus.js); every driving view is sharp throughout
+      const eye = g.camera.world, hero = g.camera.orbit > 0 ? g.rs[g.follow]?.pos : null;
+      post.focus.set(hero ? Math.hypot(hero[0] - eye[12], hero[1] - eye[13], hero[2] - eye[14]) : 0, g.camera.fovY);
       app.renderer.render(g.camera.world, dt);
       return;
     }
   }
   // (the free camera and the capture sheets have no lens out in the rain)
-  app.renderer.post.glass.set(null); app.renderer.post.lensWater.set(0); app.behindGlass = false;
+  app.renderer.post.glass.set(null); app.renderer.post.lensWater.set(0); app.renderer.post.focus.set(0); app.behindGlass = false;
   app.renderer.fovY = 55 * DEG;
   app.renderer.render(app.cam, dt);
 }

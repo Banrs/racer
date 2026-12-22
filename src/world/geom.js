@@ -72,6 +72,31 @@ class GeomBuilder {
     }
   }
 
+  // A smooth skin over a grid of points: rows[i][j], every row the same length. Its normals are the grid's own slopes,
+  // so a few facets read as one curve. hint: rough outward direction at the middle of the skin (the rest follow it).
+  // uv(i, j): [u, v]; by default metres along both ways from the first corner.
+  skin(rows, mat, col, hint, uv) {
+    const n = rows.length, m = rows[0].length, mb = this.mb, id = mat / 255, N = [];
+    const dist = (a, b) => Math.hypot(a[0] - b[0], a[1] - b[1], a[2] - b[2]);
+    for (let i = 0; i < n; i++) for (let j = 0; j < m; j++) {
+      const du = sub(rows[Math.min(n - 1, i + 1)][j], rows[Math.max(0, i - 1)][j]), dv = sub(rows[i][Math.min(m - 1, j + 1)], rows[i][Math.max(0, j - 1)]);
+      N.push(nrm(cross(du, dv)));
+    }
+    const c = N[(n >> 1) * m + (m >> 1)], sg = c[0] * hint[0] + c[1] * hint[1] + c[2] * hint[2] < 0 ? -1 : 1, base = mb.vcount;
+    const us = [], occ = Math.round(this.occ * 32767);
+    for (let i = 0; i < n; i++) us.push(i ? us[i - 1] + dist(rows[i][0], rows[i - 1][0]) : 0);
+    for (let i = 0; i < n; i++) for (let j = 0, v = 0; j < m; j++) {
+      if (j) v += dist(rows[i][j], rows[i][j - 1]);
+      const p = rows[i][j], q = N[i * m + j], t = uv ? uv(i, j) : [us[i], v];
+      const k = mb.vertex(p[0], p[1], p[2], q[0] * sg, q[1] * sg, q[2] * sg, t[0], t[1], col[0], col[1], col[2], id);
+      if (occ) mb.i16[k * 16 + 9] = occ;
+    }
+    for (let i = 0; i + 1 < n; i++) for (let j = 0; j + 1 < m; j++) {
+      const a = base + i * m + j, b = a + m;
+      mb.tri(a, b, b + 1); mb.tri(a, b + 1, a + 1);
+    }
+  }
+
   // Upright eight-sided pole in frame F at (a, l) from h0 (radius r0) to h1 (radius r1).
   pole(F, a, l, h0, h1, r0, r1, mat, col) {
     for (let i = 0; i < 8; i++) {

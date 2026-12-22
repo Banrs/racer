@@ -6,12 +6,13 @@ import { prepareCircuit } from '../src/world/track/surveyedroad.js';
 import { getTrack } from '../src/world/track/track.js';
 import { configureTerrain } from '../src/world/terrain/terraingen.js';
 import { buildTrackside, bridge, planBridge, FB } from '../src/world/trackside/trackside.js';
-import { buildStand, straightStand, scaffoldKind } from '../src/world/trackside/grandstands.js';
+import { buildStand, straightStand, cornerKind } from '../src/world/trackside/grandstands.js';
 
 // Chunks of objects that stand behind the barrier: none of them may reach into the run-off, where cars drive through.
 const BEHIND = new Set(['mast', 'misc', 'misc-fence', 'grandstand', 'building', 'bridge-pier', 'marshals', 'pit-crew', 'timing', 'timing-crew', 'pit-deck', 'endurance-boxes']);
 // What spans the track: clear of the ground between the barriers by FIA Appendix O's 4.5 m (art. 10).
 const OVER = new Set(['bridge', 'bridge-glass']);
+const ACROSS = new Set([...OVER, 'portal', 'gantry']);
 // The barrier and its boards keep to the barrier the cars meet. The 0.45 m allows the posts where the barrier steps
 // out (between two stations); the fence leaning over the track is above 3 m. Every 7th barrier vertex, for time.
 const LINE = { barrier: 7, boards: 1 };
@@ -24,7 +25,7 @@ test('trackside geometry is finite and stays behind the barrier on every circuit
     const chunks = [];
     const { lights } = buildTrackside(track, { height: () => 0 }, { add(mb, shadow, label, lod) { chunks.push({ mb, label, lod }); } });
     assert.ok(lights.every((l) => [...l.pos, ...l.at, l.cd].every(Number.isFinite)), `${def.id}: finite lights`);
-    const o = {}, bad = [];
+    const o = {}, bad = [], panels = [];
     const signals=chunks.filter(c=>c.label==='signal');
     const stadium=def.venue.stadium;
     assert.equal(signals.length,stadium?.signals.length ?? 0,def.id+' installed signal count');
@@ -58,11 +59,7 @@ test('trackside geometry is finite and stays behind the barrier on every circuit
       for (let i = 0; i < mb.vcount; i++) {
         const x = f[i * 8], y = f[i * 8 + 1], z = f[i * 8 + 2];
         if (!Number.isFinite(x + y + z)) { bad.push(`${label}: vertex ${i} is not finite`); continue; }
-        if (track.surveyRoad && mb.u8[32*i+31]===SM.MATRIX) {
-          track.locate(x,z,-1,o);
-          const s=track.deltaS(0,o.s);
-          assert.ok(stadium && s>=stadium.start-2 && s<=stadium.end+2,def.id+' unexpected forest LED panel at '+s);
-        }
+        if (mb.u8[32*i+31]===SM.MATRIX) { track.locate(x,z,-1,o); panels.push(o.s); }
         if (OVER.has(label)) {
           const gap = track.wallGap(x, z, track.surface(x, z, -1, o));
           if (gap > 0 && y - o.y < 4.5) bad.push(`${label}: vertex at s ${o.s.toFixed(0)} is ${(y - o.y).toFixed(2)} m over the ground between the barriers`);
@@ -75,6 +72,29 @@ test('trackside geometry is finite and stays behind the barrier on every circuit
         }
       }
     }
+    // Light panels: one post's at a time, sparse out in the country, and none missing over a long stretch.
+    const posts=panels.sort((a,b)=>a-b).filter((s,i)=>i===0 || s-panels[i-1]>6);
+    for (const [i,s] of posts.entries()) {
+      const next=posts[(i+1)%posts.length], gap=(next-s+track.length)%track.length, d=track.deltaS(0,s);
+      const inside=stadium && d>=stadium.start-120 && d<=stadium.end+120;
+      assert.ok(gap>(inside ? 60 : 120),def.id+' light panels crowd at '+s.toFixed(0)+': '+gap.toFixed(0)+' m');
+      assert.ok(gap<1100,def.id+' no light panel for '+gap.toFixed(0)+' m from '+s.toFixed(0));
+    }
+    // What crosses the track rests its ends behind the barriers, so its corners alone do not show how low it hangs:
+    // look along its edges too (an unmeasured gantry once lay across the Mulsanne straight).
+    for (const { mb, label } of chunks) {
+      if (!ACROSS.has(label)) continue;
+      const f = mb.f32;
+      for (let t = 0; t < mb.icount; t += 3) for (let e = 0; e < 3; e++) {
+        const a = mb.idx[t + e] * 8, b = mb.idx[t + (e + 1) % 3] * 8;
+        const n = Math.ceil(Math.hypot(f[b] - f[a], f[b + 2] - f[a + 2]) / 2);
+        for (let k = 1; k < n; k++) {
+          const u = k / n, [x, y, z] = [0, 1, 2].map((c) => f[a + c] + (f[b + c] - f[a + c]) * u);
+          const gap = track.wallGap(x, z, track.surface(x, z, -1, o));
+          if (gap > 0 && y - o.y < 4.5) bad.push(`${label}: crosses the track at s ${o.s.toFixed(0)}, ${(y - o.y).toFixed(2)} m over it`);
+        }
+      }
+    }
     assert.deepEqual(bad.slice(0, 5), [], `${def.id}: ${bad.length} bad vertices`);
   }
 });
@@ -82,7 +102,7 @@ test('trackside geometry is finite and stays behind the barrier on every circuit
 test('a corner stand with a negative seed builds', () => {
   const F = { x: 0, y: 0, z: 0, tx: 1, tz: 0, lx: 0, lz: -1 };
   const scene = { add() {} };
-  assert.doesNotThrow(() => buildStand(scene, [], straightStand(F, -25, 25, 0, scaffoldKind(10), 'stand', 1), -30));
+  assert.doesNotThrow(() => buildStand(scene, [], straightStand(F, -25, 25, 0, cornerKind(10, true), 'stand', 1), -30));
 });
 
 test('footbridges: clearance, supports behind the barriers, spans and stairs that work', async () => {

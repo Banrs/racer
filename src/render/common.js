@@ -443,8 +443,36 @@ fn wettenPooled(s0: Surface, p: vec3f, h: f32, pool: f32, Ng: vec3f, turf: f32, 
   return s;
 }`;
 
+// The sward: what the grass at a place is like. The ground, the verge's blades and the meadow's all ask this, so that a
+// tuft stands on turf of its own colour and the clumps the ground shows are the clumps that stand on it.
+//   n60, n9, n2: the tiling noise read at xz / 233, / 31 and / 9.1 m (macroNoise, meadow): moisture that drifts over a
+//   slope, patches some 4 m across, and clumps of a metre with tussocks of a third of one.
+// c: albedo, h: the clumps' height 0 .. 1, dry: how much of it has gone to straw. The colours are measured ones (linear,
+// red green blue): a dense ryegrass sward in June about 0.05 0.09 0.03, a grazed or rough one 0.08 0.10 0.04, cured
+// grass 0.16 0.13 0.07. A stretch of grass is far more even in colour than in height: what the eye reads as pattern on
+// a real bank is the shade between the clumps, not a change of hue.
+const WGSL_SWARD = /* wgsl */`
+struct Sward { c: vec3f, h: f32, dry: f32 }
+const GRASS_MEAN = vec3f(0.066, 0.092, 0.048);              // (mean albedo of the GRASS material)
+fn swardAt(n60: vec4f, n9: vec4f, n2: vec4f, cav: f32, mown: f32) -> Sward {
+  var s: Sward;
+  let moist = sat(0.5 + (n60.r - 0.5) * 1.7 + (n9.r - 0.5) * 0.7 + cav * 1.2);
+  let clump = (n2.r - 0.5) * 2.4 + (n9.r - 0.5) * 1.1;
+  s.h = sat(0.5 + clump + (0.38 - n2.g) * 0.55);
+  // broad-leaved grasses in the damp and the hollows, finer and paler ones where it dries out
+  let broad = sat(moist * 0.75 + (n2.r - 0.5) * 1.5 + 0.1);
+  var c = mix(vec3f(0.079, 0.099, 0.036), vec3f(0.046, 0.077, 0.024), broad);
+  s.dry = smoothstep(0.5, 1.0, (1.0 - moist) * 0.75 + n2.g * 0.35 + (n9.g - 0.39) * 0.3) * (1.0 - 0.75 * mown);
+  c = mix(c, vec3f(0.152, 0.128, 0.066), s.dry * 0.6);
+  c = mix(c, vec3f(0.056, 0.09, 0.028), mown * 0.55);
+  // the clumps' own shade: their feet dark, their heads in the light
+  s.c = c * mix(0.68 + 0.6 * s.h, 0.9 + 0.2 * s.h, mown);
+  return s;
+}`;
+
 // Material-layer helpers shared by terrain and road shaders (need the frame bindings).
 const WGSL_LAYERS = /* wgsl */`
+${WGSL_SWARD}
 struct Lay { c: vec3f, h: f32, n: vec2f, r: f32, ao: f32 }
 fn gradK() -> f32 { return select(1.0, view.misc2.x, view.misc2.x > 0.0); }
 fn lay(layer: i32, uv: vec2f, gx0: vec2f, gy0: vec2f) -> Lay {
@@ -464,6 +492,33 @@ fn hblend(a: Lay, b: Lay, t: f32) -> Lay {
   let k = sat((t - 0.5) * 2.2 + 0.5 + (b.h - a.h) * 1.1 * (1.0 - abs(t * 2.0 - 1.0)));
   return layMix(a, b, k);
 }
+// Natural ground without its repeat. The contours of a slow noise cut the ground into patches one or two tiles across.
+// Each patch reads the material from its own place in the tile, mirrored or not, and where two meet the taller texture
+// wins, so there is neither a grid nor a visible join. Only for materials without a direction or a layout of their own
+// (no planks, panels or concrete streaks): a patch may be flipped, never turned, so bedding in rock stays level.
+struct Patch { id: f32, t: f32 }
+fn patchOf(n: f32) -> Patch { let k = n * 10.0; return Patch(floor(k), smoothstep(0.62, 1.0, fract(k))); }
+fn patchNoise(uv: vec2f) -> vec2f { return uv * 0.045 + vec2f(0.17, 0.43); }
+// xy = the tile coordinates the patch reads, zw = its mirroring
+fn patchUV(uv: vec2f, id: f32) -> vec4f {
+  let h = hash22(vec2f(id * 3.7 + 1.0, id * 1.3 + 8.0));
+  let m = select(vec2f(-1.0), vec2f(1.0), fract(h * 8.0) > vec2f(0.5));
+  return vec4f(uv * m + h, m);
+}
+fn layPatch(layer: i32, uv: vec2f, gx: vec2f, gy: vec2f, id: f32) -> Lay {
+  let q = patchUV(uv, id);
+  var l = lay(layer, q.xy, gx * q.zw, gy * q.zw);
+  l.n *= q.zw;
+  return l;
+}
+fn layWild(layer: i32, uv: vec2f, gx: vec2f, gy: vec2f) -> Lay {
+  // a tile only a few pixels across has already melted into its average
+  if (max(dot(gx, gx), dot(gy, gy)) > 0.03) { return lay(layer, uv, gx, gy); }
+  let k = patchOf(textureSampleGrad(noiseTex, sampAniso, patchNoise(uv), gx * 0.045, gy * 0.045).r);
+  let a = layPatch(layer, uv, gx, gy, k.id);
+  if (k.t <= 0.0) { return a; }
+  return hblend(a, layPatch(layer, uv, gx, gy, k.id + 1.0), k.t);
+}
 struct Macro { m400: vec4f, m60: vec4f, m9: vec4f }
 fn macroNoise(xz: vec2f, gx: vec2f, gy: vec2f) -> Macro {
   var m: Macro;
@@ -472,26 +527,28 @@ fn macroNoise(xz: vec2f, gx: vec2f, gy: vec2f) -> Macro {
   m.m9 = textureSampleGrad(noiseTex, sampAniso, xz / 31.0 + vec2f(0.71, 0.53), gx / 31.0, gy / 31.0);
   return m;
 }
-// Shade the grass and the turf together. Dry tips follow the small clumps,
-// while soil moisture varies across an entire hollow or bank.
-fn turfTone(m60: vec4f, m9: vec4f, cav: f32, mown: f32) -> vec3f {
-  let dry = smoothstep(0.34, 0.71, 0.46 * m60.g + 0.30 * m9.g + 0.31 * m9.r - cav * 1.2);
-  let grass = mix(vec3f(0.65, 0.95, 0.90), vec3f(1.45, 1.17, 0.67), dry);
-  let tuft = 0.73 + 0.48 * m9.a + 0.34 * (m60.r - 0.5);
-  let hay = smoothstep(0.52, 0.79, m9.r + (m60.r - 0.5) * 0.68) * (1.0 - mown * 0.72);
-  return mix(grass, vec3f(1.87, 1.36, 0.92), hay) * tuft;
-}
-// Meadow grass. Terrain and verges call this with the same inputs so they meet without a seam.
-// beyond = metres outside the barrier line (negative inside the circuit corridor). Layer 3 is MAT.GRASS (textures.js
-// imports this module, so the index is written out).
-fn meadow(xz: vec2f, gx: vec2f, gy: vec2f, dist: f32, cav: f32, alpine: f32, beyond: f32, m: Macro) -> Lay {
-  var grass = lay(3, xz / 2.3, gx / 2.3, gy / 2.3);
+// Meadow grass. Terrain and verges call this with the same inputs so they meet without a seam. look: the sine of the
+// view's elevation over the ground; beyond: metres outside the barrier line (negative inside the circuit corridor).
+// Layer 3 is MAT.GRASS (textures.js imports this module, so the index is written out).
+fn meadow(xz: vec2f, gx: vec2f, gy: vec2f, dist: f32, look: f32, cav: f32, beyond: f32, m: Macro) -> Lay {
+  var grass = layWild(3, xz / 2.3, gx / 2.3, gy / 2.3);
   let grassFar = textureSampleGrad(matAlbedo, sampAniso, xz / 17.0, 3, gx * (gradK() / 17.0), gy * (gradK() / 17.0));
-  grass.c = mix(grass.c, grassFar.rgb, 0.5 * smoothstep(6.0, 60.0, dist));
-  let mown = 1.0 - smoothstep(4.0, 9.0, beyond);
-  let gt = turfTone(m.m60, m.m9, cav, mown);
-  grass.c *= mix(gt, vec3f(1.45, 1.22, 0.7), alpine * 0.7);
-  grass.c *= mix(vec3f(1.0), vec3f(0.96, 1.12, 0.85), mown * 0.68);
+  grass.c = mix(grass.c, grassFar.rgb, 0.4 * smoothstep(6.0, 60.0, dist));
+  let mown = 1.0 - smoothstep(4.0, 10.0, beyond + (m.m9.r - 0.5) * 8.0);
+  let n2 = textureSampleGrad(noiseTex, sampAniso, xz / 9.1 + vec2f(0.13, 0.87), gx / 9.1, gy / 9.1);
+  let sw = swardAt(m.m60, m.m9, n2, cav, mown);
+  // the texture carries the blades and the thatch, the sward what grows there
+  grass.c = sw.c * mix(vec3f(1.0), grass.c / GRASS_MEAN, 0.8);
+  // seen from above one looks down between the blades into their shade; along the ground only the lit tips show
+  grass.c *= mix(1.1, 0.72, smoothstep(0.03, 0.55, look));
+  // Close to the camera the blades stand up from it (grass.js, meadow.js) and carry the relief: what is left to see
+  // between them is thatch in their shade, matt and nearly flat. With the texture's full relief it looked embossed.
+  // Rough grass is deeper and drawn further out than the mown verge, so its thatch stays in shade further too.
+  let stands = 1.0 - smoothstep(mix(45.0, 14.0, mown), mix(170.0, 45.0, mown), dist);
+  grass.n *= mix(0.6, 0.22, stands);
+  grass.c *= 1.0 - mix(0.36, 0.28, mown) * stands;
+  grass.r = mix(grass.r, 0.94, 0.7);
+  grass.h = mix(grass.h, sw.h, 0.5);
   return grass;
 }`;
 
@@ -762,4 +819,4 @@ function uploadIndices(label, indices, vertexCount) {
 // ---- shared pass helpers ----
 function halton(i, b) { let f = 1, r = 0; while (i > 0) { f /= b; r += f * (i % b); i = Math.floor(i / b); } return r; }
 
-export { RAIN_HIT_BYTES, WGSL_RAIN_HITS, RAIN_TOP, RAIN_RANGE, WGSL_RAIN_EXPOSURE, WGSL_WET, WGSL_RAIN_RINGS, WGSL_PUDDLES, GBUFFER_FORMATS, DEPTH_FORMAT, HDR_FORMAT, SHADOW_FORMAT, MODEL, VIEW_FLOATS, V, WGSL_VIEW, WGSL_COMMON, WGSL_GBUFFER, WGSL_FRAME_BINDINGS, frameBindGroupLayout, frameBindGroup, WGSL_LAYERS, VERTEX_LAYOUT, gbufferTargets, transparentTargets, DEPTH_MAIN, DEPTH_READ, depthShadow, shadowPrimitive, WGSL_BRDF, WGSL_VIEW_RAY, wgslCatmull5, WGSL_TEMPORAL, WGSL_EXPO_STATE, WGSL_SHOWN_EXPO, WGSL_BLUE_NOISE, blueNoiseView, MeshBuilder, uploadIndices, halton };
+export { RAIN_HIT_BYTES, WGSL_RAIN_HITS, RAIN_TOP, RAIN_RANGE, WGSL_RAIN_EXPOSURE, WGSL_WET, WGSL_RAIN_RINGS, WGSL_PUDDLES, GBUFFER_FORMATS, DEPTH_FORMAT, HDR_FORMAT, SHADOW_FORMAT, MODEL, VIEW_FLOATS, V, WGSL_VIEW, WGSL_COMMON, WGSL_GBUFFER, WGSL_FRAME_BINDINGS, frameBindGroupLayout, frameBindGroup, WGSL_LAYERS, WGSL_SWARD, VERTEX_LAYOUT, gbufferTargets, transparentTargets, DEPTH_MAIN, DEPTH_READ, depthShadow, shadowPrimitive, WGSL_BRDF, WGSL_VIEW_RAY, wgslCatmull5, WGSL_TEMPORAL, WGSL_EXPO_STATE, WGSL_SHOWN_EXPO, WGSL_BLUE_NOISE, blueNoiseView, MeshBuilder, uploadIndices, halton };

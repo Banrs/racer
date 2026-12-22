@@ -917,7 +917,12 @@ fn onCar(p: vec3f) -> bool {
           let hz = view.camRight.w / max(textureLoad(hiz, hp, 0).r, 1e-7);
           take = !onCar(view.camPos.xyz + viewRay((vec2f(hp) + 0.5) / view.size.xy) * hz);
         }
-        if (take) { L = prevLight(puv); done = true; }
+        if (take) {
+          // (several times brighter than white: a lamp's own face. Its light reaches every surface through the lamp list
+          // already, so the ray asks the world, which leaves lamps out: counted twice, every floodlight stood in a
+          // ragged halo on the roof beside it)
+          L = prevLight(puv); done = luma(L) * view.preExp.x < 4.0;
+        }
       }
     }
     if (!done) {

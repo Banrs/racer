@@ -58,6 +58,14 @@ fn aggregateDiffuse(vl: f32, nv: f32, nl: f32, rough: f32) -> f32 {
   let sigma2 = sq(0.88 * rough * rough);
   let back = sat((vl - nv * nl) / max(0.1, max(nl, nv)));
   return 1.0 + sigma2 * (0.45 * back / (sigma2 + 0.09) - 0.5 / (sigma2 + 0.33));
+}
+// The same return for soil, rock, turf and concrete, scaled to keep its mean over the usual sun and view angles near 1
+// (their albedos were set against a Lambert surface). Seen with the sun behind the camera such ground looks flat and
+// bright, against the sun darker and more modelled. Smooth surfaces stay Lambert.
+fn roughDiffuse(vl: f32, nv: f32, nl: f32, rough: f32) -> f32 {
+  let sigma2 = sq(0.88 * rough * rough);
+  let mean = 1.0 + sigma2 * (0.135 / (sigma2 + 0.09) - 0.5 / (sigma2 + 0.33));
+  return mix(1.0, aggregateDiffuse(vl, nv, nl, rough) / mean, 0.75 * smoothstep(0.55, 0.8, rough));
 }`;
 
 export { integrateGGX, WGSL_REFLECTANCE };

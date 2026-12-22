@@ -24,6 +24,20 @@ Chrome 159 on an M4 Pro ran the original `c11da55e6b` bundle and `664b165a09` at
 
 Triangles include direct and indirect indexed submissions to the main G-buffer. Shadow maps, mirrors, non-indexed draws, pixel shading and compute work fall outside this counter. The reflection count covers rays passed to the world tracer after screen-space tests. Rain candidates count the drops considered for streaks, before fine culling. These quantities measure different work. A given percentage change in any one of them does not predict the change in frame time.
 
+## Cost of the December 2026 graphics work
+
+GPU time for one frame at 1920 × 1080 High on the M4 Pro, from a fixed camera, with nothing else on the GPU. Each figure is the lower of two runs, except the Nordschleife's new one (median of ten, after the plants' culling moved into one pass; single runs varied by 1.4 ms). The other four were taken before that move. "Before" is commit `321baa1`.
+
+| View | Before (ms) | After (ms) |
+| --- | ---: | ---: |
+| Nordschleife, woods, s = 12,380 m | 12.4 | 14.4 |
+| Val d’Arvenne, woods, s = 2,500 m | 13.8 | 15.1 |
+| Sarthe, pit straight | 10.7 | 10.9 |
+| Spa, pit straight | 11.6 | 12.1 |
+| Nürburgring 24h, pit straight | 11.4 | 11.6 |
+
+The rise in the woods comes from the new broadleaf trees, the undergrowth and the grass behind the barriers. These are still frames without a pack of cars close by; sustained frame rates were not measured.
+
 ## What changed
 
 - Cars near the player keep full detail. Dense pack meshes, distant circuit geometry, terrain quadrants and wind-blurred vegetation get separate visibility and detail tests. Steering, collision, the racing surface used by physics and AI stay independent of those tests.

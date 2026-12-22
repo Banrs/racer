@@ -654,25 +654,27 @@ fn rutH(t: vec4f) -> f32 {
       L = layMix(asphalt(p.xz / 0.9, gx / 0.9, gy / 0.9), asphalt2(p.xz, gx, gy), patchMask);
     }
     let fine = nz2(p.xz / 2.7, gx / 2.7, gy / 2.7);
-    // one surface, resurfaced this season: no lane joints, saw cuts, cracks or patched sections, no stains. What a
-    // new surface does show: the passes of the paver (bands about 4.5 m wide along the track, each a shade apart,
+    // one surface, well kept and a season into its use: no lane joints, saw cuts, cracks or patched sections, no
+    // stains. What it does show: the passes of the paver (bands about 4.5 m wide along the track, each a shade apart,
     // meeting without a seam), and a faint large-scale variation in tone.
     let mLong = nz2(vec2f(s / 260.0, d / 37.0), vec2f(dux.x / 260.0, dux.y / 37.0), vec2f(duy.x / 260.0, duy.y / 37.0));
     let mMid = nz2(p.xz / 19.0, gx / 19.0, gy / 19.0);
     let lane = (d + 40.0) / 4.5;
     let lf = fract(lane); let li = floor(lane);
     let tone = mix(hash21(vec2f(li, 3.1)), hash21(vec2f(li + 1.0, 3.1)), smoothstep(0.85, 1.0, lf)) - 0.5;
-    var alb = L.c * (0.82 + 0.36 * mLong.r) * (0.85 + 0.30 * mMid.r) * (1.0 + 0.14 * tone);
+    // (a season's traffic has begun to wear the binder off the stone: a shade lighter than new, not yet pale)
+    var alb = L.c * 0.92 * (0.85 + 0.30 * mLong.r) * (0.88 + 0.24 * mMid.r) * (1.0 + 0.13 * tone);
     var rough = L.r;
-    // The racing line has a faint sheen. Sliding tyres leave the actual marks below.
+    // The racing line is rubbered in: soft-edged, a shade darker and smoother, streaked along the direction of travel,
+    // and strongest where the cars brake and corner. Sliding tyres leave the actual marks below.
     let lo = d - t0.y;
     let streak = nz2(vec2f(s / 95.0, d / 2.3), vec2f(dux.x / 95.0, dux.y / 2.3), vec2f(duy.x / 95.0, duy.y / 2.3));
     let streak2 = nz2(vec2f(s / 31.0, d / 0.9), vec2f(dux.x / 31.0, dux.y / 0.9), vec2f(duy.x / 31.0, duy.y / 0.9));
     let core = exp(-sq(lo / 1.05)); let skirt = exp(-sq(lo / 2.4));
     let load = 0.22 + 0.78 * t0.z;
     let rub = sat((core * 0.75 + skirt * 0.4) * load * (0.5 + 0.75 * streak.a + 0.3 * (streak2.r - 0.5)));
-    alb = mix(alb, vec3f(0.03, 0.03, 0.032), rub * 0.22);
-    rough = mix(rough, 0.5, rub * 0.22);
+    alb = mix(alb, vec3f(0.026, 0.026, 0.028), rub * 0.42);
+    rough = mix(rough, 0.48, rub * 0.36);
     var flatten = rub * 0.15;
     var polish = mix(0.2, 0.31, rub);
     ${bowls ? BOWL_WGSL : ''}
@@ -850,7 +852,7 @@ fn rutH(t: vec4f) -> f32 {
     let beyond = e - run;
     let mac = macroNoise(p.xz, gx, gy);
     let fine = nz2(p.xz / 2.7, gx / 2.7, gy / 2.7);
-    var L = meadow(p.xz, gx, gy, dist, 0.0, 0.0, beyond, mac);
+    var L = meadow(p.xz, gx, gy, dist, abs(view.camPos.y - p.y) / max(dist, 0.1), 0.0, beyond, mac);
     // a kept verge is mown in passes along the track, each laying the blades the other way: bands about 2.4 m wide,
     // alternately a shade lighter and darker (the blades lean toward or away from the eye), out to where the mower
     // stops. Their edges are filtered by the pixel's size, so far bands settle to the mean.
@@ -861,7 +863,7 @@ fn rutH(t: vec4f) -> f32 {
     // (plain soil: the stones of open ground, repeating along the whole lap, do not belong on a kept verge)
     let dirtW = (1.0 - smoothstep(0.03, 0.2, e + (fine.r - 0.5) * 0.14)) * 0.75;
     if (dirtW > 0.0) {
-      var dirt = lay(${MAT.DIRT}, p.xz / 3.1, gx / 3.1, gy / 3.1);
+      var dirt = layWild(${MAT.DIRT}, p.xz / 3.1, gx / 3.1, gy / 3.1);
       dirt.c = mix(dirt.c, vec3f(0.1, 0.082, 0.058), 0.8); dirt.h = mix(dirt.h, 0.4, 0.8);
       L = hblend(L, dirt, dirtW);
     }
@@ -869,7 +871,8 @@ fn rutH(t: vec4f) -> f32 {
     // the open mesh edge, including at sharply angled wall returns.
     let inside = 1.0 - smoothstep(.08,.96,in.shelf);
     let aa = clamp(.5*px,.02,.5);
-    let rMask = smoothstep(-aa,aa,field.mask.y) * inside;
+    // (and no paving climbs a bank: a service road's edge read off the photographs strays up the slope beside it)
+    let rMask = smoothstep(-aa,aa,field.mask.y) * inside * smoothstep(.955,.985,N0.y);
     let loose = field.gravel;
     let gIn = select(smoothstep(-aa,aa,field.mask.x),loose,loose >= 0.) * inside;` :
     `// Arvenne has a constructed bed with a flush concrete lip.
@@ -884,7 +887,7 @@ fn rutH(t: vec4f) -> f32 {
     var grav = Lay(vec3f(0.0), 0.0, vec2f(0.0), 0.0, 0.0);
     var gMask = gIn;
     if (gIn > 0.0) {
-      grav = lay(${MAT.GRAVEL}, p.xz / 1.7, gx / 1.7, gy / 1.7);
+      grav = layWild(${MAT.GRAVEL}, p.xz / 1.7, gx / 1.7, gy / 1.7);
       ${planar ? `if (loose >= 0.) {
         // The contact patch sees the mean. Resolve clumps of turf
         // and individual pebbles only in the mapped mixed margins.
@@ -918,7 +921,7 @@ fn rutH(t: vec4f) -> f32 {
     }`}
     // painted asphalt run-off
     if (rMask > 0.001) {
-      var asp = lay(${MAT.ASPHALT}, p.xz / 0.97, gx / 0.97, gy / 0.97);
+      var asp = layWild(${MAT.ASPHALT}, p.xz / 0.97, gx / 0.97, gy / 0.97);
       asp.c *= 1.12;
       ${planar ? `asp.c=mix(asp.c,field.paint.rgb*(.92+.16*fine.b),field.paint.a*.95);
       asp.r=mix(asp.r,.51,field.paint.a);

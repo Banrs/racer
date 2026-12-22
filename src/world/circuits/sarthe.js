@@ -5,23 +5,24 @@ import { SARTHE_STRUCTURES } from './sarthe_structures.js';
 import { SARTHE_OVERHEAD } from './sarthe_overhead.js';
 
 const ST = SARTHE_STRUCTURES;
-// Grandstands (src/world/trackside/grandstands.js) where the mapped stands are: separate spans on the pit
-// straight and first curve, opposite the pits, with a deeper roof section over the line carrying the main
-// screen; the pit-side and corner stands as separate, smaller buildings in the same language. s: lap positions of the
-// ends, or from: the mapped stands whose lap extent it takes; the distance from the track follows the mapped stands (fit: 'const' keeps it parallel to the track) unless dF
-// is given. One object for the tree-free ground and the structures, so both read the same (cached) plan.
+// Grandstands (src/world/trackside/grandstands.js) where the mapped stands are. s: lap positions of the ends, or from: the
+// mapped stands whose lap extent it takes. dF: how far the front stands from the centre line, one distance or
+// [lap position, distance] pairs; without it the front follows the mapped stands. One object for the tree-free ground
+// and the structures, so both read the same (cached) plan.
 const GRANDSTANDS = {
   stands: ST.stands, margin: 6,
   buildings: [
-    { name: 'Main grandstand', kind: 'main', side: 0, s: [-56, 385], dF: 27, feature: [-22, 24] },
-    { name: 'Dunlop approach', kind: 'medium', side: 0, s: [416, 634], dF: 52 },
-    { name: 'Tribune 23', kind: 'medium', side: 0, s: [-296, -222] },             // follows the mapped stand, whose far corner meets the barrier; ends within the remap's ~2 m
-    { name: 'Pit-side stand', kind: 'medium', side: 1, s: [310, 357], dF: 30 },
-    { name: 'Tribune 9', kind: 'corner', side: 0, from: ['Tribune 9'] },
-    { name: 'Tribune 8', kind: 'terrace', side: 0, from: ['Tribune 8 (Panorama)'], fit: 'const' },
-    { name: 'Tribunes 4 to 7', kind: 'corner', side: 0, from: ['Tribune 7', 'Tribune 6', 'Tribune 5', 'Tribune 4'] },
-    { name: 'Tribune 3', kind: 'terrace', side: 0, from: ['Tribune 3 (La Chapelle)'], fit: 'const' },
-    { name: 'Tribune 1', kind: 'terrace', side: 0, from: ['Tribune 1 (Tertre Rouge)'], fit: 'const' },
+    // The mapped Tribunes 14 to 21, eight stands in a row opposite the pits, rebuilt as one: a single building along the
+    // whole start straight that turns with the track into the first curve
+    { name: 'Grande tribune', kind: 'grand', side: 0, s: [-14, 438], dF: [[-14, 28.5], [280, 28.5], [340, 29.5], [390, 33], [438, 37.5]] },
+    { name: 'Dunlop approach', kind: 'row', side: 0, from: ['Tribune 12', 'Tribune 11', 'Tribune 10'] },
+    { name: 'Tribune 23', kind: 'row', side: 0, s: [-296, -222] },             // follows the mapped stand, whose far corner meets the barrier; ends within the remap's ~2 m
+    { name: 'Pit-side stand', kind: 'row', side: 1, s: [310, 357], dF: 30 },
+    { name: 'Tribune 9', kind: 'slim', side: 0, s: [899, 946], dF: [[899, 53.7], [946, 46]] },
+    { name: 'Tribune 8', kind: 'terrace', side: 0, s: [970, 1036], dF: 50.7 },
+    { name: 'Tribunes 4 to 7', kind: 'low', side: 0, from: ['Tribune 7', 'Tribune 6', 'Tribune 5', 'Tribune 4'] },
+    { name: 'Tribune 3', kind: 'bank', side: 0, s: [1252, 1300], dF: 69.3 },
+    { name: 'Tribune 1', kind: 'bank', side: 0, s: [1576, 1622], dF: 38.7 },
   ],
 };
 
@@ -92,8 +93,7 @@ const SARTHE = {
   venue: {
     stadium: { start: -740, end: 1720, signals: [[-442,0],[-133,0],[94,1],[302,0],[556,0],[795,1],[1184,0]] },
     // the paddock's extent; the pit lane and its markings follow their own route in sarthe_circuit.bin
-    pits: { lane: [-113,393] },
-    pitWing: true,                       // the pit building under a wing roof like the grandstand's (trackside.js)
+    pits: { lane: [-113,393], storeys: 2, paddock: 88 },
     // the surveyed footbridges (the first one carries the game's wordmark); the Passerelle after the Dunlop chicane
     // (OSM w256129642) is the Dunlop bridge, a tyre-shaped arch
     bridges: SARTHE_OVERHEAD.bridges.map((b, i) => [b.s, i === 0 ? 'wordmark' : 'circuit', b.kind]),
@@ -108,7 +108,7 @@ const SARTHE = {
       ['mulsanne', 0], ['indianapolis', 1], ['arnage', 0], ['raccord_chicane1', 1], ['raccord_chicane2', 0], ['raccordement1', 1], ['raccordement2', 0]],
     paddockMasts: { from: -140, to: 230, step: 92, side: 1, gap: 78, height: 30 },
     delineators: 24,
-    marshal: { from: 180, every: 330 },
+    marshal: { every: 330 },
     boards: ['passerelle_chicane1', 'premiere_chicane1', 'deuxieme_chicane1', 'mulsanne', 'indianapolis', 'arnage', 'raccord_chicane1'],
     houses: [
       [['mulsanne', 0, 'start'], [[-60, 70, 0.2, 12, 9, 6.0], [-10, 92, -0.1, 14, 9, 6.4], [40, 84, 0.3, 10, 8, 5.6], [-110, 60, 0.0, 11, 8, 5.8]]],

@@ -52,12 +52,13 @@ for (const def of CIRCUITS) {
           ok=true;
           // Each run must also have a rendered front face connecting
           // the same two endpoints (the Armco lip is recessed 22 mm).
+          // Look at every line: a short segment's face also lies within
+          // the reach of its neighbour.
           if (label==='barrier' && !seen.has(seg)) {
             const x=seg.x, z=seg.z, u=x+seg.dx, w=z+seg.dz;
             if (Math.min(at(v,a,x,z),at(v,b,x,z),at(v,c,x,z)) < .03**2 &&
                 Math.min(at(v,a,u,w),at(v,b,u,w),at(v,c,u,w)) < .03**2) seen.add(seg);
           }
-          if (seen.has(seg)) break;
         }
         if (!ok) assert.fail(label+' crosses a gap at '+v[a]+', '+v[a+2]);
       }

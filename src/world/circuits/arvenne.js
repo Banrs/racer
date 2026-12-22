@@ -176,19 +176,26 @@ const ARVENNE = {
   // ---- venue (see src/world/trackside/trackside.js)
   venue: {
     grandstand: { a0: -46, a1: 262 },
-    pits: { a0: -130, a1: 230, lane: [-186, 286] },
+    pits: { a0: -130, a1: 230, lane: [-186, 286], storeys: 2, paddock: 88 },
     // footbridges only where a real circuit has one: this circuit is fictional, so none
     bridges: [],
     // corner stands: [position, side (0 left, 1 right), gap behind the barrier, length, rows]
     stands: [
-      [['tribunes', 40, 'start'], 0, 5, 70, 12], [['esseR', 30, 'start'], 0, 5, 50, 9], [['bascule', 35, 'start'], 0, 5, 54, 9],
-      [['torrentA', 0, 'start'], 1, 5, 60, 10], [['lac', 20, 'start'], 0, 6, 80, 12], [['belvedere', 40, 'start'], 0, 5, 60, 10], [['chaletsA', 5, 'start'], 0, 5, 56, 10],
+      [['tribunes', 40, 'start'], 0, 5, 108, 14], [['esseR', 30, 'start'], 0, 5, 84, 11], [['bascule', 35, 'start'], 0, 5, 84, 11],
+      [['torrentA', 0, 'start'], 1, 5, 92, 12], [['lac', 20, 'start'], 0, 6, 124, 16], [['belvedere', 40, 'start'], 0, 5, 92, 12], [['chaletsA', 5, 'start'], 0, 5, 84, 12],
     ],
     // floodlight masts before and after these corners (and mid-corner on long ones): [segment id, side]
     lit: [['tribunes', 0], ['esseL', 1], ['esseR', 0], ['bascule', 0], ['torrent1', 0], ['torrentB', 1], ['lac', 0], ['promL', 1], ['promR', 0], ['alpage', 1], ['belvedere', 0], ['sweepL', 1], ['telepherique', 0], ['chalets1', 1], ['chaletsB', 0]],
     paddockMasts: { from: -160, to: 270, step: 86, side: 1, gap: 78, height: 30 },
-    marshal: { from: 180, every: 330 },
+    marshal: { every: 330 },
     boards: ['esseL', 'bascule', 'torrent1', 'lac', 'belvedere', 'chalets1', 'tribunes'],
+    // paved ground beyond the barriers: areas and roads through points [metres along the start straight, metres left of it]
+    paving: [
+      { road: [[-190, 88], [90, 90], [330, 88], [430, 112], [560, 178]], width: 7 },
+      { road: [[-30, 60], [-30, 92]], width: 9 }, { road: [[236, 60], [236, 92]], width: 9 }, { road: [[100, 60], [100, 100]], width: 14 },
+      { area: [[-60, 100], [214, 100], [214, 176], [-60, 176]] },
+      { road: [[-140, -74], [-230, -92], [-330, -150]], width: 7 },
+    ],
     // houses: [anchor, [[ds, d, yaw, width, depth, height], ...]]
     houses: [
       [['chalets2', 0, 'start'], [[-40, -62, 0.3, 11, 8, 5.2], [10, -78, -0.2, 13, 9, 5.8], [60, -66, 0.5, 10, 7.5, 5.0], [-90, -84, 0.1, 12, 8, 5.4], [110, -90, -0.4, 14, 9, 6.0]]],

@@ -24,10 +24,11 @@ const SHAPE_RES = 128, DETAIL_RES = 128, WEATHER_RES = 1024, SHADOW_RES = 256, N
 // deep ones, the light diffused through a thick cloud, are nearly isotropic), and MS_GAIN, the energy of the orders
 // beyond the last (the tail of the series a^o: 1 + a^5 / (1 - a) / (a + a^2 + a^3 + a^4)). The octaves fall off
 // exponentially with depth, but light diffusing through a thick cloud falls off as 1 / depth: DIFFUSE_K = 3/4 (1 - g)
-// of the two-stream (Eddington) diffuse transmission 1 / (1 + 3/4 (1 - g) tau), with g = 0.88 the mean cosine of
+// of the two-stream (Eddington) diffuse transmission 1 / (1 + 3/4 (1 - g) tau), 0.09 with g = 0.88 the mean cosine of
 // the droplet phase below. It keeps the deep body and the base of a cumulus lit by the light that crossed it, and a
-// sunlit face about as bright as a white card (a thick cloud's albedo is near 1).
-const OCTAVES = 5, OCT_A = '0.7', OCT_B = '0.5', OCT_K = '1.0, 0.75, 0.4, 0.18, 0.06', MS_GAIN = '1.3', DIFFUSE_K = '0.09';
+// sunlit face about as bright as a white card (a thick cloud's albedo is near 1). It is set above that value, by eye:
+// at 0.09 the base of a deep cumulus was as white as its top, where a real one is grey.
+const OCTAVES = 5, OCT_A = '0.7', OCT_B = '0.5', OCT_K = '1.0, 0.75, 0.4, 0.18, 0.06', MS_GAIN = '1.3', DIFFUSE_K = '0.16';
 const STORE = () => GPUTextureUsage.STORAGE_BINDING | GPUTextureUsage.TEXTURE_BINDING;
 
 // Uniforms shared by every cloud shader and by the lighting pass.
@@ -259,6 +260,8 @@ var<private> gScT: f32 = 300.0;
 var<private> gE: f32 = -1e4;
 var<private> gS: f32 = -1e4;
 var<private> gZ: f32 = 0.0;
+// gRe: how far (m) erode() moves the surface about its mean
+var<private> gRe: f32 = 120.0;
 // The land under the clouds: x its height, y the altitude below which it hides the sun (the shadow of the peaks at a
 // low sun), z how strongly the relief here lifts air into cloud (0 over the valley, 1 over the high ridges).
 fn terrAt(xz: vec2f) -> vec3f {
@@ -316,7 +319,7 @@ fn weather(xz: vec2f) -> vec2f {
   gA = clamp(0.3 * max(gT, 350.0), 40.0, 450.0);
   gSc = 0.0;
   let depth = max(cu.layer.y - cu.layer.x, 1.0);
-  var c = vec2f(smoothstep(0.0, 200.0, dIn), min((max(gT, 300.0) + gA) / depth, 1.0));
+  var c = vec2f(smoothstep(0.0, 200.0, dIn), min((max(gT, 300.0) + gA + 95.0) / depth, 1.0));   // (95: the most erode() grows it)
   // Stratocumulus: closed mesoscale cells (Wood & Hartmann 2006, J. Climate 19), each a lump of cloud thickest in its
   // middle and thinning toward the seams between cells, which open into gaps where the cover is low (from below:
   // darker centres, brighter seams). Cells of about 2 km with smaller ones among them (over land, where the
@@ -336,7 +339,7 @@ fn weather(xz: vec2f) -> vec2f {
     gA = mix(gA, 0.3 * gScT, sc);
     gC = mix(gC, gScT, sc);
     gH = mix(gH, 700.0, sc);
-    c = mix(c, vec2f(smoothstep(seam, seam + 0.06, cell), (gScT + gA) / depth), sc);
+    c = mix(c, vec2f(smoothstep(seam, seam + 0.06, cell), (gScT + gA + 95.0) / depth), sc);
   }
   return c;
 }
@@ -412,20 +415,22 @@ fn baseDensity(xz: vec2f, h: f32, hf: f32, wx: vec2f) -> f32 {
   gE = min(dome, z);
   gS = gE;
   gZ = sat(z / gC);
-  if (over <= 0.0 && (gE < -gA)) { return 0.0; }
+  gRe = clamp(gC * 0.34, 90.0, 210.0);
+  let grow = 0.45 * gRe;
+  if (over <= 0.0 && gE < -gA - grow) { return 0.0; }
   let fs = mix(clamp(1500.0 / max(gH, 150.0), 1.0, 4.0), 1.0, over);
   let q = vec3f(xz.x + cu.wind.x, h, xz.y + cu.wind.y) * fs / SHAPE_TILE;
   let s = textureSampleLevel(shapeTex, rep, q.xzy, 0.0);
   // billows of ~1 km, 500 m and 250 m (at fs = 1) on the large Perlin-Worley swell; little at the base
   let B = s.r * 0.15 + s.g * 0.3 + s.b * 0.35 + s.a * 0.2;
   let n = clamp(remap(B, 0.37, 0.61, -1.0, 1.0), -1.0, 1.0);
-  let amp = gA * mix(0.29, 1.0, smoothstep(0.0, 0.54, gZ));
+  let amp = gA * mix(0.6, 1.0, smoothstep(0.0, 0.4, gZ));
   // Pockets of drier air lift the condensation level. A gradual
   // transition in density keeps a single long step through the fringe
   // translucent, especially when looking almost along the cloud base.
   let lift = (s.r - 0.38) * 135.0 + (s.a - 0.5) * 61.0;
-  gS = min(dome + amp * n, z - lift);
-  let shell = sat(gS / clamp(gC * 0.29, 105.0, 225.0));
+  gS = min(dome + amp * n + grow, z - lift);
+  let shell = sat(gS / clamp(gC * 0.36, 130.0, 300.0));
   let lumps = shell * (0.4 + 0.6 * shell);
   if (over <= 0.0) { return lumps; }
   // A rain deck is not a slab. It is a continuous sheet of uneven thickness (thin, bright places and heavy, dark
@@ -476,14 +481,29 @@ fn erode(b: f32, xz: vec2f, h: f32, hf: f32, dist: f32) -> f32 {
   let q = vec3f(xz.x + cu.wind.x * 1.3, h - cu.wind.w, xz.y + cu.wind.y * 1.3) / DETAIL_TILE;
   let sw = textureSampleLevel(detailTex, rep, q.xzy * 0.37, 0.0).a;
   let dn = textureSampleLevel(detailTex, rep, q.xzy + (sw - 0.5) * vec3f(0.17, -0.09, 0.12), 0.0).rgb;
-  let f = sat(0.5 + 1.42 * (dn.r * 0.49 + dn.g * 0.36 + dn.b * 0.15 - 0.5));
+  var v = dn.r * 0.49 + dn.g * 0.36 + dn.b * 0.15 - 0.5;
+  // Close by, an octave finer still (lumps of 15 to 50 m, swirled by the same gradient): a cloud a kilometre overhead
+  // spans half the sky, and without it its edge is as smooth as a snow patch.
+  let close = 1.0 - smoothstep(3500.0, 9000.0, dist);
+  if (close > 0.0) {
+    let fine = textureSampleLevel(detailTex, rep, q.xzy * 3.7 + (sw - 0.5) * vec3f(0.5, 0.4, -0.3), 0.0).rg;
+    v += close * 0.6 * (fine.r * 0.6 + fine.g * 0.4 - 0.5);
+  }
+  let f = sat(0.5 + 2.35 * v);
   var zc = hf * 4.0;
   if (cu.extra.z != 1.0) { zc = mix(gZ, hf * 4.0, cu.extra.z); }
   let dm = mix(f, 1.0 - f, smoothstep(0.1, 0.5, zc));
   // (a closed rain deck is amorphous: its thin, even sheet would be eaten through to the sky by the erosion that
   // gives a cumulus its edges, so under it only the ragged base keeps a little)
-  let e = 0.78 * (1.0 + 0.3 * sat(1.0 - zc * 4.0)) * (1.0 - smoothstep(0.5, 0.95, b)) * dm * (1.0 - smoothstep(30000.0, 60000.0, dist)) * (1.0 - 0.85 * cu.extra.z * sat(1.0 - hf * 3.0) - 0.97 * cu.extra.z * sat(hf * 3.0));
-  return sat(remap(b, e, 1.0, 0.0, 1.0));
+  let e = 0.92 * (1.0 + 0.3 * sat(1.0 - zc * 4.0)) * (1.0 - smoothstep(0.5, 0.95, b)) * dm * (1.0 - smoothstep(30000.0, 60000.0, dist)) * (1.0 - 0.85 * cu.extra.z * sat(1.0 - hf * 3.0) - 0.97 * cu.extra.z * sat(hf * 3.0));
+  let deck = sat(remap(b, e, 1.0, 0.0, 1.0));
+  if (cu.extra.z >= 1.0) { return deck; }
+  // A heap's surface is displaced by the detail, in metres, over a reach that scales with the cloud (gRe; the dome was
+  // grown by its mean in baseDensity, so the cloud keeps its size), and is dense within tens of metres of that
+  // surface. Eaten out of a density that ramps over hundreds of metres, the same detail barely moved the outline.
+  let far = smoothstep(20000.0, 45000.0, dist);
+  let d1 = sat((gS - gRe * mix(dm, 0.45, far)) / (45.0 + 0.004 * dist));
+  return mix(d1 * (0.45 + 0.55 * b), deck, cu.extra.z);
 }`;
 
 // ---- marching ----------------------------------------------------------------------------------------------
@@ -799,7 +819,7 @@ fn marchClouds(rd: vec3f, n: i32, ls: i32, jit: f32, ljit: f32, tMax: f32) -> Cl
         // are weighted by the dimensional profile, how far into a cloud the point lies (0 on its outskirts): a thin
         // edge keeps only its single scattering, bright with the sun behind it (the silver lining) and dim beside it,
         // instead of every cloud wearing a glowing outline.
-        let msV = sat(0.24 + sIn / 245.0);
+        let msV = sat(0.12 + sIn / 200.0);
         var msHi = 0.0;
         for (var o = 1; o < ${OCTAVES}; o++) { msHi += ph[o] * exp(-pow(${OCT_B}, f32(o)) * od); }
         let diffuse = 1.0 / (PI * (1.0 + ${DIFFUSE_K} * od));
@@ -861,7 +881,7 @@ fn marchClouds(rd: vec3f, n: i32, ls: i32, jit: f32, ljit: f32, tMax: f32) -> Cl
       // (the last few per cent: the cloud beyond is taken as bright as here and closes the pixel, rather than marched
       // on through a thin rain deck for a light it can barely change)
       if (T < 0.03) { acc += T * S; apSum += ts * T; apW += T; T = 0.0; break; }
-    } else if (gE < -gA - 2.0 * dt || over > 0.0) {
+    } else if (gE < -gA - 0.45 * gRe - 2.0 * dt || over > 0.0) {
       // (the next step is doubled over clear air, well outside every cloud's envelope and its billows, or in a closed
       // deck, which has no edges; its sample is jittered over its whole length like any other's)
       stretch = 2.0;

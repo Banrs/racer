@@ -631,9 +631,17 @@ fn domeClouds(dir: vec3f) -> vec4f {
 }
 // Un-jittered screen uv: the cloud and froxel buffers are traced without the TAA offset.
 fn stableUV(uv: vec2f) -> vec2f { return uv - view.jitter.xy * vec2f(0.5, -0.5); }
+// The traced cloud buffer at a screen position. On Medium the four pixels of a tile are traced in turn, and along a
+// cloud's edge they settle on four slightly different values: four taps a pixel apart average that pattern away.
+fn tracedClouds(uv: vec2f) -> vec4f {
+  if (cu.extra.x < 4.0) { return textureSampleLevel(cloudTex, lin, uv, 0.0); }
+  let h = 0.5 / vec2f(textureDimensions(cloudTex));
+  return 0.25 * (textureSampleLevel(cloudTex, lin, uv + h, 0.0) + textureSampleLevel(cloudTex, lin, uv - h, 0.0)
+    + textureSampleLevel(cloudTex, lin, uv + vec2f(h.x, -h.y), 0.0) + textureSampleLevel(cloudTex, lin, uv + vec2f(-h.x, h.y), 0.0));
+}
 // Clouds for a screen pixel: the traced buffer when the layer is ray-marched, else the panorama.
 fn screenClouds(uv: vec2f, ray: vec3f) -> vec4f {
-  if (cu.march.w > 0.5 && view.pad.z < 0.5) { return textureSampleLevel(cloudTex, lin, stableUV(uv), 0.0); }
+  if (cu.march.w > 0.5 && view.pad.z < 0.5) { return tracedClouds(stableUV(uv)); }
   if (view.pad.z > 0.5 || ray.y < 0.0) { return domeClouds(ray); }
   // Panorama-only sky. Move the fine wisps with the cloud base. Rebuild
   // the smooth density and radiance with a cubic B-spline (four bilinear
@@ -868,8 +876,12 @@ fn shadeLit(in: FsOut) -> vec4f {
   let film = select(0.0, f32(roadLayer >> 4u) / 15.0, model == ${MODEL.ROAD});
   let f0 = mix(vec3f(mix(0.04, 0.0204, film)), albedo, metal);
   let diffC = albedo * (1.0 - metal);
-  let a = rough * rough;
   let foliage = model == ${MODEL.FOLIAGE} || model == ${MODEL.GRASS};
+  // A crown or a sward glints from leaf to leaf, each at its own angle. Once a pixel holds several, their one mean
+  // normal would mirror the sun like a varnished sheet (against the light whole treetops and verges went white), so the
+  // lobe takes in the spread of the leaves. (A wet leaf keeps the narrow lobe of its film of water.)
+  var a = rough * rough;
+  if (foliage) { a = mix(a, max(a, mix(select(0.42, 0.65, model == ${MODEL.GRASS}), 0.85, smoothstep(4.0, 40.0, dist))), smoothstep(0.25, 0.45, rough)); }
 
   // the sun's colour is taken at the pixel's altitude: high ground still catches red light after the valley has lost it
   // (below the top of a closed deck no direct sun reaches the surface: sunE is only multiplied by shadow/openF, zero
@@ -908,8 +920,11 @@ fn shadeLit(in: FsOut) -> vec4f {
     let Hh = hlv * inverseSqrt(max(dot(hlv, hlv), 1e-8));
     nh = sat(dot(N, Hh)); vh = sat(dot(Vv, Hh));
     F = F_Schlick(f0, vh);
-    spec = F * (D_GGX(nh, a) * V_Smith(nv, nl, a));
-    direct = (diffC / PI * (vec3f(1.0) - F) + spec) * nl;
+    // (the matt ground, turf and thatch and earth, is deep in stalks and crumbs that hide its glancing reflection)
+    let matt = select(1.0, 1.0 - 0.85 * smoothstep(0.84, 0.92, rough), model == ${MODEL.LIT});
+    spec = F * (D_GGX(nh, a) * V_Smith(nv, nl, a)) * matt;
+    let grain = select(1.0, roughDiffuse(dot(Vv, L), nv, nl, rough), model == ${MODEL.LIT});
+    direct = (diffC / PI * (vec3f(1.0) - F) * grain + spec) * nl;
   }
   // ---- ambient
   // sky from the probe (upper hemisphere), plus light bounced off the ground below
@@ -999,7 +1014,7 @@ fn shadeLit(in: FsOut) -> vec4f {
     let openF = tsSun.x * cloudV;
     if (directOn) {
       // thin leaves: wrapped diffuse plus light transmitted from behind
-      let wrap = sat((ndl + 0.45) / 1.45);
+      let wrap = sat((ndl + 0.3) / 1.3);
       let bk = sat(dot(ray, L)); let bk2 = bk * bk;
       let back = sat(-ndl) * 0.9 + (bk2 * bk2 * bk2) * 0.6;
       let trans = albedo * vec3f(1.35, 1.25, 0.55) * back * param;
@@ -1038,7 +1053,7 @@ fn shadeLit(in: FsOut) -> vec4f {
     // reaches a shaded needle falls with how deep it sits (the baked occlusion), and none of it exists where the
     // whole tree stands in the shadow of a mountain or under cloud.
     if (model == ${MODEL.FOLIAGE} && sunUp && openF > 0.0) {
-      ambient += diffC / PI * vec3f(1.12, 1.06, 0.62) * sunE * (0.4 * mat.b * mat.b * openF * (1.0 - shadow));
+      ambient += diffC / PI * vec3f(1.12, 1.06, 0.62) * sunE * (0.24 * mat.b * mat.b * openF * (1.0 - shadow));
     }
   } else if (model == ${MODEL.ROAD}) {
     let dxN = dpdx(N); let dyN = dpdy(N);
@@ -1260,7 +1275,7 @@ fn flashAir(ray: vec3f, d: f32) -> vec3f {
     // (the trace ended its march at this surface, so the cloud here is only what stands in front of it: a slope that
     // enters the layer fades into the cloud as the cloud thickens in front of it. The front test keeps a cloud that
     // lies behind a ridge from bleeding onto it through the half-resolution upsample.)
-    if (fogDist > front) { let cl = textureSampleLevel(cloudTex, lin, suv, 0.0); color = mix(color, color * cl.a + cl.rgb, smoothstep(0.0, 40.0, fogDist - front)); }
+    if (fogDist > front) { let cl = tracedClouds(suv); color = mix(color, color * cl.a + cl.rgb, smoothstep(0.0, 40.0, fogDist - front)); }
   }
   // sun shafts, lamp cones and mist from the froxel grid
   if (view.pad.z < 0.5) {

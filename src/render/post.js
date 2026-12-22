@@ -1,10 +1,12 @@
-// Post chain: temporal anti-aliasing (FSR 3.1 / legacy TAA), motion blur, pre-bloom curved-glass & visor/lens
-// water compositing, then the iris, five-scale bloom and film response from cameraResponse.js.
+// Post chain: temporal anti-aliasing (FSR 3.1 / legacy TAA), motion blur, the title camera's focus, pre-bloom curved-glass & visor/lens
+// water compositing, then the iris, six-scale bloom and film response from cameraResponse.js.
 import { gpu, texture, fullscreenPipeline, bindGroup, drawFullscreen, sampler, shader, computePipeline, uniformBuffer, storageBuffer } from '../gpu/device.js';
 import { WGSL_VIEW, WGSL_COMMON, WGSL_VIEW_RAY, wgslCatmull5, WGSL_TEMPORAL, WGSL_EXPO_STATE, WGSL_SHOWN_EXPO, WGSL_BRDF, HDR_FORMAT } from './common.js';
 import { METER_CS, BLOOM_LEVELS, BLOOM_FS, GLARE_FS, FINAL_FS } from './cameraResponse.js';
 import { Windscreen, LensWater, WGSL_GLASS, WGSL_BEADS, LENS_TX, LENS_TY, LENS_MAX_TILE, LENS_TW, LENS_TH } from './windscreen.js';
 import { Fsr3 } from './fsr3.js';
+import { LensFocus } from './focus.js';
+import { LocalExposure } from './localexposure.js';
 
 const VEL_FORMAT = 'rg16float';
 const CLEAR_BLACK = [0, 0, 0, 1];
@@ -453,6 +455,8 @@ class Post {
     this.glass = new Windscreen();
     this.lensWater = new LensWater();
     this.fsr = new Fsr3();
+    this.focus = new LensFocus();
+    this.tone = new LocalExposure();
     this.aa = 'fsr';
     this._aaAlloc = null;
     [this.pDrops, this.pWDown] = await Promise.all([
@@ -461,6 +465,8 @@ class Post {
       this.glass.init(),
       this.lensWater.init(),
       this.fsr.init(),
+      this.focus.init(),
+      this.tone.init(),
     ]);
     const d = gpu.device;
     this.pMeter = await computePipeline({ label: 'meter', layout: 'auto', compute: { module: shader('exposure', METER_CS), entryPoint: 'measure' } });
@@ -505,6 +511,7 @@ class Post {
       this.gTaa = [0, 1].map((i) => bindGroup(this.pTaa, 0, [viewUbo, hdrView, this.histViews[1 - i], velView, depthView, lin, this.velHistViews[1 - i], this.expoBuf]));
     }
 
+    this.focus.bind(w, h, viewUbo, this.srcViews, depthView);
     const mask = maskView || this._dummyMaskView;
     this.gTileX = [0, 1].map((i) => bindGroup(this.pTileX, 0, [viewUbo, this.mbUbo, this.velHistViews[i], mask]));
     this.gMotion = [0, 1].map((i) => bindGroup(this.pMotion, 0, [viewUbo, this.mbUbo, this.histViews[i], this.velHistViews[i], depthView, this.nbrView, lin, mask]));
@@ -556,6 +563,7 @@ class Post {
       const t = mk('bloom' + i, bw, bh); this.bloom.push(t); this.bloomViews.push(t.createView());
     }
 
+    this.tone.resize(w, h, this.bloomViews[0]);
     this.glareView = mk('aperture', this.bloom[1].width, this.bloom[1].height).createView();
     this.gGlare = bindGroup(this.pGlare, 0, [...this.bloomViews.slice(0, 3), lin]);
 
@@ -598,7 +606,7 @@ class Post {
 
   _bindFinal() {
     const lin = sampler('linear');
-    this.gFinal = this.srcViews.map((v) => bindGroup(this.pFinal, 0, [this._viewUbo, v, this.expoBuf, lin, this.postU, ...this.bloomViews, this.glareView]));
+    this.gFinal = this.srcViews.map((v) => bindGroup(this.pFinal, 0, [this._viewUbo, v, this.expoBuf, lin, this.postU, ...this.bloomViews, this.glareView, this.tone.view]));
   }
 
   _ensureDropsGroups() {
@@ -713,6 +721,9 @@ class Post {
       src = 2;
     }
 
+    // (blended in place, so never over the legacy resolver's history)
+    if (this.lens && (src === 2 || this.aa === 'fsr')) this.focus.run(enc, src);
+
     // falling rain, over the upscaled image (rain.js drawPost: a history would average its streaks away)
     if (this.aa === 'fsr' && this.onAfterAA) this.onAfterAA(enc, this.srcViews[src]);
 
@@ -755,6 +766,7 @@ class Post {
       if (i >= 0) { enc.copyBufferToBuffer(this.expoBuf, 0, this._rb[i], 0, 16); this._rbFree[i] = false; this._rbPending = i; }
     }
     for (let i = 0; i < BLOOM_LEVELS; i++) pass(this.pDown, this.bloomViews[i], i === 0 ? this.gDown[0][src] : this.gDown[i]);
+    this.tone.run(enc);
     if (this._postU[3] > 0) pass(this.pGlare, this.glareView, this.gGlare);
     pass(this.pFinal, target, this.gFinal[src]);
   }

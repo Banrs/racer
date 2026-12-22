@@ -69,7 +69,8 @@ function capFan(mb, cx, cy, cz, n, sides, ao, ringPt) {
 // shell its leafy outer length (m), hang: share of hanging sprays under the branches, gap: shoot spacing along a
 // branch (card lengths), dup: share of shoots with a second spray along the bough, roll: largest roll of a spray
 // about its axis (rad), tubeSides/tubeMin: the primaries' wood (sides, shortest branch drawn). Broadleaves: pts attraction points per m^3 of crown, D node
-// length, trop tropism (upward pull per step: high in the fastigiate Lombardy poplar), cpn cards per leafy node.
+// length, trop tropism (upward pull per step: high in the fastigiate Lombardy poplar), cpn cards per leafy node, lead:
+// how far up the crown the stem runs as one (oak forks low, beech and poplar hardly).
 // spray: card length in multiples of the layer's CARD_M (its leaves at their measured size). keep: share of the
 // cards in the reduced level.
 // Sizes: Norway spruce 25-35 m in closed stands, silver fir similar, European larch 25-35 m with a sparse crown,
@@ -110,19 +111,19 @@ const S = {
     layer: FOLIAGE.LARCH, spray: 1.1, sprayAng: 0.65, bare: 0.12, hang: 0.45, profile: 'larch', nUp: 0.5, flare: 0.6, bark: [0.78, 0.55, 0.46], dead: 0.6, keep: 0.3, gap: 0.4, dup: 0.1, tubeSides: 3, tubeMin: 0.8, shell: 2.0, roll: 1.2 },
   pine: { kind: 'pine', H: 23, TR: 0.29, R: 4.2, cb: 0.6, whorl: 1.25, per: 3, ang0: 1.43, ang1: 0.98, droop: 0.12, upturn: 0.21,
     layer: FOLIAGE.PINE, spray: 1.15, profile: 'umbrella', nUp: 0.8, flare: 0.35, bark: [0.88, 0.6, 0.47], keep: 0.3 },
-  oak: { kind: 'broad', H: 17, TR: 0.42, R: 7.2, cb: 0.24, layer: FOLIAGE.OAK, spray: 1.1, pts: 2.9, D: 0.5, trop: 0.02, cpn: 6.2, lumps: 0.22,
+  oak: { kind: 'broad', H: 17, TR: 0.42, R: 7.2, cb: 0.24, layer: FOLIAGE.OAK, spray: 1.0, pts: 2.9, D: 0.5, trop: 0.02, cpn: 5.4, lead: 0.42, lumps: 0.22,
     profile: 'oak', nUp: 0.6, flare: 0.45, bark: [0.62, 0.6, 0.57], keep: 0.3, shell: 0.55 },
-  beech: { kind: 'broad', H: 24, TR: 0.36, R: 5.4, cb: 0.34, layer: FOLIAGE.BEECH, spray: 1.1, pts: 3.1, D: 0.5, trop: 0.12, cpn: 6.6, lumps: 0.14,
+  beech: { kind: 'broad', H: 24, TR: 0.36, R: 5.4, cb: 0.34, layer: FOLIAGE.BEECH, spray: 1.0, pts: 3.1, D: 0.5, trop: 0.12, cpn: 5.6, lead: 0.7, lumps: 0.2,
     profile: 'beech', nUp: 0.6, flare: 0.4, bark: [0.85, 0.86, 0.84], keep: 0.3, shell: 0.6 },
-  chestnut: { kind: 'broad', H: 19, TR: 0.45, R: 6.6, cb: 0.26, layer: FOLIAGE.CHESTNUT, spray: 1.1, pts: 2.6, D: 0.5, trop: 0.06, cpn: 5.4, lumps: 0.2,
+  chestnut: { kind: 'broad', H: 19, TR: 0.45, R: 6.6, cb: 0.26, layer: FOLIAGE.CHESTNUT, spray: 1.0, pts: 2.6, D: 0.5, trop: 0.06, cpn: 5.4, lead: 0.58, lumps: 0.24,
     profile: 'dome', nUp: 0.6, flare: 0.5, bark: [0.6, 0.56, 0.52], keep: 0.3, shell: 0.55 },
-  poplar: { kind: 'broad', H: 26, TR: 0.36, R: 2.2, cb: 0.06, layer: FOLIAGE.POPLAR, spray: 1.0, pts: 9, D: 0.4, trop: 0.45, cpn: 9, lumps: 0.1,
+  poplar: { kind: 'broad', H: 26, TR: 0.36, R: 2.2, cb: 0.06, layer: FOLIAGE.POPLAR, spray: 1.0, pts: 9, D: 0.4, trop: 0.45, cpn: 6, lead: 0.85, lumps: 0.1,
     profile: 'column', nUp: 0.45, flare: 0.5, bark: [0.75, 0.74, 0.68], keep: 0.3, shell: 0.5 },
-  hedge: { kind: 'shrub', H: 3.4, TR: 0.05, R: 2.1, cb: 0.0, layer: FOLIAGE.HEDGE, spray: 1.0, pts: 40, D: 0.17, trop: 0.05, cpn: 2.4, stems: 7, lumps: 0.18,
+  hedge: { kind: 'shrub', H: 3.4, TR: 0.05, R: 2.1, cb: 0.0, layer: FOLIAGE.HEDGE, spray: 1.0, pts: 40, D: 0.17, trop: 0.05, cpn: 1.7, stems: 7, lumps: 0.18,
     profile: 'ellipse', nUp: 0.5, flare: 0, bark: [0.6, 0.55, 0.5], keep: 0.45, shell: 0.5 },
-  bush: { kind: 'shrub', H: 1.3, TR: 0.025, R: 0.85, cb: 0.0, layer: FOLIAGE.BUSH, spray: 0.95, pts: 260, D: 0.09, trop: 0.05, cpn: 2.2, stems: 5, lumps: 0.15,
+  bush: { kind: 'shrub', H: 1.3, TR: 0.025, R: 0.85, cb: 0.0, layer: FOLIAGE.BUSH, spray: 0.8, pts: 260, D: 0.09, trop: 0.05, cpn: 1.8, stems: 5, lumps: 0.15,
     profile: 'ellipse', nUp: 0.5, flare: 0, bark: [0.6, 0.5, 0.42], keep: 0.5, shell: 0.5 },
-  bramble: { kind: 'shrub', H: 1.1, TR: 0.02, R: 1.0, cb: 0.0, layer: FOLIAGE.HEDGE, spray: 1.0, pts: 260, D: 0.09, trop: -0.05, cpn: 2.2, stems: 6, lumps: 0.15,
+  bramble: { kind: 'shrub', H: 1.1, TR: 0.02, R: 1.0, cb: 0.0, layer: FOLIAGE.HEDGE, spray: 0.8, pts: 260, D: 0.09, trop: -0.05, cpn: 2, stems: 6, lumps: 0.15,
     profile: 'ellipse', nUp: 0.5, flare: 0, bark: [0.5, 0.38, 0.34], keep: 0.5, shell: 0.5 },
   fern: { kind: 'fern', H: 0.85, R: 0.9, layer: FOLIAGE.FERN, fronds: 11, nUp: 0.75, keep: 0.55 },
   log: { kind: 'log', H: 0.6, R: 3.5, TR: 0.27, bark: [0.66, 0.6, 0.55] },
@@ -160,11 +161,11 @@ const ENV_TYPES = {
     { sp: 'pine', var: { seed: 211, cb: 0.48, lean: 0.045 }, ...T_TREE, role: 'forest' },
     { sp: 'pine', var: { seed: 223, H: 24, cb: 0.59, lean: 0.053, R: 4.3 }, ...T_TREE, role: 'forest' },
     { sp: 'pine', var: { seed: 227, H: 15, cb: 0.21, R: 3.5, TR: 0.19, lean: 0.083 }, ...T_TREE, role: 'edge' },
-    { sp: 'oak', var: { seed: 229, spray: 1.28, H: 15.4, R: 7.6, lean: 0.065, cb: 0.195, lumps: 0.29 }, ...T_TREE, role: 'field' },
+    { sp: 'oak', var: { seed: 229, H: 15.4, R: 7.6, lean: 0.065, cb: 0.195, lumps: 0.29 }, ...T_TREE, role: 'field' },
     { sp: 'oak', var: { seed: 233, H: 19, R: 5.5, cb: 0.4 }, ...T_TREE, role: 'broad' },
     { sp: 'poplar', var: { seed: 239 }, ...T_TREE, role: 'poplar' },
     { sp: 'hedge', var: { seed: 241 }, ...T_TREE, lod: [56], role: 'hedge' },
-    { sp: 'hedge', var: { seed: 251, H: 4.6, R: 2.6, layer: FOLIAGE.OAK, spray: 0.75, cpn: 1.4 }, ...T_TREE, lod: [56], role: 'hedge' },
+    { sp: 'hedge', var: { seed: 251, H: 4.6, R: 2.6, layer: FOLIAGE.OAK, spray: 0.8, cpn: 1 }, ...T_TREE, lod: [56], role: 'hedge' },
     { sp: 'bramble', var: { seed: 257 }, ...T_SMALL, role: 'bush' },
     { sp: 'fern', var: { seed: 263, fronds: 9, H: 0.95 }, ...T_SMALL, lod: [14, 55], role: 'fern' },
     { sp: 'log', var: { seed: 269, TR: 0.22 }, ...T_PROP, role: 'log' },
@@ -173,7 +174,7 @@ const ENV_TYPES = {
     // standards over coppice, and chestnut and oak as hedgerow trees (bocage)
     { sp: 'beech', var: { seed: 277 }, ...T_TREE, role: 'broad' },
     { sp: 'chestnut', var: { seed: 281, H: 18, R: 5.4, cb: 0.34 }, ...T_TREE, role: 'broad' },
-    { sp: 'chestnut', var: { seed: 283, spray: 1.23, R: 6.45, H: 18, lean: 0.068, cb: 0.21, lumps: 0.28 }, ...T_TREE, role: 'field' },
+    { sp: 'chestnut', var: { seed: 283, R: 6.45, H: 18, lean: 0.068, cb: 0.21, lumps: 0.28 }, ...T_TREE, role: 'field' },
   ],
 };
 
@@ -563,9 +564,14 @@ function growBroad(g) {
       }
     }
   } else {
-    const top = Math.max(1.5, cb * 0.92);
-    let prev = -1;
-    for (let y = -0.5; y <= top + 1e-6; y += Dn) { const c = g.centre(Math.max(0, y)); seeds.push([c[0], y, c[1], prev]); prev = seeds.length - 1; }
+    // (the stem runs on into the crown, P.lead of its height, wandering a little more at every fork: the limbs leave it
+    // one above another, not all from one point)
+    const top = Math.max(1.5, cb * 0.92) + (H - cb) * P.lead;
+    let prev = -1, wx = 0, wz = 0;
+    for (let y = -0.5; y <= top + 1e-6; y += Dn) {
+      if (y > cb) { wx += (rnd() - 0.5) * 0.22; wz += (rnd() - 0.5) * 0.22; }
+      const c = g.centre(Math.max(0, y)); seeds.push([c[0] + wx, y, c[1] + wz, prev]); prev = seeds.length - 1;
+    }
   }
   // attraction points: per m^3 of crown
   let vol = 0;
@@ -595,6 +601,8 @@ function growBroad(g) {
   const depthToTip = new Int32Array(N).fill(99);
   for (let i = N - 1; i >= 0; i--) { if (main[i] < 0) depthToTip[i] = 0; const p = par[i]; if (p >= 0) depthToTip[p] = Math.min(depthToTip[p], depthToTip[i] + 1); }
   for (let i = 0; i < N; i++) rad[i] = Math.max(0.005, P.TR * Math.pow(tips[i] / total, 1 / 2.5) * Math.min(1, 0.3 + 0.7 * depthToTip[i] / 5));
+  // (the stem itself tapers evenly: by the tips alone it would step in at every limb)
+  if (!shrub) { const end = Yp[seeds.length - 1]; for (let i = 0; i < seeds.length; i++) rad[i] = P.TR * (1 - 0.8 * Math.max(0, Yp[i] / end) ** 1.25); }
   // crown normal and occlusion for the envelope (an ellipsoid-like crown, not the conifer's cone)
   const cyc = (y0 + y1) / 2, ry = (y1 - y0) / 2;
   g.crownN = (p) => {

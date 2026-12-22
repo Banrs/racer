@@ -808,6 +808,7 @@ class Mirrors {
       else if (dr.select && dr.r0 !== undefined) dr.select(this.union.planes, this.union.planeCount, this.union.pos);
       else if (dr.prepare) dr.prepare(Rm, this.union, enc);
     }
+    R.cull(enc, R.drawables.filter((dr) => !dr.skipMirror));
     if (R._prof) R._prof.prefix = '';
     for (let i = 0; i < list.length; i++) {
       const a = list[i], { k, mv, w, h } = a, att = this._gpAtt[k];

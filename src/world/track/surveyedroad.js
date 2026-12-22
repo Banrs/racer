@@ -94,12 +94,13 @@ async function prepareCircuit(def) {
   if (!asset || def.course) return;
   if (!preparing.has(def)) preparing.set(def,(async () => {
     const h = def.env.heightfield;
-    const [data, forest, course] = await Promise.all([
+    const [data, forest, paved, course] = await Promise.all([
       landscape(h.asset, h.encoding === 'float32' ? 4 : 2, h.nx),
       h.forestAsset && landscape(h.forestAsset,1),
+      h.paved && landscape(h.paved.asset,1),
       Promise.resolve(assetBytes(asset)).then(inflateRaw).then(unpack),
     ]);
-    def.env.heightfield = { ...h, offset: course.origin, dataBytes: data, forestBytes: forest };
+    def.env.heightfield = { ...h, offset: course.origin, dataBytes: data, forestBytes: forest, pavedBytes: paved };
     def.course = course;
   })().finally(() => preparing.delete(def)));
   return preparing.get(def);

@@ -11,7 +11,7 @@ const nsGrid = (g) => ({ start: g - 3, poleBar: g - 13.3, rowGap: 16, poleSide: 
 function nurburgring(combined) {
   const O = combined ? N24_OVERHEAD : NORDSCHLEIFE_OVERHEAD;
   const name = combined ? 'Nürburgring 24h' : 'Nürburgring Nordschleife';
-  const pits = combined ? { lane: [-126,341], tower: 'round' } : null;
+  const pits = combined ? { lane: [-126,341], tower: 'round', storeys: 2, paddock: 88 } : null;
   return {
     id: combined ? 'nurburgring24h' : 'nordschleife', name, shortName: combined ? 'Nürburgring 24h' : 'Nordschleife',
     credits: [
@@ -54,10 +54,10 @@ function nurburgring(combined) {
       gantries: O.gantries.map((g) => [g.s, g.clear]),
       // DOP20. Main tier after the footbridge, then a separate rake
       // overlooking the hairpin, on the bearing at station 485.
-      stands: combined ? [[278,0,14,316,'main'],[485,0,14,176,'medium',104]] : [[-3,0,4,55,7]],
+      stands: combined ? [[278,0,14,324,'boulevard'],[485,0,14,146,'arena',80]] : [[-3,0,4,55,7]],
       lit: [], paddockMasts: { from: combined ? -13 : -3, to: combined ? 295 : -3, step: 100, side: 1, gap: 40, height: 22 },
       delineators: 32,
-      marshal: { from: combined ? 460 : 217, every: 580 }, boards: [], houses: [],
+      marshal: { every: 452 }, boards: [], houses: [],
     },
     signs: {
       banner: name.toUpperCase(), wordmark: 'ALPENGLOW  ·  ' + name.toUpperCase(),

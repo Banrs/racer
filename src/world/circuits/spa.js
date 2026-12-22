@@ -25,15 +25,15 @@ const SPA = {
     sites: [{ name: 'GP paddock', track: true, a0: -16, a1: 271, l0: -77, l1: -23.9 }] },
   // Painted lines in the SPW 2024 orthophoto (control stripe at station zero, start line, grid marks every 8 m).
   startGrid: { start: 122.15, poleBar: 111.7, rowGap: 16, poleSide: 1, gantry: 145 },
-  venue: { pits: { lane: [-28,321], tower: false },
+  venue: { pits: { lane: [-28,321], tower: false, storeys: 2 },
     stadium: { start: -482, end: 1540, signals: [[-309,0],[-106,0],[105,1],[307,0],[568,0],[850,1],[1218,0],[1470,1]] },
     // only the real footbridges: spans in the 2021-22 LiDAR surface model and the 2024 and 2026 orthophotos,
     // seen crossing the track in the 2026 GP pole-lap onboard (not 4820, a thin gantry; not 830, absent at the GP)
     bridges: [[3579,'wordmark','classic'],[4391,'circuit','classic'],[6547,'circuit','modern']],
-    stands: [[58,0,12,92,22],[743,0,5,145,17],[1265,0,6,190,18]],
+    stands: [[92,0,12,216,20],[764,0,5,140,16],[1282,0,6,150,22]],
     lit: [['T1',0],['T3',0],['T5',0],['T18',0]],
     paddockMasts: { from: -135, to: 245, step: 90, side: 1, gap: 72, height: 30 },
-    marshal: { from: 240, every: 360 }, boards: ['T1','T5','T8','T10','T12','T14','T18'], houses: [] },
+    marshal: { every: 360 }, boards: ['T1','T5','T8','T10','T12','T14','T18'], houses: [] },
   signs: {
     banner: 'SPA-FRANCORCHAMPS', wordmark: 'ALPENGLOW  ·  SPA-FRANCORCHAMPS',
     brands: {

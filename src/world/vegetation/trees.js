@@ -63,7 +63,7 @@ class Trees {
     const TS = track.def.env.trees;
     const melezes = TS.larches ? [track.sOf(TS.larches[0]), track.sOf(TS.larches[1])] : [0, -1];
     const okGround = (x, z, minBeyond) => {
-      if (!sm.info(x, z, info) || info.beyond < minBeyond || blocked(x, z)) return NaN;
+      if (!sm.info(x, z, info) || info.beyond < minBeyond || blocked(x, z) || sm.paved(x, z) > 0.1) return NaN;
       if (TS.reach && info.beyond > TS.reach) return NaN;
       const y = sm.height(x, z);
       if (y < T.lakeLevel + 2.2) return NaN;
@@ -362,7 +362,7 @@ class Trees {
       renderPipeline({ label: 'veg-bake', layout: bakeLayout, vertex: { module: vm, entryPoint: 'vs_bake', buffers: [VERTEX_LAYOUT] },
         fragment: { module: vm, entryPoint: 'fs_bake', targets: [{ format: 'rgba8unorm-srgb' }, { format: 'rgba8unorm' }] },
         primitive: { topology: 'triangle-list', cullMode: 'none' },
-        depthStencil: { format: 'depth32float', depthWriteEnabled: true, depthCompare: 'greater' }, multisample: { count: 4, alphaToCoverageEnabled: true } }),
+        depthStencil: { format: 'depth32float', depthWriteEnabled: true, depthCompare: 'greater' }, multisample: { count: 4 } }),
       computePipeline({ label: 'veg-cull', layout: 'auto', compute: { module: cm, entryPoint: 'cull' } }),
     ]);
     const depth = shader('veg-depth', FULLSCREEN_VS + CROWN_DEPTH);
@@ -395,7 +395,7 @@ class Trees {
     this.ready = true;
   }
 
-  // Renders every impostor type from F x F directions into its atlas layer (4x MSAA, alpha to coverage), then mips.
+  // Renders every impostor type from F x F directions into its atlas layer (4x MSAA, a random share of the samples per card), then mips.
   _bake(frameGroup) {
     const d = gpu.device, F = IMP.F, AW = F * IMP.FW, AH = F * IMP.FH;
     if (this.impLayers > 0) {
@@ -426,7 +426,7 @@ class Trees {
     this.baked = true;
   }
 
-  prepare(renderer, view, enc) {
+  prepare(renderer, view) {
     if (!this.ready || !this.count) return;
     const d = gpu.device;
     if (!this.baked) this._bake(view.group);
@@ -471,13 +471,13 @@ class Trees {
     f[154] = travel ? travel[0] : 0; f[155] = travel ? travel[2] : 0;
     d.queue.writeBuffer(this.cullU, 0, this.cullData);
     d.queue.writeBuffer(this.argsBuf, 0, this.argsTemplate);
-    const own = !enc;
-    if (own) enc = d.createCommandEncoder();
-    const pass = enc.beginComputePass({ label: 'veg-cull' });
+  }
+
+  // into the renderer's (or the mirrors') culling pass, after prepare
+  cull(pass) {
+    if (!this.ready || !this.count) return;
     pass.setPipeline(this.pipeCull); pass.setBindGroup(0, this.cullGroup);
     pass.dispatchWorkgroups(Math.ceil(this.count / 64));
-    pass.end();
-    if (own) d.queue.submit([enc.finish()]);
   }
 
   // Once after the main view: the depth of the visible impostors, before the renderer builds its depth pyramid.

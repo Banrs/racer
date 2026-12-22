@@ -10,7 +10,7 @@ import { storageBuffer } from '../gpu/device.js';
 import { SM, WGSL_BELT } from './static.js';
 
 // See-through or cut-out materials stay out of the hierarchy: a ray would stop at their whole card.
-const SKIP = new Set([SM.FENCE, SM.SCREENGLASS, SM.SEATBACK, SM.SEATPAN, SM.FIGURE, SM.CLOTH, SM.FLAG, SM.PERSON]);
+const SKIP = new Set([SM.FENCE, SM.PANE, SM.SEATBACK, SM.SEATPAN, SM.FIGURE, SM.CLOTH, SM.FLAG, SM.PERSON]);
 const LEAF = 4, LEAF_MAX = 8, BINS = 16;
 const MIN_WIDTH = 0.025;        // metres: narrower triangles are left out of the venue hierarchy
 
@@ -325,7 +325,7 @@ fn venueMaterial(bits: u32, uv: vec2f, lamps: bool) -> VenueMat {
   let dusk = smoothstep(0.11, 0.015, view.fog.w);          // (the sun's own elevation: at night the light is the moon)
   var alb = tint; var emis = vec3f(0.0); var f0 = 0.0;
   if (m == ${SM.CONCRETE}) { alb = vec3f(0.325, 0.32, 0.305) * tint; }
-  else if (m == ${SM.BARRIER} || m == ${SM.PIT}) { alb = vec3f(0.3, 0.3, 0.28); }
+  else if (m == ${SM.BARRIER} || m == ${SM.PIT}) { alb = vec3f(0.5); }
   else if (m == ${SM.GALV}) { alb = vec3f(0.3) * tint; f0 = 0.5; }
   else if (m == ${SM.RAIL}) { alb = vec3f(0.3) * tint; f0 = 0.45; }
   else if (m == ${SM.WOOD}) { alb = vec3f(0.22, 0.14, 0.075) * tint; }
@@ -335,17 +335,19 @@ fn venueMaterial(bits: u32, uv: vec2f, lamps: bool) -> VenueMat {
   else if (m == ${SM.SHUTTER}) { alb = tint * 0.85; f0 = 0.08; }
   else if (m == ${SM.GLASS}) { alb = vec3f(0.014); f0 = 0.04; emis = vec3f(0.9, 0.75, 0.55) * 150.0 * dusk; }
   else if (m == ${SM.LAMP}) { if (lamps) { emis = tint * uv.x * mix(dusk, 1.0, step(0.5, uv.y)); } else { alb = vec3f(0.3); } }
+  else if (m == ${SM.SCREEN}) { alb = vec3f(0.02); if (lamps) { emis = vec3f(0.09, 0.11, 0.13) * 260.0; } }
   else if (m == ${SM.MATRIX}) {
-    let yellow = view.prevDt.y > 0.5;
+    let flag = view.prevDt.y;                                               // (as static.js)
     alb = vec3f(0.014);
-    if (lamps && (!yellow || fract(view.camPos.w * 3.0) >= 0.5)) { emis = select(vec3f(0.008, 1.0, 0.105), vec3f(1.0, 0.49, 0.008), yellow) * 0.454 * mix(14500.0, 3200.0, dusk); }
+    if (lamps && (flag < -0.5 || (flag > 0.5 && fract(view.camPos.w * 2.0) < 0.5))) { emis = select(vec3f(0.008, 1.0, 0.105), vec3f(1.0, 0.49, 0.008), flag > 0.5) * 0.454 * mix(14500.0, 3200.0, dusk); }
   }
-  else if (m == ${SM.SIGN}) { alb = textureSampleLevel(signTex, lin, uv, 2.0).rgb * tint; emis = alb * dusk * 150.0; }
-  else if (m == ${SM.BOARD}) { alb = textureSampleLevel(signTex, lin, uv, 2.0).rgb * tint * 0.95; }
+  else if (m == ${SM.SIGN}) { alb = textureSampleLevel(signTex, lin, uv, 2.0).rgb * tint; emis = alb * dusk * 24.0; }
   else if (m == ${SM.LED}) { let lc = textureSampleLevel(signTex, lin, uv, 2.0).rgb * tint; alb = lc * select(0.85, 0.12, view.venue.x > 0.0); emis = lc * view.venue.x; }
   else if (m == ${SM.ASPHALT}) { alb = vec3f(0.07) * tint; }
   else if (m == ${SM.CURTAIN}) { alb = vec3f(0.08); f0 = 0.04; emis = vec3f(0.09, 0.07, 0.05) * mix(30.0, 370.0, dusk); }
-  else if (m == ${SM.SOFFIT}) { alb = tint * 0.9; emis = vec3f(mix(8.4, 0.6, dusk)); }
+  else if (m == ${SM.SOFFIT} || m == ${SM.WING}) { alb = tint * 0.95; }
+  // (fabric: an eighth of the sun on it leaves the other side, static.js)
+  else if (m == ${SM.MEMBRANE}) { alb = tint * 0.95; emis = view.sunColor.rgb * (0.125 / PI * max(view.sunDir.y, 0.0) * view.sunDir.w * (1.0 - dusk)); }
   return VenueMat(alb, emis, f0);
 }`;
 

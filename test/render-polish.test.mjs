@@ -532,7 +532,7 @@ test('a still point seen in an off-axis mirror has no motion, whatever the jitte
   }
 });
 
-test('The camera measures the resolved scene before its five bloom passes and shares one exposure', async (t) => {
+test('The camera measures the resolved scene before its six bloom passes and shares one exposure', async (t) => {
   installMockGpu(t);
   const p = new Post(), lights = new Lights(), depth = {};
   await p.init(lights);
@@ -541,16 +541,21 @@ test('The camera measures the resolved scene before its five bloom passes and sh
   assert.equal(p.gMeter[0].entries[4].resource, depth);
   assert.equal(p.gMeter[0].entries[5].resource.buffer, lights.ubo);
   assert.equal(p.gMeter[0].entries[3].resource.buffer, p.gFinal[0].entries[2].resource.buffer);
-  const passes = [], target = {};
-  const pass = { setPipeline() {}, setBindGroup() {}, dispatchWorkgroups(n) { assert.equal(n, 1); }, draw() {}, end() {} };
+  const passes = [], target = {}, grid = [];
+  const pass = {
+    setPipeline() {}, setBindGroup() {}, draw() {}, end() {},
+    dispatchWorkgroups(...n) { if (passes.at(-1) === 'tone-grid') grid.push(n); else assert.deepEqual(n, [1]); },
+  };
   p.run({
     beginComputePass(d) { passes.push(d.label); return pass; },
     beginRenderPass(d) { passes.push(d.colorAttachments[0].view); return pass; },
     copyBufferToBuffer(buffer, from, dest, to, bytes) { assert.equal(buffer, p.expoBuf); assert.equal(bytes, 16); },
   }, target, true);
-  assert.equal(p.bloom.length, 5);
-  assert.deepEqual(passes, [p.histViews[0], 'exposure', ...p.bloomViews, target]);
-  assert.deepEqual(p.bloom.map((tex) => tex.width), [639, 319, 159, 79, 39]);
+  // the local exposure grid: one group per tile (17 rows, columns by the image's aspect), then a blur in groups of 4
+  assert.deepEqual(grid, [[30, 17], [8, 5, 8]]);
+  assert.equal(p.bloom.length, 6);
+  assert.deepEqual(passes, [p.histViews[0], 'exposure', ...p.bloomViews, 'tone-grid', target]);
+  assert.deepEqual(p.bloom.map((tex) => tex.width), [639, 319, 159, 79, 39, 19]);
 });
 
 test('Integrated GGX stays energy bounded and matches the analytic limits at normal incidence', () => {

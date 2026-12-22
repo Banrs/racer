@@ -205,6 +205,7 @@ class Game {
     this.flashback?.clear(); this._fbShown = 0;
     const drivers = [chosenClass, ...(opts.humans || []).map((h) => modelClass(models.find((m) => m.id === h.car)))];
     const start = opts.start ?? opts[startSetting(drivers, mixed, n)];
+    this.greenUntil = 0;
     this.race = new Race({
       track: this.track, laps: opts.laps ?? 3, duration: demo ? 0 : opts.duration, carCount: n, playerSlot: slot, weather: opts.weather,
       models: this.carModels, start, flyingStart: opts.hotlap && !demo ? { distance: 1000 } : null,
@@ -475,7 +476,9 @@ class Game {
         if (c.speed > 20) c.away = true;
         if (c.away && !c.finished && c.speed < 6) stopped = true;
       }
-      this.renderer.flag = stopped ? 1 : 0;
+      // the light panels: yellow while a car is stopped, then green for a few seconds, as at the start; else dark
+      if (stopped) this.greenUntil = R.time + 8;
+      this.renderer.flag = stopped ? 1 : R && R.phase === 'racing' && R.time < Math.max(12, this.greenUntil || 0) ? -1 : 0;
     }
     // ---- the sun moves along the chosen arc as the race goes on (dusk: golden hour on lap 1, sunset on lap 2,
     // blue hour on lap 3)

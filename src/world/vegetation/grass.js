@@ -15,7 +15,7 @@ const DENS_BAND = 7;         // on the meadow behind the barrier
 const BAND0 = 0.4, BAND = 11;      // the meadow band starts this far behind the barrier line and is this wide (m)
 const MESH_OUTER = 3.0;      // the corridor mesh reaches this far behind the barrier; terrain takes over beyond
 // blades per tuft by quality: drawing fewer of a tuft's blades thins it evenly (each blade is placed by its own hash)
-const BLADES = { medium: 10, high: 14, ultra: 16 };
+const BLADES = { medium: 12, high: 20, ultra: 26 };
 
 const MAX_BLADES = Math.max(...Object.values(BLADES));
 
@@ -44,34 +44,45 @@ fn windGust(ph: f32, z: f32, fb: f32) -> f32 {
   return (0.55 + 0.45 * sin(ph) + 0.25 * sin(ph * 2.7 + z * 0.9 + fb)) * view.wind.z;
 }
 
+// The verge's tufts (this module). r: a tuft's rank; the share of the tufts that stands falls with the distance, and a
+// tuft sinks into the turf as its turn to go approaches.
 @vertex fn vs(in: VIn) -> VOut {
+  let r = f32(in.prm & 255u) / 255.0;
+  let dist = distance(in.pos, view.camPos.xyz);
+  let f = pow(sat(1.0 - (dist - gu.lod.x) / (gu.lod.y - gu.lod.x)), 1.5) * gu.lod.z;
+  let mown = f32((in.prm >> 20u) & 1u);
+  return bladeAt(in, dist, smoothstep(r, r + 0.1, f * 1.1), mown, mix(0.34, 0.27, mown), 1.0, f32((in.prm >> 14u) & 63u));
+}
+// The meadow's (meadow.js): how far the tuft has grown, and the ring it stands in: each ring has a quarter of the last
+// one's tufts, twice as wide.
+@vertex fn vs_meadow(in: VIn) -> VOut {
+  let ring = f32((in.prm >> 14u) & 63u) / 8.0;
+  return bladeAt(in, distance(in.pos, view.camPos.xyz), f32(in.prm & 255u) / 255.0, 0.0, 0.3 * exp2(ring), pow(1.45, ring), 7.0);
+}
+
+// spread: the radius the tuft's blades stand in; wide: how much wider than life a blade is drawn
+fn bladeAt(in: VIn, dist: f32, grow: f32, mown: f32, spread: f32, wide: f32, seed: f32) -> VOut {
   var o: VOut;
   let simple = in.vi >= ${5 * MAX_BLADES}u;
   let blade = (in.vi / 5u) % ${MAX_BLADES}u; let v = in.vi % 5u;
   // Five points per blade, two at the foot, two at half height and the tip.
   let t = f32(v >> 1u) * 0.5;
   let sd = select(select(-1.0, 1.0, (v & 1u) != 0u), 0.0, v == 4u);
-  let r = f32(in.prm & 255u) / 255.0;
   let hc = (in.prm >> 8u) & 63u;                                  // 0 = no tuft here
   let hgt = select(0.0, 0.02 + f32(hc) / 63.0 * 0.5, hc > 0u);
-  let seed = f32((in.prm >> 14u) & 63u);
-  let mown = f32((in.prm >> 20u) & 1u);
   let nxz = vec2f(f32((in.prm >> 21u) & 31u) - 16.0, f32((in.prm >> 26u) & 31u) - 16.0) / 15.0 * 0.62;
   let gn = vec3f(nxz.x, sqrt(max(1.0 - dot(nxz, nxz), 0.05)), nxz.y);
   let fb = f32(blade);
   let h1 = hash22(in.pos.xz * 17.3 + vec2f(fb * 7.1 + seed, fb * 3.3));
   let h2 = hash22(in.pos.xz * 31.7 + vec2f(fb * 1.9, seed * 0.37 + fb));
-  let dist = distance(in.pos, view.camPos.xyz);
-  // share of the tufts that stands at this distance; a tuft sinks into the turf as its turn to go approaches
-  let f = pow(sat(1.0 - (dist - gu.lod.x) / (gu.lod.y - gu.lod.x)), 1.5) * gu.lod.z;
-  let grow = smoothstep(r, r + 0.1, f * 1.1);
   let ang = h1.x * TAU;
-  let off = vec2f(cos(ang), sin(ang)) * sqrt(h1.y) * mix(0.34, 0.27, mown);
+  let off = vec2f(cos(ang), sin(ang)) * sqrt(h1.y) * spread;
   var root = in.pos + vec3f(off.x, 0.0, off.y);
   root.y -= (gn.x * off.x + gn.z * off.y) / gn.y;                 // stay on the ground plane
   // wheels press the grass flat where they have run (the track map); it stands up again within a minute or two
   let turf = wheelTracks(root.xz);
-  let bh = hgt * (0.55 + 0.6 * h2.x) * grow * (1.0 - 0.9 * max(turf.g, turf.a));
+  let stalk = step(0.93, fract(h1.x * 13.7)) * (1.0 - mown);         // a flowering stem here and there, over the leaves
+  let bh = hgt * (0.55 + 0.6 * h2.x + 0.5 * stalk) * grow * (1.0 - 0.9 * max(turf.g, turf.a));
   // a blade never turns edge-on: its width leans toward lying across the line of sight
   let toCam = normalize(view.camPos.xyz - root);
   let across = normalize(cross(vec3f(0.0, 1.0, 0.0), toCam) + vec3f(1e-5, 0.0, 0.0));
@@ -81,7 +92,7 @@ fn windGust(ph: f32, z: f32, fb: f32) -> f32 {
   // a real blade (3-6 mm a side), but never narrower than about two thirds of a pixel: the field keeps its cover at a
   // distance without fat ribbons up close, and the finer the image, the finer the grass
   let px = dist * 2.0 * view.misc.y * view.size.w;
-  let width = max((0.0032 + 0.0032 * h1.x) * mix(1.25, 1.0, mown), px * 0.36 * (12.0 / gu.lod.w)) * min(1.0, bh * 30.0)
+  let width = max((0.0032 + 0.0032 * h1.x) * mix(1.25, 1.0, mown) * (1.0 - 0.5 * stalk), px * 0.36 * (12.0 / gu.lod.w)) * wide * min(1.0, bh * 30.0)
     * select(1.0, 1.3, simple);  // single triangle has the same area as the bent blade
   // droop, plus wind in travelling gusts
   let lean = (rdir * 0.267499 + vec3f(-rdir.z, 0.0, rdir.x) * 0.963558) * ((0.25 + 0.65 * h2.x) * bh);
@@ -99,7 +110,7 @@ fn windGust(ph: f32, z: f32, fb: f32) -> f32 {
   o.prev = (view.prevViewProjNJ * vec4f(pPrev, 1.0)).xyw;
   o.root = vec3f(in.pos.xz, mown);
   o.turf = vec4f(gn, 1.0 - smoothstep(4.0, 22.0, dist));
-  o.blade = vec4f(h1.x, h2.x, wdir.xz);
+  o.blade = vec4f(max(h1.x, stalk), h2.x, wdir.xz);
   o.tb = vec2f(t, sd);
   // the blade's surface: across its width and along its (leaning, bending) length
   let along = normalize(vec3f(0.0, bh, 0.0) + (lean + bend) * (2.0 * t) + vec3f(0.0, 1e-4, 0.0));
@@ -110,19 +121,25 @@ fn windGust(ph: f32, z: f32, fb: f32) -> f32 {
 @fragment fn fs(in: VOut, @builtin(front_facing) front: bool) -> GOut {
   // the colour of the turf under the tuft, as the ground shaders compute it (see meadow())
   let xz = in.root.xy;
-  let base = textureSampleLevel(matAlbedo, sampAniso, xz / 2.3, ${MAT.GRASS}, ${(3.5 + MAT_LOD_SHIFT).toFixed(1)}).rgb;
+  let tile = xz / 2.3;
+  let patchId = patchOf(textureSampleLevel(noiseTex, sampAniso, patchNoise(tile), 0.0).r);
+  let tex = textureSampleLevel(matAlbedo, sampAniso, patchUV(tile, patchId.id + round(patchId.t)).xy, ${MAT.GRASS}, ${(3.5 + MAT_LOD_SHIFT).toFixed(1)}).rgb;
   let m60 = textureSampleLevel(noiseTex, sampAniso, xz / 233.0 + vec2f(0.37, 0.11), 0.0);
   let m9 = textureSampleLevel(noiseTex, sampAniso, xz / 31.0 + vec2f(0.71, 0.53), 0.0);
-  var c = base * turfTone(m60, m9, 0.0, in.root.z);
-  c *= mix(vec3f(1.0), vec3f(0.96, 1.12, 0.85), in.root.z * 0.68);
+  let n2 = textureSampleLevel(noiseTex, sampAniso, xz / 9.1 + vec2f(0.13, 0.87), 0.0);
+  let sw = swardAt(m60, m9, n2, 0.0, in.root.z);
+  var c = sw.c * mix(vec3f(1.0), tex / GRASS_MEAN, 0.7) * 1.08;
   // every blade its own shade: some bluer and darker, some yellower; a few have dried out
   let t = in.tb.x;
   let hv = in.blade.y - 0.5;
+  // and every tuft too: where single blades are finer than the pixels this is what still reads as grass
+  let tuft = hash22(in.root.xy * 5.3);
+  c *= mix(0.74, 1.3, tuft.x) * mix(vec3f(0.94, 1.0, 0.92), vec3f(1.08, 1.0, 0.96), tuft.y);
   c *= vec3f(1.0 + hv * 0.28, 1.0 + hv * 0.08, 1.0 - hv * 0.3) * (0.86 + 0.28 * fract(in.blade.x * 7.31));
-  let dry = smoothstep(0.9, 1.0, in.blade.x);
+  let dry = max(smoothstep(0.9, 1.0, in.blade.x), sw.dry * step(0.45, fract(in.blade.y * 5.3)) * 0.8);
   let tips = smoothstep(0.72, 1.0, t) * (1.0 - 0.72 * in.root.z);
-  c *= mix(0.72, 1.15, t);
-  c += vec3f(0.19, 0.15, 0.057) * dry * tips;
+  c *= mix(mix(0.5, 0.72, in.root.z), 1.2, t);
+  c += vec3f(0.12, 0.096, 0.044) * dry * tips;
   c = mix(c, vec3f(luma(c)) * vec3f(1.5, 1.32, 0.78), dry * 0.45 + t * 0.06);
   var s = surfaceDefault();
   s.albedo = c;
@@ -133,8 +150,9 @@ fn windGust(ph: f32, z: f32, fb: f32) -> f32 {
   // well toward the ground's, or the verge goes darker than the soil showing between its blades)
   let k = in.turf.w * 0.40;
   s.N = normalize(mix(normalize(in.turf.xyz + vec3f(in.blade.z, 0.0, in.blade.w) * (in.tb.y * 0.14)), normalize(face + in.turf.xyz * 1.25), k));
+  // (between the blades close by there is hardly any sky: the foot of a tuft is its darkest part)
   // matt turf at a distance, softly waxy only close up so mid-range blades do not sparkle white against the sun
-  s.roughness = mix(0.78, 0.58, in.turf.w); s.ao = mix(0.82, 1.0, t);
+  s.roughness = mix(0.78, 0.58, in.turf.w); s.ao = mix(mix(0.82, 0.5, in.turf.w), 1.0, sqrt(t));
   s.model = ${MODEL.GRASS}.0; s.param = 0.5;
   return packG(wetten(s, vec3f(0.0), false), pixelVelocity(in.clip, in.prev));
 }`;
@@ -209,16 +227,17 @@ class Grass {
     const d = gpu.device;
     this.layout = d.createBindGroupLayout({ label: 'grass', entries: [{ binding: 0, visibility: GPUShaderStage.VERTEX, buffer: { type: 'uniform' } }] });
     const module = shader('grass', CODE);
-    this.pipeline = await renderPipeline({
+    const pipeline = (entryPoint) => renderPipeline({
       label: 'grass', layout: d.createPipelineLayout({ bindGroupLayouts: [frameBindGroupLayout(), this.layout] }),
       vertex: {
-        module, entryPoint: 'vs',
+        module, entryPoint,
         buffers: [{ arrayStride: 16, stepMode: 'instance', attributes: [{ shaderLocation: 0, offset: 0, format: 'float32x3' }, { shaderLocation: 1, offset: 12, format: 'uint32' }] }],
       },
       fragment: { module, entryPoint: 'fs', targets: gbufferTargets() },
       primitive: { topology: 'triangle-list', cullMode: 'none' },
       depthStencil: DEPTH_MAIN,
     });
+    [this.pipeline, this.meadowPipeline] = await Promise.all([pipeline('vs'), pipeline('vs_meadow')]);
     // Share the four base corners across the blade's three triangles.
     // This tiny index buffer works for every density and every tuft.
     const pattern = [0, 1, 2, 1, 3, 2, 2, 3, 4];
@@ -233,6 +252,11 @@ class Grass {
     this.ubo = uniformBuffer('grass-u', 16);
     this.group = bindGroup(this.pipeline, 1, [this.ubo]);
   }
+
+  // What meadow.js draws its own tufts with: { buffer, group } of the settings, the pipeline and the blades' indices.
+  unitGroup(label) { const u = uniformBuffer(label + '-u', 16); return { u, group: bindGroup(this.meadowPipeline, 1, [u]) }; }
+  begin(pass, unit) { pass.setPipeline(this.meadowPipeline); pass.setBindGroup(1, unit.group); pass.setIndexBuffer(this.index, 'uint16'); }
+  get simpleIndex() { return MAX_BLADES * 9; }
 
   // Retain one packed CPU copy of each generated chunk. GPU capacity
   // follows the high-water mark in view, not the length of the circuit.
@@ -310,18 +334,26 @@ class Grass {
             h = (0.06 + 0.06 * rnd()) * (0.75 + 0.5 * patch) * (e < 1.2 ? 0.72 + 0.23 * e : 1) * (w - e < 0.8 ? 1.7 : 1);
           } else {
             if (tr.surveyRoad && sm.info(x, z, info)?.hard > 1.5) continue;
-            if (blocked(x, z, 1.0)) continue;                 // pit lane, grandstand apron
+            if (blocked(x, z, 1.0) || sm.paved(x, z) > 0.42) continue;                 // pit lane, grandstand apron
             h = 0.12 + 0.16 * rnd() + 0.1 * patch;
           }
         } else {
           // open meadow behind the barrier: on the terrain, where it is neither built on, wooded, steep nor wet
-          if (blocked(x, z, 1.0)) continue;
+          if (blocked(x, z, 1.0) || sm.paved(x, z) > 0.42) continue;
           const inf = sm.info(x, z, info);
           if (!inf || inf.beyond < 1.5 || inf.hard > 1.5) continue;
           y = sm.height(x, z);
-          if (y < TERRAIN.lakeLevel + 0.6 || sm.forest(x, z) > 0.3 + rnd() * 0.4) continue;
-          sm.normal(x, z, nrm);
-          if (nrm[1] < 0.8) continue;
+          // (a surveyed circuit's own ground runs on over the terrain for some metres here: its banks are drawn by it,
+          // and they are kept clear however close the wood stands)
+          const ground = tr.surveyRoad ? tr.surveyedGround(x, z) : null;
+          if (ground && ground.material >= 0 && ground.y > y) {
+            const gl = Math.hypot(ground.dx, 1, ground.dz);
+            y = ground.y; nrm[0] = -ground.dx / gl; nrm[1] = 1 / gl; nrm[2] = -ground.dz / gl;
+          } else {
+            if (sm.forest(x, z) > 0.3 + rnd() * 0.4) continue;
+            sm.normal(x, z, nrm);
+          }
+          if (y < TERRAIN.lakeLevel + 0.6 || nrm[1] < 0.5) continue;
           nx = nrm[0]; nz = nrm[2];
           const far = Math.min(1, (beyond - meshOuter) / 5);
           h = 0.13 + (0.14 + 0.2 * far) * rnd() + (0.1 + 0.14 * far) * patch; mown = beyond < 6.5 ? 1 : 0;

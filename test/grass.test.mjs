@@ -49,7 +49,7 @@ test('grass streams visible roots in rank order through buffer growth, tier chan
     assert.equal(grass.visible, 0);
     view.pos[2] = -200;
     frame('ultra', 1);
-    assert.deepEqual(draws, [[14 * 9, 4], [10 * 9, 3]]);
+    assert.deepEqual(draws, [[20 * 9, 4], [12 * 9, 3]]);
     assert.equal(uploads.length, 2);
 
     // Far short blades need only a triangle. Keep the same ranks, fade
@@ -72,7 +72,7 @@ test('grass streams visible roots in rank order through buffer growth, tier chan
     assert.equal(split.visible, 4);
     assert.equal(split.simple, 2);
     assert.deepEqual(uploads.slice(2), [[...a.words], [...s1.words, ...s0.words]]);
-    assert.deepEqual(draws.slice(2), [[14 * 9, 2], [14 * 3, 2, 16 * 9, 0, 2]]);
+    assert.deepEqual(draws.slice(2), [[20 * 9, 2], [20 * 3, 2, 26 * 9, 0, 2]]);
     view.pos[2] = 52;
     split.prepare(renderer, view);
     assert.equal(split.visible, 4);

@@ -92,8 +92,9 @@ fn sunShadowW(p: vec3f, N: vec3f, L: vec3f, noise: f32) -> vec2f {
   let rotation = mat2x2f(spin, vec2f(-spin.y, spin.x));
   var vis = shadowCascade(ci, p, N, L, rotation);
   if (ci == 0 && shadowU.params.y > 0.0 && vis > 0.004) {
-    // (the penumbra of a crown some 16 m up)
-    vis = min(vis, shadowCascadeFast(1, p + L * (shadowU.params.y * gShadowLift), N, L, rotation, max(1.25, 8.0 * shadowU.params.w / shadowU.info[1].x)));
+    let q = p + L * (shadowU.params.y * gShadowLift);
+    let r = tallPenumbra(q, N, L, rotation);
+    if (r > 0.0) { vis = min(vis, shadowCascadeFast(1, q, N, L, rotation, r)); }
   }
   if (fade > 0.0) {
     if (ci + 1 < ${CASCADES}) { vis = mix(vis, shadowCascadeFast(ci + 1, p, N, L, rotation, max(1.6, shadowU.params.z * 0.14)), fade); }
@@ -155,6 +156,30 @@ fn shadowCascadeFast(ci: i32, p: vec3f, N: vec3f, L: vec3f, rotation: mat2x2f, r
   }
   return sum / 6.0;
 }
+// Mean distance (m) to what shadowCascade last found between its point and the sun; 0 where it found nothing.
+var<private> gBlockGap: f32 = 0.0;
+// Filter radius (second cascade's texels) for the tall casters over p, from the mean gap to them in five taps, or that
+// of a crown some 16 m up where the taps meet nothing. The second cascade holds the buildings as well as the crowns,
+// and the first has already drawn those at a quarter of the texel: a tap that meets what the first one met does not
+// count, and where they all do the answer is -1, no second lookup. (Taking the darker of the two put the second
+// cascade's coarse steps back into the shadow edge of every roof.)
+fn tallPenumbra(p: vec3f, N: vec3f, L: vec3f, rotation: mat2x2f) -> f32 {
+  let c = shadowU.vp[1] * vec4f(shadowBiasPos(1, p, N, L), 1.0);
+  let at = (c.xy * vec2f(0.5, -0.5) + 0.5) * shadowU.params.x;
+  let maxI = vec2i(i32(shadowU.params.x) - 1);
+  let o1 = rotation * vec2f(2.0, 0.0); let o2 = vec2f(-o1.y, o1.x);
+  let taps = array<vec2f, 5>(vec2f(0.0), o1, -o1, o2, -o2);
+  let lift = shadowU.params.y * gShadowLift;
+  var sum = 0.0; var n = 0.0; var same = 0.0;
+  for (var i = 0; i < 5; i++) {
+    let gap = (c.z - textureLoad(shadowTex, clamp(vec2i(at + taps[i]), vec2i(0), maxI), 1, 0)) * shadowU.info[1].y + lift;
+    if (gap < lift + 0.2) { continue; }
+    if (gBlockGap > lift && abs(gap - gBlockGap) < 0.6 + 0.08 * gap) { same += 1.0; continue; }
+    sum += gap; n += 1.0;
+  }
+  if (n < 0.5 && same > 0.5) { return -1.0; }
+  return clamp(select(16.0, sum / max(n, 1.0), n > 0.5) * shadowU.params.w * 0.5 / shadowU.info[1].x, 1.25, 5.0);
+}
 fn shadowCascade(ci: i32, p: vec3f, N: vec3f, L: vec3f, rotation: mat2x2f) -> f32 {
   let texel = shadowU.info[ci].x;
   let c = shadowU.vp[ci] * vec4f(shadowBiasPos(ci, p, N, L), 1.0);
@@ -180,12 +205,14 @@ fn shadowCascade(ci: i32, p: vec3f, N: vec3f, L: vec3f, rotation: mat2x2f) -> f3
   }
   // Soft fallback: verify center with hardware 2x2 PCF before early-out so thin casters never pepper-flicker.
   var radius: f32;
+  gBlockGap = 0.0;
   if (blockN < 0.5) {
     let cPcf = textureSampleCompareLevel(shadowTex, shadowCmp, uv, ci, c.z);
     if (cPcf >= 0.999) { return 1.0; }
     radius = 1.5 / res;
   } else {
     let gap = max(c.z - blockSum / blockN, 0.0) * shadowU.info[ci].y;
+    gBlockGap = gap;
     let penumbra = gap * shadowU.params.w;
     radius = clamp(penumbra * 0.5 / texel, 1.25, shadowU.params.z) / res;
   }

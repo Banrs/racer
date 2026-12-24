@@ -22,7 +22,7 @@
 //  - opts.drivers (per grid slot, null for none: { aggression, patience, consistency, lateBrake (0..1), wet, tyres
 //    (-1..1) }, game/rivals.js): the rival at that slot races to a style of their own in place of traits drawn from
 //    the seed (car.driver): how they attack and defend, how they go in the rain, how long their tyres last.
-import { clamp, lerp, smoothstep, wrapAngle, mulberry32 } from '../core/math.js';
+import { clamp, saturate, lerp, smoothstep, wrapAngle, mulberry32 } from '../core/math.js';
 import { getTrack } from '../world/track/track.js';
 import { makeCarParams, classParams, SIM_HZ, RAD_TO_RPM } from './params.js';
 import { Car } from './vehicle.js';
@@ -65,6 +65,11 @@ function wake(out, x, y, vLead, vFollow, W, Lc) {
 }
 const AI_ASSISTS = Object.freeze({ abs: 2, tc: 2, sc: 1, steerHelp: 0, autoGears: true });
 const SAT_AXES = new Float64Array(8);
+const SAT_DEPTH = new Float64Array(8);  // per axis of SAT_AXES: how deep the two boxes overlap along it (m), and the side B is on (+-1)
+const CORNER_R = 0.2;                   // radius of a car's corners in plan (m; the bodies' own are 0.2 to 0.5)
+// How much of the closing speed vn (m/s) two cars part with again: about a quarter in a nudge, where the bodywork
+// springs back, under a tenth in a crash, which crushes it, and nothing while they lean on each other.
+const rebound = (vn) => Math.min(1, vn / 0.3) * (0.07 + 0.18 * Math.exp(-vn / 5));
 const MARK = 25;       // metres between timing marks used for live gaps
 const WET_SKILL = [0.006, 0.014];   // pace a driver at home in the rain finds on a track wet through, and one who is not gives away
 const TYRE_CARE = 0.15;             // how much longer a set lasts under the gentlest driver, and how much shorter under the hardest
@@ -660,7 +665,9 @@ class Race {
     // 75 m each driver fans out towards their assigned box as the whole field slows.
     const L = this.track.length, remain = L - this._formationProgress;
     const lead = this.grid[0].s + this._formationProgress;
-    const speed = this._formationSpeed = Math.min(this.paceAt(lead), this._formationSpeed + 1.8 * h, Math.sqrt(4 * remain));
+    const v0 = this._formationSpeed;
+    const speed = this._formationSpeed = Math.min(this.paceAt(lead), v0 + 1.8 * h, Math.sqrt(4 * remain));
+    const pull = clamp(0.12 + 0.3 * (speed - v0) / (1.8 * h), 0, 0.5);      // the throttle that goes with it, to be heard
     const ds = Math.min(speed * h, remain);
     this._formationProgress += ds;
     if (L - this._formationProgress < 0.005) {
@@ -678,7 +685,10 @@ class Race {
       c.startPhase = true;
       c.pPos[0] = px; c.pPos[1] = py; c.pPos[2] = pz;
       c.pQuat[0] = qx; c.pQuat[1] = qy; c.pQuat[2] = qz; c.pQuat[3] = qw;
-      for (const w of c.wheels) { w.pSpin = w.spin; w.spin += ds / w.radius; }
+      // the wheels turned into the road's bend (steer: + = right, the curvature + = left), the same all through a step
+      const steer = -Math.atan(c.p.wheelbase * c._frame.k);
+      c.steerAngle = steer; c.steer = clamp(steer / c.p.steerLock, -1, 1); c.throttle = pull;
+      for (const w of c.wheels) { w.pSpin = w.spin; w.spin += ds / w.radius; if (w.front) w.steer = w.pSteer = steer; }
       c.raceDist = s;
     }
   }
@@ -817,7 +827,7 @@ class Race {
     const pl = this.player;
     if (pl && !pl.aiActive && !pl.remote) this._applyInput(pl, this._input);
     const sp = this.phase === 'formation' || this.phase === 'grid' || (this.standingStart && this.time < 2.5);
-    if (this.liveGrip || this.tyres) this._weatherGrip();
+    if (this.liveGrip || this.tyres) this._weatherGrip(this.tick % this.aiDecim ? -1 : (this.tick / this.aiDecim) % n);
     if (this.lemans) this._stepLeMansRunners(h);
     for (let i = 0; i < n; i++) {
       const c = cars[i];
@@ -865,7 +875,8 @@ class Race {
 
   // The grip of the moment into every tyre (the weather's) and into each rival's plan: the weather's share times the
   // car's own tyres' (car.tyres.k), as a place between the least and the most the plans were built for.
-  _weatherGrip() {
+  // turn: the car whose plan may move in this step (undefined: every car's), for a plan takes long to work out.
+  _weatherGrip(turn) {
     if (this.liveGrip) {
       const g = this.weather.gripAt(this.time);
       if (Math.abs(g - this._gripNow) >= 1e-4) { this._gripNow = g; this._setGrip(g); this._wetSkill(); }
@@ -877,6 +888,7 @@ class Race {
       // (tyres with less grip than the slowest plan covers, as slicks have in the rain: the whole plan slows)
       if (ty) ai.setTyres(ty.k, e < lo ? Math.sqrt(e / lo) : 1);
       // (a plan moves with 0.003 of grip or more: a storm's gusts, less than that between them, leave it alone)
+      if (turn !== undefined && (c.index !== turn || c.remote || !c.aiActive)) continue;
       if (low !== ai.low && (Math.abs(low - ai.low) * span >= 0.003 || low === 0 || low === 1)) ai.setPlan(low);
     }
   }
@@ -1001,8 +1013,9 @@ class Race {
       if (this.lemans && !c._away) this._startDriver(c, dt, true);
       else if ((launching || (c._holdLane && c.raceDist < this.laneEnd)) && !c._away) {
         this._startDriver(c, dt, false);
-      } else if (c._holdLane) {
-        c._holdLane = false;
+        c._inLaunch = !c._away;
+      } else if (c._holdLane || c._inLaunch) {      // the launch is over: from where the car is, back to the line
+        c._holdLane = c._inLaunch = false;
         ai.syncToCar();
         ai.update(dt, this.cars);
       }
@@ -1100,14 +1113,18 @@ class Race {
   // ------------------------------------------------------------------------------------ car-to-car contact
   _collideCars() {
     const cars = this.cars, n = cars.length;
-    for (const c of cars) this._centre(c);
+    for (const c of cars) {
+      this._centre(c);
+      if (c._hitT > 0 && (!c.remote || (c._hitT -= this.h) <= 0)) { c._hitT = 0; c._hitX = c._hitZ = c._hitW = 0; }
+    }
     for (let i = 0; i < n; i++) for (let j = i + 1; j < n; j++) if (this._near(cars[i], cars[j])) this._boxContact(cars[i], cars[j]);
   }
 
-  // The centre of the car's box in plan (bcx, bcz).
+  // The centre of the car's box in plan (bcx, bcz). A client has the other machines' cars at the end of the frame
+  // already, so they are taken back by the time this step still has to go to it (_lag, s).
   _centre(c) {
-    const z = c.p.cgLocal[2];
-    c.bcx = c.pos[0] + c.fwd[0] * z; c.bcz = c.pos[2] + c.fwd[2] * z;
+    const z = c.p.cgLocal[2], lag = c._lag = c.remote && !this.control ? Math.max(0, this.acc - this.h) : 0;
+    c.bcx = c.pos[0] - c.vel[0] * lag + c.fwd[0] * z; c.bcz = c.pos[2] - c.vel[2] * lag + c.fwd[2] * z;
   }
 
   // True for two cars that can touch and stand close enough to. (A car whose state is not a number touches nothing:
@@ -1136,7 +1153,7 @@ class Race {
     l = Math.hypot(B.fwd[0], B.fwd[2]) || 1;
     const bfx = B.fwd[0] / l, bfz = B.fwd[2] / l, brx = -bfz, brz = bfx;
     // separating axis test over the four face normals
-    let minO = 1e9, nx = 0, nz = 0;
+    let minO = 1e9, nx = 0, nz = 0, kf = 0;
     SAT_AXES[0] = afx; SAT_AXES[1] = afz; SAT_AXES[2] = arx; SAT_AXES[3] = arz;
     SAT_AXES[4] = bfx; SAT_AXES[5] = bfz; SAT_AXES[6] = brx; SAT_AXES[7] = brz;
     for (let k = 0; k < 8; k += 2) {
@@ -1146,7 +1163,20 @@ class Race {
       const dist = dx * ax + dz * az;
       const o = ra + rb - Math.abs(dist);
       if (o <= 0) return false;
-      if (o < minO) { minO = o; const sgn = dist >= 0 ? 1 : -1; nx = sgn * ax; nz = sgn * az; }
+      const sgn = dist >= 0 ? 1 : -1;
+      SAT_DEPTH[k] = o; SAT_DEPTH[k + 1] = sgn;
+      if (o < minO) { minO = o; nx = sgn * ax; nz = sgn * az; kf = k & 4; }
+    }
+    // corner on corner, the cars about parallel or square to each other: the corners are round, so a few centimetres
+    // of overlap glance off (or miss) where two sharp boxes would meet head on. (kf: the axes of the box whose face it is)
+    const square = Math.max(Math.abs(afx * bfx + afz * bfz), Math.abs(afx * brx + afz * brz));
+    const r2 = 2 * CORNER_R * saturate((square - 0.94) / 0.04), qf = r2 - SAT_DEPTH[kf], qr = r2 - SAT_DEPTH[kf + 2];
+    if (qf > 0 && qr > 0) {
+      const q = Math.hypot(qf, qr);
+      if (q >= r2) return false;
+      const f = qf * SAT_DEPTH[kf + 1] / q, g = qr * SAT_DEPTH[kf + 3] / q;
+      nx = f * SAT_AXES[kf] + g * SAT_AXES[kf + 2]; nz = f * SAT_AXES[kf + 1] + g * SAT_AXES[kf + 3];
+      minO = r2 - q;
     }
     if (test) return true;
     // contact point: mean of the corners of each box that lie inside the other
@@ -1164,29 +1194,51 @@ class Race {
     if (cnt > 0) { cx /= cnt; cz /= cnt; } else { cx = A.bcx + dx * 0.5; cz = A.bcz + dz * 0.5; }
     // impulses in the yaw plane (n points from A to B)
     const mA = A.p.mass, mB = B.p.mass, IA = A.p.inertia[1], IB = B.p.inertia[1];
-    const rAx = cx - A.pos[0], rAz = cz - A.pos[2], rBx = cx - B.pos[0], rBz = cz - B.pos[2];
+    const rAx = cx - A.pos[0] + A.vel[0] * A._lag, rAz = cz - A.pos[2] + A.vel[2] * A._lag;
+    const rBx = cx - B.pos[0] + B.vel[0] * B._lag, rBz = cz - B.pos[2] + B.vel[2] * B._lag;
     const wA = A.angVel[1], wB = B.angVel[1];
     const vax = A.vel[0] + wA * rAz, vaz = A.vel[2] - wA * rAx, vbx = B.vel[0] + wB * rBz, vbz = B.vel[2] - wB * rBx;
-    const rvx = vax - vbx, rvz = vaz - vbz;
+    let rvx = vax - vbx, rvz = vaz - vbz;
+    // (another machine's car does not show its share of a hit until its driver's machine answers: count it here, or
+    // every step would give the same hit again)
+    if (A._hitT > 0) { rvx += A._hitX + A._hitW * rAz; rvz += A._hitZ - A._hitW * rAx; }
+    if (B._hitT > 0) { rvx -= B._hitX + B._hitW * rBz; rvz -= B._hitZ - B._hitW * rBx; }
     const vn = rvx * nx + rvz * nz;
     if (vn > 0) {
       const rnA = rAz * nx - rAx * nz, rnB = rBz * nx - rBx * nz;
       const kn = 1 / mA + 1 / mB + rnA * rnA / IA + rnB * rnB / IB;
-      const jn = 1.18 * vn / kn;
+      const jn = (1 + rebound(vn)) * vn / kn;
       const tx = -nz, tz = nx;
-      const vt = rvx * tx + rvz * tz;
       const rtA = rAz * tx - rAx * tz, rtB = rBz * tx - rBx * tz;
       const kt = 1 / mA + 1 / mB + rtA * rtA / IA + rtB * rtB / IB;
+      // (the sliding speed the normal impulse leaves, which turns both cars: friction stops that at most, so the pair
+      // never adds energy)
+      const vt = rvx * tx + rvz * tz - jn * (rnA * rtA / IA + rnB * rtB / IB);
       const mu = 0.3, jt = clamp(vt / kt, -mu * jn, mu * jn);
       const jx = nx * jn + tx * jt, jz = nz * jn + tz * jt;
       if (!A.remote) { A.vel[0] -= jx / mA; A.vel[2] -= jz / mA; A._yawImpulse(-(rnA * jn + rtA * jt) / IA); }
+      else this._owe(A, -jx / mA, -jz / mA, -(rnA * jn + rtA * jt) / IA);
       if (!B.remote) { B.vel[0] += jx / mB; B.vel[2] += jz / mB; B._yawImpulse((rnB * jn + rtB * jt) / IB); }
+      else this._owe(B, jx / mB, jz / mB, (rnB * jn + rtB * jt) / IB);
       if (jn / mA > 0.7) this.events.push({ type: 'collision', a: A.index, b: B.index, x: cx, y: A.pos[1] + 0.25, z: cz, impulse: jn });
+    }
+    // a person's car that rubs: sparks and sound as along a wall, as often as there (every 0.045 s), softer for the
+    // bodywork (raised by the machine that moves the car only, so nobody gets it twice)
+    const slide = Math.abs(rvz * nx - rvx * nz), own = A.isPlayer && !A.remote ? A : B.isPlayer && !B.remote ? B : null;
+    if (own && slide > 2 && !(this.control && (A.remote || B.remote)) && !(own._rubT > this.tick)) {
+      own._rubT = this.tick + 16;
+      this.events.push({ type: 'wallScrape', car: own.index, x: cx, y: A.pos[1] + 0.1, z: cz, speed: 6 * slide });
     }
     // push apart
     const pushA = minO * 0.85 * mB / (mA + mB), pushB = minO * 0.85 * mA / (mA + mB);
     if (!A.remote) { A.pos[0] -= nx * pushA; A.pos[2] -= nz * pushA; }
     if (!B.remote) { B.pos[0] += nx * pushB; B.pos[2] += nz * pushB; }
+  }
+
+  // Notes the change of velocity (x, z) and yaw rate (w) a hit gave remote car c, for as long as its answer may take.
+  _owe(c, x, z, w) {
+    if (!(c._hitT > 0)) c._hitX = c._hitZ = c._hitW = 0;
+    c._hitX += x; c._hitZ += z; c._hitW += w; c._hitT = 0.25;
   }
 
   // ------------------------------------------------------------------------------------ track limits

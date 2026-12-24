@@ -181,7 +181,7 @@ function makeCarParams(...settings) {
     aero: {
       CdA: 1.44, ClA: 7.36,
       balance: 0.425,                   // estimated front share, calibrated for the solo running mass
-      CsA: 3.0,                         // side-force area
+      CsA: 3.0,                         // side-force area (m^2: per radian of sideslip, and flat sideways)
       rideSens: 1.2,                    // downforce gain per metre of mean compression
       pitchSens: 0.6,                   // balance shift per metre of front-minus-rear compression
       dragHeight: 0.06,                 // centre of drag above the CG

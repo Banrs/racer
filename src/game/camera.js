@@ -16,8 +16,9 @@
 //    still in the frame as on television; its attitude follows the body through a quick spring, which keeps the
 //    horizon calm over kerbs, and a faint engine-and-road vibration rides on top. Hold "look back" for the
 //    rear-facing camera of the same pod (the rear wing and whoever is behind).
-//  - cockpit: the driver's eyes. The head is on a neck: it is pushed about by braking, traction and cornering loads
-//    (a few centimetres), turns a little into the corner, and smooths the body's quick pitch and roll.
+//  - cockpit: the driver's eyes. The head is on a neck: it is pushed about by braking, traction, cornering loads
+//    (a few centimetres) and, less, by dips and crests, turns a little into the corner, and smooths the body's quick
+//    pitch and roll.
 // Both hold their HORIZONTAL field of view on narrow (portrait) screens by opening the vertical one.
 import { m4, v3, quat, clamp, lerp, damp, wrapAngle, smoothstep, DEG } from '../core/math.js';
 import { ARRIVAL } from '../world/people/rigmath.js';
@@ -118,10 +119,11 @@ class CarCamera {
     this.lookPitch = spring(); this.lookRoll = spring();
     // cockpit head: offsets in the body frame (m), look-into-the-corner yaw, load-induced pitch and roll (rad)
     this.headX = spring(); this.headZ = spring(); this.headYaw = spring(); this.headPitch = spring(); this.headRoll = spring();
+    this.climb = spring(); this.headY = spring();      // smooth vertical speed (its rate is the load), the head's heave (m)
     this.surge = spring();          // how far the chase camera falls back from the car (m)
     this.accel = spring();          // smooth longitudinal acceleration from the car's own speed
     this.fresh = true;
-    this.t = 0; this.tcamRumble = 0;
+    this.t = 0; this.tcamRumble = 0; this.seatRumble = 0;   // the kerb's rumble, eased in and out
     this._f = v3.create(); this._u = v3.create(); this._r = v3.create();
     this._lr = [0, 0, 0]; this._lu = [0, 0, 0]; this._lb = [0, 0, 0];
     this.orbit = 0;                 // > 0: orbit the car at this distance instead of following (the title)
@@ -349,9 +351,9 @@ class CarCamera {
     // vibration: the engine's buzz grows with revs, the road's with speed, kerbs add a rattle. A few hundredths of a
     // degree: enough to feel alive, never enough to blur the picture.
     const rumble = car.rumble || 0;
-    if (R.f1) this.tcamRumble = this.fresh ? rumble : damp(this.tcamRumble, rumble, 14, dt);
+    this.tcamRumble = this.fresh ? rumble : damp(this.tcamRumble, rumble, 14, dt);
     const t = this.t * (R.f1 ? 0.5 : 1), sp = car.speed;
-    const amp = (0.012 + 0.03 * smoothstep(10, 90, sp) + 0.02 * (car.rpmN || 0) * smoothstep(1, 12, sp) + 0.2 * (R.f1 ? this.tcamRumble : rumble)) * DEG * (R.f1 ? 0.15 : 1);
+    const amp = (0.012 + 0.03 * smoothstep(10, 90, sp) + 0.02 * (car.rpmN || 0) * smoothstep(1, 12, sp) + 0.2 * this.tcamRumble) * DEG * (R.f1 ? 0.15 : 1);
     const n1 = Math.sin(t * 61.3) * 0.5 + Math.sin(t * 97.1 + 1.3) * 0.3 + Math.sin(t * 143.7 + 0.4) * 0.2;
     const n2 = Math.sin(t * 53.9 + 2.1) * 0.5 + Math.sin(t * 109.3) * 0.3 + Math.sin(t * 131.9 + 0.9) * 0.2;
     const pitch = this.lookPitch.x, roll = this.lookRoll.x;
@@ -366,8 +368,16 @@ class CarCamera {
     this._follow(this.headYaw, yaw * 0.24, 0, 8, dt);
     this._follow(this.headPitch, pitch * 0.45, 0, 9, dt);
     this._follow(this.headRoll, roll * 0.40, 0, 9, dt);
-    this._placeEye(car.pos, this.rig.cockpit, f, u, r);
+    const a = this.rig.cockpit;
+    this._placeEye(car.pos, [a[0], a[1] + this._headHeave(car, 0.004, dt), a[2]], f, u, r);
     this._aim(this.eye, f, this.headYaw.x, this.lookPitch.x + this.rig.cockpitPitch + this.headPitch.x, this.lookRoll.x + this.headRoll.x);
+  }
+
+  // Vertical load on the head (m, + = up): seat and spine give a few millimetres per g, so the eyes sink in a compression
+  // and float over a crest. A steady gradient adds nothing.
+  _headHeave(car, perG, dt) {
+    this._follow(this.climb, car.vy || 0, 0, 12, dt);
+    return this._follow(this.headY, clamp(-this.climb.v / G * perG, -0.016, 0.010), 0, 14, dt);
   }
 
   // Cockpit: the driver's eyes. Loads move the head (a few centimetres against the belts and the headrest), the gaze
@@ -386,9 +396,11 @@ class CarCamera {
     this._follow(this.headYaw, yawT, 0, 5, dt); this._follow(this.headPitch, pitT, 0, 6, dt); this._follow(this.headRoll, rolT, 0, 6, dt);
     this._attitude(f, this._headRoll(car, r), 12, 10, dt);
     // a little of the kerb comes through the seat
-    const shake = (car.rumble || 0) * 0.0022, t = this.t;
+    const rumble = car.rumble || 0;
+    this.seatRumble = this.fresh ? rumble : damp(this.seatRumble, rumble, 14, dt);
+    const shake = this.seatRumble * 0.0022, t = this.t;
     const bob = shake * (Math.sin(t * 71.3) * 0.6 + Math.sin(t * 113.9 + 0.7) * 0.4);
-    this._placeEye(car.pos, [a[0] + this.headX.x, a[1] + bob, a[2] - this.headZ.x], f, u, r);
+    this._placeEye(car.pos, [a[0] + this.headX.x, a[1] + bob + this._headHeave(car, 0.007, dt), a[2] - this.headZ.x], f, u, r);
     this._aim(this.eye, f, this.headYaw.x, this.lookPitch.x + R.cockpitPitch + this.headPitch.x, this.lookRoll.x + this.headRoll.x);
   }
 

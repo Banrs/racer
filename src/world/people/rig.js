@@ -336,13 +336,14 @@ class DriverRig {
     m3euler(this._localRot[BONE.spine], S.spine, 0, 0);
     m3euler(this._localRot[BONE.chest], S.chest, 0, 0);
     m3euler(this._localRot[BONE.upperChest], S.upperChest, 0, 0);
-    m3euler(this._localRot[BONE.neck], S.neck + hp1 * 0.35, hp0 * 0.35, hp2 * 0.35);
-    m3euler(this._localRot[BONE.head], S.head + hp1 * 0.65, hp0 * 0.65, hp2 * 0.65);
+    m3euler(this._localRot[BONE.neck], S.neck, 0, 0);
+    m3euler(this._localRot[BONE.head], S.head, 0, 0);
     // Shoulders a little forward to reach the wheel; in the single-seater rolled in between the cockpit's sides
     m3euler(this._localRot[BONE.clavicleL], 4 * DEG, -S.forward, -S.down);
     m3euler(this._localRot[BONE.clavicleR], 4 * DEG,  S.forward,  S.down);
 
-    // First FK pass at the origin measures the hip-to-eye vector for this posture.
+    // First FK pass at the origin measures the hip-to-eye vector for this posture, the head still level: it then turns and
+    // tips on the neck, and the belted body, the feet and the shoulders stay in the seat.
     this._solveFK(0, 0, 0);
     m3vec(this._tmpV, this._poseRot[BONE.head], this.eyeRelHead);
     const eyeRelHipsX = this._posePos[BONE.head][0] + this._tmpV[0] * hs;
@@ -350,6 +351,8 @@ class DriverRig {
     const eyeRelHipsZ = this._posePos[BONE.head][2] + this._tmpV[2] * hs;
 
     const eyeX = eye[0], hipsX = eyeX - eyeRelHipsX, hipsY = eye[1] + (hs - 1) * 0.20 * 0.35 - eyeRelHipsY, hipsZ = eye[2] - eyeRelHipsZ;
+    m3euler(this._localRot[BONE.neck], S.neck + hp1 * 0.35, hp0 * 0.35, hp2 * 0.35);
+    m3euler(this._localRot[BONE.head], S.head + hp1 * 0.65, hp0 * 0.65, hp2 * 0.65);
     this._solveFK(hipsX, hipsY, hipsZ);
 
     // ---- Legs & feet onto pedals (left foot on the brake, right foot on the throttle)

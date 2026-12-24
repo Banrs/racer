@@ -442,8 +442,10 @@ ${country ? `  var tended = 0.0; var inField = 0.0; var rowRelief = 0.0;
       let worn = 1.18 + 0.5 * (m9.r - 0.5) + 0.35 * (m60.r - 0.5) + 0.3 * (1.0 - smoothstep(0.5, 0.8, edge));
       asp.c *= mix(worn * vec3f(1.03, 1.0, 0.95), vec3f(1.0), apronW);
       ${surveyed ? `let line = min(abs(beyond - 3.6), abs(beyond - 10.4));
-      let aa = max(0.015, fwidth(beyond) * 0.5);
-      asp.c = mix(asp.c, vec3f(0.7, 0.7, 0.68), apronW * (1.0 - smoothstep(0.065 - aa, 0.065 + aa, line)));` : ''}
+      // (the share of the pixel the 13 cm line covers, so it thins with distance instead of widening)
+      let across = max(0.03, fwidth(beyond));
+      let share = max(min(line + 0.5 * across, 0.065) - max(line - 0.5 * across, -0.065), 0.0) / across;
+      asp.c = mix(asp.c, vec3f(0.7, 0.7, 0.68), apronW * share);` : ''}
       if (pv.g > 0.0) {
         // promenades: pale slabs in courses parallel to the stand, a darker band every few metres
         var slab = layWild(${MAT.CONCRETE}, p.xz / 2.1, gx / 2.1, gy / 2.1);
@@ -491,6 +493,15 @@ ${country ? `  var tended = 0.0; var inField = 0.0; var rowRelief = 0.0;
   let bare = max(max(max(wRock, wScree), max(wDirt, shore)), apronW);
   let pool = sat(cav * 5.0 - 0.1 + (m60.r - 0.5) * 1.6 + (m9.r - 0.5) * 0.8) * mix(0.3, 1.0, bare)
     * (1.0 - farForest) * (1.0 - sat(fD * wN * 2.0)) * (1.0 - wSnow);
+  // the gusts run on past the last blades (windGust in grass.js: the same long fronts, 55 and 140 m, and the same tilt of
+  // the turf's normal). They come in where the blades thin out and are gone before a front is only a few pixels long.
+  let gusty = smoothstep(30.0, 110.0, dist) * (1.0 - smoothstep(250.0, 800.0, dist)) * (1.0 - smoothstep(5.0, 14.0, fp))
+    * wild * (1.0 - bare) * (1.0 - wSnow) * (1.0 - alpine) * (1.0 - tended) * (1.0 - max(farForest, shrub)) * (1.0 - sat(fD * wN * 2.0));
+  if (gusty > 0.0) {
+    let along = dot(p.xz, view.wind.xy) - 5.0 * view.camPos.w; let across = dot(p.xz, vec2f(-view.wind.y, view.wind.x));
+    let front = 0.6 * sin(along * 0.045 + 0.8 * sin(across * 0.013)) + 0.4 * sin(along * 0.11 + across * 0.03 + 1.3);
+    s.N = normalize(s.N - vec3f(view.wind.x, 0.0, view.wind.y) * (0.034 * front * view.wind.z * gusty));
+  }
   // (rain falling rings the puddles; filtered by the pixel's footprint, so they turn to a ruffled sheet far off)
   let wet = wettenPooled(s, in.world, L.h, pool, N, (1.0 - bare) * (1.0 - wSnow), fp);
   return packG(wet, pixelVelocity(in.pos, in.prev));

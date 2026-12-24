@@ -2,7 +2,7 @@
 
 ## Choosing settings
 
-**Auto** starts at High on desktop and Medium on touch devices. It aims for 60 fps by default. The target can follow the measured display rate or request 90 or 120 fps, subject to that rate. A fast frame can still go out on every display tick. Fixed presets retain their own scene pixel budgets.
+**Auto** starts at High on desktop and Medium on touch devices. It aims for 60 fps by default. The target can follow the measured display rate or request 90 or 120 fps, subject to that rate. A fast frame can still go out on every display tick. Fixed presets retain their own scene pixel budgets. **Resolution scale** multiplies what the budget gives, down to 35 % of the canvas.
 
 Auto measures actual frame intervals and time spent waiting on the GPU queue. It ignores the longest sample in each window and checks for sustained misses before stepping down. While under load it reduces scene resolution first, then lighting detail before allowing finer effects to run at very low resolution. It waits for sustained headroom to raise resolution and longer to restore effects. Auto also limits extra high-DPI output pixels to about 3.15 million while keeping at least CSS resolution on high-DPI screens. The HUD is independent of scene scaling.
 

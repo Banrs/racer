@@ -186,7 +186,11 @@ fn linesAt(p:vec2f, page:u32, gx:vec2f,gy:vec2f)->vec4f {
     }
     var col=vec3f(.74,.74,.705);
     if (m==4u) {col=vec3f(.55,.036,.026);}
-    if (m==8u && fract(l/4.0)<.5) {col=vec3f(.58,.036,.025);}
+    if (m==8u) {
+      let along=axis*tangent.x+side*tangent.y;
+      let wl=abs(dot(gx,along))+abs(dot(gy,along));
+      col=mix(vec3f(.58,.036,.025),col,halfWave(l/4.,wl/4.));
+    }
     if (m==9u) {col=vec3f(.34,.325,.31);}
     if (m==5u) {col=vec3f(.91,.64,.06);}
     if (alpha>result.a || (alpha==result.a && m!=4u)) {result=vec4f(col,alpha);}

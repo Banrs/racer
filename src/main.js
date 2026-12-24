@@ -78,7 +78,7 @@ const nextTick = () => new Promise((r) => setTimeout(r, 0));
 // (risen opposite the sunset), with the stars.
 const MOON_EL = 31 * DEG, MOON_AZ = 62 * DEG;
 app.setEvening = (t) => {
-  const { dir, el } = sunAt(t);
+  const { dir, el } = sunAt(t, climateOf(app.world ? app.world.def.id : 'arvenne').lat);
   if (app.renderer) {
     const r = app.renderer, moon = el < -12 * DEG;
     r.sunSin = Math.sin(el);
@@ -105,12 +105,14 @@ const SKIES = [
 ];
 // What each circuit's region makes of them in summer. Altitudes (m above sea level): the low layer's base and top under
 // each of the three skies (a rain deck hangs low enough to take the summits), the middle and high clouds, and zero, that
-// of world y = 0 (null: the survey's datum). cover is added; genus and cirrus multiply.
+// of world y = 0 (null: the survey's datum). cover is added; genus and cirrus multiply. lat: degrees north; haze: the
+// low haze at y = 0 (atmosphere.js setAir; none: the alpine valley's), for a clear day's visibility at the track of about 35 km
+// at Le Mans, 50 at Spa and 45 half-way up the Nordschleife, 200 m above its datum (33 in its valleys, 58 at the start).
 const CLIMATE = {
-  arvenne: { zero: 750, base: [2700, 2300, 1600], top: [5300, 4900, 4800], mid: 5000, high: 9800, cover: 0, genus: [0.55, 1.2, 0.7, 0.9], cirrus: 1 },
-  sarthe: { zero: null, base: [1350, 1050, 650], top: [4000, 3700, 3800], mid: 4200, high: 9500, cover: -0.05, genus: [0.8, 0.8, 0.8, 1.2], cirrus: 1.25 },
-  spa: { zero: null, base: [1550, 1250, 750], top: [4200, 3800, 3800], mid: 4200, high: 9500, cover: 0.08, genus: [1.6, 1, 1.4, 1], cirrus: 0.9 },
-  eifel: { zero: null, base: [1650, 1350, 850], top: [4300, 3900, 3900], mid: 4200, high: 9500, cover: 0.06, genus: [1.5, 1, 1.3, 1], cirrus: 0.9 },
+  arvenne: { lat: 46, zero: 750, base: [2700, 2300, 1600], top: [5300, 4900, 4800], mid: 5000, high: 9800, cover: 0, genus: [0.55, 1.2, 0.7, 0.9], cirrus: 1 },
+  sarthe: { lat: 48, haze: 21, zero: null, base: [1350, 1050, 650], top: [4000, 3700, 3800], mid: 4200, high: 9500, cover: -0.05, genus: [0.8, 0.8, 0.8, 1.2], cirrus: 1.25 },
+  spa: { lat: 50.4, haze: 16, zero: null, base: [1550, 1250, 750], top: [4200, 3800, 3800], mid: 4200, high: 9500, cover: 0.08, genus: [1.6, 1, 1.4, 1], cirrus: 0.9 },
+  eifel: { lat: 50.3, haze: 25, zero: null, base: [1650, 1350, 850], top: [4300, 3900, 3900], mid: 4200, high: 9500, cover: 0.06, genus: [1.5, 1, 1.3, 1], cirrus: 0.9 },
 };
 const climateOf = (id) => CLIMATE[id] || (id === 'nordschleife' || id === 'nurburgring24h' ? CLIMATE.eifel : CLIMATE.arvenne);
 const CLEAR_HAZE = 0.000046;
@@ -465,6 +467,8 @@ function installWorld(w) {
   for (const d of w.drawables) { const i = r.drawables.indexOf(app.cars); if (i >= 0) r.drawables.splice(i, 0, d); else r.add(d); }
   app.world = w;
   r.setScene(w.rt, w.scene.signTex); r.track = w.track;
+  const air = climateOf(w.def.id);
+  if (air.haze) r.atmo.setAir(air.haze, w.track.datum / 1000); else r.atmo.setAir();
   Object.assign(app, { track: w.track, sampler: w.sampler, terrain: w.terrain, road: w.road, scene: w.scene, trees: w.trees, grass: w.grass, meadow: w.meadow });
   app.game = new Game({ track: w.track, cars: app.cars, people: app.people, driverRig: app.driverRig, models: app.carModels, sampler: w.sampler, setEvening: app.setEvening, setStartLights: w.setStartLights, lights: r.lights, renderer: r, fx: app.fx });
   app.ui.setTrack(w.map);
@@ -764,13 +768,18 @@ function startFrame(t) {
 }
 function loop(t) {
   requestAnimationFrame(loop);
+  // A frame started in a tick steps to the display's own time for it: performance.now() adds however late this callback
+  // ran, a millisecond or two that changes from frame to frame and shows as judder (2 ms at 80 m/s are 16 cm).
+  // Not right after a frame started late (a step of next to nothing), nor in a network race: its other cars are placed
+  // by performance.now() (net/client.js), and this one would shift against them by that same delay.
+  const tick = () => { const now = performance.now(); return t > last + 2 && t <= now && !app.online?.active ? t : now; };
   const rdt = lastRaf ? clamp((t - lastRaf) / 1000, 0, 0.1) : 1 / 60; lastRaf = t;
   autoQuality.tick(app, rdt);
   if (!canRun()) { last = performance.now(); pendingStart = false; return; }
-  if (inflight === 0) { startFrame(performance.now()); return; }
+  if (inflight === 0) { startFrame(tick()); return; }
   if (inflight >= app.maxInflight) return;          // (the next frame's step spans the skipped interval)
   // (a second tick with the frame still waiting: completion is slow to be reported here, so queue it as before)
-  if (pendingStart || !(busyAvg > 0)) { startFrame(performance.now()); return; }
+  if (pendingStart || !(busyAvg > 0)) { startFrame(tick()); return; }
   pendingStart = true;
   // 4 ms ahead of the predicted completion: the report of it trails the GPU by 2-3 ms, and the frame takes about one
   // to build. (Already due: the completion itself starts it.)
@@ -778,7 +787,7 @@ function loop(t) {
   // (Its predicted completion already past: the GPU is free and only the report is still on its way. Waiting for the
   // report there held every frame back by those 2-3 ms when a frame takes about one display tick, as at 1440p:
   // 17.5 ms from submission to completion against 15.2 ms without the wait.)
-  if (wait <= 0.5) { startFrame(performance.now()); return; }
+  if (wait <= 0.5) { startFrame(tick()); return; }
   if (!startTimer) startTimer = setTimeout(() => { startTimer = 0; if (pendingStart && inflight < app.maxInflight && canRun()) startFrame(performance.now()); }, wait);
 }
 

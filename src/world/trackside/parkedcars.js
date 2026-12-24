@@ -137,7 +137,7 @@ fn stand(q: Parked, p: vec3f) -> vec3f {
   var o: VOut;
   let q = parked[k]; let kind = u32(q.dir.w); let v = points[kind * ${stride}u + i];
   o.world = stand(q, v.place.xyz);
-  let n = v.normal.xyz;
+  let n = v.normal.xyz - vec3f(q.dir.z * v.normal.y, 0.0, 0.0);     // (stand() leans the car along the slope)
   o.normal = vec3f(q.dir.x * n.x + q.dir.y * n.z, n.y, q.dir.y * n.x - q.dir.x * n.z);
   o.place = vec3f(TYPES[kind].size.x * 0.5 - v.place.x, v.place.yz); o.round = v.normal.w;
   o.pos = view.viewProj * vec4f(o.world, 1.0);
@@ -151,7 +151,8 @@ fn stand(q: Parked, p: vec3f) -> vec3f {
 }
 // how much of the pixel lies where d > 0
 fn within(d: f32) -> f32 { return sat(0.5 + d / max(fwidth(d), 1e-5)); }
-fn band(x: f32, a: f32, b: f32) -> f32 { return within(min(x - a, b - x)); }
+// (both edges on their own: a band narrower than the pixel covers just its share of it, so a far seam fades out)
+fn band(x: f32, a: f32, b: f32) -> f32 { return max(within(x - a) + within(b - x) - 1.0, 0.0); }
 
 @fragment fn fs(in: VOut) -> GOut {
   let T = TYPES[in.look.x]; let x = in.place.x; let y = in.place.y; let l = abs(in.place.z); let L = T.size.x; let half = T.size.y * 0.5;

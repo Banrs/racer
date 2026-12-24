@@ -43,7 +43,7 @@ struct View {
   fog: vec4f,               // x = fog density scale, y = height falloff, z = base height, w = sine of the sun's elevation
   wind: vec4f,              // xy = direction (xz plane), z = strength, w = gust phase
   misc: vec4f,              // x = tan(fovX/2), y = tan(fovY/2), z = rain falling (0..1), w = water on the track (0 dry .. 1 soaked)
-  misc2: vec4f,             // x = texture gradient scale (< 1 sharpens mips when upscaling), y = pixels per traced reflection (1 or 2; 0: none, ssr.js), z = history reset, w = render scale
+  misc2: vec4f,             // x = texture gradient scale (< 1 sharpens mips when upscaling), y = pixels per traced reflection (1 or 2; 0: none, ssr.js), z = 1 on a cut (a step of the render scale is none), w = render scale
   prevDt: vec4f,            // x = the previous frame's dt: motion vectors kept from it scale by camFwd.w / prevDt.x;
                             // y = the flag the marshal posts' light panels show (0 green, 1 yellow); z = lightning:
                             // the illuminance its lit cloud puts on the ground (lux), w = its bearing (rad, +x to +z)
@@ -86,6 +86,8 @@ fn finite4(v: vec4f, fb: vec4f) -> vec4f { return select(v, fb, ((bitcast<vec4u>
 // 16 bits span the night sky's 1e-4 nits and the sun alike. Writers pass hdr3(radiance * view.preExp.x); a reader of
 // last frame's target divides by view.preExp.y (or scales by preExp.z to this frame's).
 fn hdr3(v: vec3f) -> vec3f { return min(finite3(v), vec3f(6.0e4)); }
+// the same for radiance in nits with an alpha (the clouds): too bright a colour keeps its hue
+fn half4(v: vec4f, fb: vec4f) -> vec4f { let c = finite4(v, fb); return vec4f(c.rgb * min(1.0, 5.0e4 / max(max(c.r, max(c.g, c.b)), 1e-9)), c.a); }
 const TAU = 6.28318530717959;
 fn sat(x: f32) -> f32 { return clamp(x, 0.0, 1.0); }
 fn sq(x: f32) -> f32 { return x * x; }

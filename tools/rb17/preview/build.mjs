@@ -28,7 +28,7 @@ const FLOOR = { s0: -4.4, w0: -3.0, ds: 0.0125, ns: 704, nw: 480 };   // occlusi
 // Every vertex takes the name of the function that made it, so the page can say what was clicked. The generator
 // does not need those names itself: they are added to its source as it loads.
 const SECTIONS = ['body', 'forebody', 'greenhouse', 'wheels', 'suspension', 'cockpit', 'sidepod', 'rear'];
-const HELPERS = new Set(['emitBox', 'emitPolarRings', 'addSeam', 'addStud', 'addLever', 'addAperture', 'addLaminatedPane']);
+const HELPERS = new Set(['emitBox', 'emitPolarRings', 'addSeam', 'addStud', 'addLever', 'addAperture', 'addLaminatedPane', 'emitSkin']);
 const PLAIN = new Set(['tub', 'dash', 'switchPanel', 'centre', 'overhead', 'footwell', 'sidePad', 'bayGuide', 'bayFasteners', 'vanes', 'winglet']);
 const words = (name) => { const t = name.replace(/^(add|emit)(?=[A-Z])/, '').replace(/([a-z])([A-Z])/g, '$1 $2').toLowerCase(); return t[0].toUpperCase() + t.slice(1); };
 
@@ -40,8 +40,8 @@ function nameParts() {
       let code = String(r.source);
       if (url.endsWith('/cad.js')) {
         code = code.replace('this.curPart = 0;', 'this.curPart = 0; this.labels = [[0, "Body"]]; this.label = "Body";')
-          .replace('  mirrored(fn) {', `  named(name) { const was = this.label; this.label = name; this.labels.push([this.vertexCount, name]); return was; }
-  mirrored(fn) {`)
+          .replace('  mirrored(draw) {', `  named(name) { const was = this.label; this.label = name; this.labels.push([this.vertexCount, name]); return was; }
+  mirrored(draw) {`)
           .replace('const offset = vEnd - vStart;', `const offset = vEnd - vStart, from = this.labels.findLast(([i]) => i <= vStart)[1];
     for (const [i, name] of [[vStart, from], ...this.labels.filter(([i]) => i > vStart && i < vEnd)]) this.labels.push([i + offset, name]);`)
           .replace('const out = {\n      positions,', 'const out = {\n      labels: this.labels,\n      positions,');
@@ -53,7 +53,7 @@ function nameParts() {
         const open = all.indexOf('{\n'); if (open < 0) return all;
         return `${all.slice(0, open)}{ const was_ = ${mesh}.named(${JSON.stringify(words(name))}); try {${all.slice(open + 1, -1)}} finally { ${mesh}.named(was_); } }`;
       });
-      if (url.endsWith('/body.js')) code = code.replace('const start = mesh.vertexCount, first = mesh.i.length;', '$& mesh.named(name);');
+      if (url.endsWith('/body.js')) code = code.replace("if (name === 'c_under') continue;", 'mesh.named(name); $&');
       return { ...r, source: code };
     },
   });

@@ -294,6 +294,7 @@ ${WGSL_DOME_UV}
 struct ProbeAt {
   cam: vec4f,        // xyz = probe position (world, m), w = 1 to trace the land
   road: vec4f,       // the track beside it: xy = direction to its left (world xz), z = the probe's distance left of the centre line, w = half its width (0: none)
+  beam: vec4f,       // x = the share of the sun's beam that the clouds let through (0 under a closed rain deck)
 }
 @group(1) @binding(6) var<uniform> probe: ProbeAt;
 ${WGSL_FARFIELD}
@@ -312,12 +313,18 @@ ${WGSL_FARFIELD}
   if (dir.y < 0.0 || landTrace) {
     up = textureSampleLevel(skyTex, samp, skyViewUVParams(vec3f(0.0, 1.0, 0.0), au.skyA.x, au.skyA.yz), 0.0).rgb * au.sunE.rgb;
     hz = textureSampleLevel(skyTex, samp, skyViewUVParams(normalize(vec3f(dir.x, max(dir.y, 0.0) * 0.5 + 0.02, dir.z)), au.skyA.x, au.skyA.yz), 0.0).rgb * au.sunE.rgb;
+    // (under a closed deck the light on the ground, and the haze over it, are the clouds')
+    if (au.sunE.w < 0.5 && probe.beam.x < 1.0) {
+      let over = textureSampleLevel(domeTex, domeSamp, domeUV(vec3f(0.0, 1.0, 0.0)), 0.0);
+      let rim = textureSampleLevel(domeTex, domeSamp, domeUV(normalize(vec3f(dir.x, 0.05, dir.z))), 0.0);
+      up = mix(up * over.a + over.rgb, up, probe.beam.x); hz = mix(hz * rim.a + rim.rgb, hz, probe.beam.x);
+    }
   }
   if (dir.y < 0.0) {
     // ground stand-in: lit by sun and sky, fading into the horizon haze
     let r = RG + au.p0.x;
     let Ts = transLut(transTex, samp, r, sun.y) * step(-0.02, sun.y);
-    E = au.sunE.rgb * Ts * max(sun.y, 0.0) + up * PI * 0.8;
+    E = au.sunE.rgb * Ts * max(sun.y, 0.0) * probe.beam.x + up * PI * 0.8;
     let ground = vec3f(0.055, 0.075, 0.04) * E / PI;
     sky = mix(ground, hz, exp(dir.y * 9.0));
   }
@@ -327,7 +334,7 @@ ${WGSL_FARFIELD}
     if (t > 0.0) {
       let hit = ro + dir * t;
       let rh = RG + au.p0.w + max(hit.y, -100.0) * 0.001;
-      let sunE = au.sunE.rgb * transLut(transTex, samp, rh, sun.y) * smoothstep(-0.01, 0.0, sun.y);
+      let sunE = au.sunE.rgb * transLut(transTex, samp, rh, sun.y) * smoothstep(-0.01, 0.0, sun.y) * probe.beam.x;
       let land = shadeFar(hit, sunE, sun, up * 0.8);
       // aerial perspective toward the horizon haze of that azimuth
       sky = mix(hz, land, exp(-t * 0.00011));
@@ -339,9 +346,11 @@ ${WGSL_FARFIELD}
     let t = ${ROAD_BELOW} / max(-dir.y, 1e-3);
     let off = abs(probe.road.z + dot(dir.xz, probe.road.xy) * t);
     let cover = (1.0 - smoothstep(probe.road.w - 0.5, probe.road.w + 0.5 + 0.02 * t, off)) * (1.0 - smoothstep(50.0, 160.0, t));
-    sky = mix(sky, vec3f(0.075, 0.075, 0.078) * E / PI, cover);
+    // (in the rain it carries a film of water, which mirrors the deck at a glancing angle)
+    let film = (1.0 - probe.beam.x) * 0.7 * (0.02 + 0.98 * pow(1.0 + dir.y, 5.0));
+    sky = mix(sky, vec3f(0.075, 0.075, 0.078) * E / PI + hz * film, cover);
   }
-  return vec4f(sky, 1.0);
+  return vec4f(hdr3(sky), 1.0);
 }`;
 
 // GGX prefilter and cosine-hemisphere samples, rotated into the pixel's tangent frame in the shader.
@@ -455,9 +464,8 @@ class Atmosphere {
     // Strength of the valley haze layer (multiplies clean-air Mie density). At the valley floor it gives a Mie
     // extinction of 0.052 / km, and with the air's 0.012 a meteorological range (Koschmieder, V = 3.912 / extinction)
     // of about 60 km, within the 40-80 km of a clear summer day in the Alps.
-    this.haze = 11.3;
+    this.setAir();
     this.hazeScale = 0.45;    // km
-    this.hazeBase = 1.1;      // km above sea level: the valley floor
     this.groundAlbedo = 0.25;
     this.mieG = 0.78;
     this.sunColor = [0, 0, 0];
@@ -469,6 +477,7 @@ class Atmosphere {
     this._lutBase = NaN;
     this._lutAlbedo = NaN;
     this._irrSeeded = false;
+    this.overcast = 0;                // 0 .. 1 (clouds.js)
     this._probeDirty = true;
     this._probeFace = 0;
     this._probeSun = [0, 0, 0];
@@ -476,6 +485,13 @@ class Atmosphere {
     this._probeAlt = NaN;
     this._skyBeta = 0; this._skyAzX = 1; this._skyAzZ = 0;
     this._skyReady = false; this._skyAlt = NaN; this._skySunY = NaN; this._skyMieG = NaN;
+  }
+
+  // The circuit's air: the haze (see the constructor) and the altitude (km above sea level) of world y = 0, above which
+  // it thins out. The defaults are the alpine valley floor's. update() redraws the tables when they change.
+  setAir(haze = 11.3, base = 1.1) {
+    this.haze = haze;
+    this.hazeBase = base;
   }
 
   async init() {
@@ -507,7 +523,7 @@ class Atmosphere {
     const faceSlots = 6 * (PROBE_MIPS + 2);
     this.ubo = uniformBuffer('atmo', 80);
     this.uData = new Float32Array(20);
-    this.probeData = new Float32Array(8);
+    this.probeData = new Float32Array(12);
     this._at = { i: -1 };
     this.preUbo = uniformBuffer('atmo-pre', (PROBE_MIPS * PRE_COUNT + IRR_SQ * IRR_SQ) * 16);
     gpu.device.queue.writeBuffer(this.preUbo, 0, buildProbeTables());
@@ -521,7 +537,7 @@ class Atmosphere {
     this.preGroups = []; this.irrGroups = []; this.faceViews = []; this.rawViews = []; this.irrViews = []; this.downGroups = [];
     const rawCubeView = this.rawCube.createView({ dimension: 'cube' });
     // no far field yet: the probe faces skip the land (probe.cam.w = 0) and bind 1 x 1 stand-ins
-    this.probeUbo = uniformBuffer('probe-cam', 32);
+    this.probeUbo = uniformBuffer('probe-cam', 48);
     const nl = d.createTexture({ size: [1, 1], format: 'rgba16float', usage: GPUTextureUsage.TEXTURE_BINDING }).createView();
     this.noLandGroup = bindGroup(this.pFace, 1, [uniformBuffer('probe-noland', 48), nl, nl, nl, nl, lin, this.probeUbo]);
     this.landGroup = null;
@@ -637,7 +653,7 @@ class Atmosphere {
     }
     // probe uniforms are shared by the sky-only irradiance seed (if needed) and the main probe passes
     const pc = this.probeCam || this._zeroCam, pd = this.probeData;
-    pd[0] = pc[0]; pd[1] = pc[1]; pd[2] = pc[2]; pd[3] = this.landGroup ? 1 : 0;
+    pd[0] = pc[0]; pd[1] = pc[1]; pd[2] = pc[2]; pd[3] = this.landGroup ? 1 : 0; pd[8] = 1 - this.overcast;
     gpu.device.queue.writeBuffer(this.probeUbo, 0, pd);
     const landG = this.landGroup || this.noLandGroup;
     const prevSun = this._probeSun;

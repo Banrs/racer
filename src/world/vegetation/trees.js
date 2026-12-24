@@ -7,12 +7,12 @@ import { gpu, shader, FULLSCREEN_VS, renderPipeline, computePipeline, buffer, un
 import { frameBindGroupLayout, gbufferTargets, DEPTH_MAIN, depthShadow, shadowPrimitive, VERTEX_LAYOUT, V } from '../../render/common.js';
 import { createFoliageTextures, buildMips, downsamplePipeline, createAlbedoNormalPair, createMsaaTargets, msaaResolvePass, FOLIAGE_TRANS, LEAF_ROUGH } from './foliagetex.js';
 import { buildVegetation } from './treegen.js';
-import { VEG_WGSL, IMP_WGSL, CROWN_DEPTH, CULL_WGSL, IMP, MAX_TYPES, VIEWS } from './shaders.js';
+import { VEG_WGSL, IMP_WGSL, CROWN_DEPTH, CULL_WGSL, IMP, LEAF_THIN, MAX_TYPES, VIEWS } from './shaders.js';
 import { TERRAIN, blocked } from '../terrain/terraingen.js';
 import { cross } from '../geom.js';
 import { mulberry32, hash2, smoothstep, clamp } from '../../core/math.js';
 
-const TYPE_FLOATS = 24;        // floats per type in the type table (six vec4)
+const TYPE_FLOATS = 28;        // floats per type in the type table (seven vec4)
 const DRAW_STRIDE = 256;
 const CULL_BYTES = 48 + 30 * 16 + 64 + 16 + 16;
 // per quality: LOD distance scale of the trees and of the undergrowth, undergrowth density
@@ -292,6 +292,8 @@ class Trees {
       tdata.set([typeBase[t], def.shadow, rough, small ? 1 : 0], t * TYPE_FLOATS + 12);
       tdata.set(b.prof, t * TYPE_FLOATS + 16);
       tdata.set(b.stem, t * TYPE_FLOATS + 22);
+      // the mean of what vegSurface reads texel by texel from the atlas, for the impostor
+      tdata[t * TYPE_FLOATS + 24] = P.layer === undefined ? 1 : LEAF_THIN[0] + (LEAF_THIN[1] - LEAF_THIN[0]) * ft.thinness[P.layer];
     });
     this.impLayers = layer;
     this.typeBuf = buffer('veg-types', tdata, GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST);

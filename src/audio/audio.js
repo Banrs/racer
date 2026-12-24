@@ -20,6 +20,9 @@ function createAudioState() {
   return { params: defaultParams(), slots: Array.from({ length: L.RIVAL_COUNT }, () => ({ id: -1, gain: 0, hit: null })), near: [], wing: -1 };
 }
 
+// Le Mans start: the engine is silent until its driver is seated and fires it
+const lit = (c) => !c.runner || c.runner.state === 'away' || (c.runner.state === 'fire' && c.runner.fireT > 0.8);
+
 // Turns a frame into the kernel's parameter vector (st.params). Pure apart from st.
 function packParams(st, { listener: lis, player: pl, cars, env }, dt) {
   const p = st.params;
@@ -29,34 +32,45 @@ function packParams(st, { listener: lis, player: pl, cars, env }, dt) {
   p[L.SQPITCH_F] = p[L.SQPITCH_R] = 1;
   if (pl) {
     const c = pl.p, speed = pl.speed, ae = pl.aero, wing = 2 * (1 - ae.trim) + ae.lowDrag;
-    p[L.RUN] = 1;
+    p[L.RUN] = lit(pl) ? 1 : 0;
     p[L.CYLINDERS] = c.cylinders; p[L.TURBO_SPOOL] = pl.turboSpool;
     p[L.RPM] = pl.rpm; p[L.RPM_IDLE] = c.idleRpm; p[L.RPM_MAX] = c.limiterRpm;
     p[L.THROTTLE] = saturate(pl.throttle); p[L.BRAKE] = saturate(pl.brake); p[L.GEAR] = pl.gear; p[L.RATIO] = c.gears[pl.gear - 1] ?? 0;
-    p[L.SHIFTING] = pl.shiftTimer > 0 ? 1 : 0; p[L.TC] = pl.tcActive ? 1 : 0; p[L.LIMITER] = pl.rpm >= c.redline && pl.throttle > 0.5 ? 1 : 0;
+    p[L.SHIFTING] = pl.shiftTimer > 0 ? 1 : 0; p[L.LIMITER] = pl.rpm >= c.redline && pl.throttle > 0.5 ? 1 : 0;
+    // the share of the drive that traction and stability control hold back
+    const cut = pl.throttle > 0.05 ? 1 - saturate((pl.tcF ?? 1) * (pl.scCut ?? 1)) : 0;
+    p[L.TC] = cut > 0.04 ? cut : 0;
     p[L.SPEED] = speed;
     p[L.BOOST] = saturate(pl.motorPower / c.boostPower); p[L.REGEN] = saturate(pl.regenPower / c.regenPower);
-    p[L.KERB] = saturate(pl.kerbRumble); p[L.DRAFT] = saturate(pl.draft);
+    p[L.DRAFT] = saturate(pl.draft);
     p[L.AIRBRAKE] = saturate(ae.airBrake);
     p[L.AERO_MOVE] = st.wing < 0 ? 0 : clamp(Math.abs(wing - st.wing) / Math.max(dt, 1e-3) * 0.5, 0, 1);
     st.wing = wing;
     const moving = smoothstep(2, 10, speed);
+    // Water keeps the tread from sticking and letting go, which is what squeals; scrub and a locked tyre go dull.
+    // (0.55 is a damp track with a dry line, where they still squeal a little; 0.85 is wet through)
+    const wet = saturate(env.wet), dryGrip = 1 - 0.92 * smoothstep(0.15, 0.85, wet);
+    let onKerb = 0;                                          // the largest load on a kerb, 1 at 4 kN
     for (let axle = 0; axle < 2; axle++) {
       let scrub = 0, squeal = 0, left = 0, right = 0, ang = 0;
       for (let side = 0; side < 2; side++) {
         const w = pl.wheels[axle * 2 + side];
         if (!w.onGround) continue;
         const lw = clamp(w.load / 4000, 0, 1.6), sf = clamp(w.surface | 0, 0, 4);
-        const roll = Math.min(1, lw) * 0.25;
+        // rolling noise: 3 dB per doubling of the load (about 2.7 kN a wheel at rest, 8 to 12 kN with full downforce)
+        const roll = Math.min(1.4, Math.sqrt(Math.max(0, w.load) / 6000)) * 0.25;
+        if (sf === 1) onKerb = Math.max(onKerb, Math.min(1.2, lw));
         if ((sf === 2 || sf === 3) && w.gravelFraction >= 0) {
           p[L.ROLL + 2] += roll * (1 - w.gravelFraction);
           p[L.ROLL + 3] += roll * w.gravelFraction;
         } else p[L.ROLL + sf] += roll;
         if (sf === 2 || sf === 3) continue;                  // loose surfaces have their own voices
         const slip = Math.abs(w.slip);
-        const sc = smoothstep(0.55, 1.0, slip) * (1 - 0.55 * smoothstep(1.15, 2.2, slip)) * Math.min(1.2, lw) * moving;
-        const sq = smoothstep(1.0, 1.7, slip) * Math.min(1.3, lw) * moving;
-        p[L.SKID] = Math.max(p[L.SKID], smoothstep(0.18, 0.6, Math.abs(w.slipRatio)) * Math.min(1.3, lw) * smoothstep(3, 12, speed));
+        // scrub's sound power follows the friction power: level with the root of the sliding speed (4 m/s: 6 degrees at 140 km/h)
+        const rub = clamp(Math.sqrt(speed * Math.hypot(w.slipRatio, w.slipAngle) / 4), 0.5, 1.35);
+        const sc = smoothstep(0.55, 1.0, slip) * (1 - 0.55 * smoothstep(1.15, 2.2, slip)) * Math.min(1.2, lw) * moving * rub * (1 - 0.5 * wet);
+        const sq = smoothstep(1.0, 1.7, slip) * Math.min(1.3, lw) * moving * dryGrip;
+        p[L.SKID] = Math.max(p[L.SKID], smoothstep(0.18, 0.6, Math.abs(w.slipRatio)) * Math.min(1.3, lw) * smoothstep(3, 12, speed) * (1 - 0.6 * wet));
         scrub = Math.max(scrub, sc); squeal = Math.max(squeal, sq);
         if (side === 0) left = sc + sq; else right = sc + sq;
         ang = Math.max(ang, Math.abs(w.slipAngle));
@@ -66,6 +80,9 @@ function packParams(st, { listener: lis, player: pl, cars, env }, dt) {
       p[L.SQPITCH_F + axle] = 0.84 + 0.28 * saturate(speed / 70) + 0.12 * saturate(ang / 0.25);
       p[L.PAN_F + axle] = 0.55 * (right - left) / (right + left + 1e-3);
     }
+    // only a wheel on a kerb rattles (grass, gravel and paint rumble the car too);
+    // a loaded outside wheel on an exit kerb pounds; the light inside one on an apex kerb only patters
+    p[L.KERB] = onKerb > 0 ? saturate(pl.kerbRumble * (0.4 + 0.6 * onKerb)) : 0;
   } else {
     p[L.RUN] = p[L.SPEED] = p[L.THROTTLE] = p[L.BRAKE] = p[L.BOOST] = p[L.REGEN] = 0;
     p[L.KERB] = p[L.DRAFT] = p[L.SHIFTING] = p[L.TC] = p[L.LIMITER] = p[L.AIRBRAKE] = p[L.AERO_MOVE] = 0;
@@ -82,7 +99,7 @@ function packParams(st, { listener: lis, player: pl, cars, env }, dt) {
   const near = st.near, slots = st.slots, NV = slots.length;
   near.length = 0;
   for (const r of cars) {
-    if (r === pl) continue;
+    if (r === pl || !lit(r)) continue;
     let dx = r.pos[0] - lis.pos[0], dy = r.pos[1] - lis.pos[1], dz = r.pos[2] - lis.pos[2];
     let d = Math.sqrt(dx * dx + dy * dy + dz * dz);
     if (d > HEAR_RANGE) continue;

@@ -1,13 +1,14 @@
 import { clamp } from '../core/math.js';
 
 // ---- quality: the scene renders to a pixel budget and is upsampled to the canvas ---------------------------------
-// Fixed qualities render to a pixel budget (never below 0.6 of the canvas except on Low or an explicit user scale);
+// Fixed qualities render to a pixel budget (never below 0.6 of the canvas except on Low), times the user's scale;
 // Auto starts at full resolution where it fits and lets measured GPU time move the scale between 0.5 and 1. Below 1
 // the TAA pass reconstructs display resolution from the jittered frames (temporal upscaling).
 const BUDGET = { low: 1.15e6, medium: 2.1e6, high: 3.7e6, ultra: 8.3e6 };
 const LOD_BIAS = { low: 0.75, medium: 0.9, high: 1, ultra: 1.6 };
 // Supersampling cap: FSR 3.1.6 is an upscaler/Native-AA filter (renderScale <= 1.0); TAAU allows supersampling on Auto->Ultra.
 const SS_MAX = 1.5, SS_PIXELS = 12e6, SCALE_MIN = 0.5;
+const FIXED_MIN = 0.35;                                // (the upscaler takes at most 3x)
 const roundStep = s => Math.round(s * 20) / 20;
 const scaleMax = (app, w, h) => {
   if (app.renderer?.post?.aa === 'fsr') return 1;
@@ -34,12 +35,13 @@ function applyTier(app, tier) {
 }
 
 function configureScale(app) {
-  const s = app.ui.settings, q = s.quality;
+  const s = app.ui.settings, q = s.quality, user = s.renderScale || 1;
+  // 0 = choose a starting point on the next resize; any other option keeps the scale Auto had settled on
+  if (app.quality !== q || app.userScale !== user) app.dynScale = 0;
   app.quality = q;
   app.autoScale = !BUDGET[q];
   app.pixelBudget = BUDGET[q] || BUDGET.high;
-  app.userScale = s.renderScale || 1;
-  app.dynScale = 0;                                    // 0 = choose a starting point on the next resize
+  app.userScale = user;
   return q === 'auto' ? (app.autoTier || 'high') : q;
 }
 
@@ -50,8 +52,9 @@ function sceneScale(app, w, h) {
   if (app.autoScale) {
     if (!app.dynScale) app.dynScale = clamp(fit, SCALE_MIN, 1);
     scale = app.dynScale;
-  } else scale = Math.min(1, fit);
-  const floor = app.quality === 'low' ? 0.35 : Math.min(app.autoScale ? SCALE_MIN : 0.6, app.userScale);
+  } else scale = clamp(fit, app.quality === 'low' ? FIXED_MIN : 0.6, 1);
+  // (the budget's own floor comes before the user's scale, which would otherwise do nothing on a 4K canvas)
+  const floor = app.autoScale ? Math.min(SCALE_MIN, app.userScale) : FIXED_MIN;
   return roundStep(clamp(scale * app.userScale, floor, scaleMax(app, w, h)));
 }
 

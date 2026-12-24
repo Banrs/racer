@@ -680,6 +680,29 @@ fn lampE(p: vec3f) -> vec3f {
   let q = dot(d, d) + cu.lamp.w * cu.lamp.w;
   return cu.lampF.rgb * (max(d.y, 0.0) / (PI * q * sqrt(q)));
 }
+// The mean of exp(-h / H) along a straight path between the heights a and b (km).
+fn expMean(a: f32, b: f32, H: f32) -> f32 {
+  let k = (b - a) / H;
+  let e = exp(-a / H);
+  if (abs(k) < 1e-2) { return e * (1.0 - 0.5 * k); }
+  return e * (1.0 - exp(-k)) / k;
+}
+// Transmittance of the air between the camera and a cloud t metres along rd: the sky model's own medium (mediumAt), so
+// a far cloud loses its blue before its red and melts into the sky drawn behind it. Two chords follow the curved
+// planet, which keeps a ray near the horizon longer in the low haze than one chord would.
+fn airTrans(rd: vec3f, t: f32) -> vec3f {
+  let bR = exp(-au.p0.w / 8.0); let bM = exp(-au.p0.w / 1.2);
+  var od = vec3f(0.0);
+  var a = max(cu.cam.y * 0.001, 0.0);
+  for (var i = 1; i <= 2; i++) {
+    let s = t * 0.5 * f32(i);
+    let b = max((cu.cam.y + rd.y * s + s * s / (2.0 * RP)) * 0.001, 0.0);
+    let dM = bM * expMean(a, b, 1.2) + au.p0.y * expMean(a, b, au.p0.z);
+    od += RAY_S * (bR * expMean(a, b, 8.0)) + vec3f((MIE_S + MIE_A) * dM);
+    a = b;
+  }
+  return exp(-od * (t * 0.0005));
+}
 // col: premultiplied radiance and transmittance; front: where the cloud starts; ap: the sky's light added in front
 // of the cloud by the air (aerial perspective), which a cloud's shadow on that air can take away
 struct CloudHit { col: vec4f, front: f32, ap: vec3f }
@@ -888,11 +911,20 @@ fn marchClouds(rd: vec3f, n: i32, ls: i32, jit: f32, ljit: f32, tMax: f32) -> Cl
     t += dt;
   }
   if (apW > 0.0) {
-    let fade = exp(-(apSum / apW) / 19900.0);
-    if (over == 1.0) {
-      hit.ap = deckAir * (1.0 - T) * (1.0 - fade);
-    } else {
-      hit.ap = mix(skyRad(rd), deckAir, over) * (1.0 - T) * (1.0 - fade);
+    let dist = apSum / apW;
+    let grey = exp(-dist / 19900.0);              // (the thick air under a closed deck)
+    var fade = vec3f(grey);
+    hit.ap = deckAir * ((1.0 - T) * (1.0 - grey));
+    if (over < 1.0) {
+      let air = airTrans(rd, dist);
+      // The sky's radiance is the light of all the air along the ray, so the air in front of the cloud gives its share
+      // of the whole path's scattering. With the sun at the horizon that air stands in the dusk while the air above
+      // still glows, and only its own opacity counts.
+      let whole = vec3f(1.0) - transLut(transTex, lin, RG + au.p0.x, mu);
+      let part = (vec3f(1.0) - air) / max(whole, vec3f(1e-3));
+      let share = mix(vec3f(1.0) - air, min(part, vec3f(1.0)), smoothstep(0.0, 0.15, Ls.y));
+      fade = mix(air, fade, over);
+      hit.ap = mix(skyRad(rd) * share * (1.0 - T), hit.ap, over);
     }
     acc = acc * fade + hit.ap;
   }
@@ -957,17 +989,29 @@ ${MARCH}
 // pass takes the sun's share of the aerial perspective (and of the sky's light from below the clouds) down by it,
 // so beams of light and shadow fan out from the gaps in the layer, as in a unified participating-media model
 // (Bauer 2019): the same cloud field lights the clouds, shades the ground and shades the air.
+// The ridges shade the air as well: with a low sun the valley's haze lies in their shadow while the haze above still
+// glows. The froxel grid takes that shade back over its own depth, 600 m (volumetrics.js, shade), and this the rest.
+// The term fades out while a deck closes, whose own light then fills the air.
+const SHAFT_DECK = 0.3;
 fn shaftVis(rd: vec3f, tEnd: f32, jit: f32) -> f32 {
-  if (cu.shadow.w <= 0.0 || cu.extra.z > 0.0 || tEnd <= 1.0) { return 1.0; }
+  if (cu.shadow.w <= 0.0 || cu.extra.z >= SHAFT_DECK || tEnd <= 1.0) { return 1.0; }
+  let low = sat((view.sunDir.y + 0.01) * 25.0);     // (as the clouds' own shadow comes on: Clouds.prepare)
+  let vz = dot(rd, view.camFwd.xyz);
   var sv = 0.0; var sw = 0.0; var tp = 0.0;
   for (var i = 0; i < 20; i++) {
     let f = (f32(i) + jit) / 20.0;
     let t = tEnd * f * f;
     let p = cu.cam.xyz + rd * t;
     let w = exp(-max(p.y - view.fog.z, 0.0) / ${HAZE2_H}) * (t - tp);
-    sv += cloudShadow(p) * w; sw += w; tp = t;
+    var lit = cloudShadow(p);
+    if (vz * t > 600.0) {
+      let line = terrAt(p.xz).y;                    // (a little under it still counts as lit: the map is coarse)
+      lit *= mix(1.0, smoothstep(line - 90.0, line - 10.0, p.y), low);
+    }
+    sv += lit * w; sw += w; tp = t;
   }
-  return sv / max(sw, 1e-6);
+  let open = 1.0 - cu.extra.z;                      // (cloudShadow() dims all of it by this)
+  return mix(min(sv / max(sw * open, 1e-6), 1.0), 1.0, smoothstep(0.0, SHAFT_DECK, cu.extra.z));
 }
 // The haze over a floodlit venue at night: the light the venue sends up, scattered toward the eye by the same mist
 // the lighting pass fogs the land with (applyFog's medium), with the haze's own phase function, out to 6 km.
@@ -1021,7 +1065,7 @@ fn lampHaze(rd: vec3f, tEnd: f32, jit: f32) -> vec3f {
   // for distant ridges), so skip marchClouds & lampHaze completely, and skip shaftVis too within 250 m.
   if (kind < 0.25) {
     var vis0 = 1.0;
-    if (cu.extra.z <= 0.0 && cu.shadow.w > 0.0 && tSurf >= 250.0) {
+    if (cu.extra.z < SHAFT_DECK && cu.shadow.w > 0.0 && tSurf >= 250.0) {
       var tEnd0 = min(tSurf, 40000.0);
       if (cu.cam.y < cu.layer.x && rd.y > 0.0) { tEnd0 = min(tEnd0, max(shellT(cu.cam.y, rd.y, cu.layer.x), 0.0)); }
       vis0 = shaftVis(rd, tEnd0, fract(jit + 0.5));
@@ -1035,11 +1079,11 @@ fn lampHaze(rd: vec3f, tEnd: f32, jit: f32) -> vec3f {
   var tEnd = min(tSurf, 40000.0);
   if (cu.cam.y < cu.layer.x && rd.y > 0.0) { tEnd = min(tEnd, max(shellT(cu.cam.y, rd.y, cu.layer.x), 0.0)); }
   var vis = 1.0;
-  if (cu.extra.z <= 0.0 && cu.shadow.w > 0.0) { vis = shaftVis(rd, min(tEnd, 40000.0), fract(jit + 0.5)); }
+  if (cu.extra.z < SHAFT_DECK && cu.shadow.w > 0.0) { vis = shaftVis(rd, min(tEnd, 40000.0), fract(jit + 0.5)); }
   // the air between the eye and a cloud stands in that cloud's shadow when the sun is behind it: no glow of the
   // sun's forward lobe over the dark side of a cloud
   let col = vec4f(h.col.rgb - h.ap * (1.0 - vis) * shaftShare(rd, au.sunDir.xyz) + lampHaze(rd, min(tEnd, 6000.0), jit), h.col.a);
-  textureStore(outColor, id.xy, finite4(col, vec4f(0.0, 0.0, 0.0, 1.0)));
+  textureStore(outColor, id.xy, half4(col, vec4f(0.0, 0.0, 0.0, 1.0)));
   textureStore(outDepth, id.xy, vec4f(min(h.front * 0.001, 60000.0), vis, kind, 1.0));
 }`;
 
@@ -1142,7 +1186,7 @@ ${wgslCatmull5('histCR', 'vec4f', (uv) => `textureSampleLevel(histColor, lin, ${
     oc = select(textureSampleLevel(traceColor, lin, suv, 0.0), cur, skyLike);
     od = cd.r; ov = cd.g;
   }
-  textureStore(outColor, id.xy, finite4(oc, vec4f(0.0, 0.0, 0.0, 1.0)));
+  textureStore(outColor, id.xy, half4(oc, vec4f(0.0, 0.0, 0.0, 1.0)));
   // (b: 1 where this holds the sky's clouds; a: the draws in its history)
   textureStore(outDepth, id.xy, finite4(vec4f(od, ov, select(0.0, 1.0, skyLike), on), vec4f(60.0, 1.0, 0.0, 1.0)));
 }`;
@@ -1178,7 +1222,7 @@ ${MARCH}
   let h = marchClouds(rd, 26, 3, jit, fract(jit * 0.7548777 + 0.37), 1e9);
   var c = h.col;
   if (cu.frame.w < 0.5) { c = mix(textureLoad(domeHist, id.xy, 0), c, select(0.5, 0.25, full)); }
-  textureStore(domeOut, id.xy, finite4(c, vec4f(0.0, 0.0, 0.0, 1.0)));
+  textureStore(domeOut, id.xy, half4(c, vec4f(0.0, 0.0, 0.0, 1.0)));
 }`;
 
 const SHADOW_CS = /* wgsl */`
@@ -1420,8 +1464,8 @@ class Clouds {
     const size = 26000, Ly = Math.max(sunDir[1], 0.035), off = (this.base - camPos[1]) / Ly, texel = size / SHADOW_RES;
     const sx = Math.round((camPos[0] + sunDir[0] * off) / texel) * texel, sz = Math.round((camPos[2] + sunDir[2] * off) / texel) * texel;
     // (a closed deck leaves no direct beam below it and cloudShadow() returns 0 before reading the map; the map
-    // is not needed at all at overcast == 1)
-    const strength = this.traced && this.overcast !== 1 ? this.shadowStrength * saturate((sunDir[1] + 0.01) / 0.04) : 0;
+    // is not needed at all at overcast == 1. Low keeps the map: its panorama shows the same clouds over the ground)
+    const strength = this.overcast !== 1 ? this.shadowStrength * saturate((sunDir[1] + 0.01) / 0.04) : 0;
     u[18] = size; u[19] = strength;
     u[20] = this.wind[0]; u[21] = this.wind[1]; u[23] = time * 2.2;
     u[24] = camPos[0]; u[25] = camPos[1]; u[26] = camPos[2]; u[27] = (this.frame * 0.618034) % 1;

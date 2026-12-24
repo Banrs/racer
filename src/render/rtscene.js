@@ -444,7 +444,8 @@ fn venueMaterial(bits: u32, uv: vec2f, lamps: bool) -> VenueMat {
   let dusk = smoothstep(0.11, 0.015, view.fog.w);          // (the sun's own elevation: at night the light is the moon)
   var alb = tint; var emis = vec3f(0.0); var f0 = 0.0;
   if (m == ${SM.CONCRETE}) { alb = vec3f(0.325, 0.32, 0.305) * tint; }
-  else if (m == ${SM.BARRIER} || m == ${SM.PIT}) { alb = vec3f(0.5); }
+  else if (m == ${SM.BARRIER}) { alb = vec3f(0.5); }
+  else if (m == ${SM.PIT}) { alb = vec3f(0.4) + 0.1 * tint; }          // (the same wall, a graphite foot and the venue's band)
   else if (m == ${SM.GALV}) { alb = vec3f(0.3) * tint; f0 = 0.5; }
   else if (m == ${SM.RAIL}) { alb = vec3f(0.3) * tint; f0 = 0.45; }
   else if (m == ${SM.WOOD}) { alb = vec3f(0.22, 0.14, 0.075) * tint; }

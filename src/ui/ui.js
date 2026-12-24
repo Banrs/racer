@@ -518,7 +518,7 @@ function createUI(root, handlers) {
   // ---------------------------------------------------------------- HUD state
   const S = {
     phase: '', lap: -1, place: 0, gear: null, lit: 0, stuck: 0, freezeUntil: 0,
-    t30: 0, t20: 0, t10: 0, t4: 0, t1: 0, lastNow: 0, lastSnap: null, mapSlow: true,
+    t30: 0, t20: 0, t10: 0, t4: 0, t1: 0, tcAt: -Infinity, absAt: -Infinity, lastNow: 0, lastSnap: null, mapSlow: true,
     twInit: false, twMe: 0, twPl: {}, twMk: {}, msgHold: 0, msgQ: [], greenAnim: null, rsStats: '',
   };
   const minimap = createMinimap(R.map);
@@ -697,7 +697,8 @@ function createUI(root, handlers) {
     const lit = s.rpm > from ? Math.min(LAMPS, Math.floor((s.rpm - from) / (s.rpmShift - from) * LAMPS + 0.5)) : 0;
     if (lit !== S.lit) { S.lit = lit; for (let i = 0; i < LAMPS; i++) lamps[i].classList.toggle('on', i < lit); }
     R.drive.classList.toggle('shift', s.shift);
-    text(R.speed, Math.round(s.speed * units()[0]));
+    if (s.tc) S.tcAt = now;      // (the aids are watched every frame: they cut in for less than a tick)
+    if (s.abs) S.absAt = now;
     if (s.gear !== S.gear) {
       if (S.gear != null && !reduce) { const cl = R.gear.classList; cl.remove('pop'); void R.gear.offsetWidth; cl.add('pop'); }
       S.gear = s.gear; R.gear.textContent = gearText(s.gear);
@@ -748,9 +749,13 @@ function createUI(root, handlers) {
       trThr[trace.head] = clamp(s.throttle, 0, 1); trBrk[trace.head] = clamp(s.brake, 0, 1); trace.head = (trace.head + 1) % TRACE_N;
       drawTrace();
     }
-    // ---- 20 Hz: minimap, hybrid charge
+    // ---- 20 Hz: speed (faster, its last digit is a blur), aids, minimap, hybrid charge
     if (now - S.t20 >= 48) {
       S.t20 = now;
+      text(R.speed, Math.round(s.speed * units()[0]));
+      // an aid's lamp stays lit a moment after it last cut in, so that it does not flicker
+      R.tc.classList.toggle('on', now - S.tcAt < 250);
+      R.abs.classList.toggle('on', now - S.absAt < 250);
       // (phones redraw the map at 20 Hz; pointer devices every frame, so the dots glide at high refresh rates)
       S.mapSlow = ag.classList.contains('touch');
       if (S.mapSlow) drawAnyMap(s, now);
@@ -778,7 +783,7 @@ function createUI(root, handlers) {
         text(R.formC, s.standingStart ? '' : big ? String(Math.max(1, Math.ceil(t))) : 'Green in ' + fmtClock(Math.ceil(t)));
       }
     }
-    // ---- 4 Hz: position block, tower, sectors, lap times, aids, warnings, corner call-out
+    // ---- 4 Hz: position block, tower, sectors, lap times, warnings, corner call-out
     if (now - S.t4 >= 240) {
       const dt = S.lastNow ? Math.min(1, (now - S.lastNow) / 1000) : 0;
       S.t4 = now; S.lastNow = now;
@@ -802,8 +807,6 @@ function createUI(root, handlers) {
       text(R.best, fmtLap(s.bestLap)); R.best.classList.toggle('nil', !(s.bestLap > 0));
       data(R.aero, 'm', s.aeroMode);
       text(R.aeroTxt, (s.aeroNames || AERO_NAMES)[s.aeroMode]);
-      R.tc.classList.toggle('on', !!s.tc);
-      R.abs.classList.toggle('on', !!s.abs);
       // the tyres (a race on tyres that wear): the compound, and for each tyre a bar of the tread left, in blue while
       // it is below its temperature window and amber above it; outlined in red once the tread is nearly gone
       const ty = s.tyres;

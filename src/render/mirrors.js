@@ -493,7 +493,7 @@ class Mirrors {
     this.lightGroups = this.views.map((mv, k) => R.lighting.bind({
       viewUbo: mv.ubo, g0: v.g[0], g1: v.g[1], g2: v.g[2], depth: v.depth[k], lit: v.lit,
       shadows: R.shadows, atmosphere: R.atmo, farfield: R.farfield, lights: R.lights, terrain: R.terrain, noise: R.textures.noise, ao: this.dummy,
-      clouds: R.clouds, vol: R.vol, ssr: this.dummy, carUbo: R.carUbo, carShades: R._cars()?.shadeBuf, gi: v.gi, giSpec: v.spec,
+      clouds: R.clouds, vol: R.vol, ssr: this.dummy, carUbo: R.carUbo, carShades: R._cars()?.shadeBuf, gi: v.gi, giSpec: v.spec, around: R.ssr.surroundings.buffer,
     }));
     this.giGroups = this.views.map((mv, k) => R.gi.probeGroupFor(mv.ubo, v.depth[k], v.g[1], v.g[2], v.gi, v.spec));
     this.group = entryBindGroup(this.pipe, COMPOSITE_WGSL, 'fs', [R.main.ubo, { buffer: this.ubo }, v.hdrA, v.depthA, v.velA, sampler('linear'), { buffer: this.meterBuf }], 'mirror-composite');

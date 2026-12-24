@@ -1,113 +1,61 @@
-// The butterfly door rotates on the line between the leading ends of
-// the two recessed leaves. Studio 005/012 closed, 015/016 open.
-// Authoring coordinates [aft, right, up] in metres.
+// The butterfly doors: the axis they turn about, and the plan of the painted hinge on the sill. Shapes from 005 and 012 (closed),
+// 015 and 016 (open). Car frame [s aft, w right, h up] in metres.
 import { PKG, greenhouseEdge } from './package.js';
-import { emitRod, lerp, vAdd, vSub, vNorm, linspace } from './cad.js';
+import { emitRod, linspace, vAdd, vNorm, vSub } from './cad.js';
 
-const foot = [-.839, .490, .672], head = [-.682, .209, .958];
-const pin = vNorm(vSub(head, foot));
-const travel = 96 * Math.PI / 180;
+// The axis runs between the leading ends of the door's two recessed leaves.
+const FOOT = [-.839, .490, .672], HEAD = [-.682, .209, .958], AXIS = vNorm(vSub(HEAD, FOOT));
+const TRAVEL = 96 * Math.PI / 180;
 
-// Both short journals terminate inside the skin. Their centres lie on
-// the same axis as the door, so the leading ends turn in their sockets.
+// A short journal at each end of the axis, from one distance along it to another. Both end inside the skin, so that the leading ends
+// of the leaves turn in their sockets.
 function addDoorJournals(mesh, zone) {
-  for (const [origin, start, end, radius] of [[foot, -.016, -.005, .00165], [head, -.005, .0006, .0014]]) {
-    emitRod(mesh, origin, vAdd(origin, pin), [[start, radius], [end, radius]], { nSect: 12, zone, ao: .42 });
+  for (const [origin, from, to, radius] of [[FOOT, -.016, -.005, .00165], [HEAD, -.005, .0006, .0014]]) {
+    emitRod(mesh, origin, vAdd(origin, AXIS), [[from, radius], [to, radius]], { nSect: 12, zone, ao: .42 });
   }
 }
 
+// Moving part of the car for the door on one side (-1 left, 1 right), in the game's frame [w, h, s].
 function doorHinge(side) {
   const left = side < 0;
   return {
     part: left ? PKG.PART.DOOR_L : PKG.PART.DOOR_R,
     channel: left ? 'door' : 'passengerDoor',
-    pivot: [side * foot[1], foot[2], foot[0]],
-    axis: [side * pin[1], pin[2], pin[0]], angle: [0, side * travel],
+    pivot: [side * FOOT[1], FOOT[2], FOOT[0]],
+    axis: [side * AXIS[1], AXIS[2], AXIS[0]], angle: [0, side * TRAVEL],
   };
 }
 
+// Gives every vertex from `start` on to the door on its side of the car.
 function doorPair(mesh, start) {
   for (let i = start; i < mesh.vertexCount; i++) {
     mesh.part[i] = mesh.p[i * 3] < 0 ? PKG.PART.DOOR_L : PKG.PART.DOOR_R;
   }
 }
 
-// A single plan for the painted hinge and its pocket. Follow the sill
-// through the transverse bonnet joint. The inset is measured in metres.
-const half = .0116, front = -.849, back = -.640, heelEnd = -.702;
-const centre = s => greenhouseEdge(s).w + .018;
-const point = (s, d) => [s - .24*d, centre(s) + d];
-// One end cap, from inboard to outboard. Keep the sections across the
-// corners paired so that the two sides have the same stations.
-function hingeEnd(aft, inset = 0) {
-  const radius = .008 - inset, sign = aft ? 1 : -1;
-  const x = aft ? back - .008 : front + .008;
-  const arc = side => linspace(0, Math.PI/2, 7).map(t =>
-    point(x + sign*radius*Math.cos(t), side*(half-.008 + radius*Math.sin(t))));
-  return [...arc(-1).reverse(), ...arc(1)];
+// ---- Painted hinge ----------------------------------------------------------------------------------
+
+// Seen from above the hinge and its pocket are the same bar with round corners, which follows the sill across the joint of the
+// bonnet and leaves it by DRIFT towards its rear end. Its ends slant forward by SLANT for every metre outboard. Measured across the sill in
+// 002, 005 and 012: the middle of its inner cut lies 9.1 mm outboard of the painted edge at s -835 and 10.3 at -660, that of the outer one
+// 31.1 and 31.4, those of its ends at -851 and -632.
+const HINGE = { front: -.8525, back: -.6297, half: .01185, corner: .008 }, SLANT = .24, DRIFT = .0043;
+const heelEnd = -.702;
+const middle = s => greenhouseEdge(s).w + .0205 + DRIFT * (s + .7475);
+const place = (s, out) => [s - SLANT * out, middle(s) + out];
+
+// One end from the inboard side to the outboard one, `inset` metres inside the hinge's edge.
+function hingeEnd(aft, inset) {
+  const { front, back, half, corner } = HINGE, radius = corner - inset, s = aft ? back - corner : front + corner, sign = aft ? 1 : -1;
+  const quarter = side => linspace(0, Math.PI / 2, 7).map(a => place(s + sign * radius * Math.cos(a), side * (half - corner + radius * Math.sin(a))));
+  return [...quarter(-1).reverse(), ...quarter(1)];
 }
 
+// Closed outline [s, w]. Both sides have the same stations.
 function hingeOutline(inset) {
-  const row = sign => linspace(front+.008, back-.008, 23).slice(1,-1).map(x => point(x, sign*(half-inset)));
-  return [...hingeEnd(false, inset).reverse(), ...row(-1), ...hingeEnd(true, inset), ...row(1).reverse()];
+  const { front, back, half, corner } = HINGE;
+  const side = sign => linspace(front + corner, back - corner, 23).slice(1, -1).map(s => place(s, sign * (half - inset)));
+  return [...hingeEnd(false, inset).reverse(), ...side(-1), ...hingeEnd(true, inset), ...side(1).reverse()];
 }
 
-// The slot crosses the shut line. Intersect each original trim in its
-// own UV chart, then carry the new edge around its end of the pocket.
-function hingeNotch(face, name, surface, sample) {
-  const aft = name === 'clam', loop = face.outer;
-  const offset = q => {
-    const [s,w] = surface.frame(q[0],q[1]).p;
-    let d = w - centre(s);
-    for (let i = 0; i < 5; i++) d = w - centre(s + .24*d);
-    return d;
-  };
-  const inside = [];
-  loop.forEach((q,i) => {
-    const [s,w] = surface.frame(q[0],q[1]).p;
-    if (q[2] === 1 && s > -.781 && s < -.761 && w > .49 && w < .53 && Math.abs(offset(q)) < half) inside.push(i);
-  });
-  if (!inside.length) return face;
-  const first = inside[0], last = inside.at(-1);
-  function cut(a,b) {
-    const uv = t => [lerp(a[0],b[0],t),lerp(a[1],b[1],t),1];
-    let lo = 0, hi = 1;
-    for (let k = 0; k < 24; k++) {
-      const t = .5*(lo+hi);
-      if (Math.abs(offset(uv(t))) < half) lo = t; else hi = t;
-    }
-    return uv(.5*(lo+hi));
-  }
-  const begin = cut(loop[first], loop[first-1]), end = cut(loop[last], loop[last+1]);
-  const side = Math.sign(offset(begin));
-  const uv = ([s,w]) => [...sample(name,s,w,true).slice(0,2),44];
-  const rail = (q,sign) => {
-    const x = surface.frame(q[0],q[1]).p[0] + .24*half*sign, y = aft ? back-.008 : front+.008;
-    return linspace(x, y, Math.ceil(Math.abs(x-y)/.009)+1).slice(1,-1).map(s => uv(point(s,sign*half)));
-  };
-  const cap = hingeEnd(aft);
-  if (side > 0) cap.reverse();
-  begin[2] = 44;
-  const notch = [begin, ...rail(begin,side), ...cap.map(uv), ...rail(end,-side).reverse(), end];
-  // Split off the inboard lip at the root of the arm. It must move with
-  // the door and retain the surface and the painted edge of the clam.
-  if (aft) {
-    const station = q => surface.frame(q[0], q[1]).p[0];
-    const sill = loop.findLastIndex((q,i) => i < first && q[2] === 4 && station(q) >= heelEnd);
-    const cross = station(loop[sill]) - .001;
-    const corner = uv(point(cross-.24*half, -half));
-    const trim = notch.findIndex(q => station(q) >= cross-.001);
-    const inset = (a, b) => {
-      const t = .0008 / (station(a) - station(b));
-      return [lerp(a[0], b[0], t), lerp(a[1], b[1], t)];
-    };
-    const heel = [inset(loop[sill], loop[sill+1]), ...loop.slice(sill+1,first), ...notch.slice(0,trim),
-      inset(corner, notch[trim-1])];
-    const outer = [...loop.slice(0,sill), [...loop[sill].slice(0,2),44], corner,
-      ...notch.slice(notch.findIndex(q => station(q) > cross+.001)), ...loop.slice(last+1)];
-    return { ...face, outer, heel: { outer: heel.map(([u,v]) => [u,v,45]), holes: [] } };
-  }
-  return { ...face, outer: [...loop.slice(0,first), ...notch, ...loop.slice(last+1)] };
-}
-
-export { addDoorJournals, doorHinge, doorPair, hingeOutline, hingeNotch, heelEnd };
+export { addDoorJournals, doorHinge, doorPair, heelEnd, hingeOutline };

@@ -214,9 +214,12 @@ class Grower {
     const h = rr > 0.05 ? [dx / rr, 0, dz / rr] : norm([dir[0], 0, dir[2]]);
     return norm([h[0], (this.P.nUp ?? 0.6) + 0.7 * u * u, h[2]]);
   }
+  // Occlusion goes by the depth below the crown's surface, sideways or up, whichever is nearer: a flat pine top is open
+  // to the sky at its middle too. A crown narrower than the foliage is deep (some 1.2 m; young plants less) stays
+  // light to its axis, so a spire does not end in a dark leader.
   ao(p) {
-    const c = this.centre(p[1]), rr = Math.hypot(p[0] - c[0], p[2] - c[1]);
-    const rel = Math.min(1, rr / Math.max(0.35, this.crownR(p[1]) || this.P.R));
+    const c = this.centre(p[1]), rr = Math.hypot(p[0] - c[0], p[2] - c[1]), er = this.crownR(p[1]) || this.P.R;
+    const rel = Math.min(1, 1 - Math.min(er - rr, this.H - p[1]) / Math.max(0.35, Math.min(1.2, this.P.R / 3), er));
     const u = Math.min(1, Math.max(0, (p[1] - this.cbH) / Math.max(0.1, this.H - this.cbH)));
     return Math.min(1, (0.22 + 0.78 * Math.pow(rel, 0.85)) * (0.62 + 0.38 * u) + 0.06);
   }
@@ -612,7 +615,8 @@ function growBroad(g) {
   g.ao = (p) => {
     const c = g.centre(p[1]), az = Math.atan2(p[2] - c[1], p[0] - c[0]);
     const er = Math.max(0.3, envR(Math.min(y1 - 0.01, Math.max(y0 + 0.01, p[1])), az));
-    const rel = Math.min(1, Math.hypot(p[0] - c[0], p[2] - c[1]) / er), u = Math.min(1, Math.max(0, (p[1] - y0) / (y1 - y0)));
+    // (as in Grower.ao, the nearer of the crown's side and its top: the middle of a dome's top is open to the sky)
+    const rel = Math.min(1, Math.max(Math.hypot(p[0] - c[0], p[2] - c[1]) / er, 1 - (y1 - p[1]) / er)), u = Math.min(1, Math.max(0, (p[1] - y0) / (y1 - y0)));
     return Math.min(1, (0.2 + 0.8 * Math.pow(rel, 1.1)) * (0.55 + 0.45 * u) + 0.08);
   };
   // chains: from each branching node along its main child to a tip; one tube each

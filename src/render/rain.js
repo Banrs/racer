@@ -18,7 +18,7 @@
 // across its width (see fs), not a lit rod. A small simulated set of drops (sim) lands on the road and the cars and
 // splashes there.
 import { gpu, shader, renderPipeline, uniformBuffer, storageBuffer, buffer, entryBindGroup, sampler, computePassPipeline } from '../gpu/device.js';
-import { WGSL_VIEW, WGSL_COMMON, transparentTargets, DEPTH_READ, RAIN_HIT_BYTES, WGSL_RAIN_HITS, RAIN_TOP, RAIN_RANGE } from './common.js';
+import { V, WGSL_VIEW, WGSL_COMMON, transparentTargets, DEPTH_READ, RAIN_HIT_BYTES, WGSL_RAIN_HITS, RAIN_TOP, RAIN_RANGE } from './common.js';
 import { mpSlope, vTerminal, pupilOf } from './rainPhysics.js';
 import { WGSL_PROJECTOR } from './headlights.js';
 import { WGSL_SHADOW_U, WGSL_SHADOW_TAP } from './shadows.js';
@@ -967,8 +967,10 @@ class Rain {
   beginFrame(enc, r, dt, raining) {
     // Pause preserves the last packet ages. A cut or rain stopping
     // invalidates the whole set. Clear reactivated slots on rate changes.
-    if (r.resetHistory || !raining) this.reset = true;
-    if (r.resetHistory || (this.simulated && (!raining || dt > 0))) enc.clearBuffer(this.impacts);
+    // (view.misc2.z, not resetHistory: a step of the render scale is no cut, and the drops are held in the world)
+    const cut = r.main.data?.[V.misc2 + 2] > 0.5;
+    if (cut || !raining) this.reset = true;
+    if (cut || (this.simulated && (!raining || dt > 0))) enc.clearBuffer(this.impacts);
     if (!raining) { this.simulated = false; return; }
     const n = Math.ceil(SPLASH_DROPS * this.amount);
     if (dt > 0 && !this.reset && n > this.u[34]) {
@@ -977,7 +979,7 @@ class Rain {
   }
 
   simulate(pass, r, dt, fx) {
-    if (r.resetHistory) this.reset = true;              // (a camera cut: seed the splash box around the new view at once)
+    if (r.main.data?.[V.misc2 + 2] > 0.5) this.reset = true;   // (a camera cut: seed the splash box around the new view at once)
     // each class's frame moves with the wind and falls at the class's speed
     this.time += dt;
     this._classes();
@@ -1028,14 +1030,14 @@ class Rain {
     const tY = Math.tan(r.fovY / 2), tX = tY * r.width / r.height;
     // drops per cell of each class, and all of them per cubic metre
     let rho = 0, samples = 0;
-    const V = CELL * CELL * CELL, base = 16;
+    const vol = CELL * CELL * CELL, base = 16;
     for (let c = 0; c < NCLS; c++) {
-      const K = 8000 / L * (Math.exp(-L * BINS[c]) - Math.exp(-L * BINS[c + 1])) * V * this.amount;
+      const K = 8000 / L * (Math.exp(-L * BINS[c]) - Math.exp(-L * BINS[c + 1])) * vol * this.amount;
       const share = classShare(c, this.rate, cap);
       // Use the full physical density to size the near region. Increasing
       // its radius to fill the allocation would defeat early sampling.
-      rho += K / V;
-      samples += K * share / V;
+      rho += K / vol;
+      samples += K * share / vol;
       f[base + (3 * NCLS + c) * 4 + 3] = 1 / share;
       const q = base + c * 4;
       f[q] = fx.wind[0]; f[q + 1] = fx.wind[1] - vt[c]; f[q + 2] = fx.wind[2]; f[q + 3] = K * share;

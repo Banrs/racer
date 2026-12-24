@@ -5,6 +5,7 @@ import { Cars, cabinFromGlass } from '../src/render/cars.js';
 import { mirrorEye, mirrorFaces } from '../src/render/mirrors.js';
 import { Windscreen } from '../src/render/windscreen.js';
 import { RoadControls } from '../src/game/roadControls.js';
+import { makeCarParams } from '../src/sim/params.js';
 import { buildRB17Car } from '../src/world/cars/rb17.js';
 import { ZONE } from '../src/world/carslot.js';
 import { panelHeight } from '../src/world/cars/rb17/body.js';
@@ -284,20 +285,31 @@ test('the fixed cowl arm gives the rubber 64 degrees of travel within the windsc
   });
   const origin = new THREE.Vector3(...pivot);
   const lengths = arm.map(i => view.point(i).distanceTo(origin));
+  // The trim's edge on both sides, walked outwards from the centre line station by station.
+  const trim = [];
+  for (let s = -1.60; s < -.50; s += .004) {
+    for (let w = .02; w < .75; w += .001) {
+      const e = ghEvalAtSW(s, w);
+      if (!e || windscreenTrim(s, e.v) <= 0) continue;
+      trim.push(new THREE.Vector3(w, e.h, s), new THREE.Vector3(-w, e.h, s));
+      break;
+    }
+  }
+  assert.ok(trim.length > 400);
   for (const wiper of [-1, 1]) {
     view.pose({ wiper });
     for (let j = 0; j < arm.length; j++) {
       assert.ok(Math.abs(lengths[j] - view.point(arm[j]).distanceTo(origin)) < 2e-7);
     }
-    let edge = -Infinity, width = 0, lip = 0;
+    let gap = Infinity, width = 0, lip = 0;
     for (const i of blade) {
-      const p = view.point(i), v = ghEvalAtSW(p.z, p.x).v;
-      edge = Math.max(edge, windscreenTrim(p.z, v));
+      const p = view.point(i);
+      for (const at of trim) gap = Math.min(gap, p.distanceTo(at));
       width = Math.max(width, p.x * wiper);
       const [x, y, z] = car.body.positions.subarray(3*i, 3*i + 3);
       if (Math.abs(x) < 1e-6 && y < ghEvalAtSW(z, 0).h) lip = Math.max(lip, p.x * wiper);
     }
-    assert.ok(edge < -.03, 'the full width of the blade should clear the trim');
+    assert.ok(gap > .04, `the full width of the blade should clear the trim, not come within ${1000 * gap} mm of it`);
     assert.ok(lip > .403 && lip < .404);
     assert.ok(width > .413 && width < .415, 'the backing leans out with the local normal');
   }
@@ -316,7 +328,8 @@ test('rear compression keeps each inner mount fixed and moves all five outer end
     });
     return { root, tip };
   });
-  for (const delta of [-.025, .012]) {
+  const { droop, bumpR } = makeCarParams('rb17');
+  for (const delta of [-droop, -.025, .012, bumpR]) {
     view.pose({ compRL: delta });
     for (const { root, tip } of ends) {
       assert.ok(Math.abs(view.point(root.i).y - root.h) < .0001);

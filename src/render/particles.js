@@ -458,7 +458,9 @@ ${EDDIES_WGSL}
     }
     default: { return; }
   }
-  if (ek <= 3u || ek >= 10u) {
+  // (all but the exhaust's flame, which stays at its pipe: a car leaves over a metre of road behind it in a frame, and
+  // stones and sparks born at one point of it flew as a clump a frame)
+  if (ek != 8u) {
     q.p = vec4f(q.p.xyz - e.v.xyz * sweep, q.p.w);
     // step() advances a newly emitted parcel only for the part of this tick it existed.
     q.v.w = sweep - pu.sim.x;
@@ -475,6 +477,16 @@ fn pushDraw(p: vec3f, w: f32, vel: vec3f, kind: f32, col: vec3f, op: f32, n: vec
   let k = atomicAdd(&ctl[1], 1u);
   if (k >= ${MAXD}u) { atomicSub(&ctl[1], 1u); return; }
   drawList[k] = D(vec4f(p, w), vec4f(vel, kind), vec4f(col, op), n);
+}
+
+// A stone or a spark meets the ground. In a bounce friction takes mu (1 + e) of the speed it lands with, once, off the
+// speed along the ground; at rest on it, mu g over the time.
+fn rebound(v: vec3f, e: f32, mu: f32, dt: f32) -> vec3f {
+  if (v.y >= 0.0) { return v; }
+  let vt = vec3f(v.x, 0.0, v.z);
+  let bounces = v.y < -0.3;
+  let loss = mu * select(9.81 * dt, -(1.0 + e) * v.y, bounces);
+  return vt * max(0.0, 1.0 - loss / max(length(vt), 1e-4)) + vec3f(0.0, select(0.0, -e * v.y, bounces), 0.0);
 }
 
 @compute @workgroup_size(64) fn step(@builtin(global_invocation_id) gid: vec3u) {
@@ -646,18 +658,7 @@ fn pushDraw(p: vec3f, w: f32, vel: vec3f, kind: f32, col: vec3f, op: f32, n: vec
         p.y = gr.x + r;
         let soft = gr.y > 1.5;
         let e = select(select(0.45, 0.2, soft), 0.1, kind == 6u);
-        let mu = select(0.4, 0.7, soft);
-        if (v.y < -0.3) {
-          let vn = -v.y;
-          var vt = vec3f(v.x, 0.0, v.z);
-          let lt = length(vt);
-          vt *= max(0.0, 1.0 - mu * (1.0 + e) * vn / max(lt, 1e-4));
-          v = vt + vec3f(0.0, e * vn, 0.0);
-        } else {
-          v.y = 0.0;
-          let lt = length(v);
-          v *= max(0.0, lt - mu * 9.81 * dt) / max(lt, 1e-4);
-        }
+        v = rebound(v, e, select(0.4, 0.7, soft), dt);
       }
       q.p = vec4f(p, d); q.v = vec4f(v, q.v.w);
       if (dist < 110.0) {
@@ -706,7 +707,7 @@ fn pushDraw(p: vec3f, w: f32, vel: vec3f, kind: f32, col: vec3f, op: f32, n: vec
       p += v * dt;
       if (p.y < gr.x + 0.001) {
         p.y = gr.x + 0.001;
-        if (v.y < 0.0) { v = vec3f(v.x * 0.7, -0.35 * v.y, v.z * 0.7); }
+        v = rebound(v, 0.35, 0.4, dt);
       }
       var T = q.a.z;
       q.b.w -= dt;
@@ -1426,7 +1427,8 @@ class Particles {
 
   // Ballistic drops of kind 1, 2 or 3; a3 and b3 are the source's own sizes (emit)
   _drops(kind, x, y, z, vx, vy, vz, f, u, r, a3, b3, vol, count, scale) {
-    const n = Math.max(0, Math.round(count * this._tierScale));
+    // (never rounded away: the callers count in whole drops, one a frame when they are few)
+    const n = count > 0 ? Math.max(1, Math.round(count * this._tierScale)) : 0;
     if (n) this._e(kind, n, x, y, z, vx, vy, vz, f[0], f[1], f[2], a3, u[0], u[1], u[2], b3, r[0], r[1], r[2], vol / n, scale);
   }
   tyreWater(x, y, z, vx, vy, vz, f, u, r, R, w, vol, count, scale = 1) { this._drops(1, x, y, z, vx, vy, vz, f, u, r, R, w, vol, count, scale); }
@@ -1458,7 +1460,7 @@ class Particles {
   // Stones, clods and cuttings off a tyre at (x, y, z): its radius R, the tread's speed round it wr (m/s, w R) and
   // its width tw
   bits(x, y, z, vx, vy, vz, f, u, r, surface, count, R = 0.33, wr = 0, tw = 0.35, m = 1) {
-    const n = Math.max(0, Math.round(count * this._tierScale));
+    const n = count > 0 ? Math.max(1, Math.round(count * this._tierScale)) : 0;
     if (n) this._e(6, n, x, y, z, vx, vy, vz, f[0], f[1], f[2], wr, u[0], u[1], u[2], surface, r[0], r[1], r[2], R, tw, m * count / n);
   }
   sparks(x, y, z, vx, vy, vz, n, spread, up) {

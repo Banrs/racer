@@ -12,10 +12,13 @@ const VIEWS = 5;                                 // main view + four shadow casc
 // Instance: a = base xyz, yaw; b = scale, type, seed, tint.
 // Type: lod = full->reduced, reduced->far (m; one distance for a type with an impostor), fade widths; imp = crown radius, y0, y1, impostor layer (-1 none);
 //       look = bark tint, translucency; misc = list offset, last shadow cascade, foliage roughness, mesh flags (1 = undergrowth);
-//       prof0, prof1.xy: the crown's half-width (share of the impostor's) at the hull's six rows in a side view
+//       prof0, prof1.xy: the crown's half-width (share of the impostor's) at the hull's six rows in a side view;
+//       leaf.x: the share of the translucency the mesh's leaves keep on average for their thickness (LEAF_THIN)
+const LEAF_THIN = [0.55, 1.1];                  // share of a type's translucency from the thickest to the thinnest texel
+const LEAF_GREY = 0.24;                         // how far a leaf's colour, with its tree's tint, is drawn toward grey
 const WGSL_VEG_TYPES = /* wgsl */`
 struct Inst { a: vec4f, b: vec4f }
-struct TypeI { lod: vec4f, imp: vec4f, look: vec4f, misc: vec4f, prof0: vec4f, prof1: vec4f }
+struct TypeI { lod: vec4f, imp: vec4f, look: vec4f, misc: vec4f, prof0: vec4f, prof1: vec4f, leaf: vec4f }
 fn standAO(stand: vec2f, lh: f32) -> f32 { return 1.0 - stand.x * 0.6 * (1.0 - sat(lh / max(stand.y * 0.8, 1.0))); }`;
 
 // Wind, in three levels (Sousa, "Vegetation Procedural Animation and Shading in Crysis", GPU Gems 3 ch. 16, 2007;
@@ -300,7 +303,7 @@ fn vegSurface(in: VOut, toEye: vec3f, dist: f32, grad: VegGrad, front: bool) -> 
     let r = in.col.a;
     col *= mix(vec3f(0.7, 0.8, 0.93), vec3f(1.27, 1.16, 0.96), r);
     col *= mix(vec3f(0.78, 0.82, 0.9), vec3f(1.2, 1.14, 0.92), in.bough);
-    col = mix(col, vec3f(luma(col)), 0.24);
+    col = mix(col, vec3f(luma(col)), ${LEAF_GREY});
     var rough = LEAF_ROUGH[layer];
     if (!front && layer >= ${FOLIAGE.OAK} && layer != ${FOLIAGE.DEAD}) {
       col = mix(col * 1.3, vec3f(luma(col) * 1.3), 0.18);
@@ -312,7 +315,7 @@ fn vegSurface(in: VOut, toEye: vec3f, dist: f32, grad: VegGrad, front: bool) -> 
     // (the baked access falls off quickly behind the outer shoots: the gaps between a crown's masses are dark)
     o.ao = pow(in.col.r, 0.85) * mix(0.5, 1.0, smoothstep(0.62, 0.84, tn.w));
     o.rough = rough;
-    o.param = in.look.w * mix(0.55, 1.1, tn.z) * select(1.0, 0.3, layer == ${FOLIAGE.DEAD});
+    o.param = in.look.w * mix(${LEAF_THIN[0]}, ${LEAF_THIN[1]}, tn.z) * select(1.0, 0.3, layer == ${FOLIAGE.DEAD});
     o.model = ${MODEL.FOLIAGE}.0;
   } else {
     var mat = ${MAT.BARK};
@@ -525,7 +528,7 @@ struct GOutD {
   if (!shadow) { pix *= dot(ctr - view.camPos.xyz, view.camFwd.xyz); }
   let lvl = clamp(log2(max(pix / texel, 1.0)), 0.0, select(4.0, 2.0, shadow));
   o.rot = vec4f(c, s, lvl, T.imp.w);
-  o.look = vec4f(treeTint(I.b.w), T.look.w);
+  o.look = vec4f(treeTint(I.b.w), T.look.w * T.leaf.x);
   o.stand = vec4f(floor(I.b.z) / 7.0, T.imp.z * sc, I.a.y, T.misc.z);
   o.fade = lodInterval(id);
   // the bake's depth radius (trees.js: hypot(crown radius, half height)), for the shadow caster's depth offset
@@ -587,12 +590,15 @@ fn impShade(in: IOut, offset: bool) -> GOutD {
   let depthZ = z0 + z1 + z2;
   let ao = o0 + o1 + o2;
   var s = surfaceDefault();
-  s.albedo = col * in.look.rgb;
+  // the tree's tint goes in where the mesh has it, before the step toward grey (which the bake took without a tint):
+  // laid over the baked colour it made every tree change its shade as the mesh handed over
+  let tinted = max((col - vec3f(luma(col) * ${LEAF_GREY})) / ${1 - LEAF_GREY}, vec3f(0.0)) * in.look.rgb;
+  s.albedo = mix(tinted, vec3f(luma(tinted)), ${LEAF_GREY});
   s.N = rotY(Nl, in.rot.x, in.rot.y);
   // depth: the baked crown surface (in units of the depth radius along the frame's direction, measured from the
   // plane through the crown's centre: the hull's bulge taken out), or the hull's own
   let ps = select(in.world, in.world - in.bul + normalize(view.camPos.xyz - in.world) * ((depthZ * 2.0 - 1.0) * in.dz.w), offset);
-  // the mesh's own foliage roughness and translucency (types misc.z, look.w; see vegSurface)
+  // the mesh's own foliage roughness and translucency (types misc.z, look.w * leaf.x; see vegSurface)
   s.roughness = in.stand.w; s.ao = ao * standAO(in.stand.xy, ps.y - in.stand.z); s.model = ${MODEL.FOLIAGE}.0; s.param = in.look.w;
   let g = packG(wetten(s, ps, false), velocityFrom(view.viewProjNJ * vec4f(ps, 1.0), view.prevViewProjNJ * vec4f(ps - in.dsw, 1.0)));
   let c = view.viewProj * vec4f(ps, 1.0);
@@ -766,4 +772,4 @@ const CROWN_DEPTH = /* wgsl */`
   return bitcast<f32>(bitcast<u32>(-hi) | (lo << 5u)) * (1.0 / 1024.0);
 }`;
 
-export { IMP, MAX_TYPES, VIEWS, VEG_WGSL, IMP_WGSL, CULL_WGSL, CROWN_DEPTH };
+export { IMP, LEAF_THIN, MAX_TYPES, VIEWS, VEG_WGSL, IMP_WGSL, CULL_WGSL, CROWN_DEPTH };

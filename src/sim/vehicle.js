@@ -5,7 +5,8 @@
 import { clamp, saturate, smoothstep, lerp, quat, mulberry32 } from '../core/math.js';
 import { SURF } from '../world/track/track.js';
 import { G, AIR_DENSITY, RAD_TO_RPM, engineTorque, motorAxleTorque, brakePressureAt, brakePedalDemand, gearForSpeed, aeroHoldTrim, aeroClA, aeroCdA, aeroDownforce } from './params.js';
-import { wheelSurface, makeTire, tireForce, tireMu, driveLimit, surfaceSink } from './tire.js';
+import { wheelSurface, makeTire, tireForce, tireMu, driveLimit, surfaceSink, wetRoadGrip } from './tire.js';
+import { waterOf, waterAt } from './weather.js';
 import { applyAids } from './aids.js';
 
 const RPM = 1 / RAD_TO_RPM;      // rpm -> rad/s
@@ -24,6 +25,9 @@ const STRAY = 1.0;
 // well above the ground under the car's centre. BANK_SPAN: the distance (m) between the lines the face is found
 // on; BANK_PUSH: the most a corner is moved back out of a bank in one step (m); BANK_ITER: bisection steps per line.
 const BANK_STEP = 0.4, BANK_PROBE = 0.6, BANK_TOUCH = 0.05, BANK_SPAN = 0.5, BANK_PUSH = 0.5, BANK_ITER = 10;
+// How much of the closing speed v (m/s) a barrier gives back, as between cars (race.js): about a quarter in a nudge,
+// under a tenth in a crash, nothing while the car leans on it. A tyre wall swallows most of that.
+const wallRebound = (v, soft) => (soft ? 0.3 : 1) * Math.min(1, v / 0.3) * (0.07 + 0.18 * Math.exp(-v / 5));
 // What track.surface() writes for a point of the ground.
 const makeSample = () => ({ s: 0, d: 0, i: 0, u: 0, y: 0, nx: 0, ny: 1, nz: 0, type: 0, edge: 0, side: 0 });
 
@@ -43,6 +47,7 @@ class Wheel {
     this.defl = 0; this.tyreF = 0;
     this.brakeMax = this.front ? p.brakeTorqueF : p.brakeTorqueR;
     this.gripScale = this.front ? 1 : p.tire.rearGrip;
+    this.wetK = 1;                 // the grip its own water leaves over the track's (tire.js wetRoadGrip)
     // ---- state
     this.omega = 0;        // spin rate (rad/s), + = rolling forward
     this.spin = 0;         // accumulated spin angle (rad)
@@ -177,7 +182,7 @@ class Car {
     for (const w of this.wheels) {
       w.omega = speed / w.radius; w.vl = speed; w.kappa = 0; w.beta = 0; w.comp = 0; w.compVel = 0; w.defl = w.tyreStatic; w.tyreF = w.staticLoad;
       w.contact = false; w.absF = 1; w.absI = 1; w.hint = sf.i; w.load = w.rawLoad = w.staticLoad; w.onGround = true; w.slip = 0; w.slipRatio = 0; w.slipAngle = 0;
-      w.steer = 0; w.slipScale = 1; w.Fa = 0; w.Bw = 0; w.Fs = 0; w.lim = 0; w.Fres = 0; w.FresLat = 0;
+      w.steer = 0; w.slipScale = 1; w.wetK = 1; w.Fa = 0; w.Bw = 0; w.Fs = 0; w.lim = 0; w.Fres = 0; w.FresLat = 0;
       w.surface = sf.type;
       w.gravelFraction = sf.gravelFraction ?? -1;
       w.nx = nx; w.ny = ny; w.nz = nz; w.fx = fx; w.fy = fy; w.fz = fz; w.lx = -rx; w.ly = -ry; w.lz = -rz;
@@ -278,7 +283,12 @@ class Car {
     return traction * smoothstep(0.75, 1.25, this.line.runAt(this.s) * 1e6 / (this.p.mass * u * u * u) / threshold);
   }
 
-  _latGrip(v) { const p = this.p, df = aeroDownforce(p, v); return tireMu(this.tire, (p.mass * G + df) / 4) * 0.96 * (G + df / p.mass); }
+  _wetK() { const W = this.wheels; return 0.25 * (W[0].wetK + W[1].wetK + W[2].wetK + W[3].wetK); }
+  // Steady lateral grip at speed v (m/s^2) on the fitted set as it is now (compound.js; 1 without one).
+  _latGrip(v) {
+    const p = this.p, df = aeroDownforce(p, v);
+    return tireMu(this.tire, (p.mass * G + df) / 4) * 0.96 * (this.tyres ? this.tyres.k : 1) * this._wetK() * (G + df / p.mass);
+  }
   // Grip multiplier of the surface under the car (mean over the wheels on the ground; 1 = asphalt), cornering ease included.
   _surfMu() {
     let s = 0, n = 0;
@@ -582,8 +592,10 @@ class Car {
 
     // ---------------------------------------------------------------- 2. tyre slip states and forces
     const sd = Math.sin(this.steerAngle), cd = Math.cos(this.steerAngle);
-    const sxL = tt.relaxLong, sxS = tt.relaxLat;
+    const sxL = tt.relaxLong;
     let rumble = 0, off = 0;
+    // Each wheel's own water. The rivals' plans know one grip for the whole track, so a car the AI drives keeps it.
+    const water = this.aiActive ? 0 : waterOf(T.wet), lineD = water > 0 && this.line ? this.line.offsetAt(this.s) : 0;
     const rearMean = 0.5 * (Math.max(0, W[2].load) + Math.max(0, W[3].load));   // (the drive peak's axle load)
     for (let i = 0; i < 4; i++) {
       const w = W[i], Rw = w.radius;
@@ -616,11 +628,15 @@ class Car {
       w.slipScale = sp.slip;
       // relaxed slip states (exact exponential; a pure spring at rest)
       const Ex = Math.exp(-av * dt / sxL), Gx = av > 1e-3 ? (1 - Ex) / av : dt / sxL;
+      // The lateral relaxation length is the cornering stiffness over the carcass's: it shortens as the patch slides
+      // (half at the peak), so a slide answers the wheel sooner. Whole below ~4 m/s, where the state is a parked car's spring.
+      const sxS = tt.relaxLat / (1 + Math.min(3, w.slip * w.slip) * saturate(av / 8 - 0.5));
       const Ey = Math.exp(-av * dt / sxS), Gy = av > 1e-3 ? (1 - Ey) / av : dt / sxS;
       let kappa = clamp(w.kappa * Ex + sx * Gx, -KAPPA_MAX, KAPPA_MAX);
       let beta = clamp(w.beta * Ey + sy * Gy, -BETA_MAX, BETA_MAX);
       w.kappa = kappa; w.beta = beta;
-      tireForce(T, kappa, beta, load, sp.mu * w.gripScale, sp.slip, tf, w.front ? load : rearMean);
+      w.wetK = water > 0 ? wetRoadGrip(water, this.line ? waterAt(track, w.surf.i, w.surf.d, w.surf.edge, lineD, water) : water, this.tyres, i, w.surface, av) : 1;
+      tireForce(T, kappa, beta, load, sp.mu * w.gripScale * w.wetK, sp.slip, tf, w.front ? load : rearMean);
       const ce = sp.cornerEase;                            // extra cornering grip on loose surfaces (tire.js)
       let Fl = tf.fx, Fs = tf.fy * ce, cdw = 0;
       const cs = Math.sqrt(vl * vl + vs * vs);
@@ -848,11 +864,13 @@ class Car {
       fby = -DF;
       tbx += DF * (p.b * (1 - bal) - p.a * bal);
     }
-    const Fd = 0.5 * AIR_DENSITY * (aeroCdA(p, ae.trim) + ae.airBrake * p.activeAero.airBrakeCdA) * u * Math.abs(u) * (1 - A.draftDrag * this.draft);
+    const va = Math.hypot(u, vbx);              // airspeed in the car's plane
+    const Fd = 0.5 * AIR_DENSITY * (aeroCdA(p, ae.trim) + ae.airBrake * p.activeAero.airBrakeCdA) * u * va * (1 - A.draftDrag * this.draft);
     ae.downforce = DF;
     fbz = Fd;                                   // +Z is backward
     tbx += A.dragHeight * Fd;
-    const Fside = -0.5 * AIR_DENSITY * A.CsA * vbx * Math.abs(vbx);
+    // In proportion to the sideslip angle: ~0.65 kN at 300 km/h and 3 deg, behind the CG, so it steadies the car at speed.
+    const Fside = -0.5 * AIR_DENSITY * A.CsA * vbx * va;
     fbx = Fside;
     tby += A.sideZ * Fside; tbz += -A.sideHeight * Fside;
     Fx += r00 * fbx + r01 * fby + r02 * fbz; Fy += r10 * fbx + r11 * fby + r12 * fbz; Fz += r20 * fbx + r21 * fby + r22 * fbz;
@@ -970,20 +988,20 @@ class Car {
       if (vn < 0) {
         const rn = rz * nx - rx * nz;
         const kn = 1 / m + rn * rn / Iy;
-        const jn = -(1 + (soft ? 0.04 : 0.16)) * vn / kn;
+        const jn = -(1 + wallRebound(-vn, soft)) * vn / kn;
         const rt = rz * tx - rx * tz;
         const kt = 1 / m + rt * rt / Iy;
         const mu = soft ? 0.55 : 0.32;
-        const jt = clamp(-vt / kt, -mu * jn, mu * jn);
+        // (on the sliding speed the normal impulse leaves: friction stops that at most, so a contact never adds energy.
+        // A car leaning on the wall closes a little every step, so this is its scraping too, in proportion to its push)
+        const jt = clamp(-(vt + jn * rn * rt / Iy) / kt, -mu * jn, mu * jn);
         vel[0] += (nx * jn + tx * jt) / m; vel[2] += (nz * jn + tz * jt) / m;
         this._yawImpulse((rn * jn + rt * jt) / Iy);
         const dv = jn / m;
         if (dv > 1.2) this._emit({ type: 'wallHit', x: Px, y: pos[1], z: Pz, impulse: jn, speed: dv, side });
       }
-      // sustained scraping costs speed
+      // sparks and sound of sustained scraping
       if (vn < 1.0 && Math.abs(vt) > 1) {
-        const k = Math.min(Math.abs(vt), (soft ? 11 : 6.5) * dt) * (vt > 0 ? -1 : 1);
-        vel[0] += tx * k; vel[2] += tz * k;
         this._scrapeT -= dt;
         if (this._scrapeT <= 0 && Math.abs(vt) > 6) {
           this._scrapeT = 0.045;

@@ -40,8 +40,18 @@ struct VOut {
   @location(5) face: vec3f,                       // normal, curled across its width
 }
 
-fn windGust(ph: f32, z: f32, fb: f32) -> f32 {
-  return (0.55 + 0.45 * sin(ph) + 0.25 * sin(ph * 2.7 + z * 0.9 + fb)) * view.wind.z;
+// The gusts that cross the woods (gustAt in shaders.js: the same fronts at the same 5 m/s) run on over the grass, with
+// waves some 14 m long riding on them; on top each blade shakes at a rate of its own. At most 1.25 (see prepare).
+fn windGust(xz: vec2f, t: f32, phase: f32, rate: f32) -> f32 {
+  let dir = view.wind.xy;
+  let x = dot(xz, dir) - 5.0 * t; let y = dot(xz, vec2f(-dir.y, dir.x));
+  let g = 0.7 + 0.3 * (0.6 * sin(x * 0.045 + 0.8 * sin(y * 0.013)) + 0.4 * sin(x * 0.11 + y * 0.03 + 1.3));
+  return g * (0.7 + 0.3 * sin(x * 0.46 + 1.4 * sin(y * 0.19 + x * 0.06)) + 0.25 * sin(rate * t + phase)) * view.wind.z;
+}
+// A blade bends, it does not stretch: how much its line shrinks (or, blown upright, grows) under the wind's bend.
+fn bladeKeep(lean: vec3f, bend: vec3f, bh: f32) -> f32 {
+  let b = lean + bend;
+  return sqrt((dot(lean, lean) + bh * bh) / max(dot(b, b) + bh * bh, 1e-10));
 }
 
 // The verge's tufts (this module). r: a tuft's rank; the share of the tufts that stands falls with the distance, and a
@@ -96,20 +106,27 @@ fn bladeAt(in: VIn, dist: f32, grow: f32, mown: f32, spread: f32, wide: f32, see
     * select(1.0, 1.3, simple);  // single triangle has the same area as the bent blade
   // droop, plus wind in travelling gusts
   let lean = (rdir * 0.267499 + vec3f(-rdir.z, 0.0, rdir.x) * 0.963558) * ((0.25 + 0.65 * h2.x) * bh);
-  let ph = dot(root.xz, view.wind.xy) * 0.31 - view.camPos.w * 2.3;
-  let gust = windGust(ph, root.z, fb);
-  let bend = vec3f(view.wind.x, 0.0, view.wind.y) * (gust * bh * 0.45);
+  let rate = 5.0 + 3.0 * h2.x;
+  let push = vec3f(view.wind.x, 0.0, view.wind.y) * (bh * 0.45);
+  let sway = windGust(root.xz, view.camPos.w, fa, rate);
+  let bend = push * sway;
   // Parallel chord of the parabola: offset the line by half the
   // midpoint error so even the simple blade follows its curved centre.
   let curve = t * t - select(0.0, 0.125, simple);
-  let p = root + vec3f(0.0, bh * t, 0.0) + (lean + bend) * curve + wdir * (sd * width * (1.0 - t * t * 0.8));
-  // the blade's position a frame ago (wind phase one frame back) for a true motion vector
-  let gustP = windGust(ph + view.camFwd.w * 2.3, root.z, fb);
-  let pPrev = p + vec3f(view.wind.x, 0.0, view.wind.y) * ((gustP - gust) * bh * 0.45 * curve);
+  let spine = (vec3f(0.0, bh * t, 0.0) + (lean + bend) * curve) * bladeKeep(lean, bend, bh);
+  let p = root + spine + wdir * (sd * width * (1.0 - t * t * 0.8));
+  // the blade's position a frame ago (the wind one frame back) for a true motion vector
+  let bendP = push * windGust(root.xz, view.camPos.w - view.camFwd.w, fa, rate);
+  // (the small difference is taken first: at world coordinates of kilometres a still blade would not come out still)
+  let spineP = (vec3f(0.0, bh * t, 0.0) + (lean + bendP) * curve) * bladeKeep(lean, bendP, bh);
+  let pPrev = p + (spineP - spine);
   o.clip = view.viewProj * vec4f(p, 1.0);
   o.prev = (view.prevViewProjNJ * vec4f(pPrev, 1.0)).xyw;
   o.root = vec3f(in.pos.xz, mown);
-  o.turf = vec4f(gn, 1.0 - smoothstep(4.0, 22.0, dist));
+  // bent over by a gust, the blades turn their upper faces up and into the wind: the light runs over the field with it
+  // (about the mean sway, 0.49, so that the grass keeps the brightness of the ground it stands on)
+  let tilt = vec3f(view.wind.x, 0.0, view.wind.y) * ((0.49 * view.wind.z - sway) * 0.16);
+  o.turf = vec4f(normalize(gn + tilt), 1.0 - smoothstep(4.0, 22.0, dist));
   o.blade = vec4f(max(h1.x, stalk), h2.x, wdir.xz);
   o.tb = vec2f(t, sd);
   // the blade's surface: across its width and along its (leaning, bending) length
@@ -153,7 +170,9 @@ fn bladeAt(in: VIn, dist: f32, grow: f32, mown: f32, spread: f32, wide: f32, see
   // (between the blades close by there is hardly any sky: the foot of a tuft is its darkest part)
   // matt turf at a distance, softly waxy only close up so mid-range blades do not sparkle white against the sun
   s.roughness = mix(0.78, 0.58, in.turf.w); s.ao = mix(mix(0.82, 0.5, in.turf.w), 1.0, sqrt(t));
-  s.model = ${MODEL.GRASS}.0; s.param = 0.5;
+  // The sun through a blade: the thin tip passes it on, the foot is thick, folded in its sheath and stands behind the
+  // rest of the tuft, which no shadow map holds.
+  s.model = ${MODEL.GRASS}.0; s.param = mix(0.25, 0.72, t);
   return packG(wetten(s, vec3f(0.0), false), pixelVelocity(in.clip, in.prev));
 }`;
 
@@ -280,11 +299,12 @@ class Grass {
     this.ready[c2] = 1;
     if (!N) return;
     const rnd = mulberry32(0x9e3779b1 ^ (c2 * 7919));
-    // cumulative weights: per sample, verge then band
-    const cum = new Float32Array(m * 2), st = [0, 0, 0, 0, 0, 0];
+    // each sample's strips, and the cumulative weights: per sample, verge then band
+    const cum = new Float32Array(m * 2), strips = [];
     let acc = 0;
     for (let k = 0; k < m; k++) {
-      this._strips(i0 + k, side, st);
+      const st = this._strips(i0 + k, side, [0, 0, 0, 0, 0, 0]);
+      strips.push(st);
       acc += (st[1] - st[0] + st[3] - st[2]) * DENS_VERGE; cum[k * 2] = acc;
       acc += (st[5] - st[4]) * DENS_BAND; cum[k * 2 + 1] = acc;
     }
@@ -300,7 +320,7 @@ class Grass {
         let j = 0;
         while (j < m * 2 - 1 && cum[j] <= pick) j++;
         const k = j >> 1, isBand = (j & 1) === 1, a = i0 + k, b = a + 1 === n ? 0 : a + 1, u = rnd();
-        this._strips(a, side, st);
+        const st = strips[k];
         let e;
         if (isBand) e = st[4] + rnd() * (st[5] - st[4]);
         else { const w0 = st[1] - st[0], w1 = st[3] - st[2]; e = rnd() * (w0 + w1) < w0 ? st[0] + rnd() * w0 : st[2] + rnd() * w1; }
@@ -423,6 +443,12 @@ class Grass {
         continue;
       }
       if (!aabbInFrustum(view.planes, view.planeCount, box[o], box[o + 1], box[o + 2], box[o + 3], box[o + 4], box[o + 5])) continue;
+      // With the box's furthest corner behind each plane within the radius, no tuft in it can fail the sphere test.
+      let inside = true;
+      for (let p = 0; p < view.planeCount && inside; p++) {
+        const a = view.planes[p * 4], b = view.planes[p * 4 + 1], c = view.planes[p * 4 + 2];
+        inside = a * box[o + (a >= 0 ? 0 : 3)] + b * box[o + (b >= 0 ? 1 : 4)] + c * box[o + (c >= 0 ? 2 : 5)] + view.planes[p * 4 + 3] >= -radius;
+      }
       const f = Math.pow(saturate(1 - (dist - near) / (far - near)), 1.5) * this.density;
       const cnt = Math.min(this.count[c2], Math.ceil(this.count[c2] * Math.min(1, f * 1.1 + 0.02)));
       if (!cnt) continue;
@@ -436,7 +462,7 @@ class Grass {
         const px = x - P[0], py = y - P[1], pz = z - P[2];
         const prm = words[i + 3], d2 = px * px + py * py + pz * pz;
         if (d2 > limit[prm & 255]) continue;
-        if (!sphereInFrustum(view.planes, view.planeCount, x, y, z, radius)) continue;
+        if (!inside && !sphereInFrustum(view.planes, view.planeCount, x, y, z, radius)) continue;
         const h = 0.02 + ((prm >>> 8) & 63) * (0.5 / 63);
         const switchAt = h * pxPerMetre * (0.285 + ((prm >>> 14) & 63) * 0.0012);
         // Only the motion transverse to the sightline broadens the silhouette.

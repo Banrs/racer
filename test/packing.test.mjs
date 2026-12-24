@@ -10,7 +10,7 @@ import { deflateRawSync } from 'node:zlib';
 import { promisify } from 'node:util';
 import { randomBytes } from 'node:crypto';
 import { readdirSync } from 'node:fs';
-import { BuildError, build, bytesText, checkHtml, packedBlocks, unpackHtml } from '../tools/build.mjs';
+import { BuildError, build, buildDate, bytesText, checkHtml, packedBlocks, unpackHtml } from '../tools/build.mjs';
 import { textBytes } from '../src/core/binary.js';
 import { CIRCUITS } from '../src/world/circuits/index.js';
 import { prepareCircuit } from '../src/world/track/surveyedroad.js';
@@ -281,6 +281,24 @@ test('semantic --check passes across zlib compression levels and catches stale b
     () => execFileSync(process.execPath, [BUILD_SCRIPT, '--check', '--out', tmpFile], { stdio: 'pipe' }),
     (err) => err.status === 1 && /out of date/.test(err.stderr.toString('utf8')),
   );
+});
+
+test('the page shows the date of its build, which a build without changes keeps', (t) => {
+  assert.equal(buildDate(new Date(2027, 0, 5, 7, 9)), '05/01/27/07/09');
+  const built = fullBuild(), shown = /<p id="version">Version (\d\d(?:\/\d\d){4})<\/p>/;
+  assert.match(built.html, shown);
+  const older = built.html.replace(shown, '<p id="version">Version 05/01/27/07/09</p>');
+  assert.notEqual(older, built.html);
+  assert.doesNotThrow(() => checkHtml(older, built));
+  const dir = mkdtempSync(path.join(tmpdir(), 'alpenglow-date-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const file = path.join(dir, 'Alpenglow.html'), run = (...options) => execFileSync(process.execPath, [BUILD_SCRIPT, '--out', file, ...options], { encoding: 'utf8', stdio: 'pipe' });
+  writeFileSync(file, older);
+  assert.match(run(), /Version 05\/01\/27\/07\/09 \(unchanged\)/);
+  assert.equal(readFileSync(file, 'utf8'), older);
+  run('--date', '06/01/27/08/10');
+  assert.equal(shown.exec(readFileSync(file, 'utf8'))[1], '06/01/27/08/10');
+  assert.throws(() => run('--date', 'today'), /is not day\/month\/year\/hour\/minute/);
 });
 
 test('semantic --check supports --single-player builds and rejects mismatched modes', () => {

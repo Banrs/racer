@@ -480,6 +480,14 @@ fn cov(x: f32, a: f32, b: f32, w0: f32) -> f32 {
   let w = max(w0, 1e-4);
   return max(min(x + 0.5 * w, b) - max(x - 0.5 * w, a), 0.0) / w;
 }
+// Mean of a square wave over a footprint of w0 cycles centred on x. The wave is 0 in the first half of each cycle and
+// 1 in the second, so blocks of paint finer than a pixel settle to their average instead of strobing.
+fn halfWave(x: f32, w0: f32) -> f32 {
+  let w = max(w0, 1e-3);
+  let a = fract(x) - 0.5 * w; let b = a + w;
+  let area = 0.5 * (floor(b) - floor(a)) + max(fract(b) - 0.5, 0.0) - max(fract(a) - 0.5, 0.0);
+  return sat(area / w);
+}
 // Eigenvalues of JᵀJ, the squared axes of a screen pixel's footprint
 // in texture space. The road noise is low frequency. Its bandwidth
 // follows the short axis with a floor set by the long one.
@@ -637,6 +645,8 @@ fn rutH(t: vec4f) -> f32 {
   var su = surfaceDefault();
   var nDetail = vec2f(0.0);
   var open = 1.0;
+  var film = vec3f(0.0);                                   // the water here (as waterOn), for the surveyed lines
+  var laidOn = 0.0;                                        // rubber laid over them
   if (view.misc.w > 0.001) { open = rainExposure(p, N0); }
 
   if (kind == ${KIND.TRACK}u) {
@@ -703,9 +713,9 @@ fn rutH(t: vec4f) -> f32 {
       paint = max(paint, cov(sRel - ru.gridStart, -0.12, 0.12, wS) * step(e, -0.34));
     }
     // chequered band just past a combined start / finish line
-    let chk = step(0.5, fract(sRel / 0.6)) + step(0.5, fract((d + 30.0) / 0.6));
     if (ru.gridStart == 0.0) {
-      paint = max(paint, cov(sRel, 0.35, 1.55, wS) * step(e, -0.34) * step(0.5, abs(chk - 1.0)) * sat(1.3 - max(wS, wD) * 3.0));
+      let chk = (2.0 * halfWave(sRel / 0.6, wS / 0.6) - 1.0) * (2.0 * halfWave((d + 30.0) / 0.6, wD / 0.6) - 1.0);
+      paint = max(paint, cov(sRel, 0.35, 1.55, wS) * step(e, -0.34) * (0.5 + 0.5 * chk));
     }
     // Staggered 1x1 grid OR classic Le Mans echelon bay lines & driver start circles.
     var sighting = 0.0;
@@ -768,6 +778,7 @@ fn rutH(t: vec4f) -> f32 {
     // rubber the tyres have laid sliding: black, and smoother than the stone it fills
     let laid = sat(wheelTracks(p.xz).r * (0.75 + 0.5 * fine.g));
     alb = mix(alb, vec3f(0.02), laid * 0.78); rough = mix(rough, 0.44, laid * 0.5);
+    laidOn = laid * 0.78;
     // ---- after rain: water lies longest toward the edges, and the cars dry the line they drive first
     let dryLine = (core * 0.5 + skirt * 0.6) * load * 1.25 * (1.0 - smoothstep(0.62, 0.9, view.misc.w));
     var wt = waterOn(in.uv, dux, duy, smoothstep(-2.4, -0.2, e) * 0.22 - dryLine, L.h, open);
@@ -792,6 +803,7 @@ fn rutH(t: vec4f) -> f32 {
       wt.y = sat(wt.y * (1.0 - 0.85 * part) + more * 0.3 * wt.x); wt.z = sat(wt.z * (1.0 - 0.95 * part) + 0.65 * more * wt.y);
       heaped = more * wt.y;
     }
+    film = wt;
     alb *= mix(1.0, mix(0.52, 0.85, paint), wt.x);                            // wet stone and binder are darker, paint hardly
     let filmRoughness = 0.18 + 0.085 * (fine.r - 0.5) + 0.09 * (streak.g - 0.45);
     rough = mix(mix(mix(rough, 0.38, wt.x * 0.9), filmRoughness, wt.y), 0.044, wt.z);
@@ -808,7 +820,9 @@ fn rutH(t: vec4f) -> f32 {
       wave = sheetWaves(p.xz, gx, gy, strength * (1.0 - smoothstep(0.25, 0.4, px)));
       rough = sqrt(sqrt(sq(sq(rough)) + wave.z));
     }
-    su.albedo = alb; su.roughness = rough; su.ao = mix(L.ao, 1.0, 0.35);
+    su.albedo = alb; su.roughness = rough;
+    // (water filling the texture leaves no pits to shade the sky's reflection)
+    su.ao = mix(mix(L.ao, 1.0, 0.35), 1.0, max(wt.y * 0.55, wt.z));
     // (a film of water takes the place of the polished tops: the roughness above already carries it)
     // One byte holds two UNORM4 values. Polished stone (0..0.5)
     // occupies the low nibble and film coverage the high nibble.
@@ -831,7 +845,7 @@ fn rutH(t: vec4f) -> f32 {
     // ---------------- kerb ----------------
     let c = lay(${MAT.CONCRETE}, p.xz / 1.9, gx / 1.9, gy / 1.9);
     let phase=${planar ? 'select(tdata(s,3.).y,tdata(s,3.).x,left)' : 's/4.0'};
-    let par = step(0.5, fract(phase));
+    let par = halfWave(phase, wS * 0.25);                  // (a pair of blocks is about 4 m long)
     // paint scheme of this side (track data row 2, w: left + 4 * right): 0 red and white, 1 red and yellow,
     // 2 blue and yellow (Le Mans). Two codes share the channel, so it is read at the nearest station, never blended:
     // halfway between a station at 1 + 4 * 1 and one at 1 + 4 * 2 the filtered value is 7, which is neither's left
@@ -847,8 +861,14 @@ fn rutH(t: vec4f) -> f32 {
     let streak = nz2(vec2f(s / 40.0, d * 1.6), vec2f(dux.x / 40.0, dux.y * 1.6), vec2f(duy.x / 40.0, duy.y * 1.6));
     let rub = (1.0 - smoothstep(0.15, 1.25, e)) * smoothstep(0.35, 0.75, streak.a) * 0.2;
     col *= mix(1.0, 0.5, rub);
+    // (a slide goes on across the kerb, and its rubber with it; in gravel the mark's r never exceeds its a)
+    let mark = wheelTracks(p.xz);
+    let laid = sat((mark.r - mark.a) * (0.75 + 0.5 * fine.g));
+    laidOn = laid * 0.78;
+    col = mix(col, vec3f(0.02), laidOn);
     // wet paint shines
     let wk = waterOn(in.uv, dux, duy, 0.05, 0.5, open);
+    film = wk;
     // serrated profile: ribs across the direction of travel every 0.6 m (matching the kerb mesh and physics teeth).
     su.albedo = col * mix(1.0, 0.8, wk.x);
     let ribF = fract(s / 0.6);
@@ -936,12 +956,14 @@ fn rutH(t: vec4f) -> f32 {
       L = layMix(L, grav, gMask);
     }`}
     // painted asphalt run-off
+    var coat = 0.0;
     if (rMask > 0.001) {
       var asp = layWild(${MAT.ASPHALT}, p.xz / 0.97, gx / 0.97, gy / 0.97);
       asp.c *= 1.12;
       ${planar ? `asp.c=mix(asp.c,field.paint.rgb*(.92+.16*fine.b),field.paint.a*.95);
       asp.r=mix(asp.r,.51,field.paint.a);
-      asp.n*=1.-field.paint.a*.4;` : `// signature paint: coral limit band at the edge, then diagonal glacier-blue chevrons
+      asp.n*=1.-field.paint.a*.4;
+      coat=field.paint.a*rMask;` : `// signature paint: coral limit band at the edge, then diagonal glacier-blue chevrons
       let diag = (s + e * 1.35) / 15.0;
       let stripe = cov(fract(diag) - 0.5, -0.27, 0.27, (wS + wD * 1.35) / 15.0);
       var pc = mix(vec3f(0.56, 0.60, 0.63), vec3f(0.018, 0.085, 0.20), stripe);
@@ -951,18 +973,26 @@ fn rutH(t: vec4f) -> f32 {
       let pk = max(limit, inner) * (1.0 - smoothstep(0.55, 0.95, asp.h * (0.6 + 0.8 * fine.g)) * 0.10);
       asp.c = mix(asp.c, pc * (0.85 + 0.25 * fine.b), pk);
       asp.r = mix(asp.r, 0.5, pk * 0.8);
-      asp.n *= 1.0 - pk * 0.4;`}
+      asp.n *= 1.0 - pk * 0.4;
+      coat = pk * rMask;`}
       L = layMix(L, asp, rMask);
     }
     // wet: the painted run-off like the track (puddles and all), the gravel only darker
     let wv = waterOn(in.uv, dux, duy, 0.08, L.h, open) * vec3f(max(rMask, gMask * 0.8), rMask, rMask);
+    film = wv;
     // (grass the wheels have pressed flat lies paler and shinier than the turf standing beside it; where a wheel
     // slid, the turf is torn down to the soil)
     let turf = wt0 * sat(1.0 - gIn - rMask);
     let torn = sat(turf.a * (0.7 + 0.6 * fine.g));
     L.c = mix(L.c * mix(vec3f(1.0), vec3f(1.22, 1.2, 0.86), turf.g * 0.8), vec3f(0.085, 0.066, 0.044), torn * 0.85);
     L.r = mix(L.r * (1.0 - 0.22 * turf.g), 0.85, torn);
-    su.albedo = L.c * mix(1.0, 0.58, wv.x); su.roughness = mix(mix(mix(L.r, 0.4, wv.x * 0.85), 0.15, wv.y), 0.035, wv.z); su.ao = L.ao;
+    // rubber laid sliding across the run-off, as on the track
+    let laid = sat((wt0.r - wt0.a) * (0.75 + 0.5 * fine.g)) * rMask;
+    laidOn = laid * 0.78;
+    L.c = mix(L.c, vec3f(0.02), laidOn); L.r = mix(L.r, 0.44, laid * 0.5);
+    // (paint seals the stone, so water darkens it little)
+    su.albedo = L.c * mix(1.0, mix(0.58, 0.85, coat), wv.x); su.roughness = mix(mix(mix(L.r, 0.4, wv.x * 0.85), 0.15, wv.y), 0.035, wv.z);
+    su.ao = mix(L.ao, 1.0, max(wv.y * 0.55, wv.z));
     // the turf in the rain: wet blades a little darker, with a sheen (as the meadows, common.js wettenPooled)
     let turfW = view.misc.w * open * sat(1.0 - gIn - rMask);
     su.albedo *= mix(1.0, 0.8, turfW); su.roughness = mix(su.roughness, min(su.roughness, 0.6), turfW);
@@ -972,8 +1002,12 @@ fn rutH(t: vec4f) -> f32 {
   }
   if (surveyed) {
     ${planar ? `let paint=linesAt(p.xz,pageID,gx,gy);
-    su.albedo=mix(su.albedo,paint.rgb,paint.a);
-    su.roughness=mix(su.roughness,.55,paint.a);` : ''}
+    // The lines lie under the tyre marks and the water: a film keeps the
+    // gloss it has beside them, and wet paint darkens only a little.
+    let coatC=mix(paint.rgb,vec3f(.02),laidOn)*mix(1.,.85,film.x);
+    let coatR=mix(mix(.55,.38,film.x*.9),su.roughness,max(film.y,film.z));
+    su.albedo=mix(su.albedo,coatC,paint.a);
+    su.roughness=mix(su.roughness,coatR,paint.a);` : ''}
   }
   su.N = normalize(N0 + vec3f(nDetail.x, 0.0, nDetail.y));
   return packG(su, pixelVelocity(in.pos, in.prev));

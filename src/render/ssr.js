@@ -16,7 +16,8 @@
 // Temporal pass: reprojects last frame's reflections by the surface's own motion (lastPlace), clamps them to this frame's
 // neighbourhood and blends, which turns the stochastic rays into a stable, roughness-blurred image.
 // Lacquer: a car's coat mirrors sharply, so it has a pass of its own at full resolution, one straight ray a pixel and
-// two or three frames of history. The paint's metallic base gathers those rays through the texture's levels.
+// two or three frames of history. The metal flakes beneath it scatter wide: they take their light from a map of what
+// stands around the car, for which a sheaf of rays leaves the car (around, surroundings.js).
 // Output: rgb = reflected radiance x confidence, a = confidence. With world tracing the confidence is the roughness
 // fade alone; without it (lower tiers) the lighting pass falls back to the environment cube where the screen missed.
 // A new render size (Auto's resolution steps) is not a cut: last frame's lit surfaces are resampled into the new
@@ -35,6 +36,7 @@ import { MAX_CAR_OCC } from './carProfile.js';
 import { WGSL_RT_COMMON, WGSL_RT_TREES, WGSL_WORLD, rtTraceWgsl } from './rtscene.js';
 import { WGSL_DDGI_U, WGSL_DDGI_FAST } from './ddgi.js';
 import { WGSL_GI_OFFSET } from './gi.js';
+import { Surroundings, RAYS, EYE } from './surroundings.js';
 import { ZONE } from '../world/carslot.js';
 
 // REACH: how far a world ray looks for the ground, cars and the venue (m).
@@ -55,9 +57,10 @@ function topOf(a, pad, none) {
 }
 // Per-frame broad phase, after the 12 header words: one CarBox per car, its world AABB (the mid-LOD body and its
 // wheels) and one bounding sphere per wheel (centre xyz, radius^2), so wheel misses skip the instance fetch and frame.
-// The lo.w lanes hold the list of cars a ray starting near the camera can reach.
+// The lo.w lanes hold the list of cars a ray starting near the camera can reach, the hi.w lanes the cars
+// whose surroundings are traced this frame, row by row (around: surroundings.js plan).
 const CAR_WORDS = 24;
-function packCars(u, C, modelBounds, centre) {
+function packCars(u, C, modelBounds, centre, around) {
   const n = Math.min(C?.visible ?? 0, MAX_CAR_OCC);
   u[9] = u[0];
   if (!n) return 12;
@@ -106,6 +109,7 @@ function packCars(u, C, modelBounds, centre) {
     u[bx + 4] = x1 + m; u[bx + 5] = y1 + m; u[bx + 6] = z1 + m;
   }
   if (centre) u[9] = near;
+  for (let k = 0; k < around.length; k++) u[19 + CAR_WORDS * k] = around[k];
   return 12 + n * CAR_WORDS;
 }
 
@@ -302,6 +306,7 @@ ${WGSL_SHADOW_U}
 ${prevVel ? '@group(0) @binding(9) var velPrevTex: texture_2d<f32>;    // the motion vectors of the frame prevColor holds (the TAA keeps them)' : ''}
 @group(0) @binding(10) var giOut: texture_storage_2d<rgba16float, write>;   // ray-traced diffuse light (gi entry)
 ${useBN ? '@group(0) @binding(11) var blueNoiseTex: texture_2d<f32>;' : ''}
+@group(0) @binding(14) var<uniform> rayTable: array<vec4f, ${RAYS}>;        // directions of the rays round a car (surroundings.js)
 @group(1) @binding(0) var<uniform> ru: RtU;
 @group(1) @binding(1) var<storage, read> rtScene: array<vec4f>;      // the venue's nodes, then its triangles
 @group(1) @binding(2) var signTex: texture_2d<f32>;
@@ -363,6 +368,16 @@ var<private> rayCone = 0.0;
 // the same car within a metre, and whatever is found first shortens the search for the rest: with the land's height
 // field marched first, every ray from the cockpit's own panels paid for a full march before meeting the car.
 var<private> worldCarFirst = false;
+// set by the caller: a car the ray passes through (around: the one it leaves from)
+var<private> unseenCar = -1;
+// set by the caller: the light belongs to the place alone, whatever the camera sees of it, and holds no lamp's own face
+// (the lamps reach the paint through the lamp list)
+var<private> placeOnly = false;
+// set by the caller: what a ray meets on a car is looked at closely (lacquer), so the light there counts what the car itself
+// shuts out: hitOpen, the share of the sky's and the ground's light left to the surface being shaded
+var<private> closeLook = false;
+var<private> closeTurn = 1.0;      // +1 or -1: which pair of rays asks
+var<private> hitOpen = 1.0;
 
 // GGX visible-normal sample around the +Z axis (Heitz 2018), returned in tangent space
 fn sampleVNDF(Ve: vec3f, a: f32, u: vec2f) -> vec3f {
@@ -401,8 +416,8 @@ fn cellExit(o2: vec2f, invD: vec2f, cell: vec2f, cs: f32, stp: vec2f, sgn: vec2f
   let tt = (b - o2) * invD;
   return min(select(1e9, tt.x, safe.x), select(1e9, tt.y, safe.y));
 }
-// x = t of the hit along the segment, y = 1 when hit
-fn traceHiZ(o: vec3f, dv: vec3f, maxIt: i32, topLevel: i32) -> vec2f {
+// x = t of the hit along the segment, y = 1 when hit, z = how far behind the surface the ray already was there (m)
+fn traceHiZ(o: vec3f, dv: vec3f, maxIt: i32, topLevel: i32) -> vec3f {
   var level = 0;
   var cs = 1.0;
   var invCs = 1.0;
@@ -437,12 +452,12 @@ fn traceHiZ(o: vec3f, dv: vec3f, maxIt: i32, topLevel: i32) -> vec2f {
       let pierceBack = dv.z > 0.0 && p.z < zc && dExit > zc;
       if (!pierceBack && zc > 0.0) {
         let zr = near / max(rd, 1e-7); let zs = near / max(zc, 1e-7);
-        if (zr - zs < su.p0.w + zs * 0.012) { return vec2f(tc, 1.0); }
+        if (zr - zs < su.p0.w + zs * 0.012) { return vec3f(tc, 1.0, zr - zs); }
       }
       t = tExit;
     }
   }
-  return vec2f(t, 0.0);
+  return vec3f(t, 0.0, 0.0);
 }
 
 // ---------------- the world behind the screen ----------------
@@ -470,6 +485,7 @@ fn traceCars(ro: vec3f, rd: vec3f, tMax: f32, isGI: bool) -> CarHit {
   let invR = rtInv(rd);
   for (var j = 0; j < n; j++) {
     let i = carIndex(j, n);
+    if (i == unseenCar) { continue; }
     let cb = ru.cars[i];
     let tNear = rtBox(ro, invR, cb.lo.xyz, cb.hi.xyz, best.t);
     if (tNear >= 1e30) { continue; }
@@ -580,7 +596,9 @@ fn sunTap(q: vec3f) -> f32 {
   return select(ts.x, ts.y * st.x, st.y > 0.5);
 }
 // Radiance leaving an off-screen surface toward the ray: diffuse under the sun, fast 1-probe DDGI multi-bounce
-// (when bound), and diffuse local lights, plus a glossy sky sheen for smooth materials (f0 > 0).
+// (when bound), and diffuse local lights, plus a glossy sky sheen for smooth materials (f0 > 0). f0 < 0: a satin surface,
+// which mirrors as much, but wide. (Taken for a mirror, a car's paint, carbon and rims broke into splinters of sky in its
+// own lacquer, wherever its reduced mesh turns a little from one triangle to the next.)
 fn shadeHit(p: vec3f, N: vec3f, alb: vec3f, emis: vec3f, f0: f32, rd: vec3f) -> vec3f {
   let L = view.sunDir.xyz;
   let ndl = max(dot(N, L), 0.0);
@@ -596,16 +614,80 @@ ${ddgiBounce ? '  if (ru.opt.w > 0.5) { ind = ddgiBounceAt(p, N); }' : ''}
     let sky = textureSampleLevel(irrSky, lin, N, 0.0).rgb;
     ind = vec4f(openAmbient(sky, skyUp, N), 1.0);
   }
-  var c = alb * (sun / PI + ind.rgb) + emis;
+  var c = alb * (sun / PI + ind.rgb * hitOpen) + emis;
   c += localLightsDiffuse(p, N, alb);
-  if (f0 > 0.0) {
+  if (f0 != 0.0) {
     if (!skyUpReady) { skyUp = textureSampleLevel(irrSky, lin, vec3f(0.0, 1.0, 0.0), 0.0).rgb; }
     let nv = max(dot(N, -rd), 0.05);
-    let F = F_Schlick1(f0, nv);
+    let F = F_Schlick1(abs(f0), nv);
     let R = reflect(rd, N);
+    if (f0 < 0.0) { return c * (1.0 - F) + openAmbient(textureSampleLevel(irrSky, lin, R, 0.0).rgb, skyUp, R) * (F * hitOpen); }
     c = c * (1.0 - F) + mix(skyUp * 0.35, skyAt(R), smoothstep(-0.05, 0.1, R.y)) * F;
   }
   return c;
+}
+// The light a car sends back along a ray that met it at hp, from its material there.
+fn carLight(ch: CarHit, hp: vec3f, rd: vec3f) -> vec3f {
+  let ci = carInst[ch.car];
+  var ca = vec3f(0.02); var ce = vec3f(0.0); var cf = 0.0; var mirrors = false;
+  if (ch.kind == 1) {
+    let zone = i32(bitcast<u32>(carBlas[u32(ru.head.y) + u32(ch.part) * 4u].w) & 0xffu);
+    mirrors = zone == ${ZONE.CHROME} || zone == ${ZONE.MIRROR} || zone == ${ZONE.GLASS};
+    let palette = liveries[ch.car];
+    let lamps = lampLevel(ci.c1.w);
+    if (zone == ${ZONE.PAINT}) {
+      let pattern = liveryPattern(ci.c1.w);
+      ca = mix(palette.c0.rgb, palette.c1.rgb, livery(ch.lp, pattern)); cf = 0.04;
+      let w = unpack4x8unorm(bitcast<u32>(carBlas[u32(ru.head.y) + u32(ch.part) * 4u + 3u].y)); let total = dot(w, vec4f(1.0));
+      if (total > 1e-3) { ca = (w.x * palette.c0.rgb + w.y * palette.c1.rgb + w.z * palette.c2.rgb + w.w * palette.c3.rgb) / total; }
+      if (pattern == FACTORY_METAL) { cf = luma(ca); ca *= 0.1; }
+    }
+    else if (zone == ${ZONE.ACCENT}) { ca = palette.c1.rgb; cf = 0.04; }
+    else if (zone == ${ZONE.TOWSTRAP}) { ca = vec3f(0.46, 0.013, 0.009); }
+    else if (zone == ${ZONE.MACHINED}) { ca = vec3f(0.72, 0.74, 0.76); cf = 0.70; }
+    else if (zone == ${ZONE.TEX}) {
+      cf = 0.04;
+      let own = unpack4x8unorm(bitcast<u32>(carBlas[u32(ru.head.y) + u32(ch.part) * 4u + 3u].z));
+      ca = select(vec3f(0.23), pow(own.rgb, vec3f(2.2)), own.a > 0.0);
+    }
+    else if (zone == ${ZONE.TEXMETAL}) { ca = vec3f(0.22); cf = 0.6; }
+    else if (zone == ${ZONE.CHROME}) { ca = vec3f(0.7); cf = 0.94; }
+    else if (zone == ${ZONE.MIRROR}) { ca = vec3f(0.02); cf = 0.86; }        // silvered glass (mirrors.js)
+    else if (zone == ${ZONE.GLASS}) { ca = vec3f(0.006); cf = 0.04; }
+    else if (zone == ${ZONE.CARBON}) { ca = vec3f(0.017); cf = 0.04; }
+    else if (zone == ${ZONE.HEADLIGHT}) { ca = vec3f(0.5); ce = vec3f(0.86, 0.93, 1.0) * headlampNits(lamps) * 0.77; }   // the matrix's mean cell fill
+    else if (zone == ${ZONE.DRL}) { ca = vec3f(0.15); ce = vec3f(0.67, 0.83, 1.0) * runningLightNits(lamps, view.sunColor.w); }
+    else if (zone == ${ZONE.TAILLIGHT}) { ca = vec3f(0.3, 0.01, 0.005); ce = vec3f(1.0, 0.03, 0.015) * mix(tailNits(lamps), BRAKE_NITS, ci.c0.w); }
+    else if (zone == ${ZONE.RAINLIGHT}) { ce = vec3f(1.0, 0.007, 0.004) * rainLed(ci.rig0.w, view.camPos.w) * safetyLedNits(view.sunColor.w); }
+    else if (zone == ${ZONE.MIRRORLIGHT}) { ce = vec3f(1.0, 0.32, 0.015) * mirrorLed(ci.rig2.z, view.camPos.w) * safetyLedNits(view.sunColor.w) * 0.65; }
+    else if (zone == ${ZONE.STATUSLED}) { ce = vec3f(0.025, 1.0, 0.12) * safetyLedNits(view.sunColor.w) * 0.3; }
+    else if (zone == ${ZONE.RIM} || zone == ${ZONE.ALLOY}) { ca = vec3f(0.14); cf = 0.5; }
+    else if (zone == ${ZONE.DISC}) { ca = vec3f(0.04); }
+    else { ca = vec3f(0.03); }
+  } else {
+    let dims = wheelInst[wheelIndex(ch.car, ch.part)].c0.xy;
+    if (length(ch.lp.yz) < dims.x * 0.66 && abs(ch.lp.x) > dims.y * 0.9) { ca = vec3f(0.11); cf = 0.5; }
+  }
+  // (only chrome and glass are smooth enough to mirror; the rest of a car has the roughness of satin, cars.js)
+  if (!mirrors) { cf = -cf; }
+  var cn = ch.n;
+  if (dot(cn, rd) > 0.0) { cn = -cn; }
+  if (closeLook && ch.kind == 1) {
+    // (how far off the car's next panels stand, by rays 40 degrees off the normal: two of four, the other two at the next
+    // pixel and in the next frame, which the lacquer's history brings together)
+    let onb = orthoBasis(transpose(instBasis(ci)) * cn);
+    ownCar = ci.rig0.z > 0.5;
+    var open = 0.0;
+    for (var k = 0; k < 2; k++) {
+      let side = vec2f(1.0, closeTurn) * (f32(k) * 2.0 - 1.0) * 0.4545;
+      let h = traceCarBody(ch.lp + onb[2] * 0.01, onb * vec3f(side, 0.766), 1.2, u32(ci.c0.x), u32(ru.head.y));
+      open += 0.5 * smoothstep(0.0, 1.2, h.t);
+    }
+    hitOpen = 0.15 + 0.85 * open;
+  }
+  let light = shadeHit(hp, cn, ca, ce, cf, rd);
+  hitOpen = 1.0;
+  return light;
 }
 // What a ray meets in the world and the radiance it sends back: the trees it passes through, over the nearest solid thing.
 fn traceWorld(ro: vec3f, rd: vec3f, isGI: bool) -> vec3f {
@@ -622,13 +704,30 @@ fn traceWorld(ro: vec3f, rd: vec3f, isGI: bool) -> vec3f {
   worldT = min(treeT, worldT);
   return c * trees.a + front;
 }
+// set by a caller that has traced the cars already: what the ray met of them
+var<private> carsTraced = false;
+var<private> carsHit: CarHit;
+// The road's light c with the sky mirrored in its film of water, by Schlick's Fresnel (f0 0.02, its rise held down by the
+// roughness of wet asphalt). Without it a wet road turned dark in a car's flanks wherever the screen did not show it.
+// (The wide sky, not the point in line with the ray: stands and trees hide most of the horizon.)
+fn wetRoad(c: vec3f, hp: vec3f, rd: vec3f) -> vec3f {
+  let dims = vec2f(textureDimensions(nearInfo));
+  let info = textureLoad(nearInfo, clamp(vec2i(nearUV(hp.xz) * dims), vec2i(0), vec2i(dims) - 1), 0).x;
+  let film = sat(view.misc.w) * (1.0 - smoothstep(-0.2, 0.4, info));       // (the road's edge as in groundAlbedo)
+  if (film <= 0.0) { return c; }
+  let m = sat(1.0 + rd.y);
+  let F = film * (0.02 + 0.73 * (m * m * m * m * m));
+  let R = vec3f(rd.x, abs(rd.y), rd.z);
+  let up = textureSampleLevel(irrSky, lin, vec3f(0.0, 1.0, 0.0), 0.0).rgb;
+  return c * (1.0 - F) + openAmbient(textureSampleLevel(irrSky, lin, R, 0.0).rgb, up, R) * F;
+}
 fn traceSolid(ro: vec3f, rd: vec3f, isGI: bool) -> vec3f {
   var tMax = ${REACH.toFixed(1)};
   var kind = 0;
   worldEnv = false;
   var ch = CarHit(tMax, -1, -1, 0, vec3f(0.0), vec3f(0.0, 1.0, 0.0));
   if (worldCarFirst) {
-    ch = traceCars(ro, rd, tMax, isGI);
+    if (carsTraced) { ch = carsHit; } else { ch = traceCars(ro, rd, tMax, isGI); }
     if (ch.car >= 0) { tMax = ch.t; kind = 2; }
   }
   let tg = traceGround(ro, rd, tMax, ru.opt.x, groundHFast(ro.xz));
@@ -647,7 +746,8 @@ fn traceSolid(ro: vec3f, rd: vec3f, isGI: bool) -> vec3f {
     if (tf <= 0.0) { return skyAt(rd); }
     worldT = tf;
     let fp = ro + rd * tf;
-    var land = seen(fp);
+    var land = vec4f(0.0);
+    if (!placeOnly) { land = seen(fp); }
     if (land.a <= 0.5) {
       let up = textureSampleLevel(irrSky, lin, vec3f(0.0, 1.0, 0.0), 0.0).rgb;
       land = vec4f(shadeFar(fp, view.sunColor.rgb, view.sunDir.xyz, up * 0.8), 1.0);
@@ -657,93 +757,53 @@ fn traceSolid(ro: vec3f, rd: vec3f, isGI: bool) -> vec3f {
   let hp = ro + rd * tMax;
   worldT = tMax;
   worldDyn = kind == 2;
-  let s = seen(hp);
-  if (s.a > 0.5) { return s.rgb; }
+  if (!placeOnly) { let s = seen(hp); if (s.a > 0.5) { return s.rgb; } }
   if (kind == 1) {
     if (hp.y < ff.lake) { return lakeRad(rd, textureSampleLevel(irrSky, lin, vec3f(0.0, 1.0, 0.0), 0.0).rgb); }
-    return shadeHit(hp, vec3f(0.0, 1.0, 0.0), groundAlbedo(hp), vec3f(0.0), 0.0, rd);
+    let ground = shadeHit(hp, vec3f(0.0, 1.0, 0.0), groundAlbedo(hp), vec3f(0.0), 0.0, rd);
+    if (isGI || view.misc.w <= 0.01) { return ground; }
+    return wetRoad(ground, hp, rd);
   }
-  if (kind == 2) {
-    let ci = carInst[ch.car];
-    var ca = vec3f(0.02); var ce = vec3f(0.0); var cf = 0.0;
-    if (ch.kind == 1) {
-      let zone = i32(bitcast<u32>(carBlas[u32(ru.head.y) + u32(ch.part) * 4u].w) & 0xffu);
-      let palette = liveries[ch.car];
-      let lamps = lampLevel(ci.c1.w);
-      if (zone == ${ZONE.PAINT}) {
-        let pattern = liveryPattern(ci.c1.w);
-        ca = mix(palette.c0.rgb, palette.c1.rgb, livery(ch.lp, pattern)); cf = 0.04;
-        let w = unpack4x8unorm(bitcast<u32>(carBlas[u32(ru.head.y) + u32(ch.part) * 4u + 3u].y)); let total = dot(w, vec4f(1.0));
-        if (total > 1e-3) { ca = (w.x * palette.c0.rgb + w.y * palette.c1.rgb + w.z * palette.c2.rgb + w.w * palette.c3.rgb) / total; }
-        if (pattern == FACTORY_METAL) { cf = luma(ca); ca *= 0.1; }
-      }
-      else if (zone == ${ZONE.ACCENT}) { ca = palette.c1.rgb; cf = 0.04; }
-      else if (zone == ${ZONE.TOWSTRAP}) { ca = vec3f(0.46, 0.013, 0.009); }
-      else if (zone == ${ZONE.MACHINED}) { ca = vec3f(0.72, 0.74, 0.76); cf = 0.70; }
-      else if (zone == ${ZONE.TEX}) {
-        cf = 0.04;
-        let own = unpack4x8unorm(bitcast<u32>(carBlas[u32(ru.head.y) + u32(ch.part) * 4u + 3u].z));
-        ca = select(vec3f(0.23), pow(own.rgb, vec3f(2.2)), own.a > 0.0);
-      }
-      else if (zone == ${ZONE.TEXMETAL}) { ca = vec3f(0.22); cf = 0.6; }
-      else if (zone == ${ZONE.CHROME}) { ca = vec3f(0.7); cf = 0.94; }
-      else if (zone == ${ZONE.MIRROR}) { ca = vec3f(0.02); cf = 0.86; }        // silvered glass (mirrors.js)
-      else if (zone == ${ZONE.GLASS}) { ca = vec3f(0.006); cf = 0.04; }
-      else if (zone == ${ZONE.CARBON}) { ca = vec3f(0.017); cf = 0.04; }
-      else if (zone == ${ZONE.HEADLIGHT}) { ca = vec3f(0.5); ce = vec3f(0.86, 0.93, 1.0) * headlampNits(lamps) * 0.77; }   // the matrix's mean cell fill
-      else if (zone == ${ZONE.DRL}) { ca = vec3f(0.15); ce = vec3f(0.67, 0.83, 1.0) * runningLightNits(lamps, view.sunColor.w); }
-      else if (zone == ${ZONE.TAILLIGHT}) { ca = vec3f(0.3, 0.01, 0.005); ce = vec3f(1.0, 0.03, 0.015) * mix(tailNits(lamps), BRAKE_NITS, ci.c0.w); }
-      else if (zone == ${ZONE.RAINLIGHT}) { ce = vec3f(1.0, 0.007, 0.004) * rainLed(ci.rig0.w, view.camPos.w) * safetyLedNits(view.sunColor.w); }
-      else if (zone == ${ZONE.MIRRORLIGHT}) { ce = vec3f(1.0, 0.32, 0.015) * mirrorLed(ci.rig2.z, view.camPos.w) * safetyLedNits(view.sunColor.w) * 0.65; }
-      else if (zone == ${ZONE.STATUSLED}) { ce = vec3f(0.025, 1.0, 0.12) * safetyLedNits(view.sunColor.w) * 0.3; }
-      else if (zone == ${ZONE.RIM} || zone == ${ZONE.ALLOY}) { ca = vec3f(0.14); cf = 0.5; }
-      else if (zone == ${ZONE.DISC}) { ca = vec3f(0.04); }
-      else { ca = vec3f(0.03); }
-    } else {
-      let dims = wheelInst[wheelIndex(ch.car, ch.part)].c0.xy;
-      if (length(ch.lp.yz) < dims.x * 0.66 && abs(ch.lp.x) > dims.y * 0.9) { ca = vec3f(0.11); cf = 0.5; }
-    }
-    var cn = ch.n;
-    if (dot(cn, rd) > 0.0) { cn = -cn; }
-    return shadeHit(hp, cn, ca, ce, cf, rd);
-  }
+  if (kind == 2) { return carLight(ch, hp, rd); }
   // ---- venue triangle: material and tint from the packed word, uv interpolated for boards and lamps
   let tb = u32(ru.ext.x) + u32(vh.tri) * 4u;
   let t1 = rtScene[tb + 1u]; let t2 = rtScene[tb + 2u]; let t3 = rtScene[tb + 3u];
   var wn = normalize(cross(t1.xyz, t2.xyz));
   if (dot(wn, rd) > 0.0) { wn = -wn; }
   let uv = vec2f(t1.w, t2.w) * (1.0 - vh.u - vh.v) + t3.xy * vh.u + t3.zw * vh.v;
-  let vm = venueMaterial(bitcast<u32>(rtScene[tb].w), uv, true);
+  let vm = venueMaterial(bitcast<u32>(rtScene[tb].w), uv, !placeOnly);
   return shadeHit(hp, wn, vm.alb, vm.emis, vm.f0, rd);
 }
 
-// Screen-only rays and queued world hits share the same exposure, fog,
-// confidence weighting and history flags.
+// The light of a ray from p along R (what the screen gave, by its confidence, and what the world gave for the rest),
+// through the air between, held to what the filters can bear and pre-exposed; a: the confidence of both.
+fn rayLight(p: vec3f, R: vec3f, rough: f32, scCol: vec3f, conf: f32, scDist: f32, wc: vec3f, wconf: f32) -> vec4f {
+  let totConf = conf + wconf;
+  if (totConf <= 1e-4) { return vec4f(0.0); }
+  var c = wc;
+  if (wconf > 0.0 && !worldEnv) { c = applyFog(wc, p.y, R, worldT, 1.0); }
+  c = (scCol * conf + c * wconf) / totConf;
+  c = froxelSegment(c, p, R, (scDist * conf + min(worldT, 1e4) * wconf) / totConf);
+  let expM = max(view.preExp.x * 8.0, 1e-12);
+  let capL = mix(32.0, 3.2, smoothstep(0.05, 0.28, rough));
+  c *= min(1.0, capL / max(luma(c) * expM, 1e-6));
+  return vec4f(hdr3(max(c, vec3f(0.0)) * totConf * view.preExp.x), finite4(vec4f(totConf), vec4f(0.0)).a);
+}
+// Screen-only rays and queued world hits are stored alike: faded by roughness, and with 2 added to the confidence where
+// the ray met something that moves. The temporal and blur passes read that mark and take it off again.
 fn storeRay(t: vec2u, p: vec3f, R: vec3f, rough: f32, fadeR: f32, hitDyn: bool,
             scCol: vec3f, conf: f32, scDist: f32, wc: vec3f, wconf: f32) {
-  var res = vec4f(0.0);
-  let totConf = conf + wconf;
-  var c = vec3f(0.0);
-  if (totConf > 1e-4) {
-    c = wc;
-    if (wconf > 0.0 && !worldEnv) { c = applyFog(wc, p.y, R, worldT, 1.0); }
-    c = (scCol * conf + c * wconf) / totConf;
-    c = froxelSegment(c, p, R, (scDist * conf + min(worldT, 1e4) * wconf) / totConf);
-    let expM = max(view.preExp.x * 8.0, 1e-12);
-    let capL = mix(32.0, 3.2, smoothstep(0.05, 0.28, rough));
-    c *= min(1.0, capL / max(luma(c) * expM, 1e-6));
-    c *= totConf;
-  }
-  res = vec4f(c, totConf) * fadeR;
+  var res = rayLight(p, R, rough, scCol, conf, scDist, wc, wconf) * fadeR;
   if ((hitDyn || (worldDyn && wconf > 0.15)) && res.a > 0.02) { res.a += 2.0; }
-  textureStore(outTex, vec2i(t), vec4f(hdr3(max(res.rgb, vec3f(0.0)) * view.preExp.x), finite4(res, vec4f(0.0)).a));
+  textureStore(outTex, vec2i(t), res);
 }
 
 // The ray through the screen from the surface at p (view depth zv, its own motion vel): last frame's light where it lands
 // and how far the answer is to be trusted.
-struct ScreenHit { c: vec3f, conf: f32, dist: f32, dyn: bool }
+// (behind: how far the ray had already passed behind the surface when the picture first showed the two together)
+struct ScreenHit { c: vec3f, conf: f32, dist: f32, dyn: bool, behind: f32 }
 fn screenRay(p: vec3f, N: vec3f, R: vec3f, zv: f32, vel: vec2f) -> ScreenHit {
-  var s = ScreenHit(vec3f(0.0), 0.0, 0.0, false);
+  var s = ScreenHit(vec3f(0.0), 0.0, 0.0, false, 0.0);
   let full = vec2i(view.size.xy);
   let o = toScreen(p + N * (0.015 + zv * 0.002));
   let dv = screenSegment(o, p, R, zv, 300.0);
@@ -770,13 +830,23 @@ fn screenRay(p: vec3f, N: vec3f, R: vec3f, zv: f32, vel: vec2f) -> ScreenHit {
     c = 0.2 * (c + prevLight(puv + r * vec2f(1.0, 0.4)) + prevLight(puv + r * vec2f(-0.4, 1.0)) + prevLight(puv + r * vec2f(-1.0, -0.4)) + prevLight(puv + r * vec2f(0.4, -1.0)));
   }
   s.c = applyFog(c, p.y, R, s.dist, 1.0);
-  s.conf = conf;
+  s.conf = conf; s.behind = h.z;
   s.dyn = conf > 0.08 && length((hvel - vel) * view.size.xy) > 1.5;
   return s;
+}
+// Whether the screen only guessed that the ray from p, on a car, ends on a car: the ray never met the surface shown there
+// but slipped behind its edge, and the picture knows no thickness. Taken for hits, all the rays that pass behind the
+// driver's helmet ended on its bright rim, which then lay as a streak across the lining of the roof. The mesh knows.
+const BESIDE = 6.0;           // m: nothing but the car itself, or one alongside, stands nearer
+fn slippedBehind(s: ScreenHit, p: vec3f, R: vec3f) -> bool {
+  return s.conf > 0.0 && s.behind > 0.03 && s.dist < BESIDE && ru.head.w > 0.5 && onCar(p) && onCar(p + R * s.dist);
 }
 // A car's lacquer mirrors sharply, and all of it is within a few metres of the eye: every pixel of it traces its own ray,
 // straight off the panel, with nothing to denoise. It overwrites the lacquered pixels of the finished reflections, at
 // full resolution (level 0). ru.head.w is no matter here: the car one looks at sees the world on every tier that traces.
+// Most of what a car hides from its own lacquer is its own body, a hand's breadth off, where the screen is a poor
+// witness: it knows no thickness and no far side, and took one panel for another along every edge. So the cars' meshes are
+// asked first. Only a ray they let pass goes on to the picture, and there it never ends on the car after all.
 @compute @workgroup_size(8, 8) fn lacquer(@builtin(global_invocation_id) id: vec3u) {
   let pix = vec2i(id.xy);
   if (any(pix >= vec2i(view.size.xy)) || !coatedMat(textureLoad(gMaterial, pix, 0))) { return; }
@@ -789,7 +859,6 @@ fn screenRay(p: vec3f, N: vec3f, R: vec3f, zv: f32, vel: vec2f) -> ScreenHit {
   // (a normal turned past the edge of the panel would send the ray into it)
   var R = reflect(normalize(ray), N);
   R = normalize(R + N * max(0.02 - dot(R, N), 0.0));
-  worldDyn = false;
   rayCone = 0.0;
   for (var k = 0; k < 2; k++) {
     let q = min(pix + vec2i(1 - k, k), vec2i(view.size.xy) - 1);
@@ -797,14 +866,32 @@ fn screenRay(p: vec3f, N: vec3f, R: vec3f, zv: f32, vel: vec2f) -> ScreenHit {
       rayCone = max(rayCone, min(2.0 * distance(octDecode(textureLoad(gNormal, q, 0).xy), N), 0.2));
     }
   }
-  let s = screenRay(p, N, R, zv, textureLoad(velTex, pix, 0).xy);
+  let ro = p + N * (0.02 + zv * 0.002);
+  carsHit = traceCars(ro, R, ${REACH.toFixed(1)}, false); carsTraced = true;
+  var s = ScreenHit(vec3f(0.0), 0.0, 0.0, false, 0.0);
+  if (carsHit.car < 0 || carsHit.t > BESIDE) {
+    s = screenRay(p, N, R, zv, textureLoad(velTex, pix, 0).xy);
+    if (s.conf > 0.0 && s.dist < BESIDE && onCar(p + R * s.dist)) { s.conf = 0.0; }
+  }
   var wc = vec3f(0.0); var wconf = 0.0;
   if (s.conf < 0.98) {
-    worldCarFirst = true;
-    wc = traceWorld(p + N * (0.02 + zv * 0.002), R, false);
+    worldCarFirst = true; closeLook = true;
+    closeTurn = f32((pix.x + pix.y + i32(view.camUp.w)) & 1) * 2.0 - 1.0;
+    wc = traceWorld(ro, R, false);
     wconf = 1.0 - s.conf;
   }
-  storeRay(id.xy, p, R, COAT_ROUGH, 1.0, false, s.c, s.conf, s.dist, wc, wconf);
+  // (no mark of motion here: storeRay's 2 would stay in the confidence, which nothing on the lacquer's way takes off)
+  textureStore(outTex, pix, rayLight(p, R, COAT_ROUGH, s.c, s.conf, s.dist, wc, wconf));
+}
+// What stands around each car (surroundings.js): one row of rays a car, from its middle, through its own body.
+@compute @workgroup_size(64) fn around(@builtin(global_invocation_id) id: vec3u) {
+  let car = i32(ru.cars[id.y].hi.w);
+  let ci = carInst[car];
+  let up = vec3f(ci.m0.y, ci.m1.y, ci.m2.y);
+  let ro = instOrigin(ci) + up * ${EYE}; let rd = rayTable[id.x].xyz;
+  unseenCar = car; placeOnly = true; rayCone = ${Math.sqrt(4 * Math.PI / RAYS).toFixed(3)};
+  let light = traceWorld(ro, rd, false);
+  textureStore(giOut, vec2i(id.xy), rayLight(ro, rd, 1.0, vec3f(0.0), 0.0, 0.0, light, 1.0));
 }
 
 ${queued ? WGSL_QUEUE : ''}
@@ -884,7 +971,8 @@ fn reflectAt(t: vec2u, allowSkipRough: bool, pair: bool) -> bool {
       R = select(R, Rs, dot(Rs, N) > 0.02);
     }
     let fadeR = 1.0 - smoothstep(su.p0.y + su.p3.y * grazing, maxR, rough);
-    let hit = screenRay(p, N, R, zv, textureLoad(velTex, pix, 0).xy);
+    var hit = screenRay(p, N, R, zv, textureLoad(velTex, pix, 0).xy);
+    if (slippedBehind(hit, p, R)) { hit.conf = 0.0; hit.dyn = false; }
     let scCol = hit.c; let conf = hit.conf; let hitDyn = hit.dyn; let scDist = hit.dist;
     var wc = vec3f(0.0); var wconf = 0.0;
     if (ru.head.w > 0.5 && conf < 0.98 && fadeR > 0.02) {
@@ -1574,31 +1662,17 @@ fn squash(c: vec4f) -> vec4f { return vec4f(c.rgb / (1.0 + 8.0 * luma(c.rgb)), c
   }
   textureStore(outTex, pix, vec4f(c.rgb / max(1.0 - 8.0 * luma(c.rgb), 0.004), c.a));
 }`;
-// The finished reflections, one texture with levels: lacquer (level 0, full resolution, the lacquer pass) and all else at
-// the level of its own resolution (0 on Ultra, 1 below). From level 1 up a texel whose pixel is lacquered holds the mean
-// of what the lacquer under it mirrors, its alpha the share of it that carried light: lighting.js builds the wide
-// reflection of the paint's metallic base from them (lacquerBase). kind: 'join' also lays the other surfaces' rays into
-// level 1, 'coat' leaves them out of the mean, 'mean' halves a level of lacquer alone.
-const COAT_LEVELS = 8;
-const levelCs = (kind) => /* wgsl */`
-${kind === 'mean' ? '' : WGSL_COMMON}
+// The settled lacquer into its history. Only car paint is ever written to level 0 of a texture that holds nothing else, so
+// only car paint has to be copied.
+const KEEP_CS = /* wgsl */`
+${WGSL_COMMON}
 @group(0) @binding(0) var src: texture_2d<f32>;
-@group(0) @binding(1) var dst: texture_storage_2d<rgba16float, write>;
-${kind === 'mean' ? '' : '@group(0) @binding(2) var gMaterial: texture_2d<f32>;'}
-${kind === 'join' ? '@group(0) @binding(3) var others: texture_2d<f32>;' : ''}
-@compute @workgroup_size(8, 8) fn level(@builtin(global_invocation_id) id: vec3u) {
-  let od = textureDimensions(dst);
-  if (id.x >= od.x || id.y >= od.y) { return; }
-  let sd = vec2i(textureDimensions(src)) - 1;
-  ${kind === 'mean' ? '' : 'let md = vec2i(textureDimensions(gMaterial)) - 1; let rs = max((md.x + 1 + sd.x) / (sd.x + 1), 1);'}
-  ${kind === 'join' ? 'if (!coatedMat(textureLoad(gMaterial, min(vec2i(id.xy) * 2, md), 0))) { textureStore(dst, vec2i(id.xy), textureLoad(others, vec2i(id.xy), 0)); return; }' : ''}
-  var sum = vec4f(0.0);
-  for (var k = 0; k < 4; k++) {
-    let q = min(vec2i(id.xy) * 2 + vec2i(k & 1, k >> 1u), sd);
-    ${kind === 'mean' ? '' : 'if (!coatedMat(textureLoad(gMaterial, min(q * rs, md), 0))) { continue; }'}
-    sum += textureLoad(src, q, 0);
-  }
-  textureStore(dst, vec2i(id.xy), sum * 0.25);
+@group(0) @binding(1) var gMaterial: texture_2d<f32>;
+@group(0) @binding(2) var outTex: texture_storage_2d<rgba16float, write>;
+@compute @workgroup_size(8, 8) fn keep(@builtin(global_invocation_id) id: vec3u) {
+  let pix = vec2i(id.xy);
+  if (any(pix >= vec2i(textureDimensions(outTex))) || !coatedMat(textureLoad(gMaterial, pix, 0))) { return; }
+  textureStore(outTex, pix, textureLoad(src, pix, 0));
 }`;
 // Last frame's lit surfaces, from the lit target of the old render size into the new one (carryLit).
 const CARRY_FS = /* wgsl */`
@@ -1619,6 +1693,8 @@ class SSR {
     this._rtData = new Float32Array(12 + CAR_WORDS * MAX_CAR_OCC);
     this._farTop = 4200; this._rtData[11] = 4200;
     this._nearTop = 1e9; this._modelBounds = null; this.treeBase = 0;
+    this.surroundings = new Surroundings();
+    this.places = [];           // the cars the lighting pass knows, by their index in the car list (carProfile.js)
     this._carry = null;         // the old lit target to resample into the new one at the next run (carryLit)
     this._carried = null;       // the one the last run read, released at the next (that frame has been submitted)
   }
@@ -1629,7 +1705,7 @@ class SSR {
     this.useBN = maxTex >= 19;
     this.ddgiBounce = maxTex >= 20;
     this.traceCode = traceCs(this.prevVel, this.volFog, this.useBN, this.ddgiBounce);
-    [this.pCopy, this.pDown, this.pTrace, this.pTemporal, this.pTemporalTile, this.pBlur, this.pBlur3, this.pBlur7, this.pGI, this.pCarry, this.pLacquer, this.pSettle, this.pJoin, this.pCoat, this.pMean] = await Promise.all([
+    [this.pCopy, this.pDown, this.pTrace, this.pTemporal, this.pTemporalTile, this.pBlur, this.pBlur3, this.pBlur7, this.pGI, this.pCarry, this.pLacquer, this.pSettle, this.pKeep, this.pAround] = await Promise.all([
       computePassPipeline('hiz-copy', HIZ_COPY_CS, 'copy'),
       computePassPipeline('hiz-down', HIZ_CS, 'down'),
       computePassPipeline('ssr-trace', this.traceCode, 'trace'),
@@ -1642,7 +1718,9 @@ class SSR {
       fullscreenPipeline('lit-carry', CARRY_FS, [{ format: HDR_FORMAT }]),
       computePassPipeline('lacquer', this.traceCode, 'lacquer'),
       computePassPipeline('lacquer-settle', SETTLE_CS, 'settle'),
-      ...['join', 'coat', 'mean'].map((kind) => computePassPipeline(`reflections-${kind}`, levelCs(kind), 'level')),
+      computePassPipeline('lacquer-keep', KEEP_CS, 'keep'),
+      computePassPipeline('car-surrounding-rays', this.traceCode, 'around'),
+      this.surroundings.init(),
     ]);
     if (gpu.device.limits.maxStorageBuffersPerShaderStage >= 9) {
       this.queueCode = traceCs(this.prevVel, this.volFog, this.useBN, this.ddgiBounce, true);
@@ -1671,7 +1749,7 @@ class SSR {
         Math.ceil(count / 64) > gpu.device.limits.maxComputeWorkgroupsPerDimension) return;
     const U = GPUBufferUsage;
     this.rayQueue = buffer('reflection-rays', bytes, U.STORAGE | U.INDIRECT | U.COPY_DST);
-    const lists = this._giRes.map(r => [...r, this.rayQueue, this.rayQueue]);
+    const lists = this._giRes.map(r => r.with(12, this.rayQueue).with(13, this.rayQueue));
     this.gScreen = lists.map(r => entryBindGroup(this.pScreen, this.queueCode, 'trace', r, 'screen-reflections'));
     this.gArgs = entryBindGroup(this.pArgs, this.queueCode, 'rayDispatch', lists[0], 'ray-dispatch');
     this.gRays = lists.map(r => entryBindGroup(this.pWorld, this.queueCode, 'world', r, 'world-reflections'));
@@ -1681,7 +1759,7 @@ class SSR {
     for (const t of this.textures) t.destroy();
     this.textures = [];
     this.hiz = this.trace = this.out = this.hist = this.refl = null;
-    this.gCopy = this.gDown = this.gTrace = this.gTemporal = this.gTemporalTile = this.gBlur = this.gBlur3 = this.gBlur7 = this.gLacquer = this.gSettle = this.levelPasses = this.gGI = this._giRes = this._giTarget = null;
+    this.gCopy = this.gDown = this.gTrace = this.gTemporal = this.gTemporalTile = this.gBlur = this.gBlur3 = this.gBlur7 = this.gLacquer = this.gSettle = this.gKeep = this.gAround = this.gGI = this._giRes = this._giTarget = null;
     this.view = this._dummyView;
   }
   resize(w, h, viewUbo, depthView, normalView, materialView, velView, litView, velHistViews) {
@@ -1697,29 +1775,30 @@ class SSR {
     this.hiz = texture('hiz', 'r32float', w, h, { mips: levels, usage: U.TEXTURE_BINDING | U.STORAGE_BINDING });
     this.levels = levels;
     const su = U.TEXTURE_BINDING | U.STORAGE_BINDING | U.COPY_SRC | U.COPY_DST | U.RENDER_ATTACHMENT;
-    const mkTex = (label, mips = 1) => texture(label, 'rgba16float', this.hw, this.hh, { mips, usage: su });
-    this.trace = mkTex('ssr-trace', this.div > 1 ? 1 : COAT_LEVELS); this.out = mkTex('ssr-out'); this.hist = mkTex('ssr-hist');
+    const mkTex = (label) => texture(label, 'rgba16float', this.hw, this.hh, { usage: su });
+    this.trace = mkTex('ssr-trace'); this.out = mkTex('ssr-out'); this.hist = mkTex('ssr-hist');
     // The post-temporal rough blur alternates between ssr-trace (dead after ssr-resolve) and ssr-out (dead once it is
     // copied to the history) and ends in ssr-trace, which at full resolution is the finished picture itself.
-    this.refl = this.div > 1 ? texture('reflections', 'rgba16float', this.hw * 2, this.hh * 2, { mips: COAT_LEVELS, usage: su }) : this.trace;
+    // (one texture for the lighting pass, which has no binding to spare: the lacquer in level 0, at full resolution, and
+    // everything else in the level of its own resolution)
+    this.refl = this.div > 1 ? texture('reflections', 'rgba16float', this.hw * 2, this.hh * 2, { mips: 2, usage: su }) : this.trace;
     this.lacquer = texture('lacquer', 'rgba16float', w, h, { usage: su }); this.lacquerHist = texture('lacquer-hist', 'rgba16float', w, h, { usage: su });
     this.textures = [...new Set([this.hiz, this.trace, this.out, this.hist, this.refl, this.lacquer, this.lacquerHist])];
     this.view = this.refl.createView();
-    const level = (m) => this.refl.createView({ baseMipLevel: m, mipLevelCount: 1 }), trace = this.trace.createView({ baseMipLevel: 0, mipLevelCount: 1 });
-    this.levelPasses = [];
-    for (let m = 1; m < this.refl.mipLevelCount; m++) {
-      const joined = this.div > 1, pipe = m === 1 && joined ? this.pJoin : m <= this.div ? this.pCoat : this.pMean;
-      this.levelPasses.push({ pipe, group: bindGroup(pipe, 0, [level(m - 1), level(m), ...(pipe === this.pMean ? [] : [materialView]), ...(pipe === this.pJoin ? [trace] : [])]) });
-    }
+    const trace = this.trace.createView();
     const mipView = (m) => this.hiz.createView({ baseMipLevel: m, mipLevelCount: 1 });
     this.gCopy = bindGroup(this.pCopy, 0, [depthView, mipView(0), mipView(1)]);
     this.gDown = [];
     for (let m = 2; m < levels; m++) this.gDown.push(bindGroup(this.pDown, 0, [mipView(m - 1), mipView(m)]));
     const lin = sampler('linear'), hizAll = this.hiz.createView(), bn = this.useBN ? blueNoiseView() : null;
-    this._giRes = velHistViews.map((vh) => [viewUbo, this.ubo, hizAll, normalView, materialView, litView, lin, trace, velView, this.prevVel ? vh : null, null, bn]);
+    this._giRes = velHistViews.map((vh) => [viewUbo, this.ubo, hizAll, normalView, materialView, litView, lin, trace, velView, this.prevVel ? vh : null, null, bn, null, null, this.surroundings.table]);
     this.gTrace = this._giRes.map((r) => entryBindGroup(this.pTrace, this.traceCode, 'trace', r, 'ssr-trace'));
     this.gLacquer = this._giRes.map((r) => entryBindGroup(this.pLacquer, this.traceCode, 'lacquer', r.with(7, this.lacquer.createView()), 'lacquer'));
-    this.gSettle = bindGroup(this.pSettle, 0, [viewUbo, this.lacquer, this.lacquerHist, velView, materialView, lin, level(0)]);
+    const coat = this.refl.createView({ baseMipLevel: 0, mipLevelCount: 1 });
+    this.gSettle = bindGroup(this.pSettle, 0, [viewUbo, this.lacquer, this.lacquerHist, velView, materialView, lin, coat]);
+    this.gKeep = this.div > 1 ? bindGroup(this.pKeep, 0, [coat, materialView, this.lacquerHist]) : null;
+    this.surroundings.bind(viewUbo);
+    this.gAround = entryBindGroup(this.pAround, this.traceCode, 'around', this._giRes[0].with(10, this.surroundings.raysView), 'car-surrounding-rays');
     this.gGI = null; this._giTarget = null;
     this.gTemporal = velHistViews.map((vh) => bindGroup(this.pTemporal, 0, [viewUbo, this.ubo, trace, this.hist, velView, depthView, this.out, vh, normalView]));
     this.gTemporalTile = velHistViews.map((vh) => bindGroup(this.pTemporalTile, 0, [viewUbo, this.ubo, trace, this.hist, velView, depthView, this.out, vh, normalView]));
@@ -1771,6 +1850,7 @@ class SSR {
       ...(this.volFog ? [res.vol.mediumView, res.vol.ubo] : []),
     ];
     this.gWorld = bindGroup(this.pTrace, 1, this._worldList, 'ssr-world');
+    this.gAroundWorld = entryBindGroup(this.pAround, this.traceCode, 'around', this._worldList, 'surroundings-world', 1);
     this.gLacquerWorld = entryBindGroup(this.pLacquer, this.traceCode, 'lacquer', this._worldList, 'lacquer-world', 1);
     if (this.pScreen) {
       this.gScreenWorld = entryBindGroup(this.pScreen, this.queueCode, 'trace', this._worldList, 'screen-params', 1);
@@ -1781,6 +1861,7 @@ class SSR {
       const ddList = this._ddgiReady ? [D.ubo, D.irrView, D.tex.meta] : this._ddgiDummy();
       this.gDDGI = bindGroup(this.pTrace, 2, ddList, 'ssr-ddgi');
       this.gLacquerGI = bindGroup(this.pLacquer, 2, ddList, 'lacquer-ddgi');
+      this.gAroundGI = bindGroup(this.pAround, 2, ddList, 'surroundings-ddgi');
       if (this.pWorld) this.gRaysGI = bindGroup(this.pWorld, 2, ddList, 'world-ddgi');
       this.gDDGIGI = bindGroup(this.pGI, 2, ddList, 'ssr-gi-ddgi');
     }
@@ -1816,9 +1897,10 @@ class SSR {
     ru[0] = Math.min(C?.visible ?? 0, MAX_CAR_OCC); ru[1] = C?.blas?.triBase ?? 0; ru[2] = C?.count ?? 0; ru[3] = this.world ? 1 : 0;
     ru[4] = this._nearTop; ru[5] = this.treeBase; ru[6] = this.giRays; ru[7] = this._ddgiReady ? 1 : 0;
     ru[8] = this.venueBase ?? 0; ru[9] = 0; ru[10] = 0; ru[11] = this._farTop;
-    d.queue.writeBuffer(this.rtUbo, 0, ru, 0, packCars(ru, C, this._modelBounds, centre));
+    const around = this.gWorld && this.places.length ? this.surroundings.plan(this.places, C.body, C.body.length / C.count, centre ?? [0, 0, 0], u[5] > 0) : [];
+    d.queue.writeBuffer(this.rtUbo, 0, ru, 0, packCars(ru, C, this._modelBounds, centre, around));
     if (!this.gWorld) {
-      if (!this.cleared) { clearTextures(enc, 'ssr-clear', this.textures.slice(1)); this.cleared = true; }
+      if (!this.cleared) { clearTextures(enc, 'ssr-clear', this.textures.slice(1)); this.surroundings.clear(enc); this.cleared = true; }
       return;
     }
     this.cleared = false;
@@ -1864,10 +1946,17 @@ class SSR {
     if (this.ddgiBounce) c.setBindGroup(2, this.gLacquerGI);
     c.dispatchWorkgroups(Math.ceil(this.w / 8), Math.ceil(this.h / 8));
     dispatch2D(c, this.pSettle, this.gSettle, this.w, this.h);
+    if (this.gKeep) dispatch2D(c, this.pKeep, this.gKeep, this.w, this.h);
     c.end();
-    enc.copyTextureToTexture({ texture: this.refl }, { texture: this.lacquerHist }, [this.w, this.h]);
-    c = enc.beginComputePass({ label: 'reflection-levels' });
-    this.levelPasses.forEach(({ pipe, group }, i) => dispatch2D(c, pipe, group, Math.max(1, this.refl.width >> (i + 1)), Math.max(1, this.refl.height >> (i + 1))));
+    // (at full resolution the lacquer shares its texture with every other reflection, all of it new each frame)
+    if (!this.gKeep) enc.copyTextureToTexture({ texture: this.refl }, { texture: this.lacquerHist }, [this.w, this.h]);
+    else enc.copyTextureToTexture({ texture: this.trace }, { texture: this.refl, mipLevel: 1 }, [this.hw, this.hh]);
+    if (!around.length) return;
+    c = enc.beginComputePass({ label: 'car-surroundings' });
+    c.setPipeline(this.pAround); c.setBindGroup(0, this.gAround); c.setBindGroup(1, this.gAroundWorld);
+    if (this.ddgiBounce) c.setBindGroup(2, this.gAroundGI);
+    c.dispatchWorkgroups(RAYS / 64, around.length);
+    this.surroundings.filter(c, around.length);
     c.end();
   }
   runGI(enc, latest, target) {

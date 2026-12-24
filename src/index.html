@@ -60,6 +60,10 @@ body { margin: 0; padding: 0; background: var(--night); color: var(--ink); font-
   #preload { padding-left:max(16px,4vw,env(safe-area-inset-left)); }
   .ap-brand { font-size:min(2.7vw,17px); }
 }
+/* When this copy was built (tools/build.mjs). Shown while loading and in the menus, not over the race. */
+#version { position:absolute; z-index:1; margin:0; top:max(10px,env(safe-area-inset-top)); right:max(14px,env(safe-area-inset-right));
+  font-size:clamp(12px,1.7vmin,24px); line-height:1.3; font-weight:560; font-variant-numeric:tabular-nums; letter-spacing:.03em; color:#f9f8f5; opacity:.72; text-shadow:0 1px 3px #000a; }
+#ui:has(.ag:is([data-screen="hud"],[data-screen="intro"],[data-screen="results"])) #version { display:none; }
 #diag { position: absolute; left: 16px; top: 16px; max-width: min(92%, 900px); max-height: 90%; overflow: auto; margin: 0;
   font: 12px/1.45 ui-monospace, Consolas, monospace; color: var(--ink); background: rgba(7, 10, 18, .82);
   padding: 12px 14px; border-radius: 6px; white-space: pre-wrap; pointer-events: auto; }
@@ -70,7 +74,7 @@ body { margin: 0; padding: 0; background: var(--night); color: var(--ink); font-
 <svg width="0" height="0" style="position:absolute" aria-hidden="true">
   <path id="ap-summit" d="M0 36 28 2h13L13 36Z M20 36 44 7l21 29H50L43 24l-9 12Z" fill="currentColor"/>
 </svg>
-<div id="ui"><div id="preload"><div class="ap-brand"><svg viewBox="0 0 67 38" aria-hidden="true"><use href="#ap-summit"/></svg>Alpenglow</div></div><pre id="diag" hidden></pre></div>
+<div id="ui"><div id="preload"><div class="ap-brand"><svg viewBox="0 0 67 38" aria-hidden="true"><use href="#ap-summit"/></svg>Alpenglow</div></div><p id="version"><!-- @version --></p><pre id="diag" hidden></pre></div>
 
 <!-- @game -->
 

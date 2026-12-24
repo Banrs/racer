@@ -2,7 +2,7 @@
 // Builds Alpenglow.html from src/: every module reachable from src/main.js, in depth-first dependency order (imports in
 // source order), each wrapped as an entry of the __m registry inside src/index.html.
 //
-//   node tools/build.mjs [--out <file>] [--split <dir>] [--carassets <file>] [--single-player] [--check]
+//   node tools/build.mjs [--out <file>] [--split <dir>] [--carassets <file>] [--single-player] [--date <version>] [--check]
 //
 //   --out        output file (default: Alpenglow.html at the repository root)
 //   --split      for a host that caps the size of a page: write <dir>/index.html without the assets, which it fetches
@@ -10,7 +10,9 @@
 //   --carassets  use this file as world/carassets.js instead of src/world/carassets.js (another set of car models)
 //   --single-player  no Multiplayer on the title menu (for a hosted copy that cannot reach a race server)
 //                    and no embedded race server
-//   --check      build in memory and exit 1 if the file on disk differs semantically (ignoring raw deflate bytes)
+//   --date       the version that the page shows, day/month/year/hour/minute (default: now). A build that changes nothing
+//                else keeps the date of the file on disk
+//   --check      build in memory and exit 1 if the file on disk differs semantically (ignoring its date and raw deflate bytes)
 //
 // Code and assets are carried as printable text, base 85 (textBytes in src/core/binary.js): each run of modules is
 // deflated into a <script type=text/plain data-ag=KIND> block, and each asset in src/assets/ that a module names (as a
@@ -170,7 +172,15 @@ function transform(id, text, node = false) {
   return { deps, code };
 }
 
-function build({ carassets, singlePlayer, split, level = 9 } = {}) {
+// The version that the page shows: day/month/year/hour/minute of the build, on this computer's clock.
+function buildDate(at = new Date()) {
+  return [at.getDate(), at.getMonth() + 1, at.getFullYear() % 100, at.getHours(), at.getMinutes()].map((n) => String(n).padStart(2, '0')).join('/');
+}
+const DATE = /^\d\d(\/\d\d){4}$/, SHOWN_DATE = /(<p id="version">Version )[\d/]*(<\/p>)/;
+// The page without that date, which alone does not make two builds different.
+const undated = (html) => html.replace(SHOWN_DATE, '$1$2');
+
+function build({ carassets, singlePlayer, split, level = 9, date = buildDate() } = {}) {
   const modules = new Map();
   const order = [];
   const visit = (id, chain) => {
@@ -187,6 +197,7 @@ function build({ carassets, singlePlayer, split, level = 9 } = {}) {
   };
   visit(ENTRY, []);
   const template = fs.readFileSync(path.join(SRC, 'index.html'), 'utf8')
+    .replace('<!-- @version -->', () => 'Version ' + date)
     .replace('<!-- @project-license -->', () => '<!-- Original Alpenglow code. Third-party materials retain their own licenses. -->')
     .replace('/* @font-license */', () => '/*\n' + fs.readFileSync(path.join(SRC, 'ui/fonts/OFL.txt'), 'utf8') + '*/')
     .replace(/url\((ui\/fonts\/[a-z-]+\.woff2)\)/g, (_, file) =>
@@ -399,11 +410,11 @@ function unpackHtml(html) {
   return { segments: segmentsOf(html), blocks, assets };
 }
 
-// Verify an HTML bundle semantically against a fresh build, ignoring differences in deflate compression bytes.
+// Verify an HTML bundle semantically against a fresh build, ignoring its date and differences in deflate compression bytes.
 function checkHtml(current, built, label = 'Alpenglow.html') {
   if (current === null) throw new BuildError(`${label} does not exist: run node tools/build.mjs`);
-  const actual = unpackHtml(current);
-  const expected = segmentsOf(built.html);
+  const actual = unpackHtml(undated(current));
+  const expected = segmentsOf(undated(built.html));
   if (actual.blocks.length !== built.blocks.length) {
     throw new BuildError(`${label} is out of date (expected ${built.blocks.length} packed blocks, found ${actual.blocks.length}): run node tools/build.mjs`);
   }
@@ -439,6 +450,10 @@ function main(argv) {
     else if (a === '--split') Object.assign(opt, { split: path.resolve(next()), singlePlayer: true });
     else if (a === '--carassets') opt.carassets = next();
     else if (a === '--check') opt.check = true;
+    else if (a === '--date') {
+      opt.date = next();
+      if (!DATE.test(opt.date)) throw new BuildError(`--date ${opt.date} is not day/month/year/hour/minute, such as ${buildDate()}`);
+    }
     else if (a === '--single-player') opt.singlePlayer = true;
     else throw new BuildError(`unknown option ${a}`);
   }
@@ -461,8 +476,9 @@ function main(argv) {
     console.log(`${rel} is up to date (${count} modules, version ${version})`);
     return;
   }
-  if (current !== html) fs.writeFileSync(opt.out, html);
-  console.log(`${rel}: ${count} modules, ${(Buffer.byteLength(html) / 1e6).toFixed(2)} MB, version ${version}${current === html ? ' (unchanged)' : ''}`);
+  const same = current !== null && !opt.date && undated(current) === undated(html);     // then the page keeps its date
+  if (!same) fs.writeFileSync(opt.out, html);
+  console.log(`${rel}: ${count} modules, ${(Buffer.byteLength(html) / 1e6).toFixed(2)} MB, version ${version}, ${SHOWN_DATE.exec(same ? current : html)[0].replace(/<[^>]*>/g, '')}${same ? ' (unchanged)' : ''}`);
 }
 
 const isMain = process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url);
@@ -476,4 +492,4 @@ if (isMain) {
   }
 }
 
-export { BuildError, build, bytesText, packedBlocks, unpackHtml, checkHtml };
+export { BuildError, build, buildDate, bytesText, packedBlocks, unpackHtml, checkHtml };

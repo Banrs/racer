@@ -94,6 +94,16 @@ function perchCrew(B, F, l, h, id, k) {
   for (const u of [-1.05, 0, 1.05]) if (u || hash(k) < 0.61) official(B, F, u, l, h, 0.18 * u + 0.25 * (hash(91 * k + u) - 0.5), 91 * k + u, TEAMS[id], u > 0);
 }
 
+// n tyres in their blankets, one on another: round shoulders, a shadow gap between two of them, a closed top, a strap
+// round each.
+function tyreStack(B, F, a, l, h0, n, color) {
+  for (let i = 0; i < n; i++) {
+    const h = h0 + i * 0.34, ring = (dh, r) => [h + dh, r, r, a, l];
+    sweep(B, F, 12, [ring(0, 0.33), ring(0.03, 0.36), ring(0.285, 0.36), ring(0.318, 0.325), ring(0.322, 0.2)], BLACK);
+    sweep(B, F, 12, [ring(0.135, 0.368), ring(0.185, 0.368)], i === 1 ? color : NAVY);
+  }
+}
+
 // The open end of a working garage.
 function garageCrew(B, F, a, bw, id, k) {
   const team = TEAMS[id], color = lin(team.primary);
@@ -109,12 +119,10 @@ function garageCrew(B, F, a, bw, id, k) {
   const sets = 1 + Math.floor(hash(k - 67.5) * 2);
   for (let n = 0; n < sets; n++) {
     const x = a + 1.01 + n * 0.83, l = 26.7 - n * 0.2;
-    for (let i = 0; i < (n ? 2 : 4); ++i) {
-      const h = 0.04 + i * 0.34;
-      B.pole(F, x, l, h, h + 0.31, 0.36, 0.37, SM.RUBBER, BLACK);
-      B.pole(F, x, l, h + 0.31, h + 0.34, 0.37, 0.351, SM.PAINT, i === 1 ? color : NAVY);
-    }
+    tyreStack(B, F, x, l, 0.04, n ? 2 : 4, color);
   }
+  // the next sets along the bay's side wall
+  for (const [i, n] of [4, 3, 4].entries()) tyreStack(B, F, a + 0.68, 29.6 + i * 0.95, 0.035, n, color);
   const watchers = Math.floor(0.61 + hash(9.8 * k) * 2.65);
   for (let i = 0; i < watchers; ++i) {
     official(B, F, a + 2.77 + i * 0.91, 26.65 + hash(k * 53 + i) * 1.8, 0.035, -1.1 + 1.88 * hash(46 * k + i),

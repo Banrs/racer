@@ -1,7 +1,7 @@
 // Signage atlas drawn with Canvas 2D: invented sponsor boards, circuit lettering, distance boards.
 // 2048 x 1024, laid out in cells of 512 x 128 (hoardings are 4:1).
 import { TEAMS } from '../../game/teams.js';
-import { gpu, mipCount } from '../../gpu/device.js';
+import { gpu, mipCount, fullscreenPipeline, WGSL_DOWN_COLOR, downsampleMips } from '../../gpu/device.js';
 
 const W = 2048, H = 1024, CW = 512, CH = 128;
 // uv rectangle [u0, v0, u1, v1] of a pixel rectangle
@@ -81,6 +81,7 @@ async function createSignAtlas(text) {
     fit(ctx, t, 800, 75, CH - 30, 80);
     ctx.fillText(t, i * CH + CH / 2, y + CH / 2 + 4);
   });
+  ctx.fillRect(3 * CH, y, 36, CH);      // the last board's rim goes on into the spare strip, so its edge stays light in the small levels
 
   // Use the spare cells beside the braking boards and below them. The
   // pit fascia, garage numbers and livery share an entry list.
@@ -102,22 +103,14 @@ async function createSignAtlas(text) {
     });
   }
 
-  const d = gpu.device;
-  const mips = mipCount(W, H) - 2;
-  const tex = d.createTexture({ label: 'signs', size: [W, H], format: 'rgba8unorm-srgb', mipLevelCount: mips, usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_DST | GPUTextureUsage.RENDER_ATTACHMENT });
-  let src = cv;
-  for (let m = 0; m < mips; m++) {
-    const w = Math.max(1, W >> m), h = Math.max(1, H >> m);
-    if (m > 0) {
-      const c2 = document.createElement('canvas');
-      c2.width = w; c2.height = h;
-      const x2 = c2.getContext('2d');
-      x2.imageSmoothingQuality = 'high';
-      x2.drawImage(src, 0, 0, w, h);
-      src = c2;
-    }
-    d.queue.copyExternalImageToTexture({ source: src }, { texture: tex, mipLevel: m }, [w, h]);
-  }
+  const d = gpu.device, format = 'rgba8unorm-srgb';
+  const tex = d.createTexture({ label: 'signs', size: [W, H], format, mipLevelCount: mipCount(W, H) - 2, usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_DST | GPUTextureUsage.RENDER_ATTACHMENT });
+  d.queue.copyExternalImageToTexture({ source: cv }, { texture: tex }, [W, H]);
+  // Averaged as light on the GPU, not as sRGB on the canvas: a far board keeps the brightness of its lettering.
+  const pipeline = await fullscreenPipeline('sign-mip', WGSL_DOWN_COLOR, [{ format }]);
+  const enc = d.createCommandEncoder({ label: 'signs' });
+  downsampleMips(enc, tex, pipeline, 0, 'sign-mip');
+  d.queue.submit([enc.finish()]);
   return tex;
 }
 

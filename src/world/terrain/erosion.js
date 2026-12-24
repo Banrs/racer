@@ -170,7 +170,7 @@ fn talus(c: vec2f, h: f32) -> f32 { return mix(eu.talusLo, eu.talusHi, hardness(
     else if (-d > T) { dh -= (-d - T) * eu.rate / 8.0; }
   }
   hout[i] = h + dh;
-  if (dh > 0.0) { scree[i] += dh; }
+  scree[i] = max(scree[i] + dh, 0.0);      // what still lies here: material that only passed through is no scree
 }`;
 
 // eroded heights (m) and the published maps
@@ -185,18 +185,25 @@ ${WGSL_EU}
   if (g.x >= eu.res || g.y >= eu.res) { return; }
   let p = vec2i(g.xy); let i = g.y * eu.res + g.x;
   let r = i32(eu.res) - 1;
+  let b = textureLoad(baseTex, p, 0);
   // a light 3x3 filter removes the droplets' single-cell pits
-  var hs = 0.0; var ws = 0.0;
+  var hs = 0.0; var bs = 0.0; var fs = 0.0; var ss = 0.0; var ws = 0.0;
   for (var y = -1; y <= 1; y++) { for (var x = -1; x <= 1; x++) {
     let q = clamp(p + vec2i(x, y), vec2i(0), vec2i(r));
     let w = select(1.0, 2.0, x == 0 && y == 0) * select(1.0, 0.5, x != 0 && y != 0);
-    hs += ha[u32(q.y) * eu.res + u32(q.x)] * w; ws += w;
+    let j = u32(q.y) * eu.res + u32(q.x);
+    hs += ha[j] * w; bs += textureLoad(baseTex, q, 0).r * w; ws += w;
+    fs += f32(atomicLoad(&flow[j])) * w; ss += scree[j] * w;
   } }
-  let b = textureLoad(baseTex, p, 0);
-  let delta = (hs / ws * eu.cell - b.r) * b.g;
   let fl = f32(atomicLoad(&flow[i])) / 64.0;
   let drain = clamp(log2(1.0 + fl) / 11.0, 0.0, 1.0);
   let sc = clamp(scree[i] * eu.cell / 25.0, 0.0, 1.0);
+  // The filter also rounds the land model's own crests and crags (a crest at 35 degrees loses some 8 m). They get that
+  // relief back where neither water nor scree has worked the rock over; not on the ground around a circuit (mask low).
+  // (water and scree averaged like the heights, so that single cells do not stand out)
+  let wet = log2(1.0 + fs / ws / 64.0) / 11.0;
+  let bare = (1.0 - smoothstep(0.25, 0.5, wet)) * (1.0 - smoothstep(0.02, 0.15, ss / ws * eu.cell / 25.0)) * smoothstep(0.3, 0.8, b.g);
+  let delta = (hs / ws * eu.cell - b.r + (b.r - bs / ws) * bare) * b.g;
   textureStore(mapOut, p, vec4f(delta, drain, sc, b.g));
 }`;
 

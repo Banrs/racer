@@ -25,11 +25,13 @@ struct VolU {
 
 // Lighting-pass lookup. Expects vu (VolU), volTex (texture_3d), lin. uv: un-jittered screen uv, z: view depth (m).
 const WGSL_VOL_APPLY = /* wgsl */`
+// the grid holds light pre-exposed, as the scene's own targets do: in nits, fog towards the sun passes what half floats hold
+fn froxelLight(uvw: vec3f) -> vec4f { return textureSampleLevel(volTex, lin, uvw, 0.0) * vec4f(vec3f(1.0 / max(view.preExp.x, 1e-12)), 1.0); }
 fn volumetricAt(uv: vec2f, z: f32) -> vec4f {
   if (vu.grid.w < 0.5) { return vec4f(0.0, 0.0, 0.0, 1.0); }
   let s = log(max(z, vu.depth.x) / vu.depth.x) / vu.depth.z;
   let w = sat(s - 0.5 / vu.grid.z);
-  let v = textureSampleLevel(volTex, lin, vec3f(uv, w), 0.0);
+  let v = froxelLight(vec3f(uv, w));
   // fade in over the first slice (the grid starts at the near distance)
   return mix(vec4f(0.0, 0.0, 0.0, 1.0), v, sat(s * vu.grid.z));
 }`;
@@ -325,15 +327,13 @@ fn sprayLight(p: vec3f, rd: vec3f, m: vec4f) -> vec4f {
     }
   }
   let dynNear = 1.0 - smoothstep(18.0, 75.0, sqrt(nearest2));
-  // the fog bank also scatters the light of the sky and of the ground below it (the irradiance probe holds E / pi,
-  // the mean radiance over each hemisphere; isotropic scattering of both halves of the sphere)
-  var amb = vec3f(0.0);
-  if (sigV > 0.0) {
-    amb = 0.5 * (textureSampleLevel(irrCube, lin, vec3f(0.0, 1.0, 0.0), 0.0).rgb + textureSampleLevel(irrCube, lin, vec3f(0.0, -1.0, 0.0), 0.0).rgb);
-  }
+  // the grid's own medium also scatters the light of the sky and of the ground below it (the irradiance probe holds
+  // E / pi, the mean radiance over each hemisphere; isotropic scattering of both halves of the sphere). Mist that only
+  // took light away darkened the distance wherever no sun or lamp lit it.
+  let amb = 0.5 * (textureSampleLevel(irrCube, lin, vec3f(0.0, 1.0, 0.0), 0.0).rgb + textureSampleLevel(irrCube, lin, vec3f(0.0, -1.0, 0.0), 0.0).rgb);
   let sigT = sig + sigV;
   // (the lamps light the clear haze as well: neither the sky model nor applyFog holds their light)
-  var cur = vec4f(Lin * sigT + (Lst + Ldyn) * (sigT + sigA) + amb * sigV - shade, sigT);
+  var cur = vec4f(Lin * sigT + (Lst + Ldyn) * (sigT + sigA) + amb * sigT - shade, sigT);
   // ---- temporal: reproject the froxel centre into last frame's grid. The history converges the depth jitter; where
   // the light of a moving car's lamps dominates, the history holds its last position, so the new frame weighs more
   // there (Hillaire, "Physically Based and Unified Volumetric Rendering in Frostbite", SIGGRAPH 2015: temporal
@@ -411,7 +411,7 @@ var<workgroup> gSliceZ: array<f32, 96>;
     // integrates over its length: (1 - tr) / sigma loses all its digits as sigma goes to zero)
     acc += T * s.rgb * select((1.0 - tr) / max(s.a, 1e-9), ds, s.a * ds < 1e-3);
     T *= tr;
-    textureStore(outTex, vec3i(vec2i(id.xy), z), vec4f(acc, T));
+    textureStore(outTex, vec3i(vec2i(id.xy), z), vec4f(hdr3(acc * view.preExp.x), T));
     z0 = z1;
   }
 }`;

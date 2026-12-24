@@ -176,7 +176,11 @@ class NetClient {
     const race = this.race, car = race.cars[msg.slot];
     if (!car || car !== race.player) return;
     this.reclaim = msg.to === 'host' && !this.isAway && !car.finished;
-    if (msg.to === 'host') { race.setRemote(car); this.buffers[car.index].clear(); this.handlers.handover?.(msg.to); return; }
+    if (msg.to === 'host') {
+      // (what was drawn before this machine drove the car says nothing of where it is now)
+      const sm = this.smooth[car.index]; sm.version = -1; sm.off.fill(0);
+      race.setRemote(car); this.buffers[car.index].clear(); this.handlers.handover?.(msg.to); return;
+    }
     // The host's state is msg.t old by now: the car's own AI drives it on to the present, then the driver has it.
     writeCar(car, Float64Array.from(msg.rec));
     car.savePrev();
@@ -245,6 +249,8 @@ class NetClient {
       const buf = this.buffers[car.index];
       if (!car.remote || !buf.sample(t, rec)) continue;
       const sm = this.smooth[car.index], off = sm.off;
+      // (a car put back, or moved by metres: its last pose is no motion, so it raises the event a local put-back does)
+      let cut = rec[RESPAWNS] !== Math.min(car.respawns || 0, 255);
       if (rec[RESPAWNS] !== sm.respawns) off.fill(0);
       else if (sm.version >= 0 && buf.version !== sm.version) {
         // a newer state moved the prediction: go on from where the car was drawn and fade the difference out (a jump
@@ -252,13 +258,14 @@ class NetClient {
         const h = (t - sm.t) / 1000;
         let jump = 0;
         for (let i = 0; i < 3; i++) { off[i] = sm.pos[i] + sm.vel[i] * h + off[i] - rec[POS + i]; jump += off[i] * off[i]; }
-        if (jump > SNAP_M * SNAP_M) off.fill(0);
+        if (jump > SNAP_M * SNAP_M) { off.fill(0); cut = true; }
       }
       for (let i = 0; i < 3; i++) { off[i] *= fade; sm.pos[i] = rec[POS + i]; sm.vel[i] = rec[VEL + i]; rec[POS + i] += off[i]; }
       sm.version = buf.version; sm.t = t; sm.respawns = rec[RESPAWNS];
       rec[S] = ((rec[S] % L) + L) % L;
       writeCar(car, rec, dt);
       car.savePrev();
+      if (cut) this.race.events.push({ type: 'respawn', car: car.index, limits: false });
     }
   }
 

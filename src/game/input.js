@@ -172,7 +172,8 @@ class Input {
       const dz = 0.07;
       x = Math.abs(x) < dz ? 0 : (x - Math.sign(x) * dz) / (1 - dz);
       const sx = Math.sign(x) * Math.pow(Math.abs(x), 1.6);
-      const gt = b(7), gb = b(6);
+      // (a worn trigger rests a few hundredths in: that must not drag the brakes)
+      const pedal = (v) => Math.max(0, v - 0.04) / 0.96, gt = pedal(b(7)), gb = pedal(b(6));
       if (Math.abs(sx) > 0.02 || gt > 0.02 || gb > 0.02 || b(0) > 0.5) this.usingPad = true;
       else if (want !== 0 || kt || kb) this.usingPad = false;
       if (this.usingPad) { steer = sx; throttle = gt; brake = gb; this.shaper.sync(sx, gt, gb); }

@@ -1,174 +1,154 @@
-// Central monocoque under the forward opening. The lower skin follows the
-// footwell down to the plank. The sides rise to take the wishbone clevises,
-// then widen into the sills. Dimensions in metres [s,w,belly,deck,chines].
-import { bezier, columns, emitStationLoft, lerp, linspace, pchipPts, sstep5, vAdd, vCross, vLen, vNorm, vScale, vSub, chordLengths } from './cad.js';
-import { floorHeight } from './floor.js';
+// Nose of the monocoque under the painted front: the narrow box behind the keel, the flanks that take the wishbones, and the front
+// wall of the suspension bays. See 001, 002, 003 and 012. Car frame [s aft, w right, h up] in metres.
+import { MOUTH, floorHeight, halfGauge, section } from './floorMould.js';
+import { bezier, columns, cubicPts, emitLattice, lerp, linspace, pchipPts, sstep, sstep5, vAdd, vCross, vNorm, vScale, vSub } from './cad.js';
+import { curveThrough, offset } from './carbonDetails.js';
 import { greenhouseEdge } from './package.js';
-import { addNoseKeel, addFrontWing } from './frontWing.js';
+import { addFrontWing } from './frontWing.js';
 import { addHeadlamps } from './lamps.js';
-import { panelFaces, panelFrame, panelSurface } from './body.js';
-import { carbonPlate } from './sideCarbon.js';
+import { addNoseKeel, bowAcross } from './noseKeel.js';
+import { panelCurve, panelEdge, panelFrame } from './body.js';
 import { emitSkin } from './panels.js';
+import { heading, spaced } from './rearShapes.js';
 import { ZONE } from '../../carslot.js';
 
-const bulkhead = -1.420;
-const tubSections = [
-  [-2.106, .008, .328, .351, .005, .005],
-  [-2.091, .047, .316, .397, .022, .018],
-  [-2.066, .096, .278, .457, .042, .032],
-  [-2.020, .165, .215, .503, .064, .035],
-  [-1.980, .188, .205, .526, .072, .035],
-  [-1.910, .218, .192, .551, .079, .029],
-  [-1.845, .239, .179, .575, .085, .021],
-  [-1.790, .254, .166, .589, .090, .018],
-  [-1.725, .264, .148, .597, .094, .019],
-  [-1.625, .273, .121, .601, .097, .024],
-  [-1.515, .282, .093, .606, .090, .031],
-  [bulkhead, .292, .073, .611, .075, .036],
-  [-1.336, .315, .060, .622, .052, .040],
-  [-1.225, .355, .067, .630, .047, .044],
-  [-1.100, .394, .086, .639, .043, .041],
-  [ -.980, .439, .112, .644, .049, .038],
-  [ -.885, .467, .135, .648, .061, .035],
-  [ -.797, .498, .146, .652, .074, .032],
-  [ -.690, .543, .157, .654, .088, .038],
-  [ -.545, .579, .168, .652, .097, .048],
+// ---- Monocoque --------------------------------------------------------------------------------------
+
+// Sections of the monocoque, in mm: station, half width at the lower and at the upper wishbones, belly, deck, radius of the chine.
+// It is narrow at the bottom ahead of the front axle, where the lower wishbones reach far in. Ahead of the first station it grows out of the bow.
+const SECTIONS = [
+  [-2190, 144, 152, 259, 366, 68], [-2110, 158, 168, 251, 420, 62], [-2020, 173, 192, 247, 503, 58], [-1910, 187, 224, 246, 551, 56],
+  [-1800, 200, 252, 242, 588, 54], [-1700, 213, 267, 236, 598, 56], [-1610, 236, 275, 216, 602, 60], [-1510, 264, 283, 172, 606, 66],
+  [-1420, 290, 293, 112, 611, 72], [-1336, 316, 316, 61, 622, 56], [-1225, 354, 354, 67, 630, 50], [-1100, 397, 397, 86, 639, 46],
+  [-980, 437, 437, 112, 644, 50], [-885, 469, 469, 135, 648, 62], [-797, 498, 498, 146, 652, 74], [-690, 532, 532, 157, 654, 88],
+  [-545, 577, 577, 168, 652, 97],
 ];
-const tub = columns(tubSections, pchipPts);
-function flank(s, seat) {
-  const [w, low, high, rb, rt] = tub.map(c => c.eval(s));
-  const point = (y, h) => [s, y, h];
-  const bottom = linspace(0, Math.PI / 2, 8).map(a => {
-    const y = w - rb * (1 - Math.sin(a));
-    return point(y, (seat ? seat(y) : low) + rb * (1 - Math.cos(a)));
+const LOWER_ARMS = .30, UPPER_ARMS = .50;   // heights of the wishbones
+const FOOTWELL = -1.336;                    // the floor carries the belly from here on, and the cabin has its own walls
+
+const sections = columns(SECTIONS, cubicPts, 1000);
+
+// Where the monocoque rests on the floor. Ahead of the floor's front edge its skin comes down to the floor's lower side, so that the two are
+// one surface from ahead (001, 002); over UNDER behind the edge it goes through the floor to its upper side.
+const UNDER = .012, floorEdge = pchipPts(linspace(0, 3.4, 35).map(q => MOUTH.at.eval(q)).map((s, i) => [section(s)(i / 10).p[1], s]));
+const floorSeat = (s, w) => floorHeight(s, w) + lerp(-2 * halfGauge(FOOTWELL) - .0012, .003, sstep(0, UNDER, s - floorEdge.eval(w)));
+
+// Outer skin of the right half of a section, from the belly round the chine and up the flank to a flange under the deck or, beside the
+// cabin, under the frame of the windscreen. On the floor's ramp the chine turns up from the slope there.
+function flank(s) {
+  const [low, high, belly, deck, r] = sections.map(c => c.eval(s)), top = Math.min(.030, high * .6);
+  const ramp = sstep5(-1.42, -1.345, s), seat = w => (ramp ? lerp(belly, floorSeat(s, w), ramp) : belly);
+  const run = r * lerp(1.9, 1, sstep(-1.6, -1.42, s)); // the nose is rounded more broadly than the tub
+  const chine = linspace(0, Math.PI / 2, 6).map(a => {
+    const w = low - run * (1 - Math.sin(a));
+    return [s, w, seat(w) + r * (1 - Math.cos(a))];
   });
-  const body = linspace(0, 1, 4).slice(1, -1).map(t =>
-    point(w + .018 * rb * Math.sin(Math.PI * t), lerp(bottom.at(-1)[2], high - rt, t)));
-  const top = linspace(0, Math.PI / 2, 6).map(a =>
-    point(w - rt * (1 - Math.cos(a)), high - rt * (1 - Math.sin(a))));
-  return [...bottom, ...body, ...top];
+  const wall = linspace(chine.at(-1)[2], deck - top, 5).slice(1).map(h => [s, lerp(low, high, sstep(LOWER_ARMS, UPPER_ARMS, h)), h]);
+  const edge = [Math.PI / 4, Math.PI / 2].map(a => [s, high - top * (1 - Math.cos(a)), deck - top * (1 - Math.sin(a))]);
+  const frame = greenhouseEdge(Math.max(s, FOOTWELL));
+  const flange = s < FOOTWELL ? [s, Math.max(0, high - top - .020), deck] : [s, Math.min(high - top - .014, frame.w - .030), frame.h - .020];
+  return [...chine, ...wall, ...edge, flange];
 }
 
-function addStructure(mesh) {
-  // The front face nests in the heel of the keel. Keep the aft closing
-  // panel forward of the driver's feet, clear of the inside of the tub.
-  const stations = [...linspace(tubSections[0][0], -2.03, 10), ...linspace(-2.03, bulkhead, 23).slice(1)];
-  const sections = stations.map(s => {
-    const half = flank(s);
-    const ring = [...half, ...half.slice().reverse().map(([x, w, h]) => [x, -w, h])];
-    return ring;
+// The nose between the bow of the keel and the first section: one smooth skin, which leaves the bow in the direction that the bow has there
+// (001). Each line along it starts where the bow falls most steeply, [s, w] in mm; from the last one, beside the opening in the chin, the wall
+// goes up, hidden above the chin.
+const LEAVES = [[-2340, 35], [-2332, 50], [-2325, 68], [-2322, 95], [-2338, 125], [-2348, 160]].map(p => p.map(x => x / 1000));
+const FIRST = SECTIONS[0][0] / 1000, SUNK = .0005;   // it starts inside the bow by more than the chord error of the two
+const ABOVE = .003, RISE = .08;   // the wall starts so far above the chin's edge, and with this slope; its lines run together
+function noseSkin() {
+  const end = flank(FIRST), next = flank(FIRST + .001), last = LEAVES.length - 1;
+  const lines = end.map(([, w, h], j) => {
+    const k = Math.min(j, last), [s, at] = LEAVES[k], { half, height, slope } = bowAcross(s);
+    const start = j < last ? [s, at, height.eval(at) + SUNK] : [s, at + w - end[last][1], height.eval(half) + ABOVE + h - end[last][2]];
+    const reach = (FIRST - s) / 3, fall = j < last ? 1.15 * Math.min(0, slope.eval(at)) : RISE, arrive = vScale(vSub(next[k], end[k]), reach / .001);
+    return [start, offset(start, [1, 0, fall], reach), vSub(end[j], arrive), end[j]];
   });
-  emitStationLoft(mesh, sections, ZONE.CARBON, .56);
-
-  // Behind the front bulkhead the sidewalls are open on the cockpit side.
-  // The belly of the tub continues into the tunnel entrance. Use a single
-  // U-section round the cockpit. Place its lower skin along the floor mould
-  // and turn the flanks up from the local slope of the ramp.
-  const half = .0022;
-  const sill = linspace(bulkhead + half, tubSections.at(-1)[0], 32).map(s => {
-    const low = tub[1].eval(s), edge = greenhouseEdge(s);
-    const seat = w => {
-      const angle = (floorHeight(s, w + .001) - floorHeight(s, w - .001)) / .002;
-      const base = floorHeight(s, w) + half * Math.hypot(1, angle) + .00068;
-      return lerp(low, base, sstep5(bulkhead, -1.345, s));
-    };
-    const row = flank(s, seat), end = row.at(-1);
-    const inner = [s, Math.min(end[1] - .014, edge.w - .030), edge.h - .020];
-    const bottom = linspace(0, 1, 9).slice(0, -1).map(t => {
-      const w = row[0][1] * t * (1.53 - .53 * t);
-      return [s, w, seat(w)];
-    });
-    const right = [...bottom, ...row, inner];
-    return [...right.slice(1).reverse().map(([x, w, h]) => [x, -w, h]), ...right];
-  });
-  carbonPlate(mesh, sill, { half, mirror: false, zone: ZONE.TRIM, ao: .44 });
+  return t => lines.map(line => bezier(...line, t));
 }
 
-// The roll around the suspension aperture terminates just under the
-// bonnet. Read its inner edge from the trim on the actual upper panel.
-function ductUpper() {
-  const surface = panelSurface('bonnet'), loop = panelFaces('bonnet')[0].outer;
-  const path = loop.filter(([u, v, tag]) => {
-    if (tag !== 2) return false;
-    const [s, w] = surface.frame(u, v).p;
-    return s <= (w > .38 ? -1.943 : -1.876);
-  }).reverse().map(([u, v]) => surface.frame(u, v));
-  return path.map(({ p, n }, i) => {
-    const tan = vSub(path[Math.min(i + 1, path.length - 1)].p, path[Math.max(0, i - 1)].p);
-    const into = vNorm(vCross(tan, n));
-    return vAdd(vSub(p, vScale(n, .039)), vScale(into, .006));
-  });
+function addMonocoque(mesh) {
+  const zone = ZONE.CARBON, to = SECTIONS.at(-1)[0] / 1000, ahead = noseSkin(), skin = s => (s < FIRST ? ahead(1 - (FIRST - s) / (FIRST - LEAVES.at(-1)[0])) : flank(s));
+  const between = (from, to) => spaced(s => skin(s).filter((_, j) => j % 3 !== 1), from, to, .0007, .16), under = FOOTWELL + UNDER;
+  // Ahead of the first section the rows lie close: the skin twists there where it comes out of the chin.
+  const rows = [...linspace(LEAVES.at(-1)[0], FIRST, 10).slice(0, -1), ...between(FIRST, FOOTWELL), ...between(under, to)].map(skin);
+  emitLattice(mesh, rows, { zone, ao: .56, flip: true });
+  // Belly and deck, as far as the floor and the cabin do not cover them.
+  const nose = rows.filter(([[s]]) => s < under + 1e-6);
+  for (const [j, side] of [[0, -1], [rows[0].length - 1, 1]]) emitLattice(mesh, nose.map((row, i) => {
+    const [ds, , dh] = heading(nose[i - 1]?.[j], row[j], nose[i + 1]?.[j]), [s, , h] = row[j], n = vNorm([-side * dh, 0, side * ds]);
+    return [{ p: row[j], n }, { p: [s, 0, h], n }];
+  }), { zone, ao: .5 });
 }
 
-function addDuctRoof(mesh) {
-  // A smooth return off the back of the overhanging nose. The centre
-  // tucks into the tub; the other end carries on to the wheelhouse liner.
-  const rim = ductUpper();
-  // The far edge sits under the bonnet. Keep the bends in that edge
-  // but stop propagating the pitch of the trim down every roof course.
-  const high = [rim[0]];
-  function span(a, b) {
-    const d = vSub(rim[b], rim[a]), length = vLen(d);
-    let split = 0, worst = -.001;
-    for (let i = a + 1; i < b; i++) {
-      const height = vLen(vCross(vSub(rim[i], rim[a]), d)) / length;
-      if (height > worst) { worst = height; split = i; }
-    }
-    if (split && (worst > .00021 || length > .025)) {
-      span(a, split);
-      span(split, b);
-    } else high.push(rim[b]);
-  }
-  span(0, rim.length - 1);
-  const roof = panelSurface('fenderF');
-  const arc = chordLengths(high);
-  const rows = high.map((d, i) => {
-    const t = arc[i] / arc.at(-1);
-    const w = lerp(.147, .6154, t);
-    const { p: a, sv } = roof.frame(w / 2.325, 1);
-    const b = vAdd(a, vScale(vNorm(sv), lerp(.062, .042, Math.sin(Math.PI * t))));
-    const c = vSub(d, [0, 0, .037]);
-    return linspace(0, 1, 16).map(t => bezier(a, b, c, d, t));
-  });
-  carbonPlate(mesh, rows, { half: .0017, zone: ZONE.TRIM, ao: .42 });
+// ---- Bay front --------------------------------------------------------------------------------------
+
+// Wall between the rear edge of the chin and the hem of the opening in the bonnet.
+function addBayFront(mesh) {
+  const HEM = .039, INSIDE = .0042; // depth of the hem, and how far the wall ends inside it
+  const opening = panelCurve('bonnet', 'bayRim', .004).filter(({ p }) => p[0] <= (p[1] > .38 ? -1.943 : -1.876)).reverse();
+  const rim = curveThrough(opening.map(({ p, n }, i) => {
+    const into = vNorm(vCross(heading(opening[i - 1]?.p, p, opening[i + 1]?.p), n));
+    return offset(offset(p, n, -HEM), into, INSIDE);
+  }), 1, pchipPts);
+  // Height of the chin's rear edge and its lean from upright, by the width.
+  const chin = panelEdge('chin', 'chinEnd'), height = pchipPts(chin.map(({ p }) => [p[1], p[2]]));
+  const lean = pchipPts(chin.map(({ p, n }) => [p[1], Math.atan2(n[0], -n[2])]));
+  emitLattice(mesh, spaced(t => [rim(t)], 0, rim.end, .0008, .06).map(t => {
+    const k = t / rim.end, w = lerp(.147, .6154, k), a = lean.eval(w), foot = [chin[0].p[0], w, height.eval(w)], edge = rim(t);
+    const leave = offset(foot, [Math.cos(a), 0, Math.sin(a)], lerp(.062, .042, Math.sin(Math.PI * k))), arrive = vAdd(edge, [0, 0, -.037]);
+    return linspace(0, 1, 9).map(x => bezier(foot, leave, arrive, edge, x));
+  }), { zone: ZONE.TRIM, ao: .42 });
 }
 
-// The game's own mark in a ring, as a flat dark badge. Unroll it across the join between the bonnet
-// and the much steeper nose return. Coordinates span a 44.6 mm diameter, and [u, v] the square around it.
-function addNoseBadge(mesh) {
-  const face = {
+// ---- Badge ------------------------------------------------------------------------------------------
+
+// The game's own mark in a ring, a flat dark badge of 44.6 mm. Its drawing has 100 units from the middle to the ring's edge, x to the
+// right and y up. It is unrolled across the join between the bonnet and the much steeper front of the nose.
+const BADGE = { s: -2.5568, unit: { s: .000199, w: .000223 }, lift: .000155, square: 103 };
+const RING = { outer: 100, inner: 93, sides: 96 };
+// The two strokes of the logo, 65 wide with y down, and the place in them that comes to the middle of the ring: their centre of area,
+// because by its box the logo looks low.
+const STROKES = [[[0, 36], [28, 2], [41, 2], [13, 36]], [[20, 36], [44, 7], [65, 36], [50, 36], [43, 24], [34, 36]]];
+const LOGO = { x: 33.1, y: 22.5, scale: 2.047, step: 3 };
+
+// Skin under the badge; [u, v] span the square round it.
+function badgeSkin() {
+  const { s: middle, unit, lift, square } = BADGE;
+  const join = pchipPts(panelEdge('bonnet', 'bonnet-fenderF').map(({ p }) => [p[1], p[0]]).filter(([w], i, all) => !i || w > all[i - 1][0] + 1e-5));
+  return {
     frame(u, v) {
-      const x = 206 * u - 103, y = 206 * v - 103;
-      const w = -x * .000223, s = -2.5568 + .000199 * y;
-      const edge = panelSurface('fenderF').frame(Math.abs(w) / 2.325, 0).p[0];
-      const f = panelFrame(s < edge ? 'fenderF' : 'bonnet', s, Math.abs(w));
-      const n = [f.n[0], w < 0 ? -f.n[1] : f.n[1], f.n[2]];
-      return { p: vAdd([s, w, f.p[2]], vScale(n, .000155)), n };
+      const x = 2 * square * u - square, y = 2 * square * v - square, w = -x * unit.w, s = middle + unit.s * y;
+      const { p, n } = panelFrame(s < join.eval(Math.abs(w)) ? 'fenderF' : 'bonnet', s, Math.abs(w)), facing = [n[0], w < 0 ? -n[1] : n[1], n[2]];
+      return { p: offset([s, w, p[2]], facing, lift), n: facing };
     },
   };
+}
+
+function addNoseBadge(mesh) {
+  const { square } = BADGE, skin = badgeSkin();
   const mark = (...outlines) => {
-    const [outer, ...holes] = outlines.map(line => line.map(([x, y]) => [(x + 103) / 206, (y + 103) / 206]));
-    emitSkin(mesh, face, { outer, holes }, { zone: ZONE.METAL });
+    const [outer, ...holes] = outlines.map(line => line.map(([x, y]) => [(x + square) / (2 * square), (y + square) / (2 * square)]));
+    emitSkin(mesh, skin, { outer, holes }, { zone: ZONE.METAL });
   };
-  const arc = (r, a, b, count) => linspace(a, b, count + 1).map(t => [r * Math.cos(t), r * Math.sin(t)]);
-  mark(arc(100, 0, 2 * Math.PI, 96).slice(0, -1), arc(93, 0, 2 * Math.PI, 96).slice(0, -1));
-  // The two strokes of the logo (y down, 65 wide), its centre of area at the ring's: by its box it looks low. Their edges are
-  // cut short enough to lie on the curved skin.
-  for (const stroke of [[[0, 36], [28, 2], [41, 2], [13, 36]], [[20, 36], [44, 7], [65, 36], [50, 36], [43, 24], [34, 36]]]) {
+  const circle = r => linspace(0, 2 * Math.PI, RING.sides + 1).slice(0, -1).map(t => [r * Math.cos(t), r * Math.sin(t)]);
+  mark(circle(RING.outer), circle(RING.inner));
+  // Their edges are cut short enough to lie on the curved skin.
+  for (const stroke of STROKES) {
     mark(stroke.flatMap(([x, y], i) => {
-      const [x1, y1] = stroke[(i + 1) % stroke.length], n = Math.ceil(Math.hypot(x1 - x, y1 - y) / 3);
-      return linspace(0, 1, n + 1).slice(0, -1).map(t => [2.047 * (lerp(x, x1, t) - 33.1), 2.047 * (22.5 - lerp(y, y1, t))]);
+      const [x1, y1] = stroke[(i + 1) % stroke.length], count = Math.ceil(Math.hypot(x1 - x, y1 - y) / LOGO.step);
+      return linspace(0, 1, count + 1).slice(0, -1).map(t => [LOGO.scale * (lerp(x, x1, t) - LOGO.x), LOGO.scale * (LOGO.y - lerp(y, y1, t))]);
     }));
   }
 }
 
 function addForebody(mesh, lenses) {
-  mesh.mirrored(() => addNoseKeel(mesh));
+  addNoseKeel(mesh);
   addFrontWing(mesh);
   addHeadlamps(mesh, lenses);
   addNoseBadge(mesh);
-  addStructure(mesh);
-  addDuctRoof(mesh);
+  addMonocoque(mesh);
+  addBayFront(mesh);
 }
 
 export { addForebody };

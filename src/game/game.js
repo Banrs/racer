@@ -53,7 +53,9 @@ class DriverHead {
     const lateral = (ax * r[0] + (ay + G) * r[1] + az * r[2]) / G;
     // Right-handed Y yaw turns left, X pitch tips back, Z roll tips left.
     const yaw = clamp(0.26 * car.angVelB[1] - 9 * DEG * car.steer, -14 * DEG, 14 * DEG) * smoothstep(2, 18, car.speed);
-    const pitch = clamp(0.95 * DEG * longitudinal, -4 * DEG, 2.5 * DEG);
+    // The load along the spine past its resting 1 g: a compression nods the helmet forward, a crest lifts the chin.
+    const u = car.up, load = clamp((ax * u[0] + (ay + G) * u[1] + az * u[2]) / G - 1, -1, 3);
+    const pitch = clamp(0.95 * DEG * longitudinal - 0.6 * DEG * load, -4 * DEG, 2.5 * DEG);
     const roll = clamp(0.65 * DEG * lateral, -3.5 * DEG, 3.5 * DEG);
     const w = 14, decay = Math.exp(-w * dt);
     for (let i = 0; i < 3; i++) {
@@ -609,11 +611,22 @@ class Game {
     const wet = this.wet || 0;                          // water on the track (main.js sets it from the weather)
     const wk = clamp((wet - 0.2) / 0.65, 0, 1), rate = this.renderer?.rainRate || 0;
     const frame = this._drainFrame || (this._drainFrame = {});
+    // The line the cars have dried, as the road draws it (roadmesh.js dryLine): the share of the film left at (s, d)
+    const lineD = this.track.lineD, lineDry = lineD ? 1 - smoothstep(0.62, 0.9, wet) : 0;
+    const lineFilm = (s, d) => {
+      if (!(lineDry > 0)) return 1;
+      const n = lineD.length, e = d - lineD[((Math.round(s / this.track.ds) % n) + n) % n], a = e / 1.05, b = e / 2.4;
+      return 1 - 0.85 * lineDry * Math.min(1, 1.25 * (0.5 * Math.exp(-a * a) + 0.6 * Math.exp(-b * b)));
+    };
     depths.fill(0); airCars.length = 0;
     fx.film = REFERENCE_FILM * wk * wk; fx.humidity = this.renderer?.rain > 0 ? 0.97 : 0.85;
     fx.track = this.track;
     // the car nearest to 8 m ahead of the camera: its film is the particles' (fx.film)
     const ax = cx - cw[8] * 8, ay = cy - cw[9] * 8, az = cz - cw[10] * 8;
+    // From the wheels' contact points to the drawn pose (s): they are from the start of the last step, but from its end
+    // on a standing start's formation lap, which places the cars instead of driving them (race.js _standingFormation)
+    const placed = this.race.standingStart && this.race.phase === 'formation';
+    const drawn = (this.race.alpha - (placed ? 1 : 0)) * this.race.h;
     let focus = -1, fd = 45 * 45;
     for (let i = 0; i < cars.length; i++) {
       const p = cars[i].pos, d2 = (p[0] - ax) ** 2 + (p[1] - ay) ** 2 + (p[2] - az) ** 2;
@@ -627,12 +640,17 @@ class Game {
       const near = dist < 160, lod = dist < 40 ? 1 : dist < 90 ? 0.5 : 0.25, v = c.vel, sp = c.speed;
       const f = c.fwd, u = c.up, r = c.right, dm = this.carModels[i]?.dims || {}, P = c.p;
       const w2 = c.wheels[2], w3 = c.wheels[3];
+      // The wheels' contact points are from the start of the last step (vehicle.js), and the car is drawn between that
+      // and its end (race.alpha), up to 22 cm on at 80 m/s: what it throws starts where it is drawn (a network race's
+      // other cars are placed there already)
+      const lead = c.remote ? 0 : drawn;
+      const ox = v[0] * lead, oy = v[1] * lead, oz = v[2] * lead;
       // the car in the air: its frame at the rear axle, size and aero (airflow.js)
       if (dist < 150) {
         const wb = dm.wheelbase || 3.4, len = dm.length || wb + 2, width = dm.width || 1.95, ht = Math.min(dm.height || 1, 1.1);
         const open = P.carClass === 'f1';
         const ac = this._airPool[airCars.length];
-        ac.a[0] = (w2.cx + w3.cx) / 2; ac.a[1] = (w2.cy + w3.cy) / 2; ac.a[2] = (w2.cz + w3.cz) / 2;
+        ac.a[0] = (w2.cx + w3.cx) / 2 + ox; ac.a[1] = (w2.cy + w3.cy) / 2 + oy; ac.a[2] = (w2.cz + w3.cz) / 2 + oz;
         ac.f = f; ac.u = u; ac.r = r; ac.v = v;
         ac.width = width; ac.height = ht; ac.rear = Math.max(0.4, (len - wb) * 0.45); ac.front = wb + (len - wb) * 0.55;
         ac.span = open ? Math.min(1.23, width) : width * 0.9; ac.wingH = ht * 0.85;
@@ -643,11 +661,12 @@ class Game {
         airCars.push(ac);
       }
       let qW = 0, qS = 0, qL = 0, qD = 0;                // a distant car: cross-sections this frame (m^2)
-      const puff = (x, y, z, hw, ht, back, media, count, mode, scale, volume) => fx.media(x, y, z, v[0], v[1], v[2], f, u, r, hw, ht, back, media, count, mode, scale, volume, sp * dt);
+      const puff = (x, y, z, hw, ht, back, media, count, mode, scale, volume) => fx.media(x + ox, y + oy, z + oz, v[0], v[1], v[2], f, u, r, hw, ht, back, media, count, mode, scale, volume, sp * dt);
       const at = sp / U_REF;
-      const road = wk > 0 && rate > 0.05 ? this.track.frame(c.s, frame) : null;
-      const film = sweptFilm(road, c.d, rate, wk);
+      const road = wk > 0 && (rate > 0.05 || lineDry > 0) ? this.track.frame(c.s, frame) : null;
+      let film = sweptFilm(road, c.d, rate, wk);
       if (i === focus) fx.film = film;
+      if (film > 0) film *= lineFilm(c.s, c.d);
       for (let k = 0; k < 4; k++) {
         const w = c.wheels[k];
         if (!w.contact) continue;
@@ -659,7 +678,7 @@ class Game {
           // left 40 ms earlier, some 40 per cent of the film, over the width the two share; through a corner the
           // rears run inside the fronts (by wb^2 / 2R) and find fresh water again
           const d = road ? (w.cx - road.x) * road.lx + (w.cz - road.z) * road.lz : c.d;
-          let filmW = sweptFilm(road, d, rate, wk);
+          let filmW = sweptFilm(road, d, rate, wk) * lineFilm(c.s, d);
           depths[i] += 0.25 * filmW;
           if (k >= 2) {
             const tf = P.tire?.treadF || 0.3, wbk = dm.wheelbase || 3.4;
@@ -676,7 +695,7 @@ class Game {
             // Ballistic samples supply the glints and impacts. The sheet gets a volume every frame,
             // including frames too short to emit a whole droplet sample.
             const n = whole(water, i * 4 + k, (k < 2 ? 150 : 210) * lod * clamp(sp / 40, 0.2, 1) * dt);
-            if (n) fx.tyreWater(w.cx, w.cy, w.cz, v[0], v[1], v[2], f, u, r, w.radius, tw, 0.3 * Vd * dt, n, scale);
+            if (n) fx.tyreWater(w.cx + ox, w.cy + oy, w.cz + oz, v[0], v[1], v[2], f, u, r, w.radius, tw, 0.3 * Vd * dt, n, scale);
             puff(w.cx, w.cy, w.cz, tw / 2 + 0.08, 2 * w.radius, 1.2, [qf, qc], 2 + Math.ceil(10 * lod), 1, scale, 0.3 * Vd * dt);
           } else qW += qf + 0.2 * qc;
         }
@@ -714,7 +733,7 @@ class Game {
               const lv = 0.5 * tw * film * vs * kk;              // the film squeezed out (m^3/s)
               if (near) {
                 const n = whole(bits, ti, 70 * kk * lod * dt);
-                if (n) fx.lockWater(w.cx, w.cy, w.cz, v[0], v[1], v[2], f, u, r, lv * dt, n * 2);
+                if (n) fx.lockWater(w.cx + ox, w.cy + oy, w.cz + oz, v[0], v[1], v[2], f, u, r, lv * dt, n * 2);
                 puff(w.cx, w.cy, w.cz, tw / 2 + 0.1, 0.3, 0.4, [3 * lv * F_FINE / D_FINE * dt, 3 * lv * F_COARSE / D_COARSE * dt], 2 + Math.ceil(4 * lod), 0, 1, lv * dt);
               } else qW += 3 * lv * F_FINE / D_FINE * dt;
             }
@@ -736,7 +755,7 @@ class Game {
             // (a parcel for every E_ joules, near the camera, each of as many stones or clods as the ground gives up for
             // that: thousands of stones a second off a tyre in gravel at speed)
             const n = whole(bits, ti, (rockWork / E_STONE + soilWork / E_TURF) * lod * dt);
-            if (n) fx.bits(w.cx, w.cy, w.cz, v[0], v[1], v[2], f, u, r, sf, n, w.radius, wr, tw, (gravel ? E_STONE / 4 : E_TURF / 20) / lod);
+            if (n) fx.bits(w.cx + ox, w.cy + oy, w.cz + oz, v[0], v[1], v[2], f, u, r, sf, n, w.radius, wr, tw, (gravel ? E_STONE / 4 : E_TURF / 20) / lod);
           } else { qL += dust; qD += dirt; }
         }
       }
@@ -751,7 +770,7 @@ class Game {
         const mx = 0.5 * (w2.cx + w3.cx) - f[0] * back + u[0] * lift, my = 0.5 * (w2.cy + w3.cy) - f[1] * back + u[1] * lift, mz = 0.5 * (w2.cz + w3.cz) - f[2] * back + u[2] * lift;
         if (near) {
           const n = whole(floor, i, 60 * kd * lod * dt);
-          if (n) fx.floorWater(mx, my, mz, v[0], v[1], v[2], f, u, r, half, Vd * dt, n);
+          if (n) fx.floorWater(mx + ox, my + oy, mz + oz, v[0], v[1], v[2], f, u, r, half, Vd * dt, n);
           puff(mx, my - lift, mz, half, lift + 0.25, 0.6, [qf, qc], 2 + Math.ceil(10 * lod), 2, 1, Vd * dt);
         } else qW += qf + 0.2 * qc;
       }
@@ -788,8 +807,11 @@ class Game {
     }
     const v = cars[e.car].vel;
     if (e.type === 'bottom') {
-      const ns = 3 + Math.min(9, Math.floor(e.load / 6000));
-      fx.sparks(e.x, e.y, e.z, v[0], v[1], v[2], ns, 2.5, 1.6);
+      // The power the skid block loses, mu N v (mu 0.3, as vehicle.js): a brush at speed some 150 kW, a hard strike past
+      // 1 MW. It sets how many particles leave, and with the speed how high they are thrown.
+      const slide = Math.hypot(v[0], v[2]), power = 0.3 * e.load * slide;
+      const ns = clamp(Math.round(power / 35e3), 1, 36);
+      fx.sparks(e.x, e.y, e.z, v[0], v[1], v[2], ns, 2.5, 0.3 + 0.015 * slide + 1.5 * Math.min(1, power / 1.2e6));
       this._flash(e.x, e.y, e.z, ns);
     } else if (e.type === 'wallHit') {
       const ns = Math.min(40, 8 + Math.floor(e.speed * 5));

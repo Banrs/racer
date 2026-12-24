@@ -168,6 +168,7 @@ class Renderer {
     this.ddgi = new DDGI();
     this.farDepth = new FarDepth();
     this.carData = occluderData();
+    this.ssr.places = this.carData.places;
     this.carUbo = uniformBuffer('car-occluders', this.carData.byteLength);
     // wheel tracks: the map every ground shader reads through the frame bind group
     this.tracks = new WheelTracks();
@@ -215,7 +216,7 @@ class Renderer {
   // from that much dimmer source). Switched once twilight is over, so the sky does not jump.
   setMoonlit(on) {
     if (on === this.moonlit) return;
-    this.moonlit = on; this.atmo.moon = on; this.resetHistory = true; this.ddgi.replaceAll();
+    this.moonlit = on; this.atmo.moon = on; this.resetHistory = true; this._scaleChanged = false; this.ddgi.replaceAll();
   }
 
   // 'low' | 'medium' | 'high' | 'ultra': the light-transport features of this renderer
@@ -303,7 +304,7 @@ class Renderer {
     this.gi.setWorld(this.atmo.irrSkyView);
     this.lights.reset();
     if (this.targets) this._bindLighting();
-    this.resetHistory = true; this.ddgiReset = true;
+    this.resetHistory = true; this._scaleChanged = false; this.ddgiReset = true;
   }
 
   // outW/outH: canvas backing size. The scene renders at renderScale of that and is upsampled in the final pass.
@@ -314,7 +315,7 @@ class Renderer {
     // A new render scale at the same display size (Auto's resolution steps, main.js) is no camera cut: the camera's
     // motion holds across it, and last frame's lit surfaces go on to the reflections, resampled (ssr.js carryLit).
     const oldLit = this.targets && outW === this.outW && outH === this.outH ? this.targets.lit : null;
-    this._scaleChanged = !!oldLit;
+    this._scaleChanged = !!oldLit && !this.resetHistory;     // (a reset already asked for stays a whole one)
     this.outW = outW; this.outH = outH;
     this.width = w; this.height = h;
     if (this.targets) for (const t of Object.values(this.targets)) if (t !== oldLit) t.destroy();
@@ -409,7 +410,7 @@ class Renderer {
     const base = {
       viewUbo: this.main.ubo, g0: this.gViews[0], g1: this.gViews[1], g2: this.gViews[2], depth: this.depthView, lit: this.litView,
       shadows: this.shadows, atmosphere: this.atmo, farfield: this.farfield, lights: this.lights, terrain: this.terrain, noise: this.textures.noise, ao: this.ssao.views[0],
-      clouds: this.clouds, vol: this.vol, ssr: this.ssr.view, carUbo: this.carUbo, carShades: this._cars()?.shadeBuf, gi: this.gi.view, giSpec: this.gi.specView,
+      clouds: this.clouds, vol: this.vol, ssr: this.ssr.view, carUbo: this.carUbo, carShades: this._cars()?.shadeBuf, gi: this.gi.view, giSpec: this.gi.specView, around: this.ssr.surroundings.buffer,
     };
     this.lights.projectors.bind(base);
     // Cloud history and AO swap independently. The atmosphere only
@@ -459,6 +460,8 @@ class Renderer {
     const C = this._cars();
     const out = this.carData, casters = out.casters;
     out.fill(0, 0, 12);
+    const places = out.places;
+    places.length = 0;
     let n = 0;
     if (C) {
       const P = this.main.pos, b = C.body, IF = b.length / C.count;
@@ -491,7 +494,7 @@ class Renderer {
         out[k + 8] = b[o + 1]; out[k + 9] = b[o + 5]; out[k + 10] = b[o + 9]; out[k + 11] = D.length / 2;
         out[k + 12] = b[o + 2]; out[k + 13] = b[o + 6]; out[k + 14] = b[o + 10];
         casters[n] = C.modelIndex[i] + Math.min(Math.hypot(x - b[o + 15], y - b[o + 19], z - b[o + 23]), 7.9) / 8;
-        n++;
+        places[n++] = i;
       }
     }
     out[0] = n;
@@ -513,7 +516,7 @@ class Renderer {
     // sunset keeps the rolling probe updates.
     if (this._previousSunSin !== undefined && Math.abs(this.sunSin - this._previousSunSin) > 0.05) {
       this.ddgiReset = true;
-      this.resetHistory = true;
+      this.resetHistory = true; this._scaleChanged = false;
     }
     this._previousSunSin = this.sunSin;
     m4.perspective(this._proj, this.fovY, this.width / this.height, this.near);
@@ -558,7 +561,7 @@ class Renderer {
     this.clouds.prepare(view.pos, this.sunDir, dt, this.time, this.resetHistory, refreshSky);
     this.vol.prepare(this.lights.level, dt, this.resetHistory);
     this.farfield.update(enc, this.sunDir, this.time);
-    this.atmo.probeCam = view.pos;
+    this.atmo.probeCam = view.pos; this.atmo.overcast = this.clouds.overcast || 0;
     this.atmo.standBy(this.track, view.pos);
     const afterDusk = saturate((-this.sunSin - 0.061) / 0.099);
     this.atmo.skyglow = afterDusk * afterDusk * (3 - 2 * afterDusk);
@@ -571,7 +574,7 @@ class Renderer {
     let lit = ff.sunLit(P[0], P[1] + 2, P[2], S);
     const lit0 = lit;
     for (let i = 0; i < 4; i++) lit = Math.max(lit, ff.sunLit(P[0] + SUN_OFFSETS[i][0], P[1] + 30, P[2] + SUN_OFFSETS[i][1], S));
-    this.camLit += (lit0 - this.camLit) * Math.min(1, dt * 3);
+    this.camLit += (lit0 - this.camLit) * (refreshSky ? 1 : Math.min(1, dt * 3));    // (a cut keeps none of the last place's light)
     // a closed rain deck lets nothing of the beam of the sun through: no sun colour for the passes that take it from
     // the view, no shadow cascades to render, and about a quarter of the light for the exposure estimate
     const over = this.clouds.overcast || 0;
@@ -620,7 +623,9 @@ class Renderer {
     vd[V.outSize] = this.outW; vd[V.outSize + 1] = this.outH; vd[V.outSize + 2] = 1 / this.outW; vd[V.outSize + 3] = 1 / this.outH;
     // texture gradients follow the render scale (mip bias log2(scale)): the upscaler restores the detail
     vd[V.misc2] = clamp(this.width / this.outW, 0.5, 1);
-    vd[V.misc2 + 1] = this.ssr.enabled ? this.ssr.div : 0; vd[V.misc2 + 2] = this.resetHistory ? 1 : 0; vd[V.misc2 + 3] = this.renderScale;
+    // (not on a step of the render scale: the meter's exposure and TAA's picture, held at display size, go on across it.
+    // Reset there, every step of Auto showed one frame at the unmetered guide and a jump of the exposure)
+    vd[V.misc2 + 1] = this.ssr.enabled ? this.ssr.div : 0; vd[V.misc2 + 2] = refreshSky ? 1 : 0; vd[V.misc2 + 3] = this.renderScale;
     vd[V.misc + 2] = this.rain; vd[V.misc + 3] = this.wetness;
     if (this.wetness > 0 && !this.rainReady) this._renderRainOcclusion(enc);
     if (this.wetness > 0.02 && this.tracks.ensureWater()) { this.textures.waterView = this.tracks.waterView; this._refreshFrameGroups(); }
@@ -751,7 +756,7 @@ class Renderer {
     if (this.post.motionBlur) this.post.spin(this._cars(), view.pos, vd[V.venue + 3] / 60 / Math.max(dt, 1 / 400));
     this.post.heat.on = this.post.lens; this.post.heat.commit(view.pos[0], view.pos[1], view.pos[2], this.time);
     if (this.post.aa === 'fsr') this.post.fsr.update(this.near, this.fsrPhases, this.resetHistory, jx, jy);
-    this.post.run(enc, gpu.context.getCurrentTexture().createView(), this.resetHistory);
+    this.post.run(enc, gpu.context.getCurrentTexture().createView(), refreshSky);
     d.queue.submit([enc.finish()]);
     this.post.collect();
     if (this.profiler && this.profile) this.profiler.collect();

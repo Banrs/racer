@@ -14,7 +14,7 @@
 // mm/h: 0.85, the 'rain' setting's wet through), over about a minute in heavy rain and several in a drizzle; with
 // the rain gone it dries over several minutes, slower under cloud. That is a racing game's clock, not a
 // meteorologist's: a real track takes half an hour, as DriveClub's weather also ran faster than life.
-import { clamp, smoothstep, mulberry32 } from '../core/math.js';
+import { clamp, smoothstep, mulberry32, boxSmooth } from '../core/math.js';
 
 const STEP = 1;                 // s between samples
 const PRE = 900;                // s worked out before the start, so a race opens on a track that has settled
@@ -35,6 +35,43 @@ function gripOf(w) {
   }
   return GRIP_G[GRIP_G.length - 1];
 }
+// The water a grip share stands for: gripOf() read backwards (0 on a dry track).
+function waterOf(g) {
+  if (g >= 1) return 0;
+  for (let i = 1; i < GRIP_G.length; i++) {
+    if (g >= GRIP_G[i]) return GRIP_W[i - 1] + (GRIP_W[i] - GRIP_W[i - 1]) * (GRIP_G[i - 1] - g) / (GRIP_G[i - 1] - GRIP_G[i]);
+  }
+  return 1;
+}
+
+// How much the field uses the line along the lap (0.12..1, per track station): the rubber row of the road's data
+// (world/track/roadmesh.js), made once per track.
+const USED = new WeakMap();
+function lineUse(track) {
+  let use = USED.get(track);
+  if (use) return use;
+  const n = track.n, ks = boxSmooth(track.curv, 12, 2), raw = new Float32Array(n);
+  for (const c of track.corners) {
+    if (c.radius > 170) continue;
+    const len = Math.min(190, 40 + (170 - c.radius) * 1.15);
+    for (let m = 0; m < len; m++) { const i = ((Math.floor(c.s0 / track.ds) - m) % n + n) % n; raw[i] = Math.max(raw[i], 1 - m / len * 0.4); }
+  }
+  const brake = boxSmooth(raw, 8, 2);
+  use = Float32Array.from(ks, (k, i) => Math.min(1, Math.abs(k) * 75 + brake[i] * 0.85 + 0.12));
+  USED.set(track, use);
+  return use;
+}
+
+// The water (0..1) under a wheel at station i, d (m) across the road and edge (m) past its edge (track.surface; under 0
+// on the road), with the racing line at lineD: the drying line and the wetter edges the road shader draws (roadmesh.js
+// dryLine and waterOn's bias), without its noise.
+// (The edges' share fades in over a damp track, so the first drops do not step the grip.)
+function waterAt(track, i, d, edge, lineD, water) {
+  const lo = d - lineD, load = 0.34 + 0.66 * lineUse(track)[i];
+  const dry = (0.5 * Math.exp(-((lo / 1.05) ** 2)) + 0.6 * Math.exp(-((lo / 2.4) ** 2))) * load * 1.25 * (1 - smoothstep(0.62, 0.9, water));
+  return clamp(water + (smoothstep(-2.4, -0.2, edge) * 0.22 * Math.min(1, water / 0.15) - dry) / 1.5, 0, 1);
+}
+
 const waterHeld = (rate) => (rate > 0.05 ? 1 - Math.exp(-rate / 5.3) : 0);
 
 // Gusts in the rain: three incommensurate swells, -1..1
@@ -158,4 +195,4 @@ class Weather {
   }
 }
 
-export { Weather, KINDS as WEATHER_KINDS, gripOf, waterHeld };
+export { Weather, KINDS as WEATHER_KINDS, gripOf, waterOf, waterAt, waterHeld };

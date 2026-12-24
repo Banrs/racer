@@ -61,7 +61,8 @@ function collapseCarEdges(mesh, indices, target, allowBoundary, fixed, detail = 
 
   const stamp = new Int32Array(size), edgeCount = new Uint8Array(size), balance = new Int16Array(size);
   const choices = new Int32Array(size), bucketNext = new Int32Array(size);
-  const buckets = new Int32Array(128).fill(-1), neighbors = [];
+  // Costs in half-millimetre steps up to 4 m: the far mesh collapses edges well over 62 mm, shortest first too.
+  const buckets = new Int32Array(8192).fill(-1), neighbors = [];
   for (let a = 0; a < size; a++) {
     if (head[a] < 0 || fixed[a]) continue;
     const mark = a + 1;
@@ -113,7 +114,7 @@ function collapseCarEdges(mesh, indices, target, allowBoundary, fixed, detail = 
       if (err < cost) { cost = err; best = b; }
     }
     if (best < 0) continue;
-    const bin = Math.min(127, Math.floor(Math.sqrt(cost) * 2048));
+    const bin = Math.min(buckets.length - 1, Math.floor(Math.sqrt(cost) * 2048));
     choices[a] = best; bucketNext[a] = buckets[bin]; buckets[bin] = a;
   }
 

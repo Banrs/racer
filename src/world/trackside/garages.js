@@ -40,7 +40,6 @@ function garageBays(scene, B, lights, at, a0, bays, bw, { first = 0, shut = 0.22
       for (const l of [29.6, 32.2]) B.quad(pt(F, 1.2, l, 4.37), pt(F, bw - 1.2, l, 4.37), pt(F, bw - 1.2, l + 0.25, 4.37), pt(F, 1.2, l + 0.25, 4.37), SM.LAMP, LAMP, DOWN, [3200, 1, 3200, 1]);
       B.box(F, bw - 2.8, bw - 0.9, 33.0, 33.85, 0, 1.9, SM.PAINT, [0.1, 0.1, 0.11], 'b');
       B.box(F, 1.0, 3.2, 33.1, 33.85, 0, 1.05, SM.PAINT, [0.13, 0.13, 0.14], 'b');
-      B.box(F, 0.3, 1.0, 29.2, 31.9, 0, 1.25, SM.RUBBER, [0.02, 0.02, 0.024], 'b');
       B.box(F, bw - 0.9, bw - 0.3, 28.6, 30.4, 0, 1.5, SM.PAINT, [0.07, 0.07, 0.075], 'b');
       B.box(F, 0.6, bw - 0.6, 28.9, 29.02, 3.18, 3.42, SM.PAINT, tc, '');
       B.occ = 0;

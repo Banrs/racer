@@ -175,13 +175,17 @@ fn compact(uv: vec2f) -> vec3f {
   let peak = max(a.r, max(a.g, a.b));
   return max(a - 1.15 * b, vec3f(0.0)) * smoothstep(0.8, 3.5, peak);
 }
+fn outer(uv: vec2f, d: vec2f) -> vec3f {
+  let mid = textureSampleLevel(mediumGlow, lin, uv + d, 0.0).rgb + textureSampleLevel(mediumGlow, lin, uv - d, 0.0).rgb;
+  let far = textureSampleLevel(broad, lin, uv + d, 0.0).rgb + textureSampleLevel(broad, lin, uv - d, 0.0).rgb;
+  return max(mid - 1.14 * far, vec3f(0.0)) * smoothstep(1.2, 5.0, max(mid.r, max(mid.g, mid.b)));
+}
+// Both arms of a spike, d apart from the source. The taps lie closer than a small lamp is wide in the levels they read:
+// spaced wider, each leaves its own copy of the lamp and the star turns into a ring of dots.
 fn wing(uv: vec2f, d: vec2f) -> vec3f {
-  let near = compact(uv + d) + compact(uv - d);
-  let mid = textureSampleLevel(mediumGlow, lin, uv + d * 2.5, 0.0).rgb
-          + textureSampleLevel(mediumGlow, lin, uv - d * 2.5, 0.0).rgb;
-  let far = textureSampleLevel(broad, lin, uv + d * 2.5, 0.0).rgb
-          + textureSampleLevel(broad, lin, uv - d * 2.5, 0.0).rgb;
-  return 0.7 * near + 0.3 * max(mid - 1.14 * far, vec3f(0.0)) * smoothstep(1.2, 5.0, max(mid.r, max(mid.g, mid.b)));
+  let near = 0.5 * (compact(uv + 0.5 * d) + compact(uv - 0.5 * d)) + 0.3 * (compact(uv + d) + compact(uv - d))
+           + 0.2 * (compact(uv + 1.5 * d) + compact(uv - 1.5 * d));
+  return 0.7 * near + 0.18 * outer(uv, 2.0 * d) + 0.12 * outer(uv, 3.0 * d);
 }
 @fragment fn fs_main(in: FsOut) -> @location(0) vec4f {
   let px = 1.0 / vec2f(textureDimensions(mediumGlow));
@@ -253,13 +257,18 @@ fn film(rgb: vec3f) -> vec3f {
   return mix(c, min(c, linear * (max(c.x, max(c.y, c.z)) / max(peak, 1e-4))), hold);
 }
 // The print the negative is copied to. Its dyes stack up, so a pure colour comes out deeper where a screen would only make
-// it brighter; its shadows lean to teal and its highlights to amber.
+// it brighter; its shadows lean to teal and its highlights to amber. Where it is fully exposed no dye is left, and white is
+// the white of the paper.
 fn printed(c: vec3f) -> vec3f {
   let hi = max(c.x, max(c.y, c.z));
   let pure = (hi - min(c.x, min(c.y, c.z))) / max(hi, 1e-5);
   let tone = smoothstep(0.02, 0.6, luma(c)${hdr ? ' / pu.display.y' : ''});
-  return c * (1.0 - 0.22 * pure * pure) * mix(vec3f(0.925, 1.0, 1.02), vec3f(1.034, 1.0, 0.934), tone);
+  let bare = smoothstep(0.72, 1.0, luma(c)${hdr ? ' / pu.display.y' : ''});
+  let dye = mix(vec3f(0.925, 1.0, 1.02), vec3f(1.034, 1.0, 0.934), tone);
+  return c * (1.0 - 0.22 * pure * pure) * mix(dye, vec3f(1.0), bare);
 }
+// The colour of the direct light at a luminance of one: nearly white at noon, orange when it is low.
+fn sunHue() -> vec3f { return view.sunColor.rgb / max(luma(view.sunColor.rgb), 1e-3); }
 fn diffraction(pos: vec2f, aspect: vec2f) -> vec3f {
   let visibility = meter.sensor.y * (0.72 * pu.display.w);
   if (visibility < 0.003) { return vec3f(0.0); }
@@ -267,11 +276,13 @@ fn diffraction(pos: vec2f, aspect: vec2f) -> vec3f {
   let delta = pos - sun;
   let r2 = dot(delta, delta);
   let theta = atan2(delta.y, delta.x + 1e-7);
-  let blades = pow(abs(cos(theta * 5.0 + 0.32)), 68.0) * 0.62 / (1.0 + r2 * 560.0);
+  // (diffraction scales with the wavelength, 620, 545 and 460 nm: blue fades first along a spike, red last)
+  let reach = vec3f(1.14, 1.0, 0.84);
+  let blades = pow(abs(cos(theta * 5.0 + 0.32)), 68.0) * 0.62 / (1.0 + r2 * 560.0 / reach);
   let veil = 0.037 / (0.019 + 235.0 * r2) + 0.18 * exp(-16.1 * sqrt(r2));
   let ring = 1.0 - smoothstep(0.028, 0.046, abs(length(pos + 0.77 * sun) - 0.073));
   let ghost = 1.0 - smoothstep(0.0, 0.137, length(pos - 0.42 * sun));
-  return visibility * (vec3f(1.0, 0.51, 0.155) * (blades + veil)
+  return visibility * sunHue() * (0.588 * (blades + veil)
     + vec3f(0.23, 0.45, 0.36) * (0.012 * ring) + vec3f(0.95, 0.49, 0.21) * (0.056 * ghost));
 }
 fn colourAt(uv: vec2f) -> vec3f { return textureSampleLevel(scene, lin, uv, 0.0).rgb; }
@@ -337,8 +348,7 @@ fn haloSoft(t: texture_2d<f32>, uv: vec2f) -> vec3f {
   let amber = day * (1.0 - smoothstep(0.17, 0.43, view.fog.w)) * smoothstep(50.0, 4000.0, luma(view.sunColor.rgb));
   // A camera set for daylight sees white paint in the sun as nearly white. A third of the high sun's own tint is taken out,
   // none of a low sun's, whose colour is the point of the hour.
-  let sunTint = view.sunColor.rgb / max(luma(view.sunColor.rgb), 1e-3);
-  let white = pow(max(sunTint, vec3f(0.2)), vec3f(-0.3 * smoothstep(0.2, 0.45, view.fog.w) * view.sunDir.w * (1.0 - view.pad.y)));
+  let white = pow(max(sunHue(), vec3f(0.2)), vec3f(-0.3 * smoothstep(0.2, 0.45, view.fog.w) * view.sunDir.w * (1.0 - view.pad.y)));
   let balance = white * mix(vec3f(1.0), vec3f(0.93, 1.0, 1.09), toe * (0.6 - 0.5 * day)) * (1.0 + amber * vec3f(0.05, 0.006, -0.055));
   // Open shade under a clear sky is lit by the blue of the sky alone. The eye discounts most of that cast, and a camera
   // left at daylight shows it, so take out part of it.
@@ -348,12 +358,16 @@ fn haloSoft(t: texture_2d<f32>, uv: vec2f) -> vec3f {
 
   // Add grain after edge detection and optical diffusion. Preserve highlights and black outliers.
   let gain = smoothstep(0.64, 2.20, sqrt(meter.exposure.e / view.sunColor.w));
-  let tick = f32(u32(view.camUp.w) & 4095u);
-  let a = hash21(in.pos.xy + tick); let b = hash21(in.pos.yx - tick + 14.0);
+  // (the field jumps far from frame to frame: moved by a pixel at a time, the grain slides across the picture)
+  let tick = u32(view.camUp.w);
+  let roll = vec2f(f32((tick * 97u) & 1023u), f32((tick * 211u) & 1023u));
+  let a = hash21(in.pos.xy + roll); let b = hash21(in.pos.yx + roll + 14.0);
   var code = pow(max(rgb, vec3f(0.0)), vec3f(1.0 / 2.2));
   let shadow = 1.0 - smoothstep(0.057, 0.58, luma(code));
   let chroma = vec3f(0.211, -0.096, 0.33) * (0.86 * (a + b - 1.0) * shadow);
-  code += (vec3f(a - b) + chroma) * (0.009 * (0.13 + shadow * (0.67 + 0.76 * gain)));
+  // At least one step of the display either way: with less, the rounding shows as bands in a clear sky.
+  let grain = max(0.009 * (0.13 + shadow * (0.67 + 0.76 * gain)), ${hdr ? '1.0 / 1023.0' : '1.0 / 255.0'});
+  code += (vec3f(a - b) + chroma) * grain;
   return vec4f(clamp(finite3(code), vec3f(0.0), vec3f(pow(pu.display.x, 1.0 / 2.2))), 1.0);
 }`;
 

@@ -637,7 +637,7 @@ function createKernel(sampleRate) {
     // ignition cuts: upshift cut (never cut during downshift rev-match!), limiter, traction control
     cutAll = shifting && !shiftDown;
     limOn = P[L.LIMITER] > 0.5;
-    cutRand = P[L.TC] > 0.5 ? 0.38 : 0;
+    cutRand = clamp(P[L.TC], 0, 0.85);
     clunkT += dtc; lashT += dtc;
     if (shiftDown && shifting && shiftAge < dtc * 1.5) bark = Math.max(bark, 0.85);
     if (!shifting && wasShifting) {
@@ -1083,7 +1083,12 @@ function createKernel(sampleRate) {
       if (code === L.EV_UI) ui(a | 0);
       else if (code === L.EV_IMPACT) impact(a, b | 0, c || 0);
       else if (code === L.EV_BACKFIRE) backfire(a);
-      else if (code === L.EV_SHIFT) { const up = a > 0.5; shiftEvDir = up ? 1 : -1; shiftCutT = up ? 0.024 : 0.036; if (S[L.RUN] > 0.01) clunk(up); }
+      else if (code === L.EV_SHIFT) {
+        // an upshift's cut follows SHIFTING: the event supplies one only where a slow frame missed the flag
+        const up = a > 0.5; shiftEvDir = up ? 1 : -1;
+        if (!up) shiftCutT = 0.036; else if (!wasShifting) shiftCutT = 0.024;
+        if (S[L.RUN] > 0.01) clunk(up);
+      }
       else if (code === L.EV_SCRAPE) scrape(a, c || 0);
       else if (code === L.EV_THUNDER) thunder(a, b || 0, c > 0.5);
     },

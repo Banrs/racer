@@ -98,7 +98,14 @@ fn markOn(q: Flat, lp: vec3f, lo: vec3f, hi: vec3f, at: vec2f, size: vec2f, part
   let p = vec3f(abs(lp.x), lp.yz);
   if (q.faces <= 0.0 || any(abs(c) > vec2f(1.0)) || any(p < lo) || any(p > hi)) { return 0.0; }
   let k = vec2f(0.5, -0.5) * part.zw / size;
-  return q.faces * smoothstep(0.35, 0.65, textureSampleGrad(marksTex, carSamp, part.xy + (c * vec2f(0.5, -0.5) + 0.5) * part.zw, q.dx * k, q.dy * k).r);
+  // (the footprint of an output pixel, as for the car's other textures: cars.js gradScale)
+  let scale = min(view.size.xy * view.outSize.zw, vec2f(1.0));
+  let gx = q.dx * k * scale.x; let gy = q.dy * k * scale.y;
+  let ink = textureSampleGrad(marksTex, carSamp, part.xy + (c * vec2f(0.5, -0.5) + 0.5) * part.zw, gx, gy).r;
+  // Close by, an edge is drawn sharper than the sheet's texels. From a texel to the pixel on, the mips hold the share of
+  // the pixel that is lettered: more contrast there would thin the words out with distance and make them flicker.
+  let texels = max(length(gx * ${v(SHEET)}), length(gy * ${v(SHEET)}));
+  return q.faces * saturate((ink - 0.5) / clamp(texels, 0.3, 1.0) + 0.5);
 }
 fn digitsOn(q: Flat, lp: vec3f, lo: vec3f, hi: vec3f, at: vec2f, half: f32, number: f32) -> f32 {
   let wide = half * 0.8;

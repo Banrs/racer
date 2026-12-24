@@ -20,7 +20,7 @@ import { G, aeroDownforce } from './params.js';
 import { curv } from './line.js';
 import { crawlLock, aidSteerLimit } from './aids.js';
 
-const MISTAKE_CFG = { deep: [0.7, 0.5], apex: [1.6, 0.9], exit: [1.6, 1.3] };
+const MISTAKE_CFG = { deep: [1.1, 0.5], apex: [1.6, 0.9], exit: [1.6, 1.3] };
 
 // The AI's manual deployment (LMH: the boost button, F1: Overtake) in a fight: at full throttle, out of traction
 // trouble, with room to use it before the next braking zone, down to an empty store. In clear air the automatic
@@ -199,7 +199,7 @@ class AIDriver {
     const fr = this._fr;
     tr.frame(s, fr);
     const dfLoss = car.dirtyAir || 0;   // downforce lost in the wake (race.js wake())
-    const latCap = Math.max(1, line.latAccelAt(av, s, 1 - dfLoss));
+    const latCap = Math.max(1, line.latAccelAt(av, s, 1 - dfLoss) * (this.gripK / this._grip0));   // (on its own tyres: setTyres)
     const latUse = clamp(Math.abs(av * car.angVel[1]) / latCap, 0, 0.95);
     const longK = Math.sqrt(1 - latUse * latUse);
     // the deceleration this car can count on right now: a little under the limit, less in a tow, less while cornering
@@ -217,6 +217,7 @@ class AIDriver {
     let followCap = 1e9, sideL = null, sideR = null, unexpected = false, crawl = false, alongsideAny = false, nearBehind = null, nbGap = 1e9;
     let restAhead = null, restGap = 1e9;
     const lineD = line.offsetAt(s);
+    const isLapping = (o) => o.raceDist - car.raceDist > tr.length * 0.5;   // (behind on the road, ahead in the race)
     const look = clamp(14 + av * 1.1 + av * av / (2 * aMe), 25, 260);
     const myLat = car.vel[0] * fr.lx + car.vel[2] * fr.lz;   // + = moving left
     // how far this car's nose is off the racing line here (where it points takes it further, as a car running wide out
@@ -589,9 +590,10 @@ class AIDriver {
         // defend: one move toward the inside of the next corner before the braking zone, only against a car that
         // is not much faster, never under braking, never if it is already alongside
         const cl = chaser.forwardSpeed - av, gT = chaserGap / Math.max(av, 10);
-        fight = gT < 0.6 && this.concedeTo !== chaser.index;
+        const yields = this.concedeTo === chaser.index || isLapping(chaser);
+        fight = gT < 0.6 && !yields;
         const nc = this._nextCorner(s, clamp(av * 3, 80, 350));
-        if (!this.defendMoved && this.concedeTo !== chaser.index && !cornerNow && !brakingZone && gT < 0.8 && cl > -1 && cl < 4 && nc.side !== 0
+        if (!this.defendMoved && !yields && !cornerNow && !brakingZone && gT < 0.8 && cl > -1 && cl < 4 && nc.side !== 0
           && nc.dist < av * 2.5 && Math.abs(chaser.d - d) < W) {
           this.defendMoved = true;
           this.defendWant = clamp(lineD + nc.side * W * 0.9 * (0.5 + 0.5 * T.aggression), dLo, dHi) - lineD;
@@ -621,7 +623,8 @@ class AIDriver {
           const vEq = vc * Math.sqrt((G + dfc) / (G + dfc * (1 - dirty)));
           this.chaserEdge += (clamp(vEq - this._trailV[cb], -6, 10) - this.chaserEdge) * Math.min(1, dt / 3);
         }
-        if (this.chaserT > 8 + 6 * T.aggression && this._chaserOver > 5 + 4 * T.aggression) { this.concedeTo = nearBehind.index; }
+        // (a car about to lap this one is let by at once: blue flags)
+        if (isLapping(nearBehind) || (this.chaserT > 8 + 6 * T.aggression && this._chaserOver > 5 + 4 * T.aggression)) { this.concedeTo = nearBehind.index; }
       } else if (!nearBehind || nearBehind.index !== this.chaserOf) { this.chaserOf = -1; this.chaserT = 0; this.concedeTo = -1; this._liftT = 0; }
       if (this.concedeTo >= 0 && nearBehind && nearBehind.index === this.concedeTo) {
         if (this.defendMoved) this.defendMoved = false;
@@ -657,11 +660,25 @@ class AIDriver {
       if (this._mistakeT <= 0) { this._mistakeT = 5 + this._rand() * 6; this._mistakeTarget = 1 - this._rand() * 0.012 * (1.15 - this.skill); }
       this._mistake += (this._mistakeTarget - this._mistake) * Math.min(1, dt * 0.8);
       vt = line.speedAt(s + av * 0.12, latePush ? this.late : this.profile) * pace * this._mistake;
-      if (this.err && this.err.type === 'deep' && this.err.on) vt *= 1.045;            // brakes a touch late
+      // brakes a touch late (eased in and out: a step up would put it back on the throttle for a moment)
+      if (this.err && this.err.type === 'deep' && this.err.on) vt *= 1 + 0.045 * Math.sin(PI * this.err.t / MISTAKE_CFG.deep[0]);
       // dirty air: following closely through a fast corner the car has less downforce, so less grip and less speed
       // (exactly what the car model applies)
-      const kA = line.curvatureAt(s + av * 0.3);
+      const kA = line.curvatureAt(s + av * 0.3), v0 = vt;
       if (Math.abs(kA) > 0.002 && dfLoss > 0.005) { const dfa = aeroDownforce(p, av) / p.mass; vt *= Math.sqrt((G + dfa * (1 - dfLoss)) / (G + dfa)); }
+      // (and braked for in time: from the plan's speed there less that loss, back over the road to it; from v0, the
+      // speed before the line above, so the loss is not taken twice)
+      if (dfLoss > 0.02) {
+        const plan = latePush ? this.late : this.profile;
+        for (let t = 0.45; t < 1.1; t += 0.25) {
+          const sx = s + av * t;
+          if (Math.abs(line.curvatureAt(sx)) < 0.002) continue;
+          const vp = line.speedAt(sx, plan) * pace, dfa = aeroDownforce(p, vp) / p.mass, vq2 = vp * vp * (G + dfa * (1 - dfLoss)) / (G + dfa), vq = Math.sqrt(vq2);
+          const aD = line.brakeDecel(vq, sx, this.brakeK, 1 - dfLoss), share = Math.min(1, aD / line.brakeDecel(vp, sx, this.brakeK));
+          const allow = Math.sqrt(vq2 + Math.max(0, 2 * aD * av * (t - 0.12), (v0 * v0 - vp * vp) * share));
+          if (allow < vt) vt = allow;
+        }
+      }
       const off = this.offset;
       if (Math.abs(off) > 0.4 || laneMin > -1e8 || laneMax < 1e8 || this.caution > 0.05) {
         // Off the ideal line (or squeezed by a neighbour) the path ahead is tighter than the profile assumes:
@@ -831,7 +848,7 @@ class AIDriver {
     const E = this.err;
     if (!E.on) {
       // wait for the place the mistake happens
-      if ((E.type === 'deep' && brakingZone) || (E.type === 'apex' && cornerNow) || (E.type === 'exit' && cornerNow && !brakingZone)) {
+      if ((E.type === 'deep' && brakingZone && this.brkOut > 0.1) || (E.type === 'apex' && cornerNow) || (E.type === 'exit' && cornerNow && !brakingZone)) {
         const kSide = Math.abs(k) > 0.002 ? k : this._nextCorner(this.car.s, 300).side;
         E.on = true; E.t = 0; E.side = kSide >= 0 ? -1 : 1;           // toward the outside of the corner
       } else return 0;

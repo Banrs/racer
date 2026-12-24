@@ -18,8 +18,15 @@ const GRAVEL_INSET = 2.2;    // grass strip between track edge and a gravel bed 
 const GRAVEL_OUTSET = 1.4;   // grass strip between a gravel bed and its barrier (m)
 const SHELF = 3.0;           // the road's cross slope continues this far past the track edge (m)
 const kerbProfile = (e) => 0.03 * Math.min(1, e / 0.5) * (1 - Math.max(0, (e - (KERB_W - 0.3)) / 0.3));
+// Its cross slope (rise per metre outwards) at e, as a tyre feels it: over 0.1 m to either side, so it has no steps.
+const kerbLean = (e) => (kerbProfile(Math.min(e + 0.1, KERB_W)) - kerbProfile(Math.max(e - 0.1, 0))) / 0.2;
 // The kerb's saw-teeth (m) at lap station s: 12 mm peaks at every multiple of 0.6 m (physics and the kerb mesh).
 const kerbTooth = (s) => 0.012 * Math.abs(((s / 0.6) % 1) - 0.5) * 2;
+// The teeth's share at `e` across the kerb: none on either edge, as the mesh's columns draw them.
+const toothReach = (e) => Math.min(1, e / 0.25, (KERB_W - e) / 0.3);
+// A kerb run rises from the road over its mesh's first three rows, and sinks over the last three.
+// x: distance (m) from that end of the run, first: from the end to the next row (kerbStations), the others 0.3 m apart.
+const kerbRamp = (x, first) => Math.min(1, (x < first ? x / first : 1 + (x - first) / 0.3) / 3);
 // The stations of a kerb run's mesh rows from s0 to s1 (s1 may pass the lap length L): its ends and every point
 // between whose lap station is a multiple of 0.3 m, so the rows meet kerbTooth's peaks and troughs.
 function kerbStations(s0, s1, L) {
@@ -500,6 +507,21 @@ class Track {
     return rt;
   }
 
+  // Height share (0 to 1) of a kerb between its stations a and b, at u: below 1 only at the ends of its run.
+  _kerbRise(side, a, b, u) {
+    const flags = this.kerb[side], ds = this.ds;
+    let rise = 1;
+    if (!flags[a === 0 ? this.n - 1 : a - 1]) {
+      const s0 = a * ds;
+      rise = kerbRamp(u * ds, (Math.floor((s0 + 0.05) / 0.3) + 1) * 0.3 - s0);
+    }
+    if (!flags[b]) {
+      const s1 = (a + 1) * ds;
+      rise = Math.min(rise, kerbRamp((1 - u) * ds, s1 - (Math.ceil((s1 - 0.05) / 0.3) - 1) * 0.3));
+    }
+    return rise;
+  }
+
   // Ground under a world point, for wheels and cameras. `hint` as in locate(). Writes into o:
   // y (height), nx ny nz (unit normal), type (SURF.*), s, d, i (next hint), edge (distance beyond the track edge, < 0 on track).
   surface(x, z, hint, o) {
@@ -531,17 +553,32 @@ class Track {
       type = this.zoneAt(a, side, e, u);
       if (type === SURF.KERB) {
         // low serrated kerb: rises 3 cm across its width, 12 mm saw-teeth every 0.6 m
-        y += kerbProfile(e) + (e < KERB_W - 0.2 ? kerbTooth(o.s) : 0);
-      } else if (type === SURF.GRAVEL) {
-        y -= 0.05;
-      } else if (type === SURF.GRASS) {
-        y += 0.025 * Math.sin(x * 1.7 + z * 0.6) * Math.sin(z * 1.3 - x * 0.4) - 0.01;
+        y += (kerbProfile(e) + toothReach(e) * kerbTooth(o.s)) * this._kerbRise(side, a, b, u);
+      } else {
+        // a gravel bed lies 5 cm down, its rim sloping over 0.4 m and one station, as the verge mesh draws it
+        const T = this.runType[side], bed = lerp(T[a] === SURF.GRAVEL ? 1 : 0, T[b] === SURF.GRAVEL ? 1 : 0, u);
+        const w = lerp(this.runW[side][a], this.runW[side][b], u);
+        if (bed > 0) y -= 0.05 * bed * clamp(Math.min(e - GRAVEL_INSET, w - GRAVEL_OUTSET - e) / 0.4, 0, 1);
+        if (type === SURF.GRASS) {
+          // uneven turf, flush where it meets the road, a kerb or a bed
+          const kerbs = this.kerb[side];
+          let gap = kerbs[a] ? e - KERB_W : e;
+          if (!kerbs[a]) {
+            // (past the end of a kerb run the kerb is that far away along the lap)
+            if (kerbs[a === 0 ? n - 1 : a - 1]) gap = Math.min(gap, Math.max(e - KERB_W, u * this.ds));
+            if (kerbs[b]) gap = Math.min(gap, Math.max(e - KERB_W, (1 - u) * this.ds));
+          }
+          if (T[a] === SURF.GRAVEL) gap = Math.min(gap, e < GRAVEL_INSET ? GRAVEL_INSET - e : e - this.runW[side][a] + GRAVEL_OUTSET);
+          y += (0.025 * Math.sin(x * 1.7 + z * 0.6) * Math.sin(z * 1.3 - x * 0.4) - 0.01) * clamp(gap / 0.5, 0, 1);
+        }
       }
     }
     // normal = up - slope * left - grade * forward (then normalised)
     const txi = lerp(this.tx[a], this.tx[b], u), tzi = lerp(this.tz[a], this.tz[b], u);
     const lxi = tzi, lzi = -txi;
-    const ls = flat ? 0 : slope;
+    let ls = flat ? 0 : slope;
+    // a kerb leans the ground as its mesh does, fading out with its height at the ends of the run
+    if (e > -0.1 && e < KERB_W + 0.1 && this.kerb[side][a]) ls += (side ? -1 : 1) * kerbLean(e) * this._kerbRise(side, a, b, u);
     const nx = -ls * lxi - grade * txi, nz = -ls * lzi - grade * tzi;
     const nl = 1 / Math.hypot(nx, 1, nz);
     o.y = y; o.nx = nx * nl; o.ny = nl; o.nz = nz * nl;

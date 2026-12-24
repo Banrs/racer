@@ -1,64 +1,28 @@
-// Inner surface of the duct behind the front wheel.
+// The duct that the gills in the painted side look into. Car frame [s aft, w right, h up] in metres.
+import { columns, emitLattice, linspace, vAdd, vScale } from './cad.js';
 import { ZONE } from '../../carslot.js';
-import { columns, emitLattice, linspace, lerp, sstep5, vAdd, vDot, vLerp, vScale, vSub } from './cad.js';
-import { panelEdge } from './body.js';
-import { roofEdge } from './sideCarbon.js';
 
-// Match the underside at the rolled opening and carry the real section
-// of the jamb forward to a free edge above the suspension.
-function addMouthRoof(mesh) {
-  const end = panelEdge('jamb', 0, 0, [0, 8]);
-  const a = end[0].p, b = end.at(-1).p;
-  const section = end.map(({ p, n }) => {
-    const t = (p[1] - a[1]) / (b[1] - a[1]);
-    return { t, p, n };
-  });
-  const rows = roofEdge.map(({ p, n }, i) => {
-    if (i === roofEdge.length - 1) return end;
-    const x = (p[0] - roofEdge[0].p[0]) / (a[0] - roofEdge[0].p[0]);
-    const seat = sstep5(.64, 1, x);
-    const inner = [p[0] - .132 * (1 - x) ** 2, lerp(.625, .668, x), .595 - .010 * x];
-    const sweep = vSub(inner, p);
-    const tangent = vScale(n, -vDot(sweep, n));
-    return section.map(({ t, p: endP, n: endN }, j) => {
-      if (!j) return { p, n };
-      const q = vAdd(vLerp(p, inner, t), vScale(tangent, t * (1 - t) ** 6));
-      q[2] += .011 * Math.sin(Math.PI * t) ** 2;
-      const diff = vSub(p, a);
-      diff[1] *= 1 - sstep5(0, .88, t);
-      diff[2] = (-diff[0] * endN[0] - diff[1] * endN[1]) / endN[2];
-      return { p: vLerp(q, vAdd(endP, diff), seat) };
-    });
-  });
-  emitLattice(mesh, rows, { zone: ZONE.CARBON, ao: .85 });
-}
-
-// Plenum behind the six oblique openings. The inner face slopes down
-// towards the rear and narrows under the overhanging rear shoulder.
-// Cross-sections are measured along the tilted face of the sidepod.
-function addOutletDuct(mesh) {
-  const sections = [
-    [-.335, -.143, .132, .014], [-.218, -.142, .152, .004], [-.122, -.137, .178, -.006],
-    [-.035, -.129, .207, -.016], [.070, -.098, .224, -.030], [.215, -.056, .238, -.052],
-    [.366, -.018, .254, -.077], [.510, .018, .261, -.108], [.648, .047, .263, -.145],
-    [.716, .074, .258, -.168], [.785, .116, .247, -.187], [.820, .155, .232, -.195],
-  ];
-  const [top, bottom, depth] = columns(sections);
-  const rows = linspace(-.335, .82, 38).map(s => {
-    const start = top.eval(s), end = bottom.eval(s);
-    const at = (t, h) => ({ p: [s, .700 + .8 * t + .6 * h, .55 - .6 * t + .8 * h] });
-    const h = depth.eval(s);
-    return [at(start + .009, h - .045), at(start + .002, h - .016),
-      at(start, h - .006), at(start + .002, h - .002),
-      ...linspace(start + .008, end - .008, 6).map(t => at(t, h)),
-      at(end - .002, h - .002), at(end, h - .006), at(end - .002, h - .016), at(end - .009, h - .045)];
-  });
-  emitLattice(mesh, rows, { zone: ZONE.CARBON, ao: .85 });
-}
+// The duct lies along the sloping face of the side: it is measured from a point on that face, down the slope and square to it.
+const FACE = [0, .700, .55], DOWN = [0, .8, -.6], OUT = [0, .6, .8];
+// [station, upper end, lower end, both down the slope, height above the face]
+const DUCT = [
+  [-.335, -.143, .132, .014], [-.122, -.137, .178, -.006], [.070, -.098, .224, -.030], [.215, -.056, .238, -.052], [.366, -.018, .254, -.077],
+  [.510, .018, .261, -.108], [.648, .047, .263, -.145], [.716, .074, .258, -.168], [.785, .116, .247, -.187], [.820, .155, .232, -.195],
+];
+// Either end turns inwards over a small edge: [distance from the end, depth below the face of the duct].
+const RETURN = [[.009, .045], [0, .007], [.003, .001]];
 
 function addLiners(mesh) {
-  addOutletDuct(mesh);
-  addMouthRoof(mesh);
+  const [top, bottom, height] = columns(DUCT);
+  emitLattice(mesh, linspace(DUCT[0][0], DUCT.at(-1)[0], 24).map(s => {
+    const a = top.eval(s), b = bottom.eval(s), h = height.eval(s);
+    const at = (down, out) => vAdd(vAdd([s, 0, 0], FACE), vAdd(vScale(DOWN, down), vScale(OUT, out)));
+    return [
+      ...RETURN.map(([x, depth]) => at(a + x, h - depth)),
+      ...linspace(a + .010, b - .010, 5).map(x => at(x, h)),
+      ...RETURN.toReversed().map(([x, depth]) => at(b - x, h - depth)),
+    ];
+  }), { zone: ZONE.CARBON, ao: .85 });
 }
 
 export { addLiners };

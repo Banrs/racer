@@ -1,423 +1,235 @@
-// Carbon beside the sill: the vane behind the front wheel with its shelf, the fence ahead of the rear wheel, the floor
-// stay and the fixings of the undercut. Edges triangulated from photographs 003, 004, 006 and 007.
+// The vane behind the front wheel, which hangs from the roof of the opening there, and its shelf (003, 004, 006, 009, 011).
+// Car frame [s aft, w right, h up] in metres; tables are in mm where they say so.
+import { bezier, clamp, columns, emitLattice, lerp, linspace, pchipPts, sstep, sstep5, vAdd, vCross, vDot, vLen, vLerp, vNorm, vScale, vSub } from './cad.js';
+import { addJoint, closeRing, curveThrough, mmCurve, offset } from './carbonDetails.js';
+import { loft, screw, sheet, spaced } from './rearShapes.js';
+import { addMouth, lip, roofAt } from './mouth.js';
 import { ZONE } from '../../carslot.js';
-import { analyticSurface, bezier, clamp, columns, cubicPts, emitLattice, emitRod, emitRows, latticeNormal, lerp, linspace, pchipPts, sstep5, vAdd, vDot, vLen, vLerp, vScale, vSub, vNorm, vCross, bisector } from './cad.js';
 
-import { panelEdge, panelSurface } from './body.js';
+// ---- Vane ---------------------------------------------------------------------------------------------
 
-// A thin moulded part, described on the neutral surface. Offset along the
-// local normal, then turn the two faces into each other round the perimeter.
-// Rounding is continuous at the four corners as well as along the free edges.
-function carbonPlate(mesh, rows, { half, gauge = null, opening = null, zone = ZONE.CARBON, ao = .85, mirror = true }) {
-  const v0 = mesh.vertexCount, i0 = mesh.i.length;
-  const n = rows.length, m = rows[0].length;
-  const net = rows.map((row, i) => row.map((p, j) => {
-    const normal = vNorm(latticeNormal(rows, i, j));
-    const t = typeof half === 'number' ? half : half(p, i, j);
-    const d = gauge ? gauge(p, normal, i, j) : vScale(normal, t);
-    return { p, normal, t, d, upper: vAdd(p, d), lower: vSub(p, d) };
-  }));
-  const [upper, lower] = ['upper', 'lower'].map(side => net.map(row => row.map(q => q[side])));
-  for (let i = 0; i < n; i++) for (let j = 0; j < m; j++) {
-    const q = net[i][j], normal = rows => gauge ? vNorm(latticeNormal(rows, i, j)) : q.normal;
-    q.a = mesh.v(q.upper, normal(upper), zone, ao);
-    const behind = vScale(normal(lower), -1);
-    if (!opening || !opening(i, j, q.lower, behind)) q.b = mesh.v(q.lower, behind, zone, ao);
-  }
-  for (let i = 1; i < n; i++) for (let j = 1; j < m; j++) {
-    const p = net[i - 1][j - 1], q = net[i][j - 1], r = net[i][j], s = net[i - 1][j];
-    mesh.quad(p.a, q.a, r.a, s.a);
-    if (s.b != null && r.b != null && q.b != null && p.b != null) mesh.quad(s.b, r.b, q.b, p.b);
-  }
-  const rim = [
-    ...net.slice(0, -1).map(row => row[0]), ...net[n - 1].slice(0, -1),
-    ...net.slice(1).reverse().map(row => row[m - 1]), ...net[0].slice(1).reverse(),
-  ];
-  const hems = rim.map(({ p, normal, t, d, a, b }, i) => {
-    const e = bisector(rim.at(i - 1).p, p, rim[(i + 1) % rim.length].p);
-    const out = vNorm(vCross(e, normal)), ids = [a];
-    const steps = gauge ? 8 : 6;
-    const flat = gauge ? sstep5(t, 2 * t, vLen(d)) : 0;
-    for (let k = 1; k < steps; k++) {
-      const angle = k * Math.PI / steps, c = Math.cos(angle), s = Math.sin(angle);
-      let q = vAdd(p, vAdd(vScale(d, c), vScale(out, t * s)));
-      let n = vAdd(vScale(normal, c), vScale(out, s));
-      if (flat) {
-        // The wide shoe turns underneath at both sides onto a flat seat.
-        const along = vNorm(d), down = vNorm(vCross(e, along));
-        const a = Math.min(3, k, steps - k) * Math.PI / 3, sign = Math.sign(4 - k);
-        const tip = vAdd(vScale(d, sign), vScale(along, sign * .5 * t * Math.sin(a)));
-        const heel = vAdd(tip, vScale(down, .5 * t * (1 - Math.cos(a))));
-        q = vLerp(q, vAdd(p, heel), flat);
-        n = vLerp(n, vAdd(vScale(along, sign * Math.sin(a)), vScale(down, -Math.cos(a))), flat);
-      }
-      ids.push(mesh.v(q, n, zone, ao));
-    }
-    ids.push(b);
-    return ids;
-  });
-  for (let i = 0; i < hems.length; i++) {
-    const a = hems.at(i - 1), b = hems[i];
-    for (let k = 1; k < a.length; k++) mesh.quad(a[k - 1], a[k], b[k], b[k - 1]);
-  }
-  if (mirror) mesh.mirrorRange(v0, i0);
-}
+// A sheet that leaves the wheel tub along the car, sweeps out across the wake of the wheel and turns back along the car before it
+// ends, so that from behind its outer face shows beside the rear edge. Every level is one S curve: h, then s and w of the rear
+// edge, the bow in the middle and w at the front, in mm, and the slope dw/ds at the rear edge in thousandths. Below h 85, where the
+// rear corner is cut round, the curve goes on to where the edge would be without it.
+const NOSE = -1.290;
+const [edgeS, edgeW, slope, bow, frontW] = columns([
+  [20, -286.2, 1010, 470, -4, 588], [36, -286.2, 1012, 460, -4, 588], [62, -286.2, 1014.8, 400, -7, 588], [85, -286.2, 1018, 330, -10, 589],
+  [111, -283.6, 1018, 250, -14, 590.5], [140, -283.9, 1011.4, 180, -18, 592],
+  [170, -287.6, 998.8, 110, -21, 592.4], [195, -294.9, 985.7, 70, -24, 593], [220, -307.5, 973.4, 40, -27, 593.1],
+  [265, -342, 955.1, 30, -31, 594.3], [306, -381.2, 937.7, 40, -34, 596.2], [365, -444.8, 911.8, 80, -37, 597.6],
+  [420, -508, 888.8, 160, -39, 599], [460, -555, 873.8, 240, -36, 600], [500, -602, 861, 300, -29.5, 601],
+  [535, -643, 852, 330, -23, 601], [558, -670.2, 847.4, 340, -19, 601.5], [580, -696.5, 844.2, 340, -16, 602],
+  [598, -707.8, 843.4, 340, -14.5, 602], [612, -704.5, 844, 340, -14.5, 602],
+], pchipPts, 1000);
+const cornerS = pchipPts([[.022, -.336], [.036, -.330], [.062, -.318], [.0626, -.311], [.064, -.3045], [.067, -.2983], [.072, -.2926], [.078, -.2886], [.085, -.2862]]);
+const tailEdge = h => (h < .085 ? cornerS : edgeS).eval(h);
 
+// Front edge by the height and lower edge by the station. From the tray's end the front edge runs round the lower corner; upwards it
+// leans back in one curve (004) until it stands upright, .60 out from the middle (001, 002). The lower edge is level and rises beside
+// the tyre (003, 004).
+const front = pchipPts([[.0230, -1.252], [.0245, -1.261], [.0275, -1.271], [.0380, -1.284], [.0500, -1.290], [.0600, -1.2835], [.0700, -1.2725],
+  [.0820, -1.2640], [.0930, -1.2580], [.110, -1.2495], [.129, -1.2410], [.163, -1.2275], [.196, -1.2150], [.238, -1.2050], [.300, -1.1995], [.565, -1.1985], [.612, -1.195]]);
+const lower = pchipPts([[-1.300, .0236], [-.985, .0234], [-.957, .0252], [-.932, .0318], [-.907, .0412], [-.880, .0508], [-.855, .0575],
+  [-.830, .0610], [-.800, .0620], [-.300, .0620]]);
 
-// ---- vane --------------------------------------------------------------------------------------------------------
-// Trailing edge, from the floor up to the lip of the mouth: h, s, w.
-const VANE_EDGE = [[.0705, -.306, 1.006], [.074, -.2965, 1.014], [.082, -.2905, 1.020], [.095, -.2865, 1.0225], [.111, -.2850, 1.0215], [.149, -.2860, 1.0105],
-  [.196, -.299, .9895], [.258, -.337, .9655], [.305, -.3775, .945], [.357, -.432, .9225], [.4025, -.485, .9025],
-  [.449, -.539, .884], [.505, -.607, .8665], [.5414, -.6524, .8562], [.5583, -.6735, .8523], [.5727, -.6905, .8507], [.5803, -.6995, .8500],
-  [.5865, -.7050, .8497], [.592, -.7078, .8496], [.598, -.7085, .8497], [.605, -.7078, .8502], [.612, -.7050, .8512], [.618, -.7015, .8530]];
-const [edgeS, edgeW] = columns(VANE_EDGE, pchipPts);
-const LEAD_S = -1.045, leadW = pchipPts([[.07, .640], [.124, .6335], [.198, .6268], [.31, .6244], [.42, .6262], [.494, .6317], [.568, .6427], [.588, .6465], [.617, .657]]);
-// Fold one continuous edge from the base of the fender to the underside
-// of the door. At the top the cross section is part of the flank itself.
-// Carry it round the bend in the local frame of the opening.
-function rimSections() {
-  const edge = [...panelEdge('fenderF', 7), ...panelEdge('hook', 7).slice(1)];
-  const section = panelEdge('flank', 7, 1);
-  const base = edge.map(({ p, n }, i) => {
-    // Average the direction over a physical chord. A trim can pass within
-    // a few microns of a grid line on an otherwise broad curve.
-    let a = i, b = i;
-    while (a && vLen(vSub(edge[a].p, p)) < .005) a--;
-    while (b + 1 < edge.length && vLen(vSub(edge[b].p, p)) < .005) b++;
-    const along = bisector(edge[a].p, p, edge[b].p);
-    const out = vNorm(vCross(n, along)), dir = vCross(out, n);
-    return { p, n, dir, out };
-  });
-  const end = base.at(-1);
-  const toLocal = v => [vDot(v, end.dir), vDot(v, end.n), vDot(v, end.out)];
-  // Keep the exact trim at the door. Follow the turn densely only where
-  // its normal rotates quickly. The two flat runs need very few spans.
-  const mould = panelSurface('flank');
-  const profile = [0, .083, .165, .24, .30, .35, .392, .434, .48, .534, .614, .70, .84, 1].map(t => {
-    const v = lerp(section[0].v, section.at(-1).v, t);
-    const { p, n } = mould.frame(section[0].u, v);
-    return {
-      position: toLocal(vSub(p, end.p)), normal: toLocal(n), t,
-    };
-  });
-  return base.map(({ p, n, dir, out }, i) => {
-    if (i === base.length - 1) return section.map(f => ({
-      ...f, t: (f.v - section[0].v) / (section.at(-1).v - section[0].v),
-    }));
-    const global = ([s, a, b]) => vAdd(vScale(dir, s), vAdd(vScale(n, a), vScale(out, b)));
-    const f = sstep5(-.908, -.782, p[0]), g = sstep5(.301, .414, p[2]);
-    const r = lerp(.00220, .00315, g);
-    const depth = lerp(.003, .011, g);
-    return profile.map(({ position, normal, t }, j) => {
-      if (!j) return { p, n, t };
-      const theta = Math.PI * Math.min(1, t / .65);
-      const c = Math.cos(theta), s = Math.sin(theta);
-      const back = Math.max(0, (t - .65) / .35) * depth;
-      const v = [0, r * (c - 1), r * s - back];
-      return { t, p: vAdd(p, global(vLerp(v, position, f))),
-        n: vNorm(global(vLerp([0, c, s], normal, f))) };
-    });
-  });
-}
-const rim = rimSections();
-const roofEdge = [
-  ...rim.filter(row => row[0].p[2] > .563).map(row => row.at(-1)),
-  ...panelEdge('flank', 0, 1, [25, 28]).slice(1),
-];
+// The vane's foot turns outwards: how far at the lower edge, by the station in mm. It runs out at the height LEVEL. Solved from the
+// lower edge in 002 and 007 at the heights that 003 and 004 give it; behind -715 the floor hides it.
+const foot = mmCurve([[-1300, 0], [-1284, 5], [-1268, 9], [-1230, 10.5], [-1186, 11], [-1147, 13.5], [-1119, 18], [-1079, 26], [-1045, 36],
+  [-1018, 43.5], [-986, 50], [-955, 55.5], [-915, 59.5], [-860, 60], [-715, 60], [-600, 50], [-500, 32], [-400, 9], [-330, 0]]);
+const LEVEL = .105;
+const flare = (s, h) => foot.eval(clamp(s, -1.3, -.33)) * clamp((LEVEL - h) / (LEVEL - lower.eval(s)), 0, 1) ** 2;
 
-function addMouthLip(mesh) {
-  const keys = row => row.map((_, i) => i);
-  emitRows(mesh, { frame: (i, j) => rim[i][j] }, keys(rim), i => keys(rim[i]), { zone: ZONE.PAINT, coordinate: (i, j) => rim[i][j].t });
-}
-
-// The edge sweeps out across the air coming off the wheel, then turns
-// parallel to the floor. Its bow is largest near the shelf. The top follows
-// the carbon liner and the foot rises clear of the tunnel entrance.
-const bow = pchipPts([[.07, -.009], [.145, -.010], [.225, .014], [.303, .041],
-  [.39, .032], [.480, .011], [.555, .002], [.618, -.002]]);
-function vanePoint(u, h) {
-  const height = clamp(h, .0705, .618), se = edgeS.eval(height), we = edgeW.eval(height);
-  return [lerp(LEAD_S, se, u), lerp(leadW.eval(height), we, u) + bow.eval(height) * Math.sin(Math.PI * u), h];
-}
-// The fore part of the vane runs inboard to the wheel tub. Use the
-// same waterlines to locate the flange on the edge of the floor.
-function apronReach(h) {
-  return .163 + .079 * sstep5(.225, .0355, h) - .100 * sstep5(.292, .565, h);
-}
 function vaneWidth(s, h) {
-  if (s < LEAD_S) {
-    const reach = apronReach(h), r = clamp((LEAD_S - s) / reach, 0, 1), u = 1 - r;
-    const w = vanePoint(0, h)[1], slope = (vaneWidth(LEAD_S + .0001, h) - w) / .0001;
-    const width = .614 + .007 * sstep5(.292, .565, h);
-    // Let the tight return into the upper duct start near the shelf.
-    const atFoot = sstep5(.236, .105, h);
-    const curve = r * r * (width * (1 + 2 * u) + .009 * u) + u * u * (3 * r * (w - reach * slope / 3) + u * w);
-    return lerp(curve, width + (w - width) * u ** (slope * reach / (w - width)), atFoot);
-  }
-  return vanePoint((s - LEAD_S) / (edgeS.eval(h) - LEAD_S), h)[1];
+  const z = clamp(h, .020, .612), run = edgeS.eval(z) - NOSE, r = clamp((s - NOSE) / run, 0, 1.02), q = 1 - r;
+  return frontW.eval(z) * (1 + 2 * r) * q * q + edgeW.eval(z) * r * r * (3 - 2 * r) - slope.eval(z) * run * r * r * q
+    + 16 * bow.eval(z) * (r * q) ** 2 + flare(s, h);
 }
+const onVane = (s, h) => [s, vaneWidth(s, h), h];
+
+// Direction away from the vane on its outer side.
+function vaneNormal(s, h) {
+  const d = .001;
+  return vNorm([vaneWidth(s - d, h) - vaneWidth(s + d, h), 2 * d, vaneWidth(s, h - d) - vaneWidth(s, h + d)]);
+}
+
+// The upper edge of the vane by the station: where the rounds into the roof of the opening start.
+const rise = pchipPts([[-1.195, .036], [-.950, .034], [-.770, .026], [-.730, .018], [-.700, .013]]);
+const upper = pchipPts(linspace(-1.195, -.700, 13).map(s => [s, roofAt(s, vaneWidth(s, .600)).h - rise.eval(s)]));
+const VANE_HALF = .0019;
+
+// The vane's front edge is a solid 17 mm wide, square to the car (001, 002: h 90 to 350). From there the outer face draws in
+// until the sheet has its even thickness, and so it does towards the roof and the foot.
+const SOLID = .0130, TAPER = .150;
+const solid = (s, h) => SOLID * (1 - sstep5(.004, TAPER, s - front.eval(clamp(h, .110, .612)))) * sstep(.045, .092, h) * (1 - sstep(.40, .54, h));
+const halfVane = (s, h) => VANE_HALF + solid(s, h) / 2;
+// Middle of the vane between its faces { p, n }, n to the inside.
+function vaneMiddle(s, h) {
+  return { p: [s, vaneWidth(s, h) + solid(s, h) / 2, h], n: vScale(vaneNormal(s, h), -1) };
+}
+
+// Point of the vane at the fractions u of the way back and t of the way up. The foot takes the share FOOT of t.
+const FOOT = .2;
+function vanePoint(u, t) {
+  let h = .3, s = -.7;
+  for (let i = 0; i < 12; i++) {
+    s = lerp(front.eval(h), tailEdge(h), u);
+    h = t < FOOT ? lerp(lower.eval(s), LEVEL, t / FOOT) : lerp(LEVEL, upper.eval(s), (t - FOOT) / (1 - FOOT));
+  }
+  return onVane(s, h);
+}
+
+// Points { p, n } of the vane's inner and of its outer face, and its front edge at the height h as { outer, inner }.
+function insideVane(s, h) {
+  const { p, n } = vaneMiddle(s, h);
+  return { p: offset(p, n, halfVane(s, h)), n };
+}
+function outsideVane(s, h) {
+  const { p, n } = vaneMiddle(s, h), out = vScale(n, -1);
+  return { p: offset(p, out, halfVane(s, h)), n: out };
+}
+function vaneFront(h) {
+  const s = front.eval(h);
+  return { outer: outsideVane(s, h).p, inner: insideVane(s, h).p };
+}
+
+// The vane widens into the roof of the opening on both faces and round its two edges (003, 006, 011). The rounds start `rise` below
+// the roof; their widths are given by the way u back. Beside the rear edge the lip leaves little room outside, and behind it the round
+// ends ahead of the joint in the jamb.
+const AHEAD = .014, AFT = .0045;
+const outerRound = pchipPts([[0, .017], [.87, .013], [.95, .007], [1, .001]]);
+const innerRound = pchipPts([[0, .012], [.06, .021], [.15, .029], [.30, .034], [.50, .034], [.80, .025], [.92, .016], [1, .012]]);
+
+// The round from the vane's upper border `mid` into the roof, at the fraction u of the way back. `turn` is its direction off the vane
+// in half turns, from the outer face over the front edge. `inward` is the normal of the inner face, `below` the vane's next point down.
+function roundUp({ p: mid, n: inward }, below, u, turn) {
+  const n = vScale(inward, -1), out = vNorm([n[0], n[1], 0]), ahead = [-out[1], out[0], 0];
+  const c = Math.cos(Math.PI * turn), d = Math.sin(Math.PI * turn);
+  const reach = 1 / Math.hypot(c / (c > 0 ? outerRound : innerRound).eval(u), d / (d > 0 ? AHEAD : AFT));
+  const skin = vNorm(vAdd(vScale(n, c), vScale(ahead, d))), level = vAdd(vScale(out, c), vScale(ahead, d));
+  const from = offset(mid, skin, VANE_HALF), end = offset(from, level, reach), roof = roofAt(end[0], end[1]);
+  // The last point lies just inside the roof and meets it along its slope.
+  const to = [end[0], end[1], roof.h + .0002], slope = [level[0], level[1], -vDot(level, roof.n) / roof.n[2]];
+  const leave = offset(from, vNorm(vSub(mid, below)), .55 * (to[2] - from[2])), arrive = offset(to, slope, -.55 * reach);
+  return linspace(0, 1, 8).map(t => ({ p: bezier(from, leave, arrive, to, t), n: t === 0 ? skin : t === 1 ? roof.n : undefined }));
+}
+
+// Joint of the tray's flange on the inner face (009) and the joints of the outer one (002), as lines of [s, h] in mm. The tyre hides
+// the outer joint behind -968; it is drawn on, level, to the rising lower edge.
+const INNER_JOINT = [[-1242, 124], [-1204, 108.8], [-1175, 102.3], [-1150, 97.6], [-1110, 91.3], [-1060, 89.7], [-954, 89.5]];
+const OUTER_JOINT = [[-1124, 49.7], [-1083, 49.1], [-1035, 48.8], [-968, 48.2], [-892, 48]];
+const FLANGE_JOINT = [[-1262, 74], [-1200, 64], [-1137, 58], [-1128, 54.5], [-1134, 48.4], [-1142, 42.2], [-1152, 37.2], [-1168, 31.4], [-1185, 29], [-1210, 29], [-1262, 28]];
+const alongVane = (face, line, sag = .0002) => {
+  const at = curveThrough(line.map(q => [...q, 0]), 1000, pchipPts), place = t => face(...at(t));
+  return spaced(t => [place(t).p], 0, at.end, sag, .06).map(place);
+};
 
 function addVane(mesh) {
-  // The shelf joins the outside of the vane in a flared socket, round
-  // at the trailing end. Place the rows of both skins on its boundary.
-  // The top turns up to the jamb as it clears the shelf. Leave a
-  // running clearance to the wheelhouse liner all the way across.
-  const crownLine = cubicPts([[0, .5896], [.14, .5910], [.34, .5952], [.57, .6007],
-    [.732, .6030], [.845, .60335], [.911, .6039], [1, .6071]]);
-  const n = 17, start = 6, end = start + n, u0 = .1485, u1 = .5455;
-  const foot = rim[0], m = foot.length - 1;
-  const cols = [...linspace(0, u0, start + 1), ...linspace(u0, u1, n + 1).slice(1), ...linspace(u1, 1, 15).slice(1)];
-  const rows = linspace(0, Math.PI, m + 1);
-  const first = 18, final = first + m;
-  const vane = cols.map(u => {
-    const f = clamp((u - u0) / (u1 - u0), 0, 1);
-    const blend = sstep5(.60, 1, f);
-    const lo = .299 + .010 * f - lerp(.0092, .010, blend);
-    const hi = .299 + .010 * f + lerp(.027, .010, blend);
-    const bend = -.0038 * sstep5(u0 - .044, u0, u) * sstep5(u0 + .044, u0, u) + .0123 * sstep5(u1 - .069, u1, u) * sstep5(u1 + .080, u1, u);
-    const heights = [
-      .0705, .072, .074, .077, .081, .086, .092, ...linspace(.099, lo, first - 6).slice(0, -1),
-      ...rows.map(t => lerp(lo, hi, .34 * t / Math.PI + .33 * (1 - Math.cos(t)))),
-      ...linspace(hi, .535, 15).slice(1), ...linspace(.542, .577, 6), ...linspace(.581, .611, 9),
-    ];
-    return heights.map((h, j) => {
-      const x = u + (j >= first && j <= final ? bend * Math.sin(rows[j - first]) : 0);
-      const drop = .035 * sstep5(.283, .129, x) * sstep5(.154, .0705, h);
-      const crown = (.611 - crownLine.eval(x)) * sstep5(.486, .611, h);
-      const p = vanePoint(x, h - crown - drop);
-      // Local stations remain perpendicular to the fillet across the foot.
-      const local = sstep5(.173, lo, h) * sstep5(.405, hi, h) * sstep5(.883, .624, x);
-      p[0] = lerp(p[0], lerp(LEAD_S, -.377, x), local);
-      p[1] = vaneWidth(p[0], p[2]);
-      return p;
-    });
+  const back = spaced(u => [0, .05, .15, .3, .6, .9].map(t => vanePoint(u, t)), 0, 1, .0005, .10);
+  const levels = (from, to) => spaced(t => [.04, .12, .2, .3, .5, .75, 1].map(u => vanePoint(u, t)), from, to, .0004, .10);
+  const up = [...levels(0, FOOT), ...levels(FOOT, 1).slice(1)], top = up.length - 1;
+  const net = back.map(u => up.map(t => { const [s, , h] = vanePoint(u, t); return vaneMiddle(s, h); }));
+  // The front edge is closed by the tray's end, which runs up it from the tray to where the sheet has its even thickness.
+  const covered = h => h > .055 && h < .525;
+  sheet(mesh, net, {
+    half: ([s, , h]) => halfVane(s, h),
+    open: (i, j, k, l) => (j !== top || l !== top) && (i + k > 0 || !(covered(net[0][j].p[2]) && covered(net[0][l].p[2]))),
   });
-  // Behind the tyre the same wall continues inboard of the wheelhouse
-  // and curls below the shelf. The bottom stays level until the scallop
-  // under the leading third of the vane (003, 004 and low rear 006).
-  const apron = [0, .012, .032, .062, .11, .18, .27, .38, .50, .63, .76, .88].map(u =>
-    vane[0].map(([s, , h]) => {
-      const roll = .018 * (1 - Math.sqrt(Math.max(0, 1 - Math.max(0, 1 - u / .105) ** 2)));
-      const z = h + roll * sstep5(.123, .0355, h);
-      const x = s - (1 - u) * apronReach(z);
-      return [x, vaneWidth(x, z), z];
-    }));
-  const socket = cols.map(() => []);
-  const opening = (i, j, p, normal) => {
-    i -= apron.length;
-    if (i < start || i > end || j < first || j > final) return false;
-    socket[i][j - first] = { p, n: normal };
-    return i > start && i < end && j > first && j < final;
-  };
-  carbonPlate(mesh, [...apron, ...vane], {
-    half: (_, i) => lerp(.00245, .00155, sstep5(.644, 1, cols[Math.max(0, i - apron.length)])), opening,
-  });
-  mesh.mirrored(() => attachShelf(mesh, socket.slice(start, end + 1), foot));
+  // Once round the top: the outer face forward, the front edge, the inner face back, the rear edge.
+  const round = (i, turn) => roundUp(net[i][top], net[i][top - 1].p, back[i], turn), last = back.length - 1, all = [...back.keys()];
+  const around = closeRing([...all.toReversed().map(i => round(i, 0)), round(0, 1 / 3), round(0, 2 / 3), ...all.map(i => round(i, 1)),
+    round(last, 4 / 3), round(last, 5 / 3)]);
+  loft(mesh, around[0].map((_, k) => around.map(column => column[k])), { ao: .85, ends: [false, false] });
+  // Two oval fixings of the shelf on the inner side, and those of the tray's flange at the vane's foot in the wheelhouse.
+  const fixings = [[-.752, .296, .0042], [-.908, .282, .0042], [-1.174, .0926, .0036], [-1.0955, .0801, .0036], [-1.0704, .0796, .0036]];
+  for (const [s, h, radius] of fixings) { const { p, n } = insideVane(s, h); screw(mesh, p, n, radius); }
+  addJoint(mesh, alongVane(insideVane, INNER_JOINT));
+  for (const line of [OUTER_JOINT, FLANGE_JOINT]) addJoint(mesh, alongVane(outsideVane, line));
 }
 
-function attachShelf(mesh, socket, foot) {
-  // Follow the small paint return with the actual section at the foot
-  // of the opening, easing the gauge toward the inboard end.
-  const x0 = foot[0].p[0], x1 = -.693, m = foot.length - 1;
-  const w = cubicPts([[x0, foot[0].p[1]], [-.920, .9500], [-.870, .9290], [-.806, .9000],
-    [-.742, .8715], [-.710, .8608], [x1, .8545]], -.40, -.515);
-  const z = cubicPts([[x0, foot[0].p[2]], [-.87, .2993], [-.78, .3029], [-.716, .3060], [x1, .30735]], .029, .020);
-  const edge = socket.map((_, i) => {
-    if (!i) return foot;
-    const x = lerp(x0, x1, i / (socket.length - 1));
-    const p = [x, w.eval(x), z.eval(x)], gauge = lerp(1, .73, sstep5(-.816, x1, x));
-    const angle = Math.atan(w.deriv(x)) - Math.atan(-.40);
-    const c = Math.cos(angle), s = Math.sin(angle);
-    const orient = ([x, y, h]) => [x * c - s * y, x * s + c * y, h];
-    return foot.map(a => ({
-      p: vAdd(p, vScale(orient(vSub(a.p, foot[0].p)), gauge)), n: orient(a.n),
-    }));
+// ---- Shelf --------------------------------------------------------------------------------------------
+
+// The floor of the opening: a thin sheet from the painted leg to the vane. 011 gives its plan, 003 and 004 its rear edge, which
+// turns along the vane and runs out into it, and 006 the lower front edge. Middle surface, in mm.
+const SHELF_HALF = .0016;
+const rearEdge = curveThrough([[-947, 961, 299], [-930, 948, 299], [-905, 932.5, 299.3], [-860, 909, 300.7], [-805, 881.5, 302.8], [-766, 863.5, 304.4], [-740, 854, 305.6],
+  [-715, 849, 306.6], [-690, 847.5, 307.4], [-660, 850, 308.2], [-630, 856.5, 308.8], [-600, 867, 309.2], [-565, 880, 309.5]]);
+const frontEdge = curveThrough([[-1149, 948, 298.5], [-1153, 930, 291], [-1157, 906, 283], [-1100, 822, 280], [-1043, 738, 278.5], [-988, 657, 277.5]], 1000, pchipPts);
+
+// Rows run from the leg (v = 0) to the vane (v = 1), u goes from the front edge to the rear one.
+function shelfPlace(u, v) {
+  const p = vLerp(frontEdge(v * frontEdge.end), rearEdge(v * rearEdge.end), u);
+  return v < 1 ? p : onVane(p[0], p[2]);
+}
+function shelfUp(u, v) {
+  const d = .004, along = vSub(shelfPlace(Math.min(1, u + d), v), shelfPlace(Math.max(0, u - d), v));
+  const n = vNorm(vCross(vSub(shelfPlace(u, Math.min(.999, v + d)), shelfPlace(u, Math.max(0, v - d))), along));
+  return n[2] > 0 ? n : vScale(n, -1);
+}
+
+// Rings of the shelf: across the flat sheet, then through the flare into the vane, to one that lies just inside the vane.
+const FLAT = linspace(0, 1, 9), FLARE = linspace(0, 1, 7).slice(1), LAST_RING = FLAT.length + FLARE.length;
+
+// Point { p, n } of ring k on the upper (side 1) or the lower face (-1). The sheet flares into the vane with a wide round above and a
+// tight one below, which shrink to nothing where the rear edge runs out.
+function shelfFace(u, side, k) {
+  const end = shelfPlace(u, 1), full = 1 - sstep(.45, 1, u), rise = side > 0 ? lerp(.003, .030, full) : lerp(.002, .012, full);
+  const start = 1 - Math.min(.5, rise / vLen(vSub(shelfPlace(u, .96), end)) * .04);
+  const onSheet = v => { const n = vScale(shelfUp(u, v), side); return { p: offset(shelfPlace(u, v), n, SHELF_HALF), n }; };
+  if (k < FLAT.length) return onSheet(start * FLAT[k]);
+  const onSkin = (h, out) => { const n = vaneNormal(end[0], h); return { p: offset(onVane(end[0], h), n, VANE_HALF + out), n }; };
+  const top = end[2] + side * (SHELF_HALF + rise);
+  if (k === LAST_RING) return onSkin(top, -.0003);
+  const a = onSheet(start), b = onSkin(top, .0001), corner = onSkin(end[2] + side * SHELF_HALF, 0).p, t = FLARE[k - FLAT.length];
+  return { p: bezier(a.p, vLerp(a.p, corner, .6), vLerp(b.p, corner, .6), b.p, t), n: vNorm(vLerp(a.n, b.n, t)) };
+}
+
+// Round edge of ring k at the front (u = 0) or the rear (u = 1), from the face `from` to the other, bulging in the plane of the sheet.
+function shelfHem(k, u, from) {
+  const [a, b] = [from, -from].map(side => shelfFace(u, side, k)), middle = vLerp(a.p, b.p, .5);
+  const half = vScale(vSub(a.p, b.p), .5), up = vNorm(half);
+  const back = vSub(a.p, shelfFace(u ? .97 : .03, from, k).p), out = vNorm(vSub(back, vScale(up, vDot(back, up))));
+  const bulge = k === LAST_RING ? 0 : SHELF_HALF * Math.min(1, SHELF_HALF / vLen(half));
+  return [.2, .5, .8].map(t => {
+    const c = Math.cos(Math.PI * t), d = Math.sin(Math.PI * t);
+    return { p: vAdd(middle, vAdd(vScale(half, c), vScale(out, bulge * d))), n: vNorm(vAdd(vScale(up, c), vScale(out, d))) };
   });
-  const skin = { zone: ZONE.CARBON, ao: .85, mirror: false };
-  emitLattice(mesh, edge, { ...skin, flip: true });
-  const underside = panelEdge('fenderF', 26).reverse();
-  const stations = [...underside.map(({ p }) => (underside[0].p[1] - p[1]) / .246), ...linspace(.16, 1, 9)];
-  const project = (v, n) => vSub(v, vScale(n, vDot(v, n)));
-  const fillet = (i, j) => {
-    const a = edge[i][j], b = socket[i][j], low = j === 0, f = i / (socket.length - 1);
-    const roll = sstep5(.66, 1, f);
-    const radius = j === m ? lerp(.0248, .009, roll) : .008;
-    const theta = Math.PI * j / m;
-    const dir = vNorm(project([Math.sin(theta), 0, -Math.cos(theta)], b.n));
-    const offset = vSub(b.p, a.p);
-    const atLip = sstep5(.77, 1, f);
-    const u = vNorm(project(vLerp(vNorm(offset), [.891, -.454, .017], atLip), a.n));
-    const length = vDot(offset, u);
-    const reach = lerp(Math.max(.002, length - radius), .0058, atLip);
-    const mid = vAdd(a.p, vScale(u, reach));
-    const w = lerp(Math.min(radius, vLen(vSub(b.p, mid)) * .82), .009, atLip);
-    const guide = vAdd(mid, vScale(u, .552 * w));
-    const back = vSub(b.p, vScale(dir, .552 * w));
-    const line = stations.map((t, k) => {
-      if (!k) return a;
-      if (low && !i && k < underside.length) return underside[k];
-      const lead = sstep5(0, .088, t) * sstep5(.275, .118, t);
-      const p = vLerp(a.p, mid, t);
-      p[0] += .00255 * lead * sstep5(.095, 0, f) * (low ? 0 : 1);
-      return { p };
-    });
-    for (let k = 1; k < 7; k++) line.push({ p: bezier(mid, guide, back, b.p, k / 7) });
-    line.push(b);
-    return line;
-  };
-  const loft = [
-    ...edge.slice(0, -1).map((_, i) => fillet(i, 0)),
-    ...foot.map((_, j) => fillet(edge.length - 1, j)),
-    ...edge.slice(0, -1).map((_, i) => fillet(i, m)).reverse(),
+}
+
+function addShelf(mesh) {
+  const us = [0, .02, .10, .25, .42, .58, .72, .84, .93, .98, 1];
+  loft(mesh, linspace(0, LAST_RING, LAST_RING + 1).map(k => closeRing([
+    ...us.map(u => shelfFace(u, 1, k)), ...shelfHem(k, 1, 1), ...us.toReversed().map(u => shelfFace(u, -1, k)), ...shelfHem(k, 0, -1),
+  ])), { ao: .85, ends: [true, false] });
+  // Joint across the edge just ahead of the flare (003, 004, 011).
+  const v = .72, p = shelfPlace(1, v), up = shelfUp(1, v), down = vScale(up, -1), out = vNorm(vSub(p, shelfPlace(.97, v)));
+  addJoint(mesh, [up, vNorm(vAdd(up, out)), out, vNorm(vAdd(down, out)), down].map(n => ({ p: offset(p, n, SHELF_HALF), n })));
+}
+
+// ---- Leg floor ----------------------------------------------------------------------------------------
+
+// Hollow inside the foot of the painted leg, from the shelf out to the leg's skin (011). Each row runs from the shelf's border over a
+// point that both ends of the round aim at to the inner edge of the lip, or to the inside of the skin ahead of it.
+function addLegFloor(mesh) {
+  const inner = curveThrough(lip.filter(row => row[0].p[2] < .33).map(row => row.at(-1).p), 1), onLip = share => inner(share * inner.end);
+  // Shelf's border and aim, in mm, then the end.
+  const metres = p => p.map(x => x / 1000);
+  const rows = [
+    [[-950, 948, 302], [-950, 956, 301.3], onLip(.04)], [[-975, 943, 301], [-972, 955, 301], onLip(.36)],
+    [[-1000, 938, 300], [-990, 955, 301], onLip(.62)], [[-1050, 928, 296.5], [-1035, 957, 300.5], onLip(1)],
+    [[-1105, 916.5, 291.5], [-1090, 958, 303], metres([-1070, 982, 326])], [[-1157, 905, 286.5], [-1152, 952, 306], metres([-1150, 973, 330])],
   ];
-  emitLattice(mesh, loft, skin);
-  // Leading radius in the wheel well. The top and underside spread
-  // into the same aperture on this side of the vane as on the other.
-  const lower = loft[0], upper = loft.at(-1);
-  const nose = lower.slice(underside.length - 1).map((a, k, arr) => {
-    if (k === arr.length - 1) return socket[0];
-    const b = upper[k + underside.length - 1];
-    const reach = (.00066 + .00152 * sstep5(.933, .921, a.p[1])) * sstep5(.697, .743, a.p[1]);
-    return foot.map((_, j) => {
-      if (!j) return a;
-      if (j === m) return b;
-      const t = Math.PI * j / m;
-      const p = vLerp(a.p, b.p, .34 * j / m + .33 * (1 - Math.cos(t)));
-      p[0] -= reach * Math.sin(t);
-      const flat = vLerp(socket[0][0].p, socket[0][m].p, .34 * j / m + .33 * (1 - Math.cos(t)));
-      const follow = vScale(vSub(socket[0][j].p, flat), sstep5(.762, .7, a.p[1]));
-      return { p: vAdd(p, follow) };
-    });
-  });
-  emitLattice(mesh, nose, skin);
+  emitLattice(mesh, rows.map(([start, aim, to]) => {
+    const from = metres(start), corner = metres(aim);
+    return linspace(0, 1, 7).map(t => bezier(from, vLerp(from, corner, 2 / 3), vLerp(to, corner, 2 / 3), to, t));
+  }), { zone: ZONE.PAINT, ao: .7, flip: true });
 }
 
-// Fence ahead of the rear wheel.
-const fenceTop = pchipPts([[.714, .043], [.739, .052], [.781, .086], [.825, .130],
-  [.885, .194], [.945, .260], [.992, .309], [1.018, .330], [1.045, .341],
-  [1.083, .346], [1.137, .350], [1.190, .352]]);
-const opening = pchipPts([[.714, 0], [.916, 0], [.924, .0025], [.928, .011],
-  [.939, .032], [.964, .069], [.983, .089], [1.006, .098], [1.041, .102],
-  [1.114, .104], [1.150, .100], [1.165, .093], [1.174, .074], [1.180, .019],
-  [1.183, .003], [1.186, 0], [1.190, 0]]);
-const fenceWidth = pchipPts([[.714, 1.0160], [.763, 1.0190], [.920, 1.0220],
-  [1.015, 1.0260], [1.119, 1.0315], [1.190, 1.0360]]);
-
-function addFence(mesh, bladeHeight) {
-  const ss = [...linspace(.714, .754, 7), ...linspace(.754, .907, 12).slice(1), ...linspace(.911, .942, 10), ...linspace(.945, 1.14, 17),
-    ...linspace(1.143, 1.173, 9), ...linspace(1.174, 1.190, 14)];
-  const flare = [];
-  const rows = ss.map((x, i) => {
-    const rear = sstep5(1.084, 1.190, x);
-    const station = h => x + rear * .047 * clamp((.35 - h) / .310, 0, 1) ** 2;
-    const wall = h => fenceWidth.eval(x) + .0031 * sstep5(.04, .31, h);
-    const low = bladeHeight(station(.04), wall(.04)) + .0023 + opening.eval(x);
-    const high = fenceTop.eval(x), r = .0086 * sstep5(.714, .754, x) * sstep5(.932, .915, x);
-    const blend = Math.min((high - low) * .46, .014);
-    const heights = [
-      ...linspace(0, Math.PI / 2, 6).map(a => low + blend * (1 - Math.cos(a))),
-      ...linspace(low + blend, high, 8).slice(1),
-    ];
-    flare[i] = heights.map((_, j) => r * (1 - Math.sin(Math.min(j, 5) * Math.PI / 10)));
-    return heights.map(h => [station(h), wall(h), h]);
-  });
-  carbonPlate(mesh, rows, {
-    half: .00185, ao: .84,
-    // Flare into a bonded shoe on both sides. Its bottom surface follows
-    // the local crossfall of the blade, even at the rolled ends.
-    gauge: (p, n, i, j) => {
-      const d = vScale(n, .00185);
-      if (!flare[i][j]) return d;
-      const sw = Math.sign(n[1]) * flare[i][j];
-      const dh = bladeHeight(p[0], p[1] + sw) - bladeHeight(p[0], p[1]);
-      return vAdd(d, [0, sw, dh]);
-    },
-  });
-}
-
-// Round heads on the service panel and the two short, recessed fixings on
-// the inside of the vane. Anchor them on the mould, including its slope.
-function addFixings(mesh, surface) {
-  function insert(p, n, rx, ry) {
-    const a = vNorm(vCross(n, [1, 0, 0])), b = vCross(n, a);
-    const edge = (x, y, z) => vAdd(p, vAdd(vScale(n, z), vAdd(vScale(a, x), vScale(b, y))));
-    const ring = [[1, -.0010], [1, .0001], [.90, .00045], [.52, .00045], [.46, .0001]];
-    const v0 = mesh.vertexCount, i0 = mesh.i.length;
-    const lid = mesh.v(edge(0, 0, .0001), n, ZONE.TRIM);
-    const back = mesh.v(edge(0, 0, -.001), vScale(n, -1), ZONE.TRIM);
-    let last;
-    for (const t of linspace(0, Math.PI * 2, 19)) {
-      const c = Math.cos(t), d = Math.sin(t), side = vNorm(vAdd(vScale(a, c / rx), vScale(b, d / ry)));
-      const normals = [vNorm(vSub(side, n)), side, n, n, vNorm(vSub(n, side))];
-      const row = ring.map(([r, h], j) => mesh.v(edge(rx * r * c, ry * r * d, h), normals[j], j < 4 ? ZONE.METAL : ZONE.TRIM, .72));
-      if (last) {
-        for (let j = 1; j < row.length; j++) mesh.quad(last[j - 1], row[j - 1], row[j], last[j]);
-        mesh.tri(lid, last.at(-1), row.at(-1));
-        mesh.tri(back, row[0], last[0]);
-      }
-      last = row;
-    }
-    mesh.mirrorRange(v0, i0);
-  }
-  for (const [s, v] of [[-.044, .371], [.1334, .366], [.341, .364]]) {
-    const { p, n } = surface.frame((s + .8) / 2, v);
-    insert(p, n, .00425, .00425);
-  }
-  const plate = analyticSurface((s, h) => [s, vaneWidth(s, h), h]);
-  for (const [s, h] of [[-.8665, .300], [-.9805, .287]]) {
-    const { p, n } = plate.frame(s, h);
-    insert(vAdd(p, vScale(n, .0024)), n, .005, .0026);
-  }
-}
-
-// The blade is carried across the open slot by swept ribs. The second rib
-// shares its outboard fastening with the clevis on the diagonal stay.
-function addStay(mesh, bladeHeight) {
-  const steel = ZONE.METAL;
-  const pin = (p, q, r) => emitRod(mesh, p, q, [[0, r], [1, r]], { zone: steel, nSect: 14 });
-  for (const [s, dx, width] of [[.159, .027, .994], [.531, .035, .995], [.772, .031, .992]]) {
-    const ribs = linspace(0, 1, 8).map(t => {
-      const w = lerp(.960, width, t), x = s + t * dx;
-      const z = bladeHeight(x, w);
-      const base = lerp(.057, z + .0008, sstep5(.04, .8, t));
-      const top = lerp(.065, z + .004, sstep5(.02, 1, t));
-      return linspace(0, 1, 3).map(a => [x - (1 - t) * .003 * a, w, lerp(base, top, a)]);
-    });
-    carbonPlate(mesh, ribs, { half: .0015 });
-  }
-  const head = [.4118, .9045, .2830], foot = [.5520, .9900, .0560];
-  const at = t => vLerp(head, foot, t);
-  pin(at(.058), at(.964), .0019);
-  pin(at(.061), at(.109), .0037);
-  pin(at(.933), at(1.007), .00385);
-  // A tapered socket where the stay enters the body.
-  const radii = [.0033, .0059, .0065, .0065, .0063, .0061, .0058, .0055, .0052];
-  emitRod(mesh, head, foot, linspace(-.014, .071, radii.length).map((t, i) => [t, radii[i]]), { zone: ZONE.CARBON, nSect: 18 });
-  pin(at(.071), at(.080), .0051);
-  const shoe = linspace(-.016, .016, 5).map(ds => linspace(-.005, .013, 5).map(dw => {
-    const x = foot[0] + ds, w = foot[1] + dw;
-    return [x, w, bladeHeight(x, w) + .0019];
-  }));
-  carbonPlate(mesh, shoe, { half: .00115, zone: steel });
-  for (const sign of [-1, 1]) {
-    const lug = linspace(-.0085, .0085, 15).map(ds => {
-      const s = foot[0] + ds, w = foot[1] + sign * .0047;
-      const base = bladeHeight(s, w) + .0028;
-      const top = foot[2] + .005 * Math.sqrt(1 - (ds / .0088) ** 2);
-      return linspace(0, 1, 4).map(t => [s, w, lerp(base, top, t)]);
-    });
-    carbonPlate(mesh, lug, { half: .0012, zone: steel });
-  }
-  const eye = dw => vAdd(foot, [0, dw, 0]);
-  pin(eye(-.0072), eye(.0072), .0030);
-}
-
-function addSideCarbon(mesh, bladeHeight, surface) {
+function addSideCarbon(mesh) {
   addVane(mesh);
-  addMouthLip(mesh);
-  addFence(mesh, bladeHeight);
-  addStay(mesh, bladeHeight);
-  addFixings(mesh, surface);
+  addShelf(mesh);
+  addLegFloor(mesh);
+  addMouth(mesh);
 }
 
-export { addSideCarbon, carbonPlate, roofEdge, vaneWidth };
+export { addSideCarbon, insideVane, vaneFront, vaneWidth };

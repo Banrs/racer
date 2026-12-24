@@ -8,7 +8,7 @@
 // AI cars pass through here with AI_ASSISTS (race.js): with steerHelp 0 and no hands on the wheel they skip the hands
 // rate limit and use steerTauAI.
 import { clamp, saturate, lerp } from '../core/math.js';
-import { wheelSurface, tireMu, driveLimit, slipLoadScale } from './tire.js';
+import { wheelSurface, tireMu, driveRatio, driveLimit, slipLoadScale } from './tire.js';
 
 const AID_PRESETS = {
   off: { abs: 0, tc: 0, sc: 0, steerHelp: 0 },
@@ -187,7 +187,7 @@ function applyAids(car, dt, u, vbx, st, thr, brk, dir, shifting) {
       for (let i = 0; i < 2; i++) {
         const wheel = W[i], surface = wheelSurface(wheel);
         capacity += Math.max(0, wheel.load) * tireMu(car.tire, wheel.load) * surface.mu
-          * surface.cornerEase * wheel.gripScale;
+          * surface.cornerEase * wheel.gripScale * (wheel.wetK ?? 1);
       }
       // (filtered over ~0.1 s: a kerb or a bump moving the load between the fronts must not shake the steering)
       capacity = car._fcap = car._fcap > 0 ? car._fcap + (capacity - car._fcap) * (E.fcap ??= 1 - Math.exp(-dt / 0.1)) : capacity;
@@ -278,7 +278,7 @@ function applyAids(car, dt, u, vbx, st, thr, brk, dir, shifting) {
     for (let i = 2; i < 4; i++) {
       const w = W[i]; if (!(w.load > 0)) continue;
       const lim = driveLimit(car.tire, w, mean);
-      if (T.ellipse) { const ce = wheelSurface(w).cornerEase, fs = (w.Fs || 0) / ce; cap += Math.sqrt(Math.max(lim * lim * 0.04, lim * lim - fs * fs)); }
+      if (T.ellipse) { const ce = wheelSurface(w).cornerEase, fs = (w.Fs || 0) * driveRatio(car.tire, mean) / ce; cap += Math.sqrt(Math.max(lim * lim * 0.04, lim * lim - fs * fs)); }
       else cap += lim;
     }
     // (it falls at up to 6 /s (7 on a loose surface) and rises at up to 4 /s of itself: a wheel dropping onto the grass

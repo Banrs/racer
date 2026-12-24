@@ -8,6 +8,7 @@
 // Infinite spatial resolution, 0 3D textures, 0 GPU compute passes, and batched low-churn ground height updates.
 import { gpu, texture, uniformBuffer } from '../gpu/device.js';
 import { WGSL_CAR_PROFILE } from './carProfile.js';
+import { SURF } from '../world/track/track.js';
 
 const GN = 128;                   // ground map cells per side
 const GH = 2;                     // ground map cell size (m) -> 256 x 256 m coverage around camera
@@ -201,10 +202,17 @@ class AirFlow {
         const wz = (z0 + j + 0.5) * GH;
         const row = j * w * 2;
         for (let i = 0; i < w; i++) {
-          const r = track.surface((x0 + i + 0.5) * GH, wz, this.hint, q);
-          this.hint = q.i;
-          scr[row + i * 2] = r.y;
-          scr[row + i * 2 + 1] = r.type;
+          const wx = (x0 + i + 0.5) * GH;
+          let y, type;
+          if (track.surveyRoad) {                                 // as Track.surface has it, without the place on the lap
+            const g = track.surveyedGround(wx, wz);
+            y = g.y; type = g.material < 0 ? SURF.GRASS : g.material;
+          } else {
+            track.surface(wx, wz, this.hint, q);
+            this.hint = q.i; y = q.y; type = q.type;
+          }
+          scr[row + i * 2] = y;
+          scr[row + i * 2 + 1] = type;
         }
       }
       // Split across toroidal X and Z wrap boundaries (at most 4 batched writeTexture calls!)

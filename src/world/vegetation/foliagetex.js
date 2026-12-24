@@ -435,6 +435,18 @@ function build(layer) {
   return P;
 }
 
+// Mean of the thickness channel over a layer's leaves and twigs, by area.
+function meanThinness({ v, i }) {
+  let sum = 0, area = 0;
+  const x = (k) => v[k * 11] + v[k * 11 + 3], y = (k) => v[k * 11 + 1] + v[k * 11 + 4];
+  for (let q = 0; q < i.length; q += 3) {
+    const a = i[q], b = i[q + 1], c = i[q + 2];
+    const s = Math.abs((x(b) - x(a)) * (y(c) - y(a)) - (x(c) - x(a)) * (y(b) - y(a)));
+    area += s; sum += s * (v[a * 11 + 7] + v[b * 11 + 7] + v[c * 11 + 7]) / 3;
+  }
+  return sum / Math.max(area, 1e-9);
+}
+
 const BAKE_WGSL = /* wgsl */`
 struct BU { fat: vec4f }
 @group(0) @binding(0) var<uniform> bu: BU;
@@ -538,9 +550,10 @@ async function createFoliageTextures() {
     const ubo = [0, 1].map((f) => buffer('foliage-fat', new Float32Array([f, 0, 0, 0]), GPUBufferUsage.UNIFORM));
     const groups = ubo.map((b) => bindGroup(pipe, 0, [b]));
     const enc = gpu.device.createCommandEncoder();
-    const temp = [msaa.msA, msaa.msN, msaa.msD, ...ubo];
+    const temp = [msaa.msA, msaa.msN, msaa.msD, ...ubo], thinness = [];
     for (let L = 0; L < FOLIAGE_LAYERS; L++) {
       const P = build(L);
+      thinness.push(meanThinness(P));
       const vb = vertexBuffer('foliage-vb', new Float32Array(P.v));
       const ib = indexBuffer('foliage-ib', new Uint32Array(P.i));
       temp.push(vb, ib);
@@ -557,7 +570,7 @@ async function createFoliageTextures() {
     buildMips(enc, down, albedo, normal, FOLIAGE_LAYERS, mips);
     gpu.device.queue.submit([enc.finish()]);
     for (const t of temp) t.destroy();
-    return cachedFoliage = { albedo, normal };
+    return cachedFoliage = { albedo, normal, thinness };
   });
 }
 

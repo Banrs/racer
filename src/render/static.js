@@ -194,7 +194,7 @@ fn flagFold(p: vec3f, uv: vec2f, time: f32) -> vec3f {
     let col = P.cell % ${CROWD.COLS}.0; let rw = floor(P.cell / ${CROWD.COLS}.0);
     o.uv = vec2f((col + 0.5 + side * P.flip * 0.4) / ${CROWD.COLS}.0, (rw + 1.0 - topv * tall) / ${CROWD.ROWS}.0);
     o.normal = f;
-    o.aux = vec4f(seat, row, 0.0, 0.0);
+    o.aux = vec4f(seat, row, P.flip, 0.0);
   } else if (i32(o.mat + 0.5) == ${SM.FLAG}) {
     let n = v.normal.xyz;
     let k = flagFold(v.pos, v.uv, view.camPos.w);
@@ -413,7 +413,8 @@ fn standSeat(u: f32, tint: vec3f) -> vec3f {
       let shade = sat(tb.b * inv * 1.25);
       let nxy = clamp((tb.rg * inv - 0.5) * 2.0, vec2f(-1.0), vec2f(1.0));
       let f = normalize(in.normal);
-      s.N = normalize(vec3f(f.z, 0.0, -f.x) * nxy.x + vec3f(0.0, nxy.y, 0.0) + f * sqrt(max(1.0 - dot(nxy, nxy), 0.04)));
+      // (aux.z: -1 where the card is mirrored, and its baked normal with it)
+      s.N = normalize(vec3f(f.z, 0.0, -f.x) * (nxy.x * in.aux.z) + vec3f(0.0, nxy.y, 0.0) + f * sqrt(max(1.0 - dot(nxy, nxy), 0.04)));
       s.albedo = c * mix(1.0, shade, 0.55);
       s.roughness = 0.78; s.ao = shade * mix(0.6, 1.0, smoothstep(0.2, 1.1, hgt));
       if (ta.g * inv > 0.6) { s.roughness = 0.6; }

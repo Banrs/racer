@@ -222,6 +222,7 @@ ${WGSL_LIGHTS_DIFFUSE}
 @group(0) @binding(24) var<uniform> lightU: LightU;
 @group(0) @binding(25) var<storage, read> staticLights: array<Light>;
 @group(0) @binding(26) var<storage, read> lightCells: array<vec4u>;
+@group(0) @binding(27) var pavingTex: texture_2d<f32>;    // share paved, 1 where with slabs (grounds.js)
 ${WGSL_SHADOW_TAP}
 ${WGSL_DOME_UV}
 ${WGSL_SKY_RAD}
@@ -254,11 +255,38 @@ fn shade(p: vec3f, N: vec3f, alb: vec3f, emis: vec3f, rd: vec3f, up: vec3f, nUp:
   var sun = vec3f(0.0);
   if (ndl > 0.0 && hasSun(view.sunColor.rgb, view.pad.y)) { sun = view.sunColor.rgb * (ndl * sunVis(p + N * 0.06)); }
   let pr = ddgiIrradiance(p, N, -rd);
-  // (up is this workgroup's shared sample of the zenith, also looked up as N on flat ground)
+  // (up is this workgroup's shared sample of the zenith, also taken for N on the ground)
   var openSky = up;
   if (!nUp) { openSky = textureSampleLevel(irrSky, lin, N, 0.0).rgb; }
   let ind = pr.rgb + openAmbient(openSky, up, N) * (1.0 - pr.a);
   return alb * (sun / PI + ind) + emis + staticLightsDiffuse(p, N, alb);
+}
+struct ProbeGround { alb: vec3f, n: vec3f }
+// The land where a probe's ray meets it. Beyond the barriers the paddocks, aprons and promenades have the tone of
+// their paving (terrain.js lays it by the same maps), else the stands and garages on them were lit green from below,
+// and a bank faces the light by its own slope. (Not within 6 m of the barrier: there the height map steps down under
+// the corridor's mesh.)
+fn probeGround(hp: vec3f) -> ProbeGround {
+  var g = ProbeGround(groundAlbedo(hp), vec3f(0.0, 1.0, 0.0));
+  let uv = nearUV(hp.xz);
+  let m = vec2i(textureDimensions(nearInfo)) - 1;
+  let i = clamp(vec2i(uv * vec2f(m + 1)), vec2i(0), m);
+  let info = textureLoad(nearInfo, i, 0);
+  if (info.y <= 0.0) { return g; }
+  if (info.y > 6.0) {
+    let hl = textureLoad(heightNear, clamp(i - vec2i(1, 0), vec2i(0), m), 0).r;
+    let hr = textureLoad(heightNear, clamp(i + vec2i(1, 0), vec2i(0), m), 0).r;
+    let hd = textureLoad(heightNear, clamp(i - vec2i(0, 1), vec2i(0), m), 0).r;
+    let hu = textureLoad(heightNear, clamp(i + vec2i(0, 1), vec2i(0), m), 0).r;
+    g.n = normalize(vec3f(hl - hr, 2.0 * ff.nearSize / f32(m.x + 1), hd - hu));
+  }
+  let pv = textureSampleLevel(pavingTex, lin, uv, 0.0).rg;
+  let apron = smoothstep(1.55, 1.95, info.w);
+  let laid = smoothstep(0.35, 0.65, pv.r) * (1.0 - smoothstep(0.028, 0.036, 1.0 - g.n.y));      // (no paving climbs a bank)
+  let slabs = smoothstep(0.35, 0.65, pv.g) * (1.0 - apron);
+  let tone = mix(vec3f(0.09, 0.088, 0.085), vec3f(0.33, 0.325, 0.31), slabs) * mix(1.0, 0.6, sat(view.misc.w * 1.6));
+  g.alb = mix(g.alb, tone, max(apron, laid));
+  return g;
 }
 // set by traceProbe: the distance to the venue triangle the ray met (1e9 when it met none)
 var<private> venueT = 1e9;
@@ -281,7 +309,7 @@ fn traceProbe(ro: vec3f, rd: vec3f, reach: f32, up: vec3f, h0: f32) -> vec4f {
     else { Lr = vec3f(0.055, 0.08, 0.03) * (view.sunColor.rgb * max(view.sunDir.y, 0.0) * view.sunDir.w / PI + up); }
   } else if (kind == 1) {
     if (hp.y < ff.lake) { Lr = lakeRad(rd, up); }
-    else { Lr = shade(hp, vec3f(0.0, 1.0, 0.0), groundAlbedo(hp), vec3f(0.0), rd, up, true); }
+    else { let g = probeGround(hp); Lr = shade(hp, g.n, g.alb, vec3f(0.0), rd, up, true); }
   } else {
     // a venue triangle: the average colour and glow of its material (rtscene.js venueMaterial)
     let tb = u32(ddU.upd.z) + u32(vh.tri) * 4u;
@@ -290,7 +318,10 @@ fn traceProbe(ro: vec3f, rd: vec3f, reach: f32, up: vec3f, h0: f32) -> vec4f {
     if (dot(Nh, rd) > 0.0) { Nh = -Nh; }
     let uv = vec2f(t1.w, t2.w) * (1.0 - vh.u - vh.v) + t3.xy * vh.u + t3.zw * vh.v;
     let vm = venueMaterial(bitcast<u32>(t0.w), uv, false);
-    Lr = shade(hp, Nh, vm.alb, vm.emis, rd, up, false);
+    // (a probe takes the sheen as spread light: bare zinc has little other, and sends back about half in all. A metal's
+    // sheen has the metal's own tint, which venueMaterial keeps in alb, 0.3 for untinted zinc)
+    let sheen = select(vec3f(vm.f0), vm.alb * (vm.f0 / 0.3), vm.f0 > 0.3);
+    Lr = shade(hp, Nh, vm.alb * (1.0 - vm.f0) + 0.75 * sheen, vm.emis, rd, up, false);
   }
   // the forest on the way, in its own light
   let T = canopyPass(ro, rd, t);
@@ -586,6 +617,7 @@ class DDGI {
       T.stDep.createView({ dimension: '2d-array' }), T.stMeta, res.rt.scene, res.signTex, res.terrain.heightNear, res.terrain.nearInfo,
       res.terrain.forest, res.farfield.ubo, res.farfield.horizonView, res.shadows.ubo, res.shadows.arrayView, sampler('shadow'),
       A.irrSkyView, A.ubo, A.skyTex, res.clouds.domeView, sampler('linearRepeat'), L.ubo, L.staticBuf, L.cellBuf,
+      res.terrain.paving,
     ], 'ddgi-update');
   }
   // A new world: every probe is forgotten.

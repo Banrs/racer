@@ -11,7 +11,7 @@
 //   isF1, straightMode, overtake, energyName, tyres { temp, state }
 import { clamp } from '../core/math.js';
 import { DISPLAY_SIZE } from '../render/cars.js';
-import { DASH, gearText, fmtClock, fmtGap, fmtRun } from './settings.js';
+import { DASH, gearText, fmtClock, fmtGap, fmtLap, fmtRun } from './settings.js';
 
 const AERO_SHORT = { high: 'HIGH DF', low: 'LOW DRAG', brake: 'AIR BRAKE' };
 const INK = '#f3efe8', DIM = '#8d93a3', HOT = '#ffc39a', ICE = '#9fd8ff', GREEN = '#62e6a0', AMBER = '#ffc45c', PANEL = '#04060b';
@@ -19,11 +19,13 @@ const FACE = 'Archivo, "Helvetica Neue", Arial, sans-serif';
 // The grid: a narrow column on each side of the gear, over the battery's bar.
 const SIDE = 134, ROW = [96, 160, 236], BAR = [10, 246, 492, 48];
 const LAP_SHOWN = 4;      // s: how long the lap just finished stays up before the new one's clock
+const FIGURES = 200;      // ms: how often the gap and the delta change, slow enough to read their last digit
+const LAMP = 250;         // ms: how long an aid's lamp stays lit after it last cut in, so that it does not flicker
 
 // The steering wheel's screen, one page laid out as a racing car's is: the lap time over a big gear in the middle, speed,
 // lap and the left tyres down one side, the gap, the place and the right tyres down the other, and the battery along the
-// foot. Drawn in the game's own type and colours, on a black panel.
-function drawDisplay(ctx, s, v, unit) {
+// foot. Drawn in the game's own type and colours, on a black panel. h: what update() holds between its ticks.
+function drawDisplay(ctx, s, v, unit, h) {
   const W = DISPLAY_SIZE[0], H = DISPLAY_SIZE[1], MID = W / 2, LEFT = SIDE / 2, RIGHT = W - SIDE / 2;
   const type = (weight, px, color, stretch) => {
     ctx.font = weight + ' ' + px + 'px ' + FACE; ctx.fontStretch = stretch || 'condensed'; ctx.fillStyle = color; ctx.textAlign = 'center';
@@ -48,25 +50,25 @@ function drawDisplay(ctx, s, v, unit) {
   ctx.fillRect(0, ROW[1], SIDE, 2); ctx.fillRect(W - SIDE, ROW[1], SIDE, 2);
 
   // the middle: the lap time, the difference to the best lap, the gear
-  const held = racing && s.lastLap > 0 && s.lapTime < LAP_SHOWN, clock = fmtRun(held ? s.lastLap : racing ? s.lapTime : 0);
+  const held = s.lastLap > 0 && (s.phase === 'finished' || (racing && s.lapTime < LAP_SHOWN)), clock = held ? fmtLap(s.lastLap) : fmtRun(racing ? s.lapTime : 0);
   num(held ? clock : clock.slice(0, -2), MID, 48, 48, held && s.lastLap <= s.bestLap ? GREEN : INK, 226);
-  if (racing && Number.isFinite(s.delta)) num(fmtGap(s.delta, 2), MID, 84, 31, s.delta < 0 ? GREEN : AMBER, 200);
+  if (racing && Number.isFinite(h.delta)) num(fmtGap(h.delta, 2), MID, 84, 31, h.delta < 0 ? GREEN : AMBER, 200);
   else cap('LAP TIME', MID, 80);
   type(800, 142, shift ? HOT : INK); ctx.fillText(gearText(s.gear), MID, 203);
   const mode = s.isF1 ? (s.straightMode ? 'STRAIGHT' : 'CORNER') : AERO_SHORT[s.aeroMode], low = s.aeroMode === 'low' || (s.isF1 && s.straightMode);
   cap(s.isF1 && s.overtake ? 'OVERTAKE' : mode, MID, 227, s.isF1 && s.overtake ? (s.overtake === 2 ? GREEN : ICE) : low ? ICE : s.aeroMode === 'brake' ? AMBER : DIM);
   // driver aids at work
-  if (s.tc) cap('TC', SIDE + 30, 124, AMBER);
-  if (s.abs) cap('ABS', W - SIDE - 34, 124, AMBER);
+  if (h.tc) cap('TC', SIDE + 30, 124, AMBER);
+  if (h.abs) cap('ABS', W - SIDE - 34, 124, AMBER);
 
   // the sides: speed and the gap to the car ahead (for the leader, to the one behind)
   num(String(v), LEFT, 58, 62, INK, 118); cap(unit.toUpperCase(), LEFT, 84);
-  const rival = racing ? s.gapAhead || s.gapBehind : null, gap = rival && Number.isFinite(rival.gap) ? Math.abs(rival.gap) : -1;
+  const gap = racing && Number.isFinite(h.gap) ? Math.abs(h.gap) : -1;
   num(gap < 0 ? DASH : gap < 100 ? gap.toFixed(1) : String(Math.round(gap)), RIGHT, 58, 62, gap < 0 ? DIM : INK, 118);
   if (gap < 0) cap('GAP', RIGHT, 84);
   else {
-    cap(rival.code, RIGHT + 9, 84);
-    const x = RIGHT - 34, up = rival === s.gapAhead ? 1 : -1;      // (an arrow up the road, or back down it)
+    cap(h.code, RIGHT + 9, 84);
+    const x = RIGHT - 34, up = h.ahead ? 1 : -1;      // (an arrow up the road, or back down it)
     ctx.beginPath(); ctx.moveTo(x - 7, 77 + 6 * up); ctx.lineTo(x + 7, 77 + 6 * up); ctx.lineTo(x, 77 - 7 * up); ctx.fill();
   }
   // lap (a timed race counts down its time: 0:00 from when it is up) and place
@@ -91,14 +93,25 @@ function createOnboard(units) {
   const mctxs = levels.map((c, m) => { const x = c.getContext('2d'); if (m) x.imageSmoothingQuality = 'high'; return x; });
   const dctx = mctxs[0];
   const display = { size: DISPLAY_SIZE, levels, dirty: false };
-  let last = 0;
+  const held = { delta: null, gap: null, code: '', ahead: false, tc: false, abs: false };
+  let last = 0, figuresAt = -Infinity, tcAt = -Infinity, absAt = -Infinity, gear = null, shift = false;
 
   function update(s, now) {
-    // quick in the cockpit, a slow tick otherwise (it is still on the wheel, far away)
-    if (!s.wheelDisplay || now - last < (s.view === 'cockpit' ? 50 : 500)) return;
-    last = now;
+    // (the aids are watched every frame: they cut in for less than a tick)
+    if (s.tc) tcAt = now;
+    if (s.abs) absAt = now;
+    // quick in the cockpit (a new gear and the shift light do not wait for the tick), a slow tick otherwise (it is
+    // still on the wheel, far away)
+    const cockpit = s.view === 'cockpit', prompt = cockpit && (s.gear !== gear || (s.shift && !shift));
+    if (!s.wheelDisplay || (!prompt && now - last < (cockpit ? 50 : 500))) return;
+    last = now; gear = s.gear; shift = s.shift;
+    held.tc = now - tcAt < LAMP; held.abs = now - absAt < LAMP;
+    if (now - figuresAt >= FIGURES) {
+      const rival = s.gapAhead || s.gapBehind;
+      figuresAt = now; held.delta = s.delta; held.gap = rival ? rival.gap : null; held.code = rival ? rival.code : ''; held.ahead = !!s.gapAhead;
+    }
     const [scale, unit] = units();
-    drawDisplay(dctx, s, Math.round(s.speed * scale), unit);
+    drawDisplay(dctx, s, Math.round(s.speed * scale), unit, held);
     for (let m = 1; m < 3; m++) mctxs[m].drawImage(levels[m - 1], 0, 0, levels[m].width, levels[m].height);
     display.dirty = true;
   }

@@ -38,9 +38,10 @@ class Flashback {
     this.back = 0;                            // rewind time owed
     this.used = 0;                            // flashbacks taken this run
     this.active = false;
+    this.car = null;                          // the car whose previous pose a rewind has borrowed (_blend)
   }
 
-  clear() { this.ring.length = 0; this.acc = this.interval; this.back = 0; this.used = 0; this.active = false; }
+  clear() { this.ring.length = 0; this.acc = this.interval; this.back = 0; this.used = 0; this.active = false; this.car = null; }
 
   record(car, race, dt, game) {
     this.acc += dt;
@@ -78,11 +79,31 @@ class Flashback {
       game.sectorClear = snap.game.sectorClear;
       if (game.trace && snap.game.trace) game.trace.set(snap.game.trace);
     }
+    this._blend(car, race, snap.car, this.ring[this.ring.length - 2]?.car);
     this.acc = 0;                             // the restored state is the newest snapshot
     return true;
   }
 
-  release() { this.active = false; this.back = 0; }
+  // Draws the rewind between two snapshots: the older one stands in as the car's previous pose, and race.alpha (worked
+  // out anew by the next race step) runs back to it. Not across a jump (a car put back on the track).
+  _blend(car, race, a, b) {
+    race.alpha = 1;
+    this.car = car;
+    if (!b || Math.hypot(a.pos[0] - b.pos[0], a.pos[1] - b.pos[1], a.pos[2] - b.pos[2]) > 12) return;
+    car.pPos.set(b.pos); car.pQuat.set(b.quat);
+    b.wheels.forEach((o, i) => { const w = car.wheels[i]; w.pComp = o.comp; w.pSpin = o.spin; w.pSteer = o.steer; });
+    race.alpha = 1 - this.back / this.interval;
+  }
+
+  // (the run resumes from the newest snapshot itself, its own previous pose given back)
+  release() {
+    if (this.active && this.car) {
+      const c = this.car, a = this.ring[this.ring.length - 1].car;
+      c.pPos.set(a.pPos); c.pQuat.set(a.pQuat);
+      a.wheels.forEach((o, i) => { const w = c.wheels[i]; w.pComp = o.pComp; w.pSpin = o.pSpin; w.pSteer = o.pSteer; });
+    }
+    this.active = false; this.back = 0; this.car = null;
+  }
 }
 
 export { Flashback };

@@ -59,9 +59,11 @@ test('a car drives out through an opening: no invisible wall at the run width', 
 
 test('a car beyond a barrier meets its back face, not put back through it', () => {
   const st = (open[1] + 30) % n, w = W[st];
-  drive(st, sg * (w + 4), -OUT, 8, 2);
+  const hits = drive(st, sg * (w + 4), -OUT, 8, 2);
   assert.ok(sg * car.d > w, `still beyond the barrier (${(sg * car.d).toFixed(2)} m vs ${w.toFixed(2)})`);
-  assert.ok(sg * car.d < w + 4, 'it reached the barrier');
+  // (the ground falls away from the barrier here: afterwards the car rolls back down it)
+  assert.ok(hits > 0, 'it reached the barrier');
+  assert.ok(car.speed < 2, `and was stopped by it (${car.speed.toFixed(1)} m/s)`);
 });
 
 test('a car running along the opening meets the barrier\'s start along the track', () => {

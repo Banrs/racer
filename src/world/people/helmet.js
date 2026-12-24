@@ -90,11 +90,13 @@ function buildHelmet() {
     disc(s * POST.t, POST.y, 0.0105, 0.0022, Z.RUBBER, 0.0008);
     disc(s * POST.t, POST.y, 0.0062, 0.0105, Z.METAL, 0.0008);
   }
-  // a rounded slab on the shell, for catches, tabs and vents: between angles t0..t1 and heights y0..y1, h(u, v) thick
+  // a rounded slab on the shell, for catches, tabs and vents: between angles t0..t1 and heights y0..y1, h(u, v) thick. Its
+  // pattern is its place on the shell, so that the paint runs on over it
   const pad = ([t0, t1, y0, y1], h, zone, { rows = 8, cols = 16, slant = 0, round = 3 } = {}) => M.grid(rows + 2, cols + 2, zone, (_, __, r, c) => {
     const x = 2 * clamp01((c - 1) / cols) - 1, y = 2 * clamp01((r - 1) / rows) - 1, n = 2 * round, rim = r === 0 || c === 0 || r === rows + 2 || c === cols + 2;
     const k = max(abs(x), abs(y)) / (Math.pow(Math.pow(x, n) + Math.pow(y, n), 1 / n) || 1), u = (x * k + 1) / 2, v = (y * k + 1) / 2;
-    return [...lifted(lerp(t0, t1, u) + slant * y * k, lerp(y0, y1, v), rim ? -0.001 : h(u, v)), u, v];
+    const t = lerp(t0, t1, u) + slant * y * k, at = lerp(y0, y1, v);
+    return [...lifted(t, at, rim ? -0.001 : h(u, v)), t, at];
   }, { flip: true, step: [4, 4] });
   pad([-0.60, -0.44, -0.0475, -0.0365], () => 0.0062, Z.RUBBER, { rows: 4, cols: 8 });
   // tear-off tabs on the visor's right edge
@@ -112,9 +114,9 @@ function buildHelmet() {
   }
   // ---- behind: exhaust slots under a spoiler that carries the crown's line on past the shell
   M.grid(16, 44, Z.SHELL, (v, u) => {
-    const x = u * 2 - 1, t = PI + x * 0.78, f = Math.pow(max(0, 1 - x * x), 0.6), s = v <= 0.5 ? v * 2 : 2 - v * 2, under = v > 0.5;
-    const p = lifted(t, lerp(0.092, 0.060, s) - (under ? 0.010 * (1 - s) : 0), under ? -0.001 : 0.0006), out = f * 0.0165 * s * s, l = hypot(p[0], p[2]);
-    return [p[0] * (1 + out / l), p[1] + f * (0.0075 * s * s - (under ? 0.0022 * s : 0)), p[2] * (1 + out / l), t, 0.08];
+    const x = u * 2 - 1, t = PI + x * 0.78, f = Math.pow(max(0, 1 - x * x), 0.6), s = v <= 0.5 ? v * 2 : 2 - v * 2, under = v > 0.5, at = lerp(0.092, 0.060, s);
+    const p = lifted(t, at - (under ? 0.010 * (1 - s) : 0), under ? -0.001 : 0.0006), out = f * 0.0165 * s * s, l = hypot(p[0], p[2]);
+    return [p[0] * (1 + out / l), p[1] + f * (0.0075 * s * s - (under ? 0.0022 * s : 0)), p[2] * (1 + out / l), t, at];
   }, { step: [2, 4] });
   for (const s of [1, -1]) pad([PI + s * 0.26 - 0.17, PI + s * 0.26 + 0.17, 0.018, 0.030], () => 0.0010, Z.VENT, { rows: 4, cols: 12 });
   pad([PI - 0.34, PI + 0.34, -0.098, -0.074], (u, v) => 0.0006 + 0.0062 * Math.pow(sin(PI * clamp01(u)), 0.5) * ease(1, 0.1, v), Z.SHELL, { rows: 8, cols: 24, round: 2 });

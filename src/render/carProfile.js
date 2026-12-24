@@ -39,6 +39,7 @@ function occluderData() {
   data.sectors = new Uint32Array(data.buffer, SECTOR_OFFSET * 4);
   data.bounds = new Float32Array(MAX_CAR_OCC);                        // radius of the sphere round each car
   data.casters = new Float32Array(MAX_CAR_OCC);                       // what goes with its z axis (WGSL_CAR_U)
+  data.places = [];                                                   // which of all the cars each one is (ssr.js)
   return data;
 }
 function bin(d) { return Math.max(0, Math.min(BINS - 1, Math.floor(d / BIN_M + BINS / 2))); }

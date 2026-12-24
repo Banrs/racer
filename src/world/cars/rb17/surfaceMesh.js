@@ -1,577 +1,304 @@
-// Triangulate in the parameter plane, then choose density and diagonals
-// on the car. Trims are mandatory edges and never pick up grid crossings.
-import { vDot, vSub, vAdd, vScale, vNorm, vCross, clamp } from './cad.js';
+// Triangles for a face cut from a curved sheet. Its inside is covered by cells that follow the sheet's own two directions:
+// short across a bend and long beside it, so that rows of triangles run along every crease. A belt of triangles joins the
+// cells to the cut edges, whose stations are given. Every vertex lies on the sheet and carries its normal.
+import { clamp, vDot, vLen, vSub } from './cad.js';
 
-const next = e => (e % 3 === 2 ? e - 2 : e + 1);
-const prev = e => (e % 3 === 0 ? e + 2 : e - 1);
-const orient = (a, b, c) => (b.u - a.u) * (c.v - a.v) - (b.v - a.v) * (c.u - a.u);
+// Most that a flat triangle may differ from the sheet: distance and longest edge in metres, normal in radians. In a bend of
+// small radius a highlight moves by the turn times the radius, so the normal may be off by SHIFT over the radius.
+const SAG = .00016, NORMAL = .005, SHIFT = .00012, LONGEST = .16;
+const SPECK = 2e-6;              // a cell of less than this area, in square metres, is not halved
+const GRID = 1 << 14;            // finest division of either direction
+const LOOSE = 2, SHORT = .0015;  // the belt beside a cut may be this many times further off, and its sides are not halved below this length
+const CLEAR = .3;                // a cell keeps this share of its size away from the cut edges
 
-// When the quadrilateral is cyclic keep the current diagonal. Avoid
-// repeatedly swapping the diagonals of a rectangular lattice.
-function encroaches(a, b, c, d) {
-  const x = a.u - d.u,
-    y = a.v - d.v,
-    i = b.u - d.u,
-    j = b.v - d.v;
-  const k = c.u - d.u,
-    l = c.v - d.v;
-  const p = (x * x + y * y) * (i * l - j * k);
-  const q = (i * i + j * j) * (k * y - l * x);
-  const r = (k * k + l * l) * (x * j - y * i);
-  return p + q + r > 1e-12 * (Math.abs(p) + Math.abs(q) + Math.abs(r));
+// A corner of triangles: its place on the sheet and the frame there. A station of a cut edge has its own frame from before it was made one
+// with the panel beside it (`own`), its direction of travel `t`, and what cutPanels knows of the outline there. `id` is its number in the mesh,
+// `i` and `j` its place on the grid of the cells, and `k` a number for `sideKey`. All have all fields, because the loops below run much
+// faster over objects of one form.
+const vertex = (u, v, p, n, { tag, t, own, before, after } = {}) => ({ u, v, p, n, tag, t, own, before, after, id: undefined, i: 0, j: 0, k: 0 });
+const MANY = 1 << 24;            // more than the points of any face
+const sideKey = (a, b) => a.k * MANY + b.k;
+const sidesOf = ([a, b, c]) => [[a, b], [b, c], [c, a]];
+
+const turn = (a, b, c) => (b.u - a.u) * (c.v - a.v) - (b.v - a.v) * (c.u - a.u);
+
+// How far the straight line from the first to the last of a row of points is off the sheet at the worst of those between them, as a
+// share of what is allowed. Written out in numbers because it runs hundreds of thousands of times.
+function miss(line, coarse) {
+  const a = line[0], b = line[line.length - 1], { p, n } = a;
+  const dx = b.p[0] - p[0], dy = b.p[1] - p[1], dz = b.p[2] - p[2], ex = b.n[0] - n[0], ey = b.n[1] - n[1], ez = b.n[2] - n[2];
+  const length = dx * dx + dy * dy + dz * dz || 1e-24, bend = Math.sqrt((ex * ex + ey * ey + ez * ez) / length);
+  const mayTurn = clamp(SHIFT * bend, NORMAL, 10 * NORMAL);
+  let worst = Math.sqrt(length) / LONGEST;
+  for (let k = 1; k < line.length - 1; k++) {
+    const { p: q, n: m } = line[k], x = q[0] - p[0], y = q[1] - p[1], z = q[2] - p[2], t = clamp((x * dx + y * dy + z * dz) / length, 0, 1);
+    const nx = n[0] + ex * t, ny = n[1] + ey * t, nz = n[2] + ez * t;
+    const away = (x - dx * t) * m[0] + (y - dy * t) * m[1] + (z - dz * t) * m[2];
+    const turned = Math.sqrt(Math.max(0, 2 - 2 * (nx * m[0] + ny * m[1] + nz * m[2]) / Math.sqrt(nx * nx + ny * ny + nz * nz)));
+    worst = Math.max(worst, Math.abs(away) / SAG, turned / mayTurn);
+  }
+  return worst / coarse;
 }
 
-// Half edges. Each triplet is counterclockwise, and the link across an
-// edge is -1 at a cut. All three indices of a triangle remain consecutive.
-class Triangulation {
-  constructor() {
-    this.vertex = [
-      { u: -4, v: -4 },
-      { u: 7, v: -4 },
-      { u: -4, v: 7 },
-    ];
-    this.start = [0, 1, 2];
-    this.opposite = [-1, -1, -1];
-    this.stack = [];
-    this.last = 0;
-    this.live = [];
-    // relax skips an edge judged after the last change to either of its triangles
-    this.clock = 1; this.changed = []; this.seen = [];
-  }
-  touch(e) { this.changed[(e / 3) | 0] = this.clock++; }
-  put(e, i) {
-    this.touch(e);
-    this.start[e] = i;
-    this.vertex[i].edge = e;
-  }
-  link(e, f) {
-    this.touch(e); if (f >= 0) this.touch(f);
-    this.opposite[e] = f;
-    if (f >= 0) this.opposite[f] = e;
-  }
-  flip(e, f) {
-    const a = next(e),
-      b = prev(e),
-      c = next(f),
-      d = prev(f);
-    const p = this.start,
-      t = this.opposite;
-    const ab = p[e],
-      ba = p[f],
-      l = p[b],
-      r = p[d];
-    const bc = t[a],
-      ca = t[b],
-      ad = t[c],
-      db = t[d];
-    this.put(e, l);
-    this.put(a, r);
-    this.put(b, ba);
-    this.put(f, r);
-    this.put(c, l);
-    this.put(d, ab);
-    this.link(a, db);
-    this.link(b, bc);
-    this.link(c, ca);
-    this.link(d, ad);
-  }
-  insert(point) {
-    const p = this.start,
-      t = this.opposite,
-      v = this.vertex;
-    let e = this.last;
-    for (let j = 0; ; j++) {
-      if (e < 0 || j > p.length) throw new Error('Invalid panel triangulation');
-      const a = next(e),
-        b = prev(e);
-      if (orient(v[p[e]], v[p[a]], point) < -1e-17) e = t[e];
-      else if (orient(v[p[a]], v[p[b]], point) < -1e-17) e = t[a];
-      else if (orient(v[p[b]], v[p[e]], point) < -1e-17) e = t[b];
-      else break;
-    }
-    const i = v.push(point) - 1,
-      j = next(e),
-      k = prev(e),
-      h = p.length;
-    const a = p[e],
-      b = p[j],
-      c = p[k];
-    this.put(h, b);
-    this.put(h + 1, c);
-    this.put(h + 2, i);
-    this.put(h + 3, c);
-    this.put(h + 4, a);
-    this.put(h + 5, i);
-    this.put(k, i);
-    this.link(h, t[j]);
-    this.link(h + 3, t[k]);
-    this.link(j, h + 2);
-    this.link(k, h + 4);
-    this.link(h + 1, h + 5);
-    const check = this.stack;
-    check.push(e, h, h + 3);
-    while (check.length) {
-      const q = check.pop(),
-        r = t[q];
-      if (r < 0) continue;
-      const x = v[p[q]],
-        y = v[p[r]],
-        z = v[p[prev(r)]];
-      if (x.to === p[r] || y.to === p[q]) continue;
-      if (encroaches(x, y, point, z) && orient(point, z, y) > 0 && orient(z, point, x) > 0) {
-        this.flip(q, r);
-        check.push(next(q), prev(r));
-      }
-    }
-    this.last = point.edge;
-    return i;
-  }
-  // Recover a trim segment by walking along it, exchanging crossing
-  // diagonals of convex quadrilaterals until its ends are neighbours.
-  constrain(i, j) {
-    const p = this.start,
-      t = this.opposite,
-      v = this.vertex;
-    const a = v[i],
-      b = v[j];
-    for (let iter = 0; iter < 512; iter++) {
-      let q = a.edge;
-      do {
-        if (p[next(q)] === j) {
-          return q;
-        }
-        if (orient(a, v[p[next(q)]], b) > 0 && orient(a, b, v[p[prev(q)]]) > 0) break;
-        q = t[prev(q)];
-      } while (q >= 0 && q !== a.edge);
-      let e = next(q),
-        exchanged = false;
-      for (let k = 0; k < p.length; k++) {
-        const f = t[e];
-        if (f < 0) break;
-        const x = v[p[e]],
-          y = v[p[f]],
-          c = v[p[prev(e)]],
-          d = v[p[prev(f)]];
-        if (
-          orient(c, d, y) > 1e-16 &&
-          orient(d, c, x) > 1e-16 &&
-          (c === a || d === b || orient(a, b, c) * orient(a, b, d) >= 0)
-        ) {
-          this.flip(e, f);
-          exchanged = true;
-          break;
-        }
-        if (d === b) break;
-        e = orient(a, b, d) > 0 ? next(f) : prev(f);
-      }
-      if (!exchanged) break;
-    }
-    throw new Error('Could not recover trim from ' + [a.u, a.v, b.u, b.v]);
-  }
-  boundary(loops) {
-    const v = this.vertex;
-    for (const l of loops)
-      for (let i = 0; i < l.length; i++) {
-        const a = l[i],
-          b = l[(i + 1) % l.length];
-        this.constrain(a, b);
-        v[a].to = b;
-      }
-  }
-  interior(loops) {
-    // Remove adjacencies across all trims at once. The region on the
-    // left of the anticlockwise outline is connected up to its holes.
-    const first = this.constrain(loops[0][0], loops[0][1]);
-    const v = this.vertex,
-      t = this.opposite,
-      p = this.start,
-      live = this.live;
-    for (let e = 0; e < p.length; e++) {
-      if (v[p[e]].to === p[next(e)]) {
-        t[t[e]] = -1;
-        t[e] = -1;
-      }
-    }
-    const check = [Math.floor(first / 3)];
-    while (check.length) {
-      const i = check.pop();
-      if (live[i]) continue;
-      live[i] = true;
-      for (let j = 3 * i; j < 3 * i + 3; j++) if (t[j] >= 0) check.push(Math.floor(t[j] / 3));
-    }
-  }
-}
-
-// Squared length in a local sizing field. On a circular arc the normal
-// difference dotted with the chord is eight times the mid-chord sag.
-function metric(a, b) {
-  const d = vSub(b.p, a.p),
-    n = vSub(b.n, a.n);
-  return Math.max(vDot(d, d) / 0.037 ** 2, Math.abs(vDot(d, n)) / (0.00015 * 8), vDot(n, n) / 0.21 ** 2);
-}
-function error(a, b, mid) {
-  const d = vSub(b.p, a.p),
-    m = vSub(mid.p, a.p);
-  // A spline need not have constant speed. Interpolate at the actual
-  // fraction of the chord, especially around tightly rolled edges.
-  const t = clamp(vDot(m, d) / Math.max(1e-24, vDot(d, d)), 0, 1);
-  const dist = Math.abs(vDot(mid.n, vSub(m, vScale(d, t))));
-  const n = vNorm(vAdd(vScale(a.n, 1 - t), vScale(b.n, t)));
-  const dn = vSub(n, mid.n);
-  // A small angular error in a shallow crown moves a long highlight.
-  // Spend the finer normal spacing there and bound sag on rolled lips.
-  const turn = vSub(b.n, a.n);
-  const limit = .003 + .004 * Math.min(1, vDot(turn, turn) / .058 ** 2);
-  return Math.max(dist / .00015, Math.sqrt(vDot(dn, dn)) / limit, metric(a, b));
-}
-
-// Subdivide only where the surface turns. Test longitudinal and
-// transverse spans separately so a narrow roll can be a single long
-// strip without spreading fine stations across a whole bonnet.
-function seed(dt, loops, sample, pitch) {
-  const v = dt.vertex,
-    ext = loops[0].map(i => v[i]);
-  const xs = ext.map(p => p.u),
-    ys = ext.map(p => p.v);
-  const u0 = Math.min(...xs),
-    u1 = Math.max(...xs),
-    v0 = Math.min(...ys),
-    v1 = Math.max(...ys);
-  const n = 128;
-  const bins = Array.from({ length: n }, () => []);
-  const bin = y => clamp(Math.floor((n * (y - v0)) / (v1 - v0)), 0, n - 1);
-  const edgeSet = [];
-  for (const loop of loops)
-    for (const i of loop) {
-      const a = v[i],
-        b = v[a.to],
-        lo = Math.min(a.v, b.v),
-        hi = Math.max(a.v, b.v);
-      const edge = { a, b, lo, hi };
-      edgeSet.push(edge);
-      for (let k = bin(lo); k <= bin(hi); k++) bins[k].push(edge);
-    }
-  const inside = (x, y) => {
-    let inFace = false;
-    for (const { a, b, lo, hi } of bins[bin(y)]) {
-      if (y >= lo && y < hi && x < a.u + ((y - a.v) * (b.u - a.u)) / (b.v - a.v)) inFace = !inFace;
-    }
-    return inFace;
+// Point in face, for loops with the face on their left.
+function insideTest(edges, low, high) {
+  const rows = Array.from({ length: 200 }, () => []), row = v => clamp(Math.floor((v - low) / (high - low) * rows.length), 0, rows.length - 1);
+  for (const e of edges) for (let k = row(Math.min(e[0].v, e[1].v)); k <= row(Math.max(e[0].v, e[1].v)); k++) rows[k].push(e);
+  return (u, v) => {
+    let inside = false;
+    for (const [a, b] of rows[row(v)]) if ((a.v > v) !== (b.v > v) && u < a.u + (v - a.v) * (b.u - a.u) / (b.v - a.v)) inside = !inside;
+    return inside;
   };
-  // Narrow reflector strips and lens sheets have separate trim loops
-  // at each optical element. Place whole courses only inside the strip.
-  // This avoids evaluating the extrapolated reflector outside its housing.
-  if (pitch) {
-    const rows = Math.ceil((v1 - v0) / pitch);
-    for (let i = 0; i < rows; i++) {
-      const y = v0 + ((i + .5) / rows) * (v1 - v0);
-      const near = edgeSet.filter(e => e.lo <= y + pitch && e.hi >= y - pitch);
-      const clear = x => near.every(({ a, b }) => {
-        const s = b.u - a.u, t = b.v - a.v;
-        const u = x - a.u, v = y - a.v;
-        const q = clamp((u * s + v * t) / (s * s + t * t), 0, 1);
-        return (u - q * s) ** 2 + (v - q * t) ** 2 > (pitch * .44) ** 2;
-      });
-      for (let x = u0 + (i % 2) * pitch * .5; x < u1; x += pitch)
-        if (inside(x, y) && clear(x)) dt.insert(sample(x, y));
+}
+
+// Does the segment from a to b touch the box?
+function touches([a, b], u0, v0, u1, v1) {
+  if (Math.max(a.u, b.u) < u0 || Math.min(a.u, b.u) > u1 || Math.max(a.v, b.v) < v0 || Math.min(a.v, b.v) > v1) return false;
+  const du = b.u - a.u, dv = b.v - a.v, side = (u, v) => Math.sign(du * (v - a.v) - dv * (u - a.u));
+  const s = side(u0, v0);
+  return s === 0 || side(u1, v0) !== s || side(u0, v1) !== s || side(u1, v1) !== s;
+}
+
+// Distance of a point from a segment, in a plane where w and h are 1.
+function apart(q, [a, b], w, h) {
+  const x = (b.u - a.u) / w, y = (b.v - a.v) / h, s = (q.u - a.u) / w, r = (q.v - a.v) / h;
+  const t = clamp((s * x + r * y) / (x * x + y * y), 0, 1);
+  return Math.hypot(s - t * x, r - t * y);
+}
+
+// The cells inside a face: halved, across the direction that is worse, until each may be drawn flat. Those that a cut edge touches
+// are left out, but for the corners that lie clear of it: `loose`. `sizeAt(u, v)` is the size of the cell there, left out or not.
+function cellsOf(edges, box, sample, coarse) {
+  const { u0, v0, u1, v1 } = box, du = (u1 - u0) / GRID, dv = (v1 - v0) / GRID;
+  const nodes = new Map(), cells = [], loose = new Map(), inside = insideTest(edges, v0, v1);
+  const node = (i, j) => {
+    const key = i * (GRID + 1) + j;
+    let q = nodes.get(key);
+    if (!q) {
+      q = Object.assign(sample(u0 + i * du, v0 + j * dv), { i, j, k: nodes.size });
+      nodes.set(key, q);
     }
+    return q;
+  };
+  // How far a cell is from flat along its two directions, as `miss` counts it, and its corners. A speck passes for flat.
+  function measure(i, j, w, h, whole) {
+    const at = (x, y) => node(i + x * w / 4, j + y * h / 4), length = (a, b) => vLen(vSub(b.p, a.p));
+    const [low, mid, high] = [0, 2, 4].map(y => [at(0, y), at(2, y), at(4, y)]), corners = [low[0], low[2], high[0], high[2]];
+    if (length(mid[0], mid[2]) * length(low[1], high[1]) < SPECK) return { along: 0, across: 0, corners };
+    const along = Math.max(...[low, mid, high].map((row, k) => miss([row[0], at(1, 2 * k), row[1], at(3, 2 * k), row[2]], coarse)));
+    const across = Math.max(...[0, 1, 2].map(k => miss([low[k], at(2 * k, 1), mid[k], at(2 * k, 3), high[k]], coarse)));
+    if (whole && along <= 1 && across <= 1) {
+      // A twisted cell can be straight along all its sides.
+      const twist = Math.min(miss([low[0], mid[1], high[2]], coarse), miss([low[2], mid[1], high[0]], coarse));
+      if (twist > 1) return along > across ? { along: twist, across, corners } : { along, across: twist, corners };
+    }
+    return { along, across, corners };
+  }
+  // `near` holds the cut edges that may touch the cell.
+  function visit(i, j, w, h, near) {
+    const a = CLEAR * w, b = CLEAR * h;
+    near = near.filter(e => touches(e, u0 + (i - a) * du, v0 + (j - b) * dv, u0 + (i + w + a) * du, v0 + (j + h + b) * dv));
+    if (!near.length && !inside(u0 + (i + w / 2) * du, v0 + (j + h / 2) * dv)) return null;
+    const { along, across, corners } = measure(i, j, w, h, !near.length), cell = { i, j, w, h, parts: null };
+    if (along > 1 && along >= across && w > 4) cell.parts = [visit(i, j, w / 2, h, near), visit(i + w / 2, j, w / 2, h, near)];
+    else if (across > 1 && h > 4) cell.parts = [visit(i, j, w, h / 2, near), visit(i, j + h / 2, w, h / 2, near)];
+    else if (!near.length) cells.push(cell);
+    else for (const q of corners) {
+      if (loose.get(q) !== false) loose.set(q, inside(q.u, q.v) && near.every(e => apart(q, e, w * du, h * dv) > CLEAR));
+    }
+    return cell;
+  }
+  const root = visit(0, 0, GRID, GRID, edges);
+  const sizeAt = (u, v) => {
+    const i = (u - u0) / du, j = (v - v0) / dv, holds = c => c && i <= c.i + c.w && j <= c.j + c.h;
+    let cell = root;
+    for (let next = root; next; next = cell.parts?.find(holds)) cell = next;
+    return [cell.w * du, cell.h * dv];
+  };
+  return { cells, node, sizeAt, loose: [...loose].filter(([, clear]) => clear).map(([q]) => q) };
+}
+
+// Triangles between two rows of points that run the same way.
+function zip(a, b, along, triangle) {
+  if (a.length === 2 && b.length === 2) {
+    const [p, q] = a, [r, s] = b, d = vSub(p.n, s.n), e = vSub(q.n, r.n), f = vSub(p.p, s.p), g = vSub(q.p, r.p);
+    if (Math.abs(vDot(d, f)) + 1e-9 < Math.abs(vDot(e, g))) { triangle(p, q, s); triangle(p, s, r); } else { triangle(p, q, r); triangle(q, s, r); }
     return;
   }
-  const stations = new Set();
-  const steps = 65536,
-    cache = new Map();
-  const dx = (u1 - u0) / steps,
-    dy = (v1 - v0) / steps;
-  const at = (i, j) => {
-    const k = i * (steps + 1) + j;
-    let f = cache.get(k);
-    if (f === undefined) {
-      f = sample(u0 + i * dx, v0 + j * dy);
-      cache.set(k, f);
-    }
-    return f;
+  for (let i = 0, j = 0; i + 1 < a.length || j + 1 < b.length;) {
+    if (j + 1 === b.length || (i + 1 < a.length && a[i][along] + a[i + 1][along] <= b[j][along] + b[j + 1][along])) triangle(a[i], a[++i], b[j]);
+    else triangle(a[i], b[j + 1], b[j++]);
+  }
+}
+
+// Fills the cells, each with the corners of its neighbours and the loose points on its sides, and returns the outer sides of them all,
+// turned round.
+function fillCells({ cells, node, loose }, sample, triangle) {
+  const rows = new Map(), columns = new Map(), sides = new Map();
+  const note = (map, line, at) => {
+    if (!map.has(line)) map.set(line, new Set());
+    map.get(line).add(at);
   };
-  function split(i, j, w, h, edges) {
-    const x = i + w / 2,
-      y = j + h / 2,
-      right = i + w,
-      bottom = j + h;
-    const p = at(x, y);
-
-    const a = at(i, j),
-      b = at(right, j),
-      c = at(right, bottom),
-      d = at(i, bottom);
-    const u = at(x, j),
-      r = at(right, y),
-      s = at(x, bottom),
-      t = at(i, y);
-    const du = Math.max(error(a, b, u), error(t, r, p), error(d, c, s));
-    const dv = Math.max(error(a, d, t), error(u, s, p), error(b, c, r));
-    let across = w > 2 && du > 1.69,
-      down = h > 2 && dv > 1.69;
-    if (edges.length) {
-      // Grade the spacing in the first row beside a cut. Leave a
-      // close pitch on tiny details local to the opening.
-      const spanU = vSub(t.p, r.p),
-        spanV = vSub(s.p, u.p);
-      const x2 = vDot(spanU, spanU),
-        y2 = vDot(spanV, spanV);
-      for (const { a, b } of edges) {
-        const edge = vSub(a.p, b.p),
-          scale = Math.max(0.0039 ** 2, vDot(edge, edge));
-        const ux = (a.u - b.u) / (w * dx),
-          vy = (a.v - b.v) / (h * dy);
-        if (ux * ux + vy * vy > 0.147) continue;
-        if (x2 > scale * 5.8 && w > 2) across = true;
-        if (y2 > scale * 5.8 && h > 2) down = true;
-      }
+  const corners = cells.flatMap(({ i, j, w, h }) => [node(i, j), node(i + w, j), node(i, j + h), node(i + w, j + h)]);
+  for (const { i, j } of [...corners, ...loose]) { note(rows, j, i); note(columns, i, j); }
+  for (const map of [rows, columns]) for (const [line, set] of map) map.set(line, [...set].sort((a, b) => a - b));
+  const between = (list, a, b) => list.slice(list.indexOf(a), list.indexOf(b) + 1), next = (rim, k) => rim[(k + 1) % rim.length];
+  for (const { i, j, w, h } of cells) {
+    const [low, high] = [j, j + h].map(y => between(rows.get(y), i, i + w).map(x => node(x, y)));
+    const [left, right] = [i, i + w].map(x => between(columns.get(x), j, j + h).map(y => node(x, y)));
+    const rim = [...low, ...right.slice(1), ...high.toReversed().slice(1), ...left.toReversed().slice(1, -1)];
+    if (left.length + right.length === 4) zip(low, high, 'u', triangle);
+    else if (low.length + high.length === 4) zip(left, right, 'v', (a, b, c) => triangle(a, c, b));
+    else {
+      const [a, b] = [node(i, j), node(i + w, j + h)], centre = sample((a.u + b.u) / 2, (a.v + b.v) / 2);
+      rim.forEach((q, k) => triangle(centre, q, next(rim, k)));
     }
-    if (!across && !down && w > 2 && h > 2 && !edges.length) {
-      // A diagonal can run across two curvatures. Refine the coarser
-      // course here instead of scattering midpoints across the strip.
-      if (Math.min(du, dv) > .19 && Math.min(error(a, c, p), error(b, d, p)) > 1.13) {
-        if (du >= dv) across = true; else down = true;
-      }
-    }
-    if (across || down) {
-      const stepX = across ? w / 2 : w,
-        stepY = down ? h / 2 : h;
-      for (let m = i; m < right; m += stepX)
-        for (let l = j; l < bottom; l += stepY) {
-          if (!edges.length) {
-            split(m, l, stepX, stepY, edges);
-            continue;
-          }
-          const left = u0 + m * dx,
-            top = v0 + l * dy;
-          const subset = edges.filter(
-            ({ a, b, lo, hi }) =>
-              lo <= top + stepY * dy && hi >= top && Math.min(a.u, b.u) <= left + stepX * dx && Math.max(a.u, b.u) >= left,
-          );
-          if (subset.length || inside(left + stepX * dx * 0.5, top + stepY * dy * 0.5)) split(m, l, stepX, stepY, subset);
-        }
-    } else {
-      // Keep the sample rows continuous through changes of pitch. At
-      // the cut use the actual trim stations as the boundary row.
-      for (const q of [a, b, c, d]) {
-        if (stations.has(q) || !inside(q.u, q.v)) continue;
-        let clear = true;
-        const du = dx * w, dv = dy * h;
-        for (let k = bin(q.v - dv * .55); k <= bin(q.v + dv * .55) && clear; k++) {
-          for (const { a, b, lo, hi } of bins[k]) {
-            if (lo > q.v + dv * .55 || hi < q.v - dv * .55) continue;
-            const ax = (a.u - q.u) / du, ay = (a.v - q.v) / dv;
-            const bx = (b.u - a.u) / du, by = (b.v - a.v) / dv;
-            const f = clamp(-(ax * bx + ay * by) / (bx * bx + by * by), 0, 1);
-            if ((ax + bx * f) ** 2 + (ay + by * f) ** 2 < .55 ** 2) { clear = false; break; }
-          }
-        }
-        if (clear) stations.add(q);
-      }
-    }
+    rim.forEach((q, k) => {
+      const r = next(rim, k);
+      if (!sides.delete(sideKey(r, q))) sides.set(sideKey(q, r), [r, q]);
+    });
   }
-  split(0, 0, steps, steps, edgeSet);
-  for (const q of stations) dt.insert(q);
+  return [...sides.values()];
 }
 
-// Prefer the shorter diagonal in the surface metric. In tight features
-// the least distorted diagonal in parameter space may even turn a
-// triangle inside out in three dimensions.
-function relax(dt, flip) {
-  const { start: p, opposite: t, vertex: v, live } = dt;
-  const shape = (a, b) => {
-    const d = vSub(a.p, b.p),
-      n = vSub(a.n, b.n);
-    return vDot(d, d) / 0.03 ** 2 + vDot(n, n) / 0.155 ** 2;
+const extent = points => {
+  let u0 = Infinity, v0 = Infinity, u1 = -Infinity, v1 = -Infinity;
+  for (const { u, v } of points) {
+    u0 = Math.min(u0, u); u1 = Math.max(u1, u);
+    v0 = Math.min(v0, v); v1 = Math.max(v1, v);
+  }
+  return { u0, v0, u1, v1 };
+};
+
+// Things filed by the squares of a grid over the given points, to find those near a place.
+class Files {
+  constructor(points) {
+    const { u0, v0, u1, v1 } = extent(points), n = Math.ceil(Math.sqrt(points.length));
+    Object.assign(this, { u0, v0, n, across: n / (u1 - u0), up: n / (v1 - v0), squares: Array.from({ length: n * n }, () => []) });
+  }
+  column(u) { return clamp(Math.floor((u - this.u0) * this.across), 0, this.n - 1); }
+  row(v) { return clamp(Math.floor((v - this.v0) * this.up), 0, this.n - 1); }
+  // The squares that a box touches.
+  over(u0, v0, u1, v1) {
+    const i1 = this.column(u1), j0 = this.row(v0), j1 = this.row(v1), out = [];
+    for (let i = this.column(u0); i <= i1; i++) for (let j = j0; j <= j1; j++) out.push(this.squares[i * this.n + j]);
+    return out;
+  }
+  // An edge is in every square that the box round it touches.
+  under([a, b]) { return this.over(Math.min(a.u, b.u), Math.min(a.v, b.v), Math.max(a.u, b.u), Math.max(a.v, b.v)); }
+}
+
+const TINY = 1e-14;
+// Does the line from a to b cross the edge c d? The boxes round them, tried first, settle nearly all cases.
+const crosses = (a, b, [c, d]) => a !== c && a !== d && b !== c && b !== d
+  && Math.max(c.u, d.u) >= Math.min(a.u, b.u) && Math.min(c.u, d.u) <= Math.max(a.u, b.u)
+  && Math.max(c.v, d.v) >= Math.min(a.v, b.v) && Math.min(c.v, d.v) <= Math.max(a.v, b.v)
+  && turn(a, b, c) * turn(a, b, d) <= 0 && turn(c, d, a) * turn(c, d, b) <= 0;
+// Does the triangle a b c hold the point q?
+const holds = (a, b, c, q) => q !== a && q !== b && q !== c && turn(a, b, q) > -TINY && turn(b, c, q) > -TINY && turn(c, a, q) > -TINY;
+
+// The point that sees the edge a b under the widest angle, of those whose triangle crosses no wall and holds no other point.
+function widest(a, b, w, h, near, walls) {
+  const seen = [];
+  for (const c of near) if (c !== a && c !== b && turn(a, b, c) > TINY) {
+    const x = (a.u - c.u) / w, y = (a.v - c.v) / h, z = (b.u - c.u) / w, t = (b.v - c.v) / h;
+    seen.push({ c, cosine: (x * z + y * t) / Math.sqrt((x * x + y * y) * (z * z + t * t)) });
+  }
+  // One of the first few nearly always fits, so sorting them all would be a waste.
+  while (seen.length) {
+    const best = seen.reduce((x, y) => y.cosine < x.cosine ? y : x), { c } = best;
+    if (!walls.some(e => crosses(a, c, e) || crosses(b, c, e)) && !near.some(q => holds(a, b, c, q))) return best;
+    seen.splice(seen.indexOf(best), 1);
+  }
+  return null;
+}
+
+// Triangles over what lies to the left of the given edges, in rings of three points. Each edge takes the point that sees it under the
+// widest angle (Delaunay's rule), in a plane stretched so that the cells around it are square: the triangles stretch like the cells do.
+function fill(front, loose, sizeAt) {
+  const points = [...new Set([...front.flat(), ...loose])], places = new Files(points);
+  points.forEach((q, k) => { q.k = k; places.over(q.u, q.v, q.u, q.v)[0].push(q); });
+  // The edges that still need a triangle. New ones must not cross them.
+  const open = new Map(), walls = new Files(points), triangles = [];
+  const push = edge => {
+    open.set(sideKey(...edge), edge);
+    for (const square of walls.under(edge)) square.push(edge);
   };
-  const quality = (a, b, c) => {
-    const m = vCross(vSub(b.p, a.p), vSub(c.p, a.p));
-    const l = 1 / Math.sqrt(Math.max(1e-34, vDot(m, m)));
-    const x = vDot(m, a.n),
-      y = vDot(m, b.n),
-      z = vDot(m, c.n);
-    return (flip ? -Math.max(x, y, z) : Math.min(x, y, z)) * l;
+  const take = (a, b) => {
+    const edge = open.get(sideKey(a, b));
+    if (!edge) return false;
+    for (const square of walls.under(edge)) square.splice(square.indexOf(edge), 1);
+    return open.delete(sideKey(a, b));
   };
-  for (let pass = 0; pass < 6; pass++) {
-    let changed = false;
-    for (let e = 0; e < p.length; e++) {
-      const f = t[e];
-      if (f < e || !live[Math.floor(e / 3)]) continue;
-      const seen = dt.seen[e];
-      if (seen > (dt.changed[(e / 3) | 0] ?? 0) && seen > (dt.changed[(f / 3) | 0] ?? 0)) continue;
-      dt.seen[e] = dt.clock++;
-      const a = v[p[e]],
-        b = v[p[f]],
-        c = v[p[prev(e)]],
-        d = v[p[prev(f)]];
-      if (orient(c, d, b) <= 1e-16 || orient(d, c, a) <= 1e-16) continue;
-      const before = Math.min(quality(a, b, c), quality(b, a, d));
-      const after = Math.min(quality(c, d, b), quality(d, c, a));
-      const ab = shape(a, b),
-        cd = shape(c, d);
-      const ac = shape(a, c),
-        bc = shape(b, c),
-        ad = shape(a, d),
-        bd = shape(b, d);
-      const x = (ac + bc - ab) / Math.sqrt(Math.max(1e-24, ac * bc)) + (ad + bd - ab) / Math.sqrt(Math.max(1e-24, ad * bd));
-      const y = (ac + ad - cd) / Math.sqrt(Math.max(1e-24, ac * ad)) + (bc + bd - cd) / Math.sqrt(Math.max(1e-24, bc * bd));
-      const delta = (metric(a, b) - metric(c, d)) / (metric(a, b) + metric(c, d) + 0.13);
-      // Keep the longitudinal and transverse edges on the regular
-      // spans. Prefer a consistent split between near-equal diagonals.
-      const along = (a, b) => a.u === b.u || a.v === b.v ? 1.05 : .65 * Math.sign((b.u - a.u) * (b.v - a.v));
-      const flow = along(c, d) - along(a, b);
-      const da = vSub(a.p, b.p), db = vSub(c.p, d.p);
-      const d1 = vDot(da, da), d2 = vDot(db, db);
-      const length = (d1 - d2) / (d1 + d2 + 1e-14);
-      if (Math.min(after, 0.94) > Math.min(before, 0.94) + 0.00001 || (after >= 0.94 && y - x + delta * .63 + length * 1.8 + flow > .012)) {
-        dt.flip(e, f);
-        changed = true;
+  front.forEach(push);
+
+  // The apex over an edge, among the points at most a few cells away; if they do not settle it, among more.
+  function apex(a, b) {
+    const u = (a.u + b.u) / 2, v = (a.v + b.v) / 2, [w, h] = sizeAt(u, v), length = Math.hypot((b.u - a.u) / w, (b.v - a.v) / h);
+    for (let cells = 1.5; cells < 1e7; cells *= 2.5) {
+      const reach = cells * Math.max(1, length), box = [u - reach * w, v - reach * h, u + reach * w, v + reach * h];
+      const near = places.over(...box).flat(), best = widest(a, b, w, h, near, walls.over(...box).flat());
+      // Any point that sees the edge better lies in the circle through the three.
+      if (best && (near.length === points.length || reach > length / 2 * (1 + Math.abs(best.cosine)) / Math.sqrt(1 - best.cosine ** 2))) return best.c;
+    }
+    throw new Error(`Cut edges cross beside ${a.tag} at ${a.p.map(x => Math.round(x * 1000))} mm`);
+  }
+  while (open.size) {
+    const [a, b] = open.values().next().value, triangle = [a, b, apex(a, b)];
+    triangles.push(triangle);
+    for (const [x, y] of sidesOf(triangle)) if (!take(x, y)) push([y, x]);
+  }
+  return triangles;
+}
+
+// Fills the belt beside the cut edges. Where one of its inner sides is too far off the sheet, the triangles there give way to new ones
+// round the middle of that side.
+function fillBelt(front, loose, sizeAt, sample, coarse) {
+  const settled = [];
+  let fresh = fill(front, loose, sizeAt);
+  for (let round = 0; round < 4; round++) {
+    const beside = new Map(), off = [], torn = new Set();
+    for (const t of fresh) for (const [a, b] of sidesOf(t)) {
+      const other = beside.get(sideKey(b, a));
+      if (!other) { beside.set(sideKey(a, b), t); continue; }
+      const middle = sample((a.u + b.u) / 2, (a.v + b.v) / 2), by = miss([a.own ?? a, middle, b.own ?? b], coarse);
+      if (by > LOOSE && vLen(vSub(a.p, b.p)) > SHORT) {
+        off.push({ by, middle });
+        torn.add(t).add(other);
       }
     }
-    if (!changed) break;
-  }
-}
-
-// Split the two triangles incident on an interior edge, with a new
-// position and tangent evaluated directly on the spline.
-function divide(dt, e, mid) {
-  const { start: p, opposite: t, live } = dt;
-  const f = t[e],
-    a = p[e],
-    b = p[f],
-    c = p[prev(e)],
-    d = p[prev(f)];
-  const x = dt.vertex.push(mid) - 1,
-    h = p.length;
-  // a-b-c, b-a-d become a-x-c, b-x-d, x-b-c, x-a-d
-  dt.put(next(e), x);
-  dt.put(next(f), x);
-  dt.put(h, x);
-  dt.put(h + 1, b);
-  dt.put(h + 2, c);
-  dt.put(h + 3, x);
-  dt.put(h + 4, a);
-  dt.put(h + 5, d);
-  dt.link(h + 1, t[next(e)]);
-  dt.link(h + 4, t[next(f)]);
-  dt.link(e, h + 3);
-  dt.link(f, h);
-  dt.link(next(e), h + 2);
-  dt.link(next(f), h + 5);
-  live[h / 3] = true;
-  live[h / 3 + 1] = true;
-}
-
-// Relax the sampling lattice on the original skin. Never average the
-// mesh positions or normals. Boundary and junction stations stay fixed.
-function distribute(dt, sample, flip) {
-  const { start: p, opposite: t, vertex: v, live } = dt;
-  for (let i = 3; i < v.length; i++) {
-    const a = v[i];
-    if (a.to !== undefined) continue;
-    let e = a.edge;
-    if (!live[Math.floor(e / 3)]) continue;
-    let same = 0;
-    let du = 0,
-      dv = 0,
-      count = 0;
-    do {
-      const b = v[p[next(e)]];
-      if (a.u === b.u || a.v === b.v) same++;
-      du += b.u - a.u;
-      dv += b.v - a.v;
-      count++;
-      e = t[prev(e)];
-    } while (e >= 0 && e !== a.edge);
-    if (e < 0 || same >= 3) continue;
-    const u = a.u + (0.67 * du) / count,
-      w = a.v + (0.67 * dv) / count;
-    if (Math.abs(a.u - u) + Math.abs(a.v - w) < 1e-8) continue;
-    const m = sample(u, w);
-    if (metric(a, m) > 0.17) continue;
-    let ok = true;
-    do {
-      const b = v[p[next(e)]],
-        c = v[p[prev(e)]];
-      if (orient(m, b, c) < 0.42 * orient(a, b, c)) {
-        ok = false;
-        break;
-      }
-      const q = vCross(vSub(b.p, m.p), vSub(c.p, m.p));
-      if (vDot(q, m.n) * (flip ? -1 : 1) < 0.92 * Math.sqrt(vDot(q, q))) {
-        ok = false;
-        break;
-      }
-      e = t[prev(e)];
-    } while (e !== a.edge);
-    if (ok) {
-      m.edge = a.edge;
-      v[i] = m;
-      dt.seen = [];
+    if (!off.length) break;
+    // The worst middles first, and no others close to them.
+    const middles = [], border = new Map();
+    for (const { middle } of off.sort((a, b) => b.by - a.by)) {
+      const [w, h] = sizeAt(middle.u, middle.v);
+      if (middles.every(q => Math.hypot((q.u - middle.u) / w, (q.v - middle.v) / h) > .5)) middles.push(middle);
     }
+    for (const t of torn) for (const [a, b] of sidesOf(t)) if (!border.delete(sideKey(b, a))) border.set(sideKey(a, b), [a, b]);
+    settled.push(...fresh.filter(t => !torn.has(t)));
+    fresh = fill([...border.values()], [...[...torn].flat(), ...middles], sizeAt);
   }
+  return [...settled, ...fresh];
 }
 
-function improve(dt, sample, flip) {
-  const { start: p, opposite: t, vertex: v, live } = dt;
-  const test = new Map();
-  for (let pass = 0; pass < 6; pass++) {
-    relax(dt, flip);
-    const up = [];
-    for (let e = 0; e < p.length; e++) {
-      const f = t[e];
-      if (f < e || !live[Math.floor(e / 3)]) continue;
-      const a = v[p[e]],
-        b = v[p[f]];
-      const d = vSub(b.p, a.p);
-      if (vDot(d, d) < 0.0004 ** 2) continue;
-      const key = Math.min(p[e], p[f]) * 1e7 + Math.max(p[e], p[f]);
-      if (test.has(key) && test.get(key) === null) continue;
-      let m = test.get(key);
-      if (m === undefined) {
-        m = sample((a.u + b.u) * 0.5, (a.v + b.v) * 0.5);
-        m.score = error(a, b, m);
-        if (m.score < 1.13) m = null;
-        test.set(key, m);
-      }
-      if (m) up.push({ e, f, m });
-    }
-    if (!up.length) break;
-    up.sort((a, b) => b.m.score - a.m.score);
-    const taken = new Uint8Array(p.length / 3);
-    let changed = 0;
-    for (const { e, f, m } of up) {
-      const i = Math.floor(e / 3),
-        j = Math.floor(f / 3);
-      if (taken[i] || taken[j]) continue;
-      const a = v[p[prev(e)]],
-        b = v[p[prev(f)]];
-      if (Math.min(metric(a, m), metric(b, m)) < 0.025 && m.score < 2.2) continue;
-      divide(dt, e, m);
-      taken[i] = taken[j] = 1;
-      changed++;
-    }
-    if (!changed) return;
+// Points at an even pitch inside a face, for sheets that are only defined there.
+function evenly(edges, { u0, v0, u1, v1 }, pitch, sample) {
+  const inside = insideTest(edges, v0, v1), rows = Math.ceil((v1 - v0) / pitch), out = [];
+  for (let i = 0; i < rows; i++) for (let u = u0 + (i % 2) * pitch / 2; u < u1; u += pitch) {
+    const v = v0 + (i + .5) / rows * (v1 - v0);
+    if (inside(u, v) && edges.every(e => apart({ u, v }, e, pitch, pitch) > .44)) out.push(sample(u, v));
   }
-  relax(dt, flip);
+  return out;
 }
 
-function surfaceMesh(rings, sample, emit, flip, pitch) {
-  const dt = new Triangulation();
-  const loops = rings.map(ring => ring.map(f => dt.insert(f)));
-  dt.boundary(loops);
-  seed(dt, loops, sample, pitch);
-  dt.interior(loops);
-  for (let i = 0; i < 2; i++) {
-    relax(dt, flip);
-    distribute(dt, sample, flip);
-  }
-  if (!pitch) improve(dt, sample, flip);
-  const { start, vertex, live } = dt;
-  for (let i = 0; i < start.length; i += 3) {
-    if (live[i / 3]) emit(vertex[start[i]], vertex[start[i + 1]], vertex[start[i + 2]]);
-  }
+// `loops`: closed rows of vertices, the outline anticlockwise and its holes clockwise. `sample(u, v)` makes such
+// a vertex. `coarse` allows that many times the usual error, and `pitch` asks for even points instead of cells.
+function surfaceMesh(loops, sample, triangle, { pitch, coarse = 1 } = {}) {
+  const edges = loops.flatMap(loop => loop.map((q, i) => [q, loop[(i + 1) % loop.length]])), box = extent(loops[0]);
+  const put = triangles => triangles.forEach(t => triangle(...t));
+  if (pitch) return put(fill(edges, evenly(edges, box, pitch, sample), () => [pitch, pitch]));
+  const grid = cellsOf(edges, box, sample, coarse), sides = fillCells(grid, sample, triangle);
+  put(fillBelt([...edges, ...sides], grid.loose, grid.sizeAt, sample, coarse));
 }
 
-export { surfaceMesh };
+export { surfaceMesh, turn, vertex };

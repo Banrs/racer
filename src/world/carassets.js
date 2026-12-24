@@ -2,11 +2,13 @@
 import { assetBytes } from '../core/assets.js';
 import { inflateRaw, readMeshIndices, readDeltaPlanes16 } from '../core/binary.js';
 import { ZONE } from './carslot.js';
+import { partPanes } from './cars/glass.js';
 import { CAR_FERRARI_SF26 } from './cars/ferrari_sf26.js';
 import { CAR_FERRARI_499P } from './cars/ferrari_499p.js';
 import { CAR_FERRARI_296GT3 } from './cars/ferrari_296gt3.js';
+import { ARETE_META } from './cars/arete.js';
 import { RB17_META } from './cars/rb17.js';
-import { buildRB17 } from './cars/rb17worker.js';
+import { buildCodeCars } from './cars/rb17worker.js';
 
 const embedded = [
   CAR_FERRARI_SF26,
@@ -14,7 +16,7 @@ const embedded = [
   CAR_FERRARI_296GT3,
 ];
 
-const CAR_CATALOG = [...embedded.map(({ asset, ...meta }) => meta), RB17_META];
+const CAR_CATALOG = [...embedded.map(({ asset, ...meta }) => meta), RB17_META, ARETE_META];
 
 // The imported meshes carry their mirrors' reflective faces as chrome (ZONE.CHROME, as exported). The chrome triangles
 // inside these MODEL-frame boxes (each a flat, rearward-facing cluster of its own: 18 to 64 triangles) are those faces
@@ -89,23 +91,7 @@ function straightenLamps(model) {
   return model;
 }
 
-// Clear panes stand apart from the body (carslot.js glazing, lampCovers): they are drawn after it, over what is behind them.
-function partGlass(model) {
-  if (!model.clearGlass) return model;
-  const { zones, indices } = model.body, piles = [[], [], []];
-  for (let t = 0; t < indices.length; t += 3) {
-    const zone = zones[indices[t]];
-    piles[zone === ZONE.GLASS ? 1 : zone === ZONE.LENS ? 2 : 0].push(indices[t], indices[t + 1], indices[t + 2]);
-  }
-  model.body.indices = Uint32Array.from(piles[0]);
-  model.glazing = subMesh(model.body, piles[1]); model.lampCovers = subMesh(model.body, piles[2]);
-  return model;
-}
-function subMesh(mesh, list) {
-  const ids = [...new Set(list)], at = new Map(ids.map((id, i) => [id, i]));
-  const pick = (a, w) => { const out = new a.constructor(ids.length * w); ids.forEach((id, i) => { for (let k = 0; k < w; k++) out[i * w + k] = a[id * w + k]; }); return out; };
-  return { positions: pick(mesh.positions, 3), normals: pick(mesh.normals, 3), zones: pick(mesh.zones, 1), ao: pick(mesh.ao, 1), parts: pick(mesh.parts, 1), indices: Uint32Array.from(list, (id) => at.get(id)) };
-}
+const partGlass = (model) => (model.clearGlass ? Object.assign(model, partPanes(model.body)) : model);
 
 function decodeGeometry(raw) {
   const view = new DataView(raw.buffer, raw.byteOffset, raw.byteLength);
@@ -196,7 +182,7 @@ async function decodeCar(car) {
 
 let cached;
 async function loadCarModels() {
-  cached ??= Promise.all([...embedded.map(decodeCar), buildRB17()]).catch(error => {
+  cached ??= Promise.all([...embedded.map(decodeCar), ...buildCodeCars()]).catch(error => {
     cached = undefined;
     throw error;
   });

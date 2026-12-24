@@ -66,7 +66,7 @@ test('an exhaust flame of an update that was never drawn is dropped', () => {
   assert.equal(fx.ne, 0);
 });
 
-for (const [car, voice] of [['the 296', 6]]) test(`off the throttle the gears of ${car} sing below its engine: louder, they pass for a hybrid taking charge`, () => {
+for (const [car, voice] of [['the 296', 6], ['the Arête', 80]]) test(`off the throttle the gears of ${car} sing below its engine: louder, they pass for a hybrid taking charge`, () => {
   const L = paramLayout(), st = createAudioState(), kernel = createKernel(48000), l = new Float32Array(160), r = new Float32Array(160);
   Object.assign(st.params, { [L.LIVE]: 1, [L.RUN]: 1, [L.CYLINDERS]: voice, [L.RPM]: 6000, [L.RPM_IDLE]: P.idleRpm, [L.RPM_MAX]: P.limiterRpm,
     [L.GEAR]: 3, [L.RATIO]: P.gears[2], [L.SPEED]: 40, [L.INTERIOR]: 1, [L.THROTTLE]: 0 });

@@ -1,10 +1,14 @@
-// Fitting the driver to the existing two-seat tub. All points are in car
+// Fitting the driver to the existing two-seat tub. A car with the same seat elsewhere (the Arête) gives its driverRig a
+// `station`, how far everything the driver touches stands from the RB17's.
+// All points are in car
 // model metres (right, up, aft), as are the door and column actuators.
 import { DEG, clamp, lerp, smoothstep } from '../../core/math.js';
 import { cabinTravel, wheelOffset } from './cabin.js';
 import { RB17_ENTRY } from './rb17entry.js';
 import { BONE } from './skeleton.js';
 import { v3set, v3sub, v3norm, m3mul, m3mulT, m3euler, m3fromAxisAngle, m3vec, steerWheelInfo } from './rigmath.js';
+
+const HOME = [0, 0, 0];
 
 // Plant the pelvis in the middle of the cushion. The reclined rest offsets
 // are not those of a figure standing in an A-pose. In particular the upper
@@ -14,21 +18,21 @@ import { v3set, v3sub, v3norm, m3mul, m3mulT, m3euler, m3fromAxisAngle, m3vec, s
 function sit(rig, profile, car) {
   const { heightScale: hs, legScale: ls } = profile, width = hs * profile.shoulderScale;
   const p = rig._posePos, R = rig._poseRot, scale = rig._boneScale;
-  const eye = car.model.anchors.driverEye, x = eye[0];
+  const eye = car.model.anchors.driverEye, x = eye[0], [, Y, Z] = car.model.driverRig.station ?? HOME;
   const dz = 0.36 * (ls - 1), lift = 0.064 * (hs - 1);
-  v3set(p[BONE.hips], x, 0.339, -0.241 + dz);
-  v3set(p[BONE.spine], x, 0.374, -0.216 + dz * 0.6);
-  v3set(p[BONE.chest], x, 0.444, -0.185 + dz * 0.3);
-  v3set(p[BONE.upperChest], x, 0.530 + lift, -0.146);
+  v3set(p[BONE.hips], x, Y + 0.339, Z - 0.241 + dz);
+  v3set(p[BONE.spine], x, Y + 0.374, Z - 0.216 + dz * 0.6);
+  v3set(p[BONE.chest], x, Y + 0.444, Z - 0.185 + dz * 0.3);
+  v3set(p[BONE.upperChest], x, Y + 0.530 + lift, Z - 0.146);
   m3euler(R[BONE.hips], 35 * DEG, 0, 0);
   m3euler(R[BONE.spine], 22 * DEG, 0, 0);
   m3euler(R[BONE.chest], 15 * DEG, 0, 0);
   m3euler(R[BONE.upperChest], 8 * DEG, 0, 0);
   for (let i = BONE.hips; i <= BONE.upperChest; i++) scale[i] *= 0.90;
-  v3set(p[BONE.clavicleL], x - 0.024, 0.630 + lift, -0.192);
-  v3set(p[BONE.clavicleR], x + 0.024, 0.630 + lift, -0.192);
-  v3set(p[BONE.upperArmL], x - 0.167 * width, 0.593 + lift, -0.178);
-  v3set(p[BONE.upperArmR], x + 0.167 * width, 0.593 + lift, -0.178);
+  v3set(p[BONE.clavicleL], x - 0.024, Y + 0.630 + lift, Z - 0.192);
+  v3set(p[BONE.clavicleR], x + 0.024, Y + 0.630 + lift, Z - 0.192);
+  v3set(p[BONE.upperArmL], x - 0.167 * width, Y + 0.593 + lift, Z - 0.178);
+  v3set(p[BONE.upperArmR], x + 0.167 * width, Y + 0.593 + lift, Z - 0.178);
   m3euler(R[BONE.clavicleL], 9 * DEG, -7 * DEG, 4 * DEG);
   m3euler(R[BONE.clavicleR], 9 * DEG,  7 * DEG, -4 * DEG);
   scale[BONE.clavicleL] *= 0.90; scale[BONE.clavicleR] *= 0.90;
@@ -36,22 +40,22 @@ function sit(rig, profile, car) {
   const hp = car.headPose, yaw = hp?.[0] || 0, pitch = hp?.[1] || 0, roll = hp?.[2] || 0;
   const e = rig.eyeRelHead;
   v3set(p[BONE.head], x - hs * e[0], eye[1] + lift - hs * e[1], eye[2] - hs * e[2]);
-  v3set(p[BONE.neck], x, 0.680 + lift, -0.146);
+  v3set(p[BONE.neck], x, Y + 0.680 + lift, Z - 0.146);
   m3euler(R[BONE.neck], -0.09 + 0.4 * pitch, 0.4 * yaw, 0.4 * roll);
   m3euler(R[BONE.head], pitch, yaw, roll);
 }
 
 // Press through the ball of each boot. The ribs are 11 mm above the
 // inclined pedal plate, with the heels on the footrest at y = 0.251.
-function pedal(rig, side, sign, load, ls, plate) {
+function pedal(rig, side, sign, load, ls, plate, [, Y, Z] = HOME) {
   const p = rig._posePos, hip = p[BONE.hips], thigh = BONE['thigh' + side], f = BONE['foot' + side];
   v3set(p[thigh], hip[0] + sign * 0.073, hip[1], hip[2]);
   const [target, pole] = rig._sV;
   const press = clamp(load || 0, 0, 1);
   const angle = plate.travel * press, pitch = 69.5 * DEG + angle;
-  const y = 0.252 + (0.080 * Math.cos(pitch) + 0.0735 * Math.sin(pitch)) * ls;
-  const z0 = -1.0480 + (ls - 1) * 0.055;
-  const y0 = 0.252 + (0.080 * Math.cos(69.5 * DEG) + 0.0735 * Math.sin(69.5 * DEG)) * ls;
+  const y = Y + 0.252 + (0.080 * Math.cos(pitch) + 0.0735 * Math.sin(pitch)) * ls;
+  const z0 = Z - 1.0480 + (ls - 1) * 0.055;
+  const y0 = Y + 0.252 + (0.080 * Math.cos(69.5 * DEG) + 0.0735 * Math.sin(69.5 * DEG)) * ls;
   // Constrain the heel height and the sole's distance along the normal
   // of the rotating tread. Rotating the ankle alone lifts the heel.
   const c = Math.cos(angle), s = Math.sin(angle), [, py, pz] = plate.pivot;
@@ -151,9 +155,9 @@ function poseRB17Seated(rig, profile, car) {
   const { heightScale: hs, legScale: ls } = profile;
   rig._applyProfile(profile);
   sit(rig, profile, car);
-  const plates = car.model.driverRig.pedals;
-  pedal(rig, 'L', -1, car.brake, ls, plates[0]);
-  pedal(rig, 'R',  1, car.throttle, ls, plates[1]);
+  const { pedals: plates, station } = car.model.driverRig;
+  pedal(rig, 'L', -1, car.brake, ls, plates[0], station);
+  pedal(rig, 'R',  1, car.throttle, ls, plates[1], station);
   const w = steerWheelInfo(car.model);
   const angle = lerp(w.angle0, w.angle1, car.wheelSteer || 0);
   steer(rig, w, angle, 'L', -1, hs);

@@ -136,8 +136,11 @@ function createKernel(sampleRate) {
     8: { order: V8_ORDER, teeth: V8_TIN, pipeA: [0.44, 0.68], pipeB: [0.459, 0.72], edge: 0.72, jet: 0.6, side: 1.45, turbine: 0.76, filter: ks(4800), spool: 0.011, idle: 2700, max: 15200 },
     // (the turbos sit in the vee: short, near-equal primaries, then one long tail to the middle of the car)
     6: { order: V6_ORDER, teeth: TIN, pipeA: [0.50, 1.70], pipeB: [0.509, 1.72], edge: 0.8, jet: 0.62, side: 0.35, turbine: 0.7, filter: ks(4200), spool: 0.017, idle: 1700, max: 8000,
-      // (a GT3 car turns half as fast as the others: with their gears it whined louder than it fired, like a motor taking charge)
+      // (a GT3 car, this and the next, turns half as fast as the others: with their gears it whined louder than it fired, like a motor taking charge)
       gears: 0.36, coast: 0.6, grit: 2.6, breath: 0.8 },
+    // The Arête's V8 without turbos (audio.js voiceOf): nothing between the valves and the air, pipes tuned for 9,000 rpm, both ending in the middle.
+    80: { order: V8_ORDER, teeth: TIN, pipeA: [0.62, 1.12], pipeB: [0.634, 1.15], edge: 1, jet: 0.9, side: 0.5, turbine: 0, filter: 1, spool: 0, idle: 1900, max: 9000,
+      gears: 0.28, coast: 0.75, grit: 2.6 },
   };
   // Of the gearbox: its level, that of its howl off the throttle, how rough its teeth sound. Of the turbo: how much is rushing air, not a tone.
   for (const n in ENGINES) ENGINES[n] = { gears: 1, coast: 1, grit: 1, breath: 0, ...ENGINES[n] };
@@ -282,7 +285,7 @@ function createKernel(sampleRate) {
   class Rival {
     constructor() {
       this.id = -1; this.on = false; this.t = 0; this.next = 0; this.ev = 0; this.w = 0;          // phase in cycles, next firing, its cylinder
-      this.cylinders = 10; this.trims = new Float64Array(10); this.pipe = 1; this.fc = 0; this.cov = 0;      // the car's own voice
+      this.engine = ENGINES[10]; this.cylinders = 10; this.trims = new Float64Array(10); this.pipe = 1; this.fc = 0; this.cov = 0;      // the car's own voice
       this.inc = 0; this.gz = 0; this.ld = 0; this.cut = false; this.amp = 0; this.jet = 0; this.tilt = 0; this.wh = 0;
       this.gl = 0; this.gr = 0; this.gs = 0; this.c = 0; this.del = 0; this.dInc = 0;              // pan, send, air, delay and its glide
       this.pulse = new Pulse(); this.body = new Svf(); [this.loop, this.jetLp, this.tiltLp, this.air] = many(4, Lp);
@@ -753,7 +756,7 @@ function createKernel(sampleRate) {
         const hr = () => { h = (Math.imul(h, 1664525) + 1013904223) | 0; return (h >>> 0) * U01; };
         for (i = 0; i < 10; i++) v.trims[i] = 1 + 0.12 * (hr() + hr() - 1) + (i & 1 ? 0.05 : -0.05) * (hr() - 0.3);
         v.pipe = Math.round(sr * (0.0029 + 0.0016 * hr())); v.fc = svf(700 + 520 * hr()); v.cov = 0.025 + 0.025 * hr();
-        v.cylinders = engineOf(P[o + L.R_CYLINDERS]).order.length;
+        v.engine = engineOf(P[o + L.R_CYLINDERS]); v.cylinders = v.engine.order.length;
         v.t = hr(); v.next = v.t + 0.1 * hr(); v.ev = (hr() * v.cylinders) | 0;
         v.clear();
       }
@@ -765,7 +768,7 @@ function createKernel(sampleRate) {
       if (!v.on && g > 2e-4) v.clear();      // a voice waking up must not replay stale air
       v.on = g > 2e-4;
       if (!v.on) continue;
-      const re = ENGINES[v.cylinders], rIdle = re.idle, rMax = re.max;
+      const re = v.engine, rIdle = re.idle, rMax = re.max;
       const rr = clamp(S[o + 1], 500, 17000), ld = Math.max(Math.pow(clamp(S[o + 2], 0, 1), 0.8), 0.16 * clamp((rIdle + 1200 - rr) / 1200, 0, 1));
       const rn = clamp((rr - rIdle) / (rMax - rIdle), 0, 1);
       v.inc = rr / 120 * isr; v.ld = ld; v.cut = P[o + L.R_CUT] > 0.5;

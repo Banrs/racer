@@ -2,7 +2,7 @@
 // Runs a race with no browser, straight from src/: a timing/repeatability check or AI lap-time bench.
 //
 //   node tools/headless.mjs [circuit] [--seconds 60] [--hz 60] [--cars 20] [--class f1|lmh]
-//   node tools/headless.mjs --lap [circuit ...] [--class f1|lmh|both] [--laps 2] [--flying 400] [--difficulty 1]
+//   node tools/headless.mjs --lap [circuit ...] [--class f1|lmh|gt3|both] [--car id] [--laps 2] [--flying 400] [--difficulty 1]
 //
 // Prints one JSON line in race mode (build/sim times, real-time factor, pose hash), or per-class AI lap times
 // in --lap mode (replacing tools/ailap.mjs).
@@ -22,6 +22,7 @@ function parse(argv) {
     else if (a === '--hz') o.hz = +next();
     else if (a === '--cars') o.cars = +next();
     else if (a === '--class') o.cls = next();
+    else if (a === '--car') o.car = next();
     else if (a === '--laps') o.laps = +next();
     else if (a === '--flying') o.flying = +next();
     else if (a === '--difficulty') o.difficulty = +next();
@@ -41,13 +42,15 @@ export function poseHash(race) {
 async function runLap(o) {
   const circuits = o.circuits.length ? o.circuits : ['arvenne', 'spa'];
   const clsArg = o.cls || 'both';
-  const classes = clsArg === 'both' ? ['lmh', 'f1'] : [clsArg];
+  const model = o.car && (await import('../src/world/carassets.js')).CAR_CATALOG.find((c) => c.id === o.car);
+  if (o.car && !model) throw new Error('no such car: ' + o.car);
+  const classes = model ? [model.class] : clsArg === 'both' ? ['lmh', 'f1'] : [clsArg];
   for (const id of circuits) {
     await prepareCircuit(circuitById(id));
     const track = getTrack(id);
     for (const cls of classes) {
       // One race lap more than timed: the car never reaches the flag (and its cooldown) inside the timed laps.
-      const race = new Race({ track, carCount: 1, playerSlot: -1, difficulty: o.difficulty, laps: o.laps + 1, models: [{ class: cls }], flyingStart: { distance: o.flying } });
+      const race = new Race({ track, carCount: 1, playerSlot: -1, difficulty: o.difficulty, laps: o.laps + 1, models: [model ?? { class: cls }], flyingStart: { distance: o.flying } });
       const car = race.cars[0];
       for (let i = 0; i < o.hz * 600 * o.laps && car.lapTimes.length < o.laps; i++) { race.step(1 / o.hz, null); race.clearEvents(); }
       console.log(id.padEnd(10), cls.padEnd(4), car.lapTimes.map((t) => t.toFixed(3)).join('  '));

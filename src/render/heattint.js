@@ -21,6 +21,9 @@ const PIPES = {
   // Twin pipes through the tail panel, straight up to the turbos.
   ferrari_296gt3: { zone: ZONE.MACHINED, r: 0.043, length: 0.3, film: '14.0 + 60.0 * ahead',
     ahead: '2.13 - lp.z', out: 'vec3f(abs(lp.x) - 0.256, lp.y - 0.58, 0.0)' },
+  // Two pipes close together, one to each bank.
+  alpenglow_arete_gt3: { zone: ZONE.ALLOY, r: 0.047, length: 0.14, film: '15.0 + 90.0 * ahead',
+    ahead: '2.0675 - lp.z', out: 'vec3f(abs(lp.x) - 0.125, lp.y - 0.758, 0.0)' },
 };
 
 const wgslHeatTint = (id) => id !== 'redbull_rb17' && !PIPES[id] ? '' : /* wgsl */`

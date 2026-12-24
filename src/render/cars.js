@@ -767,7 +767,7 @@ ${LIVERIES[model.id]?.regions ? `    if (zone == ${ZONE.PAINT}) {
       paint = art.ink.x * palette.c0 + art.ink.y * palette.c1 + art.ink.z * palette.c2 + art.ink.w * palette.c3;
       // (the dark parts are bare or satin black laminate, not lacquered)
       paint.w *= 1.0 - 0.7 * art.ink.x;
-    }
+    }${LIVERIES[model.id].accent != null ? ` else { paint = palette.c${LIVERIES[model.id].accent}; }` : ''}
 ` : model.textures?.livery ? `    if (zone == ${ZONE.PAINT} && (in.tag & 256u) != 0u) {
       let w = textureSampleGrad(liveryTex, carSamp, in.uvAO.xy, uvx, uvy);
       let total = dot(w, vec4f(1.0));

@@ -4,7 +4,7 @@ Read this before changing something you do not know yet. It says what runs in wh
 odd-looking code is there on purpose. The code is the truth: when this file and the code differ, fix this file.
 
 Other guides, not repeated here: [lighting, rain and water](LIGHTING.md), [wet-weather checks](RENDER_AUDIT.md),
-[performance](PERFORMANCE.md), [multiplayer](MULTIPLAYER.md), [the RB17 model](RB17.md),
+[performance](PERFORMANCE.md), [multiplayer](MULTIPLAYER.md), [the RB17 model](RB17.md), [the Arête GT3](ARETE.md),
 [circuit reconstruction](../tools/reconstruction/README.md) and the [README](../README.md) for play and tools.
 
 ## 1. The project
@@ -176,7 +176,7 @@ The server holds one room. Each machine simulates the car it drives; the server 
 
 ## 7. Cars and people
 
-**Models.** The Ferrari SF-26, 499P and 296 GT3 come from packed assets (the 296's holds geometry only, its paint is `LIVERIES` in `carlivery.js`), the RB17 from code, the Prototype stand-in from
+**Models.** The Ferrari SF-26, 499P and 296 GT3 come from packed assets (the 296's holds geometry only, its paint is `LIVERIES` in `carlivery.js`), the RB17 and the Arête GT3 from code, the Prototype stand-in from
 `prototypeCar()`. The comment at the top of `carslot.js` is the contract. Each vertex carries a material zone (`ZONE`) and
 a rig part. `Cars` generates one shader module per model, because each rig has its own vertex code.
 
@@ -193,7 +193,8 @@ kind 8). `Game._flame` places it anew at the pipe every frame, and one placed in
 
 **The RB17** is built in a Web Worker at boot, or on the main thread if the worker fails. Parts are authored in
 `[s, w, h]` (aft, right, up). Vertex and triangle order matter to its regression hash and to code that reads a mesh
-back. [RB17.md](RB17.md) has the module map.
+back. [RB17.md](RB17.md) has the module map. The **Arête GT3** is built the same way in a worker of its own (`BUILDERS` in
+`rb17worker.js`); [ARETE.md](ARETE.md) has its design, its modules and where its physics values come from.
 
 **Drivers.** `figure.js` builds one skinned mesh in the rest pose at load: a stored body for the hands and the joints, the overall
 that `tools/tailor_driver.mjs` cuts and drapes offline, and gear made in code (`gear.js`, `helmet.js`). The overall has two shapes,

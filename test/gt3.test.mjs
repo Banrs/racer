@@ -65,3 +65,17 @@ test('an exhaust flame of an update that was never drawn is dropped', () => {
   assert.equal(fx._flames.length, 2);
   assert.equal(fx.ne, 0);
 });
+
+for (const [car, voice] of [['the 296', 6]]) test(`off the throttle the gears of ${car} sing below its engine: louder, they pass for a hybrid taking charge`, () => {
+  const L = paramLayout(), st = createAudioState(), kernel = createKernel(48000), l = new Float32Array(160), r = new Float32Array(160);
+  Object.assign(st.params, { [L.LIVE]: 1, [L.RUN]: 1, [L.CYLINDERS]: voice, [L.RPM]: 6000, [L.RPM_IDLE]: P.idleRpm, [L.RPM_MAX]: P.limiterRpm,
+    [L.GEAR]: 3, [L.RATIO]: P.gears[2], [L.SPEED]: 40, [L.INTERIOR]: 1, [L.THROTTLE]: 0 });
+  const mesh = 2 * Math.PI * 100 * 17 / 48000;       // (17 teeth on third gear's pinion at 100 turns a second)
+  let a = 0, b = 0, all = 0, n = 0;
+  for (let k = 0; k < 900; k++) {
+    kernel.setParams(st.params); kernel.process(l, r, 160);
+    if (k >= 300) for (const x of l) { a += x * Math.cos(mesh * n); b += x * Math.sin(mesh * n); all += x * x; n++; }
+  }
+  const tone = 2 * (a * a + b * b) / n / all;
+  assert.ok(all / n > 1e-7 && tone < 0.1, `the gears' note holds ${(100 * tone).toFixed(1)} % of the sound's power`);
+});

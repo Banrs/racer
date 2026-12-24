@@ -135,11 +135,15 @@ function createKernel(sampleRate) {
     10: { order: ORDER, teeth: TIN, pipeA: [0.61, 1.02], pipeB: [0.622, 1.04], edge: 1, jet: 1, side: 1, turbine: 0, filter: 1, spool: 0, idle: 3000, max: 15000 },
     8: { order: V8_ORDER, teeth: V8_TIN, pipeA: [0.44, 0.68], pipeB: [0.459, 0.72], edge: 0.72, jet: 0.6, side: 1.45, turbine: 0.76, filter: ks(4800), spool: 0.011, idle: 2700, max: 15200 },
     // (the turbos sit in the vee: short, near-equal primaries, then one long tail to the middle of the car)
-    6: { order: V6_ORDER, teeth: TIN, pipeA: [0.50, 1.70], pipeB: [0.509, 1.72], edge: 0.8, jet: 0.62, side: 0.35, turbine: 0.7, filter: ks(4200), spool: 0.017, idle: 1700, max: 8000 },
+    6: { order: V6_ORDER, teeth: TIN, pipeA: [0.50, 1.70], pipeB: [0.509, 1.72], edge: 0.8, jet: 0.62, side: 0.35, turbine: 0.7, filter: ks(4200), spool: 0.017, idle: 1700, max: 8000,
+      // (a GT3 car turns half as fast as the others: with their gears it whined louder than it fired, like a motor taking charge)
+      gears: 0.36, coast: 0.6, grit: 2.6, breath: 0.8 },
   };
+  // Of the gearbox: its level, that of its howl off the throttle, how rough its teeth sound. Of the turbo: how much is rushing air, not a tone.
+  for (const n in ENGINES) ENGINES[n] = { gears: 1, coast: 1, grit: 1, breath: 0, ...ENGINES[n] };
   const engineOf = (n) => ENGINES[n] || ENGINES[10];
   let engine = ENGINES[10];
-  let order = ORDER, fireInterval = 0.1, turboInc = 0, turboGain = 0;
+  let order = ORDER, fireInterval = 0.1, turboInc = 0, turboGain = 0, turboC = svf(1150);
   let engT = 0, dph = 0, rpmN = 0, rpmNow = 3000, load = 0.2, engOn = false;
   let evI = 0, evCyc = 0, nextE = 0.0001, inI = 0, inCyc = 0, nextI = 0.43;
   // combustion state, set at control rate, read by the firing events
@@ -185,7 +189,7 @@ function createKernel(sampleRate) {
   }
   const bankA = new Bank(), bankB = new Bank(), intake = new Pulse(), runner = new Pipe();
   runner.len(2 * 0.235 / 350 * sr);                            // (the round trip)
-  const [honk, steep, jetNz, airbox, scoop, roar, whistle, tub, click1, click2, casing] = many(11, Svf);
+  const [honk, steep, jetNz, airbox, scoop, roar, whistle, tub, click1, click2, casing, compressor] = many(12, Svf);
   const [turbine, inside1, inside2, side, runLp, mount1, mount2] = many(7, Lp);
   const [turboO, cam, shaft, outShaft, mesh, meshLo, meshHi, final, mgu, pwm] = many(10, Osc);
   // control-rate engine voicing
@@ -708,24 +712,24 @@ function createKernel(sampleRate) {
     whG = vEng * 0.005 * (1 - thr) * rpmN * (0.2 + 0.8 * interior); whC = svf(2300 + 1900 * rpmN);
     const spool = clamp(S[L.TURBO_SPOOL], 0, 1);
     turboInc = (1150 + 2400 * spool * (0.4 + 0.6 * rpmN)) * isr;
-    turboGain = vEng * engine.spool * spool * (0.55 + 0.45 * interior);
+    turboGain = vEng * engine.spool * spool * (0.55 + 0.45 * interior); turboC = svf(turboInc * sr);
     // mechanical layer
     vibG = vEng * 0.62 * (cock + 0.40 * nose) * (0.45 + 0.55 * load);
     vtG = vEng * 0.036 * (0.06 * chase + 0.9 * cock + 0.3 * nose) * (0.35 + 0.65 * rpmN);
     camInc = rpm / 60 * 18 * isr; camG = vEng * 0.0038 * (0.06 * chase + 1 * cock + 0.3 * nose) * rpmN;
     // straight-cut sequential dog-box: prominent howl under load AND strong coast-side overrun wail, unloaded during upshift cut
-    const gw = 0.22 * chase + 1.0 * cock + 0.46 * nose;
+    const gw = (0.22 * chase + 1.0 * cock + 0.46 * nose) * engine.gears;
     const gk = gear >= 1 ? gear - 1 : 2;
     gInc[0] = rpm / 60 * teeth[gk] * isr; gInc[1] = rpm / 60 * teeth[gk > 0 ? gk - 1 : 2] * isr; gInc[2] = rpm / 60 * teeth[gk < teeth.length - 1 ? gk + 1 : 3] * isr;
     shInc = rpm / 60 * isr; outInc = gear >= 1 ? rpm / 60 / P[L.RATIO] * isr : 0;
     const driveT = Math.max(thr, 0.7 * blip);
-    const coastT = (1 - driveT) * (0.35 + 0.65 * rpmN) * (0.11 + 0.76 * interior);
+    const coastT = (1 - driveT) * (0.35 + 0.65 * rpmN) * (0.11 + 0.76 * interior) * engine.coast;
     const torque = cutAll ? 0.06 : Math.max(driveT, coastT);
     trG = gear >= 1 ? vEng * gw * 0.064 * (0.06 + 0.94 * torque) * (0.25 + 0.75 * Math.sqrt(rpmN)) : 0;
     trUn = gear >= 1 ? vEng * gw * 0.008 * (0.12 + 0.88 * torque) * rpmN : vEng * gw * 0.010 * rpmN;
-    gbGr = gear >= 1 && !cutAll ? (0.04 + 0.14 * clamp(coastT - driveT, 0, 1)) * (0.15 + 0.85 * interior) : 0.02;
+    gbGr = gear >= 1 && !cutAll ? (0.04 + 0.14 * clamp(coastT - driveT, 0, 1)) * (0.15 + 0.85 * interior) * engine.grit : 0.02;
     fdInc = S[L.SPEED] / (TAU * 0.34) * 33 * isr; fdG = vEng * gw * Math.min(1, S[L.SPEED] / 55) * 0.024 * (0.16 + 0.84 * torque);
-    trJit = 0.002 + 0.005 * torque + 0.004 * clamp(coastT - driveT, 0, 1);
+    trJit = (0.002 + 0.005 * torque + 0.004 * clamp(coastT - driveT, 0, 1)) * engine.grit;
     // hybrid MGU-K / SiC inverter electric whine: rising turbine shriek on deploy, resonant harvesting howl on braking regen
     const bst = clamp(S[L.BOOST], 0, 1), reg = clamp(S[L.REGEN], 0, 1);
     const mguAct = Math.max(bst, 0.86 * reg);
@@ -787,7 +791,7 @@ function createKernel(sampleRate) {
 
   function engineBlock(m) {
     let t = engT, w = wP;
-    const turb = engine.turbine, turbF = engine.filter, dp = dph, ti = turboInc, tgTurbo = turboGain, i0 = gInc[0], i1 = gInc[1], i2 = gInc[2];
+    const turb = engine.turbine, turbF = engine.filter, breath = engine.breath, tc = turboC, dp = dph, ti = turboInc, tgTurbo = turboGain, i0 = gInc[0], i1 = gInc[1], i2 = gInc[2];
     const xg = exG, xdi = exDir, xmu = exMuf, xlc = exLpc, swd = sideW, na = nlA, nb = nlB, jg = jetG, fnz = flowNz, bkg = exBarkG;
     const ig = inG, irr = inRoar, wg = whG, wc = whC, vg = vibG, vtg = vtG, cg = camG, ci = camInc;
     const si = shInc, osi = outInc, fdi = fdInc, tg = trG, tu = trUn, fdg = fdG, tj = trJit, gbg = gbGr, mi = mguInc, mgg = mguG, pwi = pwmInc, mgr = mguRegen;
@@ -817,7 +821,7 @@ function createKernel(sampleRate) {
       runner.buf[w] = iv;
       const rr = roar.band(n3 * (ip < 0 ? -ip : ip) * 3, cRoar, 1.2) * irr, wh = whistle.band(n1, wc, 0.05);
       let mono = (iv * 0.55 + airbox.band(iv, cHb, 0.45) * 0.6 + scoop.band(iv, cScoop, 0.6) * 0.5 + rr) * ig + wh * wg;
-      if (tgTurbo > 1e-5) mono += tgTurbo * (turboO.sin(ti) + 0.15 * wh);
+      if (tgTurbo > 1e-5) mono += tgTurbo * ((1 - breath) * turboO.sin(ti) + 0.15 * wh + (breath > 0 ? breath * 2.6 * compressor.band(n2, tc, 0.22) : 0));
       // ---- chassis-borne vibration: the raw firing pulses through the engine mounts and tub
       const vb = mount2.run(mount1.run(pa + pb, cVibLp), cVibLp);
       mono += (vb * 0.6 + tub.band(vb, cVib, 0.5) * 0.5) * vg;

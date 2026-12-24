@@ -125,7 +125,7 @@ const F1_2030 = {
 //   Rules (FIA Group GT3): a mechanical limited-slip differential only; fixed wings.
 //   Aero (CFD of a 3D-scanned 296 GT3: Uderzo and Ugolini, Politecnico di Milano, 2025, figures 8, 12 and 13, half the
 //     car, doubled here): SCz 3.1 to 3.2 m2 and SCx 1.15 to 1.2 m2 at 65 mm ride height front and rear, and about 6 % more
-//     downforce per 10 mm lower. The authors put the uncertainty at ~10 % on lift and warn against real-world prediction.
+//     downforce per 10 mm lower; the top of both ranges is used. The authors put the uncertainty at ~10 % on lift and warn against real-world prediction.
 //   Tyre: no measured data for a GT3 slick is public, so its grip is worked out from real laps. This car in balance-of-
 //     performance trim (1,345 to 1,360 kg, 540 to 600 CV) matches the real 296 GT3's best laps with mu 1.77 to 1.88 at Spa
 //     (2:15.8, 2025 24 Hours) and 1.66 to 1.75 on the 24-hour Nuerburgring (8:10.3, 2026 qualifiers). mu 1.76 is where the
@@ -140,7 +140,9 @@ const GT3 = {
   frontWeight: 0.425, cgHeight: 0.40,
   // Passive springs and dampers: ~4 Hz on the wheel rates, ~0.4 of critical in heave on the tyres.
   springF: 185e3, springR: 195e3, damperF: 12500, damperR: 13500, damperHigh: 0.38,
-  arbF: 66e3, arbR: 42e3, activeSuspension: null,
+  // Roll bars by the usual set-up rule: the front takes 5 points more of the load transfer than its share of the weight (47.5 %). Stiffer
+  // in front (66 / 42) it lifted its inside front wheel and understeered.
+  arbF: 48e3, arbR: 60e3, activeSuspension: null,
   bumpF: 0.040, bumpR: 0.050, bumpStopK: 450e3, droop: 0.075,
   rideF: 0.065, rideR: 0.065, tyreRate: 330e3, tyreDamp: 2600,
   unsprungF: 50, unsprungR: 55,
@@ -150,9 +152,10 @@ const GT3 = {
     muDriveRatio: 0.88, driveLoad: [5200, 6000],
     peakSlipRatio: 0.10, peakSlipAngle: 0.105, shapeC: 1.30, relaxLat: 0.42,
   },
-  // ~920 kg of downforce at 250 km/h, about 290 km/h flat out on the level.
-  aero: { ClA: 3.1, CdA: 1.2, balance: 0.415, rideSens: 6, pitchSens: 0.8, dragHeight: 0.10, sideHeight: 0.10 },
-  activeAero: { holdKg: null, ClALow: 3.1, CdALow: 1.2, lowDragTrim: 0, lowDragLatG: 0, airBrake: false, airBrakeCdA: 0, airBrakeBalance: 0 },
+  // ~940 kg of downforce at 250 km/h, about 290 km/h flat out on the level. The front's share is its share of the weight, so the balance
+  // stays the same as the speed rises.
+  aero: { ClA: 3.2, CdA: 1.2, balance: 0.425, rideSens: 6, pitchSens: 0.8, dragHeight: 0.10, sideHeight: 0.10 },
+  activeAero: { holdKg: null, ClALow: 3.2, CdALow: 1.2, lowDragTrim: 0, lowDragLatG: 0, airBrake: false, airBrakeCdA: 0, airBrakeBalance: 0 },
   // Steel discs and ABS. The downforce is a smaller share of the grip than a prototype's, so less pressure comes off.
   brakeTorqueF: 4300, brakeTorqueR: 2950, brakeLowPressure: 0.58, brakeFullSpeed: 280 / 3.6,
   handbrakeTorque: 2400,

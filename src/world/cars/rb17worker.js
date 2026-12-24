@@ -1,24 +1,31 @@
-// The RB17 is built from code: about 2 s of CPU each time the game starts, and under 1 s more for its LODs. Where the page
-// carries that code (core/worker.js: the built page) a worker builds both, and the main thread goes on with the
-// renderer and the circuit meanwhile. Anywhere else, or if the worker cannot run, the model is built here (and its LODs
-// by Cars.init). Either way the same code runs, so the model is the same.
+// The RB17 and the Arête are built from code: about 2 s of CPU each, every time the game starts, and under 1 s more for
+// their LODs. Where the page carries that code (core/worker.js: the built page) a worker each builds them, and the main
+// thread goes on with the renderer and the circuit meanwhile. Anywhere else, or if a worker cannot run, the model is built
+// here (and its LODs by Cars.init). Either way the same code runs, so the model is the same.
 import { workerScript } from '../../core/worker.js';
 import { buildModelLods } from '../../render/carlod.js';
-import { buildRB17Car } from './rb17.js';
+import { ARETE_META, buildAreteCar } from './arete.js';
+import { RB17_META, buildRB17Car } from './rb17.js';
 
-async function buildRB17() {
+const BUILDERS = { [RB17_META.id]: buildRB17Car, [ARETE_META.id]: buildAreteCar };
+
+// The cars built from code, each as a promise of its model.
+function buildCodeCars() {
   const script = workerScript();
+  return Object.keys(BUILDERS).map((id) => buildOne(script, id));
+}
+async function buildOne(script, id) {
   if (script && typeof Worker === 'function') {
     try {
-      return await buildInWorker(script);
+      return await buildInWorker(script, id);
     } catch (error) {
-      console.warn('Alpenglow: the car worker failed, so the RB17 is built on the main thread.', error);
+      console.warn(`Alpenglow: the car worker failed, so ${id} is built on the main thread.`, error);
     }
   }
-  return buildRB17Car();
+  return BUILDERS[id]();
 }
 
-function buildInWorker(script) {
+function buildInWorker(script, id) {
   const url = URL.createObjectURL(new Blob([script], { type: 'text/javascript' }));
   return new Promise((resolve, reject) => {
     let worker = null;
@@ -32,16 +39,16 @@ function buildInWorker(script) {
     worker.onmessage = ({ data }) => (data.error ? end(reject, new Error(data.error)) : end(resolve, data.model));
     worker.onerror = (event) => { event.preventDefault(); end(reject, new Error(event.message || 'the car worker did not start')); };
     worker.onmessageerror = () => end(reject, new Error('the car worker sent a model that could not be read'));
-    worker.postMessage({});
+    worker.postMessage({ id });
   });
 }
 
-// In the car worker: builds the RB17 when it is asked, and its LODs (model.lods, render/carlod.js), and sends
+// In the car worker: builds the car it is asked for, and its LODs (model.lods, render/carlod.js), and sends
 // them back in one message, so the LODs that are the body itself stay the same object; the arrays are moved, not copied.
 function serve() {
-  self.onmessage = async () => {
+  self.onmessage = async ({ data }) => {
     try {
-      const model = buildRB17Car();
+      const model = BUILDERS[data.id]();
       model.lods = buildModelLods(model);
       self.postMessage({ model }, [...buffersOf(model)]);
     } catch (error) {
@@ -56,4 +63,4 @@ function buffersOf(value, found = new Set()) {
   return found;
 }
 
-export { buildRB17, serve };
+export { buildCodeCars, serve };

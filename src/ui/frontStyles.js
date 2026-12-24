@@ -1,4 +1,4 @@
-// The live demo stays visible behind the title. Geometry is shared by all
+// The car in the studio stays visible behind the title. Geometry is shared by all
 // focus states. Changing selection only paints text and the two timing slashes.
 const FRONT_CSS = /* css */`
 .ag-title,.ag-boot,.ag-error,.ag-pause{
@@ -20,7 +20,7 @@ const FRONT_CSS = /* css */`
 /* Race modes are type on the world. The second line of actions uses a smaller
    scale and shares a row. Keep every hit target still when switching modes. */
 .ap-content:has([data-page="main"]){width:min(100%,77vh);gap:clamp(12px,2.65vh,42px)}
-.ap-content [data-page="main"]{display:grid;grid-template-columns:max-content minmax(0,1fr);align-content:start;
+.ap-content [data-page="main"]{display:grid;grid-template-columns:repeat(3,max-content) minmax(0,1fr);align-content:start;
   column-gap:clamp(20px,4.6vmin,94px);padding:0}
 .ap-content [data-page="main"] .ag-row{border:none;color:#dadfe5;background:none;padding:0;justify-content:flex-start;
   min-height:0;text-shadow:0 2px 12px #01060e70;transition:color .12s}
@@ -110,6 +110,8 @@ const FRONT_CSS = /* css */`
   .bt-plan{width:94%;height:min(51vw,31vh)}
 }
 @media (max-width:480px){
+  .ap-content [data-page="main"]{column-gap:clamp(7px,3.2vw,16px)}
+  .ap-content [data-page="main"] .ag-row.quick{font-size:clamp(11px,3.35vw,15px);gap:.34em}
   .ag-title,.ag-boot,.ag-error,.ag-pause{--v:4vh}
   .ag-row{padding:0 .44em;gap:.3em;font-size:14px;min-height:max(42px,6.1vh)}
   .ag-row .val{font-stretch:84%}
@@ -145,7 +147,8 @@ const FRONT_CSS = /* css */`
   .ag-mhead{font-size:22px;margin-bottom:.35em}
   .ap-content [data-page="main"] .ag-row:not(.quick){font-size:min(7.8vh,4.8vw)}
   .ap-content [data-page="main"] .ag-row.quick{margin-top:2vh}
-  .ap-content:has([data-page="main"]){gap:1vh}
+  .ap-content:has([data-page="main"]){gap:1vh;width:min(100%,max(77vh,410px))}
+  .ap-content [data-page="main"]{column-gap:18px}
   .ap-course{right:max(var(--edge),var(--pr));left:auto;text-align:right;flex-direction:row}
   .ap-course .ap-plan{display:none}
   .ap-course b{font-size:16px}

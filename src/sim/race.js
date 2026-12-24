@@ -25,6 +25,7 @@
 import { clamp, saturate, lerp, smoothstep, wrapAngle, mulberry32 } from '../core/math.js';
 import { getTrack } from '../world/track/track.js';
 import { makeCarParams, classParams, SIM_HZ, RAD_TO_RPM } from './params.js';
+import { ARETE } from './arete.js';
 import { Car } from './vehicle.js';
 import { RacingLine } from './line.js';
 import { AIDriver } from './ai.js';
@@ -142,6 +143,12 @@ function physicsDims(model) {
   }
   return dims;
 }
+// Cars that are not their class's own have values of their own on top of it.
+const OWN_PARAMS = { alpenglow_arete_gt3: ARETE };
+// The parameters a model drives with, in a race and for the garage's figures.
+const carParams = (model) => makeCarParams(classParams(modelClass(model)), OWN_PARAMS[model?.id], physicsDims(model));
+// Which racing line a car drives: the class's, or its own.
+const lineKey = (model) => (OWN_PARAMS[model?.id] ? model.id : modelClass(model));
 
 // Maps driver skill (0..1) and field difficulty (0..1) to the AI's limits: the share of the car's cornering limit and
 // of its AI braking limit (params aiLimit) it uses. Every car has the same engine, so skill shows there only.
@@ -232,15 +239,13 @@ class Race {
       // (the rival at this slot as a driver with a style of their own: opts.drivers)
       const who = (!isPlayer && opts.drivers?.[k]) || null;
       const lim = aiLimits(isPlayer ? 0.6 : skill, this.difficulty);
-      const cls = classes[k], dims = physicsDims(models[k]), base = classParams(cls);
-      const cp = makeCarParams(base, dims);
+      const cls = classes[k], key = lineKey(models[k]), cp = carParams(models[k]);
       // Use the player's model as its class representative, and the first grid entry of each other class.
-      let line = this.lines.get(cls);
+      let line = this.lines.get(key);
       if (!line) {
-        const ownClass = cls === classes[ownSlot];
-        const representative = ownClass && k !== ownSlot ? makeCarParams(base, physicsDims(models[ownSlot])) : cp;
+        const representative = key === lineKey(models[ownSlot]) && k !== ownSlot ? carParams(models[ownSlot]) : cp;
         line = new RacingLine(track, representative, grip);
-        this.lines.set(cls, line);
+        this.lines.set(key, line);
       }
       const car = new Car(track, cp, k, this.events);
       car.model = models[k];
@@ -1513,4 +1518,4 @@ class Race {
   }
 }
 
-export { DEFAULT_ASSISTS, START_GRID_SIZE, STARTS, LEMANS, startGridSlot, modelClass, aiLimits, Race };
+export { DEFAULT_ASSISTS, START_GRID_SIZE, STARTS, LEMANS, startGridSlot, modelClass, carParams, aiLimits, Race };

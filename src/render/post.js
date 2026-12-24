@@ -559,7 +559,7 @@ class Post {
     this.expoBuf = storageBuffer('expo-state', 32);
     this._rb = [0, 1, 2].map(() => d.createBuffer({ label: 'expo-read', size: 16, usage: GPUBufferUsage.MAP_READ | GPUBufferUsage.COPY_DST }));
     this._rbFree = [true, true, true]; this._rbPending = -1;
-    this.meteredE = 0;
+    this.meteredE = 0; this.fixed = false;     // (fixed: the renderer's own exposure, unmetered: the garage)
     this.onAfterAA = null;        // (enc, target): draws over the anti-aliased image (main.js: the rain)
     this.postU = uniformBuffer('post-u', 16);
     this.heat = new Heat();
@@ -795,7 +795,7 @@ class Post {
     // RCAS already sharpens FSR. The native detail pass is for legacy TAA.
     pu[2] = this.aa === 'fsr' ? 0 : this.sharpen; pu[3] = this.lens ? 1 : 0;
     q.writeBuffer(this.postU, 0, pu);
-    eu[0] = 2.38 + 5.42 * Math.min(1, Math.max(0, (sunY + 0.12) / 0.2)); eu[1] = Math.min(dt, 0.25); eu[2] = cockpit ? 1 : 0;
+    eu[0] = 2.38 + 5.42 * Math.min(1, Math.max(0, (sunY + 0.12) / 0.2)); eu[1] = Math.min(dt, 0.25); eu[2] = cockpit ? 1 : 0; eu[3] = this.fixed ? 1 : 0;
     q.writeBuffer(this.expoU, 0, eu);
   }
 

@@ -111,6 +111,34 @@ const LIVERIES = {
     ],
   },
 };
+// The Arête in its works colours: snow, the coral light of the last sun along the ridge from the lamp to the tail, and dusk below it.
+LIVERIES.alpenglow_arete_gt3 = {
+  accent: 0,                                 // ZONE.ACCENT, the pillars and the frames of the glass: dark
+  regions: [
+    // ---- dusk: the foot of the nose, the sills and the tail below a line that climbs aft
+    { ink: 2, planes: [ahead(-1.6), below(0.235)] },
+    { ink: 2, planes: [behind(-1.0), ahead(0.95), under(-0.98, 0.235, 0.95, 0.430)] },
+    { ink: 2, planes: [behind(0.60), under(0.60, 0.395, 2.10, 0.600)] },
+    // ---- the light above it
+    { ink: 3, planes: [behind(-1.0), ahead(0.95), over(-0.98, 0.235, 0.95, 0.430), under(-0.98, 0.252, 0.95, 0.500)] },
+    { ink: 3, planes: [behind(0.60), over(0.60, 0.395, 2.10, 0.600), under(0.60, 0.465, 2.10, 0.636)] },
+    // ---- a dark bonnet and roof between two edges of the light, which open towards the cabin
+    { ink: 3, planes: [ahead(-1.0), above(0.45), plan(-2.30, 0.300, -1.10, 0.520)] },
+    { ink: 2, planes: [ahead(-1.0), above(0.45), plan(-2.30, 0.270, -1.10, 0.490)] },
+    { ink: 3, planes: [behind(-0.45), ahead(0.85), above(0.95), plan(-0.45, 0.400, 0.85, 0.330)] },
+    { ink: 2, planes: [behind(-0.45), ahead(0.85), above(0.95), plan(-0.45, 0.375, 0.85, 0.305)] },
+    // ---- the wing's end plates
+    { ink: 3, planes: [behind(1.8), above(0.95)] },
+  ],
+  marks: [
+    { number: true, on: 'side', at: [-0.30, 0.560], height: 0.23, ink: 'plain', box: [[0.6, 0.34, -0.62], [1.1, 0.74, 0.05]] },
+    { word: 'ALPENGLOW', on: 'side', at: [0.02, 0.215], height: 0.075, ink: 'white', box: [[0.6, 0.12, -0.9], [1.1, 0.33, 0.9]] },
+    { word: 'NIVALIS', on: 'side', at: [1.36, 0.830], height: 0.055, ink: 'plain', box: [[0.6, 0.76, 0.9], [1.1, 0.92, 1.9]] },
+    { word: 'VELANT', on: 'side', at: [2.30, 1.265], height: 0.055, ink: 'white', box: [[0.85, 1.10, 2.0], [1.1, 1.40, 2.5]] },
+    { word: 'ALPENGLOW', on: 'front', at: [0, 0.295], height: 0.085, ink: 'white', box: [[0, 1, 0.22], [0.42, 1.3, 0.38]] },
+    { number: true, on: 'front', at: [0, -1.86], height: 0.19, ink: 'white', box: [[0, 0.45, -2.05], [0.3, 0.9, -1.72]] },
+  ],
+};
 const WORDS = [...new Set(Object.values(LIVERIES).flatMap((l) => l.marks.map((m) => m.word).filter(Boolean)))];
 const ROW = 128, SHEET = [1024, ROW * (1 + Math.ceil(WORDS.length / 2))];
 // where a word stands on the sheet: [u, v, width, height] and its width over its height

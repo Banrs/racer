@@ -25,6 +25,7 @@ const SM = {
   FLAG: 30,      // cloth on poles, uv.x signed distance along the flag, uv.y down
   MATRIX: 31,    // light panel, uv metres across its lit field
   PIT: 32,       // stadium precast units, tint carries the venue stripe
+  STUDIO: 34,    // the garage's floor and wall (studioroom.js): the tint is the square root of its paint and of the light it stands in, or 256 steps would show as bands
   SCREEN: 33,    // a team's monitor: uv 0 .. 1 across and down it, tint.r * 255 = its seed, tint.g * 255 = what it shows (monitor())
   // grandstands (src/world/trackside/grandstands.js); seats and figures: uv.x = seat index along the row from the building's
   // start, tint = [row id / 255, row fraction 0 front .. 1 top, seats per row / 4080]
@@ -453,6 +454,10 @@ fn standSeat(u: f32, tint: vec3f) -> vec3f {
     // paint is never perfectly even: a little tone and gloss variation, faint runs on upright faces
     s.albedo = tint * (0.94 + 0.1 * nz.r) * (1.0 - 0.1 * smoothstep(0.5, 0.9, nz2.a) * wall);
     s.roughness = 0.42 + 0.16 * nz.g;
+  } else if (m == ${SM.STUDIO}) {
+    // poured resin on the floor, matt paint up the wall
+    // (paint this dark falls between the G-buffer's steps: a grain of one step, new every frame, keeps bands out of it)
+    s.albedo = max(tint * tint + (ign(in.pos.xy, view.camUp.w) - 0.5) / 900.0, vec3f(0.0)); s.roughness = mix(0.8, 0.07, smoothstep(0.95, 0.9995, N.y));
   } else if (m == ${SM.REFLECTOR}) {
     s.model = ${MODEL.REFLECTOR}.0;
     s.albedo = tint; s.roughness = 0.54;

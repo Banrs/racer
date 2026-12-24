@@ -116,7 +116,8 @@ class Input {
     this._mdx = 0; this._mdy = 0;
     this.state = { steer: 0, throttle: 0, brake: 0, handbrake: 0, shiftUp: false, shiftDown: false, boost: false, boostHit: false, interact: false, lookX: 0, lookY: 0 };
     this.actions = { camera: false, respawn: false, skip: false, netStats: false };      // edge events from keyboard or gamepad
-    this.pad = { up: false, down: false, left: false, right: false, accept: false, back: false, pause: false };   // gamepad-only menu navigation
+    this.pad = { up: false, down: false, left: false, right: false, accept: false, back: false, pause: false,     // gamepad-only menu navigation
+      turn: 0, tilt: 0, zoom: 0 };    // (and the garage's view: right stick, triggers)
     const drive = new Set(['ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight', 'Space', 'KeyW', 'KeyA', 'KeyS', 'KeyD']);
     target.addEventListener('keydown', (e) => {
       if (e.ctrlKey || e.metaKey || e.altKey) return;
@@ -162,7 +163,7 @@ class Input {
     a.door = hit('KeyU'); a.passengerDoor = hit('KeyI'); a.wipe = hit('KeyK'); a.lamps = hit('KeyL');
     a.camera = hit('KeyC'); a.respawn = hit('KeyR'); a.skip = hit('Enter'); a.netStats = hit('F8');
     const pd = this.pad;
-    pd.up = pd.down = pd.left = pd.right = pd.accept = pd.back = pd.pause = false;
+    pd.up = pd.down = pd.left = pd.right = pd.accept = pd.back = pd.pause = false; pd.turn = pd.tilt = pd.zoom = 0;
     // ---- gamepad
     const p = this.device = this._pad();
     if (p) {
@@ -182,6 +183,8 @@ class Input {
       interact = interact || boostHit;
       lookBack = lookBack || b(10) > 0.5;                    // left stick click
       rewind = rewind || b(11) > 0.5;                        // right stick click
+      const stick = (v = 0) => (Math.abs(v) < 0.14 ? 0 : (v - Math.sign(v) * 0.14) / 0.86);
+      pd.turn = stick(p.axes[2]); pd.tilt = stick(p.axes[3]); pd.zoom = gb - gt;
       const e1 = edge(1), e5 = edge(5), e2 = edge(2), e4 = edge(4);
       up = e1 || e5 || up; dn = e2 || e4 || dn;
       a.camera = edge(3) || a.camera; a.respawn = edge(8) || a.respawn; pd.pause = edge(9);

@@ -38,7 +38,8 @@ function createOnline(hooks) {
     const s = config.settings;
     say('Building the circuit…');
     await hooks.switchCircuit(s.circuit);
-    if (net !== client || token !== raceToken) return;
+    // (left, or ended by the server, while it was being built: what was built is not wanted)
+    if (net !== client || token !== raceToken) { hooks.toTitle(); show(); return; }
     const st = ui.settings;
     hooks.startRace({
       car: config.humans[0].car || st.car, playerSlot: me.slot, difficulty: s.difficulty, field: s.field,

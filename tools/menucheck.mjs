@@ -63,6 +63,29 @@ function menuCheck({ which, paths }) {
   return { movement, count, problems: [...problems] };
 }
 
+// The garage and the track selector: nothing cut off or outside the screen, no text over another, the way on in reach.
+async function browseCheck(page, name) {
+  await page.evaluate(() => new Promise(done => requestAnimationFrame(() => requestAnimationFrame(done))));
+  const problems = await page.evaluate(() => {
+    const out = [], box = n => n.getBoundingClientRect(), shown = n => n.offsetWidth && n.offsetHeight;
+    const one = s => document.querySelector('.ag-browse ' + s), all = s => [...document.querySelectorAll('.ag-browse ' + s)].filter(shown);
+    for (const n of [one('.br-back'), one('.br-go'), one('.br-head h2'), ...all('.br-facts dd'), ...all('.br-facts dt'), ...all('.br-set b'), ...all('.br-set span')]) {
+      const b = box(n);
+      if (b.left < -1 || b.right > innerWidth + 1 || b.top < -1 || b.bottom > innerHeight + 1) out.push('off screen: ' + n.textContent);
+      if (n.scrollWidth > n.clientWidth + 1 && getComputedStyle(n).display !== 'inline') out.push('cut off: ' + n.textContent);
+    }
+    const info = one('.br-info'), foot = box(one('.br-foot')), top = box(one('.br-top'));
+    if (info.scrollHeight > info.clientHeight + 1) out.push('the figures do not fit');
+    if (box(info).bottom > foot.top + 1 || box(info).top < top.bottom - 1) out.push('the figures meet the strip or the title');
+    const at = box(one('.br-item[aria-checked="true"]'));
+    if (at.left < -1 || at.right > innerWidth + 1) out.push('the choice on show is out of sight');
+    for (const n of [one('.br-go'), one('.br-back')]) if (box(n).height < 40) out.push('small target: ' + n.textContent);
+    return out;
+  });
+  cramped.push(...problems.map(v => name + ': ' + v));
+}
+const cramped = [];            // (all of them, so one run shows every size that needs work)
+
 // Run the real animation loop. A developer race normally holds it for
 // single-stepping, which would hide a broken pause or resume path.
 async function checkPause(page) {
@@ -190,31 +213,53 @@ try {
   console.log(mainCount + setupCount + settingsCount + ' real pointer checks at 1920x1080');
   await page.emulateMedia({ reducedMotion: 'reduce' });
   await page.mouse.move(0, 0);
-  const sarthe = 'Circuit de la Sarthe', spa = 'Circuit de Spa-Francorchamps';
+  const spa = 'Circuit de Spa-Francorchamps';
   const checkLoad = async circuit => {
     const steps = await page.evaluate(name => window.steps.filter(s => s.circuit === name), circuit);
     assert.ok(steps.length >= 5, JSON.stringify(steps));
-    assert.equal(steps[0].map, false, 'Old outline survived the start of a new load');
-    assert.ok(steps.some(v => v.map && v.p < 80), 'No track outline during load');
+    assert.ok(steps.every(v => v.map), 'No track outline during load');
     assert.equal(steps.at(-1).p, 100);
     for (let i = 1; i < steps.length; i++) assert.ok(steps[i].p > steps[i - 1].p);
     console.log(circuit, steps.map(s => s.p).join(' → '));
   };
-  await checkLoad(sarthe);
+  assert.equal(await page.evaluate(() => window.__ag.world ?? null), null, 'The title holds a circuit');
   await choose('Singleplayer');
   await choose('Circuit');
   const original = await page.locator('.ap-plan .ap-outline').getAttribute('d');
-  await choose(spa);
-  await page.waitForFunction(() => window.__ag.world?.id === 'spa' && window.__ag.ui.screen === 'title', null, { timeout: 90000 });
-  await checkLoad(spa);
+  // the track selector: a screen of its own, which only shows until Select, and then goes back to the page it came from
+  const item = name => page.locator('.br-item').filter({ hasText: name });
+  await item('Spa').click();
+  assert.equal(await page.locator('.br-head h2').textContent(), spa);
+  assert.equal(await page.evaluate(() => window.__ag.ui.settings.circuit), 'sarthe');
+  for (const [width, height] of sizes) {
+    await page.setViewportSize({ width, height });
+    await browseCheck(page, 'circuits ' + width + 'x' + height);
+    if ([1920, 390, 844].includes(width)) await take('circuits-' + width);
+  }
+  await page.setViewportSize({ width: 1920, height: 1080 });
+  await page.locator('.br-go').click();
+  assert.equal(await page.evaluate(() => window.__ag.world ?? null), null, 'Selecting a circuit built it');
   assert.equal(await header.getAttribute('data-page'), 'single');
   assert.notEqual(await page.locator('.ap-plan .ap-outline').getAttribute('d'), original);
   assert.equal(await page.locator('.ap-course b').textContent(), spa);
   await page.keyboard.press('Escape');
+  await choose('Garage');
+  const cars = await page.locator('.br-item').count();
+  for (let i = 0; i < cars; i++) {
+    await page.locator('.br-item').nth(i).click();
+    for (const [width, height] of sizes) { await page.setViewportSize({ width, height }); await browseCheck(page, 'garage car ' + i + ' ' + width + 'x' + height); }
+  }
+  await page.setViewportSize({ width: 1920, height: 1080 });
+  await page.keyboard.press('Escape');
+  assert.equal(await page.evaluate(() => window.__ag.ui.settings.car), 'redbull_rb17', 'Looking at a car chose it');
+  assert.deepEqual(cramped, []);
+  console.log('Garage: ' + cars + ' cars, and the track selector, clear at ' + sizes.length + ' sizes');
+  await page.evaluate(() => window.__ag.switchCircuit('spa'));
+  await checkLoad(spa);
   if (dir) {
     await page.evaluate(() => window.__ag.ui.setLoading(.68, 'Planting the forest'));
     await take('loading');
-    await page.evaluate(() => window.__ag.ui.showTitle({ circuit: 'Circuit de Spa-Francorchamps', length: 7004, laps: 3 }));
+    await page.evaluate(() => window.__ag.ui.showTitle());
   }
   await page.mouse.move(0, 0);
   for (const which of ['title', 'pause']) {
@@ -223,9 +268,9 @@ try {
       a.devRace(5, .3, 'storm', true); a.ui.showPause();
     });
     const paths = which === 'pause' ? pages : [...pages, single,
-      ...['Race format', 'Grid & rivals', 'Circuit'].map(k => [...single, k]),
+      ...['Race format', 'Grid & rivals'].map(k => [...single, k]),
       [...single, 'Race format', 'Start'], ['Season'], ['Season', 'Rivals'], ['Time trial'], ['Driver'],
-      ...(mainCount === 6 ? [['Multiplayer']] : [])];
+      ...(mainCount === 8 ? [['Multiplayer']] : [])];
     for (const [width, height] of sizes) {
       await page.setViewportSize({ width, height });
       const { movement, count, problems } = await page.evaluate(menuCheck, { which, paths });

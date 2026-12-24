@@ -1,0 +1,209 @@
+// The garage's car on show: one of the models the game has in memory anyway, standing in the studio (render/studioroom.js)
+// that takes the circuit's place in the renderer while it is open. Nothing of the circuit is released or built for it, so
+// opening, closing and changing cars cost a frame or two; and because the studio needs nothing of the circuit either, it
+// goes on while main.js builds one (driveout.js: the way from here to the race).
+// From car to car the camera travels sideways out of one studio and into the next. There is only one: as the camera
+// reaches the wall it goes on from the wall opposite, and the next car stands there.
+import { halfArray } from '../gpu/device.js';
+import { damp, m4, smoothstep } from '../core/math.js';
+import { carParams } from '../sim/race.js';
+import { makeRenderState } from '../sim/vehicle.js';
+import { PROBE_SIZE } from '../render/atmosphere.js';
+import { StaticScene } from '../render/static.js';
+import { RtScene } from '../render/rtscene.js';
+import { DOOR, GATE, PANELS, WALL, relit, roomCube, roomMeshes } from '../render/studioroom.js';
+import { createSignAtlas } from '../world/trackside/signs.js';
+import { StudioCamera } from './studiocamera.js';
+import { DriveOut } from './driveout.js';
+import { TEAMS, paintCar, tyreColor } from './teams.js';
+
+const HEIGHT = 1500;                    // where the room hangs (m): above every circuit, out of reach of every ray that meets land
+const EXPOSURE = 1 / 390;
+const NO_GLOW = new Float32Array(4);
+const SLIDE = 1.05, HASTE = 2;          // from one studio to the next (s), and how much faster when more steps wait
+const WAKE = [0.05, 0.22, 0.32, 0.5, 0.6], RISE = 0.5;       // when each panel comes up after the room is entered, and how long it takes (s)
+
+class Studio {
+  // app: main.js's (renderer, cars, carModels, fx, rainFx, game)
+  constructor(app) {
+    this.app = app; this.on = false; this.car = null; this.film = null; this.rs = makeRenderState();
+    this.camera = new StudioCamera(WALL - 2.2); this.world = m4.create();
+    this.levels = new Float32Array(PANELS.length); this.sent = new Float32Array(PANELS.length);
+    this.slide = null; this.woke = 0; this.dim = this.dimmed = 1;       // (dim: the light it is to have, 0 .. 1, for a page that puts something in front of it)
+  }
+
+  // The room as it is shown, or with its way out open (exit): made on the first use, kept after.
+  async _room(exit) {
+    this.signs ||= await createSignAtlas([]);
+    this.cube ||= roomCube(PROBE_SIZE);
+    this.faces ||= this.cube.faces.map((f) => new Float32Array(f.length));
+    const rt = new RtScene(), scene = new StaticScene(rt), m = roomMeshes([0, HEIGHT, 0], exit), chunk = (mb) => { scene.add(mb, false, 'studio'); return scene.chunks.at(-1); };
+    chunk(m.room);
+    if (exit) chunk(m.way);
+    // The panels light the car and show in its paint, but as in any studio picture they hang out of the camera's sight.
+    const panels = chunk(m.panels);
+    let day = null, blind = null;
+    if (exit) { day = chunk(m.day); scene.rt = null; blind = chunk(m.blind); }
+    scene.rainCaster = false;
+    await scene.init(this.signs, this.app.renderer.atmo.cubeView);
+    rt.build(null, true);
+    panels.mesh.indexCount = 0;
+    return { drawables: [scene, this.app.cars], rt, signTex: this.signs, faces: null, exposure: EXPOSURE, day, blind };
+  }
+  _open(exit) { const key = exit ? 'exit' : 'show'; return (this.rooms ??= {})[key] ??= this._room(exit).catch((e) => { this.rooms[key] = null; throw e; }); }
+
+  // Opens on a car (its id), or changes to it: dir -1 or 1 travels to it from the left or the right, 0 puts it there.
+  // Resolves to the camera once the car stands there.
+  show(id, dir = 0) {
+    const model = Math.max(0, this.app.carModels.findIndex((m) => m.id === id));
+    this.wanted = true;
+    if (this.on) { this._go(model, dir); return Promise.resolve(this.camera); }
+    this.model = model;
+    if (!this.opening) this.camera.reset();
+    this.opening ||= this._open(false).finally(() => { this.opening = null; });
+    return this.opening.then((room) => { if (this.wanted && !this.on) { this._enter(room); this._place(this.model); } return this.camera; });
+  }
+  _go(model, dir) {
+    const last = this.slide?.next ?? this.model;
+    if (model === last) return;
+    if (!dir) { this.slide = null; this._place(model); return; }
+    const s = this.slide;
+    if (s && s.at < 0.5) { s.next = model; s.haste = HASTE; }
+    else if (s) { s.then = { model, dir }; s.haste = HASTE; }
+    else this.slide = { at: 0, dir, next: model, then: null, haste: 1 };
+  }
+  _enter(room) {
+    const { renderer: r, cars, fx, rainFx } = this.app;
+    this.kept ??= { visible: cars.visible, blur: r.post.motionBlur, interior: cars.interior };
+    this.woke = 0; this.slide = null; this.room = room;
+    cars.visible = 1; cars.interior = -1; cars.cabinCar = 0;
+    fx?.clear(); rainFx.amount = 0;
+    this._air();
+    this.levels.fill(0); this._relight(true);
+    r.setRoom(room);
+    this.on = true;
+  }
+  // No weather and no sun in here, whatever the circuit being built sets meanwhile
+  _air() {
+    const r = this.app.renderer;
+    r.lights.clearDynamic(); r.lights.level = 0;
+    r.wetness = r.rain = r.rainRate = 0; r.fog[0] = 1e-7; r.flash[0] = 0;
+    r.clouds.coverage = -1; r.clouds.cirrus = 0; r.clouds.genus = [0, 0, 0, 0]; r.clouds.overcast = 0;
+    r.setMoonlit(false); r.sunDir[0] = 0; r.sunDir[1] = 1; r.sunDir[2] = 0; r.sunSin = 0.5; r.chaseTarget = null;
+    r.shadows.anchor = null; r.vol.setClock(0); r.profile = false;
+    r.post.motionBlur = this.kept.blur && !!(this.slide || this.film);
+  }
+  // The panels at this.levels: in the light on the car, in what its paint and the floor mirror
+  _relight(all = false) {
+    const { levels, sent, room } = this;
+    if (!all && levels.every((v, q) => Math.abs(v - sent[q]) < 0.004 && (v > 0 || !sent[q]))) return;
+    sent.set(levels);
+    room.faces = relit(this.cube, levels, this.faces).map(halfArray);
+    room.rt.dimLamps((q) => levels[q - 1]);
+    if (!all) this.app.renderer.atmo.relightRoom(room.faces);
+  }
+  // Back to the circuit. The caller starts its race or its demo again, which sets every car, the light and the weather.
+  hide() {
+    this.wanted = false; this.film = null;
+    if (!this.on) return false;
+    const { renderer: r, cars } = this.app;
+    this.on = false; this.slide = null;
+    cars.visible = this.kept.visible; cars.interior = this.kept.interior; r.post.motionBlur = this.kept.blur; this.kept = null;
+    r.setRoom(null);
+    return true;
+  }
+
+  // Stands a model on the floor in its works livery, at rest: wheels down, wings at full attack, the running lamps on.
+  _place(index) {
+    const { cars, carModels } = this.app, m = this.car = carModels[index], rs = this.rs, team = TEAMS[0];
+    this.model = index;
+    cars.setModel(0, index);
+    paintCar(cars, 0, m, { color: m.primary ?? team.primary, accent: m.accent ?? team.accent, pattern: m.pattern ?? 0, factory: true, number: team.numbers[0] },
+      m.class === 'f1' ? tyreColor(0, true, '') : [0, 0, 0]);
+    if (m.driverRig) cars.setCabin(0, 0, 0, 0);
+    rs.rpmN = 0;
+    this._stand(0, 0, 0);
+    this._cut();
+  }
+  // The car z metres along its way (ahead is less), its wheels turned by spin, its nose up by pitch
+  _stand(z, spin, pitch) {
+    const D = this.car.dims, rs = this.rs, rear = D.wheelRadiusR ?? D.wheelRadius, half = D.wheelbase / 2;
+    rs.pos.set([0, HEIGHT, z]); rs.quat.set([Math.sin(pitch / 2), 0, 0, Math.cos(pitch / 2)]);
+    [[-D.trackF, D.wheelRadius, -half], [D.trackF, D.wheelRadius, -half], [-D.trackR, rear, half], [D.trackR, rear, half]].forEach(([t, r, at], k) => {
+      Object.assign(rs.wheels[k], { steer: 0, spin, comp: 0 }); rs.wheels[k].pos.set([t / 2, HEIGHT + r, z + at]);
+    });
+  }
+  // nothing of the last picture belongs in the next
+  _cut() { this.app.cars.resetMotion(0); this.app.renderer.resetHistory = true; }
+
+  // One frame of the show. keys: the held keys (input.js), pad: the gamepad's menu state
+  frame(dt, keys, pad, still) {
+    if (this.film) return;
+    const { renderer: r } = this.app, C = this.camera, held = (...codes) => (codes.some((c) => keys.has(c)) ? 1 : 0);
+    C.steer(held('KeyD') - held('KeyA') + pad.turn, held('KeyW') - held('KeyS') - pad.tilt, held('ArrowDown', 'Minus', 'NumpadSubtract') - held('ArrowUp', 'Equal', 'NumpadAdd') + pad.zoom, dt);
+    // the panels come up one after another round a car that has just come in, and go down behind the one left
+    this.woke = still ? 9 : this.woke + Math.min(dt, 0.05);
+    const s = this.slide, leaving = s && s.at < 0.5 ? 1 - 0.75 * smoothstep(0.1, 0.5, s.at) : 1;
+    this.dimmed = still ? this.dim : damp(this.dimmed, this.dim, 5, dt);
+    for (let q = 0; q < DOOR; q++) this.levels[q] = (still ? 1 : smoothstep(0, RISE, this.woke - WAKE[q])) * leaving * this.dimmed;
+    let side = 0;
+    if (s) {
+      const was = s.at;
+      s.at = Math.min(1, s.at + Math.min(dt, 0.05) / SLIDE * s.haste);
+      if (was < 0.5 && s.at >= 0.5) { this._place(s.next); this.woke = 0.12; }
+      const k = smoothstep(0, 1, s.at) * 2;                    // 0 .. 1 to the wall, 1 .. 2 from the wall opposite
+      side = (k < 1 ? k : k - 2) * s.dir;
+      if (s.at >= 1) { this.slide = null; side = 0; if (s.then) this._go(s.then.model, s.then.dir); }
+    }
+    C.update(dt, this.car.dims, r.width / r.height, still);
+    this.world.set(C.world); this.world[13] += HEIGHT;
+    if (side) {
+      // as far to the side as the room is wide where the camera stands
+      const W = this.world, far = side * Math.max(2, Math.sqrt(Math.max(0, (WALL - 1.9) ** 2 - W[12] ** 2 - W[14] ** 2)));
+      for (let k = 0; k < 3; k++) W[12 + k] += W[k] * far;
+    }
+    // (the wall between them crosses the picture: 1 at its right edge, -1 at its left)
+    this.app.ui.wipe(s ? s.dir * (s.at < 0.5 ? 1 - smoothstep(0.34, 0.5, s.at) : -smoothstep(0.5, 0.66, s.at)) : null);
+    this._draw(dt, C.fovY, 0, 0.35);
+  }
+  _draw(dt, fovY, brake, lamps) {
+    const { renderer: r, cars, fx } = this.app;
+    this._air(); this._relight();
+    cars.set(0, this.rs, brake, lamps, NO_GLOW);
+    fx?.update(0);
+    r.fovY = fovY;
+    r.render(this.world, dt);
+  }
+
+  // The film of the car leaving (driveout.js). Resolves once its room is there and the picture is its own; from then on
+  // main.js draws it with roll() until it is done.
+  // after: a promise to wait for before that
+  async leave(id, after) {
+    const [room] = await Promise.all([this._open(true), after]);
+    const model = Math.max(0, this.app.carModels.findIndex((m) => m.id === id)), m = this.app.carModels[model];
+    this.wanted = true;
+    this._enter(room); this._place(model);
+    this.film = new DriveOut(carParams(m), m.dims.wheelRadiusR ?? m.dims.wheelRadius);
+    return this.film;
+  }
+  // One frame of it. loaded: how much of the circuit stands
+  roll(dt, loaded) {
+    const { renderer: r } = this.app, F = this.film, rs = this.rs, was = F.t;
+    F.update(dt, loaded);
+    this.levels.set(F.levels);
+    const { day, blind } = this.room;
+    blind.mesh.indexCount = Math.round(GATE.slats * (1 - F.gate)) * 6;
+    day.mesh.indexCount = F.gate > 0 ? 6 : 0;
+    this._stand(-F.travel, F.spin, F.squat * 0.009);
+    rs.rpmN = F.rpm / F.p.limiterRpm;
+    // (an upright screen sees as much to the sides as it needs of the car)
+    const aspect = r.width / r.height, fov = 2 * Math.atan(Math.tan(F.fov / 2) * Math.max(1, 1.45 / aspect));
+    const back = F.eye.map((v, k) => v - F.at[k]), l = Math.hypot(...back), b = back.map((v) => v / l), g = Math.hypot(b[0], b[2]), x = [b[2] / g, 0, -b[0] / g];
+    m4.fromBasis(this.world, x, [b[1] * x[2], b[2] * x[0] - b[0] * x[2], -b[1] * x[0]], b, [F.eye[0], F.eye[1] + HEIGHT, F.eye[2]]);
+    if (F.cut) this._cut();
+    this.room.exposure = EXPOSURE * F.glare;
+    this._draw(F.t - was, fov, 0, 0.35 + 0.6 * F.lamps);
+  }
+}
+
+export { Studio };

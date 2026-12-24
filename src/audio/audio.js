@@ -23,6 +23,9 @@ function createAudioState() {
 // Le Mans start: the engine is silent until its driver is seated and fires it
 const lit = (c) => !c.runner || c.runner.state === 'away' || (c.runner.state === 'fire' && c.runner.fireT > 0.8);
 
+// The kernel's voice for a car's engine: its cylinders, but 80 for a V8 without turbos (the other V8 sounds through its turbine).
+const voiceOf = (p) => (p.cylinders === 8 && !p.turbo ? 80 : p.cylinders);
+
 // Turns a frame into the kernel's parameter vector (st.params). Pure apart from st.
 function packParams(st, { listener: lis, player: pl, cars, env }, dt) {
   const p = st.params;
@@ -33,7 +36,7 @@ function packParams(st, { listener: lis, player: pl, cars, env }, dt) {
   if (pl) {
     const c = pl.p, speed = pl.speed, ae = pl.aero, wing = 2 * (1 - ae.trim) + ae.lowDrag;
     p[L.RUN] = lit(pl) ? 1 : 0;
-    p[L.CYLINDERS] = c.cylinders; p[L.TURBO_SPOOL] = pl.turboSpool;
+    p[L.CYLINDERS] = voiceOf(c); p[L.TURBO_SPOOL] = pl.turboSpool;
     p[L.RPM] = pl.rpm; p[L.RPM_IDLE] = c.idleRpm; p[L.RPM_MAX] = c.limiterRpm;
     p[L.THROTTLE] = saturate(pl.throttle); p[L.BRAKE] = saturate(pl.brake); p[L.GEAR] = pl.gear; p[L.RATIO] = c.gears[pl.gear - 1] ?? 0;
     p[L.SHIFTING] = pl.shiftTimer > 0 ? 1 : 0; p[L.LIMITER] = pl.rpm >= c.redline && pl.throttle > 0.5 ? 1 : 0;
@@ -143,7 +146,7 @@ function packParams(st, { listener: lis, player: pl, cars, env }, dt) {
       const front = (h.dx * lis.fwd[0] + h.dy * lis.fwd[1] + h.dz * lis.fwd[2]) / d;
       const facing = -(r.fwd[0] * nx + r.fwd[1] * ny + r.fwd[2] * nz);   // -1: the listener is behind the car, where its outlets face
       target = Math.min(1, 7 / (d + 1)) * smoothstep(HEAR_RANGE, HEAR_RANGE * 0.72, d) * (1 - 0.55 * h.occl);
-      p[o + L.R_RPM] = r.rpm; p[o + L.R_THROTTLE] = saturate(r.throttle); p[o + L.R_CYLINDERS] = r.p.cylinders;
+      p[o + L.R_RPM] = r.rpm; p[o + L.R_THROTTLE] = saturate(r.throttle); p[o + L.R_CYLINDERS] = voiceOf(r.p);
       p[o + L.R_PAN] = clamp(side * 0.9, -1, 1);
       p[o + L.R_DIST] = d;
       p[o + L.R_DDOT] = clamp((vsn - vln) / (1 + vsn / SOUND_SPEED), -200, 200);

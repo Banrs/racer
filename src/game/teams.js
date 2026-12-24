@@ -1,5 +1,5 @@
 // Fictional entry list shared by the race session and the paddock dressing.
-import { lerp, srgbHex } from '../core/math.js';
+import { lerp, srgbHex, srgbToLinear } from '../core/math.js';
 
 function teamLivery(primary, accent) {
   const base = srgbHex(primary), trim = srgbHex(accent);
@@ -26,6 +26,16 @@ function tyreColor(slot, isPlayer, weather, compound) {
   return slot % 2 === 0 ? TYRE_COLORS.medium : TYRE_COLORS.hard;
 }
 
+// Paints car i of the renderer's cars: a team's colours, or the works livery of the model itself (factory).
+function paintCar(cars, i, model, { color, accent, pattern, factory, number }, tyre) {
+  cars.setLivery(i, srgbHex(color), srgbHex(accent), pattern);
+  if (cars.setLiveryColors && (model.textures?.livery || model.livery?.regions || model.class === 'f1')) {
+    const colors = factory && model.livery?.colors ? model.livery.colors.map((rgb) => rgb.map(srgbToLinear)) : (model.livery?.regions ? regionLivery : teamLivery)(color, accent);
+    cars.setLiveryColors(i, colors, tyre);
+  }
+  cars.setNumber?.(i, number);
+}
+
 const TEAMS = [
   { name: 'Alpenglow Works', primary: '#ff6a45', accent: '#101a30', patterns: [1, 3], numbers: [7, 8] },
   { name: 'Nordlicht Motorsport', primary: '#0fb5a6', accent: '#0b0d10', patterns: [0, 2], numbers: [11, 12] },
@@ -45,4 +55,4 @@ const DRIVERS = [
   ['FER', 'J. Ferreira'], ['CAS', 'G. Castellanos'],
 ];
 
-export { teamLivery, regionLivery, tyreColor, TEAMS, DRIVERS };
+export { teamLivery, regionLivery, tyreColor, paintCar, TEAMS, DRIVERS };

@@ -67,6 +67,7 @@ function createCareer({ settings, setSetting, call, menu, back }) {
     for (const t of st.teams) n.append(line(String(t.place), t.name, t.points + ' pts', t.team === 0 ? 'me' : ''));
     return n;
   }
+  const carRow = { label: 'Car', page: 'garage', detail: () => carName(settings.car), hint: 'Choose your car in the garage.' };
   const rivalsRow = { label: 'Rivals', page: 'rivals', hint: 'Learn how each rival drives.' };
   const seasonPage = { title: 'The Long Day', get items() {
     const s = loadSeason();
@@ -74,7 +75,7 @@ function createCareer({ settings, setSetting, call, menu, back }) {
       return [
         { node: () => card(el('p', '', roundLine(CALENDAR[0]))) },
         { label: 'Start season', primary: true, run: begin, hint: 'Qualify first. Car and AI pace lock for the season.' },
-        { key: 'car' }, { key: 'difficulty' }, { key: 'gridSize', hint: 'How many cars race the season (at least 8).' }, rivalsRow,
+        carRow, { key: 'difficulty' }, { key: 'gridSize', hint: 'How many cars race the season (at least 8).' }, rivalsRow,
         back, { node: () => calendar(null) },
       ];
     }
@@ -121,7 +122,7 @@ function createCareer({ settings, setSetting, call, menu, back }) {
   const trialPage = { title: 'Time trial', get items() { return [
     { label: 'Start time trial', primary: true, run: () => launch({ hotlap: true, car: settings.car, weather: 'clear', timeOfDay: settings.timeOfDay }),
       hint: 'Hold F to rewind. Rewound laps don’t count.' },
-    { key: 'car' },
+    carRow,
     { label: 'Circuit', page: 'circuits', detail: () => circuitOf(settings.circuit).shortName, hint: 'Choose the circuit.' },
     { key: 'timeOfDay' },
     back, { node: trialRecord },

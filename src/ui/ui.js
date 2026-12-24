@@ -935,13 +935,14 @@ function createUI(root, handlers) {
     if (ui.screen !== 'boot' && ui.screen !== 'film') setScreen('boot');
   };
   // The car on its way out of the garage (main.js goRacing). It can be cut short once the circuit stands.
-  ui.showFilm = (shape) => { ui.cover('dark'); ui.filmReady(false); ui.loadingTrack(shape); setScreen('film'); };
+  ui.showFilm = (shape) => { secs.film.classList.remove('out'); ui.filmReady(false); ui.loadingTrack(shape); setScreen('film'); };
   ui.filmReady = (ready) => { if (R.fmSkip.hidden !== !ready) { R.fmSkip.hidden = !ready; R.fmLoad.classList.toggle('done', ready); } };
+  ui.filmOut = () => secs.film.classList.add('out');          // (its frame opens to the race's before the light has filled the picture)
   const skipFilm = () => call('onSkipFilm');
   secs.film.addEventListener('click', skipFilm);
-  // The whole picture covered: 'dark', 'light', or null to open it again
+  // The whole picture covered: 'dark', or null to open it again
   ui.cover = (kind) => {
-    if (kind) { R.cover.dataset.kind = kind; R.cover.classList.toggle('light', kind === 'light'); } else delete R.cover.dataset.kind;
+    if (kind) R.cover.dataset.kind = kind; else delete R.cover.dataset.kind;
   };
   ui.showError = (title, detail) => {
     R.errT.textContent = title || 'Something went wrong';

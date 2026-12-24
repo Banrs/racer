@@ -297,8 +297,10 @@ function wakeAudio() { app.audio?.setPaused(document.hidden || !!app.paused ); }
 // driver qualified for), qualify ({ rivals }: with hotlap, the round's qualifying lap), net (a network race).
 function startRace(o) {
   const g = app.game, ui = app.ui, def = app.world.def;
-  ui.cover(app.film ? 'light' : 'dark');
+  const lit = !!app.film;                             // (out of the garage: its last picture, full of light, stays until the race's first)
+  if (!lit) ui.cover('dark');
   app.studio.hide(); app.film = null;
+  app.flash = lit ? { hold: 3, t: 0 } : null; app.renderer.post.whiteout = lit ? 1 : 0;
   app.lastOptions = o; app.session = null;
   const weather = o.weather ?? ui.settings.weather;
   g.haloInCockpit = ui.settings.haloInCockpit;
@@ -325,7 +327,7 @@ function startRace(o) {
     kicker: o.net ? 'Online race' : o.season ? `${g.quali ? 'Qualifying · ' : ''}Round ${o.season.index + 1} of ${o.season.rounds} · ${o.season.name}` : o.hotlap ? 'Time trial' : undefined,
     quali: g.quali && lapTargets(g.quali),
     medals: g.medals, medal: g.medals ? bestOf(loadProfile(), def.id, car)?.medal : undefined });
-  uncover();
+  if (!lit) uncover();
   app.flow = 'intro'; app.introClock = 0; app.countLast = 99; app.lastStartLights = 0;
 }
 // The picture is covered while a race is set up; it opens once the GPU has drawn the first frames of it.
@@ -350,9 +352,8 @@ async function goRacing(o) {
     if (calm.matches || document.hidden) { await switchCircuit(id); startRace(o); return; }
     const film = app.film = { loaded: 0, skip: false };
     app.ui.showFilm(circuitShape(id));
-    film.show = await app.studio.leave(o.car || app.ui.settings.car, new Promise((done) => setTimeout(done, 300)));
-    app.ui.cover(null);
     const end = new Promise((done) => { film.end = done; });
+    await app.studio.leave(o.car || app.ui.settings.car);       // (its room is made before the circuit is begun: what is made meanwhile belongs to that)
     await Promise.all([switchCircuit(id), end]);
     startRace(o);
   } catch (e) { console.error(e); app.film = null; app.studio.hide(); }      // (switchCircuit has said what went wrong)
@@ -371,7 +372,10 @@ function filmFrame(dt) {
   if (film.over) return;
   // (the frames drawn while a circuit is being built allocate nothing for it)
   unscoped(() => studio.roll(dt, film.loaded));
-  if (film.show.done || (film.skip && ready)) { film.over = true; app.ui.cover(film.show.done ? 'light' : 'dark'); setTimeout(film.end, film.show.done ? 60 : 260); }
+  const show = studio.film;
+  if (film.skip && ready) show.hurry();
+  if (show.flash > 0) app.ui.filmOut();
+  if (show.done) { film.over = true; setTimeout(film.end, 20); }      // (the picture stands, all light, while the race is set up)
 }
 // The title: the driver's car in the studio, with no circuit in memory (the one raced on is released). A circuit is built
 // when a race on it starts. focus: the page whose row is focused; lobby: the menu opens on the network lobby.
@@ -380,7 +384,7 @@ function toTitle(focus, lobby = false) {
   if (switching) return;                              // (a circuit is being built: whoever asked for it goes on from there)
   const { ui } = app, back = !!app.world;
   if (back) ui.cover('dark');
-  app.game = null; app.opening = app.film = null; app.session = null; app.flow = 'title';
+  app.game = null; app.opening = app.film = app.flash = null; app.session = null; app.flow = 'title';
   ui.online = false;
   ui.showTitle({ focus, lobby });
   wakeAudio();                                        // (out of a pause menu too: an online race can end behind it)
@@ -746,6 +750,15 @@ function flowTick(dt) {
   return onHud && ui.screen === 'hud' && !g.paused && pl ? inp.state : null;
 }
 
+// The light the car drove out into falls again in the race, once the first pictures of that are drawn (they take longer)
+const FLASH = 1.25;                                    // (s)
+function flashFrame(dt) {
+  const f = app.flash;
+  if (!f) return;
+  if (f.hold) f.hold--; else f.t += Math.min(dt, 1 / 30);
+  app.renderer.post.whiteout = Math.max(0, 1 - f.t / FLASH) ** 1.4;
+  if (f.t >= FLASH) app.flash = null;
+}
 const calm = matchMedia('(prefers-reduced-motion: reduce)');
 const NO_KEYS = new Set(), NO_PAD = { turn: 0, tilt: 0, zoom: 0 };
 // One rendered frame. With a game running the car camera drives the view unless a developer view (freeCam) is active.
@@ -766,6 +779,7 @@ function frame(dt, inp = null) {
   }
   app.renderer.simDt = dt;                            // game time this frame: 0 while a race is paused (cars.js wipers)
   if (!g && !app.freeCam) return;                      // (between a race and the title)
+  flashFrame(g?.paused ? 0 : dt);
   app.lightning.update(dt, app.renderer, wxNow.rate || 0);   // (the flashes of strikes before this frame's)
   if (g && g.race) {
     // the road lays its rubber along the race's racing line (built with the race; once per line)
@@ -792,7 +806,7 @@ function frame(dt, inp = null) {
       let world = g.camera.world;
       app.renderer.fovY = g.camera.fovY;
       if (app.opening && g.race.player) {
-        world = app.opening.update(g.paused ? 0 : dt, world, g.camera.fovY, g.rs[g.race.playerIndex].pos);
+        world = app.opening.update(g.paused || app.flash?.hold ? 0 : dt, world, g.camera.fovY, g.rs[g.race.playerIndex], g.camera.aspect);
         app.renderer.fovY = app.opening.fovY;
         if (app.opening.done) app.opening = null;
       }

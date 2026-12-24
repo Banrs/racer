@@ -1,18 +1,21 @@
-// A circuit as a line in space: its real centreline over its real heights (world/circuits/shape.js), standing on a curtain
-// that shows where it climbs, slowly turning. Drawn on a 2D canvas, so it needs neither the GPU nor the circuit's world.
+// A circuit as a solid relief: its real centreline over its real heights (world/circuits/shape.js), on walls that stand on
+// a level base, slowly turning. Drawn on a 2D canvas, so it needs neither the GPU nor the circuit's world.
+// The course is drawn piece by piece from the far side to the near one, each with its wall and then its stretch of road, so
+// from any side what is in front covers what is behind. A wall is lit by the way it faces and coloured by its height.
 // When the circuit is chosen it lies down flat into the title's plan of it (fly).
 import { DEG, clamp, damp, smoothstep, wrapAngle } from '../core/math.js';
 
 const START = { turn: -0.5, tilt: 34 * DEG }, TILT = [14 * DEG, 90 * DEG];       // (tilt: 90 degrees looks straight down)
 const DRIFT = 0.06, IDLE = 3.5, TRACE = 1.3, FLY = 0.7;       // turning by itself (rad/s) once left alone this long (s); drawing the line, and lying down (s)
-const TALL = 0.16;                                           // how high the highest point stands, as a share of the circuit's extent
+const TALL = 0.16, FOOT = 0.022;                              // how high the highest point stands over the lowest, and that over the base, as shares of the circuit's extent
 const PACE = 0.055;                                          // laps a second of the light that runs round
+const LIGHTS = 64, EVEN = 4;                                 // shades of a wall; over how many points either side the way it faces is evened out
+const LIGHT = [-0.55, 0.835];                                // where the light comes from: over the viewer's left shoulder (right, toward the viewer)
 
 const extent = (s) => Math.max(s.box[2] - s.box[0], s.box[3] - s.box[1], 1);
 // how many times too tall the heights are drawn, so that they can be seen at all
 const heightScale = (s) => clamp(Math.round(TALL * extent(s) / Math.max(s.rise, 1)), 1, 12);
-const mix = (a, b, k) => a.map((v, i) => Math.round(v + (b[i] - v) * k));
-const LOW = [120, 172, 235], HIGH = [255, 138, 91];
+const RAMP = [[34, 48, 72], [58, 92, 134], [128, 122, 138], [226, 124, 84]];          // the base's rim, low ground, middle, high
 
 class Relief {
   constructor(canvas) {
@@ -23,8 +26,16 @@ class Relief {
   show(shape) {
     if (this.shape === shape) return;
     this.shape = shape; this.traced = this.still ? 1 : 0; this.lap = 0; this.flight = null;
-    const n = shape.heights.length;
-    this.at = new Float32Array(n * 3); this.tones = shape.heights.map((h) => Math.min(7, Math.floor(h / Math.max(shape.rise, 1) * 8)));
+    const n = shape.heights.length, P = shape.points;
+    this.at = new Float32Array(n * 3); this.depth = new Float32Array(n); this.order = Uint16Array.from({ length: n }, (_, i) => i);
+    // the way each piece of wall faces, evened out along the course: the survey's points are a decimetre apart in doubt, and
+    // each wall for itself would glitter
+    this.normals = new Float32Array(n * 2);
+    for (let i = 0; i < n; i++) {
+      const a = (i - EVEN + n) % n * 2, b = (i + 1 + EVEN) % n * 2, x = P[b] - P[a], z = P[b + 1] - P[a + 1], l = Math.hypot(x, z) || 1;
+      this.normals[i * 2] = -z / l; this.normals[i * 2 + 1] = x / l;
+    }
+    this.paints = null;
   }
   drag(dx, dy, dt = 1 / 60) {
     this.idle = 0; this.held = true;
@@ -53,13 +64,13 @@ class Relief {
     this.turn = damp(this.turn, this.wantTurn, 14, dt); this.tilt = damp(this.tilt, this.wantTilt, 14, dt);
   }
 
-  // Where every point stands in the picture, w x h pixels: x, y of the road, y of the ground under it (this.at)
+  // Where every point stands in the picture, w x h pixels: x, y of the road, y of the base under it (this.at)
   place(w, h) {
-    const { shape: s, at, flight: f } = this, n = s.heights.length, tall = heightScale(s) * Math.cos(this.tilt), c = Math.cos(this.turn), q = Math.sin(this.turn), flat = Math.sin(this.tilt);
+    const { shape: s, at, flight: f } = this, n = s.heights.length, tall = heightScale(s) * Math.cos(this.tilt), c = Math.cos(this.turn), q = Math.sin(this.turn), flat = Math.sin(this.tilt), foot = FOOT * extent(s) * Math.cos(this.tilt);
     const mx = (s.box[0] + s.box[2]) / 2, mz = (s.box[1] + s.box[3]) / 2;
     let x0 = Infinity, x1 = -Infinity, y0 = Infinity, y1 = -Infinity;
     for (let i = 0; i < n; i++) {
-      const x = s.points[i * 2] - mx, z = s.points[i * 2 + 1] - mz, X = x * c - z * q, G = (x * q + z * c) * flat, Y = G - s.heights[i] * tall;
+      const x = s.points[i * 2] - mx, z = s.points[i * 2 + 1] - mz, X = x * c - z * q, G = (x * q + z * c) * flat, Y = G - s.heights[i] * tall - foot;
       at[i * 3] = X; at[i * 3 + 1] = Y; at[i * 3 + 2] = G;
       x0 = Math.min(x0, X); x1 = Math.max(x1, X); y0 = Math.min(y0, Y); y1 = Math.max(y1, G);
     }
@@ -74,45 +85,86 @@ class Relief {
     return k;
   }
 
+  // The pieces from the far side to the near one (a wall is upright: what stands nearer covers it)
+  sort() {
+    const { shape: s, depth, order } = this, n = depth.length, c = Math.cos(this.turn), q = Math.sin(this.turn);
+    for (let i = 0; i < n; i++) { const a = i * 2, b = (i + 1) % n * 2; depth[i] = (s.points[a] + s.points[b]) * q + (s.points[a + 1] + s.points[b + 1]) * c; }
+    return order.sort((a, b) => depth[a] - depth[b]);
+  }
+  // A wall's paint in each shade, over a height of 0 (the base) to 1 (the highest road)
+  _paints() {
+    const c = this.ctx, sole = FOOT / (FOOT + TALL);
+    return this.paints ??= Array.from({ length: LIGHTS }, (_, k) => {
+      const g = c.createLinearGradient(0, 0, 0, 1), lit = 0.34 + 0.74 * k / (LIGHTS - 1);
+      [0, sole, sole + (1 - sole) * 0.45, 1].forEach((at, i) => g.addColorStop(at, 'rgb(' + RAMP[i].map((v) => Math.round(Math.min(255, v * lit))) + ')'));
+      return g;
+    });
+  }
+
   draw(w, h, dpr) {
     const { ctx: c, canvas, shape: s } = this;
     if (canvas.width !== Math.round(w * dpr) || canvas.height !== Math.round(h * dpr)) { canvas.width = Math.round(w * dpr); canvas.height = Math.round(h * dpr); }
     c.setTransform(dpr, 0, 0, dpr, 0, 0);
     c.clearRect(0, 0, w, h);
     if (!s || !w || !h) return;
-    this.place(w, h);
-    const { at, tones, flight } = this, n = tones.length, u = flight ? smoothstep(0, 1, flight.t) : 0, ease = smoothstep(0, 1, this.traced), upto = Math.round(ease * n), size = clamp(Math.min(w, h) / 900, 0.6, 2);
-    c.lineJoin = c.lineCap = 'round';
-    // the curtain, in eight tones from the lowest ground to the highest
-    if (u < 1) for (let tone = 0; tone < 8; tone++) {
+    const scale = this.place(w, h);
+    const { at, normals, flight } = this, n = s.heights.length, u = flight ? smoothstep(0, 1, flight.t) : 0, ease = smoothstep(0, 1, this.traced), upto = Math.round(ease * n), size = clamp(Math.min(w, h) / 900, 0.6, 2);
+    const cos = Math.cos(this.turn), sin = Math.sin(this.turn), road = (from, to, y = 1) => {
       c.beginPath();
-      for (let i = 0; i < upto; i++) {
-        if (tones[i] !== tone) continue;
-        const a = i * 3, b = (i + 1) % n * 3;
-        c.moveTo(at[a], at[a + 1]); c.lineTo(at[b], at[b + 1]); c.lineTo(at[b], at[b + 2]); c.lineTo(at[a], at[a + 2]);
-      }
-      c.fillStyle = 'rgba(' + mix(LOW, HIGH, tone / 7) + ',' + (0.26 * (1 - u)).toFixed(3) + ')';
-      c.fill();
-    }
-    const line = (from, count, y = 1) => {
-      c.beginPath();
-      for (let i = 0; i <= count; i++) { const o = (from + i) % n * 3; if (i) c.lineTo(at[o], at[o + y]); else c.moveTo(at[o], at[o + y]); }
+      for (let i = from; i <= to; i++) { const o = (i + n) % n * 3; if (i > from) c.lineTo(at[o], at[o + y]); else c.moveTo(at[o], at[o + y]); }
     };
     const stroke = (style, width) => { c.strokeStyle = style; c.lineWidth = width * size; c.stroke(); };
-    line(0, upto, 2); stroke('rgba(190,210,235,' + (0.22 * (1 - u)).toFixed(3) + ')', 1);
-    line(0, upto); stroke('rgba(5,9,16,.55)', 9); stroke('#f3efe8', 3.6);
-    // a light that runs the lap, faster than any car, with what it has just passed still glowing
-    if (this.traced >= 1 && !this.still && u < 1) {
-      const head = Math.floor(this.lap * n), tail = Math.round(n * 0.05);
-      c.globalAlpha = 1 - u;
-      for (let k = 0; k < 4; k++) { line((head - Math.round(tail * (1 - k / 4)) + n) % n, Math.round(tail * (1 - k / 4))); stroke('rgba(255,133,86,' + (0.25 + k * 0.2) + ')', 4.4); }
-      const o = head * 3;
-      c.beginPath(); c.arc(at[o], at[o + 1], 5 * size, 0, 2 * Math.PI); c.fillStyle = '#ffd9c2'; c.fill();
+    c.lineJoin = c.lineCap = 'round';
+
+    // the base: level ground inside the course, with a soft shadow round it, that the walls stand on
+    if (u < 1) {
+      road(0, n, 2);
+      c.globalAlpha = ease * (1 - u);
+      stroke('rgba(0,0,0,.16)', 22); stroke('rgba(0,0,0,.2)', 12);
+      c.fillStyle = 'rgba(27,38,55,.86)'; c.fill();
       c.globalAlpha = 1;
     }
-    const dot = (i, r, fill, edge) => { const o = i % n * 3; c.beginPath(); c.arc(at[o], at[o + 1], r * size, 0, 2 * Math.PI); c.fillStyle = fill; c.fill(); c.strokeStyle = edge; c.lineWidth = 1.6 * size; c.stroke(); };
-    for (const i of s.sectorMarks) if (i < upto) dot(i, 4, '#fff', '#1a2130');
-    dot(0, 6.4, '#ff8556', '#fff8ee');
+
+    // the heights a wall's paint is spread over, in pixels
+    const over = heightScale(s) * Math.cos(this.tilt) * scale, foot = FOOT * extent(s) * Math.cos(this.tilt) * scale, full = Math.max(s.rise * over + foot, 1e-3), paints = this._paints();
+    const lap = this.traced >= 1 && !this.still && u < 1, head = Math.floor(this.lap * n), tail = Math.round(n * 0.05);
+    const marks = new Map(s.sectorMarks.map((i) => [i % n, 1])); marks.set(0, 2);
+    const dot = (i, r, fill, edge) => { const o = i * 3; c.beginPath(); c.arc(at[o], at[o + 1], r * size, 0, 2 * Math.PI); c.fillStyle = fill; c.fill(); if (edge) stroke(edge, 1.6); };
+    const mark = (i) => { if (marks.get(i) === 2) dot(i, 6.4, '#ff8556', '#fff8ee'); else dot(i, 4, '#fff', '#1a2130'); };
+    for (const i of this.sort()) {
+      if (i >= upto) continue;
+      const a = i * 3, b = (i + 1) % n * 3, x0 = at[a], dx = at[b] - x0;
+      if (full > 1 && Math.abs(dx) > 1e-3) {
+        // the side of it that is seen, and how squarely that meets the light
+        let nx = normals[i * 2] * cos - normals[i * 2 + 1] * sin, nz = normals[i * 2] * sin + normals[i * 2 + 1] * cos;
+        if (dx < 0) { nx = -nx; nz = -nz; }
+        const lit = clamp(0.5 + 0.5 * (nx * LIGHT[0] + nz * LIGHT[1]), 0, 1);
+        // (drawn in the wall's own axes: along it, and up from the base, so one paint serves every wall. Two thirds of a pixel
+        // longer than it is, or the canvas shows the joint)
+        const more = 1 + 0.66 / Math.hypot(dx, at[b + 2] - at[a + 2]);
+        c.save();
+        c.transform(dx, at[b + 2] - at[a + 2], 0, -full, x0, at[a + 2]);
+        c.beginPath(); c.moveTo(0, 0); c.lineTo(more, 0); c.lineTo(more, (at[b + 2] - at[b + 1]) / full); c.lineTo(0, (at[a + 2] - at[a + 1]) / full);
+        c.fillStyle = paints[Math.round(lit * (LIGHTS - 1))]; c.fill();
+        c.restore();
+      }
+      // its stretch of road, with a dark edge that parts it from whatever it passes in front of; the edge ends square, and the
+      // road runs on a little into the stretches either side, so nothing shows where they meet
+      c.lineCap = 'butt'; road(i, i + 1); stroke('rgba(5,9,16,.85)', 6.4);
+      c.lineCap = 'round'; road(i === 0 ? 0 : i - 1, Math.min(i + 2, upto)); stroke('#f3efe8', 3.4);
+      if (lap) {
+        const behind = (head - i + n) % n;                     // (what the light has just passed still glows)
+        if (behind > 0 && behind <= tail) { c.globalAlpha = (1 - u) * (1 - behind / tail) ** 0.7; road(i, i + 1); stroke('#ff8556', 4.2); c.globalAlpha = 1; }
+        if (!behind) { c.globalAlpha = 1 - u; dot(i, 5, '#ffd9c2'); c.globalAlpha = 1; }
+      }
+      if (marks.has(i)) mark(i);
+    }
+    // where the course runs behind higher ground it still shows through, faintly
+    c.globalAlpha = 0.2;
+    road(0, upto === n ? n : Math.max(0, upto - 1)); stroke('#f3efe8', 2.2);
+    c.globalAlpha = 0.35;
+    for (const i of marks.keys()) if (i < upto) mark(i);
+    c.globalAlpha = 1;
   }
 
   // One frame; true once a flight has ended

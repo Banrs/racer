@@ -15,6 +15,7 @@ import { DOOR, GATE, PANELS, WALL, relit, roomCube, roomMeshes } from '../render
 import { createSignAtlas } from '../world/trackside/signs.js';
 import { StudioCamera } from './studiocamera.js';
 import { DriveOut } from './driveout.js';
+import { placeOf } from './shot.js';
 import { TEAMS, paintCar, tyreColor } from './teams.js';
 
 const HEIGHT = 1500;                    // where the room hangs (m): above every circuit, out of reach of every ray that meets land
@@ -91,7 +92,7 @@ class Studio {
     r.clouds.coverage = -1; r.clouds.cirrus = 0; r.clouds.genus = [0, 0, 0, 0]; r.clouds.overcast = 0;
     r.setMoonlit(false); r.sunDir[0] = 0; r.sunDir[1] = 1; r.sunDir[2] = 0; r.sunSin = 0.5; r.chaseTarget = null;
     r.shadows.anchor = null; r.vol.setClock(0); r.profile = false;
-    r.post.motionBlur = this.kept.blur && !!(this.slide || this.film);
+    r.post.motionBlur = this.kept.blur && !!(this.slide || this.film); r.post.whiteout = this.film?.flash ?? 0;
   }
   // The panels at this.levels: in the light on the car, in what its paint and the floor mirror
   _relight(all = false) {
@@ -104,7 +105,7 @@ class Studio {
   }
   // Back to the circuit. The caller starts its race or its demo again, which sets every car, the light and the weather.
   hide() {
-    this.wanted = false; this.film = null;
+    this.wanted = false; this.film = null; this.app.renderer.post.whiteout = 0;
     if (!this.on) return false;
     const { renderer: r, cars } = this.app;
     this.on = false; this.slide = null;
@@ -175,34 +176,34 @@ class Studio {
     r.render(this.world, dt);
   }
 
-  // The film of the car leaving (driveout.js). Resolves once its room is there and the picture is its own; from then on
-  // main.js draws it with roll() until it is done.
-  // after: a promise to wait for before that
-  async leave(id, after) {
-    const [room] = await Promise.all([this._open(true), after]);
-    const model = Math.max(0, this.app.carModels.findIndex((m) => m.id === id)), m = this.app.carModels[model];
-    this.wanted = true;
-    this._enter(room); this._place(model);
-    this.film = new DriveOut(carParams(m), m.dims.wheelRadiusR ?? m.dims.wheelRadius);
-    return this.film;
+  // The film of the car leaving (driveout.js), which main.js draws with roll() until it is done. It goes on from the picture
+  // on show: the same car, camera and light, until that light is down and the room with the way out takes the place of this
+  // one. Resolves to the film once that room is made.
+  async leave(id) {
+    const model = Math.max(0, this.app.carModels.findIndex((m) => m.id === id)), m = this.app.carModels[model], W = this.world, seen = this.on && !this.slide;
+    const from = seen ? { place: placeOf([W[12], W[13] - HEIGHT, W[14]], [-W[8], -W[9], -W[10]], this.camera.fovY), levels: this.levels.slice() } : null;
+    this.wanted = true; this.slide = null; this.exit = null; this.next = model;
+    const film = this.film = new DriveOut(carParams(m), m.dims.wheelRadiusR ?? m.dims.wheelRadius, from), room = await this._open(true);
+    if (this.film === film) this.exit = room;
+    return film;
   }
   // One frame of it. loaded: how much of the circuit stands
   roll(dt, loaded) {
-    const { renderer: r } = this.app, F = this.film, rs = this.rs, was = F.t;
-    F.update(dt, loaded);
-    this.levels.set(F.levels);
+    const { renderer: r } = this.app, F = this.film, rs = this.rs, was = F.clock;
+    if (this.exit && F.dark) { this._enter(this.exit); this._place(this.next); this.exit = null; }
+    if (!this.on) return;
     const { day, blind } = this.room;
-    blind.mesh.indexCount = Math.round(GATE.slats * (1 - F.gate)) * 6;
-    day.mesh.indexCount = F.gate > 0 ? 6 : 0;
+    F.update(dt, loaded, !!blind, r.width / r.height);
+    this.levels.set(F.levels);
+    if (blind) {
+      blind.mesh.indexCount = Math.round(GATE.slats * (1 - F.gate)) * 6;
+      day.mesh.indexCount = F.gate > 0 ? 6 : 0;
+    }
     this._stand(-F.travel, F.spin, F.squat * 0.009);
     rs.rpmN = F.rpm / F.p.limiterRpm;
-    // (an upright screen sees as much to the sides as it needs of the car)
-    const aspect = r.width / r.height, fov = 2 * Math.atan(Math.tan(F.fov / 2) * Math.max(1, 1.45 / aspect));
-    const back = F.eye.map((v, k) => v - F.at[k]), l = Math.hypot(...back), b = back.map((v) => v / l), g = Math.hypot(b[0], b[2]), x = [b[2] / g, 0, -b[0] / g];
-    m4.fromBasis(this.world, x, [b[1] * x[2], b[2] * x[0] - b[0] * x[2], -b[1] * x[0]], b, [F.eye[0], F.eye[1] + HEIGHT, F.eye[2]]);
-    if (F.cut) this._cut();
-    this.room.exposure = EXPOSURE * F.glare;
-    this._draw(F.t - was, fov, 0, 0.35 + 0.6 * F.lamps);
+    const { eye, f, fov } = F.view, b = f.map((v) => -v), g = Math.hypot(b[0], b[2]), x = [b[2] / g, 0, -b[0] / g];
+    m4.fromBasis(this.world, x, [b[1] * x[2], b[2] * x[0] - b[0] * x[2], -b[1] * x[0]], b, [eye[0], eye[1] + HEIGHT, eye[2]]);
+    this._draw(F.clock - was, fov, 0, 0.35 + 0.6 * F.lamps);
   }
 }
 

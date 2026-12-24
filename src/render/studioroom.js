@@ -216,7 +216,8 @@ function gateMeshes(o) {
   const rim = FLOOR + Math.sqrt(COVE * COVE - (COVE - height) ** 2), K = 14;
   for (let i = 0; i < K; i++) {
     const x = [i, i + 1].map((k) => (k / K * 2 - 1) * half), up = [0, 1, 0], down = [0, -1, 0];
-    const near = x.map((v) => -Math.sqrt(FLOOR * FLOOR - v * v) + 0.02), over = x.map((v) => -Math.sqrt(rim * rim - v * v));
+    const near = x.map((v) => -Math.sqrt(FLOOR * FLOOR - v * v) + 0.12),      // (under the floor's last ring, which ends a little short of it)
+       over = x.map((v) => -Math.sqrt(rim * rim - v * v));
     way.quadN(put(way, x[0], -0.002, near[0], up, floor), put(way, x[1], -0.002, near[1], up, floor), put(way, x[1], -0.002, end, up, floor), put(way, x[0], -0.002, end, up, floor));
     way.quadN(put(way, x[0], height, over[0], down, grey(0.3)), put(way, x[1], height, over[1], down, grey(0.3)), put(way, x[1], height, end, down, grey(0.3)), put(way, x[0], height, end, down, grey(0.3)));
   }

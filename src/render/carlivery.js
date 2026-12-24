@@ -5,6 +5,7 @@
 // 1 the body, 2 a second dark, 3 the band. Marks are numbers, words and discs on a flat projection: `side` is read
 // from either side, `front` from ahead and `back` from behind, both on what faces up.
 // Ink `plain` is white over a dark paint and black over a light one.
+// A region may carry a `lattice`: thin lines in triangles over it, seen from the `side` or the `top`, in another ink.
 const above = (y) => [0, 1, 0, -y], below = (y) => [0, -1, 0, y], behind = (z) => [0, 0, 1, -z], ahead = (z) => [0, 0, -1, z];
 const within = (x) => [-1, 0, 0, x], outside = (x) => [1, 0, 0, -x];
 // behind the line up from (z0, y0) to (z1, y1), moved back by `by`; `flip` for the side ahead of it
@@ -12,6 +13,13 @@ function slant(z0, y0, z1, y1, by = 0, flip = false) {
   const l = Math.hypot(z1 - z0, y1 - y0), ny = -(z1 - z0) / l, nz = (y1 - y0) / l, d = -(ny * y0 + nz * z0) - by, s = flip ? -1 : 1;
   return [0, ny * s, nz * s, d * s];
 }
+// in plan: the side nearer the middle of the line through (z0, |x|0) and (z1, |x|1); `flip` for the side outside it
+function plan(z0, x0, z1, x1, flip = false) {
+  const l = Math.hypot(z1 - z0, x1 - x0), a = -Math.abs(z1 - z0) / l, c = Math.sign(z1 - z0) * (x1 - x0) / l, s = flip ? -1 : 1;
+  return [a * s, 0, c * s, -(a * x0 + c * z0) * s];
+}
+// above the line from (z0, y0) back to (z1, y1), and below it
+const over = (z0, y0, z1, y1) => slant(z0, y0, z1, y1, 0, true).map((k) => (z1 > z0 ? k : -k)), under = (z0, y0, z1, y1) => over(z0, y0, z1, y1).map((k) => -k);
 const rear = (by, flip) => slant(0.62, 0.6, 0.05, 1.02, by, flip);
 // The 499P as it raced in 2026: red, with a yellow band round the cockpit, a dark engine cover, wing and sills.
 const LIVERIES = {
@@ -53,9 +61,58 @@ const LIVERIES = {
       { word: 'ALTIVO', on: 'side', at: [2.08, 0.87], height: 0.07, ink: 'plain', box: [[0.5, 0.7, 1.8], [0.62, 1, 2.4]] },
     ],
   },
+  // The 296 GT3 as it raced in 2025: a blue car with white sills, cabin and engine deck, and red panels in a lattice.
+  ferrari_296gt3: {
+    regions: [
+      // ---- white: the nose's lower half, the splitter and its fins, the sills and the fin ahead of the rear wheel
+      { ink: 2, planes: [ahead(-2.12), below(0.36)] },
+      { ink: 2, planes: [ahead(-1.6), below(0.2)] },
+      { ink: 2, planes: [behind(-1), ahead(1.1), under(-0.83, 0.205, 0.49, 0.353)] },
+      { ink: 2, planes: [behind(0.4), ahead(1.1), under(0.4, 0.343, 0.75, 0.467), under(0.75, 0.467, 0.96, 0.287)], lattice: { on: 'side', ink: 3 } },
+      { ink: 2, planes: [behind(-2.2), ahead(-1.66), outside(0.6), above(0.15), under(-2.05, 0.305, -1.69, 0.445)] },
+      { ink: 3, planes: [behind(-2.2), ahead(-1.66), outside(0.6), above(0.15), under(-2.05, 0.27, -1.69, 0.41)], lattice: { on: 'side', ink: 1 } },
+      // ---- the front fender: red from the lamp to the door, white louvres outside it
+      { ink: 3, planes: [ahead(-1.715), above(0.5), plan(-2.09, 0.478, -1.81, 0.53, true), plan(-1.81, 0.53, -1.715, 0.633, true), plan(-2.09, 0.478, -1.95, 0.65), plan(-1.95, 0.65, -1.78, 0.8)], lattice: { on: 'top', ink: 1 } },
+      { ink: 3, planes: [behind(-1.717), ahead(-0.83), above(0.6), plan(-1.715, 0.633, -0.83, 0.8, true), plan(-1.76, 0.82, -0.83, 0.905)], lattice: { on: 'top', ink: 1 } },
+      { ink: 3, planes: [behind(-2.34), ahead(-2.14), outside(0.5), above(0.43), below(0.51)] },
+      { ink: 2, planes: [ahead(-1.47), over(-1.85, 0.62, -1.5, 0.7), plan(-1.93, 0.747, -1.47, 0.862, true)] },
+      { ink: 2, planes: [behind(-1.472), ahead(-0.83), above(0.695), plan(-1.47, 0.862, -0.83, 0.9, true)] },
+      // ---- the cabin: a white collar round the windscreen, white down to the shoulder, a red band under the window
+      { ink: 2, planes: [behind(-1.44), ahead(-0.8), above(0.64), plan(-1.36, 0.5, -1.17, 0.7), plan(-1.17, 0.7, -0.88, 0.775)] },
+      { ink: 2, planes: [behind(-0.832), ahead(0.76), over(-0.83, 0.607, 0.36, 0.76), over(0.36, 0.76, 0.686, 0.86)] },
+      { ink: 3, planes: [behind(-0.832), outside(0.6), over(-0.82, 0.662, -0.1, 0.684), over(-0.1, 0.684, 0.23, 0.83), under(-0.82, 0.745, 0.05, 0.795)], lattice: { on: 'side', ink: 2 } },
+      { ink: 0, planes: [behind(-0.88), ahead(-0.34), outside(0.4), over(-0.77, 0.77, -0.36, 1.035)] },
+      { ink: 1, planes: [behind(-0.6), ahead(0.66), above(0.99), within(0.425)] },
+      { ink: 3, planes: [behind(-0.32), ahead(0.43), above(1.005), outside(0.527), within(0.6)] },
+      // ---- the engine deck, and the red patch behind the roof
+      { ink: 2, planes: [behind(0.66), ahead(1.77), above(0.72), plan(0.42, 0.76, 1.14, 0.55), plan(1.14, 0.55, 1.55, 0.36), plan(1.55, 0.36, 1.77, 0.12)] },
+      { ink: 3, planes: [behind(0.457), ahead(0.65), above(0.99), within(0.22)] },
+      // ---- the tail: white corners and lamp panel with a red line, dark diffuser
+      { ink: 2, planes: [behind(1.6), ahead(1.93), outside(0.6), above(0.26), below(0.655)] },
+      { ink: 2, planes: [behind(1.9), above(0.475), below(0.79), within(0.83)] },
+      { ink: 3, planes: [behind(1.9), above(0.7), below(0.735), within(0.83)] },
+      { ink: 0, planes: [behind(1.03), under(1.03, 0.09, 1.7, 0.29), below(0.29)] },
+      // ---- mirrors and rear wing
+      { ink: 2, planes: [behind(-0.8), ahead(-0.45), outside(0.93), above(0.68)] },
+      { ink: 3, planes: [behind(-0.8), ahead(-0.45), outside(0.93), above(0.835)] },
+      { ink: 2, planes: [behind(1.7), above(0.83)] },
+      { ink: 3, planes: [behind(1.7), above(0.95), outside(0.91)] },
+      // ---- the number's board on the door
+      { ink: 2, planes: [behind(-0.735), ahead(-0.355), outside(0.6), above(0.285), below(0.605)] },
+    ],
+    marks: [
+      { number: true, on: 'side', at: [-0.545, 0.445], height: 0.21, ink: 'plain', box: [[0.6, 0.28, -0.74], [1.1, 0.61, -0.35]] },
+      { word: 'VELANT', on: 'side', at: [0.1, 0.51], height: 0.125, ink: 'white', box: [[0.5, 0.4, -0.35], [1.1, 0.62, 0.6]] },
+      { word: 'ALTIVO', on: 'side', at: [-0.02, 0.245], height: 0.055, ink: 'plain', box: [[0.5, 0.2, -0.3], [1.1, 0.3, 0.3]] },
+      { word: 'NIVALIS', on: 'side', at: [1.22, 0.79], height: 0.05, ink: 'white', box: [[0.6, 0.72, 0.9], [1.1, 0.87, 1.6]] },
+      { word: 'VELANT', on: 'front', at: [0, -2.15], height: 0.1, ink: 'white', box: [[0, 0.4, -2.32], [0.4, 0.75, -2.0]] },
+      { word: 'ALPENGLOW', on: 'front', at: [0, 0.02], height: 0.15, ink: 'white', box: [[0, 1, -0.4], [0.42, 1.3, 0.4]] },
+      { word: 'KRISTALP', on: 'back', at: [0, 2.08], height: 0.13, ink: 'plain', box: [[0, 0.95, 1.8], [0.9, 1.3, 2.4]] },
+    ],
+  },
 };
 const WORDS = [...new Set(Object.values(LIVERIES).flatMap((l) => l.marks.map((m) => m.word).filter(Boolean)))];
-const SHEET = [1024, 512], ROW = 128;
+const ROW = 128, SHEET = [1024, ROW * (1 + Math.ceil(WORDS.length / 2))];
 // where a word stands on the sheet: [u, v, width, height] and its width over its height
 const cell = (word) => { const i = WORDS.indexOf(word); return [(i % 2) / 2, (1 + (i >> 1)) * ROW / SHEET[1], 0.5, ROW / SHEET[1]]; };
 const ASPECT = SHEET[0] / 2 / ROW;
@@ -81,7 +138,9 @@ function liveryInk(id, x, y, z) {
   return ink;
 }
 
+const LATTICE = 0.125;
 const f = (n) => { const s = String(+n.toFixed(5)); return /[.e]/.test(s) ? s : `${s}.0`; }, v = (a) => `vec${a.length}f(${a.map(f).join(', ')})`;
+const one = (ink) => v([0, 1, 2, 3].map((k) => +(k === ink)));
 // fn paintwork(lp, dx, dy, n, number) -> Paintwork: the weights of the four colours, and what is lettered over them.
 function liveryWgsl(id) {
   const spec = LIVERIES[id], ON = { side: 0, front: 1, back: 2 }, INKS = ['white', 'body', 'plain'];
@@ -91,6 +150,14 @@ struct Paintwork { ink: vec4f, white: f32, body: f32, plain: f32 }
 fn lettered(under: vec3f, art: Paintwork, body: vec3f) -> vec3f {
   let plain = mix(vec3f(0.72, 0.72, 0.71), vec3f(0.018), step(0.3, luma(under)));
   return mix(mix(mix(under, vec3f(0.72, 0.72, 0.71), art.white), body, art.body), plain, art.plain);
+}
+// How much of the pixel at q (metres) the lines of a lattice of triangles cover: 8 mm wide, ${f(LATTICE)} m apart.
+fn latticeOn(q: vec2f, w: f32) -> f32 {
+  let k = vec3f(q.y * 0.97 + q.x * 0.24, q.x * 0.87 - q.y * 0.5, q.x * 0.71 + q.y * 0.7) / ${f(LATTICE)};
+  let d = abs(fract(k + 0.5) - 0.5) * ${f(LATTICE)};
+  let span = 2.0 * w;
+  let c = saturate((0.004 + 0.5 * span - d) / span) * min(1.0, 0.008 / span);
+  return max(c.x, max(c.y, c.z));
 }
 struct Flat { at: vec2f, dx: vec2f, dy: vec2f, faces: f32 }
 fn markOn(q: Flat, lp: vec3f, lo: vec3f, hi: vec3f, at: vec2f, size: vec2f, part: vec4f) -> f32 {
@@ -120,8 +187,8 @@ fn paintwork(lp: vec3f, dx: vec3f, dy: vec3f, n: vec3f, number: f32) -> Paintwor
   let w = max(0.5 * length(abs(dx) + abs(dy)), 1e-4);
   var o = Paintwork(vec4f(0.0, 1.0, 0.0, 0.0), 0.0, 0.0, 0.0);
   var d = 0.0;
-${(spec.regions ?? []).map(({ ink, planes }) => `  d = ${planes.map((q) => `dot(p, ${v(q)})`).reduce((a, b) => `min(${a}, ${b})`)};
-  o.ink = mix(o.ink, ${v([0, 1, 2, 3].map((k) => +(k === ink)))}, smoothstep(-w, w, d));`).join('\n')}
+${(spec.regions ?? []).map(({ ink, planes, lattice }) => `  d = ${planes.map((q) => `dot(p, ${v(q)})`).reduce((a, b) => `min(${a}, ${b})`)};
+  o.ink = mix(o.ink, ${lattice ? `mix(${one(ink)}, ${one(lattice.ink)}, latticeOn(p.${lattice.on === 'top' ? 'zx' : 'zy'}, w))` : one(ink)}, smoothstep(-w, w, d));`).join('\n')}
   let s = select(1.0, -1.0, lp.x > 0.0);     // (lettered on the outside of each side only)
   let flats = array<Flat, 3>(
     Flat(vec2f(s * lp.z, lp.y), vec2f(s * dx.z, dx.y), vec2f(s * dy.z, dy.y), smoothstep(0.3, 0.45, -s * n.x)),

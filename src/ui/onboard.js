@@ -56,7 +56,7 @@ function drawDisplay(ctx, s, v, unit, h) {
   else cap('LAP TIME', MID, 80);
   type(800, 142, shift ? HOT : INK); ctx.fillText(gearText(s.gear), MID, 203);
   const mode = s.isF1 ? (s.straightMode ? 'STRAIGHT' : 'CORNER') : AERO_SHORT[s.aeroMode], low = s.aeroMode === 'low' || (s.isF1 && s.straightMode);
-  cap(s.isF1 && s.overtake ? 'OVERTAKE' : mode, MID, 227, s.isF1 && s.overtake ? (s.overtake === 2 ? GREEN : ICE) : low ? ICE : s.aeroMode === 'brake' ? AMBER : DIM);
+  if (mode) cap(s.isF1 && s.overtake ? 'OVERTAKE' : mode, MID, 227, s.isF1 && s.overtake ? (s.overtake === 2 ? GREEN : ICE) : low ? ICE : s.aeroMode === 'brake' ? AMBER : DIM);
   // driver aids at work
   if (h.tc) cap('TC', SIDE + 30, 124, AMBER);
   if (h.abs) cap('ABS', W - SIDE - 34, 124, AMBER);
@@ -80,6 +80,7 @@ function drawDisplay(ctx, s, v, unit, h) {
     num(t ? Math.round(t.temp[i]) + '\u00b0C' : DASH, i % 2 ? RIGHT : LEFT, i < 2 ? 192 : 226, 31, !t ? DIM : hot < 0 ? ICE : hot > 0 ? AMBER : GREEN, 116);
   }
 
+  if (!s.energyName) return;
   // the battery, in deep colours that its white label reads against: amber spending, green charging, red nearly empty
   const charge = clamp(s.boostEnergy, 0, 1), [bx, by, bw, bh] = BAR;
   ctx.fillStyle = 'rgba(159,216,255,.12)'; ctx.fillRect(bx, by, bw, bh);

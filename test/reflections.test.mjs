@@ -2,7 +2,10 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
-import { treeGrid } from '../src/render/rtscene.js';
+import { lampPatches, treeGrid } from '../src/render/rtscene.js';
+import { decodeCarGeometry } from '../src/world/carassets.js';
+import { ZONE } from '../src/world/carslot.js';
+import { CAR_FERRARI_296GT3 } from '../src/world/cars/ferrari_296gt3.js';
 
 const types = [{ rh: 3, y0: 0, y1: 20, prof: [0.1, 0.4, 1, 0.8, 0.5, 0.1] }, { rh: 5, y0: -0.3, y1: 12, prof: [0.1, 1, 1, 0.8, 0.5, 0.1] }];
 const plant = (x, z, type = 0, scale = 1, tint = 0.5) => [x, 7, z, 1.2, scale, type, 3.4, tint];
@@ -27,6 +30,21 @@ test('trees at the edge of the land and more than a cell can list do no harm', (
   const many = new Float32Array(Array.from({ length: 300 }, () => plant(-59, -59)).flat());
   const g = read(treeGrid({ types, trees: many, origin: [-60, -60], size: 120 }));
   assert.equal(g.at(-59, -59).length, 255); assert.ok(g.at(-59, -59).every((o) => o + 4 <= g.f.length));
+});
+test("a car's lenses become patches that keep their place, size and candelas", async () => {
+  // two rear lenses of 10 x 10 cm that face back, one winding turned by its normal, and a panel that is no lamp
+  const quad = (x, zone) => ({ p: [x, 0.7, 2, x + 0.1, 0.7, 2, x + 0.1, 0.8, 2, x, 0.8, 2], z: [zone, zone, zone, zone] });
+  const quads = [quad(-0.7, ZONE.TAILLIGHT), quad(0.6, ZONE.TAILLIGHT), quad(0, ZONE.PAINT)];
+  const mesh = { positions: quads.flatMap((q) => q.p), zones: quads.flatMap((q) => q.z), normals: Array(12).fill([0, 0, 1]).flat(),
+    indices: quads.flatMap((_, k) => (k === 1 ? [0, 2, 1, 0, 3, 2] : [0, 1, 2, 0, 2, 3]).map((i) => i + 4 * k)) };
+  const patches = lampPatches(mesh), back = patches.reduce((sum, patch) => sum + patch[6], 0);
+  assert.ok(patches.every((patch) => patch[3] === ZONE.TAILLIGHT && patch[6] > 0 && Math.abs(patch[2] - 2) < 1e-9));
+  assert.ok(Math.abs(back - 0.02) < 1e-9);
+  // (the luminance that a lamp of 1 cd gives, times the area seen from behind: two lamps, 2 cd)
+  assert.ok(Math.abs(back * patches[0][7] - 2) < 1e-9);
+  assert.equal(lampPatches({ ...mesh, zones: Array(12).fill(ZONE.PAINT) }).length, 0);
+  const real = lampPatches((await decodeCarGeometry(CAR_FERRARI_296GT3)).body).filter((patch) => patch[3] === ZONE.TAILLIGHT);
+  for (const [x, y, z] of CAR_FERRARI_296GT3.anchors.taillights) assert.ok(real.some((patch) => Math.hypot(patch[0] - x, patch[1] - y, patch[2] - z) < 0.12), 'a patch by each tail lamp');
 });
 test('lacquer has its own pass and leaves the upscaler its history', () => {
   const ssr = readFileSync(new URL('../src/render/ssr.js', import.meta.url), 'utf8'), light = readFileSync(new URL('../src/render/lighting.js', import.meta.url), 'utf8');

@@ -127,7 +127,8 @@ function mergeAssists(h, a) {
   h.aids = aidsPreset(h);
 }
 
-function modelClass(model) { return model?.class === 'f1' ? 'f1' : 'lmh'; }
+// The physics class (params.js) a model races in: 'f1', 'gt3', or 'lmh' for everything else.
+function modelClass(model) { const c = model?.class; return c === 'f1' || c === 'gt3' ? c : 'lmh'; }
 
 function physicsDims(model) {
   const source = model?.dims;
@@ -183,6 +184,7 @@ class Race {
     const f1Field = classes.includes('f1');
     let start = STARTS.includes(opts.start) ? opts.start : f1Field ? 'standing' : 'rolling';
     if (start === 'lemans' && f1Field) start = 'standing';     // (open cockpits on a grid: nobody runs to a Formula 1 car)
+    if (start === 'lemans' && classes.includes('gt3')) start = 'rolling';     // (nor to a GT3 car, whose doors do not open)
     if (opts.flyingStart) start = 'rolling';
     this.start = start;
     this.lemans = start === 'lemans';

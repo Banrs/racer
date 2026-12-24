@@ -17,9 +17,11 @@ test('the default start follows the class; an F1 field never takes a Le Mans sta
   assert.equal(field('lmh', { start: 'bogus' }).start, 'rolling');
   assert.equal(field('f1', { start: 'lemans' }).start, 'standing');
   assert.equal(field('lmh', { start: 'lemans' }).start, 'lemans');
+  assert.equal(field('gt3').start, 'rolling');
+  assert.equal(field('gt3', { start: 'lemans' }).start, 'rolling', 'a GT3 car has no doors to climb in by');
 });
 
-for (const cls of ['f1', 'lmh']) {
+for (const cls of ['f1', 'lmh', 'gt3']) {
   for (const start of ['standing', 'rolling', 'formation']) {
     test(`${cls}: ${start} start reaches the green and the field races away`, () => {
       const race = field(cls, { start });

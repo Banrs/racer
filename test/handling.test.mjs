@@ -70,7 +70,7 @@ function sidePush(cls, v, beta) {
 
 test('the air pushes a slipping car back in proportion to its sideslip angle, and not at all at zero', () => {
   const deg = Math.PI / 180;
-  for (const cls of ['lmh', 'f1']) {
+  for (const cls of ['lmh', 'f1', 'gt3']) {
     assert.ok(Math.abs(sidePush(cls, 80, 0)) < 1e-3, `${cls}: none at zero`);
     const [a, b, c] = [1, 2, 4].map((d) => sidePush(cls, 80, d * deg));
     assert.ok(a < 0 && b < a && c < b, `${cls}: against the slip and growing (${a}, ${b}, ${c})`);
@@ -90,7 +90,7 @@ function inAir(cls, dirty) {
 }
 
 test('dirty air takes downforce, and at least as large a share of the front\'s as of the rear\'s', () => {
-  for (const cls of ['lmh', 'f1']) {
+  for (const cls of ['lmh', 'f1', 'gt3']) {
     const clean = inAir(cls, 0), dirty = inAir(cls, 0.3), p = clean.p;
     const lost = clean.down - dirty.down;
     assert.ok(lost > 0, `${cls}: less downforce`);

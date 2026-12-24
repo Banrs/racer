@@ -94,6 +94,7 @@ test('the Start setting the menu edits is the one the race follows', () => {
   assert.equal(startSetting(['lmh'], true, 2), 'startLM', 'two cars are one team');
   assert.equal(startSetting(['lmh', 'lmh', 'f1'], false, 3), 'startF1', 'a lobby: anyone in a Formula 1 car');
   assert.equal(startSetting(['lmh', undefined, 'track'], false, 3), 'startLM');
+  assert.equal(startSetting(['gt3'], true, 20), 'startLM', 'GT3 cars race with Le Mans cars');
   const g = game(), starts = { startF1: 'standing', startLM: 'rolling' };
   for (const [car, field, n] of [['ferrari_499p', 'mixed', 1], ['ferrari_499p', 'mixed', 3], ['rb17', 'same', 1]]) {
     g.start({ car, cars: n, playerSlot: 0, field, laps: 1, ...starts });

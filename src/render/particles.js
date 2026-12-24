@@ -106,6 +106,13 @@ fn rearLamp(i: i32, p: vec3f, soft2: f32) -> vec4f {
   return vec4f(Ld, ax * ax * win * win / max(d2, soft2));
 }`;
 
+const WGSL_PLANCK = /* wgsl */`
+const PLANCK = ${planckTable()};
+fn planck(T: f32) -> vec3f {
+  let x = clamp((T - ${PLANCK_T0}.0) / ${PLANCK_DT}.0, 0.0, ${PLANCK_N - 1}.0);
+  let i = u32(floor(min(x, ${PLANCK_N - 2}.0)));
+  return select(exp(mix(log(PLANCK[i]), log(PLANCK[i + 1u]), x - f32(i))), vec3f(0.0), T < ${PLANCK_T0}.0);
+}`;
 const WGSL_PLIGHT = /* wgsl */`
 ${WGSL_SHADOW_TAP}
 fn sunVis(p: vec3f) -> f32 {
@@ -149,12 +156,7 @@ fn lampsAt(p: vec3f, toCam: vec3f, soft2: f32, sp: u32) -> vec3f {
   }
   return sum;
 }
-const PLANCK = ${planckTable()};
-fn planck(T: f32) -> vec3f {
-  let x = clamp((T - ${PLANCK_T0}.0) / ${PLANCK_DT}.0, 0.0, ${PLANCK_N - 1}.0);
-  let i = u32(floor(min(x, ${PLANCK_N - 2}.0)));
-  return select(exp(mix(log(PLANCK[i]), log(PLANCK[i + 1u]), x - f32(i))), vec3f(0.0), T < ${PLANCK_T0}.0);
-}`;
+${WGSL_PLANCK}`;
 
 const WGSL_SPLASH = /* wgsl */`
 struct P { p: vec4f, v: vec4f, a: vec4f, b: vec4f }
@@ -374,12 +376,11 @@ ${EDDIES_WGSL}
       q.b = vec4f(0.0, 0.0, 0.0, 0.12 + 1500.0 * q.p.w * (0.5 + rnd(s, 12u)));
     }
     case 8u: {
-      // Exhaust pop flame
-      let k = e.a.w;
-      let back = 0.03 + k * 0.1; let uj = 4.0 + k * 3.0;
-      q.p = vec4f(e.p.xyz - f * back, 0.03 + k * 0.02);
-      q.v = vec4f(e.v.xyz - f * uj + vec3f(0.0, 0.3 * k, 0.0), 0.0);
-      q.a = vec4f(8.0, 0.045 + 0.04 * r.x, 1900.0 - 250.0 * k, q.a.w);
+      // The flame at an exhaust, for the one frame it is placed in: its axis and reach, how strong, which one, how far on.
+      q.p = vec4f(e.p.xyz, e.a.w);
+      q.v = vec4f(e.v.xyz, 0.0);
+      q.a = vec4f(8.0, 1.0, e.b.x, e.b.y);
+      q.b = vec4f(e.a.xyz, e.b.z);
     }
     case 10u, 11u, 12u, 13u, 14u: {
       // Volumetric spray mist (10), coarse tyre roostertail (11), tyre smoke (12), gravel dust (13), soil dust (14)
@@ -722,12 +723,10 @@ fn rebound(v: vec3f, e: f32, mu: f32, dt: f32) -> vec3f {
       pushDraw(p, d, v, 7.0, planck(T) * 0.7, 0.0, vec4f(0.0, 0.0, 0.0, q.a.w));
     }
     case 8u: {
-      let s = q.v.w / q.a.y;
-      v = ua + (v - ua) * exp(-dt / 0.02);
-      p += v * dt;
-      let T = q.a.z * (1.0 - 0.35 * s);
-      q.p = vec4f(p, q.p.w); q.v = vec4f(v, q.v.w);
-      pushDraw(p, q.p.w * (1.0 + 0.7 * s), v, 8.0, planck(T) * (0.35 * (1.0 - s)), 0.0, vec4f(0.0));
+      // (the next frame places the flame afresh at the pipe; while time stands still it stays)
+      if (q.a.y < 0.9 && pu.sim.x > 0.0) { parts[i].a.y = 0.0; return; }
+      q.a.y = 0.8;
+      pushDraw(p, q.p.w, v, 8.0, q.b.xyz, 0.0, vec4f(q.b.w, q.a.z, q.a.w, 0.0));
     }
     default: { parts[i].a.y = 0.0; return; }
   }
@@ -905,6 +904,18 @@ ${WGSL_CABIN('pu')}
 
   let toCam = -rel / max(dist, 1e-3);
   if (linZ < 0.25) { o.pos = vec4f(2.0, 2.0, 2.0, 1.0); return o; }
+  if (kind > 7.5) {
+    // The exhaust flame's box: a card across its middle, facing the camera, that holds all of it from any side.
+    let mid = pc + d.c.xyz * (0.5 * d.p.w);
+    let look = normalize(mid - view.camPos.xyz);
+    let flat3 = d.c.xyz - look * dot(d.c.xyz, look); let slant = length(flat3);
+    let up = select(view.camUp.xyz, flat3 / max(slant, 1e-4), slant > 0.02);
+    let wide = FLAME_WIDE * d.p.w;
+    let wp = mid + up * (q.y * (0.5 * d.p.w * slant + wide) * 1.1) + normalize(cross(up, look)) * (q.x * wide * 1.1);
+    o.pos = view.viewProj * vec4f(wp, 1.0);
+    o.wp = wp; o.col = vec4f(d.c.xyz, d.p.w); o.c = vec4f(pc, kind); o.mv = d.n; o.uv = q;
+    return o;
+  }
   // Afterlight's detached beads light up for a fraction of the shutter. Keep one
   // duration per bead throughout its flight, also for secondary road splashes.
   let shutter = clamp(view.pad.x * view.camFwd.w, 1.0 / 480.0, 1.0 / 60.0);
@@ -967,6 +978,78 @@ fn sprayFlecks(uv: vec2f, seed: f32, cells: f32, pixels: f32) -> f32 {
   return mix(0.0435, spot, smoothstep(1.25, 3.5, pixels));
 }
 
+${WGSL_PLANCK}
+// ---- The flame of fuel that lights behind an exhaust. A volume of burning gas, followed along each pixel's ray: a jet
+// that leaves the lip, opens, is torn into tongues by eddies carried along it, and lifts off the pipe as it dies.
+const FLAME_WIDE = 0.34;      // (its greatest radius, of its reach)
+fn corner(c: vec3i, f: vec3f) -> f32 {
+  var h = (u32(c.x) * 0x8da6b343u) ^ (u32(c.y) * 0xd8163841u) ^ (u32(c.z) * 0xcb1ab31fu);
+  h = (h ^ (h >> 15u)) * 0x2c1b3c6du; h = (h ^ (h >> 12u)) * 0x297a2d39u; h ^= h >> 15u;
+  let g = vec3f(vec3u(h, h >> 10u, h >> 20u) & vec3u(1023u)) / 511.5 - 1.0;
+  return dot(g, f);
+}
+// Gradient noise, about -1 to 1.
+fn curl3(p: vec3f) -> f32 {
+  let c = vec3i(floor(p)); let f = fract(p); let w = f * f * f * (f * (f * 6.0 - 15.0) + 10.0);
+  let o = vec2i(0, 1);
+  let a = mix(mix(corner(c, f), corner(c + o.yxx, f - vec3f(o.yxx)), w.x), mix(corner(c + o.xyx, f - vec3f(o.xyx)), corner(c + o.yyx, f - vec3f(o.yyx)), w.x), w.y);
+  let b = mix(mix(corner(c + o.xxy, f - vec3f(o.xxy)), corner(c + o.yxy, f - vec3f(o.yxy)), w.x), mix(corner(c + o.xyy, f - vec3f(o.xyy)), corner(c + o.yyy, f - vec3f(o.yyy)), w.x), w.y);
+  return 1.4 * mix(a, b, w.z);
+}
+// At q (across, across, along; metres): x how much fuel burns there, 0 to 1; y the distance off the axis over the jet's radius.
+fn burning(q: vec3f, reach: f32, age: f32, seed: f32) -> vec2f {
+  let x = q.z / reach;
+  let front = 1.0 - exp(-7.0 * (age + 0.05)); let lift = 0.75 * smoothstep(0.4, 1.0, age);
+  if (x > front || x < lift - 0.12) { return vec2f(0.0, 9.0); }
+  // (eddies ride with the gas at some 12 m/s, drawn out along it)
+  let ride = vec3f(q.xy, 0.5 * q.z - 0.7 * age) + vec3f(seed * 17.3, seed * 9.1, seed * 31.7);
+  let sway = vec2f(curl3(ride * vec3f(2.0, 2.0, 7.0)), curl3(ride * vec3f(2.0, 2.0, 7.0) + 41.0));
+  let off = q.xy - sway * (0.16 * reach * x);
+  let wide = 0.036 + reach * 0.24 * x * (1.0 - 0.45 * x);
+  let r = length(off) / (wide * sqrt(sat((front - x) / 0.3)) + 1e-4);
+  if (r > 2.2) { return vec2f(0.0, r); }
+  let warp = ride + 0.035 * vec3f(curl3(ride * 11.0 + 5.0), curl3(ride * 11.0 + 19.0), 0.0);
+  let eddy = 0.55 * curl3(warp * 13.0) + 0.3 * curl3(warp.yzx * 27.0) + 0.17 * curl3(warp.zxy * 55.0) + 0.09 * curl3(warp * 111.0);
+  let torn = 1.0 - r + eddy * (0.5 + 2.2 * x) - 0.35 * x;
+  return vec2f(smoothstep(0.0, 0.8, torn) * smoothstep(lift - 0.12, lift + 0.05, x + 0.1 * eddy + 1e-3), r);
+}
+fn flame(in: VOut) -> vec4f {
+  let axis = in.col.xyz; let reach = in.col.w; let age = in.mv.x; let power = in.mv.y; let seed = in.mv.z;
+  let ray = normalize(in.wp - view.camPos.xyz); let eye = view.camPos.xyz - in.c.xyz;
+  let ex = normalize(cross(axis, vec3f(0.0, 1.0, 0.0))); let ey = cross(ex, axis);
+  let o = vec3f(dot(eye, ex), dot(eye, ey), dot(eye, axis)); let d = vec3f(dot(ray, ex), dot(ray, ey), dot(ray, axis));
+  // the ray inside the cylinder round the jet, from the lip to its end, and in front of what stands there
+  let wide = FLAME_WIDE * reach;
+  let A = max(dot(d.xy, d.xy), 1e-6); let B = dot(o.xy, d.xy); let q = B * B - A * (dot(o.xy, o.xy) - wide * wide);
+  if (q <= 0.0) { return vec4f(0.0); }
+  let dz = select(d.z, 1e-5, abs(d.z) < 1e-5); let ends = vec2f(-o.z, reach - o.z) / dz;
+  let near = max(max((-B - sqrt(q)) / A, min(ends.x, ends.y)), 0.05);
+  var far = min((-B + sqrt(q)) / A, max(ends.x, ends.y));
+  let depth = textureLoad(depthTex, clamp(vec2i(in.pos.xy), vec2i(0), vec2i(textureDimensions(depthTex)) - 1), 0);
+  if (depth > 1e-6) { far = min(far, view.camRight.w / (depth * max(dot(ray, view.camFwd.xyz), 0.1))); }
+  if (far <= near) { return vec4f(0.0); }
+  const STEPS = 40;
+  let dt = (far - near) / f32(STEPS);
+  let start = fract(52.9829189 * fract(dot(floor(in.pos.xy), vec2f(0.06711056, 0.00583715))));
+  var light = vec3f(0.0); var through = 1.0;
+  for (var i = 0; i < STEPS; i++) {
+    let at = o + d * (near + (f32(i) + start) * dt);
+    let b = burning(at, reach, age, seed); let x = at.z / reach;
+    // the premixed gas at the lip burns blue, before there is any soot
+    let blue = exp(-3.0 * abs(b.y - 0.75)) * exp(-16.0 * x) * step(b.y, 2.0) * (1.0 - smoothstep(0.35, 0.6, age));
+    light += through * dt * power * blue * vec3f(900.0, 2600.0, 9000.0);
+    if (b.x <= 0.0) { continue; }
+    // glowing soot: hottest where most burns, cooler towards the ragged end
+    let soot = 3.6 * power * b.x * b.x * smoothstep(0.0, 0.12, x + 0.03);
+    let kept = exp(-soot * dt);
+    light += through * (1.0 - kept) * planck(1450.0 + 900.0 * b.x * b.x * (1.0 - 0.35 * x));
+    through *= kept;
+  }
+  // A camera's film: each colour rolls off on its own, so the thick of the flame turns yellow and white, its thin edges orange.
+  let film = 0.8 * log2(1.0 + light * view.sunColor.w) / view.sunColor.w;
+  return vec4f(film, 1.0 - through);
+}
+
 fn shadeFx(in: VOut) -> FOut {
   var o: FOut;
   o.vel = vec4f(0.0);
@@ -1022,6 +1105,13 @@ fn shadeFx(in: VOut) -> FOut {
     return o;
   }
 
+  if (kind > 7.5) {
+    let f = flame(in);
+    if (max(f.r, f.b) * view.sunColor.w < 0.002) { discard; }
+    o.color = vec4f(hdr3(f.rgb * view.preExp.x), f.a);
+    o.mask = vec4f(sat(2.0 * luma(f.rgb) * view.sunColor.w + f.a), 0.0, 0.0, 0.0);
+    return o;
+  }
   let ray = normalize(in.wp - view.camPos.xyz);
   if (in.rd.w > 0.5) {
     let a = sat(in.col.a * (in.mv.w * 2.0 * in.rd.z) / (in.rd.x * 2.0 * max(length(in.mv.xyz) + 2.0 * in.mv.w, 2.0 * in.rd.x)) * 4.0);
@@ -1047,12 +1137,6 @@ fn shadeFx(in: VOut) -> FOut {
   if (hit.w <= 0.0) { discard; }
   let k = in.mv.w / in.rd.x;
   let cover = hit.w * k * k;
-  if (kind > 7.5) {
-    let e = in.col.rgb * cover * (sat(dot(hit.xyz, -ray)) * 1.5);
-    o.color = vec4f(hdr3(e * view.preExp.x), 0.0);
-    o.mask = vec4f(sat(luma(e) * view.sunColor.w), 0.0, 0.0, 0.0);
-    return o;
-  }
   var L: vec3f;
   if (kind < 1.5) {
     let mean = skyUp.v.rgb;
@@ -1280,6 +1364,7 @@ class Particles {
     this.u = new Float32Array(U_FLOATS);
     this.em = new Float32Array(MAXE * EMF);
     this.ne = 0; this.spawn = 0; this.head = 0;
+    this._flames = [];
     this.wind = [0.9, 0, 0.6];
     this.camVel = [0, 0, 0];
     this.cam = [0, 0, 0, 0, 1];
@@ -1466,8 +1551,9 @@ class Particles {
   sparks(x, y, z, vx, vy, vz, n, spread, up) {
     this._e(7, n, x, y, z, vx, vy, vz, spread, up, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0);
   }
-  flash(x, y, z, vx, vy, vz, fx, fy, fz) {
-    for (let k = 0; k < 3; k++) this._e(8, 1, x, y, z, vx, vy, vz, fx, fy, fz, k, 0, 0, 0, 0, 0, 0, 0, 0);
+  // An exhaust's flame, for this frame: from the lip along the unit axis a, its reach (m), strength, seed and age, 0 to 1
+  flame(x, y, z, vx, vy, vz, a, reach, power, seed, age) {
+    this._flames.push([8, 1, x, y, z, vx, vy, vz, a[0], a[1], a[2], reach, power, seed, age, 0, 0, 0, 0, 0]);
   }
   // A distant car's plume: wide soft puffs, so straights have realistic spray haze. plumeRate: how many a second; area:
   // the cross-section of one (m^2, as near), of water, smoke, gravel dust and soil dust.
@@ -1480,6 +1566,7 @@ class Particles {
   setCars(list) { this.air.setCars(list); }
 
   update(dt) {
+    this._flames.length = 0;         // (the flames of an update that was never drawn)
     this.dt = dt;
     this._hasDt = true;
   }
@@ -1545,6 +1632,8 @@ class Particles {
     r._fx = this;
     const dev = gpu.device, sh = r.shadows, Li = r.lights;
     if (!this.groups || this.bound.sky !== (r.atmo.cubeView ?? r.atmo.irrView) || this.bound.cloud !== r.clouds.shadowView || this.bound.sh !== sh.arrayView || this.bound.irr !== r.atmo.irrView || this.bound.lv !== Li.version || this.bound.cell !== Li.cellBuf || this.bound.beam !== Li.projectors.depthView || this.bound.rainOcc !== r.textures.rainOccView) this._bind(r, rain);
+    for (const f of this._flames) this._e(...f);
+    this._flames.length = 0;
     const rawDt = this._hasDt ? this.dt : (Number.isFinite(r.dt) ? r.dt : 1 / 60);
     this._hasDt = false;
     const dt = rawDt > 0 ? Math.min(rawDt, 1 / 20) : 0;

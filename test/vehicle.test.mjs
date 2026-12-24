@@ -78,7 +78,7 @@ const finite = (car) => [...car.pos, ...car.vel, ...car.quat, ...car.angVelB].ev
 const underway = (n) => new Race({ track, carCount: n, playerSlot: -1, laps: 9, models: Array(n).fill({ class: 'lmh' }), flyingStart: { distance: 400 } });
 
 test('a car thrown at the ground on its side stays finite: tyre force and body rates are bounded', () => {
-  for (const cls of ['lmh', 'f1']) {
+  for (const cls of ['lmh', 'f1', 'gt3']) {
     const car = new Car(track, makeCarParams(classParams(cls)), 0, []), h = 1 / SIM_HZ;
     car.reset(600, 0, 40);
     // rolled 80 degrees about its nose, sunk 0.3 m into the road, tumbling

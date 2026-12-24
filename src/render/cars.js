@@ -820,8 +820,9 @@ ${model.anchors?.wheelDisplay?.dials ? `    // Pale index inlays on the real swi
 ${LIVERIES[model.id]?.carbon ? '    s.albedo = lettered(s.albedo, art, palette.c1.rgb);\n' : ''}  } else if (zone == ${ZONE.GLASS}) {
     s.albedo = vec3f(0.005, 0.007, 0.009); s.roughness = 0.04; s.model = ${MODEL.CLEARCOAT}.0; s.param = 1.0;
   } else if (zone == ${ZONE.HEADLIGHT}) {
-    // Endurance LED matrix behind a clear lens. The RB17's projectors are modelled one by one: each takes the matrix's mean.
-    let cell = ${model.id === 'redbull_rb17' ? '0.65' : 'step(0.22, fract(lp.x * 38.0)) * step(0.26, fract(lp.z * 30.0 + lp.y * 30.0))'};
+    // Endurance LED matrix behind a clear lens. The RB17's projectors and the 296's LEDs are
+    // modelled one by one: each takes the matrix's mean.
+    let cell = ${model.lampsModelled || model.id === 'redbull_rb17' ? '0.65' : 'step(0.22, fract(lp.x * 38.0)) * step(0.26, fract(lp.z * 30.0 + lp.y * 30.0))'};
     s.albedo = mix(vec3f(0.055, 0.068, 0.095), vec3f(0.92, 0.97, 1.0), smoothstep(0.0, 0.35, lights));
     s.roughness = 0.12; s.model = ${MODEL.CLEARCOAT}.0; s.param = 1.0;
     s.emissive = headlampNits(lights) * (0.45 + 0.55 * cell);

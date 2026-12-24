@@ -33,10 +33,11 @@ import { wgslFog } from './lighting.js';
 import { WGSL_VOL_U } from './volumetrics.js';
 import { WGSL_CAR_MATERIAL, WGSL_CAR_PATTERN } from './cars.js';
 import { MAX_CAR_OCC } from './carProfile.js';
-import { WGSL_RT_COMMON, WGSL_RT_TREES, WGSL_WORLD, rtTraceWgsl } from './rtscene.js';
+import { LAMP_ZONES, WGSL_RT_COMMON, WGSL_RT_TREES, WGSL_WORLD, rtTraceWgsl } from './rtscene.js';
 import { WGSL_DDGI_U, WGSL_DDGI_FAST } from './ddgi.js';
 import { WGSL_GI_OFFSET } from './gi.js';
 import { Surroundings, RAYS, EYE } from './surroundings.js';
+import { rearLampScale, tailLampCd } from './particles.js';
 import { ZONE } from '../world/carslot.js';
 
 // REACH: how far a world ray looks for the ground, cars and the venue (m).
@@ -177,6 +178,7 @@ struct SsrU {
   p2: vec4f,     // x = roughness from which a 2 x 2 quad shares one ray (0: every pixel its own), y = this frame's
                  // pixel of the quad that traces it (0..3), z = lake water level (m)
   p3: vec4f,     // zw = broad-lobe pair threshold and parity (z = 0 disables), y = grazing roughness extension. x = 1: last frame's lit surfaces are lost (a camera cut): the rays take nothing from the screen
+  p4: vec4f,     // what a rear lamp throws straight back (cd): x = a tail lamp, y = braking on top of it, z = the rain light
 }
 // The view ray (y component rayY) meets the lake before the surface at view depth z.
 fn lakePixel(rayY: f32, z: f32) -> bool { return view.camPos.y > su.p2.z && rayY < -0.0005 && view.camPos.y + rayY * z < su.p2.z - 0.03; }`;
@@ -277,6 +279,7 @@ fn flushRays(lane: u32) {
 }`;
 
 const UNSEEN = `ownCar && (bitcast<u32>(carBlas[b].w) & 0xffu) == ${ZONE.GLASS}u`;
+const CLEAR = [ZONE.GLASS, ...LAMP_ZONES].map((zone) => `(bitcast<u32>(carBlas[b].w) & 0xffu) == ${zone}u`).join(' || ');
 const traceCs = (prevVel, volFog, useBN, ddgiBounce, queued = false) => /* wgsl */`
 ${WGSL_VIEW}
 ${WGSL_COMMON}
@@ -354,8 +357,9 @@ ${rtTraceWgsl('traceVenue', 'rtScene')}
 // What the driver's seat does not show does not stop the light either: the glass of the car one sits in (panes that belong
 // to the body mesh, as the 499P's do, sealed its cabin from the sky) and the helmet round the camera.
 var<private> ownCar = false;
+var<private> toLamp = false;      // set by lensLight: neither a lamp's other faces nor its glass stand in its light
 ${rtTraceWgsl('traceCarBody', 'carBlas', false, 0.3, UNSEEN)}
-${rtTraceWgsl('occCarBody', 'carBlas', true, 0.3, UNSEEN)}
+${rtTraceWgsl('occCarBody', 'carBlas', true, 0.3, `(${UNSEEN}) || (toLamp && (${CLEAR}))`)}
 // set by traceWorld when its ray ends on a car: something that moves under the reflecting surface
 var<private> worldDyn = false;
 // set by traceWorld: distance to what the ray met (1e9 when it escaped to the sky or the far land)
@@ -373,6 +377,9 @@ var<private> unseenCar = -1;
 // set by the caller: the light belongs to the place alone, whatever the camera sees of it, and holds no lamp's own face
 // (the lamps reach the paint through the lamp list)
 var<private> placeOnly = false;
+// set by the caller: the ray does not count the cars' lamps it meets, whose light the caller adds itself (gi: lensLight)
+var<private> lampless = false;
+var<private> seenGlow = false;     // set by seen for such a ray: something there gives light of its own
 // set by the caller: what a ray meets on a car is looked at closely (lacquer), so the light there counts what the car itself
 // shuts out: hitOpen, the share of the sky's and the ground's light left to the surface being shaded
 var<private> closeLook = false;
@@ -573,6 +580,8 @@ fn lastPlace(uv: vec2f, v: vec2f) -> vec2f {
   if (all(own > vec2f(0.0)) && all(own < vec2f(1.0)) && prevSame(own, v)) { return own; }
   return select(vec2f(-1.0), uv, prevSame(uv, v));
 }
+// Whether a surface with light of its own is in the picture at uv, or next to it, where the filter still finds it.
+fn glows(uv: vec2f) -> bool { return any(textureGather(3, gMaterial, lin, uv) > vec4f(0.0)); }
 // A world point as the screen already shows it: last frame's light there, if the point is the visible surface there.
 fn seen(hp: vec3f) -> vec4f {
   let c = view.viewProj * vec4f(hp, 1.0);
@@ -586,6 +595,7 @@ fn seen(hp: vec3f) -> vec4f {
   if (abs(zs - c.w) > 0.06 + c.w * 0.012) { return vec4f(0.0); }
   let puv = lastPlace(uv, textureLoad(velTex, pix, 0).xy);
   if (puv.x < 0.0) { return vec4f(0.0); }
+  if (lampless) { seenGlow = glows(uv); }
   return vec4f(prevLight(puv), 1.0);
 }
 // Sun reaching a point: one comparison tap in the finest cascade that holds it, the terrain horizon beyond them.
@@ -626,6 +636,19 @@ ${ddgiBounce ? '  if (ru.opt.w > 0.5) { ind = ddgiBounceAt(p, N); }' : ''}
   }
   return c;
 }
+// What the face of a car's lamp shows (nits); black for any other zone.
+fn lampFace(zone: i32, ci: CarInst) -> vec3f {
+  let lamps = lampLevel(ci.c1.w);
+  switch zone {
+    case ${ZONE.HEADLIGHT}: { return vec3f(0.86, 0.93, 1.0) * headlampNits(lamps) * 0.77; }   // the matrix's mean cell fill
+    case ${ZONE.DRL}: { return vec3f(0.67, 0.83, 1.0) * runningLightNits(lamps, view.sunColor.w); }
+    case ${ZONE.TAILLIGHT}: { return vec3f(1.0, 0.03, 0.015) * mix(tailNits(lamps), BRAKE_NITS, ci.c0.w); }
+    case ${ZONE.RAINLIGHT}: { return vec3f(1.0, 0.007, 0.004) * rainLed(ci.rig0.w, view.camPos.w) * safetyLedNits(view.sunColor.w); }
+    case ${ZONE.MIRRORLIGHT}: { return vec3f(1.0, 0.32, 0.015) * mirrorLed(ci.rig2.z, view.camPos.w) * safetyLedNits(view.sunColor.w) * 0.65; }
+    case ${ZONE.STATUSLED}: { return vec3f(0.025, 1.0, 0.12) * safetyLedNits(view.sunColor.w) * 0.3; }
+    default: { return vec3f(0.0); }
+  }
+}
 // The light a car sends back along a ray that met it at hp, from its material there.
 fn carLight(ch: CarHit, hp: vec3f, rd: vec3f) -> vec3f {
   let ci = carInst[ch.car];
@@ -634,7 +657,7 @@ fn carLight(ch: CarHit, hp: vec3f, rd: vec3f) -> vec3f {
     let zone = i32(bitcast<u32>(carBlas[u32(ru.head.y) + u32(ch.part) * 4u].w) & 0xffu);
     mirrors = zone == ${ZONE.CHROME} || zone == ${ZONE.MIRROR} || zone == ${ZONE.GLASS};
     let palette = liveries[ch.car];
-    let lamps = lampLevel(ci.c1.w);
+    if (!lampless) { ce = lampFace(zone, ci); }
     if (zone == ${ZONE.PAINT}) {
       let pattern = liveryPattern(ci.c1.w);
       ca = mix(palette.c0.rgb, palette.c1.rgb, livery(ch.lp, pattern)); cf = 0.04;
@@ -655,12 +678,10 @@ fn carLight(ch: CarHit, hp: vec3f, rd: vec3f) -> vec3f {
     else if (zone == ${ZONE.MIRROR}) { ca = vec3f(0.02); cf = 0.86; }        // silvered glass (mirrors.js)
     else if (zone == ${ZONE.GLASS}) { ca = vec3f(0.006); cf = 0.04; }
     else if (zone == ${ZONE.CARBON}) { ca = vec3f(0.017); cf = 0.04; }
-    else if (zone == ${ZONE.HEADLIGHT}) { ca = vec3f(0.5); ce = vec3f(0.86, 0.93, 1.0) * headlampNits(lamps) * 0.77; }   // the matrix's mean cell fill
-    else if (zone == ${ZONE.DRL}) { ca = vec3f(0.15); ce = vec3f(0.67, 0.83, 1.0) * runningLightNits(lamps, view.sunColor.w); }
-    else if (zone == ${ZONE.TAILLIGHT}) { ca = vec3f(0.3, 0.01, 0.005); ce = vec3f(1.0, 0.03, 0.015) * mix(tailNits(lamps), BRAKE_NITS, ci.c0.w); }
-    else if (zone == ${ZONE.RAINLIGHT}) { ce = vec3f(1.0, 0.007, 0.004) * rainLed(ci.rig0.w, view.camPos.w) * safetyLedNits(view.sunColor.w); }
-    else if (zone == ${ZONE.MIRRORLIGHT}) { ce = vec3f(1.0, 0.32, 0.015) * mirrorLed(ci.rig2.z, view.camPos.w) * safetyLedNits(view.sunColor.w) * 0.65; }
-    else if (zone == ${ZONE.STATUSLED}) { ce = vec3f(0.025, 1.0, 0.12) * safetyLedNits(view.sunColor.w) * 0.3; }
+    else if (zone == ${ZONE.HEADLIGHT}) { ca = vec3f(0.5); }
+    else if (zone == ${ZONE.DRL}) { ca = vec3f(0.15); }
+    else if (zone == ${ZONE.TAILLIGHT}) { ca = vec3f(0.3, 0.01, 0.005); }
+    else if (zone == ${ZONE.RAINLIGHT} || zone == ${ZONE.MIRRORLIGHT} || zone == ${ZONE.STATUSLED}) { ca = vec3f(0.02); }
     else if (zone == ${ZONE.RIM} || zone == ${ZONE.ALLOY}) { ca = vec3f(0.14); cf = 0.5; }
     else if (zone == ${ZONE.DISC}) { ca = vec3f(0.04); }
     else { ca = vec3f(0.03); }
@@ -757,7 +778,17 @@ fn traceSolid(ro: vec3f, rd: vec3f, isGI: bool) -> vec3f {
   let hp = ro + rd * tMax;
   worldT = tMax;
   worldDyn = kind == 2;
-  if (!placeOnly) { let s = seen(hp); if (s.a > 0.5) { return s.rgb; } }
+  if (!placeOnly) {
+    let s = seen(hp);
+    // (the picture shows a lamp's face right by the panel the ray met: that is not the panel's light. A lit screen's or a hot
+    // disc's glow is.)
+    var lamp = false;
+    if (lampless && seenGlow && kind == 2 && ch.kind == 1) {
+      let zone = bitcast<u32>(carBlas[u32(ru.head.y) + u32(ch.part) * 4u].w) & 0xffu;
+      lamp = zone != ${ZONE.DISPLAY}u && zone != ${ZONE.SHIFTLED}u && zone != ${ZONE.DISC}u;
+    }
+    if (s.a > 0.5 && !lamp) { return s.rgb; }
+  }
   if (kind == 1) {
     if (hp.y < ff.lake) { return lakeRad(rd, textureSampleLevel(irrSky, lin, vec3f(0.0, 1.0, 0.0), 0.0).rgb); }
     let ground = shadeHit(hp, vec3f(0.0, 1.0, 0.0), groundAlbedo(hp), vec3f(0.0), 0.0, rd);
@@ -1029,15 +1060,64 @@ fn reflectAt(t: vec2u, allowSkipRough: bool, pair: bool) -> bool {
 ${WGSL_GI_OFFSET}
 // Whether world point p lies on a car: in its box, above the road it stands on (the box is the world's, and across a car
 // that drives at an angle it takes in metres of road).
-fn onCar(p: vec3f) -> bool {
+fn onCar(p: vec3f) -> bool { return carAt(p) >= 0; }
+// Which car that is, or -1.
+fn carAt(p: vec3f) -> i32 {
   let n = carCount(p);
   for (var j = 0; j < n; j++) {
     let i = carIndex(j, n);
     if (any(p < ru.cars[i].lo.xyz) || any(p > ru.cars[i].hi.xyz)) { continue; }
     let ci = carInst[i];
-    if (dot(p - instOrigin(ci), vec3f(ci.m0.y, ci.m1.y, ci.m2.y)) > 0.07) { return true; }
+    if (dot(p - instOrigin(ci), vec3f(ci.m0.y, ci.m1.y, ci.m2.y)) > 0.07) { return i; }
   }
-  return false;
+  return -1;
+}
+// The light (irradiance / pi) that a car's own lamps throw on its body at p. A lens is small and hundreds of times brighter
+// than all around it: of the rays that look about at random one in fifty met it, and lit its texel alone, a bright red
+// square on the wing above, until the history had thrown nearly all of that light away as noise. So the light of every
+// patch of the lenses (rtscene.js lampPatches) is added up as if nothing stood between, which is smooth, and one ray
+// tells whether the car itself is in the way, toward a patch drawn by its share.
+// Other cars and the road have the same lamps from the lamp list. What that throws on this body too is taken off.
+fn lensLight(p: vec3f, N: vec3f, car: i32, pick: f32) -> vec3f {
+  let ci = carInst[car];
+  let bt = transpose(instBasis(ci));
+  let lp = bt * (p - instOrigin(ci)); let ln = bt * N;
+  let root = u32(ci.c0.x) * 2u;
+  let count = u32(carBlas[root - 2u].x);
+  var sum = vec3f(0.0); var total = 0.0; var u = pick; var to = vec3f(0.0);
+  for (var k = 0u; k < count; k++) {
+    let mid = carBlas[root - 4u - 2u * k]; let face = carBlas[root - 3u - 2u * k];
+    let d = mid.xyz - lp;
+    let near = dot(ln, d); let turned = -dot(face.xyz, d);
+    if (near <= 0.0 || turned <= 0.0) { continue; }
+    let d2 = dot(d, d); let zone = i32(mid.w);
+    var c = vec3f(0.0);
+    if (zone == ${ZONE.TAILLIGHT} || zone == ${ZONE.RAINLIGHT}) {
+      var cd = su.p4.x * lampLevel(ci.c1.w) + su.p4.y * ci.c0.w;
+      if (zone == ${ZONE.RAINLIGHT}) { cd = su.p4.z * rainLed(ci.rig0.w, view.camPos.w); }
+      // (the lamp list's cone: game.js _rearLights. The optics throw most of the light back into it: seen from the side or
+      // from above, a lens is some 0.4 times as bright)
+      let listed = smoothstep(${Math.cos(65 * Math.PI / 180).toFixed(4)}, ${Math.cos(20 * Math.PI / 180).toFixed(4)}, dot(d, vec3f(0.0, 0.0797, -0.9968)) * inverseSqrt(d2));
+      c = vec3f(1.0, 0.025, 0.012) * (0.4 * cd * face.w * (1.0 - listed));
+    } else {
+      // (a headlamp's optics send its light down the road: next to none leaves the lens sideways)
+      c = lampFace(zone, ci) * select(1.0, 0.0015, zone == ${ZONE.HEADLIGHT});
+    }
+    c *= near * turned / (d2 * (d2 + length(face.xyz) / PI));
+    let w = c.r + c.g + c.b;
+    if (w <= 0.0) { continue; }
+    sum += c; total += w;
+    // (one draw serves the whole walk: what is left of it is as even as it was)
+    let share = w / total;
+    if (u < share) { to = mid.xyz; u /= share; } else { u = (u - share) / (1.0 - share); }
+  }
+  if (total * view.preExp.x < 0.0005) { return vec3f(0.0); }
+  let start = lp + ln * 0.03; let ray = to - start; let len = length(ray);
+  ownCar = ci.rig0.z > 0.5;
+  toLamp = true;
+  let hidden = len > 0.05 && occCarBody(start, ray / len, len - 0.04, u32(ci.c0.x), u32(ru.head.y)).tri >= 0;
+  toLamp = false;
+  return select(sum / PI, vec3f(0.0), hidden);
 }
 @compute @workgroup_size(8, 8) fn gi(@builtin(global_invocation_id) id: vec3u) {
   let od = textureDimensions(giOut);
@@ -1052,13 +1132,14 @@ fn onCar(p: vec3f) -> bool {
   let rayU = viewRay((vec2f(pix) + 0.5) / view.size.xy);
   let p = view.camPos.xyz + rayU * zv;
   // (the standing world reads the probes: gi.js)
-  if (!onCar(p)) { textureStore(giOut, vec2i(id.xy), vec4f(0.0)); return; }
+  let car = carAt(p);
+  if (car < 0) { textureStore(giOut, vec2i(id.xy), vec4f(0.0)); return; }
   let N = octDecode(textureLoad(gNormal, pix, 0).xy);
   let onb = orthoBasis(N);
   let ro = p + N * (0.03 + zv * 0.002);
   let o = toScreen(ro);
   let S = vec3f(view.size.xy, 1.0);
-  worldCarFirst = true;
+  worldCarFirst = true; lampless = true;
   let n = max(i32(ru.opt.z), 1);
   let r01 = sampleNoise2(vec2i(id.xy), view.camUp.w);
   let r0 = r01.x; let r1 = r01.y;
@@ -1081,10 +1162,9 @@ fn onCar(p: vec3f) -> bool {
         let puv = lastPlace(q.xy, hvel);
         let take = dot(Nh, w) < 0.2 && puv.x >= 0.0;
         if (take) {
-          // (several times brighter than white: a lamp's own face. Its light reaches every surface through the lamp list
-          // already, so the ray asks the world, which leaves lamps out: counted twice, every floodlight stood in a
-          // ragged halo on the roof beside it)
-          L = prevLight(puv); done = luma(L) * view.preExp.x < 4.0;
+          // (something that gives light of its own, or is several times brighter than white: the ray asks the world, which
+          // knows a car's lamp from the rest and leaves it out)
+          L = prevLight(puv); done = luma(L) * view.preExp.x < 4.0 && !glows(q.xy);
         }
       }
     }
@@ -1096,7 +1176,7 @@ fn onCar(p: vec3f) -> bool {
     L *= min(1.0, 4.0 / max(luma(L) * expM, 1e-6));
     sum += L;
   }
-  textureStore(giOut, vec2i(id.xy), vec4f(hdr3(sum / f32(n) * view.preExp.x), zv));
+  textureStore(giOut, vec2i(id.xy), vec4f(hdr3((sum / f32(n) + lensLight(p, N, car, fract(r0 + r1 * 7.0 + 0.5))) * view.preExp.x), zv));
 }`;
 
 // The resolve after the 3x3 gather, shared by the quad-sharing (tile = false) and the tiled entry point.
@@ -1689,7 +1769,7 @@ class SSR {
     this.giRays = 1;            // ray-traced diffuse light: rays per quarter-res pixel (runGI)
     this.shareRough = 0;        // full resolution: roughness from which a 2 x 2 quad shares one ray per frame (0: off)
     this.phase = 0;             // which texel of each quad traces the shared ray this frame
-    this._uboData = new Float32Array(16);
+    this._uboData = new Float32Array(20);
     this._rtData = new Float32Array(12 + CAR_WORDS * MAX_CAR_OCC);
     this._farTop = 4200; this._rtData[11] = 4200;
     this._nearTop = 1e9; this._modelBounds = null; this.treeBase = 0;
@@ -1730,7 +1810,7 @@ class SSR {
         computePassPipeline('ssr-world', this.queueCode, 'world'),
       ]);
     }
-    this.ubo = uniformBuffer('ssr', 64);
+    this.ubo = uniformBuffer('ssr', 80);
     this.rtUbo = uniformBuffer('ssr-rt', this._rtData.byteLength);
     this._dummyView = texture('ssr-dummy', 'rgba16float', 1, 1, { usage: GPUTextureUsage.TEXTURE_BINDING }).createView();
     this.view = this._dummyView;
@@ -1869,7 +1949,7 @@ class SSR {
   // reset: the temporal pass starts again; cut: last frame's view is not this one's (a camera cut), so the rays take
   // nothing from the screen. A reset that is no cut keeps the screen only where last frame's lit surfaces were carried
   // into a new target (carryLit): otherwise that target is new and empty.
-  run(enc, latest, reset, cut = reset, centre, wetness = 1) {
+  run(enc, latest, reset, cut = reset, centre, wetness = 1, sunSin = 1) {
     if (this._carried) { this._carried.destroy(); this._carried = null; }
     const carried = !!this._carry;
     if (carried) {
@@ -1892,6 +1972,8 @@ class SSR {
     u[14] = this.div === 2 && !u[5] && !u[12] && this.h >= 600
       ? Math.max(0.11, 0.11 * Math.sqrt(1080 / this.h)) : 0;
     u[15] = this.phase & 1;
+    const dim = rearLampScale(sunSin);
+    u[16] = tailLampCd(1, 0, dim); u[17] = tailLampCd(0, 1, dim); u[18] = 300 * dim;
     d.queue.writeBuffer(this.ubo, 0, u);
     const ru = this._rtData;
     ru[0] = Math.min(C?.visible ?? 0, MAX_CAR_OCC); ru[1] = C?.blas?.triBase ?? 0; ru[2] = C?.count ?? 0; ru[3] = this.world ? 1 : 0;

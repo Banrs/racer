@@ -29,15 +29,16 @@ const WEATHER_TEXT = { rain: ' · Rain', drying: ' · Drying track', storm: ' ·
 const conditionsText = (tod, weather) => todOf(tod).light + (WEATHER_TEXT[weather] || '');
 const kickerText = (tod) => todOf(tod).kicker;
 const introSunT = (tod) => todOf(tod).intro;
-// Formula 1, then Le Mans, then track cars, then the game's own prototype
-const MENU_CARS = [...CAR_CATALOG.toSorted((a, b) => a.class.localeCompare(b.class)), PROTOTYPE];
+// Formula 1, then Le Mans, GT3, track cars, then the game's own prototype
+const CLASS_MENU = ['f1', 'lmh', 'gt3', 'track'];
+const MENU_CARS = [...CAR_CATALOG.toSorted((a, b) => CLASS_MENU.indexOf(a.class) - CLASS_MENU.indexOf(b.class)), PROTOTYPE];
 
 // Every persisted setting: its choices (or [min, max, step] range), default and menu copy.
 const SETTINGS_SCHEMA = {
   circuit: { label: 'Circuit', def: DEFAULT_CIRCUIT, options: CIRCUITS.map((c) => [c.id, c.shortName]), hint: '' },
   car: { label: 'Car', def: MENU_CARS[0].id, options: MENU_CARS.map((c) => [c.id, c.name]), hint: 'Select the car you’ll drive.' },
-  field: { label: 'Rivals', def: 'same', options: [['same', 'My class'], ['mixed', 'Mixed (F1 + Le Mans)']], hint: 'Mixed fields put Formula 1 cars first.' },
-  // the start, kept per kind of field: a grid with a Formula 1 car in it (startF1), or Le Mans cars only (startLM)
+  field: { label: 'Rivals', def: 'same', options: [['same', 'My class'], ['mixed', 'Mixed classes']], hint: 'F1 and Le Mans cars race together, or GT3 with Le Mans cars. The quicker class starts first.' },
+  // the start, kept per kind of field: a grid with a Formula 1 car in it (startF1), or Le Mans and GT3 cars only (startLM)
   startF1: { label: 'Start', def: 'standing', options: [['standing', 'Standing start'], ['formation', 'Formation lap'], ['rolling', 'Rolling start']], hint: 'Choose how the race begins.' },
   startLM: { label: 'Start', def: 'rolling', options: [['rolling', 'Rolling start'], ['lemans', 'Le Mans start'], ['standing', 'Standing start'], ['formation', 'Formation lap']], hint: 'Choose how the race begins.' },
   gridSize: { label: 'Grid size', def: 20, options: [[0, 'Drivers only'], [4, '4 cars'], [8, '8 cars'], [12, '12 cars'], [16, '16 cars'], [20, '20 cars']], hint: 'AI fills empty slots unless you pick Drivers only.' },

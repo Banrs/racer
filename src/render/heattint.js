@@ -9,7 +9,7 @@ const STEP = 8, FILM = [[0.649, 0.611, 0.552], [0.622, 0.572, 0.487], [0.559, 0.
 
 // Per model, WGSL in the car's frame: `ahead`, metres from the lip up the pipe; `out`, from the pipe's axis towards the
 // point; `r`, its outer radius; `film`, the oxide in nm, hottest nearest the engine.
-// A Formula 1 pipe must be an iron or nickel alloy (2026 rules, C15.8.1). The metal of the other two is not published, so they
+// A Formula 1 pipe must be an iron or nickel alloy (2026 rules, C15.8.1). The metal of the others is not published, so they
 // keep to the thin films, where titanium looks much the same.
 const PIPES = {
   // The bodywork's round end pipe, level at the lip and climbing 5 cm to the turbo.
@@ -18,6 +18,9 @@ const PIPES = {
   // Two short stubs, one each side of the fin.
   ferrari_499p: { zone: ZONE.TEX, r: 0.043, length: 0.2, film: '16.0 + 70.0 * ahead',
     ahead: '1.381 - lp.z', out: 'vec3f(abs(lp.x) - 0.1045 - 0.025 * ahead, lp.y - 0.632 - 0.02 * ahead, 0.0)' },
+  // Twin pipes through the tail panel, straight up to the turbos.
+  ferrari_296gt3: { zone: ZONE.MACHINED, r: 0.043, length: 0.3, film: '14.0 + 60.0 * ahead',
+    ahead: '2.13 - lp.z', out: 'vec3f(abs(lp.x) - 0.256, lp.y - 0.58, 0.0)' },
 };
 
 const wgslHeatTint = (id) => id !== 'redbull_rb17' && !PIPES[id] ? '' : /* wgsl */`

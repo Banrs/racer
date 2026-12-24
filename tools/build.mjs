@@ -198,7 +198,6 @@ function build({ carassets, singlePlayer, split, level = 9, date = buildDate() }
   visit(ENTRY, []);
   const template = fs.readFileSync(path.join(SRC, 'index.html'), 'utf8')
     .replace('<!-- @version -->', () => 'Version ' + date)
-    .replace('<!-- @project-license -->', () => '<!-- Original Alpenglow code. Third-party materials retain their own licenses. -->')
     .replace('/* @font-license */', () => '/*\n' + fs.readFileSync(path.join(SRC, 'ui/fonts/OFL.txt'), 'utf8') + '*/')
     .replace(/url\((ui\/fonts\/[a-z-]+\.woff2)\)/g, (_, file) =>
       'url(data:font/woff2;base64,' + fs.readFileSync(path.join(SRC, file)).toString('base64') + ')');

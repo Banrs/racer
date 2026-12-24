@@ -728,7 +728,7 @@ class Renderer {
     if (this.ddgiReset) { this.ddgi.reset(enc); this.ddgiReset = false; }
     const latest = 1 - this.post.flip;
     this.clouds.run(enc);
-    this.ssr.run(enc, latest, this.resetHistory, cut, view.pos, this.wetness);
+    this.ssr.run(enc, latest, this.resetHistory, cut, view.pos, this.wetness, this.sunSin);
     // the cars' rays, this frame's band of probes, then the light at every pixel (gi.run)
     const traced = !!this.gi.raw && this.ssr.runGI(enc, latest, this.gi.raw);
     this.ddgi.update(enc, view.pos, this.sunDir);

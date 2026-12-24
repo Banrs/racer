@@ -119,13 +119,26 @@ function createKernel(sampleRate) {
   // Flat-plane V8, with cylinders 1–4 on one bank and 5–8 on the other.
   // Order 1-5-3-7-4-8-2-6: 90 crank degrees per event, 180 per bank.
   const V8_ORDER = new Int32Array([0, 4, 2, 6, 3, 7, 1, 5]);
+  // 120-degree V6, with cylinders 1-3 on one bank and 4-6 on the other. Order 1-6-3-4-2-5: 120 crank degrees per
+  // event, 240 per bank, so the pair fires evenly, three times a turn, like half a V12.
+  const V6_ORDER = new Int32Array([0, 5, 2, 3, 1, 4]);
   const CYL_AMP = new Float64Array([1.0, 0.955, 1.045, 0.975, 1.03, 0.965, 1.05, 0.94, 1.02, 0.99]);
   const CYL_ANG = new Float64Array([0, 0.0007, -0.0005, 0.0004, -0.0008, 0.0006, -0.0003, 0.0008, -0.0006, 0.0002]);
   const CYL_DEC = new Float64Array([1.0, 1.06, 0.95, 1.03, 0.97, 1.05, 0.96, 1.04, 0.98, 1.02]);
   // teeth of each gear's pinion
   const TIN = new Float64Array([13, 15, 17, 19, 21, 23]);
   const V8_TIN = new Float64Array([13, 15, 17, 19, 21, 23, 25, 27]);
-  const v8ExhaustFilter = ks(4800);
+  // What an engine's layout changes in its voice: firing order, gear teeth, the two banks' pipes [primary, tail] (m),
+  // how much the turbine takes off the jet and the outlets' spread, its low-pass (and how much of the
+  // sound goes through it), and the compressor's level.
+  const ENGINES = {
+    10: { order: ORDER, teeth: TIN, pipeA: [0.61, 1.02], pipeB: [0.622, 1.04], edge: 1, jet: 1, side: 1, turbine: 0, filter: 1, spool: 0, idle: 3000, max: 15000 },
+    8: { order: V8_ORDER, teeth: V8_TIN, pipeA: [0.44, 0.68], pipeB: [0.459, 0.72], edge: 0.72, jet: 0.6, side: 1.45, turbine: 0.76, filter: ks(4800), spool: 0.011, idle: 2700, max: 15200 },
+    // (the turbos sit in the vee: short, near-equal primaries, then one long tail to the middle of the car)
+    6: { order: V6_ORDER, teeth: TIN, pipeA: [0.50, 1.70], pipeB: [0.509, 1.72], edge: 0.8, jet: 0.62, side: 0.35, turbine: 0.7, filter: ks(4200), spool: 0.017, idle: 1700, max: 8000 },
+  };
+  const engineOf = (n) => ENGINES[n] || ENGINES[10];
+  let engine = ENGINES[10];
   let order = ORDER, fireInterval = 0.1, turboInc = 0, turboGain = 0;
   let engT = 0, dph = 0, rpmN = 0, rpmNow = 3000, load = 0.2, engOn = false;
   let evI = 0, evCyc = 0, nextE = 0.0001, inI = 0, inCyc = 0, nextI = 0.43;
@@ -590,10 +603,8 @@ function createKernel(sampleRate) {
     const vEng = S[L.VOL_ENGINE] * S[L.RUN], vFx = S[L.VOL_EFFECTS], vAmb = S[L.VOL_AMBIENCE];
     busG[0] = vFx; busG[1] = vAmb; busG[2] = 1;
     engOn = vEng > 1e-4;
-    const v8 = P[L.CYLINDERS] === 8;
-    const firing = v8 ? V8_ORDER : ORDER;
-    if (firing !== order) {
-      order = firing; fireInterval = 1 / order.length;
+    if (engineOf(P[L.CYLINDERS]) !== engine) {
+      engine = engineOf(P[L.CYLINDERS]); order = engine.order; fireInterval = 1 / order.length;
       evI = inI = 0; evCyc = inCyc = engT; nextE = engT; nextI = engT + 0.43;
       turbine.y = 0;
     }
@@ -608,7 +619,7 @@ function createKernel(sampleRate) {
     rpmN = clamp((rpm - idle) / (rmax - idle), 0, 1);
     rpmRate += ((rpm - rpmPrev) / dtc - rpmRate) * kRpmRate; rpmPrev = rpm;
     // shift direction detection: upshift uses full ignition-cut + re-ignition BRAP; downshift fires a crisp rev-match blip!
-    const teeth = v8 ? V8_TIN : TIN, gear = clamp(Math.round(P[L.GEAR]), -1, teeth.length);
+    const teeth = engine.teeth, gear = clamp(Math.round(P[L.GEAR]), -1, teeth.length);
     if (shiftCutT > 0) shiftCutT = Math.max(0, shiftCutT - dtc);
     const shifting = P[L.SHIFTING] > 0.5 || shiftCutT > 0;
     if (shifting) {
@@ -674,8 +685,8 @@ function createKernel(sampleRate) {
     egt += (0.3 + 0.7 * load * (0.35 + 0.65 * rpmN) - egt) * kEgt;
     // pipes: hot gas; lengths fixed, the speed of sound follows the exhaust temperature slowly
     const cg = 560 + 120 * egt;
-    bankA.tune((v8 ? 0.44 : 0.61) / cg * sr, (v8 ? 0.68 : 1.02) / (0.9 * cg) * sr);
-    bankB.tune((v8 ? 0.459 : 0.622) / cg * sr, (v8 ? 0.72 : 1.04) / (0.9 * cg) * sr);
+    bankA.tune(engine.pipeA[0] / cg * sr, engine.pipeA[1] / (0.9 * cg) * sr);
+    bankB.tune(engine.pipeB[0] / cg * sr, engine.pipeB[1] / (0.9 * cg) * sr);
     // exhaust outlet voicing: chesty low-mid body, resonant collector bark, asymmetric wave-steepening & jet roar
     const hot = load * load * (0.25 + 0.75 * rpmN);
     nlA = 0.42 * hot; nlB = 0.15 * hot;
@@ -686,11 +697,9 @@ function createKernel(sampleRate) {
     exDir = chase + 0.22 * cock + 0.28 * nose; exMuf = 0.76 * cock + 0.42 * nose;
     exLpc = ks(cock + nose > 1e-3 ? (1050 * cock + 2100 * nose) / (cock + nose) : 2200);
     sideW = 0.32 * chase + 0.12 * interior;
-    if (v8) {
-      // The turbine takes some edge off the exhaust jet and steepened pressure waves.
-      nlA *= 0.72; nlB *= 0.72; jetG *= 0.6;
-      sideW *= 1.45; // the two outlets radiate their 2nd-order bank pulses separately
-    }
+    // A turbine takes some edge off the exhaust jet and steepened pressure waves. The V8's two outlets radiate their
+    // 2nd-order bank pulses separately; the V6's leave side by side.
+    nlA *= engine.edge; nlB *= engine.edge; jetG *= engine.jet; sideW *= engine.side;
     // induction: carbon airbox + roof-scoop howl at wide throttle and on downshift blips; butterflies whistle off-throttle
     inAmt = Math.pow(Math.max(thr, 0.8 * blip), 1.25) * (0.28 + 0.72 * rpmN) + 0.04;
     inDec = 55 / (6 * rpm);
@@ -699,7 +708,7 @@ function createKernel(sampleRate) {
     whG = vEng * 0.005 * (1 - thr) * rpmN * (0.2 + 0.8 * interior); whC = svf(2300 + 1900 * rpmN);
     const spool = clamp(S[L.TURBO_SPOOL], 0, 1);
     turboInc = (1150 + 2400 * spool * (0.4 + 0.6 * rpmN)) * isr;
-    turboGain = v8 ? vEng * 0.011 * spool * (0.55 + 0.45 * interior) : 0;
+    turboGain = vEng * engine.spool * spool * (0.55 + 0.45 * interior);
     // mechanical layer
     vibG = vEng * 0.62 * (cock + 0.40 * nose) * (0.45 + 0.55 * load);
     vtG = vEng * 0.036 * (0.06 * chase + 0.9 * cock + 0.3 * nose) * (0.35 + 0.65 * rpmN);
@@ -740,7 +749,7 @@ function createKernel(sampleRate) {
         const hr = () => { h = (Math.imul(h, 1664525) + 1013904223) | 0; return (h >>> 0) * U01; };
         for (i = 0; i < 10; i++) v.trims[i] = 1 + 0.12 * (hr() + hr() - 1) + (i & 1 ? 0.05 : -0.05) * (hr() - 0.3);
         v.pipe = Math.round(sr * (0.0029 + 0.0016 * hr())); v.fc = svf(700 + 520 * hr()); v.cov = 0.025 + 0.025 * hr();
-        v.cylinders = P[o + L.R_CYLINDERS] === 8 ? 8 : 10;
+        v.cylinders = engineOf(P[o + L.R_CYLINDERS]).order.length;
         v.t = hr(); v.next = v.t + 0.1 * hr(); v.ev = (hr() * v.cylinders) | 0;
         v.clear();
       }
@@ -752,8 +761,7 @@ function createKernel(sampleRate) {
       if (!v.on && g > 2e-4) v.clear();      // a voice waking up must not replay stale air
       v.on = g > 2e-4;
       if (!v.on) continue;
-      const rivalV8 = v.cylinders === 8;
-      const rIdle = rivalV8 ? 2700 : 3000, rMax = rivalV8 ? 15200 : 15000;
+      const re = ENGINES[v.cylinders], rIdle = re.idle, rMax = re.max;
       const rr = clamp(S[o + 1], 500, 17000), ld = Math.max(Math.pow(clamp(S[o + 2], 0, 1), 0.8), 0.16 * clamp((rIdle + 1200 - rr) / 1200, 0, 1));
       const rn = clamp((rr - rIdle) / (rMax - rIdle), 0, 1);
       v.inc = rr / 120 * isr; v.ld = ld; v.cut = P[o + L.R_CUT] > 0.5;
@@ -761,7 +769,7 @@ function createKernel(sampleRate) {
       v.pulse.kd = Math.exp(-isr / td); v.pulse.kr = Math.exp(-isr / tr);
       v.gz = 0.3 + 0.5 * ld * rn;
       const hot = ld * ld * (0.25 + 0.75 * rn);
-      v.jet = (rivalV8 ? 0.54 : 0.9) * hot * (0.4 + 0.6 * rn);
+      v.jet = 0.9 * re.jet * hot * (0.4 + 0.6 * rn);
       v.amp = g * 0.5 * (0.62 + 0.38 * rn);
       v.tilt = 0.35 + 0.65 * clamp(S[o + L.R_REAR], 0, 1);                 // behind the car: the outlet faces you
       const a = panAng(S[o + 3]);
@@ -779,7 +787,7 @@ function createKernel(sampleRate) {
 
   function engineBlock(m) {
     let t = engT, w = wP;
-    const v8 = order === V8_ORDER, dp = dph, ti = turboInc, tgTurbo = turboGain, i0 = gInc[0], i1 = gInc[1], i2 = gInc[2];
+    const turb = engine.turbine, turbF = engine.filter, dp = dph, ti = turboInc, tgTurbo = turboGain, i0 = gInc[0], i1 = gInc[1], i2 = gInc[2];
     const xg = exG, xdi = exDir, xmu = exMuf, xlc = exLpc, swd = sideW, na = nlA, nb = nlB, jg = jetG, fnz = flowNz, bkg = exBarkG;
     const ig = inG, irr = inRoar, wg = whG, wc = whC, vg = vibG, vtg = vtG, cg = camG, ci = camInc;
     const si = shInc, osi = outInc, fdi = fdInc, tg = trG, tu = trUn, fdg = fdG, tj = trJit, gbg = gbGr, mi = mguInc, mgg = mguG, pwi = pwmInc, mgr = mguRegen;
@@ -801,7 +809,7 @@ function createKernel(sampleRate) {
       steep.band(ex, cNl, 1.2);
       const nlo = steep.low, xl = nlo > 2.5 ? 2.5 : nlo < -2.5 ? -2.5 : nlo, xp = xl > 0 ? xl : 0;
       ex += na * xl * xl - nb * xl * xl * xl + jetNz.band(n2 * xp * xp, cJet, 1.3) * jg;
-      if (v8) ex = 0.24 * ex + 0.76 * turbine.run(ex, v8ExhaustFilter);
+      if (turb > 0) ex = (1 - turb) * ex + turb * turbine.run(ex, turbF);
       // perspective: direct outlet sound outside, muffled through the tub inside
       const exo = (ex * xdi + inside2.run(inside1.run(ex, xlc), xlc) * xmu) * xg, exs = side.run((ra - rb) * 1.78, cSideLp) * swd * xg * xdi;
       // ---- intake: suction pulses into the runner (closed valve end, open bellmouth), airbox, scoop, roar

@@ -23,6 +23,7 @@
 //     exhausts:   [[x,y,z], ...],       backfire flashes
 //     chase:  [x,y,z],                  point the chase camera looks at
 //     bonnet: [x,y,z],                  eye point of the bonnet camera (optional: without it the view is skipped)
+//     nose:   [x,y,z],                  OPTIONAL eye point of the nose camera (default [0, 0.5, -2.3])
 //     tcam:   [x,y,z],                  OPTIONAL eye point on the F1 centreline roll-hoop pod or the Le Mans roof;
 //                                       tcamPitch (rad), tcamFov (deg)
 //     wingcam: [x,y,z],                 OPTIONAL F1 nose/front-wing mount, ahead of the front axle;
@@ -43,6 +44,9 @@
 //   bakedDriver: [partId, ...]          OPTIONAL parts of the source model's own driver, left out when it is decoded
 //   haloPart                            OPTIONAL F1 part id of the halo (5)
 //   textures: { livery, detail }       OPTIONAL ImageBitmaps: linear RGBA weights and sRGB detail albedo
+//   lampsModelled: true                 OPTIONAL each LED of the headlamps is its own mesh (without it the shader draws a matrix)
+//   clearGlass: true                    OPTIONAL embedded model whose GLASS and LENS triangles are clear panes: the loader moves
+//                                       them into `glazing` and `lampCovers`, meshes of their own drawn after the body
 //   interiorCut: true                   OPTIONAL closed-cockpit model: for the car the cockpit camera sits in, ZONE.GLASS
 //                                       is not drawn and the shell is shaded from the inside (dark trim)
 // }

@@ -41,7 +41,7 @@ const HUD_HTML = `<div class="hud-pos">
   <canvas data-r="trace" aria-hidden="true"></canvas></div>
   <div class="hud-drive" data-r="drive"><div class="rev" data-r="rev"></div>
   <div class="dr-band"><span class="dbar br"><i data-r="brk"></i></span>
-  <span class="hy"><i data-r="hybBar"></i><b data-r="hybTxt">Hybrid 0%</b></span>
+  <span class="hy" data-r="hyb"><i data-r="hybBar"></i><b data-r="hybTxt">Hybrid 0%</b></span>
   <span class="dbar th"><i data-r="thr"></i></span></div>
   <div class="dr-main">
   <div class="rpm"><b data-r="rpm">0</b><span class="ag-cap">rpm</span></div><div class="gearbox"><b class="gear" data-r="gear">N</b></div>
@@ -275,13 +275,14 @@ function createUI(root, handlers) {
   // the field, which in a lobby is as large as the room makes it (server/room.mjs _start)
   const lobbyPlayers = () => (lobbyView.connected && lobbyView.lobby?.players) || [];
   const raceCars = () => (lobbyView.connected ? Math.min(20, Math.max(settings.gridSize, lobbyPlayers().length, 1)) : soloCars());
-  const startKey = () => startSetting([settings.car, ...lobbyPlayers().map((p) => p.car)].map((id) => MENU_CARS.find((c) => c.id === id)?.class),
+  const raceClasses = () => [settings.car, ...lobbyPlayers().map((p) => p.car)].map((id) => MENU_CARS.find((c) => c.id === id)?.class);
+  const startKey = () => startSetting(raceClasses(),
     settings.field === 'mixed' && MENU_CARS.some((c) => c.class === 'f1'), raceCars());
   const classText = () => {
     const c = carOf();
     if (!c) return '';
     if (c.id === PROTOTYPE.id) return 'Prototype';
-    return { f1: 'Formula 1', track: 'Track hypercar' }[c.class] ?? 'Le Mans Hypercar';
+    return { f1: 'Formula 1', gt3: 'GT3', track: 'Track hypercar' }[c.class] ?? 'Le Mans Hypercar';
   };
   // a room setting: in a lobby only the host changes it, everyone else sees it
   const canSet = () => !lobbyView.connected || (lobbyView.isHost && lobbyView.lobby?.state === 'lobby');
@@ -458,7 +459,7 @@ function createUI(root, handlers) {
       ...(lobbyView.connected ? [startRow(), roomRow('contact')] : []), back,
     ]; } },
     start: { title: 'Start', get items() {
-      const sk = startKey(), allowLM = sk === 'startLM';
+      const sk = startKey(), allowLM = sk === 'startLM' && !raceClasses().includes('gt3');
       const choices = [
         ['rolling', 'Rolling start', 'A run-up to the line at pace.'],
         ['standing', 'Standing start', 'The race begins from a standstill on the grid.'],
@@ -765,6 +766,7 @@ function createUI(root, handlers) {
       // the charge's colour says what the store is doing: spending (white), harvesting (green), nearly empty (amber)
       // F1: Overtake armed (ice) / deploying the extra 100 kW (white, pulsing) replaces the store's name
       const ot = s.isF1 ? s.overtake : 0;
+      R.hyb.hidden = !s.energyName;
       text(R.hybTxt, (ot ? 'Overtake' : s.energyName) + ' ' + e + '%');
       const hybCls = ot === 2 || (!s.isF1 && s.boostActive) ? 'dep' : s.regen ? 'gen' : ot === 1 ? 'ot' : e < 15 ? 'low' : '';
       for (const name of ['dep', 'gen', 'ot', 'low']) R.drive.classList.toggle(name, name === hybCls);
@@ -805,8 +807,9 @@ function createUI(root, handlers) {
       }
       text(R.last, fmtLap(s.lastLap)); R.last.classList.toggle('nil', !(s.lastLap > 0));
       text(R.best, fmtLap(s.bestLap)); R.best.classList.toggle('nil', !(s.bestLap > 0));
+      R.aero.hidden = !s.aeroMode;
       data(R.aero, 'm', s.aeroMode);
-      text(R.aeroTxt, (s.aeroNames || AERO_NAMES)[s.aeroMode]);
+      text(R.aeroTxt, (s.aeroNames || AERO_NAMES)[s.aeroMode] || '');
       // the tyres (a race on tyres that wear): the compound, and for each tyre a bar of the tread left, in blue while
       // it is below its temperature window and amber above it; outlined in red once the tread is nearly gone
       const ty = s.tyres;

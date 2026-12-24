@@ -1,6 +1,7 @@
-# The Blender half of tools/import_car.py (which runs it): reads an FBX scene and dumps its triangles, untouched.
+# The Blender half of tools/import_car.py and tools/import_gt3.py (which run it): reads an FBX or glTF scene and dumps
+# its triangles, untouched.
 #
-#   blender -b --factory-startup --python tools/import_fbx.py -- <car.fbx> <out.npz>
+#   blender -b --factory-startup --python tools/import_fbx.py -- <car.fbx | car.glb> <out.npz>
 #
 # out.npz: P, N, UV   one row per triangle corner (3 per triangle), world space as Blender imported it (+Z up)
 #          obj, mat   one index per triangle into the lists in meta
@@ -11,10 +12,13 @@ import numpy as np
 
 src, out = sys.argv[sys.argv.index("--") + 1:][:2]
 bpy.ops.wm.read_factory_settings(use_empty=True)
-try:
-    bpy.ops.wm.fbx_import(filepath=src)
-except Exception:
-    bpy.ops.import_scene.fbx(filepath=src)
+if src.lower().endswith((".glb", ".gltf")):
+    bpy.ops.import_scene.gltf(filepath=src)
+else:
+    try:
+        bpy.ops.wm.fbx_import(filepath=src)
+    except Exception:
+        bpy.ops.import_scene.fbx(filepath=src)
 
 materials = []; objects = []; P = []; N = []; UV = []; OBJ = []; MAT = []
 def material(name):

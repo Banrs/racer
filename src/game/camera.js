@@ -81,6 +81,7 @@ function onboardRig(anchors, dims, carClass) {
     cockpit: A.driverEye || null, cockpitPitch: A.cockpitPitch ?? 0,
     cockpitFov: A.cockpitFov ?? (f1 ? 78 : 56),
     bonnet: A.bonnet || null,
+    nose: A.nose || [0, 0.5, -2.3],
     wingcam: A.wingcam || [0, h * 0.50, -Math.max(wb * 0.70, (D.length || 0) * 0.46)],
     wingcamPitch: A.wingcamPitch ?? -0.04, wingcamFov: A.wingcamFov ?? 90,
   };
@@ -291,7 +292,7 @@ class CarCamera {
       // the cockpit's sits just above the closed roof, or the F1 headrest, so the rear bulkhead never blocks it.
       const { f1, bonnet, wingcam, tcam, cockpit } = this.rig, D = this._dims || {};
       const a = !rear
-        ? (mode === BONNET ? bonnet : mode === WING ? wingcam : [0, 0.5, -2.3])
+        ? (mode === BONNET ? bonnet : mode === WING ? wingcam : this.rig.nose)
         : mode === COCKPIT ? (f1 ? [0, tcam[1] - 0.06, cockpit[2] - 0.04] : [cockpit[0] * 0.35, Math.max(cockpit[1] + 0.38, tcam[1] - 0.04), 0.16])
           : mode === BONNET ? [0, Math.max(bonnet[1] + 0.16, (D.height || 1.15) + 0.04), -bonnet[2] * 0.85]
             : mode === WING ? [0, wingcam[1] + 0.32, -wingcam[2]]

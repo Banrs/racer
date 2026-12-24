@@ -28,7 +28,7 @@ const MISTAKE_CFG = { deep: [1.1, 0.5], apex: [1.6, 0.9], exit: [1.6, 1.3] };
 function hybridWanted(car, line) {
   const av = car.forwardSpeed;
   if (car.gear <= 0 || car.throttle < 0.95 || car.brake > 0.03 || car.tcF < 0.8 || car.airborne) return false;
-  if (!(car.boostEnergy > 0)) return false;
+  if (!(car.p.boostPower > 0 && car.boostEnergy > 0)) return false;
   return line.speedAt(car.s + clamp(av * 1.25, 30, 150)) >= av - 3;
 }
 

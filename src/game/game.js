@@ -32,9 +32,13 @@ const whole = (total, i, amount) => { const a = total[i] + amount, n = Math.floo
 const G = 9.81;
 
 // The Start setting a race follows, kept per kind of field: 'startF1' for a grid with a Formula 1 car in it, 'startLM'
-// for Le Mans cars only. classes: the drivers' car classes ('f1' or not); mixed: a field of both kinds was asked for,
-// which from three cars up (its second team) has both whoever drives. The Grid menu asks this too (ui.js startKey).
-const startSetting = (classes, mixed, cars) => (classes.includes('f1') || (mixed && cars >= 3) ? 'startF1' : 'startLM');
+// for Le Mans and GT3 cars only. classes: the drivers' car classes, the one choosing the field first; mixed: a field of
+// two kinds was asked for (otherClass), which from three cars up (its second team) has both whoever drives. The Grid
+// menu asks this too (ui.js startKey).
+const startSetting = (classes, mixed, cars) => (classes.includes('f1') || (mixed && cars >= 3 && otherClass(classes[0]) === 'f1') ? 'startF1' : 'startLM');
+// The other kind of car in a mixed field: Le Mans cars beside Formula 1 and GT3 cars, Formula 1 beside Le Mans cars.
+const otherClass = (cls) => (cls === 'f1' || cls === 'gt3' ? 'lmh' : 'f1');
+const CLASS_ORDER = ['f1', 'lmh', 'gt3'];        // a mixed grid, the quicker class first
 
 // F1 active aero is two homologated states: corner mode, and straight mode in the FIA zones
 const F1_AERO_NAMES = { high: 'Corner mode', low: 'Straight mode', brake: 'Corner mode' };
@@ -156,24 +160,25 @@ class Game {
     const models = this.models;
     const chosenIdx = Math.max(0, models.findIndex((m) => m.id === opts.car));
     const chosenModel = models[chosenIdx];
-    const chosenClass = modelClass(chosenModel), otherClass = chosenClass === 'f1' ? 'lmh' : 'f1';
-    const pools = { f1: [], lmh: [] };
+    const chosenClass = modelClass(chosenModel), secondClass = otherClass(chosenClass);
+    const pools = { f1: [], lmh: [], gt3: [] };
     models.forEach((m, i) => pools[modelClass(m)].push(i));
     const imports = pools.lmh.filter((i) => models[i].id !== 'prototype');
     if (imports.length) pools.lmh = imports;
-    const mixed = opts.field === 'mixed' && pools[otherClass].length > 0 && n > 1;
-    const teamClass = (team) => mixed && team % 2 === 1 ? otherClass : chosenClass;
-    const counters = { f1: 0, lmh: 0 };
+    const mixed = opts.field === 'mixed' && pools[secondClass].length > 0 && n > 1;
+    const teamClass = (team) => mixed && team % 2 === 1 ? secondClass : chosenClass;
+    const counters = { f1: 0, lmh: 0, gt3: 0 };
     const teamModels = TEAMS.map((_, team) => {
       const cls = teamClass(team), pool = pools[cls];
       const pick = pool[counters[cls]++ % pool.length];
       return team === 0 ? chosenIdx : pick;
     });
-    // a mixed field lines up F1 cars first, then Le Mans cars; the player starts within their own class
+    // a mixed field lines up its quicker class first; the player starts within their own class
     if (mixed) {
-      ids.sort((a, b) => Number(teamClass(b >> 1) === 'f1') - Number(teamClass(a >> 1) === 'f1'));
-      const nF1 = ids.filter((id) => teamClass(id >> 1) === 'f1').length;
-      if (!demo && !opts.humans) slot = chosenClass === 'f1' ? clamp(slot, 0, nF1 - 1) : clamp(slot, nF1, n - 1);
+      const rank = (id) => CLASS_ORDER.indexOf(teamClass(id >> 1)), first = Math.min(...ids.map(rank));
+      ids.sort((a, b) => rank(a) - rank(b));
+      const nFirst = ids.filter((id) => rank(id) === first).length;
+      if (!demo && !opts.humans) slot = CLASS_ORDER[first] === chosenClass ? clamp(slot, 0, nFirst - 1) : clamp(slot, nFirst, n - 1);
     }
     const heroSlot = demo ? 0 : opts.heroSlot ?? slot;     // (the demo is never mixed)
     const k = ids.indexOf(0);
@@ -225,7 +230,7 @@ class Game {
       const mdl = this.carModels[i];
       if (this.cars.setModel) this.cars.setModel(i, e.modelIdx);
       this.cars.setLivery(i, srgbHex(e.color), srgbHex(e.accent), e.pattern);
-      if (this.cars.setLiveryColors && (mdl.textures?.livery || modelClass(mdl) === 'f1')) {
+      if (this.cars.setLiveryColors && (mdl.textures?.livery || mdl.livery?.regions || modelClass(mdl) === 'f1')) {
         const colors = e.factory && mdl.livery?.colors ? mdl.livery.colors.map((rgb) => rgb.map(srgbToLinear)) : (mdl.livery?.regions ? regionLivery : teamLivery)(e.color, e.accent);
         this.cars.setLiveryColors(i, colors, modelClass(mdl) === 'f1' ? tyreColor(i, e.isPlayer, opts.weather, r.cars[i].tyres?.compound.id) : NO_TYRE_COLOR);
       }
@@ -431,6 +436,7 @@ class Game {
     for (let i = 0; i < n; i++) {
       const c = cars[i], rs = this.rs[i], controls = c === pl && this.roadControls;
       heat?.car(i, rs, this.carModels[i].anchors.exhausts, c.throttle * rs.rpmN, c.speed, poseDt);
+      if (poseDt > 0 && this._burns?.[i]) this._flame(i, poseDt);
       for (let k = 0; k < 4; k++) this.glow[k] = c.wheels[k].brakeGlow || 0;
       this.cars.set(i, rs, c.brake > 0.04 ? 1 : 0, controls ? controls.light(lightsOn) : lightsOn, this.glow, c.tyres, race.weather?.kind);
       if (!this.demo && poseDt > 0) this.cars.advanceGrime?.(i, Math.abs(c.speed) * poseDt, c.offTrack, this.renderer?.wetness || 0);
@@ -572,6 +578,24 @@ class Game {
     }
   }
 
+  // The burst of flame behind a car's exhausts (render/particles.js draws it), placed anew each frame on the car as
+  // drawn, so that it stays at the pipe at any speed. It also lights the car's tail and the road.
+  _flame(i, dt) {
+    const b = this._burns[i], rs = this.rs[i], cw = this.camera.world;
+    if ((b.age += dt) >= b.life) { this._burns[i] = null; return; }
+    const pipes = this.carModels[i].anchors.exhausts;
+    if (!this.fx || !pipes?.length || Math.hypot(rs.pos[0] - cw[12], rs.pos[2] - cw[14]) > 220) return;
+    const t = b.age / b.life, v = this.race.cars[i].vel, p = this._flameAt ||= [0, 0, 0], a = this._flameTo ||= [0, 0, 0];
+    const power = Math.min(1, t / 0.12) * (1 - t * t);
+    quat.rotate(a, rs.quat, [0, 0.05, 0.99875]);
+    pipes.forEach((e, k) => {
+      quat.point(p, rs.pos, rs.quat, e);
+      this.fx.flame(p[0], p[1], p[2], v[0], v[1], v[2], a, b.size * (1 - 0.25 * ((b.seed * 7 + k * 0.61) % 1)), power, b.seed + 0.37 * k, t);
+    });
+    quat.point(p, rs.pos, rs.quat, [0, pipes[0][1], pipes[0][2] + 0.4 * b.size]);
+    this._flash(p[0], p[1], p[2], 110 * power * b.size, 2 * dt);
+  }
+
   _sparkLights(L, dt, beam) {
     const fl = this._flashes;
     if (!fl || !fl.length) return;
@@ -585,10 +609,10 @@ class Game {
       L.addDynamic(sp);
     }
   }
-  _flash(x, y, z, n) {
+  _flash(x, y, z, n, life = 0.35) {
     const fl = this._flashes || (this._flashes = []);
     if (fl.length > 6) fl.shift();
-    fl.push({ x, y, z, cd: 1.5 * n, age: 0, life: 0.35 });
+    fl.push({ x, y, z, cd: 1.5 * n, age: 0, life });
   }
 
   // Feed particle emitters (tyre/floor spray, smoke, verge dust, debris) and analytic wake car list (render/particles.js).
@@ -789,12 +813,8 @@ class Game {
   _fxEvent(e) {
     const fx = this.fx, cars = this.race.cars, cw = this.camera.world;
     if (e.type === 'backfire') {
-      const { quat: q, fwd: f, vel: v } = cars[e.car], rs = this.rs[e.car], p = [0, 0, 0];
-      if (Math.hypot(rs.pos[0] - cw[12], rs.pos[2] - cw[14]) > 220) return;
-      for (const a of this.carModels[e.car].anchors.exhausts || []) {
-        quat.point(p, rs.pos, q, a);              // (where it was last drawn: the flame moves on with the car this frame)
-        fx.flash(p[0], p[1], p[2], v[0], v[1], v[2], f[0], f[1], f[2]);
-      }
+      // Unburnt fuel lights in the hot pipe: a burst of some 0.1 s, no two alike (_flame draws it)
+      (this._burns ||= [])[e.car] = { age: 0, life: 0.09 + 0.07 * Math.random(), size: 0.5 + 0.4 * Math.random(), seed: Math.random() };
       return;
     }
     if (e.x === undefined || Math.hypot(e.x - cw[12], e.z - cw[14]) > 300) return;
@@ -924,13 +944,14 @@ class Game {
     s.shift = pl.rpm >= p.shiftUpRpm && pl.gear > 0 && pl.gear < p.ratios.length;      // the shift light
     s.boarding = this.isLeMansBoarding();
     s.isF1 = modelClass(this.carModels[race.playerIndex]) === 'f1';
-    s.energyName = s.isF1 ? 'ERS' : 'Hybrid';
+    s.energyName = s.isF1 ? 'ERS' : p.boostPower > 0 ? 'Hybrid' : '';      // ('': no hybrid, so no charge to show)
     s.straightMode = !!ae.straightMode;
     // Overtake (F1): 0 off, 1 switched on (waiting for full throttle), 2 deploying the extra 100 kW
     s.overtake = s.isF1 ? (this.overtakeOn ? (pl.overtake === 2 ? 2 : 1) : 0) : this.overtakeRequested && pl.boostActive ? 2 : 0;
     s.haloHud = s.isF1 && s.view === 'tcam' && !s.rearView ? this._projectHaloHud(race.playerIndex) : null;
     s.regen = pl.regenPower > 2000;                                  // harvesting under braking
-    s.aeroMode = ae.airBrake > 0.3 ? 'brake' : (s.isF1 ? ae.straightMode > 0 : ae.lowDrag > 0.5) ? 'low' : 'high';
+    // ('': fixed wings, nothing to show)
+    s.aeroMode = !(p.activeAero.lowDragTrim > 0) ? '' : ae.airBrake > 0.3 ? 'brake' : (s.isF1 ? ae.straightMode > 0 : ae.lowDrag > 0.5) ? 'low' : 'high';
     s.aeroNames = s.isF1 ? F1_AERO_NAMES : null;
     // apparent height of the wheel display (CSS px): below a readable size the cockpit view adds a small speed read-out
     s.wheelDisplay = !!A.wheelDisplay; s.displayPx = 0;

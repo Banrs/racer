@@ -239,17 +239,51 @@ function packCarBlas({ body, livery, detail, ink }) {
   return pack(f, u, n);
 }
 
+// A model's lamps as patches a hand wide, by which they light its own body (ssr.js lensLight): 8 floats each, the middle
+// and the zone, then the area times the normal and a factor. A rear lamp's factor turns the candelas it throws straight
+// back (particles.js tailLampCd), all its lenses together, into the luminance that gives them; the others' is 1.
+const LAMP_ZONES = [ZONE.HEADLIGHT, ZONE.DRL, ZONE.TAILLIGHT, ZONE.RAINLIGHT, ZONE.STATUSLED, ZONE.MIRRORLIGHT];
+const PATCH = 0.14, PATCHES = 96;
+function lampPatches({ positions: P, normals: N, zones: Z, indices: I }) {
+  const cells = new Map(), back = {}, sides = {};
+  for (let t = 0; t < I.length; t += 3) {
+    const zone = Z[I[t]];
+    if (!LAMP_ZONES.includes(zone)) continue;
+    const [a, b, c] = [I[t] * 3, I[t + 1] * 3, I[t + 2] * 3], mid = [0, 1, 2].map((k) => (P[a + k] + P[b + k] + P[c + k]) / 3);
+    const u = [0, 1, 2].map((k) => P[b + k] - P[a + k]), v = [0, 1, 2].map((k) => P[c + k] - P[a + k]);
+    let n = [u[1] * v[2] - u[2] * v[1], u[2] * v[0] - u[0] * v[2], u[0] * v[1] - u[1] * v[0]].map((x) => x / 2);
+    if (N && n[0] * N[a] + n[1] * N[a + 1] + n[2] * N[a + 2] < 0) n = n.map((x) => -x);
+    const area = Math.hypot(...n);
+    if (!(area > 0)) continue;
+    // (faces turned different ways are patches of their own: added up, their light would cancel)
+    const way = n.reduce((best, x, k) => (Math.abs(x) > Math.abs(n[best]) ? k : best), 0) * 2 + (n.some((x) => x > 0.57 * area) ? 1 : 0);
+    const key = [zone, way, ...mid.map((x) => Math.round(x / PATCH))].join();
+    const cell = cells.get(key) || cells.set(key, { zone, area: 0, mid: [0, 0, 0], n: [0, 0, 0] }).get(key);
+    cell.area += area;
+    for (let k = 0; k < 3; k++) { cell.mid[k] += mid[k] * area; cell.n[k] += n[k]; }
+    back[zone] = (back[zone] || 0) + Math.max(0, n[2]);
+    if (Math.abs(mid[0]) > 0.1) (sides[zone] ||= new Set()).add(Math.sign(mid[0]));
+  }
+  const factor = (zone) => (zone === ZONE.TAILLIGHT ? Math.max(1, sides[zone]?.size || 0) : 1) / Math.max(back[zone], 1e-3);
+  return [...cells.values()].sort((a, b) => b.area - a.area).slice(0, PATCHES).map(({ zone, area, mid, n }) =>
+    [...mid.map((x) => x / area), zone, ...n, zone === ZONE.TAILLIGHT || zone === ZONE.RAINLIGHT ? factor(zone) : 1]);
+}
+
 // Store every model's hierarchy in one binding. Nodes come first, then triangles, with leaf
 // and child indices rebased so the tracer can use the same traversal for every model.
+// Before a model's root, read backwards: the number of its lamp patches, then the patches, each in the room of a node.
 function buildCarBlas(bodies) {
-  const models = bodies.map(packCarBlas);
+  const models = bodies.map(packCarBlas), lamps = bodies.map(({ body }) => lampPatches(body));
   const roots = new Uint32Array(models.length);
-  const triBase = models.reduce((sum, model) => sum + model.nodeCount * 2, 0);
+  const triBase = models.reduce((sum, model, i) => sum + (model.nodeCount + 1 + lamps[i].length) * 2, 0);
   const triCount = models.reduce((sum, model) => sum + model.triCount, 0);
   const data = new Float32Array(triBase * 4 + triCount * 16), bits = new Uint32Array(data.buffer);
   let node = 0, tri = 0;
   for (let i = 0; i < models.length; i++) {
     const model = models[i];
+    node += lamps[i].length + 1;
+    data[(node - 1) * 8] = lamps[i].length;
+    lamps[i].forEach((patch, k) => data.set(patch, (node - 2 - k) * 8));
     roots[i] = node;
     bits.set(new Uint32Array(model.nodes.buffer, model.nodes.byteOffset, model.nodes.length), node * 8);
     bits.set(new Uint32Array(model.tris.buffer), triBase * 4 + tri * 16);
@@ -560,4 +594,4 @@ fn ${name}(ro: vec3f, rd: vec3f, tMax: f32, root: u32, triBase: u32) -> RtHit {
   return hit;
 }`;
 
-export { RtScene, packCarBlas, buildCarBlas, treeGrid, WGSL_RT_COMMON, WGSL_RT_TREES, WGSL_WORLD, rtTraceWgsl };
+export { LAMP_ZONES, RtScene, lampPatches, packCarBlas, buildCarBlas, treeGrid, WGSL_RT_COMMON, WGSL_RT_TREES, WGSL_WORLD, rtTraceWgsl };

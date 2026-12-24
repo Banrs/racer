@@ -176,7 +176,7 @@ The server holds one room. Each machine simulates the car it drives; the server 
 
 ## 7. Cars and people
 
-**Models.** The Ferrari SF-26 and 499P come from packed assets, the RB17 from code, the Prototype stand-in from
+**Models.** The Ferrari SF-26, 499P and 296 GT3 come from packed assets (the 296's holds geometry only, its paint is `LIVERIES` in `carlivery.js`), the RB17 from code, the Prototype stand-in from
 `prototypeCar()`. The comment at the top of `carslot.js` is the contract. Each vertex carries a material zone (`ZONE`) and
 a rig part. `Cars` generates one shader module per model, because each rig has its own vertex code.
 
@@ -188,6 +188,8 @@ mesh. Changes cross-fade by dither. `coverage.js` drops triangles of dense meshe
 sponsor names (all invented) are laid over both from one sheet; `setNumber` gives each car its own. Keep real marks out.
 The exhausts take their straw and bronze from the thickness of the oxide on a hot nickel-chromium alloy (`heattint.js`), a table
 worked out from measured optical constants. A model's `anchors.exhausts` must lie on the lips of its pipes.
+A pop's flame is a volume of glowing soot torn by noise that rides with the gas, followed along each pixel's ray (`particles.js`,
+kind 8). `Game._flame` places it anew at the pipe every frame, and one placed in an update that is never drawn is dropped.
 
 **The RB17** is built in a Web Worker at boot, or on the main thread if the worker fails. Parts are authored in
 `[s, w, h]` (aft, right, up). Vertex and triangle order matter to its regression hash and to code that reads a mesh
@@ -244,7 +246,10 @@ screen reflections, froxels or grass. Falling rain is not drawn in them.
   a depth map are shadowed by cars only, through simple car shapes (`carProfile.js`).
 - **Diffuse light.** On every tier the standing world reads a probe volume (`ddgi.js`) at half resolution (`gi.js`): at 300 km/h a
   piece of road is on screen for a few frames, too few for rays to add up. Cars keep their place on screen, so on Medium
-  and up they are traced and denoised, and the probes serve the rays' second bounce. Where a probe's ray meets
+  and up they are traced and denoised, and the probes serve the rays' second bounce. Those rays leave the cars' lamps out: a lens is so
+  small and bright that a ray in fifty met it, and it lit the wing above in red squares. `lensLight` in `ssr.js` adds up what a
+  car's own lenses throw on its body, from patches kept with its ray mesh (`lampPatches` in `rtscene.js`), with one shadow
+  ray; everything else has the lamps from the lamp list. Where a probe's ray meets
   the land it takes the paving and the slope there (`probeGround`). The sky a car hides from the road
   under it is baked once for each model (`carshade.js`) and moves with the car.
 - **Reflections** (`ssr.js`). Rays go through last frame's lit picture first. On High and Ultra, what the screen cannot answer

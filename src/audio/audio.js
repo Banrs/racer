@@ -1,4 +1,4 @@
-// Procedural Web Audio (AudioWorklet with ScriptProcessorNode fallback): synthesises both engines (V10 and turbo V8),
+// Procedural Web Audio (AudioWorklet with ScriptProcessorNode fallback): synthesises the engines (V10, turbo V8 and turbo V6),
 // airbox, hybrid motor, gearbox, tyres, wind, rivals, impacts, valley ambience, and UI tones.
 // API: init(), update(dt, frame), setVolume({ master, engine, effects, ambience }), setPaused(bool), ui(kind),
 // impact(strength, kind, pan), scrape(strength, pan), shift(up), backfire(strength), event(ev, isPlayer), dispose().
@@ -41,7 +41,7 @@ function packParams(st, { listener: lis, player: pl, cars, env }, dt) {
     const cut = pl.throttle > 0.05 ? 1 - saturate((pl.tcF ?? 1) * (pl.scCut ?? 1)) : 0;
     p[L.TC] = cut > 0.04 ? cut : 0;
     p[L.SPEED] = speed;
-    p[L.BOOST] = saturate(pl.motorPower / c.boostPower); p[L.REGEN] = saturate(pl.regenPower / c.regenPower);
+    p[L.BOOST] = c.boostPower > 0 ? saturate(pl.motorPower / c.boostPower) : 0; p[L.REGEN] = c.regenPower > 0 ? saturate(pl.regenPower / c.regenPower) : 0;
     p[L.DRAFT] = saturate(pl.draft);
     p[L.AIRBRAKE] = saturate(ae.airBrake);
     p[L.AERO_MOVE] = st.wing < 0 ? 0 : clamp(Math.abs(wing - st.wing) / Math.max(dt, 1e-3) * 0.5, 0, 1);

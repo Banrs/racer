@@ -5,8 +5,9 @@ import { decodeCarGeometry } from '../src/world/carassets.js';
 import { ZONE } from '../src/world/carslot.js';
 import { CAR_FERRARI_SF26 } from '../src/world/cars/ferrari_sf26.js';
 import { CAR_FERRARI_499P } from '../src/world/cars/ferrari_499p.js';
+import { CAR_FERRARI_296GT3 } from '../src/world/cars/ferrari_296gt3.js';
 
-for (const [car, bodyVertices, glass] of [[CAR_FERRARI_SF26, 156566, 114], [CAR_FERRARI_499P, 276806, 100]]) {
+for (const [car, bodyVertices, glass] of [[CAR_FERRARI_SF26, 156566, 114], [CAR_FERRARI_499P, 276806, 100], [CAR_FERRARI_296GT3, 267205, 82]]) {
   test(`${car.id} geometry decodes with valid meshes and its mirror glass`, async () => {
     const model = await decodeCarGeometry(car);
     for (const name of ['body', 'wheel', 'wheelRear']) {

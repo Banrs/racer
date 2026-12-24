@@ -456,10 +456,11 @@ class Car {
     // Overtake (Shift, toggled) by hand on the Manual setting, or on Auto (always for the AI) the map uses it too, to
     // the full 200 kW; Overtake still forces it on anywhere and can empty the store.
     // LMH: the whole motor is the boost: the button (held) by hand, or the map on Auto (always for the AI).
+    // GT3: no motor.
     const f1 = p.carClass === 'f1', autoMode = A.autoBoost !== false;
     this.overtakeEligible = f1 && (!this.ai || this.ai.mode === 'race');
     const manual = (!f1 || this.overtakeEligible) && !!inp.boost;
-    const hasCharge = this.boostEnergy > 0;
+    const hasCharge = p.boostPower > 0 && this.boostEnergy > 0;
     const deploy = this.gear > 0 && (manual || autoMode || p.autoBoostPower > 0) && thr > 0 && brk < 0.03 && !hb && hasCharge;
     const mapScale = !autoMode && p.autoBoostPower > 0 ? p.autoBoostPower / p.boostPower : 1;   // the map's share
     let demand = 0;

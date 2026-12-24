@@ -1,15 +1,17 @@
-// The embedded car models (src/world/cars/*.js) and their decoder. tools/import_car.py writes a car file from an FBX.
+// The embedded car models (src/world/cars/*.js) and their decoder. tools/import_car.py and tools/import_gt3.py write them.
 import { assetBytes } from '../core/assets.js';
 import { inflateRaw, readMeshIndices, readDeltaPlanes16 } from '../core/binary.js';
 import { ZONE } from './carslot.js';
 import { CAR_FERRARI_SF26 } from './cars/ferrari_sf26.js';
 import { CAR_FERRARI_499P } from './cars/ferrari_499p.js';
+import { CAR_FERRARI_296GT3 } from './cars/ferrari_296gt3.js';
 import { RB17_META } from './cars/rb17.js';
 import { buildRB17 } from './cars/rb17worker.js';
 
 const embedded = [
   CAR_FERRARI_SF26,
   CAR_FERRARI_499P,
+  CAR_FERRARI_296GT3,
 ];
 
 const CAR_CATALOG = [...embedded.map(({ asset, ...meta }) => meta), RB17_META];
@@ -24,6 +26,7 @@ const CAR_CATALOG = [...embedded.map(({ asset, ...meta }) => meta), RB17_META];
 //   across. Teams do not publish their radii; the faces here turn 9 degrees across their width (the rule's least
 //   convexity and a degree of margin: R = 1.3 m on the model's 205 mm face), flat in height (the rule cuts only in
 //   Z-planes).
+//  296 GT3: the faces of its two door mirrors, flat.
 //  499P: FIA/ACO Le Mans Hypercar Technical Regulations 2024 (WMSC 2023.10.19), Article 14.4: two mirrors of more than
 //   100 cm2 each (the model's are 104 cm2), nothing on their curvature: flat. Cameras and screens for rear vision are
 //   allowed and need a day/night mode; the rear-view screen named in the windscreen article is the one at the top of
@@ -41,6 +44,10 @@ const MIRROR_GLASS = {
   ferrari_sf26: [
     { box: [[0.47, 0.74, -0.71], [0.70, 0.82, -0.61]], zone: ZONE.MIRROR, turn: [deg(9), 0] },
     { box: [[-0.70, 0.74, -0.71], [-0.47, 0.82, -0.61]], zone: ZONE.MIRROR, turn: [deg(9), 0] },
+  ],
+  ferrari_296gt3: [
+    { box: [[0.98, 0.76, -0.67], [1.19, 0.9, -0.55]], zone: ZONE.MIRROR },
+    { box: [[-1.19, 0.76, -0.67], [-0.98, 0.9, -0.55]], zone: ZONE.MIRROR },
   ],
   ferrari_499p: [
     { box: [[0.83, 0.75, -0.87], [1.0, 0.85, -0.78]], zone: ZONE.MIRROR },
@@ -80,6 +87,24 @@ function straightenLamps(model) {
     P[i * 3 + 1] += up[1] * lift; P[i * 3 + 2] += up[2] * lift;
   }
   return model;
+}
+
+// Clear panes stand apart from the body (carslot.js glazing, lampCovers): they are drawn after it, over what is behind them.
+function partGlass(model) {
+  if (!model.clearGlass) return model;
+  const { zones, indices } = model.body, piles = [[], [], []];
+  for (let t = 0; t < indices.length; t += 3) {
+    const zone = zones[indices[t]];
+    piles[zone === ZONE.GLASS ? 1 : zone === ZONE.LENS ? 2 : 0].push(indices[t], indices[t + 1], indices[t + 2]);
+  }
+  model.body.indices = Uint32Array.from(piles[0]);
+  model.glazing = subMesh(model.body, piles[1]); model.lampCovers = subMesh(model.body, piles[2]);
+  return model;
+}
+function subMesh(mesh, list) {
+  const ids = [...new Set(list)], at = new Map(ids.map((id, i) => [id, i]));
+  const pick = (a, w) => { const out = new a.constructor(ids.length * w); ids.forEach((id, i) => { for (let k = 0; k < w; k++) out[i * w + k] = a[id * w + k]; }); return out; };
+  return { positions: pick(mesh.positions, 3), normals: pick(mesh.normals, 3), zones: pick(mesh.zones, 1), ao: pick(mesh.ao, 1), parts: pick(mesh.parts, 1), indices: Uint32Array.from(list, (id) => at.get(id)) };
 }
 
 function decodeGeometry(raw) {
@@ -143,7 +168,7 @@ function decodeGeometry(raw) {
 }
 
 // A car asset: two uint32 lengths, the deflated geometry, the livery WebP and the detail WebP. Returns where the two
-// pictures start.
+// pictures start. A car painted and textured in code alone has neither.
 function carSections(raw) {
   const header = new DataView(raw.buffer, raw.byteOffset, raw.byteLength), livery = 8 + header.getUint32(0, true);
   return [livery, livery + header.getUint32(4, true)];
@@ -154,10 +179,11 @@ async function decodeCarGeometry({ asset, ...meta }, raw) {
   const model = { ...meta, ...decodeGeometry(await inflateRaw(raw.subarray(8, carSections(raw)[0]))) }, { parts, indices } = model.body;
   // (people.js draws the drivers)
   if (meta.bakedDriver) model.body.indices = indices.filter((_, i) => !meta.bakedDriver.includes(parts[indices[i - i % 3]]));
-  return straightenLamps(markMirrorGlass(model));
+  return partGlass(straightenLamps(markMirrorGlass(model)));
 }
 async function decodeCar(car) {
   const raw = await assetBytes(car.asset), [liveryStart, detailStart] = carSections(raw);
+  if (liveryStart === raw.length) return decodeCarGeometry(car, raw);
   const webp = (start, end) => new Blob([raw.subarray(start, end)], { type: 'image/webp' });
   const [model, livery, detail] = await Promise.all([
     decodeCarGeometry(car, raw),

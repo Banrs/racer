@@ -143,12 +143,10 @@ function physicsDims(model) {
   }
   return dims;
 }
-// The parameters a model drives with alone (the garage's figures).
-const carParams = (model) => makeCarParams(classParams(modelClass(model)), physicsDims(model));
-
 // Cars that are not their class's own have values of their own on top of it.
 const OWN_PARAMS = { alpenglow_arete_gt3: ARETE };
-const modelParams = (model) => makeCarParams(classParams(modelClass(model)), OWN_PARAMS[model?.id], physicsDims(model));
+// The parameters a model drives with, in a race and for the garage's figures.
+const carParams = (model) => makeCarParams(classParams(modelClass(model)), OWN_PARAMS[model?.id], physicsDims(model));
 // Which racing line a car drives: the class's, or its own.
 const lineKey = (model) => (OWN_PARAMS[model?.id] ? model.id : modelClass(model));
 
@@ -241,11 +239,11 @@ class Race {
       // (the rival at this slot as a driver with a style of their own: opts.drivers)
       const who = (!isPlayer && opts.drivers?.[k]) || null;
       const lim = aiLimits(isPlayer ? 0.6 : skill, this.difficulty);
-      const cls = classes[k], key = lineKey(models[k]), cp = modelParams(models[k]);
+      const cls = classes[k], key = lineKey(models[k]), cp = carParams(models[k]);
       // Use the player's model as its class representative, and the first grid entry of each other class.
       let line = this.lines.get(key);
       if (!line) {
-        const representative = key === lineKey(models[ownSlot]) && k !== ownSlot ? modelParams(models[ownSlot]) : cp;
+        const representative = key === lineKey(models[ownSlot]) && k !== ownSlot ? carParams(models[ownSlot]) : cp;
         line = new RacingLine(track, representative, grip);
         this.lines.set(key, line);
       }

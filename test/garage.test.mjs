@@ -5,7 +5,8 @@ import { El, fire, storage } from './dom.mjs';
 import { createUI } from '../src/ui/ui.js';
 import { MENU_CARS } from '../src/ui/settings.js';
 import { carGroups, carFacts, className, drivesAs, factRows } from '../src/game/carfacts.js';
-import { carParams } from '../src/sim/race.js';
+import { carParams, Race } from '../src/sim/race.js';
+import { getTrack } from '../src/world/track/track.js';
 import { StudioCamera, TILT } from '../src/game/studiocamera.js';
 import { WALL, HEIGHT, PANELS, DOOR, GATE, lightAt, radiance, relit, roomCube, roomMeshes } from '../src/render/studioroom.js';
 import { m4 } from '../src/core/math.js';
@@ -38,6 +39,16 @@ test('the figures are the ones the car is driven on', () => {
   assert.ok(!of('gt3').hybrid && !of('gt3').activeAero);
   assert.deepEqual(['f1', 'lmh', 'gt3'].map((cls) => drivesAs({ class: cls })), ['', '', '']);
   assert.equal(drivesAs({ class: 'track' }), 'Le Mans Hypercar');
+});
+
+test('a car with values of its own shows them, and races on the same ones', () => {
+  const [ferrari, arete] = ['ferrari_296gt3', 'alpenglow_arete_gt3'].map((id) => MENU_CARS.find((c) => c.id === id));
+  assert.ok(Math.abs(carFacts(arete).engineKW - 467) < 3 && carFacts(arete).powerRpm > 8000, `${carFacts(arete).engineKW} kW`);
+  assert.ok(Math.abs(carFacts(ferrari).engineKW - 441) < 3);
+  for (const car of [ferrari, arete]) {
+    const { p } = new Race({ track: getTrack('arvenne'), carCount: 1, playerSlot: 0, models: [car] }).player, f = carFacts(car);
+    assert.deepEqual([p.mass, p.cylinders, p.gears, p.aero.ClA], [f.mass, carParams(car).cylinders, carParams(car).gears, carParams(car).aero.ClA], car.id);
+  }
 });
 
 test('the studio is a closed room, its panels inside it, its light where the panels are', () => {

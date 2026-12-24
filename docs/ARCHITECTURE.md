@@ -50,7 +50,7 @@ main loop, run the game.
 | `core/` | Maths, base-85 and inflate, assets, storage (`store.js`), sun path (`sun.js`), worker script |
 | `gpu/device.js` | Device, limits, cached shaders, pipelines and samplers, pass helpers, allocation scope |
 | `sim/` | Race and rules (`race.js`), car physics (`vehicle.js`, `tire.js`, `params.js`), aids, rivals (`ai.js`), racing line, tyres, weather |
-| `game/` | `game.js` joins race, cars, lights, particles and camera; also input, gamepad vibration, cameras, season, profile, trial, engineer, online flow; the studio (`studio.js`, `studiocamera.js`), the ways out of it and onto the grid (`driveout.js`, `openingshot.js`), what the garage says of a car (`carfacts.js`) |
+| `game/` | `game.js` joins race, cars, lights, particles and camera; also input, gamepad vibration, cameras, season, profile, trial, engineer, online flow; the studio (`studio.js`, `studiocamera.js`), the ways out of it and onto the grid (`driveout.js`, `openingshot.js`; `shot.js` has the camera place where the one hands over to the other), what the garage says of a car (`carfacts.js`) |
 | `net/` | Wire format, car-state codec, client. The server is in `server/` at the repository root |
 | `audio/` | `audio.js` packs parameters, `kernel.js` synthesises every sound |
 | `ui/` | Menus, HUD, map, wheel display, settings table, CSS as strings; `browse.js` with its two pages `garage.js` and `tracks.js`, `relief.js` draws the circuits there |

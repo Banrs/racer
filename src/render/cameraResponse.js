@@ -206,7 +206,8 @@ ${WGSL_VIEW}
 ${WGSL_COMMON}
 ${METER}
 // display: peak, paper white, detail gain (legacy TAA; 0 under FSR), 1 for the lens (flare, edge dispersion)
-struct PostU { display: vec4f }
+// flash.x: how far the picture is overexposed, 0 .. 1
+struct PostU { display: vec4f, flash: vec4f }
 @group(0) @binding(0) var<uniform> view: View;
 @group(0) @binding(1) var scene: texture_2d<f32>;
 @group(0) @binding(2) var<storage, read> meter: Meter;
@@ -354,7 +355,14 @@ fn haloSoft(t: texture_2d<f32>, uv: vec2f) -> vec3f {
   // left at daylight shows it, so take out part of it.
   let skyCast = sat((rgb.b - max(rgb.r, rgb.g)) / max(rgb.b, 1e-4)) * toe * day;
   let saturation = (0.91 + 0.09 * smoothstep(0.6, 2.0, max(rgb.r, max(rgb.g, rgb.b)))) * (1.0 - 0.75 * skyCast);
-  rgb = printed(film(balance * max(mix(vec3f(grey), rgb, saturation), vec3f(0.0))));
+  // The way out of the garage: the exposure runs away, then the light scattered in the lens fills the frame, the dark
+  // places last. (After the meter, which would correct it.)
+  let flash = pu.flash.x;
+  let flood = exp2(3.6 * flash * flash) - 1.0;
+  let graded = balance * max(mix(vec3f(grey), rgb, saturation), vec3f(0.0));
+  rgb = printed(film(graded * (1.0 + flood) + vec3f(1.0, 0.965, 0.91) * (1.1 * flood * flash * flash * flash)));
+  // (on an HDR display a full screen of it is paper white, never the peak)
+  ${hdr ? `rgb = min(rgb, vec3f(mix(pu.display.x, pu.display.y, smoothstep(0.0, 0.45, flash))));` : ''}
 
   // Add grain after edge detection and optical diffusion. Preserve highlights and black outliers.
   let gain = smoothstep(0.64, 2.20, sqrt(meter.exposure.e / view.sunColor.w));

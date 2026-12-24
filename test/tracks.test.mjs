@@ -14,9 +14,10 @@ import { prepareCircuit, releaseCircuit } from '../src/world/track/surveyedroad.
 import { dropTrack, getTrack } from '../src/world/track/track.js';
 import { DriveOut } from '../src/game/driveout.js';
 import { OpeningShot } from '../src/game/openingshot.js';
+import { HANDOVER, lookAt, placeOf, viewFrom, widen } from '../src/game/shot.js';
 import { DOOR } from '../src/render/studioroom.js';
 import { carParams } from '../src/sim/race.js';
-import { DEG, m4 } from '../src/core/math.js';
+import { DEG, m4, quat } from '../src/core/math.js';
 import { outlines, source } from '../tools/outlines.mjs';
 
 mock.timers.enable({ apis: ['setTimeout', 'setInterval'] });
@@ -68,6 +69,24 @@ test('the relief stays in its part of the picture whichever way it is turned, an
     const [x0, z0, x1, z1] = r.shape.box, plan = Math.min(120 / ((x1 - x0) * 600 / Math.max(x1 - x0, z1 - z0) + 60), 100 / ((z1 - z0) * 600 / Math.max(x1 - x0, z1 - z0) + 60)) * 600 / Math.max(x1 - x0, z1 - z0);
     const px = 1360 + (r.shape.points[60] - (x0 + x1) / 2) * plan, py = 750 + (r.shape.points[61] - (z0 + z1) / 2) * plan;
     assert.ok(Math.hypot(r.at[90] - px, r.at[91] - py) < 0.6, 'the thirtieth point is where the plan has it');
+  }
+});
+
+test('from every side the relief draws what is in front after what is behind it', () => {
+  const r = new Relief(new El('canvas'));
+  for (const def of CIRCUITS) {
+    r.show(circuitShape(def.id));
+    const n = r.shape.heights.length, rank = new Int32Array(n), at = r.at, big = n > 1000;
+    for (let turn = 0; turn < 360; turn += big ? 40 : 15) {
+      r.turn = turn * DEG; r.place(1000, 900); r.sort().forEach((i, k) => { rank[i] = k; });
+      // the pieces that cross each upright line of pixels, by how near they stand there (the base's height in the picture)
+      const lines = Array.from({ length: 1000 }, () => []);
+      for (let i = 0; i < n; i++) {
+        const a = i * 3, b = (i + 1) % n * 3, [x0, x1] = [at[a], at[b]].sort((p, q) => p - q);
+        for (let x = Math.ceil(x0 - 0.5); x + 0.5 < x1; x++) lines[x].push([i, at[a + 2] + (at[b + 2] - at[a + 2]) * (x + 0.5 - at[a]) / (at[b] - at[a])]);
+      }
+      for (const L of lines) { L.sort((p, q) => p[1] - q[1]); for (let k = 1; k < L.length; k++) assert.ok(L[k][1] - L[k - 1][1] < 0.02 || rank[L[k][0]] > rank[L[k - 1][0]], def.id + ' at ' + turn); }
+    }
   }
 });
 
@@ -136,9 +155,10 @@ test('the way out: panels, engine, shutter, car, in that order, and it ends in t
       f.update(1 / 60);
       mark('light', f.levels[0] > 0.5); mark('all', f.levels.slice(0, DOOR).every((v) => v > 0.3)); mark('engine', f.rpm > f.p.idleRpm); mark('shutter', f.gate > 0); mark('moves', f.speed > 0);
       if (f.speed > 0) assert.ok(f.gate > 0.4, 'it does not drive into the shutter');
-      assert.ok(f.rpm <= f.p.limiterRpm && f.eye[1] > 0.2 && Math.hypot(f.eye[0], f.eye[2]) < 9.5);
+      assert.ok(f.rpm <= f.p.limiterRpm && f.view.eye[1] > 0.2 && Math.hypot(f.view.eye[0], f.view.eye[2]) < 9.5);
+      if (f.done) assert.equal(f.flash, 1);
     }
-    assert.ok(f.done && f.t < 5.2, car.id + ' ' + f.t); assert.ok(f.glare > 15);
+    assert.ok(f.done && f.t < 5.2, car.id + ' ' + f.t);
     assert.ok(seen.light < seen.engine && seen.engine < seen.shutter && seen.all < seen.shutter && seen.shutter < seen.moves);
   }
 });
@@ -153,34 +173,83 @@ test('it waits for the circuit: a panel for each part of the work, the shutter f
   assert.ok(f.gate > 0);
 });
 
-test('a race comes into the picture from low behind the car and ends as the driving view, without a jump', () => {
+test('the film goes on from the picture on show, in one take: no step of the camera is a jump', () => {
+  for (const turn of [0.6, 2.5, -2.9, 14]) {                    // (wherever the title's camera has drifted to)
+    const eye = [Math.sin(turn) * 7, 1.4, -Math.cos(turn) * 7], place = { ...lookAt(eye, [0, 0.5, 0], 30 * DEG), yaw: 0.2 }, seen = viewFrom(place);
+    assert.ok(Math.hypot(...seen.eye.map((v, k) => v - eye[k])) < 1e-9);
+    assert.ok(Math.abs(placeOf(seen.eye, seen.f, seen.fov).yaw - 0.2) < 1e-9);
+    const f = new DriveOut(carParams(MENU_CARS[0]), 0.34, { place, levels: new Float32Array(DOOR + 1).fill(1) });
+    let was = seen, light = 1;
+    f.update(1e-4); assert.ok(Math.hypot(...f.view.eye.map((v, k) => v - eye[k])) < 1e-3 && f.levels[0] > 0.99);
+    for (let i = 0; i < 1200 && !f.done; i++) {
+      f.update(1 / 60, 1, f.clock > 1);                         // (the room with the way out is late)
+      const { eye: e, f: d } = f.view, back = [e[0], e[2] + f.travel];
+      assert.ok(Math.hypot(...e.map((v, k) => v - was.eye[k])) < 0.35 && d[0] * was.f[0] + d[1] * was.f[1] + d[2] * was.f[2] > Math.cos(4 * DEG), 'a jump at ' + f.clock);
+      assert.ok(Math.hypot(...back) > 4.5, 'through the car');
+      if (!f.dark) { assert.ok(f.levels[0] <= light); light = f.levels[0]; } else if (f.t === 0) assert.equal(f.levels[0], 0);
+      was = { eye: [...e], f: [...d] };
+    }
+    assert.ok(f.done);
+  }
+});
+
+test('the race opens on the car exactly as the film left it, on any road and any screen', () => {
+  const q = quat.normalize([0, 0, 0, 0], [0.04, 0.6, -0.02, 0.8]), car = { pos: [120, 14, -60], quat: q }, view = m4.create();
+  // where a point of the car is in the picture
+  const seen = (world, fov, p) => {
+    const d = p.map((v, k) => v - world[12 + k]), at = (c) => d[0] * world[c] + d[1] * world[c + 1] + d[2] * world[c + 2], t = Math.tan(fov / 2);
+    return [at(0) / -at(8) / t, at(4) / -at(8) / t];
+  };
+  for (const aspect of [16 / 9, 0.5]) {
+    const film = new DriveOut(carParams(MENU_CARS[0]), 0.34), shot = new OpeningShot();
+    for (let i = 0; i < 1200 && !film.done; i++) film.update(1 / 60, 1, true, aspect);
+    const { eye, f, fov } = film.view, b = f.map((v) => -v), g = Math.hypot(b[0], b[2]), x = [b[2] / g, 0, -b[0] / g], room = m4.create();
+    m4.fromBasis(room, x, [b[1] * x[2], b[2] * x[0] - b[0] * x[2], -b[1] * x[0]], b, eye);
+    m4.fromBasis(view, [1, 0, 0], [0, 1, 0], [0, 0, 1], [120, 17, -54]);
+    shot.update(0, view, 60 * DEG, car, aspect);
+    assert.equal(shot.fovY, widen(HANDOVER.fov, aspect)); assert.ok(Math.abs(fov - shot.fovY) < 1e-9);
+    for (const p of [[-1, 0, 2.3], [1, 1.2, 2.2], [0, 0.5, -2.3], [0.8, 0.3, 1.3]]) {
+      const a = seen(room, fov, [p[0], p[1], p[2] - film.travel]), c = seen(shot.world, shot.fovY, quat.point([0, 0, 0], car.pos, q, p));
+      assert.ok(Math.hypot(a[0] - c[0], a[1] - c[1]) < 1e-4, 'it moves by ' + Math.hypot(a[0] - c[0], a[1] - c[1]));
+    }
+  }
+});
+
+test('the opening shot glides from there to the driving view', () => {
   const view = m4.create(), a = 0.4, eye = [10, 3.2, 20], pitch = -0.15, back = [Math.sin(a) * Math.cos(pitch), -Math.sin(pitch), Math.cos(a) * Math.cos(pitch)];
   const right = [Math.cos(a), 0, -Math.sin(a)], up = [back[1] * right[2], back[2] * right[0] - back[0] * right[2], -back[1] * right[0]];
   m4.fromBasis(view, right, up, back, eye);
-  const pos = eye.map((v, k) => v - back[k] * 6); pos[1] = 0;
+  const car = { pos: eye.map((v, k) => v - back[k] * 6), quat: [0, Math.sin(a / 2), 0, Math.cos(a / 2)] }; car.pos[1] = 0;
   const shot = new OpeningShot(), at = () => [12, 13, 14].map((k) => shot.world[k]);
-  shot.update(0, view, 60 * DEG, pos);
-  assert.ok(at()[1] < 0.6 && Math.hypot(at()[0] - pos[0], at()[2] - pos[2]) > 7);
+  shot.update(0, view, 60 * DEG, car);
   let last = at(), most = 0;
   for (let i = 0; i < 400 && !shot.done; i++) {
-    shot.update(1 / 60, view, 60 * DEG, pos);
+    shot.update(1 / 60, view, 60 * DEG, car);
     const W = shot.world; for (const [p, q] of [[0, 4], [4, 8], [8, 0]]) assert.ok(Math.abs(W[p] * W[q] + W[p + 1] * W[q + 1] + W[p + 2] * W[q + 2]) < 1e-5, 'square axes');
     most = Math.max(most, Math.hypot(...at().map((v, k) => v - last[k]))); last = at();
   }
   assert.ok(most < 0.09, 'it glides: ' + most);
   assert.ok(shot.world.every((v, k) => Math.abs(v - view[k]) < 1e-4)); assert.ok(Math.abs(shot.fovY - 60 * DEG) < 1e-6);
-  const short = new OpeningShot(); short.update(1, view, 1, pos); short.hurry();
-  let t = 0; while (!short.done) { short.update(1 / 60, view, 1, pos); t += 1 / 60; }
+  const short = new OpeningShot(); short.update(1, view, 1, car); short.hurry();
+  let t = 0; while (!short.done) { short.update(1 / 60, view, 1, car); t += 1 / 60; }
   assert.ok(t < 0.8, 'cut short when the driver takes over');
+});
+
+test('cut short, the film ends in the same light', () => {
+  const f = new DriveOut(carParams(MENU_CARS[0]), 0.34);
+  for (let i = 0; i < 60; i++) f.update(1 / 60);
+  assert.equal(f.flash, 0); f.hurry();
+  let t = 0, was = 0; while (!f.done && t < 1) { f.update(1 / 60); assert.ok(f.flash >= was); was = f.flash; t += 1 / 60; }
+  assert.ok(t < 0.3); assert.equal(f.flash, 1);
 });
 
 test('while the car leaves, the loading goes on in that picture, and a key ends it once there is a race to go to', () => {
   const { ui, at, calls } = start();
   ui.showFilm(circuitShape('spa'));
-  assert.equal(ui.screen, 'film'); assert.equal(at('cover').dataset.kind, 'dark'); assert.equal(at('fmSkip').hidden, true);
+  assert.equal(ui.screen, 'film'); assert.equal(at('cover').dataset.kind, undefined, 'the title’s picture goes on'); assert.equal(at('fmSkip').hidden, true);
   ui.setLoading(0.4, 'Laying the circuit'); assert.equal(ui.screen, 'film'); assert.equal(at('fmLab').textContent, 'Laying the circuit');
   assert.equal(at('fmLoad').getAttribute('aria-valuenow'), '40');
   ui.filmReady(true); assert.equal(at('fmSkip').hidden, false);
   ui.nav('accept'); assert.ok(calls.some(([n]) => n === 'onSkipFilm'));
-  ui.cover(null); assert.equal(at('cover').dataset.kind, undefined);
+  ui.cover('dark'); assert.equal(at('cover').dataset.kind, 'dark'); ui.cover(null); assert.equal(at('cover').dataset.kind, undefined);
 });

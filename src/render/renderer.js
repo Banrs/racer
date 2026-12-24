@@ -281,29 +281,35 @@ class Renderer {
     return this.shadows.footprints(i, s);
   }
 
-  add(drawable) { this.drawables.push(drawable); }
+  // (while the garage is open these are the circuit's, which waits outside: setRoom)
+  add(drawable, before = null) {
+    const list = (this._outside ?? this).drawables, i = before ? list.indexOf(before) : -1;
+    list.splice(i < 0 ? list.length : i, 0, drawable);
+  }
   remove(drawable) {
-    const i = this.drawables.indexOf(drawable);
-    if (i >= 0) this.drawables.splice(i, 1);
+    const list = (this._outside ?? this).drawables, i = list.indexOf(drawable);
+    if (i >= 0) list.splice(i, 1);
     if (drawable === this.carSource) this.carSource = null;
   }
 
   // A new world: far-field services for its terrain, an empty light grid sized for it (add its lights, then
   // lights.build()), and fresh lighting bindings. The caller releases the old terrain's textures.
   async setTerrain(terrain) {
+    // (the garage may be in the picture meanwhile: until the new services stand, the old ones serve)
+    const old = this.farfield, farfield = new FarField(terrain);
+    await farfield.init();
     this.terrain = terrain; this.track = null;    // (main.js names the new world's track once it stands)
-    this.rt = null; this.signTex = null;          // the old world's ray-tracing scene goes with it (setScene brings the new one)
+    Object.assign(this._outside ?? this, { rt: null, signTex: null });      // the old world's ray-tracing scene goes with it (setScene brings the new one)
     this.tracks.reset();
     this.shadows.invalidate();
     this.rainReady = false;
-    if (this.farfield) this.farfield.destroy();
-    this.farfield = new FarField(terrain);
-    await this.farfield.init();
+    this.farfield = farfield;
     this.atmo.setFarfield(this.farfield, terrain);
     this.clouds.setTerrain(this.farfield, TERRAIN);
     this.gi.setWorld(this.atmo.irrSkyView);
     this.lights.reset();
     if (this.targets) this._bindLighting();
+    old?.destroy();
     this.resetHistory = true; this._scaleChanged = false; this.ddgiReset = true;
   }
 
@@ -382,21 +388,19 @@ class Renderer {
 
   // The built scene of the current world for ray-traced reflections: rt (RtScene, built) and the signage atlas.
   setScene(rt, signTex) {
-    this.rt = rt; this.signTex = signTex;
+    Object.assign(this._outside ?? this, { rt, signTex });
     if (this.targets) this._bindLighting();
   }
   // The garage: a closed room (faces: atmosphere.js setRoom) with its own drawables, reflection scene and exposure instead
-  // of the circuit, which stays in memory untouched; null goes back to it. The sky, the sun and the probes that follow
+  // of the circuit, which waits in memory or is changed for another meanwhile; null goes back to it. The sky, the sun and the probes that follow
   // the land rest meanwhile.
   setRoom(room) {
-    if (!room === !this.room) return;
-    if (room) { this._outside = { drawables: this.drawables, rt: this.rt, signTex: this.signTex }; this.drawables = room.drawables; }
-    else this.drawables = this._outside.drawables;
+    if (room === this.room) return;
+    if (room) { this._outside ??= { drawables: this.drawables, rt: this.rt, signTex: this.signTex }; Object.assign(this, { drawables: room.drawables, rt: room.rt, signTex: room.signTex }); }
+    else { Object.assign(this, this._outside); this._outside = null; }
     this.room = room; this.post.fixed = !!room;
     this.atmo.setRoom(room ? room.faces : null);
-    const { rt, signTex } = room || this._outside;
-    if (!room) this._outside = null;
-    this.setScene(rt, signTex);
+    if (this.targets) this._bindLighting();
     this.shadows.invalidate();
     this.resetHistory = true; this._scaleChanged = false; this.ddgiReset = true;
   }

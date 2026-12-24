@@ -50,15 +50,15 @@ main loop, run the game.
 | `core/` | Maths, base-85 and inflate, assets, storage (`store.js`), sun path (`sun.js`), worker script |
 | `gpu/device.js` | Device, limits, cached shaders, pipelines and samplers, pass helpers, allocation scope |
 | `sim/` | Race and rules (`race.js`), car physics (`vehicle.js`, `tire.js`, `params.js`), aids, rivals (`ai.js`), racing line, tyres, weather |
-| `game/` | `game.js` joins race, cars, lights, particles and camera; also input, gamepad vibration, cameras, season, profile, trial, engineer, online flow |
+| `game/` | `game.js` joins race, cars, lights, particles and camera; also input, gamepad vibration, cameras, season, profile, trial, engineer, online flow; the studio (`studio.js`, `studiocamera.js`), the ways out of it and onto the grid (`driveout.js`, `openingshot.js`), what the garage says of a car (`carfacts.js`) |
 | `net/` | Wire format, car-state codec, client. The server is in `server/` at the repository root |
 | `audio/` | `audio.js` packs parameters, `kernel.js` synthesises every sound |
-| `ui/` | Menus, HUD, map, wheel display, settings table, CSS as strings |
+| `ui/` | Menus, HUD, map, wheel display, settings table, CSS as strings; `browse.js` with its two pages `garage.js` and `tracks.js`, `relief.js` draws the circuits there |
 | `world/track/` | `Track` queries, surveyed roads, road mesh and shader, ground pages |
 | `world/terrain/` | GPU land generation, erosion, the CPU sampler, the terrain renderer; `grounds.js` levels and paves the land around the venues |
 | `world/vegetation/` | Tree growth, foliage atlas, placement, culling, impostors; `grass.js` for the verges, `meadow.js` for the open ground behind the barriers |
 | `world/trackside/` | Barriers, stands, bridges, signs, crews. `placing.js` says where the venue's buildings stand (the terrain reads it too), `pitbuilding.js`, `garages.js` and `pitwall.js` make the pits, `stadium.js` the rest of the stadium section, `venuelife.js` the car parks and the paddock, `lodge.js` the house planned at Eau Rouge, `kit.js` the shared modern parts |
-| `world/circuits/` | One definition per circuit: environment, venue, signs, and Val d'Arvenne's layout |
+| `world/circuits/` | One definition per circuit: environment, venue, signs, and Val d'Arvenne's layout; `shape.js` reads the outlines of all of them (`outlines.js`, written by `tools/outlines.mjs`) |
 | `world/people/` | The driver's figure (cloth, gear, helmet, harness), rig, inverse kinematics, run and climb-in |
 | `world/cars/` | Ferrari definitions, the RB17 generator and its worker |
 | `world/carslot.js`, `carassets.js` | The car model contract (`ZONE`, rig and aero channels); loading of all models |
@@ -69,7 +69,7 @@ main loop, run the game.
 | `render/` light | `lighting.js`, `lights.js`, `headlights.js`, `shadows.js`, `carProfile.js`, `carshade.js`, `reflectance.js`, `ssao.js`, `gi.js`, `ddgi.js`, `ssr.js`, `surroundings.js`, `rtscene.js` |
 | `render/` sky, air | `atmosphere.js`, `clouds.js`, `farfield.js`, `volumetrics.js`, `airflow.js`, `lightning.js` |
 | `render/` water, particles | `rain.js`, `rainPhysics.js`, `windscreen.js`, `particles.js`, `tracks.js` |
-| `render/` objects | `cars.js`, `carlivery.js`, `heattint.js`, `tyremarks.js`, `carlod.js`, `coverage.js`, `cabinMotion.js`, `people.js`, `static.js`, `crowdatlas.js`, `mirrors.js`, `textures.js`, `fardepth.js` |
+| `render/` objects | `cars.js`, `carlivery.js`, `heattint.js`, `tyremarks.js`, `carlod.js`, `coverage.js`, `cabinMotion.js`, `people.js`, `static.js`, `crowdatlas.js`, `mirrors.js`, `textures.js`, `fardepth.js`, `studioroom.js` |
 | `render/` display | `post.js`, `fsr3.js`, `heat.js`, `focus.js`, `localexposure.js`, `cameraResponse.js`, `paused.js` |
 
 ## 3. One frame
@@ -79,7 +79,7 @@ main loop, run the game.
 controls are read late. A frame started in a tick steps to the display's own time for it, not to the moment the callback ran
 (`tick`); a late frame and a network race use `performance.now()`. `startFrame` then runs:
 
-1. `flowTick`: polls input, drives menus and prompts, turns race events into messages and sounds, opens the results.
+1. `flowTick` (`menuTick` with no race): polls input, drives menus and prompts, turns race events into messages and sounds, opens the results.
 2. `PausedFrames.reuse`: behind the pause menu, drawing stops once the picture has settled.
 3. `frame`: resize, lightning, rubber line, then
    `online.update` → `Game.update` → `weatherFrame` → `ui.update` → water on lens and glass → `Renderer.render`.
@@ -122,16 +122,29 @@ optionally `cullView`, `drawLamp`, `finishDepth`, `skipMirror`, `dynamicShadow`,
 emissive), velocity. A surface's own light takes the colour of its albedo, so a hot brake disc
 sets both (`glowing` in `cars.js`). Depth is reversed: 0 is the sky. HDR targets and the froxel grid hold pre-exposed radiance (`froxelLight` reads the grid in nits).
 
-## 4. Loading a circuit
+## 4. The studio and loading a circuit
+
+**The title has no circuit.** The page opens on the player's car in the studio, and a circuit is built only when a race on it
+starts. Back at the title it is released again: `noCircuit` destroys the world and gives the renderer a tiny stand-in terrain
+(`noTerrain`), `dropTrack` and `releaseCircuit` let the survey data go. `app.world` and `app.game` are null there. On
+localhost, `__ag.switchCircuit(id)` builds a circuit without a race of the player's, for the tools.
+
+**The studio** (`studioroom.js`, `game/studio.js`) is a closed round room at a height of 1500 m, drawn by the renderer like any
+world: `renderer.setRoom` puts its drawables, ray-tracing tree and light in the place of the circuit's. Its light is worked out
+once in JavaScript, separately for each panel (`roomCube`), so panels can be lit one by one (`relit`). There is one room: the slide
+from car to car moves the camera out at one side and in at the other, behind a dark band.
+
+**To the grid** (`goRacing`). The car leaves through the garage door while the circuit is built. `DriveOut` lights a panel for
+each part of the work done and opens the door only when all of it is. The picture goes white, `startRace` cuts to the grid and
+`OpeningShot` leads to the driving view. Both can be skipped. With reduced motion there is a loading screen in their place.
 
 `buildWorld(id)` makes everything that belongs to a circuit: survey data, `Track`, map, terrain, road, trackside and its ray
 tracing tree, lamps, signs, trees, grass. While it runs, `gpu.scope` is an array that records every new buffer and
 texture; `disposeWorld` destroys that list. So anything created during a build that must outlive the world has to go
 through `unscoped()`.
 
-`installWorld` orders the drawables and makes a new `Game`. `warmUp` starts the demo race and draws one frame, which bakes the
-tree impostors. `switchCircuit` keeps only the latest request. The renderer, cars, people, particles, rain, input, audio and
-UI live for the whole page. Car models load during the build and get their GPU objects after it, outside the scope.
+`installWorld` orders the drawables and makes a new `Game`. `switchCircuit` keeps only the latest request. The renderer, cars, people, particles, rain, input, audio and
+UI live for the whole page. Car models load once, before the title.
 
 ## 5. Simulation and race
 
@@ -227,7 +240,7 @@ screen reflections, froxels or grass. Falling rain is not drawn in them.
   Chunks that are not `near` also enter the ray-tracing tree, which leaves out fences, seats, figures and glass screens.
 - **Future buildings.** What Spa and Le Mans plan to build stands apart from what they have, as `planned` in the circuit's venue.
   The setting of that name (off by default) shows it: `track.showPlanned` before the world is built, so stands, ground and
-  trees follow. Changing it on the title screen builds the circuit anew.
+  trees follow. It takes effect when the circuit is next built.
 - **Car parks** (`parkedcars.js`). `carParks` in `venuelife.js` finds the bays. The cars are instances of six lofted bodies that share one
   index list; windows, lamps, seams and plates are drawn in the shader from the place on the body.
 - **Crowd.** Quads per person near the camera, row cards far away, both from one atlas and the same rules for clothes.
@@ -296,7 +309,9 @@ teal, highlights to amber. By day the corners fall off; at night they do not, fo
 tier. `setLightQuality` in `renderer.js` is the place to see what a tier means for light.
 
 **UI.** `createUI` builds the whole page once; screens are sections that fade. A menu page is data and `createMenu` draws it. The UI
-never changes the game: it calls `handlers.onX` in `main.js`. A setting is a row in `SETTINGS_SCHEMA`. HUD
+never changes the game: it calls `handlers.onX` in `main.js`. A setting is a row in `SETTINGS_SCHEMA`.
+The garage and the track selector are one screen (`browse.js`) with two pages; its top says what a page has to offer. Cars and circuits
+are read from their lists, so a new one appears by itself; after a change to a circuit's track run `tools/outlines.mjs`. HUD
 writes compare with the last value first, and most parts update a few times a second. The lamps for traction control and ABS are
 watched every frame and stay lit a moment, because the aids cut in for less than a tick. Names from players are written
 with `textContent` only.
@@ -392,6 +407,7 @@ The hash is the commit that introduced or last explained the rule (`git show <ha
 | Prediction, no interpolation delay | Measured choice; contact needs cars where they are | `06df8bb` |
 | `navGuard` | Keys held at the flag must not press "Race again" | `fe8aa0b` |
 | `saved` and `settings` in `ui.js` | A lobby must not overwrite the player's choices | `adb0bc2` |
+| Asset bytes kept in `surveyedroad.js` (`packed`) | A page can read each asset only once | |
 | All hints of a menu page stacked in one cell | Rows must not move under the pointer | `4889c6b` |
 
 **Suspected bugs that were tested and are fine**

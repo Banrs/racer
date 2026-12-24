@@ -3,10 +3,12 @@
 // Back leaves everything as it was.
 // A page (garage.js, tracks.js) is an object with
 //   title, groups() -> [{ label, items: [{ id, name, mark? }] }], current() -> the id chosen now
-//   show(id, parts)   fills parts.kicker, .name, .facts, .note and .stage for a choice
+//   show(id, parts, dir)   dir: which way along the strip it was reached (-1, 1), 0: opened on it. Fills parts.kicker, .name, .facts, .note and .stage for a choice
+//   leaving?(id) -> a promise for the end of the picture's own way out, once it is selected, or null
 //   choose(id)        makes it the player's; blocked?(id) -> why it cannot be chosen, or ''
-//   open?(id, veil), close?()   veil(promise) keeps the picture covered until it is ready
+//   open?(id), close?()
 //   rows?             settings kept with it: [key, ...], each a stepper
+//   turn?(turn, tilt)  held keys and sticks turn the picture (where the game does not do it itself: ui.look)
 //   look?             { drag(dx, dy, dt), release(), zoom(k) }: the picture turns under a hand; layout?(free) says which
 //                     part of the screen the panels leave free, as shares of it
 //   help              [[keys, pad button or null, what they do], ...]
@@ -15,6 +17,7 @@ import { clamp } from '../core/math.js';
 
 const browseHtml = `<section class="ag-sec ag-browse" role="group">
   <div class="br-stage" data-r="brStage"></div>
+  <div class="br-wipe" data-r="brWipe" aria-hidden="true" hidden></div>
   <div class="br-top"><button type="button" class="br-back" data-r="brBack"><i aria-hidden="true">‹</i> Back</button><h1 data-r="brTitle"></h1></div>
   <div class="br-info" data-r="brInfo">
     <div class="br-head" aria-live="polite"><p class="br-kick" data-r="brKick"></p><h2 data-r="brName"></h2></div>
@@ -35,7 +38,7 @@ const KEYS = { ArrowLeft: 'left', ArrowRight: 'right', ArrowUp: 'up', ArrowDown:
 // R: the page's nodes by name; api: the settings (ui.js); onLeave(): back to the menu that opened it
 function createBrowse(section, R, api, onLeave) {
   const b = { page: null, id: null };
-  let items = [], rows = [], row = 0, opening = 0;
+  let items = [], rows = [], row = 0, left = false;       // (left: selected, on its way out)
 
   // ---- the strip
   function fillStrip() {
@@ -60,7 +63,7 @@ function createBrowse(section, R, api, onLeave) {
       return g;
     }));
   }
-  function show(at, focus = true) {
+  function show(at, dir = Math.sign(at - items.findIndex((it) => it.id === b.id))) {
     const it = items[at];
     if (!it) return;
     b.id = it.id;
@@ -68,16 +71,21 @@ function createBrowse(section, R, api, onLeave) {
       node.setAttribute('aria-checked', String(k === at));
       node.tabIndex = k === at ? 0 : -1;
     });
-    if (focus) it.node.focus({ preventScroll: true });
-    // the strip scrolls sideways where it is wider than the screen
-    const r = it.node.getBoundingClientRect(), h = R.brStrip.getBoundingClientRect(), mid = r.left + r.width / 2 - h.left - h.width / 2;
-    R.brStrip.scrollLeft += mid;
-    fill();
+    it.node.focus({ preventScroll: true });
+    centre();
+    fill(dir);
+  }
+  // the strip scrolls sideways where it is wider than the screen: the choice on show in the middle of it
+  function centre() {
+    const node = items.find((it) => it.id === b.id)?.node;
+    if (!node) return;
+    const r = node.getBoundingClientRect(), h = R.brStrip.getBoundingClientRect();
+    R.brStrip.scrollLeft += r.left + r.width / 2 - h.left - h.width / 2;
   }
   // what the page says of the choice on show, and whether it can be made
-  function fill() {
+  function fill(dir = 0) {
     const p = b.page;
-    p.show(b.id, { kicker: R.brKick, name: R.brName, facts: R.brFacts, note: R.brNote, stage: R.brStage });
+    p.show(b.id, { kicker: R.brKick, name: R.brName, facts: R.brFacts, note: R.brNote, stage: R.brStage }, dir);
     const no = p.blocked?.(b.id) || '';
     R.brGo.textContent = no || (b.id === p.current() ? 'Selected' : 'Select');
     R.brGo.disabled = !!no;
@@ -123,14 +131,8 @@ function createBrowse(section, R, api, onLeave) {
   }
 
   // ---- opening and leaving
-  // The picture stays covered until it is there, so nobody sees the circuit turn into the studio.
-  function veil(ready) {
-    const mine = ++opening;
-    section.classList.add('veil');
-    Promise.resolve(ready).finally(() => { if (mine === opening) section.classList.remove('veil'); }).catch(() => {});
-  }
   b.open = (page) => {
-    b.page = page; row = 0; rows = [];
+    b.page = page; row = 0; rows = []; left = false; b.id = null;
     section.setAttribute('aria-label', page.title);
     section.dataset.page = page.name;
     R.brTitle.textContent = page.title;
@@ -146,31 +148,39 @@ function createBrowse(section, R, api, onLeave) {
     }));
     fillStrip(); fillRows();
     const id = page.current();
-    page.open?.(id, veil);
-    show(Math.max(0, items.findIndex((it) => it.id === id)));
+    page.open?.(id);
+    show(Math.max(0, items.findIndex((it) => it.id === id)), 0);
   };
   // The page is gone, by its own Back or Select or because another screen came up.
   b.closed = () => {
     const p = b.page;
     if (!p) return;
-    b.page = null; opening++; section.classList.remove('veil'); hands.clear();
+    b.page = null; section.classList.remove('gone'); R.brWipe.hidden = true; hands.clear();
     p.close?.();
   };
   // (chosen first: the circuit it makes the player's may already have put the loading screen up)
-  const leave = (chosen) => { if (!b.page) return; if (chosen !== null) b.page.choose(chosen); b.closed(); onLeave(); };
+  const leave = (chosen) => {
+    const p = b.page;
+    if (!p || left) return;
+    const end = () => { if (b.page !== p) return; if (chosen !== null) p.choose(chosen); b.closed(); onLeave(); };
+    const way = chosen !== null && p.leaving?.(chosen);
+    if (!way) { end(); return; }
+    left = true; section.classList.add('gone');
+    way.then(end);
+  };
   const accept = () => { if (!b.page.blocked?.(b.id)) leave(b.id); };
   // something it shows changed elsewhere (a lobby's settings)
   b.refresh = () => { if (b.page) { fillRows(); fill(); } };
 
   // ---- input: a = left, right, up, down, accept, back
   b.nav = (a) => {
-    if (!b.page) return;
+    if (!b.page || left) return;
     if (a === 'accept') accept();
     else if (a === 'back') leave(null);
     else if (a === 'left' || a === 'right') {
       const dir = a === 'left' ? -1 : 1, n = items.length;
       if (row) { if (!rows[row - 1].fixed) step(rows[row - 1].key, dir); }
-      else show((items.findIndex((it) => it.id === b.id) + dir + n) % n);
+      else show((items.findIndex((it) => it.id === b.id) + dir + n) % n, dir);
     } else if (rows.length) {
       // (from the strip, at the foot of the page, up to the steppers and round)
       const free = [0, ...rows.flatMap((r, k) => (r.fixed ? [] : [k + 1]))], at = free.indexOf(row);
@@ -180,13 +190,19 @@ function createBrowse(section, R, api, onLeave) {
   // A keydown: true when it was the page's. The keys that turn the picture are left to the game's input.
   b.key = (e) => {
     const a = KEYS[e.code], t = e.target?.tagName;
-    if (!a || (b.page.look && (a === 'up' || a === 'down'))) return false;
+    if (!a || (!rows.length && b.page.look && (a === 'up' || a === 'down'))) return false;
     if (a === 'accept' && (t === 'A' || t === 'BUTTON') && e.target.getAttribute('role') !== 'radio') return false;      // (it presses itself)
     if (!(e.repeat && (a === 'accept' || a === 'back'))) b.nav(a);
     return true;
   };
   R.brBack.addEventListener('click', () => leave(null));
   R.brGo.addEventListener('click', accept);
+
+  // The wall between two studios, crossing the picture: x from 1, its right edge, to -1, its left; null: none
+  b.wipe = (x) => {
+    R.brWipe.hidden = x === null;
+    if (x !== null) R.brWipe.style.transform = 'translateX(' + (x * 130).toFixed(1) + '%)';
+  };
 
   // ---- the picture under a hand: one finger or the mouse turns it, two fingers or the wheel zoom
   const hands = new Map();
@@ -216,6 +232,7 @@ function createBrowse(section, R, api, onLeave) {
     if (s.width && s.height) b.page?.layout?.({ left: (f.left - s.left) / s.width, right: (f.left + f.width - s.left) / s.width, top: (f.top - s.top) / s.height, bottom: (f.top + f.height - s.top) / s.height });
   }
   new ResizeObserver(() => { if (b.page) layout(); }).observe(R.brFree);
+  new ResizeObserver(() => { if (b.page) centre(); }).observe(R.brStrip);       // (a phone turned round)
   return b;
 }
 

@@ -68,6 +68,8 @@ globalThis.window = Object.assign(new El('window'), {
 globalThis.localStorage = window.localStorage;
 globalThis.devicePixelRatio = window.devicePixelRatio;
 globalThis.location = new URL('file:///Alpenglow.html');
+globalThis.matchMedia = window.matchMedia;
+globalThis.requestAnimationFrame = () => 0;
 globalThis.ResizeObserver = class { observe() {} };
 globalThis.fetch = () => Promise.reject(new Error('no server'));
 

@@ -7,7 +7,7 @@
 //   bits (u32) = material | tint.r << 8 | tint.g << 16 | tint.b << 24   (venue: SM id and vertex tint; car: ZONE id)
 // Node record, 2 x vec4f:      [min.xyz, left child or first triangle]  [max.xyz, triangle count (0 = inner node)]
 //   the two children of an inner node sit side by side: left, left + 1.
-import { storageBuffer } from '../gpu/device.js';
+import { gpu, storageBuffer } from '../gpu/device.js';
 import { SM, WGSL_BELT } from './static.js';
 import { ZONE } from '../world/carslot.js';
 
@@ -187,7 +187,7 @@ class RtScene {
   // One buffer holds the nodes and then the triangles (a shader stage may bind only eight storage buffers, and the
   // world tracer in ssr.js needs every one of them): `scene` binds it whole, with the first triangle at vec4 index
   // triBase (on a 256-byte boundary, should a part ever be bound on its own) and the trees' grid at treeBase (0: none).
-  build(standing) {
+  build(standing, lamps = false) {
     const p = pack(this._f, this._u, this.count), trees = standing?.trees.length ? treeGrid(standing) : new Uint32Array(0);
     const nodeVec4 = Math.ceil(p.nodes.length / 4 / 16) * 16, triVec4 = p.tris.length / 4;
     const data = new Uint32Array((nodeVec4 + triVec4) * 4 + trees.length);
@@ -198,7 +198,20 @@ class RtScene {
     this.scene = storageBuffer('rt-scene', data);
     this.triBase = nodeVec4;
     this._f = this._u = null;
+    if (lamps) {
+      const u = new Uint32Array(p.tris.buffer);
+      this.lamps = [];
+      for (let i = 0; i < p.triCount; i++) if ((u[i * 16 + 3] & 255) === SM.LAMP) this.lamps.push({ at: (nodeVec4 + i * 4) * 16, data: p.tris.slice(i * 16, i * 16 + 16) });
+    }
     return this;
+  }
+  // The lamps' light at level(their second coordinate) times what they were built with (build(standing, true)).
+  dimLamps(level) {
+    for (const { at, data } of this.lamps) {
+      const k = level(data[11]), now = data.slice();
+      now[7] *= k; now[12] *= k; now[14] *= k;
+      gpu.device.queue.writeBuffer(this.scene, at, now);
+    }
   }
 }
 

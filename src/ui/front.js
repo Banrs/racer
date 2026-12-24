@@ -1,7 +1,8 @@
-// Main menu and world loading. Keep the game's live camera in view, and use
-// the same course data for both screens and the in-race map.
+// Main menu and loading. The driver's car stands behind the menu, and the
+// circuit's plan is the same drawing on both screens.
 const wordmark = '<div class="ap-brand"><svg viewBox="0 0 67 38" aria-hidden="true"><use href="#ap-summit"/></svg>Alpenglow</div>';
 const tools = {
+  circuits: '<path d="M6 20c-3 0-4-2-4-4 0-5 5-3 6-7 1-5 3-6 7-6s7 2 7 5-3 4-6 4-4 2-3 4 0 4-3 4Z"/><path d="M13 2v4"/>',
   garage: '<path d="M3 21V9l9-6 9 6v12M7 21v-9h10v9M7 15h10M7 18h10"/>',
   driver: '<path d="M2 17v-5a9 9 0 0 1 9-9h1c5.7 0 9 4 9 10l1 5-9 3-11-4Z M20 9H9l4 6 8-1M5 12h1"/>',
   settings: '<path d="M3 6h4m4 0h10M3 12h10m4 0h4M3 18h4m4 0h10"/><circle cx="9" cy="6" r="2"/><circle cx="15" cy="12" r="2"/><circle cx="9" cy="18" r="2"/>',
@@ -30,11 +31,11 @@ function titlePage(menu, name) {
   }
 }
 
-const bootHtml = `<section class="ag-sec ag-boot" aria-label="Loading circuit">
+const bootHtml = `<section class="ag-sec ag-boot" aria-label="Loading">
   <div class="bt-sky" aria-hidden="true"><canvas></canvas></div>
   ${wordmark}
   <div class="bt-course">
-    <div class="bt-copy"><div class="bt-label">Loading circuit</div>
+    <div class="bt-copy"><div class="bt-label" data-r="bootKind">Loading</div>
       <h1 data-r="bootSub"></h1><div class="bt-stats" data-r="bootStats"></div>
     </div>
     <div class="bt-plan" data-r="bootPlan"></div>

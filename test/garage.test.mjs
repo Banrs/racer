@@ -7,7 +7,7 @@ import { MENU_CARS } from '../src/ui/settings.js';
 import { carGroups, carFacts, className, drivesAs, factRows } from '../src/game/carfacts.js';
 import { carParams } from '../src/sim/race.js';
 import { StudioCamera, TILT } from '../src/game/studiocamera.js';
-import { WALL, HEIGHT, PANELS, lightAt, radiance, roomCube, roomMeshes } from '../src/render/studioroom.js';
+import { WALL, HEIGHT, PANELS, DOOR, GATE, lightAt, radiance, relit, roomCube, roomMeshes } from '../src/render/studioroom.js';
 import { m4 } from '../src/core/math.js';
 
 mock.timers.enable({ apis: ['setTimeout', 'setInterval'] });
@@ -41,15 +41,38 @@ test('the figures are the ones the car is driven on', () => {
 });
 
 test('the studio is a closed room, its panels inside it, its light where the panels are', () => {
-  for (const { at, u, v } of PANELS) for (const a of [-1, 1]) for (const b of [-1, 1]) {
+  for (const { at, u, v } of PANELS.slice(0, DOOR)) for (const a of [-1, 1]) for (const b of [-1, 1]) {
     const c = at.map((x, k) => x + u[k] * a + v[k] * b);
     assert.ok(Math.hypot(c[0], c[2]) < WALL && c[1] > 0 && c[1] < HEIGHT, 'a panel sticks out of the room: ' + c);
   }
   assert.ok(lightAt([0, 0, 0], [0, 1, 0])[1] > lightAt([6, 0, 6], [0, 1, 0])[1], 'brightest under the bank over the car');
   assert.ok(Math.abs(radiance([0, 1, 0])[0] / PANELS[0].nits - PANELS[0].colour[0]) < 1e-6);
-  const cube = roomCube(8);
+  const cube = roomCube(8).faces;
   assert.deepEqual(cube.map((f) => f.length), Array(6).fill(8 * 8 * 4));
   assert.ok(cube.every((f) => f.every((x, i) => (i % 4 === 3 ? x === 2 : x > 0 && x < 1e4))), 'no hole in it, and marked as a room');
+});
+
+test('each panel is dimmed by itself: the room without any is black, and the door adds its light where it stands', () => {
+  const room = roomCube(16), out = room.faces.map((f) => new Float32Array(f.length)), sum = (f) => f.reduce((a, x, i) => (i % 4 < 3 ? a + x : a), 0);
+  const all = PANELS.map((_, q) => (q === DOOR ? 0 : 1));
+  relit(room, all, out);
+  out.forEach((f, i) => f.forEach((x, k) => assert.ok(Math.abs(x - room.faces[i][k]) < 1e-2 * Math.max(1, x), 'all lit, door shut: the room as described')));
+  relit(room, PANELS.map(() => 0), out);
+  assert.ok(out.every((f) => sum(f) === 0));
+  const lit = PANELS.slice(0, DOOR).map((_, q) => { relit(room, PANELS.map((_, k) => (k === q ? 1 : 0)), out); return out.map(sum).reduce((a, b) => a + b); });
+  assert.ok(Math.abs(lit.reduce((a, b) => a + b) / room.faces.map(sum).reduce((a, b) => a + b) - 1) < 1e-3, 'their shares add up to the whole');
+  relit(room, PANELS.map((_, q) => (q === DOOR ? 1 : 0)), out);
+  assert.equal(out.map(sum).indexOf(Math.max(...out.map(sum))), 5, 'the door shines in from ahead of the car (-z)');
+});
+
+test('the way out is open to the car: nothing of the room stands in the gate, and the shutter closes it', () => {
+  const { room, way, blind, day } = roomMeshes([0, 0, 0], true), f = room.f32;
+  for (let i = 0; i < room.icount; i += 3) {
+    const [x, y, z] = [0, 1, 2].map((q) => [0, 1, 2].reduce((a, k) => a + f[room.idx[i + k] * 8 + q], 0) / 3);
+    assert.ok(!(z < -7.3 && Math.abs(x) < GATE.half - 0.02 && y > 0.01 && y < GATE.height - 0.02), 'something stands in the gate at ' + [x, y, z]);
+  }
+  assert.equal(blind.icount, GATE.slats * 6); assert.equal(day.icount, 6); assert.ok(way.icount > 0);
+  assert.ok(Math.abs(blind.min[1]) < 1e-3 && Math.abs(blind.max[1] - GATE.height) < 1e-3 && blind.max[0] >= GATE.half - 1e-3);
 });
 
 test('the mesh stands on its floor, faces inward and keeps its paint within the vertex colours', () => {
@@ -65,7 +88,7 @@ test('the mesh stands on its floor, faces inward and keeps its paint within the 
   const count = 61 * 97;
   for (let i = 0; i < count; i++) if (bytes[i * 32 + 28] === 255) clipped++;
   assert.ok(!clipped, clipped + ' vertices brighter than their colour can hold');
-  assert.equal(panels.icount, PANELS.length * 6);
+  assert.equal(panels.icount, DOOR * 6);
 });
 
 // where a point of the car is on the screen, 0 to 1 from its top left
@@ -135,7 +158,7 @@ test('the garage shows each car in turn and changes nothing until one is selecte
   assert.equal(at('brName').textContent, order.at(-1).name);
   assert.equal(ui.settings.car, order[0].id);
   ui.nav('back');
-  assert.equal(ui.screen, 'title'); assert.equal(studio().at(-1), null); assert.equal(ui.settings.car, order[0].id);
+  assert.equal(ui.screen, 'title'); assert.equal(studio().at(-1), null, 'the player’s own car goes back'); assert.equal(ui.settings.car, order[0].id);
 });
 
 test('Select makes the car the player’s before the studio closes, and returns to the page it was opened from', async () => {

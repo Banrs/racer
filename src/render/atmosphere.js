@@ -631,6 +631,8 @@ class Atmosphere {
     this.room = faces; this._roomDirty = !!faces;
     if (!faces) { this._probeDirty = true; this._irrSeeded = false; this._skyReady = false; }
   }
+  // The same room in another light: new faces of the same size.
+  relightRoom(faces) { if (this.room) { this.room = faces; this._roomDirty = true; } }
   _updateRoom(encoder) {
     this.sunColor.fill(0);
     if (!this._roomDirty) return;

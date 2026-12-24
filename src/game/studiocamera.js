@@ -13,7 +13,7 @@ class StudioCamera {
   constructor(maxReach) {
     this.maxReach = maxReach;                                 // how far from the middle the room lets it go (m)
     this.world = m4.create(); this.fovY = 30 * DEG; this.eye = [0, 0, 0];
-    this.frame = { left: 0, right: 1, top: 0, bottom: 1 };
+    this.frame = { left: 0, right: 1, top: 0, bottom: 1 }; this.shown = null;       // (the part wanted, and the one it is gliding to)
     this.reset();
   }
   reset() {
@@ -43,8 +43,10 @@ class StudioCamera {
     if (this.idle > IDLE && !still) this.wantTurn += DRIFT * dt * clamp((this.idle - IDLE) / 1.5, 0, 1);
     const ease = (now, want, rate) => (this.fresh ? want : damp(now, want, rate, dt));
     this.turn = ease(this.turn, this.wantTurn, 14); this.tilt = ease(this.tilt, this.wantTilt, 14); this.zoom = ease(this.zoom, this.wantZoom, 9);
+    const part = this.shown ??= { ...this.frame };
+    for (const k in part) part[k] = ease(part[k], this.frame[k], 5);
     this.fresh = false;
-    const F = this.frame, w = Math.max(0.2, F.right - F.left), h = Math.max(0.2, F.bottom - F.top);
+    const F = part, w = Math.max(0.2, F.right - F.left), h = Math.max(0.2, F.bottom - F.top);
     // A lens of 30 degrees, opened where the room is too small to step back far enough: on a narrow screen for the car's
     // length, on a low one when it is seen from above, nose on.
     const len = dims.length || 5, half = 0.5 * len + 0.25, near = 0.5 * (dims.width || 2), reach = this.maxReach;      // (near, end: how much closer its near side and its near end stand)

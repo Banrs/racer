@@ -37,7 +37,7 @@ const MENU_CARS = [...CAR_CATALOG.toSorted((a, b) => CLASS_MENU.indexOf(a.class)
 const SETTINGS_SCHEMA = {
   circuit: { label: 'Circuit', def: DEFAULT_CIRCUIT, options: CIRCUITS.map((c) => [c.id, c.shortName]), hint: '' },
   car: { label: 'Car', def: MENU_CARS[0].id, options: MENU_CARS.map((c) => [c.id, c.name]), hint: 'Select the car you’ll drive.' },
-  field: { label: 'Rivals', def: 'same', options: [['same', 'My class'], ['mixed', 'Mixed classes']], hint: 'F1 and Le Mans cars race together, or GT3 with Le Mans cars. The quicker class starts first.' },
+  field: { label: 'Rivals', def: 'same', options: [['same', 'My class'], ['mixed', 'Mixed classes']], hint: 'F1 with Le Mans cars, or GT3 with Le Mans cars. The quicker class starts first.' },
   // the start, kept per kind of field: a grid with a Formula 1 car in it (startF1), or Le Mans and GT3 cars only (startLM)
   startF1: { label: 'Start', def: 'standing', options: [['standing', 'Standing start'], ['formation', 'Formation lap'], ['rolling', 'Rolling start']], hint: 'Choose how the race begins.' },
   startLM: { label: 'Start', def: 'rolling', options: [['rolling', 'Rolling start'], ['lemans', 'Le Mans start'], ['standing', 'Standing start'], ['formation', 'Formation lap']], hint: 'Choose how the race begins.' },

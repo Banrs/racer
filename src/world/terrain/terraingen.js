@@ -773,6 +773,17 @@ function nearestIndexRanges(track) {
 
 // Bakes the world for `track` (its definition's env picks the land model, lake, forest and building sites).
 // Call configureTerrain(track.def.env) first.
+// No land: what the renderer's bindings need while no circuit is loaded (the title and the garage). It is a few pixels, made once.
+let none = null;
+function noTerrain() {
+  configureTerrain({ terrain: { center: [0, 0], farSize: 1024, farRes: 8, nearSize: 512, nearRes: 8, forestRes: 8, leafSize: 64, levels: 1 } });
+  if (none) return none;
+  const RT = GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.TEXTURE_BINDING, tex = (name, format) => texture(name, format, 8, 8, { usage: RT }), n = 64;
+  return none = { heightFar: tex('no-far', 'r32float'), heightNear: tex('no-near', 'r32float'), nearInfo: tex('no-info', 'rgba16float'), paving: tex('no-paving', 'rg8unorm'), normalFar: tex('no-normal-far', 'rgba8unorm'),
+    normalNear: tex('no-normal', 'rgba8unorm'), forest: tex('no-forest', 'r8unorm'), farMat: tex('no-mat', 'rgba8unorm'), farPyr: tex('no-pyramid', 'r16float'), surveyed: false,
+    cpu: { farH: new Float32Array(n), nearH: new Float32Array(n), infoRaw: new Uint16Array(n * 4), paving: null, pavingRes: 0, origin: TERRAIN.nearOrigin, size: TERRAIN.nearSize, forest: new Uint8Array(n), forestFar: new Uint8Array(n) } };
+}
+
 async function generateTerrain(track) {
   const d = gpu.device;
   const T = TERRAIN, env = track.def.env, country = env.kind === 'country';
@@ -1006,4 +1017,4 @@ class TerrainSampler {
   }
 }
 
-export { TERRAIN, configureTerrain, WGSL_FIELDS, WGSL_TEX_BIL, generateTerrain, TerrainSampler, addKeepOut, blocked };
+export { TERRAIN, configureTerrain, WGSL_FIELDS, WGSL_TEX_BIL, generateTerrain, noTerrain, TerrainSampler, addKeepOut, blocked };

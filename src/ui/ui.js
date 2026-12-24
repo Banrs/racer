@@ -12,12 +12,14 @@ import { createMinimap } from './minimap.js';
 import { createCareer } from './career.js';
 import { browseHtml, createBrowse } from './browse.js';
 import { createGarage } from './garage.js';
+import { createTracks } from './tracks.js';
 import { startSetting } from '../game/game.js';
 import { MEDALS } from '../game/profile.js';
 import { clamp } from '../core/math.js';
 import { loadText, saveText } from '../core/store.js';
 import { TIME_OF_DAY } from '../core/sun.js';
 import { CIRCUITS } from '../world/circuits/index.js';
+import { circuitShape } from '../world/circuits/shape.js';
 import { PROTOTYPE } from '../world/carslot.js';
 import { AID_PRESETS, aidsPreset } from '../sim/aids.js';
 import { DRIVER_BODY } from '../world/people/driverbody.js';
@@ -96,6 +98,8 @@ function createUI(root, handlers) {
     <section class="ag-sec ag-error" role="alert"><div class="bt-sky" aria-hidden="true"><canvas></canvas></div>${wordmark}<div class="er-in"><h1 data-r="errT"></h1><p data-r="errD"></p></div></section>
     ${titleHtml}
     ${browseHtml}
+    <section class="ag-sec ag-film" aria-label="Leaving the garage"><div class="fm-foot"><div class="fm-load" data-r="fmLoad" role="progressbar" aria-label="Loading"><div class="bt-plan fm-plan" data-r="fmPlan"></div><div><b data-r="fmName"></b><span data-r="fmLab"></span></div></div>
+    <div class="in-skip ag-cap" data-r="fmSkip" role="button" tabindex="0"><kbd>Enter</kbd><kbd class="pad">A</kbd><span>Skip</span></div></div></section>
     <section class="ag-sec ag-intro"><div class="in-card"><div class="ag-cap in-kick" data-r="inKick"></div><h1 data-r="inName"></h1>
     <div class="in-facts" data-r="inFacts"></div><div class="in-cond">${DIAL_SVG}<span data-r="inCond"></span></div>
     <div class="in-skip ag-cap" data-r="inSkip" role="button" tabindex="0"><kbd>Enter</kbd><kbd class="pad">A</kbd><span>Skip</span></div></div><div class="in-map" data-r="inMap"></div></section>
@@ -105,7 +109,7 @@ function createUI(root, handlers) {
     <div class="ag-mhead" data-r="rsHead"></div></div><div class="rs-stats" data-r="rsStats"></div><p class="rs-note" data-r="rsNote" hidden></p>
     <div class="ag-menu" data-r="resultsMenu"></div></div><div class="rs-table"><div class="rs-row hd"><span class="pl">Pos</span><span class="mv"></span><span></span><span>Car</span><span>Driver</span>
     <span class="tm">Team</span><span class="bl">Best lap</span><span class="tt">Time</span></div><div class="rs-scroll" data-r="rsRows"></div></div></div></section>
-    <div class="ag-toast"><div class="hud-msg" data-r="toast"><i data-r="toastIc"></i><span data-r="toastTxt"></span></div></div><p class="ag-live" data-r="live" aria-live="polite"></p>
+    <div class="ag-toast"><div class="hud-msg" data-r="toast"><i data-r="toastIc"></i><span data-r="toastTxt"></span></div></div><div class="ag-cover" data-r="cover" aria-hidden="true"></div><p class="ag-live" data-r="live" aria-live="polite"></p>
     <div class="ag-touch"><div class="tc-pad tc-steer" data-r="tSteer"><i data-r="tMark"></i></div><div class="tc-pad tc-brk" data-r="tBrk">BRAKE</div>
     <div class="tc-pad tc-gas" data-r="tGas">GAS</div><div class="tc-pad tc-bst" data-r="tBst">BOOST</div>
     <div class="tc-pad tc-pause" data-r="tPause" aria-label="Pause">II</div></div>`;
@@ -113,7 +117,7 @@ function createUI(root, handlers) {
   const R = {};
   ag.querySelectorAll('[data-r]').forEach((n) => { R[n.dataset.r] = n; });
   const secs = {};
-  for (const k of ['hud', 'boot', 'error', 'title', 'browse', 'intro', 'pause', 'results']) secs[k] = ag.querySelector('.ag-' + k);
+  for (const k of ['hud', 'boot', 'error', 'title', 'browse', 'film', 'intro', 'pause', 'results']) secs[k] = ag.querySelector('.ag-' + k);
   const sun = secs.hud.querySelector('.sun');
   const introSun = secs.intro.querySelector('.sun');
   const startLampEls = Array.from(R.startLights.children);
@@ -295,7 +299,7 @@ function createUI(root, handlers) {
   const lastLight = () => !lobbyView.connected && !!lengthNow().duration;
   const lengthNowText = () => (lobbyView.connected ? lapsText(circuitOf(settings.circuit).laps) : lengthText(settings.circuit, settings.raceLength));
   const circuitRow = () => canSet()
-    ? { label: 'Circuit', page: 'circuits', detail: () => circuitOf(settings.circuit).shortName, hint: 'Select a circuit to load it.' }
+    ? { label: 'Circuit', page: 'circuits', detail: () => circuitOf(settings.circuit).shortName, hint: 'See the circuits and choose one.' }
     : roomRow('circuit');
   const carRow = { label: 'Car', page: 'garage', detail: () => carOf().name, hint: classText };
   const weatherHints = {
@@ -415,7 +419,7 @@ function createUI(root, handlers) {
     ...(localServer ? [{ label: 'Connect', run: () => { titleMenu.back(); connect(); }, hint: 'Join the server on this computer.' }] : []),
     back,
   ]; } };
-  const LOBBY_PAGES = ['online', 'circuits', 'conditions', 'grid', 'start'];
+  const LOBBY_PAGES = ['online', 'conditions', 'grid', 'start'];
   ui.showLobby = (view) => {
     const wasConnected = lobbyView.connected;
     lobbyView = view;
@@ -434,6 +438,13 @@ function createUI(root, handlers) {
   const browse = createBrowse(secs.browse, R, api, () => { if (ui.screen === 'browse') { setScreen('title'); titleTag(); titleMenu.show(titleMenu.page, titleMenu.index); } });
   const browsePage = (page) => ({ title: page.title, open: () => { setScreen('browse'); browse.open(page); } });
   const garage = createGarage({ settings, setSetting, call });
+  // (a time trial is always dry, and a Last light race always at dusk)
+  const tracks = createTracks({ settings, setSetting, canSet,
+    fixed: (key) => (!canSet() ? optionText(key) : key === 'weather' && titleMenu.page === 'trial' ? 'Clear' : key === 'timeOfDay' && titleMenu.page === 'single' && lastLight() ? TIME_OF_DAY.dusk.label : ''),
+    plan: () => R.titlePlan.getBoundingClientRect() });
+  Object.defineProperty(ui, 'page', { get: () => browse.page?.name ?? '' });       // (which of the two is open, or '')
+  ui.wipe = browse.wipe;
+  ui.look = (turn, tilt) => { if (ui.screen === 'browse') browse.page?.turn?.(turn, tilt); };
   const career = createCareer({ settings, setSetting, call, menu: titleMenu, back });
   const titlePages = Object.assign({
     main: { items: [
@@ -441,6 +452,7 @@ function createUI(root, handlers) {
       ...career.mainRows.slice(0, 2),
       ...(SINGLE_PLAYER ? [] : [{ label: 'Multiplayer', page: 'online', hint: 'Host a race or join a server.' }]),
       { label: 'Garage', page: 'garage', horizontal: true, hint: 'See and choose your car.' },
+      { label: 'Circuits', page: 'circuits', horizontal: true, hint: 'See and choose the circuit.' },
       { ...career.mainRows[2], horizontal: true },
       { label: 'Settings', page: 'settings', horizontal: true, hint: 'Driving, display, sound and controls.' },
     ] },
@@ -455,13 +467,7 @@ function createUI(root, handlers) {
       { key: 'raceLength', hint: () => lastLight() ? 'Finish the leader’s lap when time runs out.' : lengthNowText() + ' at ' + circuitOf(settings.circuit).shortName },
       startRow(), { key: 'tyres' }, back,
     ]; } },
-    circuits: { title: 'Circuit', start: () => Math.max(0, CIRCUITS.findIndex((c) => c.id === settings.circuit)), get items() { return [
-      ...CIRCUITS.map((c) => ({ label: c.name, detail: () => (c.id === settings.circuit ? 'Selected' : ''), hint: [c.officialLength && km3(c.officialLength), lapsText(c.laps) + ' standard'].filter(Boolean).join(' · '), run: () => {
-        if (c.id !== settings.circuit) setSetting('circuit', c.id);
-        titleMenu.back();
-      } })),
-      back,
-    ]; } },
+    circuits: browsePage(tracks),
     conditions: { title: 'Conditions', get items() { return [weatherRow(), roomRow('timeOfDay'), back]; } },
     grid: { title: 'Grid & rivals', get items() { return [
       roomRow('gridSize'), roomRow('grid'), roomRow('difficulty'), roomRow('field'),
@@ -596,7 +602,6 @@ function createUI(root, handlers) {
   ui.setTrack = (track) => {
     minimap.setTrack(track);
     R.inMap.innerHTML = minimap.trackSvg();
-    R.titlePlan.innerHTML = courseSvg(track, false);
   };
 
   // ---------------------------------------------------------------- banners
@@ -905,14 +910,20 @@ function createUI(root, handlers) {
     if (toHud && left > 0.3) ui.message(t.shown[0], t.shown[1], left, t.shown[2]);
     refreshSky();
   }
-  ui.loadingTrack = (track, length) => {
-    R.bootPlan.innerHTML = courseSvg(track, true);
-    R.bootStats.textContent = km3(length) + '  /  ' + (track.sectorMarks.length + 1) + ' sectors';
+  // shape: world/circuits/shape.js
+  ui.loadingTrack = (track) => {
+    R.bootPlan.innerHTML = R.fmPlan.innerHTML = courseSvg(track, true);
+    R.fmName.textContent = track.name;
+    R.bootStats.textContent = km3(track.length) + '  /  ' + (track.sectorMarks.length + 1) + ' sectors';
   };
-  ui.setLoading = (p, label, sub) => {
+  // sub: what is being loaded, with kind over it
+  ui.setLoading = (p, label, sub, kind = 'Loading circuit') => {
     p = clamp(p || 0, 0, 1);
+    R.fmPlan.style.setProperty('--loaded', p.toFixed(3));
+    R.fmLoad.setAttribute('aria-valuenow', Math.round(p * 100));
+    if (label != null) R.fmLab.textContent = label;
     if (sub != null && sub !== R.bootSub.textContent) {
-      R.bootSub.textContent = sub;
+      R.bootSub.textContent = sub; R.bootKind.textContent = kind;
       R.bootPlan.replaceChildren();
       R.bootStats.textContent = '';
     }
@@ -921,7 +932,16 @@ function createUI(root, handlers) {
     R.bootProgress.setAttribute('aria-valuenow', Math.round(p * 100));
     R.bootPct.textContent = Math.round(p * 100) + '%';
     if (label != null) R.bootLab.textContent = label;
-    if (ui.screen !== 'boot') setScreen('boot');
+    if (ui.screen !== 'boot' && ui.screen !== 'film') setScreen('boot');
+  };
+  // The car on its way out of the garage (main.js goRacing). It can be cut short once the circuit stands.
+  ui.showFilm = (shape) => { ui.cover('dark'); ui.filmReady(false); ui.loadingTrack(shape); setScreen('film'); };
+  ui.filmReady = (ready) => { if (R.fmSkip.hidden !== !ready) { R.fmSkip.hidden = !ready; R.fmLoad.classList.toggle('done', ready); } };
+  const skipFilm = () => call('onSkipFilm');
+  secs.film.addEventListener('click', skipFilm);
+  // The whole picture covered: 'dark', 'light', or null to open it again
+  ui.cover = (kind) => {
+    if (kind) { R.cover.dataset.kind = kind; R.cover.classList.toggle('light', kind === 'light'); } else delete R.cover.dataset.kind;
   };
   ui.showError = (title, detail) => {
     R.errT.textContent = title || 'Something went wrong';
@@ -929,20 +949,21 @@ function createUI(root, handlers) {
     setScreen('error');
   };
   // The session summary is independent of pointer focus.
-  let titleInfo = {};
+  let planned = null;           // the circuit whose plan is drawn there
   function titleTag() {
-    const i = titleInfo;
+    const i = circuitOf(settings.circuit), shape = circuitShape(i.id);
+    if (planned !== shape) { planned = shape; R.titlePlan.innerHTML = courseSvg(shape, false); }
     const when = lastLight() ? 'dusk' : settings.timeOfDay;
     const length = lobbyView.connected ? lapsText(i.laps) : lengthNowText();
-    R.tag.replaceChildren(el('b', '', i.circuit),
-      el('span', '', [km3(i.length), length, carsText(raceCars())].join('  ·  ')),
+    R.tag.replaceChildren(el('b', '', i.name),
+      el('span', '', [km3(shape.length), length, carsText(raceCars())].join('  ·  ')),
       el('span', '', conditionsText(when, settings.weather)));
   }
-  ui.showTitle = (info) => {
-    titleInfo = info;
+  // focus: the page whose row is focused; lobby: back from a network race
+  ui.showTitle = (info = {}) => {
     titleTag();
     // (lobby: back from a network race, on the lobby page it left, or else on the lobby one level down from main)
-    const keep = titleMenu.pages === titlePages && (info.keepMenu || (info.lobby && LOBBY_PAGES.includes(titleMenu.page)));
+    const keep = titleMenu.pages === titlePages && info.lobby && LOBBY_PAGES.includes(titleMenu.page);
     if (keep) titleMenu.show(titleMenu.page, titleMenu.index);
     else {
       titleMenu.open(titlePages, 'main');
@@ -1046,6 +1067,7 @@ function createUI(root, handlers) {
     if (!key) data(ag, 'pad', '1');                  // (the prompts show the gamepad's buttons until a key is pressed)
     const sc = ui.screen;
     if (a === 'pause') { if (sc === 'hud') pause(); else if (sc === 'pause') resume(); return; }
+    if (sc === 'film') { skipFilm(); return; }
     if (sc === 'intro') { if (a === 'accept' || a === 'back') skipIntro(); return; }
     if (sc === 'browse') { browse.nav(a); return; }
     const m = sc === 'title' ? titleMenu : sc === 'pause' ? pauseMenu : sc === 'results' ? resultsMenu : null;
@@ -1073,6 +1095,9 @@ function createUI(root, handlers) {
       const a = sc === 'pause' && k === 'KeyP' ? 'pause' : KEYNAV[k];
       if (!a) return;
       if (!(e.repeat && (a === 'accept' || a === 'back' || a === 'pause'))) ui.nav(a, k, e.repeat);
+    } else if (sc === 'film') {
+      if (k !== 'Enter' && k !== 'NumpadEnter' && k !== 'Space' && k !== 'Escape') return;
+      if (!e.repeat) skipFilm();
     } else if (sc === 'intro') {
       if (k !== 'Enter' && k !== 'NumpadEnter' && k !== 'Space' && k !== 'Escape') return;
       if (!e.repeat) skipIntro();

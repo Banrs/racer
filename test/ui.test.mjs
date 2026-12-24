@@ -92,10 +92,10 @@ test('the title\'s race summary follows the lobby and the race length', () => {
   ui.showTitle(TITLE);
   ui.setSetting('timeOfDay', 'noon');
   ui.setSetting('raceLength', 'lastlight');
-  const alone = ['Test', '5.000 km  ·  10 minutes into the dusk  ·  20 cars', 'Golden hour → blue hour'];
+  const alone = ["Circuit du Val d'Arvenne", '5.199 km  ·  10 minutes into the dusk  ·  20 cars', 'Golden hour → blue hour'];
   assert.deepEqual(summary(), alone);
   ui.showLobby({ connected: true, isHost: true, me: 1, status: '', lobby: { host: 1, state: 'lobby', players: [{ id: 1, name: 'Ada', car: 'ferrari_499p' }] } });
-  assert.deepEqual(summary(), ['Test', '5.000 km  ·  3 laps  ·  20 cars', 'Midday sun']);
+  assert.deepEqual(summary(), ["Circuit du Val d'Arvenne", '5.199 km  ·  3 laps  ·  20 cars', 'Midday sun']);
   ui.showLobby({ connected: false, status: '' });
   assert.deepEqual(summary(), alone);
 });

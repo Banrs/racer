@@ -17,6 +17,7 @@ async function openGame(file, settings) {
       { circuit: 'sarthe', car: 'redbull_rb17', weather: 'rain', hdr: false, ...settings });
     await page.goto(url);
     await page.waitForFunction(() => window.__ag?.ready || document.querySelector('.ag-error.on'), null, { timeout: 150000 });
+    await page.evaluate(() => window.__ag.switchCircuit(window.__ag.ui.settings.circuit));       // (the title has none)
     assert.deepEqual(errors, []);
     return { browser, page, errors };
   } catch (e) { await browser.close(); throw e; }

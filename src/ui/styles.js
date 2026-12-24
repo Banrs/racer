@@ -37,6 +37,21 @@ const UI_CSS = /* css */`
 .ag-sec.on{opacity:1;visibility:visible;transition:opacity .35s ease}
 .ag-scrim{position:absolute;inset:0;width:100%;height:100%;opacity:0;transition:opacity .45s ease}
 .ag[data-screen="boot"] .ag-scrim,.ag[data-screen="error"] .ag-scrim{opacity:1;background:var(--night)}
+.ag-cover{position:absolute;inset:0;background:#000;opacity:0;pointer-events:none;transition:opacity .9s ease}
+.ag-cover[data-kind]{opacity:1;transition:opacity .26s ease-in}
+.ag-cover[data-kind="light"],.ag-cover.light{background:#fff8ee}
+.ag-cover[data-kind="light"]{transition:opacity .08s linear}
+.ag-film{pointer-events:auto;cursor:pointer}
+@media (pointer:coarse){.in-skip kbd{display:none!important}}
+.ag-film::before,.ag-film::after{content:"";position:absolute;left:0;right:0;height:max(0px,calc((100vh - 100vw/2.39)/2));max-height:11vh;background:#000}
+.ag-film::before{top:0}.ag-film::after{bottom:0}
+.fm-foot{position:absolute;z-index:1;left:var(--pl);right:var(--pr);bottom:var(--pb);display:flex;align-items:center;justify-content:flex-end;gap:1em;min-height:3em;text-shadow:0 1px 3px #000}
+.fm-load{display:flex;align-items:center;gap:1em;margin-right:auto;font-size:var(--fs-s);transition:opacity .5s ease}
+.fm-load.done{opacity:0}
+.fm-load b{display:block;font-size:1.25em;font-weight:680;margin-bottom:.2em}
+.fm-load span{color:var(--ink-dim)}
+.fm-plan{width:clamp(48px,8vmin,120px);height:clamp(48px,8vmin,120px)!important}
+.fm-plan .ap-outline{stroke-width:16!important}.fm-plan .bt-trace{stroke-width:20!important}.fm-plan .bt-split{display:none}
 .ag[data-screen="intro"] .ag-scrim{opacity:1;background:linear-gradient(0deg,rgba(var(--n),.9) 0%,rgba(var(--n),.5) 30%,rgba(var(--n),0) 58%)}
 .ag[data-screen="pause"] .ag-scrim{opacity:1;background:rgba(var(--n),.7);-webkit-backdrop-filter:blur(8px) saturate(.8);backdrop-filter:blur(8px) saturate(.8)}
 .ag[data-screen="results"] .ag-scrim{opacity:1;background:rgba(var(--n),.82);-webkit-backdrop-filter:blur(10px) saturate(.8);backdrop-filter:blur(10px) saturate(.8)}

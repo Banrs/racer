@@ -47,5 +47,5 @@ test('a tab shown again leaves the audio paused while a circuit is being built',
   assert.equal(when(false, { switching: true }), true, 'back on the tab in the middle of a circuit switch');
   assert.equal(when(false, { ui: { screen: 'pause' } }), true);
   assert.equal(when(false, { paused: true }), true);
-  assert.equal(when(false, { studio: { on: true } }), true, 'the garage is quiet');
+  assert.equal(when(false, { studio: { on: true } }), false, 'the menus are heard over the studio');
 });

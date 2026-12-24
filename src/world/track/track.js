@@ -611,4 +611,7 @@ function getTrack(id = DEFAULT_CIRCUIT) {
   return t;
 }
 
-export { SURF, BARRIER, KERB_W, GRAVEL_INSET, GRAVEL_OUTSET, SHELF, kerbProfile, kerbTooth, kerbStations, getTrack };
+// The next getTrack builds it anew: a circuit that is not raced on takes no memory.
+function dropTrack(id) { shared.delete(id); }
+
+export { dropTrack, SURF, BARRIER, KERB_W, GRAVEL_INSET, GRAVEL_OUTSET, SHELF, kerbProfile, kerbTooth, kerbStations, getTrack };

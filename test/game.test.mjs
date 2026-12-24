@@ -240,7 +240,7 @@ test('online: an end while the circuit builds clears the status and starts nothi
     built();
     await tick();
     assert.equal(c.calls.startRace, 0);
-    assert.equal(c.calls.toTitle, 0);
+    assert.equal(c.calls.toTitle, 1, 'out of the loading screen');
     assert.equal(c.views.at(-1).status, '');
   } finally { c.restore(); }
 });

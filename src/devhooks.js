@@ -2,7 +2,7 @@
 import { gpu, fromHalf } from './gpu/device.js';
 import { m4, v3 } from './core/math.js';
 
-function installDevHooks(app, { canvas, frame, flowTick, feedAudio, handlers, switchCircuit, isSwitching, nextTick }) {
+function installDevHooks(app, { canvas, frame, flowTick, feedAudio, handlers, switchCircuit, startRace, applyWeather, nextTick }) {
   // the free camera (app.freeCam): from pos toward target
   app.cam = m4.create();
   app.look = (pos, target) => {
@@ -96,22 +96,29 @@ function installDevHooks(app, { canvas, frame, flowTick, feedAudio, handlers, sw
   // weather: a 'Weather' setting to race in; auto: the player's car is driven by the AI, so the camera travels at speed.
   app.devRace = (slot = 7, seconds = 9, weather, auto = false) => {
     if (weather) app.ui.settings.weather = weather;
-    handlers.onStart({ playerSlot: slot, difficulty: 0.62, assists: {}, weather: app.ui.settings.weather });
+    startRace({ playerSlot: slot, difficulty: 0.62, assists: {}, weather: app.ui.settings.weather });
+    app.opening = null;                                // (measured and looked at from the driving view)
     handlers.onSkipIntro(); app.game.skipFormation(); app.paused = true;
     if (auto) app.game.race.player.aiActive = true;
     return app.sim(seconds);
   };
   // One step of the whole loop, for driving the game from a script when the tab is not animating.
   app.tick = (dt = 1 / 60) => { if (app.switching) return; frame(dt, flowTick(dt)); feedAudio(dt); }; // like loop(): no frames mid-switch
-  // Circuit switch as the title menu does it (also persists the choice); resolves when the new world is up.
+  // Stands on a circuit without a race of the player's: a field of AI cars on it, seen by the camera that circles one of
+  // them. (The game itself builds a circuit only for a race: the title is the studio.) The choice of circuit is saved.
   app.switchCircuit = async (id) => {
     app.ui.setSetting('circuit', id);
-    if (app.flow !== 'title') await switchCircuit(id);
-    else while (isSwitching() || app.switching) {
-      if (!isSwitching() && app.switching) throw new Error('circuit switch failed');
-      await new Promise((r) => setTimeout(r, 50));
-    }
+    await switchCircuit(id);
+    app.demo();
     return { id: app.world.id, ms: app.timings.switch, mem: { ...gpu.mem } };
+  };
+  app.demo = () => {
+    const { weather, timeOfDay, car } = app.ui.settings;
+    app.studio.hide();
+    app.game.start({ demo: true, car, weather, timeOfDay });
+    app.weather = weather; applyWeather(weather);
+    app.ui.showTitle(); app.flow = 'title';
+    frame(1 / 60);
   };
   // HDR radiance (nits, before exposure) of the last rendered frame at screen points uv = [[u, v], ...] (0..1, top left).
   app.pixels = async (uvs) => {

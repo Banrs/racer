@@ -143,6 +143,8 @@ function physicsDims(model) {
   }
   return dims;
 }
+// The parameters a model drives with alone (the garage's figures).
+const carParams = (model) => makeCarParams(classParams(modelClass(model)), physicsDims(model));
 
 // Cars that are not their class's own have values of their own on top of it.
 const OWN_PARAMS = { alpenglow_arete_gt3: ARETE };
@@ -1518,4 +1520,4 @@ class Race {
   }
 }
 
-export { DEFAULT_ASSISTS, START_GRID_SIZE, STARTS, LEMANS, startGridSlot, modelClass, aiLimits, Race };
+export { DEFAULT_ASSISTS, START_GRID_SIZE, STARTS, LEMANS, startGridSlot, modelClass, carParams, aiLimits, Race };

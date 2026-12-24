@@ -189,6 +189,8 @@ for (const [i, quality] of levels.entries()) {
       assert.deepEqual(errors, []);
       if (await page.$('.ag-error.on')) throw Error(await page.textContent('.ag-error'));
       const live = Number(opt.live ?? (quality === 'auto' ? 10000 : 0));
+      // (a build from before the title went without a circuit has one standing already)
+      await page.evaluate(async () => { const a = window.__ag; if (!a.world) await a.switchCircuit(a.ui.settings.circuit); });
       const data = await page.evaluate(measure, { ...settings, seed, view: opt.view, frames, live, work: opt.work, replay });
       assert.deepEqual(errors, []);
       const s = data.scene;

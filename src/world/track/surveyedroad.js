@@ -11,10 +11,13 @@ const assets = {
   nurburgring24h: 'nurburgring24h_circuit.bin',
 };
 const terrain = new Map();
+// (a page can read each asset once only, so its packed bytes stay; what is made of them goes with its circuit: releaseCircuit)
+const packed = new Map();
+const bytesOf = (asset) => { if (!packed.has(asset)) packed.set(asset, assetBytes(asset)); return packed.get(asset); };
 
 function landscape(asset, stride, nx) {
   if (!terrain.has(asset)) terrain.set(asset, (async () => {
-    const bytes = await inflateRaw(await assetBytes(asset));
+    const bytes = await inflateRaw(await bytesOf(asset));
     if (stride === 1) return bytes;
     const out = new Uint8Array(bytes.length), n = bytes.length / stride;
     if (stride === 2) {
@@ -98,12 +101,20 @@ async function prepareCircuit(def) {
       landscape(h.asset, h.encoding === 'float32' ? 4 : 2, h.nx),
       h.forestAsset && landscape(h.forestAsset,1),
       h.paved && landscape(h.paved.asset,1),
-      Promise.resolve(assetBytes(asset)).then(inflateRaw).then(unpack),
+      Promise.resolve(bytesOf(asset)).then(inflateRaw).then(unpack),
     ]);
-    def.env.heightfield = { ...h, offset: course.origin, dataBytes: data, forestBytes: forest, pavedBytes: paved };
+    def.env.heightfield = { ...h, plain: h, offset: course.origin, dataBytes: data, forestBytes: forest, pavedBytes: paved };
     def.course = course;
   })().finally(() => preparing.delete(def)));
   return preparing.get(def);
+}
+
+// Lets go of what prepareCircuit read; it can be prepared again.
+function releaseCircuit(def) {
+  if (!def.course) return;
+  const h = def.env.heightfield;
+  for (const asset of [h.asset, h.forestAsset, h.paved?.asset]) terrain.delete(asset);
+  def.env.heightfield = h.plain; delete def.course;
 }
 
 function surveyHeights(h) {
@@ -455,4 +466,4 @@ class SurveyRoad extends TriangleSurface {
   }
 }
 
-export { SurveyRoad, prepareCircuit };
+export { SurveyRoad, prepareCircuit, releaseCircuit };
